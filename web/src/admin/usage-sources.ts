@@ -57,6 +57,8 @@ export function testText(r: UsageTestResult, type?: UsageSourceType): { ok: bool
   return { ok: true, text: providers ? `${head} (${providers})` : head };
 }
 
+const utf8 = new TextEncoder();
+
 export type SourceTone = "green" | "red" | "orange" | "gray";
 
 /** How a source is doing: off, not read yet, working (with what it saw) or failing (with why). */
@@ -72,13 +74,17 @@ export function sourceStatus(s: UsageSource, globalOn: boolean, now = Date.now()
   if (st.error)
     return { tone: "red", label: t("admin-pages-usage.status_failed"), detail: st.ok_at ? `${reasonText(st.error, s.type)} · ${t("admin-pages-usage.last_ok", { ago: ago(st.ok_at, now) })}` : reasonText(st.error, s.type) };
   if (!st.ok_at) return { tone: "gray", label: t("admin-pages-usage.status_never") };
-  return { tone: "green", label: t("admin-pages-usage.status_ok"), detail: `${seen} · ${t("admin-pages-usage.read_ago", { ago: ago(st.ok_at, now) })}` };
+  const readAgo = t("admin-pages-usage.read_ago", { ago: ago(st.ok_at, now) });
+  return { tone: "green", label: t("admin-pages-usage.status_ok"), detail: seen ? `${seen} · ${readAgo}` : readAgo };
 }
 
 /** A usable address: http(s) with a host, and no credentials in it (the key has its own field). */
 export function validUrl(raw: string): boolean {
+  const s = raw.trim();
+  if (!s || /\s/.test(s) || utf8.encode(s).length > 512) return false;
+  if (!/^https?:\/\/[^/?#]/i.test(s) || /^https?:\/\/[^/?#]*@/i.test(s)) return false;
   try {
-    const u = new URL(raw.trim());
+    const u = new URL(s);
     return (u.protocol === "http:" || u.protocol === "https:") && u.hostname !== "" && !u.username && !u.password;
   } catch {
     return false;
@@ -87,14 +93,12 @@ export function validUrl(raw: string): boolean {
 
 /** The address as the hub keeps it (no query, fragment or trailing slash), to tell whether an edit moved it. */
 export function normalUrl(raw: string): string {
-  try {
-    const u = new URL(raw.trim());
-    u.search = "";
-    u.hash = "";
-    return u.href.replace(/\/+$/, "");
-  } catch {
-    return raw.trim();
-  }
+  const s = raw.trim();
+  if (!validUrl(s)) return s;
+  const m = /^(https?):\/\/([^/?#]+)/i.exec(s);
+  if (!m) return s;
+  const u = new URL(s);
+  return `${m[1].toLowerCase()}://${m[2]}${u.pathname.replace(/\/+$/, "")}`;
 }
 
 /** Whether saving needs the key typed again: the source now points elsewhere (or is another type) than the saved one. */

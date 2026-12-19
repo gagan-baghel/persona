@@ -120,14 +120,16 @@ func TestGitHubExternalRefMatchesRepositoryLinkIdentity(t *testing.T) {
 
 func TestPolicyResolutionAndFieldProvenance(t *testing.T) {
 	var (
-		channel   = ref{Provider: "lark"}
-		container = ref{Provider: "lark", Container: node{Kind: "chat", ID: "group"}}
-		item      = ref{Provider: "lark", Container: container.Container, Item: node{Kind: "thread", ID: "topic"}}
-		digest    = assistantwire.ExternalForwardMode("digest")
-		off       = assistantwire.ExternalForwardMode("off")
-		owner     = assistantwire.ExternalActionRole("owner")
-		automatic = assistantwire.ExternalNewItemPolicy("auto_todo")
-		interval  = 120
+		channel    = ref{Provider: "lark"}
+		container  = ref{Provider: "lark", Container: node{Kind: "chat", ID: "group"}}
+		item       = ref{Provider: "lark", Container: container.Container, Item: node{Kind: "thread", ID: "topic"}}
+		digest     = assistantwire.ExternalForwardMode("digest")
+		off        = assistantwire.ExternalForwardMode("off")
+		owner      = assistantwire.ExternalActionRole("owner")
+		automatic  = assistantwire.ExternalNewItemPolicy("auto_todo")
+		autoRoute  = assistantwire.ExternalDeliveryAuto
+		supervisor = assistantwire.ExternalDeliverySupervisorFirst
+		interval   = 120
 	)
 	stored := []assistantwire.ExternalScopedPolicy{
 		{ExternalRef: item, Policy: assistantwire.ExternalPolicy{ActionRole: &owner, PreFilter: &assistantwire.ExternalPreFilter{}}},
@@ -141,11 +143,12 @@ func TestPolicyResolutionAndFieldProvenance(t *testing.T) {
 	want := assistantwire.ExternalEffectivePolicy{
 		ExternalRef: item,
 		Policy: assistantwire.ExternalPolicy{
-			Mode: &digest, DigestIntervalMinutes: &interval, ActionRole: &owner, NewItemPolicy: &automatic, PreFilter: &assistantwire.ExternalPreFilter{},
+			Mode: &digest, DigestIntervalMinutes: &interval, DeliveryRoute: &autoRoute, ActionRole: &owner, NewItemPolicy: &automatic, PreFilter: &assistantwire.ExternalPreFilter{},
 		},
 		Provenance: assistantwire.ExternalPolicyProvenance{
 			Mode:                  assistantwire.ExternalPolicyOrigin{Source: "channel", ExternalRef: &channel},
 			DigestIntervalMinutes: &assistantwire.ExternalPolicyOrigin{Source: "channel", ExternalRef: &channel},
+			DeliveryRoute:         &assistantwire.ExternalPolicyOrigin{Source: "default"},
 			ActionRole:            assistantwire.ExternalPolicyOrigin{Source: "item", ExternalRef: &item},
 			NewItemPolicy:         assistantwire.ExternalPolicyOrigin{Source: "container", ExternalRef: &container},
 			PreFilter:             assistantwire.ExternalPolicyOrigin{Source: "item", ExternalRef: &item},
@@ -156,7 +159,7 @@ func TestPolicyResolutionAndFieldProvenance(t *testing.T) {
 	}
 
 	binding := assistantwire.ExternalBinding{ID: "binding", ExternalBindingInput: assistantwire.ExternalBindingInput{
-		ExternalRef: container, TargetKind: "todo", TargetID: "todo_1", Policy: assistantwire.ExternalPolicy{Mode: &off, ActionRole: &owner},
+		ExternalRef: container, TargetKind: "todo", TargetID: "todo_1", Policy: assistantwire.ExternalPolicy{Mode: &off, ActionRole: &owner, DeliveryRoute: &supervisor},
 	}}
 	resolved, err = externalbindingadapt.Resolve(item, stored, &binding)
 	if err != nil {
@@ -164,7 +167,8 @@ func TestPolicyResolutionAndFieldProvenance(t *testing.T) {
 	}
 	if *resolved.Policy.Mode != "off" || resolved.Policy.DigestIntervalMinutes != nil || resolved.Provenance.DigestIntervalMinutes != nil ||
 		!reflect.DeepEqual(resolved.Provenance.Mode, assistantwire.ExternalPolicyOrigin{Source: "binding", ExternalRef: &container, BindingID: binding.ID}) ||
-		resolved.Provenance.ActionRole.Source != "item" {
+		resolved.Provenance.ActionRole.Source != "item" || *resolved.Policy.DeliveryRoute != supervisor ||
+		resolved.Provenance.DeliveryRoute.Source != "binding" {
 		t.Errorf("binding policy = %+v", resolved)
 	}
 	binding.ExternalRef = ref{Provider: "mail", Channel: "account"}
@@ -191,20 +195,22 @@ func TestExternalPolicyDefaultsAndValidation(t *testing.T) {
 	interval, zero := 15, 0
 	for _, invalid := range []assistantwire.ExternalPolicy{
 		{Mode: &unknown},
+		{DeliveryRoute: new(assistantwire.ExternalDeliveryRoute("restart_agent"))},
 		{DigestIntervalMinutes: &zero},
 		{Mode: &off, DigestIntervalMinutes: &interval},
 		{PreFilter: &assistantwire.ExternalPreFilter{Keywords: []string{" "}}},
 		{PreFilter: &assistantwire.ExternalPreFilter{Senders: []string{"\tinvalid\nvalue"}}},
+		{PreFilter: &assistantwire.ExternalPreFilter{Kinds: []string{"review\nrequested"}}},
 	} {
 		if _, err := externalbindingadapt.Policy(invalid); err == nil {
 			t.Errorf("accepted invalid policy %+v", invalid)
 		}
 	}
 	input := assistantwire.ExternalPolicy{PreFilter: &assistantwire.ExternalPreFilter{
-		Keywords: []string{" Zed ", "rÉLEASE", "RÉLEASE"}, Mentions: []string{"@B", "@A", "@B"}, Senders: []string{"Sender"},
+		Kinds: []string{" Review_Requested ", "comment", "comment"}, Keywords: []string{" Zed ", "rÉLEASE", "RÉLEASE"}, Mentions: []string{"@B", "@A", "@B"}, Senders: []string{"Sender"},
 	}}
 	got, err := externalbindingadapt.Policy(input)
-	want := &assistantwire.ExternalPreFilter{Keywords: []string{"rélease", "zed"}, Mentions: []string{"@A", "@B"}, Senders: []string{"Sender"}}
+	want := &assistantwire.ExternalPreFilter{Kinds: []string{"Review_Requested", "comment"}, Keywords: []string{"rélease", "zed"}, Mentions: []string{"@A", "@B"}, Senders: []string{"Sender"}}
 	if err != nil || !reflect.DeepEqual(got.PreFilter, want) || input.PreFilter.Keywords[0] != " Zed " {
 		t.Fatalf("filter = %+v, %v", got.PreFilter, err)
 	}

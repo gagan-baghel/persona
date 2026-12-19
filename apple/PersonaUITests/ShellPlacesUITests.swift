@@ -82,7 +82,7 @@ final class ShellPlacesUITests: XCTestCase {
         trace.last { $0.contains(text) }.flatMap { Int($0.split(separator: " ").first ?? "") }
     }
 
-    @MainActor private var machines: XCUIElement { app.navigationBars["机器"] }
+    @MainActor private var machines: XCUIElement { app.navigationBars["资源"] }
     @MainActor private var knowledge: XCUIElement { app.navigationBars["知识库"] }
 
     /// Machines → a machine → Back: a place root has only ☰, a sub-page only Back. The place's path preservation
@@ -94,6 +94,7 @@ final class ShellPlacesUITests: XCTestCase {
         see(machines, "机器")
         assertPlaceRoot(machines, "Machines")
         shot("0-machines-root")
+        app.showComputers()
         let card = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'MacBook'")).firstMatch
         for _ in 0..<6 where !(card.exists && card.isHittable) {
             app.swipeUp(velocity: .slow)
@@ -153,6 +154,7 @@ final class ShellPlacesUITests: XCTestCase {
         app.launchPinned()
         see(button("sidebar-machines"), "机器 in the column", timeout: 15).tap()
         see(machines, "机器")
+        app.showComputers()
         let card = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'MacBook'")).firstMatch
         sleep(1)
         see(card, "MacBook's card").tap()

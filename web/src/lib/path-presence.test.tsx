@@ -17,7 +17,7 @@ vi.mock("./store", () => ({
   },
 }));
 
-import { askPaths, pathStat, resetPathPresence, usePathLinks } from "./path-presence";
+import { askPaths, canLinkPath, isDeviceNamespacePath, pathStat, resetPathPresence, usePathLinks } from "./path-presence";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -66,7 +66,7 @@ describe("path presence", () => {
     act(() => hello.forEach((l) => l({ type: "hello" })));
     await answered();
     expect(api).toHaveBeenCalledTimes(2);
-    expect(host.textContent).toBe("src/a.ts");
+    expect(host.textContent).toBe("file:src/a.ts");
   });
 
   it("keeps answers that came on a hello", async () => {
@@ -118,5 +118,46 @@ describe("path presence", () => {
     await answered();
     expect(api).toHaveBeenCalledTimes(2);
     expect(pathStat("mac", "/repo", "src/a.ts")?.kind).toBe("dir");
+  });
+});
+
+describe("device namespace paths (UX review D8)", () => {
+  it("recognizes POSIX and Windows device paths", () => {
+    expect(isDeviceNamespacePath("/dev/vda1")).toBe(true);
+    expect(isDeviceNamespacePath("/dev/null")).toBe(true);
+    expect(isDeviceNamespacePath("/dev")).toBe(true);
+    expect(isDeviceNamespacePath(String.raw`\\.\PhysicalDrive0`)).toBe(true);
+    expect(isDeviceNamespacePath("/home/me/report.md")).toBe(false);
+    expect(isDeviceNamespacePath("/development/notes.md")).toBe(false);
+  });
+
+  it("never links a device path even when an older node reports it as a file", () => {
+    expect(canLinkPath("/dev/vda1", { kind: "file" })).toBe(false);
+    expect(canLinkPath("/dev/vda1", { kind: "device" })).toBe(false);
+    expect(canLinkPath("/dev/vda1", { kind: "missing" })).toBe(false);
+    expect(canLinkPath("/home/me/a.ts", { kind: "file" })).toBe(true);
+    expect(canLinkPath("/home/me/folder", { kind: "dir" })).toBe(true);
+    expect(canLinkPath("/home/me/secret", { kind: "denied" })).toBe(true);
+    expect(canLinkPath("/home/me/gone", undefined)).toBe(false);
+  });
+
+  it("keeps directories under /dev linkable (e.g. /dev and /dev/shm)", () => {
+    expect(canLinkPath("/dev", { kind: "dir" })).toBe(true);
+    expect(canLinkPath("/dev/shm", { kind: "dir" })).toBe(true);
+    // A device node reported with the new kind is still not a link.
+    expect(canLinkPath("/dev/sda", { kind: "device" })).toBe(false);
+  });
+
+  it("keeps ordinary files under the /dev/shm tmpfs linkable while still blocking device nodes (round 2 finding 4)", () => {
+    // /dev/shm is the tmpfs shared-memory mount: a regular file there is openable like any other file,
+    // for both old and new nodes that report the correct "file" kind.
+    expect(canLinkPath("/dev/shm/out.log", { kind: "file" })).toBe(true);
+    expect(canLinkPath("/dev/shm/cache/data.bin", { kind: "file" })).toBe(true);
+    expect(canLinkPath("/dev/shm/out.log", { kind: "denied" })).toBe(true);
+    // A device node reported with the new kind stays blocked by the linkable-kind gate even under /dev/shm.
+    expect(canLinkPath("/dev/shm/fake-device", { kind: "device" })).toBe(false);
+    // The legacy prefix guard still covers device namespaces outside the tmpfs subtree.
+    expect(canLinkPath("/dev/vda1", { kind: "file" })).toBe(false);
+    expect(canLinkPath("/dev/null", { kind: "file" })).toBe(false);
   });
 });

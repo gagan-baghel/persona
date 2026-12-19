@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "replaces": [
+    "system_lost_tasks"
+  ],
+  "cases": [
+    {
+      "name": "system_lost_tasks",
+      "description": "助手所在电脑上的 Persona 重启，丢了后台任务：数出几个。",
+      "source": "server/internal/prompts/assistant/lost_tasks.md",
+      "input": {
+        "text": "⚠️ 运行你的 node 刚重启过（换了版本，或者这台电脑没有常驻 node、hub 重启连带停了它），这段对话里还在跑的后台任务 / 监控随进程一起停了：\n- npm test\n- 监控 CI\n还需要的就重新启动（命令可能只跑了一半，重跑前先看看输出）；不需要了就简短说一句，不用推送。"
+      },
+      "expected": {
+        "kind": "system",
+        "state": "lost_tasks",
+        "line": "助手所在电脑上的 Persona 重启过，2 个后台任务停了"
+      }
+    }
+  ]
+}

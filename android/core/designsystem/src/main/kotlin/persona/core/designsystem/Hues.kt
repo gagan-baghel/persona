@@ -60,3 +60,110 @@ fun PersonaPalette.hue(hue: JHue): StatusColors {
 
 /** A named colour, or the quiet ink when none (or one this app does not know). */
 fun PersonaPalette.hueOr(hue: JHue?, quiet: Color = ink2): Color = hue?.let { hue(it).dot } ?: quiet
+
+/**
+ * v3.5 Borderless Seamless Flat + 90/8/2 Semantic Color tokens shared across Glass, Brief, and Board
+ * for Intelligent Chat UI cards, UI v14 reactive primitives, and `--p-*` HTML sandbox injection.
+ */
+@androidx.compose.runtime.Immutable
+data class EditorialV35Palette(
+    val dark: Boolean,
+    val page: Color,
+    val card: Color,
+    val inset: Color,
+    val hover: Color,
+    val ink: Color,
+    val onInk: Color,
+    val ink2: Color,
+    val ink3: Color,
+    val border: Color,
+    val borderStrong: Color,
+    /** Muted Slate-Indigo: slider fill/thumb, Seg 1 cell_strip, active matrix wash base, `--p-accent`. */
+    val slateIndigo: Color,
+    /** Muted Slate-Indigo formula numerator ink. */
+    val slateFormula: Color,
+    /** Active matrix tile readout ink. */
+    val slateTileReadout: Color,
+    /** Borderless active matrix tile wash (8.5%-14.5% light / 12%-20% dark). */
+    val slateTileWash: Color,
+    /** Stronger borderless active matrix tile wash. */
+    val slateTileWashStrong: Color,
+    /** Warm Ochre-Sand: Seg 2 cell_strip (KV Cache), caution dot, `--p-orange`. */
+    val ochreSand: Color,
+    /** Warm Ochre-Sand formula denominator KV ink. */
+    val ochreFormula: Color,
+    /** Muted Botanical Teal-Sage: healthy status dot, Roofline fill bar, `--p-green`. */
+    val tealSage: Color,
+    /** Muted Botanical Teal-Sage formula result ink. */
+    val tealFormula: Color,
+    /** Subtle borderless formula result wash (9% light / 13% dark). */
+    val tealResultWash: Color,
+    /** Muted Terracotta: 1.5dp vertical Roofline ridge tick, plain ridge caption, danger dot, `--p-red`. */
+    val terracotta: Color,
+    /** Muted Iris: `--p-ai`. */
+    val iris: Color,
+    /** Subtle horizontal fraction rule ink. */
+    val fractionLine: Color,
+    /** Subtle borderless inactive matrix tile fill. */
+    val tileIdle: Color,
+)
+
+object EditorialV35 {
+    val Light = EditorialV35Palette(
+        dark = false,
+        page = rgb(0xFFFFFF),
+        card = rgb(0xF6F6F4),
+        inset = rgb(0xECECE8),
+        hover = rgb(0xE4E4DF),
+        ink = rgb(0x18181B),
+        onInk = rgb(0xFFFFFF),
+        ink2 = rgb(0x6E6E75),
+        ink3 = rgb(0x9A9AA2),
+        border = rgb(0xE6E6E2),
+        borderStrong = rgb(0xD6D6D0),
+        slateIndigo = rgb(0x3B6399),
+        slateFormula = rgb(0x33578A),
+        slateTileReadout = rgb(0x355786),
+        slateTileWash = rgb(0x3B6399).copy(alpha = 0.115f),
+        slateTileWashStrong = rgb(0x3B6399).copy(alpha = 0.145f),
+        ochreSand = rgb(0xC98A55),
+        ochreFormula = rgb(0x9F6634),
+        tealSage = rgb(0x397867),
+        tealFormula = rgb(0x2D6455),
+        tealResultWash = rgb(0x397867).copy(alpha = 0.09f),
+        terracotta = rgb(0xBF6550),
+        iris = rgb(0x6D62A6),
+        fractionLine = rgb(0x18181B).copy(alpha = 0.22f),
+        tileIdle = rgb(0xECECE8).copy(alpha = 0.72f),
+    )
+
+    val Dark = EditorialV35Palette(
+        dark = true,
+        page = rgb(0x0F0F11),
+        card = rgb(0x18181B),
+        inset = rgb(0x222226),
+        hover = rgb(0x2A2A2F),
+        ink = rgb(0xF0F0F2),
+        onInk = rgb(0x111113),
+        ink2 = rgb(0xA1A1AA),
+        ink3 = rgb(0x6C6C74),
+        border = rgb(0x27272B),
+        borderStrong = rgb(0x36363C),
+        slateIndigo = rgb(0x729AD1),
+        slateFormula = rgb(0x84A8DC),
+        slateTileReadout = rgb(0x98B8E3),
+        slateTileWash = rgb(0x729AD1).copy(alpha = 0.16f),
+        slateTileWashStrong = rgb(0x729AD1).copy(alpha = 0.20f),
+        ochreSand = rgb(0xD89F6E),
+        ochreFormula = rgb(0xE2B287),
+        tealSage = rgb(0x5DA590),
+        tealFormula = rgb(0x7AC0AB),
+        tealResultWash = rgb(0x5DA590).copy(alpha = 0.13f),
+        terracotta = rgb(0xDC8671),
+        iris = rgb(0x9C92D4),
+        fractionLine = rgb(0xF0F0F2).copy(alpha = 0.22f),
+        tileIdle = rgb(0x222226).copy(alpha = 0.72f),
+    )
+
+    fun of(dark: Boolean): EditorialV35Palette = if (dark) Dark else Light
+}

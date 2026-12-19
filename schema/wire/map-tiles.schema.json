@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "map-tiles.schema.json",
+  "title": "Map tiles",
+  "description": "The base map the apps draw under an extension's map component (UI version 12): raster tiles the extension manager fetches and keeps for them, so the apps only talk to their hub (#20774, docs/extensions/extensions.md \"Base map\"). GET /api/v1/map-tiles answers MapTiles.",
+  "x-out": {
+    "go": "server/internal/extwire/map_tiles_gen.go",
+    "ts": "web/src/lib/map-tiles-wire.ts"
+  },
+  "x-guard": ["swift", "kotlin", "arkts", "rust"],
+  "$defs": {
+    "MapTileCoords": {
+      "type": "string",
+      "enum": [
+        "wgs84",
+        "gcj02"
+      ],
+      "x-enum": "closed",
+      "description": "The coordinate system the tiles are drawn in: wgs84 (as the map component's own coordinates), or gcj02 (mainland China's shifted system, which AMap's tiles use there). On gcj02 tiles an app shifts the component's WGS-84 points inside China before drawing them."
+    },
+    "MapTiles": {
+      "type": "object",
+      "description": "The base map, or none: without tiles the apps draw the map without one, as before the base map existed. The hub's configuration decides it (manager.json map_tiles, docs/operations/config.md).",
+      "properties": {
+        "tiles": {
+          "type": "string",
+          "description": "The hub path of one 256 px tile with {z}, {x} and {y} in it (Web Mercator, the XYZ scheme: x from the antimeridian eastward, y from the north), ending in a version the tile source changes, so an app may keep a tile as long as its answer says. Absent: no base map."
+        },
+        "coords": {
+          "$ref": "#/$defs/MapTileCoords"
+        },
+        "attribution": {
+          "type": "string",
+          "description": "Who made the tiles, shown on the map while it has any, in the caller's language."
+        },
+        "min_zoom": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 22,
+          "description": "The lowest zoom with tiles: a view farther out draws none."
+        },
+        "max_zoom": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 22,
+          "description": "The highest zoom with tiles: a view closer in draws these enlarged."
+        }
+      }
+    }
+  }
+}

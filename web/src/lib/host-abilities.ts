@@ -30,6 +30,9 @@ export interface PaneAbilitiesDTO {
   close_tab?: boolean;
   git?: boolean;
   run_here?: boolean;
+  /** This host keeps the computer's home space (My terminals): `POST …/panes {home}` opens or reuses a shell there. Read
+   *  by the Terminal page only (lib/home-terminal.ts); an older node never says it. */
+  home_space?: boolean;
 }
 
 const NONE: HostAbilities = { rename: false, closePane: false, split: false, closeTab: false, git: false, runHere: false };

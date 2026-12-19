@@ -28,7 +28,7 @@ class AppleReadinessResultTests(readiness.AppleReadinessTests):
                 try:
                     result, calls = case.run_preparation(regression_only=True, **options)
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertEqual(len(calls), 3)
+                    self.assertEqual(len(calls), 3, result.stdout + result.stderr)
                     self.assertFalse((case.root / "regular-probe-started").exists())
                     self.assertFalse((case.root / "regular-suite-started").exists())
                 finally:

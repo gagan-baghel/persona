@@ -111,10 +111,9 @@ struct WorkflowCallCard: View {
         VStack(alignment: .leading, spacing: Theme.Space.xxs) {
             HStack(spacing: Theme.Space.s) {
                 WorkflowHead(run: run, onRail: WorkCardSlice.timeline)
-                ThemedIcon(Theme.Icon.disclosure)
+                DisclosureChevron(open: open)
                     .font(Theme.Font.labelStrong)
                     .foregroundStyle(.tertiary)
-                    .rotationEffect(.degrees(open ? 90 : 0))
             }
             WorkflowSubline(run: run, whole: open)
                 .padding(.leading, WorkflowMark.textLeading)

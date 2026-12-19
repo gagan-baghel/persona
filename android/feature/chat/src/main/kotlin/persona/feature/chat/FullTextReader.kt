@@ -61,10 +61,11 @@ private fun ReaderPages(snapshot: ReaderSnapshot, modifier: Modifier, title: Str
     var query by rememberSaveable { mutableStateOf("") }
     var onlyPage by rememberSaveable { mutableStateOf(true) }
     val searchPage = page.takeIf { onlyPage }
-    val matches by produceState(emptyList<ReaderRange>(), snapshot, query, searchPage) {
-        value = emptyList()
+    val search by produceState(ReaderSearch.EMPTY, snapshot, query, searchPage) {
+        value = ReaderSearch.EMPTY
         value = withContext(Dispatchers.Default) { snapshot.search(query, searchPage) }
     }
+    val matches = search.matches
     var selected by remember(query, searchPage) { mutableIntStateOf(-1) }
     var target by remember { mutableStateOf<ReaderRange?>(null) }
     val bounds = snapshot.pages[page]
@@ -116,7 +117,7 @@ private fun ReaderPages(snapshot: ReaderSnapshot, modifier: Modifier, title: Str
                         Modifier.padding(horizontal = pagePadding))
                     Row(Modifier.fillMaxWidth().padding(horizontal = pagePadding), verticalAlignment = Alignment.CenterVertically) {
                         JTextButton(stringResource(if (onlyPage) R.string.chat_reader_scope_page else R.string.chat_reader_scope_all), { onlyPage = !onlyPage; target = null })
-                        Text(if (query.isEmpty()) "" else if (matches.isEmpty()) stringResource(R.string.chat_reader_not_found) else "${(selected + 1).coerceAtLeast(0)}/${matches.size}",
+                        Text(if (query.isEmpty()) "" else if (matches.isEmpty()) stringResource(R.string.chat_reader_not_found) else "${(selected + 1).coerceAtLeast(0)}/${matches.size}${if (search.truncated) "+" else ""}",
                             Modifier.weight(1f), style = PersonaTheme.type.micro, color = palette.ink2, maxLines = 1)
                         JIconButton(PhIcons.CaretUp, stringResource(R.string.chat_reader_previous_match), { moveMatch(-1) }, enabled = matches.isNotEmpty())
                         JIconButton(PhIcons.CaretDown, stringResource(R.string.chat_reader_next_match), { moveMatch(1) }, enabled = matches.isNotEmpty())

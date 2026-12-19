@@ -6,14 +6,16 @@ enum TodosViewMode: String, CaseIterable {
     case list, calendar
 }
 
-/// How the to-dos list is grouped (#4352): by status section (the default), by knowledge-base project (#7077, the web's
-/// grouping by project), or by Pinned direction from the hub's direction tree, offered only by a hub that has one.
+/// How the to-dos list is grouped (#4352): by status section (the default), by the hub's due buckets (#19376, offered
+/// only while the list's board carries them), by knowledge-base project (#7077, the web's grouping by project), or by
+/// Pinned direction from the hub's direction tree, offered only by a hub that has one.
 enum TodosGrouping: String, CaseIterable {
-    case status, project, direction
+    case status, due, project, direction
 
     var title: String {
         switch self {
         case .status: String(localized: "Status")
+        case .due: String(localized: "Due Date [To-dos Grouping]")
         case .project: String(localized: "Project")
         case .direction: String(localized: "Directions")
         }
@@ -23,19 +25,26 @@ enum TodosGrouping: String, CaseIterable {
     var symbol: String {
         switch self {
         case .status: Theme.Icon.byState
+        case .due: Theme.Icon.dueDate
         case .project: Theme.Icon.space
         case .direction: Theme.Icon.pin
         }
     }
 
-    /// The grouping the list shows: the stored choice, but by status for Directions from a hub without the tree (an
-    /// older hub, or before it is read), whatever was chosen against another hub.
-    static func resolved(_ stored: TodosGrouping, hasTree: Bool) -> TodosGrouping {
-        stored == .direction && !hasTree ? .status : stored
+    /// The grouping the list shows: the stored choice, but by status for Directions from a hub without the tree, and
+    /// for By Due Date from a hub whose list has no due buckets (an older hub, or before the list is read), whatever was
+    /// chosen against another hub.
+    static func resolved(_ stored: TodosGrouping, hasTree: Bool, hasDue: Bool = false) -> TodosGrouping {
+        switch stored {
+        case .direction where !hasTree, .due where !hasDue: .status
+        default: stored
+        }
     }
 
-    /// What the Group By menu offers: Directions only with the hub's tree.
-    static func offered(hasTree: Bool) -> [TodosGrouping] { hasTree ? allCases : [.status, .project] }
+    /// What the Group By menu offers: By Due Date only with the hub's due buckets, Directions only with its tree.
+    static func offered(hasTree: Bool, hasDue: Bool = false) -> [TodosGrouping] {
+        allCases.filter { ($0 != .due || hasDue) && ($0 != .direction || hasTree) }
+    }
 }
 
 /// The top of the to-dos page: List | Calendar, and in the calendar Day | Week | Month; in the list, its grouping when
@@ -238,6 +247,18 @@ struct TodoCalendarView: View {
     /// A to-do's tick (#18857): given by the V1 list, whose tick has its own Undo and asks before stopping an Agent;
     /// nil marks it done or open again here with Undo in the toast, as the to-dos list's swipe does.
     var tick: ((TodoItem) -> Void)? = nil
+    /// The page's "+" taps: New To-Do due on the day shown, or over a day's card on its day (#21698; the page can't show
+    /// a sheet while the card is up).
+    var newToDo = 0
+    var scope = TodoScope.all
+    var onCreated: ((TodoItem) -> Void)? = nil
+    /// A page whose to-dos are not the to-dos store's (Personal To-dos, #24892): saves a moved one itself
+    /// (`TodoCalendarWrite`), makes a new one with its own sheet in place of `TodoQuickAddSheet` (a finger held on an
+    /// empty slot, the page's "+", a day's card's "+"), and has a day's card open one on its own page: the card closes
+    /// and `open` opens it. Nil for the to-dos page's calendars, which keep the store, the sheet and the card's page.
+    var host: TodoCalendarHost? = nil
+
+    private var visibleTodos: [TodoItem] { scope == .all ? todos : todos.filter(scope.matches) }
 
     @StoredValue("todos.calendar.showDone") private var showDone = true
     @StoredValue("todos.calendar.monthStyle") private var monthStyle = TodoCalendarMonthStyle.stacked
@@ -262,10 +283,23 @@ struct TodoCalendarView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Today's taps: the axis scrolls back to the moment even when today is already shown.
     @State private var todayTaps = 0
-    /// Where the day's or the week's axis is scrolled, shared by its pages (#18857): a day turned in keeps the hours.
-    @State private var axisY: CGFloat?
+    /// The time at the top of the day's or the week's axis, shared by its pages (#18857): a day turned in keeps the
+    /// hours (a time, as each day folds its own empty hours, #27122).
+    @State private var axisAt: Double?
     /// The day level last shown, a day or a few days (a week on an iPad): what a day picked in the month opens in.
     @StoredValue("todos.calendar.dayLevel") private var dayLevel = TodoCalendarMode.day
+    /// A phone's month, Stacked and Compact (#21698): a day tapped opens its card, which lists it whole.
+    @State private var cardShown = false
+    @State private var card = CalendarDayPick(day: .now)
+    @State private var cardDetent: PresentationDetent = .medium
+    /// The card's top in the window at half height, measured once it is up: the months keep the picked week above it.
+    @State private var cardTop: CGFloat?
+    /// An Agent opened from a to-do's page in the card: opened once the card has gone.
+    @State private var cardAgent: SessionKey?
+    /// A to-do tapped in the card of a page that opens it on its own page (`host`): opened once the card has gone.
+    @State private var cardTodo: String?
+    /// The page's "+" with the card up: New To-Do over it.
+    @State private var cardAdding: TodoCalendarSlot?
     #if DEBUG
     /// The `-openRescheduleTitled` sheet came up (then it isn't asked for again).
     @State private var debugRescheduleShown = false
@@ -297,6 +331,8 @@ struct TodoCalendarView: View {
         }
         .onChange(of: mode, initial: true) { _, mode in
             if mode == .day || mode == .week { dayLevel = mode }
+            // the card is the month's
+            if mode != .month { cardShown = false }
         }
         #if DEBUG
         // `-calendarStartsAt day|week|month|year`: the UI tests' first level, as if picked (not the argument domain's
@@ -309,10 +345,26 @@ struct TodoCalendarView: View {
                 monthStyle = style
             }
             if let level = UserDefaults.standard.string(forKey: "calendarStartsAt").flatMap(TodoCalendarMode.init) { mode = level }
+            // `-calendarOpensDayCard YES`: today's card up at full height (screenshots of its order, #26076)
+            if UserDefaults.standard.bool(forKey: "calendarOpensDayCard") {
+                cardDetent = .large
+                showCard(CalendarDayPick(day: Date()))
+            }
         }
         #endif
         .sheet(item: $adding) { slot in
-            TodoQuickAddSheet(slot: slot)
+            if let host { host.newToDo(slot) } else { TodoQuickAddSheet(slot: slot, onCreated: onCreated) }
+        }
+        .sheet(isPresented: $cardShown, onDismiss: cardGone) {
+            dayCard
+        }
+        .onChange(of: newToDo) {
+            if cardShown { cardAdding = TodoCalendarSlot(day: card.day, time: nil) } else { adding = TodoCalendarSlot(day: anchor, time: nil) }
+        }
+        // another assistant made current: the to-dos are its now, and one being written was the one before's
+        .onChange(of: AppModel.shared.assistantSwitches) {
+            adding = nil
+            cardShown = false
         }
         .sheet(item: $shownEvent) { event in
             CalendarEventSheet(event: event)
@@ -329,7 +381,7 @@ struct TodoCalendarView: View {
             if showEvents { calendarChanges += 1 }
         }
         .sheet(item: $rescheduling) { todo in
-            TodoRescheduleSheet(todo: todo)
+            TodoRescheduleSheet(todo: todo, write: host?.write)
                 #if DEBUG
                 .onAppear {
                     debugRescheduleShown = true
@@ -367,7 +419,7 @@ struct TodoCalendarView: View {
     /// The entries of what is shown and of the pages either side: for a day or a few days the weeks around (the strip
     /// turns a week), for a month the months around, for a year the years around.
     private var entries: [CalendarEntry] {
-        let source = TodoEntrySource(todos: todos, state: state ?? sessionState, showDone: showDone)
+        let source = TodoEntrySource(todos: visibleTodos, state: state ?? sessionState, showDone: showDone)
         let range = shownRange
         let todos = source.entries(in: range, calendar: calendar, now: .now)
         // the phone's events (#18857), read for this range in `.task` (a mode or day changed meanwhile: the ones in it)
@@ -375,7 +427,11 @@ struct TodoCalendarView: View {
         return todos + phoneEvents.filter { $0.start < range.end && ($0.end ?? $0.start) > range.start }
     }
 
-    private var shownRange: DateInterval {
+    private var shownRange: DateInterval { Self.shownRange(mode, anchor: anchor, calendar: calendar) }
+
+    /// What a calendar at `mode` around `anchor` draws, the pages either side included: what a page that reads its
+    /// to-dos by dates reads (Personal To-dos, #24892).
+    static func shownRange(_ mode: TodoCalendarMode, anchor: Date, calendar: Calendar = TodoCalendar.userCalendar) -> DateInterval {
         let unit: TodoCalendarMode = mode == .day ? .week : mode
         let pages = switch mode {
         case .year: TodoCalendarYear.around
@@ -422,7 +478,7 @@ struct TodoCalendarView: View {
                     TodoCalendarTimeline(
                         days: [day], entries: TodoCalendar.on(day, entries, calendar: calendar),
                         narrow: false, showsDayHeader: false, open: openEntry, pickDay: { go(to: $0) }, add: addAt,
-                        moves: moves, tick: tickEntry, refocus: todayTaps, axisY: $axisY, leads: i == 0,
+                        moves: moves, tick: tickEntry, refocus: todayTaps, axisAt: $axisAt, leads: i == 0,
                         holdPage: { pageHeld = $0 })
                 }
             }
@@ -439,20 +495,80 @@ struct TodoCalendarView: View {
                     TodoCalendarTimeline(
                         days: TodoCalendar.days(.week, anchor: around, calendar: calendar, compact: compact), entries: entries,
                         narrow: false, showsDayHeader: true, open: openEntry, pickDay: { show(.day, $0) }, add: addAt,
-                        moves: moves, tick: tickEntry, refocus: todayTaps, axisY: $axisY, leads: i == 0,
+                        moves: moves, tick: tickEntry, refocus: todayTaps, axisAt: $axisAt, leads: i == 0,
                         holdPage: { pageHeld = $0 })
                 }
             }
             .padding(.top, Theme.Space.s)
         case .month:
+            // a phone's Stacked and Compact open a day's card (#21698); an iPad's month opens its day level
             TodoCalendarMonth(anchor: anchor, entries: entries, wide: wide, style: monthStyle, refocus: todayTaps,
                               open: openEntry, pickDay: { day, place in
-                                  if monthStyle == .list { go(to: day) } else { zoomIn(dayLevel, day, from: place) }
-                              }, shown: { monthInSight = $0 }, tick: tickEntry, moves: moves)
+                                  if monthStyle == .list { go(to: day) } else if wide { zoomIn(dayLevel, day, from: place) } else {
+                                      showCard(CalendarDayPick(day: day, place: place))
+                                  }
+                              }, shown: { monthInSight = $0 }, tick: tickEntry, moves: moves,
+                              picked: cardShown ? card.day : nil,
+                              pickLine: wide ? nil : { day, e in
+                                  showCard(CalendarDayPick(day: day, focus: e.id,
+                                                           place: zoom.place(of: day, inMonthStyle: monthStyle, calendar: calendar)))
+                              },
+                              cover: cardShown && cardDetent == .medium ? cardTop : nil)
                 .padding(.top, Theme.Space.s)
         case .year:
             TodoCalendarYear(anchor: anchor, entries: entries, refocus: todayTaps) { month, place in zoomIn(.month, month, from: place) }
         }
+    }
+
+    // MARK: A day's card (#21698)
+
+    /// The card of a day of a phone's month: half the screen, the months above it still scrolled and tapped (another
+    /// day changes what it lists), dragged up to the whole screen, down to close.
+    private var dayCard: some View {
+        TodoCalendarDayCard(
+            day: card.day, entries: TodoCalendar.on(card.day, entries, calendar: calendar).sorted(by: TodoCalendar.cardOrder),
+            todos: todos, focus: card.focus,
+            tick: tickEntry, reschedules: moves != nil, host: host,
+            openOutside: host == nil ? nil : { id in
+                cardTodo = id
+                cardShown = false
+            },
+            showDay: {
+                let picked = card
+                cardShown = false
+                zoomIn(dayLevel, picked.day, from: picked.place)
+            },
+            close: { cardShown = false },
+            onOpenAgent: { key in
+                cardAgent = key
+                cardShown = false
+            },
+            detent: $cardDetent, adding: $cardAdding, onCreated: onCreated,
+            top: { y in if cardTop == nil, cardDetent == .medium { cardTop = y } })
+        .presentationDetents([.medium, .large], selection: $cardDetent)
+        .presentationDragIndicator(.visible)
+        .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        .presentationContentInteraction(.resizes)
+    }
+
+    /// A day tapped in a phone's month, or one of its lines: its card, open already or rising.
+    private func showCard(_ pick: CalendarDayPick) {
+        card = pick
+        cardShown = true
+    }
+
+    /// The card has gone: at half height again next time, measured again; an Agent opened in it opens now, and a
+    /// to-do a page opens on its own page (`host`).
+    private func cardGone() {
+        cardDetent = .medium
+        cardTop = nil
+        if let id = cardTodo {
+            cardTodo = nil
+            open(id)
+        }
+        guard let key = cardAgent else { return }
+        cardAgent = nil
+        openTodoAgentChat(key, in: AppModel.shared, push: nil)
     }
 
     private func openEntry(_ entry: CalendarEntry) {
@@ -479,11 +595,16 @@ struct TodoCalendarView: View {
         return CalendarMoves(
             drop: { entry, drop in
                 guard case .todo(let id) = entry.source, TodoCalendar.moves(entry, to: drop, calendar: calendar) else { return }
-                TodoCalendarMove.save(id, to: TodoCalendar.due(drop, calendar: calendar))
+                let due = TodoCalendar.due(drop, calendar: calendar)
+                if let host, let todo = todos.first(where: { $0.id == id }) {
+                    TodoCalendarMove.save(todo, to: due, write: host.write)
+                } else {
+                    TodoCalendarMove.save(id, to: due)
+                }
             },
             reschedule: { entry in
                 guard case .todo(let id) = entry.source else { return }
-                rescheduling = TodoStore.shared.todo(id: id)
+                rescheduling = host == nil ? TodoStore.shared.todo(id: id) : todos.first { $0.id == id }
             },
             carrying: { carrying = $0 })
         #else
@@ -617,7 +738,7 @@ struct TodoCalendarView: View {
     // MARK: Without a due date
 
     @ViewBuilder private var undatedBar: some View {
-        let count = TodoCalendar.undatedCount(todos, calendar: calendar)
+        let count = TodoCalendar.undatedCount(visibleTodos, calendar: calendar)
         if count > 0 {
             Button(action: showList) {
                 HStack(spacing: Theme.Space.sm) {
@@ -647,9 +768,19 @@ struct TodoCalendarView: View {
     }
 }
 
+/// A page's own ways with the calendar's to-dos (`TodoCalendarView.host`), for to-dos that are not the to-dos
+/// store's: Personal To-dos (#24892).
+struct TodoCalendarHost {
+    /// Saves a moved to-do's due date (`TodoCalendarWrite`).
+    var write: TodoCalendarWrite
+    /// The sheet that makes a new to-do due at a slot.
+    var newToDo: (TodoCalendarSlot) -> AnyView
+}
+
 /// A new to-do made on the calendar: due where it was tapped (a moment, or the day), a title to type; the rest is set
 /// on its page.
 struct TodoQuickAddSheet: View {
+    var onCreated: ((TodoItem) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var store = TodoStore.shared
     var slot: TodoCalendarSlot
@@ -660,8 +791,9 @@ struct TodoQuickAddSheet: View {
     @State private var saving = false
     @FocusState private var typing: Bool
 
-    init(slot: TodoCalendarSlot) {
+    init(slot: TodoCalendarSlot, onCreated: ((TodoItem) -> Void)? = nil) {
         self.slot = slot
+        self.onCreated = onCreated
         _allDay = State(initialValue: slot.time == nil)
         _due = State(initialValue: slot.time ?? Calendar.current.date(bySettingHour: TodoCalendar.morning + 1, minute: 0, second: 0, of: slot.day) ?? slot.day)
     }
@@ -709,8 +841,9 @@ struct TodoQuickAddSheet: View {
         // The sheet closes only once the to-do is saved: a failed save keeps what was typed.
         Task {
             do {
-                _ = try await store.create(title: trimmed, due: when)
+                let todo = try await store.create(title: trimmed, due: when)
                 dismiss()
+                onCreated?(todo)
             } catch {
                 saving = false
                 AppModel.shared.show(error)

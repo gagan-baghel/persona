@@ -1,4 +1,5 @@
 import SwiftUI
+import PersonaWire
 
 #if os(iOS)
 /// Search over the whole window, the open iPhone Duo's (#3705), as ChatGPT's there: the field at the window's foot, over
@@ -26,6 +27,12 @@ struct AssistantFullSearch: View {
     @FocusState private var focused: Bool
     /// What was said in the chats, found by the manager (#6284): merged into the title / last-message matches.
     @State private var chatSearch: AssistantChatSearch? // made on the first query (P3: no work in the initial value)
+    @State private var rankedAgents: RankedAgents?
+
+    private struct RankedAgents {
+        var query: String
+        var rowsByGroup: [String: [Session]]
+    }
 
     /// `query`: words to start with (the To-dos list's "Search Chats for …"); none from anywhere else.
     init(scope: Scope = .chats, query: String = "", open: @escaping (SessionKey) -> Void, onOpenAgent: ((SessionKey) -> Void)? = nil) {
@@ -43,21 +50,41 @@ struct AssistantFullSearch: View {
         return AssistantSearchMerge.rows(local: local, answer: answer, known: model.assistantConversations + model.archivedConversations)
     }
 
-    /// The Agents found (a list of agents, `AllSessionsReadersTests`): every Agent's chat but sub-agents' and archived
-    /// ones, by the words in their title, what they were asked, their last words, folder, branch and machine
-    /// (`Session.matchesScope(.all)`, the Agents list's search); the latest first. With no words, the latest.
+    private var agentQuery: String { scope == .agents ? AssistantChatSearch.trimmed(query) : "" }
+    private var chatQuery: String { scope == .chats ? query : "" }
+
+    /// Hub-ranked matches may include history absent from the local list. Recents and a hub's results while its search
+    /// is unavailable or pending come from the active rows already on the phone.
     private var agentHits: [Session] {
+        let ranked = rankedAgents?.query == agentQuery ? rankedAgents?.rowsByGroup ?? [:] : [:]
+        let remote = model.groupIDs.flatMap { ranked[$0] ?? [] }
         let terms = AgentParsedQuery.parse(query).terms
-        return model.allSessions
-            .filter { !$0.assistant && $0.isSubagent != true && $0.archived != true && (terms.isEmpty || $0.matchesScope(.all, terms: terms)) }
+        let local = model.allSessions
+            .filter { ranked[$0.group] == nil && !$0.assistant && $0.isSubagent != true && $0.archived != true
+                && (terms.isEmpty || $0.matchesScope(.all, terms: terms)) }
             .sorted { $0.sortDate > $1.sortDate }
-            .prefix(Self.agentsShown).map { $0 }
+        return Array((remote + local).prefix(Self.agentsShown))
+    }
+
+    private func searchAgents(_ query: String) async {
+        rankedAgents = nil
+        guard !query.isEmpty else { return }
+        try? await Task.sleep(for: AssistantChatSearch.settle)
+        guard !Task.isCancelled else { return }
+        let clients = model.groupIDs.compactMap { model.api($0) }
+        await HubFanOut.run(clients, fetch: { try await $0.searchAgentSessions(query, limit: Self.agentsShown) }) { client, result in
+            guard !Task.isCancelled, case .success(let rows?) = result else { return }
+            var matches = rankedAgents ?? RankedAgents(query: query, rowsByGroup: [:])
+            matches.rowsByGroup[client.group] = rows
+            rankedAgents = matches
+        }
     }
 
     /// How many Agents it lists at most: the latest, a screen or two.
-    private static let agentsShown = 50
+    nonisolated private static let agentsShown = 50
 
     var body: some View {
+        let agents = scope == .agents ? agentHits : []
         List {
             switch scope {
             case .chats:
@@ -69,7 +96,6 @@ struct AssistantFullSearch: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
             case .agents:
-                let agents = agentHits
                 Section {
                     ForEach(agents) { agentRow($0) }
                 } header: {
@@ -84,7 +110,7 @@ struct AssistantFullSearch: View {
         .scrollDismissesKeyboard(.interactively)
         .accessibilityIdentifier("full-search") // the list's own: on the whole page it named the bar's field and × too
         .overlay {
-            if !query.isEmpty, scope == .chats ? hits.isEmpty : agentHits.isEmpty {
+            if !query.isEmpty, scope == .chats ? hits.isEmpty : agents.isEmpty {
                 VStack(spacing: Theme.Space.sm) {
                     ThemedIcon(Theme.Icon.search).font(Theme.Font.title).foregroundStyle(.tertiary)
                     Text("No Results for “\(query)”").font(Theme.Font.secondary).foregroundStyle(.secondary)
@@ -98,10 +124,11 @@ struct AssistantFullSearch: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { bar }
         .background(Theme.pageBackground.ignoresSafeArea())
         .onAppear { focused = true }
-        .onChange(of: query, initial: true) { _, q in
+        .onChange(of: chatQuery, initial: true) { _, q in
             if chatSearch == nil, !q.isEmpty { chatSearch = AssistantChatSearch() }
             chatSearch?.search(q, api: model.api, on: model.features(model.hub?.group ?? "").contains(AssistantChatSearch.feature))
         }
+        .task(id: agentQuery) { await searchAgents(agentQuery) }
         .accessibilityAction(.escape) { dismiss() } // VoiceOver's scrub, as on a sheet
     }
 
@@ -174,7 +201,10 @@ struct AssistantFullSearch: View {
             HStack(spacing: Theme.Space.m) {
                 SessionAvatar(machine: machine, state: s.countedState, size: Theme.Size.tapTarget)
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                    Text(title).font(Theme.Font.body).foregroundStyle(Color.primary).lineLimit(1)
+                    HStack(spacing: Theme.Space.xs) {
+                        Text(title).font(Theme.Font.body).foregroundStyle(Color.primary).lineLimit(1)
+                        if s.isArchivedAgent { Chip(text: String(localized: "Archived"), compact: true) }
+                    }
                     Group {
                         if let snippet, snippet.role != .title {
                             Text(snippet.before) + Text(snippet.match).bold() + Text(snippet.after)

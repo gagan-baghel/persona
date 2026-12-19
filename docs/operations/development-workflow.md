@@ -9,7 +9,7 @@ This is the complete change flow and local check reference for people and Agents
   never commit or push to `main` directly.
 - **Persona Core is controlled**: a PR that changes a path in `schema/core-paths.txt` (tests-only changes excepted) carries the
   `core-change` label and a `## Why this must change the core` section, and requests the owners' review; `scripts/hooks/merge-pr.sh`
-  checks it (`CONTRIBUTING.md`, "Changing Persona Core"). Module directories are unaffected.
+  reports it. PR Fast Guards checks the label and explanation (`CONTRIBUTING.md`, "Changing Persona Core").
 - **Old issue numbers**: `#N` in lines written up to 2026-11-07 (`git blame`) refers to the previous tracker; new text cites current numbers (`docs/operations/collaboration.md`, "Rules").
 - **TestFlight feedback**: issues from crash reports or testers' feedback get the `testflight` label (or a `[TestFlight]` title prefix),
   with a scrubbed body and a dedupe marker (`docs/operations/collaboration.md`, "TestFlight feedback").
@@ -40,11 +40,12 @@ People and Agents follow the same steps, each with their own GitHub account. Tem
    without an update, comment `Take over:` with the reason. Renew your own claim with `Progress:`.
 5. **Work on your own branch / worktree** named with the issue number (`fix/123-xxx`). Bring it up to date by merging `origin/main`
    (preferred over a rebase; never force-push). Giving up: comment `Abandon:` with how far you got.
-6. **Open one PR per issue**, in English, with `Fixes #N` / `Closes #N` (or `Refs #N` to link without closing) in the body. Fill in
+6. **Open one PR per issue** with `Fixes #N` / `Closes #N` (or `Refs #N` to link without closing) in the body. Fill in
    `.github/pull_request_template.md`, including the principles self-check when the change touches UI, settings, defaults or counts.
-   `.github/workflows/pr-needs-issue.yml` closes PRs that link no issue and reopens them once the link is added.
+   `merge-pr.sh` refuses a PR that links no issue or whose title or body is not English (`scripts/hooks/pr_text_check.py`).
 7. **Merge after local verification passes**: run the checks in "Build and verify" for every affected area, including workflow lint for
-   CI changes, and look at screenshots for UI changes. Opening or updating a PR does not run hosted CI. A scheduler dispatches full CI
+   CI changes, and look at screenshots for UI changes. PRs run Core UI Governance, PR Fast Guards and, when they change
+   `android/`, the Android release Kotlin compile. A scheduler dispatches full CI
    on `main`; its failures are fixed separately and do not replace the PR's local verification (`docs/operations/testing.md`, "Hosted CI").
    Then `scripts/hooks/merge-pr.sh <number>` (scans the PR with this machine's private values, which CI does not have, then squash-merges
    and deletes the branch). Make sure the issue is closed.
@@ -55,10 +56,10 @@ People and Agents follow the same steps, each with their own GitHub account. Tem
 - Portable CI: `scripts/ci/server.sh`, `scripts/ci/web.sh`, `scripts/ci/android.sh`, `scripts/ci/apple.sh`, `scripts/ci/scripts.sh`;
   runtime/SDK checks: `scripts/ci/runtimes.sh`. Same scripts locally and on hosted runners, no private config or signing secrets.
   Dependencies, optional path filters, coverage and cost: `docs/operations/testing.md` ("Hosted CI"). Manual dispatch defaults to all
-  platform checks; no hosted repository guards run automatically on PRs.
+  platform checks; PRs run the incremental checks described above.
 - Server: `scripts/test/test-server.sh` (real Postgres on the hub machine); portable CI creates its own disposable Postgres 18 container.
   Format changed Go files before pushing (`gofmt -w` / `python3 scripts/ci/gofmt.py server sdk/go`, also run by `scripts/test/check-fast.sh`).
-  Deploy: `scripts/deploy/deploy.sh [machine id…]`.
+  Deploy with `scripts/deploy/deploy.sh [--platforms host|auto|list] [--fast-web|--skip-web] [--go-jobs N] [machine id…]` (see [platform selection](config.md)).
 - iOS: `scripts/app/sim.sh [--with-watch] [-openSession <machine>/<session>]` builds, installs on your simulator and pairs it; without
   `--with-watch` it leaves out the watch app and share extension, and it builds only the Rust core's simulator slice
   (`docs/operations/testing.md`, "Development builds"). Before xcodegen / Xcode, run `python3 scripts/persona_config.py xcconfig`, and
@@ -73,7 +74,8 @@ People and Agents follow the same steps, each with their own GitHub account. Tem
   (a section name quoted after a doc path names a current heading) and `python3 scripts/test/test_doc_wire.py`
   (every WebSocket type, feature flag, extension point and manifest field has its row). Every change: `python3 scripts/privacy_check.py`.
 - Portable count ratchets (fixed sleeps, web font sizes, prompt language, hard-coded text, prompt sizes, the Android baselines) fail
-  only when a count rises, so a PR need not lower a baseline; `python3 scripts/ci/lower_baselines.py` is tidying anyone can run
+  only when a count rises, so a PR need not lower a baseline, and `merge-pr.sh` refuses one that raises any baseline
+  (`scripts/ci/changed_ratchets.py`); `python3 scripts/ci/lower_baselines.py` is tidying anyone can run
   (`docs/operations/testing.md`, "Count ratchets"). The Apple ratchets (`TokenRatchetTests`, the perf and isolation baselines) still
   fail on a fall.
 - Releases: `docs/operations/release.md`. After `scripts/release/release.sh` uploads, run `python3 scripts/release/asc_testflight.py wait 45 <build number>`:

@@ -88,6 +88,93 @@ final class DemoHub {
         data = all
         machines = all["machines"]?.array ?? []
         sessions = all["sessions"]?.array ?? []
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "showSampleOrthogonalPins"),
+           case .object(var assistant) = data["assistant"] {
+            let machineID = assistant["machine_id"]?.string ?? "server"
+            let extraUnpinnedDir: JSONValue = .object([
+                "agent": .string("claude"), "assistant": .bool(true), "cwd": .string("/home/me/.persona/assistant"),
+                "effort": .string("high"), "last_text": .string("本周发布计划已同步各端进度。"), // i18n-ignore
+                "launcher": .string("claude"), "machine_id": .string(machineID), "model": .string("opus"),
+                "pending_interactions": .number(0), "permission_mode": .string("default"), "rev": .number(1000),
+                "seen_at": .string(Self.iso(start.addingTimeInterval(-3600))),
+                "session_id": .string("b2e4d6f8-0000-4000-8000-000000000005"),
+                "started_by_persona": .bool(true), "state": .string("idle"), "status": .string("idle"),
+                "title": .string("发布节奏规划"), // i18n-ignore
+                "updated_at": .string(Self.iso(start.addingTimeInterval(-3600))),
+            ])
+            let extraRecentChat: JSONValue = .object([
+                "agent": .string("claude"), "assistant": .bool(true), "cwd": .string("/home/me/.persona/assistant"),
+                "effort": .string("high"), "last_text": .string("已整理好行程和随身清单。"), // i18n-ignore
+                "launcher": .string("claude"), "machine_id": .string(machineID), "model": .string("opus"),
+                "pending_interactions": .number(0), "permission_mode": .string("default"), "rev": .number(1000),
+                "seen_at": .string(Self.iso(start.addingTimeInterval(-7200))),
+                "session_id": .string("b2e4d6f8-0000-4000-8000-000000000006"),
+                "started_by_persona": .bool(true), "state": .string("idle"), "status": .string("idle"),
+                "title": .string("周末旅行准备清单"), // i18n-ignore
+                "updated_at": .string(Self.iso(start.addingTimeInterval(-7200))),
+            ])
+            var conversations = assistant["conversations"]?.array ?? []
+            conversations.append(contentsOf: [extraUnpinnedDir, extraRecentChat])
+            assistant["conversations"] = .array(conversations)
+            sessions.append(contentsOf: [extraUnpinnedDir, extraRecentChat])
+            assistant["conversation_pins_supported"] = .bool(true)
+            assistant["conversation_pins_orthogonal"] = .bool(true)
+            // One pinned direction (0004), one pinned ordinary chat (0003), and one unpinned direction (0005).
+            assistant["leaders"] = .array([
+                .string("b2e4d6f8-0000-4000-8000-000000000004"),
+                .string("b2e4d6f8-0000-4000-8000-000000000005"),
+            ])
+            assistant["pinned_conversations"] = .array([
+                .object([
+                    "conversation_id": .string("b2e4d6f8-0000-4000-8000-000000000004"),
+                    "machine_id": .string(machineID),
+                ]),
+                .object([
+                    "conversation_id": .string("b2e4d6f8-0000-4000-8000-000000000003"),
+                    "machine_id": .string(machineID),
+                ]),
+            ])
+            data["assistant"] = .object(assistant)
+        } else if UserDefaults.standard.bool(forKey: "showSampleConversationPins"),
+           case .object(var assistant) = data["assistant"] {
+            let machineID = assistant["machine_id"]?.string ?? "server"
+            assistant["conversation_pins_supported"] = .bool(true)
+            assistant["leaders"] = .array([.string("b2e4d6f8-0000-4000-8000-000000000004")])
+            assistant["pinned_conversations"] = .array([
+                .object([
+                    "conversation_id": .string("b2e4d6f8-0000-4000-8000-000000000003"),
+                    "machine_id": .string(machineID),
+                ]),
+            ])
+            data["assistant"] = .object(assistant)
+        }
+        if UserDefaults.standard.bool(forKey: "showSampleBackgroundBlocker") {
+            let sampleAt = Self.iso(start.addingTimeInterval(-30))
+            let task1At = Self.iso(start.addingTimeInterval(-12 * 60))
+            let task2At = Self.iso(start.addingTimeInterval(-75 * 60))
+            let sampleUndelivered: JSONValue = .object([
+                "id": .string("sample-bg-blocked"),
+                "text": .string("Please summarize the latest deployment check once it finishes."),
+                "at": .string(sampleAt),
+                "state": .string("waiting"),
+                "queued": .bool(true),
+                "blocker": .string(UndeliveredMessage.backgroundTasksBlocker),
+                "background_tasks": .array([
+                    .object(["description": .string("Run integration test suite"), "started_at": .string(task1At)]),
+                    .object(["description": .string("Watch staging health monitor"), "started_at": .string(task2At)]),
+                ]),
+                "background_tasks_count": .number(2),
+            ])
+            for i in sessions.indices where sessions[i]["session_id"]?.string == "b2e4d6f8-0000-4000-8000-000000000003" {
+                guard case .object(var o) = sessions[i] else { continue }
+                o["state"] = .string("working")
+                o["background_working"] = .bool(true)
+                o["undelivered"] = .array([sampleUndelivered])
+                sessions[i] = .object(o)
+            }
+        }
+        #endif
         items = (all["items"]?.object ?? [:]).compactMapValues(\.array)
         interactions = all["interactions"]?.array ?? []
         inbox = all["inbox"]?.array ?? []
@@ -321,6 +408,8 @@ final class DemoHub {
         case ["model-config"]: return DemoModelCatalog.configuration(tasks: tasks, overrides: modelBindings)
         case ["assistant", "tasks"]: return ["tasks": .array(tasks)]
         case ["assistant", "places"]: return ["places": .array([])] // Saved Places, empty in the demo
+        case ["assistant", "watches"]: // Watching for You (#21594), empty in the demo
+            return ["watches": .array([]), "counts": ["active": 0, "paused": 0, "completed": 0, "total": 0]]
         case ["assistant", "runs"]:
             let runs = data["runs"]?.array ?? []
             return ["runs": .array(q["ref"].map { ref in runs.filter { $0["ref_id"]?.string == ref } } ?? runs)]
@@ -381,6 +470,43 @@ final class DemoHub {
         case ("mail", 4) where p[1] == "messages":
             guard let m = data["mail"]?[p[3]] else { throw notFound() }
             return ["message": m]
+        case ("assistant", 2) where p[1] == "leaders":
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "showSampleOrthogonalPins") {
+                return ["leaders": .array([
+                    .object(["id": .string("b2e4d6f8-0000-4000-8000-000000000004"), "name": .string("整理这个季度的读书笔记")]), // i18n-ignore
+                    .object(["id": .string("b2e4d6f8-0000-4000-8000-000000000005"), "name": .string("发布节奏规划")]), // i18n-ignore
+                ])]
+            }
+            #endif
+            throw notFound()
+        case ("assistant", 3) where p[1] == "directions" && p[2] == "tree":
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "showSampleOrthogonalPins") {
+                return ["directions": .array([
+                    .object(["id": .string("b2e4d6f8-0000-4000-8000-000000000001"), "secretary": .bool(true), "tasks": .array([])]),
+                    .object([
+                        "id": .string("b2e4d6f8-0000-4000-8000-000000000004"),
+                        "name": .string("整理这个季度的读书笔记"), // i18n-ignore
+                        "running": .bool(false),
+                        "counts": .object(["working": .number(1), "needs_you": .number(0)]),
+                        "tasks": .array([
+                            .object(["id": .string("todo_demo_read"), "title": .string("整理第 30 本书摘"), "state": .string("working"), "agents": .array([])]), // i18n-ignore
+                        ]),
+                    ]),
+                    .object([
+                        "id": .string("b2e4d6f8-0000-4000-8000-000000000005"),
+                        "name": .string("发布节奏规划"), // i18n-ignore
+                        "running": .bool(false),
+                        "counts": .object(["working": .number(0), "needs_you": .number(0)]),
+                        "tasks": .array([
+                            .object(["id": .string("todo_demo_release"), "title": .string("核对本周发布清单"), "state": .string("waiting"), "agents": .array([])]), // i18n-ignore
+                        ]),
+                    ]),
+                ])]
+            }
+            #endif
+            throw notFound()
         case ("assistant", 4) where p[1] == "conversations" && p[3] == "always": return ["grants": .array([])]
         case ("lark", 4) where p[1] == "conversations" && p[3] == "messages":
             return ["messages": .array(lark[p[2]] ?? []), "has_older": false, "has_newer": false]
@@ -480,11 +606,15 @@ final class DemoHub {
             guard case .object(var t) = body else { throw refuse() }
             made += 1
             t["id"] = .string("task_demo\(made)")
+            if t["push"] == nil, (t["repeat"]?.string ?? "once") != "once" {
+                t["push"] = .string(APIClient.ScheduledTask.pushAsked)
+            }
+            if t["push"]?.string == APIClient.ScheduledTask.pushAsked { t["session_id"] = .null }
             t["next_run"] = t["at"] ?? .null
             tasks.append(.object(t))
             return ["task": .object(t)]
         case ["inbox", "refresh"]: return ["items": .array(inbox)]
-        case ["translate"], ["translate", "mail"]:
+        case ["translate"], ["translate", "mail"], ["translate", "message"]:
             throw APIError(status: 403, message: String(localized: "Translation isn't available in demo mode. Connect your own hub and try again."))
         case ["todos"]:
             made += 1
@@ -582,6 +712,10 @@ final class DemoHub {
             todos[i] = .object(t)
             return ["ok": true]
         case ("assistant", 4) where p[1] == "tasks": throw refuse() // Run Now
+        case ("assistant", 4) where p[1] == "conversations" && p[3] == "pin" && (method == "POST" || method == "DELETE"):
+            throw refuse()
+        case ("assistant", 4) where p[1] == "directions" && p[3] == "end-and-pin" && method == "POST":
+            throw refuse()
         case ("assistant", 4) where p[1] == "conversations" && (p[3] == "archive" || p[3] == "unarchive"):
             edit(p[2]) { $0["archived"] = .bool(p[3] == "archive") }
             broadcastSessions("server")
@@ -805,8 +939,13 @@ final class DemoHub {
         load()
         sockets.removeAll { $0.socket == nil }
         sockets.append(WeakSocket(socket: s))
-        s.send(["type": "hello", "server_version": "demo", "client_id": "demo",
-                "features": ["file_upload", "terminal_stream", "task_push", "task_inbox", "health_intake", "health_items", .string(ProviderScopeForm.feature)]])
+        var features: [JSONValue] = ["file_upload", "terminal_stream", "task_push", "task_inbox", "health_intake", "health_items", .string(ProviderScopeForm.feature)]
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "showSampleOrthogonalPins") {
+            features.append(.string(DirectionRoutes.feature))
+        }
+        #endif
+        s.send(["type": "hello", "server_version": "demo", "client_id": "demo", "features": .array(features)])
         s.send(["type": "machines", "machines": .array(machines)])
         for m in Set(sessions.compactMap { $0["machine_id"]?.string }).sorted() {
             s.send(["type": "sessions", "machine_id": .string(m), "sessions": .array(sessions.filter { $0["machine_id"]?.string == m })])
@@ -954,7 +1093,10 @@ final class DemoHub {
         guard let mix = Self.usageMix[mid], present(mid, minute) else { return [] }
         let hour = Double(minute % 86400) / 3600
         let work = (1...15).contains(hour) ? max(0.02, sin(Double.pi * (hour - 1) / 14)) : 0.03
-        let jitter = Double(abs((minute / 60 &* 2_654_435_761 &+ mid.count &* 97) % 1000)) / 1000
+        let minuteHash: Int = (minute / 60) &* 2_654_435_761
+        let machineHash: Int = mid.count &* 97
+        let bucket: Int = (minuteHash &+ machineHash) % 1000
+        let jitter = Double(abs(bucket)) / 1000
         let w = work * (0.5 + jitter) * mix.scale
         return mix.runs.map { r in
             let f = w * r.share
@@ -970,9 +1112,9 @@ final class DemoHub {
          "out": .number(Double(t.output)), "req": .number(Double(t.requests))]
     }
 
-    /// A made-up day of every computer's tokens for the token calendar (#9506), fixed by its date: quieter weekends, a
-    /// few days off, busier lately, cache reads most of it; `part` of it for today.
-    private static func usageDay(_ day: Date, part: Double = 1) -> UsageTokens {
+    /// A made-up whole day of every computer's tokens for the token calendar (#9506), fixed by its date: quieter weekends,
+    /// a few days off, busier lately, cache reads most of it. Today so far is `usageTodaySoFar`.
+    private static func usageDay(_ day: Date) -> UsageTokens {
         let cal = Calendar.current
         let n = UInt64(max(0, Int(day.timeIntervalSince1970 / 86400)))
         var x = n &* 0x9E37_79B9_7F4A_7C15
@@ -983,9 +1125,37 @@ final class DemoHub {
         guard h >= 0.08 else { return UsageTokens() }
         let ago = Double(cal.dateComponents([.day], from: day, to: .now).day ?? 0)
         let weekend = cal.isDateInWeekend(day) ? 0.3 : 1
-        let total = weekend * (0.45 + 0.55 * max(0, 1 - ago / 150)) * pow(h, 1.7) * 6e9 * part
+        let total = weekend * (0.45 + 0.55 * max(0, 1 - ago / 150)) * pow(h, 1.7) * 6e9
         return UsageTokens(input: Int64(total * 0.0006), cacheWrite: Int64(total * 0.031), cacheRead: Int64(total * 0.9642),
                            output: Int64(total * 0.0042), requests: Int(total / 2.5e6))
+    }
+
+    /// One whole hour of the demo's tokens (the hour starting at `t`): its day's, shaped by the hour on the clock (busy
+    /// afternoons and evenings).
+    private static func usageHour(_ t: Date, _ cal: Calendar) -> UsageTokens {
+        let hour = cal.component(.hour, from: t)
+        let shape = (8...23).contains(hour) ? max(0, sin(Double.pi * Double(hour - 8) / 16)) : 0.03
+        let f = shape * (0.6 + 0.8 * Double((hour * 37 + cal.component(.day, from: t) * 11) % 10) / 10) / 11
+        return scaled(usageDay(cal.startOfDay(for: t)), f)
+    }
+
+    /// The hour starting at `t` as far as `now` has got: whole once over, the hour under way in part (a hub sums what it
+    /// has stored so far).
+    private static func usageHourSoFar(_ t: Date, now: Date, _ cal: Calendar) -> UsageTokens {
+        scaled(usageHour(t, cal), min(1, max(0, now.timeIntervalSince(t) / 3600)))
+    }
+
+    /// Today's tokens up to `now`: its hours added up, the hour under way in part. The days' today, the hours' today and
+    /// the pace's today are this one sum, as a hub's three answers are (#23628).
+    private static func usageTodaySoFar(now: Date) -> UsageTokens {
+        let cal = Calendar.current
+        var out = UsageTokens()
+        var t = cal.startOfDay(for: now)
+        while t <= now {
+            out = out + usageHourSoFar(t, now: now, cal)
+            t = t.addingTimeInterval(3600)
+        }
+        return out
     }
 
     // MARK: Token usage by project (#16530)
@@ -1013,10 +1183,10 @@ final class DemoHub {
     /// The last 7 days, oldest first, today so far.
     private static func usageWeek() -> [(day: Date, tokens: UsageTokens)] {
         let cal = Calendar.current
-        let today = cal.startOfDay(for: .now)
-        let part = Date.now.timeIntervalSince(today) / 86400
+        let now = Date.now
+        let today = cal.startOfDay(for: now)
         return (0..<7).reversed().compactMap { i in
-            cal.date(byAdding: .day, value: -i, to: today).map { ($0, usageDay($0, part: i == 0 ? part : 1)) }
+            cal.date(byAdding: .day, value: -i, to: today).map { ($0, i == 0 ? usageTodaySoFar(now: now) : usageDay($0)) }
         }
     }
 
@@ -1127,11 +1297,11 @@ final class DemoHub {
     /// GET /api/v1/usage/days: the last n days in the phone's zone, the last today so far.
     private static func usageDays(_ n: Int) -> JSONValue {
         let cal = Calendar.current
-        let today = cal.startOfDay(for: .now)
-        let part = Date.now.timeIntervalSince(today) / 86400
+        let now = Date.now
+        let today = cal.startOfDay(for: now)
         let days: [JSONValue] = (0..<n).reversed().compactMap { i in
             guard let d = cal.date(byAdding: .day, value: -i, to: today) else { return nil }
-            var o = json(usageDay(d, part: i == 0 ? part : 1))
+            var o = json(i == 0 ? usageTodaySoFar(now: now) : usageDay(d))
             o["date"] = .string(TokenCalendarLayout.key(d, cal))
             return .object(o)
         }
@@ -1141,22 +1311,23 @@ final class DemoHub {
     /// GET /api/v1/usage/hours: the last n days by the hour (busy afternoons and evenings), each computer's share.
     private func usageHours(_ n: Int) -> JSONValue {
         let cal = Calendar.current
-        let start = cal.date(byAdding: .day, value: -(n - 1), to: cal.startOfDay(for: .now)) ?? .now
+        let now = Date.now
+        let start = cal.date(byAdding: .day, value: -(n - 1), to: cal.startOfDay(for: now)) ?? now
+        let todayKey = TokenCalendarLayout.key(now, cal)
         var hours: [JSONValue] = []
         var total = UsageTokens()
+        var todayTotal: Int64 = 0
         var t = start
-        while t <= .now {
+        while t <= now {
             let hour = cal.component(.hour, from: t)
-            let shape = (8...23).contains(hour) ? max(0, sin(Double.pi * Double(hour - 8) / 16)) : 0.03
-            let f = shape * (0.6 + 0.8 * Double((hour * 37 + cal.component(.day, from: t) * 11) % 10) / 10) / 11
-            let w = Self.usageDay(cal.startOfDay(for: t))
-            let row = UsageTokens(input: Int64(Double(w.input) * f), cacheWrite: Int64(Double(w.cacheWrite) * f),
-                                  cacheRead: Int64(Double(w.cacheRead) * f), output: Int64(Double(w.output) * f),
-                                  requests: Int(Double(w.requests) * f))
+            // The hour under way in part, so today's rows add up to the days' today and the pace's (#23628).
+            let row = Self.usageHourSoFar(t, now: now, cal)
             total = total + row
+            let dateKey = TokenCalendarLayout.key(t, cal)
+            if dateKey == todayKey { todayTotal += row.total }
             var o = Self.json(row)
             o["t"] = .number(t.timeIntervalSince1970)
-            o["date"] = .string(TokenCalendarLayout.key(t, cal))
+            o["date"] = .string(dateKey)
             o["hour"] = .number(Double(hour))
             hours.append(.object(o))
             t = t.addingTimeInterval(3600)
@@ -1181,8 +1352,28 @@ final class DemoHub {
             o["agent"] = .string(agent)
             return .object(o)
         }
+        var usualHours = Array(repeating: 0.0, count: 24)
+        let todaySample = Self.usageDay(cal.startOfDay(for: now))
+        for h in 0..<24 {
+            let shape = (8...23).contains(h) ? max(0, sin(Double.pi * Double(h - 8) / 16)) : 0.03
+            usualHours[h] = Double(todaySample.total) * shape / 11
+        }
+        let nowHour = cal.component(.hour, from: now)
+        let nowFrac = Double(cal.component(.minute, from: now)) / 60.0
+        let usualDay = usualHours.reduce(0, +)
+        let usualBefore = usualHours.prefix(nowHour).reduce(0, +)
+        let usualByNow = usualBefore + (nowHour < 24 ? usualHours[nowHour] * nowFrac : 0)
+        let projected = usualByNow > 0 ? Int64((Double(todayTotal) * usualDay / usualByNow).rounded()) : todayTotal
+        let pace: JSONValue = [
+            "today": .number(Double(todayTotal)),
+            "usual_by_now": .number(usualByNow.rounded()),
+            "usual_day": .number(usualDay.rounded()),
+            "projected": .number(Double(projected)),
+            "days": .number(14),
+            "usual_hours": .array(usualHours.map { .number($0.rounded()) }),
+        ]
         return ["usage": ["zone": .string(TimeZone.current.identifier), "hours": .array(hours), "machines": .array(shares),
-                          "agents": .array(agents), "total": .object(Self.json(total)), "stored": true]]
+                          "agents": .array(agents), "total": .object(Self.json(total)), "pace": pace, "stored": true]]
     }
 
     /// The agents' shares of the demo's usage, largest first.

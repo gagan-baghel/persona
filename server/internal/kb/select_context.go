@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // The mine rule's context in daily ingestion (#1523): the context messages before and after each of the owner's own
@@ -14,7 +15,11 @@ import (
 // others are kept whole (without the senders' identity hints, which never go to disk) until they are stored with an
 // owner's message or fall out of the window.
 
-const selectDir = "select"
+const (
+	selectDir = "select"
+	// DefaultSelectDays is how long inactive mine-rule staging files stay in select/ before PruneSelect removes them.
+	DefaultSelectDays = 14
+)
 
 // mineWindow is a chat's context between batches.
 type mineWindow struct {
@@ -24,6 +29,8 @@ type mineWindow struct {
 	Before []windowMessage `json:"before,omitempty"`
 	// After: how many of the next messages still count as the owner's.
 	After int `json:"after,omitempty"`
+	// UpdatedAt is when the staging window was last written (fallback when Before holds no message timestamps).
+	UpdatedAt time.Time `json:"updated_at,omitempty"`
 }
 
 // windowMessage is one message of the window: whole until stored, then only its id.
@@ -59,6 +66,9 @@ func (s *Store) putMineWindow(chatID string, w mineWindow) error {
 			return nil
 		}
 		return err
+	}
+	if w.UpdatedAt.IsZero() {
+		w.UpdatedAt = time.Now().UTC()
 	}
 	return writeJSON(s.mineWindowPath(chatID), w)
 }
@@ -119,4 +129,64 @@ func (s *Store) forgetSelect(source string) error {
 		}
 	}
 	return nil
+}
+
+// latestAt returns the latest message timestamp held in the window, or zero when none is recorded.
+func (w *mineWindow) latestAt() time.Time {
+	var latest time.Time
+	for _, x := range w.Before {
+		if x.M.At.After(latest) {
+			latest = x.M.At
+		}
+	}
+	return latest
+}
+
+// PruneSelect removes stale mine-rule staging files in select/ whose latest message timestamp (or UpdatedAt / file
+// modification time when no message timestamp is present) is older than retentionDays (DefaultSelectDays when <= 0).
+// Returns how many staging files were removed.
+func (s *Store) PruneSelect(now time.Time, retentionDays int) (removed int) {
+	if s.readOnly {
+		return 0
+	}
+	s.ingestMu.Lock()
+	defer s.ingestMu.Unlock()
+	days := or(retentionDays, DefaultSelectDays)
+	cutoff := now.AddDate(0, 0, -days)
+	dir := filepath.Join(s.Dir, selectDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || e.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		var w mineWindow
+		var activity time.Time
+		if ok, err := readJSON(p, &w); ok && err == nil {
+			activity = w.latestAt()
+			if w.UpdatedAt.After(activity) {
+				activity = w.UpdatedAt
+			}
+		}
+		if activity.IsZero() {
+			if info, err := e.Info(); err == nil {
+				activity = info.ModTime()
+			}
+		}
+		if !activity.IsZero() && activity.Before(cutoff) {
+			if os.Remove(p) == nil {
+				removed++
+			}
+		}
+	}
+	return removed
+}
+
+// PruneSelect removes expired mine-rule staging files using Engine.SelectDays (default DefaultSelectDays).
+func (e *Engine) PruneSelect(now time.Time) int {
+	return e.Store.PruneSelect(now, e.SelectDays)
 }

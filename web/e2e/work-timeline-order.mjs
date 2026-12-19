@@ -27,11 +27,11 @@ const prefix = [
   item(11, 68, "user", "tool_result", { tool_use_id: "edit", text: "updated" }),
   item(12, 69, "assistant", "tool_use", { tool_name: "Bash", tool_use_id: "later", tool_input: { command: "echo later-check", description: "Verify the example" } }),
 ];
-const browser = await chromium.launch({ channel: "chrome", headless: true });
+const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE;
+const browser = await chromium.launch(executablePath ? { executablePath } : { channel: "chrome" });
 try {
   for (const theme of ["light", "dark"]) for (const textSize of ["standard", "large"]) for (const width of [1280, 390]) {
     let items = [...prefix], socket;
-    let live = true;
     const session = { machine_id: MID, session_id: SID, title: "Synthetic work timeline", agent: "codex", status: "working", state: "working", capabilities: { read: true, send: true } };
     const context = await browser.newContext({ viewport: { width, height: 1250 }, colorScheme: theme, serviceWorkers: "block" });
     await context.addInitScript(({ theme, textSize }) => {
@@ -40,11 +40,10 @@ try {
       localStorage.setItem("persona.theme", theme);
       localStorage.setItem("persona.text-size", textSize);
     }, { theme, textSize });
-    await context.route("**/*", async route => {
+    await context.route(url => url.origin !== base.origin, route => route.abort("blockedbyclient"));
+    await context.route(url => url.origin === base.origin && url.pathname.startsWith("/api/"), async route => {
       const request = route.request(), url = new URL(request.url());
-      if (url.origin !== base.origin) return route.abort("blockedbyclient");
       if (!["GET", "HEAD"].includes(request.method())) return route.fulfill({ json: { ok: true } });
-      if (!url.pathname.startsWith("/api/")) return route.continue();
       const path = url.pathname.replace(/^\/api\/v1/, "");
       if (path.endsWith("/items")) return route.fulfill({ json: {
         items: url.searchParams.has("after_seq") ? [] : items, has_more: false, history: "fixture", to_seq: items.at(-1).seq,
@@ -71,13 +70,14 @@ try {
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     page.setDefaultTimeout(12000);
+    page.setDefaultNavigationTimeout(60000);
     const url = new URL(`/s/${MID}/${SID}`, base).href;
     await page.goto(url);
     const count = async text => page.locator("[data-segment]").getByText(text, { exact: true }).count();
     const b = "B: I found the file. Now I’ll verify it.";
     const d = "D: The checks are passing.";
     const final = "Final: The example is verified.";
-    for (const state of ["live", "streaming", "persisted", "completed", "reloaded"]) {
+    for (const state of ["live", "streaming", "persisted", "completed", "reloaded", "interrupted"]) {
       if (state === "streaming") {
         socket.send(JSON.stringify({ type: "delta", machine_id: MID, session_id: SID, text: d }));
       } else if (state === "persisted" || state === "completed") {
@@ -85,17 +85,28 @@ try {
         items.push(next);
         socket.send(JSON.stringify({ type: "items", machine_id: MID, session_id: SID, items: [next] }));
         if (state === "completed") {
-          live = false;
           session.status = session.state = "idle";
           socket.send(JSON.stringify({ type: "sessions", machine_id: MID, sessions: [session] }));
         }
-      } else if (state === "reloaded") await page.reload();
+      } else if (state === "reloaded" || state === "interrupted") {
+        if (state === "interrupted") items = [...prefix, item(13, 75, "assistant", "notice", { text: "Interrupted" })];
+        await page.reload();
+      }
       const group = page.locator("[data-work-group]").first();
-      const slot = page.locator("[data-latest-text]").last();
-      const current = state === "live" ? b : ["streaming", "persisted"].includes(state) ? d : final;
-      await slot.getByText(current, { exact: true }).waitFor();
+      const turn = page.locator("[data-segment]").filter({ has: group });
+      const slot = turn.locator("[data-latest-text]");
+      const interleaved = ["live", "interrupted"].includes(state);
+      const trailingLive = ["streaming", "persisted"].includes(state);
+      const current = interleaved ? b : trailingLive ? d : final;
+      if (state === "streaming") await slot.getByText(current, { exact: true }).waitFor();
+      else await turn.getByText(current, { exact: true }).waitFor(state === "live" ? { timeout: 60000 } : undefined);
+      if (interleaved) {
+        await slot.getByText(current, { exact: true }).waitFor();
+        assert.equal(await count(current), 1, `${state}: collapsed preview appears once`);
+        await turn.screenshot({ path: join(output, `${state}-collapsed-${theme}-${textSize}-${width}.png`) });
+      }
       const button = group.locator(":scope > button");
-      if (["live", "completed", "reloaded"].includes(state)) assert.equal(await button.getAttribute("aria-expanded"), "false");
+      if (interleaved || ["completed", "reloaded"].includes(state)) assert.equal(await button.getAttribute("aria-expanded"), "false");
       if (await button.getAttribute("aria-expanded") === "false") await button.press("Enter");
       const detail = group.locator("[data-work-detail]").first();
       const runs = detail.locator("[data-work-group] > button");
@@ -105,18 +116,52 @@ try {
       if (state === "live") {
         assert.equal(await runs.first().getAttribute("aria-expanded"), "false");
         assert.equal(await runs.last().getAttribute("aria-expanded"), "true");
-        assert.equal(await detail.locator("[data-live-edit-diff]").count(), 1);
+        assert.equal(await detail.locator("[data-diff-line]").count(), 0, "an edit stays folded while its run is current (#32362)");
         assert.equal(await detail.locator('[data-tool-use="edit"] [data-tool-duration]').innerText(), "30s");
         assert.equal(await page.locator(".border-tool-rail").count(), 1, "one rail in the inspected trace");
       }
       for (const run of await runs.all()) if (await run.getAttribute("aria-expanded") === "false") await run.press("Enter");
-      assert.equal(await detail.locator('[data-tool-use="first"] [data-tool-duration]').count(), 0, "29 second call has no duration");
-      assert.equal(await detail.locator('[data-tool-use="first"] > button').getAttribute("title"), "Run the first check");
-      await detail.getByText(/echo later-check/).waitFor();
+      const firstAction = detail.locator('[data-tool-use="first"]');
+      const laterAction = detail.locator('[data-tool-use="later"]');
+      const laterLabel = state === "live" || trailingLive ? "Verify the example" : "echo later-check";
+      assert.equal(await firstAction.locator("[data-tool-duration]").count(), 0, "29 second call has no duration");
+      assert.equal(await firstAction.locator(":scope > button").getAttribute("title"), "echo first-check");
+      await laterAction.locator(":scope > button").getByText(laterLabel, { exact: true }).waitFor();
+      for (const [action, command, description] of [
+        [firstAction, "echo first-check", "Run the first check"],
+        [laterAction, "echo later-check", "Verify the example"],
+      ]) {
+        const actionButton = action.locator(":scope > button");
+        const input = action.locator("[data-inline-detail]");
+        assert.equal(await actionButton.getAttribute("aria-expanded"), "false");
+        await actionButton.press("Enter");
+        await input.waitFor();
+        const text = await input.innerText();
+        assert.ok(text.includes(command), `${state}: expanded input shows ${command}`);
+        assert.ok(text.includes(description), `${state}: expanded input shows ${description}`);
+        await actionButton.press("Enter");
+        await input.waitFor({ state: "hidden" });
+      }
       assert.equal(await count(current), 1, `${state}: latest text appears once`);
-      assert.equal(await detail.getByText(current, { exact: true }).count(), 0, `${state}: latest stays outside the trace`);
+      assert.equal(await detail.getByText(current, { exact: true }).count(), Number(interleaved || trailingLive), `${state}: latest text placement`);
+      if (trailingLive) {
+        const metrics = text => turn.getByText(text, { exact: true }).evaluate(el => ({
+          left: el.closest(".prose-j").getBoundingClientRect().left,
+          color: getComputedStyle(el).color,
+        }));
+        assert.deepEqual(await metrics(d), await metrics(b), `${state}: latest narration matches earlier narration`);
+        const ink = await detail.evaluate(el => {
+          const sample = document.createElement("span");
+          sample.style.color = "var(--ink-3)";
+          el.append(sample);
+          const color = getComputedStyle(sample).color;
+          sample.remove();
+          return color;
+        });
+        assert.equal((await metrics(d)).color, ink, `${state}: narration uses the timeline's muted prose ink`);
+      }
       const actual = await detail.innerText();
-      const expected = ["A: I’ll inspect", "echo first-check", ...(state === "live" ? [] : ["B: I found"]), "echo later-check"];
+      const expected = ["A: I’ll inspect", "echo first-check", "B: I found", laterLabel];
       let position = -1;
       for (const text of expected) {
         const next = actual.indexOf(text);
@@ -128,19 +173,24 @@ try {
         assert.match(await button.innerText(), /Worked for 1m 20s/);
         assert.equal(await count(b), 1);
         assert.equal(await count(d), 1);
-        assert.equal(await detail.locator("[data-live-edit-diff]").count(), 0);
+        assert.equal(await detail.locator("[data-diff-line]").count(), 0);
       }
       await page.waitForFunction(() => {
         const detail = document.querySelector("[data-work-detail]");
         return detail && detail.getBoundingClientRect().height > 100 && Number(getComputedStyle(detail.parentElement).opacity) > .99;
       });
-      await slot.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {}))));
+      if (!interleaved) await slot.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {}))));
       assert.deepEqual(errors, [], "no page errors");
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-      if (["live", "reloaded"].includes(state)) await page.locator("[data-segment]").filter({ has: slot }).screenshot({ path: join(output, `${state}-${theme}-${textSize}-${width}.png`) });
+      if (interleaved || state === "persisted" || state === "reloaded") await turn.screenshot({ path: join(output, `${state}-${theme}-${textSize}-${width}.png`) });
+      if (state === "interrupted") {
+        await button.press("Enter");
+        await slot.getByText(current, { exact: true }).waitFor();
+        assert.equal(await count(current), 1, "re-collapsing restores the preview once");
+      }
     }
     await context.close();
-    console.log(`PASS ${theme}/${textSize}: ${width}px: live → streaming → persisted → completed → reload, unique text and clock boundaries`);
+    console.log(`PASS ${theme}/${textSize}: ${width}px: live, streaming, persisted, completed, reloaded, interrupted; unique text and clock boundaries`);
   }
 } finally {
   await browser.close();

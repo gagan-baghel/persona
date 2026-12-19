@@ -292,16 +292,30 @@ fun StatusLine(
     val status = line?.status ?: Status.Idle
     val tone = palette.status(status)
     val caution = line?.kind == StatusLineKind.Unconfirmed
+    // Processing & working status (#32656): a chosen loading indicator leads the processing and working lines.
+    val loading = currentTurnLoadingStyle()
     val color = if (caution) palette.cautionText else when (style) {
         AppStyle.Brief -> palette.ink
         else -> tone.text
     }
     val click = if (onClick != null && (line == null || line.actionable)) Modifier.clickable(role = Role.Button) { onClick(line?.kind ?: StatusLineKind.Waiting) } else Modifier
     val shape = RoundedCornerShape(if (style == AppStyle.Board) 8.dp.corner else 50.dp)
-    val frame = when (style) {
-        AppStyle.Glass -> Modifier.clip(shape).background(palette.statusSurface).border(1.dp, palette.strokeBottom, shape)
-        AppStyle.Brief -> Modifier.clip(shape)
-        AppStyle.Board -> Modifier.clip(shape).background(palette.surface).border(1.dp, palette.line, shape)
+    val activeTurn = line?.kind == StatusLineKind.Processing || line?.kind == StatusLineKind.Working
+    val warmGlow = loading.surface == TurnLoadingSurface.Glow && line?.kind == StatusLineKind.Working
+    val frame = when {
+        warmGlow -> {
+            val edge = palette.line.compositeOn(palette.surfaceOpaque)
+            val fill = palette.working.dot.copy(alpha = 0.07f).compositeOn(palette.surfaceOpaque)
+            val border = palette.working.dot.copy(alpha = 0.18f).compositeOn(edge)
+            Modifier.clip(shape).background(fill).border(Tokens.Size.line, border, shape)
+        }
+        loading.surface != TurnLoadingSurface.Plain && activeTurn && style == AppStyle.Brief -> {
+            val edge = palette.line.compositeOn(palette.surfaceOpaque)
+            Modifier.clip(shape).background(palette.surfaceOpaque).border(Tokens.Size.line, edge, shape)
+        }
+        style == AppStyle.Glass -> Modifier.clip(shape).background(palette.statusSurface).border(1.dp, palette.strokeBottom, shape)
+        style == AppStyle.Brief -> Modifier.clip(shape)
+        else -> Modifier.clip(shape).background(palette.surface).border(1.dp, palette.line, shape)
     }
     Row(
         modifier.fillMaxWidth().padding(horizontal = if (style == AppStyle.Brief) 6.dp.dense else 10.dp.dense, vertical = Tokens.Space.xxs).then(frame).then(click)
@@ -313,6 +327,8 @@ fun StatusLine(
             when {
                 caution -> JIcon(PhIcons.HourglassMedium, null, size = 16.dp, tint = color)
                 style == AppStyle.Brief && line.kind == StatusLineKind.NeedsYou -> Box(Modifier.size(10.dp).clip(CircleShape).background(palette.marker).border(1.5.dp, palette.ink, CircleShape))
+                loading.icon != TurnLoadingIcon.Auto && (line.kind == StatusLineKind.Processing || line.kind == StatusLineKind.Working) ->
+                    TurnLoadingMark(loading.icon, working = line.kind == StatusLineKind.Working)
                 line.kind in setOf(StatusLineKind.Submitting, StatusLineKind.Processing) ||
                     (style == AppStyle.Brief && (line.kind == StatusLineKind.Working || line.kind == StatusLineKind.Stopping)) -> JSpinner(Modifier.size(14.dp), stroke = 1.8.dp)
                 style == AppStyle.Board -> JStatusMark(status, animated = line.kind == StatusLineKind.Working)

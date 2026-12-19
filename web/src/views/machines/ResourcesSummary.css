@@ -1,0 +1,114 @@
+/* The Resources page's first-screen cards (ResourcesSummary.tsx): in the Machines page's chunk, never on the first
+   screen. Sizes are the named roles (styles.css @theme) or rem for the big figures. */
+.rs-cards { container-type: inline-size; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 12px; }
+.rs-card { position: relative; display: flex; flex-direction: column; min-width: 0; border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); padding: 14px 16px; }
+.rs-today { grid-column: span 6; }
+.rs-computers, .rs-quotas { grid-column: span 3; }
+.rs-cards:not([data-quotas]) .rs-today { grid-column: span 8; }
+.rs-cards:not([data-quotas]) .rs-computers { grid-column: span 4; }
+@container (max-width: 900px) {
+  .rs-today, .rs-cards:not([data-quotas]) .rs-today { grid-column: 1 / -1; }
+  .rs-computers, .rs-quotas, .rs-cards:not([data-quotas]) .rs-computers { grid-column: span 6; }
+}
+@container (max-width: 560px) {
+  .rs-computers, .rs-quotas, .rs-cards:not([data-quotas]) .rs-computers { grid-column: 1 / -1; }
+}
+
+.rs-head { display: flex; align-items: center; gap: 8px; min-height: 20px; }
+.rs-title { font-size: var(--text-meta); font-weight: 600; color: var(--ink); border-radius: 4px; }
+.rs-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+.rs-link { margin-left: auto; font-size: var(--text-submeta); color: var(--ink-3); white-space: nowrap; border-radius: 4px; }
+.rs-link:hover { color: var(--ink); }
+.rs-meta { margin-left: auto; font-size: var(--text-submeta); color: var(--ink-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rs-empty { margin-top: 16px; font-size: var(--text-label); color: var(--ink-3); }
+
+.rs-kpis { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 28px; margin-top: 10px; }
+.rs-kpi-label { margin-bottom: 6px; font-size: var(--text-label); color: var(--ink-3); }
+.rs-big { font-size: 2.25rem; line-height: 1; font-weight: 650; letter-spacing: -0.025em; color: var(--ink); font-variant-numeric: tabular-nums; }
+.rs-mid { font-size: 1.5rem; line-height: 1; font-weight: 600; letter-spacing: -0.02em; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.rs-chip { display: inline-flex; align-items: center; gap: 4px; margin: 0 0 2px auto; padding: 5px 9px; border-radius: 999px; background: var(--inset); font-size: var(--text-label); line-height: 1; color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+@container (max-width: 560px) { .rs-chip { margin-left: 0; } }
+
+.rs-chart { position: relative; flex: 1 1 112px; min-height: 112px; max-height: 240px; margin-top: 16px; margin-bottom: 30px; border-radius: 4px; touch-action: pan-y; }
+.rs-chart:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.rs-tip { position: absolute; top: -6px; z-index: 2; transform: translateX(-50%); padding: 6px 9px; border-radius: var(--radius-control); border: 1px solid var(--tooltip-border); background: var(--tooltip-bg); color: var(--tooltip-fg); box-shadow: var(--shadow-overlay); font-size: var(--text-label); line-height: 1.45; white-space: nowrap; font-variant-numeric: tabular-nums; pointer-events: none; }
+.rs-tip[data-align="start"] { transform: none; }
+.rs-tip[data-align="end"] { transform: translateX(-100%); }
+.rs-tip-time { font-weight: 600; }
+.rs-tip-row { display: flex; align-items: center; gap: 6px; }
+.rs-tip-row > i { width: 7px; height: 7px; border-radius: 999px; flex: none; }
+.rs-chart svg { display: block; overflow: visible; }
+.rs-mark { position: absolute; font-size: var(--text-submeta); white-space: nowrap; font-variant-numeric: tabular-nums; pointer-events: none; }
+.rs-mark-now { transform: translateX(-50%); font-weight: 600; color: var(--accent-ink); }
+.rs-mark-end { right: 0; font-weight: 600; color: var(--accent-ink); }
+.rs-mark-usual { right: 0; color: var(--ink-3); }
+.rs-axis { position: absolute; left: 0; right: 0; bottom: -18px; display: flex; justify-content: space-between; font-size: var(--text-submeta); color: var(--ink-3); font-variant-numeric: tabular-nums; }
+
+.rs-foot { display: flex; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); }
+.rs-foot > div { flex: 1; min-width: 0; padding-right: 12px; }
+.rs-foot > div + div { border-left: 1px solid var(--line); padding-left: 14px; }
+.rs-foot-value { display: flex; align-items: center; gap: 6px; font-size: var(--text-card-title); font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.rs-foot-label { margin-top: 1px; font-size: var(--text-submeta); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rs-live { width: 7px; height: 7px; border-radius: 999px; background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent); }
+
+.rs-rings { flex: 1; display: flex; align-items: center; justify-content: space-around; margin-top: 4px; }
+.rs-flags { display: flex; flex-direction: column; gap: 2px; margin-top: auto; padding-top: 6px; border-top: 1px solid var(--line); }
+.rs-ok { cursor: default; }
+.rs-ok:hover { background: none; }
+.rs-flag { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0 -6px; padding: 4px 6px; border-radius: 6px; font-size: var(--text-label); text-align: left; }
+.rs-flag:hover { background: var(--hover); }
+.rs-flag > i { flex: none; width: 7px; height: 7px; border-radius: 999px; }
+.rs-flag > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rs-flag > .rs-meta { margin-left: 0; }
+.rs-flag > span:nth-of-type(1) { flex: 0 1 auto; min-width: 2.5em; }
+.rs-flag > .rs-flag-detail { flex: 1 1 0; }
+.rs-flag-end { margin-left: auto; flex: none; font-weight: 600; }
+
+.rs-accounts { display: grid; grid-template-columns: fit-content(52%) minmax(40px, 1fr) auto; column-gap: 8px; row-gap: 6px; align-items: center; margin-top: 12px; }
+/* every group, account and window row lays its cells on the card's three columns (subgrid), so the bars start and the
+   percentages end on one line through the whole card */
+.rs-group, .rs-account, .rs-window { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; row-gap: 6px; align-items: center; }
+.rs-group + .rs-group { margin-top: 8px; }
+.rs-group-head, .rs-account-name, .rs-window-note, .rs-account-note { grid-column: 1 / -1; }
+.rs-account-note { min-width: 0; margin-top: -2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-submeta); color: var(--ink-2); }
+.rs-account-notice { color: var(--ink-3); }
+.rs-group-head { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--text-label); font-weight: 600; color: var(--ink); }
+.rs-group-head > .rs-meta { margin-left: 0; font-weight: 400; }
+.rs-account-name { display: flex; align-items: baseline; gap: 6px; min-width: 0; margin-top: 2px; font-size: var(--text-label); font-weight: 500; color: var(--ink-2); }
+.rs-account-name > .rs-meta { margin-left: 0; }
+/* an account's name keeps its room first; its identity (an email) after it shortens */
+.rs-name { flex: 0 0 auto; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rs-account-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-submeta); font-weight: 400; color: var(--ink-3); }
+.rs-window { font-size: var(--text-label); color: var(--ink-3); }
+.rs-window-name { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.rs-window-value { text-align: right; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rs-window-note { margin-top: -3px; font-size: var(--text-submeta); color: var(--red); text-align: right; }
+.rs-bar { height: 6px; border-radius: 999px; background: var(--field); overflow: hidden; }
+.rs-bar > i { display: block; height: 100%; border-radius: 999px; }
+.rs-more { grid-column: 1 / -1; margin-left: 0; text-align: left; }
+
+/* the page's sections under the cards */
+.rs-section { display: flex; align-items: center; gap: 10px; margin: 28px 2px 10px; scroll-margin-top: 12px; }
+.rs-section > h2 { font-size: var(--text-card-title); font-weight: 650; color: var(--ink); }
+.rs-section > .rs-meta { margin-left: 0; }
+.rs-section > .rs-end { margin-left: auto; }
+
+/* Token usage on the page (TokenSection.tsx, TokenUsagePage.tsx): each day, then the breakdown, both across. */
+.rs-tokens { container-type: inline-size; }
+
+/* the token section loading (TokenSkeleton.tsx): its finished shapes, the cards as the sections' */
+.rs-skel span { display: block; }
+.rs-skel-head { display: flex; align-items: center; min-height: 32px; margin: 20px 4px 6px; }
+.rs-skel-card { border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); padding: 12px 16px 16px; }
+.rs-skel-stats { display: flex; gap: 28px; }
+.rs-skel-pair { display: grid; grid-template-columns: 1fr; column-gap: 12px; }
+@container (min-width: 820px) { .rs-skel-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* the gateway quotas under the subscription quotas (GatewayQuotas.tsx): a card per gateway and key, two across */
+.rs-gateways { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 12px; }
+@container (min-width: 720px) { .rs-gateways { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.rs-gateway { min-width: 0; padding: 12px 14px; border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); }
+.rs-gateway-head { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--text-meta); font-weight: 600; color: var(--ink); }
+.rs-gateway-head > .rs-account-label, .rs-gateway-head > .rs-meta { font-weight: 400; }
+.rs-gateway-for { margin: 2px 0 4px 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-submeta); color: var(--ink-3); }
+.rs-gateway-error { margin-top: 6px; font-size: var(--text-label); color: var(--orange); }

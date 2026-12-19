@@ -16,7 +16,7 @@
   "no_todo": "このスペースはまだ ToDo に関連付けられていません。",
   "link_todo": "ToDo に関連付け",
   "relink_todo": "付け替え",
-  "todos_unsupported": "このハブはまだスペースとToDoの関連付けに対応していません。",
+  "todos_unsupported": "この Persona サーバーはまだスペースとToDoの関連付けに対応していません。",
   "recent": "最近（停止中）",
   "gone_title": "スペースが見つかりません",
   "gone_detail": "{machine}に「{name}」のエージェントが見つかりません。閉じられたか、名前が変更された可能性があります。",

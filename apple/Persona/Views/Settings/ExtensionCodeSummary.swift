@@ -15,7 +15,7 @@ struct ExtensionCodeSummary: View {
 
     var body: some View {
         switch item {
-        case .header(let h): CodeHeaderView(header: h)
+        case .header(let h): CodeHeaderView(header: h, model: model)
         case .breadcrumb(let b):
             Text(b.crumbs.map(\.title).joined(separator: " / ")).font(Theme.Font.code).foregroundStyle(.secondary).lineLimit(1)
                 .truncationMode(.head)

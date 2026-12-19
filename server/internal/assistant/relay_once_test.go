@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -9,43 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// relayTries records the once_id of every assistant.send try into conversation to.
-func relayTries(f *fakeHub, to string) *[]string {
-	var ids []string
-	f.mu.Lock()
-	prev := f.onAssistantSend
-	f.onAssistantSend = func(f *fakeHub, p map[string]any) {
-		if prev != nil {
-			prev(f, p)
-		}
-		if p["session_id"] == to {
-			id, _ := p["once_id"].(string)
-			ids = append(ids, id)
-			if _, tied := p["client_msg_id"]; tied {
-				ids = append(ids, "client_msg_id set") // a tied line reads as the owner's own message
-			}
-		}
-	}
-	f.mu.Unlock()
-	return &ids
-}
-
-func triesOf(f *fakeHub, ids *[]string) []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), (*ids)...)
-}
-
-func drainingNow(s *Service, id string) bool {
-	s.relays.mu.Lock()
-	defer s.relays.mu.Unlock()
-	return s.relays.draining[id]
-}
 
 // Every try of a queued message goes under one once_id (the node sends an id once), and no client_msg_id; another message
 // has its own id.
@@ -88,25 +58,25 @@ func TestRelayInDoubtButInTheConversationIsNotSentAgain(t *testing.T) {
 	s.queueRelay("conv1", msg)
 	tries := relayTries(f, "conv1")
 	f.mu.Lock()
-	prev := f.onAssistantSend
-	f.onAssistantSend = func(f *fakeHub, p map[string]any) {
-		prev(f, p)
-		// The line as the node writes it: the text as sent, the message-source block the manager put in front kept.
-		text, _ := p["text"].(string)
-		f.items = append(f.items, proto.Item{Seq: len(f.items) + 1, Role: "user", Kind: proto.KindText, Text: text, TS: time.Now()})
-	}
 	f.failAssistant = context.DeadlineExceeded // written, then no answer in time
 	f.mu.Unlock()
+	f.answerNode(DeviceSessionItems, func(_ string, raw json.RawMessage) (any, error) {
+		var p historyParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		if p.Before != nil && *p.Before == 2 {
+			text := prompts.MessageSourceText(relayDeliveryText(msg, quoteWords{}), msg.source())
+			return historyPage{Items: []proto.Item{{Seq: 1, Role: "user", Kind: proto.KindText, Text: text, TS: msg.At}}}, nil
+		}
+		return historyPage{Items: []proto.Item{{Seq: 2, TS: msg.At}}, HasMore: ptr(true)}, nil
+	})
 
-	s.drainRelays("server", []proto.Session{idle})
-	waitFor(t, "the try in doubt to settle", func() bool { return len(triesOf(f, tries)) == 1 && !drainingNow(s, "conv1") })
+	drainRelayTest(t, s, idle)
 	if q := s.queuedFor("conv1"); q != 0 {
 		t.Fatalf("a message found in the conversation is still queued (%d)", q)
 	}
-	for range 3 {
-		s.drainRelays("server", []proto.Session{idle})
-		waitFor(t, "the repeated drain to settle", func() bool { return !drainingNow(s, "conv1") })
-	}
+	drainRelayTest(t, s, idle)
 	if got := triesOf(f, tries); len(got) != 1 {
 		t.Fatalf("sent %d times, want once", len(got))
 	}
@@ -148,32 +118,6 @@ func TestRelayInDoubtNotFoundStaysQueuedWithoutBlocking(t *testing.T) {
 	got := triesOf(f, tries)
 	if len(got) != 3 || got[0] != got[2] || got[0] == got[1] {
 		t.Fatalf("tries went under %q, want first, second, then first's id again", got)
-	}
-}
-
-// A refusal or explicit not-sent / not-written error is no doubt: the conversation is not read, and the message stays queued.
-func TestRelayRefusalIsNotLookedFor(t *testing.T) {
-	for _, err := range []error{
-		errors.New("conversation conv1 is gone"),
-		errors.New("the launcher did not start"),
-		rpc.NotSent(context.DeadlineExceeded),
-		rpc.NotSent(rpc.ErrClosed),
-		errors.Join(rpc.ErrNotWritten, context.DeadlineExceeded),
-		fmt.Errorf("send: %w", rpc.NotSent(rpc.ErrClosed)),
-	} {
-		if relayInDoubt(err) {
-			t.Fatalf("expected relayInDoubt(%v) = false", err)
-		}
-	}
-	for _, err := range []error{
-		context.DeadlineExceeded,
-		fmt.Errorf("relay: %w", context.DeadlineExceeded),
-		rpc.ErrClosed,
-		rpc.ErrDropped,
-	} {
-		if !relayInDoubt(err) {
-			t.Fatalf("expected relayInDoubt(%v) = true", err)
-		}
 	}
 }
 
@@ -234,7 +178,7 @@ func TestSupervisionRelayInDoubtKeepsItsHoldOnlyWhenItWentIn(t *testing.T) {
 // A logical relay can reach the model before it appears in the manager's first transcript read.
 func TestLogicalSupervisionFinishAfterUnconfirmedSend(t *testing.T) {
 	for _, queued := range []bool{false, true} {
-		for _, state := range []string{"landed", "legacy_echo", "absent", "other_id", "no_id", "owner_paste", "newer_input", "owner_spoke", "turn_ended", "promoted"} {
+		for _, state := range []string{"landed", "legacy_echo", "absent", "other_id", "no_id", "owner_paste", "newer_input", "owner_spoke", "owner_spoke_ended", "owner_spoke_promoted", "turn_ended", "promoted"} {
 			t.Run(fmt.Sprintf("queued=%v/%s", queued, state), func(t *testing.T) {
 				store := &memStore{}
 				s, f := newQuietServiceOn(t, store)
@@ -300,30 +244,110 @@ func TestLogicalSupervisionFinishAfterUnconfirmedSend(t *testing.T) {
 						t.Fatalf("a different delivery with the same words confirmed the relay: arrived=%v err=%v", arrived, err)
 					}
 				}
-				switch state {
-				case "owner_spoke":
+				spoke := strings.HasPrefix(state, "owner_spoke")
+				if spoke {
 					s.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: "conv1"})
-				case "turn_ended":
+				}
+				switch state {
+				case "turn_ended", "owner_spoke_ended":
 					s.endSupervisionTurn(ctx, "conv1", time.Now(), false)
-				case "promoted":
+				case "promoted", "owner_spoke_promoted":
 					if err := s.promoteSupervision("conv1"); err != nil {
 						t.Fatal(err)
 					}
 				}
 				receipt, err := s.toolSupervisionFinish(ctx, "conv1", json.RawMessage(`{"visibility":"silent","summary":"Checked the example task."}`))
-				if state == "landed" || state == "legacy_echo" {
-					if err != nil || !strings.Contains(receipt, `"visibility":"silent"`) || !s.supervising("conv1") {
+				if state == "landed" || state == "legacy_echo" || state == "owner_spoke" {
+					if err != nil || !strings.Contains(receipt, `"visibility":"silent"`) || s.supervising("conv1") == spoke {
 						t.Fatalf("late delivery did not keep its supervision hold: result %q, error %v", receipt, err)
 					}
 					restarted, _ := newQuietServiceOn(t, store)
-					if !restarted.supervising("conv1") {
-						t.Fatal("verified supervision hold was lost on restart")
+					if restarted.supervising("conv1") == spoke {
+						t.Fatal("verified supervision push state changed after restart")
 					}
 				} else if err == nil {
 					t.Fatalf("%s allowed a silent finish: %s", state, receipt)
 				}
 			})
 		}
+	}
+}
+
+func TestQueuedOwnerInputSupervisionRelayRetry(t *testing.T) {
+	const machine, session = "server", "conv1"
+	for _, tc := range []struct {
+		name                    string
+		confirm, promote, fresh bool
+	}{
+		{name: "pending"},
+		{name: "confirmed before retry", confirm: true},
+		{name: "promoted before retry", promote: true},
+		{name: "different relay", promote: true, fresh: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s, f := newQuietServiceOn(t, &memStore{})
+			msg := relayMsg{Tool: superviseTool, Text: "Check the example task.", At: time.Now()}
+			f.mu.Lock()
+			f.failAssistant = context.DeadlineExceeded
+			f.mu.Unlock()
+			if err := s.tryDirectRelay(ctx, machine, session, &msg); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("first delivery should be unconfirmed: %v", err)
+			}
+			s.UserSpoke(ctx, SessionRef{MachineID: machine, SessionID: session})
+			if tc.confirm {
+				f.mu.Lock()
+				f.items = []proto.Item{{Seq: 1, Role: "user", Kind: proto.KindText,
+					Text: prompts.RelayMessageText(msg.Text, msg.source(), msg.OnceID)}}
+				f.mu.Unlock()
+				if _, err := s.toolSupervisionFinish(ctx, session, silentSupervisionFinish); err != nil {
+					t.Fatalf("late transcript echo should restore the hold: %v", err)
+				}
+			}
+			if tc.promote {
+				if err := s.promoteSupervision(session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.fresh {
+				msg = relayMsg{Tool: superviseTool, Text: "Check a separate example task.", At: time.Now()}
+			}
+			if n := s.queueRelay(session, msg); n != 1 {
+				t.Fatalf("queued deliveries = %d, want 1", n)
+			}
+			s.relays.mu.Lock()
+			head := s.relays.st.Queue[session][0]
+			s.relays.mu.Unlock()
+			f.mu.Lock()
+			f.failAssistant = nil
+			f.mu.Unlock()
+			if _, wait, err := s.tryQueuedRelay(ctx, machine, session, &head); err != nil || wait != 0 {
+				t.Fatalf("queued delivery should be confirmed: wait %v, error %v", wait, err)
+			}
+			if got := s.supervising(session); got != tc.fresh {
+				t.Errorf("conversation-wide push hold after delivery = %t, want %t", got, tc.fresh)
+			}
+			if _, err := s.toolSupervisionFinish(ctx, session, silentSupervisionFinish); (err != nil) != (tc.promote && !tc.fresh) {
+				t.Errorf("silent finish of the supervision delivery = %v", err)
+			}
+			if tc.fresh {
+				return
+			}
+
+			// The next input can appear without a stopped row between the two turns.
+			f.mu.Lock()
+			sent := f.sentItems[session]
+			f.items = []proto.Item{sent[len(sent)-1], {Seq: 2, Role: "user", Kind: proto.KindText, Text: "Show my result."}}
+			delete(f.sentItems, session)
+			f.mu.Unlock()
+			if _, err := s.toolSupervisionFinish(ctx, session, silentSupervisionFinish); err == nil {
+				t.Error("the retried delivery let the owner turn finish silently")
+			}
+			end := s.endSupervisionTurn(ctx, session, time.Now(), false)
+			if s.endedSupervisionMatches(ctx, session, end) {
+				t.Error("the retried delivery could suppress the owner's completion push")
+			}
+		})
 	}
 }
 
@@ -342,7 +366,7 @@ func TestRelayInDoubtSameWordsFromAnotherConversationIsNotIt(t *testing.T) {
 	f.onAssistantSend = func(f *fakeHub, p map[string]any) {
 		prev(f, p)
 		f.items = append(f.items, proto.Item{Seq: len(f.items) + 1, Role: "user", Kind: proto.KindText,
-			Text: prompts.MessageSourceText(relayText(other), other.source()), TS: time.Now()})
+			Text: prompts.MessageSourceText(relayText(other, quoteWords{}), other.source()), TS: time.Now()})
 	}
 	f.failAssistant = context.DeadlineExceeded
 	f.mu.Unlock()
@@ -388,41 +412,6 @@ func TestRelayInDoubtLooksAgainBeforeSendingAgain(t *testing.T) {
 	}
 }
 
-func drainRelayTest(t *testing.T, s *Service, c proto.Session) {
-	t.Helper()
-	s.drainRelays(c.MachineID, []proto.Session{c})
-	waitFor(t, "the relay drain", func() bool { return !drainingNow(s, c.SessionID) })
-}
-
-func stopRelayTimer(s *Service, to string) {
-	s.relays.mu.Lock()
-	defer s.relays.mu.Unlock()
-	if timer := s.relays.holds[to]; timer != nil {
-		timer.Stop()
-		delete(s.relays.holds, to)
-	}
-}
-
-func advanceRelayLook(t *testing.T, s *Service, to string, looks int) {
-	t.Helper()
-	s.relays.mu.Lock()
-	defer s.relays.mu.Unlock()
-	q := s.relays.st.Queue[to]
-	if len(q) == 0 || q[0].Looks != looks || q[0].TriedAt.IsZero() || q[0].LookAfter.IsZero() {
-		t.Fatalf("want a queued relay waiting after %d checks, got %+v", looks, q)
-	}
-	q[0].LookAfter = time.Now().Add(-time.Second)
-}
-
-func savedRelay(t *testing.T, store *memStore, to string) relayMsg {
-	t.Helper()
-	var state relayState
-	if ok, err := store.Setting(t.Context(), relayKey, &state); !ok || err != nil || len(state.Queue[to]) != 1 {
-		t.Fatalf("read saved relay to %s: found %v, err %v, state %+v", to, ok, err, state)
-	}
-	return state.Queue[to][0]
-}
-
 func TestRelayInDoubtSurvivesManagerAndNodeRestart(t *testing.T) {
 	for _, name := range []string{"node restarted", "once_id expired"} {
 		t.Run(name, func(t *testing.T) {
@@ -454,7 +443,7 @@ func TestRelayInDoubtSurvivesManagerAndNodeRestart(t *testing.T) {
 			restarted, node := newQuietServiceOn(t, store)
 			t.Cleanup(func() { stopRelayTimer(restarted, "conv1") })
 			node.mu.Lock()
-			node.items = []proto.Item{{Role: "user", Kind: proto.KindText, Text: relayDeliveryText(msg), TS: written}}
+			node.items = []proto.Item{{Role: "user", Kind: proto.KindText, Text: relayDeliveryText(msg, quoteWords{}), TS: written}}
 			node.mu.Unlock()
 			if name == "node restarted" {
 				drainRelayTest(t, restarted, idle)
@@ -523,33 +512,15 @@ func TestRelayUnsavedAttemptDoesNotSend(t *testing.T) {
 	t.Cleanup(func() { stopRelayTimer(s, "conv1") })
 	s.queueRelay("conv1", relayMsg{Tool: superviseTool, Text: "review the schedule", At: time.Now().UTC()})
 	tries := relayTries(f, "conv1")
-	store.mu.Lock()
-	store.failPut = errors.New("settings write failed")
-	store.mu.Unlock()
+	store.FailPuts(errors.New("settings write failed"))
 	drainRelayTest(t, s, idle)
 	if got := triesOf(f, tries); len(got) != 0 || !savedRelay(t, store, "conv1").TriedAt.IsZero() {
 		t.Fatalf("an unsaved attempt was made: %v", got)
 	}
-	store.mu.Lock()
-	store.failPut = nil
-	store.mu.Unlock()
+	store.FailPuts(nil)
 	drainRelayTest(t, s, idle)
 	if got := triesOf(f, tries); len(got) != 1 || s.queuedFor("conv1") != 0 {
 		t.Fatalf("relay did not go after settings recovered: tries %v, queue depth %d", got, s.queuedFor("conv1"))
-	}
-}
-
-func TestRelayLookDistinguishesReadFailureFromAbsence(t *testing.T) {
-	s, f := newQuietService(t)
-	msg := relayMsg{Tool: superviseTool, Text: "review the schedule", TriedAt: time.Now()}
-	f.mu.Lock()
-	f.itemsFail = 1
-	f.mu.Unlock()
-	if found, err := s.relayArrived("server", "conv1", msg); found || err == nil {
-		t.Fatalf("unreadable transcript: got found=%v, err=%v, want a read error", found, err)
-	}
-	if found, err := s.relayArrived("server", "conv1", msg); found || err != nil {
-		t.Fatalf("empty transcript: got found=%v, err=%v, want a successful read with no match", found, err)
 	}
 }
 
@@ -582,9 +553,7 @@ func TestRelayFailedReadWaitsForLateTranscript(t *testing.T) {
 	if got := triesOf(f, tries); len(got) != 1 {
 		t.Fatalf("retried after an early transcript miss: %v", got)
 	}
-	f.mu.Lock()
-	f.items = []proto.Item{{Role: "user", Kind: proto.KindText, Text: relayDeliveryText(msg), TS: time.Now()}}
-	f.mu.Unlock()
+	f.setItems([]proto.Item{{Role: "user", Kind: proto.KindText, Text: relayDeliveryText(msg, quoteWords{}), TS: time.Now()}}...)
 	advanceRelayLook(t, s, "conv1", 2)
 	drainRelayTest(t, s, idle)
 	if got := triesOf(f, tries); len(got) != 1 || s.queuedFor("conv1") != 0 {
@@ -630,12 +599,12 @@ func TestRelayContextOnlyMatchesItsOwnPayload(t *testing.T) {
 	tries := relayTries(f, "conv1")
 	f.mu.Lock()
 	f.failAssistant = context.DeadlineExceeded
-	f.items = []proto.Item{{Role: "user", Kind: proto.KindText, Text: relayDeliveryText(other), TS: time.Now()}}
+	f.items = []proto.Item{{Role: "user", Kind: proto.KindText, Text: relayDeliveryText(other, quoteWords{}), TS: time.Now()}}
 	f.mu.Unlock()
 	drainRelayTest(t, s, idle)
 	advanceRelayLook(t, s, "conv1", 1) // another context-only line from the same sender did not match
 	f.mu.Lock()
-	line := prompts.MessageSourceText(relayDeliveryText(msg), msg.source())
+	line := prompts.MessageSourceText(relayDeliveryText(msg, quoteWords{}), msg.source())
 	f.items = append(f.items, proto.Item{Role: "user", Kind: proto.KindText, Text: line, TS: time.Now()})
 	f.mu.Unlock()
 	drainRelayTest(t, s, idle)
@@ -686,21 +655,148 @@ func TestRelayContextOnlySurvivesTranscriptParsing(t *testing.T) {
 	}
 }
 
-func TestRelayImmediateTryCarriesMarkIntoQueue(t *testing.T) {
+func TestConversationSendReportsNodeReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		interrupt bool
+		queued    bool
+		err       error
+		want      string
+	}{
+		{name: "older node delivered", want: "Sent to"},
+		{name: "node queued", queued: true, want: "Queued for"},
+		{name: "interjection queued", interrupt: true, queued: true, want: "Queued for"},
+		{name: "interjection refused while busy", interrupt: true, err: &rpc.Error{Code: "busy"}, want: "is queued"},
+		{name: "reply lost", err: context.DeadlineExceeded, want: "Waiting to confirm delivery"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &memStore{}
+			s, f := newQuietServiceOn(t, store)
+			ctx := t.Context()
+			setSettings(t, s, func(v *Settings) { v.UrgentRelay = true })
+			f.setLocale(string(i18n.En))
+			status := proto.StatusIdle
+			if tc.interrupt {
+				status = proto.StatusWorking
+			}
+			f.setSessions("server",
+				proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+				proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: status})
+			f.mu.Lock()
+			f.known["conv2"] = true
+			f.failAssistant = tc.err
+			f.assistantAnswer = func(map[string]any) map[string]any {
+				if tc.queued {
+					return map[string]any{"queued": true} // no queue diagnostics on older nodes
+				}
+				return nil
+			}
+			f.mu.Unlock()
+			tries := relayTries(f, "conv2")
+			args := fmt.Appendf(nil, `{"id":"conv2","text":"status","priority":"urgent","interrupt":%t}`, tc.interrupt)
+			out, err := s.toolConversationSend(ctx, "conv1", args)
+			if err != nil || !strings.Contains(out, tc.want) || strings.Contains(out, "interjecting") {
+				t.Fatalf("receipt = %q, %v, want %q", out, err, tc.want)
+			}
+			q := queuedRelays(s, "conv2")
+			ids := triesOf(f, tries)
+			if len(ids) != 1 {
+				t.Fatalf("sends = %q, want one", ids)
+			}
+			if tc.queued || tc.err != nil {
+				msg := savedRelay(t, store, "conv2")
+				if msg.Interject || msg.DeliveryQueued != tc.queued || relayMsgID("conv2", msg) != ids[0] ||
+					((tc.queued || relayInDoubt(tc.err)) && msg.TriedAt.IsZero()) {
+					t.Fatalf("saved relay = %+v", msg)
+				}
+				if relayInDoubt(tc.err) && !msg.LookAfter.IsZero() {
+					t.Fatal("a lost reply should be eligible for an immediate transcript check")
+				}
+			} else if len(q) != 0 {
+				t.Fatalf("delivered relay still queued: %+v", q)
+			}
+		})
+	}
+}
+
+func TestRelayMixedNodeReceiptsReconcileByID(t *testing.T) {
 	store := &memStore{}
 	s, f := newQuietServiceOn(t, store)
-	t.Cleanup(func() { stopRelayTimer(s, "conv1") })
-	f.mu.Lock()
-	f.failAssistant = context.DeadlineExceeded
-	f.known["conv2"] = true
-	f.mu.Unlock()
-	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-		proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
-	if _, err := s.toolConversationSend(t.Context(), "conv2", []byte(`{"id":"conv1","text":"check the schedule"}`)); err != nil {
-		t.Fatal(err)
+	idle := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+	at := time.Now().UTC()
+	index := map[string]int{}
+	sent := map[string]proto.Item{}
+	pending := map[string]bool{}
+	for i := range 9 {
+		tool := [3]string{"conversation_send", extensionEventTool, noticeTool}[i/3]
+		msg := relayMsg{From: "conv2", Tool: tool, Text: "Same words for every delivery", At: at.Add(time.Duration(i))}
+		id := relayMsgID(idle.SessionID, msg)
+		index[id] = i
+		if i%3 != 0 {
+			pending[id] = i%3 == 1 // queued downstream or an ambiguous send
+		}
+		s.queueRelay(idle.SessionID, msg)
 	}
-	if msg := savedRelay(t, store, "conv1"); msg.TriedAt.IsZero() {
-		t.Fatal("the immediate try's start was lost on queueing")
+	f.answerNode(DeviceAssistantSend, func(_ string, raw json.RawMessage) (any, error) {
+		var p struct {
+			OnceID string `json:"once_id"`
+			Text   string `json:"text"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		i, ok := index[p.OnceID]
+		if !ok || sent[p.OnceID].Text != "" || prompts.RelayMessageID(p.Text) != p.OnceID {
+			t.Errorf("unexpected send of relay %q", p.OnceID)
+		}
+		item := proto.Item{Seq: i + 1, Role: "user", Kind: proto.KindText, Text: p.Text, TS: at}
+		sent[p.OnceID] = item
+		switch i % 3 {
+		case 1:
+			return map[string]any{"queued": true}, nil
+		case 2:
+			return nil, context.DeadlineExceeded
+		default:
+			f.items = append(f.items, item)
+			return map[string]any{}, nil
+		}
+	})
+	verifyQueue := func() {
+		t.Helper()
+		var st relayState
+		if _, err := store.Setting(t.Context(), relayKey, &st); err != nil {
+			t.Fatal(err)
+		}
+		q := st.Queue[idle.SessionID]
+		if len(q) != len(pending) {
+			t.Fatalf("durable queue has %d relays, want %d", len(q), len(pending))
+		}
+		for _, m := range q {
+			id := relayMsgID(idle.SessionID, m)
+			if queued, ok := pending[id]; !ok || m.DeliveryQueued != queued || m.TriedAt.IsZero() || m.LookAfter.IsZero() {
+				t.Fatalf("unexpected queue state for %s: %+v", id, m)
+			}
+		}
+	}
+	for range index {
+		drainRelayTest(t, s, idle)
+	}
+	verifyQueue()
+	for id := range pending {
+		f.mu.Lock()
+		f.items = append(f.items, sent[id])
+		f.mu.Unlock()
+		s.relays.mu.Lock()
+		for i := range s.relays.st.Queue[idle.SessionID] {
+			m := &s.relays.st.Queue[idle.SessionID][i]
+			if relayMsgID(idle.SessionID, *m) == id {
+				m.LookAfter = time.Time{}
+			}
+		}
+		s.relays.mu.Unlock()
+		drainRelayTest(t, s, idle)
+		delete(pending, id)
+		verifyQueue()
 	}
 }
 
@@ -716,9 +812,7 @@ func TestWithdrawnRelayReplayRequiresRemovingSameHead(t *testing.T) {
 	if s.queueRelay("conv1", msg) != 1 {
 		t.Fatal("the withdrawn head was not queued")
 	}
-	f.mu.Lock()
-	f.items = append(f.items, proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: msg.Text, TS: time.Now()})
-	f.mu.Unlock()
+	f.setItems(append(f.items, proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: msg.Text, TS: time.Now()})...)
 	newSignals := []superviseSignal{other}
 	updated := msg
 	updated.Signals = encodeDigestSignals(newSignals) // the second confirmation removed start from the durable head, retaining its doubt time
@@ -838,9 +932,7 @@ func TestWithdrawnRelayLandedBeforeRestartDoesNotReplayWithoutDoubt(t *testing.T
 	if s.queueRelay("conv1", msg) != 1 {
 		t.Fatal("the withdrawn head was not queued")
 	}
-	f.mu.Lock()
-	f.items = append(f.items, proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: msg.Text, TS: time.Now()})
-	f.mu.Unlock()
+	f.setItems(append(f.items, proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: msg.Text, TS: time.Now()})...)
 	s.drainRelays("server", []proto.Session{{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}})
 	waitFor(t, "the landed withdrawn head to leave the queue", func() bool { return s.queuedFor("conv1") == 0 })
 	if got := storedSupervisePending(t, s); len(got) != 0 {

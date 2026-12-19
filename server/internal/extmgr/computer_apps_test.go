@@ -77,6 +77,7 @@ func TestComputerAppsAreAskedOnce(t *testing.T) {
 	}
 	calc := `[{"click": {"app": "Calculator", "name": "6"}}]`
 
+	deskOf(h)
 	done := run(calc)
 	card := answerCard(t, h, true, true)
 	if !strings.Contains(card.Summary, "「Calculator」") || card.AlwaysLabel != "以后操作「Calculator」不再问" {

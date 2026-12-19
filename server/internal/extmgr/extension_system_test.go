@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/extension"
 	pserve "github.com/nwverse/persona/server/internal/extension/serve"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // serveSystemExtensionForTest draws a widget (counting its renders, with what a widget does not draw in it), a page
@@ -175,5 +178,48 @@ func TestExtensionWidgetsAndShortcuts(t *testing.T) {
 	}
 	if code, _ := call(t, mux, "POST", "/api/v1/extensions/example-sys/-/shortcut/nope", master, `{}`); code != 404 {
 		t.Fatal("a shortcut the extension does not have")
+	}
+}
+
+func TestExtensionShortcutsLocalized(t *testing.T) {
+	dir := systemPackage(t)
+	if err := os.MkdirAll(filepath.Join(dir, extension.L10nDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l10nJSON := `{"name": "System Tools", "shortcuts": {"add": {"title": "Quick note", "description": "Save a note"}}}`
+	if err := os.WriteFile(filepath.Join(dir, extension.L10nDir, "en.json"), []byte(l10nJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h, _ := extensionTestHub(t)
+	mux := h.routes()
+	master := h.cfg.Token
+	_, pv := call(t, mux, "POST", "/api/v1/extensions/-/preview", master, `{"source": "dir:`+dir+`"}`)
+	call(t, mux, "POST", "/api/v1/extensions/-/install", master, fmt.Sprintf(`{"preview_id": %q, "permissions_digest": %q}`, pv["preview_id"], pv["permissions_digest"]))
+	waitLong(t, "example-sys running", func() bool {
+		hp := h.extensions.get("example-sys")
+		return hp != nil && hp.proc != nil && hp.proc.Ready()
+	})
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/v1/extensions/-/shortcuts", nil)
+	req.Header.Set("Authorization", "Bearer "+master)
+	req.Header.Set("Accept-Language", string(i18n.En))
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Shortcuts []ShortcutPlace `json:"shortcuts"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(out.Shortcuts) != 1 {
+		t.Fatalf("expected 1 shortcut, got %+v", out.Shortcuts)
+	}
+	got := out.Shortcuts[0]
+	if got.ExtensionName != "System Tools" || got.Title != "Quick note" || got.Description != "Save a note" {
+		t.Fatalf("shortcut not localized for en: %+v", got)
 	}
 }

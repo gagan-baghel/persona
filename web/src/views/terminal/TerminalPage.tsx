@@ -1,5 +1,5 @@
 // History of ended sessions, and direct standalone terminal pages (/terminal/<mid>/<id>) inside a single workspace card.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import { isStoppedAgent } from "../../lib/format";
 import { useScopedMachines } from "../../lib/current-assistant";
 import { machineWithHub } from "../../lib/mesh";
@@ -7,7 +7,8 @@ import { href, navigate, onLinkClick, type Route } from "../../lib/router";
 import { openPanel } from "../../lib/panel";
 import { getSession, useStore } from "../../lib/store";
 import { usePanes } from "../../lib/terminal-panes";
-import { buildTerminalTree, keepOnlyShown, keepRecent, paneCwd, paneHeaderInfo, sameTerminal, type OpenTerminal, type TermSpace } from "../../lib/terminals";
+import { buildTerminalTree, paneCwd, paneHeaderInfo, sameTerminal, type OpenTerminal, type TermSpace } from "../../lib/terminals";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { NARROW, useMedia } from "../../lib/viewport";
 import { cx, IconButton } from "../../ui/atoms";
 import { onNodeChanged, setKnownTree } from "../../lib/node-palette";
@@ -16,7 +17,11 @@ import { HistoryBrowser } from "../agents/HistoryBrowser";
 import { Empty } from "../session/files/parts";
 import { TerminalPanel } from "../session/TerminalPanel";
 import { ShellHeaderSlots } from "../ShellSwitch";
+import { projectTerminalActions, TERMINAL_HISTORY } from "./terminal-actions-placements";
 import { interactiveSessionPane } from "./work-terminal-layout";
+import { useKeptTerminals } from "./kept-terminals";
+import { homeShells } from "../../lib/home-terminal";
+import { useHomeShells } from "../../lib/shell-entry";
 import { t } from "../../i18n";
 
 import { MachineTerminalEntry } from "./MachineTerminalEntry";
@@ -56,6 +61,11 @@ export function TerminalPage({ route, onToggleSidebar, onNewAgent, detail, onWor
   }, [mid, sid, onWorkPane, terminalAvailable]);
   const hasDetail = Boolean(detail);
   const narrow = useMedia(NARROW);
+  const publicPlacements = usePublicUIPlacements();
+  const showHistory = useMemo(
+    () => projectTerminalActions(publicPlacements, narrow ? "compact" : "regular").visibility[TERMINAL_HISTORY] !== "hidden",
+    [publicPlacements, narrow],
+  );
   const hideList = hasDetail && narrow;
   const browse: TerminalRoute = { name: "terminal" };
 
@@ -72,27 +82,19 @@ export function TerminalPage({ route, onToggleSidebar, onNewAgent, detail, onWor
   }, [panesOn, shown, detail, targets, trees]);
   useEffect(() => (panesOn && Boolean(shown || detail) ? onNodeChanged(() => void refresh()) : undefined), [panesOn, shown, detail, refresh]);
 
+  // A shell of the computer's home space (My terminals) is the Terminal page's (/shell, docs/web/web.md "Terminal"): its
+  // old address goes there, in place.
+  const homeOn = useHomeShells();
+  const homeShell = Boolean(homeOn && shown && !detail && homeShells(listing[shown.mid]?.data).some((s) => s.id === shown.id));
+  useEffect(() => {
+    if (homeShell && shown) navigate({ name: "shell", mid: shown.mid, id: shown.id }, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the flag and the address decide
+  }, [homeShell, shown?.mid, shown?.id]);
+
   // Keep standalone terminals mounted as before; switching a session's content is handled by ChatView itself.
-  const [open, setOpen] = useState<OpenTerminal[]>([]);
-  const shownKey = shown ? `${shown.mid}\n${shown.id}` : "";
-  useEffect(() => {
-    if (shown) setOpen((list) => keepRecent(list, shown));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the key describes the open terminal
-  }, [shownKey]);
-  const current = useRef(shown);
-  current.current = shown;
-  useEffect(() => {
-    const hide = () => document.visibilityState === "hidden" && setOpen((list) => keepOnlyShown(list, current.current));
-    document.addEventListener("visibilitychange", hide);
-    return () => document.removeEventListener("visibilitychange", hide);
-  }, []);
-  const opened = useRef(new Map<string, number>());
-  const stable = [...open].sort((a, b) => {
-    for (const item of [a, b]) if (!opened.current.has(`${item.mid}\n${item.id}`)) opened.current.set(`${item.mid}\n${item.id}`, opened.current.size);
-    return opened.current.get(`${a.mid}\n${a.id}`)! - opened.current.get(`${b.mid}\n${b.id}`)!;
-  });
+  const { kept: stable, drop } = useKeptTerminals(shown);
   const close = (item: OpenTerminal) => {
-    setOpen((list) => list.filter((x) => !sameTerminal(x, item)));
+    drop(item);
     if (sameTerminal(item, shown)) navigate(browse);
   };
 
@@ -137,7 +139,10 @@ export function TerminalPage({ route, onToggleSidebar, onNewAgent, detail, onWor
     <div className="flex h-full min-w-0 flex-col">
       <header className={cx("flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4", hasDetail && "max-lg:hidden")}>
         <h1 className="hidden min-w-0 flex-1 truncate text-[14px] font-semibold text-ink lg:block">{t("work-entry.title")}</h1>
-        <ShellHeaderSlots page="agents" onToggleSidebar={onToggleSidebar} endWide end={<IconButton icon="plus" label={t("agentspage.new_agent")} onClick={onNewAgent} />} />
+        <ShellHeaderSlots page="agents" onToggleSidebar={onToggleSidebar} endWide end={
+          // host-owned new-agent launcher in history page header
+          <IconButton icon="plus" label={t("agentspage.new_agent")} onClick={onNewAgent} />
+        } />
       </header>
       {hasDetail && (
         <a href={href(browse)} onClick={(e) => onLinkClick(e, browse)} className="touch-hit flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 text-[13px] text-accent-ink lg:hidden">
@@ -145,11 +150,13 @@ export function TerminalPage({ route, onToggleSidebar, onNewAgent, detail, onWor
         </a>
       )}
       <div className="relative flex min-h-0 flex-1">
-        <section aria-label={t("work-entry.sessions")} inert={hideList || undefined} className={cx("flex min-h-0 w-full min-w-0 flex-col lg:w-[320px] lg:shrink-0 lg:border-r lg:border-line", hasDetail && "max-lg:invisible max-lg:absolute max-lg:inset-0")}>
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
-            <HistoryBrowser activeSession={selected ? { machineId: selected.mid, sessionId: selected.sid } : undefined} />
-          </div>
-        </section>
+        {showHistory && (
+          <section aria-label={t("work-entry.sessions")} data-ui-placement={TERMINAL_HISTORY} inert={hideList || undefined} className={cx("flex min-h-0 w-full min-w-0 flex-col lg:w-[320px] lg:shrink-0 lg:border-r lg:border-line", hasDetail && "max-lg:invisible max-lg:absolute max-lg:inset-0")}>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
+              <HistoryBrowser activeSession={selected ? { machineId: selected.mid, sessionId: selected.sid } : undefined} />
+            </div>
+          </section>
+        )}
         <section aria-label={t("work-entry.content")} className={cx("relative flex min-h-0 min-w-0 flex-1 flex-col", !hasDetail && "max-lg:hidden")}>
           {detail ? detail.render(terminalAvailable)
             : <Empty icon="chat" title={t("work-entry.pick_session")} detail={t("work-entry.pick_session_detail")} />}

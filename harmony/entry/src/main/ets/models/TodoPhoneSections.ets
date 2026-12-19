@@ -1,9 +1,15 @@
 import type { TodoWorkspaceItem } from './TodoWorkspace';
 import { ResourceRow, Wire } from './Wire';
 
-/** The iPhone's ordered list sections. The task detail uses its independent, six-state status. */
-export const TODO_PHONE_SECTIONS:string[]=['needs_you','working','pr','other','just_done','shelved','done'];
+/** The phone's ordered list sections (#19378 / #21726: Check and close sits between Just finished and Shelved/Done). */
+export const TODO_PHONE_SECTIONS:string[]=['needs_you','working','pr','other','just_done','check','shelved','done'];
 export interface TodoPhonePlacement { section:string; last:number; superseded:boolean; awaitingReview:boolean; }
+
+export function isTodoCancelled(todo: TodoWorkspaceItem): boolean {
+  const raw = todo.data(), closedBy = Wire.text(raw, 'done_by');
+  return !!Wire.text(raw, 'cancelled_at') || closedBy === 'cancelled' ||
+    (closedBy === 'review' && Wire.text(todo.supervision, 'state') === 'cancelled');
+}
 
 export function phoneTodoSeenCanFile(todo:TodoWorkspaceItem):boolean {
   return (todo.kind==='concern' || Wire.text(todo.delivery,'state')!=='live') &&
@@ -55,9 +61,11 @@ function reviewCount(supervision:Record<string,Object>, reviews:Record<string,Ob
 }
 
 function phoneRowStatus(todo:TodoWorkspaceItem,row:TodoPhoneRowContext,states:Set<string>):void {
-  const done=todo.isDone(), openAsk=!done && !!Wire.text(todo.ask,'asked_at');
+  const cancelled=isTodoCancelled(todo);
+  const done=todo.isDone() || cancelled, openAsk=!done && !!Wire.text(todo.ask,'asked_at');
   let state='not_started';
-  if (todo.startError) state='failed';
+  if (cancelled) state='done';
+  else if (todo.startError) state='failed';
   else if (done) state='done';
   else if (openAsk || states.has('needs_you')) state='needs_you';
   else if (states.has('unread')) state='unread';
@@ -108,7 +116,8 @@ function phoneRowStatus(todo:TodoWorkspaceItem,row:TodoPhoneRowContext,states:Se
     case 'accepted': row.reviewTone='positive'; break;
     default: review='ongoing'; row.reviewTone='neutral'; break;
   }
-  row.reviewKey=review==='accepted' ? 'phone_todo_row_accepted' : review==='pending_review' ? 'agent_task_review' : 'phone_todo_review_'+review;
+  const hasRecheck = !!sup['acceptance_recheck'] && typeof sup['acceptance_recheck']==='object' && !Array.isArray(sup['acceptance_recheck']);
+  row.reviewKey=review==='accepted' ? 'phone_todo_row_accepted' : review==='pending_review' ? 'agent_task_review' : (review==='user_check' && hasRecheck) ? 'phone_todo_review_recheck_waiting' : 'phone_todo_review_'+review;
   row.reviewRound=Math.max(1, Wire.number(sup,'round'));
   row.reviewCount=reviewCount(sup,reviews,accepted);
 }
@@ -120,6 +129,7 @@ export function phoneTodoTitle(section:string):string {
     case 'pr': return 'phone_todo_section_pr';
     case 'other': return 'phone_todo_section_open';
     case 'just_done': return 'phone_todo_section_recent';
+    case 'check': return 'phone_todo_section_check';
     case 'shelved': return 'phone_todo_section_shelved';
     default: return 'phone_todo_section_done';
   }
@@ -169,8 +179,7 @@ export class TodoPhoneSections {
     }
     phoneRowStatus(todo,row,taskStates);
     const raw = todo.data(), closedBy = Wire.text(raw, 'done_by');
-    const cancelled = !!Wire.text(raw, 'cancelled_at') || closedBy === 'cancelled' ||
-      closedBy === 'review' && Wire.text(todo.supervision, 'state') === 'cancelled';
+    const cancelled = isTodoCancelled(todo);
     const reason = cancelled ? (Wire.text(raw, 'cancelled_reason') || todo.doneReason).trim() :
       todo.isDone() && ['auto', 'review'].includes(closedBy) ? todo.doneReason.trim() : '';
     if (todo.startError && (!todo.isDone() || !placement || placement.section === 'needs_you')) {
@@ -208,13 +217,15 @@ export class TodoPhoneSections {
       else if (state==='working' || Wire.bool(data,'starting')) working=true;
     }
     const current=(when:number):boolean=>this.now-when<86400000 && !(Number.isFinite(seenAt) && seenAt>=when);
-    const concern=todo.kind==='concern' && !todo.isDone(),reviewState=Wire.text(sup,'state');
+    const cancelled=isTodoCancelled(todo);
+    const concern=todo.kind==='concern' && !todo.isDone() && !cancelled, reviewState=Wire.text(sup,'state');
     const openAsk=!!Wire.text(todo.ask,'verdict') && Number.isFinite(askTime),outcome=Wire.text(todo.ask,'outcome');
     const need=reviewState==='needs_user' || reviewState==='user_check' || openAsk && (outcome==='decide' || outcome==='cannot') ||
       Wire.text(todo.delivery,'unblock')==='user' && ['pr','merged','off'].includes(delivery);
-    const finished=!todo.isDone() && !limit && unread || reviewState==='pending_review' || openAsk && (!outcome || outcome==='done');
+    const finished=!todo.isDone() && !cancelled && ((!limit && unread) || reviewState==='pending_review' || openAsk && (!outcome || outcome==='done'));
     let section='other';
-    if (todo.startError) section=superseded ? 'done' :
+    if (cancelled) section='done';
+    else if (todo.startError) section=superseded ? 'done' :
       this.now-last<172800000 ? 'needs_you' : concern ? 'other' : 'done';
     else if (!todo.isDone() && (asks || interrupted || need)) section='needs_you';
     else if (!todo.isDone() && !limit && !unread && (working || todo.hasActiveStepView())) section='working';
@@ -223,8 +234,9 @@ export class TodoPhoneSections {
     else if (!concern && delivery==='live') section='just_done';
     else if (finished && reviewState!=='parked' && (!(Number.isFinite(seenAt) && seenAt>=last) || !phoneTodoSeenCanFile(todo))) section='just_done';
     else if (delivery==='pr' || !!todo.prUrl && (!delivery || delivery==='none')) section='pr';
-    else if (finished && !concern) section='done';
+    // SOP rule 10 (48h stale -> Shelved) precedes rule 9a (seen finished turn -> Check and close, open).
     else if (!concern && (todo.agents.length>0 || !!todo.origin) && !(todo.dueBy>=this.now) && this.now-last>=172800000) section='shelved';
+    else if (finished && !concern) section='check';
     return {section:section,last:last,superseded:superseded,awaitingReview:section==='just_done' && !todo.isDone()};
   }
 }

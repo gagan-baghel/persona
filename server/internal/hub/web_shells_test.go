@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -76,7 +77,7 @@ func TestWebShellServingSecurityAndEscapeHatch(t *testing.T) {
 	// 3. Same-origin cookie (both raw "ext/id" and percent-encoded "ext%2Fid") activates the custom shell + headers + /pake/* fallback, while blocking SW registration.
 	shellCookie := &http.Cookie{Name: webShellCookie, Value: "focus-ui/focus-4layer"}
 	for _, cookieVal := range []string{"focus-ui/focus-4layer", "focus-ui%2Ffocus-4layer"} {
-		req := httptest.NewRequest("GET", "/agents/123", nil)
+		req := httptest.NewRequest("GET", "/agents/123?safe_ui=0", nil)
 		req.AddCookie(&http.Cookie{Name: webShellCookie, Value: cookieVal})
 		req.Header.Set("X-Forwarded-Prefix", "/persona")
 		w = httptest.NewRecorder()
@@ -187,6 +188,61 @@ func TestWebShellServingSecurityAndEscapeHatch(t *testing.T) {
 	}
 }
 
+func TestWebShellSafeUI(t *testing.T) {
+	builtin := webFrom(t.TempDir(), fstest.MapFS{
+		"index.html": {Data: []byte(`<html><base href="/" />BUILTIN</html>`)},
+	})
+	h := webWithShells(builtin, func(context.Context, string, string) (*cachedWebShell, bool) {
+		t.Fatal("safe UI consulted the custom shell")
+		return nil, false
+	})
+	serve := func(target string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "https://example.test"+target, nil)
+		r.AddCookie(&http.Cookie{Name: webShellHostCookie, Value: "focus-ui/focus-4layer"})
+		r.Header.Set("X-Forwarded-Prefix", "/persona")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Header().Get(webShellHeader) != "" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Clear-Site-Data") != `"cache"` {
+			t.Fatalf("expected an uncacheable built-in response clearing only caches, got %v", w.Header())
+		}
+		cookies := w.Result().Cookies()
+		var sawHost, sawLegacyScoped, sawLegacyRoot bool
+		for _, ck := range cookies {
+			if ck.MaxAge >= 0 || !ck.Secure || ck.Domain != "" {
+				t.Fatalf("expected only expired secure host-only shell cookies, got %+v", cookies)
+			}
+			switch {
+			case ck.Name == webShellHostCookie && ck.Path == "/":
+				sawHost = true
+			case ck.Name == webShellCookie && ck.Path == "/persona/":
+				sawLegacyScoped = true
+			case ck.Name == webShellCookie && ck.Path == "/":
+				sawLegacyRoot = true
+			default:
+				t.Fatalf("unexpected cookie in safe UI reset: %+v", ck)
+			}
+		}
+		if !sawHost || !sawLegacyScoped || !sawLegacyRoot {
+			t.Fatalf("expected __Host- (Path=/) and legacy shell cookies to expire, got %+v", cookies)
+		}
+		return w
+	}
+	w := serve("/kb/team%2Fmeeting?safe_ui=0&safe_ui=1&tab=details")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `<base href="/persona/" />BUILTIN`) || w.Header().Get("Location") != "" {
+		t.Fatalf("safe navigation should serve the built-in SPA directly, got %d %q", w.Code, w.Body.String())
+	}
+
+	// A legacy shell reset strips only its own flag. The browser still skips the worker on the second request.
+	w = serve("/kb/team%2Fmeeting?shell=builtin&safe_ui=1&tab=details")
+	location := w.Header().Get("Location")
+	if w.Code != http.StatusFound || location != "/persona/kb/team%2Fmeeting?safe_ui=1&tab=details" {
+		t.Fatalf("safe UI flag and deep link should survive shell reset, got %d %q", w.Code, location)
+	}
+	if w = serve(strings.TrimPrefix(location, "/persona")); w.Code != http.StatusOK {
+		t.Fatalf("safe UI should land on the built-in SPA after the redirect, got %d", w.Code)
+	}
+}
+
 func TestWebShellMultiManagerPrecedenceAndDedup(t *testing.T) {
 	// Default manager "m-beta" vs non-default "m-alpha": discovery (writeMergedWebShells) and serving (resolveWebShellRef)
 	// must agree on default-first order AND include shells installed only on non-default managers.
@@ -256,8 +312,12 @@ func TestWebShellMultiManagerPrecedenceAndDedup(t *testing.T) {
 			Files:     map[string][]byte{"index.html": []byte("<html>ALPHA_FALLBACK</html>")},
 		}, nil
 	})
-	if !ok || !strings.Contains(string(shell.fs["index.html"].Data), "ALPHA_FALLBACK") {
+	if !ok {
 		t.Fatalf("expected offline default manager to fall through to online m-alpha, got ok=%v", ok)
+	}
+	index, err := fs.ReadFile(shell.fs, "index.html")
+	if err != nil || !strings.Contains(string(index), "ALPHA_FALLBACK") {
+		t.Fatalf("expected m-alpha's index, got %q (%v)", index, err)
 	}
 
 	// 4. Merged extReport deduplicates by (extension, shell id), not extension alone: distinct shell IDs reported for the

@@ -1,4 +1,5 @@
 import PersonaKit
+import PersonaModuleAPI
 import SwiftUI
 
 /// The Git tab of a session: branch and sync state, working-tree changes with their diffs, and the history.
@@ -35,6 +36,8 @@ struct GitPane: View {
     @State private var askingPush: GitPushKind?
     /// The branch's pull request (#7014).
     @State private var prModel = GitPRModel()
+    @State private var showHistory = false
+    private var layout: SecondaryLayout<FileWorkspacePlacement> { SecondaryLayout(model.link(group)) }
 
     /// The hub writes for this tab (`git_write`, #7013): iPhone and iPad only, the Mac app is frozen.
     private var canWrite: Bool {
@@ -73,7 +76,7 @@ struct GitPane: View {
                                  retry: { Task { await readPR(force: true) } })
                 }
                 changes(s)
-                history(s)
+                if layout.shows(.gitHistory) || (layout.choice(.gitHistory) == .more && showHistory) { history(s) }
             } else if let error {
                 ContentUnavailableView("Can't Read Git Status", systemImage: Theme.Icon.error, description: Text(error))
                     .listRowBackground(Color.clear)
@@ -123,6 +126,17 @@ struct GitPane: View {
                 if s.ahead > 0 && push == nil { sync(Theme.Icon.send, s.ahead, .secondary) }
                 if s.upstreamName != nil && s.gone != true { pullButton(s) } // nothing to pull from a deleted upstream
                 if let push { pushButton(push) }
+                if layout.choice(.gitHistory) == .more || (review != nil && layout.choice(.workspaceReview) == .more) {
+                    LayoutMore {
+                        if layout.choice(.gitHistory) == .more {
+                            Button { showHistory.toggle() } label: { Label("Git History", systemImage: Theme.Icon.recent) }
+                        }
+                        if let review, layout.choice(.workspaceReview) == .more {
+                            Button { review(.uncommitted) } label: { Label("Review Changes", systemImage: Theme.Icon.reviewChanges) }
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                }
             }
             HStack(spacing: Theme.Space.sm) {
                 if let up = s.upstreamName {
@@ -221,11 +235,14 @@ struct GitPane: View {
                     Text("−\(deleted)").foregroundStyle(Theme.Diff.del)
                     if let review {
                         // Review from here starts at the uncommitted changes, the ones this list shows.
-                        Button { review(.uncommitted) } label: { Label("Review", systemImage: Theme.Icon.reviewChanges).lineLimit(1) }
-                            .themedButton()
-                            .textCase(nil)
-                            .accessibilityIdentifier("git.review")
+                        if layout.shows(.workspaceReview) {
+                            Button { review(.uncommitted) } label: { Label("Review", systemImage: Theme.Icon.reviewChanges).lineLimit(1) }
+                                .themedButton()
+                                .textCase(nil)
+                                .accessibilityIdentifier("git.review")
+                        }
                     }
+
                 }
                 .monospacedDigit()
             }
@@ -618,7 +635,7 @@ struct GitCommitRow: View {
             HStack(spacing: Theme.Space.sm) {
                 Text(commit.short).font(Theme.Font.code).foregroundStyle(Theme.accent)
                 Text(commit.author).lineLimit(1)
-                if let d = commit.date { Text("· " + Fmt.relative(d)).lineLimit(1) }
+                if let d = commit.date { Text("· " + WhenText.text(of: d)).lineLimit(1) }
             }
             .font(Theme.Font.label)
             .foregroundStyle(.secondary)
@@ -691,7 +708,9 @@ struct GitDiffSheet: View {
                     Menu {
                         Button { UIPasteboard.general.string = diff?.diff } label: { Label("Copy Diff", systemImage: Theme.Icon.copy) }
                         Button { UIPasteboard.general.string = target.file.path } label: { Label("Copy Path", systemImage: Theme.Icon.copy) }
-                    } label: { ThemedIcon(Theme.Icon.more) }
+                    } label: { ToolbarIcon(Theme.Icon.more) }
+                    .tint(.primary)
+                    .accessibilityLabel("More")
                 }
             }
             .task(id: target) { await load() }

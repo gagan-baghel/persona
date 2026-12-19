@@ -46,6 +46,8 @@ data class SettingsServices(
     val demo: Boolean = false,
     val deviceSettings: DeviceSettings? = null,
     val hubAddress: String? = null,
+    /** Selected hub scope identity (`SettingsBinding.identity`, matching `ShellSession.identity`). */
+    val hubIdentity: String? = null,
     // Must stop background work and clear all data for the old hub before returning.
     val disconnect: suspend () -> Unit = { pairing.unpair() },
     val liveDiagnostics: ConnectionDiagnosticsSource? = connection as? ConnectionDiagnosticsSource,
@@ -78,6 +80,8 @@ data class SettingsServices(
     val connectors: ConnectorsManagement? = null,
     /** Settings › Hub version (the hub's version and its updating itself) on the paired hub; null in demo mode. */
     val hubUpdates: HubUpdates? = null,
+    /** Settings › Hub › Sharing links (`GET`/`PUT /api/v1/sharing/site`) on the selected hub; null in demo mode. */
+    val sharingSite: SharingSiteApi? = null,
     /** Settings › Managers (the hub's roster of managers and their install codes) on the paired hub; null in demo mode. */
     val managers: HubManagers? = null,
     /** Settings › Connectors › Records sent as you on the paired hub; null in demo mode. */
@@ -115,6 +119,26 @@ data class SettingsServices(
     val assistant: AssistantRepository? = null,
     /** Selected hub assistant settings API (`GET`/`PUT /api/v1/assistant`); null in demo or older call sites. */
     val assistantManagement: AssistantManagement? = null,
+    /** External source bindings and channel default policies; null resolves from Hilt when paired. */
+    val externalSources: ExternalSourcesApi? = null,
+    /** Hub backup explorer & extension download mirrors; null resolves from Hilt when paired. */
+    val hubOps: HubOpsApi? = null,
+    /** Push grading, held pushes, attention mode & task attention prefs; null resolves from Hilt when paired. */
+    val pushGrading: PushGradingApi? = null,
+    /** Settings › Agents › Manual mark as read (#7356): the selected hub's switch, with the pins and mutes; null in demo mode. */
+    val readSettings: persona.core.contracts.api.HubPreferences? = null,
+    /** Pure `/api/v1/assistant/capabilities` catalog API (per-manager scoped); null in demo or older call sites. */
+    val capabilitiesCatalog: CapabilitiesCatalogApi? = null,
+    /** Per-manager `/api/v1/assistant/integrations` projection API; null in demo or older call sites. */
+    val integrationsProjection: IntegrationsProjectionApi? = null,
+    /** Per-manager built-in module switches (`GET`/`PUT /api/v1/assistant/modules`); null in demo or older call sites. */
+    val assistantModules: AssistantModulesApi? = null,
+    /** The public layout of the selected Hub group, shared with chat. */
+    val uiPlacements: persona.core.contracts.UIPlacementEditor? = null,
+    /** Whether any paired hub announces `pane_home_space` (gates the Put in terminal preference); null defaults to shown. */
+    val homeTerminalAvailable: kotlinx.coroutines.flow.Flow<Boolean>? = null,
+    /** Agent creation API for machine-scoped launcher model catalog reads (`/api/v1/machines/{id}/launchers/{name}/models`). */
+    val agentCreation: AgentCreationService? = null,
 )
 
 fun EntryProviderScope<NavKey>.settingsEntries(navigator: Navigator, services: SettingsServices? = null) {
@@ -135,7 +159,12 @@ internal fun SettingsServices.bound(): SettingsServices {
     val source = binding ?: return this
     val current = source.collectAsState().value
     return remember(this, current) {
-        copy(deviceSettings = current?.deviceSettings, hubAddress = current?.hubAddress, binding = null)
+        copy(
+            deviceSettings = current?.deviceSettings,
+            hubAddress = current?.hubAddress,
+            hubIdentity = current?.identity ?: hubIdentity,
+            binding = null,
+        )
     }
 }
 
@@ -163,6 +192,7 @@ internal fun SettingsServices.forAssistant(assistant: persona.core.contracts.api
         sent = sent?.forManager(id),
         standing = standing?.forManager(id),
         assistantManagement = assistantManagement?.forManager(id),
+        externalSources = externalSources?.forManager(id),
         // Its extensions and their source subscriptions (`/api/v1/subscriptions…`, answered by its own extension manager).
         extensions = extensions?.pinned(ManagerPins.of(listOf(listOf("extensions"), listOf("plugins"), listOf("subscriptions")), id)),
     )

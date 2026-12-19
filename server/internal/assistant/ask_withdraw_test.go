@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -29,7 +32,7 @@ func TestAskUserWithdrawWaitingOwnCardDeliversReasonAndIsIdempotent(t *testing.T
 	}
 	done := make(chan askResult, 1)
 	go func() {
-		text, err := ft.s.toolAskUser(ctx, "mac", "s1", json.RawMessage(`{"why_owner":"priority","questions":[{"header":"Deploy","question":"Deploy release v2 now?","options":[{"label":"Yes"},{"label":"No"}]}]}`))
+		text, err := ft.s.toolAskUser(ctx, "mac", "s1", json.RawMessage(`{"prior_decision":"none","new_context":"new case","why_owner":"priority","questions":[{"header":"Deploy","recommend":"Yes","question":"Deploy release v2 now?","options":[{"label":"Yes"},{"label":"No"}]}]}`))
 		done <- askResult{text: text, err: err}
 	}()
 
@@ -37,6 +40,13 @@ func TestAskUserWithdrawWaitingOwnCardDeliversReasonAndIsIdempotent(t *testing.T
 	if asked.ToolName != "ask_user" || asked.SessionID != "s1" || asked.MachineID != "mac" {
 		t.Fatalf("unexpected pending card: %+v", asked)
 	}
+	// Wait for tellCard to finish publishing the card to the hub and exit its post-tell held() check,
+	// otherwise withdrawing concurrently causes tellCard to emit a second EventFleetResolved by design.
+	waitFor(t, "ask_user card published to hub", func() bool {
+		return len(ft.toldOf(assistantwire.EventFleetInteraction)) == 1
+	})
+	ft.s.fleet.cardTell.Lock()
+	ft.s.fleet.cardTell.Unlock()
 
 	out, err := runAskWithdraw(ft.s, "mac", "s1", map[string]any{
 		"interaction_id": asked.ID,
@@ -96,7 +106,7 @@ func TestAskUserWithdrawNoWaitOwnCardCancelsWithoutDuplicateRelay(t *testing.T) 
 	ft := newFleetTest(t)
 	preparedTestConversation(ft)
 
-	text, err := ft.s.toolAskUser(context.Background(), "mac", "s1", json.RawMessage(`{"why_owner":"priority","wait":false,"questions":[{"header":"Merge","question":"Merge the PR now?","options":[{"label":"Merge"},{"label":"Wait"}]}]}`))
+	text, err := ft.s.toolAskUser(context.Background(), "mac", "s1", json.RawMessage(`{"why_owner":"priority","prior_decision":"none","new_context":"new case","wait":false,"questions":[{"header":"Merge","question":"Merge the PR now?","recommend":"Merge","options":[{"label":"Merge"},{"label":"Wait"}]}]}`))
 	if err != nil {
 		t.Fatalf("ask_user wait:false: %v", err)
 	}
@@ -154,7 +164,7 @@ func TestAskUserWithdrawRejectsCrossOriginAndUserOwnedCards(t *testing.T) {
 
 	// 1. Another conversation's ask_user card (different session and different machine).
 	go func() {
-		_, _ = ft.s.toolAskUser(ctx, "mac", "s1", json.RawMessage(`{"why_owner":"priority","questions":[{"question":"Keep going?","options":[{"label":"Yes"},{"label":"No"}]}]}`))
+		_, _ = ft.s.toolAskUser(ctx, "mac", "s1", json.RawMessage(`{"prior_decision":"none","new_context":"new case","why_owner":"priority","questions":[{"recommend":"Yes","question":"Keep going?","options":[{"label":"Yes"},{"label":"No"}]}]}`))
 	}()
 	ownAsk := ft.waitPending(1)[0]
 
@@ -204,7 +214,7 @@ func TestAskUserWithdrawAlreadyAnsweredIsIdempotent(t *testing.T) {
 
 	done := make(chan string, 1)
 	go func() {
-		text, _ := ft.s.toolAskUser(ctx, "mac", "s1", json.RawMessage(`{"why_owner":"priority","questions":[{"question":"Ship today?","options":[{"label":"Yes"},{"label":"Later"}]}]}`))
+		text, _ := ft.s.toolAskUser(ctx, "mac", "s1", json.RawMessage(`{"prior_decision":"none","new_context":"new case","why_owner":"priority","questions":[{"recommend":"Yes","question":"Ship today?","options":[{"label":"Yes"},{"label":"Later"}]}]}`))
 		done <- text
 	}()
 	asked := ft.waitPending(1)[0]
@@ -235,7 +245,7 @@ func TestRestartInvalidationDeliversSafeContextForAskUserAndApproval(t *testing.
 		t.Cleanup(cancel)
 
 		go func() {
-			_, _ = ft.s.toolAskUser(ctx, "mac", "s1", json.RawMessage(`{"why_owner":"priority","questions":[{"header":"Rollout","question":"Roll out the new billing flag?","options":[{"label":"Roll out"},{"label":"Hold"}]}]}`))
+			_, _ = ft.s.toolAskUser(ctx, "mac", "s1", json.RawMessage(`{"prior_decision":"none","new_context":"new case","why_owner":"priority","questions":[{"header":"Rollout","recommend":"Roll out","question":"Roll out the new billing flag?","options":[{"label":"Roll out"},{"label":"Hold"}]}]}`))
 		}()
 		asked := ft.waitPending(1)[0]
 
@@ -300,7 +310,7 @@ func TestRestartInvalidationDeliversSafeContextForAskUserAndApproval(t *testing.
 	t.Run("resumable ask_user wait:false keeps restart behavior without invalidation notice", func(t *testing.T) {
 		ft := newFleetTest(t)
 		preparedTestConversation(ft)
-		_, err := ft.s.toolAskUser(context.Background(), "mac", "s1", json.RawMessage(`{"why_owner":"priority","wait":false,"questions":[{"question":"Keep pending across restart?","options":[{"label":"Yes"},{"label":"No"}]}]}`))
+		_, err := ft.s.toolAskUser(context.Background(), "mac", "s1", json.RawMessage(`{"why_owner":"priority","prior_decision":"none","new_context":"new case","wait":false,"questions":[{"question":"Keep pending across restart?","recommend":"Yes","options":[{"label":"Yes"},{"label":"No"}]}]}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -392,7 +402,7 @@ func TestRestartInvalidationDeliversSafeContextForAskUserAndApproval(t *testing.
 		}
 		ft.s.record(ix)
 		// Simulate an older binary's journal entry that had no Summary field.
-		putApprovalJournal(t, ft, approvalJournalEntry{
+		putApprovalJournal(t, ft, approvaldurable.JournalEntry{
 			ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID, UpdatedAt: time.Now().UTC(),
 		})
 

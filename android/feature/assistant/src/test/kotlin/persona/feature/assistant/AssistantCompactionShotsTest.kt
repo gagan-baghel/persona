@@ -76,9 +76,10 @@ class AssistantCompactionShotsTest {
             }
             rule.waitForIdle()
             rule.onNodeWithText("Persona").performClick()
-            rule.onNodeWithText("Compact context").assertExists()
             rule.onAllNodesWithText("Clear context").assertCountEquals(0)
             rule.onAllNodesWithText("New main chat").assertCountEquals(0)
+            rule.onNodeWithText("Developer").performClick()
+            rule.onNodeWithText("Compact context").assertExists()
             val name = "android-compaction-${style.name.lowercase()}-${if (dark) "dark" else "light"}-${if (scale > 1f) "large" else "default"}"
             val bitmap = rule.onNode(isDialog()).captureToImage().asAndroidBitmap()
             if (!dark) light[style to scale] = bitmap

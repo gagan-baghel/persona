@@ -14,7 +14,7 @@
   "stopped": "停止",
   "stopped_retry": "始まる前に止まりました。再試行で今すぐ始めます。",
   "stopped_gone": "始まる前にページを再読み込みしたため、タスクの内容はもうここにありません。新しいエージェントからもう一度始めてください。",
-  "uncertain": "起動したかどうかハブが判断できませんでした。開いて決めてください。",
+  "uncertain": "起動したかどうか Persona サーバーが判断できませんでした。開いて決めてください。",
   "changes_one": "{count} ファイル · +{added} −{deleted}",
   "changes_other": "{count} ファイル · +{added} −{deleted}",
   "no_changes": "まだ変更はありません",

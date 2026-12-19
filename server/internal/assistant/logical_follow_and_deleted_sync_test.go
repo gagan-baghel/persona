@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -19,7 +21,6 @@ type followTargetCall struct {
 }
 
 type followTargetDevs struct {
-	*fleetDevs
 	mu    sync.Mutex
 	calls []followTargetCall
 }
@@ -35,13 +36,14 @@ func TestLogicalSessionFollowRoutesThroughFleetFollow(t *testing.T) {
 	s, f, d, _ := logicalPair(t, "codex")
 	activatePair(t, d)
 
-	raw := &followTargetDevs{fleetDevs: newFleetDevs()}
-	raw.add("server", "Server")
-	raw.setSessions("server", []proto.Session{
+	raw, devs := &followTargetDevs{}, overDevs(newFleetDevs())
+	devs.follow = raw.Follow
+	devs.add("server", "Server")
+	devs.setSessions("server", []proto.Session{
 		{SessionID: "side-chat", Assistant: true, Agent: "claude", Rev: 100},
 		{SessionID: "target-chat", Assistant: true, Agent: "codex", Rev: 100},
 	})
-	s.devs = &logicalDevices{Devices: raw, s: s}
+	s.devs = &logicalDevices{Devices: devs, s: s}
 	s.logicalChanged()
 
 	for _, m := range []string{DeviceSessionFollow, DeviceSessionUnfollow} {

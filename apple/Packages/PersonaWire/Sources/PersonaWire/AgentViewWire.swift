@@ -105,23 +105,95 @@ public nonisolated enum AgentReason: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) ?? ""
+        let decode: (Decoder, String) -> Self
         switch t {
-        case "cards": self = (try? ReasonCards(from: decoder)).map { .cards($0) } ?? .unknown(kind: t)
-        case "terminal_dialog": self = (try? ReasonTerminalDialog(from: decoder)).map { .terminalDialog($0) } ?? .unknown(kind: t)
-        case "turn": self = (try? ReasonTurn(from: decoder)).map { .turn($0) } ?? .unknown(kind: t)
-        case "background": self = (try? ReasonBackground(from: decoder)).map { .background($0) } ?? .unknown(kind: t)
-        case "unseen": self = (try? ReasonUnseen(from: decoder)).map { .unseen($0) } ?? .unknown(kind: t)
-        case "just_finished": self = (try? ReasonJustFinished(from: decoder)).map { .justFinished($0) } ?? .unknown(kind: t)
-        case "asks": self = (try? ReasonAsks(from: decoder)).map { .asks($0) } ?? .unknown(kind: t)
-        case "usage_limit": self = (try? ReasonUsageLimit(from: decoder)).map { .usageLimit($0) } ?? .unknown(kind: t)
-        case "model": self = (try? ReasonModel(from: decoder)).map { .model($0) } ?? .unknown(kind: t)
-        case "start_refused": self = (try? ReasonStartRefused(from: decoder)).map { .startRefused($0) } ?? .unknown(kind: t)
-        case "restart_interrupted": self = (try? ReasonRestartInterrupted(from: decoder)).map { .restartInterrupted($0) } ?? .unknown(kind: t)
-        case "seen": self = (try? ReasonSeen(from: decoder)).map { .seen($0) } ?? .unknown(kind: t)
-        case "not_running": self = (try? ReasonNotRunning(from: decoder)).map { .notRunning($0) } ?? .unknown(kind: t)
-        case "host_unknown": self = (try? ReasonHostUnknown(from: decoder)).map { .hostUnknown($0) } ?? .unknown(kind: t)
-        default: self = .unknown(kind: t)
+        case "cards": decode = Self.decodeCards
+        case "terminal_dialog": decode = Self.decodeTerminalDialog
+        case "turn": decode = Self.decodeTurn
+        case "background": decode = Self.decodeBackground
+        case "unseen": decode = Self.decodeUnseen
+        case "just_finished": decode = Self.decodeJustFinished
+        case "asks": decode = Self.decodeAsks
+        case "usage_limit": decode = Self.decodeUsageLimit
+        case "model": decode = Self.decodeModel
+        case "start_refused": decode = Self.decodeStartRefused
+        case "restart_interrupted": decode = Self.decodeRestartInterrupted
+        case "seen": decode = Self.decodeSeen
+        case "not_running": decode = Self.decodeNotRunning
+        case "host_unknown": decode = Self.decodeHostUnknown
+        default: self = .unknown(kind: t); return
         }
+        self = decode(decoder, t)
+    }
+
+    @inline(never)
+    private static func decodeCards(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ReasonCards(from: decoder)).map { .cards($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeTerminalDialog(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ReasonTerminalDialog(from: decoder)).map { .terminalDialog($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeTurn(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ReasonTurn(from: decoder)).map { .turn($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeBackground(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ReasonBackground(from: decoder)).map { .background($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeUnseen(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ReasonUnseen(from: decoder)).map { .unseen($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeJustFinished(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ReasonJustFinished(from: decoder)).map { .justFinished($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeAsks(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ReasonAsks(from: decoder)).map { .asks($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeUsageLimit(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ReasonUsageLimit(from: decoder)).map { .usageLimit($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeModel(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ReasonModel(from: decoder)).map { .model($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeStartRefused(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ReasonStartRefused(from: decoder)).map { .startRefused($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeRestartInterrupted(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ReasonRestartInterrupted(from: decoder)).map { .restartInterrupted($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeSeen(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ReasonSeen(from: decoder)).map { .seen($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeNotRunning(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ReasonNotRunning(from: decoder)).map { .notRunning($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeHostUnknown(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ReasonHostUnknown(from: decoder)).map { .hostUnknown($0) } ?? .unknown(kind: tag)
     }
 
     public func encode(to encoder: Encoder) throws {

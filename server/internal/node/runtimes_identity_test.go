@@ -65,14 +65,14 @@ func readyIDs(n *Node) map[string]int {
 
 func TestRuntimeIDHeldByAnotherProcessIsRefused(t *testing.T) {
 	n, _ := runtimeNode(t)
-	first, err := helloAt(t, n.runtimeSock, withInstance(dshHello(), "proc-a"))
+	first, err := helloAt(t, n.runtimeHost.path, withInstance(dshHello(), "proc-a"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = first.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{{"session_id": "session-a", "status": "idle"}}})
 	waitFor(t, "listed", func() bool { _, ok := listed(t, n)["session-a"]; return ok })
 
-	_, err = helloAt(t, n.runtimeSock, withInstance(dshHello(), "proc-b"))
+	_, err = helloAt(t, n.runtimeHost.path, withInstance(dshHello(), "proc-b"))
 	var re *rpc.Error
 	if !errors.As(err, &re) || re.Code != "runtime_conflict" {
 		t.Fatalf("a second process with the same runtime id: %v", err)
@@ -87,11 +87,11 @@ func TestRuntimeIDHeldByAnotherProcessIsRefused(t *testing.T) {
 
 func TestRuntimeReconnectReplacesItsOldConnection(t *testing.T) {
 	n, _ := runtimeNode(t)
-	old, err := helloAt(t, n.runtimeSock, withInstance(dshHello(), "proc-a"))
+	old, err := helloAt(t, n.runtimeHost.path, withInstance(dshHello(), "proc-a"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := helloAt(t, n.runtimeSock, withInstance(dshHello(), "proc-a")); err != nil {
+	if _, err := helloAt(t, n.runtimeHost.path, withInstance(dshHello(), "proc-a")); err != nil {
 		t.Fatalf("the same process reconnecting: %v", err)
 	}
 	select {
@@ -105,7 +105,7 @@ func TestRuntimeReconnectReplacesItsOldConnection(t *testing.T) {
 func TestRuntimeWithoutInstanceConnectsAsBefore(t *testing.T) {
 	n, _ := runtimeNode(t)
 	for i := 0; i < 2; i++ {
-		if _, err := helloAt(t, n.runtimeSock, dshHello()); err != nil {
+		if _, err := helloAt(t, n.runtimeHost.path, dshHello()); err != nil {
 			t.Fatalf("an older runtime (no instance), #%d: %v", i+1, err)
 		}
 	}

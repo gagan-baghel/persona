@@ -73,7 +73,7 @@ class RoutedHandoffOverlapTest {
 
     private val now = Instant.parse("2026-11-21T12:00:00Z")
     private val words = "Continue from the last notes. Keep the examples."
-    private val item = FeedItem("routed-1", "main", now.toString(), "routed", "task1", buildJsonObject {
+    private val item = FeedItem("routed-1", "main", now.toString(), "routed", "task1", body = buildJsonObject {
         put("text", JsonPrimitive(words))
         put("new_agent", JsonPrimitive("successor"))
         put("new_agent_machine", JsonPrimitive("desk"))

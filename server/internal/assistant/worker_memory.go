@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -118,17 +120,52 @@ func workerEvidenceLinks(evidence []string) []string {
 	return links
 }
 
-func workerReportEvidenceLinks(it proto.Item) []string {
+func workerReportArguments(it proto.Item) json.RawMessage {
 	if it.Kind != proto.KindToolUse {
 		return nil
 	}
+	name, args := compat.MCPToolIdentity(it.ToolName), it.ToolInput
+	if inner, innerArgs, ok := compat.FoldInnerCall(it.ToolName, args); ok {
+		name, args = inner, innerArgs
+	}
+	if name == "report_to_supervisor" {
+		return args
+	}
+	return nil
+}
+
+func workerReportEvidenceLinks(it proto.Item) []string {
 	var report struct {
 		Evidence []string `json:"evidence"`
 	}
-	if json.Unmarshal(it.ToolInput, &report) != nil {
+	if json.Unmarshal(workerReportArguments(it), &report) != nil {
 		return nil
 	}
 	return workerEvidenceLinks(workerNormalizedEvidence(report.Evidence))
+}
+
+func workerReportText(it proto.Item) string {
+	var report struct {
+		Kind string `json:"kind"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(workerReportArguments(it), &report) != nil || report.Kind != upReportDone {
+		return ""
+	}
+	return strings.TrimSpace(report.Text)
+}
+
+func isGenericDoneLine(line string) bool {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return true
+	}
+	for _, lang := range i18n.Langs {
+		if line == i18n.T(lang, "assistant-agents_triage.done") {
+			return true
+		}
+	}
+	return false
 }
 
 // workerOutcomeCandidate reports whether an item could have owned a legacy outcome record: a successful done report or
@@ -141,14 +178,10 @@ func workerOutcomeCandidate(items []proto.Item, index int) bool {
 	if it.Kind == proto.KindText {
 		return index == workerFinalTextIndex(items)
 	}
-	if it.Kind != proto.KindToolUse ||
-		it.ToolName != "report_to_supervisor" && !slices.Contains(compat.MCPToolNames([]string{"report_to_supervisor"}), it.ToolName) {
-		return false
-	}
 	var report struct {
 		Kind string `json:"kind"`
 	}
-	if json.Unmarshal(it.ToolInput, &report) != nil || report.Kind != upReportDone {
+	if json.Unmarshal(workerReportArguments(it), &report) != nil || report.Kind != upReportDone {
 		return false
 	}
 	for _, result := range items[index+1:] {
@@ -175,8 +208,10 @@ func workerLegacyIDAllowed(items []proto.Item, index int) bool {
 	return true
 }
 
-// goRecordWorkerDone records a committed WorkDone using the exact items triage read, never a later turn. Resolve the todo
-// and its directory before starting the asynchronous write so a later assignment cannot change ownership.
+// goRecordWorkerDone records a committed WorkDone using the exact items triage read, or fetches the turn transcript
+// asynchronously when triage short-circuited without reading it (verifying the session stayed on the same turn before
+// and after the read). Resolve the todo and its directory before starting the asynchronous write so a later assignment
+// cannot change ownership.
 func (s *Service) goRecordWorkerDone(ctx context.Context, work db.SessionWork, items []proto.Item) {
 	ctx = context.WithoutCancel(ctx)
 	t, ok := s.workerTodoOf(ctx, work.MachineID, work.SessionID)
@@ -187,8 +222,39 @@ func (s *Service) goRecordWorkerDone(ctx context.Context, work db.SessionWork, i
 	s.goRecordWorkerDoneForTodo(ctx, t, cwd, work, items)
 }
 
+func (s *Service) workerOnSameTurn(ctx context.Context, machine, session string, turnAt time.Time) bool {
+	if turnAt.IsZero() {
+		return false
+	}
+	c, ok := s.session(ctx, machine, session)
+	return ok && c.Status != proto.StatusWorking && c.Status != proto.StatusOffline && !c.Starting && sameTurn(c, turnAt)
+}
+
+func (s *Service) readWorkerDoneTurnItems(ctx context.Context, work db.SessionWork) (items []proto.Item, same bool) {
+	rctx, cancel := context.WithTimeout(ctx, outcomeReadTimeout)
+	defer cancel()
+	if !s.workerOnSameTurn(rctx, work.MachineID, work.SessionID, work.TurnAt) {
+		return nil, false
+	}
+	fetched, read := s.lastTurnItems(rctx, work.MachineID, work.SessionID)
+	if !s.workerOnSameTurn(rctx, work.MachineID, work.SessionID, work.TurnAt) {
+		return nil, false
+	}
+	if !read {
+		return nil, true
+	}
+	return fetched, true
+}
+
 func (s *Service) goRecordWorkerDoneForTodo(ctx context.Context, t Todo, cwd string, work db.SessionWork, items []proto.Item) {
 	s.goWorkerOutcome(func() {
+		if len(items) == 0 {
+			var same bool
+			items, same = s.readWorkerDoneTurnItems(ctx, work)
+			if !same {
+				return
+			}
+		}
 		if len(items) == 0 {
 			s.logf("WARN worker memory todo %s: done turn has no captured transcript", t.ID)
 			return
@@ -210,14 +276,20 @@ func (s *Service) goRecordWorkerDoneForTodo(ctx context.Context, t Todo, cwd str
 			s.logf("WARN worker memory todo %s: done turn has no stable transcript identity", t.ID)
 			return
 		}
-		_, reply := turnExchange(items)
+		_, reply := turnread.Exchange(items)
 		links := workerReportEvidenceLinks(items[index])
 		links = append(links, urlRe.FindAllString(reply, -1)...)
 		for _, a := range work.Work.Artifacts {
 			links = append(links, a.Ref)
 		}
+		conclusion := work.Work.Line
+		if isGenericDoneLine(conclusion) {
+			if text := workerReportText(items[index]); text != "" {
+				conclusion = clip(oneLine(text), 200)
+			}
+		}
 		s.recordWorkerOutcome(ctx, t, work.MachineID, work.SessionID, cwd,
-			turn, itemIndex, workerOutcomeItemKey(items[index]), workerLegacyIDAllowed(items, index), work.Work.Line, links, reply)
+			turn, itemIndex, workerOutcomeItemKey(items[index]), workerLegacyIDAllowed(items, index), conclusion, links, reply)
 	})
 }
 
@@ -230,10 +302,10 @@ func (s *Service) goRecordWorkerDoneForTodo(ctx context.Context, t Todo, cwd str
 // Live callers pin the outcome text; direct callers may omit it and use the session's listed last text instead.
 func (s *Service) recordWorkerOutcome(ctx context.Context, t Todo, machine, session, cwd string, turn, itemIndex int,
 	itemKey string, allowLegacy bool, conclusion string, links []string, pinnedText ...string) {
-	if strings.TrimSpace(conclusion) == "" || !s.kbWritable(ctx) {
+	if strings.TrimSpace(conclusion) == "" || !s.knowledge.Writable(ctx) {
 		return
 	}
-	e, err := s.kbGet(ctx)
+	e, err := s.knowledge.Get(ctx)
 	if err != nil || e == nil {
 		s.logf("WARN worker memory todo %s: knowledge base unavailable: %v", t.ID, err)
 		return
@@ -422,7 +494,7 @@ func (s *Service) writeWorkerOutcome(ctx context.Context, e *kb.Engine, projects
 	agents := []outcomeAgent{{MachineID: machine, SessionID: session, Cwd: cwd, Text: modelText}}
 	mctx, cancel := context.WithTimeout(ctx, outcomeModelTimeout)
 	defer cancel()
-	out, modelErr := s.pullOutcome(mctx, t, agents)
+	out, modelErr := s.pullOutcome(mctx, t, agents, outcomeClose{})
 	if modelErr != nil {
 		if !ai.IsPaused(modelErr) {
 			s.logf("task %s: worker memory outcome: %v (the original conclusion instead)", t.ID, modelErr)
@@ -438,7 +510,7 @@ func (s *Service) writeWorkerOutcome(ctx context.Context, e *kb.Engine, projects
 	}
 	recordedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	base := kb.ProjectMemoryRecord{TodoID: t.ID, Agent: session, Turn: turn, ItemIndex: itemIndex,
-		Verification: kb.ProjectMemoryAgentReported, RecordedAt: recordedAt}
+		Verification: kb.ProjectMemoryAgentReported, Origin: kb.OriginAgent, RecordedAt: recordedAt}
 	var records []kb.ProjectMemoryRecord
 	if modelErr == nil {
 		for i, d := range out.Decisions {
@@ -564,7 +636,7 @@ func (s *Service) retryWorkerOutcomes() {
 		s.goWorkerOutcome(func() {
 			wctx, wcancel := context.WithTimeout(s.runCtx(), outcomeModelTimeout+outcomeWriteTimeout)
 			defer wcancel()
-			if !s.kbWritable(wctx) {
+			if !s.knowledge.Writable(wctx) {
 				return
 			}
 			switch s.workerOutcomeVerdict(wctx, l.t, l.cwd) {
@@ -574,7 +646,7 @@ func (s *Service) retryWorkerOutcomes() {
 				s.holdWorkerOutcome(l)
 				return
 			}
-			e, err := s.kbGet(wctx)
+			e, err := s.knowledge.Get(wctx)
 			if err != nil || e == nil {
 				s.logf("WARN worker memory todo %s: knowledge base unavailable: %v", l.t.ID, err)
 				return
@@ -710,8 +782,7 @@ func workerReportIndex(items []proto.Item, text string, at time.Time, evidence .
 	bestDelta := time.Duration(1<<63 - 1)
 	for i := len(items) - 1; i >= 0; i-- {
 		it := items[i]
-		if it.Kind != proto.KindToolUse || it.Role != "assistant" ||
-			it.ToolName != "report_to_supervisor" && !slices.Contains(compat.MCPToolNames([]string{"report_to_supervisor"}), it.ToolName) {
+		if it.Role != "assistant" {
 			continue
 		}
 		var report struct {
@@ -719,7 +790,7 @@ func workerReportIndex(items []proto.Item, text string, at time.Time, evidence .
 			Text     string   `json:"text"`
 			Evidence []string `json:"evidence"`
 		}
-		if json.Unmarshal(it.ToolInput, &report) != nil || report.Kind != upReportDone {
+		if json.Unmarshal(workerReportArguments(it), &report) != nil || report.Kind != upReportDone {
 			continue
 		}
 		if text != "" && clip(strings.TrimSpace(report.Text), 2000) != text {

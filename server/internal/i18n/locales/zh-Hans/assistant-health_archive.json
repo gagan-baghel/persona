@@ -4,7 +4,7 @@
   "invalid_query": "请检查游标、类型、时间范围和条数（1–2000）后重试。",
   "invalid_settings": "请提交归档开关 enabled 和你读到的 revision。",
   "conflict": "健康归档设置刚被改过，这是当前设置。",
-  "disabled": "把 Apple 健康备份到 Hub 的功能已关闭。",
+  "disabled": "把 Apple 健康备份到 Persona 服务器的功能已关闭。",
   "not_found": "没有找到这次上传。",
   "unavailable": "健康归档暂时不可用，请稍后重试。"
 }

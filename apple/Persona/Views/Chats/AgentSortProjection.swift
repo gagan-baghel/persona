@@ -343,7 +343,9 @@ nonisolated struct ShadowToken: Equatable, Sendable {
 
     func submit(feed: AgentsFeed, settings: AgentListProjection.Settings,
                 presentation: AgentSortPresentation) {
-        guard let worker, let revision = feed.projection.publishedRevision, revision == feed.revision,
+        // The shared core has no Fixed Order (#21953): it would report every row of it as a rank difference.
+        guard let worker, settings.sort != AgentSort.structural.rawValue,
+              let revision = feed.projection.publishedRevision, revision == feed.revision,
               let snapshot = feed.projection.shadowValue else { return }
         let token = ShadowToken(revision: revision, settings: settings, presentation: presentation)
         worker.submit(snapshot.input, projection: snapshot.projection, settings: settings, presentation: presentation,

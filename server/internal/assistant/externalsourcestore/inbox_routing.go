@@ -13,29 +13,43 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-// ConfiguredExternalRefs finds explicit owner configuration. A repository
-// projection participates in lookup after opt-in, but does not enable routing.
+// ConfiguredExternalRefs finds explicit owner routing configuration (direction/todo bindings or scoped policies).
+// A repository projection participates in lookup after opt-in, and watch rules use ExternalInboxCaptureRefs.
 func (s *Store) ConfiguredExternalRefs(ctx context.Context, refs []assistantwire.ExternalRef) ([]assistantwire.ExternalRef, error) {
-	var found []assistantwire.ExternalRef
-	err := db.ReadSnapshot(ctx, s.database, func(tx pgx.Tx) error {
+	scoped, _, err := s.ExternalInboxCaptureRefs(ctx, refs)
+	return scoped, err
+}
+
+// ExternalInboxCaptureRefs returns, in one snapshot, which refs in refs have scoped direction/todo routing
+// configured (scoped) and which refs have at least one active watch rule (watched).
+func (s *Store) ExternalInboxCaptureRefs(ctx context.Context, refs []assistantwire.ExternalRef) (scoped, watched []assistantwire.ExternalRef, err error) {
+	err = db.ReadSnapshot(ctx, s.database, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT ref FROM jsonb_array_elements($1::jsonb) AS path(ref)
-			WHERE EXISTS (SELECT 1 FROM assistant_external_bindings WHERE external_ref = ref AND policy ? 'mode')
-			   OR EXISTS (SELECT 1 FROM assistant_external_source_policies WHERE external_ref = ref AND policy ? 'mode')`, refs)
+			SELECT ref,
+			       (EXISTS (SELECT 1 FROM assistant_external_bindings WHERE external_ref = ref AND target_kind <> 'watch' AND policy ? 'mode')
+			        OR EXISTS (SELECT 1 FROM assistant_external_source_policies WHERE external_ref = ref AND policy ? 'mode')) AS has_scoped,
+			       EXISTS (SELECT 1 FROM assistant_external_watches WHERE external_ref = ref AND status = 'active') AS has_watch
+			FROM jsonb_array_elements($1::jsonb) AS path(ref)`, refs)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var ref assistantwire.ExternalRef
-			if err := rows.Scan(&ref); err != nil {
+			var hasScoped, hasWatch bool
+			if err := rows.Scan(&ref, &hasScoped, &hasWatch); err != nil {
 				return err
 			}
-			found = append(found, ref)
+			if hasScoped {
+				scoped = append(scoped, ref)
+			}
+			if hasWatch {
+				watched = append(watched, ref)
+			}
 		}
 		return rows.Err()
 	})
-	return found, err
+	return scoped, watched, err
 }
 
 func (s *Store) ExternalRoutingConfiguration(ctx context.Context, path []assistantwire.ExternalRef) (assistantwire.ExternalRoutingConfiguration, error) {
@@ -67,7 +81,11 @@ func (s *Store) ExternalRoutingConfiguration(ctx context.Context, path []assista
 			}
 			out.Bindings = append(out.Bindings, row)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		out.Watches, err = activeWatchesForPath(ctx, tx, path)
+		return err
 	})
 	return out, err
 }
@@ -79,16 +97,21 @@ func (s *Store) SaveExternalInboxItems(ctx context.Context, rows []db.InboxRow, 
 		if err := db.WriteInboxItems(ctx, tx, rows); err != nil {
 			return err
 		}
-		var batch pgx.Batch
-		for _, event := range events {
-			// The ID derives from (ref, event_id), so either conflict is a duplicate. The composite target can miss concurrent primary-key conflicts.
-			batch.Queue(`
-				INSERT INTO assistant_external_inbox_events (id, external_ref, event_id, input, received_at, ready_at)
-				VALUES ($1, $2, $3, $4, $5, $5)
-				ON CONFLICT DO NOTHING`, event.Key, event.Ref, event.EventID, event, now)
-		}
-		return tx.SendBatch(ctx, &batch).Close()
+		return WriteExternalInboxEvents(ctx, tx, events, now)
 	})
+}
+
+// WriteExternalInboxEvents admits receipts in the caller's transaction.
+func WriteExternalInboxEvents(ctx context.Context, tx pgx.Tx, events []assistantwire.ExternalInboxEvent, now time.Time) error {
+	var batch pgx.Batch
+	for _, event := range events {
+		// The ID derives from (ref, event_id), so either conflict is a duplicate.
+		batch.Queue(`
+			INSERT INTO assistant_external_inbox_events (id, external_ref, event_id, input, received_at, ready_at, watch_only)
+			VALUES ($1, $2, $3, $4, $5, $5, $6)
+			ON CONFLICT DO NOTHING`, event.Key, event.Ref, event.EventID, event, now, event.WatchOnly)
+	}
+	return tx.SendBatch(ctx, &batch).Close()
 }
 
 var errReceiptTaken = errors.New("another route owns the Inbox event")
@@ -111,17 +134,30 @@ func (s *Store) ClaimLegacyExternalInbox(ctx context.Context, events []assistant
 			if tag.RowsAffected() != 0 {
 				continue
 			}
-			var owns bool
+			var watchOnly bool
+			var existingClaim string
 			err = tx.QueryRow(ctx, `
-				SELECT COALESCE(input->>'legacy_forward_claim' = $3, FALSE)
-				FROM assistant_external_inbox_events WHERE external_ref = $1 AND event_id = $2`,
-				event.Ref, event.EventID, owner).Scan(&owns)
+				SELECT watch_only, COALESCE(input->>'legacy_forward_claim', '')
+				FROM assistant_external_inbox_events WHERE external_ref = $1 AND event_id = $2
+				FOR UPDATE`,
+				event.Ref, event.EventID).Scan(&watchOnly, &existingClaim)
 			if err != nil {
 				return err
 			}
-			if !owns {
-				return errReceiptTaken
+			if existingClaim == owner {
+				continue
 			}
+			if watchOnly && existingClaim == "" {
+				if _, err := tx.Exec(ctx, `
+					UPDATE assistant_external_inbox_events
+					SET input = input || jsonb_build_object('legacy_forward_claim', $3::text)
+					WHERE external_ref = $1 AND event_id = $2`,
+					event.Ref, event.EventID, owner); err != nil {
+					return err
+				}
+				continue
+			}
+			return errReceiptTaken
 		}
 		return nil
 	})
@@ -153,7 +189,7 @@ func (s *Store) ReadyExternalInboxEvents(ctx context.Context, now time.Time, lim
 	var work []assistantwire.ExternalInboxWork
 	err := db.ReadSnapshot(ctx, s.database, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT input, received_at, plan FROM assistant_external_inbox_events
+			SELECT input, received_at, plan, watch_only FROM assistant_external_inbox_events
 			WHERE NOT completed AND ready_at <= $1 ORDER BY ready_at, id LIMIT $2`, now, limit)
 		if err != nil {
 			return err
@@ -161,9 +197,11 @@ func (s *Store) ReadyExternalInboxEvents(ctx context.Context, now time.Time, lim
 		defer rows.Close()
 		for rows.Next() {
 			var row assistantwire.ExternalInboxWork
-			if err := rows.Scan(&row.ExternalInboxEvent, &row.ReceivedAt, &row.Plan); err != nil {
+			var watchOnly bool
+			if err := rows.Scan(&row.ExternalInboxEvent, &row.ReceivedAt, &row.Plan, &watchOnly); err != nil {
 				return err
 			}
+			row.WatchOnly = row.WatchOnly || watchOnly
 			work = append(work, row)
 		}
 		return rows.Err()
@@ -178,7 +216,7 @@ func (s *Store) RecentExternalInboxOwners(ctx context.Context, ref assistantwire
 	err := db.ReadSnapshot(ctx, s.database, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT plan->'owner' FROM assistant_external_inbox_events
-			WHERE external_ref = $1 AND plan ? 'owner' AND id <> $2
+			WHERE external_ref = $1 AND plan ? 'owner' AND id <> $2 AND event_id NOT LIKE 'manual:%'
 			ORDER BY received_at DESC LIMIT 32`, ref, except)
 		if err != nil {
 			return err
@@ -203,7 +241,11 @@ func (s *Store) SaveExternalInboxProgress(ctx context.Context, key string, when 
 			UPDATE assistant_external_inbox_events
 			SET ready_at = $2, completed = $4,
 			    plan = CASE WHEN $4 THEN jsonb_strip_nulls(jsonb_build_object('owner', $3::jsonb->'owner')) ELSE $3::jsonb END,
-			    input = CASE WHEN $4 THEN '{}'::jsonb ELSE input END
+			    input = CASE
+			        WHEN NOT $4 THEN input
+			        WHEN input ? 'legacy_forward_claim' THEN jsonb_build_object('legacy_forward_claim', input->'legacy_forward_claim')
+			        ELSE '{}'::jsonb
+			    END
 			WHERE id = $1 AND NOT completed`, key, when, plan, complete)
 		return err
 	})

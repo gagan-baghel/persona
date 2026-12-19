@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -105,7 +107,7 @@ func TestAllStoppedRuntimeChildGuards(t *testing.T) {
 	}{
 		{"queued input", func(c *proto.Session) { c.Queued = []string{"Continue"} }},
 		{"starting", func(c *proto.Session) { c.Starting = true }},
-		{"future wake", func(c *proto.Session) { later := now.Add(time.Hour); c.Work = &proto.WorkState{WakeAt: &later} }},
+		{"future wake", func(c *proto.Session) { later := now.Add(time.Hour); c.Work = &proto.WorkState{WakeAt: later} }},
 		{"future monitor", func(c *proto.Session) {
 			later := now.Add(time.Hour)
 			c.Background = []proto.BackgroundTask{{Kind: "monitor", StartedAt: now.Add(-time.Hour), ExpiresAt: &later}}

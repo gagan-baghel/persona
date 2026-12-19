@@ -25,7 +25,7 @@ describe("FoldedReport", () => {
     expect(isHandbackText("Please look at [Subagent hand-back]")).toBe(false);
   });
 
-  it("shows one line and Expand by default, the whole report once opened", () => {
+  it("shows one line and Show full text by default, the whole report once opened", () => {
     const folded = renderToStaticMarkup(
       <FoldedReport id="task:t1" text={"## Done\nThe whole report"}>
         <p>The whole report</p>
@@ -33,7 +33,7 @@ describe("FoldedReport", () => {
     );
     expect(folded).toContain('data-report="folded"');
     expect(folded).toContain("Done");
-    expect(folded).toContain("展开");
+    expect(folded).toContain("展开全文");
     expect(folded).not.toContain("<p>The whole report</p>");
 
     localStorage.setItem("report:task:t1", "1");

@@ -151,6 +151,15 @@ trust_level = "trusted"
 		}
 	})
 
+	t.Run("without explicit effort", func(t *testing.T) {
+		thread, err := n.prepareCodexEffort(ctx, nil, append(cli, "--yolo"), cwd, modelExecution{})
+		if err != nil || thread == nil {
+			t.Fatalf("shared start preparation without effort failed: %v", err)
+		}
+		t.Cleanup(thread.discard)
+		startTUI(t, thread.raw, "for shortcuts")
+	})
+
 	for _, effort := range []string{"max", "high", "low"} {
 		t.Run(effort, func(t *testing.T) {
 			thread, err := n.prepareCodexEffort(ctx, nil, cli, cwd, modelExecution{Effort: effort})

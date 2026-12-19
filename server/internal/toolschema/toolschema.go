@@ -124,7 +124,7 @@ func hasUndefinedRequired(v any) bool {
 			}
 		}
 		for k, child := range n {
-			for _, sub := range childSchemas(k, child) {
+			for sub := range sameInstanceSchemas(k, child) {
 				if hasUndefinedRequired(sub) {
 					return true
 				}
@@ -138,6 +138,24 @@ func hasUndefinedRequired(v any) bool {
 		}
 	}
 	return false
+}
+
+// sameInstanceSchemas visits only combinator subschemas that validate the enclosing object instance itself,
+// excluding child-value schemas (properties, items, additionalProperties, etc.) and reusable $defs.
+func sameInstanceSchemas(keyword string, value any) iter.Seq[any] {
+	return func(yield func(any) bool) {
+		switch keyword {
+		case "dependentSchemas", "dependencies":
+			m, _ := value.(map[string]any)
+			for _, name := range sortedKeys(m) {
+				if !yield(m[name]) {
+					return
+				}
+			}
+		case "allOf", "anyOf", "oneOf", "not", "if", "then", "else":
+			yield(value)
+		}
+	}
 }
 
 // childSchemas visits schema-bearing keywords, including the older forms of items and dependencies.
@@ -163,11 +181,11 @@ func fixSchema(v any) {
 	switch n := v.(type) {
 	case map[string]any:
 		props, _ := n["properties"].(map[string]any)
-		var inclusive []any
+		var brokenAnyOf, fallbackOneOf []any
 		if list, ok := n["oneOf"].([]any); ok && slices.ContainsFunc(list, hasUndefinedRequired) {
 			delete(n, "oneOf")
-			if _, exists := n["anyOf"]; len(props) == 0 && !exists {
-				inclusive = list
+			if len(props) == 0 {
+				fallbackOneOf = list
 			}
 		}
 		if len(props) > 0 {
@@ -178,7 +196,7 @@ func fixSchema(v any) {
 			}
 		} else if list, ok := n["anyOf"].([]any); ok && slices.ContainsFunc(list, hasUndefinedRequired) {
 			delete(n, "anyOf")
-			inclusive = list
+			brokenAnyOf = list
 		}
 		if notSub, ok := n["not"]; ok && hasUndefinedRequired(notSub) {
 			delete(n, "not")
@@ -245,11 +263,19 @@ func fixSchema(v any) {
 				fixSchema(sub)
 			}
 		}
-		if len(inclusive) > 0 {
-			fixSchema(inclusive)
+		if len(brokenAnyOf) > 0 {
+			fixSchema(brokenAnyOf)
 			// An empty branch already matches every input, so the inclusive constraint can be omitted.
-			if !slices.ContainsFunc(inclusive, matchesEverything) {
-				n["anyOf"] = inclusive
+			if !slices.ContainsFunc(brokenAnyOf, matchesEverything) {
+				n["anyOf"] = brokenAnyOf
+			}
+		}
+		if len(fallbackOneOf) > 0 {
+			if _, exists := n["anyOf"]; !exists {
+				fixSchema(fallbackOneOf)
+				if !slices.ContainsFunc(fallbackOneOf, matchesEverything) {
+					n["anyOf"] = fallbackOneOf
+				}
 			}
 		}
 	case []any:

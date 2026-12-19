@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -17,28 +18,32 @@ type wsHelloMesh struct {
 // Fields are declared in sorted JSON key order so wire samples remain byte-identical, and fields added
 // here must not reuse a key the iOS app decodes with a different type (its LiveConnection Envelope).
 type wsHello struct {
-	Build            int64                  `json:"build"`
-	Channel          string                 `json:"channel"`
-	ClientID         string                 `json:"client_id"`
-	Endpoints        []Endpoint             `json:"endpoints"`
-	ExpiresAt        string                 `json:"expires_at,omitempty"`
-	Features         []string               `json:"features"`
-	FP               string                 `json:"fp"`
-	HubID            string                 `json:"hub_id"`
-	HubName          string                 `json:"hub_name"`
-	ImageLimits      proto.ImageLimitsTable `json:"image_limits"`
-	Locale           string                 `json:"locale"`
-	Mesh             wsHelloMesh            `json:"mesh"`
-	MessageSendState int                    `json:"message_send_state"`
-	MinAppBuild      int                    `json:"min_app_build"`
-	Protocol         int                    `json:"protocol"`
-	PublicURL        string                 `json:"public_url,omitempty"`
-	PushGrading      bool                   `json:"push_grading"`
-	ReadOnly         bool                   `json:"read_only,omitempty"`
-	ServerVersion    string                 `json:"server_version"`
-	TLSPort          int                    `json:"tls_port"`
-	TodoSendState    int                    `json:"todo_send_state"`
-	Type             string                 `json:"type"`
+	Build             int64                             `json:"build"`
+	Channel           string                            `json:"channel"`
+	ClientID          string                            `json:"client_id"`
+	Endpoints         []Endpoint                        `json:"endpoints"`
+	ExpiresAt         string                            `json:"expires_at,omitempty"`
+	Features          []string                          `json:"features"`
+	FP                string                            `json:"fp"`
+	HubID             string                            `json:"hub_id"`
+	HubName           string                            `json:"hub_name"`
+	ImageLimits       proto.ImageLimitsTable            `json:"image_limits"`
+	Locale            string                            `json:"locale"`
+	Mesh              wsHelloMesh                       `json:"mesh"`
+	MessageSendState  int                               `json:"message_send_state"`
+	MinAppBuild       int                               `json:"min_app_build"`
+	MinClientProtocol int                               `json:"min_client_protocol"`
+	NotifyReplay      bool                              `json:"notify_replay,omitempty"`
+	Protocol          int                               `json:"protocol"`
+	PublicURL         string                            `json:"public_url,omitempty"`
+	PushGrading       bool                              `json:"push_grading"`
+	ReadOnly          bool                              `json:"read_only,omitempty"`
+	SandboxOrigin     string                            `json:"sandbox_origin,omitempty"`
+	ServerVersion     string                            `json:"server_version"`
+	TLSPort           int                               `json:"tls_port"`
+	TodoSendState     int                               `json:"todo_send_state"`
+	Type              string                            `json:"type"`
+	UIPlacementsOwner assistantwire.UIPlacementOwnerRef `json:"ui_placements_owner,omitzero"`
 }
 
 // wsStreamHello extends wsHello with event-stream resume metadata emitted by helloLocked.
@@ -72,6 +77,7 @@ func (h *Hub) healthWithSource(w http.ResponseWriter, r *http.Request, sourceOf 
 		// a task is deployed only once this contains its PR's merge commit (assistant deploy_check.go, #3205).
 		response["commit"] = h.build.Commit
 		response["protocol"], response["min_app_build"] = proto.Protocol, proto.MinAppBuild
+		response["min_client_protocol"] = proto.MinClientProtocol
 		response["update"] = map[string]any{"confirmed": h.upd == nil || h.upd.isConfirmed()} // the watchdog waits for this
 	}
 	writeJSON(w, response)
@@ -89,17 +95,18 @@ func (h *Hub) hello() wsHello {
 		// Hub-authored trust markers, never merged from a manager's feature report: a session message's receipts
 		// (send.go) and a to-do write's (todo_receipts.go). Legacy hubs reserve hello but can forward arbitrary
 		// extension feature strings.
-		MessageSendState: proto.MessageSendStateVersion,
-		TodoSendState:    proto.TodoSendStateVersion,
-		Channel:          h.build.Channel,
-		Build:            h.build.Number,
-		Protocol:         proto.Protocol,
-		MinAppBuild:      proto.MinAppBuild,
-		HubID:            h.hubID(),
-		HubName:          h.hubName(),
-		Endpoints:        h.endpointList(),
-		TLSPort:          port,
-		FP:               fp,
+		MessageSendState:  proto.MessageSendStateVersion,
+		TodoSendState:     proto.TodoSendStateVersion,
+		Channel:           h.build.Channel,
+		Build:             h.build.Number,
+		Protocol:          proto.Protocol,
+		MinAppBuild:       proto.MinAppBuild,
+		MinClientProtocol: proto.MinClientProtocol,
+		HubID:             h.hubID(),
+		HubName:           h.hubName(),
+		Endpoints:         h.endpointList(),
+		TLSPort:           port,
+		FP:                fp,
 		// The hubs of this hub's mesh group, itself included (docs/archive/operations/plan-hub-mesh.md 2.6): only after authentication.
 		Mesh: wsHelloMesh{Hubs: h.meshHubs()},
 		// Push grading switch (hub.ln_mode / push_grading): synced on hello and on switch toggles.
@@ -117,12 +124,20 @@ func (h *Hub) hello() wsHello {
 	if u := strings.TrimRight(strings.TrimSpace(h.cfg.PublicURL), "/"); u != "" {
 		out.PublicURL = u
 	}
+	if so := h.sandboxOrigin(); so != "" {
+		out.SandboxOrigin = so
+	}
 	return out
 }
 
 // helloFor returns hello populated with optional read-only session metadata for roleReadOnly connections.
 func (h *Hub) helloFor(who principal) wsHello {
 	out := h.hello()
+	if who.Role == roleFull {
+		out.Features = append(out.Features, featureDevicePrefs)
+		out.UIPlacementsOwner = h.publicUIPlacementOwner()
+	}
+	out.NotifyReplay = ringable(who.ID) && who.Role != roleScoped && who.Role != roleReadOnly && !h.push.routed(who.ID)
 	if who.Role == roleReadOnly {
 		out.ReadOnly = true
 		if !who.ExpiresAt.IsZero() {

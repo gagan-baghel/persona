@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -157,27 +158,33 @@ func openAgentNoteDir(parent *os.Root, name string) (*os.Root, error) {
 }
 
 func readAgentNoteIn(category *os.Root, id string) (string, error) {
+	note, _, err := readAgentPublication(category, id, agentNoteFile)
+	return note, err
+}
+
+func readAgentPublication(category *os.Root, id, name string) (string, time.Time, error) {
+	var zero time.Time
 	dir, err := openAgentNoteDir(category, id)
 	if err != nil {
-		return "", errAgentNote
+		return "", zero, errAgentNote
 	}
 	defer dir.Close()
-	info, err := dir.Lstat(agentNoteFile)
+	info, err := dir.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() {
-		return "", errAgentNote
+		return "", zero, errAgentNote
 	}
-	file, err := openAgentNoteFile(dir)
+	file, err := openAgentNoteFile(dir, name)
 	if err != nil {
-		return "", errAgentNote
+		return "", zero, errAgentNote
 	}
 	defer file.Close()
 	opened, err := file.Stat()
 	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) || !singleAgentNoteLink(file, opened) {
-		return "", errAgentNote
+		return "", zero, errAgentNote
 	}
 	b, err := io.ReadAll(io.LimitReader(file, agentNoteBytes+1))
 	if err != nil || len(b) > agentNoteBytes || !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {
-		return "", errAgentNote
+		return "", zero, errAgentNote
 	}
-	return string(b), nil
+	return string(b), opened.ModTime().UTC(), nil
 }

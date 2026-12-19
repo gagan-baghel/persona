@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -6,10 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/db"
@@ -21,129 +23,11 @@ import (
 // A message from a group chat's topic (the lark module's thread.go, #5279): the todo bound to the topic records it as a decision
 // and its agent gets it; the answer goes back into the topic. All ids are placeholders.
 
-const (
-	testChat   = "oc_test"
-	testThread = "omt_test"
-)
-
-// threadEnv is a paired bot on a fake hub with the assistant's machine "server" (main conversation m1, another
-// conversation c1x1x1) and a machine "box" with one agent (agent01).
-type threadEnv struct {
-	*todoEnv
-	features    FeishuFeatures
-	publicURL   string // the hub's web address the status carries ("" for none)
-	topicModes  map[string]assistantwire.TopicTodoMode
-	topicSpaces map[string]string
-	chats       []string
-}
-
-func newThreadEnv(t *testing.T, st Store) *threadEnv {
-	t.Helper()
-	return withFeishuThread(newTodoEnv(t, st))
-}
-
-func withFeishuThread(env *todoEnv) *threadEnv {
-	t := env.t
-	t.Helper()
-	e := &threadEnv{todoEnv: env, features: FeishuFeatures{Main: true, Agents: true, Cards: true},
-		topicModes: map[string]assistantwire.TopicTodoMode{testChat: assistantwire.TopicAlwaysTodo},
-		chats:      []string{"oc_private", testChat}}
-	setSettings(t, e.s, func(v *Settings) { v.MachineID, v.Main = "server", "m1" })
-	empty := func(json.RawMessage) (any, error) { return map[string]any{}, nil }
-	e.f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
-		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_owner", PairedAt: time.Unix(100, 0), Features: e.features,
-			PublicURL: e.publicURL, Chats: e.chats, TopicTodoModes: e.topicModes, TopicSpaces: e.topicSpaces}, nil
-	})
-	e.f.answerApp(AppFeishu, FeishuReact, func(json.RawMessage) (any, error) { return map[string]any{"reaction_id": "r1"}, nil })
-	e.f.answerApp(AppFeishu, FeishuPost, func(json.RawMessage) (any, error) { return map[string]any{"message_id": "om_post"}, nil })
-	for _, m := range []string{FeishuUnreact, FeishuText, FeishuUpdateCard, FeishuMessages, FeishuUserName} {
-		e.f.answerApp(AppFeishu, m, empty)
-	}
-	e.sessions("server", proto.Session{SessionID: "m1", Assistant: true}, proto.Session{SessionID: "c1x1x1", Assistant: true})
-	e.sessions("box", proto.Session{SessionID: "agent01", Title: "修发版"})
-	return e
-}
-
-// topicTodo makes a todo and binds it to the topic.
-func (e *threadEnv) topicTodo(title string) string {
-	e.t.Helper()
-	id := e.create(title).ID
-	e.must("PUT", "/api/v1/todos/"+id+"/thread", `{"channel":"feishu","chat_id":"`+testChat+`","thread_id":"`+testThread+`","title":"t"}`)
-	return id
-}
-
-// topicEvent is a reply in the topic (from the owner: the hub checks who); rootEvent is the message that starts it.
-func topicEvent(id, text string) botcard.MessageEvent {
-	var ev botcard.MessageEvent
-	ev.Message.MessageID, ev.Message.ChatID, ev.Message.ChatType, ev.Message.ThreadID = id, testChat, "group", testThread
-	ev.Message.RootID, ev.Message.ParentID = "om_root", "om_root"
-	ev.Message.MessageType = "text"
-	c, _ := json.Marshal(map[string]string{"text": text})
-	ev.Message.Content = string(c)
-	ev.Sender.SenderType, ev.Sender.SenderID.OpenID = "user", "ou_owner"
-	return ev
-}
-
-func rootEvent(id, text string) botcard.MessageEvent {
-	ev := topicEvent(id, text)
-	ev.Message.RootID, ev.Message.ParentID = "", ""
-	return ev
-}
-
 func privateEvent(id, text string) botcard.MessageEvent {
 	ev := topicEvent(id, text)
 	ev.Message.ChatType, ev.Message.ChatID, ev.Message.ThreadID = "p2p", "oc_private", ""
 	ev.Message.RootID, ev.Message.ParentID = "", ""
 	return ev
-}
-
-// deliver hands ev to the handler the way FeishuMessage does once it has taken it.
-func (e *threadEnv) deliver(ev botcard.MessageEvent) {
-	e.t.Helper()
-	feishuSay(e.t, e.s, e.f, nil, ev, "")
-	e.s.todos.titling.Wait() // the model naming a to-do a topic opened (the fake has none to ask: the title stays)
-}
-
-// handoff is a message sent on to a conversation.
-type handoff struct{ machine, session, text string }
-
-func handoffs(f *fakeHub) []handoff {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []handoff
-	for _, c := range f.calls {
-		if c.Method != DeviceSessionSendOnce {
-			continue
-		}
-		var p map[string]any
-		_ = json.Unmarshal(c.Params, &p)
-		sid, _ := p["session_id"].(string)
-		text, _ := p["text"].(string)
-		out = append(out, handoff{c.Device, sid, text})
-	}
-	return out
-}
-
-// onlyHandoff is the one message sent on.
-func onlyHandoff(t *testing.T, f *fakeHub) handoff {
-	t.Helper()
-	got := handoffs(f)
-	if len(got) != 1 {
-		t.Fatalf("%d messages sent on, want 1: %+v", len(got), got)
-	}
-	return got[0]
-}
-
-// topicNotes are the notes the bot wrote, by their params.
-func topicNotes(f *fakeHub) []map[string]any { return f.appParams(AppFeishu, FeishuText) }
-
-func decisionsOf(t *testing.T, database *db.DB, todo string) []db.TodoDecisionRow {
-	t.Helper()
-	list, err := database.ListTodoDecisions(context.Background(), todo, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return list
 }
 
 // A reply in the topic of an open todo is a decision of it, written as said, and goes to the agent working on it with
@@ -269,8 +153,18 @@ func TestTopicReplyDeliveredTwiceIsHandledOnce(t *testing.T) {
 func TestTopicWithoutAnOpenTodoIsToldOnce(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	e := newThreadEnv(t, nil)
+	var nowMu sync.Mutex
 	now := time.Unix(10_000_000, 0)
-	e.s.setLarkNow(func() time.Time { return now })
+	advanceNow := func(d time.Duration) {
+		nowMu.Lock()
+		now = now.Add(d)
+		nowMu.Unlock()
+	}
+	e.s.setLarkNow(func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	})
 	l := e.s.botLang(context.Background())
 	unbound, done := i18n.T(l, "assistant-feishu.thread_unbound"), i18n.T(l, "assistant-feishu.thread_done")
 
@@ -290,21 +184,21 @@ func TestTopicWithoutAnOpenTodoIsToldOnce(t *testing.T) {
 	}
 	e.deliver(topicEvent("om_u1", "有人吗"))
 	check(1, unbound)
-	now = now.Add(9 * time.Minute)
+	advanceNow(9 * time.Minute)
 	e.deliver(topicEvent("om_u2", "在吗"))
 	check(1, unbound)
 	other := topicEvent("om_u3", "另一个话题")
 	other.Message.ThreadID = "omt_other"
 	e.deliver(other) // its own topic has not been told yet
 	check(2, unbound)
-	now = now.Add(2 * time.Minute) // 11 minutes since the first
+	advanceNow(2 * time.Minute) // 11 minutes since the first
 	e.deliver(topicEvent("om_u4", "还在吗"))
 	check(3, unbound)
 
 	// A todo that is done: its own hint, with the same limit.
 	id := e.topicTodo("发版")
 	e.must("PATCH", "/api/v1/todos/"+id, `{"done":true}`)
-	now = now.Add(11 * time.Minute)
+	advanceNow(11 * time.Minute)
 	e.deliver(topicEvent("om_d1", "补一句"))
 	check(4, done)
 	e.deliver(topicEvent("om_d2", "再补一句"))
@@ -795,5 +689,152 @@ func TestStopButtonOnATopicsProgressCard(t *testing.T) {
 	e.f.mu.Unlock()
 	if interrupts != 1 {
 		t.Fatalf("%d interrupts after a Stop press from the topic, want 1", interrupts)
+	}
+}
+
+func TestTopicOpeningUsesReadableTitle(t *testing.T) {
+	needsLarkLayer(t) // the chat is the lark module's
+	const link = "https://docs.example.com/wiki/garden-notes-2026"
+	post := func(body string) botcard.MessageEvent {
+		ev := rootEvent("om_first", "")
+		ev.Message.MessageType, ev.Message.Content = "post", body
+		return ev
+	}
+	withBot := func(ev botcard.MessageEvent) botcard.MessageEvent {
+		ev.Message.Mentions = []botcard.Mention{{Key: "@_user_1", Name: "Garden Bot"}}
+		return ev
+	}
+	withBotOpenID := func(ev botcard.MessageEvent) botcard.MessageEvent {
+		ev.Message.Mentions = []botcard.Mention{{Key: "@_user_1", Name: "Garden Bot", ID: botcard.UserID{OpenID: "ou_bot"}}}
+		return ev
+	}
+	cases := []struct {
+		name, locale string
+		event        botcard.MessageEvent
+		title, notes string
+	}{
+		{"ordinary words", "en", rootEvent("om_first", "Review the seed order today"), "Review the seed order today", "Review the seed order today"},
+		{"filename is part of the request", "en", rootEvent("om_first", "slides.pdf needs updated totals"), "slides.pdf needs updated totals", "slides.pdf needs updated totals"},
+		{"words after a URL and bot", "en", withBot(rootEvent("om_first", link+" @_user_1 Compare the April totals")), "Compare the April totals", link + " @Garden Bot Compare the April totals"},
+		{"file and URL followed by a generic request", "en", withBot(rootEvent("om_first", "slides.pdf 🔗 "+link+" @_user_1 have a look")), "New to-do", "slides.pdf 🔗 " + link + " @Garden Bot have a look"},
+		{"URL alone", "ja", rootEvent("om_first", link), "新しい ToDo", link},
+		{"opening mention touching a URL", "zh-Hans", withBot(rootEvent("om_first", "@_user_1，"+link+" 有结果吗")), "有结果吗", "@Garden Bot，" + link + " 有结果吗"},
+		{"opening mention touching a named rich link", "en",
+			withBot(post(`{"content":[[{"tag":"at","user_id":"@_user_1"},{"tag":"text","text":"："},{"tag":"a","href":"` + link + `","text":"Garden [Q3] (draft)"}]]}`)),
+			"Garden [Q3] (draft)", "@Garden Bot：[Garden [Q3] (draft)](" + link + ")"},
+		{"opening mention directly touching a named rich link", "en",
+			withBot(post(`{"content":[[{"tag":"at","user_id":"@_user_1"},{"tag":"a","href":"` + link + `","text":"Garden [Q3] (draft)"}]]}`)),
+			"Garden [Q3] (draft)", "@Garden Bot[Garden [Q3] (draft)](" + link + ")"},
+		{"opening open-id mention touching punctuation and a named rich link", "en",
+			withBotOpenID(post(`{"content":[[{"tag":"at","user_id":"ou_bot","user_name":"Garden Bot"},{"tag":"text","text":"："},{"tag":"a","href":"` + link + `","text":"Garden [Q3] (draft)"}]]}`)),
+			"Garden [Q3] (draft)", "@Garden Bot：[Garden [Q3] (draft)](" + link + ")"},
+		{"opening mention with space before punctuation and a named rich link", "en",
+			withBot(post(`{"content":[[{"tag":"at","user_id":"@_user_1"},{"tag":"text","text":" ："},{"tag":"a","href":"` + link + `","text":"Garden [Q3] (draft)"}]]}`)),
+			"Garden [Q3] (draft)", "：[Garden [Q3] (draft)](" + link + ")"},
+		{"punctuation after a shared URL and mention", "zh-Hans", withBot(rootEvent("om_first", link+"，@_user_1：核对春季花种")), "核对春季花种", link + "，@Garden Bot：核对春季花种"},
+		{"generic words alone", "en", rootEvent("om_first", "Have a look!"), "New to-do", "Have a look!"},
+		{"similar words with a subject", "en", rootEvent("om_first", "Have a look at the seed order"), "Have a look at the seed order", "Have a look at the seed order"},
+		{"named rich link after media", "en",
+			withBot(post(`{"title":"","content":[[{"tag":"media","file_key":"file_example"},{"tag":"a","href":"` + link + `","text":"Garden [Q3] (draft)"},{"tag":"text","text":" "},{"tag":"at","user_id":"@_user_1"},{"tag":"text","text":" have a look"}]]}`)),
+			"Garden [Q3] (draft)", "[视频][Garden [Q3] (draft)](" + link + ") @Garden Bot have a look"},
+		{"rich link labeled with its own URL", "zh-Hans",
+			post(`{"zh_cn":{"content":[[{"tag":"a","href":"` + link + `","text":"` + link + `"},{"tag":"text","text":" 请看一下。"}]]}}`),
+			"新建待办", "[" + link + "](" + link + ") 请看一下。"},
+		{"rich link labeled with an attachment marker", "en", post(`{"content":[[{"tag":"a","href":"` + link + `","text":"[File]"},{"tag":"text","text":", have a look"}]]}`), "New to-do", "[[File]](" + link + "), have a look"},
+		{"punctuation as a rich link label", "en", post(`{"content":[[{"tag":"a","href":"` + link + `","text":"…"}]]}`), "New to-do", "[…](" + link + ")"},
+		{"unlabeled rich link followed by words", "ja",
+			post(`{"ja_jp":{"content":[[{"tag":"a","href":"` + link + `","text":""},{"tag":"text","text":" 予算表を更新する"}]]}}`),
+			"予算表を更新する", "[](" + link + ") 予算表を更新する"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			verify := func(t *testing.T, database *db.DB) {
+				t.Helper()
+				var store Store
+				if database != nil {
+					store = database
+				}
+				e := newThreadEnv(t, store)
+				e.f.answerApp(AppFeishu, FeishuSave, func(json.RawMessage) (any, error) {
+					return map[string]string{"path": "/tmp/example-topic-file.mp4"}, nil
+				})
+				e.f.mu.Lock()
+				e.f.hello.Locale = tc.locale
+				e.publicURL = "https://hub.example.com"
+				e.f.mu.Unlock()
+				e.deliver(tc.event)
+				todo := onlyTodo(e.s)
+				if todo.ID == "" || todo.Title != tc.title || todo.Notes != tc.notes || todo.Thread == nil || todo.Thread.Title != tc.title {
+					t.Errorf("initial to-do title %q, notes %q, topic %+v; want %q, %q", todo.Title, todo.Notes, todo.Thread, tc.title, tc.notes)
+				}
+				notes := topicNotes(e.f)
+				want := e.said("thread_open_done", i18n.Args{"title": tc.title}) + "\n" + e.publicURL + "/todos/" + todo.ID
+				if len(notes) != 1 || notes[0]["text"] != want || notes[0]["chat_id"] != tc.event.Message.ChatID ||
+					notes[0]["in_thread"] != true || notes[0]["reply_to"] != tc.event.Message.MessageID {
+					t.Errorf("initial topic reply %v, want %q", notes, want)
+				}
+				if tc.name == "named rich link after media" {
+					if saved := e.f.appParams(AppFeishu, FeishuSave); len(saved) != 1 || saved[0]["key"] != "file_example" {
+						t.Errorf("original attachment: %+v", saved)
+					}
+				}
+				if h := onlyHandoff(t, e.f); !strings.Contains(h.text, tc.notes) {
+					t.Errorf("main conversation lost original input: %q", h.text)
+				}
+				if database != nil {
+					row, err := database.GetTodo(context.Background(), todo.ID)
+					if err != nil || row == nil || row.Title != tc.title || row.Notes != tc.notes {
+						t.Errorf("stored row %+v, %v", row, err)
+					}
+				}
+			}
+			t.Run("memory", func(t *testing.T) { verify(t, nil) })
+			t.Run("database", func(t *testing.T) { verify(t, todoTestDB(t)) })
+		})
+	}
+}
+
+func TestTopicTitleRenamesFromTheOriginalLink(t *testing.T) {
+	needsLarkLayer(t) // the chat is the lark module's
+	database := todoTestDB(t)
+	e := newThreadEnv(t, database)
+	e.f.fakeModel(t)
+	e.f.mu.Lock()
+	e.f.hello.Locale = "en"
+	e.f.todoTitleReply = "Review the garden map"
+	e.f.mu.Unlock()
+	const link = "https://docs.example.com/wiki/garden-map-2026"
+	e.deliver(rootEvent("om_shared", link))
+
+	todo := onlyTodo(e.s)
+	initial := e.said("thread_open_done", i18n.Args{"title": "New to-do"})
+	if notes := topicNotes(e.f); len(notes) != 1 || notes[0]["text"] != initial {
+		t.Fatalf("first topic reply %+v, want %q", notes, initial)
+	}
+	row, err := database.GetTodo(t.Context(), todo.ID)
+	if err != nil || row == nil || row.Title != "Review the garden map" || row.Notes != link {
+		t.Fatalf("renamed to-do %+v, %v", row, err)
+	}
+	e.f.mu.Lock()
+	defer e.f.mu.Unlock()
+	if len(e.f.todoTitleAsked) != 1 || !strings.Contains(e.f.todoTitleAsked[0].User, link) {
+		t.Fatalf("model did not receive the original URL: %+v", e.f.todoTitleAsked)
+	}
+}
+
+func TestRequestFromAnotherChatKeepsItsOpeningWords(t *testing.T) {
+	needsLarkLayer(t) // the chat is the lark module's
+	for _, home := range []string{askHome, ""} {
+		t.Run(home, func(t *testing.T) {
+			e := newAskEnv(t, nil)
+			e.f.mu.Lock()
+			e.home, e.f.hello.Locale = home, "en"
+			e.f.mu.Unlock()
+			e.ask(ownerAsk("om_request", "/ai Have a look!"))
+			todo := onlyTodo(e.s)
+			if todo.Title != "Have a look!" || todo.Notes != "Have a look!" || todo.Source == nil {
+				t.Fatalf("original external request %+v", todo)
+			}
+		})
 	}
 }

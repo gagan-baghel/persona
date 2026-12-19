@@ -1,0 +1,73 @@
+# The managed rulebooks' component mappings (internal/assistant/rulebooks, #7891): the assistant.rulebooks and
+# assistant.factbooks settings, the extensions' managed calls (list, write, withdraw) with the writer checks and the
+# factbooks component's dispatch, the rulebook_read tool, the rendering, and the read-only copies on computers. Replay
+# it from server/ on the commit before the move, after the preparation commit (give the tests that need no Service a
+# file of their own, rulebooks_unit_test.go):
+#   go run ./scripts/assistant_extract -tests -export-members \
+#     -set rulebook_materialize.go,rulebook_tool.go,rulebooks.go,rulebooks_rpc.go,rulebooks_unit_test.go \
+#     -state views -field zzrulebooks -to internal/assistant/rulebooks \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/rulebooks.map rewrite
+# Then the hand edits, which the move's commit lists: s.zzrulebooks.X becomes s.rulebooks().X (rulebooks_wire.go makes
+# the component on first use, in the Service's rulebooksComponent field, which takes the place of the views field, so
+# the move adds no field); the generated zzrulebooks_wire.go becomes rulebooks_wire.go, whose adapter answers the
+# narrow Host methods itself: the settings come in as values (SavedRulebooks, SavedFactbooks, OwnMachine,
+# MainConversation) and go out as SaveRulebooks and SaveFactbooks over updateSettings; guestOf and isOutwardReader
+# become one question, OwnerReader; directionSnapshot becomes DirectionProject; the hub's entries events become
+# EntriesChanged; the running and storeFn fields become Running and StoreInstalled; Run's context comes from
+# platform.Base's RunCtx; and entriesDB is the component's own (shared.go), over the store platform.Base hands it, as
+# managedEntriesDB already was. RenderRulebook becomes Render (the root keeps RenderRulebook, which #19908's
+# leader_rulebooks.go calls); rulebooks/host.go (the package doc, the layer, the Host over platform.Base, Component,
+# New, and Change, the settings change the root's settings tool turns into its ownChange); rulebooks/shared.go (the
+# copies below); the moved tests without the root's shard tag, with copies of the root's example rulebook and rule
+# (rulebooks/shared_test.go); doc comments and comments that name a moved file or symbol; leader_rulebooks.go,
+# leader_rulebooks_test.go and settings_tool.go, which the rewrite edits, come back from the commit before the move
+# (they read the forwarders below); and rulebooks/hooks.go, for what only the root's view tests take (the views' push,
+# pending state and debounce, sendRulebookView and rulebookViewChanged, and the three reasons), which this map keeps
+# unexported. A later commit makes LoadFactbooks loadFactbooks, which only a root test read outside the component, and
+# gives that test the hook FactbookConfigs.
+#
+# What stays in the root, and why: leader_rulebooks.go (a leader's rulebooks in its context; #19908's lane owns it)
+# and the settings tool's list (settings_tool.go), which read the rulebooks through one-line forwarders in
+# rulebooks_wire.go (LoadRulebooks, rulebookEntries, RenderRulebook, rulebookActive, and the four settings get/set);
+# and the tests that run the rulebooks through the whole Service (rulebooks_test.go, rulebook_materialize_test.go,
+# settings_card_context_test.go, leader_rulebooks_test.go).
+
+# The Service members the component reaches through its Host keep the codemod's names (nodeCall is NodeCall); the
+# hand edits narrow settings, updateSettings, guestOf, directionSnapshot, hub, running, storeFn and entriesDB.
+
+# Root objects: the component's own copies (shared.go), and the settings change it hands the root's settings tool.
+ident conversationsInvalid conversationsInvalid
+ident strictParams strictParams
+ident entrySourceID entrySourceID
+ident ownChange Change
+
+# The root tests' example rulebook and rule, copied for the tests that move with the set (shared_test.go).
+ident exampleRulebook exampleRulebook
+ident exampleRule exampleRule
+
+# What the rest of the package uses of the set, under the component's names (LoadRulebooks, LoadFactbooks and
+# RenderRulebook are exported already; RenderRulebook becomes Render by hand, and a later commit makes LoadFactbooks
+# loadFactbooks).
+export rulebookActive Active
+export rulebookEntries Entries
+export getRulebooks GetRulebooks
+export setRulebooks SetRulebooks
+export getFactbooks GetFactbooks
+export setFactbooks SetFactbooks
+export rulebookViewLoop ViewLoop
+export rulebookViewsListed ViewsListed
+export rulebookWriterCheck WriterCheck
+export rulebooksRequest Request
+export toolRulebookRead ToolRead
+
+# What only the root's tests use stays unexported: the tests that need no Service move with the set, and the others
+# reach the views through hooks.go.
+export sendRulebookView sendRulebookView
+export rulebookViewChanged rulebookViewChanged
+export rulebookViewDebounce rulebookViewDebounce
+export rulebookViewChange rulebookViewChange
+export rulebookViewExpiry rulebookViewExpiry
+export rulebookViewReconnect rulebookViewReconnect
+export rulebookViews.mu mu
+export rulebookViews.pending pending
+export rulebookViews.push push

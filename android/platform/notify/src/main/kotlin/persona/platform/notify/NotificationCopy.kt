@@ -16,6 +16,8 @@ internal fun ongoingTitle(state: ConnectionState): Int = when (state) {
     ConnectionState.NeedsLocalNetworkPermission -> R.string.notify_connection_local_network
     ConnectionState.CertificateMismatch -> R.string.notify_connection_certificate
     ConnectionState.Revoked -> R.string.notify_connection_revoked
+    ConnectionState.AppTooOld -> R.string.notify_connection_app_too_old
+    ConnectionState.HubTooOld -> R.string.notify_connection_hub_too_old
 }
 
 /** The title and the detail of the notice that replaces a request's notification, as string resources. */

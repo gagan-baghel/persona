@@ -9,17 +9,19 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 type channelAdmissionStore interface {
+	Store
 	HasChannelAdmission(context.Context, string, string) (bool, error)
 	InsertChannelAdmission(context.Context, db.ChannelAdmission, map[string]any) (int64, error)
 	PendingChannelAdmissions(context.Context) ([]db.ChannelAdmissionRef, error)
 	ChannelAdmission(context.Context, int64) (db.ChannelAdmission, error)
-	UpdateChannelAdmission(context.Context, db.ChannelAdmission, map[string]any) (bool, error)
+	UpdateChannelAdmission(context.Context, db.ChannelAdmission, map[string]any, map[string]int64) (bool, error)
 	CancelChannelAdmissions(context.Context, string, map[string]any) error
 	ChannelAdmissionNotices(context.Context) ([]db.ChannelAdmissionNotice, error)
 	ClearChannelAdmissionNotice(context.Context, int64) error
@@ -45,8 +47,7 @@ func (s *Service) admitChannelMessage(ctx context.Context, id string, m channel.
 	if !ok {
 		return nil, errChannelsUnread
 	}
-	v2, err := s.integrationsV2On(ctx)
-	if err != nil {
+	if err := s.ensureSettingsReadable(ctx); err != nil {
 		return nil, err
 	}
 	v, _, err := s.pluginChannelNow(ctx, id)
@@ -71,7 +72,7 @@ func (s *Service) admitChannelMessage(ctx context.Context, id string, m channel.
 		return nil, err
 	}
 	var prefs map[string]*channelPrefs
-	binding, err := s.resolveThreadBindingLocked(ctx, id, m, v, v2, func(id string, next channelPrefs) error {
+	binding, err := s.resolveThreadBindingLocked(ctx, id, m, v, func(id string, next channelPrefs) error {
 		prefs = c.prefsWith(id, next)
 		return nil
 	})
@@ -101,7 +102,7 @@ func (s *Service) admitChannelMessage(ctx context.Context, id string, m channel.
 	}
 	reservation := c.bindings.reserve(binding)
 	seq, err := st.InsertChannelAdmission(ctx, db.ChannelAdmission{
-		ChannelAdmissionRef: db.ChannelAdmissionRef{Channel: id, Topic: binding.topic.value},
+		ChannelAdmissionRef: db.ChannelAdmissionRef{Channel: id, Topic: string(binding.topic)},
 		MessageID:           m.ID, Generation: binding.generation, IdleTTL: binding.idleTTL, Payload: payload,
 	}, settings)
 	if err != nil && seq != 0 {
@@ -145,7 +146,7 @@ func (s *Service) loadChannelAdmissionsLocked(ctx context.Context, st channelAdm
 		if _, active := c.admissions[row.Seq]; active {
 			continue
 		}
-		ref := threadBindingRef{channel: row.Channel, topic: channelTopicID{value: row.Topic}, channelGeneration: c.bindings.generation(row.Channel)}
+		ref := threadBindingRef{channel: row.Channel, topic: channelTopicID(row.Topic), channelGeneration: c.bindings.generation(row.Channel)}
 		a := channelAdmission{store: st, seq: row.Seq, reservation: c.bindings.reserve(ref)}
 		c.admissions[row.Seq] = struct{}{}
 		go a.run(s)
@@ -187,20 +188,20 @@ func (a channelAdmission) run(s *Service) {
 		}
 	}
 	delivery := channelDelivery{store: a.store, sequence: a.seq, key: a.reservation.key}
+	backoff := relaypriority.NewIdleBackoff(5*time.Second, 30*time.Second)
 	for ctx.Err() == nil {
 		if err := s.deliverChannelAdmission(ctx, &delivery); err == nil {
 			return
 		} else if errors.Is(err, errChannelAdmissionChanged) {
+			backoff.Reset()
 			continue // check the row immediately after a concurrent unbind or checkpoint
 		} else {
 			s.logf("channels: deliver admission %d: %v", a.seq, err)
 		}
-		timer := time.NewTimer(5 * time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-		case <-timer.C:
+		if !backoff.Wait(ctx, nil) {
+			return
 		}
+		backoff.Next(false)
 	}
 }
 

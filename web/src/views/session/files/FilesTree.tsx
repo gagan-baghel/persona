@@ -3,17 +3,19 @@
 // kept fresh while the panel shows them (lib/fs-live.ts). The open folders are remembered per session. Pictures,
 // PDFs, videos and documents show the machine's thumbnail instead of their glyph (#2907, lib/file-thumbs.ts).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, enc, errorText, isAbort } from "../../../lib/api";
+import { api, ApiError, enc, errorText, isAbort } from "../../../lib/api";
 import { t } from "../../../i18n";
 import { entryPayload, ENTRY_DRAG_TYPE } from "../../../lib/entry-drag";
 import { FILE_THUMB_FEATURE, markThumbFailed, thumbFailed, thumbSlots, thumbSrc } from "../../../lib/file-thumbs";
 import { thumbable, type FsEntry, type FsListing, type GitStatus } from "../../../lib/files";
 import { markFor } from "../../../lib/git-marks";
-import { expandedKey, listingCache, readExpanded, sameTreePath, toggleExpanded, treePathKey, treeRows, visibleDirs, withExpanded, writeExpanded, type Listed, type TreeRow } from "../../../lib/files-tree";
+import { listingCache, sameTreePath, toggleExpanded, treePathKey, treeRows, visibleDirs, withExpanded, type Listed, type TreeRow } from "../../../lib/files-tree";
+import { keepOpen, keptOpen } from "../../../lib/panel-memory";
 import { hubHas, useStore } from "../../../lib/store";
 import { useFsLive } from "../../../lib/use-fs-live";
 import { Button, cx, Loading, Spinner } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
+import { SignedImg } from "../../../ui/SignedImg";
 import { scrollBehavior } from "../../../ui/stream/motion";
 import { RowCheck, rowClick, RowEnd, rowFrameProps, type OpTarget, type RowOps } from "./FileOps";
 import { Empty, FileGlyph, GitBadge, GitDot } from "./parts";
@@ -30,6 +32,7 @@ export function FilesTree({
   reloads,
   onOpenFile,
   onShowHidden,
+  onRootGone,
   rowOps,
 }: {
   mid: string;
@@ -47,51 +50,126 @@ export function FilesTree({
   reloads: number;
   onOpenFile: (path: string) => void;
   onShowHidden: () => void;
+  /** The top folder is not on the computer (404 not_found): the panel goes elsewhere instead of saying so. */
+  onRootGone?: () => void;
   /** Selecting, a row's menu, where dropped files go (files/FileOps.tsx). */
   rowOps?: RowOps;
 }) {
   const cache = useMemo(() => listingCache(mid, cwd), [mid, cwd]);
   const thumbs = useStore((s) => hubHas(s.features, FILE_THUMB_FEATURE));
-  const storeKey = expandedKey(mid, sid);
-  const [open, setOpen] = useState<string[]>(() => withExpanded(readExpanded(localStorage, storeKey), reveal));
-  useEffect(() => writeExpanded(localStorage, storeKey, open), [storeKey, open]);
-  useEffect(() => setOpen((o) => withExpanded(o, reveal)), [reveal]);
+  // the open folders are the session's, kept in this browser (lib/panel-memory.ts)
+  const openScope = `${mid}\u0000${sid}`;
+  const [openState, setOpenState] = useState<{ scope: string; dirs: string[] }>(() => ({
+    scope: openScope,
+    dirs: withExpanded(keptOpen(mid, sid), reveal),
+  }));
+  const open = useMemo(
+    () => (openState.scope === openScope ? openState.dirs : withExpanded(keptOpen(mid, sid), reveal)),
+    [openState, openScope, mid, sid, reveal],
+  );
+  const prevOpenScope = useRef(openScope);
+  useEffect(() => {
+    if (prevOpenScope.current !== openScope) {
+      prevOpenScope.current = openScope;
+      setOpenState({ scope: openScope, dirs: withExpanded(keptOpen(mid, sid), reveal) });
+      return;
+    }
+    setOpenState((cur) => {
+      const base = cur.scope === openScope ? cur.dirs : keptOpen(mid, sid);
+      const next = withExpanded(base, reveal);
+      return cur.scope === openScope && next === base ? cur : { scope: openScope, dirs: next };
+    });
+  }, [openScope, mid, sid, reveal]);
+  useEffect(() => {
+    if (openState.scope === openScope) keepOpen(mid, sid, openState.dirs);
+  }, [openScope, mid, sid, openState]);
 
   // What was listed before shows at once; each folder is listed again once per mount (stale while revalidating).
-  const [lists, setLists] = useState<Record<string, Listed>>(() => {
-    const seed: Record<string, Listed> = {};
-    for (const d of [root, ...open]) {
-      const l = cache.get(d);
-      if (l) seed[d] = { listing: l };
-    }
-    return seed;
-  });
+  const treeScope = `${mid}\u0000${cwd}\u0000${root}`;
+  const seedLists = useCallback(
+    (dirs: string[]) => {
+      const seed: Record<string, Listed> = {};
+      for (const d of dirs) {
+        const l = cache.get(d);
+        if (l) seed[d] = { listing: l };
+      }
+      return seed;
+    },
+    [cache],
+  );
+  const [listsState, setListsState] = useState<{ scope: string; map: Record<string, Listed> }>(() => ({
+    scope: treeScope,
+    map: seedLists([root, ...open]),
+  }));
+  const lists = useMemo(
+    () => (listsState.scope === treeScope ? listsState.map : seedLists([root, ...open])),
+    [listsState, treeScope, seedLists, root, open],
+  );
+  const scopeRef = useRef(treeScope);
+  scopeRef.current = treeScope;
   const asked = useRef(new Set<string>());
-  const aborts = useRef(new Set<AbortController>());
+  const rootGone = useRef({ root, onRootGone });
+  useEffect(() => {
+    rootGone.current = { root, onRootGone };
+  });
+  const aborts = useRef(new Map<string, AbortController>());
   const generation = useRef(new Map<string, number>());
+  const prevTreeScope = useRef(treeScope);
   useEffect(() => {
     const live = aborts.current;
-    return () => live.forEach((a) => a.abort());
-  }, []);
+    if (prevTreeScope.current !== treeScope) {
+      prevTreeScope.current = treeScope;
+      asked.current.clear();
+      generation.current.clear();
+      setListsState({ scope: treeScope, map: seedLists([root, ...open]) });
+    }
+    return () => {
+      live.forEach((a) => a.abort());
+      live.clear();
+    };
+    // Reset/abort on scope change or unmount; `open` is read only when reseeding.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [treeScope, seedLists]);
 
   const fetchDir = useCallback(
     (dir: string) => {
+      const scope = scopeRef.current;
       asked.current.add(dir);
       const n = (generation.current.get(dir) ?? 0) + 1;
       generation.current.set(dir, n);
+      aborts.current.get(dir)?.abort();
       const ac = new AbortController();
-      aborts.current.add(ac);
+      aborts.current.set(dir, ac);
+      setListsState((cur) => {
+        const base = cur.scope === scope ? cur.map : {};
+        if (!base[dir]?.error || base[dir]?.listing) return cur.scope === scope ? cur : { scope, map: base };
+        const next = { ...base };
+        delete next[dir];
+        return { scope, map: next };
+      });
       api<FsListing>(`/machines/${enc(mid)}/fs?path=${enc(dir)}&cwd=${enc(cwd)}`, { signal: ac.signal })
         .then((l) => {
-          if (generation.current.get(dir) !== n) return;
+          if (scopeRef.current !== scope || generation.current.get(dir) !== n) return;
           cache.set(dir, l);
-          setLists((m) => ({ ...m, [dir]: { listing: l } }));
+          setListsState((cur) => ({
+            scope,
+            map: { ...(cur.scope === scope ? cur.map : {}), [dir]: { listing: l } },
+          }));
         })
         .catch((e) => {
-          if (isAbort(e) || generation.current.get(dir) !== n) return;
-          setLists((m) => ({ ...m, [dir]: { listing: m[dir]?.listing, error: errorText(e) } }));
+          if (isAbort(e) || scopeRef.current !== scope || generation.current.get(dir) !== n) return;
+          const top = rootGone.current;
+          if (top.onRootGone && dir === top.root && e instanceof ApiError && e.status === 404 && e.code === "not_found") top.onRootGone();
+          else {
+            setListsState((cur) => {
+              const base = cur.scope === scope ? cur.map : {};
+              return { scope, map: { ...base, [dir]: { listing: base[dir]?.listing, error: errorText(e) } } };
+            });
+          }
         })
-        .finally(() => aborts.current.delete(ac));
+        .finally(() => {
+          if (aborts.current.get(dir) === ac) aborts.current.delete(dir);
+        });
     },
     [mid, cwd, cache],
   );
@@ -104,7 +182,7 @@ export function FilesTree({
   // A folder that shows and was not listed in this mount is listed.
   useEffect(() => {
     for (const d of visible) if (!asked.current.has(d)) fetchDir(d);
-  }, [visible, fetchDir]);
+  }, [visible, fetchDir, treeScope]);
 
   const reloadAll = useCallback(() => visible.forEach(fetchDir), [visible, fetchDir]);
   const first = useRef(true);
@@ -121,7 +199,11 @@ export function FilesTree({
     for (const d of c.dirs) if (visible.includes(d)) fetchDir(d);
   });
 
-  const toggle = (dir: string) => setOpen((o) => toggleExpanded(o, dir));
+  const toggle = (dir: string) =>
+    setOpenState((cur) => ({
+      scope: openScope,
+      dirs: toggleExpanded(cur.scope === openScope ? cur.dirs : withExpanded(keptOpen(mid, sid), reveal), dir),
+    }));
   const treeRef = useRef<HTMLDivElement>(null);
   const lastScrolledPath = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -324,7 +406,7 @@ function ThumbGlyph({ mid, cwd, path, entry }: { mid: string; cwd: string; path:
         <FileGlyph name={entry.name} />
       </span>
       {asked && !failed && (
-        <img
+        <SignedImg
           src={src}
           alt=""
           decoding="async"

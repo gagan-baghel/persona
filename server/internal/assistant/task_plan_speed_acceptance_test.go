@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -7,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -14,8 +17,8 @@ func newSpeedProfileService11141(t *testing.T, tierSpeed string) (*Service, *fak
 	t.Helper()
 	s, f, st := newProfileTaskService(t)
 	f.launcherList = []proto.Launcher{{Name: "codex", Agent: "codex"}, {Name: "claude", Agent: "claude"}, {Name: "agy", Agent: "agy"}}
-	saveTiers(t, s, map[string]ModelTier{"standard": speedTier11141(t,
-		ModelTier{Launcher: "codex", Model: "test-standard", Effort: "high"}, tierSpeed)})
+	saveTiers(t, s, map[string]models.ModelTier{"standard": speedTier11141(t,
+		models.ModelTier{Launcher: "codex", Model: "test-standard", Effort: "high"}, tierSpeed)})
 	return s, f, st
 }
 
@@ -198,8 +201,8 @@ func TestStartDefaultsPresetSpeedAndCallerOverride11141(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := defaultsHub(t)
 			f.zshrc["box"] = []proto.Launcher{{Name: "gateway", Source: "zshrc", Agent: "codex"}}
-			saveTiers(t, s, map[string]ModelTier{"deep": speedTier11141(t,
-				ModelTier{Launcher: "gateway", Model: "gw-deep", Effort: "high"}, "fast")})
+			saveTiers(t, s, map[string]models.ModelTier{"deep": speedTier11141(t,
+				models.ModelTier{Launcher: "gateway", Model: "gw-deep", Effort: "high"}, "fast")})
 			stubStartDefaults(s, func(StartFacts) (StartDefaults, bool) {
 				return StartDefaults{Presets: []PresetChoice{{Name: "deep"}}, By: "Example"}, true
 			})
@@ -221,8 +224,8 @@ func TestStartDefaultsPresetSpeedAndCallerOverride11141(t *testing.T) {
 func TestStartDefaultsPresetSpeedNotStoredOnRetry11141(t *testing.T) {
 	s, f := defaultsHub(t)
 	f.zshrc["box"] = []proto.Launcher{{Name: "gateway", Source: "zshrc", Agent: "codex"}}
-	saveTiers(t, s, map[string]ModelTier{"deep": speedTier11141(t,
-		ModelTier{Launcher: "gateway", Model: "gw-deep", Effort: "high"}, "fast")})
+	saveTiers(t, s, map[string]models.ModelTier{"deep": speedTier11141(t,
+		models.ModelTier{Launcher: "gateway", Model: "gw-deep", Effort: "high"}, "fast")})
 	policy := true
 	stubStartDefaults(s, func(StartFacts) (StartDefaults, bool) {
 		return StartDefaults{Presets: []PresetChoice{{Name: "deep"}}, By: "Example"}, policy
@@ -267,8 +270,8 @@ func TestStartDefaultsPresetSpeedNotStoredOnRetry11141(t *testing.T) {
 // (#12032; the old fallback-and-drop behavior was #11141).
 func TestTaskPresetSpeedRefusedWhenItsLauncherIsMissing11141(t *testing.T) {
 	s, f := launcherFitHub(t)
-	saveTiers(t, s, map[string]ModelTier{"deep": speedTier11141(t,
-		ModelTier{Launcher: "gateway", Model: "gw-deep", Effort: "high"}, "fast")})
+	saveTiers(t, s, map[string]models.ModelTier{"deep": speedTier11141(t,
+		models.ModelTier{Launcher: "gateway", Model: "gw-deep", Effort: "high"}, "fast")})
 	task := defaultsTask()
 	task.Machine, task.Cwd, task.Tier = "l4", "/home/me/code/app", "deep"
 	if _, _, err := s.startTaskAgent(context.Background(), &task, false); err == nil ||

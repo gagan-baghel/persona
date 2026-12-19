@@ -2,13 +2,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorText } from "../../../lib/api";
 import { connectorStartPollMode, type HubConnector } from "../../../lib/connectors";
-import { projectedConnectorsResource, readProjectedConnectors } from "../../../lib/integrations-projection";
+import { projectedConnectorsResource } from "../../../lib/integrations-projection";
 import { ownedAssistant } from "../../../lib/scoped-assistant-api";
-import { useScopedAssistant } from "./useScopedAssistant";
+import type { IntegrationDetailModel } from "./detailModel";
+import { useScopedAssistant } from "../../../lib/useScopedAssistant";
 
 const EMPTY: HubConnector[] = [];
 
-export function useDetailConnectors(ids: readonly string[], manager: string, projected = false) {
+export function useDetailConnectors(ids: readonly string[], manager: string, read: IntegrationDetailModel["readConnectors"]) {
   const [connectors, setConnectors] = useState<HubConnector[] | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -20,25 +21,24 @@ export function useDetailConnectors(ids: readonly string[], manager: string, pro
   const load = useCallback(async (options?: { fresh?: boolean; quiet?: boolean }) => {
     const wanted: string[] = JSON.parse(key);
     if (!wanted.length) return;
-    const read = ++sequence.current;
+    const request = ++sequence.current;
     pending.current = true;
     if (!options?.quiet) setLoading(true);
     try {
-      const list = projected ? await readProjectedConnectors(client, options?.fresh)
-        : (await client.read<{ connectors?: HubConnector[] }>("/connectors", { fresh: options?.fresh })).connectors ?? [];
-      if (sequence.current !== read) return;
+      const list = await read(client, options?.fresh);
+      if (sequence.current !== request) return;
       const found = wanted.flatMap((id) => list.find((c) => c.id === id && (!c.manager || c.manager === client.managerId)) ?? []);
       setConnectors(found);
       setError("");
     } catch (e) {
-      if (sequence.current === read) setError(errorText(e));
+      if (sequence.current === request) setError(errorText(e));
     } finally {
-      if (sequence.current === read) {
+      if (sequence.current === request) {
         pending.current = false;
         setLoading(false);
       }
     }
-  }, [key, client, projected]);
+  }, [key, client, read]);
 
   useEffect(() => {
     setConnectors(null);

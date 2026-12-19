@@ -1,0 +1,61 @@
+# The Core Task write routes' component mappings (internal/assistant/task/routes, #7891; step 1 of the move plan on
+# #19908): the routes that install a task's write routes behind the kernel's setting and an extension's scope, the
+# quiet write, the owner's check before a task's links and prerequisites, a missing task's 404 and the link routes'
+# errors. Replay it from server/ on the commit before the move, after the preparation commit (gather the root's own
+# part of the writes and links in taskroutes_wire.go, and ask the to-do book through the narrow root methods there):
+#   go run ./scripts/assistant_extract -set task_writes.go,task_links.go -field zztaskroutes \
+#     -to internal/assistant/task/routes \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/taskroutes.map rewrite
+# Without -tests: no root test calls a moved name; the root's integration tests reach the routes through the Service.
+# Then the hand edits, which the move's commit lists: the component holds no state, so the Service gains no field (the
+# rewrite leaves New alone and prints a TODO to construct s.zztaskroutes there, which is not done) and
+# s.zztaskroutes.X becomes taskRoutesOf(s).X, a function, not a Service method, that makes the component at each use;
+# the generated zztaskroutes_wire.go folds into taskroutes_wire.go, whose adapter answers the Host itself and embeds
+# platform.Routes, so the preparation's narrow Service methods (taskShownToExtension, editTaskWritten, taskFound,
+# todosUnavailable, writeTaskRepositoriesError) go; service.go, bus.go and the files of #19908's lane the rewrite edits
+# (done.go, task_review_dismissals.go, tasks.go, todo_accept_route.go, todo_asks_routes.go, todo_blockers_routes.go,
+# todo_context_handoff.go, todo_decisions.go, todo_external_run.go, todo_seen.go, todos.go) come back from the commit
+# before the move and call the root's one-line forwarders handleTodoAndTask, handleTask, putTaskQuiet, ownerTaskID,
+# taskItemRequest, writeTaskItemNotFound and taskCapabilities; the moved task_writes.go calls the package's own
+# WithKernel instead of importing routes; the rewrite's host.go gives way to routes/host.go (the Host over platform.Base
+# and platform.Routes, Component and New), whose platform import is internal/assistant/platform; routes/shared.go (the
+# copies the ident lines below name, each naming its source); and the doc comments of the exported names. The
+# component's own tests on the platform's fake base come in the next commit.
+#
+# What stays in the root, and why: the root's own part of the writes and links in taskroutes_wire.go: the task as
+# written (taskWritten, writeTaskReply, from the root's Todo), the inbox commit and change (CommitInboxTask,
+# TaskInboxChanged) and the repository links (RepositoryTaskLinks), which are the root's side of taskapp's Host and
+# read and write the to-do book under its locks, and the link routes and inbox commands it installs through taskapp
+# with the Service as their Host. The rest of step 1 stays too: the reads (task_reads.go) read the to-do view and
+# revision books (todo_view_push.go, todo_revision.go: #19908's lane) under their locks with the root's Settings and
+# projection rows, and the stages (task_stages.go, task_stage_kind.go) read and write the fleet's interactions, the
+# task state's plan-approval lock and stage replies (tasks.go) and the reports' stage book under their locks.
+
+# The Service members the write routes reach through their Host, under the names it gives them.
+host tasksKernelEnabled TasksKernelEnabled
+host todoScopedWith ScopeTodo
+host ensureTodosLoaded EnsureTodosLoaded
+host taskShownToExtension ExtensionSeesTask
+host editTaskWritten EditTask
+host taskFound TaskFound
+host todosUnavailable TodosUnavailable
+host writeTaskRepositoriesError WriteRepositoriesError
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# A request's full role is requestrole's; the task's 404 (task_read_detail.go) and the to-do error writer (todos.go):
+# copies in routes/shared.go under the same names.
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident writeTaskNotFound writeTaskNotFound
+ident todoErr todoErr
+
+# What the rest of the package uses of the set, under the component's names.
+export handleTodoAndTask HandleTodoAndTask
+export handleTask HandleTask
+export taskItemRequest TaskItemRequest
+export putTaskQuiet PutTaskQuiet
+export writeTaskItemNotFound WriteTaskItemNotFound
+export ownerTaskID OwnerTaskID
+export taskCapabilities Capabilities
+export writeTaskLinkError WriteLinkError

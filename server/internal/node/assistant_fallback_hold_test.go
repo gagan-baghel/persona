@@ -48,13 +48,13 @@ func TestProtectedConversationDoesNotSwitchToTheFallback(t *testing.T) {
 		t.Run(role.name, func(t *testing.T) {
 			n, sent := recoveryTestNode(t, id, role.main, role.leader)
 			p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "primary-model"}}
-			n.procs[id] = p
+			n.processes.Register(id, "", p)
 			for attempt := 0; attempt < 3; attempt++ {
 				if n.recoverAssistantResult(p, true, "API Error: 429 Too many requests", proto.TurnErrorTransient, assistantRecordKind) {
 					t.Fatal("protected failure entered automatic model recovery")
 				}
 			}
-			if p.model.Model != "primary-model" || n.modelRecovery(id) != nil || n.recoveries[id] != nil || len(sent) != 0 {
+			if p.model.Model != "primary-model" || n.modelRecovery(id) != nil || n.recoveryReg().Lookup(id) != nil || len(sent) != 0 {
 				t.Fatal("protected failure changed model or queued an immediate retry")
 			}
 		})
@@ -147,8 +147,8 @@ func TestAssistantHoldStartsOnlyWhenTheSwitchAnswered(t *testing.T) {
 	} {
 		n := assistantNode(t)
 		p := &assistantProc{id: id, launcher: "claude", model: modelExecution{Model: "fallback-model"}}
-		n.procs[id] = p
-		n.recoveries = map[string]*assistantTurnRecovery{id: {launcher: "claude", from: modelExecution{Model: "primary-model"}, switched: c.switched}}
+		n.processes.Register(id, "", p)
+		n.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: {launcher: "claude", from: modelExecution{Model: "primary-model"}, switched: c.switched}})
 		n.clearAssistantRecovery(p, c.answered)
 		f := n.fallbacks[id]
 		if (f != nil) != c.want || f != nil && (f.to.Model != "fallback-model" || f.from.Model != "primary-model") {
@@ -161,7 +161,7 @@ func TestAssistantHoldStartsOnlyWhenTheSwitchAnswered(t *testing.T) {
 func TestAssistantHandoverKeepsTheFallbackHold(t *testing.T) {
 	k := newAssistantKeeper()
 	a, b := assistantNode(t), assistantNode(t)
-	a.keeper, b.keeper = k, k
+	a.keeperState, b.keeperState = k, k
 	const id = "11111111-2222-3333-4444-555555555555"
 	keptProc(t, a, id, "claude")
 	a.mu.Lock()
@@ -178,21 +178,7 @@ func TestAssistantHandoverKeepsTheFallbackHold(t *testing.T) {
 // its record, and the words without one, are not (#3788).
 func TestAssistantGatewayQuotaIsRecovered(t *testing.T) {
 	const gateway = "API Error: Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at 13:30 UTC (in 23h45m)"
-	for _, c := range []struct {
-		name  string
-		text  string
-		kinds []string
-		want  bool
-	}{
-		{"the gateway's quota, with its record", gateway, []string{"", assistantRecordKind}, true},
-		{"the same words, no record", gateway, nil, false},
-		{"a subscription limit, by its record", "API Error: Rate limit reached", []string{proto.TurnErrorUsageLimit, assistantRecordKind}, false},
-		{"an authentication failure, by its record", "API Error: 503 upstream", []string{proto.TurnErrorUser, assistantRecordKind}, false},
-	} {
-		if got := assistantRecoverable(true, c.text, c.kinds); got != c.want {
-			t.Errorf("%s: recoverable %v, want %v", c.name, got, c.want)
-		}
-	}
+	// The pure kinds table moved to assistantrecovery/golden_test.go (TestGoldenGatewayQuotaRecordKinds).
 	n := assistantNode(t)
 	const id = "11111111-2222-3333-4444-555555555555"
 	path := filepath.Join(t.TempDir(), id+".jsonl")

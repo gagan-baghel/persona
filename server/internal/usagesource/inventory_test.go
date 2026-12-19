@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // kiroAccounts is a gateway with Kiro credit accounts, a disabled one with only its compact summary, a quarantined
@@ -116,6 +117,53 @@ func TestReasonOf(t *testing.T) {
 		if got := reasonOf(in); got != want {
 			t.Errorf("%q → %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestInventoryAccountModelAvailability(t *testing.T) {
+	var raw relayAccount
+	err := json.Unmarshal([]byte(`{
+		"id":"a1","provider":"claude","status":"active","schedulable":true,
+		"model_availability":[
+			{"model":" target-model ","selectable":false,"state":"cooldown","capability":"supported",
+			 "reason":"five_hour: upstream free text must not pass","cooldown_until":"2026-12-11T13:00:00Z",
+			 "available_at":"2026-12-11T13:05:00Z","checked_at":"2026-12-11T12:00:00Z","stale":true,
+			 "public_models":["target-model-high","target-model-high"]},
+			{"model":"other-model","selectable":"yes","state":"available"}
+		]}`), &raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := inventoryAccount(raw, relayEntry{}, false)
+	if len(got.ModelAvailability) != 2 {
+		t.Fatalf("model availability = %+v, want two entries", got.ModelAvailability)
+	}
+	first := got.ModelAvailability[0]
+	if first.Model != "target-model" || first.Selectable != "no" || first.State != "cooldown" || first.Capability != "supported" ||
+		first.Reason != "five_hour" || !first.Stale || len(first.PublicModels) != 1 || first.PublicModels[0] != "target-model-high" {
+		t.Errorf("first model answer = %+v", first)
+	}
+	at := time.Date(2026, 12, 11, 13, 0, 0, 0, time.UTC)
+	if !first.CooldownUntil.Equal(at) || !first.AvailableAt.Equal(at.Add(5*time.Minute)) || !first.CheckedAt.Equal(at.Add(-time.Hour)) {
+		t.Errorf("model times = %v / %v / %v", first.CooldownUntil, first.AvailableAt, first.CheckedAt)
+	}
+	if got.ModelAvailability[1].Selectable != "yes" || got.ModelAvailability[1].State != "available" {
+		t.Errorf("second model answer = %+v", got.ModelAvailability[1])
+	}
+	encoded, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "upstream free text") {
+		t.Errorf("model reason free text leaked: %s", encoded)
+	}
+
+	var legacy relayAccount
+	if err := json.Unmarshal([]byte(`{"id":"a2","provider":"claude","status":"active"}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if got := inventoryAccount(legacy, relayEntry{}, false); got.ModelAvailability != nil {
+		t.Errorf("legacy account model availability = %+v, want nil", got.ModelAvailability)
 	}
 }
 
@@ -242,4 +290,70 @@ func TestGenericSourceHasNoInventory(t *testing.T) {
 	if err != nil || len(res.Accounts) != 1 || res.Inventory != nil {
 		t.Fatalf("%v %+v", err, res)
 	}
+}
+
+func TestRelayInventorySummaryWindowScope(t *testing.T) {
+	t.Run("read_only_403_fallback_matches_summary_entry_scope", func(t *testing.T) {
+		g := newGateway(t, summaryAccounts, func([]string) (int, string) {
+			return 403, `{"error":{"code":"admin_role_forbidden"}}`
+		})
+		res, err := Fetch(context.Background(), g.cfg(), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byID := map[string]int{}
+		for i, a := range res.Inventory {
+			byID[a.AccountID] = i
+		}
+		a1 := res.Inventory[byID["a1"]]
+		var gotA1 []string
+		for _, w := range a1.Windows {
+			gotA1 = append(gotA1, fmt.Sprintf("%s:%s:%s", w.Kind, w.Scope, w.ScopedModel))
+		}
+		if fmt.Sprint(gotA1) != "[weekly:account: weekly_fable:model: weekly:model:Opus]" {
+			t.Errorf("a1 inventory windows = %v, want [weekly:account: weekly_fable:model: weekly:model:Opus]", gotA1)
+		}
+		c1 := res.Inventory[byID["c1"]]
+		var gotC1 []string
+		for _, w := range c1.Windows {
+			gotC1 = append(gotC1, fmt.Sprintf("%s:%s:%s", w.Kind, w.Scope, w.ScopedModel))
+		}
+		if fmt.Sprint(gotC1) != "[five_hour:account: codex_weekly:account: credits:account:]" {
+			t.Errorf("c1 inventory windows = %v, want [five_hour:account: codex_weekly:account: credits:account:]", gotC1)
+		}
+	})
+
+	t.Run("empty_usage_windows_and_disabled_fallback_infer_model_scope_from_kind", func(t *testing.T) {
+		accounts := `{"accounts":[
+		 {"id":"ag1","name":"ag active","provider":"Antigravity","status":"active","schedulable":true,
+		  "quota_summary":[{"kind":"antigravity_weekly","used_ratio":0.2},
+		                   {"kind":"gemini_argon_weekly","used_ratio":1},
+		                   {"kind":"kiro_bonus","used_ratio":0.1}]},
+		 {"id":"ag2","name":"ag off","provider":"Antigravity","status":"disabled","schedulable":false,
+		  "quota_summary":[{"kind":"weekly_fable","used_ratio":1},
+		                   {"kind":"monthly","used_ratio":0.5}]}]}`
+		g := newGateway(t, accounts, echoUsage(`{"accounts":[{"account_id":"ag1","plan":"pro","windows":[]}]}`))
+		res, err := Fetch(context.Background(), g.cfg(), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byID := map[string]int{}
+		for i, a := range res.Inventory {
+			byID[a.AccountID] = i
+		}
+		var got1 []string
+		for _, w := range res.Inventory[byID["ag1"]].Windows {
+			got1 = append(got1, fmt.Sprintf("%s:%s:%s", w.Kind, w.Scope, w.ScopedModel))
+		}
+		if fmt.Sprint(got1) != "[antigravity_weekly:account: gemini_argon_weekly:model: kiro_bonus:account:]" {
+			t.Errorf("ag1 inventory windows = %v, want [antigravity_weekly:account: gemini_argon_weekly:model: kiro_bonus:account:]", got1)
+		}
+		var got2 []string
+		for _, w := range res.Inventory[byID["ag2"]].Windows {
+			got2 = append(got2, fmt.Sprintf("%s:%s:%s", w.Kind, w.Scope, w.ScopedModel))
+		}
+		if fmt.Sprint(got2) != "[weekly_fable:model: monthly:account:]" {
+			t.Errorf("ag2 inventory windows = %v, want [weekly_fable:model: monthly:account:]", got2)
+		}
+	})
 }

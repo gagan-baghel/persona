@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/integrationscompat"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -23,12 +24,11 @@ func (s *Service) channelRoutes() {
 		s.handle(pattern, func(w http.ResponseWriter, r *http.Request) { fn(w, withRequestLang(r)) })
 	}
 	handle("GET /api/v1/channels", func(w http.ResponseWriter, r *http.Request) {
-		v2, err := s.integrationsV2On(r.Context())
-		if err != nil {
+		if err := s.ensureSettingsReadable(r.Context()); err != nil {
 			writeChannelReadError(w, err)
 			return
 		}
-		list, err := s.channelList(r.Context(), v2)
+		list, err := s.channelList(r.Context())
 		if err != nil {
 			writeChannelReadError(w, err)
 			return
@@ -36,6 +36,10 @@ func (s *Service) channelRoutes() {
 		apierr.WriteJSON(w, map[string]any{"channels": list})
 	})
 	handle("GET /api/v1/channels/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.ensureSettingsReadable(r.Context()); err != nil {
+			writeChannelReadError(w, err)
+			return
+		}
 		d, ok, err := s.channelDetail(r.Context(), r.PathValue("id"))
 		switch {
 		case err != nil:
@@ -52,12 +56,11 @@ func (s *Service) channelRoutes() {
 				apierr.Write(w, http.StatusForbidden, errors.New("this device can only read and answer"))
 				return
 			}
-			v2, err := s.integrationsV2On(r.Context())
-			if err != nil {
+			if err := s.ensureSettingsReadable(r.Context()); err != nil {
 				writeChannelReadError(w, err)
 				return
 			}
-			read, ok, err := s.channelView(r.Context(), r.PathValue("id"), v2)
+			read, ok, err := s.channelView(r.Context(), r.PathValue("id"))
 			if !s.checkChannelWritable(w, r, read.view, ok, err) {
 				return
 			}
@@ -70,7 +73,7 @@ func (s *Service) channelRoutes() {
 		s.chans.routingMu.Lock()
 		err := s.appCall(ctx, AppChannels, ChannelsUnbind, map[string]any{"channel": v.ID}, nil)
 		if err == nil {
-			s.forgetChannelTurns(v.ID)
+			err = s.forgetChannelTurns(v.ID)
 			if v.ID == channel.Feishu {
 				s.larkModule().Unpaired()
 			}
@@ -137,31 +140,22 @@ func (s *Service) putChannel(w http.ResponseWriter, r *http.Request, snapshot ch
 		apierr.Write(w, http.StatusBadRequest, err)
 		return
 	}
-	var expected string
-	if in.ExpectedRevision == nil {
-		// Legacy clients use the snapshot captured before decoding their request.
-		expected = snapshot.Revision
-	} else if err := json.Unmarshal(in.ExpectedRevision, &expected); err != nil {
+	expected, err := integrationscompat.ChannelExpectedRevision(in.ExpectedRevision, snapshot.Revision)
+	if err != nil {
 		apierr.Write(w, http.StatusBadRequest, err)
 		return
 	}
 
-	ctx := r.Context()
-	v2, err := s.integrationsV2On(ctx)
-	if err != nil {
-		writeChannelReadError(w, err)
-		return
-	}
-	if saved, ok := s.commitChannelUpdate(w, r, snapshot.ID, v2, expected, in.channelUpdate); ok {
-		apierr.WriteJSON(w, s.channelDetailFrom(ctx, saved, v2))
+	if saved, ok := s.commitChannelUpdate(w, r, snapshot.ID, expected, in.channelUpdate); ok {
+		apierr.WriteJSON(w, s.channelDetailFrom(r.Context(), saved))
 	}
 }
 
-func (s *Service) commitChannelUpdate(w http.ResponseWriter, r *http.Request, id string, v2 bool, expected string, in channelUpdate) (channelRead, bool) {
+func (s *Service) commitChannelUpdate(w http.ResponseWriter, r *http.Request, id string, expected string, in channelUpdate) (channelRead, bool) {
 	ctx := r.Context()
 	s.chans.routingMu.Lock()
 	defer s.chans.routingMu.Unlock()
-	read, found, err := s.channelViewLocked(ctx, id, v2)
+	read, found, err := s.channelViewLocked(ctx, id)
 	if !s.checkChannelWritable(w, r, read.view, found, err) {
 		return channelRead{}, false
 	}
@@ -179,13 +173,13 @@ func (s *Service) commitChannelUpdate(w http.ResponseWriter, r *http.Request, id
 		return channelRead{}, false
 	}
 	if changesTransport {
-		read, found, err = s.channelViewLocked(ctx, id, v2)
+		read, found, err = s.channelViewLocked(ctx, id)
 		if err == nil && !found {
 			apierr.WriteCode(w, http.StatusNotFound, "not_found", errors.New("no such channel"))
 			return channelRead{}, false
 		}
 	} else {
-		read.view, read.prefs, err = s.channelViewWithRevision(ctx, read.view, v2)
+		read.view, read.prefs, err = s.channelViewWithRevision(ctx, read.view)
 	}
 	if err != nil {
 		writeChannelReadError(w, err)

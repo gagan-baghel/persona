@@ -4,22 +4,22 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
 // Preparation must keep a saved provider's source even when its extension is no longer available.
 func TestWorkspaceNamingProviderSnapshotPersists(t *testing.T) {
-	stored := repository.SourceSnapshot{
-		Identity: repository.Identity{Provider: "ext:acme-code/acme", InstanceURL: "https://code.acme.test", Path: "team/app", CanonicalURL: "https://code.acme.test/team/app"},
+	stored := repositorywire.SourceSnapshot{
+		Identity: repositorywire.Identity{Provider: "ext:acme-code/acme", InstanceURL: "https://code.acme.test", Path: "team/app", CanonicalURL: "https://code.acme.test/team/app"},
 		CloneURL: "git@ssh.acme.test:team/app.git", TransportOrigin: "provider", ProviderName: "Acme Code",
 	}
-	for _, layout := range []repository.Layout{repository.LayoutRoot, repository.LayoutContainer} {
-		for _, ref := range []repository.RequestedRef{{Kind: "default"}, {Kind: "branch", Value: "feature/login"}, {Kind: "tag", Value: "v1"}, {Kind: "ref", Value: "refs/merge-requests/12/head"}} {
+	for _, layout := range []repositorywire.Layout{repositorywire.LayoutRoot, repositorywire.LayoutContainer} {
+		for _, ref := range []repositorywire.RequestedRef{{Kind: "default"}, {Kind: "branch", Value: "feature/login"}, {Kind: "tag", Value: "v1"}, {Kind: "ref", Value: "refs/merge-requests/12/head"}} {
 			t.Run(string(layout)+"/"+ref.Kind, func(t *testing.T) {
 				s := source()
 				s.Layout = layout
 				var err error
-				s.Repositories, err = repository.Snapshot(s.Manager, s.TodoID, 1, []repository.TaskRepository{{RepoID: "web", RequestedRef: ref, SourceSnapshot: stored}}, []string{"web"})
+				s.Repositories, err = repositorywire.Snapshot(s.Manager, s.TodoID, 1, []repositorywire.TaskRepository{{RepoID: "web", RequestedRef: ref, SourceSnapshot: stored}}, []string{"web"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -42,7 +42,7 @@ func TestWorkspaceNamingProviderSnapshotPersists(t *testing.T) {
 					t.Fatalf("provider source or typed ref changed: %+v", saved)
 				}
 				wantPath := "app"
-				if layout == repository.LayoutRoot {
+				if layout == repositorywire.LayoutRoot {
 					wantPath = "."
 				}
 				if saved.Repositories[0].RelativePath != wantPath {

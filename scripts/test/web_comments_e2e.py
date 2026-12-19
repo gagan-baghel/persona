@@ -5,7 +5,7 @@ Words in the transcript: selecting some shows a "Comment" pill under the selecti
 card above the input to write the note in (Enter keeps it, Esc takes a new card back); the words stay lit in the
 transcript with the card's number beside them, through a scroll, until the card goes or the message is sent; the
 message goes out with `Comment N` / `Selected text:` and the note in the `> ` block in front of it, and the sent bubble
-draws a card per comment.
+folds them into one "N comments" chip whose card shows each comment.
 
 Lines of code: the number in the gutter of a file (and of a Git diff) turns into a + under the pointer, a drag picks
 several lines, a box takes the note (Ctrl+Enter adds, Esc cancels); the card above the input carries the location, and
@@ -214,11 +214,19 @@ def transcript_case(browser, base, size, theme, shots):
     ok(f"{tag}: sending takes the cards and the lit words away")
     bubble = page.locator("[data-user-bubble]").filter(has_text="按这些评论改").last
     bubble.scroll_into_view_if_needed()
-    expect(bubble.locator("[data-comment-block]")).to_have_count(2)
+    # the bubble folds its comments into one chip like the composer's; a click opens the card of every comment
+    expect(bubble.locator("[data-comment-block]")).to_have_count(0)
+    expect(bubble.locator("[data-sent-comments-chip]")).to_have_text(re.compile("2 条评论"))
     check("Selected text" not in bubble.inner_text() and ">" not in bubble.inner_text(), f"{tag}: the bubble shows the raw block")
     page.wait_for_timeout(300)
     shot(page, shots, f"comments-{size}-{theme}-sent")
-    ok(f"{tag}: the bubble draws a card per comment")
+    bubble.locator("[data-sent-comments-chip]").click()
+    expect(page.locator("[data-sent-comments-popover] [data-comment-block]")).to_have_count(2)
+    page.wait_for_timeout(300)
+    shot(page, shots, f"comments-{size}-{theme}-sent-card")
+    page.keyboard.press("Escape")
+    expect(page.locator("[data-sent-comments-popover]")).to_have_count(0)
+    ok(f"{tag}: the bubble folds its comments into a chip whose card shows each")
     overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
     check(overflow <= 0, f"{tag}: the page scrolls sideways by {overflow}px")
     ctx.close()
@@ -295,10 +303,13 @@ def code_case(browser, base, size, theme, shots):
         check(want in body, f"{tag}: the message lacks {want!r}: {body[:400]!r}")
     ok(f"{tag}: sent with the file, the lines, the code and the note")
     bubble = page.locator("[data-user-bubble]").filter(has_text="请看这条评论").last
-    expect(bubble.locator("[data-comment-block]")).to_contain_text("Sources/App.swift:2-4")
-    # the sent card goes back to the file too
+    # the sent comment goes back to the file too, from the chip's card
     page.locator("[data-testid=file-code]").count() == 0 or page.get_by_role("button", name="关闭面板").first.click()
-    bubble.get_by_title("回到评论的位置").click()
+    bubble.locator("[data-sent-comments-chip]").click()
+    card = page.locator("[data-sent-comments-popover]")
+    expect(card.locator("[data-comment-block]")).to_contain_text("Sources/App.swift:2-4")
+    card.get_by_title("回到评论的位置").click()
+    expect(card).to_have_count(0)
     expect(page.locator("[data-testid=file-code] [data-line='2']")).to_be_visible()
     ok(f"{tag}: the card in the sent bubble opens the file again")
     ctx.close()

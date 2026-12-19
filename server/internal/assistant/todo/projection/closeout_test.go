@@ -8,7 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func closeoutFacts(status string) Facts {
+func closeoutFacts(status proto.CloseoutStatus) Facts {
 	at := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
 	work := &proto.WorkState{TurnAt: at}
 	if status != "" {
@@ -21,16 +21,30 @@ func closeoutFacts(status string) Facts {
 			State: proto.StateUnread, Status: proto.StatusIdle, StateSince: at, UpdatedAt: at, Work: work}}}
 }
 
+func TestDaemonDoesNotKeepLinkedRunWorking(t *testing.T) {
+	f := closeoutFacts("")
+	s := &f.Sessions[0]
+	s.Background = []proto.BackgroundTask{{Kind: "shell", Daemon: true}}
+	r := run{found: true, s: s}
+	if got := runReading(r, f.UpdatedAt); got != runUnread {
+		t.Fatalf("finished run with a daemon = %v, want unread", got)
+	}
+	s.Background = append(s.Background, proto.BackgroundTask{Kind: "monitor"})
+	if got := runReading(r, f.UpdatedAt); got != runBackground {
+		t.Fatalf("run with a finite monitor = %v, want background", got)
+	}
+}
+
 func TestCloseoutPartitionAndExactFollowupWindow(t *testing.T) {
-	for _, status := range []string{proto.CloseoutNotDone, proto.CloseoutBlocked, ""} {
-		t.Run(status, func(t *testing.T) {
+	for _, status := range []proto.CloseoutStatus{proto.CloseoutNotDone, proto.CloseoutBlocked, ""} {
+		t.Run(string(status), func(t *testing.T) {
 			f := closeoutFacts(status)
 			if status == "" {
 				f.Sessions[0].State = proto.StateIdle
 			}
 			cutoff := f.CreatedAt.Add(time.Hour)
 			v := View(f, cutoff)
-			if v.Phase != assistantwire.TodoPhaseTodo || !v.NextChangeAt.Equal(cutoff.Add(time.Nanosecond)) {
+			if v.Phase != assistantwire.TodoPhaseWorking || v.Reason != assistantwire.TodoReasonPersonaWorking || !v.NextChangeAt.Equal(cutoff.Add(time.Nanosecond)) {
 				t.Fatalf("exactly one hour is still the follow-up window: %+v", v)
 			}
 			v = View(f, cutoff.Add(time.Nanosecond))
@@ -54,12 +68,13 @@ func TestOnlyRealSupervisorFollowupResetsProjectionClock(t *testing.T) {
 		t.Fatalf("automatic writes and read receipts cannot reset turn_at: %+v", v)
 	}
 	f.Supervision.FollowedUpAt = &recent
-	if v := View(f, now); v.Phase != assistantwire.TodoPhaseTodo {
+	wake := recent.Add(time.Hour + time.Nanosecond)
+	if v := View(f, now); v.Phase != assistantwire.TodoPhaseWorking || !v.NextChangeAt.Equal(wake) {
 		t.Fatalf("confirmed supervisor send starts a new follow-up window: %+v", v)
 	}
 	f.Supervision.FollowedUpAt = nil
 	f.Supervision.Reviews[0].By = ""
-	if v := View(f, now); v.Phase != assistantwire.TodoPhaseTodo {
+	if v := View(f, now); v.Phase != assistantwire.TodoPhaseWorking || !v.NextChangeAt.Equal(wake) {
 		t.Fatalf("explicit supervisor review starts a new follow-up window: %+v", v)
 	}
 }
@@ -131,7 +146,7 @@ func TestStoppedProjectionDoesNotOverrideExecutionParkOrAcceptance(t *testing.T)
 	}
 }
 
-func TestReportedDoneStaysReadyAfterReadWithoutAcceptingTodo(t *testing.T) {
+func TestReportedDoneDoesNotAcceptPendingReview(t *testing.T) {
 	f := closeoutFacts(proto.CloseoutDone)
 	now := f.CreatedAt.Add(2 * time.Hour)
 	seen := now.Add(-30 * time.Minute)
@@ -139,12 +154,17 @@ func TestReportedDoneStaysReadyAfterReadWithoutAcceptingTodo(t *testing.T) {
 	f.Sessions[0].State = proto.StateIdle
 	f.Sessions[0].StateSince, f.Sessions[0].UpdatedAt = now, now
 	v := View(f, now)
-	if v.Phase != assistantwire.TodoPhaseReady || v.Section != assistantwire.TodoListSectionJustFinished ||
-		v.Reason != assistantwire.TodoReasonFinishedRecent || !v.Seen || !v.Since.Equal(f.CreatedAt) {
-		t.Fatalf("read status and acceptance are separate: %+v", v)
+	if v.Section != assistantwire.TodoListSectionWorking || v.Reason != assistantwire.TodoReasonPersonaWorking || !v.NextChangeAt.Equal(f.CreatedAt.Add(24*time.Hour)) {
+		t.Fatalf("a read receipt cannot bypass pending review: %+v", v)
 	}
 	if f.DoneAt != nil || f.Supervision.State != reviewPending {
 		t.Fatal("projection mutated acceptance")
+	}
+	f.Supervision = nil
+	v = View(f, now)
+	if v.Phase != assistantwire.TodoPhaseReady || v.Section != assistantwire.TodoListSectionJustFinished ||
+		v.Reason != assistantwire.TodoReasonFinishedRecent || !v.Seen || !v.Since.Equal(f.CreatedAt) {
+		t.Fatalf("reported work without a supervisor: %+v", v)
 	}
 	v = View(f, seen.Add(24*time.Hour))
 	if v.Phase != assistantwire.TodoPhaseTodo || v.Reason != assistantwire.TodoReasonFinishedSeen || !v.Seen {
@@ -160,9 +180,9 @@ func TestCloseoutCountsUseTheDecidedPartition(t *testing.T) {
 	parked.Supervision.Parked = &Parked{Reason: "Waiting for review", Until: now.Add(24 * time.Hour)}
 	list := []Facts{stopped, done, parked}
 	c := Counts(list, Views(list, now))
-	if c.NeedsYou != 1 || c.InProgress != 1 || c.Open != 3 ||
-		c.Sections.Of(assistantwire.TodoListSectionJustFinished) != 1 {
-		t.Fatalf("Needs you=1, Waiting=1, uncounted Just finished=1, open=3: %+v", c)
+	if c.NeedsYou != 1 || c.InProgress != 2 || c.Open != 3 ||
+		c.Sections.Of(assistantwire.TodoListSectionWorking) != 1 || c.Sections.Of(assistantwire.TodoListSectionWaiting) != 1 {
+		t.Fatalf("Needs you=1, Waiting=1, Working=1, open=3: %+v", c)
 	}
 }
 
@@ -175,8 +195,13 @@ func TestCloseoutDoesNotOverrideTheDecidedRunWaits(t *testing.T) {
 			f.Sessions[0].Work.On = on
 			f.Sessions[0].Work.Wait = "the release finishes"
 			v := View(f, f.CreatedAt.Add(2*time.Hour))
+			if v.Section != assistantwire.TodoListSectionWorking || v.Reason != assistantwire.TodoReasonPersonaWorking {
+				t.Fatalf("pending review takes precedence over a run wait: %+v", v)
+			}
+			f.Supervision = nil
+			v = View(f, f.CreatedAt.Add(2*time.Hour))
 			if v.Phase != assistantwire.TodoPhaseWaiting || v.Reason != assistantwire.TodoReasonSomeoneElse {
-				t.Fatalf("a named wait is Waiting even with a pending ledger and an old closeout: %+v", v)
+				t.Fatalf("a named wait is Waiting despite an old closeout: %+v", v)
 			}
 		})
 	}

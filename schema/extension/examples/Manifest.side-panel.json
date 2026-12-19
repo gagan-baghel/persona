@@ -1,0 +1,12 @@
+{
+  "manifest_version": 1,
+  "id": "example-reader",
+  "name": "Reader Example",
+  "version": "1.0.0",
+  "engines": {"extension_protocol": 1},
+  "runtime": {"command": "bin/example-reader", "rpc": "stdio"},
+  "contributes": {"ui": [
+    {"id": "library", "title": "Library", "placement": "nav_page", "icon": "doc"},
+    {"id": "reader", "title": "Reader", "placement": "side_panel"}
+  ]}
+}

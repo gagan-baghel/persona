@@ -197,11 +197,18 @@ internal fun ProviderDetailPage(
     val model = remember(providers, name) { ProviderDetailModel(providers, name) }
     val state by model.state.collectAsState()
     val scope = rememberCoroutineScope()
+    val res = LocalResources.current
+    val feedback = LocalAppFeedback.current
     var confirm by remember { mutableStateOf(false) }
+    var choosingDefaultPermissionMode by remember { mutableStateOf(false) }
     // Editing in place: the form ("form"), or its "Computers" page by itself ("computers").
     var editing by rememberSaveable(name) { mutableStateOf<String?>(ProviderEditPreview.take()) }
     LaunchedEffect(model) { model.load() }
     LaunchedEffect(state.gone) { if (state.gone) onBack() }
+    LaunchedEffect(state.savedNotice) {
+        val saved = state.savedNotice ?: return@LaunchedEffect
+        if (feedback?.notice(saved.resolve(res)) == true) model.clearSavedNotice()
+    }
     val label = { id: String -> machineLabel(machines, id) }
     val stored = state.launcher
     if (editing != null && stored != null && stored.managed && !stored.isChannelAlias) {
@@ -233,6 +240,28 @@ internal fun ProviderDetailPage(
                                     color = PersonaTheme.palette.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             })
                         }
+                    }
+                }
+                if (l.agent == "cursor" || l.name == "cursor") {
+                    val currentMode = l.defaultPermissionMode?.takeIf(String::isNotBlank) ?: "bypassPermissions"
+                    item("cursor-perm-header") { JSectionHeader(stringResource(R.string.settings_cursor_default_permission_mode_title)) }
+                    item("cursor-perm-row") {
+                        JGroupItem(GroupPosition.Single) {
+                            JRow(
+                                title = stringResource(R.string.settings_cursor_default_permission_mode_label),
+                                value = permissionModeDisplayLabel(res, currentMode),
+                                chevron = true,
+                                enabled = !state.savingDefaultPermissionMode,
+                                modifier = Modifier.testTag("cursor-default-permission-mode"),
+                                onClick = { choosingDefaultPermissionMode = true },
+                            )
+                        }
+                    }
+                    item("cursor-perm-hint") {
+                        SettingsCaption(
+                            stringResource(R.string.settings_cursor_default_permission_mode_hint),
+                            Modifier.padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.s),
+                        )
                     }
                 }
                 if (l.hasScope) {
@@ -313,6 +342,21 @@ internal fun ProviderDetailPage(
         }
     }
     val l = state.launcher
+    if (choosingDefaultPermissionMode && l != null && (l.agent == "cursor" || l.name == "cursor")) {
+        val currentMode = l.defaultPermissionMode?.takeIf(String::isNotBlank) ?: "bypassPermissions"
+        val modes = listOf("bypassPermissions", "acceptEdits", "plan", "default")
+        JActionSheet(
+            actions = modes.map { mode ->
+                JAction(
+                    label = permissionModeDisplayLabel(res, mode),
+                    checked = currentMode == mode,
+                    onClick = { scope.launch { model.setDefaultPermissionMode(mode) } },
+                )
+            },
+            onDismiss = { choosingDefaultPermissionMode = false },
+            title = stringResource(R.string.settings_cursor_default_permission_mode_label),
+        )
+    }
     if (confirm && l != null) JDialog(onDismiss = { confirm = false },
         title = stringResource(if (l.managed) R.string.settings_providers_delete_title else R.string.settings_providers_hide_title, l.settingsTitle),
         text = stringResource(if (l.managed) R.string.settings_providers_delete_text else R.string.settings_providers_hidden_note), destructive = l.managed,

@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/localpath"
+
 	"errors"
 	"os"
 	"path/filepath"
@@ -19,15 +21,20 @@ var assistantCLIMCPFlags = func(flags []string) ([]string, func(), error) {
 // The caller removes the file on failed start or process exit. Use a slash path for argv, without changing the JSON
 // inside the file.
 func assistantCLIMCPFlagsForOS(goos string, flags []string) ([]string, func(), error) {
-	cleanup := func() {}
 	if goos != "windows" {
-		return flags, cleanup, nil
+		return flags, func() {}, nil
 	}
+	return privateAssistantMCPFlags(flags)
+}
+
+// privateAssistantMCPFlags also keeps credential-bearing registrations out of argv on Unix.
+func privateAssistantMCPFlags(flags []string) ([]string, func(), error) {
+	cleanup := func() {}
 	i := slices.Index(flags, "--mcp-config")
 	if i < 0 || i+1 >= len(flags) {
 		return nil, cleanup, errors.New("missing assistant MCP config")
 	}
-	dir, err := privateCacheDir("assistant-mcp")
+	dir, err := localpath.PrivateCacheDir("assistant-mcp")
 	if err != nil {
 		return nil, cleanup, err
 	}

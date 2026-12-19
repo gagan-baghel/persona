@@ -66,7 +66,7 @@ describe("Outlook 的 client ID", () => {
     await submit();
     expect(puts()).toHaveLength(1);
     expect(JSON.parse(puts()[0][1].body)).toEqual({ client_id: ID });
-    expect(host.textContent).toContain("当前 hub 已配置用于 Outlook 登录的 client ID");
+    expect(host.textContent).toContain("当前 Persona 服务器已配置用于 Outlook 登录的 client ID");
     expect(host.textContent).toContain(ID);
     expect(host.textContent).toContain("在 Persona 中填写");
     expect(host.querySelector("form")).toBeNull();
@@ -96,7 +96,7 @@ describe("Outlook 的 client ID", () => {
     expect(host.querySelector<HTMLInputElement>("input")!.value).toBe(ID);
     act(() => button("保持当前配置")!.click());
     expect(host.querySelector("form")).toBeNull();
-    expect(host.textContent).toContain("当前 hub 已配置用于 Outlook 登录的 client ID");
+    expect(host.textContent).toContain("当前 Persona 服务器已配置用于 Outlook 登录的 client ID");
     expect(puts()).toHaveLength(0);
   });
 

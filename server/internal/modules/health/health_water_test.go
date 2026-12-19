@@ -169,17 +169,19 @@ func TestHealthWaterReminderAccessAndFailures(t *testing.T) {
 	}
 }
 
+func deviceCount(n int) *int { return &n }
+
 func TestHealthWaterTickCatchupRestartAndDelivery(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason string
 		result       NotifyResult
 		err          error
 	}{
-		{"delivered", "", NotifyResult{OK: true, Devices: new(1)}, nil},
+		{"delivered", "", NotifyResult{OK: true, Devices: deviceCount(1)}, nil},
 		{"held", "held", NotifyResult{OK: true, Held: true, Reason: "ln_mode"}, nil},
 		{"queued", "queued", NotifyResult{OK: true, Queued: true}, nil},
-		{"kept", "kept", NotifyResult{OK: true, Devices: new(0), Kept: 1}, nil},
-		{"filtered", "filtered", NotifyResult{OK: true, Devices: new(0), Reason: "filtered"}, nil},
+		{"kept", "kept", NotifyResult{OK: true, Devices: deviceCount(0), Kept: 1}, nil},
+		{"filtered", "filtered", NotifyResult{OK: true, Devices: deviceCount(0), Reason: "filtered"}, nil},
 		{"old result", "unconfirmed", NotifyResult{OK: true}, nil},
 		{"rejected", "rejected", NotifyResult{}, nil},
 		{"unreachable", "unreachable", NotifyResult{}, errors.New("synthetic unavailable")},
@@ -236,7 +238,7 @@ func TestHealthWaterTickDoesNotSendOnStorageFailure(t *testing.T) {
 
 func TestHealthWaterConcurrentActionsAndScheduler(t *testing.T) {
 	st, f := &intakeTestStore{}, newFakeHub()
-	f.notifyResult = NotifyResult{OK: true, Devices: new(1)}
+	f.notifyResult = NotifyResult{OK: true, Devices: deviceCount(1)}
 	s := newServiceOn(t, f, st)
 	setSettings(t, s, func(v *Settings) { v.Timezone = "UTC" })
 	c := defaultHealthIntakeSettings()
@@ -333,7 +335,7 @@ func TestHealthWaterStaleAndExpiredSnooze(t *testing.T) {
 		t.Errorf("expired snooze was not advanced: got %v, want >= %v", gotState.Snooze, before.Add(30*time.Minute))
 	}
 
-	impSvc, _, _ := importHarness(t, false)
+	impSvc, _, _ := importHarness(t)
 	recent := waterTestTime("2026-11-16T10:00:00Z")
 	if err := impSvc.store().PutSetting(context.Background(), waterReminderKey, waterReminderState{Last: recent}); err != nil {
 		t.Fatal(err)

@@ -117,5 +117,5 @@ func (r *Registry) SetSecretReference(ctx context.Context, id, name, ref, actor 
 	if _, ok := r.SecretProviderFor(scheme); !ok {
 		return i18n.Err("extension-status.secret_no_provider", i18n.Args{"scheme": scheme + "://"})
 	}
-	return r.setSecret(ctx, id, name, SealedReference(ref), actor, map[string]any{"name": name, "reference": ref})
+	return r.setSecret(ctx, id, name, SealedReference(ref), actor, map[string]any{"name": name, "reference": ref}, nil)
 }

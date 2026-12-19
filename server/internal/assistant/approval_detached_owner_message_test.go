@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -511,7 +513,7 @@ func TestViewActionAndPageTapDetachPendingCommandApproval(t *testing.T) {
 		// 1. View action.
 		viewDone := startDetachedTest(t, ft, detachedTestCard("ix_view_action_detach"))
 		elapse(10 * time.Millisecond)
-		if _, err := ft.s.viewActionParams(context.Background(), db.AssistantViewActionRow{
+		if _, err := ft.s.viewsComp().ViewActionParams(context.Background(), db.AssistantViewActionRow{
 			MachineID: "mac", Conversation: "s1", MessageID: "view-msg-1", Text: "Run action",
 		}); err != nil {
 			t.Fatalf("viewActionParams: %v", err)
@@ -529,7 +531,7 @@ func TestViewActionAndPageTapDetachPendingCommandApproval(t *testing.T) {
 		// 2. Page tap.
 		pageDone := startDetachedTest(t, ft, detachedTestCard("ix_page_tap_detach"))
 		elapse(10 * time.Millisecond)
-		if _, err := ft.s.pageTapParams(context.Background(), "mac", "s1", &db.AssistantPageActionRow{
+		if _, err := ft.s.viewsComp().PageTapParams(context.Background(), "mac", "s1", &db.AssistantPageActionRow{
 			MessageID: "page-msg-1", Text: "Tap action",
 		}); err != nil {
 			t.Fatalf("pageTapParams: %v", err)
@@ -554,7 +556,7 @@ func TestFeishuOwnerSendDetachesPendingCommandApproval(t *testing.T) {
 		machine: "mac",
 		session: proto.Session{MachineID: "mac", SessionID: "s1", Assistant: true},
 	}
-	if err := ft.s.startBotRun(context.Background(), rt, botTarget{Kind: targetMain}, "om_owner_1", "飞书发来的新消息", nil, "", "", nil); err != nil {
+	if err := ft.s.startBotRun(context.Background(), rt, botTarget{Kind: targetMain}, "om_owner_1", "om_owner_1", "飞书发来的新消息", nil, "", "", nil, nil); err != nil {
 		t.Fatalf("startBotRun: %v", err)
 	}
 	select {
@@ -667,10 +669,7 @@ func TestOwnerMessageConcurrentWithResolveHasNoRace(t *testing.T) {
 	// OR early detach won first and then Allow minted one continuation grant (Allow=nil, Dismiss=true).
 	immediateAllow := got.res.Allow != nil && *got.res.Allow
 	if immediateAllow {
-		ft.s.detached.mu.Lock()
-		_, hasGrant := ft.s.detached.grants[ix.ID]
-		ft.s.detached.mu.Unlock()
-		if hasGrant {
+		if hasGrant := ft.s.approvals.detached.Contains(ix.ID); hasGrant {
 			t.Fatal("immediate Allow also minted a duplicate detached grant")
 		}
 	} else {

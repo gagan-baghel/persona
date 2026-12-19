@@ -1,0 +1,152 @@
+{
+  "string": [
+    {
+      "name": "calls",
+      "value": "Phone calls"
+    },
+    {
+      "name": "clipboard_offer_chat_prompt",
+      "value": "Use what you just copied in chat?"
+    },
+    {
+      "name": "clipboard_offer_insert_chat",
+      "value": "Insert into chat"
+    },
+    {
+      "name": "clipboard_offer_inserted_toast",
+      "value": "Inserted clipboard into chat"
+    },
+    {
+      "name": "clipboard_offer_pattern_email",
+      "value": "Email address detected on clipboard"
+    },
+    {
+      "name": "clipboard_offer_pattern_flight",
+      "value": "Flight number detected on clipboard"
+    },
+    {
+      "name": "clipboard_offer_pattern_item",
+      "value": "Clipboard item detected"
+    },
+    {
+      "name": "clipboard_offer_pattern_link",
+      "value": "Link detected on clipboard"
+    },
+    {
+      "name": "clipboard_offer_pattern_number",
+      "value": "Number detected on clipboard"
+    },
+    {
+      "name": "clipboard_offer_send_action",
+      "value": "Send"
+    },
+    {
+      "name": "clipboard_offer_send_failed",
+      "value": "Could not send clipboard"
+    },
+    {
+      "name": "clipboard_offer_send_prompt",
+      "value": "Send what you just copied to {machine}?"
+    },
+    {
+      "name": "clipboard_offer_sent_toast",
+      "value": "Sent clipboard to {machine}"
+    },
+    {
+      "name": "clipboard_offer_setting_subtitle",
+      "value": "Detect links or codes on return without reading clipboard text until tapped"
+    },
+    {
+      "name": "clipboard_offer_setting_title",
+      "value": "Offer to send what you copied"
+    },
+    {
+      "name": "maps_destination",
+      "value": "Destination"
+    },
+    {
+      "name": "maps_directions",
+      "value": "Directions"
+    },
+    {
+      "name": "maps_mode_driving",
+      "value": "Driving"
+    },
+    {
+      "name": "maps_mode_transit",
+      "value": "Transit"
+    },
+    {
+      "name": "maps_mode_walking",
+      "value": "Walking"
+    },
+    {
+      "name": "maps_more_places",
+      "value": "{count} more on the map"
+    },
+    {
+      "name": "maps_open_in_maps",
+      "value": "Open in Maps"
+    },
+    {
+      "name": "maps_opened_in_maps",
+      "value": "Opened in Maps"
+    },
+    {
+      "name": "maps_place_numbered",
+      "value": "Place {n}"
+    },
+    {
+      "name": "maps_start_in_maps",
+      "value": "Start in Maps"
+    },
+    {
+      "name": "maps_your_location",
+      "value": "Your Location"
+    },
+    {
+      "name": "media",
+      "value": "Media"
+    },
+    {
+      "name": "messages",
+      "value": "Messages"
+    },
+    {
+      "name": "nlp_apply_prefill",
+      "value": "Apply"
+    },
+    {
+      "name": "nlp_detected_due",
+      "value": "Due: {value}"
+    },
+    {
+      "name": "nlp_detected_location",
+      "value": "Place: {value}"
+    },
+    {
+      "name": "nlp_location_note_prefix",
+      "value": "Location:"
+    },
+    {
+      "name": "photos_reason",
+      "value": "Used to read recent photos you ask Persona to inspect or run on-device OCR on."
+    },
+    {
+      "name": "todo_created_with_due_toast",
+      "value": "To-do created · Due {value}"
+    },
+    {
+      "name": "vision",
+      "value": "On-device vision"
+    },
+    {
+      "name": "workout_reports_disabled_hint",
+      "value": "Off · Turn on to sync Huawei Health workouts"
+    },
+    {
+      "name": "workout_reports_enabled_hint",
+      "value": "Automatically sync completed workouts to Health"
+    }
+  ]
+}

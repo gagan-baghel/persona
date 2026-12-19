@@ -41,6 +41,8 @@ struct MachineDetailView: View {
     /// The rename alert is open, and what it holds.
     @State private var renaming = false
     @State private var newName = ""
+    /// The limit sheet the card's Too many processes / Too many open files chip opened (#20496).
+    @State private var limitSheet: MachineLimitItem?
 
     private static var initialFilesOpen: Bool {
         #if DEBUG
@@ -85,7 +87,8 @@ struct MachineDetailView: View {
                 VStack(alignment: .leading, spacing: Theme.Space.section) {
                     if let machine {
                         VStack(spacing: Theme.Space.m) {
-                            MachineCard(machine: machine, metrics: data, showsMetrics: false, showsName: false)
+                            MachineCard(machine: machine, metrics: data, showsMetrics: false, showsName: false,
+                                        onLimit: { limitSheet = MachineLimitItem(ref: ref, name: machine.name, alert: $0) })
                             // The card says a known error_code in words; the hub's own words stay here.
                             if !machine.linkSwitchRunning, AddComputerText.machineProblem(machine.errorCode) != nil, let raw = machine.error, !raw.isEmpty {
                                 problemDetails(raw)
@@ -138,6 +141,7 @@ struct MachineDetailView: View {
                                 SystemFacts(system: system, machine: machine)
                             }
                         }
+                        AgyProfilesSection(machine: ref, launchers: launchers).id(ref)
                         launchersSection(machine)
                         // What plugins draw for this machine (docs/extensions/extensions.md「UI slots」machine_section).
                         ExtensionMachineSections(page: plugins, link: $pluginLink)
@@ -147,6 +151,7 @@ struct MachineDetailView: View {
                                 .font(Theme.Font.label).foregroundStyle(.secondary)
                                 .padding(.horizontal, Theme.Space.xs)
                         }
+                        MachineRemoveSection(ref: ref, machine: machine)
                     } else if model.machines.isEmpty {
                         ProgressView().frame(maxWidth: .infinity).padding(.vertical, Theme.Space.xxl)
                     } else {
@@ -201,6 +206,9 @@ struct MachineDetailView: View {
         }
         .navigationDestination(isPresented: $browserLoginsOpen) { // a leaf: nothing is pushed from the list
             BrowserLoginsListView(logins: browserLogins, online: online)
+        }
+        .sheet(item: $limitSheet) { item in
+            MachineLimitSheet(machineName: item.name, alert: item.live(data, cores: system?.cores))
         }
         .extensionPushes(Array(plugins.models.values))
         .detailTitle(machine?.name ?? machineID)
@@ -286,25 +294,50 @@ struct MachineDetailView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    if sessions.count > shown.count {
+                    if sessions.count > Self.agentsShown {
                         Divider()
+                        // Show All N / Show Less, both ways (3.10.1 `.all`, #23900).
                         Button {
-                            withAnimation(Theme.Motion.layout) { allAgents = true }
+                            withAnimation(Theme.Motion.layout) { allAgents.toggle() }
                         } label: {
-                            Text("Show All \(sessions.count)").font(Theme.Font.secondaryMedium).lineLimit(1)
+                            DisclosureLabel(kind: .all(sessions.count), open: allAgents)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, Theme.Space.m)
                                 .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
-                        .foregroundStyle(Theme.accent)
+                        .accessibilityValue(allAgents ? String(localized: "Expanded") : String(localized: "Collapsed [Readiness Card ee6046]"))
+                        .accessibilityIdentifier("machine.agents.all")
                     }
                 }
                 .card(padding: 0)
             }
             engineRow(machine)
+            if machine.online && model.supportsHomeTerminal(group: ref.group) { homeTerminalRow }
             if machine.online { terminalsRow }
         }
+    }
+
+    /// One-step entry into this computer's home space (My terminals, #24425) when its hub supports `pane_home_space`.
+    private var homeTerminalRow: some View {
+        NavigationLink(value: HomeTerminalRoute(machine: ref)) {
+            HStack(spacing: Theme.Space.s) {
+                ThemedIcon(Theme.Icon.terminal).font(Theme.Font.body).foregroundStyle(Theme.accent).scaledFrame(width: Theme.Size.icon)
+                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                    Text("Terminal").font(Theme.Font.body).lineLimit(1)
+                    Text(String(localized: "My terminals", comment: "Name of the computer's space for personal shell terminals"))
+                        .font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: Theme.Space.s)
+                ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.labelStrong).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, Theme.Space.l)
+            .padding(.vertical, Theme.Space.m)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("machine.homeTerminal")
+        .card(padding: 0)
     }
 
     /// This computer's terminals, plain ones too (#4754), pushed by value as the Agents menu pushes them: a view push in
@@ -434,17 +467,9 @@ struct MachineDetailView: View {
         }
     }
 
-    /// Details: what the hub said, under the card's plain words.
+    /// Original: what the hub said, word for word, under the card's plain words (3.10.1 `.raw`).
     private func problemDetails(_ raw: String) -> some View {
-        DisclosureGroup {
-            Text(raw).font(Theme.Font.label).foregroundStyle(.secondary).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, Theme.Space.xs)
-        } label: {
-            Text("Details [Readiness Card 979a33]").font(Theme.Font.secondary).lineLimit(1)
-        }
-        .accessibilityIdentifier("machine.problemDetails")
-        .card(padding: 14)
+        MachineProblemOriginal(raw: raw).card(padding: 14)
     }
 
     /// How the hub reaches the machine, and Reconnect.
@@ -795,5 +820,25 @@ private struct SystemFacts: View {
         if let c = machine?.claudeVersion, !c.isEmpty { out.append(("Claude Code", c)) }
         if let n = machine?.nodeVersion, !n.isEmpty { out.append(("Persona node", n)) }
         return out
+    }
+}
+
+/// The hub's own words about a computer's problem, folded under the shared fold's Original
+/// (`docs/design/DESIGN_SYSTEM.md` 3.10.1 `.raw`, #23900): the card above says it in plain words.
+private struct MachineProblemOriginal: View {
+    var raw: String
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            DisclosureButton(kind: .raw, open: open, identifier: "machine.problemDetails") {
+                withAnimation(Theme.Motion.standard) { open.toggle() }
+            }
+            if open {
+                Text(raw).font(Theme.Font.label).foregroundStyle(.secondary).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

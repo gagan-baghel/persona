@@ -1,5 +1,7 @@
 import BeautifulUI
 import PhotosUI
+import PersonaModuleAPI
+import PersonaWire
 import SwiftUI
 
 /// The tabs of a dev session page: the conversation, its terminal, the project's git state and its files.
@@ -26,100 +28,6 @@ enum SessionPane: String, CaseIterable, Identifiable {
     }
 }
 
-/// The Mac's Terminal | Chat (#3183, the web's #2445): the chat and the agent's terminal take turns in the middle of the
-/// page. The terminal is mounted the first time it shows and stays mounted (subscribed, same size) while the chat
-/// shows, so coming back to it does not connect again.
-nonisolated struct TerminalChatSwitch: Equatable {
-    private(set) var mounted = false
-
-    /// The pane to show for a pick of the switch (or ⇧⌘J's flip), from `pane`; nil when nothing changes.
-    mutating func pick(_ p: SessionPane, from pane: SessionPane, canTerminal: Bool) -> SessionPane? {
-        guard p != pane, p == .chat || p == .terminal else { return nil }
-        if p == .terminal {
-            guard canTerminal else { return nil }
-            mounted = true
-        }
-        return p
-    }
-
-    /// ⇧⌘J: the terminal from the chat, Files or Git; the chat from the terminal.
-    mutating func toggle(from pane: SessionPane, canTerminal: Bool) -> SessionPane? {
-        pick(pane == .terminal ? .chat : .terminal, from: pane, canTerminal: canTerminal)
-    }
-
-    /// The pane changed some other way (a link, a launch argument): the terminal mounts once it shows.
-    mutating func shown(_ pane: SessionPane) { if pane == .terminal { mounted = true } }
-
-    /// The page switched to another agent of the space: its terminal connects only once it shows, and one that has
-    /// none shows its chat. Returns the pane to show.
-    mutating func switchedAgent(pane: SessionPane, canTerminal: Bool) -> SessionPane {
-        let next = pane == .terminal && !canTerminal ? SessionPane.chat : pane
-        if next != .terminal { mounted = false }
-        return next
-    }
-}
-
-/// One row of equal segments under the navigation bar; labels never wrap.
-struct SessionPaneBar: View {
-    @Binding var pane: SessionPane
-    var panes: [SessionPane]
-    var badges: [SessionPane: String] = [:]
-    /// Terminal comes up from the bottom over the page instead of taking its place (TerminalCover).
-    var openTerminal: (() -> Void)?
-    @Namespace private var ns
-
-    var body: some View {
-        HStack(spacing: Theme.Space.xs) {
-            ForEach(panes) { p in
-                Button {
-                    if p == .terminal, let openTerminal { Haptics.tap(); openTerminal(); return }
-                    guard p != pane else { return }
-                    Haptics.tap()
-                    withAnimation(Theme.Motion.state) { pane = p }
-                } label: {
-                    PaneSegment(pane: p, on: p == pane, badge: badges[p], ns: ns)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(p.title)
-                .accessibilityAddTraits(p == pane ? .isSelected : [])
-            }
-        }
-        .padding(Theme.Space.xs)
-        .background(Theme.Fill.well, in: .capsule)
-        .padding(.horizontal, Theme.Space.l)
-        .padding(.vertical, Theme.Space.sm)
-    }
-}
-
-private struct PaneSegment: View {
-    var pane: SessionPane
-    var on: Bool
-    var badge: String?
-    var ns: Namespace.ID
-
-    var body: some View {
-        HStack(spacing: Theme.Space.sm) {
-            ThemedIcon(pane.symbol).font(Theme.Font.labelStrong)
-            Text(pane.title).lineLimit(1).minimumScaleFactor(0.8)
-            if let badge { badgeView(badge) }
-        }
-        .font(on ? Theme.Font.captionStrong : Theme.Font.captionMedium)
-        .foregroundStyle(on ? Theme.accent : Color.secondary)
-        .frame(maxWidth: .infinity)
-        .scaledFrame(height: Theme.Size.wellS)
-        .background { if on { Capsule().fill(Theme.accent.opacity(0.13)).matchedGeometryEffect(id: "pane", in: ns) } }
-        .contentShape(.capsule)
-    }
-
-    private func badgeView(_ text: String) -> some View {
-        Text(text)
-            .font(Theme.Font.labelHeavy.monospacedDigit())
-            .padding(.horizontal, Theme.Space.sm)
-            .padding(.vertical, 1)
-            .background(on ? Theme.accent.opacity(0.18) : Theme.Fill.chip, in: .capsule)
-    }
-}
-
 // MARK: - Terminal
 
 /// The session's terminal at any time (not only while Claude works), live: the hub streams herdr's frames of the pane
@@ -137,7 +45,9 @@ struct TerminalPanel: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let key: SessionKey
+    private var layout: SecondaryLayout<TerminalPlacement> { SecondaryLayout(model.link(key.group)) }
     @State private var feed: TerminalFeed
     @State private var input = ""
     /// The key bar's ctrl / alt / shift: they also apply to what is typed (ctrl, then c → ctrl+c).
@@ -156,6 +66,9 @@ struct TerminalPanel: View {
     /// The first-use tips are about touch (double-tap to paste, two-finger swipe, the keyboard button).
     private static let touchTips = true
     @AppStorage(TerminalPrefs.size) private var sizeMode = "phone"
+    #if os(iOS)
+    @StoredValue(TerminalPrefs.nativeVT) private var nativeVT = false
+    #endif
     /// A grid change waiting to go out (the keyboard animates, a pinch goes on: the last size is what counts).
     @State private var gridTask: Task<Void, Never>?
     /// The keyboard is up on the terminal (typing straight in).
@@ -222,8 +135,8 @@ struct TerminalPanel: View {
         .background(Color(hex: side.background), in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
         // The controls on the terminal take its look: dark keys on the dark theme whatever the app's appearance.
         .environment(\.colorScheme, side.isDark ? .dark : .light)
-        .animation(Theme.Motion.standard, value: typing)
-        .animation(Theme.Motion.standard, value: keyboardUp)
+        .animation(reduceMotion ? nil : Theme.Motion.standard, value: typing)
+        .animation(reduceMotion ? nil : Theme.Motion.standard, value: keyboardUp)
         .onChange(of: keyboardUp) { _, up in onKeyboard?(up) }
         .task {
             // Resume in Terminal (#5521): once, the way its Resume Session does, so the progress and the Agent show here.
@@ -250,6 +163,11 @@ struct TerminalPanel: View {
             if let note { model.toast = Toast(note, style: .info) }
         }
         .onChange(of: sizeMode) { _, mode in feed.setWantsControl(mode == "phone", model) }
+        #if os(iOS)
+        .onChange(of: nativeVT) { _, enabled in
+            feed.setWantsNativeVT(TerminalPrefs.nativeVTRequested(stored: enabled), model)
+        }
+        #endif
         .photosPicker(isPresented: $pickingPhotos, selection: $photoPicks, maxSelectionCount: 10,
                       matching: .any(of: [.images, .videos]), photoLibrary: .shared())
         .onChange(of: photoPicks) { _, items in
@@ -276,6 +194,9 @@ struct TerminalPanel: View {
         .task(id: key) {
             if feed.key != key { feed = TerminalFeed(key: key) }
             feed.wantsControl = sizeMode == "phone"
+            #if os(iOS)
+            feed.wantsNativeVT = TerminalPrefs.nativeVTRequested(stored: nativeVT)
+            #endif
             #if DEBUG
             // `-terminalPages N`: load N pages of history once the screen is there (what scrolling up does).
             let pages = UserDefaults.standard.integer(forKey: "terminalPages")
@@ -303,10 +224,13 @@ struct TerminalPanel: View {
 
     /// The key bar (over the keyboard while it is up), and in Input Field mode the text field under it.
     private var controls: some View {
-        VStack(spacing: Theme.Space.s) {
-            if !autoHideKeys || typing || keyboardUp || mods.active {
-                TerminalKeyBar(mods: $mods, visible: Set(visibleKeys.split(separator: ",").map(String.init)),
-                               shortcuts: { withAnimation(.spring(duration: 0.3, bounce: 0.25)) { showShortcuts.toggle() } },
+        let openShortcuts: (() -> Void)? = layout.shows(.shortcuts) ? { toggleShortcuts() } : nil
+        var keys = Set(visibleKeys.split(separator: ",").map(String.init))
+        if layout.choice(.shortcuts) == .pinned { keys.insert("shortcuts") }
+        return VStack(spacing: Theme.Space.s) {
+            if !autoHideKeys || typing || keyboardUp || mods.active || (showShortcuts && layout.choice(.shortcuts) == .more) {
+                TerminalKeyBar(mods: $mods, visible: keys,
+                               shortcuts: openShortcuts,
                                shortcutsOn: showShortcuts,
                                paste: pasteClipboard,
                                photos: { pickingPhotos = true },
@@ -320,10 +244,10 @@ struct TerminalPanel: View {
                                            send: { send(["enter"], text: $0); showShortcuts = false },
                                            edit: { showShortcuts = false; showSettings = true })
                                 .padding(.bottom, 52)
-                                .transition(.scale(scale: 0.6, anchor: .bottomLeading).combined(with: .opacity))
+                                .transition(reduceMotion ? .identity : .scale(scale: 0.6, anchor: .bottomLeading).combined(with: .opacity))
                         }
                     }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity))
             }
             if !direct {
                 if typing, !suggestions.isEmpty {
@@ -480,21 +404,23 @@ struct TerminalPanel: View {
                         .allowsHitTesting(false)
                 }
             }
-            .animation(Theme.Motion.standard, value: feed.paused)
-            .animation(Theme.Motion.standard, value: pinchHUD == nil)
+            .animation(reduceMotion ? nil : Theme.Motion.standard, value: feed.paused)
+            .animation(reduceMotion ? Theme.Motion.tabFade : Theme.Motion.standard, value: pinchHUD == nil)
     }
 
     private var liveContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !feed.paused {
-                TerminalFeedLink(feed: feed)
+                TerminalFeedLink(feed: feed, showsRetry: layout.shows(.reconnect))
             }
             if grab == nil { cardHeader } // over the page the bar is above the screen (body)
             TerminalFeedFrame(feed: feed) { content in
                 TerminalView(content: content, wrap: wrap, fontSize: fontSize, font: font, theme: theme,
                              focused: direct ? $keyboardUp : nil,
                              onInput: inputHandler,
-                             onNearTop: { Task { await feed.loadOlder(model) } },
+                             onNearTop: {
+                                 if layout.choice(.history) == nil { Task { await feed.loadOlder(model) } }
+                             },
                              onOpenURL: { openURL($0) },
                              onCopy: { model.toast = Toast(String(localized: "Copied [Mac Hover 07d6bb]"), style: .success) },
                              onFontSize: pinched,
@@ -541,13 +467,13 @@ struct TerminalPanel: View {
                 .themedButton()
             }
             .padding(Theme.Space.m)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         } else if Self.touchTips, !tipsSeen {
-            TerminalTips(direct: direct, openSettings: { tipsSeen = true; showSettings = true }) {
-                withAnimation(Theme.Motion.standard) { tipsSeen = true }
+            TerminalTips(direct: direct, openSettings: layout.choice(.settings) == .hidden ? nil : { tipsSeen = true; showSettings = true }) {
+                withAnimation(reduceMotion ? Theme.Motion.tabFade : Theme.Motion.standard) { tipsSeen = true }
             }
             .padding(Theme.Space.m)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
     }
 
@@ -587,29 +513,13 @@ struct TerminalPanel: View {
                 .accessibilityLabel("Close Terminal")
                 .accessibilityIdentifier("terminal-close")
                 if !noTerminal {
-                    if feed.wantsControl, feed.control != .off { sizeChip } else { wrapToggle }
+                    if feed.wantsControl, feed.control != .off { sizeChip }
+                    else if layout.shows(.wrap) { wrapToggle }
                     if feed.loading { ProgressView().controlSize(.mini).tint(fg) }
                 }
                 Spacer(minLength: 0)
-                if !noTerminal, let rename = g.rename {
-                    Menu {
-                        Button(action: rename) { Label("Rename… [Assistant Sidebar ec4cd0]", systemImage: Theme.Icon.edit) }
-                        Button { showSettings = true } label: { Label("Terminal Settings", systemImage: Theme.Icon.options) }
-                    } label: {
-                        ThemedIcon(Theme.Icon.more).font(Theme.Font.captionStrong).foregroundStyle(fg.opacity(0.75))
-                            .scaledFrame(width: Theme.Size.well, height: Theme.Size.iconL)
-                            .contentShape(.rect)
-                    }
-                    .labelOnlyMenu()
-                    .accessibilityLabel("Terminal actions")
-                    .accessibilityIdentifier("terminal-more")
-                } else if !noTerminal {
-                    Button { Haptics.tap(); showSettings = true } label: {
-                        ThemedIcon(Theme.Icon.options).font(Theme.Font.captionStrong).scaledFrame(width: Theme.Size.well, height: Theme.Size.iconL)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(fg.opacity(0.75))
-                    .accessibilityLabel("Terminal Settings")
+                if !noTerminal {
+                    terminalHeaderActions(rename: g.rename, compact: true)
                 }
             }
         }
@@ -624,24 +534,84 @@ struct TerminalPanel: View {
 
     private var cardHeader: some View {
         HStack(spacing: Theme.Space.s) {
-            historyStatus
-            Spacer(minLength: 8)
-            if feed.wantsControl, feed.control != .off { sizeChip } else { wrapToggle }
+            if layout.choice(.history) == nil { historyStatus }
+            Spacer(minLength: Theme.Space.s)
+            if feed.wantsControl, feed.control != .off { sizeChip }
+            else if layout.shows(.wrap) { wrapToggle }
+            terminalHeaderActions(rename: nil, compact: false)
+        }
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.top, Theme.Space.s)
+    }
+
+    @ViewBuilder private func terminalHeaderActions(rename: (() -> Void)?, compact: Bool) -> some View {
+        let nativeSettings: PersonaWire.UIPlacementVisibility = rename == nil ? .pinned : .more
+        let moreRename = rename != nil && layout.shows(.renameTab, at: .more, native: .more)
+        let moreSettings = layout.shows(.settings, at: .more, native: nativeSettings)
+        let moreWrap = layout.choice(.wrap) == .more && feed.control == .off
+        let moreHistory = layout.choice(.history) == .more && !feed.drives && feed.hasOlder
+        if layout.choice(.history) == .pinned, !feed.drives, feed.hasOlder {
+            Button(action: loadEarlier) { ThemedIcon(Theme.Icon.recent).tapTargetFrame() }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Terminal History")
+        }
+        if let rename, layout.choice(.renameTab) == .pinned {
+            Button(action: rename) { ThemedIcon(Theme.Icon.edit).tapTargetFrame() }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Rename… [Assistant Sidebar ec4cd0]")
+        }
+        if moreRename || moreSettings || moreWrap || moreHistory || layout.choice(.reconnect) == .more
+            || layout.choice(.shortcuts) == .more {
+            Menu {
+                if let rename, moreRename {
+                    Button(action: rename) { Label("Rename… [Assistant Sidebar ec4cd0]", systemImage: Theme.Icon.edit) }
+                }
+                if moreSettings { Button { showSettings = true } label: { Label("Terminal Settings", systemImage: Theme.Icon.options) } }
+                if moreWrap { Toggle("Wrap Lines", isOn: $wrap) }
+                if moreHistory { Button(action: loadEarlier) { Label("Terminal History", systemImage: Theme.Icon.recent) } }
+                if layout.choice(.reconnect) == .more {
+                    Button { feed.retryNow(model) } label: { Label("Reconnect", systemImage: Theme.Icon.retry) }
+                }
+                if layout.choice(.shortcuts) == .more {
+                    Button(action: toggleShortcuts) {
+                        Label(String(localized: "Quick Commands [Terminal Keys 6f3d83]"), systemImage: Theme.Icon.speed)
+                    }
+                }
+            } label: {
+                ThemedIcon(Theme.Icon.more).font(Theme.Font.captionStrong)
+                    .scaledFrame(width: Theme.Size.well, height: Theme.Size.iconL)
+                    .contentShape(.rect)
+            }
+            .foregroundStyle(Color(hex: side.foreground).opacity(0.75))
+            .labelOnlyMenu()
+            .accessibilityLabel("Terminal actions")
+            .accessibilityIdentifier("terminal-more")
+        }
+        if layout.shows(.settings, native: nativeSettings) {
             Button { Haptics.tap(); showSettings = true } label: {
-                Label("Settings", systemImage: Theme.Icon.options)
-                    .font(Theme.Font.labelStrong)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, Theme.Space.s)
-                    .padding(.vertical, Theme.Space.xs)
-                    .background(Color(hex: side.foreground).opacity(0.1), in: .capsule)
+                if compact {
+                    ThemedIcon(Theme.Icon.options).font(Theme.Font.captionStrong)
+                        .scaledFrame(width: Theme.Size.well, height: Theme.Size.iconL)
+                } else {
+                    Label("Settings", systemImage: Theme.Icon.options)
+                        .font(Theme.Font.labelStrong).lineLimit(1).fixedSize()
+                        .padding(.horizontal, Theme.Space.s)
+                        .padding(.vertical, Theme.Space.xs)
+                        .background(Color(hex: side.foreground).opacity(0.1), in: .capsule)
+                }
             }
             .buttonStyle(.plain)
             .foregroundStyle(Color(hex: side.foreground).opacity(0.75))
             .accessibilityLabel("Terminal Settings")
         }
-        .padding(.horizontal, Theme.Space.m)
-        .padding(.top, Theme.Space.s)
+    }
+
+    private func toggleShortcuts() {
+        withAnimation(reduceMotion ? nil : Theme.Motion.springBack) { showShortcuts.toggle() }
+    }
+
+    private func loadEarlier() {
+        Task { await feed.loadOlder(model) }
     }
 
     /// Where the history ends, once nothing older is left to load: herdr keeps about 1000 lines of a pane. Nothing
@@ -913,12 +883,13 @@ struct TerminalPanel: View {
 private struct TerminalFeedLink: View {
     @Environment(AppModel.self) private var model
     let feed: TerminalFeed
+    let showsRetry: Bool
 
     var body: some View {
         #if DEBUG || PERF_SIGNPOST
         let _ = PerfTrace.body("TerminalFeedLink")
         #endif
-        TerminalLinkStatus(lastOK: feed.lastOK, failure: feed.failure, nextTry: feed.nextTry, waitingSince: feed.waitingSince) {
+        TerminalLinkStatus(lastOK: feed.lastOK, failure: feed.failure, nextTry: feed.nextTry, waitingSince: feed.waitingSince, showsRetry: showsRetry) {
             Haptics.tap()
             feed.retryNow(model)
         }
@@ -957,7 +928,7 @@ private struct TerminalFeedFrame<Frame: View>: View {
 /// Shown on the terminal until dismissed: what can be done here that nothing on the screen says.
 struct TerminalTips: View {
     var direct: Bool
-    var openSettings: () -> Void
+    var openSettings: (() -> Void)?
     var dismiss: () -> Void
 
     var body: some View {
@@ -972,7 +943,9 @@ struct TerminalTips: View {
             }
             .font(Theme.Font.caption)
             HStack(spacing: Theme.Space.m) {
-                Button("Colors, Font, Key Bar", action: openSettings).lineLimit(1).themedButton()
+                if let openSettings {
+                    Button("Colors, Font, Key Bar", action: openSettings).lineLimit(1).themedButton()
+                }
                 Spacer(minLength: 0)
                 Button("OK [Recordings Section de32e2]", action: dismiss).lineLimit(1).themedButton(prominent: true)
             }
@@ -994,10 +967,12 @@ struct TerminalTips: View {
 /// next try is — and a button to try now. Hidden while refreshes keep arriving. Before the first screen it counts from
 /// when the terminal asked for it (waitingSince), as the web does: a wait never goes unexplained (#6327).
 struct TerminalLinkStatus: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var lastOK: Date?
     var failure: String?
     var nextTry: Date
     var waitingSince: Date? = nil
+    var showsRetry = true
     var retry: () -> Void
 
     private var tint: Color { failure != nil ? Theme.danger : Theme.caution }
@@ -1015,15 +990,17 @@ struct TerminalLinkStatus: View {
                             .font(Theme.Font.label).opacity(0.8).lineLimit(1)
                     }
                     Spacer(minLength: 4)
-                    Button(action: retry) {
-                        Text("Retry [Components b8784c]").font(Theme.Font.captionStrong).lineLimit(1)
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, Theme.Space.l)
-                            .scaledFrame(height: Theme.Size.wellS)
-                            .background(.white, in: .capsule)
+                    if showsRetry {
+                        Button(action: retry) {
+                            Text("Retry [Components b8784c]").font(Theme.Font.captionStrong).lineLimit(1)
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, Theme.Space.l)
+                                .scaledFrame(height: Theme.Size.wellS)
+                                .background(.white, in: .capsule)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Retry [Components b8784c]")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Retry [Components b8784c]")
                 }
                 .foregroundStyle(.black)
                 .padding(.leading, Theme.Space.m)
@@ -1031,7 +1008,7 @@ struct TerminalLinkStatus: View {
                 .padding(.vertical, Theme.Space.s)
                 .background(tint, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
                 .padding([.horizontal, .top], Theme.Space.sm)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
         }
     }
@@ -1056,46 +1033,52 @@ struct TerminalLinkStatus: View {
 
 // MARK: - Background tasks
 
-/// Commands and subagents Claude left running in the background ("2 shells still running" in the TUI), shown above
-/// the composer even after the turn ended. Tap one to read its output file.
+/// The quiet duration is refreshed by the minute, independently of the live elapsed clocks in the task rows.
+struct BackgroundStallLine: View {
+    let since: Date
+    var warning = true
+
+    var body: some View {
+        if warning {
+            line
+        } else {
+            line.help(Text("Its background commands have used no CPU and written no output for a while, so they may be stuck. It still counts as Working: a running tool is work, and whether to stop it is up to you."))
+        }
+    }
+
+    private var line: some View {
+        VisibleTimelineView(interval: 60) { now in
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
+                ThemedIcon(warning ? Theme.Icon.error : Theme.Icon.time)
+                    .accessibilityHidden(true)
+                Text(BackgroundCommandTiming.quiet(since: since, now: now))
+                    // One line unless it warns: the interface stops growing at xxxLarge (DESIGN_SYSTEM "Dynamic Type"),
+                    // so no accessibility-size layout here.
+                    .lineLimit(warning ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(Theme.Font.caption)
+            .foregroundStyle(warning ? Theme.cautionText : Color.secondary)
+        }
+    }
+}
+
+/// Commands and subagents Claude left running in the background. Tap one to read its output file.
 struct BackgroundTasksStrip: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var tasks: [BackgroundTask]
+    var stalledSince: Date? = nil
     var openOutput: (BackgroundTask) -> Void
     @State var expanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
-            Button {
-                Haptics.tap()
-                withAnimation(Theme.Motion.standard) { expanded.toggle() }
-            } label: {
-                if AppStyle.current.usesBeautifulUI {
-                    // Its tool run header over its task rows.
-                    ToolRunTitle(isOpen: expanded) {
-                        Text(!expanded && tasks.first != nil ? String(localized: "\(tasks.count) background tasks · \(tasks[0].title)") : String(localized: "\(tasks.count) background tasks"))
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(.rect)
-                } else {
-                    HStack(spacing: Theme.Space.s) {
-                        ThemedIcon(Theme.Icon.backgroundTask)
-                            .font(Theme.Font.captionStrong)
-                            .foregroundStyle(Theme.busy)
-                        Text("\(tasks.count) background tasks").font(Theme.Font.captionStrong).lineLimit(1)
-                        if !expanded, let first = tasks.first {
-                            Text(first.title).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        Spacer(minLength: 4)
-                        ThemedIcon(Theme.Icon.collapse)
-                            .font(Theme.Font.labelHeavy)
-                            .foregroundStyle(.secondary)
-                            .rotationEffect(.degrees(expanded ? 0 : 180))
-                    }
-                    .contentShape(.rect)
-                }
+            if !tasks.isEmpty {
+                toggle
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(tasks.count) background tasks, \(expanded ? String(localized: "Collapse") : String(localized: "Expand"))")
+            if let stalledSince {
+                BackgroundStallLine(since: stalledSince)
+            }
             if expanded {
                 if AppStyle.current.usesBeautifulUI {
                     VStack(spacing: 0) {
@@ -1109,6 +1092,38 @@ struct BackgroundTasksStrip: View {
         .padding(.horizontal, Theme.Space.l)
         .padding(.vertical, Theme.Space.m)
         .surface(in: .rect(cornerRadius: Theme.Radius.panel, style: .continuous))
+    }
+
+    private var toggle: some View {
+        Button {
+            Haptics.tap()
+            withAnimation(reduceMotion ? nil : Theme.Motion.standard) { expanded.toggle() }
+        } label: {
+            if AppStyle.current.usesBeautifulUI {
+                ToolRunTitle(isOpen: expanded) {
+                    Text(!expanded && tasks.first != nil ? String(localized: "\(tasks.count) background tasks · \(tasks[0].title)") : String(localized: "\(tasks.count) background tasks"))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            } else {
+                HStack(spacing: Theme.Space.s) {
+                    ThemedIcon(Theme.Icon.backgroundTask)
+                        .font(Theme.Font.captionStrong)
+                        .foregroundStyle(Theme.busy)
+                    Text("\(tasks.count) background tasks").font(Theme.Font.captionStrong).lineLimit(1)
+                    if !expanded, let first = tasks.first {
+                        Text(first.title).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    DisclosureChevron(open: expanded)
+                        .font(Theme.Font.labelHeavy)
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(.rect)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(tasks.count) background tasks, \(expanded ? String(localized: "Collapse") : String(localized: "Expand"))")
     }
 
     private func row(_ t: BackgroundTask) -> some View {
@@ -1126,13 +1141,7 @@ struct BackgroundTasksStrip: View {
                 }
                 Spacer(minLength: 4)
                 VStack(alignment: .trailing, spacing: Theme.Space.xs) {
-                    if let start = t.startedAt {
-                        TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                            Text(Self.elapsed(from: start, to: ctx.date))
-                                .font(Theme.Font.label.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+                    elapsedTime(for: t)
                     if t.outputFile != nil {
                         Text("View Output [Session Panes c63585]").font(Theme.Font.labelStrong).foregroundStyle(Theme.accent).lineLimit(1)
                     }
@@ -1156,16 +1165,9 @@ struct BackgroundTasksStrip: View {
                        shape: .list(first: n == 0, last: n == tasks.count - 1),
                        accessory: t.outputFile != nil ? .disclosure : .none, subtitleLines: 2,
                        action: t.outputFile != nil ? { openOutput(t) } : nil) {
-            TaskBadge(.running(step: n + 1))
+            TaskBadge(t.isStalled(since: stalledSince) ? .pending(step: n + 1) : .running(step: n + 1))
         } trailing: {
-            if let start = t.startedAt {
-                TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                    Text(Self.elapsed(from: start, to: ctx.date))
-                        .font(Theme.Font.label.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
+            elapsedTime(for: t)
         } detail: {
             EmptyView()
         }
@@ -1175,11 +1177,15 @@ struct BackgroundTasksStrip: View {
         }
     }
 
-    static func elapsed(from start: Date, to now: Date) -> String {
-        let s = max(0, Int(now.timeIntervalSince(start)))
-        if s < 60 { return String(localized: "\(s) s") }
-        if s < 3600 { return String(localized: "\(s / 60)m \(s % 60)s") }
-        return String(localized: "\(s / 3600)h \(s % 3600 / 60)m [Session Panes c667a6]")
+    @ViewBuilder private func elapsedTime(for task: BackgroundTask) -> some View {
+        if !task.isStalled(since: stalledSince), let start = task.startedAt {
+            VisibleTimelineView(interval: 1) { now in
+                Text(BackgroundCommandTiming.elapsed(from: start, to: now))
+                    .font(Theme.Font.label.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
     }
 }
 
@@ -1289,6 +1295,7 @@ struct ActivitySheet: View {
 
 /// The /loop driving this agent: what it repeats, how often, when it wakes next — and a way to stop it.
 struct LoopStrip: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var loop: LoopInfo
     var stop: () -> Void
     @State var expanded = false
@@ -1310,6 +1317,10 @@ struct LoopStrip: View {
                         }
                     }
                 }
+                // The row folds the loop's task and reason: the shared chevron says so (3.10.1, gray in a session, #23900).
+                DisclosureChevron(open: expanded)
+                    .font(Theme.Font.labelHeavy)
+                    .foregroundStyle(.tertiary)
                 Spacer(minLength: 4)
                 Button { confirming = true } label: {
                     Text("Stop Loop").font(Theme.Font.captionStrong).lineLimit(1)
@@ -1318,7 +1329,7 @@ struct LoopStrip: View {
                 .tint(Theme.danger)
             }
             .contentShape(.rect)
-            .onTapGesture { withAnimation(Theme.Motion.standard) { expanded.toggle() } }
+            .onTapGesture { withAnimation(reduceMotion ? nil : Theme.Motion.standard) { expanded.toggle() } }
             if expanded {
                 Text(loop.task).font(Theme.Font.secondary).foregroundStyle(.secondary).textSelection(.enabled)
                 if let r = loop.reason, !r.isEmpty {
@@ -1379,6 +1390,7 @@ extension EnvironmentValues {
 /// header has one status line instead (`HeaderStatusLine`). Tap one to read its conversation in the same chat UI. When some of `all` are not chips
 /// (finished, nested), 「全部子 Agent N」 at the end opens every one by who launched whom.
 struct AgentStrip: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var agents: [Subagent]
     var all: [Subagent]
     var viewing: String?
@@ -1404,7 +1416,7 @@ struct AgentStrip: View {
             // also scrolled the page around it and shifted the whole header).
             .onChange(of: viewing) { _, id in
                 guard let id else { return }
-                withAnimation(Theme.Motion.standard) { proxy.scrollTo(id, anchor: .trailing) }
+                withAnimation(reduceMotion ? nil : Theme.Motion.standard) { proxy.scrollTo(id, anchor: .trailing) }
             }
         }
         .sheet(isPresented: $showAll) {
@@ -1622,7 +1634,7 @@ struct SubagentTreeSheet: View {
                 Spacer(minLength: Theme.Space.xs)
                 if let start = a.startedAt ?? a.updatedAt {
                     TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                        Text(Fmt.relative(start, now: ctx.date))
+                        Text(WhenText.text(of: start, now: ctx.date))
                             .font(Theme.Font.label.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

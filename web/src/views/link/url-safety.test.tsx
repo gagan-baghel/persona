@@ -81,7 +81,7 @@ describe("shared safeApiPath, linkHref, and Feishu doc prepareMarkdown / mediaUR
     ]) {
       expect(mediaURL(bad, undefined, "tok"), bad).toBe("");
     }
-    expect(mediaURL("http://127.0.0.1:3000/api/documents/media/abc", "m-1", "tok")).toMatch(/\/api\/v1\/lark\/raw\/documents\/media\/abc\?manager=m-1&token=tok$/);
+    expect(mediaURL("http://127.0.0.1:3000/api/documents/media/abc", "m-1", "tok")).toMatch(/\/api\/v1\/lark\/raw\/documents\/media\/abc\?manager=m-1$/);
     expect(mediaURL("https://example.com/pic.png", undefined, "tok")).toBe("https://example.com/pic.png");
 
     const md = [
@@ -94,8 +94,8 @@ describe("shared safeApiPath, linkHref, and Feishu doc prepareMarkdown / mediaUR
     const out = prepareMarkdown(md, "", "secret-tok");
     expect(out).not.toContain("admin");
     expect(out).not.toContain("#frag");
-    expect(out).toContain("![ok](</api/v1/lark/raw/documents/media/abc?x=1&token=secret-tok>)");
-    expect(out.match(/secret-tok/g)).toHaveLength(1);
+    expect(out).toContain("![ok](</api/v1/lark/raw/documents/media/abc?x=1>)");
+    expect(out).not.toContain("secret-tok");
   });
 
   it("drops unsafe and untrusted /api/ hrefs across DocTree nodes while keeping file token downloads", async () => {
@@ -124,7 +124,7 @@ describe("shared safeApiPath, linkHref, and Feishu doc prepareMarkdown / mediaUR
     await act(async () => root.render(<DocTree doc={doc} />));
     const anchors = [...host.querySelectorAll("a")];
     expect(anchors.map((a) => a.getAttribute("href"))).toEqual([
-      expect.stringContaining("/api/v1/lark/raw/documents/drive/files/file_tok_1/download"),
+      expect.stringContaining(encodeURIComponent("/api/v1/lark/raw/documents/drive/files/file_tok_1/download")),
       "https://example.com/ok",
     ]);
     expect(host.querySelectorAll("img")).toHaveLength(0);
@@ -206,8 +206,8 @@ describe("Lark media, LarkExtras, profile, OAuth leaveFor, extension homepage, a
     }
     expect(openSpy).not.toHaveBeenCalled();
 
-    openMedia("/api/v1/lark/media/img_1?token=k");
-    expect(openSpy).toHaveBeenCalledExactlyOnceWith("/api/v1/lark/media/img_1?token=k", "_blank", "noopener,noreferrer");
+    openMedia("/api/v1/lark/media/img_1");
+    expect(openSpy).toHaveBeenCalledExactlyOnceWith("/file?target=%2Fapi%2Fv1%2Flark%2Fmedia%2Fimg_1", "_blank", "noopener,noreferrer");
   });
 
   it("blocks traversal and unsafe URLs in LarkExtras FilePart, VoicePart, VideoPart, and EmojiImage", async () => {
@@ -226,7 +226,8 @@ describe("Lark media, LarkExtras, profile, OAuth leaveFor, extension homepage, a
     );
     const fileLinks = [...host.querySelectorAll("a")];
     expect(fileLinks).toHaveLength(1);
-    expect(fileLinks[0].getAttribute("href")).toMatch(/^\/api\/v1\/lark\/media\/file_1/);
+    expect(fileLinks[0].getAttribute("href")).toContain(encodeURIComponent("/api/v1/lark/media/file_1"));
+    expect(fileLinks[0].getAttribute("href")).not.toContain("token=");
     const buttons = [...host.querySelectorAll("button")];
     expect(buttons.every((b) => b.disabled)).toBe(true);
     const imgs = [...host.querySelectorAll("img")];
@@ -292,7 +293,7 @@ describe("Lark media, LarkExtras, profile, OAuth leaveFor, extension homepage, a
     expect(host.querySelector("a")?.getAttribute("href")).toBe("https://example.com/ext");
   });
 
-  it("omits unsafe blocking_pr and repository URLs in TodoRepositoryBindings", async () => {
+  it("omits unsafe repository URLs in TodoRepositoryBindings", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
       revision: 1,
       repositories: [
@@ -314,20 +315,10 @@ describe("Lark media, LarkExtras, profile, OAuth leaveFor, extension homepage, a
             owner="o1"
             todoId="t-1"
             version={1}
-            todosV2
-            repoGate={{
-              state: "blocked",
-              ready_count: 0,
-              target_count: 1,
-              reference_count: 0,
-              blocking_repo: "org/repo",
-              blocking_pr: "javascript:alert(1)",
-            }}
           />,
         ),
       );
       for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
-      expect(host.querySelector('[data-testid="todo-detail-repo-gate-pr"]')).toBeNull();
       expect(host.querySelector('a[href^="javascript:"]')).toBeNull();
     } finally {
       vi.unstubAllGlobals();

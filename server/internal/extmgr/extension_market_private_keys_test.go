@@ -191,6 +191,9 @@ func TestPrivateMarketKeyVerifiesInstallAndUpgrade(t *testing.T) {
 		t.Fatalf("trusted_keys: %v", mk["trusted_keys"])
 	}
 	pm.install("1.0.0")
+	if source := pm.h.verifiedProvenance(t.Context(), pm.h.extensions.reg.Snapshot("example-ui").Record); source != extension.ThirdPartySigned() {
+		t.Fatalf("private package provenance: %s", source)
+	}
 	if pm.marketKey() != k.text {
 		t.Fatalf("recorded key %q", pm.marketKey())
 	}
@@ -261,6 +264,9 @@ func TestPrivateMarketKeyRefusesBadSignatures(t *testing.T) {
 			if s := pm.extensionSignature(); s["state"] != extSigMarketInvalid {
 				t.Fatalf("market_signature: %v", s)
 			}
+			if source := pm.h.verifiedProvenance(t.Context(), pm.h.extensions.reg.Snapshot("example-ui").Record); source.Valid() {
+				t.Fatalf("quarantined package still has valid provenance: %s", source)
+			}
 			// The manager restarting keeps the quarantine.
 			reloadMarkets(pm.h)
 			if code, _ := pm.preview(); code == 200 {
@@ -290,6 +296,9 @@ func TestPrivateMarketWithoutKeysStaysUnsigned(t *testing.T) {
 		pm.install("1.0.0")
 		if pm.marketKey() != "" {
 			t.Fatal("an unsigned market recorded a key")
+		}
+		if source := pm.h.verifiedProvenance(t.Context(), pm.h.extensions.reg.Snapshot("example-ui").Record); source != extension.Unsigned() {
+			t.Fatalf("keyless marketplace provenance: %s", source)
 		}
 		if s := pm.extensionSignature(); s["state"] != extSigUnsigned {
 			t.Fatalf("market_signature: %v", s)
@@ -386,6 +395,34 @@ func TestPrivateMarketKeyRotation(t *testing.T) {
 		t.Fatalf("unsigned again: %d %v", code, out)
 	} else if state, _ := signatureOf(out); state != extension.SigUnsigned {
 		t.Fatalf("state %s", state)
+	}
+	if signature := pm.extensionSignature(); signature["state"] != extSigKeyRemoved {
+		t.Fatalf("removing every key downgraded the installed package: %v", signature)
+	}
+}
+
+func TestRevokedSignerCannotAutoUpgradeToUnsigned(t *testing.T) {
+	pm := newPrivateMarket(t)
+	key := newPrivateMarketKey(t)
+	pm.publish("1.0.0", key)
+	if code, out := pm.add(key); code != 200 {
+		t.Fatalf("add: %d %v", code, out)
+	}
+	pm.install("1.0.0")
+	installed := pm.h.extensions.reg.Snapshot("example-ui")
+	if code, out := call(t, pm.mux, "DELETE", "/api/v1/extensions/-/markets/"+pm.id+"/keys/"+key.id, pm.phone, ""); code != 200 {
+		t.Fatalf("remove key: %d %v", code, out)
+	}
+	waitMarketsRead(t, pm.h)
+	pm.publish("1.1.0")
+	if code, out := pm.refresh(); code != 200 {
+		t.Fatalf("unsigned update: %d %v", code, out)
+	}
+	if source := pm.h.verifiedProvenance(t.Context(), installed.Record); source.Valid() || source != extension.KeyRemoved() {
+		t.Fatalf("revoked package provenance: %s", source)
+	}
+	if up, _, _, ok := pm.h.extensionUpgrades().candidate(installed); ok && up.State == upgradeAvailable {
+		t.Fatal("revoking the last key allowed an automatic downgrade to unsigned code")
 	}
 }
 

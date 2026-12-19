@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import string
 import subprocess
 import sys
@@ -34,6 +35,7 @@ from windows_release import check_windows_artifacts
 
 TAG = re.compile(r"v[0-9A-Za-z][0-9A-Za-z._-]*\Z")
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+ASSET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 ALLOWED_KEYS = {"repo", "worktree", "state_dir", "repository", "platform", "command", "receipt", "agent"}
 FIELDS = {"repo", "worktree", "state_dir", "tag", "commit", "version"}
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -563,24 +565,65 @@ def check_beta_manifest(assets, version):
         raise ConfigError("beta latest.json must carry this beta version/channel")
 
 
+def _load_json_pages(raw, label="GitHub API response"):
+    """Parse one or more concatenated JSON objects emitted by `gh api --paginate`."""
+    if not isinstance(raw, str):
+        raise ConfigError(label + " must be text")
+    decoder = json.JSONDecoder()
+    index = 0
+    length = len(raw)
+    pages = []
+    while index < length:
+        while index < length and raw[index].isspace():
+            index += 1
+        if index >= length:
+            break
+        try:
+            page, index = decoder.raw_decode(raw, index)
+        except json.JSONDecodeError as error:
+            raise ConfigError(label + " is not valid JSON") from error
+        if not isinstance(page, dict):
+            raise ConfigError(label + " must be a JSON object")
+        pages.append(page)
+    if not pages:
+        raise ConfigError(label + " is empty")
+    return pages
+
+
 def ci_signing_conclusion(repository, tag, gh="gh", commit=None):
     """The signing job's conclusion, or None when this tag's workflow has no such job."""
     runs = json.loads(subprocess.check_output(
-        [gh, "run", "list", "--workflow", "release.yml", "--branch", tag, "--json", "databaseId,status,headSha", "--limit", "1"],
+        [gh, "run", "list", "--repo", repository, "--workflow", "release.yml", "--branch", tag,
+         "--json", "databaseId,status,headSha", "--limit", "1"],
         text=True, timeout=60))
+    if not isinstance(runs, list):
+        raise ConfigError("GitHub returned an invalid workflow run list")
     if not runs:
         return None
     run = runs[0]
+    if not isinstance(run, dict):
+        raise ConfigError("GitHub returned an invalid workflow run entry")
     if commit is not None and run.get("headSha") != commit:
         raise ConfigError("Darwin signing workflow is for another source commit")
-    run_id = run["databaseId"]
+    run_id = run.get("databaseId")
+    if type(run_id) is not int or run_id < 1:
+        raise ConfigError("GitHub returned an invalid workflow run ID")
     for _ in range(360):
-        data = json.loads(subprocess.check_output(
-            [gh, "api", "repos/%s/actions/runs/%s/jobs" % (repository, run_id), "--paginate"], text=True, timeout=60))
-        job = next((item for item in data.get("jobs", []) if item.get("name") == "Sign Darwin command-line programs"), None)
+        pages = _load_json_pages(subprocess.check_output(
+            [gh, "api", "repos/%s/actions/runs/%s/jobs" % (repository, run_id), "--paginate"], text=True, timeout=60),
+            "GitHub workflow jobs response")
+        jobs = []
+        for page in pages:
+            page_jobs = page.get("jobs", [])
+            if not isinstance(page_jobs, list):
+                raise ConfigError("GitHub returned an invalid workflow jobs list")
+            jobs.extend(item for item in page_jobs if isinstance(item, dict))
+        job = next((item for item in jobs if item.get("name") == "Sign Darwin command-line programs"), None)
         if job is None:
             status = json.loads(subprocess.check_output(
                 [gh, "run", "view", str(run_id), "--repo", repository, "--json", "status,headSha"], text=True, timeout=60))
+            if not isinstance(status, dict):
+                raise ConfigError("GitHub returned an invalid workflow run status")
             if commit is not None and status.get("headSha") != commit:
                 raise ConfigError("Darwin signing workflow is for another source commit")
             if status.get("status") != "completed":
@@ -657,39 +700,53 @@ def use_ci_hub_artifacts(config, tag, commit, assets, gh="gh"):
     if final_hub_manifest_exists(config["repository"], tag, gh):
         return assets
     directory = Path(tempfile.mkdtemp(prefix="ci-artifacts-", dir=config["state_dir"]))
-    remote = json.loads(subprocess.check_output(
-        [gh, "release", "view", tag, "--repo", config["repository"], "--json", "assets"], text=True, timeout=60))
-    digests = {item.get("name"): item.get("digest") for item in remote.get("assets", []) if isinstance(item, dict)}
-    if "ci-SHA256SUMS" not in digests:
-        raise ConfigError("CI SHA256SUMS is missing")
+    try:
+        remote = json.loads(subprocess.check_output(
+            [gh, "release", "view", tag, "--repo", config["repository"], "--json", "assets"], text=True, timeout=60))
+        remote_assets = remote.get("assets") if isinstance(remote, dict) else None
+        if not isinstance(remote_assets, list):
+            raise ConfigError("GitHub returned no Release asset list")
+        digests = {item.get("name"): item.get("digest") for item in remote_assets if isinstance(item, dict)}
+        if "ci-SHA256SUMS" not in digests:
+            raise ConfigError("CI SHA256SUMS is missing")
 
-    def download(name):
-        path = directory / name
-        subprocess.run([gh, "release", "download", tag, "--repo", config["repository"],
-                        "--pattern", name, "--dir", str(directory)], check=True, timeout=300)
-        expected = digests.get(name)
-        if not isinstance(expected, str) or hashlib.sha256(path.read_bytes()).hexdigest() != expected.removeprefix("sha256:"):
-            raise ConfigError("downloaded CI asset digest differs: " + name)
-        return path
+        def download(name):
+            if not isinstance(name, str) or not ASSET_NAME.fullmatch(name):
+                raise ConfigError("unsafe CI asset name: " + str(name))
+            path = directory / name
+            subprocess.run([gh, "release", "download", tag, "--repo", config["repository"],
+                            "--pattern", name, "--dir", str(directory)], check=True, timeout=300)
+            expected = digests.get(name)
+            if (path.is_symlink() or not path.is_file() or not isinstance(expected, str)
+                    or hashlib.sha256(path.read_bytes()).hexdigest() != expected.removeprefix("sha256:")):
+                raise ConfigError("downloaded CI asset digest differs: " + name)
+            return path
 
-    manifest_path = download("ci-latest.json")
-    manifest = json.loads(manifest_path.read_text())
-    if manifest.get("commit") != commit:
-        raise ConfigError("CI latest.json is for another source commit")
-    names = {"VERSION", "install.sh", "ci-SHA256SUMS"}
-    for item in manifest_descriptors(manifest):
-        if not item["name"].endswith(".exe.gz"):
-            names.add(item["name"])
-    downloaded = {"ci-latest.json": manifest_path}
-    downloaded.update({name: download(name) for name in sorted(names)})
-    merge_ci_windows(manifest, assets, directory)
-    downloaded["latest.json"] = directory / "latest.json"
-    downloaded["SHA256SUMS"] = directory / "SHA256SUMS"
-    result = [dict(item, path=str(downloaded[item["name"]])) if item["name"] in downloaded else item for item in assets]
-    present = {item["name"] for item in result}
-    result += [{"path": str(path), "name": name} for name, path in downloaded.items()
-               if name not in present and name != "ci-latest.json"]
-    return result
+        manifest_path = download("ci-latest.json")
+        manifest = json.loads(manifest_path.read_text())
+        if not isinstance(manifest, dict):
+            raise ConfigError("CI latest.json must be a JSON object")
+        if manifest.get("commit") != commit:
+            raise ConfigError("CI latest.json is for another source commit")
+        names = {"VERSION", "install.sh", "ci-SHA256SUMS"}
+        for item in manifest_descriptors(manifest):
+            if not item["name"].endswith(".exe.gz"):
+                if not ASSET_NAME.fullmatch(item["name"]):
+                    raise ConfigError("unsafe CI asset name: " + item["name"])
+                names.add(item["name"])
+        downloaded = {"ci-latest.json": manifest_path}
+        downloaded.update({name: download(name) for name in sorted(names)})
+        merge_ci_windows(manifest, assets, directory)
+        downloaded["latest.json"] = directory / "latest.json"
+        downloaded["SHA256SUMS"] = directory / "SHA256SUMS"
+        result = [dict(item, path=str(downloaded[item["name"]])) if item["name"] in downloaded else item for item in assets]
+        present = {item["name"] for item in result}
+        result += [{"path": str(path), "name": name} for name, path in downloaded.items()
+                   if name not in present and name != "ci-latest.json"]
+        return result
+    except BaseException:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
 
 
 def validate_assets(config, tag, assets):

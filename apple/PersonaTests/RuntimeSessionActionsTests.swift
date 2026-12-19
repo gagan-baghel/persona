@@ -106,7 +106,8 @@ struct RuntimeSessionActionsTests {
         #expect(working != nil && working != "", "offered, off while it works")
         #expect(Rewind.block(try runtime(#","rewind":false"#)) == nil)
         #expect(Rewind.block(try runtime("")) == nil, "an older node: a source offers none")
-        #expect(Rewind.block(try runtime(#","rewind":true"#, extra: #","assistant":true"#)) == nil)
+        let assistant = try runtime(#","rewind":true"#, extra: #","assistant":true"#)
+        #expect(Rewind.block(assistant) == "", "an idle Assistant conversation can rewind when its hub declares support")
         // A Codex thread its node can rewind; one it cannot keeps today's word.
         let codex = #","agent":"codex","pane_id":"w1:p1","capabilities":{"read":true,"send":true,"terminal":true"#
         #expect(Rewind.block(try session(codex + #","rewind":true}"#)) == "")

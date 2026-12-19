@@ -11,12 +11,12 @@ final class PerfSettingsTests: PerfTestCase {
     /// Settings scrolled.
     @MainActor func testSettingsScroll() throws {
         openSettings()
-        see(any("settings-list"), "Settings", timeout: 20)
+        see(any("settings-v2-list"), "Settings", timeout: 20)
         measureScroll(mainScroller(), flicks: 2)
     }
 
     @MainActor private func settingsRow(_ id: String, direction: Direction) -> XCUIElement {
-        let list = see(any("settings-list"), "the Settings list", timeout: 20)
+        let list = see(any("settings-v2-list"), "the Settings list", timeout: 20)
         let row = app.buttons[id].firstMatch
         for _ in 0..<10 {
             let viewport = list.frame.intersection(app.windows.firstMatch.frame).insetBy(dx: 0, dy: 24)
@@ -30,22 +30,22 @@ final class PerfSettingsTests: PerfTestCase {
         return row
     }
 
-    /// Settings → Extensions → back, then Settings → Persona → back.
+    /// Settings → Integrations → back, then Settings → Persona → back.
     @MainActor func testSettingsPushChain() throws {
         openSettings()
-        _ = settingsRow("settings-plugins", direction: .up)
+        _ = settingsRow("settings-v2-category-integrations", direction: .up)
         measureTransition {
-            let plugins = settingsRow("settings-plugins", direction: .up)
-            plugins.tap()
-            wait(any("extensions-list"))
+            let integrations = settingsRow("settings-v2-category-integrations", direction: .up)
+            integrations.tap()
+            wait(any("integrations-list"))
             sleep(1)
             back()
-            wait(plugins)
-            let assistant = settingsRow("settings-assistant", direction: .down)
+            wait(integrations)
+            let assistant = settingsRow("settings-v2-category-assistant", direction: .down)
             assistant.tap()
             sleep(2)
             back()
-            _ = settingsRow("settings-plugins", direction: .up)
+            _ = settingsRow("settings-v2-category-integrations", direction: .up)
             sleep(1)
         }
     }

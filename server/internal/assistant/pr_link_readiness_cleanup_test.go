@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_repo_pr
+
 package assistant
 
 import (
@@ -132,7 +134,7 @@ func TestPRLifecycleLinkEditsPruneOnlyStageDelta(t *testing.T) {
 				t.Fatalf("other PR facts = %v, want %v", other, tc.want.other)
 			}
 			var persisted map[string]todoStage
-			raw, ok := st.rawSetting(reportStagesKey)
+			raw, ok := st.Raw(reportStagesKey)
 			if !ok || json.Unmarshal(raw, &persisted) != nil {
 				t.Fatalf("stage ledger was not persisted: %s", raw)
 			}
@@ -195,7 +197,7 @@ func TestPRLifecycleLinkEditsPruneOnlyStageDelta(t *testing.T) {
 			t.Fatalf("number-only reference left in-memory stage PRs: %+v", got)
 		}
 		var persisted map[string]todoStage
-		raw, ok := st.rawSetting(reportStagesKey)
+		raw, ok := st.Raw(reportStagesKey)
 		if !ok || json.Unmarshal(raw, &persisted) != nil || persisted[todo.ID].PR != "" || len(persisted[todo.ID].PRs) != 0 {
 			t.Fatalf("number-only reference left persisted stage PRs: %s", raw)
 		}

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -57,6 +59,8 @@ func (nn *nativeNode) set(answer func(method string) (any, error)) {
 	nn.answer = answer
 	nn.mu.Unlock()
 }
+
+func (s *Service) loadNativeArchives(c context.Context) error { return s.nativeArchives().LoadBook(c) }
 
 func archiveNative(t *testing.T, s *Service, sid string, archived bool) *proto.NativeArchive {
 	t.Helper()
@@ -245,7 +249,7 @@ func TestNativeArchiveLegacyPendingLearnsPermanentRefusal(t *testing.T) {
 		legacy := map[string]json.RawMessage{
 			runtimeListID("mac", sid): json.RawMessage(`{"machine_id":"mac","session_id":"codex-session","archived":true,"state":"pending","error":"ambiguous session","at":"1999-12-31T00:00:00Z","tries":12}`),
 		}
-		if err := ft.st.PutSetting(t.Context(), agentNativeArchivesKey, legacy); err != nil {
+		if err := ft.st.PutSetting(t.Context(), ft.s.nativeArchives().RecordsSettingKey(), legacy); err != nil {
 			t.Fatal(err)
 		}
 		if err := ft.s.loadNativeArchives(t.Context()); err != nil {
@@ -442,4 +446,22 @@ func TestNativeArchiveAfterArchiveAndClose(t *testing.T) {
 		v := ft.s.nativeArchiveView("mac", row.SessionID)
 		return v != nil && v.Archived && v.State == nativeArchiveDone
 	})
+}
+
+func TestNativeArchiveDoneMarksSessionRead(t *testing.T) {
+	ft := newFleetTest(t)
+	turnAt := time.Now().UTC().Add(-time.Minute)
+	ft.d.setSessions("mac", []proto.Session{{MachineID: "mac", SessionID: "codex-native", Agent: "codex", Status: proto.StatusDone, UpdatedAt: turnAt}})
+	nn := playNativeNode(ft, "mac")
+	nn.set(func(string) (any, error) { return map[string]any{"native": "done", "already": true}, nil })
+	key := runtimeListID("mac", "codex-native")
+	na := ft.s.nativeArchives()
+	na.LoadOnePendingArchive(key, "mac", "codex-native")
+	if na.TryOnce(context.Background(), key) {
+		t.Fatal("unexpected retry after native done")
+	}
+	seenTimes, err := ft.st.SeenTimes(context.Background())
+	if err != nil || seenTimes[[2]string{"mac", "codex-native"}].Before(turnAt) {
+		t.Fatalf("native archive done seen_at = %v (err %v), want >= %v", seenTimes[[2]string{"mac", "codex-native"}], err, turnAt)
+	}
 }

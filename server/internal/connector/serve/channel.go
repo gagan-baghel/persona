@@ -15,10 +15,8 @@ import (
 type channelHub struct{ s *server }
 
 func (c channelHub) id() string {
-	c.s.mu.Lock()
-	defer c.s.mu.Unlock()
-	if c.s.chid != "" {
-		return c.s.chid
+	if p := c.s.chid.Load(); p != nil && *p != "" {
+		return *p
 	}
 	if p := c.s.cid.Load(); p != nil {
 		return *p
@@ -38,10 +36,14 @@ func (c channelHub) Status(ctx context.Context, p channel.StatusParams) error {
 // channelCall answers the hub's calls in the channel namespace (method without it) with the connector's Transport.
 func (s *server) channelCall(ctx context.Context, method string, params json.RawMessage) (any, error) {
 	s.mu.Lock()
-	c, chid := s.c, s.chid
+	c := s.c
 	s.mu.Unlock()
 	if c == nil {
 		return nil, &rpc.Error{Code: CodeNotInitialized, Message: "not initialized"}
+	}
+	chid := ""
+	if p := s.chid.Load(); p != nil {
+		chid = *p
 	}
 	if chid == "" {
 		chid = c.ID()

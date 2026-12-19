@@ -12,6 +12,9 @@ import types
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('config_under_test', ROOT / 'scripts/persona_config.py')
 config = importlib.util.module_from_spec(spec)
@@ -72,7 +75,7 @@ class PersonaConfigTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn('test-private-value', result.stdout)
             self.assertIn("export " + self.former_prefix + "HUB_URL=", result.stdout)
-            shell = subprocess.run(['bash', '-c', result.stdout + '\nprintf "%s|%s|%s" "$PERSONA_HUB_URL" "$' + self.former_prefix + 'HUB_URL" "$PERSONA_PRIVATE_TOKEN"'],
+            shell = subprocess.run([host_bash.bash(), '-c', result.stdout + '\nprintf "%s|%s|%s" "$PERSONA_HUB_URL" "$' + self.former_prefix + 'HUB_URL" "$PERSONA_PRIVATE_TOKEN"'],
                                    env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(shell.returncode, 0, shell.stderr)
             self.assertEqual(shell.stdout, 'http://hub.example.com|http://hub.example.com|test-private-value')
@@ -257,7 +260,8 @@ class SigningProfileConfigTests(unittest.TestCase):
         self.assertEqual(signing.TARGET_GROUPS[signing.LIVE], config.app_group(cfg))
         self.assertIn('APP_GROUPS', signing.TARGETS[signing.WATCH][2])
         self.assertIn('APP_GROUPS', signing.TARGETS[signing.WATCH_WIDGETS][2])
-        profile = {'attributes': {'profileState': 'ACTIVE', 'profileContent': 'fixture'}}
+        profile = {'attributes': {'name': 'Fixture Watch Profile', 'profileType': 'IOS_APP_STORE',
+                                  'profileState': 'ACTIVE', 'profileContent': 'fixture'}}
         with patch.object(signing, 'get_all', return_value=[profile]), \
              patch.object(signing, 'groups', return_value=[config.app_group(cfg)]):
             signing.profile('fixture-id', 'Fixture Watch Profile', 'fixture-cert', check_only=True,
@@ -282,7 +286,8 @@ class ReleaseProjectGenerationTests(unittest.TestCase):
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(('PERSONA_', PersonaConfigTests.former_prefix))}
         env.update(config.env(cfg))
-        env.update(HOME=str(home), DEVELOPMENT_TEAM='EXAMPLE')
+        # Keep the XcodeGen preparation script's bytecode out of the disposable checkout.
+        env.update(HOME=str(home), DEVELOPMENT_TEAM='EXAMPLE', PYTHONDONTWRITEBYTECODE='1')
         # XcodeGen asks for a username while writing the project. Keep the CI environment hermetic if it has neither.
         env.setdefault('USER', 'fixture')
         env.setdefault('LOGNAME', 'fixture')
@@ -294,6 +299,15 @@ class ReleaseProjectGenerationTests(unittest.TestCase):
         shutil.copytree(self.APPLE, root / 'apple', ignore=shutil.ignore_patterns(
             '*.xcodeproj', 'build', 'DerivedData', '.build', 'Config.xcconfig', 'PersonaOptIn.entitlements',
             'PersonaSiriCalls.entitlements', 'PersonaCarPlay.entitlements'))
+        # As in test_apple_offline_project, supply the header layout that XcodeGen prepares.
+        # This signing fixture copies only Apple sources, so there is no native builder to invoke.
+        framework = root / 'apple/Packages/PersonaTerminalVT/build/PersonaTerminalVTC.xcframework'
+        headers = framework / 'ios-arm64-simulator/Headers/PersonaTerminalVTC'
+        headers.mkdir(parents=True)
+        (framework / 'Info.plist').write_bytes(plistlib.dumps({
+            'AvailableLibraries': [{'LibraryIdentifier': 'ios-arm64-simulator', 'HeadersPath': 'Headers'}],
+        }))
+        (headers / 'module.modulemap').write_text('module PersonaTerminalVTC {}\n')
         shared_about = Path('android/refract/about/AboutVersionRow.swift')
         if (ROOT / shared_about).is_file():
             (root / shared_about).parent.mkdir(parents=True, exist_ok=True)
@@ -319,6 +333,38 @@ class ReleaseProjectGenerationTests(unittest.TestCase):
                           and c.get('buildSettings', {}).get('SDKROOT') == 'iphoneos']
         self.assertEqual(len(configurations), 1, 'expected the one iPhone app Release configuration')
         return configurations[0]['buildSettings']
+
+    def test_system_hosts_keep_their_own_registration_boundaries(self):
+        # Inspect the merged project, including the effects of the conditional includes.
+        for app in ({}, {'siri_calls': True}, {'carplay_voice': True}, {'meta_wearables': {'enabled': True}}):
+            with self.subTest(app=app), tempfile.TemporaryDirectory() as directory:
+                env = self.environment({'app': {'bundle_id': self.BID, **app}}, directory)
+                spec = json.loads(subprocess.check_output(
+                    ['xcodegen', 'dump', '--spec', str(self.APPLE / 'project.yml'), '--type', 'json'],
+                    env=env, text=True, timeout=120))
+                targets = spec['targets']
+                phone = targets['Persona']
+                signed = phone['entitlements']['properties']
+                self.assertEqual('PersonaCallIntents' in targets, 'siri_calls' in app)
+                self.assertEqual({'target': 'PersonaCallIntents'} in phone['dependencies'], 'siri_calls' in app)
+                self.assertEqual(signed.get('com.apple.developer.siri', False), 'siri_calls' in app)
+                self.assertEqual(signed.get('com.apple.developer.carplay-voice-based-conversation', False),
+                                 'carplay_voice' in app)
+                self.assertEqual('MWDAT' in spec['packages'], 'meta_wearables' in app)
+                # Changing package membership alone does not invalidate Swift's cached canImport result.
+                for host in ('Persona', 'PersonaVision'):
+                    flags = targets[host]['settings']['base'].get('OTHER_SWIFT_FLAGS', '').split()
+                    self.assertEqual('-DPERSONA_META_WEARABLES' in flags,
+                                     host == 'Persona' and 'meta_wearables' in app)
+                self.assertEqual({d['product'] for d in phone['dependencies'] if d.get('package') == 'MWDAT'},
+                                 {'MWDATCore', 'MWDATCamera'} if 'meta_wearables' in app else set())
+                for host, share, widgets in [('Persona', 'PersonaShare', 'PersonaWidgets'),
+                                             ('PersonaVision', 'PersonaVisionShare', 'PersonaVisionWidgets')]:
+                    deps = targets[host]['dependencies']
+                    self.assertIn({'target': share}, deps)
+                    self.assertIn({'target': widgets}, deps)
+                    self.assertEqual(targets[share]['settings']['base']['INFOPLIST_FILE'], 'PersonaShare/Info.plist')
+                self.assertNotIn({'target': 'PersonaCallIntents'}, targets['PersonaVision']['dependencies'])
 
     def test_release_generation_with_opt_ins_off_preserves_base_files(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -390,7 +436,7 @@ class ReleaseProjectGenerationTests(unittest.TestCase):
                        PERSONA_META_CLIENT_TOKEN='AR|token|value')
             for _ in range(2):
                 for script in target.get('postBuildScripts', []):
-                    run = subprocess.run(['bash', '-e', '-c', script['script']], cwd=root / 'apple', env=env,
+                    run = subprocess.run([host_bash.bash(), '-e', '-c', script['script']], cwd=root / 'apple', env=env,
                                          capture_output=True, text=True, timeout=30)
                     self.assertEqual(run.returncode, 0, '%s: %s' % (script['name'], run.stdout + run.stderr))
             with open(built, 'rb') as f:
@@ -603,7 +649,7 @@ class UpdateURLConfigTests(unittest.TestCase):
                     result = subprocess.run([sys.executable, str(ROOT / 'scripts/persona_config.py'), 'env'],
                                             env=env, capture_output=True, text=True, timeout=10)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    shell = subprocess.run(['bash', '-c', result.stdout +
+                    shell = subprocess.run([host_bash.bash(), '-c', result.stdout +
                                             '\nprintf "%s|%s" "$PERSONA_UPDATE_URL" "$' +
                                             PersonaConfigTests.former_prefix + 'UPDATE_URL"'],
                                            env=env, capture_output=True, text=True, timeout=10)
@@ -637,7 +683,10 @@ class MetaWearablesConfigTests(unittest.TestCase):
             resolved = json.load(source)
         pins = [pin for pin in resolved['pins'] if pin['identity'] == 'meta-wearables-dat-ios']
         self.assertEqual(len(pins), 1, 'the optional Meta package must already have a pinned resolution')
-        self.assertEqual(pins[0]['state']['version'], '1.0.1')
+        self.assertEqual(pins[0]['state']['version'], '1.1.0')
+        self.assertEqual(pins[0]['state']['revision'], '2c772e03e6a2e74282ac6564c2424acf6e58d8f0')
+        spec = (ROOT / 'apple/meta-wearables.yml').read_text()
+        self.assertIn('exactVersion: 1.1.0', spec, 'the project and the resolved pin must name the same SDK release')
         self.assertEqual(pins[0]['location'], 'https://github.com/facebook/meta-wearables-dat-ios')
         release = (ROOT / 'scripts/release/release.sh').read_text()
         entitlement_check = (ROOT / 'scripts/release/entitlements.py').read_text()
@@ -657,14 +706,107 @@ class MetaWearablesConfigTests(unittest.TestCase):
         }
         for name, (cfg, app_line, token_line) in cases.items():
             with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                (root / 'apple').mkdir()
+                root = PersonaConfigTests._fake_root(None, directory)
                 with patch.object(config, 'ROOT', str(root)):
                     config.xcconfig(cfg)
                 lines = (root / 'apple' / 'Config.xcconfig').read_text().splitlines()
                 self.assertIn(app_line, lines)
                 self.assertIn(token_line, lines)
 
+
+    def _xcconfig(self, cfg):
+        with tempfile.TemporaryDirectory() as directory:
+            root = PersonaConfigTests._fake_root(None, directory)
+            with patch.object(config, 'ROOT', str(root)):
+                config.xcconfig(cfg)
+                selected = config.app_entitlements(cfg)
+            lines = (root / 'apple' / 'Config.xcconfig').read_text().splitlines()
+            generated = root / 'apple' / config.OPT_IN_ENTITLEMENTS
+            entitlements = plistlib.loads(generated.read_bytes()) if generated.exists() else None
+        return lines, selected, entitlements
+
+    def test_callback_url_defaults_to_the_registered_scheme(self):
+        for cfg in ({}, {'app': {'meta_wearables': {'enabled': True}}},
+                    {'app': {'meta_wearables': {'enabled': True, 'callback_url': ''}}},
+                    {'app': {'meta_wearables': {'enabled': True, 'callback_url': 'persona://'}}}):
+            with self.subTest(cfg=cfg):
+                self.assertEqual(config.meta_callback_url(cfg), 'persona://')
+                self.assertEqual(config.meta_link_host(cfg), '')
+                self.assertEqual(config.env(cfg)['PERSONA_META_UNIVERSAL_LINK'], 'NO')
+                lines, _, _ = self._xcconfig(cfg)
+                self.assertIn('PERSONA_META_CALLBACK_URL = persona:/$()/', lines)
+                self.assertIn('PERSONA_META_LINK_HOST = ', lines)
+
+    def test_https_callback_url_signs_associated_domains_for_its_host(self):
+        cfg = {'app': {'meta_wearables': {'enabled': True, 'callback_url': 'https://Glasses.Example.com/meta/callback'}}}
+        self.assertEqual(config.meta_callback_url(cfg), 'https://Glasses.Example.com/meta/callback')
+        self.assertEqual(config.meta_link_host(cfg), 'glasses.example.com')
+        generated = config.env(cfg)
+        self.assertEqual(generated['PERSONA_META_UNIVERSAL_LINK'], 'YES')
+        self.assertEqual(generated[PersonaConfigTests.former_prefix + 'META_UNIVERSAL_LINK'], 'YES')
+        lines, _, entitlements = self._xcconfig(cfg)
+        self.assertIn('PERSONA_META_CALLBACK_URL = https:/$()/Glasses.Example.com/meta/callback', lines)
+        self.assertIn('PERSONA_META_LINK_HOST = glasses.example.com', lines)
+        self.assertEqual(entitlements.get(config.ASSOCIATED_DOMAINS), ['applinks:glasses.example.com'])
+
+    def test_callback_url_is_ignored_while_the_glasses_are_off(self):
+        # Off means nothing about the glasses reaches the build, a bad value included.
+        for value in ('https://example.com/cb', 'not a url', 42):
+            cfg = {'app': {'meta_wearables': {'enabled': False, 'callback_url': value}}}
+            with self.subTest(value=value):
+                self.assertEqual(config.meta_callback_url(cfg), 'persona://')
+                self.assertEqual(config.env(cfg)['PERSONA_META_UNIVERSAL_LINK'], 'NO')
+                lines, selected, entitlements = self._xcconfig(cfg)
+                self.assertEqual(selected, config.APP_ENTITLEMENTS)
+                self.assertIsNone(entitlements)
+
+    def test_invalid_callback_url_stops_the_build(self):
+        for value in ('http://example.com/cb', 'https://user@example.com/cb', 'https://example.com:8443/cb',
+                      'https://example.com/cb?x=1', 'https://example.com/cb#f', 'https://localhost/cb',
+                      'persona://glasses', 'foo://', 'example.com', 7, ['https://example.com']):
+            cfg = {'app': {'meta_wearables': {'enabled': True, 'callback_url': value}}}
+            with self.subTest(value=value), self.assertRaises(SystemExit):
+                config.meta_callback_url(cfg)
+
+    def test_glasses_sign_the_wifi_hotspot_entitlements_only_when_on(self):
+        with open(ROOT / 'apple' / config.APP_ENTITLEMENTS, 'rb') as f:
+            original = plistlib.load(f)
+        _, selected, entitlements = self._xcconfig({'app': {'meta_wearables': {'enabled': True}}})
+        self.assertEqual(selected, config.OPT_IN_ENTITLEMENTS)
+        for key in config.META_ENTITLEMENTS:
+            self.assertIs(entitlements.pop(key), True)
+        self.assertEqual(entitlements, original, 'the glasses add their two keys and keep every app entitlement')
+        for value in (None, False, 'true', 1):
+            cfg = {'app': {'meta_wearables': {'enabled': value}}}
+            with self.subTest(value=value):
+                _, selected, entitlements = self._xcconfig(cfg)
+                self.assertEqual(selected, config.APP_ENTITLEMENTS)
+                self.assertIsNone(entitlements)
+
+    def test_glasses_entitlements_add_to_the_other_opt_ins(self):
+        _, _, entitlements = self._xcconfig({'app': {'homekit': True, 'meta_wearables': {'enabled': True}}})
+        for key in config.META_ENTITLEMENTS + ('com.apple.developer.homekit',):
+            self.assertIs(entitlements.get(key), True)
+
+    def test_the_project_signs_what_persona_config_generates(self):
+        # XcodeGen writes each include's entitlement properties to the selected file: the YAML and the generator must agree.
+        meta = (ROOT / 'apple/meta-wearables.yml').read_text()
+        links = (ROOT / 'apple/meta-wearables-applinks.yml').read_text()
+        project = (ROOT / 'apple/project.yml').read_text()
+        for key in config.META_ENTITLEMENTS:
+            self.assertIn(key + ': true', meta)
+        self.assertIn('path: PersonaOptIn.entitlements', meta)
+        self.assertIn(config.ASSOCIATED_DOMAINS + ': ["applinks:$(PERSONA_META_LINK_HOST)"]', links)
+        self.assertIn('enable: ${PERSONA_META_UNIVERSAL_LINK}', project)
+        self.assertIn('"${PERSONA_META_CALLBACK_URL:-persona://}"', meta)
+        self.assertNotIn('-string "persona://"', meta, 'the callback comes from config.json, not a literal')
+
+    def test_signing_asks_for_the_glasses_capabilities_only_when_on(self):
+        source = (ROOT / 'scripts/release/asc_signing.py').read_text()
+        for capability in ('"HOT_SPOT"', '"ACCESS_WIFI_INFORMATION"', '"ASSOCIATED_DOMAINS"'):
+            self.assertIn(capability, source)
+        self.assertIn('opted_in(CONFIG, "app.meta_wearables.enabled")', source)
+        self.assertIn('meta_link_host(CONFIG)', source)
 
     def test_xcconfig_links_the_tunnel_core_only_when_configured(self):
         with tempfile.TemporaryDirectory() as directory:

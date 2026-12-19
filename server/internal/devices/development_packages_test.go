@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,8 +50,89 @@ func bindDevelopment(t *testing.T, d *Devices, target devicewire.DevelopmentTarg
 	binding := &bus.Client{Hub: strings.Replace(srv.URL, "https:", "wss:", 1) + "/prefix", HTTPClient: srv.Client(), Token: "test-binding"}
 	d.opts.PackageHub = func() *bus.Client { return binding }
 	d.mu.Lock()
-	d.cfg.HubVersion, d.cfg.DevelopmentTarget, d.cfg.AutoUpdateNodes = target.Version, &target, true
+	d.cfg.HubVersion, d.cfg.AutoUpdateNodes = target.Version, true
+	if target.ValidPublished() {
+		d.cfg.PublishedTarget = &target
+	} else {
+		d.cfg.DevelopmentTarget = &target
+	}
 	d.mu.Unlock()
+}
+
+func TestCoreManagerFollowsOnlyCoreReleasePackages(t *testing.T) {
+	target := devicewire.PublishedBuild(strings.Repeat("c", 40), "v2.1.0", 202611270123)
+	platform := runtime.GOOS + "-" + runtime.GOARCH
+	const program = "persona-manager"
+	name := update.PackageName(program, platform) + ".gz"
+	source := fmt.Sprintf("package main\nimport \"fmt\"\nfunc main(){fmt.Print(%q)}\n",
+		fmt.Sprintf("%s\nchannel release, build %d\n", target.Version, target.Build))
+	core := updatetest.CoreProgramSource(t, program, "", "", source)
+	full := updatetest.ProgramSource(t, program, "", "", source)
+	for _, tc := range []struct {
+		name            string
+		flat, wrongFeed bool
+		binary          string
+	}{
+		{name: "versioned manifest", binary: core},
+		{name: "flat feed", binary: core, flat: true},
+		{name: "wrong manifest edition", binary: core, wrongFeed: true},
+		{name: "wrong artifact edition", binary: full},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := os.ReadFile(tc.binary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var archive bytes.Buffer
+			zip := gzip.NewWriter(&archive)
+			if _, err := zip.Write(raw); err != nil {
+				t.Fatal(err)
+			}
+			if err := zip.Close(); err != nil {
+				t.Fatal(err)
+			}
+			decl := json.RawMessage(`{"format":1,"manager_from_generation":1}`)
+			edition := nodeproto.EditionCore
+			file := update.File{Name: name, Served: edition.Served(name), Size: int64(archive.Len()),
+				SHA256: fmt.Sprintf("%x", sha256.Sum256(archive.Bytes())), BinarySHA256: fmt.Sprintf("%x", sha256.Sum256(raw))}
+			m := update.Manifest{Version: target.Version, Commit: target.Commit, Build: target.Build, Edition: edition.Marker(), HubPreflight: decl,
+				Files: map[string]update.File{platform: {}}, Programs: map[string]map[string]update.File{program: {platform: file}}}
+			if tc.wrongFeed {
+				m.Edition = ""
+			}
+			var artifacts, fullRequests atomic.Int32
+			prefix := "/" + target.Version + "/"
+			serve := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == prefix+update.ReleaseManifestName(edition) && !tc.flat || r.URL.Path == "/"+update.FeedName(edition) && tc.flat:
+					_ = json.NewEncoder(w).Encode(m)
+				case r.URL.Path == prefix+file.Remote() && !tc.flat || r.URL.Path == "/"+file.Remote() && tc.flat:
+					artifacts.Add(1)
+					_, _ = w.Write(archive.Bytes())
+				default:
+					if !strings.Contains(r.URL.Path, "/core-") {
+						fullRequests.Add(1)
+					}
+					http.NotFound(w, r)
+				}
+			}))
+			defer serve.Close()
+			d, _, _ := packageDevices(t, target.Version, serve.URL)
+			d.opts.Edition = edition
+			bindDevelopment(t, d, target, http.NotFound)
+			binary, declaration, err := d.ManagerDevelopmentPackage(t.Context(), target)
+			if tc.wrongFeed || tc.binary == full {
+				if err == nil || !strings.Contains(err.Error(), "edition") || tc.wrongFeed && artifacts.Load() != 0 {
+					t.Fatalf("accepted a mismatched edition: got %v, artifacts %d", err, artifacts.Load())
+				}
+			} else if got, _ := update.EditionOf(binary); err != nil || got != edition || !bytes.Equal(declaration, decl) || artifacts.Load() != 1 {
+				t.Fatalf("verified Core Manager package: edition=%s declaration=%s err=%v downloads=%d", got, declaration, err, artifacts.Load())
+			}
+			if fullRequests.Load() != 0 {
+				t.Fatalf("requested %d full release files", fullRequests.Load())
+			}
+		})
+	}
 }
 
 func TestDevelopmentHostedRedeployAndWithdrawal(t *testing.T) {
@@ -126,6 +208,10 @@ func TestDevelopmentHostedRedeployAndWithdrawal(t *testing.T) {
 				pkg, err := d.lookupDevelopment(ctx, d.packageKey(otherOS, otherArch, program))
 				if err != nil {
 					t.Fatal(err)
+				}
+				manager, err := d.lookupDevelopment(ctx, packageKey{goos: otherOS, arch: otherArch, program: "persona-manager", own: d.edition(), development: target})
+				if err != nil || manager.Program != program || manager.file != pkg.file {
+					t.Fatalf("a manager joining a node-only platform did not select the hosted personad: %v", err)
 				}
 				path, source, err := d.fetchDevelopment(ctx, pkg)
 				if err != nil || source != sourceHub || downloads.Load() != 1 {
@@ -245,14 +331,16 @@ func TestDevelopmentBuildUsesDetachedCommitAndCache(t *testing.T) {
 	write("server/go.mod", "module example.com/fixture\n\ngo 1.22\n")
 	write("server/build-tags.txt", "public")
 	write("server/internal/runtimepkg/runtime.go", "package runtimepkg\n")
-	write("server/cmd/personad/main.go", `package main
+	const fixtureProgram = `package main
 import ("fmt"; "os")
 var version, channel, build, commit string
 func main() {
 	if os.Args[1] == "commit" { fmt.Println(commit); return }
 	fmt.Printf("%s\nchannel %s, build %s\n",version,channel,build)
 }
-`)
+`
+	write("server/cmd/personad/main.go", fixtureProgram)
+	write("server/cmd/persona-manager/main.go", fixtureProgram)
 	git(repo, "add", ".")
 	git(repo, "commit", "-qm", "Pinned fixture")
 	target := fixtureDevelopment(git(repo, "rev-parse", "HEAD"))
@@ -285,6 +373,12 @@ func main() {
 	if err != nil || machine.snapshot().DeploySource != sourceBuild {
 		t.Fatalf("local build deployment: %v", err)
 	}
+	d.opts.Edition = nodeproto.EditionCore
+	manager, _, err := d.ManagerDevelopmentPackage(t.Context(), target)
+	if got, _ := update.EditionOf(manager); err != nil || got != nodeproto.EditionCore {
+		t.Fatalf("source fallback changed Manager edition: %s, %v", got, err)
+	}
+	d.opts.Edition = nodeproto.EditionFull
 	t.Setenv("PATH", t.TempDir())
 	p, err = d.nodePackageFor(t.Context(), runtime.GOOS, runtime.GOARCH, "personad")
 	if err != nil {
@@ -294,6 +388,9 @@ func main() {
 	if err != nil || got != path || source != sourceBuild {
 		t.Fatalf("cached fallback: %q %v", source, err)
 	}
+	// Remove before writing so overwriting the freshly executed binary cannot hit Linux ETXTBSY
+	// when concurrent tests fork subprocesses.
+	_ = os.Remove(path)
 	if err := os.WriteFile(path, []byte("changed after build"), 0700); err != nil {
 		t.Fatal(err)
 	}

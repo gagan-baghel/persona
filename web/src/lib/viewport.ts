@@ -92,45 +92,34 @@ function mediaList(q: string): MediaQueryList | undefined {
 const matches = (q: string) => Boolean(mediaList(q)?.matches);
 
 const FINE = "(any-pointer: fine)";
-const MOUSE_EVENTS = ["pointermove", "pointerdown"] as const;
-let sawMouse = false;
-let watchingMouse = false;
+const COARSE = "(pointer: coarse)";
+let lastPointerType: string | undefined;
+let watchingPointer = false;
 const fineListeners = new Set<() => void>();
 
-function stopMouseWatch() {
-  if (!watchingMouse) return;
-  watchingMouse = false;
-  MOUSE_EVENTS.forEach((type) => window.removeEventListener(type, mousePointer, true));
-  mediaList(FINE)?.removeEventListener("change", mousePointer);
+function pointerInput(e: PointerEvent) {
+  // Mouse movement restores desktop input before the first click; touch/pen movement never changes the mode.
+  if (e.type === "pointermove" && (e.pointerType !== "mouse" || lastPointerType === "mouse")) return;
+  if (e.pointerType !== "mouse" && e.pointerType !== "touch" && e.pointerType !== "pen") return;
+  const before = hasFinePointer();
+  lastPointerType = e.pointerType;
+  if (hasFinePointer() !== before) fineListeners.forEach((listener) => listener());
 }
 
-function mousePointer(e?: PointerEvent | MediaQueryListEvent) {
-  // The media listener also covers an imperative hasFinePointer() caller with no hook mounted.
-  // Only a mouse proves the query wrong; a correctly reported stylus already matches fine, and touch must not promote.
-  if (e && "pointerType" in e) {
-    if (e.pointerType !== "mouse") return;
-    sawMouse = true;
-  } else if (!matches(FINE)) return;
-  stopMouseWatch();
-  fineListeners.forEach((listener) => listener());
+function watchPointer() {
+  if (watchingPointer || typeof window === "undefined") return;
+  watchingPointer = true;
+  // Keep observing switches in either direction, including between imperative callers with no hook mounted.
+  // Capture before a surface stops propagation; passive because this only observes.
+  window.addEventListener("pointerdown", pointerInput, { capture: true, passive: true });
+  window.addEventListener("pointermove", pointerInput, { capture: true, passive: true });
 }
 
-function watchMouse() {
-  if (watchingMouse || typeof window === "undefined") return;
-  watchingMouse = true;
-  // A click need not move the mouse first. Capture before a surface stops propagation; passive because this only observes.
-  MOUSE_EVENTS.forEach((type) => window.addEventListener(type, mousePointer, { capture: true, passive: true }));
-  mediaList(FINE)?.addEventListener("change", mousePointer);
-}
-
-/** Some pointer is precise (a mouse, a trackpad; an iPad with its keyboard and trackpad): Enter sends there. Once a real
- *  mouse pointer is seen it stays true for this page, even on Windows browsers that misreport the media query. */
+/** The latest pointer press or mouse movement decides focus restoration and Enter sending: mouse/trackpad enables
+ *  them, touch/pen presses do not. Before input, prefer a coarse primary pointer over a tablet's fine stylus. */
 export function hasFinePointer(): boolean {
-  if (sawMouse) return true;
-  const fine = matches(FINE);
-  if (fine) stopMouseWatch();
-  else watchMouse();
-  return fine;
+  watchPointer();
+  return lastPointerType ? lastPointerType === "mouse" : !matches(COARSE) && matches(FINE);
 }
 
 /** Whether Enter (without Shift) sends: with a precise pointer, yes; on a touch screen alone it is a new line there and
@@ -165,16 +154,16 @@ export function useMedia(query: string): boolean {
 
 function subscribeFine(listener: () => void) {
   fineListeners.add(listener);
-  hasFinePointer();
+  watchPointer();
+  const queries = [mediaList(FINE), mediaList(COARSE)];
+  queries.forEach((q) => q?.addEventListener("change", listener));
   return () => {
     fineListeners.delete(listener);
+    queries.forEach((q) => q?.removeEventListener("change", listener));
   };
 }
 
-/** Whether a precise pointer is there, following the media query and the one-time mouse promotion. */
+/** Follows pointer presses and mouse movement; before input, follows the primary/available pointer queries. */
 export function useFinePointer(): boolean {
-  const fine = useMedia(FINE);
-  const mouse = useSyncExternalStore(subscribeFine, () => sawMouse, () => false);
-  if (!fine && !mouse) watchMouse();
-  return fine || mouse;
+  return useSyncExternalStore(subscribeFine, hasFinePointer, () => false);
 }

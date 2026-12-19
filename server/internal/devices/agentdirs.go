@@ -76,7 +76,7 @@ func cleanHiddenAgentDirs(rules []proto.HiddenAgentDir) ([]proto.HiddenAgentDir,
 	for _, r := range rules {
 		p, ok := proto.CleanDirPattern(r.Pattern)
 		if !ok || !proto.ValidDirPattern(p) {
-			return nil, fmt.Errorf("%w %q: a path or glob starting with / or ~/, or a folder name glob starting with *", errBadPattern, r.Pattern)
+			return nil, fmt.Errorf("%w %q: a path or glob starting with / or ~/ (on Windows also a drive or share: C:\\…, \\\\server\\share\\…), or a folder name glob starting with *", errBadPattern, r.Pattern)
 		}
 		if slices.ContainsFunc(out, func(o proto.HiddenAgentDir) bool { return o.Pattern == p }) {
 			return nil, fmt.Errorf("%w %q: listed twice", errBadPattern, p)
@@ -141,6 +141,24 @@ func (d *Devices) HiddenAgentDirs(ctx context.Context, id string) ([]proto.Hidde
 	}
 	rules, err := m.hiddenAgentDirs(ctx)
 	return rules, m.nodeHome(), err
+}
+
+// CachedHiddenAgentDirs returns machine id's already-loaded hidden folder rules and home without touching the store.
+// loaded is false when the machine's rules have not been loaded into memory yet.
+func (d *Devices) CachedHiddenAgentDirs(id string) ([]proto.HiddenAgentDir, string, bool) {
+	m := d.machineByID(id)
+	if m == nil {
+		return nil, "", true
+	}
+	c := &m.hiddenDirs
+	c.mu.Lock()
+	loaded := c.loaded
+	var rules []proto.HiddenAgentDir
+	if loaded {
+		rules = slices.Clone(c.rules)
+	}
+	c.mu.Unlock()
+	return rules, m.nodeHome(), loaded
 }
 
 // EditHiddenAgentDirs changes machine id's rules (editHiddenAgentDirs).

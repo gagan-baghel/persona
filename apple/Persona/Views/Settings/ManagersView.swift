@@ -26,10 +26,13 @@ struct ManagersView: View {
             if page.unsupported {
                 Section { Text("This hub's version doesn't support several assistants yet. Update the hub and come back.").foregroundStyle(.secondary) }
             } else if let list = page.managers {
+                let computerNames = app.managerComputerNames
                 Section {
                     ForEach(list) { m in
-                        NavigationLink(value: SettingsPage.manager(m.id)) { ManagerRow(manager: m, now: page.now) }
-                            .accessibilityIdentifier("managers.row.\(m.id)")
+                        NavigationLink(value: SettingsPage.manager(m.id)) {
+                            ManagerRow(manager: m, now: page.now, computerNames: computerNames)
+                        }
+                        .accessibilityIdentifier("managers.row.\(m.id)")
                     }
                 } footer: {
                     Text("Each assistant is complete on its own, with its own chats, inbox and computers, running wherever you choose.")
@@ -87,10 +90,11 @@ struct ManagersView: View {
 private struct ManagerRow: View {
     var manager: HubManager
     var now: Date
+    var computerNames: ManagerComputerNames
 
     var body: some View {
         let status = ManagersText.status(manager, now: now)
-        let place = ManagersText.whereItRuns(manager)
+        let place = ManagersText.whereItRuns(manager, computerNames: computerNames)
         HStack(spacing: Theme.Space.m) {
             ThemedIcon(Theme.Icon.managers)
                 .scaledFrame(width: Theme.Size.icon)
@@ -206,7 +210,7 @@ struct ManagerDetailView: View {
 
     @ViewBuilder private func facts(_ m: HubManager) -> some View {
         let status = ManagersText.status(m, now: page.now)
-        let place = ManagersText.whereItRuns(m)
+        let place = ManagersText.whereItRuns(m, computerNames: app.managerComputerNames)
         Section {
             Group {
                 statusRow(status)

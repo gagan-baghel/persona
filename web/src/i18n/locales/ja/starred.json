@@ -17,7 +17,7 @@
   "more": "もっと表示",
   "retry": "再試行",
   "unsupported": "スター付きメッセージを利用できません",
-  "unsupported_hint": "利用するにはハブとアシスタントを更新してください。",
+  "unsupported_hint": "利用するには Persona サーバーとアシスタントを更新してください。",
   "truncated_other": "元のメッセージにあと {count} 文字あります",
   "show_snapshot": "保存したテキストを表示",
   "show_less": "折りたたむ",

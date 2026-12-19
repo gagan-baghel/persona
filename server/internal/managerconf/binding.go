@@ -4,6 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/netip"
+	"net/url"
+	"path/filepath"
+	"strings"
 )
 
 // Binding is the built-in manager's binding to its hub when it is a service of its own (docs/assistant/managers.md
@@ -40,10 +44,14 @@ func ReadBinding(home string) (Binding, error) {
 		return b, err
 	}
 	if err := json.Unmarshal(o.Marshal(), &b); err != nil {
-		return b, err
+		return Binding{}, err
 	}
+	b.Hub = strings.TrimSpace(b.Hub)
+	b.HubID = strings.TrimSpace(b.HubID)
+	b.Token = strings.TrimSpace(b.Token)
+	b.Fingerprint = strings.TrimSpace(b.Fingerprint)
 	if b.Token == "" || b.Hub == "" {
-		return b, ErrNotBound
+		return Binding{}, ErrNotBound
 	}
 	return b, nil
 }
@@ -51,13 +59,19 @@ func ReadBinding(home string) (Binding, error) {
 // WriteBinding puts b into the built-in manager's manager.json in home (its other keys as they were; 0600, Edit), in
 // place of any binding it had.
 func WriteBinding(home string, b Binding) error {
+	entries := [][2]string{
+		{"hub", strings.TrimSpace(b.Hub)},
+		{"hub_id", strings.TrimSpace(b.HubID)},
+		{"token", strings.TrimSpace(b.Token)},
+		{"fingerprint", strings.TrimSpace(b.Fingerprint)},
+	}
 	return Edit(DefaultFile(home), func(o *Object) error {
 		for _, k := range bindingKeys {
 			o.Del(k)
 		}
-		for k, v := range map[string]string{"hub": b.Hub, "hub_id": b.HubID, "token": b.Token, "fingerprint": b.Fingerprint} {
-			if v != "" {
-				if err := o.Set(k, v); err != nil {
+		for _, kv := range entries {
+			if kv[1] != "" {
+				if err := o.Set(kv[0], kv[1]); err != nil {
 					return err
 				}
 			}
@@ -69,9 +83,13 @@ func WriteBinding(home string, b Binding) error {
 // The built-in manager's own service, as `persona-manager install --builtin` installs it and `persona-hub setup`
 // names it: the systemd user unit BuiltinService+".service" on Linux, the launchd agent BuiltinLabel on a Mac.
 const (
-	BuiltinService = "persona-manager-assistant"
-	BuiltinLabel   = "com.persona.manager.assistant"
+	BuiltinService     = "persona-manager-assistant"
+	BuiltinLabel       = launchdLabelPrefix + "assistant"
+	launchdLabelPrefix = "com.persona.manager."
 )
+
+// LaunchdLabel names the installed launch agent for a manager.
+func LaunchdLabel(id string) string { return launchdLabelPrefix + id }
 
 // BuiltinCodeEnv is where `persona-manager install --builtin --join` (and `join --builtin` given no code) reads the
 // one-time code from (`persona-hub setup` puts it there): not the command line, which any user of the machine can read
@@ -87,12 +105,24 @@ func BuiltinInstallArgs(hub string) []string {
 // LocalHubURL is the hub on this machine, from its listen address (hub.json's listen): loopback when it listens on
 // every address, else the address it listens on; the default port on loopback when listen is not host:port.
 func LocalHubURL(listen string) string {
-	host, port, err := net.SplitHostPort(listen)
+	host, rawPort, err := net.SplitHostPort(strings.TrimSpace(listen))
 	if err != nil {
-		return "http://127.0.0.1:18660"
+		return defaultHubURL
 	}
-	if host == "" || host == "0.0.0.0" || host == "::" {
+	port, ok := validListenPort(rawPort)
+	if !ok {
+		return defaultHubURL
+	}
+	if host == "" {
 		host = "127.0.0.1"
+	} else if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Zone() != "" || ip.Unmap().IsUnspecified() {
+			host = "127.0.0.1"
+		} else {
+			host = ip.Unmap().String()
+		}
+	} else if _, err := url.Parse("http://" + net.JoinHostPort(host, port)); err != nil {
+		return defaultHubURL
 	}
 	return "http://" + net.JoinHostPort(host, port)
 }
@@ -101,4 +131,15 @@ func LocalHubURL(listen string) string {
 // install the built-in manager's service here (exit 0): `persona-hub setup --manager-service` runs it first.
 func BuiltinCheckArgs() []string {
 	return []string{"manager", "install", "--builtin", "--check"}
+}
+
+// BuiltinRestartedNewVersion is printed by `manager install --builtin` when it restarts an active service
+// because its binary changed or its running executable was replaced or deleted; `hub setup` reads it to report
+// the restart without restarting the service a second time.
+const BuiltinRestartedNewVersion = "restarted (new version)"
+
+// BuiltinServiceStamp is where `manager install --builtin` and `hub setup` record the SHA-256 digest of the
+// binary the built-in manager's service was last started or confirmed running with.
+func BuiltinServiceStamp(home string) string {
+	return filepath.Join(DefaultDir(home), ".service-binary.sha256")
 }

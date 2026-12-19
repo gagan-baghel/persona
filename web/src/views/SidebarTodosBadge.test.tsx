@@ -10,12 +10,19 @@ vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
-import { getState, reset } from "../lib/store";
+import { useScope } from "../lib/current-assistant";
+import { todoID } from "../lib/ids-wire";
+import { MANAGER_HEADER, resetManagerChoice } from "../lib/manager-choice";
+import { resetRoster, setRoster } from "../lib/managers";
+import { adoptSidebarOmitted } from "../lib/sidebar-pages";
+import { getState, refreshTodos, reset } from "../lib/store";
+import type { TodoBoardProjection } from "../lib/todo-board-wire";
+import { useTodoRead } from "../lib/todo-owner-needs";
 import type { Todo } from "../lib/todos";
-import type { Session } from "../lib/types";
+import type { AssistantInfo, Session } from "../lib/types";
 import { initI18n, t } from "../i18n";
-import { NavGrid, Sidebar, SidebarRail, useNavPages } from "./Sidebar";
-import { PagesTally } from "./SidebarRail";
+import { NavGrid, Sidebar, SidebarRail, useNavPages, type NavPage } from "./shell/navigation/Sidebar";
+import { PagesTally } from "./shell/navigation/SidebarRail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -51,7 +58,10 @@ beforeEach(() => {
 afterEach(async () => {
   act(() => root.unmount());
   host.remove();
+  resetRoster();
+  resetManagerChoice();
   reset();
+  adoptSidebarOmitted([]);
   vi.unstubAllGlobals();
   await initI18n("zh-Hans");
 });
@@ -66,6 +76,24 @@ function FoldedTally() {
 }
 
 describe("the sidebar's To-dos badge (#11085)", () => {
+  it("retains the badge in the full catalog while the entry is omitted and restores it without a reload", async () => {
+    seed(todos);
+    Object.assign(getState(), { conn: "online", features: ["navigation_sidebar_visibility_v1"] });
+    function Pages() {
+      const { all, pages } = useNavPages();
+      return <><output>{all.find((page) => page.k === "todos")?.badge}</output><NavGrid pages={pages} activeKey="home" go={() => () => {}} /></>;
+    }
+    act(() => root.render(<Pages />));
+    await flush();
+    const label = todosLink().getAttribute("aria-label");
+    expect(label).toContain("1");
+    act(() => adoptSidebarOmitted(["todos"]));
+    expect(todosLink()).toBeNull();
+    expect(host.querySelector("output")?.textContent).toBe("1");
+    act(() => adoptSidebarOmitted([]));
+    expect(todosLink().getAttribute("aria-label")).toBe(label);
+  });
+
   it.each([
     { lang: "zh-Hans", page: "待办", said: "有 1 个待办需要你处理" },
     { lang: "en", page: "To-dos", said: "1 to-do needs you" },
@@ -83,7 +111,7 @@ describe("the sidebar's To-dos badge (#11085)", () => {
     expect(row.querySelector(".sr-only")?.textContent).toBe(said);
     const digit = [...row.querySelectorAll("span[aria-hidden]")].find((el) => el.childElementCount === 0 && el.textContent === "1")!;
     expect(digit.parentElement!.className).toContain("bg-field");
-    expect(digit.parentElement!.className).toContain("text-attention");
+    expect(digit.parentElement!.className).toContain("text-status-needs-ink");
     expect(row.textContent).toBe(`${page}1${said}`);
 
     act(() => root.render(<SidebarRail route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
@@ -97,6 +125,47 @@ describe("the sidebar's To-dos badge (#11085)", () => {
     act(() => root.render(<FoldedTally />));
     await flush();
     expect(host.querySelector(".sr-only")?.textContent).toBe(`${page} ${said}`);
+  });
+
+  it("uses the default assistant's board for the badge when a hidden assistant shares the merged board", async () => {
+    const current: Todo = { id: "current", manager: "work", title: "Buy a cable", created_at: at, updated_at: at };
+    const hidden: Todo = { ...current, id: "hidden", manager: "assistant", title: "Check the backups" };
+    const needsYouBoard = (rows: Todo[]): TodoBoardProjection => ({
+      status_groups: [{ key: "needs_you", total_count: rows.length, visible_count: rows.length, entries: rows.map((row) => ({ todo_id: todoID(row.id) })) }],
+      direction_groups: [],
+      sidebar_tree: [],
+      counts: { needs_you: rows.length, open_total: rows.length, can_wait: 0, in_progress: 0, pending_review: 0,
+        waiting: 0, todo: 0, someday: 0, done: 0, cancelled: 0 },
+    });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (new URL(String(input), location.href).pathname !== "/api/v1/todos") return Response.json({});
+      const manager = new Headers(init?.headers).get(MANAGER_HEADER);
+      const rows = manager === "work" ? [current] : [current, hidden];
+      return Response.json({ todos: rows, board: needsYouBoard(rows) });
+    }));
+    setRoster({ default: "work", managers: [
+      { id: "work", name: "Work", online: true },
+      { id: "assistant", name: "Built-in", online: true, builtin: true, hidden: true },
+    ] });
+    Object.assign(getState(), {
+      assistant: { manager: "work", machine_id: "computer", conversations: [] } satisfies AssistantInfo,
+    });
+    await refreshTodos();
+    expect(getState().boardsByManager).toBeUndefined();
+    expect(getState().todoBoard?.counts.needs_you).toBe(2);
+
+    let navBadge: NavPage["badge"];
+    let pageCount: number | undefined;
+    function BadgeAndPageRead() {
+      navBadge = useNavPages().all.find((page) => page.k === "todos")?.badge;
+      pageCount = useTodoRead(useScope("installed")).board?.counts.needs_you;
+      return null;
+    }
+
+    await act(async () => root.render(<BadgeAndPageRead />));
+    await act(async () => vi.waitFor(() => expect(getState().scopedTodoBoard?.board?.counts.needs_you).toBe(1)));
+    expect(pageCount).toBe(1);
+    expect(navBadge).toBe(pageCount);
   });
 
   it("reads a task's Agent as the To-dos page does, from the list's task rows too (#11838)", async () => {

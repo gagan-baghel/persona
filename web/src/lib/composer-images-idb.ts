@@ -8,6 +8,9 @@ import type { EditState } from "./image-edit";
 interface StoredImage extends DraftImage {
   id: string;
   original?: Blob;
+  /** A long picture's slices and how many it was cut into (#35106). */
+  slices?: Attachment["slices"];
+  sliceTotal?: number;
   edited?: EditState & { source: Blob };
 }
 
@@ -26,7 +29,8 @@ const MAX_DRAFTS = 50;
 let connection: Promise<IDBDatabase> | undefined;
 
 function database(): Promise<IDBDatabase> {
-  return connection ??= new Promise<IDBDatabase>((resolve, reject) => {
+  if (connection) return connection;
+  const opening = new Promise<IDBDatabase>((resolve, reject) => {
     let blocked = false;
     const request = indexedDB.open(imageDraftPrefix + "db", 1);
     request.onupgradeneeded = () => {
@@ -34,28 +38,38 @@ function database(): Promise<IDBDatabase> {
       store.createIndex(BY_AGE, ["updatedAt", "bytes"]);
     };
     request.onblocked = () => { blocked = true; reject(new Error("Image draft database is blocked")); };
-    request.onerror = () => reject(request.error);
+    request.onerror = () => reject(request.error ?? new Error("Image draft database open failed"));
     request.onsuccess = () => {
       const db = request.result;
       if (blocked) { db.close(); return; }
-      const close = () => { db.close(); connection = undefined; };
+      const close = () => {
+        db.close();
+        if (connection === opening) connection = undefined;
+      };
       db.onversionchange = close;
       db.onclose = close;
       resolve(db);
     };
   }).catch((error) => {
-    connection = undefined;
+    if (connection === opening) connection = undefined;
     throw error;
   });
+  connection = opening;
+  return opening;
 }
 
 function transact(db: IDBDatabase, mode: IDBTransactionMode, work: (store: IDBObjectStore) => void): Promise<void> {
   return new Promise((resolve, reject) => {
+    let failed: unknown;
     const tx = db.transaction(STORE, mode);
     tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(tx.error);
+    tx.onabort = () => reject(failed ?? tx.error ?? new Error("Image draft transaction aborted"));
     try { work(tx.objectStore(STORE)); }
-    catch (error) { tx.abort(); reject(error); }
+    catch (error) {
+      failed = error;
+      try { tx.abort(); } catch { /* transaction may already be aborted */ }
+      reject(error);
+    }
   });
 }
 
@@ -74,16 +88,17 @@ async function sourceBlob(source: string): Promise<Blob> {
   return response.blob();
 }
 
-async function serialize({ id, name, mime, data, original, edited }: Attachment): Promise<StoredImage> {
-  if (!edited) return { id, name, mime, data, original };
+async function serialize({ id, name, mime, data, original, edited, slices, sliceTotal }: Attachment): Promise<StoredImage> {
+  if (!edited) return slices ? { id, name, mime, data, original, slices, sliceTotal } : { id, name, mime, data, original };
   const { source, edits, history } = edited;
   const bytes = original ?? await sourceBlob(source);
   return { id, name, mime, data, edited: { source: bytes, edits, history } };
 }
 
-function approximateBytes({ id, name, mime, data, original, edited }: StoredImage): number {
+function approximateBytes({ id, name, mime, data, original, edited, slices }: StoredImage): number {
   const metadata = edited ? JSON.stringify({ edits: edited.edits, history: edited.history }).length : 0;
-  return 2 * (id.length + name.length + mime.length + data.length + metadata) + (edited?.source.size ?? original?.size ?? 0);
+  const sliced = (slices ?? []).reduce((sum, slice) => sum + slice.mime.length + slice.data.length, 0);
+  return 2 * (id.length + name.length + mime.length + data.length + metadata + sliced) + (edited?.source.size ?? original?.size ?? 0);
 }
 
 function restore(images: StoredImage[]): Attachment[] {
@@ -105,7 +120,9 @@ function restore(images: StoredImage[]): Attachment[] {
 export async function readImageDraft(key: string, current: () => boolean): Promise<Attachment[]> {
   const owner = imageDraftOwner();
   if (!owner) return [];
-  const indexed = () => localStorage.getItem(imageDraftMarker(key)) === owner;
+  const indexed = () => {
+    try { return localStorage.getItem(imageDraftMarker(key)) === owner; } catch { return false; }
+  };
   if (!indexed()) return [];
   const db = await database();
   if (!current()) return [];
@@ -168,12 +185,19 @@ export async function writeImageDraft(key: string, attachments: Attachment[], cu
   const owner = imageDraftOwner();
   if (!owner) return;
   if (!attachments.length) return removeDraft(owner, key, current);
+  let openFailed = false;
   try {
     const images = await Promise.all(attachments.map(serialize));
     if (!current()) return;
     const bytes = images.reduce((sum, image) => sum + approximateBytes(image), 0);
     if (bytes > MAX_BYTES) return removeDraft(owner, key, current);
-    const db = await database();
+    let db: IDBDatabase;
+    try {
+      db = await database();
+    } catch (error) {
+      openFailed = true;
+      throw error;
+    }
     if (!current()) return;
     writtenOwners.add(owner);
     await writeBounded(db, { owner, draftKey: key, updatedAt: Date.now(), bytes, images });
@@ -181,7 +205,14 @@ export async function writeImageDraft(key: string, attachments: Attachment[], cu
   } catch {
     // A quota error, blocked database, or an unavailable source leaves the live copy intact.
     // Forget an older disk snapshot so it cannot reappear after the failed update.
-    if (current()) await removeDraft(owner, key, current);
+    if (!current()) return;
+    forget(key, owner);
+    if (openFailed) return;
+    try {
+      await removeDraft(owner, key, current);
+    } catch {
+      // The marker is already cleared; ignore follow-up cleanup errors when the DB is unavailable.
+    }
   }
 }
 

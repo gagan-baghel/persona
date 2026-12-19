@@ -37,3 +37,24 @@ func (s *Service) taskMissingDeliveryPR(ctx context.Context, t Todo) bool {
 	}
 	return true
 }
+
+// Only an authoritative delivery association resolves a rejected association notice.
+// Read failures and reference links leave it pending; unrelated report failures never use this condition.
+func (s *Service) deliveryAssociationResolved(ctx context.Context, t Todo, pr string) bool {
+	if sameReplyPR(t.PRURL, pr) {
+		return true
+	}
+	rows, ok := s.replyRepositoryBindings(ctx, t.ID)
+	if !ok {
+		return false
+	}
+	for _, row := range rows {
+		for _, link := range row.Links {
+			role, _ := repository.NormalizeLinkRole(link.Role)
+			if link.Kind == "pull_request" && role == repository.LinkRoleDelivery && sameReplyPR(link.CanonicalURL, pr) {
+				return true
+			}
+		}
+	}
+	return false
+}

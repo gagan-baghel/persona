@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DEFAULT_DIMENSION_FILTERS, NO_FACETS } from "../../lib/agent-chatlist-filter";
 import { overlayDepth } from "../../lib/back-close";
 import { NARROW_QUERY } from "../../ui/overlay";
-import { AgentFilterButton } from "./AgentChatListControls";
+import { AgentFilterMenuHost, useAgentFilterMenu } from "./AgentFilterEntry";
 
 const gate = vi.hoisted(() => ({ release: () => {} }));
 vi.mock("./AgentFilterMenu", async (load) => {
@@ -23,6 +23,19 @@ const setNarrow = (next: boolean) => {
   narrow = next;
   mediaListeners.forEach((listener) => listener({} as MediaQueryListEvent));
 };
+
+/** The Agents title row's ⋯ in small (Sidebar.tsx's ListMenuButton): choosing its Filter row opens the Filter's menu at
+ *  it (`openAt`), and a press while that menu is open closes it. */
+function FilterHost() {
+  const menu = useAgentFilterMenu();
+  const button = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <button ref={button} type="button" data-testid="agents-list-menu" aria-expanded={Boolean(menu.anchor)} onClick={() => (menu.anchor ? menu.close() : menu.openAt(button.current))} />
+      <AgentFilterMenuHost menu={menu} filters={DEFAULT_DIMENSION_FILTERS} onChange={() => {}} facets={NO_FACETS} chatList={false} onToggleChatList={() => {}} />
+    </>
+  );
+}
 
 beforeEach(() => {
   narrow = false;
@@ -49,9 +62,9 @@ afterEach(async () => {
 
 it("moves pending Back handling with the viewport width", async () => {
   await act(async () => root.render(
-    <AgentFilterButton filters={DEFAULT_DIMENSION_FILTERS} onChange={() => {}} facets={NO_FACETS} chatList={false} onToggleChatList={() => {}} />,
+    <FilterHost />,
   ));
-  const button = () => host.querySelector<HTMLButtonElement>('[data-testid="agent-filter-button"]')!;
+  const button = () => host.querySelector<HTMLButtonElement>('[data-testid="agents-list-menu"]')!;
   const expanded = () => button().getAttribute("aria-expanded");
 
   await act(async () => button().click());
@@ -77,9 +90,9 @@ it("moves pending Back handling with the viewport width", async () => {
 it("hands narrow Back to the loaded menu without a duplicate history entry", async () => {
   act(() => setNarrow(true));
   await act(async () => root.render(
-    <AgentFilterButton filters={DEFAULT_DIMENSION_FILTERS} onChange={() => {}} facets={NO_FACETS} chatList={false} onToggleChatList={() => {}} />,
+    <FilterHost />,
   ));
-  const button = () => host.querySelector<HTMLButtonElement>('[data-testid="agent-filter-button"]')!;
+  const button = () => host.querySelector<HTMLButtonElement>('[data-testid="agents-list-menu"]')!;
   await act(async () => button().click());
   await act(async () => {
     gate.release();

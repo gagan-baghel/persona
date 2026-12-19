@@ -1,10 +1,11 @@
 package hub
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 // A Windows node package retains .exe when a hub update stages, sets aside or retains its node downloads. Losing that
@@ -71,7 +72,7 @@ func TestUpdateNodesSetsAsideWhatTheReleaseDoesNotCarry(t *testing.T) {
 	h.version = "v2"
 	h.cfg.AutoUpdateNodes = true
 
-	if err := h.upd.updateNodes(context.Background(), staged, "v1"); err != nil {
+	if err := h.upd.updateNodes(update.Pending{Nodes: staged, FromVersion: "v1"}); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(nodes, "personad-linux-amd64")); string(b) != "v2 linux" {

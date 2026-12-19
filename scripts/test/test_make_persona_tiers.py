@@ -25,6 +25,14 @@ def load_script():
     return module
 
 
+class PoseCommandTests(unittest.TestCase):
+    def test_codex_uses_only_verified_legacy_overrides(self):
+        cmd = load_script().codex_pose_command("custom-codex", "poses", "sample", ["ref.png"])
+        self.assertEqual(cmd, ["custom-codex", "exec", "--json", "--ephemeral", "--skip-git-repo-check",
+                               "-C", "poses", "-s", "workspace-write", "-c", "notify=[]", "-c",
+                               "model_reasoning_effort=low", "-m", "sample", "-i", "ref.png"])
+
+
 @unittest.skipUnless(HAVE_PIL, "Pillow and numpy draw the frames")
 class TiersBuildTests(unittest.TestCase):
     def setUp(self):

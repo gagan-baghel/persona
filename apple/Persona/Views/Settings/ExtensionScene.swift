@@ -42,7 +42,7 @@ struct ExtensionScene: View {
             .dynamicTypeSize(...Theme.interfaceLargestTypeSize)
             .task(id: ExtensionSceneInput(scene: scene, namespace: persistenceNamespace)) {
                 if model == nil || model?.componentKey != (scene.key ?? "") || model?.namespace != persistenceNamespace {
-                    model = ExtensionSceneModel(scene: scene, namespace: persistenceNamespace, keeps: controller != nil)
+                    model = ExtensionSceneModel(scene: scene, namespace: persistenceNamespace, keeps: !persistenceNamespace.isEmpty)
                 }
                 await model?.reload(scene)
             }
@@ -213,7 +213,7 @@ struct ExtensionScene: View {
     }
 
     private var persistenceNamespace: String {
-        guard let controller else { return "" }
+        guard let controller, controller.keepsComponentState else { return "" }
         let base: String
         if let page = controller as? ExtensionViewModel {
             base = page.graphPersistenceNamespace
@@ -792,8 +792,10 @@ private struct ExtensionSceneKitHost: UIViewRepresentable {
         let device = MTLCreateSystemDefaultDevice()
         let scnView = SCNView(frame: .zero, options: nil)
         scnView.rendersContinuously = false
-        scnView.isPlaying = false
-        scnView.loops = false
+        // Resolve playback setters on their declaring protocol to avoid slow SceneKit member lookup.
+        let renderer: any SCNSceneRenderer = scnView
+        renderer.isPlaying = false
+        renderer.loops = false
         scnView.allowsCameraControl = false
         scnView.antialiasingMode = ExtensionSceneGeometryBuilder.bestAntialiasingMode(device: device)
 

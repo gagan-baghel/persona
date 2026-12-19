@@ -81,8 +81,8 @@ func listWinProcsChecked(want func(name string) bool, keys ...string) (procs []w
 }
 
 // progName is a command line's program as the scans compare it (isClaudeCmd, agentOfCmd): base name, lower case,
-// without ".exe".
-func progName(argv0 string) string { return imageName(argv0) }
+// without ".exe", ".cmd" or ".bat" (winProgName).
+func progName(argv0 string) string { return winProgName(argv0) }
 
 // imageName is an executable's name as the scans compare it: base name, lower case, without ".exe".
 func imageName(path string) string {

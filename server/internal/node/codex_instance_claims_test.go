@@ -273,9 +273,10 @@ func TestCodexClaimIsLoggedAndEndsWithAHelloWithoutClaims(t *testing.T) {
 	h.hello.Runtime = "codexd"
 	h.mu.Unlock()
 	n.runtimes.setCodexClaims(h, cleanCodexClaims([]runtimeCodexClaim{{Home: home}}))
+	logged := func() int { return strings.Count(logs.String(), "codexd") } // lines naming the runtime, in whatever words
 	n.attachCodexServers(ctx, []proto.CodexServer{spec})
 	n.attachCodexServers(ctx, []proto.CodexServer{spec})
-	if got := strings.Count(logs.String(), "codex daemon: runtime codexd serves it and claims it"); got != 1 {
+	if got := logged(); got != 1 {
 		t.Fatalf("claim logged %d times:\n%s", got, logs)
 	}
 	if remoteOf(n, "daemon") != nil {
@@ -290,12 +291,18 @@ func TestCodexClaimIsLoggedAndEndsWithAHelloWithoutClaims(t *testing.T) {
 		t.Fatal("an instance that left the inventory is still noted as claimed")
 	}
 	n.attachCodexServers(ctx, []proto.CodexServer{spec})
-	if got := strings.Count(logs.String(), "codex daemon: runtime codexd serves it and claims it"); got != 2 {
+	if got := logged(); got != 2 {
 		t.Fatalf("claim logged %d times, want once more after the instance came back:\n%s", got, logs)
 	}
 	n.runtimes.setCodexClaims(h, nil) // its next hello claims nothing
 	n.attachCodexServers(ctx, []proto.CodexServer{spec})
-	if !strings.Contains(logs.String(), "codex daemon: runtime codexd no longer claims it; attaching again") {
+	n.codices.mu.Lock()
+	_, noted = n.codices.claimed["daemon"]
+	n.codices.mu.Unlock()
+	if noted || remoteOf(n, "daemon") == nil {
+		t.Fatalf("the claim did not end: noted %v, attached %v", noted, remoteOf(n, "daemon") != nil)
+	}
+	if got := logged(); got != 3 {
 		t.Fatalf("the end of the claim was not logged:\n%s", logs)
 	}
 }
@@ -358,7 +365,7 @@ func TestCodexClaimReconnectAndStaleHelloExpires(t *testing.T) {
 		t.Fatal("the instance was not left to the reconnected runtime")
 	}
 	// A conflicting process with another instance is refused and does not disturb the claimant.
-	conflictConn, err := net.Dial("unix", n.runtimeSock)
+	conflictConn, err := net.Dial("unix", n.runtimeHost.path)
 	if err != nil {
 		t.Fatal(err)
 	}

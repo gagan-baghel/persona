@@ -44,13 +44,6 @@ struct DictationHoldTests {
         #expect(DictationHold.labelOpacity(CGSize(width: -150, height: 0)) == 0)
     }
 
-    @Test func theCircleIsBounded() {
-        #expect(DictationHold.circleScale(.zero) == 1)
-        #expect(DictationHold.circleScale(CGSize(width: -150, height: 0)) == 0.5)
-        #expect(DictationHold.circleScale(CGSize(width: -1000, height: 0)) == 0.4)
-        #expect(DictationHold.circleScale(CGSize(width: 0, height: -300)) == 1)
-    }
-
     @Test func whatWasHeardGoesAfterTheDraft() {
         #expect(DictationHold.joined("", "hello") == "hello")
         #expect(DictationHold.joined("Hi", "there") == "Hi there")

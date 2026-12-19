@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/nodeupdate"
@@ -44,12 +45,14 @@ func shortResidentHome(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(home) })
 	t.Setenv("HOME", home)
-	t.Setenv("PERSONA_HOME", filepath.Join(home, ".persona"))
+	current, legacy := compat.EnvNames("PERSONA_HOME")
+	t.Setenv(current, filepath.Join(home, ".persona"))
+	t.Setenv(legacy, "")
 }
 
 func TestResidentPreflightRejectsLegacyBeforeClosingAttach(t *testing.T) {
 	shortResidentHome(t)
-	transport, err := node.OpenResidentTransport()
+	transport, err := node.OpenResidentTransport(t.Context(), node.DefaultLocalConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +192,7 @@ func TestResidentPreflightWaitsForFirstRunScan(t *testing.T) {
 
 func TestLegacyStartupRecoveryReleasesListenerAndRunLock(t *testing.T) {
 	shortResidentHome(t)
-	transport, err := node.OpenResidentTransport()
+	transport, err := node.OpenResidentTransport(t.Context(), node.DefaultLocalConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +201,7 @@ func TestLegacyStartupRecoveryReleasesListenerAndRunLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := prepareResidentRecovery(transport, check.ResidentHandover, check.SocketHandover)
+	files, err := prepareResidentRecovery(transport, check)
 	if err != nil || files != nil {
 		t.Fatalf("legacy recovery inherited descriptors: files=%v error=%v", files, err)
 	}
@@ -211,4 +214,76 @@ func TestLegacyStartupRecoveryReleasesListenerAndRunLock(t *testing.T) {
 		t.Fatalf("legacy recovery retained the run lock: %v", err)
 	}
 	release()
+}
+
+func TestResidentPreflightRuntimePackages(t *testing.T) {
+	writeCheckScript := func(t *testing.T, check nodeupdate.Check) string {
+		t.Helper()
+		payload, err := json.Marshal(check)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "replacement")
+		script := "#!/bin/sh\nprintf '%s\\n' '" + string(payload) + "'\n"
+		if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	emptyCandidate := writeCheckScript(t, nodeupdate.Check{
+		Version: "test", OS: runtime.GOOS, Arch: runtime.GOARCH, Program: "personad",
+		ResidentHandover: true, RuntimePackagesReported: true,
+	})
+	validCandidate := writeCheckScript(t, nodeupdate.Check{
+		Version: "test", OS: runtime.GOOS, Arch: runtime.GOARCH, Program: "personad",
+		ResidentHandover: true, RuntimePackagesReported: true,
+		RuntimePackages: []string{"persona-antigravity-runtime"},
+	})
+
+	orig := embeddedRuntimePackages
+	t.Cleanup(func() { embeddedRuntimePackages = orig })
+
+	embeddedRuntimePackages = func() []string { return []string{"persona-antigravity-runtime"} }
+	if _, err := checkResidentReplacement(t.Context(), emptyCandidate, "personad"); err == nil ||
+		!strings.Contains(err.Error(), "built without go generate ./internal/runtimepkg") {
+		t.Fatalf("checkResidentReplacement(empty candidate) = %v, want missing runtime packages error", err)
+	}
+	if _, err := checkResidentReplacement(t.Context(), validCandidate, "personad"); err != nil {
+		t.Fatalf("checkResidentReplacement(valid candidate) = %v, want nil", err)
+	}
+
+	// A running build without embedded runtime packages (dev checkout) does not block replacement.
+	embeddedRuntimePackages = func() []string { return nil }
+	if _, err := checkResidentReplacement(t.Context(), emptyCandidate, "personad"); err != nil {
+		t.Fatalf("checkResidentReplacement(dev build -> empty candidate) = %v, want nil", err)
+	}
+}
+
+func TestResidentPreflightReadsSocketTicketCapabilities(t *testing.T) {
+	for _, fields := range []struct {
+		name, json      string
+		keeps, identity bool
+	}{
+		{"attach only", "", false, false},
+		{"legacy optional slots", `,"socket_handover":true`, true, false},
+		{"optional slots with identity", `,"socket_handover":true,"socket_handover_identity":true`, true, true},
+	} {
+		t.Run(fields.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "replacement")
+			payload := fmt.Sprintf(`{"version":"test","os":%q,"arch":%q,"resident_handover":true%s}`,
+				runtime.GOOS, runtime.GOARCH, fields.json)
+			script := "#!/bin/sh\nprintf '%s\\n' '" + payload + "'\n"
+			if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			check, err := checkResidentReplacement(t.Context(), path, "personad")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if check.SocketHandover != fields.keeps || check.SocketHandoverIdentity != fields.identity {
+				t.Fatalf("unexpected socket capabilities: %+v", check)
+			}
+		})
+	}
 }

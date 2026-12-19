@@ -65,6 +65,43 @@ describe("scrubbing", () => {
 });
 
 describe("recorder", () => {
+  it("lets an export finish without waiting for later log batches", async () => {
+    const store = new MemoryStore();
+    const releases: (() => void)[] = [];
+    vi.spyOn(store, "append").mockImplementation(() => new Promise<void>(resolve => releases.push(resolve)));
+    const recorder = new DevRecorder(store, () => T0);
+    const exporting = recorder.flush();
+    let exported = false;
+    void exporting.then(() => { exported = true; });
+    await vi.waitFor(() => expect(releases).toHaveLength(1));
+    recorder.log("warn", "later");
+    const next = recorder.flush();
+    releases[0]();
+    await vi.waitFor(() => expect(releases).toHaveLength(2));
+    try { expect(exported).toBe(true); } finally { releases[1](); await next; }
+  });
+
+  it("bounds log lines behind a stalled write and records the gap", async () => {
+    const store = new MemoryStore();
+    const write = store.append.bind(store);
+    let resume!: () => void;
+    vi.spyOn(store, "append").mockImplementationOnce(async (batch) => {
+      await new Promise<void>((resolve) => { resume = resolve; });
+      await write(batch);
+    });
+    const recorder = new DevRecorder(store, () => T0);
+    const first = recorder.flush();
+    await vi.waitFor(() => expect(resume).toBeDefined());
+    for (let index = 0; index < 600; index++) recorder.log("warn", `example ${index}`);
+    const finished = recorder.flush();
+    resume();
+    await Promise.all([first, finished]);
+    expect(store.lines.filter((row) => row.cat === "log")).toHaveLength(200);
+    expect(parse(store)).toContainEqual(expect.objectContaining({ kind: "dropped", lines: 400 }));
+    recorder.log("warn", "after recovery");
+    await recorder.flush();
+    expect(store.lines.at(-1)?.text).toContain("after recovery");
+  });
   it("writes a minute line with requests, frames, pages and errors once per route a minute", async () => {
     const c = clock();
     const store = new MemoryStore();

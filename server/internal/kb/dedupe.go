@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/kb/kblexicon"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -141,16 +142,13 @@ func nameWords(p *Project) []string {
 	var out []string
 	for _, n := range append([]string{p.Name}, p.Aliases...) {
 		for _, w := range strings.Split(Slug(n), "-") {
-			if len([]rune(w)) >= 2 && !genericWord[w] {
+			if len([]rune(w)) >= 2 && !kblexicon.IsGenericWord(w) {
 				out = addUnique(out, w)
 			}
 		}
 	}
 	return out
 }
-
-var genericWord = map[string]bool{"项目": true, "方案": true, "需求": true, "支持": true, "优化": true, "改版": true, "上线": true,
-	"迭代": true, "联调": true, "接入": true, "agent": true, "ai": true, "the": true, "and": true}
 
 // DedupeProjects asks about at most max candidate pairs not judged yet (or judged different a while ago) and merges
 // the ones the model calls the same. Returns how many were merged.
@@ -236,7 +234,7 @@ func (e *Engine) judgeDuplicate(ctx context.Context, c dedupeCandidate) (same, k
 	}
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	if err := e.modelFor("kb.dedupe").JSONMax(cctx, prompts.RenderKBDedupe(owner), in, 600, &d); err != nil {
+	if err := jsonMaxNoThinking(cctx, e.modelFor("kb.dedupe"), prompts.RenderKBDedupe(owner), in, 600, &d); err != nil {
 		return false, false, "", err
 	}
 	reason = oneLine(d.Reason)
@@ -271,14 +269,16 @@ func hedged(reason string) bool {
 func (e *Engine) MergeProjects(keepSlug, dropSlug, why string) error {
 	e.Store.applyMu.Lock()
 	defer e.Store.applyMu.Unlock()
-	return e.mergeProjects(keepSlug, dropSlug, why, false)
+	return e.mergeProjects(keepSlug, dropSlug, why, false, false)
 }
 
 func protectedProject(p *Project) bool {
 	return p.referenceOnly() || len(p.SourceURLs) > 0 || p.Pinned != "" || p.Locked || len(p.LockedFields) > 0
 }
 
-func (e *Engine) mergeProjects(keepSlug, dropSlug, why string, manual bool) error {
+// mergeProjects folds drop into keep. manual: by hand (the user's or an extension's merge_into), which joins what each
+// protects; ask: the owner asked for it, so the merged summary is rewritten at the next round (UserUpdate.NotOwner).
+func (e *Engine) mergeProjects(keepSlug, dropSlug, why string, manual, ask bool) error {
 	if keepSlug == dropSlug {
 		return errors.New("a project cannot be merged into itself")
 	}
@@ -404,7 +404,7 @@ func (e *Engine) mergeProjects(keepSlug, dropSlug, why string, manual bool) erro
 		return err
 	}
 	_ = e.Store.AppendLog(keep.Slug, time.Now(), "Persona", fmt.Sprintf("合并了项目「%s」（%s）", drop.Name, why))
-	keep.Dirty = true
+	keep.changed(ask)
 	keep.Updated = time.Now().UTC()
 	if err := e.Store.putEntity(KindProject, keep.Slug, keep, &keep.Tagging, manual); err != nil {
 		return err
@@ -462,6 +462,7 @@ func (e *Engine) mergeProjects(keepSlug, dropSlug, why string, manual bool) erro
 		return err
 	}
 	e.index(KindProject, keep.Slug, keep.Name, keep.Tagging, keep.OneLine, keep.Updated)
+	e.Store.syncIndexIfRelevant()
 	return nil
 }
 
@@ -617,8 +618,8 @@ func rank(p string) int {
 
 // mergeLogs rewrites keep's timeline with drop's lines in it, by time (the lines start with "- 2006-01-02 15:04").
 func (e *Engine) mergeLogs(keepSlug, dropSlug string) error {
-	lines := e.Store.Log(keepSlug, math.MaxInt) // both in the archive's zone
-	other := e.Store.Log(dropSlug, math.MaxInt)
+	lines := e.Store.projectLog(keepSlug, math.MaxInt) // both in the archive's zone
+	other := e.Store.projectLog(dropSlug, math.MaxInt)
 	if len(other) == 0 {
 		return nil
 	}

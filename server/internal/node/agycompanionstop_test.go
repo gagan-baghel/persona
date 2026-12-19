@@ -1,6 +1,8 @@
 package node
 
 import (
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -378,4 +380,88 @@ func TestAgyCompanionStopTwinAppearingDuringQuitStaysHard(t *testing.T) {
 	if got := f.trace("pane.send_keys"); len(got) != 2 {
 		t.Fatalf("the routed pane should still have received both Ctrl+C, keys=%v", got)
 	}
+}
+
+func TestAgyCompanionStopAndRetireResolveExtraAccountRoots(t *testing.T) {
+	defRoot := t.TempDir()
+	extraRoot := filepath.Join(t.TempDir(), "account-2", ".gemini", "antigravity-cli")
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", defRoot)
+
+	const subID = agyOtherTestID
+	parentFile := agyTestFile(t, extraRoot, agyTestID,
+		`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"parent prompt"}`+"\n")
+	agyTestFile(t, extraRoot, subID,
+		`{"step_index":0,"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"Subagent prompt sender=`+agyTestID+`"}`+"\n")
+	oldTime := time.Now().Add(-10 * time.Minute)
+	if err := os.Chtimes(parentFile, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	extraLock := filepath.Join(extraRoot, "presence", agyTestID+".lock")
+	lockState := agyLockHeld
+	withAgyPresenceHooks(t, func(path string) agyLockState {
+		if path == extraLock {
+			return lockState
+		}
+		return agyLockMissing
+	}, nil)
+
+	newNode := func() *Node {
+		n, _, _ := herdrNode(t)
+		n.agyRoots.mu.Lock()
+		n.agyRoots.extra = []string{extraRoot}
+		n.agyRoots.mu.Unlock()
+		return n
+	}
+
+	t.Run("resolveAgyCompanionStop and agyCompanionPresenceVeto probe extra root lock", func(t *testing.T) {
+		lockState = agyLockHeld
+		n := newNode()
+		if _, err := n.resolveAgyCompanionStop(agyCompanionStopID, true); err == nil {
+			t.Fatal("resolveAgyCompanionStop returned nil error, want codeAgyInTerminal")
+		} else if code, _ := refusalOf(t, err); code != codeAgyInTerminal {
+			t.Fatalf("resolveAgyCompanionStop code = %q, want %s: %v", code, codeAgyInTerminal, err)
+		}
+		if err := n.agyCompanionPresenceVeto(agyTestID); err == nil {
+			t.Fatal("agyCompanionPresenceVeto returned nil error, want codeAgyInTerminal")
+		} else if code, _ := refusalOf(t, err); code != codeAgyInTerminal {
+			t.Fatalf("agyCompanionPresenceVeto code = %q, want %s: %v", code, codeAgyInTerminal, err)
+		}
+	})
+
+	t.Run("resolveStopRuntime and runtimeSessionLocallyHeld probe extra root lock on unknown lock state", func(t *testing.T) {
+		lockState = agyLockUnknown
+		n, host, _ := runtimeCompactFixture(t)
+		n.agyRoots.mu.Lock()
+		n.agyRoots.extra = []string{extraRoot}
+		n.agyRoots.mu.Unlock()
+		beforeList := len(host.got("session.list"))
+		if err := n.resolveStopRuntime(t.Context(), agyCompanionStopID); err != nil {
+			t.Fatalf("resolveStopRuntime = %v, want nil (extra-root unknown lock must veto runtimeFor)", err)
+		}
+		if gotList := len(host.got("session.list")); gotList != beforeList {
+			t.Fatalf("resolveStopRuntime fell through to runtimeFor (session.list calls %d -> %d)", beforeList, gotList)
+		}
+		if !n.runtimeSessionLocallyHeld(agyCompanionStopID) {
+			t.Fatal("runtimeSessionLocallyHeld = false, want true for extra-root unknown lock")
+		}
+	})
+
+	t.Run("agyCompanionAttributedPanes resolves subagent transcripts in extra root", func(t *testing.T) {
+		lockState = agyLockMissing
+		n := newNode()
+		a := host.Agent{
+			Agent:        agyAgent,
+			PaneID:       agyTestPane,
+			AgentSession: &host.AgentSession{Source: "herdr:antigravity_cli", Agent: agyAgent, Kind: "id", Value: subID},
+		}
+		n.mu.Lock()
+		n.agents = map[string]host.Agent{agyTestRow: a}
+		n.mu.Unlock()
+
+		rowID, got := n.agyCompanionStopAttribution(agyTestID)
+		if got.ambiguous || got.freshHook || rowID != agyTestRow {
+			t.Fatalf("subagent pane attribution = row %q %+v, want %s", rowID, got, agyTestRow)
+		}
+	})
 }

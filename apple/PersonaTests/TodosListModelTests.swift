@@ -589,27 +589,29 @@ struct TodosListWritesTests {
         #expect(hub.sent("PATCH", "/api/v1/todos/a").isEmpty && outbox.entries.isEmpty)
     }
 
-    /// Persona or an Agent works on it: the tick asks first.
-    @Test func aToDoSomeoneWorksOnAsksFirst() async throws {
-        let hub = Self.hub([TodoViewJSON.row("w", view: TodoViewJSON.view(TodoListSection.working)), Self.plain], needsYou: 0)
-        let (store, _, list) = try await list(hub)
-        defer { store.forget() }
-        #expect(list.tick(of: "/w") == .askFirst)
-        #expect(list.tick(of: "/a") == .close)
-    }
-
-    /// An Agent's question on a to-do waits for the owner: its tick asks first too, in words saying so.
-    @Test func aToDoAnAgentWaitsOnAsksFirst() async throws {
+    /// Persona or an Agent works on it, or an Agent waits for the owner on it: the tick closes it all the same, with no
+    /// question first (#25811, as the web); what its Agent still runs the hub says in its reply.
+    @Test func aToDoSomeoneWorksOrWaitsOnClosesWithoutAsking() async throws {
         let asks = #"{"phase":"needs_you","section":"needs_you","reason":"agent_asks","line":{"key":"agent_asks"},"rank":0,"#
             + #""asks":[{"id":"run:m/s","kind":"question","home":"run","run":{"machine_id":"m","session_id":"s"}}]}"#
-        let hub = Self.hub([TodoViewJSON.row("q", title: "Release the app", view: asks), Self.plain])
-        let (store, _, list) = try await list(hub)
+        let hub = Self.hub([TodoViewJSON.row("w", view: TodoViewJSON.view(TodoListSection.working)),
+                            TodoViewJSON.row("q", title: "Release the app", view: asks), Self.plain])
+        let (store, outbox, list) = try await list(hub)
         defer { store.forget() }
-        #expect(list.tick(of: "/q") == .askFirst)
-        #expect(list.stopTitle("/q") != list.stopTitle("/a"), "said as an Agent waiting, not Persona working")
+        hub.on("PATCH", "/api/v1/todos/q") { _ in
+            Data((#"{"todo":{"id":"q","title":"Release the app","done_at":"2026-11-18T10:14:00Z"},"#
+                + #""still_running":{"machine_id":"m","session_id":"s","agent":"Release train","kinds":["background","wake"]}}"#).utf8)
+        }
+        #expect(list.tick(of: "/w") == .close)
+        #expect(list.tick(of: "/q") == .close)
+        AppModel.shared.toast = nil
         list.tapTick("/q")
-        #expect(list.stopping == "/q", "asked from its row")
-        #expect(list.tick(of: "/a") == .close)
+        try await waitForListTest { list.row("/q")?.content.struck == true }
+        try await waitForListTest { !hub.sent("PATCH", "/api/v1/todos/q").isEmpty && outbox.entries.isEmpty }
+        // the hub closed it at once and said what still runs: the toast says so, with View and Undo
+        let toast = try #require(AppModel.shared.toast)
+        #expect(toast.message.contains("Release the app") && toast.message.contains("Release train"))
+        #expect(toast.action != nil && toast.secondary != nil, "Undo and View")
     }
 
     /// Someday, then Remove from Someday inside its window: the row is back where it was and nothing reaches the hub.
@@ -793,9 +795,9 @@ struct TodosListWritesTests {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let words = TodoWords(locale: Locale(identifier: "en_US"))
         #expect(TodoOfflineLine.text(readAt: nil, now: now, words: words, calendar: calendar)
-            == "Can't reach your hub · showing what was saved")
+            == "Can't reach your Persona server · showing what was saved")
         let today = TodoOfflineLine.text(readAt: now.addingTimeInterval(-600), now: now, words: words, calendar: calendar)
-        #expect(today.hasPrefix("Can't reach your hub · showing what was saved ") && today.contains(":"))
+        #expect(today.hasPrefix("Can't reach your Persona server · showing what was saved ") && today.contains(":"))
         let earlier = TodoOfflineLine.text(readAt: now.addingTimeInterval(-2 * 86_400), now: now, words: words, calendar: calendar)
         #expect(earlier != today && earlier.count > today.count, "another day says its day")
     }

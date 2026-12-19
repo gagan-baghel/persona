@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/nwverse/persona/server/internal/browsersite"
+	"github.com/nwverse/persona/server/internal/extension/negotiation"
 )
 
 // Protocol is the version of the process plugin protocol: the hub sends it with initialize, the program answers with
@@ -50,6 +53,12 @@ const (
 	MManifest = "manifest"
 )
 
+// EventBusy is the event a program sends with {"sessions": n} while it serves long-lived work the host cannot see (a
+// media session in another service, for example): until it reports zero, its run ends or the report expires
+// (host.BusyExpiry after the last one), the host counts it as in use, so automatic upgrades and idle stops wait
+// (docs/extensions/extensions.md "Process extension protocol (extension protocol 1)").
+const EventBusy = "host.busy"
+
 // Error codes (rpc.Error.Code), for callers that act on the kind of failure.
 const (
 	CodeNotInitialized   = "not_initialized"
@@ -59,8 +68,9 @@ const (
 	CodeNoContribution   = "no_contribution"
 	CodePermissionDenied = "permission_denied"
 	// CodeBrowserSiteDenied: browser.run tried to navigate an extension task space to an origin not in
-	// permissions.browser.sites. Data carries {"origin":"https://…"}.
-	CodeBrowserSiteDenied = "browser_site_denied"
+	// permissions.browser.sites. Data carries {"origin":"https://…"}. The wire-stable value is owned by the
+	// browsersite leaf so the node module emits the identical code without importing this core package.
+	CodeBrowserSiteDenied = browsersite.CodeDenied
 	// CodeBrowserSiteGuardUnavailable: the paired node cannot enforce an extension's declared browser sites, so
 	// browser.run is refused rather than silently running without the allowlist.
 	CodeBrowserSiteGuardUnavailable = "browser_site_guard_unavailable"
@@ -150,6 +160,8 @@ type HubInfo struct {
 // Hub capabilities (HubInfo.Capabilities).
 const (
 	HubInboxGroup = "inbox_group"
+	// HubReleaseEntities accepts verified release references and explicit same-source legacy threads.
+	HubReleaseEntities = "release_entities"
 	// HubInboxGroupState: the hub also takes a grouped conversation's read and replied state for its events (a thing
 	// with an empty batch and the event's id), and a fallback plan's messages for events already handled
 	// (docs/assistant/inbox.md "Following up"). It is listed in HubCapabilities.
@@ -160,11 +172,30 @@ const (
 	// HubToolViews: a connector's tools.call answer may carry out-of-band declarative views (views) rendered inline
 	// alongside assistant and agent turns without inflating model text. It is listed in HubCapabilities.
 	HubToolViews = "tool_views"
+	// HubMemoryApplicability accepts and independently validates the optional where/who/when memory-entry
+	// dimensions: an invalid dimension is ignored alone while the entry and its other dimensions survive.
+	HubMemoryApplicability = "memory_applicability"
+	// HubMemoryApplicabilityReincluded accepts where.reincluded and its deepest-cover precedence semantics.
+	HubMemoryApplicabilityReincluded = "memory_applicability_reincluded"
+	// HubAssistantSessionPlaces advertises the bounded assistant.session_places batch lookup of logical roots and
+	// conversation place coordinates for extensions with assistant.read.
+	HubAssistantSessionPlaces = "assistant_session_places"
+	// HubStyleCards answers style.resolve, style.current, style.propose and style.proposal (tone cards, scopes
+	// style.read and style.write; docs/extensions/extensions.md "Tone cards (style.*)").
+	HubStyleCards   = "style_cards"
+	HubAppointments = "appointments"
+	// HubModelCandidateEffort accepts an ordered candidates list whose entries may carry their own reasoning effort
+	// on model.complete and reports the effective effort in the result and failed attempts.
+	HubModelCandidateEffort = "model_candidate_effort"
+	HubAppointmentCalls     = "appointment_calls"
+	// HubModelCacheSystem accepts cache_system on model.complete.
+	HubModelCacheSystem = "model_cache_system"
 )
 
 // HubCapabilities are this hub's.
 func HubCapabilities() []string {
-	return []string{HubInboxGroup, HubInboxGroupState, HubToolImages, HubToolViews}
+	return []string{HubInboxGroup, HubInboxGroupState, HubToolImages, HubToolViews, HubReleaseEntities,
+		HubMemoryApplicability, HubMemoryApplicabilityReincluded, HubAssistantSessionPlaces, HubStyleCards, HubAppointments, HubModelCandidateEffort, HubAppointmentCalls, HubModelCacheSystem}
 }
 
 // ExtensionInfo is the plugin as the hub installed it.
@@ -172,6 +203,8 @@ type ExtensionInfo struct {
 	ID      string `json:"id"`
 	Version string `json:"version"`
 	Dir     string `json:"dir,omitempty"`
+	// DataDir is the extension's local data directory. See "Backup before an upgrade" in docs/extensions/extensions.md
+	// for how snapshots and rollbacks handle its top-level cache/ directory.
 	DataDir string `json:"data_dir,omitempty"`
 }
 
@@ -181,6 +214,9 @@ type InitializeResult struct {
 	ID          string                     `json:"id"`
 	Version     string                     `json:"version"`
 	Contributes map[string]json.RawMessage `json:"contributes,omitempty"`
+	// HostCapabilities is the extension's explicit declaration of host features it supports. Nil means an older peer
+	// with no declaration; a non-nil empty list opts into negotiation without claiming any capability.
+	HostCapabilities negotiation.Set `json:"host_capabilities,omitempty"`
 	// UIPageCancellation negotiates request-ID scoped rpc.cancel for page lifecycle calls only.
 	UIPageCancellation int `json:"ui_page_cancellation,omitempty"`
 }

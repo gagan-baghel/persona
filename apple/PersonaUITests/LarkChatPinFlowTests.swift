@@ -91,7 +91,7 @@ final class LarkChatPinFlowTests: XCTestCase {
         shot(app, "chat-pins-offline-keeps-rows")
         if ProcessInfo.processInfo.environment["PERSONA_MESSAGING"] != "1" { // an old hub: the old /api/v1/lark only (#2138)
             _ = try await fixture(["offline": false, "error": "hub"])
-            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "升级 Hub")).firstMatch.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "升级 Persona 服务器")).firstMatch.waitForExistence(timeout: 10))
             shot(app, "chat-pins-upgrade-hub")
         } else {
             _ = try await fixture(["offline": false])

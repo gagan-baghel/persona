@@ -127,7 +127,7 @@ func apiPackage(t *testing.T) string {
 		"engines": {"plugin_protocol": 1}, "runtime": {"command": {%q: "bin/feed"}, "http": true},
 		"activation_events": ["on_startup"],
 		"contributes": {
-			"api": [{"id": "feed", "prefix": "examplefeed", "features": ["example_feed", "extension_ui_stream_v1"], "events": ["examplefeed"],
+			"api": [{"id": "feed", "prefix": "examplefeed", "features": ["example_feed", "extension_ui_stream_v1", "extension_ui_conversation_v1"], "events": ["examplefeed"],
 			         "receipts": [{"method": "POST", "path": "/rooms/*/send", "kind": "examplefeed_send"}]},
 			        {"id": "lark", "prefix": "lark"}, {"id": "mine", "prefix": "machines"}],
 			"assistant": [{"id": "feed", "skills": ["skills/example-feed"], "instructions": "assistant.md", "gate": "gate.json"}],
@@ -204,12 +204,15 @@ func TestExtensionAPI(t *testing.T) {
 		}
 	}
 	if _, out := call(t, mux, "GET", "/api/v1/examplefeed/role", master, ""); out["role"] != "center" ||
-		fmt.Sprint(out["capabilities"]) != "[inbox_group inbox_group_state tool_images tool_views]" {
+		fmt.Sprint(out["capabilities"]) != "[inbox_group inbox_group_state tool_images tool_views release_entities memory_applicability memory_applicability_reincluded assistant_session_places style_cards appointments model_candidate_effort appointment_calls model_cache_system]" {
 		t.Fatalf("the hub's role and capabilities at initialize: %v", out)
 	}
 	// A send it declared a receipt for is kept by the hub, which relays it (hub/extensions_link.go): the report
 	// says which; the send itself reaches the plugin.
 	rep := h.report()
+	if slices.Contains(rep.Features, extwire.FeatureUIConversation) {
+		t.Fatalf("extension advertised a missing host capability: %v", rep.Features)
+	}
 	if featureCount(rep.Features, extwire.FeatureUIStream) != 1 {
 		t.Fatalf("extension-declared feature duplicates manager transport: %v", rep.Features)
 	}
@@ -262,14 +265,14 @@ func TestExtensionAPI(t *testing.T) {
 	if md := h.extensions.extensionInstructions(context.Background(), ""); !strings.Contains(md, "The example feed is read with its skill.") {
 		t.Fatalf("instructions: %q", md)
 	}
-	first := h.extensions.extensionSkillsFor("mac")
+	first := h.extensions.extensionSkillsFor("mac", "")
 	if len(first) != 1 || first[0].Name != "example-feed" || string(first[0].Files["SKILL.md"]) == "" {
 		t.Fatalf("%+v", first)
 	}
-	if again := h.extensions.extensionSkillsFor("mac"); again[0].Files != nil || again[0].Digest != first[0].Digest {
+	if again := h.extensions.extensionSkillsFor("mac", ""); again[0].Files != nil || again[0].Digest != first[0].Digest {
 		t.Fatal("the files go once")
 	}
-	if other := h.extensions.extensionSkillsFor("other"); other[0].Files == nil {
+	if other := h.extensions.extensionSkillsFor("other", ""); other[0].Files == nil {
 		t.Fatal("each machine gets them once")
 	}
 
@@ -302,7 +305,7 @@ func TestExtensionAPI(t *testing.T) {
 	if _, out := call(t, mux, "GET", "/api/v1/examplefeed/items", master, ""); out["path"] != nil {
 		t.Fatalf("still relayed: %v", out)
 	}
-	if slices.Contains(h.features(), "example_feed") || len(h.extensions.extensionSkills()) != 0 {
+	if slices.Contains(h.features(), "example_feed") || len(h.extensions.extensionSkills("")) != 0 {
 		t.Fatal("switched off, it adds nothing")
 	}
 	if featureCount(h.report().Features, extwire.FeatureUIStream) != 1 {

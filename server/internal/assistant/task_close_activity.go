@@ -6,6 +6,8 @@ import (
 	"maps"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Owner input protects the follow-up for ten minutes.
@@ -174,11 +176,12 @@ func (s *Service) taskCloseActivityError(ctx context.Context, t Todo, now time.T
 type taskCloseExempt struct {
 	// untouched is a first dispatch the user has only looked at (task_cancel_untouched.go).
 	untouched SessionRef
-	// viewers drops the hold for an app or web page that has an Agent open. A cancellation by the conversation that
-	// supervises the task (the main conversation or a side conversation, not the background supervisor) uses it: closing the to-do does not stop its Agents (they stop only once idle and the user has
-	// been inactive for 10 minutes), and an open page alone, which may sit in a background tab or on another device
-	// for hours, kept such to-dos open indefinitely. Viewing or messaging the Agent in the last 10 minutes still holds.
+	// viewers lets the main or side conversation supervising a task close it with an Agent page still open.
+	// The page still protects the Agent from retirement. Unfinished work and messages in the last ten minutes
+	// still hold the task open.
 	viewers bool
+	// protectInteractions holds a background acceptance while a worker needs an owner's answer.
+	protectInteractions bool
 }
 
 func (s *Service) taskCloseActivityErrorExcept(ctx context.Context, t Todo, now time.Time, exempt taskCloseExempt) error {
@@ -200,11 +203,6 @@ func (s *Service) taskCloseSnapshotErrorExcept(t Todo, now time.Time, exempt tas
 	return s.taskCloseActivitySnapshotErrorExcept(t, now, exempt)
 }
 
-// taskCloseActivitySnapshotError is safe inside a database transaction: cache reads only, with no storage lock or I/O.
-func (s *Service) taskCloseActivitySnapshotError(t Todo, now time.Time) error {
-	return s.taskCloseActivitySnapshotErrorExcept(t, now, taskCloseExempt{})
-}
-
 func (s *Service) taskCloseActivitySnapshotErrorExcept(t Todo, now time.Time, exempt taskCloseExempt) error {
 	if t.DoneAt != nil {
 		return nil
@@ -221,8 +219,26 @@ func (s *Service) taskCloseActivitySnapshotErrorExcept(t Todo, now time.Time, ex
 		if why := s.sessionActivitySnapshotReasonExcept(a.MachineID, a.SessionID, now, untouched.SessionID == a.SessionID && untouched.MachineID == a.MachineID, exempt.viewers); why != "" {
 			return &taskCloseHoldError{todo: t.ID, why: why}
 		}
+		if exempt.protectInteractions && s.taskCloseInteractionPending(a.MachineID, a.SessionID) {
+			return &taskCloseHoldError{todo: t.ID, why: fmt.Sprintf("Agent %s has an unanswered user interaction", short(a.SessionID))}
+		}
 	}
 	return nil
+}
+
+// taskCloseInteractionPending checks the cached node state and the hub's interaction registry at the close boundary.
+func (s *Service) taskCloseInteractionPending(machine, session string) bool {
+	if c, ok := s.nodeSessionNoDB(machine, session); ok && (c.PendingInteractions > 0 || c.State == proto.StateNeedsYou) {
+		return true
+	}
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	for _, p := range s.fleet.interactions {
+		if p.ix.SessionID == session && s.physicalSameMachine(p.ix.MachineID, machine) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) sessionActivityReason(ctx context.Context, machine, session string, now time.Time) string {

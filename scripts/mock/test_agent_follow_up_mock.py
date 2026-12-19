@@ -10,9 +10,10 @@ import time
 import unittest
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import mock_process
 
 FIELDS = ("start_requested_tasks", "task_workspace_preference", "main_supervises_own_tasks", "agent_tasks", "close_ended_terminals", "idle_close_hours",
-          "archive_closed_days", "agent_auto_naming", "agent_auto_naming_max", "agent_auto_naming_interval_hours")
+          "done_close_minutes", "archive_closed_days", "agent_auto_naming", "agent_auto_naming_max", "agent_auto_naming_interval_hours")
 
 
 def start(env):
@@ -35,12 +36,7 @@ def start(env):
 
 
 def stop(process, log):
-    process.terminate()
-    try:
-        process.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=5)
+    mock_process.stop(process)
     log.close()
 
 
@@ -74,7 +70,7 @@ class AgentFollowUpMockTests(unittest.TestCase):
         a = call(base, "/api/v1/assistant")
         self.assertEqual({k: a[k] for k in FIELDS}, {
             "start_requested_tasks": True, "task_workspace_preference": "prefer-existing", "main_supervises_own_tasks": False,
-            "agent_tasks": False, "close_ended_terminals": False, "idle_close_hours": 12, "archive_closed_days": 3, "agent_auto_naming": True,
+            "agent_tasks": False, "close_ended_terminals": False, "idle_close_hours": 12, "done_close_minutes": 30, "archive_closed_days": 3, "agent_auto_naming": True,
             "agent_auto_naming_max": 1, "agent_auto_naming_interval_hours": 0})
         self.assertEqual(a["manager"], "assistant")
         after = call(base, "/api/v1/assistant", {"start_requested_tasks": False})
@@ -82,6 +78,17 @@ class AgentFollowUpMockTests(unittest.TestCase):
         self.assertEqual(after["idle_close_hours"], 12, "only the field sent changes")
         self.assertEqual(call(base, "/api/v1/assistant", {"task_workspace_preference": "prefer-new"})["task_workspace_preference"], "prefer-new")
         self.assertEqual(status(base, "/api/v1/assistant", {"task_workspace_preference": "somewhere"}), 400)
+
+    def test_done_close_minutes_validation_and_sparse_write(self):
+        base = self.serve()
+        self.assertEqual(call(base, "/api/v1/assistant")["done_close_minutes"], 30)
+        for value in (-1, 525601):
+            self.assertEqual(status(base, "/api/v1/assistant", {"done_close_minutes": value}), 400)
+        self.assertEqual(call(base, "/api/v1/assistant", {"done_close_minutes": 0})["done_close_minutes"], 0)
+        after = call(base, "/api/v1/assistant", {"idle_close_hours": 6})
+        self.assertEqual(after["done_close_minutes"], 0, "an omitted field must keep its stored value")
+        self.assertEqual(after["idle_close_hours"], 6)
+        self.assertEqual(call(base, "/api/v1/assistant", {"done_close_minutes": 45})["done_close_minutes"], 45)
 
     def test_session_names_need_the_manager_named_and_stay_in_range(self):
         base = self.serve()

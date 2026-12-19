@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nwverse/persona/sdk/go/ext"
 
 	"github.com/nwverse/persona/server/internal/osproc"
 )
@@ -51,7 +52,7 @@ func relayBench(ctx context.Context, t target, port int, echoOnly, noEcho bool) 
 	}
 	base := strings.TrimRight(t.Hub, "/") + "/api/v1/machines/" + url.PathEscape(t.Machine) + "/ports/" + itoa(port)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/open", nil)
-	req.Header.Set("Authorization", "Bearer "+t.Token)
+	req.Header = ext.HubHeaders(t.Token)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err
@@ -67,8 +68,7 @@ func relayBench(ctx context.Context, t target, port int, echoOnly, noEcho bool) 
 		} else {
 			u.Scheme = "ws"
 		}
-		h := http.Header{}
-		h.Set("Authorization", "Bearer "+t.Token)
+		h := ext.HubHeaders(t.Token)
 		c, _, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPHeader: h})
 		if err == nil {
 			c.SetReadLimit(64 << 20)

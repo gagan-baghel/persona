@@ -1,0 +1,48 @@
+# A leader's managed rulebooks in its context (docs/assistant/rulebooks.md "In a leader's context") moved into the
+# rulebooks component (internal/assistant/rulebooks, #7891): the section a leader's <persona-context> snapshot carries
+# (LeaderSection), which rulebooks name the leader (rulebookForLeader), and the rules that fit a rulebook's snapshot
+# size (fitRulebookSnapshot, fitRulebookSnapshotEntries). rulebooks.map is the component's first move. Replay it from
+# server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -tests -export-members -set leader_rulebooks.go,leader_rulebooks_test.go \
+#     -field zzrulebooksleader -to internal/assistant/rulebooks \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/rulebooksleader.map rewrite
+# The component exists, so the tool leaves its host.go as it is. The set has no Service field of its own; the tool
+# writes a zzrulebooksleader_wire.go adapter with five Host methods the component does not take, which the hand edits
+# drop, so the Host keeps its width. Then the hand edits, which the move's commit lists:
+# - rulebooks/leader_rulebooks.go: LeaderSection (the tool's export of leaderRulebooksSectionWith) asks the Host's
+#   IsLeader for supervisionRoleOf(...).IsLeader(), and reads the component's own LoadRulebooks and Entries, which the
+#   root's LoadRulebooks and rulebookEntries forwarded to. directionSnapshot becomes the Host's DirectionProject, which
+#   now also answers whether the direction is open (the section reads the project only while d.EndedAt is nil).
+#   ownersPersonal and normalizeMemoryLine come in as arguments, the root's own functions, so the turn's dedup keys
+#   stay memory_entity.go's and the owner check is asked where it was, after the leader and rulebook checks. The tool's
+#   LeaderRulebooksSection goes back to the root (below). The opening comment names the root's forwarder.
+# - rulebooks/leader_rulebooks_test.go loses the root's shard tag: the component's tests have none.
+# - rulebooks/host.go: the package doc names the section; IsLeader's doc names the supervision role it asks, which
+#   the old doc called Service.isLeader; DirectionProject answers the project and whether the direction is open; the
+#   uses of IsLeader and DirectionProject. rulebooks_rpc.go's writer check reads the project alone, as before, and
+#   host_test.go's fake Host answers the new signature.
+# - leader_rulebooks.go, the root's, keeps its name (docs/assistant/prompts.md and docs/server/architecture.md cite
+#   it): written anew in place of the tool's wire file, it holds the forwarders leaderRulebooksSectionWith (context.go,
+#   leader_memory.go, memory_extension_source.go) and leaderRulebooksSection (direct_leader_test.go).
+# - context.go, leader_memory.go, memory_extension_source.go and direct_leader_test.go, which the rewrite edits, come
+#   back from the commit before the move.
+# - rulebooks_wire.go: the adapter's DirectionProject answers whether the direction is open, and the opening comment
+#   names the section. The forwarders rulebookEntries, rulebookActive and RenderRulebook go: the moved file was their
+#   only caller outside one root test, rulebook_materialize_test.go, which calls rulebooks.Render itself now.
+#
+# What stays in the root, and why: the two names above, which files of #19908's lane and of the memory call;
+# normalizeMemoryLine (memory_entity.go) and ownersPersonal (memory_extension_source.go), the memory sections' own;
+# and the root's tests that run the section through a whole Service.
+
+# Root objects the set uses: the language line's (the root's answerLanguage is a one-line forwarder of answerlang.Of),
+# and the rulebooks' own rendering and rule check (the root's RenderRulebook and rulebookActive forwarded to them).
+ident answerLanguage answerlang.Of github.com/nwverse/persona/server/internal/assistant/answerlang
+ident RenderRulebook Render
+ident rulebookActive Active
+
+# The root tests' example rulebook and rule: the component's tests have their own copies (shared_test.go).
+ident exampleRulebook exampleRulebook
+ident exampleRule exampleRule
+
+# What the rest of the package calls of the set, under the component's name.
+export leaderRulebooksSectionWith LeaderSection

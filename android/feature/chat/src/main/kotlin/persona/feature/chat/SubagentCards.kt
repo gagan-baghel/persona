@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +44,7 @@ import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import persona.core.contracts.Session
+import persona.core.contracts.Item
 import persona.core.contracts.Subagent
 import persona.core.designsystem.JIcon
 import persona.core.designsystem.JSpinner
@@ -54,6 +56,7 @@ import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.domain.lines.SubagentStatus
 import persona.core.domain.lines.Subagents
+import persona.core.domain.lines.TaskIndex
 import persona.core.domain.lines.ToolCall
 
 /**
@@ -79,6 +82,21 @@ internal val LocalSubagentHarness = staticCompositionLocalOf<String?> { null }
 /** What a task card says ran [session]'s subagents: Claude Code for Claude's, else the agent by its name ([Session.agentLabel]). */
 internal fun subagentHarness(session: Session, res: Resources): String =
     if (session.isClaude) res.getString(R.string.chat_subagent_harness_claude) else session.agentLabel
+
+/** Calls with a visible tool result. Null from the host means unknown, so a work line shows no unsupported count. */
+internal val LocalChatAnsweredCalls = compositionLocalOf<Set<String>?> { null }
+
+internal fun answeredCalls(items: List<Item>): Set<String> = items.mapNotNullTo(mutableSetOf()) { item ->
+    if (item.kind == "tool_result") item.toolUseId ?: item.task?.toolUseId else null
+}
+
+@Composable
+internal fun chatAnsweredCalls(items: List<Item>): Set<String> = remember(items) { answeredCalls(items) }
+
+/** The running foreground calls still unanswered, matching the live work line's `agentsWorking` context on iOS. */
+internal fun agentsWorking(agents: Collection<Subagent>, answered: Set<String>, tasks: TaskIndex): Int = agents.count { agent ->
+    agent.running && !agent.background && agent.toolUseId?.let { it !in answered && it !in tasks.started } == true
+}
 
 /** A task card's words (the web's `taskStatusWord` and `subagentMeta`). */
 internal object SubagentCardText {

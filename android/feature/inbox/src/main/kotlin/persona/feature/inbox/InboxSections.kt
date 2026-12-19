@@ -151,14 +151,14 @@ internal class InboxDoneHistory(private val repository: InboxRepository, private
  * agent's card, a done item or one Persona is working on), [onToggle] while selecting, and [onStart] for a long-press
  * that starts a selection with it.
  */
-internal data class InboxRowSelection(val checked: Boolean?, val selectable: Boolean, val onToggle: () -> Unit, val onStart: () -> Unit) {
+internal data class InboxRowSelection(val checked: Boolean?, val selectable: Boolean, val onToggle: () -> Unit, val onStart: (() -> Unit)?) {
     val selecting: Boolean get() = checked != null
 
     /** A tap: picks or unpicks while selecting, else [open]. */
     fun click(open: () -> Unit) { if (!selecting) open() else if (selectable) onToggle() }
 
     /** A long-press: starts a selection with a row that can be picked, picks or unpicks while selecting, else [menu]. */
-    fun longClick(menu: () -> Unit) { when { selecting -> if (selectable) onToggle(); selectable -> onStart(); else -> menu() } }
+    fun longClick(menu: () -> Unit) { when { selecting -> if (selectable) onToggle(); selectable && onStart != null -> onStart(); else -> menu() } }
 }
 
 /**

@@ -73,7 +73,7 @@ func (n *Node) claudeOnboardingConfig(ctx context.Context) string {
 var shellClaudeConfigDir = func(ctx context.Context) string {
 	pctx, cancel := context.WithTimeout(ctx, onboardingShellEnvTimeout)
 	defer cancel()
-	out, err := loginShell(pctx, `printf '%s\n' "$CLAUDE_CONFIG_DIR" </dev/null`).Output()
+	out, err := loginShell(pctx, localEnvironmentRead("CLAUDE_CONFIG_DIR", "")).Output()
 	if err != nil {
 		return ""
 	}

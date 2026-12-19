@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_models
+
 package assistant
 
 import (
@@ -6,18 +8,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestLarkAgentExistingConversationFollowsModelChanges(t *testing.T) {
 	s, f, _ := modelService(t)
 	ctx := context.Background()
-	putLaunchers(t, s,
-		storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "lark-custom", Model: "selected"}},
-		storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "other-custom", Agent: "claude", Model: "other"}})
+	putLaunchers(t, s, // API-key connections: Claude Code resumes one's transcript on the other in place (#33900)
+		models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "lark-custom", Model: "selected", APIKey: "example-key"}},
+		models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "other-custom", Agent: "claude", Model: "other", APIKey: "example-key"}})
 	f.setSessions("server", proto.Session{SessionID: "lark-chat", MachineID: "server", Assistant: true, Launcher: "lark-custom", Agent: "claude", Model: "selected", Effort: "high"})
 	s.originSet(ctx, "server", "lark-chat", OriginLarkAgent, "lark-extension", "lark-extension")
-	setModel(t, s, purposeLarkAgent, ModelBinding{Provider: "launcher.lark-custom", Model: "selected", Effort: "high"})
+	setModel(t, s, models.PurposeLarkAgent, ModelBinding{Provider: "launcher.lark-custom", Model: "selected", Effort: "high"})
 	params := map[string]any{}
 	if err := s.sendModel(ctx, "server", "lark-chat", params, s.lang(ctx)); err != nil {
 		t.Fatal(err)
@@ -25,7 +29,7 @@ func TestLarkAgentExistingConversationFollowsModelChanges(t *testing.T) {
 	if params["launcher"] != "lark-custom" || params["model"] != "selected" || params["effort"] != "high" {
 		t.Fatalf("initial inherited binding: %v", params)
 	}
-	setModel(t, s, purposeLarkAgent, ModelBinding{Provider: "launcher.lark-custom", Model: "selected-new", Effort: "low"})
+	setModel(t, s, models.PurposeLarkAgent, ModelBinding{Provider: "launcher.lark-custom", Model: "selected-new", Effort: "low"})
 	params = map[string]any{}
 	if err := s.sendModel(ctx, "server", "lark-chat", params, s.lang(ctx)); err != nil {
 		t.Fatal(err)
@@ -33,7 +37,7 @@ func TestLarkAgentExistingConversationFollowsModelChanges(t *testing.T) {
 	if params["launcher"] != "lark-custom" || params["model"] != "selected-new" || params["effort"] != "low" {
 		t.Fatalf("same-launcher model or effort stayed stale: %v", params)
 	}
-	setModel(t, s, purposeLarkAgent, ModelBinding{Provider: "launcher.other-custom", Model: "changed", Effort: "medium"})
+	setModel(t, s, models.PurposeLarkAgent, ModelBinding{Provider: "launcher.other-custom", Model: "changed", Effort: "medium"})
 	params = map[string]any{}
 	if err := s.sendModel(ctx, "server", "lark-chat", params, s.lang(ctx)); err != nil {
 		t.Fatal(err)
@@ -56,18 +60,18 @@ func TestLarkAgentExistingBusyConversationQueuesOneSwitch(t *testing.T) {
 	ctx := context.Background()
 	sid := "busy-chat"
 	r.s.originSet(ctx, "server", sid, OriginLarkAgent, "lark-extension", "lark-extension")
-	setModel(t, r.s, purposeLarkAgent, ModelBinding{Provider: "launcher.codex", Model: "new-model", Effort: "high"})
+	setModel(t, r.s, models.PurposeLarkAgent, ModelBinding{Provider: "launcher.codex", Model: "new-model", Effort: "high"})
 	for i := 0; i < 2; i++ {
-		if err := r.s.larkAgentStartSwitch(ctx, "server", sid, conversationExecution{Machine: "server", Launcher: "codex", Model: "new-model", Effort: "high"}); err != nil {
+		if err := r.s.larkAgentModel().QueueSwitch(ctx, "server", sid, models.ConversationExecution{Machine: "server", Launcher: "codex", Model: "new-model", Effort: "high"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	state, _, err := r.s.loadConversationSwitches(ctx)
+	state, _, err := r.s.convswitch().Load(ctx)
 	if err != nil || len(state.Batches) != 1 || len(state.Batches[0].Items) != 1 {
 		t.Fatalf("duplicate automatic switches: %+v %v", state, err)
 	}
 	item := state.Batches[0].Items[0]
-	if item.Outcome != conversationSwitchQueued || item.ConversationID != sid || len(conversationSwitchTestPreparations(r)) != 0 {
+	if item.Outcome != convswitch.Queued || item.ConversationID != sid || len(conversationSwitchTestPreparations(r)) != 0 {
 		t.Fatalf("busy turn was interrupted or switch was not queued: %+v", item)
 	}
 }
@@ -77,7 +81,7 @@ func TestLarkAgentExistingConversationSwitchesExecutionBeforeSending(t *testing.
 	ctx := context.Background()
 	sid := "fresh-chat"
 	r.s.originSet(ctx, "server", sid, OriginLarkAgent, "lark-extension", "lark-extension")
-	setModel(t, r.s, purposeLarkAgent, ModelBinding{Provider: "launcher.codex", Model: "new-model", Effort: "high"})
+	setModel(t, r.s, models.PurposeLarkAgent, ModelBinding{Provider: "launcher.codex", Model: "new-model", Effort: "high"})
 	sends := &limitSends{}
 	r.f.answerNode(DeviceSessionSend, func(_ string, raw json.RawMessage) (any, error) {
 		var p map[string]any
@@ -125,14 +129,14 @@ func TestLarkAgentExistingConversationSwitchesExecutionBeforeSending(t *testing.
 	// The ordinary switch worker, not a synthetic continuation, delivers the
 	// original request with the saved context to the new execution segment.
 	waitFor(t, "Lark model switch to deliver its original input", func() bool {
-		r.s.wakeConversationSwitches()
+		r.s.convswitch().Wake()
 		r.s.logicalSweep(ctx)
 		return len(sends.to("prepared-chat-1")) == 1
 	})
 	first := sends.to("prepared-chat-1")
 	if len(first) != 1 {
 		logical, logicalErr := r.d.LogicalConversation(ctx, "server", sid)
-		state, _, stateErr := r.s.loadConversationSwitches(ctx)
+		state, _, stateErr := r.s.convswitch().Load(ctx)
 		input, inputErr := r.d.ConversationUnresolvedInput(ctx, "server", sid)
 		t.Fatalf("new target did not receive exactly one original input: %v logical=%+v logicalErr=%v state=%+v stateErr=%v input=%+v inputErr=%v", sends.sent, logical, logicalErr, state, stateErr, input, inputErr)
 	}
@@ -141,7 +145,7 @@ func TestLarkAgentExistingConversationSwitchesExecutionBeforeSending(t *testing.
 		t.Fatalf("original input or context handoff missing: %v", first[0])
 	}
 	waitFor(t, "Lark model switch to accept its delivered input", func() bool {
-		r.s.wakeConversationSwitches()
+		r.s.convswitch().Wake()
 		r.s.logicalSweep(ctx)
 		active, err := r.d.LogicalConversation(ctx, "server", sid)
 		return err == nil && active != nil && active.Switch == nil && active.Epoch == 2

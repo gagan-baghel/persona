@@ -124,10 +124,14 @@ func (n *Node) codexAppEfforts(home, model string) []string {
 // runs with — the phone's choice until a turn starts after it, else what the rollout's last turn ran with (m: its meta),
 // else what the App's database keeps for the chat (#6501).
 func (n *Node) codexDesktopEffortRow(s *proto.Session, src codexSource, m quickMeta) {
+	n.codexDesktopEffortRowIn(s, src, m, nil)
+}
+
+func (n *Node) codexDesktopEffortRowIn(s *proto.Session, src codexSource, m quickMeta, pass *codexListPass) {
 	if s.Capabilities != nil {
 		s.Capabilities.Model = proto.Bool(true)
 	}
-	app := codexAppThreads(src.home)[src.thread]
+	app := pass.appThreads(src.home)[src.thread]
 	if s.Model == "" {
 		s.Model = app.Model
 	}
@@ -158,7 +162,7 @@ func (n *Node) codexAppPickOf(id string) *codexAppPick {
 	return nil
 }
 
-func (n *Node) setCodexAppPick(id, model string, setModel bool, effort string, setEffort bool) {
+func (n *Node) setCodexAppPick(id, model string, setModel bool, effort string, setEffort, dropEmptyEffort bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.modes == nil {
@@ -175,6 +179,8 @@ func (n *Node) setCodexAppPick(id, model string, setModel bool, effort string, s
 	}
 	if setEffort {
 		next.effort, next.hasEffort, next.effortAt = effort, true, now
+	} else if dropEmptyEffort && next.hasEffort && next.effort == "" {
+		next.hasEffort, next.effortAt = false, time.Time{}
 	}
 	m.App = &next
 	n.modes[id] = m
@@ -254,8 +260,10 @@ func (n *Node) setCodexDesktopSettings(ctx context.Context, id string, src codex
 		curModel = prev.model
 	}
 	curEffort := firstNonEmpty(m.effort, app.Effort)
+	clearedByPick := false
 	if prev != nil && prev.hasEffort && prev.effortAt.After(m.effortAt) {
 		curEffort = prev.effort
+		clearedByPick = prev.effort == ""
 	}
 	targetModel := cmp.Or(model, curModel)
 
@@ -273,7 +281,7 @@ func (n *Node) setCodexDesktopSettings(ctx context.Context, id string, src codex
 	} else if meta, known := n.codexAppModelMeta(src.home, model); known {
 		if len(meta.levels) == 0 {
 			clearPickedEffort = true
-		} else if curEffort != "" && !slices.Contains(meta.levels, curEffort) {
+		} else if clearedByPick || (curEffort != "" && !slices.Contains(meta.levels, curEffort)) {
 			sendEffort = reconcileCodexEffort(meta)
 			hasSendEffort = sendEffort != ""
 		}
@@ -331,10 +339,15 @@ func (n *Node) setCodexDesktopSettings(ctx context.Context, id string, src codex
 	if hasSendEffort && (read.Settings.ReasoningEffort == nil || *read.Settings.ReasoningEffort != sendEffort) {
 		return fmt.Errorf("思考强度可能没有改成：Codex App 读回的设置不是 %s", sendEffort)
 	}
-	if clearPickedEffort {
-		n.setCodexAppPick(id, model, model != "", "", true)
-	} else {
-		n.setCodexAppPick(id, model, model != "", sendEffort, hasSendEffort)
+	switch {
+	case clearPickedEffort:
+		n.setCodexAppPick(id, model, model != "", "", true, false)
+	case hasSendEffort:
+		n.setCodexAppPick(id, model, model != "", sendEffort, true, false)
+	case read.Settings.ReasoningEffort != nil && strings.TrimSpace(*read.Settings.ReasoningEffort) != "":
+		n.setCodexAppPick(id, model, model != "", strings.TrimSpace(*read.Settings.ReasoningEffort), true, false)
+	default:
+		n.setCodexAppPick(id, model, model != "", "", false, clearedByPick)
 	}
 	n.notifyCodex()
 	return nil

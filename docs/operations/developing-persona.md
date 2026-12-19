@@ -64,6 +64,13 @@ out of backups).
     seconds, thermal state and battery at start and end.
   - `app`, `page`, `thermal`, `power`, `battery`, `path`, `socket`, `request_error` (the first of each failing route and
     status in a minute).
+  - `hang` and `hang_end` (#28858): the main thread did not answer for a second or more (`DevHangRecorder`). Each `hang`
+    line is one sample of the main thread while it hangs (up to 8, every half second): `blocked_ms` so far, `sample`, the
+    screen (`page`) and `frames`, innermost first, each the binary's name, UUID and offset and the system's symbol where
+    it gives one (the app's own are stripped from a Release build: the binary, UUID and offset symbolicate them with the
+    build's dSYM). `hang_end` gives the whole hang's length. A watchdog kill's MetricKit report has one moment of the
+    main thread; several samples show what a loop goes through. Written at once, not batched: the system may kill the
+    app before the hang ends. Every build, while the switch is on; off, its thread does not exist.
 - **Errors** (`errors.jsonl`): the app's error reports (`ErrorReports`, uncaught exceptions with call stacks), kept here
   too while the switch is on; whether they also go to the hub's `error_reports` is unchanged.
 - **MetricKit** (`metrickit/`): daily `MXMetricPayload`s and `MXDiagnosticPayload`s (crashes, hangs, CPU and disk-write
@@ -77,8 +84,9 @@ Screens are named by the code: the tab (`assistant`, `agents`, `inbox`, `setting
 with `.devScreen(…)` (`chat`, `assistant-chat`, `screen`, `knowledge`).
 
 **Cost while on**: no timer in the background; in front one wakeup a minute rolls the summary. Counters live in memory
-behind a lock and lines are appended in batches on a utility queue (crash reports are written at once). While off, the
-hooks (`DevProbe`, `HubRedirects.finished`) are nil checks.
+behind a lock and lines are appended in batches on a utility queue (crash reports and hangs are written at once). The
+hang recorder's thread asks the main run loop for an answer every half second while the switch is on. While off, the
+hooks (`DevProbe`, `HubRedirects.finished`) are nil checks and the hang recorder has no thread.
 
 ## Connection tally (iOS)
 
@@ -164,7 +172,7 @@ first screen's budget. The recorder hooks `fetch`, `history`, `popstate`, `error
 the freeze watch itself and puts them back when the switch goes off; it imports nothing from the first screen's modules
 that they do not already export, so its route word list is a copy of `lib/error-reports.ts`'s (`dev-mode.test.ts` keeps
 them equal). A socket already open when the switch is turned on is counted from its next connection. The To-dos view's
-shadow (`web/src/features/todos/model/view-shadow.ts`, a chunk of its own) reads the triage through App's module: the
+shadow (`web/src/features/tasks/todo-view-shadow.ts`, a chunk of its own) reads the triage through App's module: the
 recorder can load before App, so importing `lib/todo-triage.ts` would move it out of App's chunk into one of its own.
 
 ## The desktop app (#9675)
@@ -235,8 +243,8 @@ Version** (`manifest.json`, `README.md`, always).
 ## Send to Agent
 
 The export page's first button. It builds the package and opens **Send To**, the targets of Forward To
-(`ForwardTargets`, the same rows `ForwardFixedRow` / `ForwardSessionRow`): Persona's main chat, the recent targets, each
-computer's live Agents, and search. Picking one opens that chat with the zip as a file card over its box, uploaded to the
+(`ForwardTargets`, the same rows `ForwardFixedRow` / `ForwardSessionRow`): Persona's main chat, then Persona's chats and the
+Agents in the order the app lists them elsewhere (#28723), and search. Picking one opens that chat with the zip as a file card over its box, uploaded to the
 computer the chat runs on as any picked file is (`ComposerAttachments.files`), and a note in the box ("Here are the Persona
 diagnostics from my device (since …). Please find out what is using the battery and what is failing.") unless the box
 already holds words. Nothing is sent until the owner sends it; the Agent reads the zip from that computer. Persona with no
@@ -277,9 +285,9 @@ Tests: `apple/PersonaTests/DevModeTests.swift`, `apple/PersonaTests/ConnectionTa
 
 `web/src/lib/dev-probe.ts` (the switch's key, the WebSocket wrap), `web/src/lib/dev-mode.ts` (recorder, store, hooks),
 `web/src/lib/dev-scrub.ts`, `web/src/lib/dev-package.ts`, `web/src/views/settings/DevModeSettings.tsx` (About Persona's
-rows), `web/src/views/settings/DevExportDialog.tsx` (export, Send To, Download), `web/src/features/todos/model/view-shadow.ts`
+rows), `web/src/views/settings/DevExportDialog.tsx` (export, Send To, Download), `web/src/features/tasks/todo-view-shadow.ts`
 (the To-dos view's shadow). Tests: `web/src/lib/dev-mode.test.ts`, `web/src/views/settings/DevModeSettings.test.tsx`,
-`web/src/features/todos/model/view-shadow.test.ts`.
+`web/src/features/tasks/todo-view-shadow.test.ts`.
 
 ## Code (Android)
 

@@ -4,7 +4,9 @@
 // dumpling (MochiFace) is drawn locally and also shows while a chosen package is not there. An older hub without /looks gets the packages
 // from /personas and the choice stays this browser's. The picker UI lives in PersonaPicker.tsx so it stays off the cold first screen.
 import { useEffect, useSyncExternalStore } from "react";
-import { api, ApiError, errorText, getToken } from "../../lib/api";
+import { api, ApiError, errorText } from "../../lib/api";
+import { signURL } from "../../lib/url-sign-reads";
+import { afterFirstMessages } from "../../lib/first-screen-gate";
 import {
   BUILTIN_PERSONA, isBuiltinPersona, localized, lookPackages, normalizePersonaChoice, personaFileURL,
   personaFiles, usablePersonas, withChosenReady, type LookCurrent, type LookView, type PersonaInfo, type PersonaState,
@@ -12,6 +14,7 @@ import {
 import { isResumed } from "../../lib/reconnect";
 import { onHubEvent } from "../../lib/store";
 import { PackagePersonaAvatar, PackagePersonaDot } from "./PersonaFaces";
+import { loadFaceBlob } from "./face-cache";
 import { personaAccent, setPersonaAccent } from "../../ui/look";
 import { currentLanguage, t } from "../../i18n";
 import { setLookIcon } from "../../lib/look-icon";
@@ -30,6 +33,7 @@ export interface PersonaStoreState {
 let ps: PersonaStoreState = { list: [], looks: null, loaded: false, error: "", chosen: readChosen() };
 const listeners = new Set<() => void>();
 let loading: Promise<void> | null = null;
+let firstReadScheduled = false;
 /** Whether the hub keeps the choice (it answered /looks): then choosing goes there. */
 let synced = false;
 /** Counts the choices made on this page and pushed from other devices: a list read that left before one keeps it. */
@@ -148,19 +152,25 @@ export function readPersonasAgain() {
   else again();
 }
 
-/** Every file of the package in the browser's cache before it is shown; false when one did not come. */
+/** Every file of the package in the in-memory blob cache before it is shown; false when one did not come. */
 function preload(p: PersonaInfo): Promise<boolean> {
-  const token = getToken();
   return Promise.all(
-    personaFiles(p.manifest).map(
-      (f) =>
-        new Promise<boolean>((done) => {
-          const img = new Image();
-          img.onload = () => done(true);
-          img.onerror = () => done(false);
-          img.src = personaFileURL(p, f, token);
-        }),
-    ),
+    personaFiles(p.manifest).map((f) => {
+      const url = personaFileURL(p, f);
+      return loadFaceBlob(url)
+        .then((blobURL) => blobURL ?? signURL(url))
+        .then(
+          (resolved) =>
+            new Promise<boolean>((done) => {
+              if (!resolved) return done(false);
+              const img = new Image();
+              img.onload = () => done(true);
+              img.onerror = () => done(false);
+              img.src = resolved;
+            }),
+        )
+        .catch(() => false);
+    }),
   ).then((all) => all.every(Boolean));
 }
 
@@ -238,7 +248,16 @@ export function usePersonaStore(): PersonaStoreState {
   // useRoster); the module-level state is its stable value.
   const s = useSyncExternalStore(subscribe, () => ps, () => ps);
   useEffect(() => {
-    if (!ps.loaded && !loading) void refreshPersonas();
+    if (ps.loaded || loading) return;
+    if (!isBuiltinPersona(ps.chosen)) {
+      void refreshPersonas();
+    } else if (!firstReadScheduled) {
+      // Built-in looks draw locally while the first messages load.
+      firstReadScheduled = true;
+      void afterFirstMessages().then(() => {
+        if (!ps.loaded && !loading) void refreshPersonas();
+      });
+    }
   }, []);
   return s;
 }

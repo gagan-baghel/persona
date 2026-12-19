@@ -20,7 +20,7 @@ vi.mock("../lib/agent-groups", async (load) => {
 });
 import { refresh, reset } from "../lib/store";
 import type { Machine, Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { SidebarRowHoverHost } from "./SidebarRowHover";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -159,6 +159,130 @@ describe("hovering sidebar rows", () => {
     // Moving onto the active row: fades out so CURRENT_ROW never double-composites with [data-glide]
     act(() => void activeRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: null })));
     expect(glide.style.opacity).toBe("0");
+
+    // Once the opacity fade ends, stale horizontal bounds are cleared so narrowing the sidebar never leaves a wide invisible span.
+    const fadeEnd = new Event("transitionend", { bubbles: true });
+    Object.defineProperty(fadeEnd, "propertyName", { value: "opacity" });
+    act(() => void glide.dispatchEvent(fadeEnd));
+    expect(glide.style.width).toBe("");
+    expect(glide.style.left).toBe("");
+    expect(scroller.className).toMatch(/\boverflow-x-hidden\b/);
+    expect(scroller.className).toMatch(/\boverflow-y-auto\b/);
+  });
+
+  it("clears glide on SubHeading, Section headings, and whitespace while keeping overlay row menu and 1px gap sweeps smooth (#22736)", async () => {
+    const pinnedLead: Session = { machine_id: "hub", session_id: "lead1", title: "Release lead", cwd: "/plans", status: "idle", assistant: true };
+    const withLeaders: Record<string, unknown> = {
+      ...answers,
+      "/api/v1/assistant": {
+        machine_id: "hub",
+        online: true,
+        main: "main",
+        leaders: ["lead1"],
+        conversations: [{ ...chat, session_id: "main", title: "Persona" }, pinnedLead, chat],
+      },
+    };
+    vi.stubGlobal("fetch", vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify(withLeaders[new URL(url, "http://x").pathname] ?? {}), { headers: { "Content-Type": "application/json" } }))));
+
+    await act(() => refresh());
+    act(() =>
+      root.render(
+        <Sidebar route={{ name: "session", mid: "mac", sid: "gone" }} onSearch={() => {}} onNewAgent={() => {}} />,
+      ),
+    );
+    await flush();
+
+    const list = host.querySelector<HTMLElement>("[data-sidebar-rows]")!;
+    const scroller = list.querySelector<HTMLElement>("[data-sidebar-scroller]")!;
+    const glide = list.querySelector<HTMLElement>("[data-glide]")!;
+    const pinnedRow = list.querySelector<HTMLAnchorElement>('a[href="/persona/lead1"]')!;
+    const allChats = list.querySelector<HTMLAnchorElement>('a[href="/history"]')!;
+    const agentRow = list.querySelector<HTMLAnchorElement>('a[href="/s/mac/s1"]')!;
+    const nextAgentRow = list.querySelector<HTMLAnchorElement>('a[href="/s/mac/s2"]')!;
+    const recentHeadingBtn = [...list.querySelectorAll<HTMLButtonElement>('[role="heading"][aria-level="3"] button')][0]!;
+    const sectionHeading = list.querySelector<HTMLElement>("[data-sidebar-group-heading] button")!;
+    const rowMenuBtn = agentRow.closest(".group\\/row")?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]');
+    expect(pinnedRow).toBeTruthy();
+    expect(allChats).toBeTruthy();
+    expect(recentHeadingBtn).toBeTruthy();
+    expect(sectionHeading).toBeTruthy();
+    expect(rowMenuBtn).toBeTruthy();
+
+    calls.sidebar = calls.agents = 0;
+
+    // Moving from a Pinned row onto SubHeading ("Recent >") clears [data-glide] with 0 re-renders.
+    act(() => void pinnedRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: null })));
+    expect(glide.style.opacity).toBe("1");
+    act(() => void recentHeadingBtn.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: pinnedRow })));
+    expect(glide.style.opacity).toBe("0");
+
+    // Moving from All chats up onto SubHeading ("Recent >") also clears [data-glide].
+    act(() => void allChats.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: null })));
+    expect(glide.style.opacity).toBe("1");
+    act(() => void recentHeadingBtn.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: allChats })));
+    expect(glide.style.opacity).toBe("0");
+    expect(calls.sidebar).toBe(0);
+    expect(calls.agents).toBe(0);
+
+    // Moving from a row onto a Section heading clears [data-glide].
+    act(() => void agentRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: null })));
+    expect(glide.style.opacity).toBe("1");
+    act(() => void sectionHeading.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: agentRow })));
+    expect(glide.style.opacity).toBe("0");
+
+    // Moving from a row onto bare scroller whitespace clears [data-glide].
+    act(() => void agentRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: null })));
+    expect(glide.style.opacity).toBe("1");
+    act(() => void scroller.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: agentRow })));
+    expect(glide.style.opacity).toBe("0");
+
+    // Moving from a row <a> onto its own overlay ⋯ menu button inside .group/row keeps [data-glide] visible on that row.
+    act(() => void agentRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: null })));
+    const rowTransform = glide.style.transform;
+    expect(glide.style.opacity).toBe("1");
+    act(() => void rowMenuBtn!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: agentRow })));
+    expect(glide.style.opacity).toBe("1");
+    expect(glide.style.transform).toBe(rowTransform);
+
+    // Crossing a 1px flex gap (gap-px) between adjacent rows stays smooth without blinking or snapping,
+    // cancels the grace timer when landing on another row's overlay sibling control, and fades out if the
+    // pointer rests on the gap past the brief grace delay.
+    const nextRowMenuBtn = nextAgentRow.closest(".group\\/row")?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]');
+    expect(nextRowMenuBtn).toBeTruthy();
+    const gapList = agentRow.closest<HTMLElement>(".gap-px");
+    if (gapList) {
+      vi.useFakeTimers();
+      try {
+        // Cross 1px gap directly onto the next row's overlay ⋯ button (no onMouseEnter on its <a>):
+        // must cancel the 40ms gap timer and keep [data-glide] visible on the next row.
+        act(() => void gapList.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: agentRow })));
+        expect(glide.style.opacity).toBe("1");
+        act(() => void nextRowMenuBtn!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: gapList })));
+        act(() => vi.advanceTimersByTime(45));
+        expect(glide.style.opacity).toBe("1");
+        expect(glide.style.transform).not.toBe(rowTransform);
+        expect(glide.style.transition).toContain("transform");
+
+        // Cross 1px gap back onto agentRow's <a> directly.
+        act(() => void gapList.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: nextAgentRow })));
+        expect(glide.style.opacity).toBe("1");
+        act(() => void agentRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: null })));
+        expect(glide.style.opacity).toBe("1");
+        expect(glide.style.transform).toBe(rowTransform);
+        expect(glide.style.transition).toContain("transform");
+
+        // Resting on the 1px gap past 40ms fades out [data-glide].
+        act(() => void gapList.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: agentRow })));
+        expect(glide.style.opacity).toBe("1");
+        act(() => vi.advanceTimersByTime(45));
+        expect(glide.style.opacity).toBe("0");
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+
+    expect(calls.sidebar).toBe(0);
+    expect(calls.agents).toBe(0);
   });
 
   it("opens and dismisses Persona and Agent cards without rendering either list", async () => {

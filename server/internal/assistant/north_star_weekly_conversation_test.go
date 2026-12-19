@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -7,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -16,7 +19,7 @@ func TestNorthStarWeeklyConversationNotFoundMarksUnknownWindows(t *testing.T) {
 	loc, err := time.LoadLocation("America/New_York")
 	mustDo(t, err)
 	reading := time.Date(2026, 11, 4, 12, 0, 0, 0, loc)
-	mustDo(t, database.PutSetting(ctx, northStarSinceKey, northStarSince{At: time.Date(2026, 11, 2, 0, 0, 0, 0, loc), Build: "fixture"}))
+	mustDo(t, database.PutSetting(ctx, northstar.RecordingStartKey, northstar.RecordingStart{At: time.Date(2026, 11, 2, 0, 0, 0, 0, loc), Build: "fixture"}))
 
 	weekly, err := northStarWeeklyCommand(ctx, database, hub, "2026-11-04", loc.String(), reading)
 	mustDo(t, err)
@@ -52,12 +55,12 @@ func TestNorthStarWeeklyConversationNotFoundMatchesSevenDailyReads(t *testing.T)
 	loc, err := time.LoadLocation("America/New_York")
 	mustDo(t, err)
 	now := time.Date(2026, 11, 4, 12, 0, 0, 0, loc)
-	mustDo(t, database.PutSetting(ctx, northStarSinceKey, northStarSince{At: time.Date(2026, 10, 1, 0, 0, 0, 0, loc), Build: "fixture"}))
+	mustDo(t, database.PutSetting(ctx, northstar.RecordingStartKey, northstar.RecordingStart{At: time.Date(2026, 10, 1, 0, 0, 0, 0, loc), Build: "fixture"}))
 	at := time.Date(2026, 11, 1, 1, 30, 0, 0, loc)
 	for _, event := range []db.WorkEvent{
-		{At: at, MachineID: "machine", SessionID: "main-chat", Kind: sendEvent, Detail: map[string]any{"op": "resume", "origin": originManager, "role": roleMain, "outcome": outcomeFailed, "reason": "conversation_not_found"}},
-		{At: at.Add(time.Minute), MachineID: "machine", SessionID: "dot-chat", Kind: sendEvent, Detail: map[string]any{"op": "resume", "origin": originManager, "role": roleDot, "outcome": outcomeFailed, "reason": "conversation_not_found"}},
-		{At: at.Add(2 * time.Minute), MachineID: "machine", SessionID: "main-chat", Kind: sendEvent, Detail: map[string]any{"op": "resume", "origin": originManager, "role": roleMain, "outcome": outcomeFailed, "reason": "timeout"}},
+		{At: at, MachineID: "machine", SessionID: "main-chat", Kind: northstar.SendEventKind, Detail: map[string]any{"op": "resume", "origin": northstar.OriginManager, "role": northstar.RoleMain, "outcome": northstar.OutcomeFailed, "reason": "conversation_not_found"}},
+		{At: at.Add(time.Minute), MachineID: "machine", SessionID: "dot-chat", Kind: northstar.SendEventKind, Detail: map[string]any{"op": "resume", "origin": northstar.OriginManager, "role": northstar.RoleDot, "outcome": northstar.OutcomeFailed, "reason": "conversation_not_found"}},
+		{At: at.Add(2 * time.Minute), MachineID: "machine", SessionID: "main-chat", Kind: northstar.SendEventKind, Detail: map[string]any{"op": "resume", "origin": northstar.OriginManager, "role": northstar.RoleMain, "outcome": northstar.OutcomeFailed, "reason": "timeout"}},
 	} {
 		mustDo(t, database.AddWorkEvent(ctx, event))
 	}
@@ -83,7 +86,7 @@ func TestNorthStarWeeklyConversationNotFoundMatchesSevenDailyReads(t *testing.T)
 
 	dailyTotal := 0
 	for day := 28; day <= 31; day++ {
-		ns, err := northStarCommand(ctx, database, hub, time.Date(2026, 10, day, 0, 0, 0, 0, loc).Format(time.DateOnly), "", loc.String(), now)
+		ns, err := northstar.CommandDay(ctx, database, hub, time.Date(2026, 10, day, 0, 0, 0, 0, loc).Format(time.DateOnly), "", loc.String(), now)
 		mustDo(t, err)
 		for _, failure := range ns.Availability.Failures {
 			if failure.Reason == "conversation_not_found" {
@@ -92,7 +95,7 @@ func TestNorthStarWeeklyConversationNotFoundMatchesSevenDailyReads(t *testing.T)
 		}
 	}
 	for day := 1; day <= 3; day++ {
-		ns, err := northStarCommand(ctx, database, hub, time.Date(2026, 11, day, 0, 0, 0, 0, loc).Format(time.DateOnly), "", loc.String(), now)
+		ns, err := northstar.CommandDay(ctx, database, hub, time.Date(2026, 11, day, 0, 0, 0, 0, loc).Format(time.DateOnly), "", loc.String(), now)
 		mustDo(t, err)
 		for _, failure := range ns.Availability.Failures {
 			if failure.Reason == "conversation_not_found" {
@@ -104,7 +107,7 @@ func TestNorthStarWeeklyConversationNotFoundMatchesSevenDailyReads(t *testing.T)
 		t.Fatalf("weekly total %v, seven daily reads %d", last, dailyTotal)
 	}
 
-	daily, err := northStarCommand(ctx, database, hub, "2026-11-01", "", loc.String(), now)
+	daily, err := northstar.CommandDay(ctx, database, hub, "2026-11-01", "", loc.String(), now)
 	mustDo(t, err)
 	encoded, err := json.Marshal(daily)
 	mustDo(t, err)

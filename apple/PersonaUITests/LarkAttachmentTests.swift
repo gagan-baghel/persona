@@ -281,7 +281,7 @@ final class LarkAttachmentFlowTests: XCTestCase {
             try await Task.sleep(for: .seconds(2))
             shot(app, "lark-photo-quote-sent")
         } else {
-            XCTAssertTrue(app.staticTexts["需要更新 Hub 上的飞书扩展，才能引用消息发送图片和文件"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["需要更新 Persona 服务器上的飞书扩展，才能引用消息发送图片和文件"].waitForExistence(timeout: 5))
             XCTAssertTrue(app.buttons["移除 照片.jpg"].exists, "the photo stays in the box")
             XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "标签栏的图标偏细")).firstMatch.exists,
                           "and so does the quote")

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -25,6 +27,7 @@ type shutdownOrderStore struct {
 	helloStoppedAtClose bool
 	saved               chan struct{}
 	saveOnce            sync.Once
+	eventLogFailure     func(context.Context) error
 }
 
 func newShutdownOrderStore() *shutdownOrderStore {
@@ -34,6 +37,10 @@ func newShutdownOrderStore() *shutdownOrderStore {
 }
 
 func (s *shutdownOrderStore) PutSetting(ctx context.Context, key string, value any) error {
+	if key == eventLogKey && s.eventLogFailure != nil {
+		s.record("event log attempted")
+		return s.eventLogFailure(ctx)
+	}
 	err := s.helloStore.PutSetting(ctx, key, value)
 	if key == clientAppsSetting && err == nil {
 		s.record("hello saved")
@@ -106,6 +113,54 @@ func TestHubCleanupDrainsHelloBeforeNodeJoinAndDatabaseClose(t *testing.T) {
 			t.Error("the database closed before the hello-writer shutdown step")
 		}
 	})
+}
+
+func TestControlledShutdownRequiresEventLogHandover(t *testing.T) {
+	t.Parallel()
+	writeFailed := errors.New("event log write failed")
+	for _, tc := range []struct {
+		name string
+		want error
+		fail func(context.Context) error
+	}{
+		{"write failure", writeFailed, func(context.Context) error { return writeFailed }},
+		{"shutdown deadline", context.DeadlineExceeded, func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newTestHub(t)
+				h.slot = &hubedge.Slot{} // The Edge owns rollback and needs a durable writer acknowledgement.
+				h.events = newEventLog()
+				h.shutdown = newShutdownBudget(h.cfg)
+				t.Cleanup(h.shutdown.close)
+				h.stopping.Store(true)
+				store := newShutdownOrderStore()
+				store.hub, store.eventLogFailure = h, tc.fail
+				h.store = store
+				journal, pending := prepareControlledAttempt(t, h.upd.dir)
+				before, err := journal.Inspect()
+				if err != nil {
+					t.Fatal(err)
+				}
+				h.upd.cutoverShutdown.Store(&pending)
+
+				stopped := h.closeDatabaseAfterWorkers(func() {}, store.CloseContext)
+				if got, _ := store.snapshot(); !slices.Equal(got, []string{"event log attempted", "database closed"}) {
+					t.Fatalf("shutdown steps = %v", got)
+				}
+				if err := h.upd.finishControlledShutdown(pending, stopped); !errors.Is(err, tc.want) {
+					t.Fatalf("controlled shutdown returned %v, want %v", err, tc.want)
+				}
+				status, err := journal.Inspect()
+				if err != nil || status.Phase() != before.Phase() {
+					t.Fatalf("failed handover changed the attempt to %s (%v)", status.Phase(), err)
+				}
+			})
+		})
+	}
 }
 
 type firstPhoneWriteGate struct {

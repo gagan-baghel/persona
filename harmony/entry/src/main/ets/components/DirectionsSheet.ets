@@ -9,47 +9,56 @@ import { Tokens } from '../design/Tokens';
 import {
   DIRECTION_FIRST_COUNT,
   directionActiveCount,
+  directionAttentionCount,
   DirectionAgentLine,
   directionDetailPath,
   DirectionDetailRead,
   directionDoneCount,
   DirectionFiledSession,
+  directionHasChildren,
   DirectionNode,
   DirectionStandingInfo,
   DirectionTaskNode,
   directionTaskStateLabelKey,
   directionTaskStateTone,
-  directionTreePath,
   flattenTaskAgents,
   isDirectionsRouteMissing,
   parseDirectionDetailResponse,
-  parseDirectionTreeResponse,
   resolveFiledSessionStanding,
   shownFiledSessions
 } from '../core/Directions';
+import type { AssistantLeaderInfo } from '../core/MultiComputerLaunch';
+import { indexLeaderMachines } from '../core/MultiComputerLaunch';
+import { effectiveConversationPins, matchesConversationPin } from '../core/ConversationPins';
+import { assistantChatState } from '../models/AssistantRecentChats';
 import { ClientModel } from '../models/ClientModel';
+import { DirectionTreeModel } from '../models/DirectionTreeModel';
+import { BoundRow, reconcileBoundRows } from '../models/RowBinding';
 import { ResourceRow, Wire } from '../models/Wire';
 import { HttpFailure } from '../platform/HubTransport';
 import { Haptics } from '../platform/Haptics';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
+import { DirectionBranchContents, DirectionBranchStatus } from './DirectionBranch';
+import { DisclosureChevron } from './Disclosure';
 import { NeedsYouPulseDot, WorkingArcSpinner } from './StatusMotionMarks';
 
 @ComponentV2
 export struct DirectionsSheet {
   @Require @Param model: ClientModel;
+  @Require @Param treeModel: DirectionTreeModel;
   @Param initialDirectionId: string = '';
   @Param backRevision: number = 0;
   @Event onCanStepBackChange: (canStepBack: boolean) => void = () => {};
   @Event onOpenSession: (row: ResourceRow) => void = () => {};
+  @Event onOpenTask: (taskId: string, title: string) => void = () => {};
   @Event onClose: () => void = () => {};
 
   @Local private env: NativeEnvironment = nativeEnvironment;
-  @Local private supported: boolean = true;
-  @Local private loading: boolean = false;
   @Local private pullRefreshing: boolean = false;
   @Local private pressedDirId: string = '';
-  @Local private loadError: string = '';
-  @Local private directions: DirectionNode[] = [];
+  @Local private directionRows: BoundRow<DirectionNode>[] = [];
+  @Local private openedHomes: string[] = [];
+  @Local private leaderMachines: Record<string, string> = {};
   @Local private selectedId: string = '';
 
   // Direction Detail state
@@ -62,13 +71,18 @@ export struct DirectionsSheet {
   @Local private openTasks: string[] = [];
 
   private mounted: boolean = false;
-  private treeRevision: number = 0;
+  private treeOwner: ClientModel | undefined = undefined;
+  private treeScope: string = '';
+  private initialOpened: boolean = false;
+  private leadersRevision: number = 0;
   private detailRevision: number = 0;
 
   aboutToAppear(): void {
     this.mounted = true;
     this.onCanStepBackChange(!!this.selectedId);
-    void this.loadTree();
+    this.syncTreeRows();
+    void this.loadLeaders();
+    void this.treeModel.refreshDirectionTree();
   }
 
   @Monitor('selectedId')
@@ -83,59 +97,113 @@ export struct DirectionsSheet {
 
   aboutToDisappear(): void {
     this.mounted = false;
-    this.treeRevision++;
+    this.leadersRevision++;
     this.detailRevision++;
   }
 
   @Monitor('model', 'model.connected', 'model.profile')
   onModelChanged(): void {
-    void this.loadTree();
+    this.leaderMachines = {};
+    this.syncTreeRows();
+    void this.loadLeaders();
+    void this.treeModel.refreshDirectionTree();
+  }
+
+  @Computed get showsConversationHomes(): boolean {
+    return this.treeModel.sidebarConversationTreesEnabled() && this.treeModel.directionTreeConversationHomes;
   }
 
   @Computed get activeDirection(): DirectionNode | undefined {
-    return this.directions.find((d: DirectionNode) => d.id === this.selectedId);
+    return this.treeModel.directionTree.directions.find((d: DirectionNode) => d.id === this.selectedId);
   }
 
-  private async loadTree(): Promise<void> {
+  @Computed get conversationHomeIds(): Set<string> {
+    return new Set<string>(this.treeModel.directionTree.conversations.map((node: DirectionNode) => node.id));
+  }
+
+  @Computed get chatsById(): Map<string, ResourceRow> {
+    const chats = new Map<string, ResourceRow>();
+    for (const row of this.model.conversations) {
+      if ((!row.group || row.group === this.model.profile.id) &&
+          (!row.manager || row.manager === this.model.profile.manager)) {
+        chats.set(row.session || row.id, row);
+      }
+    }
+    return chats;
+  }
+
+  @Monitor('treeModel', 'treeModel.directionTree', 'showsConversationHomes')
+  syncTreeRows(): void {
+    const scope = this.model.scope();
+    if (this.treeOwner !== this.model || this.treeScope !== scope) {
+      this.selectedId = '';
+      this.openedHomes = [];
+      this.initialOpened = false;
+      this.leaderMachines = {};
+      this.detailRevision++;
+    }
+    const tree = this.treeModel.directionTree;
+    const rows = this.showsConversationHomes ? tree.directions.concat(tree.conversations) : tree.directions;
+    this.directionRows = reconcileBoundRows(this.directionRows, rows, (node: DirectionNode) => node.id,
+      this.treeOwner, this.model, this.treeScope, scope);
+    this.treeOwner = this.model;
+    this.treeScope = scope;
+    if (!this.showsConversationHomes) this.openedHomes = [];
+    if (this.showsConversationHomes && this.activeDirection?.secretary) {
+      this.detailRevision++;
+      this.selectedId = '';
+    }
+    if (this.mounted && this.initialDirectionId && !this.initialOpened &&
+        rows.some((d: DirectionNode) => d.id === this.initialDirectionId)) {
+      this.initialOpened = true;
+      this.selectHome(this.initialDirectionId);
+    }
+  }
+
+  private async loadLeaders(): Promise<void> {
     const owner = this.model;
-    const rev = ++this.treeRevision;
-    if (!owner.connected && !owner.demo) {
-      this.loading = false;
-      this.loadError = tr('offline');
-      return;
-    }
-    if (!owner.repo().isDefaultManager()) {
-      this.supported = false;
-      this.directions = [];
-      this.loading = false;
-      return;
-    }
+    const rev = ++this.leadersRevision;
+    if (!owner.connected && !owner.demo) return;
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
-    this.loading = true;
-    this.loadError = '';
     try {
-      const res = await owner.repo().call(directionTreePath());
-      if (!this.mounted || rev !== this.treeRevision || owner !== this.model || !owner.owns(generation, scope)) return;
-      this.supported = true;
-      this.directions = parseDirectionTreeResponse(res).directions;
-      if (this.initialDirectionId && !this.selectedId && this.directions.some((d: DirectionNode) => d.id === this.initialDirectionId)) {
-        this.openDirection(this.initialDirectionId);
+      if (!owner.repo().isDefaultManager()) return;
+      const leaders: AssistantLeaderInfo[] = await owner.fetchAssistantLeaders();
+      if (this.mounted && rev === this.leadersRevision && owner === this.model && owner.owns(generation, scope)) {
+        this.leaderMachines = indexLeaderMachines(leaders);
       }
-    } catch (err) {
-      if (!this.mounted || rev !== this.treeRevision || owner !== this.model || !owner.owns(generation, scope)) return;
-      const status = err instanceof HttpFailure ? err.status : 0;
-      const code = err instanceof HttpFailure ? err.code : '';
-      if (isDirectionsRouteMissing(status, code)) {
-        this.supported = false;
-        this.directions = [];
-        return;
-      }
-      this.loadError = trError((err as Error).message || 'failed');
-    } finally {
-      if (this.mounted && rev === this.treeRevision && owner === this.model && owner.owns(generation, scope)) {
-        this.loading = false;
-      }
+    } catch (_) { /* The tree itself still provides names and external machine IDs. */ }
+  }
+
+  private inlineHome(dir: DirectionNode): boolean {
+    return this.showsConversationHomes && (dir.secretary || this.conversationHomeIds.has(dir.id));
+  }
+
+  private homeChat(dir: DirectionNode): ResourceRow | undefined {
+    return dir.secretary ? this.model.mainActivityRow() : this.chatsById.get(dir.id);
+  }
+
+  private homeRunning(dir: DirectionNode): boolean {
+    const chat = this.homeChat(dir);
+    const state = chat ? assistantChatState(chat) : '';
+    return state === 'working' || state === 'running';
+  }
+
+  private homeAttention(dir: DirectionNode): number {
+    const chat = this.homeChat(dir);
+    return Math.max(directionAttentionCount(dir), chat ? Wire.number(chat.data(), 'pending_interactions') : 0);
+  }
+
+  private selectHome(id: string): void {
+    const dir = this.directionRows.find((row: BoundRow<DirectionNode>) => row.value.id === id)?.value;
+    if (!dir || this.treeOwner !== this.model || this.treeScope !== this.model.scope()) return;
+    if (!this.inlineHome(dir)) {
+      this.openDirection(id);
+    } else if (directionHasChildren(dir)) {
+      Haptics.selection();
+      this.openedHomes = this.openedHomes.includes(id)
+        ? this.openedHomes.filter((open: string) => open !== id)
+        : this.openedHomes.concat([id]);
     }
   }
 
@@ -171,8 +239,7 @@ export struct DirectionsSheet {
         return;
       }
       if (isDirectionsRouteMissing(status, code)) {
-        this.supported = false;
-        this.selectedId = '';
+        this.detailError = tr('directions_unsupported_message');
         return;
       }
       this.detailError = trError((err as Error).message || 'failed');
@@ -191,9 +258,10 @@ export struct DirectionsSheet {
   }
 
   private openSessionTarget(machineId: string, sessionId: string, title: string, fallbackKind: string = 'session'): void {
-    if (!sessionId) return;
-    const pool = this.model.directorySessions.concat(this.model.sessions).concat(this.model.conversations);
+    if (!sessionId || this.treeOwner !== this.model || this.treeScope !== this.model.scope()) return;
+    const pool = this.model.conversations.concat(this.model.directorySessions).concat(this.model.sessions);
     const existing = pool.find((r: ResourceRow) =>
+      (!r.group || r.group === this.model.profile.id) && (!r.manager || r.manager === this.model.profile.manager) &&
       (!machineId || r.machine === machineId) && (r.session || r.id) === sessionId
     );
     if (existing) {
@@ -224,11 +292,8 @@ export struct DirectionsSheet {
     return row ? (row.state || Wire.text(row.data(), 'status')) : '';
   }
 
-  private dotColor(standing: DirectionStandingInfo): ResourceColor {
-    if (standing.tone === 'needs') return Colors.needs;
-    if (standing.tone === 'working') return Colors.working;
-    if (standing.tone === 'unread') return Colors.unread;
-    return Colors.secondary;
+  private directionMachineId(dir: DirectionNode): string {
+    return dir.machine_id || this.leaderMachines[dir.id] || '';
   }
 
   @Builder liveStatusDot(kind: string, tone: 'needs' | 'working' | 'unread' | 'neutral') {
@@ -252,16 +317,18 @@ export struct DirectionsSheet {
       .backgroundColor(Colors.control)
 
       Text(title)
-        .fontSize(Tokens.typeHeading)
-        .maxFontScale(Tokens.interfaceFontMaxScale)
+        .fontSize(Tokens.typeSize('cardTitle', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('cardTitle'))
+        .maxFontScale(Tokens.typeMaxScale('cardTitle'))
         .fontWeight(600)
         .fontColor(Colors.ink)
         .textAlign(TextAlign.Center)
 
       if (message) {
         Text(message)
-          .fontSize(Tokens.typeSecondary)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+          .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
           .fontColor(Colors.secondary)
           .textAlign(TextAlign.Center)
           .constraintSize({ maxWidth: 320 })
@@ -270,7 +337,9 @@ export struct DirectionsSheet {
       if (showRetry) {
         Button(tr('retry'), { type: ButtonType.Capsule })
           .constraintSize({ minWidth: 96, minHeight: Tokens.controlBar })
-          .fontSize(Tokens.typeSecondary)
+          .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+          .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
           .fontWeight(FontWeight.Medium)
           .fontColor(Colors.link)
           .backgroundColor(Colors.needsWash)
@@ -279,7 +348,7 @@ export struct DirectionsSheet {
             if (this.selectedId) {
               void this.loadDirectionDetail(this.selectedId);
             } else {
-              void this.loadTree();
+              void this.treeModel.refreshDirectionTree();
             }
           })
           .id('directions.retry')
@@ -293,8 +362,138 @@ export struct DirectionsSheet {
     .id(identity)
   }
 
+  private homeTitle(dir: DirectionNode): string {
+    if (dir.secretary) return tr(this.inlineHome(dir) ? 'main_chat' : 'directions_secretary');
+    return dir.name || tr('phone_new_chat_title');
+  }
+
+  @Builder private homeRow(binding: BoundRow<DirectionNode>) {
+    Column() {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: Tokens.spaceM }) {
+          Stack({ alignContent: Alignment.Center }) {
+            if (binding.value.running && !this.inlineHome(binding.value)) {
+              WorkingArcSpinner({ diameter: 20, tint: Colors.working, surface: Color.Transparent, showCoreDot: true })
+            } else {
+              SymbolGlyph(this.inlineHome(binding.value) ? Symbols.persona : $r('sys.symbol.pin'))
+                .fontSize('20vp').fontColor([Colors.link])
+            }
+          }
+          .width(Tokens.avatar)
+          .height(Tokens.avatar)
+          .borderRadius(Tokens.radiusControl)
+          .backgroundColor(binding.value.running && !this.inlineHome(binding.value) ? Colors.workingWash : Colors.needsWash)
+          .flexShrink(0)
+
+          Column({ space: Tokens.spaceSm }) {
+            Text(this.homeTitle(binding.value))
+              .fontSize(Tokens.typeSize('cardTitle', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('cardTitle'))
+              .maxFontScale(Tokens.typeMaxScale('cardTitle'))
+              .lineHeight(Tokens.typeLineHeightVp('cardTitle', this.env.fontScale, this.env.isCompactSlab))
+              .fontWeight(600)
+              .fontColor(Colors.ink)
+              .maxLines(this.env.fontScale >= 1.25 ? 2 : 1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+            if (!this.inlineHome(binding.value) && (binding.value.counts.needs_you > 0 ||
+                directionActiveCount(binding.value) > 0 || directionDoneCount(binding.value) > 0 ||
+                !!this.directionMachineId(binding.value))) {
+              Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center,
+                space: { main: LengthMetrics.vp(Tokens.spaceSm), cross: LengthMetrics.vp(Tokens.spaceSm) } }) {
+                if (this.directionMachineId(binding.value)) {
+                  PersonaStatusPill({
+                    tone: 'neutral',
+                    label: tr('launch_computer_leader_on').replace('{name}', this.model.machineName(this.directionMachineId(binding.value)))
+                  })
+                }
+                if (binding.value.counts.needs_you > 0) {
+                  PersonaStatusPill({
+                    tone: 'needs',
+                    label: binding.value.counts.needs_you === 1
+                      ? tr('directions_count_needs_you_one')
+                      : tr('directions_count_needs_you').replace('{count}', String(binding.value.counts.needs_you)),
+                    showDot: true
+                  })
+                }
+                if (directionActiveCount(binding.value) > 0) {
+                  PersonaStatusPill({
+                    tone: 'working',
+                    label: tr('directions_count_active').replace('{count}', String(directionActiveCount(binding.value)))
+                  })
+                }
+                if (directionDoneCount(binding.value) > 0) {
+                  PersonaStatusPill({
+                    tone: 'neutral',
+                    label: tr('directions_count_done').replace('{count}', String(directionDoneCount(binding.value)))
+                  })
+                }
+              }
+            }
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          if (this.inlineHome(binding.value)) {
+            DirectionBranchStatus({
+              node: binding.value,
+              running: this.homeRunning(binding.value),
+              attentionCount: this.homeAttention(binding.value)
+            })
+            if (directionHasChildren(binding.value)) {
+              DisclosureChevron({ open: this.openedHomes.includes(binding.value.id), tint: Colors.secondary })
+            }
+          } else {
+            SymbolGlyph(Symbols.expand).fontSize('12vp').fontColor([Colors.secondary]).opacity(0.65)
+          }
+        }
+        .width('100%')
+        .constraintSize({ minHeight: Tokens.controlTouch })
+        .padding({ left: Tokens.spaceL, right: Tokens.spaceL, top: Tokens.spaceM, bottom: Tokens.spaceM })
+        .alignItems(VerticalAlign.Center)
+      }
+      .width('100%')
+      .padding(0)
+      .enabled(!this.inlineHome(binding.value) || directionHasChildren(binding.value))
+      .backgroundColor(this.pressedDirId === binding.value.id ? Colors.pressOverlay : Colors.sheetCard)
+      .borderRadius(PhoneStyle.cardRadius)
+      .border({
+        width: PhoneStyle.surfaceEdgeWidth(0.5),
+        color: PhoneStyle.cardBorder(this.env.dark),
+        radius: PhoneStyle.cardRadius
+      })
+      .shadow(PhoneStyle.cardElevation(this.env.dark))
+      .accessibilityStateDescription(this.inlineHome(binding.value) && directionHasChildren(binding.value)
+        ? tr(this.openedHomes.includes(binding.value.id) ? 'work_expanded' : 'work_collapsed') : '')
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Down) this.pressedDirId = binding.value.id;
+        else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+          if (this.pressedDirId === binding.value.id) this.pressedDirId = '';
+        }
+      })
+      .onClick(() => this.selectHome(binding.value.id))
+      .id('directions.row.' + binding.value.id)
+
+      if (this.inlineHome(binding.value) && this.openedHomes.includes(binding.value.id)) {
+        DirectionBranchContents({
+          node: binding.value,
+          singleAgentShortcut: !binding.value.secretary,
+          onOpenSession: (machineId: string, sessionId: string, title: string, assistant: boolean) =>
+            this.openSessionTarget(machineId, sessionId, title, assistant ? 'conversation' : 'session'),
+          onOpenTask: (taskId: string, title: string) => {
+            if (this.treeOwner !== this.model || this.treeScope !== this.model.scope()) return;
+            this.onClose();
+            this.onOpenTask(taskId, title);
+          }
+        })
+        .margin({ left: Tokens.spaceL, right: Tokens.spaceL })
+      }
+    }
+    .width('100%')
+  }
+
   @Builder treeContent() {
-    if (this.loading && this.directions.length === 0) {
+    if (this.directionRows.length === 0 && this.treeModel.directionTreeStatus === 'loading') {
       Column() {
         LoadingProgress().width(32).height(32).color(Colors.link)
       }
@@ -302,22 +501,23 @@ export struct DirectionsSheet {
       .layoutWeight(1)
       .justifyContent(FlexAlign.Center)
       .alignItems(HorizontalAlign.Center)
-    } else if (!this.supported) {
+    } else if (this.treeModel.directionTreeStatus === 'unsupported') {
       this.emptyState(
         $r('sys.symbol.pin'),
         tr('directions_unsupported_title'),
         tr('directions_unsupported_message'),
         'directions.unsupported'
       )
-    } else if (this.loadError && this.directions.length === 0) {
+    } else if (this.directionRows.length === 0 &&
+        (this.treeModel.directionTreeStatus === 'error' || (!this.model.connected && !this.model.demo))) {
       this.emptyState(
         $r('sys.symbol.exclamationmark_triangle_fill'),
         tr('directions_failed_title'),
-        this.loadError,
+        trError(this.treeModel.directionTreeError || 'offline'),
         'directions.failed',
         true
       )
-    } else if (this.directions.length === 0) {
+    } else if (this.directionRows.length === 0) {
       this.emptyState(
         $r('sys.symbol.pin'),
         tr('directions_empty_title'),
@@ -326,90 +526,22 @@ export struct DirectionsSheet {
       )
     } else {
       Refresh({ refreshing: $$this.pullRefreshing }) {
-      List({ space: Tokens.spaceS }) {
-        ForEach(this.directions, (dir: DirectionNode) => {
-          ListItem() {
-            Button({ type: ButtonType.Normal }) {
-              Row({ space: Tokens.spaceM }) {
-                Stack({ alignContent: Alignment.Center }) {
-                  if (dir.running) {
-                    WorkingArcSpinner({ diameter: 16, tint: Colors.working, surface: Color.Transparent, showCoreDot: true })
-                  } else {
-                    SymbolGlyph($r('sys.symbol.pin')).fontSize('18vp').fontColor([Colors.link])
-                  }
-                }
-                .width(Tokens.controlBar)
-                .height(Tokens.controlBar)
-                .borderRadius(Tokens.radiusControl)
-                .backgroundColor(dir.running ? Colors.workingWash : Colors.needsWash)
-                .flexShrink(0)
-
-                Column({ space: Tokens.spaceXs }) {
-                  Text(dir.secretary ? tr('directions_secretary') : (dir.name || dir.id))
-                    .fontSize(Tokens.typeBody)
-                    .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeBody))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(Colors.ink)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-                  Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(Tokens.spaceXs), cross: LengthMetrics.vp(Tokens.spaceXs) } }) {
-                    if (dir.counts.needs_you > 0) {
-                      PersonaStatusPill({
-                        tone: 'needs',
-                        label: dir.counts.needs_you === 1
-                          ? tr('directions_count_needs_you_one')
-                          : tr('directions_count_needs_you').replace('{count}', String(dir.counts.needs_you)),
-                        showDot: true
-                      })
-                    }
-                    PersonaStatusPill({
-                      tone: 'working',
-                      label: tr('directions_count_active').replace('{count}', String(directionActiveCount(dir)))
-                    })
-                    PersonaStatusPill({
-                      tone: 'neutral',
-                      label: tr('directions_count_done').replace('{count}', String(directionDoneCount(dir)))
-                    })
-                  }
-                }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start)
-
-                SymbolGlyph(Symbols.expand).fontSize('12vp').fontColor([Colors.tertiary])
-              }
-              .width('100%')
-              .constraintSize({ minHeight: Tokens.controlTouch })
-              .padding({ left: Tokens.spaceL, right: Tokens.spaceL, top: Tokens.spaceM, bottom: Tokens.spaceM })
-              .alignItems(VerticalAlign.Center)
+        List({ space: Tokens.spaceS }) {
+          ForEach(this.directionRows, (binding: BoundRow<DirectionNode>) => {
+            ListItem() {
+              this.homeRow(binding)
             }
-            .width('100%')
-            .padding(0)
-            .backgroundColor(this.pressedDirId === dir.id ? Colors.pressOverlay : Colors.sheetCard)
-            .borderRadius(PhoneStyle.cardRadius)
-            .border({
-              width: PhoneStyle.surfaceEdgeWidth(0.5),
-              color: PhoneStyle.cardBorder(this.env.dark),
-              radius: PhoneStyle.cardRadius
-            })
-            .shadow(PhoneStyle.cardElevation(this.env.dark))
-            .onTouch((event: TouchEvent) => {
-              if (event.type === TouchType.Down) this.pressedDirId = dir.id;
-              else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
-                if (this.pressedDirId === dir.id) this.pressedDirId = '';
-              }
-            })
-            .onClick(() => this.openDirection(dir.id))
-            .id('directions.row.' + dir.id)
-          }
-        }, (dir: DirectionNode) => dir.id + ':' + String(dir.running) + ':' + String(dir.tasks.length))
+          }, (binding: BoundRow<DirectionNode>) => binding.key)
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ left: Tokens.spaceL, right: Tokens.spaceL, top: Tokens.spaceM, bottom: Tokens.spaceL })
       }
+      .layoutWeight(1)
       .width('100%')
-      .height('100%')
-      .padding({ left: Tokens.spaceL, right: Tokens.spaceL, top: Tokens.spaceM, bottom: Tokens.spaceL })
-      }.layoutWeight(1).width('100%').onRefreshing(() => {
+      .onRefreshing(() => {
         this.pullRefreshing = true;
-        this.loadTree().finally(() => { this.pullRefreshing = false; });
+        this.treeModel.refreshDirectionTree().finally(() => { this.pullRefreshing = false; });
       })
     }
   }
@@ -445,7 +577,9 @@ export struct DirectionsSheet {
             Row({ space: Tokens.spaceS }) {
               SymbolGlyph($r('sys.symbol.info_circle')).fontSize('16vp').fontColor([Colors.secondary])
               Text(tr('directions_ended_banner'))
-                .fontSize(Tokens.typeCaption)
+                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
                 .fontColor(Colors.secondary)
                 .layoutWeight(1)
             }
@@ -468,18 +602,40 @@ export struct DirectionsSheet {
                   Column({ space: 0 }) {
                     Button({ type: ButtonType.Normal }) {
                       Row({ space: Tokens.spaceS }) {
-                        Text(task.title || tr('directions_untitled_todo'))
-                          .fontSize(Tokens.typeSecondary)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(Colors.ink)
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        if (this.env.fontScale >= 1.35) {
+                          Column({ space: Tokens.spaceXs }) {
+                            Text(task.title || tr('directions_untitled_todo'))
+                              .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+                              .minFontScale(Tokens.typeMinScale('bodyUi'))
+                              .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+                              .fontWeight(600)
+                              .fontColor(Colors.ink)
+                              .maxLines(2)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                              .width('100%')
+                            PersonaStatusPill({
+                              tone: directionTaskStateTone(task.state) as PersonaStatusTone,
+                              label: tr(directionTaskStateLabelKey(task.state))
+                            })
+                          }
                           .layoutWeight(1)
+                          .alignItems(HorizontalAlign.Start)
+                        } else {
+                          Text(task.title || tr('directions_untitled_todo'))
+                            .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+                            .minFontScale(Tokens.typeMinScale('bodyUi'))
+                            .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+                            .fontWeight(600)
+                            .fontColor(Colors.ink)
+                            .maxLines(this.env.fontScale >= 1.25 ? 2 : 1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .layoutWeight(1)
 
-                        PersonaStatusPill({
-                          tone: directionTaskStateTone(task.state) as PersonaStatusTone,
-                          label: tr(directionTaskStateLabelKey(task.state))
-                        })
+                          PersonaStatusPill({
+                            tone: directionTaskStateTone(task.state) as PersonaStatusTone,
+                            label: tr(directionTaskStateLabelKey(task.state))
+                          })
+                        }
 
                         if (task.agents.length > 0) {
                           SymbolGlyph(this.openTasks.includes(task.id) ? Symbols.down : Symbols.expand)
@@ -505,9 +661,11 @@ export struct DirectionsSheet {
                           Row({ space: Tokens.spaceS }) {
                             this.liveStatusDot(line.node.state, line.node.state === 'needs_you' ? 'needs' : line.node.state === 'working' ? 'working' : 'neutral')
                             Text(line.node.title || line.node.agent || tr('agent_untitled'))
-                              .fontSize(Tokens.typeSecondary)
+                              .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+                              .minFontScale(Tokens.typeMinScale('secondary'))
+                              .maxFontScale(Tokens.typeMaxScale('secondary'))
                               .fontColor(Colors.ink)
-                              .maxLines(1)
+                              .maxLines(this.env.fontScale >= 1.25 ? 2 : 1)
                               .textOverflow({ overflow: TextOverflow.Ellipsis })
                               .layoutWeight(1)
                             SymbolGlyph(Symbols.expand).fontSize('12vp').fontColor([Colors.tertiary])
@@ -515,7 +673,7 @@ export struct DirectionsSheet {
                           .width('100%')
                           .constraintSize({ minHeight: Tokens.controlBar })
                           .padding({
-                            left: Tokens.spaceL + (line.depth + 1) * Tokens.spaceL,
+                            left: Tokens.spaceL + (Math.min(line.depth, 3) + 1) * Tokens.spaceL,
                             right: Tokens.spaceL,
                             top: Tokens.spaceXs,
                             bottom: Tokens.spaceXs
@@ -548,9 +706,8 @@ export struct DirectionsSheet {
           Column({ space: Tokens.spaceXs }) {
             Row() {
               PersonaSectionLabel({
-                text: this.detail && this.detail.sessions.length > 0
-                  ? tr('directions_added_here_title') + ' · ' + String(this.detail.sessions.length)
-                  : tr('directions_added_here_title')
+                text: tr('directions_added_here_title'),
+                trailing: this.detail && this.detail.sessions.length > 0 ? String(this.detail.sessions.length) : ''
               }).layoutWeight(1)
 
               if (this.detail && this.detail.sessions.length > 0) {
@@ -558,7 +715,10 @@ export struct DirectionsSheet {
                   .buttonStyle(ButtonStyleMode.TEXTUAL)
                   .constraintSize({ minWidth: Tokens.controlBar, minHeight: Tokens.controlBar })
                   .padding({ left: Tokens.spaceS, right: Tokens.spaceXs })
-                  .fontSize(Tokens.typeCaption)
+                  .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontWeight(600)
                   .fontColor(Colors.link)
                   .backgroundColor(Color.Transparent)
                   .responseRegion(ButtonStyles.touchRegion(Tokens.controlBar))
@@ -588,12 +748,17 @@ export struct DirectionsSheet {
               } else if (this.detailError && !this.detail) {
                 Row({ space: Tokens.spaceS }) {
                   Text(this.detailError)
-                    .fontSize(Tokens.typeSecondary)
+                    .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('secondary'))
+                    .maxFontScale(Tokens.typeMaxScale('secondary'))
                     .fontColor(Colors.danger)
                     .layoutWeight(1)
                   Button(tr('retry'), { type: ButtonType.Normal })
                     .buttonStyle(ButtonStyleMode.TEXTUAL)
                     .constraintSize({ minWidth: Tokens.controlBar, minHeight: Tokens.controlBar })
+                    .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+                    .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
                     .fontColor(Colors.link)
                     .onClick(() => { void this.loadDirectionDetail(this.selectedId); })
                 }
@@ -601,13 +766,17 @@ export struct DirectionsSheet {
                 .padding(Tokens.spaceL)
               } else if (this.detail?.sessions_unavailable) {
                 Text(tr('directions_sessions_unavailable'))
-                  .fontSize(Tokens.typeSecondary)
+                  .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('secondary'))
+                  .maxFontScale(Tokens.typeMaxScale('secondary'))
                   .fontColor(Colors.secondary)
                   .width('100%')
                   .padding(Tokens.spaceL)
               } else if (!this.detail || this.detail.sessions.length === 0) {
                 Text(tr('directions_filed_empty'))
-                  .fontSize(Tokens.typeSecondary)
+                  .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('secondary'))
+                  .maxFontScale(Tokens.typeMaxScale('secondary'))
                   .fontColor(Colors.secondary)
                   .width('100%')
                   .padding(Tokens.spaceL)
@@ -623,17 +792,21 @@ export struct DirectionsSheet {
 
                 if (!this.foldedFiled && this.detail.sessions.length > DIRECTION_FIRST_COUNT) {
                   Divider().strokeWidth(Tokens.divider).color(Colors.divider).margin({ left: Tokens.spaceL })
-                  Button(
-                    this.showsAllFiled
-                      ? tr('directions_show_first').replace('{count}', String(DIRECTION_FIRST_COUNT))
-                      : tr('directions_show_all').replace('{count}', String(this.detail.sessions.length)),
-                    { type: ButtonType.Normal }
-                  )
+                  Button({ type: ButtonType.Normal }) {
+                    Text(
+                      this.showsAllFiled
+                        ? tr('directions_show_first').replace('{count}', String(DIRECTION_FIRST_COUNT))
+                        : tr('directions_show_all').replace('{count}', String(this.detail.sessions.length))
+                    )
+                      .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+                      .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+                      .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+                      .fontFeature(Tokens.tabularNumerals)
+                      .fontColor(Colors.link)
+                  }
                     .buttonStyle(ButtonStyleMode.TEXTUAL)
                     .width('100%')
                     .constraintSize({ minHeight: Tokens.controlBar })
-                    .fontSize(Tokens.typeSecondary)
-                    .fontColor(Colors.link)
                     .backgroundColor(Color.Transparent)
                     .onClick(() => {
                       Haptics.selection();
@@ -665,6 +838,10 @@ export struct DirectionsSheet {
     }
   }
 
+  private isFiledSessionPinned(filed: DirectionFiledSession): boolean {
+    return matchesConversationPin(effectiveConversationPins(Wire.parse(this.model.sidebarConfig)), filed.session_id, filed.machine_id);
+  }
+
   @Builder filedSessionRow(filed: DirectionFiledSession) {
     this.filedSessionRowContent(filed, resolveFiledSessionStanding(filed, this.liveStateFor(filed.machine_id, filed.session_id)))
   }
@@ -674,28 +851,61 @@ export struct DirectionsSheet {
       Row({ space: Tokens.spaceM }) {
         this.liveStatusDot(standing.kind, standing.tone)
         Column({ space: Tokens.spaceXxs }) {
-          Row({ space: Tokens.spaceS }) {
+          if (this.env.fontScale >= 1.35) {
             Text(filed.title || tr('agent_untitled'))
-              .fontSize(Tokens.typeBody)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeBody))
+              .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('secondary'))
+              .maxFontScale(Tokens.typeMaxScale('secondary'))
               .fontWeight(FontWeight.Medium)
               .fontColor(Colors.ink)
-              .maxLines(1)
+              .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-
+              .width('100%')
             if (standing.labelKey) {
               PersonaStatusPill({
                 tone: standing.tone,
                 label: tr(standing.labelKey)
               })
             }
+            if (this.isFiledSessionPinned(filed)) {
+              PersonaStatusPill({
+                tone: 'neutral',
+                label: tr('phone_sidebar_pinned')
+              })
+            }
+          } else {
+            Row({ space: Tokens.spaceS }) {
+              Text(filed.title || tr('agent_untitled'))
+                .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('secondary'))
+                .maxFontScale(Tokens.typeMaxScale('secondary'))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Colors.ink)
+                .maxLines(this.env.fontScale >= 1.25 ? 2 : 1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+
+              if (this.isFiledSessionPinned(filed)) {
+                PersonaStatusPill({
+                  tone: 'neutral',
+                  label: tr('phone_sidebar_pinned')
+                })
+              }
+              if (standing.labelKey) {
+                PersonaStatusPill({
+                  tone: standing.tone,
+                  label: tr(standing.labelKey)
+                })
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
           }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
 
           Text(tr(filed.source === 'leader' ? 'directions_added_by_leader' : 'directions_added_by_you'))
-            .fontSize(Tokens.typeCaption)
+            .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
             .fontColor(Colors.secondary)
             .maxLines(1)
         }

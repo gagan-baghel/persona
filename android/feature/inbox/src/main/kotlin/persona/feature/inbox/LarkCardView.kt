@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -25,21 +26,26 @@ internal fun LarkLinkedText(text: String, source: LarkContentSource? = null, mod
     val uri = LocalUriHandler.current
     val style = TextLinkStyles(style = SpanStyle(color = PersonaTheme.palette.accent))
     val annotated = buildAnnotatedString {
-        var cursor = 0
-        Regex("https?://[\\x21-\\x7e]+", RegexOption.IGNORE_CASE).findAll(text).forEach { match ->
-            val url = match.value.substringBefore('<').substringBefore('>').substringBefore('"').trimEnd('.', ',', ';', ':', '!', '?')
-                .let { raw -> var clean = raw; while (clean.endsWith(')') && clean.count { it == ')' } > clean.count { it == '(' }) clean = clean.dropLast(1); clean }
-            if (larkWebUrl(url) != null) {
-                append(text.substring(cursor, match.range.first))
-                pushLink(LinkAnnotation.Url(url, style) { if (open != null) open(url, source) else uri.openUri(url) })
-                append(url)
-                pop()
-                cursor = match.range.first + url.length
-            }
-        }
-        append(text.substring(cursor))
+        appendLinkingUrls(text, style) { url -> if (open != null) open(url, source) else uri.openUri(url) }
     }
     Text(annotated, modifier, style = PersonaTheme.type.body, color = PersonaTheme.palette.ink)
+}
+
+/** [text] with each http(s) address in it a link in [style] that [open]s it. */
+internal fun AnnotatedString.Builder.appendLinkingUrls(text: String, style: TextLinkStyles, open: (String) -> Unit) {
+    var cursor = 0
+    Regex("https?://[\\x21-\\x7e]+", RegexOption.IGNORE_CASE).findAll(text).forEach { match ->
+        val url = match.value.substringBefore('<').substringBefore('>').substringBefore('"').trimEnd('.', ',', ';', ':', '!', '?')
+            .let { raw -> var clean = raw; while (clean.endsWith(')') && clean.count { it == ')' } > clean.count { it == '(' }) clean = clean.dropLast(1); clean }
+        if (larkWebUrl(url) != null) {
+            append(text.substring(cursor, match.range.first))
+            pushLink(LinkAnnotation.Url(url, style) { open(url) })
+            append(url)
+            pop()
+            cursor = match.range.first + url.length
+        }
+    }
+    append(text.substring(cursor))
 }
 
 @Composable

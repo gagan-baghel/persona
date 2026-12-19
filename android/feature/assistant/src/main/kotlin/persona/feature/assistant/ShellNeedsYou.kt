@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.LazyGridLayoutInfo
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -32,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -50,6 +53,7 @@ import persona.core.designsystem.JBrandMark
 import persona.core.designsystem.JIcon
 import persona.core.designsystem.PageBackdrop
 import persona.core.designsystem.PersonaTheme
+import persona.core.designsystem.QuestionEvidence
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
 
@@ -153,14 +157,42 @@ internal fun ShellNeedsYou(
     if (lines.isEmpty()) return
     SubcomposeLayout(modifier.testTag("shell-needs-you")) { constraints ->
         val loose = constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
-        // Every line is one line of text at the same height: the first one measures them all.
-        val first = subcompose("line-0") { NeedsYouRow(lines[0], onOpen) }.map { it.measure(loose) }
-        val line = first.sumOf { it.height }
-        val shown = needsYouShown(lines.size, room()) { n -> line * (n + if (n < lines.size) 1 else 0) }
-        val rest = (1 until shown).flatMap { i -> subcompose("line-$i") { NeedsYouRow(lines[i], onOpen) }.map { it.measure(loose) } }
-        val more = needsYouMore(lines, shown)?.let { left -> subcompose("more") { MoreRow(left, onMore) }.map { it.measure(loose) } }.orEmpty()
-        val placed = first + rest + more
-        layout(constraints.maxWidth, placed.sumOf { it.height }) {
+        fun row(index: Int): Placeable = subcompose(lines[index].key) { NeedsYouRow(lines[index], onOpen) }.single().measure(loose)
+        val first = row(0)
+        val available = room().coerceAtLeast(0)
+        val maxShown = needsYouShown(lines.size, available) { count ->
+            first.height * (count + if (count < lines.size) 1 else 0)
+        }
+        val placed = mutableListOf<Placeable>()
+        var used = 0
+        var shown = 0
+        for (index in 0 until maxShown) {
+            // The request labels and the More row share the same height. Reserve room for More before sizing evidence.
+            val reserved = if (index < lines.lastIndex) first.height else 0
+            if (index > 0 && available - used < first.height + reserved) break
+            val label = if (index == 0) first else row(index)
+            placed += label
+            used += label.height
+            shown++
+            val context = (lines[index] as? NeedsYouLine.Agent)?.contextView
+            val evidenceRoom = (available - used - reserved).coerceAtMost(Tokens.Size.box150.roundToPx())
+            if (context != null && evidenceRoom > 0) {
+                val evidence = subcompose("evidence-${lines[index].key}") {
+                    QuestionEvidence(context, Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.l)
+                        .verticalScroll(rememberScrollState()))
+                }.singleOrNull()?.measure(loose.copy(maxHeight = evidenceRoom))
+                if (evidence != null) {
+                    placed += evidence
+                    used += evidence.height
+                }
+            }
+        }
+        needsYouMore(lines, shown)?.let { more ->
+            val item = subcompose("more") { MoreRow(more, onMore) }.single().measure(loose)
+            placed += item
+            used += item.height
+        }
+        layout(constraints.maxWidth, used) {
             var y = 0
             placed.forEach { it.place(0, y); y += it.height }
         }

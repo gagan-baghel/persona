@@ -40,15 +40,28 @@ func (k *integrationBotKV) PutSetting(_ context.Context, key string, value any) 
 	return nil
 }
 
+const botSessionB = "claude_registered_b"
+
 type integrationBotConversation struct {
-	*agentBotFake
+	f           *orcarttest.Fake
+	n           *Node
+	mu          sync.Mutex
+	accepted    map[string]string
+	writes      int
 	items       []orcart.JournalItem
 	failUnknown bool
 }
 
 func newIntegrationBotConversation(t *testing.T) *integrationBotConversation {
 	t.Helper()
-	b := &integrationBotConversation{agentBotFake: newAgentBotFake(t)}
+	t.Setenv("ORCA_USER_DATA_PATH", t.TempDir())
+	b := &integrationBotConversation{f: orcarttest.New(t), n: &Node{}, accepted: map[string]string{}}
+	saved := orcaClient
+	orcaClient = func() *orcart.Client { return &orcart.Client{MetaPath: b.f.MetaPath} }
+	t.Cleanup(func() { orcaClient = saved })
+	b.f.SetWorktrees(orcarttest.Worktree("workspace", "/workspace", "main",
+		orcarttest.Agent("structured-agent-session-claude_registered_a:a", "claude", "done"),
+		orcarttest.Agent("structured-agent-session-"+botSessionB+":b", "codex", "done")))
 	b.f.Handle("agentSession.history", func(p map[string]any) any {
 		b.mu.Lock()
 		defer b.mu.Unlock()

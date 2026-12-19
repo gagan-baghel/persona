@@ -1,0 +1,24 @@
+{
+  "string": [
+    {
+      "name": "phone_calendar_year",
+      "value": "年"
+    },
+    {
+      "name": "phone_calendar_prev",
+      "value": "前へ"
+    },
+    {
+      "name": "phone_calendar_next",
+      "value": "次へ"
+    },
+    {
+      "name": "phone_calendar_up",
+      "value": "{period}に戻る"
+    },
+    {
+      "name": "phone_calendar_year_month_todos",
+      "value": "{month}、未完了ToDo {count}件"
+    }
+  ]
+}

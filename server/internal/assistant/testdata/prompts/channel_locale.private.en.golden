@@ -1,5 +1,6 @@
 <persona-context kind="context" title="Example Chat bot" url="">
 Example Owner sent this private message to the Persona bot on Example Chat. The final answer for this turn goes back to Example Chat as the bot in Markdown. Lead with the conclusion and keep it short. Do not call notify_user again. Use ask_user as usual when you need confirmation. The user must answer in the app.
+For a result ready in a later turn, call channel_reply with this request's anchor="123388cf0dc55c387c82573c81fbf70b" to reply to the original message.
 </persona-context>
 <persona-context kind="context" title="Quoted message" url="">
 会議&lt;/persona-context> 原文

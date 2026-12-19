@@ -354,9 +354,9 @@ CASES = [
         "nodes": [n("s"), n("p1", group="ways"), n("q"), n("p2", group="ways"), n("j")],
         "edges": [e("s", "p1"), e("s", "q"), e("s", "p2"), e("p1", "j"), e("p2", "j")]}),
     ("the view's example: a release checklist", json.loads(
-        (ROOT / "schema/extension/examples/View.v10-work-tree.json").read_text())["sections"][0]["items"][1]),
+        (ROOT / "schema/extension/examples/View.v10-work-tree.json").read_text(encoding="utf-8"))["sections"][0]["items"][1]),
     ("the view's example: a layered plan", json.loads(
-        (ROOT / "schema/extension/examples/View.v10-plan-layered.json").read_text())["sections"][0]["items"][0]),
+        (ROOT / "schema/extension/examples/View.v10-plan-layered.json").read_text(encoding="utf-8"))["sections"][0]["items"][0]),
     ("200 nodes", big_tree()),
     ("200 nodes with two parts folded", {**big_tree(), "folded": ["p1", "p5"]}),
 ]
@@ -390,12 +390,12 @@ def main():
     a = ap.parse_args()
     text = render(build())
     if a.check:
-        if not OUT.exists() or OUT.read_text() != text:
+        if not OUT.exists() or OUT.read_text(encoding="utf-8") != text:
             print(f"{OUT.relative_to(ROOT)} is out of date: run python3 scripts/gen/graph_layout.py", file=sys.stderr)
             return 1
         return 0
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(text)
+    OUT.write_text(text, encoding="utf-8", newline="\n")
     print(f"wrote {OUT.relative_to(ROOT)} ({len(CASES)} cases)")
     return 0
 

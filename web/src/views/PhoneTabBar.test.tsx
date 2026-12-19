@@ -1,4 +1,4 @@
-// The phone's tab bar (views/PhoneTabBar.tsx), rendered statically (tests run in zh-Hans).
+// The phone's tab bar (views/shell/navigation/PhoneTabBar.tsx), rendered statically (tests run in zh-Hans).
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import en from "../i18n/locales/en/shellswitch.json";
@@ -15,7 +15,7 @@ vi.hoisted(() => {
   g.localStorage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) };
 });
 
-import { PhoneTabBarView, phoneTabOf } from "./PhoneTabBar";
+import { PhoneTabBarView, phoneTabOf } from "./shell/navigation/PhoneTabBar";
 
 describe("the phone's tab bar", () => {
   it("is on the four main places only", () => {
@@ -61,11 +61,13 @@ describe("the phone's tab bar", () => {
     expect(ja.external).toBe("チャンネル会話");
   });
 
-  it("describes the conditional tab correctly in Settings in every language", () => {
-    expect(enLook.phone_nav_hint).toContain("with Channel chats when an external source has opened a conversation");
-    expect(enLook.phone_nav_hint).not.toContain("External");
-    expect(zhHansLook.phone_nav_hint).toContain("有外部来源开启的对话时，还会显示「渠道对话」");
-    expect(jaLook.phone_nav_hint).toContain("外部ソースが開いた会話がある場合は「チャンネル会話」も表示します");
+  // Settings' hint describes the two layouts and lists no tabs (#28180), so it can't present the conditional Channel
+  // chats tab as always there (#19196). A hint that names that tab again has to say when it appears: pin that sentence here.
+  it("never misdescribes the conditional tab in Settings in any language", () => {
+    for (const [look, bar, retired] of [[enLook, en, "External"], [zhHansLook, zhHans, "外部"], [jaLook, ja, "外部"]] as const) {
+      expect(look.phone_nav_hint).not.toContain(retired);
+      expect(look.phone_nav_hint).not.toContain(bar.external);
+    }
   });
 
   it("carries the agents waiting for you on Agents, none at 0", () => {

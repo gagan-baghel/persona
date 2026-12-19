@@ -26,16 +26,17 @@ import { Button, cx, Dialog, toast, useNow } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { SearchField } from "../ui/SearchField";
 import { t } from "../i18n";
+import { useTodoSearchNotes } from "../features/tasks/todo-reads";
 
 /** From this many open to-dos the list gets a search field: its box shows five two-line rows whole (and a peek of the
  *  sixth, so a longer list is seen to scroll), so from six one has to be scrolled to. */
 export const LINK_SEARCH_FROM = 6;
 
 /** The open to-dos whose title, notes or project name hold `query` (all of them for an empty one). */
-export function matchTodos(todos: readonly Todo[], query: string, project: (slug: string) => string = (slug) => slug): Todo[] {
+export function matchTodos(todos: readonly Todo[], query: string, project: (slug: string) => string = (slug) => slug, notes = (todo: Todo) => todo.notes ?? ""): Todo[] {
   const q = query.trim().toLocaleLowerCase();
   if (!q) return [...todos];
-  return todos.filter((todo) => [todo.title, todo.notes ?? "", todo.project ? project(todo.project) : ""].some((text) => text.toLocaleLowerCase().includes(q)));
+  return todos.filter((todo) => [todo.title, notes(todo), todo.project ? project(todo.project) : ""].some((text) => text.toLocaleLowerCase().includes(q)));
 }
 
 export interface LinkTargetSpace {
@@ -462,7 +463,8 @@ function TodoChoicesView({ todos, currentTodoId, busy, resetKey, sessions, proje
     setQuery("");
   }, [resetKey]);
   const searchable = todos.length >= LINK_SEARCH_FROM;
-  const shown = searchable ? matchTodos(todos, query, project) : todos;
+  const notes = useTodoSearchNotes(todos, searchable && query.trim().length > 0);
+  const shown = searchable ? matchTodos(todos, query, project, notes) : todos;
   return (
     <>
       {searchable && (

@@ -20,10 +20,12 @@ export async function fakeModel(t) {
       const user = JSON.stringify(body.messages[lastUser]?.content ?? '')
       const alreadyCalled = body.messages.slice(lastUser + 1).some((m) => m.role === 'tool')
       const name = body.tools?.find((tool) => /probe$/.test(tool.function?.name))?.function.name
+      // OpenCode 2.x reaches MCP tools only through Code Mode's `execute` tool (tools.<server>["<tool>"](input)).
+      const codeMode = !name && body.tools?.some((tool) => tool.function?.name === 'execute')
       // Native title/metadata requests may repeat the user text without any
       // tools. Only a main tool-enabled request can select probe; the outer
       // identity assertions still require every requested MCP call to happen.
-      const call = /PROBE_IDENTITY/.test(user) && !alreadyCalled && Boolean(name)
+      const call = /PROBE_IDENTITY/.test(user) && !alreadyCalled && (Boolean(name) || codeMode)
       if (!body.stream) {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ id: 'fake', object: 'chat.completion', model: 'test-model', choices: [{ index: 0, message: { role: 'assistant', content: 'Test conversation' }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } }))
         return
@@ -31,7 +33,8 @@ export async function fakeModel(t) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const event = (delta, finish_reason = null) => res.write('data: ' + JSON.stringify({ id: 'fake', object: 'chat.completion.chunk', model: 'test-model', choices: [{ index: 0, delta, finish_reason }] }) + '\n\n')
       event({ role: 'assistant' })
-      if (call) event({ tool_calls: [{ index: 0, id: 'probe-call', type: 'function', function: { name, arguments: '{}' } }] })
+      if (call && name) event({ tool_calls: [{ index: 0, id: 'probe-call', type: 'function', function: { name, arguments: '{}' } }] })
+      else if (call) event({ tool_calls: [{ index: 0, id: 'probe-call', type: 'function', function: { name: 'execute', arguments: JSON.stringify({ code: 'return await tools.persona["probe"]({})' }) } }] })
       else event({ content: 'contract complete' })
       event({}, call ? 'tool_calls' : 'stop')
       res.end('data: [DONE]\n\n')

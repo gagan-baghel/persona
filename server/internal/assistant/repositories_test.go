@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_repo_pr
+
 package assistant
 
 import (
@@ -9,23 +11,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
-	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/db"
 )
-
-func repositoryService(t *testing.T, store Store) (*Service, *int) {
-	t.Helper()
-	if database, ok := store.(*db.DB); ok {
-		store = repositorystore.New(database)
-	}
-	s := New(Options{Hub: newFakeHub(), Store: func() Store { return store }})
-	calls := new(int)
-	s.repositoryCheck = func(context.Context, repository.Identity) error { *calls++; return nil }
-	return s, calls
-}
-
-const repoBase = "/api/v1/assistant/repositories"
-const repoExample = `{"url":"https://gitlab.example.com/example/subgroup/project.git","provider":"gitlab","name":"Example","aliases":["app"],"purpose":"Demo project"}`
 
 func TestRepositorySettingsIsolationAndVerificationGate(t *testing.T) {
 	st := ruleStore{&memStore{}}
@@ -92,11 +79,7 @@ func TestRepositoryReferenceCatalog(t *testing.T) {
 		testRepositoryReferenceCatalog(t, ruleStore{&memStore{}})
 	})
 	t.Run("postgres", func(t *testing.T) {
-		database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(database.Close)
+		database := managerDB(t)
 		testRepositoryReferenceCatalog(t, database)
 	})
 }
@@ -285,16 +268,12 @@ func TestRepositoryStorageFailuresStayFailures(t *testing.T) {
 	if w := placeDo(s, "", "POST", repoBase, repoExample); w.Code != 503 || *calls != 0 {
 		t.Fatalf("no store: %d calls %d", w.Code, *calls)
 	}
-	s, _ = repositoryService(t, repositoryFailStore{Store: ruleStore{&memStore{}}})
+	s, _ = repositoryService(t, &storeOver{Store: ruleStore{&memStore{}}, setting: func(context.Context, string, any) (bool, error) {
+		return false, errors.New("synthetic private store detail")
+	}})
 	if w := placeDo(s, "", "POST", repoBase, repoExample); w.Code != 503 {
 		t.Fatalf("read failure: %d %s", w.Code, w.Body)
 	}
-}
-
-type repositoryFailStore struct{ Store }
-
-func (repositoryFailStore) Setting(context.Context, string, any) (bool, error) {
-	return false, errors.New("synthetic private store detail")
 }
 
 func TestRepositoryPostgresPersistenceAndIsolation(t *testing.T) {

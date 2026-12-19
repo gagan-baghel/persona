@@ -22,7 +22,8 @@ func connectionEndProcs(t *testing.T, n *Node) (stubborn, polite, spare *assista
 	polite = keptShell(t, k, "11111111-2222-3333-4444-000000000032", `echo ready; exec cat`)
 	spare = keptShell(t, k, "11111111-2222-3333-4444-000000000033", `echo ready; exec cat`)
 	n.mu.Lock()
-	n.procs[stubborn.id], n.procs[polite.id] = stubborn, polite
+	n.processes.Register(stubborn.id, "", stubborn)
+	n.processes.Register(polite.id, "", polite)
 	n.spare = spare
 	n.mu.Unlock()
 	return stubborn, polite, spare
@@ -61,8 +62,8 @@ func TestConnectionEndStopsConversationsWithoutResidentKeeper(t *testing.T) {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if len(n.procs) != 0 || n.spare != nil {
-		t.Fatalf("still listed: %d conversations, spare %v", len(n.procs), n.spare != nil)
+	if n.processes.Count() != 0 || n.spare != nil {
+		t.Fatalf("still listed: %d conversations, spare %v", n.processes.Count(), n.spare != nil)
 	}
 }
 
@@ -87,7 +88,7 @@ func TestServeWithoutResidentKeeperReturnsAfterItsConversations(t *testing.T) {
 	stubborn, polite, spare := connectionEndProcs(t, n)
 
 	done := make(chan error, 1)
-	go func() { done <- n.Serve(context.Background(), strings.NewReader(""), io.Discard) }() // the hub went away at once
+	go func() { done <- n.Serve(context.Background(), strings.NewReader(""), io.Discard, nil) }() // the hub went away at once
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):

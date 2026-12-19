@@ -7,6 +7,20 @@
   "wake": "Personaが起こしました：「{title}」の様子を確認",
   "followup_due": "フォローアップ「{title}」の時間です",
   "scheduled_started": "定期タスク「{title}」を開始しました",
-  "lost_tasks_count_other": "ノードが再起動し、{count}件のバックグラウンドタスクが停止しました",
-  "lost_tasks": "ノードが再起動し、バックグラウンドタスクが停止しました"
+  "lost_tasks_count_other": "アシスタントのコンピューターの Persona が再起動し、{count}件のバックグラウンドタスクが停止しました",
+  "lost_tasks": "アシスタントのコンピューターの Persona が再起動し、バックグラウンドタスクが停止しました",
+  "approval_approved": "ツールの再試行を承認",
+  "approval_applied": "承認した操作を適用済み",
+  "approval_covered": "この操作は許可済み",
+  "approval_denied": "承認を拒否",
+  "approval_expired": "承認の期限切れ",
+  "approval_cancelled": "承認をキャンセル",
+  "approval_stale": "承認は無効です",
+  "approval_replaced": "承認リクエストを差し替え済み",
+  "approval_dismissed": "承認を終了",
+  "approval_failed": "承認した操作の結果を確認できません",
+  "approval_finished": "承認が終了しました",
+  "approval_consumed": "承認した再試行は利用できません",
+  "approval_invalidated": "再起動で承認が無効になりました",
+  "approval_question_invalidated": "再起動で質問が無効になりました"
 }

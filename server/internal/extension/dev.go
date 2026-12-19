@@ -36,7 +36,15 @@ func (r *Registry) AddDevContext(ctx context.Context, dir string, config json.Ra
 	if err := r.checkPackageContext(ctx, m, dir); err != nil {
 		return nil, err
 	}
-	if err := CheckTriageRules(m); err != nil {
+	webDirs, err := checkedWebDirs(m, dir)
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := sealWebBundles(ctx, m, dir, r.platform, webDirs, admitPackage)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.checkTriageRules(m, Source{Kind: SourceDev}, false); err != nil {
 		return nil, err
 	}
 	schema, err := ParseSchema(m.Configuration)
@@ -47,7 +55,7 @@ func (r *Registry) AddDevContext(ctx context.Context, dir string, config json.Ra
 		config = json.RawMessage("{}")
 	}
 	candidate := &Extension{Record: Record{ID: m.ID, Config: devIdentityBaseline(schema, config)}, Manifest: m, Full: m, Schema: schema}
-	prepared, err := prepareEntryConfig(candidate, config, false)
+	prepared, err := prepareEntryConfig(candidate, config, nil)
 	if err != nil {
 		return nil, fmt.Errorf("配置：%w", err)
 	}
@@ -65,7 +73,7 @@ func (r *Registry) AddDevContext(ctx context.Context, dir string, config json.Ra
 	cur := r.extensions[m.ID]
 	if cur != nil && cur.Record.Source != SourceDev {
 		r.mu.Unlock()
-		return nil, fmt.Errorf("已经有一个叫 %s 的扩展（%s）：开发时换一个 id，或先停用、卸载它", m.ID, cur.Record.Source)
+		return nil, errOfKind(ErrIdentity, "已经有一个叫 %s 的扩展（%s）：开发时换一个 id，或先停用、卸载它", m.ID, cur.Record.Source)
 	}
 	if err := r.conflicts(m); err != nil {
 		r.mu.Unlock()
@@ -78,8 +86,9 @@ func (r *Registry) AddDevContext(ctx context.Context, dir string, config json.Ra
 	raw, _ := json.Marshal(m)
 	now := r.now()
 	p := &Extension{Record: Record{ID: m.ID, Source: SourceDev, Origin: "dev:" + dir, Version: m.Version, Manifest: raw,
-		Granted: m.Permissions, GrantedDigest: Digest(m), Enabled: true, Config: config, InstalledAt: now, UpdatedAt: now},
-		Manifest: m, Full: m, Schema: schema, Dir: dir, Warnings: m.Lint()}
+		Granted: m.Permissions, GrantedDigest: Digest(m), Enabled: true, Config: config, InstalledAt: now, UpdatedAt: now,
+		WebBundleLineage: nextWebBundleLineage(cur, "", sealed)},
+		Manifest: m.Without(nil), Full: m, Schema: schema, Dir: dir, Warnings: m.Lint(), webBundles: sealed}
 	p.L10n = translations
 	p.Warnings = append(p.Warnings, l10nWarnings...)
 	if r.devSecrets == nil {
@@ -98,11 +107,39 @@ func (r *Registry) AddDevContext(ctx context.Context, dir string, config json.Ra
 
 // RestartDev runs the extension being written again (its program was rebuilt).
 func (r *Registry) RestartDev(id string) error {
-	if p := r.Get(id); p == nil || p.Record.Source != SourceDev {
+	return r.RestartDevContext(context.Background(), id)
+}
+
+func (r *Registry) RestartDevContext(ctx context.Context, id string) error {
+	unlock, err := r.beginOperation()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	prior := r.Snapshot(id)
+	if prior == nil || prior.Record.Source != SourceDev {
 		return fmt.Errorf("没有开发中的扩展 %s", id)
 	}
+	id = prior.Record.ID
+	var old *Extension
+	if len(prior.Full.WebBundleItems()) != 0 {
+		webDirs, err := checkedWebDirs(prior.Full, prior.Dir)
+		if err != nil {
+			return err
+		}
+		sealed, err := sealWebBundles(ctx, prior.Full, prior.Dir, r.platform, webDirs, admitPackage)
+		if err != nil {
+			return err
+		}
+		lineage := nextWebBundleLineage(prior, "", sealed)
+		r.mu.Lock()
+		r.extensions[id].webBundles, r.extensions[id].Record.WebBundleLineage = sealed, lineage
+		r.mu.Unlock()
+		old = prior
+	}
 	mutation := r.settingsWrite(id)
-	mutation.changed(Change{ID: id, Kind: "config"})
+	unlock()
+	mutation.changed(Change{ID: id, Kind: "config", Old: old})
 	return nil
 }
 

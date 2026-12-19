@@ -9,7 +9,7 @@ import (
 
 type authCallbackURLKey struct{}
 
-// AuthCallbackURL returns the optional loopback OAuth callback URL attached to ctx during an auth.step call,
+// AuthCallbackURL returns the optional host-provided OAuth callback URL attached to ctx during an auth.step call,
 // or "" when the client did not offer one.
 func AuthCallbackURL(ctx context.Context) string {
 	if ctx == nil {

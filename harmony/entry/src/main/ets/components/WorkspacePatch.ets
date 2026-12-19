@@ -1,4 +1,5 @@
 import { Colors } from '../design/Colors';
+import { Tokens } from '../design/Tokens';
 import { nativeEnvironment } from '../platform/NativeEnvironment';
 import { PatchLine, patchLines } from '../models/WorkspaceBrowser';
 
@@ -9,10 +10,14 @@ export struct WorkspacePatch {
   @Param compact:boolean = false;
   @Local available:number = 320;
   @Computed get lines():PatchLine[] { return patchLines(this.patch, this.fileOnly); }
+  @Computed get isCompact(): boolean { return this.compact || nativeEnvironment.isCompactSlab || Tokens.isCompactWidth(this.available); }
+  private codeScale(): number {
+    return Math.max(Tokens.typeMinScale('codeBlock'), Math.min(Tokens.typeMaxScale('inlineCode'), nativeEnvironment.fontScale || 1));
+  }
   @Computed get contentWidth():number {
     const columns=this.lines.reduce((n:number,line:PatchLine) => Math.max(n,line.text.length),0);
-    // The compact reader uses the same fixed 11-point code face and 13-character gutter as iPhone.
-    const width = this.compact ? (columns+15)*6.8+12 : (columns*7+80)*nativeEnvironment.fontScale;
+    const scale = this.codeScale();
+    const width = this.compact ? (columns+15)*7.4*scale+12 : (columns*7.8+80)*scale;
     return Math.max(this.available,Math.min(36000,width));
   }
   private gutter(line:PatchLine):string {
@@ -35,16 +40,25 @@ export struct WorkspacePatch {
           ListItem() {
             Row({space:this.compact ? 0 : 3}) {
               if (this.compact) {
-                Text(this.gutter(entry.item)).width(88.4).fontSize('11vp').lineHeight('13.12vp').fontFamily('monospace').fontColor(Colors.tertiary)
+                Text(this.gutter(entry.item)).constraintSize({minWidth:96*this.codeScale()}).fontSize(Tokens.typeSize('codeBlock', this.isCompact))
+                  .minFontScale(Tokens.typeMinScale('codeBlock')).maxFontScale(Tokens.typeMaxScale('inlineCode'))
+                  .lineHeight(Tokens.typeLineHeightVp('codeBlock', nativeEnvironment.fontScale, this.isCompact))
+                  .fontFeature(Tokens.tabularNumerals).fontFamily('monospace').fontColor(Colors.tertiary)
               } else {
-                Text(entry.item.oldLine).width(31*nativeEnvironment.fontScale).fontSize(11).fontFamily('monospace').fontColor(Colors.secondary).textAlign(TextAlign.End)
-                Text(entry.item.newLine).width(31*nativeEnvironment.fontScale).fontSize(11).fontFamily('monospace').fontColor(Colors.secondary).textAlign(TextAlign.End)
+                Text(entry.item.oldLine).constraintSize({minWidth:34*this.codeScale()}).fontSize(Tokens.typeSize('codeBlock', this.isCompact))
+                  .minFontScale(Tokens.typeMinScale('codeBlock')).maxFontScale(Tokens.typeMaxScale('inlineCode'))
+                  .fontFeature(Tokens.tabularNumerals).fontFamily('monospace').fontColor(Colors.secondary).textAlign(TextAlign.End)
+                Text(entry.item.newLine).constraintSize({minWidth:34*this.codeScale()}).fontSize(Tokens.typeSize('codeBlock', this.isCompact))
+                  .minFontScale(Tokens.typeMinScale('codeBlock')).maxFontScale(Tokens.typeMaxScale('inlineCode'))
+                  .fontFeature(Tokens.tabularNumerals).fontFamily('monospace').fontColor(Colors.secondary).textAlign(TextAlign.End)
               }
               Text((this.compact ? this.body(entry.item) : entry.item.text) || ' ').layoutWeight(1)
-                .fontSize(this.compact ? '11vp' : 11).lineHeight(this.compact ? '13.12vp' : undefined).fontFamily('monospace')
+                .fontSize(Tokens.typeSize('codeBlock', this.isCompact))
+                .minFontScale(Tokens.typeMinScale('codeBlock')).maxFontScale(Tokens.typeMaxScale('inlineCode'))
+                .lineHeight(Tokens.typeLineHeightVp('codeBlock', nativeEnvironment.fontScale, this.isCompact)).fontFamily('monospace')
                 .fontColor(entry.item.kind==='hunk' || entry.item.kind==='meta' ? Colors.secondary : Colors.ink)
                 .copyOption(CopyOptions.LocalDevice)
-            }.width('100%').constraintSize({minHeight:this.compact ? 13.12 : 14*nativeEnvironment.fontScale}).alignItems(VerticalAlign.Top)
+            }.width('100%').constraintSize({minHeight:16*this.codeScale()}).alignItems(VerticalAlign.Top)
               .backgroundColor(this.fill(entry.item.kind))
           }
         }).key((line:PatchLine,index:number) => String(index)+':'+line.kind+':'+line.oldLine+':'+line.newLine+':'+line.text).virtualScroll({totalCount:this.lines.length,reusable:false})

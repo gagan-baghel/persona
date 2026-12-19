@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -16,20 +17,13 @@ import (
 func drainFleetBackground(t *testing.T, s *Service, cancel context.CancelFunc) {
 	t.Helper()
 	cancel()
-
 	// A retry callback may still be restoring todos before it takes dedupMu. Mark timers stopped, wait for the whole
 	// callback, and disarm anything left; a callback that already fired observes the stop before any I/O.
 	s.stopSuperviseTimers()
 	s.stopQuietTimers()
 
-	names := &s.agentNames
-	names.mu.Lock()
-	if names.timer != nil {
-		names.timer.Stop()
-		names.timer = nil
-		names.timerSeq++
-	}
-	names.mu.Unlock()
+	names := s.agentNaming()
+	names.StopPassTimer()
 
 	tree := &s.dtree
 	tree.mu.Lock()
@@ -64,12 +58,13 @@ func drainFleetBackground(t *testing.T, s *Service, cancel context.CancelFunc) {
 		}
 	}
 	s.fleet.mu.Unlock()
-	// workEvent and recordSendAsync use work.mu for the same runCtx + Add scheduling gate.
+	// workEvent and startEventWrite (RecordSendAsync) use work.mu for the same runCtx + Add scheduling gate.
 	s.work.mu.Lock()
 	s.work.mu.Unlock()
 
+	waitFleetBackground(t, "fleet loops", &s.fleet.loops) // they end with the run cancel() ended
 	waitFleetBackground(t, "turn completions", &s.fleet.completionRuns)
-	waitFleetBackground(t, "agent naming", &names.runs)
+	waitFleetBackground(t, "agent naming", names.NamingPasses())
 	waitFleetBackground(t, "direction tree", &tree.runs)
 	waitFleetBackground(t, "to-do views", &s.tview.runs)
 	waitFleetBackground(t, "to-do counts", &s.fleet.live.counts.todos.runs)
@@ -112,20 +107,15 @@ func waitFleetBackground(t *testing.T, name string, wg *sync.WaitGroup) {
 	}
 }
 
-// orphanEndMem observes the real grace callback's outcome write without closing a database under a finished test.
-type orphanEndMem struct {
-	*fleetMem
-	ended chan string
-}
-
-func (m *orphanEndMem) FinishInteraction(ctx context.Context, id, status string, r *proto.Resolution) error {
-	m.ended <- id
-	return m.fleetMem.FinishInteraction(ctx, id, status, r)
-}
-
-func orphanTimerFixture(t *testing.T) (*Service, *orphanEndMem, context.CancelFunc) {
+// orphanTimerFixture's channel observes the real grace callback's outcome write without closing a database under a
+// finished test.
+func orphanTimerFixture(t *testing.T) (*Service, chan string, context.CancelFunc) {
 	t.Helper()
-	st := &orphanEndMem{fleetMem: newFleetMem(), ended: make(chan string, 1)}
+	m, ended := newFleetMem(), make(chan string, 1)
+	st := &fleetOver{fleetMem: m, finishInteraction: func(ctx context.Context, id, status string, r *proto.Resolution) error {
+		ended <- id
+		return m.FinishInteraction(ctx, id, status, r)
+	}}
 	s := New(Options{Hub: newFakeHub(), Store: func() Store { return st }, Logf: testLogf(t), Devices: newFleetDevs()})
 	runCtx, cancel := context.WithCancel(context.Background())
 	s.running.Store(&runCtx)
@@ -137,13 +127,13 @@ func orphanTimerFixture(t *testing.T) (*Service, *orphanEndMem, context.CancelFu
 		t.Fatal("the short grace did not arm")
 	}
 	s.fleet.mu.Unlock()
-	return s, st, cancel
+	return s, ended, cancel
 }
 
 func TestOrphanTimerRecordsCancellationBeforeDrain(t *testing.T) {
-	s, st, cancel := orphanTimerFixture(t)
+	s, ended, cancel := orphanTimerFixture(t)
 	select {
-	case id := <-st.ended:
+	case id := <-ended:
 		if id != "ix_drain" {
 			t.Fatalf("ended %q", id)
 		}
@@ -154,10 +144,10 @@ func TestOrphanTimerRecordsCancellationBeforeDrain(t *testing.T) {
 }
 
 func TestDrainFleetBackgroundStopsOrphanedInteractions(t *testing.T) {
-	s, st, cancel := orphanTimerFixture(t)
+	s, ended, cancel := orphanTimerFixture(t)
 	drainFleetBackground(t, s, cancel)
 	select {
-	case id := <-st.ended:
+	case id := <-ended:
 		t.Fatalf("orphan timer %q recorded an outcome after the service was drained", id)
 	case <-time.After(100 * time.Millisecond):
 	}
@@ -166,15 +156,15 @@ func TestDrainFleetBackgroundStopsOrphanedInteractions(t *testing.T) {
 // delayedBackgroundStore lets a background database call finish only after its test has returned. A fixture that drains
 // the call before closing the database sees no error; without that drain, the closed-pool error logs through the ended T.
 type delayedBackgroundStore struct {
-	*db.DB
+	DB      *db.DB
 	release chan struct{}
 }
 
-func newDelayedBackgroundStore(t *testing.T) *delayedBackgroundStore {
+func newDelayedBackgroundStore(t *testing.T) Store {
 	t.Helper()
 	st := &delayedBackgroundStore{DB: taskRecoveryDatabase(t), release: make(chan struct{})}
 	time.AfterFunc(100*time.Millisecond, func() { close(st.release) })
-	return st
+	return overrideDB(st.DB, st)
 }
 
 func (s *delayedBackgroundStore) Setting(ctx context.Context, key string, out any) (bool, error) {
@@ -196,7 +186,7 @@ func (s *delayedBackgroundStore) AddWorkEvent(ctx context.Context, e db.WorkEven
 // acceptedSendStore pauses an accepted send record while it reads the conversation roles. The test can then stop new
 // scheduling before releasing the record, proving that the rest of that accepted operation still writes its event.
 type acceptedSendStore struct {
-	*db.DB
+	DB           *db.DB
 	rolesStarted chan struct{}
 	releaseRoles chan struct{}
 	startedOnce  sync.Once
@@ -217,7 +207,7 @@ func (s *acceptedSendStore) Setting(ctx context.Context, key string, out any) (b
 // digestLoadStore holds a digest in its todo restoration, before it takes the delivery lock. Draining still has to
 // wait for that callback; otherwise the database fixture can close while the callback is only getting started.
 type digestLoadStore struct {
-	*db.DB
+	DB      *db.DB
 	started chan struct{}
 	release chan struct{}
 	loaded  chan struct{}
@@ -260,7 +250,7 @@ func TestDrainFleetBackgroundDigestLifecycle(t *testing.T) {
 
 	t.Run("waits_for_callback_before_delivery_lock", func(t *testing.T) {
 		st := &digestLoadStore{DB: taskRecoveryDatabase(t), started: make(chan struct{}), release: make(chan struct{}), loaded: make(chan struct{})}
-		s := New(Options{Hub: newFakeHub(), Store: func() Store { return st }, Logf: t.Logf, Devices: newFleetDevs()})
+		s := New(Options{Hub: newFakeHub(), Store: func() Store { return overrideDB(st.DB, st) }, Logf: t.Logf, Devices: newFleetDevs()})
 		runCtx, cancel := context.WithCancel(context.Background())
 		s.running.Store(&runCtx)
 		done := make(chan struct{})
@@ -306,7 +296,7 @@ func TestFleetDatabaseFixtureDrainsBackgroundWork(t *testing.T) {
 
 	t.Run("agent_naming", func(t *testing.T) {
 		ft := newFleetTestOn(t, newDelayedBackgroundStore(t))
-		ft.s.agentNamesChanged(DeviceSessions{})
+		ft.s.agentNaming().SessionsChanged(DeviceSessions{})
 	})
 
 	t.Run("work_events", func(t *testing.T) {
@@ -326,9 +316,9 @@ func TestFleetDatabaseFixtureDrainsBackgroundWork(t *testing.T) {
 			t.Fatal(err)
 		}
 		st := &acceptedSendStore{DB: database, rolesStarted: make(chan struct{}), releaseRoles: make(chan struct{})}
-		ft := newFleetTestOn(t, st)
-		ft.s.northStarOn.Store(true)
-		ft.s.recordSendAsync("mac", "s1", "resume", originManager, false, outcomeOK, "", "")
+		ft := newFleetTestOn(t, overrideDB(st.DB, st))
+		ft.s.northStar().RecordingStartSaved()
+		ft.s.northStar().RecordSendAsync("mac", "s1", "resume", northstar.OriginManager, false, northstar.OutcomeOK, "", "")
 		select {
 		case <-st.rolesStarted:
 		case <-time.After(5 * time.Second):
@@ -337,7 +327,7 @@ func TestFleetDatabaseFixtureDrainsBackgroundWork(t *testing.T) {
 		ft.cancel()
 		close(st.releaseRoles)
 		waitFleetBackground(t, "accepted send", &ft.s.work.eventWrites)
-		events, err := database.WorkEventsBetween(ctx, time.Now().Add(-time.Minute), time.Now().Add(time.Minute), []string{sendEvent})
+		events, err := database.WorkEventsBetween(ctx, time.Now().Add(-time.Minute), time.Now().Add(time.Minute), []string{northstar.SendEventKind})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -354,7 +344,7 @@ func TestFleetDatabaseFixtureDrainsBackgroundWork(t *testing.T) {
 			t.Fatal(err)
 		}
 		ft := newFleetTestOn(t, st)
-		ft.s.northStarOn.Store(true)
+		ft.s.northStar().RecordingStartSaved()
 		ft.cancel()
 		if ft.s.runCtx().Err() == nil {
 			t.Fatal("the service context is not canceled")
@@ -362,7 +352,7 @@ func TestFleetDatabaseFixtureDrainsBackgroundWork(t *testing.T) {
 		// The hub's synchronous delivery report is already on its caller's stack, not a new background operation.
 		ft.s.ConversationSent(ctx, ConversationSent{MachineID: "mac", SessionID: session, Outcome: assistantwire.ConversationDelivered})
 		// A new asynchronous manager send remains stopped.
-		ft.s.recordSendAsync("mac", session, "resume", originManager, false, outcomeOK, "", "")
+		ft.s.northStar().RecordSendAsync("mac", session, "resume", northstar.OriginManager, false, northstar.OutcomeOK, "", "")
 		waitFleetBackground(t, "post-stop async send", &ft.s.work.eventWrites)
 		st.wmu.Lock()
 		got := len(st.events)

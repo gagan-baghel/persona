@@ -50,6 +50,44 @@ async function type(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
 function d(operations: UIStreamDelta["operations"]): UIStreamDelta { return { protocol: 1, session: "session-a", epoch: "epoch-a", base_version: 1, version: 2, operations }; }
 
 describe("explicit available native renderer guard", () => {
+  it("retains local tabs, search and filters across consecutive snapshots", async () => {
+    const initial = structuredClone(snapshot);
+    const choices = [{ value: "all", title: "All" }, { value: "new", title: "Unread" }];
+    initial.view.tabs = { name: "area", value: "all", items: choices, action: { id: "area" } };
+    initial.view.filter = { name: "filter", value: "all", choices, action: { id: "filter" } };
+    initial.view.search = { action: { id: "search" } };
+    const { session, host } = await mount(undefined, initial);
+    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Unread")!.click());
+    const filter = host.querySelector("select")!;
+    await act(async () => { filter.value = "new"; filter.dispatchEvent(new Event("change", { bubbles: true })); });
+    await type(host.querySelector<HTMLInputElement>('input[type="search"]')!, "pending search");
+    for (const version of [2, 3]) {
+      await act(async () => { expect(session.receiveSnapshot({ ...initial, version })).toBe(true); });
+      expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Unread");
+      expect(host.querySelector("select")?.value).toBe("new");
+      expect(host.querySelector<HTMLInputElement>('input[type="search"]')?.value).toBe("pending search");
+    }
+  });
+
+  it("protects edited values when consecutive snapshots change the same field and composer defaults", async () => {
+    const { session, host } = await mount();
+    await type(host.querySelector("input")!, "private note");
+    await type(host.querySelector("textarea")!, "unfinished comment");
+    for (const version of [2, 3]) {
+      const next = structuredClone(snapshot);
+      next.version = version;
+      for (const item of next.view.sections[0].items) {
+        if (item.type === "field") item.value = version === 2 ? "private note" : "changed remotely";
+        if (item.type === "composer") item.value = `remote ${version}`;
+        if (item.type === "text") item.text = `revision ${version}`;
+      }
+      await act(async () => { expect(session.receiveSnapshot(next)).toBe(true); });
+      expect(host.textContent).toContain(`revision ${version}`);
+      expect(host.querySelector("input")?.value).toBe("private note");
+      expect(host.querySelector("textarea")?.value).toBe("unfinished comment");
+    }
+  });
+
   it.each(["ambiguous", "rejected"] as const)("rolls back an optimistic switch after an actual adapter %s receipt with unchanged canonical value", async (status) => {
     const sent: UIStreamRequest[] = [];
     let receive: (raw: string) => void = () => {};
@@ -161,6 +199,20 @@ describe("explicit available native renderer guard", () => {
     const { host, sent } = await mount();
     await act(async () => { [...host.querySelectorAll("button")].find((b) => b.textContent === "Run")!.click(); });
     expect(sent.filter((r) => r.request === "event")).toMatchObject([{ interaction: { key: "button", action: "same", event: "press", value: {} } }]);
+  });
+  it("evaluates original Action.values with the displayed model and current bound drafts", async () => {
+    const initial = structuredClone(snapshot);
+    initial.view.model = { batch: 32 };
+    initial.view.sections[0].items = [
+      { type: "field", key: "batch", kind: "number", label: "Batch", name: "batch_field", bind: "batch", value: "32" },
+      { type: "button", key: "run-reactive", title: "Run reactive", action: { id: "run-reactive", submit: true, values: { selected_batch: { $expr: ["fmt", "B={0}", ["get", "batch"]] }, mode: "full" } } },
+    ];
+    const { host, sent } = await mount(undefined, initial);
+    await type(host.querySelector("input")!, "256");
+    await act(async () => { [...host.querySelectorAll("button")].find((b) => b.textContent === "Run reactive")!.click(); });
+    const events = sent.filter((r) => r.request === "event");
+    expect(events).toMatchObject([{ interaction: { value: { batch_field: "256", selected_batch: "B=256", mode: "full" } } }]);
+    expect(JSON.stringify(events)).not.toContain("$expr");
   });
   it("requires caller-native confirmation and never sends from stale confirmed versions", async () => {
     let answer!: (yes: boolean) => void;

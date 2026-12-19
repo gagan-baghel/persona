@@ -126,8 +126,13 @@ test('normalized surfaces and PhoneStyle contain zero hardcoded hex color litera
     'components/PushInterceptsSheet.ets',
     'components/OwnerApprovalSheet.ets',
     'components/StorageUsageSheet.ets',
+    'components/MachineLimitSheet.ets',
     'components/ConnectorThreadSheet.ets',
     'components/FileInfoSheet.ets',
+    'components/FileEditSheet.ets',
+    'components/TerminalsSheet.ets',
+    'components/KBCorrectionsViews.ets',
+    'components/InboxActionsViews.ets',
     'components/SessionComposerModeChip.ets',
     'components/ComposerTalkCapsule.ets',
     'components/ConversationTopicsSection.ets',
@@ -137,11 +142,18 @@ test('normalized surfaces and PhoneStyle contain zero hardcoded hex color litera
     'platform/NativeFormSync.ets',
     'platform/NativeHealthSync.ets',
     'components/NativeImageInspectorSheet.ets',
+    'components/OfflineQueueBanner.ets',
     'platform/NativeShortcutsSync.ets',
     'platform/NativeReadAloud.ets',
     'platform/NativeHarmonyShare.ets',
     'platform/NativeVisionTools.ets',
-    'platform/NativeHandPreference.ets'
+    'platform/NativeHandPreference.ets',
+    'pages/ShareSheetPage.ets',
+    'pages/AgentCardPage.ets',
+    'pages/LiveViewLockScreenPage.ets',
+    'pages/LiveFormCardPage.ets',
+    'liveview/PersonaLiveViewLockScreenAbility.ets',
+    'formability/PersonaLiveFormExtensionAbility.ets'
   ];
 
   for (const file of guardedFiles) {
@@ -211,8 +223,8 @@ test('NormalizedPrimitives defines PersonaSheetHeader, PersonaStatusPill, and Pe
   assert.match(src, /export struct PersonaSectionLabel/);
   assert.match(src, /controlDiameter:\s*Tokens\.controlBar/);
   assert.match(src, /minWidth:\s*Tokens\.controlBar,\s*minHeight:\s*Tokens\.controlBar/);
-  assert.match(src, /ButtonStyles\.touchRegion\(Tokens\.controlBar\)/);
-  assert.match(src, /Tokens\.typeHeading/);
+  assert.match(src, /ButtonStyles\.barTouchRegion\(Tokens\.controlBar\)/);
+  assert.match(src, /Tokens\.typeSize\('navTitle'/);
   assert.match(src, /Tokens\.typeSectionHeader/);
   assert.match(src, /Tokens\.typeLabel/);
   assert.match(src, /Colors\.hairlineGlass/);
@@ -233,8 +245,8 @@ test('InteractionDecisionForm prevents Plan header and Auto-Accept Edits dock tr
 
   const secondary = form.slice(form.indexOf('@Builder dockSecondary('), form.indexOf('@Builder beautifulPlanChoice('));
   assert.match(secondary, /constraintSize\(\{\s*minHeight:\s*Math\.max\(Tokens\.controlBar,\s*this\.dockActionSize\(false\)\)/);
-  assert.match(secondary, /fontSize\(Tokens\.typeSecondary\)/);
-  assert.match(secondary, /labelStyle\(\{\s*maxLines:\s*2,\s*minFontSize:\s*12,\s*maxFontSize:\s*Tokens\.typeSecondary,\s*overflow:\s*TextOverflow\.Ellipsis,\s*textAlign:\s*TextAlign\.Center\s*\}\)/);
+  assert.match(secondary, /fontSize\(Tokens\.typeSize\('buttonSecondary',\s*this\.headerEnvironment\.isCompactSlab\)\)/);
+  assert.match(secondary, /labelStyle\(\{\s*maxLines:\s*1,\s*minFontSize:\s*11\.5,\s*maxFontSize:\s*Tokens\.typeSize\('buttonSecondary',\s*this\.headerEnvironment\.isCompactSlab\),\s*overflow:\s*TextOverflow\.Ellipsis,\s*textAlign:\s*TextAlign\.Center\s*\}\)/);
   assert.match(form, /Colors\.pressOverlay/);
   assert.match(form, /Colors\.hairlineGlass/);
 });
@@ -437,9 +449,11 @@ test('Wave 12: Widget card, HealthKit sync, Continuation, and Drag-Drop wiring f
   assert.match(healthPage, /health\.kit\.sync\.now/);
 
   const conv = readEts('components/Conversation.ets');
+  const convControllers = readEts('components/ConversationControllers.ets');
   assert.match(conv, /\.allowDrop\(/);
   assert.match(conv, /\.onDrop\(/);
-  assert.match(conv, /sanitizeDropRecords\(/);
+  assert.match(conv, /runConversationComposerDrop\(/);
+  assert.match(convControllers, /sanitizeDropRecords\(/);
 
   const moduleJson = JSON.parse(readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8'));
   const entryAbility = moduleJson.module.abilities.find((a) => a.name === 'EntryAbility');
@@ -465,7 +479,7 @@ test('Wave 14: slab-phone contrast, sheetCard over sheetBackground, groupedTrans
 
   const todo = readEts('components/TodoWorkspacePage.ets');
   assert.match(todo, /\[Colors\.groupedTransparent,\s*0\]/);
-  assert.match(todo, /\[Colors\.grouped,\s*0\.28\]/);
+  assert.match(todo, /\[Colors\.grouped,\s*0\.48\]/);
   assert.match(todo, /\[Colors\.grouped,\s*1\]/);
 
   const exportSheet = readEts('components/ChatExportSheet.ets');
@@ -475,8 +489,10 @@ test('Wave 14: slab-phone contrast, sheetCard over sheetBackground, groupedTrans
   assert.match(exportSheet, /Colors\.codeSurfaceTransparent/);
 
   const index = readEts('pages/Index.ets');
-  assert.match(index, /MenuItemGroup\(\{/);
-  assert.match(index, /symbolStartIcon:/);
+  const menu = readEts('components/SessionReviewMenu.ets');
+  assert.match(index, /TitleSessionActionsMenu\(/);
+  assert.match(menu, /MenuItemGroup\(\{/);
+  assert.match(menu, /symbolStartIcon:/);
   assert.match(index, /showShortcuts:\s*this\.wide\(\)/);
   assert.match(index, /shell\.header\.top_scrim/);
 
@@ -520,7 +536,8 @@ test('Wave 15: primary slab-phone interactive Buttons meet >=44vp height or decl
     'components/PhonePairingForm.ets',
     'components/LiveViewSettingsCard.ets',
     'components/ComposerTalkCapsule.ets',
-    'components/ConversationTopicsSection.ets'
+    'components/ConversationTopicsSection.ets',
+    'pages/ShareSheetPage.ets'
   ];
   for (const rel of guarded) {
     const lines = readEts(rel).split('\n');
@@ -621,10 +638,11 @@ test('Wave 16: TalkCapsule, ConversationTopics, NeedsYouTime, BottomToast, and S
   assert.match(toast, /bottomOffset/);
 
   const conv = readEts('components/Conversation.ets');
+  const convHost = readEts('components/ConversationInteractionHost.ets');
   assert.match(conv, /id\('chat\.turn\.prev'\)/);
   assert.match(conv, /id\('chat\.turn\.next'\)/);
   assert.match(conv, /id\('chat\.unread\.separator'\)/);
-  assert.match(conv, /id\('chat\.suggestion\.' \+ String\(index\)\)/);
+  assert.match(conv + '\n' + convHost, /id\('chat\.suggestion\.' \+ String\(index\)\)/);
 
   // Verify NativeUiSmoke selectors across components
   const firstRun = readEts('components/PhoneFirstRun.ets');
@@ -744,4 +762,538 @@ test('every .requestFocus( call across harmony/entry/src/main/ets/ is guarded in
     }
   }
   assert.deepEqual(unguarded, [], `Unguarded .requestFocus( occurrences: ${unguarded.join(', ')}`);
+});
+
+function listUiEtsFiles() {
+  return listEtsFiles().filter((file) =>
+    file.endsWith('.ets') && /^(components|pages|design|widget)\//.test(file)
+  );
+}
+
+function maskCommentsOnly(src) {
+  let out = '';
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      out += ch;
+      i++;
+      while (i < src.length && src[i] !== quote) {
+        if (src[i] === '\\' && i + 1 < src.length) {
+          out += src[i] + src[i + 1];
+          i += 2;
+          continue;
+        }
+        out += src[i];
+        i++;
+      }
+      if (i < src.length) { out += src[i]; i++; }
+    } else if (ch === '/' && next === '/') {
+      while (i < src.length && src[i] !== '\n') { out += ' '; i++; }
+    } else if (ch === '/' && next === '*') {
+      out += '  ';
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
+        out += src[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      if (i < src.length) { out += '  '; i += 2; }
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+  return out;
+}
+
+function findMatchingDelim(src, openIdx, openCh, closeCh) {
+  let depth = 0;
+  let i = openIdx;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const q = ch;
+      i++;
+      while (i < src.length && src[i] !== q) {
+        if (src[i] === '\\') i++;
+        i++;
+      }
+      i++;
+      continue;
+    }
+    if (ch === openCh) depth++;
+    else if (ch === closeCh) {
+      depth--;
+      if (depth === 0) return i;
+    }
+    i++;
+  }
+  return -1;
+}
+
+function extractUiComponentChain(src, startIdx) {
+  const parenStart = src.indexOf('(', startIdx);
+  if (parenStart === -1) return null;
+  const parenEnd = findMatchingDelim(src, parenStart, '(', ')');
+  if (parenEnd === -1) return null;
+  const argsText = src.slice(parenStart + 1, parenEnd).trim();
+  let cursor = parenEnd + 1;
+  while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
+  let bodyText = '';
+  let hasBody = false;
+  if (src[cursor] === '{') {
+    const bodyEnd = findMatchingDelim(src, cursor, '{', '}');
+    if (bodyEnd !== -1) {
+      hasBody = true;
+      bodyText = src.slice(cursor, bodyEnd + 1);
+      cursor = bodyEnd + 1;
+    }
+  }
+  const attrs = [];
+  while (cursor < src.length) {
+    let ws = cursor;
+    while (ws < src.length && /\s/.test(src[ws])) ws++;
+    if (src[ws] !== '.') break;
+    const m = /^\.([A-Za-z0-9_]+)\s*\(/.exec(src.slice(ws));
+    if (!m) break;
+    const attrOpen = ws + m[0].length - 1;
+    const attrClose = findMatchingDelim(src, attrOpen, '(', ')');
+    if (attrClose === -1) break;
+    attrs.push({
+      name: m[1],
+      arg: src.slice(attrOpen + 1, attrClose).trim(),
+      line: src.slice(0, ws).split('\n').length
+    });
+    cursor = attrClose + 1;
+  }
+  return { argsText, hasBody, bodyText, attrs };
+}
+
+test('Wave 21 typography guard 1: zero bare fp SymbolGlyph.fontSize(N) across UI .ets files', () => {
+  const files = listUiEtsFiles();
+  assert.ok(files.length >= 135, `expected >= 135 UI .ets files, found ${files.length}`);
+  const violations = [];
+  for (const file of files) {
+    const src = maskCommentsOnly(readEts(file));
+    for (const m of src.matchAll(/\bSymbolGlyph\s*\(/g)) {
+      if (m.index > 0 && (src[m.index - 1] === '.' || /[A-Za-z0-9_$]/.test(src[m.index - 1]))) continue;
+      const chain = extractUiComponentChain(src, m.index);
+      if (!chain) continue;
+      const fsAttr = chain.attrs.find((a) => a.name === 'fontSize');
+      if (!fsAttr) continue;
+      const arg = fsAttr.arg;
+      const isSafeSessionToolsParam = file === 'components/SessionTools.ets' && arg === 'glyphSize';
+      const isVp =
+        /['"][^'"]*vp['"]/.test(arg) ||
+        /\+\s*['"]vp['"]/.test(arg) ||
+        /Tokens\.symbolFont\b/.test(arg) ||
+        /Tokens\.interfaceFontVp\s*\(/.test(arg) ||
+        /Tokens\.cappedFontVp\s*\(/.test(arg) ||
+        /PhoneStyle\.recapCloseGlyph\s*\(/.test(arg) ||
+        /ReadinessStyle\.font\s*\(/.test(arg) ||
+        isSafeSessionToolsParam;
+      if (!isVp) {
+        violations.push(`${file}:${fsAttr.line} SymbolGlyph.fontSize(${arg})`);
+      }
+    }
+  }
+  assert.deepEqual(violations, [], `Bare fp SymbolGlyph.fontSize violations: ${violations.join('; ')}`);
+  // Verify ReadinessStyle.font returns Tokens.interfaceFontVp (vp) and SessionTools.folderNavButtons callers pass vp strings.
+  assert.match(readEts('design/ReadinessStyle.ets'), /static font\(points: number\): string \{\s*return Tokens\.interfaceFontVp\(/);
+  const sessionTools = maskCommentsOnly(readEts('components/SessionTools.ets'));
+  for (const call of sessionTools.matchAll(/\.folderNavButtons\s*\(([^)]+)\)/g)) {
+    const parts = call[1].split(',');
+    assert.match(parts[parts.length - 1].trim(), /^'[^']*vp'$/, `SessionTools.folderNavButtons arg must be vp string: ${call[0]}`);
+  }
+});
+
+test('Wave 21 typography guard 2: zero unquoted fontFeature("tnum 1" / "pnum 1") across UI .ets files', () => {
+  const violations = [];
+  for (const file of listUiEtsFiles()) {
+    const src = maskCommentsOnly(readEts(file));
+    for (const m of src.matchAll(/\.fontFeature\s*\(([^)]+)\)/g)) {
+      const arg = m[1].trim();
+      if (/^['"](?:tnum|pnum)\s+1['"]$/.test(arg)) {
+        const line = src.slice(0, m.index).split('\n').length;
+        violations.push(`${file}:${line} .fontFeature(${arg})`);
+      }
+    }
+  }
+  assert.deepEqual(violations, [], `Unquoted fontFeature violations: ${violations.join('; ')}`);
+});
+
+test('Wave 21 typography guard 3: zero bare-number .lineHeight(N) or Tokens.lineHeight* on scaling text', () => {
+  const violations = [];
+  for (const file of listUiEtsFiles()) {
+    const src = maskCommentsOnly(readEts(file));
+    for (const m of src.matchAll(/\.lineHeight\s*\(/g)) {
+      const open = m.index + m[0].length - 1;
+      const close = findMatchingDelim(src, open, '(', ')');
+      if (close === -1) continue;
+      const arg = src.slice(open + 1, close).trim();
+      const isHelperVp =
+        (file === 'components/InteractionDecisionForm.ets' && arg === 'this.dockPlanCaptionLine()') ||
+        (file === 'components/KnowledgeWorkspacePage.ets' && /^this\.rowLineHeight\(/.test(arg)) ||
+        (file === 'components/MarkdownText.ets' && /^this\.textRoleLineHeight\(/.test(arg));
+      const isSafe =
+        /Tokens\.typeLineHeightVp\s*\(/.test(arg) ||
+        /Tokens\.interfaceFontVp\s*\(/.test(arg) ||
+        /PhoneStyle\.settingsExampleLineHeight\s*\(/.test(arg) ||
+        /ReadinessStyle\.line\s*\(/.test(arg) ||
+        /['"][^'"]*(?:vp|fp)['"]/.test(arg) ||
+        /\+\s*['"](?:vp|fp)['"]/.test(arg) ||
+        isHelperVp;
+      if (!isSafe) {
+        const line = src.slice(0, m.index).split('\n').length;
+        violations.push(`${file}:${line} .lineHeight(${arg})`);
+      }
+    }
+  }
+  assert.deepEqual(violations, [], `Bare-number .lineHeight violations: ${violations.join('; ')}`);
+  assert.match(readEts('design/ReadinessStyle.ets'), /static line\(regular: number, largest: number\): string \{\s*return PhoneStyle\.settingsExampleLineHeight\(/);
+  assert.match(readEts('components/InteractionDecisionForm.ets'), /private dockPlanCaptionLine\(\):string \| undefined \{[\s\S]*?\+\s*'vp'/);
+  assert.match(readEts('components/KnowledgeWorkspacePage.ets'), /private rowLineHeight\(ordinary:number,largest:number\):string \{\s*return PhoneStyle\.settingsExampleLineHeight\(/);
+  assert.match(readEts('components/MarkdownText.ets'), /private textRoleLineHeight\([\s\S]*?return String\(Math\.round\([\s\S]*?\+\s*'vp'/);
+});
+
+function splitTernaryLeaves(expr) {
+  let depthP = 0, depthB = 0, depthC = 0, qIdx = -1, ternDepth = 0;
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const q = ch;
+      i++;
+      while (i < expr.length && expr[i] !== q) {
+        if (expr[i] === '\\') i++;
+        i++;
+      }
+      continue;
+    }
+    if (ch === '(') depthP++;
+    else if (ch === ')') depthP--;
+    else if (ch === '[') depthB++;
+    else if (ch === ']') depthB--;
+    else if (ch === '{') depthC++;
+    else if (ch === '}') depthC--;
+    else if (depthP === 0 && depthB === 0 && depthC === 0) {
+      if (ch === '?' && expr[i + 1] !== '?' && expr[i + 1] !== '.') {
+        if (qIdx === -1) qIdx = i;
+        ternDepth++;
+      } else if (ch === ':' && qIdx !== -1) {
+        ternDepth--;
+        if (ternDepth === 0) {
+          return [
+            ...splitTernaryLeaves(expr.slice(qIdx + 1, i).trim()),
+            ...splitTernaryLeaves(expr.slice(i + 1).trim())
+          ];
+        }
+      }
+    }
+  }
+  return [expr.trim()];
+}
+
+function stripCallArgsAndStrings(expr) {
+  let out = '';
+  let i = 0;
+  while (i < expr.length) {
+    const ch = expr[i];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const q = ch;
+      i++;
+      while (i < expr.length && expr[i] !== q) {
+        if (expr[i] === '\\') i++;
+        i++;
+      }
+      i++;
+      out += ' ';
+      continue;
+    }
+    if (ch === '(') {
+      const close = findMatchingDelim(expr, i, '(', ')');
+      if (close !== -1) {
+        out += '()';
+        i = close + 1;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function isExplicitVpLeaf(leaf) {
+  return (
+    /['"][^'"]*vp['"]/.test(leaf) ||
+    /\+\s*['"]vp['"]/.test(leaf) ||
+    /Tokens\.cappedFontVp\s*\(/.test(leaf) ||
+    /Tokens\.interfaceFontVp\s*\(/.test(leaf) ||
+    /PhoneStyle\.recapCloseGlyph\s*\(/.test(leaf) ||
+    /ReadinessStyle\.font\s*\(/.test(leaf) ||
+    /readingSize\.points/.test(leaf) ||
+    /searchTextSize\(\)/.test(leaf) ||
+    /latestArrowSize/.test(leaf)
+  );
+}
+
+test('Wave 21 typography guard 4: universal scaling bounds across components, pages, design, and widget Form card', () => {
+  const violations = [];
+  for (const file of listUiEtsFiles()) {
+    const src = maskCommentsOnly(readEts(file));
+    if (file.startsWith('widget/')) {
+      for (const m of src.matchAll(/\bText\s*\(/g)) {
+        if (m.index > 0 && (src[m.index - 1] === '.' || /[A-Za-z0-9_$]/.test(src[m.index - 1]))) continue;
+        const chain = extractUiComponentChain(src, m.index);
+        if (!chain) continue;
+        const fsArg = chain.attrs.find((a) => a.name === 'fontSize')?.arg || '';
+        const hasScaleAttr = chain.attrs.some((a) => a.name === 'minFontScale' || a.name === 'maxFontScale');
+        const isVp = /Tokens\.cappedFontVp\s*\(/.test(fsArg) || /['"][^'"]*vp['"]/.test(fsArg) || /\+\s*['"]vp['"]/.test(fsArg);
+        if (!isVp || hasScaleAttr) {
+          const line = src.slice(0, m.index).split('\n').length;
+          violations.push(`${file}:${line} widget Text must use cappedFontVp/vp without minFontScale/maxFontScale`);
+        }
+      }
+      continue;
+    }
+
+    for (const m of src.matchAll(/\b(Text|Button|TextInput|TextArea|Search)\s*\(/g)) {
+      if (m.index > 0 && (src[m.index - 1] === '.' || /[A-Za-z0-9_$]/.test(src[m.index - 1]))) continue;
+      const kind = m[1];
+      const chain = extractUiComponentChain(src, m.index);
+      if (!chain) continue;
+
+      if (kind === 'Button') {
+        const modArg = chain.attrs.find((a) => a.name === 'attributeModifier')?.arg || '';
+        const isContainerBtn = chain.hasBody && (chain.argsText === '' || chain.argsText.startsWith('{'));
+        if (/ButtonStyles\.(primary|secondary|quiet)\b/.test(modArg) || isContainerBtn) continue;
+      }
+
+      const fsArg = chain.attrs.find((a) => a.name === 'fontSize')?.arg || '';
+      const hasMin = chain.attrs.some((a) => a.name === 'minFontScale');
+      const hasMax = chain.attrs.some((a) => a.name === 'maxFontScale');
+      const hasMinSize = chain.attrs.some((a) => a.name === 'minFontSize');
+      const hasMaxSize = chain.attrs.some((a) => a.name === 'maxFontSize');
+      const hasFeedbackExtend = file === 'components/BeautifulSendStatus.ets' && chain.attrs.some((a) => a.name === 'feedbackType');
+      const fsLeaves = fsArg ? splitTernaryLeaves(fsArg) : [];
+      const isExplicitVp = fsLeaves.length > 0 && fsLeaves.every((leaf) => isExplicitVpLeaf(leaf));
+
+      // Explicitly audited reading-tier exceptions where tests forbid .maxFontScale:
+      const idArg = chain.attrs.find((a) => a.name === 'id')?.arg || '';
+      const isReadingTierAllowlisted =
+        (file === 'components/InteractionDecisionForm.ets' && kind === 'Text' && chain.argsText === 'field.title' && hasMin) ||
+        (file === 'components/KnowledgeWorkspacePage.ets' && kind === 'TextInput' && idArg === "'recordings.title'") ||
+        (file === 'pages/Index.ets' && kind === 'TextArea' && idArg === "'agent.task'");
+
+      if (isExplicitVp || hasFeedbackExtend || (hasMin && hasMax) || (hasMinSize && hasMaxSize) || isReadingTierAllowlisted) {
+        continue;
+      }
+      const line = src.slice(0, m.index).split('\n').length;
+      violations.push(`${file}:${line} ${kind}(${chain.argsText.slice(0, 32)}) missing scaling bounds (min=${hasMin}, max=${hasMax})`);
+    }
+  }
+  assert.deepEqual(violations, [], `Missing scaling bounds violations: ${violations.join('; ')}`);
+});
+
+test('Wave 21 typography guard 5: no fixed .height(<=56) on single-line text containers', () => {
+  const violations = [];
+  for (const file of listUiEtsFiles()) {
+    const src = maskCommentsOnly(readEts(file));
+    for (const m of src.matchAll(/\b(Text|Button|TextInput|TextArea|Search|Row|Column|Flex|Stack)\s*\(/g)) {
+      if (m.index > 0 && (src[m.index - 1] === '.' || /[A-Za-z0-9_$]/.test(src[m.index - 1]))) continue;
+      const kind = m[1];
+      const chain = extractUiComponentChain(src, m.index);
+      if (!chain) continue;
+      const hAttr = chain.attrs.find((a) => a.name === 'height');
+      if (!hAttr) continue;
+      const hArg = hAttr.arg;
+      const numMatch = /^(\d+(?:\.\d+)?)$/.exec(hArg);
+      const isSmallToken =
+        /^Tokens\.(controlCompact|controlBar|controlTouch|chrome|bar|touch|header|input|tabHeight)$/.test(hArg) ||
+        /^PhoneStyle\.(bar|rowHeight)$/.test(hArg);
+      if (!((numMatch && Number(numMatch[1]) <= 56) || isSmallToken)) continue;
+
+      if (kind === 'Row' || kind === 'Column' || kind === 'Flex' || kind === 'Stack') {
+        const hasTextControl = /\b(Text|TextInput|TextArea|Search)\s*\(/.test(chain.bodyText);
+        if (!hasTextControl) continue;
+        // Exempt square icon/avatar badges (explicit .width(W) <= 56 alongside .height(H) <= 56).
+        const wAttr = chain.attrs.find((a) => a.name === 'width');
+        if (wAttr && /^(\d+(?:\.\d+)?|Tokens\.(controlCompact|controlBar|controlTouch|chrome|touch)|PhoneStyle\.bar)$/.test(wAttr.arg)) {
+          continue;
+        }
+        violations.push(`${file}:${hAttr.line} ${kind} with text uses fixed .height(${hArg})`);
+        continue;
+      }
+
+      if (kind === 'Button') {
+        const modArg = chain.attrs.find((a) => a.name === 'attributeModifier')?.arg || '';
+        const isContainerBtn = chain.hasBody && (chain.argsText === '' || chain.argsText.startsWith('{'));
+        if (/ButtonStyles\.(icon|iconPrimary|chrome)/.test(modArg) || /ButtonType\.Circle/.test(chain.argsText)) continue;
+        if (isContainerBtn && !/\b(Text|TextInput|TextArea|Search)\s*\(/.test(chain.bodyText)) continue;
+      }
+
+      if (kind === 'Text') {
+        // Exempt fixed-size square/circular avatar initials and glyph badges with explicit width & height <= 56.
+        const wAttr = chain.attrs.find((a) => a.name === 'width');
+        if (wAttr && /^(\d+(?:\.\d+)?)$/.test(wAttr.arg) && Number(wAttr.arg) <= 56) continue;
+      }
+
+      violations.push(`${file}:${hAttr.line} ${kind}(${chain.argsText.slice(0, 32)}) uses fixed .height(${hArg})`);
+    }
+  }
+  assert.deepEqual(violations, [], `Fixed height <= 56 on text containers: ${violations.join('; ')}`);
+});
+
+test('Wave 21 typography guard 6: Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) also sets alignContent: FlexAlign.Center', () => {
+  const violations = [];
+  for (const file of listUiEtsFiles()) {
+    const src = maskCommentsOnly(readEts(file));
+    for (const m of src.matchAll(/\bFlex\s*\(/g)) {
+      if (m.index > 0 && (src[m.index - 1] === '.' || /[A-Za-z0-9_$]/.test(src[m.index - 1]))) continue;
+      const open = m.index + m[0].length - 1;
+      const close = findMatchingDelim(src, open, '(', ')');
+      if (close === -1) continue;
+      const arg = src.slice(open + 1, close);
+      if (/FlexWrap\.Wrap/.test(arg) && /ItemAlign\.Center/.test(arg) && !/alignContent\s*:\s*FlexAlign\.Center/.test(arg)) {
+        const line = src.slice(0, m.index).split('\n').length;
+        violations.push(`${file}:${line}`);
+      }
+    }
+  }
+  assert.deepEqual(violations, [], `Flex Wrap missing alignContent: FlexAlign.Center: ${violations.join('; ')}`);
+});
+
+test('Wave 21 typography guard 7: zero raw numeric .fontSize(12..32) regressions outside Tokens.ets and legacy-test-pinned sites', () => {
+  const legacyTestPinned = new Set([
+    'components/AgentListPage.ets:Text(this.decisionPreview(card))',
+    'components/AgentStartPicker.ets:Text(o.title)',
+    'components/ConversationRecap.ets:Text(markdownVisibleText(parseMarkdown(item.text)))',
+    'components/InboxWorkspacePage.ets:Text(tr(inboxTierLabel(choice.key)))',
+    'components/MachineDirectory.ets:Text(tr(key))',
+    'components/ProjectsPage.ets:Text(this.displayAgentTitle(agent))',
+    "pages/Index.ets:Text(tr('phone_new_chat_title'))"
+  ]);
+  const violations = [];
+  for (const file of listUiEtsFiles()) {
+    if (file === 'design/Tokens.ets') continue;
+    const src = maskCommentsOnly(readEts(file));
+    for (const m of src.matchAll(/\b(Text|Button|TextInput|TextArea|SymbolGlyph)\s*\(/g)) {
+      if (m.index > 0 && (src[m.index - 1] === '.' || /[A-Za-z0-9_$]/.test(src[m.index - 1]))) continue;
+      const kind = m[1];
+      const chain = extractUiComponentChain(src, m.index);
+      if (!chain) continue;
+      const fsAttr = chain.attrs.find((a) => a.name === 'fontSize');
+      if (!fsAttr) continue;
+
+      const rawNumbers = [];
+      for (const leaf of splitTernaryLeaves(fsAttr.arg)) {
+        if (isExplicitVpLeaf(leaf)) continue;
+        const stripped = stripCallArgsAndStrings(leaf);
+        for (const nm of stripped.matchAll(/\b(\d+(?:\.\d+)?)\b/g)) {
+          const val = Number(nm[1]);
+          if (val >= 12 && val <= 32) {
+            rawNumbers.push(nm[1]);
+          }
+        }
+      }
+      if (rawNumbers.length === 0) continue;
+
+      const pinKey = `${file}:${kind}(${chain.argsText})`;
+      const isSearchCount =
+        file === 'components/PhoneConversationSearch.ets' &&
+        chain.attrs.some((a) => a.name === 'id' && a.arg === "'phone_search.count'");
+      if (legacyTestPinned.has(pinKey) || isSearchCount) continue;
+
+      violations.push(`${file}:${fsAttr.line} ${kind}.fontSize(${fsAttr.arg}) [raw=${rawNumbers.join(',')}]`);
+    }
+  }
+  assert.deepEqual(violations, [], `Raw numeric .fontSize(12..32) regressions: ${violations.join('; ')}`);
+});
+
+test('Wave 22 hotfix guard: AttributeModifier implementations avoid SDK-unsupported Select/Text modifiers and Controls.ets uses cappedFontVp', () => {
+  const disallowedInsideAttributeModifier = new Set([
+    'textModifier',
+    'optionTextModifier',
+    'selectedOptionTextModifier',
+    'arrowModifier',
+    'menuItemContentModifier',
+    'dividerModifier',
+    'bindSelectionMenu'
+  ]);
+  const violations = [];
+  let modifierCount = 0;
+
+  for (const file of listEtsFiles()) {
+    const src = readEts(file);
+    const masked = maskCommentsAndStrings(src);
+    for (const m of masked.matchAll(/\bimplements\s+AttributeModifier\s*<[^>]+>/g)) {
+      const openBrace = masked.indexOf('{', m.index + m[0].length);
+      if (openBrace === -1) continue;
+      const closeBrace = findMatchingDelim(masked, openBrace, '{', '}');
+      if (closeBrace === -1) continue;
+      modifierCount++;
+      const body = masked.slice(openBrace, closeBrace + 1);
+      for (const call of body.matchAll(/\.([A-Za-z0-9_]+)\s*\(/g)) {
+        const method = call[1];
+        if (disallowedInsideAttributeModifier.has(method)) {
+          const line = src.slice(0, openBrace + call.index).split('\n').length;
+          violations.push(`${file}:${line} calls .${method}(...) inside AttributeModifier`);
+        }
+      }
+    }
+  }
+
+  assert.ok(modifierCount >= 2, `expected at least 2 AttributeModifier implementations, found ${modifierCount}`);
+  assert.deepEqual(violations, [], `Unsupported AttributeModifier method calls: ${violations.join('; ')}`);
+
+  const controlsSrc = maskCommentsOnly(readEts('design/Controls.ets'));
+  assert.doesNotMatch(controlsSrc, /\bTextModifier\b/);
+  assert.match(controlsSrc, /import\s*\{\s*nativeEnvironment\s*\}\s*from\s*'\.\.\/platform\/NativeEnvironment'/);
+  const selectModStart = controlsSrc.indexOf('class PersonaSelectModifier');
+  assert.ok(selectModStart >= 0, 'Controls.ets must define PersonaSelectModifier');
+  const selectModOpen = controlsSrc.indexOf('{', selectModStart);
+  const selectModClose = findMatchingDelim(controlsSrc, selectModOpen, '{', '}');
+  const selectModBody = controlsSrc.slice(selectModOpen, selectModClose + 1);
+  assert.match(selectModBody, /\.font\(\{\s*size\b/);
+  assert.match(selectModBody, /\.optionFont\(\{\s*size\b/);
+  assert.match(selectModBody, /\.selectedOptionFont\(\{\s*size\b/);
+  const selectStylesStart = controlsSrc.indexOf('export class SelectStyles');
+  assert.ok(selectStylesStart >= 0, 'Controls.ets must define SelectStyles');
+  const selectStylesOpen = controlsSrc.indexOf('{', selectStylesStart);
+  const selectStylesClose = findMatchingDelim(controlsSrc, selectStylesOpen, '{', '}');
+  const selectStylesBody = controlsSrc.slice(selectStylesOpen, selectStylesClose + 1);
+  assert.match(selectStylesBody, /Tokens\.cappedFontVp\(\s*'bodyUi'/);
+  assert.match(selectStylesBody, /SelectStyles\.inlineFor\(\s*nativeEnvironment\.fontScale\s*,\s*nativeEnvironment\.isCompactSlab\s*\)/);
+});
+
+test('Wave 24A typography guard: migrated #18211/#18212 components use zero fp lineHeights and zero legacy Tokens.{toolLabel,toolMeta,progressBody,toolDetailTitle}', () => {
+  const migratedFiles = [
+    'components/AgentFamilyLine.ets',
+    'components/SessionLinks.ets',
+    'components/ConversationWork.ets',
+    'components/ConversationPlanCard.ets',
+    'components/ConversationCode.ets',
+    'components/ConversationPhotoViewer.ets',
+    'components/AgentEventLine.ets',
+    'components/ToolDetailContent.ets',
+    'components/ToolDetailSheet.ets',
+    'components/RunningToolTitle.ets',
+    'components/NextStepCard.ets'
+  ];
+
+  const violations = [];
+  for (const file of migratedFiles) {
+    const src = maskCommentsOnly(readEts(file));
+    for (const m of src.matchAll(/\.lineHeight\s*\(\s*(['"][^'"]*fp['"])\s*\)/g)) {
+      const line = src.slice(0, m.index).split('\n').length;
+      violations.push(`${file}:${line} .lineHeight(${m[1]})`);
+    }
+    for (const m of src.matchAll(/\bTokens\.(toolLabel|toolMeta|progressBody|toolDetailTitle)\b/g)) {
+      const line = src.slice(0, m.index).split('\n').length;
+      violations.push(`${file}:${line} ${m[0]}`);
+    }
+  }
+  assert.deepEqual(violations, [], `Wave 24A migrated component violations: ${violations.join('; ')}`);
 });

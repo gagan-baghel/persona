@@ -53,6 +53,29 @@ func TestBusIdentities(t *testing.T) {
 	}
 }
 
+func TestRotateBusIdentityKeepsRoleAndName(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	id := BusIdentity{ID: "workspace", Role: "component", Name: "Workspace Bridge"}
+	if ok, err := d.RotateBusIdentity(ctx, id, "first-hash"); err != nil || !ok {
+		t.Fatalf("issue: %t %v", ok, err)
+	}
+	id.Name = ""
+	if ok, err := d.RotateBusIdentity(ctx, id, "second-hash"); err != nil || !ok {
+		t.Fatalf("rotate: %t %v", ok, err)
+	}
+	id.Role = "manager"
+	if ok, err := d.RotateBusIdentity(ctx, id, "third-hash"); err != nil || ok {
+		t.Fatalf("role change: %t %v", ok, err)
+	}
+	if got, err := d.BusIdentityByHash(ctx, "first-hash"); err != nil || got != nil {
+		t.Fatalf("old token: %+v %v", got, err)
+	}
+	got, err := d.BusIdentityByHash(ctx, "second-hash")
+	if err != nil || got == nil || got.Role != "component" || got.Name != "Workspace Bridge" {
+		t.Fatalf("new token: %+v %v", got, err)
+	}
+}
+
 // failBusIdentityWrites makes every write of op (INSERT OR UPDATE, DELETE) on bus_identities fail until the returned
 // func drops the trigger.
 func failBusIdentityWrites(t *testing.T, d *DB, op string) func() {

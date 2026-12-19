@@ -1,0 +1,8 @@
+{
+  "short": "导出一个助手，不改动源数据",
+  "usage": "用法：{command} [--output <路径>] [选项]\n导出一个助手，不改动源数据。\n  --manager <id>                 本机助手（默认 assistant）\n  --output <路径>                源目录之外的新路径，除非使用 --dry-run，否则必填\n  --format dir|tar.gz            路径以 .tar.gz 结尾时默认用 tar.gz，否则用 dir\n  --include-kb no-chats|all|none 知识库文件（默认 no-chats，none 只保留清单）\n  --include-todos=false          不导出未完成的待办和方向（默认导出）\n  --include-extension-data=false 不导出扩展数据文件（默认导出）\n  --database-url <url>           指定 Persona 服务器的数据库地址\n  --manager-database-url <url>   指定助手的数据库地址\n  --dry-run                      仅预览，不生成导出包\n  --json                         以 JSON 格式输出摘要",
+  "failed": "助手资料导出失败",
+  "preview": "仅预览，未生成导出包。",
+  "saved": "已保存至 {path}。",
+  "summary": "助手：{manager}（{format}）\n文件：{files} 个（{bytes} 字节）· 未完成的待办：{todos} 项 · 扩展：{extensions} 个\n需重新配置的凭据：{credentials} 项 · 已跳过的文件：{skipped} 个"
+}

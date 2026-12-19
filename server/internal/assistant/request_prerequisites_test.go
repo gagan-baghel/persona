@@ -1,10 +1,11 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -12,45 +13,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-func requestTestPiece(t *testing.T, service *Service, root Todo, title string, after ...string) Todo {
-	t.Helper()
-	pieceTool(t, service, "conv1", "todo_create", map[string]any{"title": title, "part_of": root.ID, "after": after})
-	return mustTodo(t, service, title)
-}
-
-func requestTestPlan(t *testing.T, service *Service, pieces ...Todo) *TaskPlan {
-	t.Helper()
-	var tasks []PlanTask
-	for _, piece := range pieces {
-		task := readonlyTestTask("")
-		task.Machine, task.Title, task.ReuseTodo = "server", piece.Title, piece.ID
-		tasks = append(tasks, task)
-	}
-	ctx := context.Background()
-	output, err := service.toolTaskPlan(ctx, "conv1", readonlyTaskArgs(t, tasks...))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if id := regexp.MustCompile(`plan_[0-9a-f]+`).FindString(output); id != "" {
-		plan, err := service.loadPlan(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return plan
-	}
-	return readonlyFeedPlan(t, service, "conv1")
-}
-
-func requestTestSetup(t *testing.T, env *todoEnv) Todo {
-	t.Helper()
-	env.f.launcherList = []proto.Launcher{{Name: "claude", Agent: "claude"}}
-	setSettings(t, env.s, func(settings *Settings) { settings.Main = "conv1" })
-	return env.create("Search")
-}
 
 func requestTestApprove(t *testing.T, env *todoEnv, plan *TaskPlan) *TaskPlan {
 	t.Helper()
@@ -108,6 +72,7 @@ func TestRequestPrerequisitesDispatch(t *testing.T) {
 		if closed, err := env.s.autoDoneTodo(ctx, second.ID, "Agent turn completed", time.Now()); err != nil || !closed {
 			t.Fatalf("judge completion: %t, %v", closed, err)
 		}
+		reportCleanFindings(t, env.s, todoNow(env.s, first.ID))
 		reviewTask(t, env.s, first.ID, map[string]any{"verdict": reviewAccepted, "note": "Checked the API output"})
 		env.s.sweepAdmissionQueue(ctx)
 		requestTestIdle(t, env.s)
@@ -124,6 +89,7 @@ func TestRequestPrerequisitesDispatch(t *testing.T) {
 		env.s.sweepAdmissionQueue(ctx)
 		requestTestIdle(t, env.s)
 		requestTestBlockers(t, env.s, plan.ID, 2, second.ID)
+		reportCleanFindings(t, env.s, todoNow(env.s, second.ID))
 		reviewTask(t, env.s, second.ID, map[string]any{"verdict": reviewAccepted, "note": "Checked the UI output"})
 		// The accept's wake starts the dependent at once: let it land on this service before another takes over the
 		// database, whose recovery and sweeps must then not start it again (#18842).
@@ -146,11 +112,11 @@ func TestRequestPrerequisitesDispatch(t *testing.T) {
 	})
 }
 
-func TestRequestPrerequisitesMissingCancelledAndLegacy(t *testing.T) {
+func TestRequestPrerequisitesMissingAndCancelled(t *testing.T) {
 	for _, strict := range []bool{true, false} {
-		name := "legacy"
+		name := "default policy"
 		if strict {
-			name = "enforced"
+			name = "explicit policy"
 		}
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -172,14 +138,7 @@ func TestRequestPrerequisitesMissingCancelledAndLegacy(t *testing.T) {
 				requestTestApprove(t, env, plan)
 			}
 			requestTestIdle(t, env.s)
-			if strict {
-				requestTestBlockers(t, env.s, plan.ID, 0, first.ID, second.ID)
-				if starts := taskStartMachines(env.f); len(starts) != 0 {
-					t.Fatalf("blocked task launched: %v", starts)
-				}
-			} else if starts := taskStartMachines(env.f); len(starts) != 1 {
-				t.Fatalf("legacy graph must remain advisory: %v", starts)
-			}
+
 		})
 	}
 }

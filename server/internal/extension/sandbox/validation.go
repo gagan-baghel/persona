@@ -179,6 +179,7 @@ func verifyValidationTasks(groups, mounts, unit string, read func(string) ([]byt
 	if filepath.Base(group) != unit {
 		return errors.New("validator task controller is not independent")
 	}
+	sawOutside := false
 	for _, line := range strings.Split(mounts, "\n") {
 		pair := strings.SplitN(line, " - ", 2)
 		if len(pair) != 2 {
@@ -190,7 +191,8 @@ func verifyValidationTasks(groups, mounts, unit string, read func(string) ([]byt
 		}
 		rel, err := filepath.Rel(left[3], group)
 		if err != nil || !filepath.IsLocal(rel) {
-			return errors.New("validator task controller outside mount")
+			sawOutside = true
+			continue
 		}
 		b, err := read(filepath.Join(left[4], rel, "pids.max"))
 		if err != nil {
@@ -201,6 +203,9 @@ func verifyValidationTasks(groups, mounts, unit string, read func(string) ([]byt
 			return errors.New("validator task limit unavailable or exceeds budget")
 		}
 		return nil
+	}
+	if sawOutside {
+		return errors.New("validator task controller outside mount")
 	}
 	return errors.New("validator task controller unavailable")
 }
@@ -252,13 +257,34 @@ func validationResourceMounts(unit string) ([]Mount, error) {
 	return validationResourceDirs(string(groups), string(mounts), unit)
 }
 func validationResourceDirs(groups, mounts, unit string) ([]Mount, error) {
+	lines := strings.Split(groups, "\n")
+	var hasV1Memory, hasV1CPU, hasV1Pids bool
+	for _, group := range lines {
+		parts := strings.SplitN(group, ":", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		if containsController(parts[1], "memory") {
+			hasV1Memory = true
+		}
+		if containsController(parts[1], "cpu") {
+			hasV1CPU = true
+		}
+		if containsController(parts[1], "pids") {
+			hasV1Pids = true
+		}
+	}
+	needV2 := !(hasV1Memory && hasV1CPU && hasV1Pids)
 	var out []Mount
-	for _, group := range strings.Split(groups, "\n") {
+	for _, group := range lines {
 		parts := strings.SplitN(group, ":", 3)
 		if len(parts) != 3 {
 			continue
 		}
 		v2 := parts[0] == "0" && parts[1] == ""
+		if v2 && !needV2 {
+			continue
+		}
 		if !v2 && !containsController(parts[1], "memory") && !containsController(parts[1], "cpu") && !containsController(parts[1], "pids") {
 			continue
 		}
@@ -266,6 +292,7 @@ func validationResourceDirs(groups, mounts, unit string) ([]Mount, error) {
 			return nil, errors.New("validator controller is not independent")
 		}
 		found := false
+		sawOutside := false
 		for _, line := range strings.Split(mounts, "\n") {
 			pair := strings.SplitN(line, " - ", 2)
 			if len(pair) != 2 {
@@ -280,7 +307,8 @@ func validationResourceDirs(groups, mounts, unit string) ([]Mount, error) {
 			}
 			rel, err := filepath.Rel(left[3], parts[2])
 			if err != nil || !filepath.IsLocal(rel) {
-				return nil, errors.New("validator controller outside mount")
+				sawOutside = true
+				continue
 			}
 			dir := filepath.Join(left[4], rel)
 			out = append(out, Mount{Source: dir, Target: dir})
@@ -288,6 +316,9 @@ func validationResourceDirs(groups, mounts, unit string) ([]Mount, error) {
 			break
 		}
 		if !found {
+			if sawOutside {
+				return nil, errors.New("validator controller outside mount")
+			}
 			return nil, errors.New("validator controller mount unavailable")
 		}
 	}

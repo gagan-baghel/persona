@@ -38,6 +38,23 @@ import UIKit
         }
     }
 
+    @Test func phoneDrawerFooterStaysOutOfRegularColumns() {
+        #expect(AssistantSidebarPart.whole.usesDrawerFooter(onPhone: true, hasDrawer: true))
+        #expect(AssistantSidebarPart.footer.usesDrawerFooter(onPhone: true, hasDrawer: true))
+        #expect(!AssistantSidebarPart.whole.usesDrawerFooter(onPhone: false, hasDrawer: true))
+        #expect(!AssistantSidebarPart.footer.usesDrawerFooter(onPhone: true, hasDrawer: false))
+        #expect(!AssistantSidebarPart.header.usesDrawerFooter(onPhone: true, hasDrawer: true))
+    }
+
+    @Test func closingTheDrawerClearsBothSearchPresentations() {
+        let ui = AssistantSidebarUI()
+        ui.query = "Sample chat"
+        ui.searchOpen = true
+        ui.resetSearch()
+        #expect(ui.query.isEmpty)
+        #expect(!ui.searchOpen)
+    }
+
     @Test func theSidebarFollowsItsWindowNotACopiedLook() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)

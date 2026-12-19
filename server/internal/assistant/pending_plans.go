@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -31,6 +33,15 @@ func (s *Service) automaticReleasePlans(ctx context.Context, conversation string
 	return plans, nil
 }
 
+// Leader dispatches are internal attempts, never owner confirmation cards.
+// Use the persisted reference even after the original session has disappeared.
+func (p *TaskPlan) directWorkerPlan() bool {
+	_, _, leader := parseLeaderRef(p.Conversation)
+	return slices.ContainsFunc(p.Tasks, func(t PlanTask) bool {
+		return cardpolicy.DirectWorker(leader, t.Parent, t.ReuseTodo, t.Continues, t.TodoID)
+	})
+}
+
 // openTaskPlans uses only this manager's store; managers have independent databases.
 func (s *Service) openTaskPlans(ctx context.Context) ([]*TaskPlan, error) {
 	if st := s.store(); st != nil {
@@ -44,7 +55,9 @@ func (s *Service) openTaskPlans(ctx context.Context) ([]*TaskPlan, error) {
 		}
 		out := make([]*TaskPlan, 0, len(rows))
 		for _, row := range rows {
-			out = append(out, planFromRow(row))
+			if p := planFromRow(row); !p.directWorkerPlan() {
+				out = append(out, p)
+			}
 		}
 		return out, nil
 	}
@@ -52,7 +65,7 @@ func (s *Service) openTaskPlans(ctx context.Context) ([]*TaskPlan, error) {
 	defer s.tasks.mu.Unlock()
 	var out []*TaskPlan
 	for _, p := range s.tasks.plans {
-		if p.State != planOpen {
+		if p.State != planOpen || p.directWorkerPlan() {
 			continue
 		}
 		cp := *p
@@ -69,6 +82,30 @@ func (s *Service) mainPendingPlans(ctx context.Context) ([]*TaskPlan, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.filterMainPendingPlans(ctx, plans)
+}
+
+func (s *Service) feedMainPendingPlans(ctx context.Context, tail bool, ids []string) ([]*TaskPlan, error) {
+	if !tail {
+		return s.mainPendingPlans(ctx)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.store().TaskPlansByID(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	plans := make([]*TaskPlan, 0, len(rows))
+	for _, row := range rows {
+		if p := planFromRow(row); row.State == planOpen && !p.directWorkerPlan() {
+			plans = append(plans, p)
+		}
+	}
+	return s.filterMainPendingPlans(ctx, plans)
+}
+
+func (s *Service) filterMainPendingPlans(ctx context.Context, plans []*TaskPlan) ([]*TaskPlan, error) {
 	ids := make([]string, 0, len(plans))
 	for _, p := range plans {
 		ids = append(ids, p.Conversation)
@@ -94,23 +131,60 @@ func (s *Service) mainPendingPlans(ctx context.Context) ([]*TaskPlan, error) {
 	return out, nil
 }
 
+func todoHasStartedAgent(todo Todo) bool {
+	return slices.ContainsFunc(todo.Agents, func(a TodoAgent) bool {
+		return a.StartError == "" && a.SessionID != ""
+	})
+}
+
+func (s *Service) republishTodoPlan(ctx context.Context, todo Todo) {
+	p, _, err := s.currentPlanAssignment(ctx, todo)
+	if err != nil {
+		return
+	}
+	s.tasks.planEdits.acquire(p.ID)
+	if current, err := s.loadPlan(ctx, p.ID); err == nil {
+		s.publishTaskPlan(ctx, current)
+	}
+	s.tasks.planEdits.release(p.ID)
+}
+
 func (s *Service) planWithSpace(ctx context.Context, p *TaskPlan) *TaskPlan {
 	if p == nil {
 		return nil
 	}
 	cp := *p
 	copied := false
+	irreversible := p.State == planOpen && planOwnerStep(p.Tasks) == ownerStepIrreversible
 	s.todos.mu.RLock()
 	for i, task := range p.Tasks {
-		if task.TodoID == "" || task.Error == "" && task.ErrorCode == "" && task.WorkspaceError == nil && task.Start == nil {
+		changed := false
+		if irreversible && task.Schedule != "" {
+			// Pending cards read Schedule as an offer to grant future runs. Keep the stored attribution.
+			task.Schedule, task.ScheduleTitle = "", ""
+			changed = true
+		}
+		if task.Placement != nil {
+			norm := task.Placement.normalizedForView()
+			if norm.Status != task.Placement.Status || norm.Choice != task.Placement.Choice || norm.Target != task.Placement.Target {
+				task.Placement = norm
+				changed = true
+			}
+		}
+		if task.TodoID != "" && (task.Error != "" || task.ErrorCode != "" || task.WorkspaceError != nil || task.Start != nil) {
+			if todo := s.todos.todos[task.TodoID]; todo != nil {
+				closedClean := todo.DoneAt != nil && !todo.failedStart()
+				startedClean := todo.DoneAt == nil && todo.StartError == "" && todoHasStartedAgent(*todo)
+				if closedClean || startedClean {
+					task.Error, task.ErrorCode, task.ErrorArgs = "", "", nil
+					task.WorkspaceError, task.RetryWith, task.Start = nil, nil, nil
+					changed = true
+				}
+			}
+		}
+		if !changed {
 			continue
 		}
-		todo := s.todos.todos[task.TodoID]
-		if todo == nil || todo.DoneAt == nil || todo.failedStart() {
-			continue
-		}
-		task.Error, task.ErrorCode, task.ErrorArgs = "", "", nil
-		task.WorkspaceError, task.RetryWith, task.Start = nil, nil, nil
 		if !copied {
 			cp.Tasks = slices.Clone(p.Tasks)
 			copied = true
@@ -118,9 +192,11 @@ func (s *Service) planWithSpace(ctx context.Context, p *TaskPlan) *TaskPlan {
 		cp.Tasks[i] = task
 	}
 	s.todos.mu.RUnlock()
+	s.populatePlanPrerequisites(ctx, &cp, &copied)
 	if space, known := s.conversationSpace(ctx, p.Conversation); known {
 		cp.Space = space
 	}
+	cp.Resolution = planResolution(&cp)
 	cp.Start = s.planStartPresentation(ctx, &cp)
 	return &cp
 }
@@ -128,45 +204,39 @@ func (s *Service) planWithSpace(ctx context.Context, p *TaskPlan) *TaskPlan {
 // planStartPresentation keeps Start These Directly tied to a rule Start can actually remember. The start authorization
 // itself stays in taskPlanFrom/startPlan: this read-time projection only explains their outcome to the clients.
 func (s *Service) planStartPresentation(ctx context.Context, p *TaskPlan) *assistantwire.PlanStartView {
-	if p == nil || p.State != planOpen {
+	if p == nil || p.State != planOpen || p.directWorkerPlan() {
 		return nil
 	}
-	orchestrates := s.isLeader(ctx, p.Conversation) || (s.isMain(ctx, p.Conversation) && !s.mainPlansWait)
-	outbound := s.trackPolicy(ctx, p.Space).ConfirmOutbound || slices.ContainsFunc(p.Tasks, func(task PlanTask) bool {
-		return len(task.MemoryTopic) > 0
-	})
-	legacy := false
-	for _, task := range p.Tasks {
-		if task.ConfirmOutbound == nil {
-			legacy = true
-		} else if *task.ConfirmOutbound {
-			outbound = true
-		}
-	}
-	reason := assistantwire.PlanStartReasonStartAuthorization
-	switch {
-	case outbound:
-		reason = assistantwire.PlanStartReasonOutboundConfirmation
-	case planOwnerStep(p.Tasks) != "":
-		reason = assistantwire.PlanStartReasonOwnerStep
-	case slices.ContainsFunc(p.Tasks, func(task PlanTask) bool { return task.RequestGate != "" }):
-		reason = assistantwire.PlanStartReasonRequestGate
-	case slices.ContainsFunc(p.Tasks, func(task PlanTask) bool { return task.continuationNeedsOwner(orchestrates) }):
-		reason = assistantwire.PlanStartReasonContinuation
-	case legacy:
-		// An old plan without the decision cannot be classified without calling the tagging model on every read. Keep its
-		// previous client behavior rather than claiming a known gate or a useful trust offer.
-		return nil
-	}
-	start := &assistantwire.PlanStartView{Reason: reason}
-	if reason != assistantwire.PlanStartReasonStartAuthorization {
-		return start
-	}
-	covered := s.trustCover(ctx)
+	overlaps := s.planOverlaps(ctx, p)
+	orchestrates := s.planSupervisorOrchestrates(ctx, "", p.Conversation, p.Tasks)
+	tasks := make([]cardpolicy.PlanStartTask, len(p.Tasks))
 	for i, task := range p.Tasks {
-		if !task.Readonly && !trustedTask(covered, task) {
-			start.Remember = append(start.Remember, i)
-		}
+		tasks[i] = cardpolicy.NewPlanStartTask(task.Skipped, task.Readonly, task.ConfirmOutbound, task.MemoryTopic,
+			task.OwnerStep, task.RequestGate, task.continuationNeedsOwner(orchestrates))
+	}
+	start := cardpolicy.PlanStartView(tasks, overlaps, s.trackPolicy(ctx, p.Space).ConfirmOutbound)
+	if start != nil && len(start.Remember) != 0 {
+		covered := s.trustCover(ctx)
+		start.Remember = slices.DeleteFunc(start.Remember, func(i int) bool { return trustedTask(covered, p.Tasks[i]) })
 	}
 	return start
+}
+
+func (s *Service) retireOpenPlans(ctx context.Context, rotation string) {
+	st, ok := s.store().(interface {
+		RetireOpenPlans(context.Context, string, time.Time) ([]db.TaskPlanRow, error)
+	})
+	if !ok {
+		return
+	}
+	rows, err := st.RetireOpenPlans(ctx, rotation, time.Now().UTC())
+	if err != nil {
+		s.logf("idle plan retirement unavailable")
+		return
+	}
+	for _, row := range rows {
+		s.logf("event=%s reason=%s plan=%s", taskPlanWithdrawnEvent, db.PlanRetirementReason(rotation), row.ID)
+		s.planPushOver(row.ID)
+		s.publishTaskPlan(ctx, planFromRow(row))
+	}
 }

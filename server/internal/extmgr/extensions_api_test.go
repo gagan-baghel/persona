@@ -220,11 +220,12 @@ func startTestExtensions(t *testing.T, h *Manager, cfgs ...ExtensionConfig) {
 	// removed ("TempDir RemoveAll cleanup: … directory not empty", #4104).
 	_ = t.TempDir()
 	h.connectors = connector.NewRegistry(nil)
-	h.extensions = newExtensionsWith(h.cfg.dir, cfgs, h.logf, h.modules())
+	h.extensions = newExtensionsWith(h.cfg.dir, cfgs, h.logf, h)
 	h.extensions.sandboxes.noDefault = true // test programs live outside their packages (extension_sandbox_test.go)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
 		cancel()
+		h.stopIPhoneFollowups()
 		for _, p := range h.extensions.reg.List() {
 			if hp := h.extensions.get(p.Record.ID); hp != nil && hp.proc != nil {
 				hp.proc.Stop()
@@ -528,15 +529,18 @@ func TestExtensionsGetTheUserTimezone(t *testing.T) {
 	if code, out := call(t, mux, "POST", "/api/v1/plugins/-/install", h.cfg.Token, fmt.Sprintf(`{"preview_id": %q, "permissions_digest": %q}`, pv["preview_id"], pv["permissions_digest"])); code != 200 {
 		t.Fatalf("%d %v", code, out)
 	}
-	for _, tz := range []string{"", "Asia/Shanghai"} {
+	for _, zone := range []struct{ setting, want string }{
+		{"", ""}, {"Invalid/Zone", ""}, {"Local", ""}, {"Asia/Shanghai", "Asia/Shanghai"},
+	} {
+		tz := zone.setting
 		h.opts.Timezone = func() string { return tz } // the assistant's settings, in this process
 		s, err := h.extensions.spec(context.Background(), h.extensions.reg.Get("example-notes"), &hubExtension{id: "example-notes"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		params, err := s.Init(context.Background())
-		if err != nil || params.Hub.Timezone != tz {
-			t.Fatalf("%q: %+v %v", tz, params.Hub, err)
+		if err != nil || params.Hub.Timezone != zone.want {
+			t.Fatalf("%q: got zone %q, want %q: %v", tz, params.Hub.Timezone, zone.want, err)
 		}
 	}
 }

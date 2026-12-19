@@ -1,9 +1,19 @@
 {
   "copy_code": "コードをコピー",
+  "copy_quote": "引用をコピー",
   "copy": "コピー",
   "copy_table": "表をコピー",
+  "share_image": "画像として共有",
   "quote_more": "すべて表示",
   "quote_less": "折りたたむ",
+  "outward_image": "画像：{host}",
   "toggle_wrap": "折り返しを切り替え",
-  "wrap": "折り返し"
+  "wrap": "折り返し",
+  "embed_streaming": "生成完了後に埋め込みビューを読み込みます…",
+  "embed_click_to_load": "埋め込みビューを読み込む",
+  "embed_open_file": "ファイルビューアで開く",
+  "embed_loading": "埋め込みビューを読み込み中…",
+  "embed_load_failed": "埋め込みビューを読み込めません",
+  "embed_not_found": "ファイルが見つかりません",
+  "embed_retry": "再試行"
 }

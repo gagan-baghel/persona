@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -15,7 +17,7 @@ import (
 
 // A task whose agents have all stopped (read-only: node stopped.go, #4754) goes on with a new agent when the user asks
 // it to: a message on its card (route) or its Retry. The new agent starts on the computer, in the directory and with
-// the launcher of the task's latest agent; its first message is the user's, after who worked on the task before and
+// the current configuration of the previous role when enabled; its first message is the user's, after who worked on the task before and
 // that agent's last reply (prompts agents/task_successor); it is linked to the task as the first was, and the card's
 // feed line says a new agent took it. Persona's own follow-ups (relayed answers, rework, digests) are not delivered to
 // a stopped agent and start nothing: errTaskAgentsStopped.
@@ -37,6 +39,9 @@ func liveTaskAgents(agents []proto.Session) (live []proto.Session, last proto.Se
 	return live, last
 }
 
+// successorRuntimeKey is scoped to a single owner reply, including a replay of its saved receipt.
+type successorRuntimeKey struct{}
+
 // startTaskSuccessor starts a new agent for task t after its stopped agent last, with the user's text as its first
 // message, and links it to t.
 func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Session, text string) (proto.Session, error) {
@@ -47,9 +52,22 @@ func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Ses
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentStartTimeout)
 	defer cancel()
 	sctx = context.WithValue(sctx, placementTaskKey{}, t.ID)
+	prev, known := s.resolvedLaunchFor(sctx, last.MachineID, last.SessionID)
+	var prior *assistantwire.ResolvedLaunchWire
+	if known {
+		prior = &prev
+	}
+	runtime, _ := ctx.Value(successorRuntimeKey{}).(string)
+	resolved, pick, err := s.models().ResolveTaskSuccessor(sctx, m, last, t.ID, runtime, prior)
+	if err != nil {
+		return proto.Session{}, err
+	}
 	agent := last.Agent
+	if pick != nil {
+		agent = cmp.Or(resolved.Agent, resolved.Runtime)
+	}
 	if agent == "" {
-		agent = s.launcherAgent(sctx, last.MachineID, last.Launcher)
+		agent = s.models().LauncherAgent(sctx, last.MachineID, last.Launcher)
 	}
 	successor := prompts.TaskSuccessor{Previous: agentLabel(last), PreviousID: last.SessionID,
 		LastReply: clip(last.LastText, 2000), Files: prompts.RenderTaskFiles(answerLanguage(s.hello(ctx).Locale))}
@@ -69,19 +87,22 @@ func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Ses
 		prompt = prompts.RenderTaskSuccessor(successor)
 		prompt = s.withTodoDecisions(sctx, t.ID, prompt)
 	}
-	params := map[string]any{"cwd": last.Cwd, "launcher": last.Launcher, "model": "", "effort": "", "tab_name": t.Title,
-		"prompt": prompt}
-	if last.PermissionMode != "" {
-		params["permission_mode"] = last.PermissionMode
+	prompt = s.withRoleInstruction(sctx, agent, prompt, pick)
+	params := map[string]any{"cwd": last.Cwd, "tab_name": t.Title, "prompt": prompt}
+	if pick == nil || last.PermissionMode == "" && resolved.Capability == "full" && resolved.Sources.Capability == "launcher_default" {
+		if last.PermissionMode != "" {
+			params["permission_mode"] = last.PermissionMode
+		} else {
+			s.models().ApplyResolvedToParams(sctx, resolved, params)
+			delete(params, "permission_mode")
+			dispatchAllowAll(sctx, s, m, cmp.Or(resolved.LegacyLauncher, last.Launcher), params)
+		}
 	}
-	if err := s.applyModel(sctx, "agent.new", params); err != nil {
-		return proto.Session{}, err
-	}
-	dispatchAllowAll(sctx, s, m, last.Launcher, params)
-	var res struct {
-		Session proto.Session `json:"session"`
-	}
-	if err := s.call(sctx, m.ID, DeviceSessionStart, params, &res); err != nil {
+	sup := supervisorOf(t)
+	c, err := s.startResolved(sctx, resolved, params, launchCustodyMeta{
+		ParentKind: db.CustodyParentConversation, ParentSession: sup, Origin: "task_successor", TodoID: t.ID,
+	})
+	if err != nil {
 		if sendUnknown(err) {
 			return proto.Session{}, &uncertainTaskStart{Message: i18n.Message{
 				Key: "assistant-tasks.route_start_unconfirmed", Args: i18n.Args{"reason": err},
@@ -89,7 +110,6 @@ func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Ses
 		}
 		return proto.Session{}, err
 	}
-	c := res.Session
 	c.MachineID = cmp.Or(c.MachineID, m.ID)
 	link := s.linkTodoAgent
 	if t.DoneAt != nil {
@@ -134,6 +154,26 @@ func (s *Service) claimTaskStart(id string) (cur *taskStart, ok bool) {
 func (s *Service) claimTaskStartLocked(id string) (cur *taskStart, ok bool) {
 	if cur := s.tasks.retrying[id]; cur != nil {
 		return cur, false
+	}
+	st := &taskStart{done: make(chan struct{})}
+	s.tasks.retrying[id] = st
+	return st, true
+}
+
+// claimRouteTaskStart is claimTaskStart for a message routed to a task. Besides a successor/Retry start it returns an
+// in-flight plan takeover (tasks.taking), whose start is held separately until its Agent links: a decision answer
+// arriving in that gap waits for the replacement instead of being recorded as undeliverable. claimed says this caller
+// owns a new start and must end it.
+func (s *Service) claimRouteTaskStart(id string) (cur *taskStart, claimed bool) {
+	s.tasks.mu.Lock()
+	defer s.tasks.mu.Unlock()
+	if cur := s.tasks.retrying[id]; cur != nil {
+		return cur, false
+	}
+	if s.tasks.reusing[id] {
+		if cur := s.tasks.taking[id]; cur != nil {
+			return cur, false
+		}
 	}
 	st := &taskStart{done: make(chan struct{})}
 	s.tasks.retrying[id] = st

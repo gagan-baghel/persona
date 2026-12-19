@@ -12,15 +12,15 @@
   "switch_enable": "Turn on {name}",
   "telegram_open_title": "Reply in Telegram",
   "telegram_reads": "its chats and groups",
-  "telegram_sign_in_footer": "API credentials and the sign-in are stored encrypted on the hub, and only api_id is shown. Both are deleted when you sign out.",
+  "telegram_sign_in_footer": "API credentials and the sign-in are stored encrypted on the Persona server, and only api_id is shown. Both are deleted when you sign out.",
   "switch_footer_bot_on": "Turning it off stops {name}. You stay signed in.",
   "switch_footer_bot_off": "Turn it on to sign in.",
   "switch_footer_on": "Turning it off stops reading {name}. You stay signed in, and data already saved is kept.",
   "switch_footer_off": "Turn it on to sign in. Then {reads} will be saved to Knowledge and the Inbox, and the assistant can search it too.",
   "reads_default": "its content",
-  "sign_in_footer": "The sign-in is stored encrypted on the hub and deleted when you sign out.",
-  "logout_remote": "The API credentials and sign-in saved on the hub will be deleted, and this device's session on {name} will end too. You'll need to sign in again to use it.",
-  "logout": "The credentials and sign-in saved on the hub will be deleted, and you'll need to sign in again to use it. Access granted in the service itself isn't revoked automatically, so revoke it there if needed.",
+  "sign_in_footer": "The sign-in is stored encrypted on the Persona server and deleted when you sign out.",
+  "logout_remote": "The API credentials and sign-in saved on the Persona server will be deleted, and this device's session on {name} will end too. You'll need to sign in again to use it.",
+  "logout": "The credentials and sign-in saved on the Persona server will be deleted, and you'll need to sign in again to use it. Access granted in the service itself isn't revoked automatically, so revoke it there if needed.",
   "feeds_archive_on": "Saved to Knowledge: {name} content goes into the knowledge base, where the assistant and your AI twin can search it. Turn it off to stop saving new content; what's saved stays.",
   "feeds_archive_off": "Not saved to Knowledge: new content isn't saved. The Inbox and assistant still read {name} as usual.",
   "feeds_inbox_off": "Not in the Inbox: nothing new comes in; existing items stay.",
@@ -70,6 +70,6 @@
   "chat_channel": "Channel",
   "chat_channel_members_one": "Channel · {n} subscriber",
   "chat_channel_members_other": "Channel · {n} subscribers",
-  "imessage_ai_on": "People in your contacts and chats you have replied to go to the knowledge base and the inbox (sorted like Lark), and the assistant can search and summarize them; verification codes are masked. Turning it off stops at once; to delete what the hub kept, turn it off first.",
-  "imessage_ai_off": "Not handed to Persona now: nothing syncs, nothing goes to the inbox, and the assistant can't read it. What the hub kept before is still there and can be deleted."
+  "imessage_ai_on": "People in your contacts and chats you have replied to go to the knowledge base and the inbox (sorted like Lark), and the assistant can search and summarize them; verification codes are masked. Turning it off stops at once; to delete what the Persona server kept, turn it off first.",
+  "imessage_ai_off": "Not handed to Persona now: nothing syncs, nothing goes to the inbox, and the assistant can't read it. What the Persona server kept before is still there and can be deleted."
 }

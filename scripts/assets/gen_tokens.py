@@ -8,6 +8,7 @@ import math
 import re
 import sys
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -46,6 +47,10 @@ def unique_object(pairs):
     return result
 
 
+def _duration_ms(value):
+    return Decimal(str(value["value"])) * (1000 if value["unit"] == "s" else 1)
+
+
 def validate_value(kind, value, path):
     if kind == "color":
         require(isinstance(value, dict) and set(value) == {"colorSpace", "components", "alpha"}, f"{path}：颜色须包含 colorSpace、components、alpha")
@@ -60,8 +65,8 @@ def validate_value(kind, value, path):
         if kind == "duration" or not path.endswith((".offsetX", ".offsetY")):
             require(value["value"] >= 0, f"{path}：不能为负数")
         if kind == "duration":
-            ms = value["value"] * (1000 if value["unit"] == "s" else 1)
-            require(ms.is_integer() if isinstance(ms, float) else True, f"{path}：动效时长须为整毫秒")
+            ms = _duration_ms(value)
+            require(ms == ms.to_integral_value(), f"{path}：动效时长须为整毫秒")
             require(ms <= 2147483647, f"{path}：动效时长超出 Kotlin Int 范围")
     elif kind == "fontWeight":
         require(type(value) is int and 1 <= value <= 1000, f"{path}：字重须为 1…1000 的整数")
@@ -297,7 +302,7 @@ def kotlin_value(kind, value, path):
         unit = "sp" if path.startswith(("type.", "typeGlass.")) else "dp"
         return ("TextUnit" if unit == "sp" else "Dp"), fmt(value["value"]) + "." + unit
     if kind == "duration":
-        return "Int", str(round(value["value"] * (1000 if value["unit"] == "s" else 1)))
+        return "Int", str(round(_duration_ms(value)))
     if kind == "fontWeight":
         return "FontWeight", f"FontWeight({value})"
     if kind == "string":

@@ -4,11 +4,15 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
 import android_adaptive_shots as shots
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 
 APP_ID = "com.example.persona.shots"
@@ -640,7 +644,7 @@ fake-adb() { return %s; }
 %s
 cleanup_shots
 """ % (command, adb_status, function)
-                completed = subprocess.run(["bash", "-s"], input=script, text=True, capture_output=True, timeout=10)
+                completed = subprocess.run([host_bash.bash(), "-s"], input=script, text=True, capture_output=True, timeout=10)
                 self.assertEqual(expected, completed.returncode, completed.stderr)
                 if expected:
                     self.assertIn("FAIL shots-live cleanup", completed.stderr)

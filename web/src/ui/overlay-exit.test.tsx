@@ -79,9 +79,12 @@ describe("Dialog's exit", () => {
     expect(back.hasAttribute("inert")).toBe(true);
     expect(panel()!.textContent).toContain("甲");
     expect(panel()!.getAttribute("aria-modal")).toBeNull(); // shortcuts work again as soon as it closes
-    // the backdrop fades, the card goes back down the way it came
+    // The backdrop fades and the card drops while fading.
     expect(made.map((m) => m.el)).toEqual([back, panel()]);
-    expect(made[1].keyframes.at(-1)).toMatchObject({ opacity: 0 });
+    expect(made[1].keyframes).toEqual([
+      { opacity: 1, transform: "none" },
+      { opacity: 0, transform: "translateY(12px)" },
+    ]);
     await act(async () => made.forEach((m) => m.finish()));
     expect(panel()).toBeNull();
   });
@@ -160,7 +163,10 @@ describe("toasts' motion and hold", () => {
     expect(rows()[0].dataset.closing).toBe("true");
     expect(rows()[0].hasAttribute("inert")).toBe(true);
     const exit = made.find((m) => m.el === rows()[0] && m.keyframes.at(-1)?.opacity === 0)!;
-    expect(exit).toBeTruthy();
+    expect(exit?.keyframes).toEqual([
+      { opacity: 1, transform: "none" },
+      { opacity: 0, transform: "translateY(6px)" },
+    ]);
     await act(async () => exit.finish());
     expect(rows()).toHaveLength(0);
   });

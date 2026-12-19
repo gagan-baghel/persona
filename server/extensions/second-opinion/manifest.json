@@ -1,0 +1,78 @@
+{
+  "manifest_version": 1,
+  "id": "second-opinion",
+  "name": "Plan & decision second opinion",
+  "description": "Get an independent review of a plan or a pending decision.",
+  "version": "1.0.0",
+  "categories": [
+    "skills_tools"
+  ],
+  "engines": {
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": "second-opinion",
+    "rpc": "stdio",
+    "http": true
+  },
+  "activation_events": [
+    "on_startup"
+  ],
+  "permissions": {
+    "hub": [
+      "review.run"
+    ]
+  },
+  "contributes": {
+    "mcp_tools": [
+      {
+        "id": "secondopinion_review",
+        "access": "read",
+        "audience": "read_only",
+        "agents": true,
+        "description": "Request an independent, tool-free second opinion on a task plan or pending owner decision using the configured review.plan model. Advisory only (never auto-approves). Accepts kind 'plan' (with plan_id) or 'decision' (with todo_id); optional context_files requires a git worktree session and an allowlisted repo for the configured provider.",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "plan",
+                "decision"
+              ],
+              "description": "What to review: 'plan' for a TaskPlan or 'decision' for a pending needs_user decision."
+            },
+            "plan_id": {
+              "type": "string",
+              "description": "Authoritative TaskPlan ID when kind is 'plan'."
+            },
+            "todo_id": {
+              "type": "string",
+              "description": "Authoritative Todo ID when kind is 'decision'."
+            },
+            "focus": {
+              "type": "string",
+              "description": "Optional focused risk or question for the independent reviewer to inspect."
+            },
+            "context_files": {
+              "type": "array",
+              "maxItems": 8,
+              "items": {
+                "type": "string"
+              },
+              "description": "Optional repository-relative git-tracked file paths (max 8) from the caller's git worktree; requires per-provider repo allowlist."
+            },
+            "force_refresh": {
+              "type": "boolean",
+              "description": "Bypass cached identical second opinion and re-run the reviewer (consumes quota)."
+            }
+          }
+        }
+      }
+    ]
+  }
+}

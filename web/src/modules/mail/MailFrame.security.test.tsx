@@ -291,4 +291,24 @@ describe("MailFrame HTML isolation and link hardening", () => {
     expect(parsed.querySelector("#area-bad")!.hasAttribute("href")).toBe(false);
     expect(parsed.querySelector("#ctrl-hash")!.hasAttribute("href")).toBe(false);
   });
+
+  it("blocks HTML5 mXSS namespace-confusion payloads via rawtext and foreign-content elements", () => {
+    const vectors = [
+      '<form><math><mtext></form><form><mglyph><style></math><img id="mxss-style" src="/api/v1/secret">',
+      '<form><math><mtext></form><form><mglyph><xmp></math><img id="mxss-xmp" src="/api/v1/secret">',
+      '<form><math><mtext></form><form><mglyph><noembed></math><meta http-equiv="refresh" content="0;url=https://evil.example">',
+      '<form><math><mtext></form><form><mglyph><noframes></math><a id="mxss-js" href="javascript:alert(1)">x</a>',
+      '<form><math><mtext></form><form><mglyph><plaintext></math><iframe id="mxss-frame" src="/api/v1/secret"></iframe>',
+    ];
+    for (const raw of vectors) {
+      const srcDoc = buildMailSrcDoc(raw, "https://hub.example");
+      const parsed = new DOMParser().parseFromString(srcDoc, "text/html");
+      expect(parsed.querySelector('img[src*="/api/v1/"]'), raw).toBeNull();
+      expect(parsed.querySelector('meta[http-equiv="refresh"]'), raw).toBeNull();
+      expect(parsed.querySelector("iframe"), raw).toBeNull();
+      expect(parsed.querySelector('a[href^="javascript:"]'), raw).toBeNull();
+      expect(parsed.querySelector("xmp,noembed,noframes,plaintext,mglyph,foreignobject,annotation-xml"), raw).toBeNull();
+      expect(parsed.querySelector("svg style, math style"), raw).toBeNull();
+    }
+  });
 });

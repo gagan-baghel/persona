@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -33,11 +35,11 @@ func TestInboxTriageRulesPerSource(t *testing.T) {
 	plain.Thread, plain.Tier, plain.Context = "example-org/example-repo#2", "", "示例：乙来源的一件"
 	things := []connector.InboxThing{own, plain}
 	vetThings(things)
-	h.inbox.mu.Lock()
-	items := h.inbox.applyConnector("example", "Example", things, now)
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	items := h.Service.inbox.applyConnector("example", "Example", things, now)
+	h.Service.inbox.mu.Unlock()
 	for _, it := range items {
-		if !h.triageOne(ctx, it) || it.Tier != TierFYI {
+		if !h.Service.triageOne(ctx, it) || it.Tier != TierFYI {
 			t.Fatalf("triage: %+v", it)
 		}
 	}
@@ -74,11 +76,11 @@ func TestInboxTriageRulesPerSource(t *testing.T) {
 			Lark: rawJSON(InboxLark{AccountID: 1, FeedID: "10"})}}
 	migrated := []connector.InboxThing{dm}
 	vetThings(migrated)
-	h.inbox.mu.Lock()
-	h.inbox.applyMigrated("lark", migrated, now)
-	item := h.inbox.items["lark:10:5"]
-	h.inbox.mu.Unlock()
-	if item == nil || item.Rules != "示例：私聊都需要我\n示例：机器人都算噪音" || !h.triageOne(ctx, item) {
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.applyMigrated("lark", migrated, now)
+	item := h.Service.inbox.items["lark:10:5"]
+	h.Service.inbox.mu.Unlock()
+	if item == nil || item.Rules != "示例：私聊都需要我\n示例：机器人都算噪音" || !h.Service.triageOne(ctx, item) {
 		t.Fatalf("migrated item: %+v", item)
 	}
 	if c := calls()[len(calls())-1]; !strings.Contains(c.System, "示例：私聊都需要我\n示例：机器人都算噪音") || strings.Contains(c.System, "全局规则") {
@@ -90,18 +92,18 @@ func TestInboxTriageRulesPerSource(t *testing.T) {
 // A plugin connector's kinds reach the models in its own words (the round says them: InboxSource.Kinds).
 func TestExtensionKindDescriptions(t *testing.T) {
 	h := newInboxHub(t)
-	h.inbox.srcMu.Lock()
-	h.inbox.kinds["examplenotes/shared"] = "Example Notes 里有人共享了一篇笔记给用户"
-	h.inbox.srcMu.Unlock()
+	h.Service.inbox.srcMu.Lock()
+	h.Service.inbox.kinds["examplenotes/shared"] = "Example Notes 里有人共享了一篇笔记给用户"
+	h.Service.inbox.srcMu.Unlock()
 	it := &InboxItem{Source: "examplenotes", Kind: "shared", Context: "（正文）", Connector: &InboxConnector{}}
-	if got := prompts.RenderInboxItem(h.inbox.triagePromptItem(it, "")); !strings.HasPrefix(got, "类型：Example Notes 里有人共享了一篇笔记给用户\n") {
+	if got := prompts.RenderInboxItem(h.Service.inbox.triagePromptItem(it, "")); !strings.HasPrefix(got, "类型：Example Notes 里有人共享了一篇笔记给用户\n") {
 		t.Fatalf("%q", got)
 	}
 	// From a round: the source's kinds are kept for its items.
 	h.in.kinds["example/review_requested"] = "示例：有人请用户 review"
 	h.addConnector(&inboxConnector{}, false)
 	h.collectInbox(context.Background(), roundPoll)
-	if got := h.inbox.kindWords("example", "review_requested"); got != "示例：有人请用户 review" {
+	if got := h.Service.inbox.kindWords("example", "review_requested"); got != "示例：有人请用户 review" {
 		t.Fatalf("from a round: %q", got)
 	}
 }

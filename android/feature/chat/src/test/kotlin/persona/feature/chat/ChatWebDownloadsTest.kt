@@ -2,6 +2,7 @@ package persona.feature.chat
 
 import android.app.DownloadManager
 import android.content.Context
+import android.os.Environment
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -37,8 +38,10 @@ import persona.core.designsystem.AppFeedback
 import persona.core.designsystem.FeedbackStyle
 import persona.core.designsystem.LocalAppFeedback
 import persona.core.designsystem.PersonaTheme
+import java.io.File
 import java.io.IOException
 import java.net.InetAddress
+import java.net.URI
 import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 
@@ -808,7 +811,9 @@ class ChatWebDownloadsTest {
         assertEquals(apkUrl, shadowRequest.uri.toString())
         assertEquals("persona-test.apk", shadowRequest.title.toString())
         assertEquals(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED, shadowRequest.notificationVisibility)
-        assertTrue(shadowRequest.destination.toString().endsWith("/Download/persona-test.apk"))
+        // The destination is a file: URI of a host path, which uses `\` on a Windows host: compare it as a file (#32440).
+        val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        assertEquals(File(downloads, "persona-test.apk").absoluteFile, File(URI(shadowRequest.destination.toString())))
     }
 
     @Test fun downloadManagerFailureFallsBackToExternalBrowserOrReportsFailure() {

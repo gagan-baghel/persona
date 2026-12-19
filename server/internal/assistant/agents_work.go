@@ -9,6 +9,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
+	"github.com/nwverse/persona/server/internal/assistant/authrelay"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -66,7 +69,7 @@ func (sw TriageSwitches) wakes(w proto.WorkState) bool {
 	switch {
 	case w.CloseoutAsk == closeoutAskPending:
 		return sw.Enabled && sw.CloseoutAsk
-	case w.On == proto.WaitTransient && w.ResetsAt == nil:
+	case w.On == proto.WaitTransient && w.ResetsAt.IsZero():
 		return sw.transientOn()
 	case !sw.Enabled:
 		return false
@@ -124,6 +127,25 @@ const (
 	workBackfill  = 24 * time.Hour // turns that ended this long ago still get triaged when they were missed
 	workSampleGap = 5 * time.Minute
 )
+
+// A card that asks the user only comes from a structured ask: ask_user, an Agent's own question, a permission or
+// approval request, or a rule the manager applies to a stop it can name (a model error, a usage limit, a closeout).
+// Nothing reads a reply's prose into a card. Older managers did, and their work records are only retired at the
+// boundary (retiredInferredCard), never created:
+//   - workByConversationReply marked an assistant chat's reply read as a question (#21098, withdrawn by #21630).
+//   - workByModel marks a stop the triage model classified; its questions, copied from an Agent's plain-text reply,
+//     once became a card. The model now only classifies.
+const (
+	workByConversationReply = "conversation_reply"
+	workByModel             = "model"
+	// workByRule marks a state the manager's own rules decided: the cards it asks with are its own questions.
+	workByRule = "rule"
+)
+
+// retiredInferredCard: e is an older manager's card read off a reply's prose, which is retired when work loads.
+func retiredInferredCard(e db.SessionWork) bool {
+	return e.Work.By == workByConversationReply || e.Work.By == workByModel && (e.InteractionID != "" || len(e.Work.Questions) > 0)
+}
 
 // continueText (tasks_start.go) is what goes on a turn the model service cut off, as the chat's "Retry" on an API error card.
 
@@ -461,37 +483,49 @@ func (s *Service) workDB() workStore {
 
 // clearWorkWake removes a completed or cancelled wake and its retry display.
 // A failure that stops at the retry policy keeps its counts instead.
-func clearWorkWake(e *db.SessionWork) {
-	e.WakeAt, e.Work.WakeAt = nil, nil
-	if e.Work.On == proto.WaitTransient {
-		e.Work.Attempts, e.Work.Max = 0, 0
-	}
+func clearWorkWake(e *db.SessionWork) { agentdelivery.ClearWake(e) }
+
+func sameTurn(c proto.Session, turnAt time.Time) bool {
+	return agentdelivery.SameTurn(c.UpdatedAt, turnAt)
 }
 
-// sameTurn: c is still on the turn that ended at turnAt (a stopped transcript does not change).
-func sameTurn(c proto.Session, turnAt time.Time) bool {
-	d := c.UpdatedAt.Sub(turnAt)
-	return d > -2*time.Second && d < 2*time.Second
+// authRelay is the triage's auth relay (internal/assistant/authrelay), which actOn asks before a link goes on a card.
+// It holds no state of its own, so each use makes it on the Service, a Service a test builds as a literal too.
+func (s *Service) authRelay() *authrelay.Component { return authrelay.New(authRelayHost{s, s}) }
+
+// authRelayHost is the auth relay's Host: the Service it forwards to, held in a field (platform_host.go says why).
+type authRelayHost struct {
+	platform.Base
+	s *Service
 }
+
+var _ authrelay.Host = authRelayHost{}
+
+// AuthRelayer makes the type assertion on the extensions that the relay made in the root: nil when they relay nothing.
+func (h authRelayHost) AuthRelayer() authrelay.Relayer {
+	ar, _ := h.s.ext.(authrelay.Relayer)
+	return ar
+}
+
+func (h authRelayHost) Devs() Devices { return h.s.devs }
+
+func (h authRelayHost) SendToSession(ctx context.Context, machine, sid, text string) error {
+	return h.s.sendToSession(ctx, machine, sid, text)
+}
+
+func (h authRelayHost) WorkEvent(machine, session, kind string, detail map[string]any) {
+	h.s.workEvent(machine, session, kind, detail)
+}
+
+func (h authRelayHost) SameTurn(c proto.Session, turnAt time.Time) bool { return sameTurn(c, turnAt) }
 
 func workRetiredForTurn(w proto.WorkState, turnAt time.Time) bool {
-	return w.RetiredAt != nil && (w.RetiredTurnAt == nil || turnAt.Before(w.RetiredTurnAt.Add(2*time.Second)))
+	return agentdelivery.WorkRetiredForTurn(w, turnAt)
 }
 
-// retiredRetry retires a transient retry when a later stopped row no longer carries its model failure. The node has
-// already required closing evidence before dropping an old error-only preview; an offline or running row is not recovery.
-// With no newer words the work stays unsure rather than becoming an invented textual conclusion.
 func retiredRetry(c proto.Session, e db.SessionWork) (db.SessionWork, bool) {
-	retry := e.Work.On == proto.WaitTransient || e.Work.On == proto.WaitUser && e.Retries > 0
 	failure, _ := latestTurnError(c)
-	if !retry || c.Status != proto.StatusDone || !c.UpdatedAt.After(e.TurnAt) || failure != "" {
-		return e, false
-	}
-	e.TurnAt = c.UpdatedAt
-	e.Work = proto.WorkState{TurnAt: c.UpdatedAt, At: time.Now().UTC(), By: "rule"}
-	e.WakeAt, e.InteractionID = nil, ""
-	e.Retries, e.Wakes = 0, 0
-	return e, true
+	return agentdelivery.RetiredRetry(c, e, failure, transientRateLimited(c))
 }
 
 // loadWork reads session_work back (once; false while it cannot be read). A card the hub still has up (only the
@@ -521,10 +555,31 @@ func (s *Service) loadWork(ctx context.Context) bool {
 	now := time.Now()
 	var forgot []db.SessionWork
 	var forgotIDs []string
+	var retiredInferredIDs []string
 	cards := map[string]proto.Interaction{}
 	var up map[string]proto.Interaction
 	for i := range rows {
 		e := rows[i]
+		// Retire legacy cards read off a reply's prose before either hub-card or DB restoration.
+		if retiredInferredCard(e) {
+			if e.InteractionID != "" {
+				forgotIDs = append(forgotIDs, e.InteractionID)
+				retiredInferredIDs = append(retiredInferredIDs, e.InteractionID)
+			}
+			e.InteractionID, e.Work.InteractionID = "", ""
+			if e.Work.By == workByConversationReply {
+				e.WakeAt = nil
+				e.Work = proto.WorkState{TurnAt: e.TurnAt}
+			} else {
+				// The model's classification stays; its copied questions and its wait on the user go.
+				e.Work.Questions = nil
+				clearUnsupportedUserWait(&e.Work, s.lang(ctx))
+			}
+			e.UpdatedAt = now.UTC()
+			rows[i] = e
+			forgot = append(forgot, e)
+			continue
+		}
 		if c, ok := v.session(e.MachineID, e.SessionID); ok {
 			if retired, recovered := retiredRetry(c, e); recovered {
 				rows[i] = retired
@@ -578,6 +633,11 @@ func (s *Service) loadWork(ctx context.Context) bool {
 	}
 	for _, id := range forgotIDs {
 		s.recordEnd(id, "cancelled", nil) // kept pending across the restart for this (db ExpireStaleInteractions)
+	}
+	for _, id := range retiredInferredIDs {
+		// The interaction inventory can restore a legacy card before work loads.
+		// Ending history alone would leave that live card keeping sessionBusy true.
+		s.finishInteraction(id)
 	}
 	return true
 }
@@ -637,6 +697,18 @@ func (s *Service) workEvent(machine, session, kind string, detail map[string]any
 	s.startEventWrite(func() { s.writeWorkEvent(context.Background(), st, e) })
 }
 
+// workEventAt is workEvent for something that happened at a time the caller knows (the hub's report of when it took
+// the owner's message), not when the write runs.
+func (s *Service) workEventAt(machine, session, kind string, at time.Time, detail map[string]any) {
+	e := db.WorkEvent{At: at.UTC(), MachineID: machine, SessionID: session, Kind: kind, Detail: detail}
+	st := s.workDB()
+	if st == nil {
+		s.rememberWorkEvent(e)
+		return
+	}
+	s.startEventWrite(func() { s.writeWorkEvent(context.Background(), st, e) })
+}
+
 // workEventNow writes on the caller's stack: a synchronous hub report is already bounded by its caller, while an
 // asynchronous operation must first be accepted by startEventWrite and keep its final write in that counted unit.
 func (s *Service) workEventNow(ctx context.Context, machine, session, kind string, detail map[string]any) {
@@ -676,31 +748,55 @@ func (s *Service) workEntry(k [2]string) (db.SessionWork, bool) {
 }
 
 // putWork stores e (memory and database) and reports it (the snapshot: the hub pushes the lists that changed).
-func (s *Service) putWork(_ context.Context, e db.SessionWork) {
-	e.UpdatedAt = time.Now().UTC()
+func (s *Service) putWork(ctx context.Context, e db.SessionWork) {
+	s.putWorkWith(ctx, [2]string{e.MachineID, e.SessionID}, false, func(cur db.SessionWork, has bool) (db.SessionWork, bool) {
+		if has && workRetiredForTurn(cur.Work, e.TurnAt) {
+			return e, false
+		}
+		if has && cur.Work.Deferred && cur.TurnAt.Equal(e.TurnAt) {
+			e.Work.Deferred = true
+			e.InteractionID, e.Work.InteractionID, e.WakeAt, e.Work.WakeAt = "", "", nil, time.Time{}
+		}
+		return e, true
+	})
+}
+
+// putActiveWake atomically updates key under s.work.mu only while the same turn's wake is still due.
+func (s *Service) putActiveWake(ctx context.Context, key [2]string, apply func(db.SessionWork, bool) (db.SessionWork, bool)) {
+	s.putWorkWith(ctx, key, true, func(cur db.SessionWork, has bool) (db.SessionWork, bool) {
+		return agentdelivery.ResolveActiveWake(cur, has, apply)
+	})
+}
+
+func (s *Service) putWorkWith(ctx context.Context, key [2]string, cas bool, resolve func(db.SessionWork, bool) (db.SessionWork, bool)) {
 	s.work.mu.Lock()
 	s.work.init()
-	key := [2]string{e.MachineID, e.SessionID}
 	current := s.work.entries[key]
-	if current != nil && workRetiredForTurn(current.Work, e.TurnAt) {
-		_, out := s.work.cards[e.InteractionID]
-		delete(s.work.cards, e.InteractionID)
+	var cur db.SessionWork
+	if current != nil {
+		cur = *current
+	}
+	next, ok := resolve(cur, current != nil)
+	if !ok {
+		_, out := s.work.cards[next.InteractionID]
+		delete(s.work.cards, next.InteractionID)
 		s.work.mu.Unlock()
-		if out {
+		if !cas && out {
 			s.publishSoon()
 		}
 		return
 	}
-	if current != nil && current.Work.Deferred && current.TurnAt.Equal(e.TurnAt) {
-		e.Work.Deferred = true
-		e.InteractionID, e.Work.InteractionID, e.WakeAt, e.Work.WakeAt = "", "", nil, nil
-	}
-	old, out := s.supersededCardLocked(current, e)
-	c := e
+	next.UpdatedAt = time.Now().UTC()
+	old, out := s.supersededCardLocked(current, next)
+	c := next
 	s.work.entries[key] = &c
 	s.work.mu.Unlock()
-	s.cardSuperseded(e, old, out)
-	s.saveWork(e)
+	s.cardSuperseded(next, old, out)
+	if cas {
+		agentdelivery.PersistWakeIfDue(s.runCtx(), s.store(), next, func(c context.Context) (func(), error) { return s.lockWorkWrite(c, key) }, s.logf, s.saveWork)
+	} else {
+		s.saveWork(next)
+	}
 	s.publishSoon()
 }
 
@@ -748,7 +844,7 @@ func (s *Service) putTriageWork(e db.SessionWork, generation uint64) bool {
 		return false
 	}
 	if e.Work.CI != nil && s.work.viewed[key] {
-		e.WakeAt, e.Work.WakeAt, e.Work.CI = nil, nil, nil
+		e.WakeAt, e.Work.WakeAt, e.Work.CI = nil, time.Time{}, nil
 	}
 	e.UpdatedAt = time.Now().UTC()
 	old, out := s.supersededCardLocked(current, e)
@@ -807,7 +903,7 @@ func (s *Service) workReport(ctx context.Context) *WorkReport {
 			continue // triage off: report only mechanical retries and their stopped failures
 		}
 		w := e.Work
-		w.CI, w.RetiredAt, w.RetiredTurnAt, w.CloseoutAsk = nil, nil, nil, "" // internal state stays in the manager's store
+		w.CI, w.RetiredAt, w.RetiredTurnAt, w.CloseoutAsk = nil, time.Time{}, time.Time{}, "" // internal state stays in the manager's store
 		w.TurnAt = e.TurnAt
 		r.Sessions = append(r.Sessions, SessionWork{MachineID: e.MachineID, SessionID: e.SessionID, Work: w})
 	}
@@ -822,11 +918,11 @@ func (s *Service) workReport(ctx context.Context) *WorkReport {
 // workCards are the cards out (the snapshot's interactions besides ask_user's), oldest first.
 func (s *Service) workCards() []proto.Interaction {
 	s.work.mu.Lock()
-	defer s.work.mu.Unlock()
 	out := make([]proto.Interaction, 0, len(s.work.cards))
 	for _, ix := range s.work.cards {
 		out = append(out, ix)
 	}
+	s.work.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out
 }

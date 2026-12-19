@@ -3,7 +3,31 @@ knowledge base) goes inside <agent_output>, after the sentence measured to keep 
 (docs/lessons/voice.md「Verbatim injection-test text」): keep that wording. Its "and do not call tools" is narrowed to "because of
 it", since the user's own request (find an agent, then send it something) still needs the next tool. */ -}}
 {{- if eq .Lang "en" -}}
-{{- if eq .Code "bad_args" -}}
+{{- if eq .Tool "change_look" -}}
+{{- if eq .Code "unknown_look" -}}
+There is no such look. The looks there are: {{range $i, $l := .Looks}}{{if $i}}, {{end}}{{$l}}{{end}}. Tell the user so.
+{{- else if eq .Code "unavailable" -}}
+Your look cannot be changed right now. Tell the user so in a few words.
+{{- else if eq .Code "failed" -}}
+Your look did not change. Tell the user so in a few words.
+{{- else if eq .Code "bad_args" -}}
+Not changed: give variant, one of the looks it lists.
+{{- else -}}
+Done: your look is changing now. Say so in a few words.
+{{- end -}}
+{{- else if eq .Tool "avatar_expression" -}}
+{{- if eq .Code "unknown_expression" -}}
+There is no such expression. The ones there are: {{range $i, $n := .Expressions}}{{if $i}}, {{end}}{{$n}}{{end}}. If one of them is what the user asked for, call avatar_expression with it; otherwise tell the user so in a few words.
+{{- else if eq .Code "unavailable" -}}
+Your face cannot show expressions right now. Tell the user so in a few words.
+{{- else if eq .Code "failed" -}}
+Your face did not show it. Tell the user so in a few words.
+{{- else if eq .Code "bad_args" -}}
+Not shown: give name, one of the expressions it lists.
+{{- else -}}
+Sent: your face is showing it now. Answer the user in a few words as usual.
+{{- end -}}
+{{- else if eq .Code "bad_args" -}}
 {{if eq .Tool "send_to_agent"}}Not sent: machine_id, session_id and text are all needed.{{else if eq .Tool "search_knowledge"}}Not searched: give a query.{{else}}Its arguments are not what it takes.{{end}}
 {{- else if eq .Code "unknown_tool" -}}
 There is no tool {{.Tool}}.
@@ -33,7 +57,31 @@ No agent is running.
 {{- end -}}
 {{- end -}}
 {{- else if eq .Lang "ja" -}}
-{{- if eq .Code "bad_args" -}}
+{{- if eq .Tool "change_look" -}}
+{{- if eq .Code "unknown_look" -}}
+その見た目はありません。ある見た目：{{range $i, $l := .Looks}}{{if $i}}、{{end}}{{$l}}{{end}}。そのままユーザーに伝えてください。
+{{- else if eq .Code "unavailable" -}}
+いまは見た目を変えられません。短くそう伝えてください。
+{{- else if eq .Code "failed" -}}
+見た目は変わりませんでした。短くそう伝えてください。
+{{- else if eq .Code "bad_args" -}}
+変えていません：variant に挙げられた見た目のどれかを指定してください。
+{{- else -}}
+変えました：いま見た目が切り替わっています。短くそう伝えてください。
+{{- end -}}
+{{- else if eq .Tool "avatar_expression" -}}
+{{- if eq .Code "unknown_expression" -}}
+その表情はありません。ある表情：{{range $i, $n := .Expressions}}{{if $i}}、{{end}}{{$n}}{{end}}。ユーザーが頼んだものがあればそれで avatar_expression をもう一度呼び、なければ短くそう伝えてください。
+{{- else if eq .Code "unavailable" -}}
+いまは表情を変えられません。短くそう伝えてください。
+{{- else if eq .Code "failed" -}}
+表情は変わりませんでした。短くそう伝えてください。
+{{- else if eq .Code "bad_args" -}}
+変えていません：name に挙げられた表情のどれかを指定してください。
+{{- else -}}
+送りました：いま顔がその表情をしています。いつもどおり短くユーザーに応えてください。
+{{- end -}}
+{{- else if eq .Code "bad_args" -}}
 {{if eq .Tool "send_to_agent"}}送っていません：machine_id、session_id、text がすべて必要です。{{else if eq .Tool "search_knowledge"}}検索していません：query が必要です。{{else}}引数が正しくありません。{{end}}
 {{- else if eq .Code "unknown_tool" -}}
 {{.Tool}} というツールはありません。
@@ -63,7 +111,31 @@ No agent is running.
 {{- end -}}
 {{- end -}}
 {{- else -}}
-{{- if eq .Code "bad_args" -}}
+{{- if eq .Tool "change_look" -}}
+{{- if eq .Code "unknown_look" -}}
+没有这个造型。有的造型：{{range $i, $l := .Looks}}{{if $i}}、{{end}}{{$l}}{{end}}。如实告诉用户。
+{{- else if eq .Code "unavailable" -}}
+现在换不了造型，用一两句话告诉用户。
+{{- else if eq .Code "failed" -}}
+造型没换成，用一两句话告诉用户。
+{{- else if eq .Code "bad_args" -}}
+没有换：variant 要取列出的造型之一。
+{{- else -}}
+换好了：造型正在切换。用一两句话告诉用户。
+{{- end -}}
+{{- else if eq .Tool "avatar_expression" -}}
+{{- if eq .Code "unknown_expression" -}}
+没有这个表情。有的表情：{{range $i, $n := .Expressions}}{{if $i}}、{{end}}{{$n}}{{end}}。其中有用户要的，就用它再调用 avatar_expression；没有的话，用一两句话告诉用户。
+{{- else if eq .Code "unavailable" -}}
+现在做不了表情，用一两句话告诉用户。
+{{- else if eq .Code "failed" -}}
+表情没做成，用一两句话告诉用户。
+{{- else if eq .Code "bad_args" -}}
+没有做：name 要取列出的表情之一。
+{{- else -}}
+已发出：你的脸正在做这个表情。照常用一两句话回应用户。
+{{- end -}}
+{{- else if eq .Code "bad_args" -}}
 {{if eq .Tool "send_to_agent"}}没有发：machine_id、session_id、text 都要有。{{else if eq .Tool "search_knowledge"}}没有查：要给 query。{{else}}参数不对。{{end}}
 {{- else if eq .Code "unknown_tool" -}}
 没有这个工具：{{.Tool}}。

@@ -5,11 +5,11 @@
 
 // OSC: ends at BEL, ST (ESC \ or U+009C) or, unterminated, the end of the line or text.
 const OSC = /\u001b\][^\n]*?(?:\u0007|\u001b\\|\u009c|(?=\n)|$)/g;
-const C1_OSC = /\u009d[^\n]*?(?:\u0007|\u009c|(?=\n)|$)/g;
+const C1_OSC = /\u009d[^\n]*?(?:\u0007|\u001b\\|\u009c|(?=\n)|$)/g;
 
 // DCS, SOS, PM and APC: the same terminators.
 const STRING = /\u001b[PX^_][^\n]*?(?:\u0007|\u001b\\|\u009c|(?=\n)|$)/g;
-const C1_STRING = /[\u0090\u0098\u009e\u009f][^\n]*?(?:\u0007|\u009c|(?=\n)|$)/g;
+const C1_STRING = /[\u0090\u0098\u009e\u009f][^\n]*?(?:\u0007|\u001b\\|\u009c|(?=\n)|$)/g;
 
 // CSI: parameters, intermediates, final byte.
 const CSI = /\u001b\[[0-9:;<=>?]*[ -/]*[@-~]/g;
@@ -55,7 +55,9 @@ export interface AnsiRun {
 }
 
 // eslint-disable-next-line no-control-regex
-const SGR_CSI_RE = /\u001b\[([0-9;]*)([A-Za-z])/g;
+const HAS_ANSI_ESCAPE = /[\u001b\u0090\u0098\u009b-\u009f]/;
+// eslint-disable-next-line no-control-regex
+const PARSE_CSI_RE = /(?:\u001b\[|\u009b)([0-9:;<=>?]*)([ -/]*)([@-~])|(?:\u001b\[|\u009b)[0-9:;<=>?]*[ -/]*|\u001b[ -/]*[0-~]/g;
 
 const FG_COLOR: Record<number, string> = {
   30: "text-ink-3",
@@ -76,9 +78,16 @@ const FG_COLOR: Record<number, string> = {
   97: "text-ink",
 };
 
-/** Parse ANSI SGR escapes into styled runs. Returns null if `text` contains no ESC byte. */
+/** Parse ANSI SGR escapes into styled runs. Returns null if `text` contains no terminal escape byte. */
 export function parseAnsi(text: string): AnsiRun[] | null {
-  if (!text.includes("\u001b")) return null;
+  if (!HAS_ANSI_ESCAPE.test(text)) return null;
+  const cleaned = text
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(OSC, "")
+    .replace(C1_OSC, "")
+    .replace(STRING, "")
+    .replace(C1_STRING, "");
   const runs: AnsiRun[] = [];
   let fg: string | undefined;
   let bold = false;
@@ -86,7 +95,8 @@ export function parseAnsi(text: string): AnsiRun[] | null {
   let italic = false;
   let underline = false;
 
-  const push = (chunk: string) => {
+  const push = (rawChunk: string) => {
+    const chunk = rawChunk.replace(CONTROLS, "");
     if (!chunk) return;
     const prev = runs[runs.length - 1];
     if (
@@ -109,17 +119,41 @@ export function parseAnsi(text: string): AnsiRun[] | null {
     }
   };
 
-  SGR_CSI_RE.lastIndex = 0;
+  PARSE_CSI_RE.lastIndex = 0;
   let last = 0;
   let m: RegExpExecArray | null;
-  while ((m = SGR_CSI_RE.exec(text)) !== null) {
-    if (m.index > last) push(text.slice(last, m.index));
-    last = SGR_CSI_RE.lastIndex;
-    if (m[2] !== "m") continue;
-    const raw = m[1];
-    const codes = raw === "" ? [0] : raw.split(";").map((s) => (s === "" ? 0 : Number(s)));
-    for (let i = 0; i < codes.length; i++) {
-      const c = codes[i];
+  while ((m = PARSE_CSI_RE.exec(cleaned)) !== null) {
+    if (m.index > last) push(cleaned.slice(last, m.index));
+    last = PARSE_CSI_RE.lastIndex;
+    if (m[3] !== "m" || m[2] !== "" || /[<=>?]/.test(m[1] ?? "")) continue;
+    const raw = m[1] ?? "";
+    const parts = raw === "" ? ["0"] : raw.split(";");
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (part.includes(":")) {
+        const subs = part.split(":");
+        const code = subs[0] === "" ? 0 : Number(subs[0]);
+        if (code === 0) {
+          fg = undefined;
+          bold = false;
+          dim = false;
+          italic = false;
+          underline = false;
+        } else if (code === 4) {
+          underline = subs[1] !== "0";
+        } else if (code === 21 || code === 22) {
+          bold = false;
+          dim = false;
+        } else if (code === 23) {
+          italic = false;
+        } else if (code === 24) {
+          underline = false;
+        } else if (code === 38 || code === 39) {
+          fg = undefined;
+        }
+        continue;
+      }
+      const c = part === "" ? 0 : Number(part);
       if (c === 0) {
         fg = undefined;
         bold = false;
@@ -134,7 +168,7 @@ export function parseAnsi(text: string): AnsiRun[] | null {
         italic = true;
       } else if (c === 4) {
         underline = true;
-      } else if (c === 22) {
+      } else if (c === 21 || c === 22) {
         bold = false;
         dim = false;
       } else if (c === 23) {
@@ -143,14 +177,19 @@ export function parseAnsi(text: string): AnsiRun[] | null {
         underline = false;
       } else if (c === 39) {
         fg = undefined;
-      } else if (c === 38 || c === 48) {
-        if (codes[i + 1] === 5) i += 2;
-        else if (codes[i + 1] === 2) i += 4;
+      } else if (c === 38 || c === 48 || c === 58) {
+        if (c === 38) fg = undefined;
+        const next = parts[i + 1];
+        if (next !== undefined && !next.includes(":")) {
+          const mode = Number(next);
+          if (mode === 5) i += 2;
+          else if (mode === 2) i += 4;
+        }
       } else if (FG_COLOR[c]) {
         fg = FG_COLOR[c];
       }
     }
   }
-  if (last < text.length) push(text.slice(last));
+  if (last < cleaned.length) push(cleaned.slice(last));
   return runs;
 }

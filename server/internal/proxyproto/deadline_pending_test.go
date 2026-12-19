@@ -31,35 +31,14 @@ func (c *observedDeadlineConn) SetReadDeadline(deadline time.Time) error {
 
 func pendingHeader(t *testing.T) (*Conn, net.Conn, time.Time, <-chan time.Time, <-chan error) {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	client, err := net.Dial("tcp", listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	server, err := listener.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
+	listener, _ := listen(t, 0)
+	client, server := dial(t, listener, "")
 	under := &observedDeadlineConn{Conn: server, deadlines: make(chan time.Time, 16), reads: make(chan struct{}, 1)}
 	c := &Conn{Conn: under, timeout: 30 * time.Second}
 	done := make(chan error, 1)
 	go func() { var b [1]byte; _, err := c.Read(b[:]); done <- err }()
-	var headerDeadline time.Time
-	select {
-	case headerDeadline = <-under.deadlines: // header parsing has installed its deadline
-	case <-time.After(time.Second):
-		t.Fatal("header read did not start")
-	}
-	select {
-	case <-under.reads: // the header reader has reached the socket
-	case <-time.After(time.Second):
-		t.Fatal("header did not reach the socket")
-	}
+	headerDeadline := receiveWithin(t, under.deadlines, time.Second, "header read did not start")
+	receiveWithin(t, under.reads, time.Second, "header reader did not reach the socket")
 	return c, client, headerDeadline, under.deadlines, done
 }
 
@@ -73,131 +52,55 @@ func TestPendingHeaderHonorsShortenedReadDeadline(t *testing.T) {
 			} else {
 				err = c.SetDeadline(time.Now())
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case err := <-done:
-				if !errors.Is(err, os.ErrDeadlineExceeded) {
-					t.Fatalf("read: %v, want deadline", err)
-				}
-			case <-time.After(time.Second):
-				t.Fatal("shortened deadline did not interrupt pending header")
+			requireNoError(t, err)
+			if err := receiveWithin(t, done, time.Second, "shortened deadline did not interrupt pending header"); !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("read: %v, want deadline", err)
 			}
 		})
 	}
 }
 
 func TestPendingHeaderKeepsItsLimitAndRestoresCallerDeadline(t *testing.T) {
-	c, client, headerDeadline, deadlines, done := pendingHeader(t)
-	// A closer caller deadline must take effect, while extension or clearing cannot remove the header's original limit.
-	short := time.Now().Add(5 * time.Second)
-	if err := c.SetReadDeadline(short); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case got := <-deadlines:
-		if !got.Equal(short) {
-			t.Fatalf("short deadline %v, want %v", got, short)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("short deadline was not applied")
-	}
-	long := time.Now().Add(time.Minute)
-	if err := c.SetReadDeadline(long); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case got := <-deadlines:
-		if !got.Equal(headerDeadline) {
-			t.Fatalf("extended deadline %v, want original header limit %v", got, headerDeadline)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("extended deadline was not applied")
-	}
-	if err := c.SetReadDeadline(time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case got := <-deadlines:
-		if !got.Equal(headerDeadline) {
-			t.Fatalf("cleared deadline %v, want header limit %v", got, headerDeadline)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("cleared deadline was not applied")
-	}
-	written := make(chan error, 1)
-	go func() { _, err := client.Write([]byte("PROXY TCP4 203.0.113.7 192.0.2.10 1 443\r\nx")); written <- err }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("read header: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("header did not complete")
-	}
-	if err := <-written; err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case got := <-deadlines:
-		if !got.IsZero() {
-			t.Fatalf("after header deadline %v, want cleared caller deadline", got)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("caller deadline was not restored")
-	}
+	checkRestoredDeadline(t, true)
 }
 
 func TestPendingHeaderRestoresExtendedCallerDeadline(t *testing.T) {
-	c, client, headerDeadline, deadlines, done := pendingHeader(t)
-	callerDeadline := time.Now().Add(time.Minute)
-	if err := c.SetReadDeadline(callerDeadline); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case got := <-deadlines:
-		if !got.Equal(headerDeadline) {
-			t.Fatalf("during header: got %v, want %v", got, headerDeadline)
+	checkRestoredDeadline(t, false)
+}
+
+func checkRestoredDeadline(t *testing.T, clear bool) {
+	t.Helper()
+	c, client, header, deadlines, done := pendingHeader(t)
+	expect := func(want time.Time) {
+		t.Helper()
+		if got := receiveWithin(t, deadlines, time.Second, "socket deadline unchanged"); !got.Equal(want) {
+			t.Fatalf("socket deadline %v, want %v", got, want)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("header deadline was not applied")
 	}
-	written := make(chan error, 1)
-	go func() { _, err := client.Write([]byte("PROXY TCP4 203.0.113.7 192.0.2.10 1 443\r\nx")); written <- err }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("read header: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("header did not complete")
+	if clear {
+		short := time.Now().Add(5 * time.Second)
+		requireNoError(t, c.SetReadDeadline(short))
+		expect(short)
 	}
-	if err := <-written; err != nil {
-		t.Fatal(err)
+	caller := time.Now().Add(time.Minute)
+	requireNoError(t, c.SetReadDeadline(caller))
+	expect(header)
+	if clear {
+		caller = time.Time{}
+		requireNoError(t, c.SetReadDeadline(caller))
+		expect(header)
 	}
-	select {
-	case got := <-deadlines:
-		if !got.Equal(callerDeadline) {
-			t.Fatalf("after header: got %v, want %v", got, callerDeadline)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("caller deadline was not restored")
-	}
+	_, err := client.Write([]byte("PROXY TCP4 203.0.113.7 192.0.2.10 1 443\r\nx"))
+	requireNoError(t, err)
+	requireNoError(t, receiveWithin(t, done, time.Second, "header read did not complete"))
+	expect(caller)
 }
 
 func TestHeaderTimeoutStillRefusesTheConnection(t *testing.T) {
 	c, _, _, _, done := pendingHeader(t)
-	if err := c.SetReadDeadline(time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-done:
-		if !errors.Is(err, os.ErrDeadlineExceeded) {
-			t.Fatalf("read: %v, want deadline", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("short deadline did not interrupt header")
+	requireNoError(t, c.SetReadDeadline(time.Now()))
+	if err := receiveWithin(t, done, time.Second, "short deadline did not interrupt header"); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("read: %v, want deadline", err)
 	}
 	// A header timeout has always refused this connection; extending a deadline cannot retry its header.
 	_ = c.SetReadDeadline(time.Now().Add(time.Minute))

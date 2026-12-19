@@ -19,6 +19,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 const cacheFixtureBody = `{"model":"example-model","system":[{"type":"text","text":"fixture prompt","cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"user","content":"fixture"}],"max_tokens":100,"stream":true}`
@@ -57,7 +58,7 @@ func TestAssistantCacheProxyScopeAndLauncherPrecedence(t *testing.T) {
 			}
 			writeFile(t, filepath.Join(f.dir, "cache-wire.py"), cacheWirePython)
 			script := strings.Replace(fakeCLI, `*'"type":"user"'*)`, `*'"type":"user"'*)`+"\n      python3 \"$CLI_FAKE_DIR/cache-wire.py\" \"$@\"", 1)
-			writeScript(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+script, 0o700)
+			fakeexe.WriteMode(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+script, 0o700)
 			var requests atomic.Int32
 			var marked atomic.Int32
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -160,19 +161,17 @@ func TestAssistantCacheProxyScopeAndLauncherPrecedence(t *testing.T) {
 				t.Fatalf("refresh emitted UI output or interactions: deltas %q, interactions %d -> %d", newDeltas, interactions, afterInteractions)
 			}
 			if want == 1 {
-				if runnerHostingEnabled() {
-					// Idle reaping releases the CLI, but its Runner still owns the snapshot.
-					p.stop()
-					select {
-					case <-p.exited:
-					case <-time.After(10 * time.Second):
-						t.Fatal("hosted CLI did not release")
-					}
-					select {
-					case <-p.runner.done:
-						t.Fatal("idle release discarded the warm cache")
-					default:
-					}
+				// Idle reaping releases the CLI, but its Runner still owns the snapshot.
+				p.stop()
+				select {
+				case <-p.exited:
+				case <-time.After(10 * time.Second):
+					t.Fatal("hosted CLI did not release")
+				}
+				select {
+				case <-p.runner.done:
+					t.Fatal("idle release discarded the warm cache")
+				default:
 				}
 				f.fh.mu.Lock()
 				f.fh.model = map[string]any{"launcher": launcher, "model": e.Model, "model_fingerprint": e.Fingerprint, "is_main": e.IsMain, "cache_keepalive": policy}
@@ -182,23 +181,21 @@ func TestAssistantCacheProxyScopeAndLauncherPrecedence(t *testing.T) {
 				if marked.Load() != 2 {
 					t.Fatal("authorized reaper did not refresh")
 				}
-				if runnerHostingEnabled() {
-					old := p.runner
-					next, err := f.n.spawnClaude(p.id, p.cwd, launcher, true, false, e)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if next.runner == old {
-						t.Fatal("resume reused the released CLI")
-					}
-					select {
-					case <-old.done:
-					default:
-						t.Fatal("old cache runner was not retired before resume")
-					}
-					cliWait(t, "cached conversation resumes", func() bool { return strings.Contains(f.file("cli-argv"), "--resume "+p.id) })
-					p = next
+				old := p.runner
+				next, err := f.n.spawnClaude(p.id, p.cwd, launcher, true, false, e)
+				if err != nil {
+					t.Fatal(err)
 				}
+				if next.runner == old {
+					t.Fatal("resume reused the released CLI")
+				}
+				select {
+				case <-old.done:
+				default:
+					t.Fatal("old cache runner was not retired before resume")
+				}
+				cliWait(t, "cached conversation resumes", func() bool { return strings.Contains(f.file("cli-argv"), "--resume "+p.id) })
+				p = next
 
 				f.fh.mu.Lock()
 				delete(f.fh.model, "cache_keepalive")
@@ -647,7 +644,7 @@ func TestAssistantCacheProxyEndToEndLoopbackBypassAndUpstreamProxy(t *testing.T)
 			t.Setenv("CACHE_FIXTURE_BODY", cacheFixtureBody)
 			writeFile(t, filepath.Join(f.dir, "cache-wire-proxy.py"), cacheWireProxyPython)
 			script := strings.Replace(fakeCLI, `*'"type":"user"'*)`, `*'"type":"user"'*)`+"\n      python3 \"$CLI_FAKE_DIR/cache-wire-proxy.py\" \"$@\"", 1)
-			writeScript(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+script, 0o700)
+			fakeexe.WriteMode(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+script, 0o700)
 
 			var loopback503 atomic.Int32
 			var normalViaProxy atomic.Int32
@@ -951,9 +948,9 @@ func TestCacheWarmBreakerCooldownAndPolicyReset(t *testing.T) {
 func TestCacheWarmRecyclingRetainsFailureBeforeReplacement(t *testing.T) {
 	n := assistantNode(t)
 	p := &assistantProc{id: newUUID(), agent: "claude", stdin: &stdinBuf{}, turnError: "502 upstream request failed"}
-	n.procs[p.id] = p
-	defer n.assistantLife.lock(p.id)()
-	if !n.recycleTrippedCacheWarm(p, false) || !p.stopped.Load() {
+	n.processes.Register(p.id, "", p)
+	defer n.assistantExec().Life().Take(p.id)()
+	if !n.recycleTrippedCacheWarm(p) || !p.stopped.Load() {
 		t.Fatal("idle CLI was not stopped")
 	}
 	n.mu.Lock()
@@ -964,10 +961,11 @@ func TestCacheWarmRecyclingRetainsFailureBeforeReplacement(t *testing.T) {
 }
 
 func TestAssistantCacheWarmTripRecyclesClaude(t *testing.T) {
-	for _, stage := range []string{"result", "next send", "idle release"} {
+	for _, stage := range []string{"result", "next send", "idle release", "during compaction"} {
 		t.Run(stage, func(t *testing.T) {
 			f := cliTestBash(t)
 			f.fakeLaunch(t)
+			f.fh.setCatalog("launch", nil)
 			const launcher = "cache-gateway"
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodPost && r.URL.Path == "/private-provider-path/v1/messages" {
@@ -997,6 +995,24 @@ func TestAssistantCacheWarmTripRecyclesClaude(t *testing.T) {
 			writeFile(t, path, `{"type":"user","message":{"role":"user","content":"initial turn"}}`+"\n")
 			f.n.setPath(id, path)
 
+			var done chan error
+			if stage == "during compaction" {
+				done = make(chan error, 1)
+				first.mu.Lock()
+				first.context = idleCompactPolicy.ContextTokens
+				first.mu.Unlock()
+				f.n.state.update(id, func(st *sessionState) bool {
+					st.IdleCompaction = &idleCompactionState{Policy: idleCompactPolicy, Since: time.Now().Add(-time.Hour), Tokens: idleCompactPolicy.ContextTokens}
+					return true
+				})
+				writeFile(t, filepath.Join(f.dir, "hold"), "")
+				input := idleCompactionInput{At: time.Now(), Policy: &idleCompactPolicy, Source: &proto.MessageSource{Kind: proto.SourceFollowup}}
+				go func() {
+					_, err := f.n.assistantSend(context.WithValue(ctx, idleCompactionInputKey{}, input), id, cwd, launcher, "continue directly", nil, "", "", e)
+					done <- err
+				}()
+				cliWait(t, "idle compaction", func() bool { return strings.Contains(f.file("stdin.jsonl"), `"/compact"`) })
+			}
 			// Leave the real CLI alive while its forwarder fails twice.
 			for i := range 2 {
 				req, err := http.NewRequestWithContext(ctx, http.MethodPost, first.cacheProxy.BaseURL()+"/v1/messages", strings.NewReader(cacheFixtureBody))
@@ -1009,10 +1025,16 @@ func TestAssistantCacheWarmTripRecyclesClaude(t *testing.T) {
 				}
 				_, _ = io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
-				if resp.StatusCode != http.StatusBadGateway || first.cacheProxy.Tripped() != (i == 1) {
-					t.Fatalf("failure %d: status %d, tripped %t", i+1, resp.StatusCode, first.cacheProxy.Tripped())
+				if resp.StatusCode != http.StatusBadGateway {
+					t.Fatalf("failure %d: status %d", i+1, resp.StatusCode)
+				}
+				if i == 0 && first.cacheProxy.Tripped() {
+					t.Fatal("one failure tripped the cache proxy")
 				}
 			}
+			// The proxy runs in the conversation's runner, which reports the trip to the node as an event of its own:
+			// the node knows it once that event is read, not when the CLI's request is answered.
+			cliWait(t, "the node learns the second failure tripped the proxy", first.cacheProxy.Tripped)
 			switch stage {
 			case "result":
 				f.n.readAssistant(first, strings.NewReader("{\"type\":\"result\",\"is_error\":true,\"result\":\"502 upstream request failed\"}\n"))
@@ -1046,11 +1068,17 @@ func TestAssistantCacheWarmTripRecyclesClaude(t *testing.T) {
 					t.Fatal("idle release tried compacting with the tripped proxy")
 				}
 			}
-			if _, err := f.n.assistantSend(ctx, id, cwd, launcher, "continue directly", nil, "", "", e); err != nil {
+			if done != nil {
+				if err := os.Remove(filepath.Join(f.dir, "hold")); err != nil {
+					t.Fatal(err)
+				}
+				idleCompactStream(f.n, first, `{"type":"system","subtype":"compact_boundary","compact_metadata":{"post_tokens":90000}}`, `{"type":"result","subtype":"success"}`)
+				idleCompactAwait(t, done)
+			} else if _, err := f.n.assistantSend(ctx, id, cwd, launcher, "continue directly", nil, "", "", e); err != nil {
 				t.Fatal(err)
 			}
 			p := f.proc(id)
-			if p == nil || p == first || first.alive() || p.cacheProxy != nil {
+			if p == nil || p == first || first.alive() || p.cacheProxy != nil || p.startupCatalog() != "launch" {
 				t.Fatal("next message did not replace the tripped CLI with a direct one")
 			}
 			settings, err := readLauncherSettings(filepath.Join(f.n.dir, "launcher-settings", "assistant-compact-"+id+".json"), cwd, f.n.home)
@@ -1061,8 +1089,8 @@ func TestAssistantCacheWarmTripRecyclesClaude(t *testing.T) {
 			if env["ANTHROPIC_BASE_URL"] != upstream || env[promptCaching1hEnv] != nil {
 				t.Fatal("replacement CLI settings did not use the original upstream with the ordinary cache TTL")
 			}
-			if logs := f.log.String(); !strings.Contains(logs, "circuit=tripped") || !strings.Contains(logs, "circuit=bypassed") || strings.Contains(logs, "private-provider-path") {
-				t.Fatalf("unexpected trip or bypass logs: %q", logs)
+			if logs := f.log.String(); strings.Contains(logs, "private-provider-path") {
+				t.Fatalf("the provider's private path reached the log: %q", logs)
 			}
 		})
 	}

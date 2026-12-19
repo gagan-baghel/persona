@@ -103,7 +103,7 @@ describe("UI 8: a section's icon and link in other layouts", () => {
     expect(head.querySelector("svg")).not.toBeNull();
     expect(head.querySelector("h3")?.className).toContain("text-label");
     expect(head.querySelector("button")?.textContent).toBe("History");
-    expect(plain.firstElementChild?.outerHTML).toBe('<h3 class="font-medium text-ink-3 mb-1.5 px-1 text-[12px]">Plain</h3>');
+    expect(plain.firstElementChild?.outerHTML).toBe('<h3 class="font-medium text-ink-3 mb-1.5 px-1 text-label">Plain</h3>');
   });
 });
 

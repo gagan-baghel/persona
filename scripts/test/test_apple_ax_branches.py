@@ -29,7 +29,7 @@ class AccessibilityBranchesTest(unittest.TestCase):
         for top in SCAN:
             for path in (APPLE / top).rglob("*.swift"):
                 if USE.search(path.read_text(encoding="utf-8")):
-                    found.add(str(path.relative_to(APPLE)))
+                    found.add(path.relative_to(APPLE).as_posix())
         self.assertEqual(sorted(found - set(ALLOWED)), [],
                          "the interface is capped at xxxLarge: delete the AX-only layout, or, for a reading container, "
                          "add the file to ALLOWED with its reason")

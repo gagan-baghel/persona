@@ -33,6 +33,7 @@ func TestAssistantSendRetriesWhileClaudeIsMissing(t *testing.T) {
 	if err := os.Rename(claude, moved); err != nil {
 		t.Fatal(err)
 	}
+	onlyTheFakesFolderOnPath(t, filepath.Dir(claude))
 	back := make(chan error, 1)
 	go func() {
 		time.Sleep(500 * time.Millisecond) // npm writing the new install
@@ -48,7 +49,7 @@ func TestAssistantSendRetriesWhileClaudeIsMissing(t *testing.T) {
 		t.Fatalf("claude came back while the send retried, it still failed: %v", err)
 	}
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	if p == nil || !p.alive() {
 		t.Fatal("the process that started is not the conversation's")
@@ -60,14 +61,11 @@ func TestAssistantSendRetriesWhileClaudeIsMissing(t *testing.T) {
 func TestAssistantSendSaysTheCommandIsMissing(t *testing.T) {
 	fakeClaudeHome(t, "exit 0\n")
 	shortStartRetries(t, 100*time.Millisecond)
-	if err := os.Remove(filepath.Join(os.Getenv("HOME"), "bin", "claude")); err != nil {
+	bin := filepath.Join(os.Getenv("HOME"), "bin")
+	if err := os.Remove(filepath.Join(bin, "claude")); err != nil {
 		t.Fatal(err)
 	}
-	// The launcher's shell keeps /usr/bin and /bin (fakeClaudeHome), where a system-wide install (npm install -g with
-	// the distribution's node) puts claude: there nothing is missing, and the send would run the real one (#6257).
-	if p, err := exec.LookPath("claude"); err == nil {
-		t.Skipf("this machine's own claude is on the launcher's PATH: %s", p)
-	}
+	onlyTheFakesFolderOnPath(t, bin)
 	n := codexTestNode(t)
 	withFakeHub(t, n)
 	start := time.Now()
@@ -76,7 +74,8 @@ func TestAssistantSendSaysTheCommandIsMissing(t *testing.T) {
 		t.Fatal("a launcher whose command is missing answered ok")
 	}
 	msg := err.Error()
-	if !strings.Contains(msg, "没有启动起来") || !strings.Contains(msg, "command not found") || strings.Contains(msg, "file already closed") {
+	missing := strings.Contains(msg, "command not found: claude") || strings.Contains(msg, "claude: command not found")
+	if !strings.Contains(msg, "没有启动起来") || !missing || strings.Contains(msg, "file already closed") {
 		t.Fatalf("error: %q", msg)
 	}
 	// Coded, so the app is told Claude Code is missing on that machine (docs/assistant/onboarding.md 4.6); nothing was delivered.
@@ -88,7 +87,7 @@ func TestAssistantSendSaysTheCommandIsMissing(t *testing.T) {
 		t.Fatalf("gave up after %v, before its %d retries", elapsed, assistantStartRetries)
 	}
 	n.mu.Lock()
-	left := len(n.procs)
+	left := n.processes.Count()
 	n.mu.Unlock()
 	if left != 0 {
 		t.Fatal("a dead process is still kept")
@@ -136,5 +135,29 @@ func TestMissingFrom(t *testing.T) {
 		if got := missingFrom(tc.launcher, tc.lines, tc.notFound); got != tc.want {
 			t.Errorf("missingFrom(%s, %q, %v) = %q, want %q", tc.launcher, tc.lines, tc.notFound, got, tc.want)
 		}
+	}
+}
+
+// onlyTheFakesFolderOnPath leaves on PATH only the fake's folder and links to what the launcher and the fakes run (the
+// shells, sleep, cat), and fails the test if a claude is still found while the fake is away, by Go or by the launcher's
+// own shell. A claude in /usr/bin or /bin (a system-wide install, as on the test machine) or on macOS's login PATH
+// (Homebrew's) would otherwise answer instead, and the test would run that real one, with the machine's own credentials
+// (#6257, #23439). It fails rather than skips: a skip hid that the test never ran there.
+func onlyTheFakesFolderOnPath(t *testing.T, bin string) {
+	t.Helper()
+	tools := t.TempDir()
+	for _, name := range []string{"zsh", "bash", "sh", "sleep", "cat"} {
+		if p, err := exec.LookPath(name); err == nil {
+			if err := os.Symlink(p, filepath.Join(tools, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+tools)
+	if p, err := exec.LookPath("claude"); err == nil {
+		t.Fatalf("a claude is on the test's PATH (%s): this test must never run a real one", p)
+	}
+	if out, _ := loginShell(context.Background(), "command -v claude").Output(); len(strings.TrimSpace(string(out))) > 0 {
+		t.Fatalf("the launcher's shell finds a claude (%s): this test must never run a real one", strings.TrimSpace(string(out)))
 	}
 }

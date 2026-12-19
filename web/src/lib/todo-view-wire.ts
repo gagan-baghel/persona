@@ -240,6 +240,14 @@ export interface OwnerAsk {
   run?: TodoRunRef;
   /** The label of the option the hub recommends; absent when none is. */
   recommend?: string;
+  /**
+   * blocked: the owner answered this round and the answer is recorded, but the Agent's computer refused it before
+   * anything was typed (a dialog in its terminal). The round stays open until it is answered again, which resends the
+   * recorded answer (#25490). Absent otherwise.
+   */
+  delivery?: string;
+  /** With delivery blocked: the answer recorded for this round (an option's label, or the owner's words). */
+  chosen?: string;
   /** A decision's options, the recommended one first; absent when the ask has none. */
   options?: OwnerAskOption[];
   /** It can wait for the briefing: listed under Can wait, not counted. Written only when true. */
@@ -661,10 +669,39 @@ export interface TodoAskAnswer {
    * they are, and kept with its decisions.
    */
   text?: string;
+  /**
+   * With a text answer and collaboration roles enabled, the runtime explicitly requested for a new worker if the
+   * existing session cannot continue. Does not switch a live or resumed session.
+   */
+  successor_runtime?: string;
   outcome?: TodoAskAnswerOutcome;
   /** With outcome undo: the receipt the decline answered. */
   receipt?: string;
 }
+
+/**
+ * What the task's Agent still runs when the owner closed the task from an app (#25811): the owner's press closes it
+ * at once, and the reply says this so the app can say it, with a way to that Agent's background tasks and an Undo.
+ * Absent when nothing runs, and from a hub before it (which asked through a permission card instead).
+ */
+export interface TodoStillRunning {
+  /** The Agent's computer. */
+  machine_id: MachineID;
+  /** The Agent's session. */
+  session_id: SessionID;
+  /** The Agent's title, as its rows say it. */
+  agent: string;
+  /**
+   * What it still runs, in this order: a /loop, background work (a command or a running subagent), a monitor, a
+   * scheduled wake. Clients word each kind.
+   */
+  kinds: TodoStillRunningKind[];
+  /** When its scheduled wake is due, with kind wake. */
+  wake_at?: string;
+}
+
+export type TodoStillRunningKind = "loop" | "background" | "monitor" | "wake" | (string & {});
+export const TODO_STILL_RUNNING_KINDS = ["loop", "background", "monitor", "wake"] as const;
 
 /**
  * The answer of POST /api/v1/todos/{id}/asks/{ask}/answer (#10465): what came of the answer, and the to-do as it
@@ -676,9 +713,16 @@ export interface TodoAskAnswered {
   outcome: TodoAskOutcome;
   /**
    * none: no Agent could receive the answer, which is recorded and handed to the to-do's supervisor to pass on.
+   * pending: the answer is recorded but Agent delivery is not confirmed and may be retried after echo reconciliation.
    * Absent when it reached the Agent or nothing had to be sent.
    */
   delivered?: string;
+  /**
+   * With delivered pending: the reference of the answer's delivery receipt, by which the hub settles the receipts of
+   * the writes that were answered pending once the manager says how the delivery went (todo_answer_delivery, #25289).
+   * Apps need not read it.
+   */
+  delivery_ref?: string;
   /** With outcome declined: the receipt outcome undo takes. */
   receipt?: string;
   /**

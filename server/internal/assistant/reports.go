@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/linkroles"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
@@ -139,7 +140,7 @@ func stageOf(text string) (stage, pr string) {
 		pr = prLink.FindString(closeoutPRRef(text))
 		return stageFromReply(text, pr != ""), pr
 	}
-	pr, seen, _ := legacyReportPR(text)
+	pr, seen, _ := linkroles.LegacyReportPR(text)
 	return stageFromReply(text, seen), pr
 }
 
@@ -188,11 +189,11 @@ func (s *Service) advanceTaskReplyAt(ctx context.Context, t Todo, machine, sessi
 	brief, _ := s.committedBriefOfTodo(t.ID)
 	structured := t.hasStructuredDelivery(brief)
 	urls := taskRepositoryReportLinks(text)
-	references := referenceReportLinks(text, urls)
+	references := linkroles.ReferenceReportLinks(text, urls)
 	block := deliveryCloseout(text)
 	var rows []repository.TaskRepository
 	bindingsRead := true
-	if len(urls) != 0 || block != "" || t.PRURL == "" && strings.Contains(text, "#") {
+	if block == "" && !structured && t.PRURL == "" && len(t.PRs) == 0 && (len(urls) != 0 || strings.Contains(text, "#")) {
 		rows, bindingsRead = s.replyRepositoryBindings(ctx, t.ID)
 	}
 	var pr string
@@ -216,24 +217,25 @@ func (s *Service) advanceTaskReplyAt(ctx context.Context, t Todo, machine, sessi
 		sawPR = pr != ""
 	case !structured && bindingsRead && t.PRURL == "" && len(t.PRs) == 0:
 		var reference bool
-		pr, sawPR, reference = legacyReportPR(text)
+		pr, sawPR, reference = linkroles.LegacyReportPR(text)
 		if !sawPR {
 			pr = s.prFromNumber(ctx, t, machine, session, text)
 			sawPR = pr != ""
 		}
-		if pr != "" && (reference || reportBindingsBlockAcceptedLegacy(rows, pr)) {
+		if pr != "" && (reference || linkroles.ReportBindingsBlockAcceptedLegacy(rows, pr)) {
 			pr = ""
 		}
 		if pr != "" {
 			legacy = true
 			deliveries = []string{pr}
-		} else if !sawPR && !reportBindingsBlockLegacy(rows, "") {
+		} else if !sawPR && !linkroles.ReportBindingsBlockLegacy(rows, "") {
 			legacy = true
 		}
 	}
 	var ownedCandidates []string
+	// Structured tasks still verify link ownership. Only the stage inferred from prose is legacy.
 	for _, raw := range urls {
-		if !structured && !references[raw] {
+		if !references[raw] && !slices.Contains(ownedCandidates, raw) {
 			ownedCandidates = append(ownedCandidates, raw)
 		}
 	}
@@ -245,11 +247,13 @@ func (s *Service) advanceTaskReplyAt(ctx context.Context, t Todo, machine, sessi
 	var stage string
 	if !structured {
 		stage = stageFromReply(text, sawPR)
+	} else if block == "" {
+		pr = t.PRURL // a verified link can join the task without replacing its chosen primary PR
 	}
 	var accepted []acceptedReportLink
 	if len(ownedCandidates) != 0 {
 		var err error
-		accepted, err = s.importOwnedTaskRepositoryLinks(ctx, t, machine, session, ownedCandidates, text, at,
+		accepted, err = s.importOwnedTaskRepositoryLinks(ctx, t, machine, session, ownedCandidates, "", text, at,
 			func(ctx context.Context, accepted []acceptedReportLink) {
 				link := taskReplyAcceptedPR(pr, accepted)
 				if link.canonical == "" || len(s.taskRepositoryReportTurn(ctx, t, machine, session, text, at)) == 0 {
@@ -383,15 +387,21 @@ type todoStage struct {
 	CreationRun *db.TodoRun `json:"creation_run,omitempty"`
 	// Readonly: its latest start handed it out read-only; Change: a reply showed a change made without its PR's link (a
 	// closeout's commit or branch, a delivery held at a PR or a merge). What taskStageKind keeps reading (restage).
-	Readonly bool          `json:"readonly,omitempty"`
-	Change   bool          `json:"change,omitempty"`
-	PR       string        `json:"pr,omitempty"`
-	PRs      []string      `json:"prs,omitempty"`       // the PRs named before PR, newest last, at most stagePRsKept (#6507)
-	Delivery *TodoDelivery `json:"delivery,omitempty"`  // delivery.go
-	Deploy   *deployWatch  `json:"deploy,omitempty"`    // deploy_check.go: held until the running hub has the work
-	Verified bool          `json:"verified,omitempty"`  // explicit acceptance outranks delivery and reply keywords
-	Check    *TodoCheck    `json:"check,omitempty"`     // task_check.go
-	PRStatus *TodoPRStatus `json:"pr_status,omitempty"` // Observed forge facts, not a task state.
+	Readonly bool `json:"readonly,omitempty"`
+	// ReadonlyAt is the latest read-only dispatch. Owner approval to widen scope must postdate it.
+	ReadonlyAt time.Time `json:"readonly_at,omitzero"`
+	// ReadonlyOrigin marks that this to-do ever started read-only. Unlike Readonly, a writable successor does not
+	// clear it, so later replanning cannot forget the owner-approval history.
+	ReadonlyOrigin bool                   `json:"readonly_origin,omitempty"`
+	Change         bool                   `json:"change,omitempty"`
+	PR             string                 `json:"pr,omitempty"`
+	PRs            []string               `json:"prs,omitempty"`      // the PRs named before PR, newest last, at most stagePRsKept (#6507)
+	Delivery       *TodoDelivery          `json:"delivery,omitempty"` // delivery.go
+	Deploy         *deployWatch           `json:"deploy,omitempty"`   // deploy_check.go: held until the running hub has the work
+	Deployments    map[string]deployWatch `json:"deployments,omitempty"`
+	Verified       bool                   `json:"verified,omitempty"`  // explicit acceptance outranks delivery and reply keywords
+	Check          *TodoCheck             `json:"check,omitempty"`     // task_check.go
+	PRStatus       *TodoPRStatus          `json:"pr_status,omitempty"` // Observed forge facts, not a task state.
 	// EarlierPRStatus: the same facts for the PRs in PRs, by URL (#7935): work that spans several PRs waits for merge
 	// while any of them is open, not only the last one named.
 	EarlierPRStatus map[string]TodoPRStatus      `json:"prs_status,omitempty"`
@@ -418,8 +428,8 @@ const reportStagesKey = db.TodoStagesKey
 
 // empty: st keeps nothing (its row can go).
 func (st todoStage) empty() bool {
-	return st.Stage == "" && st.Kind == "" && !st.Readonly && !st.Change && st.PR == "" && len(st.PRs) == 0 && st.Delivery == nil &&
-		st.Deploy == nil && !st.Verified && st.Check == nil && st.PRStatus == nil && len(st.EarlierPRStatus) == 0 && st.CreationRun == nil && !st.hasTaskRuntime()
+	return st.Stage == "" && st.Kind == "" && !st.Readonly && !st.ReadonlyOrigin && !st.Change && st.PR == "" && len(st.PRs) == 0 && st.Delivery == nil &&
+		st.Deploy == nil && len(st.Deployments) == 0 && !st.Verified && st.Check == nil && st.PRStatus == nil && len(st.EarlierPRStatus) == 0 && st.CreationRun == nil && !st.hasTaskRuntime()
 }
 
 // stagePRsKept bounds a task's earlier PRs (todoStage.PRs).
@@ -468,8 +478,7 @@ func (s *Service) forgetTaskPR(ctx context.Context, id, pr, replacement string) 
 		cur.PR = replacement
 		if replacement != "" {
 			cur.PRs = slices.DeleteFunc(cur.PRs, func(p string) bool { return p == replacement })
-		}
-		if cur.PR == "" {
+		} else {
 			cur.PRs = nil
 		}
 		if cur.PRStatus != nil && (cur.PR == "" || cur.PRStatus.URL == pr) {
@@ -483,29 +492,21 @@ func (s *Service) forgetTaskPR(ctx context.Context, id, pr, replacement string) 
 	if removedWatch {
 		cur.Deploy, changed = nil, true
 	}
-	if (removed || removedWatch) && cur.Delivery != nil &&
-		(cur.Delivery.State == deliveryPR || cur.Delivery.State == deliveryMerged) {
+	if (removed || removedWatch) && cur.Delivery != nil && (cur.Delivery.State == deliveryPR || cur.Delivery.State == deliveryMerged) {
 		cur.Delivery = nil
 	}
 	if !changed {
 		b.mu.Unlock()
 		return nil
 	}
-	stages := maps.Clone(b.stages)
-	stages[id] = cur
-	if st := s.store(); st != nil {
-		if err := st.PutSetting(ctx, reportStagesKey, stages); err != nil {
-			b.mu.Unlock()
-			return fmt.Errorf("task %s: remove non-PR: %w", id, err)
-		}
+	cur.Check = clearCheckEvidence(cur.Check)
+	cur.pruneDeployments()
+	if err := s.keepTodoStageLocked(ctx, id, cur); err != nil {
+		b.mu.Unlock()
+		return fmt.Errorf("task %s: remove non-PR: %w", id, err)
 	}
-	b.stages = stages
 	b.mu.Unlock()
-	s.todos.mu.Lock()
-	if t := s.todos.todos[id]; t != nil {
-		t.Stage, t.PRURL, t.PRs, t.Delivery, t.PRStatus = cur.Stage, cur.PR, cur.PRs, cur.Delivery, cur.PRStatus
-	}
-	s.todos.mu.Unlock()
+	s.publishRuntimeStage(id, cur)
 	s.deploy.mu.Lock()
 	delete(s.deploy.seen, id)
 	s.deploy.mu.Unlock()
@@ -537,12 +538,12 @@ func (s *Service) forgetReportedPRLinks(ctx context.Context, id string, stage to
 		kept := make([]repository.LinkInput, 0, len(row.Links))
 		changed := false
 		for _, link := range row.Links {
-			if link.Kind == "pull_request" {
+			if role, _ := repository.NormalizeLinkRole(link.Role); link.Kind == "pull_request" && role == repository.LinkRoleDelivery {
 				changed = true
 				continue
 			}
 			in := repository.LinkInput{URL: link.CanonicalURL, Title: link.Title, Role: link.Role}
-			if repository.IsExtensionProvider(row.SourceSnapshot.Identity.Provider) {
+			if repository.IsCustomProvider(row.SourceSnapshot.Identity.Provider) {
 				in.Resolved = &repository.ResolvedLink{Source: row.SourceSnapshot, Link: link}
 			}
 			kept = append(kept, in)
@@ -619,13 +620,10 @@ func (s *Service) writeTaskStage(ctx context.Context, id, stage, pr, kind string
 			}
 		}
 	}
-	var completionMode assistantwire.CompletionMode
-	var excluded map[string]bool
+	var in runtimeInputs
 	var roleErr error
 	if pr != "" {
-		excluded, roleErr = s.stagePRExclusions(ctx, id)
-		brief, _ := s.committedBriefOfTodo(id)
-		completionMode = brief.CompletionModeNow
+		in, roleErr = s.runtimeInputs(ctx, id)
 	}
 	b := &s.reports
 	b.stageWriting.Lock()
@@ -637,7 +635,7 @@ func (s *Service) writeTaskStage(ctx context.Context, id, stage, pr, kind string
 		}
 	}
 	if legacy {
-		if rows, ok := s.replyRepositoryBindings(ctx, id); !ok || reportBindingsBlockAcceptedLegacy(rows, pr) {
+		if rows, ok := s.replyRepositoryBindings(ctx, id); !ok || linkroles.ReportBindingsBlockAcceptedLegacy(rows, pr) {
 			return false
 		}
 	}
@@ -685,15 +683,9 @@ func (s *Service) writeTaskStage(ctx context.Context, id, stage, pr, kind string
 	if stageIndex(stage) > stageIndex(cur.Stage) {
 		cur.Stage, changed = stage, true
 	}
-	if cur.bindPR(pr) {
-		changed = true
-		if cur.hasTaskRuntime() {
-			if roleErr != nil {
-				s.logf("task %s: deferred runtime delivery refresh while PR roles are unavailable: %v", id, roleErr)
-			} else {
-				cur.refreshRuntimeDelivery(time.Now(), completionMode, excluded)
-			}
-		}
+	changed = cur.bindPR(pr) || changed
+	if pr != "" && cur.hasTaskRuntime() && roleErr == nil {
+		changed = cur.refreshRuntimeFromProviders(time.Now(), in, "") || changed
 	}
 	if changed {
 		if err := s.keepTodoStageLocked(ctx, id, cur); err != nil {
@@ -750,9 +742,7 @@ func (st *todoStage) bindPR(pr string) bool {
 	}
 	st.PR, st.Kind = pr, "code"
 	st.pruneMergeTrain()
-	if st.hasTaskRuntime() && st.Deploy != nil && st.Deploy.PR != pr {
-		st.Deploy = nil
-	}
+	st.pruneDeployments()
 	return true
 }
 
@@ -776,6 +766,18 @@ func (s *Service) loadStagesLocked(ctx context.Context) bool {
 	}
 	b.stages, b.loaded = stages, true
 	return true
+}
+
+// readonlyStage reads one persisted dispatch flag. A failed load must not
+// silently turn a read-only report into an ordinary one.
+func (s *Service) readonlyStage(ctx context.Context, id string) (bool, error) {
+	b := &s.reports
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !s.loadStagesLocked(ctx) {
+		return false, fmt.Errorf("could not verify the task mode; retry the report or review")
+	}
+	return b.stages[id].Readonly, nil
 }
 
 // todoStages are the kept stages, for the todos as they are read.

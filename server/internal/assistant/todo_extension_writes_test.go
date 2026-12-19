@@ -1,28 +1,16 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// doExt is an extension's request as the hub relays it: its role and which extension (the hub sets both, and it relays
-// only the routes the extension's scopes open, extwire.RouteScopes).
-func (e *todoEnv) doExt(ext, method, path, body string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, path, strings.NewReader(body))
-	r.Header.Set(RoleHeader, roleExtension)
-	if ext != "" {
-		r.Header.Set(ExtensionHeader, ext)
-	}
-	w := httptest.NewRecorder()
-	e.s.ServeHTTP(w, r)
-	return w
-}
 
 // An extension granted todos.write changes todos through the routes that scope opens: create, edit, attach and detach
 // an agent. A read-only device still may not. (Before, the assistant took the extension's role for a read-only one

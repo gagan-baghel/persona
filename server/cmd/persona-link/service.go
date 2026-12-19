@@ -199,12 +199,18 @@ func install(e *env, args []string) error {
 				return link.NewTextError("link-cli.ssh_flags_require_server", nil)
 			}
 			always := flags.always
-			if !flags.alwaysSet {
-				if c, err := link.Read(e.configPath()); err == nil {
+			var eps []link.Endpoint
+			if c, err := link.Read(e.configPath()); err == nil {
+				eps = c.Endpoints
+				if !flags.alwaysSet {
 					always = link.AllLoopback(c.Endpoints)
 				}
 			}
-			ssh = &link.SSH{Server: flags.server, Target: flags.target, Always: always}
+			var err error
+			ssh, err = link.NormalizeSSH(flags.server, flags.target, always, eps)
+			if err != nil {
+				return err
+			}
 		}
 		if err := flags.saveProxy(e, ssh); err != nil {
 			return err
@@ -263,6 +269,7 @@ func install(e *env, args []string) error {
 		oldPID = st.PID
 	}
 	unit := e.unitPath()
+	prev, prevErr := os.ReadFile(unit)
 	if err := os.MkdirAll(filepath.Dir(unit), 0o755); err != nil {
 		return err
 	}
@@ -270,9 +277,23 @@ func install(e *env, args []string) error {
 		return err
 	}
 	started := e.now()
+	enabled := false
 	for _, step := range [][]string{{"daemon-reload"}, {"enable", e.linkUnitName()}, {"restart", e.linkUnitName()}} {
 		if out, err := e.systemctl(step...); err != nil {
+			if errors.Is(prevErr, os.ErrNotExist) {
+				if enabled {
+					_, _ = e.systemctl("disable", e.linkUnitName())
+				}
+				_ = os.Remove(unit)
+				_, _ = e.systemctl("daemon-reload")
+			} else if prevErr == nil {
+				_ = os.WriteFile(unit, prev, 0o644)
+				_, _ = e.systemctl("daemon-reload")
+			}
 			return link.NewTextError("link-cli.systemctl_step_failed", nil, i18n.Args{"step": strings.Join(step, " "), "error": orErr(out, err)})
+		}
+		if step[0] == "enable" {
+			enabled = true
 		}
 	}
 	fmt.Fprintln(e.stdout, terminalText("link-cli.systemd_installed", i18n.Args{"unit": e.linkUnitName(), "path": unit}))
@@ -453,23 +474,16 @@ func uninstall(e *env, args []string) error {
 		fmt.Fprintln(e.stdout, terminalText("link-cli.uninstall_credentials_kept", i18n.Args{"path": e.configPath()}))
 		return nil
 	}
-	if link.Running(e.configPath()) {
-		return link.NewTextError("link-cli.running_before_purge", nil)
-	}
-	cfg := e.configPath()
-	var gone []string
-	files := []string{cfg, cfg + ".lock", cfg + ".run", cfg + ".tmp", link.StatusPath(cfg), link.StatusPath(cfg) + ".tmp",
-		link.RouteHintPath(cfg), link.RouteHintPath(cfg) + ".tmp", e.logPath(), e.logPath() + ".1", e.binPath()}
+	files := []string{e.logPath(), e.logPath() + ".1", e.binPath()}
 	if e.goos == "windows" { // the supervisor's (winservice.go); a running persona-link.exe cannot remove itself
 		files = append(files, e.serviceLog(), e.serviceLog()+".1", filepath.Join(e.personaDir(), "link-service.run"))
 	}
-	for _, p := range files {
-		if err := os.Remove(p); err == nil {
-			gone = append(gone, p)
-		}
+	gone, err := link.Purge(e.configPath(), files...)
+	if errors.Is(err, link.ErrRunning) {
+		return link.NewTextError("link-cli.running_before_purge", nil)
 	}
-	if dir := link.TLSDir(cfg); fileExists(dir) && os.RemoveAll(dir) == nil {
-		gone = append(gone, dir)
+	if err != nil {
+		return err
 	}
 	if len(gone) == 0 {
 		fmt.Fprintln(e.stdout, terminalText("link-cli.uninstall_no_files"))

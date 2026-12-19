@@ -1,0 +1,174 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <uses-feature
+        android:name="android.hardware.vr.headtracking"
+        android:required="false"
+        android:version="1" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera.autofocus"
+        android:required="false" />
+    <!-- Defensive: no dependency asks for camera.any today, but the app must stay installable on a headset without one. -->
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false" />
+
+    <!-- Lets PhotoCaptureActivity see whether a system camera app answers ACTION_IMAGE_CAPTURE before trying. -->
+    <queries>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+    </queries>
+
+    <application
+        android:name=".platform.PersonaSpatialApplication"
+        android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
+        android:extractNativeLibs="false"
+        android:hardwareAccelerated="true"
+        android:icon="@mipmap/ic_spatial_launcher"
+        android:label="${spaceproAppLabel}"
+        android:networkSecurityConfig="@xml/network_security"
+        android:roundIcon="@mipmap/ic_spatial_launcher"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.PersonaSpacePro">
+
+        <!-- Agent-facing instructions for the App Functions below (androidx.appfunctions app metadata). -->
+        <property
+            android:name="android.app.appfunctions.app_metadata"
+            android:resource="@xml/app_metadata" />
+
+        <!-- Required since PICO Spatial SDK 6.3.4 when opting into experimental spatial APIs. -->
+        <meta-data
+            android:name="pico.spatial.use_experimental_api"
+            android:value="1" />
+
+        <!-- PXRC-Package-R1001 layered spatial launcher icon and generated SDF distance fields. -->
+        <meta-data
+            android:name="icon.3d.list"
+            android:resource="@array/icon_3d_list" />
+        <meta-data
+            android:name="icon.sdf.list"
+            android:resource="@array/icon_sdf_list" />
+
+        <activity
+            android:name=".platform.LaunchActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|density|uiMode|locale|layoutDirection"
+            android:exported="true"
+            android:hardwareAccelerated="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.PersonaSpacePro">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- Deep links for pairing (persona://pair?url=...&token=...) and PICO OS 6 / adb handoff. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="persona" />
+            </intent-filter>
+
+            <!-- Safe PICO OS 6 entry actions (system intents, adb `am start`). -->
+            <intent-filter>
+                <action android:name="persona.spacepro.ACTION_OPEN_ASSISTANT" />
+                <action android:name="persona.spacepro.ACTION_OPEN_AGENTS" />
+                <action android:name="persona.spacepro.ACTION_REVIEW_NEEDS_YOU" />
+                <action android:name="persona.spacepro.ACTION_OPEN_AGENT_WINDOW" />
+                <action android:name="persona.spacepro.ACTION_OPEN_REMOTE_SCREEN" />
+                <action android:name="persona.spacepro.ACTION_START_QR_PAIRING" />
+                <action android:name="persona.spacepro.ACTION_START_VOICE" />
+                <action android:name="persona.spacepro.ACTION_ENTER_DEMO" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+
+            <meta-data
+                android:name="pico.spatial.windowcontainer.id"
+                android:value="persona_main_window" />
+            <!-- 1 = Form.Planar, 2 = Form.Volumetric, 3 = Full Stage -->
+            <meta-data
+                android:name="pico.spatial.windowcontainer.style"
+                android:value="1" />
+            <meta-data
+                android:name="pico.spatial.windowcontainer.defaultsize"
+                android:value="1280x780" />
+            <meta-data
+                android:name="pico.spatial.windowcontainer.defaultsize.unit"
+                android:value="dp" />
+            <meta-data
+                android:name="pico.spatial.windowcontainer.resizetype"
+                android:value="2" />
+            <meta-data
+                android:name="pico.spatial.windowcontainer.worldscaletype"
+                android:value="1" />
+            <meta-data
+                android:name="pico.spatial.windowcontainer.materialbackground"
+                android:value="1" />
+        </activity>
+
+        <!-- QR scanner with macro focus, on the headset camera where PICO OS exposes a camera to apps. -->
+        <activity
+            android:name=".pairing.QrPairingScanActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|density|uiMode|locale|layoutDirection"
+            android:exported="false"
+            android:theme="@style/Theme.AppCompat.NoActionBar" />
+
+        <!-- Asks for the microphone for the voice orb, then closes (#21529). -->
+        <activity
+            android:name=".voice.VoicePermissionActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|density|uiMode|locale|layoutDirection"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Takes one photo for a conversation through the system camera app, then closes (#21529). -->
+        <activity
+            android:name=".photo.PhotoCaptureActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|density|uiMode|locale|layoutDirection"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!--
+          Android App Functions (API 36+) for the entry functions in PicoOsHooks. The App Functions compiler (KSP)
+          generates PersonaAppFunctionService and assets/persona_app_functions.xml from BasePersonaAppFunctionService.
+          Only system assistants holding EXECUTE_APP_FUNCTIONS, adb and Persona itself can call them.
+        -->
+        <service
+            android:name=".hooks.PersonaAppFunctionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_APP_FUNCTION_SERVICE"
+            tools:targetApi="36">
+            <property
+                android:name="android.app.appfunctions.schema"
+                android:value="app_functions_schema.xsd" />
+            <property
+                android:name="android.app.appfunctions.v2"
+                android:value="persona_app_functions.xml" />
+            <intent-filter>
+                <action android:name="android.app.appfunctions.AppFunctionService" />
+            </intent-filter>
+        </service>
+
+        <!-- Hands the camera app a content:// URI to write the capture into (PhotoCaptureActivity.AUTHORITY_SUFFIX). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.spacepro.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/spacepro_file_paths" />
+        </provider>
+    </application>
+</manifest>

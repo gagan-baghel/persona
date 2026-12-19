@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"time"
 	"unicode"
@@ -25,9 +26,9 @@ import (
 // same parent, the earlier one having been answered (an assistant line grew from it). That one, and everything that
 // grew from it, is an abandoned branch and is left out of the items (the later one may itself be abandoned by a
 // third). An earlier message nothing answered is not one: pressing Esc on a message that has no reply yet and sending
-// it again (or another) writes the same two siblings, and there is nothing that was gone back over — hiding it made the
-// history token move for no reason and cut the interrupted turn from the chat (#3036); the terminal shows it, so
-// does the chat. Other forks are ordinary — parallel tool results, an attachment beside a reply, a hook's line — and a
+// it again (or another) writes the same two siblings, and there is nothing that was gone back over — hiding it cut the
+// interrupted turn from the chat (#3036). Claude took that message back: it stays, marked withdrawn (withdrawn.go,
+// #24231). Other forks are ordinary — parallel tool results, an attachment beside a reply, a hook's line — and a
 // compaction starts a new chain (parentUuid null) on purpose, so the walk back from the last line, which is what a
 // resume does, would lose them: it is not used.
 //
@@ -110,6 +111,15 @@ type branchTree struct {
 	// revoked: manual roots Claude went on from (a message or a reply of its written under them after they were set,
 	// not one of marked): they were not gone back over after all. The File reads itself again without them (RefreshSpan).
 	revoked []string
+	// systems: system lines (a recap, a notice, an API error); withdrawn: messages Claude Code took back before
+	// answering them (withdrawn.go); told: the ones the node told the file of (File.Withdraw), which survive a
+	// rebuild; flips: lines whose mark changed since their items were last flagged.
+	systems   map[string]bool
+	withdrawn map[string]bool
+	told      map[string]bool
+	flips     []string
+	lastRoot  string         // the latest message of the user's with no parent
+	index     map[string]int // line → where it is in recs
 }
 
 func (t *branchTree) init() {
@@ -117,6 +127,7 @@ func (t *branchTree) init() {
 		t.kids, t.last, t.hidden, t.roots = map[string][]string{}, map[string]string{}, map[string]bool{}, map[string]bool{}
 		t.replies, t.users, t.prompts, t.compact = map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 		t.ends, t.up, t.rounds = map[string]bool{}, map[string]string{}, map[string]bool{}
+		t.systems, t.index = map[string]bool{}, map[string]int{}
 	}
 }
 
@@ -126,6 +137,9 @@ func (t *branchTree) init() {
 func (t *branchTree) add(r treeRec) (drop bool, newly []string) {
 	t.init()
 	t.recs = append(t.recs, r)
+	if _, ok := t.index[r.uuid]; !ok {
+		t.index[r.uuid] = len(t.recs) - 1
+	}
 	t.kids[r.parent] = append(t.kids[r.parent], r.uuid)
 	if _, ok := t.up[r.uuid]; !ok {
 		t.up[r.uuid] = r.parent
@@ -148,8 +162,15 @@ func (t *branchTree) add(r treeRec) (drop bool, newly []string) {
 	if r.round {
 		t.rounds[r.uuid] = true
 	}
+	if r.system {
+		t.systems[r.uuid] = true
+	}
 	if t.hidden[r.uuid] {
 		return true, nil // a line repeated in the file (a resume copies lines)
+	}
+	t.goesOnFrom(r) // a withdrawn message Claude went on from after all is not withdrawn
+	if r.prompt && t.told[r.uuid] {
+		t.withdraw(r.uuid) // read again (a rebuild): it stays withdrawn until something grows from it
 	}
 	if r.parent != "" && t.hidden[r.parent] {
 		if root := t.manualRootOf(r.parent); root != "" && (r.prompt || r.reply) && !t.marked[r.uuid] {
@@ -162,6 +183,15 @@ func (t *branchTree) add(r treeRec) (drop bool, newly []string) {
 		t.roots[r.uuid] = true
 		t.hidden[r.uuid] = true
 		return true, nil
+	}
+	if r.prompt && r.parent == "" {
+		// A conversation's first message has no parent, and so has the one sent again after it was taken back (and
+		// every message after that, measured on 2.1.337): one with nothing under it and a later one beside it at the
+		// root was withdrawn (withdrawn.go). Nothing else is worked out for the root: a compaction starts a chain there.
+		if prev := t.lastRoot; prev != "" && prev != r.uuid && !t.hidden[prev] && t.takenBack(prev) {
+			t.withdraw(prev)
+		}
+		t.lastRoot = r.uuid
 	}
 	if !(r.prompt || r.system) || r.parent == "" {
 		return false, nil
@@ -182,6 +212,12 @@ func (t *branchTree) add(r treeRec) (drop bool, newly []string) {
 		// The background supervisor's rounds all resume at the end of its first turn (#7315): each hangs from that line
 		// beside the ones before it on purpose, and none was gone back over. Neither a round nor what comes beside one
 		// (a later round, a recap written there) takes the one before for abandoned.
+		return false, nil
+	}
+	if r.prompt && t.takenBack(prev) {
+		// The earlier message had nothing under it when this one was written beside it: Claude took it back before
+		// answering it (withdrawn.go, #24231). It stays, marked; nothing was gone back over.
+		t.withdraw(prev)
 		return false, nil
 	}
 	if answered, ended := t.answered(prev); !answered || !r.prompt && !ended {
@@ -307,7 +343,26 @@ func (t *branchTree) prepend(older []treeRec) []string {
 }
 
 // kept is a new tree with what survives a rebuild: the roots the node set, and the lines that were under them then.
-func (t *branchTree) kept() branchTree { return branchTree{manual: t.manual, marked: t.marked} }
+func (t *branchTree) kept() branchTree {
+	return branchTree{manual: t.manual, marked: t.marked, told: t.told}
+}
+
+// keptCopy is kept with maps of its own, for a tree built away from this one's lock (cold_scan.go): building it
+// changes told.
+func (t *branchTree) keptCopy() branchTree {
+	if t == nil {
+		return branchTree{}
+	}
+	return branchTree{manual: maps.Clone(t.manual), marked: maps.Clone(t.marked), told: maps.Clone(t.told)}
+}
+
+// sameKept says t keeps what k kept: nothing set a root, marked a line or told of a withdrawn message since.
+func (t *branchTree) sameKept(k branchTree) bool {
+	if t == nil {
+		return len(k.manual) == 0 && len(k.marked) == 0 && len(k.told) == 0
+	}
+	return maps.Equal(t.manual, k.manual) && maps.Equal(t.marked, k.marked) && maps.Equal(t.told, k.told)
+}
 
 // subtree is a line and everything that grew from it, abandoned or not.
 func (t *branchTree) subtree(uuid string) []string {
@@ -377,15 +432,17 @@ func setOf(uuids []string) map[string]bool {
 }
 
 // trackLine puts a line just parsed into the tree. drop says it is on an abandoned branch: its items must not be
-// kept. When it abandons an earlier branch, that branch's items are taken out of *kept and *sent (either may be nil).
-func trackLine(t *branchTree, meta *Meta, items []proto.Item, kept, sent *[]proto.Item) (drop bool) {
+// kept. changed reports whether the line hid an earlier branch or flipped any withdrawal flag.
+// When it abandons an earlier branch, that branch's items are taken out of *kept and *sent (either may be nil).
+func trackLine(t *branchTree, meta *Meta, items []proto.Item, kept, sent *[]proto.Item) (drop, changed bool) {
 	tl := meta.tree
 	meta.tree = treeLine{}
 	if tl.uuid == "" || tl.sidechain || meta.Sidechain || meta.Codex {
-		return false
+		return false, false
 	}
 	drop, newly := t.add(tl.rec(items))
 	if len(newly) > 0 {
+		changed = true
 		gone := setOf(newly)
 		if kept != nil {
 			*kept = withoutLines(*kept, gone)
@@ -394,7 +451,31 @@ func trackLine(t *branchTree, meta *Meta, items []proto.Item, kept, sent *[]prot
 			*sent = withoutLines(*sent, gone)
 		}
 	}
-	return drop
+	// A message marked or unmarked withdrawn (withdrawn.go): its items, kept and in this batch, and the line's own.
+	if len(t.flips) > 0 {
+		changed = true
+		var k, s []proto.Item
+		if kept != nil {
+			k = *kept
+		}
+		if sent != nil {
+			s = *sent
+		}
+		t.drainFlips(k, s, items)
+	}
+	if !drop && t.withdrawn[tl.uuid] {
+		for i := range items {
+			items[i].Withdrawn = true
+		}
+	}
+	return drop, changed
+}
+
+// hasEphemeralState reports whether t carries terminal-only manual rewind or
+// withdrawal hints that are not encoded in the JSONL file and must not be
+// persisted into the shared per-path items index.
+func (t *branchTree) hasEphemeralState() bool {
+	return t != nil && (len(t.manual) > 0 || len(t.told) > 0)
 }
 
 // primaryPromptItemID returns the item ID of the primary visible user text block on a parsed line,
@@ -671,7 +752,7 @@ func (t *Tail) Settle(meta *Meta) bool {
 	meta.turnEndedAt, meta.turnEndSeq, meta.turnEndLine = replay.turnEndedAt, replay.turnEndSeq, replay.turnEndLine
 	meta.localTurn, meta.beforeLocal = replay.localTurn, replay.beforeLocal
 	meta.LastTurnWake, meta.ModelFallback = replay.LastTurnWake, replay.ModelFallback
-	meta.turnWorked, meta.turnSucceeded = replay.turnWorked, replay.turnSucceeded
+	meta.turnWorked, meta.turnProgress, meta.turnSucceeded = replay.turnWorked, replay.turnProgress, replay.turnSucceeded
 	meta.turnErrorCounted, meta.upstreamStreakReset = replay.turnErrorCounted, replay.upstreamStreakReset
 	meta.UpstreamErrorStreak, meta.upstreamErrorLines = replay.UpstreamErrorStreak, replay.upstreamErrorLines
 	meta.TurnError, meta.TurnErrorKind, meta.TurnErrorCode = replay.TurnError, replay.TurnErrorKind, replay.TurnErrorCode
@@ -756,7 +837,7 @@ func (f *File) rewoundAt(uuid string) (Span, bool) {
 		f.tree.marked[u] = true
 	}
 	f.items = withoutLines(f.items, setOf(f.tree.hideFrom(uuid)))
-	return Span{f.history(), f.lines, f.lines}, true
+	return Span{History: f.history(), From: f.lines, To: f.lines}, true
 }
 
 // userMessage says an item is one of the user's own messages (isMessage).
@@ -856,10 +937,14 @@ func (f *File) RewoundLines() []string {
 
 // branchToken is the part of the history token that says how many abandoned branches the file has.
 func (f *File) branchToken() string {
-	if f.tree == nil || len(f.tree.roots) == 0 {
+	if f.tree == nil {
 		return ""
 	}
-	return fmt.Sprintf(".r%d", len(f.tree.roots))
+	token := ""
+	if len(f.tree.roots) > 0 {
+		token = fmt.Sprintf(".r%d", len(f.tree.roots))
+	}
+	return token + f.tree.withdrawnToken()
 }
 
 // MaxBranchItems bounds a single exported historical branch subtree (#18238).
@@ -948,16 +1033,23 @@ func (t *branchTree) activeSiblingPrompt(directParent, anchor, rootUUID string) 
 // items are returned; when exceeded, head and tail halves are kept and partial is true.
 func (f *File) BranchSubtree(rootUUID string, foldWork bool) (items []proto.Item, partial bool, err error) {
 	f.mu.Lock()
-	if f.tree == nil || rootUUID == "" || !f.tree.roots[rootUUID] {
+	if f.tree == nil || rootUUID == "" || f.meta.Codex || f.meta.Sidechain {
 		f.mu.Unlock()
 		return nil, false, fmt.Errorf("branch %s not found", rootUUID)
 	}
-	for f.base > 0 {
-		if f.loadOlder() == 0 {
-			break
+	if f.base > 0 && f.coldInputs == nil && f.coldHighlights == nil {
+		for f.base > 0 {
+			if f.loadOlder() == 0 {
+				break
+			}
 		}
 	}
+	if !f.tree.roots[rootUUID] {
+		f.mu.Unlock()
+		return nil, false, fmt.Errorf("branch %s not found", rootUUID)
+	}
 	want := setOf(f.tree.subtree(rootUUID))
+	withdrawn := maps.Clone(f.tree.withdrawn)
 	path := f.Path
 	sidechain := f.meta.Sidechain
 	codex := f.meta.Codex
@@ -985,6 +1077,9 @@ func (f *File) BranchSubtree(rootUUID string, foldWork bool) (items []proto.Item
 				if tl.uuid != "" && !tl.sidechain && want[tl.uuid] {
 					for _, it := range parsed {
 						kept, _ := light(it, false)
+						if withdrawn[tl.uuid] {
+							kept.Withdrawn = true
+						}
 						all = append(all, kept)
 					}
 				}

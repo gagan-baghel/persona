@@ -134,11 +134,13 @@ describe("to-do pushes", () => {
     await answerAll("after the burst");
     expect(getState().todos.map((t) => t.title)).toEqual(["after the burst"]);
     expect(todoReads() - before).toBe(1);
+    expect(calls("/todos").slice(before).map(([url]) => url)).toEqual(["/api/v1/todos?closed_limit=20&fields=list"]);
   });
 
   it("a push during the revision check is checked again after it", async () => {
     const s = await online();
     const before = revisionReads();
+    const fullBefore = todoReads();
     holdRevision = true;
     s.push({ type: "todos" });
     await pushedSettle();
@@ -150,7 +152,7 @@ describe("to-do pushes", () => {
     expect(revisionReads() - before).toBe(2);
     heldRevisionReads.shift()!();
     await settle();
-    expect(todoReads()).toBe(1); // only hello's full read
+    expect(todoReads()).toBe(fullBefore);
   });
 
   it("what the page changed itself reads at once without waiting for the push window", async () => {
@@ -261,11 +263,12 @@ describe("to-do pushes", () => {
   it("reset cancels a queued pushed read and its old validator", async () => {
     const s = await online();
     const before = revisionReads();
+    const fullBefore = todoReads();
     s.push({ type: "todos" });
     reset();
     await pushedSettle();
     expect(revisionReads() - before).toBe(0);
-    expect(todoReads()).toBe(1);
+    expect(todoReads()).toBe(fullBefore);
   });
 
   it("issues a fresh post-push GET /todos instead of joining an in-flight pre-event read before any revision exists", async () => {

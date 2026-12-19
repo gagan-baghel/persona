@@ -37,14 +37,13 @@ func TestOmpLiveAttachesToHerdrAndRuntime(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	rh := NewRuntimeHost("omplive", runtimeSocket)
+	rh := testRuntimeHost(t, "omplive", runtimeSocket)
 	rh.logger = log.New(io.Discard, "", 0)
-	if err := rh.Listen(ctx); err != nil {
+	if err := listenTestRuntime(ctx, rh); err != nil {
 		t.Fatalf("listen on PERSONA_RUNTIME_SOCKET: %v", err)
 	}
-	n.runtimeSock = runtimeSocket
 	rh.attach(n)
-	t.Cleanup(func() { rh.detach(n) })
+	t.Cleanup(func() { detachTestHub(rh, n) })
 
 	// Do not use waitWithin here: live polling is bounded by ctx and driven only by a ticker/channel, never a fixed sleep.
 	ticker := time.NewTicker(250 * time.Millisecond)

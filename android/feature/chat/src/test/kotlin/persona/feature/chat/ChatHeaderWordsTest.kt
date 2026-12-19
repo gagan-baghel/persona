@@ -124,12 +124,12 @@ class ChatHeaderWordsTest {
     @Config(qualifiers = "zh-w400dp-h1200dp")
     @Test fun simplifiedChinese() {
         compose()
-        says("run", "工作中 22 分")
-        says("hour", "工作中 1 小时 5 分")
-        says("fresh", "工作中")
-        says("flow", "工作中（后台）")
+        says("run", "进行中 22 分")
+        says("hour", "进行中 1 小时 5 分")
+        says("fresh", "进行中")
+        says("flow", "进行中（后台）")
         says("wait", "后台等待中")
-        says("busy", "工作中")
+        says("busy", "进行中")
         says("unread", "完成未看")
         for (tag in listOf("loop", "tasks")) doesNotSay(tag, "待唤醒")
     }

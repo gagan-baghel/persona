@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -5,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -24,10 +27,10 @@ func TestInboxPostDoesNotRepublishDeletedConversation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			sc := h.s.loadSchedule(ctx)
-			sc.mu.Lock()
-			sc.tasks = append(sc.tasks, Task{ID: "scheduled-source", Title: "Latest result", Inbox: inboxEvery, RunSessionID: id, RunMachineID: "server"})
-			sc.mu.Unlock()
+			sc := h.s.schedule().LoadSchedule(ctx)
+			sc.Mu.Lock()
+			sc.Tasks = append(sc.Tasks, schedule.Task{ID: "scheduled-source", Title: "Latest result", Inbox: schedule.InboxEvery, RunSessionID: id, RunMachineID: "server"})
+			sc.Mu.Unlock()
 			if err := h.s.deleteConversation(ctx, "server", id); err != nil {
 				t.Fatal(err)
 			}

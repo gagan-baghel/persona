@@ -30,9 +30,15 @@ func TestUsageMistakesNameTheProgram(t *testing.T) {
 		}
 		return string(out), code
 	}
+	if out, code := run("personad", "settings", "disable", "assistant.readonly_mode", "--apply"); code != 3 || !strings.Contains(out, "protected") {
+		t.Errorf("protected setting: exit %d, output %q", code, out)
+	}
+	if out, code := run("personad", "settings", "--help"); code != 0 || !strings.Contains(out, "settings ls") {
+		t.Errorf("settings help: exit %d, output %q", code, out)
+	}
 	for _, name := range []string{"personad", "/usr/local/bin/personad"} {
 		want := "usage: personad "
-		for _, args := range [][]string{{"release"}, {"release", "bogus"}, {"release", "check-next"}, {"backup"}, {"backup", "bogus"}, {"launch"}, {"update-watch"}} {
+		for _, args := range [][]string{{"todo"}, {"todo", "delete"}, {"todo", "bindings", "extra"}, {"release"}, {"release", "bogus"}, {"release", "check-next"}, {"backup"}, {"backup", "bogus"}, {"launch"}, {"update-watch"}} {
 			out, code := run(name, args...)
 			if code != 2 || !strings.HasPrefix(out, want) && !strings.Contains(out, "\n"+want) {
 				t.Errorf("%s %q: exit %d, output %q", name, args, code, out)

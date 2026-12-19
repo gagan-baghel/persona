@@ -251,7 +251,7 @@ func TestPackageFingerprintSeparatesFileBoundaries(t *testing.T) {
 	if err := os.WriteFile(b, []byte("second"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	before, err := packageFingerprint(root)
+	before, err := packageFingerprint(root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,7 @@ func TestPackageFingerprintSeparatesFileBoundaries(t *testing.T) {
 	if err = os.WriteFile(a, []byte("first\x00b\x00100644\x00second"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	after, err := packageFingerprint(root)
+	after, err := packageFingerprint(root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,68 @@
+# The execution gates' rules mappings (internal/assistant/task/gates, #7891; step 3 of the move plan on #19908): the
+# rules of the Core Task's gates that read no to-do: the blockers several to-dos share, a PR reference's normal form,
+# the blocked_by_pr URL list, the order of blocker resolutions, and the weakest-link delivery gate over a task's
+# target repositories with its "waiting on a PR" projection.
+# Replay it from server/ on the commit before the move, after the two preparation commits (drop snapshotRepoGate; put
+# the gates' rules that need no to-do book apart):
+#   go run ./scripts/assistant_extract -tests \
+#     -set todo_blockers_engine.go,todo_repo_gate.go,todo_blockers_engine_test.go,todo_repo_gate_rules_test.go \
+#     -field zzgates -to internal/assistant/task/gates \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/gates.map rewrite
+# Then the hand edits, which the move's commit lists: the rules use no Service member and hold no state, so the package
+# is a library of functions with no Host: the generated host.go and zzgates_wire.go go, and the rewrite's TODO to
+# construct s.zzgates in New is not done (service.go is left alone); the moved files are renamed
+# (todo_blockers_engine.go to blockers.go, todo_repo_gate.go to repo_gate.go, and their tests to blockers_test.go and
+# repo_gate_test.go; the tests drop the root's shard tag) and take the package doc and the layer (gates/doc.go); the
+# root files that call the moved names come back from the commit before the move and call the root's one-line
+# forwarders in gates_wire.go: the files #19908's lane owns (todo_board_rows.go among them, the board's rows that step
+# 2, #29413, left in the root) and todo_after_ready.go (held by #24898). The forwarders are normalizeTodoBlockerPRRef
+# (acceptance_loop.go), parseBlockedByPRURLs (tasks_plan.go, todo_tools.go), assessRepoDelivery (todo_after_ready.go),
+# repoGateOpenNonDraftPR (todo_board_rows.go, todo_triage.go), repoGateProjection (todo_projection.go) and the aliases
+# repoGatePR and repoGateRepo (todo_projection.go). The root's tests come back too (todo_repo_gate_test.go,
+# todos_v2_blocker_consistency_test.go) and keep the root's names. The doc comments of the exported names come in the
+# next commit.
+#
+# What stays in the root, and why: the rest of step 3. todo_blockers_reconcile.go and todo_blocker_pr_watch.go read
+# and write the to-do book (Service.todos, todoNow, the root's Todo), hand a resolved round to supervision
+# (superviseSignal, todoReadySignal, enqueueTodoWake) and fetch a PR through the root's forge and code hosts; and
+# acceptance_loop.go (#19908's lane) reads the PR observations through Service.blockerReconcile and the PR fact's
+# unexported merged(), so the observations, the fact and the blocker kinds keep their root names until that file
+# moves. todo_readiness.go's todoReadiness and todoStartBlocked are built and read through unexported fields and
+# methods by fifteen root files: the root's start, placement, queue, retry, stuck watch, orchestration, projection and
+# to-do tool code (tasks_start.go, placement.go, tasks_placement.go, placement_queue.go, task_queue.go,
+# task_workspace_queue.go, gateway_quota_wait.go, request_prerequisites.go, start_auto_retry.go, stuck_watch.go,
+# orchestration_policy.go, orchestration_autopull.go, todo_projection.go, todo_tools.go) and todo_after_ready.go; and
+# the readiness reads the root's Todo, PlanTask and plans. todo_blockers_routes.go is HTTP glue over the to-do book's
+# topology write (todoTopologyWrite) and the Core Task route helpers that step 1 moved into task/routes (#29393), which
+# it calls through the root's forwarders. projectRepoGate (gates_wire.go) reads the root's Todo and
+# todo_projection.go's inputs. Moved together, the six files measure a Host of 27 methods that names PlanTask,
+# Settings, TaskPlan, Todo, codeHost, prForge, superviseSignal, todoBook and todoTopologyWrite.
+
+# The gate states' root names (gates_wire.go; repoGateReady and repoGateReferenceOnly, which only the root's tests
+# name, are declared in todo_repo_gate_test.go): the rules read the contract's constants themselves.
+ident repoGateBlockedCI assistantwire.TodoRepoGateStateBlockedCi github.com/nwverse/persona/server/internal/assistantwire
+ident repoGateBlockedConflict assistantwire.TodoRepoGateStateBlockedConflict github.com/nwverse/persona/server/internal/assistantwire
+ident repoGateBlockedChanges assistantwire.TodoRepoGateStateBlockedChanges github.com/nwverse/persona/server/internal/assistantwire
+ident repoGateAwaitingReview assistantwire.TodoRepoGateStateAwaitingReview github.com/nwverse/persona/server/internal/assistantwire
+ident repoGateChecksPending assistantwire.TodoRepoGateStateChecksPending github.com/nwverse/persona/server/internal/assistantwire
+ident repoGateMissingPR assistantwire.TodoRepoGateStateMissingPr github.com/nwverse/persona/server/internal/assistantwire
+ident repoGateReady assistantwire.TodoRepoGateStateReady github.com/nwverse/persona/server/internal/assistantwire
+ident repoGateReferenceOnly assistantwire.TodoRepoGateStateReferenceOnly github.com/nwverse/persona/server/internal/assistantwire
+
+# The blocker kinds' root names (todo_blocker_pr_watch.go), which the moved test reads: the topology's own.
+ident todoBlockerKindTodoDone topology.TodoDone github.com/nwverse/persona/server/internal/assistant/todo/topology
+ident todoBlockerKindPRMerged topology.PRMerged github.com/nwverse/persona/server/internal/assistant/todo/topology
+ident todoBlockerKindManualWait topology.ManualWait github.com/nwverse/persona/server/internal/assistant/todo/topology
+
+# What the rest of the package uses of the set, under the package's names.
+export todoBlockerSharedGroup SharedGroup
+export sharedActiveTodoBlockers SharedBlockers
+export normalizeTodoBlockerPRRef NormalizePRRef
+export parseBlockedByPRURLs ParseBlockedByPRs
+export laterBlockerResolution LaterResolution
+export repoGatePR RepoPR
+export repoGateRepo Repo
+export aggregateRepoGate RepoGate
+export assessRepoDelivery AssessDelivery
+export repoGateOpenNonDraftPR OpenNonDraftPR
+export repoGateProjection RepoGateWait

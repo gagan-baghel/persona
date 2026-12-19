@@ -721,7 +721,7 @@ class ModelProfilesScreenTest {
     }
 
     @Test fun detailAndEditorShowResolvedTiersPurposesAndFilteredEfforts() {
-        val codexProvider = ModelProvider("launcher.codex", "Codex", kind = "launcher")
+        val codexProvider = ModelProvider("launcher.custom", "Custom Codex", kind = "launcher", agent = "codex")
         val allProviders = providers + codexProvider
         val catalogPurposes = listOf(
             ModelPurpose(
@@ -731,7 +731,7 @@ class ModelProfilesScreenTest {
                 kind = "launcher",
                 machineId = "mac",
                 fields = listOf("provider", "model", "effort"),
-                effective = ModelBinding(provider = "launcher.codex", model = "gpt-6.2-sol", effort = "high"),
+                effective = ModelBinding(provider = codexProvider.id, model = "gpt-6.2-sol", effort = "high"),
             ),
         )
         val profile = ModelProfile(
@@ -739,31 +739,32 @@ class ModelProfilesScreenTest {
             name = "Performance",
             description = "Resolved profile",
             active = true,
-            purposes = mapOf("assistant" to ModelBinding(provider = "launcher.codex")),
-            tiers = mapOf("strong" to ModelProfileTier(launcher = "codex", description = "Complex work")),
+            purposes = mapOf("assistant" to ModelBinding(provider = codexProvider.id)),
+            tiers = mapOf("strong" to ModelProfileTier(launcher = "custom", effort = "ultra", description = "Complex work")),
             purposesResolved = mapOf(
                 "assistant" to ResolvedBinding(
-                    provider = "launcher.codex",
+                    provider = codexProvider.id,
                     providerName = "Codex",
                     model = "gpt-6.2-sol",
                     modelName = "GPT-6.2 Sol",
                     effort = "high",
                     originLabel = "Local Codex config (~/.codex/config.toml)",
-                    modelEfforts = listOf("medium", "high"),
+                    modelEfforts = listOf("minimal", "medium", "high", "ultra"),
                 ),
             ),
             tiersResolved = mapOf(
                 "strong" to ResolvedBinding(
-                    provider = "launcher.codex",
+                    provider = codexProvider.id,
                     providerName = "Codex",
                     model = "gpt-6.2-sol",
                     modelName = "GPT-6.2 Sol",
                     effort = "medium",
                     originLabel = "Follows Codex default",
-                    modelEfforts = listOf("medium", "high"),
+                    modelEfforts = listOf("minimal", "medium", "high", "ultra"),
                 ),
             ),
         )
+        var saved: ModelProfileSaveInput? = null
         val api = object : ModelConfiguration {
             override suspend fun catalog() = ModelCatalog(catalogPurposes, allProviders)
             override suspend fun purpose(id: String) = ModelPurposeDetail(catalogPurposes.first(), allProviders)
@@ -772,11 +773,15 @@ class ModelProfilesScreenTest {
                 agent = "codex",
                 machine = "mac",
                 models = listOf(
-                    AgentModel("gpt-6.2-sol", "GPT-6.2 Sol", isDefault = true, efforts = listOf("medium", "high"), defaultEffort = "high"),
+                    AgentModel("gpt-6.2-sol", "GPT-6.2 Sol", isDefault = true, efforts = listOf("minimal", "medium", "high", "ultra"), defaultEffort = "high"),
                 ),
                 localDefault = LocalCLIDefault(model = "gpt-6.2-sol", modelName = "GPT-6.2 Sol", effort = "high"),
             )
             override suspend fun profiles() = ModelProfilesView(revision = 1, active = "performance", profiles = listOf(profile))
+            override suspend fun saveProfile(id: String, input: ModelProfileSaveInput): ModelProfileSave {
+                saved = input
+                return ModelProfileSave.Saved(profiles())
+            }
         }
 
         rule.setContent {
@@ -808,8 +813,14 @@ class ModelProfilesScreenTest {
         )
         rule.onNodeWithText(followHigh).assertIsDisplayed()
         rule.onNodeWithText(rule.activity.getString(R.string.settings_model_profiles_effort_medium)).assertIsDisplayed()
+        rule.onAllNodesWithText(rule.activity.getString(R.string.settings_model_profiles_effort_ultra)).onLast().assertIsDisplayed()
         rule.onAllNodesWithText(rule.activity.getString(R.string.settings_model_profiles_effort_low)).assertCountEquals(0)
         rule.onAllNodesWithText(rule.activity.getString(R.string.settings_model_profiles_effort_max)).assertCountEquals(0)
+        rule.onNodeWithText(rule.activity.getString(R.string.settings_model_profiles_effort_minimal)).performClick()
+        rule.onNodeWithTag("model-profile-save-button").performClick()
+        rule.waitForIdle()
+        assertEquals("minimal", saved?.purposes?.get("assistant")?.effort)
+        assertEquals("ultra", saved?.tiers?.get("strong")?.effort)
     }
 
     @Test fun overviewCreateDeactivateDeleteSaveAndApplyAndPinnedResetWorkEndToEnd() {

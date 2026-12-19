@@ -28,6 +28,8 @@ const LISTINGS: Record<string, unknown[]> = {
   "/work/app": [
     { name: "src", dir: true, size: 0 },
     { name: "README.md", dir: false, size: 12 },
+    { name: "Preview.png", dir: false, size: 12 },
+    { name: "Second.webp", dir: false, size: 12 },
   ],
   "/work/app/src": [
     { name: "views", dir: true, size: 0 },
@@ -44,6 +46,8 @@ const FILES: Record<string, { name: string; text: string; mime?: string }> = {
   "/work/app/src/views/Beta.tsx": { name: "Beta.tsx", text: "export const beta = true;\n" },
   "/work/app/src/index.ts": { name: "index.ts", text: "export * from './views/Alpha';\n" },
   "/work/app/README.md": { name: "README.md", text: "# App\n", mime: "text/markdown" },
+  "/work/app/Preview.png": { name: "Preview.png", text: "", mime: "image/png" },
+  "/work/app/Second.webp": { name: "Second.webp", text: "", mime: "image/webp" },
 };
 
 let host: HTMLDivElement;
@@ -62,8 +66,12 @@ beforeEach(() => {
   setToken("synthetic-A");
   narrowViewport = false;
   Object.assign(getState(), { features: ["file_edit", "file_write"], machines: [{ id: "m1", name: "Work computer", online: true, home: "/work", os: "linux" }] });
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const u = new URL(String(input), "http://local.invalid");
+    if (u.pathname === "/api/v1/auth/url-sign") {
+      const { mockUrlSignResponse } = await import("../../test/url-sign-fixture");
+      return Response.json(mockUrlSignResponse(init));
+    }
     if (u.pathname.endsWith("/git/status")) return Response.json({ is_repo: false, files: [], commits: [] });
     if (u.pathname.endsWith("/fs")) {
       const path = u.searchParams.get("path")!;
@@ -73,7 +81,8 @@ beforeEach(() => {
       const path = u.searchParams.get("path")!;
       const f = FILES[path];
       if (!f) return new Response("not found", { status: 404 });
-      return Response.json({ path, name: f.name, size: f.text.length, mime: f.mime ?? "text/plain", text: f.text, next: 0, revision: "r1", truncated: false, is_dir: false });
+      const body = f.mime?.startsWith("image/") ? { stream: true } : { text: f.text };
+      return Response.json({ path, name: f.name, size: f.text.length, mime: f.mime ?? "text/plain", ...body, next: 0, revision: "r1", truncated: false, is_dir: false });
     }
     return Response.json({});
   }));
@@ -191,6 +200,34 @@ describe("File Workbench (#14903)", () => {
     await flush();
     expect(host.textContent).toContain("export const beta = true;");
     expect(host.querySelector('[data-testid="file-workbench-tree"]')).toBeNull();
+  });
+
+  it("folds the wide tree for each image and restores the regular file layout when leaving images", async () => {
+    await act(async () => root.render(<FileViewerPanel mid="m1" sid="s1" path="/work/app/Preview.png" cwd="/work/app" onClose={() => {}} />));
+    await flush();
+
+    const tree = () => host.querySelector('[data-testid="file-workbench-tree"]');
+    const select = async (name: string) => {
+      const row = host.querySelector<HTMLButtonElement>(`button[title="/work/app/${name}"]`)!;
+      await act(async () => row.click());
+      await flush();
+    };
+    const showTree = async () => {
+      await act(async () => button(t("files-tree.showTree"))!.click());
+      await flush();
+    };
+
+    expect(tree()).toBeNull();
+    await showTree();
+    expect(tree()?.querySelector('[aria-selected="true"]')?.textContent).toContain("Preview.png");
+    await select("Second.webp");
+    expect(tree()).toBeNull();
+    expect(host.querySelector("img")?.getAttribute("src")).toContain("Second.webp");
+    await showTree();
+    await select("README.md");
+    expect(tree()?.querySelector('[aria-selected="true"]')?.textContent).toContain("README.md");
+    await select("Preview.png");
+    expect(tree()).toBeNull();
   });
 
   it("forwards readOnly through FileViewerPanel and disables editing and Show in Files", async () => {

@@ -103,3 +103,21 @@ func TestThreadPostNothingToAChatNotInTheList(t *testing.T) {
 		t.Fatalf("%d lines into a chat not in the list", n)
 	}
 }
+
+func TestThreadPostReportsPermanentRecipientFailure(t *testing.T) {
+	f, _ := feishuHub("ou_a", time.Unix(100, 0))
+	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
+		return FeishuStatus{Ready: true, Enabled: true, Chats: []string{testChat}}, nil
+	})
+	f.answerApp(AppFeishu, FeishuText, func(json.RawMessage) (any, error) {
+		return nil, fmt.Errorf("feishu reply: 230013 recipient unavailable")
+	})
+	s := newTestService(t, f)
+	s.th().bound["todo_1"] = [2]string{testChat, testThread}
+	s.chat().rememberTopicMessage(context.Background(), testChat, testThread, "om_anchor")
+	s.layer.ThreadPost("todo_1", assistantwire.ThreadEvent{Kind: assistantwire.ThreadTodoDone})
+	s.fireLater()
+	if len(s.recipientInvalid) != 1 || s.recipientInvalid[0].todo != "todo_1" || s.recipientInvalid[0].code != 230013 {
+		t.Fatalf("recipient reports = %+v", s.recipientInvalid)
+	}
+}

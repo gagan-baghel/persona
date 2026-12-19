@@ -28,8 +28,8 @@ func TestExtensionKBRPCBusWire(t *testing.T) {
 			`{"id":"55555555-5555-4555-8555-555555555555","started_at":"2026-01-02T00:00:00Z","minutes":{"markdown":"Example"}}`,
 			`{"id":"55555555-5555-4555-8555-555555555555","revision":1,"created":true,"future_field":true}`},
 		{"kb.put_doc", "kb.extension_put_doc",
-			`{"id":"whoop-weekly-2026-w48","title":"Weekly","body":"Recovery 80%","category":"health"}`,
-			`{"id":"whoop-weekly-2026-w48","revision":1,"created":true,"sensitive":true,"future_field":true}`},
+			`{"id":"wearable-weekly-2000-w01","title":"Weekly","body":"Recovery 50%","category":"health"}`,
+			`{"id":"wearable-weekly-2000-w01","revision":1,"created":true,"sensitive":true,"future_field":true}`},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
 			wantParams := tc.params

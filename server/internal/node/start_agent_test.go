@@ -49,6 +49,8 @@ func TestOtherAgentStartCommandLineBreaks(t *testing.T) {
 	}{
 		{[]string{"/bin/zsh"}, "traex 'one two\r\nthree\rfour\nfive'"},
 		{[]string{"-fish"}, "traex 'one two\r\nthree\rfour\nfive'"},
+		{[]string{windowsGitBashShell}, "traex 'one two\r\nthree\rfour\nfive'"},
+		{[]string{windowsPowerShellPane}, "traex 'one two\r\nthree\rfour\nfive'"},
 		{[]string{"/bin/tcsh"}, "traex 'one two three four five'"},
 		{[]string{"/bin/zsh", "csh"}, "traex 'one two three four five'"},
 		{nil, "traex 'one two three four five'"},

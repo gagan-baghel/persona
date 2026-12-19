@@ -130,12 +130,12 @@ export function BrowserLogins({ mid, online }: { mid: string; online: boolean })
     const words = (
       <span className="min-w-0 flex-1">
         <span className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-[13px] font-medium text-ink" data-browser-logins-site="">
+          <span className="truncate text-meta font-medium text-ink" data-browser-logins-site="">
             {s.domain}
           </span>
           {gone && <span className="inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-full bg-orange-tint px-2 text-[11px] font-medium text-orange">{text("expired")}</span>}
         </span>
-        <span className="block truncate text-[11.5px] text-ink-3 tabular-nums">{detail}</span>
+        <span className="block truncate text-submeta text-ink-3 tabular-nums">{detail}</span>
       </span>
     );
     return (
@@ -171,8 +171,8 @@ export function BrowserLogins({ mid, online }: { mid: string; online: boolean })
   return (
     <section data-browser-logins="">
       <div className="mb-2.5 flex min-h-7 items-center gap-2 px-1">
-        <h2 className="text-[13px] font-medium text-ink">{text("title")}</h2>
-        {sites && <span className="text-[12px] text-ink-3 tabular-nums">{sites.length}</span>}
+        <h2 className="text-meta font-medium text-ink">{text("title")}</h2>
+        {sites && <span className="text-label text-ink-3 tabular-nums">{sites.length}</span>}
         <span className="flex-1" />
         <Button icon="arrowDown" onClick={() => input.current?.click()} disabled={busy || !online}>
           {text("import_file")}
@@ -181,10 +181,10 @@ export function BrowserLogins({ mid, online }: { mid: string; online: boolean })
       </div>
       <div className="overflow-hidden rounded-card bg-surface shadow-card">
         {!online ? (
-          <p className="px-4 py-5 text-[12.5px] text-ink-3">{text("offline")}</p>
+          <p className="px-4 py-5 text-tree-row text-ink-3">{text("offline")}</p>
         ) : error ? (
           <div className="flex items-center gap-3 px-4 py-4">
-            <p className="min-w-0 flex-1 text-[12.5px] text-red">{error}</p>
+            <p className="min-w-0 flex-1 text-tree-row text-red">{error}</p>
             <Button onClick={() => setTries((n) => n + 1)}>{text("try_again")}</Button>
           </div>
         ) : !sites ? (
@@ -192,7 +192,7 @@ export function BrowserLogins({ mid, online }: { mid: string; online: boolean })
             <Loading label={text("loading")} />
           </div>
         ) : sites.length === 0 ? (
-          <p className="px-4 py-5 text-[12.5px] text-ink-3">{text("empty")}</p>
+          <p className="px-4 py-5 text-tree-row text-ink-3">{text("empty")}</p>
         ) : !folded ? (
           <ul>{shown.map((s) => row(s, false))}</ul>
         ) : (
@@ -207,9 +207,9 @@ export function BrowserLogins({ mid, online }: { mid: string; online: boolean })
             >
               <Icon name="lock" size={14} className="shrink-0 text-ink-3" />
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-[13px] font-medium text-ink tabular-nums">{text("sites", { count: summary.count })}</span>
+                <span className="block truncate text-meta font-medium text-ink tabular-nums">{text("sites", { count: summary.count })}</span>
                 {(summary.first !== undefined || summary.expired > 0) && (
-                  <span className="block truncate text-[11.5px] text-ink-3 tabular-nums">
+                  <span className="block truncate text-submeta text-ink-3 tabular-nums">
                     {summary.first !== undefined && text("first_expires", { date: day(summary.first / 1000) })}
                     {summary.first !== undefined && summary.expired > 0 && " · "}
                     {summary.expired > 0 && <span className="text-orange">{text("expired_count", { count: summary.expired })}</span>}
@@ -228,7 +228,7 @@ export function BrowserLogins({ mid, online }: { mid: string; online: boolean })
                     </Button>
                   </span>
                 </div>
-                <div className="flex min-h-10 items-center gap-3 border-t border-line px-4 py-1.5 text-[12px]">
+                <div className="flex min-h-10 items-center gap-3 border-t border-line px-4 py-1.5 text-label">
                   <label className={cx("flex items-center gap-3", shown.length ? "cursor-pointer" : "opacity-50")}>
                     <input
                       type="checkbox"
@@ -252,14 +252,14 @@ export function BrowserLogins({ mid, online }: { mid: string; online: boolean })
                 {shown.length ? (
                   <ul className="max-h-[60vh] overflow-y-auto border-t border-line">{shown.map((s) => row(s, true))}</ul>
                 ) : (
-                  <p className="border-t border-line px-4 py-5 text-[12.5px] text-ink-3">{text("no_match", { query: settled.trim() })}</p>
+                  <p className="border-t border-line px-4 py-5 text-tree-row text-ink-3">{text("no_match", { query: settled.trim() })}</p>
                 )}
               </div>
             </Collapse>
           </>
         )}
       </div>
-      <p className="mt-2 px-1 text-[11.5px] leading-relaxed text-ink-3">{text("privacy")}</p>
+      <p className="mt-2 px-1 text-submeta leading-relaxed text-ink-3">{text("privacy")}</p>
 
       {rowMenu.anchor && (
         <Menu
@@ -296,10 +296,10 @@ export function BrowserLogins({ mid, online }: { mid: string; online: boolean })
       >
         {file && (
           <div className="flex flex-col gap-3">
-            <p className="text-[12.5px] text-ink-3">
+            <p className="text-tree-row text-ink-3">
               {file.bad ? text("file_summary_bad", { name: file.name, count: file.sites.length, bad: file.bad }) : text("file_summary", { name: file.name, count: file.sites.length })}
             </p>
-            <div className="flex items-center gap-3 text-[12px]">
+            <div className="flex items-center gap-3 text-label">
               <button type="button" className="font-medium text-accent-ink" onClick={() => setTicked(new Set(file.sites.filter((s) => s.cookies.length).map((s) => s.site)))}>
                 {text("select_all")}
               </button>
@@ -327,8 +327,8 @@ export function BrowserLogins({ mid, online }: { mid: string; online: boolean })
                         className="size-4 accent-[var(--accent)]"
                       />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[13px] text-ink">{s.site}</span>
-                        <span className="block text-[11.5px] text-ink-3 tabular-nums">
+                        <span className="block truncate text-meta text-ink">{s.site}</span>
+                        <span className="block text-submeta text-ink-3 tabular-nums">
                           {[text("count", { count: s.cookies.length }), s.expires && text("expires", { date: day(s.expires) }), s.expired && text("expired_skip", { count: s.expired })].filter(Boolean).join(" · ")}
                         </span>
                       </span>
@@ -337,7 +337,7 @@ export function BrowserLogins({ mid, online }: { mid: string; online: boolean })
                 );
               })}
             </ul>
-            <p className="text-[11.5px] leading-relaxed text-ink-3">{text("import_note")}</p>
+            <p className="text-submeta leading-relaxed text-ink-3">{text("import_note")}</p>
           </div>
         )}
       </Dialog>
@@ -357,7 +357,7 @@ export function BrowserLogins({ mid, online }: { mid: string; online: boolean })
           </div>
         }
       >
-        <p className="text-[13px] leading-relaxed text-ink-2">{clearing?.length === 1 ? text("clear_site_body") : text("clear_sites_body")}</p>
+        <p className="text-meta leading-relaxed text-ink-2">{clearing?.length === 1 ? text("clear_site_body") : text("clear_sites_body")}</p>
       </Dialog>
     </section>
   );

@@ -125,6 +125,111 @@ func TestMachineCallLogsFailures(t *testing.T) {
 	}
 }
 
+func TestCallLogRepeatedRefusalRate(t *testing.T) {
+	const method, code = "codex.answer", "codex_answer_busy"
+	start := time.Unix(0, 0)
+	var m Machine
+	lines, repeats := 0, 0
+	for elapsed := time.Duration(0); elapsed <= time.Hour; elapsed += time.Second {
+		if ok, suppressed := m.shouldLogCall(method, callError, code, time.Millisecond, start.Add(elapsed)); ok {
+			lines++
+			repeats += suppressed
+		}
+	}
+	if lines != 61 || repeats != 3540 {
+		t.Fatalf("one hour of refusals yielded %d lines and %d suppressed, want 61 and 3540", lines, repeats)
+	}
+
+	var backingOff Machine
+	lines = 0
+	delay := time.Second
+	for elapsed := time.Duration(0); elapsed <= time.Hour; {
+		if ok, _ := backingOff.shouldLogCall(method, callError, code, time.Millisecond, start.Add(elapsed)); ok {
+			lines++
+		}
+		elapsed += delay
+		delay = min(2*delay, 30*time.Second)
+	}
+	if lines == 0 || lines > 61 {
+		t.Fatalf("one hour of refusals with backoff yielded %d lines, want 1–61", lines)
+	}
+}
+
+func TestCallLogRefusalKeysAndExceptions(t *testing.T) {
+	start := time.Unix(0, 0)
+	var m Machine
+	for _, tc := range []struct {
+		method string
+		result string
+		code   string
+		took   time.Duration
+		second bool
+	}{
+		{"codex.answer", callError, "busy", time.Millisecond, false},
+		{"codex.answer", callError, "unavailable", time.Millisecond, false},
+		{"session.send", callError, "busy", time.Millisecond, false},
+		{"codex.answer", callError, "", time.Millisecond, true},
+		{"codex.answer", callDeadline, "busy", time.Millisecond, true},
+		{"codex.answer", callClosed, "busy", time.Millisecond, true},
+		{"codex.answer", callCanceled, "busy", callSlow, true},
+		{"session.start", callError, "busy", time.Millisecond, true},
+		{"session.start.work", callError, "busy", time.Millisecond, true},
+		{"session.start.backend_workspace", callError, "busy", time.Millisecond, true},
+	} {
+		if ok, suppressed := m.shouldLogCall(tc.method, tc.result, tc.code, tc.took, start); !ok || suppressed != 0 {
+			t.Errorf("first %s %s %q: log=%v suppressed=%d, want true and 0", tc.method, tc.result, tc.code, ok, suppressed)
+		}
+		if ok, suppressed := m.shouldLogCall(tc.method, tc.result, tc.code, tc.took, start); ok != tc.second || suppressed != 0 {
+			t.Errorf("second %s %s %q: log=%v suppressed=%d, want %v and 0", tc.method, tc.result, tc.code, ok, suppressed, tc.second)
+		}
+	}
+	var other Machine
+	if ok, suppressed := other.shouldLogCall("codex.answer", callError, "busy", time.Millisecond, start); !ok || suppressed != 0 {
+		t.Fatalf("first refusal on another machine: log=%v suppressed=%d, want true and 0", ok, suppressed)
+	}
+}
+
+func TestCallLogRefusalKeyLimit(t *testing.T) {
+	start := time.Unix(0, 0)
+	var m Machine
+	for i := 0; i <= callRepeatKeys; i++ {
+		code := fmt.Sprintf("refusal_%d", i)
+		if ok, suppressed := m.shouldLogCall("codex.answer", callError, code, time.Millisecond, start); !ok || suppressed != 0 {
+			t.Fatalf("new code %q: log=%v suppressed=%d, want true and 0", code, ok, suppressed)
+		}
+		if n := len(m.refusalLog); n > callRepeatKeys {
+			t.Fatalf("remembered %d refusal keys, want at most %d", n, callRepeatKeys)
+		}
+	}
+}
+
+func TestCallLogReportsSuppressedRefusals(t *testing.T) {
+	d := newTestDevices(t)
+	var log logLines
+	d.logf = log.logf
+	m := newMachine(d, MachineConfig{ID: "m1", Kind: "ssh", SSHHost: "test-node"})
+	const method, code = "codex.answer", "codex_answer_busy"
+	first := &rpc.Error{Code: code, Message: "the agent is busy"}
+	repeat := &rpc.Error{Code: code, Message: "the agent is compacting"}
+	m.logCall(method, first, time.Millisecond, 1)
+	m.logCall(method, repeat, time.Millisecond, 1)
+	if lines := log.with("method="+method, "result=error", "code="+code); len(lines) != 1 || strings.Contains(lines[0], "repeats_not_logged=") {
+		t.Fatalf("refusals in one window: %q", lines)
+	}
+
+	key := method + "\x00" + code
+	m.callLogMu.Lock()
+	last := m.refusalLog[key]
+	last.at = time.Now().Add(-callRepeatEvery)
+	m.refusalLog[key] = last
+	m.callLogMu.Unlock()
+	m.logCall(method, repeat, time.Millisecond, 1)
+	lines := log.with("method="+method, "result=error", "code="+code)
+	if len(lines) != 2 || !strings.Contains(lines[1], " repeats_not_logged=1 ") || strings.Contains(lines[1], "offline_not_logged=") {
+		t.Fatalf("refusals after the next window opened: %q", lines)
+	}
+}
+
 // A connection that ends says how long it lasted and why, the calls it took with it, and the next one says it is a
 // reconnect and why the last one ended (#7509).
 func TestReconnectLogsSayWhy(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -83,12 +84,21 @@ func (f *fakeClaude) run(_ context.Context, exe, dir string, args ...string) ([]
 	case "list":
 		var out []map[string]any
 		for id, p := range d.plugins {
-			out = append(out, map[string]any{"id": id, "version": p.version, "scope": "user", "enabled": p.enabled})
+			_, market, _ := strings.Cut(id, "@")
+			out = append(out, map[string]any{"id": id, "version": p.version, "scope": "user", "enabled": p.enabled,
+				"readFromFolder": d.markets[market]}) // 2.1.337 says where a folder marketplace's plugin is read from
 		}
 		b, _ := json.Marshal(out)
 		return b, nil
 	case "marketplace":
 		switch args[2] {
+		case "list": // 2.1.337: name, source, path, installLocation
+			var out []map[string]any
+			for name, path := range d.markets {
+				out = append(out, map[string]any{"name": name, "source": "directory", "path": path, "installLocation": path})
+			}
+			b, _ := json.Marshal(out)
+			return b, nil
 		case "add":
 			path := args[3]
 			var m struct{ Name string }
@@ -188,6 +198,12 @@ func newFixture(t *testing.T, version string) *fixture {
 	fx.m = &Manager{DataDir: fx.data, Bundle: bundle(t, version), Dirs: []string{fx.dir}, Run: fx.f.run, DefaultAuto: true,
 		FindClaude: func(context.Context) (Claude, bool) { return Claude{Exe: "claude", Version: "2.1.300"}, true }}
 	return fx
+}
+
+// anotherProcess is m as a `claude-plugin` command in another process has it: the same settings, its own state.
+func anotherProcess(m *Manager) *Manager {
+	return &Manager{DataDir: m.DataDir, Bundle: m.Bundle, Dirs: m.Dirs, FindClaude: m.FindClaude, Run: m.Run, Logf: m.Logf,
+		Now: m.Now, DefaultAuto: m.DefaultAuto, InUse: m.InUse}
 }
 
 func (fx *fixture) do(t *testing.T, op Op) proto.ClaudePlugin {
@@ -381,6 +397,60 @@ func TestInstallTurnsAPluginOffInClaudeBackOn(t *testing.T) {
 	}
 }
 
+// A first automatic install waits while a Claude Code session uses the directory: Claude Code would ask that session
+// to turn the new plugin on, and only a person can answer (#24458). The other directory gets it; this one at the first
+// check with no session there. An update of the installed plugin and an install someone asks for are not held back.
+func TestFirstInstallWaitsForOpenSessions(t *testing.T) {
+	fx := newFixture(t, "0.1.0")
+	other := filepath.Join(filepath.Dir(filepath.Dir(fx.dir)), "profile")
+	_ = os.MkdirAll(other, 0o755)
+	fx.m.Dirs = append(fx.m.Dirs, other)
+	open := map[string]bool{fx.dir: true}
+	var mu sync.Mutex
+	fx.m.InUse = func(dir string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return open[dir]
+	}
+	fx.do(t, OpCheck)
+	if fx.f.plugin(fx.dir, id) != nil {
+		t.Fatal("installed in a directory with an open session")
+	}
+	if p := fx.f.plugin(other, id); p == nil || p.version != "0.1.0" {
+		t.Fatalf("the directory with no session: %+v", p)
+	}
+	mu.Lock()
+	open[fx.dir] = false
+	mu.Unlock()
+	fx.do(t, OpCheck)
+	if p := fx.f.plugin(fx.dir, id); p == nil || p.version != "0.1.0" {
+		t.Fatalf("not installed once the session closed: %+v", p)
+	}
+
+	// Sessions open everywhere: the update still goes.
+	mu.Lock()
+	open[fx.dir], open[other] = true, true
+	mu.Unlock()
+	fx.m.Bundle = bundle(t, "0.2.0")
+	fx.f.takeCalls()
+	fx.do(t, OpCheck)
+	if p := fx.f.plugin(fx.dir, id); p == nil || p.version != "0.2.0" {
+		t.Fatalf("update held back by an open session: %+v", p)
+	}
+
+	// Asked for by hand: installed at once.
+	fresh := filepath.Join(filepath.Dir(filepath.Dir(fx.dir)), "fresh")
+	_ = os.MkdirAll(fresh, 0o755)
+	fx.m.Dirs = append(fx.m.Dirs, fresh)
+	mu.Lock()
+	open[fresh] = true
+	mu.Unlock()
+	fx.do(t, OpInstall)
+	if p := fx.f.plugin(fresh, id); p == nil {
+		t.Fatal("an install asked for by hand was held back")
+	}
+}
+
 func TestEveryConfigDirectory(t *testing.T) {
 	fx := newFixture(t, "0.1.0")
 	other := filepath.Join(filepath.Dir(filepath.Dir(fx.dir)), "profile")
@@ -530,7 +600,7 @@ func TestKeeperChecksAndPassesOnCommands(t *testing.T) {
 		t.Fatalf("first check %+v", st)
 	}
 	// A command (another process) uninstalls: the keeper passes its status on.
-	other := *fx.m
+	other := anotherProcess(fx.m)
 	if _, err := other.Do(context.Background(), OpUninstall); err != nil {
 		t.Fatal(err)
 	}
@@ -605,4 +675,156 @@ func TestNewer(t *testing.T) {
 			t.Errorf("Newer(%q, %q) = %v", c.a, c.b, got)
 		}
 	}
+}
+
+func TestKeeperAndStoreHardening(t *testing.T) {
+	t.Run("empty_backoff_and_non_positive_timings", func(t *testing.T) {
+		fx := newFixture(t, "0.1.0")
+		fx.f.failing["install"] = "offline"
+		synctest.Test(t, func(t *testing.T) {
+			k := NewKeeper(fx.m)
+			k.First = 0
+			k.Every = 0
+			k.Poll = 0
+			k.Backoff = nil
+			got := make(chan proto.ClaudePlugin, 4)
+			defer k.Subscribe(func(st proto.ClaudePlugin) { got <- st })()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			panicked := make(chan any, 1)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer func() {
+					if r := recover(); r != nil {
+						panicked <- r
+					}
+				}()
+				k.Run(ctx)
+			}()
+			t.Cleanup(func() {
+				cancel()
+				<-done
+			})
+
+			select {
+			case r := <-panicked:
+				t.Fatalf("Keeper.Run panicked: %v", r)
+			case st := <-got:
+				if st.State != proto.ClaudePluginError {
+					t.Fatalf("first check status = %+v, want error", st)
+				}
+			}
+
+			fx.f.mu.Lock()
+			delete(fx.f.failing, "install")
+			fx.f.mu.Unlock()
+
+			select {
+			case r := <-panicked:
+				t.Fatalf("Keeper.Run panicked on retry: %v", r)
+			case st := <-got:
+				if st.State != proto.ClaudePluginInstalled {
+					t.Fatalf("retry status = %+v, want installed", st)
+				}
+			}
+		})
+	})
+
+	t.Run("status_and_subscribers_clone_config_dirs", func(t *testing.T) {
+		fx := newFixture(t, "0.1.0")
+		fx.do(t, OpCheck)
+		k := NewKeeper(fx.m)
+		first := k.Status()
+		if first == nil || len(first.ConfigDirs) != 1 {
+			t.Fatalf("initial Status = %+v", first)
+		}
+		first.ConfigDirs[0].State = "mutated-by-caller"
+		if got := k.Status(); got.ConfigDirs[0].State != proto.ClaudePluginInstalled {
+			t.Fatalf("caller mutation leaked into Keeper.Status: %+v", got)
+		}
+
+		defer k.Subscribe(func(st proto.ClaudePlugin) {
+			if len(st.ConfigDirs) > 0 {
+				st.ConfigDirs[0].State = "mutated-by-subscriber"
+			}
+		})()
+		fx.m.Bundle = bundle(t, "0.2.0")
+		st := fx.do(t, OpCheck)
+		k.publish(st, true)
+		if got := k.Status(); got.ConfigDirs[0].State != proto.ClaudePluginInstalled || got.ConfigDirs[0].Version != "0.2.0" {
+			t.Fatalf("subscriber mutation leaked into Keeper.Status: %+v", got)
+		}
+	})
+
+	t.Run("concurrent_atomic_writes", func(t *testing.T) {
+		dir := t.TempDir()
+		market := filepath.Join(dir, "market")
+		var wg sync.WaitGroup
+		errs := make(chan error, 64)
+		for g := range 12 {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				for i := range 8 {
+					st := proto.ClaudePlugin{
+						State:   proto.ClaudePluginInstalled,
+						Version: fmt.Sprintf("0.%d.%d", id, i),
+						Auto:    true,
+					}
+					if err := writeStatus(dir, st); err != nil {
+						errs <- fmt.Errorf("writeStatus: %w", err)
+						return
+					}
+					if _, err := ReadStatus(dir); err != nil {
+						errs <- fmt.Errorf("ReadStatus: %w", err)
+						return
+					}
+					if _, err := syncDir(market, map[string][]byte{
+						"plugin.json": []byte(fmt.Sprintf(`{"v":"%d-%d"}`, id, i)),
+					}); err != nil {
+						errs <- fmt.Errorf("syncDir: %w", err)
+						return
+					}
+				}
+			}(g)
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("publish_preserves_concurrent_command_status", func(t *testing.T) {
+		fx := newFixture(t, "0.1.0")
+		k := NewKeeper(fx.m)
+		var published []proto.ClaudePlugin
+		defer k.Subscribe(func(st proto.ClaudePlugin) { published = append(published, st) })()
+
+		st, err := fx.m.Do(context.Background(), OpCheck)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := anotherProcess(fx.m)
+		if _, err := other.Do(context.Background(), OpUninstall); err != nil {
+			t.Fatal(err)
+		}
+		st.NextCheck = time.Now().Add(time.Hour).UTC()
+		k.publish(st, true)
+
+		saved, err := ReadStatus(fx.data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.State != proto.ClaudePluginNotInstalled || saved.Auto {
+			t.Fatalf("status file overwritten by stale keeper check: %+v", saved)
+		}
+		if got := k.Status(); got == nil || got.State != proto.ClaudePluginNotInstalled || got.Auto {
+			t.Fatalf("Keeper.Status = %+v, want not_installed with Auto=false", got)
+		}
+		if len(published) == 0 || published[len(published)-1].State != proto.ClaudePluginNotInstalled {
+			t.Fatalf("published = %+v, want final not_installed", published)
+		}
+	})
 }

@@ -1,4 +1,8 @@
 {
+  "background_unread_hidden_one": "{count} background run hidden",
+  "background_unread_hidden_other": "{count} background runs hidden",
+  "background_unread_shown_one": "Showing {count} background run",
+  "background_unread_shown_other": "Showing {count} background runs",
   "agent_introduced_unread_hidden_one": "{count} agent-introduced hidden",
   "agent_introduced_unread_hidden_other": "{count} agent-introduced hidden",
   "agent_introduced_unread_shown_one": "Showing {count} agent-introduced",

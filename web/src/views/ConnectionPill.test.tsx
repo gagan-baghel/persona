@@ -11,6 +11,9 @@ const fake = vi.hoisted(() => ({ conn: "offline" as string, link: null as unknow
 vi.mock("../lib/store", () => ({
   useStore: <T,>(sel: (s: { conn: string; link: unknown }) => T) => sel({ conn: fake.conn, link: fake.link }),
   reconnectNow: () => fake.reconnect(),
+  onAppSocket: () => () => {},
+  onHubEvent: () => () => {},
+  onUIPlacementMessage: () => () => {},
 }));
 
 import { ConnectionDetails, ConnectionPill } from "./ConnectionPill";
@@ -39,7 +42,7 @@ afterEach(() => {
 describe("ConnectionPill", () => {
   it("says the phase; a click opens the details with the facts, a second click closes them", () => {
     act(() => root.render(<ConnectionPill />));
-    expect(pill().textContent).toBe("无法连接 hub，正在重试…");
+    expect(pill().textContent).toBe("无法连接 Persona 服务器，正在重试…");
     expect(pill().getAttribute("aria-expanded")).toBe("false");
     expect(details()).toBeNull();
     act(() => pill().click());
@@ -66,7 +69,7 @@ describe("ConnectionPill", () => {
     fake.conn = "offline";
     fake.link = { ...NO_LINK, restarting: true };
     act(() => root.render(<ConnectionPill />));
-    expect(pill().textContent).toBe("hub 正在更新…");
+    expect(pill().textContent).toBe("Persona 服务器正在更新…");
     const dot = pill().querySelector("span[aria-hidden]") as HTMLElement;
     expect(dot.className).toContain("bg-orange");
     expect(dot.style.animation).toContain("breathe");

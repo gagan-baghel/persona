@@ -4,6 +4,7 @@
     <string name="designsystem_feedback_no_machine">Persona works on one of your computers, and none is connected yet.</string>
     <string name="designsystem_feedback_machine_pending">This computer isn\'t confirmed as yours yet.</string>
     <string name="designsystem_feedback_computer_offline">Your computer is offline. It may be asleep, or Persona Link isn\'t running.</string>
+    <string name="designsystem_feedback_computer_reconnecting">The connection to this computer just dropped and is reconnecting, so this request wasn\'t sent. Wait a few seconds and try again.</string>
     <string name="designsystem_feedback_claude_missing">Claude Code isn\'t installed on that computer yet.</string>
     <string name="designsystem_feedback_launcher_missing">That computer can\'t find this model. It may have been removed.</string>
     <string name="designsystem_feedback_not_logged_in">Claude Code on that computer isn\'t signed in yet.</string>

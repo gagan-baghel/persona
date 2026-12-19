@@ -9,8 +9,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/update"
+	"github.com/nwverse/persona/server/internal/upgrade"
 )
 
 // runUpdateWatch is `personad update-watch <pending.json>`: the old binary's watchdog over an update (hub/selfupdate.go,
@@ -21,13 +23,29 @@ func runUpdateWatch(ctx context.Context, args []string) error {
 		return usageError("usage: " + commandName() + " update-watch <pending.json>")
 	}
 	var p update.Pending
+	journal := upgrade.InstallStateAt(filepath.Dir(filepath.Dir(args[0])))
 	ok, err := update.Load(args[0], &p)
 	if err != nil || !ok {
+		if _, inspectErr := journal.Inspect(); inspectErr != nil {
+			return inspectErr
+		}
 		return err // nothing under way
 	}
-	return update.Watch(ctx, &http.Client{Timeout: 5 * time.Second}, p, args[0], time.Now().Add(3*time.Minute), 3*time.Second,
-		func() error { return update.RestoreAll(p) }, // the hub and the programs swapped with it
-		func() error { return restartHub(p) })
+	wait := 3 * time.Minute
+	if p.ControlledReady {
+		wait += hubedge.ControlledActivateWait
+	}
+	return watchHubUpdate(ctx, p, args[0], time.Now().Add(wait), func() error { return restartHub(p) })
+}
+
+func watchHubUpdate(ctx context.Context, p update.Pending, pendingPath string, deadline time.Time, restart func() error) error {
+	journal := upgrade.InstallStateAt(filepath.Dir(filepath.Dir(pendingPath)))
+	return update.Watch(ctx, &http.Client{Timeout: 5 * time.Second}, p, pendingPath, deadline, 3*time.Second,
+		func() error { return journal.CheckRollback(p.ControlledAttempt) },
+		func() error {
+			return journal.RollbackPrograms(p.ControlledAttempt, func() error { return update.RestoreAll(p) })
+		},
+		restart)
 }
 
 // restartHub stops the hub that would not come up; a service manager (systemd, launchd) starts it again on the

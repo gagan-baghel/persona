@@ -56,19 +56,58 @@ type UsageProject struct {
 
 // UsageProjectRange is one range of GET /api/v1/usage/projects: its total (the calendar's for the same days), each
 // project's part, largest first, and what is not split: usage stored before the manager kept directories, or from an
-// older node.
+// older node. Models is the same total by model (#23284), largest first; an older manager sends none. Machines and
+// Agents (#29451) are the same total by machine (its id and name) and by agent, largest first; an older manager sends
+// neither, and a client then has the machines' and agents' sums of the last 7 days alone (GET /api/v1/usage/hours).
 type UsageProjectRange struct {
 	Days     int            `json:"days"`
 	Total    UsageTokens    `json:"total"`
 	Projects []UsageProject `json:"projects"`
 	NotSplit UsageTokens    `json:"not_split"`
+	Models   []UsageModel   `json:"models"`
+	Machines []UsagePart    `json:"machines,omitempty"`
+	Agents   []UsagePart    `json:"agents,omitempty"`
+}
+
+// UsageModelSlots is how many models have a color of their own (UsageModel.Slot 1 to UsageModelSlots); the others
+// are Other (slot 0).
+const UsageModelSlots = 5
+
+// UsageModel is one model's usage over a range (#23284, docs/server/machines.md "Token usage by project").
+type UsageModel struct {
+	// Key: the model as its Agent named it, without what only says where it runs or which snapshot it is (a gateway's
+	// vendor path, Bedrock's prefix and version, Vertex's "@date", a trailing "-YYYYMMDD"; a context size such as
+	// "[1m]" stays), so one model is one row; "" for usage that named no model. The apps name it.
+	Key string `json:"key"`
+	// Slot: 1 to UsageModelSlots, the model's color: its place among the last 7 days' largest, the same in every range
+	// and both column sets; 0: under Other (always for "").
+	Slot   int         `json:"slot"`
+	Share  float64     `json:"share"` // of the range's total, 0…1
+	Tokens UsageTokens `json:"tokens"`
+}
+
+// UsageModelDay is one calendar day of the stacked columns: its tokens (every kind, the calendar's count) by slot,
+// UsageModelSlots+1 of them: [0] Other, [1] to [UsageModelSlots] the slots' models.
+type UsageModelDay struct {
+	Date  string  `json:"date"` // 2006-01-02
+	Slots []int64 `json:"slots"`
+}
+
+// UsageModelHour is one hour on the clock of today in the user's zone, its tokens by slot as UsageModelDay's.
+type UsageModelHour struct {
+	T     int64   `json:"t"` // Unix seconds of its start
+	Hour  int     `json:"hour"`
+	Slots []int64 `json:"slots"`
 }
 
 // UsageProjects is GET /api/v1/usage/projects: the ranges of UsageProjectRanges, in that order, so the apps switch
-// between them without asking again.
+// between them without asking again; and the columns By model stacks (#23284): the last 7 days, oldest first, and
+// today's hours.
 type UsageProjects struct {
-	Zone   string              `json:"zone"`
-	Ranges []UsageProjectRange `json:"ranges"`
+	Zone       string              `json:"zone"`
+	Ranges     []UsageProjectRange `json:"ranges"`
+	ModelDays  []UsageModelDay     `json:"model_days"`
+	ModelHours []UsageModelHour    `json:"model_hours"`
 	// Stored: the manager keeps the history (Postgres); false: only what is in memory (the last 26 hours).
 	Stored bool `json:"stored"`
 }

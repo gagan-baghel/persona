@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -31,7 +32,7 @@ func TestPlanHookReportsSelectedMode(t *testing.T) {
 				}
 				return r
 			}
-			out, _ := runPermissionHook(t, n, hookInput{HookEventName: "PermissionRequest", SessionID: decidedSession, PermissionMode: "plan", ToolName: "ExitPlanMode", ToolInput: json.RawMessage(`{"plan":"Inspect the project."}`)})
+			out, _ := runPermissionHook(t, n, hookInput{HookEventName: "PermissionRequest", SessionID: decidedSession, PermissionMode: "plan", ToolName: "ExitPlanMode", ToolInput: hookwire.Payload(`{"plan":"Inspect the project."}`)})
 			raw, _ := json.Marshal(out)
 			if tc.approve && !strings.Contains(string(raw), `"mode":"`+tc.want+`"`) {
 				t.Fatalf("hook choice: %s", raw)

@@ -17,11 +17,14 @@ vi.mock("../lib/current-assistant", async () => {
   const store = (await import("../lib/store")) as unknown as { useStore: <T>(select: (s: { machines: unknown[] }) => T) => T };
   return { useScopedMachines: () => store.useStore((s) => s.machines) };
 });
+// since #29558 NewAgent's Add computer entry loads ui-placements-client, which subscribes to these when it loads; no test sends one
 vi.mock("../lib/store", () => ({
   getState: () => state,
   useStore: (selector: (value: typeof state) => unknown) => selector(state),
   hubHas: (features: string[], feature: string, unknown = false) => (features.length ? features.includes(feature) : unknown),
   onHubEvent: () => () => {},
+  onUIPlacementMessage: () => () => {},
+  onAppSocket: () => () => {},
 }));
 vi.mock("react-dom", async (original) => ({ ...(await original<typeof import("react-dom")>()), createPortal: (children: React.ReactNode) => children }));
 const launched = vi.hoisted(() => [] as Record<string, unknown>[]);
@@ -97,10 +100,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function open(key = "a", preset?: NewAgentPreset) {
+// Advanced options are a fold (DisclosureHeader) whose fields mount when it opens
+const advancedHeader = () => q<HTMLButtonElement>('[data-testid="new-agent-advanced"] > button[aria-expanded]')!;
+async function openAdvanced() {
+  if (advancedHeader().getAttribute("aria-expanded") === "false") await act(async () => advancedHeader().click());
+  await act(async () => vi.dynamicImportSettled());
+  await flush();
+}
+/** Opens the sheet, and its Advanced options too unless `advanced` is false: these tests work in its folder field. */
+async function open(key = "a", preset?: NewAgentPreset, advanced = true) {
   await act(async () => root.render(<NewAgent key={key} open preset={preset} onClose={() => {}} />));
   await act(async () => vi.dynamicImportSettled());
   await flush();
+  if (advanced) await openAdvanced();
 }
 
 describe("New agent in Claude's desktop app (#5480)", () => {
@@ -188,6 +200,13 @@ describe("New agent with any other launcher", () => {
     expect(q('[data-testid="new-agent-desktop-hint"]')).toBeNull();
     expect(q('[data-testid="start-host"]')).not.toBeNull();
     expect(listed).toEqual(["/Users/me"]);
+    // Without a remembered folder, CLI launchers default to a usable folder instead of a temporary session (#21299);
+    // clearing the folder still disables Start (unlike desktop temporary sessions).
+    expect(folderInput().value).not.toBe("");
+    expect(button("启动")!.disabled).toBe(false);
+    act(() => q<HTMLButtonElement>(`[aria-label="${t("newagent.clear_folder")}"]`)!.click());
+    await flush();
+    expect(temporary()).toBeNull();
     expect(button("启动")!.disabled).toBe(true);
   });
 });
@@ -208,10 +227,11 @@ describe("New Agent desktop project presets", () => {
     localStorage.setItem("new.mode.pc", "plan");
   });
   it("allows a Claude temporary session with the selected permission mode", async () => {
-    await openPreset("claude-desktop");
-    expect(host.textContent).toContain(t("newagent.temporary_session"));
+    await open("desktop-preset", { machineId: "pc", cwd: "", launcher: "claude-desktop" }, false);
     expect(host.querySelector("[data-dialog-footer]")!.textContent).toContain(t("newagent.temporary_session"));
-    expect(host.querySelector<HTMLDetailsElement>('[data-testid="new-agent-advanced"]')!.open).toBe(false);
+    expect(advancedHeader().getAttribute("aria-expanded")).toBe("false");
+    await openAdvanced();
+    expect(host.textContent).toContain(t("newagent.temporary_session"));
     expect(host.textContent).toContain(t("newagent.permission_mode"));
     expect(button(t("newagent.start"))!.disabled).toBe(false);
     act(() => button(t("newagent.start"))!.click());

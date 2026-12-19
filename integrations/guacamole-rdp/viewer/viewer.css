@@ -1,0 +1,133 @@
+/* The standalone viewer shares the Persona Web default color and control roles. */
+:root {
+  color-scheme: light dark;
+  --surface: #ffffff;
+  --page: #f7f7f9;
+  --ink: #111113;
+  --ink-secondary: #505059;
+  --line: #e4e4e9;
+  --hover: #eaeaee;
+  --accent-ink: #0160c2;
+  --screen: #111113;
+  --text-meta: 0.8125rem;
+  --text-title: 1rem;
+  --space-xs: 0.25rem;
+  --space-s: 0.5rem;
+  --space-m: 0.75rem;
+  --radius-control: 0.5rem;
+  --hit-target: 2.75rem;
+  --focus-stroke: 2px;
+  --hairline: 1px;
+  font-family: system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #161618;
+    --page: #111113;
+    --ink: #f5f5f7;
+    --ink-secondary: #a3a3ab;
+    --line: #2e2e33;
+    --hover: #252529;
+    --accent-ink: #7ec0ff;
+    --screen: #0b0b0c;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  min-block-size: 100vh;
+  min-block-size: 100dvh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  color: var(--ink);
+  background: var(--screen);
+}
+
+.toolbar, .notice, .heading, .actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-s);
+}
+
+.toolbar {
+  justify-content: space-between;
+  padding: var(--space-xs) var(--space-m);
+  background: var(--surface);
+  border-block-end: var(--hairline) solid var(--line);
+}
+
+h1 {
+  margin: 0;
+  padding-inline: var(--space-xs);
+  font-size: var(--text-title);
+  font-weight: 600;
+  text-wrap: balance;
+}
+
+a, button {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--hit-target);
+  min-inline-size: var(--hit-target);
+  padding-inline: var(--space-s);
+  border: var(--hairline) solid transparent;
+  border-radius: var(--radius-control);
+  color: var(--ink);
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-meta);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+a, #reconnect { color: var(--accent-ink); }
+button { border-color: var(--line); }
+a:hover, button:hover { background: var(--hover); }
+button[data-active] { background: var(--hover); color: var(--accent-ink); }
+:focus-visible { outline: var(--focus-stroke) solid var(--accent-ink); outline-offset: var(--focus-stroke); }
+
+main {
+  display: grid;
+  min-inline-size: 0;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.notice {
+  min-block-size: var(--hit-target);
+  padding: var(--space-xs) var(--space-m);
+  background: var(--page);
+}
+
+.status {
+  min-inline-size: 0;
+  margin: 0;
+  padding-inline: var(--space-xs);
+  color: var(--ink-secondary);
+  font-size: var(--text-meta);
+}
+
+.desktop {
+  contain: size;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.desktop[data-active] > div { touch-action: none; cursor: none; }
+.desktop > div:focus-visible { outline-offset: calc(-1 * var(--focus-stroke)); }
+
+.visually-hidden {
+  position: absolute;
+  width: var(--hairline);
+  height: var(--hairline);
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

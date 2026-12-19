@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -15,164 +17,6 @@ import (
 
 // The standing "waiting for you" board (feishu_board.go, #6052): with the bot's `board` switch on, /tasks sends one card
 // and later edits that same card in place. All ids are placeholders; the clock and the timer are fake.
-
-type boardEnv struct {
-	t       *testing.T
-	s       *Service
-	f       *fakeHub
-	st      *memStore
-	clk     *fakeClock
-	d       *fleetDevs
-	lastCmd string // the message id of the owner's last /tasks
-
-	mu        sync.Mutex
-	pairedAt  time.Time
-	postErr   error         // what the next sends fail with
-	postDelay time.Duration // how long a send takes
-	onPost    func()        // called while a send is under way
-	features  FeishuFeatures
-	posts     []map[string]any // feishu.post
-	updates   []map[string]any // feishu.update_card
-	texts     []map[string]any // feishu.text
-	updateErr error            // what the next updates fail with
-}
-
-func newBoardEnv(t *testing.T) *boardEnv { return newBoardEnvOn(t, &memStore{}) }
-
-// newBoardEnvOn is a bot and an assistant on the chat state st (a restart brings another one up on the same st).
-func newBoardEnvOn(t *testing.T, st *memStore) *boardEnv {
-	t.Helper()
-	e := &boardEnv{t: t, f: newFakeHub().withMachine(), st: st, clk: newFakeClock(), pairedAt: time.Unix(100, 0),
-		features: FeishuFeatures{Main: true, Board: true}}
-	e.f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_a", PairedAt: e.pairedAt, PublicURL: testWeb, Features: e.features}, nil
-	})
-	record := func(list *[]map[string]any, p json.RawMessage) map[string]any {
-		var m map[string]any
-		_ = json.Unmarshal(p, &m)
-		e.mu.Lock()
-		*list = append(*list, m)
-		e.mu.Unlock()
-		return m
-	}
-	e.f.answerApp(AppFeishu, FeishuPost, func(p json.RawMessage) (any, error) {
-		record(&e.posts, p)
-		e.mu.Lock()
-		delay, hook, fail := e.postDelay, e.onPost, e.postErr
-		e.mu.Unlock()
-		if hook != nil {
-			hook()
-		}
-		time.Sleep(delay)
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		if fail != nil {
-			return nil, fail
-		}
-		return map[string]any{"message_id": fmt.Sprintf("om_board_%d", len(e.posts))}, nil
-	})
-	e.f.answerApp(AppFeishu, FeishuUpdateCard, func(p json.RawMessage) (any, error) {
-		record(&e.updates, p)
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		return map[string]any{}, e.updateErr
-	})
-	e.f.answerApp(AppFeishu, FeishuText, func(p json.RawMessage) (any, error) { record(&e.texts, p); return map[string]any{}, nil })
-	e.d = newFleetDevs()
-	e.d.add("server", "srv")
-	e.d.add("box", "box")
-	e.d.setSessions("server", []proto.Session{{SessionID: "asm", Cwd: "/home/u/.persona/assistant"}})
-	e.d.setSessions("box", []proto.Session{{SessionID: "ag1", Cwd: "/code", PaneID: "%1", Title: "登录修复"}, {SessionID: "ag2", Cwd: "/code2", PaneID: "%2"}})
-	e.s = withSettings(t, e.f, New(Options{Hub: e.f, Store: func() Store { return e.st }, Logf: testLogf(t), Devices: e.d}))
-	e.s.fleet.interactions = map[string]*pending{}
-	e.s.todos.loaded, e.s.todos.todos, e.s.todos.activeBySession = true, map[string]*Todo{}, map[[2]string]string{}
-	e.s.setBoardTimer(t, e.clk.Now, e.clk.After)
-	e.s.fleetUp.Store(true) // the fleet is up; the tests of a start before it say otherwise
-	return e
-}
-
-func (e *boardEnv) setFeatures(f FeishuFeatures) {
-	e.mu.Lock()
-	e.features = f
-	e.mu.Unlock()
-	e.s.larkModule().ForgetStatus()
-}
-
-func (e *boardEnv) failUpdates(err error) {
-	e.mu.Lock()
-	e.updateErr = err
-	e.mu.Unlock()
-}
-
-// tasks is the owner sending /tasks (or an alias) to the bot.
-func (e *boardEnv) tasks(cmd string) {
-	e.t.Helper()
-	e.s.larkModule().ForgetStatus()
-	before := len(sendOnces(e.f))
-	e.lastCmd = nextMessageID("om_cmd")
-	// With the bot's status as the env answers it (e.features): read first, as for any message, so the pairing is kept.
-	feishuSay(e.t, e.s, e.f, nil, p2pText(e.lastCmd, cmd, "", ""), "")
-	if sent := len(sendOnces(e.f)) - before; sent != 0 { // handled: nothing sent on into a conversation
-		e.t.Fatalf("%q went on into a conversation", cmd)
-	}
-}
-
-// card is something waiting: a question card of an Agent's, asked age ago.
-func (e *boardEnv) card(id, machine, session, question string, age time.Duration) proto.Interaction {
-	ix := proto.Interaction{ID: id, MachineID: machine, SessionID: session, Kind: proto.IxQuestion,
-		Questions: []proto.Question{{Question: question}}, CreatedAt: e.clk.Now().Add(-age)}
-	e.add(ix)
-	return ix
-}
-
-func (e *boardEnv) add(ix proto.Interaction) {
-	e.s.fleet.mu.Lock()
-	e.s.fleet.interactions[ix.ID] = &pending{ix: ix}
-	e.s.fleet.mu.Unlock()
-}
-
-func (e *boardEnv) answer(ix proto.Interaction) {
-	e.s.fleet.mu.Lock()
-	delete(e.s.fleet.interactions, ix.ID)
-	e.s.fleet.mu.Unlock()
-}
-
-func (e *boardEnv) announce(ix proto.Interaction) {
-	e.s.InteractionAnnounced(context.Background(), InteractionAnnounced{Interaction: ix})
-}
-
-func (e *boardEnv) end(ix proto.Interaction) {
-	e.answer(ix)
-	e.s.InteractionEnded(context.Background(), InteractionEnded{Interaction: ix})
-}
-
-func (e *boardEnv) counts() (posts, updates int) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return len(e.posts), len(e.updates)
-}
-
-func (e *boardEnv) lastUpdate() map[string]any {
-	e.t.Helper()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if len(e.updates) == 0 {
-		e.t.Fatal("the board was not edited")
-	}
-	return e.updates[len(e.updates)-1]
-}
-
-func (e *boardEnv) boardID() string {
-	var saved botState
-	if _, err := e.st.Setting(context.Background(), botStateKey, &saved); err != nil || saved.Board == nil {
-		return ""
-	}
-	return saved.Board.MessageID
-}
-
-func cardOf(m map[string]any) string { c, _ := m["card"].(string); return c }
 
 // bodyOf is the card's body: the Markdown of its elements, without the header and the summary the chat list shows.
 func bodyOf(t *testing.T, card string) string {
@@ -814,7 +658,10 @@ func TestBoardOffTasksIsTheSnapshotByteForByte(t *testing.T) {
 	}
 	for i, oc := range want {
 		got := e.posts[i]
-		if got["card"] != oc.card.JSON() || got["fallback"] != oc.fallback || got["reply_to"] != e.lastCmd {
+		e.mu.Lock()
+		lastCmd := e.lastCmd
+		e.mu.Unlock()
+		if got["card"] != oc.card.JSON() || got["fallback"] != oc.fallback || got["reply_to"] != lastCmd {
 			t.Fatalf("post %d differs from the snapshot:\n%v\nwant card %s", i, got, oc.card.JSON())
 		}
 		for k := range got {

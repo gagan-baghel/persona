@@ -11,6 +11,13 @@ export interface NativePhoneWritePlan {
   execute: (admit: () => boolean) => Promise<Record<string, Object>>;
 }
 
+export interface CalendarEditPageResult {
+  ok: boolean;
+  opened: boolean;
+  id: string;
+  reason?: string;
+}
+
 function text(args: Record<string, Object>, key: string, maximum: number = 1000): string {
   if (!Wire.has(args, key)) return '';
   const value = args[key];
@@ -121,6 +128,17 @@ export function hasNativeRecurrence(event: calendarManager.Event): boolean {
   // Unknown frequencies or additional rule fields remain conservatively blocked.
   return Number(rule.recurrenceFrequency) !== -1 || Object.keys(rule).some((key: string): boolean => key !== 'recurrenceFrequency');
 }
+
+function isKnownRecurrenceFrequency(rule: calendarManager.RecurrenceRule | undefined): boolean {
+  if (!rule) return false;
+  const freq = Number(rule.recurrenceFrequency);
+  return freq === 0 || freq === 1 || freq === 2 || freq === 3;
+}
+
+function supportsOccurrenceSplit(calendar: calendarManager.Calendar): boolean {
+  return typeof calendar.addEvent === 'function';
+}
+
 async function calendarEvent(context: common.UIAbilityContext, id: number): Promise<CalendarMatch> {
   const matches: CalendarMatch[] = [];
   for (const calendar of await calendarManager.getCalendarManager(context).getAllCalendars()) {
@@ -141,12 +159,204 @@ function eventResult(event: calendarManager.Event, calendar: calendarManager.Cal
     event.title || '', new Date(event.startTime).toISOString(), new Date(event.endTime).toISOString(), !!event.isAllDay,
     account.displayName || account.name || '', event.location?.location || '', event.description || '', hasNativeRecurrence(event)]);
 }
+
+function stripEventIdAndRule(event: calendarManager.Event, keepRule: boolean): calendarManager.Event {
+  const created: calendarManager.Event = {
+    type: event.type,
+    title: event.title || '',
+    startTime: event.startTime,
+    endTime: event.endTime,
+    isAllDay: !!event.isAllDay,
+    description: event.description || ''
+  };
+  if (event.timeZone) created.timeZone = event.timeZone;
+  if (event.location) created.location = event.location;
+  if (event.attendee) created.attendee = event.attendee;
+  if (event.reminderTime) created.reminderTime = event.reminderTime;
+  if (event.isLunar !== undefined) created.isLunar = event.isLunar;
+  if (keepRule && event.recurrenceRule) {
+    created.recurrenceRule = JSON.parse(JSON.stringify(event.recurrenceRule)) as calendarManager.RecurrenceRule;
+  }
+  return created;
+}
+
 export async function prepareCalendarWrite(context: common.UIAbilityContext, args: Record<string, Object>, remove: boolean): Promise<NativePhoneWritePlan> {
   const raw = text(args, 'id', 64), id = Number(raw);
   if (!/^\d+$/.test(raw) || !Number.isSafeInteger(id) || id <= 0) throw new Error('invalid_calendar_id');
-  const match = await calendarEvent(context, id), before = eventResult(match.event, match.calendar), baseline = fingerprint(match.event);
-  // Calendar Kit cannot atomically update an occurrence or split a series. Never turn "this" into the whole series.
-  if (hasNativeRecurrence(match.event) || Wire.has(args, 'occurrence_start') || Wire.has(args, 'span') && Wire.text(args, 'span') !== 'this') throw new Error('calendar_occurrence_unsupported');
+  const match = await calendarEvent(context, id), baseline = fingerprint(match.event);
+  const recurring = hasNativeRecurrence(match.event);
+  const hasOccurrenceArg = Wire.has(args, 'occurrence_start') && text(args, 'occurrence_start', 64).length > 0;
+  const rawSpan = Wire.has(args, 'span') ? text(args, 'span', 16) : 'this';
+  if (rawSpan !== 'this' && rawSpan !== 'future') throw new Error('invalid_phone_argument');
+
+  // Recurring events ALWAYS require explicit occurrence_start AND a calendar capable of atomic occurrence splitting.
+  if (recurring) {
+    if (!hasOccurrenceArg || !isKnownRecurrenceFrequency(match.event.recurrenceRule) || !supportsOccurrenceSplit(match.calendar)) {
+      throw new Error('calendar_occurrence_unsupported');
+    }
+    let occStart = instant(text(args, 'occurrence_start', 64));
+    const duration = Math.max(60000, match.event.endTime - match.event.startTime);
+    let occEnd = occStart + duration;
+    // Verify the occurrence exists via API 18+ queryEventInstances and snap to the exact instance start time
+    // required by @ohos.calendarManager RecurrenceRule.excludedDates.
+    if (typeof match.calendar.queryEventInstances === 'function') {
+      const instances = await match.calendar.queryEventInstances(occStart - 86400000, occStart + 86400000, [id]);
+      const hit = (instances || []).find((inst: calendarManager.Event): boolean => {
+        const instStart = typeof inst.instanceStartTime === 'number' && inst.instanceStartTime > 0 ? inst.instanceStartTime : inst.startTime;
+        return Math.abs(instStart - occStart) < 60000;
+      });
+      if (!hit) throw new Error('calendar_occurrence_not_found');
+      const hitStart = typeof hit.instanceStartTime === 'number' && hit.instanceStartTime > 0 ? hit.instanceStartTime : hit.startTime;
+      const hitEnd = typeof hit.instanceEndTime === 'number' && hit.instanceEndTime > 0 ? hit.instanceEndTime : hit.endTime;
+      occStart = hitStart;
+      if (hitEnd > hitStart) occEnd = hitEnd;
+    }
+
+    const occBeforeEvent = copyEvent(match.event);
+    occBeforeEvent.startTime = occStart;
+    occBeforeEvent.endTime = occEnd;
+    const before = eventResult(occBeforeEvent, match.calendar);
+    before['occurrence_start'] = new Date(occStart).toISOString();
+    before['span'] = rawSpan;
+
+    const editedOccurrence = copyEvent(occBeforeEvent);
+    if (!remove) {
+      if (Wire.has(args, 'title')) { editedOccurrence.title = text(args, 'title'); if (!editedOccurrence.title) throw new Error('calendar_title_required'); }
+      if (Wire.has(args, 'start')) {
+        const occDur = editedOccurrence.endTime - editedOccurrence.startTime;
+        editedOccurrence.startTime = instant(text(args, 'start'));
+        if (!Wire.has(args, 'end')) editedOccurrence.endTime = editedOccurrence.startTime + occDur;
+      }
+      if (Wire.has(args, 'end')) editedOccurrence.endTime = instant(text(args, 'end'));
+      if (editedOccurrence.endTime <= editedOccurrence.startTime) throw new Error('invalid_calendar_time');
+      if (Wire.has(args, 'location')) editedOccurrence.location = { location: text(args, 'location') };
+      if (Wire.has(args, 'notes')) { text(args, 'notes', 10000); editedOccurrence.description = args['notes'] as string; }
+      if (Wire.has(args, 'all_day')) { if (typeof args['all_day'] !== 'boolean') throw new Error('invalid_phone_argument'); editedOccurrence.isAllDay = Wire.bool(args, 'all_day'); }
+      if (fingerprint(editedOccurrence) === fingerprint(occBeforeEvent)) throw new Error('calendar_no_changes');
+    }
+
+    const after = remove
+      ? Wire.payload(['deleted', 'span', 'occurrence_start'], [true, rawSpan, new Date(occStart).toISOString()])
+      : eventResult(editedOccurrence, match.calendar);
+    if (!remove) {
+      after['span'] = rawSpan;
+      after['occurrence_start'] = new Date(occStart).toISOString();
+    }
+
+    return {
+      before: before,
+      after: after,
+      execute: async (admit: () => boolean): Promise<Record<string, Object>> => {
+        admitted(admit);
+        const current = await calendarEvent(context, id);
+        if (fingerprint(current.event) !== baseline) throw new Error('calendar_event_changed');
+        admitted(admit);
+
+        if (rawSpan === 'this') {
+          // Exclude only this exact snapped occurrence from the parent series.
+          const updatedSeries = copyEvent(current.event);
+          const rule: calendarManager.RecurrenceRule = updatedSeries.recurrenceRule
+            ? (JSON.parse(JSON.stringify(updatedSeries.recurrenceRule)) as calendarManager.RecurrenceRule)
+            : { recurrenceFrequency: calendarManager.RecurrenceFrequency.DAILY };
+          const excluded = (rule.excludedDates || []).slice();
+          if (!excluded.includes(occStart)) excluded.push(occStart);
+          rule.excludedDates = excluded;
+          updatedSeries.recurrenceRule = rule;
+          await current.calendar.updateEvent(updatedSeries);
+
+          if (remove) {
+            return Wire.payload(['ok', 'id', 'span', 'occurrence_start', 'deleted'], [true, raw, 'this', new Date(occStart).toISOString(), true]);
+          }
+          const detached = stripEventIdAndRule(editedOccurrence, false);
+          let createdId = -1;
+          try {
+            createdId = await current.calendar.addEvent(detached);
+            if (!Number.isSafeInteger(createdId) || createdId <= 0) throw new Error('calendar_event_not_saved');
+          } catch (err) {
+            // Rollback parent series excludedDates mutation if creating the detached occurrence fails.
+            try { await current.calendar.updateEvent(current.event); } catch (_) { }
+            throw err as Error;
+          }
+          const resultEvent = eventResult(detached, current.calendar);
+          resultEvent['id'] = String(createdId);
+          resultEvent['span'] = 'this';
+          return Wire.payload(['ok', 'id', 'series_id', 'span', 'occurrence_start', 'event'], [true, String(createdId), raw, 'this', new Date(occStart).toISOString(), resultEvent]);
+        }
+
+        // span === 'future'
+        if (remove) {
+          if (occStart <= current.event.startTime) {
+            await current.calendar.deleteEvent(id);
+          } else {
+            const truncated = copyEvent(current.event);
+            const rule: calendarManager.RecurrenceRule = truncated.recurrenceRule
+              ? (JSON.parse(JSON.stringify(truncated.recurrenceRule)) as calendarManager.RecurrenceRule)
+              : { recurrenceFrequency: calendarManager.RecurrenceFrequency.DAILY };
+            rule.expire = occStart - 1;
+            truncated.recurrenceRule = rule;
+            await current.calendar.updateEvent(truncated);
+          }
+          return Wire.payload(['ok', 'id', 'span', 'occurrence_start', 'deleted'], [true, raw, 'future', new Date(occStart).toISOString(), true]);
+        }
+
+        // Update this and all future occurrences
+        if (occStart <= current.event.startTime) {
+          await current.calendar.updateEvent(editedOccurrence);
+          return Wire.payload(['ok', 'id', 'span', 'occurrence_start', 'event'], [true, raw, 'future', new Date(occStart).toISOString(), after]);
+        }
+        let elapsedBeforeOcc = 0;
+        if (current.event.recurrenceRule && typeof current.event.recurrenceRule.count === 'number' && current.event.recurrenceRule.count > 0) {
+          if (typeof current.calendar.queryEventInstances === 'function') {
+            try {
+              const prior = await current.calendar.queryEventInstances(current.event.startTime, occStart - 1, [id]);
+              elapsedBeforeOcc = prior.filter((inst: calendarManager.Event): boolean => {
+                const instStart = typeof inst.instanceStartTime === 'number' && inst.instanceStartTime > 0 ? inst.instanceStartTime : inst.startTime;
+                return instStart < occStart;
+              }).length;
+            } catch (_) {
+              elapsedBeforeOcc = 1;
+            }
+          } else {
+            elapsedBeforeOcc = 1;
+          }
+        }
+        const truncatedSeries = copyEvent(current.event);
+        const oldRule: calendarManager.RecurrenceRule = truncatedSeries.recurrenceRule
+          ? (JSON.parse(JSON.stringify(truncatedSeries.recurrenceRule)) as calendarManager.RecurrenceRule)
+          : { recurrenceFrequency: calendarManager.RecurrenceFrequency.DAILY };
+        oldRule.expire = occStart - 1;
+        truncatedSeries.recurrenceRule = oldRule;
+        await current.calendar.updateEvent(truncatedSeries);
+
+        const futureSeries = stripEventIdAndRule(editedOccurrence, true);
+        if (futureSeries.recurrenceRule) {
+          if (typeof futureSeries.recurrenceRule.count === 'number' && futureSeries.recurrenceRule.count > 0 && elapsedBeforeOcc > 0) {
+            futureSeries.recurrenceRule.count = Math.max(1, futureSeries.recurrenceRule.count - elapsedBeforeOcc);
+          }
+          if (futureSeries.recurrenceRule.excludedDates) {
+            futureSeries.recurrenceRule.excludedDates = futureSeries.recurrenceRule.excludedDates.filter((ts: number) => ts >= futureSeries.startTime);
+          }
+        }
+        let newSeriesId = -1;
+        try {
+          newSeriesId = await current.calendar.addEvent(futureSeries);
+          if (!Number.isSafeInteger(newSeriesId) || newSeriesId <= 0) throw new Error('calendar_event_not_saved');
+        } catch (err) {
+          // Rollback parent series expiration if creating the replacement future series fails.
+          try { await current.calendar.updateEvent(current.event); } catch (_) { }
+          throw err as Error;
+        }
+        const resultEvent = eventResult(futureSeries, current.calendar);
+        resultEvent['id'] = String(newSeriesId);
+        resultEvent['span'] = 'future';
+        return Wire.payload(['ok', 'id', 'series_id', 'span', 'occurrence_start', 'event'], [true, String(newSeriesId), raw, 'future', new Date(occStart).toISOString(), resultEvent]);
+      }
+    };
+  }
+
+  // Non-recurring event
+  if (hasOccurrenceArg || rawSpan !== 'this') throw new Error('calendar_occurrence_unsupported');
+  const before = eventResult(match.event, match.calendar);
   const next = copyEvent(match.event);
   if (!remove) {
     if (Wire.has(args, 'title')) { next.title = text(args, 'title'); if (!next.title) throw new Error('calendar_title_required'); }
@@ -166,6 +376,34 @@ export async function prepareCalendarWrite(context: common.UIAbilityContext, arg
     if (remove) await current.calendar.deleteEvent(id); else await current.calendar.updateEvent(next);
     return Wire.payload(['ok', 'id', 'event'], [true, raw, after]);
   } };
+}
+
+/**
+ * Guarded API 26 helper invoking `calendarManager.Calendar.openEventEditPage(id)` so users can
+ * edit complex or recurring events natively in the HarmonyOS Calendar UI.
+ */
+export async function openNativeCalendarEventEditPage(
+  context: common.UIAbilityContext | undefined,
+  eventId: string | number
+): Promise<CalendarEditPageResult> {
+  const raw = String(eventId || '').trim();
+  const id = Number(raw);
+  if (!context || !/^\d+$/.test(raw) || !Number.isSafeInteger(id) || id <= 0) {
+    return { ok: false, opened: false, id: raw, reason: 'invalid_calendar_id' };
+  }
+  try {
+    if (!canIUse('SystemCapability.Applications.CalendarData')) {
+      return { ok: false, opened: false, id: raw, reason: 'capability_unavailable' };
+    }
+    const match = await calendarEvent(context, id);
+    if (typeof match.calendar.openEventEditPage !== 'function') {
+      return { ok: false, opened: false, id: raw, reason: 'api_unavailable' };
+    }
+    await match.calendar.openEventEditPage(id);
+    return { ok: true, opened: true, id: raw };
+  } catch (error) {
+    return { ok: false, opened: false, id: raw, reason: (error as Error).message || 'calendar_edit_page_failed' };
+  }
 }
 
 export async function searchNativePlaces(args: Record<string, Object>): Promise<Record<string, Object>> {

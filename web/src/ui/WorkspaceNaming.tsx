@@ -97,9 +97,21 @@ export function WorkspaceNamingPreview({ result, loading, error, repositories = 
   </div>;
 }
 
-export function WorkspaceNamingSettingsGroup({ version, manager, owner }: { version: string; manager: string; owner: string }) {
+export function WorkspaceNamingSettingsGroup({
+  version,
+  manager,
+  owner,
+  title,
+  anchor,
+}: {
+  version: string;
+  manager: string;
+  owner: string;
+  title?: string;
+  anchor?: string;
+}) {
   if (version !== WORKSPACE_NAMING_VERSION) return null;
-  return <Group><WorkspaceNaming manager={manager} owner={owner} /></Group>;
+  return <Group title={title} anchor={anchor}><WorkspaceNaming manager={manager} owner={owner} /></Group>;
 }
 
 /** Secondary advanced area. It changes no creation mode and never starts an Agent. `defaultOpen`: it starts open and

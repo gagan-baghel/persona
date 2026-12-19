@@ -12,7 +12,7 @@ import time
 import unittest
 
 from persona_migration_fixtures import GO_MAIN, NODE_INSTALL, NODE_QUERY
-from migration_go import fixture_toolchain
+from migration_go import fixture_toolchain, server_imports
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / 'scripts/persona_config.py'
@@ -107,11 +107,13 @@ class PersonaMigrationEdgesTests(unittest.TestCase):
             + "replace github.com/nwverse/persona/sdk/go => ./sdk/go\n")
         shutil.copytree(ROOT / "sdk/go", source / "sdk/go",
                         ignore=shutil.ignore_patterns("*_test.go"), dirs_exist_ok=True)
-        for package in ("compat", "nodeproto", "proto", "dialogwire", "aiwire", "agentviewwire", "wireids"):
-            shutil.copytree(ROOT / "server/internal" / package, source / "internal" / package,
+        identity = [ROOT / 'server/internal/identity' / name for name in ('paths.go', 'env.go', 'mac_service.go')]
+        # Every server package the identity files reach, so a new import there needs no edit here.
+        for package in server_imports(ROOT / "server", identity):
+            shutil.copytree(ROOT / "server" / package, source / package,
                             ignore=shutil.ignore_patterns("*_test.go"), dirs_exist_ok=True)
-        for name in ('paths.go', 'env.go', 'mac_service.go'):
-            text = (ROOT / 'server/internal/identity' / name).read_text()
+        for path in identity:
+            name, text = path.name, path.read_text()
             self.assertTrue(text.startswith('package identity\n'), name)
             (source / name).write_text(text.replace('package identity', 'package main', 1))
         (source / 'main.go').write_text(GO_MAIN)

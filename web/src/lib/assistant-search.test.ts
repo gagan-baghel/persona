@@ -45,6 +45,22 @@ describe("markParts", () => {
     expect(markParts("x", [], "phone")).toEqual([["x", false]]);
     expect(leadSnippet("short", [[99, 120]], 2).snippet).toBe("…rt");
   });
+
+  it("keeps multi-codepoint emoji and combining-mark graphemes whole and avoids splitting surrogate pairs", () => {
+    const loneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+    expect(leadSnippet("一二三四五👍🏽ab", [[9, 11]], 1)).toEqual({ snippet: "…👍🏽ab", ranges: [[5, 7]] });
+    expect(leadSnippet("一二三四五🇺🇸👩‍💻e\u0301ab", [[16, 18]], 3)).toEqual({
+      snippet: "…🇺🇸👩‍💻e\u0301ab",
+      ranges: [[12, 14]],
+    });
+    const snapped = leadSnippet("一二三四五😀ab", [[6, 9]], 1);
+    expect(snapped).toEqual({ snippet: "…五😀ab", ranges: [[2, 6]] });
+    expect(loneSurrogate.test(snapped.snippet)).toBe(false);
+    const parts = markParts("😀ab", [[1, 3]]);
+    expect(parts).toEqual([["😀a", true], ["b", false]]);
+    expect(parts.some(([text]) => loneSurrogate.test(text))).toBe(false);
+    expect(leadSnippet("一二三四五ab", [[-3, 2]], 1)).toEqual({ snippet: "一二三四五ab", ranges: [[0, 2]] });
+  });
 });
 
 describe("mergeSearch", () => {
@@ -57,12 +73,19 @@ describe("mergeSearch", () => {
     partial: false,
   };
   it("is the local matches until the manager answers", () => {
-    expect(mergeSearch([chat("a")], undefined, [chat("a")], () => chat("?")).map((x) => x.chat.session_id)).toEqual(["a"]);
+    expect(mergeSearch([chat("a"), chat("a")], undefined, [chat("a")], () => chat("?")).map((x) => x.chat.session_id)).toEqual(["a"]);
   });
 
   it("puts the manager's results first, then the local matches it did not return", () => {
     const made: string[] = [];
-    const merged = mergeSearch([chat("a"), chat("b")], answer, [chat("a"), chat("b")], (r) => (made.push(r.session_id), chat(r.session_id)));
+    const dupAnswer: AssistantSearchAnswer = {
+      results: [
+        ...answer.results,
+        { session_id: "b", machine_id: "m", title: "B2", hits: [{ item_id: "i2", seq: 2, role: "user", snippet: "s2", ranges: [[0, 1]] }] },
+      ],
+      partial: false,
+    };
+    const merged = mergeSearch([chat("a"), chat("b"), chat("a")], dupAnswer, [chat("a"), chat("b")], (r) => (made.push(r.session_id), chat(r.session_id)));
     expect(merged.map((x) => [x.chat.session_id, x.hit?.item_id])).toEqual([["b", "i1"], ["z", undefined], ["a", undefined]]);
     expect(made).toEqual(["z"]); // a chat the page does not list is made from the result
   });

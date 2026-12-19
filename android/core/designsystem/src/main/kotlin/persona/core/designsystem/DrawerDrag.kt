@@ -286,7 +286,7 @@ internal fun rememberPhoneDrawerDrag(
     runtime.style = PersonaTheme.style
     runtime.reduceMotion = PersonaTheme.reduceMotion
     runtime.dragEnabled = dragEnabled
-    runtime.carryVelocity = runtime.style == AppStyle.Glass
+    runtime.carryVelocity = true
     runtime.haptics = rememberHaptics()
     runtime.host = LocalView.current
     val focus = LocalFocusManager.current
@@ -389,7 +389,7 @@ internal fun rememberPhoneDrawerDrag(
  */
 private enum class UnderFinger { None, Waiting, Sideways, Child, SwipeRow }
 
-private data class FingerTarget(val under: UnderFinger, val button: Boolean)
+private data class FingerTarget(val under: UnderFinger, val button: Boolean, val revealedSwipe: Boolean = false)
 
 private class DrawerDragNode(private val runtime: DrawerRuntime, enabled: Boolean) : DelegatingNode() {
     private var enabled = enabled
@@ -420,7 +420,11 @@ private class DrawerDragNode(private val runtime: DrawerRuntime, enabled: Boolea
         ) {
             kind = UnderFinger.Sideways
         }
-        return FingerTarget(kind, button = front != null && isButton(front))
+        return FingerTarget(
+            under = kind,
+            button = front != null && isButton(front),
+            revealedSwipe = hasRevealedSwipeRow(front),
+        )
     }
 }
 
@@ -475,6 +479,15 @@ private fun classifyChain(front: SemanticsNode?, open: Boolean, dx: Float, rtl: 
         node = node.parent
     }
     return if (waiting) UnderFinger.Waiting else UnderFinger.None
+}
+
+private fun hasRevealedSwipeRow(front: SemanticsNode?): Boolean {
+    var node = front
+    while (node != null) {
+        if (node.config.contains(SwipeRowRevealed) && node.config[SwipeRowRevealed]) return true
+        node = node.parent
+    }
+    return false
 }
 
 /** The end a rightward drag cannot scroll past. RTL and `reverseScrolling` each move that end. */
@@ -614,8 +627,10 @@ private suspend fun PointerInputScope.trackDrawer(runtime: DrawerRuntime, hit: D
                         break
                     }
                     val childConsumed = seen?.isConsumed == true && !claimScroller
+                    val revealedSwipeCollapse = horizontal && open && dx > 0f && target.revealedSwipe
                     val childKeeps = horizontal && (
                         under == UnderFinger.Child ||
+                            revealedSwipeCollapse ||
                             (!markedRow && childConsumed && !target.button &&
                                 under != UnderFinger.Sideways && under != UnderFinger.Waiting)
                         )

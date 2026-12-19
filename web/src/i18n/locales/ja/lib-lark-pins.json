@@ -1,5 +1,5 @@
 {
-  "hub_upgrade": "ピン留めメッセージを使うにはハブを更新してください。設定でハブを開き、アップデートを確認してください。",
+  "hub_upgrade": "ピン留めメッセージを使うには Persona サーバーを更新してください。設定で Persona サーバーを開き、アップデートを確認してください。",
   "account_changed": "Larkアカウントが切り替わりました。チャットを開き直してください",
   "result_unknown": "成功したかまだ分かりません。ピン留め一覧を再読み込みして確認してください。自動では再試行しません",
   "page_incomplete": "ピン留め一覧を全部読み込めませんでした。再読み込みしてください",
@@ -8,7 +8,7 @@
   "fallback_image": "[画像]",
   "fallback_file": "[ファイル]",
   "fallback_message": "メッセージ",
-  "not_logged_in": "ハブに接続されたLark ゲートウェイがLarkにログインしていません",
+  "not_logged_in": "Persona サーバーに接続されたLark ゲートウェイがLarkにログインしていません",
   "load_failed": "ピン留めメッセージを読み込めません：{error}",
   "recalled_kept": "{text} · 取り消し済み"
 }

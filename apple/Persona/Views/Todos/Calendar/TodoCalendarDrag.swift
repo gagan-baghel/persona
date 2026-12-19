@@ -31,8 +31,9 @@ struct CalendarMoves {
 }
 
 /// Where on a day or week's time axis a dragged to-do would land, from the parts' frames in the timeline's coordinate
-/// space: on the axis its top edge `grab` above the finger, in the day's column under the finger; on a day's All Day
-/// row, all day; nowhere above the row or below the axis.
+/// space: on the axis its top edge `grab` above the finger, in the day's column under the finger, at the time the axis's
+/// layout has there (#27122: through the hours as tall as their lines and the bands); on a day's All Day row, all day;
+/// nowhere above the row or below the axis.
 nonisolated struct TimelineDropMap: Equatable {
     /// The timeline's width, the hours' column at its left, how many days.
     var width: CGFloat = 0
@@ -42,8 +43,8 @@ nonisolated struct TimelineDropMap: Equatable {
     var allDay = CGRect.zero
     var axis = CGRect.zero
     var scrolled: CGFloat = 0
-    /// An hour's height on the axis.
-    var hour: CGFloat = 1
+    /// Where the hours and the bands are on the axis.
+    var layout = CalendarAxis()
 
     nonisolated enum Spot: Equatable {
         case allDay(day: Int)
@@ -61,12 +62,21 @@ nonisolated struct TimelineDropMap: Equatable {
     func spot(_ p: CGPoint, grab: CGFloat) -> Spot? {
         if p.y > axis.maxY { return nil }
         if p.y >= axis.minY {
-            let top = p.y - grab - axis.minY + scrolled
-            return .axis(day: day(p.x), minutes: Double(top / hour) * 60)
+            return .axis(day: day(p.x), minutes: layout.minutes(Double(top(p, grab: grab))))
         }
         if p.y >= allDay.minY { return .allDay(day: day(p.x)) }
         return nil
     }
+
+    /// The band under the top edge of what is held at `p` (a dragged to-do's, `grab` above the finger; a new one's
+    /// place): its first hour, nil off the axis or over an hour.
+    func band(_ p: CGPoint, grab: CGFloat) -> Int? {
+        guard p.y >= axis.minY, p.y <= axis.maxY, let part = layout.part(at: Double(top(p, grab: grab))), part.band else { return nil }
+        return part.id
+    }
+
+    /// How far down the axis the top edge held `grab` above `p` is.
+    private func top(_ p: CGPoint, grab: CGFloat) -> CGFloat { p.y - grab - axis.minY + scrolled }
 
     /// Which way the axis scrolls while a finger is near its top or bottom edge (within `edge`): -1 up, 1 down, 0 not.
     /// Below the axis it keeps going down; over the All Day row it stays.
@@ -126,23 +136,42 @@ nonisolated struct MonthDropMap: Equatable {
 @MainActor final class MonthDropHolder {
     lazy var map = MonthDropMap()
     var size = CGSize.zero
+    /// The months' frame's top in the window: where a day's card covers them from (#21698).
+    var top: CGFloat = 0
 }
+
+/// A page's own way of saving a to-do's new due date, for to-dos that are not the to-dos store's (Personal To-dos'
+/// calendar, #24892): drawn there at once by the page, and whether it saved, a failed save put back by the page.
+typealias TodoCalendarWrite = (TodoItem, APIClient.TodoPlanChange.Due) -> Task<Bool, Never>
 
 /// Saving a moved to-do: drawn there at once (the store), a toast that says where it went with Undo, and a failed save
 /// put back with its error.
 @MainActor enum TodoCalendarMove {
     static func save(_ id: String, to due: APIClient.TodoPlanChange.Due, store: TodoStore = .shared) {
         guard let todo = store.todo(id: id) else { return }
+        save(todo, to: due) { store.reschedule($0.id, to: $1) }
+    }
+
+    /// `todo` saved due as `due` says through `write`, the store's or a page's own (`TodoCalendarWrite`); Undo writes
+    /// the date it had back the same way.
+    static func save(_ todo: TodoItem, to due: APIClient.TodoPlanChange.Due, write: @escaping TodoCalendarWrite) {
         let back = TodoCalendar.due(of: todo)
         guard back != due else { return }
         let words = TodoPlanText.due(TodoCalendar.moved(todo, to: due)) ?? ""
-        let saving = store.reschedule(id, to: due)
+        let saving = write(todo, due)
         Task {
             guard await saving.value else { return }
             Haptics.success()
             AppModel.shared.toast = Toast(String(localized: "Moved to \(words)"), style: .success,
-                                          action: Toast.Action(title: String(localized: "Undo")) { _ = store.reschedule(id, to: back) })
+                                          action: Toast.Action(title: String(localized: "Undo")) {
+                                              _ = write(TodoCalendar.moved(todo, to: due), back)
+                                          })
         }
+    }
+
+    /// A move from the calendar: through the page's `write` when it gave one, else the to-dos store.
+    static func save(_ todo: TodoItem, to due: APIClient.TodoPlanChange.Due, write: TodoCalendarWrite?) {
+        if let write { save(todo, to: due, write: write) } else { save(todo.id, to: due) }
     }
 }
 
@@ -431,11 +460,14 @@ struct CalendarCarryStyle: PrimitiveButtonStyle {
 struct TodoRescheduleSheet: View {
     @Environment(\.dismiss) private var dismiss
     var todo: TodoItem
+    /// The page's own save (`TodoCalendarWrite`); nil saves through the to-dos store.
+    var write: TodoCalendarWrite? = nil
     @State private var allDay: Bool
     @State private var due: Date
 
-    init(todo: TodoItem) {
+    init(todo: TodoItem, write: TodoCalendarWrite? = nil) {
         self.todo = todo
+        self.write = write
         // As the to-do's page starts its due date: an all-day one at 18:00 should it become a moment.
         let draft = TodoPlanDraft(todo)
         _allDay = State(initialValue: draft.allDay)
@@ -463,7 +495,7 @@ struct TodoRescheduleSheet: View {
             .toolbar {
                 SheetClose { dismiss() }
                 SheetConfirm(id: "todo.calendar.rescheduleSave", name: String(localized: "Save")) {
-                    TodoCalendarMove.save(todo.id, to: allDay ? .day(TodosLogic.dayKey(due)) : .at(due))
+                    TodoCalendarMove.save(todo, to: allDay ? .day(TodosLogic.dayKey(due)) : .at(due), write: write)
                     dismiss()
                 }
             }

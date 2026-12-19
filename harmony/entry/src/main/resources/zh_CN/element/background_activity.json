@@ -13,6 +13,10 @@
       "value": "已完成的静默轮次会保留在这里，供你查看。"
     },
     {
+      "name": "activity_task_notice",
+      "value": "任务通知"
+    },
+    {
       "name": "activity_record",
       "value": "已在后台处理"
     },
@@ -75,6 +79,22 @@
     {
       "name": "activity_start_failed",
       "value": "Agent 未能启动"
+    },
+    {
+      "name": "activity_waiting_prerequisites",
+      "value": "等前置任务"
+    },
+    {
+      "name": "activity_waiting_for_prerequisites",
+      "value": "等待 {titles} 完成"
+    },
+    {
+      "name": "activity_waiting_for_prerequisites_more",
+      "value": "等待 {titles} 等 {count} 项完成"
+    },
+    {
+      "name": "activity_list_separator",
+      "value": "、"
     }
   ]
 }

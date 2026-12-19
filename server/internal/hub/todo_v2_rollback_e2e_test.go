@@ -24,10 +24,10 @@ import (
 	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
-func TestTodosV2RollbackOverHTTP(t *testing.T) {
+func TestTasksGAUpgradeOverHTTP(t *testing.T) {
 	base := os.Getenv(dbtest.Env)
 	if base == "" {
-		t.Skip(dbtest.Env + " is required for the PostgreSQL rollback test")
+		t.Skip(dbtest.Env + " is required for the PostgreSQL upgrade test")
 	}
 	ctx := t.Context()
 	dsn, drop, err := dbtest.Own(ctx, base)
@@ -61,6 +61,11 @@ func TestTodosV2RollbackOverHTTP(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(managerStore.Close)
+		if !schedule {
+			if err := managerStore.PutSetting(ctx, "assistant", map[string]bool{"todos_v2": false, "tasks_kernel": false}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		srv := httptest.NewServer(h.routes())
 		t.Cleanup(srv.Close)
 		node := connectTaskNode(t, h, "box")
@@ -90,8 +95,7 @@ func TestTodosV2RollbackOverHTTP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Authorization", "Bearer "+current.hub.cfg.Token)
-		req.Header.Set("Content-Type", "application/json")
+		req.Header = http.Header{"Authorization": {"Bearer " + current.hub.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 		req.Header.Set(ManagerHeader, assistantwire.AssistantID)
 		res, err := current.server.Client().Do(req)
 		if err != nil {
@@ -187,13 +191,15 @@ func TestTodosV2RollbackOverHTTP(t *testing.T) {
 	}
 
 	type profileReply struct {
-		TodosV2 bool `json:"todos_v2"`
+		TasksKernel bool `json:"tasks_kernel"`
 		assistantwire.TodoReadMetadata
 	}
 	var fresh profileReply
 	do("PUT", "/assistant", `{"machine_id":"box","main":"rollback-owner"}`, http.StatusOK, &fresh)
-	if !fresh.TodosV2 || fresh.SettingsRevision == "" {
-		t.Fatalf("fresh manager did not report todos_v2 on: %+v", fresh)
+	// The todos_v2 shell is no longer projected on the wire; the GA board/contract
+	// below is its observable signal. tasks_kernel remains a live Labs toggle.
+	if !fresh.TasksKernel || fresh.SettingsRevision == "" {
+		t.Fatalf("upgraded manager did not report the GA kernel flag on: %+v", fresh)
 	}
 	goal := create(`{"title":"Release goal"}`)
 	prerequisite := create(`{"title":"Approve the release"}`)
@@ -298,26 +304,20 @@ func TestTodosV2RollbackOverHTTP(t *testing.T) {
 		}
 		assertWake()
 	}
+	// The retired todos_v2 opt-out and its expected_todos_v2 CAS shell are inert
+	// compat input now: the write is accepted, neither rejects nor mutates the
+	// rollback preference (the raw storage assertion below still pins it).
 	do("PUT", "/assistant", `{"todos_v2":false,"expected_todos_v2":true}`, http.StatusOK, nil)
-	var optedOut profileReply
-	do("PUT", "/assistant", `{"recent_task_chats":true}`, http.StatusOK, &optedOut)
-	if optedOut.TodosV2 || optedOut.SettingsRevision == "" || optedOut.SettingsRevision == fresh.SettingsRevision {
-		t.Fatalf("sparse update did not retain the opt-out: %+v", optedOut)
-	}
-	legacy := list()
-	if legacy.Board != nil || legacy.CountRevision != "" || len(legacy.Todos) != len(before.Todos) {
-		t.Fatalf("v1 list lost rows or still has a v2 board: %+v", legacy)
-	}
-	for _, row := range legacy.Todos {
-		if len(row.ActiveBlockers) > 0 {
-			t.Fatalf("v1 list exposed v2 blocker rows on %s", row.ID)
-		}
+	var saved profileReply
+	do("PUT", "/assistant", `{"recent_task_chats":true}`, http.StatusOK, &saved)
+	if !saved.TasksKernel || saved.SettingsRevision == "" {
+		t.Fatalf("sparse update did not preserve the GA kernel flag: %+v", saved)
 	}
 	if got := edit(goal.ID, `{"title":"Release goal reviewed"}`); got.Todo.Title != "Release goal reviewed" ||
-		got.Todo.DoneAt == nil || got.Summary != nil || got.Counts != nil {
-		t.Fatalf("legacy edit lost completion or returned a v2 delta: %+v", got)
+		got.Todo.DoneAt == nil || got.Summary == nil || got.Counts == nil {
+		t.Fatalf("legacy edit lost completion or the write delta: %+v", got)
 	}
-	start(runningPlan) // A repeated owner start while rolled back must reuse the persisted attempt.
+	start(runningPlan) // A repeated owner start after cutover must reuse the persisted attempt.
 	assertPreserved()
 	var runningDetail todoReply
 	do("GET", runningPath, "", http.StatusOK, &runningDetail)
@@ -331,8 +331,8 @@ func TestTodosV2RollbackOverHTTP(t *testing.T) {
 		SessionID: worker.SessionID, MachineID: worker.MachineID, Cwd: worker.Cwd, Agent: worker.Agent,
 		Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: time.Now(),
 	})
-	if current.hub == original.hub || current.manager.svc == original.manager.svc || list().Board != nil {
-		t.Fatal("fresh hub and manager did not reload the disabled setting")
+	if current.hub == original.hub || current.manager.svc == original.manager.svc || list().Board == nil {
+		t.Fatal("the restarted hub and manager must serve the GA board")
 	}
 	assertPreserved()
 	var detail todoReply
@@ -343,13 +343,17 @@ func TestTodosV2RollbackOverHTTP(t *testing.T) {
 
 	var reloaded profileReply
 	do("GET", "/assistant", "", http.StatusOK, &reloaded)
-	if reloaded.TodosV2 || reloaded.SettingsRevision != optedOut.SettingsRevision {
-		t.Fatalf("restarted manager lost the saved opt-out: %+v", reloaded)
+	if !reloaded.TasksKernel || reloaded.SettingsRevision != saved.SettingsRevision {
+		t.Fatalf("restarted manager lost the GA settings: %+v", reloaded)
 	}
-	do("PUT", "/assistant", `{"todos_v2":true,"expected_todos_v2":false}`, http.StatusOK, nil)
+	var stored map[string]json.RawMessage
+	if found, err := current.store.Setting(ctx, "assistant", &stored); err != nil || !found ||
+		string(stored["todos_v2"]) != "false" || string(stored["tasks_kernel"]) != "false" {
+		t.Fatalf("rollback preferences were lost after restart (found %t, error %v)", found, err)
+	}
 	after := list()
 	if after.Board == nil || after.TodoContract == nil || len(after.Todos) != len(before.Todos) {
-		t.Fatalf("re-enabled list lost rows or projections: %+v", after)
+		t.Fatalf("upgraded list lost rows or projections: %+v", after)
 	}
 	assertPreserved()
 	var restoredIDs []string
@@ -357,14 +361,14 @@ func TestTodosV2RollbackOverHTTP(t *testing.T) {
 		restoredIDs = append(restoredIDs, row.ID)
 		if row.ID == queued.TodoID && (row.PartOf != goal.ID || row.Audience != "human" ||
 			!slices.Equal(row.After, []string{prerequisite.ID}) || len(row.ActiveBlockers) != 1) {
-			t.Fatalf("re-enabled row lost topology: %+v", row)
+			t.Fatalf("upgraded row lost topology: %+v", row)
 		}
 	}
 	wantIDs := []string{goal.ID, prerequisite.ID, running.TodoID, queued.TodoID}
 	slices.Sort(restoredIDs)
 	slices.Sort(wantIDs)
 	if !slices.Equal(restoredIDs, wantIDs) {
-		t.Fatalf("re-enabled list changed identities: %v, want %v", restoredIDs, wantIDs)
+		t.Fatalf("upgraded list changed identities: %v, want %v", restoredIDs, wantIDs)
 	}
 	start(runningPlan)
 	start(queuedPlan)

@@ -37,19 +37,19 @@ export function GoalBar({ goal }: { goal: GoalInfo }) {
       </button>
       <Dialog open={open} onClose={() => setOpen(false)} title={t("agent-goal.title")} width={520}>
         <div className="flex flex-col gap-3">
-          <div className={cx("flex items-center gap-1.5 text-[12.5px] font-semibold", held ? "text-red" : "text-ink-2")}>
+          <div className={cx("flex items-center gap-1.5 text-meta font-semibold", held ? "text-red" : "text-ink-2")}>
             <Icon name="target" size={14} stroke={2.2} className="shrink-0" />
             <span className="whitespace-nowrap">{status}</span>
             {usage && <span className="truncate font-normal text-ink-3">{usage}</span>}
           </div>
-          <p className="text-[13.5px] leading-relaxed whitespace-pre-wrap text-ink select-text">{goal.objective}</p>
+          <p className="text-meta leading-relaxed whitespace-pre-wrap text-ink select-text">{goal.objective}</p>
           {goal.reason && (
             <div className="flex flex-col gap-1 rounded-card bg-stripe-bg px-3.5 py-3 shadow-hairline">
-              <span className="text-[11.5px] font-semibold text-ink-3">{t(goal.status === "complete" ? "agent-goal.reason_met" : "agent-goal.reason_check")}</span>
-              <p className="text-[12.5px] leading-relaxed whitespace-pre-wrap text-ink-2 select-text">{goal.reason}</p>
+              <span className="text-submeta font-semibold text-ink-3">{t(goal.status === "complete" ? "agent-goal.reason_met" : "agent-goal.reason_check")}</span>
+              <p className="text-meta leading-relaxed whitespace-pre-wrap text-ink-2 select-text">{goal.reason}</p>
             </div>
           )}
-          <p className="text-[12px] text-ink-3">{t("agent-goal.hint")}</p>
+          <p className="text-submeta text-ink-3">{t("agent-goal.hint")}</p>
         </div>
       </Dialog>
     </>

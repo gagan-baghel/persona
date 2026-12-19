@@ -213,7 +213,7 @@ func TestOnlyRingsAreRewritten(t *testing.T) {
 	}
 }
 
-func TestCardCompatItemsTouchesOnlyAssistantTextAndKeepsTheNodesSlice(t *testing.T) {
+func TestCardCompatItemsRewritesOnlyAssistantRingsAndKeepsTheNodesSlice(t *testing.T) {
 	items := []proto.Item{
 		{ID: "u", Role: "user", Kind: proto.KindText, Text: ringReply},
 		{ID: "a", Role: "assistant", Kind: proto.KindText, Text: ringReply},
@@ -393,5 +393,23 @@ func TestToolViewsGatedByClientFeatureAndPreserveNodeSlice(t *testing.T) {
 	}
 	if len(newEv.Items[0].ToolViews) != 1 || len(newEv.Items[1].Fold.ToolViews) != 1 {
 		t.Fatalf("new client did not receive tool_views: %+v", newEv.Items)
+	}
+}
+
+func TestCardCompatItemsConvertsPaseoUIForEveryClient(t *testing.T) {
+	md := "```Paseo-UI\n{\"type\":\"stat\",\"items\":[{\"label\":\"Users\",\"value\":\"12\"}]}\n```"
+	items := []proto.Item{
+		{ID: "u", Kind: proto.KindText, Role: "user", Text: md},
+		{ID: "a", Kind: proto.KindText, Role: "assistant", Text: md},
+	}
+	for _, ring := range []bool{true, false} {
+		got := cardCompatItems(i18n.En, ring, true, items)
+		if got[0].Text != md || !strings.HasPrefix(got[1].Text, "```persona-view\n") || items[1].Text != md {
+			t.Fatalf("ring %v: %+v", ring, got)
+		}
+	}
+	plain := []proto.Item{{ID: "a", Kind: proto.KindText, Role: "assistant", Text: "no cards"}}
+	if got := cardCompatItems(i18n.En, true, true, plain); &got[0] != &plain[0] {
+		t.Fatal("a reply without blocks was copied")
 	}
 }

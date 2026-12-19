@@ -1,0 +1,238 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "no-model",
+      "input": {
+        "model_configured": false,
+        "launcher_installed": true,
+        "hub_online": true,
+        "push_enabled": true,
+        "channel_connected": true,
+        "work_queued": false
+      },
+      "expected": {
+        "version": 1,
+        "state": "blocked",
+        "capabilities": [
+          {
+            "id": "model",
+            "state": "blocked",
+            "code": "no_model",
+            "next": "configure_model"
+          },
+          {
+            "id": "launcher",
+            "state": "ok"
+          },
+          {
+            "id": "hub",
+            "state": "ok"
+          },
+          {
+            "id": "push",
+            "state": "ok"
+          },
+          {
+            "id": "channel",
+            "state": "ok"
+          }
+        ]
+      }
+    },
+    {
+      "name": "no-launcher",
+      "input": {
+        "model_configured": true,
+        "launcher_installed": false,
+        "hub_online": true,
+        "push_enabled": true,
+        "channel_connected": true,
+        "work_queued": false
+      },
+      "expected": {
+        "version": 1,
+        "state": "blocked",
+        "capabilities": [
+          {
+            "id": "model",
+            "state": "ok"
+          },
+          {
+            "id": "launcher",
+            "state": "blocked",
+            "code": "no_launcher",
+            "next": "install_launcher"
+          },
+          {
+            "id": "hub",
+            "state": "ok"
+          },
+          {
+            "id": "push",
+            "state": "ok"
+          },
+          {
+            "id": "channel",
+            "state": "ok"
+          }
+        ]
+      }
+    },
+    {
+      "name": "hub-offline",
+      "input": {
+        "model_configured": true,
+        "launcher_installed": true,
+        "hub_online": false,
+        "push_enabled": true,
+        "channel_connected": true,
+        "work_queued": true
+      },
+      "expected": {
+        "version": 1,
+        "state": "degraded",
+        "capabilities": [
+          {
+            "id": "model",
+            "state": "ok"
+          },
+          {
+            "id": "launcher",
+            "state": "ok"
+          },
+          {
+            "id": "hub",
+            "state": "degraded",
+            "code": "hub_offline",
+            "next": "reconnect_hub",
+            "queued": true
+          },
+          {
+            "id": "push",
+            "state": "ok"
+          },
+          {
+            "id": "channel",
+            "state": "ok"
+          }
+        ]
+      }
+    },
+    {
+      "name": "no-push",
+      "input": {
+        "model_configured": true,
+        "launcher_installed": true,
+        "hub_online": true,
+        "push_enabled": false,
+        "channel_connected": true,
+        "work_queued": false
+      },
+      "expected": {
+        "version": 1,
+        "state": "degraded",
+        "capabilities": [
+          {
+            "id": "model",
+            "state": "ok"
+          },
+          {
+            "id": "launcher",
+            "state": "ok"
+          },
+          {
+            "id": "hub",
+            "state": "ok"
+          },
+          {
+            "id": "push",
+            "state": "degraded",
+            "code": "push_disabled",
+            "next": "enable_push"
+          },
+          {
+            "id": "channel",
+            "state": "ok"
+          }
+        ]
+      }
+    },
+    {
+      "name": "no-channel",
+      "input": {
+        "model_configured": true,
+        "launcher_installed": true,
+        "hub_online": true,
+        "push_enabled": true,
+        "channel_connected": false,
+        "work_queued": false
+      },
+      "expected": {
+        "version": 1,
+        "state": "degraded",
+        "capabilities": [
+          {
+            "id": "model",
+            "state": "ok"
+          },
+          {
+            "id": "launcher",
+            "state": "ok"
+          },
+          {
+            "id": "hub",
+            "state": "ok"
+          },
+          {
+            "id": "push",
+            "state": "ok"
+          },
+          {
+            "id": "channel",
+            "state": "degraded",
+            "code": "no_channel",
+            "next": "connect_channel"
+          }
+        ]
+      }
+    },
+    {
+      "name": "all-healthy",
+      "input": {
+        "model_configured": true,
+        "launcher_installed": true,
+        "hub_online": true,
+        "push_enabled": true,
+        "channel_connected": true,
+        "work_queued": false
+      },
+      "expected": {
+        "version": 1,
+        "state": "ok",
+        "capabilities": [
+          {
+            "id": "model",
+            "state": "ok"
+          },
+          {
+            "id": "launcher",
+            "state": "ok"
+          },
+          {
+            "id": "hub",
+            "state": "ok"
+          },
+          {
+            "id": "push",
+            "state": "ok"
+          },
+          {
+            "id": "channel",
+            "state": "ok"
+          }
+        ]
+      }
+    }
+  ]
+}

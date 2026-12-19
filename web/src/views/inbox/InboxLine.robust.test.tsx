@@ -5,21 +5,30 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { InboxItem, InboxTree } from "../../lib/inbox";
+import { needInboxPage, resetInboxForTests, type InboxItem, type InboxTree } from "../../lib/inbox";
+import { t } from "../../i18n";
+import type { Todo } from "../../lib/todos";
 
-const holder = vi.hoisted(() => ({ items: [] as unknown[], requests: [] as { path: string; init?: { method?: string; json?: unknown; headers?: Record<string, string> } }[] }));
+const holder = vi.hoisted(() => ({
+  items: [] as unknown[],
+  fill: null as Promise<unknown> | null,
+  requests: [] as { path: string; init?: { method?: string; json?: unknown; headers?: Record<string, string> } }[],
+  tree: undefined as InboxTree | undefined,
+  todo: undefined as Todo | undefined,
+}));
 
 vi.mock("../../lib/api", async (orig) => ({
   ...(await orig<typeof import("../../lib/api")>()),
   api: (path: string, init?: { method?: string; json?: unknown; headers?: Record<string, string> }) => {
     holder.requests.push({ path, init });
+    if (path.startsWith("/inbox?")) {
+      if (path.includes("first=50")) return Promise.resolve({ partial: true, items: holder.items, cursor: "preview" });
+      return holder.fill ?? Promise.resolve({ items: holder.items });
+    }
+    if (path === "/todos/closed-21") return Promise.resolve({ todo: holder.todo });
     // a tree answer without `ancestors` / `children`: what a page's fake hub gives
-    return Promise.resolve({});
+    return Promise.resolve(path === "/inbox/tree/inbox/self" ? holder.tree ?? {} : {});
   },
-}));
-vi.mock("../../lib/inbox", async (orig) => ({
-  ...(await orig<typeof import("../../lib/inbox")>()),
-  useInbox: <T,>(select: (s: { items: unknown[] }) => T) => select({ items: holder.items }),
 }));
 vi.mock("../../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
 
@@ -40,8 +49,12 @@ const flush = async () => {
 };
 
 beforeEach(() => {
+  resetInboxForTests();
+  holder.fill = null;
   holder.items = [];
   holder.requests = [];
+  holder.tree = undefined;
+  holder.todo = undefined;
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -57,6 +70,17 @@ describe("收件箱：线索对树的形状", () => {
     await flush();
     expect(holder.requests.some((r) => r.path === "/inbox/tree/inbox/self")).toBe(true);
     expect(host.querySelector("[data-inbox-line]")).toBeNull();
+  });
+
+  it("names an older closed to-do in the trail using its detail", async () => {
+    holder.tree = { node: { kind: "inbox", id: self.id }, item: self, ancestors: [{ kind: "todo", id: "closed-21" }], children: [] };
+    holder.todo = { id: "closed-21", title: "Older completed task", created_at: "", updated_at: "", done_at: "2026-01-01T00:00:00Z" };
+    await act(async () => root.render(<InboxLine item={self} />));
+    await flush();
+
+    expect(holder.requests.filter((r) => r.path.startsWith("/todos")).map(({ path, init }) => [path, init?.headers]))
+      .toEqual([["/todos/closed-21", { "X-Persona-Manager": "m-1" }]]);
+    expect(host.querySelector("[data-inbox-line]")?.textContent).toContain(holder.todo.title);
   });
 });
 
@@ -83,6 +107,41 @@ describe("收件箱：是同一件事…", () => {
   it("offers this manager's open items but not itself or its children", async () => {
     await show();
     expect(rows()).toHaveLength(0);
+  });
+
+  it("does not claim an empty result while filling the preview and offers Retry if it fails", async () => {
+    let fail!: () => void;
+    holder.fill = new Promise((_, reject) => { fail = () => reject(new TypeError("Failed to fetch")); });
+    holder.items = [self];
+    needInboxPage();
+    act(() => root.render(<InboxSameMatter open item={self} tree={tree} onClose={() => {}} />));
+    await flush();
+    expect(document.body.textContent).not.toContain(t("inbox-inboxline.empty"));
+    await act(async () => fail());
+    await flush();
+    expect(document.body.textContent).not.toContain(t("inbox-inboxline.empty"));
+    const retry = [...document.body.querySelectorAll("button")].find((button) => button.textContent?.trim() === t("inbox-inboxlist.retry"));
+    expect(retry).toBeDefined();
+    holder.fill = Promise.resolve({ delta: true, items: [item("a", "发布准备", { manager: "m-1" })] });
+    await act(async () => retry!.click());
+    await flush();
+    expect(rows().map((r) => r.dataset.sameMatter)).toEqual(["a"]);
+    expect(holder.requests.filter((r) => r.path.includes("since=preview"))).toHaveLength(2);
+  });
+
+  it("does not offer a possible descendant until the full list resolves its parent chain", async () => {
+    let fill!: () => void;
+    const child = item("mid", "下级", { manager: "m-1", parent: { kind: "inbox", id: "self" } });
+    holder.fill = new Promise((resolve) => { fill = () => resolve({ delta: true, items: [child] }); });
+    holder.items = [self, item("nested", "下级的下级", { manager: "m-1", parent: { kind: "inbox", id: "mid" } })];
+    needInboxPage();
+    act(() => root.render(<InboxSameMatter open item={self} tree={tree} onClose={() => {}} />));
+    await flush();
+    expect(rows()).toHaveLength(0);
+    await act(async () => fill());
+    await flush();
+    expect(rows()).toHaveLength(0);
+    expect(document.body.textContent).toContain(t("inbox-inboxline.empty"));
   });
 
   it("filters as the user types, by title", async () => {

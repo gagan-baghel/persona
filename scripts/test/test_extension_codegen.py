@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -109,6 +110,16 @@ class ExtensionCodegenTests(unittest.TestCase):
         self.assertIn("[]requiredJSONNative", go)
         self.assertNotIn("var fields map[string]json.RawMessage", go)
 
+    def test_optional_json_null_stays_distinct_from_absence(self):
+        definitions = self.definitions({
+            "Value": {"oneOf": [{"type": "null"}, {"type": "string"}],
+                      "x-untagged": True, "x-json-value": True},
+            "Reply": {"type": "object", "properties": {"data": {"$ref": "#/$defs/Value"}}},
+        })
+        go = GEN.gofmt(GEN.gen_go(definitions))
+        self.assertIn("type Value = json.RawMessage", go)
+        self.assertIn('Data Value `json:"data,omitempty"`', go)
+
     def test_typed_json_dependencies_respect_application_boundary(self):
         definitions = self.definitions({
             "Private": {"type": "object", "properties": {"value": {"type": "string"}}},
@@ -167,6 +178,33 @@ class ExtensionCodegenTests(unittest.TestCase):
                     "type": "object", "additionalProperties": True,
                     "properties": {name: {"type": "string"}},
                 }})
+
+
+    def test_extension_notification_category_keeps_legacy_positional_order(self):
+        # Round-1 finding on PR #22981: adding optional category between extension and ui reordered the generated
+        # Kotlin constructor to (String, ExtensionNotificationCategoryID?, String?, String?, List?), so existing
+        # positional callers stopped compiling (Kotlin does not convert String to the value class). The schema keeps
+        # category after actions; every generator then preserves the historical (extension, ui, state, actions)
+        # positional prefix and appends the new optional field last.
+        defs = GEN.load()
+        notification = defs["ExtensionNotification"]
+        self.assertEqual(
+            [field.name for field in notification.fields],
+            ["extension", "ui", "state", "actions", "category"],
+        )
+        kotlin = GEN.gen_kotlin(GEN.for_apps(defs))
+        match = re.search(r"data class ExtensionNotification\((.*?)\n\)", kotlin, re.S)
+        self.assertIsNotNone(match, "generated ExtensionNotification data class not found")
+        self.assertEqual(
+            re.findall(r"val (\w+):", match.group(1)),
+            ["extension", "ui", "state", "actions", "category"],
+        )
+        swift = GEN.gen_swift(GEN.for_apps(defs))
+        self.assertRegex(
+            swift,
+            r"public init\(`extension`: String = \"\", ui: String\? = nil, state: String\? = nil, "
+            r"actions: \[ExtensionNotifyAction\]\? = nil, category: ExtensionNotificationCategoryID\? = nil\)",
+        )
 
 
 if __name__ == "__main__":

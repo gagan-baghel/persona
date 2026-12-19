@@ -214,10 +214,18 @@ func TestPushGradingEffectiveMatchesLegacyDefaults(t *testing.T) {
 			t.Fatalf("expected disabled effective config: eff=%+v base=%+v", effCfg, baseCfg)
 		}
 		fragment := assistantwire.Attention{Mode: assistantwire.AttentionFragment, Until: now.Add(time.Hour)}
+		// Unrequested main-conv notify_user stays P1 (held as fragment batch, never downgraded to P2 silent by disabled base/layer).
 		mainPolicy := pushPolicy{kind: assistantwire.NotifyPush, level: assistantwire.LevelP1, derivedLevel: true, asked: true, mainConv: true, manager: assistantwire.AssistantID}
 		eval := evaluatePushGradingDecision(now, effCfg, baseCfg, fragment, nil, mainPolicy)
-		if !eval.Allow || eval.EffectiveLevel != assistantwire.LevelP0 {
-			t.Fatalf("disabled layer muted main conversation during fragment mode: %+v", eval)
+		if eval.Allow || eval.EffectiveLevel != assistantwire.LevelP1 || eval.Reason != assistantwire.AttentionReasonFragmentBatch {
+			t.Fatalf("unrequested main conversation under fragment mode: %+v, want fragment_batch P1", eval)
+		}
+		// Subscribed main-conv notify_user promotes to P0 (never silenced to P2 by disabled base/layer).
+		subMain := mainPolicy
+		subMain.gateClass = assistantwire.PushGateSubscribed
+		evalSub := evaluatePushGradingDecision(now, effCfg, baseCfg, fragment, nil, subMain)
+		if !evalSub.Allow || evalSub.EffectiveLevel != assistantwire.LevelP0 {
+			t.Fatalf("disabled layer muted subscribed main conversation during fragment mode: %+v", evalSub)
 		}
 		explicitP0 := pushPolicy{kind: assistantwire.NotifyPush, level: assistantwire.LevelP0, asked: true, manager: assistantwire.AssistantID}
 		eval2 := evaluatePushGradingDecision(now, effCfg, baseCfg, fragment, nil, explicitP0)

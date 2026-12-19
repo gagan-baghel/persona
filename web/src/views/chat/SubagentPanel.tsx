@@ -10,7 +10,7 @@ import { useBackgroundChat, type BackgroundChat } from "../../lib/background-pan
 import { sessionCan, sessionTitle } from "../../lib/format";
 import { openFromPage } from "../../lib/handoff";
 import { stopMessageFeedback } from "../../lib/message-send";
-import { useSidePanelBack } from "../../lib/panel";
+import { useSidePanelBack, useSidePanelHeader } from "../../lib/panel";
 import { getSession, useStore } from "../../lib/store";
 import { splitSubagentLink } from "../../lib/subagent-link";
 import { supervisorHeld } from "../../lib/supervisor-held";
@@ -22,7 +22,8 @@ import { AgentMark } from "../../ui/AgentMark";
 import { Button, IconButton, Menu, toast, useMenu, type MenuItem } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
-import { ChatView } from "./ChatView";
+import { ChatView } from "../shell/chat/ChatView";
+import { SwarmBoardSlot, SwarmHeaderOwnerContext } from "./SwarmBoardSlot";
 import { openExpanded } from "./expanded";
 import {
   embeddedSubagentStatus,
@@ -279,6 +280,7 @@ function SubagentPanelView({
   onNotify,
   renderChat,
 }: SubagentPanelViewProps) {
+  const { expandButton } = useSidePanelHeader();
   const more = useMenu();
 
   const embeddedMeta = parsed
@@ -412,88 +414,87 @@ function SubagentPanelView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-subagent-panel={`${mid}/${sid}`}>
-      <header className="flex shrink-0 flex-col gap-1.5 border-b border-line px-3 py-2">
-        <div className="flex min-w-0 items-center gap-1.5">
-          {from === "overview" ? (
-            <button
-              type="button"
-              data-subagent-back
-              onClick={onClose}
-              className="touch-hit -ml-1.5 inline-flex shrink-0 items-center gap-0.5 rounded-control px-1.5 py-1 text-xs font-medium whitespace-nowrap text-ink-2 hover:bg-hover hover:text-ink"
-            >
-              <Icon name="chevronLeft" size={14} />
-              <span>{t("chat-chatview.session_overview")}</span>
-            </button>
-          ) : contextBack ? (
-            <IconButton icon="arrowLeft" label={t("sidepanel.back")} onClick={contextBack} />
-          ) : null}
-          <span className="min-w-0 flex-1" />
-          {canStop && (
-            <Button
-              tone="danger"
-              size="sm"
-              icon="square"
-              busy={stopping}
-              onClick={() => void stopSubagent()}
-              className="whitespace-nowrap"
-            >
-              {t("chat-sessionoverview.stop")}
-            </Button>
-          )}
-          {menuItems.length > 0 && (
-            <IconButton
-              icon="more"
-              label={t("chat-chatview.more_actions")}
-              onClick={more.open}
-              active={Boolean(more.anchor)}
-            />
-          )}
-          {more.anchor && menuItems.length > 0 && <Menu anchor={more.anchor} onClose={more.close} align="right" items={menuItems} />}
-          <IconButton icon="x" label={t("sidepanel.close")} onClick={onClose} />
-        </div>
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-field text-ink-2">
-            <AgentMark agent={agent.agent} label={agent.label} size={13} decorative />
-          </span>
-          <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-ink" title={title}>
-            {title}
-          </h2>
-          {provenance && (
-            <span
-              data-subagent-provenance
-              title={provenance}
-              className="inline-flex max-w-36 shrink-0 items-center truncate rounded-full bg-field px-1.5 py-0.5 text-submeta whitespace-nowrap text-ink-3"
-            >
-              {provenance}
-            </span>
-          )}
-          <span
-            data-subagent-panel-status={status}
-            className="flex shrink-0 items-center gap-1 text-xs whitespace-nowrap"
+      <header className="@container flex h-14 shrink-0 items-center gap-1.5 border-b border-line px-3 sm:px-4">
+        {from === "overview" ? (
+          <button
+            type="button"
+            data-subagent-back
+            title={t("chat-chatview.session_overview")}
+            onClick={onClose}
+            className="touch-hit inline-flex size-7 shrink-0 items-center justify-center rounded-control text-ink-2 hover:bg-hover hover:text-ink"
           >
-            {status === "needs_you" ? (
-              <>
-                <StatusMark state="needs_you" size="sm" label={false} />
-                <span className="font-medium text-attention">{t("chat-sessionoverview.status_needs_you")}</span>
-              </>
-            ) : status === "running" ? (
-              <>
-                <StatusMark state="working" size="sm" label={false} />
-                <span className="text-ink-2">{t("chat-subagentcard.status_running")}</span>
-              </>
-            ) : status === "failed" ? (
-              <span className="font-medium text-red">{t("chat-sessionoverview.status_failed")}</span>
-            ) : (
-              <span className="text-ink-3">{t("chat-sessionoverview.ended")}</span>
-            )}
-          </span>
-        </div>
+            <Icon name="chevronLeft" size={14} />
+            <span className="sr-only">{t("chat-chatview.session_overview")}</span>
+          </button>
+        ) : contextBack ? (
+          <IconButton icon="arrowLeft" label={t("sidepanel.back")} onClick={contextBack} />
+        ) : null}
+        <span title={provenance} className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-field text-ink-2">
+          <AgentMark agent={agent.agent} label={agent.label} size={13} decorative />
+          {provenance && <span data-subagent-provenance className="sr-only">{provenance}</span>}
+        </span>
+        <h2 className="min-w-0 flex-1 truncate text-sm font-medium text-ink" title={provenance ? `${title} · ${provenance}` : title}>
+          {title}
+        </h2>
+        <span
+          data-subagent-panel-status={status}
+          className="flex shrink-0 items-center gap-1 text-xs whitespace-nowrap"
+        >
+          {status === "needs_you" ? (
+            <>
+              <StatusMark state="needs_you" size="sm" label={false} />
+              <span className="font-medium text-status-needs-ink">{t("chat-sessionoverview.status_needs_you")}</span>
+            </>
+          ) : status === "running" ? (
+            <>
+              <StatusMark state="working" size="sm" label={false} />
+              <span className="text-ink-2">{t("chat-subagentcard.status_running")}</span>
+            </>
+          ) : status === "failed" ? (
+            <span className="font-medium text-red">{t("chat-sessionoverview.status_failed")}</span>
+          ) : (
+            <span className="text-ink-3">{t("chat-sessionoverview.ended")}</span>
+          )}
+        </span>
+        <SwarmBoardSlot
+          mid={mid}
+          sid={sid}
+          session={child}
+          working={status === "running"}
+          variant="header"
+        />
+        {canStop && (
+          <Button
+            tone="danger"
+            size="sm"
+            icon="square"
+            busy={stopping}
+            onClick={() => void stopSubagent()}
+            title={t("chat-sessionoverview.stop")}
+            className="@max-[400px]:size-7 @max-[400px]:gap-0 @max-[400px]:px-0"
+          >
+            <span className="@max-[400px]:sr-only">{t("chat-sessionoverview.stop")}</span>
+          </Button>
+        )}
+        {menuItems.length > 0 && (
+          <IconButton
+            icon="more"
+            label={t("chat-chatview.more_actions")}
+            onClick={more.open}
+            active={Boolean(more.anchor)}
+          />
+        )}
+        {more.anchor && menuItems.length > 0 && <Menu anchor={more.anchor} onClose={more.close} align="right" items={menuItems} />}
+        {expandButton}
+        <IconButton icon="x" label={t("sidepanel.close")} onClick={onClose} />
       </header>
       <div className="flex min-h-0 flex-1 flex-col">
         {renderChat ? (
           renderChat({ mid, sid, embedded: true })
         ) : (
-          <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} embedded />
+          <SwarmHeaderOwnerContext.Provider value={true}>
+            <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} embedded embeddedPanel="subagent" />
+          </SwarmHeaderOwnerContext.Provider>
         )}
       </div>
     </div>

@@ -12,11 +12,13 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/settingshape"
 )
 
 // A rule after the same answer three times (#4929, docs/assistant/unified-entry.md "A rule after the same answer
@@ -164,7 +166,7 @@ var (
 func ruleAction(question, choice string) (action string, yes, ok bool) {
 	question = strings.TrimSpace(question)
 	choice = strings.ToLower(strings.TrimSpace(ruleRecommendedSuffix.ReplaceAllString(strings.TrimSpace(choice), "")))
-	if m := standingRequest.FindStringSubmatch(question); len(m) > 0 {
+	if m := cardpolicy.StandingRequestSubmatch(question); len(m) > 0 {
 		action = ruleActionNames[strings.ToLower(m[1])]
 		switch {
 		case !slices.Contains(ruleActions, action):
@@ -203,10 +205,9 @@ func (s *Service) ruleEvidence() ruleEvidenceStore {
 	return st
 }
 
-// ruleStartable: Start on a plan with t in it is an answer about t's kind: a task of its own that changes files. A
-// read-only task never waits for Start, and a task leader's worker is started by its leader.
+// ruleStartable identifies file-changing work that can contribute to a reusable start rule.
 func ruleStartable(t PlanTask) bool {
-	return !t.Readonly && t.Parent == "" && t.Machine != "" && t.Cwd != ""
+	return !t.Readonly && !t.Skipped && t.Parent == "" && t.Machine != "" && t.Cwd != "" && t.OwnerStep != ownerStepIrreversible
 }
 
 // rulePlanRuns counts, per kind (trustKey), the plans (oldest first) the owner started in a row up to the latest; a
@@ -347,7 +348,7 @@ func ruleMessageSendRuns(events []db.WorkEvent) map[string]*ruleMessageSendRun {
 // since a grant's quote is read to later agents as what the owner said.
 func ruleQuote(question, choice string) string {
 	question, choice = strings.TrimSpace(question), clip(oneLine(choice), 120)
-	if standingRequest.MatchString(question) {
+	if len(cardpolicy.StandingRequestSubmatch(question)) > 0 {
 		return clip(oneLine(question), 300) + " → " + choice
 	}
 	return choice
@@ -449,14 +450,14 @@ func (s *Service) ruleCandidates(ctx context.Context, fresh bool) (map[string]*r
 	if err != nil {
 		return nil, err
 	}
-	var book ruleSuggestBook
+	var book settingshape.Preserving[ruleSuggestBook]
 	if st := s.store(); st != nil && len(out) > 0 {
 		if _, err := st.Setting(ctx, ruleSuggestKey, &book); err != nil {
 			return nil, err
 		}
 	}
 	for id, c := range out {
-		if at, ok := book.NotNow[id]; ok && now.Sub(at) < ruleQuietFor {
+		if at, ok := book.Value().NotNow[id]; ok && now.Sub(at) < ruleQuietFor {
 			c.quiet = true
 		}
 	}
@@ -525,7 +526,9 @@ func (s *Service) ruleCount(ctx context.Context, now time.Time) (map[string]*rul
 		if err := s.ensureTodosLoaded(ctx); err != nil {
 			return nil, err
 		}
-		seen := map[string]*TaskPlan{}
+		// Read the decisions' plans in one batch before the run, so this 30-second recompute makes no per-to-do plan
+		// query. ruleTodoScope still loads on its own when a plan is missing or a caller did not pre-warm its map.
+		seen := s.rulePlansForDecisions(ctx, decisions)
 		runs, recommended := ruleDecisionRuns(decisions, ruleEscalations(events), ruleOwnerDecisions(events), func(todo string) (string, string, bool) {
 			t, found := s.todoNow(todo)
 			if !found {
@@ -573,9 +576,61 @@ func (s *Service) ruleCount(ctx context.Context, now time.Time) (map[string]*rul
 	return out, nil
 }
 
+// rulePlansForDecisions reads in one batch the plans the decisions' to-dos name, so ruleDecisionRuns' scope callback
+// finds each plan already in its map instead of loading one per to-do. Every named id is present, nil for a plan that
+// does not exist; a read failure logs and answers the empty map, and ruleTodoScope then falls back as it always has,
+// since rule suggestions must not fail on a plan read.
+func (s *Service) rulePlansForDecisions(ctx context.Context, decisions []db.TodoDecisionRow) map[string]*TaskPlan {
+	seen := map[string]*TaskPlan{}
+	ids := make([]string, 0)
+	known := map[string]bool{}
+	for _, d := range decisions {
+		t, found := s.todoNow(d.TodoID)
+		if !found || t.PlanID == "" || known[t.PlanID] {
+			continue
+		}
+		known[t.PlanID] = true
+		ids = append(ids, t.PlanID)
+	}
+	if len(ids) == 0 {
+		return seen
+	}
+	st := s.store()
+	if st == nil {
+		for _, id := range ids {
+			if p, err := s.loadPlan(ctx, id); err == nil {
+				seen[id] = p
+			}
+		}
+		s.markMissingRulePlans(ids, seen)
+		return seen
+	}
+	rows, err := st.TaskPlansByID(ctx, ids)
+	if err != nil {
+		s.logf("rule suggestions: read %d plans: %v", len(ids), err)
+		return seen
+	}
+	for _, row := range rows {
+		seen[row.ID] = planFromRow(row)
+	}
+	s.markMissingRulePlans(ids, seen)
+	return seen
+}
+
+// markMissingRulePlans records an explicit nil for each id the read did not return, so ruleTodoScope treats the plan
+// as absent instead of loading it again per to-do.
+func (s *Service) markMissingRulePlans(ids []string, seen map[string]*TaskPlan) {
+	for _, id := range ids {
+		if _, ok := seen[id]; !ok {
+			seen[id] = nil
+		}
+	}
+}
+
 // ruleTodoScope is where task t works, as a standing authorization names it: the computer and the directory its plan
 // gave it (the repository, whatever checkout its agent got), else its agent's. None for a directory no grant may name,
-// and for a space that confirms what leaves it.
+// and for a space that confirms what leaves it. The plans map is pre-warmed in batches by the rule count's callers; an
+// id it never held still loads here, so callers that pass a fresh map keep working.
 func (s *Service) ruleTodoScope(ctx context.Context, t Todo, plans map[string]*TaskPlan) (machineID, directory string, ok bool) {
 	if t.PlanID != "" {
 		p, seen := plans[t.PlanID]
@@ -661,7 +716,7 @@ func (s *Service) ruleFor(ctx context.Context, id string, l i18n.Lang) *proto.Ru
 // Start and the owner started that kind ruleSuggestAfter times. p itself is not changed (the suggestion is never kept
 // with the plan). A plan of a space that confirms what leaves it gets none: it waits for Start whatever is trusted.
 func (s *Service) planWithSuggestion(ctx context.Context, p *TaskPlan, l i18n.Lang) *TaskPlan {
-	if p == nil || p.State != planOpen {
+	if p == nil || p.State != planOpen || p.directWorkerPlan() {
 		return p
 	}
 	for _, t := range p.Tasks {
@@ -808,18 +863,19 @@ func (s *Service) ruleQuiet(ctx context.Context, id string) error {
 	}
 	s.rules.mu.Lock()
 	defer s.rules.mu.Unlock()
-	var book ruleSuggestBook
+	var book settingshape.Preserving[ruleSuggestBook]
 	if _, err := st.Setting(ctx, ruleSuggestKey, &book); err != nil {
 		return err
 	}
 	now := time.Now().UTC()
 	kept := map[string]time.Time{id: now}
-	for k, at := range book.NotNow {
+	for k, at := range book.Value().NotNow {
 		if k != id && now.Sub(at) < ruleQuietFor {
 			kept[k] = at
 		}
 	}
-	if err := st.PutSetting(ctx, ruleSuggestKey, ruleSuggestBook{NotNow: kept}); err != nil {
+	// book.With keeps the members a newer build wrote beside not_now (settingshape.Preserving).
+	if err := st.PutSetting(ctx, ruleSuggestKey, book.With(ruleSuggestBook{NotNow: kept})); err != nil {
 		return err
 	}
 	s.rules.at, s.rules.cands = time.Time{}, nil
@@ -888,6 +944,16 @@ func (s *Service) ruleGrant(ctx context.Context, c *ruleCandidate, l i18n.Lang) 
 			Conditions: ruleStandingConditions(c.action), Quote: c.quote,
 			Source: i18n.T(l, "assistant-rule_suggest.source", i18n.Args{"n": c.count}), Reversible: true}
 	}
+	var readIdentity func(machine, dir string) (proto.RepositoryIdentity, bool)
+	if c.messages == nil {
+		id, ok := readStandingIdentity(ctx, s, c.machineID, c.directory)
+		readIdentity = func(machine, dir string) (proto.RepositoryIdentity, bool) {
+			if machine == c.machineID && dir == c.directory {
+				return id, ok
+			}
+			return readStandingIdentity(ctx, s, machine, dir)
+		}
+	}
 	s.standingMu.Lock()
 	defer s.standingMu.Unlock()
 	before, err := s.standingAuthorizations(ctx)
@@ -902,7 +968,7 @@ func (s *Service) ruleGrant(ctx context.Context, c *ruleCandidate, l i18n.Lang) 
 		return StandingAuthorizations{}, errRuleSuggestionGone
 	}
 	in := StandingAuthorizations{Revision: before.Revision, Authorizations: append(slices.Clone(before.Authorizations), grant)}
-	after, err := prepareStandingChange(before, in, time.Now())
+	after, _, err := prepareStandingChangeWith(before, in, time.Now(), false, nil, readIdentity)
 	if err != nil {
 		return StandingAuthorizations{}, err
 	}
@@ -919,7 +985,7 @@ func ruleCovered(grants StandingAuthorizations, machineID, directory, action str
 // ruleMessageCovered: a standing authorization in grants already covers message scope m.
 func ruleMessageCovered(grants StandingAuthorizations, m MessageAuthorization) bool {
 	return slices.ContainsFunc(grants.Authorizations, func(g StandingAuthorization) bool {
-		return g.Messages != nil && g.ID != "" && !g.GrantedAt.IsZero() && checkStandingGrant(g) == nil &&
+		return g.Messages != nil && g.Messages.Delegation == nil && g.ID != "" && !g.GrantedAt.IsZero() && checkStandingGrant(g) == nil &&
 			g.Messages.Channel == m.Channel && g.Messages.Scenario == m.Scenario &&
 			g.Messages.Identity == m.Identity && (g.Messages.Target == "" || g.Messages.Target == m.Target)
 	})

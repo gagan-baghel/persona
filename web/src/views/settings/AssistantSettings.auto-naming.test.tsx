@@ -7,12 +7,13 @@ vi.mock("../../ui/Markdown", () => ({ Markdown: () => null }));
 vi.mock("../../lib/managers", () => ({
   useRoster: () => ({ default: "assistant", managers: [{ id: "assistant", name: "Personal" }, { id: "work", name: "Work" }] }),
   managerOrder: (r: { managers: unknown[] }) => r.managers,
+  managerOf: () => null,
 }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null }));
 vi.mock("./Skills", () => ({ SkillsGroup: () => null }));
 vi.mock("./StandingAuthorizations", () => ({ StandingAuthorizations: () => null }));
 vi.mock("./OutboundMessages", () => ({ OutboundMessages: () => null }));
-vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn() }));
+vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn(), onHubEvent: () => () => {} }));
 import { initI18n, t } from "../../i18n";
 import { chooseManager, MANAGER_HEADER, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { setToken } from "../../lib/api";

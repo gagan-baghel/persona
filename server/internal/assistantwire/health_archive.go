@@ -88,7 +88,7 @@ type HealthArchiveBatchID string
 // HealthArchiveBundleID is a HealthKit source's bundle identifier (HKSource.bundleIdentifier).
 type HealthArchiveBundleID string
 
-// HealthArchiveProductType is HKSourceRevision.productType (Watch7,1, iPhone17,1).
+// HealthArchiveProductType is HKSourceRevision.productType (Watch0,0, iPhone00,0).
 type HealthArchiveProductType string
 
 // HealthArchiveAnchor is the phone's opaque HKQueryAnchor after a batch, kept for the status page only.

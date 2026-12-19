@@ -109,12 +109,12 @@ struct ExtensionEntryListsTests {
 
             let configPuts = hub.sent("PUT", "\(root)/example-entries/-/config")
             #expect(configPuts.count == 2)
-            #expect(configPuts[0].query == ["entry_lists": "1"])
-            #expect(configPuts[1].query == ["entry_lists": "1", "preserve_entries": "1"])
+            #expect(configPuts[0].query == ["entry_lists": "1", "object_lists": "1"])
+            #expect(configPuts[1].query == ["entry_lists": "1", "object_lists": "1", "preserve_entries": "1"])
 
             // Verify URL formatting puts both query parameters cleanly in canonical order.
             let built = client.url(client.extensionPath("/example-entries/-/config"), query: APIClient.preserveEntriesQuery)
-            #expect(built.query == "entry_lists=1&preserve_entries=1")
+            #expect(built.query == "entry_lists=1&object_lists=1&preserve_entries=1")
         }
     }
 

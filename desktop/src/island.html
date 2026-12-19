@@ -8,11 +8,15 @@
 </head>
 <body>
   <!-- The island at the MacBook notch (#7669): the most urgent category on the left, the next on the right, the notch
-       between them; the list of rows while the pointer is over it. The shell sends what to draw (island-preload.cts). -->
+       between them; the list of rows while the pointer is over it. A call, a call ringing or a meeting recording takes
+       the left side and the list's first rows, with their buttons (#21418). The shell sends what to draw
+       (island-preload.cts). -->
   <svg class="symbols" aria-hidden="true">
     <symbol id="needs_you" viewBox="0 0 16 16"><path d="M8 1.5c-3.6 0-6.5 2.4-6.5 5.4 0 1.7.9 3.2 2.4 4.2L3.4 14l3.1-1.8c.5.1 1 .1 1.5.1 3.6 0 6.5-2.4 6.5-5.4S11.6 1.5 8 1.5Z"/></symbol>
     <symbol id="working" viewBox="0 0 16 16"><path d="M9.2 1.3l.4 1.6c.5.2.9.4 1.3.7l1.6-.5 1.2 2-1.2 1.2c.1.5.1 1 0 1.5l1.2 1.2-1.2 2-1.6-.5c-.4.3-.8.5-1.3.7l-.4 1.6H6.8l-.4-1.6c-.5-.2-.9-.4-1.3-.7l-1.6.5-1.2-2 1.2-1.2c-.1-.5-.1-1 0-1.5L2.3 5.1l1.2-2 1.6.5c.4-.3.8-.5 1.3-.7l.4-1.6h2.4ZM8 5.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8Z"/></symbol>
     <symbol id="unread" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4.5"/></symbol>
+    <symbol id="call" viewBox="0 0 16 16"><path d="M4.6 1.6c.4-.2.9-.1 1.2.3l1.5 2.1c.3.4.3 1-.1 1.4l-.9.9c.6 1.4 1.8 2.6 3.2 3.2l.9-.9c.4-.4 1-.4 1.4-.1l2.1 1.5c.4.3.5.8.3 1.2l-.8 1.6c-.3.6-.9.9-1.5.8C6.4 13.1 2.9 9.6 2.3 4.1c-.1-.6.2-1.2.8-1.5l1.5-1Z"/></symbol>
+    <symbol id="rec" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5"/></symbol>
   </svg>
   <main id="island" role="group" data-open="no" data-notch="no">
     <div class="bar">

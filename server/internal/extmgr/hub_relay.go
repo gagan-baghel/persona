@@ -5,9 +5,11 @@ package extmgr
 // client and its proof that it came through it, and it hands them tokens it makes itself: of the scopes each was
 // granted, or of every scope for one that asked for the hub's full token the old way (hub_api, manager.json's
 // extensions). The hub checks such a token as any extension's: it asks the managers whose it is
-// (extensions.authorize), and the one that knows it is the one the extension acts as. The built-in manager is not
-// relayed yet: its extensions reach the hub on this machine as hub.json says, and the old way get the hub's own
-// token, as they always did.
+// (extensions.authorize), and the one that knows it is the one the extension acts as. The built-in manager is direct
+// only while it runs as the hub's child in the same network namespace: its extensions reach the hub there as
+// hub.json says, and the old way get the hub's own token, as they always did. A built-in manager running as a service
+// of its own or elsewhere is relayed too, because its Config.Listen is not the hub's listener and its extensions must
+// not use a hub token from a hub.json that may happen to be in its directory.
 
 import (
 	"cmp"
@@ -32,16 +34,20 @@ func (h *Manager) builtin() bool {
 	return h.opts.ManagerID == "" || h.opts.ManagerID == assistantwire.AssistantID
 }
 
-// relayed says whether this manager's extensions reach the hub through its relay, with its tokens only: every manager
-// but the built-in one for now. The built-in one becomes relayed here once it is a service of its own (no hub.json, no
-// hub token: step 3), with Options.HubURL and HubProofKey set as for any other.
-func (h *Manager) relayed() bool { return !h.builtin() }
+// relayed says whether this manager's extensions reach the hub through its relay. Every non-built-in manager is
+// relayed. The built-in one is direct only as the hub's child (HubRemote false): a service of its own, a container
+// with its own loopback, or an assistant elsewhere sets HubRemote and uses the same proof and token chain as any
+// other manager.
+func (h *Manager) relayed() bool { return !h.builtin() || h.opts.HubRemote }
 
-// hubURL is the hub's API as this manager's extensions reach it: the relay for a relayed manager, else the hub on
-// this machine.
+// hubURL is the single hub API entry handed to this manager's extensions and to the sandbox egress proxy: the relay
+// for a relayed manager, else the hub as the co-located child reaches it.
 func (ps *extensions) hubURL() (string, error) {
 	if !ps.h.relayed() {
-		return hubLocalURL(ps.h.cfg.Listen), nil
+		if ps.h.cfg == nil {
+			return "", fmt.Errorf("the hub's local listen configuration is missing")
+		}
+		return hubDirectURL(ps.h.cfg.Listen), nil
 	}
 	r := &ps.hubRelay
 	r.once.Do(func() {

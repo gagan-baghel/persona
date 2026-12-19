@@ -1,3 +1,4 @@
 {
-  "photos_as_paths_other": "画像{count}枚をコンピュータから読み込めなかったため、代わりにパスを入力欄に入れました"
+  "photos_as_paths_other": "画像{count}枚をコンピュータから読み込めなかったため、代わりにパスを入力欄に入れました",
+  "withdrawn_restored": "Claude が返信する前に中断しました。メッセージを入力欄に戻しました。"
 }

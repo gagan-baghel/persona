@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -6,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -36,55 +39,21 @@ func twoRunsChat(codex, queued bool, first, second string) *runChat {
 	return chat
 }
 
-func TestRunReplyIsTheRunsOwn(t *testing.T) {
-	for format, codex := range chatFormats() {
-		t.Run(format, func(t *testing.T) {
-			items := twoRunsChat(codex, false, "key-first", "key-second").page(t)
-			if reply, found := runReply(items, "key-first"); !found || reply != backfillReply {
-				t.Fatalf("first run: %q (found %v), want its own answer", reply, found)
-			}
-			if reply, found := runReply(items, "key-second"); !found || reply != otherReply {
-				t.Fatalf("second run: %q (found %v), want its own answer", reply, found)
-			}
-			if reply, found := runReply(items, "key-elsewhere"); found || reply != "" {
-				t.Fatalf("a run whose prompt is not on the page: %q (found %v)", reply, found)
-			}
-			if reply, found := runReply(items, ""); found || reply != "" {
-				t.Fatalf("a run with no key: %q (found %v)", reply, found)
-			}
-			chat := twoRunsChat(codex, false, "key-first", "key-second")
-			chat.user("what changed since this morning?", false)
-			chat.reply("Nothing else changed.")
-			if reply, _ := runReply(chat.page(t), "key-second"); reply != otherReply {
-				t.Fatalf("the owner's next message took over the run's reply: %q", reply)
-			}
-		})
-	}
-	t.Run("claude/queued into one turn", func(t *testing.T) {
-		items := twoRunsChat(false, true, "key-first", "key-second").page(t)
-		for _, key := range []string{"key-first", "key-second"} {
-			if reply, found := runReply(items, key); !found || reply != "" {
-				t.Fatalf("%s: %q (found %v): a turn that answered both runs is neither's", key, reply, found)
-			}
-		}
-	})
-}
-
 // sourceRun runs finishScheduledTodo for task, whose run went into its source conversation (conv1 on server, which
 // pages chat) with the prompt that hands out key, and returns the run's assessment.
-func sourceRun(t *testing.T, s *Service, f *fakeHub, task Task, key string, chat *runChat) ScheduleTodoAssessment {
+func sourceRun(t *testing.T, s *Service, f *fakeHub, task schedule.Task, key string, chat *runChat) schedule.ScheduleTodoAssessment {
 	t.Helper()
 	page := chat.page(t)
 	f.mu.Lock()
 	f.page = func(int) []proto.Item { return page }
 	f.mu.Unlock()
-	task.stateRunKey = key
-	before, _ := s.scheduledTodoSnapshot(t.Context(), task, ScheduleRun{})
-	task.todoBefore = &before
-	run := ScheduleRun{RefID: task.ID, At: time.Now().UTC(), Status: runOK, MachineID: "server", SessionID: "conv1",
-		Conversation: "source", TodoProgress: &ScheduleTodoAssessment{TodoID: task.TodoID, State: "pending"}}
-	run.ID = s.recordRun(run)
-	s.finishScheduledTodo(t.Context(), task, run)
+	task.StateRunKey = key
+	before, _ := s.scheduledTodoSnapshot(t.Context(), task, schedule.ScheduleRun{})
+	task.TodoBefore = &before
+	run := schedule.ScheduleRun{RefID: task.ID, At: time.Now().UTC(), Status: schedule.RunOK, MachineID: "server", SessionID: "conv1",
+		Conversation: "source", TodoProgress: &schedule.ScheduleTodoAssessment{TodoID: task.TodoID, State: "pending"}}
+	run.ID = s.schedule().RecordRun(run)
+	s.schedule().FinishScheduledTodo(t.Context(), task, run)
 	_, runs := scheduleState(s)
 	for _, r := range runs {
 		if r.ID == run.ID && r.TodoProgress != nil {
@@ -92,7 +61,7 @@ func sourceRun(t *testing.T, s *Service, f *fakeHub, task Task, key string, chat
 		}
 	}
 	t.Fatal("missing assessment")
-	return ScheduleTodoAssessment{}
+	return schedule.ScheduleTodoAssessment{}
 }
 
 func TestLinkedRunsInOneConversationKeepTheirOwnReasons(t *testing.T) {
@@ -101,10 +70,10 @@ func TestLinkedRunsInOneConversationKeepTheirOwnReasons(t *testing.T) {
 	putTodo(s, other)
 	backfillTask := todoProgressTask(backfill.ID)
 	backfillTask.SessionID, backfillTask.MachineID = "conv1", "server"
-	otherTask := Task{ID: "other-check", Title: "First ad check", Prompt: "Advance the validation", TodoID: other.ID,
-		Repeat: repeatInterval, EveryMinutes: 10, Enabled: true, Push: pushAsked, SessionID: "conv1", MachineID: "server"}
+	otherTask := schedule.Task{ID: "other-check", Title: "First ad check", Prompt: "Advance the validation", TodoID: other.ID,
+		Repeat: schedule.RepeatInterval, EveryMinutes: 10, Enabled: true, Push: schedule.PushAsked, SessionID: "conv1", MachineID: "server"}
 	setTasks(s, backfillTask, otherTask)
-	run := func(round int) (mine, theirs ScheduleTodoAssessment) {
+	run := func(round int) (mine, theirs schedule.ScheduleTodoAssessment) {
 		chat := twoRunsChat(false, false, "backfill-"+string(rune('0'+round)), "other-"+string(rune('0'+round)))
 		// Both watchers read the conversation after the second answer; each run takes the reply to its own prompt.
 		return sourceRun(t, s, f, backfillTask, "backfill-"+string(rune('0'+round)), chat),

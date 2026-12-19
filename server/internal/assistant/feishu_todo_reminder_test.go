@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -11,33 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
-	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// todoReminderHub is a paired fake Feishu transport with pushes on and a public web address. Every posted card gets a
-// distinct message id, so the reply route of one card can be exercised without a real Feishu request.
-func todoReminderHub(t *testing.T) (*fakeHub, *Service, *[]map[string]any) {
-	t.Helper()
-	f, posts := feishuHub("ou_a", time.Unix(100, 0))
-	f.ownModels = true // Reminder delivery does not need a model HTTP fixture.
-	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
-		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_a", PairedAt: time.Unix(100, 0), PublicURL: "https://hub.example.com",
-			Features: FeishuFeatures{Main: true, Cards: true, Pushes: true}}, nil
-	})
-	f.settings = &Settings{MachineID: "server", Main: "m1"}
-	f.setSessions("server", proto.Session{SessionID: "m1", MachineID: "server", Assistant: true},
-		proto.Session{SessionID: "health1", MachineID: "server", Assistant: true, Space: SpaceHealth})
-	n := 0
-	f.answerApp(AppFeishu, FeishuPost, func(p json.RawMessage) (any, error) {
-		var m map[string]any
-		_ = json.Unmarshal(p, &m)
-		*posts = append(*posts, m)
-		n++
-		return map[string]any{"message_id": fmt.Sprintf("om_%d", n)}, nil
-	})
-	f.answerApp(AppFeishu, FeishuReact, func(json.RawMessage) (any, error) { return map[string]any{"reaction_id": "r1"}, nil })
-	return f, newTestService(t, f), posts
-}
 
 func sendTestLarkReminder(s *Service, machine, session, title, body string, todo Todo) {
 	to := assistantwire.SessionRef{MachineID: machine, SessionID: session}

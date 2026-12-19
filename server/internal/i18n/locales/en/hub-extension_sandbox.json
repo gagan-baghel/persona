@@ -1,6 +1,6 @@
 {
-  "not_applicable": "Only extensions installed on the hub, whose program the hub runs, have a sandbox",
-  "no_database": "This hub has no database",
-  "owner_only": "An extension’s sandbox can only be changed on the hub machine (personad extension sandbox …) or in the hub’s admin page",
+  "not_applicable": "Only extensions installed on the Persona server, whose program it runs, have a sandbox",
+  "no_database": "This Persona server has no database",
+  "owner_only": "An extension’s sandbox can only be changed on the computer running the Persona server (personad extension sandbox …) or in the Persona server’s admin page",
   "start_blocked": "Extension cannot start because its sandbox is unavailable: {why}"
 }

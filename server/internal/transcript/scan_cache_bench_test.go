@@ -159,7 +159,7 @@ func BenchmarkScanLinesCached(b *testing.B) {
 
 	// Warm all 16 entries once.
 	for i := range fileCount {
-		if _, _, _, _, _, _, _, err := scanLinesCached(paths[i], handles[i], infos[i]); err != nil {
+		if _, _, _, _, _, _, _, _, err := scanLinesCached(paths[i], handles[i], infos[i]); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -168,7 +168,7 @@ func BenchmarkScanLinesCached(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			if _, _, _, _, _, _, _, err := scanLinesCached(paths[0], handles[0], infos[0]); err != nil {
+			if _, _, _, _, _, _, _, _, err := scanLinesCached(paths[0], handles[0], infos[0]); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -179,7 +179,7 @@ func BenchmarkScanLinesCached(b *testing.B) {
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
 			idx := i % fileCount
-			if _, _, _, _, _, _, _, err := scanLinesCached(paths[idx], handles[idx], infos[idx]); err != nil {
+			if _, _, _, _, _, _, _, _, err := scanLinesCached(paths[idx], handles[idx], infos[idx]); err != nil {
 				b.Fatal(err)
 			}
 		}

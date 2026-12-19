@@ -1,8 +1,5 @@
 // "Launcher quota in the sidebar": when the usage card at the bottom of the sidebar (views/UsageBars.tsx) shows, and
 // the alert level, the remaining share below which a quota needs attention (Settings › General › Basics & navigation).
-// Both live in this browser only, as the other Appearance choices do; the defaults store nothing, so an untouched
-// browser is exactly as before the settings existed. Settings writes them (lib/sidebar-usage-settings.ts, off the
-// first screen) and announces the change with a storage event, as another tab's change arrives.
 import { useSyncExternalStore } from "react";
 
 /** off: never; attention (the default): while a quota is below the alert level or pinned; always: whenever there is a
@@ -36,7 +33,11 @@ export function sidebarUsageMode(): SidebarUsageMode {
   return v === "0" ? "off" : v === "always" ? "always" : "attention";
 }
 
-export const useSidebarUsageMode = () => useSyncExternalStore(subscribe, sidebarUsageMode, (): SidebarUsageMode => "attention");
+export function useSidebarUsageMode(shown?: boolean): SidebarUsageMode {
+  const local = useSyncExternalStore(subscribe, sidebarUsageMode, (): SidebarUsageMode => "attention");
+  if (shown === undefined) return local;
+  return shown ? (local === "always" ? "always" : "attention") : "off";
+}
 
 /** A stored alert level, or the default for anything that is not a whole number in range. */
 export function parseUsageAlert(raw: string | null): number {

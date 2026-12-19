@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "task_tools_create_update_complete",
+      "input": {
+        "calls": [
+          {"tool_use_id": "toolu_1", "tool": "TaskCreate", "input": {"subject": "Reproduce the crash", "description": "In landscape", "activeForm": "Reproducing the crash"}, "result": "Task #1 created successfully: Reproduce the crash"},
+          {"tool_use_id": "toolu_2", "tool": "TaskCreate", "input": {"subject": "Fix the layout", "description": "", "activeForm": "Fixing the layout"}, "result": "Task #2 created successfully: Fix the layout"},
+          {"tool_use_id": "toolu_3", "tool": "TaskCreate", "input": {"subject": "Open a PR", "description": ""}, "result": "Task #3 created successfully: Open a PR"},
+          {"tool_use_id": "toolu_4", "tool": "TaskUpdate", "input": {"taskId": "1", "status": "in_progress"}, "result": "Updated task #1 status"},
+          {"tool_use_id": "toolu_5", "tool": "TaskUpdate", "input": {"taskId": "1", "status": "completed"}, "result": "Updated task #1 status"},
+          {"tool_use_id": "toolu_6", "tool": "TaskUpdate", "input": {"taskId": "2", "status": "in_progress", "activeForm": "Fixing the layout in landscape"}, "result": "Updated task #2 status, activeForm"}
+        ]
+      },
+      "expected": {
+        "plan_snapshots": [
+          {"items": [{"id": "task:1", "subject": "Reproduce the crash", "status": "pending", "active_form": "Reproducing the crash"}], "done": 0, "total": 1},
+          {"items": [{"id": "task:1", "subject": "Reproduce the crash", "status": "pending", "active_form": "Reproducing the crash"}, {"id": "task:2", "subject": "Fix the layout", "status": "pending", "active_form": "Fixing the layout"}], "done": 0, "total": 2},
+          {"items": [{"id": "task:1", "subject": "Reproduce the crash", "status": "pending", "active_form": "Reproducing the crash"}, {"id": "task:2", "subject": "Fix the layout", "status": "pending", "active_form": "Fixing the layout"}, {"id": "task:3", "subject": "Open a PR", "status": "pending"}], "done": 0, "total": 3},
+          {"items": [{"id": "task:1", "subject": "Reproduce the crash", "status": "in_progress", "active_form": "Reproducing the crash"}, {"id": "task:2", "subject": "Fix the layout", "status": "pending", "active_form": "Fixing the layout"}, {"id": "task:3", "subject": "Open a PR", "status": "pending"}], "done": 0, "total": 3, "current": "Reproducing the crash"},
+          {"items": [{"id": "task:1", "subject": "Reproduce the crash", "status": "completed", "active_form": "Reproducing the crash"}, {"id": "task:2", "subject": "Fix the layout", "status": "pending", "active_form": "Fixing the layout"}, {"id": "task:3", "subject": "Open a PR", "status": "pending"}], "done": 1, "total": 3},
+          {"items": [{"id": "task:1", "subject": "Reproduce the crash", "status": "completed", "active_form": "Reproducing the crash"}, {"id": "task:2", "subject": "Fix the layout", "status": "in_progress", "active_form": "Fixing the layout in landscape"}, {"id": "task:3", "subject": "Open a PR", "status": "pending"}], "done": 1, "total": 3, "current": "Fixing the layout in landscape"}
+        ]
+      }
+    },
+    {
+      "name": "failed_refused_unknown_and_unanswered_calls_change_nothing",
+      "input": {
+        "calls": [
+          {"tool_use_id": "toolu_1", "tool": "TaskCreate", "input": {"subject": "Read the log"}, "result": "Task #1 created successfully: Read the log"},
+          {"tool_use_id": "toolu_2", "tool": "TaskCreate", "input": {"subject": "Write a test"}, "result": "Task #2 created successfully: Write a test"},
+          {"tool_use_id": "toolu_3", "tool": "TaskUpdate", "input": {"taskId": "1", "status": "completed"}, "result": "<tool_use_error>InputValidationError: taskId is required</tool_use_error>", "is_error": true},
+          {"tool_use_id": "toolu_4", "tool": "TaskUpdate", "input": {"taskId": "1", "status": "completed"}, "result": "The user doesn't want to proceed with this tool use. The tool use was rejected.", "is_error": true},
+          {"tool_use_id": "toolu_5", "tool": "TaskUpdate", "input": {"taskId": "1", "status": "completed"}, "result": "{\"success\":false,\"error\":\"Task is blocked\"}"},
+          {"tool_use_id": "toolu_6", "tool": "TaskUpdate", "input": {"taskId": "9", "status": "completed"}, "result": "Task #9 not found"},
+          {"tool_use_id": "toolu_7", "tool": "TaskUpdate", "input": {"taskId": "2", "status": "completed"}, "result": null},
+          {"tool_use_id": "toolu_8", "tool": "TaskUpdate", "input": {"taskId": "1", "status": "in_progress"}, "result": "Updated task #1 status"}
+        ]
+      },
+      "expected": {
+        "plan_snapshots": [
+          {"items": [{"id": "task:1", "subject": "Read the log", "status": "pending"}], "done": 0, "total": 1},
+          {"items": [{"id": "task:1", "subject": "Read the log", "status": "pending"}, {"id": "task:2", "subject": "Write a test", "status": "pending"}], "done": 0, "total": 2},
+          null,
+          null,
+          null,
+          null,
+          null,
+          {"items": [{"id": "task:1", "subject": "Read the log", "status": "in_progress"}, {"id": "task:2", "subject": "Write a test", "status": "pending"}], "done": 0, "total": 2, "current": "Read the log"}
+        ]
+      }
+    },
+    {
+      "name": "a_deleted_task_goes",
+      "input": {
+        "calls": [
+          {"tool_use_id": "toolu_1", "tool": "TaskCreate", "input": {"subject": "Read the log"}, "result": "Task #1 created successfully: Read the log"},
+          {"tool_use_id": "toolu_2", "tool": "TaskCreate", "input": {"subject": "Write a test"}, "result": "Task #2 created successfully: Write a test"},
+          {"tool_use_id": "toolu_3", "tool": "TaskUpdate", "input": {"taskId": "1", "status": "deleted"}, "result": "Updated task #1 deleted"}
+        ]
+      },
+      "expected": {
+        "plan_snapshots": [
+          {"items": [{"id": "task:1", "subject": "Read the log", "status": "pending"}], "done": 0, "total": 1},
+          {"items": [{"id": "task:1", "subject": "Read the log", "status": "pending"}, {"id": "task:2", "subject": "Write a test", "status": "pending"}], "done": 0, "total": 2},
+          {"items": [{"id": "task:2", "subject": "Write a test", "status": "pending"}], "done": 0, "total": 1}
+        ]
+      }
+    },
+    {
+      "name": "a_task_list_in_text_replaces_the_list_and_known_tasks_keep_their_subject",
+      "input": {
+        "calls": [
+          {"tool_use_id": "toolu_1", "tool": "TaskCreate", "input": {"subject": "Reproduce the crash", "activeForm": "Reproducing the crash"}, "result": "Task #1 created successfully: Reproduce the crash"},
+          {"tool_use_id": "toolu_2", "tool": "TaskCreate", "input": {"subject": "Fix the layout"}, "result": "Task #2 created successfully: Fix the layout"},
+          {"tool_use_id": "toolu_3", "tool": "TaskCreate", "input": {"subject": "Open a PR"}, "result": "Task #3 created successfully: Open a PR"},
+          {"tool_use_id": "toolu_4", "tool": "TaskList", "input": {}, "result": "#1 [completed] Reproduce the crash\n#3 [in_progress] Open a PR (team-lead) [blocked by #1]\n#4 [pending] Write the notes (team-lead)"}
+        ]
+      },
+      "expected": {
+        "plan_snapshots": [
+          {"items": [{"id": "task:1", "subject": "Reproduce the crash", "status": "pending", "active_form": "Reproducing the crash"}], "done": 0, "total": 1},
+          {"items": [{"id": "task:1", "subject": "Reproduce the crash", "status": "pending", "active_form": "Reproducing the crash"}, {"id": "task:2", "subject": "Fix the layout", "status": "pending"}], "done": 0, "total": 2},
+          {"items": [{"id": "task:1", "subject": "Reproduce the crash", "status": "pending", "active_form": "Reproducing the crash"}, {"id": "task:2", "subject": "Fix the layout", "status": "pending"}, {"id": "task:3", "subject": "Open a PR", "status": "pending"}], "done": 0, "total": 3},
+          {"items": [{"id": "task:1", "subject": "Reproduce the crash", "status": "completed", "active_form": "Reproducing the crash"}, {"id": "task:3", "subject": "Open a PR", "status": "in_progress"}, {"id": "task:4", "subject": "Write the notes (team-lead)", "status": "pending"}], "done": 1, "total": 3, "current": "Open a PR"}
+        ]
+      }
+    },
+    {
+      "name": "a_task_list_in_json_keeps_the_status_of_an_entry_that_names_none",
+      "input": {
+        "calls": [
+          {"tool_use_id": "toolu_1", "tool": "TaskCreate", "input": {"subject": "Read the log"}, "result": "{\"task\":{\"id\":\"1\",\"subject\":\"Read the log\"}}"},
+          {"tool_use_id": "toolu_2", "tool": "TaskUpdate", "input": {"taskId": "1", "status": "in_progress"}, "result": "{\"success\":true,\"taskId\":\"1\",\"updatedFields\":[\"status\"]}"},
+          {"tool_use_id": "toolu_3", "tool": "TaskList", "input": {}, "result": "{\"tasks\":[{\"id\":\"1\",\"subject\":\"Read the log\"},{\"id\":\"2\",\"subject\":\"Write a test\"}]}"}
+        ]
+      },
+      "expected": {
+        "plan_snapshots": [
+          {"items": [{"id": "task:1", "subject": "Read the log", "status": "pending"}], "done": 0, "total": 1},
+          {"items": [{"id": "task:1", "subject": "Read the log", "status": "in_progress"}], "done": 0, "total": 1, "current": "Read the log"},
+          {"items": [{"id": "task:1", "subject": "Read the log", "status": "in_progress"}, {"id": "task:2", "subject": "Write a test", "status": "pending"}], "done": 0, "total": 2, "current": "Read the log"}
+        ]
+      }
+    },
+    {
+      "name": "a_task_list_as_a_bare_array_replaces_the_list_and_an_empty_one_clears_it",
+      "input": {
+        "calls": [
+          {"tool_use_id": "toolu_1", "tool": "TaskCreate", "input": {"subject": "Read the log"}, "result": "Task #1 created successfully: Read the log"},
+          {"tool_use_id": "toolu_2", "tool": "TaskCreate", "input": {"subject": "Write a test"}, "result": "Task #2 created successfully: Write a test"},
+          {"tool_use_id": "toolu_3", "tool": "TaskList", "input": {}, "result": "[{\"id\":\"2\",\"subject\":\"Write a test\",\"status\":\"in_progress\"}]"},
+          {"tool_use_id": "toolu_4", "tool": "TaskList", "input": {}, "result": "[]"},
+          {"tool_use_id": "toolu_5", "tool": "TaskCreate", "input": {"subject": "Ship it"}, "result": "Task #3 created successfully: Ship it"},
+          {"tool_use_id": "toolu_6", "tool": "TaskList", "input": {}, "result": "No tasks found"}
+        ]
+      },
+      "expected": {
+        "plan_snapshots": [
+          {"items": [{"id": "task:1", "subject": "Read the log", "status": "pending"}], "done": 0, "total": 1},
+          {"items": [{"id": "task:1", "subject": "Read the log", "status": "pending"}, {"id": "task:2", "subject": "Write a test", "status": "pending"}], "done": 0, "total": 2},
+          {"items": [{"id": "task:2", "subject": "Write a test", "status": "in_progress"}], "done": 0, "total": 1, "current": "Write a test"},
+          {"items": [], "done": 0, "total": 0},
+          {"items": [{"id": "task:3", "subject": "Ship it", "status": "pending"}], "done": 0, "total": 1},
+          {"items": [], "done": 0, "total": 0}
+        ]
+      }
+    },
+    {
+      "name": "todo_write_and_the_task_tools_share_one_plan",
+      "input": {
+        "calls": [
+          {"tool_use_id": "toolu_1", "tool": "TodoWrite", "input": {"todos": [{"content": "Read the log", "status": "completed", "activeForm": "Reading the log"}, {"content": "Write a test", "status": "in_progress", "activeForm": "Writing a test"}]}, "result": "Todos have been modified successfully. Ensure that you continue to use the todo list to track your progress."},
+          {"tool_use_id": "toolu_2", "tool": "TaskCreate", "input": {"subject": "Open a PR"}, "result": "Task #1 created successfully: Open a PR"},
+          {"tool_use_id": "toolu_3", "tool": "TodoWrite", "input": {"todos": [{"content": "Read the log", "status": "completed", "activeForm": "Reading the log"}, {"content": "Write a test", "status": "completed", "activeForm": "Writing a test"}, {"content": "Ask for a review", "status": "blocked", "activeForm": "Asking for a review"}]}, "result": "Todos have been modified successfully."}
+        ]
+      },
+      "expected": {
+        "plan_snapshots": [
+          {"items": [{"id": "todo:0", "subject": "Read the log", "status": "completed", "active_form": "Reading the log"}, {"id": "todo:1", "subject": "Write a test", "status": "in_progress", "active_form": "Writing a test"}], "done": 1, "total": 2, "current": "Writing a test"},
+          {"items": [{"id": "todo:0", "subject": "Read the log", "status": "completed", "active_form": "Reading the log"}, {"id": "todo:1", "subject": "Write a test", "status": "in_progress", "active_form": "Writing a test"}, {"id": "task:1", "subject": "Open a PR", "status": "pending"}], "done": 1, "total": 3, "current": "Writing a test"},
+          {"items": [{"id": "task:1", "subject": "Open a PR", "status": "pending"}, {"id": "todo:0", "subject": "Read the log", "status": "completed", "active_form": "Reading the log"}, {"id": "todo:1", "subject": "Write a test", "status": "completed", "active_form": "Writing a test"}, {"id": "todo:2", "subject": "Ask for a review", "status": "pending", "active_form": "Asking for a review"}], "done": 2, "total": 4}
+        ]
+      }
+    }
+  ]
+}

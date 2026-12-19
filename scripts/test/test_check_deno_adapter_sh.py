@@ -12,6 +12,9 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 SCRIPTS = Path(__file__).resolve().parents[1]
 ADAPTER = "server/internal/extension/denohost/adapter.mjs"
 FAKE_BUN = """#!/bin/bash
@@ -92,7 +95,7 @@ class DenoAdapterPrePushTests(unittest.TestCase):
         self.git("commit", "-q", "--no-verify", "-m", "change " + name)
 
     def regenerate(self):
-        result = self.run_command("bash", "scripts/gen/deno_adapter.sh", env=self.with_bun)
+        result = self.run_command(host_bash.bash(), "scripts/gen/deno_adapter.sh", env=self.with_bun)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def push(self, env):

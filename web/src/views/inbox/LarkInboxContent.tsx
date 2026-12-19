@@ -1,8 +1,10 @@
 import { useRef, useState } from "react";
-import { larkInboxCard } from "../../lib/lark-inbox-card";
-import { openLink } from "../../lib/links";
+import { larkInboxCard, type LarkInboxCard } from "../../lib/lark-inbox-card";
+import { clickLink, linkHref } from "../../lib/links";
 import { t } from "../../i18n";
-import { Button } from "../../ui/atoms";
+import { Button, Collapse } from "../../ui/atoms";
+import { Disclosure, DisclosureButton } from "../../ui/Disclosure";
+import { ErrorDetailsText } from "../../ui/ErrorNotice";
 import { Icon } from "../../ui/icons";
 import { Markdown } from "../../ui/Markdown";
 
@@ -37,20 +39,29 @@ export function LarkInboxContent({ text, markdown }: { text: string; markdown?: 
       <span className="min-w-0 break-words">{card.title || t("inbox-connectorthread.message_card")}</span>
     </div>
     <div className="px-3 py-3">
-      {card.request && <a href={card.request.url} onClick={(e) => { e.preventDefault(); openLink(card.request!.url, card.request!.title); }} className="mb-2 block break-words text-sm font-semibold text-accent-ink">{card.request.title}</a>}
+      {card.request && <a href={linkHref(card.request.url)} target="_blank" rel="noopener noreferrer" onClick={(e) => clickLink(e, card.request!.url, card.request!.title)} className="mb-2 block break-words text-sm font-semibold text-accent-ink">{card.request.title}</a>}
       <Description text={card.description ?? card.body} />
     </div>
-    <details className="border-t border-line text-xs text-ink-3">
-      <summary className="touch-hit flex cursor-pointer list-none items-center gap-2 px-3 py-2 focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
-        <Icon name="folder" size={13} />
-        <span className="min-w-0 flex-1 truncate">{card.repository?.title || t("inbox-connectorthread.message_card")}</span>
-        <span className="shrink-0">{t("inbox-connectorthread.message_details")}</span><Icon name="chevron" size={12} />
-      </summary>
+    <CardDetails card={card} text={text} />
+  </article>;
+}
+
+/** The card's source on a row with its Details (3.10.1): who and where under it, and the message as it came under its
+ *  own Original. */
+function CardDetails({ card, text }: { card: LarkInboxCard; text: string }) {
+  const [open, setOpen] = useState(false);
+  return <div data-lark-card-details className="border-t border-line text-xs text-ink-3">
+    <div className="flex items-center gap-2 px-3 py-1">
+      <Icon name="folder" size={13} />
+      <span className="min-w-0 flex-1 truncate">{card.repository?.title || t("inbox-connectorthread.message_card")}</span>
+      <DisclosureButton open={open} onToggle={() => setOpen((o) => !o)} className="shrink-0" />
+    </div>
+    <Collapse open={open} lazy>
       <div className="border-t border-line bg-inset px-3 py-3">
         {card.author && <p className="mb-2 text-ink-2">{t("inbox-connectorthread.author", { name: card.author })}</p>}
-        {card.repository && <a className="block break-words text-accent-ink" href={card.repository.url} onClick={(e) => { e.preventDefault(); openLink(card.repository!.url, card.repository!.title); }}>{card.repository.title}</a>}
-        <details className="mt-2"><summary className="touch-hit cursor-pointer text-accent-ink">{t("inbox-connectorthread.original_message")}</summary><pre className="mt-2 whitespace-pre-wrap break-words text-ink-2 select-text">{text}</pre></details>
+        {card.repository && <a className="block break-words text-accent-ink" href={linkHref(card.repository.url)} target="_blank" rel="noopener noreferrer" onClick={(e) => clickLink(e, card.repository!.url, card.repository!.title)}>{card.repository.title}</a>}
+        <Disclosure kind="raw" className="mt-2"><ErrorDetailsText text={text} /></Disclosure>
       </div>
-    </details>
-  </article>;
+    </Collapse>
+  </div>;
 }

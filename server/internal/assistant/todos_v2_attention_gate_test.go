@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -7,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,27 +24,28 @@ func TestTodosV2SettingsBroadcastOnlyAfterEffectiveChanges(t *testing.T) {
 	st := &memStore{}
 	const manager = "m-0c0c0c"
 	s := New(Options{ID: manager, Hub: h, Store: func() Store { return st }, Logf: testLogf(t)})
-	s.tpush.after = func(time.Duration, func()) {} // observe the settings event separately from the settled to-do event
+	s.tpush.SetAfter(func(time.Duration, func()) {}) // observe the settings event separately from the settled to-do event
 	for _, tc := range []struct {
 		body  string
 		code  int
 		event bool
 	}{
-		{`{"todos_v2":false,"expected_todos_v2":false}`, http.StatusConflict, false},
-		{`{"todos_v2":false,"expected_todos_v2":true}`, http.StatusOK, true},
+		// The retired boolean shells are accepted as ignored no-ops: 200 and no
+		// settings broadcast because no effective preference changes.
+		{`{"todos_v2":false,"expected_todos_v2":false}`, http.StatusOK, false},
+		{`{"todos_v2":false,"expected_todos_v2":true}`, http.StatusOK, false},
 		{`{"todos_v2_fold_children":true,"todos_v2_can_wait_sla_hours":48}`, http.StatusOK, false},
-		{`{"todos_v2":true,"expected_todos_v2":false}`, http.StatusOK, true},
+		{`{"todos_v2":true,"expected_todos_v2":true}`, http.StatusOK, false},
 		{`{"todos_v2_pending_review_sla_hours":12,"todos_v2_can_wait_sla_hours":72}`, http.StatusOK, true},
 		{`{"todos_v2_auto_seen":"off","todos_v2_fold_children":false}`, http.StatusOK, true},
 		{`{"todos_v2_quiet_hours":"22:00-08:00"}`, http.StatusOK, true},
 		{`{"todos_v2_digest_window_minutes":60}`, http.StatusOK, true},
 		{`{"todos_v2_digest_window_minutes":60}`, http.StatusOK, false},
 		{`{"recent_task_chats":true}`, http.StatusOK, false},
-		{`{"todos_v2":false,"expected_todos_v2":true}`, http.StatusOK, true},
 		{`{"todos_v2":true}`, http.StatusInternalServerError, false},
 	} {
 		if tc.code == http.StatusInternalServerError {
-			st.setFailPut(errors.New("settings unavailable"))
+			st.FailPuts(errors.New("settings unavailable"))
 		}
 		w := putAssistantSettingsReq(s, tc.body, true)
 		if w.Code != tc.code {
@@ -64,17 +66,6 @@ func TestTodosV2SettingsBroadcastOnlyAfterEffectiveChanges(t *testing.T) {
 			t.Errorf("PUT %s: got %d settings broadcasts, want one = %v", tc.body, events, tc.event)
 		}
 	}
-}
-
-func putAssistantSettingsReq(s *Service, body string, withTarget bool) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(http.MethodPut, "/api/v1/assistant", strings.NewReader(body))
-	r.Header.Set("Content-Type", "application/json")
-	if withTarget {
-		r.Header.Set(assistantwire.ManagerHeader, s.managerIdentity())
-	}
-	w := httptest.NewRecorder()
-	s.ServeHTTP(w, r)
-	return w
 }
 
 func TestTodosV2AttentionPrefsValidationAndPersistence(t *testing.T) {
@@ -143,7 +134,7 @@ func TestTodosV2AttentionPrefsValidationAndPersistence(t *testing.T) {
 
 	// 4. persona_settings exposure (get + set + validation + todosChanged).
 	byKey := map[string]ownSetting{}
-	for _, st := range s.ownSettings() {
+	for _, st := range s.ownSettings(t.Context()) {
 		byKey[st.Key] = st
 	}
 	for _, key := range []string{todosV2QuietHoursSettingKey, todosV2DigestWindowMinutesSettingKey} {
@@ -216,7 +207,6 @@ func TestTodosV2AttentionPushGateQuietHoursAndImmunity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Configure quiet hours 22:00-08:00 in Asia/Shanghai, with todos_v2 initially OFF.
 	off := false
 	win30 := 30
 	if _, err := s.updateSettings(ctx, func(v *Settings) error {
@@ -232,22 +222,6 @@ func TestTodosV2AttentionPushGateQuietHoursAndImmunity(t *testing.T) {
 	// 23:15 local time is inside 22:00-08:00.
 	now := time.Date(2026, 11, 26, 23, 15, 0, 0, shanghai)
 	s.setTodosV2AttentionClock(func() time.Time { return now })
-
-	// 1. todos_v2=false completely bypasses quiet hours and digest window.
-	nBypass := Notification{Kind: NotifyPush, SessionID: "s1", Level: assistantwire.LevelP1}
-	s.applyTodosV2PushAttention(ctx, &nBypass)
-	if nBypass.Level != assistantwire.LevelP1 {
-		t.Fatalf("todos_v2=false should bypass, got level=%q", nBypass.Level)
-	}
-
-	// Enable todos_v2=true.
-	on := true
-	if _, err := s.updateSettings(ctx, func(v *Settings) error {
-		v.TodosV2 = &on
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
 
 	// 2. Inside overnight quiet hours: routine P1 and unset level downgrade to LevelP2.
 	if _, err := s.pushResult(ctx, Notification{SessionID: "s1", Title: "Routine", Level: assistantwire.LevelP1}); err != nil {
@@ -380,20 +354,6 @@ func TestTodosV2AttentionDecisionGroups(t *testing.T) {
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, r)
 		return w
-	}
-
-	// 1. Gated under todos_v2=true: returns 409 Conflict when disabled.
-	if w := getGroups(); w.Code != http.StatusConflict {
-		t.Fatalf("GET /api/v1/todos/decisions/groups with todos_v2=false: status=%d body=%s, want 409", w.Code, w.Body.String())
-	}
-
-	// Enable todos_v2=true.
-	on := true
-	if _, err := s.updateSettings(ctx, func(v *Settings) error {
-		v.TodosV2 = &on
-		return nil
-	}); err != nil {
-		t.Fatal(err)
 	}
 
 	now := time.Now().UTC()

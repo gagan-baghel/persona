@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/devicelist"
+	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -42,14 +46,21 @@ func (s *Service) FeishuMessage(ctx context.Context, p FeishuMessage) error {
 	return s.larkModule().Message(ctx, p)
 }
 
-// FeishuAction is feishu.card_action: the owner pressed one of the bot's cards (the hub checked it is the owner); the
-// answer is the toast and the card to show instead. Feishu waits 3 seconds for it.
+// FeishuMenu is feishu.menu: the owner pressed an entry of the bot's menu (the module's menu.go).
+func (s *Service) FeishuMenu(ctx context.Context, p FeishuMenu) error {
+	return s.larkModule().Menu(ctx, p)
+}
+
+// FeishuAction handles feishu.card_action (owner card press; Feishu waits 3s for toast/card).
 func (s *Service) FeishuAction(ctx context.Context, p FeishuAction) (*botcard.CardResponse, error) {
 	var a botcard.CardAction
 	if err := json.Unmarshal(p.Event, &a); err != nil {
 		return nil, badRequest(err)
 	}
-	if p.VerifiedOwnerButton && a.Str("a") == "accept" && a.Context.MessageID != "" {
+	if p.VerifiedOwnerButton {
+		ctx = botcard.WithVerifiedOwnerProof(ctx)
+	}
+	if p.VerifiedOwnerButton && a.Str("a") == "accept" && a.Context.MessageID != "" && a.Str("asked_at") == "" {
 		ctx = withOwnerFindingDrop(ctx)
 	}
 	resp := s.larkModule().Action(ctx, &a, p.Action)
@@ -75,16 +86,7 @@ func (s *Service) FeishuView(ctx context.Context) FeishuView { return s.larkModu
 // feishuChannelTarget is the Feishu channel's target as the channels' page shows it.
 func (s *Service) feishuChannelTarget(ctx context.Context) channel.Target {
 	cur := s.larkModule().Route("", "")
-	t := channel.Target{Kind: channel.TargetMain}
-	switch cur.Kind {
-	case targetPersona:
-		t = channel.Target{Kind: channel.TargetConversation, MachineID: cur.MachineID, SessionID: cur.SessionID}
-		if cur.SessionID == "" {
-			t = channel.Target{Kind: channel.TargetNew}
-		}
-	case targetAgent:
-		t = channel.Target{Kind: channel.TargetAgent, MachineID: cur.MachineID, SessionID: cur.SessionID}
-	}
+	t := botcard.ChannelTargetFromChat(cur)
 	if t.Kind != channel.TargetMain {
 		t.Title = s.targetLabel(ctx, cur)
 	}
@@ -108,14 +110,7 @@ func (s *Service) updateFeishuChannel(ctx context.Context, enabled *bool, target
 		s.larkModule().ForgetStatus()
 	}
 	if target != nil {
-		t := botTarget{Kind: targetMain}
-		switch target.Kind {
-		case channel.TargetNew:
-			t = botTarget{Kind: targetPersona}
-		case channel.TargetConversation:
-			t = botTarget{Kind: targetPersona, MachineID: target.MachineID, SessionID: target.SessionID}
-		}
-		s.larkModule().SetTarget(t)
+		s.larkModule().SetTarget(botcard.ChatTargetFromChannel(*target))
 	}
 	return nil
 }
@@ -212,11 +207,14 @@ func (h larkHost) Allowed(l i18n.Lang, f FeishuFeatures, t botTarget) error {
 	return botAllowed(l, f, t)
 }
 
-func (h larkHost) StartRun(ctx context.Context, rt assistantwire.ChatResolved, t botTarget, messageID, text string, images []proto.Image, probe, reaction string, ext map[string]string) error {
+func (h larkHost) StartRun(ctx context.Context, rt assistantwire.ChatResolved, t botTarget, messageID, text string, images []proto.Image, probe, reaction string, ext map[string]string, start *proto.ExecutionSpec) error {
 	r := resolvedTarget{machine: rt.Machine, machineName: rt.MachineName, session: rt.Session, label: rt.Label, secondary: rt.Secondary,
 		main: rt.Main, isNew: rt.IsNew}
-	return h.s.startBotRun(ctx, r, t, messageID, text, images, probe, reaction, ext)
+	return h.s.startBotRun(ctx, r, t, messageID, botcard.PVactReplyTo(messageID, ext), text, images, probe, reaction, ext, start)
 }
+
+// PVactKey derives the pvact callback HMAC key from the models secret box (nil = fail closed: no buttons, presses rejected).
+func (h larkHost) PVactKey(context.Context) []byte { return h.s.models().PVactSigningKey() }
 
 func (h larkHost) Hello(ctx context.Context) Hello        { return h.s.hello(ctx) }
 func (h larkHost) AnswerLanguage(locale string) string    { return answerLanguage(locale) }
@@ -295,7 +293,7 @@ func (h larkHost) SessionLink(web, machine, session string, assistant bool) stri
 	return sessionLink(web, machine, session, assistant)
 }
 
-func (h larkHost) FeishuRuns() int                             { return len(h.s.channelRuns(channel.Feishu)) }
+func (h larkHost) FeishuRuns() int                             { return h.s.channelWaiting(channel.Feishu).Answers }
 func (h larkHost) VisiblePending() []proto.Interaction         { return h.s.visiblePendingInteractions() }
 func (h larkHost) PendingQuestion(ix proto.Interaction) string { return pendingQuestion(ix) }
 
@@ -304,37 +302,12 @@ func (h larkHost) MainChat(ctx context.Context) (string, string) {
 	return cfg.Main, cfg.mainRouteMachine()
 }
 
-// The main conversation's model, read and changed for the assistant (its launcher purpose).
-
-func (h larkHost) MainModel(ctx context.Context, machine, main string, l i18n.Lang) (string, string, string, error) {
-	params := map[string]any{}
-	if err := h.s.sendModel(withLauncherPurpose(ctx, "assistant"), machine, main, params, l); err != nil {
-		return "", "", "", err
-	}
-	launcher, _ := params["launcher"].(string)
-	current, _ := params["model"].(string)
-	effort, _ := params["effort"].(string)
-	return launcher, current, effort, nil
+func (h larkHost) SessionModelCatalog(ctx context.Context, q assistantwire.ChatModelQuery) (assistantwire.ChatModelCatalog, error) {
+	return h.s.models().SessionExecutionView(ctx, q, h.s.spaceConversationDispatch(ctx, q.Target.Space), h.s.sendModel)
 }
 
-func (h larkHost) LauncherModels(ctx context.Context, machine, launcher string) (proto.LauncherModels, error) {
-	ctx = withLauncherPurpose(ctx, "assistant")
-	listCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	res, err := h.s.askLauncherModels(listCtx, machine, launcher, false)
-	if err != nil {
-		return proto.LauncherModels{}, err
-	}
-	return h.s.withCustomModels(ctx, machine, launcher, res), nil
-}
-
-func (h larkHost) ListsModel(res proto.LauncherModels, model string) bool {
-	return listsModel(res, model)
-}
-
-func (h larkHost) PickModel(ctx context.Context, main, machine string, pick proto.ModelPick, l i18n.Lang) error {
-	_, err := h.s.pickModel(withLauncherPurpose(ctx, "assistant"), main, machine, pick, l)
-	return err
+func (h larkHost) SwitchSessionModel(ctx context.Context, q assistantwire.ChatModelSwitchReq) (assistantwire.ChatModelSwitchResult, error) {
+	return h.s.convswitch().ChatSwitch(ctx, q)
 }
 
 // ---- the cards' presses and typed answers ----
@@ -386,7 +359,7 @@ func (h larkHost) ResolveInteraction(ctx context.Context, id string, r proto.Res
 	return h.s.resolveInteraction(ctx, channel.Feishu, id, r, action)
 }
 
-func (h larkHost) ResolveInteractionAt(ctx context.Context, id string, r proto.Resolution, action string, expected *time.Time) (bool, error) {
+func (h larkHost) ResolveInteractionAt(ctx context.Context, id string, r proto.Resolution, action string, expected *time.Time) (assistantwire.InteractionResolveReceipt, error) {
 	return h.s.resolveInteractionAt(ctx, channel.Feishu, id, r, action, expected)
 }
 
@@ -404,19 +377,20 @@ func (h larkHost) ClarifyInteractionAt(ctx context.Context, id, question, client
 // text. The trusted bot RPC and companion HTTP route both use this handler.
 func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (string, string) {
 	s := h.s
-	l := s.botLang(ctx)
+	l, id, card := s.botLang(ctx), a.Str("id"), a.Context.MessageID
 	var result acceptResult
 	var err error
-	id := a.Str("id")
 	ask, hasAsk := s.askCopy(id)
-	// An individual card identifies the current round by its posted message. Carry the round through the
-	// action lock so a replacement between the message check and settlement does not inherit the press.
+	// Carry the card's round through the action lock so a later replacement cannot inherit this press.
 	cardRound := ""
 	if hasAsk {
 		cardRound = ask.AskedAt.UTC().Format(timeKeyLayout)
 	}
-	card := a.Context.MessageID
 	currentCard := hasAsk && (card == "" || card == ask.MessageID || slices.Contains(ask.Messages, card))
+	answerCtx := withOwnerDecisionAnswer(ctx)
+	if ownerFindingDropRequested(ctx) && card != "" && a.Str("asked_at") == "" {
+		answerCtx = context.WithValue(answerCtx, ownerDecisionCardKey{}, true)
+	}
 	if resp := a.Str("resp"); resp != "" { // "I can't answer this": to its supervisor, nothing taken (decision.go)
 		if currentCard {
 			result.taken, err = s.ownerCannotAnswer(ctx, id, cardRound, resp)
@@ -424,7 +398,7 @@ func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (stri
 		ask.Response = resp
 	} else if opt := a.Str("opt"); opt != "" { // an option of the decision other than the recommended one
 		if currentCard {
-			result, err = s.chooseOption(ctx, id, cardRound, opt)
+			result, err = s.chooseOption(answerCtx, id, cardRound, opt)
 		}
 		ask.Chosen = opt
 		ask.OptionTaken = result.taken && err == nil && !result.supervisorHandled // this successful click, not an ambiguous legacy choice
@@ -432,9 +406,9 @@ func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (stri
 			ask.Chosen = "" // the recommended one: taken as OK takes it
 		}
 	} else if at := a.Str("asked_at"); at != "" { // a button of a briefing card: it accepts the round it was asked in (briefing.go)
-		result, err = s.acceptReviewRound(withoutCompositeOneShot(ctx), id, at)
+		result, err = s.acceptReviewRound(withOwnerDecisionAnswer(withoutCompositeOneShot(ctx)), id, at)
 	} else {
-		result, err = s.acceptTry(ctx, id, card)
+		result, err = s.acceptTry(answerCtx, id, card)
 	}
 	if errors.Is(err, errAcceptStore) { // the asks could not be read or saved: not accepted, the button works again
 		return "error", i18n.T(l, "http-status.unavailable")
@@ -442,7 +416,7 @@ func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (stri
 	if note := inDoubtNote(l, err); note != "" { // it may be with the agent already: look before pressing again
 		return "error", note
 	}
-	if errors.Is(err, errFindingDropOwnerRequired) {
+	if errors.Is(err, errFindingDropOwnerRequired) || errors.Is(err, errAcceptDeliveryHost) || errors.Is(err, errAcceptDeliveryQuery) {
 		return "error", i18n.Localize(err, l)
 	}
 	if err != nil { // another delivery failure: not taken, nothing recorded, the button works again
@@ -459,6 +433,9 @@ func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (stri
 		return "success", acceptedNote(l, &ask)
 	}
 	if result.taken {
+		if cur, ok := s.askCopy(id); ok && cur.Answer != nil {
+			ask = cur
+		}
 		return "success", acceptedNote(l, &ask) // "verified", "got it", or the recommendation taken (conclusion.go)
 	}
 	return "info", i18n.T(l, "assistant-feishu_cards.already_handled")
@@ -476,7 +453,7 @@ func (h larkHost) LaterHandled(ctx context.Context, id string) (bool, error) {
 func (h larkHost) TabName(ctx context.Context, prompt string) string { return localTabName(prompt) }
 
 func (h larkHost) ApplyModel(ctx context.Context, kind string, params map[string]any) error {
-	return h.s.applyModel(ctx, kind, params)
+	return h.s.models().ApplyModel(ctx, kind, params)
 }
 
 func (h larkHost) StartAgent(ctx context.Context, machine string, params map[string]any) (proto.Session, error) {
@@ -485,16 +462,27 @@ func (h larkHost) StartAgent(ctx context.Context, machine string, params map[str
 
 // startChatAgent starts the coding agent the owner asked for on the Lark bot's /start card.
 func (s *Service) startChatAgent(ctx context.Context, machine string, params map[string]any) (proto.Session, error) {
-	var res struct {
-		Session proto.Session `json:"session"`
+	str := func(k string) string { v, _ := params[k].(string); return strings.TrimSpace(v) }
+	resolved, _, err := s.models().ResolveLaunch(ctx, models.LaunchResolveReq{
+		Draft: assistantwire.LaunchDraftInput{
+			Machine: machine, Workdir: str("cwd"), Host: str("host"), Preset: str("tier"),
+			Runtime: str("runtime"), Channel: str("channel"), Launcher: str("launcher"),
+			Model: str("model"), Effort: str("effort"), Speed: str("speed"),
+			Capability: str("capability"), LegacyPermissionMode: str("permission_mode"),
+		},
+		DraftFn: launchadapt.DraftFromLarkStart, EntryPoint: "agent_start", KeepLegacyDefaults: true,
+		Caller: assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+	})
+	if err != nil {
+		return proto.Session{}, err
 	}
-	err := s.call(ctx, machine, DeviceSessionStart, params, &res)
+	sess, err := s.startResolved(ctx, resolved, params, launchCustodyMeta{Origin: "lark_start"})
 	if err == nil {
 		nameFrom, _ := params["prompt"].(string)
 		requested, _ := params["tab_name"].(string)
-		s.nameAgentTabLater(agentTabNameStart(machine, res.Session, requested, nameFrom))
+		s.nameAgentTabLater(agentTabNameStart(machine, sess, requested, nameFrom))
 	}
-	return res.Session, err
+	return sess, err
 }
 
 func (h larkHost) StartChannelRun(r *channel.Run) { h.s.startChannelRun(r) }
@@ -583,7 +571,9 @@ func (h larkHost) SettleAskClaim(ctx context.Context, todoID string, ok bool) {
 	h.s.settleAskClaim(ctx, todoID, ok)
 }
 
-func (h larkHost) CloseAskTodo(ctx context.Context, todoID string) { h.s.closeAskTodo(ctx, todoID) }
+func (h larkHost) CloseAskTodo(ctx context.Context, todoID string) error {
+	return h.s.closeAskTodo(ctx, todoID)
+}
 
 func (h larkHost) TodoTitle(ctx context.Context, words string, l i18n.Lang, linkLabel bool) (string, bool) {
 	var title string
@@ -669,4 +659,23 @@ func (h larkHost) StartGroupGuest(ctx context.Context, group, text, launcher str
 // SendGroupGuest sends a later question into the conversation that already answers the group.
 func (h larkHost) SendGroupGuest(ctx context.Context, machine, session, turn, text string) error {
 	return h.s.SendGroupGuest(ctx, machine, session, turn, text)
+}
+
+func (h larkHost) HubConnected() bool { return devicelist.HubConnected(h.s.hub) }
+
+func (h larkHost) WaitHubConnected(ctx context.Context) error {
+	return devicelist.WaitHubConnected(ctx, h.s.hub)
+}
+
+func (h larkHost) AlertLarkUndelivered(ctx context.Context, chatID, threadID, messageID, space, code string) {
+	s, main := h.s, h.s.settings(ctx).Main
+	devicelist.AlertUndelivered(s.lang(ctx), main, chatID, threadID, messageID, space, code,
+		space != "" && s.trackPolicy(ctx, space).Redact, s.logf,
+		func(body string) error {
+			_, err := s.appendFeed(ctx, main, feedNotice, messageID, noticeBody{Text: body})
+			return err
+		},
+		func(title, body string) {
+			s.push(ctx, Notification{Kind: NotifyPush, Subtitle: "Persona", SessionID: main, Title: title, Body: body})
+		})
 }

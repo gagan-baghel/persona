@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"runtime"
 	"sync"
 	"time"
 
@@ -88,7 +89,8 @@ func (n *Node) findOwnService(ctx context.Context, agent string) proto.OwnServic
 		}
 		return st
 	}
-	return codexLoginStatus(ctx, st)
+	st, _ = codexLoginStatusDetail(ctx, st)
+	return st
 }
 
 // ownLauncher: the list has a launcher of agent's that the user defined (a function, an alias or a wrapper script),
@@ -109,19 +111,16 @@ func ownLauncher(list []proto.Launcher, agent string) bool {
 	return false
 }
 
-// codexLoginStatus runs `codex login status` in the login shell: exit 0 is a login (ChatGPT or API key), another
-// exit says none; no codex there is none either.
-func codexLoginStatus(ctx context.Context, st proto.OwnServiceState) proto.OwnServiceState {
-	out, _ := codexLoginStatusDetail(ctx, st)
-	return out
-}
-
-// codexLoginStatusDetail is codexLoginStatus that also reports whether the codex binary itself was absent (exit 3),
-// so launcher checks distinguish "codex installed, not logged in" from "codex not installed".
+// codexLoginStatusDetail runs `codex login status` in the login shell: exit 0 is a login (ChatGPT or API key), another
+// exit says none; no codex there (exit 3, missing) is none either, which launcher checks tell from "not logged in".
 func codexLoginStatusDetail(ctx context.Context, st proto.OwnServiceState) (out proto.OwnServiceState, missing bool) {
 	cctx, cancel := context.WithTimeout(ctx, codexLoginTimeout)
 	defer cancel()
-	cmd := loginShell(cctx, "command -v codex >/dev/null 2>&1 || exit 3; codex login status </dev/null")
+	script := "command -v codex >/dev/null 2>&1 || exit 3; codex login status </dev/null"
+	if runtime.GOOS == "windows" {
+		script = "if (-not (Get-Command codex -ErrorAction SilentlyContinue)) { exit 3 }; & 'codex' login status"
+	}
+	cmd := loginShell(cctx, script)
 	killGroupOnCancel(cmd)
 	err := cmd.Run()
 	if cctx.Err() != nil {

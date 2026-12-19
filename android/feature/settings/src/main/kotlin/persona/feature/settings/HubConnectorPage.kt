@@ -30,17 +30,20 @@ internal fun HubConnectorPage(
     /** For the source subscriptions' entry row (#2041), the default manager's only; without them it is left out. */
     extensions: persona.core.contracts.api.ExtensionManagement? = null,
     onSubscriptions: (() -> Unit)? = null,
+    externalSources: ExternalSourcesApi? = null,
+    onOpenTodo: ((String) -> Unit)? = null,
 ) {
     val owner = manager?.takeIf { it.isNotBlank() } ?: LocalManagerRoster.current?.defaultManagerId.orEmpty()
     val subscriptions = rememberSubscriptionCounts(extensions.takeIf { manager.isNullOrBlank() && onSubscriptions != null }) { it.connector == connectorId }
     key(connectors, connectorId, owner) {
-        HubConnectorDetails(connectors, connectorId, onBack, owner, subscriptions, onSubscriptions ?: {})
+        HubConnectorDetails(connectors, connectorId, onBack, owner, subscriptions, onSubscriptions ?: {}, externalSources, onOpenTodo)
     }
 }
 
 @Composable
 private fun HubConnectorDetails(connectors: ConnectorsManagement?, connectorId: String, onBack: () -> Unit, owner: String,
-                                subscriptions: Pair<Int, Int>?, onSubscriptions: () -> Unit) {
+                                subscriptions: Pair<Int, Int>?, onSubscriptions: () -> Unit,
+                                externalSources: ExternalSourcesApi? = null, onOpenTodo: ((String) -> Unit)? = null) {
     val requestManager = remember(owner) { RequestManager(owner) }
     val scope = rememberCoroutineScope { requestManager }
     val feedback = LocalAppFeedback.current
@@ -56,6 +59,10 @@ private fun HubConnectorDetails(connectors: ConnectorsManagement?, connectorId: 
     val signInState by (signIn?.state ?: idle).collectAsState()
     val github = remember(connectors, connectorId) { GitHubAuthSession(scope) { failureReasonText(it).resolve(res) } }
     val inboxHolder = remember(connectors, connectorId) { GitHubInboxHolder() }
+    val scopedExternal = remember(externalSources, owner) {
+        externalSources?.let { if (owner.isNotBlank()) it.forManager(owner) else it }
+    }
+    val externalHost = rememberEmbeddedExternalSourcesHost(api = scopedExternal, connectorId = connectorId)
 
     suspend fun fetch(quietly: Boolean) {
         if (connectors == null) {
@@ -300,6 +307,7 @@ private fun HubConnectorDetails(connectors: ConnectorsManagement?, connectorId: 
                 }
             }
             if (c.id == "github") inboxEditor?.let { gitHubInbox(it) }
+            embeddedExternalSourcesItems(externalHost, scope, onOpenTodo = onOpenTodo)
         }
         error?.let { err ->
             item("error") {
@@ -307,6 +315,8 @@ private fun HubConnectorDetails(connectors: ConnectorsManagement?, connectorId: 
             }
         }
     }
+
+    EmbeddedExternalSourcesOverlays(externalHost, onOpenTodo = onOpenTodo)
 
     if (confirmingLogout && c != null && signIn != null) {
         JDialog(

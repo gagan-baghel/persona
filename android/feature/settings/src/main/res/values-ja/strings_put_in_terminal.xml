@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_put_in_terminal">チャットのコマンドに「ターミナルへ」を表示</string>
+    <string name="settings_put_in_terminal_hint">返信のコマンドに「ターミナルへ」を付け、Enter を押すまで実行せずに貼り付けます。このデバイスのみ適用。</string>
+</resources>

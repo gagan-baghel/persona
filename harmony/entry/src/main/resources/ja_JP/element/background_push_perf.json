@@ -1,0 +1,76 @@
+{
+  "string": [
+    {
+      "name": "live_view_recording_title",
+      "value": "録音中"
+    },
+    {
+      "name": "live_view_recording_paused",
+      "value": "録音一時停止中"
+    },
+    {
+      "name": "live_view_recording_uploading",
+      "value": "録音をアップロード中"
+    },
+    {
+      "name": "live_view_recording_default_topic",
+      "value": "音声メモ"
+    },
+    {
+      "name": "live_view_recording_capsule_rec",
+      "value": "録音"
+    },
+    {
+      "name": "live_view_recording_capsule_paused",
+      "value": "一時停止"
+    },
+    {
+      "name": "live_view_recording_capsule_upload",
+      "value": "送信"
+    },
+    {
+      "name": "live_view_card_needs_badge",
+      "value": "要対応"
+    },
+    {
+      "name": "live_view_card_working_badge",
+      "value": "作業中"
+    },
+    {
+      "name": "live_view_card_unread_badge",
+      "value": "未読"
+    },
+    {
+      "name": "live_view_card_recording_badge",
+      "value": "ライブ"
+    },
+    {
+      "name": "push_remote_notification_title",
+      "value": "Persona"
+    },
+    {
+      "name": "push_remote_notification_body",
+      "value": "Persona を開いて最新の更新を確認してください。"
+    },
+    {
+      "name": "background_task_recording_title",
+      "value": "Persona がバックグラウンドで録音中"
+    },
+    {
+      "name": "background_task_voice_title",
+      "value": "Persona 音声通話中"
+    },
+    {
+      "name": "background_task_transfer_title",
+      "value": "Persona がバックグラウンドで同期中"
+    },
+    {
+      "name": "live_view_card_ability_desc",
+      "value": "Persona ライブビュー カスタム拡張カード"
+    },
+    {
+      "name": "remote_notification_ability_desc",
+      "value": "Persona リモートプッシュ通知拡張"
+    }
+  ]
+}

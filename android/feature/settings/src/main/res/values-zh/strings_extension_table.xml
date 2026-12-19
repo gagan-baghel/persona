@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_ext_table_unsorted">未排序</string>
+    <string name="settings_ext_table_ascending">按升序排列</string>
+    <string name="settings_ext_table_descending">按降序排列</string>
+</resources>

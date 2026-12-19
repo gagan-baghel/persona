@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_menu_translate">翻訳</string>
+    <string name="chat_menu_translating">翻訳中…</string>
+    <string name="chat_menu_stop_translating">翻訳を停止</string>
+    <string name="chat_menu_show_original">原文を表示</string>
+    <string name="chat_translation_failed">翻訳に失敗しました。もう一度お試しください。</string>
+    <string name="chat_translation_display">訳文の表示</string>
+    <string name="chat_translation_bilingual">原文と訳文</string>
+    <string name="chat_translation_only">訳文のみ</string>
+    <string name="chat_translation_same">この返信はすでに表示言語で書かれています。</string>
+</resources>

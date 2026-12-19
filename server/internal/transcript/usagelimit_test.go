@@ -67,6 +67,16 @@ func TestUsageLimitReset(t *testing.T) {
 		// A date already past this year is next year's.
 		{"You've hit your weekly limit · resets Jan 2, 9am (UTC)", time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC),
 			time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC), true},
+		// Leap day: rolls into a leap year, stays valid in a leap year, and never fabricates Mar 1 in a non-leap year.
+		{"You've hit your weekly limit · resets Feb 29, 4pm (UTC)", time.Date(2027, 12, 30, 10, 0, 0, 0, time.UTC),
+			time.Date(2028, 2, 29, 16, 0, 0, 0, time.UTC), true},
+		{"You've hit your weekly limit · resets Feb 29, 4pm (UTC)", time.Date(2028, 2, 28, 10, 0, 0, 0, time.UTC),
+			time.Date(2028, 2, 29, 16, 0, 0, 0, time.UTC), true},
+		{"You've hit your weekly limit · resets Feb 29, 4pm (UTC)", time.Date(2028, 3, 1, 10, 0, 0, 0, time.UTC),
+			time.Time{}, false},
+		{"You've hit your weekly limit · resets Feb 29, 2027, 4pm (UTC)", at, time.Time{}, false},
+		{"You've hit your weekly limit · resets Feb 29, 2028, 4pm (UTC)", at,
+			time.Date(2028, 2, 29, 16, 0, 0, 0, time.UTC), true},
 		// No time zone: the clock of a machine the reader may not be on.
 		{"You've hit your usage limit. Try again at 3:05 PM.", at, time.Time{}, false},
 		{"Usage limit reached · limit resets 4:20pm", at, time.Time{}, false},

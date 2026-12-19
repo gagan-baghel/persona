@@ -1,0 +1,40 @@
+{
+  "string": [
+    {
+      "name": "composer_paste_action",
+      "value": "粘贴"
+    },
+    {
+      "name": "composer_compaction_running",
+      "value": "正在压缩上下文…"
+    },
+    {
+      "name": "composer_compaction_done",
+      "value": "上下文已压缩"
+    },
+    {
+      "name": "composer_compaction_failed",
+      "value": "压缩上下文失败：{error}"
+    },
+    {
+      "name": "compaction_unknown_error",
+      "value": "未知错误"
+    },
+    {
+      "name": "codex_first_message_placeholder",
+      "value": "发给 {computer} 上的 Codex 第一条消息"
+    },
+    {
+      "name": "codex_waiting_empty_title",
+      "value": "{computer} 上的 Codex 正在等第一条消息"
+    },
+    {
+      "name": "codex_waiting_empty_hint",
+      "value": "在这里发送第一条消息，或在它的终端里输入——对话会自动接续。"
+    },
+    {
+      "name": "codex_waiting_computer_fallback",
+      "value": "这台电脑"
+    }
+  ]
+}

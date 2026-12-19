@@ -30,11 +30,11 @@ func (l *Layer) GuestToolStep(ctx context.Context, key, name string) func(bool) 
 	if r == nil || r.Turn == nil || r.Turn.State != guestStateAccepted || r.Turn.CotOff || r.Turn.Steps >= guestCotStepsMax {
 		return none
 	}
-	step := s.guestCotStep(ctx, key, name)
+	turnID, step := s.guestCotStep(ctx, key, name)
 	if step == "" {
 		return none
 	}
-	return func(failed bool) { s.guestCotResult(key, step, failed) }
+	return func(failed bool) { s.guestCotResult(key, turnID, step, failed) }
 }
 
 // guestCotCallFor bounds one agent-message call: a slow Lark must not hold a guest's tool call or reply.
@@ -42,8 +42,8 @@ const guestCotCallFor = 10 * time.Second
 
 // guestCotTurn is what the agent-message calls need of a turn, copied out under the book's lock.
 type guestCotTurn struct {
-	id, cot, msg string
-	off          bool
+	id, state, cot, msg string
+	off                 bool
 }
 
 // guestCotSnap copies key's current turn. ok is false when there is none.
@@ -55,16 +55,17 @@ func (s core) guestCotSnap(key string) (guestCotTurn, bool) {
 	if r == nil || r.Turn == nil {
 		return guestCotTurn{}, false
 	}
-	return guestCotTurn{id: r.Turn.ID, cot: r.Turn.CotID, msg: r.Turn.CotMsg, off: r.Turn.CotOff}, true
+	return guestCotTurn{id: r.Turn.ID, state: r.Turn.State, cot: r.Turn.CotID, msg: r.Turn.CotMsg, off: r.Turn.CotOff}, true
 }
 
-// guestCotUpdate changes key's turn when it is still the turn id, and saves the book. False when the turn moved on.
+// guestCotUpdate changes key's turn when it is still the active accepted turn id, and saves the book.
+// False when the turn moved on or ended.
 func (s core) guestCotUpdate(key, id string, fn func(*guestTurnRecord)) bool {
 	b := s.t.guests()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	r := b.records[key]
-	if r == nil || r.Turn == nil || r.Turn.ID != id {
+	if r == nil || r.Turn == nil || r.Turn.ID != id || r.Turn.State != guestStateAccepted {
 		return false
 	}
 	fn(r.Turn)
@@ -81,11 +82,11 @@ func (s core) guestCotCall(ctx context.Context, method string, params map[string
 
 // guestCotStep opens the agent message on the first step and appends one tool call. "" when nothing was shown. Calls
 // for one conversation are serialized by its own lock; the book's lock is taken only to read and write the record.
-func (s core) guestCotStep(ctx context.Context, key, name string) string {
+func (s core) guestCotStep(ctx context.Context, key, name string) (string, string) {
 	defer s.t.guests().cotLock(key)()
 	t, ok := s.guestCotSnap(key)
-	if !ok || t.off {
-		return ""
+	if !ok || t.state != guestStateAccepted || t.off {
+		return "", ""
 	}
 	l := s.botLang(ctx)
 	safe := botcard.GuestSafeToolName(name)
@@ -97,17 +98,17 @@ func (s core) guestCotStep(ctx context.Context, key, name string) string {
 		if err := s.guestCotCall(ctx, assistantwire.FeishuCotCreate, map[string]any{"guest": t.id}, &created); err != nil || created.CotID == "" {
 			s.logf("lark: guest %s: cot: %v", t.id, err)
 			s.guestCotUpdate(key, t.id, func(r *guestTurnRecord) { r.CotOff = true })
-			return ""
+			return "", ""
 		}
 		t.cot, t.msg = created.CotID, created.MessageID
 		if !s.guestCotUpdate(key, t.id, func(r *guestTurnRecord) { r.CotID, r.CotMsg = t.cot, t.msg }) {
 			s.guestCotClose(ctx, t) // the turn ended while the message was being made
-			return ""
+			return "", ""
 		}
 		if err := s.guestCotCall(ctx, assistantwire.FeishuCotAppend, map[string]any{"cot_id": t.cot, "message_id": t.msg,
 			"events": botcard.CotStart(guestHash(key), t.id, "p0")}, nil); err != nil {
 			s.guestCotOff(ctx, key, t)
-			return ""
+			return "", ""
 		}
 	}
 	n := 0
@@ -117,23 +118,23 @@ func (s core) guestCotStep(ctx context.Context, key, name string) string {
 			n = r.Steps
 		}
 	}) || n == 0 {
-		return ""
+		return "", ""
 	}
 	step := fmt.Sprintf("s%d", n)
 	title := i18n.T(l, "assistant-feishu.guest_cot_step", i18n.Args{"tool": safe})
 	if err := s.guestCotCall(ctx, assistantwire.FeishuCotAppend, map[string]any{"cot_id": t.cot, "message_id": t.msg,
 		"events": botcard.CotToolCall(step, "p0", safe, title, "default")}, nil); err != nil {
 		s.guestCotOff(ctx, key, t)
-		return ""
+		return "", ""
 	}
-	return step
+	return t.id, step
 }
 
 // guestCotResult appends the fixed result line of one step.
-func (s core) guestCotResult(key, step string, failed bool) {
+func (s core) guestCotResult(key, turnID, step string, failed bool) {
 	defer s.t.guests().cotLock(key)()
 	t, ok := s.guestCotSnap(key)
-	if !ok || t.cot == "" || t.off {
+	if !ok || t.id != turnID || t.state != guestStateAccepted || t.cot == "" || t.off {
 		return
 	}
 	key2 := "assistant-feishu.guest_cot_done"
@@ -148,12 +149,14 @@ func (s core) guestCotResult(key, step string, failed bool) {
 	}
 }
 
-// guestCotFinish closes the agent message: finished when the reply was posted, an error otherwise. A turn that called
-// no owner-listed tool has no agent message, and nothing is posted for it.
-func (s core) guestCotFinish(ctx context.Context, key string, ok bool) {
+// guestCotFinish closes the agent message for turn t: finished when the reply was posted, an error otherwise.
+// A turn that called no owner-listed tool has no agent message, and nothing is posted for it.
+func (s core) guestCotFinish(ctx context.Context, key string, t guestCotTurn, ok bool) {
 	defer s.t.guests().cotLock(key)()
-	t, found := s.guestCotSnap(key)
-	if !found || t.cot == "" {
+	if cur, found := s.guestCotSnap(key); found && cur.id == t.id {
+		t = cur
+	}
+	if t.cot == "" {
 		return
 	}
 	if ok {

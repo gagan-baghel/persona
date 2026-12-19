@@ -151,9 +151,12 @@ func TestSpeakStreamsTheVoice(t *testing.T) {
 	}
 }
 
-// A service that never says its reply is over: the reply ends once its audio stops for a while.
+// A service that never says its reply is over: the reply ends once its audio stops for a while, and the session is
+// closed as after a reply the service ended. Without the quiet the answer would run until speakMost and be cut there,
+// its session dropped and never closed.
 func TestSpeakEndsOnQuiet(t *testing.T) {
 	speakTunables(t, 5*time.Second, 100*time.Millisecond)
+	setVar(t, &speakMost, 3*time.Second)
 	up := newFakeUpstream(t, func(u *fakeUpstream, c *websocket.Conn, f map[string]any) {
 		switch f["type"] {
 		case "session.start":
@@ -162,15 +165,12 @@ func TestSpeakEndsOnQuiet(t *testing.T) {
 			u.send(c, audioDelta([]byte{7, 7}))
 		}
 	})
-	_, srv, logs := speakPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Key: "k"}}})
+	_, srv, _ := speakPlugin(t, Config{Providers: []Provider{{ID: "rt", URL: up.url(), Key: "k"}}})
 	res, body := speak(t, srv, "", map[string]any{"text": "好的"}) // no role: an old socket-only deployment, the hub's own
 	if res.StatusCode != http.StatusOK || !bytes.Equal(body, []byte{7, 7}) {
 		t.Fatalf("answer %d %v", res.StatusCode, body)
 	}
 	up.next("session.close")
-	if !strings.Contains(logs.String(), "done (quiet)") {
-		t.Fatalf("log: %s", logs.String())
-	}
 }
 
 // What it refuses before any session: another extension or an answer-only device, and a body it cannot read.

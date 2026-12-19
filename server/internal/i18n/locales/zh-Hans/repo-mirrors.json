@@ -1,10 +1,13 @@
 {
-  "invalid": "镜像设置无效。请先开启受管镜像再开启定时同步，同步间隔需在 15 到 1440 分钟之间。",
+  "invalid": "镜像设置无效。请选择有效的同步模式，并将同步间隔设为 15 到 1440 分钟。",
   "not_found": "未找到该仓库的镜像配置。",
   "readonly": "当前设备只能查看仓库镜像设置。",
   "store": "暂时无法读取或保存仓库镜像设置，请稍后重试。",
   "node_unavailable": "所选电脑当前离线或不可用。",
-  "unsupported": "该电脑上的 Persona Node 暂不支持受管裸镜像。",
+  "unsupported": "该电脑上的 Persona 暂不支持受管裸镜像。",
   "sync_failed": "未能在这台电脑上同步受管仓库镜像。",
-  "remove_failed": "未能在这台电脑上删除受管仓库镜像。"
+  "remove_failed": "未能在这台电脑上删除受管仓库镜像。",
+  "busy": "此仓库镜像正在使用中，请稍后重试。",
+  "workspace_sync_required": "请先同步此仓库镜像，再重试准备工作区。",
+  "workspace_manual_unsupported": "请更新这台电脑上的 Persona Link，以便在此工作区使用仅手动同步的镜像。"
 }

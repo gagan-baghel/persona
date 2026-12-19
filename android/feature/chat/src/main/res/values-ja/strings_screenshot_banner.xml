@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Chat screenshot brand banner (#9578, #10175). -->
+    <string name="chat_screenshot_banner_preparing">バナー付き画像を作成中…</string>
+    <string name="chat_screenshot_banner_ready">バナー付きスクショの準備完了</string>
+    <string name="chat_screenshot_banner_share">共有</string>
+    <string name="chat_screenshot_banner_save">保存</string>
+    <string name="chat_screenshot_banner_close">閉じる</string>
+    <string name="chat_screenshot_banner_saved">写真に保存しました</string>
+    <string name="chat_screenshot_banner_save_failed">スクリーンショットを保存できませんでした</string>
+    <string name="chat_screenshot_banner_share_failed">スクリーンショットを共有できませんでした</string>
+    <string name="chat_screenshot_banner_render_failed">バナー付き画像を作成できませんでした</string>
+    <string name="chat_screenshot_banner_preview_desc">バナー付きスクショのプレビュー</string>
+</resources>

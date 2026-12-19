@@ -42,7 +42,13 @@ final class InboxSectionBarUITests: XCTestCase {
         XCTAssertTrue(row(Self.needsYou).waitForExistence(timeout: 15), "no Needs You row:\n\(app.debugDescription)")
         XCTAssertFalse(row(Self.fyi).exists, "an FYI row on Needs You")
         XCTAssertTrue(app.buttons["inbox.grouping"].firstMatch.exists, "no grouping at the bar's end")
-        XCTAssertFalse(app.segmentedControls.firstMatch.exists, "the old grouping row is still there")
+        // The title spot's Inbox / History switch (`inbox.views`, #23035) is a segmented control too (BeautifulUI draws its
+        // own); the old grouping row was the page's only other one.
+        if !UITestStyle.isBeautiful {
+            XCTAssertTrue(app.segmentedControls["inbox.views"].exists, "no Inbox / History switch:\n\(app.debugDescription)")
+        }
+        XCTAssertFalse(app.segmentedControls.matching(NSPredicate(format: "identifier != %@", "inbox.views")).firstMatch.exists,
+                       "the old grouping row is still there")
         XCTAssertFalse(app.buttons["inbox.sectionTitle"].firstMatch.exists, "Needs You chosen alone still folds")
         shot("needs-you")
 

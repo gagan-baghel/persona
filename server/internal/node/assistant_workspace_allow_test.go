@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -61,7 +62,7 @@ func TestInWorkspaceResolvesLinks(t *testing.T) {
 
 // An assistant conversation's own directory is written without a card, the path spelled through the link or
 // resolved; a file elsewhere, its own agent's settings and a call in plan mode still ask the phone
-// (ix_2d0efa1b033728ef: the main conversation's Write to <resolved>/assistant/designs/... went to the phone).
+// (a Write to <resolved>/assistant/... must not go to the phone).
 func TestAssistantWorkspaceWritesWithoutCard(t *testing.T) {
 	configured, real := linkedStateDir(t)
 	outside := t.TempDir()
@@ -75,7 +76,7 @@ func TestAssistantWorkspaceWritesWithoutCard(t *testing.T) {
 	fh.mu.Unlock()
 	const session = "77777777-7777-4777-8777-777777777777"
 	n.mu.Lock()
-	n.procs[session] = &assistantProc{id: session, agent: "claude", cwd: configured, exited: make(chan struct{})}
+	n.processes.Register(session, "", &assistantProc{id: session, agent: "claude", cwd: configured, exited: make(chan struct{})})
 	n.mu.Unlock()
 	seq := 0
 	call := func(tool, mode, path string) string {
@@ -83,7 +84,7 @@ func TestAssistantWorkspaceWritesWithoutCard(t *testing.T) {
 		seq++
 		input, _ := json.Marshal(map[string]any{"file_path": path, "content": "x"})
 		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: session, Cwd: real, PermissionMode: mode,
-			ToolName: tool, ToolUseID: "toolu_ws" + strconv.Itoa(seq), ToolInput: input})
+			ToolName: tool, ToolUseID: hookwire.ToolUseID("toolu_ws" + strconv.Itoa(seq)), ToolInput: input})
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		out, err := n.handleHook(ctx, sockRequest{Input: raw, Attempt: "a1"})
@@ -126,7 +127,7 @@ func TestGuestWorkspaceWriteStillAsks(t *testing.T) {
 	n := codexTestNode(t)
 	const session = "88888888-8888-4888-8888-888888888888"
 	n.state.Sessions[session] = sessionState{Cwd: configured, Guest: []string{"ask_owner"}}
-	n.procs[session] = &assistantProc{id: session, agent: "claude", cwd: configured, exited: make(chan struct{})}
+	n.processes.Register(session, "", &assistantProc{id: session, agent: "claude", cwd: configured, exited: make(chan struct{})})
 	input, _ := json.Marshal(map[string]any{"file_path": filepath.Join(real, "a.md")})
 	if n.ownWorkspaceCall(hookInput{SessionID: session, PermissionMode: "default", ToolName: "Write", ToolInput: input}) {
 		t.Fatal("a guest's write allowed without a card")

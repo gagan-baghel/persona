@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "labs_collaboration_roles_title",
+      "value": "Collaboration roles and handoffs"
+    },
+    {
+      "name": "labs_collaboration_roles_hint",
+      "value": "Use @roles to choose who helps with a task. When work moves to another role or engine, hand over the request, progress, decisions, and source references."
+    },
+    {
+      "name": "labs_collaboration_roles_unsupported",
+      "value": "This hub version does not support collaboration roles."
+    },
+    {
+      "name": "labs_collaboration_roles_saving",
+      "value": "Saving collaboration roles setting…"
+    },
+    {
+      "name": "labs_collaboration_roles_saved",
+      "value": "Collaboration roles setting saved"
+    },
+    {
+      "name": "collaboration_role_mentions_loading",
+      "value": "Loading roles…"
+    }
+  ]
+}

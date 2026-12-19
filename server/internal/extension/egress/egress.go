@@ -37,6 +37,7 @@ const User = "ext"
 
 // Rule is what one extension may reach.
 type Rule struct {
+	hostsOnly bool
 	// Hosts are permissions.network: names, or *.suffix for any name under it. An IP address passes only when it is
 	// listed as it is.
 	Hosts []string
@@ -284,7 +285,7 @@ func (p *Proxy) Close() {
 func (p *Proxy) SetTargets(ext string, targets []Target) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if r, ok := p.rules[ext]; ok {
+	if r, ok := p.rules[ext]; ok && !r.hostsOnly {
 		p.cancelIOLocked(ext)
 		r.Targets = slices.Clone(targets)
 		p.rules[ext] = r
@@ -297,7 +298,7 @@ func (p *Proxy) SetOwner(ext string, owner []Target) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r, ok := p.rules[ext]
-	if !ok {
+	if !ok || r.hostsOnly {
 		return
 	}
 	for _, t := range r.Owner {
@@ -308,6 +309,18 @@ func (p *Proxy) SetOwner(ext string, owner []Target) {
 	}
 	r.Owner = slices.Clone(owner)
 	p.rules[ext] = r
+}
+
+func (p *Proxy) RestrictToHosts(ext string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	rule, ok := p.rules[ext]
+	if ok {
+		p.cancelIOLocked(ext)
+		p.endChecksLocked(ext)
+		p.rules[ext] = Rule{Hosts: rule.Hosts, hostsOnly: true}
+	}
+	return ok
 }
 
 // Register sets ext's rule and gives it a new credential (each start of its program): the URL of the loopback
@@ -440,10 +453,13 @@ func (p *Proxy) checkOf(r *http.Request, ext string) *check {
 	return nil
 }
 
-// credential is the password of a request's Proxy-Authorization for User ("": none).
+// credential is the password of a request's single Proxy-Authorization header for User ("": none or invalid).
 func credential(r *http.Request) string {
-	auth := r.Header.Get("Proxy-Authorization")
-	scheme, b64, ok := strings.Cut(auth, " ")
+	vals := r.Header.Values("Proxy-Authorization")
+	if len(vals) != 1 {
+		return ""
+	}
+	scheme, b64, ok := strings.Cut(vals[0], " ")
 	if !ok || !strings.EqualFold(scheme, "Basic") {
 		return ""
 	}
@@ -451,8 +467,8 @@ func credential(r *http.Request) string {
 	if err != nil {
 		return ""
 	}
-	user, pass, _ := strings.Cut(string(raw), ":")
-	if user != User {
+	user, pass, ok := strings.Cut(string(raw), ":")
+	if !ok || user != User || pass == "" {
 		return ""
 	}
 	return pass

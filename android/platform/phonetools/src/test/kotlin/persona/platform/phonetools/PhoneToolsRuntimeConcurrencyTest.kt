@@ -162,6 +162,40 @@ class PhoneToolsRuntimeConcurrencyTest {
     }
 
     /**
+     * #26270: through the runtime, a call the hub marked `autonomous` runs without a card even while another write's
+     * card waits for the user; the unmarked write still shows its card.
+     */
+    @Test fun anAutonomousWriteRunsWithoutACardWhileAnUnmarkedOneStillAsks() = runTest {
+        val transport = FakeTransport()
+        val connection = FakeConnection()
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val executed = mutableListOf<String>()
+        val rt = runtime(scope, transport, connection) { name, _ -> executed += name; PhoneToolResult.text("created") }
+        enableAllSources(rt)
+        rt.setForeground(true)
+        advanceUntilIdle()
+        val writeArgs = buildJsonObject {
+            put("title", kotlinx.serialization.json.JsonPrimitive("测试日程"))
+            put("start", kotlinx.serialization.json.JsonPrimitive("2026-11-01T10:00:00+08:00"))
+            put("end", kotlinx.serialization.json.JsonPrimitive("2026-11-01T11:00:00+08:00"))
+        }
+        transport.incoming.send(PhoneToolCall("asks", "phone_calendar_create_event", writeArgs))
+        transport.incoming.send(PhoneToolCall("auto", "phone_calendar_create_event", writeArgs, autonomous = true))
+        advanceUntilIdle()
+        assertEquals(listOf("auto"), transport.sent.map { it.first })
+        assertEquals("created", text(transport.sent.single().second))
+        val token = rt.confirmations.pending.value?.token
+        assertNotNull("the unmarked write still waits on its card", token)
+        rt.confirmations.resolve(token!!, false)
+        advanceUntilIdle()
+        assertEquals(PhoneToolText.DECLINED, text(transport.sent.single { it.first == "asks" }.second))
+        assertEquals(listOf("phone_calendar_create_event"), executed)
+        assertNull(rt.confirmations.pending.value)
+        rt.close()
+        scope.cancel()
+    }
+
+    /**
      * #4456: a confirmed write whose result could not be sent (socket dropped right after Allow) is held and
      * re-sent on reconnect, not re-executed.
      */
@@ -336,4 +370,57 @@ class PhoneToolsRuntimeConcurrencyTest {
         rt.close()
         scope.cancel()
     }
+
+    /**
+     * #26114: the digital assistant overlay stops MainActivity. While it is open over an unlocked screen,
+     * foreground-only tools run; confirmations still go to a notification (the overlay hosts no confirmation
+     * dialog), and closing the overlay interrupts a foreground-only call that is still running.
+     */
+    @Test fun theAssistantOverlayRunsForegroundOnlyToolsButConfirmationsStayNotifications() = runTest {
+        val transport = FakeTransport()
+        val connection = FakeConnection()
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val locationGate = CompletableDeferred<Unit>()
+        val rt = runtime(scope, transport, connection) { name, _ ->
+            if (name == "phone_location_current") locationGate.await()
+            PhoneToolResult.text("ok")
+        }
+        enableAllSources(rt)
+        rt.setForeground(false)
+        rt.setOverlayForeground(true)
+        advanceUntilIdle()
+        assertFalse("confirmations follow the activities alone", rt.confirmations.showsInApp)
+        assertTrue(transport.registered.last().any { it.name == "phone_clipboard_get" })
+
+        val empty = buildJsonObject {}
+        transport.incoming.send(PhoneToolCall("overlay-read", "phone_clipboard_get", empty))
+        advanceUntilIdle()
+        assertEquals("ok", text(transport.sent.single { it.first == "overlay-read" }.second))
+
+        // Closing the overlay mid-call interrupts it, as leaving the app does.
+        transport.incoming.send(PhoneToolCall("overlay-location", "phone_location_current", empty))
+        runCurrent()
+        rt.setOverlayForeground(false)
+        advanceUntilIdle()
+        val interrupted = transport.sent.single { it.first == "overlay-location" }.second
+        assertTrue(interrupted.isError)
+        assertTrue(text(interrupted).contains("left the screen"))
+
+        // In the background a foreground-only call is refused, not unknown: the tool is still registered.
+        transport.incoming.send(PhoneToolCall("background-read", "phone_clipboard_get", empty))
+        advanceUntilIdle()
+        val refused = transport.sent.single { it.first == "background-read" }.second
+        assertTrue(refused.isError)
+        assertTrue(text(refused).contains("open on screen"))
+        assertTrue(transport.registered.last().any { it.name == "phone_clipboard_get" })
+
+        // Back in the app, confirmations show in-app again.
+        rt.setForeground(true)
+        assertTrue(rt.confirmations.showsInApp)
+        rt.close()
+        scope.cancel()
+    }
+
+    private fun text(result: PhoneToolResult) =
+        ((result.content.single() as JsonObject).getValue("text") as kotlinx.serialization.json.JsonPrimitive).content
 }

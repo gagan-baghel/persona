@@ -11,7 +11,7 @@ struct LarkChatStatesTests {
         let p = LarkLoadProblem.of(hub(502, "飞书网关未登录飞书", code: "lark_not_logged_in"))
         #expect(p.kind == .notLoggedIn)
         #expect(p.title == "飞书登录已失效")
-        #expect(p.message.contains("hub 所在机器"))
+        #expect(p.message.contains("运行 Persona 服务器的电脑"))
         #expect(p.symbol == Theme.Icon.credentials)
         #expect(p.inline?.contains("重新登录飞书网关") == true)
     }
@@ -49,7 +49,7 @@ struct LarkChatStatesTests {
     @Test func noNetworkAndTimeoutsStayQuietOverMessages() {
         let offline = LarkLoadProblem.of(URLError(.cannotConnectToHost))
         #expect(offline.kind == .offline)
-        #expect(offline.title == "连不上 hub")
+        #expect(offline.title == "连不上 Persona 服务器")
         #expect(offline.inline == nil)
         let late = LarkLoadProblem.of(URLError(.timedOut))
         #expect(late.kind == .timeout)

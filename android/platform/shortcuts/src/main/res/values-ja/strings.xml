@@ -57,6 +57,10 @@
     <string name="shortcuts_main_chat_pending_question">質問があります</string>
     <string name="shortcuts_main_chat_pending_screen">ターミナルで対応が必要です</string>
     <string name="shortcuts_main_chat_pending_default">要対応</string>
+    <string name="shortcuts_main_chat_pending_task">対応待ち：%1$s</string>
+    <string name="shortcuts_main_chat_pending_plan_titled">開始待ちのプラン：%1$s</string>
+    <string name="shortcuts_main_chat_pending_draft">送信待ち：%1$s</string>
+    <string name="shortcuts_main_chat_pending_draft_untitled">送信待ちの下書きがあります</string>
     <string name="shortcuts_main_chat_todo_needs_you">要対応</string>
     <string name="shortcuts_main_chat_todo_review">確認待ち</string>
     <string name="shortcuts_main_chat_todo_stuck">停止中</string>
@@ -65,7 +69,8 @@
     <string name="shortcuts_widget_configure_title">会話を選択</string>
     <string name="shortcuts_widget_configure_search_hint">会話を検索…</string>
     <string name="shortcuts_widget_configure_section_main">メインチャット</string>
-    <string name="shortcuts_widget_configure_section_directions">常駐の方向性</string>
+    <string name="shortcuts_widget_configure_section_directions">方向</string>
+    <string name="shortcuts_widget_configure_section_pinned">ピン留め</string>
     <string name="shortcuts_widget_configure_section_others">その他の会話</string>
     <string name="shortcuts_widget_configure_main_chat">メインチャット</string>
     <string name="shortcuts_widget_configure_main_chat_subtitle">常にメインの Persona 会話を表示します</string>
@@ -77,4 +82,14 @@
     <string name="shortcuts_widget_configure_no_matches_hint">別のキーワードを試すか検索をクリアしてください。</string>
     <string name="shortcuts_widget_binding_missing_hint">この会話はアーカイブまたは削除されました。タップして再選択してください。</string>
     <string name="shortcuts_widget_binding_missing_short">利用不可 · タップで再選択</string>
+    <string name="shortcuts_safe_pause_widget_label">安全一時停止</string>
+    <string name="shortcuts_safe_pause_widget_description">バンキング安全一時停止：ユーザー補助、デバッグ、開発者向けオプションをワンタップでオフにし、もう一度タップで元に戻します。</string>
+    <string name="shortcuts_safe_pause_widget_subtitle_normal">タップでまとめてオフ</string>
+    <string name="shortcuts_safe_pause_widget_paused_title">安全一時停止中</string>
+    <string name="shortcuts_safe_pause_widget_paused_subtitle">タップで復元</string>
+    <string name="shortcuts_safe_pause_widget_paused_partial">一部オンのまま · タップで復元</string>
+    <string name="shortcuts_safe_pause_widget_paused_short">停止中</string>
+    <string name="shortcuts_safe_pause_widget_normal_short">一時停止</string>
+    <string name="shortcuts_safe_pause_widget_action_pause">停止</string>
+    <string name="shortcuts_safe_pause_widget_action_restore">復元</string>
 </resources>

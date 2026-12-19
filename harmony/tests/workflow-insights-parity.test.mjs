@@ -37,8 +37,12 @@ registerHooks({
     if (specifier === '../platform/LocalStore') return { url: 'wf-stub:local-store', shortCircuit: true };
     if (specifier === './MutationStore') return { url: 'wf-stub:mutation-store', shortCircuit: true };
     if (specifier === '@kit.ArkTS') return { url: 'wf-stub:arkts', shortCircuit: true };
+    if (specifier === '../core/DemoRichMediaFixtures') return { url: new URL('../core/DemoRichMediaFixtures.ts', context.parentURL).href, shortCircuit: true };
     if (specifier === './ClientModel' && context.parentURL?.endsWith('/TodoWorkspace.ets')) {
       return { url: 'wf-stub:client', shortCircuit: true };
+    }
+    if (context.parentURL?.endsWith('.ets') && (specifier === '../core/OutboundSenders' || specifier === '../core/ClientLocale' || specifier === '../core/SupervisionFleet' || specifier === '../core/DriverDescriptor')) {
+      return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
       return { url: new URL(specifier.endsWith('.ets') ? specifier : specifier + '.ets', context.parentURL).href, shortCircuit: true };
@@ -422,7 +426,12 @@ test('UI wiring, >=44vp touch targets, zero hex literals, and trilingual string 
   assert.match(usageSheet, /\(bar: ActivityBarItem\) => bar\.id \+ ':' \+ String\(bar\.tokens\.total\) \+ ':' \+ \(\(pickedId \|\| summary\.peakId\) === bar\.id \? '1' : '0'\)/);
 
   const conv = readEts('components/Conversation.ets');
-  assert.match(conv, /suggestionChipsBar\(/);
+  assert.match(conv, /this\.suggestionChipMenu\(\)/);
+  assert.match(conv, /@Builder suggestionChipMenu\(\)\s*\{\s*ConversationSuggestionChipsBar\(/);
+  const interaction = readEts('components/ConversationInteractionHost.ets');
+  assert.match(interaction, /\.bindContextMenu\(this\.chipMenu\(chip\), ResponseType\.LongPress\)/);
+  assert.match(interaction, /if \(canDirectSendSuggestion\(chip\)\)[\s\S]*?this\.onSendNow\(chip\)/);
+  assert.match(interaction, /this\.onFill\(chip\)/);
   assert.match(conv, /canDirectSendSuggestion\(/);
 
   const adminPage = readEts('components/AdminWorkspacePage.ets');

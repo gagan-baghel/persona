@@ -13,18 +13,19 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/custody/custodyadapt"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchlimit"
+	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// Cross-machine dispatch (docs/plans/plan-agent-dispatch.md): an agent on one computer hands a subtask to a new agent
-// on another connected computer (dispatch_start) and reads its state and final reply back (dispatch_read). The
-// manager starts the session as it starts any agent, so the hub stays the only path between computers. Off unless
-// manager.json agents.dispatch.enabled is true; while off the tools are not listed and their calls are refused.
-
-// dispatchToolNames are the agents' dispatch tools (prompts/mcp/dispatch). Like agentToolNames they act for the
-// agent calling them: the node names its session (node.callerTools).
+// Cross-machine dispatch (dispatch_start / dispatch_read); off unless agents.dispatch.enabled is true.
 var dispatchToolNames = []string{"dispatch_start", "dispatch_read"}
 
 func isDispatchTool(name string) bool { return slices.Contains(dispatchToolNames, name) }
@@ -161,23 +162,39 @@ func (s *Service) dispatchTool(ctx context.Context, machine, session, name strin
 
 // dispatchStart starts a new agent on another computer for agent machine/session and records it as that agent's.
 func (s *Service) dispatchStart(ctx context.Context, machine, session string, args json.RawMessage, now time.Time) (result string, resultErr error) {
-	var a struct {
-		Machine   string `json:"machine"`
-		Cwd       string `json:"cwd"`
-		Prompt    string `json:"prompt"`
-		Launcher  string `json:"launcher"`
-		Tier      string `json:"tier"`
-		MessageID string `json:"message_id"`
-		Worktree  struct {
-			Branch string `json:"branch"`
-		} `json:"worktree"`
-	}
+	var a assistantwire.DispatchStartArgs
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", fmt.Errorf("arguments: %v", err)
 	}
-	a.Machine, a.Cwd, a.Prompt = strings.TrimSpace(a.Machine), strings.TrimSpace(a.Cwd), strings.TrimSpace(a.Prompt)
+	a.Normalize()
 	if a.Machine == "" || a.Cwd == "" || a.Prompt == "" {
 		return "", errors.New("machine, cwd and prompt are required; nothing was started")
+	}
+	if strings.EqualFold(a.Machine, "auto") {
+		from, ok := s.machineByName(ctx, machine)
+		if !ok {
+			return "", errors.New("the calling computer is unknown; nothing was started")
+		}
+		task := PlanTask{Cwd: a.Cwd, Machine: from.ID, Launcher: a.Launcher, Tier: a.Tier}
+		task.Model, task.Effort, task.Runtime, task.Channel, task.Speed, task.Capability = a.Model, a.Effort, a.Runtime, a.Channel, a.Speed, a.Capability
+		task.PlacementConstraints = a.PlacementConstraints
+		if err := s.normalizePlacementConstraints(ctx, &task); err != nil {
+			return "", fmt.Errorf("placement_constraints: %v; nothing was started", err)
+		}
+		workload := []string(nil)
+		if task.PlacementConstraints != nil {
+			workload = []string{task.PlacementConstraints.Workload}
+		}
+		requireHub := task.PlacementConstraints != nil && task.PlacementConstraints.RequireHub
+		suitable := func(alt Device) bool {
+			return (requireHub || !s.isHubDevice(ctx, alt)) && s.admissionRerouteCompatible(ctx, task, from, alt, s.models().StartLauncher(ctx, a.Launcher))
+		}
+		alt, ok := s.recommendMachine(ctx, machine, suitable, workload...)
+		if !ok {
+			return "", errors.New("no available computer can take this task with its directory and launcher; nothing was started")
+		}
+		a.Machine = alt.ID
+		a.Cwd = proto.ExpandHome(s.rerouteCwd(ctx, task, from, alt), alt.Home)
 	}
 	am, ok := s.machineByName(ctx, a.Machine)
 	if !ok {
@@ -191,28 +208,43 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 	defer cancel()
 	a.Cwd = proto.ExpandHome(a.Cwd, am.Home)
 	source := a2aRef{machine, session}
-	launch := a2aLaunch{CWD: a.Cwd, Launcher: strings.TrimSpace(a.Launcher), Tier: strings.TrimSpace(a.Tier), Branch: strings.TrimSpace(a.Worktree.Branch), Title: clip(oneLine(a.Prompt), 100)}
-	if launch.Tier != "" && !s.dispatchRetry(sctx, source, a.MessageID) {
-		// The tier is resolved, or refused, before the task is recorded (agent_presets.go); a retry matches it as named.
-		run, err := s.agentStartTier(sctx, am, launch.Tier, launch.Launcher)
-		if err != nil {
-			return "", fmt.Errorf("%w; nothing was started", err)
-		}
-		launch.Run = run
+	launch := a2aLaunch{
+		CWD: a.Cwd, Launcher: a.Launcher, Runtime: a.Runtime,
+		Channel: a.Channel, Model: a.Model, Effort: a.Effort,
+		Speed: a.Speed, Capability: a.Capability,
+		Tier: a.Tier, Branch: a.Worktree.Branch, Title: clip(oneLine(a.Prompt), 100),
 	}
-	// A start that could not run read-only where it would go is refused before its task is recorded; a retry by
-	// message_id is answered as before (admitDispatchA2A).
-	refused := s.dispatchStartRefusal(sctx, am, launch)
-	tracker, existing, err := s.admitDispatchA2A(sctx, source, s.canonical(am.ID), a.MessageID, a.Prompt, launch, now, refused)
+	callerCeiling, callerCeilingSource := s.callerCapabilityCeiling(ctx, machine, session)
+	launch.CallerCeiling, launch.CallerCeilingSource = callerCeiling, callerCeilingSource
+	var resolved assistantwire.ResolvedLaunchWire
+	var refused error
+	if !s.dispatchRetry(sctx, source, string(a.MessageID)) {
+		var rerr error
+		resolved, _, rerr = s.models().ResolveLaunch(sctx, models.LaunchResolveReq{
+			Draft:   assistantwire.LaunchDraftInput{Machine: am.ID, Workdir: a.Cwd, Branch: launch.Branch, Preset: launch.Tier, Runtime: launch.Runtime, Channel: launch.Channel, Launcher: launch.Launcher, Model: launch.Model, Effort: launch.Effort, Speed: launch.Speed, Capability: launch.Capability},
+			DraftFn: launchadapt.DraftFromDispatchStart, EntryPoint: "dispatch_start", Target: &am, RequireCompatibleEffort: true,
+			Caller:                 assistantwire.LaunchCallerInput{Ceiling: callerCeiling, CeilingSource: callerCeilingSource, ParentMachine: machine, ParentSession: session, Outbound: "allowed"},
+			IgnorePresetPermission: true, AllowUnlistedExplicitLauncher: true, AllowManagedAgyReadonly: true, FailClosedReadonly: true,
+		})
+		if rerr != nil {
+			var re *rpc.Error
+			if errors.As(rerr, &re) && re.Code == "readonly_unsupported" {
+				refused = rerr
+			} else {
+				refused = fmt.Errorf("%w; nothing was started", rerr)
+			}
+		} else {
+			launch.Resolved = &resolved
+		}
+	}
+	tracker, existing, err := s.admitDispatchA2A(sctx, source, s.canonical(am.ID), string(a.MessageID), a.Prompt, launch, now, refused, dispatchlimit.SurfaceDispatch)
 	if err != nil {
 		return "", err
 	}
 	if existing {
 		return dispatchA2AResult(tracker.task, fmt.Sprintf("Task %s on %s: %s.", tracker.task.TargetSession, am.Name, dispatchA2AStatus(tracker.task))), nil
 	}
-	var res struct {
-		Session proto.Session `json:"session"`
-	}
+	var started proto.Session
 	attempted := false
 	finished := false
 	var startErr error
@@ -223,9 +255,9 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 		if startErr == nil {
 			startErr = resultErr
 		}
-		s.finishDispatchA2A(sctx, tracker, res.Session, attempted, startErr)
+		s.finishDispatchA2A(sctx, tracker, started, attempted, startErr)
 	}()
-	from := prompts.DispatchTask{Prompt: a.Prompt}
+	from := prompts.DispatchTask{Prompt: a.Prompt, Autonomous: s.autonomousOrchestration(ctx)}
 	if fm, ok := s.machineByName(ctx, machine); ok {
 		from.FromMachine = fm.Name
 	}
@@ -233,11 +265,15 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 		from.From = agentLabel(c)
 	}
 	title := localTabName(a.Prompt)
-	params := map[string]any{"cwd": a.Cwd, "launcher": strings.TrimSpace(a.Launcher), "model": "", "effort": "",
-		"tab_name": title, "title": title, "prompt": s.withCloseoutBrief(sctx, am.ID, prompts.RenderDispatchTask(from), false)}
-	launch.Run.lay(params) // a tier's launcher, model, effort and speed; never its permission mode (agent_presets.go)
-	if err := s.applyModel(sctx, "agent.new", params); err != nil {
-		return "", fmt.Errorf("%w; nothing was started", err)
+	params := map[string]any{"cwd": a.Cwd, "tab_name": title, "title": title,
+		"prompt": s.withCloseoutBrief(sctx, am.ID, prompts.RenderDispatchTask(from), false)}
+	if resolved.Runtime == "" && launch.Resolved != nil {
+		resolved = *launch.Resolved
+	}
+	s.models().ApplyResolvedToParams(sctx, resolved, params)
+	if resolved.Capability != "readonly" && resolved.Sources.Capability != "explicit" && dispatchcap.Covers(callerCeiling, "full") {
+		delete(params, "permission_mode")
+		dispatchAllowAll(sctx, s, am, cmp.Or(resolved.LegacyLauncher, a.Launcher), params)
 	}
 	if tracker != nil {
 		task := tracker.task
@@ -258,33 +294,25 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 		params["cwd"], params["workspace_id"] = wt.Path, wt.WorkspaceID
 		note = fmt.Sprintf(" It runs in a new worktree on branch %s.", wt.Branch)
 	}
-	if launch.Run.Launcher != "" { // what runs, Model configuration › Agents laid over the tier, as agent_start says it
-		selected := pickOf(params)
+	if launch.Tier != "" && resolved.Runtime != "" {
 		note += fmt.Sprintf(" Preset %s: runs on %s.", launch.Tier,
-			ModelTier{Launcher: selected.launcher, Model: selected.model, Effort: selected.effort, Speed: selected.speed}.runs())
+			models.ModelTier{Launcher: cmp.Or(resolved.LegacyLauncher, resolved.Runtime), Model: resolved.EffectiveModel(), Effort: resolved.Effort, Speed: resolved.Speed}.Runs())
 	}
-	dispatchAllowAll(sctx, s, am, a.Launcher, params)
-	// Where it starts, decided as it goes out (start_host.go): an agy launcher on the computer's companion where that
-	// runs it, as for agent_start; a read-only start a pane cannot hold is refused here, not by the node.
-	companion, err := s.agentStartedHost(sctx, am, params)
-	if err != nil {
-		return "", err
+	if rn := models.FormatLaunchNotices(resolved, s.lang(sctx)); rn != "" {
+		note += " " + rn
 	}
-	s.setPlanThen(ctx, am.ID, params)
+	s.setPlanThen(ctx, am.ID, params, resolved.Capability)
 	decision := newPlacement(am.ID, "report")
 	if tracker != nil {
 		decision.TaskID = tracker.task.ID
 	}
 	sctx = context.WithValue(sctx, placementBindKey{}, decision)
 	attempted = true
-	startErr = s.call(sctx, am.ID, DeviceSessionStart, params, &res)
-	if companionAway(startErr, companion) && params["permission_mode"] != "plan" {
-		// The companion went away before the start reached it: nothing ran, and a writable start opens in the default
-		// host. A read-only one fails with the node's reason: no pane holds it read-only.
-		delete(params, "host")
-		s.logf("dispatch: the Antigravity companion is not connected on %s; starting in its default host", am.ID)
-		startErr = s.call(sctx, am.ID, DeviceSessionStart, params, &res)
+	custody := launchCustodyMeta{ParentMachine: machine, ParentSession: session, Origin: proto.SubagentOriginDispatch}
+	if tracker != nil {
+		custody.A2ATaskID = tracker.task.ID
 	}
+	started, startErr = s.startResolved(sctx, resolved, params, custody)
 	if startErr != nil {
 		switch {
 		case errors.Is(startErr, apierr.ErrOffline):
@@ -298,29 +326,29 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 		}
 		return "", fmt.Errorf("the start on %s failed: %w", am.Name, startErr)
 	}
-	res.Session.Cwd = cmp.Or(res.Session.Cwd, a.Cwd)
-	s.finishDispatchA2A(sctx, tracker, res.Session, true, nil)
+	started.Cwd = cmp.Or(started.Cwd, a.Cwd)
+	s.finishDispatchA2A(sctx, tracker, started, true, nil)
 	finished = true
-	title = s.nameStartedAgent(sctx, am.ID, res.Session, title)
-	s.nameAgentTabLater(agentTabNameStart(am.ID, res.Session, title, a.Prompt))
+	title = s.nameStartedAgent(sctx, am.ID, started, title)
+	s.nameAgentTabLater(agentTabNameStart(am.ID, started, title, a.Prompt))
 	if tracker == nil {
 		s.addDispatched(ctx, dispatchTask{FromMachine: machine, FromSession: session, Machine: s.canonical(am.ID),
-			Session: res.Session.SessionID, Cwd: a.Cwd, Title: title, At: now})
-		s.recordSubagentLink(s.canonical(am.ID), res.Session.SessionID, machine, session, proto.SubagentOriginDispatch)
+			Session: started.SessionID, Cwd: a.Cwd, Title: title, At: now})
+		s.recordSubagentLink(s.canonical(am.ID), started.SessionID, machine, session, proto.SubagentOriginDispatch)
 	}
-	s.logf("dispatch %s/%s -> %s/%s in %s", machine, short(session), am.ID, short(res.Session.SessionID), a.Cwd)
-	child := res.Session
-	if id := s.superviseDispatched(ctx, am, child, a.Prompt, cmp.Or(from.From, short(session)), cmp.Or(from.FromMachine, machine)); id != "" {
+	s.logf("dispatch %s/%s -> %s/%s in %s", machine, short(session), am.ID, short(started.SessionID), a.Cwd)
+	child := started
+	if id := s.superviseDispatched(ctx, am, child, a.Prompt, cmp.Or(from.From, short(session)), cmp.Or(from.FromMachine, machine), machine, session); id != "" {
 		decision.TaskID = id
 		s.savePlacement(ctx, decision)
 	}
 	if tracker != nil {
 		return fmt.Sprintf("Started on %s in %s: session %s.%s A2A task %s. Questions and results will be delivered to this session. Read details with dispatch_read or a2a_get.",
-			am.Name, a.Cwd, res.Session.SessionID, note, tracker.task.ID), nil
+			am.Name, a.Cwd, started.SessionID, note, tracker.task.ID), nil
 	}
 	return fmt.Sprintf("Started on %s in %s: session %s.%s It works on its own and the user can watch it in the apps. "+
 		"Read its state and final reply with dispatch_read (session_id %s, wait_seconds up to 50).",
-		am.Name, a.Cwd, res.Session.SessionID, note, res.Session.SessionID), nil
+		am.Name, a.Cwd, started.SessionID, note, started.SessionID), nil
 }
 
 // dispatchState checks the computer before its session. Only a listed done or idle session is known to have stopped.
@@ -496,13 +524,25 @@ func (s *Service) dispatchOverview(ctx context.Context, machine string, mine []d
 	return b.String()
 }
 
-// superviseDispatched makes dispatched session c on am a supervised task of the main conversation, as agent_supervise
-// makes one (adoptAgent): a todo whose notes say which agent handed it out, its card in the main conversation's feed,
-// and the supervision messages and task_review of any task the main conversation hands out. The calling agent still
-// reads the result with dispatch_read. Without a main conversation, or when the todo cannot be made, the task runs
-// untracked as before; the start itself has succeeded either way.
-func (s *Service) superviseDispatched(ctx context.Context, am Device, c proto.Session, prompt, from, fromMachine string) string {
+// superviseDispatched makes dispatched session c on am a supervised task, as agent_supervise makes one (adoptAgent): a
+// todo whose notes say which agent handed it out, its card in its supervisor's feed, and the supervision messages and
+// task_review of any task that conversation hands out. The supervisor is the conversation the calling agent
+// (callerMachine/callerSession) answers to on its custody chain when that conversation supervises its own work (a
+// space's or side conversation, a lead), else the main conversation. The calling agent still reads the result with
+// dispatch_read. Without a supervisor, or when the todo cannot be made, the task runs untracked as before; the start
+// itself has succeeded either way.
+func (s *Service) superviseDispatched(ctx context.Context, am Device, c proto.Session, prompt, from, fromMachine, callerMachine, callerSession string) string {
 	main := s.settings(ctx).Main
+	if chain, ok := s.custodyChain(ctx, callerMachine, callerSession); ok {
+		for _, l := range custodyadapt.Levels(chain) { // the nearest conversation, past the agents that started the caller
+			if l.Machine == "" && l.Session != "" {
+				if l.Session != main && (s.supervisionRoleOf(ctx, l.Session).IsLeader() || s.liveSideSupervisor(ctx, l.Session)) {
+					main = l.Session
+				}
+				break
+			}
+		}
+	}
 	if main == "" || c.SessionID == "" {
 		return ""
 	}
@@ -519,22 +559,6 @@ func (s *Service) superviseDispatched(ctx context.Context, am Device, c proto.Se
 	return todo.ID
 }
 
-// dispatchStartRefusal is why a new dispatch_start on am cannot go out, worked out on a probe before its task is
-// recorded: the start as it will reach the node (launch's launcher with Model configuration › Agents laid over it,
-// and dispatch_start's permission rule, dispatchAllowAll) in plan on a computer that cannot hold its launcher
-// read-only (agentStartedHost). nil when it can go out, or when Model configuration cannot give its launcher now: the
-// start reports that as before.
-func (s *Service) dispatchStartRefusal(ctx context.Context, am Device, launch a2aLaunch) error {
-	probe := map[string]any{"launcher": launch.Launcher, "model": "", "effort": ""}
-	launch.Run.lay(probe) // the tier's launcher and model, as the start lays them on its own params
-	if s.applyModel(ctx, "agent.new", probe) != nil {
-		return nil
-	}
-	dispatchAllowAll(ctx, s, am, launch.Launcher, probe)
-	_, err := s.agentStartedHost(ctx, am, probe)
-	return err
-}
-
 // dispatchAllowAll starts a dispatched Agent, a supervised task's (superviseDispatched), in Allow all as agent_start
 // and a planned task start theirs (launcher_fit.go allowAll; docs/assistant/unified-entry.md "Permissions": Claude-family
 // launchers always start in bypassPermissions): without it a Claude Code child took its computer's default mode and
@@ -546,8 +570,8 @@ func dispatchAllowAll(ctx context.Context, s *Service, am Device, launcher strin
 		return
 	}
 	probe := maps.Clone(params)
-	_, fit, err := s.fitLauncher(ctx, am, startPick{launcher: strings.TrimSpace(launcher)}, probe)
-	if err != nil || probe["launcher"] != params["launcher"] || !startTakesModes(fit.agent) || !fit.allowAll() {
+	_, fit, err := s.models().FitLauncher(ctx, am, models.StartPick{Launcher: strings.TrimSpace(launcher)}, probe)
+	if err != nil || probe["launcher"] != params["launcher"] || !models.StartTakesModes(fit.Agent) || !fit.AllowAll() {
 		return
 	}
 	params["permission_mode"] = "bypassPermissions"

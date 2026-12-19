@@ -17,9 +17,9 @@ import (
 // (markStopped, #4754), and so is this conversation's row: offline, with the user's stop cause, until it runs again (a
 // live pane shows it, the user continues it through the companion, or its row works, waits on the user or changes after
 // the close). It keeps what the companion lets it do: a message from the user continues it there, as there is no
-// terminal to resume it in, and an A2A message does not wake it, as it wakes no Agent the user stopped (assistant
-// a2aStopped). The marks are kept in memory, for the agyStoppedMost latest: after a restart the companion's rows are
-// listed as it says.
+// terminal to resume it in, and an A2A message does not wake it, as it wakes no Agent the user stopped
+// (relaypriority.A2AStopped). The marks are kept in memory, for the agyStoppedMost latest: after a restart the
+// companion's rows are listed as it says.
 
 const (
 	// agyStopGrace: what the conversation does in the minute after the close is the close's own (agy ending its turn,

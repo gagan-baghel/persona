@@ -1,0 +1,4 @@
+交付证据（自动核验，未核实不代表通过）：
+- pr: mismatch — 收尾报告写的是 merged=yes，实际 PR 状态为 open。 [来源: "https://github.com/example/project/pull/7"]
+- gate: mismatch — 不可信的核验器摘要 "Build failed retry later" [来源: "https://ci.example/run/1"] [不可信的核验器输出: "exit=1"]
+- commit: verified — 提交 0123456789ab 存在，与关联 PR 的头提交或合并提交一致。 [来源: "node:machine-a"]

@@ -1,12 +1,14 @@
 package executionpools
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -39,7 +41,7 @@ type (
 	execDecl = interface {
 		Alias(name string) (proto.ExecutionSpec, bool)
 		HasRuntime(runtime string) bool
-		CheckChannelModel(channel, model string) (displayName string, channelKnown, modelOffered bool)
+		CheckChannelModel(channel, model string) (displayName string, channelKnown, listed, modelOffered bool, canonical, suffixEffort string)
 		Resolve(spec proto.ExecutionSpec, machine string) execVerdict
 		MachineIDs() []string
 		MachineOnline(id string) bool
@@ -90,12 +92,37 @@ func (s *Service) logf(format string, args ...any) {
 }
 
 func fullRole(r *http.Request) bool {
-	role := r.Header.Get(assistantwire.RoleHeader)
-	return role == "" || role == "full"
+	roles := r.Header.Values(assistantwire.RoleHeader)
+	return len(roles) == 0 || (len(roles) == 1 && strings.TrimSpace(roles[0]) == "full")
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
-	return json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(v)
+	return decodeBodyInternal(w, r, v, limit, false)
+}
+
+func decodeOptionalBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
+	return decodeBodyInternal(w, r, v, limit, true)
+}
+
+func decodeBodyInternal(w http.ResponseWriter, r *http.Request, v any, limit int64, allowEmpty bool) error {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		if allowEmpty {
+			return nil
+		}
+		return io.EOF
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("unexpected trailing JSON input")
+	}
+	return nil
 }
 
 func writeBodyErr(w http.ResponseWriter, err, bad error) {
@@ -108,9 +135,16 @@ func writeBodyErr(w http.ResponseWriter, err, bad error) {
 }
 
 func queryRevision(r *http.Request) (*int64, bool) {
-	q := strings.TrimSpace(r.URL.Query().Get("revision"))
-	if q == "" {
+	vals, present := r.URL.Query()["revision"]
+	if !present {
 		return nil, true
+	}
+	if len(vals) != 1 {
+		return nil, false
+	}
+	q := strings.TrimSpace(vals[0])
+	if q == "" {
+		return nil, false
 	}
 	n, err := strconv.ParseInt(q, 10, 64)
 	if err != nil || n < 0 {

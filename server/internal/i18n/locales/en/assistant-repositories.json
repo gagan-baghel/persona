@@ -1,4 +1,7 @@
 {
+  "node_no_provider": "{provider} isn't configured on any online computer. Check the source on the computer you use for this repository and try again.",
+  "node_provider_off": "{provider} is unavailable. Bring a computer that has this source online and try again.",
+  "node_provider_not_signed_in": "{provider} needs you to sign in on the computer that provides it. Sign in there and try again.",
   "store": "Couldn't confirm the repository references were read or saved. Refresh before retrying; a change may have taken effect.",
   "remote": "Use a repository's HTTP(S) or git SSH link without credentials. Repository pages are accepted. For a self-hosted GitHub or GitLab, choose the provider.",
   "metadata": "Couldn't read these details. Use a name and up to 10 aliases of at most 80 characters each, and a purpose of at most 500 characters.",

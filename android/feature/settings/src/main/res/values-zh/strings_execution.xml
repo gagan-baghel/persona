@@ -75,4 +75,23 @@
     <string name="settings_execution_alias_readonly">渠道 %1$s · 只读</string>
     <string name="settings_execution_alias_readonly_detail">这个供应商属于渠道 %1$s。要改密钥、Base URL 或电脑，请到渠道里改。</string>
     <string name="settings_execution_alias_edit_in_channels">到渠道修改</string>
+    <string name="settings_execution_discovered_title">发现的本机工具</string>
+    <string name="settings_execution_discovered_footer">各台电脑上自动扫描发现的外部工具默认关闭，不会进入 Persona 模型列表或健康检查；仅在你主动开启后才在 Persona 中可用。</string>
+    <string name="settings_execution_discovered_empty">暂未在你的电脑上发现外部本机工具。</string>
+    <string name="settings_execution_discovered_unsupported">这个 hub 暂不支持查看发现的本机工具。</string>
+    <string name="settings_execution_discovered_online">在线</string>
+    <string name="settings_execution_discovered_offline">离线</string>
+    <string name="settings_execution_discovered_source_runtime">外部运行时</string>
+    <string name="settings_execution_discovered_source_shell">Shell / PATH</string>
+    <string name="settings_execution_discovered_source_desktop">桌面应用</string>
+    <string name="settings_execution_discovered_grandfathered">因现有绑定自动放行</string>
+    <string name="settings_execution_discovered_grandfathered_hint">因现有定时任务、用途配置或模型档位仍在引用而自动保持放行；关闭后将不再出现在 Persona 列表中。</string>
+    <string name="settings_execution_discovered_hidden">已在供应商列表隐藏</string>
+    <string name="settings_execution_discovered_references">当前引用：%1$s</string>
+    <string name="settings_execution_discovered_enabled_toast">已在 Persona 中启用 %1$s</string>
+    <string name="settings_execution_discovered_disabled_toast">已在 Persona 中关闭 %1$s</string>
+    <string name="settings_cursor_default_permission_mode_title">权限设置</string>
+    <string name="settings_cursor_default_permission_mode_label">默认权限模式</string>
+    <string name="settings_cursor_default_permission_mode_hint">新建 Cursor 会话且未单独指定权限模式时生效；已存在的会话恢复时会保留原模式。</string>
+    <string name="settings_cursor_default_permission_mode_saved">已保存 Cursor 默认权限模式</string>
 </resources>

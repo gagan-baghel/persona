@@ -46,6 +46,7 @@ func goalAnswers(t *testing.T, f *fakeHerdr, home, cwd, plain, ansi, verdict str
 // starts a turn toward its condition at once, so typed first it would set the agent to work from the criteria alone,
 // and typed in the same message it would take the task for its condition.
 func TestStartGoalAfterFirstPrompt(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "project"))
 	plain, ansi := screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi")
@@ -68,6 +69,7 @@ func TestStartGoalAfterFirstPrompt(t *testing.T) {
 
 // With ultracode too: ultracode, then the first message, then the goal, one command at a time.
 func TestStartGoalAfterUltracodeAndFirstPrompt(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "project"))
 	plain, ansi := screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi")
@@ -90,6 +92,7 @@ func TestStartGoalAfterUltracodeAndFirstPrompt(t *testing.T) {
 // A goal Claude Code refuses (here: hooks are off) changes nothing else: the first message went in before it, and is
 // not lost or typed again.
 func TestStartGoalRefusedByClaudeLeavesTheStartAlone(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withGoalVerdictWait(t, 2*time.Second)
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "project"))
@@ -113,6 +116,7 @@ func TestStartGoalRefusedByClaudeLeavesTheStartAlone(t *testing.T) {
 // A first message the transcript never shows gets no goal: the goal is about that task, and typing it at an agent
 // that never got the task would set it to work from the criteria alone.
 func TestStartGoalNotTypedWhenTheFirstMessageIsLost(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withFirstPromptWaits(t, 50*time.Millisecond, 50*time.Millisecond)
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "project"))
@@ -191,7 +195,7 @@ func TestStartGoalRefusedBeforeAnythingStarts(t *testing.T) {
 // host can: botmux may hand /goal to the agent as a plain message.
 func TestStartGoalRefusedInAScreenlessHost(t *testing.T) {
 	n, f, home := herdrNode(t)
-	n.hosts.Set(append(n.hosts.All(), &botmuxHost{})...)
+	n.hosts.Set(append(n.hosts.All(), &bmxStubHost{})...)
 	cwd := mkdir(t, filepath.Join(home, "project"))
 	_, err := request(t, n, "session.start", map[string]any{"cwd": cwd, "workspace_id": "w1", "prompt": "x", "launcher": "codex",
 		"host": "botmux", "goal": "done"})
@@ -228,6 +232,7 @@ func TestStartGoalRefusesWhenTheTerminalIsNotReady(t *testing.T) {
 
 // An async start (the shape every App start uses) sets the goal too: still after the first message is in, not before.
 func TestStartGoalOnAnAsyncStart(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "project"))
 	plain, ansi := screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi")
@@ -257,6 +262,7 @@ func TestStartGoalOnAnAsyncStart(t *testing.T) {
 // A start whose Claude comes up blocked on its own dialog: the first message is held, then typed once the dialog is
 // answered, and only then is the goal set.
 func TestStartGoalAfterADialogHeldFirstMessage(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withFirstAfterDialog(t, 400*time.Millisecond, 20*time.Millisecond)
 	n, f, home := herdrNode(t)
 	n.claudeStart, n.claudeReady = 500*time.Millisecond, 500*time.Millisecond

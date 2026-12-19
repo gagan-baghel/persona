@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -104,9 +105,11 @@ func TestCatalogTranslations(t *testing.T) {
 	if err := json.Unmarshal(mk.index, &index); err != nil {
 		t.Fatal(err)
 	}
-	index["plugins"].([]any)[0].(map[string]any)["l10n"] = map[string]any{
-		"ja": map[string]any{"name": "画面の例", "description": "拡張機能の画面"},
-		"en": map[string]any{"name": "UI sample"},
+	entry := index["plugins"].([]any)[0].(map[string]any)
+	entry["tags"] = []string{"界面", "示例"}
+	entry["l10n"] = map[string]any{
+		"ja": map[string]any{"name": "画面の例", "description": "拡張機能の画面", "tags": []string{"画面", "サンプル"}},
+		"en": map[string]any{"name": "UI sample", "tags": []string{"Interface", "Sample"}},
 	}
 	mk.index, _ = json.Marshal(index)
 	mk.mu.Unlock()
@@ -126,17 +129,73 @@ func TestCatalogTranslations(t *testing.T) {
 		}
 		return nil
 	}
-	if it := item(i18n.Ja, ""); it == nil || it["name"] != "画面の例" || it["description"] != "拡張機能の画面" {
+	tagsOf := func(it map[string]any) []string {
+		raw, _ := it["tags"].([]any)
+		out := make([]string, len(raw))
+		for i, v := range raw {
+			out[i], _ = v.(string)
+		}
+		return out
+	}
+	if it := item(i18n.Ja, ""); it == nil || it["name"] != "画面の例" || it["description"] != "拡張機能の画面" || !slices.Equal(tagsOf(it), []string{"画面", "サンプル"}) {
 		t.Fatalf("Japanese: %v", it)
 	}
-	if it := item(i18n.ZhHans, ""); it == nil || it["name"] != "Example UI" {
-		t.Fatalf("Simplified Chinese: the manifest's name: %v", it)
+	if it := item(i18n.En, ""); it == nil || it["name"] != "UI sample" || !slices.Equal(tagsOf(it), []string{"Interface", "Sample"}) {
+		t.Fatalf("English: %v", it)
+	}
+	if it := item(i18n.ZhHans, ""); it == nil || it["name"] != "Example UI" || !slices.Equal(tagsOf(it), []string{"界面", "示例"}) {
+		t.Fatalf("Simplified Chinese: the manifest's name and canonical tags: %v", it)
 	}
 	if it := item(i18n.ZhHans, "ui sample"); it == nil || it["name"] != "Example UI" {
 		t.Fatal("found by its English name, shown in the manifest's:", it)
 	}
+	if it := item(i18n.En, "interface"); it == nil || !slices.Equal(tagsOf(it), []string{"Interface", "Sample"}) {
+		t.Fatalf("found by English tag: %v", it)
+	}
+	if it := item(i18n.En, "サンプル"); it == nil || !slices.Equal(tagsOf(it), []string{"Interface", "Sample"}) {
+		t.Fatalf("found by Japanese tag in English UI: %v", it)
+	}
+	if it := item(i18n.Ja, "界面"); it == nil || !slices.Equal(tagsOf(it), []string{"画面", "サンプル"}) {
+		t.Fatalf("found by canonical Chinese tag in Japanese UI: %v", it)
+	}
 	if item(i18n.En, "no such words") != nil {
 		t.Fatal("a search still narrows")
+	}
+
+	// Compatibility release entries store l10n under releases[0].l10n while keeping canonical tags at the entry top level.
+	mk.mu.Lock()
+	relEntry := index["plugins"].([]any)[0].(map[string]any)
+	baseManifest := relEntry["manifest"].(map[string]any)
+	relManifest := map[string]any{}
+	for k, v := range baseManifest {
+		relManifest[k] = v
+	}
+	relManifest["version"] = "2.0.0"
+	delete(relEntry, "l10n")
+	relEntry["releases"] = []any{map[string]any{
+		"manifest": relManifest,
+		"packages": relEntry["packages"],
+		"l10n": map[string]any{
+			"en": map[string]any{"name": "Release UI", "tags": []string{"Release", "Interface"}},
+			"ja": map[string]any{"name": "リリース UI"},
+		},
+	}}
+	mk.index, _ = json.Marshal(index)
+	mk.mu.Unlock()
+	if _, err := h.marketRead(context.Background(), mid); err != nil {
+		t.Fatal(err)
+	}
+	if it := item(i18n.En, ""); it == nil || it["name"] != "Release UI" || !slices.Equal(tagsOf(it), []string{"Release", "Interface"}) {
+		t.Fatalf("releases[0] English tags: %v", it)
+	}
+	if it := item(i18n.Ja, ""); it == nil || it["name"] != "リリース UI" || !slices.Equal(tagsOf(it), []string{"Release", "Interface"}) {
+		t.Fatalf("releases[0] Japanese falls back to English tags when ja omits tags: %v", it)
+	}
+	if it := item(i18n.ZhHans, ""); it == nil || !slices.Equal(tagsOf(it), []string{"界面", "示例"}) {
+		t.Fatalf("releases[0] Simplified Chinese keeps canonical tags: %v", it)
+	}
+	if it := item(i18n.ZhHans, "release"); it == nil {
+		t.Fatal("releases[0] search matches localized release tags")
 	}
 }
 
@@ -152,14 +211,14 @@ func TestPackCarriesTranslations(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, extension.L10nDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.WriteFile(filepath.Join(dir, extension.L10nDir, "en.json"), []byte(`{"name": "Greeter"}`), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, extension.L10nDir, "en.json"), []byte(`{"name": "Greeter", "tags": ["Greeting", "Demo"]}`), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, extension.L10nDir, "ja.json"), []byte(`{"name": ""`), 0o644)
 	var out, errs bytes.Buffer
 	if err := packExtension(context.Background(), dir, nil, &out, &errs); err != nil {
 		t.Fatalf("pack: %v\n%s", err, errs.String())
 	}
 	files := tarFiles(t, filepath.Join(dir, "dist", "greeter-1.0.0.tar.gz"))
-	if files["greeter-1.0.0/l10n/en.json"] != `{"name": "Greeter"}` || files["greeter-1.0.0/l10n/ja.json"] == "" {
+	if files["greeter-1.0.0/l10n/en.json"] != `{"name": "Greeter", "tags": ["Greeting", "Demo"]}` || files["greeter-1.0.0/l10n/ja.json"] == "" {
 		t.Fatalf("the package's l10n/: %v", files)
 	}
 	if !strings.Contains(errs.String(), "l10n/ja.json is left out") {
@@ -173,7 +232,8 @@ func TestPackCarriesTranslations(t *testing.T) {
 		t.Fatal(err, entry)
 	}
 	ts, err := extension.ParseEntryTranslations(fields.L10n)
-	if err != nil || ts.Name(i18n.En, "问候") != "Greeter" || ts.Name(i18n.Ja, "问候") != "Greeter" || len(ts) != 1 {
+	if err != nil || ts.Name(i18n.En, "问候") != "Greeter" || ts.Name(i18n.Ja, "问候") != "Greeter" ||
+		!slices.Equal(ts.Tags(i18n.En, []string{"问候"}), []string{"Greeting", "Demo"}) || len(ts) != 1 {
 		t.Fatalf("the entry's l10n: %s %v", fields.L10n, err)
 	}
 }

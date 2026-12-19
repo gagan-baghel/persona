@@ -1,6 +1,6 @@
 {
-  "forward_failed": "別のハブへの転送に失敗しました：{err}",
-  "loop": "転送回数が多すぎます（ハブ間のルートが変化しています）",
-  "unreachable": "そのハブには現在接続できません",
-  "center_unreachable": "このハブはメンバーハブで、メインハブ「{name}」に現在接続できません"
+  "forward_failed": "別の Persona サーバーへの転送に失敗しました：{err}",
+  "loop": "転送回数が多すぎます（Persona サーバー間のルートが変化しています）",
+  "unreachable": "その Persona サーバーには現在接続できません",
+  "center_unreachable": "この Persona サーバーはメンバーサーバーで、メインサーバー「{name}」に現在接続できません"
 }

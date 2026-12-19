@@ -145,6 +145,51 @@ class FindingTests(unittest.TestCase):
         );"""
         self.assertEqual(found(sql), {"jobs.bracket_default_kind": "enum", "jobs.real_status": "enum"})
 
+    def test_postgres_escape_strings_do_not_break_statement_or_check_parsing(self):
+        sql = r"""CREATE TABLE jobs (
+            id text PRIMARY KEY,
+            e text,
+            status text NOT NULL DEFAULT E'don\'t' CHECK (status IN ('a', 'b')),
+            kind text NOT NULL CHECK (kind <> E'can\'t;)' AND kind <> E'slash\\'),
+            phase text NOT NULL CHECK (phase <> E'check (')
+        );"""
+        self.assertEqual(found(sql), {})
+        # E'...' must not be mistaken for a reference to a column named "e".
+        e_check = r"""CREATE TABLE jobs (
+            id text PRIMARY KEY,
+            e text,
+            status text NOT NULL CHECK (status <> E'x')
+        );"""
+        schema = check.schema_of(tree(manager={"0001_init.sql": e_check}), "manager")
+        self.assertFalse(schema.tables["jobs"].checked("e"))
+
+    def test_postgres_nested_block_comments_stay_commented(self):
+        create = """CREATE TABLE jobs (
+            id text PRIMARY KEY,
+            /* outer /* inner */ ghost_status text, */
+            status text NOT NULL CHECK (status IN ('a', 'b'))
+        );"""
+        nested_drop = """/* outer
+            /* inner */
+            ALTER TABLE jobs DROP CONSTRAINT jobs_status_check;
+        */"""
+        nested_before_alter = """/* outer /* inner */ */
+        ALTER TABLE jobs ADD COLUMN kind text NOT NULL CHECK (kind IN ('x'));"""
+        self.assertEqual(found(create, nested_drop, nested_before_alter), {})
+
+    def test_double_quoted_identifiers_with_spaces_punctuation_and_escaped_quotes(self):
+        create = """CREATE TABLE "job;s(1)" (
+            id text PRIMARY KEY,
+            "job,status" text NOT NULL,
+            "my""kind" text NOT NULL CHECK ("my""kind" IN ('a')),
+            "note--/*" text NOT NULL DEFAULT 'ok'
+        );"""
+        add_quoted = """ALTER TABLE "job;s(1)"
+            ADD CONSTRAINT "jobs status check" CHECK ("job,status" IN ('open', 'done'));"""
+        self.assertEqual(found(create, add_quoted), {})
+        drop_quoted = 'ALTER TABLE "job;s(1)" DROP CONSTRAINT "jobs status check";'
+        self.assertEqual(found(create, add_quoted, drop_quoted), {"job;s(1).job,status": "enum"})
+
 
 class RatchetTests(unittest.TestCase):
     def run_main(self, root, *args):

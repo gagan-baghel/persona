@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.builtins.ListSerializer
 import persona.core.contracts.JsonCodec
+import persona.core.contracts.api.ReplyTranslationMode
 import persona.core.contracts.api.TranslateChat
 import persona.core.contracts.api.TranslationPrefs
 import persona.core.contracts.api.TranslationSettings
@@ -49,6 +50,7 @@ class StoredTranslationSettings(private val stored: SharedPreferences) : Transla
             .putBoolean(ENABLED, next.enabled)
             .putString(TARGET, next.target)
             .putBoolean(MAIL, next.mail)
+            .putString(REPLY_MODE, next.replyMode.wire)
         if (next.chats.isEmpty()) editor.remove(CHATS) else editor.putString(CHATS, encodeChats(next.chats))
         editor.apply()
     }
@@ -58,6 +60,7 @@ class StoredTranslationSettings(private val stored: SharedPreferences) : Transla
         target = TranslationPrefs.knownTarget(stored.getString(TARGET, null)),
         mail = stored.getBoolean(MAIL, true),
         chats = decodeChats(stored.getString(CHATS, null)),
+        replyMode = ReplyTranslationMode.fromWire(stored.getString(REPLY_MODE, null)),
     )
 
     companion object {
@@ -66,6 +69,7 @@ class StoredTranslationSettings(private val stored: SharedPreferences) : Transla
         private const val TARGET = "translate.target"
         private const val MAIL = "translate.mail"
         private const val CHATS = "translate.larkChats"
+        private const val REPLY_MODE = "translate.replyMode"
         private val chatList = ListSerializer(TranslateChat.serializer())
 
         fun encodeChats(chats: List<TranslateChat>): String = JsonCodec.encodeToString(chatList, chats)

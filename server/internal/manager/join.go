@@ -83,7 +83,14 @@ func Join(ctx context.Context, o JoinOptions) (string, *assistant.ManagerConfig,
 		if hub := assistant.HubDatabaseURL(); hub != "" && assistant.SameDatabase(o.DatabaseURL, hub) {
 			return "", nil, ConfigError{assistant.ErrHubDatabase}
 		}
-	} else if !hasDatabase(o.Dir) { // joined again into its directory (after a revoke): its database is there
+	}
+	if err := admitJoinDir(ctx, o.Dir, o.DatabaseURL, l); err != nil {
+		return "", nil, err
+	}
+	if err := checkManagerDatabase(ctx, o.Dir, o.DatabaseURL, l); err != nil {
+		return "", nil, err
+	}
+	if o.DatabaseURL == "" && !hasDatabase(o.Dir) { // joined again into its directory (after a revoke): its database is there
 		check := o.CheckDocker
 		if check == nil {
 			checkEnv := newEnv(io.Discard)
@@ -92,11 +99,6 @@ func Join(ctx context.Context, o JoinOptions) (string, *assistant.ManagerConfig,
 		}
 		if err := check(ctx); err != nil {
 			return "", nil, err // before the code is spent: it works once
-		}
-	}
-	if o.Dir != "" { // a manager.json there that is a link to nothing would fail the write after the code is spent
-		if _, err := managerconf.ReadFile(filepath.Join(o.Dir, assistant.ManagerFile)); err != nil {
-			return "", nil, ConfigError{err}
 		}
 	}
 	j, err := redeem(ctx, o, hub, code)
@@ -112,7 +114,13 @@ func Join(ctx context.Context, o JoinOptions) (string, *assistant.ManagerConfig,
 	if old, err := assistant.ReadManagerConfig(dir); err == nil && old.ID != j.ID {
 		// The directory is another manager's: keep both, this one in its own.
 		dir = assistant.DefaultManagerDir(j.ID)
-	} else if err == nil && c.DatabaseURL == "" {
+	}
+	if dir != o.Dir {
+		if err := admitJoinDir(ctx, dir, c.DatabaseURL, l); err != nil {
+			return "", nil, err
+		}
+	}
+	if old, err := assistant.ReadManagerConfig(dir); err == nil && c.DatabaseURL == "" {
 		// Installed again in the same place: the same database.
 		c.DatabaseURL, c.DatabaseContainer = old.DatabaseURL, old.DatabaseContainer
 	} else if err == nil && old.DatabaseContainer != "" && o.Warn != nil {
@@ -259,6 +267,9 @@ func JoinBuiltin(ctx context.Context, o JoinOptions, home string) (managerconf.B
 		if _, err := managerconf.ParseObject(raw); err != nil {
 			return b, ConfigError{fmt.Errorf("%s: %w", file, err)}
 		}
+	}
+	if err := admitBuiltinBinding(ctx, home, o.language()); err != nil {
+		return b, err
 	}
 	o.builtin = true // the hub trades only the built-in manager's code for this join
 	j, err := redeem(ctx, o, hub, code)

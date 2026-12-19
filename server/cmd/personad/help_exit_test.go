@@ -21,12 +21,14 @@ func TestHelpExitsZero(t *testing.T) {
 	}
 	home := t.TempDir()
 	hubHelp, peerHelp := named("usage:\n"+hubcli.Usage)+"\n", "usage: personad hub peer add <code>|- | list | remove <hub_id> | center [<hub_id>] [--confirm]\n"
+	releaseHelp := releaseUsage() + "\n"
 	for _, tc := range []struct {
 		args []string
 		want string
 	}{
 		{[]string{"-h"}, named(usageText()) + "\n"},
 		{[]string{"--help"}, named(usageText()) + "\n"},
+		{[]string{"-help"}, named(usageText()) + "\n"},
 		{[]string{"help"}, named(usageText()) + "\n"},
 		{[]string{"hub", "-h"}, hubHelp},
 		{[]string{"hub", "--help"}, hubHelp},
@@ -34,6 +36,10 @@ func TestHelpExitsZero(t *testing.T) {
 		{[]string{"hub", "peer", "-h"}, peerHelp},
 		{[]string{"hub", "peer", "--help"}, peerHelp},
 		{[]string{"hub", "peer", "help"}, peerHelp},
+		{[]string{"release", "-h"}, releaseHelp},
+		{[]string{"release", "--help"}, releaseHelp},
+		{[]string{"release", "-help"}, releaseHelp},
+		{[]string{"release", "help"}, releaseHelp},
 	} {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestHelpExitsZero$")
 		cmd.Env = append(os.Environ(), "PERSONAD_TEST_TOP_HELP_ARGS="+strings.Join(tc.args, "\x1f"), "HOME="+home,
@@ -49,6 +55,29 @@ func TestHelpExitsZero(t *testing.T) {
 		}
 		if code != 0 || stdout.String() != tc.want || stderr.String() != "" {
 			t.Errorf("%q: exit %d, stdout %.200q, stderr %.200q; want exit 0 and %.200q on stdout", tc.args, code, stdout.String(), stderr.String(), tc.want)
+		}
+	}
+	wantErr := named(usageText()) + "\n"
+	for _, bad := range [][]string{
+		{"-h", "extra"},
+		{"--help", "extra"},
+		{"-help", "extra"},
+		{"help", "bogus"},
+	} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestHelpExitsZero$")
+		cmd.Env = append(os.Environ(), "PERSONAD_TEST_TOP_HELP_ARGS="+strings.Join(bad, "\x1f"), "HOME="+home,
+			"PERSONA_HOME="+filepath.Join(home, ".persona"))
+		var stdout, stderr strings.Builder
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		code := 0
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if code != 2 || stdout.String() != "" || stderr.String() != wantErr {
+			t.Errorf("%q: exit %d, stdout %.200q, stderr %.200q; want exit 2 and usage on stderr", bad, code, stdout.String(), stderr.String())
 		}
 	}
 	entries, _ := os.ReadDir(home)
@@ -93,6 +122,9 @@ func TestSubcommandHelpExitsZero(t *testing.T) {
 		if code != 0 || !strings.Contains(out, "Usage of") || strings.Contains(out, "help requested") {
 			t.Errorf("%q: exit %d, output %q", args, code, out)
 		}
+	}
+	if out, code := run("todo", "show", "--help"); code != 0 || !strings.Contains(out, "personad todo show") {
+		t.Errorf("todo help: exit %d, output %q", code, out)
 	}
 	if out, code := run("release", "manifest", "--bogus"); code == 0 || !strings.Contains(out, "bogus") {
 		t.Errorf("a wrong flag: exit %d, output %q", code, out)

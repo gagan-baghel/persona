@@ -1,0 +1,28 @@
+{
+  "cases": [
+    {"input": "global", "valid": true},
+    {"input": "compact", "valid": true},
+    {"input": "regular", "valid": true},
+    {"input": "web:compact", "valid": true},
+    {"input": "web:regular", "valid": true},
+    {"input": "desktop:regular", "valid": true},
+    {"input": "macos:regular", "valid": true},
+    {"input": "ios:compact", "valid": true},
+    {"input": "ios:regular", "valid": true},
+    {"input": "android:compact", "valid": true},
+    {"input": "harmony:compact", "valid": true},
+    {"input": "new-client_2:regular", "valid": true},
+    {"input": "a:compact", "valid": true},
+    {"input": "web:global", "valid": false},
+    {"input": ":regular", "valid": false},
+    {"input": "Web:regular", "valid": false},
+    {"input": "2web:compact", "valid": false},
+    {"input": "_web:compact", "valid": false},
+    {"input": "web.preview:compact", "valid": false},
+    {"input": "web:preview:regular", "valid": false},
+    {"input": "web:regular\n", "valid": false},
+    {"input": "web:regular ", "valid": false},
+    {"input": "future:xr", "valid": false},
+    {"input": "", "valid": false}
+  ]
+}

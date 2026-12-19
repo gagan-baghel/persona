@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_ext_graph_overview">Overview</string>
+    <string name="settings_ext_graph_step_index">Step %1$d of %2$d</string>
+    <string name="settings_ext_graph_previous_step">Previous step</string>
+    <string name="settings_ext_graph_next_step">Next step</string>
+    <string name="settings_ext_graph_reset_steps">Reset steps</string>
+    <string name="settings_ext_graph_in_step">In this step</string>
+    <string name="settings_ext_graph_edge_label">From %1$s to %2$s, %3$s</string>
+</resources>

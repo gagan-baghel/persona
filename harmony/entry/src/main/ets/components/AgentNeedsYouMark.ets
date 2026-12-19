@@ -1,5 +1,6 @@
 import { Colors } from '../design/Colors';
 import { PhoneStyle } from '../design/PhoneStyle';
+import { Tokens } from '../design/Tokens';
 
 // The role column has the same width for every card. Its three ink shapes keep their own aspect ratios.
 @ComponentV2
@@ -8,7 +9,7 @@ export struct AgentNeedsYouMark {
   @Param fontScale: number = 1;
   @Param surface: ResourceColor = Colors.surface;
 
-  @Computed get glyphScale(): number { return Math.min(this.fontScale,23/17); }
+  @Computed get glyphScale(): number { return Math.max(Tokens.typeMinScale('bodyUi'), Math.min(this.fontScale, Tokens.interfaceFontMaxScale)); }
 
   @Computed get inkHeight(): number {
     return this.kind==='plan' ? 20 : this.kind==='question' ? 17.3 : this.kind==='permission' ? 17.7 : 18;

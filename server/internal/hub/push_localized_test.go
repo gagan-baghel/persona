@@ -21,6 +21,7 @@ import (
 func localizedHub(t *testing.T) (*Hub, *fakeAPNs, *atomic.Int64) {
 	t.Helper()
 	h, f := testLive(t)
+	disablePushGradingForTest(t, h.push)
 	if err := h.push.register(Device{DeviceID: "phone", Name: "phone", APNSToken: "devtok", Topic: "app.example", Locale: "ja"}); err != nil {
 		t.Fatal(err)
 	}

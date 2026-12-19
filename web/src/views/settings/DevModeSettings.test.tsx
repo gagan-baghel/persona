@@ -113,4 +113,24 @@ describe("Developing Persona", () => {
     });
     expect(button(t("settings-devmode.turn_off"))).toBeUndefined();
   });
+
+  it("ignores rapid double clicks while setDevMode is in flight", async () => {
+    let resolve!: () => void;
+    setDevMode.mockImplementationOnce(() => new Promise<void>((r) => { resolve = r; }));
+    act(() => root.render(<DevModeRows />));
+    await act(async () => {
+      toggle().click();
+      toggle().click();
+    });
+    await flush();
+    expect(setDevMode).toHaveBeenCalledTimes(1);
+    expect(toggle().disabled).toBe(true);
+    await act(async () => {
+      localStorage.setItem(DEV_MODE_KEY, "2027-01-15T08:00:00.000Z");
+      resolve();
+    });
+    await flush();
+    expect(toggle().disabled).toBe(false);
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+  });
 });

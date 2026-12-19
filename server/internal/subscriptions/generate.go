@@ -96,6 +96,10 @@ func (s *Service) Generate(ctx context.Context, in GenerateRequest, by Actor) (G
 		if in.Revision != 0 && in.Revision != sub.Revision {
 			return Generated{}, conflictWith(sub)
 		}
+		if !s.readAllowed(ctx, *sub) {
+			p := readPausedProblem()
+			return Generated{}, errorf(statusOf(p.Code), p.Code, p.Message)
+		}
 		in.Connector, in.Source = sub.Connector, sub.Source
 	}
 	if in.Connector == "" || in.Source == "" {

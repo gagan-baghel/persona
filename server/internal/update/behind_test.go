@@ -24,6 +24,11 @@ func TestBehind(t *testing.T) {
 		{"newer build from older code", hub, "v0.4.0-3-gabc-202611150900", 202611150900, false},
 		{"release candidate before the release", Make("v0.6.0-12-gabc-202611201200", Release, "202611201200", ""), "0.6.0-rc1", 202611180000, true},
 		{"release candidate the hub starts from", Make("v0.6.0-rc1-2-gabc-202611201200", Release, "202611201200", ""), "v0.6.0-rc1", 202611180000, false},
+		{"beta.9 source behind beta.10 hub", Make("v0.14.0-beta.10-5-gabc-202612101200", Release, "202612101200", ""), "v0.14.0-beta.9", 202612101100, true},
+		{"beta.10 source not behind beta.9 hub", Make("v0.14.0-beta.9-5-gabc-202612101200", Release, "202612101200", ""), "v0.14.0-beta.10", 202612101100, false},
+		{"rc2 source behind rc10 hub", Make("v0.14.0-rc10-2-gabc-202612101200", Release, "202612101200", ""), "v0.14.0-rc2", 202612101100, true},
+		{"rc10 source not behind rc2 hub", Make("v0.14.0-rc2-2-gabc-202612101200", Release, "202612101200", ""), "v0.14.0-rc10", 202612101100, false},
+		{"malformed prerelease prefix is not treated as stable", Make("v0.14.0-beta.-5-gabc-202612101200", Release, "202612101200", ""), "v0.14.0-alpha.1", 202612101100, false},
 		{"dirty build", Make("v0.5.3-150-gc0908bfa8-dirty-202611141806", Release, "202611141806", ""), "0.4.0", 202611080000, true},
 		{"official release hub", Make("0.5.3", Release, "202611140822", ""), "0.4.0", 202611080000, true},
 		// Nothing to tell a stopped source from a quiet one by.

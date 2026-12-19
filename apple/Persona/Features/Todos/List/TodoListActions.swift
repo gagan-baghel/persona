@@ -32,26 +32,14 @@ struct TodoListCell: View {
     }
 }
 
-/// "Mark it done and stop?" and "Delete …?", presented from the row they ask about (iOS 26 points its popover at it),
-/// and drawn only while they ask: no row pays for an idle dialog.
+/// "Delete …?", presented from the row it asks about (iOS 26 points its popover at it), and drawn only while it asks: no
+/// row pays for an idle dialog.
 private struct TodoRowDialogs: View {
     var model: TodosListModel
     var key: String
 
     var body: some View {
-        if model.stopping == key {
-            Color.clear
-                .accessibleConfirmationDialog(model.stopTitle(key), isPresented: Binding(get: { model.stopping == key }, set: { shown in
-                    if !shown, model.stopping == key { model.stopping = nil }
-                }), titleVisibility: .visible, hasCancel: true) {
-                    // It interrupts work: drawn as 4.4's busy-Agent close is.
-                    Button(String(localized: "Done and Stop [To-dos Actions]"), role: .destructive) { model.close(key) }
-                        .accessibilityIdentifier("todos.stop.confirm")
-                    Button(String(localized: "Cancel"), role: .cancel) {}
-                } message: {
-                    Text(verbatim: model.item(key)?.title ?? "")
-                }
-        } else if model.deleting == key {
+        if model.deleting == key {
             Color.clear
                 .accessibleConfirmationDialog(String(localized: "Delete “\(model.item(key)?.title ?? "")”? [To-dos Actions]"),
                                               isPresented: Binding(get: { model.deleting == key }, set: { shown in

@@ -44,7 +44,7 @@ function hold() {
   releasePending.push(() => answer(json(old)));
   return { response, answer };
 }
-async function render() { await act(async () => root.render(<ExtensionDownloadMirrors />)); await flush(); }
+async function render(manager?: string) { await act(async () => root.render(<ExtensionDownloadMirrors manager={manager} />)); await flush(); }
 async function edit(index: number, value: string) {
   await act(async () => {
     const input = inputs()[index];
@@ -62,14 +62,6 @@ async function switchCredential(token: string, crossTab = false) {
       localStorage.setItem("persona.token", token);
       window.dispatchEvent(new StorageEvent("storage", { key: "persona.token", oldValue: before, newValue: token, storageArea: localStorage }));
     }
-  });
-  await flush();
-}
-async function switchManager(manager = "second") {
-  await act(async () => {
-    const select = host.querySelector("select")!;
-    select.value = manager;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
   });
   await flush();
 }
@@ -274,7 +266,7 @@ describe("download mirror credential and manager ownership", () => {
     try {
       await render();
       expect(getCalls("GET")[0]).toMatchObject({ manager: "assistant", header: "assistant", token: "Bearer synthetic-A" });
-      await switchManager();
+      await render("second");
       expect(inputs().map((input) => input.value)).toEqual([second.registry_mirror, second.catalog_mirror]);
       await edit(0, edited);
       await save();
@@ -349,7 +341,7 @@ describe("mirror authentication responses", () => {
         await render();
         if (method === "PUT") { await edit(0, edited); await save(); }
         if (transition === "credential") await switchCredential("synthetic-B");
-        else await switchManager();
+        else await render("second");
         await respond(pending, authResponse(kind));
         expect(unauthorized).not.toHaveBeenCalled();
         expect(reloadForSignIn).not.toHaveBeenCalled();

@@ -18,7 +18,13 @@ const mock = vi.hoisted(() => ({
   closeSpace: vi.fn(), refresh: vi.fn(), openAgent: vi.fn(), child: vi.fn(), navigate: vi.fn(), parent: vi.fn(),
 }));
 vi.mock("../lib/workspace-catalog", async (original) => ({ ...await original<typeof import("../lib/workspace-catalog")>(), useWorkspaceCatalog: () => mock.catalog, refreshWorkspaceCatalog: mock.refresh }));
-vi.mock("../lib/store", () => ({ getState: () => mock.state, useStore: (select: (state: typeof mock.state) => unknown) => select(mock.state) }));
+vi.mock("../lib/store", () => ({
+  getState: () => mock.state,
+  useStore: (select: (state: typeof mock.state) => unknown) => select(mock.state),
+  onUIPlacementMessage: () => () => {},
+  onAppSocket: () => () => {},
+  onHubEvent: () => () => {},
+}));
 vi.mock("../lib/close-space-request", async (original) => ({ ...await original<typeof import("../lib/close-space-request")>(), openCloseSpace: mock.closeSpace }));
 vi.mock("../lib/new-agent", () => ({ openNewAgent: mock.openAgent }));
 vi.mock("../lib/worktree-creation", () => ({ openChildWorktree: mock.child }));

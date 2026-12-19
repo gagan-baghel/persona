@@ -33,9 +33,31 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PhIcons
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.contracts.api.ConnectionState
 import persona.core.navigation.ConnectionSettingsRoute
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -58,14 +80,16 @@ internal fun LarkLinkHost(repository: InboxRepository, manager: String? = null, 
     val parentOccluded = LocalLarkReadOccluded.current
     val scope = rememberCoroutineScope()
     val lark = LocalLarkFeatures.current
+    val context = LocalContext.current
     // A web page over the page: no glass may sample its WebView, here or in the page around it (LocalWebSheets).
     WebSheetShown(target != null || momentPostId != null)
     CompositionLocalProvider(LocalLarkLinkOpener provides { url, source ->
-        // Native views only while the hub has them (the Lark extension's features, #1530); else a web page.
+        // Native views only while the hub has them (the Lark extension's features, #1530); else the Feishu app for a
+        // Feishu link (its web page has no Feishu sign-in), and a web page when that app is missing or refuses it.
         when (val native = larkNativeLink(url, lark)) {
             is LarkNativeLink.MomentsPost -> { momentPostId = native.postId; momentLink = url }
             is LarkNativeLink.Document -> larkWebUrl(url)?.let { target = LarkLink(it, source?.forManager(manager)) }
-            null -> larkWebUrl(url)?.let { target = LarkLink(it, null) }
+            null -> if (!launchLarkApp(context, url)) larkWebUrl(url)?.let { target = LarkLink(it, null) }
         }
     }, LocalLarkReadOccluded provides (parentOccluded || target != null || momentPostId != null)) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -133,7 +157,10 @@ fun LarkDocumentLink(url: String, modifier: Modifier = Modifier, picks: LarkLink
     manager: String? = null, webpageContent: @Composable () -> Unit) {
     val repository = LocalInboxRepository.current ?: injectedInboxRepository()
     val snapshot by repository.snapshot.collectAsStateWithLifecycle()
-    LarkDocumentReader(url, snapshot.contentSource?.forManager(manager), repository, modifier, webpageContent, picks = picks, refresh = refresh)
+    // The pairing's source may arrive after the card opens (the connection is still coming up): the reader waits for it
+    // rather than reporting the web page, which the card would turn into a hand-off to the Feishu app.
+    LarkDocumentReader(url, snapshot.contentSource?.forManager(manager), repository, modifier, webpageContent, picks = picks, refresh = refresh,
+        awaitSource = true)
 }
 
 /**
@@ -148,7 +175,10 @@ fun LarkDocumentPrefetch(urls: List<String>, manager: String? = null) {
     LaunchedEffect(urls, source.scope) { urls.take(3).forEach { LarkDocumentCache.shared.prefetch(source, it) } }
 }
 
-/** Reusable native reader for a pairing-bound source; every read failure falls back to the original webpage. */
+/**
+ * Reusable native reader for a pairing-bound source; every read failure falls back to the original webpage. With no
+ * [source] it shows the web page, unless [awaitSource]: then it stays on "Reading…" until a source comes.
+ */
 @Composable
 fun LarkDocumentReader(url: String, source: LarkContentSource?, repository: InboxRepository, modifier: Modifier = Modifier,
     webpageContent: (@Composable () -> Unit)? = null,
@@ -156,10 +186,14 @@ fun LarkDocumentReader(url: String, source: LarkContentSource?, repository: Inbo
     picks: LarkLinkPicks? = null,
     refresh: Int = 0,
     cache: LarkDocumentCache = LarkDocumentCache.shared,
+    awaitSource: Boolean = false,
 ) {
     var document by remember(url, source?.scope) { mutableStateOf<LarkDocument?>(null) }
+    // The details and comments are the Lark extension's routes: a hub that reads the text through lark-cli alone
+    // (`lark_docs`, #22873) has neither.
+    val lark = LocalLarkFeatures.current
     var details by remember(url, source?.scope) { mutableStateOf(LarkDocumentDetails()) }
-    var webpage by remember(url, source?.scope) { mutableStateOf(!isLarkDocumentUrl(url) || source == null) }
+    var webpage by remember(url, source?.scope) { mutableStateOf(!isLarkDocumentUrl(url) || (source == null && !awaitSource)) }
     // The first read may come from the cache; a "Refresh" after it reads again.
     val firstRefresh = remember(url, source?.scope) { refresh }
     LaunchedEffect(url, source?.scope, refresh) {
@@ -172,10 +206,12 @@ fun LarkDocumentReader(url: String, source: LarkContentSource?, repository: Inbo
     }
     // What is shown around the text is read on every open and "Refresh" (never cached: its counts move), as on web and iOS.
     LaunchedEffect(url, source?.scope, refresh, webpage) {
-        if (!webpage && source != null) details = try { source.details(url) } catch (e: CancellationException) { throw e } catch (_: Exception) { LarkDocumentDetails() }
+        if (!webpage && source != null && lark.chats) details = try { source.details(url) } catch (e: CancellationException) { throw e } catch (_: Exception) { LarkDocumentDetails() }
     }
     val onWebpage by rememberUpdatedState(picks?.onWebpage ?: {})
     LaunchedEffect(webpage) { onWebpage(webpage) }
+    // Where the host opens the Feishu app instead of the page (the chat link card with the app here), the button says so.
+    val switchWeb = if (picks?.webpageOpensLarkApp == true) R.string.inbox_open_in_lark else R.string.inbox_lark_switch_web
     val onLoaded by rememberUpdatedState(picks?.onLoaded ?: { _, _ -> })
     val loadedTitle = document?.title.orEmpty()
     LaunchedEffect(loadedTitle) { if (loadedTitle.isNotBlank()) onLoaded(loadedTitle, "") }
@@ -188,9 +224,8 @@ fun LarkDocumentReader(url: String, source: LarkContentSource?, repository: Inbo
     // The body's first item is the title block, so block i is item i + 1.
     val jump: (Int) -> Unit = { index -> outlineShown = false; scope.launch { list.animateScrollToItem(index + 1) } }
     // Comments (#2964): read where the hub has Feishu, written where its plugin says `lark_doc_comments`.
-    val lark = LocalLarkFeatures.current
     val unnamed = stringResource(R.string.inbox_lark_doc_comments_unnamed)
-    val comments = remember(url, source?.scope) { source?.let { LarkDocCommentsModel(url, LarkDocCommentsTransport(it), unnamed = unnamed) } }
+    val comments = remember(url, source?.scope, lark.chats) { source?.takeIf { lark.chats }?.let { LarkDocCommentsModel(url, LarkDocCommentsTransport(it), unnamed = unnamed) } }
     var commentsShown by remember(url, source?.scope) { mutableStateOf(false) }
     // "Comment on this passage" (#2964, iOS #1729): the comments open with the box on that passage (its text, the block it is in when known).
     val commentOn: ((String, String?) -> Unit)? = if (comments == null || !lark.docComments) null else { quote, block ->
@@ -208,7 +243,7 @@ fun LarkDocumentReader(url: String, source: LarkContentSource?, repository: Inbo
             if (!webpage && outline.isNotEmpty()) JIconButton(PhIcons.ListChecks, stringResource(R.string.inbox_lark_doc_outline), { outlineShown = true })
             if (!webpage && comments != null && document != null) JIconButton(PhIcons.ChatCircle, stringResource(R.string.inbox_lark_doc_comments_title),
                 { commentsShown = true }, Modifier.testTag("docComments.open"))
-            JTextButton(stringResource(R.string.inbox_lark_switch_web), { webpage = true })
+            JTextButton(stringResource(switchWeb), { webpage = true })
         }) { padding ->
         if (webpage) {
             Box(Modifier.fillMaxSize().padding(padding).padding(horizontal = pagePadding)) {
@@ -218,7 +253,7 @@ fun LarkDocumentReader(url: String, source: LarkContentSource?, repository: Inbo
             LazyColumn(contentPadding = PaddingValues(start = pagePadding, end = pagePadding,
                 top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding())) {
                 item { JLoading(text = stringResource(R.string.inbox_lark_reading_doc)) }
-                item { JButton(stringResource(R.string.inbox_lark_switch_web), onClick = { webpage = true }) }
+                item { JButton(stringResource(switchWeb), onClick = { webpage = true }) }
             }
         } else {
             val loaded = requireNotNull(document)
@@ -233,30 +268,14 @@ fun LarkDocumentReader(url: String, source: LarkContentSource?, repository: Inbo
                             if (!showConnectionTitle) Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
                                 if (outline.isNotEmpty()) JTextButton(stringResource(R.string.inbox_lark_doc_outline), { outlineShown = true }, icon = PhIcons.ListChecks)
                                 if (comments != null) JTextButton(stringResource(R.string.inbox_lark_doc_comments_title), { commentsShown = true }, icon = PhIcons.ChatCircle)
-                                JTextButton(stringResource(R.string.inbox_lark_switch_web), { webpage = true })
+                                JTextButton(stringResource(switchWeb), { webpage = true })
                             }
                             if (details.summary.isNotBlank()) LarkDocumentSummary(details.summary)
                         }
                     }
                     items(loaded.blocks) { block ->
-                        when (block.kind) {
-                            "heading" -> Text(block.text, Modifier.commentable(block, commentOn != null && !loaded.copyAllowed) { pressed = block },
-                                style = if (block.level <= 2) PersonaTheme.type.title else PersonaTheme.type.headline,
-                                color = PersonaTheme.palette.ink)
-                            "codeBlock" -> JCard(padding = Tokens.Space.m) {
-                                if (block.language.isNotBlank()) Text(block.language, style = PersonaTheme.type.micro, color = PersonaTheme.palette.ink3)
-                                Text(block.text, Modifier.horizontalScroll(rememberScrollState()), style = PersonaTheme.type.code, color = PersonaTheme.palette.ink)
-                            }
-                            "image" -> if (block.image.isBlank()) Text(block.text.ifBlank { stringResource(R.string.inbox_lark_doc_image_unavailable) },
-                                style = PersonaTheme.type.body, color = PersonaTheme.palette.ink2)
-                                else LarkPartContent(requireNotNull(source).image(block.image, document = true), repository) { }
-                            "divider" -> JDivider()
-                            else -> Row(Modifier.commentable(block, commentOn != null && !loaded.copyAllowed) { pressed = block },
-                                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-                                if (block.marker.isNotEmpty()) Text(block.marker, style = PersonaTheme.type.body, color = PersonaTheme.palette.ink3)
-                                LarkLinkedText(block.text.ifBlank { if (block.kind == "unsupported") stringResource(R.string.inbox_lark_doc_block_unsupported) else "" },
-                                    source, Modifier.weight(1f))
-                            }
+                        LarkDocumentBlockView(block, source, repository) { b ->
+                            Modifier.commentable(b, commentOn != null && !loaded.copyAllowed) { pressed = b }
                         }
                     }
                     if (loaded.partial) item { JNotice(stringResource(R.string.inbox_lark_doc_partial)) }
@@ -329,6 +348,199 @@ private fun LarkDocumentSummary(summary: String) {
     }
 }
 
+/**
+ * One block of the document, with what a quote, a callout or a table holds (iOS FeishuDocRenderer): text keeps its marks,
+ * links and mentions, a quote has its bar, a callout its tint and emoji, a table its grid, a picture that cannot be read a
+ * placeholder. [commentable] is what a paragraph or heading takes to be commented on.
+ */
+@Composable
+private fun LarkDocumentBlockView(block: LarkDocumentBlock, source: LarkContentSource?, repository: InboxRepository,
+    commentable: (LarkDocumentBlock) -> Modifier) {
+    val palette = PersonaTheme.palette
+    when (block.kind) {
+        "heading" -> LarkDocumentText(block, source, commentable(block),
+            if (block.level <= 2) PersonaTheme.type.title else PersonaTheme.type.headline)
+        "codeBlock" -> JCard(padding = Tokens.Space.m) {
+            if (block.language.isNotBlank()) Text(block.language, style = PersonaTheme.type.micro, color = palette.ink3)
+            Text(block.text, Modifier.horizontalScroll(rememberScrollState()), style = PersonaTheme.type.code, color = palette.ink)
+        }
+        "image" -> if (block.image.isBlank() || source == null) LarkDocumentImagePlaceholder(block.text)
+            else LarkPartContent(source.image(block.image, document = true), repository) { }
+        "divider" -> JDivider()
+        "blockquote" -> {
+            val bar = palette.accent.copy(alpha = 0.5f)
+            LarkDocumentBlocks(block.children, source, repository, commentable, Modifier.fillMaxWidth().testTag("larkDoc.quote")
+                .drawBehind {
+                    drawRoundRect(bar, size = Size(RichTextTokens.quoteBar.toPx(), size.height),
+                        cornerRadius = CornerRadius(RichTextTokens.quoteBar.toPx() / 2))
+                }
+                .padding(start = RichTextTokens.quoteBar + Tokens.Space.m))
+        }
+        "callout" -> {
+            val dark = PersonaTheme.darkTheme
+            val tint = larkDocumentColor(block.background)?.let { if (dark) it.copy(alpha = it.alpha * 0.28f) else it }
+                ?: palette.accent.copy(alpha = 0.08f)
+            Row(Modifier.fillMaxWidth().testTag("larkDoc.callout").clip(RoundedCornerShape(Tokens.Radius.card)).background(tint)
+                .padding(Tokens.Space.m), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
+                if (block.emoji.isNotBlank()) Text(block.emoji, style = PersonaTheme.type.title)
+                LarkDocumentBlocks(block.children, source, repository, commentable, Modifier.weight(1f))
+            }
+        }
+        "table" -> LarkDocumentTable(block, source, repository, commentable)
+        else -> Row(commentable(block), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+            if (block.marker.isNotEmpty()) Text(block.marker, style = PersonaTheme.type.body, color = palette.ink3)
+            if (block.spans.isEmpty()) LarkLinkedText(block.text.ifBlank {
+                if (block.kind == "unsupported") stringResource(R.string.inbox_lark_doc_block_unsupported) else ""
+            }, source, Modifier.weight(1f))
+            else LarkDocumentText(block, source, Modifier.weight(1f), PersonaTheme.type.body)
+        }
+    }
+}
+
+@Composable
+private fun LarkDocumentBlocks(blocks: List<LarkDocumentBlock>, source: LarkContentSource?, repository: InboxRepository,
+    commentable: (LarkDocumentBlock) -> Modifier, modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+        blocks.forEach { LarkDocumentBlockView(it, source, repository, commentable) }
+    }
+}
+
+/**
+ * A paragraph's or heading's text with its marks: bold, italic, underline, strike and code; a link opens as the Inbox
+ * opens links; a person is a pill, another document a link (iOS FeishuDocsInline).
+ */
+@Composable
+private fun LarkDocumentText(block: LarkDocumentBlock, source: LarkContentSource?, modifier: Modifier, style: TextStyle) {
+    val palette = PersonaTheme.palette
+    val open by rememberUpdatedState(LocalLarkLinkOpener.current)
+    val uri by rememberUpdatedState(LocalUriHandler.current)
+    val codeSize = PersonaTheme.type.code.fontSize
+    val annotated = remember(block.spans, palette, codeSize) {
+        larkDocumentAnnotated(block.spans, palette, codeSize) { url -> open?.invoke(url, source) ?: uri.openUri(url) }
+    }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val pill = palette.accent.copy(alpha = 0.12f)
+    Text(annotated, modifier.drawBehind {
+        val laid = layout ?: return@drawBehind
+        val pad = RichTextTokens.inlineCodePadH.toPx()
+        annotated.getStringAnnotations(LarkDocumentPill, 0, annotated.length).forEach { range ->
+            // A name broken over two lines keeps its color and goes without the pill.
+            if (laid.getLineForOffset(range.start) != laid.getLineForOffset(range.end - 1)) return@forEach
+            val box = laid.getPathForRange(range.start, range.end).getBounds()
+            drawRoundRect(pill, Offset(box.left - pad, box.top), Size(box.width + 2 * pad, box.height), CornerRadius(box.height / 2))
+        }
+    }, style = style, color = palette.ink, onTextLayout = { layout = it })
+}
+
+private const val LarkDocumentPill = "larkDoc.pill"
+
+internal fun larkDocumentAnnotated(spans: List<LarkDocumentSpan>, palette: PersonaPalette, codeSize: TextUnit,
+    open: (String) -> Unit): AnnotatedString = buildAnnotatedString {
+    for (span in spans) {
+        val decorations = listOfNotNull(TextDecoration.Underline.takeIf { "underline" in span.marks },
+            TextDecoration.LineThrough.takeIf { "strike" in span.marks })
+        val code = "code" in span.marks
+        val style = SpanStyle(
+            fontWeight = if ("bold" in span.marks) FontWeight.SemiBold else if (span.mention == "user") FontWeight.Medium else null,
+            fontStyle = if ("italic" in span.marks) FontStyle.Italic else null,
+            textDecoration = decorations.takeIf { it.isNotEmpty() }?.let { TextDecoration.combine(it) },
+            fontFamily = if (code) FontFamily.Monospace else null,
+            fontSize = if (code) codeSize else TextUnit.Unspecified,
+            background = if (code) palette.ink.copy(alpha = 0.08f) else Color.Unspecified,
+            color = if (span.mention.isNotEmpty() || span.href.isNotEmpty()) palette.accent else Color.Unspecified,
+        )
+        when {
+            span.mention == "user" -> {
+                // Thin spaces keep the pill off its neighbors.
+                append("\u2009")
+                pushStringAnnotation(LarkDocumentPill, span.mention)
+                withStyle(style) { append(span.text) }
+                pop()
+                append("\u2009")
+            }
+            span.href.isNotEmpty() -> {
+                val href = span.href
+                pushLink(LinkAnnotation.Url(href, TextLinkStyles(style)) { open(href) })
+                append(span.text)
+                pop()
+            }
+            // An address written out as text links as well, as in the Inbox's text.
+            span.mention.isEmpty() -> withStyle(style) {
+                appendLinkingUrls(span.text, TextLinkStyles(style.copy(color = palette.accent)), open)
+            }
+            else -> withStyle(style) { append(span.text) }
+        }
+    }
+}
+
+/** `#rgb`, `#rrggbb[aa]` or `rgb[a](r, g, b[, a])`, as the gateway writes a callout's colors; null for anything else. */
+internal fun larkDocumentColor(value: String): Color? {
+    val t = value.trim().lowercase()
+    if (t.startsWith("#")) {
+        val hex = t.drop(1).let { if (it.length == 3 || it.length == 4) it.map { c -> "$c$c" }.joinToString("") else it }
+        val v = hex.toLongOrNull(16)?.takeIf { hex.length == 6 || hex.length == 8 } ?: return null
+        val rgba = if (hex.length == 6) v shl 8 or 0xff else v
+        return Color(((rgba shr 24) and 0xff).toInt(), ((rgba shr 16) and 0xff).toInt(), ((rgba shr 8) and 0xff).toInt(), (rgba and 0xff).toInt())
+    }
+    if (!t.startsWith("rgb")) return null
+    val parts = t.substringAfter('(', "").substringBefore(')').split(',').map { it.trim() }
+    if (parts.size < 3) return null
+    val (r, g, b) = parts.take(3).map { it.toFloatOrNull()?.coerceIn(0f, 255f) ?: return null }
+    val a = parts.getOrNull(3)?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f
+    return Color(r / 255f, g / 255f, b / 255f, a).takeIf { a > 0.01f }
+}
+
+/** A table with its grid: equal columns while three or fewer fit, else columns of a readable width that scroll. */
+@Composable
+private fun LarkDocumentTable(block: LarkDocumentBlock, source: LarkContentSource?, repository: InboxRepository,
+    commentable: (LarkDocumentBlock) -> Modifier) {
+    val palette = PersonaTheme.palette
+    val columns = block.children.maxOfOrNull { it.children.size } ?: 0
+    if (columns == 0) return
+    val scrolls = columns > 3
+    val line = Tokens.Size.line
+    val shape = RoundedCornerShape(Tokens.Radius.control)
+    Column(Modifier.testTag("larkDoc.table").then(if (scrolls) Modifier.horizontalScroll(rememberScrollState()) else Modifier.fillMaxWidth())
+        .clip(shape).border(line, palette.line, shape)) {
+        block.children.forEachIndexed { rowIndex, row ->
+            // Cells as tall as the row for the grid; a picture inside (measured by its loader) keeps its own height.
+            val even = !larkDocumentHasPicture(row)
+            Row(if (even) Modifier.height(IntrinsicSize.Min) else Modifier) {
+                (0 until columns).forEach { index ->
+                    val cell = row.children.getOrNull(index)
+                    val width = if (scrolls) Modifier.width(RichTextTokens.tableColumnMinimum) else Modifier.weight(1f)
+                    Box(width.then(if (even) Modifier.fillMaxHeight() else Modifier)
+                        .then(if (cell?.kind == "tableHeader") Modifier.background(palette.sunken) else Modifier)
+                        .drawBehind {
+                            val stroke = line.toPx()
+                            if (index < columns - 1) drawRect(palette.line, Offset(size.width - stroke, 0f), Size(stroke, size.height))
+                            if (rowIndex < block.children.size - 1) drawRect(palette.line, Offset(0f, size.height - stroke), Size(size.width, stroke))
+                        }
+                        .padding(Tokens.Space.s)) {
+                        if (cell != null) LarkDocumentBlocks(cell.children, source, repository, commentable)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun larkDocumentHasPicture(block: LarkDocumentBlock): Boolean =
+    (block.kind == "image" && block.image.isNotBlank()) || block.children.any(::larkDocumentHasPicture)
+
+/** A picture the reader cannot show (lark-cli has no media route): its place, with its caption or description. */
+@Composable
+private fun LarkDocumentImagePlaceholder(caption: String) {
+    val palette = PersonaTheme.palette
+    Row(Modifier.fillMaxWidth().testTag("larkDoc.imagePlaceholder").clip(RoundedCornerShape(Tokens.Radius.card))
+        .background(palette.sunken).padding(Tokens.Space.m), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+        JIcon(PersonaIcons.photo, null, tint = palette.ink3, decorative = true)
+        Text(caption.ifBlank { stringResource(R.string.inbox_lark_doc_image_unavailable) }, style = PersonaTheme.type.caption,
+            color = palette.ink2, maxLines = 3, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 /** The end of the text: "Open in Lark" (iOS footer, web "Open in new tab"). */
 @Composable
 private fun LarkDocumentFooter(url: String) {
@@ -341,9 +553,10 @@ private fun LarkDocumentFooter(url: String) {
     }
 }
 
-/** The Feishu app (or a browser) for [url]; nothing happens when no app takes it. */
+/** The installed Feishu / Lark app for [url], else any app (or a browser) that takes it; nothing happens when none does. */
 internal fun openInLark(context: android.content.Context, url: String) {
     val link = larkWebUrl(url) ?: return
+    if (launchLarkApp(context, link)) return
     val _ = runCatching {
         context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(link))
             .addCategory(android.content.Intent.CATEGORY_BROWSABLE).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -377,10 +590,9 @@ private fun LarkDocumentWebView(url: String, modifier: Modifier) {
             settings.allowContentAccess = false
             settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
             webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                    if (larkWebUrl(request.url.toString()) == null) return true
-                    return false
-                }
+                // Feishu's sign-in hands over to its app (lark://, intent://, AppLinks): those go to the system; pages load here.
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                    view.handOff(request) != WebHandoff.Load
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
                     if (request.isForMainFrame) failed = true
                 }

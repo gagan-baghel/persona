@@ -24,6 +24,7 @@ vi.hoisted(() => {
 });
 
 const hub = vi.hoisted(() => ({
+  trackReads: 0,
   tracks: [] as Array<{ slug: string; title: string; icon?: string; description?: string; archived?: boolean }>,
   conversations: {} as Record<string, Array<{ session_id: string; title: string; updated_at?: string }>>,
   mdContent: "# Reading\n\nNotes for reading.\n",
@@ -63,6 +64,7 @@ vi.mock("../lib/api", async (orig) => {
     api: (path: string, init?: { method?: string }) => {
       const method = init?.method ?? "GET";
       if (path === "/assistant/tracks" && method === "GET") {
+        hub.trackReads++;
         return Promise.resolve({ tracks: hub.tracks.map(toTrack) });
       }
       if (path.startsWith("/assistant?space=")) {
@@ -92,13 +94,13 @@ vi.mock("../lib/api", async (orig) => {
 
 import { t } from "../i18n";
 import type { Route } from "../lib/router";
-import { resetTracksForTest } from "../lib/tracks";
-import { SidebarSpaces } from "./SidebarSpaces";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let host: HTMLDivElement;
 let root: Root;
+let gate: typeof import("../lib/first-screen-gate");
+let SidebarSpaces: typeof import("./SidebarSpaces").SidebarSpaces;
 
 const flush = async () => {
   for (let i = 0; i < 10; i++) {
@@ -110,12 +112,17 @@ const flush = async () => {
 
 const noopReg = () => () => {};
 const noopHover = () => {};
+const mainSidebar = () => <SidebarSpaces route={{ name: "persona" }} reg={noopReg} hover={noopHover} activeKey="persona" go={() => () => {}} />;
 
-beforeEach(() => {
+beforeEach(async () => {
+  vi.resetModules();
+  await import("../i18n/test-setup");
+  gate = await import("../lib/first-screen-gate");
+  ({ SidebarSpaces } = await import("./SidebarSpaces"));
+  hub.trackReads = 0;
   hub.tracks = [];
   hub.conversations = {};
   localStorage.clear();
-  resetTracksForTest();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -125,12 +132,58 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   document.body.innerHTML = "";
+  vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe("SidebarSpaces", () => {
+  it.each(["first messages", "the items cap", "the absolute cap"])("shows tracks after %s, including a cold hello", async (release) => {
+    const store = await import("../lib/store");
+    const subscribed = vi.spyOn(store, "onHubEvent");
+    const hello = () => act(() => {
+      for (const [event, listener] of subscribed.mock.calls) {
+        if (event === "hello") listener({});
+      }
+    });
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    vi.useFakeTimers();
+    hub.tracks = [{ slug: "reading", title: "Reading" }];
+    gate.openFirstScreenGateForRoute({ name: "persona" });
+    act(() => root.render(mainSidebar()));
+    expect(hub.trackReads).toBe(0);
+    hello();
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    if (release === "the items cap") gate.startFirstScreenItemsCap();
+    await vi.advanceTimersByTimeAsync(release === "the absolute cap" ? 9_999 : 3_999);
+    expect(hub.trackReads).toBe(0);
+    expect(host.querySelector("[data-sidebar-spaces]")).toBeNull();
+
+    await act(async () => {
+      if (release === "first messages") gate.openFirstScreenGate();
+      else await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(hub.trackReads).toBe(1);
+    expect(host.querySelector('[data-sidebar-space="reading"]')).not.toBeNull();
+
+    hello();
+    expect(hub.trackReads).toBe(2);
+    await flush();
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    expect(hub.trackReads).toBe(3);
+    await flush();
+  });
+
+  it("drops a deferred read when the sidebar unmounts", async () => {
+    act(() => root.render(mainSidebar()));
+    act(() => root.render(null));
+    await act(async () => gate.openFirstScreenGate());
+    expect(hub.trackReads).toBe(0);
+  });
+
   it("renders nothing when there are 0 active spaces", async () => {
     hub.tracks = [{ slug: "old", title: "Archived", archived: true }];
-    act(() => root.render(<SidebarSpaces route={{ name: "persona" }} reg={noopReg} hover={noopHover} activeKey="persona" go={() => () => {}} />));
+    gate.openFirstScreenGate();
+    act(() => root.render(mainSidebar()));
     await flush();
     expect(host.textContent).toBe("");
     expect(host.querySelector("[data-sidebar-spaces]")).toBeNull();
@@ -154,7 +207,10 @@ describe("SidebarSpaces", () => {
       navigated.push(to);
     };
 
-    act(() => root.render(<SidebarSpaces route={{ name: "track", slug: "reading", sid: "c1" }} reg={noopReg} hover={noopHover} activeKey="track:reading" go={go} />));
+    const route: Route = { name: "track", slug: "reading", sid: "c1" };
+    gate.openFirstScreenGateForRoute(route);
+    act(() => root.render(<SidebarSpaces route={route} reg={noopReg} hover={noopHover} activeKey="track:reading" go={go} />));
+    expect(hub.trackReads).toBe(1);
     await flush();
 
     expect(host.querySelector("[data-sidebar-spaces]")).not.toBeNull();
@@ -182,10 +238,53 @@ describe("SidebarSpaces", () => {
     // Clicking the SPACE.md button opens the editor dialog inline without leaving the page
     const mdBtn = readingRow.querySelector(`button[aria-label="${t("spaces.edit_md_for", { name: "Reading" })}"]`) as HTMLButtonElement;
     expect(mdBtn).not.toBeNull();
-    act(() => mdBtn.click());
+    await act(async () => {
+      mdBtn.click();
+      await vi.dynamicImportSettled();
+    });
     await vi.waitFor(() => {
       expect(document.querySelector("textarea")?.value).toContain("Notes for reading.");
     });
     expect(document.body.textContent).toContain(t("spaces.md_title"));
+  });
+
+  it("renders icon and icon-badge compact triggers with menu navigation and zero placeholder when empty", async () => {
+    hub.tracks = [
+      { slug: "reading", title: "Reading", icon: "book" },
+      { slug: "travel", title: "Travel", icon: "map" },
+    ];
+    const route: Route = { name: "track", slug: "reading" };
+    const onNavigate = vi.fn();
+    gate.openFirstScreenGate();
+
+    act(() => root.render(<SidebarSpaces route={route} reg={noopReg} hover={noopHover} activeKey="track:reading" go={() => () => {}} onNavigate={onNavigate} variant="icon" />));
+    await flush();
+    const iconRoot = host.querySelector<HTMLElement>('[data-ui-placement="core/navigation.sidebar-spaces"][data-ui-variant="icon"]')!;
+    expect(iconRoot).not.toBeNull();
+    expect(iconRoot.querySelector("[data-spaces-badge]")).toBeNull();
+    const iconBtn = iconRoot.querySelector<HTMLButtonElement>("[data-sidebar-spaces-trigger]")!;
+    expect(iconBtn.getAttribute("aria-label")).toBeTruthy();
+    expect(iconBtn.getAttribute("title")).toBeTruthy();
+    await act(async () => {
+      iconBtn.click();
+      await vi.dynamicImportSettled();
+    });
+    await flush();
+    const menuRows = [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')];
+    const menuItems = menuRows.map((el) => el.textContent?.trim());
+    expect(menuItems).toContain("Reading");
+    expect(menuItems).toContain("Travel");
+    // Selecting another space triggers onNavigate so narrow drawers close even when route.name stays "track".
+    act(() => menuRows.find((el) => el.textContent?.trim() === "Travel")!.click());
+    expect(onNavigate).toHaveBeenCalledOnce();
+    expect(location.pathname).toBe("/tracks/travel");
+
+    act(() => root.render(<SidebarSpaces route={route} reg={noopReg} hover={noopHover} activeKey="track:reading" go={() => () => {}} onNavigate={onNavigate} variant="icon-badge" />));
+    await flush();
+    const badgeRoot = host.querySelector<HTMLElement>('[data-ui-placement="core/navigation.sidebar-spaces"][data-ui-variant="icon-badge"]')!;
+    expect(badgeRoot).not.toBeNull();
+    expect(badgeRoot.querySelector("[data-spaces-badge]")?.textContent).toBe("2");
+    const badgeBtn = badgeRoot.querySelector<HTMLButtonElement>("[data-sidebar-spaces-trigger]")!;
+    expect(badgeBtn.getAttribute("aria-label")).toContain("2");
   });
 });

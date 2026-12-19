@@ -19,7 +19,7 @@ import (
 // Bridge is the iphone program's methods, as the node routes them (internal/node/builtin.go).
 type Bridge interface {
 	// Status is the iPhones this computer reaches and the bridge's state.
-	Status(ctx context.Context) proto.IPhone
+	Status(ctx context.Context, req proto.IPhoneStatusRequest) proto.IPhone
 	// Call runs one phone-control call.
 	Call(ctx context.Context, params json.RawMessage) (*proto.IPhoneResult, error)
 	// Pair starts a background pair, forget or prepare job; its state comes back with Status.

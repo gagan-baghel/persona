@@ -10,9 +10,7 @@ import (
 
 func TestWatchEventsSubscribesAndForgets(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	if watchEvents(ctx) == nil {
-		t.Fatal("NotifyIpInterfaceChange failed: Watch would only poll")
-	}
+	requiref(t, watchEvents(ctx) != nil, "NotifyIpInterfaceChange failed: Watch would only poll")
 	onInterfaceChange(0, 0, 0) // what Windows calls on a change
 	cancel()
 	for i := 0; i < 100; i++ {

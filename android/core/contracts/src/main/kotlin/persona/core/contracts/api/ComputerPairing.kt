@@ -51,7 +51,7 @@ data class ComputerCode(
 )
 
 /**
- * Machines › "Add computer" and "Confirm computer" (docs/assistant/onboarding.md 4.2 "Your computer <-> hub"). Adding goes to the selected hub; a machine id
+ * Machines › "Add computer" and "Confirm computer" (docs/assistant/onboarding.md 4.2 "Your computers ↔ hub"). Adding goes to the selected hub; a machine id
  * (a code for one again, confirm, reject) goes to the hub its id names.
  */
 interface ComputerPairing {

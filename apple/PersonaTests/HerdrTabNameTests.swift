@@ -242,7 +242,7 @@ struct HerdrTabNameTests {
         #expect(mentionRows.first?.name == "Export work")
         #expect(mentionRows.first?.detail.hasPrefix("CLI session name · ") == true)
         let forwarded = ForwardTargets.sections(
-            [session], from: SessionKey(machineID: "other", sessionID: "x"), recents: [], main: nil,
+            [session], from: SessionKey(machineID: "other", sessionID: "x"), main: nil, persona: [], rest: [], agents: [],
             machines: [(ref: session.machineRef, name: "MacBook")], query: "export", online: { _ in true }
         )
         #expect(forwarded.first?.sessions.map(\.key) == [session.key])

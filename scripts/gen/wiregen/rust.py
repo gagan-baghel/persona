@@ -74,6 +74,8 @@ def gen_rust(defs: dict[str, Def], *, header: list[str] | None = None, defects: 
         if not f.required:
             typ = f"Option<{typ}>"
             attrs += ["default", 'skip_serializing_if = "Option::is_none"']
+        elif f.nullable:
+            typ = f"Option<{typ}>"
         elif not (d.strict or d.preserve_required):
             # A missing required field takes its zero value, as Swift's and Kotlin's permissive decoders do; with
             # x-decode "strict" it fails to decode.

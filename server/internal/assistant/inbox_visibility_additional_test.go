@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -22,11 +24,11 @@ func (e *visibilityProviderExtensions) InboxVisibilityProvider(source string) bo
 }
 
 func linkVisibilityTestMerge(h *inboxHub, survivor, member *InboxItem) {
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
 	member.MergedInto = survivor.ID
 	survivor.MergedFrom = []InboxMergeRef{{ID: member.ID, Source: member.Source, Title: member.Title}}
-	h.inbox.items[survivor.ID], h.inbox.items[member.ID] = survivor, member
+	h.Service.inbox.items[survivor.ID], h.Service.inbox.items[member.ID] = survivor, member
 }
 
 func visibilityTestMergeMember(survivor *InboxItem) *InboxItem {
@@ -63,7 +65,7 @@ func TestInboxVisibilityInitialHandoffFailsClosedSynchronously(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, it := handoffHub(t)
 			tc.setup(h, it)
-			_, _, err := h.handOff(t.Context(), it.ID, handoffReq{Text: "Inspect this synthetic item", ClientID: handoffClient})
+			_, _, err := h.Service.handOff(t.Context(), it.ID, handoffReq{Text: "Inspect this synthetic item", ClientID: handoffClient})
 			if err == nil {
 				t.Fatal("an excluded item completed its initial Hand to AI send")
 			}
@@ -73,9 +75,9 @@ func TestInboxVisibilityInitialHandoffFailsClosedSynchronously(t *testing.T) {
 			if got := conversationStarts(h.f); len(got) != 0 {
 				t.Fatalf("the denied handoff started %d conversations", len(got))
 			}
-			h.inbox.mu.Lock()
+			h.Service.inbox.mu.Lock()
 			handoffs := len(it.Handoffs)
-			h.inbox.mu.Unlock()
+			h.Service.inbox.mu.Unlock()
 			if handoffs != 0 {
 				t.Fatalf("the denied handoff recorded %d sends", handoffs)
 			}
@@ -101,7 +103,7 @@ func TestInboxVisibilityHistoricalMixedMergeBlocksSuggestionLifecycle(t *testing
 			t.Fatal(err)
 		}
 		linkVisibilityTestMerge(h, it, visibilityTestMergeMember(it))
-		if _, err := h.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm}, true); err == nil {
+		if _, err := h.Service.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm}, true); err == nil {
 			t.Fatal("a survivor containing a quarantined member confirmed its old suggestion")
 		}
 		if len(lark.got) != 0 {
@@ -125,7 +127,7 @@ func TestInboxVisibilityHistoricalMixedMergeBlocksSuggestionLifecycle(t *testing
 			}
 		}
 		h.in.mu.Unlock()
-		if _, err := h.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm}, true); err == nil {
+		if _, err := h.Service.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm}, true); err == nil {
 			t.Fatal("a private member introduced before the final send check was ignored")
 		}
 		if len(lark.got) != 0 {
@@ -150,7 +152,7 @@ func TestInboxVisibilityLegacyMirroredFinalSend(t *testing.T) {
 	h.in.mu.Lock()
 	h.in.configQueue = []assistantwire.InboxConfig{{}, {}, {}, {Visibility: visibilityTestConfig()}}
 	h.in.mu.Unlock()
-	if _, err := h.replyInboxChecked(t.Context(), it.ID, g.Text, "", false, nil, nil); err == nil {
+	if _, err := h.Service.replyInboxChecked(t.Context(), it.ID, g.Text, "", false, nil, nil); err == nil {
 		t.Fatal("an old-client mirrored reply bypassed the final fresh visibility gate")
 	}
 	if len(lark.got) != 0 {
@@ -166,7 +168,7 @@ func TestInboxVisibilityGroupingFiltersHistoricalMixedMerge(t *testing.T) {
 	survivor.Title = "SECRET-MIXED-MERGE-GROUP-TITLE"
 	survivor.Group = &InboxGroup{Connector: "lark", Thread: "chat:F1"}
 	linkVisibilityTestMerge(h, survivor, visibilityTestMergeMember(survivor))
-	events := h.groupEventsWithVisibility("lark", "chat:F1", "", nil)
+	events := h.Service.groupEventsWithVisibility("lark", "chat:F1", "", nil)
 	for _, event := range events {
 		if event.ID == survivor.ID || strings.Contains(event.Title, "SECRET-MIXED-MERGE") {
 			t.Fatalf("a quarantined merged member kept its survivor in grouping: %+v", event)
@@ -181,7 +183,7 @@ func TestInboxVisibilityTaskNotificationsFailClosed(t *testing.T) {
 			in := newFakeInbox()
 			f.inbox, in.svc = in, s
 			h := &inboxHub{Service: s, f: f, in: in}
-			if err := h.inboxReady(t.Context()); err != nil {
+			if err := h.Service.inboxReady(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			turnInboxSignalsOn(t, s)
@@ -192,9 +194,9 @@ func TestInboxVisibilityTaskNotificationsFailClosed(t *testing.T) {
 			if !persistent {
 				h.setConfig(func(c *assistantwire.InboxConfig) { c.Visibility = visibilityTestConfig() })
 			}
-			h.inbox.mu.Lock()
-			h.inbox.items[it.ID] = it
-			h.inbox.mu.Unlock()
+			h.Service.inbox.mu.Lock()
+			h.Service.inbox.items[it.ID] = it
+			h.Service.inbox.mu.Unlock()
 
 			s.superviseInbox(t.Context(), []*InboxItem{it}, map[*InboxItem]bool{it: true})
 			if g, ok := pendingInbox(s, todo.ID); ok {
@@ -222,10 +224,10 @@ func TestInboxVisibilityPendingDeliveryAfterQuarantineRollback(t *testing.T) {
 	h, _, it := handledHub(t)
 	it.Source = "lark"
 	it.Lark.FeedID = "synthetic-private"
-	h.originSet(t.Context(), "server", "s1", OriginInbox, it.ID, "")
-	h.inbox.mu.Lock()
-	h.inbox.tell(it, inboxNote{Name: prompts.NoteNewMessages, Context: "SECRET-ROLLED-BACK-PENDING-NOTE"}, true, time.Now())
-	h.inbox.mu.Unlock()
+	h.Service.originSet(t.Context(), "server", "s1", OriginInbox, it.ID, "")
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteNewMessages, Context: "SECRET-ROLLED-BACK-PENDING-NOTE"}, true, time.Now())
+	h.Service.inbox.mu.Unlock()
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.Visibility = visibilityTestConfig() })
 	h.st.imu.Lock()
 	h.st.down = errors.New("synthetic inbox write outage")
@@ -233,11 +235,11 @@ func TestInboxVisibilityPendingDeliveryAfterQuarantineRollback(t *testing.T) {
 
 	// The failed quarantine write restores the old session and pending notes. Keep the store failing so the delivery
 	// pass reaches its own authorization check rather than being saved by a later successful quarantine.
-	h.quarantineInboxVisibility(t.Context(), visibilityTestConfig())
+	h.Service.quarantineInboxVisibility(t.Context(), visibilityTestConfig())
 	if it.VisibilityExcluded || it.Agent.SessionID == "" || len(it.Agent.Pending) == 0 {
 		t.Fatalf("test setup did not exercise rollback: excluded=%v agent=%+v", it.VisibilityExcluded, it.Agent)
 	}
-	h.deliverNotes(t.Context(), it)
+	h.Service.deliverNotes(t.Context(), it)
 	if got := notesOf(h.f, "s1"); len(got) != 0 {
 		t.Fatalf("rolled-back private pending notes were delivered: %q", got)
 	}
@@ -255,11 +257,11 @@ func TestInboxVisibilityOrdinaryTaskJudgeFailsClosed(t *testing.T) {
 			it.Context = "SECRET-ORDINARY-TASK-JUDGE-CONTEXT"
 			it.Agent = &InboxAgent{State: AgentQueued}
 			it.VisibilityExcluded = persistent
-			h.inbox.items[it.ID] = it
+			h.Service.inbox.items[it.ID] = it
 			if !persistent {
 				h.setConfig(func(c *assistantwire.InboxConfig) { c.Visibility = visibilityTestConfig() })
 			}
-			id, err := h.judgeInboxTask(t.Context(), it, []prompts.InboxTask{{ID: "synthetic-task", Title: "Synthetic task evidence", State: "active"}})
+			id, err := h.Service.judgeInboxTask(t.Context(), it, []prompts.InboxTask{{ID: "synthetic-task", Title: "Synthetic task evidence", State: "active"}})
 			if err != nil || id != "" {
 				t.Fatalf("excluded ordinary judge returned id=%q err=%v", id, err)
 			}
@@ -289,12 +291,12 @@ func TestInboxVisibilityTriagePreviewFailsBeforeModel(t *testing.T) {
 			model, calls := captureModel(t, `{"tier":"noise","summary":"Synthetic summary","reason":"Synthetic reason"}`)
 			h.in.setModel(model)
 			if tc.provider {
-				h.SetExtensions(&visibilityProviderExtensions{policyExtensions: &policyExtensions{}, providers: map[string]bool{"acme": true}})
+				h.Service.SetExtensions(&visibilityProviderExtensions{policyExtensions: &policyExtensions{}, providers: map[string]bool{"acme": true}})
 			}
 			h.setConfig(func(c *assistantwire.InboxConfig) {
 				c.Visibility = &assistantwire.InboxVisibilityConfig{Sources: []string{tc.source}, Chats: []string{"synthetic-private"}}
 			})
-			verdicts := h.InboxTriagePreview(t.Context(), assistantwire.InboxTriagePreview{Source: tc.source, Things: []connector.InboxThing{tc.thing}})
+			verdicts := h.Service.InboxTriagePreview(t.Context(), assistantwire.InboxTriagePreview{Source: tc.source, Things: []connector.InboxThing{tc.thing}})
 			if len(verdicts) != 1 {
 				t.Fatalf("preview verdicts: %+v", verdicts)
 			}
@@ -324,7 +326,7 @@ func TestInboxVisibilityMailTranslationReadsNoBody(t *testing.T) {
 					c.Visibility = &assistantwire.InboxVisibilityConfig{Sources: []string{"mail"}, Chats: []string{"synthetic-private"}}
 				})
 			}
-			h.translateInbox(t.Context())
+			h.Service.translateInbox(t.Context())
 			h.passOver()
 			h.in.mu.Lock()
 			reads := h.in.mail.reads
@@ -362,17 +364,17 @@ func TestInboxVisibilityFolderPathsAndCountsExcludeMergedMembers(t *testing.T) {
 	ordinary.Source = "lark"
 	ordinary.Lark.FeedID = "synthetic-allowed"
 	ordinary.Folder = "ordinary/folder"
-	h.inbox.items[allowed.ID], h.inbox.items[private.ID], h.inbox.items[ordinary.ID] = allowed, private, ordinary
+	h.Service.inbox.items[allowed.ID], h.Service.inbox.items[private.ID], h.Service.inbox.items[ordinary.ID] = allowed, private, ordinary
 	linkVisibilityTestMerge(h, memberSurvivor, visibilityTestMergeMember(memberSurvivor))
 
-	out, err := h.toolInboxFolders(t.Context(), json.RawMessage(`{}`))
+	out, err := h.Service.toolInboxFolders(t.Context(), json.RawMessage(`{}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(out, "SECRET-PRIVATE-FOLDER") || !strings.Contains(out, "ordinary/folder (1, 1 open)") {
 		t.Fatalf("folder paths or counts include excluded items: %s", out)
 	}
-	if err := h.fileBatch(t.Context(), []*InboxItem{allowed}); err != nil {
+	if err := h.Service.fileBatch(t.Context(), []*InboxItem{allowed}); err != nil {
 		t.Fatal(err)
 	}
 	got := calls()
@@ -389,36 +391,38 @@ func TestInboxVisibilityQuarantineRetainsAuditAcrossReload(t *testing.T) {
 	if _, err := suggestTool(t, h, `{"kind":"reply","text":"Synthetic sent reply retained for audit"}`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.actOnSuggestion(t.Context(), sent.ID, suggestionReq{Version: 1, Action: suggestConfirm}, true); err != nil {
+	if _, err := h.Service.actOnSuggestion(t.Context(), sent.ID, suggestionReq{Version: 1, Action: suggestConfirm}, true); err != nil {
 		t.Fatal(err)
 	}
 	if len(lark.got) != 1 {
 		t.Fatalf("test setup sent %d replies", len(lark.got))
 	}
-	sent.Source = "lark"
-	sent.Lark.FeedID = "synthetic-private"
-	sent.Context = "SECRET-SENT-BODY-RETAINED"
 	unsent := actionItem("lark:synthetic-private:unsent-retained", time.Now())
 	unsent.Source = "lark"
 	unsent.Lark.FeedID = "synthetic-private"
 	unsent.Context = "SECRET-UNSENT-BODY-RETAINED"
 	unsent.Suggestion = &InboxSuggestion{Version: 1, Kind: SuggestReply, Text: "Synthetic unsent suggestion retained"}
-	h.inbox.items[unsent.ID] = unsent
-	if failed := h.saveInbox(t.Context(), []*InboxItem{sent, unsent}); len(failed) != 0 {
+	h.Service.inbox.mu.Lock()
+	sent.Source = "lark"
+	sent.Lark.FeedID = "synthetic-private"
+	sent.Context = "SECRET-SENT-BODY-RETAINED"
+	h.Service.inbox.items[unsent.ID] = unsent
+	h.Service.inbox.mu.Unlock()
+	if failed := h.Service.saveInbox(t.Context(), []*InboxItem{sent, unsent}); len(failed) != 0 {
 		t.Fatalf("test setup could not save retained rows: %+v", failed)
 	}
-	h.quarantineInboxVisibility(t.Context(), visibilityTestConfig())
+	h.Service.quarantineInboxVisibility(t.Context(), visibilityTestConfig())
 
 	next := newInboxHub(t)
 	st := h.st
-	next.setStore(func() Store { return st })
+	next.Service.setStore(func() Store { return st })
 	next.setConfig(func(c *assistantwire.InboxConfig) { c.Visibility = visibilityTestConfig() })
-	if err := next.inboxReady(t.Context()); err != nil {
+	if err := next.Service.inboxReady(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	next.inbox.mu.Lock()
-	loadedSent, loadedUnsent := next.inbox.items[sent.ID], next.inbox.items[unsent.ID]
-	next.inbox.mu.Unlock()
+	next.Service.inbox.mu.Lock()
+	loadedSent, loadedUnsent := next.Service.inbox.items[sent.ID], next.Service.inbox.items[unsent.ID]
+	next.Service.inbox.mu.Unlock()
 	if loadedSent == nil || loadedUnsent == nil {
 		t.Fatalf("quarantine deleted rows before reload: sent=%v unsent=%v", loadedSent != nil, loadedUnsent != nil)
 	}

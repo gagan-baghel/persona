@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -7,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/closeout"
@@ -17,14 +20,7 @@ import (
 // as sessions' last words change, appear and go and their node starts reading them; only changed words are read
 // again. The list told the hub is json.Marshal's, and an unchanged one is not told again.
 func TestDecoratedListsAnswerAsAfresh(t *testing.T) {
-	f := newFakeHub()
-	f.hello.Assistant.MachineID = "box"
-	f.hello.Assistant.Machines = []string{"box"}
-	f.devices = []Device{{ID: "box", Home: "/home/u"}}
-	d := newFleetDevs()
-	d.add("box", "Computer")
-	st := newFleetMem()
-	s := New(Options{Hub: f, Devices: d, Store: func() Store { return st }})
+	s, f, d := boxInventory()
 	reads := 0
 	s.fleet.asks.askOf = func(text string) string { reads++; return closeout.AskOf(text) }
 
@@ -69,13 +65,15 @@ func TestDecoratedListsAnswerAsAfresh(t *testing.T) {
 	} {
 		d.setSessions("box", slices.Clone(c.list))
 		reads = 0
-		got := s.decoratedUnarchived("box")
+		got, _ := s.decoratedUnarchived("box", true)
 		if reads != c.reads {
 			t.Errorf("%s: AskOf ran %d times, want %d", c.name, reads, c.reads)
 		}
 		kept := swapAsks(s, nil) // afresh
-		want := s.decoratedUnarchived("box")
+		want, _ := s.decoratedUnarchived("box", true)
 		swapAsks(s, kept)
+		clearReadStateTimes(got)
+		clearReadStateTimes(want)
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s: decorated with the memo\n%+v\nafresh\n%+v", c.name, got, want)
 		}
@@ -98,11 +96,10 @@ func TestDecoratedListsAnswerAsAfresh(t *testing.T) {
 	}
 }
 
-// swapAsks puts machines in s's memo of what sessions ask, and returns the ones it had.
-func swapAsks(s *Service, machines map[string]*askBook) map[string]*askBook {
+// swapAsks puts asks in s's place for its memo of what sessions ask, and returns the one it had.
+func swapAsks(s *Service, asks *fleetstate.Asks) *fleetstate.Asks {
 	s.fleet.asks.mu.Lock()
 	defer s.fleet.asks.mu.Unlock()
-	kept := s.fleet.asks.machines
-	s.fleet.asks.machines = machines
-	return kept
+	s.fleet.asks.m, asks = asks, s.fleet.asks.m
+	return asks
 }

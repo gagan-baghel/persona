@@ -116,14 +116,6 @@ func TestHubEchoKeepsOtherVoices(t *testing.T) {
 	}
 }
 
-// longAnswer is a meeting in which Persona's answer (the second and third sentences) takes longer than the hold.
-var longAnswer = []fakeLine{
-	{0.5, 1.5, "我们先看 export cap。"}, // i18n-ignore
-	{2.0, 3.0, "The cap stays at four megabytes this week."},
-	{3.5, 4.5, "Bo sends the vendor notes on Friday."},
-	{5.5, 6.5, "下周三之前 Alice 要把 pricing 的 proposal 发出来。"}, // i18n-ignore
-}
-
 // GET …/live has the caption while it is fresh and the role is not off; ?parts=interim and ?parts=transcription
 // return them with their revisions; meeting_live tells of lines, interim and transcription.
 func TestHubInterimAndEvents(t *testing.T) {

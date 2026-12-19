@@ -17,6 +17,8 @@ export const AGENT_MESSAGE_HOLD_FEATURE = "agent_message_hold";
 
 /** A send's answer when the manager kept the message to send later: 202 {"delivered":"later","undelivered":{…}}. */
 export interface KeptReply {
+  /** The native runtime accepted input into its persistent queue, before delivery. */
+  queued?: boolean;
   delivered?: string;
   undelivered?: UndeliveredMessage;
   /** A replayed operation the hub has no answer for yet (202 {"state":"unknown"|"pending"}): not a delivery. */

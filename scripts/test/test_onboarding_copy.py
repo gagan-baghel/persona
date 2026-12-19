@@ -88,11 +88,13 @@ SCOPES = [
     Scope("web/assistant-persona", "json", WEB + "assistant-persona.json"),
     Scope("web/personaassistant", "json", WEB + "personaassistant.json"),
     # Zero computers / zero sources (#4485, #4480): "New agent"'s empty "Computer" field, the inbox's sources, the composer's
-    # "Not sent yet" line, Settings › General's line under "Runs on".
+    # "Not sent yet" line, Settings › Assistant's "Runs on" row with no computer (its title, the machine "Not chosen yet" and
+    # the line under it; Settings › General's footer before #27722).
     Scope("web/newagent-no-computer", "json", WEB + "newagent.json", r"^no_computer_"),
     Scope("web/lib-inbox-sources", "json", WEB + "lib-inbox-sources.json"),
     Scope("web/chat-composer-blocked", "json", WEB + "chat-composer.json", r"^blocked_hint$"),
-    Scope("web/settings-assistant-footer", "json", WEB + "settings.json", r"^assistant_footer"),
+    Scope("web/settings-assistant-runs-on", "json", WEB + "settings-assistantsettings.json",
+          r"^(runs_on_title|machine|machine_none|runs_on_none)$"),
     # The hub's words: the coded refusals, the readiness steps, confirming a computer, pairing, the built-in presets and
     # the provider test's errors.
     Scope("server/apierr", "json", SERVER + "apierr-apierr.json"),

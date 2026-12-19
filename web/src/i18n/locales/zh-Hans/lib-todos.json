@@ -5,6 +5,7 @@
   "unassigned": "未关联待办",
   "unassigned_hint": "未关联到任何待办，例如由你在终端自行打开，或从飞书、手机等其他入口启动的会话。右键任意一行（或点击行尾的 ⋯）›「关联到待办…」即可归类。",
   "context_title": "待办 · {title}",
+  "context_title_task": "任务 · {title}",
   "decision_manual": "手动记录",
   "decision_agent_question": "回复自 Agent 的提问",
   "decision_in_question": "回复自「{title}」的提问",
@@ -26,8 +27,7 @@
   "orphaned_error": "出错后关闭",
   "orphaned_closed": "已关闭",
   "orphaned_offline": "电脑离线",
-  "create_unconfirmed": "hub 尚未确认创建结果，请先查看是否已创建成功，避免重复创建。",
-  "images_not_saved": "hub 未能保存图片。你的草稿已保留，请重试。",
-  "images_cleanup_failed": "hub 已创建不含图片的待办且无法自动清理。你的草稿已保留，请前往待办列表检查。",
-  "images_unsupported": "当前 hub 不支持在待办中添加图片，请更新所有助手后再试。"
+  "create_unconfirmed": "Persona 服务器尚未确认创建结果，请先查看是否已创建成功，避免重复创建。",
+  "images_not_saved": "Persona 服务器未能保存图片。你的草稿已保留，请重试。",
+  "images_cleanup_failed": "Persona 服务器已创建不含图片的待办且无法自动清理。你的草稿已保留，请前往待办列表检查。"
 }

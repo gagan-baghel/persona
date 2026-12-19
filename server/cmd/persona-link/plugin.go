@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/link"
@@ -21,6 +22,9 @@ import (
 
 // claudePluginStatusFile is claudeplugin.StatusFile: read here directly, so persona-link does not carry the plugin.
 const claudePluginStatusFile = "claude-plugin.status.json"
+
+// pluginReadTries bounds savedPluginStatus's reads: 0.2 s of waits in all.
+const pluginReadTries = 5
 
 var pluginOps = map[string]bool{"status": true, "install": true, "uninstall": true, "on": true, "off": true}
 
@@ -127,9 +131,16 @@ func pluginDirText(d proto.ClaudePluginDir) string {
 	return terminalText("link-cli.plugin_word_not_installed")
 }
 
-// savedPluginStatus is the last status the node left (nil when it never checked).
+// savedPluginStatus is the last status the node left (nil when it never checked). The node replaces the file whole
+// (internal/claudeplugin); on Windows, opening it at that moment can fail, so a read that fails for another reason than
+// a missing file is tried again (pluginReadTries).
 func (e *env) savedPluginStatus() *proto.ClaudePlugin {
-	b, err := os.ReadFile(filepath.Join(e.personaDir(), claudePluginStatusFile))
+	path := filepath.Join(e.personaDir(), claudePluginStatusFile)
+	b, err := os.ReadFile(path)
+	for try := 1; err != nil && !errors.Is(err, os.ErrNotExist) && try < pluginReadTries; try++ {
+		e.sleep(time.Duration(try) * 20 * time.Millisecond)
+		b, err = os.ReadFile(path)
+	}
 	if err != nil {
 		return nil
 	}

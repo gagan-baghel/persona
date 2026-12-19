@@ -10,13 +10,40 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.generated.ExtensionGraphComponent
+import persona.core.contracts.generated.ExtensionGraphEdge
+import persona.core.contracts.generated.ExtensionGraphNode
 
 /** Replays every shared graph layout case, including both 200-node trees. */
 class ExtensionGraphLayoutTest {
+    @Test
+    fun reachableCycleAndDisconnectedCycleCannotEnterLayout() {
+        val nodes = listOf(ExtensionGraphNode("root", "Start"), ExtensionGraphNode("a", "Draft"), ExtensionGraphNode("b", "Review"))
+        val cycle = listOf(ExtensionGraphEdge("a", "b"), ExtensionGraphEdge("b", "a"))
+        val reachable = listOf(ExtensionGraphEdge("root", "a")) + cycle
+
+        for ((layout, edges) in listOf("tree" to reachable, "layered" to reachable, "layered" to cycle)) {
+            assertFalse(ExtensionGraphLayout.hasValidTopology(nodes, edges, layout))
+            val graph = ExtensionGraphComponent(nodes = nodes, edges = edges, layout = layout, folded = listOf("a"))
+            assertTrue(ExtensionGraphLayout.layout(graph).order.isEmpty())
+        }
+    }
+
+    @Test
+    fun multipleParentsAreValidOnlyInLayeredLayout() {
+        val nodes = listOf(ExtensionGraphNode("a", "Draft"), ExtensionGraphNode("b", "Review"), ExtensionGraphNode("c", "Publish"))
+        val edges = listOf(ExtensionGraphEdge("a", "c"), ExtensionGraphEdge("b", "c"))
+
+        assertFalse(ExtensionGraphLayout.hasValidTopology(nodes, edges, null))
+        assertTrue(ExtensionGraphLayout.layout(ExtensionGraphComponent(nodes = nodes, edges = edges)).order.isEmpty())
+        assertTrue(ExtensionGraphLayout.hasValidTopology(nodes, edges, "layered"))
+        assertEquals(edges, ExtensionGraphLayout.layout(ExtensionGraphComponent(nodes = nodes, edges = edges, layout = "layered")).edges)
+    }
+
     @Test
     fun sharedCasesMatchEveryField() {
         val file = File(System.getProperty("persona.repo.root"), "spec/fixtures/graph-layout/cases.json")

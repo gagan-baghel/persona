@@ -1,5 +1,4 @@
-// Settings › General › Optional features (docs/web/web.md "Modules") uses the generic configuration form
-// (core/module-features.ts) for these lasting browser preferences. Labs owns time-limited experiments.
+// Each built-in integration detail owns its browser visibility preference (docs/web/web.md "Modules").
 // A module defaults to on. Switching it off makes it absent here (core/module-host.ts) until it is switched on again.
 //
 // Scope: this browser only (localStorage). It grants nothing and reaches neither

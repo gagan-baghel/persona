@@ -67,7 +67,14 @@ class FleetFeed @Inject constructor(
         if (started) return
         started = true
         startup = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            pairing.restore()
+            try {
+                pairing.restore()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                Log.w(TAG, "Pairing restore failed: ${failure.javaClass.simpleName}")
+                return@launch
+            }
             mutable.value = restore()
             scope.launch { connection.events.collect { if (it is FleetEvent) publish(it.fleet) } }
             scope.launch {

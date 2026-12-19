@@ -19,10 +19,10 @@
   "reading": "正在检查两个条目…",
   "success": "关联已移除，且两个条目的列表保护均已确认。",
   "success_excluded": "关联已移除，Persona 不会再自动恢复该关联。",
-  "accepted_read_error": "hub 已接受请求，但结果验证失败：{error}。点击「重新验证」仅会检查两个条目的状态，不会重复提交移除请求。",
+  "accepted_read_error": "Persona 服务器已接受请求，但结果验证失败：{error}。点击「重新验证」仅会检查两个条目的状态，不会重复提交移除请求。",
   "rejected_read_error": "移除请求失败：{writeError}（部分更改可能已保存），且结果验证同样失败：{error}。请先重新验证，再决定是否重试移除。",
   "partial": "移除请求失败：{error}。最新条目状态尚未确认关联已完全移除且列表已受保护（部分更改可能已保存），请重试移除以完成本次修正。",
-  "unconfirmed": "hub 已响应，但两个条目的状态尚未确认关联已移除且列表已受保护，可能需要更新 hub。请重新验证，或关闭此窗口并检查 hub 版本后再试。",
+  "unconfirmed": "Persona 服务器已响应，但两个条目的状态尚未确认关联已移除且列表已受保护，可能需要更新 Persona 服务器。请重新验证，或关闭此窗口并检查 Persona 服务器版本后再试。",
   "pending": "「{first}」与「{second}」之间的关联修正尚未完成。请查看并完成移除，或验证结果。",
   "review": "查看待完成的修正",
   "removed_title": "你移除的关联",
@@ -30,5 +30,5 @@
   "allow": "重新允许",
   "allow_label": "重新允许「{name}」",
   "allow_failed": "未能重新允许：{error}",
-  "allow_unconfirmed": "hub 已响应，但「{name}」仍处于排除状态，可能需要更新 hub。"
+  "allow_unconfirmed": "Persona 服务器已响应，但「{name}」仍处于排除状态，可能需要更新 Persona 服务器。"
 }

@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Voice commands; requested at first use by MicrophonePermissionActivity. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Reserved for the Persona hub connection (HttpAgentGateway). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="com.picovr.permission.EYE_TRACKING" />
+    <uses-permission android:name="com.picovr.permission.HAND_TRACKING" />
+
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+
+    <!--
+        Theme.SpatialApp (translucent, no title bar) is required on the application and on LaunchActivity: PICO OS 6.3
+        crashes at launch when the launcher activity uses an opaque or AppCompat theme. ManifestThemeTest pins this.
+    -->
+    <application
+        android:name=".app.SpatialCockpitApplication"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_spatial_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_spatial_launcher"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.SpatialApp">
+
+        <!-- Required since PICO Spatial SDK 6.3.4 when using experimental spatial APIs (Stage, volumetric windows). -->
+        <meta-data
+            android:name="pico.spatial.use_experimental_api"
+            android:value="1" />
+
+        <!-- PXRC-Package-R1001 layered spatial launcher icon and its SDF distance fields. -->
+        <meta-data
+            android:name="icon.3d.list"
+            android:resource="@array/icon_3d_list" />
+        <meta-data
+            android:name="icon.sdf.list"
+            android:resource="@array/icon_sdf_list" />
+
+        <activity
+            android:name=".app.LaunchActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|density|uiMode|locale|layoutDirection"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.SpatialApp">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- Main window: planar, 1280 x 860 dp, resizable, dynamic world scale, system glass background. -->
+            <meta-data
+                android:name="pico.spatial.windowcontainer.id"
+                android:value="Default" />
+            <meta-data
+                android:name="pico.spatial.windowcontainer.style"
+                android:value="1" />
+            <meta-data
+                android:name="pico.spatial.windowcontainer.defaultsize"
+                android:value="1280x860" />
+            <meta-data
+                android:name="pico.spatial.windowcontainer.resizetype"
+                android:value="1" />
+            <meta-data
+                android:name="pico.spatial.windowcontainer.worldscaletype"
+                android:value="1" />
+            <meta-data
+                android:name="pico.spatial.windowcontainer.materialbackground"
+                android:value="1" />
+        </activity>
+
+        <!-- Invisible host for the microphone permission prompt; finishes as soon as the person answers. -->
+        <activity
+            android:name=".app.MicrophonePermissionActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:theme="@style/Theme.SpatialApp" />
+    </application>
+
+</manifest>

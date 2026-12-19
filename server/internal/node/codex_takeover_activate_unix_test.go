@@ -151,6 +151,29 @@ func TestCodexTakeoverRespectsActiveThreadWriterLock(t *testing.T) {
 	_ = sharedCalled
 }
 
+func TestCodexTakeoverNeverQuitsAnUnknownViewOrDraft(t *testing.T) {
+	for _, text := range []string{
+		"",
+		"ordinary shell $",
+		"\u203a Keep this unsent draft\n  ? for shortcuts",
+		"Approval needed\n  Enter to confirm",
+	} {
+		if codexQuitComposer(text) {
+			t.Errorf("unsafe composer accepted: %q", text)
+		}
+	}
+	if !codexQuitComposer("\u203a Ask Codex to do anything\n\n  gpt-6 low \u00b7 /work/example\n  ? for shortcuts") {
+		t.Fatal("empty Codex composer not recognized")
+	}
+	footer := "\n  GPT-6.1 Sol max \u00b7 Context 99% left \u00b7 475K window\n  \u2190 for agents \u00b7 ? for shortcuts"
+	if !codexQuitComposer("\u203a Ask Codex to do anything" + footer) {
+		t.Fatal("context-status footer was mistaken for a draft")
+	}
+	if codexQuitComposer("\u203a Keep this draft" + footer) {
+		t.Fatal("context-status footer erased a real draft")
+	}
+}
+
 func TestCodexTakeoverSafeQuitTmuxPane(t *testing.T) {
 	writer := codexWriter{os.Getpid(), procStartMark(os.Getpid())}
 	if writer.Start == "" {
@@ -221,7 +244,7 @@ esac
 				t.Fatal(err)
 			}
 			n := remoteTestNode(t)
-			n.hosts = host.NewRegistry(&tmuxHost{c: tmux.Client{Bin: bin}})
+			n.hosts = host.NewRegistry(newTmuxHostWithClient(tmux.Client{Bin: bin}))
 
 			oldRead := readCodexWriterProcess
 			oldFG := checkTmuxWriterForeground
@@ -278,7 +301,7 @@ esac
 			t.Fatal(err)
 		}
 		n := remoteTestNode(t)
-		n.hosts = host.NewRegistry(&tmuxHost{c: tmux.Client{Bin: bin}})
+		n.hosts = host.NewRegistry(newTmuxHostWithClient(tmux.Client{Bin: bin}))
 		oldRead := readCodexWriterProcess
 		oldFG := checkTmuxWriterForeground
 		readCodexWriterProcess = func(pid int) (codexProcess, bool) {

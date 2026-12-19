@@ -2,35 +2,32 @@ package hub
 
 import (
 	"bytes"
+	"cmp"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/nwverse/persona/server/internal/nodeproto"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/memtrim"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// The apps' requests on the assistant's routes (assistantwire.Routes, assistant_link.go) are its to answer: the hub
-// passes each on as the bus request http.request and writes back what the assistant answers, unchanged; what the
-// assistant sends the apps over their WebSocket (ws.broadcast) goes to them unchanged.
-//
-//	http.request {method, path, query, header, body} → {status, header, body}
-//	ws.broadcast {message}   (an event: message is a JSON object with a string "type": assistant_schedule…)
-//
-// header maps a name to its values; body is base64 (JSON []byte); status 0 is 200, and one outside 200-599 reaches the
-// app as a 502. X-Persona-Role carries the role of the device that asked, as the hub's auth found it (any the app sent
-// is replaced). forwardHTTP is the codec of the assistant's Handler.ServeHTTP over the bus, relayBroadcastFrom the
-// hub's side of its Broadcast.
+// relayHTTP adapts manager-owned routes to http.request and replaces caller metadata with the hub's authenticated values.
 
 func init() { handleBusEvent(assistantwire.EventBroadcast, (*Hub).busBroadcast) }
 
@@ -41,20 +38,26 @@ const busHTTPLimit = 32 << 20
 var hopHeaders = map[string]bool{"Connection": true, "Keep-Alive": true, "Te": true, "Trailer": true, "Transfer-Encoding": true,
 	"Upgrade": true, "Proxy-Authorization": true, "Proxy-Connection": true, "Content-Length": true}
 
+// strippedRelayHeaders are never forwarded from callers: only the authenticated hub supplies caller metadata,
+// and hub credentials (Authorization, Cookie, CSRF tokens) never leave the hub boundary.
+var strippedRelayHeaders = []string{
+	"Authorization", "Cookie", "X-Persona-Csrf", compat.HeaderName("X-Persona-CSRF"),
+	assistantwire.RoleHeader, assistantwire.ExtensionHeader, assistantwire.AdminHeader,
+	assistantwire.DeviceNameHeader, assistantwire.DeviceIDHeader, assistantwire.ClientHeader, assistantwire.PersonHeader,
+	assistantwire.UIPlacementHubHeader, assistantwire.HealthCatalogHeader, assistantwire.ConversationPinsHeader,
+	extwire.HeaderVoiceOriginDevice,
+}
+
 // forwardHTTP passes r on to manager id as http.request and writes its answer.
 func (h *Hub) forwardHTTP(w http.ResponseWriter, r *http.Request, id string) {
 	h.relayHTTP(w, r, id, false, false)
 }
 
-// forwardAdminHTTP is forwardHTTP for one of the admin UI's routes, with a signed-in admin session: the manager is
-// told so (assistantwire.AdminHeader).
 func (h *Hub) forwardAdminHTTP(w http.ResponseWriter, r *http.Request, id string) {
 	h.relayHTTP(w, r, id, false, true)
 }
 
-// forwardSend is forwardHTTP for a request that sends something on (an inbox reply). When the link drops or the time
-// runs out while the request is with the manager, it may have been done: 502 assistant_in_doubt, delivered "unknown"
-// (assistant_offline says nothing went, which only a request that never reached it can say).
+// forwardSend preserves an uncertain delivery outcome after dispatch.
 func (h *Hub) forwardSend(w http.ResponseWriter, r *http.Request, id string) {
 	h.relayHTTP(w, r, id, true, false)
 }
@@ -62,81 +65,183 @@ func (h *Hub) forwardSend(w http.ResponseWriter, r *http.Request, id string) {
 // errSendInDoubt is what forwardSend answers when it can't tell whether the request was done.
 var errSendInDoubt = i18n.Err("hub-bus_forward.send_in_doubt")
 
-// readRelayed reads r's body for the bus with io.ReadAll's results: the bytes to its end, or the error that stopped
-// the read (an *http.MaxBytesError past the route's limit). A body whose Content-Length is known and within the limit is read
-// into one buffer of that size, where io.ReadAll grows buffers and copies them into one more (49 MB for a 22 MB
-// upload). Bytes past the Content-Length are read on as io.ReadAll reads them; a body that ends early is what it was.
+// readRelayed enforces the route limit on actual bytes and treats Content-Length as a hint.
 func readRelayed(w http.ResponseWriter, r *http.Request) ([]byte, error) {
-	limit := int64(busHTTPLimit)
-	if r.Method == http.MethodPost && (r.URL.Path == assistantwire.StarredImportPath || r.URL.Path == assistantwire.StarredImportPreviewPath) {
-		limit = assistantwire.StarredImportBodyMax
+	if r.Body == nil || r.Body == http.NoBody {
+		return nil, nil
 	}
-	body := http.MaxBytesReader(w, r.Body, limit)
-	size := r.ContentLength
-	if size < 0 || size > limit {
-		return io.ReadAll(body)
+	limit, size := relayLimit(r), r.ContentLength
+	if size > limit {
+		size = -1
 	}
-	b := make([]byte, size)
-	for n := 0; n < len(b); {
-		m, err := body.Read(b[n:])
-		n += m
-		if err != nil {
-			if err == io.EOF {
-				err = nil
-			}
-			return b[:n], err
+	return readRelayBytes(http.MaxBytesReader(w, r.Body, limit), size)
+}
+
+func relayLimit(r *http.Request) int64 {
+	if isUIPlacementsRoute(r.Pattern) {
+		return assistantwire.UIPlacementBodyMax
+	}
+	if r.Method == http.MethodPost {
+		switch r.URL.Path {
+		case assistantwire.StarredImportPath, assistantwire.StarredImportPreviewPath:
+			return assistantwire.StarredImportBodyMax
+		case assistantwire.AiSearchPath:
+			return assistantwire.AiSearchBodyMax
+		case assistantwire.ModelOverrideResetPath:
+			return assistantwire.ModelOverrideResetBodyMax
+		case assistantwire.ModelOverrideRestorePath:
+			return assistantwire.ModelOverrideRestoreBodyMax
+		case assistantwire.ModelSwitchAllPath:
+			return assistantwire.ModelSwitchAllBodyMax
 		}
 	}
-	var one [1]byte
-	for {
-		m, err := body.Read(one[:])
-		if m > 0 {
-			b = append(b, one[0])
-			if err == nil {
-				var rest []byte
-				rest, err = io.ReadAll(body)
-				b = append(b, rest...)
-			}
+	return busHTTPLimit
+}
+
+// readRelayBytes delays large allocations until input arrives.
+func readRelayBytes(r io.Reader, size int64) ([]byte, error) {
+	if size >= 0 && size < bus.BodyChunk {
+		return fillRelayBytes(r, make([]byte, size+1), 0)
+	}
+	first := relayChunks.Get().(*[bus.BodyChunk]byte)
+	n, err := readRelayBlock(r, first[:inlineBlock])
+	if err != nil {
+		defer relayChunks.Put(first)
+		if err == io.EOF {
+			err = nil
 		}
-		if err != nil || m > 0 {
-			if err == io.EOF {
-				err = nil
-			}
+		return bytes.Clone(first[:n]), err
+	}
+
+	// Reserve at most two declared-size buffers, and only after receiving a block.
+	if size >= bus.BodyChunk && size <= busHTTPLimit {
+		select {
+		case relayReservations <- struct{}{}:
+			defer func() { <-relayReservations }()
+			b := make([]byte, size+1)
+			copy(b, first[:n])
+			relayChunks.Put(first)
+			b, err = fillRelayBytes(r, b, n)
+			if int64(len(b))*2 < size {
+				b = bytes.Clone(b)
+			} // release an inflated reservation
 			return b, err
+		default:
+		}
+	}
+	blocks := inlineRelayBody{blocks: []*[bus.BodyChunk]byte{first}, size: n}
+	defer blocks.release()
+	err = blocks.read(r)
+	body := make([]byte, blocks.size)
+	for i, b := range blocks.blocks {
+		copy(body[i*inlineBlock:], b[:inlineBlock])
+	}
+	return body, err
+}
+
+func fillRelayBytes(src io.Reader, b []byte, offset int) ([]byte, error) {
+	n, err := readRelayBlock(src, b[offset:])
+	b = b[:offset+n]
+	if err == io.EOF {
+		return b, nil
+	}
+	if err != nil {
+		return b, err
+	}
+	tail, err := readRelayBytes(src, -1)
+	return append(b, tail...), err
+}
+
+var relayReservations = make(chan struct{}, 2)
+
+func readRelayBlock(r io.Reader, b []byte) (int, error) {
+	for n := 0; ; {
+		m, err := r.Read(b[n:])
+		n += m
+		if err != nil || n == len(b) {
+			return n, err
 		}
 	}
 }
 
-// httpParams is req as http.request's params, its body appended in base64 straight into the request's line. As a
-// value, the encoder writes the body into a buffer of its own and copies it out, and the line's encoder copies it
-// once more: three copies of a 22 MB upload, of 30 MB each, and the encoder's buffer kept for the next. The bytes are
-// the ones rpc.Call writes for req as a value: the rest of it goes through the same encoder (rpc.Marshal), the body
-// is its last field, and base64 has nothing to escape.
-func httpParams(req assistantwire.HTTPRequest) any {
+// encodedHTTPBody appends a contiguous or pooled body directly to the outbound RPC line.
+func encodedHTTPBody(req assistantwire.HTTPRequest, blocks *inlineRelayBody) any {
 	body := req.Body
-	if len(body) == 0 {
+	size := len(body)
+	if blocks != nil {
+		size = blocks.size
+	}
+	if size == 0 {
 		return req
 	}
 	req.Body = nil
 	head, err := rpc.Marshal(req)
 	if err != nil {
-		req.Body = body
-		return req
+		return req // the RPC encoder reports the same invalid request metadata
 	}
 	head = head[:len(head)-1] // its closing brace; method and path are always there before the body
 	const mid, tail = `,"body":"`, `"}`
 	return rpc.Appended{
-		Size: len(head) + len(mid) + base64.StdEncoding.EncodedLen(len(body)) + len(tail),
+		Size: len(head) + len(mid) + base64.StdEncoding.EncodedLen(size) + len(tail),
 		Append: func(b []byte) []byte {
 			b = append(append(b, head...), mid...)
-			return append(base64.StdEncoding.AppendEncode(b, body), tail...)
+			if blocks == nil {
+				b = base64.StdEncoding.AppendEncode(b, body)
+			} else {
+				for block := range blocks.chunks {
+					b = base64.StdEncoding.AppendEncode(b, block)
+				}
+			}
+			return append(b, tail...)
 		},
 	}
 }
 
+// inlineRelayBody keeps legacy uploads in pooled, base64-triplet-aligned blocks.
+type inlineRelayBody struct {
+	blocks []*[bus.BodyChunk]byte
+	size   int
+}
+
+const inlineBlock = bus.BodyChunk - bus.BodyChunk%3
+
+func (b *inlineRelayBody) read(src io.Reader) error {
+	for {
+		block := relayChunks.Get().(*[bus.BodyChunk]byte)
+		b.blocks = append(b.blocks, block)
+		n, err := readRelayBlock(src, block[:inlineBlock])
+		b.size += n
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (b *inlineRelayBody) chunks(yield func([]byte) bool) {
+	left := b.size
+	for _, block := range b.blocks {
+		n := min(left, inlineBlock)
+		if n == 0 || !yield(block[:n]) {
+			return
+		}
+		left -= n
+	}
+}
+
+func (b *inlineRelayBody) release() {
+	for _, block := range b.blocks {
+		relayChunks.Put(block)
+	}
+}
+
+var smallRelayBodies = sync.Pool{New: func() any { return new([4096]byte) }}
+
 func relayHTTPTimeout(pattern string) time.Duration {
 	switch pattern {
-	case assistantwire.RouteBackendWorkspacePrepare:
+	case assistantwire.RouteBackendWorkspacePrepare, assistantwire.RouteTaskBackendWorkspacePrepare:
 		return assistantwire.BackendWorkspacePrepareTimeout(nodeproto.TaskWorkspaceMaxRepositories)
 	case assistantwire.RouteRepoMirrorSync:
 		return nodeproto.RepoMirrorEnsureSeconds*time.Second + time.Minute
@@ -145,82 +250,219 @@ func relayHTTPTimeout(pattern string) time.Duration {
 	}
 }
 
+// readsBusReply covers in-place body handling and the writers that capture replies for a merge or a receipt.
+func readsBusReply(w http.ResponseWriter, r *http.Request) bool {
+	path := r.URL.Path
+	switch {
+	case r.Method == http.MethodGet && path == "/api/v1/assistant/search",
+		r.Method == http.MethodPost && path == assistantwire.AiSearchPath,
+		strings.HasPrefix(path, "/api/v1/inbox"), strings.HasPrefix(path, "/api/v1/translate"),
+		strings.HasPrefix(path, "/api/v1/machines/") && strings.HasSuffix(path, "/deploy"):
+		return true
+	case r.Method == http.MethodDelete:
+		if id, ok := strings.CutPrefix(path, "/api/v1/assistant/conversations/"); ok && id != "" && !strings.Contains(id, "/") {
+			return true
+		}
+	}
+	for {
+		switch x := w.(type) {
+		case *bufferedWriter, *clientOpWriter, *keptRecorder, *bufferedResponse:
+			return true
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = x.Unwrap()
+		default:
+			return false
+		}
+	}
+}
+
+// decodeBusReplyGzip restores identity before any headers are committed. A partial response's range is in encoded
+// bytes, and a bodyless response has no gzip member to decode. h must already be canonicalized.
+func decodeBusReplyGzip(res *assistantwire.HTTPResponse, h http.Header) error {
+	codings := h.Values("Content-Encoding")
+	if len(codings) != 1 || !strings.EqualFold(strings.TrimSpace(codings[0]), "gzip") ||
+		len(res.Body) == 0 || res.Status == http.StatusPartialContent || h.Get("Content-Range") != "" {
+		return nil
+	}
+	z, err := gzip.NewReader(bytes.NewReader(res.Body))
+	if err != nil {
+		return err
+	}
+	defer z.Close()
+	body, err := io.ReadAll(io.LimitReader(z, bus.MaxMessage+1))
+	defer memtrim.AfterLarge(len(body))
+	if err != nil {
+		return err
+	}
+	if len(body) > bus.MaxMessage {
+		return errors.New("manager gzip response exceeds the decoded size limit")
+	}
+	h.Del("Content-Encoding")
+	h.Del("Content-Length")
+	h.Del("Content-Digest")
+	h.Del("Repr-Digest")
+	h.Del("Content-MD5")
+	if tag := h.Get("ETag"); tag != "" && !strings.HasPrefix(tag, "W/") {
+		h.Set("ETag", "W/"+tag)
+	}
+	res.Header = h
+	res.Body = body
+	return nil
+}
+
+// relayQuery removes every query-authenticated credential while leaving each nonsecret parameter's original bytes,
+// ordering, duplicates and encoding untouched. In particular, malformed nonsecret parameters are not silently lost.
+func relayQuery(raw string) string {
+	parts := strings.Split(raw, "&")
+	kept := parts[:0]
+	for _, part := range parts {
+		key, _, _ := strings.Cut(part, "=")
+		if decoded, err := url.QueryUnescape(key); err == nil && (decoded == "token" || decoded == urlSignParam) {
+			continue
+		}
+		kept = append(kept, part)
+	}
+	return strings.Join(kept, "&")
+}
+
 func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send, admin bool) {
-	body, err := readRelayed(w, r)
+	large := r.Body != nil && r.Body != http.NoBody && r.ContentLength >= bodyStreamMin && r.ContentLength <= relayLimit(r) && r.Method != http.MethodDelete
+	caller, direct := h.httpCaller(r.Context(), id, large)
+	var body []byte
+	var err error
+	var legacy *inlineRelayBody
+	switch {
+	case direct:
+	case large:
+		legacy = new(inlineRelayBody)
+		defer legacy.release()
+		err = legacy.read(http.MaxBytesReader(w, r.Body, relayLimit(r)))
+		defer memtrim.AfterLarge(legacy.size)
+	case r.Body != nil && r.ContentLength > 0 && r.ContentLength < 4096:
+		block := smallRelayBodies.Get().(*[4096]byte)
+		defer smallRelayBodies.Put(block)
+		src := http.MaxBytesReader(w, r.Body, relayLimit(r))
+		body, err = fillRelayBytes(src, block[:r.ContentLength+1], 0)
+		defer memtrim.AfterLarge(len(body))
+	default:
+		body, err = readRelayed(w, r)
+		defer memtrim.AfterLarge(len(body))
+	}
 	if err != nil {
 		writeBodyErr(w, err, err)
 		return
 	}
-	defer memtrim.AfterLarge(len(body)) // a large upload's buffers go back to the system after it
-	req := assistantwire.HTTPRequest{Method: r.Method, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery, Header: map[string][]string{}, Body: body}
-	for k, v := range r.Header {
-		if !hopHeaders[k] && k != "Authorization" && k != "Cookie" { // the hub's credentials stay with the hub
-			req.Header[k] = v
+	hdr := assistantwire.CanonicalizeHeader(r.Header)
+	acceptsClientGzip := acceptsGzip(hdr.Values("Accept-Encoding"))
+	for name := range hopHeaders {
+		hdr.Del(name)
+	}
+	for _, name := range strippedRelayHeaders {
+		hdr.Del(name)
+	}
+	if isUIPlacementsRoute(r.Pattern) {
+		hdr.Set(assistantwire.UIPlacementHubHeader, h.hubID())
+	}
+	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/assistant/conversations" {
+		r = h.withVerifiedVoiceOrigin(r)
+	}
+	ctx := r.Context()
+	p := principalOf(ctx)
+	set := func(key, value string) {
+		if value != "" {
+			hdr.Set(key, value)
 		}
 	}
-	p := principalOf(r.Context())
-	req.Header[assistantwire.RoleHeader] = []string{p.Role}
-	delete(req.Header, assistantwire.ExtensionHeader) // only the hub says which extension asks
-	delete(req.Header, assistantwire.AdminHeader)     // and whether an admin session asks
-	delete(req.Header, assistantwire.DeviceNameHeader)
-	if p.Name != "" { // and which device: the manager records who switched a model profile
-		req.Header[assistantwire.DeviceNameHeader] = []string{p.Name}
+	hdr.Set(assistantwire.RoleHeader, p.Role)
+	if r.URL.Path == "/api/v1/assistant" && p.Role == roleFull && p.Extension == "" {
+		hdr.Set(assistantwire.ConversationPinsHeader, "1") // The manager derives both pin capabilities from these routes.
 	}
-	delete(req.Header, assistantwire.DeviceIDHeader)
-	if devID := originDeviceID(r.Context()); devID != "" { // paired user device ID for turn-level connector call context
-		req.Header[assistantwire.DeviceIDHeader] = []string{devID}
+	if (r.Pattern == assistantwire.RouteHealthIntakeUI || r.Pattern == assistantwire.RouteHealthCatalogMedia) && p.Role == roleFull && p.Extension == "" {
+		if owner, err := h.defaultOwnerOrErr(ctx); err == nil && owner == id {
+			hdr.Set(assistantwire.HealthCatalogHeader, "1")
+		}
 	}
-	delete(req.Header, assistantwire.ClientHeader)
-	if rc := requestClientOf(r.Context()); rc.Platform != "" {
+	set(assistantwire.DeviceNameHeader, p.Name)
+	set(assistantwire.DeviceIDHeader, originDeviceID(ctx))
+	if rc := requestClientOf(ctx); rc.Platform != "" {
 		v := rc.Platform
 		if rc.Version != "" {
 			v += "/" + rc.Version
 		}
-		req.Header[assistantwire.ClientHeader] = []string{v}
+		hdr.Set(assistantwire.ClientHeader, v)
 	}
-	delete(req.Header, assistantwire.PersonHeader)
-	if personSent(r.Context()) { // and whether a person's own app asks: what may change a held message (#10661)
-		req.Header[assistantwire.PersonHeader] = []string{"1"}
+	if personSent(ctx) { // and whether a person's own app asks: what may change a held message (#10661)
+		hdr.Set(assistantwire.PersonHeader, "1")
 	}
 	if admin {
-		req.Header[assistantwire.AdminHeader] = []string{"1"}
+		hdr.Set(assistantwire.AdminHeader, "1")
 	}
-	if p.Role == roleExtension && p.Extension != "" {
-		req.Header[assistantwire.ExtensionHeader] = []string{p.Extension}
+	if p.Role == roleExtension {
+		set(assistantwire.ExtensionHeader, p.Extension)
 	}
-	req.ModeActor = modesActor(r.Context())
-	req.OwnerAnswer = devicewire.IsOwnerAnswer(r.Context())
-	req.ClarificationProof = clarificationRequestProof(r.Context())
-	req.HandoffApprover = handoffApproverOf(r.Context()) // only the resolve route's gate sets it (secret_handoff.go)
-	req.Human = humanStartOf(r.Context())                // only a new conversation's start sets it (assistant_link.go)
-	req.ReplyInput = assistantwire.ReplyInputOf(r.Context())
-	ctx := r.Context()
-	if _, ok := ctx.Deadline(); !ok {
+	req := assistantwire.HTTPRequest{Method: r.Method, Path: r.URL.EscapedPath(), Query: relayQuery(r.URL.RawQuery), Header: hdr, Body: body}
+	readReply := readsBusReply(w, r)
+	// Check actual size too: an upload without a declared length may still go through http.request_streamed.
+	// Body readers always get identity bytes, independently of the app's encoding negotiation.
+	req.AcceptBodyGzip = !admin && !large && len(body) < bodyStreamMin && encodable(r) &&
+		(readReply || acceptsClientGzip)
+	req.ModeActor = modesActor(ctx)
+	req.OwnerAnswer = devicewire.IsOwnerAnswer(ctx)
+	req.ClarificationProof = clarificationRequestProof(ctx)
+	req.HandoffApprover = handoffApproverOf(ctx) // only the resolve route's gate sets it (secret_handoff.go)
+	req.SessionHandoff = assistantwire.SessionHandoffOf(ctx)
+	if req.SessionHandoff == nil {
+		req.Human = humanStartOf(ctx)
+		req.ReplyInput = assistantwire.ReplyInputOf(ctx)
+	}
+	req.ShareTurnStartProof = shareTurnStartProofOf(ctx)
+	req.SharePlanStartProof = sharePlanStartProofOf(ctx)
+	if _, ok := ctx.Deadline(); !ok && !direct {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, relayHTTPTimeout(r.Pattern))
 		defer cancel()
 	}
-	// What may change the manager's inbox: a merged list fetched while it is under way is not kept, and one kept from
-	// before it answered is not given again (inbox_answers.go).
+	// Invalidate both sides of a write so readers cannot retain an in-flight result.
 	changes := r.Method != http.MethodGet && r.Method != http.MethodHead
 	if changes {
 		h.inboxAnswers.changed(id)
 	}
 	var res assistantwire.HTTPResponse
-	err = h.callHTTP(ctx, id, req, &res) // a large body on a stream of its own (bus_body_stream.go)
+	var bodyErr error
+	if direct {
+		err, bodyErr = h.relayUpload(ctx, caller, id, req, &res, w, r)
+	} else {
+		err = h.callBufferedHTTP(ctx, id, r.Pattern, req, legacy, &res)
+	}
 	if changes {
 		h.inboxAnswers.changed(id)
 	}
+	if bodyErr != nil {
+		writeBodyErr(w, bodyErr, bodyErr)
+		return
+	}
 	if err != nil {
+		writeOffline := func() {
+			// Only delivery-aware forwarding distinguishes a dropped reply from non-dispatch.
+			if op, ok := w.(*clientOpWriter); send && ok {
+				op.managerNotDispatched = true
+			}
+			writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
+		}
 		var coded *rpc.Error
 		switch {
-		case send && (errors.Is(err, errBusDropped) || errors.Is(err, context.DeadlineExceeded)):
+		case !send && errors.Is(r.Context().Err(), context.Canceled):
+			// Only a caller cancel can mean 499. Sends retain their separate delivery states.
+			w.WriteHeader(statusClientClosedRequest)
+		case send && (errors.Is(err, rpc.ErrNotWritten) || errors.Is(err, rpc.ErrNotSent)):
+			writeOffline()
+		case send && (errors.Is(err, errBusDropped) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)):
 			body := errorBody(http.StatusBadGateway, assistantwire.CodeAssistantInDoubt, errSendInDoubt)
 			body["error"] = i18n.Localize(errSendInDoubt, h.requestLang(r))
 			body["delivered"], body["retryable"] = "unknown", false
 			writeErrorBody(w, http.StatusBadGateway, body)
 		case errors.Is(err, errBusOffline):
-			writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
+			writeOffline()
 		case errors.As(err, &coded):
 			writeErrCode(w, http.StatusBadGateway, coded.Code, err)
 		default:
@@ -228,15 +470,24 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 		}
 		return
 	}
-	if res.Status == 0 {
-		res.Status = http.StatusOK
-	}
-	// A manager is third-party code: a status that is not a final HTTP status makes net/http panic (outside 100-999)
-	// or leaves the app's connection unusable (1xx). The app gets a 502, none of the manager's header or body.
+	defer memtrim.AfterLarge(len(res.Body))
+	res.Status = cmp.Or(res.Status, http.StatusOK)
+	// Reject invalid manager statuses before any of its headers or body reach the client.
 	if res.Status < http.StatusOK || res.Status > 599 {
-		h.logf("bus: [%s] http.request %s %s: answered HTTP status %d, the app gets 502", id, r.Method, r.URL.Path, res.Status)
+		h.logf("bus: [%s] http.request %s %s: answered HTTP status %d, the app gets 502", id, r.Method, loggedPath(r.URL.Path), res.Status)
 		writeErr(w, http.StatusBadGateway, fmt.Errorf("the manager answered HTTP status %d", res.Status))
 		return
+	}
+	replyHeader := res.CanonicalHeader()
+	res.Header = replyHeader
+	if readReply || !acceptsClientGzip {
+		if err := decodeBusReplyGzip(&res, replyHeader); err != nil {
+			if capture, ok := w.(*bufferedWriter); ok {
+				capture.busDecodeFailed = true
+			}
+			writeErr(w, http.StatusBadGateway, fmt.Errorf("decode manager gzip response: %w", err))
+			return
+		}
 	}
 	if err := h.acceptConversationDeletionReply(id, r, body, res); err != nil {
 		writeErr(w, http.StatusBadGateway, err)
@@ -245,36 +496,14 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 	if h.writeAssistantSearchReply(w, r, id, res) {
 		return
 	}
-	if path, ok := strings.CutPrefix(r.URL.Path, "/api/v1/assistant/conversations/"); ok {
-		if mid, sid := r.PathValue("mid"), r.PathValue("sid"); mid != "" && sid != "" {
-			if m := h.localMachine(mid); m != nil && h.machineOwner(m.cfg.ID) == id {
-				if _, known := m.session(sid); known {
-					w = &conversationResponseWriter{ResponseWriter: w, machine: m, id: sid, header: w.Header().Clone()}
-				}
-			}
-		} else {
-			sid, child, _ := strings.Cut(path, "/")
-			if sid != "" && (r.Method != http.MethodDelete || child != "") {
-				machines := h.machinesNow()
-				if r.Method == http.MethodGet && child == "delete-preview" {
-					// The same session ID on another computer has its own deletion state.
-					machines = []*Machine{h.localMachine(r.URL.Query().Get("machine_id"))}
-				}
-				for _, m := range machines {
-					if m != nil && h.machineOwner(m.cfg.ID) == id {
-						if _, known := m.session(sid); known {
-							w = &conversationResponseWriter{ResponseWriter: w, machine: m, id: sid, header: w.Header().Clone()}
-							break
-						}
-					}
-				}
-			}
+	w = h.relayConversationWriter(w, r, id)
+	for name, v := range replyHeader {
+		if !hopHeaders[name] {
+			w.Header()[name] = v
 		}
 	}
-	for k, v := range res.Header {
-		if !hopHeaders[http.CanonicalHeaderKey(k)] {
-			w.Header()[http.CanonicalHeaderKey(k)] = v
-		}
+	if signedURLOf(r.Context()) {
+		w.Header().Set("Cache-Control", signedNoStoreHeader)
 	}
 	if res.Status >= http.StatusBadRequest && strings.HasPrefix(r.URL.Path, "/api/v1/machines/") && strings.HasSuffix(r.URL.Path, "/deploy") {
 		res.Body = localizedDeploymentError(h.requestLang(r), res.Body)
@@ -291,6 +520,38 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 	_, _ = w.Write(res.Body)
 }
 
+// relayConversationWriter applies deletion state only to the machine and session that answered.
+func (h *Hub) relayConversationWriter(w http.ResponseWriter, r *http.Request, owner string) http.ResponseWriter {
+	path, ok := strings.CutPrefix(r.URL.Path, "/api/v1/assistant/conversations/")
+	if !ok {
+		return w
+	}
+	mid, sid := r.PathValue("mid"), r.PathValue("sid")
+	var machines []*Machine
+	if mid != "" && sid != "" {
+		machines = []*Machine{h.localMachine(mid)}
+	} else {
+		var child string
+		sid, child, _ = strings.Cut(path, "/")
+		if sid == "" || r.Method == http.MethodDelete && child == "" {
+			return w
+		}
+		if r.Method == http.MethodGet && child == "delete-preview" {
+			machines = []*Machine{h.localMachine(r.URL.Query().Get("machine_id"))}
+		} else {
+			machines = h.machinesNow()
+		}
+	}
+	for _, m := range machines {
+		if m != nil && h.machineOwner(m.cfg.ID) == owner {
+			if _, known := m.session(sid); known {
+				return conversationWriter(w, m, sid)
+			}
+		}
+	}
+	return w
+}
+
 // busBroadcast is ws.broadcast from a manager.
 func (h *Hub) busBroadcast(c *busConn, params json.RawMessage) {
 	var p struct {
@@ -298,40 +559,77 @@ func (h *Hub) busBroadcast(c *busConn, params json.RawMessage) {
 	}
 	err := json.Unmarshal(params, &p)
 	if err == nil {
-		err = h.relayBroadcastFrom(c.managerID(), p.Message)
+		var event managerBroadcast
+		event.typ, event.data, err = h.rewriteBusMessage(c, p.Message)
+		if err == nil {
+			// A single oversized projection occupies the entire byte budget.
+			event.weight = min(int64(len(event.data)), int64(h.busMaxMessage()))
+			// The worker outlives the reader and drains every admitted frame.
+			_ = c.broadcastBudget.Acquire(context.Background(), event.weight)
+			c.broadcasts <- event
+			return
+		}
 	}
-	if err != nil {
-		h.logf("bus: [%s] ws.broadcast: %v", c.ident.ID, err)
+	h.logf("bus: [%s] ws.broadcast: %v", c.ident.ID, err)
+}
+
+func (h *Hub) drainBroadcasts(c *busConn) {
+	ctx := context.WithoutCancel(c.ctx)
+	for event := range c.broadcasts {
+		h.deliverManagerBroadcast(ctx, c.managerID(), event)
+		c.broadcastBudget.Release(event.weight)
 	}
 }
 
-// An install's steps (docs/protocol/protocol.md "Extension install, upgrade and uninstall progress") go only to the apps that declared they know them,
-// and not into the event log: a download pushes once a second, and an app that comes back lists them again.
+// Install progress is feature-gated and transient.
 const (
 	extensionOperationEvent    = "extension_operation"
 	extensionOperationsFeature = "extension_operations"
 )
 
-// toWanting sends b to the apps that asked for feature (?features= or client_hello), outside the event log. An
-// extension operation is localized once per language, not once per app.
 func (h *Hub) toWanting(feature string, b []byte) {
-	forms := map[i18n.Lang][]byte{}
+	h.sendToFeature(feature, false, b)
+}
+
+func (h *Hub) sendToFeature(feature string, full bool, b []byte) {
+	h.bus.audience.broadcast.Lock()
+	defer h.bus.audience.broadcast.Unlock()
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	var targets []*client
 	for c := range h.clients {
-		if c.wants(feature) {
-			if feature == extensionOperationsFeature {
-				c.queue(localizedOnce(forms, c.lang(), b, i18n.ExtensionEvent))
-			} else {
-				c.queue(b)
-			}
+		if (!full || c.role == roleFull) && c.wants(feature) {
+			targets = append(targets, c)
 		}
+	}
+	h.mu.Unlock()
+	forms := map[i18n.Lang][]byte{}
+	legacy := map[i18n.Lang][]byte{}
+	for _, c := range targets {
+		c.queueFeature(feature, b, forms, legacy)
 	}
 }
 
-// localizedOnce is localize(l, b), built on the first call for l and reused from forms after: a broadcast's localized
-// form depends only on its language, so every app that reads that language is queued the same bytes (client.queue
-// does not change what it is given).
+func (c *client) queueFeature(feature string, b []byte, forms, legacy map[i18n.Lang][]byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.urlFeatures[feature] && !c.meta.features[feature] {
+		return // a hello withdrew the feature after recipient selection
+	}
+	var lang i18n.Lang
+	if feature == extensionOperationsFeature {
+		lang = c.frameLangLocked()
+		b = localizedOnce(forms, lang, b, i18n.ExtensionEvent)
+	}
+	if !c.canonical() {
+		if legacy[lang] == nil {
+			legacy[lang] = compat.ProjectJSON(b, false)
+		}
+		b = legacy[lang]
+	}
+	c.queueProjected(b)
+}
+
+// localizedOnce shares immutable frames across recipients of the same language.
 func localizedOnce(forms map[i18n.Lang][]byte, l i18n.Lang, b []byte, localize func(i18n.Lang, []byte) []byte) []byte {
 	if form, ok := forms[l]; ok {
 		return form
@@ -341,14 +639,6 @@ func localizedOnce(forms map[i18n.Lang][]byte, l i18n.Lang, b []byte, localize f
 	return form
 }
 
-// toFullWanting is toWanting for the full devices only: a computer to computer transfer's progress (file_transfer,
-// docs/protocol/file-transfer.md) names files, which an answer-only device (the watch) has no business with.
 func (h *Hub) toFullWanting(feature string, b []byte) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for c := range h.clients {
-		if c.role == roleFull && c.wants(feature) {
-			c.queue(b)
-		}
-	}
+	h.sendToFeature(feature, true, b)
 }

@@ -1,16 +1,13 @@
-// Machines › Add a computer (docs/assistant/onboarding.md 4.2 "Your computer ↔ hub", docs/protocol/protocol.md "Computer pairing codes"): a signed-in device adds a
+// Machines › Add a computer (docs/assistant/onboarding.md 4.2 "Your computers ↔ hub", docs/protocol/protocol.md "Computer pairing codes"): a signed-in device adds a
 // computer with POST /api/v1/auth/pair-codes {"add"}, hands its Persona Link the pairing link the hub returns, waits for
 // it to come online and then says whether it is the user's (POST /api/v1/machines/{id}/confirm | reject).
 import { t } from "../i18n";
 import { ApiError, errorText } from "./api";
 import { BUILTIN_MANAGER } from "./manager-choice";
-import { hubHas } from "./store";
 import type { Machine } from "./types";
+import { isPending } from "./computer-reads";
 
-export const MACHINES_ADD_FEATURE = "machines_add";
-
-/** Machines carry `trust` and take POST /machines/{id}/confirm | reject (docs/protocol/protocol.md "Computer trust"). */
-export const MACHINE_TRUST_FEATURE = "machine_trust";
+export { canAddComputer, canConfirmComputer, isPending, MACHINE_TRUST_FEATURE, MACHINES_ADD_FEATURE, neverConnected, pendingToConfirm } from "./computer-reads";
 
 /** The systems the dialog has instructions for; the hub takes the same words (`add.os`). */
 export type ComputerOS = "mac" | "linux" | "windows";
@@ -71,16 +68,6 @@ export interface ComputerCodeReply {
   manager?: string;
 }
 
-/** Whether this hub lets a signed-in device add a computer; an old hub (or one that sent no features) does not. */
-export function canAddComputer(features: string[]): boolean {
-  return hubHas(features, MACHINES_ADD_FEATURE, false);
-}
-
-/** Whether this hub says which computers wait to be confirmed and takes "It's mine" / "Not mine". */
-export function canConfirmComputer(features: string[]): boolean {
-  return hubHas(features, MACHINE_TRUST_FEATURE, false);
-}
-
 /** A new computer's request: its name and system, and the manager it is for (the current assistant's real id, the
  *  default's too) when the roster said which that is; none leaves it to the hub as before (docs/protocol/protocol.md
  *  "Computer pairing codes"). */
@@ -120,17 +107,6 @@ function quoted(s: string): string {
   return `'${s.replace(/'/g, "%27")}'`;
 }
 
-export function isPending(m: Pick<Machine, "trust"> | undefined): boolean {
-  return m?.trust === "pending";
-}
-
-/** A computer added here that has not come online once (the hub's error_code never_connected, or one waiting to be
- *  confirmed that the hub has never seen): it is not "Offline", it was never there. */
-export function neverConnected(m: Pick<Machine, "online" | "trust" | "error_code" | "last_seen">): boolean {
-  if (m.online) return false;
-  return m.error_code === "never_connected" || (isPending(m) && !m.last_seen);
-}
-
 /** Where adding a computer is, from what the machine list says of it now. `offline`: only when confirming one with no
  *  code made here (it waits to be confirmed but is not online to be looked at). */
 export type AddStage = "waiting" | "expired" | "joined" | "connected" | "gone" | "offline";
@@ -148,15 +124,6 @@ export function confirmStage(m: Machine | undefined): AddStage {
   if (!m) return "gone";
   if (!isPending(m)) return "connected"; // confirmed elsewhere meanwhile
   return m.online ? "joined" : "offline";
-}
-
-/**
- * The computer "Confirm computer" opens: `preferred` (the step's machine) while it waits to be confirmed, else the first one waiting
- * that is online (it can be asked about now), else the first one waiting; undefined when none waits.
- */
-export function pendingToConfirm(machines: Machine[], preferred?: string): Machine | undefined {
-  const waiting = machines.filter(isPending);
-  return waiting.find((m) => preferred && m.id === preferred) ?? waiting.find((m) => m.online) ?? waiting[0];
 }
 
 /** A machine's error_code (docs/assistant/onboarding.md 5.3) in words; "" for a code this page does not know. */

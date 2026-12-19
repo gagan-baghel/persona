@@ -1,43 +1,70 @@
 package assistant
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// ---- the snapshot's parts the lists show ----
-
-// fleetTakeSnapshot keeps what the session lists are decorated with from the snapshot the assistant just made and tells
-// the hub the lists of the machines whose sessions look different now; the assistant's own questions and cards go on
-// the phone as interactions (askOnPhone).
-func (s *Service) fleetTakeSnapshot(snap Snapshot) {
+// seedFleetSessionViews seeds the cache from durable metadata before the first complete snapshot.
+func (s *Service) seedFleetSessionViews(ctx context.Context) {
 	if !s.fleetOn() {
 		return
 	}
 	r := &s.fleet.rep
+	r.mu.RLock()
+	ready := r.got || r.seedComplete
+	r.mu.RUnlock()
+	if ready {
+		return
+	}
+	cfg := s.settings(ctx)
+	views, view, _, partial := s.seedBookSessionViews(ctx, cfg)
+	if cfg.Main != "" {
+		view(cfg.Main, cfg.mainRouteMachine()).Title = mainTitle
+	}
+	seeded := make(map[string]SessionView, len(views))
+	for id, v := range views {
+		seeded[id] = *v
+	}
 	r.mu.Lock()
-	// Sequenced snapshots come from publish(), which releases pubMu before entering here.
-	// Ignore any snapshot superseded by a newer sequence number so an older publisher cannot
-	// revert rep state, falsely drop linked tasks, or trigger stale sessionsChanged/screen syncs.
-	// Unsequenced direct applications (Seq == 0) remain authoritative.
+	if !r.got && !r.seedComplete {
+		r.sessions, r.seedComplete = fleetinventory.WithProvisional(seeded, r.sessions), !partial // #29441
+	}
+	r.mu.Unlock()
+}
+
+// fleetKeepSnapshot updates Fleet's cache during publication and returns its follow-up work.
+func (s *Service) fleetKeepSnapshot(snap Snapshot) func() {
+	if !s.fleetOn() {
+		return nil
+	}
+	r := &s.fleet.rep
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if snap.Seq > 0 {
 		if snap.Seq <= r.seq {
-			r.mu.Unlock()
-			return
+			return nil
 		}
 		r.seq = snap.Seq
 	}
-	oldSessions, oldWork, oldOn, oldLinks, oldQuiet, oldMarks := r.sessions, r.work, r.workOn, r.links, r.quiet, r.marks
-	oldCompleted := r.completed
-	oldSupervisedQuiet := r.profile != nil && r.profile.SupervisedTasksQuietUnread
-	views := make(map[string]SessionView, len(snap.Sessions))
-	for _, v := range snap.Sessions {
-		views[v.SessionID] = v
+	oldWork, oldOn, oldLinks, oldQuiet, oldMarks, oldCompleted, oldOrigins := r.work, r.workOn, r.links, r.quiet, r.marks, r.completed, r.originWork
+	oldProfile, oldInbox, oldReady := r.profile, r.inbox, r.got && !r.stalePartial
+	r.stalePartial = snap.Partial
+	var changed []string
+	// An empty cache can use provisional views until the first complete report.
+	if !snap.Partial || !r.got && len(r.sessions) == 0 {
+		views := make(map[string]SessionView, len(snap.Sessions))
+		for _, v := range snap.Sessions {
+			views[v.SessionID] = v
+		}
+		changed = fleetinventory.ChangedMachines(r.sessions, views)
+		r.sessions, r.got = views, !snap.Partial
 	}
-	r.sessions, r.got = views, true
 	if w := snap.Work; w != nil {
 		r.work = make(map[[2]string]proto.WorkState, len(w.Sessions))
 		for _, sw := range w.Sessions {
@@ -58,6 +85,7 @@ func (s *Service) fleetTakeSnapshot(snap Snapshot) {
 		for _, q := range t.Quiet {
 			r.quiet[[2]string{q.MachineID, q.SessionID}] = true
 		}
+		r.originWork = t.Origins
 	}
 	if c := snap.Channels; c != nil {
 		r.marks = make(map[[2]string][]string, len(c.Marks))
@@ -81,14 +109,12 @@ func (s *Service) fleetTakeSnapshot(snap Snapshot) {
 			r.inbox[a.SessionID] = true
 		}
 	}
-	changed := changedMachines(oldSessions, r.sessions)
 	add := func(mid string) {
 		if !slices.Contains(changed, mid) {
 			changed = append(changed, mid)
 		}
 	}
-	newSupervisedQuiet := r.profile != nil && r.profile.SupervisedTasksQuietUnread
-	if oldOn != r.workOn || oldSupervisedQuiet != newSupervisedQuiet {
+	if oldOn != r.workOn || oldReady != (r.got && !r.stalePartial) || fleetinventory.ProfileProtectionChanged(oldProfile, r.profile) || fleetinventory.InboxChanged(oldInbox, r.inbox) {
 		for _, m := range s.fleetMachines() {
 			add(m.ID)
 		}
@@ -102,6 +128,14 @@ func (s *Service) fleetTakeSnapshot(snap Snapshot) {
 		if _, ok := r.work[k]; !ok {
 			add(k[0])
 		}
+	}
+	// A todo changed under an origin conversation: refresh the machine hosting that conversation even when the todo has no linked agent or its agent runs on another computer.
+	main, mainMachine, profileMachine := "", "", ""
+	if p := r.profile; p != nil {
+		main, mainMachine, profileMachine = p.Main, p.MainMachineID, p.MachineID
+	}
+	for _, mid := range fleetinventory.ChangedOriginMachines(oldOrigins, r.originWork, r.sessions, main, mainMachine, profileMachine) {
+		add(mid)
 	}
 	for k, l := range r.links {
 		if o, ok := oldLinks[k]; !ok || o != l {
@@ -145,52 +179,19 @@ func (s *Service) fleetTakeSnapshot(snap Snapshot) {
 			add(k[0])
 		}
 	}
-	r.mu.Unlock()
-	s.quietTasksLeft(left) // before the lists are told: the rows go without it
-	// Apply interactions in the same order as their snapshot sequence numbers.
-	// A publisher superseded while applying the rest of its snapshot must not
-	// withdraw or restart a card from the current snapshot. Unsequenced direct
-	// applications are authoritative.
-	s.pubMu.Lock()
-	if snap.Seq == 0 || snap.Seq == s.seq {
-		s.askOnPhone(snap.Interactions)
-	}
-	s.pubMu.Unlock()
-	for _, mid := range changed {
-		s.sessionsChanged(mid)
-	}
-	go s.deliverAnswers() // answers its Action could not take yet
-}
-
-// changedMachines are the machines of the conversations whose views differ between two snapshots.
-func changedMachines(old, now map[string]SessionView) []string {
-	var out []string
-	add := func(mid string) {
-		if !slices.Contains(out, mid) {
-			out = append(out, mid)
+	return func() {
+		s.quietTasksLeft(left) // before publishing the affected lists
+		s.pubMu.Lock()
+		// A newer publication may have superseded these phone cards.
+		if snap.Seq == 0 || snap.Seq == s.seq {
+			s.askOnPhone(snap.Interactions)
 		}
-	}
-	for id, v := range now {
-		o, ok := old[id]
-		if !ok || o.Title != v.Title || o.Archived != v.Archived || !slices.Equal(o.Tags, v.Tags) || o.Origin != v.Origin || o.OriginRef != v.OriginRef || !slices.Equal(o.Queued, v.Queued) || o.MachineID != v.MachineID ||
-			!sameModelPick(o.ModelPick, v.ModelPick) {
-			add(v.MachineID)
-			if ok {
-				add(o.MachineID)
-			}
+		s.pubMu.Unlock()
+		for _, mid := range changed {
+			s.sessionsChanged(mid)
 		}
+		go s.deliverAnswers() // answers its Action could not take yet
 	}
-	for id, o := range old {
-		if _, ok := now[id]; !ok {
-			add(o.MachineID)
-		}
-	}
-	return out
-}
-
-// sameModelPick: a and b are the same pick, or both none.
-func sameModelPick(a, b *proto.ModelPick) bool {
-	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
 func sameJSON(a, b any) bool {
@@ -207,9 +208,7 @@ func (s *Service) quietSession(mid, sid string) bool {
 	return r.quiet[[2]string{mid, sid}]
 }
 
-// withTask names, on an interaction sent to clients, the task its agent works for (the watch and the cards show it),
-// and the session its agent is folded under, whose chat shows the card, and why (a tab's worker, a side session), and
-// the side session it belongs to when it folds through one, whose chat the card is in (fleet_fold.go).
+// withTask names, on an interaction sent to clients, the task its agent works for (the watch and the cards show it), and the session its agent is folded under, whose chat shows the card, and why (a tab's worker, a side session), and the side session it belongs to when it folds through one, whose chat the card is in (fleet_fold.go).
 func (s *Service) withTask(ix proto.Interaction) proto.Interaction {
 	r := &s.fleet.rep
 	r.mu.RLock()
@@ -218,8 +217,9 @@ func (s *Service) withTask(ix proto.Interaction) proto.Interaction {
 	if ok && l.Task {
 		ix.TaskTitle = l.Title
 	}
+	ix = s.resolveInteractionSessionTitleCached(ix)
 	ix.FoldedUnderMachineID, ix.FoldedUnder, ix.FoldedAs, ix.FoldedSide = s.foldedUnderWithMachine(ix.MachineID, ix.SessionID)
-	return ix
+	return s.withPreparedStaleness(ix)
 }
 
 // isInboxAgent: the conversation is an inbox agent's (no "finished" push for it: the draft in the inbox is the result).
@@ -230,9 +230,7 @@ func (s *Service) isInboxAgent(sessionID string) bool {
 	return r.inbox[sessionID]
 }
 
-// channelAnsweredPush: the conversation's turn is (or just was) answered in a channel, so the phone's "finished" push
-// leaves it alone. "Just": within the finished push's delay, which is when it looks — not much longer, or the push of
-// the next turn, asked in the app, would be dropped too.
+// channelAnsweredPush: the conversation's turn is (or just was) answered in a channel, so the phone's "finished" push leaves it alone. "Just": within the finished push's delay, which is when it looks — not much longer, or the push of the next turn, asked in the app, would be dropped too.
 func (s *Service) channelAnsweredPush(session string) bool {
 	window := 30*time.Second + s.notifyTimings().doneDelay()
 	r := &s.fleet.rep

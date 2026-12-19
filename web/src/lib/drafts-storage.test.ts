@@ -2,7 +2,20 @@
 // entries first, never the mounted conversation's keys, and a write that still fails stays quiet so typing never breaks.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { canonicalStorageKey, storedValue } from "./compatibility";
-import { MAX_STORED_DRAFTS, onDraftEvent, sendDraft, storeDraft, storeQuotes } from "./drafts";
+import {
+  getQuotes,
+  MAX_STORED_DRAFTS,
+  moveQuotes,
+  onDraftEvent,
+  onStoredDraftChange,
+  sendDraft,
+  setQuotes,
+  storeDraft,
+  storePageDraft,
+  storeQuotes,
+} from "./drafts";
+import { writeInlineDraft } from "./inline-mentions";
+import { skillDraft } from "./skill-mentions";
 
 /** A Storage-shaped mock with a character capacity: setItem throws QuotaExceededError once it would overflow. */
 class QuotaStorage {
@@ -259,5 +272,50 @@ describe("quota-safe draft storage", () => {
     expect(read).toBe("unsent words"); // the words still reach the composer
     expect(storage.getItem("draft:persona-new")).toBeNull(); // no failed restore resurrected the canonical key
     expect(storage.getItem("draft:jarvis-new")).toBe("unsent words");
+  });
+
+  it("removes whitespace-only drafts without consuming capacity while keeping meaningful drafts intact", () => {
+    const storage = new QuotaStorage(Number.MAX_SAFE_INTEGER);
+    vi.stubGlobal("localStorage", storage);
+    for (let i = 0; i < MAX_STORED_DRAFTS; i++) storeDraft(`keep-${i}`, `draft-${i}`);
+
+    // Pure spaces / newlines are cleaned up and never evict real drafts.
+    storeDraft("spaces", "   \n\t  ");
+    storePageDraft("page-spaces", "\n  ");
+    expect(storage.getItem("draft:spaces")).toBeNull();
+    expect(storage.getItem("draft:page-spaces")).toBeNull();
+    expect(storage.getItem("draft:keep-0")).toBe("draft-0");
+
+    // Clearing an existing draft to whitespace removes its stored entry.
+    storeDraft("keep-0", "   \n");
+    expect(storage.getItem("draft:keep-0")).toBeNull();
+
+    // Non-empty text with trailing whitespace, skill-only drafts, and inline-mention drafts are preserved.
+    storeDraft("trailing", "hello ");
+    expect(storage.getItem("draft:trailing")).toBe("hello ");
+    const onlySkill = skillDraft([{ id: "skill:s1", kind: "skill", title: "Lint", url: "", text: "Run lint", attrs: { ref: "s1" } }], "");
+    storeDraft("skill-only", onlySkill);
+    expect(storage.getItem("draft:skill-only")).toBe(onlySkill);
+    const onlyMention = writeInlineDraft([{ id: "file:a.ts", kind: "file", title: "a.ts", url: "", text: "a.ts", attrs: { path: "a.ts" } }]);
+    storeDraft("mention-only", onlyMention);
+    expect(storage.getItem("draft:mention-only")).toBe(onlyMention);
+  });
+
+  it("moves quotes cleanly to a re-addressed conversation key", () => {
+    const storage = new QuotaStorage(Number.MAX_SAFE_INTEGER);
+    vi.stubGlobal("localStorage", storage);
+    setQuotes("cached/main", [{ id: "q1", text: "quoted line" }, { id: "c1", text: "code", comment: { body: "check this" } }]);
+
+    moveQuotes("cached/main", "current/main");
+
+    expect(getQuotes("cached/main").list).toEqual([]);
+    expect(storage.getItem("quote:cached/main")).toBeNull();
+    expect(getQuotes("current/main").list.map((q) => q.text)).toEqual(["quoted line", "code"]);
+    expect(storage.getItem("quote:current/main")).toContain("quoted line");
+  });
+
+  it("cleans up storage draft listeners cleanly when unsubscribed", () => {
+    const off = onStoredDraftChange("tab-sync", () => {});
+    expect(() => off()).not.toThrow();
   });
 });

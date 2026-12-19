@@ -1,0 +1,12 @@
+{
+  "title": "Add this to your to-dos?",
+  "expires": "Expires: {time}",
+  "accept": "Add to my to-dos",
+  "reject": "No thanks",
+  "refused": "This request can only be answered in your paired private bot chat.",
+  "retry": "Could not finish adding the to-do. Press again to retry safely.",
+  "accepted": "Added to your to-dos.",
+  "accepting": "Your answer is being saved. Press Add again to retry.",
+  "rejected": "Not added.",
+  "expired": "This request has expired. Nothing was added."
+}

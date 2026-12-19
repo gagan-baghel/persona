@@ -16,6 +16,7 @@ import {
 import { t } from "../../i18n";
 import { cx } from "../../ui/atoms";
 import { scrollBehavior } from "../../ui/stream/motion";
+import { useSidewaysRow } from "../../ui/use-sideways-row";
 
 /** Minimum scroller inner width (px) to render the sticky right-rail outline beside the 760px form column. */
 export const TOC_WIDE_MIN_WIDTH = 1040;
@@ -32,6 +33,7 @@ export interface TocChapter {
 
 interface TocContextValue {
   mode: TocMode;
+  autoGroupToc: boolean;
   chapters: readonly TocChapter[];
   activeId: string | null;
   register: (entry: TocChapter) => () => void;
@@ -40,6 +42,7 @@ interface TocContextValue {
 
 const NOOP_CONTEXT: TocContextValue = {
   mode: "none",
+  autoGroupToc: false,
   chapters: [],
   activeId: null,
   register: () => () => {},
@@ -54,6 +57,9 @@ const PILLS_THRESHOLD_OFFSET = 88;
 const RAIL_SCROLL_OFFSET = 24;
 const PILLS_SCROLL_OFFSET = 56;
 const BOTTOM_FALLBACK_PX = 24;
+
+/** Local request from a TOC destination to reveal its collapsed settings group before measuring the scroll target. */
+export const SETTINGS_TOC_REVEAL_EVENT = "settings-toc-reveal";
 
 function compareDomOrder(a: TocChapter, b: TocChapter): number {
   if (a.element === b.element) return 0;
@@ -111,10 +117,26 @@ export interface SettingsTocProviderProps {
   scrollerRef: RefObject<HTMLElement | null>;
   /** Active search/hash anchor from Settings so scroll-spy releases any click lock and syncs cleanly. */
   activeAnchor?: string | null;
+  /** Optional override for the wide-rail breakpoint (defaults to TOC_WIDE_MIN_WIDTH = 1040px). */
+  wideMinWidth?: number;
+  /** Minimum number of chapters required before showing the TOC (defaults to TOC_MIN_CHAPTERS = 3). */
+  minChapters?: number;
+  /** When true, top-level <Group title> cards register 1:1 into the TOC and legacy SettingsChapter wrappers become transparent. */
+  autoGroupToc?: boolean;
+  /** When true, show the TOC only in right-rail mode (hide the narrow pill bar). */
+  railOnly?: boolean;
   children: ReactNode;
 }
 
-export function SettingsTocProvider({ scrollerRef, activeAnchor, children }: SettingsTocProviderProps) {
+export function SettingsTocProvider({
+  scrollerRef,
+  activeAnchor,
+  wideMinWidth = TOC_WIDE_MIN_WIDTH,
+  minChapters = TOC_MIN_CHAPTERS,
+  autoGroupToc = false,
+  railOnly = false,
+  children,
+}: SettingsTocProviderProps) {
   const registryRef = useRef<Map<string, TocChapter>>(new Map());
   const [chapters, setChapters] = useState<readonly TocChapter[]>([]);
   const [hostWidth, setHostWidth] = useState<number>(0);
@@ -167,11 +189,13 @@ export function SettingsTocProvider({ scrollerRef, activeAnchor, children }: Set
   }, [scrollerRef]);
 
   const mode: TocMode =
-    chapters.length < TOC_MIN_CHAPTERS
+    chapters.length < minChapters
       ? "none"
-      : hostWidth >= TOC_WIDE_MIN_WIDTH
+      : hostWidth >= wideMinWidth
         ? "rail"
-        : "pills";
+        : railOnly
+          ? "none"
+          : "pills";
 
   const updateActiveFromScroll = useCallback(() => {
     const scroller = scrollerRef.current;
@@ -217,7 +241,7 @@ export function SettingsTocProvider({ scrollerRef, activeAnchor, children }: Set
 
   useEffect(() => {
     const scroller = scrollerRef.current;
-    if (!scroller || chapters.length < TOC_MIN_CHAPTERS) return;
+    if (!scroller || chapters.length < minChapters) return;
     let rafId = 0;
     let scheduled = false;
     const onScroll = () => {
@@ -234,7 +258,7 @@ export function SettingsTocProvider({ scrollerRef, activeAnchor, children }: Set
       scroller.removeEventListener("scroll", onScroll);
       if (scheduled && rafId) cancelAnimationFrame(rafId);
     };
-  }, [chapters.length, scrollerRef, updateActiveFromScroll]);
+  }, [chapters.length, minChapters, scrollerRef, updateActiveFromScroll]);
 
   useEffect(() => () => clearTimeout(lockTimerRef.current), []);
 
@@ -250,21 +274,28 @@ export function SettingsTocProvider({ scrollerRef, activeAnchor, children }: Set
 
     const scroller = scrollerRef.current;
     const behavior = scrollBehavior();
-    if (scroller && typeof scroller.scrollTo === "function") {
-      const offset = mode === "pills" ? PILLS_SCROLL_OFFSET : RAIL_SCROLL_OFFSET;
-      const top = Math.max(
-        0,
-        scroller.scrollTop + (target.element.getBoundingClientRect().top - scroller.getBoundingClientRect().top) - offset,
-      );
-      scroller.scrollTo({ top, behavior });
-    } else {
-      target.element.scrollIntoView?.({ block: "start", behavior });
-    }
+    const needsReveal = target.element.hasAttribute("data-settings-advanced") &&
+      target.element.querySelector('[data-group-title] button[aria-expanded="false"]') !== null;
+    target.element.dispatchEvent(new Event(SETTINGS_TOC_REVEAL_EVENT));
+    const scroll = () => {
+      if (scroller && typeof scroller.scrollTo === "function") {
+        const offset = mode === "pills" ? PILLS_SCROLL_OFFSET : RAIL_SCROLL_OFFSET;
+        const top = Math.max(
+          0,
+          scroller.scrollTop + (target.element.getBoundingClientRect().top - scroller.getBoundingClientRect().top) - offset,
+        );
+        scroller.scrollTo({ top, behavior });
+      } else {
+        target.element.scrollIntoView?.({ block: "start", behavior });
+      }
+    };
+    if (needsReveal) requestAnimationFrame(scroll);
+    else scroll();
   }, [mode, scrollerRef]);
 
   const value = useMemo<TocContextValue>(
-    () => ({ mode, chapters, activeId, register, scrollTo }),
-    [mode, chapters, activeId, register, scrollTo],
+    () => ({ mode, autoGroupToc, chapters, activeId, register, scrollTo }),
+    [mode, autoGroupToc, chapters, activeId, register, scrollTo],
   );
 
   return <SettingsTocContext.Provider value={value}>{children}</SettingsTocContext.Provider>;
@@ -273,14 +304,36 @@ export function SettingsTocProvider({ scrollerRef, activeAnchor, children }: Set
 export interface SettingsTocLayoutProps {
   scrollerRef: RefObject<HTMLElement | null>;
   activeAnchor?: string | null;
+  wideMinWidth?: number;
+  minChapters?: number;
+  autoGroupToc?: boolean;
+  railOnly?: boolean;
+  header?: ReactNode;
   contentStyle?: React.CSSProperties;
   children: ReactNode;
 }
 
-export function SettingsTocLayout({ scrollerRef, activeAnchor, contentStyle, children }: SettingsTocLayoutProps) {
+export function SettingsTocLayout({
+  scrollerRef,
+  activeAnchor,
+  wideMinWidth,
+  minChapters,
+  autoGroupToc,
+  railOnly,
+  header,
+  contentStyle,
+  children,
+}: SettingsTocLayoutProps) {
   return (
-    <SettingsTocProvider scrollerRef={scrollerRef} activeAnchor={activeAnchor}>
-      <SettingsTocShell contentStyle={contentStyle}>{children}</SettingsTocShell>
+    <SettingsTocProvider
+      scrollerRef={scrollerRef}
+      activeAnchor={activeAnchor}
+      wideMinWidth={wideMinWidth}
+      minChapters={minChapters}
+      autoGroupToc={autoGroupToc}
+      railOnly={railOnly}
+    >
+      <SettingsTocShell header={header} contentStyle={contentStyle}>{children}</SettingsTocShell>
     </SettingsTocProvider>
   );
 }
@@ -309,9 +362,10 @@ function scrollPillIntoStrip(strip: HTMLElement, pill: HTMLElement) {
   }
 }
 
-function SettingsTocShell({ contentStyle, children }: { contentStyle?: React.CSSProperties; children: ReactNode }) {
+function SettingsTocShell({ header, contentStyle, children }: { header?: ReactNode; contentStyle?: React.CSSProperties; children: ReactNode }) {
   const { mode, chapters, activeId, scrollTo } = useContext(SettingsTocContext);
   const pillsStripRef = useRef<HTMLDivElement>(null);
+  const pillsRow = useSidewaysRow({ ref: pillsStripRef });
   const pillRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   // Keep the active pill visible within the horizontal strip without calling scrollIntoView,
@@ -335,7 +389,7 @@ function SettingsTocShell({ contentStyle, children }: { contentStyle?: React.CSS
           className="sticky top-0 z-10 border-b border-line/60 bg-canvas/90 px-5 py-2 backdrop-blur-sm sm:px-8"
         >
           <div
-            ref={pillsStripRef}
+            ref={pillsRow}
             className="mx-auto flex max-w-[760px] items-center gap-1.5 overflow-x-auto scrollbar-none"
           >
             {chapters.map((chapter) => {
@@ -365,7 +419,13 @@ function SettingsTocShell({ contentStyle, children }: { contentStyle?: React.CSS
           </div>
         </nav>
       )}
+      {header && (
+        <div data-settings-toc-header="" className={cx("mx-auto px-5 pt-6 sm:px-8", mode === "rail" ? "max-w-[1040px]" : "max-w-[760px]")}>
+          {header}
+        </div>
+      )}
       <div
+        data-settings-toc-body=""
         className={cx(
           "mx-auto px-5 py-6 sm:px-8",
           mode === "rail"
@@ -375,7 +435,8 @@ function SettingsTocShell({ contentStyle, children }: { contentStyle?: React.CSS
       >
         {/* Keep children at an invariant tree slot so wide/narrow mode flips never unmount forms. */}
         <div
-          className={cx("min-w-0", mode === "rail" ? "w-full max-w-[760px]" : "w-full")}
+          data-settings-toc-main=""
+          className={cx("min-w-0", mode === "rail" ? "flex-1 max-w-[760px]" : "w-full")}
           style={contentStyle}
         >
           {children}
@@ -384,7 +445,7 @@ function SettingsTocShell({ contentStyle, children }: { contentStyle?: React.CSS
           <nav
             data-settings-toc="rail"
             aria-label={tocLabel}
-            className="sticky top-6 w-[176px] shrink-0 self-start"
+            className="sticky top-6 w-[176px] min-w-0 shrink-0 self-start"
           >
             <div className="mb-2 text-submeta font-medium text-ink-3">{tocLabel}</div>
             <ul className="border-l border-line">
@@ -394,17 +455,18 @@ function SettingsTocShell({ contentStyle, children }: { contentStyle?: React.CSS
                   <li key={chapter.id}>
                     <button
                       type="button"
+                      title={chapter.title}
                       onClick={() => scrollTo(chapter.id)}
                       aria-current={active ? "location" : undefined}
                       className={cx(
-                        "-ml-px block w-full border-l-[1.5px] py-1 pl-3 text-left text-label leading-snug transition-colors",
+                        "-ml-px block w-full border-l-[1.5px] py-1 pr-1 pl-3 text-left text-label leading-snug break-words transition-colors",
                         "focus-visible:rounded-r-chip focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent",
                         active
                           ? "border-accent font-medium text-ink"
                           : "border-transparent text-ink-3 hover:border-line-strong hover:text-ink-2",
                       )}
                     >
-                      {chapter.title}
+                      <span data-settings-toc-label="">{chapter.title}</span>
                     </button>
                   </li>
                 );
@@ -426,6 +488,42 @@ export interface SettingsChapterProps {
   showHeading?: boolean;
 }
 
+/** Tracks whether we are already inside a top-level <Group> so nested groups do not register duplicate TOC entries. */
+export const InsideTocGroupContext = createContext(false);
+
+/** Suppresses TOC registration for hidden/inactive kept-alive subtrees (e.g. inactive Models sub-view panels). */
+export const TocHiddenContext = createContext(false);
+
+/** Registers a top-level <Group> directly into SettingsToc as its single source of truth when autoGroupToc is active. */
+export function useTocItem(
+  id: string,
+  sectionRef: RefObject<HTMLElement | null>,
+  titleRef: RefObject<HTMLElement | null>,
+  enabled: boolean,
+  titleDep: unknown,
+  explicitTitle?: string,
+): { mode: TocMode; autoGroupToc: boolean } {
+  const { mode, autoGroupToc, register } = useContext(SettingsTocContext);
+  const insideGroup = useContext(InsideTocGroupContext);
+  const hiddenByContext = useContext(TocHiddenContext);
+
+  useLayoutEffect(() => {
+    const element = sectionRef.current;
+    if (!autoGroupToc || !enabled || insideGroup || hiddenByContext || !element) return;
+    if (element.closest("[hidden]")) return;
+    const text = (explicitTitle ?? titleRef.current?.textContent ?? "").trim();
+    if (!text) return;
+    element.setAttribute("data-toc-group", text);
+    const unregister = register({ id, title: text, element });
+    return () => {
+      element.removeAttribute("data-toc-group");
+      unregister();
+    };
+  }, [autoGroupToc, enabled, insideGroup, hiddenByContext, id, register, sectionRef, titleRef, titleDep, explicitTitle]);
+
+  return { mode, autoGroupToc };
+}
+
 export function SettingsChapter({
   id,
   title,
@@ -433,20 +531,26 @@ export function SettingsChapter({
   className,
   showHeading = true,
 }: SettingsChapterProps) {
-  const { mode, register } = useContext(SettingsTocContext);
+  const { mode, autoGroupToc, register } = useContext(SettingsTocContext);
   const sectionRef = useRef<HTMLElement>(null);
 
   useLayoutEffect(() => {
+    if (autoGroupToc) return;
     const element = sectionRef.current;
     if (!element) return;
     return register({ id, title, element });
-  }, [id, title, register]);
+  }, [id, title, register, autoGroupToc]);
+
+  if (autoGroupToc) {
+    return <div className={className}>{children}</div>;
+  }
 
   return (
     <section
       ref={sectionRef}
       id={`chapter-${id}`}
       data-settings-chapter={id}
+      data-settings-chapter-title={title}
       className={cx(
         mode === "pills" ? "scroll-mt-14" : "scroll-mt-6",
         showHeading && "mt-8 first:mt-0",

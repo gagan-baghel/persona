@@ -43,6 +43,10 @@ struct AgentConsoleRoot: View {
     @Environment(AppModel.self) private var model
     @State private var router = AgentConsoleRouter()
     @State private var agentsMode: AgentConsoleAgentsMode = .running
+    #if os(iOS)
+    /// Edge where iOS presents bars vertically (open iPhone Duo in landscape); feeds `\.splitSideBars` (#22225).
+    @State private var barEdge: HorizontalEdge?
+    #endif
 
     typealias Body = AnyView
 
@@ -65,6 +69,10 @@ struct AgentConsoleRoot: View {
             AgentConsoleSettingsTab()
         }
         .environment(\.agentConsole, true)
+        #if os(iOS)
+        .environment(\.splitSideBars, barEdge != nil)
+        .readsVerticalBarEdge($barEdge)
+        #endif
         .onAppear {
             // Non-content breadcrumbs for a device-only launch failure: tab id and whether the console was restored.
             Logger(subsystem: "com.persona.console", category: "launch").log("console appeared tab=\(model.selectedTab.rawValue, privacy: .public)")
@@ -89,7 +97,7 @@ struct AgentConsoleRoot: View {
         Tab(String(localized: "Main Chat"), systemImage: Theme.Icon.ai, value: AppTab.assistant) {
             AssistantView().modifier(TabActivityScope(tab: .assistant))
         }
-        .badge(model.badges.assistant)
+        .badge(model.badges.assistant ?? 0)
     }
 }
 
@@ -99,36 +107,88 @@ struct AgentConsoleRoot: View {
 
     var body: some TabContent<AppTab> {
         Tab("Agents", systemImage: Theme.Icon.agents, value: AppTab.chats) {
-            VStack(spacing: 0) {
-                Picker("Agent conversations", selection: $mode) {
-                    Text("Running").tag(AgentConsoleAgentsMode.running)
-                    Text("External").tag(AgentConsoleAgentsMode.external)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, Theme.Space.m)
-                .padding(.vertical, Theme.Space.s)
-                .accessibilityIdentifier("agent-console-running-external")
+            AgentConsoleAgentsView(mode: $mode)
+                .modifier(TabActivityScope(tab: .chats))
+        }
+        .badge(model.badges.agents ?? 0)
+    }
+}
 
+/// Hosts Running and External agent lists; on regular width (open iPhone Duo / iPad) scopes the Running | External
+/// picker inside the split's sidebar list column instead of stretching across both split columns (#22225).
+@MainActor private struct AgentConsoleAgentsView: View {
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @Binding var mode: AgentConsoleAgentsMode
+
+    var body: some View {
+        if widthClass == .regular {
+            if mode == .running {
+                ChatsView()
+                    .environment(\.agentConsole, true)
+                    .environment(\.agentConsoleMode, $mode)
+            } else {
+                AgentConsoleExternalAgents(mode: $mode, split: true)
+            }
+        } else {
+            VStack(spacing: 0) {
+                AgentConsoleModePicker(mode: $mode)
                 if mode == .running {
                     ChatsView().environment(\.agentConsole, true)
                 } else {
-                    AgentConsoleExternalAgents()
+                    AgentConsoleExternalAgents(mode: $mode, split: false)
                 }
             }
-            .modifier(TabActivityScope(tab: .chats))
         }
-        .badge(model.badges.agents)
+    }
+}
+
+struct AgentConsoleModePicker: View {
+    @Binding var mode: AgentConsoleAgentsMode
+
+    var body: some View {
+        Picker("Agent conversations", selection: $mode) {
+            Text("Running").tag(AgentConsoleAgentsMode.running)
+            Text("External").tag(AgentConsoleAgentsMode.external)
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.vertical, Theme.Space.s)
+        .accessibilityIdentifier("agent-console-running-external")
     }
 }
 
 @MainActor private struct AgentConsoleExternalAgents: View {
+    @Binding var mode: AgentConsoleAgentsMode
+    var split: Bool
+    @State private var path = NavigationPath()
+
     var body: some View {
-        NavigationStack {
-            PersonalAgentListView()
-                .accessibilityIdentifier("agent-console-external-agents")
-                .navigationDestination(for: PersonalAgentSession.self) { session in
-                    PersonalAgentSessionView(session: session).id(session.id)
+        if split {
+            SplitNavigation(path: $path, destinations: AgentConsoleExternalDestinations()) {
+                VStack(spacing: 0) {
+                    AgentConsoleModePicker(mode: $mode)
+                    PersonalAgentListView()
+                        .accessibilityIdentifier("agent-console-external-agents")
                 }
+            } empty: {
+                SplitPlaceholder(symbol: Theme.Icon.personalAgents,
+                                 title: String(localized: "Personal Agents"),
+                                 message: String(localized: "Choose an item on the left."))
+            }
+        } else {
+            NavigationStack(path: $path) {
+                PersonalAgentListView()
+                    .accessibilityIdentifier("agent-console-external-agents")
+                    .modifier(AgentConsoleExternalDestinations())
+            }
+        }
+    }
+}
+
+private struct AgentConsoleExternalDestinations: ViewModifier {
+    func body(content: Content) -> some View {
+        content.navigationDestination(for: PersonalAgentSession.self) { session in
+            PersonalAgentSessionView(session: session).id(session.id).splitDetailPage()
         }
     }
 }
@@ -145,4 +205,6 @@ enum AgentConsoleAgentsMode: Hashable { case running, external }
 
 extension EnvironmentValues {
     @Entry var agentConsole = false
+    /// When set (Agent Console at regular width), `ChatsView` renders the Running | External picker inside its list column.
+    @Entry var agentConsoleMode: Binding<AgentConsoleAgentsMode>? = nil
 }

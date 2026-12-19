@@ -1,20 +1,53 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// A queued conversation_send whose drain attempt fails with a retryable error (busy, runtime_away, or transient node
-// failure) must schedule a retry timer so an idle conversation does not stay stuck showing queued messages forever.
+// Fail just the first send. A retry must reuse the same delivery identity.
+func idleRelayRetryFixture(t *testing.T, first error) (*Service, *fakeHub, *atomic.Int32) {
+	t.Helper()
+	gap := relayRetryGap
+	relayRetryGap = 25 * time.Millisecond
+	t.Cleanup(func() { relayRetryGap = gap })
+	s, f := newQuietService(t)
+	t.Cleanup(func() { stopRelayTimer(s, "conv1") })
+	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusWorking})
+	var attempts atomic.Int32
+	var once string
+	f.mu.Lock()
+	f.known["conv2"] = true
+	f.onAssistantSend = func(fh *fakeHub, p map[string]any) {
+		if p["session_id"] != "conv1" {
+			return
+		}
+		fh.failAssistant = nil
+		if attempts.Add(1) == 1 {
+			once, _ = p["once_id"].(string)
+			fh.failAssistant = first
+		} else if once == "" || p["once_id"] != once {
+			t.Error("retry changed the relay identity")
+		}
+	}
+	f.mu.Unlock()
+	return s, f, &attempts
+}
+
 func TestConversationSendRetryableDrainFailureSchedulesRetryOnIdleConversation(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -23,48 +56,65 @@ func TestConversationSendRetryableDrainFailureSchedulesRetryOnIdleConversation(t
 		{"role change busy", &rpc.Error{Code: assistantwire.CodeConversationBusy, Message: "busy"}},
 		{"runtime away", &rpc.Error{Code: "runtime_away", Message: "runtime away"}},
 		{"transient node error", &rpc.Error{Message: "launcher did not start"}},
+		{"writer busy", &rpc.Error{Code: assistantwire.CodeCodexWriterBusy, Data: json.RawMessage(`{"delivered":"none"}`)}},
+		{"startup failed", &rpc.Error{Code: assistantwire.CodeAssistantStartFailed, Data: json.RawMessage(`{"delivered":"none"}`)}},
+		{"legacy writer", callerror.WithStartupDelivery(&rpc.Error{Message: "codex: thread example already has an active writer (-32600)"})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			gap := relayRetryGap
-			relayRetryGap = 25 * time.Millisecond
-			t.Cleanup(func() { relayRetryGap = gap })
-
-			s, f := newQuietService(t)
-			t.Cleanup(func() { stopRelayTimer(s, "conv1") })
-			idle := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-			f.setSessions("server", idle)
-
-			var attempts atomic.Int32
-			f.mu.Lock()
-			f.onAssistantSend = func(fh *fakeHub, p map[string]any) {
-				if p["session_id"] == "conv1" {
-					if attempts.Add(1) == 1 {
-						fh.failAssistant = tc.err
-					} else {
-						fh.failAssistant = nil
-					}
-				}
-			}
-			f.mu.Unlock()
-
-			s.queueRelay("conv1", relayMsg{
-				From:      "conv2",
-				FromTitle: "Planning",
-				Tool:      "conversation_send",
-				Text:      "retry on idle",
-				At:        time.Now().UTC(),
-			})
-			// Only one initial drain; the conversation stays idle with no further SessionsChanged events.
-			s.drainRelays("server", []proto.Session{idle})
-
+			s, f, attempts := idleRelayRetryFixture(t, tc.err)
+			s.userSpoke("conv1", "owner")
+			s.queueRelay("conv1", relayMsg{From: "conv2", FromTitle: "Planning", Tool: "conversation_send", Text: "retry on idle", At: time.Now().UTC()})
+			// Only the failed owner input wakes the relay. No further session list arrives.
+			s.logicalInputFailed(t.Context(), &memConvSwitchTerminalStore{}, "server", "conv1", "owner")
 			waitFor(t, "retry timer delivers queued conversation_send on idle conversation", func() bool {
-				return attempts.Load() >= 2 && f.sentTo("conv1") == 1 && s.queuedFor("conv1") == 0 && !drainingNow(s, "conv1")
+				return attempts.Load() == 2 && f.sentTo("conv1") == 1 && s.queuedFor("conv1") == 0 && drainFinished(s, "conv1")
 			})
 			if shown, ok := s.queuedRelays(); !ok || len(shown["conv1"]) != 0 {
 				t.Fatalf("queuedRelays after recovery = %v (ok=%v), want empty", shown["conv1"], ok)
 			}
 		})
 	}
+}
+
+func TestDirectConversationSendRetriesStartupRefusal(t *testing.T) {
+	s, f, attempts := idleRelayRetryFixture(t, &rpc.Error{Code: assistantwire.CodeCodexWriterBusy, Data: json.RawMessage(`{"delivered":"none"}`)})
+	if _, err := s.toolConversationSend(t.Context(), "conv2", json.RawMessage(`{"id":"conv1","text":"Try once more"}`)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "direct relay retries exactly once", func() bool {
+		return attempts.Load() == 2 && f.sentTo("conv1") == 1 && s.queuedFor("conv1") == 0 && drainFinished(s, "conv1")
+	})
+}
+
+func TestExpiredReceiptAllowsDirectAndQueuedConversationSend(t *testing.T) {
+	s, f := newQuietService(t)
+	stopHolds(t, s)
+	ctx := t.Context()
+	f.known["conv2"] = true
+	failed := []proto.UndeliveredMessage{{ID: "old", Text: "Original input", State: proto.UndeliveredFailed, Reason: proto.UndeliveredReceiptExpired}}
+	row := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle, State: proto.StateIdle, Undelivered: &failed}
+	row.State = logicalDeliveryState(row)
+	if row.State != proto.StateIdle {
+		t.Fatalf("expired receipt changed idle state to %s", row.State)
+	}
+	f.setSessions("server", row, proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusWorking})
+	if _, err := s.toolConversationSend(ctx, "conv2", json.RawMessage(`{"id":"conv1","text":"New request"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if f.sentTo("conv1") != 1 || s.queuedFor("conv1") != 0 {
+		t.Fatal("idle recipient did not receive the relay immediately")
+	}
+	st := &memConvSwitchTerminalStore{}
+	s.userSpoke("conv1", "newer")
+	s.queueRelay("conv1", relayMsg{From: "conv2", Tool: "conversation_send", Text: "Next request", At: time.Now().UTC()})
+	s.logicalInputFailed(ctx, st, "server", "conv1", "old")
+	if !drainFinished(s, "conv1") || s.queuedFor("conv1") != 1 {
+		t.Fatal("an old failure released a newer owner turn")
+	}
+	s.logicalInputFailed(ctx, st, "server", "conv1", "newer")
+	waitFor(t, "relay drains without a turn-end event", func() bool {
+		return f.sentTo("conv1") == 2 && s.queuedFor("conv1") == 0 && drainFinished(s, "conv1")
+	})
 }
 
 // The periodic held-relay sweeper must recover ordinary queued messages (such as conversation_send) stranded on an idle
@@ -188,34 +238,8 @@ func TestFastTurnEndingDuringDrainDrainsNextQueuedMessage(t *testing.T) {
 // relayOrQueue must schedule a retry timer when a direct send fails transiently and queues the message on an idle
 // conversation.
 func TestRelayOrQueueDirectFailureSchedulesRetryOnIdleConversation(t *testing.T) {
-	gap := relayRetryGap
-	relayRetryGap = 25 * time.Millisecond
-	t.Cleanup(func() { relayRetryGap = gap })
-
-	s, f := newQuietService(t)
-	t.Cleanup(func() { stopRelayTimer(s, "conv1") })
-	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
-
-	var attempts atomic.Int32
-	f.mu.Lock()
-	f.onAssistantSend = func(fh *fakeHub, p map[string]any) {
-		if p["session_id"] == "conv1" {
-			if attempts.Add(1) == 1 {
-				fh.failAssistant = &rpc.Error{Code: "runtime_away", Message: "runtime away"}
-			} else {
-				fh.failAssistant = nil
-			}
-		}
-	}
-	f.mu.Unlock()
-
-	s.relayOrQueue(context.Background(), "conv1", relayMsg{
-		From:      "conv2",
-		FromTitle: "Spawned",
-		Tool:      spawnNoticeTool,
-		Text:      "spawned notice",
-		At:        time.Now().UTC(),
-	})
+	s, f, attempts := idleRelayRetryFixture(t, &rpc.Error{Code: "runtime_away", Message: "runtime away"})
+	s.relayOrQueue(t.Context(), "conv1", relayMsg{From: "conv2", FromTitle: "Spawned", Tool: spawnNoticeTool, Text: "spawned notice", At: time.Now().UTC()})
 
 	waitFor(t, "relayOrQueue retries failed direct send on idle conversation", func() bool {
 		return attempts.Load() >= 2 && f.sentTo("conv1") == 1 && s.queuedFor("conv1") == 0 && !drainingNow(s, "conv1")
@@ -285,15 +309,151 @@ func TestDrainHeldRelaysPreservesSpokeWhenRetractionUnavailable(t *testing.T) {
 	s.queueRelay("conv1", relayMsg{From: "conv2", FromTitle: "Research", Tool: "conversation_send", Text: "wait", At: time.Now().UTC()})
 	stopRelayTimer(s, "conv1")
 
-	st.failKey(taskTurnsKey, errors.New("db unavailable"))
+	st.FailKey(taskTurnsKey, errors.New("db unavailable"))
 	s.drainHeldRelays(ctx, time.Now().Add(time.Minute))
 	if f.sentTo("conv1") != 0 || s.queuedFor("conv1") != 1 {
 		t.Fatalf("drained despite unreadable task turns store: sent=%d queued=%d", f.sentTo("conv1"), s.queuedFor("conv1"))
 	}
 
-	st.failKey(taskTurnsKey, nil)
+	st.FailKey(taskTurnsKey, nil)
 	s.drainHeldRelays(ctx, time.Now().Add(time.Minute))
 	waitFor(t, "drainHeldRelays delivers once store recovers", func() bool {
 		return f.sentTo("conv1") == 1 && s.queuedFor("conv1") == 0
 	})
+}
+
+// A live timer is not evidence that its original owner-turn deadline still applies.
+// In particular, missing a turn-end event must not postpone recovery until the
+// 30-minute safety timer fires. Repeated recovery passes must still protect an
+// actually running owner turn and a message's own not-before deadline.
+func TestDrainHeldRelaysRechecksLiveOwnerHold(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status string
+		due    time.Duration
+		want   int
+	}{
+		{"finished owner turn", proto.StatusIdle, 0, 1},
+		{"active owner turn", proto.StatusWorking, 0, 0},
+		{"future rate limit", proto.StatusIdle, time.Hour, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ownerTurnTimes(t, time.Hour, time.Hour)
+			presenceTimes(t, 0, time.Hour)
+			s, f := newQuietService(t)
+			t.Cleanup(func() { stopRelayTimer(s, "conv1") })
+			ctx := context.Background()
+			s.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: "conv1"})
+			s.ownerRoundsSeen([]proto.Session{{SessionID: "conv1", Status: proto.StatusWorking}})
+			msg := relayMsg{From: "conv2", Tool: "conversation_send", Text: "queued before turn ended", At: time.Now().UTC()}
+			if tc.due > 0 {
+				msg.Due = time.Now().Add(tc.due)
+			}
+			s.queueRelay("conv1", msg)
+			s.drainAfter("server", "conv1", time.Hour)
+			f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: tc.status})
+			for range 3 {
+				s.drainHeldRelays(ctx, time.Now())
+			}
+			if tc.want > 0 {
+				waitFor(t, "idle queue recovers despite live owner timer", func() bool {
+					return f.sentTo("conv1") == 1 && s.queuedFor("conv1") == 0 && !drainingNow(s, "conv1")
+				})
+			} else if got := f.sentTo("conv1"); got != 0 || s.queuedFor("conv1") != 1 {
+				t.Fatalf("sent %d, queued %d; protected message must stay queued", got, s.queuedFor("conv1"))
+			}
+		})
+	}
+}
+
+// A digest that restores a revalidation-only signal because the recipient has
+// queued input must still advance that input at an observed idle boundary. No
+// SessionsChanged callback or periodic sweep is supplied: repeated digests are
+// the only observations, as when another supervisor pass is still busy.
+func TestDigestRetriesAdvanceIdleRelaysAcrossTurns(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		automatic bool
+		owner     bool
+		quiet     bool
+	}{
+		{"already idle", false, false, false},
+		{"continuous automatic turns", true, false, false},
+		{"new owner turns", true, true, false},
+		{"owner quiet window remains protected", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			presenceTimes(t, 0, time.Hour)
+			if tc.quiet {
+				ownerPresentFor = time.Hour
+			}
+			s, f, task := newPRConflictTask(t, &memStore{})
+			t.Cleanup(func() { stopRelayTimer(s, "conv1") })
+			ctx := context.Background()
+			row := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusWorking}
+			f.setSessions("server", row)
+			if err := s.applyPRStatus(ctx, task, TodoPRStatus{URL: task.PRURL, State: "open", HeadOID: "head-idle-relay", Conflicts: true, CheckedAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			g, ok := pendingPRConflict(s, task.ID)
+			if !ok {
+				t.Fatal("missing revalidation-only signal")
+			}
+			s.queueRelay("conv1", relayMsg{From: "conv2", Tool: "conversation_send", Text: "original-conversation", At: time.Now()})
+			s.queueRelay("conv1", relayMsg{From: "task", Tool: superviseTool, Text: "original-supervision", At: time.Now()})
+			if err := s.deliverApprovalResult(approvaldurable.JournalEntry{ID: "approval-idle-relay", MachineID: "server", SessionID: "conv1", Status: "approved", Result: "original-approval"}); err != nil {
+				t.Fatal(err)
+			}
+			// All three have already waited: newly generated automatic traffic
+			// must not consume the idle boundaries ahead of the original batch.
+			s.relays.mu.Lock()
+			for i := range s.relays.st.Queue["conv1"] {
+				s.relays.st.Queue["conv1"][i].QueuedAt = time.Now().Add(-6 * time.Minute)
+			}
+			s.relays.mu.Unlock()
+			countOriginal := func() int {
+				n := 0
+				for _, text := range f.noticesTo("conv1") {
+					if strings.Contains(text, "original-") {
+						n++
+					}
+				}
+				return n
+			}
+			for turn := 0; turn < 3 && countOriginal() < 3; turn++ {
+				before := countOriginal()
+				if tc.automatic {
+					row.Status = proto.StatusWorking
+					f.setSessions("server", row)
+					if tc.owner {
+						s.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: "conv1"})
+						s.ownerRoundsSeen([]proto.Session{row})
+						s.drainAfter("server", "conv1", time.Hour)
+					}
+					for range 3 {
+						s.deliverDigest(ctx, s.settings(ctx), "conv1", []superviseSignal{g}, "", time.Now(), time.Time{})
+					}
+					if countOriginal() != before {
+						t.Fatal("queued input interrupted an active turn")
+					}
+				}
+				row.Status = proto.StatusIdle
+				f.setSessions("server", row) // no SessionsChanged / ownerRoundsSeen callback
+				s.deliverDigest(ctx, s.settings(ctx), "conv1", []superviseSignal{g}, "", time.Now(), time.Time{})
+				if tc.quiet {
+					if countOriginal() != 0 {
+						t.Fatal("digest bypassed the owner quiet window")
+					}
+					return
+				}
+				waitFor(t, "digest retry to advance the idle queue", func() bool { return countOriginal() > before })
+				waitFor(t, "idle relay drain to finish", func() bool { return !drainingNow(s, "conv1") })
+			}
+			for _, marker := range []string{"original-conversation", "original-supervision", "original-approval"} {
+				if got := strings.Count(strings.Join(f.noticesTo("conv1"), "\n"), marker); got != 1 {
+					t.Fatalf("%s delivered %d times, want once", marker, got)
+				}
+			}
+		})
+	}
 }

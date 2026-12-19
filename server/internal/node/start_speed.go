@@ -34,8 +34,9 @@ func unsupportedStartSpeed(launcher, speed string) error {
 }
 
 // prepareSessionStartSpeed rejects requests that would otherwise reach a
-// desktop app or external runtime before those dispatch paths can start anything.
-func (n *Node) prepareSessionStartSpeed(ctx context.Context, speed, launcher, host, resume string) (string, error) {
+// desktop app, external runtime, or built-in runtime dispatch path (such as
+// cursor-acp) before those paths can probe availability or start anything.
+func (n *Node) prepareSessionStartSpeed(ctx context.Context, speed, launcher, agentType, host, resume string) (string, error) {
 	speed = strings.TrimSpace(speed)
 	if err := checkStartSpeedValue(speed, resume); err != nil {
 		return "", err
@@ -44,6 +45,9 @@ func (n *Node) prepareSessionStartSpeed(ctx context.Context, speed, launcher, ho
 		return speed, nil
 	}
 	if !n.terminalStartSpeedSupported(withStartHost(ctx, host), launcher) {
+		return "", unsupportedStartSpeed(launcher, speed)
+	}
+	if workAgentKind(launcher, n.startAgentType(launcher, agentType)) == cursorAgent && !proto.SpeedSupported(cursorAgent, speed) {
 		return "", unsupportedStartSpeed(launcher, speed)
 	}
 	return speed, nil
@@ -60,7 +64,7 @@ func (n *Node) terminalStartSpeedSupported(ctx context.Context, launcher string)
 	return h == nil
 }
 
-func (n *Node) checkStartServiceTier(ctx context.Context, tier, speed, launcher, resume string) error {
+func (n *Node) checkStartServiceTier(ctx context.Context, tier, speed, launcher, agentType, resume string) error {
 	if tier == "" {
 		return nil
 	}
@@ -70,7 +74,7 @@ func (n *Node) checkStartServiceTier(ctx context.Context, tier, speed, launcher,
 	if resume != "" {
 		return speedRefusal("agent_speed_start_only", i18n.T(i18n.From(ctx), "rpc-errors.agent_speed_tier_new"))
 	}
-	if !n.terminalStartSpeedSupported(ctx, launcher) {
+	if !n.terminalStartSpeedSupported(ctx, launcher) || workAgentKind(launcher, n.startAgentType(launcher, agentType)) == cursorAgent {
 		return unsupportedStartSpeed(launcher, tier)
 	}
 	return nil

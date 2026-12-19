@@ -4,7 +4,7 @@ import { sessionPreview } from "./format";
 import { rowLine } from "./row-line";
 import { interruptedAgent, makeSessionLookup, todoStatus, type Todo } from "./todos";
 import type { Session } from "./types";
-import { usageLimitClock, usageLimitLabel } from "./usage-limit";
+import { quotaLimitLabel, usageLimitClock, usageLimitLabel } from "./usage-limit";
 
 const now = new Date(2026, 2, 4, 12, 0, 0).getTime(); // local noon, so +4h is still today
 const at = (ms: number) => new Date(ms).toISOString();
@@ -75,5 +75,18 @@ describe("a usage limit is not interrupted", () => {
     expect(sessionPreview(limited)).toBe(usageLimitLabel(limited));
     expect(rowLine(limited)?.text).toBe(usageLimitLabel(limited));
     expect(rowLine(session({ turn_error: "好了", turn_error_kind: undefined, last_text: "好了" }))).toBeUndefined();
+  });
+});
+
+describe("quotaLimitLabel (#26984)", () => {
+  const said = at(now - 3600_000);
+  it("says when an Antigravity quota resets, counted from when the refusal was said", () => {
+    const time = usageLimitClock(at(Date.parse(said) + 5 * 3600_000), now);
+    expect(quotaLimitLabel("API Error: Individual quota reached. Resets in 5h.", said, now)).toBe(`用量上限 · ${time} 重置`);
+  });
+  it("is just the limit without a reset or a time, and nothing for another error", () => {
+    expect(quotaLimitLabel("API Error: Third-party quota reached.", said, now)).toBe("用量上限");
+    expect(quotaLimitLabel("API Error: Individual quota reached. Resets in 5h.", undefined, now)).toBe("用量上限");
+    expect(quotaLimitLabel("API Error: 503 Service Unavailable", said, now)).toBeUndefined();
   });
 });

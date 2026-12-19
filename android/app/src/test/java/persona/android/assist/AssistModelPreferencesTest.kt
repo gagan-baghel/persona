@@ -15,6 +15,7 @@ import persona.core.contracts.api.AgentLauncher
 import persona.core.contracts.api.AgentModel
 import persona.core.contracts.api.DigitalAssistantModelChoice
 import persona.core.contracts.api.LauncherModels
+import persona.core.contracts.api.OrchestratorSpec
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35])
@@ -213,6 +214,194 @@ class AssistModelPreferencesTest {
                     modelLabel = "Gemini 4 Neon (XHigh)",
                     launcherLabel = "Antigravity",
                 ),
+            ),
+        )
+        assertEquals(
+            "Gemini 4 Neon (Low)",
+            formatCompactAssistModelLabel(
+                DigitalAssistantModelChoice(
+                    pick = ModelPick("agy", "gemini-4-neon-low", effort = "low"),
+                    modelLabel = "Gemini 4 Neon (Low)",
+                    launcherLabel = "Antigravity",
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun buildModelGroupsPopulatesEffortFromCatalogDefaultOrAgySuffixWhileKeepingOrchestratorEffortFree() {
+        val launchers = listOf(
+            AgentLauncher(name = "agy", displayName = "Antigravity", model = "gemini-4-neon-xhigh", agentType = "agy"),
+            AgentLauncher(name = "agy-fallback", displayName = "Antigravity Fallback", model = "gemini-4-neon-low", agentType = "agy"),
+            AgentLauncher(name = "claude", displayName = "Claude", model = "claude-opus-5-5", agentType = "claude"),
+            AgentLauncher(name = "codex", displayName = "Codex", model = "gpt-5.3-codex", agentType = "codex"),
+        )
+        val models = mapOf(
+            "agy" to LauncherModels(
+                agent = "agy",
+                models = listOf(
+                    AgentModel(
+                        id = "gemini-4-neon-low",
+                        name = "Gemini 4 Neon (Low)",
+                        efforts = listOf("low", "medium", "high", "xhigh"),
+                        defaultEffort = "low",
+                    ),
+                    AgentModel(
+                        id = "gemini-4-neon-medium",
+                        name = "Gemini 4 Neon (Medium)",
+                        efforts = listOf("low", "medium", "high", "xhigh"),
+                        defaultEffort = null,
+                    ),
+                    AgentModel(
+                        id = "gemini-4-neon-xhigh",
+                        name = "Gemini 4 Neon (XHigh)",
+                        efforts = listOf("low", "medium", "high", "xhigh"),
+                        defaultEffort = "XHIGH",
+                    ),
+                    AgentModel(
+                        id = "gemini-pro-orchestrator-neon",
+                        name = "Gemini Pro Orchestrator (Neon)",
+                        defaultEffort = "high",
+                        orchestrator = OrchestratorSpec(defaultPlanner = "gemini-4-neon-high"),
+                    ),
+                    AgentModel(
+                        id = "gemini-2.5-flash",
+                        name = "Gemini 2.5 Flash",
+                    ),
+                ),
+            ),
+            "agy-fallback" to null,
+            "claude" to LauncherModels(
+                agent = "claude",
+                models = listOf(
+                    AgentModel(
+                        id = "claude-opus-5-5",
+                        name = "Opus 5.5",
+                        efforts = listOf("low", "medium", "high", "xhigh"),
+                        defaultEffort = "high",
+                    ),
+                    AgentModel(
+                        id = "claude-haiku-4-5",
+                        name = "Haiku 4.5",
+                    ),
+                    AgentModel(
+                        id = "custom-model-low",
+                        name = "Custom Low-Suffixed Model",
+                        defaultEffort = "off",
+                    ),
+                ),
+            ),
+            "codex" to LauncherModels(
+                agent = "codex",
+                models = listOf(
+                    AgentModel(
+                        id = "gpt-5.3-codex",
+                        name = "GPT-5.3 Codex",
+                        efforts = listOf("low", "medium", "high", "xhigh"),
+                        defaultEffort = "medium",
+                    ),
+                ),
+            ),
+        )
+
+        val groups = buildDigitalAssistantModelGroups(launchers, models)
+        assertEquals(4, groups.size)
+
+        val agyOptions = groups[0].options
+        assertEquals(ModelPick("agy", "gemini-4-neon-low", effort = "low"), agyOptions[0].pick)
+        assertEquals(ModelPick("agy", "gemini-4-neon-medium", effort = "medium"), agyOptions[1].pick)
+        assertEquals(ModelPick("agy", "gemini-4-neon-xhigh", effort = "xhigh"), agyOptions[2].pick)
+        assertEquals(ModelPick("agy", "gemini-pro-orchestrator-neon", effort = null), agyOptions[3].pick)
+        assertEquals(ModelPick("agy", "gemini-2.5-flash", effort = null), agyOptions[4].pick)
+
+        val agyFallbackOption = groups[1].options.single()
+        assertEquals(ModelPick("agy-fallback", "gemini-4-neon-low", effort = "low"), agyFallbackOption.pick)
+
+        val claudeOptions = groups[2].options
+        assertEquals(ModelPick("claude", "claude-opus-5-5", effort = "high"), claudeOptions[0].pick)
+        assertEquals(ModelPick("claude", "claude-haiku-4-5", effort = null), claudeOptions[1].pick)
+        assertEquals(ModelPick("claude", "custom-model-low", effort = null), claudeOptions[2].pick)
+
+        val codexOption = groups[3].options.single()
+        assertEquals(ModelPick("codex", "gpt-5.3-codex", effort = "medium"), codexOption.pick)
+    }
+
+    @Test
+    fun persistsRecentModelsPerHubScopeDeduplicatedAndCappedAtThree() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("test_assist_recent_prefs", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val store = AssistModelPreferences(prefs)
+
+        val neonLow = DigitalAssistantModelChoice(
+            pick = ModelPick("agy", "gemini-4-neon-low", effort = "low"),
+            modelLabel = "Gemini 4 Neon",
+            launcherLabel = "Antigravity",
+        )
+        val neonHigh = DigitalAssistantModelChoice(
+            pick = ModelPick("agy", "gemini-4-neon-high", effort = "high"),
+            modelLabel = "Gemini 4 Neon",
+            launcherLabel = "Antigravity",
+        )
+        val sonnet = DigitalAssistantModelChoice(
+            pick = ModelPick("claude", "claude-sonnet-4-5", effort = "medium"),
+            modelLabel = "Sonnet 4.5",
+            launcherLabel = "Claude Code",
+        )
+        val kimi = DigitalAssistantModelChoice(
+            pick = ModelPick("opencode", "opencode-go/kimi-k2.5"),
+            modelLabel = "Kimi K2.5",
+            launcherLabel = "OpenCode",
+        )
+        val codex = DigitalAssistantModelChoice(
+            pick = ModelPick("codex", "gpt-5.4", effort = "xhigh"),
+            modelLabel = "GPT-5.4",
+            launcherLabel = "Codex",
+        )
+
+        store.recordRecentModel("hub-a", neonLow)
+        store.recordRecentModel("hub-a", sonnet)
+        store.recordRecentModel("hub-a", neonHigh)
+        // Sibling variant replaces previous Neon entry at top without duplicating.
+        assertEquals(listOf(neonHigh, sonnet), store.readRecentModels("hub-a"))
+        assertTrue("Other Hub must remain isolated", store.readRecentModels("hub-b").isEmpty())
+
+        store.recordRecentModel("hub-a", kimi)
+        store.recordRecentModel("hub-a", codex)
+        assertEquals(listOf(codex, kimi, neonHigh), store.readRecentModels("hub-a"))
+        assertTrue(AssistModelPreferences.decodeRecentModels("not-json").isEmpty())
+    }
+
+    @Test
+    fun formatCompactAssistModelLabelSupportsLocalizedEffortWithoutDuplicatingQualifier() {
+        val zhEffort: (String) -> String = { level ->
+            when (level.lowercase()) {
+                "high" -> "高"
+                "xhigh" -> "很高"
+                "low" -> "低"
+                else -> level
+            }
+        }
+        assertEquals(
+            "Gemini 4 Neon · 高",
+            formatCompactAssistModelLabel(
+                choice = DigitalAssistantModelChoice(
+                    pick = ModelPick("agy", "gemini-4-neon-high", effort = "high"),
+                    modelLabel = "Gemini 4 Neon (High)",
+                    launcherLabel = "Antigravity",
+                ),
+                effortLabel = zhEffort,
+            ),
+        )
+        assertEquals(
+            "Gemini 4 Neon · 很高",
+            formatCompactAssistModelLabel(
+                choice = DigitalAssistantModelChoice(
+                    pick = ModelPick("opencode", "google-ai-plan/gemini-4-neon", effort = "xhigh"),
+                    modelLabel = "google-ai-plan/gemini-4-neon",
+                    launcherLabel = "OpenCode",
+                ),
+                effortLabel = zhEffort,
             ),
         )
     }

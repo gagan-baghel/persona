@@ -1,9 +1,14 @@
 package larkcli
 
-import "strings"
+import (
+	"github.com/nwverse/persona/server/extensions/lark/formats"
+	adapter "github.com/nwverse/persona/server/internal/modules/lark/larkcli"
+)
 
-// isSourceAppLinkPath accepts exactly the public chat and thread AppLink routes.
-func isSourceAppLinkPath(value string) bool {
-	parent, suffix, found := strings.Cut(value, "/open")
-	return found && suffix == "" && (parent == "/client/chat" || parent == "/client/thread")
+func sourceAppLink(m adapter.Message) string {
+	return formats.SourceAppLink(m.MessageAppLink)
+}
+
+func threadMessageChatID(m adapter.Message) string {
+	return formats.ThreadMessageChatID(m.ChatID, m.MessageAppLink)
 }

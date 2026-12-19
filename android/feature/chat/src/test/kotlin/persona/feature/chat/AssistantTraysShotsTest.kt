@@ -1,5 +1,7 @@
 package persona.feature.chat
 
+import persona.core.domain.tasks.TrayDraft
+import persona.core.domain.tasks.trayDrafts
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
@@ -226,7 +228,7 @@ class AssistantTraysShotsTest {
                 fixture.sessionRows.value = fixture.sessionRows.value.map { if (it.key == workers[0].key) workers[0] else it }
                 settle()
                 rule.onAllNodes(hasTestTag("assistant-work-spinner") and hasAnyAncestor(hasTestTag("assistant-progress-todo:background-0")), useUnmergedTree = true).assertCountEquals(1)
-                rule.onNodeWithText("后台任务 2 个在跑").assertIsDisplayed() // i18n-ignore: localized screenshot assertion
+                rule.onNodeWithText("有 2 个后台任务正在运行").assertIsDisplayed() // i18n-ignore: localized screenshot assertion
                 rule.onAllNodes(hasTestTag("assistant-work-spinner") and hasAnyAncestor(hasTestTag("assistant-progress-todo:background-1")), useUnmergedTree = true).assertCountEquals(1)
                 rule.onNodeWithText("Adversarial review").assertIsDisplayed()
                 rule.onNodeWithText(" · 5/6+").assertIsDisplayed()
@@ -234,7 +236,7 @@ class AssistantTraysShotsTest {
                 corners += shot("background-${s.name.lowercase()}-${if (d) "dark" else "light"}-${if (big) "large" else "default"}")
                 fixture.sessionRows.value = fixture.sessionRows.value.map { if (it.key == workers[0].key)
                     workers[0].copy(backgroundTasksCount = 0, runningSubagents = 3) else it }; settle()
-                rule.onNodeWithText("子 Agent 3 个在跑").assertIsDisplayed() // i18n-ignore: localized screenshot assertion
+                rule.onNodeWithText("有 3 个子 Agent 正在运行").assertIsDisplayed() // i18n-ignore: localized screenshot assertion
                 fixture.sessionRows.value = fixture.sessionRows.value.map { if (it.key == workers[0].key)
                     workers[0].copy(state = "idle", status = "idle", backgroundWorking = false, backgroundTasksCount = 0,
                         work = persona.core.contracts.WorkState(phase = "blocked", on = "external", wait = "Wait for deployment")) else it }; settle()
@@ -406,7 +408,8 @@ class AssistantTraysShotsTest {
                 rule.onNodeWithTag("assistant-entry-running").performClick(); settle()
                 rule.onNodeWithTag("assistant-tray-needs").assertDoesNotExist()
                 rule.onNodeWithTag("assistant-tray-running").assertIsDisplayed()
-                rule.onNodeWithText("3 / 5 steps").assertIsDisplayed()
+                rule.onAllNodesWithTag("assistant-running-mode-toggle").assertCountEquals(0)
+                rule.onNodeWithText("Step 3/5", substring = true).assertIsDisplayed()
                 rule.onNodeWithTag("assistant-agent-manual").assertIsDisplayed()
                 // the tasks' agents are in their tasks' rows, never rows of their own; the asking task is not here
                 rule.onNodeWithTag("assistant-agent-working").assertDoesNotExist()
@@ -505,17 +508,19 @@ class AssistantTraysShotsTest {
     /** The same in Chinese: 已停下 on the right (#3576). */
     @Test @Config(qualifiers = "zh-w400dp-h900dp-xhdpi")
     fun aStoppedTaskSaysWhyItIsNotDoneInChinese() =
-        stoppedTaskShots("progress-stopped-zh", "停下了，还没完成 · Waiting for CI to finish", "已停下", "进行中", listOf(AppStyle.Glass))
+        stoppedTaskShots("progress-stopped-zh", "已停止，尚未完成 · Waiting for CI to finish", "已停下", "进行中", listOf(AppStyle.Glass))
 
     private fun stoppedTaskShots(name: String, line: String, stoppedLabel: String, runningLabel: String, styles: List<AppStyle>) {
         val fixture = Fixture()
         val stopped = Session("computer-a", "stopped", title = "Ship the settings page", state = "idle", status = "done",
             lastText = "Pushed the branch and opened the PR")
         fixture.sessionRows.value = fixture.sessionRows.value + stopped
+        // Draft PR with recent activity stays In progress (a fresh open non-draft PR routes to the separate Parked tray).
         fixture.returnedTodos = todoRows + Todo("task-d", stopped.title, origin = "main", agents = listOf(TodoAgent(stopped.machineId, stopped.sessionId)),
             prUrl = "https://github.com/example/project/pull/57",
-            prStatus = TodoPRStatus(url = "https://github.com/example/project/pull/57", state = "open", checkedAt = Instant.now().toString()),
-            check = TodoCheck("waiting", "Waiting for CI to finish", "2026-11-01T10:00:00Z", "2026-11-01T09:00:00Z"))
+            prStatus = TodoPRStatus(url = "https://github.com/example/project/pull/57", state = "open", draft = true, checkedAt = Instant.now().toString()),
+            check = TodoCheck("waiting", "Waiting for CI to finish", "2026-11-01T10:00:00Z", "2026-11-01T09:00:00Z"),
+            updatedAt = Instant.now().toString())
         fixture.tasks.reloadTodos()
         fixture.requests.value = emptyList(); fixture.drafts.value = emptyList()
         var style by mutableStateOf(AppStyle.Glass)
@@ -854,7 +859,7 @@ class AssistantTraysShotsTest {
         assertTrue(fixture.tasks.todos.value.single().isDone)
         assertNull(fixture.tasks.todos.value.single().doneBy)
         rule.onNodeWithTag("assistant-entry-needs").performClick(); settle()
-        rule.onNodeWithText("都处理完了").assertIsDisplayed()
+        rule.onNodeWithText("已全部处理").assertIsDisplayed()
         shot("direct-finish-confirmed")
     }
 
@@ -1020,48 +1025,35 @@ class AssistantTraysShotsTest {
         assertEquals(Resolution(approve = true, mode = "acceptEdits"), trayApproval(planRequest, blocked))
     }
 
-    @Test fun trayScheduleTimeFormatsWireIsoInPageLocale() {
-        val zone = java.time.ZoneId.of("Asia/Shanghai")
-        val now = Instant.parse("2026-11-20T04:00:00Z")
-        val sameDay = "2026-11-20T17:30:00+08:00"
-        val otherDay = "2026-11-23T09:00:00+08:00"
-        for (locale in listOf(java.util.Locale.ENGLISH, java.util.Locale.SIMPLIFIED_CHINESE, java.util.Locale.JAPANESE)) {
-            assertEquals(
-                LocalizedFormats.format(Instant.parse("2026-11-20T09:30:00Z"), LocalizedFormats.TIME, locale, zone),
-                formatTrayScheduleTime(sameDay, locale, zone, now),
-            )
-            assertEquals(
-                LocalizedFormats.format(Instant.parse("2026-11-23T01:00:00Z"), LocalizedFormats.MONTH_DAY_TIME, locale, zone),
-                formatTrayScheduleTime(otherDay, locale, zone, now),
-            )
-        }
-        assertEquals("not-a-timestamp", formatTrayScheduleTime("not-a-timestamp", java.util.Locale.ENGLISH, zone, now))
-    }
-
-    @Test fun runningTrayAndScheduleSheetFormatNextRunInLightDarkAndLargestText() {
+    @Test fun runningTrayOmitsQuietSchedulesAndShowsEmptyStateAcrossStyles() {
         val nextRunIso = "2026-11-23T09:00:00+08:00"
         val fixture = Fixture().apply {
             requests.value = emptyList(); drafts.value = emptyList()
             returnedTodos = emptyList(); tasks.reloadTodos()
             sessionRows.value = listOf(Session(main.machineId, main.sessionId, title = "Persona", assistant = true, state = "idle", status = "idle"))
         }
+        var tasksReads = 0
         val customManagement = object : AssistantManagement by fixture.management {
-            override suspend fun tasks() = listOf(ScheduledTask("morning", "Morning briefing", prompt = "Summarize overnight updates.",
-                repeats = ScheduledTask.DAILY, enabled = true, nextRun = nextRunIso, lastStatus = "ok"))
+            override suspend fun tasks(): List<ScheduledTask> {
+                tasksReads++
+                return listOf(
+                    ScheduledTask("morning", "Morning briefing", prompt = "Summarize overnight updates.",
+                        repeats = ScheduledTask.DAILY, enabled = true, nextRun = nextRunIso, lastStatus = "ok"),
+                    ScheduledTask("patrol", "Routine supervision", prompt = "Inspect quiet patrol items.",
+                        repeats = ScheduledTask.INTERVAL, everyMinutes = 30, enabled = true, lastStatus = "ok"),
+                )
+            }
         }
+        var style by mutableStateOf(AppStyle.Glass)
         var dark by mutableStateOf(false)
-        var large by mutableStateOf(false)
         rule.mainClock.autoAdvance = false
         rule.setContent {
-            val scale = if (large) 2f else 1f
             val configuration = Configuration(LocalConfiguration.current).apply {
-                fontScale = scale
                 uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
                     if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
             }
-            val density = androidx.compose.ui.unit.Density(androidx.compose.ui.platform.LocalDensity.current.density, scale)
-            CompositionLocalProvider(LocalConfiguration provides configuration, androidx.compose.ui.platform.LocalDensity provides density) {
-                PersonaTheme(darkTheme = dark, reduceMotion = true, style = AppStyle.Glass) {
+            CompositionLocalProvider(LocalConfiguration provides configuration) {
+                PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
                     Column(Modifier.fillMaxSize().background(PersonaTheme.palette.background).testTag("assistant-page-shot")) {
                         ChatScreen(main, fixture.chats, fixture.sender, fixture.interactions, fixture.sessions, {},
                             chrome = ChatChromeBindings(tasks = fixture.tasks, assistantManagement = customManagement, inboxTrays = fixture.inbox,
@@ -1073,17 +1065,22 @@ class AssistantTraysShotsTest {
         }
         settle()
         rule.waitUntil(10_000) { rule.onAllNodesWithTag("assistant-tray-bar").fetchSemanticsNodes().isNotEmpty() }
-        val expected = "Next run: " + formatTrayScheduleTime(nextRunIso, java.util.Locale.ENGLISH)
+        // In progress entry remains visible with zero badge count even when quiet schedules exist on the hub.
+        rule.onNodeWithTag("assistant-entry-running").assertIsDisplayed()
+        rule.onAllNodes(hasText("2") and hasAnyAncestor(hasTestTag("assistant-entry-running")), useUnmergedTree = true)
+            .assertCountEquals(0)
         rule.onNodeWithTag("assistant-entry-running").performClick(); settle()
-        for (big in listOf(false, true)) for (d in listOf(false, true)) {
-            dark = d; large = big; settle()
-            rule.onNodeWithText(expected).assertIsDisplayed()
-            rule.onNode(hasText(nextRunIso, substring = true)).assertDoesNotExist()
-            shot("schedule-tray-${if (d) "dark" else "light"}-${if (big) "large" else "default"}")
+        for (s in AppStyle.entries) for (d in listOf(false, true)) {
+            style = s; dark = d; settle()
+            rule.onNodeWithTag("assistant-tray-running").assertIsDisplayed()
+            rule.onAllNodesWithTag("assistant-running-mode-toggle").assertCountEquals(0)
+            rule.onNodeWithText("0 items", useUnmergedTree = true).assertIsDisplayed()
+            rule.onNodeWithText("No tasks in progress", useUnmergedTree = true).assertIsDisplayed()
+            rule.onNode(hasText("Supervision and schedules", substring = true)).assertDoesNotExist()
+            rule.onNodeWithText("Morning briefing").assertDoesNotExist()
+            rule.onNodeWithText("Routine supervision").assertDoesNotExist()
+            rule.onNode(hasText("Next run:", substring = true)).assertDoesNotExist()
         }
-        large = false; dark = false; settle()
-        rule.onNodeWithText("Morning briefing").performClick(); settle()
-        rule.onAllNodesWithText(expected).onFirst().assertIsDisplayed()
-        rule.onNode(hasText(nextRunIso, substring = true)).assertDoesNotExist()
+        assertEquals("Opening the In progress tray must not fetch scheduled tasks", 0, tasksReads)
     }
 }

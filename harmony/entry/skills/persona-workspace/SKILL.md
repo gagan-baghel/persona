@@ -1,6 +1,6 @@
 ---
 name: persona-workspace
-description: Workflow status, Agent task delegation, and lock-screen-gated confirmation skills for Persona on HarmonyOS 7.
+description: Workflow status, Agent task delegation, lock-screen-gated confirmations, and push/note capture skills for Persona on HarmonyOS 7.
 version: 1.0.0
 ---
 

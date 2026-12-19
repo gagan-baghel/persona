@@ -1,4 +1,5 @@
 {
   "unverified_after_paste": "文字已粘贴，但无法确认 Agent 的状态，尚未提交：{reason}",
-  "changed_after_paste": "文字粘贴后，Agent 已改变或打开了对话框，因此尚未提交。"
+  "changed_after_paste": "文字粘贴后，Agent 已改变或打开了对话框，因此尚未提交。",
+  "codex_paste_unseen": "消息已粘贴进 Codex 的输入框，但 {seconds} 秒内输入框没有显示完整内容，因此没有按回车。再次发送前，请先在电脑上查看。"
 }

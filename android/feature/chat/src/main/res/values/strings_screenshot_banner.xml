@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Chat screenshot brand banner (#9578, #10175). -->
+    <string name="chat_screenshot_banner_preparing">Preparing branded screenshot…</string>
+    <string name="chat_screenshot_banner_ready">Branded screenshot ready</string>
+    <string name="chat_screenshot_banner_share">Share</string>
+    <string name="chat_screenshot_banner_save">Save</string>
+    <string name="chat_screenshot_banner_close">Dismiss</string>
+    <string name="chat_screenshot_banner_saved">Saved to Photos</string>
+    <string name="chat_screenshot_banner_save_failed">Couldn\'t save the screenshot</string>
+    <string name="chat_screenshot_banner_share_failed">Couldn\'t share the screenshot</string>
+    <string name="chat_screenshot_banner_render_failed">Couldn\'t create branded screenshot</string>
+    <string name="chat_screenshot_banner_preview_desc">Branded screenshot preview</string>
+</resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_directions_max_visible">Directions in the sidebar</string>
+    <string name="settings_directions_max_visible_hint">Maximum directions shown before folding the rest into an expandable row. No limit shows all directions. Saved on this device only.</string>
+    <string name="settings_directions_unlimited">No limit</string>
+</resources>

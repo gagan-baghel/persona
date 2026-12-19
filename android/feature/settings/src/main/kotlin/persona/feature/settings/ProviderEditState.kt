@@ -101,15 +101,64 @@ internal fun NewProviderDraft.advancedProblem(): ResText? {
     return null
 }
 
+/** Lists longer than this show a filter field so large gateway catalogs stay scannable (matches web AUTO_CHECK). */
+internal const val ModelFilterThreshold = 8
+
 /** Put a missing default model first without deciding whether an empty selection should stay empty. */
-internal fun modelsWithDefault(models: List<PresetModel>, default: String): List<PresetModel> =
-    if (default.isNotBlank() && models.none { it.id == default }) listOf(PresetModel(default)) + models else models
+internal fun modelsWithDefault(
+    models: List<PresetModel>,
+    default: String,
+    catalog: List<PresetModel> = emptyList(),
+): List<PresetModel> =
+    if (default.isNotBlank() && models.none { it.id == default }) {
+        listOf(catalog.firstOrNull { it.id == default } ?: PresetModel(default)) + models
+    } else {
+        models
+    }
+
+/**
+ * Row universe for the provider editor's model list:
+ * - When the hub provides [catalog] (`catalog_models`), render the full gateway catalog first, then append any
+ *   selected models absent from the catalog (hand-entered / unlisted) and any newly discovered models.
+ * - When [catalog] is empty (older servers or a new provider), keep the legacy behavior of selected + discovered.
+ */
+internal fun providerModelRows(
+    draft: NewProviderDraft,
+    catalog: List<PresetModel> = emptyList(),
+    found: List<PresetModel> = emptyList(),
+): List<PresetModel> {
+    val out = mutableListOf<PresetModel>()
+    val seen = HashSet<String>()
+    fun addAll(source: List<PresetModel>) {
+        for (m in source) {
+            if (m.id.isNotBlank() && seen.add(m.id)) out += m
+        }
+    }
+    if (catalog.isNotEmpty()) {
+        addAll(catalog)
+        addAll(draft.models)
+        addAll(found)
+    } else {
+        addAll(draft.models)
+        addAll(found)
+    }
+    return out
+}
+
+/** Case-insensitive substring filter over a model's ID and display name. */
+internal fun filterProviderModels(rows: List<PresetModel>, query: String): List<PresetModel> {
+    val q = query.trim()
+    if (q.isEmpty()) return rows
+    return rows.filter { m ->
+        m.id.contains(q, ignoreCase = true) || (m.name?.contains(q, ignoreCase = true) == true)
+    }
+}
 
 /** The form an existing provider opens with: its models picked (the default among them even when not listed), secrets empty. */
 internal fun providerDraftOf(l: HubLauncher): NewProviderDraft {
     val url = l.baseUrl.orEmpty()
     val model = l.model.orEmpty()
-    val models = if (l.models.isEmpty()) l.models else modelsWithDefault(l.models, model)
+    val models = if (l.models.isEmpty()) l.models else modelsWithDefault(l.models, model, l.catalogModels)
     val noProxy = l.noProxy.orEmpty()
     val mode = proxyModeOf(l.proxy.orEmpty(), noProxy, gatewayHost(url))
     return NewProviderDraft(

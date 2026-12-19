@@ -2,17 +2,28 @@
 // What the unified model panel gained for New Agent (#5104), as a person uses it: the follow row on top (checked while
 // followed, applied on a click), presets as a group of their own (picked through `onPreset`, no star, no flyout), no
 // Recommended group for an Agent not started yet, the engines a model runs with in its flyout (another one picked on a
-// click), "How to fix" under a launcher that failed its check, "Configure models" handed to the caller, and the effort
-// slider with no level set.
+// click), "How to fix" under a launcher that failed its check, "Configure models" handed to the caller, the effort
+// slider with no level set, and the reference prices of the model-first view.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../i18n";
 import type { PanelPreset, PanelProvider, PanelState } from "../../lib/model-panel";
 
-vi.hoisted(() => {
+// a narrow screen with a precise pointer, unless a test makes it wide (the columns, from 768 px)
+const screenSize = vi.hoisted(() => {
+  const size = { wide: false };
   const g = globalThis as Record<string, unknown>;
-  g.matchMedia = (q: string) => ({ matches: q === "(any-pointer: fine)", media: q, addEventListener() {}, removeEventListener() {} });
+  g.matchMedia = (q: string) => ({
+    get matches() {
+      return q === "(any-pointer: fine)" || (size.wide && q === "(min-width: 768px)");
+    },
+    media: q,
+    addEventListener() {},
+    removeEventListener() {},
+  });
   Element.prototype.scrollIntoView ??= () => {};
+  return size;
 });
 
 const navigated = vi.hoisted(() => [] as string[]);
@@ -60,6 +71,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   anchor.remove();
+  screenSize.wide = false;
 });
 
 async function open(o: { follow?: boolean; active?: boolean; onConfigure?: () => void; state?: PanelState } = {}) {
@@ -197,6 +209,15 @@ describe("the model panel for a new Agent", () => {
     expect(onApplyCurrent).toHaveBeenLastCalledWith({ effort: "" });
   });
 
+  it("the default view's Auto line names the model a Default row runs, not the row's label", async () => {
+    const follow: PanelProvider = { ...claude, models: [{ id: "default", name: t("lib-new-agent-panel.follow_launcher"), description: "Opus 5.5", runs: "Opus 5.5", efforts: EFFORTS, providerDefault: true }, ...claude.models!.slice(1)] };
+    act(() => root.render(<ModelPanel anchor={anchor} onClose={vi.fn()} providers={[follow]} state={state} scope="agent" onPick={vi.fn(async () => true)} initialView="models" />));
+    await flush();
+    const auto = document.body.querySelector<HTMLElement>("[data-panel-auto-route]")!;
+    expect(auto.textContent).toContain("Opus 5.5");
+    expect(auto.textContent).not.toContain(t("lib-new-agent-panel.follow_launcher"));
+  });
+
   it("Configure models goes to the caller when it takes it over", async () => {
     const onConfigure = vi.fn();
     const { onClose } = await open({ onConfigure });
@@ -204,5 +225,75 @@ describe("the model panel for a new Agent", () => {
     expect(onClose).toHaveBeenCalled();
     expect(onConfigure).toHaveBeenCalled();
     expect(navigated).toEqual([]);
+  });
+});
+
+describe("reference prices in New Agent's model-first view", () => {
+  const priced: PanelProvider = {
+    ...claude,
+    models: [
+      claude.models![0],
+      { id: "opus", name: "Opus 5.5", efforts: EFFORTS, currentDefault: true, price: { input: 4, output: 20, cache_read: 0.2 } },
+      // a price of nothing is a price, not an unknown one
+      { id: "gateway/free-model", name: "free-model", efforts: [], price: { input: 0, output: 0 } },
+      { id: "gateway/glm-5.3", name: "glm-5.3", efforts: ["low", "medium", "high"] },
+    ],
+  };
+
+  async function openModels() {
+    act(() =>
+      root.render(
+        <ModelPanel anchor={anchor} onClose={vi.fn()} providers={[priced, blocked, codex]} state={state} scope="agent" onPick={vi.fn(async () => true)} onApplyCurrent={vi.fn(async () => true)} engines initialView="models" />,
+      ),
+    );
+    await flush();
+  }
+  const model = (id: string) => rows().find((r) => r.dataset.panelRow === `model:claude\n${id}`)!;
+  const figures = (r: HTMLElement) => r.querySelector("[data-row-price] [aria-hidden]")?.textContent;
+  const details = (el: Element) => [...el.querySelectorAll("[data-model-price] dd")].map((d) => d.textContent);
+
+  it("a narrow screen: the figures on each priced row, $0 / $0 for a free one, and all of them in its flyout", async () => {
+    await openModels();
+    expect(document.body.querySelector("[data-model-panel]")?.getAttribute("data-panel-view")).toBe("models");
+    expect(figures(model("opus"))).toBe("$4 / $20");
+    expect(model("opus").querySelector("[data-row-price]")?.getAttribute("title")).toBe("每 1M token：输入 $4，输出 $20");
+    expect(figures(model("gateway/free-model"))).toBe("$0 / $0");
+    expect(model("gateway/glm-5.3").querySelector("[data-row-price]")).toBeNull();
+    act(() => model("gateway/free-model").querySelector<HTMLButtonElement>("[data-row-customize]")!.click());
+    await flush();
+    expect(details(flyout()!)).toEqual(["$0", "$0"]);
+    act(() => model("gateway/glm-5.3").querySelector<HTMLButtonElement>("[data-row-customize]")!.click());
+    await flush();
+    expect(flyout()!.querySelector("[data-price-unknown]")?.textContent).toBe("价格未知");
+  });
+
+  it("the Default row stands for no model of its own: no figure on it, and its flyout says no price, not even an unknown one", async () => {
+    await openModels();
+    const dflt = model("default");
+    expect(dflt.textContent).toContain("默认：Opus 5.5");
+    expect(dflt.querySelector("[data-row-price], [data-row-price-room]")).toBeNull();
+    act(() => dflt.querySelector<HTMLButtonElement>("[data-row-customize]")!.click());
+    await flush();
+    expect(flyout()).not.toBeNull();
+    expect(flyout()!.querySelector("[data-model-price], [data-price-unknown]")).toBeNull();
+  });
+
+  it("a wide screen: the figures beside the route on each row, and the breakdown of the model picked in the effort column", async () => {
+    screenSize.wide = true;
+    await openModels();
+    const column = document.body.querySelector("[data-panel-levels]")!;
+    expect(model("opus").querySelector("[data-row-route]")).not.toBeNull();
+    expect(figures(model("opus"))).toBe("$4 / $20");
+    // the row that runs is the Default row: the column says nothing about a price for it
+    expect(column.querySelector("[data-model-price], [data-price-unknown]")).toBeNull();
+    act(() => model("opus").click());
+    await flush();
+    expect(details(column)).toEqual(["$4", "$20", "$0.2"]);
+    act(() => model("gateway/free-model").click());
+    await flush();
+    expect(details(column)).toEqual(["$0", "$0"]);
+    act(() => model("gateway/glm-5.3").click());
+    await flush();
+    expect(column.querySelector("[data-price-unknown]")?.textContent).toBe("价格未知");
   });
 });

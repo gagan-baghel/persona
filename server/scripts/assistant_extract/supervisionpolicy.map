@@ -1,0 +1,76 @@
+# The supervision instructions' mappings (internal/assistant/task/supervisionpolicy, #7891; item 7 of the 24-hour
+# notice on #19908; docs/assistant/assistant.md "Role-scoped supervision instructions (#8251)"): which role an
+# assistant conversation supervises as, the policy, role, direct launch and tone card a send, start or warm start
+# carries, and which runtime sessions take a separate policy. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -tests -export-members -set supervision_instructions.go \
+#     -field zzsupervisionpolicy -to internal/assistant/task/supervisionpolicy \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/supervisionpolicy.map rewrite
+# The set holds no state and no test: supervision_instructions_test.go runs the policy through a whole Service, keeps
+# the root's names and stays (item 7 of the notice on #19908 names it among the files this move does not edit).
+# The rewrite moves the file (git mv; the root then gets a new supervision_instructions.go, below), turns the
+# Service's members into Host methods and exports the names the rest of the package calls. Then the hand edits, which
+# the move's commit lists:
+# - Every root file the rewrite edited comes back from the commit before the move: start.go, service.go,
+#   logical_switch.go, logical_calls.go, conversations.go, context.go, channels_plugin.go, profile.go and the
+#   other callers keep calling the root's names, and supervision_instructions_test.go is not edited.
+# - The generated zzsupervisionpolicy_wire.go becomes the root's supervision_instructions.go, so the root gains no
+#   file name: supervisionStartup, now an alias of the component's Startup (profile.go, start.go and
+#   supervise_background.go keep their context key); the accessor supervisionPolicyOf (the component holds no
+#   state, so it is made on each use and the Service gains no field); the forwarders
+#   runtimeSessionLacksSupervisionPolicy, runtimeWithSupervisionPolicy, runtimeWithoutSupervisionPolicy,
+#   supervisionInstructions, putSupervisionInstructions and toneSessionBlock; the row supervisionSettingsRow; and the
+#   adapter supervisionPolicyHost with the Service in a field (pointer receivers).
+# - Settings: the rewrite hands the component the root's Settings. It reads the settings through its own Settings
+#   interface instead, which the root answers with supervisionSettingsRow over one snapshot of its Settings per
+#   call, as before (cfg.Main, cfg.mainRouteMachine(), cfg.MachineID, cfg.BackgroundSupervisor,
+#   cfg.BackgroundSupervisorMachineID and cfg.supervisionPolicyFor become Main, MainMachine, Machine, Background,
+#   BackgroundMachine and PolicyFor). DirectionMachine and LeaderPolicy take that snapshot back, and the adapter
+#   hands the root's directionMachine and leaderPolicy the Settings the row holds, so directions.go and
+#   direction_notes.go are not edited.
+# - The to-do book: the read of s.todos under its read lock (after ensureTodosLoaded) becomes
+#   Host.OwnsOpenSupervision, answered in the adapter, so todos.go is not edited.
+# - The rest of the root names the rewrite leaves: leadIdle (direction_notes.go) becomes Host.LeadIdle;
+#   supervisionRoleWord(role) becomes supervisionroleadapt.Store(role).Role, its body; the assertion
+#   s.physicalDevices().(nodeAnnouncer) stays in the adapter's NodeAnnounced, which the component asks; s.tonecards()
+#   becomes Host.ToneRevision and Host.ToneBlock; guestOf and conversationOriginOf answer only the values the
+#   component reads.
+# - task/supervisionpolicy/host.go (the package doc, the layer, Settings, a Host that names platform.Base's Session
+#   rather than embedding the base, Startup, Component and New) is by hand. The moved methods get docs, and the
+#   receivers are s throughout.
+# - task/supervisionpolicy/supervision_instructions_test.go tests the component on a fake Host;
+#   task/supervisionpolicy/rules_test.go runs the domain rules, as task/'s other packages do.
+#
+# What stays in the root, and why: supervision_instructions.go, the side described above, which keeps the file's name,
+# so the text that names it (supervise_round.go, supervise_round_test.go, the docs) stays valid; and the root's tests
+# of the policy in supervision_instructions_test.go. The debt: the forwarders and the alias, until their callers (files
+# of #19908's lane, profile.go and other held files) use the component's names.
+
+# The Service members the component reaches through its Host (Session comes from platform.map's base lines; the Host
+# names it itself rather than embedding platform.Base).
+host conversationOriginOf ConversationOriginOf
+host directionMachine DirectionMachine
+host guestOf GuestOf
+host isBackgroundCallerOn IsBackgroundCallerOn
+host isBackgroundSession IsBackgroundSession
+host leaderDirectOn LeaderDirectOn
+host leaderPolicy LeaderPolicy
+host recordSupervisionRole RecordSupervisionRole
+host runsScheduledTask RunsScheduledTask
+host sameMachine SameMachine
+host settings Settings
+host supervisionRoleOf SupervisionRoleOf
+host twinPlace TwinPlace
+host workingSupervisionRole WorkingSupervisionRole
+
+# Root objects: a shared package.
+ident OriginInbox conversationhistory.OriginInbox github.com/nwverse/persona/server/internal/assistant/conversationhistory
+ident OriginTask conversationhistory.OriginTask github.com/nwverse/persona/server/internal/assistant/conversationhistory
+
+# The exported names of what the rest of the package uses.
+export putSupervisionInstructions PutInstructions
+export supervisionInstructions Instructions
+export toneSessionBlock ToneSessionBlock
+export runtimeWithSupervisionPolicy RuntimeWith
+export runtimeWithoutSupervisionPolicy RuntimeWithout
+export runtimeSessionLacksSupervisionPolicy RuntimeLacks
+export supervisionStartup Startup

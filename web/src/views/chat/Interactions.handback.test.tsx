@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
-// Handing a card back to the computer (#2450): a labelled button on its own row under the card's body, not a × in the
-// card's head (where the receipt's × means "collapse"). One click sends one `dismiss`, with no confirmation, and the
-// card turns into a "Handed back" receipt naming the request, as an answer leaves one.
+// Handing a card back to the computer (#2450) sends one `dismiss` and leaves a "Handed back" receipt naming the request.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +7,9 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 const calls = vi.hoisted(() => [] as { path: string; body: Record<string, unknown> }[]);
-vi.mock("../../lib/ops", () => ({
+// the rest of lib/ops stays real: pages that loadPages() loads read its constants as they load
+vi.mock("../../lib/ops", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/ops")>(),
   apiOp: vi.fn(async (path: string, init: { json: Record<string, unknown> }) => {
     calls.push({ path, body: init.json });
     return { ok: true };
@@ -84,6 +84,27 @@ describe("handing a card back", () => {
     expect(getState().answered.p_1).toMatchObject({ handedBack: true });
   });
 
+  it("puts terminal question handback beside the question label and describes it on demand", async () => {
+    const question: Interaction = {
+      ...permission, id: "q_1", kind: "question", tool_name: "AskUserQuestion",
+      questions: [{ header: "Verification", question: "Which checks should run?", options: [{ label: "Unit tests" }] }],
+    };
+    Object.assign(getState(), { interactions: [question] });
+    act(() => root.render(<Dock />));
+    const button = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-interactions.hand_back")}"]`)!;
+    const slot = button.closest("[data-card-kicker-row]")!;
+    expect(slot.textContent).toContain("Verification");
+    expect(slot.nextElementSibling?.textContent).toBe("Which checks should run?");
+    const description = t("chat-interactions.hand_back_hint");
+    expect(button.title).toBe(description);
+    expect(button.getAttribute("aria-description")).toBe(description);
+    expect(host.textContent).not.toContain(description);
+    act(() => button.click());
+    await flush();
+    expect(calls).toEqual([{ path: "/interactions/q_1/resolve", body: { dismiss: true } }]);
+    expect(getState().answered.q_1).toMatchObject({ handedBack: true });
+  });
+
   it("hides Leave to computer on non-handbackable permission cards while keeping Have a question, Deny, and Allow", async () => {
     const headless = {
       ...permission,
@@ -117,5 +138,25 @@ describe("handing a card back", () => {
     act(() => root.render(<Dock />));
     const button = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-interactions.hand_back")}"]`);
     expect(button).not.toBeNull();
+  });
+
+  // the hub declares the card's actions (#24104): it decides, over no_hand_back (#24222)
+  it("follows the hub's declaration where the card carries one", () => {
+    const ask = { id: "q_ask", machine_id: "m", session_id: "s", kind: "question", tool_name: "ask_user", summary: "Book it?",
+      questions: [{ question: "Book the 9:00 train?", options: [{ label: "Yes", description: "" }, { label: "No", description: "" }] }] } as Interaction;
+    // without a declaration it keeps the old rule (no no_hand_back: offered)
+    Object.assign(getState(), { interactions: [ask], answered: {} });
+    act(() => root.render(<Dock />));
+    expect(host.querySelector(`button[aria-label="${t("chat-interactions.hand_back")}"]`)).not.toBeNull();
+    act(() => root.unmount());
+    root = createRoot(host);
+    Object.assign(getState(), { interactions: [{ ...ask, card: { card_class: "answer", actions: [{ key: "write_other" }] } } as Interaction], answered: {} });
+    act(() => root.render(<Dock />));
+    expect(host.querySelector(`button[aria-label="${t("chat-interactions.hand_back")}"]`)).toBeNull();
+    act(() => root.unmount());
+    root = createRoot(host);
+    Object.assign(getState(), { interactions: [{ ...permission, id: "p_declared", no_hand_back: true, card: { card_class: "approve", actions: [{ key: "hand_back" }] } } as Interaction], answered: {} });
+    act(() => root.render(<Dock />));
+    expect(host.querySelector(`button[aria-label="${t("chat-interactions.hand_back")}"]`)).not.toBeNull();
   });
 });

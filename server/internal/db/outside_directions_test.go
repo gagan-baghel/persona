@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -50,5 +51,56 @@ func TestOutsideDirectionsPersistAtomically(t *testing.T) {
 	got, err = d.OutsideDirections(ctx)
 	if err != nil || len(got) != 2 || got["dir_bad"].MachineID != "" {
 		t.Fatalf("a failed create left a binding: %+v %v", got, err)
+	}
+}
+
+func TestCompareOutsideDirectionRollsBackSettingsAndBinding(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	const profile, gate, id = "assistant", "z.guard", "outside-id"
+	ref := OutsideDirection{MachineID: "machine", SessionID: "agent"}
+	values := map[string]any{profile: "created", "assistant.directions": id}
+	if err := d.PutSetting(ctx, gate, true); err != nil {
+		t.Fatal(err)
+	}
+	unchanged := readSettingsTestRow(t, d, gate)
+	if ok, err := d.CompareOutsideDirection(ctx, map[string]int64{profile: 0, gate: 0}, values, id, ref); err != nil || ok {
+		t.Fatalf("stale companion: saved=%t err=%v", ok, err)
+	}
+	if markers, err := d.OutsideDirections(ctx); err != nil || len(markers) != 0 {
+		t.Fatalf("binding after conflict: %v %v", markers, err)
+	}
+	for key := range values {
+		if r := readSettingsTestRow(t, d, key); r.revision != 0 {
+			t.Fatalf("conflict leaked %s: %v", key, r)
+		}
+	}
+	if ok, err := d.CompareOutsideDirection(ctx, map[string]int64{profile: 0, gate: unchanged.revision}, values, id, ref); err != nil || !ok {
+		t.Fatalf("matching revision: saved=%t err=%v", ok, err)
+	}
+	if r := readSettingsTestRow(t, d, gate); r != unchanged {
+		t.Fatalf("binding rewrote companion: %v", r)
+	}
+	created := readSettingsTestRow(t, d, profile)
+	if created.value != `"created"` || created.revision != 1 {
+		t.Fatalf("missing committed profile: %v", created)
+	}
+	replacement := map[string]any{profile: "replacement"}
+	if err := d.CreateOutsideDirectionWithRevision(ctx, "stale", ref, 0, replacement); !errors.Is(err, ErrSettingRevisionConflict) {
+		t.Fatalf("stale profile error: %v", err)
+	}
+	if ok, err := d.CompareOutsideDirection(ctx, map[string]int64{profile: created.revision}, replacement, id, OutsideDirection{}); err == nil || ok {
+		t.Fatalf("duplicate binding: saved=%t err=%v", ok, err)
+	}
+	if r := readSettingsTestRow(t, d, profile); r != created {
+		t.Fatalf("binding failure changed profile: %v", r)
+	}
+	if markers, err := d.OutsideDirections(ctx); err != nil || len(markers) != 1 || markers[id] != ref {
+		t.Fatalf("bindings changed after failed writes: %v %v", markers, err)
+	}
+	if err := d.CreateOutsideDirectionWithRevision(ctx, "second", OutsideDirection{}, created.revision, replacement); err != nil {
+		t.Fatal(err)
+	}
+	if r := readSettingsTestRow(t, d, profile); r.value != `"replacement"` || r.revision != created.revision+1 {
+		t.Fatalf("revision-aware create: %v", r)
 	}
 }

@@ -31,7 +31,7 @@ vi.hoisted(() => {
 import { deliverLaunch, launchAgent } from "../lib/new-agent";
 import { connect, flushPushes, getState, reset } from "../lib/store";
 import type { Machine, Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -133,18 +133,18 @@ describe("Sidebar launch handoff (#12380)", () => {
     await flush();
     expect(getState().launches[launchId].phase).toBe("ready");
     expect(startingSection()).toBeUndefined();
-    expect(todoNoneRow()).toMatch(/11 个 Agent工作中$/);
+    expect(todoNoneRow()).toMatch(/11 个 Agent进行中$/);
     expect(todoNoneRow()).not.toContain("完成未看");
 
     // Even if a transient hub push reports idle/unread with no reply before working arrives, it stays Working.
     act(() => sock.push({ type: "sessions", machine_id: "mac", sessions: [...base, { ...created, state: "unread", status: "idle" }] }));
     await flush();
-    expect(todoNoneRow()).toMatch(/11 个 Agent工作中$/);
+    expect(todoNoneRow()).toMatch(/11 个 Agent进行中$/);
 
     // Phase 4: Hub confirms working -> stays Working and settles handoffAt.
     act(() => sock.push({ type: "sessions", machine_id: "mac", sessions: [...base, { ...created, state: "working", status: "working" }] }));
     await flush();
-    expect(todoNoneRow()).toMatch(/11 个 Agent工作中$/);
+    expect(todoNoneRow()).toMatch(/11 个 Agent进行中$/);
     expect(getState().launches[launchId].handoffAt).toBeUndefined();
 
     // Phase 5: Turn finishes -> transitions cleanly from Working to Done unread.
@@ -201,6 +201,6 @@ describe("Sidebar launch handoff (#12380)", () => {
     await flush();
     expect(getState().launches[failId].phase).toBe("failed");
     expect(getState().launches[failId].handoffAt).toBeUndefined();
-    expect(todoNoneRow()).not.toContain("工作中");
+    expect(todoNoneRow()).not.toContain("进行中");
   });
 });

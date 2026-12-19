@@ -1,4 +1,26 @@
 {
   "handoff_title": "Handoff — the context summary sent to the new engine at switch time (not part of the chat transcript; shown only here)",
-  "earlier_failed": "Couldn't load the earlier part of this conversation: {error}"
+  "earlier_failed": "Couldn't load the earlier part of this conversation: {error}",
+  "handoff_summary": "Handoff summary",
+  "handoff_from": "From",
+  "handoff_to": "To",
+  "handoff_execution": "Execution details",
+  "handoff_budget_label": "Context budget",
+  "handoff_budget": "{kept} of {limit} tokens kept",
+  "handoff_omitted": "{count} transcript items omitted",
+  "handoff_ranges": "Omitted transcript ranges",
+  "handoff_range": "Transcript {from}–{to}",
+  "handoff_range_more": "Load more from this range",
+  "handoff_choose_role": "Rerun task with another role",
+  "handoff_choose_engine": "Switch engine",
+  "handoff_select_target": "Select a destination",
+  "handoff_unavailable": "Handoff is unavailable",
+  "handoff_preview": "Preview handoff",
+  "handoff_confirm": "Continue work",
+  "handoff_requested": "Handoff requested",
+  "rerun_select_role": "Select a role",
+  "rerun_unavailable": "Rerun is unavailable",
+  "rerun_preview": "Preview original request",
+  "rerun_confirm": "Confirm rerun",
+  "rerun_requested": "Rerun requested"
 }

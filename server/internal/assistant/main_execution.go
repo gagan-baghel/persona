@@ -81,6 +81,7 @@ func (s *Service) mainExecution(ctx context.Context) mainExecutionView {
 			return nil
 		})
 	}
+	// The hub can move ownership before its configuration event arrives here.
 	d, exists := s.device(ctx, out.MachineID)
 	if !exists {
 		out.MachineID = "" // the manager may no longer own this device

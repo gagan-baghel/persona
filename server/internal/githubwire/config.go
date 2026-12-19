@@ -1,7 +1,5 @@
 package githubwire
 
-import "strings"
-
 // ID is the GitHub connector's id: its key in manager.json and the prefix of its tools.
 const ID = "github"
 
@@ -15,33 +13,21 @@ type Config struct {
 	// (direct when it names no proxy). The connector builds its client with it as netproxy.Egress does, and a malformed
 	// one fails every request rather than going direct.
 	Proxy string `json:"proxy,omitempty"`
-	// APIRoot is where the REST requests go (no trailing slash) instead of the host's own API, read when the connector is
-	// made: a fake GitHub for a test in another package. It is not a setting (never read from hub.json).
-	APIRoot string `json:"-"`
 }
 
-// AuthConfig: whose gh login the hub reads, and for which host. Host is github.com when empty; a GitHub Enterprise
-// host goes here and only here (not built yet: only github.com is tried).
+// AuthConfig supplies the legacy computer and host defaults. An empty host means github.com.
 type AuthConfig struct {
 	FromMachine string `json:"from_machine,omitempty"`
 	Host        string `json:"host,omitempty"`
 }
 
-// Configured says whether the hub should run the connector at all.
+// Configured reports whether legacy settings select a computer by default.
 func (c *Config) Configured() bool { return c != nil && c.Auth.FromMachine != "" }
-
-// Host is the GitHub host the connector reads: github.com when Auth.Host is empty.
-func (c *Config) Host() string {
-	if c.Auth.Host == "" {
-		return "github.com"
-	}
-	return strings.ToLower(c.Auth.Host)
-}
 
 // InboxOptions are the user's choices for GitHub's inbox.
 type InboxOptions struct {
 	CI         string   `json:"ci,omitempty"`
 	MutedRepos []string `json:"muted_repos,omitempty"`
 	// IgnoreBranches are path.Match patterns of branches whose CI never comes in; nil is the connector's default.
-	IgnoreBranches []string `json:"ignore_branches,omitempty"`
+	IgnoreBranches []string `json:"ignore_branches,omitzero"`
 }

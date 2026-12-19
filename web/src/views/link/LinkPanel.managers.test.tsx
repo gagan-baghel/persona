@@ -5,9 +5,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setToken } from "../../lib/api";
 import { readView } from "../../lib/extension-ui";
 import { ItemManager, LinkManager, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { closePanel, getPanel } from "../../lib/panel";
+import { resetSignedURLCache } from "../../lib/url-sign";
+import { mockUrlSignResponse } from "../../test/url-sign-fixture";
 import { Markdown } from "../../ui/Markdown";
 import { INERT, ViewMarkdown, ViewSections } from "../extensions/ViewBody";
 import { LinkPanel } from "./LinkPanel";
@@ -24,13 +27,18 @@ const flush = async (n = 8) => {
 };
 
 beforeEach(() => {
+  resetSignedURLCache();
   calls.length = 0;
   resetManagerChoice();
   setRosterDefault("assistant");
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   Element.prototype.scrollIntoView = vi.fn();
   localStorage.clear();
+  setToken("tok-test");
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith("/auth/url-sign")) {
+      return { ok: true, status: 200, text: async () => JSON.stringify(mockUrlSignResponse(init)), headers: new Headers() };
+    }
     calls.push({ url, header: new Headers(init?.headers).get("X-Persona-Manager") });
     let body: unknown = {};
     if (url.includes("/documents/read?")) body = { title: "Plan", markdown: "Body\n\n![pic](</api/v1/lark/raw/documents/media/k1>)\n\n[next](https://example.feishu.cn/docx/Next1)" };
@@ -48,6 +56,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   closePanel();
+  resetSignedURLCache();
   vi.unstubAllGlobals();
 });
 
@@ -72,12 +81,13 @@ describe("a link in a chat", () => {
     expect((getPanel() as { manager?: string }).manager).toBeUndefined();
   });
 
-  it("opens an extension view's link rows and Markdown links as the chat's or inbox item's manager", () => {
+  it("opens an extension view's link rows and Markdown links as the chat's or inbox item's manager", async () => {
     const doc = "https://example.feishu.cn/docx/Card1";
     const view = readView({ sections: [{ items: [{ type: "link", url: doc, title: "Card link" }] }] });
     act(() => root.render(<LinkManager.Provider value="m-2"><ViewSections view={view} {...INERT} /><ViewMarkdown text={`[in text](${doc}#t)`} /></LinkManager.Provider>));
     click(linkTo(doc));
     expect(getPanel()).toEqual({ kind: "link", url: doc, title: "Card link", manager: "m-2" });
+    await act(async () => { await vi.dynamicImportSettled(); });
     click(linkTo(`${doc}#t`));
     expect(getPanel()).toMatchObject({ kind: "link", url: `${doc}#t`, manager: "m-2" });
 

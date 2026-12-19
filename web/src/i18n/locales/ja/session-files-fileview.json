@@ -1,5 +1,5 @@
 {
-  "hub_too_old_preview": "ファイルが2MBを超えており、ハブのバージョンが古いためプレビューできません。ハブを更新してください",
+  "hub_too_old_preview": "ファイルが2MBを超えており、Persona サーバーのバージョンが古いためプレビューできません。Persona サーバーを更新してください",
   "sheet_parse_failed": "表を解析できませんでした",
   "more_failed": "続きを読み込めませんでした：{error}",
   "view_mode": "表示方法",
@@ -12,6 +12,7 @@
   "mode_source_file": "ソース",
   "mode_sheet": "表",
   "copy_path": "パスをコピー",
+  "more_actions": "その他の操作",
   "downloading": "ダウンロード中",
   "download": "ダウンロード",
   "open_failed": "このファイルを開けません",
@@ -48,13 +49,15 @@
   "image_fallback": "ブラウザがこの形式に対応していないため、そのコンピューターで作成したプレビューを表示しています（長辺1024ピクセル）",
   "zoomed": "{scale}×に拡大",
   "view_large": "拡大表示",
-  "hub_too_old_media": "ハブのバージョンが古いため、大きなファイルを再生できません",
-  "hub_too_old_media_detail": "{size}・ハブを更新すると直接再生できます。先にダウンロードすることもできます。",
+  "hub_too_old_media": "Persona サーバーのバージョンが古いため、大きなファイルを再生できません",
+  "hub_too_old_media_detail": "{size}・Persona サーバーを更新すると直接再生できます。先にダウンロードすることもできます。",
   "empty_folder": "空のフォルダ",
   "folder_truncated": "最初の500項目のみ表示しています",
   "file_changed": "読み込み中にファイルが変更されました",
   "file_changed_detail": "ページの読み込み中にファイルが変更されました。再読み込みして最初から読み直してください。",
+  "markdown_anchor_lost": "元の箇所を特定できませんでした。元の文章はコメントで確認できます。",
   "reload": "ファイルを再読み込み",
+  "file_history": "変更履歴",
   "read_incomplete": "ファイルを完全に読み込めませんでした。再試行するか、再読み込みしてください。",
   "download_failed": "ファイルをダウンロードできませんでした：{error}"
 }

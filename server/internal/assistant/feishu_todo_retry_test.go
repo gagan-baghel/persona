@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -289,15 +291,15 @@ func TestFeishuTodoReminderStopsObsoleteOccurrence(t *testing.T) {
 }
 
 type todoRetrySourceHub struct {
-	*fakeHub
+	Hub  Hub
 	down atomic.Bool
 }
 
-func (h *todoRetrySourceHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (h *todoRetrySourceHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method == DeviceSessionGet && h.down.Load() {
 		return nil, errors.New("synthetic source node disconnected")
 	}
-	return h.fakeHub.DeviceCall(ctx, p)
+	return h.Hub.DeviceCall(ctx, p)
 }
 
 // These controls concern authorization and privacy, not the provider's response to a duplicate UUID.
@@ -306,8 +308,8 @@ func TestFeishuTodoReminderRetryAuthority(t *testing.T) {
 	for _, change := range []string{"owner", "generation", "health disconnected", "unknown source", "known ordinary", "companion after bot", "companion after unknown first", "route refusal", "initial companion"} {
 		t.Run(change, func(t *testing.T) {
 			f, s, _ := todoReminderHub(t)
-			source := &todoRetrySourceHub{fakeHub: f}
-			s.hub = source
+			source := &todoRetrySourceHub{Hub: f}
+			s.hub = &hubOver{Hub: f, deviceCall: source.deviceCall}
 			s.larkModule().WorkbenchOn(FeishuFeatures{Workbench: true}, true) // unrelated standing-card loop stays outside the virtual clock
 			synctest.Test(t, func(t *testing.T) {
 				changed := false

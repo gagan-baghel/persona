@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { agentCommands, hasSlashSkillQuery, paneClaude, rankCommands, rankSlashSkills, SLASH_LIMIT } from "./composer-commands";
+import { agentCommands, canClearTerminalSession, hasSlashSkillQuery, paneClaude, rankCommands, rankSlashSkills, SESSION_CLEAR_FEATURE, SLASH_LIMIT } from "./composer-commands";
 import { t } from "../i18n";
 import { WORKFLOWS_COMMAND } from "./background-panel";
 import { LOOP_TEXT } from "./loop-command";
-import type { Session } from "./types";
+import type { Machine, Session } from "./types";
 import { PERMISSIONS_COMMAND } from "./permissions-command";
 
 const session = (o: Partial<Session>): Session => ({ machine_id: "m", session_id: "s", cwd: "/x", status: "idle", state: "idle", pane_id: "p1", ...o }) as Session;
@@ -36,6 +36,82 @@ describe("agentCommands", () => {
   });
   it("has neither /model nor /clear for an offline Claude", () => {
     expect(words(session({ state: "offline", status: "offline" }))).not.toContain("/model");
+    expect(words(session({ state: "offline", status: "offline" }))).not.toContain("/clear");
+  });
+});
+
+describe("terminal session clear", () => {
+  const withClear = [SESSION_CLEAR_FEATURE];
+  type Target = Pick<Machine, "online" | "session_clear">;
+  const ready: Target = { online: true, session_clear: "supported" };
+  const wordsWith = (s?: Session, features?: readonly string[], target: Target = ready) =>
+    agentCommands(ALL, s, features, target).map((c) => c.text.trim());
+
+  it("offers /clear to idle Claude, Codex, and Antigravity terminal Agents when session_clear is advertised", () => {
+    for (const agent of [undefined, "claude", "codex", "agy"] as const) {
+      const s = session({ agent });
+      expect(canClearTerminalSession(s, withClear, ready)).toBe(true);
+      expect(wordsWith(s, withClear)).toContain("/clear");
+    }
+  });
+
+  it("does not offer structured or legacy /clear on an old or offline computer when the hub supports it", () => {
+    const s = session({ agent: "claude" });
+    const unavailable: Target[] = [{ online: true, session_clear: "unsupported" }, { ...ready, online: false }];
+    for (const target of unavailable) {
+      expect(canClearTerminalSession(s, withClear, target)).toBe(false);
+      expect(wordsWith(s, withClear, target)).not.toContain("/clear");
+    }
+    expect(canClearTerminalSession(s, withClear)).toBe(false);
+  });
+
+  it("hides /clear when working, needs_you, or offline across Claude, Codex, and Antigravity", () => {
+    for (const agent of ["claude", "codex", "agy"] as const) {
+      for (const over of [
+        { state: "working", status: "working" },
+        { state: "needs_you", status: "blocked" },
+        { state: "offline", status: "offline" },
+      ] as Partial<Session>[]) {
+        const s = session({ agent, ...over });
+        expect(canClearTerminalSession(s, withClear, ready)).toBe(false);
+        expect(wordsWith(s, withClear)).not.toContain("/clear");
+      }
+    }
+  });
+
+  it("keeps structured clear on an older hub that supports the endpoint but does not publish node support", () => {
+    const s = session({ agent: "codex" });
+    expect(wordsWith(s, withClear, { online: true })).toContain("/clear");
+  });
+
+  it("does not use the older-hub fallback for an unrecognized capability value", () => {
+    const s = session({ agent: "codex" });
+    const target = { online: true, session_clear: "future-status" } as unknown as Target;
+    expect(wordsWith(s, withClear, target)).not.toContain("/clear");
+  });
+
+  it("keeps legacy /clear fallback to idle pane Claude only when session_clear is absent", () => {
+    expect(wordsWith(session({ agent: "claude" }), [])).toContain("/clear");
+    expect(wordsWith(session({ agent: "codex" }), [])).not.toContain("/clear");
+    expect(wordsWith(session({ agent: "agy" }), [])).not.toContain("/clear");
+    expect(canClearTerminalSession(session({ agent: "claude" }), [])).toBe(false);
+  });
+
+  it("excludes assistant, read-only, archived, pane-less, non-terminal, and unsupported Agents", () => {
+    const ineligible: Session[] = [
+      session({ assistant: true }),
+      session({ archived: true }),
+      session({ read_only_reason: "read only" }),
+      session({ source_kind: "runtime", agent: "agy", capabilities: { send: true, terminal: true } }),
+      session({ pane_id: undefined, agent: "codex" }),
+      session({ agent: "codex", capabilities: { send: false, terminal: true } }),
+      session({ agent: "codex", capabilities: { send: true, terminal: false } }),
+      session({ agent: "traex" }),
+    ];
+    for (const s of ineligible) {
+      expect(canClearTerminalSession(s, withClear, ready)).toBe(false);
+      expect(wordsWith(s, withClear)).not.toContain("/clear");
+    }
   });
 });
 
@@ -48,10 +124,23 @@ describe("agentCommands on a runtime's session", () => {
     expect(list(runtime())).toEqual(["继续", "/model"]);
     expect(list(runtime({ capabilities: { send: true, model: false } }))).toEqual(["继续"]);
   });
-  it("keeps /context to Claude Code's terminal and /compact to terminal agents", () => {
+  it("keeps /context to Claude Code's terminal and /compact to terminal agents and writable Antigravity companions", () => {
     expect(list(session({}))).toEqual(["继续", "/compact", "/context", "/model"]);
     expect(list(session({ agent: "codex" }))).toEqual(["继续", "/compact"]);
+    expect(list(session({ agent: "agy" }))).toEqual(["继续", "/compact"]);
     expect(list(session({ assistant: true }))).toEqual(["继续"]);
+
+    // Antigravity CLI companion runtime supports /compact natively; Desktop, external-host, read-only and other runtimes do not.
+    const agyCompanion = (o: Partial<Session> = {}) =>
+      session({ source_kind: "runtime", source_instance_id: "agy", pane_id: undefined, agent: "agy", capabilities: { send: true, model: true }, ...o });
+    expect(list(agyCompanion())).toEqual(["继续", "/compact", "/model"]);
+    expect(list(agyCompanion({ source_instance_id: "agy-work" }))).toEqual(["继续", "/compact", "/model"]);
+    expect(list(agyCompanion({ capabilities: { send: false, model: false } }))).toEqual(["继续"]);
+    expect(list(agyCompanion({ host: "paseo" }))).toEqual(["继续", "/model"]);
+    expect(list(agyCompanion({ host: "orca" }))).toEqual(["继续", "/model"]);
+    expect(list(agyCompanion({ host: "botmux" }))).toEqual(["继续", "/model"]);
+    expect(list(agyCompanion({ agent: "antigravity-desktop", source_instance_id: "antigravity-desktop" }))).toEqual(["继续", "/model"]);
+    expect(list(session({ source_kind: "runtime", pane_id: undefined, agent: "codex", capabilities: { send: true, model: true } }))).toEqual(["继续", "/model"]);
   });
 });
 

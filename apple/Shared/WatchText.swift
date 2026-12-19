@@ -91,10 +91,11 @@ nonisolated struct WatchMessage: Identifiable, Equatable, Sendable {
     /// Model-role user messages with external provenance never become the watch user's bubble.
     var source: MessageSource? = nil
 
-    /// The newest messages of a page that have words to show, oldest first; the agent's work is left out.
+    /// The newest messages of a page that have words to show, oldest first; the agent's work is left out, and so is a
+    /// message Claude took back unanswered (`Item.withdrawn`, #24231).
     static func latest(_ page: [Item]) -> [WatchMessage] {
         var out: [WatchMessage] = []
-        for item in page.reversed() where item.kind == .text {
+        for item in page.reversed() where item.kind == .text && !item.isWithdrawn {
             let raw = item.text ?? ""
             let source = MessageSource.of(item)
             let text = WatchText.shown(source == nil ? raw : MessageSource.body(item))

@@ -1,15 +1,16 @@
 {
   "retry": "Retry",
-  "hub_unsupported": "This hub doesn't support avatars yet. Update the hub and check again.",
+  "hub_unsupported": "This Persona server doesn't support avatars yet. Update the Persona server and check again.",
   "load_failed": "Couldn't load avatars: {error}",
   "no_colors": "No colors",
   "mochi": "Mochi",
   "default_avatar": "Default avatar",
+  "built_in_avatar": "Built-in avatar",
   "avatar": "Avatar",
   "mochi_default": "Mochi, the default avatar",
   "states_label": "{name} in five states: idle, thinking, working, needs you, offline",
-  "missing": "The chosen avatar isn't on the hub right now, so the default is shown. It switches back automatically when it returns.",
-  "none": "No other avatars on the hub yet. Install an extension that comes with avatars in {extensions}.",
+  "missing": "Selected avatar is unavailable on the Persona server; showing the default until it returns.",
+  "none": "No other avatars installed. Add one from {extensions}.",
   "none_extensions": "Settings › Extensions",
   "from_extension": "From {name}",
   "uploaded": "Your image",
@@ -20,6 +21,6 @@
   "delete": "Delete",
   "delete_label": "Delete {name}",
   "delete_title": "Delete “{name}”?",
-  "delete_body": "This avatar will be removed from the hub and from all your devices.",
-  "delete_body_current": "This avatar will be removed from the hub and from all your devices. It's the current avatar, so Persona goes back to the default one."
+  "delete_body": "This avatar will be removed from the Persona server and from all your devices.",
+  "delete_body_current": "Removes this avatar from the Persona server and all devices, and reverts Persona to the default avatar."
 }

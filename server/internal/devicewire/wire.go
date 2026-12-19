@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/linkwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -91,7 +92,7 @@ const (
 	MethodRetireCall = "devices.retire_call"
 	// MethodReadCall forwards strictly idempotent read-only node queries and propagates
 	// caller cancellation end-to-end (hub -> manager -> node), falling back to MethodCall
-	// only when an older manager returns unknown method (#18578 PR-3).
+	// only when an older manager returns unknown method (#18578).
 	MethodReadCall = "devices.read_call"
 	// EventNotify {machine_id, event, params}: a one-way event to a node (terminal input, a port's bytes).
 	EventNotify = "devices.notify"
@@ -157,6 +158,7 @@ var readCallMethodList = []string{
 	"session.items",
 	"session.get",
 	"sessions.list",
+	"sessions.search",
 	"session.transcript",
 	"file.list",
 	"file.read",
@@ -165,7 +167,10 @@ var readCallMethodList = []string{
 	"git.status",
 	"git.diff",
 	"git.log",
+	"delivery.gate_status",
+	"delivery.commit_exists",
 	"worktree.status",
+	"worktree.read_tracked",
 	"node.info",
 	"node.doctor",
 	"proc.list",
@@ -176,7 +181,7 @@ var readCallMethodList = []string{
 }
 
 // IsReadCallMethod reports whether a node RPC method is a side-effect-free read that is safe to
-// route over devices.read_call with end-to-end cancellation propagation (#18578 PR-3).
+// route over devices.read_call with end-to-end cancellation propagation (#18578).
 func IsReadCallMethod(method string) bool {
 	for _, m := range readCallMethodList {
 		if m == method {
@@ -278,6 +283,9 @@ type Config struct {
 	// Endpoints are the hub's https addresses and MeshHubs how many hubs its mesh has: what Persona Link is told.
 	Endpoints []LinkEndpoint `json:"endpoints,omitempty"`
 	MeshHubs  int            `json:"mesh_hubs,omitempty"`
+	// LinkVia are the entry hubs Persona Link may tunnel through to this hub (link.Message.Via): empty when there are
+	// none now, nil from a hub that predates them, which the manager then leaves out of what it tells the links.
+	LinkVia *[]linkwire.Entry `json:"link_via,omitempty"`
 	// WebURL is where people open the web app: hub.json's public_url when it is https, its sub-path included (no
 	// trailing slash); "" without one. Persona Link's "Needs you" summary carries it (link.Attention.WebURL).
 	WebURL string `json:"web_url,omitempty"`
@@ -293,7 +301,9 @@ type Config struct {
 	NodePackagesProxy string             `json:"node_packages_proxy,omitempty"`
 	DevelopmentTarget *DevelopmentTarget `json:"development_target,omitempty"`
 	PublishedTarget   *DevelopmentTarget `json:"published_target,omitempty"`
-	DevelopmentHold   bool               `json:"development_hold,omitempty"`
+	// ManagerFromGeneration asks independent Managers to follow a verified package for this Hub build.
+	ManagerFromGeneration int64 `json:"manager_from_generation,omitempty"`
+	DevelopmentHold       bool  `json:"development_hold,omitempty"`
 	// LinkPingMS / LinkPingTimeoutMS: the heartbeats of the links and streams, hub.json's link section (0: the
 	// protocol's, link.PingEvery / PingTimeout; tests shorten them). The manager tells Persona Link them too.
 	LinkPingMS        int `json:"link_ping_ms,omitempty"`
@@ -432,12 +442,15 @@ type NodeEvent struct {
 
 // NodeCall is devices.call's and devices.request's params.
 type NodeCall struct {
-	Caller     *Caller         `json:"caller,omitempty"`
-	Submission *Submission     `json:"submission,omitempty"`
-	Authority  *ShareAuthority `json:"share_authority,omitempty"`
-	MachineID  string          `json:"machine_id"`
-	Method     string          `json:"method"`
-	Params     json.RawMessage `json:"params,omitempty"`
+	Caller              *Caller           `json:"caller,omitempty"`
+	Submission          *Submission       `json:"submission,omitempty"`
+	Authority           *ShareAuthority   `json:"share_authority,omitempty"`
+	ShareMode           ShareCreationMode `json:"share_mode,omitempty"`
+	LegacyTodoStart     bool              `json:"legacy_todo_start,omitempty"`
+	AllowTodoCreationID bool              `json:"allow_todo_creation_id,omitempty"`
+	MachineID           string            `json:"machine_id"`
+	Method              string            `json:"method"`
+	Params              json.RawMessage   `json:"params,omitempty"`
 	// StreamVersion is an offer for port.dial. The manager passes it into the node's params.
 	StreamVersion int `json:"stream_version,omitempty"`
 	// TimeoutMS bounds the call on the manager's side too, a little before the caller gives up: the manager's
@@ -574,6 +587,8 @@ var Routes = []string{
 	"DELETE /api/v1/sessions/{mid}/{sid}/held/{msg}",
 	"GET /api/v1/machines/{mid}/codex/{sid}/takeover",
 	"POST /api/v1/machines/{mid}/codex/{sid}/takeover",
+	"GET /api/v1/machines/{mid}/claude/{sid}/takeover",
+	"POST /api/v1/machines/{mid}/claude/{sid}/takeover",
 	"POST /api/v1/machines/{mid}/reconnect",
 	"PUT /api/v1/machines/{mid}/engine",
 	"GET /api/v1/machines/{mid}/herdr",
@@ -602,12 +617,23 @@ var Routes = []string{
 	"POST /api/v1/machines/{mid}/storage/trash/undo",
 	"POST /api/v1/machines/{mid}/storage/trash/purge",
 	"GET /api/v1/machines/{mid}/claude-dirs",
+	"GET /api/v1/machines/{mid}/agy-profiles",
+	"POST /api/v1/machines/{mid}/agy-profiles",
+	"PATCH /api/v1/machines/{mid}/agy-profiles",
+	"DELETE /api/v1/machines/{mid}/agy-profiles",
 	"PUT /api/v1/machines/{mid}/claude-dirs/blocked",
+	// Blocked Codex home folders (#24650, internal/devices codexdirs.go).
+	"GET /api/v1/machines/{mid}/codex-dirs",
+	"PUT /api/v1/machines/{mid}/codex-dirs/blocked",
 	// Hidden Agent folders, beside the blocked Claude config folders (internal/devices agentdirs.go).
 	"GET /api/v1/machines/{mid}/agent-dirs/hidden",
 	"PUT /api/v1/machines/{mid}/agent-dirs/hidden",
 	"GET /api/v1/machines/{mid}/claude-live-replies",
 	"PUT /api/v1/machines/{mid}/claude-live-replies",
+	// The per-machine live replies switch for every engine it covers (#26900, internal/devices live_replies.go): the
+	// old claude-live-replies route above stays as it was.
+	"GET /api/v1/machines/{mid}/live-replies",
+	"PUT /api/v1/machines/{mid}/live-replies",
 	// Sharing the machine's clipboard with the phone (#3064, internal/devices clipboard.go).
 	"GET /api/v1/machines/{mid}/clipboard",
 	"PUT /api/v1/machines/{mid}/clipboard",
@@ -644,6 +670,7 @@ var MetricsRoutes = []string{
 	"GET /api/v1/usage/days",
 	"GET /api/v1/usage/day", // one day by machine and by model (usage_day.go)
 	"GET /api/v1/usage/hours",
+	"GET /api/v1/usage/directions",
 	"GET /api/v1/usage/projects",
 	"GET /api/v1/usage/projects/detail",
 }
@@ -662,6 +689,23 @@ var UsageRoutes = []string{
 	UsageDetailsRoute,
 	UsageRefreshRoute,
 }
+
+// ContentSearchRoute is GET /api/v1/sessions/content-search: ask the manager the request names, else the default,
+// to search the content of the Agent sessions its own computers carry (#757 step 2 PR D, internal/devices
+// content_search.go, docs/plans/plan-session-search.md). It fans sessions.search out to its computers and merges
+// their already-redacted snippets, exactly as UsageRoutes merges usage.windows; asking more than one manager at
+// once is PR D2's.
+const ContentSearchRoute = "GET /api/v1/sessions/content-search"
+
+// ContentSearchRoutes is the one content-search route, kept as its own slice (like UsageRoutes) so the hub's
+// architecture guard (architecture_guard_test.go) can range it as a relayed table.
+var ContentSearchRoutes = []string{ContentSearchRoute}
+
+// ContentSearchCapability: the manager answers GET /api/v1/sessions/content-search (#757 step 2 PR D). Announced in
+// manager.hello; GET /api/v1/managers lists it per manager as sessions_content_search, so an app can tell whether a
+// given manager (named, or the default) carries it before asking — a manager from before it answers the route 404,
+// which the apps take the same way.
+const ContentSearchCapability = "sessions_content_search"
 
 // AdminUsageRoutes are the admin UI's usage sources page (internal/devices admin_usage.go): the hub relays them from
 // its admin routes only (a signed-in admin session, assistantwire.AdminHeader), never from the apps' API.
@@ -688,3 +732,7 @@ const (
 	// is a HeldAnswer. Nothing was written to the node.
 	CodeHeld = "held"
 )
+
+// RefusalOtherManager is the "reason" in the data of a CodeNoDevice refusal of a machine the hub knows another manager
+// owns (not one it only assumes is the carrier's): asking again changes nothing until the machine changes hands.
+const RefusalOtherManager = "another_managers_machine"

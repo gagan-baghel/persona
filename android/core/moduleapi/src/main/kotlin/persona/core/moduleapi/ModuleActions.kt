@@ -3,6 +3,7 @@ package persona.core.moduleapi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
+import persona.core.contracts.SessionKey
 
 /**
  * What an action in [MenuSlot.ComposerActions], [MenuSlot.SessionActions] or [MenuSlot.MessageActions] is about: the
@@ -19,7 +20,7 @@ data class ModuleActionTarget(
 
 /**
  * The active modules' actions for a slot, as the shell serves them to the surfaces that have one (the composer's ⊕ menu,
- * a conversation's ⋯ menu, a message's menu) through [LocalModuleActions]. A surface asks only while its menu is open.
+ * a conversation's ⋯ menu, a message's menu) through [ConversationMenuSlots].
  */
 interface ModuleActions {
     @Composable
@@ -34,8 +35,57 @@ interface ModuleActions {
     }
 }
 
-/** The shell's [ModuleActions]; [ModuleActions.None] where no shell provides one. */
-val LocalModuleActions = staticCompositionLocalOf { ModuleActions.None }
+/** Only the shell pairs each conversation menu with its target. Modules supply actions through [ModuleActions]. */
+object ConversationMenuSlots {
+    private val LocalModuleActions = staticCompositionLocalOf { ModuleActions.None }
+
+    fun provide(actions: ModuleActions) = LocalModuleActions provides actions
+
+    @Composable
+    fun sessionActions(key: SessionKey?): List<ModuleMenuAction> {
+        return LocalModuleActions.current.actions(MenuSlot.SessionActions, ModuleActionTarget(key?.machineId, key?.sessionId))
+    }
+
+    @Composable
+    fun composerActions(key: SessionKey): List<ModuleMenuAction> {
+        return LocalModuleActions.current.actions(MenuSlot.ComposerActions, ModuleActionTarget(key.machineId, key.sessionId))
+    }
+
+    @Composable
+    fun messageActions(id: String, text: String): List<ModuleMenuAction> {
+        if (text.isBlank()) return emptyList()
+        return LocalModuleActions.current.actions(MenuSlot.MessageActions, ModuleActionTarget(messageId = id, text = text))
+    }
+}
+
+/**
+ * The active modules' contributions to a new-conversation composer trailing slot, served through
+ * [LocalStarterComposerSlot]. Returns empty outside the shell or when no active module contributes.
+ */
+interface StarterComposerSlot {
+    @Composable
+    fun contributions(
+        canStart: Boolean,
+        assistantName: String,
+        startsMain: Boolean,
+        openConversation: suspend (wanted: () -> Boolean) -> persona.core.contracts.SessionKey?,
+    ): List<ComposerStarterContribution>
+
+    companion object {
+        val None: StarterComposerSlot = object : StarterComposerSlot {
+            @Composable
+            override fun contributions(
+                canStart: Boolean,
+                assistantName: String,
+                startsMain: Boolean,
+                openConversation: suspend (wanted: () -> Boolean) -> persona.core.contracts.SessionKey?,
+            ): List<ComposerStarterContribution> = emptyList()
+        }
+    }
+}
+
+/** The shell's [StarterComposerSlot]; [StarterComposerSlot.None] where no shell provides one. */
+val LocalStarterComposerSlot = staticCompositionLocalOf { StarterComposerSlot.None }
 
 /** The active modules' Settings pages ([PersonaModule.settingsPages]), as the shell serves them to Settings. */
 val LocalModuleSettingsPages = staticCompositionLocalOf { emptyList<ModuleSettingsPage>() }

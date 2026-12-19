@@ -9,7 +9,8 @@ struct APIErrorTests {
             (503, "kb_disabled", String(localized: "This assistant has turned off the knowledge base. Enable it in the assistant's configuration to use it.")),
             (503, "kb_unavailable", String(localized: "The knowledge base isn't ready yet. Try again shortly.")),
             (403, "kb_read_only", String(localized: "The knowledge base is read-only. Change the assistant's configuration before editing or syncing recordings.")),
-            (503, "assistant_offline", String(localized: "The assistant is offline or restarting. Try again shortly."))
+            (503, "assistant_offline", String(localized: "The assistant is offline or restarting. Try again shortly.")),
+            (503, "node_reconnecting", String(localized: "The connection to this computer just dropped and is reconnecting, so this request wasn't sent. Wait a few seconds and try again."))
         ] {
             let error = APIError(status: status, message: "Request failed: timeout", fields: ["code": code, "detail": "private diagnostic"], requestID: "request-1")
             #expect(error.errorDescription?.hasPrefix(text) == true)
@@ -88,6 +89,8 @@ struct APIErrorTests {
     @Test func serverErrorsNameTheRequest() {
         let e = APIError(status: 502, message: "node exited", requestID: "1a2b3c4d")
         #expect(e.errorDescription == "node exited（请求 1a2b3c4d）")
+        let blankReq = APIError(status: 502, message: "node exited", requestID: "   ")
+        #expect(blankReq.errorDescription == "node exited")
     }
 
     @Test func unknownInternalFailuresDoNotExposeExceptions() {

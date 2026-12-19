@@ -3,6 +3,7 @@ package devices
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"slices"
 	"strings"
@@ -719,6 +720,147 @@ func TestRouteEpochFencingAndSingleReroute(t *testing.T) {
 		l2, _ := d.SessionRouteLease("box", "c0de-ev")
 		if !strings.Contains(string(ev2.params), string(l2.Epoch)) || !strings.Contains(string(ev2.params), `"as-2"`) {
 			t.Fatalf("failover fence event = %s, want as-2 epoch %s", ev2.params, l2.Epoch)
+		}
+	})
+}
+
+type failingRoutePinStore struct {
+	*memStore
+	mu         sync.Mutex
+	settingErr error
+	putErr     error
+}
+
+func (s *failingRoutePinStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	s.mu.Lock()
+	err := s.settingErr
+	s.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	return s.memStore.Setting(ctx, key, out)
+}
+
+func (s *failingRoutePinStore) PutSetting(ctx context.Context, key string, v any) error {
+	s.mu.Lock()
+	err := s.putErr
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.memStore.PutSetting(ctx, key, v)
+}
+
+func TestSetSessionRoutePinStoreFailuresPreserveStateAndPins(t *testing.T) {
+	caps := []string{nodeproto.SessionRoutes, nodeproto.SessionRouteLeases, nodeproto.SessionRouteFencing}
+	r1 := proto.SessionRoute{Kind: proto.SessionRouteAppServer, ID: "as-1", Live: true, Loaded: true}
+	r2 := proto.SessionRoute{Kind: proto.SessionRouteAppServer, ID: "as-2", Live: true, Loaded: true}
+
+	t.Run("PutSetting failure leaves pins, leases, sessions, and node fences unchanged", func(t *testing.T) {
+		d, m, _, tn, _, _ := startRouteLeaseFixture(t, caps)
+		st := &failingRoutePinStore{memStore: newMemStore()}
+		d.opts.Store = st
+
+		pushSessions(t, m, makeMultiAppServerRow("s-save-fail", r1, r2))
+		// Drain the initial lease fence notification so only new fences appear below.
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-tn.eventCh:
+		case <-timer.C:
+			t.Fatal("timed out waiting for initial route fence event")
+		}
+
+		lBefore, ok := d.SessionRouteLease("box", "s-save-fail")
+		if !ok || lBefore.Holder != r1.Ref() {
+			t.Fatalf("initial lease = %+v (ok=%v), want holder as-1", lBefore, ok)
+		}
+
+		st.mu.Lock()
+		st.putErr = errors.New("store write failed")
+		st.mu.Unlock()
+
+		pin := r2.Ref()
+		if err := d.SetSessionRoutePin(context.Background(), "box", "s-save-fail", &pin); err == nil {
+			t.Fatal("SetSessionRoutePin succeeded despite PutSetting failure")
+		}
+
+		// Flush the RPC stream with a synchronous node call so any prematurely queued route.fence would arrive.
+		if _, err := d.Call(context.Background(), devicewire.NodeCall{
+			MachineID: "box",
+			Method:    "node.doctor",
+		}); err != nil {
+			t.Fatalf("sync call failed: %v", err)
+		}
+
+		m.mu.Lock()
+		_, hasPin := m.routeLeases.pins["s-save-fail"]
+		m.mu.Unlock()
+		if hasPin {
+			t.Fatal("in-memory pin was retained after PutSetting failed")
+		}
+		lAfter, ok := d.SessionRouteLease("box", "s-save-fail")
+		if !ok || lAfter.Holder != lBefore.Holder || lAfter.Epoch != lBefore.Epoch || lAfter.Pinned != nil {
+			t.Fatalf("lease mutated despite PutSetting failure: got=%+v want=%+v", lAfter, lBefore)
+		}
+		row, _ := d.Session("box", "s-save-fail")
+		if rl := row.RouteLease(); rl == nil || rl.Holder != lBefore.Holder || rl.Pinned != nil {
+			t.Fatalf("session snapshot mutated despite PutSetting failure: got=%+v", rl)
+		}
+		select {
+		case ev := <-tn.eventCh:
+			t.Fatalf("unexpected node event emitted on failed pin save: %s %s", ev.event, ev.params)
+		default:
+		}
+	})
+
+	t.Run("transient Setting read failure does not wipe existing persisted pins", func(t *testing.T) {
+		d, m, _, _, _, _ := startRouteLeaseFixture(t, caps)
+		st := &failingRoutePinStore{memStore: newMemStore()}
+		d.opts.Store = st
+
+		existing := map[string]proto.SessionRouteRef{"s-existing": r1.Ref()}
+		if err := st.memStore.PutSetting(context.Background(), routePinsKey("box"), existing); err != nil {
+			t.Fatalf("seed pins: %v", err)
+		}
+		// Simulate a freshly restarted manager whose pins have not been loaded yet.
+		m.mu.Lock()
+		m.routeLeases.pins = nil
+		m.routeLeases.pinsLoaded = false
+		m.mu.Unlock()
+
+		st.mu.Lock()
+		st.settingErr = errors.New("transient store read failure")
+		st.mu.Unlock()
+
+		newPin := r2.Ref()
+		if err := d.SetSessionRoutePin(context.Background(), "box", "s-new", &newPin); err == nil {
+			t.Fatal("SetSessionRoutePin succeeded despite failed load of existing pins")
+		}
+
+		st.mu.Lock()
+		st.settingErr = nil
+		st.mu.Unlock()
+
+		var persisted map[string]proto.SessionRouteRef
+		ok, err := st.Setting(context.Background(), routePinsKey("box"), &persisted)
+		if err != nil || !ok {
+			t.Fatalf("read persisted pins: ok=%v err=%v", ok, err)
+		}
+		if got, exists := persisted["s-existing"]; !exists || got != r1.Ref() {
+			t.Fatalf("existing persisted pin was wiped on load failure: got=%+v", persisted)
+		}
+
+		// Once reads recover, setting s-new merges with s-existing instead of clobbering it.
+		if err := d.SetSessionRoutePin(context.Background(), "box", "s-new", &newPin); err != nil {
+			t.Fatalf("retry SetSessionRoutePin after recovery failed: %v", err)
+		}
+		persisted = nil
+		if _, err := st.Setting(context.Background(), routePinsKey("box"), &persisted); err != nil {
+			t.Fatalf("read merged pins: %v", err)
+		}
+		if persisted["s-existing"] != r1.Ref() || persisted["s-new"] != r2.Ref() {
+			t.Fatalf("merged persisted pins = %+v, want both s-existing and s-new", persisted)
 		}
 	})
 }

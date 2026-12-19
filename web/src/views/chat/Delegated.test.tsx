@@ -24,6 +24,7 @@ import { getState, noteReanswer } from "../../lib/store";
 import { t } from "../../i18n";
 import type { DelegatedAnswer } from "../../lib/delegate";
 import type { Interaction, Session } from "../../lib/types";
+import { when, whenExact } from "../../lib/format";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -233,6 +234,19 @@ describe("会话里看助手代答过的问题", () => {
     await click(button("发送新回答"));
     expect(request).toHaveBeenLastCalledWith("/interactions/ix1/reanswer", { method: "POST", json: { answers: { [Q]: "lib/pq" } } });
     expect(host.textContent).toContain("你已修改回答");
+  });
+
+  it("每行的时间按统一时间规则，精确时间留给悬停和读屏", async () => {
+    request.mockResolvedValue(history);
+    await render();
+    await flush();
+    const time = host.querySelector<HTMLTimeElement>("[data-delegated-row] time");
+    // <When>：看得见的是相对时间或日期，title 和读屏文字是精确时间（lib/format.ts whenExact）
+    expect(time).toBeTruthy();
+    expect(time!.dateTime).toBe(new Date("2026-11-07T10:01:00Z").toISOString());
+    expect(time!.title).toBe(whenExact("2026-11-07T10:01:00Z"));
+    expect(time!.querySelector(".sr-only")?.textContent).toBe(time!.title);
+    expect(time!.textContent).toContain(when("2026-11-07T10:01:00Z"));
   });
 
   it("读不到：说为什么，可以重试", async () => {

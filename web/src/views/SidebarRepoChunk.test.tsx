@@ -10,7 +10,7 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 });
-vi.mock("../lib/error-reports", () => ({
+vi.mock("../lib/error-hook", () => ({
   reportBoundary: (_error: unknown, boundary: string, chunk: boolean) => void reports.list.push({ boundary, chunk }),
 }));
 vi.mock("./PageBoundary", async (load) => {
@@ -25,7 +25,7 @@ vi.mock("./PageBoundary", async (load) => {
 import { refresh, reset } from "../lib/store";
 import { setToken } from "../lib/api";
 import { t } from "../i18n";
-import { setAgentReposLoaderForTest, Sidebar } from "./Sidebar";
+import { setAgentReposLoaderForTest, Sidebar } from "./shell/navigation/Sidebar";
 
 let host: HTMLDivElement, root: Root;
 const flush = async () => {

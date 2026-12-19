@@ -392,6 +392,10 @@ func codexSandboxModeReason(argv, env []string, home string, configPaths ...stri
 			k, v, _ := strings.Cut(kv, "=")
 			k = strings.TrimSpace(k)
 			switch {
+			case k == "default_permissions" && tomlWord(v) == codexReadOnlyNetworkProfile:
+				if mode == "" {
+					mode = "read-only"
+				}
 			case k == "sandbox_mode":
 				override = tomlWord(v)
 			case k == "profile":

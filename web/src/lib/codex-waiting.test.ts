@@ -30,4 +30,14 @@ describe("a waiting Codex's row", () => {
     expect(waitsForFirstMessage(s({}))).toBe(false);
     expect(rowLine(waiting)?.text).toBe("等待首条消息");
   });
+
+  it("is only a Codex row: an assistant conversation or another Agent awaiting its first message is not one", () => {
+    // a prepared assistant segment (after a compaction or a model switch) is listed awaiting its first message
+    const assistant = s({ session_id: "a1", agent: undefined, assistant: true, awaiting_first_message: true });
+    expect(waitsForFirstMessage(assistant)).toBe(false);
+    expect(waitsForFirstMessage({ ...assistant, agent: "codex" })).toBe(false);
+    expect(waitsForFirstMessage(s({ agent: "claude", awaiting_first_message: true }))).toBe(false);
+    expect(rowLine({ ...assistant, last_text: "Done" })?.text).not.toBe("等待首条消息");
+    expect(waitsForFirstMessage(undefined)).toBe(false);
+  });
 });

@@ -2,8 +2,10 @@ package kb
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,7 +101,7 @@ func TestSummarizeRecordingsPausedDoesNotCount(t *testing.T) {
 func untaggedItems(t *testing.T, e *Engine, n int) {
 	t.Helper()
 	for i := range n {
-		if err := e.Store.PutItem(&Item{Kind: KindDoc, ID: fmt.Sprintf("d%03d", i), Title: fmt.Sprintf("示例文档 %d", i)}); err != nil {
+		if err := e.Store.PutItem(&Item{Kind: KindDoc, Content: "Body", ID: fmt.Sprintf("d%03d", i), Title: fmt.Sprintf("示例文档 %d", i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -115,10 +117,42 @@ func untagged(e *Engine) int {
 	return n
 }
 
+// itemTagModel tags every item line present in the prompt when err is nil.
+type itemTagModel struct {
+	err   error
+	calls int
+}
+
+func (m *itemTagModel) JSONMax(_ context.Context, _, user string, _ int, out any) error {
+	m.calls++
+	if m.err != nil {
+		return m.err
+	}
+	var items []map[string]any
+	for _, line := range strings.Split(user, "\n") {
+		key, _, ok := strings.Cut(line, " | ")
+		if !ok || !strings.Contains(key, "/") {
+			continue
+		}
+		items = append(items, map[string]any{
+			"id":         strings.TrimSpace(key),
+			"importance": "P2",
+			"relevance":  50,
+			"tags":       []string{"doc"},
+			"note":       "tagged",
+		})
+	}
+	raw, err := json.Marshal(map[string]any{"items": items})
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
+}
+
 // At most max calls a run; the rest are left (more) for the next run, which goes on with them.
 func TestTagItemsStopsAtMax(t *testing.T) {
 	ctx := context.Background()
-	m := &failingModel{}
+	m := &itemTagModel{}
 	e := testEngine(t, m)
 	untaggedItems(t, e, 100)
 	more, err := e.TagItems(ctx, 2)
@@ -135,7 +169,7 @@ func TestTagItemsStopsAtMax(t *testing.T) {
 // wait over, they are tagged.
 func TestTagItemsBackOffPerBatch(t *testing.T) {
 	ctx := context.Background()
-	m := &failingModel{err: errors.New("ai: no JSON object in reply")}
+	m := &itemTagModel{err: errors.New("ai: no JSON object in reply")}
 	e := testEngine(t, m)
 	untaggedItems(t, e, 50) // two batches
 	more, err := e.TagItems(ctx, 3)

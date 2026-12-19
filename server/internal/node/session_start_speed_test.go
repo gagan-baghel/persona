@@ -52,7 +52,7 @@ func TestSessionStartSpeedRefusalsPrecedeStartup(t *testing.T) {
 				t.Errorf("refusal = %q (%v), want %q", code, err, tc.want)
 			}
 			n.mu.Lock()
-			processes := len(n.procs)
+			processes := n.processes.Count()
 			n.mu.Unlock()
 			if processes != 0 {
 				t.Errorf("refused start spawned %d processes", processes)
@@ -120,6 +120,7 @@ func startSpeedSettingsPath(t *testing.T, command string) string {
 // rewrite Persona's reusable settings, user-global defaults, or the command and
 // settings herdr stores for an automatic resume.
 func TestClaudeFastSpeedIsEffectiveStartOnlySettings(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, home := herdrNode(t)
 	if err := n.writeClaudeConfig(); err != nil {
 		t.Fatal(err)
@@ -225,6 +226,7 @@ func startSpeedFunction(t *testing.T, name, invocation string) {
 // enabled there is no base settings path to merge, so fast mode must refuse
 // rather than discard the function's credentials and model.
 func TestClaudeFastSpeedRefusesHiddenFunctionSettings(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, home := herdrNode(t)
 	n.claudeV.set("99.0.0")
 	t.Setenv("HOME", home)
@@ -324,4 +326,39 @@ func TestClaudeFastSpeedFunctionWithoutZsh(t *testing.T) {
 			t.Fatalf("error = %v, want errProbeUnseen", err)
 		}
 	})
+}
+
+func TestSessionStartSpeedRefusesCursorACPBeforeDispatch(t *testing.T) {
+	n, workDir := setupCursorACPQueueTest(t, "55555555-6666-4777-8888-999999999999")
+	for _, tc := range []struct {
+		name   string
+		params map[string]any
+	}{
+		{
+			name:   "fast speed",
+			params: map[string]any{"cwd": workDir, "launcher": cursorAgent, "prompt": "hello", "speed": "fast"},
+		},
+		{
+			name:   "ultrafast speed via agent_type",
+			params: map[string]any{"cwd": workDir, "launcher": "my-cursor", "agent_type": cursorAgent, "prompt": "hello", "speed": "ultrafast"},
+		},
+		{
+			name:   "service_tier priority",
+			params: map[string]any{"cwd": workDir, "launcher": cursorAgent, "prompt": "hello", "service_tier": "priority"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := request(t, n, "session.start", tc.params)
+			if code := rpcCode(err); code != "agent_speed_unsupported" {
+				t.Errorf("refusal = %q (%v), want agent_speed_unsupported", code, err)
+			}
+		})
+	}
+	res, err := request(t, n, "sessions.list", nil)
+	if err != nil {
+		t.Fatalf("sessions.list failed: %v", err)
+	}
+	if list, _ := res["sessions"].([]any); len(list) != 0 {
+		t.Errorf("refused cursor starts created %d sessions", len(list))
+	}
 }

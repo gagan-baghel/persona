@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Persona
 import PersonaWire
@@ -85,6 +86,24 @@ struct AssistantSwitcherTests {
         #expect(try line("m-4") == "安装中 · 码已过期")
         let nowhere = HubManager(id: "x", name: "x", online: true)
         #expect(AssistantSwitcherText.line(nowhere, now: Self.start) == "在线", "no host reported: just online")
+    }
+
+    @Test func theDefaultRowDrawsTheSameFaceAsTheHeader() throws {
+        let model = AppModel(stateFolder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let manager = HubManager(id: "example", name: "Example", online: true)
+        let size = Theme.Size.wellL * Theme.sizeScale(.large)
+        let face = PersonaAvatar(size: size)
+            .overlay(alignment: .bottomTrailing) { AssistantStateDot(tone: .online, ring: Theme.card) }
+        func image(_ view: some View) throws -> Data {
+            let renderer = ImageRenderer(content: view.environment(model).environment(\.dynamicTypeSize, .large))
+            renderer.scale = 2
+            return try #require(renderer.uiImage?.pngData())
+        }
+
+        let defaultRow = AssistantRosterAvatar(manager: manager, defaultID: manager.id, now: Self.start)
+        let otherRow = AssistantRosterAvatar(manager: manager, defaultID: "other", now: Self.start)
+        #expect(try image(defaultRow) == image(face))
+        #expect(try image(otherRow) != image(face))
     }
 
     /// VoiceOver hears what a row and the header show: how much waits beside another assistant, nothing beside the

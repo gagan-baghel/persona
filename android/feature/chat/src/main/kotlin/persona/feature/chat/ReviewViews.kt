@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -12,11 +14,15 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -25,18 +31,25 @@ import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
+import persona.core.contracts.AcceptanceRecheck
 import persona.core.contracts.FeedItem
 import persona.core.contracts.Todo
 import persona.core.contracts.parseTime
+import persona.core.designsystem.JDivider
 import persona.core.designsystem.JIcon
 import persona.core.designsystem.JTag
+import persona.core.designsystem.JTextButton
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.ReadingContent
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.Tone
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
+import persona.core.domain.tasks.AutoReviewProjection
+import persona.core.domain.tasks.AutoReviewStatusKind
 import persona.core.domain.tasks.CheckMark
 import persona.core.domain.tasks.ReviewStage
+import persona.core.domain.tasks.autoReviewProjection
 import persona.core.domain.tasks.checkCount
 import persona.core.domain.tasks.checklist
 import persona.core.domain.tasks.latestReview
@@ -47,7 +60,7 @@ import persona.core.domain.tasks.reviewVerdictStage
 // and the todo page's header, the checklist on the todo page, a line in the conversation for each review.
 
 @Composable
-private fun ReviewStage.label(round: Int): String = when (this) {
+internal fun ReviewStage.label(round: Int): String = when (this) {
     ReviewStage.Ongoing -> stringResource(R.string.chat_review_ongoing)
     ReviewStage.Pending -> stringResource(R.string.chat_review_pending)
     ReviewStage.UserCheck -> stringResource(R.string.chat_review_user_check)
@@ -70,13 +83,83 @@ fun ReviewTag(todo: Todo, modifier: Modifier = Modifier) {
     val stage = todo.reviewStage ?: return
     val sup = todo.supervision ?: return
     val count = sup.checkCount()?.let { (met, all) -> " · $met/$all" }.orEmpty()
-    JTag(stage.label(sup.round) + count, stage.tone, modifier.testTag("review-tag"))
+    val label = if (stage == ReviewStage.UserCheck && sup.acceptanceRecheck != null) {
+        stringResource(R.string.chat_review_recheck_waiting)
+    } else {
+        stage.label(sup.round)
+    }
+    JTag(label + count, stage.tone, modifier.testTag("review-tag"))
 }
 
-/** The task's criteria, each as its latest review found it, and what the supervisor said last; nothing when not supervised. */
+@Composable
+internal fun acceptanceRecheckHeadline(recheck: AcceptanceRecheck): String {
+    val reason = when (recheck.reason) {
+        "repository" -> stringResource(R.string.chat_review_recheck_reason_repository)
+        "links" -> stringResource(R.string.chat_review_recheck_reason_links)
+        "completion" -> stringResource(R.string.chat_review_recheck_reason_completion)
+        else -> stringResource(R.string.chat_review_recheck_reason_delivery)
+    }
+    return stringResource(R.string.chat_review_recheck_returned, reason)
+}
+
+/** Inline supervisor recheck status shown on To Verify cards and Task Detail checklists. */
+@Composable
+internal fun AcceptanceRecheckStatus(
+    recheck: AcceptanceRecheck?,
+    todoId: String,
+    modifier: Modifier = Modifier,
+) {
+    val palette = PersonaTheme.palette
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(PersonaTheme.shapes.controlShape)
+            .background(palette.sunken)
+            .padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.s)
+            .testTag("acceptance-recheck-$todoId"),
+        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+        verticalAlignment = Alignment.Top,
+    ) {
+        JIcon(
+            PersonaIcons.time,
+            decorative = true,
+            size = Tokens.Size.iconXS,
+            tint = palette.needsYou.dot,
+            modifier = Modifier.padding(top = Tokens.Space.xxs),
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
+            Text(
+                if (recheck != null) acceptanceRecheckHeadline(recheck) else stringResource(R.string.chat_review_recheck_loading),
+                style = PersonaTheme.type.caption,
+                color = palette.ink,
+            )
+            if (recheck != null) {
+                Text(
+                    stringResource(if (recheck.queued) R.string.chat_review_recheck_queued else R.string.chat_review_recheck_retrying),
+                    style = PersonaTheme.type.micro,
+                    color = palette.ink2,
+                )
+            }
+        }
+    }
+}
+
+/** The task's criteria, each as its latest review found it, its auto-review, and any active decision second opinion. */
 @Composable
 fun ReviewChecklist(todo: Todo, modifier: Modifier = Modifier) {
-    val sup = todo.supervision ?: return
+    val sup = todo.supervision
+    val activeAsk = todo.ask?.takeIf { it.outcome == "decide" && !todo.isDone && todo.cancelledAt == null }
+    if (sup == null && activeAsk == null) return
+    if (sup == null) {
+        DecisionSecondOpinionSection(
+            todoId = todo.id,
+            title = todo.title,
+            ask = activeAsk,
+            manager = todo.manager,
+            modifier = modifier,
+        )
+        return
+    }
     val list = sup.checklist()
     Column(modifier.fillMaxWidth().clip(PersonaTheme.shapes.controlShape).background(PersonaTheme.palette.sunken)
         .padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.s).testTag("review-checklist"),
@@ -84,8 +167,12 @@ fun ReviewChecklist(todo: Todo, modifier: Modifier = Modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
             Text(stringResource(R.string.chat_review_title), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 1)
             ReviewTag(todo, Modifier.weight(1f, fill = false))
+            AutoReviewRunningBadge(todo)
             if (sup.expectMinutes > 0) Text(stringResource(R.string.chat_review_expect, sup.expectMinutes), style = PersonaTheme.type.micro,
                 color = PersonaTheme.palette.ink3, maxLines = 1)
+        }
+        sup.acceptanceRecheck?.let { recheck ->
+            AcceptanceRecheckStatus(recheck = recheck, todoId = todo.id)
         }
         if (list.isEmpty()) Text(stringResource(R.string.chat_review_none), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink3)
         SelectionContainer {
@@ -113,7 +200,182 @@ fun ReviewChecklist(todo: Todo, modifier: Modifier = Modifier) {
                 }
             }
         }
+        val autoReview = sup.autoReviewProjection()
+        if (autoReview != null) {
+            JDivider()
+            AutoReviewCard(todo = todo, projection = autoReview)
+        }
+        if (activeAsk != null) {
+            DecisionSecondOpinionSection(
+                todoId = todo.id,
+                title = todo.title,
+                ask = activeAsk,
+                manager = todo.manager,
+            )
+        }
     }
+}
+
+/** Running indicator badge shown while a task's automatic independent review is executing. */
+@Composable
+fun AutoReviewRunningBadge(todo: Todo, modifier: Modifier = Modifier) {
+    if (todo.supervision?.isAutoReviewRunning != true) return
+    JTag(
+        text = stringResource(R.string.chat_auto_review_running),
+        tone = Tone.Caution,
+        modifier = modifier.testTag("auto-review-running-badge"),
+        animated = true,
+    )
+}
+
+/** Collapsible card showing automatic independent code review outcome, metrics, and Markdown findings/error. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AutoReviewCard(
+    todo: Todo,
+    modifier: Modifier = Modifier,
+    projection: AutoReviewProjection? = todo.supervision?.autoReviewProjection(),
+) {
+    val info = projection ?: return
+    val palette = PersonaTheme.palette
+    val type = PersonaTheme.type
+    val reviewId = todo.supervision?.autoReview?.id.orEmpty()
+    var expanded by rememberSaveable(todo.id, reviewId) { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(PersonaTheme.shapes.controlShape)
+            .background(palette.surface)
+            .padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.s)
+            .testTag("auto-review-card"),
+        verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+    ) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+            ) {
+                JIcon(PersonaIcons.pullRequest, decorative = true, size = Tokens.Space.m, tint = palette.ink2)
+                Text(
+                    text = stringResource(R.string.chat_auto_review_title),
+                    style = type.caption,
+                    color = palette.ink,
+                    maxLines = 1,
+                )
+            }
+            JTag(
+                text = autoReviewStatusLabel(info),
+                tone = autoReviewStatusTone(info.kind),
+                modifier = Modifier.testTag("auto-review-status"),
+                animated = info.isRunning,
+            )
+            if (info.dedupJoined) {
+                JTag(
+                    text = stringResource(R.string.chat_auto_review_dedup_joined),
+                    tone = Tone.Neutral,
+                    modifier = Modifier.testTag("auto-review-dedup"),
+                )
+            }
+        }
+
+        val metaParts = buildList {
+            info.reviewerLabel?.let(::add)
+            if (info.count > 0) {
+                add(pluralStringResource(R.plurals.chat_session_review_findings, info.count, info.count))
+            }
+            if (info.reworkRound > 0) {
+                add(stringResource(R.string.chat_auto_review_rework_round, info.reworkRound))
+            }
+            if (info.turns > 0 || info.toolCalls > 0) {
+                add(stringResource(R.string.chat_auto_review_usage, info.turns, info.toolCalls))
+            }
+        }
+        if (metaParts.isNotEmpty()) {
+            Text(
+                text = metaParts.joinToString(" · "),
+                style = type.micro,
+                color = palette.ink3,
+                modifier = Modifier.testTag("auto-review-meta"),
+            )
+        }
+
+        if (info.hasExpandableContent) {
+            JTextButton(
+                text = stringResource(if (expanded) R.string.chat_auto_review_hide else R.string.chat_auto_review_show),
+                onClick = { expanded = !expanded },
+                modifier = Modifier.testTag("auto-review-toggle"),
+            )
+            if (expanded) {
+                info.error?.let { err ->
+                    Text(
+                        text = err,
+                        style = type.caption,
+                        color = palette.danger.text,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(PersonaTheme.shapes.controlShape)
+                            .background(palette.danger.tint)
+                            .padding(horizontal = Tokens.Space.s, vertical = Tokens.Space.xs)
+                            .testTag("auto-review-error"),
+                    )
+                }
+                info.findings?.let { report ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(PersonaTheme.shapes.controlShape)
+                            .background(palette.sunken)
+                            .padding(horizontal = Tokens.Space.s, vertical = Tokens.Space.xs)
+                            .testTag("auto-review-findings"),
+                    ) {
+                        ReadingContent {
+                            ChatMarkdown(report, "auto-review/${todo.id}/$reviewId", type.callout)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun autoReviewStatusLabel(projection: AutoReviewProjection): String = when (projection.kind) {
+    AutoReviewStatusKind.Running -> stringResource(R.string.chat_auto_review_running)
+    AutoReviewStatusKind.Clean -> stringResource(R.string.chat_auto_review_clean)
+    AutoReviewStatusKind.Blocking -> if (projection.blocking > 0) {
+        pluralStringResource(R.plurals.chat_auto_review_blocking, projection.blocking, projection.blocking)
+    } else {
+        stringResource(R.string.chat_auto_review_blocking_generic)
+    }
+    AutoReviewStatusKind.ReworkCapReached -> stringResource(R.string.chat_auto_review_rework_cap)
+    AutoReviewStatusKind.TimedOut -> stringResource(R.string.chat_auto_review_timed_out)
+    AutoReviewStatusKind.BudgetExceeded -> stringResource(R.string.chat_auto_review_budget_exceeded)
+    AutoReviewStatusKind.PermissionBlocked -> stringResource(R.string.chat_auto_review_permission_blocked)
+    AutoReviewStatusKind.Unavailable -> stringResource(R.string.chat_auto_review_unavailable)
+    AutoReviewStatusKind.Skipped -> stringResource(R.string.chat_auto_review_skipped)
+    AutoReviewStatusKind.Failed -> stringResource(R.string.chat_auto_review_failed)
+    AutoReviewStatusKind.Cancelled -> stringResource(R.string.chat_auto_review_cancelled)
+    AutoReviewStatusKind.Unknown -> stringResource(R.string.chat_auto_review_unknown)
+}
+
+private fun autoReviewStatusTone(kind: AutoReviewStatusKind): Tone = when (kind) {
+    AutoReviewStatusKind.Blocking,
+    AutoReviewStatusKind.ReworkCapReached,
+    AutoReviewStatusKind.PermissionBlocked,
+    AutoReviewStatusKind.Failed -> Tone.Danger
+    AutoReviewStatusKind.Running,
+    AutoReviewStatusKind.TimedOut,
+    AutoReviewStatusKind.BudgetExceeded,
+    AutoReviewStatusKind.Unavailable -> Tone.Caution
+    AutoReviewStatusKind.Clean,
+    AutoReviewStatusKind.Skipped,
+    AutoReviewStatusKind.Cancelled,
+    AutoReviewStatusKind.Unknown -> Tone.Neutral
 }
 
 /**

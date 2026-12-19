@@ -630,8 +630,9 @@ describe("PasswordLogin default fallback compatibility", () => {
     expect(onDone).toHaveBeenCalledOnce();
 
     await act(async () => modeToggleButton()!.click());
-    await typeValue("persona://pair?url=https%3A%2F%2Fhub.example&token=jp_good");
+    await typeValue("persona://pair?url=https%3A%2F%2Fhub.example&alt=http%3A%2F%2Fhome.example%3A18660&token=jp_good&alt=https%3A%2F%2Fhome.example%3A18662");
     await submitForm();
+    expect(globals.api.mock.calls.map(([path]) => path)).toEqual(["/machines", "/auth/tokens"]);
     expect(globals.api).toHaveBeenCalledWith(
       "/machines",
       expect.objectContaining({ token: "jp_good", signal: expect.any(AbortSignal) }),

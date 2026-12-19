@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -50,7 +51,7 @@ type quietBook struct {
 }
 
 // noticeStates are the words for a state in the notice's "meanwhile it also…".
-var noticeStates = map[string]string{"done": "做完过一次", "needs": "等过用户", "interrupted": "被打断过", "failed": "没开起来过"}
+var noticeStates = map[string]string{"done": "做完过一次", "needs": "等过用户", "interrupted": "被打断过", "user_stopped": "stopped in the agent", "failed": "没开起来过"}
 
 // quietNotify tells the main conversation about quiet task t (a no-op for any other): state, and what it asks (needs)
 // or what its agent last said (text); files: what a done turn handed over, on the conversation's computer (task_files.go).
@@ -178,8 +179,8 @@ func (s *Service) sendQuietNotice(id string) {
 			retryWith = p.Tasks[i].RetryWith[0]
 		}
 	}
-	msg := relayMsg{From: id, FromTitle: "任务「" + n.todo.Title + "」", Tool: noticeTool, Text: renderNotice(n, reporting, retryWith), At: time.Now().UTC(), State: n.state,
-		Card: n.card}
+	msg := relayMsg{From: id, FromTitle: i18n.T(s.lang(ctx), "assistant-conversations.task_notice_source", i18n.Args{"title": n.todo.Title}),
+		Tool: noticeTool, Text: renderNotice(n, reporting, retryWith), At: time.Now().UTC(), State: n.state, Card: n.card}
 	if s.replaceQueuedNotice(to, msg) {
 		s.publish(ctx)
 		return
@@ -283,9 +284,9 @@ func (s *Service) replaceQueuedNotice(to string, msg relayMsg) bool {
 	}
 	q := b.st.Queue[to]
 	for i := range q {
-		// The first one may be going in right now (drainRelays takes it off once delivered): leave it.
-		if q[i].Tool == noticeTool && q[i].State != "" && q[i].From == msg.From && (i > 0 || !b.draining[to]) {
-			q[i] = msg.replacing(q[i], time.Now()) // it waited since then (relay_presence.go)
+		// An attempted notice may already be in the receiving conversation or its queue.
+		if q[i].Tool == noticeTool && q[i].State != "" && q[i].From == msg.From && q[i].TriedAt.IsZero() && (i > 0 || !b.draining[to]) {
+			q[i] = msg.replacing(q[i], time.Now()) // it waited since then (relay_drain.go)
 			s.saveRelayBestEffortLocked()
 			return true
 		}
@@ -342,10 +343,10 @@ func (s *Service) dropQueuedNeeds(todoID string) bool {
 // stays its origin; a calling lead or live assistant side conversation supervises its own work, otherwise main does.
 // Quiet controls notification behavior, never whether the work is tracked. The supervisor also gets a card when it differs
 // from the origin.
-func (s *Service) prepareAgentTask(ctx context.Context, conversation string, m Device, cwd, prompt string, tab any, origin briefRecord, distinct []TaskDistinctFrom) (Todo, string, bool) {
+func (s *Service) prepareAgentTask(ctx context.Context, conversation string, m Device, cwd, prompt string, tab any, origin briefRecord, distinct []TaskDistinctFrom, binding taskCardBody) (Todo, string, bool) {
 	supervisor := s.settings(ctx).Main
 	source := ""
-	if s.isLeader(ctx, conversation) || s.liveSideSupervisor(ctx, conversation) {
+	if s.supervisionRoleOf(ctx, conversation).IsLeader() || s.liveSideSupervisor(ctx, conversation) {
 		supervisor, source = conversation, "plan"
 	}
 	tabName, _ := tab.(string)
@@ -376,12 +377,12 @@ func (s *Service) prepareAgentTask(ctx context.Context, conversation string, m D
 			return Todo{}, "", false
 		}
 	}
-	if _, err := s.appendFeed(ctx, conversation, feedTask, todo.ID, nil); err != nil {
+	if _, err := s.appendFeed(ctx, conversation, feedTask, todo.ID, binding); err != nil {
 		s.logf("task %s: feed: %v", todo.ID, err)
 	}
 	told := startToldHere
 	if supervisor != "" && supervisor != conversation {
-		if _, err := s.appendFeed(ctx, supervisor, feedTask, todo.ID, nil); err != nil {
+		if _, err := s.appendFeed(ctx, supervisor, feedTask, todo.ID, binding); err != nil {
 			s.logf("task %s: main feed: %v", todo.ID, err)
 		}
 		told = startToldMain
@@ -390,6 +391,18 @@ func (s *Service) prepareAgentTask(ctx context.Context, conversation string, m D
 		todo = current
 	}
 	return todo, told, true
+}
+
+// prepareAgentTaskForStart reuses an explicitly associated to-do without replacing its ledger, supervisor or cards.
+func (s *Service) prepareAgentTaskForStart(ctx context.Context, conversation string, m Device, cwd, prompt string, tab any, origin briefRecord,
+	distinct []TaskDistinctFrom, binding taskCardBody, existing Todo) (Todo, string, bool) {
+	if existing.ID == "" {
+		return s.prepareAgentTask(ctx, conversation, m, cwd, prompt, tab, origin, distinct, binding)
+	}
+	if current, ok := s.todoNow(existing.ID); ok {
+		existing = current
+	}
+	return existing, "it is linked to the existing task " + existing.ID, true
 }
 
 // linkPreparedAgentTask attaches the node's answered session and its actual agent kind to the task made before its start.
@@ -448,13 +461,13 @@ func noticeAsk(ix proto.Interaction) string {
 	switch {
 	case len(ix.Questions) > 0:
 		for _, q := range ix.Questions {
-			fmt.Fprintf(&b, "- %s", clip(oneLine(q.Question), 300))
+			fmt.Fprintf(&b, "- %s", q.Question)
 			if len(q.Options) > 0 {
 				labels := make([]string, 0, len(q.Options))
 				for _, o := range q.Options {
 					labels = append(labels, o.Label)
 				}
-				fmt.Fprintf(&b, "（选项：%s）", clip(strings.Join(labels, " / "), 300))
+				fmt.Fprintf(&b, "（选项：%s）", strings.Join(labels, " / "))
 			}
 			b.WriteByte('\n')
 		}
@@ -466,7 +479,7 @@ func noticeAsk(ix proto.Interaction) string {
 	case ix.Kind == proto.IxPlan:
 		b.WriteString("批准它的计划：\n" + clipMarkdown(ix.Plan, 1200))
 	default:
-		b.WriteString(interactionQuestion(i18n.Default, ix)) // for the model: Chinese as the rest of the notice
+		b.WriteString(cardanswer.Question(i18n.Default, ix)) // for the model: Chinese as the rest of the notice
 		if ix.Reason != "" {
 			b.WriteString("（" + clip(oneLine(ix.Reason), 200) + "）")
 		}

@@ -2,6 +2,7 @@
 // The hub reports it on the session; task cards, agent rows and the chat say when it resumes
 // instead of calling the turn interrupted. An older hub that does not send the fields is not one of these.
 import { formatDate, t } from "../i18n";
+import { agyQuotaLimit } from "./api-errors";
 import type { Session } from "./types";
 
 /** How long past its reset a usage-limit wait still counts (the hub's limitResumeGrace). */
@@ -59,4 +60,14 @@ export function usageLimitLabel(s?: Session, now = Date.now()): string | undefin
   const goesOn = usageLimitContinues(s);
   if (!time) return t(goesOn ? "lib-usage-limit.resumes_later" : "lib-usage-limit.short");
   return t(goesOn ? "lib-usage-limit.resumes" : "lib-usage-limit.resets", { time });
+}
+
+/** The usage-limit line for an Antigravity quota refusal in the transcript (#26984), said at `at`: when it resets, from
+ *  its "Resets in …"; just the limit when it gives no reset or `at` is unknown. Undefined for any other error text. */
+export function quotaLimitLabel(text?: string, at?: string, now = Date.now()): string | undefined {
+  const quota = agyQuotaLimit(text);
+  if (!quota) return undefined;
+  const said = at ? Date.parse(at) : NaN;
+  if (quota.resetsInMs === undefined || !Number.isFinite(said)) return t("lib-usage-limit.short");
+  return t("lib-usage-limit.resets", { time: usageLimitClock(new Date(said + quota.resetsInMs).toISOString(), now) });
 }

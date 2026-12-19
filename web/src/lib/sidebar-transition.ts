@@ -1,5 +1,10 @@
 // Three-track wide-screen sidebar transition: width + cross-morph layers + synced Apple G2 bay contour.
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+// Where Web Animations run (not the macOS window chrome, whose bay contour is still drawn frame by frame), it moves the
+// way the side panels do (lib/sidebar-motion.ts, docs/web/web.md "Panel motion"): loaded off the first screen once the
+// pointer comes over the sidebar (preloadSidebarMotion), before any press of its fold button; until then, and for a
+// fold by keyboard right after the page loads, the frame-by-frame transition below runs.
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import type { Moving } from "./sidebar-motion";
 import { bezier } from "../ui/motion";
 import { prefersReducedMotion } from "../ui/stream/motion";
 import { PANEL_GAP, SIDEBAR_DEFAULT } from "./layout";
@@ -13,8 +18,8 @@ export interface MacContourDriver {
 }
 
 export const SIDEBAR_RAIL_WIDTH = 56;
-export const SIDEBAR_EXPAND_MS = 280;
-export const SIDEBAR_COLLAPSE_MS = 240;
+export const SIDEBAR_EXPAND_MS = 240;
+export const SIDEBAR_COLLAPSE_MS = 220;
 const SIDEBAR_EASE = bezier("cubic-bezier(0.22, 1, 0.36, 1)");
 const clamp01 = (v: number) => (v <= 0 ? 0 : v >= 1 ? 1 : v);
 
@@ -40,6 +45,7 @@ function clearStyles(
   if (column) {
     column.style.width = "";
     column.style.overflow = "";
+    column.style.zIndex = "";
   }
   if (mainEl) mainEl.style.removeProperty("--mac-header-inset");
   for (const el of [fullLayer, railLayer]) {
@@ -108,6 +114,12 @@ function paintFrame(
   return w;
 }
 
+let sidebarMotion: typeof import("./sidebar-motion") | undefined;
+/** Loads the sidebar's motion in transforms (the column's pointer-enter and focus, App.tsx). */
+export function preloadSidebarMotion() {
+  if (!sidebarMotion) void import("./sidebar-motion").then((m) => { sidebarMotion = m; }, () => {});
+}
+
 type TransitionState = {
   active: boolean;
   from: SidebarMode;
@@ -141,6 +153,11 @@ export function useSidebarTransition(opts: {
   const activeRun = useRef(false);
   const liveW = useRef(0);
   const raf = useRef(0);
+  // a motion in transforms (moveSidebar), where Web Animations run outside the macOS window chrome
+  const moving = useRef<Moving | null>(null);
+  useEffect(() => () => {
+    for (const a of [...(moving.current?.anims ?? []), ...(moving.current?.keep ?? [])]) a.cancel();
+  }, []);
 
   // Derive transition state during render so the outgoing layer stays mounted without a 1-frame unmount/remount.
   const canAnimate = !narrow && typeof requestAnimationFrame === "function" && !prefersReducedMotion();
@@ -176,6 +193,10 @@ export function useSidebarTransition(opts: {
     if (!state.active) {
       cancelAnimationFrame(raf.current);
       activeRun.current = false;
+      // what went is unmounted now: its held last frame can go; a motion left partway (narrowed past the breakpoint,
+      // reduced motion turned on, no layout) has its parts still moving too, which nothing could stop once let go
+      for (const a of [...(moving.current?.anims ?? []), ...(moving.current?.keep ?? [])]) a.cancel();
+      moving.current = null;
       clearIfDirty();
       return;
     }
@@ -196,6 +217,32 @@ export function useSidebarTransition(opts: {
     }
 
     cancelAnimationFrame(raf.current);
+    if (sidebarMotion && typeof column.animate === "function" && !envRef.current.macWindowed) {
+      // turned back from a fold drawn in frames (the window's chrome changed since): from the width its last frame drew
+      const fromW = activeRun.current && !moving.current ? liveW.current : targetWidth(state.from, column);
+      activeRun.current = true;
+      stylesDirty.current = true;
+      const gap = state.from === "hidden" || state.to === "hidden" ? PANEL_GAP : 0;
+      moving.current = sidebarMotion.moveSidebar({
+        from: state.from, to: state.to, full: expandedWidth(column), fromW, toW: targetWidth(state.to, column),
+        gap, railW: SIDEBAR_RAIL_WIDTH, shell, column, main: curMain ?? null, fullLayer: fullLayerRef.current, railLayer: railLayerRef.current,
+        prev: moving.current,
+      }, () => {
+        activeRun.current = false;
+        setState((cur) => (cur.active && cur.run === state.run
+          ? { active: false, from: cur.to, to: cur.to, leaving: null, run: cur.run }
+          : cur));
+      });
+      return;
+    }
+    // frames from here on (the window's chrome changed since a motion in transforms started): that motion's animations
+    // would draw over them, and its end would clear the column's width under them. Only frames keep liveW, so they go on
+    // from the width that motion left the column at, not from a width no frame has drawn.
+    if (moving.current) {
+      for (const a of [...moving.current.anims, ...moving.current.keep]) a.cancel();
+      moving.current = null;
+      liveW.current = column.getBoundingClientRect().width;
+    }
     const fromW = activeRun.current ? liveW.current : targetWidth(state.from, column);
     const toW = targetWidth(state.to, column);
     liveW.current = fromW;

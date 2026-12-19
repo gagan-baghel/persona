@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoConversations, autoOrigin, externalFrom, externalOpening, externalOrigin, matchesOrigin, openerOf, originMarkLabel, parseOriginFilter, recentConversations, unlistedConversations } from "./conversation-origins";
+import { autoConversations, autoOrigin, buildTaskChatFallback, externalFrom, externalOpening, externalOrigin, matchesOrigin, needsTaskChatFallback, openerOf, originMarkLabel, parseOriginFilter, recentConversations, rowBelongsToAssistant, unlistedConversations } from "./conversation-origins";
 import type { Item, Session } from "./types";
 
 const conv = (id: string, extra: Partial<Session> = {}) => ({ machine_id: "hub", session_id: id, title: id, cwd: "", status: "idle", ...extra }) as Session;
@@ -154,6 +154,7 @@ describe("the sidebar's Recent (#4873, #5195)", () => {
       conv("old", { assistant: true, archived: true }), // the answer leaves archived ones out
       conv("gone", { assistant: true, deleted: true }),
       conv("health", { assistant: true, space: "health" }), // another space's
+      conv("aside", { assistant: true, origin: "aside", folded_as: "side", folded_under: "main" }), // a side chat: its parent's panel only
     ];
     const made = [
       conv("lark", { assistant: true, origin: "lark_agent" }), // an integration's POST /assistant/conversations
@@ -163,6 +164,60 @@ describe("the sidebar's Recent (#4873, #5195)", () => {
     expect(unlistedConversations(held, known)).toEqual([]);
     expect(unlistedConversations(held, [...known, ...made])).toEqual(["lark", "phone", "morning"]);
     expect(unlistedConversations({ conversations: [] }, [conv("first", { assistant: true })])).toEqual(["first"]);
+  });
+
+  it("checks listed conversations on the candidate's machine", () => {
+    const held = {
+      machine_id: "m1",
+      main: "main",
+      conversations: [conv("shared", { machine_id: "m4" }), conv("listed", { machine_id: "m1" })],
+    };
+    const rows = [
+      conv("shared", { machine_id: "m1", assistant: true }),
+      conv("listed", { machine_id: "m1", assistant: true }),
+      conv("remote", { machine_id: "m4", assistant: true }),
+    ];
+    expect(unlistedConversations(held, rows)).toEqual(["shared"]);
+  });
+
+  it("admits a same-manager conversation on another machine but keeps other managers isolated (#31841)", () => {
+    const held = { machine_id: "hub", manager: "assistant", main: "main", conversations: [] };
+    const rows = [
+      conv("spawned-mac", { machine_id: "mac", manager: "assistant", assistant: true, origin: "spawned" }),
+      conv("other-manager", { machine_id: "mac", manager: "m-2", assistant: true, origin: "spawned" }),
+      conv("unmarked", { machine_id: "mac", assistant: true, origin: "spawned" }),
+    ];
+    expect(unlistedConversations(held, rows)).toEqual(["spawned-mac"]);
+    // An older hub marks neither side: the machine rule still isolates the other computer.
+    expect(unlistedConversations({ machine_id: "hub", main: "main", conversations: [] }, rows)).toEqual([]);
+    // A manager on the answer but no manager on the row falls back to the machine rule.
+    expect(unlistedConversations({ machine_id: "hub", manager: "assistant", main: "main", conversations: [] },
+      [conv("spawned-hub", { machine_id: "hub", assistant: true, origin: "spawned" }), conv("spawned-mac2", { machine_id: "mac", assistant: true, origin: "spawned" })])).toEqual(["spawned-hub"]);
+  });
+
+  it("keeps manager isolation when the answer has an empty machine id but a manager (#31841 round 2)", () => {
+    // A secondary manager with no machine of its own answers machine_id: "" while carrying its manager.
+    const noHost = { machine_id: "", manager: "m-2" };
+    expect(rowBelongsToAssistant(noHost, conv("hub-assistant", { machine_id: "hub", manager: "assistant" }))).toBe(false);
+    expect(rowBelongsToAssistant(noHost, conv("mac-m2", { machine_id: "mac", manager: "m-2" }))).toBe(true);
+    // The empty machine id does not become a wildcard for the machine rule either.
+    expect(rowBelongsToAssistant(noHost, conv("empty", { machine_id: "", manager: "m-2" }))).toBe(true);
+    expect(unlistedConversations({ ...noHost, main: "main", conversations: [] }, [
+      conv("hub-assistant", { machine_id: "hub", manager: "assistant", assistant: true, origin: "spawned" }),
+      conv("mac-m2", { machine_id: "mac", manager: "m-2", assistant: true, origin: "spawned" }),
+    ])).toEqual(["mac-m2"]);
+    // Only a fixture that omits machine_id entirely and names no manager keeps the blanket fallback.
+    expect(rowBelongsToAssistant({}, conv("first"))).toBe(true);
+    expect(rowBelongsToAssistant({ manager: "m-2" }, conv("hub", { machine_id: "hub", manager: "assistant" }))).toBe(false);
+  });
+
+  it("does not request a refresh for internal agent rows", () => {
+    const rows = [
+      conv("introduced", { assistant: true, agent_introduced: true }),
+      conv("subagent", { assistant: true, is_subagent: true }),
+      conv("ordinary", { assistant: true }),
+    ];
+    expect(unlistedConversations({ conversations: [] }, rows)).toEqual(["ordinary"]);
   });
 });
 
@@ -174,5 +229,70 @@ describe("a row's origin mark (#5195)", () => {
     expect(originMarkLabel("other")).toBe("其他");
     expect(originMarkLabel("lark_agent")).toBe(externalFrom("lark_agent"));
     expect(originMarkLabel("extension")).toBe(externalFrom("extension"));
+  });
+});
+
+describe("scheduled-task origin fallback on older hubs without origin (#25038)", () => {
+  const fallback = buildTaskChatFallback(
+    [
+      { id: "t-morning", title: "Morning Briefing", run_session_id: "own-morning", last_session_id: "last-morning" },
+      { id: "t-long", title: "Weekly Engineering Digest Summary", run_session_id: "own-long" },
+      { id: "t-cont", title: "Continue Reminder", session_id: "user-continued", last_session_id: "user-continued" },
+    ],
+    [
+      { ref_id: "t-morning", session_id: "run-hist-1" },
+      { ref_id: "t-cont", session_id: "user-continued" },
+      { ref_id: "t-morning", session_id: "main" },
+    ],
+    "main",
+  );
+
+  it("marks task-owned chats via run_session_id, last_session_id, run history, and older hub titles when origin is absent", () => {
+    expect(autoOrigin(conv("own-morning"), undefined, fallback)).toBe("task");
+    expect(autoOrigin(conv("last-morning"), undefined, fallback)).toBe("task");
+    expect(autoOrigin(conv("run-hist-1"), undefined, fallback)).toBe("task");
+    // Older chat past the 200-run history matched by fixed hub title + mutual prefix for truncated titles.
+    expect(autoOrigin(conv("old-1", { title: "1101 | 定时 | Morning Briefing" }), undefined, fallback)).toBe("task"); // i18n-ignore
+    expect(autoOrigin(conv("old-2", { title: "1102 | 定时 | Weekly Engineering" }), undefined, fallback)).toBe("task"); // i18n-ignore
+    expect(autoOrigin(conv("old-3", { title: "1103 | 定时 | Morning Briefing follow-up" }), undefined, fallback)).toBe("task"); // i18n-ignore
+  });
+
+  it("never overrides explicit hub origins, main chat, continued user chats, or unrelated 定时 titles", () => {
+    // Explicit hub origin always wins over the fallback.
+    expect(autoOrigin(conv("own-morning", { origin: "user" }), undefined, fallback)).toBeUndefined();
+    expect(autoOrigin(conv("run-hist-1", { origin: "channel" }), undefined, fallback)).toBeUndefined();
+    expect(autoOrigin(conv("own-morning", { origin: "inbox" }), undefined, fallback)).toBe("inbox");
+    // Main chat and continued originating chats stay user-owned even when runs targeted them.
+    expect(autoOrigin(conv("main", { title: "1101 | 定时 | Morning Briefing" }), undefined, fallback)).toBeUndefined(); // i18n-ignore
+    expect(autoOrigin(conv("user-continued", { title: "1101 | 定时 | Continue Reminder" }), undefined, fallback)).toBeUndefined(); // i18n-ignore
+    // Scheduled kind alone is not enough because the model can classify user chats with that kind.
+    expect(autoOrigin(conv("user-1", { title: "1104 | 定时 | Unrelated topic" }), undefined, fallback)).toBeUndefined(); // i18n-ignore
+    expect(autoOrigin(conv("user-2", { title: "1104 | 探索 | Morning Briefing" }), undefined, fallback)).toBeUndefined(); // i18n-ignore
+  });
+
+  it("feeds matchesOrigin, autoConversations, and recentConversations consistently with iOS", () => {
+    const list = [
+      conv("main", { updated_at: "2026-12-01T10:05:00Z" }),
+      conv("own-morning", { updated_at: "2026-12-01T10:04:00Z" }),
+      conv("old-1", { title: "1101 | 定时 | Morning Briefing", updated_at: "2026-12-01T10:03:00Z" }), // i18n-ignore
+      conv("user-continued", { updated_at: "2026-12-01T10:02:00Z" }),
+      conv("plain", { updated_at: "2026-12-01T10:01:00Z" }),
+    ];
+    expect(matchesOrigin(list[1], "task", undefined, fallback)).toBe(true);
+    expect(matchesOrigin(list[1], "mine", undefined, fallback)).toBe(false);
+    expect(matchesOrigin(list[3], "mine", undefined, fallback)).toBe(true);
+    expect(autoConversations(list, "main", undefined, fallback).groups).toEqual([
+      { origin: "task", count: 2, working: 0, needsYou: 0 },
+    ]);
+    expect(recentConversations(list, "main", [], undefined, false, undefined, undefined, undefined, undefined, fallback).map((c) => c.session_id))
+      .toEqual(["user-continued", "plain"]);
+    expect(recentConversations(list, "main", [], undefined, true, undefined, undefined, undefined, undefined, fallback).map((c) => c.session_id))
+      .toEqual(["own-morning", "old-1", "user-continued", "plain"]);
+  });
+
+  it("detects whether a conversation list needs fallback reads", () => {
+    expect(needsTaskChatFallback([conv("main"), conv("bg"), conv("a", { origin: "user" }), conv("b", { origin: "task" })], "main", "bg")).toBe(false);
+    expect(needsTaskChatFallback([conv("main"), conv("side", { origin: "aside" })], "main", "bg")).toBe(false);
+    expect(needsTaskChatFallback([conv("main"), conv("unmarked")], "main", "bg")).toBe(true);
   });
 });

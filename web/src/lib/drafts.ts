@@ -30,6 +30,8 @@ export type CommentImagePicker = (target: string | (() => string | undefined), f
 /** What "Quote" holds above the input: the quoted words, who said them, when; for a task's card, which task. */
 export interface DraftQuote {
   text: string;
+  /** Internal link to the message the selection came from. */
+  source?: { url: string; label: string };
   from?: string;
   ts?: string;
   task?: QuotedTask;
@@ -69,8 +71,12 @@ export type DraftEvent =
   /** `edit`: it starts editing the last message (#4503); any other replace ends an edit. */
   | { type: "replace"; text: string; edit?: boolean }
   | { type: "append"; text: string }
+  /** Reveal and focus a folded composer when an edit restores attachments without text. */
+  | { type: "focus" }
   /** The words of a send that failed after its box moved on (another conversation, or closed): back in front. */
   | { type: "unsent"; text: string }
+  /** A link's prefilled text (lib/link-text.ts): it fills an empty box and goes under a draft, never over it. */
+  | { type: "link"; text: string }
   /** `edited`: the picture came out of the image editor; its source, edits and history, so the composer's tile opens
    *  it where the editor stopped (#4991). */
   | { type: "image"; image: DraftImage; edited?: EditedImage };
@@ -83,7 +89,7 @@ export function withQuote(draft: string, text: string): string {
 
 /** One quote's words as they go into the message (a task's first line, then the words). */
 function quoteBody(q: DraftQuote): string {
-  const words = q.text.trim();
+  const words = [q.source?.url.startsWith("/") ? `[${q.source.label.replace(/[\[\]]/g, "")}](${q.source.url})` : "", q.text.trim()].filter(Boolean).join("\n\n");
   return q.task ? [taskQuoteLine(q.task), words].filter(Boolean).join("\n\n") : words;
 }
 
@@ -179,6 +185,32 @@ export interface QuoteState {
 const EMPTY: QuoteState = { list: [], editing: null, fresh: false };
 const quoteStates = new Map<string, QuoteState>();
 const quoteListeners = new Set<() => void>();
+const MAX_MEMORY_QUOTE_KEYS = 50;
+const MAX_MEMORY_QUOTE_CHARS = 8_000_000;
+
+function quoteMemoryChars(st: QuoteState): number {
+  return st.list.reduce((sum, quote) => sum + quote.text.length +
+    (quote.images?.reduce((n, image) => n + image.data.length + image.name.length, 0) ?? 0), 0);
+}
+
+/** Drops unmounted quote states oldest first. Their text stays in localStorage, but base64 comment images do not. */
+export function trimQuoteMemory(
+  maxKeys = MAX_MEMORY_QUOTE_KEYS,
+  maxChars = MAX_MEMORY_QUOTE_CHARS,
+  protectedKey?: string,
+): string[] {
+  let total = 0;
+  for (const st of quoteStates.values()) total += quoteMemoryChars(st);
+  const evicted: string[] = [];
+  while (quoteStates.size > maxKeys || total > maxChars) {
+    const victim = [...quoteStates.keys()].find((key) => key !== protectedKey && !listeners.has(key));
+    if (!victim) break;
+    total -= quoteMemoryChars(quoteStates.get(victim)!);
+    quoteStates.delete(victim);
+    evicted.push(victim);
+  }
+  return evicted;
+}
 
 /** The composer's quotes (memory, filled from the stored ones the first time a key is asked for). */
 export function getQuotes(key: string): QuoteState {
@@ -187,14 +219,17 @@ export function getQuotes(key: string): QuoteState {
     const list = storedQuotes(key);
     st = list.length ? { list, editing: null, fresh: false } : EMPTY;
     quoteStates.set(key, st);
+    trimQuoteMemory(MAX_MEMORY_QUOTE_KEYS, MAX_MEMORY_QUOTE_CHARS, key);
   }
   return st;
 }
 
 function putQuotes(key: string, st: QuoteState) {
   if (conversationKeyDeleted(key)) st = EMPTY;
+  quoteStates.delete(key); // insertion order is the memory LRU
   quoteStates.set(key, st.list.length ? st : EMPTY);
   storeQuotes(key, st.list);
+  trimQuoteMemory(MAX_MEMORY_QUOTE_KEYS, MAX_MEMORY_QUOTE_CHARS, key);
   quoteListeners.forEach((l) => l());
 }
 
@@ -230,6 +265,19 @@ export function restoreQuotes(key: string, sent: readonly DraftQuote[]) {
   const st = getQuotes(key);
   const restored = sent.filter((q) => q.comment ? !st.list.some((x) => x.id === q.id) : !st.list.some((x) => !x.comment));
   putQuotes(key, { ...st, list: [...restored, ...st.list] });
+}
+
+export function moveQuotes(from: string, to: string) {
+  if (from === to || conversationKeyDeleted(to)) return;
+  const source = getQuotes(from);
+  if (!source.list.length) return;
+  const target = getQuotes(to);
+  const merged = [
+    ...source.list.filter((q) => q.comment ? !target.list.some((x) => x.id === q.id) : !target.list.some((x) => !x.comment)),
+    ...target.list,
+  ];
+  putQuotes(from, EMPTY);
+  putQuotes(to, { list: merged, editing: target.editing ?? source.editing, fresh: target.editing ? target.fresh : source.fresh });
 }
 
 export function setCommentImages(key: string, id: string, update: (images: readonly CommentImage[]) => readonly CommentImage[]) {
@@ -293,6 +341,8 @@ export function applyDraft(draft: string, e: DraftEvent): string {
       return withAppended(draft, e.text);
     case "unsent":
       return withUnsent(draft, e.text);
+    case "link":
+      return withLinkText(draft, e.text);
     default:
       return draft;
   }
@@ -303,8 +353,43 @@ export function replaceNeedsConfirm(draft: string, text: string): boolean {
   return draft.trim() !== "" && draft.trim() !== text.trim();
 }
 
+/** Whether a link's text leaves words already typed in place (it goes under them): something else is typed. */
+export function linkTextKeepsDraft(draft: string, text: string): boolean {
+  return replaceNeedsConfirm(draftText(draft), text);
+}
+
+/** A draft after a link's text: an empty box takes the text, a draft keeps its words with the text under them on its
+ *  own line, and the same words already typed stay as they are. */
+export function withLinkText(draft: string, text: string): string {
+  if (!draftText(draft).trim()) return text;
+  return linkTextKeepsDraft(draft, text) ? withAppended(draft, text) : draft;
+}
+
+/** Hands a link's text to a box: the box on screen applies it (and says when a draft stayed), else it goes into the
+ *  stored draft. True when it went into a stored draft that already had other words, for the caller to say so. */
+export function sendLinkText(key: string, text: string): boolean {
+  if (listeners.get(key)?.size) {
+    sendDraft(key, { type: "link", text });
+    return false;
+  }
+  const kept = linkTextKeepsDraft(storedValue(`draft:${key}`) ?? "", text);
+  return sendDraft(key, { type: "link", text }) && kept;
+}
+
 type Listener = (e: DraftEvent) => void;
 const listeners = new Map<string, Set<Listener>>();
+const storageListeners = new Map<string, Set<(text: string) => void>>();
+
+/** Listens for cross-tab localStorage changes to a conversation's stored draft. */
+export function onStoredDraftChange(key: string, l: (text: string) => void): () => void {
+  let set = storageListeners.get(key);
+  if (!set) storageListeners.set(key, (set = new Set()));
+  set.add(l);
+  return () => {
+    set.delete(l);
+    if (set.size === 0) storageListeners.delete(key);
+  };
+}
 
 // The sidebar's rows mark a conversation with something left unsent while its box is not on screen (#5568): they hear
 // of the words a box keeps (`draft:<key>`, read when the box mounts, written through storeDraft), of its quotes, and
@@ -339,8 +424,14 @@ export function draftListenerKeysForTests() {
   return listeners.size;
 }
 
+function hasDraftContent(raw: string): boolean {
+  if (!raw) return false;
+  const split = splitSkillDraft(raw);
+  return split.skills.length > 0 || readInlineDraft(split.text).some((part) => typeof part !== "string" || part.trim() !== "");
+}
+
 export function storeDraft(key: string, text: string) {
-  if (conversationKeyDeleted(key)) text = "";
+  if (conversationKeyDeleted(key) || !hasDraftContent(text)) text = "";
   const stored = `${DRAFT_PREFIX}${key}`;
   if (text) safeDraftWrite(stored, () => storeValue(stored, text));
   else safeDraftRemove(stored);
@@ -417,7 +508,8 @@ function enforceDraftBound(store: Storage, targetKey: string) {
   const targetId = storedConversationId(targetKey);
   const victims = ids.filter((id) => id !== targetId);
   // The target counts toward the bound even though it cannot be its own victim.
-  for (let i = 0; i < ids.length - MAX_STORED_DRAFTS; i++) dropConversation(store, victims[i]);
+  const drop = Math.min(ids.length - MAX_STORED_DRAFTS, victims.length);
+  for (let i = 0; i < drop; i++) dropConversation(store, victims[i]);
 }
 
 /** Write a draft or quote entry, evicting older unmounted conversations' entries and retrying when storage is full.
@@ -466,7 +558,7 @@ export function storedPageDraft(key: string): string {
 export function storePageDraft(key: string, text: string) {
   const stored = `draft:${key}`;
   // route through the quota-safe path so a full localStorage cannot throw inside the composer
-  if (text) safeDraftWrite(stored, () => storeValue(stored, text));
+  if (hasDraftContent(text)) safeDraftWrite(stored, () => storeValue(stored, text));
   else safeDraftRemove(stored);
 }
 
@@ -481,7 +573,7 @@ export function useLeftDraft(key: string | null): { text: string; quoted: boolea
   return { text, quoted };
 }
 
-/** Sends an event to the composer of `key`. False when none is mounted and it could not be kept (an image). */
+/** Sends an event to the composer of `key`. Images and focus requests need a mounted listener. */
 export function sendDraft(key: string, e: DraftEvent): boolean {
   if (conversationKeyDeleted(key)) return false;
   const ls = listeners.get(key);
@@ -489,7 +581,7 @@ export function sendDraft(key: string, e: DraftEvent): boolean {
     ls.forEach((l) => l(e));
     return true;
   }
-  if (e.type === "image") return false;
+  if (e.type === "image" || e.type === "focus") return false;
   if (e.type === "quote") {
     addQuote(key, { text: e.text, from: e.from, ts: e.ts, task: e.task }, false);
     return true;
@@ -508,3 +600,51 @@ onConversationDeleted((mid, sid) => {
   try { storeDraft(key, ""); } catch { /* Storage can be unavailable. */ }
   try { setQuotes(key, []); } catch { /* Its memory copy was already cleared. */ }
 });
+
+function syncStoredQuotes(id: string) {
+  const prev = quoteStates.get(id);
+  const list = storedQuotes(id);
+  if (!list.length) {
+    if (!prev?.list.length) return;
+    quoteStates.delete(id);
+    quoteListeners.forEach((l) => l());
+    return;
+  }
+  const prevImages = new Map((prev?.list ?? []).filter((q) => q.id && q.images?.length).map((q) => [q.id!, q.images!]));
+  const merged = list.map((q) => (q.id && prevImages.has(q.id) ? { ...q, images: prevImages.get(q.id) } : q));
+  const editing = prev?.editing && merged.some((q) => q.id === prev.editing) ? prev.editing : null;
+  quoteStates.set(id, { list: merged, editing, fresh: editing ? Boolean(prev?.fresh) : false });
+  quoteListeners.forEach((l) => l());
+}
+
+function readStoredDraftRaw(storedKey: string, eventValue: string | null): string {
+  if (eventValue === null) {
+    try {
+      return localStorage.getItem(storedKey) ?? "";
+    } catch {
+      return "";
+    }
+  }
+  return storedValue(storedKey) ?? "";
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (e) => {
+    if (e.key === null) {
+      quoteStates.clear();
+      quoteListeners.forEach((l) => l());
+      storageListeners.forEach((set) => set.forEach((l) => l("")));
+      tellRows();
+      return;
+    }
+    const key = canonicalStorageKey(e.key);
+    if (key.startsWith(DRAFT_PREFIX)) {
+      const id = key.slice(DRAFT_PREFIX.length);
+      const next = conversationKeyDeleted(id) ? "" : readStoredDraftRaw(key, e.newValue);
+      storageListeners.get(id)?.forEach((l) => l(next));
+      tellRows();
+    } else if (key.startsWith(QUOTE_PREFIX)) {
+      syncStoredQuotes(key.slice(QUOTE_PREFIX.length));
+    }
+  });
+}

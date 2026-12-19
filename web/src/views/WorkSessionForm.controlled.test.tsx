@@ -601,7 +601,10 @@ describe("WorkSessionForm controlled deps, view separation, and race guards", ()
         canStart={false}
         error="View error"
         prompt=""
-        attachments={[]}
+        attachments={[
+          { id: "pic", name: "shot.png", mime: "image/png", file: new File(["x"], "shot.png", { type: "image/png" }), url: "blob:shot" },
+          { id: "doc", name: "notes.txt", mime: "text/plain", file: new File(["x"], "notes.txt") },
+        ]}
         onClose={onClose}
         onStart={vi.fn()}
         onChooseDevice={vi.fn()}
@@ -619,6 +622,10 @@ describe("WorkSessionForm controlled deps, view separation, and race guards", ()
     ));
 
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("View error");
+    // a picture about to be sent opens full size, a file does not (#26878)
+    const opener = (name: string) => document.querySelector(`button[aria-label="${t("ui-viewableattachmenttray.open", { name })}"]`);
+    expect(opener("shot.png")).not.toBeNull();
+    expect(opener("notes.txt")).toBeNull();
     await act(async () => buttonByText(t("startingagent.retry"))!.click());
     expect(onRetry).toHaveBeenCalledTimes(1);
     await act(async () => buttonByText(t("machines.add"))!.click());

@@ -7,25 +7,22 @@ import (
 	"time"
 )
 
-// Advance preserves the external runner's hard locks: expired clients never imply a remote job was killed.
-func Advance(rows []Lease, capacity, external int, now time.Time) {
-	held := external
-	var token int64
-	for _, l := range rows {
-		if l.Token > token {
-			token = l.Token
-		}
-	}
-	Expire(rows, now)
+// Reserved reports a waiting session's exclusive, unclaimed slot. Only lanes reserve.
+func (l Lease) Reserved() bool { return l.State == "queued" && !l.ReservedAt.IsZero() }
+
+// Order counts occupied slots and orders the remaining local waiters for both
+// lane reservations and runner grants. Callers expire rows before admission.
+func Order(rows []Lease) (int, []int) {
+	held := 0
 	for i := range rows {
 		l := &rows[i]
-		if l.State == "granted" {
+		if l.State == "granted" || l.Reserved() {
 			held++
 		}
 	}
 	order := make([]int, 0)
 	for i := range rows {
-		if rows[i].State == "queued" && !rows[i].External {
+		if rows[i].State == "queued" && !rows[i].External && !rows[i].Reserved() {
 			order = append(order, i)
 		}
 	}
@@ -36,6 +33,21 @@ func Advance(rows []Lease, capacity, external int, now time.Time) {
 		}
 		return a.Seq < b.Seq
 	})
+
+	return held, order
+}
+
+// Advance preserves the external runner's hard locks: expired clients never imply a remote job was killed.
+func Advance(rows []Lease, capacity, external int, now time.Time) {
+	var token int64
+	for _, l := range rows {
+		if l.Token > token {
+			token = l.Token
+		}
+	}
+	Expire(rows, now)
+	held, order := Order(rows)
+	held += external
 	for _, i := range order {
 		if held >= capacity {
 			break
@@ -58,11 +70,29 @@ func Acquire(rows *[]Lease, in Request, now time.Time, id string, seq int64) (Re
 	if in.Holder.Machine == "" || in.Holder.Session == "" {
 		return Reply{}, errors.New("a verified session is required")
 	}
+	var cachedReplay *Lease
+	if in.ID != "" {
+		for i := range *rows {
+			l := &(*rows)[i]
+			if l.ID != in.ID {
+				continue
+			}
+			if l.Key != key {
+				return Reply{}, errors.New("request ID already belongs to another key")
+			}
+			if l.Holder.Owner() != in.Holder.Owner() {
+				return Reply{}, errors.New("request ID already used")
+			}
+			if l.State != "queued" && l.State != "granted" && !(l.State == "released" && CacheOK(l.Outcome, now)) {
+				return Reply{}, errors.New("request ID already used")
+			}
+			if l.State == "released" {
+				cachedReplay = l
+			}
+		}
+	}
 	for i := range *rows {
 		l := &(*rows)[i]
-		if in.ID != "" && l.ID == in.ID && l.Key != key {
-			return Reply{}, errors.New("request ID already belongs to another key")
-		}
 		if l.Key != key {
 			continue
 		}
@@ -77,6 +107,9 @@ func Acquire(rows *[]Lease, in Request, now time.Time, id string, seq int64) (Re
 		}
 	}
 	// A current run takes precedence over retained successful history for the same key.
+	if cachedReplay != nil {
+		return Reply{Status: "cached", Lease: cachedReplay}, nil
+	}
 	for i := len(*rows) - 1; i >= 0; i-- {
 		l := &(*rows)[i]
 		if l.Key == key && l.State == "released" && CacheOK(l.Outcome, now) {
@@ -104,8 +137,9 @@ func Acquire(rows *[]Lease, in Request, now time.Time, id string, seq int64) (Re
 	}
 	l := Lease{Priority: in.Priority, ID: id, Seq: seq, Resource: in.Resource, Key: key, State: "queued", Holder: in.Holder, CreatedAt: now, HeartbeatUntil: now.Add(90 * time.Second), WaitUntil: now.Add(90 * time.Minute)}
 	if CacheOK(in.Cached, now) {
+		cached := *in.Cached
 		l.State = "released"
-		l.Outcome = in.Cached
+		l.Outcome = &cached
 	}
 	*rows = append(*rows, l)
 	status := "queued"
@@ -152,10 +186,12 @@ func Mutate(rows []Lease, in Request, now time.Time) (Reply, error) {
 			l.HeartbeatUntil = now.Add(90 * time.Second)
 		case "release":
 			l.State = "released"
-			l.Outcome = in.Outcome
-			if l.Outcome != nil {
-				l.Outcome.FinishedAt = now
-				l.ExternalRef = l.Outcome.Run
+			l.Outcome = nil
+			if in.Outcome != nil {
+				out := *in.Outcome
+				out.FinishedAt = now
+				l.Outcome = &out
+				l.ExternalRef = out.Run
 			}
 		default:
 			return Reply{}, errors.New("unknown resource action")

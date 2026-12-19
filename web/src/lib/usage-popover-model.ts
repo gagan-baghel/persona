@@ -8,6 +8,7 @@ import {
   isBalanceAccount,
   windowMinutes,
   type UsageAccount,
+  type UsagePercentScale,
   type UsageWindow,
 } from "./usage-windows";
 import { stripProviderPrefix, windowHeadroom, type UnifiedTimelineRow } from "./usage-timeline";
@@ -362,7 +363,11 @@ export function tableWindowSubLabel(
 
 /** Build a span-aligned comparison table across all provider groups (5h, 7d, and optional Other column),
  *  supporting 3-state column sorting with empty cells always anchored below populated rows. */
-export function buildUsageTable(groups: readonly ProviderGroup[], sort: UsageTableSort | null): UsageTableModel {
+export function buildUsageTable(
+  groups: readonly ProviderGroup[],
+  sort: UsageTableSort | null,
+  scale: UsagePercentScale = "remaining",
+): UsageTableModel {
   const flat: Array<{ order: number; provider: string; account: PopoverAccount; windows: UsageWindow[] }> = [];
   for (const g of groups) {
     for (const account of g.accounts) {
@@ -453,7 +458,7 @@ export function buildUsageTable(groups: readonly ProviderGroup[], sort: UsageTab
       const ha = wa.length ? Math.min(...wa.map(windowHeadroom)) : null;
       const hb = wb.length ? Math.min(...wb.map(windowHeadroom)) : null;
       if ((ha === null) !== (hb === null)) return ha === null ? 1 : -1;
-      if (ha !== null && hb !== null && ha !== hb) return (ha - hb) * dir;
+      if (ha !== null && hb !== null && ha !== hb) return (scale === "used" ? hb - ha : ha - hb) * dir;
       return a.order - b.order;
     });
   }

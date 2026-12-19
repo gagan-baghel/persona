@@ -1,3 +1,5 @@
+import { Tokens } from '../../design/Tokens';
+
 const cardStorage: LocalStorage = LocalStorage.getShared();
 
 @Entry(cardStorage)
@@ -46,17 +48,19 @@ struct PersonaWidgetCard {
           .width(8)
           .height(8)
           .fill(this.needsYouCount > 0 ? $r('app.color.persona_needs_mark') : $r('app.color.persona_working_mark'))
+        // ArkUI Form cards do not support Text.minFontScale/maxFontScale (11706006); vp sizes keep widget bounds fixed across font scales.
         Text($r('app.string.widget_fleet_pulse'))
-          .fontSize(compact ? 13 : 14)
+          .fontSize(Tokens.cappedFontVp('caption', 1, compact))
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.persona_ink'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         if (this.demoMode && !compact) {
           Text($r('app.string.widget_demo_badge'))
-            .fontSize(10)
+            .fontSize(Tokens.cappedFontVp('badge', 1, true))
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.persona_ai'))
+            .maxLines(1)
             .padding({ left: 6, right: 6, top: 2, bottom: 2 })
             .borderRadius(999)
             .backgroundColor($r('app.color.persona_ai_wash'))
@@ -70,7 +74,7 @@ struct PersonaWidgetCard {
       if (!compact) {
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-            .fontSize(15)
+            .fontSize('15vp')
             .fontColor([$r('app.color.persona_secondary')])
         }
         .width(44)
@@ -87,12 +91,13 @@ struct PersonaWidgetCard {
   @Builder metricTile(label: Resource, value: string, ink: Resource, wash: Resource, dest: string) {
     Column({ space: 2 }) {
       Text(value)
-        .fontSize(20)
+        .fontSize(Tokens.cappedFontVp('pageTitle', 1, true))
+        .fontFeature(Tokens.tabularNumerals)
         .fontWeight(FontWeight.Bold)
         .fontColor(ink)
         .maxLines(1)
       Text(label)
-        .fontSize(11)
+        .fontSize(Tokens.cappedFontVp('badge', 1, true))
         .fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.persona_secondary'))
         .maxLines(1)
@@ -158,7 +163,7 @@ struct PersonaWidgetCard {
 
         Row() {
           Text(this.topTitle ? this.topTitle : $r('app.string.widget_all_caught_up'))
-            .fontSize(12)
+            .fontSize(Tokens.cappedFontVp('caption', 1, true))
             .fontColor($r('app.color.persona_secondary'))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -196,7 +201,7 @@ struct PersonaWidgetCard {
 
         Column({ space: 4 }) {
           Text(this.topTitle ? this.topTitle : $r('app.string.widget_all_caught_up'))
-            .fontSize(14)
+            .fontSize(Tokens.cappedFontVp('cardTitle', 1, true))
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.persona_ink'))
             .maxLines(2)

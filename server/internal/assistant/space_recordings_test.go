@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -17,9 +19,9 @@ func TestRenderSpaceRecording(t *testing.T) {
 	u := recordingwire.RecordingUpload{Revision: 3, StartedAt: start, EndedAt: &end, Duration: 3725.4, Language: "en-US", Device: "phone",
 		Title: "Example \"budget\" review", Kind: kb.RecordingMeeting, Complete: true,
 		Segments: []kb.RecordingSegment{{Start: 0, End: 2, Text: "Hello  there."}, {Start: 3723, End: 3725, Text: "Bye.", Echo: true}}}
-	got := renderSpaceRecording("0b6f1c9e-3a52-4d1e-9a8f-2c4b5d6e7f80", u, []string{"finance"}, loc)
+	got := renderSpaceRecording("0e000000-0000-4000-8000-0000000000f8", u, []string{"finance"}, loc)
 	want := "---\n" +
-		"recording: 0b6f1c9e-3a52-4d1e-9a8f-2c4b5d6e7f80\n" +
+		"recording: 0e000000-0000-4000-8000-0000000000f8\n" +
 		"title: \"Example \\\"budget\\\" review\"\n" +
 		"kind: meeting\n" +
 		"started_at: 2026-11-22T09:30:00+08:00\n" +
@@ -38,15 +40,15 @@ func TestRenderSpaceRecording(t *testing.T) {
 		t.Errorf("rendered:\n%s\nwant:\n%s", got, want)
 	}
 
-	plain := renderSpaceRecording("0b6f1c9e-3a52-4d1e-9a8f-2c4b5d6e7f80", recordingwire.RecordingUpload{Revision: 1, StartedAt: start, Device: "watch", Kind: kb.RecordingNote}, nil, loc)
-	wantPlain := "---\nrecording: 0b6f1c9e-3a52-4d1e-9a8f-2c4b5d6e7f80\nkind: note\nstarted_at: 2026-11-22T09:30:00+08:00\ndevice: watch\n" +
+	plain := renderSpaceRecording("0e000000-0000-4000-8000-0000000000f8", recordingwire.RecordingUpload{Revision: 1, StartedAt: start, Device: "watch", Kind: kb.RecordingNote}, nil, loc)
+	wantPlain := "---\nrecording: 0e000000-0000-4000-8000-0000000000f8\nkind: note\nstarted_at: 2026-11-22T09:30:00+08:00\ndevice: watch\n" +
 		"complete: false\nrevision: 1\ncategories: []\n---\n\n# 2026-11-22 09:30\n\n"
 	if plain != wantPlain {
 		t.Errorf("untitled:\n%s\nwant:\n%s", plain, wantPlain)
 	}
 
 	late := time.Date(2026, 11, 22, 20, 0, 0, 0, time.UTC) // the next day in UTC+8
-	if name := spaceRecordingName("0b6f1c9e-3a52-4d1e-9a8f-2c4b5d6e7f80", late, loc); name != "2026-11-23-0b6f1c9e-3a52-4d1e-9a8f-2c4b5d6e7f80.md" {
+	if name := spaceRecordingName("0e000000-0000-4000-8000-0000000000f8", late, loc); name != "2026-11-23-0e000000-0000-4000-8000-0000000000f8.md" {
 		t.Errorf("name = %q", name)
 	}
 }

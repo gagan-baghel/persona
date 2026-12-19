@@ -31,9 +31,10 @@ struct UrgentCallView: View {
 }
 
 /// Who is calling, as on the call screen: the assistant's small face and its name (the call's own, taken as it rang, as
-/// its handle says it: `PersonaCalls.urgentCallerName`, #9887 one name), "Urgent Call" under the name, and how long it has
-/// lasted. The name wraps whole, as every word of the page.
-private struct UrgentCallHeader: View {
+/// its handle says it: `PersonaCalls.urgentCallerName`, #9887 one name), "Urgent Call" under the name (a review meeting's
+/// call, #19127: "Weekly Review Meeting", in no warning colour), and how long it has lasted. The name wraps whole, as
+/// every word of the page. The review meeting's page shows it too.
+struct UrgentCallHeader: View {
     let session: UrgentCallSession
     @State private var calls = PersonaCalls.shared
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -50,7 +51,11 @@ private struct UrgentCallHeader: View {
                 Text(verbatim: calls.urgentCallerName(session.id))
                     .font(Theme.Font.heading)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("Urgent Call").font(Theme.Font.secondaryStrong).foregroundStyle(Theme.danger)
+                if session.isReview {
+                    Text("Weekly Review Meeting").font(Theme.Font.secondaryStrong).foregroundStyle(.secondary)
+                } else {
+                    Text("Urgent Call").font(Theme.Font.secondaryStrong).foregroundStyle(Theme.danger)
+                }
             }
             Spacer(minLength: Theme.Space.s)
             if let answered = session.answeredAt {
@@ -131,6 +136,15 @@ private struct UrgentCallCard: View {
                             .themedButton()
                         }
                     }
+                case .permission where card.requiresInput:
+                    if let summary = card.summary ?? card.toolDisplayName {
+                        Text(summary).font(Theme.Font.body).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Text("Open Persona to review and allow.").font(Theme.Font.caption).foregroundStyle(.secondary)
+                    Button { session.decide(allow: false) } label: {
+                        Text("Reject").lineLimit(1).frame(maxWidth: .infinity)
+                    }
+                    .themedButton()
                 case .permission, .plan:
                     if let summary = card.summary ?? card.toolDisplayName {
                         Text(summary).font(Theme.Font.body).fixedSize(horizontal: false, vertical: true)
@@ -177,8 +191,9 @@ private struct UrgentCallCaptions: View {
 /// Whether Persona is speaking or listening (or the call is on hold), and the call screen's round controls (#9290): Mute,
 /// Speaker (or Audio, the system's route picker, while Bluetooth, a car or headphones are there: the call starts on the
 /// earpiece), Resume when the call offers it, and Hang Up. They go through `PersonaCalls`, so the system's call UI and
-/// AirPods say the same; Hang Up ends the call with the system as before (`UrgentCallCenter.hangUp`).
-private struct UrgentCallFooter: View {
+/// AirPods say the same; Hang Up ends the call with the system as before (`UrgentCallCenter.hangUp`). The review
+/// meeting's page has them too.
+struct UrgentCallFooter: View {
     let session: UrgentCallSession
     @State private var calls = PersonaCalls.shared
 
@@ -288,6 +303,19 @@ struct UrgentCallCover: ViewModifier {
 
     func body(content: Content) -> some View {
         content.fullScreenCover(item: Binding(get: { presenter.session }, set: { _ in })) { session in
+            UrgentCallPage(session: session)
+        }
+    }
+}
+
+/// The urgent call page, or a review meeting's while the weekly-review module walks its review (`ReviewMeetingCall`).
+private struct UrgentCallPage: View {
+    let session: UrgentCallSession
+
+    var body: some View {
+        if session.isReview, let page = AppModel.shared.reviewMeetingCall?.page(session) {
+            page
+        } else {
             UrgentCallView(session: session)
         }
     }

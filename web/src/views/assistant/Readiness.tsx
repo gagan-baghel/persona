@@ -3,12 +3,15 @@
 // "Error details" (4.6), and the help those buttons and the local example questions open in place (ReadinessHelp.tsx, a chunk of
 // its own). "Add computer" and "Confirm computer" open the
 // machines page's own flow (views/machines/AddComputer.tsx) in place where the hub has it (machines_add, machine_trust).
-import { useEffect, useState } from "react";
-import { canAddComputer, canConfirmComputer, pendingToConfirm } from "../../lib/add-computer";
+import { Suspense, useEffect, useState, type ComponentProps } from "react";
+import { lazyPage } from "../../lib/lazy-page";
+import { canAddComputer, canConfirmComputer, pendingToConfirm } from "../../lib/computer-reads";
+import { NEW_CONVERSATION, usePickedLauncher } from "../../lib/assistant-chat";
+import { canonicalLauncher } from "../../lib/assistant-models";
 import { mainConversationMachine } from "../../lib/feed-cache";
 import { requestModelPicker } from "../../lib/model-switch";
 import {
-  actionLabel, blockingStep, knownAction, readinessChanged, refreshReadiness, retryWhileBlocked, runAction, sendLabel, stepActions, useReadiness, type CodedFailure,
+  blockingStep, readinessChanged, refreshReadiness, retryWhileBlocked, runAction, sendLabel, stepActions, useReadiness,
   type HelpTopic, type Readiness, type ReadinessStep,
 } from "../../lib/readiness";
 import { navigate } from "../../lib/router";
@@ -16,10 +19,6 @@ import { getSession, getState, useStore } from "../../lib/store";
 import { assistantPickerKey } from "../chat/ModelPill";
 import type { PendingComputer } from "../machines/AddComputer";
 import { lazyDialog, lazyOverlay } from "../LazyOverlay";
-import { Button, copyText, cx } from "../../ui/atoms";
-import { ErrorDetailsText, ErrorNotice } from "../../ui/ErrorNotice";
-import { Icon, type IconName } from "../../ui/icons";
-import { t } from "../../i18n";
 
 // the machines page's dialog loads on its first open, not with the main conversation
 const AddComputer = lazyDialog(() => import("../machines/AddComputer").then((m) => m.AddComputer));
@@ -27,7 +26,9 @@ const AddComputer = lazyDialog(() => import("../machines/AddComputer").then((m) 
 /** The help a card's button or a local example question opens (ReadinessHelp.tsx): its chunk loads once something that
  *  opens it is on screen (useReadinessGate, FailureCard), so the tap draws it at once; elsewhere on the first open. */
 export const HelpDialog = lazyOverlay(() => import("./ReadinessHelp").then((m) => m.HelpDialog));
-const preloadHelp = () => void HelpDialog.preload().catch(() => {});
+/** A blocking step's title (ReadinessCards.tsx): a size with no named twin, declared here where the card was (#20767). */
+export const STEP_TITLE = "text-[13.5px] font-semibold text-ink";
+export const preloadHelp = () => void HelpDialog.preload().catch(() => {});
 
 // ── the gate ────────────────────────────────────────────
 
@@ -65,7 +66,16 @@ export function useReadinessGate(on = true): ReadinessGate {
   const canAdd = useStore((s) => canAddComputer(s.features));
   const canConfirm = useStore((s) => canConfirmComputer(s.features));
   const r = on ? readiness : null;
-  const step = blockingStep(r);
+  // The main chat not started yet starts on the new chat's own pick (start-conversation.ts sends its launcher with the
+  // first message), which the hub's readiness does not know of: a model step it judged on another launcher (Main chat's
+  // configured one) says nothing of that start, so it must not hold the only send that would run the pick.
+  const draft = usePickedLauncher(NEW_CONVERSATION);
+  const unstarted = useStore((s) => !s.assistant?.main);
+  const judged = blockingStep(r);
+  const judgedLauncher = judged?.launcher || r?.launcher || "";
+  const pickedElsewhere = Boolean(judged?.id === "model" && unstarted && draft && judgedLauncher &&
+    canonicalLauncher(draft) !== canonicalLauncher(judgedLauncher));
+  const step = pickedElsewhere ? null : judged;
   const machine = r?.machine?.name ?? "";
   // "Add computer" is the in-app flow where a signed-in device can add one; the how-to pointing at /admin on an older hub
   const help = (h: HelpTopic) => (h === "add_computer" && canAdd ? setComputer({}) : setTopic(h));
@@ -140,126 +150,21 @@ export function useReadinessGate(on = true): ReadinessGate {
 
 // ── the card ────────────────────────────────────────────
 
-function stepIcon(step: ReadinessStep): IconName {
-  if (step.id === "computer") return "machine";
-  if (step.id === "claude") return "terminal";
-  return "key";
-}
+// ── the cards (ReadinessCards.tsx, loaded when one has something to say) ──
 
-/** The first missing step: its title and line from the hub, its button and the other ways (alt_actions). */
+const ReadinessCardLazy = lazyPage(() => import("./ReadinessCards").then((m) => m.ReadinessCard));
+const ChatOnlyNoteLazy = lazyPage(() => import("./ReadinessCards").then((m) => m.ChatOnlyNote));
+const FailureCardLazy = lazyPage(() => import("./ReadinessCards").then((m) => m.FailureCard));
+
+/** The step that blocks the main chat, if any. */
 export function ReadinessCard({ gate }: { gate: ReadinessGate }) {
-  const step = gate.step;
-  if (!step) return null;
-  const act = (id: string) => runAction(id, { launcher: step.launcher, onHelp: gate.help, onConfirm: gate.confirm, onPickModel: gate.onPickModel });
-  const [main, alts] = stepActions(step, gate.picked);
-  const problem = step.state === "problem";
-  const probe = gate.readiness?.probe;
-  return (
-    <div
-      // a new key replays the nudge: Enter while blocked lights the card up (and gives it a small shake)
-      key={gate.nudged}
-      role="status"
-      data-testid="readiness-card"
-      data-step={step.id}
-      data-code={step.code}
-      data-nudged={gate.nudged || undefined}
-      className="flex items-start gap-3 rounded-card bg-surface px-3.5 py-3 shadow-card"
-      style={{ animation: gate.nudged ? "ready-nudge 700ms ease-out both" : "fade-up 220ms ease-out both" }}
-    >
-      <span className={cx("flex size-8 shrink-0 items-center justify-center rounded-control", problem ? "bg-orange-tint text-orange" : "bg-accent-tint text-accent-ink")}>
-        <Icon name={stepIcon(step)} size={15} stroke={2} />
-      </span>
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="text-[13.5px] font-semibold text-ink">{step.title || t("assistant-readiness.one_more_step")}</span>
-        {step.detail && <span className="text-[12.5px] leading-relaxed text-ink-2">{step.detail}</span>}
-        {gate.probeError && !gate.probing ? (
-          <span data-testid="readiness-probe" data-failed="" className="text-[12.5px] leading-relaxed text-red">
-            {t("assistant-readiness.probe_failed", { error: gate.probeError })}
-          </span>
-        ) : (
-          probe &&
-          !gate.probing && (
-            <span data-testid="readiness-probe" className={cx("text-[12.5px] leading-relaxed", probe.ok ? "text-ink-2" : "text-red")}>
-              {probe.ok ? t("assistant-readiness.probe_ok", { answer: probe.answer ?? "" }) : t("assistant-readiness.probe_failed", { error: probe.error ?? "" })}
-            </span>
-          )
-        )}
-        {(main || alts.length > 0) && (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            {main && (
-              <Button tone="primary" busy={main === "test_assistant" && gate.probing} onClick={() => act(main)}>
-                {actionLabel(main)}
-              </Button>
-            )}
-            {alts.map((id) => (
-              <Button key={id} tone="quiet" busy={id === "test_assistant" && gate.probing} onClick={() => act(id)}>
-                {actionLabel(id)}
-              </Button>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
+  return gate.step ? <Suspense fallback={null}><ReadinessCardLazy gate={gate} /></Suspense> : null;
 }
-
-/** "Chat only" (P1, 4.4): the hub answers by itself without a computer; sending stays as it is. */
+/** The note that the assistant can only chat here (no computer). */
 export function ChatOnlyNote({ gate }: { gate: ReadinessGate }) {
-  if (gate.readiness?.mode !== "chat_only") return null;
-  return (
-    <div role="status" className="flex min-h-9 items-center gap-2 rounded-[12px] bg-accent-tint px-3 py-1.5 text-[12.5px] text-ink-2">
-      <Icon name="chat" size={13} className="shrink-0 text-accent-ink" />
-      <span className="min-w-0 flex-1">{t("assistant-readiness.chat_only")}</span>
-      <Button tone="quiet" onClick={() => gate.help("add_computer")}>
-        {actionLabel("add_computer")}
-      </Button>
-    </div>
-  );
+  return gate.readiness?.mode === "chat_only" ? <Suspense fallback={null}><ChatOnlyNoteLazy gate={gate} /></Suspense> : null;
 }
-
-// ── a refused start or send ─────────────────────────────
-
-/** A start or a send that did not go: the hub's words, a button for its code, the original under "Error details" (4.6).
- *  A send's own Retry is its failed bubble's, in the chat above: the card has none, so there is one way to send again. */
-export function FailureCard({ failure, onClose, onHelp, onConfirm, onRetry, retrying }: { failure: CodedFailure; onClose: () => void; onHelp: (topic: HelpTopic) => void; onConfirm?: () => void; /** Re-send the failed start/send for a transient reconnect/restart code after quiet retries were exhausted. */ onRetry?: () => void; retrying?: boolean }) {
-  const action = failure.action && knownAction(failure.action) ? failure.action : undefined;
-  const retryable = Boolean(failure.retryable && onRetry);
-  useEffect(() => (action ? preloadHelp() : undefined), [action]);
-  const raw = [failure.detail, failure.requestId && t("assistant-readiness.request_id", { id: failure.requestId })].filter(Boolean).join("\n");
-  // the same error notice as a model error over the composer (#5313): the hub's sentence, its buttons, the original
-  // folded under Error details, and ✕
-  return (
-    <ErrorNotice
-      role="alert"
-      data-testid="readiness-failure"
-      data-code={failure.code}
-      message={failure.error}
-      onDismiss={onClose}
-      actions={
-        <>
-          {retryable && (
-            <Button tone="primary" size="sm" className="touch-hit" icon="retry" busy={retrying} onClick={onRetry}>
-              {t("assistant-readiness.action_retry")}
-            </Button>
-          )}
-          {action && (
-            <Button tone="primary" size="sm" className="touch-hit" onClick={() => runAction(action, { launcher: failure.launcher, onHelp, onConfirm })}>
-              {actionLabel(action)}
-            </Button>
-          )}
-        </>
-      }
-      details={
-        raw ? (
-          <div className="flex flex-col gap-1.5">
-            <ErrorDetailsText text={raw} />
-            <button type="button" onClick={() => void copyText(raw)} className="touch-hit flex w-fit items-center gap-1 text-[12px] font-medium whitespace-nowrap text-accent-ink hover:underline">
-              <Icon name="copy" size={12} />
-              {t("assistant-readiness.copy_details")}
-            </button>
-          </div>
-        ) : undefined
-      }
-    />
-  );
+/** A failed start or send, with what to do about it. */
+export function FailureCard(props: ComponentProps<typeof FailureCardLazy>) {
+  return <Suspense fallback={null}><FailureCardLazy {...props} /></Suspense>;
 }

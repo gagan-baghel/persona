@@ -145,6 +145,8 @@ class TileRouteApplication : Application(), GeneratedComponent, SurfacesDependen
     override fun interactions(): InteractionCenter = error("Not used by tile routing")
     override fun pairing() = restoring
     override fun surfaces(): SurfacesRuntime = error("Not used by tile routing")
+    override fun mainChatTray(): MainChatTraySource = MainChatTraySource.None
+    override fun safePause(): persona.platform.phonetools.control.SafePauseController = error("Not used by tile routing")
 
     fun completeRestore() {
         restoredScope = "hub/generation"

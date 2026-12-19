@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // sourceNode answers file.chunk from memory, the way node/download.go does: the revision is pinned, and changing the
@@ -412,6 +413,7 @@ func TestTransferSourceAnswersAnotherFile(t *testing.T) {
 
 // The target goes away mid-way (its connection drops): the transfer fails naming it, and the source is asked no more.
 func TestTransferTargetDisconnects(t *testing.T) {
+	testkit.Slow(t, "waits out the 5 s reconnect grace of the dropped target")
 	data := bytes.Repeat([]byte{2}, proto.FileDownloadChunkBytes*5)
 	src := &sourceNode{data: data}
 	dst := &targetNode{}

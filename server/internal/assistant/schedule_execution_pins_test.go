@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -6,6 +8,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -36,7 +40,7 @@ func TestTaskExecutionOverridePinsAcrossRestart(t *testing.T) {
 					f.doctor = map[string]string{"server": "2.1.308", "remote": "2.1.308"}
 					f.launcherList = []proto.Launcher{{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}}
 					st := newSettingsFaultStore()
-					if err := st.PutSetting(ctx, tasksKey, []Task{}); err != nil {
+					if err := st.PutSetting(ctx, schedule.TasksKey, []schedule.Task{}); err != nil {
 						t.Fatal(err)
 					}
 					s := newServiceOn(t, f, st)
@@ -48,8 +52,8 @@ func TestTaskExecutionOverridePinsAcrossRestart(t *testing.T) {
 					}
 					method, path := "POST", "/api/v1/assistant/tasks"
 					if tc.old != (ModelBinding{}) {
-						setTasks(s, granted(Task{ID: "job", Title: "Check", Prompt: "Check files", Repeat: repeatInterval, EveryMinutes: 30, Enabled: true}))
-						if err := st.PutSetting(ctx, modelRecordKey("task.job"), modelRecord{Revision: 7, Binding: tc.old}); err != nil {
+						setTasks(s, granted(schedule.Task{ID: "job", Title: "Check", Prompt: "Check files", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true}))
+						if err := st.PutSetting(ctx, models.ModelRecordKey("task.job"), models.ModelRecord{Revision: 7, Binding: tc.old}); err != nil {
 							t.Fatal(err)
 						}
 						body["model_revision"] = 7
@@ -60,23 +64,19 @@ func TestTaskExecutionOverridePinsAcrossRestart(t *testing.T) {
 					if r.Code != 200 {
 						t.Fatalf("save: %d %s", r.Code, r.Body.String())
 					}
-					var saved struct{ Task Task }
+					var saved struct{ Task schedule.Task }
 					if err := json.Unmarshal(r.Body.Bytes(), &saved); err != nil {
 						t.Fatal(err)
 					}
 					id := saved.Task.ID
-					before, err := s.taskExecution(ctx, saved.Task, false)
+					before, err := s.schedule().TaskExecution(ctx, saved.Task, false)
 					if err != nil {
 						t.Fatal(err)
 					}
 					// Run now saves first. Refuse its separate admission, leaving the same editor open.
-					st.memStore.mu.Lock()
-					st.failPut = errors.New("synthetic admission unavailable")
-					st.memStore.mu.Unlock()
+					st.FailPuts(errors.New("synthetic admission unavailable"))
 					failed := request(s, "POST", "/api/v1/assistant/tasks/"+id+"/run", `{}`)
-					st.memStore.mu.Lock()
-					st.failPut = nil
-					st.memStore.mu.Unlock()
+					st.FailPuts(nil)
 					if failed.Code != 503 || scheduleSendCount(f) != 0 {
 						t.Fatalf("failed admission dispatched work: %d %s", failed.Code, failed.Body.String())
 					}
@@ -91,7 +91,7 @@ func TestTaskExecutionOverridePinsAcrossRestart(t *testing.T) {
 						t.Fatalf("second save: %d %s", r.Code, r.Body.String())
 					}
 					restarted := newServiceOn(t, f, st)
-					main, err := restarted.resolveModel(ctx, "assistant")
+					main, err := restarted.models().ResolveModel(ctx, "assistant")
 					wantMainMachine := "server"
 					if moveComputer {
 						wantMainMachine = "remote"
@@ -99,7 +99,7 @@ func TestTaskExecutionOverridePinsAcrossRestart(t *testing.T) {
 					if err != nil || main.Provider != "launcher.codex" || restarted.settings(ctx).MachineID != wantMainMachine {
 						t.Fatalf("Assistant default did not change: %+v machine=%s err=%v", main, restarted.settings(ctx).MachineID, err)
 					}
-					record, err := restarted.modelRecord(ctx, "task."+id)
+					record, err := restarted.models().ModelRecord(ctx, "task."+id)
 					if err != nil || record.Binding.Provider != "launcher.claude" {
 						t.Fatalf("provider pin missing after restart: %+v %v", record, err)
 					}
@@ -146,8 +146,8 @@ func TestTaskExecutionOverridePinsAcrossRestart(t *testing.T) {
 					}
 					waitRuns(t, restarted, 1)
 					task, _ := taskByID(restarted, id)
-					restarted.runDue(ctx, task.At)
-					restarted.sched.inflight.Wait()
+					restarted.schedule().RunDue(ctx, task.At)
+					restarted.schedule().SchedState().Inflight.Wait()
 					for i, run := range waitRuns(t, restarted, 2) {
 						if run.Execution == nil || run.Execution.MachineID != "server" || run.Execution.Launcher != "claude" || run.Manual != (i == 0) {
 							t.Errorf("run history differs from saved target: %+v", run)
@@ -179,7 +179,7 @@ func TestTaskExecutionComputerCanFollowAssistant(t *testing.T) {
 			f.launcherList = []proto.Launcher{{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}}
 			st := newSettingsFaultStore()
 			s := newServiceOn(t, f, st)
-			task := Task{ID: "job", Title: "Check", Prompt: "Check files", Repeat: repeatInterval, EveryMinutes: 30, Enabled: true}
+			task := schedule.Task{ID: "job", Title: "Check", Prompt: "Check files", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true}
 			if tc.configured {
 				task.ExecutionMachineID = "server"
 				setModel(t, s, "task.job", ModelBinding{Provider: "launcher.claude", Model: "chosen-model"})

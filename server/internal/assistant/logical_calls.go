@@ -5,11 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/swarmboard"
+	"github.com/nwverse/persona/server/internal/assistant/turnresume"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -18,35 +25,137 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
+type logicalRefusalError struct {
+	code string
+	rpc  *rpc.Error
+}
+
+func (e *logicalRefusalError) Error() string { return e.rpc.Error() }
+func (e *logicalRefusalError) Unwrap() error { return e.rpc }
+
+func (e *logicalRefusalError) RefusalCode() string { return e.code }
+
+func isLogicalRefusal(err error, code string) bool {
+	var re *logicalRefusalError
+	return errors.As(err, &re) && re.code == code
+}
+
 func logicalRefusal(ctx context.Context, code string) error {
 	wire := CodeBadRequest
 	if code == "busy" {
 		wire = assistantwire.CodeConversationBusy
 	}
-	return &rpc.Error{Code: wire, Message: i18n.T(i18n.From(ctx), "assistant-conversation_segments."+code), Data: json.RawMessage(`{"delivered":"none"}`)}
+	data := json.RawMessage(`{"delivered":"none"}`)
+	if code == "explicit_switch_required" {
+		data = json.RawMessage(`{"delivered":"none","reason":"explicit_switch_required"}`)
+	}
+	return &logicalRefusalError{
+		code: code,
+		rpc:  &rpc.Error{Code: wire, Message: i18n.T(i18n.From(ctx), "assistant-conversation_segments."+code), Data: data},
+	}
 }
 
 // logicalSwitchingReason is the reason a send refused while its conversation moves to another launcher carries
 // (logicalSwitchingRefusal), so a client can say so instead of a generic "busy".
 const logicalSwitchingReason = "switching"
 
-// logicalSwitchUnderWay: machine's conversation id is a logical conversation whose switch has not activated yet.
-func (s *Service) logicalSwitchUnderWay(ctx context.Context, machine, id string) bool {
+// logicalSwitchInFlight loads the logical conversation once and returns it while its switch has not activated yet.
+// It returns nil when the store holds no logical conversation, the row is missing or deleted, it has no switch, or
+// its switch is already active.
+func (s *Service) logicalSwitchInFlight(ctx context.Context, machine, id string) *db.LogicalConversation {
 	st, ok := s.store().(logicalConversationStore)
 	if !ok {
-		return false
+		return nil
 	}
 	c, err := st.LogicalConversation(ctx, machine, id)
-	return err == nil && c != nil && !c.Deleted && c.Switch != nil && c.Switch.Phase != "active"
+	if err != nil || c == nil || c.Deleted || c.Switch == nil || c.Switch.Phase == "active" {
+		return nil
+	}
+	return c
+}
+
+// logicalSwitchUnderWay: machine's conversation id is a logical conversation whose switch has not activated yet.
+func (s *Service) logicalSwitchUnderWay(ctx context.Context, machine, id string) bool {
+	return s.logicalSwitchInFlight(ctx, machine, id) != nil
+}
+
+// logicalSwitchRefusalNow is the clock a switching refusal reads; it is a variable so deterministic tests can pin
+// it instead of sleeping.
+var logicalSwitchRefusalNow = time.Now
+
+// logicalSwitchRefusalTarget is the optional target block of a switching refusal: only the fields the requested
+// switch named. Every field omits itself when empty, and the block is absent entirely when none of them is set.
+type logicalSwitchRefusalTarget struct {
+	Launcher string `json:"launcher,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Runtime  string `json:"runtime,omitempty"`
+	Channel  string `json:"channel,omitempty"`
+}
+
+// logicalSwitchRefusalTargetFrom parses either a regular switch request or a direction-clear envelope for its
+// requested target. An unreadable request never fails the refusal: its target is simply omitted.
+func logicalSwitchRefusalTargetFrom(raw json.RawMessage) *logicalSwitchRefusalTarget {
+	if len(raw) == 0 {
+		return nil
+	}
+	var p logicalSwitchRequest
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil
+	}
+	var clear directionClearOperation
+	if err := json.Unmarshal(raw, &clear); err != nil {
+		return nil
+	}
+	if clear.Clear != nil {
+		p = clear.Clear.Target
+	}
+	if p.Launcher == "" && p.Model == "" && p.Runtime == "" && p.Channel == "" {
+		return nil
+	}
+	return &logicalSwitchRefusalTarget{Launcher: p.Launcher, Model: p.Model, Runtime: p.Runtime, Channel: p.Channel}
 }
 
 // logicalSwitchingRefusal refuses a send that could not even be queued because its conversation's switch held it at
 // that moment. It stays a busy refusal (409, code busy: the hub keeps the owner's message and sends it once the
 // conversation takes messages again), says plainly why, and marks itself retryable: nothing went in, and the same
-// message can go again. A switch that never finishes is rolled back within logicalSwitchPrepareLimit.
-func logicalSwitchingRefusal(ctx context.Context) error {
+// message can go again. A switch that never finishes is rolled back within logicalSwitchPrepareLimit. When the
+// in-flight switch is known, its operation id, phase, preparation deadline and requested target are added as
+// optional read-only fields so a client can render progress and poll the operation; with no switch (c == nil) the
+// body is the original minimum, byte for byte.
+func logicalSwitchingRefusal(ctx context.Context, c *db.LogicalConversation) error {
+	data := map[string]any{
+		"delivered": "none",
+		"reason":    logicalSwitchingReason,
+		"retryable": true,
+	}
+	if c != nil && c.Switch != nil {
+		sw := c.Switch
+		if sw.OperationID != "" {
+			data["operation_id"] = sw.OperationID
+		}
+		if sw.Phase != "" {
+			data["phase"] = sw.Phase
+		}
+		if !sw.CreatedAt.IsZero() && (sw.Phase == "preparing" || sw.Phase == "prepared" || sw.Phase == "in_doubt") {
+			expiresAt := sw.CreatedAt.Add(logicalSwitchPrepareLimit)
+			data["expires_at"] = expiresAt.UTC().Format(time.RFC3339Nano)
+			retryAfter := expiresAt.Sub(logicalSwitchRefusalNow()).Milliseconds()
+			if retryAfter < 0 {
+				retryAfter = 0
+			}
+			data["retry_after_ms"] = retryAfter
+		}
+		if target := logicalSwitchRefusalTargetFrom(sw.Request); target != nil {
+			data["target"] = target
+		}
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		// String and number values cannot fail to marshal; keep the historical minimum body as a safe fallback.
+		raw = json.RawMessage(`{"delivered":"none","reason":"` + logicalSwitchingReason + `","retryable":true}`)
+	}
 	return &rpc.Error{Code: assistantwire.CodeConversationBusy, Message: i18n.T(i18n.From(ctx), "assistant-conversation_segments.switching"),
-		Data: json.RawMessage(`{"delivered":"none","reason":"` + logicalSwitchingReason + `","retryable":true}`)}
+		Data: raw}
 }
 
 type logicalTransportKey struct{}
@@ -55,7 +164,7 @@ type logicalTransportKey struct{}
 // fenced public identity; it never re-applies a physical session's model or role.
 // It takes no plain context: pc names the basis of the call (an execution lease, a
 // switch-protocol step or a read), and is refused without one (physical_ctx.go).
-func (s *Service) logicalPhysical(pc PhysicalCtx, machine, method string, params any) (json.RawMessage, error) {
+func (s *Service) logicalPhysical(pc PhysicalCtx, machine, method string, params any) (result json.RawMessage, err error) {
 	ctx, err := pc.admit(method)
 	if err != nil {
 		return nil, err
@@ -65,12 +174,12 @@ func (s *Service) logicalPhysical(pc PhysicalCtx, machine, method string, params
 	if err != nil {
 		return nil, err
 	}
-	if startScopeMethods[method] || method == DeviceSessionSendOnce || method == "assistant.segment.prepare" || method == "session.modes" || method == "session.switch" {
+	if models.StartScopeMethods[method] || method == DeviceSessionSendOnce || method == "assistant.segment.prepare" || method == "session.modes" || method == "session.switch" {
 		var execution struct {
 			Launcher string `json:"launcher"`
 		}
 		if json.Unmarshal(raw, &execution) == nil && execution.Launcher != "" {
-			if err := s.launcherScopeErr(ctx, machine, execution.Launcher); err != nil {
+			if err := s.models().LauncherScopeErr(ctx, machine, execution.Launcher); err != nil {
 				return nil, err
 			}
 		}
@@ -78,6 +187,9 @@ func (s *Service) logicalPhysical(pc PhysicalCtx, machine, method string, params
 	ctx = context.WithValue(ctx, logicalSourceKey{}, true)
 	if err := s.checkRoutedWake(ctx, method); err != nil {
 		return nil, err
+	}
+	if logicalSendMethod(method) || method == "assistant.segment.prepare" {
+		defer func() { err = callerror.WithStartupDelivery(err) }()
 	}
 	if d := s.physicalDevices(); d != nil {
 		if original, ok := ctx.Value(logicalTransportKey{}).(devicewire.NodeCall); ok {
@@ -145,11 +257,14 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 		}
 		return nil, true, logicalRefusal(ctx, "message_id_required")
 	}
+	if method == assistantwire.DeviceAssistantResumeTurn && turnresume.DispatchFrom(ctx) == nil {
+		return nil, true, logicalRefusal(ctx, "unavailable")
+	}
 	navigation := method == proto.MethodSessionInputPreviews || method == proto.MethodSessionItemsWindow
 	if method == DeviceSessionItems || method == "session.item" || method == "session.image" || method == DeviceAssistantHandoff || navigation {
 		var out json.RawMessage
 		for attempt := 0; attempt < 3; attempt++ {
-			out, err = s.logicalHistoryCall(ctx, st, c, method, raw)
+			out, err = s.logicalHistory().Call(ctx, st, c, method, raw)
 			if !errors.Is(err, db.ErrConversationHistoryChanged) {
 				break
 			}
@@ -206,7 +321,7 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 	// Every execution takes a short durable lease (#18578) instead of the FOR SHARE transaction it used to hold
 	// across the node call: acquire (one short transaction) -> deliver with no transaction open -> release.
 	kind, drained := db.LeaseControl, false
-	if logicalSendMethod(method) {
+	if logicalSendMethod(method) || method == assistantwire.DeviceAssistantResumeTurn {
 		kind = db.LeaseSend
 	}
 	var a2aMachine string
@@ -232,6 +347,7 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 	if withDiagnostic {
 		p["text"] = diagnostic.plain
 	}
+	ownerMsg, _ := p["client_msg_id"].(string) // before a relay's once_id acquires a synthetic queue id
 	dispatched := false
 	deliver := func(lease *heldLease, current *db.LogicalConversation) error {
 		ctx := lease.ctx
@@ -241,6 +357,14 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 		}
 		if a2aMachine != "" && active.MachineID != a2aMachine {
 			return logicalRefusal(ctx, "busy")
+		}
+		if method == "session.interrupt" {
+			if err := turnresume.RecordStop(ctx, s.turnResumeHost(), machine, id); err != nil {
+				return err
+			}
+		}
+		if clearIntent(current.Switch) != nil && method == "session.interrupt" {
+			return logicalSwitchingRefusal(ctx, current)
 		}
 		if current.Switch != nil && (method == "session.modes" || method == "session.switch" || method == "session.resume" || method == DeviceAssistantWarm) {
 			return logicalRefusal(ctx, "busy")
@@ -257,8 +381,17 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 				}
 			}
 		}
-		if method == assistantwire.DeviceAssistantAnswerAgain {
-			if current.Switch != nil {
+		var activeCarry *notesCarry
+		if method == assistantwire.DeviceAssistantAnswerAgain || logicalSendMethod(method) {
+			if c, _ := ctx.Value(notesCarryKey{}).(*notesCarry); c != nil {
+				activeCarry = c
+			} else if found := s.notesInFlightCarry(ctx, id, notesCarryMsg(p)); found != nil {
+				activeCarry = found
+				ctx = context.WithValue(ctx, notesCarryKey{}, found)
+			}
+		}
+		if method == assistantwire.DeviceAssistantAnswerAgain || method == assistantwire.DeviceAssistantResumeTurn {
+			if current.Switch != nil && (method != assistantwire.DeviceAssistantResumeTurn || current.Switch.Phase != "active") {
 				return logicalRefusal(ctx, "busy")
 			}
 			if err := s.putSupervisionInstructions(ctx, machine, id, p); err != nil {
@@ -319,8 +452,10 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 							return e
 						}
 					}
+					s.notesSendOutcome(ctx, activeCarry, false)
 					reply := logicalQueuedReply{OK: true, Queued: seen != "accepted" && seen != "rejected" && seen != db.ConversationInputDismissed, Duplicate: seen != "", SessionID: wireids.SessionID(id), ClientMsgID: wireids.ClientMsgID(client)}
 					if reply.Queued {
+						reply.QueuedDurable = true // EnqueueConversationInput succeeded or the store found the pending receipt.
 						// Not gone in yet: the sender sees its bubble with why at once (logical_undelivered.go), and so does
 						// every other device from the next snapshot. Never a bare success that then vanishes.
 						kept := s.logicalQueuedMessage(ctx, machine, id, client)
@@ -343,7 +478,8 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 			if err != nil {
 				return err
 			}
-			if target.Engine != active.Engine {
+			route := current.Route(active.ID)
+			if target.Engine != active.Engine || s.models().LeavesPrivateProfile(ctx, models.ModelPick{Launcher: active.Launcher, Runtime: route.Runtime, Channel: route.Channel}, models.ModelPick{Launcher: launcher}) {
 				return logicalRefusal(ctx, "explicit_switch_required")
 			}
 		}
@@ -354,7 +490,7 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 		}
 		for _, key := range []string{"at_item_id", "answer_again_after"} {
 			if ref, _ := physical[key].(string); ref != "" {
-				source, err := activeLogicalItemID(active, ref)
+				source, err := logicalhistory.ActiveItemID(active, ref)
 				if err != nil {
 					return logicalRefusal(ctx, "private_segment")
 				}
@@ -363,7 +499,7 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 		}
 		if method == assistantwire.DeviceSessionRewind {
 			if ref, _ := physical["target_item_id"].(string); ref != "" {
-				source, err := activeLogicalItemID(active, ref)
+				source, err := logicalhistory.ActiveItemID(active, ref)
 				if err != nil {
 					return &rpc.Error{Code: proto.CodeRewindRetiredSegment, Message: "Messages from before switching engines or computers cannot be rewound."}
 				}
@@ -391,18 +527,45 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 		if err := s.checkRoutedWake(ctx, method); err != nil {
 			return err
 		}
+		var directPolicyStore logicalSwitchStore
 		if active.Ordinal > 1 && (logicalSendMethod(method) || method == assistantwire.DeviceAssistantAnswerAgain) {
 			marker, ok := s.store().(logicalSegmentInputStore)
 			if !ok {
 				return logicalRefusal(ctx, "unavailable")
+			}
+			s.putSegmentProcessPolicies(ctx, current, physical, false)
+			// A node send without a message ID bypasses the queue. Its first dispatch still uses the prepared policy.
+			client, _ := physical["client_msg_id"].(string)
+			if switches, ok := st.(logicalSwitchStore); ok && client == "" && logicalSendMethod(method) && s.supervisionRoleOf(ctx, id).IsLeader() {
+				applied, err := s.applyPreparedPolicyToDirectInput(ctx, switches, current, active.ID, physical)
+				if err != nil {
+					return err
+				}
+				if applied {
+					s.notesSendOutcome(ctx, activeCarry, false)
+					directPolicyStore = switches
+				}
 			}
 			if err := marker.MarkConversationSegmentDispatched(ctx, machine, id, active.ID); err != nil {
 				return err
 			}
 		}
 		var e error
+		if method == assistantwire.DeviceAssistantResumeTurn {
+			if !turnresume.DispatchValid(ctx, st, turnresume.DispatchFrom(ctx), active.ID, current.Epoch) {
+				return logicalRefusal(ctx, "conversation_changed")
+			}
+		}
 		dispatched = true
 		out, e = s.logicalPhysical(lease.physical(), active.MachineID, method, physical)
+		if e == nil && directPolicyStore != nil {
+			settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			err := directPolicyStore.ClearConversationPreparedSupervision(settle, machine, id, active.ID)
+			cancel()
+			if err != nil {
+				s.logf("logical input %s: settle prepared supervision policy: %v", short(id), err)
+			}
+		}
 		if e == nil && method == "session.modes" {
 			if modes, ok := s.store().(logicalModesStore); ok {
 				value := func(key string) *string {
@@ -412,7 +575,8 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 					}
 					return nil
 				}
-				e = modes.SetConversationSegmentModes(ctx, machine, id, current.Epoch, active.ID, value("model"), value("effort"), value("permission_mode"))
+				reqModel, reqEffort := s.models().ResolveSegmentModeUpdate(ctx, active.MachineID, active.Launcher, active.Engine, active.Model, value("model"), value("effort"))
+				e = modes.SetConversationSegmentModes(ctx, machine, id, current.Epoch, active.ID, reqModel, reqEffort, value("permission_mode"))
 				s.logicalChanged()
 			}
 		}
@@ -438,25 +602,47 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 	}
 	if errors.Is(err, db.ErrConversationEpoch) || errors.Is(err, db.ErrConversationSwitchBusy) {
 		if logicalSendMethod(method) || a2aDeliveryMethod(method) {
-			if s.logicalSwitchUnderWay(ctx, machine, id) {
-				return nil, true, logicalSwitchingRefusal(ctx)
+			if c := s.logicalSwitchInFlight(ctx, machine, id); c != nil {
+				return nil, true, logicalSwitchingRefusal(ctx, c)
 			}
 		}
 		return nil, true, logicalRefusal(ctx, "busy")
 	}
 	if err != nil {
+		// The send lease is released. A refused owner input starts no turn,
+		// so relays waiting for it need an explicit idle check.
+		if ownerMsg != "" && dispatched && logicalSendMethod(method) && logicalNotTaken(err) {
+			if queue, ok := st.(logicalSwitchStore); ok {
+				s.logicalInputFailed(ctx, queue, machine, id, ownerMsg)
+			}
+		}
 		if a2aMachine != "" && !dispatched {
 			return nil, true, logicalRefusal(ctx, "busy")
 		}
 		return nil, true, err
 	}
-	if method == "session.fork" {
-		// The response identifies the newly created branch, not its source.
+	if method == "session.fork" || method == DeviceAssistantAside {
+		// The response identifies the newly created branch (or side chat), not its source.
 		return out, true, nil
+	}
+	if method == proto.MethodSessionSwarm {
+		return swarmboard.RewriteLogicalBoard(out, c.MachineID, c.SessionID, active.MachineID, active.SessionID), true, nil
 	}
 	// Control replies may contain the physical session row. Only the public root
 	// is returned to the application; source references stay inside the manager.
 	return publicLogicalReply(out, c), true, nil
+}
+
+func (s *Service) applyPreparedPolicyToDirectInput(ctx context.Context, st logicalSwitchStore, c *db.LogicalConversation, segment string, params map[string]any) (bool, error) {
+	raw, err := conversationInputHandoff(ctx, st, c, segment)
+	if err != nil || len(raw) == 0 {
+		return false, err
+	}
+	var h segmentHandoff
+	if err := json.Unmarshal(raw, &h); err != nil {
+		return false, err
+	}
+	return h.applyPreparedLeadPolicy(params, s.supervisionRoleOf(ctx, c.SessionID).IsLeader()), nil
 }
 
 // Automatic role context is resolved again at delivery and must not change a
@@ -464,6 +650,9 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 func marshalLogicalInput(ctx context.Context, method string, p map[string]any) (json.RawMessage, error) {
 	params := maps.Clone(p)
 	delete(params, "supervision_instructions")
+	delete(params, "supervision_role")
+	delete(params, "direct_leader")
+	delete(params, "style_instructions")
 	queued := logicalInput{Method: method, Params: params}
 	if wake, ok := ctx.Value(routedWakeKey{}).(routedWake); ok {
 		queued.Wake = &wake
@@ -476,7 +665,7 @@ func marshalLogicalInput(ctx context.Context, method string, p map[string]any) (
 	return json.Marshal(queued)
 }
 
-func cloneLogicalParams(p map[string]any, active conversationlog.Segment) map[string]any {
+func cloneLogicalParams(p map[string]any, active logwire.Segment) map[string]any {
 	out := make(map[string]any, len(p))
 	for k, v := range p {
 		out[k] = v
@@ -525,25 +714,31 @@ func (s *Service) logicalCaller(ctx context.Context, machine, session string) (s
 }
 
 func logicalNotTaken(err error) bool {
-	if err == nil {
+	if err == nil || relayInDoubt(err) {
 		return false
 	}
-	// This boundary has already called the physical node. An untyped error
-	// cannot be classified as a local validation refusal: the reply may be lost.
-	_, coded := relayErrCode(err)
-	if (coded || errors.Is(err, apierr.ErrOffline) || errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten)) && sendNotTaken(err) {
+	switch nodeDelivered(callerror.WithStartupDelivery(err)) {
+	case "none":
+		return true
+	case "unknown", "yes":
+		return false
+	}
+	if errors.Is(err, apierr.ErrOffline) || errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten) {
 		return true
 	}
-	var re *rpc.Error
-	if errors.As(err, &re) {
-		return strings.Contains(string(re.Data), `"delivered":"none"`)
-	}
-	return false
+	// Older peers also signal some pre-dispatch refusals by code alone.
+	code, _ := relayErrCode(err)
+	return code == proto.CodeNotFound || code == CodeMachineOffline || code == devicewire.CodeNodeReconnecting ||
+		slices.Contains(relaySetupCodes, code)
 }
 
 // A switched conversation has an explicit execution choice. Global new-chat
 // defaults cannot silently select its retired engine on the next internal send.
 func (s *Service) logicalSendModel(ctx context.Context, machine, session string, p map[string]any) (bool, error) {
+	return s.resolveLogicalSendModel(ctx, machine, session, p, i18n.From(ctx), false, false)
+}
+
+func (s *Service) resolveLogicalSendModel(ctx context.Context, machine, session string, p map[string]any, lang i18n.Lang, supervisor, followsSetting bool) (bool, error) {
 	st, ok := s.store().(logicalConversationStore)
 	if !ok {
 		return false, nil
@@ -563,15 +758,32 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 	if a.Ordinal == 1 {
 		return false, nil
 	}
-	launcher, _ := p["launcher"].(string)
+	inherited, _ := p[larkAgentInheritedModelKey].(bool)
+	askedLauncher, _ := p["launcher"].(string)
+	askedModel, _ := p["model"].(string)
+	askedModel = strings.TrimSpace(askedModel)
+	if askedLauncher == "" && askedModel == "" && !inherited {
+		hasLeadPin := false
+		if supervisor {
+			if _, hasLeadPin = s.models().DirectionModelPin(ctx, session); hasLeadPin {
+				if pin, ok := s.logicalLeadPinPick(ctx, machine, session, a.MachineID, a.Launcher, a.Engine, a.Model); ok {
+					return true, s.sendOnLogicalPin(ctx, machine, session, p, a, pin, lang)
+				}
+			}
+		}
+		if followsSetting && !hasLeadPin && (strings.TrimSpace(a.Model) == "" || s.models().FollowsDefaults(ctx, machine, session)) {
+			_ = s.followHandoff(ctx, machine, session, p)
+		}
+	}
+	launcher := askedLauncher
 	if launcher != "" {
 		target, err := s.logicalTarget(ctx, a.MachineID, launcher)
 		if err != nil {
 			return true, err
 		}
-		engine := target.Engine
-		if engine != a.Engine {
-			return true, logicalRefusal(ctx, "explicit_switch_required")
+		route := c.Route(a.ID)
+		if target.Engine != a.Engine || s.models().LeavesPrivateProfile(ctx, models.ModelPick{Launcher: a.Launcher, Runtime: route.Runtime, Channel: route.Channel}, models.ModelPick{Launcher: launcher}) {
+			return true, logicalRefusal(ctx, "explicit_switch_required") // another engine, or out of the segment's managed profile
 		}
 	} else {
 		launcher = a.Launcher
@@ -580,10 +792,10 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 	if launcher == "" {
 		return true, logicalRefusal(ctx, "unknown_engine")
 	}
-	if model, _ := p["model"].(string); strings.TrimSpace(model) == "" {
+	if askedModel == "" {
 		if a.Model != "" {
 			p["model"] = a.Model
-		} else if inherited, _ := p[larkAgentInheritedModelKey].(bool); !inherited && !proto.IsExternalLauncher(launcher) {
+		} else if !inherited && !proto.IsExternalLauncher(launcher) {
 			if effort, _ := p["effort"].(string); effort == "" && a.Effort != "" {
 				p["effort"] = a.Effort
 			}
@@ -592,36 +804,83 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 			}
 			delete(p, "model")
 			purpose := s.conversationModelPurpose(ctx, machine, session)
-			if err := preservePermissionMode(p, func() error { return s.applyModel(ctx, purpose, p) }); err != nil {
+			if err := preservePermissionMode(p, func() error { return s.models().ApplyModel(ctx, purpose, p) }); err != nil {
 				return true, err
+			}
+			if !inherited && askedLauncher != "" {
+				s.models().KeepSendPick(ctx, machine, session, askedLauncher, true, false, p)
 			}
 			return true, nil
 		} else {
 			p["model"] = a.Model
 		}
-	} else if err := checkModelID(model); err != nil {
+	} else if err := models.CheckModelID(askedModel); err != nil {
 		return true, err
+	} else {
+		p["model"] = askedModel
 	}
-	if effort, _ := p["effort"].(string); effort == "" {
+	if effort, _ := p["effort"].(string); effort == "" && (askedLauncher == "" && askedModel == "" || launcher == a.Launcher && askedModel == a.Model) {
 		p["effort"] = a.Effort
 	}
 	if mode, _ := p["permission_mode"].(string); mode == "" {
 		p["permission_mode"] = a.PermissionMode
 	}
+	if err := s.finishLogicalSendModel(ctx, p, a, c.Route(a.ID)); err != nil {
+		return true, err
+	}
+	if err := s.models().FinishLogicalSendPick(ctx, machine, session, a.MachineID, launcher, askedLauncher, askedModel, inherited, p); err != nil {
+		return true, err
+	}
 	return true, nil
 }
 
-// Execution controls may only refer to the active physical source. A retired
-// reference must never select an unrelated same-ID item in the new engine.
-func activeLogicalItemID(active conversationlog.Segment, ref string) (string, error) {
-	if id, source, ok := proto.ParseSegmentItemID(ref); ok {
-		if active.Ordinal > 1 && active.ID == id {
-			return source, nil
-		}
-		return "", db.ErrConversationEpoch
+func (s *Service) sendOnLogicalPin(ctx context.Context, machine, sid string, p map[string]any, a logwire.Segment, pin models.ModelPick, lang i18n.Lang) error {
+	if err := s.models().ModelPickRefusal(ctx, pin.MachineID, pin.Launcher, lang, true); err != nil {
+		return err
 	}
-	if active.Ordinal == 1 {
-		return ref, nil
+	if mode, _ := p["permission_mode"].(string); mode == "" {
+		p["permission_mode"] = a.PermissionMode
 	}
-	return "", db.ErrConversationEpoch
+	return preservePermissionMode(p, func() error {
+		return s.models().ApplyAndCheckPickFor(ctx, pin.MachineID, s.conversationModelPurpose(ctx, machine, sid), p, pin)
+	})
+}
+
+// finishLogicalSendModel checks and fingerprints the active segment's choice like a pick on a conversation that never
+// switched (applyPickFor). Without model_fingerprint a node keeps the effort it last recorded instead of the one sent
+// (UseEffort), so an effort or model changed after a cross-engine switch (epoch >= 2) was saved but did not run, and a
+// runtime and channel spec was never projected onto its channel's wire model. A binding already fingerprinted by its
+// caller (a Lark /agent purpose) is left as it is.
+func (s *Service) finishLogicalSendModel(ctx context.Context, p map[string]any, a logwire.Segment, route db.SegmentRoute) error {
+	if fp, _ := p["model_fingerprint"].(string); fp != "" {
+		return nil
+	}
+	launcher, _ := p["launcher"].(string)
+	if model, _ := p["model"].(string); launcher == a.Launcher && strings.TrimSpace(model) == a.Model && !proto.IsExternalLauncher(launcher) {
+		// The segment's own spec, projected as its preparation and queue project it (logical_switch.go).
+		effort, _ := p["effort"].(string)
+		s.withSwitchExec(ctx, p, logicalSwitchRequest{Runtime: route.Runtime, Channel: route.Channel, Model: a.Model, Effort: effort})
+	}
+	return s.fingerprintSegmentTurn(ctx, p)
+}
+
+// fingerprintSegmentTurn finishes params for a segment's process the way a pick's are (finishModel): the model and
+// effort as checked, and model_fingerprint / proc_fingerprint. The preparation, the queue and a direct send all go
+// through it, so the process a switch prepared is the one its first input runs in (no restart), and a model or effort
+// changed later reaches the node as the choice it runs (UseEffort) rather than being ignored. An external launcher only
+// runs inside its own scope and is left as it is.
+func (s *Service) fingerprintSegmentTurn(ctx context.Context, params map[string]any) error {
+	launcher, _ := params["launcher"].(string)
+	if launcher == "" || proto.IsExternalLauncher(launcher) {
+		return nil
+	}
+	model, had := params["model"].(string)
+	if strings.TrimSpace(model) == "" {
+		delete(params, "model")
+	}
+	err := preservePermissionMode(params, func() error { return s.models().ApplyPickedModel(ctx, params) })
+	if _, set := params["model"]; had && !set {
+		params["model"] = "" // the launcher's own default, sent as before
+	}
+	return err
 }

@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// Commenting in the Feishu document reader (#1290), end to end against scripts/mock/mock_hub.py started with
@@ -38,6 +39,26 @@ final class FeishuDocCommentsTests: XCTestCase {
         return json?["writes"] as? [[String: Any]] ?? []
     }
 
+    /// Types `words` into `box` one character at a time, as a person does, each once the box holds what came before
+    /// (`after` is what it held to begin with). XCUITest's single burst of a whole Chinese string reached the field as
+    /// its first two characters and no more (#26013); the box itself loses nothing typed at a person's pace or pasted.
+    @MainActor private func typeSteadily(_ box: XCUIElement, _ words: String, after: String = "") {
+        var held = after
+        for character in words {
+            box.typeText(String(character))
+            held.append(character)
+            let there = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", held), object: box)
+            XCTAssertEqual(XCTWaiter().wait(for: [there], timeout: 5), .completed,
+                           "the box holds \(box.value ?? "nil"), not \(held)")
+        }
+    }
+
+    /// The edit menu's Paste (a paste the user taps asks nothing), as in MinutesOverviewUITests.
+    @MainActor private func pasteItem(_ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "(elementType == %d OR elementType == %d) AND label IN %@",
+            XCUIElement.ElementType.menuItem.rawValue, XCUIElement.ElementType.button.rawValue, ["粘贴", "Paste"])).firstMatch
+    }
+
     @MainActor func testMentionReplyResolveAndReopen() throws {
         let before = try writes().count
         let app = XCUIApplication()
@@ -52,13 +73,25 @@ final class FeishuDocCommentsTests: XCTestCase {
 
         // @ finds people by name; picking writes `@name `, and the comment on the document goes out mentioning them.
         box.tap()
-        box.typeText("@李") // the simulator's Chinese keyboard takes a typed space for choosing a word: none before the @
+        typeSteadily(box, "@李") // the simulator's Chinese keyboard takes a typed space for choosing a word: none before the @
         let picker = app.descendants(matching: .any)["lark.mentionPicker"]
         XCTAssertTrue(picker.waitForExistence(timeout: 5), "@ found no one; the box holds \(box.value ?? "nil")")
         try shot(app, "mention")
         app.buttons["@李雷"].tap()
-        XCTAssertTrue(picker.waitForNonExistence(timeout: 3))
-        box.typeText("看一下深色模式")
+        try shot(app, "mention-picked")
+        // A name typed in Chinese: the picker closes once it is picked (#25865), another @ opens it again, and so does
+        // the name deleted and typed again.
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 3), "the picker stayed open after the pick; the box holds \(box.value ?? "nil")")
+        box.typeText("@")
+        XCTAssertTrue(picker.waitForExistence(timeout: 5), "another @ found no one; the box holds \(box.value ?? "nil")")
+        box.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 3), "the picker stayed with the @ deleted; the box holds \(box.value ?? "nil")")
+        box.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4)) // 「@李雷 」
+        typeSteadily(box, "@李")
+        XCTAssertTrue(picker.waitForExistence(timeout: 5), "the name typed again found no one; the box holds \(box.value ?? "nil")")
+        app.buttons["@李雷"].tap()
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 3), "the picker stayed open after the second pick")
+        typeSteadily(box, "看一下深色模式", after: "@李雷 ")
         app.buttons["docComments.send"].tap()
         XCTAssertTrue(app.staticTexts["@李雷 看一下深色模式"].waitForExistence(timeout: 10), "the new comment did not show:\n\(app.debugDescription)")
         var sent = try writes().dropFirst(before)
@@ -72,12 +105,28 @@ final class FeishuDocCommentsTests: XCTestCase {
         app.buttons["docComments.reply.c2"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["lark.replyBar"].waitForExistence(timeout: 3), "no 回复 bar")
         try shot(app, "replying")
-        app.textFields["docComments.box"].typeText("已补，在第二页")
+        typeSteadily(box, "已补，在第二页")
         app.buttons["docComments.send"].tap()
         XCTAssertTrue(app.staticTexts["已补，在第二页"].waitForExistence(timeout: 10), "the reply did not show")
         XCTAssertTrue(app.descendants(matching: .any)["lark.replyBar"].waitForNonExistence(timeout: 3), "the box still answers the thread")
         sent = try writes().dropFirst(before)
         XCTAssertEqual(sent.dropFirst().first?["path"] as? String, "/api/v1/lark/documents/comments/c2/replies")
+
+        // A whole sentence at once, as a paste brings it (#26013): every character of it is in the box, and goes out.
+        let sentence = "截图我补上了，深色和浅色各一张，明天发到群里。"
+        UIPasteboard.general.string = sentence // the simulator's clipboard is shared with the app under test
+        box.tap()
+        box.press(forDuration: 1.0)
+        let paste = pasteItem(app)
+        XCTAssertTrue(paste.waitForExistence(timeout: 3), "no 粘贴 in the box's edit menu:\n\(app.debugDescription)")
+        paste.tap()
+        let whole = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", sentence), object: box)
+        XCTAssertEqual(XCTWaiter().wait(for: [whole], timeout: 5), .completed, "the box holds \(box.value ?? "nil") after the paste")
+        try shot(app, "pasted")
+        app.buttons["docComments.send"].tap()
+        XCTAssertTrue(app.staticTexts[sentence].waitForExistence(timeout: 10), "the pasted comment did not show")
+        sent = try writes().dropFirst(before)
+        XCTAssertEqual((sent.dropFirst(2).first?["body"] as? [String: Any])?["content"] as? String, sentence)
 
         // Resolve moves the thread to Resolved; there Reopen brings it back.
         app.buttons["docComments.resolve.c1"].tap()

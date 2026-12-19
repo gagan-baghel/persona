@@ -195,7 +195,8 @@ private struct ExtensionEntryCardRow: View {
                     path: [listField.name, String(index), subField.name],
                     page: page,
                     templates: templates,
-                    numberFocus: numberFocus
+                    numberFocus: numberFocus,
+                    scopeFields: subFields
                 )
             }
         }

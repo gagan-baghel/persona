@@ -195,6 +195,17 @@
           "type": "string",
           "description": "The label of the option the hub recommends; absent when none is."
         },
+        "delivery": {
+          "type": "string",
+          "enum": [
+            "blocked"
+          ],
+          "description": "blocked: the owner answered this round and the answer is recorded, but the Agent's computer refused it before anything was typed (a dialog in its terminal). The round stays open until it is answered again, which resends the recorded answer (#25490). Absent otherwise."
+        },
+        "chosen": {
+          "type": "string",
+          "description": "With delivery blocked: the answer recorded for this round (an option's label, or the owner's words)."
+        },
         "options": {
           "type": "array",
           "maxItems": 4,
@@ -635,6 +646,10 @@
           "type": "string",
           "description": "The owner's own words answering a decision, at most 4000 characters (400 beyond): sent to the to-do's Agent as they are, and kept with its decisions."
         },
+        "successor_runtime": {
+          "type": "string",
+          "description": "With a text answer and collaboration roles enabled, the runtime explicitly requested for a new worker if the existing session cannot continue. Does not switch a live or resumed session."
+        },
         "outcome": {
           "$ref": "#/$defs/TodoAskAnswerOutcome"
         },
@@ -643,6 +658,22 @@
           "description": "With outcome undo: the receipt the decline answered."
         }
       }
+    },
+    "TodoStillRunning": {
+      "description": "What the task's Agent still runs when the owner closed the task from an app (#25811): the owner's press closes it at once, and the reply says this so the app can say it, with a way to that Agent's background tasks and an Undo. Absent when nothing runs, and from a hub before it (which asked through a permission card instead).",
+      "type": "object",
+      "required": ["machine_id", "session_id", "agent", "kinds"],
+      "properties": {
+        "machine_id": {"type": "string", "x-id": "MachineID", "description": "The Agent's computer."},
+        "session_id": {"type": "string", "x-id": "SessionID", "description": "The Agent's session."},
+        "agent": {"type": "string", "maxLength": 200, "description": "The Agent's title, as its rows say it."},
+        "kinds": {"type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": {"$ref": "#/$defs/TodoStillRunningKind"}, "description": "What it still runs, in this order: a /loop, background work (a command or a running subagent), a monitor, a scheduled wake. Clients word each kind."},
+        "wake_at": {"type": "string", "format": "date-time", "description": "When its scheduled wake is due, with kind wake."}
+      }
+    },
+    "TodoStillRunningKind": {
+      "type": "string",
+      "enum": ["loop", "background", "monitor", "wake"]
     },
     "TodoAskAnswered": {
       "description": "The answer of POST /api/v1/todos/{id}/asks/{ask}/answer (#10465): what came of the answer, and the to-do as it reads after it, so a client sets its row from one answer.",
@@ -658,8 +689,12 @@
         },
         "delivered": {
           "type": "string",
-          "enum": ["none"],
-          "description": "none: no Agent could receive the answer, which is recorded and handed to the to-do's supervisor to pass on. Absent when it reached the Agent or nothing had to be sent."
+          "enum": ["none", "pending"],
+          "description": "none: no Agent could receive the answer, which is recorded and handed to the to-do's supervisor to pass on. pending: the answer is recorded but Agent delivery is not confirmed and may be retried after echo reconciliation. Absent when it reached the Agent or nothing had to be sent."
+        },
+        "delivery_ref": {
+          "type": "string",
+          "description": "With delivered pending: the reference of the answer's delivery receipt, by which the hub settles the receipts of the writes that were answered pending once the manager says how the delivery went (todo_answer_delivery, #25289). Apps need not read it."
         },
         "receipt": {
           "type": "string",

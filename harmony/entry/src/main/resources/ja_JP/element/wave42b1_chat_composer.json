@@ -1,0 +1,27 @@
+{
+  "string": [
+    { "name": "attachment_preparing", "value": "{name}を準備中" },
+    { "name": "attachment_cancel", "value": "{name}をキャンセル" },
+    { "name": "chat_preparing_images", "value": "画像の準備が完了してから送信してください。" },
+    { "name": "talk_hold_to_transcribe", "value": "長押しで文字起こし" },
+    { "name": "talk_hold_to_add_note", "value": "長押しで補足" },
+    { "name": "talk_field_accessibility_hint", "value": "タップして入力、長押しで文字起こし。" },
+    { "name": "btw_desc", "value": "サイド質問をする" },
+    { "name": "side_question_action", "value": "サイド質問" },
+    { "name": "side_question_new", "value": "新しいサイド質問" },
+    { "name": "side_question_tabs", "value": "サイド質問タブ" },
+    { "name": "side_question_close_tab", "value": "タブを閉じる" },
+    { "name": "side_question_history", "value": "サイド質問一覧" },
+    { "name": "side_question_empty", "value": "保存済みのサイド質問を開くか、新しく作成してください。" },
+    { "name": "side_question_hint", "value": "現在の会話の文脈で質問できます。メインの会話は続行します。" },
+    { "name": "side_question_text_only", "value": "最初の質問はテキストで入力してください。開始後に画像を添付できます。" },
+    { "name": "side_question_insert", "value": "メインの会話に引用" },
+    { "name": "side_question_promote", "value": "通常の会話に変換" },
+    { "name": "side_question_promote_failed", "value": "通常の会話に変換できませんでした: {error}" },
+    { "name": "side_question_promote_confirm", "value": "このサイド質問を通常の会話に変換しますか？会話一覧に表示され、通常の会話の権限が適用されます。" },
+    { "name": "side_question_btw", "value": "サイド質問をする" },
+    { "name": "side_question_read_only_default", "value": "既定では読み取りのみ" },
+    { "name": "side_question_read_only_hint", "value": "元の会話と同じ権限とツールを使用します。既定では調査と回答を行い、明示的な依頼があれば操作します。依頼したタスクは元の会話が管理します。" },
+    { "name": "assistant_supervision_unavailable", "value": "監視ポリシーにより Claude Code または Codex が必要です。" }
+  ]
+}

@@ -69,8 +69,10 @@ class ContinuityWorkBudgetTest {
             val transport = FakeChatTransport().also { it.fetch = {
                 ItemsResponse(List(size) { item(it + 1) }, history = "h", toSeq = size)
             } }
+            // Closing a chat past unobservedItems trims it once (UnobservedChatTrimTest): one publish, whatever its size,
+            // but only the larger chat here would cross the limit.
             val repository = HubChatRepository(transport, FakeConnection(), FakeItemsCache(CachedChat()),
-                FakeSessions(), backgroundScope, continuityFactory = { chat, _ ->
+                FakeSessions(), backgroundScope, unobservedItems = Int.MAX_VALUE, continuityFactory = { chat, _ ->
                     val delegate = KotlinContinuityAdapter(chat)
                     object : ContinuityAdapter by delegate {
                         override val state: ContinuityAdapter.State get() { reads++; return delegate.state }

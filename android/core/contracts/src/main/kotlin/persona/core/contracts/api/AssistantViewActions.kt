@@ -11,6 +11,9 @@ sealed interface AssistantViewAnswer {
     /** Recorded (or the same request again): the card's answer as the hub keeps it. */
     data class Recorded(val action: ExtensionViewAction) : AssistantViewAnswer
 
+    /** Accepted without a persisted answer record (`200 {"ok": true}`, e.g. progress card `sort` / `undo`): the card stays interactive. */
+    data object Handled : AssistantViewAnswer
+
     /** 409 `already_answered`: another answer was recorded first (on this device or another), here it is. */
     data class AlreadyAnswered(val action: ExtensionViewAction?) : AssistantViewAnswer
 

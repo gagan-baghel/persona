@@ -126,7 +126,14 @@ func offsets(body []byte) (map[byte]uint64, error) {
 	}
 	out := map[byte]uint64{}
 	for len(body) > 0 {
-		out[body[0]] = binary.BigEndian.Uint64(body[1:9])
+		ch := body[0]
+		if ch == 0 {
+			return nil, errFrame
+		}
+		if _, dup := out[ch]; dup {
+			return nil, errFrame
+		}
+		out[ch] = binary.BigEndian.Uint64(body[1:9])
 		body = body[9:]
 	}
 	return out, nil

@@ -78,14 +78,22 @@ nonisolated struct ModelProfileTier: Codable, Hashable, Sendable {
     var permissionMode: String? = nil
     var description: String? = nil
     var orchestrator: OrchestratorConfig? = nil
+    /// The role contract shared with Web (`docs/assistant/model-profiles.md`): kept through a profile edit so a
+    /// preset saved with a policy is not rewritten by this client.
+    var candidatePolicy: String? = nil
+    var delegationMode: String? = nil
+    var readonly: Bool = false
 
     enum CodingKeys: String, CodingKey {
-        case launcher, model, effort, orchestrator, speed, description
+        case launcher, model, effort, orchestrator, speed, description, readonly
         case permissionMode = "permission_mode"
+        case candidatePolicy = "candidate_policy"
+        case delegationMode = "delegation_mode"
     }
 
     init(launcher: String, model: String? = nil, effort: String? = nil, speed: String? = nil,
-         permissionMode: String? = nil, description: String? = nil, orchestrator: OrchestratorConfig? = nil) {
+         permissionMode: String? = nil, description: String? = nil, orchestrator: OrchestratorConfig? = nil,
+         candidatePolicy: String? = nil, delegationMode: String? = nil, readonly: Bool = false) {
         self.launcher = launcher
         self.model = model
         self.effort = effort
@@ -93,6 +101,9 @@ nonisolated struct ModelProfileTier: Codable, Hashable, Sendable {
         self.permissionMode = permissionMode
         self.description = description
         self.orchestrator = orchestrator
+        self.candidatePolicy = candidatePolicy
+        self.delegationMode = delegationMode
+        self.readonly = readonly
     }
 
     init(from decoder: any Decoder) throws {
@@ -104,6 +115,9 @@ nonisolated struct ModelProfileTier: Codable, Hashable, Sendable {
         speed = try c.decodeIfPresent(String.self, forKey: .speed)
         permissionMode = try c.decodeIfPresent(String.self, forKey: .permissionMode)
         description = try c.decodeIfPresent(String.self, forKey: .description)
+        candidatePolicy = try c.decodeIfPresent(String.self, forKey: .candidatePolicy)
+        delegationMode = try c.decodeIfPresent(String.self, forKey: .delegationMode)
+        readonly = try c.decodeIfPresent(Bool.self, forKey: .readonly) ?? false
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -115,6 +129,14 @@ nonisolated struct ModelProfileTier: Codable, Hashable, Sendable {
         if let speed = Self.nonEmpty(speed), speed != "standard" { try c.encode(speed, forKey: .speed) }
         if let permissionMode = Self.nonEmpty(permissionMode) { try c.encode(permissionMode, forKey: .permissionMode) }
         if let description = Self.nonEmpty(description) { try c.encode(description, forKey: .description) }
+        // Canonical storage: the default pace policy and prefer delegation are stored as absent.
+        if let candidatePolicy = Self.nonEmpty(candidatePolicy), candidatePolicy != ModelRolePolicy.FallbackPolicy.pace.rawValue {
+            try c.encode(candidatePolicy, forKey: .candidatePolicy)
+        }
+        if let delegationMode = Self.nonEmpty(delegationMode), delegationMode != ModelRolePolicy.DelegationMode.prefer.rawValue {
+            try c.encode(delegationMode, forKey: .delegationMode)
+        }
+        if readonly { try c.encode(true, forKey: .readonly) }
     }
 
     private static func nonEmpty(_ value: String?) -> String? {

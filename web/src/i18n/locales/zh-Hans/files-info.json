@@ -39,7 +39,7 @@
   "access_0": "无权限",
   "words_short": "所有者：{owner} · 其他人：{others}",
   "words_long": "所有者：{owner} · 同组：{group} · 其他人：{others}",
-  "update_hub": "更新 hub 后可查看更多详情，例如创建时间和访问权限。",
+  "update_hub": "更新 Persona 服务器后可查看更多详情，例如创建时间和访问权限。",
   "update_node": "更新「{name}」上的 Persona 后可查看更多详情，例如创建时间和访问权限。",
   "missing": "该项目已不存在，或当前无法读取。",
   "kind_link_folder": "链接 → 文件夹",

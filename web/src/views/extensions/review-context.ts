@@ -16,9 +16,15 @@ export interface ReviewApi {
   lines: (path: string) => LineCache;
   /** Drafts of the pending review, as the view says. */
   drafts: number;
+  /** Web-only component state kept while DiffView unmounts and remounts, for example in one-file-at-a-time mode. */
+  transient: {
+    get<T>(name: string): T | undefined;
+    set<T>(name: string, value: T): void;
+  };
 }
 
 const caches = new Map<string, LineCache>();
+const transientFallback = new Map<string, unknown>();
 
 const fallback: ReviewApi = {
   fetch: async () => null,
@@ -31,6 +37,10 @@ const fallback: ReviewApi = {
     return caches.get(path)!;
   },
   drafts: 0,
+  transient: {
+    get: <T,>(name: string): T | undefined => transientFallback.get(name) as T | undefined,
+    set: (name, value) => void transientFallback.set(name, value),
+  },
 };
 
 export const ReviewContext = createContext<ReviewApi>(fallback);

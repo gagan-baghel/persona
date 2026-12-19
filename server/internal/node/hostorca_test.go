@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/orcart"
@@ -25,39 +25,134 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/testhome"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Orca as the machine's engine (hostorca.go, engine.go), driven through the node's requests against a fake Orca
 // runtime socket (orcarttest) and a fake process table. No test here talks to a real Orca.
 
+// nodeTestHomeMarker carries the throw-away HOME across the partition children and the special re-exec modes.
+const nodeTestHomeMarker = "PERSONA_NODE_TEST_HOME"
+
+// isolateNodeTestHome points HOME at a throw-away directory for the whole test binary so a test reaching the
+// generated-config/hook installer can never rewrite the developer's real ~/.persona (the incident where a plain
+// `go test ./internal/node/` replaced the live hook commands with the deleted go-build test binary). The
+// partitioned run re-executes this binary with the marker set, so children reuse the parent's home instead of
+// each making one. It deliberately does not fail the run on a leftover .persona: generated plugin files are
+// expected in the sandbox, and CI already runs the suite under a temporary HOME (scripts/test/server_test_env.py).
+func isolateNodeTestHome() (string, func()) {
+	if h := os.Getenv(nodeTestHomeMarker); h != "" {
+		return h, func() {}
+	}
+	// Resolve the Go paths under the real HOME before redirecting it: tests spawn `go build`, and an empty HOME
+	// would lose the developer's GOENV/GOPROXY and caches (#5191).
+	pinnedGo := testhome.PinnedGoEnv()
+	dir := "/tmp"
+	if _, err := os.Stat("/tmp"); err != nil {
+		dir = os.TempDir()
+	}
+	home, err := os.MkdirTemp(dir, "persona-node-test-home-")
+	if err != nil {
+		panic(err)
+	}
+	codexhome.RemoveStaleTempDirs(dir, "cxbus", time.Now())
+	if resolved, err := filepath.EvalSymlinks(home); err == nil {
+		home = resolved
+	}
+	_ = os.Setenv(nodeTestHomeMarker, home)
+	_ = os.Setenv("HOME", home)
+	_ = os.Setenv("USERPROFILE", home) // Windows parity for the path helpers
+	for k, v := range pinnedGo {
+		_ = os.Setenv(k, v)
+	}
+	// Clear developer environment locators once in the top-level test process: partition children and re-executed
+	// fake CLI child processes inherit nodeTestHomeMarker and keep whatever the node under test passes them.
+	for _, k := range []string{
+		"PERSONA_HOME", legacyEnv("PERSONA_HOME"), "CLAUDE_CONFIG_DIR", "CODEX_HOME",
+		"ANTHROPIC_BASE_URL", "PERSONA_MANAGED_LAUNCHER_SETTINGS", "PERSONA_MANAGED_LAUNCHER_CONFIG",
+		"PERSONA_CURSOR_HOME", "PERSONA_ASSISTANT", "PERSONA_SKILLS_DIR", "PERSONA_PLUGIN_SKILLS_DIR",
+		"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "ZDOTDIR",
+	} {
+		_ = os.Unsetenv(k)
+	}
+	return home, func() { _ = os.RemoveAll(home) }
+}
+
+// Set by the Unix external-adapter helper when it stages one copied test binary; empty on Windows and when unused.
+var externalAdapterStageDir string
+
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "readonly-reports-mcp-test" {
+		os.Exit(runReadonlyReportsMCP())
+	}
+	_, cleanupHome := isolateNodeTestHome()
+	code, done := nodeTestModes()
+	if !done {
+		// A plain run of the whole package: its tests in concurrent processes of this binary (partition_test.go, #5734).
+		var ran bool
+		if code, ran = runPartitioned(); !ran {
+			code = nodeTestMain(m)
+		}
+	}
+	if externalAdapterStageDir != "" {
+		_ = os.RemoveAll(externalAdapterStageDir)
+	}
+	code = codexhome.CheckTempFixtures(code, "", "cxbus")
+	cleanupHome()
+	os.Exit(code)
+}
+
+// nodeTestModes runs the test binary as one of the programs the tests start it as (a fake CLI, the runner, a plugin's
+// program, the preflight's child) and readies what every process of it needs; done says it ran as one, code its exit.
+func nodeTestModes() (code int, done bool) {
+	// A native executable boundary for runStartFile's readonly launcher tests.
+	// The start-helper child still enters the test harness; its probe and
+	// receiver children act as a disposable Codex CLI without opening a TUI.
+	if out := os.Getenv("NODE_TEST_READONLY_CLI_OUTPUT"); out != "" && len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-test.") {
+		if len(os.Args) == 2 && os.Args[1] == "--help" {
+			_ = os.WriteFile(out+".probed", []byte("yes"), 0o600)
+			fmt.Print(os.Getenv("NODE_TEST_READONLY_CLI_HELP"))
+		} else {
+			data, _ := json.Marshal(os.Args[1:])
+			if err := os.WriteFile(out, data, 0o600); err != nil {
+				return 1, true
+			}
+		}
+		return 0, true
+	}
 	if len(os.Args) > 1 && os.Args[1] == "runner" {
 		if err := noderunner.Command(context.Background(), os.Args[2:], "fixture"); err != nil {
-			os.Exit(1)
+			return 1, true
 		}
-		os.Exit(0)
+		return 0, true
 	}
 	// The tests make, commit to and add worktrees to repositories of their own: none of that may reach the repository
 	// this run was started from (`git bisect run` exports GIT_DIR; #13610).
 	testhome.ClearGit()
 	// No test moves a real shell into a systemd scope of the machine running it; agentscope_test.go sets its own.
 	agentScopeSupport = func() (bool, int) { return false, 0 }
+	// No test reads the agy processes running on the machine: none has a conversation open unless a test says so.
+	agyBrainOpen = func(context.Context) (map[string][]int, bool) { return nil, true }
 	if os.Getenv("NODE_TEST_TASK_TERMINAL_IDLE") == "1" {
 		fmt.Println("ready")
 		_, _ = io.Copy(io.Discard, os.Stdin)
-		os.Exit(0)
+		return 0, true
 	}
 	if os.Getenv("NODE_TEST_LAUNCH") == "1" { // the real managed-launch path, before the test harness clears its environment
 		if err := Launch(context.Background(), os.Args[2], os.Args[3:], ""); err != nil {
 			panic(err)
 		}
-		os.Exit(0)
+		return 0, true
 	}
 	if mode := os.Getenv("NODE_TEST_PLUGIN"); mode != "" { // the test binary as a plugin's program (plugins_test.go)
 		runTestPlugin(mode)
 	}
 	if os.Getenv("PERSONA_TEST_CLAUDE_USAGE_CLI") == "1" { // fake Claude CLI before TestMain unsets CLAUDE_CONFIG_DIR
 		runFakeClaudeUsageCLI()
+		return 0, true
+	}
+	if os.Getenv("GO_WANT_FAKE_CURSOR_ACP") == "1" { // fake cursor-agent acp before TestMain unsets PERSONA_HOME
+		runFakeCursorACPServer()
 		os.Exit(0)
 	}
 	if os.Getenv("NODE_TEST_PREFLIGHT") == "1" { // the test binary as the preflight's child (preflight_test.go)
@@ -70,12 +165,13 @@ func TestMain(m *testing.M) {
 			_ = os.WriteFile(f, []byte(time.Now().Format(time.RFC3339Nano)), 0o600)
 		}
 		preflightChild(os.Args[1:], os.Stdout)
-		os.Exit(0)
+		return 0, true
 	}
-	// A plain run of the whole package: its tests in concurrent processes of this binary (partition_test.go, #5734).
-	if code, ran := runPartitioned(); ran {
-		os.Exit(code)
-	}
+	return 0, false
+}
+
+// nodeTestMain readies the tests' stand-ins for the machine and runs them.
+func nodeTestMain(m *testing.M) int {
 	// Nor `node doctor` as the preflight's child: the test binary again, in that mode, given long enough to come up
 	// under the whole server suite's load (#1110); only a child that never starts waits that long.
 	preflightChildCmd = func(string) ([]string, []string) {
@@ -121,19 +217,9 @@ func TestMain(m *testing.M) {
 	// #16217): the fixtures write ~/.zshrc, so a developer whose login shell is bash would run them in a bash that
 	// never reads it. zsh, as on most Macs; a test that wants another sets SHELL, or macLoginShell for an unset one.
 	pinTestLoginShell()
-	// Nor the user's login-shell proxy variables: tests exercising shell proxy fallback call readShellProxy directly
-	// or stub detectShellProxy themselves so unrelated tests never spawn a real login shell against the developer's HOME.
+	// Default both proxy detectors to empty so tests use their own system and login-shell proxy fixtures.
+	detectSystemProxy = func(context.Context) systemProxy { return systemProxy{} }
 	detectShellProxy = func(context.Context) shellProxy { return shellProxy{} }
-	// Nor the user's Claude config directory (claude under a profile, or these tests run from inside a Claude Code
-	// session): the node's own default is then ~/.claude of the test's home (#2140; a test that wants one sets its own).
-	os.Unsetenv("CLAUDE_CONFIG_DIR")
-	// Nor the user's state directory (these tests run from inside a Persona conversation, or a shell that set it): the
-	// state directory of a test's node is the one under its own home. A PERSONA_HOME, or its former name, left in the
-	// environment won over it, and the health uploads' tests wrote their fake reports into the user's real health
-	// space. A test that wants one sets its own.
-	for _, k := range []string{"PERSONA_HOME", legacyEnv("PERSONA_HOME")} {
-		os.Unsetenv(k)
-	}
 	// Nor the user's herdr or herdr-core: their sockets point nowhere, and no session named in the environment picks
 	// another. These tests run from inside a herdr pane, whose HERDR_SOCKET_PATH names the user's running server, and
 	// the tests that build a node's default hosts (engineHostsFor) pinged it, listed its Agents and subscribed to its
@@ -145,10 +231,17 @@ func TestMain(m *testing.M) {
 	os.Unsetenv("HC_SESSION")
 	// Nor the user's login shell: herdr's panes run zsh, whatever the machine's is (a test that wants another sets it).
 	herdrPaneShell = func() string { return "/bin/zsh" }
+	// Nor the user's herdr config on Windows, where a restored pane's shell is its [terminal] default_shell
+	// (herdrstart_windows.go): a restored pane runs herdrPaneShell's shell, as on macOS and Linux. A test that wants
+	// Windows' sets it (withWindowsRestore).
+	herdrRestoreShells = func(string) []string { return []string{herdrPaneShell()} }
 	// A send looks at the box once after typing and confirms nothing: most fakes never write what was typed into the
 	// transcript, and would wait out the window (#6428). sendconfirm_test.go turns it on (withSubmitWindow).
 	submitWindow = 0
-	os.Exit(m.Run())
+	// A Codex send goes in through the host's prompt on every system the tests run on: on Windows it would wait for a
+	// box that most fakes never draw (codex_windows_send.go). codex_windows_send_test.go turns it on.
+	codexWaitsForPaste = func() bool { return false }
+	return m.Run()
 }
 
 const orcaCwd = "/tmp/orcaproj"
@@ -278,41 +371,6 @@ func TestOrcaListsClaudeTerminals(t *testing.T) {
 	}
 }
 
-// When the processes cannot be listed, Orca's own word decides: its agent identity and a live agent row.
-func TestOrcaWithoutProcessScan(t *testing.T) {
-	v := &orcaView{rows: map[string]orcart.AgentRow{
-		"t:a": {PaneKey: "t:a", AgentType: "claude", State: "done", HasLivePty: true},
-		"t:b": {PaneKey: "t:b", AgentType: "claude", State: "working"},
-	}}
-	term := func(leaf, identity string) orcart.Terminal {
-		return orcart.Terminal{Handle: "h", TabID: "t", LeafID: leaf, AgentIdentity: identity}
-	}
-	if a := v.agent(term("a", "claude")); a.Agent != "claude" || a.AgentStatus != proto.StatusDone {
-		t.Errorf("a: %+v", a)
-	}
-	for _, tm := range []orcart.Terminal{term("b", "claude"), term("a", ""), term("c", "claude")} {
-		if a := v.agent(tm); a.Agent != "" {
-			t.Errorf("%s: an agent %+v", tm.LeafID, a)
-		}
-	}
-	// With the scan, a codex process is codex; its row's state counts only when the row is codex's.
-	v = &orcaView{procsKnown: true, procs: map[string][]orcaProc{"t:a": {{pid: 1, agent: "codex"}}},
-		rows: map[string]orcart.AgentRow{"t:a": {AgentType: "claude", State: "working"}}}
-	if a := v.agent(term("a", "codex")); a.Agent != "codex" || a.AgentStatus != proto.StatusUnknown {
-		t.Errorf("codex: %+v", a)
-	}
-	// The row folds in its subagents (working); the pane's own claude finished its turn.
-	row := orcart.AgentRow{AgentType: "claude", State: "working"}
-	row.MainAgent = &struct {
-		State string `json:"state"`
-	}{State: "done"}
-	v = &orcaView{procsKnown: true, procs: map[string][]orcaProc{"t:a": {{pid: 1, agent: "claude"}}},
-		rows: map[string]orcart.AgentRow{"t:a": row}}
-	if a := v.agent(term("a", "claude")); a.AgentStatus != proto.StatusDone {
-		t.Errorf("main agent done, children working: %+v", a)
-	}
-}
-
 // orcaSession is a node with one claude session in Orca's terminal term_1 (pane tab1:leaf1).
 func orcaSession(t *testing.T) (*Node, *orcarttest.Fake, *fakeProcs) {
 	t.Helper()
@@ -437,7 +495,7 @@ func TestOrcaSendsToForegroundAgy(t *testing.T) {
 	const pane, pid, command = "tab1:leaf1", 4646, "/usr/local/bin/agy"
 	paneID := "orca:" + pane
 	oldPresence := agyPresenceOf
-	agyPresenceOf = func(int) string { return "" } // no open presence lock is read: the hook alone names the conversation
+	agyPresenceOf = func(context.Context, int) string { return "" } // the hook alone names the conversation
 	t.Cleanup(func() { agyPresenceOf = oldPresence })
 	withAgyPresenceHooks(t, func(path string) agyLockState {
 		if filepath.Base(path) == agyTestID+".lock" {
@@ -783,38 +841,6 @@ func withOrcaInstalled(t *testing.T, found bool, version string) {
 	t.Cleanup(func() { orcaInstalled = old })
 }
 
-// node.info finds Orca when its runtime answers with a protocol Persona speaks (running); an incompatible one is
-// there, not available, with its version and the catalog's note; one that does not answer is stopped when it is
-// installed (with the version its install says) and missing when it is not (#17037).
-func TestOrcaEngineDetection(t *testing.T) {
-	o := orcarttest.New(t)
-	e := orcaEngine(context.Background(), &orcart.Client{MetaPath: o.MetaPath})
-	if e != (proto.Engine{ID: "orca", Name: "Orca", Available: true, Version: "1.4.245", State: proto.EngineRunning}) {
-		t.Errorf("engine %+v", e)
-	}
-	o.SetStatus(map[string]any{"runtimeProtocolVersion": 2})
-	e = orcaEngine(context.Background(), &orcart.Client{MetaPath: o.MetaPath})
-	if e.Available || e.Version != "1.4.245" || e.State != proto.EngineIncompatible ||
-		e.Note != i18n.T(i18n.Default, "node-engine.orca_incompatible") {
-		t.Errorf("incompatible: %+v", e)
-	}
-	// The hub words the note in each reader's language (i18n.EngineText).
-	if got := i18n.EngineText(i18n.En, e.Note); got != i18n.T(i18n.En, "node-engine.orca_incompatible") || got == e.Note {
-		t.Errorf("the note in English: %q", got)
-	}
-	absent := &orcart.Client{MetaPath: "/tmp/persona-no-such-dir/orca-runtime.json"}
-	if e = orcaEngine(context.Background(), absent); e != (proto.Engine{ID: "orca", Name: "Orca", State: proto.EngineMissing}) {
-		t.Errorf("absent: %+v", e)
-	}
-	withOrcaInstalled(t, true, "1.4.277")
-	if e = orcaEngine(context.Background(), absent); e != (proto.Engine{ID: "orca", Name: "Orca", Version: "1.4.277", State: proto.EngineStopped}) {
-		t.Errorf("installed, not running: %+v", e)
-	}
-	if hs := engineHosts(proto.EngineOrca, nil); len(hs) != 1 || hs[0].Kind() != host.Orca {
-		t.Errorf("orca hosts %v", hs)
-	}
-}
-
 // engine.use orca swaps the hosts for Orca's and lists its sessions; back to herdr drops them.
 func TestOrcaEngineUse(t *testing.T) {
 	n, _, home := herdrNode(t)
@@ -1080,6 +1106,7 @@ func TestOrcaPromptSubmitFails(t *testing.T) {
 // A message to a stopped agent is refused (#4754); the user's Resume (session.start) brings back a Claude session
 // whose pane is gone on Orca (#5548), and on Herdr App as herdr does (#2532).
 func TestNotRunningOnAnEngineWithoutResume(t *testing.T) {
+	knownProbes(t, "claude-gpt")
 	pid, exit := idleTerminalTestProcess(t)
 	n, o, procs := orcaSessionWithPID(t, pid)
 	n.claudeStart, n.claudeReady = 200*time.Millisecond, 200*time.Millisecond
@@ -1108,9 +1135,9 @@ func TestNotRunningOnAnEngineWithoutResume(t *testing.T) {
 		t.Fatalf("a message to a stopped agent: %v", err)
 	}
 	starts := orcaTypedStarts(o)
-	_, _ = request(t, n, "session.start", map[string]any{"resume_session_id": sidA})
+	_, err = request(t, n, "session.start", map[string]any{"resume_session_id": sidA})
 	if s := strings.Join(starts(), "\n"); !strings.Contains(s, "--resume "+sidA) || !strings.Contains(s, "claude-gpt") {
-		t.Fatalf("gone: not resumed with its launcher; calls %v", o.Trace())
+		t.Fatalf("gone: not resumed with its launcher; calls %v; start error: %v", o.Trace(), err)
 	}
 	const unknown = "0e000000-0000-4000-8000-0000000000ff" // no Claude transcript: not Orca's to resume
 	_, err = request(t, n, "session.send", map[string]any{"session_id": unknown, "text": "hello"})
@@ -1222,53 +1249,11 @@ func TestOrcaPollingCost(t *testing.T) {
 	}
 }
 
-// Keys become xterm bytes, modifiers included; keys that only move or interrupt do not count as typing.
-func TestOrcaKeyBytes(t *testing.T) {
-	for k, want := range map[string]string{
-		"enter": "\r", "backspace": "\x7f", "ctrl+c": "\x03", "tab": "\t", "1": "1", "y": "y", "down": "\x1b[B",
-		"space": " ", "ctrl+space": "\x00", "alt+b": "\x1bb", "alt+left": "\x1b[1;3D", "ctrl+left": "\x1b[1;5D",
-		"shift+right": "\x1b[1;2C", "ctrl+up": "\x1b[1;5A", "f1": "\x1bOP", "f5": "\x1b[15~", "f12": "\x1b[24~",
-		"shift+f1": "\x1b[1;2P", "delete": "\x1b[3~", "insert": "\x1b[2~", "pageup": "\x1b[5~", "home": "\x1b[H",
-		"alt+backspace": "\x1b\x7f", "alt+space": "\x1b ", "alt+tab": "\x1b\t", "shift+a": "A", "alt+2": "\x1b2",
-		"shift+enter": "\x1b\r", "ctrl+enter": "\x1b[13;5u", "ctrl+a": "\x01", "esc": "\x1b",
-	} {
-		if got, ok := orcaKeyBytes(k); !ok || got != want {
-			t.Errorf("%s = %q, want %q", k, got, want)
-		}
-	}
-	for _, k := range []string{"hyper+q", "f0", "ctrl+tab", ""} {
-		if b, ok := orcaKeyBytes(k); ok {
-			t.Errorf("%q has bytes %q", k, b)
-		}
-	}
-	for b, typing := range map[string]bool{"\r": false, "\x1b": false, "\x1b[1;3D": false, "\x1bOP": false, "\x03": false,
-		"y": true, " ": true, "\x1bb": true, "\x1b[15~": false} {
-		if orcaTypes(b) != typing {
-			t.Errorf("orcaTypes(%q) = %v", b, !typing)
-		}
-	}
-}
-
-// Pressing keys stops between keys when the caller gives up.
-func TestOrcaKeysHonourContext(t *testing.T) {
-	_, o, _ := orcaSession(t)
-	h := newOrcaHost(&orcart.Client{MetaPath: o.MetaPath})
-	if _, _, err := h.terminals(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	err := h.SendKeys(ctx, host.PaneRef{Kind: host.Orca, ID: "tab1:leaf1"}, "esc", "esc", "esc")
-	if err == nil || len(o.Writes()) > 1 {
-		t.Errorf("keys after cancel: %v, %d writes", err, len(o.Writes()))
-	}
-}
-
 // A hook reporting an Orca pane is bound only on a machine whose engine is Orca; a herdr machine stays as it was.
 func TestOrcaHookPaneBinding(t *testing.T) {
 	n, _, _ := herdrNode(t)
 	_, _ = hubPipe(t, n), 0
-	in, _ := json.Marshal(map[string]any{"session_id": sidA, "hook_event_name": "Notification"})
+	in, _ := json.Marshal(hookInput{SessionID: wireids.SessionID(sidA), HookEventName: "Notification"})
 	_, _ = n.handleHook(context.Background(), sockRequest{Kind: "hook", Input: in, Pane: "orca:tab1:leaf1"})
 	n.mu.Lock()
 	_, bound := n.panes["orca:tab1:leaf1"]
@@ -1327,29 +1312,84 @@ func TestOrcaChildWorktreeNamesItsParent(t *testing.T) {
 	}
 }
 
-// #3828: a row blocked by a subagent waiting on the user is blocked, though its main agent works on (it waits for the
-// subagent) or has settled: the pane needs the user. A row working only because of its background subagents is not.
-func TestOrcaSubagentWaitingNeedsYou(t *testing.T) {
-	term := orcart.Terminal{Handle: "h", TabID: "t", LeafID: "a", AgentIdentity: "claude"}
-	for _, c := range []struct{ row, main, want string }{
-		{"blocked", "working", proto.StatusBlocked},
-		{"waiting", "done", proto.StatusBlocked},
-		{"working", "done", proto.StatusDone},
-		{"blocked", "", proto.StatusBlocked},
-	} {
-		row := orcart.AgentRow{AgentType: "claude", State: c.row}
-		if c.main != "" {
-			row.MainAgent = &struct {
-				State string `json:"state"`
-			}{State: c.main}
+func TestOrcaEngineRegistration(t *testing.T) {
+	if hs := engineHosts(proto.EngineOrca, nil); len(hs) != 1 || hs[0].Kind() != host.Orca {
+		t.Errorf("orca hosts %v", hs)
+	}
+}
+
+// orcaWorker is a worktree.ps agent row of a worker its coordinator in pane coordinator dispatched (parentPaneKey).
+func orcaWorker(paneKey, coordinator, agentType, state string) map[string]any {
+	row := orcarttest.Agent(paneKey, agentType, state)
+	row["parentPaneKey"] = coordinator
+	return row
+}
+
+// Orca's workers are the children of the coordinator Orca names for them (#4575, #25242): each worker is a subagent
+// whose parent_session_id is its coordinator's session, siblings name the same one and a worker a worker dispatched
+// names that worker. One waiting for the user stays a row and names its coordinator in asking_parent_session_id. A
+// worker whose coordinator is not listed here is an orphan subagent. A row left from an earlier agent in the pane is
+// no worker. None is a side session.
+func TestOrcaWorkersFoldUnderTheirCoordinator(t *testing.T) {
+	n, _, o, procs, home := orcaNode(t)
+	ids := []string{sidA, sidB, sidC, sidD, sidE, sidF}
+	for i, id := range ids {
+		writeTranscript(t, home, orcaCwd, id, time.Now().Add(-time.Minute), `{"type":"custom-title","customTitle":"x"}`)
+		writeClaudePID(t, home, 5000+i, id)
+	}
+	o.SetTerminals(
+		orcaTerm("term_1", "tab1", "leaf1", "claude"), // the coordinator
+		orcaTerm("term_2", "tab2", "leaf2", "claude"), // two of its workers
+		orcaTerm("term_3", "tab2", "leaf3", "claude"),
+		orcaTerm("term_4", "tab3", "leaf4", "claude"), // a worker the first worker dispatched
+		orcaTerm("term_5", "tab4", "leaf5", "claude"), // a worker of a coordinator not listed here
+		orcaTerm("term_6", "tab5", "leaf6", "claude"), // a new claude in a pane whose row is an earlier worker's
+	)
+	stale := orcaWorker("tab5:leaf6", "tab1:leaf1", "claude", "done")
+	o.SetWorktrees(orcarttest.Worktree("repo::"+orcaCwd, orcaCwd, "refs/heads/feature-x",
+		orcarttest.Agent("tab1:leaf1", "claude", "working"),
+		orcaWorker("tab2:leaf2", "tab1:leaf1", "claude", "working"),
+		orcaWorker("tab2:leaf3", "tab1:leaf1", "claude", "waiting"),
+		orcaWorker("tab3:leaf4", "tab2:leaf2", "claude", "working"),
+		orcaWorker("tab4:leaf5", "tab9:leaf9", "claude", "done"),
+		stale,
+	))
+	for i, pane := range []string{"tab1:leaf1", "tab2:leaf2", "tab2:leaf3", "tab3:leaf4", "tab4:leaf5"} {
+		procs.set(pane, orcaProc{pid: 5000 + i, agent: "claude"})
+	}
+	// Started after the row was last updated (updatedAt 1): the row is the earlier agent's.
+	procs.set("tab5:leaf6", orcaProc{pid: 5005, agent: "claude", start: time.Now()})
+
+	m := byID(listSessions(t, n))
+	type place struct {
+		subagent       bool
+		parent, asking string
+	}
+	want := map[string]place{
+		sidA: {},                // the coordinator
+		sidB: {true, sidA, ""},  // its workers
+		sidC: {false, "", sidA}, // waiting for the user: a row of its own meanwhile
+		sidD: {true, sidB, ""},  // the first worker's worker
+		sidE: {subagent: true},  // an orphan: its coordinator is not listed here
+		sidF: {},                // the row is an earlier agent's
+	}
+	for id, w := range want {
+		s, ok := m[id]
+		if !ok {
+			t.Fatalf("%s not listed: %v", id, ids)
 		}
-		v := &orcaView{procsKnown: true, procs: map[string][]orcaProc{"t:a": {{pid: 1, agent: "claude"}}},
-			rows: map[string]orcart.AgentRow{"t:a": row}}
-		if a := v.agent(term); a.AgentStatus != c.want {
-			t.Errorf("row %s, main %s: %s, want %s", c.row, c.main, a.AgentStatus, c.want)
+		got := place{s.IsSubagent, s.ParentSessionID, s.AskingParentSessionID()}
+		if got != w {
+			t.Errorf("%s (%s) = %+v, want %+v", id, s.PaneID, got, w)
 		}
-		if got := orcaChatStatus(row); got != c.want {
-			t.Errorf("chat: row %s, main %s: %s, want %s", c.row, c.main, got, c.want)
+		if s.ParentAgentID() != "" {
+			t.Errorf("%s (%s) is a side of %q", id, s.PaneID, s.ParentAgentID())
 		}
+		if isWorker := w.subagent || w.asking != ""; s.AgentIntroduced() != isWorker {
+			t.Errorf("%s agent_introduced = %v, want %v", id, s.AgentIntroduced(), isWorker)
+		}
+	}
+	if inv := o.Invalid(); len(inv) != 0 {
+		t.Errorf("params Orca would refuse: %v", inv)
 	}
 }

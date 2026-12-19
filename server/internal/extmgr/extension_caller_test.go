@@ -20,13 +20,15 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extwire"
 )
 
 // callerEcho is an extension behind a hub.json socket that answers with the X-Persona-* headers it was given: as the
 // body of a request, as the first message of a WebSocket (which then echoes). Each WebSocket's end on its side is sent
-// on ended, with its device. /bytes?n= answers n bytes of relayBody, /sse?n= streams n events.
+// on ended, with its device. /bytes?n= answers n bytes of relayBody, /sse?n= streams n events, POST /stream?n= reads
+// the request's body and then streams n bytes of relayBody.
 type callerEcho struct {
 	ended chan string
 }
@@ -55,6 +57,24 @@ func serveCallerEcho(t *testing.T, sock string) *callerEcho {
 		n, _ := strconv.Atoi(r.URL.Query().Get("n"))
 		w.Header().Set("Content-Length", strconv.Itoa(n))
 		_, _ = w.Write(relayBody(n))
+	})
+	// As a voice extension's /speak: the request's body read whole, then audio as it comes.
+	mux.HandleFunc("POST /stream", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		n, _ := strconv.Atoi(r.URL.Query().Get("n"))
+		body := relayBody(n)
+		w.WriteHeader(http.StatusOK)
+		for len(body) > 0 {
+			piece := body[:min(len(body), 16<<10)]
+			body = body[len(piece):]
+			if _, err := w.Write(piece); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+		}
 	})
 	mux.HandleFunc("GET /sse", func(w http.ResponseWriter, r *http.Request) {
 		n, _ := strconv.Atoi(r.URL.Query().Get("n"))
@@ -456,5 +476,28 @@ func TestRelayAcceptKeepAlive(t *testing.T) {
 	}
 	if got := rh.n.Load(); got != 1 {
 		t.Fatalf("dialed %d relay streams for sequential GET+POST, want 1", got)
+	}
+}
+
+func TestExtensionRelayRequiresIdentity(t *testing.T) {
+	manager, _ := callerTestManager(t)
+	_ = manager.routes()
+	for _, headers := range []http.Header{
+		nil,
+		{extwire.HeaderRole: {""}},
+		{extwire.HeaderRole: {"guest"}},
+		{extwire.HeaderRole: {"full", "guest"}},
+		{extwire.HeaderRole: {"full", "full"}},
+		{extwire.HeaderRole: {"full"}, extwire.HeaderExtension: {"caller"}},
+		{extwire.HeaderRole: {"full"}, extwire.HeaderDevice: {"extension:caller"}},
+		{extwire.HeaderRole: {"full"}, assistantwire.DeviceIDHeader: {"extension:caller"}},
+	} {
+		req := httptest.NewRequest("GET", "/api/v1/extensions/callee/echo", nil)
+		req.Header = headers
+		reply := httptest.NewRecorder()
+		manager.ServeHTTP(reply, req)
+		if reply.Code != http.StatusForbidden {
+			t.Errorf("relay with %v returned %d", headers, reply.Code)
+		}
 	}
 }

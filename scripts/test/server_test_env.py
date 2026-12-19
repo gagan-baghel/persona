@@ -5,12 +5,17 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 RUNTIME_PREFIXES = ("PERSONA_", "JARVIS_", "PG")
+# Test switches pass through although they carry the prefix: PERSONA_SLOW_TESTS=1 runs the tests marked testkit.Slow,
+# as release builds and the test machine do (docs/operations/testing.md "Slow server tests").
+TEST_SWITCHES = {"PERSONA_SLOW_TESTS"}
 # Test-only inputs may configure TLS and connection behavior, never a second target or external credential source.
 DATABASE_QUERY_KEYS = {
     "sslmode", "sslrootcert", "sslcert", "sslkey", "sslpassword", "sslsni", "sslnegotiation",
@@ -21,6 +26,12 @@ DATABASE_QUERY_DEFAULTS = {"passfile": "", "sslcert": "", "sslkey": "", "sslroot
 # The hub's production database and the test database next to it: persona, or jarvis on a hub set up before the rename
 # (#6149; scripts/deploy/db.sh keeps that database, and makes <database>_test in it).
 TEST_DATABASES = {"/persona": "/persona_test", "/jarvis": "/jarvis_test"}
+# Grace for the wrapped command's whole process group to exit after SIGTERM before SIGKILL. The outer shard reaper
+# allows a longer grace, so this wrapper always finishes its own tree first.
+CHILD_TERM_GRACE_SECONDS = 5.0
+# Poll interval while waiting for the child group to empty, and the bounded confirmation wait after SIGKILL.
+GROUP_POLL_INTERVAL = 0.1
+GROUP_KILL_CONFIRM_SECONDS = 5.0
 PROFILE_VARIABLES = {
     "CLAUDE_CONFIG_DIR", "CODEX_HOME", "CODEX_CONFIG_DIR",
     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
@@ -61,7 +72,7 @@ def test_database_url(config_file):
 
 def clean_environment(environment):
     cleaned = {key: value for key, value in environment.items()
-               if not key.startswith(RUNTIME_PREFIXES) and key not in PROFILE_VARIABLES
+               if (key in TEST_SWITCHES or not key.startswith(RUNTIME_PREFIXES)) and key not in PROFILE_VARIABLES
                and key.upper() not in PROXY_VARIABLES}
     roots = [Path(value).expanduser().resolve() for key, value in environment.items()
              if key in {"PERSONA_HOME", "JARVIS_HOME"} and value]
@@ -83,6 +94,111 @@ def with_trimpath(goflags):
     if any(flag.lstrip("-").split("=", 1)[0] == "trimpath" for flag in goflags.split()):
         return goflags
     return (goflags + " -trimpath").strip()
+
+
+def group_has_members(group_id):
+    """True if the POSIX process group still has any member (signal 0 probe)."""
+    try:
+        os.killpg(group_id, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def reap_child_group(process, group_id, grace=CHILD_TERM_GRACE_SECONDS):
+    """TERM the wrapped command's whole group and wait until EVERY member is gone.
+
+    The direct child (`go`) can exit before its descendants (a compile worker stuck under load or ignoring SIGTERM);
+    waiting on process.wait() alone would return early and never send the group SIGKILL, orphaning the worker and
+    letting it reference the pst-* sandbox while TemporaryDirectory removes it. After SIGTERM we poll the group with
+    the signal-0 probe until the grace deadline, then SIGKILL the group and confirm it is empty. Returns the direct
+    child's exit code.
+    """
+    try:
+        os.killpg(group_id, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        try:
+            process.wait(timeout=GROUP_POLL_INTERVAL)
+        except subprocess.TimeoutExpired:
+            pass
+        if not group_has_members(group_id):
+            try:
+                process.wait(timeout=0)
+            except subprocess.TimeoutExpired:
+                pass
+            return process.returncode
+        time.sleep(GROUP_POLL_INTERVAL)
+    try:
+        os.killpg(group_id, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    confirm_deadline = time.monotonic() + GROUP_KILL_CONFIRM_SECONDS
+    while time.monotonic() < confirm_deadline:
+        try:
+            process.wait(timeout=GROUP_POLL_INTERVAL)
+        except subprocess.TimeoutExpired:
+            pass
+        if not group_has_members(group_id):
+            break
+        time.sleep(GROUP_POLL_INTERVAL)
+    try:
+        process.wait()
+    except subprocess.TimeoutExpired:
+        pass
+    return process.returncode
+
+
+def run_managed_command(command, environment):
+    """Run the wrapped command (go test) in its own process group and forward termination to the whole tree.
+
+    The Go toolchain spawns compile/link workers as descendants of `go`. A plain subprocess.run left those workers
+    alive when this wrapper was killed by a timeout: the direct child died, `go`/`compile` were reparented to init
+    and kept consuming memory and the pst-* sandbox. On POSIX the command therefore starts with start_new_session
+    (its PGID is its PID), and SIGTERM/SIGINT handlers trigger reap_child_group, which waits for the entire group
+    (not just the direct child), escalates to SIGKILL and confirms the group is empty. Handlers are restored and the
+    group is fully reaped before this function returns, so the caller's TemporaryDirectory is removed with no live
+    descendant referencing it. Non-POSIX hosts keep the plain foreground wait.
+    """
+    process = subprocess.Popen(command, env=environment, **({"start_new_session": True} if os.name == "posix" else {}))
+    if os.name != "posix":
+        return process.wait()
+    group_id = process.pid  # start_new_session makes the child a session leader with PGID == PID
+    state = {"terminating": False}
+
+    def forward_termination(signum, frame):
+        if state["terminating"]:
+            return
+        state["terminating"] = True
+        try:
+            os.killpg(group_id, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+    previous_handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+    signal.signal(signal.SIGTERM, forward_termination)
+    signal.signal(signal.SIGINT, forward_termination)
+    try:
+        while True:
+            try:
+                code = process.wait(timeout=0.2)
+            except subprocess.TimeoutExpired:
+                code = None
+            if state["terminating"]:
+                # The handler forwarded a signal: reap the whole group and wait for every descendant.
+                return reap_child_group(process, group_id)
+            if code is not None:
+                return code
+    finally:
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
+        if process.poll() is None:
+            # Defensive backstop for an unexpected path where the direct child is still alive.
+            reap_child_group(process, group_id)
 
 
 def run_tests(config_file, command, environment=None):
@@ -125,7 +241,9 @@ def run_tests(config_file, command, environment=None):
             temporary.mkdir()
             environment.update(HOME=str(home), TMPDIR=str(temporary), TMP=str(temporary), TEMP=str(temporary),
                                GOTMPDIR=str(temporary), PERSONA_TEST_DATABASE_URL=database, JARVIS_TEST_DATABASE_URL=database)
-            return subprocess.run(command, env=environment).returncode
+            # run_managed_command waits for the whole go/compile tree to be reaped (including signal-driven group
+            # kill) before returning, so leaving this context removes the pst-* sandbox with no live references.
+            return run_managed_command(command, environment)
     finally:
         os.umask(previous)
 

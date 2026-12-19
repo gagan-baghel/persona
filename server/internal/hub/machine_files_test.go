@@ -22,7 +22,7 @@ type machineFilesTestNode struct {
 	data           []byte
 	chunkRequests  []proto.MachineFileChunkRequest
 	uploadChunks   []proto.MachineFileUploadChunkRequest
-	uploadAborted  []string
+	uploadAborted  []proto.MachineFileUploadID
 	uploadMaxBytes int64
 	uploadBuf      bytes.Buffer
 	m              *Machine
@@ -183,7 +183,7 @@ func (n *machineFilesTestNode) handle(_ context.Context, method string, params j
 			Entry: proto.MachineFileEntry{
 				Name: req.Name,
 				Path: req.Dir + "/" + req.Name,
-				Kind: req.Kind,
+				Kind: proto.MachineFileEntryKind(req.Kind),
 				Size: int64(len(req.Text)),
 			},
 			CanonicalPath: req.Dir + "/" + req.Name,

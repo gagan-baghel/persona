@@ -2,8 +2,11 @@
   "unknown_machine": "没有这台电脑",
   "no_store": "没有可保存设置的存储",
   "need_on": "需要 on",
+  "need_engines": "实时回复需要 on 或 engines。",
   "need_autostart": "需要 autostart",
   "not_herdr": "这台电脑没有启用 herdr 引擎",
   "orca_chat_starts_read_only": "这台设备不能更改这台电脑启动新 Agent 的方式",
-  "persona_session_filter_read_only": "这台设备没有权限更改此 Hub 的会话显示设置。"
+  "persona_session_filter_read_only": "这台设备没有权限更改此 Persona 服务器的会话显示设置。",
+  "machine_persona_session_filter_read_only": "这台设备没有权限更改这台电脑的会话显示设置。",
+  "codex_dirs_read_only": "这台设备不能查看或更改这台电脑的 Codex 主目录"
 }

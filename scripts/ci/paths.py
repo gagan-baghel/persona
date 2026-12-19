@@ -39,7 +39,7 @@ _WILDCARD = re.compile(r"[*?\[{$]")
 # TypeScript configs, package.json, package-lock.json, the global setup in web/scripts, public/, e2e/), a change to
 # a web/src module the Vite configs import, and a change to anything the vitest setup files reach (_setup_reach).
 WEB_FULL_SUITE = ("web/src/lib/store.ts", "web/src/lib/api.ts", "web/src/ui/atoms.tsx", "web/src/i18n/*")
-WEB_CONFIGS = ("web/vite.config.ts", "web/vite.public.config.ts")
+WEB_CONFIGS = ("web/vite.config.ts", "web/vite.public.config.ts", "web/vite.review.config.ts")
 _CONFIG_IMPORT = re.compile(r"""from\s+["'](\./src/[^"']+)["']""")
 # A config's test.setupFiles and test.globalSetup: one path or a list, relative to web/.
 _SETUP_OPTION = re.compile(r"""\b(?:setupFiles|globalSetup)\s*:\s*(\[[^\]]*\]|["'][^"']*["'])""")
@@ -90,7 +90,7 @@ def _web_files(root):
         prefix = Path(directory).relative_to(root).as_posix()
         for name in sorted(names):
             path = f"{prefix}/{name}"
-            if _WEB_CODE.search(name) and (_WEB_TEST.search(name) or path.startswith(("web/src/", "web/public-share/"))):
+            if _WEB_CODE.search(name) and (_WEB_TEST.search(name) or path.startswith(("web/src/", "web/public-share/", "web/public-review/"))):
                 yield path
 
 
@@ -296,9 +296,10 @@ def web_plans(paths, root=ROOT):
 # not unrelated Mac/Android screens or their build toolchains. internal/proto reads the wire package's JSONValue.swift
 # (#11026: check-fast runs it for that file, so CI's server lane does too).
 SERVER_CLIENT_INPUTS = [
-    "apple/Shared/**", "apple/Persona/Views/Interactions/**", "apple/Persona/App/**",
-    "apple/Persona/Intents/**", "apple/PersonaWatch/**", "apple/PersonaWidgets/**",
-    "apple/LiveActivity/**", "apple/PersonaTests/**", "apple/Packages/PersonaWire/**", "android/core/contracts/**",
+    "apple/Shared/**", "apple/Persona/Views/Interactions/**", "apple/Persona/Views/Knowledge/KBTopics.swift",
+    "apple/Persona/App/**", "apple/Persona/Intents/**", "apple/PersonaWatch/**", "apple/PersonaWidgets/**",
+    "apple/LiveActivity/**", "apple/PersonaTests/**", "apple/Packages/PersonaWire/**",
+    "android/core/contracts/**", "android/module/knowledge-ui/src/main/kotlin/persona/module/knowledge/KnowledgeMap.kt",
 ]
 
 def mock_domain_inputs(root=ROOT):
@@ -333,12 +334,21 @@ FILTERS = {
     "image": ["Dockerfile", ".dockerignore", "deploy/docker/**", "server/**", "sdk/go/**", "web/**", "integrations/**", "schema/extension/**", "spec/fixtures/**", "scripts/ci/hub-image.sh", ".github/workflows/release.yml", ".github/workflows/hub-image.yml"],
 }
 SHARED = [".github/workflows/ci.yml", "scripts/ci/common.sh", "scripts/ci/run.py", "scripts/ci/paths.py", "scripts/ci/test_ci.py"]
+# Spec files holding repository governance metadata validated only by the scripts lane (never read by platform builds).
+SCRIPTS_ONLY_PATHS = ("spec/cross-client-tracking.yaml",)
 
 
 def select(paths, all_platforms=False):
     shared = all_platforms or any(fnmatch.fnmatchcase(path, pattern) for path in paths for pattern in SHARED)
-    selected = {platform: shared or any(fnmatch.fnmatchcase(path, pattern) for path in paths for pattern in patterns)
-                for platform, patterns in FILTERS.items()}
+    platform_paths = [path for path in paths if path not in SCRIPTS_ONLY_PATHS]
+    selected = {
+        platform: shared or any(
+            fnmatch.fnmatchcase(path, pattern)
+            for path in (paths if platform == "scripts" else platform_paths)
+            for pattern in patterns
+        )
+        for platform, patterns in FILTERS.items()
+    }
     if not selected["desktop"] and any(path.startswith("scripts/mock/") and path.endswith(".py") for path in paths):
         # The synthetic minimal repositories used by the Web planner have no mock registry and no desktop input.
         registry = ROOT / "scripts/mock/mock_domains.py"

@@ -11,6 +11,9 @@
     <string name="settings_pedit_model_needed">デフォルトのモデルを入力してください。</string>
     <string name="settings_pedit_key_needed">API Key を入力してください。</string>
     <string name="settings_pedit_models">モデル</string>
+    <string name="settings_pedit_models_selected">%1$d/%2$d を選択中</string>
+    <string name="settings_pedit_filter_models">モデルを絞り込む</string>
+    <string name="settings_pedit_filter_models_none">一致するモデルはありません。</string>
     <string name="settings_pedit_models_note">このゲートウェイで使うモデルにチェックを入れます。デフォルトのモデルは常に含まれます。「モデルを取得」でゲートウェイのモデルが並びます。</string>
     <string name="settings_pedit_add_model">モデル ID を追加</string>
     <string name="settings_pedit_add">追加</string>

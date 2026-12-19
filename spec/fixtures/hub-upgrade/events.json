@@ -1,0 +1,548 @@
+{
+  "cases": [
+    {
+      "name": "legacy",
+      "state": "available",
+      "working": false,
+      "event": {
+        "event_seq": 1,
+        "redacted": true,
+        "type": "hub_update",
+        "update": {
+          "can_cancel": false,
+          "cancelling": false,
+          "supports_preview": true,
+          "source": "release",
+          "version": "v1.0.0",
+          "build": 100,
+          "channel": "release",
+          "can_update": true,
+          "latest": {
+            "version": "v2.0.0",
+            "build": 200,
+            "newer": true,
+            "bad": false,
+            "held": "The Persona server is waiting for a manual review before updating."
+          },
+          "state": "available",
+          "busy": [],
+          "auto": true,
+          "auto_update_nodes": false,
+          "auto_notice": false,
+          "hide_update_notice": false,
+          "confirmed": true,
+          "process": {
+            "started_at": "2026-11-01T00:00:00Z",
+            "errors": 0,
+            "errors_hours": 24
+          }
+        }
+      }
+    },
+    {
+      "name": "candidate checks",
+      "state": "available",
+      "working": false,
+      "event": {
+        "event_seq": 2,
+        "redacted": true,
+        "type": "hub_update",
+        "update": {
+          "can_cancel": false,
+          "cancelling": false,
+          "supports_preview": true,
+          "source": "release",
+          "version": "v1.0.0",
+          "build": 100,
+          "channel": "release",
+          "can_update": true,
+          "latest": {
+            "version": "v2.0.0",
+            "build": 200,
+            "newer": true,
+            "bad": false,
+            "held": "The Persona server is waiting for a manual review before updating."
+          },
+          "state": "available",
+          "busy": [],
+          "auto": true,
+          "auto_update_nodes": false,
+          "auto_notice": false,
+          "hide_update_notice": false,
+          "confirmed": true,
+          "upgrade": {
+            "epoch": "11111111111111111111111111111111",
+            "revision": 1,
+            "candidate_id": "22222222222222222222222222222222",
+            "checks": [
+              {
+                "category": "db",
+                "severity": "blocking",
+                "code": "database_incompatible",
+                "affected": [
+                  "hub_database"
+                ],
+                "next_step": "check_backup"
+              },
+              {
+                "category": "extension",
+                "severity": "warning",
+                "code": "extension_incompatible",
+                "affected": [
+                  "extensions"
+                ],
+                "next_step": "update_extension"
+              },
+              {
+                "category": "api_mcp",
+                "severity": "info",
+                "code": "api_mcp_change",
+                "affected": [
+                  "mcp_tools"
+                ],
+                "next_step": "review_api_mcp"
+              }
+            ]
+          },
+          "process": {
+            "started_at": "2026-11-01T00:00:00Z",
+            "errors": 0,
+            "errors_hours": 24
+          }
+        }
+      }
+    },
+    {
+      "name": "backup",
+      "state": "downloading",
+      "working": true,
+      "event": {
+        "event_seq": 3,
+        "redacted": true,
+        "type": "hub_update",
+        "update": {
+          "can_cancel": false,
+          "cancelling": false,
+          "supports_preview": true,
+          "source": "release",
+          "version": "v1.0.0",
+          "build": 100,
+          "channel": "release",
+          "can_update": true,
+          "latest": {
+            "version": "v2.0.0",
+            "build": 200,
+            "newer": true,
+            "bad": false,
+            "held": "The Persona server is waiting for a manual review before updating."
+          },
+          "state": "downloading",
+          "busy": [],
+          "auto": true,
+          "auto_update_nodes": false,
+          "auto_notice": false,
+          "hide_update_notice": false,
+          "confirmed": true,
+          "upgrade": {
+            "epoch": "11111111111111111111111111111111",
+            "revision": 2,
+            "candidate_id": "22222222222222222222222222222222",
+            "checks": [
+              {
+                "category": "db",
+                "severity": "blocking",
+                "code": "database_incompatible",
+                "affected": [
+                  "hub_database"
+                ],
+                "next_step": "check_backup"
+              },
+              {
+                "category": "extension",
+                "severity": "warning",
+                "code": "extension_incompatible",
+                "affected": [
+                  "extensions"
+                ],
+                "next_step": "update_extension"
+              },
+              {
+                "category": "api_mcp",
+                "severity": "info",
+                "code": "api_mcp_change",
+                "affected": [
+                  "mcp_tools"
+                ],
+                "next_step": "review_api_mcp"
+              }
+            ],
+            "attempt": {
+              "id": "33333333333333333333333333333333",
+              "phase": "backing_up",
+              "percent": 0
+            }
+          },
+          "process": {
+            "started_at": "2026-11-01T00:00:00Z",
+            "errors": 0,
+            "errors_hours": 24
+          }
+        }
+      }
+    },
+    {
+      "name": "switch",
+      "state": "restarting",
+      "working": true,
+      "event": {
+        "event_seq": 4,
+        "redacted": true,
+        "type": "hub_update",
+        "update": {
+          "can_cancel": false,
+          "cancelling": false,
+          "supports_preview": true,
+          "source": "release",
+          "version": "v1.0.0",
+          "build": 100,
+          "channel": "release",
+          "can_update": true,
+          "latest": {
+            "version": "v2.0.0",
+            "build": 200,
+            "newer": true,
+            "bad": false,
+            "held": "The Persona server is waiting for a manual review before updating."
+          },
+          "state": "restarting",
+          "busy": [],
+          "auto": true,
+          "auto_update_nodes": false,
+          "auto_notice": false,
+          "hide_update_notice": false,
+          "confirmed": true,
+          "upgrade": {
+            "epoch": "11111111111111111111111111111111",
+            "revision": 3,
+            "candidate_id": "22222222222222222222222222222222",
+            "checks": [
+              {
+                "category": "db",
+                "severity": "blocking",
+                "code": "database_incompatible",
+                "affected": [
+                  "hub_database"
+                ],
+                "next_step": "check_backup"
+              },
+              {
+                "category": "extension",
+                "severity": "warning",
+                "code": "extension_incompatible",
+                "affected": [
+                  "extensions"
+                ],
+                "next_step": "update_extension"
+              },
+              {
+                "category": "api_mcp",
+                "severity": "info",
+                "code": "api_mcp_change",
+                "affected": [
+                  "mcp_tools"
+                ],
+                "next_step": "review_api_mcp"
+              }
+            ],
+            "attempt": {
+              "id": "33333333333333333333333333333333",
+              "phase": "switching"
+            }
+          },
+          "process": {
+            "started_at": "2026-11-01T00:00:00Z",
+            "errors": 0,
+            "errors_hours": 24
+          }
+        }
+      }
+    },
+    {
+      "name": "commit boundary",
+      "state": "confirming",
+      "working": true,
+      "event": {
+        "event_seq": 5,
+        "redacted": true,
+        "type": "hub_update",
+        "update": {
+          "can_cancel": false,
+          "cancelling": false,
+          "supports_preview": true,
+          "source": "release",
+          "version": "v1.0.0",
+          "build": 100,
+          "channel": "release",
+          "can_update": true,
+          "latest": {
+            "version": "v2.0.0",
+            "build": 200,
+            "newer": true,
+            "bad": false,
+            "held": "The Persona server is waiting for a manual review before updating."
+          },
+          "state": "confirming",
+          "busy": [],
+          "auto": true,
+          "auto_update_nodes": false,
+          "auto_notice": false,
+          "hide_update_notice": false,
+          "confirmed": true,
+          "upgrade": {
+            "epoch": "11111111111111111111111111111111",
+            "revision": 4,
+            "candidate_id": "22222222222222222222222222222222",
+            "checks": [
+              {
+                "category": "db",
+                "severity": "blocking",
+                "code": "database_incompatible",
+                "affected": [
+                  "hub_database"
+                ],
+                "next_step": "check_backup"
+              },
+              {
+                "category": "extension",
+                "severity": "warning",
+                "code": "extension_incompatible",
+                "affected": [
+                  "extensions"
+                ],
+                "next_step": "update_extension"
+              },
+              {
+                "category": "api_mcp",
+                "severity": "info",
+                "code": "api_mcp_change",
+                "affected": [
+                  "mcp_tools"
+                ],
+                "next_step": "review_api_mcp"
+              }
+            ],
+            "attempt": {
+              "id": "33333333333333333333333333333333",
+              "phase": "may_commit"
+            }
+          },
+          "process": {
+            "started_at": "2026-11-01T00:00:00Z",
+            "errors": 0,
+            "errors_hours": 24
+          }
+        }
+      }
+    },
+    {
+      "name": "confirmation",
+      "state": "confirming",
+      "working": true,
+      "event": {
+        "event_seq": 6,
+        "redacted": true,
+        "type": "hub_update",
+        "update": {
+          "can_cancel": false,
+          "cancelling": false,
+          "supports_preview": true,
+          "source": "release",
+          "version": "v1.0.0",
+          "build": 100,
+          "channel": "release",
+          "can_update": true,
+          "latest": {
+            "version": "v2.0.0",
+            "build": 200,
+            "newer": true,
+            "bad": false,
+            "held": "The Persona server is waiting for a manual review before updating."
+          },
+          "state": "confirming",
+          "busy": [],
+          "auto": true,
+          "auto_update_nodes": false,
+          "auto_notice": false,
+          "hide_update_notice": false,
+          "confirmed": true,
+          "upgrade": {
+            "epoch": "11111111111111111111111111111111",
+            "revision": 5,
+            "candidate_id": "22222222222222222222222222222222",
+            "checks": [
+              {
+                "category": "db",
+                "severity": "blocking",
+                "code": "database_incompatible",
+                "affected": [
+                  "hub_database"
+                ],
+                "next_step": "check_backup"
+              },
+              {
+                "category": "extension",
+                "severity": "warning",
+                "code": "extension_incompatible",
+                "affected": [
+                  "extensions"
+                ],
+                "next_step": "update_extension"
+              },
+              {
+                "category": "api_mcp",
+                "severity": "info",
+                "code": "api_mcp_change",
+                "affected": [
+                  "mcp_tools"
+                ],
+                "next_step": "review_api_mcp"
+              }
+            ],
+            "attempt": {
+              "id": "33333333333333333333333333333333",
+              "phase": "confirming"
+            }
+          },
+          "process": {
+            "started_at": "2026-11-01T00:00:00Z",
+            "errors": 0,
+            "errors_hours": 24
+          }
+        }
+      }
+    },
+    {
+      "name": "recovery",
+      "state": "failed",
+      "working": false,
+      "event": {
+        "event_seq": 7,
+        "redacted": true,
+        "type": "hub_update",
+        "update": {
+          "can_cancel": false,
+          "cancelling": false,
+          "supports_preview": true,
+          "source": "release",
+          "version": "v1.0.0",
+          "build": 100,
+          "channel": "release",
+          "can_update": true,
+          "why_not": "The Persona server needs recovery. Check the recovery instructions on the computer running the Persona server.",
+          "latest": {
+            "version": "v2.0.0",
+            "build": 200,
+            "newer": true,
+            "bad": false,
+            "held": "The Persona server is waiting for a manual review before updating."
+          },
+          "state": "failed",
+          "busy": [],
+          "error": "The Persona server needs recovery. Check the recovery instructions on the computer running the Persona server.",
+          "auto": true,
+          "auto_update_nodes": false,
+          "auto_notice": false,
+          "hide_update_notice": false,
+          "confirmed": true,
+          "upgrade": {
+            "epoch": "11111111111111111111111111111111",
+            "revision": 6,
+            "candidate_id": "22222222222222222222222222222222",
+            "checks": [
+              {
+                "category": "db",
+                "severity": "blocking",
+                "code": "database_incompatible",
+                "affected": [
+                  "hub_database"
+                ],
+                "next_step": "check_backup"
+              },
+              {
+                "category": "extension",
+                "severity": "warning",
+                "code": "extension_incompatible",
+                "affected": [
+                  "extensions"
+                ],
+                "next_step": "update_extension"
+              },
+              {
+                "category": "api_mcp",
+                "severity": "info",
+                "code": "api_mcp_change",
+                "affected": [
+                  "mcp_tools"
+                ],
+                "next_step": "review_api_mcp"
+              }
+            ],
+            "attempt": {
+              "id": "33333333333333333333333333333333",
+              "phase": "recovery_blocked",
+              "next_step": "inspect_local_recovery"
+            }
+          },
+          "process": {
+            "started_at": "2026-11-01T00:00:00Z",
+            "errors": 0,
+            "errors_hours": 24
+          }
+        }
+      }
+    },
+    {
+      "name": "pinned Docker",
+      "state": "available",
+      "working": false,
+      "event": {
+        "event_seq": 8,
+        "redacted": true,
+        "type": "hub_update",
+        "update": {
+          "can_cancel": false,
+          "cancelling": false,
+          "supports_preview": false,
+          "source": "release",
+          "version": "1.0.0",
+          "build": 0,
+          "channel": "docker",
+          "can_update": false,
+          "latest": {
+            "version": "2.0.0",
+            "build": 0,
+            "newer": true,
+            "bad": false
+          },
+          "state": "available",
+          "busy": [],
+          "auto": false,
+          "auto_update_nodes": false,
+          "auto_notice": false,
+          "hide_update_notice": false,
+          "confirmed": true,
+          "image": {
+            "name": "ghcr.io/nwverse/persona",
+            "tag": "1.0.0",
+            "pinned": true
+          },
+          "process": {
+            "started_at": "0001-01-01T00:00:00Z",
+            "errors": 0,
+            "errors_hours": 0
+          }
+        }
+      }
+    }
+  ]
+}

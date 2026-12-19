@@ -46,15 +46,15 @@ func (e *env) pg(id string) *pgdocker.Container {
 	return &pgdocker.Container{Name: dbContainer(id), Volume: dbVolume(id), Run: e.docker, Sleep: time.Sleep, Wait: e.dbWait}
 }
 
-// ownDatabase makes sure the manager in dir has its database: the one it was given (--database-url) as it is, else its
-// container (pgdocker.ProvisionManagerDB: made the first time, started every time). manager.json keeps the address.
-// made: the container is new.
-func (e *env) ownDatabase(ctx context.Context, dir string, c *assistant.ManagerConfig) (made bool, err error) {
+// prepareDatabase checks the address it was given, or starts the Manager's own Postgres. The Docker path checks
+// an existing database before any reconfiguration, and provisions only when its container and volume are absent.
+// The caller admits the installation first. made: the container is new.
+func (e *env) prepareDatabase(ctx context.Context, dir string, c *assistant.ManagerConfig) (made bool, err error) {
 	if c.DatabaseURL != "" && c.DatabaseContainer == "" {
 		if hub := assistant.HubDatabaseURL(); hub != "" && assistant.SameDatabase(c.DatabaseURL, hub) {
 			return false, ConfigError{assistant.ErrHubDatabase}
 		}
-		return false, nil
+		return false, checkManagerDatabase(ctx, dir, c.DatabaseURL, e.l())
 	}
 	if err := e.dockerProblem(ctx); err != nil {
 		return false, err
@@ -66,20 +66,27 @@ func (e *env) ownDatabase(ctx context.Context, dir string, c *assistant.ManagerC
 	// It had one and both the container and its volume are gone: what follows is a new, empty database.
 	lost := c.DatabaseContainer != "" && !e.pg(c.ID).Exists(ctx) && !e.volumeExists(ctx, c.ID)
 	dbURL, made, err := pgdocker.ProvisionManagerDB(ctx, c.ID, pgdocker.ManagerDBOptions{Password: password, Run: e.docker,
-		LookPath: e.look, FreePort: e.freePort, Ping: e.ping, Wait: e.dbWait})
+		LookPath: e.look, FreePort: e.freePort, Ping: e.ping, Wait: e.dbWait,
+		AdmitExisting: func(ctx context.Context, database string) error {
+			return checkManagerDatabase(ctx, dir, database, e.l())
+		}})
 	if err != nil {
 		return made, withTerminalCause(i18n.T(e.l(), "manager-cli.database_not_ready", i18n.Args{"error": err, "container": dbContainer(c.ID)}), err)
 	}
 	if made && lost {
 		fmt.Fprint(e.stdout, i18n.T(e.l(), "manager-cli.database_lost", i18n.Args{"id": c.ID, "container": dbContainer(c.ID), "volume": dbVolume(c.ID)}))
 	}
-	if dbURL != c.DatabaseURL || c.DatabaseContainer != dbContainer(c.ID) {
-		c.DatabaseURL, c.DatabaseContainer = dbURL, dbContainer(c.ID)
-		if err := assistant.WriteManagerConfig(dir, *c); err != nil {
-			return made, err
-		}
+	return made, ownDatabase(dir, c, dbURL)
+}
+
+// ownDatabase records the already admitted managed database in manager.json.
+func ownDatabase(dir string, c *assistant.ManagerConfig, database string) error {
+	container := dbContainer(c.ID)
+	if database == c.DatabaseURL && container == c.DatabaseContainer {
+		return nil
 	}
-	return made, nil
+	c.DatabaseURL, c.DatabaseContainer = database, container
+	return assistant.WriteManagerConfig(dir, *c)
 }
 
 // volumeExists: manager id's database volume is there.

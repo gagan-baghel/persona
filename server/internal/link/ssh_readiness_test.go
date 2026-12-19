@@ -35,9 +35,7 @@ func TestSSHLifecycleReadinessObservesInitialHubMessages(t *testing.T) {
 		ch <- Status{State: "connected", Kind: KindSSH, Conn: 1, HubName: "home", Node: "online"}
 
 		st := waitForSSHReady(t, ch, connected)
-		if st.HubName != "home" || st.Node != "online" {
-			t.Fatalf("SSH lifecycle became ready before the hub's initial endpoints and node messages were observed: %+v", st)
-		}
+		requireThat(t, st.HubName == "home" && st.Node == "online", "SSH lifecycle became ready before the hub's initial endpoints and node messages were observed: %+v", st)
 	})
 
 	t.Run("normal ready control", func(t *testing.T) {
@@ -45,9 +43,8 @@ func TestSSHLifecycleReadinessObservesInitialHubMessages(t *testing.T) {
 		want := Status{State: "connected", Kind: KindSSH, Conn: 1, HubName: "home", Node: "online"}
 		ch <- want
 
-		if got := waitForSSHReady(t, ch, connected); !reflect.DeepEqual(got, want) {
-			t.Fatalf("ready SSH status = %+v, want %+v", got, want)
-		}
+		got := waitForSSHReady(t, ch, connected)
+		requireThat(t, reflect.DeepEqual(got, want), "ready SSH status = %+v, want %+v", got, want)
 	})
 }
 

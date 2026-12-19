@@ -33,7 +33,7 @@ registerHooks({
     }
     if (context.parentURL?.includes('/entry/src/main/ets/')) {
       const resolved = new URL(specifier, context.parentURL);
-      if (['/Wire', '/AgentActivityGroups', '/AgentRepositoryPlace', '/MachineDashboard', '/InteractionDecision', '/AgentViews', '/AgentViewWire'].some((n) => resolved.pathname.endsWith(n))) {
+      if (['/SessionRelations','/Wire', '/AgentActivityGroups', '/AgentRepositoryPlace', '/MachineDashboard', '/InteractionDecision', '/AgentViews', '/AgentViewWire', '/VoiceLintWire'].some((n) => resolved.pathname.endsWith(n))) {
         resolved.pathname += '.ets';
       } else if (!/\.[a-z]+$/i.test(resolved.pathname)) {
         resolved.pathname += '.ts';
@@ -54,6 +54,9 @@ registerHooks({
   }
 });
 
+const { AgentViewCore } = await import('../entry/src/main/ets/models/AgentViews.ets');
+const { hostAgentViews } = await import('./agent-view-core.mjs');
+AgentViewCore.fallback = hostAgentViews;
 const { AgentWorkspace } = await import('../entry/src/main/ets/models/AgentWorkspace.ets');
 const createAgentWorkspace = testFixture(AgentWorkspace, workspace => workspace.hide());
 const { ResourceRow } = await import('../entry/src/main/ets/models/Wire.ets');

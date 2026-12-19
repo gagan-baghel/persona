@@ -1,0 +1,541 @@
+/* ── PICO OS 6 WebSpatial 2.0 Cloud Crystal & Spatial Ergonomics (lazy-loaded only in spatial mode) ───────── */
+/* Strictly scoped under :is(html.is-spatial, html[data-spatial="true"]) so 2D browsers stay pixel-identical. */
+/* All font sizes use rem custom properties (0 hard-coded px font sizes per scripts/ci/web_font_ratchet.py).   */
+
+:is(html.is-spatial, html[data-spatial="true"]) {
+  --sp-hit-min: 60px;
+  --sp-gap-min: 16px;
+  --sp-destructive-gap: 24px;
+  --sp-radius-window: 28px;
+  --sp-radius-inset: 12px;
+  --sp-radius-card: 16px;
+  --sp-radius-control: 14px;
+  --sp-font-body: 1.0625rem;
+  --sp-font-title: 1.375rem;
+  --sp-font-subtitle: 1.125rem;
+  --sp-font-meta: 0.875rem;
+  --sp-glass-bg: rgba(248, 250, 252, 0.72);
+  --sp-glass-panel: rgba(255, 255, 255, 0.52);
+  --sp-glass-pill: rgba(255, 255, 255, 0.78);
+  --sp-glass-border: rgba(15, 23, 42, 0.12);
+  --sp-glass-highlight: rgba(255, 255, 255, 0.72);
+  --sp-glass-hover: rgba(15, 23, 42, 0.06);
+  --sp-ink-primary: rgba(15, 23, 42, 0.94);
+  --sp-ink-secondary: rgba(30, 41, 59, 0.76);
+  --sp-ink-tertiary: rgba(51, 65, 85, 0.64);
+  --sp-accent-fill: #1d4ed8;
+  --sp-accent-ink: #f8fafc;
+  --sp-amber: #b45309;
+  --sp-amber-bg: rgba(245, 158, 11, 0.16);
+  --sp-emerald: #047857;
+  --sp-emerald-bg: rgba(16, 185, 129, 0.16);
+  --sp-danger: #b91c1c;
+  --sp-danger-bg: rgba(239, 68, 68, 0.14);
+  --sp-backdrop: radial-gradient(120% 100% at 15% 10%, rgba(191, 219, 254, 0.55) 0%, rgba(226, 232, 240, 0.42) 48%, rgba(203, 213, 225, 0.52) 100%);
+}
+
+:is(html.is-spatial, html[data-spatial="true"]).dark {
+  --sp-glass-bg: rgba(22, 27, 38, 0.68);
+  --sp-glass-panel: rgba(34, 41, 56, 0.54);
+  --sp-glass-pill: rgba(28, 35, 49, 0.78);
+  --sp-glass-border: rgba(255, 255, 255, 0.15);
+  --sp-glass-highlight: rgba(255, 255, 255, 0.12);
+  --sp-glass-hover: rgba(255, 255, 255, 0.09);
+  --sp-ink-primary: rgba(248, 250, 252, 0.96);
+  --sp-ink-secondary: rgba(226, 232, 240, 0.78);
+  --sp-ink-tertiary: rgba(148, 163, 184, 0.78);
+  --sp-accent-fill: #3b82f6;
+  --sp-accent-ink: #f8fafc;
+  --sp-amber: #fbbf24;
+  --sp-amber-bg: rgba(245, 158, 11, 0.22);
+  --sp-emerald: #34d399;
+  --sp-emerald-bg: rgba(52, 211, 153, 0.2);
+  --sp-danger: #f87171;
+  --sp-danger-bg: rgba(239, 68, 68, 0.2);
+  --sp-backdrop: radial-gradient(120% 100% at 18% 12%, rgba(30, 58, 138, 0.44) 0%, rgba(15, 23, 42, 0.78) 52%, rgba(9, 13, 24, 0.88) 100%);
+}
+
+/* ── Live Persona shell spatial ergonomics upgrades ──────────────────────────────────────────────────────── */
+:is(html.is-spatial, html[data-spatial="true"]) :is([data-sidebar-root], [data-side-panel]) {
+  -webkit-backdrop-filter: blur(28px) saturate(140%);
+  backdrop-filter: blur(28px) saturate(140%);
+  border-radius: var(--sp-radius-card);
+}
+
+:is(html.is-spatial, html[data-spatial="true"]) [data-sidebar-rail] {
+  gap: var(--sp-gap-min);
+  padding-block: var(--sp-gap-min);
+  -webkit-backdrop-filter: blur(28px) saturate(140%);
+  backdrop-filter: blur(28px) saturate(140%);
+}
+
+:is(html.is-spatial, html[data-spatial="true"]) [data-sidebar-rail] :is(nav, div) {
+  gap: var(--sp-gap-min);
+}
+
+:is(html.is-spatial, html[data-spatial="true"]) [data-sidebar-rail] :is(a, button),
+:is(html.is-spatial, html[data-spatial="true"]) .sp-spatial-action {
+  min-width: var(--sp-hit-min);
+  min-height: var(--sp-hit-min);
+  border-radius: var(--sp-radius-control);
+}
+
+:is(html.is-spatial, html[data-spatial="true"]) [data-assistant-actionbar] {
+  -webkit-backdrop-filter: blur(28px) saturate(140%);
+  backdrop-filter: blur(28px) saturate(140%);
+  border-radius: 999px;
+  padding: 8px 14px;
+  gap: var(--sp-gap-min);
+}
+
+:is(html.is-spatial, html[data-spatial="true"]) [data-assistant-actionbar] button {
+  min-height: var(--sp-hit-min);
+  padding-inline: 18px;
+  font-size: var(--sp-font-body);
+  font-weight: 500;
+}
+
+:is(html.is-spatial, html[data-spatial="true"]) [data-pending-card] {
+  --xr-background-material: thin;
+  border-radius: var(--sp-radius-card);
+  font-size: var(--sp-font-body);
+  font-weight: 500;
+}
+
+:is(html.is-spatial, html[data-spatial="true"]) [data-card-actions] {
+  gap: var(--sp-destructive-gap);
+  padding: 14px 16px;
+}
+
+:is(html.is-spatial, html[data-spatial="true"]) [data-card-actions] button {
+  min-width: var(--sp-hit-min);
+  min-height: var(--sp-hit-min);
+  padding-inline: 20px;
+  border-radius: var(--sp-radius-control);
+  font-size: var(--sp-font-body);
+  font-weight: 500;
+}
+
+:is(html.is-spatial, html[data-spatial="true"]) [data-card-actions] > span,
+:is(html.is-spatial, html[data-spatial="true"]) [data-card-footer] > span {
+  gap: var(--sp-gap-min);
+}
+
+/* ── Spatial Cockpit Demo shell (lazy-loaded under ?spatial=1&demo=1) ────────────────────────────────────── */
+.sp-stage {
+  min-height: 100dvh;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 28px 104px;
+  background: var(--sp-backdrop);
+  color: var(--sp-ink-primary);
+  font-size: var(--sp-font-body);
+  font-weight: 500;
+  line-height: 1.5;
+  box-sizing: border-box;
+}
+
+.sp-shell-row {
+  width: 100%;
+  max-width: 1340px;
+  min-height: 680px;
+  display: flex;
+  align-items: stretch;
+  gap: var(--sp-gap-min);
+}
+
+/* Collapsed leading vertical rail */
+.sp-rail {
+  --xr-background-material: thin;
+  --xr-back: 14;
+  width: 100px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-gap-min);
+  padding: 16px 10px;
+  border-radius: var(--sp-radius-window);
+  background: var(--sp-glass-bg);
+  border: 1px solid var(--sp-glass-border);
+  box-shadow: inset 0 1px 0 var(--sp-glass-highlight), 0 18px 42px rgba(15, 23, 42, 0.16);
+  -webkit-backdrop-filter: blur(28px) saturate(145%);
+  backdrop-filter: blur(28px) saturate(145%);
+}
+
+.sp-rail-btn {
+  position: relative;
+  min-width: var(--sp-hit-min);
+  min-height: var(--sp-hit-min);
+  width: 80px;
+  height: 68px;
+  padding-inline: 4px;
+  border-radius: var(--sp-radius-card);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--sp-ink-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease;
+}
+
+.sp-rail-btn:hover {
+  background: var(--sp-glass-hover);
+  color: var(--sp-ink-primary);
+}
+
+.sp-rail-btn[aria-current="page"] {
+  background: var(--sp-glass-panel);
+  border-color: var(--sp-glass-border);
+  color: var(--sp-ink-primary);
+  box-shadow: inset 0 1px 0 var(--sp-glass-highlight);
+}
+
+.sp-rail-label {
+  font-size: var(--sp-font-meta);
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0.01em;
+}
+
+.sp-rail-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 22px;
+  height: 22px;
+  padding-inline: 6px;
+  border-radius: 999px;
+  background: var(--sp-amber);
+  color: #111827;
+  font-size: var(--sp-font-meta);
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Primary single-layer Cloud Crystal window */
+.sp-window {
+  --xr-background-material: translucent;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--sp-radius-window);
+  background: var(--sp-glass-bg);
+  border: 1px solid var(--sp-glass-border);
+  box-shadow: inset 0 1px 0 var(--sp-glass-highlight), 0 24px 60px rgba(15, 23, 42, 0.2);
+  -webkit-backdrop-filter: blur(32px) saturate(145%);
+  backdrop-filter: blur(32px) saturate(145%);
+  overflow: hidden;
+}
+
+.sp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-gap-min);
+  padding: 18px 24px;
+  border-bottom: 1px solid var(--sp-glass-border);
+  flex-shrink: 0;
+}
+
+.sp-header-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.sp-header-title {
+  margin: 0;
+  font-size: var(--sp-font-title);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--sp-ink-primary);
+}
+
+.sp-status-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--sp-glass-panel);
+  border: 1px solid var(--sp-glass-border);
+  font-size: var(--sp-font-meta);
+  font-weight: 500;
+  color: var(--sp-ink-secondary);
+}
+
+.sp-header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-gap-min);
+}
+
+.sp-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sp-radius-inset) 24px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-gap-min);
+}
+
+/* Concentric inner cards (window 28px - 12px inset = 16px) */
+.sp-card {
+  border-radius: var(--sp-radius-card);
+  background: var(--sp-glass-panel);
+  border: 1px solid var(--sp-glass-border);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-gap-min);
+}
+
+.sp-card-meta {
+  font-size: var(--sp-font-meta);
+  font-weight: 500;
+  color: var(--sp-ink-secondary);
+}
+
+.sp-card-title {
+  margin: 0;
+  font-size: var(--sp-font-subtitle);
+  font-weight: 600;
+  color: var(--sp-ink-primary);
+}
+
+/* Spatial buttons: >=60px hit target, calm specular hover, max 1 primary filled CTA per panel */
+.sp-btn {
+  min-width: var(--sp-hit-min);
+  min-height: var(--sp-hit-min);
+  padding: 0 22px;
+  border-radius: var(--sp-radius-control);
+  border: 1px solid var(--sp-glass-border);
+  background: var(--sp-glass-panel);
+  color: var(--sp-ink-primary);
+  font-size: var(--sp-font-body);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 160ms ease, border-color 160ms ease, opacity 160ms ease;
+}
+
+.sp-btn:hover:not(:disabled) {
+  background: var(--sp-glass-hover);
+}
+
+.sp-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sp-btn-primary {
+  background: var(--sp-accent-fill);
+  border-color: transparent;
+  color: var(--sp-accent-ink);
+  font-weight: 600;
+}
+
+.sp-btn-primary:hover:not(:disabled) {
+  background: var(--sp-accent-fill);
+  opacity: 0.92;
+}
+
+.sp-btn-danger {
+  background: var(--sp-danger-bg);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: var(--sp-danger);
+}
+
+.sp-btn-danger:hover:not(:disabled) {
+  background: var(--sp-danger-bg);
+  opacity: 0.88;
+}
+
+.sp-btn-amber {
+  background: var(--sp-amber-bg);
+  border-color: rgba(245, 158, 11, 0.36);
+  color: var(--sp-amber);
+}
+
+.sp-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-gap-min);
+}
+
+.sp-approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-destructive-gap);
+  padding-top: 8px;
+}
+
+.sp-approval-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-gap-min);
+}
+
+/* Companion detached subwindow on the right (multi-window spatial layout, CE-011) */
+.sp-subwindow {
+  --xr-background-material: thin;
+  --xr-back: 18;
+  width: 396px;
+  flex-shrink: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--sp-radius-window);
+  background: var(--sp-glass-bg);
+  border: 1px solid var(--sp-glass-border);
+  box-shadow: inset 0 1px 0 var(--sp-glass-highlight), 0 22px 54px rgba(15, 23, 42, 0.22);
+  -webkit-backdrop-filter: blur(30px) saturate(145%);
+  backdrop-filter: blur(30px) saturate(145%);
+  overflow: hidden;
+}
+
+.sp-terminal {
+  border-radius: var(--sp-radius-card);
+  background: rgba(11, 16, 28, 0.86);
+  color: #e2e8f0;
+  padding: 14px 16px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--sp-font-meta);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+}
+
+/* Single compact bottom pill ornament (--xr-back: 36) */
+.sp-bottom-ornament {
+  --xr-background-material: thin;
+  --xr-back: 36;
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-gap-min);
+  padding: 8px 12px;
+  border-radius: 999px;
+  background: var(--sp-glass-pill);
+  border: 1px solid var(--sp-glass-border);
+  box-shadow: inset 0 1px 0 var(--sp-glass-highlight), 0 18px 42px rgba(15, 23, 42, 0.22);
+  -webkit-backdrop-filter: blur(32px) saturate(150%);
+  backdrop-filter: blur(32px) saturate(150%);
+}
+
+.sp-pill-btn {
+  min-width: var(--sp-hit-min);
+  min-height: var(--sp-hit-min);
+  padding: 0 20px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--sp-ink-primary);
+  font-size: var(--sp-font-body);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+.sp-pill-btn:hover {
+  background: var(--sp-glass-hover);
+}
+
+.sp-pill-btn[data-active="true"] {
+  background: var(--sp-amber-bg);
+  border-color: rgba(245, 158, 11, 0.4);
+  color: var(--sp-amber);
+}
+
+.sp-pill-btn[data-caught-up="true"] {
+  background: var(--sp-emerald-bg);
+  border-color: rgba(16, 185, 129, 0.36);
+  color: var(--sp-emerald);
+}
+
+.sp-composer-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-gap-min);
+  padding-top: 8px;
+}
+
+.sp-input {
+  flex: 1 1 0;
+  min-height: var(--sp-hit-min);
+  padding: 0 18px;
+  border-radius: var(--sp-radius-control);
+  border: 1px solid var(--sp-glass-border);
+  background: var(--sp-glass-panel);
+  color: var(--sp-ink-primary);
+  font-size: var(--sp-font-body);
+  font-weight: 500;
+  outline: none;
+}
+
+.sp-input:focus {
+  border-color: var(--sp-accent-fill);
+}
+
+.sp-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 108px;
+  transform: translateX(-50%);
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-gap-min);
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: var(--sp-glass-pill);
+  border: 1px solid var(--sp-glass-border);
+  box-shadow: inset 0 1px 0 var(--sp-glass-highlight), 0 16px 36px rgba(15, 23, 42, 0.24);
+  -webkit-backdrop-filter: blur(28px) saturate(145%);
+  backdrop-filter: blur(28px) saturate(145%);
+  color: var(--sp-ink-primary);
+  font-size: var(--sp-font-body);
+  font-weight: 500;
+}
+
+@media (max-width: 1024px) {
+  .sp-shell-row {
+    flex-wrap: wrap;
+  }
+  .sp-subwindow {
+    width: 100%;
+  }
+}

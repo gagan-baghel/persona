@@ -22,9 +22,9 @@ func trustedHumanInput(p devicewire.NodeCall) bool {
 	if p.Submission.Kind == devicewire.SubmissionApprovalClarification {
 		// The hub creates this only after consuming the exact one-time proof. A
 		// manager cannot attach a Submission to its own device.call envelope.
-		return p.Caller.Kind == "system" && strings.TrimSpace(p.Submission.OriginalText) != ""
+		return p.Caller.Kind == devicewire.CallerKindSystem && strings.TrimSpace(p.Submission.OriginalText) != ""
 	}
-	return p.Submission.Kind == "human_input" && p.Caller.Kind == "device"
+	return p.Submission.Kind == devicewire.SubmissionKindHumanInput && p.Caller.Kind == devicewire.CallerKindDevice
 }
 
 type ownerControlKey struct{}

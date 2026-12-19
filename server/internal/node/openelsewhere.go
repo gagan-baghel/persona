@@ -23,15 +23,47 @@ const (
 // claudeOpenElsewhere is the running claude that has session id open, outside any pane Persona drives (callers ask
 // for sessions with no live agent), and where it runs (whereOpen).
 func (n *Node) claudeOpenElsewhere(id string) (pid int, where string, ok bool) {
+	return n.claudeOpenElsewhereExcept(id)
+}
+
+// claudeOpenElsewhereExcept is claudeOpenElsewhere while ignoring the node-owned process identities in
+// excludePids: the warm compaction heal passes its own live process group leader (the tracked *exec.Cmd pid).
+// A sessions/<pid>.json written by that process itself — or by a shell wrapper's child Claude Code in the same
+// process group (Claude launches with osproc.GroupAttr/Setpgid) — is the node's own lock file, not a Claude
+// opened in another client, and must not skip the heal (#24951). A live record for the same session id whose
+// pid is outside those owned identities (a desktop app, a terminal Persona does not drive) still reports open
+// elsewhere, so the warm block keeps its kill guard. The post-stop guard inside healClaudeContextOverflowTranscript
+// still calls the unfiltered claudeOpenElsewhere after the owned pid is reaped, as defense in depth.
+func (n *Node) claudeOpenElsewhereExcept(id string, excludePids ...int) (pid int, where string, ok bool) {
 	if id == "" {
 		return 0, "", false
 	}
-	for _, c := range n.liveClaudes() {
-		if c.SessionID == id {
-			return c.pid, whereOpen(c.Entrypoint), true
+	owned := make(map[int]struct{}, len(excludePids))
+	for _, exclude := range excludePids {
+		if exclude > 0 {
+			owned[exclude] = struct{}{}
 		}
 	}
+	for _, c := range n.liveClaudes() {
+		if c.SessionID != id {
+			continue
+		}
+		if claudeSessionPidOwned(c.pid, owned) {
+			continue // the node's own warm process tree wrote this session record
+		}
+		return c.pid, whereOpen(c.Entrypoint), true
+	}
 	return 0, "", false
+}
+
+// warmAssistantOwnedPids returns the process identities the warm compaction path owns and may stop: the launched
+// process group leader behind p.cmd. Records written by wrapper children are matched to this leader by process
+// group in claudeSessionPidOwned. Bare test procs with no command yield none.
+func warmAssistantOwnedPids(p *assistantProc) []int {
+	if p != nil && p.cmd != nil && p.cmd.Process != nil {
+		return []int{p.cmd.Process.Pid}
+	}
+	return nil
 }
 
 // claudeProc is a running claude's sessions/<pid>.json: the session it has open and how it runs it.
@@ -95,11 +127,15 @@ var runningPIDsFrom = 200 // a variable so tests can take the list for a few fil
 // read again only once it changed (claudefiles.go). Most files there are left by claudes that exited; on Linux those
 // whose pid no process has are passed over by name (runningPIDs), so a pass costs what the running claudes cost.
 func (n *Node) liveClaudes() []claudeProc {
+	return n.liveClaudesInDirs(n.existingClaudeDirs())
+}
+
+func (n *Node) liveClaudesInDirs(configDirs []string) []claudeProc {
 	n.liveClaudeScans.Add(1)
 	var out []claudeProc
 	seen := map[int]bool{}
 	var dirs []string
-	for _, dir := range n.existingClaudeDirs() {
+	for _, dir := range configDirs {
 		dirs = append(dirs, filepath.Join(dir, "sessions"))
 	}
 	names := make([][]string, len(dirs))
@@ -153,7 +189,7 @@ func (n *Node) liveClaudesIn(pass *codexListPass) []claudeProc {
 		return n.liveClaudes()
 	}
 	if !pass.liveClaudesSet {
-		pass.liveClaudes = n.liveClaudes()
+		pass.liveClaudes = n.liveClaudesInDirs(n.existingClaudeDirsIn(pass))
 		pass.liveClaudesSet = true
 	}
 	return pass.liveClaudes
@@ -190,7 +226,12 @@ func (n *Node) liveClaudeForPID(pid int) (claudeProc, bool) {
 	if pid <= 0 {
 		return claudeProc{}, false
 	}
-	name := filepath.Join("sessions", strconv.Itoa(pid)+".json")
+	// A process in a child Linux PID namespace writes sessions/<inner-pid>.json using its container PID,
+	// never sessions/<host-pid>.json. Checking only the inner PID avoids reading a stale host-PID file.
+	filePID := pid
+	if inner := procInnerNSPID(pid); inner > 0 {
+		filePID = inner
+	}
 	var dirs []string
 	if n.sessionScope != nil {
 		dirs = []string{n.sessionScope.claude}
@@ -204,6 +245,7 @@ func (n *Node) liveClaudeForPID(pid int) (claudeProc, bool) {
 		}
 	}
 	seen := map[string]bool{}
+	name := filepath.Join("sessions", strconv.Itoa(filePID)+".json")
 	for _, dir := range dirs {
 		f := n.claudeSessionFileIn(dir, name)
 		if f == "" || seen[f] {

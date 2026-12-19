@@ -7,33 +7,37 @@ import { parse as parseRoute, type Route } from "./router";
 // (docs/extensions/extensions.md "UI slots") adds the slots (nav_page, overview_card, machine_section), chart, stat_grid, segmented,
 // refresh_after and the render context; an item type the web does not know is skipped, never a white page. An
 // inbox_item (docs/extensions/extensions.md "Inbox items") draws the body of an inbox item from the extension's own connector.
-import { api, ApiError, enc } from "./api";
+import { api, ApiError, CLIENT_PLATFORM, enc } from "./api";
 import { stampedHeaders } from "./manager-choice";
 import type { ScopedAssistantClient } from "./scoped-assistant-api";
 import { extRoot } from "./extension-api";
 import { colorOf } from "./extension-ui-colors";
-import { imageLoadable } from "./extension-ui-v6";
+import { KNOWN_ITEMS } from "./extension-ui-known-items";
+import { imageLoadable, isImagePath } from "./extension-ui-v6";
 import { readV6 } from "./extension-ui-v6-read";
 import { isHttps, isObject, readAction, readPush } from "./extension-ui-read";
+import type { ConversationIntent, UIParams, View } from "./extension-wire";
 import { decodeSettingsPrefill } from "./settings-prefill";
-import { t } from "../i18n";
+import { currentLanguage, t } from "../i18n";
 import type { Comment, Hunk, Thread, TreeEntry } from "./code-view";
 import type { UIColor, UIImageSource, UIRowAction, UIRowControl, UISpark, UITile } from "./extension-ui-v6";
 import { HEALTH_INTAKE_UI } from "./health-intake-ui";
 import { SUBSCRIPTIONS_UI } from "./subscriptions-ui";
-import type { SceneCamera, SceneLabel, ScenePin, SceneShape } from "./extension-wire";
+import type { BindableBoolean, BindableString, ComponentSpan, CopyAction, GraphEdge, GraphStep, PushPresentation, SceneCamera, SceneLabel, ScenePin, SceneShape, TableComponent } from "./extension-wire";
 import type { UITone } from "./extension-ui-slots";
-import { TONES, toneOf } from "./extension-ui-presentation";
+import { TONES, toneOf } from "./extension-tone";
+import { isExprCall, isForbiddenProtoKey } from "./view-expr";
 
 export * from "./extension-ui-slots";
-export * from "./extension-ui-presentation";
+// the views' presentation helpers load with the views (extension-ui-presentation.ts); only the tones are read here
+export { TONES, toneOf } from "./extension-tone";
 
 /**
- * The UI version the web draws (context.ui_version): all of 13, including a code's navigate (CodeViews.tsx), the map
- * canvas (ViewBody12.tsx), the lazy 3D scene (ViewBody11.tsx), the graph canvas (ViewBody10.tsx), the columns layout
- * (ViewBody8.tsx) and a tile's gauge (ViewBody9.tsx).
+ * The UI version the web advertises for extension views, including v18 local form bindings, local copy actions,
+ * multi-column form fields with component spans, collapsible sections and sheet navigation, plus v17 chart
+ * annotations, dual axes and missing points, v16 header thumbnails, v15 visibility and sortable tables.
  */
-export const UI_VERSION = 13;
+export const UI_VERSION = 18;
 
 export interface UIAction {
   id: string;
@@ -45,8 +49,14 @@ export interface UIAction {
   open?: string;
   /** UI version 3: open another page of the extension on top of this one, without asking the extension first. */
   push?: UIPush;
-  /** UI version 4: values the action carries, sent with the fields' and the component's (these win on a name). */
-  values?: Record<string, string>;
+  /** UI version 4/14: literal or $expr values, evaluated with the current model only when dispatching. */
+  values?: Record<string, BindableString>;
+  /** UI version 14: local DataModel mutation map (zero Hub roundtrip). */
+  set?: Record<string, unknown>;
+  /** Ask the user for files first (the page's UIPlace.upload), upload them, and send the action with them. */
+  upload?: boolean;
+  /** UI version 18: local clipboard copy action (never triggers an RPC). */
+  copy?: CopyAction;
 }
 
 /** A page pushed on the navigation stack (docs/extensions/extensions.md "Page navigation"): drawn with this state, by this ui (the same one
@@ -55,6 +65,8 @@ export interface UIPush {
   state?: string;
   title?: string;
   ui?: string;
+  /** UI version 18: present as a full page (default) or a side/bottom sheet. */
+  presentation?: PushPresentation;
 }
 
 export interface UIChoice {
@@ -65,6 +77,9 @@ export interface UIChoice {
 /** One item of a section; which fields it has depends on `type`. */
 export interface UIItem {
   type: "text" | "metric" | "progress" | "row" | "button" | "link" | "field" | "divider" | "chart" | "stat_grid" | "segmented" | "graph" | "map" | string;
+  visible?: BindableBoolean;
+  /** UI version 18: space in a multi-column section ("auto" takes one column, "full" starts and spans a whole row). */
+  span?: ComponentSpan;
   text?: string;
   /** text: body | secondary | caption | code */
   style?: string;
@@ -82,19 +97,24 @@ export interface UIItem {
   url?: string;
   /** field, segmented */
   name?: string;
+  /** UI version 18: field local View.model binding key (never on secret fields). */
+  bind?: string;
   /** field: text | secret | number | toggle | choice; chart: bar | line */
   kind?: "text" | "secret" | "number" | "toggle" | "choice" | "bar" | "line" | string;
   choices?: UIChoice[];
   placeholder?: string;
-  /** chart: its series (the same labels, in the same order), the unit of the values, bars stacked */
+  /** chart: its series (the same labels, in the same order), the units of its left and right value axes, bars stacked */
   series?: ChartSeries[];
   unit?: string;
+  right_unit?: string;
+  reference_lines?: ChartReferenceLine[];
+  reference_bands?: ChartReferenceBand[];
   stacked?: boolean;
   /** stat_grid */
   stats?: UIStat[];
   /** UI version 3. Any item: what it is in this view, kept across draws (the list keeps its place, an item its state). */
   key?: string;
-  /** row: one of an icon (ROW_ICONS), a picture with initials to fall back on, a thumbnail; empty: also its icon */
+  /** row: one of an icon (ROW_ICONS), a picture with initials to fall back on, a thumbnail; header: avatar or thumbnail (v16); empty: also its icon */
   icon?: string;
   avatar?: { url?: string; text?: string; ref?: string; path?: string };
   thumbnail?: { url?: string; aspect?: "square" | "wide" | string; ref?: string; path?: string };
@@ -102,6 +122,8 @@ export interface UIItem {
   columns?: { title: string; align?: "start" | "end" | string }[];
   rows?: string[][];
   caption?: string;
+  sortable?: TableComponent["sortable"];
+  cell_styles?: TableComponent["cell_styles"];
   /** empty: a button to do something about it */
   button?: { title: string; action: UIAction };
   /** UI version 4 (#2951): header */
@@ -174,7 +196,8 @@ export interface UIItem {
   latest?: string;
   /** UI version 10 (#9727), graph: its nodes, edges, folds, layout, direction and the node drawn as selected (its id) */
   nodes?: UIGraphNode[];
-  edges?: { from: string; to: string }[];
+  edges?: GraphEdge[];
+  steps?: GraphStep[];
   folded?: string[];
   layout?: UIGraph["layout"];
   direction?: UIGraph["direction"];
@@ -228,7 +251,25 @@ export interface ChartSeries {
   tone?: UITone;
   /** UI version 6: a named color in place of the series palette */
   color?: UIColor;
+  /** UI version 17: this series' own kind and value axis; omitted inherits the chart's kind and uses the left axis. */
+  kind?: "bar" | "line" | "area";
+  axis?: "left" | "right";
   points: ChartPoint[];
+}
+
+export interface ChartReferenceLine {
+  value: number;
+  label?: string;
+  tone?: UITone;
+  axis?: "left" | "right";
+}
+
+export interface ChartReferenceBand {
+  from: number;
+  to: number;
+  label?: string;
+  tone?: UITone;
+  axis?: "left" | "right";
 }
 
 /** A value at a label; `display` is how to write it ("¥1.20"), else the web writes the value with the chart's unit. */
@@ -236,6 +277,8 @@ export interface ChartPoint {
   label: string;
   value: number;
   display?: string;
+  /** UI version 17: no reading here; value is ignored and the chart leaves a gap. */
+  missing?: boolean;
   /** UI version 6, candlestick: the day's open, high, low, close (value is the close) and volume */
   open?: number;
   high?: number;
@@ -303,7 +346,8 @@ export interface UIGraph {
   /** Keeps the person's pan, zoom and folding across redraws of the page. */
   key?: string;
   nodes: UIGraphNode[];
-  edges: { from: string; to: string }[];
+  edges: GraphEdge[];
+  steps?: GraphStep[];
   layout?: "tree" | "layered" | string;
   direction?: "right" | "down" | string;
   /** A node's id: drawn as selected, and the canvas opens centred on it. */
@@ -385,6 +429,7 @@ export interface UIMap {
 export interface UISection {
   title?: string;
   footer?: string;
+  visible?: BindableBoolean;
   items: UIItem[];
   key?: string;
   more?: UIMore;
@@ -397,8 +442,12 @@ export interface UISection {
   icon_color?: UIColor;
   /** UI version 8: a link beside the title */
   link?: UISectionLink;
-  /** UI version 8: how many rows sit side by side on a wide screen (2 or 3; absent, one) */
+  /** UI version 8: how many rows or fields (UI v18) sit side by side on a wide screen (2 or 3; absent, one) */
   columns?: number;
+  /** UI version 18: allow local expand/collapse of this section. */
+  collapsible?: boolean;
+  /** UI version 18: initial collapsed state when collapsible is true (default expanded). */
+  collapsed?: boolean;
 }
 
 /** A link beside a section's title (UI version 8): pressed, it does its action like a row's. */
@@ -407,7 +456,13 @@ export interface UISectionLink {
   action: UIAction;
 }
 
-export interface UIView {
+/** A card's page without its leading section keyed `status`: the line a pinned card's count row says instead (#23000).
+ *  A `status` section anywhere else stays. */
+export function withoutLeadingStatus(view: UIView): UIView {
+  return view.sections[0]?.key === "status" ? { ...view, sections: view.sections.slice(1) } : view;
+}
+
+export interface UIView extends Pick<View, "no_cache"> {
   title?: string;
   sections: UISection[];
   /** The extension's own, sent back as it is. */
@@ -422,6 +477,10 @@ export interface UIView {
   layout?: "stack" | "split" | "columns" | string;
   /** UI version 5: the pending review's bar */
   review?: UIReview;
+  /** UI version 14: bounded client-local reactive DataModel. */
+  model?: Record<string, unknown>;
+  /** UI version 14: preferred display mode ("inline" | "side_panel" | "fullscreen"). */
+  display_mode?: "inline" | "side_panel" | "fullscreen" | string;
 }
 
 /** The pending review (UI version 5): how many drafts, a summary sent as name with the button pressed, discard. */
@@ -438,6 +497,7 @@ export interface UIReview {
 /** What a button's press answered: a new view, a word, a link; nothing at all: draw again. */
 export interface UIActionResult {
   view?: UIView;
+  conversation?: ConversationIntent;
   toast?: string;
   open_url?: string;
   /** UI version 3: open another page (a saved form's detail), or go back a page (the one below is drawn again). */
@@ -450,6 +510,7 @@ export interface UIActionResult {
 
 /** Where a view is drawn: the launcher (launcher_section), the machine (machine_section), the inbox item (inbox_item), the size (a card). */
 export interface UIContext {
+  conversationPanel?: boolean;
   launcher?: string;
   machine?: string;
   item?: string;
@@ -460,7 +521,8 @@ export interface UIContext {
 }
 
 /** What the web says with every render and action (docs/extensions/extensions.md "Context"): time zone, language, platform, UI version. */
-export interface UIContextSent extends UIContext {
+export interface UIContextSent extends Omit<UIContext, "conversationPanel"> {
+  conversation_presentations?: UIParams["conversation_presentations"];
   tz?: string;
   locale?: string;
   platform: "web" | "desktop";
@@ -469,7 +531,7 @@ export interface UIContextSent extends UIContext {
   unsupported?: string[];
 }
 
-/** The context sent: the place's, with the browser's time zone and language. */
+/** The context sent: the place's, with the browser's time zone and the app's language. */
 export function uiContext(context?: UIContext): UIContextSent {
   let tz: string | undefined;
   try {
@@ -477,9 +539,12 @@ export function uiContext(context?: UIContext): UIContextSent {
   } catch {
     tz = undefined;
   }
-  const locale = typeof navigator !== "undefined" ? navigator.language || undefined : undefined;
-  const platform = typeof window !== "undefined" && window.personaDesktop ? "desktop" : "web";
+  const locale = currentLanguage() || undefined;
+  // REST headers identify the Web renderer. Keep the desktop surface hint in
+  // the existing render context for compatibility with older hubs and pages.
+  const platform = typeof window !== "undefined" && window.personaDesktop ? "desktop" : CLIENT_PLATFORM;
   const out: UIContextSent = { platform, ui_version: UI_VERSION };
+  if (context?.conversationPanel) out.conversation_presentations = ["panel"];
   if (tz) out.tz = tz;
   if (locale) out.locale = locale;
   if (context?.launcher) out.launcher = context.launcher;
@@ -513,7 +578,9 @@ export const uiPath = (extension: string, ui: string) =>
 /** Draws the view (no action). A view that does not read at all is an error; unknown items are left out. */
 function requestUI<T>(path: string, json: unknown, manager?: string, client?: ScopedAssistantClient) {
   const mutation = { method: "POST", json } as const;
-  return client ? client.request<T>(path, mutation) : api<T>(path, { ...mutation, headers: stampedHeaders(manager) });
+  // A space-scoped page (the Health intake's `?space=health`) is that space's own, whichever assistant is shown:
+  // stamping a manager makes the hub refuse it (lib/manager-choice.ts `managerHeaderFor` leaves such requests bare too).
+  return client ? client.request<T>(path, mutation) : api<T>(path, { ...mutation, headers: stampedHeaders(/[?&]space=/.test(path) ? undefined : manager) });
 }
 
 export const renderUI = (extension: string, ui: string, context?: UIContext, state?: string, manager?: string, client?: ScopedAssistantClient) =>
@@ -522,9 +589,12 @@ export const renderUI = (extension: string, ui: string, context?: UIContext, sta
 /** A press of a button (or a row): the action's id, the view's state, and the fields' values when it submits. */
 export const actUI = (extension: string, ui: string, action: string, opts: {
   context?: UIContext; state?: string; values?: Record<string, string>; manager?: string; client?: ScopedAssistantClient;
+  /** The finished uploads of an action with upload (lib/extension-upload.ts). */
+  uploads?: string[];
 } = {}) =>
   requestUI<UIActionResult>(uiPath(extension, ui), {
     context: uiContext(opts.context), ...(opts.state ? { state: opts.state } : {}), action, ...(opts.values ? { values: opts.values } : {}),
+    ...(opts.uploads?.length ? { uploads: opts.uploads } : {}),
   }, opts.manager, opts.client).then((r) => ({
     ...r,
     view: r.view ? readView(r.view) : undefined,
@@ -533,10 +603,11 @@ export const actUI = (extension: string, ui: string, action: string, opts: {
   }));
 
 /**
- * The extension said this is not its gateway (a launcher_section without `hosts` is listed on every launcher; docs/extensions/extensions.md
- * "Declarative UI"): 404 {code: "unsupported"}. The section is hidden, not an error.
+ * A section declined this gateway, or the hub found no view for this client.
+ * Embedded sections are hidden and full pages show the reason.
  */
-export const isUnsupported = (e: unknown) => e instanceof ApiError && e.status === 404 && e.code === "unsupported";
+export const isUnsupported = (e: unknown): e is ApiError & { status: 404; code: "unsupported" | "unsupported_client" } =>
+  e instanceof ApiError && e.status === 404 && (e.code === "unsupported" || e.code === "unsupported_client");
 
 // ── reading a view ──────────────────────────────────────
 
@@ -574,7 +645,7 @@ export function submitValues(view: UIView | null | undefined, values: Record<str
  * drawn for); `settings`: an intent to open its own settings, with optional prefill. The host owns the destination.
  * `ask`: the text for the assistant's main conversation (open_url persona://ask?text=…), taken only from the manager's
  * own subscription pages (`extension` SUBSCRIPTIONS_UI, docs/extensions/subscriptions.md "Pages"); `compose`: the text
- * of one of this extension's own quick prompts, to put in the main conversation's composer without sending it
+ * of one of this extension's own quick prompts, to prefill a new conversation without sending it
  * (open_url persona://compose?prompt=<id>&text=<text>, docs/extensions/extensions.md "Declarative UI").
  */
 export function outcome(
@@ -586,6 +657,7 @@ export function outcome(
   const track = r.open_url ? extensionTrackRoute(r.open_url) : undefined;
   const source = !!item && !!r.open_url && inboxSourceItem(r.open_url) === item;
   const settings = r.open_url && extension ? extensionSettingsIntent(r.open_url, extension) : undefined;
+  const phone = !!r.open_url && isPhoneSettingsURL(r.open_url);
   const ask = extension === SUBSCRIPTIONS_UI && r.open_url ? askText(r.open_url) : undefined;
   const compose = r.open_url ? composeText(r.open_url) : undefined;
   const push = readPush(r.push);
@@ -595,7 +667,8 @@ export function outcome(
     ...(r.items?.length ? { items: r.items } : {}),
     // UI version 5: lines for a diff, or components in place, say enough
     reload: !r.view && !r.toast && !r.open_url && !push && !pop && !r.items?.length && !r.lines,
-    toast: r.toast || undefined,
+    // The web has no phone settings page: say where it is instead of the extension's own toast.
+    toast: phone ? phoneSettingsNote() : r.toast || undefined,
     url,
     ...(source ? { source: true as const } : {}),
     ...(settings ? { settings } : {}),
@@ -653,11 +726,17 @@ export interface UIPage {
   ui: string;
   state?: string;
   title?: string;
+  presentation?: PushPresentation;
 }
 
 /** The stack after a push from the top page of `ui`. */
 export function pushPage(stack: readonly UIPage[], push: UIPush, ui: string): UIPage[] {
-  const page: UIPage = { ui: push.ui || ui, ...(push.state !== undefined ? { state: push.state } : {}), ...(push.title ? { title: push.title } : {}) };
+  const page: UIPage = {
+    ui: push.ui || ui,
+    ...(push.state !== undefined ? { state: push.state } : {}),
+    ...(push.title ? { title: push.title } : {}),
+    ...(push.presentation ? { presentation: push.presentation } : {}),
+  };
   const out = [...stack, page];
   return out.length > MAX_STACK ? [...out.slice(0, MAX_STACK - 1), page] : out;
 }
@@ -677,6 +756,19 @@ export function inboxSourceItem(url: string): string | undefined {
 }
 
 export type ExtensionSettingsIntent = { prefill?: string };
+
+/** The phone's own settings (extension.PhoneSettingsURL on the hub), matched exactly as the hub allows it. */
+export const PHONE_SETTINGS_URL = "persona://settings/connectors/phone";
+
+/** Whether an action's link is the phone's own settings. Any look-alike (a slash, query, other case) is not. */
+export function isPhoneSettingsURL(url: string): boolean {
+  return url === PHONE_SETTINGS_URL;
+}
+
+/** What the web says for that link: the page is on the Android phone, not here. */
+export function phoneSettingsNote(): string {
+  return t("lib-extension-ui.phone_settings_on_android");
+}
 
 /** The extension can propose values for its own settings. The workbench supplies its assistant and extension IDs. */
 export function extensionSettingsIntent(url: string, extension: string): ExtensionSettingsIntent | undefined {
@@ -698,15 +790,7 @@ export function extensionSettingsIntent(url: string, extension: string): Extensi
 // ── reading what the hub sent (UI version 2) ─────────────
 
 /** The item types the web draws; any other is skipped (an extension newer than the web). */
-export const KNOWN_ITEMS: readonly string[] = [
-  "text", "metric", "progress", "row", "button", "link", "field", "divider", "chart", "stat_grid", "segmented",
-  "markdown", "table", "empty", "loading", // UI version 3
-  "header", "breadcrumb", "file_tree", "code", "diff", "comment_thread", "composer", // UI version 4
-  "image", "grid", "carousel", // UI version 6
-  "graph", // UI version 10
-  "scene", // UI version 11
-  "map", // UI version 12
-];
+export { KNOWN_ITEMS } from "./extension-ui-known-items";
 
 /** An item the web can draw: a known type with what it needs to be drawn at all (a chart with points, a grid with stats). */
 function drawable(it: unknown): it is UIItem {
@@ -714,7 +798,14 @@ function drawable(it: unknown): it is UIItem {
   switch (it.type) {
     case "chart": {
       const series = it.series;
-      return Array.isArray(series) && series.length > 0 && series.every((s) => isObject(s) && Array.isArray(s.points) && s.points.length > 0 && s.points.every((p) => isObject(p) && typeof p.value === "number" && Number.isFinite(p.value)));
+      const cartesian = it.kind === "bar" || it.kind === "line" || it.kind === "area";
+      const pointReadable = (p: unknown) => {
+        if (!isObject(p)) return false;
+        if (typeof p.value === "number" && Number.isFinite(p.value)) return true;
+        // UI v17 permits a missing reading to omit value; readChart17 fills its compatibility zero after this gate.
+        return cartesian && p.missing === true && p.value === undefined;
+      };
+      return Array.isArray(series) && series.length > 0 && series.every((s) => isObject(s) && Array.isArray(s.points) && s.points.length > 0 && s.points.every(pointReadable));
     }
     case "stat_grid":
       return Array.isArray(it.stats) && it.stats.length > 0 && it.stats.every(isObject);
@@ -754,6 +845,17 @@ function drawable(it: unknown): it is UIItem {
     // UI version 12: an interactive map with required alt text and valid geometry
     case "map":
       return Boolean(readMap(it));
+    // UI version 14: reactive visual primitives & local controls
+    case "cell_strip":
+      return Array.isArray(it.cells) && it.cells.length > 0 && it.cells.every(isObject);
+    case "matrix_grid":
+      return typeof it.columns === "number" && it.columns >= 1 && Array.isArray(it.cells) && it.cells.length > 0;
+    case "diagram":
+      return typeof it.alt === "string" && !!it.alt && Array.isArray(it.view_box) && it.view_box.length === 4 && Array.isArray(it.nodes) && it.nodes.length > 0;
+    case "formula":
+      return Array.isArray(it.terms) && it.terms.length > 0;
+    case "control_bar":
+      return (it.kind === "pills" || it.kind === "slider") && typeof it.bind === "string" && !!it.bind;
     default:
       return true;
   }
@@ -779,6 +881,7 @@ export function readView(raw: unknown, opts: { html?: boolean } = {}): UIView {
     sections.push({
       ...(typeof s.title === "string" ? { title: s.title } : {}),
       ...(footer ? { footer } : {}),
+      ...(typeof s.visible === "boolean" || isExprCall(s.visible) ? { visible: s.visible } : {}),
       items: kept,
       ...(typeof s.key === "string" && s.key ? { key: s.key } : {}),
       ...(more ? { more } : {}),
@@ -789,7 +892,12 @@ export function readView(raw: unknown, opts: { html?: boolean } = {}): UIView {
   const view: UIView = { sections };
   if (typeof raw.title === "string") view.title = raw.title;
   if (typeof raw.state === "string") view.state = raw.state;
+  if (typeof raw.no_cache === "boolean") view.no_cache = raw.no_cache;
   if (typeof raw.refresh_after === "number") view.refresh_after = raw.refresh_after;
+  if (isObject(raw.model)) view.model = raw.model;
+  if (raw.display_mode === "inline" || raw.display_mode === "side_panel" || raw.display_mode === "fullscreen") {
+    view.display_mode = raw.display_mode;
+  }
   if (isObject(raw.search) && readAction(raw.search.action)) {
     view.search = {
       action: readAction(raw.search.action)!,
@@ -836,11 +944,15 @@ export function readView(raw: unknown, opts: { html?: boolean } = {}): UIView {
   return view;
 }
 
-/** A section's fields of UI version 8 (views/extensions/ViewBody8.tsx draws them): its span, icon and icon color, link, and columns. */
+/** A section's fields of UI version 8 & 18: span, icon and icon color, link, columns, and collapsible fold state. */
 function readSection8(s: Record<string, unknown>): Partial<UISection> {
   const out: Partial<UISection> = {};
   for (const k of ["span", "icon", "icon_color"]) if (typeof s[k] === "string" && s[k]) (out as Record<string, unknown>)[k] = s[k];
   if (typeof s.columns === "number" && s.columns > 1) out.columns = Math.min(3, Math.floor(s.columns));
+  if (s.collapsible === true) {
+    out.collapsible = true;
+    if (typeof s.collapsed === "boolean") out.collapsed = s.collapsed;
+  }
   const l = s.link;
   if (isObject(l) && typeof l.title === "string" && l.title && readAction(l.action)) out.link = { title: l.title, action: readAction(l.action)! };
   return out;
@@ -899,14 +1011,42 @@ export function readGraph(raw: unknown): UIGraph | undefined {
     byId.set(node.id, node);
   }
   if (!byId.size) return undefined;
-  const edges: { from: string; to: string }[] = [];
+  const edges: GraphEdge[] = [];
   for (const e of Array.isArray(raw.edges) ? raw.edges : []) {
     if (!isObject(e) || typeof e.from !== "string" || typeof e.to !== "string") continue;
     if (e.from === e.to || !byId.has(e.from) || !byId.has(e.to)) continue;
     if (edges.some((x) => x.from === e.from && x.to === e.to)) continue;
-    edges.push({ from: e.from, to: e.to });
+    edges.push({
+      from: e.from,
+      to: e.to,
+      ...(typeof e.label === "string" && e.label.trim() && { label: Array.from(e.label).slice(0, 40).join("") }),
+      ...(typeof e.tone === "string" && TONES.includes(e.tone) && { tone: toneOf(e.tone) }),
+    });
   }
   const out: UIGraph = { nodes: [...byId.values()], edges };
+  if (Array.isArray(raw.steps)) {
+    const steps: GraphStep[] = [];
+    for (const step of raw.steps.slice(0, 20)) {
+      if (!isObject(step) || typeof step.title !== "string" || !step.title.trim()) continue;
+      const nodes = Array.isArray(step.nodes)
+        ? step.nodes.slice(0, 60).filter((id): id is string => typeof id === "string" && byId.has(id))
+        : undefined;
+      const stepEdges = Array.isArray(step.edges)
+        ? step.edges.slice(0, 120)
+          .flatMap((ref) => {
+            if (!isObject(ref) || typeof ref.from !== "string" || typeof ref.to !== "string") return [];
+            return edges.some((edge) => edge.from === ref.from && edge.to === ref.to) ? [{ from: ref.from, to: ref.to }] : [];
+          })
+        : undefined;
+      steps.push({
+        title: Array.from(step.title).slice(0, 120).join(""),
+        ...(typeof step.detail === "string" && { detail: Array.from(step.detail).slice(0, 500).join("") }),
+        nodes,
+        edges: stepEdges,
+      });
+    }
+    if (steps.length) out.steps = steps;
+  }
   if (typeof raw.key === "string" && raw.key) out.key = raw.key;
   if (raw.layout === "tree" || raw.layout === "layered") out.layout = raw.layout;
   if (raw.direction === "right" || raw.direction === "down") out.direction = raw.direction;
@@ -1028,23 +1168,110 @@ export function readMap(raw: unknown): UIMap | undefined {
   };
 }
 
+function readThumbnail(raw: unknown): UIItem["thumbnail"] {
+  if (!isObject(raw)) return undefined;
+  const url = typeof raw.url === "string" && isHttps(raw.url) ? raw.url : undefined;
+  const ref = typeof raw.ref === "string" && raw.ref ? raw.ref : undefined;
+  const path = typeof raw.path === "string" && isImagePath(raw.path) ? raw.path : undefined;
+  if (!url && !ref && !path) return undefined;
+  const aspect = raw.aspect === "wide" || raw.aspect === "square" ? raw.aspect : undefined;
+  return { ...(url ? { url } : {}), ...(ref ? { ref } : {}), ...(path ? { path } : {}), ...(aspect ? { aspect } : {}) };
+}
+
+/** Defensive v17 reading for both extension Views and fenced persona-view cards. Unknown optional fields degrade away. */
+function readChart17(out: UIItem, raw: Record<string, unknown>): void {
+  const supported = out.kind === "bar" || out.kind === "line" || out.kind === "area";
+  out.series = (out.series ?? []).map((series) => {
+    const copy = { ...series };
+    if (supported && (series.kind === "bar" || series.kind === "line" || series.kind === "area")) copy.kind = series.kind;
+    else delete copy.kind;
+    if (supported && (series.axis === "left" || series.axis === "right")) copy.axis = series.axis;
+    else delete copy.axis;
+    copy.points = series.points.map((point) => {
+      const p = { ...point };
+      if (supported && p.missing === true && p.value === undefined) p.value = 0;
+      if (supported && typeof p.missing === "boolean") return p;
+      delete p.missing;
+      return p;
+    });
+    return copy;
+  });
+  if (!supported) {
+    delete out.reference_lines;
+    delete out.reference_bands;
+    delete out.right_unit;
+    return;
+  }
+  if (typeof raw.right_unit === "string") out.right_unit = raw.right_unit;
+  else delete out.right_unit;
+  const axis = (value: unknown): "left" | "right" | undefined => value === "left" || value === "right" ? value : undefined;
+  if (Array.isArray(raw.reference_lines)) {
+    out.reference_lines = raw.reference_lines.slice(0, 8).flatMap((line) => {
+      if (!isObject(line) || typeof line.value !== "number" || !Number.isFinite(line.value)) return [];
+      const a = axis(line.axis);
+      return [{
+        value: line.value,
+        ...(typeof line.label === "string" ? { label: line.label } : {}),
+        ...(typeof line.tone === "string" ? { tone: toneOf(line.tone) } : {}),
+        ...(a ? { axis: a } : {}),
+      }];
+    });
+  } else delete out.reference_lines;
+  if (Array.isArray(raw.reference_bands)) {
+    out.reference_bands = raw.reference_bands.slice(0, 6).flatMap((band) => {
+      if (!isObject(band) || typeof band.from !== "number" || !Number.isFinite(band.from) || typeof band.to !== "number" || !Number.isFinite(band.to) || band.from >= band.to) return [];
+      const a = axis(band.axis);
+      return [{
+        from: band.from,
+        to: band.to,
+        ...(typeof band.label === "string" ? { label: band.label } : {}),
+        ...(typeof band.tone === "string" ? { tone: toneOf(band.tone) } : {}),
+        ...(a ? { axis: a } : {}),
+      }];
+    });
+  } else delete out.reference_bands;
+}
+
 /** An item with its actions read; an empty's button (`action: {title, action}`) under `button`. */
 function readItem(it: UIItem): UIItem {
   const raw = it as unknown as Record<string, unknown>;
+  const span = raw.span === "auto" || raw.span === "full" ? raw.span : undefined;
   if (it.type === "empty") {
     const b = raw.button ?? raw.action;
     const out: UIItem = { ...it, action: undefined, button: undefined };
+    if (span) out.span = span;
+    else delete out.span;
     if (isObject(b) && typeof b.title === "string" && readAction(b.action)) out.button = { title: b.title, action: readAction(b.action)! };
     return out;
   }
   const out: UIItem = { ...it };
+  if (span) out.span = span;
+  else delete out.span;
+  if (it.type === "field") {
+    const bind = typeof raw.bind === "string" ? raw.bind : "";
+    const bindLen = Array.from(bind).length;
+    if (it.kind !== "secret" && bindLen >= 1 && bindLen <= 64 && !isForbiddenProtoKey(bind)) out.bind = bind;
+    else delete out.bind;
+  }
+  if (it.type === "chart") readChart17(out, raw);
+  if (it.type === "header") {
+    // UI version 16: header.thumbnail is mutually exclusive with header.avatar.
+    if (isObject(raw.avatar)) {
+      delete out.thumbnail;
+    } else if ("thumbnail" in raw) {
+      const thumbnail = readThumbnail(raw.thumbnail);
+      if (thumbnail) out.thumbnail = thumbnail;
+      else delete out.thumbnail;
+    }
+  }
   if (isObject(raw.action)) out.action = readAction(raw.action);
   // UI version 10: a graph's nodes, edges and folds, read as a view's actions are
   if (it.type === "graph") {
     const graph = readGraph(raw);
     if (graph) out.nodes = graph.nodes as unknown as UIItem["nodes"];
     else delete out.nodes;
-    out.edges = graph?.edges as unknown as UIItem["edges"];
+    out.edges = graph?.edges;
+    out.steps = graph?.steps;
     out.folded = graph?.folded as unknown as UIItem["folded"];
     if (graph?.layout) out.layout = graph.layout as UIItem["layout"];
     else delete out.layout;

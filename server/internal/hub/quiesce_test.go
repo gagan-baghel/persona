@@ -276,7 +276,7 @@ func TestDevelopmentPauseSkipsAndWaitsForDeviceTokenTouch(t *testing.T) {
 	}
 	// Authenticated GET -> 200, no TouchDeviceToken write.
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/example", nil)
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	w = httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
@@ -288,7 +288,7 @@ func TestDevelopmentPauseSkipsAndWaitsForDeviceTokenTouch(t *testing.T) {
 	}
 	// Authenticated POST -> 503, still no TouchDeviceToken write.
 	reqPost := httptest.NewRequest(http.MethodPost, "/api/v1/example", nil)
-	reqPost.Header.Set("Authorization", "Bearer "+tok)
+	reqPost.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	w = httptest.NewRecorder()
 	handler.ServeHTTP(w, reqPost)
 	if w.Code != http.StatusServiceUnavailable {
@@ -309,7 +309,7 @@ func TestDevelopmentPauseSkipsAndWaitsForDeviceTokenTouch(t *testing.T) {
 		<-release
 	}
 	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/example", nil)
-	req2.Header.Set("Authorization", "Bearer "+tok)
+	req2.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	w = httptest.NewRecorder()
 	handler.ServeHTTP(w, req2)
 	if w.Code != http.StatusOK {
@@ -1293,6 +1293,10 @@ func TestResumedCodexInventoryCannotOverwriteNewerReport(t *testing.T) {
 
 // Deferred assistant profile saves cannot overwrite a newer post-resume profile.
 func TestResumedAssistantProfileCannotOverwriteNewerReport(t *testing.T) {
+	saveProfile := func(ctx context.Context, h *Hub, p *assistantwire.Profile) {
+		h.queueAssistantProfile(p)
+		h.flushAssistantProfile(ctx)
+	}
 	t.Run("newer profile arrives while resumed write is in flight", func(t *testing.T) {
 		h := newTestHub(t)
 		store := &hookedSettingsStore{meshStore: newMeshStore()}
@@ -1301,7 +1305,7 @@ func TestResumedAssistantProfileCannotOverwriteNewerReport(t *testing.T) {
 		if err := h.quiesce.pause(ctx); err != nil {
 			t.Fatal(err)
 		}
-		h.keepAssistantProfile(ctx, &assistantwire.Profile{Timezone: "UTC", Main: "old-main"})
+		saveProfile(ctx, h, &assistantwire.Profile{Timezone: "UTC", Main: "old-main"})
 
 		inOldPut := make(chan struct{})
 		releaseOld := make(chan struct{})
@@ -1323,7 +1327,7 @@ func TestResumedAssistantProfileCannotOverwriteNewerReport(t *testing.T) {
 		}
 		newerDone := make(chan struct{})
 		go func() {
-			h.keepAssistantProfile(ctx, &assistantwire.Profile{Timezone: "Asia/Tokyo", Main: "new-main"})
+			saveProfile(ctx, h, &assistantwire.Profile{Timezone: "Asia/Tokyo", Main: "new-main"})
 			close(newerDone)
 		}()
 		waitFor(t, "newer assistant profile queued", func() bool {
@@ -1352,13 +1356,13 @@ func TestResumedAssistantProfileCannotOverwriteNewerReport(t *testing.T) {
 		if err := h.quiesce.pause(ctx); err != nil {
 			t.Fatal(err)
 		}
-		h.keepAssistantProfile(ctx, &assistantwire.Profile{Timezone: "UTC", Main: "old-main"})
+		saveProfile(ctx, h, &assistantwire.Profile{Timezone: "UTC", Main: "old-main"})
 
 		h.assistantProfileSave.writeMu.Lock()
 		h.resumeDevelopmentWriters()
 		newerDone := make(chan struct{})
 		go func() {
-			h.keepAssistantProfile(ctx, &assistantwire.Profile{Timezone: "Asia/Tokyo", Main: "new-main"})
+			saveProfile(ctx, h, &assistantwire.Profile{Timezone: "Asia/Tokyo", Main: "new-main"})
 			close(newerDone)
 		}()
 		waitFor(t, "newer assistant profile queued", func() bool {
@@ -1738,6 +1742,7 @@ func TestWebPushDefersFirstKeyCreationAndDispatchUntilResume(t *testing.T) {
 			if err := w.subscribe(sub); err != nil {
 				t.Fatal(err)
 			}
+			sub, _ = w.get(sub.Device)
 
 			var sentMu sync.Mutex
 			var sentErrs []error
@@ -1844,6 +1849,7 @@ func TestWebPushDeferredPushNotOvertakenByPostResumeDispatch(t *testing.T) {
 	if err := w.subscribe(sub); err != nil {
 		t.Fatal(err)
 	}
+	sub, _ = w.get(sub.Device)
 
 	if err := h.quiesce.pause(context.Background()); err != nil {
 		t.Fatal(err)

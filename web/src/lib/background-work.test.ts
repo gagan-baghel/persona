@@ -51,6 +51,18 @@ describe("backgroundTurn (#7341)", () => {
   const shell = { id: "build", kind: "shell", description: "Build release", command: "make release\nmake sign", started_at: "2026-11-13T01:02:03Z" };
   const sub = { id: "a", session_id: "worker@a", running: true, background: true };
 
+  it("keeps daemons out of the session and linked task's active work", () => {
+    const service = { id: "preview", kind: "shell", daemon: true };
+    const done: Session = { ...session, state: "unread", status: "done", background: [service] };
+    const todo: Todo = { id: "task", title: "Preview", created_at: "", updated_at: "",
+      agents: [{ machine_id: done.machine_id, session_id: done.session_id, linked_at: "" }] };
+    expect(backgroundWork(done)).toBeUndefined();
+    expect(taskBackgroundWork(todo, () => done)).toBeUndefined();
+    expect(backgroundTurn(done, undefined, quiet)).toBeNull();
+    expect(backgroundTurn({ ...done, background_working: true }, undefined, quiet)).toBeNull();
+    expect(backgroundWork({ ...done, background: [service, shell] })?.tasks).toBe(1);
+  });
+
   it("a real background command with the turn over returns the command kind and its own line", () => {
     const s = { ...session, background_working: true, state_since: "2026-11-13T01:00:00Z",
       background: [shell, { id: "watch", kind: "monitor", command: "watch logs", started_at: "2026-11-13T01:03:00Z" }] };
@@ -95,7 +107,7 @@ describe("backgroundStall (#13744)", () => {
     expect(backgroundStall(base, at(12))?.text).toBe("后台命令已 12 分钟无活动");
     expect(backgroundStall(base, at(185))?.text).toBe("后台命令已 3 小时无活动");
     expect(backgroundStall(base, at(60 * 24 * 3))?.text).toBe("后台命令已 3 天无活动");
-    expect(backgroundStall(base, at(12))?.title).toContain("当前状态仍计为「工作中」");
+    expect(backgroundStall(base, at(12))?.title).toContain("当前状态仍计为「进行中」");
   });
   it("shows nothing without a stall, or for a session that is not Working in the background", () => {
     expect(backgroundStall({ ...base, background_stalled_since: undefined }, at(12))).toBeNull();

@@ -2,8 +2,6 @@ package writers
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -52,7 +50,7 @@ func (e *engine) EditSpeakers(rawID string, rev int64, ops []SpeakerEditOp, owne
 		if st.ReadOnly() {
 			return ErrReadOnly
 		}
-		if !r.IsMeeting() || !r.HubTranscribed() {
+		if !recordingwire.SpeakerTimelineSupported(r) {
 			return ErrNotMeeting
 		}
 
@@ -177,9 +175,14 @@ func (e *engine) EditSpeakers(rawID string, rev int64, ops []SpeakerEditOp, owne
 		return nil, err
 	}
 	if changed {
+		if err := e.wakeDayRecapNotes(id); err != nil {
+			return nil, err
+		}
 		e.meetingChanged(id, []string{PartSpeakers})
 		st.notify(KindRecording, id, "summary")
-		e.afterSpeakerEdit(id)
+		if e.SpeakersChanged != nil {
+			e.SpeakersChanged(id)
+		}
 	}
 	return undo, nil
 }
@@ -192,10 +195,10 @@ func (e *engine) ImportSpeakerTurns(rawID string, req SpeakerTurnsImportRequest,
 	if !ok {
 		return false, ErrNotFound
 	}
-	if err := validateSpeakerImportRequest(req); err != nil {
+	if err := recordingwire.ValidateSpeakerImportRequest(req); err != nil {
 		return false, err
 	}
-	reqDigest, err := speakerImportDigest(req)
+	reqDigest, err := recordingwire.SpeakerImportDigest(req)
 	if err != nil {
 		return false, err
 	}
@@ -216,7 +219,7 @@ func (e *engine) ImportSpeakerTurns(rawID string, req SpeakerTurnsImportRequest,
 		if st.ReadOnly() {
 			return ErrReadOnly
 		}
-		if !r.IsMeeting() || !r.HubTranscribed() {
+		if !recordingwire.SpeakerTimelineSupported(r) {
 			return ErrNotMeeting
 		}
 		if r.Trimmed() {
@@ -271,7 +274,7 @@ func (e *engine) ImportSpeakerTurns(rawID string, req SpeakerTurnsImportRequest,
 		if err != nil {
 			return err
 		}
-		record := st.TranscriptOfRecord(true, device, hub.Segments)
+		record := st.TranscriptOfRecord(hubMode(&m), device, hub.Segments)
 
 		var prevTurns []SpeakerTurn
 		if prevTurnsFile != nil {
@@ -286,7 +289,7 @@ func (e *engine) ImportSpeakerTurns(rawID string, req SpeakerTurnsImportRequest,
 			PrevSpeakers: m.Speakers,
 			RawTurns:     req.Turns,
 			Covered:      req.Covered,
-			Duration:     speakerRecordingDuration(r, record),
+			Duration:     recordingwire.SpeakerRecordingDuration(r, record),
 			Segments:     record,
 			Timing:       hub.EffectiveTiming(),
 			Attendees:    attendees,
@@ -295,14 +298,29 @@ func (e *engine) ImportSpeakerTurns(rawID string, req SpeakerTurnsImportRequest,
 			return err
 		}
 
+		// Keep the numbered source roles even when a person the user named is protected from automatic owner marks.
+		speakerRoles := make(map[SpeakerID]SpeakerRoleHint, len(req.Speakers))
+		for cluster, hint := range req.Speakers {
+			cluster = SpeakerClusterID(strings.TrimSpace(string(cluster)))
+			id := out.ClusterToSpeaker[cluster]
+			if id == "" {
+				return fmt.Errorf("%w: speaker role cluster has no numbered speaker", ErrBadSpeakers)
+			}
+			speakerRoles[id] = hint
+		}
+		if m.Speakers == nil || m.Speakers.Edits.Name == 0 {
+			recordingwire.ApplyAutomaticOwnerRole(out.People, req.Speakers, out.ClusterToSpeaker)
+		}
+
 		turnsFile := SpeakerTurnsFile{
-			Run:       req.Run,
-			Source:    req.Source,
-			Engine:    strings.TrimSpace(req.Engine),
-			Covered:   out.Covered,
-			Turns:     out.Turns,
-			Signals:   maps.Clone(req.Signals),
-			RunDigest: reqDigest,
+			Run:          req.Run,
+			Source:       req.Source,
+			Engine:       strings.TrimSpace(req.Engine),
+			Covered:      out.Covered,
+			Turns:        out.Turns,
+			Signals:      maps.Clone(req.Signals),
+			SpeakerRoles: speakerRoles,
+			RunDigest:    reqDigest,
 		}
 		turnsRaw, err := json.MarshalIndent(turnsFile, "", "  ")
 		if err != nil {
@@ -347,9 +365,14 @@ func (e *engine) ImportSpeakerTurns(rawID string, req SpeakerTurnsImportRequest,
 		return false, err
 	}
 	if changed {
+		if err := e.wakeDayRecapNotes(id); err != nil {
+			return false, err
+		}
 		e.meetingChanged(id, []string{PartSpeakers})
 		st.notify(KindRecording, id, "summary")
-		e.afterSpeakerTimelineStored(id)
+		if e.SpeakersChanged != nil {
+			e.SpeakersChanged(id)
+		}
 	}
 	return changed, nil
 }
@@ -366,8 +389,11 @@ func (e *engine) recomputeSpeakersLocked(r *Recording, trimTo float64) ([]string
 	defer st.meetMu.Unlock()
 
 	mPtr, err := st.readMeeting(string(r.ID))
-	if err != nil || mPtr == nil || !hubMode(mPtr) || mPtr.Speakers == nil || mPtr.Speakers.State != SpeakerStateReady {
+	if err != nil || mPtr == nil || mPtr.Speakers == nil || mPtr.Speakers.State != SpeakerStateReady {
 		return nil, false, err
+	}
+	if r.Kind != RecordingDay && !hubMode(mPtr) {
+		return nil, false, nil
 	}
 	before := mPtr.Clone()
 	m := before.Clone()
@@ -389,7 +415,7 @@ func (e *engine) recomputeSpeakersLocked(r *Recording, trimTo float64) ([]string
 	if err != nil {
 		return nil, false, err
 	}
-	record := st.TranscriptOfRecord(true, device, hub.Segments)
+	record := st.TranscriptOfRecord(hubMode(&m), device, hub.Segments)
 	attendees := 0
 	if r.Calendar != nil {
 		attendees = len(r.Calendar.Attendees)
@@ -399,7 +425,7 @@ func (e *engine) recomputeSpeakersLocked(r *Recording, trimTo float64) ([]string
 		Covered:   turnsFile.Covered,
 		Speakers:  *m.Speakers,
 		TrimTo:    trimTo,
-		Duration:  speakerRecordingDuration(r, record),
+		Duration:  recordingwire.SpeakerRecordingDuration(r, record),
 		Segments:  record,
 		Timing:    hub.EffectiveTiming(),
 		Attendees: attendees,
@@ -455,13 +481,6 @@ func (e *engine) recomputeSpeakersLocked(r *Recording, trimTo float64) ([]string
 }
 
 // meetingSpeakersOf returns m.Speakers or nil.
-func meetingSpeakersOf(m *Meeting) *MeetingSpeakers {
-	if m == nil {
-		return nil
-	}
-	return m.Speakers
-}
-
 // rerenderMinutesLocked recomputes debate speaker attribution and re-renders minutes.json and minutes.md without
 // calling a model, without pushing, and without bumping minutes.version. Caller holds recMu -> meetMu -> recFilesMu.
 // When trimmed is true, it never touches transcript files and recomputes only from stored position overlaps and roster.
@@ -485,7 +504,7 @@ func (e *engine) rerenderMinutesLocked(r *Recording, meeting *Meeting, turns *Sp
 	if err != nil {
 		return false, err
 	}
-	speakers := meetingSpeakersOf(meeting)
+	speakers := recordingwire.MeetingSpeakersOf(meeting)
 	e.attributeDebates(&m, speakers, turns, timing, trimmed)
 	m.Markdown = e.renderMinutes(&m, r.StartedAt, st.Zone(), speakers)
 	afterJSON, err := json.Marshal(&m)
@@ -559,86 +578,4 @@ func (e *engine) expireSpeakersWaiting(id string, wantSince time.Time, wantTries
 		e.meetingChanged(id, []string{PartSpeakers})
 	}
 	return current, nil
-}
-
-// afterSpeakerEdit and afterSpeakerTimelineStored are the post-commit hook points for PR 2-4 (minutes attribution
-// re-render without a model call and waking the minutes round).
-func (e *engine) afterSpeakerEdit(id string) {
-	if e.SpeakersChanged != nil {
-		e.SpeakersChanged(id)
-	}
-}
-
-func (e *engine) afterSpeakerTimelineStored(id string) {
-	if e.SpeakersChanged != nil {
-		e.SpeakersChanged(id)
-	}
-}
-
-func validateSpeakerImportRequest(req SpeakerTurnsImportRequest) error {
-	if len(req.Turns) > MaxSpeakerTurns {
-		return fmt.Errorf("%w: at most %d turns", ErrSpeakersTooLarge, MaxSpeakerTurns)
-	}
-	if strings.TrimSpace(string(req.Run)) == "" || strings.ContainsAny(string(req.Run), "\n\r") {
-		return fmt.Errorf("%w: run is required", ErrBadSpeakers)
-	}
-	if strings.TrimSpace(req.Engine) == "" || strings.ContainsAny(req.Engine, "\n\r") {
-		return fmt.Errorf("%w: engine is required", ErrBadSpeakers)
-	}
-	if !req.Source.Valid() {
-		return fmt.Errorf("%w: source must be hub", ErrBadSpeakers)
-	}
-	for _, sp := range req.Covered {
-		if !finite(sp[0]) || !finite(sp[1]) || sp[0] < 0 || sp[1] < sp[0] {
-			return fmt.Errorf("%w: invalid covered span", ErrBadSpeakers)
-		}
-	}
-	for _, t := range req.Turns {
-		if !finite(t.Start) || !finite(t.End) || t.Start < 0 || t.End <= t.Start || strings.TrimSpace(string(t.Cluster)) == "" {
-			return fmt.Errorf("%w: invalid turn", ErrBadSpeakers)
-		}
-	}
-	return nil
-}
-
-func speakerImportDigest(req SpeakerTurnsImportRequest) (string, error) {
-	canon := struct {
-		Run     SpeakerRunID             `json:"run"`
-		Engine  string                   `json:"engine"`
-		Source  SpeakerSource            `json:"source"`
-		Covered []SpeakerSpan            `json:"covered"`
-		Turns   []RawSpeakerTurn         `json:"turns"`
-		Signals map[string]SpeakerSignal `json:"signals,omitempty"`
-	}{
-		Run:     req.Run,
-		Engine:  strings.TrimSpace(req.Engine),
-		Source:  req.Source,
-		Covered: req.Covered,
-		Turns:   req.Turns,
-		Signals: req.Signals,
-	}
-	b, err := json.Marshal(canon)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
-}
-
-func speakerRecordingDuration(r *Recording, segs []RecordingSegment) float64 {
-	if r != nil {
-		if r.Duration > 0 {
-			return r.Duration
-		}
-		if r.EndedAt != nil && !r.StartedAt.IsZero() && r.EndedAt.After(r.StartedAt) {
-			return r.EndedAt.Sub(r.StartedAt).Seconds()
-		}
-	}
-	maxEnd := 0.0
-	for _, sg := range segs {
-		if sg.End > maxEnd {
-			maxEnd = sg.End
-		}
-	}
-	return maxEnd
 }

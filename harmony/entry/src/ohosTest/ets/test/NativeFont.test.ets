@@ -1,5 +1,6 @@
 import { describe, it, expect } from '@ohos/hypium';
 import { abilityDelegatorRegistry } from '@kit.TestKit';
+import { preferences } from '@kit.ArkData';
 import { nativeTestContext } from './NativeContext';
 import { fixtureArgument } from './NativeTransport.test';
 import { display } from '@kit.ArkUI';
@@ -17,7 +18,8 @@ export default function nativeFontTests(): void {
     it('requested_native_font_scale_is_applied_before_the_layout_inspection', 0, async (): Promise<void> => {
       const context = nativeTestContext(), application = context.getApplicationContext();
       const scale = Number(fixtureArgument('fontScale'));
-      expect(scale === 1.75 || scale === 2 || scale === 3.2).assertTrue();
+      const allowedScales: number[] = [0.85, 1, 1.15, 1.3, 1.45, 1.75, 2, 3.2];
+      expect(allowedScales.some((allowed: number): boolean => Math.abs(scale - allowed) < 0.001)).assertTrue();
       const holdArgument = fixtureArgument('fontHoldSeconds');
       const holdSeconds = holdArgument ? Number(holdArgument) : 45;
       expect(Number.isInteger(holdSeconds) && holdSeconds >= 15 && holdSeconds <= 120).assertTrue();
@@ -25,6 +27,11 @@ export default function nativeFontTests(): void {
       const foldChanged = (_status: display.FoldStatus): void => logDisplay();
       const displayChanged = (_id: number): void => logDisplay();
       try {
+        if (fixtureArgument('resetTextSize') === '1') {
+          const store = preferences.getPreferencesSync(context, { name: 'persona_phone_text_size' });
+          store.putSync('choice', 'standard');
+          await store.flush();
+        }
         application.setFontSizeScale(scale);
         for (let attempt = 0; attempt < 50 && Math.abs((context.config.fontSizeScale || 1) - scale) > 0.01; attempt++) {
           await new Promise<void>((resolve) => setTimeout(resolve, 100));

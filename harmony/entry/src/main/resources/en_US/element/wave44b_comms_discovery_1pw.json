@@ -1,0 +1,20 @@
+{
+  "string": [
+    {"name": "wave44b_past_sessions", "value": "Past sessions"},
+    {"name": "wave44b_session_ended", "value": "Session ended"},
+    {"name": "wave44b_session_controls", "value": "Session controls"},
+    {"name": "wave44b_discovered_title", "value": "Discovered local tools"},
+    {"name": "wave44b_discovered_empty", "value": "No external tools found."},
+    {"name": "wave44b_discovered_pending", "value": "Change requested. Check the saved setting after confirmation."},
+    {"name": "wave44b_enable_tool", "value": "Enable {tool}?"},
+    {"name": "wave44b_disable_tool", "value": "Disable {tool}?"},
+    {"name": "wave44b_onepassword_checking", "value": "Checking 1Password on the configured computer. Approve there if prompted."},
+    {"name": "wave44b_onepassword_update", "value": "Update the 1Password extension on the server and the configured computer, then check again."},
+    {"name": "wave44b_store_title", "value": "Confirm password manager update"},
+    {"name": "wave44b_store_check_target", "value": "Check the vault, item and fields before allowing this write."},
+    {"name": "wave44b_store_missing_target", "value": "The destination is incomplete. Request a new approval card."},
+    {"name": "wave44b_store_authorize", "value": "In Settings, open Extensions › 1Password › Connection and choose Check again. Approve on the computer, then retry this write."},
+    {"name": "wave44b_session_speed_ultrafast", "value": "Ultrafast"},
+    {"name": "wave44b_session_speed_ultrafast_detail", "value": "Use the fastest tier advertised by this model"}
+  ]
+}

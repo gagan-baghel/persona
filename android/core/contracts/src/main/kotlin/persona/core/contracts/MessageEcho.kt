@@ -54,7 +54,7 @@ object MessageEcho {
      * untagged, a user text with it as its own id (runtimes that keep the client message id).
      */
     fun carries(item: Item, clientMessageId: String): Boolean =
-        tag(item)?.let { it == clientMessageId } ?: (userText(item) && item.id == clientMessageId)
+        tag(item)?.let { it.equals(clientMessageId, ignoreCase = true) } ?: (userText(item) && item.id == clientMessageId)
 
     /**
      * [item] is the message [text] written at [createdAt] (epoch millis): an untagged user message (a tagged one is

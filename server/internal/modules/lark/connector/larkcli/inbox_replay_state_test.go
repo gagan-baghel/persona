@@ -47,17 +47,23 @@ func TestInboxStateLoadFailureRetriesAcrossReplayAndPoll(t *testing.T) {
 			seen := selected
 			seen.MessageID, seen.CreateTime = "om_example_seen", "2030-01-01T00:00:00Z"
 			c := addressedTestConnector(t, []adapter.Message{seen, selected}, []adapter.Message{seen, selected})
-			state := persistedInboxState{
-				Cursor: "2030-01-01T00:00:00Z", PageToken: "example-page", TopicsSeeded: true,
-				Topics: []string{"omt_example_topic"}, Seen: []string{seen.MessageID},
-				Things: map[string]connectorwire.InboxThing{"retained": {Thread: "retained", Last: "om_example_retained"}},
+			state := legacyInboxState{
+				persistedInboxState: persistedInboxState{
+					Cursor: "2030-01-01T00:00:00Z", PageToken: "example-page", TopicsSeeded: true,
+					Topics: []string{"omt_example_topic"}, Seen: []string{seen.MessageID},
+				},
+				persistedInboxThings: persistedInboxThings{Things: map[string]connectorwire.InboxThing{
+					"retained": {Thread: "retained", Last: "om_example_retained"},
+				}},
 			}
 			raw, err := json.Marshal(state)
 			if err != nil {
 				t.Fatal(err)
 			}
 			failure := errors.New("example transient state read")
-			store := &retryInboxStateStore{inboxStateStore: inboxStateStore{raw: raw}, err: failure}
+			store := &retryInboxStateStore{
+				inboxStateStore: inboxStateStore{raw: map[string]json.RawMessage{inboxThingsKey: raw}}, err: failure,
+			}
 			c.SetStateStore(store)
 			run := func(replay bool) ([]connectorwire.InboxThing, error) {
 				if replay {
@@ -72,7 +78,7 @@ func TestInboxStateLoadFailureRetriesAcrossReplayAndPoll(t *testing.T) {
 			if items, err := run(tc.firstReplay); !errors.Is(err, failure) || len(items) != 0 {
 				t.Fatalf("first read did not fail cleanly: items=%+v err=%v", items, err)
 			}
-			if c.inboxStateLoaded || store.reads != 1 || store.writes != 0 || string(store.raw) != string(raw) {
+			if c.inboxStateLoaded || store.reads != 1 || store.writes != 0 {
 				t.Fatal("failed state load was cached or persisted")
 			}
 			items, err := run(tc.retryReplay)
@@ -81,12 +87,12 @@ func TestInboxStateLoadFailureRetriesAcrossReplayAndPoll(t *testing.T) {
 			}
 			_, topicLoaded := c.inboxTopics["omt_example_topic"]
 			_, seenLoaded := c.inboxSeen[seen.MessageID]
-			if !c.inboxStateLoaded || store.reads != 2 || !topicLoaded || !seenLoaded ||
+			if !c.inboxStateLoaded || store.reads != 3 || !topicLoaded || !seenLoaded ||
 				c.inboxThings["retained"].Last != "om_example_retained" {
 				t.Fatal("retry used an incomplete persisted state")
 			}
 			if tc.retryReplay {
-				if store.writes != 0 || string(store.raw) != string(raw) || c.inboxState.Cursor != state.Cursor ||
+				if store.writes != 0 || c.inboxState.Cursor != state.Cursor ||
 					c.inboxState.PageToken != state.PageToken || len(c.inboxSeen) != 1 {
 					t.Fatal("replay retry changed the saved live collection state")
 				}

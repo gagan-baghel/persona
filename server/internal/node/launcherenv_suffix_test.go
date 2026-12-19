@@ -1,6 +1,9 @@
 package node
 
 import (
+	"encoding/json"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -120,7 +123,7 @@ func TestProviderEnvMarkerDisabledKeepsExplicitMarkedID(t *testing.T) {
 	}
 }
 
-// sdkModel is the single chokepoint for the automatic marker: the capability gates only the append.
+// sdkModel and withMarkerFor are the two automatic marker sites: the capability gates only Persona's own appending.
 func TestSdkModelOneMillionSuffixCapability(t *testing.T) {
 	pm := proto.ProviderModel{ID: "m", ContextWindow: markedWindow}
 	cases := []struct {
@@ -145,5 +148,219 @@ func TestSdkModelOneMillionSuffixCapability(t *testing.T) {
 				t.Errorf("sdkModel(%q) = %q, want %q", tc.m, got, tc.want)
 			}
 		})
+	}
+}
+
+// Tier aliases carrying "[1m]" (opus[1m], opusplan[1m], default[1m], or an alias in the launcher's own Env) must not
+// reintroduce "[1m]" on a bare-ID relay, while keeping the 1M numeric context and compact windows intact; the default
+// capability still preserves the alias's "[1m]" marker.
+func TestRelayTierAliasesWithoutMarkerKeepBareIDsAndNumericWindow(t *testing.T) {
+	bare := relayWindowLauncher(true)
+	for _, alias := range []string{"opus[1m]", "sonnet[1m]", "fable[1m]", "best[1m]", "opusplan[1m]", "default[1m]", "inherit[1m]"} {
+		env := providerEnv(bare, alias, "", false)
+		for key, want := range relayBareModelVars {
+			if got := env[key]; got != want {
+				t.Errorf("alias %s: %s=%q, want bare %q", alias, key, got, want)
+			}
+		}
+		if got := env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]; got != "1000000" {
+			t.Errorf("alias %s: CLAUDE_CODE_MAX_CONTEXT_TOKENS=%q, want 1000000", alias, got)
+		}
+		if got := env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]; got != "1000000" {
+			t.Errorf("alias %s: CLAUDE_CODE_AUTO_COMPACT_WINDOW=%q, want 1000000", alias, got)
+		}
+	}
+	haikuEnv := providerEnv(bare, "haiku[1m]", "", false)
+	if got := haikuEnv["ANTHROPIC_MODEL"]; got != "vendor/flash-model" {
+		t.Errorf("alias haiku[1m]: ANTHROPIC_MODEL=%q, want bare vendor/flash-model", got)
+	}
+	for key, value := range haikuEnv {
+		if strings.Contains(value, oneMillionSuffix) {
+			t.Errorf("alias haiku[1m]: %s=%q still carries [1m]", key, value)
+		}
+	}
+
+	withEnvAliases := relayWindowLauncher(true)
+	withEnvAliases.Env = "ANTHROPIC_DEFAULT_OPUS_MODEL=opus[1m]\nANTHROPIC_MODEL=sonnet[1m]\nCLAUDE_CODE_SUBAGENT_MODEL=haiku[1m]"
+	env := providerEnv(withEnvAliases, "", "", false)
+	for key, want := range relayBareModelVars {
+		if got := env[key]; got != want {
+			t.Errorf("env alias override: %s=%q, want bare %q", key, got, want)
+		}
+	}
+
+	// Control: when the marker is enabled (default), a marked tier alias still marks even an uncataloged gateway ID.
+	unlistedControl := proto.ManagedLauncher{
+		Name: "gw", BaseURL: "https://relay.example.com",
+		Model: "vendor/glm-model", OpusModel: "vendor/glm-model", HaikuModel: "vendor/flash-model",
+		Env: "ANTHROPIC_DEFAULT_SONNET_MODEL=opus[1m]",
+	}
+	controlEnv := providerEnv(unlistedControl, "opus[1m]", "", false)
+	if got := controlEnv["ANTHROPIC_MODEL"]; got != "vendor/glm-model[1m]" {
+		t.Errorf("control ANTHROPIC_MODEL=%q, want vendor/glm-model[1m]", got)
+	}
+	if got := controlEnv["ANTHROPIC_DEFAULT_SONNET_MODEL"]; got != "vendor/glm-model[1m]" {
+		t.Errorf("control ANTHROPIC_DEFAULT_SONNET_MODEL=%q, want vendor/glm-model[1m]", got)
+	}
+
+	// Explicit "[1m]" on the target field itself is still preserved when automatic appending is disabled.
+	explicitOpus := relayWindowLauncher(true)
+	explicitOpus.OpusModel = "vendor/glm-model[1m]"
+	if got := providerAliasModel(explicitOpus, "opus[1m]"); got != "vendor/glm-model[1m]" {
+		t.Errorf("explicit marked target field: got %q, want vendor/glm-model[1m]", got)
+	}
+}
+
+// Session starts, health checks, resumes and per-start gateway alias settings (control.go -> claudeModelAliasSettings)
+// keep all seven model variables and --model bare when DisableOneMillionSuffix is true, while the default launcher
+// continues to emit "[1m]".
+func TestProviderModelArgAndGatewaySettingsHonorSuffixCapability(t *testing.T) {
+	bare := relayWindowLauncher(true)
+	marked := relayWindowLauncher(false)
+	marked.Name = "relay-marked"
+
+	for _, tc := range []struct {
+		alias, wantBare, wantMarked string
+	}{
+		{"opus[1m]", "vendor/glm-model", "vendor/glm-model[1m]"},
+		{"sonnet[1m]", "vendor/glm-model", "vendor/glm-model[1m]"},
+		{"fable[1m]", "vendor/glm-model", "vendor/glm-model[1m]"},
+		{"best[1m]", "vendor/glm-model", "vendor/glm-model[1m]"},
+		{"opusplan[1m]", "vendor/glm-model", "vendor/glm-model[1m]"},
+		{"haiku[1m]", "vendor/flash-model", "vendor/flash-model[1m]"},
+	} {
+		if got := providerModelArg(bare, tc.alias); got != tc.wantBare {
+			t.Errorf("bare providerModelArg(%q) = %q, want %q", tc.alias, got, tc.wantBare)
+		}
+		if got := providerModelArg(marked, tc.alias); got != tc.wantMarked {
+			t.Errorf("control providerModelArg(%q) = %q, want %q", tc.alias, got, tc.wantMarked)
+		}
+	}
+
+	home := t.TempDir()
+	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
+	n.setManaged([]proto.ManagedLauncher{bare, marked})
+	bareShared, err := n.mergeManagedSettings(bare.Name, bare, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markedShared, err := n.mergeManagedSettings(marked.Name, marked, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, requested := range []string{"", "opus[1m]", "opusplan[1m]", "claude[1m]"} {
+		path, selected, err := n.claudeModelAliasSettings(t.Context(), bare.Name, home, bareShared, nil, requested)
+		if err != nil {
+			t.Fatalf("bare claudeModelAliasSettings(%q): %v", requested, err)
+		}
+		if selected != "vendor/glm-model" {
+			t.Errorf("bare requested=%q: selected=%q, want vendor/glm-model", requested, selected)
+		}
+		settings := readSettings(t, path)
+		if settings["model"] != "vendor/glm-model" {
+			t.Errorf("bare requested=%q: settings model=%v, want vendor/glm-model", requested, settings["model"])
+		}
+		settingsEnv := settings["env"].(map[string]any)
+		for key, want := range relayBareModelVars {
+			if got := settingsEnv[key]; got != want {
+				t.Errorf("bare requested=%q: settings env %s=%v, want %q", requested, key, got, want)
+			}
+		}
+		if got := settingsEnv["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]; got != "1000000" {
+			t.Errorf("bare requested=%q: CLAUDE_CODE_MAX_CONTEXT_TOKENS=%v, want 1000000", requested, got)
+		}
+		for key, value := range settingsEnv {
+			if s, ok := value.(string); ok && strings.Contains(s, oneMillionSuffix) {
+				t.Errorf("bare requested=%q: settings env %s=%q still carries [1m]", requested, key, s)
+			}
+		}
+
+		controlPath, controlSelected, err := n.claudeModelAliasSettings(t.Context(), marked.Name, home, markedShared, nil, requested)
+		if err != nil {
+			t.Fatalf("control claudeModelAliasSettings(%q): %v", requested, err)
+		}
+		if controlSelected != "vendor/glm-model[1m]" {
+			t.Errorf("control requested=%q: selected=%q, want vendor/glm-model[1m]", requested, controlSelected)
+		}
+		controlEnv := readSettings(t, controlPath)["env"].(map[string]any)
+		if got := controlEnv["ANTHROPIC_MODEL"]; got != "vendor/glm-model[1m]" {
+			t.Errorf("control requested=%q: ANTHROPIC_MODEL=%v, want vendor/glm-model[1m]", requested, got)
+		}
+		if got := controlEnv["ANTHROPIC_DEFAULT_HAIKU_MODEL"]; got != "vendor/flash-model[1m]" {
+			t.Errorf("control requested=%q: ANTHROPIC_DEFAULT_HAIKU_MODEL=%v, want vendor/flash-model[1m]", requested, got)
+		}
+	}
+}
+
+// `personad launch` (launcher.env -> launcherEnvResponse.claudeArgs) and managedClaudeFingerprint propagate
+// DisableOneMillionSuffix so command-line tier aliases keep bare IDs in both argv and generated override settings.
+func TestPersonadLaunchAndFingerprintHonorSuffixCapability(t *testing.T) {
+	dir := t.TempDir()
+	n := &Node{home: dir, dir: dir}
+	bare := relayWindowLauncher(true)
+	marked := relayWindowLauncher(false)
+	marked.Name = "relay-marked"
+
+	bareBase, err := n.mergeManagedSettings(bare.Name, bare, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markedBase, err := n.mergeManagedSettings(marked.Name, marked, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.setManaged([]proto.ManagedLauncher{bare, marked})
+
+	runLaunchArgs := func(name, settingsPath, alias string) ([]string, map[string]any) {
+		t.Helper()
+		raw, err := json.Marshal(n.launcherEnv(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var resp launcherEnvResponse
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			t.Fatal(err)
+		}
+		argv, err := resp.claudeArgs([]string{"--settings", settingsPath, "--model", alias}, dir, func(msg string) { t.Fatal(msg) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return argv, readSettings(t, settingsArg(argv))["env"].(map[string]any)
+	}
+
+	for _, alias := range []string{"opus[1m]", "opusplan[1m]"} {
+		argv, bareEnv := runLaunchArgs(bare.Name, bareBase, alias)
+		if got := modelArg(argv); got != "vendor/glm-model" {
+			t.Errorf("bare launch %s: modelArg=%q, want vendor/glm-model", alias, got)
+		}
+		if slices.ContainsFunc(argv, func(a string) bool { return strings.Contains(a, oneMillionSuffix) }) {
+			t.Errorf("bare launch %s: argv %q still carries [1m]", alias, argv)
+		}
+		for key, want := range relayBareModelVars {
+			if got := bareEnv[key]; got != want {
+				t.Errorf("bare launch %s: settings env %s=%v, want %q", alias, key, got, want)
+			}
+		}
+		if got := bareEnv["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]; got != "1000000" {
+			t.Errorf("bare launch %s: CLAUDE_CODE_MAX_CONTEXT_TOKENS=%v, want 1000000", alias, got)
+		}
+
+		controlArgv, controlEnv := runLaunchArgs(marked.Name, markedBase, alias)
+		if got := modelArg(controlArgv); got != "vendor/glm-model[1m]" {
+			t.Errorf("control launch %s: modelArg=%q, want vendor/glm-model[1m]", alias, got)
+		}
+		if got := controlEnv["ANTHROPIC_MODEL"]; got != "vendor/glm-model[1m]" {
+			t.Errorf("control launch %s: ANTHROPIC_MODEL=%v, want vendor/glm-model[1m]", alias, got)
+		}
+	}
+
+	// Even when Models lists no >200K entry, toggling DisableOneMillionSuffix updates the config fingerprint because
+	// launch-time tier-alias resolution depends on it.
+	unlisted := proto.ManagedLauncher{Name: "gw", BaseURL: "https://relay.example.com", Model: "vendor/glm-model", Args: []string{"--model=opus[1m]"}}
+	unlistedBare := unlisted
+	unlistedBare.DisableOneMillionSuffix = true
+	if managedClaudeFingerprint(unlisted) == managedClaudeFingerprint(unlistedBare) {
+		t.Fatal("managedClaudeFingerprint did not change when DisableOneMillionSuffix toggled")
 	}
 }

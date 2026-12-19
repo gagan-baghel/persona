@@ -468,6 +468,17 @@ def problems(classes, manifest, missing_rules="", seeds=None, usage=""):
     return found
 
 
+def _build_tools_version_key(name):
+    def tokens(text):
+        return tuple((1, int(part)) if part.isdigit() else (0, part) for part in re.findall(r"\d+|\D+", text))
+
+    core, sep, prerelease = name.partition("-")
+    parts = core.split(".")
+    if parts and all(part.isdigit() for part in parts):
+        return (1, tuple(int(part) for part in parts), 0 if sep else 1, tokens(prerelease))
+    return (0, (), 0, tokens(name))
+
+
 def build_tools(explicit):
     if explicit:
         return Path(explicit)
@@ -479,7 +490,7 @@ def build_tools(explicit):
     if not sdk:
         raise SystemExit("check_android_shrink: set ANDROID_HOME or pass --build-tools")
     versions = sorted((p for p in (Path(sdk) / "build-tools").glob("*") if (p / "aapt2").exists()),
-                      key=lambda p: [int(x) if x.isdigit() else x for x in re.split(r"[.-]", p.name)])
+                      key=lambda p: _build_tools_version_key(p.name))
     if not versions:
         raise SystemExit(f"check_android_shrink: no build-tools with aapt2 under {sdk}")
     return versions[-1]

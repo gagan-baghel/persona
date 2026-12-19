@@ -4,12 +4,15 @@
 // VoiceParts.tsx loads it with the call's code when the page's first call starts (so the bar takes the composer's place
 // at once), or once the composer's button explains instead of starting. Each part reads the call itself, so ChatView
 // (the hot path) only learns whether a call is on.
-import { useState } from "react";
+import { useId, useState } from "react";
 import { t } from "../../../i18n";
 import { navigate } from "../../../lib/router";
 import { CAPTIONS_SHOWN } from "../captions";
 import { useVoiceCall, useVoiceSnapshot, voiceCalls, type VoiceOwner } from "../calls";
-import { endNote, unavailableNote } from "../notes";
+import { endNote, extensionSettings, unavailableNote } from "../notes";
+import { refreshVoiceNow } from "../support";
+import { SpeechSetupOffer } from "../../../components/SpeechSetupOffer";
+import { setUpCallsSpeech } from "../../../lib/speech-setup";
 import { Button, Dialog } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import { CaptionRow } from "./VoiceBar";
@@ -21,6 +24,39 @@ export { VoiceBar } from "./VoiceBar";
  *  and the hub's HTTPS address for this page (null when it advertises none). */
 export function VoiceUnavailableDialog({ open, why, onClose }: { open: boolean; why: VoiceUnavailableWhy | null; onClose: () => void }) {
   const note = why ? unavailableNote(why.availability, why.https) : null;
+  // The hub recommends a speech service for calls (#23457): its steps and its button, set up right here.
+  const offer = why?.availability.kind === "needsSetup" ? why.availability.offer : undefined;
+  const titleId = useId();
+  if (offer) {
+    return (
+      <Dialog
+        open={open}
+        onClose={onClose}
+        width={480}
+        labelledBy={titleId}
+        footer={
+          <>
+            <Button
+              tone="quiet"
+              testId="speech-setup-other-service"
+              onClick={() => {
+                onClose();
+                navigate(extensionSettings());
+              }}
+            >
+              {t("speech-setup.other_service")}
+            </Button>
+            <Button tone="quiet" onClick={onClose}>{t("voice.close")}</Button>
+          </>
+        }
+      >
+        <SpeechSetupOffer offer={offer} titleId={titleId} post={setUpCallsSpeech} onDone={() => {
+          void refreshVoiceNow();
+          onClose();
+        }} />
+      </Dialog>
+    );
+  }
   return (
     <Dialog
       open={open}
@@ -55,6 +91,29 @@ export function VoiceUnavailableDialog({ open, why, onClose }: { open: boolean; 
   );
 }
 
+/** A call is live with another conversation, or on another of the owner's devices (`elsewhere`: other is the device),
+ *  and this one's call button was clicked: end that one and call here, or not (the iPhone's question). The confirm
+ *  starts the call inside its own click. */
+export function VoiceReplaceDialog({ open, other, name, elsewhere, onConfirm, onClose }: { open: boolean; other: string; name: string; elsewhere?: boolean; onConfirm: () => void; onClose: () => void }) {
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      width={400}
+      footer={
+        <>
+          <Button tone="quiet" onClick={onClose}>{t("voice.cancel")}</Button>
+          <Button tone="primary" onClick={onConfirm}>{t("voice.replace_confirm")}</Button>
+        </>
+      }
+    >
+      <p data-testid="voice-replace" className="text-meta leading-relaxed text-ink">
+        {elsewhere ? t("voice.elsewhere_question", { device: other }) : t("voice.replace_question", { other, name })}
+      </p>
+    </Dialog>
+  );
+}
+
 /** The call's captions at the end of the thread: temporary rows, in this tab only, not saved (docs/assistant/voice.md 1.2
  *  C): the last few, in the order they were said; ⋯ › All captions has them all. Not a live region: a screen reader
  *  would read them over the voice itself. */
@@ -85,7 +144,7 @@ export function VoiceEnded({ owner }: { owner: VoiceOwner }) {
   const snap = useVoiceSnapshot(call);
   const [details, setDetails] = useState(false);
   if (!call || !snap || snap.phase.kind !== "ended") return null;
-  const note = endNote(snap.phase.end, call.extensionID);
+  const note = endNote(snap.phase.end, call.extensionID, call.manager);
   if (!note) return null;
   return (
     <div role="status" data-testid="voice-ended" className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-[12px] bg-inset px-3 py-2 text-[12.5px] shadow-hairline" style={{ animation: "fade-up 200ms ease-out both" }}>

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
-import { addChatRule, chatDestination, chatRuleProblem, chatRuleReason, listChatRules, revokeChatRule, sentOwner, type ChatRule, type ChatRules } from "../../lib/sent-chat-rules";
+import { addChatRule, chatDestination, chatRuleProblem, chatRuleReason, listChatRules, revokeChatRule, type ChatRule, type ChatRules } from "../../lib/sent-chat-rules";
+import type { ScopedAssistantClient } from "../../lib/scoped-assistant-api";
 import { connectorName, whenText, type SentItem } from "../../lib/sent";
 import { documentPage, visiblePoll } from "../../lib/visible-poll";
 import { Button, Dialog, Loading } from "../../ui/atoms";
@@ -10,7 +11,10 @@ type Intent = { kind: "add"; row: SentItem } | { kind: "revoke"; rule: ChatRule 
 type Failed = { rule: ChatRule; text: string };
 
 /** Rules have their own lifetime and list: a ledger filter or pruning must not hide a permission. */
-export function SentChatRules({ item, onChanging, onChanged, children }: { item: SentItem | null; onChanging: () => void; onChanged: () => Promise<void>; children: (action: ReactNode) => ReactNode }) {
+export function SentChatRules({ client, ownerCurrent, item, onChanging, onChanged, children }: {
+  client: ScopedAssistantClient; ownerCurrent: () => boolean; item: SentItem | null;
+  onChanging: () => void; onChanged: () => Promise<void>; children: (action: ReactNode) => ReactNode;
+}) {
   const [data, setData] = useState<ChatRules | null>(null);
   const [problem, setProblem] = useState<ReturnType<typeof chatRuleProblem> | null>(null);
   const [failed, setFailed] = useState<Map<string, Failed>>(() => new Map());
@@ -22,12 +26,12 @@ export function SentChatRules({ item, onChanging, onChanged, children }: { item:
   const intentRef = useRef<Intent | null>(null);
   const changeIntent = (value: Intent | null) => { intentRef.current = value; setIntent(value); };
   const abort = useRef<AbortController | null>(null);
-  const life = useRef({ live: false, owner: sentOwner(), seq: 0, busy: false });
+  const life = useRef({ live: false, seq: 0, busy: false });
   const selection = useRef({ id: item?.id, generation: 0 });
   if (selection.current.id !== item?.id) selection.current = { id: item?.id, generation: selection.current.generation + 1 };
   const latest = useRef({ item, onChanging, onChanged });
   latest.current = { item, onChanging, onChanged };
-  const current = () => life.current.live && life.current.owner === sentOwner();
+  const current = () => life.current.live && ownerCurrent();
   const read = async (verify = false) => {
     const l = life.current;
     if (!current() || (l.busy && !verify)) return;
@@ -36,7 +40,7 @@ export function SentChatRules({ item, onChanging, onChanged, children }: { item:
     const controller = new AbortController(); abort.current = controller;
     setReading(true);
     try {
-      const value = await listChatRules(controller.signal);
+      const value = await listChatRules(client, controller.signal);
       if (!current() || seq !== l.seq) return;
       setData(value); setProblem(null);
     } catch (e) {
@@ -73,8 +77,8 @@ export function SentChatRules({ item, onChanging, onChanged, children }: { item:
     const ownsSelection = () => action.kind === "revoke" || generation === selection.current.generation;
     let succeeded = false;
     try {
-      if (action.kind === "add") await addChatRule(action.row.id);
-      else await revokeChatRule(action.rule.id);
+      if (action.kind === "add") await addChatRule(client, action.row.id);
+      else await revokeChatRule(client, action.rule.id);
       if (!current()) return;
       succeeded = true;
       if (action.kind === "revoke") setFailed(have => { const next = new Map(have); next.delete(action.rule.id); return next; });
@@ -151,7 +155,7 @@ export function SentChatRules({ item, onChanging, onChanged, children }: { item:
       <Button tone="quiet" disabled={busy} onClick={() => changeIntent(null)}>{t("common.cancel")}</Button>
       <Button tone="primary" busy={busy} onClick={() => { if (intent?.kind === "revoke") void run(intent); }}>{t("settings-sent.rule_revoke_confirm")}</Button>
     </>}>
-      {intent?.kind === "revoke" && <p className="break-words text-sm text-ink-2">{t("settings-sent.rule_revoke_effect", { connector: connectorName(intent.rule.connector), chat: intent.rule.chat })}</p>}
+      {intent?.kind === "revoke" && <p className="break-words text-meta text-ink-2">{t("settings-sent.rule_revoke_effect", { connector: connectorName(intent.rule.connector), chat: intent.rule.chat })}</p>}
     </Dialog>
   </>;
 }

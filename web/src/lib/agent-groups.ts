@@ -2,7 +2,7 @@ import { t } from "../i18n";
 import { activityOf, byAttention, stateOf, viewOf } from "./format";
 import { unseen } from "./seen-outbox";
 import { hubWaits } from "./work";
-import type { StatusMarkState, Machine, Session } from "./types";
+import { isBlockingBackground, type StatusMarkState, type Machine, type Session } from "./types";
 import { byTime } from "./times";
 import { phaseName } from "./state-labels";
 import type { AgentPhase } from "./agent-view-wire";
@@ -22,6 +22,42 @@ export interface HeldOrderOptions {
 
 export type OrdinaryAgentGrouping = "repo" | "space" | "state" | "machine" | "todo";
 export type AgentGrouping = "highlights" | OrdinaryAgentGrouping;
+
+type AtsSessionFields = Pick<Session, "cwd" | "workspace_cwd" | "space_name" | "title" | "todo">;
+
+export function isAtsTaskSession(s: AtsSessionFields): boolean {
+  return /^task_\d+(?:-\d+)?$/.test(s.space_name ?? "")
+    || (s.cwd || s.workspace_cwd || "").includes("/worktrees/task_")
+    || (s.title || "").startsWith("ATS · ");
+}
+
+export function isLocalExternalSession(s: AtsSessionFields & Pick<Session, "started_by_persona" | "assistant">): boolean {
+  return !s.assistant && s.started_by_persona === false && !s.todo && !isAtsTaskSession(s);
+}
+
+export function isActiveAtsSession(s: Session): boolean {
+  const state = activityOf(s);
+  return Boolean(s.starting || s.waiting || s.background_waiting || s.work?.phase === "blocked"
+    || state === "working" || state === "needs_you" || s.state === "working" || s.state === "needs_you"
+    || s.status === "working" || s.status === "needs_you" || s.status === "blocked");
+}
+
+/** Strip noisy ATS / prompt boilerplate prefixes so worker titles stay readable in compact navigation controls. */
+export function cleanWorkerTitle(title: string | undefined, fallback?: string): string {
+  let text = (title ?? "").replace(/\s+/g, " ").trim();
+  text = text.replace(/^ATS\s*·\s*/i, "").trim();
+  const boilerplate = /^(?:你是《[^》]+》(?:\s*[（(]todo_[^）)]+[）)])?\s*(?:的)?|\[To-do context handoff[^\]]*\]\s*)/i;
+  if (boilerplate.test(text)) {
+    const stripped = text.replace(boilerplate, "").replace(/^[：:·\-\s]+/, "").trim();
+    const cleanFallback = (fallback ?? "").replace(/^ATS\s*·\s*/i, "").trim();
+    if (cleanFallback && !boilerplate.test(cleanFallback) && (!stripped || stripped.length > 48)) {
+      text = cleanFallback;
+    } else if (stripped) {
+      text = stripped;
+    }
+  }
+  return text || (fallback ?? "").trim();
+}
 export const HIGHLIGHTS_GROUPING: { key: "highlights"; label: string; short: string } = {
   key: "highlights",
   label: t("lib-agent-groups.by_highlights"),
@@ -145,9 +181,13 @@ export function buildSpaces(live: Session[], machines: Machine[]): { spaces: Spa
   return { spaces: spaces.map(({ index: _index, ...sp }) => sp), loose: loose.sort(byAttention) };
 }
 
+function waitingForBackground(s: Session): boolean {
+  return Boolean(s.loop || s.background?.some(isBlockingBackground) || s.subagents?.some((a) => a.running));
+}
+
 export function isWaiting(s: Session): boolean {
   const waiting = typeof s.waiting === "boolean" ? s.waiting
-    : Boolean(s.loop || s.background?.length || s.subagents?.some((a) => a.running) || s.workflows?.some((w) => w.running) || hubWaits(s.work));
+    : waitingForBackground(s) || Boolean(s.workflows?.some((w) => w.running) || hubWaits(s.work));
   return ["idle", "unknown"].includes(activityOf(s)) && waiting;
 }
 
@@ -224,12 +264,31 @@ function byDate(a: Session, b: Session): number {
   return byTime(date(b), date(a)) || a.session_id.localeCompare(b.session_id) || a.machine_id.localeCompare(b.machine_id);
 }
 
+/** Shared by the two By-to-do sidebars. Within a rank, put the most recent session first. */
+export function todoSessionOrder(mutes: AgentMutes) {
+  const rank = (s: Session): number => {
+    const state = activityOf(s);
+    if (state === "needs_you") return 0;
+    const waiting = (state === "idle" || state === "unknown") && waitingForBackground(s);
+    const muted = mutes.sessions.includes(`${s.machine_id}/${s.session_id}`) ||
+      Boolean(s.space_name && mutes.spaces.includes(`${s.machine_id}/${s.space_name}`));
+    if (muted && (state === "working" || state === "unread" || waiting)) return 4;
+    if (state === "unread") return 1;
+    if (state === "working") return 2;
+    return waiting ? 3 : 5;
+  };
+  return (a: Session, b: Session) => rank(a) - rank(b) || byDate(a, b);
+}
+
 /** By status uses the manager's phase and rank, including on a mixed-version fleet. */
-export function buildAgentGroups(all: Session[], machines: Machine[], _grouping: "state", mutes: AgentMutes = NO_MUTES, compareSessions: (a: Session, b: Session) => number = byDate, held?: HeldOrderOptions): AgentGroup[] {
+export function buildAgentGroups(all: Session[], machines: Machine[], _grouping: "state", mutes: AgentMutes = NO_MUTES, compareSessions: (a: Session, b: Session) => number = byDate, held?: HeldOrderOptions, activity?: { phaseOf?: (s: Session) => AgentPhase; rankOf?: (s: Session) => number }): AgentGroup[] {
   const { live } = splitAgentSessions(all, machines);
   const groups = new Map<AgentPhase, AgentGroup>();
+  // the section and the place in it, as of the sidebar's hold when it holds still (lib/agent-sort.ts useActivityPhases)
+  const phaseOf = activity?.phaseOf ?? stateOf;
+  const rankOf = activity?.rankOf ?? ((s: Session) => viewOf(s).rank);
   for (const s of live) {
-    const phase = stateOf(s);
+    const phase = phaseOf(s);
     const section = phase === "idle" && held && isHeldSeen(s, mutes, held) ? "done" : phase;
     let group = groups.get(section);
     if (!group) {
@@ -239,7 +298,7 @@ export function buildAgentGroups(all: Session[], machines: Machine[], _grouping:
     group.sessions.push(s);
   }
   for (const group of groups.values()) {
-    group.sessions.sort((a, b) => viewOf(a).rank - viewOf(b).rank || compareSessions(a, b));
+    group.sessions.sort((a, b) => rankOf(a) - rankOf(b) || compareSessions(a, b));
     if (held) group.heldSeen = group.sessions.filter((s) => isHeldSeen(s, mutes, held));
   }
   const order: AgentPhase[] = ["error", "needs_you", "done", "working", "idle"];

@@ -1,0 +1,240 @@
+{
+  "string": [
+    {
+      "name": "outbound_sender_label",
+      "value": "Send as"
+    },
+    {
+      "name": "outbound_send_as",
+      "value": "Send as"
+    },
+    {
+      "name": "outbound_sender_loading",
+      "value": "Loading senders…"
+    },
+    {
+      "name": "outbound_sender_load_failed",
+      "value": "Could not load sender options. Retry before sending."
+    },
+    {
+      "name": "outbound_sender_unavailable_badge",
+      "value": "Unavailable"
+    },
+    {
+      "name": "outbound_sender_personal_warning",
+      "value": "Sends from your personal account (appears as you)."
+    },
+    {
+      "name": "outbound_sender_all_unavailable_allow",
+      "value": "No sender is available right now. Cannot allow."
+    },
+    {
+      "name": "outbound_sender_all_unavailable_send",
+      "value": "No sender is available right now. Cannot send."
+    },
+    {
+      "name": "outbound_sender_pick_other_allow",
+      "value": "The default sender is unavailable. Choose another sender before allowing."
+    },
+    {
+      "name": "outbound_sender_pick_other_send",
+      "value": "The default sender is unavailable. Choose another sender before sending."
+    },
+    {
+      "name": "outbound_sender_pick_required_allow",
+      "value": "Choose a sender before allowing."
+    },
+    {
+      "name": "outbound_sender_pick_required_send",
+      "value": "Choose a sender before sending."
+    },
+    {
+      "name": "outbound_scope_owner_dm",
+      "value": "Direct chat"
+    },
+    {
+      "name": "outbound_scope_bot_dm",
+      "value": "Bot chat"
+    },
+    {
+      "name": "outbound_scope_group",
+      "value": "Group chat"
+    },
+    {
+      "name": "outbound_card_only",
+      "value": "Open the approval card to confirm the sender and message before allowing."
+    },
+    {
+      "name": "outbound_error_invalid_sender",
+      "value": "Selected sender is unavailable. Choose an available sender and try again."
+    },
+    {
+      "name": "outbound_error_sender_changed",
+      "value": "Available senders changed. Review the sender and try again."
+    },
+    {
+      "name": "outbound_error_bot_not_in_chat",
+      "value": "The bot is not in this chat. Choose another sender or add the bot first."
+    },
+    {
+      "name": "outbound_error_source_signed_out",
+      "value": "This account is signed out. Reconnect it or choose another sender."
+    },
+    {
+      "name": "outbound_error_send_refused",
+      "value": "Sending was refused for this sender."
+    },
+    {
+      "name": "outbound_error_send_unavailable",
+      "value": "Outbound sending is currently unavailable."
+    },
+    {
+      "name": "outbound_error_edited_text",
+      "value": "Edited message cannot be empty."
+    },
+    {
+      "name": "invalid_sender_selection",
+      "value": "Selected sender is unavailable. Choose an available sender and try again."
+    },
+    {
+      "name": "invalid_edited_text",
+      "value": "Edited message cannot be empty."
+    },
+    {
+      "name": "permission_message_label",
+      "value": "Message to send"
+    },
+    {
+      "name": "permission_edit_placeholder",
+      "value": "Edit message before allowing"
+    },
+    {
+      "name": "permission_edit_text",
+      "value": "Edit text"
+    },
+    {
+      "name": "permission_done_editing",
+      "value": "Done"
+    },
+    {
+      "name": "permission_reset_text",
+      "value": "Reset"
+    },
+    {
+      "name": "permission_edited_text_empty",
+      "value": "Message cannot be empty."
+    },
+    {
+      "name": "decision_allowed",
+      "value": "Allowed"
+    },
+    {
+      "name": "decision_allowed_edited",
+      "value": "Allowed (edited)"
+    },
+    {
+      "name": "decision_always_allowed",
+      "value": "Always allowed"
+    },
+    {
+      "name": "decision_denied",
+      "value": "Denied"
+    },
+    {
+      "name": "decision_denied_reason",
+      "value": "Denied: {reason}"
+    },
+    {
+      "name": "items_load_timeout",
+      "value": "Loading messages timed out."
+    },
+    {
+      "name": "items_load_failed",
+      "value": "Could not load messages."
+    },
+    {
+      "name": "items_load_unavailable",
+      "value": "This conversation's history is unavailable."
+    },
+    {
+      "name": "items_retrying",
+      "value": "Retrying…"
+    },
+    {
+      "name": "items_auto_retrying",
+      "value": "Retrying automatically…"
+    },
+    {
+      "name": "voice_lint_hard_block_title",
+      "value": "Check before sending ({count})"
+    },
+    {
+      "name": "voice_lint_source_label",
+      "value": "Source"
+    },
+    {
+      "name": "voice_lint_draft_label",
+      "value": "Draft"
+    },
+    {
+      "name": "voice_lint_ack_checkbox",
+      "value": "I reviewed the warnings above and still want to send this"
+    },
+    {
+      "name": "voice_lint_edit_unlocks_note",
+      "value": "Your edited message will be checked again before sending."
+    },
+    {
+      "name": "voice_lint_soft_hints_title",
+      "value": "Style notes ({count})"
+    },
+    {
+      "name": "voice_lint_auto_fixes_title",
+      "value": "Auto-formatted before review"
+    },
+    {
+      "name": "voice_lint_auto_fix_cjk_latin_space",
+      "value": "Removed extra spacing between Chinese and Latin text"
+    },
+    {
+      "name": "voice_lint_auto_fix_trailing_period",
+      "value": "Trimmed trailing period on a short reply"
+    },
+    {
+      "name": "voice_lint_ack_required",
+      "value": "Confirm the warnings above or edit the message before sending."
+    },
+    {
+      "name": "approved_text_mismatch",
+      "value": "The message changed before approval completed. Review the latest draft and try again."
+    },
+    {
+      "name": "invalid_edit_reason",
+      "value": "The selected reason does not apply to this action."
+    },
+    {
+      "name": "edit_reason_label",
+      "value": "Why did you change or decline this? (optional)"
+    },
+    {
+      "name": "edit_reason_too_long",
+      "value": "Too long"
+    },
+    {
+      "name": "edit_reason_tone",
+      "value": "Tone"
+    },
+    {
+      "name": "edit_reason_fact_error",
+      "value": "Fact error"
+    },
+    {
+      "name": "edit_reason_overstepped",
+      "value": "Overstepped"
+    },
+    {
+      "name": "edit_reason_other",
+      "value": "Other"
+    }
+  ]
+}

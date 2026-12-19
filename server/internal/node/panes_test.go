@@ -14,11 +14,10 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// streamingHerdr: this herdr streams and can be driven, as the other terminal tests assume (the answer is cached for
-// the whole test binary: a first ask against a fake with no binary would stay "no" for every test after it).
+// streamingHerdr: the default herdr (Bin == "") streams and can be driven, as the fake-RPC pane tests assume.
 func streamingHerdr() {
-	observeSupport.once.Do(func() { observeSupport.ok = true })
-	controlSupport.once.Do(func() { controlSupport.ok = true })
+	observeSupport.Set("", true)
+	controlSupport.Set("", true)
 }
 
 func paneSnapshot(cwd string) map[string]any {
@@ -149,7 +148,7 @@ func TestPaneAddressReachesOnlyTheTerminal(t *testing.T) {
 // A shell pane streams like an agent's: terminal.watch on its address starts the observe on that pane.
 func TestTerminalWatchStreamsAShellByPaneAddress(t *testing.T) {
 	streamingHerdr()
-	n := &Node{agents: map[string]host.Agent{}, procs: map[string]*assistantProc{}, state: newState(),
+	n := &Node{agents: map[string]host.Agent{}, state: newState(),
 		hosts:   herdrHosts(&herdr.Client{Bin: fakeObserveHerdr(t)}),
 		layouts: map[string]layout{host.Herdr: {panes: []host.Agent{{PaneID: "w1:p1"}}, at: time.Now()}}}
 	ctx := context.Background()
@@ -318,9 +317,9 @@ func TestNewShellForARuntimeWorkspaceOpensWhereTheFolderIs(t *testing.T) {
 	})
 }
 
-// Each host says what the menus can do with it, read from what it implements (#17053): classic herdr everything; Orca
-// renames, closes a pane and runs Git, splits and closes tabs once it implements them; "Run agent here" only in the
-// default engine's host.
+// Each host says what the menus can do with it, read from what it implements (#17053): classic herdr everything, and it
+// keeps the home space (#24420); Orca renames, closes a pane and runs Git, splits and closes tabs once it implements
+// them; "Run agent here" only in the default engine's host.
 func TestPanesListSaysWhatEachHostCanDo(t *testing.T) {
 	streamingHerdr()
 	n, f, home := herdrNode(t)
@@ -331,7 +330,7 @@ func TestPanesListSaysWhatEachHostCanDo(t *testing.T) {
 	if err != nil || len(res.Hosts) != 1 {
 		t.Fatalf("herdr: %+v, %v", res.Hosts, err)
 	}
-	all := proto.PaneAbilities{Rename: true, ClosePane: true, Split: true, CloseTab: true, Git: true, RunHere: true}
+	all := proto.PaneAbilities{Rename: true, ClosePane: true, Split: true, CloseTab: true, Git: true, RunHere: true, HomeSpace: true}
 	if a := res.Hosts[0].Abilities; a == nil || *a != all {
 		t.Errorf("herdr abilities = %+v, want %+v", a, all)
 	}
@@ -360,7 +359,7 @@ func TestPanesListSaysWhatEachHostCanDo(t *testing.T) {
 	if err != nil || !strings.Contains(string(b), `"abilities":{"rename":false,"close_pane":false,"split":false,"close_tab":false,"git":false,"run_here":false}`) {
 		t.Errorf("json = %s, %v", b, err)
 	}
-	if drivesScreen(&botmuxHost{}) {
+	if drivesScreen(&bmxStubHost{}) {
 		t.Error("botmux's terminals are driven by the node")
 	}
 }

@@ -1,7 +1,7 @@
 // Ported from cindy's workGroupDeliveryProse / workGroupDurationAnchor / workGroupRunningSubagent / workGroupHistoryGap
 // tests (apps/desktop/src/renderer/__tests__), on transcript items instead of cindy's chat messages.
 import { describe, expect, it } from "vitest";
-import { exchangeSteps, segments } from "./turns";
+import { chatLines, exchangeSteps, segments } from "./turns";
 import type { Item } from "./types";
 import {
   nestedLineDefault,
@@ -9,14 +9,17 @@ import {
   workLineOpen,
   workLineStyle,
   groupsHolding,
+  collaborationHandle,
   explorationSummary,
   groupOpens,
   groupTitle,
+  isThinkingOnlyGroup,
+  isCollaborationStep,
   isRowStep,
   isWorkflowStep,
-  planCardStep,
   planProgress,
   planTodos,
+  spawnedChild,
   workBlocks,
   workDuration,
   toolDurationMs,
@@ -69,6 +72,80 @@ const briefThenNotify = (body: string): Item[] => [
   say("wrap", "本轮有 3 条首次亮相的 PR 需要你决策，已触发通知。"),
 ];
 const longPlain = `本轮 7 条有活动，3 条首次亮相。${"逐条核对了改动落在哪些产品面。".repeat(50)}`;
+
+describe("collaboration steps", () => {
+  it("recognizes Persona's wire and runtime tool names without classifying another provider's tools", () => {
+    const handleFor = (tool_name: string) => collaborationHandle(mk("assistant", "tool_use", undefined, { tool_name, tool_input: { tier: "@review" } }));
+    expect(handleFor("task_spawn")).toBe("review");
+    expect(handleFor("mcp__persona__agent_start")).toBe("review");
+    expect(handleFor("mcp_persona_0123abcd_task_spawn")).toBe("review");
+    expect(handleFor("mcp__other__task_spawn")).toBeUndefined();
+    expect(collaborationHandle({ tool_name: "mcp__persona__persona_call", tool_input: { name: "task_plan", arguments: { tasks: [{ tier: " @Review " }] } } })).toBe("review");
+    expect(collaborationHandle({ tool_name: "task_plan", tool_input: { tasks: [{ tier: "dev" }, { tier: "review" }] } })).toBeUndefined();
+  });
+
+  it("keeps child cards in order around a single folded summary for tools and older words", () => {
+    const seg = segments([
+      user("role-exchange"),
+      ...tool("role-review", "mcp__persona__task_spawn", undefined, undefined, { tier: "review" }),
+      ...tool("read-before", "Read"),
+      say("narration", "Checking the outline first."),
+      ...tool("role-writing", "mcp__persona__agent_start", undefined, undefined, { tier: "writing" }),
+      ...tool("read-after", "Read"),
+      say("answer", "The updated outline is ready."),
+    ])[0];
+    const steps = exchangeSteps(seg);
+    const opts = { live: false, identity: seg.id };
+    const enabled = workBlocks(steps, { ...opts, collaborationRoles: true });
+    expect(enabled.map((node) => node.kind)).toEqual(["step", "group", "step"]);
+    expect(topSteps(enabled)).toEqual(["role-review", "answer"]);
+    expect(groupsHolding(enabled, "tu-role-review")).toEqual([]);
+    expect(groupsHolding(enabled, "tu-role-writing")?.[0]).toBe(groups(enabled)[0].id);
+    expect(groupsHolding(enabled, "tu-read-before")?.[0]).toBe(groups(enabled)[0].id);
+    expect(groupsHolding(enabled, "tu-read-after")?.[0]).toBe(groups(enabled)[0].id);
+    expect(folded(enabled, "narration")).toBe(true);
+
+    const disabled = workBlocks(steps, opts);
+    expect(topSteps(disabled)).toEqual(["answer"]);
+    expect(groupsHolding(disabled, "tu-role-review")).not.toEqual([]);
+    expect(folded(disabled, "role-writing")).toBe(true);
+  });
+
+  it.each([
+    ["task_plan", { tasks: [{ tier: "dev", title: "Prepare the sample calendar" }] }],
+    ["agent_start", { tier: "dev", title: "Prepare the sample calendar" }],
+  ])("keeps both %s attempts inside one folded summary", (toolName, input) => {
+    const failed = tool("failed", toolName, 1000, 2000, input, "No worker was available.");
+    failed[1].is_error = true;
+    const seg = segments([user("u", 0), ...failed, ...tool("retry", toolName, 3000, 4000, input),
+      ...tool("review", "task_spawn", 5000, 6000, { tier: "review" }), say("reply", "The calendar is underway.", 7000)])[0];
+    const steps = exchangeSteps(seg);
+    const nodes = workBlocks(steps, { live: false, turnStart: seg.user?.ts, collaborationRoles: true });
+    expect(steps.filter(isCollaborationStep)).toHaveLength(3);
+    expect(groups(nodes).map((node) => node.children.map(idOf))).toEqual([["failed", "retry"]]);
+    expect(topSteps(nodes)).toEqual(["review", "reply"]);
+  });
+
+  it("keeps a pending or failed spawn in the fold and matches a started child by both session and machine", () => {
+    const receipt = JSON.stringify({ machine_id: "example-computer", session_id: "example-agent" });
+    const [use, result] = tool("spawn", "task_spawn", 1000, 2000, { title: "Check the dates" }, receipt);
+    const input = user("u", 0);
+    const pending = segments([input, use])[0];
+    const nodes = workBlocks(exchangeSteps(pending), { live: true, turnStart: pending.user?.ts, collaborationRoles: true });
+    expect(topSteps(nodes)).toEqual([]);
+    expect(folded(nodes, "spawn")).toBe(true);
+
+    const [started] = exchangeSteps(segments([input, use, result])[0]);
+    expect(spawnedChild(started, "example-computer", "example-agent")).toBe(true);
+    expect(spawnedChild(started, "other-computer", "example-agent")).toBe(false);
+    expect(spawnedChild(started, "example-computer", "other-agent")).toBe(false);
+
+    const failed = segments([input, use, { ...result, is_error: true }])[0];
+    const failedNodes = workBlocks(exchangeSteps(failed), { live: false, collaborationRoles: true });
+    expect(topSteps(failedNodes)).toEqual([]);
+    expect(folded(failedNodes, "spawn")).toBe(true);
+  });
+});
 
 describe("only the final text stays outside execution (#2602)", () => {
   it("folds long intermediate text along with the tools", () => {
@@ -190,7 +267,7 @@ describe("while the agent works", () => {
     const [g] = groups(b);
     expect(g.live).toBe(true);
     expect(g.startedAt).toBe(T0);
-    expect(groupTitle(g)).toBe("正在工作…");
+    expect(groupTitle(g)).toBe("进行中");
   });
 
   it("new text replaces earlier text while subsequent tools remain in the same summary", () => {
@@ -275,7 +352,7 @@ describe("the timeline inside a summary", () => {
     expect(groups(more)[0].children.map(shape)).toEqual([["th1", "t1"], "n1", ["t2", "th2", "t3"], ["t4"]]);
     expect(inner(more).map((g) => g.live)).toEqual([false, false, true]);
     expect(inner(more)[2].startedAt).toBe(T0 + 9500);
-    expect(groupTitle(inner(more)[2])).toBe("正在工作…");
+    expect(groupTitle(inner(more)[2])).toBe("进行中");
   });
 
   it("keeps the same chronological boundaries live and after reload, even before a newer reply arrives (#7606)", () => {
@@ -310,6 +387,36 @@ describe("the timeline inside a summary", () => {
     expect(topSteps(b)).toEqual([]);
     expect(groups(b)[0].children.map(shape)).toEqual([["th1", "t1"], "n1", ["t2", "th2", "t3"], "n2", ["t4"]]);
     expect(inner(b).map((g) => g.live)).toEqual([false, false, true]);
+  });
+
+  it.each([true, false])("places interleaved narration once inside open work (live: %s)", (live) => {
+    const s = segments(turn())[0];
+    const draw = (open: boolean, streaming = false) =>
+      workBlocks(exchangeSteps(s), { live, interrupted: !live, streaming, turnStart: s.user?.ts, isOpen: () => open });
+    const collapsed = draw(false);
+    expect(topSteps(collapsed)).toEqual(["n1"]);
+    expect(folded(collapsed, "n1")).toBe(false);
+    const expanded = draw(true);
+    expect(topSteps(expanded)).toEqual([]);
+    expect(groups(expanded)[0].children.map(shape)).toEqual([["th1", "t1"], "n1", ["t2", "th2", "t3"]]);
+    expect(draw(true, true)).toEqual(expanded);
+    expect(workBlocks(exchangeSteps(s), { live: false, isOpen: () => true })).toEqual(
+      workBlocks(exchangeSteps(s), { live: false }),
+    );
+  });
+
+  it.each([true, false])("uses the interrupted turn's own boundary when a result arrives late (next turn: %s)", (nextTurn) => {
+    const items = [
+      user("u1", 0), ...tool("t1", "Read", 1000), say("n1", "Found it.", 2000),
+      mk("assistant", "tool_use", 3000, { id: "check", tool_name: "Bash", tool_use_id: "check" }),
+      mk("assistant", "notice", 4000, { text: "Interrupted" }),
+      ...(nextTurn ? [user("u2", 5000, "Next question.")] : []),
+      mk("user", "tool_result", 6000, { tool_use_id: "check", text: "Stopped." }),
+    ];
+    const s = chatLines(items).find((line) => line.kind === "segment")!.seg;
+    const nodes = workBlocks(exchangeSteps(s), { live: false, interrupted: s.cut, isOpen: () => true });
+    expect(topSteps(nodes)).toEqual(nextTurn ? [] : ["n1"]);
+    expect(folded(nodes, "n1")).toBe(nextTurn);
   });
 
   it("without intermediate narration the summary keeps its steps directly (cindy's single level)", () => {
@@ -558,16 +665,38 @@ describe("titles and plans", () => {
     expect(groupTitle({ kind: "group", id: "g", children: [], live: false })).toBe("工作过程");
   });
 
-  it("keeps every plan update in the manual trace, while planCardStep picks the latest list of two or more for the card", () => {
+  it("identifies a nested run that contains only thinking steps (#20097)", () => {
+    const thinkingOnly: WorkGroupNode = {
+      kind: "group", id: "think-run", live: false, clock: "run", durationMs: 1000,
+      children: [{ kind: "step", step: { kind: "thinking", id: "th#0", item: think("th") } }],
+    };
+    const withTool: WorkGroupNode = {
+      kind: "group", id: "tool-run", live: false, clock: "run", durationMs: 1000,
+      children: [
+        { kind: "step", step: { kind: "thinking", id: "th#0", item: think("th") } },
+        { kind: "step", step: { kind: "tool", id: "t1", use: { id: "t1", seq: 1, role: "assistant", kind: "tool_use", tool_name: "Bash", tool_use_id: "t1", tool_input: {} }, images: [] } },
+      ],
+    };
+    const withText: WorkGroupNode = {
+      kind: "group", id: "text-run", live: false, clock: "run", durationMs: 1000,
+      children: [{ kind: "step", step: { kind: "text", id: "tx#0", item: say("tx", "narration") } }],
+    };
+    const liveThinking: WorkGroupNode = { ...thinkingOnly, live: true };
+    expect(isThinkingOnlyGroup(thinkingOnly)).toBe(true);
+    expect(isThinkingOnlyGroup(withTool)).toBe(false);
+    expect(isThinkingOnlyGroup(withText)).toBe(false);
+    // A live thinking run keeps the live "Working…" capsule label, not the static thinking title.
+    expect(isThinkingOnlyGroup(liveThinking)).toBe(false);
+  });
+
+  it("keeps every plan update in the manual trace, the latest list of two or more too", () => {
     const todos = (s: string[]) => ({ todos: s.map((content, i) => ({ content, status: i === 0 ? "completed" : i === 1 ? "in_progress" : "pending" })) });
     const items = [user("u1", 0), ...tool("p1", "TodoWrite", 1000, undefined, todos(["Read", "Edit"])), ...tool("t", "Bash", 2000), ...tool("p2", "TodoWrite", 3000, undefined, todos(["Read", "Edit", "Test"])), ...tool("one", "TodoWrite", 3500, undefined, todos(["One"])), say("a", "Done.", 4000)];
     const b = blocks(items);
     expect(topSteps(b)).toEqual(["a"]);
     for (const id of ["p1", "p2", "one"]) expect(folded(b, id)).toBe(true);
     const steps = exchangeSteps(segments(items)[0]);
-    const card = planCardStep(steps);
-    expect(card).toBe("p2#0");
-    const selected = steps.find((s) => s.id === card) as ToolStep;
+    const selected = steps.find((s) => s.id === "p2#0") as ToolStep;
     expect(planProgress(planTodos(selected))).toEqual({ done: 1, total: 3, current: "Edit", step: 2, allDone: false });
   });
 

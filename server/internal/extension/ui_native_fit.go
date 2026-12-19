@@ -13,11 +13,16 @@ import (
 // presence for unchanged native properties. The input is strict native vocabulary;
 // assistant fields and executable/unknown properties can never be restored.
 func FitNative(raw []byte, slot UISlot, version int, lang i18n.Lang) (json.RawMessage, error) {
-	return FitNativeFor(raw, slot, version, nil, lang)
+	return FitNativeForExtension(raw, slot, version, "", nil, lang)
 }
 
 // FitNativeFor is FitNative honoring client-declared unsupported component types.
 func FitNativeFor(raw []byte, slot UISlot, version int, unsupported []string, lang i18n.Lang) (json.RawMessage, error) {
+	return FitNativeForExtension(raw, slot, version, "", unsupported, lang)
+}
+
+// FitNativeForExtension is FitNativeFor bound to extID so cross-extension ext-terminal links are stripped.
+func FitNativeForExtension(raw []byte, slot UISlot, version int, extID string, unsupported []string, lang i18n.Lang) (json.RawMessage, error) {
 	// Validated as UIStreamView (which holds it to View too), decoded and
 	// checked as CheckViewJSON checks it: that View is the one fitted.
 	view, err := wire.DecodeCheckedStreamViewJSON(raw)
@@ -28,7 +33,7 @@ func FitNativeFor(raw []byte, slot UISlot, version int, unsupported []string, la
 	if err != nil {
 		return nil, err
 	}
-	if _, err = fit(&view, slot, version, unsupported, true, lang); err != nil {
+	if _, err = fit(&view, slot, version, extID, unsupported, true, lang); err != nil {
 		return nil, err
 	}
 	after, err := json.Marshal(view)
@@ -53,6 +58,20 @@ func FitNativeFor(raw []byte, slot UISlot, version int, unsupported []string, la
 		return nil, err
 	}
 	return fitted, nil
+}
+
+func nativeListKey(value any, shortened bool) string {
+	node, _ := value.(map[string]any)
+	if key, ok := node["key"].(string); ok {
+		return "node:" + key
+	}
+	if shortened {
+		action, _ := node["action"].(map[string]any)
+		if id, ok := action["id"].(string); ok {
+			return "action:" + id
+		}
+	}
+	return ""
 }
 
 func restorePresence(source, old, next any) any {
@@ -87,23 +106,24 @@ func restorePresence(source, old, next any) any {
 		}
 		// Native keyed lists may have lost/replaced elements during fitting. Never
 		// restore an old sibling's data at a shifted array index.
-		previousKeys := make(map[any]int, len(b))
-		for i, candidate := range b {
-			if node, ok := candidate.(map[string]any); ok && node["key"] != nil {
-				previousKeys[node["key"]] = i
+		shortened := len(n) < len(b)
+		sourceIndexes := make(map[string]int, len(b))
+		for index, candidate := range b {
+			if key := nativeListKey(candidate, shortened); key != "" {
+				sourceIndexes[key] = index
 			}
 		}
-		for i, value := range n {
-			index := i
-			if node, ok := value.(map[string]any); ok && node["key"] != nil {
+		for position, value := range n {
+			index := position
+			if key := nativeListKey(value, shortened); key != "" {
 				var found bool
-				index, found = previousKeys[node["key"]]
+				index, found = sourceIndexes[key]
 				if !found {
-					index = -1
+					continue
 				}
 			}
-			if index >= 0 && index < len(s) && index < len(b) {
-				n[i] = restorePresence(s[index], b[index], value)
+			if index < len(s) && index < len(b) {
+				n[position] = restorePresence(s[index], b[index], value)
 			}
 		}
 		return n

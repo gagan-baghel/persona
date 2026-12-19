@@ -1,3 +1,3 @@
-{{.Memory}}{{with .Supervision}}
+{{- if .Memory}}{{.Memory}}{{with .Supervision}}
 
-{{.}}{{end}}
+{{.}}{{end}}{{else}}{{.Supervision}}{{end -}}

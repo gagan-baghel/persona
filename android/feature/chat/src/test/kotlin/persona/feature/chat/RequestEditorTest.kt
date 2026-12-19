@@ -33,6 +33,32 @@ class RequestEditorTest {
         assertTrue(disk.isEmpty())
     }
 
+    @Test fun requestDraftSurvivesAnswerDeliveryChangesUntilThePromptChanges() {
+        val disk = mutableMapOf<String, String>()
+        val journal = RequestDraftJournal(disk::get) { key, value -> if (value == null) disk.remove(key) else disk[key] = value }
+        val question = Question("Which option should we keep?", options = listOf(QuestionOption("Keep A")))
+        val request = Interaction(
+            id = "codex-question",
+            machineId = "machine",
+            sessionId = "session",
+            kind = "question",
+            questions = listOf(question),
+            canQueueAnswer = true,
+            answerDelivery = null,
+        )
+        val draft = AnswerDraft(picks = mapOf(question.question to setOf("Keep A")))
+        journal.save("pairing-a", request, draft)
+
+        for (delivery in listOf("queued", "input_draft", "dialog_open")) {
+            assertEquals(delivery, draft, journal.load("pairing-a", request.copy(answerDelivery = delivery)))
+        }
+        assertEquals(draft, journal.load("pairing-a", request.copy(canQueueAnswer = null)))
+
+        val changedPrompt = request.copy(questions = listOf(question.copy(question = "Which option should we remove?")))
+        assertEquals(AnswerDraft(), journal.load("pairing-a", changedPrompt))
+        assertTrue(disk.isEmpty())
+    }
+
     /** A password card's typed password (#1581) never reaches the saved request drafts, alone or beside other draft text. */
     @Test fun aPasswordCardsTypedPasswordIsNeverJournaled() {
         val disk = mutableMapOf<String, String>()

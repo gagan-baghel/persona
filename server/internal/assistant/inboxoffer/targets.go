@@ -8,7 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/domainkit/slot"
 )
 
-// targetsShown is how many Agents a hand-off names; the rest are counted.
+// targetsShown is how many sessions of each kind a hand-off names; the rest are counted.
 const targetsShown = 3
 
 // Candidate is one session a hand-off might go to: where the adapter keeps it, whether it can be reached now, what it is
@@ -33,12 +33,7 @@ func NewCandidate(at slot.Slot, reach Reach, standing Standing, active instant.I
 	return Candidate{at: at, reach: reach, standing: standing, active: active}
 }
 
-// takes says whether a hand-off can go to c now: an Agent that takes messages, live on a computer that is online.
-func (c Candidate) takes() bool {
-	return c.reach == ReachLive() && c.standing == StandingAgent()
-}
-
-// Candidates are the sessions a hand-off might go to, in the adapter's order (the tie-break between Agents that last
+// Candidates are the sessions a hand-off might go to, in the adapter's order (the tie-break between sessions that last
 // changed at the same instant). The zero Candidates is none.
 type Candidates struct{ candidates []Candidate }
 
@@ -52,22 +47,22 @@ func NewCandidates(list []Candidate) Candidates {
 	return Candidates{candidates: slices.Clone(list)}
 }
 
-// Targets are the Agents a hand-off can go to: the few named, newest first, and the rest it can also go to.
-// The zero Targets is none named and none more; only Pick makes others.
+// Targets are the sessions of one kind a hand-off can go to: the few named, newest first, and the rest it can also go to.
+// The zero Targets is none named and none more.
 type Targets struct {
 	named []slot.Slot
 	more  []slot.Slot
 }
 
-// TargetsVisitor is told the Agents a hand-off can go to.
+// TargetsVisitor is told the sessions a hand-off can go to.
 type TargetsVisitor interface {
-	// VisitTarget is one Agent named, newest first.
+	// VisitTarget is one session named, newest first.
 	VisitTarget(at slot.Slot)
-	// VisitMore is one more Agent that can take it, not named.
+	// VisitMore is one more session that can take it, in the same order.
 	VisitMore(at slot.Slot)
 }
 
-// Accept tells v the Agents named, newest first, then the others that can take it.
+// Accept tells v the sessions named, newest first, then the others that can take it.
 func (t Targets) Accept(v TargetsVisitor) {
 	for _, at := range t.named {
 		v.VisitTarget(at)
@@ -82,9 +77,18 @@ func (t Targets) Accept(v TargetsVisitor) {
 // three that changed last are named, newest first, the rest counted. Agents that changed at the same instant keep the
 // candidates' order.
 func Pick(candidates Candidates) Targets {
+	return pick(candidates, StandingAgent())
+}
+
+// PickConversations names the three eligible conversations that changed last, newest first, and counts the rest.
+func PickConversations(candidates Candidates) Targets {
+	return pick(candidates, StandingConversation())
+}
+
+func pick(candidates Candidates, standing Standing) Targets {
 	var taking []Candidate
 	for _, c := range candidates.candidates {
-		if c.takes() {
+		if c.reach == ReachLive() && c.standing == standing {
 			taking = append(taking, c)
 		}
 	}

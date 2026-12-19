@@ -27,14 +27,26 @@ type handledStall struct {
 }
 
 type supervisionHold struct {
-	At      time.Time             `json:"at"`
-	Visible bool                  `json:"visible,omitempty"`
-	Stalled []supervisionStallRef `json:"stalled,omitempty"`
+	At           time.Time             `json:"at"`
+	Machine      string                `json:"machine,omitempty"`
+	RelayID      string                `json:"relay_id,omitempty"`
+	PushReleased bool                  `json:"push_released,omitempty"` // the next input may already have started
+	Visible      bool                  `json:"visible,omitempty"`
+	Stalled      []supervisionStallRef `json:"stalled,omitempty"`
 }
 
 type pendingSupervisionHold struct {
-	hold             supervisionHold
-	machine, relayID string
+	hold   supervisionHold
+	queued bool
+}
+
+// supervisionHoldLease identifies one hold installation in activeHolds for exact
+// per-attempt rollback or deferral without clobbering concurrent turns' holds.
+type supervisionHoldLease struct {
+	at      time.Time
+	machine string
+	relayID string
+	stalled []supervisionStallRef
 }
 
 // supervisionEnd carries a turn's hold to the push and channel decisions after the active hold has been cleared.
@@ -101,16 +113,42 @@ func (s *Service) expireSupervisionHolds(ctx context.Context, now time.Time) boo
 		return false
 	}
 	changed := !loaded && len(b.holds) > 0
+	for id, leases := range b.activeHolds {
+		for at, h := range leases {
+			if !h.active(now) {
+				delete(leases, at)
+			}
+		}
+		if len(leases) == 0 {
+			delete(b.activeHolds, id)
+		}
+	}
 	for id, h := range b.holds {
+		if len(b.activeHolds[id]) > 0 {
+			if s.syncActiveHoldLocked(id, now) {
+				changed = true
+			}
+			continue
+		}
 		if !h.active(now) {
 			delete(b.holds, id)
 			b.holdsDirty = true
 			changed = true
 		}
 	}
-	for id, pending := range b.pendingHolds {
-		if !pending.hold.active(now) {
+	for id, byRelay := range b.pendingHolds {
+		for relayID, pending := range byRelay {
+			if !pending.hold.active(now) {
+				delete(byRelay, relayID)
+			}
+		}
+		if len(byRelay) == 0 {
 			delete(b.pendingHolds, id)
+		}
+	}
+	for id, hold := range b.endedUncertainHolds {
+		if !hold.active(now) {
+			delete(b.endedUncertainHolds, id)
 		}
 	}
 	_ = s.saveSupervisionHoldsLocked(ctx)
@@ -260,46 +298,295 @@ func (s *Service) pruneHandledStalls(ctx context.Context, openIDs map[string]boo
 
 // holdPushes records a supervision wake before dispatch so that even its first tool call can see the hold.
 func (s *Service) holdPushes(ctx context.Context, id string) error {
-	_, err := s.holdPushesFor(ctx, id, relayMsg{})
+	_, err := s.holdPushesFor(ctx, id, supervisionHold{})
 	return err
 }
 
-// holdPushesFor records a supervision wake and any stalled/no_progress stretches carried by msg.
-func (s *Service) holdPushesFor(ctx context.Context, id string, msg relayMsg) (time.Time, error) {
+// holdPushesFor records the supervision delivery and the stalled stretches that it covers.
+func (s *Service) holdPushesFor(ctx context.Context, id string, hold supervisionHold) (time.Time, error) {
+	lease, err := s.holdPushesForLease(ctx, id, hold)
+	return lease.at, err
+}
+
+// ensureActiveHoldsHydratedLocked seeds activeHolds[id] from a persisted b.holds[id]
+// (e.g. loaded after a manager restart) so restarted holds participate in lease tracking.
+func (s *Service) ensureActiveHoldsHydratedLocked(id string, now time.Time) {
+	b := &s.supervise
+	if len(b.activeHolds[id]) > 0 {
+		return
+	}
+	if h, ok := b.holds[id]; ok && h.active(now) {
+		if b.activeHolds == nil {
+			b.activeHolds = make(map[string]map[time.Time]supervisionHold)
+		}
+		b.activeHolds[id] = map[time.Time]supervisionHold{h.At: h}
+	}
+}
+
+// syncActiveHoldLocked recomputes b.holds[id] from the live leases in b.activeHolds[id].
+// Returns true when b.holds[id] changed.
+func (s *Service) syncActiveHoldLocked(id string, now time.Time) bool {
+	b := &s.supervise
+	leases := b.activeHolds[id]
+	for at, h := range leases {
+		if !h.active(now) {
+			delete(leases, at)
+		}
+	}
+	if len(leases) == 0 {
+		delete(b.activeHolds, id)
+		if _, existed := b.holds[id]; existed {
+			delete(b.holds, id)
+			b.holdsDirty = true
+			return true
+		}
+		return false
+	}
+	var agg supervisionHold
+	allPushReleased := true
+	seenStalled := map[string]bool{}
+	for _, h := range leases {
+		if !h.PushReleased {
+			allPushReleased = false
+		}
+		if h.At.After(agg.At) {
+			agg.At = h.At
+			if h.Machine != "" {
+				agg.Machine = h.Machine
+			}
+			if h.RelayID != "" {
+				agg.RelayID = h.RelayID
+			}
+		} else {
+			if agg.Machine == "" && h.Machine != "" {
+				agg.Machine = h.Machine
+			}
+			if agg.RelayID == "" && h.RelayID != "" {
+				agg.RelayID = h.RelayID
+			}
+		}
+		if h.Visible {
+			agg.Visible = true
+		}
+		for _, ref := range h.Stalled {
+			k := ref.Todo + "|" + ref.Kind + "|" + ref.Session + "|" + ref.Key
+			if !seenStalled[k] {
+				seenStalled[k] = true
+				agg.Stalled = append(agg.Stalled, ref)
+			}
+		}
+	}
+	agg.PushReleased = allPushReleased
+	b.holds[id] = agg
+	b.holdsDirty = true
+	return true
+}
+
+// holdPushesForLease installs an independent supervision lease in activeHolds[id] and updates
+// the synthesized b.holds[id]. Existing active leases (including any Visible=true promotion)
+// and unrelated queued pendingHolds on id are preserved intact.
+func (s *Service) holdPushesForLease(ctx context.Context, id string, hold supervisionHold) (supervisionHoldLease, error) {
 	b := &s.supervise
 	b.mu.Lock()
 	if err := s.loadSupervisionHoldsLocked(ctx); err != nil {
 		b.mu.Unlock()
-		return time.Time{}, err
+		return supervisionHoldLease{}, err
 	}
+	now := time.Now().UTC()
+	s.ensureActiveHoldsHydratedLocked(id, now)
 	previous, existed := b.holds[id]
-	at := time.Now().UTC()
-	b.holds[id] = supervisionHold{At: at, Stalled: stallRefsOf(msg)}
-	b.holdsDirty = true
+	prevDirty := b.holdsDirty
+	at := now
+	if existed && !at.After(previous.At) {
+		at = previous.At.Add(time.Nanosecond)
+	}
+	for existingAt := range b.activeHolds[id] {
+		if !at.After(existingAt) {
+			at = existingAt.Add(time.Nanosecond)
+		}
+	}
+	hold.At = at
+	// A retry keeps the delivery ID even if a node already took the first send.
+	// Keep decisions made during that delivery while replacing its attempt timestamp.
+	var replaced map[time.Time]supervisionHold
+	if hold.RelayID != "" {
+		for priorAt, prior := range b.activeHolds[id] {
+			if prior.RelayID == hold.RelayID && prior.active(hold.At) {
+				hold.PushReleased = hold.PushReleased || prior.PushReleased
+				hold.Visible = hold.Visible || prior.Visible
+				if replaced == nil {
+					replaced = make(map[time.Time]supervisionHold)
+				}
+				replaced[priorAt] = prior
+				delete(b.activeHolds[id], priorAt)
+			}
+		}
+		if pending, ok := b.pendingHolds[id][hold.RelayID]; ok && pending.hold.active(hold.At) {
+			hold.PushReleased = hold.PushReleased || pending.hold.PushReleased
+			hold.Visible = hold.Visible || pending.hold.Visible
+		}
+	}
+	if b.activeHolds == nil {
+		b.activeHolds = make(map[string]map[time.Time]supervisionHold)
+	}
+	if b.activeHolds[id] == nil {
+		b.activeHolds[id] = make(map[time.Time]supervisionHold)
+	}
+	b.activeHolds[id][at] = hold
+	delete(b.endedUncertainHolds, id)
+	s.syncActiveHoldLocked(id, at)
 	if err := s.saveSupervisionHoldsLocked(ctx); err != nil {
+		delete(b.activeHolds[id], at)
+		for priorAt, prior := range replaced {
+			b.activeHolds[id][priorAt] = prior
+		}
+		if len(b.activeHolds[id]) == 0 {
+			delete(b.activeHolds, id)
+		}
 		if existed {
 			b.holds[id] = previous
 		} else {
 			delete(b.holds, id)
 		}
+		b.holdsDirty = prevDirty
 		b.mu.Unlock()
-		return time.Time{}, err
+		return supervisionHoldLease{}, err
 	}
 	delete(b.sideLinks, id)
-	delete(b.pendingHolds, id)
+	if byRelay := b.pendingHolds[id]; len(byRelay) > 0 && hold.RelayID != "" {
+		delete(byRelay, hold.RelayID)
+		if len(byRelay) == 0 {
+			delete(b.pendingHolds, id)
+		}
+	}
 	b.mu.Unlock()
 	s.publish(ctx)
-	return at, nil
+	return supervisionHoldLease{at: at, machine: hold.Machine, relayID: hold.RelayID, stalled: hold.Stalled}, nil
 }
 
-// releasePushes clears the hold when another message takes over the conversation.
+// rollbackSupervisionHold removes only this single failed hold lease by lease.at without
+// disturbing any other active leases or reviving already-deferred leases. If this lease was
+// promoted to Visible=true before the RPC failure returned, the promoted hold is preserved.
+func (s *Service) rollbackSupervisionHold(ctx context.Context, id string, lease supervisionHoldLease) error {
+	if lease.at.IsZero() {
+		return nil
+	}
+	key := s.supervisionHoldKey(ctx, id)
+	b := &s.supervise
+	b.mu.Lock()
+	if err := s.loadSupervisionHoldsLocked(ctx); err != nil {
+		b.mu.Unlock()
+		return err
+	}
+	now := time.Now()
+	s.ensureActiveHoldsHydratedLocked(key, now)
+	leases := b.activeHolds[key]
+	entry, existed := leases[lease.at]
+	if !existed {
+		b.mu.Unlock()
+		return nil
+	}
+	// Never erase a hold that was already promoted (e.g. ask_escalate / notify_user ran
+	// while the send RPC was in flight) — promotion is monotone within a wake-up.
+	if entry.Visible {
+		b.mu.Unlock()
+		return nil
+	}
+	delete(leases, lease.at)
+	s.syncActiveHoldLocked(key, now)
+	err := s.saveSupervisionHoldsLocked(ctx)
+	b.mu.Unlock()
+	s.publish(ctx)
+	return err
+}
+
+// dropPendingSupervisionHold removes a single relay's deferred hold when that relay retires without landing.
+func (s *Service) dropPendingSupervisionHold(ctx context.Context, id, relayID string) {
+	if relayID == "" {
+		return
+	}
+	key := s.supervisionHoldKey(ctx, id)
+	b := &s.supervise
+	b.mu.Lock()
+	if byRelay := b.pendingHolds[key]; byRelay != nil {
+		delete(byRelay, relayID)
+		if len(byRelay) == 0 {
+			delete(b.pendingHolds, key)
+		}
+	}
+	b.mu.Unlock()
+}
+
+// releasePushes runs before a competing input reaches the node. Give up the
+// conversation-wide push hold while keeping each exact relay eligible to finish.
 func (s *Service) releasePushes(ctx context.Context, id string) error {
+	key := s.supervisionHoldKey(ctx, id)
+	b := &s.supervise
+	b.mu.Lock()
+	if err := s.loadSupervisionHoldsLocked(ctx); err != nil {
+		b.mu.Unlock()
+		return err
+	}
+	now := time.Now()
+	s.ensureActiveHoldsHydratedLocked(key, now)
+	changed := false
+	if leases := b.activeHolds[key]; len(leases) > 0 {
+		for at, hold := range leases {
+			if hold.RelayID != "" && hold.active(now) {
+				if !hold.PushReleased {
+					hold.PushReleased = true
+					leases[at] = hold
+					changed = true
+				}
+			} else {
+				delete(leases, at) // older holds have no exact delivery identity
+				changed = true
+			}
+		}
+		if changed {
+			s.syncActiveHoldLocked(key, now)
+		}
+	}
+	if byRelay := b.pendingHolds[key]; len(byRelay) > 0 {
+		for relayID, pending := range byRelay {
+			if pending.hold.active(now) {
+				if !pending.hold.PushReleased {
+					pending.hold.PushReleased = true
+					byRelay[relayID] = pending
+				}
+			} else {
+				delete(byRelay, relayID)
+			}
+		}
+		if len(byRelay) == 0 {
+			delete(b.pendingHolds, key)
+		}
+	}
+	delete(b.sideLinks, key)
+	err := s.saveSupervisionHoldsLocked(ctx)
+	b.mu.Unlock()
+	if changed {
+		s.publish(ctx)
+	}
+	return err
+}
+
+// noteOrdinaryTurnStarted drops the short-lived ended-turn guard once a newer turn actually starts.
+func (s *Service) noteOrdinaryTurnStarted(ctx context.Context, id string) {
+	key := s.supervisionHoldKey(ctx, id)
+	b := &s.supervise
+	b.mu.Lock()
+	delete(b.endedUncertainHolds, key)
+	b.mu.Unlock()
+}
+
+func (s *Service) discardSupervisionHold(ctx context.Context, id string) error {
 	_, err := s.clearSupervisionHold(ctx, s.supervisionHoldKey(ctx, id), time.Time{})
 	return err
 }
 
 // clearSupervisionHold takes the ended turn's hold, leaving any hold installed after its end.
-// A zero end time clears the conversation for a new input, including any side-supervision links.
+// A zero end time discards the whole hold, including any side-supervision links.
 func (s *Service) clearSupervisionHold(ctx context.Context, id string, endedAt time.Time) (supervisionHold, error) {
 	b := &s.supervise
 	b.mu.Lock()
@@ -307,22 +594,92 @@ func (s *Service) clearSupervisionHold(ctx context.Context, id string, endedAt t
 		b.mu.Unlock()
 		return supervisionHold{}, err
 	}
+	now := time.Now()
+	s.ensureActiveHoldsHydratedLocked(id, now)
 	h, held := b.holds[id]
-	if pending, ok := b.pendingHolds[id]; ok && (endedAt.IsZero() || !pending.hold.At.After(endedAt)) {
-		delete(b.pendingHolds, id)
+	var endedUncertain supervisionHold
+	if byRelay := b.pendingHolds[id]; len(byRelay) > 0 {
+		if endedAt.IsZero() {
+			delete(b.pendingHolds, id)
+		} else {
+			for relayID, pending := range byRelay {
+				// A queued relay belongs to a future turn: ending an earlier unrelated turn must not erase it.
+				if !pending.queued && !pending.hold.At.After(endedAt) {
+					if pending.hold.At.After(endedUncertain.At) {
+						endedUncertain = pending.hold
+					}
+					delete(byRelay, relayID)
+				}
+			}
+			if len(byRelay) == 0 {
+				delete(b.pendingHolds, id)
+			}
+		}
 	}
 	if endedAt.IsZero() {
-		delete(b.sideLinks, id)
-	} else if h.At.After(endedAt) {
-		h, held = supervisionHold{}, false
+		delete(b.endedUncertainHolds, id)
+	} else if !endedUncertain.At.IsZero() {
+		if b.endedUncertainHolds == nil {
+			b.endedUncertainHolds = make(map[string]supervisionHold)
+		}
+		b.endedUncertainHolds[id] = endedUncertain
 	}
-	if held {
-		delete(b.holds, id)
-		b.holdsDirty = true
+	changed := false
+	if endedAt.IsZero() {
+		delete(b.sideLinks, id)
+		delete(b.activeHolds, id)
+		if held {
+			delete(b.holds, id)
+			b.holdsDirty = true
+			changed = true
+		}
+	} else {
+		var cleared supervisionHold
+		allPushReleased := true
+		if leases := b.activeHolds[id]; len(leases) > 0 {
+			for at, entry := range leases {
+				if !at.After(endedAt) {
+					if !entry.PushReleased {
+						allPushReleased = false
+					}
+					if at.After(cleared.At) {
+						cleared.At = at
+						if entry.Machine != "" {
+							cleared.Machine = entry.Machine
+						}
+						if entry.RelayID != "" {
+							cleared.RelayID = entry.RelayID
+						}
+					} else {
+						if cleared.Machine == "" && entry.Machine != "" {
+							cleared.Machine = entry.Machine
+						}
+						if cleared.RelayID == "" && entry.RelayID != "" {
+							cleared.RelayID = entry.RelayID
+						}
+					}
+					if entry.Visible {
+						cleared.Visible = true
+					}
+					cleared.Stalled = append(cleared.Stalled, entry.Stalled...)
+					delete(leases, at)
+					changed = true
+				}
+			}
+			if changed {
+				cleared.PushReleased = allPushReleased
+				s.syncActiveHoldLocked(id, now)
+			}
+		}
+		if changed {
+			h = cleared
+		} else {
+			h = supervisionHold{}
+		}
 	}
 	err := s.saveSupervisionHoldsLocked(ctx)
 	b.mu.Unlock()
-	if held {
+	if changed {
 		s.publish(ctx)
 	}
 	if !h.active(time.Now()) {
@@ -346,12 +703,19 @@ func (s *Service) endSupervisionTurn(ctx context.Context, id string, at time.Tim
 	return supervisionEnd{}
 }
 
-// supervising reports whether a supervision message started the conversation's current turn.
+// endedSupervisionMatches verifies a released hold against the completion's
+// transcript. The node can run the queued input without reporting a stop in between.
+func (s *Service) endedSupervisionMatches(ctx context.Context, id string, end supervisionEnd) bool {
+	return !end.hold.At.IsZero() && (!end.hold.PushReleased || s.supervisionTurnIsCurrent(ctx, id, end.hold))
+}
+
+// supervising reports whether the current supervision round holds the conversation's pushes.
 func (s *Service) supervising(id string) bool {
 	b := &s.supervise
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.holds[id].active(time.Now())
+	hold := b.holds[id]
+	return !hold.PushReleased && hold.active(time.Now())
 }
 
 func (s *Service) heldConversations() []string {
@@ -361,7 +725,7 @@ func (s *Service) heldConversations() []string {
 	now := time.Now()
 	out := make([]string, 0, len(b.holds))
 	for id, hold := range b.holds {
-		if hold.active(now) {
+		if !hold.PushReleased && hold.active(now) {
 			out = append(out, id)
 		}
 	}

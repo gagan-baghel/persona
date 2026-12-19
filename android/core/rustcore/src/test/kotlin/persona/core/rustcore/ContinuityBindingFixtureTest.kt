@@ -72,6 +72,7 @@ class ContinuityBindingFixtureTest(private val name: String, private val fixture
                     "http_reload" -> chat(
                         ChatEvent.Reloaded(
                             event.itemsJson(), event.text("history"), event.number("to_seq"),
+                            event.number("committed_to_seq"),
                             requireNotNull(event.boolean("has_more")),
                         ),
                     )
@@ -150,8 +151,8 @@ private fun Request.json(): JsonObject = buildJsonObject {
 }
 
 private fun JsonObject.batch() = WireBatch(
-    itemsJson(), text("history"), number("from_seq"), number("to_seq"), flag("backlog"), boolean("has_more"),
-    flag("more_after"),
+    itemsJson(), text("history"), number("from_seq"), number("to_seq"), number("committed_to_seq"),
+    flag("backlog"), boolean("has_more"), flag("more_after"),
 )
 private fun JsonObject.itemsJson(): String = (get("items") ?: JsonArray(emptyList())).toString()
 private fun JsonObject.value(key: String): JsonPrimitive? = (get(key) as? JsonElement)?.takeIf { it != JsonNull }?.jsonPrimitive

@@ -6,9 +6,11 @@ Let scripts, CI, long-running jobs, and programs that don't run in herdr reach t
 - `personad notify "title" [body]`: sends a notification, best effort by default.
 - `personad create-direction <name> --project <slug>`: creates a direction and prints its leader as JSON.
 - `personad write-progress <direction-id>`: replaces a direction's progress and prints its leader as JSON.
+- `personad file-session [--machine <machine-id>] --session <session-id> (--direction <direction-id> | --own | --remove | --get)`: silently files, moves, marks on its own, or unfiles a session under a direction without waking any conversation and prints the filing JSON; `--get` only reads the filing (#33333).
+- `personad quiet-send <conversation-id> --text <msg|->`: leaves a quiet bookkeeping note in a managed assistant conversation without waking the model and prints the receipt as JSON.
 - `personad decision raise --file decision.json`: raises a rich Needs-you decision and returns its durable id immediately; `get` polls the answer and `withdraw` cancels it.
 
-Inspired by the commands of the same name in moshi-hook. Like `personad hook`, all five commands only talk to the local node (`~/.persona/node.sock`, 0600, same system user).
+Inspired by the commands of the same name in moshi-hook. Like `personad hook`, all seven commands only talk to the local node (`~/.persona/node.sock`, 0600, same system user).
 They never touch the hub token and need no network configuration: if node is connected to the hub they work; if not, they follow the exit codes below.
 
 A resident node (Persona Link, the Mac's launchd node, a service node) still answers while its manager is away, in standby:
@@ -16,13 +18,105 @@ A resident node (Persona Link, the Mac's launchd node, a service node) still ans
 `ask` is told to retry during the hold (10 minutes after the manager was last connected) and gets its card if the manager is back within `nodeclient.ResumeWait` (2 minutes);
 past either, the phone counts as unreachable (exit code 4). Details: `../protocol/protocol.md` ("When the manager is away (resident nodes)").
 
+### Deployment failure wake
+
+Audience: deployment operators and task Agents. A deployment script can attach a structured failure to its existing
+notification, using the node socket without a hub/device token:
+
+```sh
+personad notify 'Deployment failed' 'Verification exited 1' --error --strict \
+  --deployment-failure '{"todo_id":"todo_deployment","batch":"batch-1","stage":"verify","log":"/tmp/deployment.log","prs":["https://github.com/example/app/pull/42"],"fingerprint":"verify-exit-1","summary":"Verification exited 1"}'
+```
+
+The batch runner must obtain `todo_id` from optional local configuration, never a task literal in its script.
+For example, read `PERSONA_DEPLOY_FAILURE_WAKE_TODO_ID` from the runner's configured environment, trim it, and skip
+failure reporting when unset or empty. That default retains phone-only notifications. An operator can pass the
+variable for one validation invocation without changing the service timer. Keep actual local task IDs out of the
+repository. A closed task returns `unowned`; continuous deployment supervision therefore needs an open deployment
+task with an active Agent binding, rather than reusing a completed task.
+
+`todo_id` is the registered deployment task, not a PR author's task or an arbitrary recipient. The manager requires an
+active Agent binding on the authenticated reporting node's machine. A missing, closed, released or cross-machine task
+keeps the device notification and does not wake anyone. A matched task wakes its recorded supervisor (the main
+conversation for tasks without an explicit supervisor), through the existing persistent conversation relay. The
+supervisor arranges investigation by the responsible Agent under the existing deployment permissions. Busy or offline
+supervisors retain the message in that relay rather than interrupting their current turn.
+
+The report requires nonempty batch, stage, log, fingerprint and summary. The log is a path for investigation, never
+read or uploaded by this command. Keep summaries bounded and free of secrets. `prs` lists affected PR references.
+Use a stable failure fingerprint across retries; do not include batch timestamps or changing log paths. Fingerprints
+are scoped to reporting machine and task and deduplicated for 24 hours. A different fingerprint can wake immediately.
+The fingerprint receipt and relay are committed together, so failed storage does not suppress a retry. Device push
+behavior and any script-side notification cooldown are unchanged.
+
+With this option stdout contains the node receipt, including `deployment_wake`: `queued`, `duplicate`, or `unowned`.
+`queued` proves durable relay admission, not that the supervisor has already run. Confirm the supervisor's injected
+message and subsequent turn separately. `--strict` fails when either failure reporting errors or the device notice is
+not sent. A device notification is still attempted after failure reporting errors. Older managers cannot accept the
+new report; deploy the manager and node support before opting the script in. An older node ignores unknown optional
+fields, so a missing `deployment_wake` receipt is not evidence of a wake.
+
+When integrating a batch runner, emit the structured report before its existing phone-only cooldown returns, or use
+`--deployment-only` with the same report for suppressed phone notices. This flag requires `--deployment-failure`,
+reports through the same node/manager path, and sends no device notification (`sent` remains false). `--strict`
+then confirms report admission rather than device delivery. Otherwise a phone cooldown recorded before upgrading can
+hide the first wake. Do not change the service timer, pause state or deployment policy to test notification delivery.
+A safe verification failure is a deliberately failing check in a temporary candidate workspace before activation;
+run it through the runner's normal failure handler. Repeat the same fingerprint and then an unowned task to verify
+one wake, deduplication and the device-only fallback. Never fail a serving health check to test this feature.
+
+### Record a skipped deployment source in the Inbox
+
+A local deployment script can use the same node connection for a source that
+was skipped:
+
+```sh
+personad notify "Deployment skipped" --strict --deployment-only --deployment-failure \
+  '{"batch":"candidate-1","log":"/tmp/deploy.log","skip":{"canonical_url":"https://github.com/example/app/pull/42","head":"1111111111111111111111111111111111111111","reason":"batch_conflict","files":["main.go"],"blockers":["#41"],"observed_at":"2026-12-01T10:00:00Z"}}'
+```
+
+Reasons are `main_conflict`, `batch_conflict`, `combined_build` and
+`stack_dependency` for a skipped prerequisite. The sender
+sets the observation time when it checked the source and only retries while
+that head is still skipped. An `inbox_recorded` or `inbox_duplicate` receipt
+confirms admission, with one item per canonical URL, head and reason. During
+rolling upgrades an older node or manager may give no receipt or return
+`unowned`. Keep the report eligible for retry until it receives an Inbox receipt.
+
+The event uses existing Inbox forwarding settings. A uniquely matched delivery
+PR and exact Agent-owned `deploy_contains` wait can resume that Agent with a
+skipped-deployment result. Other parked tasks still follow normal supervisor
+routing. Unmatched events remain in the Inbox. This command sends no phone push.
+
+## Shared Web fonts
+
+A signed-in owner can inspect or preview the two shared Appearance choices. Supply a token file, never a token on the command line.
+The last command writes only the interface choice and verifies the returned value. A browser override still wins.
+
+```sh
+personad settings fonts --hub "$HUB" --token-file "$TOKEN_FILE"
+personad settings fonts --hub "$HUB" --token-file "$TOKEN_FILE" sans jetbrains
+personad settings fonts --hub "$HUB" --token-file "$TOKEN_FILE" --apply sans jetbrains
+```
+
+Keep the previous value from the output for rollback. Apply it to the same role, or choose `default` to reset it.
+Use `personad settings fonts -h` for available presets. Only `custom` takes a family name.
+
+In the default Assistant, use `persona_settings` with `action: "list", query: "web.fonts"`, then `get` on
+`web.fonts.sans` or `web.fonts.mono`. For example, `{"action":"set","key":"web.fonts.sans","value":{"preset":"jetbrains"}}`
+asks the owner to approve the shared change. The card expires if the choice has changed. Read it again before proposing another change.
+Use `scope: "device"` for per-device theme, language and text size. No device token is needed in an assistant conversation.
+
 ## Commands and exit codes
 
 ```
 personad ask "question" [--options a,b,c] [--timeout 10m] [--require-remote]
-personad notify "title" [body] [--silent] [--error] [--strict]
+personad notify "title" [body] [--silent] [--error] [--push-level P0|P1|P2] [--strict]
 personad create-direction <name> --project <slug> [--machine <machine-id> --session <session-id>]
 personad write-progress <direction-id> [--reached <text>] [--doing <text>] [--needs-you <text>] [--link <url> ...]
+personad file-session [--machine <machine-id>] --session <session-id> (--direction <direction-id> | --own | --remove | --get)
+personad quiet-send <conversation-id> --text <msg|-> [--from-title <label>] [--from-machine <machine-id> --from-session <session-id>] [--idempotency-key <key>]
+personad kb put-doc --id <id> --title <title> (--body <text> | --body-file <path|->) [--category <slug>] [--tags a,b] [--projects slug,...] [--sensitive] [--at <RFC3339>] [--expected-revision <n>] [--input-json <file|->] [--json]
 ```
 
 `ask`'s flags can go before or after the question; if the question starts with `-`, put it after `--`. `--timeout` takes seconds (`90`) or a duration (`10m`); the default is 30 minutes (same as hook), the maximum 24 hours.
@@ -43,27 +137,59 @@ Human-readable diagnostics after the `personad ask: ` / `personad notify: ` pref
   or `[y/N]` without options. EOF counts as deny, and Ctrl-C / SIGTERM at that question exits 130. A timeout or a denial is an answer, so neither falls back to the terminal.
 - Without `--strict`, a failure only writes one line to stderr, `Not sent: <reason>` (localized), and the exit code stays 0, so a `set -e` script is never broken by a notification.
   A queued notification (`{"queued":true}`, a resident node in standby) writes nothing and exits 0; with `--strict` it writes `Not sent: <reason>` and exits 1, because nothing was sent yet.
+- Under default-on push grading, plain `personad notify` omits `push_level` (hub default `P1`, held as `ln_p1_held`). `--error` marks the alert `⚠️ ` / `time-sensitive` and defaults `push_level` to `P0` so failure alerts deliver unless overridden. `--push-level P0|P1|P2` explicitly sets the grading urgency and always takes precedence over `--error`.
 - The "confirmation" of `--strict` means it was handed to push or a capable WebSocket connection (`{"sent":true}`), not that the phone displayed it: notification delivery has no receipt anyway (see `../protocol/protocol.md` ("Notifications over the persistent connection (ws_notify)")).
 
 ## Direction writes from outside an Agent session
 
-`create-direction` and `write-progress` are for programs that are not running inside a Persona Agent session. They serve the same direction and progress model as the leader tools, but take their identity explicitly instead of discovering an Agent:
+`create-direction`, `write-progress`, and `file-session` are for programs and external terminal sessions that are not running inside a Persona Assistant conversation. They serve the same direction, progress, and session-filing model as the HTTP API without needing a hub token:
 
 - `--project` is required when creating a direction. `--machine` and `--session` are optional only together and must both be non-empty when supplied. The command never infers a session from its working directory, terminal pane, environment or transcripts.
 - Flags can go before or after the positional argument; a bare `--` ends flag parsing, so a name or direction id beginning with `-` can follow it.
 - Every progress write replaces all three text fields. An omitted `--reached`, `--doing` or `--needs-you` is sent as an empty string, clearing that field; this is not a patch of only the supplied flags. At least one of the three must be non-empty. No text, including a write with links alone, is a local usage error and does not contact the node.
 - Repeat `--link` for evidence links. Values stay in command-line order and are never split on commas, so a URL containing a comma remains one link.
-- On success, stdout is exactly one compact JSON object, `{"leader":{...}}`, followed by a newline. The leader object is passed through from the manager. Diagnostics go to stderr with the `personad create-direction: ` or `personad write-progress: ` prefix.
+- `file-session` requires `--session <session-id>` and exactly one of `--direction <direction-id>` (file or move), `--own` (keep the session on its own, overriding a leader's recorded origin), `--remove` (remove its filing entry, as `{"direction":null}`), or `--get` (read the filing and write nothing). `--machine` is optional; when omitted, the local node fills in its own canonical `machine_id`. Filing changes only the `assistant.direction_sessions` book and triggers no model call or conversation wake.
+- On success, stdout is one compact JSON object followed by a newline: `{"leader":{...}}` for `create-direction` / `write-progress`, and `{"status":"ok","direction":...,"previous":...,"changed":...}` for `file-session`. `file-session --get` prints `{"status":"ok","direction":...}`: the direction id, `""` when the session is on its own, or `null` when the book has no live entry for it (never filed, or the entry was taken out), plus `"project"` when the direction has a project. It reads only the owner's entry in the book (what `file-session` writes), not where placement rules would show the session. Diagnostics go to stderr with the `personad create-direction: `, `personad write-progress: `, or `personad file-session: ` prefix.
 
-| Exit code | Both direction commands |
+| Exit code | Direction commands |
 | --- | --- |
-| 0 | The manager replied `ok`; the leader JSON is on stdout |
+| 0 | The manager replied `ok`; the result JSON is on stdout |
 | 1 | The manager replied `failed`; its error is on stderr |
 | 2 | Local usage error, or the manager replied `invalid`; no usage error dials the node |
 | 4 | The manager replied `unavailable`, the socket transport failed, the reply was malformed, or an old node does not know the kind |
 | 130 | Ctrl-C / SIGTERM interrupted the call |
 
 Each command makes one bounded (30-second), one-shot node.sock request. It never retries a write and never sends an automatic second request, even after a timeout, a broken connection or a reply asking for a retry: the first write may already have reached the manager, so only the caller can decide to try again. A manager error string is passed through unchanged; usage and flag help stay English, and the missing-node diagnostic reuses the existing localized script CLI text.
+
+## Quiet bookkeeping notes (`personad quiet-send`)
+
+`personad quiet-send` lets an external terminal session or script leave a short note in an assistant or direction conversation (or `"main"`) without waking the model or reading `~/.persona/hub.json` (#22439):
+
+- `--text <msg|->` is required (trimmed non-empty, up to 4000 runes). Passing `--text -` reads the message body from stdin (capped at 64 KiB before rune validation) so multi-line summaries avoid shell escaping issues.
+- `--from-title <label>` optionally sets a single-line source label (up to 100 runes).
+- `--from-machine <machine-id>` and `--from-session <session-id>` are optional only together and attach a read-only session reference (the session need not still be online).
+- `--idempotency-key <key>` (1–128 characters `[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}`) enables safe retries without duplicating the queued note.
+- On success, stdout is one compact JSON receipt `{"kept":true,"deduplicated":false,"conversation_id":"...","queued_count":1,"expires_at":"..."}` followed by a newline. Diagnostics go to stderr with the `personad quiet-send: ` prefix, using the `scriptcli-quiet_send` catalog.
+- Exit codes match the direction commands: `0` kept (new or deduplicated), `1` refused (`failed`, e.g. missing conversation, read-only side chat, outside direction without conversation, rate limited), `2` usage / invalid arguments (never dials the node on local usage errors), `4` node / hub / manager unavailable or old node (`unknown kind`), `130` interrupted. The transport is one-shot and never retries automatically.
+
+## Knowledge-base document writes (`personad kb put-doc`)
+
+`personad kb put-doc` is the credential-free way for a local script or scheduled job to write a controlled
+knowledge-base document as the owner (for example periodic aggregated finance or health summaries). It uses the
+same node.sock → resident node → manager path as the other script commands and never reads `hub.json` or a token;
+the full flag list, payload contract, idempotency and sensitivity rules are in
+[../assistant/knowledge.md](../assistant/knowledge.md) ("Command line: `personad kb put-doc`").
+
+- The payload is a `kbwire.DocWrite`: `--id`, `--title`, `--body` or `--body-file` (`-` = stdin), with optional
+  `--summary`, `--category`, repeatable/comma-separated `--tags` and `--projects`, `--sensitive`, `--at` (RFC3339)
+  and `--expected-revision`; `--input-json <file|->` feeds the whole object and explicit flags override it.
+- Success prints the `DocWriteResult` (human one line, or one JSON line with `--json`): `created` revision 1,
+  `unchanged` at the same revision for an identical normalized payload, or a higher revision after a content change.
+  `finance`, `health`, `relationships`, `emotion` and `legal_id` categories are always stored sensitive.
+- Exit codes: `0` written/unchanged; `1` rejected by the manager (`permission_denied` cross-writer, `conflict`
+  revision mismatch, …); `2` local usage/payload error or manager `invalid_params` (no project, bad id, over limit);
+  `3` node/hub/knowledge base unavailable or an old node without the kind; `130` interrupted. The call is one-shot
+  and never retried automatically; an explicit retry is safe because the manager deduplicates by payload digest.
 
 ## Non-blocking owner decisions
 
@@ -146,12 +272,18 @@ personad create-direction
   └─ node.sock  {"kind":"direction.create","input":{"name":"…","project":"…","machine_id":"…","session_id":"…"}}
 personad write-progress
   └─ node.sock  {"kind":"direction.progress","input":{"id":"…","reached":"…","doing":"","needs_you":"","links":["…","…"]}}
+personad file-session
+  └─ node.sock  {"kind":"direction.file","input":{"machine_id":"…","session_id":"…","direction":"…"|""|null}}
+personad file-session --get
+  └─ node.sock  {"kind":"direction.filing","input":{"machine_id":"…","session_id":"…"}}
+personad quiet-send
+  └─ node.sock  {"kind":"conversation.quiet_send","input":{"conversation_id":"…","text":"…","from_title":"…","from_machine_id":"…","from_session_id":"…","idempotency_key":"…"}}
 ```
 
-`machine_id` and `session_id` are omitted together when no explicit session was supplied. The CLI always includes the three progress text fields, including empty strings, and omits `links` when none were supplied. The node forwards one request to its manager and returns one reply:
+`machine_id` and `session_id` are omitted together on `create-direction` when no explicit session was supplied. On `file-session`, omitting `machine_id` lets the local node fill in its canonical `machine_id`, and `direction` is always present (a direction id, `""` for `--own`, or `null` for `--remove`). The CLI always includes the three progress text fields, including empty strings, and omits `links` when none were supplied. The node forwards one request to its manager and returns one reply:
 
-- `{"status":"ok","leader":{...}}` on success;
-- `{"status":"invalid","error":"…"}`, `{"status":"failed","error":"…"}` or `{"status":"unavailable","error":"…"}` on the matching failure.
+- `{"status":"ok","leader":{...}}` for `direction.create` / `direction.progress`, `{"status":"ok","direction":...,"previous":...,"changed":...}` for `direction.file`, or `{"status":"ok","direction":"…"|""|null,"project":"…"}` for `direction.filing` (`direction` always present, `project` only when there is one), on success;
+- `{"status":"invalid","error":"…"}`, `{"status":"failed","code":"…","error":"…"}` or `{"status":"unavailable","error":"…"}` on the matching failure.
 
 node's replies for `ask` / `notify`:
 
@@ -207,7 +339,7 @@ Delivery goes through APNs (direct or via the push relay) and the persistent con
 
 ## Security and privacy
 
-- node.sock is a 0600 unix socket; only processes of the same system user can connect, which is the same trust boundary as hook and MCP. Any process of this user can pop things up on the phone with `ask` / `notify` / `decision`, so cards are clearly labeled "Script" or name the script source. The same user boundary authorizes `direction.create` and `direction.progress`; neither direction command reads or sends a hub token.
+- node.sock is a 0600 unix socket; only processes of the same system user can connect, which is the same trust boundary as hook and MCP. Any process of this user can pop things up on the phone with `ask` / `notify` / `decision`, so cards are clearly labeled "Script" or name the script source. The same user boundary authorizes `direction.create`, `direction.progress`, `direction.file`, and `conversation.quiet_send`; none of them reads or sends a hub token.
 - An `ask` with options is an ordinary question card: the assistant's existing rules for `interaction_answer` apply to it too (the assistant may answer on the user's behalf when allowed, `docs/assistant/assistant.md`), and the command can't see `answered_by` in the answer. To make sure only a human can answer, use the form without options (the assistant can't answer permission cards), or use `personad decision`, whose answer path never invokes the assistant or a model and reports `answered_by`.
 - The question, body, and calling directory name go into the phone's notifications (end-to-end encrypted when going through the push relay, `../operations/push-relay.md`) and interaction history; don't put secrets in them. `notify` carries no path.
 

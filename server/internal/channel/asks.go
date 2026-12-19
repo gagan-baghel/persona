@@ -11,8 +11,11 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
+
+const maxQuestionBodyBytes = 800
 
 // A channel without buttons (asks: text) gets what an agent asks — a question, a permission, a plan, a terminal
 // dialog — as text, and the owner's next message answers it: a number, "allow" / "deny", "approve" (in Chinese), or words. The latest one
@@ -55,6 +58,20 @@ func askTitle(ix proto.Interaction) string {
 		return t
 	}
 	return path.Base(ix.Cwd)
+}
+
+// CanSubmitPermissionFields guards both the form and the live interaction at submission.
+// Older senders may name a password without setting Secret. Never collect part of a mixed form.
+func CanSubmitPermissionFields(ch string, ix proto.Interaction) bool {
+	if ch != Feishu || ix.Kind != proto.IxPermission || ix.Private || ix.Secret || len(ix.Fields) == 0 {
+		return false
+	}
+	for _, f := range ix.Fields {
+		if f.Secret || proto.SecretKey(f.Key) || proto.SecretKey(f.Label) {
+			return false
+		}
+	}
+	return true
 }
 
 // AskText is the text asking ix in l (it fills in a's options); false when it cannot be answered in a channel (the
@@ -108,6 +125,15 @@ func QuestionText(l i18n.Lang, a *Ask, i int) string {
 		b.WriteString(i18n.T(l, "channel-asks.question_header", i18n.Args{"header": q.Header}))
 	}
 	b.WriteString(q.Question)
+	body := strings.TrimSpace(q.Body)
+	if q.BodyFormat == "markdown" {
+		body = textfmt.PlainDisplayMarkdown(body)
+	}
+	if body != "" {
+		b.WriteString("\n\n")
+		b.WriteString(textfmt.ClipBytes(body, maxQuestionBodyBytes))
+		b.WriteByte('\n')
+	}
 	for j, o := range q.Options {
 		fmt.Fprintf(&b, "\n%d. %s", j+1, o.Label)
 		if o.Description != "" {

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 const testID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -176,11 +178,58 @@ func TestPrivateJSONRejectsPublicUnknownAndExtraValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, path, string(data))
-	if err := os.Chmod(path, 0o644); err != nil {
+	var out Record
+	if osproc.PosixFileMode { // Windows has no mode bits to widen (#32500)
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := readPrivateJSON(path, &out); err == nil {
+			t.Fatal("accepted publicly readable record")
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := readPrivateJSON(path, &out); err != nil || out.Session != r.Session {
+		t.Fatalf("private record refused: %+v, %v", out, err)
+	}
+	link := filepath.Join(dir, "symlink.json")
+	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
-	var out Record
-	if err := readPrivateJSON(path, &out); err == nil {
-		t.Fatal("accepted publicly readable record")
+	if err := readPrivateJSON(link, &out); err == nil {
+		t.Fatal("accepted symlinked private record")
+	}
+}
+
+func TestHomeValidationAndRecipeEnvironmentClone(t *testing.T) {
+	base, proc := fixture(t, "claude")
+	linkHome := filepath.Join(base.Cwd, "home-link")
+	if err := os.Symlink(base.Cwd, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	for _, badHome := range []string{
+		base.Cwd + "\nINJECTED=1",
+		base.Cwd + "/..",
+		linkHome,
+		base.History,
+		filepath.Join(base.Cwd, "missing-home"),
+	} {
+		r, p := fixture(t, "claude")
+		r.Environment["HOME"] = badHome
+		if _, err := Prepare(r, p, time.Now()); err == nil {
+			t.Fatalf("Prepare accepted invalid HOME %q", badHome)
+		}
+	}
+
+	p := prepare(t, base, proc)
+	recipe, err := p.Recipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	origHome := p.Record.Environment["HOME"]
+	recipe.Environment["HOME"] = "/mutated"
+	if p.Record.Environment["HOME"] != origHome {
+		t.Fatalf("mutating Recipe.Environment mutated Prepared.Record.Environment: got %q, want %q", p.Record.Environment["HOME"], origHome)
 	}
 }

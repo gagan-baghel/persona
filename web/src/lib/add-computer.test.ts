@@ -98,7 +98,7 @@ describe("words", () => {
   it("explains the codes of a refused add, and passes the hub's words for the rest", () => {
     const err = (code: string, message = "hub said so") => new ApiError(409, message, { code, error: message });
     expect(addErrorText(err("tls_required"))).toContain("安全连接");
-    expect(addErrorText(err("mesh_member"))).toContain("中心 hub");
+    expect(addErrorText(err("mesh_member"))).toContain("中心服务器");
     expect(addErrorText(err("too_many_pending"))).toContain("3 台");
     expect(addErrorText(err("exists", "这个 id 已经有了"))).toBe("这个 id 已经有了");
   });

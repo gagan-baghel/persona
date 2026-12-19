@@ -6,11 +6,9 @@
     <string name="settings_labs_section_device">This device</string>
     <string name="settings_labs_assistant_scope_caption">Synced to the selected assistant across your devices. Changes are reversible without losing data.</string>
     <string name="settings_labs_device_scope_caption">Applies to this device only. Turn off anytime to switch back.</string>
-    <string name="settings_labs_integrations_v2_title">Unified Integrations &amp; Extensions</string>
-    <string name="settings_labs_integrations_v2_subtitle">On by default. Manage connectors, channels, inbox sources, and extensions in one place. Turn off anytime to restore the four separate entries.</string>
-    <string name="settings_labs_todos_v2_title">New To-dos &amp; Tasks</string>
-    <string name="settings_labs_todos_v2_subtitle">On by default. Uses the unified to-do and task workflow for this assistant. Turn off anytime to return to the previous version and keep your data.</string>
-    <string name="settings_labs_timeline_highlights_title">Highlight important turns in chat timeline</string>
+    <string name="settings_labs_terminal_native_vt_title">Experimental terminal renderer</string>
+    <string name="settings_labs_terminal_native_vt_subtitle">Off by default. Turn on to try a new way to draw live terminal output on this device. Changes apply when the terminal next redraws its whole screen or when you reopen it. Turn off anytime to return to the standard renderer.</string>
+    <string name="settings_labs_timeline_highlights_title">Mark important replies on the chat timeline</string>
     <string name="settings_labs_timeline_highlights_subtitle">Off by default. Highlights turns needing your input, errors, stars, confirmations, and deliverables. Turn off anytime without affecting history.</string>
     <string name="settings_labs_agents_highlights_title">Agents Highlights tab</string>
     <string name="settings_labs_agents_highlights_subtitle">Off by default. Adds a Highlights tab to the Agents list ranked by what needs you, recent activity, pins, and active work. Turn off anytime to hide it.</string>

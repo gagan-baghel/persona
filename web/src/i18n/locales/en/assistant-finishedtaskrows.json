@@ -1,3 +1,8 @@
 {
-  "empty": "Nothing finished in the last 24 hours"
+  "clear_seen": "Clear seen",
+  "cleared_seen": "Seen tasks cleared from Finished",
+  "empty": "Nothing finished in the last 24 hours",
+  "remove": "Remove \"{title}\" from Finished",
+  "removed": "Removed \"{title}\" from Finished. The task is kept in To-dos.",
+  "undo": "Undo"
 }

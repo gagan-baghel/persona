@@ -20,6 +20,7 @@ export const ExtensionChart = lazyPage(() => import("./ExtensionChart").then((m)
 type CanvasProps = {
   item: UIItem;
   compact?: boolean;
+  readOnly?: boolean;
   busy: string;
   onPress: (a: UIAction, destructive?: boolean) => void;
   canPress?: (a: UIAction) => boolean;
@@ -27,7 +28,7 @@ type CanvasProps = {
 export const GraphCanvas = lazyPage<CanvasProps>(() => import("./ViewBody10").then((m) => m.GraphCanvas));
 export const SceneCanvas = lazyPage<CanvasProps>(() => import("./ViewBody11").then((m) => m.SceneCanvas));
 
-type SectionsProps = ViewHandlers & { view: UIView; embedded?: boolean; compact?: boolean };
+type SectionsProps = ViewHandlers & { view: UIView; embedded?: boolean; compact?: boolean; unified?: boolean };
 
 const Sections = lazyPage<SectionsProps>(() => import("./ViewBody").then((m) => m.ViewSections), { idle: true });
 
@@ -44,9 +45,9 @@ export function ViewSections(props: SectionsProps) {
 function SectionBoxes({ view, embedded, compact }: SectionsProps) {
   return (
     <>
-      {view.sections.map((s, i) => (
+      {view.sections.map((s, i) => (s.visible === undefined || s.visible === true) && (
         <section key={s.key ?? i} aria-busy="true">
-          {s.title && <h3 className={cx("font-medium text-ink-3", compact ? "px-4 pt-1 text-[11.5px]" : embedded ? "mb-1.5 px-1 text-[11.5px]" : "mb-1.5 px-1 text-[12px]")}>{s.title}</h3>}
+          {s.title && <h3 className={cx("font-medium text-ink-3", compact ? "px-4 pt-1 text-submeta" : embedded ? "mb-1.5 px-1 text-submeta" : "mb-1.5 px-1 text-label")}>{s.title}</h3>}
           <div className={cx("min-h-12", compact ? "" : embedded ? "rounded-control bg-inset shadow-hairline" : "rounded-card bg-surface shadow-card")} />
         </section>
       ))}

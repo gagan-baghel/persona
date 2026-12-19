@@ -9,7 +9,7 @@ import { onHubEvent } from "./store";
 
 const PATH = "/assistant/starred";
 const MAX_TEXT = 4000;
-type Ref = StarSource & { id: string };
+type Ref = StarSource & { id: string; seq?: number };
 type List = { stars: readonly Star[]; status: "loading" | "ready" | "unsupported" | "failed"; error: string; canWrite: boolean };
 
 const blank = (): List => ({ stars: [], status: "loading", error: "", canWrite: false });
@@ -18,6 +18,7 @@ let index = new Map<string, Ref>();
 let indexState: "pending" | "ready" | "unavailable" = "pending";
 let indexWrite = false;
 const pending = new Map<string, "add" | "remove">();
+const pendingSeq = new Map<string, number>();
 const listeners = new Set<() => void>();
 let stop: (() => void)[] | undefined;
 let detailUsers = 0;
@@ -38,10 +39,13 @@ function request() {
 }
 
 function publishRows() {
-  const rows = new Map<string, { id?: string; pending?: "add" | "remove" }>();
-  for (const [key, ref] of index) rows.set(key, { id: ref.id });
-  for (const [key, operation] of pending) rows.set(key, { id: index.get(key)?.id, pending: operation });
-  setStarredRows(rows);
+  const rows = new Map<string, { id?: string; pending?: "add" | "remove"; seq?: number }>();
+  for (const [key, ref] of index) rows.set(key, { id: ref.id, ...(ref.seq && ref.seq > 0 ? { seq: ref.seq } : {}) });
+  for (const [key, operation] of pending) {
+    const seq = pendingSeq.get(key) ?? index.get(key)?.seq;
+    rows.set(key, { id: index.get(key)?.id, pending: operation, ...(seq && seq > 0 ? { seq } : {}) });
+  }
+  setStarredRows(rows, indexWrite);
   setStarredSummary(indexState === "ready" ? index.size : indexState === "unavailable" ? null : undefined, indexWrite);
 }
 
@@ -112,6 +116,7 @@ function resetOwner() {
   generation++;
   manager = shownManager();
   pending.clear();
+  pendingSeq.clear();
   clearIndex("pending");
   publishList(blank());
   refresh();
@@ -151,7 +156,8 @@ function bounded(input: StarInput): StarInput {
   for (const point of input.text) {
     if (length++ < MAX_TEXT) text += point;
   }
-  return { ...input, text, omitted_chars: (input.omitted_chars ?? 0) + Math.max(0, length - MAX_TEXT) };
+  const seq = typeof input.seq === "number" && Number.isSafeInteger(input.seq) && input.seq > 0 ? input.seq : undefined;
+  return { ...input, seq, text, omitted_chars: (input.omitted_chars ?? 0) + Math.max(0, length - MAX_TEXT) };
 }
 
 /** Preflight positional originals before leaving the snapshot page. The destination checks again when landing. */
@@ -173,6 +179,7 @@ export async function addStar(input: StarInput, loadText?: () => Promise<string>
   if (pending.has(key) || !knowsManager() || !getToken()) return;
   const owner = request();
   pending.set(key, "add");
+  if (typeof input.seq === "number" && Number.isSafeInteger(input.seq) && input.seq > 0) pendingSeq.set(key, input.seq);
   publishRows();
   try {
     const text = loadText ? await loadText() : input.text;
@@ -189,6 +196,7 @@ export async function addStar(input: StarInput, loadText?: () => Promise<string>
   } finally {
     if (owner.current()) {
       pending.delete(key);
+      pendingSeq.delete(key);
       publishRows();
       refresh();
     }
@@ -231,6 +239,7 @@ export function resetStarredForTest() {
   generation++;
   detailUsers = 0;
   pending.clear();
+  pendingSeq.clear();
   clearIndex("pending");
   publishList(blank());
 }

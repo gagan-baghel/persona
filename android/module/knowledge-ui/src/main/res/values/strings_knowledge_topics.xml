@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Knowledge topics curation strings (aligned with web/src/views/settings/KnowledgeTopics.tsx & KBDetail). -->
+<resources>
+    <string name="knowledge_ui_topics_curation_title">Knowledge points</string>
+    <string name="knowledge_ui_topics_curation_switch">Organize knowledge points by topic</string>
+    <string name="knowledge_ui_topics_curation_footer">In the background, Persona pulls durable knowledge (concepts, decisions, how-tos, pitfalls, facts) out of your project timelines and chats and files it under topics. It uses the knowledge base model. Turning it off stops new curation; topics already organized stay.</string>
+    <string name="knowledge_ui_topics_curation_load_failed">Couldn’t read the setting: %1$s</string>
+    <string name="knowledge_ui_topics_curation_save_failed">Couldn’t save: %1$s</string>
+    <string name="knowledge_ui_topics_open_map">Open the knowledge map</string>
+    <string name="knowledge_ui_topics_aliases">Aliases</string>
+    <string name="knowledge_ui_topics_aliases_placeholder">Separate with commas</string>
+    <string name="knowledge_ui_topics_pending_curation">New knowledge points waiting to be merged into this topic</string>
+    <string name="knowledge_ui_topics_edit_title">Edit %1$s</string>
+    <string name="knowledge_ui_topics_name">Topic name</string>
+    <string name="knowledge_ui_topics_name_placeholder">Topic name</string>
+    <string name="knowledge_ui_topics_note">Summary note</string>
+    <string name="knowledge_ui_topics_note_placeholder">One-line description of this topic</string>
+    <string name="knowledge_ui_topics_locked_hint">Manual edits to name, note, aliases, and tags stay locked over automatic topic curation.</string>
+</resources>

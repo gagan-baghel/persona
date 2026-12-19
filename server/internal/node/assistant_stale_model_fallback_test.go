@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 func writeFakeClaudeTranscript(t *testing.T, n *Node, id string) {
@@ -230,8 +231,7 @@ func assertCachedCatalogCrossEngineResumeUsesDefault(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	f := cliTest(t)
 	probedLaunchers(t, map[string]string{codexKindLauncher: "codex"})
-	fp := f.n.executionFingerprint("claude", modelExecution{})
-	cacheKey := f.n.home + "\x00claude\x00claude\x00" + fp
+	cacheKey := f.n.home + "\x00claude\x00claude\x00" + f.n.catalogFingerprint("claude")
 	launcherModelsCache.Lock()
 	launcherModelsCache.at[cacheKey] = time.Now()
 	launcherModelsCache.got[cacheKey] = proto.LauncherModels{
@@ -618,7 +618,7 @@ func TestAssistantCodexPersistedModelNotFoundClearsSessionState(t *testing.T) {
 		p.launcher = "codex"
 		p.model = modelExecution{Model: "stale-codex", PersistedModel: true}
 		p.busy = true
-		n.procs[testThread] = p
+		n.processes.Register(testThread, "", p)
 		n.state.put(testThread, sessionState{
 			Launcher:         "codex",
 			Cwd:              p.cwd,
@@ -655,7 +655,7 @@ func TestAssistantCodexPersistedModelNotFoundClearsSessionState(t *testing.T) {
 		p.launcher = "codex"
 		p.model = modelExecution{Model: "explicit-codex", Fingerprint: "fp-pick", PersistedModel: false, FromRecovery: false}
 		p.busy = true
-		n.procs[testThread] = p
+		n.processes.Register(testThread, "", p)
 		n.state.put(testThread, sessionState{
 			Launcher:         "codex",
 			Cwd:              p.cwd,
@@ -687,6 +687,7 @@ func TestAssistantCodexPersistedModelNotFoundClearsSessionState(t *testing.T) {
 }
 
 func TestAssistantSameEngineFollowUpAndExplicitModelPickUnaffected(t *testing.T) {
+	testkit.Slow(t, "reruns the login shell probe for about ten starts")
 	t.Run("same-engine follow-up preserves valid persisted model", func(t *testing.T) {
 		t.Setenv("CLAUDE_CONFIG_DIR", "")
 		f := cliTest(t)

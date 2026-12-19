@@ -13,5 +13,6 @@
   "see_forward": "请查看以上转发的消息。",
   "edit_with_ask": "请按要求修改以上选中的内容：{ask}",
   "edit_plain": "请基于以上选中的内容进行修改。",
-  "see_forwards": "请查看以上转发的多条消息。"
+  "see_forwards": "请查看以上转发的多条消息。",
+  "whole_document": "（整篇）"
 }

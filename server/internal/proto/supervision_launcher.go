@@ -13,11 +13,10 @@ func LauncherSupervisionPolicy(l Launcher) bool {
 		return false
 	}
 	switch l.Source {
-	case "", "zshrc", "path", "builtin":
-		return l.Agent == "" || l.Agent == "claude" || l.Agent == "codex"
-	case "persona":
-		// Logical-conversation native starts use the app-server adapter for
-		// managed Codex providers as well as shell launchers.
+	case "", "zshrc", "path", "builtin", "persona":
+		// Native Claude/Codex use node-owned channels; managed or discovered
+		// non-Claude/Codex launchers routed through a verified runtime companion
+		// must explicitly advertise both Assistant and SupervisionPolicy.
 		return l.Agent == "" || l.Agent == "claude" || l.Agent == "codex" || l.Assistant && l.SupervisionPolicy
 	default:
 		return l.Assistant && l.SupervisionPolicy

@@ -20,6 +20,7 @@ The last line is the verdict.
 """
 import argparse
 import array
+import bisect
 import json
 from pathlib import Path
 import struct
@@ -47,17 +48,30 @@ def text_section(data):
     magic, cputype = struct.unpack_from("<II", data, 0)
     if magic != MH_MAGIC_64 or cputype != CPU_TYPE_ARM64:
         raise FrameError("not a thin arm64 Mach-O (magic %#x, cpu %#x)" % (magic, cputype))
-    ncmds = struct.unpack_from("<I", data, 16)[0]
+    ncmds, sizeofcmds = struct.unpack_from("<II", data, 16)
+    cmds_end = 32 + sizeofcmds
+    if cmds_end > len(data):
+        raise FrameError("Mach-O load commands exceed file size")
     off = 32
     for _ in range(ncmds):
+        if off + 8 > cmds_end:
+            raise FrameError("truncated Mach-O load command")
         cmd, size = struct.unpack_from("<II", data, off)
+        if size < 8 or off + size > cmds_end:
+            raise FrameError("invalid Mach-O load command size")
         if cmd == LC_SEGMENT_64:
+            if size < 72:
+                raise FrameError("truncated LC_SEGMENT_64 load command")
             nsects = struct.unpack_from("<I", data, off + 64)[0]
+            if 72 + nsects * 80 > size:
+                raise FrameError("truncated LC_SEGMENT_64 section headers")
             for i in range(nsects):
                 s = off + 72 + i * 80
-                if data[s:s + 16].rstrip(b"\0") == b"__text" and data[s + 16:s + 32].rstrip(b"\0") == b"__TEXT":
+                if data[s:s + 16].split(b"\0", 1)[0] == b"__text" and data[s + 16:s + 32].split(b"\0", 1)[0] == b"__TEXT":
                     addr, sz = struct.unpack_from("<QQ", data, s + 32)
                     foff = struct.unpack_from("<I", data, s + 48)[0]
+                    if foff + sz > len(data):
+                        raise FrameError("truncated __TEXT,__text section")
                     return addr, data[foff:foff + sz]
         off += size
     raise FrameError("no __TEXT,__text section")
@@ -108,12 +122,15 @@ def functions(path):
                 syms.append((a, parts[2]))
     if not syms:
         raise FrameError("no function symbols (stripped binary?)")
+    syms.sort(key=lambda item: item[0])
+    addrs = [a for a, _ in syms]
     sizes = {}
     for k, (a, name) in enumerate(syms):
         if not is_view_function(name):
             continue
         start = (a - addr0) // 4
-        end = (syms[k + 1][0] - addr0) // 4 if k + 1 < len(syms) else len(words)
+        next_idx = bisect.bisect_right(addrs, a, k + 1)
+        end = (addrs[next_idx] - addr0) // 4 if next_idx < len(addrs) else len(words)
         size = frame_size(words[start:min(end, start + PROLOGUE)])
         sizes[name] = max(size, sizes.get(name, 0))
     return sizes

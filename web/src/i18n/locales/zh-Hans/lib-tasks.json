@@ -17,7 +17,7 @@
   "state_ended": "已结束",
   "exit_code": "退出码 {code}",
   "badge_events_other": "后台 · {count} 个事件",
-  "badge_running": "后台 · 运行中",
+  "badge_running": "后台 · 进行中",
   "badge_state": "后台 · {state}",
   "badge_state_events_other": "后台 · {state} · {count} 个事件",
   "wake_kind_shell": "后台命令",

@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
 import { actionSummary, type ToolStep, type WorkGroupNode } from "../../lib/work-groups";
+import { t } from "../../i18n";
 import { WorkGroup, type WorkProps } from "./WorkGroup";
 import { forgetExpanded, openExpanded } from "./expanded";
 import { presentAction } from "./ActionRow";
@@ -20,12 +21,12 @@ it("headers retain first-seen kind order, deduplicate read paths, combine edit k
   expect(actionSummary({ kind: "group", id: "think", live: false, clock: "run", children: [{ kind: "step", step: { kind: "thinking", id: "th#0", item: { id: "th#0", seq: 1, role: "assistant", kind: "thinking", text: "Checking" } } }] })).toEqual({ text: "", icon: null });
 });
 
-it("command rows lead with the full command (including argv), search rows retain the query and target", () => {
-  expect(presentAction(tool("1", "exec_command", { command: ["npm", "test"], description: "Run unit checks" }).use)).toEqual({ param: { text: "npm test", title: "Run unit checks" } });
+it("command rows show a run verb and the full argv, and search rows retain the query and target", () => {
+  expect(presentAction(tool("1", "exec_command", { command: ["npm", "test"], description: "Run unit checks" }).use)).toEqual({ verb: "运行", param: { text: "npm test", title: "npm test" } });
   expect(presentAction(tool("2", "Grep", { pattern: "missing reply", path: "src/example.ts" }).use).param).toEqual({ text: "missing reply · src/example.ts", title: "missing reply · src/example.ts" });
 });
 
-it("live runs close when superseded; manual reopen and external jumps work; only the current run previews edits", () => {
+it("live runs close when superseded; manual reopen and external jumps work; an edit stays folded in every run (#32362)", () => {
   forgetExpanded();
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
@@ -38,20 +39,21 @@ it("live runs close when superseded; manual reopen and external jumps work; only
     expect(heads()[0].getAttribute("aria-expanded")).toBe("false");
     act(() => heads()[0].click());
     expect(heads()[1].getAttribute("aria-expanded")).toBe("true");
-    expect(host.querySelectorAll("[data-live-edit-diff]")).toHaveLength(1);
+    expect(host.querySelector('[data-tool-use="edit"] > button')!.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector("[data-diff-line]")).toBeNull();
     expect(host.querySelectorAll(".border-tool-rail")).toHaveLength(1);
     draw(false);
     expect(heads().map(b => b.getAttribute("aria-expanded"))).toEqual(["true", "false", "true"]);
     act(() => heads()[1].click());
     expect(heads()[1].getAttribute("aria-expanded")).toBe("true");
-    expect(host.querySelector("[data-live-edit-diff]")).toBeNull();
+    expect(host.querySelector("[data-diff-line]")).toBeNull();
     act(() => heads()[1].click());
     act(() => openExpanded(["actions:first"]));
     expect(host.querySelector('[data-tool-use="edit"]')).not.toBeNull();
   } finally { act(() => root.unmount()); host.remove(); forgetExpanded(); }
 });
 
-it("timeline keeps one continuous outer rail across nested groups and narrations, and omits leading icon on thinking-only nested groups (#14866)", () => {
+it("timeline keeps one continuous outer rail and shares the leading icon slot across thinking and tool steps", () => {
   forgetExpanded();
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
@@ -99,11 +101,33 @@ it("timeline keeps one continuous outer rail across nested groups and narrations
       expect(detail.className).not.toContain("border-tool-rail");
     }
 
-    // Thinking-only nested group renders only the trailing chevron icon, never a leading layers fallback icon.
     const thinkingBtn = host.querySelector<HTMLButtonElement>('[data-group-id="nested-thinking"] > button')!;
-    expect(thinkingBtn.querySelectorAll("svg")).toHaveLength(1);
-    // Tool-bearing nested group keeps its leading action icon plus the trailing chevron.
+    // #20097: its heading is the static Thinking label, not the redundant duration title
+    // ("Worked for 1s" / "已工作 1 秒") that contradicted the outer live Working capsule.
+    expect(thinkingBtn.textContent).toContain(t("chat-thinkingcard.thinking"));
+    expect(thinkingBtn.textContent).not.toContain(t("lib-work-groups.worked_for", { duration: "1s" }));
+    expect(thinkingBtn.textContent).not.toContain("Worked for");
     const toolBtn = host.querySelector<HTMLButtonElement>('[data-group-id="nested-tool"] > button')!;
-    expect(toolBtn.querySelectorAll("svg")).toHaveLength(2);
+
+    // #22898: nested step summaries use calm typographic hierarchy (no capsules/borders/fills),
+    // with font-medium + text-work-step-ink headings and quieter icon/chevron chrome.
+    for (const btn of [thinkingBtn, toolBtn]) {
+      expect(btn.className).not.toMatch(/\b(border|bg-|rounded-full)\b/);
+      expect(btn.classList.contains("gap-1.5")).toBe(true);
+      expect(btn.querySelectorAll("svg")).toHaveLength(2);
+      const leading = btn.querySelector(":scope > span > svg")!;
+      expect(leading.getAttribute("width")).toBe("14");
+      expect(leading.getAttribute("height")).toBe("14");
+      expect(leading.parentElement?.className).toBe("inline-flex h-[1lh] shrink-0 items-center text-tool-ink");
+      const label = [...btn.querySelectorAll("span")].find((s) => s.textContent?.trim())!;
+      expect(label.className).toContain("font-medium");
+      expect(label.className).toContain("text-work-step-ink");
+      const chevron = btn.querySelector(":scope > svg")!;
+      expect(chevron.getAttribute("class")).toContain("text-ink-3");
+    }
+    // Outer completed header stays quiet text-tool-ink without nested emphasis.
+    const outerLabel = outerHead.querySelector("span")!;
+    expect(outerLabel.className).toContain("text-tool-ink");
+    expect(outerLabel.className).not.toContain("text-work-step-ink");
   } finally { act(() => root.unmount()); host.remove(); forgetExpanded(); }
 });

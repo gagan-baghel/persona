@@ -1,8 +1,9 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
 	"context"
-	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -13,36 +14,7 @@ import (
 // through the module's layer, which lets a test set the board's clock and timer, hold its lock and look at the notices
 // (modules/lark/layer_board.go). They skip without the module, as needsLarkLayer does.
 
-type (
-	botBoardRef  = assistantwire.ChatBoardRef
-	CompanionBot = assistantwire.CompanionBot
-)
-
 const CompanionNotify = "notify"
-
-// boardProbe is what the module's layer lets a test reach of the board.
-type boardProbe interface {
-	SetBoardTimer(now func() time.Time, after func(time.Duration, func()), done func())
-	HoldBoard() (release func())
-	RefreshBoard()
-	NoticesState() (n int, waiting bool)
-	NoticesPolled()
-}
-
-func (s *Service) boardProbe(t testing.TB) boardProbe {
-	t.Helper()
-	p, ok := s.larkModule().(boardProbe)
-	if !ok {
-		t.Skip("the lark module is not in this build")
-	}
-	return p
-}
-
-// setBoardTimer makes the board's clock and timer the fake ones.
-func (s *Service) setBoardTimer(t testing.TB, now func() time.Time, after func(time.Duration, func())) {
-	t.Helper()
-	s.boardProbe(t).SetBoardTimer(now, after, nil)
-}
 
 // The module's settle and quiet times for the board (modules/lark/board.go); a change there fails the tests below.
 const (

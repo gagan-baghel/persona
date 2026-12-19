@@ -69,13 +69,13 @@ export function repositoryTitle(r: Pick<MentionRepository, "name" | "path">): st
   return r.name?.trim() || r.path;
 }
 
-/** Human-readable provider label (never exposes raw `ext:` ids). */
+/** Human-readable provider label (never exposes raw `ext:` or `node:` ids). */
 export function repositoryProviderLabel(r: Pick<MentionRepository, "provider" | "provider_name">): string {
   const saved = r.provider_name?.trim();
   if (saved) return saved;
   const builtin = BUILTIN_PROVIDER_NAMES[r.provider];
   if (builtin) return builtin;
-  return r.provider && !r.provider.startsWith("ext:") ? r.provider : "";
+  return r.provider && !r.provider.startsWith("ext:") && !r.provider.startsWith("node:") ? r.provider : "";
 }
 
 /** Secondary row detail in the @ menu: path (when title differs) · provider · purpose. */
@@ -155,7 +155,7 @@ export interface RepositoryMentionRow {
   name: string;
   detail: string;
   repository: MentionRepository;
-  context: Omit<ContextRef, "id">;
+  toContext: () => Omit<ContextRef, "id">;
 }
 
 /** Fetches the assistant's bound repositories on demand, passing X-Persona-Manager when known. */
@@ -175,6 +175,6 @@ export function repositoryMentionRows(repositories: readonly MentionRepository[]
     name: repositoryTitle(r),
     detail: repositoryDetail(r),
     repository: r,
-    context: repositoryContext(r),
+    toContext: () => repositoryContext(r),
   }));
 }

@@ -3,9 +3,7 @@ package node
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -139,7 +137,6 @@ func TestCodexRemoteRemembersEphemeralThreads(t *testing.T) {
 // the same threads every time (#12517). A thread known to be ephemeral takes none of that time.
 func TestCodexRemoteShortBudgetReadsBusyAndLeftOutThreadsFirst(t *testing.T) {
 	n := remoteTestNode(t)
-	logs := &syncBuffer{}
 	home := t.TempDir()
 	const helper = "dddddddd-0000-0000-0000-000000000001"
 	var idle []string
@@ -148,7 +145,6 @@ func TestCodexRemoteShortBudgetReadsBusyAndLeftOutThreadsFirst(t *testing.T) {
 	}
 	busy := remoteRaw
 	f, c := connectRemoteFixture(t, n, home, "one", slices.Concat(idle, []string{busy})...)
-	n.logger = log.New(logs, "", 0)
 	ephemeral := ephemeralReads(home, map[string]bool{helper: true})
 	f.mu.Lock()
 	// The busy thread comes last in the loaded list: reads in list order would reach it only after every idle one.
@@ -203,10 +199,12 @@ func TestCodexRemoteShortBudgetReadsBusyAndLeftOutThreadsFirst(t *testing.T) {
 		if !slices.Equal(asked, want) {
 			t.Fatalf("budget refresh %d asked for %v, want %v", round+1, asked, want)
 		}
-	}
-	line := fmt.Sprintf("0 of %d threads (0 timed out, %d not read in time, 0 waiting after a timeout, 1 ephemeral skipped)", len(idle)+1, len(idle))
-	if got := strings.Count(logs.String(), line); got != 2 {
-		t.Fatalf("log = %q, want %q once per budget refresh", logs.String(), line)
+		c.mu.Lock()
+		backedOff := len(c.slow)
+		c.mu.Unlock()
+		if backedOff != 0 {
+			t.Fatalf("budget refresh %d backed off %d threads whose reads it cut short, want none", round+1, backedOff)
+		}
 	}
 }
 

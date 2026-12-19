@@ -162,10 +162,10 @@ export function dotFile(m: PersonaManifest, s: PersonaState): string | undefined
   return (m.dot?.states?.[s] ?? m.dot?.states?.idle)?.file;
 }
 
-/** Where an <img> gets a package file: it can't send a header, so the token goes in the query (the hub never logs it). */
-export function personaFileURL(p: Pick<PersonaInfo, "id" | "rev">, file: string, token: string): string {
+/** Tokenless package file route; <img> and preloader sign it via `lib/url-sign.ts`. */
+export function personaFileURL(p: Pick<PersonaInfo, "id" | "rev">, file: string, _token?: string): string {
   const path = file.split("/").map(encodeURIComponent).join("/");
-  return `${BASE}/api/v1/personas/${encodeURIComponent(p.id)}/${path}?rev=${encodeURIComponent(p.rev)}&token=${encodeURIComponent(token)}`;
+  return `${BASE}/api/v1/personas/${encodeURIComponent(p.id)}/${path}?rev=${encodeURIComponent(p.rev)}`;
 }
 
 /**

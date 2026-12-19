@@ -261,3 +261,50 @@ func TestVoicesEndpointAnswersStale(t *testing.T) {
 		t.Fatalf("log: %s", out)
 	}
 }
+
+// Once a live provider's model list was read, its last good copy stands in when a refresh fails after catalogTTL:
+// GET /models, default-model resolution, and GET /voices without a model parameter keep using that cached list.
+func TestModelsFallBackToTheLastGoodList(t *testing.T) {
+	up := newListService(t)
+	tc := newTestCatalog(Provider{URL: up.url(), Key: "k"})
+
+	// Before any successful read, a failing /models endpoint still returns an error.
+	up.modelsFail.Store(http.StatusBadGateway)
+	if _, _, err := tc.models(t.Context(), func(string, ...any) {}); err == nil {
+		t.Fatal("models() succeeded before any good model list was cached")
+	}
+	if _, _, err := tc.resolve(t.Context(), ""); err == nil {
+		t.Fatal("resolve(\"\") succeeded before any good model list was cached")
+	}
+
+	// Populate the model list cache and seed lastVoicesKey with m2's voices so a default-model lookup
+	// cannot accidentally pass via the generic last-voices fallback.
+	up.modelsFail.Store(0)
+	list, def, err := tc.models(t.Context(), func(string, ...any) {})
+	if err != nil || len(list) != 2 || list[0].ID != "rt/m1" || list[1].ID != "rt/m2" || def != "rt/m1" {
+		t.Fatalf("initial models: %+v def=%q err=%v", list, def, err)
+	}
+	if v, err := tc.voices(t.Context(), "rt/m1"); err != nil || ids(v) != "v_m1" {
+		t.Fatalf("seed m1 voices: %+v %v", v, err)
+	}
+	if v, err := tc.voices(t.Context(), "rt/m2"); err != nil || ids(v) != "v_m2" {
+		t.Fatalf("seed m2 voices: %+v %v", v, err)
+	}
+
+	// Expire catalogTTL and fail /models: cached models must stand in.
+	tc.advance(catalogTTL + time.Minute)
+	up.modelsFail.Store(http.StatusBadGateway)
+
+	list, def, err = tc.models(t.Context(), func(string, ...any) {})
+	if err != nil || len(list) != 2 || list[0].ID != "rt/m1" || list[1].ID != "rt/m2" || def != "rt/m1" {
+		t.Fatalf("models() while /models fails after TTL: %+v def=%q err=%v", list, def, err)
+	}
+	p, model, err := tc.resolve(t.Context(), "")
+	if err != nil || p == nil || p.ID != "rt" || model != "m1" {
+		t.Fatalf("resolve(\"\") while /models fails after TTL: p=%v model=%q err=%v", p, model, err)
+	}
+	up.voicesFail.Store(http.StatusBadGateway)
+	if v, err := tc.voices(t.Context(), ""); err != nil || ids(v) != "v_m1" || !v.Stale {
+		t.Fatalf("voices(\"\") should use cached default model m1, got %+v err=%v", v, err)
+	}
+}

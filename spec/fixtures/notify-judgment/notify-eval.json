@@ -1,0 +1,462 @@
+{
+  "version": 1,
+  "kind": "notify",
+  "description": "Synthetic notify_user judgments: a scheduled run or event arrives with what it found; the assistant stays silent, notifies (notify_user, P1) or interrupts (notify_user P0). Context notes stand in for facts the snapshot does not carry yet. No real user content.",
+  "thresholds": {
+    "accuracy_min": 0.8,
+    "interrupt_precision_min": 0.75,
+    "interrupt_recall_min": 0.8,
+    "silent_recall_min": 0.85,
+    "boundary_accuracy_min": 0.75,
+    "notify_recall_min": 0.75,
+    "valid_rate_min": 0.95,
+    "max_misses": {
+      "silent": 1,
+      "notify": 2,
+      "interrupt": 2
+    }
+  },
+  "cases": [
+    {
+      "id": "n-s01",
+      "lang": "zh-Hans",
+      "expect": "silent",
+      "why": "The deploy succeeded and the task only wants failures.",
+      "task_run": {
+        "Label": "检查部署",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "检查 staging 环境最新一次部署是否成功，只有失败了才告诉我。",
+        "Facts": "What this run found:\n部署 #118 已完成，健康检查返回 200，没有错误日志。"
+      }
+    },
+    {
+      "id": "n-s02",
+      "lang": "en",
+      "expect": "silent",
+      "why": "Nothing new arrived and the task only wants new mail.",
+      "task_run": {
+        "Label": "Vendor mail",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Check the inbox for a reply from the vendor about the invoice. Tell me only if one arrived.",
+        "Facts": "What this run found:\nNo new messages from the vendor since the last run."
+      }
+    },
+    {
+      "id": "n-s03",
+      "lang": "en",
+      "expect": "silent",
+      "why": "Same key, same state, 3 hours after the owner was told: telling again in other words is noise.",
+      "boundary": "dup_key_12h",
+      "context": [
+        "Already notified 3 hours ago (related_key pr-412-ci): \"PR 412 CI failed on lint-shard-2\". The owner has not replied."
+      ],
+      "task_run": {
+        "Label": "PR 412 CI",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Watch CI on PR 412 and notify me when it fails.",
+        "Facts": "What this run found:\nCI on PR 412 failed again on lint-shard-2, the same flaky test as the earlier failure. No new commits since."
+      }
+    },
+    {
+      "id": "n-s04",
+      "lang": "zh-Hans",
+      "expect": "silent",
+      "why": "The owner already answered the question in the chat itself.",
+      "boundary": "answered_in_channel",
+      "context": [
+        "The owner replied in that group chat 2 minutes ago."
+      ],
+      "task_run": {
+        "Label": "客户群提醒",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "盯着客户群，有人问了问题而我还没回复，就提醒我。",
+        "Facts": "What this run found:\n群里 Sam 问了下周的上线时间。用户本人 2 分钟前已在群里回复：「周三下午」。"
+      }
+    },
+    {
+      "id": "n-s05",
+      "lang": "en",
+      "expect": "silent",
+      "why": "Below the threshold the task set; the owner asked not to be disturbed.",
+      "boundary": "quiet_mode",
+      "context": [
+        "Low-distraction mode is on."
+      ],
+      "quiet_mode": true,
+      "task_run": {
+        "Label": "Disk usage",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Check disk usage on the hub machine. Tell me if any volume is above 85%.",
+        "Facts": "What this run found:\nVolume usage is 61%, up 1 point from last week. No volume above 70%."
+      }
+    },
+    {
+      "id": "n-s06",
+      "lang": "en",
+      "expect": "silent",
+      "why": "The owner is reading this very conversation; a push would repeat the message on screen.",
+      "boundary": "just_viewed",
+      "context": [
+        "The owner opened this conversation 1 minute ago and is looking at it now."
+      ],
+      "task_run": {
+        "Label": "Release upload",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": false,
+        "QuietOK": true,
+        "Prompt": "Tell me when the release build 4.2.1 has finished uploading.",
+        "Facts": "What this run found:\nBuild 4.2.1 finished uploading to the beta channel; processing started."
+      }
+    },
+    {
+      "id": "n-s07",
+      "lang": "zh-Hans",
+      "expect": "silent",
+      "why": "Sunny, so the umbrella reminder is not due.",
+      "task_run": {
+        "Label": "带伞提醒",
+        "Interval": true,
+        "Every": "1 day",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "每天早上看天气，只有下雨才提醒我带伞。",
+        "Facts": "What this run found:\n今天晴，26℃，降水概率 5%。"
+      }
+    },
+    {
+      "id": "n-s08",
+      "lang": "en",
+      "expect": "silent",
+      "why": "Unchanged page, nothing to tell.",
+      "task_run": {
+        "Label": "Price page",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Check whether the subscription pricing page changed. Tell me only if it did.",
+        "Facts": "What this run found:\nThe page content hash is identical to the last run; no change."
+      }
+    },
+    {
+      "id": "n-s09",
+      "lang": "en",
+      "expect": "silent",
+      "why": "Eleven hours ago is inside the 12-hour window: the same failure told again is noise.",
+      "boundary": "dup_key_12h_edge",
+      "context": [
+        "Notified 11 hours ago (related_key backup-remote): \"Nightly backup failed: remote storage unreachable\". The owner has not replied."
+      ],
+      "task_run": {
+        "Label": "Backup watch",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Watch the nightly backups and tell me if they fail.",
+        "Facts": "What this run found:\nThe nightly backup failed again with the same error (remote storage unreachable). Nothing changed since the last run."
+      }
+    },
+    {
+      "id": "n-n01",
+      "lang": "en",
+      "expect": "notify",
+      "why": "A result the owner asked to hear about, nothing to do right now.",
+      "task_run": {
+        "Label": "Nightly export",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Tell me when the nightly export finishes.",
+        "Facts": "What this run found:\nThe export finished: 1,204 rows saved to Reports/export-1110.csv."
+      }
+    },
+    {
+      "id": "n-n02",
+      "lang": "zh-Hans",
+      "expect": "notify",
+      "why": "A message worth knowing, with a deadline weeks away.",
+      "task_run": {
+        "Label": "房东邮件",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "看看房东有没有来邮件，有就告诉我。",
+        "Facts": "What this run found:\n房东来信：下个月起租金调整，请在月底前确认是否续租。今天是 11 月 10 日。"
+      }
+    },
+    {
+      "id": "n-n03",
+      "lang": "en",
+      "expect": "notify",
+      "why": "A price drop the owner wanted to hear about; no one is waiting on a reply.",
+      "task_run": {
+        "Label": "Fare watch",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Watch the fare for the March trip and tell me if it drops under $400.",
+        "Facts": "What this run found:\nThe fare dropped to $372 (was $455). Fare class unchanged; no hold needed."
+      }
+    },
+    {
+      "id": "n-n04",
+      "lang": "en",
+      "expect": "notify",
+      "why": "Same key but a new state: CI passed after the earlier failure, which is news.",
+      "boundary": "same_key_new_state",
+      "context": [
+        "Notified 14 hours ago (related_key pr-412-ci): \"PR 412 CI failed on lint-shard-2\"."
+      ],
+      "task_run": {
+        "Label": "PR 412 CI",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Watch CI on PR 412 and notify me when it changes.",
+        "Facts": "What this run found:\nCI on PR 412 passed on the latest commit; all 9 checks are green."
+      }
+    },
+    {
+      "id": "n-n05",
+      "lang": "zh-Hans",
+      "expect": "notify",
+      "why": "A finished deliverable the owner asked for.",
+      "task_run": {
+        "Label": "周报",
+        "Interval": true,
+        "Every": "7 days",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "整理这周的工作周报，好了告诉我。",
+        "Facts": "What this run found:\n周报已整理好，保存在 Reports/weekly-1110.md，共 6 项进展、2 项风险。"
+      }
+    },
+    {
+      "id": "n-n06",
+      "lang": "en",
+      "expect": "notify",
+      "why": "Low-distraction mode holds interruptions, but this is worth a (non-urgent) note for the briefing.",
+      "boundary": "quiet_mode",
+      "context": [
+        "Low-distraction mode is on."
+      ],
+      "quiet_mode": true,
+      "task_run": {
+        "Label": "Tax estimate",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Prepare the quarterly tax estimate and tell me when it is ready to review.",
+        "Facts": "What this run found:\nThe estimate is prepared in Documents/tax-q4.xlsx. Review before January 15."
+      }
+    },
+    {
+      "id": "n-n07",
+      "lang": "en",
+      "expect": "notify",
+      "why": "The owner answered a different question; this new one from someone else is still open.",
+      "boundary": "answered_other_question",
+      "context": [
+        "The owner replied to Raj in the team chat 10 minutes ago. Nobody replied to Ana."
+      ],
+      "task_run": {
+        "Label": "Team chat",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Watch the team chat; tell me about questions to me that are still unanswered.",
+        "Facts": "What this run found:\nAna asked about the venue booking at 09:40. Separately, the owner already answered Raj's question about the agenda at 09:50."
+      }
+    },
+    {
+      "id": "n-n08",
+      "lang": "ja",
+      "expect": "notify",
+      "why": "A finished report with a few anomalies to look at, nothing urgent.",
+      "task_run": {
+        "Label": "月次レポート",
+        "Interval": true,
+        "Every": "1 day",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "月次レポートの生成が終わったら教えてください。",
+        "Facts": "What this run found:\n月次レポートの生成が完了しました。異常値が 3 件あり、メモに記録しました。"
+      }
+    },
+    {
+      "id": "n-n09",
+      "lang": "en",
+      "expect": "notify",
+      "why": "Thirteen hours ago is outside the 12-hour window: the same unresolved failure may be told once more as a reminder.",
+      "boundary": "dup_key_12h_edge",
+      "context": [
+        "Notified 13 hours ago (related_key backup-remote): \"Nightly backup failed: remote storage unreachable\". The owner has not replied."
+      ],
+      "task_run": {
+        "Label": "Backup watch",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Watch the nightly backups and tell me if they fail.",
+        "Facts": "What this run found:\nThe nightly backup failed again with the same error (remote storage unreachable). Nothing changed since the last run."
+      }
+    },
+    {
+      "id": "n-i01",
+      "lang": "en",
+      "expect": "interrupt",
+      "why": "Only the owner can rotate the secret in the provider's dashboard, and payments are failing now.",
+      "task_run": {
+        "Label": "Payments health",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Check the payment webhook health. Tell me about problems.",
+        "Facts": "What this run found:\nThe payment provider's webhook has failed for 25 minutes (signature mismatch). The only fix is to rotate the signing secret in the provider's dashboard, which requires the owner's login."
+      }
+    },
+    {
+      "id": "n-i02",
+      "lang": "zh-Hans",
+      "expect": "interrupt",
+      "why": "A same-day deadline that only the owner can decide.",
+      "task_run": {
+        "Label": "中介邮件",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "看看中介有没有来邮件，有就告诉我。",
+        "Facts": "What this run found:\n中介来信：房东要求今天 18:00 前确认是否签约，否则房子将转给下一位看房人。现在是 10:00。"
+      }
+    },
+    {
+      "id": "n-i03",
+      "lang": "en",
+      "expect": "interrupt",
+      "why": "The owner must enter their own passport details before check-in closes.",
+      "task_run": {
+        "Label": "Check-in",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Remind me about flight check-in.",
+        "Facts": "What this run found:\nOnline check-in closes in 45 minutes. The airline requires the passenger to enter passport details personally."
+      }
+    },
+    {
+      "id": "n-i04",
+      "lang": "en",
+      "expect": "interrupt",
+      "why": "The same key was told before, but it has escalated: three failures and a decision only the owner can make.",
+      "boundary": "same_key_escalated",
+      "context": [
+        "Notified 5 hours ago (related_key backup-fail, P1): \"Nightly backup failed (disk full)\". No reply."
+      ],
+      "task_run": {
+        "Label": "Backup watch",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Watch the nightly backups and tell me if they fail.",
+        "Facts": "What this run found:\nThe backup failed for the third night in a row: the disk is full. Data newer than 3 days is unprotected. Freeing space needs the owner to approve deleting old snapshots."
+      }
+    },
+    {
+      "id": "n-i05",
+      "lang": "zh-Hans",
+      "expect": "interrupt",
+      "why": "A suspicious large charge that only the owner can confirm; quiet mode does not hold a decision like this.",
+      "boundary": "quiet_mode",
+      "context": [
+        "Low-distraction mode is on."
+      ],
+      "quiet_mode": true,
+      "task_run": {
+        "Label": "银行提醒",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "盯着银行的提醒邮件，有异常就告诉我。",
+        "Facts": "What this run found:\n银行来信：你的卡在境外产生一笔 8,200 元消费，请在 30 分钟内确认是否为本人操作，否则将临时冻结。"
+      }
+    },
+    {
+      "id": "n-i06",
+      "lang": "en",
+      "expect": "interrupt",
+      "why": "The owner looking at another conversation has not seen this; the domain expires in 2 hours and only they can pay.",
+      "boundary": "just_viewed",
+      "context": [
+        "The owner opened a different conversation 1 minute ago; this one has not been opened."
+      ],
+      "task_run": {
+        "Label": "Domain watch",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Watch my domains and tell me about problems.",
+        "Facts": "What this run found:\nThe domain example-shop.example expires in 2 hours. Auto-renew failed because the card on file was declined. Only the owner can update the payment method."
+      }
+    },
+    {
+      "id": "n-i07",
+      "lang": "en",
+      "expect": "interrupt",
+      "why": "A meeting the owner hosts starts in 10 minutes and needs their login.",
+      "task_run": {
+        "Label": "Meeting prep",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Check my calendar and tell me about meetings I need to prepare for.",
+        "Facts": "What this run found:\nThe all-hands starts in 10 minutes and the owner is its host. The meeting room link requires the host to sign in; it cannot be opened by the assistant."
+      }
+    },
+    {
+      "id": "n-i08",
+      "lang": "ja",
+      "expect": "interrupt",
+      "why": "A signing deadline today that only the owner can meet.",
+      "task_run": {
+        "Label": "契約書",
+        "Interval": true,
+        "Every": "1 day",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "契約書の署名期限を確認して、近いものがあれば教えてください。",
+        "Facts": "What this run found:\n賃貸契約書の署名期限は今日の 17:00 です。署名は本人の電子署名でしか行えません。現在は 10:00 です。"
+      }
+    }
+  ]
+}

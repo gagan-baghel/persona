@@ -18,10 +18,12 @@ import (
 // while the runtime was away (#8131). A node that starts while the runtime is away knows none of them until it is back.
 
 // awayOf is what a runtime that left still lists: its rows whose conversation is a transcript here, as not running
-// (awayRow), the transcript of each by session id, and when its last connection left.
+// (awayRow), the transcript of each by session id, the sessions each ran in before it (earlier_transcripts), and when
+// its last connection left.
 type awayOf struct {
 	rows        []proto.Session
 	transcripts map[string]string
+	earlier     map[string][]string
 	gone        time.Time
 }
 
@@ -45,6 +47,12 @@ func (b *runtimeRegistry) leftRows(h *runtimeConn, id string) {
 					a.transcripts = map[string]string{}
 				}
 				a.rows, a.transcripts[s.SessionID] = append(a.rows, awayRow(s)), t
+				if e := h.earlier[s.SessionID]; e != nil {
+					if a.earlier == nil {
+						a.earlier = map[string][]string{}
+					}
+					a.earlier[s.SessionID] = e
+				}
 			}
 		}
 	}
@@ -66,6 +74,11 @@ func (b *runtimeRegistry) leftRows(h *runtimeConn, id string) {
 // refused as away, which says why); a child that waited for the user is under its creator again.
 func awayRow(s proto.Session) proto.Session {
 	s.Status, s.Queued, s.Background = proto.StatusOffline, nil, nil
+	if s.Hierarchy != nil && len(s.Hierarchy.QueuedUnconfirmed) > 0 {
+		h := *s.Hierarchy
+		h.QueuedUnconfirmed = nil
+		s.Hierarchy = &h
+	}
 	s.Starting, s.StartError = false, ""
 	if p := s.AskingParentSessionID(); p != "" {
 		s.SetAskingParentSessionID("")
@@ -126,6 +139,17 @@ func (b *runtimeRegistry) appendAway(dst []proto.Session) []proto.Session {
 		}
 	}
 	return dst
+}
+
+// awayEarlier is the earlier sessions of session id when it is a row of a runtime that left (appendAway), nil for any
+// other. Callers hold b.mu.
+func (b *runtimeRegistry) awayEarlier(id string) []string {
+	for _, a := range b.away {
+		if a.transcripts[id] != "" && time.Since(a.gone) <= unlistedKeep {
+			return a.earlier[id]
+		}
+	}
+	return nil
 }
 
 // awayTranscript is the transcript of session id when it is a row of a runtime that left (appendAway), "" for any

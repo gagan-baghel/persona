@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -5,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -50,38 +51,6 @@ func TestChannelRoutingRevisionRoundTrip(t *testing.T) {
 	assertChannelUpdateStatus(t, stale, http.StatusConflict, "settings_moved")
 }
 
-func TestChannelRevisionCoversSavedRoutingFields(t *testing.T) {
-	v := channel.View{ID: "examplechat", Enabled: true}
-	prefs := channelPrefs{
-		Target:          &channel.Target{Kind: channel.TargetConversation, MachineID: "machine", SessionID: "conversation"},
-		ThreadMode:      channel.ThreadModePerTopic,
-		ThreadIdleHours: 8,
-		Features:        map[string]bool{channel.FeatureAsks: true, channel.FeaturePushes: false},
-	}
-	base := channelRevision(v, prefs)
-	for _, tc := range []struct {
-		name   string
-		change func(*channel.View, *channelPrefs)
-	}{
-		{"enabled", func(v *channel.View, _ *channelPrefs) { v.Enabled = false }},
-		{"target", func(_ *channel.View, p *channelPrefs) { p.Target = &channel.Target{Kind: channel.TargetNew} }},
-		{"conversation", func(_ *channel.View, p *channelPrefs) { p.Target.SessionID = "another" }},
-		{"thread mode", func(_ *channel.View, p *channelPrefs) { p.ThreadMode = channel.ThreadModePerGroupAndTopic }},
-		{"idle hours", func(_ *channel.View, p *channelPrefs) { p.ThreadIdleHours = 16 }},
-		{"features", func(_ *channel.View, p *channelPrefs) { p.Features[channel.FeaturePushes] = true }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			nextView, next := v, prefs
-			target := *prefs.Target
-			next.Target, next.Features = &target, maps.Clone(prefs.Features)
-			tc.change(&nextView, &next)
-			if got := channelRevision(nextView, next); got == base {
-				t.Errorf("the revision stayed %q after changing %s", got, tc.name)
-			}
-		})
-	}
-}
-
 func TestChannelRevisionStableAcrossLocaleAndStorageOrder(t *testing.T) {
 	f := newFakeHub().withMachine()
 	f.answerApp(AppChannels, ChannelsList, func(json.RawMessage) (any, error) {
@@ -101,9 +70,8 @@ func TestChannelRevisionStableAcrossLocaleAndStorageOrder(t *testing.T) {
 		}
 	}
 	st := &memStore{}
-	st.setRawSetting(channelsKey, []byte(`{"examplechat":{"target":{"kind":"main","title":"Old title"},"features":{"asks":false,"pushes":true}}}`))
+	st.SetRaw(channelsKey, []byte(`{"examplechat":{"target":{"kind":"main","title":"Old title"},"features":{"asks":false,"pushes":true}}}`))
 	s := newServiceOn(t, f, st)
-	setIntegrationsV2(t, s, true)
 	var english channel.Detail
 	get(s, "/api/v1/channels/examplechat", "en", &english)
 	if english.Revision == "" || english.ThreadMode != channel.ThreadModePerTopic || len(english.Features) == 0 {
@@ -111,9 +79,8 @@ func TestChannelRevisionStableAcrossLocaleAndStorageOrder(t *testing.T) {
 	}
 
 	// Reload the same saved routing with the features in a different order and different display data.
-	st.setRawSetting(channelsKey, []byte(`{"examplechat":{"features":{"pushes":true,"asks":false},"target":{"title":"New title","kind":"main"},"recent":[{"machine_id":"machine","session_id":"conversation"}]}}`))
+	st.SetRaw(channelsKey, []byte(`{"examplechat":{"features":{"pushes":true,"asks":false},"target":{"title":"New title","kind":"main"},"recent":[{"machine_id":"machine","session_id":"conversation"}]}}`))
 	reloaded := newServiceOn(t, f, st)
-	setIntegrationsV2(t, reloaded, false)
 	var japanese channel.Detail
 	get(reloaded, "/api/v1/channels/examplechat", "ja", &japanese)
 	var list struct {
@@ -123,9 +90,9 @@ func TestChannelRevisionStableAcrossLocaleAndStorageOrder(t *testing.T) {
 	if japanese.Revision != english.Revision || len(list.Channels) != 1 || list.Channels[0].Revision != english.Revision {
 		t.Fatalf("revision differed across list/detail, language or reload: en=%q ja=%q list=%+v", english.Revision, japanese.Revision, list.Channels)
 	}
-	if japanese.ThreadMode != channel.ThreadModeChannelDefault || len(japanese.Features) == 0 ||
+	if japanese.ThreadMode != channel.ThreadModePerTopic || len(japanese.Features) == 0 ||
 		japanese.Features[0].Title == english.Features[0].Title || len(japanese.Conversations) != 1 {
-		t.Fatalf("fixture did not vary the routing suggestion, feature labels and recent conversations: %+v", japanese)
+		t.Fatalf("reload changed the routing suggestion or missed localized labels or recent conversations: %+v", japanese)
 	}
 }
 
@@ -155,7 +122,7 @@ func TestChannelExpectedRevisionValidationAndLegacySave(t *testing.T) {
 			fmt.Sprintf(`{"expected_revision":%s,"enabled":true,"thread_idle_hours":12}`, tc.input))
 		assertChannelUpdateStatus(t, rec, tc.status, tc.code)
 	}
-	if _, exists := st.rawSetting(channelsKey); exists {
+	if _, exists := st.Raw(channelsKey); exists {
 		t.Fatal("a rejected revision wrote preferences")
 	}
 	if after := getChannelDetail(t, s, "examplechat"); after.Revision != before.Revision {
@@ -277,22 +244,18 @@ func TestConcurrentChannelPutsUseOneRevision(t *testing.T) {
 	}
 }
 
-type channelStoreWithLostCommitReply struct {
-	*memStore
-	loseReply sync.Once
-}
-
-func (s *channelStoreWithLostCommitReply) PutSetting(ctx context.Context, key string, value any) error {
-	err := s.memStore.PutSetting(ctx, key, value)
-	if err == nil && key == channelsKey {
-		s.loseReply.Do(func() { err = errors.New("lost commit reply") })
-	}
-	return err
-}
-
 func TestChannelRevisionReloadsAfterLostCommitReply(t *testing.T) {
 	_, f, _ := threadsChannelService(t, true)
-	s := newServiceOn(t, f, &channelStoreWithLostCommitReply{memStore: &memStore{}})
+	var loseReply sync.Once
+	st := &memOver{memStore: &memStore{}}
+	st.putSetting = func(ctx context.Context, key string, value any) error {
+		err := st.memStore.PutSetting(ctx, key, value)
+		if err == nil && key == channelsKey {
+			loseReply.Do(func() { err = errors.New("lost commit reply") })
+		}
+		return err
+	}
+	s := newServiceOn(t, f, st)
 	before := getChannelDetail(t, s, "examplechat")
 	const path = "/api/v1/channels/examplechat"
 	draft := fmt.Sprintf(`{"expected_revision":%q,"thread_idle_hours":12}`, before.Revision)
@@ -361,7 +324,7 @@ func TestChannelRevisionSeparatesSavedAndEffectiveRouting(t *testing.T) {
 			"target_overrides": map[string]*channel.TargetOverride{},
 		}, nil
 	})
-	setIntegrationsV2(t, s, true)
+	seedIntegrationsV2Preference(t, s, false)
 	const path = "/api/v1/channels/examplechat"
 	before := getChannelDetail(t, s, "examplechat")
 	saved := channelUpdateDetail(t, channelAPIRequest(t, s, http.MethodPut, path, "full",
@@ -382,29 +345,4 @@ func TestChannelRevisionSeparatesSavedAndEffectiveRouting(t *testing.T) {
 	if current.TargetOverride == nil || current.TargetOverride.Mode != saved.TargetOverride.Mode {
 		t.Fatalf("GET effective route = %+v, PUT effective route = %+v", current.TargetOverride, saved.TargetOverride)
 	}
-	setIntegrationsV2(t, s, false)
-	current = getChannelDetail(t, s, "examplechat")
-	assertSaved(current)
-	if current.TargetOverride != nil {
-		t.Fatalf("Labs off with no transport override returned %+v", current.TargetOverride)
-	}
-}
-
-func assertChannelUpdateStatus(t *testing.T, rec *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	var out struct {
-		Code string `json:"code"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); rec.Code != status || err != nil || out.Code != code {
-		t.Fatalf("PUT = %d %s (decode: %v), want %d %s", rec.Code, rec.Body, err, status, code)
-	}
-}
-
-func channelUpdateDetail(t *testing.T, rec *httptest.ResponseRecorder) channel.Detail {
-	t.Helper()
-	var out channel.Detail
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); rec.Code != http.StatusOK || err != nil || out.Revision == "" {
-		t.Fatalf("PUT = %d %s (decode: %v), want a detail with revision", rec.Code, rec.Body, err)
-	}
-	return out
 }

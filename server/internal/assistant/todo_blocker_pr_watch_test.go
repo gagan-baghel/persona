@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -17,13 +19,8 @@ func TestTodoBlockerPRWatchDoesNotWaitForForge(t *testing.T) {
 	defer cancel()
 	const slowPR, fastPR = "https://github.com/example/repo/pull/103", "https://github.com/example/repo/pull/104"
 	for _, pr := range []string{slowPR, fastPR} {
-		item, err := s.createTodo(ctx, "Wait for upstream", "", "conv1", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.AddTodoBlocker(ctx, item.ID, todoBlockerKindPRMerged, pr, ""); err != nil {
-			t.Fatal(err)
-		}
+		item := mustCreateTodo(t, ctx, s, "Wait for upstream", "")
+		mustAddTodoBlocker(t, ctx, s, item.ID, todoBlockerKindPRMerged, pr, "")
 	}
 	slowStarted, releaseSlow, watchReturned := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	s.setTodoBlockerPRFetcher(func(ctx context.Context, ref string) (todoBlockerPRFact, bool) {
@@ -64,14 +61,8 @@ func TestTodoBlockerReconcilePostgresConcurrentObservationsWakeOnce(t *testing.T
 	s, _ := newQuietServiceOn(t, st)
 	ctx := t.Context()
 	const pr = "https://github.com/example/repo/pull/105"
-	todo, err := s.createTodo(ctx, "Wait for upstream", "", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	row, err := s.AddTodoBlocker(ctx, todo.ID, todoBlockerKindPRMerged, pr, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	todo := mustCreateTodo(t, ctx, s, "Wait for upstream", "")
+	row := mustAddTodoBlocker(t, ctx, s, todo.ID, todoBlockerKindPRMerged, pr, "")
 	var wakes, resolved atomic.Int32
 	s.setTodoBlockerUnblockedHook(func(context.Context, string) { wakes.Add(1) })
 	var observers sync.WaitGroup
@@ -97,14 +88,6 @@ func TestTodoBlockerNewWaitIgnoresEarlierMergeObservationPostgres(t *testing.T) 
 	s, _ := newQuietServiceTimed(t, st, heldSuperviseTimings())
 	item := createRequestAndPiece(t, s, "conv1", "Wait for a fresh close", "", "", nil)
 	const pr = "https://github.com/example/app/pull/104"
-	add := func() *db.TodoBlockerRow {
-		t.Helper()
-		row, err := s.AddTodoBlocker(ctx, item.ID, todoBlockerKindPRMerged, pr, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return row
-	}
 	observe := func(state string, at time.Time, resolved int) {
 		t.Helper()
 		sum, err := s.reconcileTodoBlockersForPR(ctx, TodoPRStatus{URL: pr, State: state, CheckedAt: at})
@@ -112,7 +95,7 @@ func TestTodoBlockerNewWaitIgnoresEarlierMergeObservationPostgres(t *testing.T) 
 			t.Fatalf("observing %s at %v resolved %v, want %d, err=%v", state, at, sum.ResolvedIDs, resolved, err)
 		}
 	}
-	first := add()
+	first := mustAddTodoBlocker(t, ctx, s, item.ID, todoBlockerKindPRMerged, pr, "")
 	observe("merged", first.CreatedAt.Add(-time.Microsecond), 0)
 	observe("closed", first.CreatedAt.Add(time.Microsecond), 0)
 	observe("merged", first.CreatedAt.Add(2*time.Microsecond), 1)

@@ -5,8 +5,6 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"strings"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // A manager other than the built-in one keeps its assistant and health directories of its own on a computer
@@ -41,20 +39,6 @@ func TestAManagersOwnDirectories(t *testing.T) {
 		d.DataDir = "/data"
 		if got := s.spaceCwd(context.Background(), d, SpaceHealth); got != "/data/"+c.health[len(".persona/"):] {
 			t.Fatalf("%q: health directory under a data directory %q", c.id, got)
-		}
-	}
-	builtin := fleetMachine{ID: "server", Home: "/home/me", manager: ""}
-	other := fleetMachine{ID: "server", Home: "/home/me", manager: "m-0b0b0b"}
-	for cwd, want := range map[string][2]bool{
-		"/home/me/.persona/assistant":          {true, false},
-		"/home/me/.persona/health":             {true, false},
-		"/home/me/.persona/assistant-m-0b0b0b": {false, true},
-		"/home/me/.persona/health-m-0b0b0b":    {false, true},
-		"/home/me/code/app":                    {false, false},
-	} {
-		sess := proto.Session{SessionID: "s", Cwd: cwd}
-		if got := [2]bool{builtin.isAssistant(sess), other.isAssistant(sess)}; got != want {
-			t.Errorf("%s: the built-in's %v, m-0b0b0b's %v, want %v", cwd, got[0], got[1], want)
 		}
 	}
 }

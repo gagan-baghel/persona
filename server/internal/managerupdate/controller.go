@@ -53,6 +53,9 @@ func Main(ctx context.Context, build update.Build, args []string, out io.Writer)
 	if len(args) == 0 {
 		return errors.New("usage: personad manager update check|start|status|run|confirm|rollback|inventory --plan PATH")
 	}
+	if len(args) == 3 && args[0] == "check-chain" && args[1] == "--dir" && filepath.IsAbs(args[2]) {
+		return checkManagerChain(ctx, args[2], out)
+	}
 	action := args[0]
 	switch action {
 	case "check", "start", "status", "run", "confirm", "rollback", "inventory":
@@ -141,6 +144,9 @@ func (c *Controller) Check(ctx context.Context, p Plan) error {
 	if c.UID != p.UID {
 		return errors.New("updater UID differs from manager owner")
 	}
+	if err := admitManagerUpdate(p.Dir); err != nil {
+		return err
+	}
 	for _, path := range []string{p.Dir, p.Binary, p.PlistPath, c.Exe, filepath.Join(p.Dir, "manager.json")} {
 		if e := canonical(path); e != nil {
 			return e
@@ -188,22 +194,11 @@ func (c *Controller) Check(ctx context.Context, p Plan) error {
 	return c.checkUnit(ctx, p, true)
 }
 func (c *Controller) checkUnit(ctx context.Context, p Plan, live bool) error {
-	b, e := c.Command(ctx, "/usr/bin/plutil", "-convert", "json", "-o", "-", p.PlistPath)
-	if e != nil {
-		return fmt.Errorf("read original plist: %w", e)
-	}
-	var unit struct {
-		Label            string
-		ProgramArguments []string
-	}
-	if e = json.Unmarshal(b, &unit); e != nil {
-		return e
+	if err := c.checkPlist(ctx, p); err != nil {
+		return err
 	}
 	want := []string{p.Binary, "manager", "run", "--dir", p.Dir}
-	if unit.Label != p.Unit || strings.Join(unit.ProgramArguments, "\x00") != strings.Join(want, "\x00") {
-		return errors.New("original unit arguments differ from the explicit manager target")
-	}
-	b, e = c.Command(ctx, "/bin/launchctl", "print", c.service(p))
+	b, e := c.Command(ctx, "/bin/launchctl", "print", c.service(p))
 	if e != nil {
 		return fmt.Errorf("original manager is not loaded: %w", e)
 	}
@@ -219,6 +214,25 @@ func (c *Controller) checkUnit(ctx context.Context, p Plan, live bool) error {
 		return errors.New("original manager has no running PID")
 	}
 	return c.checkProcess(ctx, p, pid)
+}
+
+func (c *Controller) checkPlist(ctx context.Context, p Plan) error {
+	b, e := c.Command(ctx, "/usr/bin/plutil", "-convert", "json", "-o", "-", p.PlistPath)
+	if e != nil {
+		return fmt.Errorf("read original plist: %w", e)
+	}
+	var unit struct {
+		Label            string
+		ProgramArguments []string
+	}
+	if e = json.Unmarshal(b, &unit); e != nil {
+		return e
+	}
+	want := []string{p.Binary, "manager", "run", "--dir", p.Dir}
+	if unit.Label != p.Unit || strings.Join(unit.ProgramArguments, "\x00") != strings.Join(want, "\x00") {
+		return errors.New("original unit arguments differ from the explicit manager target")
+	}
+	return nil
 }
 func launchFields(s string) map[string]string {
 	m := map[string]string{}

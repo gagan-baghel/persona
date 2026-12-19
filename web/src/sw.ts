@@ -2,12 +2,13 @@
 // registered by lib/pwa.ts. It makes the installed app start fast and still open when the hub can't be reached: the
 // shell (index.html) comes from the hub when it answers in time, else from the cache (but anything a layer in front of
 // the hub answers with, a redirect, 0/401/403/407/511, reaches the browser; a sign-in page is never cached); hashed assets from the cache.
+// A persona.keep-shell message fetches and caches the current shell with its first-screen assets.
 // The API is never touched (lib/sw-routes.ts). It also shows what the hub pushes while no page is open (Web Push, #7459,
 // lib/sw-push.ts).
 import { clickNotification, type ClickClients } from "./lib/sw-click";
 import { pushedNotification } from "./lib/sw-push";
 import { ASSET_CACHE, ASSET_LIMIT, assetsIn, SHELL_CACHE, SHELL_TIMEOUT_MS, strategy } from "./lib/sw-routes";
-import { isShell, shellResponse } from "./lib/sw-shell";
+import { dropShellIfMissingAsset, isCacheableAsset, isShell, keepCompleteShell, onKeepShellMessage, shellKeeper, shellResponse, trimAssetCache, verifiedCachedShell } from "./lib/sw-shell";
 
 // The tsconfig has the DOM's types, not the worker's: the few this file uses.
 interface ExtendableEvent extends Event {
@@ -33,30 +34,35 @@ const worker = self as unknown as {
   addEventListener(type: "install" | "activate", f: (e: ExtendableEvent) => void): void;
   addEventListener(type: "notificationclick", f: (e: NotificationEvent) => void): void;
   addEventListener(type: "fetch", f: (e: FetchEvent) => void): void;
+  addEventListener(type: "message", f: (e: MessageEvent<unknown> & ExtendableEvent) => void): void;
   addEventListener(type: "push", f: (e: PushEvent) => void): void;
 };
 
-// Keeps a fresh shell and the assets it loads up front.
+// Keeps a fresh shell only after all startup assets it references are cached in ASSET_CACHE.
 async function keepShell(res: Response) {
-  const html = await res.clone().text();
-  // A 200 page that loads none of the app's files is a sign-in page of a layer in front of the hub, not the shell.
-  if (assetsIn(html).length === 0) return;
-  await (await caches.open(SHELL_CACHE)).put("/", res);
-  const assets = await caches.open(ASSET_CACHE);
-  await Promise.all(
-    assetsIn(html).map(async (u) => {
-      if (await assets.match(u)) return;
-      const r = await fetch(u);
-      if (r.ok) await assets.put(u, r);
-    }),
-  );
-  await trim(assets);
+  const [shells, assets] = await Promise.all([caches.open(SHELL_CACHE), caches.open(ASSET_CACHE)]);
+  return keepCompleteShell(res, shells, assets, (u) => fetch(u), ASSET_LIMIT, assetsIn);
 }
 
-// Oldest first: Cache.keys() is in insertion order.
+// Give the hub the same response budget as a navigation so a stalled fetch cannot block later messages.
+const keepNow = shellKeeper(
+  () => fetch("/", { cache: "no-cache", signal: AbortSignal.timeout(SHELL_TIMEOUT_MS) }),
+  keepShell,
+);
+worker.addEventListener("message", (e) => onKeepShellMessage(e, keepNow));
+
+// Oldest first: Cache.keys() is in insertion order; never evict assets required by the kept shell.
 async function trim(cache: Cache) {
   const keys = await cache.keys();
-  await Promise.all(keys.slice(0, Math.max(0, keys.length - ASSET_LIMIT)).map((k) => cache.delete(k)));
+  if (keys.length <= ASSET_LIMIT) return;
+  let keep: Set<string> | undefined;
+  try {
+    const saved = await (await caches.open(SHELL_CACHE)).match("/", { ignoreVary: true });
+    if (saved) keep = new Set(assetsIn(await saved.clone().text()));
+  } catch {
+    // trim without protection if shell cache cannot be read
+  }
+  await trimAssetCache(cache, ASSET_LIMIT, keep);
 }
 
 worker.addEventListener("install", (e) => {
@@ -87,6 +93,9 @@ worker.addEventListener("fetch", (e) => {
       return e.respondWith(asset(req));
     case "static":
       return e.respondWith(fresh(req));
+    // Pass-through requests, including recovery navigations, keep the browser's normal network and redirect handling.
+    case "pass":
+      return;
   }
 });
 
@@ -99,11 +108,26 @@ async function dropBuiltInCaches() {
 // When Cookie Store API is available and a custom web_shell cookie is active, skip the cached built-in shell fallback so
 // a slow first bundle RPC cannot lose the race to a stale cached built-in page.
 async function hasActiveCustomShellCookie(): Promise<boolean> {
-  const store = (worker as unknown as { cookieStore?: { get: (name: string) => Promise<{ value?: string } | null> } }).cookieStore;
-  if (!store?.get) return false;
+  const store = (worker as unknown as {
+    cookieStore?: {
+      get?: (name: string) => Promise<{ value?: string } | null>;
+      getAll?: (name: string) => Promise<Array<{ value?: string }>>;
+    };
+  }).cookieStore;
+  const name = worker.location.protocol === "https:" ? "__Host-persona_web_shell" : "persona_web_shell";
   try {
-    const c = await store.get("persona_web_shell");
-    const raw = c?.value ? decodeURIComponent(c.value).trim() : "";
+    let value = "";
+    if (store?.getAll) {
+      const all = await store.getAll(name);
+      if (all.length !== 1) return false;
+      value = all[0]?.value ?? "";
+    } else if (store?.get) {
+      const c = await store.get(name);
+      value = c?.value ?? "";
+    } else {
+      return false;
+    }
+    const raw = value ? decodeURIComponent(value).trim() : "";
     return Boolean(raw) && raw !== "builtin" && raw !== "default" && raw.includes("/");
   } catch {
     return false;
@@ -112,11 +136,15 @@ async function hasActiveCustomShellCookie(): Promise<boolean> {
 
 // The hub's shell when it answers within SHELL_TIMEOUT_MS (and it's kept for next time); the cached one when it's slow,
 // unreachable or fails; a redirect or 401/403 (an expired sign-in) goes to the browser so it follows it
-// (lib/sw-shell.ts). Without a cached shell, whatever the hub does.
+// (lib/sw-shell.ts). Without a verified bootable cached shell, whatever the hub does.
 function shell(e: FetchEvent): Promise<Response> {
   return shellResponse({
     fetch: () => fetch(e.request),
-    cached: async () => ((await hasActiveCustomShellCookie()) ? undefined : caches.match("/", { cacheName: SHELL_CACHE })),
+    cached: async () => {
+      if (await hasActiveCustomShellCookie()) return undefined;
+      const [shells, assets] = await Promise.all([caches.open(SHELL_CACHE), caches.open(ASSET_CACHE)]);
+      return verifiedCachedShell(shells, assets, assetsIn);
+    },
     keep: keepShell,
     onCustomShell: () => dropBuiltInCaches(),
     waitUntil: (p) => e.waitUntil(p),
@@ -124,20 +152,18 @@ function shell(e: FetchEvent): Promise<Response> {
   });
 }
 
-// A file worth keeping: a real, unredirected answer that is not a page or a custom web_shell asset.
-function cacheable(r: Response): boolean {
-  return r.ok && !r.redirected && !r.headers.has("X-Persona-Web-Shell") && !(r.headers.get("Content-Type") ?? "").startsWith("text/html");
-}
-
 async function asset(req: Request): Promise<Response> {
   const cache = await caches.open(ASSET_CACHE);
   // A hashed file is the same whoever asks: keepShell kept it with a plain fetch, the page asks for its module script
-  // with an Origin, and a server answering `Vary: Origin` (vite preview, a CORS proxy) would make that a miss.
+  // with an Origin, and a server answering `Vary: Origin` or `Vary: Cookie` would make that a miss.
   // Never serve cached /assets/ when a custom web_shell response arrives.
   const hit = await cache.match(req, { ignoreVary: true });
   if (hit) return hit;
   const r = await fetch(req);
-  if (cacheable(r)) await cache.put(req, r.clone()).then(() => trim(cache)).catch(() => {});
+  if (isCacheableAsset(r)) await cache.put(req, r.clone()).then(() => trim(cache)).catch(() => {});
+  else if (r.status === 404) {
+    await caches.open(SHELL_CACHE).then((shells) => dropShellIfMissingAsset(shells, new URL(req.url).pathname, assetsIn)).catch(() => {});
+  }
   return r;
 }
 
@@ -146,10 +172,10 @@ async function fresh(req: Request): Promise<Response> {
   const cache = await caches.open(SHELL_CACHE);
   try {
     const r = await fetch(req);
-    if (cacheable(r)) await cache.put(req, r.clone()).catch(() => {});
+    if (isCacheableAsset(r)) await cache.put(req, r.clone()).catch(() => {});
     return r;
   } catch {
-    return (await cache.match(req)) ?? Response.error();
+    return (await cache.match(req, { ignoreVary: true })) ?? Response.error();
   }
 }
 

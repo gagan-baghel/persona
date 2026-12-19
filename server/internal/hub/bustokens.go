@@ -2,103 +2,143 @@ package hub
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
-// The bus's identities and their tokens (bus.go, migration 0311): one token per service, only its sha256 kept. Every
-// identity is a manager (the assistant) for now; the stored role leaves room for others. Tokens start with jb_, so they
-// are never mistaken for a device token (jd_), and neither opens what the other does.
-
+// Bus token identifiers are distinct from device credentials. The creation and revocation handlers live in bus.go.
 const busTokenPrefix = "jb_"
 
 var busManagerID = lazyre.New(`^[a-z][a-z0-9-]{0,31}$`)
 
-// busStore keeps the identities (internal/db/bus.go on Postgres). Optional like peerStore: a hub whose store lacks
-// it accepts no bus connections.
-type busStore interface {
-	SaveBusIdentity(ctx context.Context, b db.BusIdentity, tokenHash string) error
-	BusIdentityByHash(ctx context.Context, hash string) (*db.BusIdentity, error)
-	BusIdentities(ctx context.Context) ([]db.BusIdentity, error)
-	DeleteBusIdentity(ctx context.Context, id string) (bool, error)
+const peerTokenPath = "/api/v1/admin/cli/bus-token"
+
+type peerTokenRequest struct {
+	Role string `json:"role"`
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
 }
 
-var _ busStore = (*db.DB)(nil)
-
-func (h *Hub) busStore() busStore {
-	if h.bus.idents != nil {
-		return h.bus.idents
-	}
-	s, _ := h.store.(busStore)
-	return s
+type peerTokenResult struct {
+	Token string `json:"token"`
 }
 
-// createBusToken makes the token of manager id and returns it; it is shown once and never stored. An identity that
-// had a token gets a new one: the old one stops working and a connection that came with it is hung up; its name stays
-// (name is the new one's).
-func (h *Hub) createBusToken(ctx context.Context, id, name string) (string, error) {
-	s := h.busStore()
-	if s == nil {
-		return "", errors.New("no database")
+type busTokenRotator interface {
+	RotateBusIdentity(context.Context, db.BusIdentity, string) (bool, error)
+}
+
+var errPeerRoleConflict = errors.New("bus identity already has a different role")
+
+// ValidPeerTokenID reports whether the ID can be used for a component or carrier token.
+func ValidPeerTokenID(id string) bool {
+	return id != assistantwire.AssistantID && busManagerID.MatchString(id)
+}
+
+// PeerToken issues or rotates the credential for a component or carrier from the local Hub configuration.
+func PeerToken(ctx context.Context, role, id, name string, out io.Writer) error {
+	cfg, err := runningHubConfig()
+	if err != nil {
+		return err
 	}
-	if !busManagerID.MatchString(id) {
-		return "", fmt.Errorf("bad manager id %q", id)
+	req := peerTokenRequest{Role: role, ID: id, Name: name}
+	if err := req.validate(cfg); err != nil {
+		return err
 	}
-	tok := busTokenPrefix + randomHex(24)
-	name = clip(strings.TrimSpace(name), 80)
-	if ms, ok := s.(managerStore); ok {
-		// The name the user gave it stays (the hub makes the assistant a new token every start: managers.go).
-		if b, err := ms.BusIdentityByID(ctx, id); err == nil && b != nil && b.Name != "" {
-			name = b.Name
+	var res peerTokenResult
+	err = cfg.adminCall(ctx, http.MethodPost, peerTokenPath, req, &res)
+	if errors.Is(err, errHubNotRunning) {
+		res.Token, err = issueOfflinePeerToken(ctx, cfg, req)
+	}
+	if err != nil {
+		return err
+	}
+	if res.Token == "" {
+		return errors.New("hub returned an empty bus token")
+	}
+	_, err = fmt.Fprintln(out, res.Token)
+	return err
+}
+
+func (req peerTokenRequest) validate(cfg *Config) error {
+	if !ValidPeerTokenID(req.ID) || req.Role != bus.RoleComponent && req.Role != bus.RoleManager {
+		return errors.New("invalid peer bus identity")
+	}
+	if req.Role == bus.RoleComponent {
+		if field := cfg.fixedManagerRole(req.ID); field != "" {
+			return fmt.Errorf("%s %q requires a manager identity", field, req.ID)
 		}
 	}
-	ident := db.BusIdentity{ID: id, Role: bus.RoleManager, Name: name}
-	if err := s.SaveBusIdentity(ctx, ident, hashToken(tok)); err != nil {
+	return nil
+}
+
+func issueOfflinePeerToken(ctx context.Context, cfg *Config, req peerTokenRequest) (string, error) {
+	if cfg.DatabaseURL == "" {
+		return "", errors.New("hub.json has no database_url")
+	}
+	database, err := db.Open(ctx, cfg.DatabaseURL, db.HubSet)
+	if err != nil {
 		return "", err
 	}
-	h.ownersChanged() // the roster kept (ownership.go) has it now
-	h.busHangUp(id, bus.CloseRevoked, "its token was replaced")
-	return tok, nil
+	defer database.Close()
+	return rotatePeerToken(ctx, database, req)
 }
 
-// revokeBusToken removes identity id and hangs up its connections. False: there was none.
-func (h *Hub) revokeBusToken(ctx context.Context, id string) (bool, error) {
-	s := h.busStore()
-	if s == nil {
-		return false, errors.New("no database")
-	}
-	ok, err := s.DeleteBusIdentity(ctx, id)
+func rotatePeerToken(ctx context.Context, store busTokenRotator, req peerTokenRequest) (string, error) {
+	token := busTokenPrefix + randomHex(24)
+	ok, err := store.RotateBusIdentity(ctx, db.BusIdentity{
+		ID: req.ID, Role: req.Role, Name: clip(strings.TrimSpace(req.Name), 80),
+	}, hashToken(token))
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	h.ownersChanged()      // the roster kept (ownership.go) no longer has it
-	h.extRoster.forget(id) // not in the roster any more, from now on (extensions_proof.go)
-	h.busHangUp(id, bus.CloseRevoked, "its token was revoked")
-	return ok, nil
+	if !ok {
+		return "", fmt.Errorf("%w: %s", errPeerRoleConflict, req.ID)
+	}
+	return token, nil
 }
 
-// busIdentity is the identity bus token tok names, if any. Looked up afresh every time: a service dials rarely, and
-// a revoked token stops at once. err is the store failing (no database, or it did not answer): then nobody can say
-// whether the token is good, and the caller must not answer as if it were not.
-func (h *Hub) busIdentity(ctx context.Context, tok string) (db.BusIdentity, bool, error) {
-	if !strings.HasPrefix(tok, busTokenPrefix) {
-		return db.BusIdentity{}, false, nil
-	}
-	s := h.busStore()
-	if s == nil {
-		return db.BusIdentity{}, false, errors.New("no database")
-	}
-	b, err := s.BusIdentityByHash(ctx, hashToken(tok))
-	if err != nil {
-		return db.BusIdentity{}, false, err
-	}
-	if b == nil {
-		return db.BusIdentity{}, false, nil
-	}
-	return *b, true, nil
+func (h *Hub) peerTokenRoutes(open *http.ServeMux) {
+	open.HandleFunc("POST /api/v1/admin/cli/bus-token", func(w http.ResponseWriter, r *http.Request) {
+		token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if h.sourceOf(r) != sourceLoopback || !remoteIP(r).IsLoopback() ||
+			!bearer || token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(h.cfg.Token)) != 1 {
+			apierr.WriteCode(w, http.StatusForbidden, "forbidden", errors.New("bus token rotation needs the master token over loopback"))
+			return
+		}
+		var req peerTokenRequest
+		if !readAdminJSON(w, r, &req) {
+			return
+		}
+		if err := req.validate(h.cfg); err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
+		store, ok := h.busStore().(busTokenRotator)
+		if !ok {
+			apierr.Write(w, http.StatusServiceUnavailable, errors.New("bus token store is unavailable"))
+			return
+		}
+		token, err := rotatePeerToken(r.Context(), store, req)
+		if errors.Is(err, errPeerRoleConflict) {
+			apierr.Write(w, http.StatusConflict, err)
+			return
+		}
+		if err != nil {
+			apierr.Write(w, http.StatusInternalServerError, err)
+			return
+		}
+		h.ownersChanged()
+		h.busHangUp(req.ID, bus.CloseRevoked, "its token was replaced")
+		writeJSON(w, peerTokenResult{Token: token})
+	})
 }

@@ -1,5 +1,5 @@
 {
-  "timeout": "hub 在 {seconds} 秒内未响应",
+  "timeout": "Persona 服务器在 {seconds} 秒内未响应",
   "ok": "已同步",
   "offline": "离线",
   "timed_out": "超时",

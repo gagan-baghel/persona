@@ -61,6 +61,31 @@ private nonisolated struct ExtensionGraphSavedDocument: Codable, Sendable {
     var pages: [String: ExtensionGraphSavedState] = [:]
 }
 
+nonisolated struct ExtensionGraphWalkthrough: Equatable {
+    static let maximumSteps = 20
+
+    let index: Int?
+    let count: Int
+    let step: ExtensionGraphStep?
+    let nodes: Set<String>
+    let edges: Set<ExtensionGraphStepEdge>
+    let focusNodes: Set<String>
+
+    init?(_ steps: [ExtensionGraphStep]?, at index: Int?) {
+        guard let steps, !steps.isEmpty else { return nil }
+        let limit = min(steps.count, Self.maximumSteps)
+        count = limit
+        self.index = index.map { max(0, min($0, limit - 1)) }
+        step = self.index.map { steps[$0] }
+        nodes = Set(step?.nodes ?? [])
+        edges = Set(step?.edges ?? [])
+        focusNodes = nodes.union(edges.flatMap { [$0.from, $0.to] })
+    }
+
+    var hasPrevious: Bool { (index ?? 0) > 0 }
+    var hasNext: Bool { (index ?? -1) + 1 < count }
+}
+
 /// One bounded, actor-serialized state-cache document for every graph. Reads and writes are off the main actor.
 private actor ExtensionGraphDiskStore {
     static let shared = ExtensionGraphDiskStore()
@@ -107,22 +132,31 @@ private actor ExtensionGraphDiskStore {
     private(set) var touched = false
     private(set) var needsFit = true
     private(set) var layoutVersion = 0
+    private(set) var walkthrough: ExtensionGraphWalkthrough?
+    private var requiredOpen: Set<String>
 
     @ObservationIgnored let componentKey: String
     @ObservationIgnored let namespace: String
     @ObservationIgnored let persistenceKey: String
     @ObservationIgnored private let keeps: Bool
     @ObservationIgnored private let onSave: ((ExtensionGraphSavedState) -> Void)?
+    @ObservationIgnored private var requestedGraph: ExtensionGraphComponent
+    @ObservationIgnored private var requestedStep: Int? = 0
     @ObservationIgnored private var foldChoices: [String: Bool]
     @ObservationIgnored private var restored: Bool
+    @ObservationIgnored private var restoreTask: Task<ExtensionGraphSavedState?, Never>?
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var wheelSaveTask: Task<Void, Never>?
 
     /// `keeps: false` is the in-memory store used by tests and share pictures. `restored` injects their starting state.
-    init(graph: ExtensionGraphComponent, namespace: String = "", restored: ExtensionGraphSavedState? = nil,
+    init(graph input: ExtensionGraphComponent, namespace: String = "", restored: ExtensionGraphSavedState? = nil,
          keeps: Bool = true, onSave: ((ExtensionGraphSavedState) -> Void)? = nil) {
+        let graph = ExtensionGraphLayouter.drawableGraph(input)
+        let walkthrough = ExtensionGraphWalkthrough(graph.steps, at: 0)
+        let requiredOpen = Self.ancestors(of: walkthrough, in: graph)
         self.graph = graph
+        requestedGraph = graph
         nodesByID = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
         parentTitles = Self.parentTitles(graph)
         componentKey = graph.key ?? ""
@@ -132,7 +166,9 @@ private actor ExtensionGraphDiskStore {
         self.onSave = onSave
         foldChoices = restored?.folds ?? [:]
         self.restored = restored != nil || !keeps || graph.key?.isEmpty != false
-        folded = Self.folds(for: graph, choices: foldChoices)
+        self.requiredOpen = requiredOpen
+        folded = Self.folds(for: graph, choices: foldChoices).subtracting(requiredOpen)
+        self.walkthrough = walkthrough
         if let restored {
             transform = restored.transform
             touched = restored.touched
@@ -151,31 +187,38 @@ private actor ExtensionGraphDiskStore {
     /// ImageRenderer is synchronous and never runs `.task`: prepare one still scene per render pass, with no disk state.
     static func picture(_ graph: ExtensionGraphComponent) -> ExtensionGraphModel {
         let model = ExtensionGraphModel(graph: graph, keeps: false)
-        model.layout = ExtensionGraphLayouter.layout(graph)
+        model.layout = ExtensionGraphLayouter.layout(model.graph, folded: model.folded)
         return model
     }
 
     /// Recomputes only when the node arrangement, edges, direction or effective folds change. A state-only redraw
     /// reuses the prepared scene. A superseded computation never replaces a newer fold or view.
-    func reload(_ next: ExtensionGraphComponent) async {
+    func reload(_ input: ExtensionGraphComponent) async {
+        requestedGraph = ExtensionGraphLayouter.drawableGraph(input)
+        await updateLayout()
+    }
+
+    private func updateLayout() async {
         revision += 1
         let revision = revision
-        if !restored {
-            restored = true
-            if keeps, !persistenceKey.isEmpty, let saved = await ExtensionGraphDiskStore.shared.state(persistenceKey) {
-                apply(saved)
-            }
-        }
-        let nextFolded = Self.folds(for: next, choices: foldChoices)
+        await restoreIfNeeded()
+        guard revision == self.revision else { return }
+        let next = requestedGraph
+        let nextWalkthrough = ExtensionGraphWalkthrough(next.steps, at: requestedStep)
+        let nextRequiredOpen = Self.ancestors(of: nextWalkthrough, in: next)
+        let nextFolded = Self.folds(for: next, choices: foldChoices).subtracting(nextRequiredOpen)
         let arrangementChanged = layout == nil || folded != nextFolded || !Self.sameArrangement(graph, next)
         let openingChanged = arrangementChanged || graph.selected != next.selected
-        folded = nextFolded
         var arranged = layout
         if arrangementChanged {
             arranged = await Self.arrange(next, folded: nextFolded)
         }
         guard revision == self.revision else { return }
         graph = next
+        if let nextWalkthrough { requestedStep = nextWalkthrough.index }
+        if walkthrough != nextWalkthrough { walkthrough = nextWalkthrough }
+        if requiredOpen != nextRequiredOpen { requiredOpen = nextRequiredOpen }
+        if folded != nextFolded { folded = nextFolded }
         nodesByID = Dictionary(uniqueKeysWithValues: next.nodes.map { ($0.id, $0) })
         parentTitles = Self.parentTitles(next)
         if let arranged {
@@ -185,6 +228,40 @@ private actor ExtensionGraphDiskStore {
                 if !touched { needsFit = true }
             }
         }
+    }
+
+    func previousStep() async {
+        guard let requestedStep, requestedStep > 0 else { return }
+        self.requestedStep = requestedStep - 1
+        await updateLayout()
+    }
+
+    func nextStep() async {
+        let next = (requestedStep ?? -1) + 1
+        let count = min(requestedGraph.steps?.count ?? 0, ExtensionGraphWalkthrough.maximumSteps)
+        guard next < count else { return }
+        requestedStep = next
+        await updateLayout()
+    }
+
+    func resetSteps() async {
+        guard requestedStep != nil else { return }
+        requestedStep = nil
+        await updateLayout()
+    }
+
+    /// Paths needed by a step stay open until the person moves on or resets. The user's fold choices are separate.
+    private static func ancestors(of walkthrough: ExtensionGraphWalkthrough?, in graph: ExtensionGraphComponent) -> Set<String> {
+        guard let walkthrough, !walkthrough.focusNodes.isEmpty else { return [] }
+        let parents = Dictionary(grouping: graph.edges ?? [], by: \.to)
+        var open: Set<String> = []
+        var pending = Array(walkthrough.focusNodes)
+        while let node = pending.popLast() {
+            for edge in parents[node] ?? [] where open.insert(edge.from).inserted {
+                pending.append(edge.from)
+            }
+        }
+        return open
     }
 
     private static func folds(for graph: ExtensionGraphComponent, choices: [String: Bool]) -> Set<String> {
@@ -219,12 +296,16 @@ private actor ExtensionGraphDiskStore {
         ExtensionGraphLayouter.layout(graph, folded: folded)
     }
 
+    func canFold(_ id: String) -> Bool {
+        layout?.folds[id] != nil && !requiredOpen.contains(id)
+    }
+
     func toggleFold(_ id: String) async {
-        guard layout?.folds[id] != nil else { return }
+        guard canFold(id) else { return }
         let next = !folded.contains(id)
         foldChoices[id] = next
         persist()
-        await reload(graph)
+        await updateLayout()
     }
 
     func updateTransform(_ next: ExtensionGraphTransform, persist: Bool = false) {
@@ -271,12 +352,20 @@ private actor ExtensionGraphDiskStore {
         if !touched { needsFit = true }
     }
 
-    private func apply(_ saved: ExtensionGraphSavedState) {
-        foldChoices = saved.folds
-        folded = Self.folds(for: graph, choices: foldChoices)
-        transform = saved.transform
-        touched = saved.touched
-        needsFit = !saved.touched
+    private func restoreIfNeeded() async {
+        guard !restored else { return }
+        let task = restoreTask ?? Task { await ExtensionGraphDiskStore.shared.state(persistenceKey) }
+        restoreTask = task
+        let saved = await task.value
+        guard !restored else { return }
+        restored = true
+        restoreTask = nil
+        if let saved {
+            foldChoices = saved.folds
+            transform = saved.transform
+            touched = saved.touched
+            needsFit = !saved.touched
+        }
     }
 
     private func persist() {

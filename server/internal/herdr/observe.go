@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 )
@@ -49,7 +51,9 @@ type Frame struct {
 // slot and never resizes the pane; cols × rows must be the pane's own size (TermSize; PaneSize only while a client is
 // attached): a smaller grid is the top left of the screen cut out, not the screen laid out again.
 func (c *Client) Observe(ctx context.Context, pane string, cols, rows int, fn func(Frame)) error {
-	cmd := exec.CommandContext(ctx, c.Bin, "terminal", "session", "observe", pane, "--cols", fmt.Sprint(cols), "--rows", fmt.Sprint(rows))
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, c.Bin, "terminal", "session", "observe", pane, "--cols", fmt.Sprint(cols), "--rows", fmt.Sprint(rows))
 	cmd.Env = c.env()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -62,9 +66,14 @@ func (c *Client) Observe(ctx context.Context, pane string, cols, rows int, fn fu
 	}
 	r := bufio.NewReaderSize(stdout, 256<<10)
 	frames := 0
+	var readErr error
 	for {
 		line, err := readLine(r, maxLine)
 		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				readErr = err
+				cancel()
+			}
 			break
 		}
 		var f struct {
@@ -80,6 +89,9 @@ func (c *Client) Observe(ctx context.Context, pane string, cols, rows int, fn fu
 	err = cmd.Wait()
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if readErr != nil {
+		return fmt.Errorf("herdr terminal session observe: %w", readErr)
 	}
 	msg := strings.TrimSpace(stderr.String())
 	if frames == 0 && msg != "" {

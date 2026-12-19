@@ -20,6 +20,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import persona.core.contracts.api.NavigationSyncStatus
@@ -28,6 +31,7 @@ import persona.core.contracts.api.SidebarPageGroup
 import persona.core.contracts.api.SIDEBAR_GROUPS_MAX
 import persona.core.contracts.api.SIDEBAR_GROUP_TITLE_MAX
 import persona.core.contracts.api.SidebarPrefs
+import persona.core.contracts.api.canOmitSidebarPage
 import persona.core.designsystem.FeedbackAction
 import persona.core.designsystem.FeedbackNotice
 import persona.core.designsystem.GroupPosition
@@ -39,7 +43,6 @@ import persona.core.designsystem.JButtonSize
 import persona.core.designsystem.JDialog
 import persona.core.designsystem.JEmptyState
 import persona.core.designsystem.JGroupItem
-import persona.core.designsystem.JIcon
 import persona.core.designsystem.JIconButton
 import persona.core.designsystem.JListPage
 import persona.core.designsystem.JNotice
@@ -118,13 +121,15 @@ internal fun SidebarPagesSettingsPage(
     val listed = remember(orderedPages, prefs) { inSidebarList(orderedPages, prefs, { it.key }, { it.group }) }
     val groups = remember(allPages, prefs) { sidebarPageGroups(allPages, prefs) { it.group } }
     val groupIds = remember(groups) { groups.map { it.id } }
-    val arranged = remember(allPages, prefs, orderedKeys) {
+    val visibility = rememberSidebarVisibility(store, state, allPages, toast)
+    val arranged = remember(allPages, prefs, orderedKeys, state.sidebarOmitted) {
         // Show every page (visible or under More) inside its assigned group in user order, matching Web.
         arrangeSidebarSections(
             pages = allPages,
             prefs = prefs.copy(hidden = emptyList(), shown = orderedKeys),
             keyOf = { it.key },
             groupOf = { it.group },
+            sidebarOmitted = visibility.hidden.map { it.key },
         )
     }
 
@@ -183,6 +188,10 @@ internal fun SidebarPagesSettingsPage(
                 }
             }
 
+            hiddenSidebarEntries(visibility)
+            if (visibility.editable) item("sidebar-visibility-hint") {
+                SettingsCaption(stringResource(R.string.settings_sidebar_visibility_hint), Modifier.padding(top = Tokens.Space.m))
+            }
             arranged.sections.forEachIndexed { sectionIndex, section ->
                 val group = groups.getOrElse(sectionIndex) { SidebarPageGroup(section.id, section.title) }
                 val groupTitle = groupLabel(group)
@@ -232,6 +241,7 @@ internal fun SidebarPagesSettingsPage(
                             JGroupItem(GroupPosition.of(pageIndex, section.pages.size)) {
                                 SidebarOrganizerPageRow(
                                     page = page,
+                                    visibility = visibility,
                                     shownInList = page.key in listed,
                                     readOnly = readOnly,
                                     canMoveUp = pageIndex > 0,
@@ -375,6 +385,7 @@ private fun SidebarOrganizerGroupHeader(
 @Composable
 private fun SidebarOrganizerPageRow(
     page: SidebarOrganizerPage,
+    visibility: SidebarVisibility,
     shownInList: Boolean,
     readOnly: Boolean,
     canMoveUp: Boolean,
@@ -391,51 +402,40 @@ private fun SidebarOrganizerPageRow(
     )
     JRow(
         title = page.label,
+        titleLines = Int.MAX_VALUE,
         subtitle = statusText,
-        leading = { JIcon(page.icon, null) },
+        leadingIcon = page.icon,
         chevron = false,
         modifier = Modifier.testTag("sidebar-organizer-row-${page.key}"),
         trailing = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
-            ) {
-                if (canAssignGroup && !readOnly) {
-                    JIconButton(
-                        icon = PersonaIcons.folder,
-                        contentDescription = stringResource(R.string.settings_sidebar_pages_page_group, page.label),
-                        onClick = onPickGroup,
-                        raised = false,
-                        modifier = Modifier.testTag("sidebar-organizer-group-${page.key}"),
-                    )
-                }
-                if (!readOnly) {
-                    JIconButton(
-                        icon = PersonaIcons.queueUp,
-                        contentDescription = stringResource(R.string.settings_sidebar_pages_move_up, page.label),
-                        onClick = onMoveUp,
-                        enabled = canMoveUp,
-                        raised = false,
-                        modifier = Modifier.testTag("sidebar-organizer-up-${page.key}"),
-                    )
-                    JIconButton(
-                        icon = PersonaIcons.down,
-                        contentDescription = stringResource(R.string.settings_sidebar_pages_move_down, page.label),
-                        onClick = onMoveDown,
-                        enabled = canMoveDown,
-                        raised = false,
-                        modifier = Modifier.testTag("sidebar-organizer-down-${page.key}"),
-                    )
-                }
-                JSwitch(
-                    checked = shownInList,
-                    onCheckedChange = onToggleShown,
-                    enabled = !readOnly,
-                    modifier = Modifier.testTag("sidebar-organizer-toggle-${page.key}"),
-                )
-            }
+            val label = stringResource(R.string.settings_sidebar_list_page, page.label)
+            JSwitch(
+                checked = shownInList,
+                onCheckedChange = onToggleShown,
+                enabled = !readOnly,
+                modifier = Modifier.testTag("sidebar-organizer-toggle-${page.key}").semantics {
+                    contentDescription = label
+                    stateDescription = statusText
+                },
+            )
         },
     )
+    if (readOnly) return
+    Row(Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.s), verticalAlignment = Alignment.CenterVertically) {
+        JIconButton(PersonaIcons.queueUp, stringResource(R.string.settings_sidebar_pages_move_up, page.label),
+            onMoveUp, Modifier.testTag("sidebar-organizer-up-${page.key}"), enabled = canMoveUp, raised = false)
+        JIconButton(PersonaIcons.down, stringResource(R.string.settings_sidebar_pages_move_down, page.label),
+            onMoveDown, Modifier.testTag("sidebar-organizer-down-${page.key}"), enabled = canMoveDown, raised = false)
+        if (canAssignGroup) {
+            JIconButton(PersonaIcons.folder, stringResource(R.string.settings_sidebar_pages_page_group, page.label),
+                onPickGroup, Modifier.testTag("sidebar-organizer-group-${page.key}"), raised = false)
+        }
+        if (visibility.editable && canOmitSidebarPage(page.key)) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                SidebarVisibilityButton(page, visibility, omitted = true)
+            }
+        }
+    }
 }
 
 @Composable

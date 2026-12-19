@@ -17,7 +17,7 @@ export function NotebookView({ nb }: { nb: Notebook }) {
   const code = nb.cells.filter((c) => c.type === "code").length;
   return (
     <>
-      <div className="flex min-h-8 shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-[11.5px] whitespace-nowrap text-ink-3 tabular-nums">
+      <div className="flex min-h-8 shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-submeta whitespace-nowrap text-ink-3 tabular-nums">
         <span>{nb.kernel ?? nb.language}</span>
         <span>·</span>
         <span>
@@ -35,7 +35,7 @@ export function NotebookView({ nb }: { nb: Notebook }) {
   );
 }
 
-const PROMPT = "w-[64px] shrink-0 pt-[7px] pr-2 text-right font-mono text-[11.5px] tabular-nums select-none";
+const PROMPT = "w-[64px] shrink-0 pt-[7px] pr-2 text-right font-mono text-submeta tabular-nums select-none";
 
 function CellView({ cell, file }: { cell: Cell; file: string }) {
   if (cell.type === "markdown") return <MarkdownCell cell={cell} />;
@@ -43,7 +43,7 @@ function CellView({ cell, file }: { cell: Cell; file: string }) {
     return (
       <div className="flex">
         <span className={PROMPT} />
-        <pre className="min-w-0 flex-1 overflow-x-auto rounded-[8px] bg-inset px-3 py-2 font-mono text-[12.5px] whitespace-pre-wrap text-ink-2">{cell.source}</pre>
+        <pre className="min-w-0 flex-1 overflow-x-auto rounded-[8px] bg-inset px-3 py-2 font-mono text-tree-row whitespace-pre-wrap text-ink-2">{cell.source}</pre>
       </div>
     );
   return (
@@ -73,7 +73,7 @@ function CodeBlock({ source, file }: { source: string; file: string }) {
     return lines.map((line, i) => (lang ? lexLine(line, lang, states[i] ?? null).tokens : []));
   }, [lines, file]);
   return (
-    <pre className="min-w-0 flex-1 overflow-x-auto rounded-[8px] border border-line bg-inset px-3 py-2 font-mono text-[12.5px] leading-[20px] text-ink">
+    <pre className="min-w-0 flex-1 overflow-x-auto rounded-[8px] border border-line bg-inset px-3 py-2 font-mono text-tree-row leading-[20px] text-ink">
       {lines.map((line, i) => (
         <div key={i} className="whitespace-pre">
           {colored(line, rows[i])}
@@ -124,10 +124,10 @@ function MarkdownCell({ cell }: { cell: Cell }) {
 function OutputView({ o }: { o: Output }) {
   switch (o.kind) {
     case "stream":
-      return <pre className={cx("overflow-x-auto px-1 py-1 font-mono text-[12.5px] leading-[19px] whitespace-pre-wrap", o.name === "stderr" ? "rounded-[6px] bg-red-tint text-red" : "text-ink")}>{o.text}</pre>;
+      return <pre className={cx("overflow-x-auto px-1 py-1 font-mono text-tree-row leading-[19px] whitespace-pre-wrap", o.name === "stderr" ? "rounded-[6px] bg-red-tint text-red" : "text-ink")}>{o.text}</pre>;
     case "text":
     case "json":
-      return <pre className="overflow-x-auto px-1 py-1 font-mono text-[12.5px] leading-[19px] whitespace-pre-wrap text-ink">{o.text}</pre>;
+      return <pre className="overflow-x-auto px-1 py-1 font-mono text-tree-row leading-[19px] whitespace-pre-wrap text-ink">{o.text}</pre>;
     case "image":
       return <img src={o.src} alt="" className={cx("max-w-full", o.mime === "image/svg+xml" && "rounded-[6px] bg-white")} />;
     case "markdown":
@@ -138,7 +138,7 @@ function OutputView({ o }: { o: Output }) {
       );
     case "error":
       return (
-        <div className="max-w-full overflow-x-auto rounded-[8px] bg-red-tint px-3 py-2 font-mono text-[12.5px] leading-[19px] text-red [scrollbar-width:thin]">
+        <div className="max-w-full overflow-x-auto rounded-[8px] bg-red-tint px-3 py-2 font-mono text-tree-row leading-[19px] text-red [scrollbar-width:thin]">
           {/* the traceback ends with the error itself, as Jupyter shows it */}
           {o.traceback ? (
             // its columns as the terminal laid them out: scroll sideways, never wrap or cut

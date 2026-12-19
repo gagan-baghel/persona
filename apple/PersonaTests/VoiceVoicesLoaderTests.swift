@@ -152,11 +152,11 @@ struct VoiceVoicesLoaderTests {
         func ext(_ kind: String, _ status: String, enabled: Bool = true) throws -> HubExtension {
             try JSON.decoder.decode(HubExtension.self, from: Data(#"{"id":"voice","name":"V","kind":"\#(kind)","status":"\#(status)","enabled":\#(enabled)}"#.utf8))
         }
-        #expect(try VoiceTimbreSection.shows(ext("voice", "running"), manager: nil, platform: .phone))
-        #expect(try !VoiceTimbreSection.shows(ext("voice", "running"), manager: nil, platform: .other), "no calls on the Mac")
-        #expect(try !VoiceTimbreSection.shows(ext("voice", "running"), manager: "m2", platform: .phone), "another manager's copy")
-        #expect(try !VoiceTimbreSection.shows(ext("voice", "needs_setup"), manager: nil, platform: .phone))
-        #expect(try !VoiceTimbreSection.shows(ext("voice", "running", enabled: false), manager: nil, platform: .phone))
-        #expect(try !VoiceTimbreSection.shows(ext("connectors", "running"), manager: nil, platform: .phone))
+        #expect(try VoiceTimbreSection.shows(ext("voice", "running"), platform: .phone))
+        #expect(try !VoiceTimbreSection.shows(ext("voice", "running"), platform: .other), "no calls on the Mac")
+        #expect(try !VoiceTimbreSection.shows(ext("voice", "needs_setup"), platform: .phone))
+        #expect(try !VoiceTimbreSection.shows(ext("voice", "running", enabled: false), platform: .phone))
+        #expect(try !VoiceTimbreSection.shows(ext("connectors", "running"), platform: .phone))
+        // Another manager's copy has the row too, kept for that manager (#21994, `VoiceManagerFollowUpTests`).
     }
 }

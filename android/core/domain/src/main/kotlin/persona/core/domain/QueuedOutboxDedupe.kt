@@ -2,6 +2,7 @@ package persona.core.domain
 
 import persona.core.contracts.api.DeliveryState
 import persona.core.contracts.api.OutboxMessage
+import persona.core.contracts.isRemoteAttachmentPath
 
 /**
  * Drops delivered ([DeliveryState.Sent]) outbox messages already represented in `Session.queued` using 1-to-1
@@ -100,9 +101,10 @@ private fun normalizeQueuedWhitespace(value: String): String =
 
 private fun extractPhotoPaths(text: String): List<String> {
     val fromBlocks = attachedImagesBlock.findAll(text)
-        .flatMap { it.groupValues[1].split('\n', '\r', '、').asSequence() }
+        .flatMap { it.groupValues[1].replace("\r\n", "\n").splitToSequence('\n', '、') }
+        .filter { '\r' !in it }
         .map { it.trim().removePrefix("path:").trim() }
-        .filter { it.startsWith("/") || it.startsWith("~/") }
+        .filter { isRemoteAttachmentPath(it, allowHome = true) }
         .distinct()
         .toList()
     if (fromBlocks.isNotEmpty()) return fromBlocks

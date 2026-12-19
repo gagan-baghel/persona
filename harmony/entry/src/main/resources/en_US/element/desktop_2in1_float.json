@@ -1,0 +1,33 @@
+{
+  "string": [
+    { "name": "desktop_menu_detach_code", "value": "Detach Code Window" },
+    { "name": "desktop_menu_dock_code", "value": "Dock Code Window" },
+    { "name": "desktop_menu_jump_needs_you", "value": "Jump to Needs You" },
+    { "name": "desktop_menu_open_main_chat", "value": "Open Main Chat" },
+    { "name": "desktop_menu_toggle_quick_command", "value": "Toggle Quick Command" },
+    { "name": "desktop_statusbar_all_caught_up", "value": "All caught up" },
+    { "name": "desktop_statusbar_disconnected", "value": "Disconnected" },
+    { "name": "desktop_statusbar_locked", "value": "Locked — details hidden" },
+    { "name": "desktop_statusbar_needs_you", "value": "{count} needs you" },
+    { "name": "desktop_statusbar_title", "value": "Persona" },
+    { "name": "desktop_statusbar_unread", "value": "{count} unread" },
+    { "name": "desktop_statusbar_working", "value": "{count} working" },
+    { "name": "float_view_reason", "value": "Used to keep a compact always-on-top Live Fleet Pulse window visible while switching apps." },
+    { "name": "workstation_detached_code_label", "value": "Code Workbench" },
+    { "name": "workstation_detached_focus_main", "value": "Main Window" },
+    { "name": "workstation_detached_screen_label", "value": "Remote Screen" },
+    { "name": "workstation_detached_terminal_label", "value": "Terminal" },
+    { "name": "workstation_detached_unavailable", "value": "Session disconnected or switched" },
+    { "name": "workstation_dock_window", "value": "Dock Window" },
+    { "name": "workstation_float_failed", "value": "Could not open Live Fleet Pulse floating window" },
+    { "name": "workstation_float_open_main", "value": "Open" },
+    { "name": "workstation_float_permission_denied", "value": "Allow floating window permission in system settings to show Live Fleet Pulse" },
+    { "name": "workstation_float_pulse", "value": "Float Pulse" },
+    { "name": "workstation_float_pulse_stop", "value": "Stop Float" },
+    { "name": "workstation_float_pulse_title", "value": "Live Fleet Pulse" },
+    { "name": "workstation_float_unsupported", "value": "Float view unavailable on this device" },
+    { "name": "workstation_pop_out_code_title", "value": "Pop out Code window" },
+    { "name": "workstation_pop_out_screen_title", "value": "Pop out Screen window" },
+    { "name": "workstation_pop_out_window", "value": "Pop Out" }
+  ]
+}

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -63,13 +64,138 @@ func TestRuntimeSupervisorHandoffWakesImmediately(t *testing.T) {
 	}
 }
 
+func TestDoneWithUnobservedExternalWaitWakesSupervisor(t *testing.T) {
+	for _, deadline := range []time.Duration{0, time.Hour} {
+		t.Run(deadline.String(), func(t *testing.T) {
+			s, f, task := newSupervisedService(t)
+			holdDigest(s)
+			s.noReportHold = false
+			agentTurn(s, f, proto.StatusWorking, "", 0)
+			const ref, reason, result = "https://console.example.com/", "Optional manual follow-up", "Checks passed."
+			wait := assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal,
+				Target: assistantwire.TaskWaitTarget{Ref: ref}, Reason: reason}
+			if deadline != 0 {
+				wait.Until = time.Now().Add(deadline)
+			}
+			a := task.Agents[0]
+			raw, _ := json.Marshal(map[string]any{"kind": "done", "phase": "waiting", "text": result, "wait_state": wait,
+				"criteria": []map[string]any{
+					{"number": 1, "state": "met", "evidence": "Verified the PR merge."},
+					{"number": 2, "state": "met", "evidence": "Verified both screenshots."},
+				}})
+			if _, err := s.reportToSupervisor(t.Context(), a.MachineID, a.SessionID, raw, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			cur := todoNow(s, task.ID)
+			if cur.Phase != assistantwire.TaskPhaseDone || cur.WaitState != nil || cur.runtimeBlock != nil {
+				t.Fatalf("done report entered a wait: phase=%s wait=%+v block=%+v", cur.Phase, cur.WaitState, cur.runtimeBlock)
+			}
+
+			f.setItems(turnPage("done-turn", result, true)...)
+			agentTurn(s, f, proto.StatusDone, result, 0)
+			waitFor(t, "review signal", func() bool { return pendingReviewSignal(s, task.ID) })
+			cur = todoNow(s, task.ID)
+			if cur.Supervision.state(cur) != reviewPending || cur.Supervision.parking() != nil {
+				t.Fatalf("expected supervisor review after stop, got %+v", cur.Supervision)
+			}
+			releaseDigest(s)
+			waitFor(t, "review with the done report", func() bool {
+				msg := strings.Join(supervisionTo(f, task.Supervision.Supervisor, sigReview), "\n")
+				return strings.Contains(msg, "review+report") && strings.Contains(msg, result) &&
+					strings.Contains(msg, ref) && strings.Contains(msg, reason)
+			})
+		})
+	}
+}
+
+func TestDoneWithObservedExternalWaitKeepsWaiting(t *testing.T) {
+	const pr = "https://github.com/example/app/pull/12"
+	commit := strings.Repeat("a", 40)
+	for _, tc := range []struct{ name, ref, reason, boundPR string }{
+		{"bound PR", pr, "Wait for the PR to merge", pr},
+		{"issue", "https://github.com/example/app/issues/42", "Wait for the issue to close", ""},
+		{"deployment", commit, "Wait for local_hub deployment of nwverse/persona to contain commit " + commit, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, task, c, now := runtimeWaitFixture(t)
+			if tc.boundPR != "" {
+				s.setTaskStage(t.Context(), task.ID, "develop", tc.boundPR)
+			}
+			wait := assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal,
+				Target: assistantwire.TaskWaitTarget{Ref: tc.ref}, Reason: tc.reason}
+			raw, _ := json.Marshal(map[string]any{"kind": "done", "phase": "waiting", "text": "My part is done.", "wait_state": wait})
+			if _, err := s.reportToSupervisor(t.Context(), c.MachineID, c.SessionID, raw, now); err != nil {
+				t.Fatal(err)
+			}
+			got := todoNow(s, task.ID)
+			if got.Phase != assistantwire.TaskPhaseWaiting || got.WaitState == nil || *got.WaitState != wait {
+				t.Fatalf("observed wait changed: phase=%s wait=%+v", got.Phase, got.WaitState)
+			}
+			if park, ok := runtimeCloseoutPark(got, now); !ok || park.Evidence.Target != wait.Target.Ref {
+				t.Fatalf("observed wait cannot park: %+v", park)
+			}
+		})
+	}
+}
+
+func TestDoneWithUnobservedExternalWaitCannotBackfillPark(t *testing.T) {
+	s, _, task, c, now := runtimeWaitFixture(t)
+	wait := assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal,
+		Target: assistantwire.TaskWaitTarget{Ref: "https://console.example.com/"}, Reason: "Manual follow-up", Until: now.Add(time.Hour)}
+	raw, _ := json.Marshal(map[string]any{"kind": "progress", "phase": "waiting", "text": "Waiting for verification.", "wait_state": wait})
+	if _, err := s.reportToSupervisor(t.Context(), c.MachineID, c.SessionID, raw, now); err != nil {
+		t.Fatal(err)
+	}
+	got := todoNow(s, task.ID)
+	if _, ok := runtimeCloseoutPark(got, now); !ok {
+		t.Fatal("expected the timer-only progress wait to qualify for parking")
+	}
+	s.noteProgress(t.Context(), task.ID, TaskProgress{Kind: upReportDone, At: now})
+	got = todoNow(s, task.ID)
+	if park, ok := runtimeCloseoutPark(got, now); ok {
+		t.Fatalf("legacy done report qualified for parking: %+v", park)
+	}
+	if _, changed := s.backfillCloseout(t.Context(), got, machineSessions{c.MachineID: {list: []proto.Session{c}}}, now); changed {
+		t.Fatal("backfill admitted a legacy done report with a timer-only wait")
+	}
+}
+
+func TestDoneWithObservedExternalWaitBindsDeliveryPRChecks(t *testing.T) {
+	st := newMemRepoStore()
+	s, _, task := newSupervisedServiceOn(t, st)
+	holdDigest(s)
+	ctx := t.Context()
+	const pr = "https://github.com/example/app/pull/12"
+	if _, err := st.SetTodoRepositoryLinks(ctx, task.ID, "repo_example_app", repository.LinksInput{
+		Links: []repository.LinkInput{{URL: pr, Role: repository.LinkRoleDelivery}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const checks = pr + "/checks?check_run_id=42"
+	now := time.Now()
+	wait := assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal, Until: now.Add(time.Hour),
+		Target: assistantwire.TaskWaitTarget{Ref: checks}, Reason: "Wait for the checks to finish"}
+	raw, _ := json.Marshal(map[string]any{
+		"kind": "done", "phase": "waiting", "text": "My part is done.", "delivery_pr": pr, "wait_state": wait,
+	})
+	a := task.Agents[0]
+	if _, err := s.reportToSupervisor(ctx, a.MachineID, a.SessionID, raw, now); err != nil {
+		t.Fatal(err)
+	}
+	got := todoNow(s, task.ID)
+	if got.PRURL != pr || got.Phase != assistantwire.TaskPhaseWaiting ||
+		got.WaitState == nil || got.WaitState.Target.Ref != checks || !got.WaitState.Until.Equal(wait.Until) {
+		t.Fatalf("delivery PR or checks wait was lost: pr=%q phase=%s wait=%+v", got.PRURL, got.Phase, got.WaitState)
+	}
+}
+
 func TestRuntimeExternalWaitDeliversParkedDue(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		explicit time.Duration
 		legacy   bool
 	}{
-		{name: "default"},
+		{name: "standard recheck", explicit: 2 * time.Hour},
 		{name: "explicit", explicit: 20 * time.Minute},
 		{name: "already expired before restart", legacy: true},
 	} {
@@ -143,13 +269,13 @@ func TestStoppedReportedBlockReachesDirectionSupervisor(t *testing.T) {
 		{"no target", nil, time.Hour, true},
 		{"unsupported check and lock", &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal,
 			Target: assistantwire.TaskWaitTarget{Ref: "https://checks.example.org/runs/421?state=pending"},
-			Reason: "Wait for the check and shared deployment lock to clear"}, time.Hour, true},
+			Reason: "Wait for the check and shared deployment lock to clear"}, time.Hour, false},
 		{"file lock", &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal,
 			Target: assistantwire.TaskWaitTarget{Ref: "file:///tmp/release.lock"},
-			Reason: "Wait for the shared deployment lock"}, time.Hour, true},
+			Reason: "Wait for the shared deployment lock"}, time.Hour, false},
 		{"opaque work item", &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal,
 			Target: assistantwire.TaskWaitTarget{Ref: "release-42"}, Reason: "Wait for the release"},
-			time.Hour, true},
+			time.Hour, false},
 		{"explicit deadline", &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitDate,
 			Reason: "Recheck after the release window"}, 90 * time.Minute, false},
 	} {
@@ -229,6 +355,36 @@ func TestStoppedReportedBlockReachesDirectionSupervisor(t *testing.T) {
 			s.taskRuntimeWorking(ctx, cur, deadline.Add(time.Minute))
 			if _, ok := s.digestEntry(ctx, got[0], ""); ok {
 				t.Fatal("the old block was still deliverable after work resumed")
+			}
+		})
+	}
+}
+
+func TestUnobservedTicketDeadlineWakesSupervisor(t *testing.T) {
+	for _, kind := range []string{upReportProgress, upReportBlocked} {
+		t.Run(kind, func(t *testing.T) {
+			s, f, task, c, at := runtimeWaitFixture(t)
+			deadline := at.Add(5 * time.Minute)
+			raw, _ := json.Marshal(map[string]any{"kind": kind, "text": "The external result cannot be observed; recheck it read-only.", "wait_state": assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal, Target: assistantwire.TaskWaitTarget{Kind: assistantwire.WaitTargetURL, Ref: "https://release.example.org/tickets/42"}, Reason: "Recheck the external approval and release state read-only", Until: deadline}})
+			c.Status, c.State = proto.StatusWorking, proto.StateWorking
+			f.setSessions(c.MachineID, c)
+			for _, reportAt := range []time.Time{at, at.Add(time.Minute)} {
+				if _, err := s.reportToSupervisor(t.Context(), c.MachineID, c.SessionID, raw, reportAt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.Status, c.State, c.UpdatedAt = proto.StatusDone, proto.StateIdle, at.Add(2*time.Minute)
+			f.setSessions(c.MachineID, c)
+			cur, _ := s.backfillCloseout(t.Context(), todoNow(s, task.ID), machineSessions{c.MachineID: {list: []proto.Session{c}}}, c.UpdatedAt)
+			if p := cur.Supervision.parking(); p == nil || !p.Until.Equal(deadline) || p.WaitingOn != parkExternalEvent {
+				t.Fatalf("unobserved ticket lost its timed recheck: %+v", p)
+			}
+			g, ok := parkedDueSignal(cur, deadline)
+			if !ok {
+				t.Fatal("ticket recheck stayed silent at its deadline")
+			}
+			if to := s.routeTo(t.Context(), s.settings(t.Context()), g, func(string) bool { return true }); to != task.Supervision.Supervisor {
+				t.Fatalf("recheck routed to %q", to)
 			}
 		})
 	}

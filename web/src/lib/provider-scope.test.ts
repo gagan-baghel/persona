@@ -98,7 +98,7 @@ describe("scopeSummary", () => {
     expect(scopeSummary({ share: "all", delivery: "on_demand", own_service: "skip" })).toBe("所有电脑 · 按需获取");
     expect(scopeSummary({ share: "selected", scope_machines: ["mbp", "box"], delivery: "push", own_service: "use" }, name)).toBe("MacBook、Test computer · 每台本地保存 · 已登录电脑也适用");
     expect(scopeSummary({ share: "all", scope_machines: ["w1"], delivery: "push" })).toBe("所有电脑 · 每台本地保存");
-    expect(scopeSummary({ share: "none", delivery: "push" })).toBe("仅限 hub");
+    expect(scopeSummary({ share: "none", delivery: "push" })).toBe("仅限 Persona 服务器");
     expect(scopeSummary({ share: "all", delivery: "push", own_service: "use", legacy_scope: true })).toBe("所有电脑 · 每台本地保存 · 已登录电脑也适用");
   });
 

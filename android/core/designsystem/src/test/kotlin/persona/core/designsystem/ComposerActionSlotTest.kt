@@ -40,6 +40,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import persona.core.designsystem.icons.PhIcons
 import kotlin.math.abs
 
 /**
@@ -119,6 +120,49 @@ class ComposerActionSlotTest {
         rule.onNodeWithContentDescription("Send").performClick()
         change(action = ComposerAction(SendKind.Stop)); rule.waitForIdle()
         rule.onNodeWithContentDescription("Stop").performClick()
+        assertEquals(listOf("send", "stop"), taps)
+    }
+
+    @Test fun crowdedRegularGlassToolbarKeepsSendAndStopTappable() {
+        var action by mutableStateOf(ComposerAction(SendKind.Send))
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Glass, reduceMotion = true) {
+                ComposerFrame(
+                    modifier = Modifier.width(380.dp).testTag("crowded-composer"),
+                    expanded = true,
+                    leading = {
+                        JIconButton(PhIcons.Plus, "Add", {})
+                        JIconButton(PhIcons.Keyboard, "Hide keyboard", {})
+                        JIconButton(PhIcons.At, "Mention", {})
+                        JIconButton(PhIcons.File, "Attach", {})
+                    },
+                    toolbarEnd = {
+                        ComposerModelPillSlot(composerDp = 380f, compactShell = false) { width ->
+                            JModelPill(
+                                ModelPillContent("Example", model = "Example long model name with multiple variants",
+                                    pending = true, failed = true),
+                                spoken = "Model", onClick = {}, width = width,
+                            )
+                        }
+                    },
+                    trailing = {
+                        JIconButton(PhIcons.Microphone, "Dictate", {})
+                        ComposerActionSlot(action, onSend = { taps += "send" }, onStop = { taps += "stop" })
+                    },
+                ) { Text("Draft") }
+            }
+        }
+        val frame = rule.onNodeWithTag("crowded-composer").getBoundsInRoot()
+        val mic = rule.onNodeWithContentDescription("Dictate").getBoundsInRoot()
+        for ((description, kind) in listOf("Send" to SendKind.Send, "Stop" to SendKind.Stop)) {
+            rule.runOnIdle { action = ComposerAction(kind) }
+            val button = rule.onNodeWithContentDescription(description).assertIsEnabled()
+            val bounds = button.getBoundsInRoot()
+            assertTrue("$description lost its 48dp target", bounds.right - bounds.left >= 47.5.dp && bounds.bottom - bounds.top >= 47.5.dp)
+            assertTrue("$description overlaps the microphone", bounds.left >= mic.right)
+            assertTrue("$description overflows the frame", bounds.right <= frame.right)
+            button.performTouchInput { click(center) }
+        }
         assertEquals(listOf("send", "stop"), taps)
     }
 

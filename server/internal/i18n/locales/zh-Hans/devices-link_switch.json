@@ -3,5 +3,5 @@
   "in_progress": "这台电脑正在切换到 Persona Link",
   "unavailable": "这台电脑现在不能切换到 Persona Link",
   "save_failed": "无法保存切换到 Persona Link 的记录，切换没有开始，请重试",
-  "deploy_refused": "这台电脑正在切换到 Persona Link，完成后再更新它的节点"
+  "deploy_refused": "这台电脑正在切换到 Persona Link，完成后再更新这台电脑上的 Persona"
 }

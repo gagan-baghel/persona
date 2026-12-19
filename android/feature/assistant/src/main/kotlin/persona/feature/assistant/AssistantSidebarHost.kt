@@ -6,7 +6,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 
 /** Navigation requests the sidebar hands to the Assistant page, consumed when it shows. */
-enum class AssistantSidebarAction { NewConversation, MainConversation, ScheduledTasks, SessionInfo, Launcher, Health,
+enum class AssistantSidebarAction { NewConversation, ComposeNewConversation, MainConversation, ScheduledTasks, SessionInfo, Launcher, Health,
     /** A domain space's row or New space (#13500): the page opens [AssistantSidebarHost.openSpace]. */
     Space }
 

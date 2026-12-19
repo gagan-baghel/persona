@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestCompareSettingRejectsStaleAndConcurrentWrites(t *testing.T) {
@@ -108,10 +110,11 @@ func TestPutSettingsIsAllOrNothing(t *testing.T) {
 	if _, err := d.Setting(ctx, "model_config.a", &r); err != nil || r.Revision != 1 {
 		t.Fatalf("half written: %+v %v", r, err)
 	}
-	// A failing statement rolls the earlier ones back: "\u0000" is valid JSON Postgres' jsonb refuses.
-	err = d.PutSettings(ctx, map[string]any{"model_config.a": map[string]int{"revision": 3}, "model_config.z": "\u0000"})
+	// A failing statement rolls the earlier ones back: a lone surrogate escape is valid JSON that Postgres' jsonb
+	// refuses (a NUL no longer fails: #26047 strips it before the write).
+	err = d.PutSettings(ctx, map[string]any{"model_config.a": map[string]int{"revision": 3}, "model_config.z": json.RawMessage(`"\ud800"`)})
 	if err == nil {
-		t.Fatal("jsonb took a NUL")
+		t.Fatal("jsonb took a lone surrogate")
 	}
 	if _, err := d.Setting(ctx, "model_config.a", &r); err != nil || r.Revision != 1 {
 		t.Fatalf("not rolled back: %+v %v", r, err)
@@ -181,6 +184,34 @@ func TestNodePendingSwitchIsPersisted(t *testing.T) {
 	}
 	if out, err = d.NodeSessions(ctx, "machine"); err != nil || out["session"].PendingSwitch != nil {
 		t.Fatalf("cleared switch came back: %q %v", out["session"].PendingSwitch, err)
+	}
+}
+
+func TestNodePendingModelIsPersisted(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	pending := proto.QueuedModel{Model: "opus", Effort: "high", At: time.Now().UTC(), Error: "model refused"}
+	raw, err := json.Marshal(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NodeSession{Launcher: "claude", StartedAt: time.Now().UTC(), PendingModel: raw}
+	if err := d.PutNodeSession(ctx, "machine", "session", s); err != nil {
+		t.Fatal(err)
+	}
+	out, err := d.NodeSessions(ctx, "machine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got proto.QueuedModel
+	if err := json.Unmarshal(out["session"].PendingModel, &got); err != nil || got != pending {
+		t.Fatalf("pending model = %+v, %v, want %+v", got, err, pending)
+	}
+	s.PendingModel = nil
+	if err := d.PutNodeSession(ctx, "machine", "session", s); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := d.NodeSessions(ctx, "machine"); err != nil || out["session"].PendingModel != nil {
+		t.Fatalf("cleared model came back: %s, %v", out["session"].PendingModel, err)
 	}
 }
 

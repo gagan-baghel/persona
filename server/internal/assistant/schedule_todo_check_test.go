@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -9,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -26,7 +30,7 @@ func toolCall(id, name, input string, at time.Time) proto.Item {
 }
 
 // checkFixture is a supervised to-do with one Agent (box/worker) whose latest turn is items, and a check linked to it.
-func checkFixture(t *testing.T, lang i18n.Lang) (*Service, *fakeHub, Todo, Task, *[]proto.Item) {
+func checkFixture(t *testing.T, lang i18n.Lang) (*Service, *fakeHub, Todo, schedule.Task, *[]proto.Item) {
 	t.Helper()
 	s, f, todo := scheduledTodoFixture(t)
 	f.mu.Lock()
@@ -52,18 +56,6 @@ func addCalls(f *fakeHub, items *[]proto.Item, calls ...proto.Item) {
 	f.mu.Lock()
 	*items = append(*items, calls...)
 	f.mu.Unlock()
-}
-
-func pendingFor(s *Service, todo string) []superviseSignal {
-	s.supervise.mu.Lock()
-	defer s.supervise.mu.Unlock()
-	var out []superviseSignal
-	for _, g := range s.supervise.pending {
-		if g.Todo == todo {
-			out = append(out, g)
-		}
-	}
-	return out
 }
 
 // An Agent busy with tools when its check is linked: the first run only sets the baseline. Before #11587 it compared
@@ -170,13 +162,13 @@ func TestScheduledTodoNoProgressReasonIsEvidence(t *testing.T) {
 				addCalls(f, items, toolCall("p1", "Bash", `{"command":"sleep 300"}`, now),
 					toolCall("p2", "Bash", `{"command":"sleep 300"}`, now))
 			})
-			for _, r := range []ScheduleTodoAssessment{first, second} {
+			for _, r := range []schedule.ScheduleTodoAssessment{first, second} {
 				if r.State != "no_progress" || strings.Contains(r.Reason, "working normally") {
 					t.Fatalf("the reason is not the hub's evidence: %+v", r)
 				}
 			}
 			current, _ := taskByID(s, task.ID)
-			if want := scheduleEvidence(lang, s.location(t.Context()), current.TodoProgress.Since, run.At, 2); second.Reason != want {
+			if want := schedule.ScheduleEvidence(lang, s.location(t.Context()), current.TodoProgress.Since, run.At, 2); second.Reason != want {
 				t.Fatalf("the streak's waits are not its reason: %q, want %q", second.Reason, want)
 			}
 			cur, _ := s.todoNow(todo.ID)
@@ -210,14 +202,14 @@ func TestScheduledTodoAskWaitsForTheFloor(t *testing.T) {
 	if cur, _ = s.todoNow(todo.ID); second.NoProgress != 2 || cur.Supervision.State == reviewNeedsUser {
 		t.Fatalf("a 90-minute task went to the owner after two short windows: %+v %+v", second, cur.Supervision)
 	}
-	if spinAfter(90) != 135*time.Minute || s.scheduleAskAfter(cur) != 135*time.Minute {
+	if supervisepure.SpinAfter(90) != 135*time.Minute || s.scheduleAskAfter(cur) != 135*time.Minute {
 		t.Fatalf("the floor is not the no_progress signal's: %v", s.scheduleAskAfter(cur))
 	}
 	// 136 minutes without progress.
-	sc := s.loadSchedule(t.Context())
-	sc.mu.Lock()
-	sc.tasks[sc.indexLocked(task.ID)].TodoProgress.Since = time.Now().Add(-136 * time.Minute)
-	sc.mu.Unlock()
+	sc := s.schedule().LoadSchedule(t.Context())
+	sc.Mu.Lock()
+	sc.Tasks[sc.IndexLocked(task.ID)].TodoProgress.Since = time.Now().Add(-136 * time.Minute)
+	sc.Mu.Unlock()
 	_, third := assessTodoRun(t, s, task.ID, nil)
 	if cur, _ = s.todoNow(todo.ID); third.NoProgress != 3 || cur.Supervision.State != reviewNeedsUser {
 		t.Fatalf("a stall past the floor did not reach the owner: %+v %+v", third, cur.Supervision)
@@ -240,7 +232,7 @@ func TestScheduledTodoCheckSignalNamesTheAgent(t *testing.T) {
 	if g.Kind != sigCheck || g.Report != checkNoProgressReport || g.Machine != "box" || g.Session != "worker" {
 		t.Fatalf("the check's signal is not about the task's Agent: %+v", g)
 	}
-	if g.urgent() || g.waitsOnDecision() || supervisionBatchImmediate(g) || g.id() != todo.ID+"|check:no_progress" {
+	if g.immediate() || g.waitsOnDecision() || g.id() != todo.ID+"|check:no_progress" {
 		t.Fatalf("a no-progress check jumped the supervision gap or shared a report's slot: %+v", g)
 	}
 	e, ok := s.digestEntry(t.Context(), g, "")
@@ -259,27 +251,13 @@ func TestScheduledTodoCheckSignalNamesTheAgent(t *testing.T) {
 	}
 }
 
-// agentAtWork lists todo's Agent as working, as the incident's was: an answer relayed to it would be delivered.
-func agentAtWork(f *fakeHub, todo Todo) {
-	c := idleAgent(time.Now())
-	c.MachineID, c.SessionID = todo.Agents[0].MachineID, todo.Agents[0].SessionID
-	c.Status, c.State = proto.StatusWorking, proto.StateWorking
-	f.setSessions(c.MachineID, c)
-}
-
 func TestScheduledTodoCheckLarkOptionReplyGoesToSupervisor(t *testing.T) {
 	needsLarkLayer(t)
 	for _, option := range []int{0, 1} {
 		t.Run([]string{"recommended", "alternative"}[option], func(t *testing.T) {
 			s, f, todo, _, _ := conclusionService(t, false)
-			s.todoAskAfter = time.Nanosecond
 			s.stopSuperviseTimers()
-			task := todoProgressTask(todo.ID)
-			setTasks(s, task)
-			assessTodoBaseline(t, s, task.ID)
-			assessTodoRun(t, s, task.ID, nil)
-			assessTodoRun(t, s, task.ID, nil)
-			a := askOf(s, todo.ID)
+			task, a := checkAskedTwice(t, s, todo.ID)
 			if a == nil || a.Check != task.ID || a.MessageID == "" || len(a.Options) != 2 {
 				t.Fatalf("expected a posted check decision, got %+v", a)
 			}
@@ -308,14 +286,8 @@ func TestScheduledTodoCheckDecisionGoesToSupervisor(t *testing.T) {
 		t.Run(pick, func(t *testing.T) {
 			s, f, todo := newSupervisedService(t)
 			ctx := context.Background()
-			s.todoAskAfter = time.Nanosecond
 			s.superviseTimes.gather = time.Hour
-			task := todoProgressTask(todo.ID)
-			setTasks(s, task)
-			assessTodoBaseline(t, s, task.ID)
-			assessTodoRun(t, s, task.ID, nil)
-			assessTodoRun(t, s, task.ID, nil)
-			a := askOf(s, todo.ID)
+			task, a := checkAskedTwice(t, s, todo.ID)
 			if a == nil || !decideAsk(a) || a.Check != task.ID || len(a.Options) != 2 {
 				t.Fatalf("the check's decision is not marked as the check's: %+v", a)
 			}
@@ -345,7 +317,7 @@ func TestScheduledTodoCheckDecisionGoesToSupervisor(t *testing.T) {
 			s.supervise.mu.Lock()
 			g, ok := s.supervise.pending[todo.ID+"|"+sigCheck+":"+checkDecidedReport]
 			s.supervise.mu.Unlock()
-			if !ok || g.Detail != label || g.Decision == nil || len(g.Decision.Options) != 2 || !g.urgent() || !supervisionBatchImmediate(g) ||
+			if !ok || g.Detail != label || g.Decision == nil || len(g.Decision.Options) != 2 || !g.immediate() ||
 				g.Machine != todo.Agents[0].MachineID || g.Session != todo.Agents[0].SessionID {
 				t.Fatalf("the supervisor was not handed the owner's option: %+v", g)
 			}
@@ -379,14 +351,8 @@ func TestScheduledTodoCheckDecisionToldGoesToSupervisor(t *testing.T) {
 		t.Run(pick, func(t *testing.T) {
 			s, f, todo := newSupervisedService(t)
 			ctx := context.Background()
-			s.todoAskAfter = time.Nanosecond
 			s.superviseTimes.gather = time.Hour
-			task := todoProgressTask(todo.ID)
-			setTasks(s, task)
-			assessTodoBaseline(t, s, task.ID)
-			assessTodoRun(t, s, task.ID, nil)
-			assessTodoRun(t, s, task.ID, nil)
-			a := askOf(s, todo.ID)
+			task, a := checkAskedTwice(t, s, todo.ID)
 			if a == nil || a.Check != task.ID || len(a.Options) != 2 {
 				t.Fatalf("the check's decision is not marked as the check's: %+v", a)
 			}
@@ -422,14 +388,8 @@ func TestScheduledTodoCheckDecisionAnsweredOffTheCard(t *testing.T) {
 			t.Run(route+"/"+pick, func(t *testing.T) {
 				s, f, todo := newSupervisedService(t)
 				ctx := context.Background()
-				s.todoAskAfter = time.Nanosecond
 				s.superviseTimes.gather = time.Hour
-				task := todoProgressTask(todo.ID)
-				setTasks(s, task)
-				assessTodoBaseline(t, s, task.ID)
-				assessTodoRun(t, s, task.ID, nil)
-				assessTodoRun(t, s, task.ID, nil)
-				a := askOf(s, todo.ID)
+				task, a := checkAskedTwice(t, s, todo.ID)
 				if a == nil || a.Check != task.ID || len(a.Options) != 2 {
 					t.Fatalf("the check's decision is not marked as the check's: %+v", a)
 				}
@@ -498,14 +458,8 @@ func TestScheduledTodoCheckDecisionTextGoesToSupervisor(t *testing.T) {
 			database := todoTestDB(t)
 			s, f, todo, _, _ := conclusionServiceOn(t, database, false)
 			ctx := t.Context()
-			s.todoAskAfter = time.Nanosecond
 			s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-			task := todoProgressTask(todo.ID)
-			setTasks(s, task)
-			assessTodoBaseline(t, s, task.ID)
-			assessTodoRun(t, s, task.ID, nil)
-			assessTodoRun(t, s, task.ID, nil)
-			a := askOf(s, todo.ID)
+			task, a := checkAskedTwice(t, s, todo.ID)
 			if a == nil || a.Check != task.ID {
 				t.Fatalf("the check's decision is not marked as the check's: %+v", a)
 			}
@@ -565,14 +519,8 @@ func TestScheduledTodoCheckDecisionTextGoesToSupervisor(t *testing.T) {
 func TestScheduledTodoCheckDecisionIsRecorded(t *testing.T) {
 	database := todoTestDB(t)
 	s, f, todo := newSupervisedServiceOn(t, database)
-	s.todoAskAfter = time.Nanosecond
 	s.superviseTimes.gather = time.Hour
-	task := todoProgressTask(todo.ID)
-	setTasks(s, task)
-	assessTodoBaseline(t, s, task.ID)
-	assessTodoRun(t, s, task.ID, nil)
-	assessTodoRun(t, s, task.ID, nil)
-	a := askOf(s, todo.ID)
+	_, a := checkAskedTwice(t, s, todo.ID)
 	agentAtWork(f, todo)
 	sent := len(sentToAgent(f))
 	if result, err := s.acceptTry(context.Background(), todo.ID, ""); err != nil || !result.taken || result.undelivered != nil {

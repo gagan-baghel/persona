@@ -45,7 +45,7 @@ import { t } from "../i18n";
 import { dropImportLink, holdImportLink, importLinkHeld } from "../lib/import-link";
 import type { FoundAlias } from "../lib/provider-paste";
 import { loadPages } from "../lib/lazy-page";
-import { Settings } from "./Settings";
+import { SettingsV2Shell as Settings } from "./settings-v2/SettingsV2Shell";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const LINK = "https://persona.example.invalid/settings?tab=models#import=eyJr";

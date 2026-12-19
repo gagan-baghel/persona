@@ -1,70 +1,31 @@
 package node
 
 import (
-	"os"
 	"os/exec"
-	"path/filepath"
-	"strings"
-	"syscall"
+
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
-// msysCmdLine sets the command line of a cmd that runs Git Bash the way MSYS splits it. Go quotes for the MSVC runtime,
-// whose \" outside quotes MSYS reads as a literal \ that opens a quote: codexArgs' TOML values merged into one
-// argument and the main chat's Codex started without the persona MCP server (#6418). Each argument is quoted whole,
-// with \ and " escaped. Any other program keeps Go's quoting.
-func msysCmdLine(cmd *exec.Cmd) {
-	if bash := gitBash(); bash == "" || !strings.EqualFold(filepath.Clean(cmd.Path), filepath.Clean(bash)) {
-		return
-	}
-	parts := make([]string, len(cmd.Args))
-	for i, a := range cmd.Args {
-		if i == 0 {
-			parts[i] = syscall.EscapeArg(a)
-			continue
-		}
-		parts[i] = `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(a) + `"`
-	}
-	if cmd.SysProcAttr == nil {
-		cmd.SysProcAttr = &syscall.SysProcAttr{}
-	}
-	cmd.SysProcAttr.CmdLine = strings.Join(parts, " ")
-}
+// Windows launchers use PowerShell and Go native argument quoting.
+func msysCmdLine(*exec.Cmd) {}
 
-// loginShellProgram is Git for Windows' bash, what Claude Code itself runs commands with on Windows
-// (CLAUDE_CODE_GIT_BASH_PATH when set): the launcher scripts are POSIX shell. Never a bare "bash": on the PATH a
-// service gets, System32's bash.exe comes first, and it runs WSL, another machine as far as this node goes. "" when
-// there is no Git Bash: the command then fails to start rather than run somewhere else.
-func loginShellProgram() string { return gitBash() }
+// loginShellProgram selects the same verified PowerShell 7 installation used by
+// Windows launcher, model and terminal paths. Explicit invalid configuration fails.
+func loginShellProgram() string                            { path, _ := windowsPowerShell(); return path }
+func windowsLoginShell() (string, error)                   { return windowsPowerShell() }
+func checkedClassicPowerShell(path string) (string, error) { return checkedPowerShell(path) }
 
 func codexStartShellProgram() string { return loginShellProgram() }
 
-// shellFlag: Git Bash runs scripts interactively (-ic), reading ~/.bashrc, as it always has here.
-func shellFlag(string) string { return "-ic" }
+// shellFlag is the command mode for a PowerShell script. Profiles remain enabled.
+func shellFlag(string) string { return "-Command" }
 
-func gitBash() string {
-	exists := func(p string) bool {
-		st, err := os.Stat(p)
-		return err == nil && !st.IsDir()
-	}
-	if p := os.Getenv("CLAUDE_CODE_GIT_BASH_PATH"); p != "" && exists(p) {
-		return p
-	}
-	var cands []string
-	if git, err := exec.LookPath("git"); err == nil {
-		// <Git>\cmd\git.exe, <Git>\bin\git.exe or <Git>\mingw64\bin\git.exe
-		dir := filepath.Dir(filepath.Dir(git))
-		cands = append(cands, filepath.Join(dir, "bin", "bash.exe"), filepath.Join(filepath.Dir(dir), "bin", "bash.exe"))
-	}
-	for _, base := range []string{os.Getenv("ProgramW6432"), os.Getenv("ProgramFiles"),
-		filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs")} {
-		if base != "" {
-			cands = append(cands, filepath.Join(base, "Git", "bin", "bash.exe"))
-		}
-	}
-	for _, c := range cands {
-		if exists(c) {
-			return c
-		}
-	}
-	return ""
+// windowsPowerShell is osproc.PersonaPowerShell: PERSONA_PWSH, then Herdr's configured PowerShell, so service and
+// interactive launches (and modules' commands) use the same installation.
+func windowsPowerShell() (string, error) {
+	return osproc.PersonaPowerShell()
+}
+
+func checkedPowerShell(path string) (string, error) {
+	return osproc.CheckPowerShell(path)
 }

@@ -60,18 +60,28 @@ func supervisionRoleWord(role supervisionrole.Role) string {
 
 // supervisionPolicy is the guided supervision policy for role: the common policy with only that role's own paragraphs.
 func supervisionPolicy(role supervisionrole.Role) string {
-	return supervisionPolicyFor(role, false)
+	return (Settings{}).supervisionPolicyFor(role)
 }
 
-// supervisionPolicyFor returns the supervision policy for role under either guided or model_led orchestration.
-func supervisionPolicyFor(role supervisionrole.Role, modelLed bool) string {
-	return prompts.RenderSupervisionInstructionsFor(prompts.SupervisionParts{
-		Main:          role.IsMain(),
-		Leader:        role.IsLeader(),
-		Background:    role.IsBackground(),
-		StartRemedies: !role.IsBackground(),
-		ModelLed:      modelLed,
-	})
+// supervisionPolicyFor returns the supervision policy for role under guided or autonomous orchestration.
+func (v Settings) supervisionPolicyFor(role supervisionrole.Role) string {
+	return prompts.RenderSupervisionInstructionsFor(v.supervisionParts(role))
+}
+
+// supervisionParts is role's policy as v selects it; the direct prompt profile's main conversation gets the pointer to
+// its complete policy (prompts.RenderSupervisionPointer), every other role its complete policy.
+func (v Settings) supervisionParts(role supervisionrole.Role) prompts.SupervisionParts {
+	return prompts.SupervisionParts{
+		Direct:           role.IsMain() && v.directPromptOn(),
+		Main:             role.IsMain(),
+		Leader:           role.IsLeader(),
+		Background:       role.IsBackground(),
+		StartRemedies:    !role.IsBackground(),
+		ModelLed:         v.modelLedOn(),
+		Autonomous:       v.autonomousOn(),
+		TasksKernel:      true,
+		LeaderAcceptance: v.LeaderAcceptancePrompt,
+	}
 }
 
 // supRolesLocked loads the supplement once; b.mu is held. Unknown roles are ignored by its readers and fail closed to
@@ -156,12 +166,12 @@ func (s *Service) recordSupervisionRoleAccepted(ctx context.Context, machine, id
 		return &supervisionRoleStoreError{}
 	}
 	carry, _ := ctx.Value(notesCarryKey{}).(*notesCarry)
-	if carry != nil && carry.role != nil {
-		return nil // a hub retry's policy step already ran for this send
-	}
 	b := &s.supRoles
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if carry != nil && carry.roleDone {
+		return nil // a hub retry's policy step already ran, or this send already settled
+	}
 	if !s.supRolesLocked(ctx) {
 		return &supervisionRoleStoreError{}
 	}
@@ -174,11 +184,12 @@ func (s *Service) recordSupervisionRoleAccepted(ctx context.Context, machine, id
 			b.dirty = false
 		}
 		if carry != nil {
+			carry.roleDone = true
 			if f := b.inflight[key]; f != nil {
 				for i := len(f.moved) - 1; i >= 0; i-- {
 					if m := f.moved[i]; m.role == word {
 						m.carriers++
-						carry.id, carry.role = id, m
+						carry.role = m
 						break
 					}
 				}
@@ -212,23 +223,33 @@ func (s *Service) recordSupervisionRoleAccepted(ctx context.Context, machine, id
 			f = &supervisionRoleFlight{}
 			b.inflight[key] = f
 		}
-		f.moved = append(f.moved, m)
-		if len(f.moved) > notesInFlightMost {
+		if f.moved = append(f.moved, m); len(f.moved) > notesInFlightMost {
 			f.moved = f.moved[1:]
 		}
-		carry.id, carry.role = id, m
+		carry.role, carry.roleDone = m, true
 	}
 	return nil
+}
+
+func (s *Service) carryHasRole(carry *notesCarry) bool {
+	s.supRoles.mu.Lock()
+	has := carry.role != nil
+	s.supRoles.mu.Unlock()
+	return has
 }
 
 // supervisionRoleSettle settles the supplement's part of a send. It mirrors notesSettleLocked: acceptance confirms
 // this and every earlier move; refusal restores the previous role once no other in-flight send carries this one.
 func (s *Service) supervisionRoleSettle(ctx context.Context, carry *notesCarry, taken bool) {
-	m := carry.role
-	carry.role = nil
 	b := &s.supRoles
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	carry.roleDone = true
+	m := carry.role
+	carry.role = nil
+	if m == nil {
+		return
+	}
 	f := b.inflight[m.key]
 	i := -1
 	if f != nil {
@@ -252,11 +273,10 @@ func (s *Service) supervisionRoleSettle(ctx context.Context, carry *notesCarry, 
 			} else {
 				delete(b.m, m.key)
 			}
-			if err := s.saveSupervisionRolesLocked(ctx); err != nil {
-				b.dirty = true
+			err := s.saveSupervisionRolesLocked(ctx)
+			b.dirty = err != nil
+			if err != nil {
 				s.logf("roll back assistant supervision role: %v", err)
-			} else {
-				b.dirty = false
 			}
 		}
 	}

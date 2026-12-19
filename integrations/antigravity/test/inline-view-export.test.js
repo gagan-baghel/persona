@@ -117,20 +117,21 @@ test('unexported settled turn syncs final persisted item id once native transcri
   ]
   writeTranscriptFile(directory, 'transcript_full.jsonl', flushed)
 
-  await until('rewritten session.items pushed with final persisted item id', () => {
+  await until('rewritten session.items emits a tip reset', () => {
     const batch = node.last('session.items')
     return batch && batch.history !== before && batch.to_seq === 6 &&
-      batch.items?.some((it) => it.role === 'assistant' && it.kind === 'text' && it.id.startsWith('6@') && it.id.endsWith('#1'))
+      batch.from_seq === 6 && batch.items?.length === 0
   }, 15_000)
 
   const finalBatch = node.last('session.items')
-  const finalReply = finalBatch.items.findLast((it) => it.role === 'assistant' && it.kind === 'text')
-  assert.equal(finalBatch.from_seq, 0)
-  assert.notEqual(finalReply.id, tempReply.id)
-  assert.equal(finalReply.text, CARD_REPLY)
+  assert.deepEqual(finalBatch.items, [])
+  assert.equal(finalBatch.from_seq, finalBatch.to_seq)
 
   const page = await node.peer.call('session.items', { session_id: SESSION })
-  assert.equal(page.items.findLast((it) => it.role === 'assistant' && it.kind === 'text')?.id, finalReply.id)
+  const finalReply = page.items.findLast((it) => it.role === 'assistant' && it.kind === 'text')
+  assert.ok(finalReply.id.startsWith('6@') && finalReply.id.endsWith('#1'))
+  assert.notEqual(finalReply.id, tempReply.id)
+  assert.equal(finalReply.text, CARD_REPLY)
   assert.equal(page.items.at(-1).kind, 'turn_duration')
 })
 
@@ -194,7 +195,8 @@ test('compact-to-full transcript transition at the same step_index pushes final 
     const batch = node.last('session.items')
     return batch?.history?.includes(':compact') && batch.to_seq === 2
   }, 15_000)
-  const compactReply = node.last('session.items').items.findLast((it) => it.role === 'assistant' && it.kind === 'text')
+  const compactReply = (await node.peer.call('session.items', { session_id: SESSION })).items
+    .findLast((it) => it.role === 'assistant' && it.kind === 'text')
   assert.ok(compactReply.id.endsWith('#0'))
 
   const full = [
@@ -206,9 +208,11 @@ test('compact-to-full transcript transition at the same step_index pushes final 
   await until('full transcript replaces compact history at the same step_index', () => {
     const batch = node.last('session.items')
     return batch && !batch.history?.includes(':compact') && batch.to_seq === 2 &&
-      batch.items?.some((it) => it.role === 'assistant' && it.kind === 'text' && it.id.endsWith('#1'))
+      batch.from_seq === 2 && batch.items?.length === 0
   }, 15_000)
-  const fullReply = node.last('session.items').items.findLast((it) => it.role === 'assistant' && it.kind === 'text')
+  const fullReply = (await node.peer.call('session.items', { session_id: SESSION })).items
+    .findLast((it) => it.role === 'assistant' && it.kind === 'text')
   assert.notEqual(fullReply.id, compactReply.id)
+  assert.ok(fullReply.id.endsWith('#1'))
   assert.equal(fullReply.text, CARD_REPLY)
 })

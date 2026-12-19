@@ -39,6 +39,20 @@ func extensionLanguageRequest(t *testing.T, server *httptest.Server, token strin
 	return res.StatusCode, out
 }
 
+func TestExtensionErrorCopySettingsCheckFailed(t *testing.T) {
+	const fallback = "extension-status.failed"
+	refusal := settingsCheckFailed{msg: "Enter a valid key."}
+	summary, detail := extensionErrorCopy(i18n.En, refusal, fallback)
+	if summary != refusal.Error() || detail != "" {
+		t.Fatalf("settings refusal: summary %q, detail %q", summary, detail)
+	}
+	wrapped := fmt.Errorf("checking settings: %w", refusal)
+	summary, detail = extensionErrorCopy(i18n.En, wrapped, fallback)
+	if summary != i18n.T(i18n.En, fallback) || detail != wrapped.Error() {
+		t.Fatalf("wrapped settings refusal: summary %q, detail %q", summary, detail)
+	}
+}
+
 func TestExtensionStatusHTTP(t *testing.T) {
 	h := newTestManager(t)
 	store := newExtensionStore()
@@ -93,8 +107,8 @@ func TestExtensionStatusHTTP(t *testing.T) {
 				t.Fatalf("install diagnostic: HTTP %d %v", code, out)
 			}
 			code, out = request("POST", "/api/v1/extensions/example-status/-/rollback", `{}`)
-			if code != 400 || out["code"] != "rollback_failed" || out["error"] != i18n.T(l, "extension-status.failed") || out["detail"] == nil {
-				t.Fatalf("rollback diagnostic: HTTP %d %v", code, out)
+			if code != 400 || out["code"] != "rollback_failed" || out["error"] != i18n.T(l, "extension-identity.no_rollback") || out["detail"] != nil {
+				t.Fatalf("missing rollback target: HTTP %d %v", code, out)
 			}
 		})
 	}
@@ -102,7 +116,7 @@ func TestExtensionStatusHTTP(t *testing.T) {
 		t.Fatal("request projection changed the canonical registry state")
 	}
 	code, out := extensionLanguageRequest(t, server, h.cfg.Token, "", "GET", "/api/v1/extensions/missing-extension/-/auth", "")
-	if code != 404 || out["error"] != "no such plugin" || errNoExtension.Error() != "no such plugin" {
+	if code != 404 || out["error"] != "no such extension" || errNoExtension.Error() != "no such extension" {
 		t.Fatalf("no-locale legacy error: HTTP %d %v", code, out)
 	}
 }

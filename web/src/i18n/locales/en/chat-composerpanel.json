@@ -18,11 +18,20 @@
   "skills": "Skills",
   "files": "Files and folders",
   "sessions": "Sessions",
+  "this_chat": "In this chat",
+  "directions": "Directions",
+  "direction_context": "Direction: {title}",
+  "search_assistant": "Search items to add",
   "workspaces": "Workspaces",
   "repositories": "Repositories",
   "repo_context_title": "Repository: {title}",
   "repo_context_path": "Path: {path}",
   "repo_context_url": "URL: {url}",
   "repo_context_purpose": "Purpose: {purpose}",
-  "search_skills": "Search skills, files and sessions"
+  "search_skills": "Search skills, files and sessions",
+  "roles": "Collaboration roles",
+  "more_type_to_filter": "{count} more — type to filter",
+  "more_keep_typing": "{count} more — keep typing to narrow",
+  "announce_shown_more": "{shown} shown, {more} more",
+  "announce_shown": "{shown} shown"
 }

@@ -98,6 +98,25 @@ private class FakeMachine : SessionFiles {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FilesControllerTest {
+    @Test fun spreadsheetsRequestBoundedPreviewsWithTheDocumentBudget() = runTest {
+        val requested = mutableListOf<String>()
+        val api = object : SessionFiles by FakeMachine() {
+            override suspend fun boundedFile(machineId: String, cwd: String, path: String,
+                budget: persona.core.contracts.api.InlineFileBudget, preview: Boolean): SessionFileContent {
+                assertEquals(MaxDocumentBytes, budget.maxBytes.toLong())
+                assertTrue(preview)
+                requested += path
+                return SessionFileContent(path, path, stream = true)
+            }
+        }
+        val controller = FilesController(api, "machine", "/work", this)
+        for (path in listOf("/work/book.XLSX", "/work/rows.csv", "/work/image.png")) {
+            controller.push(FileSelection.File(path))
+            runCurrent()
+        }
+        assertEquals(listOf("/work/book.XLSX", "/work/rows.csv"), requested)
+    }
+
     private val cwd = "/Users/me/code/weather"
 
     private fun TestScope.controller(machine: FakeMachine) =
@@ -327,7 +346,7 @@ class FilesControllerTest {
         commits = listOf(SessionGitCommit("aaa")))
 
     private fun TestScope.pulling(machine: FakeMachine) =
-        FilesController(machine, "macbook", cwd, this, describe = { it.message ?: "?" }, pulled = { if (it) "已拉取最新代码" else "已经是最新代码" })
+        FilesController(machine, "macbook", cwd, this, describe = { it.message ?: "?" }, pulled = { if (it) "已拉取最新代码" else "已是最新" })
 
     @Test fun aPullShowsTheStatusItReturns() = runTest {
         val machine = FakeMachine().apply { gitStatus = tracking; askedStatus = true }
@@ -363,7 +382,7 @@ class FilesControllerTest {
         runCurrent()
         files.pull()
         runCurrent()
-        assertEquals("已经是最新代码", files.state.value.pullMessage)
+        assertEquals("已是最新", files.state.value.pullMessage)
         assertFalse(files.state.value.pullFailed)
     }
 

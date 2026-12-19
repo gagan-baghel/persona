@@ -51,7 +51,9 @@ internal fun FileMarkdown(
     header: LazyListScope.() -> Unit = {},
 ) {
     val parsed by produceState<State?>(null, text) {
-        value = withContext(Dispatchers.Default) { parseMarkdown(FileMarkdownText.prepare(MathMarkdown.rewrite(text))) }
+        value = withContext(Dispatchers.Default) {
+            parseMarkdown(FileMarkdownText.prepare(MathMarkdown.rewrite(text)), flavour = PersonaGfmFlavourDescriptor())
+        }
     }
     val state = parsed
     if (state == null) {
@@ -107,7 +109,9 @@ internal fun MarkdownText(
     attachments: Map<String, String> = emptyMap(),
 ) {
     val parsed by produceState<State?>(null, text) {
-        value = withContext(Dispatchers.Default) { parseMarkdown(FileMarkdownText.prepare(MathMarkdown.rewrite(text))) }
+        value = withContext(Dispatchers.Default) {
+            parseMarkdown(FileMarkdownText.prepare(MathMarkdown.rewrite(text)), flavour = PersonaGfmFlavourDescriptor())
+        }
     }
     val state = parsed ?: return
     val parent = LocalUriHandler.current

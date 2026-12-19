@@ -64,3 +64,20 @@ func TestConnectorPrivacyChecksMailSubjectPlainBodyAndHTML(t *testing.T) {
 		t.Fatalf("screened the wrong mail fields: %q", got)
 	}
 }
+
+// The card a connector's write asks on draws its text as the connector says (#24196): Markdown for a GitHub comment,
+// literal where the connector says nothing, as every connector and extension did before.
+func TestConnectorCardTakesTheConnectorsFormat(t *testing.T) {
+	for _, format := range []string{"markdown", ""} {
+		h, github := chatRuleManager(t, nil, &memRuleStore{})
+		github.format = format
+		deny := false
+		hubOf(h).answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: &deny} }
+		h.callConnector(t.Context(), asker{machine: "box", session: "conv1"}, "github_comment",
+			json.RawMessage(`{"repo":"example-org/example-repo","number":12,"body":"**Example** outbound content"}`))
+		cards := hubOf(h).asked()
+		if len(cards) != 1 || cards[0].Format != format || github.done() != 0 {
+			t.Fatalf("format %q: cards=%+v sends=%d", format, cards, github.done())
+		}
+	}
+}

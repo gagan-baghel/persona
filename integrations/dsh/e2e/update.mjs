@@ -28,7 +28,7 @@ if (!dshCheckout || !personad) {
 }
 const NAME = 'persona-dsh-runtime'
 const keep = process.env.KEEP === '1'
-const root = mkdtempSync(join('/tmp', 'jdsh-upd-'))
+const root = mkdtempSync(join('/tmp', 'persona-dsh-upd-'))
 const dshHome = join(root, 'dsh')
 const work = join(root, 'work')
 const home = join(root, 'home')

@@ -2,7 +2,7 @@
   {
     "type": "function",
     "name": "search_knowledge",
-    "description": "Search the user's knowledge base: archived chats, people, groups, projects, documents, meeting summaries and minutes of recorded meetings. Returns matching lines, newest first. Separate keywords with spaces; every keyword must match. Use specific terms such as a person, project or group name. For past recorded meetings (decisions, responsibilities or unresolved points), set kind=recordings and search by meeting title or words spoken in it.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Search the user's knowledge base: archived chats, people, groups, projects, documents, meeting summaries and minutes of recorded meetings. Returns the best-matching entries first, each as kind/id, its name and a few matching lines; read one in full with kb_get. Separate keywords with spaces; use specific terms such as a person, project or group name. For past recorded meetings (decisions, responsibilities or unresolved points), set kind=recordings and search by meeting title or words spoken in it.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "parameters": {
       "type": "object",
       "required": [
@@ -32,6 +32,61 @@
   },
   {
     "type": "function",
+    "name": "kb_get",
+    "description": "Read one knowledge base entry in full (a person, project, group chat, document, meeting, recorded meeting or topic) by the kind and id a search_knowledge result names (\"kind/id\" before its name). Use it right after search_knowledge when the matching lines are not enough to answer. Only reads; nothing is changed or sent.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "projects",
+            "chats",
+            "people",
+            "docs",
+            "meetings",
+            "events",
+            "recordings",
+            "topics"
+          ],
+          "description": "The entry's kind, as the search result names it"
+        },
+        "id": {
+          "type": "string",
+          "description": "The entry's id, as the search result names it"
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "name": "todo_list",
+    "description": "List the user's open to-dos, newest first: title, state and due time when set. Use it when the user asks what is on their list, what is due or what is still open, then answer in your own words. Only reads; to add, change or finish a to-do, hand it over with delegate_task.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Optional words a to-do's title should contain; omit for all open to-dos"
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "name": "schedule_list",
+    "description": "List what Persona has scheduled for the user: upcoming follow-ups and reminders, soonest first, with when each runs. Use it when the user asks what is coming up or what Persona will remind them of. It is not the user's calendar: for meetings and events in the calendar, hand it over with delegate_task. Only reads.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "type": "function",
     "name": "list_agents",
     "description": "List the coding Agents (Claude Code / Codex) on the user's computers: computer, title, status (needs you / working / finished unread / idle) and last words.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "parameters": {
@@ -41,8 +96,53 @@
   },
   {
     "type": "function",
+    "name": "get_status",
+    "description": "Ask how the conversation bound to this call stands: whether it is working, waiting for the user or done, its current step, how long it has worked, its latest words and the cards waiting on the screen. Nothing is sent to it; the answer comes from its live state at once. Use it whenever the user asks what it is doing, how far it has got or how long it will take.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "string",
+          "description": "What the user asked about it, in a few words"
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "name": "stop_target",
+    "description": "Stop the turn of the conversation bound to this call, as its Stop button does. Only when the user clearly asks for that conversation to stop working; \"stop\" or \"be quiet\" said to you only stops your own speech. You are told when it has stopped; say so only then.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string",
+          "description": "What the user said, in a few words"
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "name": "answer_card",
+    "description": "Give the user's spoken answer to the question the conversation bound to this call asked them (a question card, or a question in its words). Put the user's answer in answer, as they said it. Approving a plan or allowing a tool is never done by voice: ask the user to tap the card on the screen instead.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "answer"
+      ],
+      "properties": {
+        "answer": {
+          "type": "string",
+          "description": "The user's answer, in their words"
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
     "name": "delegate_task",
-    "description": "Hand work to the conversation bound to this call (identified in the instructions). Calling sends it immediately, without repeating it or waiting for confirmation, so ask first if you are unsure the user wants it done. The call does not return immediately: tell the user you handed it over, then keep talking normally. When that turn finishes, this call returns its answer, possibly minutes later; tell the user then. Put the work in task's first sentence as a complete instruction: the conversation cannot see this voice context. To ask what it is doing or how far it has got, start task with the exact prefix 状态： (not sent to it; returns its current status). When the user explicitly asks it to stop, use the exact prefix 停止：. When the user is answering its question, use the exact prefix 回答：.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Hand work to the conversation bound to this call (identified in the instructions). Calling sends it immediately, without repeating it or waiting for confirmation, so ask first if you are unsure the user wants it done. The call does not return immediately: tell the user you handed it over, then keep talking normally. When that turn finishes, this call returns its answer, possibly minutes later; tell the user then. Put the work in task's first sentence as a complete instruction: the conversation cannot see this voice context. To ask what it is doing or how far it has got, use get_status; to stop it, stop_target; to answer its question, answer_card. Where those tools are not offered, start task with the exact prefix 状态： (status), 停止： (stop) or 回答： (answer) instead.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "parameters": {
       "type": "object",
       "required": [

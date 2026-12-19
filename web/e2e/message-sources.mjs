@@ -50,7 +50,8 @@ try {
     assert.equal(await page.locator('[data-message-source="patrol"] .chat-source-label').count(), 1, "same-source messages share their label");
     assert.match(await page.locator('[data-message-source="conversation"] .chat-source-label').innerText(), /@开源巡检/);
     assert.match(await page.locator('[data-supervision] > button').innerText(), /@督办巡检/);
-    const toggle = page.locator('[data-message-source="conversation"] .chat-source-toggle');
+    // the shared fold's button (DisclosureButton kind="full", #23466), the card's own child
+    const toggle = page.locator('[data-message-source="conversation"] > button[aria-expanded]').first();
     assert.equal(await toggle.getAttribute("aria-expanded"), "false");
     await toggle.click(); assert.equal(await toggle.getAttribute("aria-expanded"), "true");
     await toggle.click(); assert.equal(await toggle.getAttribute("aria-expanded"), "false");

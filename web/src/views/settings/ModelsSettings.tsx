@@ -3,17 +3,21 @@
 // what is typed on a page stays while another is looked at. Optional feature modules contribute extra pages
 // (`modelsPages`) and Computer rows (`settingsRows: ["models.computers"]`) through the module host.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { enabledModelsPages, useModuleStates } from "../../core/module-host";
+import { enabledModelsPages } from "../../core/module-settings";
+import { useModuleStates } from "../../core/module-host";
 import { ModuleModelsPage } from "../../core/ModuleModelsPage";
 import { SettingsRows } from "../../core/SettingsRows";
 import { t } from "../../i18n";
 import { Segmented } from "../assistant/parts";
 import { useExecutionCatalog } from "../execution/hooks";
 import { DiscoveredToolsCard } from "./DiscoveredToolsCard";
+import { DefaultLauncherHealthBanner } from "../DefaultLauncherHealthBanner";
 import { ExecutionChannelsCard } from "./ExecutionChannelsCard";
 import { ModelConfiguration } from "./ModelConfiguration";
+import { ModelGroups } from "./ModelGroups";
 import { availableModelsPages, shownModelsPage, type ModelsPage } from "./models-pages";
 import { RuntimesCard } from "./RuntimesCard";
+import { TocHiddenContext } from "./SettingsToc";
 
 const corePageLabel = (p: ModelsPage): string =>
   p === "connections" ? t("execution.models_page_connections")
@@ -73,7 +77,11 @@ export function ModelsSettings({ requested, onPage, manager, providers, purpose,
       case "connections":
         return <>
           <section id="settings-providers" className="scroll-mt-4">{providers}</section>
-          <section id="settings-execution-channels" className="scroll-mt-4"><ExecutionChannelsCard /></section>
+          <section id="settings-execution-channels" className="scroll-mt-4">
+            <ExecutionChannelsCard catalog={catalog.loading || catalog.error ? undefined : catalog.catalog} />
+          </section>
+          {/* how the model picker groups these providers' models: an advanced item, folded (principle 2) */}
+          <section id="settings-model-groups" className="scroll-mt-4"><ModelGroups /></section>
         </>;
       case "computers":
         return <>
@@ -89,10 +97,14 @@ export function ModelsSettings({ requested, onPage, manager, providers, purpose,
         </>;
       case "uses":
         return (
-          <section id="settings-model-config" className="scroll-mt-4">
-            {/* no section: the row is on the page in view, which stays where it is (#4282) */}
-            <ModelConfiguration open={purpose} onOpen={onPurpose} onProviders={onProviders} onJump={onJump} />
-          </section>
+          <>
+            <section id="settings-model-config" className="scroll-mt-4">
+              {/* no section: the row is on the page in view, which stays where it is (#4282) */}
+              <ModelConfiguration open={purpose} onOpen={onPurpose} onProviders={onProviders} onJump={onJump} />
+            </section>
+            {/* The collaboration roles card is the one ModelConfiguration draws (Settings › Models › By purpose),
+                only while Labs collaboration_roles is on. There is no second catalog here. */}
+          </>
         );
       default:
         return null;
@@ -113,10 +125,13 @@ export function ModelsSettings({ requested, onPage, manager, providers, purpose,
       )}
       {/* on the titles' margin, not a card's inset (SettingsHint is a card's) */}
       <p className="mt-2 mb-4 px-1 text-submeta leading-relaxed text-ink-3">{pageHint(page)}</p>
+      {page !== "uses" && <DefaultLauncherHealthBanner manager={manager} />}
       {/* No SettingsChapter here: the page control is this tab's outline, and a kept page's chapters would list
           what is not on screen. */}
       {pages.filter((p) => drawn.includes(p)).map((p) => (
-        <div key={p} data-models-panel={p} hidden={p !== page}>{content(p)}</div>
+        <TocHiddenContext.Provider key={p} value={p !== page}>
+          <div data-models-panel={p} hidden={p !== page}>{content(p)}</div>
+        </TocHiddenContext.Provider>
       ))}
     </div>
   );

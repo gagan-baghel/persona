@@ -12,19 +12,35 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/extwire"
 )
 
 const legacyPagePrefix = "ui.session."
 
+// starting says the program has been started and is not ready yet.
+func starting(proc *host.Proc) bool {
+	state, _ := proc.Status()
+	return state == host.StateStarting
+}
+
 // Older apps get only full fitted Views and an opaque state checkpoint. Callbacks
 // and component state stay in an owner-bound session, never serialized as code.
 // Legacy UI work is suspended after each HTTP request: hidden pages cannot poll.
 func (h *Manager) pageLegacy(ctx context.Context, p *extension.Extension, hp *hubExtension, item extension.UIItem, slot extension.UISlot, params extension.UIParams, in uiRequest) (extension.ActionResult, bool, error) {
-	if !extension.FullPage(item.Placement) {
+	if hp.proc == nil || !extension.StackPage(item.Placement) {
 		return extension.ActionResult{}, false, nil
 	}
 	hasToken := strings.HasPrefix(in.State, legacyPagePrefix)
+	// A program that starts with this request (one started by calls, or one still starting) gets its start before the
+	// second the support probe has: a page extension slow to start is not taken for a legacy one (#22511).
+	if proc := hp.proc; proc.Spec().OnCall || starting(proc) {
+		release := proc.Hold()
+		wctx, wcancel := context.WithTimeout(ctx, host.ReadyWithin)
+		_ = proc.Wait(wctx) // a start that failed is the probe's to report, as before
+		wcancel()
+		defer release()
+	}
 	// State is opaque for ordinary legacy pages, even when it resembles our
 	// checkpoint format. Only component pages opt into interpreting that state.
 	cctx, cancel := context.WithTimeout(ctx, time.Second)
@@ -202,6 +218,9 @@ func (h *Manager) pageLegacy(ctx context.Context, p *extension.Extension, hp *hu
 	}
 	if params.UIVersion < 5 {
 		delete(result, "lines")
+	}
+	if len(params.ConversationPresentations) == 0 {
+		delete(result, "conversation")
 	}
 	result["view"] = fitted
 	rawResult, _ := json.Marshal(result)

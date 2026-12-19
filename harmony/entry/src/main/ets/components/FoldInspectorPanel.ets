@@ -1,22 +1,43 @@
+import type { SessionModelFacts } from '../core/ModelDisplay';
+import { sessionModelFacts } from '../core/ModelDisplay';
+import { WorkspacePlacementTabs } from './WorkspacePlacementTabs';
+import { LengthMetrics } from '@kit.ArkUI';
 import { Colors } from '../design/Colors';
 import { ButtonStyles } from '../design/Controls';
 import { Motion } from '../design/Motion';
-import { PersonaStatusPill, PersonaStatusTone } from '../design/NormalizedPrimitives';
+import { PersonaStatusPill } from '../design/NormalizedPrimitives';
+import type { PersonaStatusTone } from '../design/NormalizedPrimitives';
 import { PhoneStyle } from '../design/PhoneStyle';
 import { Symbols } from '../design/Symbols';
 import { Tokens } from '../design/Tokens';
 import { tr } from '../design/Strings';
 import { ClientModel } from '../models/ClientModel';
-import { MachineReading, machineKey, machineOnline, machinePercent, osFamily } from '../models/MachineDashboard';
-import { SubscriptionAccount, SubscriptionWindow, usageProviderTitle } from '../models/MachineSubscriptionUsage';
+import { MachineAlert, MachineReading, formatGpuSummaryText, machineAlerts, machineConcern, machineGpus, machineKey, machineOnline, machinePercent, osFamily } from '../models/MachineDashboard';
+import type { MachineGpuReading, MachineProblem } from '../models/MachineDashboard';
+import { MachineAlertChips } from './MachineOpsSections';
+import { MachineLimitSheet } from './MachineLimitSheet';
+import { QuotaAccountLabel } from './MachineSubscriptionCards';
+import { formatUsageAccountUse, SubscriptionAccount, SubscriptionWindow, usageProviderTitle } from '../models/MachineSubscriptionUsage';
+import type { UsageAccountUseLine } from '../models/MachineSubscriptionUsage';
 import { SessionWorkspace } from '../models/SessionWorkspace';
 import { ResourceRow, Wire } from '../models/Wire';
 import { sessionDisplayTitle } from '../core/SessionNaming';
+import type { FoldPostureKind } from '../core/FoldPosture';
+import {
+  clampInspectorWidth,
+  classifyInspectorDetent,
+  computeInspectorWidthBounds,
+  detectCrossedInspectorDetent,
+  INSPECTOR_SPLITTER_HIT_VP,
+  snapInspectorWidthOnRelease
+} from '../core/WorkstationLayout';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 import { NativeLiveView, nativeLiveView } from '../platform/NativeLiveView';
 import { Haptics } from '../platform/Haptics';
 import { SessionTools } from './SessionTools';
 import { NeedsYouPulseDot, WorkingArcSpinner } from './StatusMotionMarks';
+import { PersonaEmptyState } from './PersonaEmptyState';
+import { PersonaSkeleton } from './PersonaSkeleton';
 
 interface FleetPulseCounts {
   needsYou: number;
@@ -41,6 +62,21 @@ export struct FoldInspectorPanel {
   @Param detailModel: ClientModel | undefined = undefined;
   @Param panelWidth: number = 288;
   @Param postureLabel: string = '';
+  @Param postureKind: FoldPostureKind = 'dual_unfolded';
+  @Param windowWidthVp: number = 0;
+  @Param masterWidthVp: number = 288;
+  @Param detailMinVp: number = 320;
+  @Param isMaximized: boolean = false;
+  @Param canDetachCode: boolean = false;
+  @Param codeDetached: boolean = false;
+  @Param canPopOutWindow: boolean = false;
+  @Param canFloatPulse: boolean = false;
+  @Param floatPulseActive: boolean = false;
+  @Param codeWindowPoppedOut: boolean = false;
+  @Param screenWindowPoppedOut: boolean = false;
+  @Param screenWindowMachineId: string = '';
+  @Param showShortcutHints: boolean = false;
+  @Param paneFocused: boolean = false;
   @Param isTriFold: boolean = false;
   @Param initialTab: number = 0;
   @Param tabSignal: number = 0;
@@ -56,15 +92,35 @@ export struct FoldInspectorPanel {
   @Event onOpenXiaoYi: () => void = () => {};
   @Event onOpenTokenUsage: () => void = () => {};
   @Event onOpenLink: (address: string) => void = () => {};
+  @Event onResizeWidth: (width: number, commit: boolean) => void = () => {};
+  @Event onToggleMaximize: () => void = () => {};
+  @Event onToggleCodeDetach: () => void = () => {};
+  @Event onPopOutCodeWindow: () => void = () => {};
+  @Event onPopOutScreenWindow: (machine?: ResourceRow) => void = (_machine?: ResourceRow) => {};
+  @Event onOpenStorageMap: (machine: ResourceRow) => void = (_machine: ResourceRow) => {};
+  @Event onToggleFloatPulse: () => void = () => {};
+  @Event onOpenShortcutsHud: () => void = () => {};
+  @Event onFocusPane: () => void = () => {};
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Local private liveView: NativeLiveView = nativeLiveView;
   @Local private rootWidth: number = 0;
+  @Local private rootTopVp: number = -1;
   @Local private workbenchTab: number = 0;
   @Local private embeddedToolsTab: number = 0;
   @Local private embeddedWorkspace: SessionWorkspace | undefined = undefined;
   @Local private machineReadings: Map<string, MachineReading> = new Map();
   @Local private usageAccounts: SubscriptionAccount[] = [];
   @Local private telemetryLoading: boolean = false;
+  @Local private splitterDragging: boolean = false;
+  @Local private liveDragWidth: number = 0;
+  private dragStartWidth: number = 288;
+  private lastDragWidth: number = 288;
+  @Local private pressedActionId: string = '';
+  @Local private limitSheetOpen: boolean = false;
+  @Local private limitSheetMachineKey: string = '';
+  @Local private limitSheetMachineName: string = '';
+  @Local private limitSheetKind: 'processes' | 'open_files' = 'processes';
+  @Local private limitSheetFallback: MachineProblem | undefined = undefined;
   private telemetryRevision: number = 0;
 
   aboutToAppear(): void {
@@ -89,12 +145,13 @@ export struct FoldInspectorPanel {
     }
   }
 
-  @Monitor('model.connected', 'model.profile')
+  @Monitor('model', 'model.connected', 'model.profile')
   connectionStateChanged(): void {
+    this.telemetryRevision++;
+    this.telemetryLoading = false;
+    this.usageAccounts = [];
     if (!this.model.profile.id) {
-      this.telemetryRevision++;
       this.machineReadings = new Map();
-      this.usageAccounts = [];
       return;
     }
     if (this.workbenchTab === 2 && this.model.connected) {
@@ -302,8 +359,25 @@ export struct FoldInspectorPanel {
     return this.rootWidth > 0 ? this.rootWidth : this.panelWidth;
   }
 
+  @Computed get isCompactPane(): boolean {
+    return this.env.isCompactSlab || Tokens.isCompactWidth(this.effectivePanelWidth());
+  }
+
   private useCompactChipGrid(): boolean {
-    return this.effectivePanelWidth() < 316;
+    return this.effectivePanelWidth() < 316 || this.env.fontScale >= 1.3;
+  }
+
+  private headerTopInset(): number {
+    if (!this.env.isFullScreen || this.env.safeTopPx <= 0 || this.rootTopVp < 0) {
+      return Tokens.spaceM;
+    }
+    try {
+      const safeTopVp = this.getUIContext().px2vp(this.env.safeTopPx);
+      if (Number.isFinite(safeTopVp) && safeTopVp > this.rootTopVp + 1) {
+        return Math.max(Tokens.spaceM, Math.ceil(safeTopVp - this.rootTopVp) + Tokens.spaceXs);
+      }
+    } catch (_) {}
+    return Tokens.spaceM;
   }
 
   private machineCpuPercent(machine: ResourceRow): number {
@@ -331,6 +405,75 @@ export struct FoldInspectorPanel {
     return Colors.positive;
   }
 
+  private machineGpuList(machine: ResourceRow): MachineGpuReading[] {
+    if (!machineOnline(machine)) return [];
+    const key = machineKey(machine.group, machine.manager, machine.id);
+    return machineGpus(this.machineReadings.get(key));
+  }
+
+  private machineAlertsFor(machine: ResourceRow): MachineAlert[] {
+    if (!machineOnline(machine)) return [];
+    const key = machineKey(machine.group, machine.manager, machine.id);
+    const reading = this.machineReadings.get(key);
+    const sys = reading && Object.keys(reading.system).length ? reading.system : Wire.object(machine.data(), 'system');
+    return machineAlerts(reading, sys);
+  }
+
+  private orderedMachineRows(): ResourceRow[] {
+    return this.machineRows().slice().sort((a: ResourceRow, b: ResourceRow): number => {
+      const aAlerts = this.machineAlertsFor(a);
+      const bAlerts = this.machineAlertsFor(b);
+      const aKey = machineKey(a.group, a.manager, a.id);
+      const bKey = machineKey(b.group, b.manager, b.id);
+      const aPriority = machineConcern(a.data(), machineOnline(a), aAlerts, this.machineSummary(a).needsYou, this.machineReadings.get(aKey)?.latest);
+      const bPriority = machineConcern(b.data(), machineOnline(b), bAlerts, this.machineSummary(b).needsYou, this.machineReadings.get(bKey)?.latest);
+      return aPriority - bPriority;
+    });
+  }
+
+  private openLimitSheetFor(machine: ResourceRow, alert: MachineAlert): void {
+    if (!alert.problem || (alert.kind !== 'processes' && alert.kind !== 'open_files')) return;
+    this.limitSheetMachineKey = machineKey(machine.group, machine.manager, machine.id);
+    this.limitSheetMachineName = machine.title || machine.id || tr('machine');
+    this.limitSheetKind = alert.kind === 'open_files' ? 'open_files' : 'processes';
+    this.limitSheetFallback = alert.problem;
+    this.limitSheetOpen = true;
+  }
+
+  private liveLimitSample(): Record<string, Object> | undefined {
+    return this.machineReadings.get(this.limitSheetMachineKey)?.latest;
+  }
+
+  @Builder limitSheetBuilder() {
+    if (this.limitSheetFallback) {
+      MachineLimitSheet({
+        machineName: this.limitSheetMachineName,
+        kind: this.limitSheetKind,
+        fallbackProblem: this.limitSheetFallback,
+        liveSample: this.liveLimitSample(),
+        onClose: () => { this.limitSheetOpen = false; }
+      })
+    }
+  }
+
+  private machineCardKey(machine: ResourceRow): string {
+    const key = machineKey(machine.group, machine.manager, machine.id);
+    const reading = this.machineReadings.get(key);
+    const alerts = this.machineAlertsFor(machine);
+    const alertSig = alerts.map((a: MachineAlert): string =>
+      a.kind + ':' + String(a.severity) + ':' +
+      (a.problem ? String(a.problem.used) + '/' + String(a.problem.limit) + ':' + a.problem.culprit : '')
+    ).join('|');
+    const summary = this.machineSummary(machine);
+    const cpu = reading ? String(Wire.number(reading.latest, 'cpu', -1)) : '-';
+    const load = reading ? String(Wire.number(reading.latest, 'load', -1)) : '-';
+    const gpus = this.machineGpuList(machine).map((g: MachineGpuReading): string =>
+      String(g.index) + ':' + String(g.utilizationPercent) + ':' + String(g.memoryUsedBytes) + ':' + String(g.tempC)
+    ).join(',');
+    return machine.key() + ':' + machine.raw + ':' + String(summary.needsYou) + ':' + String(summary.working) +
+      ':' + cpu + ':' + load + ':' + alertSig + ':' + gpus;
+  }
+
   private machineHardwareCaption(machine: ResourceRow): string {
     const key = machineKey(machine.group, machine.manager, machine.id);
     const reading = this.machineReadings.get(key);
@@ -354,17 +497,36 @@ export struct FoldInspectorPanel {
     }
   }
 
+  @Computed get modelFacts(): SessionModelFacts {
+    return sessionModelFacts(this.sessionData(), {}, tr);
+  }
+
+  @Builder modelInfo(label: string, value: string) {
+    Column({ space: Tokens.spaceXs }) {
+      Text(label).fontSize(Tokens.typeSize('label', this.isCompactPane))
+        .minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
+        .fontColor(Colors.secondary)
+      Text(value).fontSize(Tokens.typeSize('label', this.isCompactPane)).fontFamily('monospace')
+        .minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
+        .wordBreak(WordBreak.BREAK_ALL).fontColor(Colors.ink)
+    }.alignItems(HorizontalAlign.Start).width('100%')
+  }
+
   @Builder metaRow(label: string, value: string, mono: boolean = false, startEllipsis: boolean = false) {
     if (value) {
       Row({ space: Tokens.spaceS }) {
         Text(label)
-          .fontSize(Tokens.typeLabel)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+          .fontSize(Tokens.typeSize('label', this.isCompactPane))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
           .fontColor(Colors.secondary)
           .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(value)
-          .fontSize(Tokens.typeLabel)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+          .fontSize(Tokens.typeSize('label', this.isCompactPane))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
+          .fontFeature(Tokens.tabularNumerals)
           .fontFamily(mono ? 'monospace' : 'sans-serif')
           .fontWeight(FontWeight.Medium)
           .fontColor(Colors.ink)
@@ -387,33 +549,42 @@ export struct FoldInspectorPanel {
         } else {
           Text('›_')
             .fontSize('12vp')
+            .minFontScale(Tokens.typeMinScale('badge'))
+            .maxFontScale(Tokens.typeMaxScale('badge'))
             .fontFamily('monospace')
             .fontWeight(FontWeight.Bold)
             .fontColor(Colors.link)
-            .height(15)
+            .constraintSize({ minHeight: 15 })
             .textAlign(TextAlign.Center)
         }
         Text(tr(labelKey))
-          .fontSize(Tokens.typeLabel)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+          .fontSize(Tokens.typeSize('label', this.isCompactPane))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
           .fontWeight(FontWeight.Medium)
           .fontColor(Colors.link)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .width('100%')
-      .height('100%')
       .justifyContent(FlexAlign.Center)
       .alignItems(HorizontalAlign.Center)
-      .padding({ left: Tokens.spaceXs, right: Tokens.spaceXs })
+      .padding({ left: Tokens.spaceXs, right: Tokens.spaceXs, top: Tokens.spaceSm, bottom: Tokens.spaceSm })
     }
     .layoutWeight(1)
-    .height(this.useCompactChipGrid() ? Tokens.controlTouch : 52)
+    .constraintSize({ minHeight: this.useCompactChipGrid() ? Tokens.controlTouch : 52 })
     .padding(0)
     .backgroundColor(Colors.needsWash)
     .borderRadius(Tokens.radiusControl)
     .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: Tokens.radiusControl })
     .shadow(PhoneStyle.cardElevation(this.env.dark))
+    .scale(ButtonStyles.springScale(this.pressedActionId === identity))
+    .animation(Motion.release(this.env.reduceMotion))
+    .onTouch((event: TouchEvent) => {
+      ButtonStyles.handlePressTouch(event, (pressed: boolean) => {
+        this.pressedActionId = pressed ? identity : '';
+      });
+    })
     .accessibilityText(tr(labelKey))
     .bindTips(tr(labelKey))
     .onClick(() => {
@@ -434,15 +605,18 @@ export struct FoldInspectorPanel {
       Row({ space: 5 }) {
         Circle().width(Tokens.spaceSm).height(Tokens.spaceSm).fill(tint)
         Text(String(count))
-          .fontSize(Tokens.typeSecondary)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+          .fontSize(Tokens.typeSize('metricCompact', this.isCompactPane))
+          .minFontScale(Tokens.typeMinScale('metricCompact'))
+          .maxFontScale(Tokens.typeMaxScale('metricCompact'))
+          .fontFeature(Tokens.tabularNumerals)
           .fontWeight(FontWeight.Bold)
           .fontColor(count > 0 ? Colors.ink : Colors.secondary)
           .maxLines(1)
       }
       Text(tr(labelKey))
-        .fontSize(Tokens.typeLabel)
-        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+        .fontSize(Tokens.typeSize('label', this.isCompactPane))
+        .minFontScale(Tokens.typeMinScale('label'))
+        .maxFontScale(Tokens.typeMaxScale('label'))
         .fontColor(Colors.secondary)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -459,26 +633,46 @@ export struct FoldInspectorPanel {
 
   @Builder workbenchSegment(labelKey: string, index: number, identity: string) {
     Button({ type: ButtonType.Normal }) {
-      Text(tr(labelKey))
-        .fontSize(Tokens.typeLabel)
-        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
-        .fontWeight(this.workbenchTab === index ? FontWeight.Bold : FontWeight.Medium)
-        .fontColor(this.workbenchTab === index ? Colors.ink : Colors.secondary)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Row({ space: Tokens.spaceXs }) {
+        Text(tr(labelKey))
+          .fontSize(Tokens.typeSize('label', this.isCompactPane))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
+          .fontWeight(this.workbenchTab === index ? FontWeight.Bold : FontWeight.Medium)
+          .fontColor(this.workbenchTab === index ? Colors.ink : Colors.secondary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.showShortcutHints && !this.isCompactPane) {
+          Text('⌘' + String(index + 1))
+            .fontSize(Tokens.cappedFontVp('badge', this.env.fontScale, this.isCompactPane))
+            .fontFamily('monospace')
+            .fontFeature(Tokens.tabularNumerals)
+            .fontColor(this.workbenchTab === index ? Colors.link : Colors.tertiary)
+            .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+            .backgroundColor(this.workbenchTab === index ? Colors.selection : Colors.control)
+            .borderRadius(Tokens.radiusBadge)
+            .maxLines(1)
+            .id(identity + '.shortcut')
+        }
+      }
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
     }
     .layoutWeight(1)
-    .height(32)
-    .padding({ left: Tokens.spaceSm, right: Tokens.spaceSm })
+    .constraintSize({ minHeight: 32 })
+    .padding({ left: Tokens.spaceSm, right: Tokens.spaceSm, top: 6, bottom: 6 })
     .responseRegion({ x: 0, y: -6, width: '100%', height: Tokens.controlBar })
     .backgroundColor(this.workbenchTab === index ? Colors.surface : Color.Transparent)
+    .geometryTransition(this.workbenchTab === index ? Motion.geometryId('fold.workbench.tabs', 'active', this.env.reduceMotion) : '')
     .borderRadius(Tokens.radiusControl - 1)
     .shadow(this.workbenchTab === index ? PhoneStyle.cardElevation(this.env.dark) : { radius: 0, color: Color.Transparent })
     .accessibilitySelected(this.workbenchTab === index)
     .onClick(() => {
       if (this.workbenchTab !== index) {
         Haptics.selection();
-        this.workbenchTab = index;
+        Motion.run(this.getUIContext(), Motion.state(this.env.reduceMotion), () => {
+          this.workbenchTab = index;
+        });
       }
     })
     .id(identity)
@@ -489,29 +683,40 @@ export struct FoldInspectorPanel {
       NeedsYouPulseDot({ dotSize: 9, tint: Colors.needs, surface: Colors.surface, bordered: false })
       Column({ space: Tokens.spaceXxs }) {
         Text(this.displaySessionTitle(row))
-          .fontSize(Tokens.typeCaption)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
-          .fontWeight(FontWeight.Bold)
+          .fontSize(Tokens.typeSize('secondary', this.isCompactPane))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
+          .fontWeight(600)
           .fontColor(Colors.ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Text([this.model.machineName(row.machine) || row.machine, tr('needs_you')].filter((v: string) => !!v).join(' · '))
-          .fontSize(Tokens.typeLabel)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+          .fontSize(Tokens.typeSize('label', this.isCompactPane))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
           .fontColor(Colors.needs)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
 
       Button(tr('fold_urgent_review'), { type: ButtonType.Capsule })
-        .height(28)
-        .padding({ left: 10, right: 10 })
+        .constraintSize({ minHeight: 28 })
+        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
         .responseRegion({ x: -4, y: -8, width: '100%', height: Tokens.controlBar })
-        .fontSize(Tokens.typeLabel)
-        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+        .fontSize(Tokens.typeSize('label', this.isCompactPane))
+        .minFontScale(Tokens.typeMinScale('label'))
+        .maxFontScale(Tokens.typeMaxScale('label'))
+        .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
         .fontWeight(FontWeight.Medium)
         .backgroundColor(Colors.action)
         .fontColor(Colors.onAction)
+        .scale(ButtonStyles.springScale(this.pressedActionId === 'fold.inspector.urgent.review'))
+        .animation(Motion.release(this.env.reduceMotion))
+        .onTouch((event: TouchEvent) => {
+          ButtonStyles.handlePressTouch(event, (pressed: boolean) => {
+            this.pressedActionId = pressed ? 'fold.inspector.urgent.review' : '';
+          });
+        })
         .onClick(() => {
           Haptics.selection();
           this.onOpenSession(row);
@@ -539,8 +744,10 @@ export struct FoldInspectorPanel {
             ? tr('fold_relay_queue').replace('{count}', String(this.fleetCounts().needsYou + this.fleetCounts().unread))
             : tr('fold_relay_clear')
         )
-          .fontSize(Tokens.typeLabel)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+          .fontSize(Tokens.typeSize('label', this.isCompactPane))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
+          .fontFeature(Tokens.tabularNumerals)
           .fontWeight(600)
           .fontColor((this.fleetCounts().needsYou + this.fleetCounts().unread) > 0 ? Colors.ink : Colors.secondary)
           .maxLines(1)
@@ -556,6 +763,13 @@ export struct FoldInspectorPanel {
       .responseRegion(ButtonStyles.touchRegion(32))
       .backgroundColor(Colors.control)
       .enabled((this.fleetCounts().needsYou + this.fleetCounts().unread + this.fleetCounts().working) > 0)
+      .scale(ButtonStyles.springScale(this.pressedActionId === 'fold.relay.prev'))
+      .animation(Motion.release(this.env.reduceMotion))
+      .onTouch((event: TouchEvent) => {
+        ButtonStyles.handlePressTouch(event, (pressed: boolean) => {
+          this.pressedActionId = pressed ? 'fold.relay.prev' : '';
+        });
+      })
       .accessibilityText(tr('fold_relay_prev'))
       .bindTips(tr('fold_relay_prev'))
       .onClick(() => {
@@ -567,21 +781,30 @@ export struct FoldInspectorPanel {
       Button({ type: ButtonType.Capsule }) {
         Row({ space: Tokens.spaceXs }) {
           Text(tr('fold_relay_next'))
-            .fontSize(Tokens.typeLabel)
-            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+            .fontSize(Tokens.typeSize('label', this.isCompactPane))
+            .minFontScale(Tokens.typeMinScale('label'))
+            .maxFontScale(Tokens.typeMaxScale('label'))
             .fontWeight(FontWeight.Medium)
             .fontColor((this.fleetCounts().needsYou + this.fleetCounts().unread + this.fleetCounts().working) > 0 ? Colors.link : Colors.secondary)
             .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
           SymbolGlyph(Symbols.expand)
             .fontSize('11vp')
             .fontColor([(this.fleetCounts().needsYou + this.fleetCounts().unread + this.fleetCounts().working) > 0 ? Colors.link : Colors.secondary])
         }
       }
-      .height(28)
-      .padding({ left: 10, right: 9 })
+      .constraintSize({ minHeight: 28 })
+      .padding({ left: 10, right: 9, top: 5, bottom: 5 })
       .responseRegion({ x: 0, y: -8, width: '100%', height: Tokens.controlBar })
       .backgroundColor((this.fleetCounts().needsYou + this.fleetCounts().unread) > 0 ? Colors.needsWash : Colors.control)
       .enabled((this.fleetCounts().needsYou + this.fleetCounts().unread + this.fleetCounts().working) > 0)
+      .scale(ButtonStyles.springScale(this.pressedActionId === 'fold.relay.next'))
+      .animation(Motion.release(this.env.reduceMotion))
+      .onTouch((event: TouchEvent) => {
+        ButtonStyles.handlePressTouch(event, (pressed: boolean) => {
+          this.pressedActionId = pressed ? 'fold.relay.next' : '';
+        });
+      })
       .accessibilityText(tr('fold_relay_next'))
       .bindTips(tr('fold_relay_next'))
       .onClick(() => {
@@ -603,11 +826,42 @@ export struct FoldInspectorPanel {
     Column({ space: 10 }) {
       Row({ space: Tokens.spaceS }) {
         Text(tr('fold_inspector_fleet'))
-          .fontSize(Tokens.typeSecondary)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+          .fontSize(Tokens.typeSize('secondary', this.isCompactPane))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
           .fontWeight(FontWeight.Bold)
           .fontColor(Colors.ink)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
+        if (this.canFloatPulse && !this.isCompactPane) {
+          Button({ type: ButtonType.Capsule }) {
+            Row({ space: Tokens.spaceXs }) {
+              SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+                .fontSize('11vp')
+                .fontColor([this.floatPulseActive ? Colors.onAction : Colors.link])
+              Text(tr(this.floatPulseActive ? 'workstation_float_pulse_stop' : 'workstation_float_pulse'))
+                .fontSize(Tokens.typeSize('label', this.isCompactPane))
+                .minFontScale(Tokens.typeMinScale('label'))
+                .maxFontScale(Tokens.typeMaxScale('label'))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.floatPulseActive ? Colors.onAction : Colors.link)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+          }
+          .constraintSize({ minHeight: 32 })
+          .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+          .responseRegion(ButtonStyles.barTouchRegion(32))
+          .backgroundColor(this.floatPulseActive ? Colors.action : Colors.needsWash)
+          .accessibilityText(tr(this.floatPulseActive ? 'workstation_float_pulse_stop' : 'workstation_float_pulse'))
+          .bindTips(tr(this.floatPulseActive ? 'workstation_float_pulse_stop' : 'workstation_float_pulse'))
+          .onClick(() => {
+            Haptics.selection();
+            this.onToggleFloatPulse();
+          })
+          .id('fold.inspector.float_pulse')
+        }
         if (this.fleetCounts().total > 0) {
           PersonaStatusPill({ tone: 'neutral', label: String(this.fleetCounts().total) })
         }
@@ -623,8 +877,9 @@ export struct FoldInspectorPanel {
         Row({ space: Tokens.spaceSm }) {
           SymbolGlyph(Symbols.check).fontSize('12vp').fontColor([Colors.positive])
           Text(tr('live_view_all_caught_up'))
-            .fontSize(Tokens.typeLabel)
-            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+            .fontSize(Tokens.typeSize('label', this.isCompactPane))
+            .minFontScale(Tokens.typeMinScale('label'))
+            .maxFontScale(Tokens.typeMaxScale('label'))
             .fontColor(Colors.secondary)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -641,9 +896,10 @@ export struct FoldInspectorPanel {
                   this.statusMark(this.normalizedRowState(row))
                   Column({ space: Tokens.spaceXxs }) {
                     Text(this.displaySessionTitle(row))
-                      .fontSize(Tokens.typeCaption)
-                      .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
-                      .fontWeight(this.activeOwner().selected.key() === row.key() ? FontWeight.Bold : FontWeight.Medium)
+                      .fontSize(Tokens.typeSize('secondary', this.isCompactPane))
+                      .minFontScale(Tokens.typeMinScale('secondary'))
+                      .maxFontScale(Tokens.typeMaxScale('secondary'))
+                      .fontWeight(600)
                       .fontColor(Colors.ink)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -651,8 +907,9 @@ export struct FoldInspectorPanel {
                       this.model.machineName(row.machine) || row.machine,
                       tr(this.stateLabelKey(this.normalizedRowState(row)))
                     ].filter((part: string) => !!part).join(' · '))
-                      .fontSize(Tokens.typeLabel)
-                      .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+                      .fontSize(Tokens.typeSize('label', this.isCompactPane))
+                      .minFontScale(Tokens.typeMinScale('label'))
+                      .maxFontScale(Tokens.typeMaxScale('label'))
                       .fontColor(Colors.secondary)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -689,7 +946,7 @@ export struct FoldInspectorPanel {
                 .accessibilityText(tr('fold_interrupt_agent'))
                 .bindTips(tr('fold_interrupt_agent'))
                 .onClick(() => {
-                  Haptics.attention();
+                  Haptics.warning();
                   this.onInterruptSession(row);
                 })
                 .id('fold.inspector.interrupt.' + row.id)
@@ -714,21 +971,21 @@ export struct FoldInspectorPanel {
           .fontSize('15vp')
           .fontColor([Colors.ai])
         Text(tr('phone_xiaoyi'))
-          .fontSize(Tokens.typeLabel)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+          .fontSize(Tokens.typeSize('label', this.isCompactPane))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
           .fontWeight(FontWeight.Medium)
           .fontColor(Colors.ai)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .width('100%')
-      .height('100%')
       .justifyContent(FlexAlign.Center)
       .alignItems(HorizontalAlign.Center)
-      .padding({ left: Tokens.spaceXs, right: Tokens.spaceXs })
+      .padding({ left: Tokens.spaceXs, right: Tokens.spaceXs, top: Tokens.spaceSm, bottom: Tokens.spaceSm })
     }
     .layoutWeight(1)
-    .height(this.useCompactChipGrid() ? Tokens.controlTouch : 52)
+    .constraintSize({ minHeight: this.useCompactChipGrid() ? Tokens.controlTouch : 52 })
     .padding(0)
     .backgroundColor(Colors.aiWash)
     .borderRadius(Tokens.radiusControl)
@@ -759,16 +1016,19 @@ export struct FoldInspectorPanel {
 
         Column({ space: Tokens.spaceXxs }) {
           Text(tr('token_usage_title'))
-            .fontSize(Tokens.typeCaption)
-            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
-            .fontWeight(FontWeight.Bold)
+            .fontSize(Tokens.typeSize('secondary', this.isCompactPane))
+            .minFontScale(Tokens.typeMinScale('secondary'))
+            .maxFontScale(Tokens.typeMaxScale('secondary'))
+            .fontWeight(600)
             .fontColor(Colors.ink)
-            .maxLines(1)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(tr('token_usage_quick_subtitle'))
-            .fontSize(Tokens.typeLabel)
-            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+            .fontSize(Tokens.typeSize('label', this.isCompactPane))
+            .minFontScale(Tokens.typeMinScale('label'))
+            .maxFontScale(Tokens.typeMaxScale('label'))
             .fontColor(Colors.secondary)
-            .maxLines(1)
+            .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .layoutWeight(1)
@@ -787,6 +1047,13 @@ export struct FoldInspectorPanel {
     .borderRadius(Tokens.radiusCard)
     .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: Tokens.radiusCard })
     .shadow(PhoneStyle.cardElevation(this.env.dark))
+    .scale(ButtonStyles.springScale(this.pressedActionId === 'fold.workbench.token_usage'))
+    .animation(Motion.release(this.env.reduceMotion))
+    .onTouch((event: TouchEvent) => {
+      ButtonStyles.handlePressTouch(event, (pressed: boolean) => {
+        this.pressedActionId = pressed ? 'fold.workbench.token_usage' : '';
+      });
+    })
     .onClick(() => {
       Haptics.tap();
       this.onOpenTokenUsage();
@@ -806,8 +1073,9 @@ export struct FoldInspectorPanel {
             Row({ space: Tokens.spaceS }) {
               this.statusMark(this.sessionState())
               Text(this.displaySessionTitle(this.selectedSession()!, tr('main_chat')))
-                .fontSize(Tokens.typeSecondary)
-                .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+                .fontSize(Tokens.typeSize('secondary', this.isCompactPane))
+                .minFontScale(Tokens.typeMinScale('secondary'))
+                .maxFontScale(Tokens.typeMaxScale('secondary'))
                 .fontWeight(FontWeight.Bold)
                 .fontColor(Colors.ink)
                 .maxLines(2)
@@ -820,7 +1088,11 @@ export struct FoldInspectorPanel {
             }.width('100%').alignItems(VerticalAlign.Center)
             Divider().strokeWidth(Tokens.divider).color(Colors.divider)
             this.metaRow(tr('machine'), this.activeOwner().machineName(this.selectedSession()!.machine) || this.selectedSession()!.machine)
-            this.metaRow(tr('model'), (Wire.text(this.sessionData(), 'model').split('/').pop() || Wire.text(this.sessionData(), 'launcher') || 'Claude'))
+            if (this.modelFacts.picked) this.modelInfo(tr('rm_reply_model_picked'), this.modelFacts.picked)
+            if (this.modelFacts.launcher) this.metaRow(tr('launcher'), this.modelFacts.launcher)
+            if (this.modelFacts.answered) this.modelInfo(tr('rm_reply_model_answered'), this.modelFacts.answered)
+            if (this.modelFacts.effort) this.metaRow(tr('phone_session_effort'), this.modelFacts.effort)
+            if (this.modelFacts.window) this.metaRow(tr('rm_window'), this.modelFacts.window)
             this.metaRow(tr('branch'), Wire.text(this.sessionData(), 'git_branch'), true)
             this.metaRow(tr('phone_session_folder'), Wire.text(this.sessionData(), 'cwd'), true, true)
             if (this.selectedSession()!.kind === 'session' && this.selectedSession()!.machine) {
@@ -861,81 +1133,168 @@ export struct FoldInspectorPanel {
     }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
   }
 
-  @Builder embeddedToolPill(labelKey: string, tab: number, identity: string) {
-    Button({ type: ButtonType.Capsule }) {
-      Text(tr(labelKey))
-        .fontSize(Tokens.typeLabel)
-        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
-        .fontWeight(this.embeddedToolsTab === tab ? FontWeight.Bold : FontWeight.Medium)
-        .fontColor(this.embeddedToolsTab === tab ? Colors.link : Colors.secondary)
-        .maxLines(1)
-    }
-    .height(28)
-    .padding({ left: 10, right: 10 })
-    .responseRegion({ x: 0, y: -8, width: '100%', height: Tokens.controlBar })
-    .backgroundColor(this.embeddedToolsTab === tab ? Colors.needsWash : Colors.control)
-    .onClick(() => {
-      Haptics.selection();
-      this.embeddedToolsTab = tab;
-      this.embeddedWorkspace?.selectTab(tab);
-    })
-    .id(identity)
-  }
-
   @Builder codeTabContent() {
     if (this.selectedSession()?.kind === 'session' && this.selectedSession()?.machine) {
       Column({ space: Tokens.spaceSm }) {
-        Row({ space: Tokens.spaceSm }) {
-          this.embeddedToolPill('files', 0, 'fold.workbench.code.files')
-          this.embeddedToolPill('git', 1, 'fold.workbench.code.git')
-          this.embeddedToolPill('terminal', 2, 'fold.workbench.code.terminal')
-          Blank().layoutWeight(1)
-          Button({ type: ButtonType.Capsule }) {
-            Row({ space: Tokens.spaceXs }) {
-              Text(tr('fold_workbench_expand_tools'))
-                .fontSize(Tokens.typeLabel)
-                .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Colors.link)
-                .maxLines(1)
-              SymbolGlyph(Symbols.expand).fontSize('10vp').fontColor([Colors.link])
+        Flex({
+          wrap: FlexWrap.Wrap,
+          justifyContent: FlexAlign.SpaceBetween,
+          alignItems: ItemAlign.Center,
+          alignContent: FlexAlign.Center,
+          space: { main: LengthMetrics.vp(Tokens.spaceSm), cross: LengthMetrics.vp(Tokens.spaceXs) }
+        }) {
+          WorkspacePlacementTabs({
+            model: this.activeOwner(), formFactor: 'regular', selectedTab: this.embeddedToolsTab, compact: this.isCompactPane,
+            onSelect: (tab: number) => {
+              this.embeddedToolsTab = tab;
+              this.embeddedWorkspace?.selectTab(tab);
             }
-          }
-          .height(28)
-          .padding({ left: 9, right: 9 })
-          .responseRegion({ x: 0, y: -8, width: '100%', height: Tokens.controlBar })
-          .backgroundColor(Colors.control)
-          .onClick(() => {
-            Haptics.tap();
-            this.onOpenToolsTab(this.embeddedToolsTab);
           })
-          .id('fold.workbench.expand')
+          Row({ space: Tokens.spaceSm }) {
+            if (this.canDetachCode) {
+              Button({ type: ButtonType.Capsule }) {
+                Row({ space: Tokens.spaceXs }) {
+                  SymbolGlyph($r('sys.symbol.arrow_left_arrow_right'))
+                    .fontSize('11vp')
+                    .fontColor([this.codeDetached ? Colors.onAction : Colors.link])
+                  Text(tr(this.codeDetached ? 'workstation_dock_code' : 'workstation_detach_code'))
+                    .fontSize(Tokens.typeSize('label', this.isCompactPane))
+                    .minFontScale(Tokens.typeMinScale('label'))
+                    .maxFontScale(Tokens.typeMaxScale('label'))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.codeDetached ? Colors.onAction : Colors.link)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+              }
+              .constraintSize({ minHeight: 28 })
+              .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+              .responseRegion({ x: 0, y: -8, width: '100%', height: Tokens.controlBar })
+              .backgroundColor(this.codeDetached ? Colors.action : Colors.needsWash)
+              .accessibilityText(tr(this.codeDetached ? 'workstation_dock_code' : 'workstation_detach_code'))
+              .bindTips(tr(this.codeDetached ? 'workstation_dock_code' : 'workstation_detach_code'))
+              .onClick(() => {
+                Haptics.selection();
+                this.onToggleCodeDetach();
+              })
+              .id('fold.workbench.code.detach')
+            }
+            if (this.canPopOutWindow && !this.isCompactPane) {
+              Button({ type: ButtonType.Capsule }) {
+                Row({ space: Tokens.spaceXs }) {
+                  SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+                    .fontSize('11vp')
+                    .fontColor([this.codeWindowPoppedOut ? Colors.onAction : Colors.link])
+                  Text(tr(this.codeWindowPoppedOut ? 'workstation_dock_window' : 'workstation_pop_out_window'))
+                    .fontSize(Tokens.typeSize('label', this.isCompactPane))
+                    .minFontScale(Tokens.typeMinScale('label'))
+                    .maxFontScale(Tokens.typeMaxScale('label'))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.codeWindowPoppedOut ? Colors.onAction : Colors.link)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+              }
+              .constraintSize({ minHeight: 32 })
+              .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+              .responseRegion(ButtonStyles.barTouchRegion(32))
+              .backgroundColor(this.codeWindowPoppedOut ? Colors.action : Colors.needsWash)
+              .accessibilityText(tr(this.codeWindowPoppedOut ? 'workstation_dock_window' : 'workstation_pop_out_code_title'))
+              .bindTips(tr(this.codeWindowPoppedOut ? 'workstation_dock_window' : 'workstation_pop_out_code_title'))
+              .onClick(() => {
+                Haptics.selection();
+                this.onPopOutCodeWindow();
+              })
+              .id('fold.workbench.code.popout')
+            }
+            Button({ type: ButtonType.Capsule }) {
+              Row({ space: Tokens.spaceXs }) {
+                Text(tr('fold_workbench_expand_tools'))
+                  .fontSize(Tokens.typeSize('label', this.isCompactPane))
+                  .minFontScale(Tokens.typeMinScale('label'))
+                  .maxFontScale(Tokens.typeMaxScale('label'))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Colors.link)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                SymbolGlyph(Symbols.expand).fontSize('10vp').fontColor([Colors.link])
+              }
+            }
+            .constraintSize({ minHeight: 28 })
+            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+            .responseRegion({ x: 0, y: -8, width: '100%', height: Tokens.controlBar })
+            .backgroundColor(Colors.control)
+            .onClick(() => {
+              Haptics.tap();
+              this.onOpenToolsTab(this.embeddedToolsTab);
+            })
+            .id('fold.workbench.expand')
+          }
         }.width('100%').padding({ left: Tokens.spaceM, right: Tokens.spaceM })
 
-        Column() {
-          SessionTools({
-            model: this.activeOwner(),
-            initialTab: this.embeddedToolsTab,
-            onWorkspaceReady: (ws: SessionWorkspace | undefined) => {
-              this.embeddedWorkspace = ws;
-              if (ws) ws.selectTab(this.embeddedToolsTab);
-            },
-            onOpenLink: (address: string) => this.onOpenLink(address)
-          })
+        if (this.canDetachCode && this.codeDetached) {
+          Column({ space: Tokens.spaceM }) {
+            SymbolGlyph($r('sys.symbol.arrow_left_arrow_right'))
+              .fontSize('26vp')
+              .fontColor([Colors.link])
+            Text(tr('workstation_code_detached_banner'))
+              .fontSize(Tokens.typeSize('secondary', this.isCompactPane))
+              .minFontScale(Tokens.typeMinScale('secondary'))
+              .maxFontScale(Tokens.typeMaxScale('secondary'))
+              .fontColor(Colors.secondary)
+              .textAlign(TextAlign.Center)
+              .padding({ left: Tokens.spaceL, right: Tokens.spaceL })
+            Button(tr('workstation_dock_code'), { type: ButtonType.Capsule })
+              .constraintSize({ minHeight: Tokens.controlBar })
+              .padding({ left: Tokens.spaceL, right: Tokens.spaceL })
+              .fontSize(Tokens.typeSize('buttonSecondary', this.isCompactPane))
+              .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+              .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+              .fontWeight(FontWeight.Medium)
+              .backgroundColor(Colors.needsWash)
+              .fontColor(Colors.link)
+              .onClick(() => {
+                Haptics.selection();
+                this.onToggleCodeDetach();
+              })
+              .id('fold.workbench.code.dock')
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(HorizontalAlign.Center)
+          .backgroundColor(Colors.surface)
+          .borderRadius({ topLeft: Tokens.radiusCard, topRight: Tokens.radiusCard })
+          .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: { topLeft: Tokens.radiusCard, topRight: Tokens.radiusCard } })
+          .id('fold.workbench.code.detached_notice')
+        } else {
+          Column() {
+            SessionTools({
+              model: this.activeOwner(), placementFormFactor: 'regular',
+              initialTab: this.embeddedToolsTab,
+              compactHeader: true,
+              onWorkspaceReady: (ws: SessionWorkspace | undefined) => {
+                this.embeddedWorkspace = ws;
+                if (ws) ws.selectTab(this.embeddedToolsTab);
+              },
+              onOpenLink: (address: string) => this.onOpenLink(address)
+            })
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .clip(true)
+          .backgroundColor(Colors.surface)
+          .borderRadius({ topLeft: Tokens.radiusCard, topRight: Tokens.radiusCard })
+          .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: { topLeft: Tokens.radiusCard, topRight: Tokens.radiusCard } })
         }
-        .width('100%')
-        .layoutWeight(1)
-        .clip(true)
-        .backgroundColor(Colors.surface)
-        .borderRadius({ topLeft: Tokens.radiusCard, topRight: Tokens.radiusCard })
-        .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: { topLeft: Tokens.radiusCard, topRight: Tokens.radiusCard } })
       }.width('100%').layoutWeight(1)
     } else {
       Column({ space: 10 }) {
         SymbolGlyph(Symbols.folder).fontSize('28vp').fontColor([Colors.tertiary])
         Text(tr('fold_workbench_pick_session'))
-          .fontSize(Tokens.typeCaption)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+          .fontSize(Tokens.typeSize('caption', this.isCompactPane))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
           .fontColor(Colors.secondary)
           .textAlign(TextAlign.Center)
           .padding({ left: Tokens.spaceXl, right: Tokens.spaceXl })
@@ -952,22 +1311,25 @@ export struct FoldInspectorPanel {
     Column({ space: 3 }) {
       Row({ space: Tokens.spaceSm }) {
         Text(label)
-          .fontSize(Tokens.typeLabel)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+          .fontSize(Tokens.typeSize('label', this.isCompactPane))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
           .fontColor(Colors.secondary)
           .layoutWeight(1)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(valueText)
-          .fontSize(Tokens.typeLabel)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+          .fontSize(Tokens.typeSize('label', this.isCompactPane))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
+          .fontFeature(Tokens.tabularNumerals)
           .fontFamily('monospace')
           .fontWeight(600)
           .fontColor(tint)
           .maxLines(1)
       }.width('100%')
       Stack({ alignContent: Alignment.Start }) {
-        Row().width('100%').height(6).borderRadius(3).backgroundColor(Colors.hairlineGlass)
+        Row().width('100%').height(6).borderRadius(3).backgroundColor(Colors.divider)
         Row()
           .width(String(Math.max(0, Math.min(100, percent))) + '%')
           .height(6)
@@ -981,20 +1343,25 @@ export struct FoldInspectorPanel {
     Column({ space: 3 }) {
       Row({ space: Tokens.spaceSm }) {
         Text(w.label || (w.minutes === 300 ? '5h' : w.minutes === 10080 ? '7d' : 'Window'))
-          .fontSize(Tokens.typeLabel)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+          .fontSize(Tokens.typeSize('label', this.isCompactPane))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
+          .fontFeature(Tokens.tabularNumerals)
           .fontColor(Colors.secondary)
           .layoutWeight(1)
           .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(String(Math.round(Math.max(0, Math.min(100, w.percent)))) + '%')
-          .fontSize(Tokens.typeLabel)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+          .fontSize(Tokens.typeSize('label', this.isCompactPane))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
+          .fontFeature(Tokens.tabularNumerals)
           .fontWeight(600)
           .fontColor(w.percent >= 80 ? Colors.working : Colors.ink)
           .maxLines(1)
       }.width('100%')
       Stack({ alignContent: Alignment.Start }) {
-        Row().width('100%').height(6).borderRadius(3).backgroundColor(Colors.hairlineGlass)
+        Row().width('100%').height(6).borderRadius(3).backgroundColor(Colors.divider)
         Row()
           .width(String(Math.max(0, Math.min(100, w.percent))) + '%')
           .height(6)
@@ -1010,25 +1377,34 @@ export struct FoldInspectorPanel {
         Column({ space: 10 }) {
           Row({ space: Tokens.spaceS }) {
             Text(tr('machines'))
-              .fontSize(Tokens.typeSecondary)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+              .fontSize(Tokens.typeSize('secondary', this.isCompactPane))
+              .minFontScale(Tokens.typeMinScale('secondary'))
+              .maxFontScale(Tokens.typeMaxScale('secondary'))
               .fontWeight(FontWeight.Bold)
               .fontColor(Colors.ink)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
-            if (this.telemetryLoading) {
-              LoadingProgress().width(16).height(16)
+            if (this.telemetryLoading && this.machineRows().length > 0) {
+              WorkingArcSpinner({ diameter: 14, tint: Colors.link, surface: Color.Transparent, showCoreDot: false })
             }
           }.width('100%')
 
-          if (!this.machineRows().length) {
-            Text(tr('empty'))
-              .fontSize(Tokens.typeLabel)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
-              .fontColor(Colors.secondary)
-              .padding({ top: Tokens.spaceSm, bottom: Tokens.spaceSm })
+          if (this.telemetryLoading && !this.machineRows().length) {
+            PersonaSkeleton({ variant: 'metric_card', rows: 2, compact: true, identity: 'fold.inspector.machines.skeleton' })
+          } else if (!this.machineRows().length) {
+            PersonaEmptyState({
+              symbol: Symbols.machine,
+              title: tr('craft_empty_machines_title'),
+              message: tr('craft_empty_machines_hint'),
+              actionLabel: tr('refresh'),
+              compact: true,
+              identity: 'fold.inspector.machines.empty',
+              onAction: () => { this.refreshMachinesTelemetry(); }
+            })
           } else {
             Column({ space: Tokens.spaceS }) {
-              ForEach(this.machineRows(), (machine: ResourceRow) => {
+              ForEach(this.orderedMachineRows(), (machine: ResourceRow) => {
                 Column({ space: Tokens.spaceXs }) {
                   Row({ space: Tokens.spaceS }) {
                     Circle()
@@ -1036,8 +1412,9 @@ export struct FoldInspectorPanel {
                       .height(Tokens.spaceS)
                       .fill(machineOnline(machine) ? Colors.positive : Colors.tertiary)
                     Text(machine.title || machine.id)
-                      .fontSize(Tokens.typeCaption)
-                      .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+                      .fontSize(Tokens.typeSize('caption', this.isCompactPane))
+                      .minFontScale(Tokens.typeMinScale('caption'))
+                      .maxFontScale(Tokens.typeMaxScale('caption'))
                       .fontWeight(600)
                       .fontColor(Colors.ink)
                       .maxLines(1)
@@ -1054,21 +1431,53 @@ export struct FoldInspectorPanel {
                         label: String(this.machineSummary(machine).working) + ' ' + tr('working')
                       })
                     }
+                    if (this.canPopOutWindow && !this.isCompactPane && machineOnline(machine)) {
+                      Button({ type: ButtonType.Capsule }) {
+                        SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+                          .fontSize('11vp')
+                          .fontColor([this.screenWindowPoppedOut && this.screenWindowMachineId === machine.id ? Colors.onAction : Colors.link])
+                      }
+                      .constraintSize({ minWidth: 32, minHeight: 32 })
+                      .padding({ left: 8, right: 8 })
+                      .responseRegion(ButtonStyles.touchRegion(32))
+                      .backgroundColor(this.screenWindowPoppedOut && this.screenWindowMachineId === machine.id ? Colors.action : Colors.needsWash)
+                      .accessibilityText(tr(this.screenWindowPoppedOut && this.screenWindowMachineId === machine.id ? 'workstation_dock_window' : 'workstation_pop_out_screen_title'))
+                      .bindTips(tr(this.screenWindowPoppedOut && this.screenWindowMachineId === machine.id ? 'workstation_dock_window' : 'workstation_pop_out_screen_title'))
+                      .onClick(() => {
+                        Haptics.selection();
+                        this.onPopOutScreenWindow(machine);
+                      })
+                      .id('fold.workbench.machine.popout.' + machine.id)
+                    }
                   }.width('100%').alignItems(VerticalAlign.Center)
 
                   if (this.machineHardwareCaption(machine)) {
                     Text(this.machineHardwareCaption(machine))
-                      .fontSize(Tokens.typeLabel)
-                      .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+                      .fontSize(Tokens.typeSize('label', this.isCompactPane))
+                      .minFontScale(Tokens.typeMinScale('label'))
+                      .maxFontScale(Tokens.typeMaxScale('label'))
+                      .fontFeature(Tokens.tabularNumerals)
                       .fontColor(Colors.secondary)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .width('100%')
                   }
+                  if (this.machineAlertsFor(machine).length > 0) {
+                    MachineAlertChips({
+                      alerts: this.machineAlertsFor(machine),
+                      compact: this.isCompactPane,
+                      machineId: machine.id,
+                      hasStorageMap: true,
+                      onSelectLimit: (a: MachineAlert) => this.openLimitSheetFor(machine, a),
+                      onSelectDisk: () => this.onOpenStorageMap(machine)
+                    })
+                  }
                   if (this.formatLoadSummary(machine)) {
                     Text(this.formatLoadSummary(machine))
-                      .fontSize(Tokens.typeLabel)
-                      .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+                      .fontSize(Tokens.typeSize('label', this.isCompactPane))
+                      .minFontScale(Tokens.typeMinScale('label'))
+                      .maxFontScale(Tokens.typeMaxScale('label'))
+                      .fontFeature(Tokens.tabularNumerals)
                       .fontFamily('monospace')
                       .fontColor(Colors.ink)
                       .maxLines(1)
@@ -1078,11 +1487,13 @@ export struct FoldInspectorPanel {
                   if (this.machineCpuPercent(machine) >= 0 || this.machineLoadPerCore(machine) >= 0) {
                     Column({ space: Tokens.spaceSm }) {
                       Text(tr('machine_cpu_load'))
-                        .fontSize(Tokens.typeLabel)
-                        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+                        .fontSize(Tokens.typeSize('label', this.isCompactPane))
+                        .minFontScale(Tokens.typeMinScale('label'))
+                        .maxFontScale(Tokens.typeMaxScale('label'))
                         .fontWeight(FontWeight.Medium)
                         .fontColor(Colors.secondary)
                         .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
                       if (this.machineCpuPercent(machine) >= 0) {
                         this.machineTelemetryGauge(
                           'CPU',
@@ -1106,13 +1517,29 @@ export struct FoldInspectorPanel {
                     .alignItems(HorizontalAlign.Start)
                     .padding({ top: Tokens.spaceXs })
                   }
+                  if (this.machineGpuList(machine).length > 0) {
+                    Column({ space: Tokens.spaceXs }) {
+                      ForEach(this.machineGpuList(machine), (gpu: MachineGpuReading) => {
+                        this.machineTelemetryGauge(
+                          gpu.name,
+                          formatGpuSummaryText(gpu) || '—',
+                          gpu.utilizationPercent >= 0 ? gpu.utilizationPercent : Math.max(0, gpu.memoryPercent),
+                          this.telemetryGaugeTint(gpu.utilizationPercent >= 0 ? gpu.utilizationPercent : Math.max(0, gpu.memoryPercent), 75, 90),
+                          'fold.workbench.machine.gpu.' + machine.id + '.' + String(gpu.index)
+                        )
+                      }, (gpu: MachineGpuReading) => String(gpu.index) + ':' + gpu.name + ':' + String(gpu.utilizationPercent) + ':' + String(gpu.memoryUsedBytes) + ':' + String(gpu.memoryTotalBytes) + ':' + String(gpu.tempC))
+                    }
+                    .width('100%')
+                    .alignItems(HorizontalAlign.Start)
+                    .padding({ top: Tokens.spaceXs })
+                  }
                 }
                 .width('100%')
                 .padding(10)
                 .backgroundColor(Colors.control)
                 .borderRadius(Tokens.radiusControl)
                 .id('fold.workbench.machine.' + machine.id)
-              }, (machine: ResourceRow) => machine.key() + ':' + machine.raw)
+              }, (machine: ResourceRow) => this.machineCardKey(machine))
             }.width('100%')
           }
         }
@@ -1128,17 +1555,21 @@ export struct FoldInspectorPanel {
             ForEach(this.usageAccounts, (account: SubscriptionAccount) => {
               Column({ space: Tokens.spaceSm }) {
                 Row({ space: Tokens.spaceSm }) {
-                  Text(account.name || usageProviderTitle(account.provider, 'AI'))
-                    .fontSize(Tokens.typeCaption)
-                    .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+                  Text(account.title || usageProviderTitle(account.provider, 'AI'))
+                    .fontSize(Tokens.typeSize('caption', this.isCompactPane))
+                    .minFontScale(Tokens.typeMinScale('caption'))
+                    .maxFontScale(Tokens.typeMaxScale('caption'))
                     .fontWeight(FontWeight.Bold)
                     .fontColor(Colors.ink)
                     .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .layoutWeight(1)
                   if (account.plan) {
                     PersonaStatusPill({ tone: 'neutral', label: account.plan })
                   }
                 }.width('100%')
+                if (account.accountLabel) QuotaAccountLabel({ label: account.accountLabel, compact: this.isCompactPane })
+                this.usageUseBadge(this.usageUseLine(account))
                 ForEach(account.liveWindows(Date.now()).slice(0, 2), (w: SubscriptionWindow) => {
                   this.usageWindowRow(w)
                 }, (w: SubscriptionWindow) => w.label + ':' + String(w.minutes) + ':' + String(w.percent))
@@ -1162,28 +1593,203 @@ export struct FoldInspectorPanel {
     }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
   }
 
+  private splitterDetentLabel(widthVp: number): string {
+    const kind = classifyInspectorDetent(widthVp);
+    if (kind === 'compact') return tr('workstation_detent_compact') + ' · ' + String(Math.round(widthVp));
+    if (kind === 'balanced') return tr('workstation_detent_balanced') + ' · ' + String(Math.round(widthVp));
+    if (kind === 'code_focus') return tr('workstation_detent_code') + ' · ' + String(Math.round(widthVp));
+    return String(Math.round(widthVp)) + 'vp';
+  }
+
+  @Builder splitterHandle() {
+    Stack({ alignContent: Alignment.Center }) {
+      Divider()
+        .vertical(true)
+        .strokeWidth(this.splitterDragging ? 2 : Tokens.divider)
+        .color(this.splitterDragging ? Colors.link : Colors.divider)
+        .height('100%')
+
+      Row()
+        .width(this.splitterDragging ? 4 : 3)
+        .height(this.splitterDragging ? 52 : 36)
+        .borderRadius(2)
+        .backgroundColor(this.splitterDragging ? Colors.link : Colors.tertiary)
+        .opacity(this.splitterDragging ? 1 : 0.72)
+        .animation(Motion.press(this.env.reduceMotion))
+        .id('fold.inspector.splitter.grabber')
+    }
+    .width(INSPECTOR_SPLITTER_HIT_VP)
+    .height('100%')
+    .backgroundColor(this.splitterDragging ? Colors.selection : Color.Transparent)
+    .accessibilityText(tr('workstation_splitter_label'))
+    .accessibilityDescription(tr(this.isMaximized ? 'workstation_restore_pane' : 'workstation_maximize_pane'))
+    .gesture(
+      GestureGroup(
+        GestureMode.Parallel,
+        PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 2 })
+          .onActionStart(() => {
+            this.dragStartWidth = this.panelWidth;
+            this.lastDragWidth = this.panelWidth;
+            this.liveDragWidth = this.panelWidth;
+            this.splitterDragging = true;
+            Haptics.tap();
+          })
+          .onActionUpdate((event: GestureEvent) => {
+            const bounds = computeInspectorWidthBounds(this.windowWidthVp, this.masterWidthVp, this.detailMinVp);
+            const candidate = this.dragStartWidth - event.offsetX;
+            const next = clampInspectorWidth(candidate, this.windowWidthVp, this.masterWidthVp, this.detailMinVp);
+            if (detectCrossedInspectorDetent(this.lastDragWidth, next, bounds) !== null) {
+              Haptics.tick();
+            }
+            this.lastDragWidth = next;
+            this.liveDragWidth = next;
+            this.onResizeWidth(next, false);
+          })
+          .onActionEnd(() => {
+            const snapped = snapInspectorWidthOnRelease(
+              this.lastDragWidth,
+              this.windowWidthVp,
+              this.masterWidthVp,
+              this.detailMinVp
+            );
+            if (Math.abs(snapped - this.lastDragWidth) >= 2) {
+              Haptics.selection();
+            }
+            this.splitterDragging = false;
+            this.liveDragWidth = 0;
+            this.onResizeWidth(snapped, true);
+          })
+          .onActionCancel(() => {
+            const snapped = snapInspectorWidthOnRelease(
+              this.lastDragWidth,
+              this.windowWidthVp,
+              this.masterWidthVp,
+              this.detailMinVp
+            );
+            this.splitterDragging = false;
+            this.liveDragWidth = 0;
+            this.onResizeWidth(snapped, true);
+          }),
+        TapGesture({ count: 2 })
+          .onAction(() => {
+            Haptics.selection();
+            this.onToggleMaximize();
+          })
+      )
+    )
+    .id('fold.inspector.splitter')
+  }
+
+  @Builder
+  usageUseBadge(line: UsageAccountUseLine | null) {
+    if (line !== null) {
+      Row({ space: 6 }) {
+        Circle().width(6).height(6).fill(
+          line.state === 'active'
+            ? Colors.positive
+            : (line.state === 'cooling' ? Colors.working : Colors.tertiary)
+        )
+        Text(line.text)
+          .fontSize(Tokens.typeSize('label', this.isCompactPane))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
+          .fontColor(Colors.secondary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }.width('100%').accessibilityGroup(true)
+        .accessibilityText(line.text)
+    }
+  }
+
+  private usageUseLine(account: SubscriptionAccount): UsageAccountUseLine | null {
+    const provider = account.provider;
+    let count = 0;
+    for (let i = 0; i < this.usageAccounts.length; i += 1) {
+      if (this.usageAccounts[i].provider === provider && this.usageAccounts[i].use !== null) {
+        count += 1;
+      }
+    }
+    const now = Date.now();
+    return formatUsageAccountUse(
+      account.use,
+      count,
+      now,
+      (resetMs: number) => {
+        const mins = Math.max(1, Math.ceil((resetMs - now) / 60000));
+        return mins < 60
+          ? tr('sub_usage_reset_mins').replace('{1}', String(mins))
+          : tr('sub_usage_reset_hours').replace('{1}', String(Math.ceil(mins / 60)));
+      },
+      {
+        active: tr('wave61_usage_use_active'),
+        activeCooling: tr('wave61_usage_use_active_cooling'),
+        standby: tr('wave61_usage_use_standby'),
+        cooling: tr('wave61_usage_use_cooling')
+      }
+    );
+  }
+
   build() {
     Row() {
-      Divider().vertical(true).strokeWidth(Tokens.divider).color(Colors.divider).height('100%')
+      this.splitterHandle()
       Column({ space: 10 }) {
+        if (this.paneFocused) {
+          Row()
+            .width('100%')
+            .height(2)
+            .backgroundColor(Colors.link)
+            .accessibilityText(tr('workstation_pane_workbench'))
+            .id('fold.inspector.focus_ring')
+        }
         Row({ space: Tokens.spaceS }) {
           Column({ space: 5 }) {
             Text(tr('fold_inspector_title'))
-              .fontSize(Tokens.typeHeading)
-              .maxFontScale(Tokens.interfaceFontMaxScale)
+              .fontSize(Tokens.typeSize('navTitle', this.isCompactPane))
+              .minFontScale(Tokens.typeMinScale('navTitle'))
+              .maxFontScale(Tokens.typeMaxScale('navTitle'))
               .fontWeight(FontWeight.Bold)
               .fontColor(Colors.ink)
               .maxLines(1)
-            if (this.postureLabel) {
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (this.splitterDragging && this.liveDragWidth > 0) {
+              PersonaStatusPill({
+                tone: 'needs',
+                label: this.splitterDetentLabel(this.liveDragWidth),
+                identity: 'fold.inspector.detent_readout'
+              })
+            } else if (this.postureLabel) {
               Row() {
                 PersonaStatusPill({
-                  tone: 'needs',
+                  tone: 'teal',
                   label: this.postureLabel,
                   symbol: Symbols.apps
                 })
               }.id('fold.inspector.posture')
             }
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          if (this.showShortcutHints) {
+            Button({ type: ButtonType.Capsule }) {
+              Text('⌘/')
+                .fontSize(Tokens.cappedFontVp('label', this.env.fontScale, this.isCompactPane))
+                .fontFamily('monospace')
+                .fontFeature(Tokens.tabularNumerals)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Colors.secondary)
+                .maxLines(1)
+            }
+            .constraintSize({ minHeight: Tokens.controlCompact })
+            .padding({ left: Tokens.spaceS, right: Tokens.spaceS })
+            .responseRegion(ButtonStyles.barTouchRegion(Tokens.controlCompact))
+            .backgroundColor(Colors.control)
+            .accessibilityText(tr('workstation_shortcuts_title'))
+            .bindTips(tr('workstation_shortcuts_title'))
+            .onClick(() => {
+              Haptics.tap();
+              this.onOpenShortcutsHud();
+            })
+            .id('fold.inspector.shortcuts')
+          }
           Button({ type: ButtonType.Circle }) {
             SymbolGlyph($r('sys.symbol.xmark')).fontSize('14vp').fontColor([Colors.secondary])
           }
@@ -1199,7 +1805,7 @@ export struct FoldInspectorPanel {
             this.onClose();
           })
           .id('fold.inspector.close')
-        }.width('100%').padding({ left: Tokens.spaceL, right: 14, top: Tokens.spaceM, bottom: 0 }).alignItems(VerticalAlign.Top)
+        }.width('100%').padding({ left: Tokens.spaceS, right: 14, top: this.headerTopInset(), bottom: 0 }).alignItems(VerticalAlign.Top)
 
         Row({ space: 3 }) {
           this.workbenchSegment('fold_workbench_pulse', 0, 'fold.workbench.tab.pulse')
@@ -1219,7 +1825,16 @@ export struct FoldInspectorPanel {
         } else {
           this.machinesTabContent()
         }
-      }.width('100%').height('100%').layoutWeight(1).backgroundColor(Colors.grouped)
+      }.height('100%').layoutWeight(1).backgroundColor(Colors.grouped)
+        .onClick(() => this.onFocusPane())
+      Column() {}.width(0).height(0)
+        .bindSheet($$this.limitSheetOpen, this.limitSheetBuilder(), {
+          height: SheetSize.LARGE,
+          showClose: false,
+          dragBar: true,
+          backgroundColor: Colors.sheetBackground,
+          onDisappear: () => { this.limitSheetOpen = false; }
+        })
     }
     .width(this.panelWidth)
     .height('100%')
@@ -1227,6 +1842,10 @@ export struct FoldInspectorPanel {
       const w = Number(area.width);
       if (Number.isFinite(w) && w > 0 && Math.abs(w - this.rootWidth) > 1) {
         this.rootWidth = w;
+      }
+      const topY = Number(area.globalPosition.y);
+      if (Number.isFinite(topY) && topY >= 0 && Math.abs(topY - this.rootTopVp) > 0.5) {
+        this.rootTopVp = topY;
       }
     })
     .transition(Motion.slideFade(this.env.reduceMotion, 0))

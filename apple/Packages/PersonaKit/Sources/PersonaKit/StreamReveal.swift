@@ -9,6 +9,10 @@ import Foundation
 ///
 /// It never shows text that has not arrived, never skips or reorders characters, and `finish()` shows everything at
 /// once. A text that does not continue what is shown (the stream was replaced) shows at once too.
+///
+/// What is shown ends between words (`StreamWords`), as the web's words fade in whole: a step that would end inside a
+/// word goes on to its end. The word the arrived text ends in may still be growing, so it waits for its end, at most
+/// `wordWait` (a pause in the stream never hides it). A reply longer than `revealUpTo` shows as it arrives.
 public nonisolated struct StreamReveal: Sendable, Equatable {
     /// Characters a second at the least.
     public static let minRate = 20.0
@@ -22,6 +26,14 @@ public nonisolated struct StreamReveal: Sendable, Equatable {
     public static let maxStep: TimeInterval = 0.1
     /// A first text up to this long is revealed from its start; a longer one (a chat opened mid-stream) shows at once.
     public static let revealFirst = 80
+    /// The word the arrived text ends in waits this long after the text last grew before it shows as it is: the next
+    /// burst, about 350 ms away, usually finishes it first.
+    public static let wordWait: TimeInterval = 1
+    /// A reply longer than this (UTF-16 code units, the web's `text.length`) shows as it arrives. Each frame of the
+    /// reveal draws the reply again and splits all of it into blocks (`StreamChunks`); past this length the web draws a
+    /// streaming reply at most every 175 ms (`web/src/ui/stream/throttle.ts`), about as often as the hub's deltas
+    /// arrive here (`DeltaPacer`, 200 ms).
+    public static let revealUpTo = 32_000
 
     /// Everything that has arrived.
     public private(set) var text: String
@@ -31,6 +43,8 @@ public nonisolated struct StreamReveal: Sendable, Equatable {
     private var firstArrival: TimeInterval?
     private var arrived = 0
     private var lastFrame: TimeInterval?
+    /// When the text last grew (the first frame's time for the first text): how long its last word has waited.
+    private var lastArrival: TimeInterval?
     /// Characters owed to the next frames (fractions of one carry over).
     private var budget = 0.0
 
@@ -38,8 +52,13 @@ public nonisolated struct StreamReveal: Sendable, Equatable {
         self.text = text
         // utf8 first: a long reply is never counted (a view may build this at every redraw).
         let short = text.utf8.count <= Self.revealFirst * 4 && text.count <= Self.revealFirst
-        let start = short ? text.index(text.startIndex, offsetBy: 1, limitedBy: text.endIndex) : nil
-        shownBytes = text.utf8.distance(from: text.startIndex, to: start ?? text.endIndex)
+        shownBytes = text.utf8.count
+        guard short, !text.isEmpty else { return }
+        // Revealed from its first word; a text that is all one word still being written shows nothing yet.
+        let limit = StreamWords.trailingWord(of: text) ?? text.endIndex
+        let first = text.index(after: text.startIndex)
+        let end = first <= limit ? StreamWords.end(of: text, from: first, limit: limit) : text.startIndex
+        shownBytes = text.utf8.distance(from: text.startIndex, to: end)
     }
 
     private var shownEnd: String.Index { text.utf8.index(text.startIndex, offsetBy: shownBytes) }
@@ -54,6 +73,8 @@ public nonisolated struct StreamReveal: Sendable, Equatable {
     public mutating func receive(_ new: String, at t: TimeInterval) {
         guard new != text else { return }
         if caughtUp { lastFrame = t } // the frames were paused: the next one counts from now
+        lastArrival = t
+        defer { if Self.isLong(text) { finish() } }
         let shownPart = shown
         if new.hasPrefix(text) {
             if firstArrival == nil {
@@ -77,13 +98,20 @@ public nonisolated struct StreamReveal: Sendable, Equatable {
         guard !caughtUp else { budget = 0; return false }
         let dt = min(maxStep, max(0, t - (lastFrame ?? t)))
         let end = shownEnd
-        let waiting = text[end...].count
+        let arrival = lastArrival ?? t
+        lastArrival = arrival
+        // The last word waits for its end while it may still grow.
+        let limit = t - arrival < Self.wordWait ? StreamWords.trailingWord(of: text) ?? text.endIndex : text.endIndex
+        guard end < limit else { budget = 0; return false }
+        let waiting = text[end..<limit].count
         let pace = firstArrival.map { t - $0 > Self.averageAfter ? Double(arrived) / (t - $0) * Self.paceShare : 0 } ?? 0
         budget += max(Self.minRate, pace, Double(waiting) / Self.maxLag) * dt
         let n = min(Int(budget), waiting)
         guard n > 0 else { return false }
-        budget -= Double(n)
-        let next = text.index(end, offsetBy: n)
+        let step = text.index(end, offsetBy: n)
+        // A step that ends inside a word goes on to its end; the extra characters come off the next frames' budget.
+        let next = StreamWords.end(of: text, from: step, limit: limit)
+        budget -= Double(n + text[step..<next].count)
         shownBytes = text.utf8.distance(from: text.startIndex, to: next)
         if caughtUp { budget = 0 }
         return true
@@ -93,5 +121,10 @@ public nonisolated struct StreamReveal: Sendable, Equatable {
     public mutating func finish() {
         shownBytes = text.utf8.count
         budget = 0
+    }
+
+    /// Longer than `revealUpTo` (the UTF-8 count first: it is never smaller than the UTF-16 one, and costs nothing).
+    static func isLong(_ text: String) -> Bool {
+        text.utf8.count > revealUpTo && text.utf16.count > revealUpTo
     }
 }

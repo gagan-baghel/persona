@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/modules/phone-extra/iphonectl"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -443,6 +444,55 @@ func TestIPhoneCoreAddsTheCallsSelfApps(t *testing.T) {
 	}
 	if s := doSteps(t, `{"session":"s1","op":"do","args":{"steps":[{"action":"launch","app":"com.example.persona-build"}]}}`); !refusedAsPersonas(s) {
 		t.Fatalf("the default name dropped: %+v", s)
+	}
+}
+
+// A call that supplies self_names after an earlier call already populated the device app cache must still resolve
+// matching bundle IDs without re-querying list_apps, and later cache refreshes must keep matching remembered names.
+func TestIPhoneCoreResolvesLaterSelfNamesAgainstCachedApps(t *testing.T) {
+	b := newBridgePhone()
+	useCore(t, b)
+	ctx := context.Background()
+
+	// First call populates the device app cache without caller self_names.
+	if _, err := Call(ctx, json.RawMessage(`{"session":"s1","op":"look","args":{"screenshot":false}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if n := b.count("list_apps"); n != 1 {
+		t.Fatalf("list_apps %d times after first look, want 1", n)
+	}
+
+	// Second call introduces "Persona Notes" via self_names; launch of com.example.notes must be refused
+	// using the cached app list without an extra list_apps round trip.
+	if s := doSteps(t, `{"session":"s1","op":"do","self_names":["Persona Notes"],"args":{"steps":[{"action":"launch","app":"com.example.notes"}]}}`); !refusedAsPersonas(s) {
+		t.Fatalf("launch with later self_names not refused: %+v", s)
+	}
+	if n := b.count("list_apps"); n != 1 {
+		t.Fatalf("list_apps %d times after cached self_names resolution, want 1", n)
+	}
+	if len(b.inputs()) != 0 {
+		t.Fatalf("operated Persona's app: %v", b.inputs())
+	}
+
+	// Remembered self_names remain effective across cache expiry and refresh even when omitted on later calls.
+	b.apps = `{"apps":[{"bundle_id":"com.example.shop","name":"Shop","type":"user"},
+		{"bundle_id":"com.example.persona-build","name":"Persona","type":"user"},
+		{"bundle_id":"com.example.notes-v2","name":"Persona Notes","type":"user"}]}`
+	ctrl := iphoneCore.(*iphoneControl)
+	ctrl.mu.Lock()
+	entry := ctrl.listed["d1"]
+	entry.at = time.Now().Add(-2 * iphoneAppsFresh)
+	ctrl.listed["d1"] = entry
+	ctrl.mu.Unlock()
+
+	if s := doSteps(t, `{"session":"s1","op":"do","args":{"steps":[{"action":"launch","app":"com.example.notes-v2"}]}}`); !refusedAsPersonas(s) {
+		t.Fatalf("launch after refresh with remembered self_names not refused: %+v", s)
+	}
+	if n := b.count("list_apps"); n != 2 {
+		t.Fatalf("list_apps %d times after expiry refresh, want 2", n)
+	}
+	if len(b.inputs()) != 0 {
+		t.Fatalf("operated refreshed Persona app: %v", b.inputs())
 	}
 }
 

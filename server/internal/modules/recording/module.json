@@ -4,5 +4,8 @@
   "api": 1,
   "origin": "builtin",
   "title": "Meeting recording",
+  "categories": ["apps", "voice_media"],
+  "tier": "featured",
+  "hot_reload": false,
   "feature": "module.recording"
 }

@@ -1,0 +1,5 @@
+{
+  "err_read_only": "This device can't change whether the Changed files card shows.",
+  "err_body": "Send whether the Changed files card shows (shown: true or false).",
+  "err_store": "The Changed files setting is temporarily unavailable. Try again in a moment."
+}

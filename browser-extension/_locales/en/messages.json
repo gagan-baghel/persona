@@ -1,0 +1,422 @@
+{
+  "extName": {
+    "message": "Persona"
+  },
+  "extDescription": {
+    "message": "Select text on any webpage, write a comment, and send it straight to your Persona main conversation."
+  },
+  "contextMenuSend": {
+    "message": "Comment to Persona"
+  },
+  "selectionButtonLabel": {
+    "message": "Ask Persona"
+  },
+  "popoverTitle": {
+    "message": "Send to Persona"
+  },
+  "popoverClose": {
+    "message": "Close"
+  },
+  "popoverPlaceholder": {
+    "message": "Add a comment or question…"
+  },
+  "popoverCancel": {
+    "message": "Cancel"
+  },
+  "popoverSend": {
+    "message": "Send"
+  },
+  "popoverSending": {
+    "message": "Sending…"
+  },
+  "popoverRetry": {
+    "message": "Retry"
+  },
+  "popoverSentToast": {
+    "message": "Sent to Persona"
+  },
+  "popoverDefaultComment": {
+    "message": "Look at the passage above."
+  },
+  "popoverHintShortcut": {
+    "message": "Ctrl/⌘ + Enter to send"
+  },
+  "errorNotSignedIn": {
+    "message": "Sign in to Persona first. Click the Persona extension icon in your browser toolbar."
+  },
+  "errorSessionExpired": {
+    "message": "Your sign-in expired or was revoked. Click the Persona extension icon to sign in again."
+  },
+  "errorUpdateExtension": {
+    "message": "Please update the Persona browser extension."
+  },
+  "errorUpdateServer": {
+    "message": "Please update the Persona server."
+  },
+  "errorSendFailed": {
+    "message": "Couldn't send: $REASON$",
+    "placeholders": {
+      "reason": {
+        "content": "$1"
+      }
+    }
+  },
+  "errorNoSelection": {
+    "message": "Select some text on the page first."
+  },
+  "errorContextInvalidated": {
+    "message": "Persona extension was updated — refresh this page, then try again."
+  },
+  "popupTitle": {
+    "message": "Persona"
+  },
+  "popupSubtitle": {
+    "message": "Send highlighted webpage quotes and comments to your main conversation."
+  },
+  "popupServerLabel": {
+    "message": "Persona address"
+  },
+  "popupServerPlaceholder": {
+    "message": "https://persona.example.com"
+  },
+  "popupConnectButton": {
+    "message": "Connect with QR code"
+  },
+  "popupWebAuthButton": {
+    "message": "Authorize in Persona Web"
+  },
+  "popupWebAuthWaiting": {
+    "message": "Approve the request in Persona Web, then enter the 2-digit number shown there."
+  },
+  "popupConnecting": {
+    "message": "Connecting…"
+  },
+  "popupQrTitle": {
+    "message": "Scan with Persona on your phone"
+  },
+  "popupQrHint": {
+    "message": "Open Persona on your phone, go to Settings › Devices › Scan browser sign-in code."
+  },
+  "popupQrScanned": {
+    "message": "Scanned — allow it to continue."
+  },
+  "popupQrNumberLabel": {
+    "message": "Enter the 2-digit number shown in Persona Web or on your phone"
+  },
+  "popupQrConfirm": {
+    "message": "Confirm"
+  },
+  "popupQrConfirming": {
+    "message": "Confirming…"
+  },
+  "popupQrRefresh": {
+    "message": "New code"
+  },
+  "popupQrDenied": {
+    "message": "Sign-in was declined on your phone."
+  },
+  "popupQrVoided": {
+    "message": "That number did not match. Request a new code to try again."
+  },
+  "popupQrExpired": {
+    "message": "This sign-in code expired."
+  },
+  "popupQrCancel": {
+    "message": "Back"
+  },
+  "popupConnectedBadge": {
+    "message": "Connected"
+  },
+  "popupToggleSelectionButton": {
+    "message": "Show button when selecting text"
+  },
+  "popupToggleSelectionHint": {
+    "message": "Show Ask Persona next to selected text. Leave off to use the popup instead."
+  },
+  "popupUrlRulesModeLabel": {
+    "message": "Where page tools work"
+  },
+  "popupUrlRulesModeBlacklist": {
+    "message": "Everywhere except blocked sites"
+  },
+  "popupUrlRulesModeWhitelist": {
+    "message": "Only on allowed sites"
+  },
+  "popupUrlRulesListLabel": {
+    "message": "One domain or wildcard rule per line"
+  },
+  "popupUrlRulesHint": {
+    "message": "Examples: example.com, *.example.com/*, https://news.site.org/article/*. Your connected Persona address is always blocked because Persona Web already shows its own selection comments there."
+  },
+  "popupUrlRulesSaved": {
+    "message": "Saved"
+  },
+  "popupOpenPersona": {
+    "message": "Open Persona"
+  },
+  "popupSignOut": {
+    "message": "Sign out"
+  },
+  "popupSignOutConfirm": {
+    "message": "Sign out and revoke this browser extension in Persona?"
+  },
+  "popupSignOutYes": {
+    "message": "Sign out"
+  },
+  "popupSignOutCancel": {
+    "message": "Cancel"
+  },
+  "popupSignOutAnyway": {
+    "message": "Sign out locally"
+  },
+  "popupSignOutUpgrade": {
+    "message": "$UPDATE$ You can sign out locally and revoke this sign-in later in Settings › Devices.",
+    "placeholders": {
+      "update": {
+        "content": "$1"
+      }
+    }
+  },
+  "popupSignOutRevokeFailed": {
+    "message": "Could not reach Persona to revoke this sign-in ($REASON$). You can sign out locally and remove it later in Settings › Devices.",
+    "placeholders": {
+      "reason": {
+        "content": "$1"
+      }
+    }
+  },
+  "popupErrorBadUrl": {
+    "message": "Enter a valid http:// or https:// Persona address."
+  },
+  "popupErrorNoQrSupport": {
+    "message": "This Persona server does not support browser QR sign-in."
+  },
+  "popupDeviceName": {
+    "message": "Persona Browser Extension"
+  },
+  "contextMenuDisableSite": {
+    "message": "Turn off Persona on this site"
+  },
+  "popoverDisableSite": {
+    "message": "Turn off Persona on this site"
+  },
+  "toastSiteDisabled": {
+    "message": "Persona is off on this site"
+  },
+  "urlRulesAddRule": {
+    "message": "Add"
+  },
+  "urlRulesRemoveRule": {
+    "message": "Remove"
+  },
+  "urlRulesCurrentRules": {
+    "message": "Saved site rules"
+  },
+  "urlRulesEmpty": {
+    "message": "No site rules yet."
+  },
+  "urlRulesDisableCurrentSite": {
+    "message": "Turn off on current site"
+  },
+  "commandTogglePersona": {
+    "message": "Toggle the selection button"
+  },
+  "commandAnnotatePage": {
+    "message": "Pick or annotate an element on this page"
+  },
+  "popupPickElementCta": {
+    "message": "Select an element on this page"
+  },
+  "popupPickElementCtaHint": {
+    "message": "Select an element or drag over an area to add a note."
+  },
+  "popupPickElementReloadRetry": {
+    "message": "Reload page & retry"
+  },
+  "popupPickElementStaleHint": {
+    "message": "This page needs a refresh before Persona can start. Reload it and try again."
+  },
+  "popupPickElementBlockedSite": {
+    "message": "Persona is turned off on this site."
+  },
+  "popupPickElementDisabledHint": {
+    "message": "Enable the picker in Page tools and shortcuts."
+  },
+  "popupPickElementNoTab": {
+    "message": "No active web page found."
+  },
+  "popupPickElementUnsupportedPage": {
+    "message": "Open a regular web page to use this tool."
+  },
+  "annotationBlockedSiteToast": {
+    "message": "Persona is turned off for this site"
+  },
+  "annotationUnavailableToast": {
+    "message": "Could not start the element picker — reload this page and try again"
+  },
+  "popupToggleAnnotate": {
+    "message": "Element picker & annotation"
+  },
+  "popupToggleAnnotateHint": {
+    "message": "Enable the picker here and in comments. Turn off to exit the picker and hide it."
+  },
+  "popupInPageHotkeysHint": {
+    "message": "Use shortcuts to toggle the selection button or start the enabled picker. Turn off to ignore both shortcuts."
+  },
+  "popoverPickElement": {
+    "message": "Pick an element instead"
+  },
+  "annotationDisabledToast": {
+    "message": "Element picker is turned off — enable it in the Persona popup"
+  },
+  "popupShortcutsTitle": {
+    "message": "Keyboard shortcuts"
+  },
+  "popupShortcutsEdit": {
+    "message": "Change shortcuts"
+  },
+  "popupShortcutNotSet": {
+    "message": "Not set — configure"
+  },
+  "popupShortcutFallbackTitle": {
+    "message": "Browser command unbound; Persona listens for this chord directly on web pages. Click Change shortcuts to bind it globally."
+  },
+  "popupShortcutHint": {
+    "message": "Unassigned shortcuts use the keys shown here on web pages. On Mac, use ⌘ instead of Ctrl."
+  },
+  "annotationInspectHint": {
+    "message": "Click an element · ↑ parent ↓ child ← → siblings · Shift+click multi-select · Enter to annotate"
+  },
+  "annotationModeRegion": {
+    "message": "Drag region"
+  },
+  "annotationModeInspect": {
+    "message": "Pick element"
+  },
+  "annotationBarHint": {
+    "message": "Drag a region · switch to “Pick element” for the DOM tree selector · hold Space to use the page"
+  },
+  "annotationCancel": {
+    "message": "Exit"
+  },
+  "annotationCancel2": {
+    "message": "Cancel"
+  },
+  "annotationComposerTitle": {
+    "message": "Send annotation to Persona"
+  },
+  "annotationPlaceholder": {
+    "message": "Add a note about this annotation…"
+  },
+  "annotationSend": {
+    "message": "Send"
+  },
+  "annotationSendFailed": {
+    "message": "Couldn't send annotation"
+  },
+  "draftSendTo": {
+    "message": "Send to"
+  },
+  "draftMain": {
+    "message": "Main conversation"
+  },
+  "destinationPinned": {
+    "message": "Pinned"
+  },
+  "destinationRecent": {
+    "message": "Recent conversations"
+  },
+  "destinationAgents": {
+    "message": "Active coding agents"
+  },
+  "destinationAutomated": {
+    "message": "Automated and scheduled conversations"
+  },
+  "destinationUntitled": {
+    "message": "Untitled"
+  },
+  "destinationSearch": {
+    "message": "Search conversations"
+  },
+  "destinationClearSearch": {
+    "message": "Clear search"
+  },
+  "destinationLoading": {
+    "message": "Refreshing conversations…"
+  },
+  "destinationNoMatches": {
+    "message": "No conversations found"
+  },
+  "destinationNeedsYou": {
+    "message": "Needs you"
+  },
+  "destinationWorking": {
+    "message": "Working"
+  },
+  "destinationUnread": {
+    "message": "Unread"
+  },
+  "destinationIdle": {
+    "message": "Ready"
+  },
+  "destinationDone": {
+    "message": "Done"
+  },
+  "destinationOffline": {
+    "message": "Offline"
+  },
+  "draftTitle": {
+    "message": "Annotation drafts"
+  },
+  "draftHeading": {
+    "message": "Annotation drafts ($1)"
+  },
+  "draftEdit": {
+    "message": "Review annotation $1"
+  },
+  "draftNote": {
+    "message": "Note"
+  },
+  "draftRegion": {
+    "message": "Selected region"
+  },
+  "draftSave": {
+    "message": "Save note"
+  },
+  "draftRemove": {
+    "message": "Remove draft"
+  },
+  "draftSendAll": {
+    "message": "Send all"
+  },
+  "draftClear": {
+    "message": "Clear drafts"
+  },
+  "draftUndo": {
+    "message": "Undo"
+  },
+  "draftAdd": {
+    "message": "Add to drafts"
+  },
+  "errorBatchBudget": {
+    "message": "The drafts are too long or too numerous. Shorten the notes or remove a draft and try again."
+  },
+  "errorTargetUnavailable": {
+    "message": "This destination is not available. Nothing was sent to another conversation."
+  },
+  "errorSendUncertain": {
+    "message": "Delivery could not be confirmed. Retry to check the same send without changing the destination."
+  },
+  "popupCommentSelection": {
+    "message": "Comment on selected text"
+  },
+  "popupPageTools": {
+    "message": "Page tools and shortcuts"
+  },
+  "popupToggleContextMenus": {
+    "message": "Right-click menu"
+  },
+  "popupToggleContextMenusHint": {
+    "message": "Add options to comment on a selection and turn off Persona on a site. Turn off to remove both."
+  }
+}

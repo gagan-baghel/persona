@@ -49,6 +49,10 @@ internal class ChatRowActions(
     val localImages: LocalMarkdownImages? = null,
     /** Resends an unanswered user turn from [ChatLine.EmptyResponse]; null while retrying is suppressed. */
     val onRetryEmpty: ((String) -> Unit)? = null,
+    /** The one trailing [ChatLine.EmptyResponse] allowed to offer Retry (see [emptyRetryLine]); null: none does. */
+    val emptyRetryLineId: String? = null,
+    /** Safe "Compact and send again" recovery on the newest image-limit or context-too-long error card (#13045, #24951). */
+    val compactResend: CompactResendAction? = null,
 ) {
     /** Opens the viewer on the conversation's pictures at [item]; a picture not among them opens alone. */
     fun openPicture(item: Item) {
@@ -107,8 +111,11 @@ internal fun chatViewerImage(session: SessionKey, item: Item, repository: ChatRe
 }
 
 /** Every picture of the conversation in order: what the agent showed, the tools' screenshots, the photos it got. */
-internal fun chatViewerImages(session: SessionKey, items: List<Item>, repository: ChatRepository?, description: String = ""): List<ViewerImage> =
-    items.filter { it.kind == "image" && it.image != null }.map { chatViewerImage(session, it, repository, description) }
+internal fun chatViewerImages(session: SessionKey, items: List<Item>, repository: ChatRepository?, description: String = ""): List<ViewerImage> {
+    val hidden = persona.core.domain.WithdrawnMessages.hiddenItemIds(items)
+    return items.filter { it.kind == "image" && it.image != null && it.id !in hidden }
+        .map { chatViewerImage(session, it, repository, description) }
+}
 
 /** The image viewer to show: [images] from [index]. */
 internal data class ViewerRequest(val images: List<ViewerImage>, val index: Int)

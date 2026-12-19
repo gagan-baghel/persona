@@ -269,7 +269,7 @@ func DarwinAgent(plan AgentPlan) (string, error) {
 		for _, sub := range agentSocketDirs {
 			sockets = append(sockets, `(remote unix-socket (subpath `+q(d+"/"+sub)+`))`)
 		}
-		for p := d; p != "/" && p != "."; p = filepath.Dir(p) {
+		for p := d; !atWalkTop(p); p = filepath.Dir(p) {
 			if lit := `(literal ` + q(p) + `)`; !slices.Contains(noWrite, lit) {
 				noWrite = append(noWrite, lit)
 			}
@@ -329,6 +329,14 @@ func realPath(p string) string {
 		return r
 	}
 	return filepath.Clean(p)
+}
+
+// atWalkTop reports whether a walk up a path's parents with filepath.Dir has reached its top, which the walk does not
+// visit: "/", "." (the top of a relative path), or any other root, which is its own parent. filepath.Dir of a Windows
+// volume root such as `E:\` returns it again, so a walk that stopped only at "/" and "." never ended there. On Linux
+// and macOS "/" and "." are the only paths that are their own parent, so the walks there are unchanged.
+func atWalkTop(p string) bool {
+	return p == "/" || p == "." || filepath.Dir(p) == p
 }
 
 // within: p is inside dir (not dir itself).

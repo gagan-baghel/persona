@@ -38,4 +38,22 @@ struct AssistantLeadersTests {
             return
         }
     }
+
+    /// Ordinary pinned conversations never enter `DirectionTree.leaders` or `DirectionFilings` direction choices (#31269).
+    @Test func ordinaryPinsRemainSeparateFromDirections() throws {
+        let raw = #"""
+        {"directions":[
+            {"id":"lead-a","name":"Product","counts":{"working":0,"needs_you":0},"running":false,"tasks":[]},
+            {"id":"main","name":"","secretary":true,"counts":{},"tasks":[]}
+        ]}
+        """#
+        let tree = try JSON.decoder.decode(DirectionTree.self, from: Data(raw.utf8))
+        #expect(tree.leaders.map(\.id) == ["lead-a"])
+        let state = try JSON.decoder.decode(
+            APIClient.AssistantState.self,
+            from: Data(#"{"machine_id":"hub","launcher":"claude","cwd":"/work","conversations":[],"leaders":["lead-a"],"conversation_pins_supported":true,"pinned_conversations":[{"conversation_id":"pin-1","machine_id":"hub"}]}"#.utf8)
+        )
+        #expect(state.leaders == ["lead-a"])
+        #expect(state.pinnedConversations.map(\.conversationId) == ["pin-1"])
+    }
 }

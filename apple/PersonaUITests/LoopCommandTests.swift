@@ -2,7 +2,7 @@ import XCTest
 
 /// /loop in an agent's composer (#2601, as on the web): the quick commands offer it to a Claude agent and picking it
 /// only puts `/loop ` in the box, with a line over it saying what is still missing; a Codex agent's have no /loop.
-/// The quick commands are in the composer's + menu, and on the iPhone in its + panel's More tab (AttachSheet).
+/// Typing a slash word offers matching commands.
 /// Demo Mode (Demo.json): a Claude agent at rest and the Codex one at work.
 final class LoopCommandUITests: XCTestCase {
     private let claude = "macbook/a1f3c2d4-0000-4000-8000-000000000006"
@@ -21,19 +21,10 @@ final class LoopCommandUITests: XCTestCase {
 
     private var field: XCUIElement { app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch }
 
-    /// Opens the quick commands; returns the /loop entry and one that is always there.
-    /// `draft`: typed in the box first (before the "/" of the prompt bar's menu).
-    @MainActor private func openCommands(after draft: String = "") -> (loop: XCUIElement, report: XCUIElement) {
-        let plus = app.buttons.matching(NSPredicate(format: "label == '添加' OR label == '添加照片或文件' OR label == '添加附件'")).firstMatch
-        XCTAssertTrue(plus.waitForExistence(timeout: 20), "no + in the composer")
-        sleep(2) // the session list loads
-        clearDraft() // a failed run's draft stays for the next launch
-        if !draft.isEmpty { field.typeText(draft) }
-        plus.tap()
-        XCTAssertTrue(app.buttons["照片"].waitForExistence(timeout: 5), "the + menu did not open")
-        let more = app.buttons["attach-tab-more"].firstMatch
-        if more.waitForExistence(timeout: 2) { more.tap() } // the iPhone's panel: the commands are in More
-        return (app.buttons["定时重复 /loop"], app.buttons["汇报进展"])
+    @MainActor private func typeSlash(_ input: String) {
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        clearDraft()
+        field.typeText(input)
     }
 
     /// Empties the box, focused, at the end of what is there.
@@ -53,7 +44,8 @@ final class LoopCommandUITests: XCTestCase {
 
     @MainActor func testAClaudeAgentsMenuStartsALoopDraft() {
         open(claude)
-        let (loop, _) = openCommands()
+        typeSlash("/lo")
+        let loop = app.buttons["slash-menu./loop"]
         XCTAssertTrue(loop.waitForExistence(timeout: 5), "no /loop in the quick commands")
         shot("quick commands")
         loop.tap()
@@ -69,27 +61,21 @@ final class LoopCommandUITests: XCTestCase {
         sleep(2) // drafts are saved a moment after the last change
     }
 
-    /// What was typed first becomes the task: picking /loop puts the word before it, not in its place.
-    @MainActor func testWhatIsTypedBecomesTheLoopsTask() {
+    @MainActor func testALoopTaskCanBeTypedInTheComposer() {
         open(claude)
-        let (loop, _) = openCommands(after: "看下 CI")
-        XCTAssertTrue(loop.waitForExistence(timeout: 5), "no /loop in the quick commands")
-        loop.tap()
-        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "由 Claude 自己定节奏重复：看下 CI"))
-                          .firstMatch.waitForExistence(timeout: 5), "the typed words are not the task: \(field.value ?? "")")
-        field.typeText("10m ") // the caret is after the word
+        typeSlash("/loop 10m 看下 CI")
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "每 10 分钟重复：看下 CI"))
-                          .firstMatch.waitForExistence(timeout: 5), "the interval did not go after the word: \(field.value ?? "")")
-        shot("/loop over a draft")
+                          .firstMatch.waitForExistence(timeout: 5), "the line does not follow the draft: \(field.value ?? "")")
         clearDraft()
         sleep(2) // drafts are saved a moment after the last change
     }
 
     @MainActor func testACodexAgentsMenuHasNoLoop() {
         open(codex)
-        let (loop, report) = openCommands()
-        XCTAssertTrue(report.waitForExistence(timeout: 5), "the quick commands did not open")
-        XCTAssertFalse(loop.exists, "/loop offered to a Codex agent")
+        typeSlash("/汇")
+        XCTAssertTrue(app.buttons["slash-menu./汇报"].waitForExistence(timeout: 5))
+        typeSlash("/lo")
+        XCTAssertFalse(app.buttons["slash-menu./loop"].exists, "/loop offered to a Codex agent")
         clearDraft()
         sleep(2)
     }

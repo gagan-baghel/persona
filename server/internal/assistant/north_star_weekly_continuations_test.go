@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -6,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -13,7 +16,7 @@ func TestNorthStarWeeklyContinuations(t *testing.T) {
 	ctx := context.Background()
 	_, database, hub, _ := northStarWeeklyDB(t)
 	now := time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC)
-	mustDo(t, database.PutSetting(ctx, northStarSinceKey, northStarSince{At: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), Build: "fixture"}))
+	mustDo(t, database.PutSetting(ctx, northstar.RecordingStartKey, northstar.RecordingStart{At: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), Build: "fixture"}))
 	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	for _, id := range []string{"todo-before", "todo-one", "todo-two", "todo-independent"} {
 		mustDo(t, database.CreateTodo(ctx, db.TodoRow{ID: id, Title: "synthetic", CreatedAt: at.Add(-time.Hour), UpdatedAt: at}))

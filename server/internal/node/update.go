@@ -5,13 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/nodeupdate"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // SetUpdater is used by the resident's Node factory, never by a stdio node.
@@ -49,21 +47,11 @@ func (n *Node) handleUpdate(ctx context.Context, method string, params json.RawM
 		if p.HandoffGraceSeconds != nil && (*p.HandoffGraceSeconds < 0 || *p.HandoffGraceSeconds > proto.MaxNodeUpdateHandoffGraceSeconds) {
 			return nil, fmt.Errorf("handoff_grace_seconds must be between 0 and %d", proto.MaxNodeUpdateHandoffGraceSeconds)
 		}
-		busy := func() error {
-			if updateWouldCut(AssistantsBlockRestart(), n.sessionList(ctx, true), n.starts.listed(nil)) {
-				return &rpc.Error{Code: proto.CodeNodeUpdateBusy, Message: nodeUpdateBusyMessage}
-			}
-			return nil
-		}
+		// Every session is held by a detached session host and handed over at the exit, so the commit never waits for
+		// busy conversations or refuses with node_update_busy. The runner inventory transaction still binds the update
+		// to its conversations for node.update.confirm accounting (runnerHandoverConfirmable).
 		hot := n.announcesHotUpdate()
-		if hot {
-			// node_hot_update_v1: starting work and admitted RPCs get a bounded wait, then the commit refuses as busy
-			// before anything is switched (docs/operations/node-update.md "Capability-gated Runner handover").
-			if err := n.awaitHotCommit(ctx, busy); err != nil {
-				return nil, err
-			}
-		}
-		result, err := n.updater.Commit(ctx, p.ID, busy)
+		result, err := n.updater.Commit(ctx, p.ID, nil)
 		if err == nil && hot {
 			if err := recordHotCommit(n.dir, p.ID, n.updater.PendingTarget(p.ID), n.Version); err != nil {
 				n.logf("node update: runner inventory for %s: %v", p.ID, err)
@@ -98,23 +86,6 @@ func (n *Node) handleUpdate(ctx context.Context, method string, params json.RawM
 	}
 }
 
-// updateWouldCut: the restart after a commit would interrupt work (nodeproto.NodeUpdateIdle). It execs in place once
-// ResidentReload.Prepare has stopped the idle headless conversations, so only a busy one (assistantsBusy) or a launch
-// still starting counts. Terminal Agents, their background tasks and subagents are other processes and go on.
-func updateWouldCut(assistantsBusy bool, sessions []proto.Session, starting ...[]proto.Session) bool {
-	if assistantsBusy || slices.ContainsFunc(sessions, func(s proto.Session) bool { return s.Starting }) {
-		return true
-	}
-	// A host-visible agent is filtered out of startLog.listed's rows, but its start is still active until readiness
-	// and the first prompt finish. Check those records separately so an update cannot cut that launch off (#7362).
-	for _, list := range starting {
-		if slices.ContainsFunc(list, func(s proto.Session) bool { return s.Starting }) {
-			return true
-		}
-	}
-	return false
-}
-
 // updateResponseWritten is the node connection's rpc.Peer.LineWritten when it can update itself: told of each line once
 // all of it is written, it observes the accepted commit's answer reaching the transport, rather than guessing a delay or
 // restarting from inside a request handler.
@@ -132,43 +103,4 @@ func updateResponseWritten(responseWritten func(string)) func([]byte) {
 			responseWritten(response.Result.ID)
 		}
 	}
-}
-
-// nodeUpdateBusyMessage is node.update.commit's refusal while an update would cut work; the hub matches its code.
-const nodeUpdateBusyMessage = "node_update_busy: Agent 仍在工作或等待操作，请稍后重试"
-
-// Bounds of a hot update's commit (node_hot_update_v1): launches still starting get hotCommitStarting to finish and
-// other admitted RPCs hotCommitRPCs to drain; past either the commit refuses with node_update_busy and nothing is
-// switched. Variables so tests shorten them.
-var (
-	hotCommitStarting = 30 * time.Second
-	hotCommitRPCs     = 10 * time.Second
-)
-
-// awaitHotCommit waits, within those bounds, until busy says nothing would be cut and no RPC but the commit itself
-// is admitted.
-func (n *Node) awaitHotCommit(ctx context.Context, busy func() error) error {
-	wait := func(within time.Duration, ready func() error) error {
-		deadline := time.Now().Add(within)
-		for {
-			err := ready()
-			if err == nil || !time.Now().Before(deadline) {
-				return err
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(100 * time.Millisecond):
-			}
-		}
-	}
-	if err := wait(hotCommitStarting, busy); err != nil {
-		return err
-	}
-	return wait(hotCommitRPCs, func() error {
-		if n.reload.admitted() > 1 { // the commit itself is one
-			return &rpc.Error{Code: proto.CodeNodeUpdateBusy, Message: nodeUpdateBusyMessage}
-		}
-		return nil
-	})
 }

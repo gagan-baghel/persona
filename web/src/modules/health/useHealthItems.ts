@@ -83,10 +83,14 @@ export function useHealthItems(): HealthItems {
         if (!was.settled) return;
         current.current = null;
         setState(null);
+        setError("");
         void load();
       }),
     ];
-    return () => stops.forEach((stop) => stop());
+    return () => {
+      sent.current++;
+      stops.forEach((stop) => stop());
+    };
   }, [enabled, load]);
 
   const save = useCallback(async (shown: readonly WebItem[], from?: ItemsBase) => {

@@ -1,4 +1,4 @@
-Change a running coding Agent's model, effort, or permission mode via `session.modes` (use `agent_switch` to change launcher). Give `model`, `effort`, and/or `permission_mode`. Permission-mode changes need owner phone approval; read-only tasks, pending approvals, assistant chats, stopped, or unsupported sessions are refused.{{template "shared/mcp_language" .}}
+Change a coding Agent's model, effort, or permission mode via `session.modes` (stopped Claude sessions save for next start; `agent_switch` changes launcher). Permission-mode changes require owner phone approval; read-only tasks, pending approvals, assistant chats, and unsupported sessions are refused.{{template "shared/mcp_language" .}}
 
 ```json
 {

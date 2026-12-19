@@ -1,0 +1,17 @@
+● Bash(go test ./...)
+  ⎿  ok  example.com/project/pkg  0.412s
+
+  Ran 1 shell command
+  ⎿  You've hit your weekly limit · resets 3am
+     (UTC)
+
+∷ Usage limit reached · set to continue
+  automatically at 3am
+
+────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────
+  ⚠ Usage limit reached · limit resets 3am
+    Continuing automatically at 3am · esc to cancel
+    · /usage-credits to continue now
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

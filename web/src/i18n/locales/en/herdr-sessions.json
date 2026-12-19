@@ -13,7 +13,7 @@
   "stopped_blocked": "Stopped · blocked",
   "not_detected_blocked": "Blocked · not detected",
   "empty": "No named herdr sessions detected or blocked on this computer.",
-  "offline_note": "Offline or older node: showing saved blocked sessions only.",
+  "offline_note": "Offline, or Persona on this computer is out of date: showing saved blocked sessions only.",
   "failed": "Could not load or save herdr sessions: {error}",
   "retry": "Retry",
   "name_invalid": "Use letters, digits, -, _ or . only",

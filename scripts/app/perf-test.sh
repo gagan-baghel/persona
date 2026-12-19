@@ -3,7 +3,7 @@
 # "Performance UI tests"): an optimized build, one mock hub per suite with that suite's heavy data, XCTHitchMetric and
 # scroll / navigation signposts per page and transition, XCTApplicationLaunchMetric for launch, then a JSON + Markdown report.
 #
-#   scripts/app/perf-test.sh [suite…]        # suites: launch agents assistant composer inbox settings machines (default: all)
+#   scripts/app/perf-test.sh [suite…]        # suites: launch agents assistant composer inbox settings machines quotas (default: all)
 #                                            # and sidebar (an iPad held on its side; named only, not in the default run)
 #
 # Env:
@@ -32,7 +32,7 @@ else
 fi
 
 SUITES=("$@")
-[ ${#SUITES[@]} -gt 0 ] || SUITES=(launch agents assistant composer inbox settings machines)
+[ ${#SUITES[@]} -gt 0 ] || SUITES=(launch agents assistant composer inbox settings machines quotas)
 SIM_NAME="${PERF_SIM:-Persona Perf}"
 ITER="${PERF_ITERATIONS:-5}"
 OUT="${PERF_OUT:-/tmp/persona-perf-$(date +%Y%m%d-%H%M%S)}"
@@ -54,6 +54,7 @@ mock_env() {
     inbox) echo "MOCK_LARK=1 MOCK_LARK_RICH=1 MOCK_LARK_TOPIC=1 MOCK_INBOX_EXTRA=150 MOCK_MAIL=1 MOCK_AGENTS=1 MOCK_MANAGERS=0" ;;
     settings) echo "MOCK_EXTENSIONS=1 MOCK_SCHEDULE=1 MOCK_AGENTS=1" ;;
     machines) echo "MOCK_PERF_MACHINES=24 MOCK_PERF_METRIC_STEP=50 MOCK_AGENTS=1" ;;
+    quotas) echo "MOCK_USAGE=pool MOCK_USAGE_ACCOUNTS=300" ;;
     sidebar) echo "MOCK_AGENTS=1 MOCK_ASSISTANT_SIDEBAR=1 MOCK_LONG_ASSISTANT=1" ;;
     *) return 1 ;;
   esac
@@ -62,10 +63,11 @@ suite_class() {
   case "$1" in
     launch) echo PerfLaunchTests ;; agents) echo PerfAgentsTests ;; assistant) echo PerfAssistantTests ;; composer) echo PerfComposerTests ;;
     inbox) echo PerfInboxTests ;; settings) echo PerfSettingsTests ;; machines) echo PerfMachinesTests ;;
+    quotas) echo PerfQuotasTests ;;
     sidebar) echo PerfSidebarTests ;;
   esac
 }
-for s in "${SUITES[@]}"; do mock_env "$s" >/dev/null || { verdict "failed unknown suite $s (launch agents assistant composer inbox settings machines sidebar)"; exit 2; }; done
+for s in "${SUITES[@]}"; do mock_env "$s" >/dev/null || { verdict "failed unknown suite $s (launch agents assistant composer inbox settings machines quotas sidebar)"; exit 2; }; done
 
 # Never create or boot an extra simulator when an explicitly assigned device is missing.
 UDID=$(xcrun simctl list devices -j | python3 -c '

@@ -160,11 +160,16 @@ class AssistantFeedPagingClipTest {
             listOf("u3", "a3", "dispatch-p3", "feed-day3-open-feed"),
             page1Chronological.map { it.id }.filterNot { it.startsWith("day-") },
         )
-        // Background records remain unclipped for the background drawer/trays.
+        // Background records remain unclipped and newest-first for the background drawer/trays.
         val backgroundFeedIds = page1.assistantPresentation.background
             .filterIsInstance<ChatLine.Extra>()
             .mapNotNull { (it.payload as? AssistantExtra.Feed)?.item?.id }
-        assertEquals(listOf("day1-plan", "day2-plan", "day3-plan", "day3-open-feed"), backgroundFeedIds)
+        assertEquals(listOf("day3-open-feed", "day3-plan", "day2-plan", "day1-plan"), backgroundFeedIds)
+        val backgroundDayIds = page1.assistantPresentation.background
+            .filter { it.id.startsWith("day-") }
+            .map { it.id }
+        assertEquals(backgroundDayIds.size, backgroundDayIds.toSet().size)
+        assertEquals(listOf("day-2026-11-12", "day-2026-11-11", "day-2026-11-10"), backgroundDayIds)
 
         // Page 2 (loadOlder prepends Day 2 while hasOlder stays true): Day 2 task card and Day 3 12:00 today card appear.
         rule.runOnIdle {

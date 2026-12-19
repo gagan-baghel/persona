@@ -1,0 +1,64 @@
+# The attachments' mappings (internal/assistant/attachments, #7891, #2437): pictures and files the user gave the
+# assistant, handed to an agent on whichever computer it runs. Only paths the user gave in the conversation are taken
+# (the conversation's pictures, the node's uploads, or a path a message of theirs carries); on another computer each
+# file is read with file.chunk from the assistant's and uploaded into the agent's uploads/terminal, and the text names
+# the copies. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set attachments.go -field zzattachments \
+#     -to internal/assistant/attachments \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/attachments.map rewrite
+# It runs without -tests: the root's attachments_test.go, attachments_security_test.go and attachments_locale_test.go
+# stay in the root (their other tests drive the whole Service: the fake hub's file.chunk and file.upload answers, the
+# conversation's items, task_plan and agent_send) and are edited by hand (below), so no test-only name is exported by
+# the tool.
+# The rewrite moves the file (git mv), turns s.call, s.lang and s.logf into the Host's platform.Base and the other
+# Service members into Host methods, maps the root forwarders (DeviceSessionItems, isWindowsAbs) to what they forward
+# to, exports what the rest of the package calls, and rewrites the callers. Then the hand edits, which the move's
+# commit lists:
+# - tools.go (held by open PRs), tasks_plan.go, tasks_placement.go and task_files.go (the to-do / task clusters,
+#   #19908) and visual_evidence.go (edited often) come back from the commit before the move (git checkout): they keep
+#   calling cleanAttachments, checkAttachments, mentionedAttachments, handAttachments, withAttachments, readAttachment
+#   and sanitizeAttachmentName, and keep naming handedAttachments, its said and its text, which become one-line
+#   forwarders in the root's file_transfer.go. handedAttachments is a root type defined as attachments.Handed: not an
+#   alias, since tools.go declares a variable of it and calls its said, a method the root declares; and not a struct
+#   that embeds it, which the domain carry (TestDomainLayers) reads as the moved record staying in the root.
+# - The generated zzattachments_wire.go goes. The rewrite leaves service.go alone, and the Service gains no field: the
+#   component holds no state, so the root makes it on each use (s.attachments()), not in New as the tool's TODO says.
+#   The accessor, the forwarders and the adapter attachmentsHost over platform.Base, with the Service in a field, go
+#   in file_transfer.go, the root side of the files moved between the user's computers, so the root gains no file.
+# - The tool's Host.Machine answers the root's fleetMachine; it answers the computer's home and data directory instead
+#   (the only fields the rules read), so no root type is in the Host. attachmentRules reads them as home and dataDir.
+# - isWindowsAbs (file_transfer.go) has no other caller and goes from the root; the moved code calls
+#   filetransfer.IsWindowsAbs, which it forwarded to.
+# - SanitizeName gains a doc comment.
+# - attachments/host.go (the package doc, the layer, the Host's docs, Component and New), attachments/hooks.go (the
+#   most one attachment may weigh, which the root's TestAttachmentsAreCopiedToAnotherComputer goes one past).
+# - The root's tests: TestCleanAttachments, TestWindowsAttachmentRulesPreserveDirectoryAndTextBoundaries,
+#   TestCleanAttachmentsRejectsRootDotTraversalAndNul, TestWithAttachmentsDeterministicSinglePassAndCJKDelimiters and
+#   TestAttachmentPathDelimitersMatchOriginalPunctuation need no root code and move into attachments/attachments_test.go
+#   unchanged but for the names. So does the second half of TestCheckAttachmentsBoundariesCJKHomeAndSavedValidation
+#   (from "Bidirectional", the rules built by hand), byte for byte, as TestAttachmentRulesHomeAndSavedValidation; its
+#   first half (checkAttachments on a whole Service) stays under its name.
+#   TestCleanAttachmentsAcceptsOnlyAbsoluteRemotePaths needs no root code either but stays: the
+#   persona_without_briefing step of scripts/ci/server.sh selects it in the root ("Accept"). The others stay; one
+#   reads attachments.MostBytes.
+# - Text that named attachments.go: docs/assistant/unified-entry.md and docs/protocol/protocol.md name the package.
+#
+# What stays in the root, and why: file_transfer.go's accessor, adapter and forwarders (above); the three test files
+# (above). The debt: the forwarders, until tools.go, tasks_plan.go, tasks_placement.go, task_files.go and
+# visual_evidence.go call the component themselves.
+
+# The Service members the component reaches through its Host.
+host fleetMachine Machine
+
+# Root functions the set calls, reached in the package they forward to.
+ident isWindowsAbs filetransfer.IsWindowsAbs github.com/nwverse/persona/server/internal/assistant/filetransfer
+
+# The exported names of what the rest of the package uses.
+export checkAttachments Check
+export cleanAttachments Clean
+export handAttachments Hand
+export handedAttachments Handed
+export mentionedAttachments Mentioned
+export readAttachment Read
+export sanitizeAttachmentName SanitizeName
+export withAttachments With

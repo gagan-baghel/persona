@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_overview_title">Overview</string>
+    <string name="assistant_overview_greeting_late">Up late</string>
+    <string name="assistant_overview_greeting_morning">Good morning</string>
+    <string name="assistant_overview_greeting_noon">Good afternoon</string>
+    <string name="assistant_overview_greeting_afternoon">Good afternoon</string>
+    <string name="assistant_overview_greeting_evening">Good evening</string>
+    <string name="assistant_overview_headline_quiet">All calm — nothing needs your attention</string>
+    <string name="assistant_overview_summary_separator">, </string>
+    <plurals name="assistant_overview_summary_needs_you">
+        <item quantity="one">%1$d needs you</item>
+        <item quantity="other">%1$d need you</item>
+    </plurals>
+    <plurals name="assistant_overview_summary_unread">
+        <item quantity="one">%1$d unread</item>
+        <item quantity="other">%1$d unread</item>
+    </plurals>
+    <plurals name="assistant_overview_summary_active">
+        <item quantity="one">%1$d active</item>
+        <item quantity="other">%1$d active</item>
+    </plurals>
+    <string name="assistant_overview_open_main_chat">Open main chat</string>
+    <string name="assistant_overview_section_needs_you">Needs you</string>
+    <string name="assistant_overview_section_unread">Unread</string>
+    <string name="assistant_overview_section_active">Active</string>
+    <string name="assistant_overview_section_extensions">Extensions</string>
+    <string name="assistant_overview_see_all">See all</string>
+    <string name="assistant_overview_empty_title">All caught up</string>
+    <string name="assistant_overview_empty_detail">Nothing needs you, nothing is unread, and no work is running right now.</string>
+    <string name="assistant_overview_decision_badge">Needs decision</string>
+    <string name="assistant_overview_decision_recommended">Recommended</string>
+    <string name="assistant_overview_decision_open">Open</string>
+    <string name="assistant_overview_decision_review">Review</string>
+    <string name="assistant_overview_decision_chosen">Chosen: %1$s</string>
+    <string name="assistant_overview_decision_handled">Already handled</string>
+    <string name="assistant_overview_decision_failed">Could not submit decision: %1$s</string>
+    <string name="assistant_overview_unread_agent_subtitle">Finished reply</string>
+    <plurals name="assistant_overview_unread_sides">
+        <item quantity="one">%1$d unread side session</item>
+        <item quantity="other">%1$d unread side sessions</item>
+    </plurals>
+    <string name="assistant_overview_unread_todo_subtitle">Just finished</string>
+    <string name="assistant_overview_active_agent_subtitle">Working</string>
+    <string name="assistant_overview_active_todo_steps">%1$d/%2$d steps</string>
+    <string name="assistant_overview_active_todo_running">In progress</string>
+    <string name="assistant_overview_arrange">Arrange</string>
+    <string name="assistant_overview_arrange_title">Arrange Overview</string>
+    <string name="assistant_overview_arrange_hint">Move sections and extension cards with the arrows, choose half or full width for cards, and switch items off to hide them.</string>
+    <string name="assistant_overview_arrange_synced">Changes sync across all your devices.</string>
+    <string name="assistant_overview_arrange_sections_local">Cards follow on all your devices; section order is saved on this device only until the hub is updated.</string>
+    <string name="assistant_overview_arrange_local_only">Saved on this device only.</string>
+    <string name="assistant_overview_arrange_read_only">This device has read-only access and cannot change shared Overview settings.</string>
+    <string name="assistant_overview_arrange_error">Could not sync Overview changes; saved locally and will retry.</string>
+    <string name="assistant_overview_arrange_done">Done</string>
+    <string name="assistant_overview_arrange_reset">Reset</string>
+    <string name="assistant_overview_arrange_reset_done">Overview is back as it was.</string>
+    <string name="assistant_overview_arrange_undo">Undo</string>
+    <string name="assistant_overview_arrange_undo_stale">Not undone: Overview was changed since.</string>
+    <string name="assistant_overview_arrange_earlier">Move %1$s earlier</string>
+    <string name="assistant_overview_arrange_later">Move %1$s later</string>
+    <string name="assistant_overview_arrange_show">Show %1$s on Overview</string>
+    <string name="assistant_overview_arrange_always_shown">Always shown: holds items that need you</string>
+    <string name="assistant_overview_arrange_section_hidden">Hidden</string>
+    <string name="assistant_overview_arrange_card_hidden">Hidden: not loaded</string>
+    <string name="assistant_overview_arrange_span_half">Half row</string>
+    <string name="assistant_overview_arrange_span_full">Full row</string>
+    <string name="assistant_overview_ext_loading">Loading…</string>
+    <string name="assistant_overview_ext_retry">Retry</string>
+    <string name="assistant_overview_ext_load_failed">Could not load card</string>
+    <string name="assistant_overview_ext_action_failed">Action failed</string>
+    <string name="assistant_overview_ext_open_page">Open %1$s</string>
+    <string name="assistant_overview_ext_confirm_title">Confirm action</string>
+    <string name="assistant_overview_ext_confirm_ok">Continue</string>
+    <string name="assistant_overview_ext_confirm_cancel">Cancel</string>
+</resources>

@@ -7,57 +7,20 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/threadguard"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-// The chat thread a todo is bound to (#5279, docs/assistant/todos.md "Chat thread"): at most one thread per todo and one todo
-// per thread. Binding itself posts nothing; topic_followup.go observes human activity through the configured reader.
-
-// TodoThread is the binding as the apps and the store have it. Channel is a channel id (internal/channel: "feishu"
-// for the Feishu bot's chats); for Feishu ChatID is the chat's id (oc_…) and ThreadID the thread_id of its events
-// (omt_…), not the root message's message_id. sameThread compares two bindings, and todos in memory carry theirs
-// (Todo.Thread), so a lookup by thread needs no store.
+// The chat thread a todo is bound to (#5279, docs/assistant/todos.md "Chat thread").
 type TodoThread = db.TodoThread
 
-const (
-	threadFieldMax = 256 // channel, chat_id and thread_id, in characters
-	threadTitleMax = 200
-)
+const threadFieldMax, threadTitleMax = threadguard.FieldMax, threadguard.TitleMax
 
-// cleanThread is th as it is kept: the three fields that name the thread trimmed and present (the channel also in
-// lower case, as channel ids are: "feishu", channel.Feishu), the title trimmed and clipped. The error says which field is wrong.
-func cleanThread(th TodoThread) (TodoThread, error) {
-	th.Channel, th.ChatID, th.ThreadID = strings.ToLower(strings.TrimSpace(th.Channel)), strings.TrimSpace(th.ChatID), strings.TrimSpace(th.ThreadID)
-	for _, f := range []struct{ name, v string }{{"channel", th.Channel}, {"chat_id", th.ChatID}, {"thread_id", th.ThreadID}} {
-		if f.v == "" {
-			return TodoThread{}, fmt.Errorf("%s cannot be empty", f.name)
-		}
-		if utf8.RuneCountInString(f.v) > threadFieldMax {
-			return TodoThread{}, fmt.Errorf("%s is longer than %d characters", f.name, threadFieldMax)
-		}
-	}
-	th.Title = clip(strings.TrimSpace(th.Title), threadTitleMax)
-	return th, nil
-}
-
-// postable: whether decision d may be posted into the chat thread its todo is bound to. What the user said in the thread
-// is already there: posting it again would only echo it (and the bot's own post must not come back as a reply). Nor
-// are the words the user wrote in the private chat as the answer to a "Please verify" card (a manual decision whose
-// source message is a Lark message): what is said in the private chat stays in it.
-func postable(d db.TodoDecisionRow) bool {
-	if d.Source == db.DecisionManual && strings.HasPrefix(d.SourceMessage, "feishu-") {
-		return false // the user's own words in the private chat, on the "Please verify" card: they stay there
-	}
-	return d.Source != db.DecisionThread
-}
-
-// sameThread: a and b name the same thread (the title is only a label).
-func sameThread(a, b TodoThread) bool {
-	return a.Channel == b.Channel && a.ChatID == b.ChatID && a.ThreadID == b.ThreadID
-}
+func cleanThread(th TodoThread) (TodoThread, error) { return threadguard.CleanThread(th) }
+func postable(d db.TodoDecisionRow) bool            { return threadguard.Postable(d) }
+func sameThread(a, b TodoThread) bool               { return threadguard.SameThread(a, b) }
 
 // bindThread binds todo id to th (already clean) in place of the thread it had, and tells the apps unless it had
 // exactly that one (nothing is written then: an agent calling again does not stir the apps up). guard, when given,
@@ -147,13 +110,13 @@ func (s *Service) writeThread(ctx context.Context, id string, th *TodoThread, gu
 			t.UpdatedAt = at
 		}
 	}
-	return formatTodo(copyTodoLocked(t)), changed, nil
+	return formatOwnedTodo(copyTodoLocked(t)), changed, nil
 }
 
 func (s *Service) todoThreadRoutes() {
 	// PUT /api/v1/todos/{id}/thread: bind the todo to a chat thread {channel, chat_id, thread_id, title?}, replacing
 	// the one it had.
-	s.handle("PUT /api/v1/todos/{id}/thread", func(w http.ResponseWriter, r *http.Request) {
+	taskRoutesOf(s).HandleWave0Thread("PUT /api/v1/todos/{id}/thread", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := s.threadTodo(w, r)
 		if !ok {
 			return
@@ -177,7 +140,7 @@ func (s *Service) todoThreadRoutes() {
 	})
 
 	// DELETE /api/v1/todos/{id}/thread: unbind it (a todo with no thread stays as it is).
-	s.handle("DELETE /api/v1/todos/{id}/thread", func(w http.ResponseWriter, r *http.Request) {
+	taskRoutesOf(s).HandleWave0Thread("DELETE /api/v1/todos/{id}/thread", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := s.threadTodo(w, r)
 		if !ok {
 			return

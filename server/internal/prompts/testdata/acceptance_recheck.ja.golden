@@ -1,0 +1,2 @@
+ユーザーの承認時に成果物が変更されていたため、安全のため承認を拒否しました。タスク todo-example のカードを保持し、再確認を待っています。変更の種類: links。
+最新の成果物を確認し、task_review verdict=accepted、user_check=true、delivery_review_key="delivery-version-2" を指定してください。古いキーでは再確認できません。ユーザー自身の承認を代行せず、ユーザーに伝言を依頼しないでください。

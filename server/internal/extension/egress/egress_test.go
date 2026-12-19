@@ -20,6 +20,29 @@ import (
 	"time"
 )
 
+func TestRestrictToHosts(t *testing.T) {
+	proxy := &Proxy{}
+	defer proxy.Close()
+	if proxy.RestrictToHosts("reader") {
+		t.Fatal("restricted an absent registration")
+	}
+	hosts := []string{"speech.example.com"}
+	extra := []Target{{Host: "other.example.com"}}
+	proxy.Register("reader", Rule{Hosts: hosts, Hub: true, Owner: extra, Targets: extra})
+	if !proxy.RestrictToHosts("reader") {
+		t.Fatal("did not restrict the current registration")
+	}
+	proxy.SetOwner("reader", extra)
+	proxy.SetTargets("reader", extra)
+	if _, _, ok := proxy.Check("reader", extra, time.Minute); ok {
+		t.Fatal("settings check expanded a fixed host list")
+	}
+	rule, ok := proxy.rule("reader")
+	if !ok || rule.Hub || len(rule.Owner)+len(rule.Targets) != 0 || !slices.Equal(rule.Hosts, hosts) {
+		t.Fatalf("unexpected egress authority: %+v", rule)
+	}
+}
+
 // newProxy is a proxy whose open internet is the test server at target: every name resolves to 192.0.2.1, which
 // dials target (inside.example.com resolves to loopback).
 func newProxy(t *testing.T, target string, upstream func(*url.URL) (*url.URL, error)) *Proxy {
@@ -49,19 +72,46 @@ func newProxy(t *testing.T, target string, upstream func(*url.URL) (*url.URL, er
 	return p
 }
 
-// shortTempDir is a temporary directory for Unix sockets: sun_path holds 104 bytes on macOS, and t.TempDir() under
-// /var/folders/…/T/ with a test's name does not fit.
+// shortTempDir is a temporary directory for Unix sockets: sun_path holds 104 bytes on macOS and 108 on Linux and
+// Windows, and t.TempDir() with a test's name does not fit under /var/folders/…/T/ on macOS, nor under %TEMP% on
+// Windows (%TEMP%\<test name><digits>\001, #33278). Windows has no /tmp: there it is %TEMP%\egress<digits>.
 func shortTempDir(t *testing.T) string {
 	t.Helper()
+	root := "/tmp"
 	if runtime.GOOS == "windows" {
-		return t.TempDir()
+		root = "" // os.TempDir()
 	}
-	dir, err := os.MkdirTemp("/tmp", "egress")
+	dir, err := os.MkdirTemp(root, "egress")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Cleanup(func() {
+		if err := removeShortTempDir(dir); err != nil && runtime.GOOS == "windows" {
+			t.Errorf("shortTempDir cleanup: %v", err) // as t.TempDir()'s did here before #33278
+		}
+	})
 	return dir
+}
+
+// removeShortTempDir removes a shortTempDir directory. On Windows it retries for up to two seconds, as t.TempDir()'s
+// removal does there: a file that a process ending with the test still holds open can't be removed until it has gone.
+func removeShortTempDir(dir string) error {
+	err := os.RemoveAll(dir)
+	if err == nil || runtime.GOOS != "windows" {
+		return err
+	}
+	retry := time.NewTicker(50 * time.Millisecond)
+	defer retry.Stop()
+	deadline := time.After(2 * time.Second)
+	for err != nil {
+		select {
+		case <-deadline:
+			return err
+		case <-retry.C:
+			err = os.RemoveAll(dir)
+		}
+	}
+	return nil
 }
 
 func client(proxy string) *http.Client {

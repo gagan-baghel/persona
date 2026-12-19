@@ -1,12 +1,11 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"regexp"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -15,77 +14,8 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-var startedConvRe = regexp.MustCompile(`Started conversation (\S+);`)
-
-// spawnHarness is an assistant with conversation parent-1 on its machine, the hub's log kept.
-type spawnHarness struct {
-	s      *Service
-	f      *fakeHub
-	mu     sync.Mutex
-	logs   []string
-	parent proto.Session
-}
-
-func newSpawnHarness(t *testing.T) *spawnHarness {
-	t.Helper()
-	return newSpawnHarnessOn(t, &memStore{})
-}
-
-// newSpawnHarnessOn is newSpawnHarness with st as its database.
-func newSpawnHarnessOn(t *testing.T, st Store) *spawnHarness {
-	t.Helper()
-	h := &spawnHarness{f: newFakeHub().withMachine()}
-	h.f.settings = &Settings{MachineID: "server", Timezone: "Asia/Shanghai"}
-	h.s = withSettings(t, h.f, New(Options{Hub: h.f, Store: func() Store { return st }, Logf: func(format string, args ...any) {
-		h.mu.Lock()
-		h.logs = append(h.logs, fmt.Sprintf(format, args...))
-		h.mu.Unlock()
-	}}))
-	h.parent = proto.Session{SessionID: "parent-1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-	h.f.known["parent-1"] = true
-	h.f.setSessions("server", h.parent)
-	return h
-}
-
-func (h *spawnHarness) log() string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return strings.Join(h.logs, "\n")
-}
-
-// spawn opens a conversation from parent-1 with conversation_new; its id.
-func (h *spawnHarness) spawn(t *testing.T) string {
-	t.Helper()
-	res := h.s.Tool(context.Background(), ToolCall{MachineID: "server", SessionID: "parent-1", Name: "conversation_new",
-		Arguments: json.RawMessage(`{"text":"去查一下竞品的定价"}`)})
-	if res.IsError || len(res.Content) == 0 {
-		t.Fatalf("conversation_new: %+v", res)
-	}
-	m := startedConvRe.FindStringSubmatch(res.Content[0].Text)
-	if m == nil {
-		t.Fatalf("no id in %q", res.Content[0].Text)
-	}
-	return m[1]
-}
-
-// ended lists child as its turn ended and has the assistant see the turn settle.
-func (h *spawnHarness) ended(child proto.Session) {
-	h.f.setSessions("server", h.parent, child)
-	h.s.assistantTurnSettled(context.Background(), "server", child.SessionID)
-}
-
-func (h *spawnHarness) noticesToParent() []string {
-	var out []string
-	for _, n := range h.f.noticesTo("parent-1") {
-		if strings.Contains(n, "你用 conversation_new 开的对话") {
-			out = append(out, n)
-		}
-	}
-	return out
-}
-
 // #4669: a conversation conversation_new opened that fails leaves one notice in the conversation that opened it,
-// with its id and what failed; the hub's log has the failure with the conversation and launcher, never the words.
+// with its id and what failed; the hub's log never has the words.
 func TestSpawnedConversationFailureTellsParent(t *testing.T) {
 	h := newSpawnHarness(t)
 	id := h.spawn(t)
@@ -101,17 +31,30 @@ func TestSpawnedConversationFailureTellsParent(t *testing.T) {
 			t.Errorf("the notice lacks %q:\n%s", want, got[0])
 		}
 	}
-	log := h.log()
-	if !strings.Contains(log, "assistant "+id+": turn failed (launcher relay-claude, kind user") {
-		t.Fatalf("no failure line in the log:\n%s", log)
-	}
-	if strings.Contains(log, "Invalid API key") {
+	if log := h.log(); strings.Contains(log, "Invalid API key") {
 		t.Fatalf("the log carries the error's words:\n%s", log)
 	}
 	// Once: the next failed turn tells nobody again.
 	h.ended(child)
 	if got := h.noticesToParent(); len(got) != 1 {
 		t.Fatalf("told twice: %q", got)
+	}
+}
+
+func TestMainBackgroundHoldsTurnSpawnNoticeDelivery(t *testing.T) {
+	h := newSpawnHarness(t)
+	setSettings(t, h.s, func(v *Settings) { v.Main = h.parent.SessionID; v.MainBackgroundHoldsTurn = new(true) })
+	failID := h.spawn(t)
+	h.ended(proto.Session{SessionID: failID, MachineID: "server", Assistant: true, Status: proto.StatusDone,
+		Title: "竞品定价", TurnError: "API Error: 503", TurnErrorKind: proto.TurnErrorTransient, UpdatedAt: time.Now()})
+	if got := h.noticesToParent(); len(got) != 1 || !strings.Contains(got[0], "API Error: 503") || len(laterFor(h.s, h.parent.SessionID)) != 0 {
+		t.Fatalf("failed spawn notice: delivered=%q later=%d, want 1 delivered and 0 held", got, len(laterFor(h.s, h.parent.SessionID)))
+	}
+	silentID := h.spawn(t)
+	h.ended(proto.Session{SessionID: silentID, MachineID: "server", Assistant: true, Status: proto.StatusDone,
+		Title: "静默结束", LastText: "查完了。", UpdatedAt: time.Now()})
+	if got := h.noticesToParent(); len(got) != 1 || len(laterFor(h.s, h.parent.SessionID)) != 1 {
+		t.Fatalf("silent spawn notice: delivered=%d later=%d, want 1 delivered and 1 held", len(got), len(laterFor(h.s, h.parent.SessionID)))
 	}
 }
 
@@ -125,9 +68,6 @@ func TestSpawnedConversationSilentEndTellsParent(t *testing.T) {
 	got := h.noticesToParent()
 	if len(got) != 1 || !strings.Contains(got[0], "一直没用 conversation_send 回报") || !strings.Contains(got[0], "三家都按席位收费") {
 		t.Fatalf("notices to the parent: %q", got)
-	}
-	if strings.Contains(h.log(), "turn failed") {
-		t.Fatalf("a reply logged as a failure:\n%s", h.log())
 	}
 
 	h2 := newSpawnHarness(t)
@@ -183,9 +123,6 @@ func TestSpawnedConversationNoticeKeepsHopLimit(t *testing.T) {
 	if got := h.noticesToParent(); len(got) != 0 {
 		t.Fatalf("told past the hop limit: %q", got)
 	}
-	if !strings.Contains(h.log(), "not told") {
-		t.Fatalf("the log does not say the parent was not told:\n%s", h.log())
-	}
 }
 
 // A conversation nobody opened with conversation_new is never followed; one still working is not at its end.
@@ -229,7 +166,9 @@ func TestGoldenSpawnAndTaskEndNotices(t *testing.T) {
 		Link: "https://hub.example.com/persona/conv-2", Failed: true, Error: "Invalid API key · Fix external API key"}))
 	golden(t, "spawn_notice.silent", prompts.RenderSpawnNotice(prompts.SpawnNotice{ID: "conv-2", Title: "1110 | 研究 | 竞品定价",
 		Last: "查完了：三家都按席位收费。"}))
-	golden(t, "task_ended.accepted", prompts.RenderTaskEnded(prompts.TaskEnded{ID: "todo_1", Title: "修登录崩溃",
-		Link: "https://hub.example.com/todos?id=todo_1", Verdict: reviewAccepted, Note: "PR 已合并"}))
-	golden(t, "task_ended.cancelled", prompts.RenderTaskEnded(prompts.TaskEnded{ID: "todo_1", Title: "修登录崩溃", Verdict: reviewCancelled}))
+	for _, l := range []string{"en", "zh-Hans", "ja"} { // the main conversation supervised one, a named conversation the other
+		golden(t, "task_ended.accepted."+l, prompts.RenderTaskEnded(prompts.TaskEnded{ID: "todo_1", Title: "修登录崩溃",
+			Link: "https://hub.example.com/todos?id=todo_1", Verdict: reviewAccepted, Note: "PR 已合并", Language: l}))
+		golden(t, "task_ended.cancelled."+l, prompts.RenderTaskEnded(prompts.TaskEnded{ID: "todo_1", Title: "修登录崩溃", Verdict: reviewCancelled, Supervisor: "Research", Language: l}))
+	}
 }

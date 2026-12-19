@@ -62,6 +62,7 @@ func TestExtmgrTextSettingLateEditAndStaleRejectionPast120Chars(t *testing.T) {
 func TestExtmgrMailAccountCardStrictlyRedactsSecrets(t *testing.T) {
 	h := newTestManager(t)
 	h.mail = &selfSettingsMail{}
+	registerMailFixture(t, h)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 

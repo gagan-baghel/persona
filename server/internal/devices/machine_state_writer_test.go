@@ -2,6 +2,7 @@ package devices
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func newTestWriter(t *testing.T, put nodeStateWrite) (*nodeStateWriter, context.CancelFunc) {
@@ -113,6 +115,48 @@ func TestStateWriterCoalescesPartialLaunchMetadataBeforeFirstWrite(t *testing.T)
 	if session != id || state.Cwd != "/path/to/assistant" || state.Launcher != "codex" || !state.StartedAt.Equal(start) ||
 		state.Pane != "" || len(state.Tasks) != 1 || state.Tasks[0] != "watch a build" {
 		t.Fatalf("coalesced state for %q: %+v", session, state)
+	}
+}
+
+// Coalescing folds an older complete state into the newest pending state exactly as two PutNodeSession calls project.
+func TestStateWriterCoalescesStickyState(t *testing.T) {
+	w, cancel := newTestWriter(t, nil)
+	defer cancel()
+	start := time.Now().UTC().Truncate(time.Second)
+	older := db.NodeSession{
+		Launcher: "launcher", Cwd: "/old", StartedAt: start,
+		CreationID: "creation-1", Incarnation: "incarnation-1", LaunchTranscript: "transcript-1",
+		ParentSessionID: "parent-1", ParentMachineID: "machine-1", SubagentOrigin: "origin-1",
+		SegmentOperation: "segment-op-1", StartOpID: "start-op-1",
+		RemoteAgent: true, RuntimeAssistant: true, IsSubagent: true, ExternalResume: true,
+		RanAt: 20, StopCause: proto.StopUser, StopCauseAt: 7,
+		AutomaticCompacts: json.RawMessage(`[]`), SegmentInputs: []string{"a", "b"},
+	}
+	newer := db.NodeSession{Launcher: "launcher-2", Cwd: "/new", StartedAt: start, RanAt: 10,
+		StopCause: proto.StopIdle, StopCauseAt: 7, SegmentInputs: []string{"b", "c"}}
+
+	w.enqueue("s", older)
+	w.enqueue("s", newer)
+	_, _, got := w.head()
+	if got.CreationID != "creation-1" || got.Incarnation != "incarnation-1" || got.LaunchTranscript != "transcript-1" ||
+		got.ParentSessionID != "parent-1" || got.ParentMachineID != "machine-1" || got.SubagentOrigin != "origin-1" ||
+		got.SegmentOperation != "segment-op-1" || got.StartOpID != "start-op-1" {
+		t.Fatalf("coalescing lost first-nonempty provenance: %+v", got)
+	}
+	if got.Launcher != "launcher-2" || got.Cwd != "/new" {
+		t.Fatalf("coalescing did not keep the latest launcher/cwd: %+v", got)
+	}
+	if !got.RemoteAgent || !got.RuntimeAssistant || !got.IsSubagent || !got.ExternalResume {
+		t.Fatalf("coalescing lost sticky booleans: %+v", got)
+	}
+	if got.RanAt != 20 || got.StopCause != proto.StopUser || got.StopCauseAt != 7 {
+		t.Fatalf("coalescing lost sticky stop/ran provenance: %+v", got)
+	}
+	if string(got.AutomaticCompacts) != "[]" {
+		t.Fatalf("coalescing lost automatic compacts: %q", got.AutomaticCompacts)
+	}
+	if fmt.Sprint(got.SegmentInputs) != fmt.Sprint([]string{"a", "b", "c"}) {
+		t.Fatalf("coalesced segment inputs = %v, want [a b c]", got.SegmentInputs)
 	}
 }
 

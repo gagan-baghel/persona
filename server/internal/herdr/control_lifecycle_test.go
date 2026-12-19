@@ -284,3 +284,39 @@ func TestSessionListEmptyMemoInvalidatesWhenDefaultServerStarts(t *testing.T) {
 		t.Fatalf("ListSessions returned stale memo %+v, want running default session", got)
 	}
 }
+
+func TestControlTerminatesChildOnOversizedLine(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in herdr is a shell script")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "herdr")
+	// Emit one valid frame so StartControl succeeds, then exec dd to stream >maxLine bytes without a newline.
+	script := "#!/bin/sh\n" +
+		"printf '{\"bytes\":\"eA==\",\"encoding\":\"ansi\",\"full\":true,\"height\":24,\"seq\":1,\"type\":\"terminal.frame\",\"width\":80}\\n'\n" +
+		"exec dd if=/dev/zero bs=1048576 count=66 2>/dev/null\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctrl, err := (&Client{Bin: bin}).StartControl(context.Background(), "w1:p2", 80, 24, false, func(Frame) {})
+	if err != nil {
+		t.Fatalf("StartControl: %v", err)
+	}
+	t.Cleanup(func() {
+		ctrl.Close()
+		if ctrl.cmd != nil && ctrl.cmd.Process != nil {
+			_ = ctrl.cmd.Process.Kill()
+		}
+		<-ctrl.Done()
+	})
+	// 15 s: the reader takes in 64 MB before it can call the line too long. 0.1 s alone and up to 0.73 s with 16 copies
+	// on one core each here; an overloaded hosted runner took past 3 s (#28260). A reader stuck in cmd.Wait() never ends.
+	select {
+	case <-ctrl.Done():
+	case <-time.After(15 * time.Second):
+		t.Fatal("StartControl reader deadlocked in cmd.Wait() after oversized line")
+	}
+	if err := ctrl.Err(); err == nil || !strings.Contains(err.Error(), "response line over") {
+		t.Fatalf("ctrl.Err() = %v, want oversized line error", err)
+	}
+}

@@ -2,6 +2,7 @@ package ext
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,30 +55,64 @@ func (p *pushes) get(id string) (wire.Push, bool) {
 // older: the app draws a UI version before push and pop.
 func older(r *UIRequest) bool { return r.UIVersion > 0 && r.UIVersion < pushVersion }
 
-// forOlder gives each action that pushes an id of its own, for an older app (which calls ui.action with it).
-func (s *server) forOlder(v *wire.View, contribution string) {
+// forOlder gives each action that pushes an id of its own, for an older app (which calls ui.action with it), and
+// returns the view to send. The program's view stays as it was: a program may keep a view or an action and draw it
+// for every app, newer ones included, from several requests at once. Only the sections, components and actions that
+// get an id are copied; a view with no action that pushes comes back as it is.
+func (s *server) forOlder(v *wire.View, contribution string) *wire.View {
 	if v == nil {
-		return
+		return nil
 	}
-	fix := func(a *wire.Action) {
+	fix := func(a *wire.Action) *wire.Action { // a copy with the id, or nil
 		if a == nil || a.Push == nil {
-			return
+			return nil
 		}
 		push := *a.Push
 		if push.UI == "" {
 			push.UI = contribution
 		}
-		a.ID = s.pushes.put(push)
+		cp := *a
+		cp.ID = s.pushes.put(push)
+		return &cp
 	}
+	out := v
 	for i := range v.Sections {
+		var items []wire.Component
 		for j := range v.Sections[i].Items {
 			c := &v.Sections[i].Items[j]
-			fix(c.Action)
+			action := fix(c.Action)
+			var button *wire.EmptyButton
 			if c.Button != nil {
-				fix(&c.Button.Action)
+				if a := fix(&c.Button.Action); a != nil {
+					b := *c.Button
+					b.Action = *a
+					button = &b
+				}
+			}
+			if action == nil && button == nil {
+				continue
+			}
+			if items == nil {
+				items = slices.Clone(v.Sections[i].Items)
+			}
+			if action != nil {
+				items[j].Action = action
+			}
+			if button != nil {
+				items[j].Button = button
 			}
 		}
+		if items == nil {
+			continue
+		}
+		if out == v {
+			cp := *v
+			cp.Sections = slices.Clone(v.Sections)
+			out = &cp
+		}
+		out.Sections[i].Items = items
 	}
+	return out
 }
 
 // render draws the page of contribution with state for r's app.
@@ -90,7 +125,7 @@ func (s *server) render(ctx context.Context, r *UIRequest, contribution, state s
 	q.Contribution, q.State, q.Action, q.Values = contribution, state, "", nil
 	v, err := page.Render(ctx, &q)
 	if err == nil && older(r) {
-		s.forOlder(v, contribution)
+		v = s.forOlder(v, contribution)
 	}
 	return v, err
 }
@@ -125,7 +160,11 @@ func (s *server) olderResult(ctx context.Context, r *UIRequest, res *wire.Action
 		v, err := s.render(ctx, r, r.Contribution, "")
 		return &wire.ActionResult{View: v, Toast: res.Toast}, err
 	}
-	s.forOlder(res.View, r.Contribution)
+	if v := s.forOlder(res.View, r.Contribution); v != res.View { // the program's result stays as it was too
+		out := *res
+		out.View = v
+		return &out, nil
+	}
 	return res, nil
 }
 

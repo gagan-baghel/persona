@@ -4,9 +4,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
@@ -21,9 +24,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import persona.core.contracts.api.CatalogExtension
 import persona.core.contracts.api.ExtensionManagement
 import persona.core.contracts.api.ExtensionMarket
@@ -145,10 +150,25 @@ fun ExtensionMarketPage(extensions: ExtensionManagement?, onBack: () -> Unit, on
             item("list-title") { JSectionHeader(stringResource(if (state.query.isBlank()) R.string.settings_ext_market_list else R.string.settings_ext_market_results), count = list.size) }
             itemsIndexed(list, key = { _, it -> "plugin-${it.market}-${it.id}" }) { index, extension ->
                 JGroupItem(GroupPosition.of(index, list.size)) {
-                    JRow(extension.label, subtitle = catalogSubtitle(res, extension, showMarket = state.market == null && state.markets.size > 1), subtitleLines = 4,
-                        leading = { ExtensionLogo(extension.iconUrl, api, logoLoader) },
-                        trailing = CatalogText.badge(res, extension)?.let { badge -> { JTag(badge, standingTone(extension)) } },
-                        chevron = true, onClick = { onExtension(extension) })
+                    val subtitle = catalogSubtitle(res, extension, showMarket = state.market == null && state.markets.size > 1)
+                    val trailing: (@Composable () -> Unit)? = CatalogText.badge(res, extension)?.let { badge -> { JTag(badge, standingTone(extension)) } }
+                    val clientSupport = ExtensionClientSupportPresentation.of(res, extension.clients)
+                    if (clientSupport.badgeLabels.isEmpty()) {
+                        JRow(extension.label, subtitle = subtitle, subtitleLines = 4,
+                            leading = { ExtensionLogo(extension.iconUrl, api, logoLoader) },
+                            trailing = trailing,
+                            chevron = true, onClick = { onExtension(extension) })
+                    } else {
+                        JRow(trailing = trailing, chevron = true, onClick = { onExtension(extension) }) {
+                            ExtensionLogo(extension.iconUrl, api, logoLoader)
+                            Spacer(Modifier.width(Tokens.Space.m))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                                Text(extension.label, style = PersonaTheme.type.body, color = PersonaTheme.palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(subtitle, style = PersonaTheme.type.caption.copy(fontWeight = FontWeight.Normal), color = PersonaTheme.palette.ink2, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                ExtensionClientSupportBadges(clientSupport)
+                            }
+                        }
+                    }
                 }
             }
             item("footer") {
@@ -364,6 +384,16 @@ private fun LazyListScope.catalogExtensionBody(
     }
     state.operation?.let { op -> item("operation") { operation(op) } }
     extension.description?.takeIf { it.isNotBlank() }?.let { item("description") { Note(it) } }
+    val clientSupport = ExtensionClientSupportPresentation.of(res, extension.clients)
+    if (clientSupport.hasContent) {
+        item("client-support") {
+            ExtensionClientSupportBlock(
+                clientSupport,
+                Modifier.padding(vertical = Tokens.Space.xs),
+                badgePadding = PaddingValues(horizontal = rowPadding),
+            )
+        }
+    }
     extension.tags.orEmpty().takeIf { it.isNotEmpty() }?.let { tags -> item("tags") { Tags(tags) } }
     state.actionError?.let { error -> item("action-error") { JInlineStatus(error, Modifier.padding(top = Tokens.Space.s), tone = InlineTone.Failed) } }
     state.error?.let { error -> item("error") { JInlineStatus(error, Modifier.padding(top = Tokens.Space.s), tone = InlineTone.Failed) } }
@@ -454,6 +484,10 @@ internal fun PreviewSheet(
             val version = preview.manifest?.version.orEmpty()
             Text(if (preview.upgrade) stringResource(R.string.settings_ext_version_change, preview.from.orEmpty(), version)
                 else stringResource(R.string.settings_ext_version, version), style = type.callout, color = palette.ink2)
+            val clientSupport = ExtensionClientSupportPresentation.of(LocalResources.current, preview.manifest?.clients)
+            if (clientSupport.hasContent) {
+                ExtensionClientSupportBlock(clientSupport)
+            }
             if (more) {
                 JInlineStatus(stringResource(R.string.settings_ext_more_permissions), tone = InlineTone.Caution)
                 PermissionList(stringResource(R.string.settings_ext_added), preview.addedPermissions.orEmpty())

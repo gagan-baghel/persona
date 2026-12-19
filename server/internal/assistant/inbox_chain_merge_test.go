@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -127,19 +129,19 @@ func TestInboxChainMergedMailKeepsFirstUID(t *testing.T) {
 // Merging is an item change just like appending: a list whose bytes are already kept shows the merged entry at once.
 func TestInboxChainMergedReceivedInvalidatesList(t *testing.T) {
 	h := newInboxHub(t)
-	if err := h.inboxReady(context.Background()); err != nil {
+	if err := h.Service.inboxReady(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Now().Add(-time.Hour)
 	it := chainMergeItem(at)
-	h.inbox.mu.Lock()
-	h.inbox.items[it.ID] = it
-	h.inbox.noteReceived(it, inboxSeen{}, chainMergeMessages(1, 1))
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[it.ID] = it
+	h.Service.inbox.noteReceived(it, inboxSeen{}, chainMergeMessages(1, 1))
+	h.Service.inbox.mu.Unlock()
 
 	listed := func() InboxItem {
 		t.Helper()
-		raws, _, ok := h.inboxListRaw(true)
+		raws, _, ok := h.Service.inboxListRaw(true)
 		if !ok {
 			t.Fatal("list encoding failed")
 		}
@@ -156,11 +158,11 @@ func TestInboxChainMergedReceivedInvalidatesList(t *testing.T) {
 		t.Fatalf("before merge: %+v", got.Chain)
 	}
 
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	prev := seenOf(it)
 	it.Count, it.Last, it.UpdatedAt = 2, "2", at.Add(time.Minute)
-	h.inbox.noteReceived(it, prev, chainMergeMessages(2, 2))
-	h.inbox.mu.Unlock()
+	h.Service.inbox.noteReceived(it, prev, chainMergeMessages(2, 2))
+	h.Service.inbox.mu.Unlock()
 	if got := listed(); len(got.Chain) != 1 || got.Chain[0].Count != 2 || len(got.Chain[0].Messages) != 2 {
 		t.Fatalf("list kept the entry before the merge: %+v", got.Chain)
 	}

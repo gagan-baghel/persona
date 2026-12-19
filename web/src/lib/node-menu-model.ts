@@ -1,5 +1,6 @@
 // Pure descriptions of a node in a tree of machines. Kept apart from node-actions.ts so drawing the sidebar does not
 // load the localized actions that only run after its menu opens.
+import { copyableSessionId } from "./format";
 import type { HostAbilities } from "./host-abilities";
 import type { TermPane, TermSpace, TermTab } from "./terminals";
 import type { Machine, Session } from "./types";
@@ -26,6 +27,7 @@ export interface MenuNode {
   paneId?: string;
   /** The agent session in the pane. */
   sessionId?: string;
+  copySessionId?: string;
   /** The agent running in the pane ("claude", "codex"…); "" a plain shell; unset when the tree does not say. */
   agent?: string;
   /** An agent session in the tab: a tab with one is renamed through it (what "Rename…" already does). */
@@ -59,6 +61,7 @@ export function sessionNode(s: Session, online: boolean, extra: Partial<MenuNode
     tabId: s.tab_id ?? s.slot_id,
     paneId: s.pane_id,
     sessionId: s.session_id,
+    copySessionId: copyableSessionId(s),
     agent: s.agent || "claude",
     cwd: s.cwd,
     label: s.slot_name,
@@ -66,9 +69,11 @@ export function sessionNode(s: Session, online: boolean, extra: Partial<MenuNode
   };
 }
 
-/** A workspace of the "Terminal" page. */
+/** A workspace of the "Terminal" page. A computer's home space (My terminals) is not renamed: the node knows it by its
+ *  name (docs/integrations/terminal.md §19), and the name shown is the client's own. */
 export function termSpaceNode(mid: string, sp: TermSpace, online: boolean, extra: Partial<MenuNode> = {}): MenuNode {
-  return { kind: "workspace", mid, online, host: sp.host, abilities: sp.abilities, label: sp.label, workspaceId: sp.id, cwd: sp.cwd, branch: sp.branch, canWorktree: sp.canWorktree, ...extra };
+  const abilities = sp.home && sp.abilities ? { ...sp.abilities, rename: false } : sp.abilities;
+  return { kind: "workspace", mid, online, host: sp.host, abilities, label: sp.label, workspaceId: sp.id, cwd: sp.cwd, branch: sp.branch, canWorktree: sp.canWorktree, ...extra };
 }
 
 /** A tab of the "Terminal" page; a tab with one pane is that pane too (its agent or shell, its session). */
@@ -87,7 +92,7 @@ export function termTabNode(mid: string, sp: TermSpace, tab: TermTab, online: bo
     paneId: first?.pane,
     cwd: lone?.cwd || sp.cwd,
     branch: sp.branch,
-    ...(lone ? { sessionId: lone.sessionId, agent: lone.agent } : {}),
+    ...(lone ? { sessionId: lone.sessionId, copySessionId: lone.copySessionId, agent: lone.agent } : {}),
     ...extra,
   };
 }
@@ -104,6 +109,7 @@ export function termPaneNode(mid: string, sp: TermSpace, tab: TermTab, pane: Ter
     tabId: tab.id,
     paneId: pane.pane,
     sessionId: pane.sessionId,
+    copySessionId: pane.copySessionId,
     agent: pane.agent,
     cwd: pane.cwd || sp.cwd,
     branch: sp.branch,

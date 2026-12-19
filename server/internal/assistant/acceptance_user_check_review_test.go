@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -138,20 +140,17 @@ func TestUserCheckOrdinaryOpenEditKeepsVerification(t *testing.T) {
 func TestUserCheckFeedbackDoesNotHoldActionLockWhileSending(t *testing.T) {
 	ctx := context.Background()
 	s, h, todo := stoppedTaskOnGate(t)
-	// Old writable offline rows resume on send; genuinely stopped Agents remain read-only.
-	h.setSessions("box", proto.Session{MachineID: "box", SessionID: "sec00001", Status: proto.StatusOffline,
+	// An owner's feedback resumes the stopped Agent's own session (#24644); h holds that start until h.gate closes.
+	h.Hub.(*fakeHub).setSessions("box", proto.Session{MachineID: "box", SessionID: "sec00001", Status: proto.StatusOffline,
 		Capabilities: &proto.SessionCapabilities{Read: true, Send: true, Terminal: true}})
-	arrived, gate := make(chan struct{}), make(chan struct{})
+	resumingNode(h.Hub.(*fakeHub))
 	defer func() {
 		select {
-		case <-gate:
+		case <-h.gate:
 		default:
-			close(gate)
+			close(h.gate)
 		}
 	}()
-	h.fakeHub.mu.Lock()
-	h.beforeSend = func() { close(arrived); <-gate }
-	h.fakeHub.mu.Unlock()
 	at := time.Now().UTC()
 	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
 		v.State = reviewUserCheck
@@ -173,7 +172,7 @@ func TestUserCheckFeedbackDoesNotHoldActionLockWhileSending(t *testing.T) {
 		replied <- s.acceptReply(ctx, "om_feedback", "Please fix the spacing.", false, a.MessageID)
 	}()
 	select {
-	case <-arrived:
+	case <-h.arrived:
 	case <-time.After(5 * time.Second):
 		t.Fatal("feedback never reached the delivery gate")
 	}
@@ -201,7 +200,7 @@ func TestUserCheckFeedbackDoesNotHoldActionLockWhileSending(t *testing.T) {
 	s.accept.mu.Lock()
 	s.accept.asks[todo.ID] = fresh
 	s.accept.mu.Unlock()
-	close(gate)
+	close(h.gate)
 	select {
 	case recognized := <-replied:
 		if !recognized {
@@ -223,7 +222,7 @@ func TestUserCheckFeedbackDoesNotHoldActionLockWhileSending(t *testing.T) {
 }
 
 type userCheckReviewFailure struct {
-	*db.DB
+	DB        *db.DB
 	fail      atomic.Bool
 	failRound atomic.Bool
 }
@@ -245,13 +244,13 @@ func (d *userCheckReviewFailure) PutTodoSupervision(ctx context.Context, row db.
 func TestUserCheckSavedReworkInvalidatesPassIfRoundWriteFails(t *testing.T) {
 	ctx := context.Background()
 	store := &userCheckReviewFailure{DB: todoTestDB(t)}
-	s, f, todo := acceptedForUserCheckOn(t, store)
+	s, f, todo := acceptedForUserCheckOn(t, overrideDB(store.DB, store))
 	a := askOf(s, todo.ID)
 	store.failRound.Store(true)
 	if _, err := reviewErr(s, todo.ID, map[string]any{"verdict": "rework", "note": "Please fix the spacing."}); err == nil || !strings.Contains(err.Error(), "work round store unavailable") {
 		t.Fatalf("work-round failure was not reported: %v", err)
 	}
-	for _, service := range []*Service{s, newServiceOn(t, f, store)} {
+	for _, service := range []*Service{s, newServiceOn(t, f, overrideDB(store.DB, store))} {
 		if err := service.ensureTodosLoaded(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -270,7 +269,7 @@ func TestUserCheckRejectedReviewPreservesVerification(t *testing.T) {
 	for _, reason := range []string{"leader parking", "ledger write"} {
 		t.Run(reason, func(t *testing.T) {
 			store := &userCheckReviewFailure{DB: todoTestDB(t)}
-			s, f, todo := acceptedForUserCheckOn(t, store)
+			s, f, todo := acceptedForUserCheckOn(t, overrideDB(store.DB, store))
 			a := askOf(s, todo.ID)
 			args := map[string]any{"verdict": "rework", "note": "Please fix the spacing."}
 			if reason == "leader parking" {
@@ -297,7 +296,7 @@ func TestUserCheckRejectedReviewPreservesVerification(t *testing.T) {
 				reason == "ledger write" && !strings.Contains(err.Error(), "review store unavailable") {
 				t.Fatalf("review failed for the wrong reason: %v", err)
 			}
-			for _, service := range []*Service{s, newServiceOn(t, f, store)} {
+			for _, service := range []*Service{s, newServiceOn(t, f, overrideDB(store.DB, store))} {
 				if err := service.ensureTodosLoaded(ctx); err != nil {
 					t.Fatal(err)
 				}

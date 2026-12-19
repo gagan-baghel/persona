@@ -15,6 +15,20 @@ struct ModelFallbackTests {
         return try JSON.decoder.decode(Session.self, from: Data(json.utf8))
     }
 
+    @Test func agyLimitUsesExecutionComputerAndOnlyAssistantGetsAHandoff() throws {
+        var source = try session(#","turn_error_kind":"usage_limit","launcher":"agy@work","execution_machine_id":"other""#)
+        let account = try #require(AgyQuotaNotice.exhaustedAccount(source))
+        #expect(account.machine.id == "other" && account.launcher == "agy@work")
+        #expect(!AgyQuotaNotice.usesHandoff(source, main: nil))
+        #expect(AgyQuotaNotice.usesHandoff(source, main: source.key))
+        source.assistant = true
+        #expect(AgyQuotaNotice.usesHandoff(source, main: nil))
+        source.launcher = "agy"
+        #expect(AgyQuotaNotice.applies(to: source))
+        source.turnErrorKind = "timeout"
+        #expect(!AgyQuotaNotice.applies(to: source))
+    }
+
     private func item(_ seq: Int, _ kind: ItemKind, role: String, text: String?) -> Item {
         Item(id: "\(seq)#0", seq: seq, ts: nil, role: role, kind: kind, text: text, toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil)
     }
@@ -45,44 +59,50 @@ struct ModelFallbackTests {
         #expect(!t.process.contains { $0.id == ChatRow.notice(notice).id })
     }
 
-    @Test func theRefusalsFactsInOrder() {
+    @Test func theRefusalsReasonIsAFewPlainWords() {
         let r = ModelRefusal(subtype: ModelRefusal.fallbackSubtype, originalModel: "claude-opus-5-5", fallbackModel: "claude-sonnet-5-5",
                              category: "cyber", scope: "session", explanation: "上游拒绝了")
-        #expect(ModelFallbackText.refusalFacts(r) == ["Claude Code 从 Opus 5.5 自动改用 Sonnet 5.5", "本会话之后的轮次可能继续用它",
-                                                      "类别：cyber", "说明：上游拒绝了"])
-        #expect(ModelFallbackText.refusalFacts(ModelRefusal(subtype: "model_refusal")) == ["记录里没有说改用了其他模型"])
+        #expect(ModelFallbackText.reason(r) == "被拒绝")
+        #expect(ModelFallbackText.refusedLine == "这条请求被拒绝了")
         #expect(ModelFallbackText.words(r) == nil)
     }
 
-    @Test func aPersonaConversationSaysTheRefusalInOneSentence() {
-        let r = ModelRefusal(subtype: ModelRefusal.fallbackSubtype, originalModel: "claude-opus-5-5", fallbackModel: "claude-sonnet-5-5")
-        #expect(ModelFallbackText.plainRefusal(r) == "上游拒绝了这次请求，已改用 Sonnet 5.5。")
-        #expect(ModelFallbackText.plainRefusal(ModelRefusal(subtype: "model_refusal")) == "上游拒绝了这次请求")
-        #expect(ModelFallbackText.detailsLabel == "详情")
-    }
-
-    @Test func aTerminalSessionsCardHasOnlyTheModelStep() throws {
+    /// #24333: a terminal session's card is the Persona conversation's quiet card with the /model step in words, no
+    /// button, and nothing of the record (no model id, category or English) before Details › Original.
+    @Test func aTerminalSessionsCardSaysTheStepAndKeepsTheRecordUnderOriginal() throws {
         let s = try session(#","model_fallback":\#(refusal),"turn_error":"API Error: 404","turn_error_code":"model_fallback_unavailable""#)
         #expect(s.turnErrorCode == ModelFallbackText.unavailableCode)
         let card = try #require(ModelFallbackText.card(s, headless: false))
-        #expect(card.title == "上游拒绝后，这个会话改用了回退模型" && !card.offersRestore && card.details.isEmpty)
-        #expect(card.lines == ["原请求模型：Opus 5.5", "回退模型：Sonnet 5.5", "之后的错误：API Error: 404",
-                               "终端里的会话请在 Claude Code 里自己输入 /model 换模型；它可能同时改掉新会话的默认模型。"])
+        #expect(card.title == "这段对话暂时由 Sonnet 5.5 回复")
+        #expect(card.reason == "Opus 5.5 拒绝了上一条请求，已自动换用 Sonnet 5.5。")
+        #expect(card.step == "要换回 Opus 5.5，请在 Claude Code 里输入 /model 选择它。这可能同时改掉新会话的默认模型。")
+        #expect(!card.offersRestore && !card.returning)
+        let first = [card.title, card.reason ?? "", card.step ?? ""].joined(separator: "\n")
+        for hidden in ["claude-", "cyber", "upstream", "Claude Code is unable", "API Error"] { #expect(!first.contains(hidden), "\(hidden)") }
+        #expect(card.facts == [ModelFallbackText.Fact(label: "原来的模型", value: "Opus 5.5"),
+                               ModelFallbackText.Fact(label: "现在回复的", value: "Sonnet 5.5"),
+                               ModelFallbackText.Fact(label: "会怎样", value: "换回之前，回复会继续由 Sonnet 5.5 来写；换回后，同样的请求仍可能再次被拒绝。")])
+        #expect(card.original == "类别：cyber\nThe upstream provider declined this request.\nClaude Code is unable to respond to this request with claude-opus-5-5.\n之后的错误：API Error: 404")
+        // A record that names no original model: the step without a model.
+        let unknown = try #require(ModelFallbackText.card(try session(#","model_fallback":{"subtype":"model_refusal_fallback","fallback_model":"claude-sonnet-5-5"}"#), headless: false))
+        #expect(unknown.reason == "上一条请求被拒绝了，已自动换用 Sonnet 5.5。")
+        #expect(unknown.step == "要换回原来的模型，请在 Claude Code 里输入 /model 选择它。这可能同时改掉新会话的默认模型。")
+        #expect(unknown.original.isEmpty && unknown.facts.count == 2)
     }
 
     @Test func aPersonaConversationGoesBackAndThenOnlyWaits() throws {
-        // One plain sentence and the actions; the record under Details (#5202).
+        // One plain sentence, why, Switch Back to <model>; the facts and the record under Details (#24333).
         let s = try session(#","assistant":true,"model_fallback":\#(refusal),"turn_error":"API Error: 404""#)
         let card = try #require(ModelFallbackText.card(s, headless: true))
-        #expect(card.title == "上游拒绝了一次请求，这个对话现在用 Sonnet 5.5 回复。" && card.lines.isEmpty && card.offersRestore)
-        #expect(card.details == ["原请求模型：Opus 5.5", "回退模型：Sonnet 5.5", "之后的错误：API Error: 404",
-                                 "不会重发任何消息；同样的请求可能再次被拒绝。"])
+        #expect(card.title == "这段对话暂时由 Sonnet 5.5 回复" && card.offersRestore && card.step == nil)
+        #expect(card.restoreTitle == "换回 Opus 5.5")
+        #expect(card.facts.last == ModelFallbackText.Fact(label: "会怎样", value: "不会重发任何消息；同样的请求可能再次被拒绝。"))
+        #expect(card.original.hasSuffix("之后的错误：API Error: 404"))
         let pending = try session(#","assistant":true,"model_fallback":\#(refusal),"model_restore":{"state":"next_start","to":"claude-opus-5-5","at":"2026-11-12T00:00:00Z"}"#)
         let waiting = try #require(ModelFallbackText.card(pending, headless: true))
-        #expect(waiting.title == "下次启动将使用配置的模型" && !waiting.offersRestore)
-        #expect(waiting.lines == ["配置的模型：Opus 5.5"])
-        #expect(waiting.details.contains("要等这个会话的下一次回复，才知道实际用的是哪个模型。"))
-        #expect(!waiting.details.contains("配置的模型：Opus 5.5"))
+        #expect(waiting.title == "下一条消息会换回 Opus 5.5" && waiting.reason == nil && !waiting.offersRestore)
+        #expect(waiting.facts.last?.value == "要等这个会话的下一次回复，才知道实际用的是哪个模型。")
+        #expect(waiting.state != card.state) // news: ✕ on the first does not hide it
         // No fallback model named, or none at all: no card.
         #expect(ModelFallbackText.card(try session(#","model_fallback":{"subtype":"model_refusal_fallback"}"#), headless: true) == nil)
         #expect(ModelFallbackText.card(try session(""), headless: true) == nil)
@@ -94,7 +114,7 @@ struct ModelFallbackTests {
         }
         #expect(refused("restore_busy") == "这个对话正在工作，没有关闭任何东西。等它停下再试。")
         #expect(refused("restore_nothing") == "这个会话已经没有在用回退模型了。")
-        #expect(refused("node_outdated") == "这台电脑上的 personad 太旧，还不会回到配置的模型，需要更新。")
+        #expect(refused("node_outdated") == "这台电脑上的 Persona 太旧，还不会回到配置的模型，需要更新。")
         #expect(refused("restore_gone") == "hub words")
     }
 
@@ -160,37 +180,29 @@ struct ModelFallbackTests {
         for (category, words) in cases {
             let r = ModelRefusal(subtype: ModelRefusal.fallbackSubtype, originalModel: "claude-opus-5-5",
                                  fallbackModel: "claude-sonnet-5-5", category: category)
-            #expect(ModelFallbackText.plainRefusal(r) == "上游拒绝了这次请求，已改用 Sonnet 5.5（\(words)）。")
+            #expect(ModelFallbackText.reason(r) == words)
         }
-        // A runtime-written record, or a category this build does not know, keeps the earlier sentence.
+        // A runtime-written record, or a category this build does not know, says it was refused.
         let runtime = ModelRefusal(subtype: ModelRefusal.fallbackSubtype, originalModel: "claude-opus-5-5",
                                    fallbackModel: "claude-sonnet-5-5", category: "cyber")
-        #expect(ModelFallbackText.plainRefusal(runtime) == "上游拒绝了这次请求，已改用 Sonnet 5.5。")
-        let noCategory = ModelRefusal(subtype: ModelRefusal.fallbackSubtype, originalModel: "claude-opus-5-5",
-                                      fallbackModel: "claude-sonnet-5-5")
-        #expect(ModelFallbackText.plainRefusal(noCategory) == "上游拒绝了这次请求，已改用 Sonnet 5.5。")
-        // The Persona conversation's card names the model that answers now and why (the node's record, as projected).
+        #expect(ModelFallbackText.reason(runtime) == "被拒绝")
+        // The card's why names the node's cause.
         let s = try session(#","assistant":true,"model_fallback":{"subtype":"model_refusal_fallback","original_model":"claude-opus-5-5","fallback_model":"claude-sonnet-5-5","category":"quota_exhausted","scope":"session","explanation":"the account's quota was exhausted"}"#)
         let card = try #require(ModelFallbackText.card(s, headless: true))
-        #expect(card.title == "上游拒绝了这次请求，已改用 Sonnet 5.5（额度耗尽）。" && card.offersRestore && card.lines.isEmpty)
-        // A runtime-written record's card keeps its earlier title.
-        let old = try session(#","assistant":true,"model_fallback":\#(refusal)"#)
-        #expect(ModelFallbackText.card(old, headless: true)?.title == "上游拒绝了一次请求，这个对话现在用 Sonnet 5.5 回复。")
+        #expect(card.reason == "已自动从 Opus 5.5 换用 Sonnet 5.5（额度耗尽）。" && card.offersRestore)
     }
 
     @Test func aReturningModelSaysTheNextMessageSwitchesBack() throws {
-        let r = ModelRefusal(subtype: ModelRefusal.fallbackSubtype, originalModel: "claude-opus-5-5",
-                             fallbackModel: "claude-sonnet-5-5", recoveryReturning: true)
-        #expect(ModelFallbackText.returningLine(r) == "Opus 5.5 已恢复，下一条消息会切回")
-        #expect(ModelFallbackText.returningLine(
-            ModelRefusal(subtype: ModelRefusal.fallbackSubtype, fallbackModel: "claude-sonnet-5-5", recoveryReturning: true)) == nil)
-        #expect(ModelFallbackText.returningLine(
-            ModelRefusal(subtype: ModelRefusal.fallbackSubtype, originalModel: "claude-opus-5-5",
-                         fallbackModel: "claude-sonnet-5-5")) == nil)
-        // The line is a visible line of the Persona conversation's fallback card, not folded under Details.
-        let s = try session(#","assistant":true,"model_fallback":{"subtype":"model_refusal_fallback","original_model":"claude-opus-5-5","fallback_model":"claude-sonnet-5-5","recovery_returning":true}"#)
-        let card = try #require(ModelFallbackText.card(s, headless: true))
-        #expect(card.lines == ["Opus 5.5 已恢复，下一条消息会切回"])
-        #expect(!card.details.contains("Opus 5.5 已恢复，下一条消息会切回"))
+        // The configured model answered a probe (#7824): a check, the next message goes back by itself, nothing to do.
+        for headless in [true, false] {
+            let s = try session(#","assistant":true,"model_fallback":{"subtype":"model_refusal_fallback","original_model":"claude-opus-5-5","fallback_model":"claude-sonnet-5-5","recovery_returning":true}"#)
+            let card = try #require(ModelFallbackText.card(s, headless: headless))
+            #expect(card.title == "Opus 5.5 恢复可用了" && card.returning)
+            #expect(card.reason == "下一条消息会自动换回 Opus 5.5。")
+            #expect(!card.offersRestore && card.step == nil)
+        }
+        // No original model named: nothing to say is coming back.
+        let unnamed = try session(#","model_fallback":{"subtype":"model_refusal_fallback","fallback_model":"claude-sonnet-5-5","recovery_returning":true}"#)
+        #expect(ModelFallbackText.card(unnamed, headless: true)?.returning == false)
     }
 }

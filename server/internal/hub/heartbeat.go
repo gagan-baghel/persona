@@ -3,12 +3,16 @@ package hub
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nwverse/persona/server/internal/proxyproto"
 )
 
 var errReadOnlyDisabled = errors.New("read-only sessions disabled")
@@ -29,19 +33,73 @@ func setHeartbeatKeepAlive(conn net.Conn, hb heartbeatConfig) error {
 	if !hb.negotiated {
 		return nil // Keep the transport defaults for legacy clients.
 	}
-	if wrapped, ok := conn.(interface{ NetConn() net.Conn }); ok {
-		conn = wrapped.NetConn() // TLS exposes its underlying transport.
-	}
-	if tcp, ok := conn.(interface {
-		SetKeepAliveConfig(net.KeepAliveConfig) error
-	}); ok {
-		return tcp.SetKeepAliveConfig(net.KeepAliveConfig{
-			Enable: true, Idle: time.Duration(hb.Interval) * time.Second,
-			Interval: time.Duration(hb.PongTimeout) * time.Second, Count: 3,
-		})
+	for conn != nil {
+		switch c := conn.(type) {
+		case interface {
+			SetKeepAliveConfig(net.KeepAliveConfig) error
+		}:
+			return c.SetKeepAliveConfig(net.KeepAliveConfig{Enable: true, Idle: time.Duration(hb.Interval) * time.Second, Interval: time.Duration(hb.PongTimeout) * time.Second, Count: 3})
+		case interface{ NetConn() net.Conn }:
+			conn = c.NetConn()
+		case *proxyproto.Conn:
+			conn = c.Conn
+		default:
+			// An edge slot receives a Unix socket. Its TCP endpoint is owned by the edge.
+			return nil
+		}
 	}
 	return nil
 }
+
+// During bootstrap the writer consumes two ordered batches: hello/replay, then
+// the initial snapshots and any interleaved live events. The live channel
+// stays bounded after the constructor publishes the last batch.
+type socketBootstrap struct {
+	mu      sync.Mutex
+	frames  [][]byte
+	batches chan [][]byte
+	sealed  bool
+}
+
+func (s *socketBootstrap) drain(out chan []byte) {
+	n := len(out)
+	s.frames = slices.Grow(s.frames, n)
+	for range n {
+		s.frames = append(s.frames, <-out)
+	}
+}
+
+func (s *socketBootstrap) publish(out chan []byte, last bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.drain(out)
+	s.batches <- s.frames
+	s.frames = nil
+	if last {
+		s.sealed = true
+		close(s.batches)
+	}
+}
+
+func (c *client) makeBootstrapRoom(frame []byte) bool {
+	s := c.bootstrap
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sealed {
+		return false
+	}
+	s.drain(c.out)
+	s.frames = append(s.frames, frame)
+	return true
+}
+
+type heartbeatAck struct {
+	Heartbeat heartbeatConfig `json:"heartbeat"`
+	Type      string          `json:"type"`
+}
+
+// This private queue marker is identified by address. No wire payload can match it.
+var heartbeatMarker = [1]byte{}
 
 type wsWriter interface {
 	Write(context.Context, websocket.MessageType, []byte) error
@@ -60,79 +118,177 @@ func (c *client) writeWS(ctx context.Context, conn wsWriter, keepAlive func(hear
 	defer pong.Stop()
 	var pongDeadline <-chan time.Time
 	var pingStarted time.Time
+	var pingCancel context.CancelFunc
+	defer func() {
+		if pingCancel != nil {
+			pingCancel()
+		}
+	}()
 	result := make(chan error, 1)
+	startPing := func() error {
+		if c.hub.rejectDisabledReadOnly(c) {
+			return errReadOnlyDisabled
+		}
+		if pongDeadline != nil {
+			return nil // Only one protocol ping may be outstanding.
+		}
+		pingStarted = time.Now()
+		c.recordSocketTraffic("websocket_ping", "started", 0, 0)
+		pong.Reset(time.Duration(hb.PongTimeout) * time.Second)
+		pongDeadline = pong.C
+		pingCtx, stopPing := context.WithCancel(ctx)
+		pingCancel = stopPing
+		go func() { result <- conn.Ping(pingCtx) }()
+		return nil
+	}
+	finishPing := func(err error) error {
+		if pingCancel != nil {
+			pingCancel()
+			pingCancel = nil
+		}
+		if err != nil {
+			return err
+		}
+		pong.Stop()
+		c.recordSocketTraffic("websocket_pong", "received", 0, time.Since(pingStarted))
+		pongDeadline = nil
+		return nil
+	}
 	c.mu.Lock()
-	updates := c.meta.updates
+	negotiations := c.meta.updates
 	c.mu.Unlock()
+	var minute <-chan time.Time
+	var tick *time.Timer
+	if c.meter != nil {
+		tick = time.NewTimer(time.Until(time.Now().Truncate(time.Minute).Add(time.Minute)))
+		defer tick.Stop()
+		minute = tick.C
+	}
+	out := c.out
+	var batches <-chan [][]byte
+	if c.bootstrap != nil {
+		batches, out = c.bootstrap.batches, nil
+	}
+	var pending [][]byte
 	for {
+		// Prioritize cancellation, ping completion, expired pong deadlines, and overdue pings
+		// ahead of queued frames in both bootstrap pending batches and c.out.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case hb = <-updates:
+		case err := <-result:
+			if err := finishPing(err); err != nil {
+				return err
+			}
+			continue
+		case <-pongDeadline:
+			return errDeviceSessionPongTimeout
+		default:
+		}
+		if pongDeadline == nil {
+			select {
+			case <-ping.C:
+				if err := startPing(); err != nil {
+					return err
+				}
+				continue
+			default:
+			}
+		}
+		var b []byte
+		if len(pending) != 0 {
+			b = pending[0]
+			pending[0] = nil
+			pending = pending[1:]
+		} else {
+			select {
+			case batch, ok := <-batches:
+				if !ok {
+					batches, out = nil, c.out
+				}
+				pending = batch
+				continue
+			case now := <-minute:
+				c.rotateSocketTraffic(now, false)
+				tick.Reset(time.Until(time.Now().Truncate(time.Minute).Add(time.Minute)))
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			case b = <-out:
+			case <-ping.C:
+				if err := startPing(); err != nil {
+					return err
+				}
+				continue
+			case err := <-result:
+				if err := finishPing(err); err != nil {
+					return err
+				}
+				continue
+			case <-pongDeadline:
+				return errDeviceSessionPongTimeout
+			}
+		}
+		if len(b) == 1 && &b[0] == &heartbeatMarker[0] {
+			hb = <-negotiations
 			ping.Reset(time.Duration(hb.Interval) * time.Second)
 			if pongDeadline != nil {
 				pong.Reset(max(0, time.Duration(hb.PongTimeout)*time.Second-time.Since(pingStarted)))
 			}
 			keepAlive(hb)
-			c.helloAck(hb)
-		case b := <-c.out:
-			if c.role == roleScoped {
-				b = c.scopedSocketFrame(b)
-				if b == nil {
-					continue
-				}
-			} else if c.role == roleReadOnly {
-				if c.hub != nil && !c.hub.readOnlyPrincipalAllowed(c.kind) {
-					if c.conn != nil {
-						_ = c.conn.Close(wsCloseReadOnlyExpired, "read-only sessions disabled")
-					}
-					go c.hub.disconnectReadOnlyClients()
-					return errReadOnlyDisabled
-				}
-				b = c.readOnlySocketFrame(b)
-				if b == nil {
-					continue
-				}
-			}
-			if c.dropped.Load() {
-				// queue lost a message and dropSlow is closing the client: writing what was queued after it would move
-				// the client's event_seq (or since_seq, after_seq) past the loss, so a resume would skip it. Keep
-				// draining instead of returning, so the 1008 "too slow" close still goes out.
+			c.rotateSocketTraffic(time.Now(), false)
+			b, _ = json.Marshal(heartbeatAck{Heartbeat: hb, Type: "client_hello_ack"})
+		}
+		if c.role == roleScoped {
+			if b = c.scopedSocketFrame(b); b == nil {
 				continue
 			}
-			wctx, wcancel := context.WithTimeout(ctx, 20*time.Second)
-			err := conn.Write(wctx, websocket.MessageText, b)
-			wcancel()
-			if err != nil {
-				return err
-			}
-			c.recordSocketTraffic("websocket_frame", "written", int64(len(b)), 0)
-			c.warnOversizedFrame(b)
-		case <-ping.C:
-			if c.role == roleReadOnly && c.hub != nil && !c.hub.readOnlyPrincipalAllowed(c.kind) {
-				if c.conn != nil {
-					_ = c.conn.Close(wsCloseReadOnlyExpired, "read-only sessions disabled")
-				}
-				go c.hub.disconnectReadOnlyClients()
+		} else if c.role == roleReadOnly {
+			if c.hub.rejectDisabledReadOnly(c) {
 				return errReadOnlyDisabled
 			}
-			if pongDeadline != nil {
-				continue // Only one protocol ping may be outstanding.
+			if b = c.readOnlySocketFrame(b); b == nil {
+				continue
 			}
-			pingStarted = time.Now()
-			c.recordSocketTraffic("websocket_ping", "started", 0, 0)
-			pong.Reset(time.Duration(hb.PongTimeout) * time.Second)
-			pongDeadline = pong.C
-			go func() { result <- conn.Ping(ctx) }()
-		case err := <-result:
-			if err != nil {
-				return err
-			}
-			pong.Stop()
-			c.recordSocketTraffic("websocket_pong", "received", 0, time.Since(pingStarted))
-			pongDeadline = nil
-		case <-pongDeadline:
-			return errDeviceSessionPongTimeout
 		}
+		if c.dropped.Load() {
+			// Drain until the slow-client close goes out without advancing a cursor past the lost frame.
+			continue
+		}
+		b = c.boundedSocketFrame(b)
+		writeCtx, stopWrite := context.WithTimeout(ctx, 20*time.Second)
+		err := conn.Write(writeCtx, websocket.MessageText, b)
+		stopWrite()
+		if err != nil {
+			return err
+		}
+		if c.meter != nil {
+			c.meter.written.add(int64(len(b)))
+		}
+		c.warnOversizedFrame(b)
 	}
+}
+
+func (h *Hub) rejectDisabledReadOnly(c *client) bool {
+	if c.role != roleReadOnly || h == nil {
+		return false
+	}
+	if c.readOnlyRejected.Load() {
+		return true
+	}
+	if h.readOnlyPrincipalAllowed(c.kind) {
+		return false
+	}
+	if !c.readOnlyRejected.CompareAndSwap(false, true) {
+		return true
+	}
+	if c.conn != nil {
+		go c.conn.Close(wsCloseReadOnlyExpired, "read-only sessions disabled")
+	}
+	if c.cancel != nil {
+		c.cancel()
+	}
+	go h.disconnectReadOnlyClients()
+	return true
 }

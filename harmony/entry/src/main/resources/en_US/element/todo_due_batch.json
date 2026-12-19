@@ -1,0 +1,20 @@
+{
+  "string": [
+    { "name": "batch_action_delete", "value": "Delete" },
+    { "name": "batch_reschedule_no_date", "value": "No Due Date" },
+    { "name": "batch_reschedule_pick_date", "value": "Pick a Date…" },
+    { "name": "todo_batch_delete_confirm_message", "value": "They can't be restored. Linked agents won't be deleted." },
+    { "name": "todo_batch_delete_confirm_title", "value": "Delete {count} to-dos?" },
+    { "name": "todo_batch_delete_failed_toast", "value": "Could not delete {count} to-dos" },
+    { "name": "todo_batch_delete_partial_toast", "value": "Deleted {done} of {total}; {failed} failed" },
+    { "name": "todo_batch_deleted_toast", "value": "Deleted {count} to-dos" },
+    { "name": "todo_batch_rescheduled_cleared_toast", "value": "Cleared due date on {count} to-dos" },
+    { "name": "todo_batch_rescheduled_failed_toast", "value": "Could not update due dates" },
+    { "name": "todo_batch_rescheduled_partial_toast", "value": "Updated {done} of {total}; {failed} failed" },
+    { "name": "todo_due_group_due_today", "value": "Today" },
+    { "name": "todo_due_group_later", "value": "Later" },
+    { "name": "todo_due_group_overdue", "value": "Overdue" },
+    { "name": "todo_due_undated_footer", "value": "No due date · {count}" },
+    { "name": "todo_group_due", "value": "Due Date" }
+  ]
+}

@@ -16,15 +16,13 @@ import persona.core.contracts.SessionKey
 import persona.core.inbox.*
 
 internal const val INBOX_HAND_OFF_UNDO_MILLIS = 5_000L
-internal const val INBOX_HAND_OFF_LISTED_TARGETS = 12
-internal const val INBOX_HAND_OFF_MENU_TARGETS = 3
 internal const val INBOX_HAND_OFF_RETAINED_MODELS = 64
 
 /** A pairing's bar models. Every model keeps this store's fixed repository, never a currently-selected-group facade. */
 class InboxHandOffBars(
     private val scope: CoroutineScope,
     private val resources: Resources,
-    private val repository: InboxRepository,
+    internal val repository: InboxRepository,
 ) {
     private val models = LinkedHashMap<String, InboxHandOffBarModel>(0, 0.75f, true)
 
@@ -61,6 +59,7 @@ data class HandOffBarOperation(
     val attempt: HandOffAttempt = HandOffAttempt(),
     var text: String? = null,
     var operationId: String? = null,
+    var checkOnly: Boolean = false,
 )
 
 sealed interface HandOffBarPhase {
@@ -71,6 +70,7 @@ sealed interface HandOffBarPhase {
         val operation: HandOffBarOperation,
         val session: SessionKey?,
         val doneError: Throwable? = null,
+        val memoryFailed: Boolean = false,
         val openRequested: Boolean = false,
     ) : HandOffBarPhase
     data class Failed(val operation: HandOffBarOperation, val error: Throwable) : HandOffBarPhase
@@ -80,6 +80,7 @@ data class HandOffBarState(
     val input: String = "",
     val target: HandOffTarget? = null,
     val markDone: Boolean = false,
+    val checking: Boolean = false,
     val lastTime: Boolean = false,
     val lastGone: Boolean = false,
     val phase: HandOffBarPhase = HandOffBarPhase.Idle,
@@ -90,7 +91,7 @@ data class HandOffDestination(val target: HandOffTarget?, val session: SessionKe
 /** Pairing-owned hand-off state. Only the local wait can be undone; a retry reuses the first prompt and operation id. */
 class InboxHandOffBarModel internal constructor(
     val itemId: String,
-    private val repository: InboxRepository,
+    internal val repository: InboxRepository,
     private val scope: CoroutineScope,
     private val resources: Resources,
     private val undoWindowMillis: Long = INBOX_HAND_OFF_UNDO_MILLIS,
@@ -101,40 +102,42 @@ class InboxHandOffBarModel internal constructor(
     private var preselected = false
     private var doneChosen = false
 
-    @Synchronized
-    fun restoreTarget(key: String?) {
-        if (key == null || mutableState.value.phase !is HandOffBarPhase.Idle) return
-        val target = liveTargets().firstOrNull { it.key == key } ?: return
-        mutableState.update { it.copy(target = target, markDone = handOffMarkDone(target, if (doneChosen) it.markDone else null)) }
-    }
-
-    @Synchronized
-    fun preselect(entries: List<HandOffMemoryEntry>) {
-        if (preselected || mutableState.value.phase !is HandOffBarPhase.Idle) return
-        if (!repository.snapshot.value.targetsReady) return
-        val record = repository.snapshot.value.records.inboxRecord(itemId) ?: return
-        preselected = true
-        val key = InboxHandOffMemory.key(record.source, record.mutes) ?: return
-        val targets = liveTargets()
-        val resolved = InboxHandOffMemory.resolve(InboxHandOffMemory.recall(entries, key)) { path -> targets.any { it.key == path } } ?: return
-        val agent = resolved.target.removePrefix("agent:").takeIf { resolved.target.startsWith("agent:") }
-        val target = agent?.let { path -> targets.firstOrNull { it.key == path } }
-        mutableState.update {
-            it.copy(target = target, markDone = handOffMarkDone(target, if (doneChosen) it.markDone else null),
-                lastTime = resolved.lastTime, lastGone = resolved.gone)
+    suspend fun preselect(
+        entries: List<HandOffMemoryEntry>? = null,
+        saved: String? = null,
+        record: InboxRecord? = repository.snapshot.value.records.inboxRecord(itemId),
+    ) {
+        if (preselected || mutableState.value.phase !is HandOffBarPhase.Idle || record == null) return
+        mutableState.update { it.copy(checking = true) }
+        try {
+            val stored = saved ?: InboxHandOffMemory.key(record)?.let {
+                InboxHandOffMemory.recall(entries ?: repository.handOffMemory.first(), it)
+            }
+            // Only a remembered local agent needs the sidebar to finish loading.
+            if (stored?.startsWith("agent:") == true && repository.handOffDirectory == null &&
+                !repository.snapshot.value.targetsReady) return
+            val target = repository.restoreHandOff(record, stored, resources)
+            if (!preselected) {
+                preselected = true
+                mutableState.update { it.copy(target = target, checking = false, lastTime = saved == null && stored != null) }
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) {
+            if (!preselected) mutableState.update { it.copy(checking = false, lastGone = true) }
         }
     }
 
-    fun liveTargets(): List<HandOffTarget> {
-        val snapshot = repository.snapshot.value
-        return handOffTargets(snapshot.sessions.map { it.session }, snapshot.machines, limit = INBOX_HAND_OFF_LISTED_TARGETS)
-    }
+    fun liveTargets(): List<HandOffTarget> = repository.localAgents()
 
     @Synchronized
     fun selectTarget(target: HandOffTarget?) {
-        if (mutableState.value.phase !is HandOffBarPhase.Idle && mutableState.value.phase !is HandOffBarPhase.Sent) return
+        val phase = mutableState.value.phase
+        if (phase is HandOffBarPhase.Failed && phase.operation.checkOnly && target?.stored == phase.operation.target?.stored) return
+        if (phase is HandOffBarPhase.Sending || phase is HandOffBarPhase.Queued) return
+        preselected = true
         mutableState.update {
-            it.copy(target = target, markDone = handOffMarkDone(target, if (doneChosen) it.markDone else null), lastTime = false, lastGone = false)
+            val draft = if (phase is HandOffBarPhase.Failed && phase.operation.typed && it.input.isEmpty()) phase.operation.ask else it.input
+            it.copy(target = target, input = draft, checking = false, lastTime = false, lastGone = false, phase = HandOffBarPhase.Idle)
         }
     }
 
@@ -156,8 +159,10 @@ class InboxHandOffBarModel internal constructor(
 
     @Synchronized
     fun queue(ask: String, typed: Boolean) {
+        val failed = mutableState.value.phase as? HandOffBarPhase.Failed
+        if (failed?.operation?.checkOnly == true) return
         val clean = ask.trim()
-        if (clean.isEmpty() || mutableState.value.phase is HandOffBarPhase.Sending) return
+        if (clean.isEmpty() || mutableState.value.checking || mutableState.value.lastGone || mutableState.value.phase is HandOffBarPhase.Sending) return
         timer?.cancel()
         val operation = HandOffBarOperation(clean, typed, mutableState.value.target, mutableState.value.markDone)
         mutableState.update {
@@ -247,21 +252,22 @@ class InboxHandOffBarModel internal constructor(
             val text = checkNotNull(operation.text)
             val target = operation.target
             val operationId = operation.operationId ?: operation.attempt.operationId(text, target).also { operation.operationId = it }
-            val session = repository.handOff(InboxHandOffRequest(itemId, text, target?.machineId, target?.sessionId, operationId))
+            val record = known ?: repository.item(itemId) ?: throw HandOffUnavailable()
+            val session = repository.deliverHandOff(record, target, text, operationId, operation.checkOnly)
             operation.attempt.done()
-            val record = repository.snapshot.value.records.inboxRecord(itemId) ?: known
-            val memoryKey = record?.let { InboxHandOffMemory.key(it.source, it.mutes) }
+            var memoryFailed = false
+            val memoryKey = InboxHandOffMemory.key(record)
             if (memoryKey != null) {
                 try {
                     val entries = InboxHandOffMemory.remember(repository.handOffMemory.first(), memoryKey,
-                        target?.let(InboxHandOffMemory::agent) ?: InboxHandOffMemory.MAIN)
+                        target?.stored ?: InboxHandOffMemory.MAIN)
                     repository.saveHandOffMemory(entries)
                 } catch (_: CancellationException) {
                     // The accepted hand-off still settles if the pairing closes during follow-up.
-                } catch (_: Exception) { }
+                } catch (_: Exception) { memoryFailed = true }
             }
             var doneError: Throwable? = null
-            if (operation.markDone && record?.item?.isDone != true) {
+            if (operation.markDone && !record.item.isDone) {
                 try { repository.setDone(itemId, true) }
                 catch (e: CancellationException) { doneError = e }
                 catch (e: Exception) { doneError = e }
@@ -270,7 +276,7 @@ class InboxHandOffBarModel internal constructor(
                 val sending = mutableState.value.phase as? HandOffBarPhase.Sending
                 if (sending?.operation === operation) {
                     mutableState.update {
-                        it.copy(lastGone = false, phase = HandOffBarPhase.Sent(operation, session, doneError, sending.openRequested))
+                        it.copy(lastGone = false, phase = HandOffBarPhase.Sent(operation, session, doneError, memoryFailed, sending.openRequested))
                     }
                 }
             }
@@ -278,6 +284,8 @@ class InboxHandOffBarModel internal constructor(
             if (!scope.coroutineContext.isActive) throw e
             fail(operation, e)
         } catch (e: Exception) {
+            if (e is HandOffUnknown) operation.checkOnly = true
+            if (e is HandOffUnavailable) operation.checkOnly = false
             fail(operation, e)
         }
     }

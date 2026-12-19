@@ -7,7 +7,7 @@
 import type { MouseEvent, ReactNode } from "react";
 import { href, onLinkClick, type Route } from "../lib/router";
 import { useScopedCounts } from "../lib/current-assistant";
-import { heldOnlyNeeds } from "../lib/attention";
+import { heldOnlyNeeds } from "../lib/attention-reads";
 import { othersWaiting } from "../lib/sessions";
 import { supervisorHeldOnly } from "../lib/supervisor-held";
 import { useStore } from "../lib/store";
@@ -104,7 +104,7 @@ function CustomScopedShellSwitch({ page, showMessages, deps, readCounts }: { pag
 }
 
 export function WaitingBadge({ count, className }: { count: number; className?: string }) {
-  return <span aria-hidden className={cx("flex h-4 min-w-4 items-center justify-center rounded-full bg-field px-1 text-[10px] font-semibold text-attention tabular-nums", className)}>{count}</span>;
+  return <span aria-hidden className={cx("flex h-4 min-w-4 items-center justify-center rounded-full bg-field px-1 text-[10px] font-semibold text-status-needs-ink tabular-nums", className)}>{count}</span>;
 }
 
 /** Pure presentational view for the narrow-screen chat sidebar toggle button with optional waiting badge. */

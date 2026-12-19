@@ -243,8 +243,9 @@ test('failed refreshes preserve the last good models and concurrent refreshes sh
 
   f.mode('silent-exit')
   t.mock.timers.tick(100)
-  assert.deepEqual(await f.list(), initial)
-  assert.deepEqual(await f.list(), initial)
+  assert.deepEqual(await f.list(), initial, 'past the TTL the last good models answer at once')
+  await until('the background refresh fails', () => f.failures.length === 1)
+  assert.deepEqual(await f.list(), initial, 'a failed background refresh keeps the last good models')
   assert.deepEqual(f.calls(), ['good', 'silent-exit'])
   assert.deepEqual(f.advertised(), initial.models.map((model) => model.id))
 
@@ -303,6 +304,27 @@ test('automatic retries back off to a ceiling and resume their normal cadence af
   assert.deepEqual(f.calls(), ['silent-exit', 'stderr', 'recovered', 'good'])
 })
 
+test('an expired catalog answers at once while discovery refreshes it in the background (#35382)', { timeout: 5000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 10_000 })
+  const f = runtimeFixture(t, 'good', { catalogTtlMs: 100, modelsTimeoutMs: 2000 })
+  await f.hello
+  const initial = await f.list()
+
+  f.mode('hang')
+  t.mock.timers.tick(100)
+  const begun = performance.now()
+  assert.deepEqual(await f.list(), initial)
+  assert.ok(performance.now() - begun < 1000, 'the first lookup past the TTL must not wait for agy models')
+  await until('the background discovery started', () => existsSync(f.started))
+  assert.deepEqual(await f.list(), initial, 'lookups while the refresh runs keep answering the last good models')
+  assert.deepEqual(f.calls(), ['good', 'hang'])
+
+  await until('the background discovery times out', () => f.failures.length === 1, 4000)
+  assert.deepEqual(await f.list(), initial, 'a failed background refresh keeps the last good models')
+  assert.deepEqual(f.calls(), ['good', 'hang'], 'the failure backs off instead of starting another discovery')
+  await waitForProbeExit(f.started)
+})
+
 test('a failed channel probe serves its own last good catalog', { timeout: 5000 }, async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 10_000 })
   const f = runtimeFixture(t, 'good', { catalogTtlMs: 100 })
@@ -340,10 +362,46 @@ test('cached native models still require an available proxy during discovery bac
   f.mode('silent-exit')
   t.mock.timers.tick(100)
   assert.deepEqual(await f.list(), initial)
+  await until('the background refresh fails', () => f.failures.length === 1)
 
   available = false
   await assert.rejects(f.list(), /configured native AGY proxy is unavailable/)
   available = true
   assert.deepEqual(await f.list(), initial)
   assert.deepEqual(f.calls(), ['good', 'silent-exit'])
+})
+
+test('a long Google sign-in stderr preserves sign-in detection across tail truncation', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-signin-stderr-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const script = join(directory, 'models.mjs')
+  const url = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${'a'.repeat(160)}&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn`
+  writeFileSync(script, `process.stderr.write(${JSON.stringify(`Please sign in at ${url}\n`)}); process.exit(1)\n`)
+  const bin = join(directory, 'agy')
+  writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${script}' "$@"\n`)
+  chmodSync(bin, 0o755)
+
+  await assert.rejects(discoverModels(bin), (err) => {
+    assert.equal(err.authRequired, true)
+    assert.match(err.message, /agy models failed \(exit code 1\): sign-in required; stderr: …/)
+    assert.match(err.message, /flowName=GlifWebSignIn/)
+    return true
+  })
+})
+
+test('a long refresh-token expiry stderr preserves sign-in detection across tail truncation', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-signin-refresh-stderr-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const script = join(directory, 'models.mjs')
+  const detail = `invalid refresh token: ${'x'.repeat(220)}`
+  writeFileSync(script, `process.stderr.write(${JSON.stringify(`${detail}\n`)}); process.exit(1)\n`)
+  const bin = join(directory, 'agy')
+  writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${script}' "$@"\n`)
+  chmodSync(bin, 0o755)
+
+  await assert.rejects(discoverModels(bin), (err) => {
+    assert.equal(err.authRequired, true)
+    assert.match(err.message, /agy models failed \(exit code 1\): sign-in required; stderr: …/)
+    return true
+  })
 })

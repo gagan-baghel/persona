@@ -45,6 +45,7 @@
   "stash_untracked": "新しいファイルも含める",
   "stash_push": "変更をスタッシュ",
   "stash_list": "スタッシュ済み",
+  "stashes_failed": "スタッシュを読み込めませんでした",
   "no_stashes": "スタッシュはありません",
   "stash_apply": "適用",
   "stash_pop": "取り出す",

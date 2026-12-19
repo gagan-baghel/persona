@@ -110,9 +110,27 @@ func MergeIdenticalFrames(frames []Frame) []Frame {
 }
 
 func framesEqual(a, b *image.RGBA) bool {
-	return a.Bounds().Dx() == b.Bounds().Dx() &&
-		a.Bounds().Dy() == b.Bounds().Dy() &&
-		bytes.Equal(a.Pix, b.Pix)
+	if a == nil || b == nil {
+		return a == b
+	}
+	ab, bb := a.Bounds(), b.Bounds()
+	w, h := ab.Dx(), ab.Dy()
+	if w != bb.Dx() || h != bb.Dy() {
+		return false
+	}
+	rowBytes := w * 4
+	if ab.Min == (image.Point{}) && bb.Min == (image.Point{}) && a.Stride == rowBytes && b.Stride == rowBytes &&
+		len(a.Pix) >= h*rowBytes && len(b.Pix) >= h*rowBytes {
+		return bytes.Equal(a.Pix[:h*rowBytes], b.Pix[:h*rowBytes])
+	}
+	for y := range h {
+		ao := a.PixOffset(ab.Min.X, ab.Min.Y+y)
+		bo := b.PixOffset(bb.Min.X, bb.Min.Y+y)
+		if !bytes.Equal(a.Pix[ao:ao+rowBytes], b.Pix[bo:bo+rowBytes]) {
+			return false
+		}
+	}
+	return true
 }
 
 // capFrameRate merges frames shorter than minDelayMS into the kept frame so total loop duration is preserved and no

@@ -1,0 +1,15 @@
+{
+  "page_limit": "Web ページ {path} のサイズが大きすぎるか、ファイル数が多すぎます。",
+  "cross_bundle": "Web ページのファイル {path} はページのフォルダー外のパスを参照しています。",
+  "external_url": "Web ページのファイル {path} が外部リソースを参照しています。このページ内のファイルを使用してください。",
+  "unsupported_asset": "Web ページのファイル {path} の内容はサポートされていないか、安全ではありません。",
+  "file_integrity": "Web ページのファイル {path} のサイズまたは SHA-256 がマニフェストと一致しません。",
+  "invalid_path": "Web ページのパス {path} はページ自身のフォルダー内に置き、リンクのない通常ファイルを使用してください。",
+  "missing_file": "パッケージに宣言済みの Web ページのパス {path} がありません。",
+  "overlapping_backend": "Web ページのフォルダー {path} には拡張機能のバックエンドプログラムも含まれています。",
+  "overlapping_shell": "Web ページのフォルダー {path} が既存の Web Shell フォルダーと重複しています。",
+  "package_required": "Persona がファイルを検証できるよう、カスタム Web ページにはローカルの拡張機能パッケージが必要です。",
+  "static_bridge": "静的 Web ページのファイル {path} に特権アクションブリッジのマーカーが含まれています。",
+  "undeclared_asset": "パッケージの {path} は実行可能な Web ファイルですが、対応するページ宣言がありません。",
+  "unlisted_file": "パッケージ内の Web ページのパス {path} がページ宣言に記載されていません。"
+}

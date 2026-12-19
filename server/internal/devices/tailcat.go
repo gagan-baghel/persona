@@ -148,7 +148,7 @@ func (m *Machine) tailcatDial(ctx context.Context) (net.Conn, error) {
 	c, err := d.Dial(ctx, m.cfg.TailcatAddr, tunnel.NodePort)
 	if errors.Is(err, context.DeadlineExceeded) {
 		// What a node not running, not set up for this hub's key, or not listening yet looks like: no answer at all.
-		return nil, errors.New("tailcat 连不上：那台电脑的常驻 node 没在跑，或没有加这个 hub 的 key（personad node tailcat init）")
+		return nil, errors.New("tailcat 连不上：那台电脑上的 Persona 后台服务没在跑，或没有加这个 Persona 服务器的 key（personad node tailcat init）")
 	}
 	return c, err
 }
@@ -336,12 +336,14 @@ func (m *Machine) directWorks(ctx context.Context) error {
 	if err := validateSSHHost(host); err != nil {
 		return err
 	}
-	return exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", host, "true").Run()
+	return exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+		"-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ClearAllForwardings=yes",
+		"--", host, "true").Run()
 }
 
 // deployTailcat sends the hub's node build over tailcat: the node installs it over itself and exits, and its
 // supervisor starts the new one.
-func (m *Machine) deployTailcat(ctx context.Context, bin string) error {
+func (m *Machine) deployTailcat(ctx context.Context, bin string, onProgress func()) error {
 	d, err := m.d.tailcatClient()
 	if err != nil {
 		return err
@@ -351,6 +353,10 @@ func (m *Machine) deployTailcat(ctx context.Context, bin string) error {
 		return err
 	}
 	defer c.Close()
+	if onProgress != nil {
+		onProgress()
+		c = progressConn{Conn: c, onProgress: onProgress}
+	}
 	return tunnel.Upload(ctx, c, bin)
 }
 

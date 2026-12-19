@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 public struct ModuleRegistrar<Host: ModuleHost> {
     let module: ModuleDescriptor
+    private let slots: Set<ModuleSlot>
     var launchHooks: [() -> Void] = []
     var urlHandlers: [(URL) -> Bool] = []
     var composerActions: [ComposerAction<Host>] = []
@@ -16,10 +17,13 @@ public struct ModuleRegistrar<Host: ModuleHost> {
     var audioLeases: [ModuleAudioLease] = []
     var problems: [String] = []
 
-    init(module: ModuleDescriptor) { self.module = module }
+    init(module: ModuleDescriptor, active: Bool) {
+        self.module = module
+        slots = active ? module.slots : module.slots.intersection([.settings, .deepLinks])
+    }
 
     private mutating func allows(_ slot: ModuleSlot) -> Bool {
-        if module.slots.contains(slot) { return true }
+        if module.slots.contains(slot) { return slots.contains(slot) }
         problems.append("\(module.id): registers into \(slot.rawValue), which its descriptor does not declare")
         return false
     }
@@ -157,11 +161,12 @@ public struct ModuleRegistry<Host: ModuleHost> {
                 problems.append("\(descriptor.id): feature \(feature) is not \(ModuleDescriptor.hubFeature(for: descriptor.id))")
             }
             guard isEnabled(module) else { continue }
-            guard hub.allows(descriptor) else {
+            let running = hub.allows(descriptor)
+            if !running {
                 offByHub.append(descriptor.id)
-                continue
+                if !descriptor.keepsHistory { continue }
             }
-            var registrar = ModuleRegistrar<Host>(module: descriptor)
+            var registrar = ModuleRegistrar<Host>(module: descriptor, active: running)
             module.register(into: &registrar)
             problems += registrar.problems
             for action in registrar.composerActions {
@@ -200,7 +205,7 @@ public struct ModuleRegistry<Host: ModuleHost> {
                     problems.append("\(descriptor.id): audio lease \(lease.id) is already taken")
                 }
             }
-            active.append(descriptor)
+            if running { active.append(descriptor) }
         }
         self.active = active
         self.offByHub = offByHub

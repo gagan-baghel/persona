@@ -274,7 +274,7 @@ func TestCompositeOneShotHappyPathCardPreviewAndSingleUse(t *testing.T) {
 
 		beforePosts := len(e.posts())
 		// Put recommended option SECOND to verify OptionFollowUps reorders in lockstep with Options.
-		reviewTask(t, e.s, e.todo.ID, map[string]any{
+		reviewTask(t, e.s, e.todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 			"verdict":         "needs_user",
 			"why_owner":       "visible_to_others",
 			"headline":        "Notify release group that v1.2 is ready?",
@@ -317,7 +317,9 @@ func TestCompositeOneShotHappyPathCardPreviewAndSingleUse(t *testing.T) {
 				t.Errorf("collapsible preview missing %q:\n%s", want, plainBody)
 			}
 		}
-		// Pre-button markdown stays strictly within M2 first-screen budget (<= 200 runes).
+		// Verify M3b preview collapsible panel carries visible border + chevron icon and valid overflow actions.
+		assertStyledDecisionPanelAndCardLimits(t, cardJSON, true)
+		// Pre-button markdown stays within the decoupled first-screen budget.
 		preButtonRunes := 0
 		for _, el := range card.Body.Elements {
 			if el["tag"] == "column_set" || el["tag"] == "action" {
@@ -346,8 +348,8 @@ func TestCompositeOneShotHappyPathCardPreviewAndSingleUse(t *testing.T) {
 			t.Fatalf("askView.Risk = %q, want %q", askView.Risk, assistantwire.OwnerAskRiskOpen)
 		}
 		for _, want := range []string{targetGroup, approvedMsg, "larkcli"} {
-			if !strings.Contains(askView.Question, want) {
-				t.Errorf("todoAsk.Question missing preview %q:\n%s", want, askView.Question)
+			if !strings.Contains(askView.Question, want) || !strings.Contains(askView.FollowUpPreview, want) || askView.Headline == "" || strings.Contains(askView.Headline+askView.Detail, want) {
+				t.Errorf("todoAsk question %q, follow_up_preview %q, headline + detail %q: want preview %q in the question and apart (#23229)", askView.Question, askView.FollowUpPreview, askView.Headline+askView.Detail, want)
 			}
 		}
 
@@ -401,7 +403,7 @@ func TestCompositeOneShotHappyPathCardPreviewAndSingleUse(t *testing.T) {
 		if len(audits) != 1 {
 			t.Fatalf("audit rows = %d, want 1", len(audits))
 		}
-		var letThrough map[string]string
+		var letThrough map[string]any
 		if err := json.Unmarshal(audits[0].LetThrough, &letThrough); err != nil {
 			t.Fatalf("unmarshal LetThrough: %v", err)
 		}
@@ -417,7 +419,7 @@ func TestCompositeOneShotHappyPathCardPreviewAndSingleUse(t *testing.T) {
 		if letThrough["outcome"] != "sent" {
 			t.Errorf("LetThrough.outcome = %q, want sent", letThrough["outcome"])
 		}
-		if !strings.HasPrefix(letThrough["authorization_id"], "cos_") {
+		if authID, _ := letThrough["authorization_id"].(string); !strings.HasPrefix(authID, "cos_") {
 			t.Errorf("LetThrough.authorization_id = %q, want cos_ prefix", letThrough["authorization_id"])
 		}
 		var targetMeta map[string]string
@@ -442,7 +444,7 @@ func TestCompositeOneShotHappyPathCardPreviewAndSingleUse(t *testing.T) {
 
 	t.Run("non-recommended option approval issues grant only when that option is chosen", func(t *testing.T) {
 		e := newCompositeTestEnv(t, i18n.ZhHans)
-		reviewTask(t, e.s, e.todo.ID, map[string]any{
+		reviewTask(t, e.s, e.todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 			"verdict":         "needs_user",
 			"why_owner":       "visible_to_others",
 			"headline":        "是否先暂停并在群里同步延期？",
@@ -487,7 +489,7 @@ func TestCompositeOneShotHappyPathCardPreviewAndSingleUse(t *testing.T) {
 	t.Run("priority decision with follow_up_message on recommend displays never_default notice", func(t *testing.T) {
 		e := newCompositeTestEnv(t, i18n.En)
 		beforePosts := len(e.posts())
-		reviewTask(t, e.s, e.todo.ID, map[string]any{
+		reviewTask(t, e.s, e.todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 			"verdict":         "needs_user",
 			"why_owner":       "priority",
 			"headline":        "Announce priority shift in release group?",
@@ -683,7 +685,7 @@ func TestCompositeOneShotPreparedOutboundGroupAndDMGuard(t *testing.T) {
 				e.f.inbox.conns = []connector.Connector{stub}
 			}
 
-			reviewTask(t, e.s, e.todo.ID, map[string]any{
+			reviewTask(t, e.s, e.todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 				"verdict":         "needs_user",
 				"why_owner":       "visible_to_others",
 				"headline":        "Post canary status?",
@@ -785,7 +787,7 @@ func TestCompositeOneShotP0SecurityRejections(t *testing.T) {
 	for _, tc := range invalidFollowUps {
 		t.Run("schema/"+tc.name, func(t *testing.T) {
 			e := newCompositeTestEnv(t, i18n.En)
-			_, err := reviewErr(e.s, e.todo.ID, map[string]any{
+			_, err := reviewErr(e.s, e.todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 				"verdict":         "needs_user",
 				"why_owner":       "visible_to_others",
 				"headline":        "Send update?",
@@ -804,7 +806,7 @@ func TestCompositeOneShotP0SecurityRejections(t *testing.T) {
 
 	t.Run("schema/duplicate option labels rejected", func(t *testing.T) {
 		e := newCompositeTestEnv(t, i18n.En)
-		_, err := reviewErr(e.s, e.todo.ID, map[string]any{
+		_, err := reviewErr(e.s, e.todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 			"verdict":         "needs_user",
 			"why_owner":       "visible_to_others",
 			"headline":        "Send update?",
@@ -828,7 +830,7 @@ func TestCompositeOneShotP0SecurityRejections(t *testing.T) {
 
 	t.Run("deadline reversible=true rejected when recommended option has follow_up_message", func(t *testing.T) {
 		e := newCompositeTestEnv(t, i18n.En)
-		_, err := reviewErr(e.s, e.todo.ID, map[string]any{
+		_, err := reviewErr(e.s, e.todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 			"verdict":         "needs_user",
 			"why_owner":       "priority",
 			"headline":        "Send update?",
@@ -879,7 +881,7 @@ func TestCompositeOneShotP0SecurityRejections(t *testing.T) {
 	t.Run("outbound_identity=user never consumes bot composite grant", func(t *testing.T) {
 		e := newCompositeTestEnv(t, i18n.En)
 		const msgText = "Bot-only approved status."
-		reviewTask(t, e.s, e.todo.ID, map[string]any{
+		reviewTask(t, e.s, e.todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 			"verdict":         "needs_user",
 			"why_owner":       "visible_to_others",
 			"headline":        "Post status?",
@@ -925,7 +927,7 @@ func TestCompositeOneShotParameterAndScopeMismatch(t *testing.T) {
 	)
 
 	e := newCompositeTestEnv(t, i18n.En)
-	reviewTask(t, e.s, e.todo.ID, map[string]any{
+	reviewTask(t, e.s, e.todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 		"verdict":         "needs_user",
 		"why_owner":       "visible_to_others",
 		"headline":        "Post stage-1 update?",
@@ -1018,7 +1020,7 @@ func TestCompositeOneShotPrivacyReviewBlocksAutoSend(t *testing.T) {
 	if err := e.st.PutSetting(context.Background(), outboundPrivacyKey, privacyRules); err != nil {
 		t.Fatal(err)
 	}
-	reviewTask(t, e.s, e.todo.ID, map[string]any{
+	reviewTask(t, e.s, e.todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 		"verdict":         "needs_user",
 		"why_owner":       "visible_to_others",
 		"headline":        "Post summary to group?",
@@ -1069,7 +1071,7 @@ func TestCompositeOneShotNonHumanPathsNeverIssueGrant(t *testing.T) {
 
 	seedDecision := func(t *testing.T, e *compositeTestEnv) {
 		t.Helper()
-		reviewTask(t, e.s, e.todo.ID, map[string]any{
+		reviewTask(t, e.s, e.todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 			"verdict":         "needs_user",
 			"why_owner":       "visible_to_others",
 			"headline":        "Send group notification?",
@@ -1278,7 +1280,7 @@ func TestCompositeOneShotRevocationLifecycleAndConcurrentRace(t *testing.T) {
 
 	seedApproved := func(t *testing.T, e *compositeTestEnv) {
 		t.Helper()
-		reviewTask(t, e.s, e.todo.ID, map[string]any{
+		reviewTask(t, e.s, e.todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 			"verdict":         "needs_user",
 			"why_owner":       "visible_to_others",
 			"headline":        "Post group update?",

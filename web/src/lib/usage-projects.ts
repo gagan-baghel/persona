@@ -36,12 +36,53 @@ export interface UsageProjectRange {
   total: ProjectTokens;
   projects: UsageProject[];
   not_split: ProjectTokens;
+  /** The same total by model (#23284), largest first; absent from an older hub. */
+  models?: UsageModel[];
+  /** The same total by computer (its id and name) and by agent (#29410), largest first; absent from an older hub,
+   *  whose computers and agents are the last 7 days' alone (GET /usage/hours). */
+  machines?: UsagePart[];
+  agents?: UsagePart[];
+}
+
+/** One model's usage over a range (#23284). */
+export interface UsageModel {
+  /** The model as its Agent named it, one model's ids folded into one by the hub (bareModel's rules); "" for usage
+   *  that named none. */
+  key: string;
+  /** 1–5: its color (MODEL_COLORS), the same in every range and both column sets; 0: under Other. */
+  slot: number;
+  /** Of the range's total, 0…1. */
+  share: number;
+  tokens: ProjectTokens;
+}
+
+/** A column of By model's stacked chart: every token of the day or hour by slot, [0] Other, [1]–[5] the slots. */
+export interface UsageModelColumn {
+  slots: number[];
 }
 
 export interface UsageProjects {
   zone: string;
   ranges: UsageProjectRange[];
+  /** By model's columns (#23284): the last 7 days, oldest first, and today's hours; absent from an older hub. */
+  model_days?: (UsageModelColumn & { date: string })[];
+  model_hours?: (UsageModelColumn & { t: number; hour: number })[];
   stored?: boolean;
+}
+
+/** The slots' colors, slot 1 first: the chart series (--series-1…4, the accent first) and an amber of the page's own
+ *  (--model-5, in styles.css); Other is grey. Checked as a set, light and dark, with the dataviz palette validator. */
+export const MODEL_COLORS = ["var(--series-1)", "var(--series-2)", "var(--series-3)", "var(--series-4)", "var(--model-5)"] as const;
+export const MODEL_OTHER = "color-mix(in srgb, var(--ink-3) 40%, transparent)";
+
+/** A slot's color: Other's for 0 (and anything past the five). */
+export function modelColor(slot: number): string {
+  return MODEL_COLORS[slot - 1] ?? MODEL_OTHER;
+}
+
+/** Whether the answer has By model (an older hub's has none). */
+export function hasModels(data: UsageProjects): boolean {
+  return data.ranges.every((r) => Array.isArray(r.models));
 }
 
 export interface UsagePart {

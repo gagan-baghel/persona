@@ -1,12 +1,15 @@
 // The pill over the page once the socket has dropped (after the app's ConnectionTitle): which phase ("No network" /
 // "Connecting…" / "Hub is updating…" / "Can't reach the hub, retrying…"), and on a click the details (why, the next try, since when) with
 // "Retry now". The page that never reached the hub has its own empty state (App.tsx Offline) instead.
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { t } from "../i18n";
 import { BREATHING, connFacts, connPhase, phaseExplanation, phaseTitle, phaseTone, type ConnLink, type ConnPhase } from "../lib/connection";
 import { reconnectNow, useStore } from "../lib/store";
 import type { Conn } from "../lib/store";
+import { usePublicUIPlacements } from "../lib/ui-placements-client";
 import { Button, cx, EASE, useNow } from "../ui/atoms";
+import { NARROW, useMedia } from "../ui/media-query";
+import { DEVICES_CONNECTION_DETAILS, projectDevicesActions } from "./machines/devices-actions-placements";
 
 export interface ConnectionState {
   conn: Conn;
@@ -40,6 +43,8 @@ export interface ConnectionPillViewProps {
   details?: ReactNode;
   /** Ref attached to the pill wrapper for outside-click containment. */
   containerRef?: Ref<HTMLDivElement>;
+  /** Whether the projected `core/devices.connection-details` disclosure is enabled (defaults to true). */
+  allowDetails?: boolean;
   deps?: ConnectionDetailsDeps;
 }
 
@@ -57,25 +62,40 @@ function Dot({ phase }: { phase: ConnPhase }) {
   return <span aria-hidden className={cx("size-1.5 shrink-0 rounded-full", tone.color)} style={tone.breathing ? BREATHING : undefined} />;
 }
 
+const PILL_BASE_CLASS = "flex items-center gap-2 rounded-full bg-tooltip-bg px-3 py-1.5 text-[12px] whitespace-nowrap text-tooltip-fg shadow-overlay";
+
 /** Pure presentational view for the floating connection pill and optional details popover. */
-export function ConnectionPillView({ conn, link, open, onToggle, details, containerRef, deps }: ConnectionPillViewProps) {
+export function ConnectionPillView({ conn, link, open, onToggle, details, containerRef, allowDetails = true, deps }: ConnectionPillViewProps) {
   const phase = connPhase(conn, link);
   const title = phaseTitle(phase);
   return (
     <div ref={containerRef} className="pointer-events-auto relative flex flex-col items-center">
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={t("lib-connection.show_details", { state: title })}
-        data-connection-pill
-        className="flex items-center gap-2 rounded-full bg-tooltip-bg px-3 py-1.5 text-[12px] whitespace-nowrap text-tooltip-fg shadow-overlay transition-[opacity,transform] duration-150 hover:opacity-90 active:scale-[0.97]"
-      >
-        <Dot phase={phase} />
-        {title}
-      </button>
-      {open && (details ?? <ConnectionDetails conn={conn} link={link} deps={deps} />)}
+      {allowDetails ? (
+        /* projected connection-details disclosure trigger */
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-label={t("lib-connection.show_details", { state: title })}
+          data-connection-pill
+          data-ui-placement={DEVICES_CONNECTION_DETAILS}
+          className={`${PILL_BASE_CLASS} transition-[opacity,transform] duration-150 hover:opacity-90 active:scale-[0.97]`}
+        >
+          <Dot phase={phase} />
+          {title}
+        </button>
+      ) : (
+        <span
+          role="status"
+          data-connection-pill
+          className={PILL_BASE_CLASS}
+        >
+          <Dot phase={phase} />
+          {title}
+        </span>
+      )}
+      {allowDetails && open && (details ?? <ConnectionDetails conn={conn} link={link} deps={deps} />)}
     </div>
   );
 }
@@ -99,6 +119,8 @@ export function ConnectionPill({ deps }: { deps?: ConnectionPillDeps } = {}) {
 function DefaultStoreConnectionPill({ deps }: { deps?: ConnectionPillDeps }) {
   const conn = useStore((s) => s.conn);
   const link = useStore((s) => s.link);
+  const compatIssue = useStore((s) => s.compatIssue);
+  if (compatIssue) return null;
   return <ConnectionPillBody conn={conn} link={link} deps={deps} />;
 }
 
@@ -140,6 +162,17 @@ function SubscribedConnectionPill({
 function ConnectionPillBody({ conn, link, deps }: { conn: Conn; link: ConnLink; deps?: ConnectionDetailsDeps }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(NARROW);
+  const detailsVis = useMemo(
+    () => projectDevicesActions(publicPlacements, narrow ? "compact" : "regular").visibility[DEVICES_CONNECTION_DETAILS],
+    [publicPlacements, narrow],
+  );
+  const allowDetails = detailsVis !== "hidden";
+
+  useEffect(() => {
+    if (!allowDetails && open) setOpen(false);
+  }, [allowDetails, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -155,7 +188,17 @@ function ConnectionPillBody({ conn, link, deps }: { conn: Conn; link: ConnLink; 
     };
   }, [open]);
 
-  return <ConnectionPillView conn={conn} link={link} open={open} onToggle={() => setOpen((o) => !o)} containerRef={ref} deps={deps} />;
+  return (
+    <ConnectionPillView
+      conn={conn}
+      link={link}
+      open={allowDetails && open}
+      onToggle={() => setOpen((o) => !o)}
+      containerRef={ref}
+      allowDetails={allowDetails}
+      deps={deps}
+    />
+  );
 }
 
 /** Pure presentational view for the connection details popover. */
@@ -182,6 +225,7 @@ export function ConnectionDetailsView({ conn, link, now, trying, onRetry }: Conn
           </ul>
         )}
         {phase !== "online" && (
+          /* host-protected reconnect control inside connection details */
           <Button tone="primary" icon="retry" busy={trying} onClick={onRetry} className="w-full">
             {t("lib-connection.retry_now")}
           </Button>

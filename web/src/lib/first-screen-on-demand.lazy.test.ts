@@ -10,6 +10,16 @@ const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf
 const valueImport = (module: string) => new RegExp(`^import\\s+(?!type\\b)[^;]*from\\s+["'][./]*(?:lib/|views/|ui/)?${module}["']`, "m");
 
 describe("first-screen code loaded on demand", () => {
+  it("keeps selection tools and side questions behind their loaders", () => {
+    for (const file of ["../views/chat/CommentMarks.tsx", "../views/chat/CommentBarOverlay.tsx"]) {
+      expect(read(file), file).not.toMatch(valueImport("CommentBar"));
+      expect(read(file), file).not.toMatch(valueImport("selection-snapshot"));
+    }
+    expect(read("../views/chat/CommentBarOverlay.tsx")).toContain('lazyPage(() => import("./CommentBar")');
+    expect(read("../views/shell/overlays/side-panel-chunks.ts")).toContain('lazyPage(() => import("../../chat/SideQuestionPanel")');
+    expect(read("./side-chat.ts")).not.toMatch(valueImport("side-question-tabs"));
+  });
+
   it("keeps the approval rules out of the Overview's and the chat's imports", () => {
     for (const file of ["../views/Home.tsx", "./quick-answers.ts", "../views/chat/Interactions.tsx", "./approval-impact-load.ts"]) {
       expect(read(file), file).not.toMatch(valueImport("approval-impact"));
@@ -17,23 +27,24 @@ describe("first-screen code loaded on demand", () => {
   });
 
   it("keeps the avatar's tables out of the rows' and the chat header's imports", () => {
-    for (const file of ["../ui/CodingAgentAvatar.tsx", "../views/chat/ChatView.tsx", "../views/SidebarRows.tsx", "./coding-agent-letter.ts"]) {
+    for (const file of ["../ui/CodingAgentAvatar.tsx", "../views/shell/chat/ChatView.tsx", "../views/shell/navigation/SidebarRows.tsx", "./coding-agent-letter.ts"]) {
       expect(read(file), file).not.toMatch(valueImport("coding-agent-avatar"));
       expect(read(file), file).not.toMatch(valueImport("coding-agent-avatar-parts"));
     }
   });
 
   it("keeps the single Agent menu's layout out of the row's and the chat header's imports", () => {
-    for (const file of ["../views/AgentMenus.tsx", "../views/chat/ChatView.tsx"]) {
+    for (const file of ["../views/AgentMenus.tsx", "../views/shell/chat/ChatView.tsx"]) {
       expect(read(file), file).not.toMatch(valueImport("agent-menu-layout"));
     }
   });
 
   it("keeps conversation-row actions behind the existing menu-intent chunk", () => {
-    for (const file of ["../views/ConversationMenu.tsx", "../views/Sidebar.tsx", "../views/assistant/AssistantChat.tsx", "../views/chat/ChatView.tsx"]) {
+    for (const file of ["../views/ConversationMenu.tsx", "../views/shell/navigation/Sidebar.tsx", "../views/assistant/AssistantChat.tsx", "../views/shell/chat/ChatView.tsx"]) {
       expect(read(file), file).not.toMatch(valueImport("ConversationMenuItems"));
     }
-    expect(read("../views/Sidebar.tsx")).toContain('lazy(() => import("./ConversationRowMenu"))');
+    // its own chunk, fetched when the pointer reaches the rows (#23823)
+    expect(read("../views/shell/navigation/Sidebar.tsx")).toContain('lazyPage(() => import("../../ConversationRowMenu")');
     expect(read("../views/ConversationRowMenu.tsx")).toMatch(valueImport("ConversationMenuItems"));
   });
 

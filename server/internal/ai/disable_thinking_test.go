@@ -48,10 +48,18 @@ func TestRequestDisableThinkingWire(t *testing.T) {
 		model string
 		check func(t *testing.T, body map[string]any)
 	}{
-		{"messages", "thinking-model", func(t *testing.T, body map[string]any) {
+		{"messages", "claude-haiku-5-5", func(t *testing.T, body map[string]any) {
 			thinking, _ := body["thinking"].(map[string]any)
 			if thinking["type"] != "disabled" {
 				t.Fatalf("messages thinking = %#v, want type disabled; body %v", thinking, body)
+			}
+		}},
+		// Non-Claude models with unknown capability catalogs (empty ModelEfforts, !ModelNoEffort) send
+		// thinking.disabled on Messages; gateways that reject it recover via the 400 strip-and-retry cache.
+		{"messages", "custom/fast-model", func(t *testing.T, body map[string]any) {
+			thinking, _ := body["thinking"].(map[string]any)
+			if thinking["type"] != "disabled" {
+				t.Fatalf("non-Claude unknown-catalog messages thinking = %#v, want type disabled; body %v", thinking, body)
 			}
 		}},
 		{"chat", "thinking-model", func(t *testing.T, body map[string]any) {
@@ -124,5 +132,64 @@ func TestRequestDisableThinkingWinsOverConfigEffort(t *testing.T) {
 	}
 	if body := <-got; body["reasoning_effort"] != "none" {
 		t.Fatalf("reasoning_effort = %#v, want none despite high config; body %v", body["reasoning_effort"], body)
+	}
+}
+
+// Non-Claude Messages models distinguish the three capability states cleanly when DisableThinking is set:
+//   - ModelNoEffort: omit both thinking and output_config;
+//   - declared ModelEfforts lacking off/none/disabled: degrade to lowest declared effort;
+//   - declared ModelEfforts containing off/none/disabled, or unknown catalog (empty ModelEfforts): send thinking.disabled.
+func TestMessagesDisableThinkingByModelCapabilityState(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		cfg              Config
+		wantThinking     string
+		wantOutputEffort string
+	}{
+		{
+			name:         "unknown catalog sends thinking.disabled",
+			cfg:          Config{Model: "custom/fast-model", ReasoningEffort: "high"},
+			wantThinking: "disabled",
+		},
+		{
+			name:             "declared catalog without off degrades to lowest effort",
+			cfg:              Config{Model: "acme/chat-v1", ReasoningEffort: "high", ModelEfforts: []string{"low", "medium", "high"}},
+			wantOutputEffort: "low",
+		},
+		{
+			name:         "declared catalog with off sends thinking.disabled",
+			cfg:          Config{Model: "acme/chat-v1", ReasoningEffort: "high", ModelEfforts: []string{"off", "low", "high"}},
+			wantThinking: "disabled",
+		},
+		{
+			name: "ModelNoEffort omits thinking and output_config",
+			cfg:  Config{Model: "custom/fast-model", ReasoningEffort: "high", ModelNoEffort: true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, baseURL := captureRequestBody(t, "messages")
+			cfg := tc.cfg
+			cfg.API = "messages"
+			cfg.BaseURL = baseURL
+			cfg.APIKey = "test-key"
+			if _, err := New(cfg).Chat(context.Background(), shortRequest(true)); err != nil {
+				t.Fatal(err)
+			}
+			body := <-got
+			if tc.wantThinking == "" {
+				if _, ok := body["thinking"]; ok {
+					t.Fatalf("unexpected thinking field: %v", body)
+				}
+			} else if th, _ := body["thinking"].(map[string]any); th["type"] != tc.wantThinking {
+				t.Fatalf("thinking = %#v, want type %q; body %v", body["thinking"], tc.wantThinking, body)
+			}
+			if tc.wantOutputEffort == "" {
+				if _, ok := body["output_config"]; ok {
+					t.Fatalf("unexpected output_config field: %v", body)
+				}
+			} else if oc, _ := body["output_config"].(map[string]any); oc["effort"] != tc.wantOutputEffort {
+				t.Fatalf("output_config = %#v, want effort %q; body %v", body["output_config"], tc.wantOutputEffort, body)
+			}
+		})
 	}
 }

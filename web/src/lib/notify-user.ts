@@ -1,4 +1,5 @@
-import { supervisionTool, type Step } from "./turns";
+import { readPersonaToolCall } from "./persona-tool-call";
+import type { Step } from "./turns";
 
 /** The user-facing content of a successful notify_user call, kept separate from its collapsed execution details. */
 export interface NotifyUserCard {
@@ -17,8 +18,9 @@ function notificationText(input: Record<string, unknown>, ...keys: string[]): st
 
 /** Only a paired, non-error receipt proves that the notification call completed. */
 export function notifyUserCard(step: Step): Omit<NotifyUserCard, "id"> | undefined {
-  if (step.kind !== "tool" || supervisionTool(step.use.tool_name) !== "notify_user" || !step.result || step.result.is_error) return undefined;
-  const input = step.use.tool_input ?? {};
+  if (step.kind !== "tool" || !step.result || step.result.is_error) return undefined;
+  const { bareName, input = {} } = readPersonaToolCall(step.use);
+  if (bareName !== "notify_user") return undefined;
   const title = notificationText(input, "title").trim();
   // The current schema calls it body; older or adapted runtimes have used message / text for the same content.
   const body = notificationText(input, "body", "message", "text");

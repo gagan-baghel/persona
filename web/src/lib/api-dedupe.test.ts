@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError, HubTimeoutError, isAbort, READ_TIMEOUT_MS, setToken } from "./api";
-import { connect, getState, refreshAssistant, refreshTodos, reset, todosPushed } from "./store";
+import { connect, getState, reconnectNow, refreshAssistant, refreshTodos, reset, todosPushed } from "./store";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -267,14 +267,14 @@ describe("api in-flight GET deduplication", () => {
     }));
 
     connect();
-    // 250ms fallback fires before hello arrives; overlapping passive view-mount reads coalesce with it.
-    await vi.advanceTimersByTimeAsync(250);
+    // Passive view mounts share the startup reads while the socket connects.
     void refreshTodos({ coalesce: true });
     void refreshAssistant({ coalesce: true }).catch(() => {});
     expect(counts["/api/v1/todos"]).toBe(1);
     expect(counts["/api/v1/assistant"]).toBe(1);
 
-    // Non-resumed WebSocket hello crosses the freshness boundary and issues fresh post-hello GETs.
+    // The replacement socket's hello needs fresh GETs across the connection boundary.
+    reconnectNow();
     const sock = FakeSocket.all.at(-1)!;
     sock.open();
     sock.push({ type: "hello", features: ["todo_revision"] });

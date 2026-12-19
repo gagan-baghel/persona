@@ -48,6 +48,14 @@ internal class LarkListWindow {
         window.freeze(positioned)
     }
     fun follow() { window.follow(); pending = null }
+    fun hasWithheld(messages: List<LarkMessage>): Boolean =
+        window.hasWithheld(messages.filter { it.position != null })
+    fun advance(messages: List<LarkMessage>): Boolean {
+        val positioned = messages.filter { it.position != null }
+        if (!window.advance(positioned)) return false
+        pending = messages.filter { it.position == null }
+        return true
+    }
     fun items(messages: List<LarkMessage>): List<LarkMessage> {
         val local = pending ?: messages.filter { it.position == null }
         val localKeys = local.map { it.listKey() }.toSet()

@@ -19,6 +19,7 @@ type Listener = Parameters<typeof listenSession>[2];
 const calls: Pending[] = [];
 const looseReads: Promise<unknown>[] = [];
 let listener: Listener | undefined;
+const listeners = new Set<Listener>();
 let root: Root;
 let shown: Transcript;
 const shownViews = new Map<string, Transcript>();
@@ -27,7 +28,8 @@ vi.mock("../../lib/store", async (original) => ({
   ...(await original<typeof import("../../lib/store")>()),
   listenSession: (_mid: string, _sid: string, next: Listener) => {
     listener = next;
-    return () => { listener = undefined; };
+    listeners.add(next);
+    return () => { listeners.delete(next); listener = undefined; };
   },
   send: () => {},
 }));
@@ -90,6 +92,28 @@ afterEach(async () => {
 });
 
 describe("useTranscript freshness-sensitive reads", () => {
+  it("replays only pushes that overlap each shared page request", async () => {
+    const sid = "overlap";
+    act(() => root.render(<><Probe sid={sid} view="a" /><Probe sid={sid} view="b" /></>));
+    const page = (text: string): ItemsPage => ({ items: [{ ...item("reply", 1), text }], history: "v1", to_seq: 1 });
+    const push = (text: string) => act(() => {
+      for (const view of listeners) view.items!({ ...page(text), machine_id: "m", session_id: sid } as ItemsEvent);
+    });
+    const texts = () => Array.from(shownViews.values(), view => view.items[0]?.text);
+    const requests = matching(pagePath(sid));
+    push("live");
+    await answer(requests[0], page("first snapshot"));
+    await answer(requests[1], page("second snapshot"));
+    expect(texts()).toEqual(["live", "live"]);
+    act(() => shownViews.get("a")!.reload());
+    push("peer update");
+    await answer(matching(pagePath(sid))[2], page("older than peer update"));
+    expect(texts()).toEqual(["peer update", "peer update"]);
+    act(() => shownViews.get("b")!.reload());
+    await answer(matching(pagePath(sid))[3], page("corrected"));
+    expect(texts()).toEqual(["corrected", "corrected"]);
+  });
+
   it("reloads the newest page instead of joining an older identical GET", async () => {
     act(() => root.render(<Probe sid="reload" />));
     await answer(matching(pagePath("reload"))[0]!, { items: [item("initial", 1)], history: "v1", to_seq: 1 });

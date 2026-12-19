@@ -1,0 +1,11 @@
+<resources>
+    <string name="designsystem_recorded_answer_pending">回答を記録しました。Agent へ届けています…</string>
+    <string name="designsystem_recorded_answer_pending_choice">「%1$s」を記録しました。Agent へ届けています…</string>
+    <string name="designsystem_recorded_answer_delivered">Agent に届きました</string>
+    <string name="designsystem_recorded_answer_delivered_choice">「%1$s」が Agent に届きました</string>
+    <string name="designsystem_recorded_answer_supervisor">回答を記録しました。Agent に届かなかったため、監督役が引き継いで伝えます</string>
+    <string name="designsystem_recorded_answer_refused">回答は記録しましたが、Agent に届いていません</string>
+    <string name="designsystem_recorded_answer_refused_choice">「%1$s」を記録しましたが、Agent に届いていません</string>
+    <string name="designsystem_recorded_answer_refused_reason">理由：%1$s</string>
+    <string name="designsystem_recorded_answer_send_again">もう一度送信</string>
+</resources>

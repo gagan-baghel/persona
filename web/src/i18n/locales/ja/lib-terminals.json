@@ -1,4 +1,5 @@
 {
   "terminal": "シェル",
-  "finished": "終了：{title}"
+  "finished": "終了：{title}",
+  "my_terminals": "マイターミナル"
 }

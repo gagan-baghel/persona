@@ -1,0 +1,112 @@
+{
+  "string": [
+    {
+      "name": "recording_minutes_failed",
+      "value": "議事録を作成できませんでした。再生成してください。"
+    },
+    {
+      "name": "recording_minutes_failed_truncated",
+      "value": "モデルの出力が長さの上限に達したため議事録を作成できませんでした。再生成してください。"
+    },
+    {
+      "name": "recording_minutes_failed_timeout",
+      "value": "モデルの応答が繰り返しタイムアウトしたため議事録を作成できませんでした。再生成してください。"
+    },
+    {
+      "name": "recording_minutes_failed_refused",
+      "value": "モデルが作成を拒否したため議事録を作成できませんでした。再生成してください。"
+    },
+    {
+      "name": "recording_minutes_failed_unusable",
+      "value": "モデルの出力を議事録にまとめられませんでした。再生成してください。"
+    },
+    {
+      "name": "recording_minutes_earlier_failed",
+      "value": "表示しているのは前回の議事録です。{reason}"
+    },
+    {
+      "name": "recording_minutes_materials_truncated",
+      "value": "共有資料が長いため一部のみを議事録に反映しました。全文は元の資料を確認してください。"
+    },
+    {
+      "name": "recording_minutes_regenerate",
+      "value": "再生成"
+    },
+    {
+      "name": "share_copyable_link_prompt",
+      "value": "共有済みのリンクを残したまま、コピー用リンクを取得できます。"
+    },
+    {
+      "name": "share_link_unrecoverable_notice",
+      "value": "このリンクを取得できませんでした。共有済みのリンクは保持されています。"
+    },
+    {
+      "name": "share_refusal_source_unsupported",
+      "value": "この種類の会話は共有できません。"
+    },
+    {
+      "name": "share_refusal_source_limit",
+      "value": "この会話は安全な共有の上限を超えています。"
+    },
+    {
+      "name": "share_refusal_node_outdated",
+      "value": "このコンピューター上の Persona をアップデートする必要があります。"
+    },
+    {
+      "name": "share_refusal_machine_offline",
+      "value": "このコンピューターは現在利用できません。"
+    },
+    {
+      "name": "share_refusal_mesh_machine_unsupported",
+      "value": "別のハブ経由で接続されたコンピューターはまだ共有に対応していません。"
+    },
+    {
+      "name": "share_refusal_manager_unsupported",
+      "value": "このアシスタントは共有に未対応です。"
+    },
+    {
+      "name": "share_refusal_preview_required",
+      "value": "新しいプレビューを作成して確認し、同意してください。"
+    },
+    {
+      "name": "share_guidance_source_unsupported_title",
+      "value": "この会話を共有できません"
+    },
+    {
+      "name": "share_guidance_source_limit_title",
+      "value": "会話が共有上限を超えています"
+    },
+    {
+      "name": "share_guidance_node_outdated_title",
+      "value": "Persona のアップデートが必要です"
+    },
+    {
+      "name": "share_guidance_machine_offline_title",
+      "value": "コンピューターを利用できません"
+    },
+    {
+      "name": "share_guidance_mesh_unsupported_title",
+      "value": "別のハブ経由の共有に未対応です"
+    },
+    {
+      "name": "share_guidance_manager_unsupported_title",
+      "value": "アシスタントが共有に未対応です"
+    },
+    {
+      "name": "share_guidance_link_unrecoverable_title",
+      "value": "コピー用リンクを取得できませんでした"
+    },
+    {
+      "name": "share_guidance_preview_required_title",
+      "value": "新しいプレビューの確認が必要です"
+    },
+    {
+      "name": "inbox_source_label_default",
+      "value": "ラベル"
+    },
+    {
+      "name": "phone_strip_more",
+      "value": "その他"
+    }
+  ]
+}

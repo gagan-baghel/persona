@@ -21,7 +21,12 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -31,12 +36,15 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
@@ -567,6 +575,422 @@ class PageInsetsTest {
             val bitmap = rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap()
             file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
             assertTrue("wrote ${file.name}", file.isFile && file.length() > 0L)
+        }
+    }
+
+    private fun assertSolidBand(
+        bitmap: Bitmap,
+        expectedArgb: Int,
+        xRange: IntProgression,
+        yRange: IntProgression,
+        label: String,
+    ) {
+        for (y in yRange) {
+            for (x in xRange) {
+                val actual = bitmap.getPixel(x, y)
+                assertEquals(
+                    "$label: unexpected content bleed at ($x,$y), expected=0x${Integer.toHexString(expectedArgb)}, actual=0x${Integer.toHexString(actual)}",
+                    expectedArgb,
+                    actual,
+                )
+            }
+        }
+    }
+
+    private fun assertHasNonBackgroundPixel(
+        bitmap: Bitmap,
+        backgroundArgb: Int,
+        xRange: IntProgression,
+        yRange: IntProgression,
+        label: String,
+    ) {
+        var found = false
+        for (y in yRange) {
+            for (x in xRange) {
+                if (bitmap.getPixel(x, y) != backgroundArgb) {
+                    found = true
+                    break
+                }
+            }
+            if (found) break
+        }
+        assertTrue("$label: expected visible list content immediately above the navigation bar boundary", found)
+    }
+
+    @Test
+    @Config(qualifiers = "en-w400dp-h760dp-xhdpi")
+    fun docklessBriefAndBoardListPagesDoNotBleedIntoThreeButtonNavigationBar() {
+        var style by mutableStateOf(AppStyle.Brief)
+        var dark by mutableStateOf(true)
+        var showIconsOverlay by mutableStateOf(false)
+        var lastRowClicks by mutableIntStateOf(0)
+        lateinit var listState: LazyListState
+        lateinit var scrollScope: kotlinx.coroutines.CoroutineScope
+        val out = File(System.getProperty("persona.shots") ?: "build/reports/tests/page-insets-shots").also { it.mkdirs() }
+
+        rule.setContent {
+            composeView = LocalView.current
+            scrollScope = rememberCoroutineScope()
+            listState = rememberLazyListState()
+            PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
+                Box(Modifier.size(400.dp, 760.dp).background(PersonaTheme.palette.background).testTag("dockless-shot")) {
+                    JListPage(
+                        title = "Scheduled tasks",
+                        summary = "8 routines active, next at 12:00.",
+                        onBack = {},
+                        largeTitle = true,
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().testTag("dockless-list-page"),
+                    ) {
+                        items(24, key = { it }) { index ->
+                            val isLast = index == 23
+                            JGroupItem(GroupPosition.of(index, 24)) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(64.dp)
+                                        .background(PersonaTheme.palette.surfaceOpaque)
+                                        .clickable { if (isLast) lastRowClicks++ }
+                                        .padding(horizontal = Tokens.Space.l)
+                                        .testTag("list-row-$index"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m),
+                                ) {
+                                    Box(Modifier.size(28.dp).background(PersonaTheme.palette.accent, CircleShape))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "Routine item #$index",
+                                            style = PersonaTheme.type.bodyStrong,
+                                            color = PersonaTheme.palette.ink,
+                                        )
+                                        Text(
+                                            "Every day at 09:00 · Inbox: every run",
+                                            style = PersonaTheme.type.caption,
+                                            color = PersonaTheme.palette.ink2,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (showIconsOverlay) {
+                        // Transparent-backing three-button icon indicator: any list text behind icons remains visible.
+                        val iconInk = if (dark) Color(0xFFE2E5EC) else Color(0xFF3A3F47)
+                        Box(Modifier.align(Alignment.BottomCenter)) {
+                            ThreeButtonBarOverlay(Color.Transparent, iconInk, Color.Transparent)
+                        }
+                    }
+                }
+            }
+        }
+
+        var expectedClicks = 0
+        for (currentStyle in listOf(AppStyle.Brief, AppStyle.Board)) {
+            for (currentDark in listOf(false, true)) {
+                rule.runOnIdle {
+                    style = currentStyle
+                    dark = currentDark
+                    showIconsOverlay = false
+                }
+                applyInsets(navigation = Insets.of(0, 0, 0, dpToPx(48)), imeBottom = 0, statusTop = dpToPx(24))
+                rule.runOnIdle { scrollScope.launch { listState.scrollToItem(0, 0) } }
+                rule.waitForIdle()
+
+                val expectedBg = Palettes.of(currentStyle, currentDark).background.toArgb()
+                val label = "JListPage style=$currentStyle dark=$currentDark"
+
+                // Mid-scroll (initial overflow + scrolled down 4 items): bottom 48dp strip must be pure background.
+                for (scrollIndex in listOf(0, 4)) {
+                    rule.runOnIdle { scrollScope.launch { listState.scrollToItem(scrollIndex, 24) } }
+                    rule.waitForIdle()
+                    val bitmap = rule.onNodeWithTag("dockless-list-page").captureToImage().asAndroidBitmap()
+                    val navPx = dpToPx(48)
+                    val xScan = 4 until bitmap.width - 4 step 8
+                    assertSolidBand(bitmap, expectedBg, xScan, (bitmap.height - navPx) until bitmap.height, "$label mid-scroll($scrollIndex)")
+                    assertHasNonBackgroundPixel(
+                        bitmap,
+                        expectedBg,
+                        xScan,
+                        (bitmap.height - navPx - dpToPx(24)) until (bitmap.height - navPx - dpToPx(2)),
+                        "$label mid-scroll($scrollIndex)",
+                    )
+                }
+
+                // Capture visual verification PNG with transparent-backing 3-button icons in mid-scroll state.
+                rule.runOnIdle { showIconsOverlay = true }
+                rule.waitForIdle()
+                val midFile = File(out, "dockless-list-3button-mid-${currentStyle.name.lowercase()}-${if (currentDark) "dark" else "light"}.png")
+                val midBitmap = rule.onNodeWithTag("dockless-shot").captureToImage().asAndroidBitmap()
+                midFile.outputStream().use { midBitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                assertTrue("wrote ${midFile.name}", midFile.isFile && midFile.length() > 0L)
+
+                // Scroll to bottom: last row must sit cleanly above the 48dp navigation bar without a double gap, and be clickable.
+                rule.runOnIdle {
+                    showIconsOverlay = false
+                    scrollScope.launch { listState.scrollToItem(23) }
+                }
+                rule.waitForIdle()
+                val lastBounds = rule.onNodeWithTag("list-row-23").getUnclippedBoundsInRoot()
+                val navTopDp = 760f - 48f
+                val expectedLastBottom = navTopDp - Tokens.Space.section.value
+                assertTrue(
+                    "$label bottom-scroll: last item bottom (${lastBounds.bottom}) must stay clear of 48dp nav bar ($navTopDp dp)",
+                    lastBounds.bottom.value <= expectedLastBottom + 1f,
+                )
+                assertTrue(
+                    "$label bottom-scroll: last item bottom (${lastBounds.bottom}) must not leave a double bottom nav gap",
+                    lastBounds.bottom.value >= expectedLastBottom - 4f,
+                )
+                rule.onNodeWithTag("list-row-23").performClick()
+                rule.waitForIdle()
+                assertEquals("$label bottom-scroll: last item click", ++expectedClicks, lastRowClicks)
+
+                val bottomPageBitmap = rule.onNodeWithTag("dockless-list-page").captureToImage().asAndroidBitmap()
+                val navPx = dpToPx(48)
+                assertSolidBand(
+                    bottomPageBitmap,
+                    expectedBg,
+                    4 until bottomPageBitmap.width - 4 step 8,
+                    (bottomPageBitmap.height - navPx) until bottomPageBitmap.height,
+                    "$label bottom-scroll",
+                )
+
+                if (currentStyle == AppStyle.Brief && currentDark) {
+                    rule.runOnIdle { showIconsOverlay = true }
+                    rule.waitForIdle()
+                    val endFile = File(out, "dockless-list-3button-bottom-brief-dark.png")
+                    val endBitmap = rule.onNodeWithTag("dockless-shot").captureToImage().asAndroidBitmap()
+                    endFile.outputStream().use { endBitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    assertTrue("wrote ${endFile.name}", endFile.isFile && endFile.length() > 0L)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun docklessBriefAndBoardJPageClearsThreeButtonGestureAndFallbackNavigationBars() {
+        var style by mutableStateOf(AppStyle.Brief)
+        var dark by mutableStateOf(false)
+        var edges by mutableStateOf(true)
+        var hostHandlesNav by mutableStateOf(false)
+        var hostBottomDp by mutableIntStateOf(0)
+        var lastRowClicks by mutableIntStateOf(0)
+        var observedBottomPadding = 0.dp
+        lateinit var listState: LazyListState
+        lateinit var scrollScope: kotlinx.coroutines.CoroutineScope
+
+        rule.setContent {
+            composeView = LocalView.current
+            scrollScope = rememberCoroutineScope()
+            listState = rememberLazyListState()
+            PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
+                val chrome = ChromeInsets(bottom = hostBottomDp.dp, handlesNavigationBar = hostHandlesNav)
+                CompositionLocalProvider(LocalChromeInsets provides chrome) {
+                    JPage(
+                        title = "To-dos",
+                        topBar = topBar,
+                        edges = edges,
+                        modifier = Modifier.fillMaxSize().testTag("dockless-jpage"),
+                    ) { padding ->
+                        SideEffect { observedBottomPadding = padding.calculateBottomPadding() }
+                        LazyColumn(
+                            Modifier.fillMaxSize(),
+                            state = listState,
+                            contentPadding = padding,
+                        ) {
+                            items(24, key = { it }) { index ->
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(60.dp)
+                                        .background(if (index % 2 == 0) PersonaTheme.palette.accent else PersonaTheme.palette.surfaceStrong)
+                                        .clickable { if (index == 23) lastRowClicks++ }
+                                        .testTag("jpage-row-$index"),
+                                ) {
+                                    Text("Todo #$index", color = PersonaTheme.palette.ink)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        var expectedClicks = 0
+        for (currentStyle in listOf(AppStyle.Brief, AppStyle.Board)) {
+            for (currentDark in listOf(false, true)) {
+                val expectedBg = Palettes.of(currentStyle, currentDark).background.toArgb()
+                val label = "JPage style=$currentStyle dark=$currentDark"
+
+                // Standalone edges=true under 48dp three-button navigation bar.
+                rule.runOnIdle {
+                    style = currentStyle
+                    dark = currentDark
+                    edges = true
+                    hostHandlesNav = false
+                    hostBottomDp = 0
+                }
+                applyInsets(navigation = Insets.of(0, 0, 0, 48), imeBottom = 0)
+                rule.runOnIdle { scrollScope.launch { listState.scrollToItem(2, 12) } }
+                rule.waitForIdle()
+                assertEquals("$label standalone 3-button contentBottom", 0f, observedBottomPadding.value, 0.5f)
+                val midBitmap = rule.onNodeWithTag("dockless-jpage").captureToImage().asAndroidBitmap()
+                assertSolidBand(midBitmap, expectedBg, 4 until midBitmap.width - 4 step 8, (midBitmap.height - 48) until midBitmap.height, "$label 3-button mid")
+                assertHasNonBackgroundPixel(midBitmap, expectedBg, 4 until midBitmap.width - 4 step 8, (midBitmap.height - 64) until (midBitmap.height - 49), "$label 3-button mid")
+
+                rule.runOnIdle { scrollScope.launch { listState.scrollToItem(23) } }
+                rule.waitForIdle()
+                val rootBottom = rule.onRoot().getUnclippedBoundsInRoot().bottom
+                val lastBounds = rule.onNodeWithTag("jpage-row-23").getUnclippedBoundsInRoot()
+                assertEquals("$label 3-button last row sits flush above nav bar", (rootBottom - 48.dp).value, lastBounds.bottom.value, 1f)
+                rule.onNodeWithTag("jpage-row-23").performClick()
+                rule.waitForIdle()
+                assertEquals("$label 3-button last row click", ++expectedClicks, lastRowClicks)
+
+                // Standalone edges=true under 20dp gesture navigation bar.
+                applyInsets(navigation = Insets.of(0, 0, 0, 20), imeBottom = 0)
+                rule.runOnIdle { scrollScope.launch { listState.scrollToItem(2, 12) } }
+                rule.waitForIdle()
+                val gestureBitmap = rule.onNodeWithTag("dockless-jpage").captureToImage().asAndroidBitmap()
+                assertSolidBand(gestureBitmap, expectedBg, 4 until gestureBitmap.width - 4 step 8, (gestureBitmap.height - 20) until gestureBitmap.height, "$label gesture mid")
+
+                // Host contract: edges=false (e.g. AssistantScreen hosting ChatScreen + ChatLinkHost) preserves
+                // contentBottom=48dp and draws NO PageSlot.Edges navGuard over body (matching Glass L224).
+                rule.runOnIdle {
+                    edges = false
+                    hostHandlesNav = false
+                    hostBottomDp = 0
+                }
+                applyInsets(navigation = Insets.of(0, 0, 0, 48), imeBottom = 0)
+                rule.runOnIdle { scrollScope.launch { listState.scrollToItem(2, 12) } }
+                rule.waitForIdle()
+                assertEquals("$label edges=false preserves contentBottom", 48f, observedBottomPadding.value, 0.5f)
+                val edgesFalseBitmap = rule.onNodeWithTag("dockless-jpage").captureToImage().asAndroidBitmap()
+                assertHasNonBackgroundPixel(
+                    edgesFalseBitmap,
+                    expectedBg,
+                    4 until edgesFalseBitmap.width - 4 step 8,
+                    (edgesFalseBitmap.height - 44) until (edgesFalseBitmap.height - 4),
+                    "$label edges=false must not paint an opaque navGuard over hosted body content",
+                )
+
+                // Embedded dockless page (chrome.handlesNavigationBar=true, chrome.bottom=48dp): preserves contentBottom=48dp and blocks bleed.
+                rule.runOnIdle {
+                    edges = true
+                    hostHandlesNav = true
+                    hostBottomDp = 48
+                }
+                applyInsets(navigation = Insets.of(0, 0, 0, 48), imeBottom = 0)
+                rule.runOnIdle { scrollScope.launch { listState.scrollToItem(2, 12) } }
+                rule.waitForIdle()
+                assertEquals("$label embedded dockless preserves contentBottom", 48f, observedBottomPadding.value, 0.5f)
+                val embeddedBitmap = rule.onNodeWithTag("dockless-jpage").captureToImage().asAndroidBitmap()
+                assertSolidBand(embeddedBitmap, expectedBg, 4 until embeddedBitmap.width - 4 step 8, (embeddedBitmap.height - 48) until embeddedBitmap.height, "$label embedded dockless mid")
+            }
+        }
+    }
+
+    @Test
+    fun hostPageWithEdgesFalseDoesNotOccludeBottomOverlayCardInBriefAndBoard() {
+        var style by mutableStateOf(AppStyle.Brief)
+        var dark by mutableStateOf(true)
+        var observedBottomPadding = 0.dp
+        rule.setContent {
+            composeView = LocalView.current
+            PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
+                // Mirrors AssistantScreen(edges = false, bottomBar = null) hosting ChatScreen + ChatLinkHost's
+                // chat_link_card (palette.surfaceOpaque extending to the window bottom).
+                JPage(
+                    title = "Persona",
+                    topBar = topBar,
+                    edges = false,
+                    modifier = Modifier.fillMaxSize().testTag("edges-false-host"),
+                ) { padding ->
+                    SideEffect { observedBottomPadding = padding.calculateBottomPadding() }
+                    Box(Modifier.fillMaxSize()) {
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(320.dp)
+                                .background(PersonaTheme.palette.surfaceOpaque)
+                                .testTag("hosted-link-card"),
+                        )
+                    }
+                }
+            }
+        }
+
+        for (currentStyle in listOf(AppStyle.Brief, AppStyle.Board)) {
+            for (currentDark in listOf(false, true)) {
+                rule.runOnIdle {
+                    style = currentStyle
+                    dark = currentDark
+                }
+                applyInsets(navigation = Insets.of(0, 0, 0, 48), imeBottom = 0)
+                val label = "edges=false host overlay style=$currentStyle dark=$currentDark"
+                assertEquals("$label forwards 48dp bottom inset", 48f, observedBottomPadding.value, 0.5f)
+                val expectedOverlay = Palettes.of(currentStyle, currentDark).surfaceOpaque.toArgb()
+                val bitmap = rule.onNodeWithTag("edges-false-host").captureToImage().asAndroidBitmap()
+                assertSolidBand(
+                    bitmap,
+                    expectedOverlay,
+                    4 until bitmap.width - 4 step 8,
+                    (bitmap.height - 48) until bitmap.height,
+                    "$label bottom 48dp must show hosted surfaceOpaque card without navGuard occlusion",
+                )
+            }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "en-w900dp-h400dp-mdpi")
+    fun docklessBriefAndBoardLandscapeSideNavigationBarClearsContentWithoutDoubleInset() {
+        var underShellSides by mutableStateOf(false)
+        var style by mutableStateOf(AppStyle.Brief)
+        rule.setContent {
+            composeView = LocalView.current
+            PersonaTheme(darkTheme = true, reduceMotion = true, style = style) {
+                val sides = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(PersonaTheme.palette.background)
+                        .testTag("landscape-root")
+                        .then(if (underShellSides) Modifier.windowInsetsPadding(sides) else Modifier),
+                ) {
+                    JPage(title = "Landscape", topBar = topBar, modifier = Modifier.fillMaxSize()) {
+                        Box(Modifier.fillMaxSize().background(PersonaTheme.palette.accent).testTag("landscape-body"))
+                    }
+                }
+            }
+        }
+
+        for (currentStyle in listOf(AppStyle.Brief, AppStyle.Board)) {
+            val expectedBg = Palettes.of(currentStyle, dark = true).background.toArgb()
+            for (shellHandled in listOf(false, true)) {
+                rule.runOnIdle {
+                    style = currentStyle
+                    underShellSides = shellHandled
+                }
+                rule.waitForIdle()
+
+                // Right-side 48dp landscape navigation bar.
+                applyInsets(navigation = Insets.of(0, 0, 48, 0), imeBottom = 0)
+                val rightBody = rule.onNodeWithTag("landscape-body").getUnclippedBoundsInRoot()
+                assertEquals("landscape right style=$currentStyle shell=$shellHandled left", 0f, rightBody.left.value, 0.5f)
+                assertEquals("landscape right style=$currentStyle shell=$shellHandled right", 852f, rightBody.right.value, 0.5f)
+                val rightBitmap = rule.onNodeWithTag("landscape-root").captureToImage().asAndroidBitmap()
+                assertSolidBand(rightBitmap, expectedBg, 854 until 900 step 4, 80 until 390 step 8, "landscape right style=$currentStyle shell=$shellHandled")
+
+                // Left-side 48dp landscape navigation bar.
+                applyInsets(navigation = Insets.of(48, 0, 0, 0), imeBottom = 0)
+                val leftBody = rule.onNodeWithTag("landscape-body").getUnclippedBoundsInRoot()
+                assertEquals("landscape left style=$currentStyle shell=$shellHandled left", 48f, leftBody.left.value, 0.5f)
+                assertEquals("landscape left style=$currentStyle shell=$shellHandled right", 900f, leftBody.right.value, 0.5f)
+                val leftBitmap = rule.onNodeWithTag("landscape-root").captureToImage().asAndroidBitmap()
+                assertSolidBand(leftBitmap, expectedBg, 0 until 46 step 4, 80 until 390 step 8, "landscape left style=$currentStyle shell=$shellHandled")
+            }
         }
     }
 }

@@ -1,7 +1,7 @@
 package node
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
@@ -16,24 +16,21 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/compaction"
+	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/nodecmd/localrpc"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-// hookSock serves n's hook socket and returns a call that sends one request and decodes the node's one-line answer.
-func hookSock(t *testing.T, n *Node) func(req map[string]any) map[string]any {
+func hookSocketPath(t *testing.T, n *Node) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "mcpg") // unix socket paths are short on macOS
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	ln, err := net.Listen("unix", filepath.Join(dir, "s"))
+	ln, err := net.Listen("unix", filepath.Join(shortTempDir(t), "s"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
+	ctx := t.Context()
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -43,16 +40,14 @@ func hookSock(t *testing.T, n *Node) func(req map[string]any) map[string]any {
 			go n.serveSock(ctx, c)
 		}
 	}()
+	return ln.Addr().String()
+}
+
+func hookSock(t *testing.T, n *Node) func(req map[string]any) map[string]any {
+	path := hookSocketPath(t, n)
 	return func(req map[string]any) map[string]any {
 		t.Helper()
-		c, err := net.Dial("unix", ln.Addr().String())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c.Close()
-		b, _ := json.Marshal(req)
-		_, _ = c.Write(append(b, '\n'))
-		line, err := bufio.NewReader(c).ReadBytes('\n')
+		line, err := nodeclient.DialAt(t.Context(), path, req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,6 +56,39 @@ func hookSock(t *testing.T, n *Node) func(req map[string]any) map[string]any {
 			t.Fatalf("%s: %v", line, err)
 		}
 		return out
+	}
+}
+
+func TestCompactDiscussionSocketOwnership(t *testing.T) {
+	n, sid := assistantNode(t), reportSession
+	n.dir = t.TempDir()
+	events, path := hookHub(t, n), hookSocketPath(t, n)
+	proc, _ := reapTestProc(sid, 0)
+	proc.cmd.Process = &os.Process{Pid: os.Getpid()}
+	n.processes.Register(sid, "", proc)
+	n.state.put(sid, sessionState{Launcher: "claude", CompactProfile: compaction.Discussion(), CompactInstructions: "discussion"})
+	n.setPath(sid, writeRefusalTranscript(t, n, sid, `{"type":"user","sessionId":"`+sid+`","message":{"content":"Scope?"}}`))
+	call := func(event string, claimedPID int) any {
+		// Only the parent is registered. The child must authenticate through the kernel peer.
+		req, _ := json.Marshal(map[string]any{"kind": "hook", "agent_pid": claimedPID, "input": map[string]string{"hook_event_name": event, "source": "compact", "session_id": sid}})
+		reply, err := assistantPeerCommand(path, string(req)).Output()
+		var out map[string]any
+		if err != nil || json.NewDecoder(bytes.NewReader(reply)).Decode(&out) != nil {
+			t.Fatalf("hook child: %v, %q", err, reply)
+		}
+		return out["output"]
+	}
+	if text, _ := call("PreCompact", 0).(string); !strings.Contains(text, "Scope?") {
+		t.Fatal("verified socket lost evidence", text)
+	}
+	swap(t, &hookPeerPID, func(net.Conn) (int, error) { return 0, localrpc.ErrNoPeer })
+	n.receipts.Save(proto.Interaction{ID: "card", SessionID: sid, CanAttachReceipt: true}, proto.Resolution{AttachReceipt: true, AnsweredBy: proto.AnsweredByAssistant, ReceiptMessage: "receipt"}, sid, "key")
+	if call("PreCompact", os.Getpid()) != nil || call("SessionStart", os.Getpid()) != nil {
+		t.Fatal("unverified caller received recovery")
+	}
+	waitFor(t, "compact start report", func() bool { return len(events.all()) == 1 })
+	if events.all()[0]["session_id"] != sid || n.receipts.Result("PostToolUse", sid, "", "key") != nil {
+		t.Fatal("session boundary swallowed")
 	}
 }
 
@@ -120,11 +148,10 @@ func TestMCPGateToolsOnTheHookSocketForARuntimesAssistant(t *testing.T) {
 	const gated = "chat_api"
 	g := exampleGate("")
 	g.Tool = &proto.GateTool{Name: gated, Description: "Run ex."}
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{Gates: []proto.CommandGate{g}}, time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{g}}, time.Now().Add(time.Hour))
 	host := dialRuntime(t, n, assistantRuntimeHello())
 	sid := startedAssistant(t, n, host)
+	n.noteModes(sid, proto.ModeDefault, "") // the card is the point: Full access would let the write through (#25228)
 	ask := hookSock(t, n)
 	hubCalls := func() int {
 		calls.mu.Lock()
@@ -254,7 +281,7 @@ func TestMCPGateToolsOnTheHookSocketForARuntimesAssistant(t *testing.T) {
 
 	// Claude Code's assistant, a process this node runs: it runs the gated command with Bash, not as a tool.
 	n.mu.Lock()
-	n.procs["s1"] = &assistantProc{id: "s1", cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}}
+	n.processes.Register("s1", "", &assistantProc{id: "s1", cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}})
 	n.mu.Unlock()
 	res = tools(map[string]any{"session_id": "s1"})
 	if res["session"] != "s1" || strings.Contains(strings.Join(toolNames(res), ","), gated) {
@@ -287,6 +314,10 @@ func newMCPGateProxyRig(t *testing.T, pathPrefix string, rules ...proto.LarkRule
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("no peer process here")
 	}
+	// The fixture's proxy wrapper runs curl with --fail-with-body (curl 7.76, 2021, and newer).
+	if out, err := exec.Command("curl", "--help", "all").Output(); err != nil || !strings.Contains(string(out), "--fail-with-body") {
+		t.Skip("curl here has no --fail-with-body (needs curl 7.76 or newer)")
+	}
 	oldCtx := larkContextFromCLI
 	larkContextFromCLI = func(context.Context, *Node, proto.AssistantLark, larkCall) larkCardContext {
 		return larkCardContext{}
@@ -313,6 +344,9 @@ func newMCPGateProxyRig(t *testing.T, pathPrefix string, rules ...proto.LarkRule
 	hub.mu.Lock()
 	baseAnswer := hub.answer
 	hub.answer = func(method string, params json.RawMessage) (any, error, bool) {
+		if method == "assistant.gate.delivery_confirmed" {
+			return string(params) == `"card"`, nil, true
+		}
 		if method == proto.MethodLarkSent {
 			var s proto.LarkSent
 			if err := json.Unmarshal(params, &s); err != nil {
@@ -389,12 +423,11 @@ func newMCPGateProxyRig(t *testing.T, pathPrefix string, rules ...proto.LarkRule
 	g := proxiedGate(api.URL, rules...)
 	g.PathPrefix = pathPrefix
 	g.Tool = &proto.GateTool{Name: rig.toolName, Description: "Run ex."}
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{Gates: []proto.CommandGate{g}}, time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{g}}, time.Now().Add(time.Hour))
 
 	host := dialRuntime(t, n, assistantRuntimeHello())
 	sid := startedAssistant(t, n, host)
+	n.noteModes(sid, proto.ModeDefault, "") // these tests are about the card: Full access lets writes through (#25228)
 	st, _ := n.state.get(sid)
 	rig.host = host
 	rig.sid = sid
@@ -448,11 +481,7 @@ func (r *mcpGateProxyRig) ranCount() int {
 	if err != nil {
 		return 0
 	}
-	trimmed := strings.TrimSpace(string(b))
-	if trimmed == "" {
-		return 0
-	}
-	return len(strings.Split(trimmed, "\n"))
+	return len(strings.Fields(string(b))) // Each invocation appends one RAN line.
 }
 
 func (r *mcpGateProxyRig) sentCount() int {
@@ -471,7 +500,7 @@ func (r *mcpGateProxyRig) grantsCount() int {
 	gp := r.n.gates()
 	gp.mu.Lock()
 	defer gp.mu.Unlock()
-	return len(gp.grants)
+	return len(gp.grants.Pending())
 }
 
 func TestMCPGateToolEditableApprovalRewritesViaGateProxy(t *testing.T) {
@@ -622,63 +651,51 @@ func TestMCPGateToolEditableApprovalRewritesViaGateProxy(t *testing.T) {
 
 	t.Run("multi-account query and header bind rewrite grant to routed account", func(t *testing.T) {
 		r := newMCPGateProxyRig(t, "/agent/v1")
-		r.setResolve(func(ix proto.Interaction) proto.Resolution {
-			return proto.Resolution{Allow: boolp(true), EditedText: "account 2 edited"}
-		})
-		res := r.callMCP("POST", "/conversations/c1/messages?ol_account=2", `{"text":"account 2 draft"}`)
-		if res["is_error"] == true {
-			t.Fatalf("ol_account query edit = %v", res)
+		steps := []struct {
+			name, path, draft, edited, wantQuery, wantAccount, envAcct string
+			extraArgs                                                  []string
+		}{
+			{"ol_account", "/conversations/c1/messages?ol_account=2", "account 2 draft", "account 2 edited", "ol_account=2", "2", "", nil},
+			{"header", "/conversations/c1/messages", "header account 3 draft", "header account 3 edited", "", "3", "", []string{"-H", "x-example-account: 3"}},
+			{"env", "/conversations/c1/messages", "env account 4 draft", "env account 4 edited", "", "4", "4", nil},
 		}
-		if cards := r.askedCards(); len(cards) != 1 || cards[0].EditableText != "account 2 draft" {
-			t.Fatalf("ol_account card = %+v", cards)
-		}
-		reqs := r.api.requests()
-		if len(reqs) != 1 || reqs[0].Query != "ol_account=2" {
-			t.Fatalf("ol_account upstream = %+v", reqs)
-		}
-		if _, gotText, ok := editableTextFields(reqs[0].Body); !ok || gotText != "account 2 edited" {
-			t.Fatalf("ol_account upstream body = %s", reqs[0].Body)
-		}
-
-		r.setResolve(func(ix proto.Interaction) proto.Resolution {
-			return proto.Resolution{Allow: boolp(true), EditedText: "header account 3 edited"}
-		})
-		res = r.callMCP("POST", "/conversations/c1/messages", `{"text":"header account 3 draft"}`, "-H", "x-example-account: 3")
-		if res["is_error"] == true {
-			t.Fatalf("header account edit = %v", res)
-		}
-		reqs = r.api.requests()
-		if len(reqs) != 2 || reqs[1].Account != "3" {
-			t.Fatalf("header account upstream = %+v", reqs)
-		}
-		if _, gotText, ok := editableTextFields(reqs[1].Body); !ok || gotText != "header account 3 edited" {
-			t.Fatalf("header account upstream body = %s", reqs[1].Body)
-		}
-
-		// Configured default account via EXAMPLE_ACCOUNT env var.
-		r.n.mu.Lock()
-		r.n.larkCfg.Gates[0].Env["EXAMPLE_ACCOUNT"] = "4"
-		r.n.mu.Unlock()
-		r.setResolve(func(ix proto.Interaction) proto.Resolution {
-			return proto.Resolution{Allow: boolp(true), EditedText: "env account 4 edited"}
-		})
-		res = r.callMCP("POST", "/conversations/c1/messages", `{"text":"env account 4 draft"}`)
-		if res["is_error"] == true {
-			t.Fatalf("configured default account edit = %v", res)
-		}
-		reqs = r.api.requests()
-		if len(reqs) != 3 || reqs[2].Account != "4" {
-			t.Fatalf("configured default account upstream = %+v", reqs)
-		}
-		if _, gotText, ok := editableTextFields(reqs[2].Body); !ok || gotText != "env account 4 edited" {
-			t.Fatalf("configured default account upstream body = %s", reqs[2].Body)
+		for i, tc := range steps {
+			if tc.envAcct != "" {
+				r.n.mu.Lock()
+				r.n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Env["EXAMPLE_ACCOUNT"] = tc.envAcct })
+				r.n.mu.Unlock()
+			}
+			r.setResolve(func(ix proto.Interaction) proto.Resolution {
+				return proto.Resolution{Allow: boolp(true), EditedText: tc.edited}
+			})
+			callArgs := append([]string{"POST", tc.path, `{"text":"` + tc.draft + `"}`}, tc.extraArgs...)
+			res := r.callMCP(callArgs...)
+			if res["is_error"] == true {
+				t.Fatalf("%s edit = %v", tc.name, res)
+			}
+			if i == 0 {
+				if cards := r.askedCards(); len(cards) != 1 || cards[0].EditableText != tc.draft {
+					t.Fatalf("%s card = %+v", tc.name, cards)
+				}
+			}
+			reqs := r.api.requests()
+			if len(reqs) != i+1 || (tc.wantQuery != "" && reqs[i].Query != tc.wantQuery) || (tc.wantQuery == "" && reqs[i].Account != tc.wantAccount) {
+				t.Fatalf("%s upstream = %+v", tc.name, reqs)
+			}
+			if _, gotText, ok := editableTextFields(reqs[i].Body); !ok || gotText != tc.edited {
+				t.Fatalf("%s upstream body = %s", tc.name, reqs[i].Body)
+			}
+			waitFor(t, tc.name+" LarkSent report", func() bool { return r.sentCount() == i+1 })
+			if got := r.lastSent().Account; got != tc.wantAccount {
+				t.Fatalf("%s LarkSent.Account = %q, want %q", tc.name, got, tc.wantAccount)
+			}
 		}
 	})
 
 	t.Run("non-Auth gate does not set EditableText", func(t *testing.T) {
 		r := newMCPGateProxyRig(t, "/api/v1")
 		r.n.mu.Lock()
-		r.n.larkCfg.Gates[0].Auth = nil
+		r.n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Auth = nil })
 		r.n.mu.Unlock()
 		r.setResolve(func(proto.Interaction) proto.Resolution {
 			return proto.Resolution{Allow: boolp(false), Message: "checked"}
@@ -755,11 +772,7 @@ func TestMCPGateToolFailClosedEditDenyNotesAndDetachedStates(t *testing.T) {
 		Body:   map[string]any{"text": "blocked"},
 		Action: "deny",
 	}
-	forbidDelete := proto.LarkRule{
-		Method: http.MethodDelete,
-		Path:   "/forbidden",
-		Action: "deny",
-	}
+	forbidDelete := proto.LarkRule{Method: http.MethodDelete, Path: "/forbidden", Action: "deny"}
 	r := newMCPGateProxyRig(t, "/api/v1", denyRule, forbidDelete)
 
 	t.Run("applyLarkProxyEdit failure fails closed without running script or leaking grants", func(t *testing.T) {
@@ -795,18 +808,20 @@ func TestMCPGateToolFailClosedEditDenyNotesAndDetachedStates(t *testing.T) {
 			ranBefore := r.ranCount()
 			reqBefore := len(r.api.requests())
 			r.n.mu.Lock()
-			savedRules := append([]proto.LarkRule(nil), r.n.larkCfg.Gates[0].Rules...)
+			savedRules := append([]proto.LarkRule(nil), r.n.policyConfig().Gates[0].Rules...)
 			r.n.mu.Unlock()
 			t.Cleanup(func() {
 				r.n.mu.Lock()
-				r.n.larkCfg.Gates[0].Rules = savedRules
+				r.n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Rules = savedRules })
 				r.n.mu.Unlock()
 			})
 			r.setResolve(func(ix proto.Interaction) proto.Resolution {
 				r.n.mu.Lock()
-				r.n.larkCfg.Gates[0].Rules = append([]proto.LarkRule{
-					{Method: http.MethodPost, Path: "/conversations/*/messages", Body: map[string]any{"text": "hot-blocked"}, Action: "deny"},
-				}, r.n.larkCfg.Gates[0].Rules...)
+				r.n.editPolicy(func(c *proto.AssistantLark) {
+					c.Gates[0].Rules = append([]proto.LarkRule{
+						{Method: http.MethodPost, Path: "/conversations/*/messages", Body: map[string]any{"text": "hot-blocked"}, Action: "deny"},
+					}, c.Gates[0].Rules...)
+				})
 				r.n.mu.Unlock()
 				return proto.Resolution{Allow: boolp(true), EditedText: "hot-blocked"}
 			})
@@ -932,8 +947,8 @@ func TestMCPGateToolFailClosedEditDenyNotesAndDetachedStates(t *testing.T) {
 	t.Run("hot-removed gate yielding empty decision fails closed without running script", func(t *testing.T) {
 		r2 := newMCPGateProxyRig(t, "/api/v1")
 		r2.n.mu.Lock()
-		removedGate := r2.n.larkCfg.Gates[0]
-		r2.n.larkCfg.Gates = nil
+		removedGate := r2.n.policyConfig().Gates[0]
+		r2.n.editPolicy(func(c *proto.AssistantLark) { c.Gates = nil })
 		r2.n.mu.Unlock()
 		ranBefore := r2.ranCount()
 		res := r2.n.assistantGateTool(context.Background(), &removedGate, r2.sid,
@@ -989,4 +1004,144 @@ func TestMCPGateToolFailClosedEditDenyNotesAndDetachedStates(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestMCPGateToolEditedExecutionErrorAndSubstitutedDetachedRetry(t *testing.T) {
+	t.Run("downstream HTTP 400 error after owner edit preserves edited_text notice", func(t *testing.T) {
+		r := newMCPGateProxyRig(t, "/api/v1")
+		const edited = "Owner edited text that must survive retry"
+
+		// Point gate upstream at a server returning HTTP 400 validation error.
+		r.n.mu.Lock()
+		r.n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Env[r.n.policyConfig().Gates[0].BaseEnv] = r.api.URL })
+		r.n.mu.Unlock()
+		// Trigger HTTP 400 via fakeAPI's /status/400 suffix? Instead, send to /conversations/c1/messages
+		// backed by a dedicated 400 upstream server so editableLarkCall recognizes the route.
+		failSrv := newStatusServer(t, http.StatusBadRequest, `{"error":"invalid reply_to"}`)
+		r.n.mu.Lock()
+		r.n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Env[r.n.policyConfig().Gates[0].BaseEnv] = failSrv.URL })
+		r.n.mu.Unlock()
+
+		// 1) Immediate edit + downstream HTTP 400 -> error preserves edited text.
+		r.setResolve(func(ix proto.Interaction) proto.Resolution {
+			return proto.Resolution{Allow: boolp(true), EditedText: edited}
+		})
+		res := r.callMCP("POST", "/conversations/c1/messages", `{"text":"stale draft"}`)
+		text := callText(res)
+		if res["is_error"] != true {
+			t.Fatalf("edited HTTP 400 = %v, want is_error=true", res)
+		}
+		if !strings.Contains(text, `invalid reply_to`) || !strings.Contains(text, edited) || !strings.Contains(text, "MUST reuse the owner's edited text") {
+			t.Fatalf("edited HTTP 400 result did not preserve error + edited_text: %q", text)
+		}
+
+		// 2) Detached already-substituted retry + downstream HTTP 400 -> still preserves edited text without double-substitution.
+		r.setResolve(func(ix proto.Interaction) proto.Resolution {
+			return proto.Resolution{Allow: boolp(true), ApprovalID: "ix_orig_400", EditedText: edited, EditedFrom: "stale draft"}
+		})
+		res = r.callMCP("POST", "/conversations/c1/messages", `{"text":"`+edited+`"}`)
+		text = callText(res)
+		if res["is_error"] != true {
+			t.Fatalf("detached substituted HTTP 400 = %v, want is_error=true", res)
+		}
+		if !strings.Contains(text, `invalid reply_to`) || !strings.Contains(text, edited) || !strings.Contains(text, "MUST reuse the owner's edited text") {
+			t.Fatalf("detached substituted HTTP 400 result = %q", text)
+		}
+
+		// 3) Non-edited approval + downstream HTTP 400 -> error MUST NOT include the edited-text notice.
+		r.setResolve(func(ix proto.Interaction) proto.Resolution {
+			return proto.Resolution{Allow: boolp(true)}
+		})
+		res = r.callMCP("POST", "/conversations/c1/messages", `{"text":"plain unedited draft"}`)
+		text = callText(res)
+		if res["is_error"] != true || !strings.Contains(text, `invalid reply_to`) {
+			t.Fatalf("non-edited HTTP 400 = %v (text=%q)", res, text)
+		}
+		if strings.Contains(text, "MUST reuse the owner's edited text") {
+			t.Fatalf("non-edited HTTP 400 unexpectedly included edited-text notice: %q", text)
+		}
+	})
+
+	t.Run("edited HTTP 200 success and detached substituted retry audit stay clean", func(t *testing.T) {
+		r := newMCPGateProxyRig(t, "/api/v1")
+		const (
+			original = "original draft"
+			edited   = "edited final text $10"
+			origID   = "ix_mcp_detached_orig"
+		)
+		r.setResolve(func(ix proto.Interaction) proto.Resolution {
+			return proto.Resolution{Allow: boolp(true), ApprovalID: origID, EditedText: edited, EditedFrom: original}
+		})
+		res := r.callMCP("POST", "/conversations/c1/messages", `{"text":"`+edited+`"}`)
+		text := callText(res)
+		if res["is_error"] == true {
+			t.Fatalf("detached substituted MCP call = %v, want success", res)
+		}
+		if strings.Contains(text, "MUST reuse the owner's edited text") || !strings.Contains(text, `{"ok":true}`) {
+			t.Fatalf("edited success output = %q, want clean upstream body", text)
+		}
+		reqs := r.api.requests()
+		if len(reqs) != 1 {
+			t.Fatalf("upstream requests = %d, want 1", len(reqs))
+		}
+		if _, gotText, ok := editableTextFields(reqs[0].Body); !ok || gotText != edited {
+			t.Fatalf("upstream body = %s, want %q", reqs[0].Body, edited)
+		}
+		waitFor(t, "detached substituted MCP LarkSent report", func() bool { return r.sentCount() == 1 })
+		sent := r.lastSent()
+		if sent.Text != edited || sent.LetThrough.InteractionID != origID || sent.LetThrough.EditedFrom != original {
+			t.Fatalf("LarkSent = %+v, want Text=%q InteractionID=%q EditedFrom=%q", sent, edited, origID, original)
+		}
+	})
+}
+
+func newStatusServer(t *testing.T, status int, body string) *fakeAPI {
+	t.Helper()
+	srv := newFakeAPI(t)
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.Header.Get("User-Agent") == larkCardContextAgent {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	})
+	return srv
+}
+
+func TestExactActionBatchViaGateProxy(t *testing.T) {
+	const forbidden = "/conversations/blocked/messages"
+	r := newMCPGateProxyRig(t, "/agent/v1", proto.LarkRule{Method: "POST", Path: forbidden, Action: "deny"})
+	r.n.mu.Lock()
+	r.n.machineID = "machine"
+	r.n.mu.Unlock()
+	r.n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Title = "Lark" })
+	r.setResolve(func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: boolp(false)} })
+	b := proto.ActionBatch{MachineID: "machine", SessionID: wireids.SessionID(r.sid), InteractionID: "card", ExpiresAt: time.Now().Add(time.Minute)}
+	for _, path := range []string{"/conversations/A/messages", "/conversations/B/messages"} {
+		b.Items = append(b.Items, proto.ExternalAction{Connector: "lark", Command: "ex", Method: "POST", Path: path, Account: "1", Body: `{"text":"hello"}`})
+	}
+	if _, err := r.n.inspectActionBatch(t.Context(), b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.n.approveActionBatch(t.Context(), b); err != nil {
+		t.Fatal(err)
+	}
+	for i, a := range b.Items {
+		if res := r.callMCP(a.Method, a.Path, a.Body); res["is_error"] == true || len(r.askedCards()) != 0 {
+			t.Fatalf("unexpected confirmation: %v", res)
+		}
+		waitFor(t, "batch send", func() bool { return r.sentCount() == i+1 })
+		if got := r.lastSent().LetThrough; got.InteractionID != "card" || got.BatchItem != i+1 {
+			t.Fatal(got)
+		}
+	}
+	if res := r.callMCP("POST", b.Items[0].Path, b.Items[0].Body); res["is_error"] != true || len(r.askedCards()) != 1 || r.ranCount() != 2 {
+		t.Fatalf("replay: %v", res)
+	}
+	b.InteractionID, b.Items[0].Path = "denied", forbidden
+	if _, err := r.n.inspectActionBatch(t.Context(), b); err == nil {
+		t.Fatal("rule denial accepted for approval")
+	}
 }

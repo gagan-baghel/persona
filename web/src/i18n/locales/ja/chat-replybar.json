@@ -5,6 +5,13 @@
   "approx": "約 {cost}",
   "details_title": "リクエストの明細",
   "value_line": "このターンの token 価値: {cost}",
+  "value_label": "このターンのトークン価値",
+  "tokens_total": "トークン · 合計 {total}",
+  "hit_rate": "キャッシュヒット {rate}",
+  "cache_read": "キャッシュ読み取り",
+  "cache_write": "キャッシュ書き込み",
+  "input": "入力",
+  "output": "出力",
   "by_model": "モデル別:",
   "model_cost": "· {model} {cost}",
   "token_line": "トークン: 合計 {total} · 入力 {input} · 出力 {output}",
@@ -18,5 +25,5 @@
   "low_cache": "キャッシュヒット率が低く、このターンでは多くのコンテキストが再課金されています",
   "no_cost": "このターンの料金は現在取得できないため、使用量のみ表示しています",
   "persona_cost": "この返信は約 {cost}（公開価格での概算）",
-  "persona_title": "この返信の概算費用"
+  "persona_basis": "公開価格での概算"
 }

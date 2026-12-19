@@ -1,0 +1,13 @@
+{
+  "device_forbidden": "通过 SSH 添加电脑需要使用已登录且拥有完整权限的设备。",
+  "invalid_ssh_host": "请输入以英文字母、数字或下划线开头的 SSH 主机别名，只能使用英文字母、数字、点、下划线和连字符。",
+  "ssh_missing": "Persona 服务器上找不到 SSH 客户端。请在运行 Persona 服务器的电脑上安装 OpenSSH 后重试。",
+  "ssh_timeout": "Persona 服务器的 SSH 连接超时。请确认电脑已唤醒，并且 Persona 服务器可以访问它。",
+  "ssh_host_key": "Persona 服务器无法验证电脑的 SSH 主机密钥。请在 Persona 服务器上核对密钥后重试。",
+  "ssh_authentication": "电脑拒绝了 SSH 身份验证。请确认 Persona 服务器可以用 SSH 密钥登录，无需手动确认或输入密码。",
+  "ssh_resolve": "Persona 服务器找不到 SSH 主机。请检查 Persona 服务器的 SSH 配置中的主机别名。",
+  "ssh_refused": "电脑拒绝了 SSH 连接。请确认 SSH 服务正在运行，且配置的端口正确。",
+  "ssh_unreachable": "Persona 服务器无法通过 SSH 访问这台电脑。请检查 Persona 服务器和电脑之间的网络。",
+  "ssh_failed": "SSH 测试失败。请确认 Persona 服务器可以用此 SSH 别名直接运行命令，无需手动操作。",
+  "ssh_unavailable": "Persona 服务器的助手暂时无法测试 SSH。请确认它在线且已更新到最新版本。"
+}

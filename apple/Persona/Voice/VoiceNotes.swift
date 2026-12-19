@@ -8,8 +8,9 @@ import Foundation
 nonisolated enum VoiceSettingsPlace: Equatable, Sendable {
     /// Settings › Extensions: there is no voice extension to open (none, switched off, a hub too old to list it).
     case extensions
-    /// Settings › Extensions › the voice extension: its address and key.
-    case voiceExtension(String)
+    /// Settings › Extensions › the voice extension: its address and key. `manager`: the manager it runs on, whose copy
+    /// opens (`VoiceAvailability.manager(of:defaultID:)`); nil for the default manager's.
+    case voiceExtension(String, manager: String? = nil)
     /// Model Settings' use `plugin.<id>`: the voice model.
     case model(String)
     /// The system's Settings for this app: the microphone.
@@ -48,9 +49,9 @@ nonisolated struct VoiceUnavailableNote: Equatable, Sendable {
     var proceed: VoiceProceed? = nil
 
     /// nil when there is nothing to explain (available, or not on this platform). `extensionID`: the group's voice
-    /// extension, running or not, when the hub lists one.
-    static func make(_ availability: VoiceAvailability, extensionID: String?) -> VoiceUnavailableNote? {
-        let place = extensionID.map(VoiceSettingsPlace.voiceExtension) ?? .extensions
+    /// extension, running or not, when the hub lists one; `manager`, the manager it runs on (nil: the default's).
+    static func make(_ availability: VoiceAvailability, extensionID: String?, manager: String? = nil) -> VoiceUnavailableNote? {
+        let place = extensionID.map { VoiceSettingsPlace.voiceExtension($0, manager: manager) } ?? .extensions
         switch availability {
         case .available, .unsupported, .noConversation:
             return nil
@@ -77,6 +78,28 @@ nonisolated struct VoiceUnavailableNote: Equatable, Sendable {
             return VoiceUnavailableNote(title: String(localized: "Not sure yet whether the hub supports voice"),
                                         message: String(localized: "Try again once connected to the hub."), settings: nil)
         }
+    }
+
+    /// The conversation a call from the new-conversation page opens did not start (docs/assistant/voice.md 6.14):
+    /// `shown`, the start's failure in words (`Error.shown`), else "try again once connected". A refusal with a code
+    /// also leaves the page's failure card with what to do (`CodedFailureCard`).
+    static func notOpened(_ shown: String?) -> VoiceUnavailableNote {
+        VoiceUnavailableNote(title: String(localized: "Couldn’t open the conversation"),
+                             message: shown ?? String(localized: "Try again once connected to the hub."), settings: nil)
+    }
+
+    /// A call from the new-conversation page while another start holds the page (a typed first message, or another
+    /// call's start that has not settled, `AssistantStarts`): nothing is opened twice.
+    static var startInFlight: VoiceUnavailableNote {
+        VoiceUnavailableNote(title: String(localized: "Couldn’t open the conversation"),
+                             message: String(localized: "A conversation is already starting here. Try again in a moment."), settings: nil)
+    }
+
+    /// A call from the new-conversation page while a call or a voice chat with `name` is on (#31254): refused before
+    /// anything is opened, on the iPhone and the iPad alike; the one that is on is ended from its own page.
+    static func liveCallFirst(_ name: String) -> VoiceUnavailableNote {
+        VoiceUnavailableNote(title: String(localized: "On a call with \(name)"),
+                             message: String(localized: "End it first, then call again."), settings: nil)
     }
 
     /// Persona's urgent call rings or is on (#9290): no voice chat, Continue or call to Persona until it is over.
@@ -139,8 +162,9 @@ nonisolated struct VoiceEndNote: Equatable, Sendable {
     /// What the hand feels as it ends (no cue can play: the call's player is gone with it).
     var haptic: Theme.VoiceHaptic
 
-    /// nil for the user's own endings (Stop, leaving the page, another call): nothing stays.
-    static func make(_ end: VoiceEnd, extensionID: String) -> VoiceEndNote? {
+    /// nil for the user's own endings (Stop, leaving the page, another call): nothing stays. `manager`: the manager the
+    /// call's extension runs on (`VoiceConversation.manager`), whose copy Open Settings opens; nil for the default's.
+    static func make(_ end: VoiceEnd, extensionID: String, manager: String? = nil) -> VoiceEndNote? {
         func note(_ text: String, _ again: Again? = .resume, settings: VoiceSettingsPlace? = nil, details: String? = nil) -> VoiceEndNote {
             VoiceEndNote(text: text, again: again, settings: settings, details: details.flatMap { $0.isEmpty ? nil : $0 },
                          haptic: again == .resume ? .attention : .failure)
@@ -184,13 +208,13 @@ nonisolated struct VoiceEndNote: Equatable, Sendable {
             switch code {
             case .upstreamForbidden?:
                 return note(String(localized: "Can’t reach the realtime voice service (wrong key, or not available in your region)"), .retry,
-                            settings: .voiceExtension(extensionID), details: message)
+                            settings: .voiceExtension(extensionID, manager: manager), details: message)
             case .upstreamUnavailable?:
                 return note(String(localized: "The realtime voice service is temporarily unavailable"), .retry, details: message)
             case .upstreamFailed?:
                 return note(String(localized: "The realtime voice service disconnected"), .retry, details: message)
             case .noUpstream?:
-                return note(String(localized: "Realtime voice service isn’t set up"), .retry, settings: .voiceExtension(extensionID), details: message)
+                return note(String(localized: "Realtime voice service isn’t set up"), .retry, settings: .voiceExtension(extensionID, manager: manager), details: message)
             case .targetGone?, .targetReadOnly?, .meetingRoom?, .notMeetingRoom?:
                 return note(String(localized: "Voice isn’t available in this chat"), nil, details: message)
             case .targetForbidden?:

@@ -172,7 +172,16 @@ const field = (label: string) => {
   return document.getElementById(el.htmlFor) as HTMLInputElement;
 };
 
+/** The composer's GitHub, Advanced and New sparse preset folds mount their fields when they open: this opens each
+ *  one that is folded (New sparse preset is inside Advanced, so after it). */
+async function unfold() {
+  for (const key of ["github", "advanced", "new_preset"]) {
+    const header = [...document.querySelectorAll<HTMLButtonElement>("button[aria-expanded='false']")].find((b) => b.textContent?.trim() === t(`worktree-composer.${key}`));
+    if (header) await act(async () => header.click());
+  }
+}
 async function setField(label: string, value: string) {
+  await unfold();
   await act(async () => {
     const el = field(label);
     const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : el.tagName === "SELECT" ? HTMLSelectElement.prototype : HTMLInputElement.prototype;

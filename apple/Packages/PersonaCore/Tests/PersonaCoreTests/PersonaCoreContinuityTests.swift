@@ -34,7 +34,7 @@ final class PersonaCoreContinuityTests: XCTestCase {
         }
         let newest = WireBatch(
             itemsJson: #"[{"id":"1#0","seq":1,"role":"assistant","kind":"text","text":"newest"}]"#,
-            history: "h", fromSeq: 0, toSeq: 1, backlog: false, hasMore: nil, moreAfter: false
+            history: "h", fromSeq: 0, toSeq: 1, committedToSeq: nil, backlog: false, hasMore: nil, moreAfter: false
         )
         try client.dispatch(.chat(chat: "a", event: .pushed(batch: newest)))
         try client.flush()
@@ -65,7 +65,7 @@ final class PersonaCoreContinuityTests: XCTestCase {
         XCTAssertEqual(patch.ops.count, 1)
         try client.dispatch(.chat(chat: "b", event: .pushed(batch: WireBatch(
             itemsJson: #"[{"id":"1#0","seq":1,"role":"assistant","kind":"text","text":"newest"}]"#,
-            history: "h", fromSeq: 0, toSeq: 1, backlog: false, hasMore: nil, moreAfter: false
+            history: "h", fromSeq: 0, toSeq: 1, committedToSeq: nil, backlog: false, hasMore: nil, moreAfter: false
         ))))
         try client.flush()
         XCTAssertEqual(wakes.withLock { $0.last?.0 }, "b")
@@ -97,7 +97,7 @@ final class PersonaCoreContinuityTests: XCTestCase {
         )))
         try client.dispatch(.chat(chat: "failure", event: .pushed(batch: WireBatch(
             itemsJson: #"[{"id":"3#0","seq":3,"role":"assistant","kind":"text","text":"new"}]"#,
-            history: "h", fromSeq: 2, toSeq: 3, backlog: false, hasMore: nil, moreAfter: false
+            history: "h", fromSeq: 2, toSeq: 3, committedToSeq: nil, backlog: false, hasMore: nil, moreAfter: false
         ))))
         do {
             try client.flush()

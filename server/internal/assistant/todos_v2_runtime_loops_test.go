@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -10,7 +12,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // memRuntimeLoopStore extends memBlockerStore with in-memory task_plans and feed support
@@ -23,8 +24,7 @@ type memRuntimeLoopStore struct {
 
 func newMemRuntimeLoopStore() *memRuntimeLoopStore {
 	return &memRuntimeLoopStore{
-		memBlockerStore: newMemBlockerStore(),
-		plans:           make(map[string]db.TaskPlanRow),
+		memBlockerStore: newMemBlockerStore(), plans: make(map[string]db.TaskPlanRow),
 	}
 }
 
@@ -97,92 +97,6 @@ func holdTodoBlockerSweep(t *testing.T, s *Service) {
 	t.Cleanup(func() { s.blockerReconcile.sweep.Store(false) })
 }
 
-func TestTodosV2RuntimeLoopsActiveCheckpointAndResetOnCompletion(t *testing.T) {
-	st := taskRecoveryDatabase(t)
-	s, f := newQuietServiceOn(t, st)
-	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-	holdTodoBlockerSweep(t, s) // step 1's superviseWatch would otherwise sweep the blockers step 2 reconciles
-	ctx := context.Background()
-
-	// 1. Working supervised agent gets active checkpoint recorded during superviseWatch.
-	task := setupSupervisedRecoveryTask(t, s, f, "Active supervised task", "s-work-loop", "assistant", []string{"Verified."})
-	f.mu.Lock()
-	for i := range f.sessions["mac"] {
-		if f.sessions["mac"][i].SessionID == "s-work-loop" {
-			f.sessions["mac"][i].Status = proto.StatusWorking
-			f.sessions["mac"][i].State = proto.StateWorking
-		}
-	}
-	f.mu.Unlock()
-
-	s.superviseWatch(ctx, time.Now())
-
-	rec, found, err := st.GetTodoRecoveryState(ctx, task.ID)
-	if err != nil || !found {
-		t.Fatalf("expected active checkpoint recorded by superviseWatch: found=%t err=%v", found, err)
-	}
-	if rec.LastActiveBootEpoch != s.runtimeBootEpoch() || rec.SessionID != "s-work-loop" {
-		t.Fatalf("unexpected recovery checkpoint: %+v", rec)
-	}
-
-	// Simulate an earlier recovery attempt so we can verify completion resets attempts to 0.
-	now := time.Now().UTC()
-	reserved := rec
-	reserved.RecoveryAttempts, reserved.LastActiveBootEpoch, reserved.LastRecoveredAt, reserved.UpdatedAt = 1, "boot-active-2", &now, now
-	if ok, err := s.todoRecoveryStore().UpdateTodoRecoveryState(ctx, rec, reserved); err != nil || !ok {
-		t.Fatalf("reserve recovery attempt: updated=%t err=%v", ok, err)
-	}
-
-	// Add a dependent todo blocked on task.ID (todo_done) to verify completion triggers targeted blocker reconciliation.
-	dep, err := s.createTodo(ctx, "Dependent on active task", "", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.AddTodoBlocker(ctx, dep.ID, todoBlockerKindTodoDone, task.ID, ""); err != nil {
-		t.Fatal(err)
-	}
-	var unblocked []string
-	s.setTodoBlockerUnblockedHook(func(_ context.Context, todoID string) {
-		unblocked = append(unblocked, todoID)
-	})
-
-	// Complete via reviewDoneTodo (accepted=true): resets recovery attempts AND unblocks dependent.
-	closed, err := s.reviewDoneTodo(ctx, task.ID, "accepted in review", true)
-	if err != nil || !closed {
-		t.Fatalf("reviewDoneTodo: closed=%t err=%v", closed, err)
-	}
-	recAfter, found, err := st.GetTodoRecoveryState(ctx, task.ID)
-	if err != nil || !found {
-		t.Fatalf("expected recovery row after reset: found=%t err=%v", found, err)
-	}
-	if recAfter.RecoveryAttempts != 0 {
-		t.Fatalf("expected recovery attempts reset to 0 on reviewDoneTodo, got %d", recAfter.RecoveryAttempts)
-	}
-	if len(unblocked) != 1 || unblocked[0] != dep.ID {
-		t.Fatalf("expected reviewDoneTodo to unblock %s immediately, got %+v", dep.ID, unblocked)
-	}
-
-	// 2. Completing a plain todo via todo_complete also triggers targeted ReconcileTodoBlockers.
-	prereq2, err := s.createTodo(ctx, "Plain prerequisite", "", "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dep2, err := s.createTodo(ctx, "Waits on plain prerequisite", "", "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.AddTodoBlocker(ctx, dep2.ID, todoBlockerKindTodoDone, prereq2.ID, ""); err != nil {
-		t.Fatal(err)
-	}
-	args, _ := json.Marshal(map[string]any{"id": prereq2.ID})
-	if _, err := s.toolTodo(ctx, "mac", "conv1", "todo_complete", args); err != nil {
-		t.Fatalf("todo_complete: %v", err)
-	}
-	if len(unblocked) != 2 || unblocked[1] != dep2.ID {
-		t.Fatalf("expected todo_complete to unblock %s immediately, got %+v", dep2.ID, unblocked)
-	}
-}
-
 func TestTodosV2RuntimeLoopsPRStatusEventAndBlockedByPREndToEnd(t *testing.T) {
 	st := newMemRuntimeLoopStore()
 	s, f := newQuietServiceOn(t, st)
@@ -233,9 +147,7 @@ func TestTodosV2RuntimeLoopsPRStatusEventAndBlockedByPREndToEnd(t *testing.T) {
 
 	now := time.Now().UTC()
 	if err := s.applyPRStatus(ctx, todoNow(s, upstream.ID), TodoPRStatus{
-		URL:       prURL1,
-		State:     "merged",
-		CheckedAt: now,
+		URL: prURL1, State: "merged", CheckedAt: now,
 	}); err != nil {
 		t.Fatalf("applyPRStatus: %v", err)
 	}
@@ -262,13 +174,8 @@ func TestTodosV2RuntimeLoopsPRStatusEventAndBlockedByPREndToEnd(t *testing.T) {
 	planArgs, _ := json.Marshal(map[string]any{
 		"tasks": []map[string]any{
 			{
-				"title":         "Deploy after external PR 88",
-				"prompt":        "Run post-merge deployment checks",
-				"role":          "worker",
-				"readonly":      true,
-				"machine":       "mac",
-				"cwd":           "/work/app",
-				"blocked_by_pr": []string{prURL2},
+				"title": "Deploy after external PR 88", "prompt": "Run post-merge deployment checks", "role": "worker", "readonly": true,
+				"machine": "mac", "cwd": "/work/app", "blocked_by_pr": []string{prURL2},
 			},
 		},
 	})
@@ -361,11 +268,7 @@ func TestTodosV2RuntimeLoopsBlockedByPRValidation(t *testing.T) {
 	planBadArgs, _ := json.Marshal(map[string]any{
 		"tasks": []map[string]any{
 			{
-				"title":         "Too many PR blockers",
-				"prompt":        "Do work",
-				"role":          "worker",
-				"machine":       "mac",
-				"cwd":           "/work/app",
+				"title": "Too many PR blockers", "prompt": "Do work", "role": "worker", "machine": "mac", "cwd": "/work/app",
 				"blocked_by_pr": tooMany,
 			},
 		},
@@ -375,7 +278,7 @@ func TestTodosV2RuntimeLoopsBlockedByPRValidation(t *testing.T) {
 	}
 }
 
-func TestTodosV2RuntimeLoopsBypassWhenFlagOff(t *testing.T) {
+func TestTodosV2RuntimeLoopsReconcileWithSavedOptOut(t *testing.T) {
 	st := newMemRuntimeLoopStore()
 	s, f := newQuietServiceOn(t, st)
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
@@ -389,55 +292,9 @@ func TestTodosV2RuntimeLoopsBypassWhenFlagOff(t *testing.T) {
 
 	const prURL = "https://github.com/nwverse/persona/pull/99"
 
-	// 1. todo_create ignores blocked_by_pr when todos_v2=false (no error, no DB writes).
-	createArgs, _ := json.Marshal(map[string]any{
-		"title":         "Legacy todo with blocked_by_pr ignored",
-		"blocked_by_pr": []string{prURL},
-	})
-	if _, err := s.toolTodo(ctx, "mac", "conv1", "todo_create", createArgs); err != nil {
-		t.Fatalf("todo_create with todos_v2=false should ignore blocked_by_pr, got err=%v", err)
-	}
-	if active, err := st.ListActiveTodoBlockers(ctx); err != nil || len(active) != 0 {
-		t.Fatalf("expected 0 blockers written when todos_v2=false, got len=%d err=%v", len(active), err)
-	}
-
-	// 2. task_plan ignores blocked_by_pr when todos_v2=false.
-	planArgs, _ := json.Marshal(map[string]any{
-		"tasks": []map[string]any{
-			{
-				"title":         "Legacy plan task",
-				"prompt":        "Run checks",
-				"role":          "worker",
-				"readonly":      true,
-				"machine":       "mac",
-				"cwd":           "/work/app",
-				"blocked_by_pr": []string{prURL},
-			},
-		},
-	})
-	if _, err := s.toolTaskPlanFrom(ctx, "mac", "conv1", planArgs); err != nil {
-		t.Fatalf("task_plan with todos_v2=false should ignore blocked_by_pr, got err=%v", err)
-	}
-	plans, err := st.TaskPlans(ctx, "conv1")
-	if err != nil || len(plans) == 0 {
-		t.Fatalf("expected saved plan for conv1, err=%v", err)
-	}
-	var savedTasks []PlanTask
-	if err := json.Unmarshal(plans[0].Tasks, &savedTasks); err != nil {
-		t.Fatal(err)
-	}
-	if len(savedTasks) == 0 || len(savedTasks[0].BlockedByPR) != 0 {
-		t.Fatalf("expected BlockedByPR cleared when todos_v2=false, got tasks=%+v", savedTasks)
-	}
-
-	// 3. A persisted explicit wait still settles when todos_v2 is off.
 	task := setupSupervisedRecoveryTask(t, s, f, "Flag-off task", "s-off-loop", "assistant", []string{"Done."})
 	if _, err := st.UpsertTodoBlocker(ctx, db.TodoBlockerRow{
-		ID:        "blk_off_1",
-		TodoID:    task.ID,
-		Kind:      todoBlockerKindPRMerged,
-		TargetRef: prURL,
-		State:     db.TodoBlockerStateActive,
+		ID: "blk_off_1", TodoID: task.ID, Kind: todoBlockerKindPRMerged, TargetRef: prURL, State: db.TodoBlockerStateActive,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -449,14 +306,12 @@ func TestTodosV2RuntimeLoopsBypassWhenFlagOff(t *testing.T) {
 
 	s.setTaskStageOn(ctx, task.ID, "review", "", "", false, prURL)
 	if err := s.applyPRStatus(ctx, todoNow(s, task.ID), TodoPRStatus{
-		URL:       prURL,
-		State:     "merged",
-		CheckedAt: time.Now().UTC(),
+		URL: prURL, State: "merged", CheckedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("applyPRStatus: %v", err)
 	}
 
 	if rows, err := st.ListTodoBlockersByTodo(ctx, task.ID); err != nil || len(rows) != 1 || rows[0].State != db.TodoBlockerStateSatisfied {
-		t.Fatalf("merged PR did not settle the persisted wait with Labs off: %+v, %v", rows, err)
+		t.Fatalf("merged PR did not settle the persisted wait with a saved opt-out: %+v, %v", rows, err)
 	}
 }

@@ -99,7 +99,7 @@ export interface FleetLiveViewSpec {
   timerElapsedMs: number;
   timerPaused: boolean;
   extensionText: string;
-  layoutKind: 'default' | 'progress' | 'pickup';
+  layoutKind: 'default' | 'progress' | 'pickup' | 'custom';
   progressPercent: number;
   progressColor: string;
   pickupTitle: string;
@@ -108,11 +108,38 @@ export interface FleetLiveViewSpec {
   targetSession: string;
   keepTimeSec: number;
   isMute: boolean;
+  customAbilityName?: string;
+  customAbilityParams?: Record<string, string>;
+}
+
+export type RecordingLivePhase = 'recording' | 'paused' | 'uploading' | 'none';
+
+export interface RecordingLiveState {
+  phase: RecordingLivePhase;
+  recordingId: string;
+  topic: string;
+  statusText: string;
+  startedAtMs: number;
+  elapsedMs: number;
+  participantMode: boolean;
+}
+
+export interface RecordingLiveStrings {
+  recordingTitle: string;
+  pausedTitle: string;
+  uploadingTitle: string;
+  defaultTopic: string;
+  capsuleRecording: string;
+  capsulePaused: string;
+  capsuleUploading: string;
 }
 
 export const FLEET_LIVE_VIEW_ID: number = 7001;
+export const RECORDING_LIVE_VIEW_ID: number = 7002;
 export const FLEET_STALE_RENEW_MS: number = 10 * 60 * 1000;
 export const FLEET_END_DELAY_MS: number = 60 * 1000;
+export const LIVE_VIEW_BACKGROUND_GRACE_MS: number = 15 * 1000;
+export const LIVE_VIEW_CARD_ABILITY_NAME: string = 'PersonaLiveViewCardAbility';
 
 const VALID_PHASES: string[] = ['needsYou', 'working', 'done', 'none'];
 const VALID_KINDS: string[] = ['permission', 'plan', 'question', 'screen', 'working', 'unread'];
@@ -475,6 +502,8 @@ export function buildFleetLiveViewSpec(state: FleetLiveState, strings: FleetStri
   const canDirectTarget = totalActive === 1 || (state.phase === 'needsYou' && state.needsYou === 1);
   const singleTarget = canDirectTarget && first ? parseFleetTarget(first) : { machine: '', session: '' };
 
+  const customParams = buildCustomLiveViewParams(state, title, content[0]?.text || '', strings);
+
   return {
     id: FLEET_LIVE_VIEW_ID,
     event: layoutKind === 'progress' ? 'PROGRESS' : 'TIMER',
@@ -495,7 +524,112 @@ export function buildFleetLiveViewSpec(state: FleetLiveState, strings: FleetStri
     targetMachine: singleTarget.machine,
     targetSession: singleTarget.session,
     keepTimeSec: state.phase === 'none' ? 0 : 15,
-    isMute: state.phase !== 'needsYou'
+    isMute: state.phase !== 'needsYou',
+    customAbilityName: state.phase === 'none' ? undefined : LIVE_VIEW_CARD_ABILITY_NAME,
+    customAbilityParams: state.phase === 'none' ? undefined : customParams
+  };
+}
+
+/** Builds bounded (<= 50 pairs) string parameters for API 26 `LiveViewCardExtensionAbility.onRender`. */
+export function buildCustomLiveViewParams(
+  state: FleetLiveState,
+  title: string,
+  subtitle: string,
+  strings: FleetStrings
+): Record<string, string> {
+  const params: Record<string, string> = {
+    mode: 'fleet',
+    phase: state.phase,
+    title: title.slice(0, 120),
+    subtitle: subtitle.slice(0, 160),
+    needsYou: String(state.needsYou),
+    working: String(state.working),
+    unread: String(state.unread),
+    details: state.details ? '1' : '0'
+  };
+  const visibleItems = state.items.slice(0, 3);
+  for (let i = 0; i < visibleItems.length; i++) {
+    const item = visibleItems[i];
+    const line = state.details ? detailedLine(item, strings) : anonymousLine(item, strings);
+    params['item' + String(i)] = line.slice(0, 120);
+    params['itemKind' + String(i)] = item.kind;
+  }
+  return params;
+}
+
+export function emptyRecordingLiveState(): RecordingLiveState {
+  return {
+    phase: 'none',
+    recordingId: '',
+    topic: '',
+    statusText: '',
+    startedAtMs: 0,
+    elapsedMs: 0,
+    participantMode: false
+  };
+}
+
+export function buildRecordingLiveViewSpec(
+  state: RecordingLiveState,
+  strings: RecordingLiveStrings,
+  nowMs: number = Date.now()
+): FleetLiveViewSpec {
+  const topic = (state.topic || '').trim() || strings.defaultTopic;
+  const elapsedMs = state.elapsedMs > 0
+    ? Math.floor(state.elapsedMs)
+    : state.startedAtMs > 0
+      ? Math.max(0, Math.floor(nowMs - state.startedAtMs))
+      : 0;
+
+  let title = strings.recordingTitle;
+  let capsuleBg = '#FFD93A3A';
+  let capsuleTitle = strings.capsuleRecording;
+  let capsuleContent = topic;
+  if (state.phase === 'paused') {
+    title = strings.pausedTitle;
+    capsuleBg = '#FFB35400';
+    capsuleTitle = strings.capsulePaused;
+  } else if (state.phase === 'uploading') {
+    title = strings.uploadingTitle;
+    capsuleBg = '#FF0071E3';
+    capsuleTitle = strings.capsuleUploading;
+  }
+
+  const statusLine = (state.statusText || '').trim();
+  const body = statusLine ? (topic + ' · ' + statusLine).slice(0, 120) : topic.slice(0, 120);
+  const customParams: Record<string, string> = {
+    mode: 'recording',
+    phase: state.phase,
+    title: title.slice(0, 120),
+    topic: topic.slice(0, 120),
+    status: (statusLine || title).slice(0, 120),
+    recordingId: state.recordingId.slice(0, 64),
+    participant: state.participantMode ? '1' : '0'
+  };
+
+  return {
+    id: RECORDING_LIVE_VIEW_ID,
+    event: 'TIMER',
+    title: title.slice(0, 120),
+    content: [{ text: body }],
+    capsuleKind: 'timer',
+    capsuleTitle: capsuleTitle.slice(0, 32),
+    capsuleContent: capsuleContent.slice(0, 48),
+    capsuleBackgroundColor: capsuleBg,
+    timerElapsedMs: elapsedMs,
+    timerPaused: state.phase !== 'recording',
+    extensionText: capsuleTitle.slice(0, 16),
+    layoutKind: 'pickup',
+    progressPercent: 0,
+    progressColor: capsuleBg,
+    pickupTitle: topic.slice(0, 64),
+    pickupContent: '${placeholder.timer}',
+    targetMachine: '',
+    targetSession: '',
+    keepTimeSec: state.phase === 'none' ? 0 : 15,
+    isMute: true,
+    customAbilityName: state.phase === 'none' ? undefined : LIVE_VIEW_CARD_ABILITY_NAME,
+    customAbilityParams: state.phase === 'none' ? undefined : customParams
   };
 }
 

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -47,8 +49,8 @@ func TestTaskRepositoryOwnershipNativeEvidenceIsBoundToReportTurn(t *testing.T) 
 				case "cached identical reply":
 					oldReply.Text = reply.Text
 					items = append(items, oldReply)
-				case "side conversation":
-					first.Source = &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "another-conversation"}
+				case "side conversation": // its own words: the task's start words are the task's own input from any conversation (#30939)
+					first.Text, first.Source = prompt.Text, &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "another-conversation"}
 					items = append([]proto.Item{first}, create...)
 					items = append(items, reply)
 				}

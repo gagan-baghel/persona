@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assistantBlocks, blockKey, blockOf, cardReply, checkCard, openTarget } from "./assistant-blocks";
+import { assistantBlocks, assistantCardText, blockKey, blockOf, cardReply, CARD_MOST, checkCard, openTarget, requiresOpenConfirmation, TEXT_MOST } from "./assistant-blocks";
 
 // The vectors every app and the hub are held to (sdk/go/wire/assistantblocks_test.go reads the same file).
 const FENCES = JSON.parse(
@@ -77,6 +77,33 @@ describe("卡片的客户端检查", () => {
   it("wraps one component with its fallback", () => {
     expect(checkCard('{"type":"text","text":"hi","fallback":"hi"}')).toEqual({ raw: { fallback: "hi", sections: [{ items: [{ type: "text", text: "hi" }] }] } });
   });
+
+  it("recovers only a bounded top-level fallback from oversized cards", () => {
+    const payload = "界".repeat(Math.ceil(CARD_MOST / 3));
+    const fallback = 'A "quoted" summary\nSecond line';
+    const valid = JSON.stringify({ data: { fallback: "Nested summary" }, fallback, payload });
+    expect(valid.length).toBeLessThan(CARD_MOST);
+    expect(checkCard(valid)).toEqual({ problem: "too_large", fallback });
+    const spoofed = JSON.stringify({ message: '"fallback": "Quoted decoy"', data: { fallback: "Nested decoy" }, Fallback: "Wrong case", payload });
+    expect(checkCard(spoofed)).toEqual({ problem: "too_large", fallback: "" });
+    expect(checkCard(JSON.stringify({ payload, fallback: "After the bounded prefix" }))).toEqual({ problem: "too_large", fallback: "" });
+  });
+
+  it("recovers a complete fallback before malformed JSON and caps the displayed text", () => {
+    const words = "a".repeat(TEXT_MOST);
+    const code = `{"\\u0066allback":"${words}extra","image":"${"x".repeat(CARD_MOST)}`;
+    expect(checkCard(code)).toEqual({ problem: "too_large", fallback: words });
+    expect(checkCard('{"fallback":"Small summary","payload":broken}')).toEqual({ problem: "json", fallback: "Small summary" });
+    expect(checkCard('{"fallback":"unfinished')).toEqual({ problem: "json", fallback: "" });
+  });
+
+  it("keeps the surrounding text and a caller-provided placeholder for closed unreadable fences", () => {
+    const unreadable = 'Before\r\n~~~persona-view\r\n{"broken":\r\n~~~\r\nAfter';
+    expect(assistantCardText(unreadable, "Card unavailable")).toBe("Before\r\nCard unavailable\r\nAfter");
+    expect(assistantCardText(unreadable)).toBe("Before\r\n\r\nAfter");
+    expect(assistantCardText('~~~persona-card\r{"title":"Trip"}\r~~~', "Card unavailable")).toBe("Trip");
+    expect(assistantCardText('~~~persona-card\n{"Fallback":"Wrong case"}\n~~~', "Card unavailable")).toBe("Card unavailable");
+  });
 });
 
 describe("open 目标（CheckAssistantOpen）", () => {
@@ -86,6 +113,11 @@ describe("open 目标（CheckAssistantOpen）", () => {
     expect(openTarget("persona://task/t1")).toEqual({ kind: "task", id: "t1" });
     expect(openTarget("persona://kb/people/a.md")).toEqual({ kind: "kb", path: ["people", "a.md"] });
     expect(openTarget("persona://file/m1/%2Ftmp%2Fa.txt")).toEqual({ kind: "file", mid: "m1", path: "/tmp/a.txt" });
+    expect(openTarget("persona://terminal/mac-studio-1")).toEqual({ kind: "terminal", mid: "mac-studio-1" });
+    expect(openTarget("persona://ext-terminal/ensemble/worker-1")).toEqual({ kind: "ext-terminal", extension: "ensemble", target: "worker-1" });
+    expect(requiresOpenConfirmation("persona://terminal/mac-studio-1")).toBe(true);
+    expect(requiresOpenConfirmation("persona://ext-terminal/ensemble/worker-1")).toBe(true);
+    expect(requiresOpenConfirmation("persona://session/m1/s1")).toBe(false);
   });
 
   it("refuses everything else", () => {
@@ -102,6 +134,17 @@ describe("open 目标（CheckAssistantOpen）", () => {
       "persona://task/a\u0000b",
       "https://example.com\\x",
       "file:///etc/passwd",
+      "persona://terminal/",
+      "persona://terminal/..",
+      "persona://terminal/a/b",
+      "persona://terminal/a%2Fb",
+      "persona://terminal/mac%201",
+      "persona://terminal/mac-1?x=1",
+      "persona://terminal/mac-1#frag",
+      "persona://ext-terminal/ensemble",
+      "persona://ext-terminal/BadUpper/shell-1",
+      "persona://ext-terminal/ensemble/..",
+      "persona://ext-terminal/ensemble/shell%201",
     ])
       expect(openTarget(bad), bad).toBeUndefined();
   });

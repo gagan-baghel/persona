@@ -58,7 +58,10 @@ describe("inline references in sent bubbles", () => {
       const button = buttons[i];
       expect(button.type).toBe("button");
       expect(button.tabIndex).toBe(0);
-      expect(button.querySelector("svg")?.getAttribute("width")).toBe("14");
+      expect(button.classList.contains("inline-reference")).toBe(true);
+      const icon = button.querySelector("svg");
+      expect(icon?.getAttribute("width")).toBe("14");
+      expect(icon?.getAttribute("class")).toContain("inline-reference-icon");
       expect(button.getAttribute("aria-expanded")).toBe("false");
       const id = button.getAttribute("aria-controls");
       expect(id).toBeTruthy();
@@ -114,5 +117,18 @@ describe("inline references in sent bubbles", () => {
     } finally {
       Reflect.deleteProperty(navigator, "clipboard");
     }
+  });
+});
+
+describe("the order of what a sent message carries (#29430)", () => {
+  it("draws its files before its context chips, as the composer stages them", async () => {
+    const tag = '<persona-file kind="file" path="/work/report.pdf" name="report.pdf" size="2048"/>';
+    await mount(`${contextXML(selection)}\n\nPlease check this\n${tag}`);
+    await vi.waitFor(() => expect(host.textContent).toContain("report.pdf"));
+    const group = host.querySelector("[data-context-group]")!;
+    expect(group).not.toBeNull();
+    const fileName = [...host.querySelectorAll<HTMLElement>("[data-user-bubble] *")].find((el) => el.childElementCount === 0 && el.textContent === "report.pdf")!;
+    expect(fileName).toBeDefined();
+    expect(fileName.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

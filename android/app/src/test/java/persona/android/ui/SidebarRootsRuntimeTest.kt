@@ -413,10 +413,10 @@ class SidebarRootsRuntimeTest {
             }
             rule.waitForIdle()
             settlePersona(world, landing)
-            assertEquals(InboxBar.Landing("fyi", false), landing.pending)
+            assertEquals(InboxBar.Landing("fyi"), landing.pending)
             pick(world, landing, repo, TodosRoute)
             settlePersona(world, landing)
-            assertEquals("To-dos does not drop the Inbox host's landing", InboxBar.Landing("fyi", false), landing.pending)
+            assertEquals("To-dos does not drop the Inbox host's landing", InboxBar.Landing("fyi"), landing.pending)
             pick(world, landing, repo, InboxRoute)
             assertEquals(listOf(InboxRoute, InboxItemRoute("note")), world.hosts.current.toList())
             rule.runOnIdle { world.hosts.current.removeAt(world.hosts.current.lastIndex) }

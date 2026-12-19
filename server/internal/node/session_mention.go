@@ -13,15 +13,14 @@ package node
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"html"
 	"strings"
 	"unicode"
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // sessionMentionURL starts a quoted session's address.
@@ -38,12 +37,7 @@ type sessionNotes struct {
 }
 
 func newSessionNotes(language, program string) sessionNotes {
-	notes := sessionNotes{language: language}
-	if proto.NodeAbs(program) {
-		encoded, _ := json.Marshal(program)
-		notes.executable = string(encoded)
-	}
-	return notes
+	return sessionNotes{language: language, executable: nodekit.QuotedExecutable(program)}
 }
 
 func (s sessionNotes) note(language, machine, session string) string {
@@ -56,7 +50,8 @@ func (s sessionNotes) note(language, machine, session string) string {
 // runtime's session, the node's own send) and before the send is recorded for its echo, so the transcript's line is
 // the text recorded.
 func (n *Node) withSessionMentions(ctx context.Context, id, text string) string {
-	if !strings.Contains(text, sessionMentionURL) || n.isAssistantSession(id) || n.guestOf(id) != nil {
+	isGuest, _, _, _, _ := n.guestSessionInfo(id, "")
+	if !strings.Contains(text, sessionMentionURL) || n.isAssistantSession(id) || isGuest {
 		return text
 	}
 	return newSessionNotes(agentPromptLanguage(ctx), cmp.Or(n.bin, n.exe)).apply(text)

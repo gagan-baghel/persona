@@ -16,9 +16,14 @@ import persona.core.navigation.LarkChatRoute
 import persona.core.navigation.LauncherRoute
 import persona.core.navigation.MachineDetailRoute
 import persona.core.navigation.MachinesRoute
+import persona.core.navigation.PublishedPagesRoute
 import persona.core.navigation.SettingsPageRoute
 import persona.core.navigation.SettingsRoute
 import persona.core.navigation.StarredMessagesRoute
+import persona.core.navigation.CoreTaskDetailRoute
+import persona.core.navigation.CoreTasksRoute
+import persona.core.navigation.PersonalTodoDetailRoute
+import persona.core.navigation.PersonalTodosRoute
 import persona.core.navigation.TodoDetailRoute
 import persona.core.navigation.TodosRoute
 import persona.feature.inbox.ConnectorThreadRoute
@@ -38,6 +43,7 @@ internal fun assistantStackEvidence(key: NavKey?, tab: AppTab = AppTab.Persona):
     null -> AssistantStackEvidence("none", null)
     AssistantRoute -> AssistantStackEvidence("assistant", null)
     StarredMessagesRoute -> AssistantStackEvidence("starred", null)
+    PublishedPagesRoute -> AssistantStackEvidence("published", null)
     AgentsRoute -> AssistantStackEvidence("agents", null)
     InboxRoute -> AssistantStackEvidence("inbox", null)
     SettingsRoute -> AssistantStackEvidence("settings", null)
@@ -45,6 +51,8 @@ internal fun assistantStackEvidence(key: NavKey?, tab: AppTab = AppTab.Persona):
     KnowledgeRoute -> AssistantStackEvidence("knowledge", null)
     is KnowledgeKindRoute -> AssistantStackEvidence("knowledge/${key.kind.wire}", null)
     TodosRoute -> AssistantStackEvidence("todos", null)
+    CoreTasksRoute -> AssistantStackEvidence("tasks", null)
+    PersonalTodosRoute -> AssistantStackEvidence("personal-todos", null)
     is ChatRoute -> AssistantStackEvidence("${tab.name}/chat", "${key.machineId}/${key.sessionId}")
     is InteractionRoute -> AssistantStackEvidence("${tab.name}/chat", "${key.chat.machineId}/${key.chat.sessionId}")
     is LarkRoute -> AssistantStackEvidence("inbox/lark", key.itemId ?: key.feedId)
@@ -62,6 +70,8 @@ internal fun assistantStackEvidence(key: NavKey?, tab: AppTab = AppTab.Persona):
     is LauncherRoute -> AssistantStackEvidence("machines/launcher", "${key.machineId}/${key.name}")
     is KnowledgeDetailRoute -> AssistantStackEvidence("knowledge/${key.kind.wire}", key.id)
     is TodoDetailRoute -> AssistantStackEvidence("todos/detail", key.todoId)
+    is CoreTaskDetailRoute -> AssistantStackEvidence("tasks/detail", "${key.manager}/${key.taskId}")
+    is PersonalTodoDetailRoute -> AssistantStackEvidence("personal-todos/detail", "${key.manager}/${key.todoId}")
     is ExtensionUiRoute -> AssistantStackEvidence("extension/${key.extensionId}/${key.uiId}", "${key.extensionId}/${key.uiId}")
     is SettingsPageRoute -> AssistantStackEvidence("settings/${key.page.name}", key.page.name)
     else -> AssistantStackEvidence(key::class.simpleName ?: "unknown", null)

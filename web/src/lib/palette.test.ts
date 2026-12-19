@@ -9,6 +9,7 @@ import {
   IDLE_PANES,
   inboxHits,
   orderGroups,
+  palettePlaces,
   placeHits,
   type PlaceInput,
   openPalette,
@@ -112,6 +113,15 @@ describe("context commands (the hook other modules register into)", () => {
   });
 });
 
+it("admits existing fixed places and new ones only when their owner opts in", () => {
+  const history: PlaceInput = { key: "history", title: "History", icon: "list", to: { name: "history" } };
+  const future = { ...history, key: "future", title: "New", words: "details" };
+  expect(palettePlaces([history, future]).map((p) => p.key)).toEqual(["history"]);
+  expect(palettePlaces([{ ...future, paletteEnabled: true }], () => "alias")).toEqual([
+    expect.objectContaining({ key: "future", words: "details alias" }),
+  ]);
+});
+
 describe("registered commands", () => {
   const all = new Set(SHORTCUTS.map((s) => s.id));
   const base = { bindings: bindingsOf({}), available: (id: string) => all.has(id), run: () => {}, machines: [] as { id: string; name: string }[], shortcuts: SHORTCUTS, scopeLabels: SCOPE_LABEL };
@@ -124,6 +134,17 @@ describe("registered commands", () => {
     expect(list.find((c) => c.id === "app:right-panel")).toMatchObject({ section: "会话页", chord: "Mod+B" });
     expect(list.find((c) => c.id === "app:collapse-tree")).toMatchObject({ section: "侧边栏", chord: "Mod+Alt+Shift+Up" });
   });
+  it("requires opt-in for new app commands, even with an available handler or a default chord", () => {
+    const extra = { id: "app:future", title: "Future", run: () => {} };
+    const shortcut = { ...SHORTCUTS[0], id: "future-shortcut" };
+    const input = { ...base, available: () => true, shortcuts: [shortcut], extra: [extra] };
+    expect(appCommands(input)).toEqual([]);
+    const chosen = appCommands({
+      ...input, shortcuts: [{ ...shortcut, paletteEnabled: true }], extra: [{ ...extra, paletteEnabled: true }],
+    });
+    expect(chosen.map((c) => c.id)).toEqual(["app:future-shortcut", "app:future"]);
+  });
+
   it("leaves out commands nothing handles", () => {
     const list = appCommands({ ...base, available: (id) => id === "settings" });
     expect(list.map((c) => c.id)).toEqual(["app:settings"]);
@@ -140,12 +161,27 @@ describe("registered commands", () => {
   });
   it("turns the machine command into one per machine, with that machine's digit", () => {
     const ran: unknown[][] = [];
-    const list = appCommands({ ...base, machines: [{ id: "a", name: "Alpha" }, { id: "b", name: "Beta" }], run: (...a) => void ran.push(a) });
+    // Mod+1–9: the desktop app's and an installed window's default
+    const list = appCommands({ ...base, bindings: bindingsOf({ machine: "Mod+1-9" }), machines: [{ id: "a", name: "Alpha" }, { id: "b", name: "Beta" }], run: (...a) => void ran.push(a) });
     const machines = list.filter((c) => c.id.startsWith("app:machine:"));
     expect(machines.map((c) => [c.title, c.chord])).toEqual([["切换到电脑：Alpha", "Mod+1"], ["切换到电脑：Beta", "Mod+2"]]);
     machines[1]!.run();
     expect(ran).toEqual([["machine", 2]]);
     expect(list.some((c) => c.id === "app:machine")).toBe(false);
+  });
+  it("still lists one per machine where the command has no key (a browser tab's default, #23189)", () => {
+    const ran: unknown[][] = [];
+    const list = appCommands({ ...base, machines: [{ id: "a", name: "Alpha" }, { id: "b", name: "Beta" }], run: (...a) => void ran.push(a) });
+    expect(base.bindings.machine).toBe("");
+    const machines = list.filter((c) => c.id.startsWith("app:machine:"));
+    expect(machines.map((c) => [c.title, c.chord])).toEqual([["切换到电脑：Alpha", undefined], ["切换到电脑：Beta", undefined]]);
+    expect(machines.map((c) => commandKeys(c, "other"))).toEqual([[], []]);
+    machines[0]!.run();
+    expect(ran).toEqual([["machine", 1]]);
+    expect(list.some((c) => c.id === "app:machine")).toBe(false);
+    // and with the key the user gave it
+    const rebound = appCommands({ ...base, bindings: bindingsOf({ machine: "Mod+Alt+Shift+1-9" }), machines: [{ id: "a", name: "Alpha" }] });
+    expect(rebound.find((c) => c.id === "app:machine:1")!.chord).toBe("Mod+Alt+Shift+1");
   });
   it("puts commands without a shortcut after, as given", () => {
     const extra: PaletteCommand = { id: "app:new-agent", title: "新建 Agent", run: () => {} };
@@ -256,6 +292,29 @@ describe("terminal panes in ⌘K", () => {
   });
   it("finds nothing on a machine whose panes could not be read", () => {
     expect(terminalHits([], "anything")).toEqual([]);
+  });
+  it("opens a shell of My terminals on the Terminal page, and names its space as the page does", () => {
+    const home: PanesResponse = {
+      hosts: [{
+        ...listing.hosts[0]!,
+        abilities: { home_space: true },
+        workspaces: [{ id: "w9", label: "Persona ~/", number: 3, role: "home", cwd: "/home/me" }],
+        tabs: [{ id: "w9:t1", workspace_id: "w9", label: "shell", number: 1 }, { id: "w9:t2", workspace_id: "w9", label: "notes", number: 2 }],
+        panes: [
+          { pane: "w9:p1", terminal: "pane:w9:p1", tab_id: "w9:t1", workspace_id: "w9", title: "htop", cwd: "/home/me" },
+          { pane: "w9:p2", terminal: "pane:w9:p2", tab_id: "w9:t2", workspace_id: "w9", title: "vim", cwd: "/home/me/notes" },
+        ],
+      }],
+    };
+    const spaces = buildTerminalTree(home, []);
+    const [hit] = terminalHits([{ mid: "m1", machine: "Studio", spaces, sessionIds: new Set() }], "htop");
+    expect(hit).toMatchObject({ to: { name: "shell", mid: "m1", id: "pane:w9:p1" }, trail: "Studio › 我的终端 › shell" });
+    expect(hit!.trail).not.toContain("Persona ~/");
+    // the home folder itself goes unsaid (every shell there starts in it); another directory is named
+    const [first, second] = spaces.find((s) => s.home)!.tabs.map((t) => t.panes[0]!);
+    expect(first!.detail).toBe("");
+    expect(second!.detail).toContain("notes");
+    expect(terminalHits([machine()], "cargo")[0]!.to.name).toBe("terminal");
   });
 });
 

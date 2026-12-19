@@ -13,9 +13,12 @@ class SendMotionFrame extends FrameCallback {
 }
 
 // Persona's BeautifulUI bridge uses the system label for the highlight and secondary label for both base inks.
-@Extend(Text) function feedbackType(workHeader: boolean) {
-  .fontSize(15).maxFontScale(Tokens.interfaceScaleFor(workHeader ? 12.5 : 15))
-  .letterSpacing(workHeader ? -0.15 : 0).lineHeight(workHeader ? 22.5 : undefined)
+@Extend(Text) function feedbackType(workHeader: boolean, fontScale: number, compact: boolean) {
+  .fontSize(Tokens.typeSize('secondary', compact))
+  .minFontScale(Tokens.typeMinScale('secondary'))
+  .maxFontScale(workHeader ? Tokens.interfaceScaleFor(12.5) : Tokens.typeMaxScale('secondary'))
+  .letterSpacing(workHeader ? -0.15 : 0)
+  .lineHeight(workHeader ? Tokens.typeLineHeightVp('secondary', fontScale, compact) : undefined)
   .maxLines(workHeader ? 1 : undefined)
 }
 
@@ -57,7 +60,7 @@ export struct BeautifulSendStatus {
           .linearGradient({angle:90,colors:[[Color.Transparent,0.35],[$r('sys.color.font_primary'),0.5],[Color.Transparent,0.65]]})
           .position({x:0,y:0}).translate({x:(this.travel ? 0.5 : -1.5)*this.textWidth})
           .animation(this.travel ? {duration:1400,curve:Curve.Linear,iterations:-1,playMode:PlayMode.Normal} : undefined)
-        Text(tr('chat_feedback_'+this.phase)).feedbackType(this.workHeader)
+        Text(tr('chat_feedback_'+this.phase)).feedbackType(this.workHeader, this.env.fontScale, this.env.isCompactSlab)
           .width(this.textWidth).height(this.textHeight).fontColor(Color.White)
           .blendMode(BlendMode.DST_IN,BlendApplyType.OFFSCREEN)
       }.width(this.textWidth).height(this.textHeight).clip(true)
@@ -84,8 +87,9 @@ export struct BeautifulSendStatus {
   build() {
     Row({space:6}) {
       if (this.workHeader) this.runIcon()
+      else if (this.phase === 'queued') SymbolGlyph($r('sys.symbol.clock')).fontSize('13vp').fontColor([$r('sys.color.font_secondary')]).accessibilityLevel('no')
       else PhoneOutlineIcon({name:'beautifulSparkle',iconScale:13/24,color:Colors.ai})
-      Text(tr('chat_feedback_'+this.phase)).feedbackType(this.workHeader).fontColor($r('sys.color.font_secondary'))
+      Text(tr('chat_feedback_'+this.phase)).feedbackType(this.workHeader, this.env.fontScale, this.env.isCompactSlab).fontColor($r('sys.color.font_secondary'))
         .onAreaChange((_old:Area,area:Area) => {
           this.textWidth = Number(area.width); this.textHeight = Number(area.height);
         })

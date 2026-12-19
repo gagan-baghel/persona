@@ -9,7 +9,7 @@
   "gone": "这项内容已不可用。",
   "too_large": "请求的内容太大。",
   "rate_limited": "请求过于频繁，请稍后重试。",
-  "internal": "hub 遇到了错误，请稍后重试。",
-  "bad_gateway": "hub 无法连接上游服务。",
+  "internal": "Persona 服务器遇到了错误，请稍后重试。",
+  "bad_gateway": "Persona 服务器无法连接上游服务。",
   "unavailable": "服务暂时不可用，请稍后重试。"
 }

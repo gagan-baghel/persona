@@ -1,5 +1,5 @@
 {
-  "unavailable": "Saved searches are not available on this hub yet. Update it and try again.",
+  "unavailable": "Saved searches are not available on this Persona server yet. Update it and try again.",
   "invalid": "Check the search name and query. Use up to 64 characters for the name and 1024 bytes for an Agent search query.",
   "conflict": "Saved searches changed elsewhere. Reload them and try again.",
   "duplicate": "A saved search already uses this name or identity. Choose another name.",

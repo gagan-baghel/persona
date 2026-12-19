@@ -1,0 +1,489 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.hoisted(() => {
+  globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  window.matchMedia ??= ((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+});
+
+import { resetDirectionNames } from "../lib/direction-names";
+import { resetDirectionTree, type DirectionTree } from "../lib/direction-tree";
+import { getState, patchAssistant, refreshAssistant, reset, upsertSession } from "../lib/store";
+import { sidebarDerivedNav, writeSidebarDerivedNav } from "../lib/labs";
+import { t } from "../i18n";
+import type { Session } from "../lib/types";
+import { POPOVER_POINTER_LEAVE_MS } from "./assistant/usePopoverPointerLeave";
+import { Sidebar } from "./shell/navigation/Sidebar";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function flush() {
+  return act(async () => {
+    await vi.dynamicImportSettled();
+  });
+}
+
+describe("Sidebar Labs gating (sidebar-derived-nav)", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  let sidebar: { unarchived_chat_count: number } | null | undefined;
+
+  beforeEach(() => {
+    sidebar = undefined;
+    localStorage.clear();
+    reset();
+    const conv: Session = {
+      machine_id: "m1",
+      manager: "assistant",
+      session_id: "c1",
+      title: "Main discussion",
+      assistant: true,
+      cwd: "",
+      status: "idle",
+      state: "idle",
+      updated_at: "2026-12-06T06:00:00Z",
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        const path = new URL(url, "http://x").pathname;
+        const body = path === "/api/v1/assistant"
+          ? { machine_id: "m1", main: "c1", name: "Assistant", conversations: [conv], sidebar }
+          : path === "/api/v1/machines"
+            ? { machines: [{ id: "m1", name: "Hub", online: true }] }
+            : {};
+        return Promise.resolve(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
+      }),
+    );
+    upsertSession(conv);
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    reset();
+    resetDirectionNames();
+    resetDirectionTree();
+  });
+
+  it.each([undefined, null, { unarchived_chat_count: 42 }, { unarchived_chat_count: 0 }])("shows the hub total in derived navigation: %j", async (value) => {
+    sidebar = value;
+    await refreshAssistant();
+    writeSidebarDerivedNav(true);
+    await act(async () => { root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />); });
+    await flush();
+    const count = value?.unarchived_chat_count ?? 1;
+    expect([...host.querySelectorAll("span[title]")].some((el) => el.textContent === String(count))).toBe(true);
+  });
+
+  it("defaults to off and toggles cleanly between classic Sidebar and 3-tab SidebarDerived", async () => {
+    await refreshAssistant();
+    expect(sidebarDerivedNav()).toBe(false);
+
+    await act(async () => {
+      root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+    });
+    await flush();
+
+    expect(host.querySelectorAll("[data-primary-tab]").length).toBe(0);
+
+    await act(async () => {
+      writeSidebarDerivedNav(true);
+    });
+    await flush();
+
+    const tabs = [...host.querySelectorAll<HTMLElement>("[data-primary-tab]")].map((el) =>
+      el.getAttribute("data-primary-tab"),
+    );
+    expect(tabs).toEqual(["chats", "dispatched", "local"]);
+
+    await act(async () => {
+      writeSidebarDerivedNav(false);
+    });
+    await flush();
+
+    expect(host.querySelectorAll("[data-primary-tab]").length).toBe(0);
+  });
+
+  it("follows assistant.sidebar_derived_nav from the server over stale localStorage", async () => {
+    await refreshAssistant();
+    writeSidebarDerivedNav(true);
+
+    await act(async () => {
+      patchAssistant({ sidebar_derived_nav: false });
+      root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+    });
+    await flush();
+    expect(host.querySelectorAll("[data-primary-tab]").length).toBe(0);
+
+    await act(async () => {
+      patchAssistant({ sidebar_derived_nav: true });
+    });
+    await flush();
+    expect([...host.querySelectorAll<HTMLElement>("[data-primary-tab]")].map((el) => el.getAttribute("data-primary-tab"))).toEqual([
+      "chats", "dispatched", "local",
+    ]);
+
+    await act(async () => {
+      patchAssistant({ sidebar_derived_nav: false });
+    });
+    await flush();
+    expect(host.querySelectorAll("[data-primary-tab]").length).toBe(0);
+  });
+
+  it("constrains horizontal overflow on [data-sidebar-scroller] and keeps coarse-pointer compose action within scroller bounds (#32047)", async () => {
+    await refreshAssistant();
+    writeSidebarDerivedNav(true);
+    await act(async () => {
+      root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+    });
+    await flush();
+
+    const scroller = host.querySelector<HTMLElement>("[data-sidebar-scroller]")!;
+    expect(scroller.className).toMatch(/\boverflow-x-hidden\b/);
+    expect(scroller.className).toMatch(/\boverflow-y-auto\b/);
+
+    const compose = host.querySelector<HTMLElement>('[data-ui-placement="core/navigation.conversation-create"]')!;
+    expect(compose.className).toContain("[@media(pointer:coarse)]:size-11");
+  });
+
+  it("defers CompleteSessions (summary=0) while primaryTab is chats and enables it on dispatched", async () => {
+    getState().features = ["sessions_list"];
+    localStorage.setItem("persona.sidebarPrimaryTab", "chats");
+    await refreshAssistant();
+    writeSidebarDerivedNav(true);
+
+    const fetchMock = globalThis.fetch as ReturnType<typeof vi.fn>;
+    fetchMock.mockClear();
+
+    await act(async () => {
+      root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+    });
+    await flush();
+
+    const fullCallsOnChats = fetchMock.mock.calls.filter(([u]) => String(u).includes("summary=0"));
+    expect(fullCallsOnChats.length).toBe(0);
+
+    const dispatchedTab = host.querySelector<HTMLButtonElement>('[data-primary-tab="dispatched"]');
+    expect(dispatchedTab).not.toBeNull();
+    await act(async () => {
+      dispatchedTab?.click();
+    });
+    await flush();
+
+    const fullCallsOnDispatched = fetchMock.mock.calls.filter(([u]) => String(u).includes("summary=0"));
+    expect(fullCallsOnDispatched.length).toBeGreaterThan(0);
+  });
+});
+
+describe("SidebarDerived pinned directions and expansion", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    localStorage.clear();
+    reset();
+    resetDirectionNames();
+    resetDirectionTree();
+    history.replaceState(null, "", "/persona/lead-1");
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    reset();
+    resetDirectionNames();
+    resetDirectionTree();
+  });
+
+  const settle = async () => {
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        await vi.dynamicImportSettled();
+        await Promise.resolve();
+      });
+    }
+  };
+
+  it("preserves the pinned directions section and expands inline to reveal tasks and launched agents", async () => {
+    const conv = (session_id: string, title: string, extra: Partial<Session> = {}): Session => ({
+      machine_id: "m1",
+      manager: "assistant",
+      session_id,
+      title,
+      assistant: true,
+      origin: "user",
+      cwd: "",
+      status: "idle",
+      state: "idle",
+      updated_at: "2026-12-10T09:00:00Z",
+      ...extra,
+    });
+    const tree: DirectionTree = {
+      directions: [
+        {
+          id: "lead-1",
+          name: "Asset Allocation",
+          counts: { working: 1, needs_you: 0, stuck: 0, review: 0 },
+          running: true,
+          tasks: [
+            {
+              id: "todo-1",
+              title: "Rebalance ETFs",
+              state: "working",
+              agents: [
+                {
+                  machine_id: "mac",
+                  session_id: "agent-1",
+                  title: "Portfolio worker",
+                  state: "working",
+                  children: [
+                    { machine_id: "mac", session_id: "agent-2", title: "Sub analyst", state: "idle" },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: "lead-cont",
+          name: "Pinned Continuation",
+          counts: { working: 0, needs_you: 0, stuck: 0, review: 0 },
+          running: false,
+          tasks: [],
+        },
+        {
+          id: "lead-ext",
+          name: "External Worker Lead",
+          counts: { working: 0, needs_you: 0, stuck: 0, review: 0 },
+          running: false,
+          external: true,
+          machine_id: "mac",
+          session_id: "ext-agent-1",
+          tasks: [],
+        },
+      ],
+    };
+
+    const conversations = [
+      conv("main", "Main"),
+      conv("lead-1", "Asset Allocation"),
+      conv("lead-cont", "Old continuation", { continued_from: "old-main" }),
+      conv("recent-1", "Ordinary Recent Chat", { updated_at: "2026-12-10T08:00:00Z" }),
+    ];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        const path = new URL(url, "http://x").pathname;
+        const body = path === "/api/v1/assistant"
+          ? {
+            machine_id: "m1",
+            main: "main",
+            name: "Assistant",
+            leaders: ["lead-1", "lead-cont", "lead-ext"],
+            conversations,
+          }
+          : path === "/api/v1/assistant/directions/tree"
+            ? tree
+            : path === "/api/v1/assistant/leaders"
+              ? {
+                leaders: [
+                  { id: "lead-1", name: "Asset Allocation" },
+                  { id: "lead-cont", name: "Pinned Continuation" },
+                  { id: "lead-ext", name: "External Worker Lead", external: true, machine_id: "mac", session_id: "ext-agent-1" },
+                ],
+              }
+              : path === "/api/v1/machines"
+                ? { machines: [{ id: "m1", name: "Hub", online: true }, { id: "mac", name: "Mac", online: true }] }
+                : {};
+        return Promise.resolve(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
+      }),
+    );
+
+    localStorage.setItem("persona.sidebarPrimaryTab", "chats");
+    await refreshAssistant();
+    writeSidebarDerivedNav(true);
+
+    await act(async () => {
+      root.render(<Sidebar route={{ name: "persona", sid: "lead-1" }} onSearch={() => {}} onNewAgent={() => {}} />);
+    });
+    await settle();
+
+    const chatsPanel = host.querySelector<HTMLElement>("[data-sidebar-chats-panel]")!;
+    expect(chatsPanel).not.toBeNull();
+    expect(chatsPanel.textContent).toContain(t("sidebar.directions"));
+    expect(chatsPanel.textContent).toContain(t("sidebar.recent_chats"));
+
+    // All pinned directions (including continuation and external direction) remain in Pinned, not flattened or dropped.
+    const pinnedIds = [...chatsPanel.querySelectorAll<HTMLElement>("[data-direction]")].map((el) => el.dataset.direction);
+    expect(pinnedIds).toEqual(["lead-1", "lead-cont", "lead-ext"]);
+    expect(chatsPanel.querySelector('[data-direction="lead-ext"] a[href="/s/mac/ext-agent-1"]')).not.toBeNull();
+    // Pinned continuation stays under Mine -> Pinned rather than spawning a Continuations tab.
+    expect(chatsPanel.querySelector('[data-chat-sub-tab="continuations"]')).toBeNull();
+
+    // Disclosure button on the pinned direction expands inline to show tasks and launched agents without opening popover.
+    const dir = chatsPanel.querySelector<HTMLElement>('[data-direction="lead-1"]')!;
+    const expandBtn = dir.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(expandBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(dir.querySelector('a[href^="/todos?id="]')).toBeNull();
+
+    act(() => {
+      expandBtn.click();
+    });
+    await settle();
+
+    expect(expandBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(dir.querySelector('a[href="/todos?id=todo-1"]')).not.toBeNull();
+    expect(document.body.querySelector('[aria-haspopup="dialog"][aria-expanded="true"]')).toBeNull();
+
+    const taskExpandBtn = dir.querySelector<HTMLButtonElement>(`button[aria-label="${t("sidebar.task_agents", { name: "Rebalance ETFs" })}"]`)!;
+    act(() => {
+      taskExpandBtn.click();
+    });
+    await settle();
+
+    expect(dir.querySelector('a[href="/s/mac/agent-1"]')?.textContent).toContain("Portfolio worker");
+    expect(dir.querySelector('a[href="/s/mac/agent-2"]')?.textContent).toContain("Sub analyst");
+
+    // Clicking the pinned conversation row link itself still toggles DerivedChatsPopover on desktop.
+    const convLink = dir.querySelector<HTMLAnchorElement>('a[href="/persona/lead-1"]')!;
+    act(() => {
+      convLink.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    });
+    await settle();
+    expect(convLink.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("auto-closes Main Chat and pinned direction popovers on mouse pointer leave in SidebarDerived while keeping classic Sidebar unchanged", async () => {
+    const conv = (session_id: string, title: string): Session => ({
+      machine_id: "m1",
+      manager: "assistant",
+      session_id,
+      title,
+      assistant: true,
+      origin: "user",
+      cwd: "",
+      status: "idle",
+      state: "idle",
+      updated_at: "2026-12-10T09:00:00Z",
+    });
+    const conversations = [
+      conv("main", "Main"),
+      conv("lead-1", "Asset Allocation"),
+      conv("recent-1", "Ordinary Recent Chat"),
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        const path = new URL(url, "http://x").pathname;
+        const body = path === "/api/v1/assistant"
+          ? { machine_id: "m1", main: "main", name: "Assistant", leaders: ["lead-1"], conversations }
+          : path === "/api/v1/machines"
+            ? { machines: [{ id: "m1", name: "Hub", online: true }] }
+            : {};
+        return Promise.resolve(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
+      }),
+    );
+
+    localStorage.setItem("persona.sidebarPrimaryTab", "chats");
+    await refreshAssistant();
+    writeSidebarDerivedNav(true);
+
+    await act(async () => {
+      root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+    });
+    await settle();
+
+    vi.useFakeTimers();
+    try {
+      const mouseClick = (el: HTMLElement) => {
+        act(() => {
+          el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+          el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail: 1 }));
+        });
+      };
+
+      // 1. Main Chat AllChatsPopover in SidebarDerived: mouse leave from row closes after debounce.
+      const mainRow = host.querySelector<HTMLAnchorElement>("[data-main-chat-row]")!;
+      expect(mainRow).not.toBeNull();
+      mouseClick(mainRow);
+      await settle();
+      expect(document.body.querySelector("[data-all-chats]")).not.toBeNull();
+
+      act(() => { mainRow.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" })); });
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS); });
+      expect(document.body.querySelector("[data-all-chats]")).toBeNull();
+
+      // Re-open Main Chat via keyboard (detail === 0): stray outside pointermove must NOT close it.
+      act(() => {
+        mainRow.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail: 0 }));
+      });
+      await settle();
+      expect(document.body.querySelector("[data-all-chats]")).not.toBeNull();
+      act(() => { document.body.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" })); });
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS + 100); });
+      expect(document.body.querySelector("[data-all-chats]")).not.toBeNull();
+
+      // Re-clicking Main Chat still toggles it closed.
+      mouseClick(mainRow);
+      expect(document.body.querySelector("[data-all-chats]")).toBeNull();
+
+      // 2. Pinned direction DerivedChatsPopover in SidebarDerived: bridges gap into panel, closes after leaving panel.
+      const leadLink = host.querySelector<HTMLAnchorElement>('a[href="/persona/lead-1"]')!;
+      expect(leadLink).not.toBeNull();
+      mouseClick(leadLink);
+      await settle();
+      const derivedPanel = document.body.querySelector<HTMLElement>("[data-derived-chats]")!;
+      expect(derivedPanel).not.toBeNull();
+
+      act(() => { leadLink.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" })); });
+      act(() => { vi.advanceTimersByTime(80); });
+      act(() => { derivedPanel.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "mouse" })); });
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS + 100); });
+      expect(document.body.querySelector("[data-derived-chats]")).not.toBeNull();
+
+      act(() => { derivedPanel.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" })); });
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS); });
+      expect(document.body.querySelector("[data-derived-chats]")).toBeNull();
+
+      // 3. Classic Sidebar (Labs off): AllChatsPopover does NOT close on mouse pointer leave.
+      await act(async () => { writeSidebarDerivedNav(false); });
+      await settle();
+      const viewAll = host.querySelector<HTMLAnchorElement>('[data-ui-placement="core/navigation.conversation-view-all"]')!;
+      expect(viewAll).not.toBeNull();
+      mouseClick(viewAll);
+      await settle();
+      const classicPopover = document.body.querySelector<HTMLElement>("[data-all-chats]")!;
+      expect(classicPopover).not.toBeNull();
+
+      act(() => { viewAll.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" })); });
+      act(() => { classicPopover.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" })); });
+      act(() => { vi.advanceTimersByTime(POPOVER_POINTER_LEAVE_MS + 100); });
+      expect(document.body.querySelector("[data-all-chats]")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

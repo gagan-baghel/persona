@@ -1,6 +1,6 @@
 import XCTest
 
-/// A multi-select question read off the terminal (docs/protocol/protocol.md「Terminal dialogs」「多选」): the card starts from what the
+/// A multi-select question read off the terminal (docs/protocol/protocol.md「Terminal dialogs」「Multi-select」): the card starts from what the
 /// computer shows and sends every tick and the free text together. Against scripts/mock/mock_hub.py started with
 /// MOCK_SCREEN_MULTI=1 (TEST_RUNNER_PERSONA_MULTI_HUB=http://127.0.0.1:<port>); both styles
 /// (TEST_RUNNER_PERSONA_UI_STYLE=beautiful). Each case starts from the card unanswered (`/mock/reset`).

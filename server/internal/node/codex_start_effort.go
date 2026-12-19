@@ -3,24 +3,20 @@ package node
 import (
 	"bytes"
 	"context"
-	"errors"
-	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdiscovery"
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
 // codexProfileKey matches a line that selects a Codex profile (`profile = "…"`, quoted or not), in any table.
-var codexProfileKey = lazyre.New(`(?m)^[ \t]*"?profile"?[ \t]*=`)
+var codexProfileKey = codexdiscovery.ProfileKey
 
 // codexOwnEffort is e without an effort the Codex that argv starts in cwd already runs (codexEffortInherited).
 func (n *Node) codexOwnEffort(ctx context.Context, argv, pane []string, cwd string, e modelExecution) modelExecution {
@@ -74,25 +70,26 @@ func (n *Node) codexEffortInherited(ctx context.Context, argv, pane []string, cw
 	if runtime.GOOS == "windows" {
 		return true
 	}
-	exe, home := n.codexStartCLI(ctx, words, pane, argv[:len(argv)-len(words)], cwd)
+	exe, home, _ := n.codexStartCLI(ctx, words, pane, argv[:len(argv)-len(words)], cwd)
 	return exe != "" && sameDir(home, n.codexHome())
 }
 
-// codexStartCLI resolves the native executable and home under the same rc files as codex-start.
+// codexStartCLI resolves the native executable, home and config override under the same rc files as codex-start.
 // Opaque wrappers can change provider, home or permissions before invoking the CLI.
-func (n *Node) codexStartCLI(ctx context.Context, words, pane, assignments []string, cwd string) (string, string) {
+func (n *Node) codexStartCLI(ctx context.Context, words, pane, assignments []string, cwd string) (string, string, string) {
 	exe := words[0]
 	home := firstNonEmpty(os.Getenv("CODEX_HOME"), n.codexHome())
+	configDir := os.Getenv("CODEX_CONFIG_DIR")
 	if runtime.GOOS == "windows" {
 		path, err := exec.LookPath(exe)
 		if err != nil {
-			return "", ""
+			return "", "", ""
 		}
 		path, _, err = codexStartProgram(path, true, nil)
 		if err != nil || !strings.EqualFold(filepath.Ext(path), ".exe") {
-			return "", ""
+			return "", "", ""
 		}
-		return path, home
+		return path, home, configDir
 	}
 	if exe == "codex" {
 		// codex-start preserves a same-name shell function. Its flags are not in argv and may select another effort.
@@ -110,7 +107,7 @@ elif [ -n "${BASH_VERSION-}" ]; then
 else
   exit 0
 fi
-printf '\001persona-codex-unshadowed\001%s\001%s\001' "$p" "${CODEX_HOME:-$HOME/.codex}"
+printf '\001persona-codex-unshadowed\001%s\001%s\001%s\001' "$p" "${CODEX_HOME:-$HOME/.codex}" "${CODEX_CONFIG_DIR-}"
 `)
 		cmd.Dir = cwd
 		cmd.Env = append(append(cmd.Environ(), pane...), assignments...)
@@ -119,25 +116,29 @@ printf '\001persona-codex-unshadowed\001%s\001%s\001' "$p" "${CODEX_HOME:-$HOME/
 		out, err := cmd.Output()
 		_, found, ok := bytes.Cut(out, []byte("\x01persona-codex-unshadowed\x01"))
 		if err != nil || !ok {
-			return "", ""
+			return "", "", ""
 		}
 		path, rest, ok := bytes.Cut(found, []byte("\x01"))
 		if !ok {
-			return "", ""
+			return "", "", ""
 		}
-		homeBytes, _, ok := bytes.Cut(rest, []byte("\x01"))
+		homeBytes, rest, ok := bytes.Cut(rest, []byte("\x01"))
 		if !ok {
-			return "", ""
+			return "", "", ""
 		}
-		exe, home = string(path), string(homeBytes)
+		configBytes, _, ok := bytes.Cut(rest, []byte("\x01"))
+		if !ok {
+			return "", "", ""
+		}
+		exe, home, configDir = string(path), string(homeBytes), string(configBytes)
 	}
 	if !filepath.IsAbs(exe) {
 		exe = filepath.Join(cwd, exe)
 	}
 	if !codexCLIExecutable(exe) {
-		return "", ""
+		return "", "", ""
 	}
-	return exe, home
+	return exe, home, configDir
 }
 
 // codexPaneEnv is what a pane of launch's engine holds before its shell reads the rc files, which may choose another
@@ -149,93 +150,26 @@ func codexPaneEnv(launch host.Launcher) []string {
 	return []string{"HERDR_ENV=1", "TERM_PROGRAM=herdr", herdrAgentEnv + "=" + herdrAgentFor(launch, "codex")}
 }
 
-// codexCLIExecutable: path is the Codex CLI itself, a native executable, or one of the official launchers that only
-// exec it: npm's bin/codex.js, or the /bin/sh shim a desktop app bundles in codex-cli/bin, which execs
-// ../CodexCLI.app/Contents/MacOS/codex. Leaving that shim out would take every start through it off the shared
-// app-server (#4860). Any other script may set its own CODEX_HOME or profile (#10432).
+// codexCLIExecutable: path is the Codex CLI itself, a native executable, or one of the official launchers
+// that only exec it: npm's bin/codex.js, or the /bin/sh shim a desktop app bundles in codex-cli/bin, which execs
+// ../CodexCLI.app/Contents/MacOS/codex. The pure identity check lives in codexdiscovery.
 func codexCLIExecutable(path string) bool {
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return false
-	}
-	if nativeExecutable(real) {
-		return true
-	}
-	if strings.HasSuffix(filepath.ToSlash(real), "/node_modules/@openai/codex/bin/codex.js") {
-		return true
-	}
-	bin := filepath.Dir(real)
-	if filepath.Base(real) != "codex" || filepath.Base(bin) != "bin" || filepath.Base(filepath.Dir(bin)) != "codex-cli" {
-		return false
-	}
-	st, err := os.Stat(real)
-	if err != nil || st.Size() > 4096 {
-		return false
-	}
-	b, err := os.ReadFile(real)
-	return err == nil && bytes.HasPrefix(b, []byte("#!/bin/sh\n")) &&
-		bytes.Contains(b, []byte("/../CodexCLI.app/Contents/MacOS/codex\" \"$@\"")) &&
-		!bytes.Contains(b, []byte("CODEX_HOME")) && !bytes.Contains(b, []byte("profile")) &&
-		nativeExecutable(filepath.Join(filepath.Dir(bin), "CodexCLI.app", "Contents", "MacOS", "codex"))
+	return codexdiscovery.IsCLIExecutable(path)
 }
 
 // nativeExecutable: path is a regular file holding a Mach-O or ELF program.
 func nativeExecutable(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
-		return false
-	}
-	var magic [4]byte
-	if _, err := io.ReadFull(f, magic[:]); err != nil {
-		return false
-	}
-	switch string(magic[:]) {
-	case "\x7fELF",
-		"\xfe\xed\xfa\xce", "\xce\xfa\xed\xfe", "\xfe\xed\xfa\xcf", "\xcf\xfa\xed\xfe", // Mach-O, 32 and 64 bit
-		"\xca\xfe\xba\xbe", "\xca\xfe\xba\xbf": // universal
-		return true
-	}
-	return false
+	return codexdiscovery.IsNativeExecutable(path)
 }
 
-// noProjectEffort: none of the project configs Codex may read for dir names an effort or a profile. Codex reads
-// .codex/config.toml in dir and each directory above it up to the project's root, the nearest one holding a .git,
-// leaving out the Codex home's own folder (codex-rs config/src/loader/mod.rs, discover_project_layers). Without a
-// root Codex reads dir's alone; this then looks at every directory above too, which can only keep the flag more
-// often. A file that cannot be read counts as naming one.
+// noProjectEffort: none of the project configs Codex may read for dir names an effort or a profile. The pure
+// directory walk lives in codexdiscovery; the node supplies this home so the Codex home folder is excluded.
 func (n *Node) noProjectEffort(dir string) bool {
-	home := n.codexHome()
-	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
-		if dot := filepath.Join(d, ".codex"); !sameDir(dot, home) {
-			b, err := os.ReadFile(filepath.Join(dot, "config.toml"))
-			switch {
-			case err == nil && (bytes.Contains(b, []byte("model_reasoning_effort")) || codexProfileKey.Match(b)):
-				return false
-			case err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR):
-				return false
-			}
-		}
-		if codexRootMarker(d) || filepath.Dir(d) == d {
-			return true
-		}
-	}
+	return codexdiscovery.NoProjectEffort(dir, n.codexHome())
 }
 
 // codexRootMarker: dir has Codex's default project marker, a .git directory holding HEAD or a .git file (a linked
 // worktree or a submodule).
 func codexRootMarker(dir string) bool {
-	git := filepath.Join(dir, ".git")
-	st, err := os.Stat(git)
-	if err != nil {
-		return false
-	}
-	if !st.IsDir() {
-		return true
-	}
-	_, err = os.Stat(filepath.Join(git, "HEAD"))
-	return err == nil
+	return codexdiscovery.RootMarker(dir)
 }

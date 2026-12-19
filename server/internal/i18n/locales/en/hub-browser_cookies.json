@@ -5,5 +5,5 @@
   "err_bad_cookies": "Couldn’t read the cookies to import",
   "err_no_cookies": "No cookies to import",
   "err_which_sites": "Which sites should be cleared?",
-  "err_outdated": "The personad on this computer is too old to import cookies. Redeploy it"
+  "err_outdated": "Persona on this computer is too old to import cookies. Redeploy it"
 }

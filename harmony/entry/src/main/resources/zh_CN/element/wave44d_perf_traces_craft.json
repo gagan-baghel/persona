@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "wave44d_trace_debug_toggle", "value": "记录此对话的诊断信息" },
+    { "name": "wave44d_trace_entries", "value": "{count} 条诊断记录" },
+    { "name": "wave44d_trace_copy", "value": "复制诊断追踪" },
+    { "name": "wave44d_trace_copied", "value": "已复制诊断追踪" }
+  ]
+}

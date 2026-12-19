@@ -1,0 +1,17 @@
+{
+  "string": [
+    { "name": "core_tasks_search_empty_title", "value": "没有找到「{query}」" },
+    { "name": "core_tasks_search_empty_hub_body", "value": "搜了「{filter}」里所有任务的标题和备注。" },
+    { "name": "core_tasks_search_empty_loaded_body", "value": "只搜了「{filter}」里已加载任务的标题（{count} 个）。" },
+    { "name": "core_tasks_search_loaded_only", "value": "只搜了已加载任务的标题（{count} 个）。" },
+    { "name": "core_tasks_search_clear", "value": "清除搜索" },
+    { "name": "labs_sidebar_derived_nav_area", "value": "侧边栏" },
+    { "name": "labs_sidebar_derived_nav_title", "value": "三标签侧边栏与派生任务导航" },
+    { "name": "labs_sidebar_derived_nav_hint", "value": "在侧边栏启用「对话 / 派发任务 / 本机会话」三标签视图、会话/任务行派生浮窗、对话上下游快捷切换条以及待办来源对话链接。" },
+    { "name": "labs_sidebar_derived_nav_activation", "value": "立即生效，作用于侧边栏、任务详情与当前打开的会话。" },
+    { "name": "labs_sidebar_derived_nav_rollback", "value": "关闭后立即恢复默认侧边栏与导航布局，不会修改任何对话、待办或会话数据。" },
+    { "name": "labs_scope_this_device", "value": "仅对本设备生效。" },
+    { "name": "assistant_task_workspace_moved_hint", "value": "方向笔记与任务通知已统一在「任务工作台」中管理。" },
+    { "name": "assistant_task_workspace_enable_hint", "value": "在实验室中开启任务工作台，即可集中管理方向笔记、消息自动建任务和任务通知。" }
+  ]
+}

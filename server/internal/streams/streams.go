@@ -1,28 +1,16 @@
-// Package streams carries byte streams over the hub↔node RPC connection (docs/operations/ports.md "Forwarding"): a TCP connection
-// the hub forwards to a port on a node is one stream there, its bytes in stream.data events. Each direction has a
-// window of bytes sent and not yet acknowledged (stream.ack), so a slow reader on one side holds its sender back
-// instead of filling memory, and one big download cannot take the whole connection from everything else on it.
-//
-// Both ends run a Mux on their rpc.Peer: Open registers a stream (bytes for it are kept from then on), Start pumps
-// it to and from a connection. The side that dials (the node) opens and starts before answering; the side that
-// asked (the hub) opens before asking and starts once it has the answer, so no byte arrives for a stream nobody
-// holds. By default an EOF ends the stream with stream.close. On a negotiated TCP stream, stream.eof carries one
-// direction's EOF and the stream lives until both directions have finished or either end closes it outright.
-//
-// The side that asked can give up before the answer (its caller went away, the call timed out): its stream.close
-// then reaches the dialing side before that side's Open. So a Mux remembers for goneFor the ids it heard closed
-// without holding them, and Open refuses such an id: the dial ends instead of keeping a connection nobody reads.
-// Data for a stream this side does not hold (it ended here, or this side restarted since) gets one stream.close
-// back, so the other side ends it too. An id is therefore never used twice between the same two Muxes: a node's Mux
-// outlives a hub restart, so the hub's ids carry a token of its process (hub/ports.go streamIDs).
+// Package streams multiplexes byte-windowed RPC streams with negotiated directional EOF.
 package streams
 
 import (
+	"container/list"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // Events between the two Muxes.
@@ -41,11 +29,9 @@ type HalfCloseConn interface {
 
 const (
 	chunk = 32 << 10
-	// window is how much may be in flight in one direction: enough for a page's scripts at the speed of the link,
-	// small enough that a stalled reader holds little.
+	// window bounds unacknowledged bytes in each direction.
 	window = 512 << 10
-	// goneFor is how long an id the peer closed before this side opened it stays refused: longer than the slowest
-	// dial the peer waits for (a browser starting for a preview).
+	// goneFor fences IDs closed before a slow dial completes.
 	goneFor = 2 * time.Minute
 	// maxGone bounds the ids remembered; the oldest go first.
 	maxGone = 1024
@@ -53,6 +39,7 @@ const (
 
 // goneID is an id the peer closed or wrote to while this side held no stream by it.
 type goneID struct {
+	id     string
 	at     time.Time
 	closed bool // the peer closed it (data alone only means this side answered it once)
 }
@@ -62,29 +49,39 @@ type Mux struct {
 	send func(event string, params any) error
 
 	mu      sync.Mutex
-	streams map[string]*stream
+	streams map[string]*stream // includes IDs reserved until their last control send returns
+	active  int
 	closed  bool
-	gone    map[string]goneID
+	gone    map[string]*list.Element
+	expiry  list.List // oldest first, elements hold *goneID
 }
 
-// New makes a Mux that sends its events with send (rpc.Peer.Notify).
+// New makes a Mux with send bound to one connection (normally rpc.Peer.Notify). The sender
+// can return rpc.NotSent for an ACK it refused before writing any bytes.
 func New(send func(event string, params any) error) *Mux {
 	return &Mux{send: send, streams: map[string]*stream{}}
 }
 
 type stream struct {
-	id string
-	m  *Mux
+	id     string
+	prefix string // prefix of the common stream.data JSON object
+	m      *Mux
 
-	mu       sync.Mutex
-	cond     *sync.Cond
-	inflight int      // bytes sent and not yet acknowledged
-	queue    [][]byte // bytes from the peer, not yet written to conn
-	queued   int
-	peerDone bool // the peer sent close: write what is queued, then close conn
-	aborted  bool // window exceeded in Event: finish runs in its own goroutine
-	done     bool // finished: nothing more is read, written or sent
-	conn     io.ReadWriteCloser
+	mu            sync.Mutex
+	cond          sync.Cond
+	inflight      int        // bytes sent and not yet acknowledged
+	queue         chunkQueue // bytes from the peer, not yet written to conn
+	queued        int
+	credit        int // delivered bytes waiting for an ACK
+	creditTimer   *time.Timer
+	creditDue     time.Time // earliest flush of the current batch
+	creditRetry   time.Duration
+	sendingCredit bool
+	afterCredit   func() // retires the ID after an admitted ACK returns
+	peerDone      bool   // the peer sent close: write what is queued, then close conn
+	aborted       bool   // window exceeded in Event: finish runs in its own goroutine
+	done          bool   // finished: nothing more is read, written or sent
+	conn          io.ReadWriteCloser
 
 	halfConn     HalfCloseConn
 	peerEOF      bool // the peer sent its last byte
@@ -107,11 +104,14 @@ const (
 	closeLocal closeMode = iota
 	closePeer
 	abortPeer
+	sendFailed
 )
 
-// Open registers stream id: bytes the peer sends for it are kept until Start. It refuses an id the peer closed in
-// the last goneFor before this: the peer gave up on it already.
+// Open reserves an ID before dialing and refuses unexpired early closes.
 func (m *Mux) Open(id string) error {
+	if id == "" {
+		return errors.New("streams: empty stream id")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -120,47 +120,58 @@ func (m *Mux) Open(id string) error {
 	if m.streams[id] != nil {
 		return errors.New("streams: " + id + " is already open")
 	}
-	if g, ok := m.gone[id]; ok {
-		delete(m.gone, id)
+	if e := m.gone[id]; e != nil {
+		g := e.Value.(*goneID)
 		if g.closed && time.Since(g.at) < goneFor {
 			return errors.New("streams: " + id + " was closed before it opened")
 		}
+		m.expiry.Remove(e)
+		delete(m.gone, id)
 	}
-	s := &stream{id: id, m: m}
-	s.cond = sync.NewCond(&s.mu)
+	s := &stream{id: id, prefix: dataPrefix(id), m: m}
+	s.cond.L = &s.mu
 	m.streams[id] = s
+	m.active++
 	return nil
 }
 
-// markGoneLocked remembers that the peer closed (closed) or wrote to id while this side held no such stream; it
-// reports whether id is new to the list. Once the list is full, expired ids are dropped, then the oldest; m.mu is
-// held.
+// markGoneLocked evicts in expiry order and reuses the oldest record at capacity.
 func (m *Mux) markGoneLocked(id string, closed bool) bool {
-	now := time.Now()
-	if g, ok := m.gone[id]; ok {
-		if closed && !g.closed {
-			m.gone[id] = goneID{at: now, closed: true}
+	for e := m.expiry.Front(); e != nil; e = m.expiry.Front() {
+		g := e.Value.(*goneID)
+		if time.Since(g.at) < goneFor {
+			break
+		}
+		delete(m.gone, g.id)
+		m.expiry.Remove(e)
+	}
+	if e := m.gone[id]; e != nil {
+		if g := e.Value.(*goneID); closed && !g.closed {
+			g.closed, g.at = true, time.Now()
+			m.expiry.MoveToBack(e)
 		}
 		return false
 	}
 	if m.gone == nil {
-		m.gone = map[string]goneID{}
+		m.gone = make(map[string]*list.Element)
 	}
-	if len(m.gone) >= maxGone {
-		oldest, oldestAt := "", now
-		for k, g := range m.gone {
-			if now.Sub(g.at) >= goneFor {
-				delete(m.gone, k)
-			} else if !g.at.After(oldestAt) {
-				oldest, oldestAt = k, g.at
-			}
-		}
-		if len(m.gone) >= maxGone {
-			delete(m.gone, oldest)
-		}
+	var e *list.Element
+	if len(m.gone) == maxGone {
+		e = m.expiry.Front()
+		delete(m.gone, e.Value.(*goneID).id)
+		m.expiry.MoveToBack(e)
+	} else {
+		e = m.expiry.PushBack(new(goneID))
 	}
-	m.gone[id] = goneID{at: now, closed: closed}
+	*e.Value.(*goneID) = goneID{id: id, at: time.Now(), closed: closed}
+	m.gone[id] = e
 	return true
+}
+
+func (m *Mux) lookup(id string) *stream {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.streams[id]
 }
 
 // Start pumps stream id to and from conn with legacy full-close semantics. It returns at once.
@@ -168,39 +179,29 @@ func (m *Mux) Start(id string, conn io.ReadWriteCloser) {
 	m.start(id, conn, nil, false)
 }
 
-// StartHalfClose pumps a negotiated TCP stream until both directions reach EOF or the stream closes outright.
-// The dialing node sets reportClosed to retire the manager's tracking once its socket is closed.
+// StartHalfClose delivers negotiated TCP FINs. reportClosed retires the dialing node’s tracking.
 func (m *Mux) StartHalfClose(id string, conn HalfCloseConn, reportClosed bool) {
 	m.start(id, conn, conn, reportClosed)
 }
 
 func (m *Mux) start(id string, conn io.ReadWriteCloser, halfConn HalfCloseConn, reportClosed bool) {
-	m.mu.Lock()
-	s := m.streams[id]
-	m.mu.Unlock()
-	if s == nil {
-		_ = conn.Close()
-		return
-	}
-	s.mu.Lock()
-	if s.done || s.conn != nil {
+	if s := m.lookup(id); s != nil {
+		s.mu.Lock()
+		if !s.done && !s.aborted && s.conn == nil {
+			s.conn, s.halfConn, s.reportClosed = conn, halfConn, reportClosed
+			s.mu.Unlock()
+			go s.read()
+			go s.write()
+			return
+		}
 		s.mu.Unlock()
-		_ = conn.Close()
-		return
 	}
-	s.conn = conn
-	s.halfConn, s.reportClosed = halfConn, reportClosed
-	s.mu.Unlock()
-	go s.read()
-	go s.write()
+	_ = conn.Close()
 }
 
 // Abort ends stream id from this side (the dial failed, the caller went away), telling the peer.
 func (m *Mux) Abort(id string, why error) {
-	m.mu.Lock()
-	s := m.streams[id]
-	m.mu.Unlock()
-	if s != nil {
+	if s := m.lookup(id); s != nil {
 		s.finish(why, abortPeer)
 	}
 }
@@ -213,70 +214,61 @@ func (m *Mux) Event(event string, params json.RawMessage) bool {
 		return false
 	}
 	var p dataMsg
-	if json.Unmarshal(params, &p) != nil {
+	if !decodeMessage(event, params, &p) {
 		return true
 	}
 	m.mu.Lock()
 	s := m.streams[p.ID]
-	// Not one this side holds: a close before Open, or a stream that ended here (or before this side restarted). A
-	// closed id is remembered so a late Open refuses it, and the first data or EOF for an id gets a close back, so the peer
-	// ends its side too. The answer goes from its own goroutine: send may block, and Event never does.
-	tell := false
-	if s == nil && p.ID != "" && !m.closed && event != EventAck {
-		tell = m.markGoneLocked(p.ID, event == EventClose) && event != EventClose
-	}
-	m.mu.Unlock()
 	if s == nil {
+		// Fence early closes and answer unknown data once without blocking the RPC reader.
+		tell := p.ID != "" && !m.closed && event != EventAck && m.markGoneLocked(p.ID, event == EventClose) && event != EventClose
+		m.mu.Unlock()
+		releaseChunk(p.Data)
 		if tell {
-			go func() {
-				_ = m.send(EventClose, dataMsg{ID: p.ID, Err: "streams: no such stream", Abort: event == EventEOF})
-			}()
+			go m.sendClose(nil, dataMsg{ID: p.ID, Err: "streams: no such stream", Abort: event == EventEOF})
 		}
 		return true
 	}
+	m.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	switch event {
 	case EventData:
-		if len(p.Data) == 0 {
+		if len(p.Data) == 0 || s.done || s.peerDone || s.aborted || s.peerEOF {
+			releaseChunk(p.Data)
 			return true
 		}
-		s.mu.Lock()
-		if s.done || s.peerDone || s.aborted || s.peerEOF && s.halfConn != nil {
-			s.mu.Unlock()
-			return true
-		}
-		if s.queued+len(p.Data) > window { // the peer ignored the window: drop the stream rather than the memory
-			s.aborted = true
-			s.queue, s.queued = nil, 0
-			s.mu.Unlock()
+		if len(p.Data) > window-s.queued {
+			releaseChunk(p.Data)
+			s.abortLocked()
 			go s.finish(errors.New("streams: window exceeded"), abortPeer)
 			return true
 		}
-		s.queue = append(s.queue, p.Data)
+		s.queue.push(p.Data)
 		s.queued += len(p.Data)
-		s.cond.Broadcast()
-		s.mu.Unlock()
-	case EventAck:
-		if p.N <= 0 {
-			return true
+		if s.queue.count == 1 {
+			s.cond.Broadcast()
 		}
-		s.mu.Lock()
-		s.inflight = max(0, s.inflight-p.N)
-		s.cond.Broadcast()
-		s.mu.Unlock()
+	case EventAck:
+		if p.N > 0 {
+			waiting := s.inflight > window-chunk
+			s.inflight = max(0, s.inflight-p.N)
+			if waiting {
+				s.cond.Broadcast()
+			}
+		}
 	case EventClose:
-		s.mu.Lock()
 		s.peerDone = true
-		abort := p.Abort || s.writeDone
+		if p.Abort {
+			s.abortLocked()
+		}
 		s.cond.Broadcast()
-		s.mu.Unlock()
-		if abort {
+		if p.Abort || s.writeDone {
 			go s.finish(nil, closeLocal)
 		}
 	case EventEOF:
-		s.mu.Lock()
 		s.peerEOF = true
 		s.cond.Broadcast()
-		s.mu.Unlock()
 	}
 	return true
 }
@@ -285,66 +277,60 @@ func (m *Mux) Event(event string, params json.RawMessage) bool {
 func (m *Mux) CloseAll() {
 	m.mu.Lock()
 	m.closed = true
-	all := make([]*stream, 0, len(m.streams))
-	for _, s := range m.streams {
-		all = append(all, s)
-	}
+	all := m.streams
+	m.streams, m.gone = nil, nil
+	m.active = 0
+	m.expiry.Init()
 	m.mu.Unlock()
 	for _, s := range all {
 		s.finish(nil, closeLocal)
 	}
 }
 
-// Len is how many streams are open (tests, logs).
+// Len reports the open streams that count toward admission.
 func (m *Mux) Len() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return len(m.streams)
+	return m.active
 }
 
 // read sends what conn says to the peer, holding back while a window's worth is unacknowledged.
 func (s *stream) read() {
-	buf := make([]byte, chunk)
+	buf := chunkBuffers.Get().(*[chunk]byte)
+	defer chunkBuffers.Put(buf)
 	for {
-		n, err := s.conn.Read(buf)
+		n, err := s.conn.Read(buf[:])
 		if n > 0 {
 			s.mu.Lock()
-			for s.inflight+n > window && !s.done {
+			for s.inflight+n > window && !s.done && !s.aborted && !s.peerDone {
 				s.cond.Wait()
 			}
-			if s.done {
+			if s.done || s.aborted || s.peerDone {
 				s.mu.Unlock()
 				return
 			}
 			s.inflight += n
 			s.mu.Unlock()
-			if serr := s.m.send(EventData, dataMsg{ID: s.id, Data: append([]byte(nil), buf[:n]...)}); serr != nil {
-				s.finish(serr, closeLocal)
+			if !s.send(EventData, s.dataParams(buf[:n])) {
 				return
 			}
 		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				if s.halfConn != nil {
-					s.mu.Lock()
-					closed := s.done || s.peerDone
-					s.mu.Unlock()
-					if closed {
-						return
-					}
-					if err := s.m.send(EventEOF, dataMsg{ID: s.id}); err != nil {
-						s.finish(err, closeLocal)
-						return
-					}
-					s.halfDone(true)
-					return
-				}
-				s.finish(nil, closePeer) // legacy EOF closes the entire stream
-				return
-			}
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, io.EOF) {
 			s.finish(err, abortPeer)
-			return
+		} else if s.halfConn == nil {
+			s.finish(nil, closePeer)
+		} else {
+			s.mu.Lock()
+			closed := s.done || s.peerDone
+			s.mu.Unlock()
+			if !closed && s.send(EventEOF, dataMsg{ID: s.id}) {
+				s.halfDone(true)
+			}
 		}
+		return
 	}
 }
 
@@ -352,15 +338,16 @@ func (s *stream) read() {
 func (s *stream) write() {
 	for {
 		s.mu.Lock()
-		for len(s.queue) == 0 && !s.peerDone && !s.done && !(s.peerEOF && s.halfConn != nil) {
+		for s.queue.count == 0 && !s.peerDone && !s.done && !s.aborted && !(s.peerEOF && s.halfConn != nil) {
 			s.cond.Wait()
 		}
-		if s.done {
+		if s.done || s.aborted {
 			s.mu.Unlock()
 			return
 		}
-		if len(s.queue) == 0 {
-			half := !s.peerDone
+		if s.queue.count == 0 {
+			// An ordered EOF still needs its CloseWrite when a graceful close follows it.
+			half := s.halfConn != nil && s.peerEOF
 			s.mu.Unlock()
 			if !half {
 				s.finish(nil, closeLocal)
@@ -371,18 +358,120 @@ func (s *stream) write() {
 			}
 			return
 		}
-		b := s.queue[0]
-		s.queue[0] = nil
-		s.queue = s.queue[1:]
+		b := s.queue.pop()
 		s.queued -= len(b)
-		conn := s.conn
 		s.mu.Unlock()
-		if _, err := conn.Write(b); err != nil {
+		n, err := s.conn.Write(b[:len(b):len(b)])
+		releaseChunk(b)
+		if err == nil && n != len(b) {
+			err = io.ErrShortWrite
+		}
+		if err != nil {
 			s.finish(err, abortPeer)
 			return
 		}
-		_ = s.m.send(EventAck, dataMsg{ID: s.id, N: len(b)})
+		s.mu.Lock()
+		if s.aborted || s.done {
+			s.mu.Unlock()
+			return
+		}
+		if s.peerDone {
+			s.mu.Unlock()
+			continue // finish writing bytes already accepted from the peer
+		}
+		first := s.credit == 0
+		s.credit += n
+		if s.sendingCredit || s.creditRetry > 0 {
+			s.mu.Unlock()
+			continue
+		}
+		if s.queued == 0 || s.credit >= window/4 {
+			if s.creditTimer != nil {
+				s.creditTimer.Stop()
+			}
+			s.sendCreditLocked()
+			continue
+		}
+		// Credit must reach the peer even if the next local write blocks.
+		if first {
+			s.scheduleCreditLocked(creditDelay)
+		}
+		s.mu.Unlock()
 	}
+}
+
+const creditDelay = 2 * time.Millisecond
+
+func (s *stream) scheduleCreditLocked(delay time.Duration) {
+	s.creditDue = time.Now().Add(delay)
+	if s.creditTimer == nil {
+		s.creditTimer = time.AfterFunc(delay, s.flushCredit)
+	} else {
+		s.creditTimer.Reset(delay)
+	}
+}
+
+func (s *stream) flushCredit() {
+	s.mu.Lock()
+	if s.aborted || s.done || s.peerDone {
+		s.credit = 0
+		s.mu.Unlock()
+		return
+	}
+	// Stop cannot recall an AfterFunc callback already waiting for this lock.
+	if s.credit == 0 || s.sendingCredit || time.Now().Before(s.creditDue) {
+		s.mu.Unlock()
+		return
+	}
+	s.sendCreditLocked()
+}
+
+// sendCreditLocked releases mu before calling the transport, which may reenter the mux.
+func (s *stream) sendCreditLocked() {
+	credit := s.credit
+	s.credit = 0
+	s.sendingCredit = true
+	s.mu.Unlock()
+	err := s.m.send(EventAck, dataMsg{ID: s.id, N: credit})
+	s.mu.Lock()
+	s.sendingCredit = false
+	if !s.done && !s.aborted && !s.peerDone {
+		switch {
+		case err == nil:
+			s.creditRetry = 0
+		case retryCredit(err):
+			// The transport refused this batch before writing it. It is still owed in full.
+			s.credit += credit
+			s.creditRetry = min(max(creditDelay, 2*s.creditRetry), 250*time.Millisecond)
+			err = nil
+		}
+		if err == nil && s.credit > 0 {
+			s.scheduleCreditLocked(max(creditDelay, s.creditRetry))
+		}
+	}
+	after := s.afterCredit
+	s.afterCredit = nil
+	s.mu.Unlock()
+	if after != nil {
+		after()
+	}
+	if err != nil {
+		s.finish(err, sendFailed)
+	}
+}
+
+func retryCredit(err error) bool {
+	return errors.Is(err, rpc.ErrNotSent) && !errors.Is(err, rpc.ErrClosed) && !errors.Is(err, net.ErrClosed) &&
+		!errors.Is(err, io.ErrClosedPipe) && !errors.Is(err, io.EOF) && !errors.Is(err, rpc.ErrMessageTooLarge)
+}
+
+// An ambiguous send failure retires the stream without replaying data or credit.
+func (s *stream) send(event string, params any) bool {
+	if err := s.m.send(event, params); err != nil {
+		s.finish(err, sendFailed)
+		return false
+	}
+	return true
 }
 
 // halfDone keeps the stream open until the outgoing EOF is sent and the incoming EOF reaches the local socket.
@@ -402,32 +491,74 @@ func (s *stream) halfDone(read bool) {
 	}
 }
 
+func (s *stream) abortLocked() {
+	s.aborted = true
+	s.discardLocked()
+}
+
+func (s *stream) discardLocked() {
+	s.queue, s.queued, s.credit = chunkQueue{}, 0, 0
+	if s.creditTimer != nil {
+		s.creditTimer.Stop()
+	}
+}
+
 // finish ends the stream once and reports the close if requested and the peer has not already closed.
 func (s *stream) finish(why error, mode closeMode) {
 	s.mu.Lock()
-	if s.done {
+	// Only the writer may retire a gracefully closed stream with accepted bytes still queued.
+	if s.done || s.peerDone && (mode == sendFailed || mode == closePeer && !s.writeDone) {
 		s.mu.Unlock()
 		return
 	}
 	s.done = true
-	peerDone := s.peerDone
-	conn := s.conn
-	abort := s.halfConn != nil && mode == abortPeer
-	s.queue, s.queued = nil, 0
+	peerDone, conn := s.peerDone, s.conn
+	s.m.mu.Lock()
+	if !s.m.closed {
+		s.m.active--
+	}
+	s.m.mu.Unlock()
+	s.discardLocked()
 	s.cond.Broadcast()
 	s.mu.Unlock()
 
-	s.m.mu.Lock()
-	delete(s.m.streams, s.id)
-	s.m.mu.Unlock()
 	if conn != nil {
 		_ = conn.Close()
 	}
+	var msg *dataMsg
 	if mode != closeLocal && !peerDone {
-		msg := dataMsg{ID: s.id, Abort: abort}
+		msg = &dataMsg{ID: s.id, Abort: s.halfConn != nil && (mode == abortPeer || mode == sendFailed)}
 		if why != nil {
 			msg.Err = why.Error()
 		}
-		_ = s.m.send(EventClose, msg)
+	}
+	s.mu.Lock()
+	if s.sendingCredit {
+		s.afterCredit = func() { s.retire(msg) }
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	s.retire(msg)
+}
+
+// An ID with an outstanding ACK stays reserved until its close can be sent.
+func (s *stream) retire(msg *dataMsg) {
+	if msg != nil {
+		s.m.sendClose(s, *msg)
+	}
+	s.m.mu.Lock()
+	delete(s.m.streams, s.id)
+	s.m.mu.Unlock()
+}
+
+// Admit the close only while this connection still owns the original reservation.
+// A nil stream is the asynchronous reply for an unknown ID.
+func (m *Mux) sendClose(s *stream, msg dataMsg) {
+	m.mu.Lock()
+	current := !m.closed && m.streams[msg.ID] == s
+	m.mu.Unlock()
+	if current {
+		_ = m.send(EventClose, msg)
 	}
 }

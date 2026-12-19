@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -656,18 +657,38 @@ fun JSparkline(spark: JSpark, modifier: Modifier = Modifier.size(SparkSize.width
     }
 }
 
+/** Numeric value split into its core digits and trailing unit (`198.05 FLOP/B` -> `198.05` + ` ` + `FLOP/B`). */
+data class StatValueParts(val main: String, val sep: String, val unit: String)
+
+private val StatUnitSpaceRegex = Regex("""^([+-]?\d[\d,.]*)(\s+)([A-Za-z/%][A-Za-z0-9/%._-]*|/\s*\d+)$""")
+private val StatUnitPctRegex = Regex("""^([+-]?\d[\d,.]*)(%)$""")
+
+/** Splits a formatted metric value into numeric core and trailing unit when present. */
+fun splitStatValue(raw: String): StatValueParts? {
+    val trimmed = raw.trim()
+    StatUnitSpaceRegex.matchEntire(trimmed)?.let { m ->
+        return StatValueParts(m.groupValues[1], m.groupValues[2], m.groupValues[3])
+    }
+    StatUnitPctRegex.matchEntire(trimmed)?.let { m ->
+        return StatValueParts(m.groupValues[1], "", m.groupValues[2])
+    }
+    return null
+}
+
 /** One number of a [JStatGrid]: [detail] is coloured by [tone] (neutral is the quiet grey); [spark] a trend line under it. */
 data class JStat(val label: String, val value: String, val detail: String? = null, val tone: Tone = Tone.Neutral, val spark: JSpark? = null)
 
 /**
  * A few numbers side by side: two or three to a row by the width (three where three fit, and four as two rows of
- * two), each a label, the number and a detail line.
+ * two), each a label, the number and a detail line. On narrow portrait widths (`< 420dp`), long metrics wrap cleanly
+ * to 2 columns and split trailing units without truncating the core value.
  */
 @Composable
 fun JStatGrid(stats: List<JStat>, modifier: Modifier = Modifier) {
     if (stats.isEmpty()) return
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val columns = statColumns(stats.size, maxWidth.value)
+        val hasLongValue = stats.any { it.value.length > 7 }
+        val columns = if (maxWidth.value < 420f && hasLongValue && stats.size > 2) 2 else statColumns(stats.size, maxWidth.value)
         Column(verticalArrangement = Arrangement.spacedBy(12.dp.dense)) {
             stats.chunked(columns).forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp.dense)) {
@@ -691,9 +712,52 @@ fun statColumns(count: Int, width: Float): Int = when {
 private fun StatCell(stat: JStat, modifier: Modifier) {
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
+    val parts = remember(stat.value) { splitStatValue(stat.value) }
+    val displayText = rollingText(stat.value)
+    val unitSize = Tokens.Type.Label.size * (11f / 12f)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp.dense)) {
         Text(stat.label, style = type.caption, color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        JChangingText(stat.value, style = type.number, color = palette.ink)
+        if (parts != null) {
+            val rollingParts = splitStatValue(displayText) ?: parts
+            val styled = androidx.compose.ui.text.buildAnnotatedString {
+                pushStyle(
+                    androidx.compose.ui.text.SpanStyle(
+                        color = palette.ink,
+                        fontSize = Tokens.Type.Title.size,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = TabularFigures,
+                    ),
+                )
+                append(rollingParts.main)
+                pop()
+                append(rollingParts.sep)
+                pushStyle(
+                    androidx.compose.ui.text.SpanStyle(
+                        color = palette.ink3,
+                        fontSize = unitSize,
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = TabularFigures,
+                    ),
+                )
+                append(rollingParts.unit)
+                pop()
+            }
+            Text(
+                text = styled,
+                style = type.number.copy(fontSize = Tokens.Type.Title.size, fontFeatureSettings = TabularFigures),
+                maxLines = 2,
+                softWrap = true,
+                overflow = TextOverflow.Clip,
+            )
+        } else {
+            JChangingText(
+                stat.value,
+                style = type.number.copy(fontSize = Tokens.Type.Title.size, fontFeatureSettings = TabularFigures),
+                color = palette.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Clip,
+            )
+        }
         stat.spark?.let { JSparkline(it, Modifier.fillMaxWidth().height(SparkSize.height)) }
         stat.detail?.takeIf { it.isNotBlank() }?.let {
             Text(it, style = type.caption, color = if (stat.tone == Tone.Neutral) palette.ink3 else palette.tone(stat.tone).text, maxLines = 2,

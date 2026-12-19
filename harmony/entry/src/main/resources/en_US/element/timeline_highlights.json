@@ -1,0 +1,112 @@
+{
+  "string": [
+    {
+      "name": "labs_timeline_highlights_title",
+      "value": "Highlight important turns in chat timeline"
+    },
+    {
+      "name": "labs_timeline_highlights_hint",
+      "value": "Highlights turns that need you, set direction, reach a conclusion, or were starred on the edge scrubber and Important turns sheet. Uses a lightweight background model (your Sorting model) for Assistant chats with a small model cost; turning this off stops all background calls."
+    },
+    {
+      "name": "labs_timeline_highlights_scope",
+      "value": "Applies to the selected Assistant."
+    },
+    {
+      "name": "labs_timeline_highlights_activation",
+      "value": "Takes effect immediately on open and newly opened chats."
+    },
+    {
+      "name": "labs_timeline_highlights_rollback",
+      "value": "Turn this off anytime to return to the uniform edge scrubber immediately. Your messages, stars, and history are untouched."
+    },
+    {
+      "name": "labs_timeline_highlights_saved",
+      "value": "Saved. Open chats update immediately."
+    },
+    {
+      "name": "labs_timeline_highlights_unsupported",
+      "value": "Update this assistant to change this setting."
+    },
+    {
+      "name": "timeline_mark_needs_you",
+      "value": "Needs you"
+    },
+    {
+      "name": "timeline_mark_starred",
+      "value": "Starred"
+    },
+    {
+      "name": "timeline_mark_decision",
+      "value": "Decision"
+    },
+    {
+      "name": "timeline_mark_conclusion",
+      "value": "Conclusion"
+    },
+    {
+      "name": "timeline_origin_supervision",
+      "value": "Supervision"
+    },
+    {
+      "name": "timeline_origin_scheduled",
+      "value": "Scheduled task"
+    },
+    {
+      "name": "timeline_origin_relay",
+      "value": "From another chat"
+    },
+    {
+      "name": "timeline_origin_extension",
+      "value": "Extension"
+    },
+    {
+      "name": "timeline_origin_system",
+      "value": "System"
+    },
+    {
+      "name": "important_turns_title",
+      "value": "Important turns"
+    },
+    {
+      "name": "important_turns_pending",
+      "value": "Organizing recent important turns…"
+    },
+    {
+      "name": "important_turns_empty",
+      "value": "No important turns in this chat yet."
+    },
+    {
+      "name": "important_turns_filter_empty",
+      "value": "No turns match this filter."
+    },
+    {
+      "name": "important_turns_show_all",
+      "value": "Show all important"
+    },
+    {
+      "name": "important_turns_turn",
+      "value": "Turn {index}"
+    },
+    {
+      "name": "important_turns_filter_all",
+      "value": "All turns"
+    },
+    {
+      "name": "important_turns_filter_important",
+      "value": "Important"
+    },
+    {
+      "name": "important_turns_changed_files",
+      "value": "{count} files"
+    },
+    {
+      "name": "important_turns_attachments",
+      "value": "{count} attachments"
+    },
+    {
+      "name": "important_turns_loading_history",
+      "value": "Loading earlier turn…"
+    }
+  ]
+}

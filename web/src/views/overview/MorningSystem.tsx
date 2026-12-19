@@ -4,11 +4,10 @@
 // routines, the extensions and the hub's update status. Nothing here changes anything.
 import { useEffect, useMemo, useState } from "react";
 import { formatDate, t } from "../../i18n";
-import { api, enc } from "../../lib/api";
+import { api } from "../../lib/api";
 import { listExtensions, isProblem, type HubExtension } from "../../lib/extensions";
 import { hubUpdate, type HubUpdateStatus } from "../../lib/hub-update";
 import { LIST_KINDS, type KBEntry, type KBKind, type KBList } from "../../lib/kb";
-import type { DetailMetrics } from "../../lib/machine-detail";
 import { useMachineMetrics } from "../../lib/machine-metrics";
 import { machineWithHub } from "../../lib/mesh";
 import { href, onLinkClick, type Route } from "../../lib/router";
@@ -21,9 +20,17 @@ import { liveAccounts, remainingTone, tightestRemaining, useUsageWindows } from 
 import type { Machine } from "../../lib/types";
 import { cx } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
+import { lazyDialog } from "../LazyOverlay";
 import { clock, loadTone, Quiet, Rule } from "./MorningParts";
+import { FleetCpuChart } from "./charts/FleetCpuChart";
+import { PushGradingChart } from "./charts/PushGradingChart";
+import { TodoStatusChart } from "./charts/TodoStatusChart";
+import { TokenWeekChart } from "./charts/TokenWeekChart";
+import { tokenWeekBuckets } from "./charts/token-week";
+import { useFleetCpu } from "./charts/use-fleet-cpu";
 
 const pct = (used?: number, total?: number) => (used !== undefined && total ? Math.round((used / total) * 100) : undefined);
+const HubErrorSummary = lazyDialog(() => import("./HubErrorSummaryDialog").then((m) => m.HubErrorSummaryDialog));
 
 /** A day of a computer's CPU as a filled line, `w` wide; nothing until its samples are in. */
 function DayLine({ points, alarm }: { points: number[]; alarm: boolean }) {
@@ -39,39 +46,16 @@ function DayLine({ points, alarm }: { points: number[]; alarm: boolean }) {
   );
 }
 
-/** Each online computer's last day of CPU (`range=24h`, one read each, again every 5 minutes while Overview is open). */
-function useDayCPU(ids: string[]): Record<string, number[]> {
-  const [days, setDays] = useState<Record<string, number[]>>({});
-  const key = ids.join(",");
-  useEffect(() => {
-    if (!key) return;
-    const ctrl = new AbortController();
-    const read = () => {
-      for (const id of key.split(",")) {
-        void api<{ metrics: DetailMetrics }>(`/machines/${enc(id)}/metrics?range=24h`, { signal: ctrl.signal }).then(
-          (r) => setDays((d) => ({ ...d, [id]: (r.metrics.points ?? []).filter((p) => !p.gap && p.cpu !== undefined).map((p) => p.cpu!) })),
-          () => {}, // the line stays empty; the numbers beside it are /metrics'
-        );
-      }
-    };
-    read();
-    const every = setInterval(read, 5 * 60_000);
-    return () => {
-      ctrl.abort();
-      clearInterval(every);
-    };
-  }, [key]);
-  return days;
-}
-
 export function Computers({ machines, offlineText }: { machines: Machine[]; offlineText: (m: Machine) => string }) {
   const { metrics } = useMachineMetrics();
   const latest = useMemo(() => new Map((metrics ?? []).map((m) => [m.machine_id, m.latest])), [metrics]);
   const online = machines.filter((m) => m.online);
-  const day = useDayCPU(online.map((m) => m.id));
+  // one 24 h read per online computer, shared by the fleet line chart and each row's DayLine
+  const day = useFleetCpu(online.map((m) => m.id));
   return (
     <section>
       <Rule title={t("overview-morning.computers")} count={`${online.length}/${machines.length}`} link={{ to: { name: "machines" }, label: t("overview-morning.monitor") }} />
+      <FleetCpuChart machines={machines} cpuByMachine={day} />
       {machines.map((m) => {
         const to: Route = { name: "machine", mid: m.id };
         const l = latest.get(m.id);
@@ -89,7 +73,7 @@ export function Computers({ machines, offlineText }: { machines: Machine[]; offl
             </span>
             {m.online ? (
               <>
-                <DayLine points={day[m.id] ?? []} alarm={(l?.cpu ?? 0) >= 90} />
+                <DayLine points={(day[m.id] ?? []).map((p) => p.cpu)} alarm={(l?.cpu ?? 0) >= 90} />
                 <span className="flex w-20 shrink-0 flex-col">
                   {values.map(([label, v]) => (
                     <span key={label} className="flex justify-between gap-2 text-submeta">
@@ -108,8 +92,6 @@ export function Computers({ machines, offlineText }: { machines: Machine[]; offl
     </section>
   );
 }
-
-const localDay = (d: Date) => d.toLocaleDateString("sv");
 
 type TokenCounts = Omit<UsageDay, "date">;
 type UsagePart = { key: string; name?: string; tokens: TokenCounts };
@@ -154,7 +136,7 @@ function YesterdayParts() {
   );
 }
 
-/** Yesterday's tokens, against the six days before it, as seven bars; then each account's room left and when it resets. */
+/** Yesterday's tokens, against the six days before it, as the seven-day stacked chart; then each account's room left and when it resets. */
 export function Tokens() {
   const [days, setDays] = useState<UsageDay[] | null>(null);
   useEffect(() => {
@@ -168,17 +150,10 @@ export function Tokens() {
     };
   }, []);
   const accounts = liveAccounts(useUsageWindows());
-  const yesterday = localDay(new Date(Date.now() - 86_400_000));
-  const week = useMemo(() => {
-    const byDate = new Map((days ?? []).map((d) => [d.date, dayTotal(d)]));
-    return Array.from({ length: 7 }, (_, i) => {
-      const at = new Date(Date.now() - (7 - i) * 86_400_000);
-      return { date: localDay(at), at, total: byDate.get(localDay(at)) ?? 0 };
-    });
-  }, [days]);
-  const top = Math.max(1, ...week.map((d) => d.total));
-  const last = week[6]?.total ?? 0;
-  const before = week.slice(0, 6).map((d) => d.total);
+  // the same seven buckets feed the headline comparison and the stacked chart (charts/token-week.ts)
+  const buckets = useMemo(() => tokenWeekBuckets(days), [days]);
+  const last = buckets[6]?.total ?? 0;
+  const before = buckets.slice(0, 6).map((d) => d.total);
   const average = before.reduce((a, b) => a + b, 0) / Math.max(1, before.length);
   const change = average > 0 ? Math.round(((last - average) / average) * 100) : 0;
   return (
@@ -190,16 +165,7 @@ export function Tokens() {
             <span className="text-xl font-semibold tracking-tight text-ink tabular-nums">{t("overview-morning.tokens_yesterday", { amount: formatTokens(last) })}</span>
             {Math.abs(change) >= 5 && <span className={cx("text-tree-row", change > 0 ? "text-orange" : "text-ink-3")}>{t(change > 0 ? "overview-morning.vs_week_up" : "overview-morning.vs_week_down", { pct: Math.abs(change) })}</span>}
           </div>
-          <div className="flex gap-2" role="img" aria-label={week.map((d) => `${d.date} ${formatTokens(d.total)}`).join(", ")}>
-            {week.map((d) => (
-              <div key={d.date} className="flex flex-1 flex-col items-center gap-1">
-                <div className="flex h-14 w-full items-end">
-                  <i className={cx("block w-full rounded-t-sm", d.date === yesterday ? "bg-accent" : "bg-accent-tint")} style={{ height: `${Math.max(2, Math.round((d.total / top) * 100))}%` }} />
-                </div>
-                <span className={cx("text-submeta", d.date === yesterday ? "text-ink" : "text-ink-3")}>{formatDate(d.at, { weekday: "narrow" })}</span>
-              </div>
-            ))}
-          </div>
+          <TokenWeekChart buckets={buckets} />
           <YesterdayParts />
         </>
       )}
@@ -280,6 +246,7 @@ export function Knowledge() {
 export function PersonaRunning({ routines, now }: { routines: Task[] | null; now: Date }) {
   const [extensions, setExtensions] = useState<HubExtension[] | null>(null);
   const [update, setUpdate] = useState<HubUpdateStatus | null>(null);
+  const [showErrorSummary, setShowErrorSummary] = useState(false);
   useEffect(() => {
     let alive = true;
     void listExtensions().then((l) => { if (alive) setExtensions(l); }, () => {});
@@ -289,6 +256,10 @@ export function PersonaRunning({ routines, now }: { routines: Task[] | null; now
   const shown = (routines ?? []).filter((r) => r.enabled || r.facts).sort((a, b) => Number(Boolean(b.facts)) - Number(Boolean(a.facts)) || (b.last_run ?? "").localeCompare(a.last_run ?? "")).slice(0, 5);
   const problems = (extensions ?? []).filter((e) => e.enabled !== false && isProblem(e));
   const fine = (extensions ?? []).filter((e) => e.enabled !== false && !isProblem(e)).length;
+  const process = update?.process;
+  const errors = process?.errors ?? 0;
+  const hours = process?.errors_hours ?? 24;
+  const errorText = errors > 0 ? t("overview-morning.hub_errors", { count: errors, hours }) : "";
   return (
     <section>
       <Rule title={t("overview-morning.persona")} link={{ to: { name: "routines" }, label: t("overview-morning.routines") }} />
@@ -299,13 +270,15 @@ export function PersonaRunning({ routines, now }: { routines: Task[] | null; now
         return (
           <a key={r.id} href={href({ name: "routines" })} onClick={(e) => onLinkClick(e, { name: "routines" })} className="flex items-center gap-2.5 py-1.5 hover:underline">
             <span aria-hidden className="flex w-3.5 shrink-0 justify-center">
-              {!r.enabled ? <span className="size-2 rounded-full border border-line-strong" /> : <Icon name={failed ? "x" : "check"} size={13} stroke={2.6} className={failed ? "text-red" : "text-green"} />}
+              {!r.enabled ? <span className="size-2 rounded-full border border-line-strong" /> : <Icon name={failed ? "x" : r.last_phase === "succeeded" ? "check" : "clock"} size={13} stroke={2.6} className={failed ? "text-red" : r.last_phase === "succeeded" ? "text-green" : "text-ink-3"} />}
             </span>
             <span className={cx("min-w-0 flex-1 truncate text-meta", r.enabled ? "text-ink" : "text-ink-3")}>{r.title}</span>
             <span className={cx("shrink-0 truncate text-label", failed ? "text-red" : "text-ink-3")}>{last?.text ?? nextText(r, now)}</span>
           </a>
         );
       })}
+      <PushGradingChart />
+      <TodoStatusChart />
       {(extensions || update) && (
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5 border-t border-line pt-2.5 text-tree-row text-ink-2">
           {fine > 0 && <span className="inline-flex items-center gap-1.5"><span aria-hidden className="size-1.5 rounded-full bg-green" />{t("overview-morning.extensions_ok", { count: fine })}</span>}
@@ -314,11 +287,23 @@ export function PersonaRunning({ routines, now }: { routines: Task[] | null; now
               <span aria-hidden className="size-1.5 rounded-full bg-red" />{t("overview-morning.extension_problem", { name: e.name })}
             </a>
           ))}
-          {update?.process?.started_at && (
-            <span className={cx("inline-flex items-center gap-1.5", (update.process.errors ?? 0) > 0 && "text-orange")}>
-              <span aria-hidden className={cx("size-1.5 rounded-full", (update.process.errors ?? 0) > 0 ? "bg-orange" : "bg-green")} />
-              {t("overview-morning.hub_started", { ago: ago(update.process.started_at) })}
-              {(update.process.errors ?? 0) > 0 && ` · ${t("overview-morning.hub_errors", { count: update.process.errors, hours: update.process.errors_hours ?? 24 })}`}
+          {(process?.started_at || errorText) && (
+            <span className={cx("inline-flex items-center gap-1.5", errorText && "text-orange")}>
+              <span aria-hidden className={cx("size-1.5 rounded-full", errorText ? "bg-orange" : "bg-green")} />
+              {process?.started_at && t("overview-morning.hub_started", { ago: ago(process.started_at) })}
+              {process?.started_at && errorText && <span aria-hidden>·</span>}
+              {errorText && (
+                <button
+                  type="button"
+                  className={cx("touch-hit font-medium underline hover:text-ink", showErrorSummary && "text-ink")}
+                  aria-label={t("overview-morning.hub_error_action", { summary: errorText })}
+                  aria-haspopup="dialog"
+                  aria-expanded={showErrorSummary}
+                  onClick={() => setShowErrorSummary(true)}
+                >
+                  {errorText}
+                </button>
+              )}
             </span>
           )}
           {update?.latest?.newer && (
@@ -328,6 +313,7 @@ export function PersonaRunning({ routines, now }: { routines: Task[] | null; now
           )}
         </div>
       )}
+      <HubErrorSummary open={showErrorSummary} onClose={() => setShowErrorSummary(false)} errors={errors} hours={hours} />
     </section>
   );
 }

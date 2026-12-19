@@ -1,0 +1,45 @@
+title "Computers"
+meta width = 760
+meta height = 600
+import hub
+import app
+
+// An id as one path segment, or as one query value: reserved characters escaped so it cannot split the path or the
+// query (docs/protocol/deep-links.md: an id holding "/" is one escaped segment). Other characters the host escapes.
+func seg(t) = replace(replace(replace(replace(replace(replace(str(t ?? ""), "%", "%25"), "/", "%2F"), "?", "%3F"), "#", "%23"), "\\", "%5C"), " ", "%20")
+func qv(t) = replace(replace(replace(seg(t), "&", "%26"), "=", "%3D"), "+", "%2B")
+
+state machines = []
+state error = ""
+
+on appear() {
+    try {
+        let r = await hub.get("/api/v1/machines")
+        machines = r.machines ?? []
+        error = ""
+    } catch err {
+        error = str(err)
+    }
+}
+
+on hubEvent(type, event) {
+    if type == "machines" || type == "machine" { emit("appear") }
+}
+
+Page(title: l10n("Nav.Machines"), subtitle: l10n("Machines.Online", count(filter(machines, m => m.online == true)), count(machines))) {
+    slot actions { Button(l10n("Machines.Add")) { app.openWeb("/machines") }.id("add") }
+    if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
+    if count(machines) == 0 && error == "" {
+        EmptyState(text: l10n("Machines.Empty")).id("empty")
+    } else {
+        ScrollView {
+            List(spacing: 0) {
+                for m in machines key "\(m.manager ?? "")/\(m.id)" {
+                    Row(title: m.name ?? m.id, subtitle: "\(m.os ?? "") \(m.node_version ?? "")", trailing: m.node_mismatch == true ? l10n("Machines.Update") : "") {
+                        slot leading { Pill(text: m.online == true ? l10n("Machines.OnlineOne") : l10n("State.Offline"), tone: m.online == true ? "green" : "secondary") }
+                    }.onTap { app.open("/machines/\(seg(m.id))") }.id("machine-\(m.id)")
+                }
+            }
+        }.grow().id("list")
+    }
+}

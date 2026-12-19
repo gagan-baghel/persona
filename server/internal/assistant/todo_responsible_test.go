@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -22,10 +24,7 @@ func TestTodoResponsibleAPIAndPersistence(t *testing.T) {
 			t.Fatalf("decode create: %v (%s)", err, w.Body)
 		}
 		wantSession := TodoResponsible{
-			Kind:      db.ResponsibleSession,
-			Name:      "deploy-watch",
-			MachineID: "host-1",
-			SessionID: "sess-9",
+			Kind: db.ResponsibleSession, Name: "deploy-watch", MachineID: "host-1", SessionID: "sess-9",
 		}
 		if created.Todo.Responsible == nil || *created.Todo.Responsible != wantSession {
 			t.Fatalf("created responsible = %+v, want %+v", created.Todo.Responsible, wantSession)
@@ -49,7 +48,7 @@ func TestTodoResponsibleAPIAndPersistence(t *testing.T) {
 		if !strings.Contains(getOut, `responsible: session "deploy-watch" (host-1/sess-9)`) {
 			t.Fatalf("toolTodoGet missing responsible: %s", getOut)
 		}
-		listOut, err := e.s.toolTodoList(context.Background(), mustMarshalJSON(t, map[string]any{}))
+		listOut, err := e.s.toolTodoListFor(context.Background(), "", mustMarshalJSON(t, map[string]any{}))
 		if err != nil {
 			t.Fatalf("toolTodoList: %v", err)
 		}
@@ -117,9 +116,9 @@ func TestTodoResponsibleAPIAndPersistence(t *testing.T) {
 			`{"responsible":"ops"}`,
 			`{"responsible":123}`,
 			`{"responsible":{}}`,
-			`{"responsible":{"kind":"session","name":"` + strings.Repeat("a", responsibleNameMax+1) + `"}}`,
-			`{"responsible":{"kind":"session","name":"ops","machine_id":"` + strings.Repeat("m", responsibleHintMax+1) + `"}}`,
-			`{"responsible":{"kind":"session","name":"ops","session_id":"` + strings.Repeat("s", responsibleHintMax+1) + `"}}`,
+			`{"responsible":{"kind":"session","name":"` + strings.Repeat("a", 200+1) + `"}}`,
+			`{"responsible":{"kind":"session","name":"ops","machine_id":"` + strings.Repeat("m", 256+1) + `"}}`,
+			`{"responsible":{"kind":"session","name":"ops","session_id":"` + strings.Repeat("s", 256+1) + `"}}`,
 		}
 		for _, body := range badPayloads {
 			if w := e.do("PATCH", "/api/v1/todos/"+created.Todo.ID, body); w.Code != http.StatusBadRequest {
@@ -236,12 +235,14 @@ func TestDirectionTreeResponsibleStateAndCounts(t *testing.T) {
 	// 4. Responsible set via real PATCH, no linked agent, pending review -> review.
 	reviewRespID := e.task("External session pending review", func(td *Todo) {
 		td.Supervision = &Supervision{Supervisor: "conv_lead_a", State: reviewPending}
+		td.DirectionID = "conv_lead_a"
 	})
 	e.must("PATCH", "/api/v1/todos/"+reviewRespID, `{"responsible":{"kind":"session","name":"ci-watch"}}`)
 
 	// 5. Responsible set via real PATCH, no linked agent, needs_user -> needs_you.
 	needsRespID := e.task("External person needs owner", func(td *Todo) {
 		td.Supervision = &Supervision{Supervisor: "conv_lead_a", State: reviewNeedsUser}
+		td.DirectionID = "conv_lead_a"
 	})
 	e.must("PATCH", "/api/v1/todos/"+needsRespID, `{"responsible":{"kind":"person","name":"Riley"}}`)
 
@@ -249,12 +250,14 @@ func TestDirectionTreeResponsibleStateAndCounts(t *testing.T) {
 	//    - linked needs_you agent wins over fresh responsible.
 	linkedNeedsID := e.task("Linked agent needs you", func(td *Todo) {
 		td.Supervision = &Supervision{Supervisor: "conv_lead_b"}
+		td.DirectionID = "conv_lead_b"
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-needs"}}
 	})
 	e.must("PATCH", "/api/v1/todos/"+linkedNeedsID, `{"responsible":{"kind":"person","name":"Alex"}}`)
 	//    - linked working agent stays working even when to-do updated_at is stale.
 	linkedWorkID := e.task("Linked agent working", func(td *Todo) {
 		td.Supervision = &Supervision{Supervisor: "conv_lead_b"}
+		td.DirectionID = "conv_lead_b"
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-work"}}
 	})
 	e.must("PATCH", "/api/v1/todos/"+linkedWorkID, `{"responsible":{"kind":"session","name":"ext-1"}}`)
@@ -265,6 +268,7 @@ func TestDirectionTreeResponsibleStateAndCounts(t *testing.T) {
 	//    - linked stale idle agent is stuck (linked agent precedence).
 	linkedStaleID := e.task("Linked idle agent stale", func(td *Todo) {
 		td.Supervision = &Supervision{Supervisor: "conv_lead_b"}
+		td.DirectionID = "conv_lead_b"
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-idle"}}
 	})
 	e.must("PATCH", "/api/v1/todos/"+linkedStaleID, `{"responsible":{"kind":"session","name":"ext-2"}}`)
@@ -284,11 +288,7 @@ func TestDirectionTreeResponsibleStateAndCounts(t *testing.T) {
 		stateA[task.ID] = task
 	}
 	wantStatesA := map[string]string{
-		plainID:      treePlanned,
-		freshRespID:  treeWorking,
-		staleRespID:  treeStuck,
-		reviewRespID: treeReview,
-		needsRespID:  treeNeedsYou,
+		plainID: treePlanned, freshRespID: treeWorking, staleRespID: treeStuck, reviewRespID: treeReview, needsRespID: treeNeedsYou,
 	}
 	for id, want := range wantStatesA {
 		if got := stateA[id].State; got != want {
@@ -296,11 +296,7 @@ func TestDirectionTreeResponsibleStateAndCounts(t *testing.T) {
 		}
 	}
 	wantCountsA := treeCounts{
-		NeedsYou: 1,
-		Review:   1,
-		Stuck:    1,
-		Working:  1,
-		Planned:  1,
+		NeedsYou: 1, Review: 1, Stuck: 1, Working: 1, Planned: 1,
 	}
 	if leadA.Counts != wantCountsA {
 		t.Fatalf("leadA counts = %+v, want %+v", leadA.Counts, wantCountsA)
@@ -347,11 +343,7 @@ func TestDirectionTreeResponsibleStateAndCounts(t *testing.T) {
 		t.Fatalf("after PATCH notes on stale responsible task: state = %q, want %q", resumedTask.State, treeWorking)
 	}
 	wantCountsAfterPatch := treeCounts{
-		NeedsYou: 1,
-		Review:   1,
-		Stuck:    0,
-		Working:  2,
-		Planned:  1,
+		NeedsYou: 1, Review: 1, Stuck: 0, Working: 2, Planned: 1,
 	}
 	if leadAAfterPatch.Counts != wantCountsAfterPatch {
 		t.Fatalf("leadA counts after PATCH notes = %+v, want %+v", leadAAfterPatch.Counts, wantCountsAfterPatch)
@@ -371,22 +363,11 @@ func TestDirectionTreeResponsibleStateAndCounts(t *testing.T) {
 		t.Fatalf("after clearing responsible: task = %+v, want planned & nil responsible", clearedTask)
 	}
 	wantCountsAfterClear := treeCounts{
-		NeedsYou: 1,
-		Review:   1,
-		Stuck:    0,
-		Working:  1,
-		Planned:  2,
+		NeedsYou: 1, Review: 1, Stuck: 0, Working: 1, Planned: 2,
 	}
 	if leadAAfterClear.Counts != wantCountsAfterClear {
 		t.Fatalf("leadA counts after clear = %+v, want %+v", leadAAfterClear.Counts, wantCountsAfterClear)
 	}
 }
 
-func mustMarshalJSON(t *testing.T, v any) json.RawMessage {
-	t.Helper()
-	raw, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
-}
+func mustMarshalJSON(t *testing.T, v any) json.RawMessage { return standingJSON(t, v) }

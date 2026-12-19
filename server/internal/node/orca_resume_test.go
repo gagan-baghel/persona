@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/testkit"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -71,11 +72,11 @@ func orcaStartFiles(t *testing.T, o *orcarttest.Fake, procs *fakeProcs) func() [
 		if !ok {
 			return reply
 		}
-		m := startFileRE.FindStringSubmatch(cmd)
-		if m == nil {
+		path := codexStartFilePath(cmd)
+		if path == "" {
 			return reply
 		}
-		b, err := os.ReadFile(m[1])
+		b, err := os.ReadFile(path)
 		if err != nil {
 			return reply
 		}
@@ -155,6 +156,7 @@ func TestOrcaResumesAStoppedCodex(t *testing.T) {
 // Claude session does (stopped.go inKeptTerminal): no new terminal, typed once through the single-use grant Orca
 // checks again right before the line goes in. A shell something else runs in front of gets a new terminal instead.
 func TestOrcaResumesAStoppedCodexInItsKeptShell(t *testing.T) {
+	testkit.Slow(t, "waits out the Codex startup look and its polls (about 5 s)")
 	for _, busy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "at rest", true: "busy"}[busy], func(t *testing.T) {
 			withOrcaShell(t, "-zsh")

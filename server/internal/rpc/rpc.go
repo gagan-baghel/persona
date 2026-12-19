@@ -1,21 +1,16 @@
-// Package rpc is a tiny bidirectional JSON-lines RPC used between hub and node over SSH stdio.
-//
-// Each line is one of:
-//
-//	{"id":"h1","method":"m","params":{}}      request
-//	{"id":"h1","result":{}} / {"id":"h1","error":{"message":"…"}}   response
-//	{"event":"e","params":{}}                 one-way event
-//	{"event":"rpc.cancel","params":{"id":"h1"}}   the caller no longer waits for request h1 (Peer.Cancels)
+// Package rpc implements bidirectional JSON-lines RPC and negotiated, resumable priority lanes.
 package rpc
 
 import (
-	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,49 +20,23 @@ type Handler func(ctx context.Context, method string, params json.RawMessage) (a
 
 type EventHandler func(event string, params json.RawMessage)
 
-type writeOpKind string
+// MessageID correlates an RPC request with its reply or resume exchange. Its wire form remains a JSON string.
+type MessageID string
 
-const (
-	writeOpRequest writeOpKind = "request"
-	writeOpEvent   writeOpKind = "event"
-	writeOpReply   writeOpKind = "reply"
-	writeOpMessage writeOpKind = "message"
-)
+type message wireMessage[Marshaled]
 
-type message struct {
-	ID     string          `json:"id,omitempty"`
-	Method string          `json:"method,omitempty"`
-	Event  string          `json:"event,omitempty"`
-	Params json.RawMessage `json:"params,omitempty"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Error  *Error          `json:"error,omitempty"`
-	// line is the whole line, written already (Marshaled params); nothing else is set.
-	line []byte
-	// opKind and opName label the operation for write-budget diagnostics without changing the wire JSON.
-	opKind writeOpKind
-	opName string
-}
-
-func (m message) writeOp() (kind writeOpKind, op string) {
-	if m.opKind != "" || m.opName != "" {
-		return m.opKind, m.opName
-	}
-	switch {
-	case m.Method != "":
-		return writeOpRequest, m.Method
-	case m.Event != "":
-		return writeOpEvent, m.Event
-	case m.ID != "":
-		return writeOpReply, m.ID
-	default:
-		return writeOpMessage, ""
-	}
+type wireMessage[P any] struct {
+	ID     MessageID `json:"id,omitempty"`
+	Method string    `json:"method,omitempty"`
+	Event  string    `json:"event,omitempty"`
+	Params P         `json:"params,omitempty"`
+	Result P         `json:"result,omitempty"`
+	Error  *Error    `json:"error,omitempty"`
 }
 
 type Error struct {
 	Message string `json:"message"`
-	// Code and Data are set by handlers that return an *Error themselves, for callers that act on the kind of
-	// failure (a refused send) rather than show the message.
+	// Code and Data carry structured handler errors; Message alone remains valid on older peers.
 	Code string          `json:"code,omitempty"`
 	Data json.RawMessage `json:"data,omitempty"`
 }
@@ -85,7 +54,7 @@ var errFrameBudget = errors.New("rpc: runtime frame budget exceeded")
 var ErrMessageTooLarge = errors.New("rpc: message exceeds write limit")
 
 type writeLimitError struct {
-	kind        writeOpKind
+	kind        FrameKind
 	op          string
 	size, limit int
 }
@@ -99,77 +68,56 @@ func (e writeLimitError) Error() string {
 
 func (writeLimitError) Unwrap() error { return ErrMessageTooLarge }
 
-// ErrDropped is what Call answers when the connection closed after the request went out: the other side may have done
-// it. It is ErrClosed too (errors.Is), with the same words (a relay further on passes them as they are).
-var ErrDropped error = droppedError{}
+// ErrDropped matches ErrClosed after a request may have reached the peer.
+var ErrDropped = errors.Join(ErrClosed)
 
-type droppedError struct{}
-
-func (droppedError) Error() string        { return ErrClosed.Error() }
-func (droppedError) Is(target error) bool { return target == ErrClosed }
-
-// droppedWith marks a transport write/close failure after writing began as ErrDropped (which also matches ErrClosed)
-// while preserving the underlying cause for diagnostics and callers that inspect it.
 func droppedWith(err error) error {
-	if err == nil || errors.Is(err, ErrDropped) {
-		return err
+	if err == nil {
+		return nil
 	}
 	if err == ErrClosed {
 		return ErrDropped
 	}
-	return droppedCauseError{err: err}
+	return markError(startedWriteCause(err), ErrDropped)
 }
 
-type droppedCauseError struct{ err error }
+type markedError struct{ cause, mark error }
 
-func (e droppedCauseError) Error() string   { return e.err.Error() }
-func (e droppedCauseError) Unwrap() []error { return []error{e.err, ErrDropped} }
+func (e markedError) Error() string   { return e.cause.Error() }
+func (e markedError) Unwrap() []error { return []error{e.cause, e.mark} }
 
-// ErrNotSent marks an error returned before the request was written: the caller stopped waiting, or the connection
-// closed, while the call still waited to write. The other side never saw the request. NotSent wraps the cause, which
-// errors.Is still finds (context.Canceled, ErrClosed) and whose words it keeps, so a caller that cannot tell this
-// apart reads it as before.
+// ErrNotSent marks work refused before its first write.
 var ErrNotSent = errors.New("rpc: request not sent")
 
 // NotSent marks err (non-nil) as returned before the request went out (ErrNotSent).
-func NotSent(err error) error {
-	if err == nil || errors.Is(err, ErrNotSent) {
+func NotSent(err error) error { return markError(err, ErrNotSent) }
+
+func markError(err, mark error) error {
+	if err == nil || errors.Is(err, mark) {
 		return err
 	}
-	return notSentError{err}
+	return markedError{err, mark}
 }
 
-type notSentError struct{ err error }
-
-func (e notSentError) Error() string   { return e.err.Error() }
-func (e notSentError) Unwrap() []error { return []error{e.err, ErrNotSent} }
-
-// ErrNotWritten is matched (errors.Is) by what Call answers when the caller's ctx ended before the request could be
-// written (the writer busy with a long write ahead): the other side never saw it. The error is still the ctx's
-// (errors.Is DeadlineExceeded / Canceled), with its words.
+// ErrNotWritten marks calls whose context expired before writing.
 var ErrNotWritten = errors.New("rpc: request not written")
 
-type notWrittenError struct{ err error }
-
-func (e notWrittenError) Error() string        { return e.err.Error() }
-func (e notWrittenError) Unwrap() error        { return e.err }
-func (e notWrittenError) Is(target error) bool { return target == ErrNotWritten }
-
-// ErrWriteDelayed matches a timed-out call that waited behind another write. For a framed ping it also covers
-// observed acknowledgements draining earlier events or answers during that ping's response budget.
+// Keep the single-cause unwrap chain for callers inspecting a write timeout.
+// ErrWriteDelayed marks timeouts after local writer contention or observed draining ahead of a ping.
 var ErrWriteDelayed = errors.New("rpc: request written after waiting for the writer")
 
+type taggedCause struct{ cause, tag error }
+
+func (e taggedCause) Error() string        { return e.cause.Error() }
+func (e taggedCause) Unwrap() error        { return e.cause }
+func (e taggedCause) Is(target error) bool { return target == e.tag }
+
 type writeDelayedError struct {
-	err       error
+	taggedCause
 	remaining time.Duration
 }
 
-func (e writeDelayedError) Error() string        { return e.err.Error() }
-func (e writeDelayedError) Unwrap() error        { return e.err }
-func (e writeDelayedError) Is(target error) bool { return target == ErrWriteDelayed }
-
-// WriteDelayRemaining reports the budget left after a delayed write, including observed transport backlog ahead
-// of a framed ping. A negative value means the write finished after its deadline.
+// WriteDelayRemaining reports the deadline budget left after an observed write delay.
 func WriteDelayRemaining(err error) (time.Duration, bool) {
 	var e writeDelayedError
 	if errors.As(err, &e) {
@@ -178,62 +126,55 @@ func WriteDelayRemaining(err error) (time.Duration, bool) {
 	return 0, false
 }
 
-// Limits are optional transport budgets for untrusted runtime peers. Zero preserves
-// existing process/node behavior; configure them before Serve or any concurrent call.
+// Limits sets optional transport budgets before Serve. Zero preserves legacy behavior.
 type Limits struct{ FrameBytes, ConcurrentRequests, PendingCalls int }
 
 type Peer struct {
+	outgoing     [laneCount + 1]writeGroup
 	Limits       Limits
 	ReadLimit    int  // optional inbound message budget, in bytes; Limits.FrameBytes takes precedence
 	WriteLimit   int  // optional outbound message budget, in bytes; Limits.FrameBytes takes precedence
 	TrackReplies bool // enable AfterReply hooks for a resident's drain boundary
 	prefix       string
 	w            io.Writer
-	// wsem is a one-slot semaphore around w, not a mutex: a write can block for good (SSH stdin to a frozen node,
-	// a stalled relay WebSocket), and whoever waits behind it must still return on its ctx or on Close.
+	// A waiter must be able to leave even when the active transport write never returns.
 	wsem         chan struct{}
 	nextID       atomic.Int64
 	pingActivity atomic.Int64 // unix nanoseconds; the latest input that can explain a late pong (PingActivity)
 	lastWrite    atomic.Int64 // unix nanoseconds; the latest write that went through (LastWrite)
 	writeWaiters atomic.Int64
 	mu           sync.Mutex
-	pending      map[string]chan message
-	methods      map[string]string // the method of each pending call, by id: what Close reports as cut off
+	pending      map[string]pendingCall
+	canceling    map[string]context.CancelFunc // queued control writes withdrawn by an authoritative reply
+	drained      chan struct{}                 // closed after publishing the last pending reply
 	suspended    bool
 	closed       chan struct{}
 	err          error
 
 	OnRequest Handler
 	OnEvent   EventHandler
-	// Cancels: the methods whose calls tell the other side when their ctx ends first (cancelEvent), which cancels
-	// that request's ctx. None by default: extensions and connectors speak this protocol too and need not know the
-	// event, and most calls are meant to finish on the other side anyway. A peer that does not know the event ignores
-	// it, as before: its handler runs on.
+
+	// ObserveFrame receives metadata for decoded input and successfully written output.
+	// Set it before use. It can run concurrently and must return promptly.
+	ObserveFrame func(FrameObservation)
+
+	// Cancels names methods for which a caller's cancellation is sent to the remote handler.
 	Cancels map[string]bool
 
-	// OnClose, when set, is told once why the peer closed and the methods of the calls still waiting for an answer
-	// then (sorted; a method twice for two calls): they fail with ErrDropped or ErrClosed, which alone says nothing of
-	// what was cut off. Called from Close, outside the peer's lock; set it before Serve or any call.
+	// OnClose receives the cause and sorted, possibly repeated, pending methods once, outside the lock.
 	OnClose func(err error, inflight []string)
 
-	// OnWriteRejected, when set, is told when an outgoing request, reply or event is rejected for exceeding the write
-	// budget: kind ("request", "reply", "event"), operation name (method or event), encoded byte size (newline
-	// included), and budget limit. Message contents are never passed. Set it before Serve or any call.
+	// OnWriteRejected receives the kind, operation and encoded size including LF for rejected writes.
 	OnWriteRejected func(kind, op string, size, limit int)
 
-	// LineFilter, when set, rewrites each line this side writes, newline included, just before it goes out (the node
-	// hides the values handed to Agent starts, node/secretenv.go); it must keep the line one line. Once lanes are on,
-	// the frame writer calls it while other goroutines write. LineWritten, when set, is told of each line as it was
-	// encoded (before LineFilter) once all of it is written. Set both before Serve or any call.
+	// LineFilter rewrites at dispatch. LineWritten receives the original line after the whole write succeeds.
 	LineFilter  func([]byte) []byte
 	LineWritten func([]byte)
-	// OnLanes, when set, is told once this side's output is framed (lanes.go), whenever that is: an answer to
-	// UpgradeLanes after its caller stopped waiting still switches. Set it before Serve.
+	// OnLanes runs when output switches, including after a late negotiation reply.
 	OnLanes func()
+	// AcceptLanes optionally gates incoming upgrade offers. A nil gate accepts offers when lanes are enabled.
+	AcceptLanes func() bool
 
-	// Lanes (lanes.go): the table EnableLanes set (nil: this peer never frames), the frame writer once either direction
-	// is framed (mu), set as out once this side's output is, this side's rpc.lanes call until its answer is read (mu),
-	// whether this side answered one (mu), and closed once this side's output is framed.
 	lanes laneTable
 	// creditReplies: methods whose answers this side writes with credit (CreditReplies).
 	creditReplies map[string]bool
@@ -243,29 +184,24 @@ type Peer struct {
 	lanesAsked    bool
 	lanesUp       chan struct{}
 
-	// resume (resume.go): nil unless EnableResume. OnLost, when set, is told (in a goroutine of its own) that the
-	// transport was lost and the peer waits to be resumed: the caller closes it, which ends a write or read still stuck
-	// on it, and finds a new one. Set it before Serve.
+	// OnLost runs asynchronously while a resumable peer waits for its replacement transport.
 	resume *resumeState
 	OnLost func(err error)
 
-	running map[string]context.CancelFunc // requests being handled, by id: what a cancelEvent ends
+	running map[string]*incomingRequest // the most recently admitted request for each wire ID
 	// Only bounded peers couple accepted work to closure; legacy peers retain their cancellation semantics.
 	runtimeCancel context.CancelFunc
 }
 
-// cancelEvent is sent for a request the caller no longer waits for: an approval the hub asks for on the phone stays
-// pending otherwise, and allowing it later runs a tool call nobody is waiting on (a stale message sent, #2597).
 const cancelEvent = "rpc.cancel"
 
-// connKey carries the connection's context in a handler's ctx (ConnContext).
+type cancellation struct {
+	ID MessageID `json:"id"`
+}
+
 type connKey struct{}
 
-// ConnContext is the context of the connection a handler's request came in on: it ends with the connection, not with
-// the request. A handler's own ctx ends when the handler returns (and when the caller cancels it), so anything meant
-// to outlive the request (a watch that keeps pushing after its reply) must hang off this one (#3139: a transcript
-// watch that took the request's ctx ended with the reply, and no session's items were pushed any more). A ctx that
-// did not come from Serve is its own connection.
+// ConnContext returns the connection lifetime a handler can use for work that outlives its request.
 func ConnContext(ctx context.Context) context.Context {
 	if c, ok := ctx.Value(connKey{}).(context.Context); ok {
 		return c
@@ -275,113 +211,38 @@ func ConnContext(ctx context.Context) context.Context {
 
 // New creates a peer. prefix distinguishes request ids by side ("h" for hub, "n" for node).
 func New(prefix string, w io.Writer) *Peer {
-	return &Peer{prefix: prefix, w: w, pending: map[string]chan message{}, methods: map[string]string{}, running: map[string]context.CancelFunc{}, closed: make(chan struct{}), wsem: make(chan struct{}, 1)}
+	return &Peer{prefix: prefix, w: w, pending: map[string]pendingCall{}, closed: make(chan struct{}), wsem: make(chan struct{}, 1)}
 }
 
-// PingActivity is when this connection last received input that can explain a ping answered late (#8771): a reply to a
-// call from this side, on time or late, as the other side got that call; or the middle of a frame still arriving (a
-// read that continues a line begun before it and does not finish it), which a pong can be queued behind on the other
-// side's single writer. Only a frame already bigger than pingFrameMiddleBytes can be such a queue: small lines are
-// split across reads by the transport itself (streaming decompression, lost segments), so their pieces never count.
-// A frame that has arrived whole counts no more: a pong behind it comes next, and counts as a reply. Requests and
-// events the other side starts itself do not count: they keep coming when nothing sent from here gets through (a node
-// with running Agents sends them, its session list of hundreds of KiB among them, every few seconds over a link whose
-// other direction has stalled). Neither does a deadline error reply, which only says a relay answered its own timeout,
-// nor a read that begins or finishes a line: a busy peer's small lines are cut at arbitrary read boundaries too. A
-// line that cannot be decoded still counts, as nothing shows it is not a reply.
-func (p *Peer) PingActivity() time.Time {
-	ns := p.pingActivity.Load()
-	if ns == 0 {
-		return time.Time{}
-	}
-	return time.Unix(0, ns)
-}
+// PingActivity reports the last qualifying reply, buffered reply, or continuation of a long line.
+func (p *Peer) PingActivity() time.Time { return timestamp(&p.pingActivity) }
 
-// LastWrite is when this peer last wrote to its transport and the write went through: a line, or framed, a batch of
-// frames. Zero before the first. A writer held up for good (a peer that stopped reading) shows as no progress.
-func (p *Peer) LastWrite() time.Time {
-	ns := p.lastWrite.Load()
-	if ns == 0 {
-		return time.Time{}
+// LastWrite reports the latest successful physical write on either transport.
+func (p *Peer) LastWrite() time.Time { return timestamp(&p.lastWrite) }
+
+func timestamp(stamp *atomic.Int64) time.Time {
+	if ns := stamp.Load(); ns != 0 {
+		return time.Unix(0, ns)
 	}
-	return time.Unix(0, ns)
+	return time.Time{}
 }
 
 // WriteWaiters is how many messages are queued for the writer, not counting the write that currently owns it.
 func (p *Peer) WriteWaiters() int64 { return p.writeWaiters.Load() }
 
-// readActivity notes when Serve's latest raw read came in: when the lines taken from it, or the middle of a frame it
-// carried, arrived.
-type readActivity struct {
-	r  io.Reader
-	at int64 // unix nanoseconds
-}
-
-func (r *readActivity) Read(b []byte) (int, error) {
-	n, err := r.r.Read(b)
-	if n > 0 {
-		r.at = time.Now().UnixNano()
-	}
-	return n, err
-}
-
-func deadlineMessage(m message) bool {
-	return m.ID != "" && m.Error != nil && m.Error.Code == "" && m.Error.Message == context.DeadlineExceeded.Error()
-}
-
-// replyMessage: m answers a call (an id with a result or an error, and no method or event).
-func replyMessage(m message) bool {
-	return m.ID != "" && m.Method == "" && m.Event == "" && (m.Result != nil || m.Error != nil)
-}
-
-// bufferedActivity reports ping activity already read behind a deadline reply, so that it counts before the deadline
-// wakes its caller: a complete later line that is a reply but not another deadline, or that cannot be decoded; or an
-// unfinished line whose envelope names a result but no method or event (a line names those before params or a result).
-// A partial error remains uncounted until its whole line proves that it is not another deadline. Requests and events do
-// not count, whole or begun: a line begun in this read is not the middle of a frame (lineReader.middle).
-func bufferedActivity(b []byte) bool {
-	for len(b) > 0 {
-		i := bytes.IndexByte(b, '\n')
-		if i < 0 {
-			break
-		}
-		var m message
-		if err := json.Unmarshal(dropCR(b[:i]), &m); err != nil || replyMessage(m) && !deadlineMessage(m) {
-			return true
-		}
-		b = b[i+1:]
-	}
-	tail := bytes.TrimSpace(b)
-	if len(tail) == 0 {
-		return false
-	}
-	var m message
-	if err := json.Unmarshal(tail, &m); err == nil {
-		return replyMessage(m) && !deadlineMessage(m)
-	}
-	// A tail cut off inside params can contain a nested "result" key that belongs to a request or event, so only an
-	// envelope prefix with the reply's own id and result (and no method or event) counts. A piece that starts inside a
-	// params object carries no envelope id and stays unclassified rather than keeping a dead link alive.
-	head := tail
-	if i := bytes.Index(tail, []byte(`"params"`)); i >= 0 {
-		head = tail[:i]
-	}
-	return bytes.Contains(head, []byte(`"id"`)) && bytes.Contains(head, []byte(`"result"`)) &&
-		!bytes.Contains(head, []byte(`"method"`)) && !bytes.Contains(head, []byte(`"event"`))
-}
-
 // Serve reads messages until r fails; it returns the read error.
 func (p *Peer) Serve(ctx context.Context, r io.Reader) error {
+	if p.isClosed() {
+		return cmp.Or(p.Err(), ErrClosed)
+	}
 	if p.Limits.ConcurrentRequests > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
 		p.mu.Lock()
 		p.runtimeCancel = cancel
-		select {
-		case <-p.closed:
+		if p.isClosed() {
 			cancel()
-		default:
 		}
 		p.mu.Unlock()
 	}
@@ -394,100 +255,90 @@ func (p *Peer) Serve(ctx context.Context, r io.Reader) error {
 	}
 	act := &readActivity{r: r}
 	lr := newLineReader(act, maximum)
-	// lastReply is when the latest reply, or line that could be one (it did not decode), arrived. The middle of a frame
-	// counts only while that frame is still arriving (lineReader.middle); when the line is whole, activity goes back to
-	// the last reply, so a large request or event the other side started cannot keep clearing misses once it is
-	// through: a pong behind it would then be the next line and arrive as a reply. Framed (lanes.go), a line's frames
-	// in between count the same way (frameReader.middle).
 	var lastReply, middleAt int64
 	lr.middle = func() { middleAt = act.at; p.pingActivity.Store(act.at) }
 	var sc lineSource = lr
-	framed := false
+	var connection context.Context
+	var decoder envelopeDecoder
 	for sc.Scan() {
+		if p.isClosed() {
+			return cmp.Or(p.Err(), ErrClosed)
+		}
 		readAt := act.at
 		var m message
-		// A line in a buffer of its own keeps its params or result where they are (ownedline.go); any other is in the
-		// reader's buffer, which the next line overwrites, so they are copied out of it.
-		if !sc.Owned() || !unmarshalOwned(sc.Bytes(), &m) {
-			if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
-				lastReply = readAt
-				p.pingActivity.Store(lastReply)
-				continue
-			}
+		if err := decoder.decodeEnvelope(sc.Bytes(), sc.Owned(), sc.verified(), &m); err != nil {
+			lastReply = readAt
+			p.pingActivity.Store(lastReply)
+			continue
 		}
-		// A reply counts before any synchronous callback can block, and with no caller left too: one that comes after its
-		// ping gave up still shows that the ping got there. A deadline alone does not count: only the rest of its raw
-		// read, classified now, can prove later activity. The same read-ahead applies behind an ordinary request/event.
+		if observe := p.ObserveFrame; observe != nil {
+			p.observeInput(observe, m, len(sc.Bytes()))
+		}
+		// Publish activity before any synchronous event callback can hold the reader.
 		if p.lanes != nil && m.Event == lanesMethod {
 			// The other side's last line: frames follow, and what was read behind it is not lines.
-			if !framed && p.answeredLanes() {
-				sc, framed = p.framedInput(lr, act, maximum), true
+			if sc == lr && p.answeredLanes() {
+				sc = p.framedInput(lr, act)
 			}
 			continue
 		}
-		if replyMessage(m) && !deadlineMessage(m) || sc.aheadActivity() {
+		if replyActivity(m) || sc.aheadActivity() {
 			lastReply = readAt
 		}
 		activity := lastReply
 		if middleAt > activity && sc.holding() {
-			// Framed, lines finish while a long one goes on arriving beside them: the activity its middle gave stands
-			// until it is whole, as it does with lines, where nothing finishes in between.
+			// A framed line can finish while a different long line is still arriving.
 			activity = middleAt
 		}
 		p.pingActivity.Store(activity)
-		if p.lanes != nil && m.Method == lanesMethod && m.ID != "" { // the other side asks for frames
-			go p.answerLanes(m)
-			continue
-		}
 		switch {
 		case m.Method != "":
-			// Registered before the handler starts: a cancel right behind the request finds it.
-			hctx, cancel := context.WithCancel(context.WithValue(ctx, connKey{}, ctx))
-			p.mu.Lock()
-			if p.Limits.ConcurrentRequests > 0 && (len(p.running) >= p.Limits.ConcurrentRequests || p.running[m.ID] != nil || m.ID == "") {
-				p.mu.Unlock()
-				cancel()
-				err := errors.New("rpc: runtime request budget exceeded")
+			if p.lanes != nil && m.Method == lanesMethod && m.ID != "" {
+				go p.answerLanes(m)
+				continue
+			}
+			if connection == nil {
+				connection = context.WithValue(ctx, connKey{}, ctx)
+			}
+			if err := p.startRequest(connection, m); err != nil {
 				p.Close(err)
 				return err
 			}
-			p.running[m.ID] = cancel
-			p.mu.Unlock()
-			go p.handle(hctx, m)
 		case m.Event == cancelEvent:
-			var c struct {
-				ID string `json:"id"`
-			}
+			var c cancellation
 			_ = json.Unmarshal(m.Params, &c)
 			p.mu.Lock()
-			cancel := p.running[c.ID]
-			p.mu.Unlock()
-			if cancel != nil {
-				cancel()
+			if req := p.running[string(c.ID)]; req != nil {
+				req.cancel()
 			}
+			p.mu.Unlock()
 		case m.Event != "":
 			if p.OnEvent != nil {
-				p.OnEvent(m.Event, m.Params)
+				p.OnEvent(m.Event, json.RawMessage(m.Params))
 			}
 		case m.ID != "":
 			p.mu.Lock()
-			ch := p.pending[m.ID]
+			ch := p.pending[string(m.ID)].reply
 			if ch != nil {
 				ch <- m // publish the reply before WaitPending can observe its completion
 			}
-			delete(p.pending, m.ID)
-			delete(p.methods, m.ID)
-			lanesAnswer := m.ID == p.lanesCall
+			p.retireLocked(string(m.ID))
+			lanesAnswer := string(m.ID) == p.lanesCall
 			if lanesAnswer {
 				p.lanesCall = ""
 			}
 			p.mu.Unlock()
-			// The answer to this side's rpc.lanes is the other side's last line, whether or not its caller still
-			// waits: frames follow it, and this side's own output follows suit.
-			if lanesAnswer && !framed && lanesAccepted(m) {
-				p.resumeGranted(resumeTokenOf(m))
-				sc, framed = p.framedInput(lr, act, maximum), true
-				go p.switchOutput(message{Event: lanesMethod, Params: lanesMarker})
+			// A late grant still switches the transport after the original caller leaves.
+			if lanesAnswer && sc == lr {
+				grant, ok := lanesGrant(m)
+				if !ok {
+					continue
+				}
+				if grant.Resume != nil {
+					p.resumeGranted(grant.Resume.Token)
+				}
+				sc = p.framedInput(lr, act)
+				go p.switchOutput("", false)
 			}
 		}
 	}
@@ -499,56 +350,87 @@ func (p *Peer) Serve(ctx context.Context, r io.Reader) error {
 	return err
 }
 
+type incomingRequest struct {
+	context.Context
+	cancel context.CancelFunc
+}
+
+// The reader registers an accepted ID before a following cancel can reach it.
+func (p *Peer) startRequest(connection context.Context, m message) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	id := string(m.ID)
+	limit := p.Limits.ConcurrentRequests
+	switch {
+	case p.isClosed():
+		return cmp.Or(p.Err(), ErrClosed)
+	case limit > 0 && (id == "" || len(p.running) >= limit || p.running[id] != nil):
+		return errors.New("rpc: runtime request budget exceeded")
+	}
+	if p.running == nil {
+		p.running = make(map[string]*incomingRequest)
+	}
+	ctx, cancel := context.WithCancel(connection)
+	req := &incomingRequest{ctx, cancel}
+	p.running[id] = req
+	go p.handle(req, m)
+	return nil
+}
+
+func (p *Peer) finishRequest(id string, req *incomingRequest) {
+	p.mu.Lock()
+	if p.running[id] == req {
+		delete(p.running, id)
+	}
+	p.mu.Unlock()
+	req.cancel()
+}
+
 func (p *Peer) handle(ctx context.Context, m message) {
+	req, _ := ctx.(*incomingRequest)
 	if p.TrackReplies {
 		hooks := &replyHooks{}
 		ctx = context.WithValue(ctx, replyKey{}, hooks)
 		defer hooks.run()
 	}
-	defer func() {
-		p.mu.Lock()
-		cancel := p.running[m.ID]
-		delete(p.running, m.ID)
-		p.mu.Unlock()
-		if cancel != nil {
-			cancel()
-		}
-	}()
+	if req != nil {
+		defer p.finishRequest(string(m.ID), req)
+	}
 	var res any
 	var err error
 	if p.OnRequest == nil {
 		err = fmt.Errorf("no handler for %s", m.Method)
 	} else {
-		res, err = p.OnRequest(ctx, m.Method, m.Params)
+		res, err = p.callRequest(ctx, m.Method, json.RawMessage(m.Params))
 	}
-	out := message{ID: m.ID, opKind: writeOpReply, opName: m.Method}
-	var coded *Error
-	if errors.As(err, &coded) {
-		out.Error = coded
-	} else if err != nil {
-		out.Error = &Error{Message: err.Error()}
-	} else {
-		b, merr := marshal(res)
-		if merr != nil {
-			out.Error = &Error{Message: merr.Error()}
-		} else {
-			out.Result = b
+	send := func(makeLine func() ([]byte, error)) error {
+		_, writeErr := p.sendPrepared(context.Background(), p.replyRoute(m.Method), frameLabel{kind: FrameReply, name: m.Method}, false, makeLine)
+		return writeErr
+	}
+	writeErr := send(func() ([]byte, error) {
+		reply := message{ID: m.ID}
+		if err == nil {
+			raw, marshalErr := Marshal(res)
+			if marshalErr != nil {
+				return encodeLine(message{ID: m.ID, Error: &Error{Message: marshalErr.Error()}})
+			}
+			reply.Result = raw
+			if plain(string(m.ID)) {
+				layout := rawEnvelope{head: callHead, id: string(m.ID), field: replyResult}
+				size := layout.size(len(reply.Result))
+				if limit := p.writeLimit(); limit > 0 && size > limit {
+					return nil, p.writeTooLarge(FrameReply, m.Method, size, limit)
+				}
+				return layout.withPayload(reply.Result, size), nil
+			}
 		}
-	}
-	r := p.replyRoute(m.Method)
-	var werr error
-	if limit := p.writeLimit(); limit > 0 && out.Error == nil {
-		if size, ok := replyResultSize(m.ID, len(out.Result)); ok && size > limit {
-			werr = p.writeTooLarge(writeOpReply, m.Method, size, limit)
+		if err != nil && !errors.As(err, &reply.Error) {
+			reply.Error = &Error{Message: err.Error()}
 		}
-	}
-	if werr == nil {
-		werr = p.write(out, r)
-	}
-	if isWriteBudgetErr(werr) {
-		// The request must get an error, not a permanently unresolved promise.
-		// If even the error cannot fit, disconnect so all pending calls fail.
-		if err := p.write(message{ID: m.ID, Error: &Error{Message: werr.Error()}, opKind: writeOpReply, opName: m.Method}, r); err != nil {
+		return encodeLine(reply)
+	})
+	if errors.Is(writeErr, errFrameBudget) || errors.Is(writeErr, ErrMessageTooLarge) {
+		if err := send(func() ([]byte, error) { return encodeLine(message{ID: m.ID, Error: &Error{Message: writeErr.Error()}}) }); err != nil {
 			p.Close(err)
 		}
 	}
@@ -561,7 +443,7 @@ func (p *Peer) writeLimit() int {
 	return p.WriteLimit
 }
 
-func (p *Peer) writeTooLarge(kind writeOpKind, op string, size, limit int) error {
+func (p *Peer) writeTooLarge(kind FrameKind, op string, size, limit int) error {
 	if p.OnWriteRejected != nil {
 		p.OnWriteRejected(string(kind), op, size, limit)
 	}
@@ -571,60 +453,15 @@ func (p *Peer) writeTooLarge(kind writeOpKind, op string, size, limit int) error
 	return writeLimitError{kind: kind, op: op, size: size, limit: limit}
 }
 
-func isWriteBudgetErr(err error) bool {
-	return errors.Is(err, errFrameBudget) || errors.Is(err, ErrMessageTooLarge)
-}
-
-func (p *Peer) write(m message, r route) error {
-	return p.writeContext(context.Background(), m, r)
-}
-
-// encodeLine is marshal(m) and its newline, encoded into one buffer: the same bytes and errors without copying the
-// line once more to append the newline.
-func encodeLine(m message) ([]byte, error) {
-	if m.line != nil {
-		return m.line, nil
-	}
-	var b bytes.Buffer
-	if err := plainEncoder(&b).Encode(m); err != nil {
-		return nil, err
-	}
-	return b.Bytes(), nil
-}
-
-// marshal is json.Marshal(v) with < > & as they are. Escaped, they cost six bytes each, and a transcript's HTML or
-// code went out at up to three times its size in every page and push (#2907); a later encoder keeps escapes it is
-// given, so only the first hop can leave them out. Escapes already in a json.RawMessage stay as they are, and U+2028
-// and U+2029 are still escaped, as encoding/json does without HTML escaping.
-func marshal(v any) ([]byte, error) {
-	var b bytes.Buffer
-	if err := plainEncoder(&b).Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
-}
-
-// plainEncoder is an encoder to w that leaves < > & as they are (marshal).
-func plainEncoder(w io.Writer) *json.Encoder {
-	enc := json.NewEncoder(w)
-	enc.SetEscapeHTML(false)
-	return enc
-}
-
-func (p *Peer) writeContext(ctx context.Context, m message, r route) error {
-	_, err := p.writeContextObserved(ctx, m, r)
-	return err
-}
-
 type writeObservation struct {
+	completion   <-chan error // actual result of a started write its caller left
 	delayed      bool
 	remaining    time.Duration
 	writer       *laneWriter // a control frame queued behind previously written, unacknowledged events or answers
 	acked, ahead uint64      // acknowledged at enqueue, and the last uncredited frame before this control frame
 }
 
-// A later cumulative acknowledgement through the traffic ahead of this ping proves the peer was draining its path.
-// A silent peer, a duplicate acknowledgement or one covering the ping itself cannot extend its response budget.
+// Only ACK progress through traffic already ahead of this ping explains its delay.
 func (o *writeObservation) observePingDrain(deadline time.Time) {
 	if o.writer == nil {
 		return
@@ -638,173 +475,461 @@ func (o *writeObservation) observePingDrain(deadline time.Time) {
 	}
 }
 
-// writeContextObserved also reports whether this message had to wait behind another writer before reaching the wire,
-// and how much of the caller's deadline remained when the write finished. r is where it goes once the output is framed
-// (lanes.go).
-func (p *Peer) writeContextObserved(ctx context.Context, m message, r route) (writeObservation, error) {
-	b, err := encodeLine(m)
+func (p *Peer) writeMessage(ctx context.Context, m message, r route) (writeObservation, error) {
+	label := m.writeLabel("")
+	return p.sendPrepared(ctx, r, label, label.kind == FrameRequest, func() ([]byte, error) { return encodeLine(m) })
+}
+
+func (p *Peer) sendPrepared(ctx context.Context, r route, label frameLabel, detach bool, prepare func() ([]byte, error)) (writeObservation, error) {
+	group := &p.outgoing[r.lane]
+	if r.lane == LaneInteractive && !r.credit {
+		group = &p.outgoing[laneCount]
+	}
+	var admission writeObservation
+	if err := group.reserve(ctx, p, &admission); err != nil {
+		return admission, NotSent(err)
+	}
+	encoding := true
+	defer func() {
+		if encoding {
+			group.abort()
+		}
+	}()
+	b, err := prepare()
+	if limit := p.writeLimit(); err == nil && limit > 0 && len(b) > limit {
+		err = p.writeTooLarge(label.kind, label.rejectedOp(), len(b), limit)
+	}
 	if err != nil {
-		return writeObservation{}, err
+		return admission, err
 	}
-	if limit := p.writeLimit(); limit > 0 && len(b) > limit {
-		kind, op := m.writeOp()
-		return writeObservation{}, p.writeTooLarge(kind, op, len(b), limit)
+	if err := group.charge(ctx, p, &admission, len(b)); err != nil {
+		return admission, NotSent(err)
 	}
+	encoding = false // the physical writer now owns the reservation
+	obs, err := p.writeWire(ctx, b, r, label, detach, group)
+	obs.delayed = obs.delayed || admission.delayed
+	if e, ok := err.(writePanic); ok {
+		panic(e.value)
+	}
+	if e, ok := err.(writeLimitError); ok {
+		err = p.writeTooLarge(label.kind, label.rejectedOp(), e.size, e.limit)
+	}
+	return obs, err
+}
+
+func (p *Peer) writeWire(ctx context.Context, b []byte, r route, label frameLabel, detach bool, group *writeGroup) (writeObservation, error) {
 	if lw := p.out.Load(); lw != nil {
-		return p.writeFramed(ctx, lw, b, r)
+		return p.writeFramed(ctx, lw, b, r, label, detach, group)
 	}
-	// Wait for the writer, but not past the caller or the connection: the write ahead may never finish. A write
-	// already under way cannot be interrupted. Try the immediate acquisition first so delayed means another write held
-	// the slot when this message arrived, rather than merely that a select chose one ready case over another. Until the
-	// write begins nothing went out (NotSent).
-	observation := writeObservation{}
+	var observation writeObservation
 	select {
 	case p.wsem <- struct{}{}:
 	default:
 		observation.delayed = true
 		p.writeWaiters.Add(1)
+		var err error
 		select {
 		case p.wsem <- struct{}{}:
-			p.writeWaiters.Add(-1)
 		case <-ctx.Done():
-			p.writeWaiters.Add(-1)
-			return observation, NotSent(ctx.Err())
+			err = ctx.Err()
 		case <-p.closed:
-			p.writeWaiters.Add(-1)
-			return observation, NotSent(ErrClosed)
+			err = ErrClosed
+		}
+		p.writeWaiters.Add(-1)
+		if err != nil {
+			group.release(int64(len(b)))
+			return observation, NotSent(err)
 		}
 	}
 	if lw := p.out.Load(); lw != nil { // framed while this line waited: it goes as frames
 		<-p.wsem
-		framedObservation, err := p.writeFramed(ctx, lw, b, r)
+		framedObservation, err := p.writeFramed(ctx, lw, b, r, label, detach, group)
 		framedObservation.delayed = framedObservation.delayed || observation.delayed
 		return framedObservation, err
 	}
-	defer func() { <-p.wsem }()
-	// Both may have become ready together and select picks at random: check again so a cancelled request never
-	// reaches the wire.
-	if err := ctx.Err(); err != nil {
+	if err := p.beforeWrite(ctx); err != nil {
+		p.releasePlain(group, len(b))
 		return observation, NotSent(err)
 	}
-	select {
-	case <-p.closed:
-		return observation, NotSent(ErrClosed)
-	default:
+	var err error
+	if detach {
+		observation.completion, err = p.writeCallLine(ctx, b, label, group)
+	} else {
+		defer p.releasePlain(group, len(b))
+		_, err = p.writeLine(ctx, b, label, true)
 	}
-	err = p.writeLine(b)
 	if deadline, ok := ctx.Deadline(); ok {
-		observation.remaining = deadline.Sub(time.Now())
+		observation.remaining = time.Until(deadline)
 	}
 	return observation, err
 }
 
-// writeLine writes b, a whole line, as a line (the caller holds wsem): through LineFilter, all of it or an error, then
-// LineWritten.
-func (p *Peer) writeLine(b []byte) error {
-	line := b
-	if p.LineFilter != nil {
-		line = p.LineFilter(b)
+func (p *Peer) releasePlain(group *writeGroup, n int) {
+	<-p.wsem
+	group.release(int64(n))
+}
+
+// A full line followed by an error can still receive a reply on an aligned stream.
+type completeWriteError struct{ error }
+
+func (e completeWriteError) Unwrap() error { return e.error }
+
+func lineDelivered(err error) bool {
+	var complete completeWriteError
+	return err == nil || errors.As(err, &complete)
+}
+
+type writePanic struct{ value any }
+
+func (e writePanic) Error() string { return fmt.Sprintf("rpc: write callback panicked (%T)", e.value) }
+
+// callRequest invokes OnRequest with a panic boundary: the handler runs on its own goroutine, so a panic must
+// answer that frame as an error and leave the peer (and its process) alive instead of killing it, the way
+// net/http recovers its own handler goroutines (#28744).
+func (p *Peer) callRequest(ctx context.Context, method string, params json.RawMessage) (res any, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = fmt.Errorf("rpc: handler %s panicked: %v", method, v)
+		}
+	}()
+	return p.OnRequest(ctx, method, params)
+}
+
+// A callback in a detached worker can only propagate a panic to a caller still waiting for it.
+func catchWritePanic(err *error) {
+	if v := recover(); v != nil {
+		*err = writePanic{v}
 	}
-	n, err := p.w.Write(line)
-	if err == nil && n != len(line) {
-		err = io.ErrShortWrite // a writer that breaks io.Writer's rule must not pass for one that wrote the line
+}
+
+// Leave the writer occupied until the physical operation and its hooks return.
+func (p *Peer) writeCallLine(ctx context.Context, b []byte, label frameLabel, group *writeGroup) (<-chan error, error) {
+	done := make(chan error, 1)
+	var mu sync.Mutex
+	var started bool
+	go func() {
+		var err error
+		defer func() {
+			mu.Lock()
+			p.releasePlain(group, len(b))
+			done <- err
+			mu.Unlock()
+		}()
+		defer catchWritePanic(&err)
+		mu.Lock()
+		err = NotSent(p.beforeWrite(ctx))
+		started = err == nil
+		mu.Unlock()
+		if err != nil {
+			return
+		}
+		var complete bool
+		complete, err = p.writeLine(ctx, b, label, false)
+		if complete && err != nil {
+			err = completeWriteError{err}
+		}
+		if err != nil && !errors.Is(err, ErrNotSent) && !errors.Is(err, ErrMessageTooLarge) {
+			err = droppedWith(err)
+		}
+	}()
+	result, cause := await(ctx, p.closed, done)
+	if cause == nil {
+		return nil, result
 	}
-	if err == nil {
-		p.lastWrite.Store(time.Now().UnixNano())
+	mu.Lock()
+	defer mu.Unlock()
+	if result, ok := tryReceive(done); ok {
+		return nil, result
 	}
-	if err == nil && p.LineWritten != nil {
-		p.LineWritten(b)
+	if !started {
+		return nil, NotSent(cause)
+	}
+	if !p.isClosed() {
+		// Only the transport owner knows whether interrupting one write preserves the connection.
+		if owned, ok := p.w.(interface{ InterruptWrite() }); ok {
+			owned.InterruptWrite()
+		}
+	}
+	return done, p.incompleteWrite(cause)
+}
+
+// Teardown owns the transport and can expire its deadline.
+func interruptWrite(w io.Writer) {
+	if owned, ok := w.(interface{ InterruptWrite() }); ok {
+		owned.InterruptWrite()
+	} else if d, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		_ = d.SetWriteDeadline(time.Now())
+	}
+}
+
+// A writer reporting positive progress cannot also claim definite non-delivery.
+type startedWriteError struct{ error }
+
+func (e startedWriteError) Is(target error) bool {
+	return target != ErrNotSent && target != ErrNotWritten && errors.Is(e.error, target)
+}
+func (e startedWriteError) As(target any) bool { return errors.As(e.error, target) }
+
+func startedWriteCause(err error) error {
+	if errors.Is(err, ErrNotSent) || errors.Is(err, ErrNotWritten) {
+		return startedWriteError{err}
 	}
 	return err
 }
 
-// Call sends a request and decodes the result into out (if non-nil). Params that are Appended are written straight
-// into the request's line.
+func (p *Peer) writeLine(ctx context.Context, b []byte, label frameLabel, markZero bool) (bool, error) {
+	line := p.filteredLine(b)
+	if limit := p.writeLimit(); limit > 0 && len(line) > limit {
+		return false, writeLimitError{size: len(line), limit: limit}
+	}
+	return p.writePlain(ctx, b, line, label, markZero)
+}
+
+func (p *Peer) filteredLine(b []byte) []byte {
+	if p.LineFilter != nil {
+		return p.LineFilter(b)
+	}
+	return b
+}
+
+func (p *Peer) writePlain(ctx context.Context, b, line []byte, label frameLabel, markZero bool) (bool, error) {
+	n, err := p.w.Write(line)
+	if err == nil && n != len(line) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		if n == 0 && markZero && !errors.Is(err, ErrDropped) {
+			return false, NotSent(err)
+		}
+		if n > 0 {
+			err = startedWriteCause(err)
+			if n != len(line) {
+				p.Close(err)
+				return false, droppedWith(err)
+			}
+		}
+		return n > 0 && n == len(line), err
+	}
+	p.lastWrite.Store(time.Now().UnixNano())
+	if observe := p.ObserveFrame; observe != nil {
+		observe(label.output(len(trimLineBreak(line))))
+	}
+	if p.LineWritten != nil {
+		runLineWritten(ctx, p.LineWritten, b)
+	}
+	return true, nil
+}
+
+func writeWhole(w io.Writer, b []byte) error {
+	n, err := w.Write(b)
+	if err == nil && n != len(b) {
+		return io.ErrShortWrite
+	}
+	return err
+}
+
+func (p *Peer) incompleteWrite(cause error) error {
+	if p.isClosed() {
+		return droppedWith(cmp.Or(p.Err(), ErrClosed))
+	}
+	return cause
+}
+
+// Call sends one request and decodes its reply into out when supplied.
 func (p *Peer) Call(ctx context.Context, method string, params any, out any) error {
+	return p.CallWithCancelGrace(ctx, method, params, out, 0)
+}
+
+// CallWithCancelGrace can accept a late reply after sending an ordered cancellation.
+func (p *Peer) CallWithCancelGrace(ctx context.Context, method string, params any, out any, grace time.Duration) error {
+	return p.call(ctx, method, params, out, grace, "")
+}
+
+// CallWithFrameDetail associates a trusted, local diagnostic label with a call and its reply.
+// The detail is never serialized. Use Call when there is no detail.
+func (p *Peer) CallWithFrameDetail(ctx context.Context, method string, params, out any, detail string) error {
+	return p.call(ctx, method, params, out, 0, detail)
+}
+
+func (p *Peer) call(ctx context.Context, method string, params, out any, grace time.Duration, detail string) error {
 	if err := ctx.Err(); err != nil {
 		return NotSent(err)
 	}
-	id := fmt.Sprintf("%s%d", p.prefix, p.nextID.Add(1))
-	ch := make(chan message, 1)
-	p.mu.Lock()
-	if p.suspended {
-		p.mu.Unlock()
-		return ErrSuspended
-	}
-	if p.Limits.PendingCalls > 0 && len(p.pending) >= p.Limits.PendingCalls {
-		p.mu.Unlock()
-		return errors.New("rpc: runtime pending-call budget exceeded")
-	}
-	p.pending[id] = ch
-	p.methods[id] = method
-	p.mu.Unlock()
-	defer func() {
-		p.mu.Lock()
-		delete(p.pending, id)
-		delete(p.methods, id)
-		p.mu.Unlock()
-	}()
-	var req message
-	limit := p.writeLimit()
-	if a, ok := params.(Appended); ok {
-		if size, ok := callSize(id, method, a); ok {
-			if limit > 0 && size > limit { // before the line is made
-				return p.writeTooLarge(writeOpRequest, method, size, limit)
-			}
-			req = message{line: callLine(id, method, a, size), opKind: writeOpRequest, opName: method}
-		} else {
-			params = json.RawMessage(a.Append(make([]byte, 0, a.Size))) // the encoder writes the envelope
-		}
-	}
-	if req.line == nil {
-		if raw, ok := params.(Marshaled); ok && len(raw) > 0 {
-			if size, ok := callRawSize(id, method, len(raw)); ok && limit > 0 && size > limit {
-				return p.writeTooLarge(writeOpRequest, method, size, limit)
-			}
-		}
-		raw, err := marshal(params)
-		if err != nil {
-			return err
-		}
-		if size, ok := callRawSize(id, method, len(raw)); ok && limit > 0 && size > limit {
-			return p.writeTooLarge(writeOpRequest, method, size, limit)
-		}
-		req = message{ID: id, Method: method, Params: raw}
-	}
-	writeObservation, err := p.writeContextObserved(ctx, req, p.lanes.request(method))
+	id, ch, err := p.register(method, detail, false)
 	if err != nil {
-		if cerr := ctx.Err(); cerr != nil && errors.Is(err, cerr) {
-			return notWrittenError{err} // waited for the writer (a long write ahead) and gave up: never on the wire
-		}
-		if !errors.Is(err, ErrNotSent) && !errors.Is(err, ErrMessageTooLarge) {
-			return droppedWith(err)
-		}
 		return err
 	}
-	var m message
-	select {
-	case m = <-ch:
-	case <-ctx.Done():
-		if p.Cancels[method] {
-			params, _ := json.Marshal(map[string]string{"id": id})
-			_ = p.write(message{Event: cancelEvent, Params: params}, controlRoute)
+	var writing <-chan error
+	defer func() { p.retireAfter(id, writing, nil) }()
+	label := (message{ID: MessageID(id), Method: method}).writeLabel(detail)
+	obs, writeErr := p.sendPrepared(ctx, p.lanes.request(method), label, true, func() ([]byte, error) {
+		return p.prepareCall(id, method, params)
+	})
+	writing = obs.completion
+	if writeErr != nil {
+		cause := ctx.Err()
+		if cause != nil && errors.Is(writeErr, ErrNotSent) && errors.Is(writeErr, cause) {
+			return taggedCause{writeErr, ErrNotWritten}
 		}
-		if deadline, ok := ctx.Deadline(); ok && method == "ping" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			writeObservation.observePingDrain(deadline)
+		if m, ok := tryReceive(ch); ok {
+			return decodeReply(m, out)
 		}
-		if writeObservation.delayed {
-			return writeDelayedError{err: ctx.Err(), remaining: writeObservation.remaining}
+		// An active writer can return the caller's own deadline before the detach wins.
+		if p.isClosed() || writing == nil && (cause == nil || !errors.Is(writeErr, cause) || !errors.Is(writeErr, ErrDropped)) {
+			return writeErr
 		}
-		return ctx.Err()
-	case <-p.closed:
-		// A drain can close the transport after Serve published the reply but before this goroutine resumed.
-		// That known result wins over an ambiguous connection drop.
-		select {
-		case m = <-ch:
-		default:
+	} else {
+		m, cause := await(ctx, p.closed, ch)
+		if cause == nil {
+			return decodeReply(m, out)
+		}
+		if m, ok := tryReceive(ch); ok {
+			return decodeReply(m, out)
+		}
+		if cause == ErrClosed {
 			return ErrDropped
 		}
 	}
+	if p.Cancels[method] && (writing != nil || lineDelivered(writeErr)) {
+		var sent chan time.Time
+		if grace > 0 && p.LineWritten != nil {
+			sent = make(chan time.Time, 1)
+		}
+		writing = p.sendCancel(id, writing, sent)
+		// Bound only this caller's wait. Control delivery stays ordered even after it leaves.
+		m, err := p.waitCancel(writing, sent, ch, grace)
+		if err != nil {
+			return err
+		}
+		if m.ID != "" {
+			return decodeReply(m, out)
+		}
+	}
+	cause := ctx.Err()
+	if deadline, ok := ctx.Deadline(); ok && method == "ping" && errors.Is(cause, context.DeadlineExceeded) {
+		obs.observePingDrain(deadline)
+	}
+	if obs.delayed {
+		return writeDelayedError{taggedCause{cause, ErrWriteDelayed}, obs.remaining}
+	}
+	return cause
+}
+
+// The pending ID owns the control write until it reaches the wire, a reply arrives, or the peer closes.
+func (p *Peer) sendCancel(id string, writing <-chan error, sent chan<- time.Time) <-chan error {
+	done := make(chan error, 1)
+	p.mu.Lock()
+	if _, ok := p.pending[id]; !ok {
+		p.mu.Unlock()
+		p.retireAfter(id, writing, nil) // a published reply can precede the original hook's result
+		close(done)
+		return done
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	if p.canceling == nil {
+		p.canceling = make(map[string]context.CancelFunc)
+	}
+	p.canceling[id] = stop
+	p.mu.Unlock()
+	go func() {
+		var err error
+		defer func() { done <- err; close(done) }()
+		defer stop()
+		defer catchWritePanic(&err)
+		if writing != nil {
+			if result := <-writing; !lineDelivered(result) {
+				err = result
+				return
+			}
+		}
+		if sent != nil {
+			ctx = cancelGraceContext{ctx, sent}
+		}
+		params, _ := Marshal(cancellation{MessageID(id)})
+		cancel := message{Event: cancelEvent, Params: params}
+		for delay := 10 * time.Millisecond; p.beforeWrite(ctx) == nil; delay = min(2*delay, 250*time.Millisecond) {
+			_, sendErr := p.writeMessage(ctx, cancel, controlRoute)
+			if !retryableRefusal(sendErr) {
+				return // a control write error never classifies the original request as unsent
+			}
+			if _, stopped := await(ctx, p.closed, time.After(delay)); stopped != nil {
+				return
+			}
+		}
+	}()
+	return done
+}
+
+type cancelGraceContext struct {
+	context.Context
+	sent chan<- time.Time
+}
+
+func runLineWritten(ctx context.Context, hook func([]byte), b []byte) {
+	if c, ok := ctx.(cancelGraceContext); ok {
+		c.sent <- time.Now() // start grace at the wire boundary, before calling user code
+	}
+	hook(b)
+}
+
+func retryableRefusal(err error) bool {
+	return errors.Is(err, ErrNotSent) && !errors.Is(err, ErrClosed) && !errors.Is(err, net.ErrClosed) &&
+		!errors.Is(err, io.ErrClosedPipe) && !errors.Is(err, io.EOF) && !errors.Is(err, ErrMessageTooLarge) && !errors.Is(err, errFrameBudget)
+}
+
+func (p *Peer) waitCancel(done <-chan error, sent <-chan time.Time, replies <-chan message, grace time.Duration) (message, error) {
+	if grace <= 0 {
+		replies = nil // the caller opted out of accepting a post-cancel reply
+	}
+	var at time.Time
+	var result error
+	select {
+	case m := <-replies:
+		return m, nil
+	case <-p.closed:
+	case <-time.After(max(250*time.Millisecond, grace)):
+	case at = <-sent:
+	case result = <-done:
+		at = time.Now() // without a hook the worker completes at the write
+		done = nil
+	}
+	if at.IsZero() {
+		if completed, ok := tryReceive(done); ok {
+			result, at = completed, time.Now()
+			done = nil
+		}
+	}
+	if wrote, ok := tryReceive(sent); ok {
+		at = wrote // the hook and the initial wait may have finished together
+	}
+	if grace > 0 && !at.IsZero() && result == nil {
+		deadline := time.After(time.Until(at.Add(grace)))
+		for {
+			select {
+			case m := <-replies:
+				return m, nil
+			case <-p.closed:
+			case <-deadline:
+			case result = <-done:
+				done = nil
+				if result == nil {
+					continue
+				}
+			}
+			break
+		}
+	}
+	if e, ok := result.(writePanic); ok {
+		panic(e.value)
+	}
+	if errors.Is(result, ErrNotSent) {
+		return message{}, result
+	}
+	m, _ := tryReceive(replies)
+	return m, nil
+}
+
+func decodeReply(m message, out any) error {
 	if m.Error != nil {
 		return m.Error
 	}
@@ -819,70 +944,35 @@ func (p *Peer) Notify(event string, params any) error {
 	return p.NotifyContext(context.Background(), event, params)
 }
 
-// NotifyContext bounds waiting for the writer. Once writing starts, the transport owner must close a stalled
-// connection to interrupt it; cancellation alone cannot stop an arbitrary io.Writer.
+// NotifyContext bounds queue admission; a started notification waits for the physical write.
 func (p *Peer) NotifyContext(ctx context.Context, event string, params any) error {
 	return p.notifyRoute(ctx, event, params, p.lanes.eventRoute(event))
-}
-
-func (p *Peer) notifyRoute(ctx context.Context, event string, params any, r route) error {
-	limit := p.writeLimit()
-	if raw, ok := params.(Marshaled); ok {
-		if size, ok := marshaledLineSize(event, raw); ok {
-			if limit > 0 && size > limit {
-				return p.writeTooLarge(writeOpEvent, event, size, limit)
-			}
-			return p.writeContext(ctx, message{line: marshaledLineWithSize(event, raw, size), opKind: writeOpEvent, opName: event}, r)
-		}
-		params = json.RawMessage(raw)
-	}
-	// Bytes already encoded go into the envelope as they are: its encoder checks and compacts them as this one would,
-	// with the same errors, so the line is the same without encoding them twice (a computer's session list each time
-	// it changes). An empty one is what json.Marshal says it is (an error).
-	if raw, ok := params.(json.RawMessage); ok && len(raw) > 0 {
-		return p.writeContext(ctx, message{Event: event, Params: raw}, r)
-	}
-	raw, err := marshal(params)
-	if err != nil {
-		return err
-	}
-	if size, ok := marshaledLineSize(event, Marshaled(raw)); ok && limit > 0 && size > limit {
-		return p.writeTooLarge(writeOpEvent, event, size, limit)
-	}
-	return p.writeContext(ctx, message{Event: event, Params: raw}, r)
 }
 
 func (p *Peer) Close(err error) {
 	p.closeIf(err, nil)
 }
 
-// closeIf atomically checks cond (when non-nil) and closes p while holding p.mu, so conditional closes such as a
-// resume-window timer cannot race with Resume or AcceptResume installing a new transport.
 func (p *Peer) closeIf(err error, cond func() bool) bool {
 	var inflight []string
-	var onClose func(error, []string)
 	p.mu.Lock() // taken before the waiters wake: they drop their entries as they return
-	select {
-	case <-p.closed:
-		p.mu.Unlock()
-		return false
-	default:
-	}
-	if cond != nil && !cond() {
+	if p.isClosed() || cond != nil && !cond() {
 		p.mu.Unlock()
 		return false
 	}
-	if p.resume != nil {
-		p.resume.timerGen++
-		if p.resume.timer != nil {
-			p.resume.timer.Stop()
-			p.resume.timer = nil
+	if rs := p.resume; rs != nil {
+		if rs.on && rs.fr != nil {
+			rs.finalPoint = resumeRequest{Token: rs.token, Read: rs.fr.lastRead.Load()}
 		}
+		rs.fr, rs.sr = nil, nil
+		rs.token, rs.prev = "", ""
+		rs.on, rs.lost = false, false
+		rs.stopTimer()
 	}
-	if p.OnClose != nil {
-		onClose = p.OnClose
-		for _, m := range p.methods {
-			inflight = append(inflight, m)
+	onClose := p.OnClose
+	if onClose != nil {
+		for _, call := range p.pending {
+			inflight = append(inflight, call.method)
 		}
 	}
 	p.err = err
@@ -890,7 +980,14 @@ func (p *Peer) closeIf(err error, cond func() bool) bool {
 	if p.runtimeCancel != nil {
 		p.runtimeCancel()
 	}
+	lw := p.lw
 	p.mu.Unlock()
+	if lw != nil {
+		lw.closeTransport()
+	}
+	if !p.Framed() && len(p.wsem) > 0 {
+		interruptWrite(p.w)
+	}
 	if onClose != nil {
 		sort.Strings(inflight)
 		onClose(err, inflight)
@@ -900,12 +997,183 @@ func (p *Peer) closeIf(err error, cond func() bool) bool {
 
 func (p *Peer) Done() <-chan struct{} { return p.closed }
 
+func (p *Peer) isClosed() bool { _, closed := tryReceive(p.closed); return closed }
+
 // Err is why the peer was closed (what Close was given); nil while it is open.
 func (p *Peer) Err() error {
-	select {
-	case <-p.closed:
+	if p.isClosed() {
 		return p.err
+	}
+	return nil
+}
+
+func (p *Peer) beforeWrite(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if p.isClosed() {
+		return ErrClosed
+	}
+	return nil
+}
+
+func tryReceive[T any](c <-chan T) (T, bool) {
+	select {
+	case v := <-c:
+		return v, true
 	default:
-		return nil
+		var zero T
+		return zero, false
+	}
+}
+
+// await waits for completion, caller cancellation, or terminal peer closure.
+func await[T any](ctx context.Context, closed <-chan struct{}, ready <-chan T) (T, error) {
+	var zero T
+	select {
+	case value := <-ready:
+		return value, nil
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	case <-closed:
+		return zero, ErrClosed
+	}
+}
+
+type replyKey struct{}
+type replyHooks struct {
+	mu        sync.Mutex
+	callbacks []func()
+	finished  bool
+}
+
+// AfterReply registers work after the reply write. It returns false for an untracked or completed reply.
+func AfterReply(ctx context.Context, done func()) bool {
+	hooks, ok := ctx.Value(replyKey{}).(*replyHooks)
+	if !ok {
+		return false
+	}
+	hooks.mu.Lock()
+	defer hooks.mu.Unlock()
+	if hooks.finished {
+		return false
+	}
+	hooks.callbacks = append(hooks.callbacks, done)
+	return true
+}
+
+func (h *replyHooks) run() {
+	h.mu.Lock()
+	callbacks := h.callbacks
+	h.callbacks = nil
+	h.finished = true
+	h.mu.Unlock()
+	for _, done := range callbacks {
+		done()
+	}
+}
+
+// ErrSuspended is a call refused before registration or writing, while a transport handover drains the old peer.
+var ErrSuspended = errors.New("rpc: calls suspended")
+
+func (p *Peer) SuspendCalls() { p.setSuspended(true) }
+
+func (p *Peer) ResumeCalls() { p.setSuspended(false) }
+
+func (p *Peer) setSuspended(suspended bool) {
+	p.mu.Lock()
+	p.suspended = suspended
+	p.mu.Unlock()
+}
+
+// Pending is how many of this peer's own calls still wait for their reply.
+func (p *Peer) Pending() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.pending)
+}
+
+// WaitPending drains registered calls, including physical writes their callers left. The read loop must continue.
+func (p *Peer) WaitPending(ctx context.Context) error {
+	for {
+		p.mu.Lock()
+		if len(p.pending) == 0 {
+			p.mu.Unlock()
+			return nil
+		}
+		if p.drained == nil {
+			p.drained = make(chan struct{})
+		}
+		drained := p.drained
+		p.mu.Unlock()
+		if _, err := await(ctx, p.closed, drained); err != nil {
+			return err
+		}
+	}
+}
+
+type pendingCall struct {
+	reply  chan message
+	method string
+	detail string
+}
+
+func (p *Peer) nextCallID() string { return p.prefix + strconv.FormatInt(p.nextID.Add(1), 10) }
+
+func (p *Peer) register(method, detail string, upgrade bool) (string, chan message, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case p.suspended:
+		return "", nil, ErrSuspended
+	case p.isClosed():
+		return "", nil, NotSent(ErrClosed)
+	case p.Limits.PendingCalls > 0 && len(p.pending) >= p.Limits.PendingCalls:
+		return "", nil, errors.New("rpc: runtime pending-call budget exceeded")
+	case upgrade && !p.unnegotiatedLocked():
+		return "", nil, errors.New("rpc: lanes already negotiated")
+	}
+	id, ch := p.nextCallID(), make(chan message, 1)
+	p.pending[id] = pendingCall{reply: ch, method: method, detail: detail}
+	if upgrade {
+		p.lanesCall = id
+	}
+	return id, ch, nil
+}
+
+// A detached dispatch remains in the suspension barrier until I/O finishes or Serve publishes its reply.
+func (p *Peer) retireAfter(id string, writing <-chan error, err error) {
+	if writing != nil {
+		select {
+		case err = <-writing:
+		default:
+			go func() { p.retire(id, <-writing) }()
+			return
+		}
+	}
+	p.retire(id, err)
+}
+
+func (p *Peer) retire(id string, err error) {
+	if failure, ok := err.(writePanic); ok {
+		p.Close(failure) // the caller has left; surface the failed dispatch to the transport owner
+	}
+	p.mu.Lock()
+	if p.lanesCall == id && !lineDelivered(err) {
+		p.lanesCall = "" // a matching grant is still possible after a complete offer
+	}
+	p.retireLocked(id)
+	p.mu.Unlock()
+}
+
+func (p *Peer) retireLocked(id string) {
+	delete(p.pending, id)
+	if stop := p.canceling[id]; stop != nil {
+		stop()
+		delete(p.canceling, id)
+	}
+	if len(p.pending) == 0 && p.drained != nil {
+		close(p.drained)
+		p.drained = nil
 	}
 }

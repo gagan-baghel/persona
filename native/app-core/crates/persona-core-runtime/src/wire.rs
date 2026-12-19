@@ -66,6 +66,7 @@ pub struct WireBatch {
     pub history: Option<String>,
     pub from_seq: Option<i64>,
     pub to_seq: Option<i64>,
+    pub committed_to_seq: Option<i64>,
     pub backlog: bool,
     pub has_more: Option<bool>,
     pub more_after: bool,
@@ -118,6 +119,7 @@ pub enum ChatEvent {
         items_json: String,
         history: Option<String>,
         to_seq: Option<i64>,
+        committed_to_seq: Option<i64>,
         has_more: bool,
     },
     /// An older page (`Request::FetchOlder`).

@@ -51,8 +51,8 @@ func resumeFile(f *fakeHerdr, cwd string) func() codexStartFile {
 		if c.Method != "pane.send_input" {
 			return
 		}
-		if m := startFileRE.FindStringSubmatch(str(c.Params["text"])); m != nil {
-			b, _ := os.ReadFile(m[1])
+		if path := codexStartFilePath(str(c.Params["text"])); path != "" {
+			b, _ := os.ReadFile(path)
 			mu.Lock()
 			_ = json.Unmarshal(b, &file)
 			mu.Unlock()

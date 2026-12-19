@@ -20,17 +20,146 @@ export type OriginFilter = "all" | "mine" | "external" | AutoOrigin;
 
 const USER_ORIGINS = new Set(["", "user", "channel"]);
 
-/** The automatic group a conversation is in; undefined for the user's own (an older hub says nothing: all are).
+/** Fixed hub title kind for scheduled-task chats (docs/protocol/protocol.md "Origin of assistant chats"). */
+const TASK_TITLE_KIND = "定时"; // i18n-ignore: hub fixed scheduled-task title kind
+
+/** Minimal scheduled-task fields needed to recognize a task's own chats on a hub that sends no `origin` (#25038, iOS AssistantTaskChats). */
+export interface TaskChatTask {
+  id: string;
+  title?: string;
+  session_id?: string;
+  run_session_id?: string;
+  last_session_id?: string;
+}
+
+/** Minimal run-history fields needed to recognize a task's own chats on a hub that sends no `origin` (#25038, iOS AssistantTaskChats). */
+export interface TaskChatRun {
+  ref_id?: string;
+  session_id?: string;
+}
+
+/** Older-hub fallback mapping of scheduled tasks' own chats, used only when `Session.origin` is absent (#25038, iOS AssistantTaskChats). */
+export interface TaskChatFallback {
+  ids: ReadonlySet<string>;
+  excluded: ReadonlySet<string>;
+  titles: readonly string[];
+}
+
+const foldTitle = (s: string) => s.trim().normalize("NFKC").toLowerCase();
+
+/** Builds the scheduled-task fallback matcher from `GET /assistant/tasks` and `GET /assistant/runs`, matching iOS `AssistantTaskChats`:
+ *  `run_session_id`, `last_session_id`, and run `session_id`s belong to scheduled tasks while `main` and any continued
+ *  user chat (`task.session_id`) stay excluded; normalized task titles match older `MMDD | 定时 | <task name>` chats
+ *  beyond the 200-run history. */
+export function buildTaskChatFallback(
+  tasks: readonly TaskChatTask[],
+  runs: readonly TaskChatRun[] = [],
+  main?: string,
+): TaskChatFallback {
+  const excluded = new Set<string>();
+  const mainId = main?.trim();
+  if (mainId) excluded.add(mainId);
+  for (const task of tasks) {
+    const continued = task.session_id?.trim();
+    if (continued) excluded.add(continued);
+  }
+  const ids = new Set<string>();
+  const titles = new Set<string>();
+  for (const task of tasks) {
+    const own = task.run_session_id?.trim();
+    const continued = task.session_id?.trim();
+    if (own && own !== mainId && own !== continued) ids.add(own);
+    const last = task.last_session_id?.trim();
+    if (last && !excluded.has(last)) ids.add(last);
+    const name = task.title ? foldTitle(task.title) : "";
+    if (name) titles.add(name);
+  }
+  for (const run of runs) {
+    const sid = run.session_id?.trim();
+    if (sid && !excluded.has(sid)) ids.add(sid);
+  }
+  return { ids, excluded, titles: [...titles] };
+}
+
+function matchesTaskChatTitle(title: string | undefined, titles: readonly string[]): boolean {
+  if (!title || !titles.length) return false;
+  const m = /^\d{4}\s*\|\s*([^|]+?)\s*\|\s*(.+)$/.exec(title.trim());
+  if (!m || m[1].trim() !== TASK_TITLE_KIND) return false;
+  const topic = foldTitle(m[2]);
+  if (!topic) return false;
+  return titles.some((name) => name === topic || name.startsWith(topic) || topic.startsWith(name));
+}
+
+/** Whether a conversation without a hub `origin` is recognized as a scheduled task's own chat by the fallback list. */
+export function isFallbackTaskChat(
+  s: Partial<Pick<Session, "session_id" | "title">>,
+  fallback: TaskChatFallback | undefined,
+): boolean {
+  if (!fallback) return false;
+  const sid = s.session_id?.trim();
+  if (sid && fallback.excluded.has(sid)) return false;
+  if (sid && fallback.ids.has(sid)) return true;
+  return matchesTaskChatTitle(s.title, fallback.titles);
+}
+
+/** True when at least one listed non-main, non-background, non-aside conversation lacks a hub `origin` and therefore
+ *  needs the scheduled-task fallback lookup (#25038). Modern hubs that stamp `origin` on every row return false. */
+export function needsTaskChatFallback(
+  conversations: readonly Pick<Session, "origin" | "session_id">[],
+  main?: string,
+  background?: string,
+): boolean {
+  for (const c of conversations) {
+    if (!c.session_id || c.session_id === main || (background && c.session_id === background)) continue;
+    if (isAside(c)) continue;
+    if (!c.origin?.trim()) return true;
+  }
+  return false;
+}
+
+/** The origin of a Persona conversation's side chat (lib/side-chat.ts): read-only, folded under the conversation it was
+ *  asked from, and in no list of conversations (Recent, All chats, search): only in that one's Side sessions panel. */
+export const ASIDE_ORIGIN = "aside";
+
+/** A Persona conversation's side chat (`origin: "aside"`). */
+export function isAside(s: Pick<Session, "origin"> & { assistant?: boolean } | undefined): boolean {
+  return Boolean(s && s.assistant !== false && s.origin === ASIDE_ORIGIN);
+}
+
+/** The automatic group a conversation is in; undefined for the user's own (an older hub says nothing: falls back to
+ *  `taskChats` when supplied, matching iOS `AutoConversations.source(of:tasks:)`, #25038).
  *  `background`: the background supervisor's id (lib/background-supervisor.ts, #5082). That conversation is with the
  *  scheduled tasks' whatever origin its row carries: never one of the user's own. */
-export function autoOrigin(s: Pick<Session, "origin"> & { session_id?: string }, background?: string): AutoOrigin | undefined {
+export function autoOrigin(
+  s: Pick<Session, "origin"> & Partial<Pick<Session, "session_id" | "title">>,
+  background?: string,
+  taskChats?: TaskChatFallback,
+): AutoOrigin | undefined {
   if (background && s.session_id === background) return "task";
-  const o = s.origin ?? "";
+  const o = s.origin?.trim() ?? "";
+  if (o === "") return isFallbackTaskChat(s, taskChats) ? "task" : undefined;
   if (USER_ORIGINS.has(o)) return undefined;
   return (AUTO_ORIGINS as readonly string[]).includes(o) ? (o as AutoOrigin) : "other";
 }
 
-export const isAutoConversation = (s: Pick<Session, "origin"> & { session_id?: string }, background?: string) => autoOrigin(s, background) !== undefined;
+export const isAutoConversation = (
+  s: Pick<Session, "origin"> & Partial<Pick<Session, "session_id" | "title">>,
+  background?: string,
+  taskChats?: TaskChatFallback,
+) => autoOrigin(s, background, taskChats) !== undefined;
+
+export function isContinuation(s: Pick<Session, "continued_from" | "title">): boolean {
+  // Older hubs only identify these chats by their generated titles.
+  return Boolean(s.continued_from) || /^(接上旧主对话|旧主对话(?:\s*·|$))/.test(s.title?.trim() ?? ""); // i18n-ignore
+}
+
+export const PRIMARY_ORIGIN_FILTERS = ["mine", "task", "all"] as const;
+
+export function primaryOriginLabel(filter: (typeof PRIMARY_ORIGIN_FILTERS)[number]): string {
+  if (filter === "mine") return t("assistant-conversations.origin_mine");
+  if (filter === "task") return t("assistant-conversations.origin_task");
+  return t("assistant-conversations.origin_all");
+}
 
 export function originLabel(o: AutoOrigin): string {
   return t(`assistant-conversations.origin_${o}`);
@@ -92,11 +221,16 @@ export function parseOriginFilter(v: string | undefined): OriginFilter {
   return v === "mine" || v === "external" || (AUTO_ORIGINS as readonly string[]).includes(v ?? "") ? (v as OriginFilter) : "all";
 }
 
-export function matchesOrigin(s: Pick<Session, "origin"> & { session_id?: string }, filter: OriginFilter, background?: string): boolean {
+export function matchesOrigin(
+  s: Pick<Session, "origin"> & Partial<Pick<Session, "session_id" | "title" | "continued_from">>,
+  filter: OriginFilter,
+  background?: string,
+  taskChats?: TaskChatFallback,
+): boolean {
   if (filter === "all") return true;
-  const o = autoOrigin(s, background);
+  const o = autoOrigin(s, background, taskChats);
   if (filter === "external") return (EXTERNAL_ORIGINS as readonly string[]).includes(o ?? "");
-  return filter === "mine" ? o === undefined : o === filter;
+  return filter === "mine" ? o === undefined && !isContinuation({ title: s.title ?? "", continued_from: s.continued_from }) : o === filter;
 }
 
 const working = (s: Session) => s.state === "working" || s.status === "working" || !!s.starting;
@@ -115,9 +249,14 @@ function tally(list: readonly Session[]): OriginTally {
 
 /** The automatic conversations (not archived, not the main one) by group, only the groups that have any, in the
  *  sidebar's order, and all of them together. */
-export function autoConversations(conversations: readonly Session[], main: string | undefined, background?: string): { total: OriginTally; groups: (OriginTally & { origin: AutoOrigin })[] } {
-  const auto = conversations.filter((c) => c.session_id !== main && !c.archived && isAutoConversation(c, background));
-  const groups = AUTO_ORIGINS.map((origin) => ({ origin, ...tally(auto.filter((c) => autoOrigin(c, background) === origin)) })).filter((g) => g.count > 0);
+export function autoConversations(
+  conversations: readonly Session[],
+  main: string | undefined,
+  background?: string,
+  taskChats?: TaskChatFallback,
+): { total: OriginTally; groups: (OriginTally & { origin: AutoOrigin })[] } {
+  const auto = conversations.filter((c) => c.session_id !== main && !c.archived && isAutoConversation(c, background, taskChats));
+  const groups = AUTO_ORIGINS.map((origin) => ({ origin, ...tally(auto.filter((c) => autoOrigin(c, background, taskChats) === origin)) })).filter((g) => g.count > 0);
   return { total: tally(auto), groups };
 }
 
@@ -128,13 +267,59 @@ export function autoConversations(conversations: readonly Session[], main: strin
  *  entry on Scheduled Tasks and stay in "All chats", so they no longer crowd Recent), by last activity (equal times by
  *  id, as iOS). The sidebar shows the first ones (lib/sidebar-recent.ts, #5146). `withTasks`: the user's "Show scheduled
  *  task chats" (#8324, `assistant.recent_task_chats`) brings the background supervisor and the tasks' chats back, by time. */
-export function recentConversations(conversations: readonly Session[], main: string | undefined, leaders: readonly string[], background?: string, withTasks = false, order?: readonly string[]): Session[] {
+export function recentConversations(
+  conversations: readonly Session[],
+  main: string | undefined,
+  leaders: readonly string[],
+  background?: string,
+  withTasks = false,
+  order?: readonly string[],
+  timeOf: (c: Session) => string | undefined = (c) => c.updated_at,
+  excluded?: readonly string[] | ReadonlySet<string>,
+  compare?: (a: Session, b: Session) => number,
+  taskChats?: TaskChatFallback,
+): Session[] {
   const lead = new Set(leaders);
+  if (excluded) for (const id of excluded) lead.add(id);
+  const byRecent = compare ?? ((a: Session, b: Session) =>
+    byTime(timeOf(b), timeOf(a)) || (a.session_id < b.session_id ? -1 : a.session_id > b.session_id ? 1 : 0));
   const recent = conversations
     .filter((c) => c.session_id !== main && !lead.has(c.session_id) && !c.archived
-      && (withTasks || (!(background && c.session_id === background) && autoOrigin(c, background) !== "task")))
-    .sort((a, b) => byTime(b.updated_at, a.updated_at) || (a.session_id < b.session_id ? -1 : a.session_id > b.session_id ? 1 : 0));
+      && (withTasks || (!(background && c.session_id === background) && autoOrigin(c, background, taskChats) !== "task")))
+    .sort(byRecent);
   return byConversationOrder(recent, order);
+}
+
+/** Whether a session row belongs to the assistant page's answer (#31841). Rows on the answer's own machine keep the
+ *  original single-machine rule unchanged. A row on another computer is released only when both the answer and the row
+ *  carry the same stamped manager; if either manager is missing the machine rule decides, so unmarked older hubs and
+ *  fixtures stay isolated per machine. An empty-string machine id is a real "no machine" answer and still goes through
+ *  the manager check; only a fixture that omits machine_id entirely (undefined) with no manager keeps the blanket
+ *  fallback. */
+export function rowBelongsToAssistant(
+  assistant: Partial<Pick<AssistantInfo, "machine_id" | "manager">>,
+  row: Pick<Session, "machine_id" | "manager">,
+): boolean {
+  const host = assistant.machine_id?.trim();
+  const machine = row.machine_id?.trim() || host || "";
+  if (host === undefined ? !assistant.manager?.trim() : Boolean(host) && machine === host) return true;
+  const manager = assistant.manager?.trim();
+  const rowManager = row.manager?.trim();
+  return Boolean(manager && rowManager && manager === rowManager);
+}
+
+/** How many of the held answer's conversations the hub's sidebar total (`assistant_settings` `sidebar`, #29131) counts,
+ *  counted as the hub counts them (server/internal/assistant/sidebar Count): each id once, the main conversation too,
+ *  none archived, deleted, introduced by an agent, a side chat, a space's or another manager's. A pushed total above it
+ *  says the hub lists a conversation this answer does not hold (#31841). */
+export function heldChatCount(assistant: Pick<AssistantInfo, "conversations"> & Partial<Pick<AssistantInfo, "manager">>): number {
+  const ids = new Set<string>();
+  for (const c of assistant.conversations) {
+    if (c.assistant === false || c.archived || c.deleted || c.agent_introduced || c.space || isAside(c)) continue;
+    if (c.manager && assistant.manager && c.manager !== assistant.manager) continue;
+    ids.add(c.session_id);
+  }
+  return ids.size;
 }
 
 /** The assistant's conversations in `rows` (its machine's, as the session list or a push brings them) that the held
@@ -143,9 +328,19 @@ export function recentConversations(conversations: readonly Session[], main: str
  *  replaced since (#5082). Not the main conversation or the named background supervisor, and none the answer leaves out
  *  anyway (archived, deleted, another space's). Only reading the answer again brings such a conversation into Recent
  *  and All chats with everything it gives one (lib/store.ts does, once for each). */
-export function unlistedConversations(assistant: Pick<AssistantInfo, "main" | "background_supervisor" | "conversations">, rows: readonly Session[]): string[] {
-  const candidates = rows.filter((s) => s.assistant && !s.archived && !s.deleted && !s.space);
+export function unlistedConversations(
+  assistant: Pick<AssistantInfo, "main" | "background_supervisor" | "conversations"> & Partial<Pick<AssistantInfo, "machine_id" | "manager">>,
+  rows: readonly Session[],
+): string[] {
+  const candidates = rows.filter((s) => s.assistant && !s.archived && !s.deleted && !s.space && !s.agent_introduced && !s.is_subagent && !isAside(s));
   if (!candidates.length) return [];
-  const listed = new Set([assistant.main, assistant.background_supervisor, ...assistant.conversations.map((c) => c.session_id)]);
-  return candidates.filter((s) => !listed.has(s.session_id)).map((s) => s.session_id);
+  const host = assistant.machine_id?.trim() ?? "";
+  const machineOf = (row: Session) => row.machine_id?.trim() || host;
+  const key = (machine: string, id: string) => `${machine}\u0000${id}`;
+  const listed = new Set(assistant.conversations.map((c) => key(machineOf(c), c.session_id)));
+  return candidates.filter((s) => {
+    const machine = machineOf(s);
+    return rowBelongsToAssistant(assistant, s) && s.session_id !== assistant.main && s.session_id !== assistant.background_supervisor &&
+      !listed.has(key(machine, s.session_id));
+  }).map((s) => s.session_id);
 }

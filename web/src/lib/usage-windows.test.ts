@@ -4,7 +4,7 @@ import { balanceAccounts, balanceEmpty, balanceText } from "./usage-balance";
 import { accountPace, pace } from "./usage-pace";
 import { formatPlanLabel, groupByProvider, planNote, providerTitle, remainingText, sortedWindows, sortForCard, timelinePosition } from "./usage-popover";
 import { isAccountPaused, isWindowPaused, providerTimeline, stripProviderPrefix, unifiedTimeline, windowHeadroom } from "./usage-timeline";
-import { countdown, fullest, isBalanceAccount, isPinnableUsageAccount, liveAccounts, parsePinnedUsageAccounts, parseUsageWindowPinId, PINNED_USAGE_ACCOUNTS_KEY, protectReserve, remainingPercent, remainingTone, resetLabel, resetPinnedUsageAccounts, sampleAge, selectSidebarUsageAccounts, selectSidebarUsageItems, setPinnedUsageAccounts, sidebarUsageAccountNeedsAttention, sidebarUsageNeedsAttention, sidebarWindowTitle, sourceNames, tightestRemaining, togglePinnedUsageAccount, topAccounts, usageWindowPinId, windowKey, windowMinutes, type UsageAccount, type UsageWindow } from "./usage-windows";
+import { countdown, fullest, getUsagePercentScale, isBalanceAccount, isPinnableUsageAccount, liveAccounts, parsePinnedUsageAccounts, parseUsagePercentScale, parseUsageWindowPinId, PINNED_USAGE_ACCOUNTS_KEY, protectReserve, remainingPercent, remainingTone, resetLabel, resetPinnedUsageAccounts, resetUsagePercentScale, sampleAge, selectSidebarUsageAccounts, selectSidebarUsageItems, setPinnedUsageAccounts, setUsagePercentScale, sidebarUsageAccountNeedsAttention, sidebarUsageNeedsAttention, sidebarWindowTitle, sourceNames, tightestRemaining, togglePinnedUsageAccount, topAccounts, USAGE_PERCENT_SCALE_KEY, usageWindowPinId, usedPercent, windowKey, windowMinutes, type UsageAccount, type UsageWindow } from "./usage-windows";
 
 const NOW = new Date(2026, 10, 5, 10, 0, 0).getTime(); // local time, so same-day checks do not depend on the zone
 const at = (ms: number) => new Date(NOW + ms).toISOString();
@@ -477,6 +477,75 @@ describe("pinned individual usage windows (#13870)", () => {
     ]);
   });
 
+  it("retains account and window pins across weekly resets and sub-second resets_at jitter when account IDs stay stable", () => {
+    const claudeBefore: UsageAccount = {
+      id: "claude-12345678",
+      provider: "claude",
+      name: "Claude Max",
+      sampled_at: at(-60_000),
+      windows: [
+        { label: "5h", window_minutes: 300, used_percent: 45, resets_at: "2026-11-05T15:00:59.934Z" },
+        { label: "7d", window_minutes: 10080, used_percent: 62, resets_at: "2026-11-10T15:00:59.934Z" },
+      ],
+    };
+    const agyBefore: UsageAccount = {
+      id: "antigravity-87654321",
+      provider: "antigravity",
+      name: "Google AI Ultra",
+      sampled_at: at(-60_000),
+      windows: [
+        { label: "7d", window_minutes: 10080, used_percent: 30, resets_at: "2026-11-10T15:00:00Z", model: "Gemini Models" },
+      ],
+    };
+    const claude7dPin = usageWindowPinId(claudeBefore.id, claudeBefore.windows[1]);
+    const agyGem7dPin = usageWindowPinId(agyBefore.id, agyBefore.windows[0]);
+    const pins = setPinnedUsageAccounts([claudeBefore.id, claude7dPin, agyGem7dPin]);
+
+    // 1. 66ms resets_at jitter across a whole-second boundary keeps all pins matched.
+    const claudeJitter: UsageAccount = {
+      ...claudeBefore,
+      windows: [
+        { ...claudeBefore.windows[0], used_percent: 46, resets_at: "2026-11-05T15:01:00.000Z" },
+        { ...claudeBefore.windows[1], used_percent: 63, resets_at: "2026-11-10T15:01:00.000Z" },
+      ],
+    };
+    const jitterSelected = selectSidebarUsageItems([claudeJitter, agyBefore], pins);
+    expect(jitterSelected.custom).toBe(true);
+    expect(jitterSelected.items.map((i) => [i.kind, i.key])).toEqual([
+      ["account", "claude-12345678"],
+      ["window", claude7dPin],
+      ["window", agyGem7dPin],
+    ]);
+
+    // 2. Brief gap where a pinned window just expired falls back without erasing stored pins, then recovers after rollover.
+    const afterExpiry = Date.parse("2026-11-10T15:01:05.000Z");
+    const liveDuringGap = liveAccounts([claudeJitter, agyBefore], afterExpiry);
+    expect(selectSidebarUsageItems(liveDuringGap, pins).custom).toBe(false);
+
+    const claudeNextWeek: UsageAccount = {
+      ...claudeBefore,
+      sampled_at: "2026-11-10T15:02:00.000Z",
+      windows: [
+        { label: "5h", window_minutes: 300, used_percent: 2, resets_at: "2026-11-10T20:00:00.000Z" },
+        { label: "7d", window_minutes: 10080, used_percent: 1, resets_at: "2026-11-17T15:00:00.000Z" },
+      ],
+    };
+    const agyNextWeek: UsageAccount = {
+      ...agyBefore,
+      sampled_at: "2026-11-10T15:02:00.000Z",
+      windows: [
+        { label: "7d", window_minutes: 10080, used_percent: 5, resets_at: "2026-11-17T15:00:00.000Z", model: "Gemini Models" },
+      ],
+    };
+    const recovered = selectSidebarUsageItems(liveAccounts([claudeNextWeek, agyNextWeek], Date.parse("2026-11-10T15:03:00.000Z")), pins);
+    expect(recovered.custom).toBe(true);
+    expect(recovered.items.map((i) => [i.kind, i.key])).toEqual([
+      ["account", "claude-12345678"],
+      ["window", claude7dPin],
+      ["window", agyGem7dPin],
+    ]);
+  });
+
   it("keeps in-memory pin state intact without reverting to stale storage when localStorage writes throw", () => {
     let stored: string | null = JSON.stringify(["codex"]);
     vi.stubGlobal("localStorage", {
@@ -612,21 +681,25 @@ describe("provider cards and the reset timeline (#13173)", () => {
     expect(custom).toBe(false);
     expect(items.map((item) => item.account.id)).toEqual(["seat"]);
   });
-  it("merges multi-model windows of the same kind into one lane taking the earliest reset, while dropping missing/ended resets", () => {
+  it("keeps same-duration resets and paused state separate by model pool", () => {
     const empty = acct("e", "Empty", "claude", [win("5h", 300, 1), win("7d", 10080, 1, -H)]);
     expect(providerTimeline([empty], NOW)).toEqual([]);
 
     const agy = acct("ag", "Antigravity · Main", "antigravity", [
-      { ...win("5h", 300, 30, 4 * H), model: "Claude" },
+      { ...win("5h", 300, 96, 4 * H), model: "Claude", protect_percent: 95 },
       { ...win("5h", 300, 45, 2 * H), model: "Gemini Pro" },
-      { ...win("7d", 10080, 10, 48 * H), model: "Partner" },
+      { ...win("7d", 10080, 10, 48 * H), model: " claude " },
+      { ...win("7d", 10080, 10, 100 * H), model: "Gemini Pro" },
+      { ...win("7d", 10080, 10, -H), group: "Expired" },
     ]);
     const rows = providerTimeline([agy], NOW);
-    expect(rows).toHaveLength(1);
-    expect(rows[0].lanes.map((l) => [l.label, l.long, l.remainingMs, l.models.map((m) => m.model)])).toEqual([
-      ["5h", false, 2 * H, ["Gemini Pro", "Claude"]],
-      ["7d", true, 48 * H, ["Partner"]],
+    expect(rows.map((row) => [row.pool?.name, row.lanes.map((l) => [l.label, l.remainingMs, l.paused])])).toEqual([
+      ["Claude", [["5h", 4 * H, true], ["7d", 48 * H, false]]],
+      ["Gemini Pro", [["5h", 2 * H, false], ["7d", 100 * H, false]]],
     ]);
+    const [singlePool] = providerTimeline([{ ...agy, windows: [agy.windows[0], agy.windows[2]] }], NOW);
+    expect(singlePool.pool).toBeUndefined();
+    expect(singlePool.lanes.map((l) => l.label)).toEqual(["5h", "7d"]);
   });
   it("builds a single unified timeline in provider-card and account order with stripped prefixes and paused flags", () => {
     const codex1 = acct("c1", "Codex #alpha", "codex", [
@@ -717,5 +790,42 @@ describe("remaining-quota math, tone thresholds, and pause detection", () => {
     expect(isAccountPaused({ windows: [protectedAbove, protectedExact] })).toBe(true);
     expect(isAccountPaused({ windows: [protectedAbove, { ...protectedInside, model: "Sonnet" }] })).toBe(false);
     expect(isAccountPaused({ windows: [{ ...protectedInside, model: "Gemini" }] })).toBe(true);
+  });
+  it("computes usedPercent with clamping and persists the Remaining/Used preference in localStorage", () => {
+    expect(usedPercent(0)).toBe(0);
+    expect(usedPercent(35)).toBe(35);
+    expect(usedPercent(100)).toBe(100);
+    expect(usedPercent(-10)).toBe(0);
+    expect(usedPercent(120)).toBe(100);
+    expect(usedPercent(NaN)).toBe(0);
+
+    expect(parseUsagePercentScale(null)).toBe("remaining");
+    expect(parseUsagePercentScale("used")).toBe("used");
+    expect(parseUsagePercentScale("remaining")).toBe("remaining");
+    expect(parseUsagePercentScale("bogus")).toBe("remaining");
+
+    const store = new Map<string, string>();
+    const stub = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    };
+    vi.stubGlobal("localStorage", stub);
+    try {
+      resetUsagePercentScale();
+      expect(getUsagePercentScale()).toBe("remaining");
+      expect(store.has(USAGE_PERCENT_SCALE_KEY)).toBe(false);
+
+      expect(setUsagePercentScale("used")).toBe("used");
+      expect(getUsagePercentScale()).toBe("used");
+      expect(store.get(USAGE_PERCENT_SCALE_KEY)).toBe("used");
+
+      expect(setUsagePercentScale("remaining")).toBe("remaining");
+      expect(getUsagePercentScale()).toBe("remaining");
+      expect(store.has(USAGE_PERCENT_SCALE_KEY)).toBe(false);
+    } finally {
+      resetUsagePercentScale();
+      vi.unstubAllGlobals();
+    }
   });
 });

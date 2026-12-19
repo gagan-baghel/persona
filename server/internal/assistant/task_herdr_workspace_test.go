@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -10,33 +12,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-const taskHerdrWorkspaceID = "ws-task"
-
-// taskHerdrHub is a herdr node whose first session answer names the task workspace it created.
-// The new task-workspace inputs stay wire-level here: the base must compile and fail on behavior.
-func taskHerdrHub(t *testing.T, store Store) (*Service, *fakeHub) {
-	t.Helper()
-	s, f := newQuietServiceOn(t, store)
-	f.answerNode("worktree.status", func(string, json.RawMessage) (any, error) {
-		return proto.WorktreeStatus{Worktree: true, Path: "/code/app", Root: "/code/app"}, nil
-	})
-	root := ""
-	f.answerNode("session.info", func(string, json.RawMessage) (any, error) {
-		return map[string]any{"task_id": root, "task_workspace_id": taskHerdrWorkspaceID}, nil
-	})
-	f.startReply = func(params map[string]any, session *proto.Session) *proto.StartInstead {
-		root, _ = params["task_id"].(string)
-		if session.SessionID == "s1" {
-			session.WorkspaceID = taskHerdrWorkspaceID
-		}
-		if id, _ := params["workspace_id"].(string); id != "" {
-			session.WorkspaceID = id
-		}
-		return nil
-	}
-	return s, f
-}
 
 func taskWorktreeCreate(f *fakeHub) map[string]any {
 	f.mu.Lock()
@@ -81,23 +56,6 @@ func TestTaskLeaderHerdrWorkspaceSurvivesRestartAndGroupsWorkers(t *testing.T) {
 	if worker.Agents[0].Via != leader.ID {
 		t.Fatalf("worker is not under the leader task: %+v", worker.Agents[0])
 	}
-}
-
-const resumedTaskLeaderSession = "leader01"
-
-func stoppedTaskLeader(t *testing.T) (*Service, *fakeHub, Todo) {
-	t.Helper()
-	s, f := taskHerdrHub(t, nil)
-	startReply := f.startReply
-	f.startReply = func(params map[string]any, session *proto.Session) *proto.StartInstead {
-		instead := startReply(params, session)
-		session.SessionID = resumedTaskLeaderSession
-		return instead
-	}
-	leader := startTaskLeader(t, s, f)
-	f.setSessions("box", stoppedBoxAgent(resumedTaskLeaderSession))
-	resumingNode(f)
-	return s, f, leader
 }
 
 func resumeTaskStarts(f *fakeHub) []map[string]any {

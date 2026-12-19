@@ -12,9 +12,6 @@ import (
 // parts of a meeting changed and their revisions (numbers only), at most one a second per recording; the apps read
 // only the newer parts (GET …/live?parts=…). The knowledge base says what changed (kb.Engine.MeetingChanged).
 
-// meetingLiveEvery is the least time between two events of one recording.
-const meetingLiveEvery = time.Second
-
 type meetingLiveEvents struct {
 	mu      sync.Mutex
 	pending map[string][]string  // by recording: the parts changed since its last event
@@ -22,11 +19,13 @@ type meetingLiveEvents struct {
 	timer   map[string]bool      // by recording: an event is due
 }
 
-// meetingLiveChanged: recording id's parts changed. A room that changed wakes the asks waiting for it.
+// meetingLiveChanged: recording id's parts changed. A room that changed wakes the asks waiting for it. Two events of
+// one recording are at least the liveEvery timing apart (a second).
 func (s *Recordings) meetingLiveChanged(id string, parts []string) {
 	if slices.Contains(parts, recordingwire.PartRoom) {
 		s.room.wake(id)
 	}
+	every := s.tm().liveEvery
 	b := &s.meetLive
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -42,7 +41,7 @@ func (s *Recordings) meetingLiveChanged(id string, parts []string) {
 		return
 	}
 	b.timer[id] = true
-	wait := max(time.Until(b.last[id].Add(meetingLiveEvery)), 0)
+	wait := max(time.Until(b.last[id].Add(every)), 0)
 	time.AfterFunc(wait, func() { s.meetingLiveFlush(id) })
 }
 
@@ -88,6 +87,9 @@ func (s *Recordings) meetingLiveFlush(id string) {
 		}
 		if slices.Contains(parts, recordingwire.PartPhotos) { // kept in photos.json, not meeting.json
 			revs[recordingwire.PartPhotos] = writersOf(e).PhotosRev(id)
+		}
+		if slices.Contains(parts, recordingwire.PartArtifacts) { // kept in artifacts.json, not meeting.json
+			revs[recordingwire.PartArtifacts] = writersOf(e).ArtifactsRev(id)
 		}
 		if slices.Contains(parts, recordingwire.PartInterim) { // the latest caption's time in milliseconds, never stored
 			revs[recordingwire.PartInterim] = s.hubInterimRev(id)

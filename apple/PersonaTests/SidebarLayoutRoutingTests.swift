@@ -86,7 +86,7 @@ struct SidebarLayoutRoutingTests {
     }
 
     @Test func theChoiceAndThePlaces() {
-        #expect(NavigationLayout.allCases == [.sidebar, .separate])
+        #expect(NavigationLayout.allCases == [.sidebar, .separate, .tabs])
         #expect(NavigationLayout(rawValue: "sidebar") == .sidebar)
         #expect(NavigationLayout.key == "app.navigation")
         #expect(!NavigationLayout.separate.title.isEmpty && !NavigationLayout.sidebar.summary.isEmpty)
@@ -95,13 +95,18 @@ struct SidebarLayoutRoutingTests {
         #expect(!ShellPage.conversation.isSidebarPlace && !ShellPage.newConversation.isSidebarPlace && !ShellPage.profile.isSidebarPlace)
     }
 
-    /// Nothing picked: Merged where wide (the iPad, the open Duo), Separate at compact width; a pick holds at every
-    /// width (#4206).
-    @Test func nothingPickedIsMergedWhereWide() {
+    /// Nothing picked: Merged where wide (the iPad, the open Duo), the Tab Bar at compact width (#24480; Separate was
+    /// that default until then, #4206). A pick holds at every width, except the Tab Bar, a phone's layout: where the
+    /// sidebar stands beside the page it is Merged.
+    @Test func nothingPickedIsMergedWhereWideAndTheTabBarOnAPhone() {
         #expect(NavigationLayout.effective(picked: "", regular: true) == .sidebar)
-        #expect(NavigationLayout.effective(picked: "", regular: false) == .separate)
+        #expect(NavigationLayout.effective(picked: "", regular: false) == .tabs)
         #expect(NavigationLayout.effective(picked: "separate", regular: true) == .separate)
+        #expect(NavigationLayout.effective(picked: "separate", regular: false) == .separate)
         #expect(NavigationLayout.effective(picked: "sidebar", regular: false) == .sidebar)
+        #expect(NavigationLayout.effective(picked: "tabs", regular: false) == .tabs)
+        #expect(NavigationLayout.effective(picked: "tabs", regular: true) == .sidebar)
         #expect(NavigationLayout.effective(picked: "unknown", regular: true) == .sidebar)
+        #expect(NavigationLayout.effective(picked: "unknown", regular: false) == .tabs)
     }
 }

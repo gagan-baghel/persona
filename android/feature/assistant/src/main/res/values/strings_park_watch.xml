@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_park_watch_title">Command watches</string>
+    <string name="assistant_park_watch_auto_approve">Approve command watches without asking</string>
+    <string name="assistant_park_watch_auto_approve_caption">Off by default. Permitted watch commands need no review card; forbidden credential reads, destructive or privileged operations, redirection and shell pipelines stay refused. Applies to new and restored watches.</string>
+</resources>

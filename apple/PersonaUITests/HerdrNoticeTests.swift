@@ -51,14 +51,14 @@ final class HerdrNoticeTests: XCTestCase {
     @MainActor func testStartTakesTheRowAway() throws {
         try mock("?stopped=macbook&start=slow")
         let app = launch()
-        XCTAssertTrue(text(app, containing: "MacBook 上的 Agent 服务（herdr）已停止。").waitForExistence(timeout: 20), "no row for the stopped machine")
+        XCTAssertTrue(text(app, containing: "MacBook 上的 Agent 服务已停止。").waitForExistence(timeout: 20), "no row for the stopped machine")
         XCTAssertFalse(text(app, containing: "Mac Studio 上的 Agent 服务").exists, "a row for a machine whose herdr runs")
         shot(app, "stopped")
 
         let start = app.buttons["herdrNotice.start"]
         XCTAssertTrue(start.waitForExistence(timeout: 5))
         start.tap()
-        XCTAssertTrue(text(app, containing: "正在重启 MacBook 上的 Agent 服务（herdr）").waitForExistence(timeout: 3), "restart status is missing")
+        XCTAssertTrue(text(app, containing: "正在重启 MacBook 上的 Agent 服务").waitForExistence(timeout: 3), "restart status is missing")
         // Kept for the row's height while it starts, but not pressable.
         let again = app.buttons["herdrNotice.start"]
         XCTAssertFalse(again.exists && again.isEnabled, "启动 can be pressed again while it starts")
@@ -77,7 +77,7 @@ final class HerdrNoticeTests: XCTestCase {
         XCTAssertTrue(start.waitForExistence(timeout: 20))
         start.tap()
         XCTAssertTrue(app.descendants(matching: .any)["herdrNotice.failure"].waitForExistence(timeout: 10), "no reason shown")
-        XCTAssertTrue(text(app, containing: "Agent 服务（herdr）刚启动就退出了。").exists, "the node's reason is not in the row, in words")
+        XCTAssertTrue(text(app, containing: "Agent 服务刚启动就退出了。").exists, "the node's reason is not in the row, in words")
         XCTAssertFalse(text(app, containing: "stopped right after starting").exists, "the raw error is in the row")
         XCTAssertTrue(app.buttons["herdrNotice.start"].exists, "no way to try again")
         shot(app, "failed")

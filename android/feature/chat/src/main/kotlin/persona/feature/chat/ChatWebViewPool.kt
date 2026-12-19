@@ -19,6 +19,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.webkit.*
 import java.util.concurrent.Executors
+import persona.feature.inbox.WebHandoff
+import persona.feature.inbox.handOff
 import org.json.JSONTokener
 import kotlinx.coroutines.CompletableDeferred
 
@@ -158,7 +160,7 @@ internal class ChatWebViewPool(
         val entry = pages.entries.firstOrNull { it.value === view } ?: return
         val url = entry.key
         view.exitCustomView()
-        view.onPick = null; view.onExternal = null; view.onDownload = null; view.downloadGuard.clear()
+        view.onPick = null; view.onDownload = null; view.downloadGuard.clear()
         (view.parent as? ViewGroup)?.removeView(view)
         pauseView(view)
         if (active === view) active = null
@@ -204,7 +206,6 @@ internal class ChatWebViewPool(
     private fun destroyView(view: ChatSelectionWebView) {
         view.exitCustomView()
         view.onPick = null
-        view.onExternal = null
         view.onDownload = null
         view.downloadGuard.clear()
         view.onWindowAttached = null
@@ -275,13 +276,12 @@ internal class ChatWebViewPool(
         }
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                val target = request.url.toString()
-                if (ChatLinks.webUrl(target) != null) return false
-                // Another app's link (mailto:, tel:, intent:): only for a tap on a page that is on screen, and only after
-                // asking. Preloaded pages and scripts cannot start apps; this app's own persona: links never come from a page.
-                if (ChatLinks.kind(target) == ChatLinkKind.External && request.hasGesture() && view.parent != null) page.onExternal?.invoke(target)
-                else if (request.isForMainFrame) failure = view.context.getString(R.string.chat_web_cannot_open)
-                return true
+                // Another app's link (Feishu's sign-in lark:// or intent://, a Feishu AppLink, mailto:, tel:) goes to that app,
+                // only for a tap (or its redirect) on the page on screen: preloaded pages and scripts cannot start apps, and
+                // this app's own persona: links, scripts and local files never open from a page (handOff).
+                val handoff = view.handOff(request, appsAllowed = view.parent != null && active === page)
+                if (handoff == WebHandoff.Stay && request.isForMainFrame) failure = view.context.getString(R.string.chat_web_cannot_open)
+                return handoff != WebHandoff.Load
             }
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 page.exitCustomView()
@@ -325,7 +325,12 @@ internal class ChatWebViewPool(
                 popups.add(popup)
                 popup.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                        ChatLinks.webUrl(request.url.toString())?.let { this@apply.loadUrl(it) }
+                        // A page opens here; another app's link goes to that app under the same rule as above: a tap (or
+                        // its redirect) on the page on screen, so a script steering the window later cannot start an app.
+                        // handOff on this view loads a fallback here too.
+                        if (this@apply.handOff(request, appsAllowed = this@apply.parent != null && active === page) == WebHandoff.Load) {
+                            ChatLinks.webUrl(request.url.toString())?.let { this@apply.loadUrl(it) }
+                        }
                         popup.post { if (popups.remove(popup)) popup.destroy() }
                         return true
                     }
@@ -432,8 +437,6 @@ internal open class ChatSelectionWebView(context: Context) : WebView(context) {
     /** The items put first in the text selection menu, in this order. */
     var picks: List<ChatLinkPick> = listOf(ChatLinkPick.Edit, ChatLinkPick.Context)
     var onPick: ((ChatLinkPick, ChatLinkContext) -> Unit)? = null
-    /** A tapped link for another app (mailto:, tel:, intent:): the host asks before it leaves. */
-    var onExternal: ((String) -> Unit)? = null
     /** A file download triggered by a foreground, mounted page; the host routes it through [ChatWebDownloader]. */
     var onDownload: ((ChatWebDownloadRequest) -> Unit)? = null
     /** Per-view in-flight and short-cooldown deduplication guard; cleared on release and destroy. */

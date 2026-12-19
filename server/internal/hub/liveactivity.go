@@ -98,7 +98,7 @@ func forDevice(s FleetState, p NotifyPrefs, stats FleetStats) FleetState {
 func pickLoad(loads []FleetLoad, machine string) []FleetLoad {
 	var best *FleetLoad
 	for i := range loads {
-		if loads[i].ID == machine {
+		if string(loads[i].ID) == machine {
 			return []FleetLoad{loads[i]}
 		}
 		if best == nil || loads[i].Percent > best.Percent {
@@ -130,7 +130,7 @@ func needsYouIDs(s FleetState) map[string]bool {
 	out := map[string]bool{}
 	for _, it := range s.Items {
 		if it.Kind != "working" && it.Kind != "unread" {
-			out[it.ID+"#"+it.Interaction+"#"+strconv.FormatFloat(it.Since, 'f', -1, 64)] = true
+			out[string(it.ID)+"#"+it.Interaction+"#"+strconv.FormatFloat(it.Since, 'f', -1, 64)] = true
 		}
 	}
 	return out
@@ -328,8 +328,8 @@ func (la *liveActivities) snapshot() FleetState {
 	return st
 }
 
-// The activity's content and numbers are the manager's (assistant/fleet_live.go): the hub gives each device its part
-// and pushes it.
+// The activity's content and numbers are the manager's (assistant/fleetlive/fleet_live.go): the hub gives each device
+// its part and pushes it.
 type (
 	FleetState    = assistantwire.FleetState
 	FleetLook     = assistantwire.FleetLook

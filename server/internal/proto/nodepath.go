@@ -25,11 +25,24 @@ func windowsRoot(p string) (root, rest string, ok bool) {
 	if !ok {
 		return "", "", false
 	}
-	parts := strings.FieldsFunc(tail, func(r rune) bool { return r == '\\' || r == '/' })
-	if len(parts) < 2 || strings.ContainsAny(tail[:1], `\/`) {
+	sep := strings.IndexAny(tail, `\/`)
+	if sep <= 0 {
 		return "", "", false
 	}
-	return `\\` + parts[0] + `\` + parts[1], strings.Join(parts[2:], `\`), true
+	server := tail[:sep]
+	if server == "." || server == ".." {
+		return "", "", false
+	}
+	afterServer := tail[sep+1:]
+	share := afterServer
+	if shareEnd := strings.IndexAny(afterServer, `\/`); shareEnd >= 0 {
+		share = afterServer[:shareEnd]
+		rest = afterServer[shareEnd+1:]
+	}
+	if share == "" || share == "." || share == ".." {
+		return "", "", false
+	}
+	return `\\` + server + `\` + share, rest, true
 }
 
 // WindowsPath: p is an absolute Windows path, under a drive or a complete share.

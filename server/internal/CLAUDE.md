@@ -1,15 +1,15 @@
-# Server domain code: the short form
+# Server boundaries and domain code
 
-The rules in full, with why each holds, are `docs/server/architecture.md` ("Domain model"); its pitfalls are
-`docs/lessons/domain-modeling.md`. This page is what to keep in mind while writing Go under `server/internal`.
+**Persona Core** owns authoritative product state, permissions, durable identity and recovery. Keep optional modules
+switchable and removable from the build. Core must run without them and preserve access to existing data.
+New public extension capabilities need a narrow, domain-neutral contract and evidence from two independent
+production domains. Retire compatibility code only as the [`internal/upgrade` ledger](upgrade/testdata/retirements.json) allows.
 
 **Every package states its layer** on a line of its own in its package comment, `//persona:layer <layer>`, one of
 `kit` (only `domainkit`), `core` (one bounded context), `core shared` (values and closed sets every core may use, directly
 under `server/internal`), `adapter` (the only code that converts a core to and from contracts, rows and log text),
 `application` (clock, ids, IO, goroutines; must show an effect), `application seam`, `library`, `contract` or `testkit`.
-A new package declares one; the packages in `server/internal/archguard/testdata/domain_layers/undeclared.txt` predate the rule.
-
-**The rules, by id** (the table in "The rules and their checks" says what each reads):
+Existing exceptions are listed in `server/internal/archguard/testdata/domain_layers/undeclared.txt`.
 
 - Layers: `layer-declared`, `layer-one`, `layer-kit`, `layer-contract`, `layer-shared`, `layer-application`, `layer-library`, `layer-testkit`, `core-importers`, `adapter-no-application`, `adapter-import`, `path-no-core`.
 - Inside a core: `core-import`, `core-effect`, `core-clock-call`, `core-package-var`, `core-exported-const`, `core-type-param`, `core-any`, `core-exported-field`, `core-tag`, `core-bare-type`, `core-alias`, `core-field-name`, `core-distinct-shape`, `core-primitive-field`, `core-primitive-signature`, `core-collection`, `core-interface-param`, `core-accessor`, `core-pointer-receiver`, `core-receiver-write`, `core-codec-method`, `core-wire-method`, `core-constructor`, `core-params`, `core-outcome-return`, `core-fail-family`, `core-part-name`, `core-visitor-name`, `core-public-evolve`, `core-service-name`, `core-map-range`, `core-zero-doc`, `core-doc`, `core-test-package`, `core-hook`.
@@ -17,9 +17,9 @@ A new package declares one; the packages in `server/internal/archguard/testdata/
 - Outside a core: `out-dot-import`, `out-alias`, `out-literal`, `out-conversion`, `out-wire-ref`, `out-parse-call`, `out-visitor-impl`, `out-clock-read`, `out-slot-mint`, `out-code-mint`, `out-unsafe`, `out-rules-import`, `out-log-use`, `adapter-name`, `adapter-exported-result`.
 - Counts that only fall, in code that predates the rules: `app-exported-record`, `app-named-primitive`, `app-lifecycle-write`, `app-bridge-call`.
 
-**What compliant code looks like** (`server/internal/agentref/ref.go`): unexported fields named for their types, the zero
-value documented and raised as a defect wherever it is handed in, a predicate (`OnMachine`, `IsSame`) where a caller
-would want a getter, and a visitor as the only way out:
+**Domain model** (`docs/server/architecture.md`, `docs/lessons/domain-modeling.md`). In `server/internal/agentref/ref.go`,
+unexported fields take their types' names, predicates (`OnMachine`, `IsSame`) replace getters and only a visitor
+reads the values. Document the zero value and raise a defect wherever an invalid zero is passed in.
 
 ```go
 // Ref is one session on one machine. It is comparable, so it keys maps. The zero Ref is no session; ParseRef never

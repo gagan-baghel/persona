@@ -1,0 +1,12 @@
+{
+  "navigation": "会话导航",
+  "previous": "上一条同批会话",
+  "next": "下一条同批会话",
+  "batch": "同批 · {count}",
+  "older": "历史批次 ({count})",
+  "derived": "派生 · {count}",
+  "derived_active": "派生 · {count}（{active} 活跃）",
+  "derived_todos": "关联待办",
+  "todo": "待办",
+  "unknown_machine": "未知电脑"
+}

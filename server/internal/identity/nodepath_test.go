@@ -61,3 +61,32 @@ func TestNodePath(t *testing.T) {
 		}
 	}
 }
+
+func TestAssistantDirMainAndSpaceSplit(t *testing.T) {
+	for _, tc := range []struct {
+		path, root  string
+		main, space bool
+	}{
+		{root: ".persona/assistant", main: true},
+		{root: ".persona/assistant-m-0a1b2c", main: true},
+		{root: ".persona/health", space: true},
+		{root: ".persona/tracks/example-space", space: true},
+		{root: ".persona/ASSISTANT", main: true},
+		{root: ".persona/Tracks/Example-Space", space: true},
+		{root: "/code/app"},
+	} {
+		path := tc.root
+		if tc.root[0] != '/' {
+			path = `/Users/me/` + tc.root
+		}
+		if got := IsMainAssistantDir(path); got != tc.main {
+			t.Errorf("IsMainAssistantDir(%q) = %v, want %v", path, got, tc.main)
+		}
+		if got := IsSpaceDir(path); got != tc.space {
+			t.Errorf("IsSpaceDir(%q) = %v, want %v", path, got, tc.space)
+		}
+		if IsAssistantDir(path) != (tc.main || tc.space) {
+			t.Errorf("IsAssistantDir(%q) is not the backward-compatible union", path)
+		}
+	}
+}

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -7,10 +9,10 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -24,60 +26,6 @@ func archiveTestService(t *testing.T) (*fleetTest, []proto.Session) {
 	}
 	ft.d.setSessions("mac", rows)
 	return ft, rows
-}
-
-func archiveRequest(s *Service, mid, sid, role string, archived bool) *httptest.ResponseRecorder {
-	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/", nil)
-	r.SetPathValue("sid", sid)
-	r.Header.Set(RoleHeader, role)
-	s.setAgentSessionArchive(w, r, mid, archived)
-	return w
-}
-
-func archiveRows(t *testing.T, s *Service) []proto.Session {
-	t.Helper()
-	w := httptest.NewRecorder()
-	s.listArchivedSessions(w, httptest.NewRequest(http.MethodGet, "/api/v1/sessions/archived", nil))
-	if w.Code != http.StatusOK {
-		t.Fatalf("archives: %d %s", w.Code, w.Body)
-	}
-	var body struct {
-		Sessions []proto.Session `json:"sessions"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	return body.Sessions
-}
-
-func TestArchiveSnapshotKeepsStopCauseWithoutLiveControls(t *testing.T) {
-	for _, cause := range []proto.StopCause{
-		proto.StopTaskCompleted, proto.StopIdle, proto.StopRestart, proto.StopUser, proto.StopUnknown, "future-cause",
-	} {
-		t.Run(string(cause), func(t *testing.T) {
-			c := stoppedBoxAgent("stop0001")
-			c.SourceKind = "codex_history"
-			c.ReadOnlyReason = "The linked to-do was closed."
-			c.Capabilities = &proto.SessionCapabilities{
-				Read: true, Send: true, Terminal: true, Attach: true, Interrupt: true, Approve: true,
-				StopCause: cause, Modes: proto.CanModes(true), Model: proto.CanModes(true),
-			}
-			snapshot := archiveSnapshot(c)
-			want := &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: cause}
-			if !reflect.DeepEqual(snapshot.Capabilities, want) || !stoppedAgent(snapshot) {
-				t.Fatalf("lost stopped provenance or retained live controls: %+v", snapshot.Capabilities)
-			}
-			if snapshot.ReadOnlyReason != c.ReadOnlyReason {
-				t.Fatalf("lost closed-task reason: %q, want %q", snapshot.ReadOnlyReason, c.ReadOnlyReason)
-			}
-		})
-	}
-	c := stoppedBoxAgent("stop0001")
-	c.Capabilities = nil
-	if got := archiveSnapshot(c).Capabilities; !reflect.DeepEqual(got, &proto.SessionCapabilities{Read: true}) {
-		t.Fatalf("snapshot inferred capabilities: %+v", got)
-	}
 }
 
 func TestAgentSessionArchivesPersistAndRestore(t *testing.T) {
@@ -165,6 +113,112 @@ func TestAgentSessionArchiveActivityPermanentlyRestores(t *testing.T) {
 	}
 }
 
+func TestFleetReadsPersistArchiveActivityRestore(t *testing.T) {
+	for name, read := range map[string]func(*Service){
+		"publish": func(s *Service) { s.publishList("mac") },
+		"live":    func(s *Service) { s.fleetLive().FleetInputsForRound(map[string][]proto.Session{}, nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ft, rows := archiveTestService(t)
+			if resp := archiveRequest(ft.s, "mac", "codex-session", roleFull, true); resp.Code != http.StatusOK {
+				t.Fatal(resp.Body)
+			}
+			read(ft.s)
+			if got := archiveRows(t, ft.s); len(got) != 1 {
+				t.Fatalf("quiet session did not stay archived: %v", got)
+			}
+			rows[1].Status = proto.StatusWorking
+			ft.d.setSessions("mac", rows)
+			read(ft.s)
+			restarted, _ := archiveTestService(t)
+			restarted.s.setStore(func() Store { return ft.st })
+			restarted.d.setSessions("mac", nil)
+			if got := archiveRows(t, restarted.s); len(got) != 0 {
+				t.Fatalf("activity restore was not persisted by %s: %v", name, got)
+			}
+		})
+	}
+}
+
+func TestAgentArchiveBusyUnanswerableClaudeBg(t *testing.T) {
+	base := proto.Session{SourceKind: proto.SourceClaudeBg, Status: proto.StatusBlocked, State: proto.StateNeedsYou}
+	for _, tc := range []struct {
+		name   string
+		change func(*proto.Session)
+		busy   bool
+	}{
+		{"no capabilities", func(*proto.Session) {}, false},
+		{"no terminal or approval", func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{} }, false},
+		{"finished children", func(s *proto.Session) {
+			s.Subagents = []proto.Subagent{{Running: false}}
+			s.Workflows = []proto.Workflow{{Running: false}}
+		}, false},
+		{"ordinary blocked", func(s *proto.Session) { s.SourceKind = "" }, true},
+		{"other source blocked", func(s *proto.Session) { s.SourceKind = proto.SourceRuntime }, true},
+		{"idle needs you", func(s *proto.Session) { s.Status = proto.StatusIdle }, true},
+		{"approval", func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{Approve: true} }, true},
+		{"terminal", func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{Terminal: true} }, true},
+		{"pending interaction", func(s *proto.Session) { s.PendingInteractions = 1 }, true},
+		{"starting", func(s *proto.Session) { s.Starting = true }, true},
+		{"working status", func(s *proto.Session) { s.Status = proto.StatusWorking }, true},
+		{"working state", func(s *proto.Session) { s.State = proto.StateWorking }, true},
+		{"background working", func(s *proto.Session) { s.BackgroundWorking = true }, true},
+		{"background waiting", func(s *proto.Session) { s.BackgroundWaiting = true }, true},
+		{"background task", func(s *proto.Session) { s.Background = []proto.BackgroundTask{{ID: "pending"}} }, true},
+		{"running subagent", func(s *proto.Session) { s.Subagents = []proto.Subagent{{Running: true}} }, true},
+		{"running workflow", func(s *proto.Session) { s.Workflows = []proto.Workflow{{Running: true}} }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := base
+			tc.change(&s)
+			if got := archiveread.ArchiveBusy(s); got != tc.busy {
+				t.Fatalf("agentArchiveBusy = %v, want %v", got, tc.busy)
+			}
+		})
+	}
+}
+
+func TestAgentSessionArchiveUnanswerableClaudeBg(t *testing.T) {
+	for _, activity := range []string{"working", "timestamp"} {
+		t.Run(activity, func(t *testing.T) {
+			ft, rows := archiveTestService(t)
+			row := rows[0]
+			row.SourceKind, row.Status, row.State = proto.SourceClaudeBg, proto.StatusBlocked, proto.StateNeedsYou
+			row.Capabilities = &proto.SessionCapabilities{Read: true}
+			ft.d.setSessions("mac", []proto.Session{row})
+			if w := archiveRequest(ft.s, "mac", row.SessionID, roleFull, true); w.Code != http.StatusOK {
+				t.Fatalf("archive: %d %s", w.Code, w.Body)
+			}
+			for range 2 {
+				ft.d.setSessions("mac", []proto.Session{row})
+				if got := ft.s.decorated("mac"); len(got) != 1 || !got[0].Archived {
+					t.Fatalf("unchanged blocked poll restored archive: %+v", got)
+				}
+				if got := archiveRows(t, ft.s); len(got) != 1 || !got[0].Archived {
+					t.Fatalf("unchanged blocked archive missing: %+v", got)
+				}
+			}
+			if activity == "working" {
+				row.Status, row.State = proto.StatusWorking, proto.StateWorking
+			} else {
+				row.UpdatedAt = row.UpdatedAt.Add(time.Minute)
+			}
+			ft.d.setSessions("mac", []proto.Session{row})
+			if got := ft.s.decorated("mac"); len(got) != 1 || got[0].Archived {
+				t.Fatalf("new activity still archived: %+v", got)
+			}
+			if got := archiveRows(t, ft.s); len(got) != 0 {
+				t.Fatalf("new activity still in archives: %+v", got)
+			}
+			row.Status, row.State = proto.StatusBlocked, proto.StateNeedsYou
+			ft.d.setSessions("mac", []proto.Session{row})
+			if got := ft.s.decorated("mac"); len(got) != 1 || got[0].Archived {
+				t.Fatalf("restored session archived again: %+v", got)
+			}
+		})
+	}
+}
+
 func TestAgentSessionArchiveValidation(t *testing.T) {
 	ft, _ := archiveTestService(t)
 	for _, role := range []string{"answer", "extension", "link"} {
@@ -192,13 +246,13 @@ func TestAgentSessionArchiveValidation(t *testing.T) {
 		{Background: []proto.BackgroundTask{{ID: "pending"}}}, {Workflows: []proto.Workflow{{Running: true}}},
 		{State: proto.StateNeedsYou},
 	} {
-		if !agentArchiveBusy(variant) {
+		if !archiveread.ArchiveBusy(variant) {
 			t.Fatalf("busy session accepted: %+v", variant)
 		}
 	}
 	// A finished turn awaiting the user's reply is idle: archiving it is the user's answer ("Delete chat" took it too).
-	if agentArchiveBusy(proto.Session{AwaitsReply: true, Status: proto.StatusIdle}) {
-		t.Fatal("an idle agent awaiting a reply counted as busy")
+	if archiveread.ArchiveBusy(proto.Session{AwaitsReply: true, Status: proto.StatusIdle, Background: []proto.BackgroundTask{{Kind: "shell", Daemon: true}}}) {
+		t.Fatal("an idle agent awaiting a reply with only a daemon counted as busy")
 	}
 	for _, variant := range []struct {
 		row  proto.Session
@@ -210,6 +264,11 @@ func TestAgentSessionArchiveValidation(t *testing.T) {
 		{proto.Session{SessionID: "opencode", Agent: "opencode", Status: proto.StatusDone}, 200},
 		{proto.Session{SessionID: "legacy", Status: proto.StatusOffline}, 200},
 		{proto.Session{SessionID: "working", Agent: "claude", Status: proto.StatusWorking}, 409},
+		{proto.Session{SessionID: "blocked", Agent: "claude", Status: proto.StatusBlocked}, 409},
+		{proto.Session{SessionID: "bg-approval", Agent: "claude", SourceKind: proto.SourceClaudeBg,
+			Status: proto.StatusBlocked, Capabilities: &proto.SessionCapabilities{Approve: true}}, 409},
+		{proto.Session{SessionID: "bg-terminal", Agent: "claude", SourceKind: proto.SourceClaudeBg,
+			Status: proto.StatusBlocked, Capabilities: &proto.SessionCapabilities{Terminal: true}}, 409},
 	} {
 		ft.d.setSessions("mac", []proto.Session{variant.row})
 		if w := archiveRequest(ft.s, "mac", variant.row.SessionID, roleFull, true); w.Code != variant.want {
@@ -288,6 +347,7 @@ func TestDecoratedSessionIsTheListsRow(t *testing.T) {
 	ft.s.markSeen(context.Background(), "mac", "claude-session")
 	for _, listed := range [][]proto.Session{{rows[0], rows[1], done}, {rows[0], done}} { // then codex's row is gone
 		ft.d.setSessions("mac", slices.Clone(listed))
+		ft.s.publishList("mac")
 		for _, want := range ft.s.decorated("mac") {
 			got, ok := ft.s.decoratedSession("mac", want.SessionID)
 			if !ok || !reflect.DeepEqual(got, want) {
@@ -310,7 +370,7 @@ func TestAgentSessionArchiveIgnoresAListReadBeforeIt(t *testing.T) {
 	})
 	s, ctx := ft.s, context.Background()
 	mark := s.archiveMark()
-	stale := s.decoratedUnarchived("mac") // the reader reads the list: the agent still waits on the user
+	stale, _ := s.decoratedUnarchived("mac", true) // the reader reads the list: the agent still waits on the user
 	closed := row
 	closed.Status, closed.State, closed.PaneID = proto.StatusOffline, proto.StateOffline, ""
 	ft.d.setSessions("mac", []proto.Session{closed}) // its node lists it closed
@@ -375,38 +435,51 @@ func TestArchiveUnderAnAliasIsTheListedRow(t *testing.T) {
 	}
 }
 
-func TestRuntimeListIDMatchesJSONMarshal(t *testing.T) {
-	cases := [][2]string{
-		{"", ""},
-		{"mac", "claude-11111111-2222-4333-8444-555555555555"},
-		{"box-01", "session:with/safe_punct.~@#%^*()+=[]{}|;',?"},
-		{`quote"machine`, `back\slash`},
-		{"<html&tag>", "a<b&c>d"},
-		{"ctrl\x00nul", "line\nbreak\tand\rcarriage"},
-		{"unit\x1fsep", "del\x7fchar"},
-		{"\u4f1a\u8bdd", "\u6d4b\u8bd5-\U0001f680"},
-		{"line\u2028sep", "para\u2029sep"},
-		{"bad\xffutf8", "more\xfe\x80bytes"},
-		{strings.Repeat("m", 96), strings.Repeat("s", 96)},
-		{strings.Repeat("a", 80) + "<", strings.Repeat("b", 80) + `"`},
+func TestArchivedSessionIsAtLeastRead(t *testing.T) {
+	ft, turnAt := newFleetTest(t), time.Now().UTC().Add(-time.Minute)
+	row := proto.Session{MachineID: "mac", SessionID: "codex-unread", Agent: "codex", Status: proto.StatusDone, Title: "Fix", LastText: "Merge?", Asks: "Merge?", AsksRead: true, UpdatedAt: turnAt}
+	ft.d.setSessions("mac", []proto.Session{row})
+	if w := archiveRequest(ft.s, "mac", "codex-unread", roleFull, true); w.Code != 200 {
+		t.Fatalf("archive: %d %s", w.Code, w.Body)
 	}
-	for b := range 256 {
-		s := string([]byte{'x', byte(b), 'y'})
-		cases = append(cases, [2]string{s, "sess"}, [2]string{"mach", s})
+	if got := archiveRows(t, ft.s); len(got) != 1 || got[0].State != proto.StateIdle || got[0].AwaitsReply || got[0].UnseenResult {
+		t.Fatalf("archived row kept unread markers: %+v", got)
 	}
-	for _, tc := range cases {
-		raw, err := json.Marshal([2]string{tc[0], tc[1]})
-		if err != nil {
-			t.Fatalf("marshal %q %q: %v", tc[0], tc[1], err)
-		}
-		want := string(raw)
-		got := runtimeListID(tc[0], tc[1])
-		if got != want {
-			t.Fatalf("runtimeListID(%q, %q) = %q, want %q", tc[0], tc[1], got, want)
-		}
-		m := map[string]int{want: 42}
-		if v, ok := lookupRuntimeListID(m, tc[0], tc[1]); !ok || v != 42 {
-			t.Fatalf("lookupRuntimeListID(%q, %q) = (%d, %v), want (42, true)", tc[0], tc[1], v, ok)
-		}
+	seen, _ := ft.st.SeenTimes(context.Background())
+	if seenAt := seen[[2]string{"mac", "codex-unread"}]; seenAt.Before(turnAt) {
+		t.Fatalf("seen_at = %v, want >= %v", seenAt, turnAt)
+	}
+	if eng := ft.s.engagementSnapshot(context.Background())[[2]string{"mac", "codex-unread"}]; eng.OpenEMA != 0 || !eng.LastOpenedAt.IsZero() {
+		t.Fatalf("archiving fabricated engagement: %+v", eng)
+	}
+	// Unarchiving without new activity stays read across restart; a newer turn becomes unread again.
+	if w := archiveRequest(ft.s, "mac", "codex-unread", roleFull, false); w.Code != 200 {
+		t.Fatalf("unarchive: %d %s", w.Code, w.Body)
+	}
+	restarted := newFleetTest(t)
+	restarted.s.setStore(func() Store { return ft.st })
+	restarted.s.loadSeen(context.Background())
+	restarted.d.setSessions("mac", []proto.Session{row})
+	if got := restarted.s.decorated("mac"); len(got) != 1 || got[0].State != proto.StateIdle {
+		t.Fatalf("unarchived session reverted to unread: %+v", got)
+	}
+	row.UpdatedAt = seen[[2]string{"mac", "codex-unread"}].Add(time.Minute)
+	restarted.d.setSessions("mac", []proto.Session{row})
+	if got := restarted.s.decorated("mac"); len(got) != 1 || got[0].State != proto.StateUnread {
+		t.Fatalf("newer turn did not become unread: %+v", got)
+	}
+	// Archiving an assistant conversation also records durable seen_at.
+	ft.s.afterConversationArchived(context.Background(), "mac", "conv-1")
+	if st, _ := ft.st.SeenTimes(context.Background()); st[[2]string{"mac", "conv-1"}].IsZero() {
+		t.Fatal("afterConversationArchived did not record seen_at")
+	}
+	// A downstream-archived node row (Archived=true, no Persona archive record) never keeps AwaitsReply or UnseenResult.
+	ft2 := newFleetTest(t)
+	ft2.d.setSessions("mac", []proto.Session{{
+		MachineID: "mac", SessionID: "downstream-arch", Agent: "codex",
+		Status: proto.StatusIdle, Archived: true, LastText: "Deploy now?", UpdatedAt: turnAt,
+	}})
+	if got := ft2.s.decorated("mac"); len(got) != 1 || !got[0].Archived || got[0].State != proto.StateIdle || got[0].AwaitsReply || got[0].UnseenResult {
+		t.Fatalf("downstream-archived row retained awaiting/unread state: %+v", got)
 	}
 }

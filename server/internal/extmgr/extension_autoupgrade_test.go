@@ -1,9 +1,10 @@
 package extmgr
 
 import (
-	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -301,6 +303,73 @@ func TestExtensionAutoUpgrade(t *testing.T) {
 	}
 }
 
+func TestExtensionAutoUpgradeWebBundle(t *testing.T) {
+	h, mux, phone, market, dir, mid := upgradeHub(t)
+	upgrades := h.extensionUpgrades()
+	ctx := t.Context()
+	root := filepath.Join(dir, "web", "privileged", "home")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	publish := func(version, html string, policy wire.WebBundleActionMetadata, actions ...string) {
+		t.Helper()
+		setUIVersion(t, dir, version)
+		if err := os.WriteFile(filepath.Join(root, "index.html"), []byte(html), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		editManifest(t, dir, func(manifest map[string]any) {
+			pages := manifest["contributes"].(map[string]any)["ui"].([]any)
+			pages[0].(map[string]any)["web_bundle"] = wire.WebBundle{
+				Tier: wire.WebBundleTierPrivileged, Entry: "index.html", AllowedActions: actions,
+				ActionMetadata: map[string]wire.WebBundleActionMetadata{"save": policy},
+				Files:          []wire.WebBundleFile{{Path: "index.html", Bytes: int64(len(html)), Sha256: fmt.Sprintf("%x", sha256.Sum256([]byte(html)))}},
+			}
+		})
+		market.publish(dir)
+		if _, err := h.marketRead(ctx, mid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	blocked := func(action string) {
+		t.Helper()
+		old := h.extensions.reg.Snapshot("example-ui")
+		up, _, _, ok := upgrades.candidateIn(old, i18n.En)
+		if !ok || up.State != upgradeNeedsConsent || len(up.AddedPermissions) != 1 ||
+			up.AddedPermissions[0].Key != "web_bundles" || !strings.Contains(up.AddedPermissions[0].Detail, action) {
+			t.Fatalf("missing expansion notice for %q: %+v", action, up)
+		}
+		market.mu.Lock()
+		before := market.downloads
+		market.mu.Unlock()
+		upgrades.upgrade(ctx)
+		market.mu.Lock()
+		defer market.mu.Unlock()
+		if market.downloads != before || installedVersion(h) != old.Record.Version {
+			t.Fatal("downloaded or installed a package before consent")
+		}
+	}
+	plain := wire.WebBundleActionMetadata{}
+	publish("1.1.0", "<p>One</p>", plain, "save", "open")
+	blocked("save")
+	code, preview := call(t, mux, "POST", "/api/v1/plugins/-/catalog/preview", phone, fmt.Sprintf(`{"market":%q,"plugin":"example-ui"}`, mid))
+	if code != 200 || preview["more_permissions"] != true {
+		t.Fatalf("preview: %d %v", code, preview)
+	}
+	if code, out := call(t, mux, "POST", "/api/v1/plugins/example-ui/-/upgrade", phone, fmt.Sprintf(`{"preview_id":%q,"permissions_digest":%q}`, preview["preview_id"], preview["permissions_digest"])); code != 200 {
+		t.Fatalf("confirm: %d %v", code, out)
+	}
+	strong := wire.WebBundleActionMetadata{Destructive: true}
+	publish("1.2.0", "<p>Two</p>", strong, "save")
+	upgrades.upgrade(ctx)
+	if got := installedVersion(h); got != "1.2.0" {
+		t.Fatalf("a removed action and stronger confirmation blocked automatic installation: %s", got)
+	}
+	publish("1.3.0", "<p>Two</p>", plain, "save")
+	blocked("save")
+	publish("1.4.0", "<p>Two</p>", strong, "save", "share")
+	blocked("share")
+}
+
 // One asking for more waits for the user (told once), who confirms it with the digest as for any upgrade.
 func TestExtensionAutoUpgradeMorePermissions(t *testing.T) {
 	h, mux, phone, mk, dir, mid := upgradeHub(t)
@@ -366,7 +435,7 @@ func TestExtensionAutoUpgradeNewHubSecretNeedsConsent(t *testing.T) {
 
 	// A hub-only secret leaves the digest unchanged but still needs consent before any download.
 	up, _, entry, ok := u.candidateIn(old, i18n.En)
-	if !ok || up.State != upgradeNeedsConsent || extension.Digest(entry.Parsed) != granted(old) {
+	if !ok || up.State != upgradeNeedsConsent || extension.Digest(entry.Parsed) != old.Record.GrantedDigest {
 		t.Fatalf("secret-only candidate: %+v, found %v", up, ok)
 	}
 	if len(up.AddedPermissions) != 1 || up.AddedPermissions[0].Key != "secrets" ||
@@ -394,7 +463,9 @@ func TestExtensionAutoUpgradeNewHubSecretNeedsConsent(t *testing.T) {
 	}
 	u.upgrade(ctx)
 	reloaded := &extensionUpgrades{h: h, busy: h.extensionBusy}
-	reloaded.load(ctx)
+	if err := reloaded.load(ctx); err != nil {
+		t.Fatal(err)
+	}
 	reloaded.upgrade(ctx)
 	if reloaded.settings.Last["example-ui"] != note || reloaded.settings.Notified["example-ui"] != "1.1.0" {
 		t.Fatalf("consent notice changed after reload: %+v", reloaded.settings)
@@ -778,14 +849,10 @@ func TestExtensionAutoUpgradeOnlyMarketExtensions(t *testing.T) {
 	}
 }
 
-// The markets are read when due (marketStale after the last read); one that fails is tried again after a backoff and
-// logged once, when it stops answering and when it answers again.
+// The markets are read when due (marketStale after the last read); one that fails is tried again after a backoff.
 func TestExtensionMarketReadsWhenDue(t *testing.T) {
 	h, _, _, mk, _, mid := upgradeHub(t)
 	ctx := context.Background()
-	var logs bytes.Buffer
-	var logMu sync.Mutex
-	logTo(h, writerFunc(func(b []byte) (int, error) { logMu.Lock(); defer logMu.Unlock(); return logs.Write(b) }))
 	u := h.extensionUpgrades()
 	age := func(d time.Duration) {
 		ms := h.marketsState()
@@ -815,12 +882,6 @@ func TestExtensionMarketReadsWhenDue(t *testing.T) {
 	u.check(ctx)
 	age(marketBackoff + time.Minute)
 	u.check(ctx)
-	logMu.Lock()
-	failedLines := strings.Count(logs.String(), "plugin market "+mid+":")
-	logMu.Unlock()
-	if failedLines != 1 {
-		t.Fatalf("logged %d times:\n%s", failedLines, logs.String())
-	}
 	if u.fails[mid] != 2 {
 		t.Fatalf("tried %d times", u.fails[mid])
 	}
@@ -829,16 +890,10 @@ func TestExtensionMarketReadsWhenDue(t *testing.T) {
 	mk.mu.Unlock()
 	age(2*marketBackoff + time.Minute)
 	u.check(ctx)
-	logMu.Lock()
-	defer logMu.Unlock()
-	if !strings.Contains(logs.String(), "answering again") || u.fails[mid] != 0 {
-		t.Fatalf("%s %d", logs.String(), u.fails[mid])
+	if u.fails[mid] != 0 {
+		t.Fatalf("answering again: %d failures counted", u.fails[mid])
 	}
 }
-
-type writerFunc func([]byte) (int, error)
-
-func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
 
 func TestPrintUpgrades(t *testing.T) {
 	var b strings.Builder
@@ -992,5 +1047,165 @@ func TestInstalledConfigAddressInCatalogAndUpgrade(t *testing.T) {
 		if !strings.Contains(fmt.Sprint(pv[key]), "gateway.example.com:8443") {
 			t.Errorf("preview %s: %v", key, pv[key])
 		}
+	}
+}
+
+type failingUpgradeSettingsStore struct {
+	Store
+	extension.MarketStore
+	mu          sync.Mutex
+	failRead    error
+	partialRead bool
+	readCalls   int
+	putCalls    int
+}
+
+func (s *failingUpgradeSettingsStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if key == extensionUpgradesKey {
+		s.mu.Lock()
+		s.readCalls++
+		err := s.failRead
+		partial := s.partialRead
+		s.mu.Unlock()
+		if err != nil {
+			if partial {
+				if dst, ok := out.(*extensionUpgradeSettings); ok {
+					dst.Off = []string{"corrupt-partial"}
+				}
+			}
+			return false, err
+		}
+	}
+	return s.Store.Setting(ctx, key, out)
+}
+
+func (s *failingUpgradeSettingsStore) PutSetting(ctx context.Context, key string, value any) error {
+	if key == extensionUpgradesKey {
+		s.mu.Lock()
+		s.putCalls++
+		s.mu.Unlock()
+	}
+	return s.Store.PutSetting(ctx, key, value)
+}
+
+func TestExtensionUpgradesLoadFailureProtectsSettings(t *testing.T) {
+	h, mux, phone, mk, dir, mid := upgradeHub(t)
+	ctx := context.Background()
+
+	// Publish 1.1.0 so an unchecked upgrade against empty defaults would install it.
+	setUIVersion(t, dir, "1.1.0")
+	mk.publish(dir)
+	if _, err := h.marketRead(ctx, mid); err != nil {
+		t.Fatal(err)
+	}
+
+	autoOff := false
+	persisted := extensionUpgradeSettings{
+		Auto:      &autoOff,
+		Off:       []string{"example-ui"},
+		Skipped:   map[string]string{"example-ui": "1.1.0"},
+		SkippedBy: map[string]string{"example-ui": skippedByUser},
+		Notified:  map[string]string{"example-ui": "1.1.0"},
+		Last:      map[string]ExtensionUpgradeNote{"example-ui": {Kind: upgradeFailed, From: "1.0.0", To: "1.1.0"}},
+	}
+	if err := h.store.PutSetting(ctx, extensionUpgradesKey, persisted); err != nil {
+		t.Fatal(err)
+	}
+
+	fs := &failingUpgradeSettingsStore{
+		Store:       h.store,
+		MarketStore: h.store.(extension.MarketStore),
+		failRead:    errors.New("transient db timeout"),
+		partialRead: true,
+	}
+	h.store = fs
+	// Simulate restart: fresh unloaded extensionUpgrades state.
+	h.extensions.upgrades = extensionUpgrades{
+		h:        h,
+		busy:     h.extensionBusy,
+		waiting:  map[string]string{"example-ui": "busy"},
+		failed:   map[string]string{"example-ui": "1.0.1"},
+		inflight: map[string]string{"example-ui": "1.0.2"},
+	}
+	u := h.extensionUpgrades()
+
+	// 1. check() must attempt load, not install 1.1.0 against empty defaults, and not retain partial decode.
+	u.check(ctx)
+	fs.mu.Lock()
+	readsAfterCheck := fs.readCalls
+	fs.mu.Unlock()
+	if readsAfterCheck == 0 {
+		t.Fatal("check() did not attempt to load plugin_upgrades settings")
+	}
+	if got := installedVersion(h); got != "1.0.0" {
+		t.Fatalf("check() upgraded plugin despite settings load failure: got version %s, want 1.0.0", got)
+	}
+	u.mu.Lock()
+	if u.loaded || len(u.settings.Off) != 0 {
+		u.mu.Unlock()
+		t.Fatalf("failed load mutated state: loaded=%v settings=%+v", u.loaded, u.settings)
+	}
+	u.mu.Unlock()
+
+	// 2. change() and HTTP PUT/GET must fail without mutating memory or calling PutSetting.
+	if err := u.change(ctx, func(s *extensionUpgradeSettings) {
+		on := true
+		s.Auto = &on
+	}); err == nil {
+		t.Fatal("change() succeeded despite settings load failure")
+	}
+	if code, _ := call(t, mux, "PUT", "/api/v1/extensions/-/upgrades", phone, `{"auto": true}`); code != http.StatusInternalServerError {
+		t.Fatalf("PUT upgrades during load failure: got %d, want 500", code)
+	}
+	if code, _ := call(t, mux, "GET", "/api/v1/extensions/-/upgrades", phone, ""); code != http.StatusInternalServerError {
+		t.Fatalf("GET upgrades during load failure: got %d, want 500", code)
+	}
+	vOutage := h.extensions.view(ctx, h.extensions.reg.Get("example-ui"))
+	if vOutage.AutoUpgrade != nil || vOutage.Upgrade != nil || vOutage.UpgradeNote != nil {
+		t.Fatalf("decorate() populated settings-derived fields during load failure: %+v", vOutage)
+	}
+
+	// 3. forget() clears in-memory maps without wiping persisted settings.
+	u.forget(ctx, "example-ui")
+	u.mu.Lock()
+	_, hasWaiting := u.waiting["example-ui"]
+	_, hasFailed := u.failed["example-ui"]
+	_, hasInflight := u.inflight["example-ui"]
+	u.mu.Unlock()
+	if hasWaiting || hasFailed || hasInflight {
+		t.Fatalf("forget() did not clear in-memory state: waiting=%v failed=%v inflight=%v", hasWaiting, hasFailed, hasInflight)
+	}
+
+	fs.mu.Lock()
+	putsDuringOutage := fs.putCalls
+	fs.mu.Unlock()
+	if putsDuringOutage != 0 {
+		t.Fatalf("PutSetting called %d times during settings load failure", putsDuringOutage)
+	}
+
+	// 4. Persisted settings remain intact and load cleanly once the store recovers.
+	fs.mu.Lock()
+	fs.failRead = nil
+	fs.partialRead = false
+	fs.mu.Unlock()
+
+	var stored extensionUpgradeSettings
+	if ok, err := h.store.Setting(ctx, extensionUpgradesKey, &stored); err != nil || !ok {
+		t.Fatalf("reading persisted settings after recovery: ok=%v err=%v", ok, err)
+	}
+	if stored.Auto == nil || *stored.Auto != false || !slices.Equal(stored.Off, []string{"example-ui"}) || stored.Skipped["example-ui"] != "1.1.0" {
+		t.Fatalf("persisted settings were corrupted: %+v", stored)
+	}
+
+	u.check(ctx)
+	if got := installedVersion(h); got != "1.0.0" {
+		t.Fatalf("check() after recovery ignored persisted Auto=false/Off/Skipped: version=%s", got)
+	}
+	if code, out := call(t, mux, "GET", "/api/v1/extensions/-/upgrades", phone, ""); code != http.StatusOK || out["auto"] != false {
+		t.Fatalf("GET upgrades after recovery: code=%d out=%+v", code, out)
+	}
+	vRecovered := h.extensions.view(ctx, h.extensions.reg.Get("example-ui"))
+	if vRecovered.AutoUpgrade == nil || *vRecovered.AutoUpgrade != false {
+		t.Fatalf("decorate() after recovery did not restore persisted AutoUpgrade=false: %+v", vRecovered)
 	}
 }

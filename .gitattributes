@@ -3,6 +3,12 @@ harmony/native/ssh/licenses/** -text -whitespace
 harmony/entry/src/main/resources/rawfile/native-ssh-licenses.html -text -whitespace
 native/app-core/licenses/** -text -whitespace
 
+# Bash reads the native build scripts, and the Ghostty patches apply with --fuzz=0 to LF sources: keep them LF in
+# Windows checkouts too, where Git for Windows' core.autocrlf=true would turn them into CRLF and break the Android build.
+native/app-core/scripts/*.sh text eol=lf
+native/terminal-vt/scripts/*.sh text eol=lf
+native/terminal-vt/patches/*.patch text eol=lf
+
 # Union merge: lists of one entry a line that many PRs append to at once. Git keeps both sides' lines instead of a
 # conflict, without sorting them or dropping a duplicate or a line one side deleted, so a list goes here only when a
 # test compares its entries exactly and fails on such an entry. Comment lines are not all checked: one that a side
@@ -28,6 +34,7 @@ sdk/go/wire/schema/*.schema.json linguist-generated=true
 sdk/go/bundle/sdk.tar.gz linguist-generated=true
 sdk/ts/src/wire.ts linguist-generated=true
 web/src/lib/extension-wire.ts linguist-generated=true
+web/src/lib/capabilities-catalog-wire.ts linguist-generated=true
 web/src/lib/counts-wire.ts linguist-generated=true
 web/src/lib/recents-wire.ts linguist-generated=true
 web/src/lib/todo-view-wire.ts linguist-generated=true
@@ -35,10 +42,13 @@ apple/Packages/PersonaWire/Sources/PersonaWire/CountsWire.swift linguist-generat
 apple/Packages/PersonaWire/Sources/PersonaWire/ExtensionWire.swift linguist-generated=true
 apple/Packages/PersonaWire/Sources/PersonaWire/RecentsWire.swift linguist-generated=true
 apple/Packages/PersonaWire/Sources/PersonaWire/TodoViewWire.swift linguist-generated=true
+apple/Packages/PersonaIntegrations/Sources/PersonaIntegrations/CapabilitiesCatalogWire.swift linguist-generated=true
 android/core/contracts/src/main/kotlin/persona/core/contracts/generated/CountsWire.kt linguist-generated=true
 android/core/contracts/src/main/kotlin/persona/core/contracts/generated/ExtensionWire.kt linguist-generated=true
+android/core/contracts/src/main/kotlin/persona/core/contracts/generated/HubUpgradeWire.kt linguist-generated=true
 android/core/contracts/src/main/kotlin/persona/core/contracts/generated/TodoViewWire.kt linguist-generated=true
 server/internal/assistantwire/counts_gen.go linguist-generated=true
+server/internal/assistantwire/capabilities_catalog_gen.go linguist-generated=true
 server/internal/assistantwire/todo_view_gen.go linguist-generated=true
 # persona-core-typegen (cargo run -p persona-core-typegen in native/app-core)
 android/core/rustcore/src/main/kotlin/persona/core/rustcore/wire/** linguist-generated=true
@@ -48,6 +58,24 @@ apple/Packages/PersonaCore/Sources/Serde/** linguist-generated=true
 harmony/entry/src/main/ets/core/rustcore/Wire.ts linguist-generated=true
 # scripts/gen/deno_adapter.sh
 server/internal/extension/denohost/adapter.mjs linguist-generated=true
+# scripts/gen/page_runtime.mjs
+server/internal/pageruntime/runtime.min.js linguist-generated=true
+# integrations/antigravity/scripts/build.mjs (cd integrations/antigravity && npm run build)
+integrations/antigravity/lib/cold-history.js linguist-generated=true
+integrations/antigravity/lib/desktop.js linguist-generated=true
+integrations/antigravity/lib/errors.js linguist-generated=true
+integrations/antigravity/lib/file-links.js linguist-generated=true
+integrations/antigravity/lib/live-tps.js linguist-generated=true
+integrations/antigravity/lib/media.js linguist-generated=true
+integrations/antigravity/lib/models.js linguist-generated=true
+integrations/antigravity/lib/queued-inputs.js linguist-generated=true
+integrations/antigravity/lib/remote-agent.js linguist-generated=true
+integrations/antigravity/lib/required-proxy.js linguist-generated=true
+integrations/antigravity/lib/session-state.js linguist-generated=true
+integrations/antigravity/lib/sign-in.js linguist-generated=true
+integrations/antigravity/lib/start-gate.js linguist-generated=true
+integrations/antigravity/lib/summary-db.js linguist-generated=true
+integrations/antigravity/lib/usage.js linguist-generated=true
 # scripts/assets/gen_tokens.py --kotlin <this path>, from the repository root (as scripts/ci/android.sh checks it)
 android/core/designsystem/src/main/kotlin/persona/core/designsystem/Tokens.kt linguist-generated=true
 # scripts/assets/gen_icon_meanings.py (PhIcons.kt stays unmarked: its generator needs a Phosphor Icons checkout)

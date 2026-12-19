@@ -1,6 +1,6 @@
 package persona.core.domain
 
-import java.util.Collections
+import persona.core.contracts.isRemoteAttachmentPath
 
 /**
  * A message split into what its row shows (docs/protocol/protocol.md "Tags in messages", iOS `UserRowText`): [text] without the
@@ -42,13 +42,14 @@ fun messageText(raw: String, files: Boolean = true): MessageText {
     return MessageText(shown, images, paths)
 }
 
-/** The photo paths the first image note in [text] lists: the absolute (`/…`) and home (`~/…`) ones. */
+/** The absolute and home-relative photo paths the first image note in [text] lists. */
 fun imagePaths(text: String): List<String> {
     for (note in imageNotes) {
         val match = note.find(text) ?: continue
-        var body = match.value
+        var body = match.value.replace("\r\n", "\n")
         for (word in noteWords) body = body.replace(word, "\n")
-        return body.split('\n', '、').map { it.trim() }.filter { it.startsWith("/") || it.startsWith("~") }
+        return body.split('\n', '、').filter { '\r' !in it }
+            .map { it.trim() }.filter { isRemoteAttachmentPath(it, allowHome = true) }
     }
     return emptyList()
 }
@@ -58,20 +59,58 @@ fun imagePaths(text: String): List<String> {
  * extension. Links, `scheme://` fragments and model names such as `deepseek/v4.1-flash` are not paths. A path ends
  * at the first character that cannot be in one (ASCII only, like links), so Chinese text right after it stays out.
  */
+/**
+ * Access-ordered path cache. Its keys are the complete source strings, so entry count alone does not bound retained
+ * memory: reject very long sources and evict by their total UTF-16 character count as well.
+ */
+internal class FilePathCache(
+    private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
+    private val maxTextChars: Int = DEFAULT_MAX_TEXT_CHARS,
+    private val maxTotalChars: Long = DEFAULT_MAX_TOTAL_CHARS,
+    private val scan: (String) -> List<String>,
+) {
+    private val lock = Any()
+    private val memo = LinkedHashMap<String, List<String>>(256, 0.75f, true)
+    private var cachedChars = 0L
+
+    init {
+        require(maxEntries > 0 && maxTextChars >= 0 && maxTotalChars > 0)
+    }
+
+    fun find(text: String): List<String> {
+        synchronized(lock) { memo[text]?.let { return it } }
+        val paths = scan(text)
+        if (text.length > maxTextChars) return paths
+        synchronized(lock) {
+            if (memo.put(text, paths) == null) cachedChars += text.length
+            while (memo.size > maxEntries || cachedChars > maxTotalChars) {
+                val iterator = memo.entries.iterator()
+                if (!iterator.hasNext()) break
+                val eldest = iterator.next()
+                cachedChars -= eldest.key.length
+                iterator.remove()
+            }
+        }
+        return paths
+    }
+
+    internal companion object {
+        const val DEFAULT_MAX_ENTRIES = 2_000
+        const val DEFAULT_MAX_TEXT_CHARS = 65_536
+        const val DEFAULT_MAX_TOTAL_CHARS = 4_000_000L
+    }
+}
+
 object FilePaths {
     private val pattern = Regex(
         "(?<![\\w/:.\\-~])(~(?:/[\\w.@+\\-]+)+/?|/[\\w.@+\\-]+(?:/[\\w.@+\\-]+)+/?|" +
             "[\\w.@\\-]+(?:/[\\w.@+\\-]+)+\\.[A-Za-z][A-Za-z0-9]{0,7})(?![\\w/\\-])",
     )
     private const val LIMIT = 6
-    private val memo: MutableMap<String, List<String>> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, List<String>>(256, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?): Boolean = size > 2000
-        },
-    )
+    private val cache = FilePathCache { text -> findDetailed(text).map(FilePathRef::path) }
 
     /** The paths in [text] in order, without repeats, at most six; cached by text (rows redraw all the time). */
-    fun find(text: String): List<String> = memo[text] ?: findDetailed(text).map(FilePathRef::path).also { memo[text] = it }
+    fun find(text: String): List<String> = cache.find(text)
 
     /** The same matches as [find], with source positions for settled/tail partitioning. */
     fun findDetailed(text: String): List<FilePathRef> {

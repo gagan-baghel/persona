@@ -88,7 +88,7 @@ final class CallScreenTests: XCTestCase {
                 XCTAssertTrue(app.staticTexts["重新连接中…"].exists, "no 重新连接中…\n\(app.debugDescription)")
             }),
             ("ended", "call-ended", { app in
-                XCTAssertTrue(app.staticTexts["通话已结束 · 连不上 hub"].exists, "no ended note\n\(app.debugDescription)")
+                XCTAssertTrue(app.staticTexts["通话已结束 · 连不上 Persona 服务器"].exists, "no ended note\n\(app.debugDescription)")
                 XCTAssertFalse(app.buttons["call-end"].isEnabled, "End after the end")
             }),
             ("audioRoute", "call-audio-route", { app in
@@ -262,7 +262,7 @@ final class CallScreenTests: XCTestCase {
         XCTAssertEqual(icon.label, "呼叫这段对话", "the phone icon does not say it calls this conversation")
         Thread.sleep(forTimeInterval: 2)
         shot("main-composer-phone", app)
-        try openMore(app)
+        try openContext(app)
         XCTAssertFalse(app.buttons["composer-menu-voice"].exists, "Voice Chat in More")
         XCTAssertFalse(app.buttons["composer-menu-call"].exists, "Call Persona in More")
         shot("main-plus-no-voice-rows", app)
@@ -275,7 +275,7 @@ final class CallScreenTests: XCTestCase {
             .press(forDuration: 0.2, thenDragTo: camera.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: -4)), withVelocity: .slow,
                    thenHoldForDuration: 0.3)
         sleep(1)
-        XCTAssertLessThanOrEqual(mention.frame.maxY, app.buttons["attach-tab-more"].frame.minY + 0.5,
+        XCTAssertLessThanOrEqual(mention.frame.maxY, app.buttons["attach-tab-context"].frame.minY + 0.5,
                                  "Mention stays under the tabs\n\(app.debugDescription)")
         app.terminate()
 
@@ -285,7 +285,7 @@ final class CallScreenTests: XCTestCase {
         XCTAssertEqual(agentIcon.label, "呼叫这段对话", "the Agent's phone icon does not say it calls this conversation")
         Thread.sleep(forTimeInterval: 2)
         shot("agent-composer-phone", agent)
-        try openMore(agent)
+        try openContext(agent)
         XCTAssertFalse(agent.buttons["composer-menu-voice"].exists, "Voice Chat in an Agent's More")
         XCTAssertFalse(agent.buttons["composer-menu-call"].exists, "Call Persona in an Agent's More")
         agent.terminate()
@@ -323,15 +323,15 @@ final class CallScreenTests: XCTestCase {
             + "microphone), so the Simulator cannot record; these cases need a Mac that lets it record (docs/operations/testing.md)"
     }
 
-    @MainActor private func openMore(_ app: XCUIApplication) throws {
+    @MainActor private func openContext(_ app: XCUIApplication) throws {
         let plus = app.descendants(matching: .any).matching(identifier: "shell-composer-add").firstMatch
         XCTAssertTrue(plus.waitForExistence(timeout: 40), "no + button:\n\(app.debugDescription)")
         sleep(2)
         plus.tap()
-        let more = app.buttons["attach-tab-more"]
-        XCTAssertTrue(more.waitForExistence(timeout: 10), "no panel:\n\(app.debugDescription)")
-        more.tap()
-        XCTAssertTrue(app.buttons["composer-menu-mention"].waitForExistence(timeout: 10), "no More:\n\(app.debugDescription)")
+        let context = app.buttons["attach-tab-context"]
+        XCTAssertTrue(context.waitForExistence(timeout: 10), "no panel:\n\(app.debugDescription)")
+        context.tap()
+        XCTAssertTrue(app.buttons["composer-menu-mention"].waitForExistence(timeout: 10), "no Context tab:\n\(app.debugDescription)")
         sleep(1)
     }
 
@@ -742,8 +742,8 @@ final class CallScreenTests: XCTestCase {
 
         // A sheet over it (the + panel, in a window of its own): the bar stays over it and opens the call screen over it.
         plus.tap()
-        let more = app.buttons["attach-tab-more"]
-        XCTAssertTrue(more.waitForExistence(timeout: 10), "no + panel\n\(app.debugDescription)")
+        let context = app.buttons["attach-tab-context"]
+        XCTAssertTrue(context.waitForExistence(timeout: 10), "no + panel\n\(app.debugDescription)")
         Thread.sleep(forTimeInterval: 1.5)
         // The first + panel of this install (#9887: the call no longer starts from it); a photo library prompt left
         // unanswered would cover it (grant photos before the run: docs/operations/testing.md).
@@ -754,9 +754,9 @@ final class CallScreenTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
         try step("call screen over the + panel", app, shot: "walk-call-over-plus")
         app.buttons["call-minimise"].tap()
-        XCTAssertTrue(more.waitForExistence(timeout: 10), "the + panel went: the call screen dismissed what was open")
+        XCTAssertTrue(context.waitForExistence(timeout: 10), "the + panel went: the call screen dismissed what was open")
         // More has no voice row (#9887 one button): the phone icon is the one voice entry.
-        more.tap()
+        context.tap()
         XCTAssertTrue(app.buttons["composer-menu-mention"].waitForExistence(timeout: 10), "no More\n\(app.debugDescription)")
         XCTAssertFalse(app.buttons["composer-menu-voice"].exists || app.buttons["composer-menu-call"].exists, "a voice row in More")
         let closePanel = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["attach-close", "attach-sheet-close"])).firstMatch

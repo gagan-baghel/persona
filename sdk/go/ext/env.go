@@ -62,14 +62,26 @@ var httpDrain = 5 * time.Second
 // still running after 5 seconds are cut, and the error says so.
 func ServeHTTP(ctx context.Context, path string, h http.Handler) error {
 	_ = os.Remove(path)
-	l, err := net.Listen("unix", path)
+	serve, err := BindHTTP(ctx, path, h)
 	if err != nil {
 		return err
 	}
+	return serve()
+}
+
+func BindHTTP(ctx context.Context, path string, handler http.Handler) (func() error, error) {
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
 	mux := http.NewServeMux()
-	mux.Handle("/", h)
+	mux.Handle("/", handler)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 30 * time.Second}
+	return func() error { return serveHTTP(ctx, srv, listener) }, nil
+}
+
+func serveHTTP(ctx context.Context, srv *http.Server, listener net.Listener) error {
 	failed := make(chan struct{})
 	drained := make(chan error, 1)
 	go func() {
@@ -88,7 +100,7 @@ func ServeHTTP(ctx context.Context, path string, h http.Handler) error {
 		drained <- nil
 	}()
 	// Serve returns as soon as Shutdown begins, with requests still in flight: wait for Shutdown as well.
-	if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
+	if err := srv.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		close(failed)
 		_ = srv.Close()
 		return err

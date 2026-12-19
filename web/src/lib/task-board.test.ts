@@ -20,7 +20,8 @@ describe("the task board (iOS TaskBoardSheet)", () => {
     ["interrupted", null, "waiting"],
     ["usage_limit", null, "waiting"],
     ["working", null, "working"],
-    ["not_started", null, "working"],
+    ["queued", null, "queued"],
+    ["not_started", null, "not_started"],
     ["unread", null, "unread"],
     ["follow_up", null, "stopped"],
     ["done", null, "done"],
@@ -84,8 +85,8 @@ describe("the task board (iOS TaskBoardSheet)", () => {
     expect(todoRank(waiting, "follow_up")).toBe(0);
   });
 
-  it("puts what the user must act on first: 等你, 待验收, 没开起来, then 在做, 做完了, 停着, 已完成 (#4896)", () => {
-    expect(BOARD_ORDER).toEqual(["waiting", "review", "failed", "working", "parked", "unread", "stopped", "done", "cancelled"]);
+  it("places owner actions and reviews first, then running, queued and not started work", () => {
+    expect(BOARD_ORDER).toEqual(["waiting", "review", "failed", "working", "queued", "not_started", "parked", "unread", "stopped", "done", "cancelled"]);
     const rows = [
       { todo: todo("done", "2026-11-06T07:00:00Z"), status: "done" as const },
       { todo: todo("stopped", "2026-11-06T06:00:00Z"), status: "follow_up" as const },
@@ -110,12 +111,15 @@ describe("the task board (iOS TaskBoardSheet)", () => {
     const rows = [
       { todo: todo("old", "2026-11-01T00:00:00Z"), status: "working" as const },
       { todo: todo("new", "2026-11-03T00:00:00Z"), status: "not_started" as const },
+      { todo: todo("queued", "2026-11-03T00:00:00Z"), status: "queued" as const },
       { todo: todo("bad", "2026-11-02T00:00:00Z"), status: "failed" as const },
     ];
     const sections = boardSections(rows, [{ session: session("a"), state: "needs_you" }, { session: session("b"), state: "working" }]);
-    expect(sections.map((s) => s.key)).toEqual(["waiting", "failed", "working"]);
+    expect(sections.map((s) => s.key)).toEqual(["waiting", "failed", "working", "queued", "not_started"]);
     expect(sections[0].agents.map((a) => a.session.session_id)).toEqual(["a"]);
-    expect(sections[2].rows.map((r) => r.todo.id)).toEqual(["new", "old"]);
+    expect(sections[2].rows.map((r) => r.todo.id)).toEqual(["old"]);
+    expect(sections[3].rows.map((r) => r.todo.id)).toEqual(["queued"]);
+    expect(sections[4].rows.map((r) => r.todo.id)).toEqual(["new"]);
     expect(sections[2].agents.map((a) => a.session.session_id)).toEqual(["b"]);
   });
 

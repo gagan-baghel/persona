@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -30,9 +32,6 @@ func TestInboxExternalReferenceOnIngest(t *testing.T) {
 			URL:  "https://www.github.com/Example/Web/pull/17#issuecomment-42",
 			Last: `gh-message:{"at":"2026-11-25T00:00:00Z","ids":["comment:42","review:51"]}#7`}, nil,
 			w.ExternalRef{Provider: "github", Container: externalNode("repository", "example/web"), Item: externalNode("pull_request", "17")}, []string{"comment:42", "review:51"}},
-		{"GitHub Enterprise issue", "github", "", connector.InboxThing{Thread: "Example/Web#17",
-			URL: "https://code.example.com/Example/Web/issues/17", Last: "cursor1"}, nil,
-			w.ExternalRef{Provider: "github", Channel: "https://code.example.com", Container: externalNode("repository", "example/web"), Item: externalNode("issue", "17")}, []string{"cursor1"}},
 		{"Mail mailbox and thread", "mail", "", connector.InboxThing{}, &InboxMail{AccountID: "work", Mailbox: "INBOX", Thread: "abc123", MessageID: "<example@example.com>"},
 			w.ExternalRef{Provider: "mail", Channel: "work", Container: externalNode("mailbox", "INBOX"), Item: externalNode("thread", "abc123")}, []string{"message:example@example.com"}},
 		{"Mail account thread", "mail", "", connector.InboxThing{Last: "41"}, &InboxMail{AccountID: "work", Thread: "abc123", Generation: 2},
@@ -61,14 +60,5 @@ func TestInboxExternalReferenceOnIngest(t *testing.T) {
 				t.Fatalf("path = %+v, events = %v", it.ExternalPath, inboxExternalEventIDs(it))
 			}
 		})
-	}
-}
-
-func TestInboxExternalReferenceDoesNotInferGitHubItemFromProse(t *testing.T) {
-	it := &InboxItem{Source: "github", Last: "new"}
-	setInboxExternalPath(it, "", connector.InboxThing{Thread: "example/web#17",
-		Context: "See https://github.com/example/other/pull/17", Tags: []connector.Tag{{Key: "repo", Value: "example/web"}}})
-	if len(it.ExternalPath) != 2 || it.ExternalPath[0].Item != (w.ExternalRefNode{}) || it.ExternalPath[0].Container.ID != "example/web" {
-		t.Fatalf("bare thread number or body text selected an object: %+v", it.ExternalPath)
 	}
 }

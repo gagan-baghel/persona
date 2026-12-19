@@ -29,12 +29,12 @@ func withShellLaunchers(t *testing.T, names ...string) {
 		list = append(list, proto.Launcher{Name: name})
 	}
 	launcherCache.Lock()
-	oldAt, oldList := launcherCache.at, launcherCache.list
-	launcherCache.at, launcherCache.list = time.Now(), list
+	oldAt, oldList, oldAgyEnvs := launcherCache.at, launcherCache.list, launcherCache.agyEnvs
+	launcherCache.at, launcherCache.list, launcherCache.agyEnvs = time.Now(), list, nil
 	launcherCache.Unlock()
 	t.Cleanup(func() {
 		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = oldAt, oldList
+		launcherCache.at, launcherCache.list, launcherCache.agyEnvs = oldAt, oldList, oldAgyEnvs
 		launcherCache.Unlock()
 	})
 }
@@ -55,6 +55,7 @@ func newShellTab(f *fakeHerdr, shell string) {
 // seconds, not claudeStartWait later, with launcher_missing naming the shell, the line and where the launchers are
 // listed, and closes the tab it made. Nothing is named or reported to herdr.
 func TestHerdrStartWhoseLauncherTheTabLacksFailsAtOnce(t *testing.T) {
+	knownProbes(t, "cc_gone", "cc_work")
 	withPaneShell(t, "/bin/bash")
 	withShellLaunchers(t, "cc_gone", "cc_work")
 	n, f, home := herdrNode(t)
@@ -91,6 +92,7 @@ func TestHerdrStartWhoseLauncherTheTabLacksFailsAtOnce(t *testing.T) {
 // A launcher the login shell does not list either (removed from the rc file, a stale name from an old picker): the
 // start still ends at once, as plain launcher_missing, not as the terminal's.
 func TestHerdrStartOfAnUnlistedLauncherIsPlainMissing(t *testing.T) {
+	knownProbes(t, "cc_gone", "cc_work")
 	withPaneShell(t, "/bin/bash")
 	withShellLaunchers(t, "cc_work")
 	n, f, home := herdrNode(t)
@@ -110,6 +112,7 @@ func TestHerdrStartOfAnUnlistedLauncherIsPlainMissing(t *testing.T) {
 
 // A launcher that runs but whose claude the tab's PATH lacks: claude_missing once the shell is back in front.
 func TestHerdrStartWhoseClaudeTheTabLacksFailsAtOnce(t *testing.T) {
+	knownProbes(t, "cc_gone", "cc_work")
 	withPaneShell(t, "/bin/zsh")
 	withShellLaunchers(t, "cc_gone", "cc_work")
 	n, f, home := herdrNode(t)
@@ -130,6 +133,7 @@ func TestHerdrStartWhoseClaudeTheTabLacksFailsAtOnce(t *testing.T) {
 // What the shell prints of something else after the command (rc or prompt noise) does not end the start: claude may
 // still come. A start that then times out says what the shell printed instead of guessing at a busy machine.
 func TestHerdrStartTimeoutNamesTheShellsLine(t *testing.T) {
+	knownProbes(t, "cc_gone", "cc_work")
 	withPaneShell(t, "/bin/bash")
 	withShellLaunchers(t, "cc_gone", "cc_work")
 	n, f, home := herdrNode(t)
@@ -146,6 +150,7 @@ func TestHerdrStartTimeoutNamesTheShellsLine(t *testing.T) {
 // Started in the background (the app's "New Agent"), the failed session is listed with the refusal's code and details,
 // for the hub to word and the app to offer its remedy; a message waiting for it gets the same code.
 func TestAsyncStartKeepsTheRefusalsCode(t *testing.T) {
+	knownProbes(t, "cc_gone", "cc_work")
 	withPaneShell(t, "/bin/bash")
 	withShellLaunchers(t, "cc_gone", "cc_work")
 	n, f, home := herdrNode(t)

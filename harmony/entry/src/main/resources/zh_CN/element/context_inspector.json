@@ -1,0 +1,132 @@
+{
+  "string": [
+    {
+      "name": "ci_open",
+      "value": "查看上下文明细"
+    },
+    {
+      "name": "ci_title",
+      "value": "上下文用量"
+    },
+    {
+      "name": "ci_preview",
+      "value": "来源预览"
+    },
+    {
+      "name": "ci_rules",
+      "value": "系统与规则"
+    },
+    {
+      "name": "ci_tools",
+      "value": "工具与 MCP"
+    },
+    {
+      "name": "ci_context",
+      "value": "Persona 上下文"
+    },
+    {
+      "name": "ci_turns",
+      "value": "消息与结果"
+    },
+    {
+      "name": "ci_unknown",
+      "value": "未知"
+    },
+    {
+      "name": "ci_tokens",
+      "value": "{n} 个词元"
+    },
+    {
+      "name": "ci_estimate",
+      "value": "估算用量"
+    },
+    {
+      "name": "ci_free",
+      "value": "剩余 {n} 个词元"
+    },
+    {
+      "name": "ci_threshold",
+      "value": "达到 {n} 时自动压缩"
+    },
+    {
+      "name": "ci_reported",
+      "value": "估算结合了已报告的用量和已加载的消息。部分早期消息可能已经压缩。"
+    },
+    {
+      "name": "ci_loaded",
+      "value": "根据已加载的消息和结果长度估算，实际用量可能不同。"
+    },
+    {
+      "name": "ci_partial",
+      "value": "部分来源或用量暂不可用。"
+    },
+    {
+      "name": "ci_largest",
+      "value": "占用最多的已加载内容"
+    },
+    {
+      "name": "ci_source_system",
+      "value": "系统消息"
+    },
+    {
+      "name": "ci_source_tools",
+      "value": "本对话中出现的工具"
+    },
+    {
+      "name": "ci_source_runtime",
+      "value": "未提供明细"
+    },
+    {
+      "name": "ci_source_context",
+      "value": "附加上下文"
+    },
+    {
+      "name": "ci_source_recovery",
+      "value": "恢复的上下文"
+    },
+    {
+      "name": "ci_source_user",
+      "value": "你的消息"
+    },
+    {
+      "name": "ci_source_assistant",
+      "value": "回复"
+    },
+    {
+      "name": "ci_source_tool",
+      "value": "工具调用或结果"
+    },
+    {
+      "name": "ci_source_other",
+      "value": "其他内容"
+    },
+    {
+      "name": "ci_overflow",
+      "value": "只列出前 80 项。"
+    },
+    {
+      "name": "ci_no_payload",
+      "value": "没有可预览的内容。"
+    },
+    {
+      "name": "ci_empty",
+      "value": "尚未加载此类内容。"
+    },
+    {
+      "name": "ci_observed",
+      "value": "仅列出已加载调用中出现的工具名称，不含工具定义。"
+    },
+    {
+      "name": "ci_truncated",
+      "value": "预览已截短。"
+    },
+    {
+      "name": "ci_jump",
+      "value": "在对话中查看"
+    },
+    {
+      "name": "ci_missing",
+      "value": "没有可定位的消息。"
+    }
+  ]
+}

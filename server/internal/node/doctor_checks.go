@@ -53,6 +53,8 @@ func checkRuntimeSocket(ctx context.Context, path string) DoctorCheck {
 	return checkRuntimeSocketIn(ctx, path, i18n.Default)
 }
 
+// This probe checks the endpoint. Instance readiness comes from a runtime.hello
+// accepted into the RuntimeHost registry.
 func checkRuntimeSocketIn(ctx context.Context, path string, lang i18n.Lang) DoctorCheck {
 	c := DoctorCheck{Name: "runtime.sock"}
 	if _, err := os.Stat(path); err != nil {
@@ -71,13 +73,13 @@ func checkRuntimeSocketIn(ctx context.Context, path string, lang i18n.Lang) Doct
 		return c
 	}
 	conn.Close()
-	c.Status, c.Detail = DoctorOK, i18n.T(lang, "node-doctor.runtime_socket_ok")
+	c.Status, c.Detail = DoctorOK, i18n.T(lang, "node-doctor.runtime_socket_reachable")
 	return c
 }
 
 // ClaudeVersionUnanswered is the claude-version check's state when no version was read but the shell did find claude
 // (it ran out of time, or printed none): the assistant's readiness then says unknown, not claude_missing. The hub
-// matches the literal (assistant/readiness.go); "" is every other outcome, as with nodes from before it.
+// matches the literal (assistant/readiness/readiness.go); "" is every other outcome, as with nodes from before it.
 const ClaudeVersionUnanswered = "unanswered"
 
 // claudeProbe is ClaudeProbe, or ClaudeVersion read as it always was: no version is no claude.

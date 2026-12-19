@@ -60,9 +60,13 @@ func (m *Machine) recordModeSet(actor *devicewire.Actor, sid, from, to string, o
 		return
 	}
 	var answer struct {
-		Applied string `json:"applied"`
+		Applied        string `json:"applied"`
+		PermissionMode string `json:"permission_mode"`
 	}
 	_ = json.Unmarshal(out, &answer)
+	if effective := strings.TrimSpace(answer.PermissionMode); effective != "" {
+		to = effective
+	}
 	applied := ""
 	if answer.Applied == db.ModeAppliedNow || answer.Applied == db.ModeAppliedRestart || answer.Applied == db.ModeAppliedResume {
 		applied = answer.Applied
@@ -108,6 +112,58 @@ func (m *Machine) onModeRestart(params json.RawMessage) {
 	if err := st.AddSessionModeChange(ctx, db.SessionModeChange{MachineID: m.cfg.ID, SessionID: e.SessionID, Kind: kind,
 		To: e.Mode, Reason: clip(e.Reason, 300)}); err != nil {
 		m.d.logf("machine %s: session %s: restart outcome not recorded: %v", m.cfg.ID, e.SessionID, err)
+	}
+}
+
+// onModeObserved keeps a runtime's observed effective mode when it differs from the requested mode. The node sends
+// this only after an observed-mode transition; the latest row check also keeps a reconnect or a repeated report from
+// appending the same observation again. There is no actor: nobody picked this mode through the hub.
+func (m *Machine) onModeObserved(params json.RawMessage) {
+	st, ok := m.d.opts.Store.(modeChangeStore)
+	if !ok {
+		return
+	}
+	var e proto.ModeObservedEvent
+	if json.Unmarshal(params, &e) != nil || e.SessionID == "" {
+		return
+	}
+	e.To = strings.TrimSpace(e.To)
+	e.Requested = strings.TrimSpace(e.Requested)
+	e.From = strings.TrimSpace(e.From)
+	sid := e.SessionID.String()
+	if proto.PermissionModeSetOf(e.To) == 0 || proto.PermissionModeSetOf(e.Requested) == 0 || e.To == e.Requested {
+		return
+	}
+	if proto.PermissionModeSetOf(e.From) == 0 {
+		e.From = e.Requested
+	}
+	if e.From == e.To {
+		return
+	}
+	reason := strings.TrimSpace(e.Reason)
+	if reason == "" {
+		reason = proto.ModeObservedReasonDrift
+	}
+	reason = clip(reason, 300)
+
+	ctx, cancel := m.storeCtx()
+	defer cancel()
+	if rows, err := st.SessionModeChanges(ctx, m.cfg.ID, sid, modeChangesShown); err == nil {
+		for i := len(rows) - 1; i >= 0; i-- {
+			last := rows[i]
+			if last.Kind != db.ModeChangeRuntimeObserved {
+				continue
+			}
+			if last.From == e.From && last.To == e.To && last.Reason == reason {
+				return
+			}
+			break // the newest observed transition differs: this is a new one
+		}
+	}
+	c := db.SessionModeChange{MachineID: m.cfg.ID, SessionID: sid, Kind: db.ModeChangeRuntimeObserved,
+		From: e.From, To: e.To, Reason: reason}
+	if err := st.AddSessionModeChange(ctx, c); err != nil {
+		m.d.logf("machine %s: session %s: observed mode change not recorded: %v", m.cfg.ID, sid, err)
 	}
 }
 

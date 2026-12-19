@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Switch all models (docs/assistant/model-config.md "Switch all models"). -->
+<resources>
+    <string name="settings_switch_all_open">すべてのモデルを切り替え…</string>
+    <string name="settings_switch_all_hint">すべての既定を別のモデルの提供元へ一度に移します。</string>
+    <string name="settings_switch_all_title">すべてのモデルを切り替え</string>
+    <string name="settings_switch_all_intro">変更するのは既定だけです。下で選ばない限り、会話は今のモデルのままです。先にプレビューし、10 分以内なら元に戻せます。</string>
+    <string name="settings_switch_all_group_launcher">あなたのコンピューター上の Agent</string>
+    <string name="settings_switch_all_group_managed">Persona が管理</string>
+    <string name="settings_switch_all_group_api">API 接続</string>
+    <string name="settings_switch_all_health_limited">制限あり</string>
+    <string name="settings_switch_all_health_down">利用不可</string>
+    <string name="settings_switch_all_health_unknown">状態不明</string>
+    <string name="settings_switch_all_model">モデル</string>
+    <string name="settings_switch_all_source_default">提供元の既定モデル</string>
+    <string name="settings_switch_all_effort">思考レベル</string>
+    <string name="settings_switch_all_keep_effort">それぞれのレベルを保つ</string>
+    <string name="settings_switch_all_options">ほかに</string>
+    <string name="settings_switch_all_include_background">バックグラウンド処理モデルも切り替える</string>
+    <string name="settings_switch_all_include_background_hint">既定ではオフです。バックグラウンド処理は呼び出し頻度が高く、ログイン式のサブスクリプションランチャーへ切り替えるとレート制限やリスク制御にかかりやすいためです。</string>
+    <string name="settings_switch_all_legacy_background_warning">この旧バージョンではバックグラウンド処理モデルを維持できません。適用すると、これらのモデルも切り替わります。</string>
+    <string name="settings_switch_all_legacy_background_confirm">内容を理解したうえで、バックグラウンド処理モデルも切り替えます。</string>
+    <string name="settings_switch_all_background_kept_badge">既定で維持</string>
+    <string name="settings_switch_all_include_overrides">独自のモデルを指定した用途も切り替える</string>
+    <string name="settings_switch_all_include_tiers">使用中のプロファイルの Agent プリセットも切り替える</string>
+    <string name="settings_switch_all_replace_balanced_tiers">バランスプールも置き換える</string>
+    <string name="settings_switch_all_replace_balanced_tiers_hint">既定ではオフで、既存のバランスプールを維持します。オンにすると選んだ単一モデルに置き換えます（元に戻せます）。</string>
+    <string name="settings_switch_all_replace_balanced_preview">バランスプールを置き換え中：使用中のプロファイルのバランスプールプリセットも単一モデルに置き換わります（10 分以内なら元に戻せます）。</string>
+    <string name="settings_switch_all_clear_routines">独自のモデルを持つ定期タスクを既定に従わせる</string>
+    <string name="settings_switch_all_follow">今のすべての会話を既定に従わせる</string>
+    <string name="settings_switch_all_follow_hint">既定ではオフです。元に戻しても会話のモデルは戻りません。</string>
+    <string name="settings_switch_all_preview">プレビュー</string>
+    <string name="settings_switch_all_apply">適用（%1$d）</string>
+    <string name="settings_switch_all_apply_idle">適用</string>
+    <string name="settings_switch_all_routine_follows">既定に従う · %1$s</string>
+    <string name="settings_switch_all_nothing">変更はありません。すべてすでにこのモデルです。</string>
+    <string name="settings_switch_all_undo">元に戻す</string>
+    <string name="settings_switch_all_undone">切り替えを元に戻しました。</string>
+    <string name="settings_switch_all_conflict">読み込んだ後でモデルが変わりました。最新の状態にしたので、もう一度プレビューしてください。</string>
+    <string name="settings_switch_all_undo_expired">この切り替えを元に戻せる 10 分が過ぎました。</string>
+    <string name="settings_switch_all_undo_conflict">切り替えの後でモデルが変わったため、そのままでは元に戻せません。このページで変更してください。</string>
+    <plurals name="settings_switch_all_done">
+        <item quantity="other">%1$d 件を切り替えました。</item>
+    </plurals>
+    <plurals name="settings_switch_all_changes">
+        <item quantity="other">%1$d 件を変更</item>
+    </plurals>
+    <plurals name="settings_switch_all_conversations">
+        <item quantity="other">%1$d 件の会話が既定に従います</item>
+    </plurals>
+    <plurals name="settings_switch_all_background_skipped">
+        <item quantity="other">バックグラウンド処理を既定で維持（%1$d）</item>
+    </plurals>
+    <plurals name="settings_switch_all_skipped">
+        <item quantity="other">%1$d 件はそのまま</item>
+    </plurals>
+    <string name="settings_switch_all_directions_title">ディレクションリードのモデル固定</string>
+    <string name="settings_switch_all_directions_desc">固定すると、リードの会話と起動する Agent がこのモデルを使い、一括切り替えではスキップされます。</string>
+    <string name="settings_switch_all_directions_empty">ディレクションリードはまだありません。</string>
+    <string name="settings_switch_all_direction_follows">グローバル標準に従う</string>
+    <string name="settings_switch_all_direction_pin">固定</string>
+    <string name="settings_switch_all_direction_edit">編集</string>
+    <string name="settings_switch_all_direction_unpin">グローバル標準に戻す</string>
+    <string name="settings_switch_all_direction_save">保存</string>
+    <string name="settings_switch_all_direction_cancel">キャンセル</string>
+    <string name="settings_switch_all_direction_source">固定先のソース</string>
+    <string name="settings_switch_all_direction_launchers_only">ディレクションに固定できるのは Agent ランチャーだけです。</string>
+    <string name="settings_switch_all_direction_pin_saved">「%1$s」を %2$s に固定しました</string>
+    <string name="settings_switch_all_direction_pin_cleared">「%1$s」をグローバル標準に戻しました</string>
+    <string name="settings_switch_all_pinned_badge">固定・スキップ</string>
+    <plurals name="settings_switch_all_pinned_directions">
+        <item quantity="other">固定したディレクション %1$d 件</item>
+    </plurals>
+    <plurals name="settings_switch_all_pinned_conversations">
+        <item quantity="other">固定した会話 %1$d 件</item>
+    </plurals>
+    <string name="settings_switch_all_will_skip_both">固定したディレクション %1$d 件と会話 %2$d 件をスキップします</string>
+    <plurals name="settings_switch_all_will_skip_directions">
+        <item quantity="other">固定したディレクション %1$d 件をスキップします</item>
+    </plurals>
+    <plurals name="settings_switch_all_will_skip_conversations">
+        <item quantity="other">固定した会話 %1$d 件をスキップします</item>
+    </plurals>
+    <plurals name="settings_switch_all_pinned_skipped">
+        <item quantity="other">固定のためスキップ（%1$d）</item>
+    </plurals>
+    <string name="settings_switch_all_quota_left">残り %1$d%%</string>
+    <string name="settings_switch_all_role_main">メインの会話</string>
+    <string name="settings_switch_all_role_supervisor">監督</string>
+    <string name="settings_switch_all_picked_at">%1$sにモデルを設定</string>
+    <string name="settings_switch_all_launcher_change">次のターンでランチャーを変更</string>
+    <string name="settings_switch_all_other_engine">次のメッセージで引き継ぎ</string>
+    <string name="settings_switch_all_across_title">既定が別の種類の Agent に変わっても従う</string>
+    <string name="settings_switch_all_across_hint">既定が別の種類の Agent（Claude Code から Codex など）に変わったとき、メインの会話と既定に従う監督は次のメッセージで引き継がれます。オフのときは元の Agent のままです。</string>
+    <string name="settings_switch_all_across_needs_segments">会話のセグメントが必要ですが、このサーバーではオフになっています。オンにするまで会話は元の Agent のままです。</string>
+    <string name="settings_switch_all_across_save_failed">保存できませんでした：%1$s</string>
+    <string name="settings_switch_all_mode_single">単一ソース</string>
+    <string name="settings_switch_all_mode_balanced">バランス使用</string>
+    <string name="settings_switch_all_balanced_intro">2〜3 個のソース（Agent ランチャーまたはマネージドを 2 個以上）を選び、残量に応じて分散するバランスプールを作ります。有効なプロファイルがない場合は自動作成し、元に戻すと削除します。</string>
+    <string name="settings_switch_all_balanced_min_hint">ランチャーまたはマネージドを 2 個以上含め、合計 2〜3 個選んでください。</string>
+    <string name="settings_switch_all_balanced_tiers_included">バランス使用では自動的に含まれます。</string>
+    <string name="settings_switch_all_balanced_pool_badge">バランスプール</string>
+    <string name="settings_switch_all_will_create_profile">プロファイル「%1$s」を自動作成して有効にします（元に戻すと削除）。</string>
+    <string name="settings_switch_all_pick_source_app">会話で選択</string>
+    <string name="settings_switch_all_pick_source_start">開始時に選択</string>
+    <string name="settings_switch_all_pick_source_tier">ティアで開始</string>
+    <string name="settings_switch_all_pick_source_switch">会話の切り替えで設定</string>
+    <string name="settings_switch_all_pick_source_chat">チャットコマンドで設定</string>
+    <string name="settings_switch_all_pick_source_last_good">最後に動いた設定に戻した</string>
+</resources>

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -19,6 +20,8 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/clientop"
+	"github.com/nwverse/persona/server/internal/hub/hubttft"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -94,54 +97,17 @@ func withoutControls(s string) string {
 	}, s)
 }
 
-// switchSendWait is how long the hub waits for a message carrying out a launcher switch: the node's checks before the
-// quit take at most a minute and the rest at most five (node/launcher_switch.go switchProbeWait, switchBudget); a
-// switch to the other engine also builds its handoff before the quit and takes five and a half minutes after it
-// (node/engine_switch.go engineSwitchBudget, #5054).
-const switchSendWait = 8 * time.Minute
-
-// sendWait is how long the hub waits for the node to take message p to session s (as listed; zero when not): 90
-// seconds; 5 minutes for one that is starting or not running (a resume, node's claudeStartWait, #1396); switchSendWait
-// for the user's message that carries out a switch to another launcher (apply_switch): it quits the agent and starts
-// it again, and brings it back on its own launcher when that fails. Decided by the request, not the cached row, which
-// may not show a switch picked a moment ago. A live terminal Claude send may resume on an updated provider too.
-func sendWait(p map[string]any, s proto.Session) time.Duration {
-	if apply, _ := p["apply_switch"].(bool); apply {
-		return switchSendWait
-	}
-	if s.Starting || s.Status == proto.StatusOffline {
-		return 5 * time.Minute
-	}
-	if s.CanRefreshTerminalLauncher() {
-		return proto.LauncherRefreshSendWait
-	}
-	return 90 * time.Second
-}
-
-type sendTimingKey struct{}
-
-type sendTiming struct {
-	hub   *Hub
-	id    string
-	start time.Time
-}
-
-func (s *sendTiming) mark(phase string, ok bool) {
-	if s != nil && s.hub.logger != nil {
-		s.hub.logf("send_timing trace=%s phase=%s elapsed_ms=%d ok=%t", s.id, phase, time.Since(s.start).Milliseconds(), ok)
-	}
-}
-
-func sendTimingOf(ctx context.Context) *sendTiming {
-	s, _ := ctx.Value(sendTimingKey{}).(*sendTiming)
-	return s
-}
-
 func (h *Hub) sendMessage(w http.ResponseWriter, r *http.Request, m *Machine) {
 	started := time.Now()
 	p, ok := optionalObject(w, r, proto.MessageBodyLimit)
 	if !ok {
 		return
+	}
+	if raw, present := p["steer"]; present {
+		if _, ok := raw.(bool); !ok {
+			writeErrCode(w, http.StatusBadRequest, "invalid_steer", i18n.Err("hub-send.invalid_steer"))
+			return
+		}
 	}
 	if id, _ := p["client_msg_id"].(string); strings.HasPrefix(id, assistantwire.FirstMessageIDPrefix) || strings.HasPrefix(id, proto.A2ADeliveryPrefix) || strings.HasPrefix(id, proto.SegmentOnceIDPrefix) {
 		// Reserve first-message and internal relay IDs for server delivery.
@@ -149,6 +115,21 @@ func (h *Hub) sendMessage(w http.ResponseWriter, r *http.Request, m *Machine) {
 		return
 	}
 	sid := r.PathValue("sid")
+	strict := annotationSend(r)
+	if strict {
+		text, _ := p["text"].(string)
+		if strings.TrimSpace(text) == "" {
+			writeErr(w, http.StatusBadRequest, errors.New("text is required"))
+			return
+		}
+		// This route takes content only, not client-directed send controls.
+		for key := range p {
+			if key != "text" && key != "images" && key != "client_msg_id" {
+				writeErr(w, http.StatusBadRequest, errors.New("unsupported annotation message field"))
+				return
+			}
+		}
+	}
 	// The pictures this message carries, never those before it in the conversation (#12973).
 	if images, _ := p["images"].([]any); len(images) > 0 {
 		if row, _ := m.session(sid); apierr.ImagesOverLimit(w, proto.HubImageLimits.For(row.Agent), len(images)) {
@@ -185,6 +166,19 @@ func (h *Hub) sendMessage(w http.ResponseWriter, r *http.Request, m *Machine) {
 			scopedPermissionDenied(w, extwire.ScopeAgentsPermissionMode)
 			return
 		}
+	} else if caller.Role == roleExtension {
+		if rawMode, hasMode := p["permission_mode"]; hasMode {
+			if rawMode == nil {
+				delete(p, "permission_mode")
+			} else if mode, ok := rawMode.(string); !ok || mode != "" {
+				if why := h.extensionModeRefused(caller, m.cfg.ID, sid, map[string]any{"permission_mode": rawMode}); why != "" {
+					h.refuseExtensionMode(w, r, caller, m.cfg.ID, sid, mode, why)
+					return
+				}
+			} else {
+				delete(p, "permission_mode")
+			}
+		}
 	}
 	if todoID, _ := p["todo_id"].(string); todoID != "" && principalOf(r.Context()).Role != roleFull {
 		writeErr(w, http.StatusForbidden, errors.New("read-only role cannot modify todos"))
@@ -210,16 +204,23 @@ func (h *Hub) sendMessage(w http.ResponseWriter, r *http.Request, m *Machine) {
 		p = said
 	}
 	id, _ := p["client_msg_id"].(string)
-	timing := &sendTiming{hub: h, id: proto.SendTraceID(id), start: started}
-	r = r.WithContext(context.WithValue(r.Context(), sendTimingKey{}, timing))
-	timing.mark("hub_received", true)
+	timing, r := hubttft.Begin(r, h.logger, proto.SendTraceID(id), started) // a client operation's goes on (clientops.go)
+	timing.Mark("hub_received", true)
 	if id == "" {
 		h.sendMessageOnce(w, r, m, p)
 		return
 	}
 	// Join before manager preparation, not just terminal delivery. A duplicate must
 	// neither prepare another turn nor reset an already executing turn's state.
-	f, first := h.sends.join(id)
+	// The annotation entry already single-flights through its target-bound client
+	// operation. Never borrow a plain send's result as proof of annotation delivery.
+	var f *sendFlight
+	first := true
+	if strict {
+		f = &sendFlight{done: make(chan struct{})}
+	} else {
+		f, first = h.sends.join(id)
+	}
 	if !first {
 		select {
 		case <-f.done:
@@ -232,17 +233,22 @@ func (h *Hub) sendMessage(w http.ResponseWriter, r *http.Request, m *Machine) {
 	}
 	h.toSubscribers(m.cfg.ID, sid, proto.MessageSendState{Type: proto.MessageSendStateEventType, MachineID: wireids.MachineID(m.cfg.ID),
 		SessionID: wireids.SessionID(sid), ClientMsgID: wireids.ClientMsgID(id), State: proto.MessageSendProcessing, At: time.Now().UTC()})
+	timing.Mark("processing_sent", true) // the feedback latency ends here (telemetry's persona.message.feedback)
 	// Receipt is not durable delivery. Keep the original flight alive even when
 	// the HTTP caller disconnects during manager preparation.
 	row, _ := m.session(sid)
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), sendWait(p, row))
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), clientop.SendWait(p, row))
 	defer cancel()
 	rec := &bufferedResponse{header: http.Header{}, lang: h.requestLang(r)}
 	h.sendMessageOnce(rec, r.WithContext(ctx), m, p)
 	f.status, f.body = rec.status, rec.body.Bytes()
-	state := h.messageSendState(m.cfg.ID, sid, id, f.status, f.body)
+	var state proto.MessageSendStatus
+	var forget bool
+	state, f.body, forget = clientop.ConvergeSendResult(f.status, f.body)
+	h.toSubscribers(m.cfg.ID, sid, proto.MessageSendState{Type: proto.MessageSendStateEventType, MachineID: wireids.MachineID(m.cfg.ID),
+		SessionID: wireids.SessionID(sid), ClientMsgID: wireids.ClientMsgID(id), State: state, At: time.Now().UTC()})
 	close(f.done)
-	if state == proto.MessageSendFailed {
+	if !strict && forget {
 		h.sends.forget(id, f) // preparation or delivery typed nothing: retry remains safe
 	}
 	for key, values := range rec.header {
@@ -251,29 +257,45 @@ func (h *Hub) sendMessage(w http.ResponseWriter, r *http.Request, m *Machine) {
 	writeRaw(w, f.status, f.body)
 }
 
-// messageSendState only reports the transport outcome; session state belongs to
-// the manager and node, and may already describe another running turn.
-func (h *Hub) messageSendState(mid, sid, id string, status int, body []byte) proto.MessageSendStatus {
-	state := proto.MessageSendFailed
-	var out struct {
-		Delivered string `json:"delivered"`
+var reservedSendFields = []string{
+	"creation_id",
+	"incarnation",
+	"caller",
+	"submission",
+	"share_authority",
+	"skill_owner",
+	"owner_subject",
+	"owner_approval_handled",
+	"launcher_note",
+	"todo_creation_id",
+	"share_mode",
+	"share_delegation",
+	"relay_from", // who wrote a relayed message, which only a manager names (node/claudepeer.go peerVoice, #25790)
+	"relay_from_machine", "relay_from_runtime",
+	"relay_from_session", // the conversation a held message's card tells when the owner declines it (#25941)
+}
+
+// stripReservedSendFields removes internal hub/manager/share metadata fields case-insensitively so
+// neither HTTP callers nor direct internal callers can spoof them into downstream Go struct unmarshals.
+func stripReservedSendFields(p map[string]any) {
+	for k := range p {
+		for _, reserved := range reservedSendFields {
+			if strings.EqualFold(k, reserved) {
+				delete(p, k)
+				break
+			}
+		}
 	}
-	_ = json.Unmarshal(body, &out)
-	if status == http.StatusOK {
-		state = proto.MessageSendDelivered
-	} else if status == http.StatusAccepted && out.Delivered == sendLater {
-		state = proto.MessageSendKept
-	} else if out.Delivered == sendUnknown {
-		state = proto.MessageSendUnknown
-	}
-	h.toSubscribers(mid, sid, proto.MessageSendState{Type: proto.MessageSendStateEventType, MachineID: wireids.MachineID(mid),
-		SessionID: wireids.SessionID(sid), ClientMsgID: wireids.ClientMsgID(id), State: state, At: time.Now().UTC()})
-	return state
 }
 
 func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine, p map[string]any) {
 	sid := r.PathValue("sid")
 	terminal := terminalAgentSend(r.Context())
+	strict := annotationSend(r)
+	if strict && !h.annotationTarget(m, sid) {
+		refuseAnnotationTarget(w)
+		return
+	}
 	var s proto.Session
 	var known bool
 	if terminal {
@@ -294,13 +316,14 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 	}
 	text, isText := p["text"].(string)
 	clientMsgID, _ := p["client_msg_id"].(string)
+	if !terminal && !strict && channel.FromClientMsgID(clientMsgID, []string{"voice"}) == "voice" {
+		r = h.withVerifiedVoiceOrigin(r)
+	}
 	if isText && strings.TrimSpace(text) != "" || p["images"] != nil {
 		r = h.captureHumanSubmission(r, text)
 	}
 	indirect := viaMarked(p["via"]) // Siri or the share sheet: delivered, but not the owner's own input for project review
-	for _, reserved := range []string{"creation_id", "incarnation", "caller", "submission", "share_authority", "skill_owner"} {
-		delete(p, reserved)
-	}
+	stripReservedSendFields(p)
 	var start freshStart
 	fresh := false
 	if isText && strings.TrimSpace(text) != "" && !answerOnly(r) {
@@ -345,21 +368,28 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 	}
 	if spokeKnown && (!terminal && m.isAssistant(spokeSession) || isText && strings.TrimSpace(text) != "") {
 		// The manager also observes owner messages to Agents before delivery, so a task's decision default can pause.
+		person := personSent(r.Context())
 		spoke := assistantwire.UserSpokeParams{
 			SessionRef: assistantwire.SessionRef{MachineID: m.cfg.ID, SessionID: sid},
 			At:         time.Now().UTC(),
+			Sender:     assistantwire.UserSpokeSenderOther,
+		}
+		if person && !terminal {
+			spoke.Sender = assistantwire.UserSpokeSenderPerson
 		}
 		// A person's own app supplies the text for every conversation, including a supervisor / direction
 		// conversation: its needs_user decision cards are answered there too, and this event reaches the manager
 		// before the message is persisted, so the text cannot be recovered from transcript history at this point.
 		// The text carries the send's client_msg_id, the same id its session.assistant_sent names: a choice that
 		// must not settle before delivery waits for it (#13041).
-		if isText && personSent(r.Context()) {
+		if isText && person {
 			spoke.Text = text
 			spoke.ClientMsgID = wireids.ClientMsgID(clientMsgID)
-			// Owner provenance (#15641) marks owner input to an Agent only, never the assistant's own conversations.
+			// Provenance (#15641) marks a send to an Agent only, never the assistant's own conversations, and says
+			// which route it came through: any full device opens the Agent-message route, so a send through it is not
+			// the owner's own input (#22055).
 			if terminal {
-				spoke.Source = assistantwire.OwnerInputTerminal
+				spoke.Source = assistantwire.InputAgentMessage
 			} else if !m.isAssistant(spokeSession) {
 				spoke.Source = assistantwire.OwnerInputApp
 			}
@@ -373,16 +403,54 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 	assistantConv := false
 	var asSent map[string]any // the app's message as it came, kept when it cannot go in (keepUndelivered)
 	note := ""                // the main chat runs on another launcher than configured (#4659): told in a delivered send's answer
+	shareTurnDelivered := false
 	if !terminal && (h.isMainOn(m.cfg.ID, sid) || known && (s.Assistant || m.isAssistant(s))) {
 		assistantConv = true
 		// One of the assistant's conversations: it says what the message runs on (and, the first one to a new main
 		// conversation started empty, what the old one left before it).
 		asked, _ := p["model"].(string)
+		// An explicit Queue choice overrides the saved preference for this
+		// message. The manager still decides whether the owner preempts a background round.
+		if p["steer"] == false {
+			p["interject_background"] = false
+		}
 		asSent = keepableMessage(p)
+		sendCtx := r.Context()
+		if !h.isMember() && !strict && !answerOnly(r) && !indirect && personSent(sendCtx) && !legacyAppOwner(sendCtx) && clientMsgID != "" {
+			if caller := devicewire.CallerOf(sendCtx); caller.Kind == devicewire.CallerKindDevice &&
+				caller.OwnerSubject != "" && caller.CredentialID != "" && caller.BindingRevision >= 1 && caller.AdmissionID != "" {
+				if delStore := h.shareDelegationStore(); delStore != nil {
+					shareTurnTok := rand.Text() + rand.Text()
+					if putErr := delStore.PutShareDelegationTurn(sendCtx, shareTurnTok, db.ShareDelegationTurn{
+						ManagerID:           h.sessionOwner(m.cfg.ID, sid),
+						ConversationMachine: m.cfg.ID,
+						ConversationSession: sid,
+						ClientMsgID:         clientMsgID,
+						Issuer:              caller.Issuer,
+						CredentialID:        string(caller.CredentialID),
+						OwnerSubject:        caller.OwnerSubject,
+						BindingRevision:     caller.BindingRevision,
+						AdmissionID:         string(caller.AdmissionID),
+						MaxClaims:           shareDelegationMaxClaims,
+						ExpiresAt:           time.Now().UTC().Add(shareDelegationTurnTTL),
+					}); putErr == nil {
+						tokToRevoke := shareTurnTok
+						defer func() {
+							if !shareTurnDelivered {
+								revCtx, revCancel := context.WithTimeout(context.Background(), 5*time.Second)
+								defer revCancel()
+								_ = delStore.RevokeShareDelegationTurn(revCtx, tokToRevoke)
+							}
+						}()
+						sendCtx = withShareTurnToken(sendCtx, shareTurnTok)
+					}
+				}
+			}
+		}
 		var err error
-		if note, err = h.assistantSend(r.Context(), m, sid, p); err != nil {
+		if note, err = h.assistantSend(sendCtx, m, sid, p); err != nil {
 			// Older owner messages to it are kept undelivered: this one is kept behind them, never sent first.
-			if id, _ := asSent["client_msg_id"].(string); id != "" && rpcCodeOf(err) == assistantwire.CodeUndeliveredAhead {
+			if id, _ := asSent["client_msg_id"].(string); !strict && id != "" && rpcCodeOf(err) == assistantwire.CodeUndeliveredAhead {
 				if status, body, ok := h.keepUndelivered(r.Context(), m, sid, asSent, assistantwire.CodeUndeliveredAhead, ""); ok {
 					h.recordAcceptedProjectReviewInput(r.Context(), r, m.cfg.ID, sid, id, nil, indirect)
 					writeRaw(w, status, body)
@@ -406,6 +474,10 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 	} else if l, _ := p["launcher"].(string); l == "" && known && resumesWithoutLauncher(s) {
 		h.applyResumeLauncher(r.Context(), m, sid, p) // the manager's (agents_link.go)
 	}
+	if strict && (p["session_id"] != sid || p["client_msg_id"] != clientMsgID || !h.annotationTarget(m, sid)) {
+		refuseAnnotationTarget(w)
+		return
+	}
 	// The send carries on when the phone stops waiting (backgrounded, network gone): it may be typing already, and
 	// its outcome is what the retry gets. Resuming an offline session can take a while (shell + claude startup).
 	// One sent while the session still starts waits for claude to be ready (node/starting.go); one to a session that is
@@ -414,7 +486,13 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 	if !terminal {
 		row, _ = m.session(sid)
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), sendWait(p, row))
+	// The manager may already show a card that has not reached the node.
+	// Explicit Queue also overrides Codex Assistant's legacy mid-turn steer.
+	if row.BlocksSteer() {
+		p["steer"] = false
+		delete(p, "interject_background")
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), clientop.SendWait(p, row))
 	defer cancel()
 	id, _ := p["client_msg_id"].(string)
 	if ch := channel.FromClientMsgID(id, []string{"voice"}); ch != "" {
@@ -438,7 +516,7 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 		// for the Agent (NodeCall.Ordered: the manager refuses it, nothing typed, while they wait). From a client that
 		// draws a held message it may be held itself while the computer is away, answered held instead of offline
 		// (deliverOnce); one that does not would take 202 "later" for sent.
-		holds := h.requestWants(r, featureAgentMessageHold)
+		holds := !strict && h.requestWants(r, featureAgentMessageHold)
 		if terminal {
 			holds = requestDeclares(r, featureAgentMessageHold)
 		}
@@ -480,17 +558,29 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 	if h.store != nil {
 		var err error
 		if state, err = h.store.ClaimSend(ctx, id, m.cfg.ID, sid); err != nil {
-			if external {
+			h.logf("send %s: %v", id, err)
+			if external && !strict {
 				f.status, f.body = callErrBytes(l, &rpc.Error{Code: "codex_send_guard", Message: i18n.T(l, "hub-send.guard_no_record"), Data: json.RawMessage(`{"delivered":"none"}`)})
 				writeRaw(w, f.status, f.body)
 				return
 			}
-			h.logf("send %s: %v", id, err) // no record: the send still goes, without the guard
+			writeErrorBody(w, http.StatusServiceUnavailable, map[string]any{
+				"code":      "receipt_unavailable",
+				"error":     "The delivery receipt store is not available",
+				"delivered": "none",
+			})
+			return
 		}
 	}
 	switch state {
 	case sendDelivered:
-		f.status, f.body = http.StatusOK, withLauncherNote(http.StatusOK, []byte("{}\n"), note)
+		if strict {
+			// This record is keyed by message ID alone. Only withClientOp can replay a
+			// positive receipt bound to the same pairing, payload and exact target.
+			f.status, f.body = callErrBytes(l, unknownDelivery(l, "hub-send.lost_before"))
+		} else {
+			f.status, f.body = http.StatusOK, withLauncherNote(http.StatusOK, []byte("{}\n"), note)
+		}
 	case sendSending, sendUnknown: // an earlier hub or connection was sending it and never learned the outcome
 		f.status, f.body = callErrBytes(l, unknownDelivery(l, "hub-send.lost_before"))
 	case sendLater: // its manager keeps it and sends it by itself
@@ -498,25 +588,35 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 	default:
 		var outcome string
 		f.status, f.body, outcome = h.deliverOnce(ctx, m, p)
+		if strict && f.status == http.StatusOK {
+			if outcome == sendDelivered && annotationSendConfirmed(f.body, m.cfg.ID, sid) {
+				f.body, _ = json.Marshal(map[string]string{"delivered": "yes", "machine_id": m.cfg.ID, "session_id": sid})
+			} else {
+				outcome = sendUnknown // a deferred or ambiguous result cannot clear the browser draft
+				f.status, f.body = callErrBytes(l, unknownDelivery(l, "hub-send.lost_during"))
+			}
+		}
 		f.body = withLauncherNote(f.status, f.body, note)
 		if assistantConv {
 			h.conversationSent(m.cfg.ID, sid, id, f.status, f.body, outcome)
 		}
 		keepCode := errorCodeOf(f.body)
-		// A conversation at work whose task-follow-up role changed, or one that is compacting its context, refuses
-		// the message (nothing typed): it waits for the work or compaction to end instead of answering the owner
-		// "try again later" (assistantwire.CodeConversationBusy, assistantwire.CodeConversationCompacting).
-		busy := f.status == http.StatusConflict && (keepCode == assistantwire.CodeConversationBusy || keepCode == assistantwire.CodeConversationCompacting)
-		if assistantConv && (outcome == sendUnknown || f.status >= http.StatusInternalServerError || busy) && asSent != nil {
-			// Nothing was typed, or the connection ended before the outcome was known: the manager keeps the message,
-			// sends it again in the first case and only looks for it in the second (the owner decides when it is not
-			// found), and the app is told it is kept (#10194, #10503, #10669).
+		// The manager retries busy and compacting refusals once the conversation settles.
+		// A sign-in refusal waits for the owner's Retry. An uncertain send is only looked up.
+		keepConflict := clientop.KeepableConflictCode(f.status, keepCode)
+		if !strict && assistantConv && (outcome == sendUnknown || f.status >= http.StatusInternalServerError || keepConflict) && asSent != nil {
 			if outcome == sendUnknown {
 				keepCode = assistantwire.CodeDeliveryUnknown
 			}
-			if status, body, ok := h.keepUndelivered(context.WithoutCancel(ctx), m, sid, asSent, keepCode, apierr.Reason(f.body)); ok {
+			if status, body, ok := h.keepUndeliveredWithBody(context.WithoutCancel(ctx), m, sid, asSent, keepCode, apierr.Reason(f.body), f.body); ok {
 				f.status, f.body, outcome = status, body, sendLater
 			}
+		} else if f.status == http.StatusConflict && apierr.IsNodeBusyRefusal(keepCode) {
+			// A busy or compacting refusal goes back to the app as an error: say why it was not kept (#25317).
+			h.logf("send to %s/%s: %s refusal not kept (strict=%v assistant=%v message=%v)", m.cfg.ID, sid, keepCode, strict, assistantConv, asSent != nil)
+		}
+		if f.status == http.StatusOK && outcome == sendDelivered {
+			shareTurnDelivered = true
 		}
 		if h.store != nil {
 			commit := context.WithoutCancel(ctx)
@@ -568,20 +668,20 @@ func (h *Hub) linkSentTodo(ctx context.Context, m *Machine, todoID, sid string, 
 // (nothing typed: refused, offline, failed before typing).
 func (h *Hub) deliverOnce(ctx context.Context, m *Machine, p map[string]any) (int, []byte, string) {
 	var out json.RawMessage
-	sendTimingOf(ctx).mark("dispatch_started", true)
+	hubttft.TimingOf(ctx).Mark("dispatch_started", true)
 	sid, _ := p["session_id"].(string)
 	sentAt := time.Now()
 	if sid != "" {
 		// Arm before calling the node so fast streaming deltas emitted while session.send is still
 		// in flight are captured; definitive non-delivery or queued responses disarm below.
-		h.ttft.arm(m.cfg.ID, sid, sentAt)
+		h.ttft.Arm(m.cfg.ID, sid, sentAt)
 	}
 	err := m.call(ctx, "session.send", p, &out)
-	sendTimingOf(ctx).mark("node_returned", err == nil)
+	hubttft.TimingOf(ctx).Mark("node_returned", err == nil)
 	switch outcome := sendOutcome(err); {
 	case err == nil:
 		if sid != "" && sendReturnedQueued(out) {
-			h.ttft.disarm(m.cfg.ID, sid, sentAt)
+			h.ttft.Disarm(m.cfg.ID, sid, sentAt)
 		}
 		if len(out) == 0 {
 			out = json.RawMessage("{}")
@@ -589,7 +689,7 @@ func (h *Hub) deliverOnce(ctx context.Context, m *Machine, p map[string]any) (in
 		return http.StatusOK, append(out, '\n'), outcome
 	case rpcCodeOf(err) == devicewire.CodeHeld && holdOf(ctx) != nil:
 		if sid != "" {
-			h.ttft.disarm(m.cfg.ID, sid, sentAt)
+			h.ttft.Disarm(m.cfg.ID, sid, sentAt)
 		}
 		// The machine's manager holds it until the computer is back (withHold, #10661): nothing was typed, it goes by
 		// itself, and a retry of the id is answered as kept (sendLater). Only for a send that asked to be held: any other
@@ -602,7 +702,7 @@ func (h *Hub) deliverOnce(ctx context.Context, m *Machine, p map[string]any) (in
 		return status, body, outcome
 	default:
 		if sid != "" && outcome == "" {
-			h.ttft.disarm(m.cfg.ID, sid, sentAt)
+			h.ttft.Disarm(m.cfg.ID, sid, sentAt)
 			err = m.withSendDialog(ctx, sid, err)
 		}
 		if outcome == "" && errors.Is(err, errManagerOffline) {
@@ -721,7 +821,7 @@ func sendOutcome(err error) string {
 			Delivered string `json:"delivered"`
 		}
 		_ = json.Unmarshal(re.Data, &d)
-		if d.Delivered == sendUnknown {
+		if d.Delivered == sendUnknown || re.Code == devicewire.CodeDeadline && d.Delivered != "none" {
 			return sendUnknown
 		}
 		return ""
@@ -801,20 +901,35 @@ func keepableMessage(p map[string]any) map[string]any {
 // {"delivered":"later","undelivered":{…}}. False when the manager did not keep it (away, an older one, refused): the
 // app then gets the failure as before.
 func (h *Hub) keepUndelivered(ctx context.Context, m *Machine, sid string, msg map[string]any, code, why string) (int, []byte, bool) {
+	return h.keepUndeliveredWithBody(ctx, m, sid, msg, code, why, nil)
+}
+
+func (h *Hub) keepUndeliveredWithBody(ctx context.Context, m *Machine, sid string, msg map[string]any, code, why string, errBody []byte) (int, []byte, bool) {
 	kctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	tried := time.Time{}
 	if code == assistantwire.CodeDeliveryUnknown {
-		tried = sendTimingOf(ctx).start
+		tried = hubttft.TimingOf(ctx).Sent() // the send handler's start, not an admission before it
 	}
 	p := principalOf(ctx)
+	originDev := originDeviceID(ctx)
 	credential := ""
 	if p.Role == roleFull || p.Role == roleAnswer {
 		credential = p.ID
 	}
+	if credential == "" && originDev != "" {
+		credential = originDev
+	}
+	var blocker proto.UndeliveredBlocker
+	var bgTasks []proto.BlockingBackgroundTask
+	var bgCount int
+	if code == assistantwire.CodeConversationBusy {
+		blocker, bgTasks, bgCount = clientop.ParseBackgroundTasksBlocker(errBody)
+	}
 	res, err := callAssistant(kctx, h.asstOf(h.sessionOwner(m.cfg.ID, sid)), assistantwire.KeepUndeliveredMethod, assistantwire.KeepUndeliveredParams{
-		MachineID: m.cfg.ID, SessionID: sid, Params: msg, Human: personSent(ctx), Lang: string(h.contextLang(ctx)), Code: code, Error: why, TriedAt: tried,
-		CredentialID: credential, OriginDeviceID: wireids.DeviceID(originDeviceID(ctx)),
+		MachineID: m.cfg.ID, SessionID: sid, Params: msg, Human: personSent(ctx), Lang: string(h.contextLang(ctx)), Code: code, Error: why, Launcher: clientop.KeepLauncher(errBody, msg), TriedAt: tried,
+		CredentialID: credential, OriginDeviceID: wireids.DeviceID(originDev),
+		Blocker: blocker, BackgroundTasks: bgTasks, BackgroundTasksCount: bgCount,
 	})
 	if err != nil || res.Undelivered == nil {
 		h.logf("send to %s/%s: not kept for later: %v", m.cfg.ID, sid, err)

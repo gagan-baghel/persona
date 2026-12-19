@@ -1,0 +1,12 @@
+{
+  "all": "All channels",
+  "menu": "Channels",
+  "menu_label": "Channels: {name}",
+  "unavailable": "Can't check “{name}” right now. Showing what it had last time.",
+  "unavailable_all": "Can't check “{name}” right now. Showing all channels for now.",
+  "unavailable_mark": "Can't check “{name}” right now",
+  "gone": "“{name}” is no longer available. Showing all channels.",
+  "empty_title": "Nothing open in “{name}”",
+  "empty_hint": "Other channels may still have items.",
+  "done_hint": "Older done items are under All channels."
+}

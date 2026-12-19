@@ -1,0 +1,196 @@
+{
+  "string": [
+    {
+      "name": "assistant_watches_title",
+      "value": "Watching for you"
+    },
+    {
+      "name": "assistant_watches_settings_hint",
+      "value": "See what Persona is watching for you, pause, or turn it off"
+    },
+    {
+      "name": "assistant_watches_footer",
+      "value": "Persona watches incoming mail, chats, and updates automatically and notifies you or follows up when something matches."
+    },
+    {
+      "name": "assistant_watches_empty_title",
+      "value": "Nothing being watched"
+    },
+    {
+      "name": "assistant_watches_empty_body",
+      "value": "Ask Persona in chat — for example, \"tell me when Alice emails me\" or \"let me know if someone mentions billing in this group\" — and it will show up here."
+    },
+    {
+      "name": "assistant_watches_load_failed",
+      "value": "Couldn't load watches: {error}"
+    },
+    {
+      "name": "assistant_watches_refresh_failed",
+      "value": "Didn't refresh: {error}"
+    },
+    {
+      "name": "assistant_watches_retry",
+      "value": "Retry"
+    },
+    {
+      "name": "assistant_watches_active_count",
+      "value": "{count} active"
+    },
+    {
+      "name": "assistant_watches_paused_count",
+      "value": "{count} paused"
+    },
+    {
+      "name": "assistant_watches_status_active",
+      "value": "Watching"
+    },
+    {
+      "name": "assistant_watches_status_paused",
+      "value": "Paused"
+    },
+    {
+      "name": "assistant_watches_status_completed",
+      "value": "Triggered"
+    },
+    {
+      "name": "assistant_watches_action_notify",
+      "value": "Notify me directly"
+    },
+    {
+      "name": "assistant_watches_action_wake",
+      "value": "Ask Persona to read and follow up"
+    },
+    {
+      "name": "assistant_watches_lifecycle_standing",
+      "value": "Always on until turned off"
+    },
+    {
+      "name": "assistant_watches_lifecycle_once",
+      "value": "Once"
+    },
+    {
+      "name": "assistant_watches_last_matched",
+      "value": "Last matched {when}"
+    },
+    {
+      "name": "assistant_watches_never_matched",
+      "value": "Not matched yet"
+    },
+    {
+      "name": "assistant_watches_match_count",
+      "value": "{count} matches"
+    },
+    {
+      "name": "assistant_watches_pause",
+      "value": "Pause"
+    },
+    {
+      "name": "assistant_watches_resume",
+      "value": "Resume"
+    },
+    {
+      "name": "assistant_watches_watch_again",
+      "value": "Watch again"
+    },
+    {
+      "name": "assistant_watches_pause_label",
+      "value": "Pause “{title}”"
+    },
+    {
+      "name": "assistant_watches_resume_label",
+      "value": "Resume “{title}”"
+    },
+    {
+      "name": "assistant_watches_watch_again_label",
+      "value": "Watch “{title}” again"
+    },
+    {
+      "name": "assistant_watches_delete_label",
+      "value": "Delete “{title}”"
+    },
+    {
+      "name": "assistant_watches_delete_title",
+      "value": "Stop watching?"
+    },
+    {
+      "name": "assistant_watches_delete_body",
+      "value": "Persona will stop watching “{title}” right away. You can ask Persona in chat to watch it again anytime."
+    },
+    {
+      "name": "assistant_watches_delete_confirm",
+      "value": "Delete"
+    },
+    {
+      "name": "assistant_watches_deleted",
+      "value": "Removed “{title}”"
+    },
+    {
+      "name": "assistant_watches_delete_failed",
+      "value": "Couldn't delete “{title}”. Persona is still watching it."
+    },
+    {
+      "name": "assistant_watches_paused_toast",
+      "value": "Paused “{title}”"
+    },
+    {
+      "name": "assistant_watches_resumed_toast",
+      "value": "Resumed “{title}”"
+    },
+    {
+      "name": "assistant_watches_already_completed",
+      "value": "This one-time watch has already triggered."
+    },
+    {
+      "name": "assistant_watches_forbidden_title",
+      "value": "Needs full access"
+    },
+    {
+      "name": "assistant_watches_forbidden_body",
+      "value": "Only a device with full access can see and change what Persona is watching for you."
+    },
+    {
+      "name": "assistant_watches_unsupported_title",
+      "value": "Not on this hub yet"
+    },
+    {
+      "name": "assistant_watches_unsupported_body",
+      "value": "Update Persona on the hub machine to see and manage what it's watching for you here."
+    },
+    {
+      "name": "assistant_watches_match_from",
+      "value": "From {value}"
+    },
+    {
+      "name": "assistant_watches_match_keywords",
+      "value": "Keywords: {value}"
+    },
+    {
+      "name": "assistant_watches_match_mentions",
+      "value": "Mentions {value}"
+    },
+    {
+      "name": "assistant_watches_match_any",
+      "value": "Any new update"
+    },
+    {
+      "name": "assistant_watches_source_mail",
+      "value": "Mail"
+    },
+    {
+      "name": "assistant_watches_source_lark",
+      "value": "Lark"
+    },
+    {
+      "name": "assistant_watches_source_github",
+      "value": "GitHub"
+    },
+    {
+      "name": "assistant_watches_source_subscription",
+      "value": "Subscription"
+    },
+    {
+      "name": "phone_search_alias_assistant_watches",
+      "value": "watching for you watches alerts rules mail chat feed monitor"
+    }
+  ]
+}

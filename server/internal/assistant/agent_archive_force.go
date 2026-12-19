@@ -7,55 +7,53 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Force archive is an explicit cancellation of a confirmation-blocked Agent, not a general busy override.
-func confirmationArchiveSafe(row proto.Session) bool {
-	if row.Assistant || row.Status != proto.StatusBlocked {
-		return false
-	}
-	row.Status = proto.StatusIdle
-	if row.State == proto.StateNeedsYou {
-		row.State = proto.StateIdle
-	}
-	row.PendingInteractions = 0
-	return !agentCloseBusy(row)
-}
 
-func (s *Service) forceArchiveConfirmation(ctx context.Context, mid, sid string) error {
+func (s *Service) forceArchivePrecheck(ctx context.Context, mid, sid string) (proto.Session, error) {
 	row, err := s.agentArchiveTarget(ctx, mid, sid)
 	if err != nil {
-		return err
+		return proto.Session{}, err
 	}
 	raw, listed := s.nodeSession(row.MachineID, sid)
-	if !confirmationArchiveSafe(row) {
-		return forceArchiveRefusal(row)
+	if !archiveread.ConfirmationArchiveSafe(row) {
+		return proto.Session{}, forceArchiveRefusal(row)
 	}
 	if !listed {
-		return archiveRefusal(http.StatusConflict, "agent_busy", i18n.ErrEnglish("hub-agent_archives.force_unverified"))
+		return proto.Session{}, archiveRefusal(http.StatusConflict, "agent_busy", i18n.ErrEnglish("hub-agent_archives.force_unverified"))
 	}
-	if !confirmationArchiveSafe(raw) {
+	if !archiveread.ConfirmationArchiveSafe(raw) {
 		// The decorated target is blocked even if the raw row no longer is.
 		// Do not suggest plain archive from that less restrictive snapshot.
-		if agentArchiveBusy(raw) {
-			return archiveBusyRefusal(raw, false)
+		if archiveread.ArchiveBusy(raw) {
+			return proto.Session{}, archiveBusyRefusal(raw, false)
 		}
-		return archiveRefusal(http.StatusConflict, "agent_busy", i18n.ErrEnglish("hub-agent_archives.force_unverified"))
+		return proto.Session{}, archiveRefusal(http.StatusConflict, "agent_busy", i18n.ErrEnglish("hub-agent_archives.force_unverified"))
 	}
 	for _, ix := range s.pendingInteractions() {
 		if ix.MachineID == row.MachineID && ix.SessionID == sid &&
 			ix.Kind != proto.IxPermission && ix.Kind != proto.IxPlan && ix.Kind != proto.IxScreen {
-			return archiveRefusal(http.StatusConflict, "agent_busy", i18n.ErrEnglish("hub-agent_archives.force_question"))
+			return proto.Session{}, archiveRefusal(http.StatusConflict, "agent_busy", i18n.ErrEnglish("hub-agent_archives.force_question"))
 		}
+	}
+	return row, nil
+}
+
+func (s *Service) forceArchiveConfirmation(ctx context.Context, mid, sid string) error {
+	row, err := s.forceArchivePrecheck(ctx, mid, sid)
+	if err != nil {
+		return err
 	}
 	// Persist the archive and close fence together before the node can cancel its runtime.
 	provisional, err := s.confirmationArchiveFenceAt(ctx, row, true)
 	if err != nil {
 		return err
 	}
-	row.ArchiveChangedAt = archiveChangedAt(provisional)
+	row.ArchiveChangedAt = archiveread.ChangedAt(provisional)
 	closeCtx, cancel := context.WithTimeout(ctx, agentArchiveCloseTimeout)
 	defer cancel()
 	// Closing kills the terminal or closes the provider runtime. Never press Enter or approve the pending request.
@@ -111,11 +109,11 @@ func (s *Service) confirmationArchiveFenceAt(ctx context.Context, row proto.Sess
 		return time.Time{}, err
 	}
 	snapshot := archiveSnapshot(row)
-	snapshot.SessionID = archiveSessionOf(row) // where noteAgentArchiveAt keeps it
+	snapshot.SessionID = archiveread.SessionIDOf(row) // where noteAgentArchiveAt keeps it
 	key := runtimeListID(row.MachineID, snapshot.SessionID)
 	next := maps.Clone(b.records)
 	if closing {
-		changedAt := nextAgentArchiveChangedAt(b.records[key].ChangedAt)
+		changedAt := archiveread.NextChangedAt(b.records[key].ChangedAt, time.Now().UTC())
 		next[key] = agentArchive{
 			Session:   snapshot,
 			Archived:  true,
@@ -131,7 +129,7 @@ func (s *Service) confirmationArchiveFenceAt(ctx context.Context, row proto.Sess
 		rec.Archived = false
 		rec.ClosedAt = time.Time{}
 		rec.Source = nil
-		rec.ChangedAt = nextAgentArchiveChangedAt(rec.ChangedAt)
+		rec.ChangedAt = archiveread.NextChangedAt(rec.ChangedAt, time.Now().UTC())
 		next[key] = rec
 	}
 	changedAt := next[key].ChangedAt
@@ -145,7 +143,7 @@ func (s *Service) confirmationArchiveFenceAt(ctx context.Context, row proto.Sess
 // An idle session does not qualify for force cancellation, even if plain archive
 // is available. Keep that distinction from the busy-state refusal.
 func forceArchiveRefusal(row proto.Session) error {
-	if !agentCloseBusy(row) {
+	if !archiveread.CloseBusy(row) {
 		return archiveRefusal(http.StatusConflict, "agent_busy", i18n.ErrEnglish("hub-agent_archives.force_not_blocked"))
 	}
 	return archiveBusyRefusal(row, true)

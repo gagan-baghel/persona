@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { t } from "../i18n";
 import { agentName } from "./agent-kind";
 import { NEW_CONVERSATION, pickEffort, pickLauncher, pickModel } from "./assistant-chat";
-import { assistantPick, assistantPillView, assistantSetup, type AssistantChat } from "./assistant-models";
+import { assistantPick, assistantPillView, assistantSetup, findAssistantUnavailable, resolveSpaceDispatchDefault, type AssistantChat } from "./assistant-models";
 import { assistantPanel, assistantPickOf } from "./assistant-panel";
 import type { LauncherModels } from "./launcher-models";
 import { panelSections } from "./model-panel";
@@ -54,8 +54,14 @@ describe("the setup a Persona chat's next message runs on", () => {
     expect(assistantSetup(chat({ session: session({ model_pick: { launcher: "team-api", effort: "low" } }) }), info)).toEqual({ provider: "team-api", model: undefined, effort: "low", source: "pick" });
     expect(assistantSetup(chat({ isMain: true }), info)).toEqual({ provider: "claude", model: "opus", effort: "high", source: "default" });
     expect(assistantSetup(chat(), info)).toEqual({ provider: "relay", model: "claude-sonnet-5-5", effort: "medium", source: "own" });
-    // a launcher the list no longer offers is not what it runs on: the assistant's
-    expect(assistantSetup(chat({ session: session({ launcher: "gone", model: "kimi" }) }), info)).toEqual({ provider: "claude", model: undefined, effort: "medium", source: "own" });
+    // The catalog can omit a running launcher's entry.
+    expect(assistantSetup(chat({ session: session({ launcher: "gone", model: "kimi" }) }), info)).toEqual({ provider: "gone", model: "kimi", effort: "medium", source: "own" });
+  });
+
+  it("keeps a legacy Claude session's details only on its own engine", () => {
+    const c = chat({ session: session({ launcher: undefined }) });
+    expect(assistantSetup(c, info)).toMatchObject({ provider: "claude", model: "claude-sonnet-5-5", effort: "medium" });
+    expect(assistantSetup({ ...c, config: "agy" }, info)).toEqual({ provider: "agy", source: "own" });
   });
 
   it("names a Persona chat running an effort-suffixed id by its canonical model, at the effort the id carries", () => {
@@ -82,12 +88,13 @@ describe("the setup a Persona chat's next message runs on", () => {
     expect(assistantPickOf({ provider: "relay", model: "gemini-4-neon", effort: "xhigh" }, gw.list, state.current)).toBeNull();
   });
 
-  it("the main chat names the model its transcript says answered when it runs what the default asks, not the configured name", () => {
+  it("the main chat's pill names the model asked for (the launcher's own), not the one its transcript says answered (#26534)", () => {
     const gw: AssistantLaunchers = { ...info, launchers: [...info.launchers, { name: "gate", source: "persona", model: "claude-opus-5-5" }] };
     const onGate = (x: Partial<Session>) => chat({ isMain: true, def: { provider: "gate", model: "claude-opus-5-5", effort: "high", model_source: "launcher" }, session: session({ launcher: "gate", ...x }) });
-    // the launcher's own default, answered by another model on its gateway
+    // the launcher's own default, answered by another model on its gateway: the setup keeps what ran (the panel's row),
+    // the pill names what was asked for; the reply's own label names what answered
     expect(assistantSetup(onGate({ model: "gemini-4-neon", requested_model: "" }), gw)).toMatchObject({ provider: "gate", model: "gemini-4-neon", source: "default" });
-    expect(assistantPillView(onGate({ model: "gemini-4-neon", requested_model: "" }), assistantSetup(onGate({ model: "gemini-4-neon", requested_model: "" }), gw), gw, { list: { agent: "claude", models: [] } }).model).toBe("gemini-4-neon");
+    expect(assistantPillView(onGate({ model: "gemini-4-neon", requested_model: "" }), assistantSetup(onGate({ model: "gemini-4-neon", requested_model: "" }), gw), gw, { list: { agent: "claude", models: [] } }).model).toBe("Opus 5.5");
     // started with another model than the default runs: the next message runs the default's
     expect(assistantSetup(onGate({ model: "gemini-4-neon", requested_model: "kimi" }), gw)).toMatchObject({ model: "claude-opus-5-5" });
     // a purpose that names its model: only a session started with that very model shows what answered it
@@ -128,7 +135,7 @@ describe("the setup a Persona chat's next message runs on", () => {
     expect(assistantPillView(mainAgy, loadingSetup, undefined, {})).toMatchObject({
       engine: "agy",
       provider: "Antigravity CLI",
-      model: "gemini-3-pro-high",
+      model: "Gemini 3 Pro High",
       effort: "high",
     });
 
@@ -198,18 +205,28 @@ describe("the setup a Persona chat's next message runs on", () => {
     expect(assistantSetup(chat({ session: undefined }), info)).toEqual({ provider: "relay", model: undefined, effort: "max", source: "pick" });
   });
 
-  it("the pill: the provider's name for people, its list's name for the model (none set: the default entry, else the model it is set up with)", () => {
-    const view = (c: AssistantChat) => assistantPillView(c, assistantSetup(c, info), info, listOf(assistantSetup(c, info).provider));
+  it("the pill: the provider's name for people, its list's name for the model (none set: what the default entry runs, else the model it is set up with)", () => {
+    const view = (c: AssistantChat, launchers = info) => assistantPillView(c, assistantSetup(c, launchers), launchers, listOf(assistantSetup(c, launchers).provider));
     expect(view(chat({ isMain: true }))).toMatchObject({ engine: "claude", provider: "Claude Code", model: "Opus 5.5", effort: "high" });
-    expect(view(chat({ session: session({ model_pick: { launcher: "team-api" } }) }))).toMatchObject({ provider: "Team API", model: "sonnet 5.5" });
-    expect(view(chat({ session: session({ model_pick: { launcher: "claude" } }) })).model).toBe("Default (recommended)");
+    expect(view(chat({ session: session({ model_pick: { launcher: "team-api" } }) }))).toMatchObject({ provider: "Team API", model: "Sonnet 5.5" });
+    // a pick of a launcher's default entry (no model): never "Default (recommended)", but what it runs. On the chat's
+    // default launcher, the model Model settings name there (the hub fills it in); elsewhere, the launcher's own default
+    const pickedDefault = chat({ session: session({ model_pick: { launcher: "claude" } }) });
+    expect(view(pickedDefault, { ...info, def: { provider: "claude", model: "haiku" } }).model).toBe("Haiku 5.5");
+    expect(view(pickedDefault, { ...info, def: { provider: "relay", model: "haiku" } }).model).toBe("Opus 5.5");
+    expect(view(pickedDefault, { ...info, def: { provider: "claude" } }).model).toBe("Opus 5.5");
+    // a default that names its launcher's own model (model_source "launcher") is no model of Model settings' own
+    expect(view(pickedDefault, { ...info, def: { provider: "claude", model: "claude-haiku-5-5", model_source: "launcher" } }).model).toBe("Opus 5.5");
+    // the chat's own default (Main chat's) over the one the launcher list gives
+    expect(view(chat({ isMain: true, def: { provider: "claude", model: "haiku" }, session: session({ model_pick: { launcher: "claude" } }) })).model).toBe("Haiku 5.5");
     expect(view(chat({ session: session({ model_pick: { launcher: "codex", model: "gpt-5.5" } }) }))).toMatchObject({ engine: "codex", model: "GPT-5.5" });
-    // A side conversation whose session model carries a gateway route prefix keeps the route on the pill while matching the panel row.
+    // A side conversation whose session model carries a gateway route prefix: the pill names the model (the route is in the
+    // reply's detail and Session info) while the panel matches the row.
     const gwInfo: AssistantLaunchers = { launchers: [{ name: "gw", source: "persona" }], def: { provider: "claude", model: "opus" }, unavailable: [] };
     const gwList: ModelList = { list: { agent: "claude", models: [{ id: "gemini-4-carbon", name: "Gemini 4 Carbon" }] } };
     const side = chat({ isMain: false, session: session({ launcher: "gw", model: "route-a/gemini-4-carbon" }) });
     const sideSetup = assistantSetup(side, gwInfo);
-    expect(assistantPillView(side, sideSetup, gwInfo, gwList).model).toBe("route-a/gemini-4-carbon");
+    expect(assistantPillView(side, sideSetup, gwInfo, gwList).model).toBe("Gemini 4 Carbon");
     expect(assistantPanel(sideSetup, gwInfo, () => gwList).state.current?.model).toBe("gemini-4-carbon");
   });
 
@@ -252,8 +269,27 @@ describe("the setup a Persona chat's next message runs on", () => {
 describe("the panel's providers", () => {
   it("names the configured default launcher exactly as the hub does, with a readable default model", () => {
     const { providers } = assistantPanel(assistantSetup(chat({ isMain: true }), info), info, listOf);
-    expect(providers.find((p) => p.id === "claude")).toMatchObject({ isDefault: true, defaultModel: "opus 5.5" });
+    expect(providers.find((p) => p.id === "claude")).toMatchObject({ isDefault: true, defaultModel: "Opus 5.5" });
     expect(providers.find((p) => p.id === "relay")?.isDefault).toBe(false);
+  });
+
+  it("Claude Code's default entry names the model a pick of it runs: Model settings' on the chat's default launcher", () => {
+    // Model settings name Haiku on claude: a pick of claude's entry sends no model and the hub runs Haiku
+    const haikuDefault: AssistantLaunchers = { ...info, def: { provider: "claude", model: "haiku", effort: "high" } };
+    const entryOf = (providers: ReturnType<typeof assistantPanel>["providers"], id: string) => providers.find((p) => p.id === id)!.models!.find((m) => m.id === "default")!;
+    const { providers } = assistantPanel(assistantSetup(chat({ isMain: true }), haikuDefault), haikuDefault, listOf);
+    expect(entryOf(providers, "claude")).toMatchObject({ name: t("ui-modelpanel.default_row"), description: t("ui-modelpanel.default_row_setting", { model: "Haiku 5.5" }), runs: "Haiku 5.5", providerDefault: true });
+    expect(providers.find((p) => p.id === "claude")!.defaultModel).toBe("Haiku 5.5");
+    // another launcher follows its own default; one that fixes its own --model names that model
+    expect(entryOf(providers, "relay")).toMatchObject({ name: t("ui-modelpanel.default_row"), description: t("ui-modelpanel.default_row_runs", { model: "Sonnet" }), runs: "Sonnet" });
+    // the chat's own default (Main chat's, the supervisor's) over the one the launcher list gives
+    const own = assistantPanel(assistantSetup(chat({ isMain: true }), info), info, listOf, { def: { provider: "claude", model: "haiku" } }).providers;
+    expect(entryOf(own, "claude")).toMatchObject({ name: t("ui-modelpanel.default_row"), runs: "Haiku 5.5" });
+    // a default that names no model of its own, or the launcher's own one (model_source "launcher"): the launcher's default
+    for (const def of [{ provider: "claude" }, { provider: "claude", model: "claude-haiku-5-5", model_source: "launcher" }]) {
+      const launcherDefault = assistantPanel(assistantSetup(chat({ isMain: true }), { ...info, def }), { ...info, def }, listOf).providers;
+      expect(entryOf(launcherDefault, "claude")).toMatchObject({ name: t("ui-modelpanel.default_row"), description: t("ui-modelpanel.default_row_runs", { model: "Opus 5.5" }), runs: "Opus 5.5" });
+    }
   });
 
   it("what can run Persona chats, each with its list; what can't, off with the hub's reason (not hidden)", () => {
@@ -263,13 +299,37 @@ describe("the panel's providers", () => {
       ["relay", "relay", "claude", ""],
       ["team-api", "Team API", "claude", ""],
       ["codex", "Codex", "codex", ""],
-      ["gpt-direct", "GPT direct", "claude", "直连 API 用的是 Responses 协议，跑不了主对话"],
+      ["gpt-direct", "GPT direct", "api", "直连 API 用的是 Responses 协议，跑不了主对话"],
       ["far-gw", "far-gw", "claude", "这个服务商不对这台电脑开放"],
     ]);
-    expect(providers.find((p) => p.id === "gpt-direct")!.models).toBeNull();
+    expect(providers.find((p) => p.id === "gpt-direct")).toMatchObject({ engine: "api", direct: true, models: null });
     // the provider it runs on is the one whose models switch "at once" (Recommended); its row is the default's model
     expect(state).toEqual({ current: { provider: "claude", model: "opus", effort: "high" }, recommended: ["claude"] });
     expect(providers.find((p) => p.id === "codex")).toMatchObject({ loading: true, models: null });
+  });
+
+  it("keeps unavailable direct API providers on engine 'api' with direct: true instead of falling back to Claude Code", () => {
+    const mixed: AssistantLaunchers = {
+      launchers: [
+        { name: "claude", source: "builtin" },
+        { name: "opencode-rt", source: "opencode", display_name: "OpenCode", agent: "opencode", assistant: true },
+      ],
+      def: { provider: "claude" },
+      unavailable: [
+        { name: "opencode", display_name: "opencode", kind: "api", agent: "", api: "chat", code: "api_protocol", reason: "Chat Completions API cannot run main chat" },
+      ],
+    };
+    const { providers } = assistantPanel(assistantSetup(chat({ isMain: true }), mixed), mixed, listOf, {});
+    expect(providers.find((p) => p.id === "opencode-rt")).toMatchObject({ engine: "opencode", name: "OpenCode" });
+    expect(providers.find((p) => p.id === "opencode-rt")?.direct).toBeUndefined();
+    expect(providers.find((p) => p.id === "opencode")).toMatchObject({
+      id: "opencode",
+      name: "opencode",
+      engine: "api",
+      direct: true,
+      models: null,
+      unavailable: "Chat Completions API cannot run main chat",
+    });
   });
 
   it("a Paseo provider that can't run it is off as that provider, never 'paseo' (#8142)", () => {
@@ -288,7 +348,7 @@ describe("the panel's providers", () => {
     expect(relay.models!.map((m) => m.id)).toEqual(["default"]);
     expect(relay.typable).toBeUndefined();
     // a direct API whose list is empty: the model it is set up with
-    expect(providers.find((p) => p.id === "team-api")!.models).toEqual([{ id: "claude-sonnet-5-5", name: "sonnet 5.5", efforts: ALL }]);
+    expect(providers.find((p) => p.id === "team-api")!.models).toEqual([{ id: "claude-sonnet-5-5", name: "Sonnet 5.5", efforts: ALL }]);
   });
 
   it("a chat that runs keeps its engine: another engine's providers are off with why, as in an Agent's panel; the new-chat page offers every kind", () => {
@@ -348,9 +408,11 @@ describe("a gateway provider's folded list (#10365)", () => {
     const rows = sections.flatMap((s) => s.rows);
     expect(rows.map((r) => [r.model.id, r.model.name, r.current])).toEqual([
       ["claude-opus-5-5", "Opus 5.5", true],
-      ["default", "Default (recommended)", false],
+      // Claude Code's own default entry reads as New Agent's Default row, the model it runs on its second line
+      ["default", t("ui-modelpanel.default_row"), false],
       ["kiro/claude-opus-5-5", "Opus 5.5 (kiro)", false],
     ]);
+    expect(rows[1].model).toMatchObject({ providerDefault: true, description: t("ui-modelpanel.default_row_runs", { model: "Opus 5.5" }), runs: "Opus 5.5" });
     expect(assistantPickOf({ provider: "gateway-api", model: "kiro/claude-opus-5-5" }, gateway, state.current)).toEqual({ launcher: "gateway-api", model: "kiro/claude-opus-5-5" });
     expect(assistantPickOf({ provider: "gateway-api", model: "claude-opus-5-5", effort: "medium" }, gateway, state.current)).toBeNull();
   });
@@ -408,6 +470,60 @@ it("keeps unsupported supervision connections visible with a reason", () => {
   expect(ordinary.find((p) => p.id === "plugin")?.unavailable).toBeUndefined();
 });
 
+describe("a supervised conversation keeps the provider it runs on pickable", () => {
+  // A direction leader's standing conversation can run on a launcher that does not attest the supervision policy: it
+  // was started with one, or the policy changed under it. `supervision_required` is the conversation's role, so every
+  // launcher without the policy but the one it runs on is listed off; that one keeps its own models and effort pickable
+  // (before, it was locked too, so a leader on such a provider had no model or thinking level to switch).
+  const agyList: LauncherModels = { agent: "agy", models: [
+    { id: "gemini-4-neon", name: "Gemini 4 Neon", efforts: ALL },
+    { id: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (XHigh)", efforts: ALL },
+  ] };
+  const otherList: LauncherModels = { agent: "claude", models: [{ id: "opus", name: "Opus 5.5", efforts: ALL }] };
+  const catalog: AssistantLaunchers = { ...info, launchers: [
+    { name: "claude", source: "builtin" },
+    { name: "agy", source: "agy", agent: "agy", assistant: true },
+    { name: "custom", source: "opencode", agent: "opencode", assistant: true },
+    { name: "grok", source: "grok", agent: "grok", assistant: true },
+  ] };
+  const lists: Record<string, ModelList> = { agy: { list: agyList }, custom: { list: { ...otherList, agent: "opencode" } }, claude: { list: otherList } };
+  const readOf = (name: string) => lists[name] ?? {};
+
+  it("a leader running on agy (no supervision policy) has its own models and efforts pickable; other providers without the policy stay off", () => {
+    const running = chat({ session: session({ launcher: "agy", agent: "agy", model: "gemini-4-neon", assistant: true }) });
+    const setup = assistantSetup(running, catalog);
+    expect(setup.provider).toBe("agy");
+    const { providers, state } = assistantPanel(setup, catalog, readOf, { running: true, switching: true, supervision: true });
+    const agy = providers.find((p) => p.id === "agy")!;
+    // not "supervision_unavailable": the launcher it runs on is kept, with the models and efforts to pick from
+    expect(agy.unavailable).toBeUndefined();
+    expect(agy.models?.map((m) => m.id)).toEqual(["gemini-4-neon", "gemini-4-neon-xhigh"]);
+    expect(agy.models?.every((m) => (m.efforts ?? []).length > 0)).toBe(true);
+    expect(state.current).toMatchObject({ provider: "agy", model: "gemini-4-neon" });
+    // other launchers without the policy (custom, open) are still off with the reason
+    expect(providers.find((p) => p.id === "custom")?.unavailable).toBe(t("chat-modelpanel.supervision_unavailable"));
+    expect(providers.find((p) => p.id === "grok")?.unavailable).toBe(t("chat-modelpanel.supervision_unavailable"));
+    // the one with the policy (native claude) stays pickable
+    expect(providers.find((p) => p.id === "claude")?.unavailable).toBeUndefined();
+  });
+
+  it("the same conversation on a provider that does attest the policy: every other one without it stays off", () => {
+    const running = chat({ session: session({ launcher: "claude", agent: "claude", model: "opus", assistant: true }) });
+    const setup = assistantSetup(running, catalog);
+    const providers = assistantPanel(setup, catalog, readOf, { running: true, switching: true, supervision: true }).providers;
+    expect(providers.find((p) => p.id === "claude")?.unavailable).toBeUndefined();
+    for (const name of ["agy", "custom", "grok"]) expect(providers.find((p) => p.id === name)?.unavailable).toBe(t("chat-modelpanel.supervision_unavailable"));
+  });
+
+  it("an Agent-like chat (no supervision asked) sees no supervision lock at all", () => {
+    const running = chat({ session: session({ launcher: "agy", agent: "agy", model: "gemini-4-neon", assistant: true }) });
+    const setup = assistantSetup(running, catalog);
+    const providers = assistantPanel(setup, catalog, readOf, { supervision: false }).providers;
+    for (const name of ["agy", "custom", "grok", "claude"]) expect(providers.find((p) => p.id === name)?.unavailable).toBeUndefined();
+  });
+});
+
+
 describe("non-ID display names advertised in launcher.model (#18503)", () => {
   const agyDisplayLauncher: AssistantLaunchers = {
     launchers: [{ name: "agy", source: "agy", agent: "agy", assistant: true, model: "Gemini 4 Neon (XHigh)" }],
@@ -446,5 +562,335 @@ describe("non-ID display names advertised in launcher.model (#18503)", () => {
     };
     expect(assistantPickOf({ provider: "agy", model: "Gemini 4 Neon (XHigh)" }, corrupted, null)).toBeNull();
     expect(assistantPickOf({ provider: "agy", model: "gemini-4-neon-xhigh" }, corrupted, null)).toEqual({ launcher: "agy", model: "gemini-4-neon-xhigh" });
+  });
+});
+
+describe("synthetic execution provider IDs and runtime alias matching", () => {
+  it("skips listOf and provider_gone synthesis for execution:<channel>:<runtime> setups and renders pill metadata cleanly", () => {
+    const requested: string[] = [];
+    const trackedListOf = (name: string): ModelList => {
+      requested.push(name);
+      return listOf(name);
+    };
+    const picked = chat({
+      session: session({ model_pick: { launcher: "", runtime: "claude", channel: "gw", model: "claude-sonnet-5-5" } }),
+    });
+    const setup = assistantSetup(picked, info);
+    expect(setup.provider).toBe("execution:gw:claude");
+    const panel = assistantPanel(setup, info, trackedListOf, { running: true, engine: "claude", switching: true });
+    expect(requested).not.toContain("execution:gw:claude");
+    expect(panel.providers.some((p) => p.id === "execution:gw:claude")).toBe(false);
+    expect(assistantPillView(picked, setup, info, {})).toMatchObject({ engine: "claude", provider: "gw", model: "Sonnet 5.5" });
+  });
+
+  it("folds antigravity and agy together when evaluating cross-engine availability", () => {
+    const agyCatalog: AssistantLaunchers = {
+      launchers: [
+        { name: "agy", source: "agy", agent: "antigravity", assistant: true },
+        { name: "claude", source: "builtin", agent: "claude" },
+      ],
+      def: { provider: "agy" },
+      unavailable: [],
+    };
+    const agySetup = { provider: "agy", model: "gemini-4-neon", source: "own" as const };
+    const panel = assistantPanel(agySetup, agyCatalog, () => ({ list: { agent: "agy", models: [] } }), {
+      running: true,
+      engine: "agy",
+      switching: false,
+    });
+    expect(panel.providers.find((p) => p.id === "agy")?.unavailable).toBeUndefined();
+    expect(panel.providers.find((p) => p.id === "claude")?.unavailable).toBe(
+      t("chat-modelpanel.other_engine", { from: agentName("agy"), to: agentName("claude") }),
+    );
+  });
+
+  it("preserves hub-provided edge_tier on launcher models", () => {
+    const relayInfo: AssistantLaunchers = {
+      launchers: [{ name: "relay", source: "persona", agent: "claude", display_name: "RelayGate" }],
+      def: { provider: "relay" },
+      unavailable: [],
+    };
+    const relayList = (): ModelList => ({
+      list: {
+        agent: "claude",
+        models: [
+          { id: "claude-opus-5-5", name: "Claude Opus 5.5", efforts: ["low", "high"] },
+          { id: "gemini-4-neon", name: "Gemini 4 Neon", efforts: ["low", "high"], edge_tier: "bridged_stable" },
+          { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", efforts: ["low", "high"], edge_tier: "bridged_experimental" },
+        ],
+      },
+    });
+    const { providers } = assistantPanel({ provider: "relay", model: "claude-opus-5-5", source: "own" }, relayInfo, relayList);
+    expect(providers[0].models?.filter((m) => !m.providerDefault).map((m) => [m.id, m.edgeTier])).toEqual([
+      ["claude-opus-5-5", undefined],
+      ["gemini-4-neon", "bridged_stable"],
+      ["gpt-6.2-sol", "bridged_experimental"],
+    ]);
+  });
+});
+
+it("keeps an exhausted current launcher unavailable with its reset", () => {
+  const reset = "2026-12-03T06:58:15Z";
+  const unavailable = { name: "agy", display_name: "Antigravity", agent: "agy", code: "launcher_unhealthy", reason: "Subscription quota exhausted", resets_at: reset };
+  const result = assistantPanel({ provider: "agy", source: "pick" }, { launchers: [], unavailable: [unavailable] }, listOf);
+  const provider = result.providers.find((p) => p.id === "agy")!;
+  expect(result.providers.filter((p) => p.id === "agy")).toHaveLength(1);
+  expect(provider.unavailable).toBe(unavailable.reason);
+  expect(provider.unavailableUntil).toBe(reset);
+  expect(provider.models).toBeNull();
+});
+
+
+it("projects hub model quota metadata without disabling AGY", () => {
+  const info = { launchers: [{ name: "agy", agent: "agy" }], unavailable: [], def: { provider: "agy" } } as AssistantLaunchers;
+  const result = assistantPanel({ provider: "agy", source: "own" }, info, () => ({ list: {
+    agent: "agy", models: [{ id: "gemini-4-carbon", name: "Carbon" }, { id: "gemini-4-neon-high", name: "Neon" }],
+    unavailable_models: { "gemini-4-carbon": new Date(Date.now() + 3600_000).toISOString() },
+  } }));
+  expect(result.providers[0].unavailable).toBeUndefined();
+  expect(result.providers[0].models?.[0].unavailable).toContain(t("ui-modelpanel.quota_exhausted"));
+  expect(result.providers[0].models?.[0].unavailable).toContain(t("ui-modelpanel.quota_reset_estimate", { reset: "" }).trim());
+  expect(result.providers[0].models?.[1].unavailable).toBeUndefined();
+});
+
+describe("resolveSpaceDispatchDefault", () => {
+  const globalDef = { provider: "claude", model: "claude-opus-4-6", effort: "medium" };
+
+  it("returns undefined when dispatch is empty or null so callers fall back to global default", () => {
+    expect(resolveSpaceDispatchDefault(null, globalDef)).toBeUndefined();
+    expect(resolveSpaceDispatchDefault({}, globalDef)).toBeUndefined();
+  });
+
+  it("uses space launcher without leaking global model or effort across launchers", () => {
+    expect(resolveSpaceDispatchDefault({ launcher: "codex" }, globalDef)).toEqual({ provider: "codex" });
+    expect(resolveSpaceDispatchDefault({ launcher: "codex", model: "gpt-5.4", effort: "high" }, globalDef)).toEqual({
+      provider: "codex",
+      model: "gpt-5.4",
+      effort: "high",
+    });
+  });
+
+  it("maps runtime+channel routes into synthetic execution provider IDs", () => {
+    const def = resolveSpaceDispatchDefault({ runtime: "claude", channel: "gw", model: "opus", effort: "high" }, globalDef);
+    expect(def).toEqual({ provider: "execution:gw:claude", runtime: "claude", model: "opus", effort: "high" });
+    const setup = assistantSetup({ session: undefined, isMain: false, kept: true, def }, info);
+    expect(setup).toMatchObject({ provider: "execution:gw:claude", runtime: "claude", channel: "gw", model: "opus", effort: "high", source: "default" });
+  });
+
+  it("inherits global provider when only model or effort is overridden", () => {
+    expect(resolveSpaceDispatchDefault({ model: "claude-sonnet-4-6", effort: "low" }, globalDef)).toEqual({
+      provider: "claude",
+      model: "claude-sonnet-4-6",
+      model_source: undefined,
+      effort: "low",
+    });
+  });
+});
+
+it("resolves a legacy misaligned agy variant pick (medium + xhigh) in assistantSetup and assistantPillView", () => {
+  const agyInfo: AssistantLaunchers = {
+    launchers: [{ name: "agy", agent: "agy", source: "agy", assistant: true }],
+    unavailable: [],
+  };
+  const agyCatalog: ModelList = {
+    list: {
+      agent: "agy",
+      models: [
+        { id: "gemini-test-neon-medium", name: "Gemini Test Neon (Medium)", efforts: ["low", "medium", "high", "xhigh"], default_effort: "medium" },
+        { id: "gemini-test-neon-xhigh", name: "Gemini Test Neon (XHigh)", efforts: ["low", "medium", "high", "xhigh"], default_effort: "xhigh" },
+      ],
+    },
+  };
+  const c = chat({
+    session: session({
+      agent: "agy",
+      launcher: "agy",
+      model: "gemini-test-neon-xhigh",
+      requested_model: "gemini-test-neon-medium",
+      effort: "xhigh",
+      model_pick: { launcher: "agy", model: "gemini-test-neon-medium", effort: "xhigh" },
+    }),
+  });
+  const setup = assistantSetup(c, agyInfo);
+  expect(setup).toEqual({ provider: "agy", model: "gemini-test-neon-xhigh", source: "pick" });
+  expect(assistantPillView(c, setup, agyInfo, agyCatalog)).toMatchObject({
+    engine: "agy",
+    model: "Gemini Test Neon",
+    effort: "xhigh",
+  });
+});
+
+it("keeps High disabled while its quota awaits verification", () => {
+  const info = { launchers: [{ name: "agy", agent: "agy" }], unavailable: [], def: { provider: "agy" } } as AssistantLaunchers;
+  const result = assistantPanel({ provider: "agy", source: "own" }, info, () => ({ list: {
+    agent: "agy", models: [{ id: "gemini-4-neon-high", name: "High" }, { id: "other", name: "Other" }],
+    unavailable_models: { "gemini-4-neon-high": "2026-12-03T06:58:00Z", other: null },
+    pending_quota_models: ["gemini-4-neon-high"],
+  } }));
+  const rows = result.providers[0].models;
+  expect(rows?.[0].unavailable).toBe(t("ui-modelpanel.quota_pending"));
+  expect(rows?.[1].unavailable).toBe(t("ui-modelpanel.quota_exhausted"));
+});
+
+describe("runtime launcher without a model list (#31512)", () => {
+  const sharedFixture: AssistantLaunchers = {
+    launchers: [
+      { name: "runtime", source: "runtime", agent: "claude", assistant: true, model: "默认" },
+      { name: "codex-gw", source: "persona", agent: "codex", model: "gpt-5.5" },
+      { name: "team-api", source: "persona", agent: "claude", model: "claude-sonnet-4-5" },
+    ],
+    def: { provider: "runtime" },
+    unavailable: [],
+  };
+  const fixtureLists: Record<string, ModelList> = {
+    runtime: { list: { agent: "claude", models: [] } },
+    "codex-gw": { list: { agent: "codex", models: [] } },
+    "team-api": { list: { agent: "claude", models: [] } },
+  };
+  const fixtureListOf = (name: string) => fixtureLists[name] ?? {};
+
+  it("synthesizes a pickable Default model row for a runtime launcher with an empty model list and placeholder model", () => {
+    const main = chat({
+      isMain: true,
+      followsDefault: true,
+      session: session({ launcher: "claude", agent: "claude", model: "opus", effort: "high" }),
+    });
+    const setup = assistantSetup(main, sharedFixture);
+    expect(setup).toEqual({ provider: "claude", model: "opus", effort: "high", source: "own" });
+
+    const { providers, state } = assistantPanel(setup, sharedFixture, fixtureListOf, { running: true, engine: "claude", switching: true });
+    const runtime = providers.find((p) => p.id === "runtime")!;
+    expect(runtime.isDefault).toBe(true);
+    expect(runtime.unavailable).toBeUndefined();
+    expect(runtime.models).toEqual([
+      {
+        id: "default",
+        name: t("ui-modelpanel.default_row"),
+        description: t("ui-modelpanel.desc_use_default"),
+        providerDefault: true,
+        efforts: [],
+      },
+    ]);
+    // Selecting the runtime Default row produces a model-less launcher pick that triggers the connection switch.
+    expect(assistantPickOf({ provider: "runtime", model: "default" }, fixtureLists.runtime.list, state.current)).toEqual({ launcher: "runtime" });
+    const sections = panelSections({ providers, state, view: { kind: "provider", provider: "runtime" }, query: "", favorites: [], recent: [], overrides: {} });
+    expect(sections).toHaveLength(1);
+    expect(sections[0].rows.map((r) => [r.provider.id, r.model.id])).toEqual([["runtime", "default"]]);
+  });
+
+  it("highlights the synthesized Default row as current when the conversation already runs on that runtime launcher", () => {
+    const onRuntime = chat({
+      isMain: true,
+      followsDefault: true,
+      session: session({ launcher: "runtime", agent: "claude", source_kind: "runtime", source_instance_id: "runtime", model: undefined, effort: undefined }),
+    });
+    const setup = assistantSetup(onRuntime, sharedFixture);
+    expect(setup).toEqual({ provider: "runtime", model: undefined, effort: undefined, source: "default" });
+    const { state } = assistantPanel(setup, sharedFixture, fixtureListOf, { running: true, engine: "claude", switching: true });
+    expect(state.current).toEqual({ provider: "runtime", model: "default" });
+    expect(assistantPickOf({ provider: "runtime", model: "default" }, fixtureLists.runtime.list, state.current)).toBeNull();
+  });
+});
+
+describe("unavailable providers in assistantPillView", () => {
+  it("matches unavailable entries by exact or launcher-prefixed name and ignores synthetic execution ids", () => {
+    expect(findAssistantUnavailable(info, "gpt-direct")?.display_name).toBe("GPT direct");
+    expect(findAssistantUnavailable(info, "launcher.gpt-direct")?.display_name).toBe("GPT direct");
+    expect(findAssistantUnavailable(info, "execution:gpt-direct:claude")).toBeUndefined();
+  });
+
+  it("keeps an unavailable direct API default or pick on engine 'api' with its display_name", () => {
+    const outOfScopeApi: AssistantLaunchers = {
+      launchers: [{ name: "claude", source: "builtin" }],
+      def: { provider: "launcher.messages-oos", model: "claude-sonnet-5-5" },
+      unavailable: [
+        { name: "messages-oos", display_name: "Team Messages API", kind: "api", api: "messages", code: "launcher_out_of_scope", reason: "Out of scope" },
+        { name: "gpt-direct", display_name: "GPT direct", kind: "api", api: "responses", code: "api_protocol", reason: "Responses API" },
+      ],
+    };
+
+    const freshDefault = chat({ isMain: true, session: undefined });
+    const freshSetup = assistantSetup(freshDefault, outOfScopeApi);
+    expect(freshSetup).toMatchObject({ provider: "launcher.messages-oos", model: "claude-sonnet-5-5", source: "default" });
+    expect(assistantPillView(freshDefault, freshSetup, outOfScopeApi, {})).toMatchObject({
+      engine: "api",
+      provider: "Team Messages API",
+      model: "Sonnet 5.5",
+    });
+
+    const runningClaude = chat({ isMain: true, session: session({ agent: "claude", launcher: "claude", model: "claude-opus-5-5" }) });
+    const runningSetup = assistantSetup(runningClaude, outOfScopeApi);
+    expect(runningSetup).toMatchObject({ provider: "launcher.messages-oos", model: "claude-sonnet-5-5", source: "default" });
+    expect(assistantPillView(runningClaude, runningSetup, outOfScopeApi, { list: { agent: "claude", models: [] } })).toMatchObject({
+      engine: "api",
+      provider: "Team Messages API",
+      model: "Sonnet 5.5",
+    });
+
+    const pickedDirect = chat({ session: session({ model_pick: { launcher: "gpt-direct", model: "gpt-5.4" } }) });
+    const pickedSetup = assistantSetup(pickedDirect, outOfScopeApi);
+    expect(assistantPillView(pickedDirect, pickedSetup, outOfScopeApi, { list: { agent: "claude", models: [] } })).toMatchObject({
+      engine: "api",
+      provider: "GPT direct",
+      model: "GPT-5.4",
+    });
+  });
+
+  it("never misclassifies an unavailable direct API named after a marked runtime or leaks legacy Claude session metadata", () => {
+    const colliding: AssistantLaunchers = {
+      launchers: [
+        { name: "claude", source: "builtin" },
+        { name: "opencode-rt", source: "opencode", display_name: "OpenCode", agent: "opencode", assistant: true },
+      ],
+      def: { provider: "opencode", model: "gpt-5.4" },
+      unavailable: [
+        { name: "opencode", display_name: "OpenCode Direct", kind: "api", agent: "", api: "chat", code: "api_protocol", reason: "Chat Completions API" },
+      ],
+    };
+
+    const runningClaude = chat({ isMain: true, session: session({ agent: "claude", launcher: "claude", model: "claude-opus-5-5" }) });
+    const setup = assistantSetup(runningClaude, colliding);
+    expect(setup).toMatchObject({ provider: "opencode", model: "gpt-5.4", source: "default" });
+    expect(assistantPillView(runningClaude, setup, colliding, { list: { agent: "opencode", models: [] } })).toMatchObject({
+      engine: "api",
+      provider: "OpenCode Direct",
+      model: "GPT-5.4",
+    });
+
+    const legacyClaude = chat({
+      isMain: true,
+      def: { provider: "opencode" },
+      session: session({ agent: "claude", launcher: undefined, model: "claude-sonnet-5-5", agent_label: "Claude Custom" }),
+    });
+    const legacySetup = assistantSetup(legacyClaude, colliding);
+    const legacyView = assistantPillView(legacyClaude, legacySetup, colliding, {});
+    expect(legacyView).toMatchObject({ engine: "api", provider: "OpenCode Direct" });
+    expect(legacyView.model).toBeUndefined();
+    expect(legacyView.engineLabel).toBeUndefined();
+  });
+
+  it("preserves engine and display_name for unavailable non-API providers such as Codex and Paseo", () => {
+    const nonApiUnavailable: AssistantLaunchers = {
+      launchers: [{ name: "claude", source: "builtin" }],
+      def: { provider: "claude" },
+      unavailable: [
+        { name: "codex-work", display_name: "Codex Work", kind: "launcher", agent: "codex", code: "launcher_out_of_scope", reason: "Out of scope" },
+        { name: "grok", display_name: "Grok", kind: "launcher", agent: "paseo", code: "not_main_chat", reason: "Cannot run main chat" },
+      ],
+    };
+
+    const codexPick = chat({ session: session({ model_pick: { launcher: "codex-work", model: "gpt-5.5" } }) });
+    expect(assistantPillView(codexPick, assistantSetup(codexPick, nonApiUnavailable), nonApiUnavailable, {})).toMatchObject({
+      engine: "codex",
+      provider: "Codex Work",
+      model: "GPT-5.5",
+    });
+
+    const paseoPick = chat({ session: session({ model_pick: { launcher: "grok", model: "grok-4" } }) });
+    expect(assistantPillView(paseoPick, assistantSetup(paseoPick, nonApiUnavailable), nonApiUnavailable, {})).toMatchObject({
+      engine: "grok",
+      provider: "Grok",
+      model: "Grok 4",
+    });
   });
 });

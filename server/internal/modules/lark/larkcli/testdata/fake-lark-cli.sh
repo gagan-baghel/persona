@@ -85,7 +85,7 @@ case "${1:-}" in
     if [ "${2:-}" = "list" ]; then
       cat <<'JSON'
 [
-  {"name":"example","appId":"cli_example","brand":"feishu","user":"Example User","tokenStatus":"valid"},
+  {"name":"example","appId":"cli_example","brand":"feishu","user":"Example User","tokenStatus":"valid","active":true},
   {"name":"other","appId":"cli_other","brand":"lark","user":"","tokenStatus":"signed_out"},
   {"name":"persona","appId":"cli_example","brand":"feishu","user":"Example User","tokenStatus":"valid"}
 ]
@@ -115,6 +115,18 @@ JSON
     esac
     ;;
   im)
+    if [ "${2:-}" = +messages-send ] || [ "${2:-}" = +messages-reply ]; then
+      prev=""
+      for arg in "$@"; do
+        if [ "$prev" = "--text" ]; then
+          case "$arg" in
+            @*) printf 'cannot read file "%s"\n' "${arg#@}" >&2; exit 2 ;;
+            -) printf '%s\n' 'cannot read stdin' >&2; exit 2 ;;
+          esac
+        fi
+        prev="$arg"
+      done
+    fi
     if [ "${2:-}" = +messages-mget ] && [ -n "${LARKCLI_FAKE_ROOT:-}" ]; then
       cat "$LARKCLI_FAKE_ROOT"
       exit 0
@@ -152,6 +164,19 @@ JSON
           *) cat "$base/inbox_page1.json" ;;
         esac
         ;;
+      inbox_stale_page*:+messages-search)
+        case " $* " in
+          *" --page-token "*)
+            printf '%s\n' '{"ok":false,"error":{"type":"api","code":1020,"message":"page_token is invalid or expired, please start a new search"}}' >&2
+            exit 1
+            ;;
+        esac
+        case "$scenario" in
+          inbox_stale_page_retry_fails) cat "$base/error_rate_limited.json" >&2; exit 4 ;;
+          inbox_stale_page_again) cat "$base/inbox_page1.json" ;;
+          *) cat "$base/inbox_search.json" ;;
+        esac
+        ;;
       inbox:+chat-messages-list|inbox:+threads-messages-list|inbox_pages:+chat-messages-list|inbox_pages:+threads-messages-list)
         cat "$base/inbox_context.json"
         ;;
@@ -184,10 +209,14 @@ JSON
         esac
         ;;
       *:+chat-messages-list|*:+threads-messages-list)
-        case " $* " in
-          *" oc_example_dm "*) cat "$base/messages_dm.json" ;;
-          *) cat "$base/messages.json" ;;
-        esac
+        if [ -n "${LARKCLI_FAKE_MESSAGES:-}" ]; then
+          cat "$LARKCLI_FAKE_MESSAGES"
+        else
+          case " $* " in
+            *" oc_example_dm "*) cat "$base/messages_dm.json" ;;
+            *) cat "$base/messages.json" ;;
+          esac
+        fi
         ;;
       *:+messages-search|*:+chat-search) cat "$base/search.json" ;;
       *) cat "$base/search.json" ;;

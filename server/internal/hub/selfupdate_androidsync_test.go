@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -79,7 +80,7 @@ func TestAndroidAppFromTheRelease(t *testing.T) {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/app/android/"+path, nil)
 		r.RemoteAddr = net.JoinHostPort(netip.AddrFrom4([4]byte{127, 0, 0, 1}).String(), "1")
-		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
 		return w
@@ -129,5 +130,85 @@ func TestAndroidAppWithoutUpdateSource(t *testing.T) {
 	}
 	if asked {
 		t.Fatal("a hub with no update source tried to fetch a release or Android APK")
+	}
+}
+
+// A hub on the beta channel reads android.json from the beta-channel pointer and downloads the APK from the immutable
+// v<version> prerelease tag, serving it from its isolated beta cache directory.
+func TestAndroidAppFromBetaRelease(t *testing.T) {
+	h := newTestHub(t)
+	h.version = "0.18.0-beta.3"
+	h.build = update.Make(h.version, update.Release, "202612131000", "https://github.com/nwverse/persona/releases/latest/download")
+	h.upd.settings.Source = update.ChannelBeta
+	logs := &syncLog{}
+	h.logger = log.New(logs, "", 0)
+
+	apk := bytes.Repeat([]byte("beta signed dex bytes "), 1024)
+	sum := sha256.Sum256(apk)
+	digest := hex.EncodeToString(sum[:])
+	release := map[string]any{
+		"version": "0.18.0-beta.4", "name": "Persona-0.18.0-beta.4-android.apk", "package_name": "app.example.persona",
+		"version_code": 180004, "version_name": "0.18.0-beta.4", "min_sdk": 29, "certificate_sha256": strings.Repeat("c", 64),
+		"sha256": digest, "size": len(apk), "source_sha": strings.Repeat("a", 40), "notes": "",
+	}
+	manifest, err := json.Marshal(release)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pointerAPKRequests := 0
+	tagAPKRequests := 0
+	h.upd.client = &http.Client{Transport: updateLoopTransport(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.String() {
+		case "https://github.com/nwverse/persona/releases/download/beta-channel/android.json":
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(manifest))}, nil
+		case "https://github.com/nwverse/persona/releases/download/beta-channel/Persona-0.18.0-beta.4-android.apk":
+			pointerAPKRequests++
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(""))}, nil
+		case "https://github.com/nwverse/persona/releases/download/v0.18.0-beta.4/Persona-0.18.0-beta.4-android.apk":
+			tagAPKRequests++
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(apk))}, nil
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+	})}
+
+	h.upd.syncAndroid(context.Background())
+	h.upd.syncAndroid(context.Background())
+	if pointerAPKRequests != 0 {
+		t.Fatalf("requested beta APK from pointer %d times, want 0", pointerAPKRequests)
+	}
+	if tagAPKRequests != 1 {
+		t.Fatalf("requested beta APK from immutable tag %d times, want 1", tagAPKRequests)
+	}
+	if n := logs.about("offered the release's Android app"); n != 1 {
+		t.Fatalf("logged the new beta Android app %d times: %v", n, logs.lines)
+	}
+
+	h.store = newPairStore()
+	token := "jp_android-beta-release"
+	if err := h.store.CreatePairToken(context.Background(), hashToken(token), time.Now().Add(time.Minute), ""); err != nil {
+		t.Fatal(err)
+	}
+	handler := h.routes()
+	request := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/app/android/"+path, nil)
+		r.RemoteAddr = net.JoinHostPort(netip.AddrFrom4([4]byte{127, 0, 0, 1}).String(), "1")
+		r.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	w := request("latest")
+	var latest map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &latest); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("latest: %d %s", w.Code, w.Body)
+	}
+	if latest["version_code"] != float64(180004) || latest["version_name"] != "0.18.0-beta.4" || latest["download_url"] != "/api/v1/app/android/apk?sha256="+digest {
+		t.Fatalf("latest: %v", latest)
+	}
+	if w := request("apk?sha256=" + digest); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), apk) {
+		t.Fatalf("apk: %d", w.Code)
 	}
 }

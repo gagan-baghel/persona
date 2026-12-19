@@ -1,0 +1,21 @@
+{
+  "title": "本周运营概览",
+  "fallback": "本周新增用户 12,480，环比增长 8.2%；活跃用户 86,204；付费转化率 4.7%；平均响应 186ms；故障 0 起。",
+  "sections": [
+    {
+      "title": "核心指标",
+      "items": [
+        {
+          "type": "stat_grid",
+          "stats": [
+            {"label": "新增用户", "value": "12,480", "detail": "环比 +8.2%", "tone": "positive"},
+            {"label": "活跃用户", "value": "86,204", "detail": "DAU/WAU"},
+            {"label": "付费转化率", "value": "4.7%", "detail": "环比 +0.3pt", "tone": "positive"},
+            {"label": "平均响应", "value": "186ms", "detail": "P50"},
+            {"label": "故障数", "value": "0", "detail": "本周", "tone": "positive"}
+          ]
+        }
+      ]
+    }
+  ]
+}

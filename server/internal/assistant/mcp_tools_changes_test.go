@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_tools_prompts
+
 package assistant
 
 import (
@@ -5,47 +7,51 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestLeaderToolWatchDoesNotCacheStateReadFailure(t *testing.T) {
 	ft := newFleetTest(t)
-	s := ft.s
-	ctx := context.Background()
-	cursor, _ := s.mcpChanges.snapshot()
-	s.mcpChanges.notify()
-	ft.st.setFailSetting(errors.New("database down"))
+	s, ctx := ft.s, t.Context()
+	cursor, _ := s.mcpChanges.Snapshot()
+	s.mcpChanges.Notify()
+	ft.st.FailSettings(errors.New("database down"))
 	failed := s.sessionMCPToolsSince(ctx, "mac", "leader", false, false, cursor)
 	if failed["error"] == nil || failed["revision"] != nil || failed["tools"] != nil {
 		t.Fatalf("failed state read became a cacheable empty list: %+v", failed)
 	}
-	ft.st.setFailSetting(nil)
+	ft.st.FailSettings(nil)
 	// No further task-link change: retrying the unconsumed cursor must recover.
-	recovered := s.sessionMCPToolsSince(ctx, "mac", "leader", false, false, cursor)
-	if recovered["error"] != nil || recovered["revision"] == nil || recovered["unchanged"] == true {
-		t.Fatalf("state recovery needs another link change: %+v", recovered)
-	}
+	discoveryTools(t, s.sessionMCPToolsSince(ctx, "mac", "leader", false, false, cursor))
 }
 
 func TestLeaderToolWatchCancellationAndRestart(t *testing.T) {
 	s, _ := newQuietService(t)
-	cursor, changed := s.mcpChanges.snapshot()
-	ctx, cancel := context.WithCancel(context.Background())
+	first := s.sessionMCPToolsSince(t.Context(), "box", "unknown", false, false, "")
+	_, cursor := discoveryTools(t, first)
+	digest := first["catalog_digest"].(string)
+	if digest == "" || !strings.Contains(cursor, ":catalog_digest="+digest) {
+		t.Fatal("cursor omits catalog")
+	}
+	discoveryTools(t, s.sessionMCPToolsSince(t.Context(), "box", "unknown", false, false, strings.Replace(cursor, digest, "previous", 1)))
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	got := s.sessionMCPToolsSince(ctx, "box", "unknown", false, false, cursor)
 	if got["unchanged"] != true || got["revision"] != cursor {
 		t.Fatalf("cancelled watch: %+v", got)
 	}
-	select {
-	case <-changed:
+	if next, _ := s.mcpChanges.Snapshot(); !strings.HasPrefix(cursor, next+":") {
 		t.Fatal("cancellation changed rights")
-	default:
 	}
 	other, _ := newQuietService(t)
 	restarted := other.sessionMCPToolsSince(context.Background(), "box", "unknown", false, false, cursor)
-	if restarted["revision"] == cursor || restarted["unchanged"] == true {
+	if restarted["revision"] == cursor || restarted["unchanged"] == true || restarted["catalog_digest"] != digest {
 		t.Fatalf("restart did not invalidate the old cursor: %+v", restarted)
 	}
 }
@@ -124,23 +130,56 @@ func TestLeaderContinuationUsesNewPlanRole(t *testing.T) {
 	}
 }
 
+func TestPageRoutineSnapshotInvalidatedOnOriginAndRunRecord(t *testing.T) {
+	ft := newFleetTest(t)
+	s := ft.s
+	ctx := context.Background()
+	sc, err := s.schedule().LockedSchedule(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc.Tasks = append(sc.Tasks, schedule.Task{
+		ID: "rt_invalidate", PageID: "pg_0000000000000009", Enabled: true,
+		Repeat: schedule.RepeatDaily, Time: "09:00", LastRun: time.Now().UTC(),
+	})
+	sc.Mu.Unlock()
+
+	before := len(ft.d.callsTo("mac", assistantwire.NodeMCPVisibilityInvalidate))
+	s.originSet(ctx, "mac", "fresh-routine", OriginTask, "rt_invalidate", "")
+	afterOrigin := len(ft.d.callsTo("mac", assistantwire.NodeMCPVisibilityInvalidate))
+	if afterOrigin != before+1 {
+		t.Fatalf("origin recording emitted %d invalidations, want 1", afterOrigin-before)
+	}
+	s.pageRoutineRunRecorded(ctx, "rt_invalidate", "run_test", "mac", "fresh-routine")
+	afterRun := len(ft.d.callsTo("mac", assistantwire.NodeMCPVisibilityInvalidate))
+	if afterRun != afterOrigin+1 {
+		t.Fatalf("RecordRun forwarding emitted %d invalidations, want 1", afterRun-afterOrigin)
+	}
+
+	s.beginPageRoutineStart(ctx, "mac", StartParams{Origin: OriginTask, OriginRef: "rt_invalidate", MachineID: "mac", NewSessionID: "pending-routine", TaskExecution: true}, false)
+	pendingStart := len(ft.d.callsTo("mac", assistantwire.NodeMCPVisibilityInvalidate))
+	s.originSet(ctx, "mac", "pending-routine", OriginTask, "rt_invalidate", "")
+	s.pageRoutineRunRecorded(ctx, "rt_invalidate", "run_test", "mac", "pending-routine")
+	if got := len(ft.d.callsTo("mac", assistantwire.NodeMCPVisibilityInvalidate)); got != pendingStart {
+		t.Fatalf("unchanged pending-to-durable access emitted %d extra invalidations", got-pendingStart)
+	}
+}
+
 func TestLeaderWatchRegisteredBeforeLink(t *testing.T) {
-	s, _ := newQuietService(t)
+	s := newKBService(t, newFakeHub()) // the owner's working-rule tools follow the same late link
 	ctx := context.Background()
 	todo, err := s.createTaskTodo(ctx, "Leader", "", "conv1", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cursor, _ := s.mcpChanges.snapshot()
-	watchCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	before, cursor := discoveryTools(t, s.sessionMCPToolsSince(ctx, "box", "leader", false, false, ""))
 	result := make(chan map[string]any, 1)
-	go func() { result <- s.sessionMCPToolsSince(watchCtx, "box", "leader", false, false, cursor) }()
+	go func() { result <- s.sessionMCPToolsSince(t.Context(), "box", "leader", false, false, cursor) }()
 	if err := s.linkPlanAgent(ctx, PlanTask{TodoID: todo.ID, Role: roleLeader}, "box", "leader", false); err != nil {
 		t.Fatal(err)
 	}
-	got := <-result
-	if !slices.Contains(leaderToolNames(got["tools"].([]proto.Tool)), "task_review") {
+	got := leaderToolNames((<-result)["tools"].([]proto.Tool))
+	if !slices.Contains(got, "task_review") || !slices.Contains(got, "kb_agent_read") || slices.Contains(leaderToolNames(before), "kb_agent_read") {
 		t.Fatalf("watch result: %+v", got)
 	}
 }

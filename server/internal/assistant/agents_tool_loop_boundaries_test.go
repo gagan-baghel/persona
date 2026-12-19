@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -88,7 +90,7 @@ func TestToolLoopReconnectContinuedProgressWithdrawsStaleCard(t *testing.T) {
 
 func TestToolLoopReadFailureDoesNotHideOrdinaryWorkWhenOff(t *testing.T) {
 	store := &workMemStore{}
-	store.failKey(toolLoopsSetting, errors.New("loop storage unavailable"))
+	store.FailKey(toolLoopsSetting, errors.New("loop storage unavailable"))
 	row := db.SessionWork{MachineID: "box", SessionID: "s1", TurnAt: time.Now().UTC(), Work: proto.WorkState{Phase: proto.WorkDone, Line: "Done"}}
 	if err := store.PutSessionWork(context.Background(), row); err != nil {
 		t.Fatal(err)
@@ -104,31 +106,18 @@ func TestToolLoopReadFailureDoesNotHideOrdinaryWorkWhenOff(t *testing.T) {
 	}
 }
 
-type failingLoopBatchStore struct {
-	*workMemStore
-	fail atomic.Bool
-}
-
-func (s *failingLoopBatchStore) PutSettings(ctx context.Context, values map[string]any) error {
-	if s.fail.Load() {
-		return errors.New("atomic settings write failed")
-	}
-	return s.workMemStore.memStore.PutSettings(ctx, values)
-}
-
 func TestToolLoopDisableWriteFailureKeepsSettingsAndCard(t *testing.T) {
-	_, f, base, _, card := persistentLoopFixture(t)
+	_, f, store, _, card := persistentLoopFixture(t)
 	old := TriageSwitches{Enabled: true, ToolLoop: true, Wake: true}
-	if err := base.PutSetting(context.Background(), triageSettingKey, old); err != nil {
+	if err := store.PutSetting(context.Background(), triageSettingKey, old); err != nil {
 		t.Fatal(err)
 	}
-	store := &failingLoopBatchStore{workMemStore: base}
 	s := newServiceOn(t, f, store)
 	s.work.switches = &old
 	if err := s.loadToolLoops(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	store.fail.Store(true)
+	store.failBatch.Store(true)
 	if err := s.putTriageSwitches(context.Background(), TriageSwitches{Enabled: true, Wake: true}); err == nil {
 		t.Fatal("failed atomic write was acknowledged")
 	}
@@ -148,29 +137,27 @@ func TestToolLoopDisableWriteFailureKeepsSettingsAndCard(t *testing.T) {
 	}
 }
 
-type failingLoopExpiryStore struct {
-	*fleetMem
+// loopExpiryFaults are the faults of expiryLoopFixture's store: the tool loop write that brings puts to failAt fails,
+// and so does the next interaction outcome write while failHistory is set.
+type loopExpiryFaults struct {
 	puts, failAt atomic.Int32
 	failHistory  atomic.Bool
 }
 
-func (s *failingLoopExpiryStore) PutSetting(ctx context.Context, key string, value any) error {
-	if key == toolLoopsSetting && s.puts.Add(1) == s.failAt.Load() {
-		return errors.New("loop state write failed")
-	}
-	return s.fleetMem.PutSetting(ctx, key, value)
-}
-
-func (s *failingLoopExpiryStore) FinishInteraction(ctx context.Context, id, status string, r *proto.Resolution) error {
-	if s.failHistory.CompareAndSwap(true, false) {
-		return errors.New("history write failed")
-	}
-	return s.fleetMem.FinishInteraction(ctx, id, status, r)
-}
-
-func expiryLoopFixture(t *testing.T) (*Service, *fakeHub, *failingLoopExpiryStore, proto.Interaction) {
+func expiryLoopFixture(t *testing.T) (*Service, *fakeHub, *fleetOver, *loopExpiryFaults, proto.Interaction) {
 	t.Helper()
-	store := &failingLoopExpiryStore{fleetMem: newFleetMem()}
+	m, faults := newFleetMem(), &loopExpiryFaults{}
+	store := &fleetOver{fleetMem: m, putSetting: func(ctx context.Context, key string, value any) error {
+		if key == toolLoopsSetting && faults.puts.Add(1) == faults.failAt.Load() {
+			return errors.New("loop state write failed")
+		}
+		return m.PutSetting(ctx, key, value)
+	}, finishInteraction: func(ctx context.Context, id, status string, r *proto.Resolution) error {
+		if faults.failHistory.CompareAndSwap(true, false) {
+			return errors.New("history write failed")
+		}
+		return m.FinishInteraction(ctx, id, status, r)
+	}}
 	f := newFakeHub()
 	c := proto.Session{SessionID: "s1", Status: proto.StatusWorking, ToolLoop: &proto.ToolLoop{Tool: "Read", Count: 30, Since: time.Now().Add(-time.Minute).UTC()}}
 	f.setSessions("box", c)
@@ -193,11 +180,11 @@ func expiryLoopFixture(t *testing.T) (*Service, *fakeHub, *failingLoopExpiryStor
 	if err := store.InsertInteraction(context.Background(), card); err != nil {
 		t.Fatal(err)
 	}
-	return s, f, store, card
+	return s, f, store, faults, card
 }
 
 func TestToolLoopExpiryRecordsExpiredAttribution(t *testing.T) {
-	s, _, store, card := expiryLoopFixture(t)
+	s, _, store, _, card := expiryLoopFixture(t)
 	s.checkToolLoops(context.Background())
 	if got := store.endedAs(card.ID); got != db.EndedByExpired {
 		t.Fatalf("tool-loop expiry recorded ended_by %q, want %q", got, db.EndedByExpired)
@@ -205,8 +192,8 @@ func TestToolLoopExpiryRecordsExpiredAttribution(t *testing.T) {
 }
 
 func TestToolLoopExpirySaveFailureRetriesEverything(t *testing.T) {
-	s, f, store, card := expiryLoopFixture(t)
-	store.failAt.Store(store.puts.Load() + 1) // unchanged tick snapshot is skipped; expiration save fails
+	s, f, store, faults, card := expiryLoopFixture(t)
+	faults.failAt.Store(faults.puts.Load() + 1) // unchanged tick snapshot is skipped; expiration save fails
 	s.checkToolLoops(context.Background())
 	if cards := s.workCards(); len(cards) != 1 || cards[0].ID != card.ID {
 		t.Fatalf("failed expiry lost retryable card: %+v", cards)
@@ -240,8 +227,8 @@ func TestToolLoopExpirySaveFailureRetriesEverything(t *testing.T) {
 }
 
 func TestToolLoopExpiryMarkerClearFailureRetries(t *testing.T) {
-	s, f, store, card := expiryLoopFixture(t)
-	store.failAt.Store(store.puts.Load() + 2) // expiration save succeeds; marker clear fails
+	s, f, store, faults, card := expiryLoopFixture(t)
+	faults.failAt.Store(faults.puts.Load() + 2) // expiration save succeeds; marker clear fails
 	s.checkToolLoops(context.Background())
 	if status, _, _ := store.InteractionOutcome(context.Background(), card.ID); status != "expired" {
 		t.Fatalf("history did not expire: %s", status)
@@ -266,8 +253,8 @@ func TestToolLoopExpiryMarkerClearFailureRetries(t *testing.T) {
 }
 
 func TestToolLoopExpiryHistorySurvivesNewTurn(t *testing.T) {
-	s, f, store, card := expiryLoopFixture(t)
-	store.failHistory.Store(true)
+	s, f, store, faults, card := expiryLoopFixture(t)
+	faults.failHistory.Store(true)
 	s.checkToolLoops(context.Background())
 	s.clearToolLoop([2]string{"box", "s1"}, loopTurnChanged)
 	s = newServiceOn(t, f, store)
@@ -276,18 +263,6 @@ func TestToolLoopExpiryHistorySurvivesNewTurn(t *testing.T) {
 	if status, _, _ := store.InteractionOutcome(context.Background(), card.ID); status != "expired" {
 		t.Fatalf("new turn lost pending expiry: %s", status)
 	}
-}
-
-type failingTriagePutStore struct {
-	*failingLoopExpiryStore
-	fail atomic.Bool
-}
-
-func (s *failingTriagePutStore) PutSetting(ctx context.Context, key string, value any) error {
-	if key == triageSettingKey && s.fail.Load() {
-		return errors.New("triage settings write failed")
-	}
-	return s.failingLoopExpiryStore.PutSetting(ctx, key, value)
 }
 
 func TestToolLoopExpirySurvivesDisabledSettingsUpdateAfterRestart(t *testing.T) {
@@ -302,13 +277,19 @@ func TestToolLoopExpirySurvivesDisabledSettingsUpdateAfterRestart(t *testing.T) 
 		{"loop read unavailable", false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, f, base, card := expiryLoopFixture(t)
-			base.failHistory.Store(true)
+			s, f, base, faults, card := expiryLoopFixture(t)
+			faults.failHistory.Store(true)
 			s.checkToolLoops(context.Background())
 			if err := s.putTriageSwitches(context.Background(), TriageSwitches{Enabled: true}); err != nil {
 				t.Fatal(err)
 			}
-			store := &failingTriagePutStore{failingLoopExpiryStore: base}
+			var fail atomic.Bool // the triage settings writes fail while it is set
+			store := &fleetOver{fleetMem: base.fleetMem, putSetting: func(ctx context.Context, key string, value any) error {
+				if key == triageSettingKey && fail.Load() {
+					return errors.New("triage settings write failed")
+				}
+				return base.PutSetting(ctx, key, value)
+			}, finishInteraction: base.finishInteraction}
 			s = newServiceOn(t, f, store)
 			if tc.loaded {
 				if err := s.loadToolLoops(context.Background()); err != nil {
@@ -316,19 +297,15 @@ func TestToolLoopExpirySurvivesDisabledSettingsUpdateAfterRestart(t *testing.T) 
 				}
 			}
 			if tc.failRead {
-				store.mu.Lock()
-				store.failKeys = map[string]error{toolLoopsSetting: errors.New("loop read unavailable")}
-				store.mu.Unlock()
+				store.FailKey(toolLoopsSetting, errors.New("loop read unavailable"))
 			}
-			store.fail.Store(tc.failPut)
+			fail.Store(tc.failPut)
 			err := s.putTriageSwitches(context.Background(), TriageSwitches{Enabled: true, Wake: true})
 			if (err != nil) != tc.failPut {
 				t.Fatalf("settings update error = %v", err)
 			}
-			store.fail.Store(false)
-			store.mu.Lock()
-			delete(store.failKeys, toolLoopsSetting)
-			store.mu.Unlock()
+			fail.Store(false)
+			store.FailKey(toolLoopsSetting, nil)
 			var rows []savedToolLoop
 			if ok, err := store.Setting(context.Background(), toolLoopsSetting, &rows); err != nil || !ok || len(rows) != 1 || rows[0].ExpiredID != card.ID {
 				t.Fatalf("pending expiry lost: %+v, %v", rows, err)
@@ -352,8 +329,8 @@ func TestToolLoopExpirySurvivesDisabledSettingsUpdateAfterRestart(t *testing.T) 
 }
 
 func TestToolLoopExpiryHistorySurvivesDisabling(t *testing.T) {
-	s, f, store, card := expiryLoopFixture(t)
-	store.failHistory.Store(true)
+	s, f, store, faults, card := expiryLoopFixture(t)
+	faults.failHistory.Store(true)
 	s.checkToolLoops(context.Background())
 	if err := s.putTriageSwitches(context.Background(), TriageSwitches{Enabled: true}); err != nil {
 		t.Fatal(err)
@@ -367,8 +344,8 @@ func TestToolLoopExpiryHistorySurvivesDisabling(t *testing.T) {
 }
 
 func TestToolLoopExpiryHistoryFailureSurvivesRestart(t *testing.T) {
-	s, f, store, card := expiryLoopFixture(t)
-	store.failHistory.Store(true)
+	s, f, store, faults, card := expiryLoopFixture(t)
+	faults.failHistory.Store(true)
 	s.checkToolLoops(context.Background())
 	if len(s.workCards()) != 0 {
 		t.Fatal("saved expired card remained visible")

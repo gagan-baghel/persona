@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { envValue } from '../runtime-sdk/lib/identity.js'
-import { defaultDbPath, openReadOnly } from './lib/db.js'
+import { defaultDbPath, defaultPtyDir, openReadOnly } from './lib/db.js'
 import { readConfiguredModel } from './lib/models.js'
 import { createOpencodeHost } from './lib/opencode.js'
 import { registerA2A } from './lib/a2a.js'
@@ -32,16 +32,26 @@ function config() {
   }
 }
 
+const moduleMarker = Symbol('persona-opencode-host')
+
 /** One host per server process: every location's plugin registers with it. */
 function host() {
   const slot = (globalThis.__personaOpencode ??= {})
-  if (slot.host) return slot.host // it connects again by itself when a location registers after all went away
+  if (slot.host && slot.marker === moduleMarker) return slot.host // it connects again by itself when a location registers after all went away
+  if (slot.host) {
+    try {
+      slot.host.stop?.()
+    } catch {}
+    slot.host = undefined
+  }
   const c = config()
   const configuredModel = typeof c.model === 'string' && c.model.trim()
     ? c.model.trim()
     : readConfiguredModel({ configDir: configDir() })
   slot.host = createOpencodeHost({
     openDb: () => openReadOnly(defaultDbPath()),
+    ptyDir: defaultPtyDir(),
+    startedAt: typeof process.uptime === 'function' ? Math.round(Date.now() - process.uptime() * 1000) : Date.now(),
     log: (m) => { if (envValue('PERSONA_OPENCODE_DEBUG')) console.error(m) },
   }, {
     socketPath: typeof c.socket === 'string' && c.socket ? c.socket : undefined,
@@ -54,6 +64,7 @@ function host() {
     model: configuredModel || undefined,
     instance: `opencode-${process.pid}`,
   })
+  slot.marker = moduleMarker
   return slot.host
 }
 

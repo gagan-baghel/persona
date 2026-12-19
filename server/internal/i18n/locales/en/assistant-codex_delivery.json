@@ -1,6 +1,10 @@
 {
+  "awaiting_receipt": "Answer received. Waiting for Codex to confirm delivery.",
   "queued": "The answer is queued. It will be delivered when the Agent is idle.",
   "unconfirmed": "Codex did not confirm the answer. Check the conversation or terminal before trying again.",
   "invalid_answer": "Answer each question before submitting.",
-  "gone": "The answer could not be delivered because the Agent ended or the question is no longer open."
+  "gone": "The answer could not be delivered because the Agent ended or the question is no longer open.",
+  "terminal_review": "Review the hooks in the original Codex terminal.",
+  "unavailable_source": "Waiting to read the original question again.",
+  "terminal_only": "Answer this question in the original Codex session."
 }

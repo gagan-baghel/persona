@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -8,38 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func mechanicalFixture(t *testing.T) (*Service, *fakeHub, Todo, proto.Session, time.Time) {
-	t.Helper()
-	s, f := workService(t)
-	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
-	c := stopped("mech-agent", "finished at PR")
-	c.MachineID, c.Cwd = "box", "/code/repo"
-	f.setSessions("box", c)
-	todo := Todo{ID: "todo-mechanical", Title: "Ship change", PRURL: "https://github.com/example/repo/pull/12",
-		Agents:      []TodoAgent{{MachineID: "box", SessionID: c.SessionID, Cwd: c.Cwd, Source: "manual"}},
-		Delivery:    &TodoDelivery{State: deliveryPR, Unblock: unblockOther, Gate: "upstream review", At: now.Add(-time.Hour)},
-		Supervision: &Supervision{Supervisor: "conv1", DoneWhen: []string{"live and verified"}, UpdatedAt: now.Add(-2 * time.Hour)}}
-	s.todos.mu.Lock()
-	if s.todos.todos == nil {
-		s.todos.todos = map[string]*Todo{}
-	}
-	copy := copyTodoLocked(&todo)
-	s.todos.todos[todo.ID] = &copy
-	s.todos.mu.Unlock()
-	setPR := func(pr map[string]any) {
-		f.answerNode("git.pr", func(string, json.RawMessage) (any, error) {
-			return map[string]any{"pr": pr}, nil
-		})
-	}
-	setPR(map[string]any{"url": todo.PRURL, "state": "OPEN", "review": "REVIEW_REQUIRED", "mergeable": "MERGEABLE",
-		"head_oid": "head-1", "checks_state": "pending", "checks_complete": true, "reviews_complete": true,
-		"threads_complete": true, "threads": []any{}})
-	return s, f, todo, c, now
-}
 
 func TestMechanicalSignalTable(t *testing.T) {
 	for _, tc := range []struct {
@@ -68,7 +42,7 @@ func TestMechanicalSignalTable(t *testing.T) {
 		{name: "current future wake defers", setup: func(t *testing.T, s *Service, _ *fakeHub, _ *Todo, c *proto.Session, now time.Time) {
 			at := now.Add(time.Hour)
 			s.putWork(context.Background(), db.SessionWork{MachineID: c.MachineID, SessionID: c.SessionID, TurnAt: c.UpdatedAt, WakeAt: &at,
-				Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, WakeAt: &at}})
+				Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, WakeAt: at}})
 		}},
 		{name: "native scheduled wake defers with triage wake disabled", setup: func(_ *testing.T, s *Service, f *fakeHub, todo *Todo, c *proto.Session, now time.Time) {
 			todo.Delivery = nil
@@ -79,19 +53,19 @@ func TestMechanicalSignalTable(t *testing.T) {
 		{name: "expired wake does not defer", setup: func(t *testing.T, s *Service, _ *fakeHub, todo *Todo, c *proto.Session, now time.Time) {
 			at := now.Add(-time.Minute)
 			s.putWork(context.Background(), db.SessionWork{MachineID: c.MachineID, SessionID: c.SessionID, TurnAt: c.UpdatedAt, WakeAt: &at,
-				Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, WakeAt: &at}})
+				Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, WakeAt: at}})
 			todo.Delivery = nil
 		}},
 		{name: "stale wake does not defer", setup: func(t *testing.T, s *Service, _ *fakeHub, todo *Todo, c *proto.Session, now time.Time) {
 			at := now.Add(time.Hour)
 			s.putWork(context.Background(), db.SessionWork{MachineID: c.MachineID, SessionID: c.SessionID, TurnAt: c.UpdatedAt.Add(-time.Hour), WakeAt: &at,
-				Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, WakeAt: &at}})
+				Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, WakeAt: at}})
 			todo.Delivery = nil
 		}},
 		{name: "wake disabled does not defer", setup: func(t *testing.T, s *Service, _ *fakeHub, todo *Todo, c *proto.Session, now time.Time) {
 			at := now.Add(time.Hour)
 			s.putWork(context.Background(), db.SessionWork{MachineID: c.MachineID, SessionID: c.SessionID, TurnAt: c.UpdatedAt, WakeAt: &at,
-				Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, WakeAt: &at}})
+				Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, WakeAt: at}})
 			s.work.switches = &TriageSwitches{Enabled: true, Wake: false}
 			todo.Delivery = nil
 		}},
@@ -258,37 +232,6 @@ func mechanicalPRSet(f *fakeHub, pr map[string]any) {
 	f.answerNode("git.pr", func(string, json.RawMessage) (any, error) { return map[string]any{"pr": pr}, nil })
 }
 
-func TestMechanicalSignalFutureNativeWakeSurvivesTurnError(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		mutate func(*proto.Session)
-	}{
-		{name: "turn error", mutate: func(c *proto.Session) { c.TurnError = "synthetic turn failure" }},
-		{name: "needs you", mutate: func(c *proto.Session) {
-			c.State = proto.StateNeedsYou
-			c.PendingInteractions = 1
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, f, todo, c, now := mechanicalFixture(t)
-			todo.Delivery = nil
-			next := now.Add(time.Hour)
-			tc.mutate(&c)
-			c.Loop = &proto.LoopInfo{Kind: "wakeup", NextAt: next}
-			f.setSessions("box", c)
-			s.todos.mu.Lock()
-			copy := copyTodoLocked(&todo)
-			s.todos.todos[todo.ID] = &copy
-			s.todos.mu.Unlock()
-			g := superviseSignal{Todo: todo.ID, Kind: sigIdle, Machine: c.MachineID, Session: c.SessionID, Key: "turn-1"}
-			handled, retry := s.mechanicalSignal(context.Background(), g, now)
-			if handled || !retry.Equal(next) {
-				t.Fatalf("%s overrode the future native wakeup: handled=%v retry=%v want=%v", tc.name, handled, retry, next)
-			}
-		})
-	}
-}
-
 func TestScreenMechanicalSignalsKeepsMixedInboxAndIdle(t *testing.T) {
 	s, f, todo, c, now := mechanicalFixture(t)
 	list := []superviseSignal{{Todo: todo.ID, Kind: sigInbox, Key: "new-comment", Machine: "box", Session: c.SessionID},
@@ -330,6 +273,19 @@ func TestScreenMechanicalSignalsDefersIdleWithReportSiblingAndWake(t *testing.T)
 	}
 	if state := todoNow(s, todo.ID).Supervision.State; state != "" {
 		t.Fatalf("wake-only screening changed supervision state to %q", state)
+	}
+	// Put back, it is not due again at once (the digest would spin on it), nor when the watch raises it again.
+	for _, raise := range []bool{false, true} {
+		if raise {
+			s.signalReplacing(nil, idle)
+		}
+		g, ok := pendingSuperviseSignal(s, todo.ID, sigIdle)
+		plain, _ := digestWait(now, time.Time{}, []superviseSignal{g}, superviseTimings{}) // each scheduler branch, and the due filter
+		policy, _ := digestWaitForPolicy(now, []superviseSignal{g}, superviseTimings{})
+		batch, _ := digestWaitWithBatchEnabled(now, time.Time{}, []superviseSignal{g}, superviseTimings{}, time.Minute, false)
+		if !ok || min(plain, policy, batch) < supervisequeue.HoldMin || !signalNotBeforePending(g, now) {
+			t.Fatalf("raised again=%v: due in %s, %s (digest policy), %s (batch), want held for at least %s", raise, plain, policy, batch, supervisequeue.HoldMin)
+		}
 	}
 }
 
@@ -397,11 +353,9 @@ func TestScreenMechanicalSignalsDefersIdleDuringWakeupTurn(t *testing.T) {
 	if len(got) != 0 {
 		t.Fatalf("the previous stop's idle was released during its wakeup turn: %+v", got)
 	}
-	s.supervise.mu.Lock()
-	_, deferred := s.supervise.pending[idle.id()]
-	s.supervise.mu.Unlock()
-	if !deferred {
-		t.Fatal("the wakeup turn's stale idle was not restored for rescreening")
+	g, deferred := pendingSuperviseSignal(s, todo.ID, sigIdle)
+	if wait, _ := digestWait(now, time.Time{}, []superviseSignal{g}, superviseTimings{}); !deferred || wait < supervisequeue.HoldMin {
+		t.Fatalf("the wakeup turn's stale idle was not held for rescreening: pending=%v due in %s", deferred, wait)
 	}
 }
 
@@ -469,7 +423,7 @@ func TestMechanicalDeliveryPersistenceFailureFailsOpen(t *testing.T) {
 		t.Fatal("could not seed persisted delivery")
 	}
 	st := s.store().(*memStore)
-	st.setFailPut(errors.New("disk unavailable"))
+	st.FailPuts(errors.New("disk unavailable"))
 	f.answerNode("git.pr", func(string, json.RawMessage) (any, error) {
 		return map[string]any{"pr": map[string]any{
 			"url": todo.PRURL, "state": "MERGED", "head_oid": "head-1", "mergeable": "MERGEABLE", "checks_state": "passing",

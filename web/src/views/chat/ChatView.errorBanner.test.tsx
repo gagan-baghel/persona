@@ -26,8 +26,8 @@ const captured = vi.hoisted(() => ({
   ownerOffline: undefined as string | undefined,
 }));
 
-vi.mock("./Composer", async (importOriginal) => ({
-  ...await importOriginal<typeof import("./Composer")>(),
+vi.mock("../shell/chat/Composer", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../shell/chat/Composer")>(),
   Composer: () => <textarea aria-label="composer" data-composer-input />,
 }));
 // one transcript for every render; a test swaps its items and draws again
@@ -85,7 +85,7 @@ vi.mock("../../ui/atoms", async (importOriginal) => ({
   toast: vi.fn(),
 }));
 
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { toast } = await import("../../ui/atoms");
 const { onModelPicker } = await import("../../lib/model-switch");
 const { onPermissionPicker } = await import("../../lib/permissions-command");
@@ -102,6 +102,7 @@ const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { sta
 let bodies: { client_msg_id: string; text: string; images?: { mime: string; data: string }[] }[];
 let compactCalls: string[];
 let clearCalls: string[];
+let switchCalls: { url: string; body: Record<string, unknown> }[];
 let reply: () => Response;
 let host: HTMLDivElement;
 let root: Root;
@@ -141,6 +142,7 @@ beforeEach(() => {
   bodies = [];
   compactCalls = [];
   clearCalls = [];
+  switchCalls = [];
   vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith("/compact") && init?.method === "POST") {
@@ -150,6 +152,17 @@ beforeEach(() => {
     if (url.endsWith("/assistant/main/clear") && init?.method === "POST") {
       clearCalls.push(url);
       return Promise.resolve(json({ ok: true }));
+    }
+    if (url.includes("/assistant/conversations/c1/segments")) {
+      return Promise.resolve(json({ enabled: true, epoch: 1 }));
+    }
+    if (url.endsWith("/assistant/conversations/c1/switch") && init?.method === "POST") {
+      const body = init.body ? JSON.parse(String(init.body)) : {};
+      switchCalls.push({ url, body });
+      return Promise.resolve(json({ operation_id: body.operation_id, phase: "preparing", epoch: 1 }));
+    }
+    if (url.includes("/assistant/conversations/c1/switch/")) {
+      return Promise.resolve(json({ operation_id: "op", phase: "active", expected_epoch: 1 }));
     }
     if (!url.endsWith("/messages") || !init?.body) return Promise.resolve(json({}));
     bodies.push(JSON.parse(String(init.body)));
@@ -515,8 +528,7 @@ describe("image-limit Compact and send again (#13045)", () => {
 
     captured.session = { ...captured.session, compaction: { state: "done", started_at: "2026-11-22T12:00:00Z", finished_at: "2026-11-22T12:00:05Z" } };
     act(() => upsertSession(captured.session!));
-    await flush();
-    expect(clearCalls).toHaveLength(1);
+    await waitFor(() => expect(clearCalls).toHaveLength(1));
     expect(bodies).toEqual([]);
   });
 
@@ -666,5 +678,217 @@ describe("image-limit Compact and send again (#13045)", () => {
       const hintCount = (host.querySelector("[data-chat-content]")?.textContent ?? "").split("助手本次结束了，但没有发回文字回复。可以重试一次。").length - 1;
       expect(hintCount).toBe(1);
     });
+  });
+});
+
+describe("context-too-long Compact and send again (#24951)", () => {
+  const CONTEXT_TOO_LONG = "API Error: 400 prompt length 1202961 exceeds max length 1040384";
+  const TITLE = "这个对话已经超出模型的上下文长度上限。";
+
+  const clickCompactAndResend = async (control = banner()!.querySelector<HTMLButtonElement>('[data-testid="compact-and-resend"]')!) => {
+    act(() => control.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+  };
+
+  it("wires the context error to assistant_compact and resends the failed message once compaction succeeds", async () => {
+    captured.features = ["assistant_compact"];
+    captured.session = { ...IDLE, assistant: true, turn_error_code: "context_too_long" };
+    transcript.items = [msg("u1", 1, "user", "帮我整理这一长段对话的要点"), msg("e1", 2, "assistant", CONTEXT_TOO_LONG)];
+    await draw(true);
+    expect(banner()!.textContent).toContain(TITLE);
+    expect(banner()!.textContent).toContain("Persona 可以压缩较早的消息");
+    const btn = banner()!.querySelector<HTMLButtonElement>('[data-testid="compact-and-resend"]');
+    expect(btn?.textContent).toBe("压缩并重发");
+    expect(button(banner(), "重试")).toBeUndefined();
+    expect(button(banner(), "修复")).toBeUndefined();
+
+    await clickCompactAndResend(btn!);
+    expect(compactCalls).toHaveLength(1);
+    expect(compactCalls[0]).toContain("/assistant/conversations/c1/compact");
+    expect(bodies).toEqual([]);
+
+    captured.session = { ...captured.session, compaction: { state: "running", started_at: "2026-12-07T12:00:00Z" } };
+    act(() => upsertSession(captured.session!));
+    await flush();
+    expect(bodies).toEqual([]);
+
+    captured.session = { ...captured.session, compaction: { state: "done", started_at: "2026-12-07T12:00:00Z", finished_at: "2026-12-07T12:00:05Z" } };
+    act(() => upsertSession(captured.session!));
+    await flush();
+    expect(bodies.map((b) => b.text)).toEqual(["帮我整理这一长段对话的要点"]);
+  });
+
+  it("resends when the node settles a fileless first-turn overflow directly to done (no running state)", async () => {
+    // The first-turn overflow heal removes the only transcript and settles Compaction=Done through the snapshot
+    // row without ever publishing running: the waiter's `before` compaction is undefined and the fresh done row
+    // must still resolve and trigger the original message resend.
+    captured.features = ["assistant_compact"];
+    captured.session = { ...IDLE, assistant: true, turn_error_code: "context_too_long" };
+    transcript.items = [msg("u1", 1, "user", "帮我整理这一长段对话的要点"), msg("e1", 2, "assistant", CONTEXT_TOO_LONG)];
+    await draw(true);
+    const btn = banner()!.querySelector<HTMLButtonElement>('[data-testid="compact-and-resend"]');
+    expect(btn?.textContent).toBe("压缩并重发");
+
+    await clickCompactAndResend(btn!);
+    expect(compactCalls).toHaveLength(1);
+    expect(bodies).toEqual([]);
+
+    captured.session = {
+      ...captured.session,
+      compaction: { state: "done", started_at: "2026-12-07T12:00:00Z", finished_at: "2026-12-07T12:00:01Z" },
+    };
+    act(() => upsertSession(captured.session!));
+    await flush();
+    expect(bodies.map((b) => b.text)).toEqual(["帮我整理这一长段对话的要点"]);
+  });
+
+  it("runs the terminal /compact flow for a raw context error on a live Claude Code session", async () => {
+    captured.session = { ...IDLE, agent: "claude", turn_error_code: "context_too_long" };
+    transcript.items = [msg("u1", 1, "user", "接着分析整个方案"), msg("e1", 2, "assistant", CONTEXT_TOO_LONG)];
+    await draw(false);
+    expect(banner()!.textContent).toContain(TITLE);
+    const btn = banner()!.querySelector<HTMLButtonElement>('[data-testid="compact-and-resend"]');
+    expect(btn?.textContent).toBe("压缩并重发");
+    expect(button(banner(), "重试")).toBeUndefined();
+
+    await clickCompactAndResend(btn!);
+    expect(bodies.map((b) => b.text)).toEqual(["/compact"]);
+
+    captured.session = { ...captured.session, status: "working", state: "working" };
+    act(() => upsertSession(captured.session!));
+    await draw(false);
+    transcript.items = [
+      ...transcript.items,
+      { id: "c1", seq: 3, role: "assistant", kind: "notice", compact: { trigger: "manual" }, text: "上下文已压缩", ts: "2026-12-07T12:00:05Z" } as Item,
+    ];
+    captured.session = { ...captured.session, status: "idle", state: "idle", turn_error_code: undefined };
+    act(() => upsertSession(captured.session!));
+    await draw(false);
+    expect(bodies.map((b) => b.text)).toEqual(["/compact", "接着分析整个方案"]);
+  });
+
+  it("hides Compact and send again when compaction is unsupported and renders no ordinary retry or fix", async () => {
+    // Persona conversation without the assistant_compact hub feature.
+    captured.features = [];
+    captured.session = { ...IDLE, assistant: true, turn_error_code: "context_too_long" };
+    transcript.items = [msg("u1", 1, "user", "继续聊"), msg("e1", 2, "assistant", CONTEXT_TOO_LONG)];
+    await draw(true);
+    expect(banner()!.textContent).toContain(TITLE);
+    expect(banner()!.querySelector('[data-testid="compact-and-resend"]')).toBeNull();
+    expect(button(banner(), "重试")).toBeUndefined();
+    expect(button(banner(), "修复")).toBeUndefined();
+
+    // A non-Claude agent runtime (Codex) does not support the terminal compact flow either.
+    captured.session = { ...IDLE, agent: "codex", turn_error_code: "context_too_long" };
+    await draw(false);
+    expect(banner()!.textContent).toContain(TITLE);
+    expect(banner()!.querySelector('[data-testid="compact-and-resend"]')).toBeNull();
+    expect(button(banner(), "重试")).toBeUndefined();
+    expect(button(banner(), "修复")).toBeUndefined();
+  });
+});
+
+describe("clean-context recovery for stalled or oversized conversations", () => {
+  const MEDIA_BUDGET = "resolving message[261] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824";
+  const TITLE = "这个对话里的视频、图片或附件总量超出了模型单次请求上限。";
+  const clickRecovery = async (btn: HTMLButtonElement) => {
+    await act(async () => { btn.click(); await Promise.resolve(); });
+    await flush();
+  };
+
+  it.each([true, false])("rotates a stalled conversation without replaying uncertain work (exported error %s)", async (exported) => {
+    captured.features = ["assistant_compact", "assistant_segments"];
+    const raw = exported ? "API Error: API error (attempt 2): request failed: stream idle timeout (10m0s)" : "Result unconfirmed.";
+    captured.session = { ...IDLE, assistant: true, agent: "agy", turn_error: raw, turn_error_kind: "user", turn_error_code: "context_stalled" };
+    transcript.items = [msg("u1", 1, "user", "Send the report")];
+    if (exported) transcript.items.push(msg("e1", 2, "assistant", raw));
+    await draw(true);
+    expect(banner()!.textContent).toContain("这段对话已连续超时");
+    expect(button(banner(), "重试")).toBeUndefined();
+    await clickRecovery(banner()!.querySelector<HTMLButtonElement>('[data-testid="compact-and-resend"]')!);
+    expect(switchCalls).toHaveLength(1);
+    expect(switchCalls[0].body.fresh_segment).toBe(true);
+    expect(compactCalls).toEqual([]);
+    expect(bodies).toEqual([]);
+  });
+
+  it("rotates to a fresh clean segment and resends a plain-text follow-up without calling /compact", async () => {
+    captured.features = ["assistant_compact", "assistant_segments"];
+    captured.session = { ...IDLE, assistant: true, agent: "agy", turn_error_kind: "user", turn_error_code: "media_budget_exceeded" };
+    transcript.items = [msg("u1", 1, "user", "总结一下刚才的视频内容"), msg("e1", 2, "assistant", MEDIA_BUDGET)];
+    await draw(true);
+    expect(banner()!.textContent).toContain(TITLE);
+    const btn = banner()!.querySelector<HTMLButtonElement>('[data-testid="compact-and-resend"]');
+    expect(btn?.textContent).toBe("在干净上下文中继续");
+    expect(button(banner(), "重试")).toBeUndefined();
+    expect(button(banner(), "修复")).toBeUndefined();
+
+    await clickRecovery(btn!);
+    expect(compactCalls).toEqual([]);
+    expect(switchCalls).toHaveLength(1);
+    expect(switchCalls[0].body.fresh_segment).toBe(true);
+    expect(bodies.map((b) => b.text)).toEqual(["总结一下刚才的视频内容"]);
+  });
+
+  it("preserves completed tool outputs and rotates cleanly WITHOUT resending when the failed turn already ran tools", async () => {
+    captured.features = ["assistant_compact", "assistant_segments"];
+    captured.session = {
+      ...IDLE,
+      assistant: true,
+      agent: "agy",
+      turn_error_kind: "user",
+      turn_error_code: "media_budget_exceeded",
+      turn_error_after_work: true,
+    };
+    transcript.items = [
+      msg("u1", 1, "user", "提取视频信息并写入笔记"),
+      { id: "tu1", seq: 2, role: "assistant", kind: "tool_use", tool_name: "Bash", tool_use_id: "call-1", tool_input: { command: "ffprobe clip.mov" } } as Item,
+      { id: "tr1", seq: 3, role: "assistant", kind: "tool_result", tool_name: "Bash", tool_use_id: "call-1", text: "duration=14.2s" } as Item,
+      msg("e1", 4, "assistant", MEDIA_BUDGET),
+    ];
+    await draw(true);
+    expect(banner()!.textContent).toContain(TITLE);
+    const btn = banner()!.querySelector<HTMLButtonElement>('[data-testid="compact-and-resend"]');
+    expect(btn?.textContent).toBe("在干净上下文中继续");
+
+    await clickRecovery(btn!);
+    expect(compactCalls).toEqual([]);
+    expect(switchCalls).toHaveLength(1);
+    expect(switchCalls[0].body.fresh_segment).toBe(true);
+    // Completed tool actions must NOT be re-triggered by resending the original user prompt.
+    expect(bodies).toEqual([]);
+    expect(toast).toHaveBeenCalledWith("已切换到干净上下文并带入文本摘要，已完成的操作已保留，不会重复执行。", "ok");
+  });
+
+  it("falls back automatically to fresh-segment recovery when /compact itself fails with mediaresolve in context summarization", async () => {
+    captured.features = ["assistant_compact", "assistant_segments"];
+    captured.session = { ...IDLE, assistant: true, agent: "agy", turn_error_code: "context_too_long" };
+    transcript.items = [msg("u1", 1, "user", "继续整理结论"), msg("e1", 2, "assistant", "API Error: 400 prompt length 900000 exceeds max length 200000")];
+    await draw(true);
+    const btn = banner()!.querySelector<HTMLButtonElement>('[data-testid="compact-and-resend"]');
+    expect(btn?.textContent).toBe("压缩并重发");
+
+    await clickRecovery(btn!);
+    expect(compactCalls).toHaveLength(1);
+    expect(switchCalls).toEqual([]);
+    expect(bodies).toEqual([]);
+
+    // Native /compact fails during pre-invocation hook: context summarization with the exact same mediaresolve error.
+    captured.session = {
+      ...captured.session,
+      compaction: {
+        state: "failed",
+        started_at: "2026-12-07T12:00:00Z",
+        finished_at: "2026-12-07T12:00:02Z",
+        error: "pre-invocation hook: context summarization: " + MEDIA_BUDGET,
+      },
+    };
+    act(() => upsertSession(captured.session!));
+    await flush();
+
+    expect(switchCalls).toHaveLength(1);
+    expect(switchCalls[0].body.fresh_segment).toBe(true);
+    expect(bodies.map((b) => b.text)).toEqual(["继续整理结论"]);
   });
 });

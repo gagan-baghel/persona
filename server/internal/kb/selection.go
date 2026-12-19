@@ -33,6 +33,10 @@ const (
 	RuleDone      = "done"      // the owner marked the chat done
 )
 
+// ChatKindSystem is the "system" chat kind: the service's own notices (the official rule matches it together
+// with ChatKindOfficial). The other chat kinds share their names with the rule constants above.
+const ChatKindSystem = "system"
+
 // RuleItem is the deciding rule of what a per-item setting stored (Decision.Rule, the retention ledger).
 const RuleItem = "item"
 
@@ -95,6 +99,14 @@ type MessageRules struct {
 	// Order lists the levels, highest priority first; each names the rules of one level, every rule exactly once.
 	Order [][]string             `json:"order"`
 	Rules map[string]MessageRule `json:"rules"`
+	// Sources are per-source overrides of Rules, keyed by the source's stable id (a connector id or one of its
+	// manifest ArchiveSources, the same namespace as SelectionItem.Source and History). The inner map is keyed by
+	// rule name; a source names only the rules it customizes, and each rule value is a complete MessageRule for
+	// that source resolving through Selection.EffectiveMessageRule. Priority (Order) stays global: a source never
+	// reorders levels. The shape is a map of maps (no wrapper record type) so the frozen internal/kb domain
+	// baseline's exported-record count does not grow. A document without Sources (every older selection.json)
+	// behaves exactly as before.
+	Sources map[string]map[string]MessageRule `json:"sources,omitempty"`
 }
 
 // MessageRule is one message rule. Days nil: kb.text_days; AttachmentDays nil: the source's attachment days
@@ -105,7 +117,16 @@ type MessageRule struct {
 	AttachmentDays *int `json:"attachment_days"`
 	// IncludeAll (mentions only): an @all counts as a mention (nil: true).
 	IncludeAll *bool `json:"include_all,omitempty"`
-	// Context (mine only): the messages before and after each of the owner's own that count as theirs (nil: 50).
+	// IgnoreBotSenders (mentions only): when true, a mention whose sender is a bot/app or an AI agent
+	// (MessageFacts.SenderBot from kbwire.SourceMessage.SenderType "bot"/"agent") is not a valid mention:
+	// it neither matches RuleMentions nor opens a NearMention context window, for daily evaluation and
+	// the history import alike. Nil or false keeps every sender (the default and every older document);
+	// an unreported/empty sender type fails open as a human. The shared validator refuses this field on
+	// any rule other than mentions, including per-source and history overrides.
+	IgnoreBotSenders *bool `json:"ignore_bot_senders,omitempty"`
+	// Context is the messages before and after each anchor that count with the rule, bounded 0..SelectionMostContext.
+	// For mine (the owner's own messages) nil means defaultMineContext (50). For mentions (a message that mentions the
+	// owner) nil means 0: only the mentioned message itself, as before mention context existed.
 	Context *int `json:"context,omitempty"`
 }
 
@@ -136,8 +157,13 @@ type SelectionItem struct {
 }
 
 // HistorySelection is the history import's setting for one source. BackDays nil: as far as the deciding rule's days.
+// Messages, when set, is the complete message-rule document the history import uses for this source instead of the
+// top-level Selection.Messages (daily ingestion never reads it). Nil: the history import inherits the daily rules
+// exactly, so a document without the field behaves as before. The per-chat Items stay shared and keep their
+// precedence over these rules.
 type HistorySelection struct {
-	BackDays *int `json:"back_days"`
+	BackDays *int          `json:"back_days"`
+	Messages *MessageRules `json:"messages,omitempty"`
 }
 
 func intp(n int) *int    { return &n }
@@ -214,16 +240,79 @@ func (s *Selection) Item(source, kind, id string) *SelectionItem {
 	return nil
 }
 
-// MineContext is how many messages on each side of one the owner sent count as theirs (0 when the mine rule is off).
-func (s *Selection) MineContext() int {
-	r, ok := s.Messages.Rules[RuleMine]
-	if !ok || !r.On {
+// EffectiveMessageRule is the one rule value that applies to a message of source for rule name: the source's
+// override (Messages.Sources[source][name]) when that source names the rule, otherwise the global rule
+// (Messages.Rules[name]). Every evaluation and retention read resolves rules through this method so per-source
+// overrides cannot be bypassed by a caller reading the global map directly. A nil selection or an unknown rule
+// yields the zero MessageRule (validated documents always hold every known rule).
+func (s *Selection) EffectiveMessageRule(source, name string) MessageRule {
+	if s == nil {
+		return MessageRule{}
+	}
+	if rules, ok := s.Messages.Sources[source]; ok {
+		if r, ok := rules[name]; ok {
+			return r
+		}
+	}
+	return s.Messages.Rules[name]
+}
+
+// MineContext is how many messages on each side of one the owner sent count as theirs for source (0 when the
+// mine rule is off for that source, including a source override that turns it off).
+func (s *Selection) MineContext(source string) int {
+	r := s.EffectiveMessageRule(source, RuleMine)
+	if !r.On {
 		return 0
 	}
 	if r.Context == nil {
 		return defaultMineContext
 	}
 	return *r.Context
+}
+
+// MentionContext is how many messages on each side of one that mentions the owner count with the mentions rule for
+// source (0 when the mentions rule is off for that source, or when its context is nil or zero). It resolves through
+// EffectiveMessageRule exactly like MineContext, so a mentions.context set in the daily Messages.Sources[source]
+// override or in a history view's own rules applies uniformly. Unlike MineContext, a nil context means zero here:
+// mentions historically kept only the anchor message itself, so omitting the field stays 100% compatible.
+func (s *Selection) MentionContext(source string) int {
+	r := s.EffectiveMessageRule(source, RuleMentions)
+	if !r.On || r.Context == nil {
+		return 0
+	}
+	return *r.Context
+}
+
+// HistoryMessages is the complete message rules the history import uses for source: the source's own
+// History[source].Messages override when the document sets one, otherwise the top-level daily Messages.
+func (s *Selection) HistoryMessages(source string) MessageRules {
+	if h, ok := s.History[source]; ok && h.Messages != nil {
+		return *h.Messages
+	}
+	return s.Messages
+}
+
+// HistoryView is a lightweight read-only view of s whose Messages are the history rules for source (the source's
+// History[source].Messages override, or the daily Messages when none is configured). Every other part (Version,
+// Docs, Items, History) is shared; evaluation and read planning through the view reuse the same ReadChat/Evaluate
+// logic as daily ingestion, so the history path never carries a parallel decision implementation. The returned
+// Selection is a value copy: callers must not mutate it or write it back to the stored document.
+func (s *Selection) HistoryView(source string) Selection {
+	v := *s
+	v.Messages = s.HistoryMessages(source)
+	return v
+}
+
+// HistoryReadChat is ReadChat under the source's history message rules (History[source].Messages when set).
+func (s *Selection) HistoryReadChat(ret Retention, source string, c ChatFacts) ReadPlan {
+	view := s.HistoryView(source)
+	return view.ReadChat(ret, c)
+}
+
+// HistoryEvaluate is Evaluate under the source's history message rules (History[source].Messages when set).
+func (s *Selection) HistoryEvaluate(ret Retention, source string, c ChatFacts, m MessageFacts) Decision {
+	view := s.HistoryView(source)
+	return view.Evaluate(ret, c, m)
 }
 
 // BackDays is how far back the history import goes for a source (0: as far as the deciding rule's days).

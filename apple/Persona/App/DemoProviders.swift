@@ -126,8 +126,8 @@ final class DemoProviders {
     }
 
     private func preview(_ machine: String) throws -> JSONValue {
-        // The demo's Mac mini stands for a computer whose personad is too old to read ~/.zshrc.
-        if machine == "mini" { throw APIError(status: 409, message: "这台机器上的 personad 太旧，不能从 ~/.zshrc 导入，需要重新部署", fields: ["code": "node_outdated"]) }
+        // The demo's Mac mini stands for a computer whose Persona is too old to read ~/.zshrc.
+        if machine == "mini" { throw APIError(status: 409, message: "这台电脑上的 Persona 太旧，不能读取 ~/.zshrc，需要更新", fields: ["code": "node_outdated"]) }
         return ["machine": .string(machine), "providers": [
             ["name": "cc_glm", "base_url": "https://gateway.example.com", "auth": "bearer", "has_key": true,
              "models": [Self.catalog[3], ["id": "glm-5-air", "context_window": 128_000]], "model": "glm-5", "aliases": ["cc_glm", "cc_glm_air"],

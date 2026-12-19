@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_model_inh_overview_title">日常のモデル</string>
+    <string name="settings_model_inh_root_assistant_name">Persona チャットの既定</string>
+    <string name="settings_model_inh_root_agent_new_name">コーディング・実行 Agent の既定</string>
+    <string name="settings_model_inh_root_kb_name">軽量バックグラウンド処理の既定</string>
+    <string name="settings_model_inh_root_assistant_hint">新規 Persona チャット、バックグラウンド監督、定期タスクなどの既定モデル</string>
+    <string name="settings_model_inh_root_agent_new_hint">手動で起動する Agent やプリセット未指定の通常割り当てに使用</string>
+    <string name="settings_model_inh_root_agent_new_hint_manual">手動で起動する Agent がこの既定値を使用</string>
+    <string name="settings_model_inh_root_kb_hint">記憶整理、議事録、情報選別、翻訳、拡張機能のモデル呼び出しの既定モデル</string>
+    <string name="settings_model_inh_dispatch_uses_role">割り当ては %1$s を使用</string>
+    <string name="settings_model_inh_dispatch_uses_roles">割り当てはコラボレーションロールを使用</string>
+    <string name="settings_model_inh_override_field_provider">プロバイダー</string>
+    <string name="settings_model_inh_override_field_model">モデル</string>
+    <string name="settings_model_inh_override_field_effort">思考レベル</string>
+    <string name="settings_model_inh_override_field_orchestrator">計画・実行モデル</string>
+    <string name="settings_model_inh_override_field_sep">・</string>
+    <string name="settings_model_inh_state_overridden_single">%1$sを個別設定</string>
+    <string name="settings_model_inh_state_overridden_pair">%1$sと%2$sを個別設定</string>
+    <string name="settings_model_inh_state_overridden_list">%1$sを個別設定</string>
+    <string name="settings_model_inh_state_disabled">オフ</string>
+    <string name="settings_model_inh_state_default">既定値</string>
+    <string name="settings_model_inh_state_plugin_default">プラグイン既定</string>
+    <string name="settings_model_inh_advanced_overrides">詳細な上書き設定</string>
+    <string name="settings_model_inh_advanced_overrides_hint">開くと機能ごとのモデルを変更できます。閉じても保存済みの選択は変わりません。</string>
+    <plurals name="settings_model_inh_advanced_configured">
+        <item quantity="other">%1$d 件を個別設定</item>
+    </plurals>
+    <string name="settings_model_inh_advanced_all_following">すべて上の既定値に従う</string>
+    <string name="settings_model_inh_group_all_following">すべて追従</string>
+    <string name="settings_model_inh_group_no_overrides">このグループに個別項目はありません</string>
+    <string name="settings_model_inh_applies_to">適用対象：%1$s</string>
+    <string name="settings_model_inh_list_separator">、</string>
+    <string name="settings_model_inh_reset_all_to_defaults">すべて日常の既定値に戻す</string>
+    <string name="settings_model_inh_reset_group">このグループを戻す</string>
+    <string name="settings_model_inh_reset_plugin_default">プラグイン既定に戻す</string>
+    <string name="settings_model_inh_plugins_section_title">独立プラグインモデル</string>
+    <string name="settings_model_inh_plugins_all_default">すべてプラグイン既定</string>
+    <string name="settings_model_inh_plugin_reset_done">「%1$s」をプラグイン既定に戻しました</string>
+    <string name="settings_model_inh_pinned_reset_done_target">「%1$s」を「%2$s」追従に戻しました</string>
+    <string name="settings_model_inh_follow_target_preview">戻した後の設定：%1$s</string>
+    <string name="settings_model_inh_independent_review_title">独立レビューモデル</string>
+    <string name="settings_model_inh_independent_review_hint">独立レビューモデルは独自の設定を維持し、「すべて日常の既定値に戻す」の対象外です。</string>
+    <string name="settings_model_inh_reset_impact_mixed">%1$d 件を戻し、%2$d 件を保持</string>
+    <string name="settings_model_inh_reset_impact_all">%1$d 件を戻します</string>
+    <string name="settings_model_inh_reset_impact_kept_only">%1$d 件を保持（直接戻せません）</string>
+    <string name="settings_model_inh_reset_kept_generic">上位の既定値との互換性を確認できないため、現在の設定を保持します。</string>
+    <string name="settings_model_inh_reset_result_mixed">%1$d 件を戻し、%2$d 件を保持しました</string>
+    <string name="settings_model_inh_reset_result_applied">%1$d 件を既定値に戻しました</string>
+    <string name="settings_model_inh_reset_result_kept_only">変更なし（%1$d 件を保持）</string>
+    <string name="settings_model_inh_undo">元に戻す</string>
+    <string name="settings_model_inh_undo_restored">以前の上書き設定を復元しました</string>
+    <string name="settings_model_inh_undo_expired">この変更を元に戻せる期限が過ぎました。</string>
+    <string name="settings_model_inh_override_conflict">モデル設定がほかの場所で更新されました。最新の状態に更新しました。内容を確認してからもう一度お試しください。</string>
+    <string name="settings_model_inh_conflict_refresh">更新</string>
+    <string name="settings_model_inh_dismiss">閉じる</string>
+</resources>

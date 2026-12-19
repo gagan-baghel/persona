@@ -8,14 +8,24 @@ import (
 )
 
 // idlePlanReuse looks at live sessions, including ones released from a closed to-do.
-// A task already assigned to an Agent is covered by the open-work hints instead.
-func (s *Service) idlePlanReuse(space string, tasks []PlanTask, sessions []proto.Session) string {
+// A task already assigned to an Agent is covered by the open-work hints instead. A task in a host directory (isHost,
+// hostDir) has no checkout to share, and a checkout rooted at one (a home kept in Git) holds no folder below it.
+func (s *Service) idlePlanReuse(space string, tasks []PlanTask, sessions []proto.Session, isHost func(machine, dir string) bool) string {
 	var b strings.Builder
 	seen := make(map[[2]string]bool)
 	for _, task := range tasks {
+		if isHost(task.Machine, taskRunDir(task)) {
+			continue
+		}
 		for _, agent := range sessions {
 			key := [2]string{agent.MachineID, agent.SessionID}
-			if agent.MachineID != task.Machine || seen[key] || !idleAgentForPlan(agent, space) || !samePlanCheckout(task, agent) {
+			if agent.MachineID != task.Machine || seen[key] || !idleAgentForPlan(agent, space) {
+				continue
+			}
+			if isHost(agent.MachineID, agent.Worktree) {
+				agent.Worktree = ""
+			}
+			if !samePlanCheckout(task, agent) {
 				continue
 			}
 			if _, busy := s.openTodoOfAgent(agent.MachineID, agent.SessionID); busy {

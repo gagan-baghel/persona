@@ -105,3 +105,93 @@ func TestSecretRunSudoOf(t *testing.T) {
 		}
 	}
 }
+
+func TestSecretRunSudoOfRedirectionsAndQuotedSudo(t *testing.T) {
+	for cmd, want := range map[string]SecretRunSudo{
+		"sudo -S cat /etc/hosts > /tmp/sudo":        {Calls: 1},
+		"echo ok > /tmp/sudo":                       {},
+		"cat < /usr/bin/sudo":                       {},
+		"2>/tmp/sudo":                               {},
+		">/tmp/out sudo -S id":                      {Calls: 1},
+		">/tmp/sudo sudo -S id":                     {Calls: 1},
+		"2>/dev/null sudo whoami":                   {Calls: 1, WithoutStdin: true},
+		"2>&1 sudo -S id":                           {Calls: 1},
+		">/tmp/a 2>/tmp/b sudo -S id":               {Calls: 1},
+		"sudo -S true && 2>/dev/null sudo rm -rf /": {Calls: 2, WithoutStdin: true},
+		"2 >/dev/null sudo whoami":                  {},
+		"'2'>/dev/null sudo whoami":                 {},
+		"echo x | 2>/dev/null sudo -S tee /etc/x":   {Calls: 1, AfterPipe: true},
+		"echo x | >/tmp/log sudo tee /etc/x":        {Calls: 1, WithoutStdin: true, AfterPipe: true},
+		"echo x 2>&1 | sudo -S tee /etc/x":          {Calls: 1, AfterPipe: true},
+		"sudo >/dev/null -S whoami":                 {Calls: 1},
+		"sudo 2>/dev/null -S whoami":                {Calls: 1},
+		"sudo 2>&1 -S whoami":                       {Calls: 1},
+		"sudo -u >/dev/null root -S whoami":         {Calls: 1},
+		"sudo -p >/dev/null -S whoami":              {Calls: 1, WithoutStdin: true},
+		"sudo -S id >/tmp/out 2>&1":                 {Calls: 1},
+		"'sudo' whoami":                             {Calls: 1, WithoutStdin: true},
+		`\sudo whoami`:                              {Calls: 1, WithoutStdin: true},
+		`"/usr/bin/sudo" -S whoami`:                 {Calls: 1},
+		"su'do' -S whoami":                          {Calls: 1},
+		`"" sudo whoami`:                            {},
+	} {
+		got := SecretRunSudoOf(cmd)
+		if got != want {
+			t.Errorf("SecretRunSudoOf(%q) = %+v, want %+v", cmd, got, want)
+		}
+		if gets := want.Calls == 1 && !want.WithoutStdin && !want.AfterPipe; got.GetsPassword() != gets {
+			t.Errorf("%q: GetsPassword = %v, want %v", cmd, got.GetsPassword(), gets)
+		}
+	}
+}
+
+func TestSecretRunSudoOfSubstitutionsPipedGroupsAndOptions(t *testing.T) {
+	for cmd, want := range map[string]SecretRunSudo{
+		`echo "$(sudo whoami)"`:                                  {Calls: 1, WithoutStdin: true},
+		`echo "$(sudo -S -k -p '' whoami)"`:                      {Calls: 1},
+		"echo \"`sudo whoami`\"":                                 {Calls: 1, WithoutStdin: true},
+		"echo \"`sudo -p \\\"pw\\\" -S whoami`\"":                {Calls: 1},
+		`sudo -S -k -p '' true && echo "$(sudo -S -k -p '' id)"`: {Calls: 2},
+		`echo "$(echo "a)b" && sudo whoami)"`:                    {Calls: 1, WithoutStdin: true},
+		`echo "$(echo "$(sudo whoami)")"`:                        {Calls: 1, WithoutStdin: true},
+		`echo "\$(sudo whoami)"`:                                 {},
+		"echo \"\\`sudo whoami\\`\"":                             {},
+		`echo '$(sudo whoami)'`:                                  {},
+		"echo '`sudo whoami`'":                                   {},
+		`echo $(sudo -S id) sudo`:                                {Calls: 1},
+		`echo "$(sudo -S id)" sudo`:                              {Calls: 1},
+		`sudo -p "$(echo pw)" -S whoami`:                         {Calls: 1},
+		`sudo -p "$(sudo whoami)" -S whoami`:                     {Calls: 2, WithoutStdin: true},
+		`echo hi > "$(sudo whoami)"`:                             {Calls: 1, WithoutStdin: true},
+		`FOO="$(sudo whoami)" echo hi`:                           {Calls: 1, WithoutStdin: true},
+		`echo x | echo "$(sudo -S id)"`:                          {Calls: 1, AfterPipe: true},
+		`echo "$(sudo -S id)" | cat`:                             {Calls: 1},
+		`echo "$(echo x | sudo -S id)"`:                          {Calls: 1, AfterPipe: true},
+		`echo x | (sudo -S id)`:                                  {Calls: 1, AfterPipe: true},
+		`echo x | (echo hi; sudo -S id)`:                         {Calls: 1, AfterPipe: true},
+		`echo x | { echo hi && sudo -S id; }`:                    {Calls: 1, AfterPipe: true},
+		`echo x | (true && { sudo -S id; })`:                     {Calls: 1, AfterPipe: true},
+		`echo x | if true; then sudo -S id; fi`:                  {Calls: 1, AfterPipe: true},
+		`echo x | while read line; do sudo -S id; done`:          {Calls: 1, AfterPipe: true},
+		`echo x | (cat) && sudo -S id`:                           {Calls: 1},
+		`echo x | { cat; } && sudo -S id`:                        {Calls: 1},
+		`echo x | if true; then cat; fi && sudo -S id`:           {Calls: 1},
+		`echo x | (echo hi | cat) && sudo -S id`:                 {Calls: 1},
+		`echo x | (cat) | sudo -S id`:                            {Calls: 1, AfterPipe: true},
+		`sudo --stdin=true whoami`:                               {Calls: 1, WithoutStdin: true},
+		`sudo --stdin= whoami`:                                   {Calls: 1, WithoutStdin: true},
+		`"FOO=1" sudo -S id`:                                     {},
+		`'FOO=1' sudo -S id`:                                     {},
+		`FOO\=1 sudo -S id`:                                      {},
+		`F"O"O=1 sudo -S id`:                                     {},
+		`"\sudo" -S whoami`:                                      {},
+	} {
+		got := SecretRunSudoOf(cmd)
+		if got != want {
+			t.Errorf("SecretRunSudoOf(%q) = %+v, want %+v", cmd, got, want)
+		}
+		if gets := want.Calls == 1 && !want.WithoutStdin && !want.AfterPipe; got.GetsPassword() != gets {
+			t.Errorf("%q: GetsPassword = %v, want %v", cmd, got.GetsPassword(), gets)
+		}
+	}
+}

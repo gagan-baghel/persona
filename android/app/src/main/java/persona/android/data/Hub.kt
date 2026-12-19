@@ -33,7 +33,10 @@ class Hub(
             connection.state.collect { state ->
                 mutableConnection.value = when (state) {
                     ConnectionState.Online -> ConnState.Online
-                    ConnectionState.WaitingForNetwork, ConnectionState.Revoked -> ConnState.Offline
+                    ConnectionState.WaitingForNetwork,
+                    ConnectionState.Revoked,
+                    ConnectionState.AppTooOld,
+                    ConnectionState.HubTooOld -> ConnState.Offline
                     else -> ConnState.Connecting
                 }
             }
@@ -61,4 +64,5 @@ class Hub(
  * judges each group the same way (ResidentConnection, #5311).
  */
 internal fun needsKick(state: ConnectionState): Boolean =
-    state != ConnectionState.Online && state != ConnectionState.Updating
+    state != ConnectionState.Online && state != ConnectionState.Updating &&
+        state != ConnectionState.AppTooOld && state != ConnectionState.HubTooOld

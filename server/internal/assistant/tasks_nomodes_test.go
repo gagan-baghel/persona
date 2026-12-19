@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -8,6 +10,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -15,26 +18,6 @@ import (
 // TRAE CLI and omp refuse a Persona permission mode. TRAE CLI keeps a named effort, and omp refuses it.
 
 const readonlyConstraint = "本任务只读：不改项目文件、不提交、不对外写入"
-
-// noModesService is readonlyTaskService with a store (model profiles live there), and launcher agent besides claude.
-func noModesService(t *testing.T, agent string) (*Service, *fakeHub) {
-	t.Helper()
-	f := newFakeHub()
-	f.sessions["box"] = nil
-	f.launcherList = []proto.Launcher{{Name: "claude", Agent: "claude"}, {Name: agent, Agent: agent}}
-	f.ownModels = true
-	return newServiceOn(t, f, &memStore{}), f
-}
-
-// noModesStart fails t when start carries what the node refuses for an agent that takes no modes.
-func noModesStart(t *testing.T, start map[string]any) {
-	t.Helper()
-	for _, k := range []string{"permission_mode", "plan_then", "effort"} {
-		if v, ok := start[k]; ok && v != "" {
-			t.Fatalf("start sends %s %v to an agent that takes none: %v", k, v, start)
-		}
-	}
-}
 
 // A read-only task for pi, cursor or agy is refused instead (#8316, TestReadonlyTaskPlanRefusesLaunchersWithoutReadonly).
 func TestReadonlyNonClaudeTaskCarriesTheConstraintNotPlan(t *testing.T) {
@@ -76,7 +59,7 @@ func TestWritableNonClaudeTaskGetsNoDefaultModeOrEffort(t *testing.T) {
 		{"traex", ""},
 		{"omp", ""},
 		{"pi", ""},
-		{"cursor", ""},
+		{"cursor", "acceptEdits"},
 		{"codex", "acceptEdits"},
 		{"claude", "bypassPermissions"},
 	} {
@@ -100,7 +83,7 @@ func TestWritableNonClaudeTaskGetsNoDefaultModeOrEffort(t *testing.T) {
 			// The start, of a task on a tier with an effort (model profiles need a store).
 			s, f = noModesService(t, tc.agent)
 			setSettings(t, s, func(v *Settings) { v.DefaultPermissionMode = "acceptEdits" })
-			saveTier(t, s, "standard", ModelTier{Launcher: tc.agent, Effort: "high"})
+			saveTier(t, s, "standard", models.ModelTier{Launcher: tc.agent, Effort: "high"})
 			task.Launcher, task.Tier = "", "standard"
 			if _, _, err := s.startTaskAgent(ctx, &task, false); err != nil {
 				t.Fatal(err)
@@ -122,6 +105,12 @@ func TestWritableNonClaudeTaskGetsNoDefaultModeOrEffort(t *testing.T) {
 				}
 				return
 			}
+			if tc.agent == "cursor" {
+				if start["permission_mode"] != tc.wantMode {
+					t.Fatalf("cursor task lost its permission mode: %v", start)
+				}
+				return
+			}
 			if start["permission_mode"] != tc.wantMode || start["effort"] != "high" {
 				t.Fatalf("%s lost its mode or effort: %v", tc.agent, start)
 			}
@@ -131,10 +120,10 @@ func TestWritableNonClaudeTaskGetsNoDefaultModeOrEffort(t *testing.T) {
 
 // A mode for TRAE CLI or omp, or an effort for omp, is refused by task_plan, saying why, before a plan is saved or
 // anything starts. A read-only task's permission is replaced by read-only, so it is not one the call asked for. For pi
-// and cursor (work agents, #8151) neither is refused: the plan saves none and the task starts without them, as the node
-// would start it anyway; a read-only task for them is refused as read-only (#8316), whatever it names.
+// (work agent without permission modes, #8151) neither is refused: the plan saves none and the task starts without
+// them; a read-only task for pi is refused as read-only (#8316), whatever it names.
 func TestNonClaudeTaskRefusesAskedModeOrEffort(t *testing.T) {
-	for _, agent := range []string{"traex", "omp", "pi", "cursor"} {
+	for _, agent := range []string{"traex", "omp", "pi"} {
 		refuses := !proto.IsWorkAgentType(agent)
 		for _, tc := range []struct {
 			name, permission, effort, want string
@@ -217,7 +206,7 @@ func TestAgentStartNonClaudeEffort(t *testing.T) {
 		t.Helper()
 		s, f := newQuietServiceOn(t, &memStore{})
 		f.launcherList = []proto.Launcher{{Name: "claude", Agent: "claude"}, {Name: agent, Agent: agent}}
-		saveTier(t, s, "standard", ModelTier{Launcher: agent, Effort: "high"})
+		saveTier(t, s, "standard", models.ModelTier{Launcher: agent, Effort: "high"})
 		input["machine"], input["cwd"], input["prompt"] = "box", "/code/app", "Fix the failure"
 		args, err := json.Marshal(input)
 		if err != nil {

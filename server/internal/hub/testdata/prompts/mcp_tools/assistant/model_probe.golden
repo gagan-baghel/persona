@@ -1,6 +1,6 @@
 {
   "name": "model_probe",
-  "description": "Run bounded real samples through a saved provider; configuration unchanged, secrets hidden. Returns status, latency, blocks, usage, retries and redacted text.",
+  "description": "Run bounded real samples through a saved provider; settings unchanged, secrets hidden. Returns status, latency, blocks, usage, retries and redacted text.",
   "input_schema": {
     "type": "object",
     "properties": {
@@ -58,13 +58,13 @@
       "max_tokens": {
         "type": "integer",
         "minimum": 1,
-        "maximum": 1024,
+        "maximum": 8192,
         "default": 256
       },
       "timeout_seconds": {
         "type": "integer",
         "minimum": 1,
-        "maximum": 30,
+        "maximum": 180,
         "default": 30
       }
     },

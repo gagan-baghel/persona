@@ -5,6 +5,7 @@ plugins {
 dependencies {
     api(project(":core:contracts"))
     api(libs.okhttp)
+    implementation(project(":core:domain"))
     // The SSH tunnel to the hub (docs/operations/network.md "Connecting to hub through SSH"); Tink signs and agrees keys for it.
     implementation(libs.jsch)
     implementation(libs.tink.android)

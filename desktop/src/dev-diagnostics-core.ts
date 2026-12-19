@@ -77,23 +77,29 @@ export class ShellDiagnostics {
   /** One line of `kind`. Never throws: a failed write is dropped. */
   note(kind: string, fields: Record<string, unknown> = {}): Promise<void> {
     const text = line(this.now(), kind, fields) + "\n";
+    const bytes = Buffer.byteLength(text, "utf8");
     this.writing = this.writing.then(async () => {
-      if ((await this.files.size(CURRENT)) + text.length > this.maxBytes) await this.files.rename(CURRENT, PREVIOUS);
+      const size = await this.files.size(CURRENT);
+      if (size > 0 && size + bytes > this.maxBytes) await this.files.rename(CURRENT, PREVIOUS);
       await this.files.append(CURRENT, text);
     }).catch(() => {});
     return this.writing;
   }
 
   /** Every kept line, oldest first. */
-  async read(): Promise<string[]> {
-    await this.writing;
-    const text = (await this.files.read(PREVIOUS).catch(() => "")) + (await this.files.read(CURRENT).catch(() => ""));
-    return text.split("\n").filter(Boolean);
+  read(): Promise<string[]> {
+    const reading = this.writing.then(async () => {
+      const text = (await this.files.read(PREVIOUS).catch(() => "")) + (await this.files.read(CURRENT).catch(() => ""));
+      return text.split("\n").filter(Boolean);
+    });
+    this.writing = reading.then(() => {}, () => {});
+    return reading;
   }
 
   /** Everything kept goes (the switch went off). */
-  async clear(): Promise<void> {
-    await this.writing;
-    await this.files.removeAll();
+  clear(): Promise<void> {
+    const clearing = this.writing.then(() => this.files.removeAll());
+    this.writing = clearing.catch(() => {});
+    return clearing;
   }
 }

@@ -26,6 +26,8 @@ func program(a *app) ext.Program {
 		Init: a.init,
 		// Contribution ids are the manifest's.
 		UI: map[string]ext.Page{"quicknotes": {Render: a.home, Action: a.act}},
+		// The manifest's mcp_tools point: the assistant calls quicknotes_find through mcp_tools.call.
+		Namespaces: map[string]ext.Handler{ext.MCPToolsNamespace: a.mcpTools},
 	}
 	// The route is served on the socket the hub gives (runtime.http). `personad extension test` and the conformance
 	// kit start the program without one, to check the protocol alone. The book is opened in Init, before any request.

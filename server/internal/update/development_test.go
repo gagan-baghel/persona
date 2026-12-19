@@ -235,6 +235,51 @@ func TestDevelopmentBackupFailureRotation(t *testing.T) {
 	}
 }
 
+func TestDevelopmentBuildFailureRotation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("development helper needs Unix")
+	}
+	const older = "older build failure\n"
+	const latest = "latest build failure\n"
+	for _, tc := range []struct {
+		name         string
+		current      string
+		missing      bool
+		wantPrevious string
+	}{
+		{name: "nonempty", current: latest, wantPrevious: latest},
+		{name: "empty", wantPrevious: older},
+		{name: "missing", missing: true, wantPrevious: older},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			currentPath := filepath.Join(dir, "build.log")
+			previousPath := filepath.Join(dir, "build.prev.log")
+			if err := os.WriteFile(previousPath, []byte(older), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.missing {
+				if err := os.WriteFile(currentPath, []byte(tc.current), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The helper rejects an invalid commit before fetching or building.
+			input := map[string]any{"candidate": DevelopmentCandidate{Commit: "invalid"}}
+			if err := DevelopmentRequest(context.Background(), &DevelopmentConfig{}, dir, "build", input, &struct{}{}, nil, nil); err == nil {
+				t.Fatal("build with an invalid commit succeeded")
+			}
+			previous, err := os.ReadFile(previousPath)
+			if err != nil || string(previous) != tc.wantPrevious {
+				t.Fatalf("previous build log = %q, want %q (read error: %v)", previous, tc.wantPrevious, err)
+			}
+			current, err := os.ReadFile(currentPath)
+			if err != nil || !strings.Contains(string(current), "development build requires a full commit") {
+				t.Fatalf("current build log = %q, want invalid commit failure (read error: %v)", current, err)
+			}
+		})
+	}
+}
+
 func TestDevelopmentWebRecoveryPreservesConflictingOverride(t *testing.T) {
 	dir := t.TempDir()
 	p := Pending{RecoveryReady: true, Web: filepath.Join(dir, "web"), WebPrev: filepath.Join(dir, "previous")}
@@ -288,7 +333,7 @@ func TestDevelopmentWatchRetainsJournalUntilRestart(t *testing.T) {
 			}
 			restartFailure := errors.New("restored program could not start")
 			restarted := false
-			err = Watch(context.Background(), srv.Client(), p, PendingPath(dir), time.Now(), time.Millisecond,
+			err = Watch(context.Background(), srv.Client(), p, PendingPath(dir), time.Now(), time.Millisecond, nil,
 				func() error { return RestoreAll(p) }, func() error {
 					restarted = true
 					if got, err := os.ReadFile(target); err != nil || string(got) != "old program" {

@@ -7,10 +7,25 @@ import PersonaWire
     final class Socket: LocalSocket {
         var deliver: ((Data) -> Void)?
         var sent: [ExtensionStreamJSON] = []
-        var supports = true
+        let features: [String]
+
+        init(features: [String] = ["extension_ui_stream_v1"]) {
+            self.features = features
+        }
+        // The nested socket is nonisolated, and LiveConnection is main-actor isolated; Xcode 26.0 requires saying so.
+        @MainActor func connect() -> LiveConnection {
+            let connection = LiveConnection()
+            connection.makeLocalForTests = { self }
+            connection.usesExtensionUIStream = true
+            connection.connect(.demo)
+            return connection
+        }
         func open(deliver: @escaping (Data) -> Void) {
             self.deliver = deliver
-            emit(#"{"type":"hello","features":\#(supports ? "[\"extension_ui_stream_v1\"]" : "[]")}"#)
+            // An admitted hub can lack the stream feature. A hello without
+            // either identity or protocol is a diagnostic rejection instead.
+            let hello: [String: Any] = ["type": "hello", "hub_id": "fixture", "protocol": 1, "features": features]
+            if let data = try? JSONSerialization.data(withJSONObject: hello) { deliver(data) }
         }
         func receive(_ message: [String: Any]) {
             guard let data = try? JSONSerialization.data(withJSONObject: message), let raw = try? ExtensionStreamJSON.parse(data) else { return }
@@ -19,6 +34,10 @@ import PersonaWire
         func close() { deliver = nil }
         func emit(_ string: String) { deliver?(Data(string.utf8)) }
         var request: ExtensionStreamJSON? { sent.last { $0["type"]?.string == "extension_ui_stream" }?["request"] }
+        func failRequest(_ code: String) throws {
+            let id = try #require(request?["request_id"]?.string)
+            emit(#"{"type":"extension_ui_stream","kind":"error","manager":"owner","request_id":"\#(id)","error":{"code":"\#(code)","message":""}}"#)
+        }
         func snapshot(version: Int64 = 1, epoch: String = "epoch", title: String = "Initial") {
             let id = request?["request_id"]?.string ?? ""
             emit(#"{"type":"extension_ui_stream","kind":"snapshot","manager":"owner","request_id":"\#(id)","snapshot":{"protocol":1,"session":"session","epoch":"\#(epoch)","version":\#(version),"root_key":"page","view":{"title":"\#(title)","sections":[{"key":"main","items":[{"type":"button","key":"button","title":"Use","action":{"id":"callback","confirm":"Confirm saved action"}}]}]}}}"#)
@@ -57,6 +76,43 @@ import PersonaWire
         return button.action
     }
 
+    @Test(arguments: [
+        "persona://compose?prompt=plan&text=Draft+from+the+page",
+        "persona://settings/connectors/phone",
+    ])
+    func actionReceiptCarriesTheLinkAndStreamOwnersScope(_ link: String) async throws {
+        let socket = Socket()
+        let connection = LiveConnection()
+        connection.makeLocalForTests = { socket }
+        connection.usesExtensionUIStream = true
+        connection.connect(.demo)
+        var client = FakeHub().client
+        client.group = "second-group"
+        let model = ExtensionViewModel(plugin: "example", ui: "page", context: .here().forPage(),
+                                       deps: .init(api: { client }, connection: { connection }))
+        defer { model.cancelConfirmation(); model.stream?.close(); connection.disconnect() }
+        model.setVisible(true)
+        socket.snapshot()
+        let page = try #require(model.stream)
+        let revision = try #require(page.displayedRevision)
+        let action = try savedAction(page)
+        let task = Task { await model.prepared(action, displayed: revision)() }
+        for _ in 0..<10 where model.confirmation == nil { await Task.yield() }
+        let frozen = try #require(model.confirmation)
+        model.approveConfirmation()
+        for _ in 0..<10 where socket.request?["request"]?.string != "event" { await Task.yield() }
+        try #require(socket.request?["request"]?.string == "event")
+        let request = try #require(socket.request?["request_id"]?.string)
+        socket.delta()
+        socket.receipt(frozen.interaction.eventId, request: request, result: #"{"open_url":"\#(link)"}"#)
+
+        let outcome = await task.value
+        #expect(outcome.url?.absoluteString == link)
+        #expect(outcome.settingsOwner == .page("owner"))
+        #expect(outcome.openGroup == "second-group")
+        #expect(outcome.error == nil)
+    }
+
     @Test func opensWithExplicitStateAndHonestCapabilities() throws {
         let previous = LiveConnection.makeLocal; defer { LiveConnection.makeLocal = previous }
         let socket = Socket()
@@ -64,7 +120,7 @@ import PersonaWire
         let (connection, page) = setup(socket, context: context); defer { page.close(); connection.disconnect() }
         #expect(socket.request?["request"]?.string == "open")
         #expect(socket.request?["state"] == .string(""))
-        #expect(ExtensionPageStream.uiVersion == 8)
+        #expect(ExtensionPageStream.uiVersion == 18)
         #expect(socket.request?["context"]?["ui_version"] == .number("\(ExtensionPageStream.uiVersion)"))
         #expect(context.uiVersion == 3 && ExtensionUIContext.here().uiVersion == 3)
         #expect(socket.request?["context"]?["launcher"] == .string("test-launcher"))
@@ -425,7 +481,7 @@ import PersonaWire
 
     @Test func oldServerDoesNotOpenStreamSession() {
         let previous = LiveConnection.makeLocal; defer { LiveConnection.makeLocal = previous }
-        let socket = Socket(); socket.supports = false
+        let socket = Socket(features: [])
         let (connection, page) = setup(socket); defer { page.close(); connection.disconnect() }
         #expect(page.supported == false && socket.request == nil)
     }

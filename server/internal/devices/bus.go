@@ -27,6 +27,10 @@ func (d *Devices) Request(ctx context.Context, method string, params json.RawMes
 		return nil
 	}
 	switch method {
+	case devicewire.MethodTerminalOutput:
+		return handleDeviceRequest(devicewire.TerminalOutputMethod, decode, func(p devicewire.TerminalOutputCall) (devicewire.TerminalOutputGranted, error) {
+			return d.terminalOutput(ctx, p)
+		})
 	case devicewire.MethodCall:
 		return handleDeviceRequest(devicewire.CallMethod, decode, func(p devicewire.NodeCall) (json.RawMessage, error) {
 			return d.Call(ctx, p)
@@ -97,6 +101,10 @@ func (d *Devices) Request(ctx context.Context, method string, params json.RawMes
 		return handleDeviceRequest(devicewire.PairConnectorMethod, decode, func(p devicewire.PairConnector) (devicewire.PairConnectorReply, error) {
 			addr, version, err := d.PairConnector(ctx, p)
 			return devicewire.PairConnectorReply{Address: addr, Version: version}, err
+		})
+	case devicewire.MethodSSHProbe:
+		return handleDeviceRequest(devicewire.SSHProbeMethod, decode, func(p devicewire.SSHProbeRequest) (devicewire.SSHProbeReply, error) {
+			return devicewire.SSHProbeReply{Outcome: probeSSH(ctx, p, runSSHProbe)}, nil
 		})
 	}
 	return nil, false, nil
@@ -180,6 +188,24 @@ func (d *Devices) hubConnected(ctx context.Context, m *Machine, at time.Time) (r
 	return &out, false
 }
 
+func (m *Machine) configureConnectedNode(ctx context.Context, peer *rpc.Peer, at time.Time, initial bool) bool {
+	m.configureMu.Lock()
+	reply, theirs := m.d.hubConnected(ctx, m, at)
+	switch {
+	case theirs:
+		reply = nil
+	case initial || reply != nil:
+		reply = m.d.withOwn(ctx, m.cfg.ID, reply)
+	default:
+		m.configureMu.Unlock()
+		return false
+	}
+	err := m.configureNode(ctx, peer, reply, !theirs)
+	m.configureMu.Unlock()
+	m.callAfterNodeConfigure(ctx, peer, reply, !theirs)
+	return err == nil
+}
+
 // withOwn adds the manager's own part of a connection (Options.Own) to the hub's reply (nil: the hub is not there).
 func (d *Devices) withOwn(ctx context.Context, machine string, hub *devicewire.ConnectedReply) *devicewire.ConnectedReply {
 	if d.opts.Own == nil {
@@ -224,9 +250,7 @@ func (d *Devices) rehook(ctx context.Context) {
 					return
 				}
 			}
-			if reply, _ := d.hubConnected(ctx, m, at); reply != nil {
-				m.configureNode(ctx, peer, d.withOwn(ctx, m.cfg.ID, reply), true)
-			}
+			m.configureConnectedNode(ctx, peer, at, false)
 		}()
 	}
 }
@@ -293,6 +317,7 @@ func (d *Devices) Handler(next http.Handler) http.Handler {
 		writeJSON(w, map[string]any{"ok": true})
 	})
 	route("GET /api/v1/machines/{mid}/codex/{sid}/takeover", d.prepareCodexTakeover)
+	route("GET /api/v1/machines/{mid}/claude/{sid}/takeover", claudeTakeover.prepare)
 	route("GET /api/v1/sessions/{mid}/{sid}/skills", d.getSessionSkills)
 	route("GET /api/v1/sessions/{mid}/{sid}/mode-changes", d.getModeChanges)
 	route("POST /api/v1/sessions/{mid}/{sid}/start/continue", d.postStartContinue)
@@ -303,6 +328,7 @@ func (d *Devices) Handler(next http.Handler) http.Handler {
 	route(devicewire.HeldStartRetryRoute, d.postHeldStartRetry)
 	route(devicewire.HeldStartDeleteRoute, d.deleteHeldStart)
 	route("POST /api/v1/machines/{mid}/codex/{sid}/takeover", d.commitCodexTakeover)
+	route("POST /api/v1/machines/{mid}/claude/{sid}/takeover", claudeTakeover.commit)
 	route("PUT /api/v1/machines/{mid}/engine", d.putEngine)
 	route("GET /api/v1/machines/{mid}/herdr", d.getHerdr)
 	route("PUT /api/v1/machines/{mid}/herdr", d.putHerdr)
@@ -327,10 +353,17 @@ func (d *Devices) Handler(next http.Handler) http.Handler {
 	route("POST /api/v1/machines/{mid}/cleanup", d.postCleanup)
 	d.usageMapRoutes(route)
 	route("GET /api/v1/machines/{mid}/claude-dirs", d.getClaudeDirs)
+	route("GET /api/v1/machines/{mid}/agy-profiles", d.agyProfiles)
+	route("POST /api/v1/machines/{mid}/agy-profiles", d.agyProfiles)
+	route("PATCH /api/v1/machines/{mid}/agy-profiles", d.agyProfiles)
+	route("DELETE /api/v1/machines/{mid}/agy-profiles", d.agyProfiles)
+	route("GET /api/v1/machines/{mid}/codex-dirs", d.getCodexDirs)
 	route("GET /api/v1/machines/{mid}/agent-dirs/hidden", d.getHiddenAgentDirs)
 	route("PUT /api/v1/machines/{mid}/agent-dirs/hidden", d.putHiddenAgentDirs)
 	route("GET /api/v1/machines/{mid}/claude-live-replies", d.getLiveReplies)
 	route("PUT /api/v1/machines/{mid}/claude-live-replies", d.putLiveReplies)
+	route("GET /api/v1/machines/{mid}/live-replies", d.getLiveRepliesGeneral)
+	route("PUT /api/v1/machines/{mid}/live-replies", d.putLiveRepliesGeneral)
 	route("GET /api/v1/machines/{mid}/clipboard", d.getClipboard)
 	route("PUT /api/v1/machines/{mid}/clipboard", d.putClipboard)
 	route("GET /api/v1/machines/{mid}/clipboard/settings", d.getClipboardSettings)
@@ -344,11 +377,14 @@ func (d *Devices) Handler(next http.Handler) http.Handler {
 	d.usageHistoryRoutes(mux)
 	d.usageDayRoutes(mux)
 	d.usageProjectRoutes(mux)
+	d.usageDirectionRoutes(mux)
 	d.usageWindowRoutes(mux)
 	d.adminUsageRoutes(mux)
+	d.contentSearchRoutes(mux)
 	d.shareRoutes(mux)
-	d.personaSessionFilterRoutes(mux)
+	d.personaSessionFilterRoutes(mux, route)
 	route("PUT /api/v1/machines/{mid}/claude-dirs/blocked", d.putClaudeDirsBlocked)
+	route("PUT /api/v1/machines/{mid}/codex-dirs/blocked", d.putCodexDirsBlocked)
 	mux.Handle("/", next)
 	return mux
 }

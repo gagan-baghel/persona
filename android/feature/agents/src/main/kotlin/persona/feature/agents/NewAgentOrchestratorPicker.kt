@@ -6,11 +6,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import persona.core.contracts.api.AgentModel
@@ -39,9 +44,16 @@ internal fun NewAgentOrchestratorPicker(
     defaultPlanner: String? = null,
     defaultExecutor: String? = null,
     enabled: Boolean = true,
+    focusInvalidRequest: Int = 0,
     onChange: (OrchestratorConfig?) -> Unit,
 ) {
     val families = remember(models) { OrchestratorModelLogic.roleFamilies(models) }
+    val plannerHasProblem = remember(config?.planner, models) {
+        OrchestratorModelLogic.validateRole(config?.planner.orEmpty(), models).problem != null
+    }
+    val executorHasProblem = remember(config?.executor, models) {
+        OrchestratorModelLogic.validateRole(config?.executor.orEmpty(), models).problem != null
+    }
     val updateRole: (planner: Boolean, value: String) -> Unit = { isPlanner, raw ->
         val next = if (isPlanner) {
             OrchestratorConfig(planner = raw.ifBlank { null }, executor = config?.executor)
@@ -64,6 +76,7 @@ internal fun NewAgentOrchestratorPicker(
             families = families,
             models = models,
             enabled = enabled,
+            focusInvalidRequest = if (plannerHasProblem) focusInvalidRequest else 0,
             onChange = { next ->
                 val raw = next.trim()
                 if (raw.isEmpty()) {
@@ -82,6 +95,7 @@ internal fun NewAgentOrchestratorPicker(
             families = families,
             models = models,
             enabled = enabled,
+            focusInvalidRequest = if (!plannerHasProblem && executorHasProblem) focusInvalidRequest else 0,
             onChange = { next ->
                 val raw = next.trim()
                 if (raw.isEmpty()) {
@@ -110,6 +124,7 @@ private fun NewAgentOrchestratorRoleField(
     families: List<OrchestratorRoleFamily>,
     models: List<AgentModel>,
     enabled: Boolean,
+    focusInvalidRequest: Int = 0,
     onChange: (String) -> Unit,
     onPickId: (String) -> Unit,
 ) {
@@ -117,6 +132,8 @@ private fun NewAgentOrchestratorRoleField(
     var pickingModel by remember { mutableStateOf(false) }
     var pickingDepth by remember { mutableStateOf(false) }
     var customOpen by remember(roleKey) { mutableStateOf(false) }
+    val customFocus = remember(roleKey) { FocusRequester() }
+    var handledFocus by remember(roleKey) { mutableIntStateOf(0) }
 
     val trimmed = value.trim()
     val (selectedFamily, selectedVariantId) = remember(families, trimmed) {
@@ -137,7 +154,13 @@ private fun NewAgentOrchestratorRoleField(
         else -> trimmed
     }
     val depthFamily = selectedFamily?.takeIf { it.variants.size > 1 }
-    val showCustomField = customOpen || (trimmed.isNotEmpty() && selectedFamily == null)
+    val showCustomField = customOpen || validation.problem != null || (trimmed.isNotEmpty() && selectedFamily == null)
+    LaunchedEffect(focusInvalidRequest, showCustomField) {
+        if (focusInvalidRequest == 0 || focusInvalidRequest == handledFocus || !showCustomField) return@LaunchedEffect
+        handledFocus = focusInvalidRequest
+        withFrameNanos { }
+        val _ = runCatching { customFocus.requestFocus() }
+    }
     val rowCount = if (depthFamily != null) 2 else 1
 
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
@@ -172,11 +195,13 @@ private fun NewAgentOrchestratorRoleField(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = Tokens.Space.xs)
+                    .focusRequester(customFocus)
                     .testTag("newAgent.orch.$roleKey.custom"),
                 label = title,
                 placeholder = stringResource(R.string.agents_orch_custom_placeholder),
                 singleLine = true,
                 enabled = enabled,
+                isError = validation.problem != null,
             )
         }
         when (validation.problem) {

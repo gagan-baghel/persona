@@ -20,16 +20,14 @@ import (
 )
 
 func loadTLSFiles(certFile, keyFile string) (tls.Certificate, string, error) {
-	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	return pinnedCertificate(tls.LoadX509KeyPair(certFile, keyFile))
+}
+
+func pinnedCertificate(cert tls.Certificate, err error) (tls.Certificate, string, error) {
 	if err != nil {
 		return tls.Certificate{}, "", err
 	}
-	leaf, err := x509.ParseCertificate(cert.Certificate[0])
-	if err != nil {
-		return tls.Certificate{}, "", err
-	}
-	cert.Leaf = leaf
-	return cert, link.Pin(leaf), nil
+	return cert, link.Pin(cert.Leaf), nil
 }
 
 // loadOrCreateTLS renews the certificate, never the identity key.
@@ -41,23 +39,13 @@ func loadOrCreateTLS(dir string, names []string, now time.Time) (tls.Certificate
 		return tls.Certificate{}, "", err
 	}
 	keyFile, certFile := filepath.Join(dir, "hub.key"), filepath.Join(dir, "hub.crt")
-	_, err := os.Stat(keyFile)
-	if os.IsNotExist(err) {
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			return tls.Certificate{}, "", err
-		}
-		der, err := x509.MarshalPKCS8PrivateKey(key)
-		if err != nil {
-			return tls.Certificate{}, "", err
-		}
-		if err := link.WritePrivate(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), false); err != nil && !os.IsExist(err) {
-			return tls.Certificate{}, "", err
-		}
-	} else if err != nil {
-		return tls.Certificate{}, "", err
-	}
 	keyPEM, err := os.ReadFile(keyFile)
+	if os.IsNotExist(err) {
+		if err := createTLSKey(keyFile); err != nil && !os.IsExist(err) {
+			return tls.Certificate{}, "", err
+		}
+		keyPEM, err = os.ReadFile(keyFile) // a concurrent creator may have won the link
+	}
 	if err != nil {
 		return tls.Certificate{}, "", err
 	}
@@ -77,9 +65,13 @@ func loadOrCreateTLS(dir string, names []string, now time.Time) (tls.Certificate
 		return tls.Certificate{}, "", fmt.Errorf("TLS identity must be ECDSA P-256")
 	}
 	dns, ips := certificateSANs(names)
-	if cert, fp, err := loadTLSFiles(certFile, keyFile); err == nil {
-		if !now.Before(cert.Leaf.NotBefore) && cert.Leaf.NotAfter.After(now.Add(30*24*time.Hour)) && sameSANs(cert.Leaf, dns, ips) {
-			return cert, fp, nil
+	if pemData, err := os.ReadFile(certFile); err == nil {
+		if cert, err := tls.X509KeyPair(pemData, keyPEM); err == nil {
+			leaf := cert.Leaf
+			if !now.Before(leaf.NotBefore) && leaf.NotAfter.After(now.Add(30*24*time.Hour)) &&
+				slices.Equal(leaf.DNSNames, dns) && slices.EqualFunc(leaf.IPAddresses, ips, net.IP.Equal) {
+				return cert, link.Pin(leaf), nil
+			}
 		}
 	} else if _, statErr := os.Stat(certFile); statErr != nil && !os.IsNotExist(statErr) {
 		return tls.Certificate{}, "", statErr
@@ -102,15 +94,19 @@ func loadOrCreateTLS(dir string, names []string, now time.Time) (tls.Certificate
 	if err := link.WritePrivate(certFile, certPEM, true); err != nil {
 		return tls.Certificate{}, "", err
 	}
-	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	return pinnedCertificate(tls.X509KeyPair(certPEM, keyPEM))
+}
+
+func createTLSKey(path string) error {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return tls.Certificate{}, "", err
+		return err
 	}
-	cert.Leaf, err = x509.ParseCertificate(der)
+	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
-		return tls.Certificate{}, "", err
+		return err
 	}
-	return cert, link.Pin(cert.Leaf), nil
+	return link.WritePrivate(path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), false)
 }
 
 func certificateSANs(names []string) ([]string, []net.IP) {
@@ -128,13 +124,7 @@ func certificateSANs(names []string) ([]string, []net.IP) {
 	return dns, ips
 }
 
-func sameSANs(cert *x509.Certificate, dns []string, ips []net.IP) bool {
-	return slices.Equal(cert.DNSNames, dns) && slices.EqualFunc(cert.IPAddresses, ips, func(a, b net.IP) bool { return a.Equal(b) })
-}
-
-// tlsNames is the only name the self-signed certificate carries. Clients pin its key and check the hub id, never the
-// names, and anyone who reaches the public port can read the certificate: the host name and the LAN addresses must
-// not be in it (the addresses are only handed out after authentication, hub-changes.md 1.2).
+// Public certificates reveal only the synthetic hub name. Clients pin the SPKI.
 func (h *Hub) tlsNames() []string {
 	return []string{h.hubID() + ".persona.invalid"}
 }

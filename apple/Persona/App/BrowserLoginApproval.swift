@@ -3,7 +3,8 @@ import Observation
 import PersonaWire
 
 // Approving a browser's sign-in from this iPhone (#10293; docs/protocol/protocol.md "Browser QR sign-in"): the web
-// sign-in page shows a code, Settings › Devices › Scan Browser Sign-in Code reads it, this page says which browser asks,
+// sign-in page shows a code, the "Scan to sign in on the web" scanner (Settings root or Devices, #10293/#26595)
+// reads it, this page says which browser asks,
 // from which network and for what, and Allow makes the hub hand out a two-digit number that the user types in the
 // browser (one try; a wrong number voids the request). Decline, the ✕ and Cancel Sign-in all decline.
 

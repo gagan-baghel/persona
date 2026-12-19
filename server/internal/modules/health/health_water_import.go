@@ -74,8 +74,11 @@ func readLegacyWater(v *assistantwire.WaterExtension) ([]assistantwire.HealthInt
 			return nil, waterReminderState{}, fmt.Errorf("water.json record %d requires an id, a timestamp and 1–3000 ml", i+1)
 		}
 		id := healthIntakeUUID("water-ext:" + v.StorageKey + ":" + r.ID + ":" + r.At.UTC().Format(time.RFC3339Nano))
-		if old, ok := amounts[id]; ok && old != r.ML {
-			return nil, waterReminderState{}, fmt.Errorf("water.json record %d conflicts with another record at the same time", i+1)
+		if old, ok := amounts[id]; ok {
+			if old != r.ML {
+				return nil, waterReminderState{}, fmt.Errorf("water.json record %d conflicts with another record at the same time", i+1)
+			}
+			continue
 		}
 		amounts[id] = r.ML
 		rows = append(rows, assistantwire.HealthIntakeRow{ID: id, Kind: "water", Amount: float64(r.ML), At: r.At.UTC()})
@@ -114,8 +117,12 @@ func (s *Service) pendingWaterExtension(ctx context.Context) (string, error) {
 	if v.Enabled {
 		return "pending", nil
 	}
+	st := s.store()
+	if st == nil {
+		return "", errors.New("health settings storage unavailable")
+	}
 	var receipt waterImportReceipt
-	found, err := s.store().Setting(ctx, waterImportKey, &receipt)
+	found, err := st.Setting(ctx, waterImportKey, &receipt)
 	if err != nil {
 		return "", err
 	}
@@ -160,6 +167,12 @@ func (s *Service) importHealthWater(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, err)
 		return
 	}
+	currentSettings, err := s.healthIntakeSettings(ctx)
+	if err != nil {
+		intakeUnavailable(w)
+		return
+	}
+	settings.Protein = currentSettings.Protein
 	var receipt waterImportReceipt
 	migrated, err := s.store().Setting(ctx, waterImportKey, &receipt)
 	if err != nil {

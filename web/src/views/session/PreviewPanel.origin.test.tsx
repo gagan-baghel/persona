@@ -21,9 +21,12 @@ vi.mock("../../lib/viewport", async (original) => ({
 
 vi.mock("../../lib/api", async (original) => {
   const real = await original<typeof import("../../lib/api")>();
+  const { mockUrlSignResponse } = await import("../../test/url-sign-fixture");
   return {
     ...real,
+    getToken: () => "tok",
     api: vi.fn(async (path: string, init?: { method?: string; json?: unknown }) => {
+      if (path === "/auth/url-sign") return mockUrlSignResponse(init);
       if (path.includes("/preview/servers")) {
         return {
           servers: [

@@ -93,7 +93,7 @@ private struct BotmuxOriginal: View {
     @Environment(\.loadFullText) private var loadFullText
 
     var body: some View {
-        DisclosureGroup(isExpanded: $open) {
+        DisclosureSection(isExpanded: $open) {
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 Text(verbatim: fullText ?? item.cutText)
                     .font(Theme.Font.caption.monospaced()).textSelection(.enabled)

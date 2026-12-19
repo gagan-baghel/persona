@@ -35,6 +35,15 @@ describe("direction names", () => {
       { id: "main", name: "", secretary: true, counts: { working: 0, needs_you: 0, stuck: 0, review: 0 }, running: false },
     ] })).toEqual([{ id: "direction-outside", name: "Outside", external: true, machine_id: "mac", session_id: "agent-7", counts: { running: true, needs_you: 2 } }]);
   });
+
+  it("shows a working filed session even when the classic tree reports task-only activity", () => {
+    const pinned = {
+      id: "garden", name: "Community garden", counts: { working: 0, needs_you: 0, stuck: 0, review: 0 },
+      sessions: [{ machine_id: "studio", session_id: "herbs", title: "Compare herbs", source: "owner", state: "working" }],
+    };
+    expect(treeLeaders({ directions: [{ ...pinned, running: false }] })).toEqual(treeLeaders({ directions: [{ ...pinned, running: true }] }));
+    expect(treeLeaders({ directions: [{ ...pinned, running: false }] })[0].counts?.running).toBe(true);
+  });
 });
 
 describe("what a lead's row shows of its direction (#4331, #6626)", () => {

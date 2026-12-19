@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_sender_label">送信元</string>
+    <string name="spacepro_sender_unavailable">利用不可</string>
+    <string name="spacepro_sender_unavailable_choose">この送信者は現在利用できません。下から別の送信者を選んでください。</string>
+    <string name="spacepro_sender_unavailable_reason">%1$s — 下から別の送信者を選んでください。</string>
+    <string name="spacepro_sender_none_available">現在利用できる送信者がありません。</string>
+    <string name="spacepro_sender_pick_prompt">許可する前に送信者を選択してください。</string>
+    <string name="spacepro_sender_personal_hint">あなたの代わりにメッセージや返信を送信します。</string>
+    <string name="spacepro_sender_scope_owner_dm">本人の1対1DM</string>
+    <string name="spacepro_sender_scope_bot_dm">Bot DM</string>
+    <string name="spacepro_sender_scope_group">グループチャット</string>
+
+    <string name="spacepro_edit_text">本文を編集</string>
+    <string name="spacepro_edit_text_label">メッセージ本文</string>
+    <string name="spacepro_edit_text_reset">元に戻す</string>
+    <string name="spacepro_edit_text_changed">許可すると編集後の本文が送信されます。</string>
+    <string name="spacepro_edit_text_empty">メッセージ本文は空にできません。</string>
+    <string name="spacepro_deny_reason_label">拒否理由（任意）</string>
+    <string name="spacepro_clear_deny_reason">許可するには上の理由を消去してください。</string>
+
+    <string name="spacepro_err_sender_invalid">選択した送信者は利用できません。別の送信者を選んで再試行してください。</string>
+    <string name="spacepro_err_edited_text_invalid">編集した本文は受け付けられませんでした。内容を確認して再度許可してください。</string>
+    <string name="spacepro_err_voice_lint_ack_required">上記の注意点を確認してチェックするか、内容を編集してから許可してください。</string>
+    <string name="spacepro_err_approved_text_mismatch">承認内容が最新の下書きと一致しなかったため送信しませんでした。確認してやり直してください。</string>
+    <string name="spacepro_err_invalid_edit_reason">選択した理由はこの操作では使えません。</string>
+
+    <string name="spacepro_voice_lint_hard_block_title">送信前に確認してください（%1$d件）</string>
+    <string name="spacepro_voice_lint_source_label">元の内容</string>
+    <string name="spacepro_voice_lint_draft_label">現在の下書き</string>
+    <string name="spacepro_voice_lint_ack_checkbox">上記の注意点を確認したうえで送信します</string>
+    <string name="spacepro_voice_lint_edit_unlocks_note">編集後のメッセージは送信前にもう一度確認されます。</string>
+    <string name="spacepro_voice_lint_soft_hints_title">表現・長さのメモ（%1$d件）</string>
+    <string name="spacepro_voice_lint_state_expanded">展開中</string>
+    <string name="spacepro_voice_lint_state_collapsed">折りたたみ中</string>
+    <string name="spacepro_voice_lint_auto_fixes_title">確認前に体裁を整えました</string>
+    <string name="spacepro_voice_lint_auto_fix_cjk_latin_space">文字と英数字の間のスペースを取り除きました</string>
+    <string name="spacepro_voice_lint_auto_fix_trailing_period">短い返信の末尾の句点を除きました</string>
+    <string name="spacepro_voice_lint_edit_reason_label">編集または拒否した理由（任意）</string>
+    <string name="spacepro_voice_lint_edit_reason_too_long">長すぎる</string>
+    <string name="spacepro_voice_lint_edit_reason_tone">口調が違う</string>
+    <string name="spacepro_voice_lint_edit_reason_fact_error">事実が違う</string>
+    <string name="spacepro_voice_lint_edit_reason_overstepped">踏み込みすぎ</string>
+    <string name="spacepro_voice_lint_edit_reason_other">その他</string>
+    <string name="spacepro_err_hub_unknown">操作の結果は未確認です。セッションで確認してください。</string>
+    <string name="spacepro_err_hub_computer_offline">パソコンがオフラインです。スリープ中か、Persona Link が動いていない可能性があります。</string>
+    <string name="spacepro_err_hub_computer_reconnecting">このコンピューターとの接続が切れたばかりで再接続中のため、このリクエストはまだ送信されていません。数秒待ってからもう一度お試しください。</string>
+
+    <string name="spacepro_items_error_timeout">メッセージ履歴の読み込みがタイムアウトしました。チャット履歴は失われていません。</string>
+    <string name="spacepro_items_error_failed">メッセージ履歴を読み込めませんでした。チャット履歴は失われていません。</string>
+    <string name="spacepro_items_error_unavailable">メッセージ履歴は現在利用できません。</string>
+    <string name="spacepro_items_error_retrying_auto">自動で再試行します…</string>
+
+    <string name="spacepro_receipt_allowed">許可しました</string>
+    <string name="spacepro_receipt_allowed_edited">許可（編集済み）</string>
+    <string name="spacepro_receipt_always_allowed">常に許可</string>
+    <string name="spacepro_receipt_denied">拒否</string>
+    <string name="spacepro_receipt_denied_reason">拒否しました：%1$s</string>
+    <string name="spacepro_receipt_with_sender">%1$s · %2$s</string>
+</resources>

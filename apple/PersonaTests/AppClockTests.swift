@@ -44,7 +44,7 @@ final class AppClockTests: XCTestCase {
         XCTAssertLessThanOrEqual(actual, after)
     }
 
-    func testShowcaseTimesUseThePinnedClock() throws {
+    @MainActor func testShowcaseTimesUseThePinnedClock() throws {
         struct Showcase: Decodable {
             var items: [InboxItem]
             var detail: String
@@ -61,8 +61,7 @@ final class AppClockTests: XCTestCase {
         utc.timeZone = TimeZone(identifier: "UTC")!
 
         XCTAssertEqual(LarkTime.tier(of: updatedAt, calendar: utc), .today)
-        XCTAssertEqual(LarkTime.short(updatedAt, calendar: utc),
-                       updatedAt.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)))
+        XCTAssertEqual(WhenText.text(updatedAt, calendar: utc), WhenText.text(updatedAt, now: pinned, calendar: utc))
         let actual = InboxNow.text(for: item, calendar: utc)
         XCTAssertEqual(actual, InboxNow.text(for: item, now: pinned, calendar: utc))
         XCTAssertNotEqual(actual, InboxNow.text(for: item, now: pinned.addingTimeInterval(86_400), calendar: utc))

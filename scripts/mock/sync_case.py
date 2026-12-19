@@ -84,9 +84,11 @@ def moved(v, shift):
 
 
 def token_of(h):
-    """The token a request came with: its Authorization header, or `?token=` (a browser's WebSocket cannot set headers)."""
+    """The token a request came with: its Authorization header, the web's `persona-auth.` WebSocket subprotocol (#27877),
+    or `?token=` (a browser's WebSocket cannot set headers)."""
     from urllib.parse import parse_qs, urlparse
-    got = h.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+    import ws_auth
+    got = h.headers.get("Authorization", "").removeprefix("Bearer ").strip() or ws_auth.token(h.headers)
     return got or (parse_qs(urlparse(h.path).query).get("token") or [""])[0]
 
 
@@ -564,6 +566,7 @@ def serve_socket(h, hub):
     import socket
     import struct
     import select
+    import ws_auth
     device = hub.device_of(token_of(h))
 
     def alive():  # the app still waits for its upgrade (a closed connection reads as end of file)
@@ -581,6 +584,7 @@ def serve_socket(h, hub):
     accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
     try:
         h.send_response(101, "Switching Protocols")
+        ws_auth.answer(h)  # the web's `persona` subprotocol (#27877)
         h.send_header("Upgrade", "websocket")
         h.send_header("Connection", "Upgrade")
         h.send_header("Sec-WebSocket-Accept", accept)

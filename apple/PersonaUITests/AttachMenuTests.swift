@@ -1,14 +1,6 @@
 import XCTest
 
-/// The composer's + (#3225), in a conversation and in a new one (#3805). On the iPhone a tap opens the photo / file panel
-/// and touch and hold opens a menu of what the panel's More tab lists, in the same order: Voice Chat, Take Photo, Scan
-/// Document (#3720), (Persona's main conversation) Meeting Recording (#3723), Mention a File or Session, an Agent's Quick
-/// Commands in a submenu, then extension prompts. A new conversation has the same, less what needs a conversation (Voice
-/// Chat), and so does Health's (#3825). The iPad's + is that menu, with Photos and Files first. Against
-/// scripts/mock/mock_hub.py (PERSONA_MOCK_HUB); `-showCameraRows YES` lists Take Photo and Scan Document, since the
-/// simulator can't take or scan.
-/// TEST_RUNNER_PERSONA_SHOTS=<dir> keeps screenshots, in light and dark (`-ui.scheme`) and in the BeautifulUI style too.
-/// Voice Chat is in the menu on the iPad too, as it was before (`VoicePlatform.phone`: iPhone, iPad and Vision Pro, #4896).
+/// A tap opens the two-tab panel on iPhone. Touch and hold opens its attachment menu, which is the iPad's + menu.
 final class AttachMenuTests: XCTestCase {
     private var hub = ""
     private static let tab = ["-tab", "assistant", "-app.tab", "assistant"]
@@ -39,11 +31,12 @@ final class AttachMenuTests: XCTestCase {
             for scheme in schemes {
                 let app = launch(Self.persona, scheme: scheme, style: style)
                 openMenu(app)
-                for id in ["composer-menu-camera", "composer-menu-scan", "composer-menu-mention", "composer-menu-meeting"] {
+                for id in ["composer-menu-camera", "composer-menu-scan", "composer-menu-mention"] {
                     XCTAssertTrue(item(app, id).waitForExistence(timeout: 5), "no \(id) in the menu:\n\(app.debugDescription)")
                 }
                 XCTAssertFalse(item(app, "composer-menu-voice").exists, "Voice Chat in the menu")
-                XCTAssertFalse(commands(app).exists, "Quick Commands in Persona's conversation")
+                XCTAssertFalse(item(app, "composer-menu-meeting").exists, "Meeting actions belong in Meetings")
+                XCTAssertFalse(item(app, "快捷指令").exists, "Quick phrases belong in the composer")
                 XCTAssertTrue(addContext(app).exists, "no Add as Context in Persona's menu:\n\(app.debugDescription)")
                 photosAndFiles(app)
                 shot("attach-menu-persona", scheme, style)
@@ -64,7 +57,7 @@ final class AttachMenuTests: XCTestCase {
                 }
                 XCTAssertFalse(item(app, "composer-menu-voice").exists, "Voice Chat before the conversation exists")
                 XCTAssertFalse(item(app, "composer-menu-meeting").exists, "Meeting Recording outside the main conversation")
-                XCTAssertFalse(commands(app).exists, "Quick Commands in a new conversation")
+                XCTAssertFalse(item(app, "快捷指令").exists)
                 photosAndFiles(app)
                 shot("attach-menu-new", scheme, style)
                 mention(app)
@@ -84,7 +77,7 @@ final class AttachMenuTests: XCTestCase {
                 }
                 XCTAssertFalse(item(app, "composer-menu-voice").exists, "Voice Chat before the health conversation exists")
                 XCTAssertFalse(item(app, "composer-menu-meeting").exists, "Meeting Recording outside the main conversation")
-                XCTAssertFalse(commands(app).exists, "Quick Commands in Health's new conversation")
+                XCTAssertFalse(item(app, "快捷指令").exists)
                 photosAndFiles(app)
                 shot("attach-menu-health", scheme, style)
                 app.terminate()
@@ -134,32 +127,23 @@ final class AttachMenuTests: XCTestCase {
         }
     }
 
-    /// An Agent's conversation: Quick Commands fold into a submenu, with /clear dimmed while the Agent works.
     @MainActor func testAgentMenu() {
         for scheme in schemes {
             let app = launch(Self.agent, scheme: scheme)
             openMenu(app)
-            let quick = commands(app)
-            XCTAssertTrue(quick.waitForExistence(timeout: 5), "no Quick Commands:\n\(app.debugDescription)")
-            XCTAssertTrue(item(app, "composer-menu-mention").exists, "no Mention:\n\(app.debugDescription)")
-            XCTAssertTrue(item(app, "composer-menu-scan").exists, "no Scan Document:\n\(app.debugDescription)")
-            XCTAssertTrue(addContext(app).exists, "no Add as Context in an Agent's menu:\n\(app.debugDescription)")
-            XCTAssertFalse(item(app, "composer-menu-voice").exists, "Voice Chat in an Agent's menu: the phone icon is the one entry")
-            XCTAssertFalse(item(app, "composer-menu-meeting").exists, "Meeting Recording in an Agent's menu")
-            XCTAssertFalse(item(app, "attach-clear").exists, "the commands are not folded")
+            XCTAssertTrue(item(app, "composer-menu-mention").waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(item(app, "composer-menu-scan").exists)
+            XCTAssertTrue(addContext(app).exists)
+            XCTAssertFalse(item(app, "composer-menu-voice").exists)
+            XCTAssertFalse(item(app, "composer-menu-meeting").exists)
+            XCTAssertFalse(item(app, "快捷指令").exists)
+            photosAndFiles(app)
             shot("attach-menu-agent", scheme)
-            quick.tap()
-            let clear = item(app, "attach-clear")
-            XCTAssertTrue(clear.waitForExistence(timeout: 5), "no /clear in Quick Commands:\n\(app.debugDescription)")
-            XCTAssertFalse(clear.isEnabled, "/clear while the Agent works")
-            XCTAssertTrue(item(app, "attach-command-汇报进展").exists, "no Report Progress")
-            shot("attach-menu-agent-commands", scheme)
             app.terminate()
         }
     }
 
-    /// The iPhone's tap is unchanged in a conversation and now the same in a new one: the panel, whose More tab lists the
-    /// menu's rows (an Agent's commands under them).
+    /// All four composers open with media first and share one context group.
     @MainActor func testATapOpensThePanel() throws {
         guard !isPad else { throw XCTSkip("the iPad's + is the menu") }
         var pages = [("persona", Self.persona, "glass"), ("agent", Self.agent, "glass"), ("new", Self.new, "glass"), ("health", Self.health, "glass")]
@@ -170,23 +154,22 @@ final class AttachMenuTests: XCTestCase {
                 let plus = plusButton(app)
                 sleep(2)
                 plus.tap()
-                let more = app.buttons["attach-tab-more"]
-                XCTAssertTrue(more.waitForExistence(timeout: 5), "a tap did not open the panel (\(name)):\n\(app.debugDescription)")
-                more.tap()
-                for id in ["composer-menu-camera", "composer-menu-scan", "composer-menu-mention"] {
-                    XCTAssertTrue(app.buttons[id].waitForExistence(timeout: 5), "no \(id) in More (\(name)):\n\(app.debugDescription)")
-                }
-                XCTAssertFalse(app.buttons["composer-menu-voice"].exists || app.buttons["composer-menu-call"].exists, "a voice row in More (\(name))")
-                XCTAssertEqual(app.buttons["composer-menu-meeting"].exists, name == "persona", "Meeting Recording in More (\(name))")
-                // The list draws what is on screen: the first command, not /clear at the bottom. An Agent's list is
-                // longer than the resting sheet: tapping the tab shown opens it all the way.
-                let command = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'attach-command-'")).firstMatch
-                if name == "agent", !command.waitForExistence(timeout: 2) {
-                    more.tap()
-                    _ = command.waitForExistence(timeout: 5)
-                }
-                XCTAssertEqual(command.exists, name == "agent", "the commands in More (\(name))")
-                shot("attach-panel-more-\(name)", scheme, style)
+                let media = app.buttons["attach-tab-media"]
+                let context = app.buttons["attach-tab-context"]
+                XCTAssertTrue(media.waitForExistence(timeout: 5), app.debugDescription)
+                XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "attach-tab-")).count, 2)
+                XCTAssertTrue(media.isSelected)
+                XCTAssertTrue(app.buttons["attach-browse-files"].isHittable)
+                XCTAssertTrue(app.buttons["attach-scan-document"].isHittable)
+                context.tap()
+                XCTAssertTrue(app.buttons["composer-menu-mention"].waitForExistence(timeout: 5), app.debugDescription)
+                let inbox = app.buttons["attach-context-inbox"]
+                let list = app.descendants(matching: .any)["attach-context-list"].firstMatch
+                for _ in 0..<3 where !inbox.isHittable || inbox.frame.maxY > context.frame.minY { list.swipeUp() }
+                XCTAssertTrue(inbox.isHittable, app.debugDescription)
+                XCTAssertLessThanOrEqual(inbox.frame.maxY, context.frame.minY)
+                XCTAssertFalse(app.buttons["composer-menu-meeting"].exists)
+                shot("attach-panel-context-\(name)", scheme, style)
                 app.terminate()
             }
         }
@@ -200,14 +183,14 @@ final class AttachMenuTests: XCTestCase {
             let plus = plusButton(app)
             sleep(2)
             plus.tap()
-            let more = app.buttons["attach-tab-more"]
-            XCTAssertTrue(more.waitForExistence(timeout: 5), "no panel:\n\(app.debugDescription)")
-            more.tap()
+            let context = app.buttons["attach-tab-context"]
+            XCTAssertTrue(context.waitForExistence(timeout: 5), "no panel:\n\(app.debugDescription)")
+            context.tap()
             let todo = app.buttons["attach-context-todo"]
             // The sheet opens at half height (#4312): the row may be further down the list.
             if !todo.waitForExistence(timeout: 2) { app.descendants(matching: .any)["attach-sheet"].firstMatch.swipeUp() }
-            XCTAssertTrue(todo.waitForExistence(timeout: 5), "no To-do… in More:\n\(app.debugDescription)")
-            shot("attach-panel-more-context", scheme)
+            XCTAssertTrue(todo.waitForExistence(timeout: 5), "no To-do… in Context:\n\(app.debugDescription)")
+            shot("attach-panel-context-todo", scheme)
             todo.tap()
             let row = app.buttons["context-pick-row"].firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 10), "the picker lists no to-dos:\n\(app.debugDescription)")
@@ -225,8 +208,7 @@ final class AttachMenuTests: XCTestCase {
         }
     }
 
-    /// The largest accessibility text size: the menu and the Quick Commands submenu still read (screenshots only). The
-    /// menu scrolls at this size, so Mention and Quick Commands, the rows furthest from the +, are scrolled to (#6112).
+    /// The menu scrolls to mentions and context pickers at the largest accessibility text size.
     @MainActor func testTheMenuAtTheLargestTextSize() throws {
         guard shots else { throw XCTSkip("screenshots only") }
         let largest = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
@@ -240,10 +222,10 @@ final class AttachMenuTests: XCTestCase {
         let agent = launch(Self.agent + largest, scheme: "light")
         openMenu(agent)
         XCTAssertTrue(item(agent, "composer-menu-camera").waitForExistence(timeout: 5), "no menu:\n\(agent.debugDescription)")
-        let quick = commands(agent)
-        XCTAssertTrue(scrolledTo(agent, quick), "no Quick Commands:\n\(agent.debugDescription)")
-        quick.tap()
-        shot("attach-menu-agent-commands-largest-text", "light")
+        let context = addContext(agent)
+        XCTAssertTrue(scrolledTo(agent, context), "no Add as Context:\n\(agent.debugDescription)")
+        context.tap()
+        shot("attach-menu-agent-context-largest-text", "light")
         agent.terminate()
     }
 
@@ -297,22 +279,16 @@ final class AttachMenuTests: XCTestCase {
     }
 
     /// A menu row by its identifier, or by its title where UIKit's menu drops the identifier (zh-Hans, as the tests run).
-    /// The meeting row says Record, as the drawer's row does since #5243 (#6067).
     @MainActor private func item(_ app: XCUIApplication, _ id: String) -> XCUIElement {
         let titles = ["composer-menu-voice": "语音对话", "composer-menu-camera": "拍照", "composer-menu-scan": "扫描文稿",
-                      "composer-menu-mention": "提及文件或会话", "composer-menu-meeting": "开始会议", "attach-clear": "清空上下文"]
-        let title = titles[id] ?? (id.hasPrefix("attach-command-") ? String(id.dropFirst("attach-command-".count)) : id)
+                      "composer-menu-mention": "提及文件或会话", "composer-menu-meeting": "开始会议"]
+        let title = titles[id] ?? id
         return app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ OR label BEGINSWITH %@", id, title)).firstMatch
     }
 
     /// The Add as Context submenu (#3721), by its title.
     @MainActor private func addContext(_ app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "作为上下文")).firstMatch
-    }
-
-    /// The Quick Commands submenu: by its title too, as a submenu may not carry its identifier through UIKit's menu.
-    @MainActor private func commands(_ app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ OR label == %@", "attach-menu-commands", "快捷指令")).firstMatch
     }
 
     /// Always with a style: the app writes the style it launched with back to its settings on a fresh install. This test

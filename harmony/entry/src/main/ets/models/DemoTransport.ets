@@ -3,7 +3,13 @@ import type { BytesResponse } from '../platform/HubTransport';
 
 /** A transport boundary that keeps every demo request inside its in-memory repository. */
 export class DemoTransport extends HubTransport {
+  private bytesHandler: ((path: string, method: string) => Promise<BytesResponse>) | undefined;
+
   constructor(config: EndpointConfig) { super(config); }
+
+  setBytesHandler(handler: (path: string, method: string) => Promise<BytesResponse>): void {
+    this.bytesHandler = handler;
+  }
 
   stream(_path: string): HubTransport { throw new HttpFailure(501, 'demo_unsupported'); }
 
@@ -13,8 +19,11 @@ export class DemoTransport extends HubTransport {
     throw new HttpFailure(501, 'demo_unsupported');
   }
 
-  async requestBytes(_path: string, _method: string = 'GET', _body?: ArrayBuffer,
+  async requestBytes(path: string, method: string = 'GET', _body?: ArrayBuffer,
     _contentType: string = 'application/octet-stream', _opId: string = ''): Promise<BytesResponse> {
+    if (this.bytesHandler) {
+      return await this.bytesHandler(path, method);
+    }
     throw new HttpFailure(501, 'demo_unsupported');
   }
 

@@ -7,6 +7,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/assistant/captures"
+	"github.com/nwverse/persona/server/internal/assistant/urgentcall"
 )
 
 // managerCheckValues is the list the manager migration's CHECK (column IN (...)) constraint named name allows, read
@@ -47,10 +50,10 @@ func TestStorageChecksMatchTheCode(t *testing.T) {
 		want []string
 	}{
 		{"a2a_tasks_state_check", []string{a2aSubmitted, a2aWorking, a2aInput, a2aAuth, a2aComplete, a2aFailed, a2aCanceled, a2aQueued}},
-		{"urgent_calls_state_check", []string{callRinging, callAnswered, callDeclined, callMissed, callEnded, callFailed, callCancelled}},
+		{"urgent_calls_state_check", []string{urgentcall.CallRinging, urgentcall.CallAnswered, urgentcall.CallDeclined, urgentcall.CallMissed, urgentcall.CallEnded, urgentcall.CallFailed, urgentcall.CallCancelled}},
 		{"task_plans_state_check", []string{planOpen, planStarted, planDismissed}},
-		{"assistant_captures_kind_check", captureKinds},
-		{"assistant_captures_status_check", captureStatuses},
+		{"assistant_captures_kind_check", captures.StoredKinds()},
+		{"assistant_captures_status_check", captures.StoredStatuses()},
 	} {
 		got, want := slices.Clone(managerCheckValues(t, c.name)), slices.Clone(c.want)
 		slices.Sort(got)

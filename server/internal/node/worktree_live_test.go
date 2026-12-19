@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // Against a real herdr: a throwaway repository in a temp directory, a throwaway herdr workspace in it, and a worktree
@@ -22,6 +23,9 @@ func TestLiveWorktree(t *testing.T) {
 	if os.Getenv("PERSONA_LIVE_WORKTREE") != "1" {
 		t.Skip("PERSONA_LIVE_WORKTREE=1 opens and removes a throwaway worktree workspace in herdr")
 	}
+	// TestMain points the package's herdr nowhere (#13549); this test is for the user's own, at herdr's default socket.
+	t.Setenv("HERDR_SOCKET_PATH", "")
+	t.Setenv("HERDR_SOCKET_PATH", herdr.SocketPath())
 	t.Setenv("GIT_AUTHOR_NAME", "Sample Dev")
 	t.Setenv("GIT_AUTHOR_EMAIL", "dev@example.com")
 	t.Setenv("GIT_COMMITTER_NAME", "Sample Dev")
@@ -33,8 +37,17 @@ func TestLiveWorktree(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "app.txt"), []byte("one\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runPullGit(t, repo, "add", "app.txt")
+	// a local file the repository's .worktreeinclude names (#20492)
+	for name, body := range map[string]string{".gitignore": ".env\n", localws.WorktreeIncludeFile: ".env\n"} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runPullGit(t, repo, "add", "app.txt", ".gitignore", localws.WorktreeIncludeFile)
 	runPullGit(t, repo, "commit", "-m", "first")
+	if err := os.WriteFile(filepath.Join(repo, ".env"), []byte("TOKEN=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	client := herdr.New()
 	base, err := client.WorkspaceCreate(ctx, repo, "persona-live-worktree")
@@ -68,7 +81,7 @@ func TestLiveWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("prepare: %+v", prep)
-	if prep.Root != repo || prep.RepoName != "live-repo" || prep.Branch != "main" || filepath.Base(prep.Path) != "live-repo" {
+	if prep.Root != resolved(t, repo) || prep.RepoName != "live-repo" || prep.Branch != "main" || filepath.Base(prep.Path) != "live-repo" {
 		t.Errorf("prepare = %+v", prep)
 	}
 
@@ -77,9 +90,9 @@ func TestLiveWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	made = res.WorkspaceID
+	made = string(res.WorkspaceID)
 	t.Logf("create: %+v", res)
-	if res.WorkspaceID == "" || res.WorkspaceID == wsID || res.Path != dest || !strings.HasPrefix(res.Terminal, "pane:") {
+	if res.WorkspaceID == "" || string(res.WorkspaceID) == wsID || res.Path != dest || !strings.HasPrefix(res.Terminal, "pane:") {
 		t.Errorf("create = %+v", res)
 	}
 	if got := runPullGit(t, dest, "branch", "--show-current"); got != "persona-live/worktree" {
@@ -88,8 +101,11 @@ func TestLiveWorktree(t *testing.T) {
 	if head, want := runPullGit(t, dest, "rev-parse", "HEAD"), runPullGit(t, repo, "rev-parse", "HEAD"); head != want {
 		t.Error("the new branch did not start at the workspace's HEAD")
 	}
+	if b, err := os.ReadFile(filepath.Join(dest, ".env")); err != nil || string(b) != "TOKEN=1\n" {
+		t.Errorf("the checkout herdr made lacks the .env .worktreeinclude names: %q %v", b, err)
+	}
 	out, err := exec.Command("herdr", "worktree", "list", "--workspace", wsID).CombinedOutput()
-	if err != nil || !strings.Contains(string(out), res.WorkspaceID) || !strings.Contains(string(out), "persona-live/worktree") {
+	if err != nil || !strings.Contains(string(out), string(res.WorkspaceID)) || !strings.Contains(string(out), "persona-live/worktree") {
 		t.Errorf("herdr does not list the worktree as open: %v %s", err, out)
 	}
 	if _, err := n.worktreeCreate(ctx, host.Herdr, wsID, repo, "persona-live/other", dest, "", nil); err == nil {
@@ -144,7 +160,7 @@ func TestLiveHerdrWorkspaceActions(t *testing.T) {
 		t.Fatalf("native checkout removal: %v %v", res, err)
 	}
 	childID = ""
-	if _, err := os.Stat(path); !os.IsNotExist(err) || !branchExists(ctx, repo, "persona-check/actions") {
+	if _, err := os.Stat(path); !os.IsNotExist(err) || !localws.BranchExists(ctx, repo, "persona-check/actions") {
 		t.Fatalf("checkout/branch after native removal: %v", err)
 	}
 	token = herdrDeletionPreview(t, w, baseID, true)

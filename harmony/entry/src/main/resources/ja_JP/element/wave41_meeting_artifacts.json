@@ -1,0 +1,27 @@
+{
+  "string": [
+    { "name": "supervision_device_lark", "value": "Feishu ミーティングボット" },
+    { "name": "recording_meta_section", "value": "録音の詳細" },
+    { "name": "recording_meta_device", "value": "記録元" },
+    { "name": "recording_meta_started", "value": "開始" },
+    { "name": "recording_meta_duration", "value": "長さ" },
+    { "name": "recording_artifacts_title", "value": "共有資料" },
+    { "name": "recording_artifacts_trimmed", "value": "文字起こしは保存期間を過ぎました。議事録で参照されている共有資料のみ残っています。" },
+    { "name": "recording_artifact_label", "value": "資料 {n}" },
+    { "name": "recording_artifact_open_image", "value": "共有画像 {n} を表示" },
+    { "name": "recording_artifact_source_magic_share", "value": "Magic Share" },
+    { "name": "recording_artifact_source_chat", "value": "会議チャット" },
+    { "name": "recording_artifact_cited", "value": "議事録で参照" },
+    { "name": "recording_artifact_excerpt", "value": "ドキュメント内容" },
+    { "name": "recording_artifact_unreadable", "value": "本文を取得できませんでした：{reason}" },
+    { "name": "recording_artifact_jump", "value": "参照資料へ移動：{title}" },
+    { "name": "recording_artifact_image_failed", "value": "画像を読み込めませんでした" },
+    { "name": "recording_minutes_references", "value": "参照資料" },
+    { "name": "recording_minutes_conclusions", "value": "主な結論" },
+    { "name": "recording_minutes_points", "value": "要点" },
+    { "name": "recording_minutes_decisions", "value": "決定事項" },
+    { "name": "recording_minutes_open", "value": "未解決の質問" },
+    { "name": "recording_minutes_decision_badge", "value": "決定" },
+    { "name": "recording_minutes_actions", "value": "アクション項目" }
+  ]
+}

@@ -2,6 +2,7 @@ package extmgr
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strconv"
 	"sync"
@@ -12,6 +13,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/extmgr/inboxsettings"
+	"github.com/nwverse/persona/server/internal/imessagewire"
 )
 
 // The unified inbox (docs/assistant/inbox.md) is the assistant's (internal/assistant's inbox*.go; "the manager" in the
@@ -38,7 +42,7 @@ const (
 	inboxMailParallel = 4
 )
 
-// inboxDebounce is how long a kick waits so that a burst of Feishu events collects once (tests shorten it).
+// inboxDebounce is how long a kick waits so that a burst of events collects once (tests shorten it).
 var inboxDebounce = 3 * time.Second
 
 // InboxConfig tunes the inbox (manager.json "inbox").
@@ -70,18 +74,25 @@ type InboxReplyPolicyConfig = assistantwire.InboxReplyPolicyConfig
 // inboxSources is this code's part of the inbox: the wake-ups, one collection at a time, and what the manager
 // reported.
 type inboxSources struct {
-	once    sync.Once
-	kick    chan struct{}
-	wide    atomic.Bool   // a kick asked for more than the Feishu chats (kickInbox)
+	settings inboxsettings.Cache
+	twinMu   sync.Mutex
+	once     sync.Once
+	kick     chan struct{}
+
+	kickMu  sync.Mutex
+	wide    bool                // a kick asked for every connector, under kickMu
+	pending map[string]struct{} // connectors that asked for a round, under kickMu
+
 	owed    atomic.Bool   // the manager missed a round (not taken): a full one is owed, run once it takes rounds again
 	running chan struct{} // one collection at a time (held while the manager applies it; lock, unlock)
 	told    atomic.Bool   // "the manager is not connected" was logged (until a round goes through again)
 	// held is what was read and not handed over (the manager was away, or did not take it), merged, written under
 	// running: it goes with the next round. Set means the last round was not taken (inboxLoop reads that without
 	// running). epoch and seq stamp the rounds (InboxRound.Epoch, Seq).
-	held  atomic.Pointer[assistantwire.InboxRound]
-	epoch string
-	seq   atomic.Uint64
+	held         atomic.Pointer[assistantwire.InboxRound]
+	heldIMessage *string // generation of any Messages rows in held, under running
+	epoch        string
+	seq          atomic.Uint64
 
 	tellOnce sync.Once
 	changed  chan assistantwire.InboxChanged // inbox.changed waiting for tellInboxChanged
@@ -108,7 +119,7 @@ const (
 	// and the other connectors wait for the next poll; reading them on every event was most of the hub's Lark gateway
 	// calls in a busy group (#674).
 	roundChats inboxRound = iota
-	roundPoll             // every inboxPoll and on a connector's kick: every source but the slow ones
+	roundPoll             // every inboxPoll and on a kick: regular sources, optionally scoped by connector
 	roundFull             // every inboxMailPoll, when the manager connects and on a refresh: mail too
 )
 
@@ -122,19 +133,45 @@ func (r inboxRound) wire() string {
 	return assistantwire.RoundPoll
 }
 
-// kickInbox asks for a collection of every source soon (a connector's realtime event, its settings changed).
+// kickInbox asks for a collection of every regular source soon.
 func (h *Manager) kickInbox() {
 	h.inbox.init()
-	h.inbox.wide.Store(true)
+	h.inbox.kickMu.Lock()
+	h.inbox.wide = true
 	h.inbox.signal()
+	h.inbox.kickMu.Unlock()
 }
 
-// kickedRound is the round a kick asks for: the Feishu chats, unless something else asked for every source too.
-func (b *inboxSources) kickedRound() inboxRound {
-	if b.wide.Swap(false) {
-		return roundPoll
+// kickInboxForConnector asks for a regular round scoped to the connector that changed.
+func (h *Manager) kickInboxForConnector(id string) {
+	h.inbox.init()
+	h.inbox.kickMu.Lock()
+	if h.inbox.pending == nil {
+		h.inbox.pending = make(map[string]struct{})
 	}
-	return roundChats
+	h.inbox.pending[id] = struct{}{}
+	h.inbox.signal()
+	h.inbox.kickMu.Unlock()
+}
+
+// kickedRound takes the requests for this round. A wide kick covers any connector kicks in the same burst.
+func (b *inboxSources) kickedRound() (inboxRound, []string) {
+	b.kickMu.Lock()
+	wide, pending := b.wide, b.pending
+	b.wide, b.pending = false, nil
+	select {
+	case <-b.kick: // absorb the signal for requests that arrived during the debounce
+	default:
+	}
+	b.kickMu.Unlock()
+	switch {
+	case wide:
+		return roundPoll, nil
+	case len(pending) > 0:
+		return roundPoll, slices.Collect(maps.Keys(pending))
+	default:
+		return roundChats, nil
+	}
 }
 
 // lock waits for the collection before to end, or for ctx: a caller that stops waiting (a refresh the manager gave up
@@ -160,12 +197,14 @@ func (b *inboxSources) signal() {
 // inboxLoop is the inbox's wake-ups: every inboxPoll, a kick (debounced), mail every inboxMailPoll. The first round is
 // a full one when the manager connects (inboxManagerConnected).
 func (h *Manager) inboxLoop(ctx context.Context) {
+	ctx = db.Background(ctx)
 	h.inbox.init()
 	lastMail := time.Now()
 	t := time.NewTicker(inboxPoll)
 	defer t.Stop()
 	for {
 		round := roundPoll
+		var only []string
 		select {
 		case <-ctx.Done():
 			return
@@ -176,7 +215,7 @@ func (h *Manager) inboxLoop(ctx context.Context) {
 				return
 			case <-time.After(inboxDebounce):
 			}
-			round = h.inbox.kickedRound()
+			round, only = h.inbox.kickedRound()
 		}
 		if h.isMember() { // the center keeps the group's inbox; this one's stays as it was (mesh_group.go)
 			continue
@@ -186,9 +225,9 @@ func (h *Manager) inboxLoop(ctx context.Context) {
 		// mail keeps its own pace then.
 		if time.Since(lastMail) >= inboxMailPoll || h.inbox.owed.Load() && h.inbox.held.Load() == nil {
 			lastMail = time.Now()
-			round = roundFull
+			round, only = roundFull, nil
 		}
-		_ = h.collectInbox(ctx, round)
+		_ = h.collectInbox(ctx, round, only...)
 	}
 }
 
@@ -196,29 +235,44 @@ func (h *Manager) inboxLoop(ctx context.Context) {
 // a full round goes to the assistant now, the first since the process started, and GitHub's muted repositories kept in
 // its options move to its mutes.
 func (h *Manager) inboxManagerConnected() {
-	h.inbox.init()
 	h.inbox.owed.Store(true)
-	h.inbox.wide.Store(true)
-	h.inbox.signal()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	h.kickInbox()
+	ctx, cancel := context.WithTimeout(db.Background(context.Background()), 30*time.Second)
 	defer cancel()
 	h.githubMutes(ctx)
 }
 
-// collectInbox reads the sources of one round and hands them, with what was kept from before, to the manager
-// (inbox.collected), which applies them before it answers. Not connected, or not taken, what was read is kept for the
-// next round, and a full round is owed once one is taken again (inboxLoop).
-func (h *Manager) collectInbox(ctx context.Context, round inboxRound) error {
+// collectInbox reads one round, optionally scoped to the given connectors, and hands it to the manager (inbox.collected).
+// It includes anything held from before. If the manager cannot take it, the data is kept for the next round, and
+// a full round is owed once the manager takes rounds again (inboxLoop).
+func (h *Manager) collectInbox(ctx context.Context, round inboxRound, only ...string) error {
 	h.retryConnectorPreferences(ctx)
 	h.inbox.init()
 	if err := h.inbox.lock(ctx); err != nil {
 		return err
 	}
 	defer h.inbox.unlock()
-	r := h.readInbox(ctx, round)
+	generation := h.imessageArchive.generation.Load()
+	r := h.readInbox(ctx, round, only...)
 	if held := h.inbox.held.Load(); held != nil {
-		r = mergeRounds(*held, r)
+		old := *held
+		if h.inbox.heldIMessage != generation {
+			old.Sources = slices.DeleteFunc(slices.Clone(old.Sources), func(s assistantwire.InboxSource) bool {
+				return s.ID == imessagewire.ID
+			})
+		}
+		r = mergeRounds(old, r)
 	}
+	// A round may outlive Collect (including while another source is read).
+	// Join delivery with reader retirement and never replay a retired Mac.
+	if slices.ContainsFunc(r.Sources, isActiveIMessageSource) {
+		h.imessageReads.RLock()
+		defer h.imessageReads.RUnlock()
+		if generation == nil || generation != h.imessageArchive.generation.Load() || !h.imessageSharingAllowed(h.connectorByID(imessagewire.ID)) {
+			r.Sources = slices.DeleteFunc(r.Sources, isActiveIMessageSource)
+		}
+	}
+	h.inbox.heldIMessage = generation
 	if !h.assistantUp() {
 		h.inbox.held.Store(&r)
 		h.inbox.owed.Store(true)
@@ -242,6 +296,10 @@ func (h *Manager) collectInbox(ctx context.Context, round inboxRound) error {
 		h.inbox.owed.Store(false)
 	}
 	return nil
+}
+
+func isActiveIMessageSource(source assistantwire.InboxSource) bool {
+	return source.ID == imessagewire.ID && !source.Off
 }
 
 // What is kept for the manager while it is away, at most: things of one source, messages of one mailbox (the
@@ -290,6 +348,9 @@ func mergeRounds(old, n assistantwire.InboxRound) assistantwire.InboxRound {
 	switch {
 	case n.Mail == nil:
 		out.Mail = old.Mail
+		if _, registered := n.Names["mail"]; n.Round != assistantwire.RoundFull && (n.Names == nil || registered) {
+			out.MailReadError = old.MailReadError
+		}
 	case old.Mail != nil:
 		m := &assistantwire.InboxMailRead{Accounts: slices.Clone(n.Mail.Accounts), Failed: n.Mail.Failed}
 		got := map[string]int{}

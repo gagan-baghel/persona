@@ -1,5 +1,5 @@
 // Pure profile ID generation and validation for creating a new ModelProfile
-// (mirrors server/internal/assistant/model_profiles.go and model_profiles_edit.go).
+// (mirrors server/internal/assistant/models/model_profiles.go and model_profiles_edit.go).
 import { t } from "../../i18n";
 import {
   MAX_PROFILE_DESCRIPTION,

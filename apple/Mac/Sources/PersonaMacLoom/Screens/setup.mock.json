@@ -1,0 +1,11 @@
+{
+  "width": 520,
+  "height": 420,
+  "state": {"link": ""},
+  "libraries": {"app.pair": {"value": "https://hub.example.com:18662", "delayMs": 10}},
+  "scenarios": {
+    "failure": {"libraries": {"app.pair": {"error": "unreachable", "delayMs": 10}}},
+    "filled": {"state": {"link": "persona://pair?url=http%3A%2F%2Fhub.example.com%3A18660&token=jp_test"}},
+    "dark": {"theme": "dark", "state": {"status": "paired", "hub": "https://hub.example.com:18662"}}
+  }
+}

@@ -9,10 +9,11 @@ globalThis.__personaMutationTestUUID = randomUUID;
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier==='@kit.ArkData' || specifier==='@kit.AbilityKit') return {url:'persona-test:'+specifier,shortCircuit:true};
-    if (specifier.endsWith('/core/StorageOwnership')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
-    if (specifier.endsWith('/core/ScheduleTemplates')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+    if (specifier.endsWith('/core/StorageOwnership') || specifier === '../core/ChatDiagnostics' || specifier === '../core/OutboundSenders' || specifier === '../core/DriverDescriptor' || specifier === '../core/SurfaceStream' || specifier === '../core/ViewExpr' || specifier === '../core/FeedTailProtocol') return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+    if (specifier.endsWith('/core/ScheduleTemplates') || specifier.endsWith('/core/ScheduleTags') || specifier.endsWith('/core/ScheduledRunOutcomes')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
     if (specifier.endsWith('/core/PhoneSettingsPermissions')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
     if (specifier.endsWith('/core/ModelSpeed')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+    if (specifier.endsWith('/core/IntegrationsV2') || specifier.endsWith('/core/ClientLocale') || specifier.endsWith('/core/ModelSwitchAll')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
     if (specifier === './ClientModel' && context.parentURL?.endsWith('/ManagementModel.ets')) return {url:'persona-test:client',shortCircuit:true};
     if (specifier === '@kit.ArkTS') return {url:'persona-test:arkts',shortCircuit:true};
     if (specifier.endsWith('/platform/LocalStore')) return {url:'persona-test:local',shortCircuit:true};
@@ -215,7 +216,7 @@ test('an uncertain file upload cannot be submitted again after restart',async()=
  assert.equal(calls,1);
 });
 
-const {ManagementModel,ManagementRow}=await import('../entry/src/main/ets/models/ManagementModel.ets');
+const {ManagementModel,ManagementRow,ScheduleDraft,defaultSchedulePush}=await import('../entry/src/main/ets/models/ManagementModel.ets');
 const {HttpFailure}=await import('persona-test:transport');
 test('AI twin keeps only its own permission, saves the actual revision, and can explicitly follow Agents again',async()=>{
  const id='inbox.agent',endpoint='/api/v1/model-config/purposes/'+id,patches=[];
@@ -475,8 +476,8 @@ test('schedule templates and cancel only edit the local draft',async()=>{
  let writes=0;const model=managementClient(async(path,method='GET')=>{if(method!=='GET')writes++;return path.endsWith('/tasks')?{tasks:[]}:{runs:[]};}),page=new ManagementModel();
  await page.load('schedules',model);page.beginSchedule();
  assert.equal(page.applyScheduleTemplate('weekly_report','Weekly report','Draft this week\'s report.'),true);
- assert.deepEqual([page.scheduleDraft.title,page.scheduleDraft.prompt,page.scheduleDraft.repeat,page.scheduleDraft.time,page.scheduleDraft.weekdays],
-  ['Weekly report','Draft this week\'s report.','daily','17:00','5']);
+ assert.deepEqual([page.scheduleDraft.title,page.scheduleDraft.prompt,page.scheduleDraft.repeat,page.scheduleDraft.time,page.scheduleDraft.weekdays,page.scheduleDraft.push],
+  ['Weekly report','Draft this week\'s report.','daily','17:00','5','asked']);
  assert.equal(page.scheduleValid(),true);assert.equal(writes,0);
  const before=JSON.stringify(page.scheduleDraft);assert.equal(page.applyScheduleTemplate('missing','Missing','Prompt'),false);
  assert.equal(JSON.stringify(page.scheduleDraft),before);assert.equal(page.cancelSchedule(),true);
@@ -666,6 +667,81 @@ test('an extension without sign-in omits auth state without reporting a detail f
   assert.deepEqual(page.auth,{});assert.equal(page.extensionDetail.id,'native-check');
   assert.equal(!!page.error,status!==404&&status!==405);
  }
+});
+
+test('complete session pages and deltas publish atomically and retain manager filtering', async () => {
+ const {HubRepository}=await import('../entry/src/main/ets/models/HubRepository.ets');
+ const pages=[],calls=[],a={machine_id:'m',session_id:'a',manager:'user'},b={machine_id:'m',session_id:'b',manager:'user'},other={machine_id:'x',session_id:'a',manager:'other'};
+ const repo=new HubRepository({managerId:'user'},undefined,()=>{},'user',{request:async path=>{
+   calls.push(path);const page=pages.shift();if (page instanceof Error) throw page;return JSON.stringify(page);
+ }});
+ pages.push({sessions:[a,other],has_more:true,next_cursor:'after/one',revision:'r1',total:3},{sessions:[b],has_more:false,revision:'r1',total:3});
+ assert.deepEqual((await repo.sessions(true)).map(r=>r.id),['a','b']);
+ assert.ok(calls[1].includes('cursor=after%2Fone'));assert.ok(repo.hasSessionRevision('r1'));
+ pages.push({sessions:[],remove:[JSON.stringify(['m','a'])],has_more:true,next_cursor:'later',revision:'r2',total:2},new Error('offline'));
+ await assert.rejects(repo.sessions(true));assert.ok(repo.hasSessionRevision('r1'));
+ pages.push({sessions:[{...b,title:'Renamed'}],remove:[JSON.stringify(['m','a'])],has_more:false,revision:'r2',total:2});
+ assert.deepEqual((await repo.sessions(true)).map(r=>[r.id,r.title]),[['b','Renamed']]);
+ assert.ok(calls.at(-1).includes('since=r1'));assert.ok(repo.hasSessionRevision('r2'));
+});
+
+test('an expired Hub revision restarts with a complete snapshot and discards partial deltas', async () => {
+ const {HubRepository}=await import('../entry/src/main/ets/models/HubRepository.ets');
+ const {HttpFailure}=await import('persona-test:transport');
+ const oldRow={machine_id:'sample',session_id:'before',manager:'work'};
+ const newRow={machine_id:'sample',session_id:'after',manager:'work'};
+ const replies=[
+   {sessions:[oldRow],has_more:false,revision:'v1',total:1},
+   new HttpFailure(409,'revision_expired'),
+   {sessions:[newRow],has_more:false,revision:'v2',total:1}
+ ];
+ const paths=[];
+ const repo=new HubRepository({managerId:'work'},undefined,()=>{},'work',{request:async path=>{
+   paths.push(path);
+   const reply=replies.shift();
+   if(reply instanceof Error) throw reply;
+   return JSON.stringify(reply);
+ }});
+ await repo.sessions(true);
+ const rows=await repo.sessions(true);
+ assert.deepEqual(rows.map(row=>row.id),['after']);
+ assert.ok(paths[1].includes('since=v1'));
+ assert.ok(!paths[2].includes('since='));
+ assert.equal(repo.hasSessionRevision('v2'),true);
+});
+
+test('local edits to a returned session never change the cached server revision', async () => {
+ const {HubRepository}=await import('../entry/src/main/ets/models/HubRepository.ets');
+ const row={machine_id:'desk',session_id:'one',manager:'m',title:'Server title',undelivered:[{id:'held'}]};
+ const replies=[{sessions:[row],revision:'one',total:1},{sessions:[],revision:'one',total:1}];
+ const repo=new HubRepository({managerId:'m'},undefined,()=>{},'m',{request:async()=>JSON.stringify(replies.shift())});
+ const [first]=await repo.sessions(true);
+ first.raw='{}';first.title='Local title';first.group='temporary';
+ const [next]=await repo.sessions(true);
+ assert.equal(next.title,'Server title');assert.equal(next.group,'');assert.equal(next.data().undelivered[0].id,'held');
+});
+
+test('renaming a computer requires its own Hub capability and current detail, and accepts an empty reset', async () => {
+  const writes = [];
+  const model = managementClient(async (path, method, body) => {
+    if (method === 'PUT') { writes.push({ path, body }); return { ok: true, name: 'box' }; }
+    return { machines: [{ id: 'box', name: 'Office', trust: 'confirmed' }] };
+  });
+  model.connected = true;
+  model.refresh = async () => {};
+  const page = new ManagementModel();
+  await page.load('machines', model);
+  const row = page.rows[0];
+  assert.equal(await page.renameMachine(model, row, 'Other'), false);
+  model.features = ['machine_rename'];
+  assert.equal(await page.renameMachine(model, row, 'a'.repeat(41)), false);
+  row.raw.kind = 'hub';
+  assert.equal(await page.renameMachine(model, row, 'Other'), false);
+  row.raw.kind = 'link';
+  assert.equal(await page.renameMachine(model, row, '   '), true);
+  model.profile.manager = 'another-manager';
+  assert.equal(await page.renameMachine(model, row, 'Other'), false);
+  assert.deepEqual(writes, [{ path: '/api/v1/machines/box/name', body: { name: '' } }]);
 });
 
 test('new Agent uses the selected host worktree and keeps a directory-only start compatible', async () => {
@@ -898,4 +974,253 @@ test('session permissions keep their own gate and bypass availability', async ()
   model.selected.session = 'replacement-session';
   assert.equal(await page.saveMode(model,'permission_mode','acceptEdits'), false);
   assert.deepEqual(sent, [{permission_mode:'plan'}]);
+});
+
+test('new recurring schedules default to push=asked, switch with repeat until touched, and post explicit push', async () => {
+  assert.equal(defaultSchedulePush('once'), '');
+  assert.equal(defaultSchedulePush('daily'), 'asked');
+  assert.equal(defaultSchedulePush('interval'), 'asked');
+  assert.equal(defaultSchedulePush('cron'), 'asked');
+
+  assert.equal(new ScheduleDraft().push, '');
+  assert.equal(new ScheduleDraft({repeat: 'daily'}).push, 'asked');
+  assert.equal(new ScheduleDraft({repeat: 'interval'}).push, 'asked');
+  assert.equal(new ScheduleDraft({repeat: 'cron'}).push, 'asked');
+  assert.equal(new ScheduleDraft({id: 'legacy-daily', repeat: 'daily'}).push, '');
+  assert.equal(new ScheduleDraft({id: 'legacy-cron', repeat: 'cron'}).push, '');
+
+  const writes = [];
+  const model = managementClient(async (path, method = 'GET', body = {}) => {
+    if (path === '/api/v1/assistant/tasks' && method === 'GET') return {tasks: []};
+    if (path === '/api/v1/assistant/runs' && method === 'GET') return {runs: []};
+    if (method !== 'GET') { writes.push({path, method, body}); return {}; }
+    return {};
+  });
+  model.features = ['task_push'];
+  const page = new ManagementModel();
+  await page.load('schedules', model);
+
+  // All recurring templates default to push='asked'.
+  for (const templateId of ['meeting_prep', 'weekly_report', 'end_of_day']) {
+    page.beginSchedule();
+    assert.equal(page.applyScheduleTemplate(templateId, 'Title', 'Prompt'), true);
+    assert.equal(page.scheduleDraft.push, 'asked', templateId);
+  }
+
+  // Blank new schedule starts as once -> push='', switches with repeat until manually touched.
+  page.beginSchedule();
+  assert.equal(page.scheduleDraft.repeat, 'once');
+  assert.equal(page.scheduleDraft.push, '');
+  page.changeSchedule('repeat', 'daily');
+  assert.equal(page.scheduleDraft.push, 'asked');
+  page.changeSchedule('repeat', 'once');
+  assert.equal(page.scheduleDraft.push, '');
+  page.changeSchedule('repeat', 'interval');
+  assert.equal(page.scheduleDraft.push, 'asked');
+
+  // Untouched recurring interval task posts explicit push='asked'.
+  page.changeSchedule('title', 'Patrol');
+  page.changeSchedule('prompt', 'Watch queue');
+  page.changeSchedule('every_minutes', '30');
+  assert.equal(await page.saveSchedule(model), true);
+  assert.equal(writes.at(-1).method, 'POST');
+  assert.equal(writes.at(-1).body.push, 'asked');
+
+  // Manual Every run choice sticks across repeat switches and posts explicit push='' on recurring tasks.
+  page.beginSchedule();
+  page.changeSchedule('repeat', 'daily');
+  assert.equal(page.scheduleDraft.push, 'asked');
+  page.changeSchedule('push', '');
+  page.changeSchedule('repeat', 'interval');
+  assert.equal(page.scheduleDraft.push, '');
+  page.changeSchedule('repeat', 'daily');
+  assert.equal(page.scheduleDraft.push, '');
+  page.changeSchedule('title', 'Morning brief');
+  page.changeSchedule('prompt', 'Send daily summary');
+  page.changeSchedule('time', '09:00');
+  assert.equal(await page.saveSchedule(model), true);
+  assert.equal(writes.at(-1).method, 'POST');
+  assert.equal(Object.prototype.hasOwnProperty.call(writes.at(-1).body, 'push'), true);
+  assert.equal(writes.at(-1).body.push, '');
+
+  // Untouched one-off task defaults to every run and omits push on POST.
+  page.beginSchedule();
+  page.changeSchedule('title', 'Reminder');
+  page.changeSchedule('prompt', 'Check build');
+  page.changeSchedule('at', '2026-12-03T10:00:00Z');
+  assert.equal(await page.saveSchedule(model), true);
+  assert.equal(writes.at(-1).method, 'POST');
+  assert.equal(Object.prototype.hasOwnProperty.call(writes.at(-1).body, 'push'), false);
+
+  // Manual asked choice on one-off sticks and posts push='asked'.
+  page.beginSchedule();
+  page.changeSchedule('push', 'asked');
+  page.changeSchedule('repeat', 'daily');
+  page.changeSchedule('repeat', 'once');
+  assert.equal(page.scheduleDraft.push, 'asked');
+  page.changeSchedule('title', 'Quiet reminder');
+  page.changeSchedule('prompt', 'Alert only if broken');
+  page.changeSchedule('at', '2026-12-03T11:00:00Z');
+  assert.equal(await page.saveSchedule(model), true);
+  assert.equal(writes.at(-1).method, 'POST');
+  assert.equal(writes.at(-1).body.push, 'asked');
+});
+
+test('editing and toggling existing schedules preserve push unless explicitly changed, and SettingsPage wires the push control', async () => {
+  const writes = [];
+  const legacy = {id: 'task-legacy', title: 'Legacy', prompt: 'Daily brief', repeat: 'daily', time: '09:00', weekdays: [1, 2, 3, 4, 5], enabled: true, session_id: 'chat-1'};
+  const asked = {id: 'task-asked', title: 'Patrol', prompt: 'Watch queue', repeat: 'interval', every_minutes: 30, enabled: true, push: 'asked'};
+  const model = managementClient(async (path, method = 'GET', body = {}) => {
+    if (path === '/api/v1/assistant/tasks' && method === 'GET') return {tasks: [legacy, asked]};
+    if (path === '/api/v1/assistant/runs' && method === 'GET') return {runs: []};
+    if (method !== 'GET') { writes.push({path, method, body}); return {}; }
+    return {};
+  });
+  model.features = ['task_push'];
+  const page = new ManagementModel();
+  await page.load('schedules', model);
+
+  // Toggling enabled never sends push in PUT.
+  assert.equal(await page.setScheduleEnabled(model, page.rows[1], false), true);
+  assert.equal(writes.at(-1).method, 'PUT');
+  assert.equal(Object.prototype.hasOwnProperty.call(writes.at(-1).body, 'push'), false);
+
+  // Editing a legacy task's repeat or prompt leaves push='' untouched and omits push on PUT.
+  page.beginSchedule(page.rows[0]);
+  assert.equal(page.scheduleDraft.push, '');
+  page.changeSchedule('repeat', 'interval');
+  assert.equal(page.scheduleDraft.push, '');
+  page.changeSchedule('every_minutes', '30');
+  assert.equal(await page.saveSchedule(model), true);
+  assert.equal(writes.at(-1).method, 'PUT');
+  assert.equal(Object.prototype.hasOwnProperty.call(writes.at(-1).body, 'push'), false);
+
+  // Editing an existing asked task's repeat to once keeps push='asked' and omits push on PUT.
+  page.beginSchedule(page.rows[1]);
+  assert.equal(page.scheduleDraft.push, 'asked');
+  page.changeSchedule('repeat', 'once');
+  assert.equal(page.scheduleDraft.push, 'asked');
+  page.changeSchedule('at', '2026-12-03T12:00:00Z');
+  assert.equal(await page.saveSchedule(model), true);
+  assert.equal(writes.at(-1).method, 'PUT');
+  assert.equal(Object.prototype.hasOwnProperty.call(writes.at(-1).body, 'push'), false);
+
+  // Explicitly changing push on edit sends push (and clears session_id when switching to asked).
+  page.beginSchedule(page.rows[0]);
+  page.changeSchedule('push', 'asked');
+  assert.equal(page.scheduleDraft.sessionId, '');
+  assert.equal(await page.saveSchedule(model), true);
+  assert.equal(writes.at(-1).method, 'PUT');
+  assert.equal(writes.at(-1).body.push, 'asked');
+  assert.equal(writes.at(-1).body.session_id, '');
+
+  page.beginSchedule(page.rows[1]);
+  page.changeSchedule('push', '');
+  assert.equal(await page.saveSchedule(model), true);
+  assert.equal(writes.at(-1).method, 'PUT');
+  assert.equal(Object.prototype.hasOwnProperty.call(writes.at(-1).body, 'push'), true);
+  assert.equal(writes.at(-1).body.push, '');
+
+  // Hub without task_push hides push for new/legacy tasks, keeps it visible for an existing asked task even after toggling to ''.
+  model.features = [];
+  page.beginSchedule();
+  assert.equal(page.schedulePushVisible(model), false);
+  page.beginSchedule(page.rows[0]);
+  assert.equal(page.schedulePushVisible(model), false);
+  page.beginSchedule(page.rows[1]);
+  assert.equal(page.schedulePushVisible(model), true);
+  page.changeSchedule('push', '');
+  assert.equal(page.schedulePushVisible(model), true);
+
+  // SettingsPage wires scheduleForm to schedulePushVisible and changeSchedule('push', ...), with all 4 locale catalogs populated.
+  const settings = readFileSync(new URL('../entry/src/main/ets/components/SettingsPage.ets', import.meta.url), 'utf8');
+  const form = settings.slice(settings.indexOf('@Builder scheduleForm()'), settings.indexOf('@Builder scheduleCreateMenu()'));
+  assert.match(form, /this\.management\.schedulePushVisible\(this\.model\)/);
+  assert.match(form, /this\.management\.changeSchedule\('push',\s*index === 1 \? 'asked' : ''\)/);
+  assert.match(form, /\.id\('schedule\.form\.push'\)/);
+  const pushKeys = ['schedule_push', 'schedule_push_every', 'schedule_push_asked', 'schedule_push_every_note', 'schedule_push_asked_note'];
+  for (const locale of ['base', 'en_US', 'zh_CN', 'ja_JP']) {
+    const entries = JSON.parse(readFileSync(new URL(`../entry/src/main/resources/${locale}/element/string.json`, import.meta.url), 'utf8')).string;
+    const map = new Map(entries.map((entry) => [entry.name, entry.value]));
+    for (const key of pushKeys) {
+      assert.ok(map.get(key)?.trim(), `${locale} missing non-empty ${key}`);
+    }
+  }
+});
+
+test('W1b: legacy /todos journal records dedupe against post-upgrade /tasks writes', async () => {
+  const local = new MemoryStore();
+  const legacyCases = [
+    { id: 'j-accept', path: '/api/v1/todos/t1/accept?manager=work', method: 'POST' },
+    { id: 'j-retry', path: '/api/v1/todos/t2/retry', method: 'POST' },
+    { id: 'j-handoff', path: '/api/v1/todos/t3/handoff', method: 'POST' },
+    { id: 'j-patch', path: '/api/v1/todos/t4?manager=work', method: 'PATCH' }
+  ];
+  // Persist the old single-record index format plus per-record rows exactly as the upgrade-era store did.
+  await local.put('mutations:w1b', JSON.stringify({ records: legacyCases.map(c => ({ ...c, state: 'unknown', requiresReceipt: true })) }));
+  const restored = new MutationStore(local, 'w1b');
+  await restored.load();
+  const blocked = restored.blocked();
+  assert.equal(blocked.length, 4);
+  const byId = Object.fromEntries(blocked.map(r => [r.id, r]));
+  assert.equal(byId['j-accept'].path, '/api/v1/tasks/t1/accept?manager=work');
+  assert.equal(byId['j-retry'].path, '/api/v1/tasks/t2/retry');
+  assert.equal(byId['j-handoff'].path, '/api/v1/tasks/t3/handoffs');
+  assert.equal(byId['j-patch'].path, '/api/v1/tasks/t4?manager=work');
+
+  // The corresponding new-prefix write is rejected by admit() (pending_action), not enqueued twice.
+  await assert.rejects(
+    restored.begin('/api/v1/tasks/t1/accept?manager=work', 'POST', '{}', 'new-accept'),
+    e => e.code === 'pending_action'
+  );
+  await assert.rejects(
+    restored.begin('/api/v1/tasks/t3/handoffs', 'POST', '{}', 'new-handoff'),
+    e => e.code === 'pending_action'
+  );
+  await assert.rejects(
+    restored.begin('/api/v1/tasks/t4?manager=work', 'PATCH', '{"done":true}', 'new-patch'),
+    e => e.code === 'pending_action'
+  );
+  assert.equal(restored.blocked().length, 4);
+
+  // A genuinely different task / unrelated path is still admissible.
+  const other = await restored.begin('/api/v1/tasks/t99/accept', 'POST', '{}', 'other-accept');
+  assert.ok(other.id);
+  const unrelated = await restored.begin('/api/v1/sessions/m1/s1/messages', 'POST', '{}', 'other-msg');
+  assert.ok(unrelated.id);
+});
+
+test('W1b: a canonical /tasks journal still blocks the matching legacy /todos write after restore', async () => {
+  const local = new MemoryStore();
+  await local.put('mutations:w1b-rev', JSON.stringify({ ids: ['j-new'] }));
+  await local.put('mutations:w1b-rev:j-new', JSON.stringify({
+    id: 'j-new', path: '/api/v1/tasks/t7/retry', method: 'POST', state: 'pending', requiresReceipt: true
+  }));
+  const restored = new MutationStore(local, 'w1b-rev');
+  await restored.load();
+  await assert.rejects(
+    restored.begin('/api/v1/todos/t7/retry', 'POST', '{}', 'legacy-retry'),
+    e => e.code === 'pending_action'
+  );
+});
+
+test('W2: old no-query widget journal blocks new ?manager=<scope> /tasks PATCH', async () => {
+  const local = new MemoryStore();
+  const scope = JSON.stringify(['hub-1', 'work']);
+  await local.put('mutations:' + scope, JSON.stringify({ records: [
+    { id: 'w-old', path: '/api/v1/todos/t1', method: 'PATCH', state: 'unknown', requiresReceipt: true }
+  ] }));
+  const store = new MutationStore(local, scope);
+  await store.load();
+  assert.equal(store.blocked()[0].path, '/api/v1/tasks/t1');
+  // The post-upgrade widget path carries the scope manager query; admit must reject the duplicate.
+  await assert.rejects(
+    store.begin('/api/v1/tasks/t1?manager=work', 'PATCH', '{"done":true}', 'w-new'),
+    e => e.code === 'pending_action'
+  );
+  assert.equal(store.blocked().length, 1);
+  // A different manager is genuinely separate and still admitted inside this store's comparison.
+  // (Physical scoping means this is a defensive check of canonical key semantics.)
+  const other = await store.begin('/api/v1/tasks/t1?manager=other', 'PATCH', '{}', 'w-other');
+  assert.ok(other.id);
 });

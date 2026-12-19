@@ -116,6 +116,58 @@ class SlotOrderTest(unittest.TestCase):
             ('JQualifiedSlot', 'flag', 'slot'),
         ], violations(source))
 
+    def test_comparison_operators_in_defaults_and_annotations_do_not_corrupt_parameters(self):
+        source = '''
+            @Composable
+            fun JLambdaGt(
+                values: Map<String, List<Int>> = mapOf<String, List<Int>>(),
+                pick: (String, Int) -> Boolean = { _, n -> n > 0 },
+                slot: @Composable () -> Unit,
+                trailing: Int = 0,
+            ) { }
+
+            @Composable
+            fun JDefaultGt(
+                enabled: Boolean = count > 0,
+                slot: @Composable () -> Unit,
+                trailing: Int = 0,
+            ) { }
+
+            @Composable
+            fun JDefaultLtBefore(
+                enabled: Boolean = count < 10,
+                slot: @Composable () -> Unit,
+                trailing: Int = 0,
+            ) { }
+
+            @Composable
+            fun JDefaultLtAroundSlot(
+                enabled: Boolean = count < 10,
+                slot: @Composable () -> Unit,
+                other: Boolean = limit >= 0,
+            ) { }
+
+            @Composable
+            fun JDefaultLtAfter(
+                slot: @Composable () -> Unit,
+                enabled: Boolean = count < 10,
+            ) { }
+
+            @Composable
+            fun JAnnotatedComparison(
+                @Check(limit > 0) slot: (@Check(min < 10) @Composable () -> Unit)? = null,
+                trailing: Int = 0,
+            ) { }
+        '''
+        self.assertEqual([
+            ('JLambdaGt', 'trailing', 'slot'),
+            ('JDefaultGt', 'trailing', 'slot'),
+            ('JDefaultLtBefore', 'trailing', 'slot'),
+            ('JDefaultLtAroundSlot', 'other', 'slot'),
+            ('JDefaultLtAfter', 'enabled', 'slot'),
+            ('JAnnotatedComparison', 'trailing', 'slot'),
+        ], violations(source))
+
     def test_the_baseline_may_only_shrink(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

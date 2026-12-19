@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -8,28 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// serveJSON is a request as the hub relays it, in lang ("": none said), and its answer's body.
-func serveJSON(t *testing.T, s *Service, method, path, lang, body string) (int, map[string]any) {
-	t.Helper()
-	header := map[string][]string{}
-	if lang != "" {
-		header["Accept-Language"] = []string{lang}
-	}
-	res, err := serveHTTP(context.Background(), s, assistantwire.HTTPRequest{Method: method, Path: path, Header: header, Body: []byte(body)}, s.lang)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out map[string]any
-	if err := json.Unmarshal(res.Body, &out); err != nil {
-		t.Fatalf("%s %s: %s", method, path, res.Body)
-	}
-	return res.Status, out
-}
 
 // With no machine the main conversation says why in plain words, in the request's language, with what to do; the
 // words it had are the detail (docs/assistant/onboarding.md 5.2). It used to be 502 internal "assistant machine is not
@@ -81,35 +66,9 @@ func TestMainConversationSaysPrivateProfileNeedsSignIn(t *testing.T) {
 	s := newStorelessService(t, f)
 	status, body := serveJSON(t, s, "POST", "/api/v1/assistant/conversations", "", `{"prompt":"你好","main":true}`)
 	if status != 409 || body["code"] != proto.TurnErrorNotLoggedIn ||
-		body["error"] != "这个对话的 Claude Code 配置还没有登录。请登录该配置，或者改用 API Key。" ||
+		body["error"] != "server 上这个对话的 Claude Code 配置还没有登录。请在 server 上登录该配置，或者改用 API Key。" ||
 		body["detail"] != raw || body["action"] != "connect_model" || body["machine_name"] != "server" || body["delivered"] != "none" {
 		t.Fatalf("%d %v", status, body)
-	}
-}
-
-// What a turn's model API error says is wrong, for the card that says what to fix; sign-in, the key and the model are
-// the user's (turn_error_kind user), a rate limit is not.
-func TestTurnErrorCodes(t *testing.T) {
-	for text, want := range map[string]string{
-		"Not logged in · Please run /login":                                            proto.TurnErrorNotLoggedIn,
-		"Invalid API key · Please run /login":                                          proto.TurnErrorAuthFailed,
-		"Failed to authenticate. API Error: 401 invalid x-api-key":                     proto.TurnErrorAuthFailed,
-		"OAuth token has expired. Please obtain a new token":                           proto.TurnErrorAuthFailed,
-		"There's an issue with the selected model (x). It may not exist.":              proto.TurnErrorModelRoute,
-		`API Error: 400 {"error":{"message":"no account match for model speech_o50"}}`: proto.TurnErrorModelRoute,
-		"API Error: 429 rate limit exceeded":                                           proto.TurnErrorRateLimited,
-		"API Error: 503 no eligible upstream account is currently available":           proto.TurnErrorUpstreamUnavailable,
-		"API Error: 503 no eligible upstream account for model claude-sonnet-4-5":      proto.TurnErrorUpstreamUnavailable,
-		"API Error: 529 Overloaded":                                                    "",
-		"API Error: Connection error.":                                                 "",
-	} {
-		if got := turnErrorCode(text); got != want {
-			t.Errorf("turnErrorCode(%q) = %q, want %q", text, got, want)
-		}
-	}
-	if !userTurnError(proto.TurnErrorNotLoggedIn) || userTurnError(proto.TurnErrorRateLimited) ||
-		userTurnError(proto.TurnErrorUpstreamUnavailable) || userTurnError("") {
-		t.Error("userTurnError")
 	}
 }
 
@@ -149,38 +108,37 @@ func TestTaskTurnEndingNotLoggedInFails(t *testing.T) {
 	n := newFakeHub().withMachine()
 	h := newStorelessService(t, n)
 	h.runRetry = time.Hour // the retry is another test's
-	h.turnPoll = 200 * time.Millisecond
+	h.schedule().SetTurnPoll(20 * time.Millisecond)
 	n.items = []proto.Item{{Role: "assistant", Kind: "text", Text: "Not logged in · Please run /login"}}
-	setTasks(h, Task{ID: "p", Title: "早报", Prompt: "go", Repeat: repeatInterval, EveryMinutes: 30, At: time.Now().Add(-time.Minute), Enabled: true, MachineID: "server", CreatedBy: "assistant"})
+	setTasks(h, schedule.Task{ID: "p", Title: "早报", Prompt: "go", Repeat: schedule.RepeatInterval, EveryMinutes: 30, At: time.Now().Add(-time.Minute), Enabled: true, MachineID: "server", CreatedBy: "assistant"})
 	n.setSessions("server", proto.Session{SessionID: "s1", Status: proto.StatusWorking, State: proto.StateWorking, Assistant: true,
 		Cwd: "/home/me/.persona/assistant"})
+	from := n.callCount()
 	if _, err := runNow(t, h, "p"); err != nil {
 		t.Fatal(err)
 	}
-	// The turn ends after the first poll saw it working (started after the run went, so the watcher's polls line up).
-	go func() {
-		time.Sleep(3 * h.turnPoll / 2)
-		n.mu.Lock()
-		for i := range n.sessions["server"] {
-			n.sessions["server"][i].Status, n.sessions["server"][i].State = proto.StatusOffline, proto.StateIdle
-		}
-		n.mu.Unlock()
-	}()
+	// The turn ends after the run's watcher saw it working: its poll's read is logged under the lock the sessions are.
+	waitFor(t, "the run's watcher to read its turn working", func() bool { return n.watcherReadAfter(from, "s1") != "" })
+	n.mu.Lock()
+	for i := range n.sessions["server"] {
+		n.sessions["server"][i].Status, n.sessions["server"][i].State = proto.StatusOffline, proto.StateIdle
+	}
+	n.mu.Unlock()
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		sc := h.loadSchedule(context.Background())
-		sc.mu.Lock()
-		failed := slices.ContainsFunc(sc.runs, func(r ScheduleRun) bool {
-			return r.RefID == "p" && r.Status == runFailed && strings.Contains(r.Error, "Not logged in")
+		sc := h.schedule().LoadSchedule(context.Background())
+		sc.Mu.Lock()
+		failed := slices.ContainsFunc(sc.Runs, func(r schedule.ScheduleRun) bool {
+			return r.RefID == "p" && r.Status == schedule.RunFailed && strings.Contains(r.Error, "Not logged in")
 		})
-		sc.mu.Unlock()
+		sc.Mu.Unlock()
 		if failed {
 			if p := n.pushedBy(deadline); len(p) == 0 || p[0].Title != "定时任务失败：早报" {
 				t.Fatalf("the failure is pushed: %+v", p)
 			}
 			return
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) // sleep-ok: poll interval of a deadline loop
 	}
 	t.Fatal("the run that was not logged in was not recorded as failed")
 }

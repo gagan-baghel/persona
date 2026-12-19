@@ -70,13 +70,27 @@ func (e *Engine) projectSourceUpdate(id string, u *UserUpdate) error {
 	if u.ProjectMode != nil && *u.ProjectMode != referenceOnly && *u.ProjectMode != "full" {
 		return fmt.Errorf("%w: project_mode must be full or reference-only", ErrInvalidProjectSource)
 	}
-	resolved := e.resolve(KindProject, id)
+	var resolved string
 	collision := false
-	if resolved == "" && u.Name != "" {
-		resolved = Slug(u.Name)
-		collision = true
+	if target := u.projectTarget; target != nil {
+		resolved = target.Slug
+	} else {
+		resolved = e.resolve(KindProject, id)
+		if resolved == "" && u.Name != "" {
+			resolved = Slug(u.Name)
+			collision = true
+		}
 	}
-	p, _ := e.Store.Project(resolved)
+	var p *Project
+	if u.projectTarget != nil {
+		var err error
+		p, _, err = e.Store.ProjectStrict(resolved)
+		if err != nil {
+			return err
+		}
+	} else {
+		p, _ = e.Store.Project(resolved)
+	}
 	if p != nil && p.referenceOnly() || u.ProjectMode != nil && *u.ProjectMode == referenceOnly {
 		var blocked []string
 		for _, field := range setFields(u.Update) {
@@ -84,6 +98,9 @@ func (e *Engine) projectSourceUpdate(id string, u *UserUpdate) error {
 			case "goal", "log", "merge_into", "my_role", "note", "pinned", "summary":
 				blocked = append(blocked, field)
 			}
+		}
+		if u.Refresh { // a reference-only project has no summary to rewrite: the mark would never clear
+			blocked = append(blocked, "refresh")
 		}
 		if len(blocked) > 0 {
 			return fmt.Errorf("%w: cannot save %s", ErrReferenceOnly, strings.Join(blocked, ", "))
@@ -182,6 +199,9 @@ func (e *Engine) projectSources(p *Project, catalog func() map[string]kbwire.Pro
 	for _, ref := range p.Items {
 		if kind, id, ok := strings.Cut(ref, "/"); ok && slices.Contains([]string{KindDoc, KindMeeting, KindEvent}, kind) {
 			if item, ok := e.Store.Item(kind, id); ok {
+				if item.MetadataOnly() {
+					continue
+				}
 				if key, link := canonicalSourceURL(item.URL); key != "" {
 					add(kbwire.ProjectSource{ID: key, URL: link}, ref)
 					continue

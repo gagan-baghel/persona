@@ -13,8 +13,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // ConfigMost is the largest configuration value kept.
@@ -32,6 +34,7 @@ const (
 // editable only for clients that opt in; other clients receive a compatibility projection.
 type Schema struct {
 	Fields []Field `json:"fields"`
+	speech *wire.SpeechProvider
 }
 
 // Field is one property, as the form draws it.
@@ -45,7 +48,13 @@ type Field struct {
 	Default  json.RawMessage `json:"default,omitempty"`
 	Required bool            `json:"required,omitempty"`
 	Enum     []Choice        `json:"enum,omitempty"`
-	Format   string          `json:"format,omitempty"` // uri | email | hostname | machine | launcher
+	Format   string          `json:"format,omitempty"` // uri | email | hostname | machine | launcher | model | effort
+	// LauncherField (x-launcher-field), for format model: sibling string field (format launcher) whose models this picker lists.
+	LauncherField string `json:"launcher_field,omitempty"`
+	// MachineField (x-machine-field), optional for format model: sibling string field (format machine) scoping the model catalog.
+	MachineField string `json:"machine_field,omitempty"`
+	// ModelField (x-model-field), for format effort: sibling string field (format model) whose supported efforts this picker lists.
+	ModelField string `json:"model_field,omitempty"`
 	// OS, for format machine: only machines of these systems (x-os: darwin, linux, windows); none, any.
 	OS []string `json:"os,omitempty"`
 	// Confirm (x-confirm): what a form asks before a switch is turned on (a boolean, or a machine of a machine list),
@@ -65,6 +74,8 @@ type Field struct {
 	Secret *SecretSpec `json:"secret,omitempty"`
 	// From (x-from) maps entry fields to the fixed top-level fields an upgrade moves into its first entry.
 	From map[string]string `json:"-"`
+	// fromKV (x-from-kv) declares how legacy key=value string-list entries upgrade into a plain object list and roll back.
+	fromKV *kvListMigration `json:"-"`
 	// Entry marks the flat object held by an entry list; its reserved _id is host-owned.
 	Entry bool `json:"-"`
 	// ClearsSecret marks an entry address whose configured-network target change clears that entry's secret on save.
@@ -84,16 +95,18 @@ type Choice struct {
 var (
 	describing = []string{"title", "description", "default", "x-confirm", "section"}
 	keysFor    = map[string][]string{
-		"string":  {"enum", "oneOf", "format", "x-os", "pattern", "minLength", "maxLength"},
+		"string":  {"enum", "oneOf", "format", "x-os", "x-launcher-field", "x-machine-field", "x-model-field", "pattern", "minLength", "maxLength"},
 		"integer": {"enum", "oneOf", "minimum", "maximum", "x-step"},
 		"number":  {"enum", "oneOf", "minimum", "maximum"},
 		"boolean": {},
-		"array":   {"items", "minItems", "maxItems", "uniqueItems", "x-secret", "x-from"},
+		"array":   {"items", "minItems", "maxItems", "uniqueItems", "x-secret", "x-from", "x-from-kv"},
 		"object":  {"properties", "required"},
 	}
 	// machine: one of the hub's machines, by id: a form draws a list of them as a switch each and one of them as a
 	// picker (x-os narrows both). launcher: one of the hub's launchers, by name: a form draws a picker of them.
-	formats      = []string{"uri", "email", "hostname", "machine", "launcher"}
+	// model: a model id for the sibling x-launcher-field (optionally scoped by x-machine-field).
+	// effort: a reasoning effort level supported by the sibling x-model-field.
+	formats      = []string{"uri", "email", "hostname", "machine", "launcher", "model", "effort"}
 	sections     = []string{SectionConnection, SectionChannel, SectionInbox, SectionAdvanced}
 	systems      = []string{"darwin", "linux", "windows"}
 	hostnameLike = lazyre.New(`^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
@@ -129,7 +142,7 @@ func ParseSchema(raw json.RawMessage) (*Schema, error) {
 		return nil, errors.New("an object")
 	}
 	for k := range root {
-		if !slices.Contains([]string{"$schema", "type", "properties", "required", "title", "description"}, k) {
+		if !slices.Contains([]string{"$schema", "type", "properties", "required", "title", "description", "x-speech-provider"}, k) {
 			return nil, fmt.Errorf("%q is not in the subset the forms draw", k)
 		}
 	}
@@ -143,7 +156,16 @@ func ParseSchema(raw json.RawMessage) (*Schema, error) {
 	if err := validateEntryMigrationSources(fields); err != nil {
 		return nil, err
 	}
-	return &Schema{Fields: fields}, nil
+	schema := &Schema{Fields: fields}
+	if declaration, ok := root["x-speech-provider"]; ok {
+		if err := wire.ValidateJSON("SpeechProvider", declaration); err != nil {
+			return nil, fmt.Errorf("x-speech-provider: %w", err)
+		}
+		if err := strict(declaration, &schema.speech); err != nil {
+			return nil, err
+		}
+	}
+	return schema, nil
 }
 
 func typeOf(m map[string]json.RawMessage) string {
@@ -177,7 +199,45 @@ func parseProperties(obj map[string]json.RawMessage, at string, depth int) ([]Fi
 		f.Required = slices.Contains(required, name)
 		fields = append(fields, f)
 	}
+	if err := validateFieldLinks(fields, at); err != nil {
+		return nil, err
+	}
 	return fields, nil
+}
+
+func validateFieldLinks(fields []Field, at string) error {
+	byName := make(map[string]Field, len(fields))
+	for _, f := range fields {
+		byName[f.Name] = f
+	}
+	for _, f := range fields {
+		path := at + f.Name
+		switch f.Format {
+		case "model":
+			if f.LauncherField == "" {
+				return fmt.Errorf("%s: x-launcher-field: required with format model", path)
+			}
+			ref, ok := byName[f.LauncherField]
+			if !ok || ref.Type != "string" || ref.Format != "launcher" {
+				return fmt.Errorf("%s: x-launcher-field %q: must name a sibling string field with format launcher", path, f.LauncherField)
+			}
+			if f.MachineField != "" {
+				mref, ok := byName[f.MachineField]
+				if !ok || mref.Type != "string" || mref.Format != "machine" {
+					return fmt.Errorf("%s: x-machine-field %q: must name a sibling string field with format machine", path, f.MachineField)
+				}
+			}
+		case "effort":
+			if f.ModelField == "" {
+				return fmt.Errorf("%s: x-model-field: required with format effort", path)
+			}
+			ref, ok := byName[f.ModelField]
+			if !ok || ref.Type != "string" || ref.Format != "model" {
+				return fmt.Errorf("%s: x-model-field %q: must name a sibling string field with format model", path, f.ModelField)
+			}
+		}
+	}
+	return nil
 }
 
 // ordered are an object's keys in the order written, with their values.
@@ -269,7 +329,16 @@ func parseFieldMode(name string, raw json.RawMessage, at string, depth int, entr
 		return &v, nil
 	}
 	var errs []error
-	errs = append(errs, str("title", &f.Title), str("description", &f.Description), str("format", &f.Format), str("pattern", &f.Pattern), str("x-confirm", &f.Confirm))
+	errs = append(errs,
+		str("title", &f.Title),
+		str("description", &f.Description),
+		str("format", &f.Format),
+		str("x-launcher-field", &f.LauncherField),
+		str("x-machine-field", &f.MachineField),
+		str("x-model-field", &f.ModelField),
+		str("pattern", &f.Pattern),
+		str("x-confirm", &f.Confirm),
+	)
 	if raw, ok := m["section"]; ok {
 		var section settingsSection
 		errs = append(errs, json.Unmarshal(raw, &section))
@@ -319,11 +388,27 @@ func parseFieldMode(name string, raw json.RawMessage, at string, depth int, entr
 			errs = append(errs, errors.New("x-from: an object of entry field to old field names"))
 		}
 	}
+	if raw, ok := m["x-from-kv"]; ok {
+		if kv, err := parseKVListMigration(raw); err != nil {
+			errs = append(errs, fmt.Errorf("x-from-kv: %v", err))
+		} else {
+			f.fromKV = kv
+		}
+	}
 	if err := errors.Join(errs...); err != nil {
 		return fail("%v", err)
 	}
 	if f.Format != "" && !slices.Contains(formats, f.Format) {
-		return fail("format %q: uri, email, hostname, machine or launcher", f.Format)
+		return fail("format %q: uri, email, hostname, machine, launcher, model or effort", f.Format)
+	}
+	if f.LauncherField != "" && f.Format != "model" {
+		return fail("x-launcher-field: only with format model")
+	}
+	if f.MachineField != "" && f.Format != "model" {
+		return fail("x-machine-field: only with format model")
+	}
+	if f.ModelField != "" && f.Format != "effort" {
+		return fail("x-model-field: only with format effort")
 	}
 	if raw, ok := m["x-os"]; ok {
 		if f.Format != "machine" {
@@ -366,6 +451,9 @@ func parseFieldMode(name string, raw json.RawMessage, at string, depth int, entr
 			f.Enum = append(f.Enum, Choice{Value: v, Title: title})
 		}
 	}
+	if (f.Format == "model" || f.Format == "effort") && len(f.Enum) > 0 {
+		return fail("format %q cannot be combined with enum or oneOf", f.Format)
+	}
 	switch f.Type {
 	case "array":
 		raw, ok := m["items"]
@@ -377,17 +465,16 @@ func parseFieldMode(name string, raw json.RawMessage, at string, depth int, entr
 			return Field{}, err
 		}
 		if item.Type != "string" && !(item.Type == "object" && depth == 0) {
-			return fail("items: only strings, or one flat object in a top-level entry list")
+			return fail("items: only strings, or one flat object in a top-level list")
 		}
 		if item.Type == "object" {
-			item.Entry = true
+			item.Entry = f.Secret != nil || f.From != nil
 		}
 		f.Items = &item
 	case "object":
 		if depth > 0 && !entryItem {
 			return fail("an object only at the first level or as a top-level array's entry")
 		}
-		f.Entry = entryItem
 		var err error
 		if f.Fields, err = parseProperties(m, at, depth+1); err != nil {
 			return Field{}, err
@@ -410,6 +497,9 @@ func parseFieldMode(name string, raw json.RawMessage, at string, depth int, entr
 		f.Default = raw
 	}
 	if err := validateEntryList(f); err != nil {
+		return fail("%v", err)
+	}
+	if err := validateObjectList(f); err != nil {
 		return fail("%v", err)
 	}
 	return f, nil
@@ -484,15 +574,46 @@ func optionalField(f Field) Field {
 }
 
 // CheckPreservingEntries checks an older client's ordinary fields strictly while applying CheckSaved's missing-required
-// allowance only to entry lists it cannot edit. Their saved values are still type-, identity- and bounds-checked.
+// allowance only to entry lists and plain object lists it cannot edit. Their saved values are still type-, identity-
+// and bounds-checked.
 func (s *Schema) CheckPreservingEntries(raw json.RawMessage) error {
+	if s.HasMeetingSwitch() {
+		var err error
+		raw, _, err = meetingDraft(raw)
+		if err != nil {
+			return err
+		}
+	}
+	return s.CheckPreservingLists(raw, true, true)
+}
+
+// CheckPreservingLists checks a configuration strictly while allowing preserved secret entry lists and/or plain object
+// lists (which the caller did not opt in to edit) to carry missing required fields from a schema upgrade.
+func (s *Schema) CheckPreservingLists(raw json.RawMessage, preserveEntries, preserveObjects bool) error {
+	return s.CheckPreservingFields(raw, s.preservedLists(preserveEntries, preserveObjects))
+}
+
+func (s *Schema) preservedLists(entries, objects bool) map[string]bool {
+	names := map[string]bool{}
+	if s != nil {
+		for _, f := range s.Fields {
+			if entries && f.EntryList() || objects && f.ObjectList() {
+				names[f.Name] = true
+			}
+		}
+	}
+	return names
+}
+
+// CheckPreservingFields relaxes missing required values only on lists restored by the registry.
+func (s *Schema) CheckPreservingFields(raw json.RawMessage, preserved map[string]bool) error {
 	if s == nil {
 		return s.Check(raw)
 	}
 	copy := *s
 	copy.Fields = slices.Clone(s.Fields)
 	for i, field := range copy.Fields {
-		if !field.EntryList() {
+		if !preserved[field.Name] || !(field.EntryList() || field.ObjectList()) {
 			continue
 		}
 		field.Required = false
@@ -530,7 +651,7 @@ func checkObject(fields []Field, raw json.RawMessage, at string, entry bool) err
 	}
 	for _, f := range fields {
 		v, ok := m[f.Name]
-		if !ok || string(v) == "null" {
+		if !ok || isJSONNull(v) {
 			if f.Required && f.Default == nil {
 				return fieldError(at+f.Name, i18n.Err("extension-status.schema_required"))
 			}
@@ -554,7 +675,7 @@ func (f *Field) check(raw json.RawMessage, at string) error {
 		return checkObject(f.Fields, raw, at+".", f.Entry)
 	case "array":
 		var items []json.RawMessage
-		if err := json.Unmarshal(raw, &items); err != nil {
+		if isJSONNull(raw) || json.Unmarshal(raw, &items) != nil || items == nil {
 			return i18n.Err("extension-status.schema_array")
 		}
 		if f.MinItems != nil && len(items) < *f.MinItems {
@@ -564,11 +685,12 @@ func (f *Field) check(raw json.RawMessage, at string) error {
 			return i18n.Err("extension-status.schema_max_items", i18n.Args{"count": *f.MaxItems})
 		}
 		entryList := f.EntryList()
+		objectList := f.ObjectList()
 		seen := map[string]bool{}
 		seenIDs := map[string]bool{}
 		for i, item := range items {
 			if err := f.Items.check(item, fmt.Sprintf("%s[%d]", at, i)); err != nil {
-				if entryList {
+				if entryList || objectList {
 					var fe *FieldError
 					if errors.As(err, &fe) {
 						return fe
@@ -576,30 +698,34 @@ func (f *Field) check(raw json.RawMessage, at string) error {
 				}
 				return i18n.Err("extension-status.schema_item", i18n.Args{"count": i + 1, "err": err})
 			}
-			if f.UniqueItems && seen[string(item)] {
-				return i18n.Err("extension-status.schema_duplicate", i18n.Args{"count": i + 1})
+			if f.UniqueItems {
+				key := canonicalJSONKey(item)
+				if seen[key] {
+					return i18n.Err("extension-status.schema_duplicate", i18n.Args{"count": i + 1})
+				}
+				seen[key] = true
 			}
 			if entryList {
 				var row map[string]json.RawMessage
 				_ = json.Unmarshal(item, &row)
-				id := string(row[entryIDField])
+				var id string
+				_ = json.Unmarshal(row[entryIDField], &id)
 				if seenIDs[id] {
 					return fieldError(fmt.Sprintf("%s[%d].%s", at, i, entryIDField), i18n.ErrEnglish("extension-status.schema_entry_id_duplicate"))
 				}
 				seenIDs[id] = true
 			}
-			seen[string(item)] = true
 		}
 		return nil
 	case "boolean":
 		var b bool
-		if json.Unmarshal(raw, &b) != nil {
+		if isJSONNull(raw) || json.Unmarshal(raw, &b) != nil {
 			return i18n.Err("extension-status.schema_boolean")
 		}
 		return nil
 	case "integer", "number":
 		var n float64
-		if json.Unmarshal(raw, &n) != nil {
+		if isJSONNull(raw) || json.Unmarshal(raw, &n) != nil {
 			return i18n.Err("extension-status.schema_number")
 		}
 		if f.Type == "integer" && n != math.Trunc(n) {
@@ -613,7 +739,7 @@ func (f *Field) check(raw json.RawMessage, at string) error {
 		}
 	case "string":
 		var s string
-		if json.Unmarshal(raw, &s) != nil {
+		if isJSONNull(raw) || json.Unmarshal(raw, &s) != nil {
 			return i18n.Err("extension-status.schema_string")
 		}
 		n := utf8.RuneCountInString(s)
@@ -647,12 +773,36 @@ func (f *Field) check(raw json.RawMessage, at string) error {
 			if strings.TrimSpace(s) != s || s == "" {
 				return i18n.Err("extension-status.schema_launcher")
 			}
+		case "model":
+			if strings.TrimSpace(s) != s || !proto.ValidModelID(s) {
+				return i18n.Err("extension-status.schema_model")
+			}
+		case "effort":
+			if strings.TrimSpace(s) != s || (s != "auto" && !slices.Contains(proto.EffortWords, s)) {
+				return i18n.Err("extension-status.schema_effort")
+			}
 		}
 	}
 	if len(f.Enum) > 0 && !slices.ContainsFunc(f.Enum, func(c Choice) bool { return sameJSON(c.Value, raw) }) {
 		return i18n.Err("extension-status.schema_enum")
 	}
 	return nil
+}
+
+func isJSONNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+func canonicalJSONKey(raw json.RawMessage) string {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return string(bytes.TrimSpace(raw))
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return string(bytes.TrimSpace(raw))
+	}
+	return string(b)
 }
 
 func sameJSON(a, b json.RawMessage) bool {
@@ -666,9 +816,20 @@ func sameJSON(a, b json.RawMessage) bool {
 }
 
 // Effective is a configuration with the schema's defaults filled in where it has no value: what the plugin gets.
+// Any legacy key=value string-list values for plain object-list fields declaring x-from-kv are normalized first.
 func (s *Schema) Effective(raw json.RawMessage) json.RawMessage {
+	if s != nil {
+		if normalized, changed, err := s.NormalizeKVStringLists(raw); err == nil && changed {
+			raw = normalized
+		}
+	}
 	m := map[string]json.RawMessage{}
-	_ = json.Unmarshal(raw, &m)
+	if !isJSONNull(raw) {
+		_ = json.Unmarshal(raw, &m)
+	}
+	if m == nil {
+		m = map[string]json.RawMessage{}
+	}
 	if s != nil {
 		fill(s.Fields, m)
 	}
@@ -679,18 +840,27 @@ func (s *Schema) Effective(raw json.RawMessage) json.RawMessage {
 func fill(fields []Field, m map[string]json.RawMessage) {
 	for _, f := range fields {
 		v, ok := m[f.Name]
+		isNull := ok && isJSONNull(v)
 		if f.Type == "object" {
 			sub := map[string]json.RawMessage{}
-			if ok {
+			switch {
+			case ok && !isNull:
 				_ = json.Unmarshal(v, &sub)
+			case f.Default != nil:
+				_ = json.Unmarshal(f.Default, &sub)
+			}
+			if sub == nil {
+				sub = map[string]json.RawMessage{}
 			}
 			fill(f.Fields, sub)
 			if len(sub) > 0 {
 				m[f.Name], _ = json.Marshal(sub)
+			} else if (!ok || isNull) && f.Default != nil {
+				m[f.Name] = f.Default
 			}
 			continue
 		}
-		if (!ok || string(v) == "null") && f.Default != nil {
+		if (!ok || isNull) && f.Default != nil {
 			m[f.Name] = f.Default
 		}
 	}

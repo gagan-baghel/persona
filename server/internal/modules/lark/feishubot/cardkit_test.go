@@ -69,14 +69,15 @@ func TestCardWrites(t *testing.T) {
 	want := []struct {
 		method, path string
 		seq          float64
+		uuid         string
 	}{
-		{http.MethodPut, "/open-apis/cardkit/v1/cards/c1", 7},
-		{http.MethodPut, "/open-apis/cardkit/v1/cards/c1/elements/live/content", 8},
-		{http.MethodPatch, "/open-apis/cardkit/v1/cards/c1/settings", 9},
+		{http.MethodPut, "/open-apis/cardkit/v1/cards/c1", 7, "ck-c1-7"},
+		{http.MethodPut, "/open-apis/cardkit/v1/cards/c1/elements/live/content", 8, "ck-c1-8"},
+		{http.MethodPatch, "/open-apis/cardkit/v1/cards/c1/settings", 9, "ck-c1-9"},
 	}
 	for i, w := range want {
 		got := (*calls)[i]
-		if got.method != w.method || got.path != w.path || got.body["sequence"] != w.seq || got.body["uuid"] != cardUUID("c1", int64(w.seq)) {
+		if got.method != w.method || got.path != w.path || got.body["sequence"] != w.seq || got.body["uuid"] != w.uuid {
 			t.Errorf("call %d = %+v, want %+v", i, got, w)
 		}
 	}

@@ -191,12 +191,86 @@ func TestUsageHistoryRoutes(t *testing.T) {
 	if code, u := get("/api/v1/usage/days?days=371"); code != 200 || count(u["days"]) != 371 {
 		t.Fatalf("a year: %d %d", code, count(u["days"]))
 	}
-	if code, u := get("/api/v1/usage/hours"); code != 200 || count(u["hours"]) < 6*24+1 || string(u["machines"]) != "[]" || string(u["agents"]) != "[]" {
+	if code, u := get("/api/v1/usage/hours"); code != 200 || count(u["hours"]) < 6*24+1 || string(u["machines"]) != "[]" || string(u["agents"]) != "[]" || u["pace"] != nil {
 		t.Fatalf("hours: %d %d %s %s", code, count(u["hours"]), u["machines"], u["agents"])
 	}
 	for _, bad := range []string{"/api/v1/usage/days?days=0", "/api/v1/usage/days?days=372", "/api/v1/usage/days?days=x", "/api/v1/usage/hours?days=8"} {
 		if code, _ := get(bad); code != http.StatusBadRequest {
 			t.Fatalf("%s: %d", bad, code)
 		}
+	}
+}
+
+// usageRowsStore keeps usage rows and sums them between any bounds, as db.UsageSpans does (width_bucket).
+type usageRowsStore struct {
+	*usageMemStore
+	rows []struct {
+		at  time.Time
+		out int64
+	}
+}
+
+func (s *usageRowsStore) RollupUsageHours(context.Context, time.Time) (int64, error) { return 0, nil }
+func (s *usageRowsStore) UsageSpans(_ context.Context, bounds []time.Time, _ db.UsageBy) ([]db.UsageSpan, error) {
+	sums := map[int]int64{}
+	for _, r := range s.rows {
+		for i := 0; i+1 < len(bounds); i++ {
+			if !r.at.Before(bounds[i]) && r.at.Before(bounds[i+1]) {
+				sums[i] += r.out
+			}
+		}
+	}
+	var out []db.UsageSpan
+	for i := range len(bounds) - 1 {
+		if v, ok := sums[i]; ok {
+			out = append(out, db.UsageSpan{Span: i, Output: v})
+		}
+	}
+	return out, nil
+}
+
+// Today's pace (#21788): today so far against the average of the 7 days before it, up to this time of day and whole,
+// and their average by the hour on the clock. Usage 8 days ago does not count; without any usage in the 7 days there
+// is no pace, and without the history in Postgres none either.
+func TestUsagePace(t *testing.T) {
+	loc := time.FixedZone("test", 8*3600)
+	st := &usageRowsStore{usageMemStore: &usageMemStore{memStore: newMemStore(), done: make(chan struct{}, 8)}}
+	d := newTestDevices(t)
+	d.opts.Store, d.opts.Location = st, func() *time.Location { return loc }
+	now := time.Date(2026, 11, 17, 9, 30, 0, 0, loc)
+	add := func(day, hour, minute int, out int64) {
+		st.rows = append(st.rows, struct {
+			at  time.Time
+			out int64
+		}{time.Date(2026, 11, day, hour, minute, 0, 0, loc), out})
+	}
+
+	if hours, err := d.usageHours(context.Background(), 1, now); err != nil || hours.Pace != nil {
+		t.Fatalf("no usage before today: pace %+v, %v", hours.Pace, err)
+	}
+	for day := 10; day <= 16; day++ { // the 7 days before
+		add(day, 8, 0, 100)
+		add(day, 9, 20, 7)  // before 9:30
+		add(day, 9, 40, 70) // after it
+		add(day, 14, 0, 300)
+	}
+	add(9, 8, 0, 1_000_000) // 8 days ago
+	add(17, 8, 0, 150)
+	add(17, 9, 10, 50)
+	hours, err := d.usageHours(context.Background(), 1, now)
+	p := hours.Pace
+	if err != nil || p == nil {
+		t.Fatalf("pace %+v, %v", p, err)
+	}
+	if p.Today != 200 || p.UsualByNow != 107 || p.UsualDay != 477 || p.Projected != 200+370 || p.Days != 7 {
+		t.Fatalf("pace %+v", *p)
+	}
+	if len(p.UsualHours) != 24 || p.UsualHours[8] != 100 || p.UsualHours[9] != 77 || p.UsualHours[14] != 300 || p.UsualHours[0] != 0 {
+		t.Fatalf("usual hours %v", p.UsualHours)
+	}
+
+	mem := New(Options{Hub: &fakeHost{}, Store: newMemStore(), Location: func() *time.Location { return loc }})
+	if h, err := mem.usageHours(context.Background(), 1, now); err != nil || h.Pace != nil {
+		t.Fatalf("from memory: pace %+v, %v", h.Pace, err)
 	}
 }

@@ -2,6 +2,7 @@
   "changed_from": "{who}が権限モードを「{from}」から「{to}」に変更しました",
   "changed_to": "{who}が権限モードを「{to}」に変更しました",
   "restart_queued": "{who}が「{to}」を選びました。このターンが終わるとセッションを再起動して切り替えます",
+  "resume_saved": "{who}が「{to}」を保存しました（次回起動時に反映）",
   "restart_done": "「{to}」で再起動しました",
   "restart_already": "すでに「{to}」です。再起動は不要です",
   "restart_failed": "「{to}」で再起動できませんでした",
@@ -17,6 +18,6 @@
   "why_not_stopped": "元のプロセスが終了しませんでした",
   "why_start_failed": "新しいプロセスが起動せず、セッションは元のモードのまま続いています",
   "why_stopped": "新しいプロセスが起動せず、セッションは停止しました",
-  "by_hub": "ハブ",
+  "by_hub": "Persona サーバー",
   "by_unknown": "デバイス"
 }

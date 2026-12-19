@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -38,23 +39,6 @@ func ocExtension(t *testing.T, rh *RuntimeHost, runtime string, rows ...map[stri
 		return true
 	})
 	return rt
-}
-
-func TestOpencodeTitle(t *testing.T) {
-	for in, want := range map[string]string{
-		"OC | Fix the parser": "Fix the parser",
-		"oc | lower":          "lower",
-		"OC |   spaced  ":     "spaced",
-		"OC | ":               "",
-		"OpenCode":            "",
-		"OC":                  "",
-		"No prefix":           "No prefix",
-		"":                    "",
-	} {
-		if got := opencodeTitle(in); got != want {
-			t.Errorf("opencodeTitle(%q) = %q, want %q", in, got, want)
-		}
-	}
 }
 
 // An opencode in a herdr pane is one session: herdr's row (pane, space, tab, state, the terminal), completed by what the
@@ -438,45 +422,37 @@ func TestOpencodeAssistantAndSupervisionBoundary(t *testing.T) {
 }
 
 // Per-process opencode plugins (`opencode-<pid>`) keep modes/model capabilities and AgentLabel, and mergeOpencodeRow
-// carries permission_mode, effort, efforts, and launcher onto merged herdr rows.
+// carries permission_mode, effort, efforts, launcher, and background shells onto merged herdr rows (detailed unit tests
+// live in nodekit.TestMergeOpencodeRowBackgroundShells).
 func TestOpencodePluginModesAndMergeParity(t *testing.T) {
 	n, f, _, rh := piHerdrNode(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	started, endedAt := now.Add(-10*time.Minute).Format(time.RFC3339), now.Add(-time.Minute).Format(time.RFC3339)
+	bg := []map[string]any{{"id": "sh_1", "kind": "shell", "command": "npm test", "output_file": "/x", "started_at": started}}
+	ended := []map[string]any{{"id": "sh_0", "kind": "shell", "status": "completed", "output_file": "/y", "started_at": started, "ended_at": endedAt}}
 	rt := dialRuntimeAt(t, rh.path, map[string]any{
 		"runtime": "opencode-7777",
 		"agent":   "opencode",
 		"name":    "opencode",
-		"caps": map[string]any{
-			"send": true, "interrupt": true, "modes": true, "model": true, "readonly": true,
-		},
+		"caps":    map[string]any{"send": true, "interrupt": true, "modes": true, "model": true, "readonly": true},
 	})
 	_ = rt.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{
 		{
-			"session_id":      "ses_oc_standalone_1",
-			"status":          "done",
-			"title":           "Standalone plugin chat",
-			"cwd":             "/w",
-			"model":           "opencode-go/claude-sonnet-4-6",
-			"permission_mode": "plan",
-			"effort":          "high",
-			"efforts":         []string{"low", "high"},
-			"launcher":        "opencode",
+			"session_id": "ses_oc_standalone_1", "status": "done", "title": "Standalone plugin chat", "cwd": "/w",
+			"model": "opencode-go/claude-sonnet-4-6", "permission_mode": "plan", "effort": "high",
+			"efforts": []string{"low", "high"}, "launcher": "opencode", "background": bg, "background_ended": ended,
 		},
 		{
-			"session_id":      ocSID,
-			"status":          "working",
-			"title":           "Merged herdr chat",
-			"cwd":             "/w",
-			"model":           "opencode-go/claude-sonnet-4-6",
-			"permission_mode": "acceptEdits",
-			"effort":          "medium",
-			"efforts":         []string{"low", "medium", "high"},
-			"launcher":        "opencode",
+			"session_id": ocSID, "status": "working", "title": "Merged herdr chat", "cwd": "/w",
+			"model": "opencode-go/claude-sonnet-4-6", "permission_mode": "acceptEdits", "effort": "medium",
+			"efforts": []string{"low", "medium", "high"}, "launcher": "opencode",
+			"background": bg, "background_ended": ended, "background_waiting": true,
 		},
 	}})
 	waitFor(t, "plugin rows listed", func() bool {
 		return rh.reg.ownerOf("ses_oc_standalone_1") != nil && rh.reg.ownerOf(ocSID) != nil
 	})
-	seedAgents(t, n, f, ocPaneAgent("w1:p9", "/w", ocSID, proto.StatusWorking))
+	seedAgents(t, n, f, ocPaneAgent("w1:p9", "/w", ocSID, proto.StatusDone))
 
 	all := listSessions(t, n)
 	standalone := onlyRow(t, all, "ses_oc_standalone_1")
@@ -492,9 +468,27 @@ func TestOpencodePluginModesAndMergeParity(t *testing.T) {
 	if standalone.PermissionMode != "plan" || standalone.Effort != "high" || len(standalone.Efforts) != 2 {
 		t.Fatalf("standalone mode/effort mismatch: %+v", standalone)
 	}
+	if len(standalone.Background) != 1 || standalone.Background[0].OutputFile != "" || len(standalone.BackgroundEnded()) != 1 || standalone.BackgroundEnded()[0].OutputFile != "" {
+		t.Fatalf("standalone background mismatch: %+v / %+v", standalone.Background, standalone.BackgroundEnded())
+	}
 
 	merged := onlyRow(t, all, ocSID)
 	if merged.PermissionMode != "acceptEdits" || merged.Effort != "medium" || len(merged.Efforts) != 3 || merged.Launcher != "opencode" {
 		t.Fatalf("merged herdr row missing mode/effort/launcher: %+v", merged)
+	}
+	if len(merged.Background) != 1 || merged.Background[0].ID != "sh_1" || merged.Background[0].OutputFile != "" || !merged.BackgroundWaiting || len(merged.BackgroundEnded()) != 1 || merged.BackgroundEnded()[0].OutputFile != "" {
+		t.Fatalf("merged herdr row background mismatch: %+v / %+v / waiting=%v", merged.Background, merged.BackgroundEnded(), merged.BackgroundWaiting)
+	}
+	// Clearing running background shells on the runtime clears them on the merged herdr row.
+	_ = rt.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{{
+		"session_id": ocSID, "status": "done", "cwd": "/w",
+		"background_ended": []map[string]any{{"id": "sh_1", "kind": "shell", "status": "failed", "started_at": started, "ended_at": endedAt}},
+	}}})
+	waitFor(t, "runtime background cleared", func() bool {
+		r, _, ok := rh.reg.rowOf(ocSID)
+		return ok && len(r.Background) == 0 && len(r.BackgroundEnded()) == 1 && r.BackgroundEnded()[0].ID == "sh_1"
+	})
+	if settled := onlyRow(t, listSessions(t, n), ocSID); len(settled.Background) != 0 || settled.BackgroundWaiting || len(settled.BackgroundEnded()) != 1 || settled.BackgroundEnded()[0].Status != proto.BackgroundTaskStatusFailed {
+		t.Fatalf("settled herdr row kept stale background: %+v / %+v", settled.Background, settled.BackgroundEnded())
 	}
 }

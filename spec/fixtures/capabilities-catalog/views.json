@@ -1,0 +1,140 @@
+{
+  "cases": [
+    {
+      "name": "catalog with a custom category and a switched-off built-in module",
+      "expected": {
+        "catalog": {
+          "categories": [
+            {"id": "channels", "label": "Channels & Messaging", "order": 0, "count": 0, "icon": "channels"},
+            {"id": "data", "label": "Services & Data", "order": 1, "count": 1, "icon": "archive"},
+            {"id": "apps", "label": "Apps & Workspaces", "order": 2, "count": 0, "icon": "byApp"},
+            {"id": "skills_tools", "label": "Skills & Tools", "order": 3, "count": 0, "icon": "skills"},
+            {"id": "voice_media", "label": "Voice & Media", "order": 4, "count": 0, "icon": "recording"},
+            {"id": "models_engines", "label": "Models & Engines", "order": 5, "count": 1, "icon": "model"},
+            {"id": "appearance", "label": "Themes & Appearance", "order": 6, "count": 0, "icon": "lightMode"},
+            {"id": "devices_infra", "label": "Devices & Infrastructure", "order": 7, "count": 0, "icon": "machine"},
+            {"id": "governance_ops", "label": "Governance & Ops", "order": 8, "count": 0, "icon": "diagnostics"},
+            {"id": "study-notes", "label": "Study notes", "order": 9, "count": 1}
+          ],
+          "items": [
+            {
+              "ref": {"manager": "m-example", "kind": "extension", "id": "example-notes"},
+              "name": "Example Notes",
+              "origin": "installed_extension",
+              "categories": ["study-notes", "data"],
+              "tier": "featured",
+              "availability": {"state": "available"},
+              "effective": {"usable": true, "state": "ready", "next_action": "none"},
+              "contributions": [{"point": "connectors", "count": 1}]
+            },
+            {
+              "ref": {"manager": "m-example", "kind": "builtin_module", "id": "execution-pools"},
+              "name": "Execution pools",
+              "origin": "builtin_module",
+              "categories": ["models_engines"],
+              "tier": "advanced",
+              "availability": {"state": "module_off"},
+              "effective": {"usable": false, "state": "disabled", "reason_code": "disabled", "reason": "This capability is turned off.", "next_action": "enable"},
+              "module_lifecycle": {
+                "module_id": "execution-pools",
+                "enabled": false,
+                "loaded": false,
+                "compiled": true,
+                "restart_required": false,
+                "hot_reload": false
+              }
+            }
+          ],
+          "total": 2
+        }
+      }
+    },
+    {
+      "name": "detail keeps the disabled built-in address",
+      "expected": {
+        "detail": {
+          "item": {
+            "ref": {"manager": "m-example", "kind": "builtin_module", "id": "execution-pools"},
+            "name": "Execution pools",
+            "origin": "builtin_module",
+            "categories": ["models_engines"],
+            "tier": "advanced",
+            "availability": {"state": "module_off"},
+            "module_lifecycle": {
+              "module_id": "execution-pools",
+              "enabled": false,
+              "loaded": false,
+              "compiled": true,
+              "restart_required": false,
+              "hot_reload": false,
+              "reason": "Execution pools are switched off."
+            }
+          },
+          "sections": []
+        }
+      }
+    },
+    {
+      "name": "detail describes declared contributions and the resources that own their settings",
+      "expected": {
+        "detail": {
+          "item": {
+            "ref": {"manager": "m-example", "kind": "extension", "id": "example-notes"},
+            "name": "Example Notes",
+            "description": "Bring study notes into Persona.",
+            "origin": "installed_extension",
+            "categories": ["study-notes", "data"],
+            "tier": "featured",
+            "availability": {"state": "needs_setup", "reason": "not_configured"},
+            "contributions": [{"point": "connectors", "count": 1, "names": ["Notes library"]}]
+          },
+          "sections": [
+            {
+              "kind": "connection",
+              "ref": {"manager": "m-example", "kind": "connector", "id": "notes-library"},
+              "availability": {"state": "available"},
+              "edit": "settings",
+              "credentials_edit": "read_only"
+            },
+            {
+              "kind": "routing",
+              "ref": {"manager": "m-example", "kind": "connector", "id": "notes-library"},
+              "availability": {"state": "needs_setup", "reason": "not_configured"},
+              "edit": "read_only"
+            },
+            {
+              "kind": "configuration",
+              "ref": {"manager": "m-example", "kind": "extension", "id": "example-notes"},
+              "availability": {"state": "needs_setup", "reason": "not_configured"},
+              "edit": "settings"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "an unresolved connector remains independently addressable",
+      "expected": {
+        "detail": {
+          "item": {
+            "ref": {"manager": "m-example", "kind": "connector", "id": "notes-library"},
+            "name": "Notes library",
+            "origin": "standalone_connector",
+            "categories": ["data"],
+            "tier": "featured",
+            "availability": {"state": "unavailable", "reason": "read_failed"},
+            "relationship_issue": "owner_unavailable"
+          },
+          "sections": [
+            {
+              "kind": "connection",
+              "ref": {"manager": "m-example", "kind": "connector", "id": "notes-library"},
+              "availability": {"state": "unavailable", "reason": "read_failed"},
+              "edit": "read_only"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -2,6 +2,7 @@ package noderunner
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,12 +13,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/cachewarm"
 	"github.com/nwverse/persona/server/internal/noderunner/runnerproto"
 	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/procinfo"
 )
 
 // Options is the host's private launch configuration. Construct it with NewOptions.
@@ -28,9 +30,25 @@ type Options struct {
 	environment                  []string
 	cwd                          string
 	commandLine                  string
+	runtime                      string
 	ready                        func(runnerproto.Metadata) error
-	cache                        *cachewarm.Proxy
+	cache                        cacheCapability // nil: the hosted runtime keeps no cache
 	cachePolicy                  *assistantwire.CacheKeepalive
+	inputGrace                   time.Duration // 0: inputLostGrace
+}
+
+// cacheCapability is a conversation's prompt-cache proxy, an optional capability of a hosted runtime: the host keeps
+// it alive between the CLI's turns and after the CLI is released. A runtime launched without one (anything but a
+// cached Claude conversation) leaves it nil, and the host is then a plain stdio host. cachewarm.Proxy implements it.
+type cacheCapability interface {
+	SetTripHandler(func())
+	Input()
+	Confirm(string)
+	Forget()
+	CloseListener()
+	Discarded() bool
+	Tripped() bool
+	Tick(context.Context, time.Time, *assistantwire.CacheKeepalive, bool)
 }
 
 func NewOptions(dataDir, conv, version string, command []string) Options {
@@ -46,22 +64,56 @@ type host struct {
 	child        *exec.Cmd
 	stdin        io.WriteCloser
 	inputMu      sync.Mutex
+	inSeq        atomic.Uint64 // the last numbered input written to the child (runnerproto.Request.Seq)
 	mu           sync.Mutex
 	control      net.Conn
 	idle         bool
 	detached     time.Time
 	stop         chan struct{}
 	stopOnce     sync.Once
-	cache        *cachewarm.Proxy
+	cache        cacheCapability
 	cachePolicy  *assistantwire.CacheKeepalive
 	cacheTripped chan struct{}
 	tripOnce     sync.Once
 	firstControl chan struct{}
 	attachOnce   sync.Once
 	childExited  bool
+	inputGrace   time.Duration
 }
 
+// inputLostGrace is how long an input the child could not take waits for the child's end before it is reported.
+const inputLostGrace = 5 * time.Second
+
 func (h *host) requestStop() { h.stopOnce.Do(func() { close(h.stop) }) }
+
+// childStartError is Run's failure to start the child itself, as opposed to its own set-up (the launch handshake
+// tells the two apart, runnerproto.LaunchFailureCode). Its text is the start's own.
+type childStartError struct{ err error }
+
+func (e *childStartError) Error() string { return e.err.Error() }
+func (e *childStartError) Unwrap() error { return e.err }
+
+// stopChild stops the child. The CLI a shell runs is not necessarily in the shell's group: with job control, an
+// interactive zsh or bash starts it in a group of its own. A stop that signalled the shell's group alone and left stdin
+// open let that CLI run on, holding the output pipes the runner reads to EOF before it waits for the child: the runner
+// never reaped the shell, never reported the end and never exited, and the node kept the conversation running.
+//
+// So term closes stdin first, and a CLI waiting for input ends on EOF, as it does when a node stops a direct child;
+// then it signals the shell's group (SIGTERM), as a node's stop does. Term does not reach the other groups: a CLI
+// killed by SIGTERM under an interactive shell left the shell running until the kill, seconds later. Kill, the
+// fallback a stop sends when term was not enough, signals every process group of the child's session first (SIGKILL,
+// osproc.StopSession), so a CLI that neither read EOF nor ended is reached, and closes stdin after: closed first, a
+// child that ends on EOF could exit cleanly before the signal and be reported as ended rather than killed. Call it only
+// before the child is reaped.
+func (h *host) stopChild(force bool) error {
+	if force {
+		err := osproc.StopSession(h.child.Process.Pid, true)
+		_ = h.stdin.Close()
+		return err
+	}
+	_ = h.stdin.Close()
+	return osproc.StopGroup(h.child.Process.Pid, false)
+}
 
 // Run owns the CLI pipes and its private rendezvous until graceful shutdown.
 // It never reads or writes conversation business state.
@@ -100,19 +152,26 @@ func Run(ctx context.Context, o Options) error {
 	if err = os.Chmod(socket, 0600); err != nil {
 		return err
 	}
+	// The socket name is this runner's now: exit evidence an earlier runner of the conversation left is stale.
+	endedPath := filepath.Join(root, o.conv+".ended")
+	_ = os.Remove(endedPath)
 	j, err := newJournal(filepath.Join(root, o.conv+".events"), MaxLogBytes)
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(j.dir)
-	h := &host{meta: runnerproto.Metadata{Conv: o.conv, PID: os.Getpid(), StartTime: id.Start, RunnerProtocol: runnerproto.Protocol, BinaryVersion: o.binaryVersion, Socket: socket}, journal: j, cache: o.cache, cachePolicy: o.cachePolicy, cacheTripped: make(chan struct{}), stop: make(chan struct{}), firstControl: make(chan struct{}), detached: time.Now()}
+	h := &host{meta: runnerproto.Metadata{Conv: o.conv, PID: os.Getpid(), StartTime: id.Start, RunnerProtocol: runnerproto.Protocol, BinaryVersion: o.binaryVersion, Socket: socket, Runtime: o.runtime}, journal: j, cache: o.cache, cachePolicy: o.cachePolicy, cacheTripped: make(chan struct{}), stop: make(chan struct{}), firstControl: make(chan struct{}), detached: time.Now(), inputGrace: cmp.Or(o.inputGrace, inputLostGrace)}
 	if h.cache != nil {
 		h.cache.SetTripHandler(func() {
 			h.tripOnce.Do(func() { close(h.cacheTripped) })
 		})
 	}
 	h.child = exec.Command(o.command[0], o.command[1:]...)
-	h.child.SysProcAttr = osproc.GroupAttr()
+	// The child starts as a node starts its own: on Unix a session and process group of its own (no controlling
+	// terminal to stop it; stopChild signals every group of the session, so it reaches all the child starts). A runner
+	// has no console (osproc.RunnerCommand), so on Windows the child gets a console without a window of its own: a plain
+	// new console would open a Windows Terminal window for every hosted child (#24417).
+	h.child.SysProcAttr = osproc.HostedChildAttr()
 	h.child.Env, h.child.Dir = o.environment, o.cwd
 	applyCommandLine(h.child, o.commandLine)
 	h.stdin, err = h.child.StdinPipe()
@@ -131,7 +190,7 @@ func Run(ctx context.Context, o Options) error {
 	}
 	defer stderr.Close()
 	if err = h.child.Start(); err != nil {
-		return err
+		return &childStartError{err: err}
 	}
 	h.meta.ChildPID = h.child.Process.Pid
 	h.meta.ChildStartTime = osproc.Identify(h.child.Process.Pid).Start
@@ -166,11 +225,12 @@ func Run(ctx context.Context, o Options) error {
 	go readPipe("stdout", stdout)
 	go readPipe("stderr", stderr)
 	exited := make(chan error, 1)
-	go func() { readers.Wait(); err := h.child.Wait(); j.finish(err); exited <- err }()
+	// The exit evidence is written before anything learns of the exit, and outlives this runner (recordEnded).
+	go func() { readers.Wait(); err := h.child.Wait(); j.finish(err); h.recordEnded(endedPath); exited <- err }()
 	defer func() {
 		// A retained cache can outlive its CLI by an hour. Never signal a reused pid.
 		if (osproc.ProcIdentity{Start: h.meta.ChildStartTime}).StillIs(h.child.Process.Pid) {
-			_ = osproc.StopGroup(h.child.Process.Pid, true)
+			_ = osproc.StopSession(h.child.Process.Pid, true)
 		}
 	}()
 	data, err := json.Marshal(h.meta)
@@ -188,13 +248,13 @@ func Run(ctx context.Context, o Options) error {
 		defer os.Remove(metaPath)
 	}
 	if err != nil {
-		_ = osproc.StopGroup(h.child.Process.Pid, true)
+		_ = osproc.StopSession(h.child.Process.Pid, true)
 		<-exited
 		return err
 	}
 	if o.ready != nil {
 		if err := o.ready(h.meta); err != nil {
-			_ = osproc.StopGroup(h.child.Process.Pid, true)
+			_ = osproc.StopSession(h.child.Process.Pid, true)
 			<-exited
 			return err
 		}
@@ -220,6 +280,7 @@ func Run(ctx context.Context, o Options) error {
 	var result error
 	running := true
 	childWait := exited
+	ctxDone := ctx.Done()
 	for running {
 		select {
 		case result = <-childWait:
@@ -249,7 +310,8 @@ func Run(ctx context.Context, o Options) error {
 					h.requestStop()
 				}
 			}
-		case <-ctx.Done():
+		case <-ctxDone:
+			ctxDone = nil
 			h.requestStop()
 		case <-tick.C:
 			if h.cache != nil {
@@ -268,16 +330,25 @@ func Run(ctx context.Context, o Options) error {
 			h.mu.Lock()
 			childExited := h.childExited
 			h.mu.Unlock()
-			if childExited || h.childComplete() {
+			if childExited {
 				running = false
 				continue
 			}
-			_ = h.stdin.Close()
-			_ = osproc.StopGroup(h.child.Process.Pid, false)
+			if h.childComplete() {
+				// j.finish already ran before exited <- err was consumed by childWait;
+				// drain exited without signaling a potentially reused child PID.
+				result = <-exited
+				if h.cache != nil {
+					h.cache.CloseListener()
+				}
+				running = false
+				continue
+			}
+			_ = h.stopChild(false)
 			select {
 			case result = <-exited:
 			case <-time.After(5 * time.Second):
-				_ = osproc.StopGroup(h.child.Process.Pid, true)
+				_ = h.stopChild(true)
 				result = <-exited
 			}
 			running = false
@@ -318,9 +389,11 @@ func (h *host) serve(c net.Conn) {
 		_ = send(runnerproto.Event{Type: runnerproto.EventError, Message: "runner identity or protocol mismatch"})
 		return
 	}
-	if _, _, _, err := h.journal.read(hello.LastSeq); err != nil {
-		_ = send(runnerproto.Event{Type: runnerproto.EventError, Message: err.Error()})
-		return
+	if !hello.NoReplay {
+		if _, _, _, err := h.journal.read(hello.LastSeq); err != nil {
+			_ = send(runnerproto.Event{Type: runnerproto.EventError, Message: err.Error()})
+			return
+		}
 	}
 	h.mu.Lock()
 	if h.control != nil {
@@ -337,7 +410,7 @@ func (h *host) serve(c net.Conn) {
 		h.mu.Unlock()
 	}()
 	_ = c.SetReadDeadline(time.Now().Add(90 * time.Second))
-	if send(runnerproto.Event{Type: runnerproto.EventReady}) != nil {
+	if send(runnerproto.Event{Type: runnerproto.EventReady, Seq: h.journal.last(), InSeq: h.inSeq.Load()}) != nil {
 		return
 	}
 	h.attachOnce.Do(func() { close(h.firstControl) })
@@ -392,12 +465,23 @@ func (h *host) serve(c net.Conn) {
 					}
 				}
 			case runnerproto.RequestInput:
-				h.mu.Lock()
-				h.idle = false
-				h.mu.Unlock()
+				// A numbered input at or below the last one written already reached the child: a controller replaying
+				// its queue after a handover or a rollback (sessionhost.Input). An unnumbered one is always written.
 				h.inputMu.Lock()
-				_, err = h.stdin.Write(r.Data)
+				if r.Seq == 0 || r.Seq > h.inSeq.Load() {
+					h.mu.Lock()
+					h.idle = false
+					h.mu.Unlock()
+					_, err = h.stdin.Write(r.Data)
+					if err == nil && r.Seq > 0 {
+						h.inSeq.Store(r.Seq)
+					}
+				}
 				h.inputMu.Unlock()
+				if err != nil {
+					go h.reportLostInput(err, send)
+					err = nil
+				}
 			case runnerproto.RequestHeartbeat:
 				err = send(runnerproto.Event{Type: runnerproto.EventHeartbeat})
 			case runnerproto.RequestIdle:
@@ -419,9 +503,9 @@ func (h *host) serve(c net.Conn) {
 				}
 				switch r.Signal {
 				case "term":
-					err = osproc.StopGroup(h.child.Process.Pid, false)
+					err = h.stopChild(false)
 				case "kill":
-					err = osproc.StopGroup(h.child.Process.Pid, true)
+					err = h.stopChild(true)
 				default:
 					err = errors.New("unsupported runner signal")
 				}
@@ -435,6 +519,26 @@ func (h *host) serve(c net.Conn) {
 			}
 		}
 	}()
+	if hello.NoReplay {
+		for {
+			ended, wake := h.journal.status()
+			if ended {
+				_ = send(runnerproto.Event{Type: runnerproto.EventExit, Message: h.journal.exitStatus(), ExitCode: h.child.ProcessState.ExitCode()})
+				if h.cache != nil {
+					select {
+					case <-done:
+					case <-h.stop:
+					}
+				}
+				return
+			}
+			select {
+			case <-done:
+				return
+			case <-wake:
+			}
+		}
+	}
 	cursor := hello.LastSeq
 	var trippedCh <-chan struct{}
 	if h.cache != nil {
@@ -453,12 +557,15 @@ func (h *host) serve(c net.Conn) {
 		}
 	}
 	for {
-		if !notifyTripped() {
-			return
-		}
 		events, wake, ended, err := h.journal.read(cursor)
 		if err != nil {
 			_ = send(runnerproto.Event{Type: runnerproto.EventError, Message: err.Error()})
+			return
+		}
+		// A trip goes out before output read after it: the proxy trips before it answers the CLI's failed request, so
+		// whatever the CLI wrote about that failure (its turn's error result) reaches the node after the trip, and the
+		// node's result reader recycles the conversation instead of keeping a CLI whose proxy no longer forwards.
+		if !notifyTripped() {
 			return
 		}
 		for _, e := range events {
@@ -514,7 +621,37 @@ func ReadMetadata(path string) (runnerproto.Metadata, error) {
 	if e == nil && (m.RunnerProtocol != runnerproto.Protocol || m.StartTime == "" || m.PID < 2) {
 		e = fmt.Errorf("invalid runner metadata")
 	}
+	if e == nil && m.ChildStartTime != "" {
+		// Normalize legacy pre-upgrade osproc start formats ("ticks:", "usec:", "ft:")
+		// at the read boundary into procinfo's canonical StartMark format. Malformed
+		// non-empty values stay non-empty so callers still reject them instead of
+		// degrading to an unmarked PID check. StartTime retains its stored wire form so
+		// Handshake still matches a live pre-upgrade runner across an upgrade.
+		if canonical, ok := procinfo.CanonicalStartMark(m.ChildStartTime); ok {
+			m.ChildStartTime = canonical
+		}
+	}
 	return m, e
+}
+
+// recordEnded writes the child's exit evidence (runnerproto.Ended) to path, readable by this account only. Run never
+// removes it: a node process that did not watch the child end counts the session finished by it, and the names'
+// owner removes it with the others (Settle, Prepared.Wait, Reclaim). A failure only loses the evidence: a session
+// without it is not counted finished, and a handover that needed it rolls back instead of losing track of it.
+func (h *host) recordEnded(path string) {
+	code := -1
+	if h.child.ProcessState != nil {
+		code = h.child.ProcessState.ExitCode()
+	}
+	data, err := json.Marshal(runnerproto.Ended{
+		Conv: h.meta.Conv, PID: h.meta.PID, StartTime: h.meta.StartTime,
+		ChildPID: h.meta.ChildPID, ChildStartTime: h.meta.ChildStartTime, Runtime: h.meta.Runtime,
+		ExitCode: code, OutSeq: h.journal.last(), InSeq: h.inSeq.Load(),
+	})
+	if err != nil {
+		return
+	}
+	_ = writePrivate(path, data)
 }
 
 func (h *host) retireEmptyCache() {
@@ -524,6 +661,18 @@ func (h *host) retireEmptyCache() {
 	if exited && h.cache != nil && h.cache.Discarded() {
 		h.requestStop()
 	}
+}
+
+// reportLostInput reports an input the child could not take (err), unless the child ends within the grace. A child
+// that exits closes its stdin first, so the input written right after fails; its exit event, sent after everything it
+// wrote, says more than this error. Sent at once, the error could overtake that output, and the node stops reading at
+// the first error: a CLI that exited at start lost the lines saying why (#25596). A child that closed its stdin and
+// lives on is still reported.
+func (h *host) reportLostInput(err error, send func(runnerproto.Event) error) {
+	if h.journal.waitEnded(h.inputGrace) {
+		return
+	}
+	_ = send(runnerproto.Event{Type: runnerproto.EventError, Message: err.Error()})
 }
 
 func (h *host) childComplete() bool {

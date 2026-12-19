@@ -79,7 +79,10 @@ func TestAssistantResumeLauncherKeepsTheConversationsAgent(t *testing.T) {
 		{"no launcher asked: its own as before", testThread, "", claudeKindLauncher, "", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, switched := n.assistantResumeLauncher(context.Background(), c.id, c.asked, sessionState{Launcher: c.own})
+			got, switched, err := n.assistantResumeLauncher(context.Background(), c.id, c.asked, sessionState{Launcher: c.own})
+			if err != nil {
+				t.Fatal(err)
+			}
 			if got != c.want || switched != c.switched {
 				t.Fatalf("assistantResumeLauncher = %q, %v; want %q, %v", got, switched, c.want, c.switched)
 			}

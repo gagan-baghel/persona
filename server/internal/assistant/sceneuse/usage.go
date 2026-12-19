@@ -1,0 +1,148 @@
+package sceneuse
+
+import (
+	"slices"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+)
+
+// Using information by its categories and the scene it goes to (#13246, docs/assistant/health.md "Using information
+// by scene"). Collecting is not limited; what a piece of information may do is decided where it is used, by one
+// function, usage, from what the information is (its categories, whether they are all known, the track it came from)
+// and where it goes (one of seven scenes). It never reads a track's name or kind: a track takes part only through
+// its default categories, which every piece of information from it carries.
+
+// Scene is where a piece of information is used.
+type Scene int
+
+const (
+	// sceneSourceTrack: inside the track it came from (its conversations, its scheduled tasks, its channel with only
+	// the user and the bot).
+	SceneSourceTrack Scene = iota + 1
+	// sceneElsewhere: in the main chat or another track.
+	SceneElsewhere
+	// sceneHandOff: handed to an agent or another computer (a dispatch's first message, agent_send, agent_start, a
+	// task plan).
+	SceneHandOff
+	// sceneLockScreen: on the lock screen and in pushes (APNs, Persona Link, the phone's local notifications, briefing
+	// cards).
+	SceneLockScreen
+	// sceneOthers: sent to other people (Lark, WeChat, mail, a comment, a connector's write, a channel's all-cards).
+	SceneOthers
+	// sceneExtension: read by a third-party extension (session lists, transcripts, cards, to-dos, the feed, memory, the
+	// knowledge base).
+	SceneExtension
+	// sceneKBWrite: written to the shared knowledge base.
+	SceneKBWrite
+)
+
+var scenes = []Scene{SceneSourceTrack, SceneElsewhere, SceneHandOff, SceneLockScreen, SceneOthers, SceneExtension, SceneKBWrite}
+
+// Scenes is the seven scenes, in their order: a copy, which the caller may change.
+func Scenes() []Scene { return slices.Clone(scenes) }
+
+// UsageRule is what a piece of information may do in a scene.
+type UsageRule int
+
+const (
+	// usageAllow: used as it is.
+	UsageAllow UsageRule = iota + 1
+	// usageRelevant: used where it is relevant (recall, prefetch by the task's or the question's words).
+	UsageRelevant
+	// usageMinimal: used only when the conversation, the question or the task carries its categories, and only what
+	// is needed; never in a standing context.
+	UsageMinimal
+	// usageRedact: only that there is news, without its words, title, conversation, track or task.
+	UsageRedact
+	// usageConfirm: confirmed on the phone each time, with no "always allow".
+	UsageConfirm
+	// usageDeny: not used.
+	UsageDeny
+)
+
+// InfoUse is what usage knows of a piece of information.
+type InfoUse struct {
+	// Categories are the information categories it carries (normalCategories); none is general.
+	Categories []string
+	// Known: its categories were all told. Information not tagged yet, or whose tagging failed or timed out, is not
+	// known: it is used as usual in its own track and taken for sensitive everywhere else.
+	Known bool
+	// SourceTrack is the track it came from ("" the main track).
+	SourceTrack string
+	// Rules are its source track's usage rules (TrackKindConfig.Usage, #13472): each makes one scene stricter for
+	// information of one category ("*" all of it), never looser (tightensUsage checked them when they were saved).
+	Rules []assistantwire.TrackUsageRule
+}
+
+// Sensitive: info carries a category other than general, or its categories are not known.
+func (info InfoUse) Sensitive() bool { return !info.Known || len(info.Categories) > 0 }
+
+// Usage is what info may do in scene sc (docs/assistant/health.md "Using information by scene"); grant is the reading
+// extension's, for sceneExtension only. General information is used as usual everywhere, by relevance outside its
+// track; sensitive information (or information whose categories are not known) is used freely in its own track only:
+// elsewhere only when on topic, handed out or sent to others only once the phone confirmed it, on the lock screen
+// only as news, read by an extension only with a grant for each of its categories, and never written to the shared
+// knowledge base. What the source track's kind and the track itself tighten (info.Rules) comes on top; it can only
+// make a rule stricter.
+func (t Tables) Usage(info InfoUse, sc Scene, grant Grant) UsageRule {
+	return t.tightened(info, sc, BaseUsage(info, sc, grant))
+}
+
+// tightened is rule, made stricter by every one of info's track rules for scene sc that covers it: a rule for "*"
+// covers all of its information, one for a category covers it when it carries that category or its categories are
+// not known (it may carry any). A rule never loosens: the stricter of the two wins.
+func (t Tables) tightened(info InfoUse, sc Scene, rule UsageRule) UsageRule {
+	for _, r := range info.Rules {
+		rsc, ok := t.scenes[r.Scene]
+		if !ok || rsc != sc {
+			continue
+		}
+		if r.Category != t.all && info.Known && !slices.Contains(info.Categories, r.Category) {
+			continue
+		}
+		if more, ok := t.rules[r.Rule]; ok && more > rule {
+			rule = more
+		}
+	}
+	return rule
+}
+
+// BaseUsage is usage before the track's rules: the assistant's own rule for info in scene sc.
+func BaseUsage(info InfoUse, sc Scene, grant Grant) UsageRule {
+	sensitive := info.Sensitive()
+	switch sc {
+	case SceneSourceTrack:
+		return UsageAllow
+	case SceneElsewhere:
+		if sensitive {
+			return UsageMinimal
+		}
+		return UsageRelevant
+	case SceneHandOff:
+		if sensitive {
+			return UsageConfirm
+		}
+		return UsageRelevant
+	case SceneLockScreen:
+		if sensitive {
+			return UsageRedact
+		}
+		return UsageAllow
+	case SceneOthers:
+		if sensitive {
+			return UsageConfirm
+		}
+		return UsageAllow
+	case SceneExtension:
+		if sensitive && (grant == nil || !grant.Covers(info)) {
+			return UsageDeny
+		}
+		return UsageAllow
+	case SceneKBWrite:
+		if sensitive {
+			return UsageDeny
+		}
+		return UsageAllow
+	}
+	return UsageDeny // a scene this manager does not know: the strict side
+}

@@ -8,5 +8,5 @@
   "too_large": "文件体积过大，上限为 2 GB",
   "not_found": "文件已不存在，可能已被移动或删除",
   "unreachable": "无法连接该电脑，它可能已离线",
-  "hub_outdated": "hub 版本过旧，暂不支持修改文件。请更新 hub 后重试。"
+  "hub_outdated": "Persona 服务器版本过旧，暂不支持修改文件。请更新 Persona 服务器后重试。"
 }

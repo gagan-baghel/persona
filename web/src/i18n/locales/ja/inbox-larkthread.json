@@ -102,5 +102,8 @@
   "check_missing": "最新のメッセージに見つかりません。送信されていない可能性があります",
   "thread_placeholder": "スレッドに返信…",
   "unavailable_title": "このチャットは利用できません",
-  "unavailable_detail": "グループが解散したか、Larkアプリがアクセスできなくなった可能性があります。"
+  "unavailable_detail": "グループが解散したか、Larkアプリがアクセスできなくなった可能性があります。",
+  "summary_default_title": "Lark チャット",
+  "summary_where": "、Lark アカウント {account}：lark_messages に account={account} を指定",
+  "summary_prompt": "Lark チャット「{title}」（Lark ゲートウェイ feedId {feed}{where}）の最近のメッセージを読み、要点をまとめて返信や対応が必要な項目を挙げ、返信案を提案してください。"
 }

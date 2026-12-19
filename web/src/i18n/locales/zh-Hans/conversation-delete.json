@@ -1,7 +1,7 @@
 {
   "delete_confirm": "删除对话",
   "delete_title": "删除「{title}」？",
-  "delete_body": "此操作将从 Persona 中永久移除该对话及其消息，且无法撤销。关联任务、Agent、已保存的知识以及电脑上的本地记录文件仍会保留。",
+  "delete_body": "将永久删除该对话及消息，无法撤销。关联任务、Agent、已保存知识和本地记录文件不受影响。",
   "dashboards_loading": "正在统计仪表盘数量…",
   "dashboards_unavailable": "暂时无法读取仪表盘数量。此对话中已保存的仪表盘会移入「最近移除」，草稿无法恢复。",
   "dashboards_removed": "将移除 {count} 个仪表盘（含草稿）。已保存的仪表盘会移入「最近移除」。",

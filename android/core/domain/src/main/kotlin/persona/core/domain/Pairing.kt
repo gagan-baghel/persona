@@ -13,6 +13,8 @@ data class Pairing(
     val fp: String? = null,
     val tls: Int? = null,
     val alt: List<String> = emptyList(),
+    val via: List<String> = emptyList(),
+    val viaFp: List<String> = emptyList(),
 ) {
     companion object {
         /** The canonical URL scheme for pairing and app navigation. */
@@ -43,6 +45,8 @@ data class Pairing(
                 fp = first("fp"),
                 tls = first("tls")?.toIntOrNull(),
                 alt = query.filter { it.first == "alt" }.map { it.second },
+                via = query.filter { it.first == "via" }.map { it.second },
+                viaFp = query.filter { it.first == "via_fp" }.map { it.second },
             )
         }
 

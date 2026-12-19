@@ -48,7 +48,7 @@ func (n *Node) herdrClassicStartHost(ctx context.Context) (*herdrHost, bool) {
 		return nil, false
 	}
 	h, ok := launch.(*herdrHost)
-	if !ok || h.c == nil {
+	if !ok || h.Client() == nil {
 		return nil, false
 	}
 	return h, true
@@ -72,14 +72,23 @@ func (n *Node) recoverHerdrStartPane(ctx context.Context, h *herdrHost) error {
 
 	// 2. One rate-limited, serialized recycle of the classic server.
 	n.hstart.mu.Lock()
+	if flight := n.hstart.recycle; flight != nil {
+		n.hstart.mu.Unlock()
+		n.logf("herdr pane recovery: a recycle is already in flight; waiting for it before retrying the start")
+		select {
+		case <-flight.done:
+			return flight.err
+		case <-rcctx.Done():
+			return rcctx.Err()
+		}
+	}
 	if !n.hstart.lastRecycle.IsZero() && time.Since(n.hstart.lastRecycle) < herdrRecycleCooldown {
 		n.hstart.mu.Unlock()
 		n.logf("herdr pane recovery: a recycle happened within %s; waiting for the server and retrying the start", herdrRecycleCooldown)
-		// A concurrent recovery may still be stopping/restarting the server; wait for its socket to answer so the
-		// retry does not land in the middle of the recycle. The fake/test server and a healthy restart answer at once.
+		// A recent recovery already recycled the server; wait briefly for its socket to answer before retrying.
 		deadline := time.Now().Add(15 * time.Second)
 		for time.Now().Before(deadline) {
-			if herdrAlive(rcctx, h.c.Socket) {
+			if herdrAlive(rcctx, h.Client().Socket) {
 				return nil
 			}
 			select {
@@ -90,22 +99,40 @@ func (n *Node) recoverHerdrStartPane(ctx context.Context, h *herdrHost) error {
 		}
 		return errors.New("herdr pane recovery: recycled server did not answer within 15s")
 	}
-	n.hstart.lastRecycle = time.Now().UTC()
+	flight := &herdrRecycleFlight{done: make(chan struct{})}
+	n.hstart.recycle = flight
 	n.hstart.mu.Unlock()
 
-	if err := h.c.ServerStop(rcctx); err != nil {
-		return fmt.Errorf("stop the degraded herdr server: %w", err)
+	recycleErr := errors.New("herdr pane recovery aborted")
+	defer func() {
+		flight.err = recycleErr
+		n.hstart.mu.Lock()
+		if recycleErr == nil {
+			n.hstart.lastRecycle = time.Now().UTC()
+		}
+		if n.hstart.recycle == flight {
+			n.hstart.recycle = nil
+		}
+		n.hstart.mu.Unlock()
+		close(flight.done)
+	}()
+
+	if err := h.Client().ServerStop(rcctx); err != nil {
+		recycleErr = fmt.Errorf("stop the degraded herdr server: %w", err)
+		return recycleErr
 	}
-	n.logf("herdr pane recovery: stopped the degraded server on %s for #19711; restarting it", h.c.Socket)
+	n.logf("herdr pane recovery: stopped the degraded server on %s for #19711; restarting it", h.Client().Socket)
 	if err := n.startHerdr(rcctx, h, "pane_not_found start recovery (#19711)"); err != nil {
-		return fmt.Errorf("restart herdr after pane_not_found: %w", err)
+		recycleErr = fmt.Errorf("restart herdr after pane_not_found: %w", err)
+		return recycleErr
 	}
 	// Resync again against the restarted server: herdr restores its panes on restart, and the node's cached layout
 	// must reflect that before the retry opens its fresh tab. Best effort — the retry addresses the new pane directly.
 	if err := n.refreshHostForPaneStrict(rcctx, h, ""); err != nil {
 		n.logf("herdr pane recovery: post-restart inventory refresh failed: %v", err)
 	}
-	n.logf("herdr pane recovery: herdr server is back on %s; the start will be retried", h.c.Socket)
+	n.logf("herdr pane recovery: herdr server is back on %s; the start will be retried", h.Client().Socket)
+	recycleErr = nil
 	return nil
 }
 

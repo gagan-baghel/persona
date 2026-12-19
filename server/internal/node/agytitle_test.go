@@ -229,3 +229,62 @@ func TestAgyPaneDropsStartScriptTitleAndUsesFirstPrompt(t *testing.T) {
 		t.Fatalf("orphan agy pane kept start script title %q", row.Title)
 	}
 }
+
+func TestAgyNativeTitlesMultiAccountRoot(t *testing.T) {
+	n, f, home := herdrNode(t)
+	defaultRoot := t.TempDir()
+	extraRoot := t.TempDir()
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", defaultRoot)
+	n.agyRoots.mu.Lock()
+	n.agyRoots.extra = []string{extraRoot}
+	n.agyRoots.mu.Unlock()
+
+	at := time.Now().Add(-time.Hour)
+	agyTestFile(t, defaultRoot, agyTestID, `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"Default prompt"}`+"\n")
+	agyTestMetadata(t, defaultRoot, map[string]string{agyTestID: "Account One Title"}, at)
+	agyTestFile(t, extraRoot, agyOtherTestID, `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"Extra account raw prompt"}`+"\n")
+	agyTestMetadata(t, extraRoot, map[string]string{agyOtherTestID: "Account Two Title"}, at)
+
+	if got := n.agyNativeTitle(agyTestID); got != "Account One Title" {
+		t.Fatalf("default root title = %q, want Account One Title", got)
+	}
+	if got := n.agyNativeTitle(agyOtherTestID); got != "Account Two Title" {
+		t.Fatalf("extra root title = %q, want Account Two Title", got)
+	}
+
+	// Alternating lookups across two roots must hit per-path caches without thrashing (same size + mtime rewrite).
+	agyTestMetadata(t, defaultRoot, map[string]string{agyTestID: "Rewritten One YYY"}, at)
+	agyTestMetadata(t, extraRoot, map[string]string{agyOtherTestID: "Rewritten Two ZZZ"}, at)
+	if got := n.agyNativeTitle(agyTestID); got != "Account One Title" {
+		t.Fatalf("default root cache thrashed: %q", got)
+	}
+	if got := n.agyNativeTitle(agyOtherTestID); got != "Account Two Title" {
+		t.Fatalf("extra root cache thrashed: %q", got)
+	}
+
+	// End-to-end pane list check for an extra-account pane row.
+	f.reply("session.snapshot", snapshot(nil, nil, []any{agyTestAgent(agyTestPane, home, agyOtherTestID)}, nil))
+	agyTestTitle(t, n, "Account Two Title", proto.TitleSourceUnknown)
+}
+
+func TestAgyNativeTitleMemoizedPerListPass(t *testing.T) {
+	n, _, _ := herdrNode(t)
+	root := t.TempDir()
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", root)
+	now := time.Now()
+	agyTestMetadata(t, root, map[string]string{agyTestID: "First Pass Title", agyOtherTestID: "Second Title"}, now)
+
+	pass := newCodexListPass()
+	if got := n.agyNativeTitleIn(agyTestID, pass); got != "First Pass Title" {
+		t.Fatalf("first lookup = %q", got)
+	}
+	// Overwriting the recent metadata file mid-pass reuses the pass-pinned book without reparsing per pane.
+	agyTestMetadata(t, root, map[string]string{agyTestID: "Mutated Title", agyOtherTestID: "Mutated Second"}, now)
+	if got := n.agyNativeTitleIn(agyOtherTestID, pass); got != "Second Title" {
+		t.Fatalf("same-pass lookup = %q, want pinned Second Title", got)
+	}
+	// A fresh pass observes the updated file.
+	if got := n.agyNativeTitleIn(agyOtherTestID, newCodexListPass()); got != "Mutated Second" {
+		t.Fatalf("fresh-pass lookup = %q, want Mutated Second", got)
+	}
+}

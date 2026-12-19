@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
@@ -11,7 +12,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.zip.CRC32
-import java.util.zip.Deflater
+import java.util.zip.DeflaterOutputStream
 
 /** APNG frames are composed whole, by each frame's offset, dispose op and blend op (what Pillow writes is partial frames). */
 @RunWith(AndroidJUnit4::class)
@@ -48,6 +49,32 @@ class ApngTest {
         assertNull(decodeApng("not a png".encodeToByteArray(), null))
     }
 
+    @Test fun rejectsFramesOutsideTheCanvasAndShortControlChunks() {
+        val outside = Frame(1, 1, 2, 0, 1, 10, DISPOSE_NONE, BLEND_SOURCE, red)
+        assertNull(decodeApng(apng(2, 2, null, outside), null))
+        assertNull(decodeApng(png(2, 2, listOf(chunk("fcTL", ByteArray(4)))), null))
+    }
+
+    @Test fun countsFullCanvasCopiesForPartialFrames() {
+        val dot = Frame(1, 1, 0, 0, 1, 10, DISPOSE_NONE, BLEND_SOURCE, red)
+        assertNull(decodeApng(apng(512, 512, null, *Array(20) { dot }), null))
+    }
+
+    @Test fun seventeen512pxFramesAreCompositedAtDisplaySize() {
+        val base = Frame(512, 512, 0, 0, 1, 10, DISPOSE_NONE, BLEND_SOURCE, red)
+        val corner = Frame(256, 256, 256, 256, 1, 4, DISPOSE_PREVIOUS, BLEND_SOURCE, clear)
+        val overlay = Frame(128, 128, 0, 0, 1, 5, DISPOSE_NONE, BLEND_OVER, clear)
+        val png = apng(512, 512, null, base, *Array(16) { if (it % 2 == 0) corner else overlay })
+        val frames = requireNotNull(decodeApng(png, null, maxSide = 40))
+        assertEquals(17, frames.bitmaps.size)
+        assertTrue(frames.bitmaps.all { it.width == 40 && it.height == 40 })
+        assertTrue(frames.bitmaps.sumOf { it.allocationByteCount } <= MAX_FRAME_BYTES)
+        assertEquals(clear, frames.bitmaps[1].getPixel(20, 20))
+        assertEquals(red, frames.bitmaps[1].getPixel(19, 19))
+        assertEquals(red, frames.bitmaps[2].getPixel(39, 39))
+        assertEquals(200, frames.delaysMs.last())
+    }
+
     private class Frame(val w: Int, val h: Int, val x: Int, val y: Int, val num: Int, val den: Int, val dispose: Int, val blend: Int, val color: Int)
 
     private fun apng(width: Int, height: Int, fps: Double?, vararg frames: Frame): ByteArray {
@@ -78,9 +105,9 @@ class ApngTest {
             raw.write(0)
             repeat(w) { raw.write(argb shr 16 and 0xFF); raw.write(argb shr 8 and 0xFF); raw.write(argb and 0xFF); raw.write(argb ushr 24) }
         }
-        val deflater = Deflater().apply { setInput(raw.toByteArray()); finish() }
-        val buf = ByteArray(1024)
-        return buf.copyOf(deflater.deflate(buf))
+        return ByteArrayOutputStream().also { output ->
+            DeflaterOutputStream(output).use { raw.writeTo(it) }
+        }.toByteArray()
     }
 
     private fun chunk(type: String, data: ByteArray): ByteArray {
@@ -92,6 +119,7 @@ class ApngTest {
     private companion object {
         const val DISPOSE_NONE = 0
         const val DISPOSE_BACKGROUND = 1
+        const val DISPOSE_PREVIOUS = 2
         const val BLEND_SOURCE = 0
         const val BLEND_OVER = 1
     }

@@ -87,22 +87,9 @@ func loadExternalAdapterRegistry() (*externalAdapterRegistry, error) {
 	if !externalAdapterPlatformSupported() {
 		return nil, externalAdapterFailure("adapter_platform_unsupported")
 	}
-	f, canonical, err := externalAdapterOpenConfig(name)
+	data, canonical, err := readExternalAdapterConfig(name)
 	if err != nil {
 		return nil, err
-	}
-	defer f.Close()
-	before, err := f.Stat()
-	if err != nil || before.Size() > externalAdapterConfigLimit {
-		return nil, externalAdapterFailure("adapter_config_conflict")
-	}
-	data, err := io.ReadAll(io.LimitReader(f, externalAdapterConfigLimit+1))
-	if err != nil || len(data) > externalAdapterConfigLimit {
-		return nil, externalAdapterFailure("adapter_config_conflict")
-	}
-	after, err := f.Stat()
-	if err != nil || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
-		return nil, externalAdapterFailure("adapter_config_conflict")
 	}
 	var config externalAdapterConfig
 	if err := externalAdapterDecode(data, &config); err != nil || config.Version != 1 ||
@@ -117,6 +104,28 @@ func loadExternalAdapterRegistry() (*externalAdapterRegistry, error) {
 		config: config, dir: filepath.Dir(canonical), ctx: ctx, cancel: cancel,
 		byName: make(map[string]int), now: time.Now, timeout: externalAdapterTimeout, ttl: externalAdapterTTL,
 	}, nil
+}
+
+// readExternalAdapterConfig reads a trusted file through its opened descriptor and rejects changes during the read.
+func readExternalAdapterConfig(name string) ([]byte, string, error) {
+	f, canonical, err := externalAdapterOpenConfig(name)
+	if err != nil {
+		return nil, "", err
+	}
+	defer f.Close()
+	before, err := f.Stat()
+	if err != nil || before.Size() > externalAdapterConfigLimit {
+		return nil, "", externalAdapterFailure("adapter_config_conflict")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, externalAdapterConfigLimit+1))
+	if err != nil || len(data) > externalAdapterConfigLimit {
+		return nil, "", externalAdapterFailure("adapter_config_conflict")
+	}
+	after, err := f.Stat()
+	if err != nil || before.Size() != after.Size() || before.Mode() != after.Mode() || !before.ModTime().Equal(after.ModTime()) {
+		return nil, "", externalAdapterFailure("adapter_config_conflict")
+	}
+	return data, canonical, nil
 }
 
 // SetOnChange installs a nonblocking directory notification. It is called without mu held,

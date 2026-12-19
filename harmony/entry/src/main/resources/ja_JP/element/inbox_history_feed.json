@@ -1,0 +1,21 @@
+{
+  "string": [
+    { "name": "inbox_tab_views", "value": "受信トレイまたは履歴" },
+    { "name": "inbox_tab_inbox", "value": "受信トレイ" },
+    { "name": "inbox_tab_history", "value": "履歴" },
+    { "name": "inbox_history_subtitle", "value": "Persona からの通知を新しい順に表示します。" },
+    { "name": "inbox_history_palette_title", "value": "受信トレイ › 履歴" },
+    { "name": "inbox_history_link_label", "value": "通知履歴" },
+    { "name": "inbox_history_refresh", "value": "履歴を更新" },
+    { "name": "inbox_forward_forwarded", "value": "Agent に転送済み" },
+    { "name": "inbox_forward_queued", "value": "Agent にキュー投入済み" },
+    { "name": "inbox_forward_resumed", "value": "Agent を再開して転送" },
+    { "name": "inbox_forward_fallback", "value": "監督チャットに転送" },
+    { "name": "inbox_forward_failed", "value": "自動転送に失敗" },
+    { "name": "inbox_forward_reason_parked", "value": "タスクは保留中です" },
+    { "name": "inbox_forward_reason_unlinked", "value": "このタスクにエージェントが紐づいていません" },
+    { "name": "inbox_forward_reason_unavailable", "value": "利用できるエージェントがいません" },
+    { "name": "inbox_forward_reason_stopped", "value": "紐づいているエージェントが停止しています" },
+    { "name": "inbox_forward_reason_offline", "value": "エージェントのコンピューターがオフラインです" }
+  ]
+}

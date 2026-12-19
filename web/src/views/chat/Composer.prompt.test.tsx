@@ -2,14 +2,14 @@
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, expect, it, vi } from "vitest";
-import { Composer } from "./Composer";
-import type { MentionRow, PanelPick } from "./ComposerPanel";
+import { Composer } from "../shell/chat/Composer";
+import type { MentionRow, PanelPick } from "../shell/chat/ComposerPanel";
 import { getContexts, type ContextRef } from "../../lib/links";
 import { readInlineDraft, writeInlineDraft } from "../../lib/inline-mentions";
 import { loadPages } from "../../lib/lazy-page";
 import { t } from "../../i18n";
 
-vi.mock("./ComposerPanel", () => ({
+vi.mock("../shell/chat/ComposerPanel", () => ({
   ComposerPanel: ({ onPick }: { onPick: (pick: PanelPick) => void }) => (
     <button onClick={() => onPick({
       kind: "row",

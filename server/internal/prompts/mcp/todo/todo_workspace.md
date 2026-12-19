@@ -1,4 +1,4 @@
-Manage an explicitly requested backend workspace for one to-do. Legacy Engine creation and folder reuse stay available. inspect reads saved and live state. First prepare needs operation_id, machine_id, layout and selected_repo_ids from todo_repositories_get; all selected repos must be ready. Inspect unknown outcomes before retrying the same operation. To correct a branch/path, cancel, edit associations or naming, then prepare the same to-do with a new operation_id. Unchanged successful repos and local work survive; conflicting resources need explicit cleanup. Cleanup removes worktrees and retains branches by default. Use force (discards unsaved work) or delete_branch only for that explicitly requested effect. Prepare after cleanup with a new operation_id. No action starts an Agent or changes the to-do stage.{{template "shared/mcp_language" .}}
+Manage a to-do's backend workspace on explicit request. Legacy Engine creation and folder reuse still work. inspect reads saved and live state. First prepare needs operation_id, machine_id, layout and selected_repo_ids for ready repos from todo_repositories_get. Inspect unknown outcomes. Reuse the ID on retry. cancel and cleanup require the current operation_id from inspect or the prior prepare. To fix a branch/path, cancel and edit associations or naming. Unchanged successful repos and local work survive. Explicitly clean up conflicts. Cleanup removes worktrees and keeps branches by default. Use force (loses unsaved work) or delete_branch only by explicit request. After cancel or cleanup, prepare with a new operation_id. No action starts Agents or changes stages.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -7,7 +7,7 @@ Manage an explicitly requested backend workspace for one to-do. Legacy Engine cr
   "properties": {
     "id": {"type": "string"},
     "action": {"type": "string", "enum": ["inspect", "prepare", "cancel", "cleanup"]},
-    "operation_id": {"type": "string"},
+    "operation_id": {"type": "string", "description": "Optional only for inspect."},
     "machine_id": {"type": "string"},
     "layout": {"type": "string", "enum": ["root", "container"]},
     "selected_repo_ids": {"type": "array", "items": {"type": "string"}},

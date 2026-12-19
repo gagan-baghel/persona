@@ -85,6 +85,45 @@ func trLive(t *testing.T, s voicetest.Script) (*Plugin, *httptest.Server, *locke
 	return pl, srv, logs, live
 }
 
+// trTallies hands over the tally of each job that starts from now on in t, once the job is over, in the order the
+// jobs end (trOverHook).
+func trTallies(t *testing.T) <-chan trTally {
+	t.Helper()
+	ch := make(chan trTally, 16)
+	setVar(t, &trOverHook, func(c trTally) { ch <- c })
+	return ch
+}
+
+// tallyOf is the next tally to come on ch.
+func tallyOf(t *testing.T, ch <-chan trTally) trTally {
+	t.Helper()
+	select {
+	case c := <-ch:
+		return c
+	case <-time.After(10 * time.Second):
+		t.Fatal("no job's tally came")
+	}
+	return trTally{}
+}
+
+// trDropped is how often a verbatim session was not trusted in a live window, and trCaptionsSent how many live
+// windows sent the captions' text, no session's being trusted.
+func trDropped(c trTally) (n int) {
+	for _, w := range c.live {
+		n += w.dropped
+	}
+	return n
+}
+
+func trCaptionsSent(c trTally) (n int) {
+	for _, w := range c.live {
+		if w.captionsSent {
+			n++
+		}
+	}
+	return n
+}
+
 // bareTrPlugin serves a plugin of cfg as it is (one without upstreams is not valid to Config.validate).
 func bareTrPlugin(t *testing.T, cfg Config) *httptest.Server {
 	t.Helper()
@@ -257,6 +296,7 @@ func noMeetingText(t *testing.T, logs string, words ...string) {
 func TestTranscriptionLiveSentences(t *testing.T) {
 	trFast(t)
 	_, srv, logs, live := trLive(t, voicetest.Script{Sentences: trScript, CaptionNoise: 0.1})
+	tallies := trTallies(t)
 	tc := startTr(t, srv, liveStart("Alice", "export cap"))
 	ready := tc.next(extwire.TFReady)
 	if strings.Join(ready.Features, ",") != "live,interim" {
@@ -314,8 +354,8 @@ func TestTranscriptionLiveSentences(t *testing.T) {
 		t.Errorf("%d caption sessions", captions)
 	}
 	noMeetingText(t, logs.String(), append(scriptTexts(trScript), "export cap", "Alice", "MB")...)
-	if !strings.Contains(logs.String(), ": window 0 [0.0-6.1 s, 4.2 s of speech]: captions") || strings.Contains(logs.String(), "(dropped)") {
-		t.Errorf("log:\n%s", logs)
+	if tally := tallyOf(t, tallies); len(tally.live) == 0 || tally.live[0].captions < 0 || trDropped(tally) != 0 {
+		t.Errorf("windows %+v, log:\n%s", tally.live, logs)
 	}
 }
 
@@ -335,6 +375,7 @@ func TestTranscriptionCaptionsAsMeasured(t *testing.T) {
 			// interim caption carries only the tail, which is no sentence's beginning. Production waits 1.5 s.
 			setVar(t, &trSettleWall, time.Second)
 			_, srv, logs, _ := trLive(t, voicetest.Script{Sentences: trScript, CaptionItems: items})
+			tallies := trTallies(t)
 			tc := startTr(t, srv, liveStart())
 			tc.next(extwire.TFReady)
 			tc.stream(voicetest.PCM(voicetest.Script{Sentences: trScript}, trScriptLength), 20)
@@ -347,14 +388,13 @@ func TestTranscriptionCaptionsAsMeasured(t *testing.T) {
 			}()
 			sameTexts(t, frames, trScript)
 			windows := 0
-			for _, line := range strings.Split(logs.String(), "\n") {
-				if !strings.Contains(line, ": window ") || strings.Contains(line, " 0.0 s of speech") {
+			for i, w := range tallyOf(t, tallies).live {
+				if w.speech < 0.05 { // no speech to speak of
 					continue
 				}
 				windows++
-				if strings.Contains(line, "captions 0 characters") || strings.Contains(line, "no captions") ||
-					strings.Contains(line, "(dropped)") || strings.Contains(line, "the captions' text") {
-					t.Errorf("window without its captions: %s", line)
+				if w.captions <= 0 || w.dropped > 0 || w.captionsSent {
+					t.Errorf("window %d without its captions: %+v", i, w)
 				}
 			}
 			if windows < 3 {
@@ -395,6 +435,7 @@ func TestTranscriptionCaptionRevisions(t *testing.T) {
 			trFast(t)
 			_, srv, logs, _ := trLive(t, voicetest.Script{Sentences: trScript, CaptionItems: items, CaptionRevise: true,
 				Rogue: map[int]int{1: 0, 2: 0}})
+			tallies := trTallies(t)
 			tc := startTr(t, srv, liveStart())
 			tc.next(extwire.TFReady)
 			tc.stream(voicetest.PCM(voicetest.Script{Sentences: trScript}, trScriptLength), 20)
@@ -406,7 +447,7 @@ func TestTranscriptionCaptionRevisions(t *testing.T) {
 				}
 			}()
 			sameTexts(t, frames, trScript)
-			if !strings.Contains(logs.String(), "sent the captions' text") {
+			if trCaptionsSent(tallyOf(t, tallies)) == 0 {
 				t.Error("no window sent the captions' text: the test checks nothing")
 			}
 		})
@@ -418,6 +459,7 @@ func TestTranscriptionCaptionRevisions(t *testing.T) {
 func TestTranscriptionRogueSessionIsReplaced(t *testing.T) {
 	trFast(t)
 	_, srv, logs, live := trLive(t, voicetest.Script{Sentences: trScript, CaptionNoise: 0.1, Rogue: map[int]int{1: 0}})
+	tallies := trTallies(t)
 	tc := startTr(t, srv, liveStart())
 	tc.next(extwire.TFReady)
 	tc.stream(voicetest.PCM(voicetest.Script{Sentences: trScript}, trScriptLength), 20)
@@ -431,8 +473,8 @@ func TestTranscriptionRogueSessionIsReplaced(t *testing.T) {
 	for _, f := range trOfType(frames, extwire.TFWarning) {
 		warned = warned || f.Code == extwire.TWSessionDropped
 	}
-	if !warned || !strings.Contains(logs.String(), "replaced") || !strings.Contains(logs.String(), "(dropped)") {
-		t.Errorf("warnings %v, log:\n%s", trOfType(frames, extwire.TFWarning), logs)
+	if tally := tallyOf(t, tallies); !warned || tally.replaced != 1 || trDropped(tally) < 2 {
+		t.Errorf("warnings %v, windows %+v, log:\n%s", trOfType(frames, extwire.TFWarning), tally.live, logs)
 	}
 	for _, r := range voicetest.InventedReplies {
 		noMeetingText(t, strings.Join(trTexts(frames), "\n"), r)
@@ -490,6 +532,7 @@ func TestTranscriptionWithoutCaptions(t *testing.T) {
 func TestTranscriptionVerbatimSessionsAskForCaptions(t *testing.T) {
 	trFast(t)
 	_, srv, logs, live := trLive(t, voicetest.Script{Sentences: trScript, CaptionNoise: 0.1, Bursts: 3})
+	tallies := trTallies(t)
 	tc := startTr(t, srv, liveStart())
 	tc.next(extwire.TFReady)
 	tc.stream(voicetest.PCM(voicetest.Script{Sentences: trScript}, trScriptLength), 20)
@@ -501,8 +544,8 @@ func TestTranscriptionVerbatimSessionsAskForCaptions(t *testing.T) {
 		}
 	}()
 	sameTexts(t, frames, trScript)
-	if strings.Contains(logs.String(), "(dropped)") || strings.Contains(logs.String(), "the captions' text") {
-		t.Error("a verbatim session was dropped")
+	if tally := tallyOf(t, tallies); trDropped(tally) != 0 || trCaptionsSent(tally) != 0 {
+		t.Errorf("a verbatim session was dropped: %+v", tally.live)
 	}
 	for _, s := range live.Starts() {
 		if _, ok := s["extensions"]; !ok {
@@ -516,6 +559,7 @@ func TestTranscriptionVerbatimSessionsAskForCaptions(t *testing.T) {
 // so no sentence is sent twice or left to the captions and no healthy session is dropped or replaced. Accelerated
 // with the short settle times, and at real time with the production ones.
 func TestTranscriptionFastReplies(t *testing.T) {
+	slow(t, "transcribes real-time audio at 1x speed (about 30 s)")
 	gaps := []float64{0.1, 0.2, 0.5}
 	check := func(t *testing.T, frames []extwire.TranscriptionFrame, logs *lockedLog) {
 		t.Helper()
@@ -543,6 +587,7 @@ func TestTranscriptionFastReplies(t *testing.T) {
 		})
 	}
 	t.Run("real time", func(t *testing.T) {
+		slow(t, "streams 20 s of audio in real time, three times at once")
 		trProduction(t)
 		for _, gap := range gaps {
 			t.Run(fmt.Sprintf("%.1f s", gap), func(t *testing.T) {
@@ -667,6 +712,7 @@ func TestTranscriptionFlush(t *testing.T) {
 func TestTranscriptionReconnectReplaysTheBuffer(t *testing.T) {
 	trFast(t)
 	_, srv, logs, live := trLive(t, voicetest.Script{Sentences: trScript, DropAfter: map[int]float64{1: 8}})
+	tallies := trTallies(t)
 	tc := startTr(t, srv, liveStart())
 	tc.next(extwire.TFReady)
 	tc.stream(voicetest.PCM(voicetest.Script{Sentences: trScript}, trScriptLength), 20)
@@ -676,8 +722,8 @@ func TestTranscriptionReconnectReplaysTheBuffer(t *testing.T) {
 	if _, verbatim := live.Sessions(); verbatim != 3 {
 		t.Errorf("%d verbatim sessions", verbatim)
 	}
-	if !strings.Contains(logs.String(), "lost after") || !strings.Contains(logs.String(), "(reconnect 1)") {
-		t.Errorf("log:\n%s", logs)
+	if tally := tallyOf(t, tallies); tally.reconnects != 1 {
+		t.Errorf("%d reconnects, log:\n%s", tally.reconnects, logs)
 	}
 }
 
@@ -691,6 +737,7 @@ func TestTranscriptionRollover(t *testing.T) {
 	// audio-time stale cutoff and is assigned to the next window. Production keeps five seconds at 4x.
 	setVar(t, &trReplyWait, time.Minute)
 	_, srv, logs, live := trLive(t, voicetest.Script{Sentences: trScript})
+	tallies := trTallies(t)
 	tc := startTr(t, srv, liveStart())
 	tc.next(extwire.TFReady)
 	tc.stream(voicetest.PCM(voicetest.Script{Sentences: trScript}, trScriptLength), 20)
@@ -702,14 +749,12 @@ func TestTranscriptionRollover(t *testing.T) {
 		}
 	}()
 	sameTexts(t, frames, trScript)
-	if strings.Contains(logs.String(), "(dropped)") || strings.Contains(logs.String(), "the captions' text") {
-		t.Error("a healthy session was dropped across a rollover")
+	tally := tallyOf(t, tallies)
+	if trDropped(tally) != 0 || trCaptionsSent(tally) != 0 {
+		t.Errorf("a healthy session was dropped across a rollover: %+v", tally.live)
 	}
-	if caption, verbatim := live.Sessions(); caption < 2 || verbatim < 4 {
-		t.Errorf("sessions %d %d: no rollover", caption, verbatim)
-	}
-	if !strings.Contains(logs.String(), "(rollover)") {
-		t.Errorf("log:\n%s", logs)
+	if caption, verbatim := live.Sessions(); caption < 2 || verbatim < 4 || tally.rollovers == 0 {
+		t.Errorf("sessions %d %d, %d rollovers: no rollover", caption, verbatim, tally.rollovers)
 	}
 	if live.Open() != 0 {
 		waitFor(t, "every session to close", func() bool { return live.Open() == 0 })
@@ -877,6 +922,7 @@ func TestTranscriptionReplay(t *testing.T) {
 func TestTranscriptionReplayKeepsTheReference(t *testing.T) {
 	trFast(t)
 	_, srv, logs, _ := trLive(t, voicetest.Script{Sentences: trScript, Rogue: map[int]int{1: 0, 2: 0}, Mute: map[int]int{3: 2}})
+	tallies := trTallies(t)
 	tc := replayStart(t, srv, 40, trScript)
 	tc.stream(voicetest.PCM(voicetest.Script{Sentences: trScript}, trScriptLength), 1000)
 	tc.send(extwire.TranscriptionFrame{Type: extwire.TFEnd})
@@ -892,8 +938,8 @@ func TestTranscriptionReplayKeepsTheReference(t *testing.T) {
 	for _, r := range voicetest.InventedReplies {
 		noMeetingText(t, strings.Join(texts, "\n"), r)
 	}
-	if !strings.Contains(logs.String(), "(stopped early)") {
-		t.Errorf("log:\n%s", logs)
+	if tallyOf(t, tallies).stoppedEarly == 0 {
+		t.Errorf("no session stopped early, log:\n%s", logs)
 	}
 }
 
@@ -905,14 +951,15 @@ func TestTranscriptionReplayKeepsTheReference(t *testing.T) {
 func TestTranscriptionReplayPoorReference(t *testing.T) {
 	trFast(t)
 	_, srv, logs, _ := trLive(t, voicetest.Script{Sentences: trScript})
+	tallies := trTallies(t)
 	for _, tt := range []struct {
 		name string
 		refs []voicetest.Line
-		log  string
+		use  trRefUse
 	}{
-		{"too short", []voicetest.Line{{Start: 0.5, End: 5.6, Text: "Ford cap 这词还是"}}, "too short to check the sessions against"},
+		{"too short", []voicetest.Line{{Start: 0.5, End: 5.6, Text: "Ford cap 这词还是"}}, trRefShort},
 		{"another sentence", []voicetest.Line{{Start: 0.5, End: 3.0, Text: trScript[4].Text}, {Start: 3.8, End: 5.6, Text: trScript[3].Text}},
-			"the sessions agree with each other, not with the reference"},
+			trRefOutvoted},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tc := replayStart(t, srv, 40, tt.refs)
@@ -923,8 +970,8 @@ func TestTranscriptionReplayPoorReference(t *testing.T) {
 			if ws := windowsCover(t, frames, 6.5); ws[0].Kept {
 				t.Errorf("windows %s", windowList(ws))
 			}
-			if !strings.Contains(logs.String(), tt.log) {
-				t.Errorf("log:\n%s", logs)
+			if uses := tallyOf(t, tallies).refUse; uses[tt.use] == 0 {
+				t.Errorf("references used %v, log:\n%s", uses, logs)
 			}
 		})
 	}
@@ -936,6 +983,7 @@ func TestTranscriptionReplayPoorReference(t *testing.T) {
 func TestTranscriptionReplayPoorReferenceOneSession(t *testing.T) {
 	trFast(t)
 	_, srv, logs, live := trLive(t, voicetest.Script{Sentences: trScript, Mute: map[int]int{2: 0}})
+	tallies := trTallies(t)
 	tc := replayStart(t, srv, 40, []voicetest.Line{{Start: 0.5, End: 5.6, Text: "Ford cap 这词还是"}})
 	tc.stream(voicetest.PCM(voicetest.Script{Sentences: trScript[:2]}, 6.5), 1000)
 	tc.send(extwire.TranscriptionFrame{Type: extwire.TFEnd})
@@ -952,8 +1000,8 @@ func TestTranscriptionReplayPoorReferenceOneSession(t *testing.T) {
 	if _, verbatim := live.Sessions(); verbatim != 3 {
 		t.Errorf("%d sessions for the window", verbatim)
 	}
-	if !strings.Contains(logs.String(), "too short to check the sessions against") {
-		t.Error("the log does not say the reference was too short")
+	if tallyOf(t, tallies).refUse[trRefShort] == 0 {
+		t.Error("the reference was not found too short")
 	}
 }
 
@@ -1068,9 +1116,6 @@ func TestTranscriptionVerbatimStartTriedAgain(t *testing.T) {
 	if _, verbatim := live.Sessions(); verbatim != 2 {
 		t.Errorf("%d verbatim sessions started, log:\n%s", verbatim, logs)
 	}
-	if !strings.Contains(logs.String(), "did not start") || !strings.Contains(logs.String(), "(reconnect 1)") {
-		t.Errorf("log:\n%s", logs)
-	}
 }
 
 // Sessions are rolled over before the end session.started's expires_at says, when that comes before trSessionMost:
@@ -1081,6 +1126,7 @@ func TestTranscriptionRolloverBeforeItExpires(t *testing.T) {
 	setVar(t, &trExpiryMargin, 1500*time.Millisecond)
 	setVar(t, &trRollOverlap, 200*time.Millisecond)
 	_, srv, logs, _ := trLive(t, voicetest.Script{Sentences: trScript, ExpiresIn: 3 * time.Second})
+	tallies := trTallies(t)
 	tc := startTr(t, srv, liveStart())
 	tc.next(extwire.TFReady)
 	tc.stream(voicetest.PCM(voicetest.Script{Sentences: trScript}, trScriptLength), 5)
@@ -1092,8 +1138,8 @@ func TestTranscriptionRolloverBeforeItExpires(t *testing.T) {
 			t.Errorf("a session expired under the job, log:\n%s", logs)
 		}
 	}
-	if !strings.Contains(logs.String(), "(rollover)") || strings.Contains(logs.String(), "(reconnect") {
-		t.Errorf("log:\n%s", logs)
+	if tally := tallyOf(t, tallies); tally.rollovers == 0 || tally.reconnects != 0 {
+		t.Errorf("%d rollovers, %d reconnects, log:\n%s", tally.rollovers, tally.reconnects, logs)
 	}
 }
 
@@ -1104,8 +1150,10 @@ var trScript4 = trScript[:4]
 // production settle times at real time: the window it closes waits for every session's reply to its last speech, so
 // flushed comes after every sentence said before it, none left to the captions.
 func TestTranscriptionFlushWaitsForSlowReplies(t *testing.T) {
+	slow(t, "streams 13 s of audio in real time")
 	trProduction(t)
 	_, srv, logs, _ := trLive(t, voicetest.Script{Sentences: trScript4, CaptionNoise: 0.08, ReplyDelay: 2 * time.Second})
+	tallies := trTallies(t)
 	tc := startTr(t, srv, liveStart())
 	tc.next(extwire.TFReady)
 	tc.stream(voicetest.PCM(voicetest.Script{Sentences: trScript4}, 12.6), 1) // flushed right after "Let's revisit pricing next week."
@@ -1119,7 +1167,7 @@ func TestTranscriptionFlushWaitsForSlowReplies(t *testing.T) {
 	}
 	tc.send(extwire.TranscriptionFrame{Type: extwire.TFEnd})
 	sameTexts(t, tc.done(), trScript4)
-	if strings.Contains(logs.String(), "(dropped)") || strings.Contains(logs.String(), "the captions' text") {
+	if tally := tallyOf(t, tallies); trDropped(tally) != 0 || trCaptionsSent(tally) != 0 {
 		t.Errorf("a healthy session was dropped, log:\n%s", logs)
 	}
 }
@@ -1127,9 +1175,11 @@ func TestTranscriptionFlushWaitsForSlowReplies(t *testing.T) {
 // Replies that come 3.2 s after their sentence, past the settle of a window that closes right after it: each window
 // waits for them, so no sentence is lost or moved to the wrong window.
 func TestTranscriptionLateRepliesAcrossWindows(t *testing.T) {
+	slow(t, "streams 13 s of audio in real time")
 	trProduction(t)
 	setVar(t, &trWindow, 4*time.Second) // a window closes after nearly every sentence
 	_, srv, logs, _ := trLive(t, voicetest.Script{Sentences: trScript4, CaptionNoise: 0.08, ReplyDelay: 3200 * time.Millisecond})
+	tallies := trTallies(t)
 	tc := startTr(t, srv, liveStart())
 	tc.next(extwire.TFReady)
 	tc.stream(voicetest.PCM(voicetest.Script{Sentences: trScript4}, 13.4), 1)
@@ -1141,7 +1191,7 @@ func TestTranscriptionLateRepliesAcrossWindows(t *testing.T) {
 		}
 	}()
 	sameTexts(t, frames, trScript4)
-	if strings.Contains(logs.String(), "(dropped)") {
+	if trDropped(tallyOf(t, tallies)) != 0 {
 		t.Error("a healthy session was dropped")
 	}
 }
@@ -1149,11 +1199,13 @@ func TestTranscriptionLateRepliesAcrossWindows(t *testing.T) {
 // A caption session rolled over starts at the live edge and is never given audio faster than real time (captions
 // break faster than that): healthy verbatim sessions are never dropped against its captions.
 func TestTranscriptionCaptionRolloverAtTheLiveEdge(t *testing.T) {
+	slow(t, "streams 13 s of audio in real time")
 	trProduction(t)
 	setVar(t, &trWindow, 4*time.Second)
 	setVar(t, &trSessionMost, 3*time.Second)
 	setVar(t, &trRollOverlap, time.Second)
 	_, srv, logs, live := trLive(t, voicetest.Script{Sentences: trScript4, CaptionNoise: 0.05, CaptionNoiseFast: 1})
+	tallies := trTallies(t)
 	tc := startTr(t, srv, liveStart())
 	tc.next(extwire.TFReady)
 	tc.stream(voicetest.PCM(voicetest.Script{Sentences: trScript4}, 13.4), 1)
@@ -1168,7 +1220,7 @@ func TestTranscriptionCaptionRolloverAtTheLiveEdge(t *testing.T) {
 	if caption, _ := live.Sessions(); caption < 2 {
 		t.Errorf("%d caption sessions: no rollover", caption)
 	}
-	if strings.Contains(logs.String(), "(dropped)") || strings.Contains(logs.String(), "the captions' text") {
+	if tally := tallyOf(t, tallies); trDropped(tally) != 0 || trCaptionsSent(tally) != 0 {
 		t.Error("a healthy session was dropped against a rolled-over caption session's captions")
 	}
 }
@@ -1178,9 +1230,11 @@ func TestTranscriptionCaptionRolloverAtTheLiveEdge(t *testing.T) {
 // interim captions come again at once; the window whose audio it skipped has no captions, the windows after it do,
 // and every sentence comes.
 func TestTranscriptionCaptionSkipsABurst(t *testing.T) {
+	slow(t, "streams 8 s of audio in real time")
 	trProduction(t)
 	setVar(t, &trWindow, 4*time.Second)
 	_, srv, logs, _ := trLive(t, voicetest.Script{Sentences: trScript4, CaptionNoise: 0.05})
+	tallies := trTallies(t)
 	tc := startTr(t, srv, liveStart())
 	tc.next(extwire.TFReady)
 	pcm := voicetest.PCM(voicetest.Script{Sentences: trScript4}, 13.4)
@@ -1210,19 +1264,15 @@ func TestTranscriptionCaptionSkipsABurst(t *testing.T) {
 	if live < 10 {
 		t.Errorf("%d interim captions after the burst", live)
 	}
-	var first, later string
-	for _, line := range strings.Split(logs.String(), "\n") {
-		switch {
-		case strings.Contains(line, "window 0 ["):
-			first = line
-		case strings.Contains(line, "window ") && strings.Contains(line, "]: captions "):
-			later = line
-		}
+	tally := tallyOf(t, tallies)
+	later := false
+	for _, w := range tally.live[min(1, len(tally.live)):] {
+		later = later || w.captions >= 0
 	}
-	if !strings.Contains(logs.String(), "skipped to it") || !strings.Contains(first, "no captions") || later == "" {
-		t.Errorf("the caption session did not skip the burst, or the windows' captions are wrong:\n%s\n%s", first, later)
+	if len(tally.live) == 0 || tally.live[0].captions >= 0 || !later {
+		t.Errorf("the caption session did not skip the burst, or the windows' captions are wrong: %+v", tally.live)
 	}
-	if strings.Contains(logs.String(), "(dropped)") {
+	if trDropped(tally) != 0 {
 		t.Error("a healthy session was dropped")
 	}
 }
@@ -1233,6 +1283,7 @@ func TestTranscriptionQuietRoom(t *testing.T) {
 	trFast(t)
 	quiet := voicetest.Script{Sentences: trScript, Level: 0.1}
 	_, srv, logs, _ := trLive(t, quiet)
+	tallies := trTallies(t)
 	tc := startTr(t, srv, liveStart())
 	tc.next(extwire.TFReady)
 	tc.stream(voicetest.PCM(quiet, trScriptLength), 20)
@@ -1241,8 +1292,10 @@ func TestTranscriptionQuietRoom(t *testing.T) {
 	if got := strings.Join(trTexts(frames), "\n"); got != strings.Join(scriptTexts(trScript), "\n") {
 		t.Fatalf("sentences:\n%s\nlog:\n%s", got, logs)
 	}
-	if !strings.Contains(logs.String(), "0.0 s of speech") {
-		t.Errorf("the detection heard speech: the test is not of a quiet room\n%s", logs)
+	for i, w := range tallyOf(t, tallies).live {
+		if w.speech != 0 {
+			t.Errorf("the detection heard %.2f s of speech in window %d: the test is not of a quiet room", w.speech, i)
+		}
 	}
 }
 
@@ -1267,14 +1320,14 @@ func TestTranscriptionTextOnlyRefused(t *testing.T) {
 	for name, captions := range map[string]bool{"text only": false, "and the extension": true} {
 		t.Run(name, func(t *testing.T) {
 			trFast(t)
-			_, srv, logs, live := trLive(t, voicetest.Script{Sentences: trScript, TextOnlyRefused: true, RefuseCaptions: captions})
+			pl, srv, logs, live := trLive(t, voicetest.Script{Sentences: trScript, TextOnlyRefused: true, RefuseCaptions: captions})
 			tc := startTr(t, srv, liveStart())
 			tc.next(extwire.TFReady)
 			tc.stream(voicetest.PCM(voicetest.Script{Sentences: trScript}, trScriptLength), 20)
 			tc.send(extwire.TranscriptionFrame{Type: extwire.TFEnd})
 			sameTexts(t, tc.done(), trScript)
-			if !strings.Contains(logs.String(), "refused text-only output") {
-				t.Errorf("log:\n%s", logs)
+			if !trMemoOf(&pl.cfg.Providers[0]).noTextOnly.Load() {
+				t.Errorf("the refusal was not remembered for the provider, log:\n%s", logs)
 			}
 			starts := live.Starts()
 			if _, textOnly := starts[len(starts)-1]["output_modalities"]; textOnly {

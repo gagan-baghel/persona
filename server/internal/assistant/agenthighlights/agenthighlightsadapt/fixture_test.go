@@ -32,6 +32,8 @@ type fixtureRecord struct {
 	TodoTitle         string        `json:"todo_title,omitempty"`
 	DirectionMember   bool          `json:"direction_member,omitempty"`
 	DirectionTitle    string        `json:"direction_title,omitempty"`
+	Supervised        bool          `json:"supervised,omitempty"`
+	External          bool          `json:"external,omitempty"`
 }
 
 type fixtureFile struct {
@@ -82,6 +84,8 @@ func TestRankingFixtures(t *testing.T) {
 					TodoTitle:         r.TodoTitle,
 					DirectionMember:   r.DirectionMember,
 					DirectionTitle:    r.DirectionTitle,
+					Supervised:        r.Supervised,
+					External:          r.External,
 				}
 			}
 			got := agenthighlightsadapt.Project(records, clocktest.Fixed(tc.Input.Now).Now())

@@ -1,0 +1,20 @@
+{
+  "string": [
+    { "name": "batch_action_delete", "value": "削除" },
+    { "name": "batch_reschedule_no_date", "value": "期限なし" },
+    { "name": "batch_reschedule_pick_date", "value": "日付を選ぶ…" },
+    { "name": "todo_batch_delete_confirm_message", "value": "削除すると元に戻せません。関連付けられたエージェントには影響しません。" },
+    { "name": "todo_batch_delete_confirm_title", "value": "{count} 件のToDoを削除しますか？" },
+    { "name": "todo_batch_delete_failed_toast", "value": "{count} 件のToDoを削除できませんでした" },
+    { "name": "todo_batch_delete_partial_toast", "value": "{total} 件中 {done} 件を削除しました（{failed} 件失敗）" },
+    { "name": "todo_batch_deleted_toast", "value": "{count} 件のToDoを削除しました" },
+    { "name": "todo_batch_rescheduled_cleared_toast", "value": "{count} 件のToDoの期限をクリアしました" },
+    { "name": "todo_batch_rescheduled_failed_toast", "value": "期限を更新できませんでした" },
+    { "name": "todo_batch_rescheduled_partial_toast", "value": "{total} 件中 {done} 件を更新しました（{failed} 件失敗）" },
+    { "name": "todo_due_group_due_today", "value": "今日" },
+    { "name": "todo_due_group_later", "value": "今後" },
+    { "name": "todo_due_group_overdue", "value": "期限切れ" },
+    { "name": "todo_due_undated_footer", "value": "期限なし · {count}" },
+    { "name": "todo_group_due", "value": "期限" }
+  ]
+}

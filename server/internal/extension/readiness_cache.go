@@ -60,6 +60,14 @@ func (r *Registry) readinessKey() uint64 {
 // when that fails (a database error reading the secrets), the answer is unknown and err says why; nothing stale is
 // returned as known. The map is the caller's.
 func (r *Registry) LeaseReadiness(ctx context.Context) (map[string]bool, error) {
+	return r.leaseReadiness(ctx, true)
+}
+
+// leaseReadiness is LeaseReadiness with the choice of waiting for a refresh another caller started. A background
+// prewarm passes false: the running refresh publishes its answer, and the next ask reads again if the registry
+// changed after that refresh captured its key. Not waiting also keeps a caller outside a test bubble from selecting
+// on a refresh channel created inside one.
+func (r *Registry) leaseReadiness(ctx context.Context, waitForRunning bool) (map[string]bool, error) {
 	c := &r.readiness
 	for {
 		key := r.readinessKey()
@@ -70,6 +78,10 @@ func (r *Registry) LeaseReadiness(ctx context.Context) (map[string]bool, error) 
 			return out, nil
 		}
 		if wait := c.refreshes; wait != nil {
+			if !waitForRunning {
+				c.mu.Unlock()
+				return nil, nil
+			}
 			c.mu.Unlock()
 			select {
 			case <-wait:
@@ -97,9 +109,10 @@ func (r *Registry) LeaseReadiness(ctx context.Context) (map[string]bool, error) 
 }
 
 // RefreshLeaseReadiness reads the readiness again now when the registry changed (after a write, or at start), so the
-// next lease round answers from memory. Best effort: an error leaves the next ask to read again.
+// next lease round answers from memory. Best effort: an error leaves the next ask to read again, and a refresh
+// already running is left to finish rather than waited for.
 func (r *Registry) RefreshLeaseReadiness(ctx context.Context) error {
-	_, err := r.LeaseReadiness(ctx)
+	_, err := r.leaseReadiness(ctx, false)
 	return err
 }
 

@@ -124,6 +124,9 @@ func decodeAPNGOrPNG(raw []byte) (*Animation, error) {
 			}
 			cur = &frames[len(frames)-1]
 		case "IDAT":
+			if hasACTL && len(frames) > 1 {
+				return nil, ErrNotImage
+			}
 			seenIDAT = true
 			if hasACTL && cur != nil && len(frames) == 1 {
 				cur.idatParts = append(cur.idatParts, data)
@@ -146,9 +149,12 @@ func decodeAPNGOrPNG(raw []byte) (*Animation, error) {
 	if ihdr == nil || !seenIDAT {
 		return nil, ErrNotImage
 	}
+	if hasACTL && uint64(len(frames)) != uint64(numFrames) {
+		return nil, ErrNotImage
+	}
 
-	// Plain PNG or single-frame APNG: decode directly through image/png.
-	if !hasACTL || numFrames <= 1 || len(frames) <= 1 {
+	// Plain PNG: decode directly through image/png.
+	if !hasACTL {
 		img, err := png.Decode(bytes.NewReader(raw))
 		if err != nil {
 			return nil, ErrNotImage
@@ -166,7 +172,7 @@ func decodeAPNGOrPNG(raw []byte) (*Animation, error) {
 		}
 		totalMS += frames[i].delayMS
 	}
-	if totalMS > MaxLoopMS {
+	if len(frames) > 1 && totalMS > MaxLoopMS {
 		return nil, ErrAnimationTooLong
 	}
 
@@ -197,9 +203,13 @@ func decodeAPNGOrPNG(raw []byte) (*Animation, error) {
 		}
 		draw.Draw(canvas, dstRect, subImg, subImg.Bounds().Min, op)
 
+		delayMS := fc.delayMS
+		if len(frames) == 1 {
+			delayMS = 0
+		}
 		out = append(out, Frame{
 			img:     cloneRGBA(canvas),
-			delayMS: fc.delayMS,
+			delayMS: delayMS,
 		})
 
 		switch disp {

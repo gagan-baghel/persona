@@ -23,14 +23,33 @@ import (
 // They are this assistant's settings, as saved places and repository bindings are, so every device shows the same list.
 // The assistant itself has no tools for them: its fixed payload stays as it was.
 
+type promptReader interface {
+	Setting(ctx context.Context, key string, out any) (bool, error)
+}
+
 // promptStore is the part of the assistant's store the prompts use.
 type promptStore interface {
-	Setting(ctx context.Context, key string, out any) (bool, error)
+	promptReader
 	PutSetting(ctx context.Context, key string, value any) error
 }
 
 // PromptsKey is where the prompts are kept, in the order the "/" list shows them.
 const PromptsKey = "assistant.saved_prompts"
+
+// PromptIDs reads only the stable identifiers from this Manager's prompt library, in its saved order.
+func PromptIDs(ctx context.Context, store promptReader) ([]string, error) {
+	var prompts []struct {
+		ID string `json:"id"`
+	}
+	if _, err := store.Setting(ctx, PromptsKey, &prompts); err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(prompts))
+	for i, prompt := range prompts {
+		ids[i] = prompt.ID
+	}
+	return ids, nil
+}
 
 // The limits of a prompt: its name is the word after "/" (one word, so the composer's "/word" finds it), its text what
 // it types.

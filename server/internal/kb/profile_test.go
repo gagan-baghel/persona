@@ -154,14 +154,15 @@ func TestUnsupportedFieldsByKind(t *testing.T) {
 	full := Update{Pinned: str("p"), Lock: new(bool), RemovePeople: []string{"x"}, RemoveChats: []string{"x"}, RemoveAliases: []string{"x"},
 		RemoveProjects: []string{"x"}, Name: "n", Kind: "short", Status: "active", Goal: "g", MyRole: "r", Note: "n", Importance: "high",
 		Relevance: new(int), Tags: []string{}, Summary: "s", Log: "l", Source: "s", Aliases: []string{"a"}, Chats: []string{"c"},
-		People: []string{"p"}, Dirs: []string{"d"}, Projects: []string{"p"}, MergeInto: "m", Profile: &PersonProfile{}}
+		People: []string{"p"}, Dirs: []string{"d"}, Projects: []string{"p"}, MergeInto: "m", Profile: &PersonProfile{},
+		CommunicationStyle: str("brief")}
 	for kind, want := range map[string]string{
-		KindProject:   "profile,projects,remove_projects",
+		KindProject:   "communication_style,profile,projects,remove_projects",
 		KindChat:      "aliases,chats,dirs,goal,log,merge_into,my_role,note,people,profile,project_kind,remove_aliases,remove_chats,source,status",
-		KindPerson:    "aliases,chats,dirs,goal,log,merge_into,my_role,name,people,project_kind,remove_aliases,remove_people,source,summary",
-		KindDoc:       "aliases,chats,dirs,goal,log,merge_into,my_role,name,people,profile,project_kind,remove_aliases,remove_chats,remove_people,source,status,summary",
-		KindTopic:     "chats,dirs,goal,log,merge_into,my_role,people,profile,project_kind,projects,remove_chats,remove_people,remove_projects,source,status",
-		KindRecording: "aliases,chats,dirs,goal,log,merge_into,my_role,name,note,people,profile,project_kind,remove_aliases,remove_chats,remove_people,source,status,summary",
+		KindPerson:    "aliases,dirs,goal,log,merge_into,my_role,name,people,project_kind,remove_aliases,remove_people,source,summary",
+		KindDoc:       "aliases,chats,communication_style,dirs,goal,log,merge_into,my_role,name,people,profile,project_kind,remove_aliases,remove_chats,remove_people,source,status,summary",
+		KindTopic:     "chats,communication_style,dirs,goal,log,merge_into,my_role,people,profile,project_kind,projects,remove_chats,remove_people,remove_projects,source,status",
+		KindRecording: "aliases,chats,communication_style,dirs,goal,log,merge_into,my_role,name,note,people,profile,project_kind,remove_aliases,remove_chats,remove_people,source,status,summary",
 	} {
 		var got []string
 		for _, f := range Unsupported(kind, full) {

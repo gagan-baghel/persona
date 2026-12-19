@@ -59,6 +59,5 @@
   "running": "Running",
   "queued": "Queued",
   "granted": "Admitted",
-  "joined": "{count} more waiting for this result",
-  "raw": "Runner output"
+  "joined": "{count} more waiting for this result"
 }

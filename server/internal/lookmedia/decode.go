@@ -86,7 +86,12 @@ func toRGBA(src image.Image) *image.RGBA {
 }
 
 func cloneRGBA(src *image.RGBA) *image.RGBA {
-	dst := image.NewRGBA(image.Rect(0, 0, src.Bounds().Dx(), src.Bounds().Dy()))
-	copy(dst.Pix, src.Pix)
+	b := src.Bounds()
+	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	if b.Min == (image.Point{}) && src.Stride == dst.Stride && len(src.Pix) >= len(dst.Pix) {
+		copy(dst.Pix, src.Pix[:len(dst.Pix)])
+		return dst
+	}
+	draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Src)
 	return dst
 }

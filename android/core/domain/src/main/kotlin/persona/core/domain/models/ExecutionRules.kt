@@ -1,5 +1,6 @@
 package persona.core.domain.models
 
+import persona.core.contracts.ModelNames
 import persona.core.contracts.ModelPick
 import persona.core.contracts.api.ChannelConfig
 import persona.core.contracts.api.ChannelModel
@@ -246,15 +247,21 @@ object ExecutionRules {
         )
     }
 
-    /** Looks up a model's display name across all catalog channels, falling back to its canonical ID. */
+    /** Looks up a model's display name across all catalog channels, falling back to its friendly display name. */
     fun modelDisplayName(catalog: ExecutionCatalog?, model: String): String {
         val trimmed = model.trim()
         if (trimmed.isEmpty()) return ""
         for (channel in catalog?.channels.orEmpty()) {
             val found = channel.models.firstOrNull { it.canonical == trimmed }?.name?.takeIf(String::isNotBlank)
-            if (found != null) return found
+            if (found != null) {
+                return if (!found.equals(trimmed, ignoreCase = true)) {
+                    ModelNames.withoutContextQualifier(found).first
+                } else {
+                    ModelNames.display(trimmed).ifEmpty { trimmed }
+                }
+            }
         }
-        return trimmed
+        return ModelNames.display(trimmed).ifEmpty { trimmed }
     }
 
     /** Returns true when two specs are semantically equal after trimming empty dimensions. */

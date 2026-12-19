@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 func nodePolicyRequest(t *testing.T, u *updater, method, body string) *httptest.ResponseRecorder {
@@ -256,7 +257,7 @@ func TestNodePolicyPreservesManagedReleaseTrees(t *testing.T) {
 			h := newTestHub(t)
 			h.cfg.AutoUpdateNodes = enabled
 			h.version = "new"
-			h.upd.updateNodes(context.Background(), staged, "old")
+			h.upd.updateNodes(update.Pending{Nodes: staged, FromVersion: "old"})
 			for _, suffix := range []string{"", ".version", ".prev", ".gz"} {
 				got, err := os.ReadFile(filepath.Join(old, name+suffix))
 				if err != nil || string(got) != "immutable"+suffix {

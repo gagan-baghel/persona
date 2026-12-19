@@ -1,0 +1,672 @@
+{
+  "string": [
+    {
+      "name": "call_return_pill_hint",
+      "value": "返回当前通话"
+    },
+    {
+      "name": "call_live_elsewhere",
+      "value": "{device} 正在通话中"
+    },
+    {
+      "name": "call_live_other_device",
+      "value": "另一台设备"
+    },
+    {
+      "name": "voicebar_orb_label",
+      "value": "语音状态"
+    },
+    {
+      "name": "voicebar_interrupt_speech",
+      "value": "打断播报"
+    },
+    {
+      "name": "voicebar_status_connecting",
+      "value": "正在连接…"
+    },
+    {
+      "name": "voicebar_status_reconnecting",
+      "value": "正在重连…"
+    },
+    {
+      "name": "voicebar_status_resuming",
+      "value": "正在恢复…"
+    },
+    {
+      "name": "voicebar_status_paused",
+      "value": "语音已暂停"
+    },
+    {
+      "name": "voicebar_status_on_hold",
+      "value": "通话保持中"
+    },
+    {
+      "name": "voicebar_status_speaking",
+      "value": "正在播报"
+    },
+    {
+      "name": "voicebar_status_hearing",
+      "value": "正在听你说话"
+    },
+    {
+      "name": "voicebar_status_listening",
+      "value": "正在聆听"
+    },
+    {
+      "name": "voicebar_status_muted",
+      "value": "已静音"
+    },
+    {
+      "name": "voicebar_status_tool",
+      "value": "{tool}…"
+    },
+    {
+      "name": "voicebar_status_ended",
+      "value": "语音已结束"
+    },
+    {
+      "name": "voicebar_line_ready",
+      "value": "直接说话即可发送给 {label}"
+    },
+    {
+      "name": "voicebar_line_muted",
+      "value": "已静音；结果和提问仍会语音播报"
+    },
+    {
+      "name": "voicebar_line_held",
+      "value": "通话保持中；当前说话不会被发送"
+    },
+    {
+      "name": "voicebar_line_asking",
+      "value": "{label} 正在向你提问，直接说出你的回答"
+    },
+    {
+      "name": "voicebar_line_needs_tap",
+      "value": "需要在屏幕上点击确认"
+    },
+    {
+      "name": "voicebar_line_paused",
+      "value": "正在等待 {label} · 说话即可继续"
+    },
+    {
+      "name": "voicebar_line_handing",
+      "value": "正在转交给 {label}…"
+    },
+    {
+      "name": "voicebar_line_waiting",
+      "value": "{label} 正在等待外部任务完成"
+    },
+    {
+      "name": "voicebar_line_working",
+      "value": "{label} 正在处理中"
+    },
+    {
+      "name": "voicebar_line_working_activity",
+      "value": "{label} {activity}"
+    },
+    {
+      "name": "voicebar_line_background_work",
+      "value": "{label} 已回复，后台仍在继续处理"
+    },
+    {
+      "name": "voicebar_line_offline",
+      "value": "这台电脑已离线，暂时无法发送指令"
+    },
+    {
+      "name": "voicebar_line_text_not_sent",
+      "value": "语音连接中断，这条消息未发送。"
+    },
+    {
+      "name": "voicebar_line_unknown",
+      "value": "不确定是否已送达，请查看对话记录"
+    },
+    {
+      "name": "voicebar_line_failed",
+      "value": "未能转交给 {label}"
+    },
+    {
+      "name": "voicebar_line_input_draft",
+      "value": "电脑端 {label} 输入框中还有未发送内容"
+    },
+    {
+      "name": "voicebar_line_input_draft_quoted",
+      "value": "电脑端 {label} 输入框有未发送内容：“{quote}”"
+    },
+    {
+      "name": "voicebar_line_dialog_open_plan",
+      "value": "{label} 正在等待计划审批，这条语音未发送"
+    },
+    {
+      "name": "voicebar_line_dialog_open",
+      "value": "{label} 正在等待你处理上方卡片"
+    },
+    {
+      "name": "voicebar_line_unprompted",
+      "value": "未检测到明确语音指令，暂未发送"
+    },
+    {
+      "name": "voicebar_line_unprompted_quoted",
+      "value": "暂未发送，确认后可继续：“{quote}”"
+    },
+    {
+      "name": "voicebar_line_on_screen",
+      "value": "请在屏幕上点击批准"
+    },
+    {
+      "name": "voicebar_line_empty",
+      "value": "刚才没听清，请再说一遍"
+    },
+    {
+      "name": "voicebar_line_open_elsewhere",
+      "value": "该对话已在其他设备打开，无法发送"
+    },
+    {
+      "name": "voicebar_line_engine_missing",
+      "value": "目标电脑未安装 {label} 引擎，无法发送"
+    },
+    {
+      "name": "voicebar_line_runtime_away",
+      "value": "{label} 当前离线，无法发送"
+    },
+    {
+      "name": "voicebar_line_not_sent",
+      "value": "这条指令未发送"
+    },
+    {
+      "name": "voicebar_action_stop_agent",
+      "value": "停止 {label}"
+    },
+    {
+      "name": "voicebar_action_resend",
+      "value": "重新发送"
+    },
+    {
+      "name": "voicebar_action_clear_and_send",
+      "value": "清空并发送"
+    },
+    {
+      "name": "voicebar_action_send_anyway",
+      "value": "仍然发送"
+    },
+    {
+      "name": "voicebar_action_return_plan",
+      "value": "作为计划反馈发回"
+    },
+    {
+      "name": "voicebar_action_dismiss",
+      "value": "忽略"
+    },
+    {
+      "name": "voicebar_type_a_line",
+      "value": "输入一句话"
+    },
+    {
+      "name": "voicebar_type_placeholder",
+      "value": "输入要对语音说的话…"
+    },
+    {
+      "name": "voicebar_all_captions",
+      "value": "全部字幕"
+    },
+    {
+      "name": "voicebar_captions_title",
+      "value": "实时字幕"
+    },
+    {
+      "name": "voicebar_timbre_menu",
+      "value": "音色：{name}"
+    },
+    {
+      "name": "voicebar_timbre_title",
+      "value": "语音音色"
+    },
+    {
+      "name": "voicebar_timbre_default",
+      "value": "默认"
+    },
+    {
+      "name": "voicebar_timbre_loading",
+      "value": "正在加载音色…"
+    },
+    {
+      "name": "voicebar_timbre_failed",
+      "value": "加载音色失败"
+    },
+    {
+      "name": "voicebar_timbre_empty",
+      "value": "当前模型暂无可选音色"
+    },
+    {
+      "name": "urgent_call_badge",
+      "value": "紧急来电"
+    },
+    {
+      "name": "urgent_call_default_caller",
+      "value": "Persona 紧急来电"
+    },
+    {
+      "name": "urgent_call_ring_prefix",
+      "value": "紧急：{title}"
+    },
+    {
+      "name": "urgent_call_answer",
+      "value": "接听"
+    },
+    {
+      "name": "urgent_call_decline",
+      "value": "拒接"
+    },
+    {
+      "name": "urgent_call_minimize",
+      "value": "最小化"
+    },
+    {
+      "name": "urgent_call_why_header",
+      "value": "Persona 致电原因"
+    },
+    {
+      "name": "urgent_call_inapp_fallback_note",
+      "value": "系统来电界面不可用时，可直接在应用内接听。"
+    },
+    {
+      "name": "urgent_call_state_ringing",
+      "value": "正在响铃…"
+    },
+    {
+      "name": "urgent_call_state_speaking",
+      "value": "Persona 正在播报"
+    },
+    {
+      "name": "urgent_call_state_listening",
+      "value": "正在聆听"
+    },
+    {
+      "name": "urgent_call_state_confirming",
+      "value": "等待你说“确认”或点击确认"
+    },
+    {
+      "name": "urgent_call_state_ended",
+      "value": "通话已结束"
+    },
+    {
+      "name": "urgent_call_confirm_banner",
+      "value": "你选择了：{choice}"
+    },
+    {
+      "name": "urgent_call_confirm_hint",
+      "value": "请说出“确认”或点击下方“确认”按钮后再执行。"
+    },
+    {
+      "name": "urgent_call_confirm_prompt",
+      "value": "你选择了：{choice}。请说确认以继续执行。"
+    },
+    {
+      "name": "urgent_call_confirm_input_placeholder",
+      "value": "说出或输入“确认”/“取消”…"
+    },
+    {
+      "name": "urgent_call_reply_placeholder",
+      "value": "说话或输入回复指令…"
+    },
+    {
+      "name": "urgent_call_cancelled_prompt",
+      "value": "好的，没有执行。你希望如何处理？"
+    },
+    {
+      "name": "urgent_call_done_prompt",
+      "value": "已完成。还有其他需要处理的吗？"
+    },
+    {
+      "name": "urgent_call_forwarded_prompt",
+      "value": "好的，我已转告给对话。还有其他事吗？"
+    },
+    {
+      "name": "urgent_call_goodbye_prompt",
+      "value": "好的，剩下的交给我。再见。"
+    },
+    {
+      "name": "urgent_call_time_up",
+      "value": "通话时间已到，本次先到这里。再见。"
+    },
+    {
+      "name": "urgent_call_intro_title",
+      "value": "这里是 Persona，关于 {title} 致电。"
+    },
+    {
+      "name": "urgent_call_intro_approve_hint",
+      "value": "你可以说批准或拒绝。"
+    },
+    {
+      "name": "urgent_call_intro_open_prompt",
+      "value": "你希望如何处理？"
+    },
+    {
+      "name": "urgent_call_speak",
+      "value": "说话"
+    },
+    {
+      "name": "urgent_call_speaker",
+      "value": "扬声器"
+    },
+    {
+      "name": "urgent_call_hold",
+      "value": "保持"
+    },
+    {
+      "name": "urgent_call_resume",
+      "value": "恢复"
+    },
+    {
+      "name": "weekly_review_title",
+      "value": "每周复盘"
+    },
+    {
+      "name": "weekly_review_subtitle",
+      "value": "幻灯片回顾、会议通话与计划设置"
+    },
+    {
+      "name": "weekly_review_call_title",
+      "value": "每周复盘会议"
+    },
+    {
+      "name": "weekly_review_tab_walkthrough",
+      "value": "幻灯片"
+    },
+    {
+      "name": "weekly_review_tab_history",
+      "value": "历史复盘"
+    },
+    {
+      "name": "weekly_review_tab_settings",
+      "value": "设置"
+    },
+    {
+      "name": "weekly_review_unsupported",
+      "value": "当前 Hub 未启用每周复盘模块。"
+    },
+    {
+      "name": "weekly_review_empty",
+      "value": "还没有生成每周复盘。"
+    },
+    {
+      "name": "weekly_review_prepare_now",
+      "value": "立即生成复盘"
+    },
+    {
+      "name": "weekly_review_preparing",
+      "value": "正在整理本周复盘…"
+    },
+    {
+      "name": "weekly_review_failed",
+      "value": "本次每周复盘生成失败。"
+    },
+    {
+      "name": "weekly_review_state_preparing",
+      "value": "整理中"
+    },
+    {
+      "name": "weekly_review_state_ready",
+      "value": "已就绪"
+    },
+    {
+      "name": "weekly_review_state_failed",
+      "value": "失败"
+    },
+    {
+      "name": "weekly_review_state_unknown",
+      "value": "未知"
+    },
+    {
+      "name": "weekly_review_kind_summary",
+      "value": "总览"
+    },
+    {
+      "name": "weekly_review_kind_highlights",
+      "value": "亮点"
+    },
+    {
+      "name": "weekly_review_kind_done",
+      "value": "已完成"
+    },
+    {
+      "name": "weekly_review_kind_stuck",
+      "value": "卡住事项"
+    },
+    {
+      "name": "weekly_review_kind_effort",
+      "value": "投入分布"
+    },
+    {
+      "name": "weekly_review_kind_rhythm",
+      "value": "活跃节律"
+    },
+    {
+      "name": "weekly_review_kind_next",
+      "value": "下周优先"
+    },
+    {
+      "name": "weekly_review_kind_sources",
+      "value": "数据来源"
+    },
+    {
+      "name": "weekly_review_kind_unknown",
+      "value": "页面"
+    },
+    {
+      "name": "weekly_review_unit_todos",
+      "value": "项待办"
+    },
+    {
+      "name": "weekly_review_unit_messages",
+      "value": "条消息"
+    },
+    {
+      "name": "weekly_review_play_voice",
+      "value": "语音讲解当前页"
+    },
+    {
+      "name": "weekly_review_pause_voice",
+      "value": "暂停讲解"
+    },
+    {
+      "name": "weekly_review_cmd_back",
+      "value": "上一页"
+    },
+    {
+      "name": "weekly_review_cmd_again",
+      "value": "再讲一遍"
+    },
+    {
+      "name": "weekly_review_cmd_next",
+      "value": "下一页"
+    },
+    {
+      "name": "weekly_review_voice_cmd_hint",
+      "value": "语音口令"
+    },
+    {
+      "name": "weekly_review_command_placeholder",
+      "value": "说“下一页/上一页/再讲一遍/结束”或直接提问…"
+    },
+    {
+      "name": "weekly_review_detour_label",
+      "value": "提问：{q}"
+    },
+    {
+      "name": "weekly_review_detour_checking",
+      "value": "我来查一下…"
+    },
+    {
+      "name": "weekly_review_detour_demo_reply",
+      "value": "关于《{title}》：已记录你的问题“{question}”，说“下一页”即可继续复盘。"
+    },
+    {
+      "name": "weekly_review_detour_sent_reply",
+      "value": "已将你的问题发送到复盘对话中，我们继续看下一部分。"
+    },
+    {
+      "name": "weekly_review_detour_failed",
+      "value": "暂时无法连接对话，我们继续复盘。"
+    },
+    {
+      "name": "weekly_review_walk_goodbye",
+      "value": "好的，本次先到这里。复盘内容会保存在每周复盘中，再见。"
+    },
+    {
+      "name": "weekly_review_meeting_title",
+      "value": "复盘会议安排"
+    },
+    {
+      "name": "weekly_review_meeting_offered",
+      "value": "待预约"
+    },
+    {
+      "name": "weekly_review_meeting_booked",
+      "value": "已预约"
+    },
+    {
+      "name": "weekly_review_meeting_document",
+      "value": "仅看文档"
+    },
+    {
+      "name": "weekly_review_meeting_skipped",
+      "value": "本周跳过"
+    },
+    {
+      "name": "weekly_review_meeting_unknown",
+      "value": "已更新"
+    },
+    {
+      "name": "weekly_review_meeting_booked_at",
+      "value": "已预约时间：{time}"
+    },
+    {
+      "name": "weekly_review_call_me_now",
+      "value": "立即致电"
+    },
+    {
+      "name": "weekly_review_choice_document",
+      "value": "仅看文档"
+    },
+    {
+      "name": "weekly_review_choice_skip",
+      "value": "本周跳过"
+    },
+    {
+      "name": "weekly_review_err_call_on",
+      "value": "当前已有一通每周复盘通话正在进行。"
+    },
+    {
+      "name": "weekly_review_err_call_quiet",
+      "value": "当前处于免打扰时段，无法发起响铃。"
+    },
+    {
+      "name": "weekly_review_err_slot_gone",
+      "value": "该时段已被占用，已刷新最新空闲时段。"
+    },
+    {
+      "name": "weekly_review_err_not_ready",
+      "value": "本周复盘尚未整理完成，暂不能预约会议。"
+    },
+    {
+      "name": "weekly_review_err_not_booked",
+      "value": "请先预约一个会议时间再发起通话。"
+    },
+    {
+      "name": "weekly_review_err_call_unavailable",
+      "value": "当前没有可接听复盘来电的设备，或正在进行其他通话。"
+    },
+    {
+      "name": "weekly_review_err_conflict",
+      "value": "当前无法更新会议安排。"
+    },
+    {
+      "name": "weekly_review_err_not_found",
+      "value": "未找到该每周复盘。"
+    },
+    {
+      "name": "weekly_review_settings_enabled",
+      "value": "每周自动生成复盘"
+    },
+    {
+      "name": "weekly_review_settings_enabled_hint",
+      "value": "在设定的星期与时间自动生成每周复盘。"
+    },
+    {
+      "name": "weekly_review_settings_weekday",
+      "value": "生成日期"
+    },
+    {
+      "name": "weekly_review_settings_time",
+      "value": "本地时间 (HH:MM)"
+    },
+    {
+      "name": "weekly_review_settings_call_mode",
+      "value": "会议到达提醒方式"
+    },
+    {
+      "name": "weekly_review_call_mode_ring",
+      "value": "来电响铃"
+    },
+    {
+      "name": "weekly_review_call_mode_notify",
+      "value": "仅通知提醒"
+    },
+    {
+      "name": "weekly_review_settings_sources",
+      "value": "纳入复盘的数据源"
+    },
+    {
+      "name": "weekly_review_source_todos",
+      "value": "待办事项"
+    },
+    {
+      "name": "weekly_review_source_assistant",
+      "value": "助手活跃时段"
+    },
+    {
+      "name": "weekly_review_source_conversations",
+      "value": "对话内容"
+    },
+    {
+      "name": "weekly_review_source_agents",
+      "value": "智能体工作"
+    },
+    {
+      "name": "weekly_review_source_chats",
+      "value": "聊天与邮件"
+    },
+    {
+      "name": "weekly_review_source_knowledge",
+      "value": "知识库与纪要"
+    },
+    {
+      "name": "weekly_review_day_1",
+      "value": "周一"
+    },
+    {
+      "name": "weekly_review_day_2",
+      "value": "周二"
+    },
+    {
+      "name": "weekly_review_day_3",
+      "value": "周三"
+    },
+    {
+      "name": "weekly_review_day_4",
+      "value": "周四"
+    },
+    {
+      "name": "weekly_review_day_5",
+      "value": "周五"
+    },
+    {
+      "name": "weekly_review_day_6",
+      "value": "周六"
+    },
+    {
+      "name": "weekly_review_day_7",
+      "value": "周日"
+    }
+  ]
+}

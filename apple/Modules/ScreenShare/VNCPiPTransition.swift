@@ -46,7 +46,12 @@ nonisolated struct VNCPagePicture: Equatable, Sendable {
 /// device) never holds the system's restore. A wait left over from an earlier restore leaves a newer one alone.
 nonisolated final class VNCPiPRestore: Sendable {
     static let wait: Duration = .milliseconds(600)
-    private let state = Mutex<(turn: Int, done: (@Sendable (Bool) -> Void)?)>((0, nil))
+    /// Boxed in a nominal struct so `withLock` does not wrap the stored closure in reabstraction thunks on reads (#12624).
+    private struct State: Sendable {
+        var turn = 0
+        var done: (@Sendable (Bool) -> Void)?
+    }
+    private let state = Mutex(State())
 
     var pending: Bool { state.withLock { $0.done != nil } }
 
@@ -69,7 +74,7 @@ nonisolated final class VNCPiPRestore: Sendable {
         answer(state.withLock { s in take(&s) })
     }
 
-    private func take(_ s: inout (turn: Int, done: (@Sendable (Bool) -> Void)?)) -> (@Sendable (Bool) -> Void)? {
+    private func take(_ s: inout State) -> (@Sendable (Bool) -> Void)? {
         let d = s.done
         s.done = nil
         return d

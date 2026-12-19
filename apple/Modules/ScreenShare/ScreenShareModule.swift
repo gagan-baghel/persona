@@ -57,6 +57,9 @@ final class ScreenShareState: LiveScreen {
     func canShow(_ ref: MachineRef) -> Bool { AppModel.shared.canShowScreen(ref) }
     func openVNC(_ ref: MachineRef, from: SessionKey?) { AppModel.shared.openVNC(ref, from: from) }
     func open(_ ref: MachineRef, unlock: Bool) { AppModel.shared.openScreen(ref, unlock: unlock) }
+    #if os(iOS)
+    func preview(_ ref: MachineRef) -> AnyView { AnyView(ScreenSharePreview(ref: ref)) }
+    #endif
     func keepsSignIn(_ ref: MachineRef) -> Bool { ScreenCredentials.load(ref) != nil }
     func oneTapUnlock(_ ref: MachineRef) -> Bool { ScreenUnlock.isOn(ref) }
     func setOneTapUnlock(_ on: Bool, for ref: MachineRef) { ScreenUnlock.set(on, for: ref) }

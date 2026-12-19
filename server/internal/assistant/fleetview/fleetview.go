@@ -68,6 +68,43 @@ func InteractionDetail(l i18n.Lang, ix proto.Interaction) string {
 	return i18n.T(l, "hub-liveactivity.screen")
 }
 
+// interactionLineMost is how many runes of a pending interaction's work line are kept (the ellipsis after them).
+const interactionLineMost = 60
+
+// InteractionWorkLine returns a pending interaction's line in the Fleet work report.
+func InteractionWorkLine(l i18n.Lang, ix proto.Interaction) string {
+	switch ix.Kind {
+	case proto.IxQuestion:
+		if len(ix.Questions) > 1 { // the count after the first question is kept whole; the question is what gets cut
+			more := func(q string) string {
+				return i18n.T(l, "hub-agents_link.more_questions", i18n.Args{"question": q, "count": len(ix.Questions) - 1})
+			}
+			q := textfmt.OneLine(ix.Questions[0].Question)
+			if q == "" {
+				q = i18n.T(l, "hub-agents_link.question")
+			}
+			return more(textfmt.Clip(q, max(interactionLineMost-utf8.RuneCountInString(more("")), 1)))
+		}
+		if len(ix.Questions) > 0 {
+			return textfmt.Clip(textfmt.OneLine(ix.Questions[0].Question), interactionLineMost)
+		}
+		return i18n.T(l, "hub-agents_link.question")
+	case proto.IxPlan:
+		if p := textfmt.PlanTitle(ix.Plan); p != "" { // which plan: two agents' plans read apart
+			return textfmt.Clip(textfmt.OneLine(i18n.T(l, "hub-agents_link.plan_for", i18n.Args{"plan": p})), interactionLineMost)
+		}
+		return i18n.T(l, "hub-agents_link.plan")
+	case proto.IxPermission:
+		if ix.Summary != "" {
+			return textfmt.Clip(textfmt.OneLine(i18n.T(l, "hub-agents_link.permission_for", i18n.Args{"summary": ix.Summary})), interactionLineMost)
+		}
+		return i18n.T(l, "hub-agents_link.permission")
+	case proto.IxElicitation:
+		return i18n.T(l, "hub-agents_link.elicitation")
+	}
+	return i18n.T(l, "hub-agents_link.screen")
+}
+
 // UnixSeconds is t in seconds since 1970, 0 for the zero time: the Live Activity's times.
 func UnixSeconds(t time.Time) float64 {
 	if t.IsZero() {

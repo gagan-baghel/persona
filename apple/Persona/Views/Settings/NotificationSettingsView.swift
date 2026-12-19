@@ -12,18 +12,33 @@ struct NotificationSettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var page: NotificationSettingsModel?
     @State private var system: UNAuthorizationStatus?
+    /// Turn On's request in flight, until the system's answer is read: the button can't be tapped twice.
+    @State private var asking = false
     #if os(iOS)
     @State private var activitiesAllowed = ActivityAuthorizationInfo().areActivitiesEnabled
     #endif
     /// The quiet-hours request in flight: an older one's answer does not undo a newer choice.
     @State private var quietRequest = 0
-    /// The hub's low-distraction switch (#8157); nil until read, and on a hub without it (the section stays away).
-    @State private var lowDistraction: Bool?
-    /// The low-distraction write in flight: an older one's answer does not undo a newer choice.
-    @State private var lowDistractionRequest = 0
+    /// The hub's low-distraction switch (#8157, `LowDistractionModel`): no section until the hub answers, or on a hub without it.
+    @State private var lowDistraction: LowDistractionModel?
+    /// Extension alert categories (#13402, `ExtensionAlertsModel`): the hub-wide mute list after push grading; no
+    /// section until the hub announces `extension_notify_categories` and the list answers non-empty.
+    @State private var extensionAlerts: ExtensionAlertsModel?
     /// `-openIslandSettings YES` / `-openUrgentCallSettings YES` (DEBUG): the page opened for screenshots.
     @State private var debugPage: DebugPage?
     private enum DebugPage: Hashable { case island, urgentCalls }
+
+    /// What the page's first card offers about the system's permission.
+    enum PermissionCard: Equatable { case ask, openSettings }
+
+    /// The first card for the system's answer `status` (nil: not read yet). Never asked: Turn On, which shows the
+    /// system's prompt, when this device can ask (`canAsk`); iOS Settings has no switch for Persona until it has asked.
+    /// Turned off: Persona's page in iOS Settings. Allowed: none.
+    static func permissionCard(_ status: UNAuthorizationStatus?, canAsk: @autoclosure () -> Bool) -> PermissionCard? {
+        guard let status else { return nil }
+        guard let allowed = status.allowsNotifications else { return canAsk() ? .ask : nil }
+        return allowed ? nil : .openSettings
+    }
 
     #if os(iOS)
     /// Urgent calls need LiveCommunicationKit, whose Mac build lacks symbols the iPhone app uses (#9948).
@@ -33,6 +48,11 @@ struct NotificationSettingsView: View {
     #endif
 
     var body: some View {
+        ScrollViewReader { proxy in content(proxy) }
+    }
+
+    /// The page; `proxy` scrolls it to a section (DEBUG launch arguments).
+    private func content(_ proxy: ScrollViewProxy) -> some View {
         SettingsForm {
             if let error = page?.error {
                 Section {
@@ -43,19 +63,7 @@ struct NotificationSettingsView: View {
                 }
             }
 
-            if systemOff {
-                Section {
-                    Label {
-                        VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                            Text("Notifications are off").font(Theme.Font.heading)
-                            Text("The settings below take effect only after you allow Persona to send notifications in Settings.").font(Theme.Font.caption).foregroundStyle(.secondary)
-                        }
-                    } icon: {
-                        ThemedIcon(Theme.Icon.muted).foregroundStyle(Theme.caution)
-                    }
-                    openSystemSettings
-                }
-            }
+            if let card = shownPermissionCard { permissionSection(card) }
 
             // Whether any of what follows can reach this device while Persona is closed (#5998).
             BackgroundPushSection(status: pushStatus)
@@ -99,8 +107,10 @@ struct NotificationSettingsView: View {
                 .disabled(prefs == nil)
                 SettingsSwitchRow(title: String(localized: "Show Details on Lock Screen"),
                                   detail: String(localized: "When off, the Lock Screen shows only counts and “A permission is waiting”, not agent names or content"),
-                                  symbol: Theme.Icon.view, tint: Theme.Hue.gray, iconColor: .secondary, isOn: binding(\.lockDetails))
+                                  symbol: Theme.Icon.view, tint: Theme.Hue.gray, iconColor: .secondary,
+                                  accessibilityID: "notify.lock-details", isOn: binding(\.lockDetails))
                 .disabled(prefs?.liveActivity != true)
+                LockScreenDetailsSettingsPreview(showDetails: prefs?.liveActivity == true ? prefs?.lockDetails : nil)
                 NavigationLink {
                     IslandSettingsView(island: binding(\.island))
                 } label: {
@@ -147,9 +157,13 @@ struct NotificationSettingsView: View {
             #endif
 
             // The hub's switch, for every device (#8157): after this device's own rows.
-            if let lowDistraction { lowDistractionSection(lowDistraction) }
+            if let on = lowDistraction?.enabled { lowDistractionSection(on) }
 
-            systemSettingsSection
+            if showsSystemSettings { systemSettingsSection }
+
+            // Extension alert categories (#13402): the last section, after push grading. It holds for every device
+            // and appears only with the hub feature and a non-empty list; the model hides itself otherwise.
+            if let extensionAlerts { ExtensionAlertsSection(model: extensionAlerts) }
         }
         .themedPage()
         .detailTitle(String(localized: "Notifications"))
@@ -157,9 +171,13 @@ struct NotificationSettingsView: View {
         .overlay { if page?.spinning != false { ProgressView() } }
         .task { await load() }
         .task { await loadLowDistraction() }
+        .task { await loadExtensionAlerts() }
         .task { await refreshPush() } // the hub's way to this device now, not the one kept since launch (#1859)
         .onChange(of: model.isLive) { _, live in
-            if live { Task { await page?.reloadIfNeeded() } } // the hub is back: read what failed
+            if live {
+                Task { await page?.reloadIfNeeded() } // the hub is back: read what failed
+                Task { await extensionAlerts?.load() }
+            }
         }
         #if DEBUG && os(iOS)
         // `-openIslandSettings YES` (with `-openNotificationSettings YES -tab settings`): Dynamic Island.
@@ -184,7 +202,7 @@ struct NotificationSettingsView: View {
         #endif
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             Task {
-                system = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+                await readSystem()
                 await page?.reloadIfNeeded()
                 await refreshPush()
             }
@@ -192,27 +210,116 @@ struct NotificationSettingsView: View {
             activitiesAllowed = ActivityAuthorizationInfo().areActivitiesEnabled
             #endif
         }
-    }
-
-    /// Allowed for a while (App Clips): iOS only.
-    private static func ephemeral(_ status: UNAuthorizationStatus) -> Bool {
-        status == .ephemeral
-    }
-
-    /// Notifications are not allowed for the app (the system's switch): the page says so first.
-    private var systemOff: Bool {
-        guard let system else { return false }
-        return system != .authorized && system != .provisional && !Self.ephemeral(system)
-    }
-
-    /// Background push at the hub this page's settings go to (#5998).
-    private var pushStatus: PushStatus {
-        var health = PushHealthStore.shared.health
         #if DEBUG
-        // `-showPushHealth refused | moved | unreachable | relay | direct | failed | unknown | unchecked`: a sample, for screenshots.
-        if let sample = UserDefaults.standard.string(forKey: "showPushHealth") { health = .sample(sample, group: model.hub?.group ?? "") }
+        // `-showLowDistraction YES` (with `-openNotificationSettings YES -tab settings`): scrolled to the push grading
+        // section once the hub answered, for screenshots.
+        .task(id: lowDistraction?.enabled != nil) {
+            guard lowDistraction?.enabled != nil, UserDefaults.standard.bool(forKey: "showLowDistraction") else { return }
+            try? await Task.sleep(for: .milliseconds(600))
+            proxy.scrollTo(Self.lowDistractionAnchor, anchor: .center)
+        }
         #endif
-        return health.status(group: model.hub?.group ?? "", allowed: system.map { _ in !systemOff })
+    }
+
+    /// The first card on this page, if any (`permissionCard`): only a permission never asked reads whether this device
+    /// can ask.
+    private var shownPermissionCard: PermissionCard? {
+        #if DEBUG
+        // `-showPushAsk YES` (as for `PushPermissionAskNotice`): Turn On whatever this device answered, and Background
+        // Push as never asked (`pushStatus`), for screenshots.
+        if UserDefaults.standard.bool(forKey: "showPushAsk") { return .ask }
+        #endif
+        return Self.permissionCard(system, canAsk: PushRegistrar.System.live.paired())
+    }
+
+    /// Never asked: what notifications are for, with Turn On. Turned off: the settings below wait for iOS Settings.
+    @ViewBuilder private func permissionSection(_ card: PermissionCard) -> some View {
+        switch card {
+        case .ask:
+            Section {
+                Label {
+                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                        Text("Notifications aren't turned on yet").font(Theme.Font.heading)
+                        Text("Turn on notifications so Persona can tell you when something needs you, even while the app is closed.").font(Theme.Font.caption).foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    ThemedIcon(Theme.Icon.notifications).foregroundStyle(Theme.accent)
+                }
+                Button { turnOn() } label: {
+                    Label("Turn On Notifications", systemImage: Theme.Icon.notifications).lineLimit(1)
+                }
+                .disabled(asking)
+                .accessibilityIdentifier("notify.turnOn")
+            }
+        case .openSettings:
+            Section {
+                Label {
+                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                        Text("Notifications are off").font(Theme.Font.heading)
+                        Text("The settings below take effect only after you allow Persona to send notifications in Settings.").font(Theme.Font.caption).foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    ThemedIcon(Theme.Icon.muted).foregroundStyle(Theme.caution)
+                }
+                openSystemSettings
+            }
+        }
+    }
+
+    /// Turn On: the system's prompt through Persona's registrar (`PushRegistrar.requestPermission`), which registers
+    /// for pushes if it is allowed; the registration's answer brings the route, so the page reads only the system's
+    /// answer and the hub's prefs, not the route.
+    private func turnOn() {
+        guard !asking else { return }
+        Haptics.tap()
+        asking = true
+        Task {
+            await PushRegistrar.shared.requestPermission()?.value
+            await readSystem()
+            asking = false
+            await page?.reloadIfNeeded()
+        }
+    }
+
+    /// The system's answer for Persona's notifications: on opening, on coming back from iOS Settings and after Turn On.
+    private func readSystem() async {
+        system = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+
+    /// The kept push health with the system's answer this page read (`system`) in place of the one kept since launch,
+    /// so Background Push never contradicts the card above it; nil (not read yet): the kept health as it is.
+    static func shownHealth(_ kept: PushHealth, system: UNAuthorizationStatus?) -> PushHealth {
+        guard let system else { return kept }
+        var health = kept
+        health.notificationsAllowed = system.allowsNotifications
+        return health
+    }
+
+    /// Background push at the hub this page's settings go to (#5998), with the system's answer read here
+    /// (`shownHealth`).
+    private var pushStatus: PushStatus {
+        var health = Self.shownHealth(PushHealthStore.shared.health, system: system)
+        #if DEBUG
+        // `-showPushHealth refused | moved | unreachable | relay | direct | failed | unknown | unchecked`: a sample,
+        // for screenshots, with notifications allowed whatever this device answered. Else `-showPushAsk YES`: never
+        // asked, as the Turn On card above says.
+        if let sample = UserDefaults.standard.string(forKey: "showPushHealth") {
+            health = .sample(sample, group: model.hub?.group ?? "")
+        } else if UserDefaults.standard.bool(forKey: "showPushAsk") {
+            health.notificationsAllowed = nil
+        }
+        #endif
+        return health.status(group: model.hub?.group ?? "", allowed: nil)
+    }
+
+    /// The bottom link to iOS Settings, except while the permission was never asked: iOS Settings has no notification
+    /// options for Persona until it has asked.
+    private var showsSystemSettings: Bool {
+        #if DEBUG
+        // `-showPushAsk YES`: hidden too, so screenshots of the Turn On card show the never-asked page.
+        if UserDefaults.standard.bool(forKey: "showPushAsk") { return false }
+        #endif
+        return system != .notDetermined
     }
 
     private var systemSettingsSection: some View {
@@ -237,48 +344,60 @@ struct NotificationSettingsView: View {
         return String(localized: "After finishing, Persona waits \(delay) and skips the notification if you've already looked on your computer or in the app. It notifies once, after background tasks and subagents are all done. A “long task” is a turn that ran \(long) or longer; quick answers are best read where you asked.")
     }
 
+    /// The push grading footer: for every device, on by default (#22449), and what still notifies; the web's words.
+    static let lowDistractionFooter: LocalizedStringResource = "For all your devices (on by default). Questions, approvals, decisions only you can make, reminders you asked for and urgent alerts notify you; routine progress, task results and “Please verify” requests wait for the briefing and Notifications, and finished agents stay silent in Notifications."
+
     /// Low-distraction mode (#8157): the hub's push grading switch (docs/server/server.md "Push grading"), the same one
     /// persona_settings `notifications.low_distraction` changes after a card. It is the hub's, not this device's: the
-    /// footer says so and what still comes.
+    /// footer says so, that it is on by default, and what still comes.
     private func lowDistractionSection(_ on: Bool) -> some View {
         Section {
             SettingsSwitchRow(title: String(localized: "Low-Distraction Mode"),
                               detail: String(localized: "Only what needs you notifies you; the rest waits for the briefing"),
                               symbol: Theme.Icon.muted, tint: Theme.Hue.orange, iconColor: Theme.Hue.orange,
                               accessibilityID: "notify.lowDistraction",
-                              isOn: Binding { on } set: { saveLowDistraction($0) })
+                              isOn: Binding { on } set: { lowDistraction?.set($0) })
+                .id(Self.lowDistractionAnchor)
         } footer: {
-            Text("For all your devices. When on, questions, approvals, decisions only you can make, your reminders and the main conversation's notices still notify you; task results, “Please verify” requests and other conversations' notices wait for the briefing and Held Pushes, and finished agents stay silent.")
+            Text(Self.lowDistractionFooter)
         }
     }
 
-    /// Reads the switch; a hub without it (404) or one that does not answer shows no section.
+    /// Where `-showLowDistraction YES` (DEBUG) scrolls the page to.
+    private static let lowDistractionAnchor = "notify.lowDistraction.section"
+
+    /// Reads the switch: the hub's answer is shown, and until it answers (or when it has none) no section is.
     private func loadLowDistraction() async {
-        guard let api = model.api, !model.isDemo else { return }
-        let request = lowDistractionRequest
-        let on = try? await api.pushLnMode().enabled
-        guard request == lowDistractionRequest else { return }
-        lowDistraction = on
+        guard model.api != nil, !model.isDemo else { return }
+        if lowDistraction == nil {
+            let api = { [model] in model.api }
+            lowDistraction = LowDistractionModel(deps: .init(
+                read: {
+                    guard let api = api() else { throw APIError(status: 0, message: String(localized: "Not connected to the hub yet")) }
+                    return try await api.pushLnMode()
+                },
+                write: { on in
+                    guard let api = api() else { throw APIError(status: 0, message: String(localized: "Not connected to the hub yet")) }
+                    return try await api.setPushLnMode(on)
+                },
+                saved: { on in
+                    #if os(iOS)
+                    AssistantNotificationsStore.shared.handlePushGradingChanged(enabled: on)
+                    #endif
+                    Haptics.success()
+                },
+                failed: { [model] in model.show($0) }))
+        }
+        await lowDistraction?.load()
     }
 
-    /// Shown at once; the hub's answer then stands, and a refusal puts the switch back and says why.
-    private func saveLowDistraction(_ on: Bool) {
-        guard let api = model.api, let before = lowDistraction, before != on else { return }
-        lowDistraction = on
-        lowDistractionRequest += 1
-        let request = lowDistractionRequest
-        Task {
-            do {
-                let saved = try await api.setPushLnMode(on)
-                guard request == lowDistractionRequest else { return }
-                lowDistraction = saved.enabled
-                Haptics.success()
-            } catch {
-                guard request == lowDistractionRequest else { return }
-                lowDistraction = before
-                model.show(error)
-            }
+    /// Extension alerts (#13402): the model gates the fetch on the hub feature itself and hides the section when the
+    /// list is empty or the route is missing (an older hub). The live Deps read the shared AppModel's API and features.
+    private func loadExtensionAlerts() async {
+        if extensionAlerts == nil {
+            extensionAlerts = ExtensionAlertsModel()
         }
+        await extensionAlerts?.load()
     }
 
     @ViewBuilder private func quietHoursSection(_ quiet: QuietHours) -> some View {
@@ -360,14 +479,15 @@ struct NotificationSettingsView: View {
     /// The prefs as the page shows them: the hub's last answer with the changes still waiting (nil until read).
     private var prefs: NotifyPrefs? { page?.prefs }
 
-    /// Background Push's route at this page's hub, read again (#1859).
+    /// Background Push's route at this page's hub, read again (#1859) when there is a registration to read
+    /// (`PushRegistrar.refreshRoute`).
     private func refreshPush() async {
         guard let api = model.api, let group = model.hub?.group, !model.isDemo else { return }
         await PushRegistrar.shared.refreshRoute(group: group) { try await api.deviceTokens(timeout: 15) }
     }
 
     private func load() async {
-        system = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        await readSystem()
         if page == nil {
             let api = { [model] in model.api }
             page = NotificationSettingsModel(deps: .init(

@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Confirmed facts -->
+    <string name="knowledge_ui_confirmed_facts_title">確認済みの事実</string>
+    <string name="knowledge_ui_confirmed_facts_add">追加</string>
+    <string name="knowledge_ui_confirmed_facts_edit">編集</string>
+    <string name="knowledge_ui_confirmed_facts_empty">確認済みの事実はまだありません。</string>
+    <string name="knowledge_ui_confirmed_facts_hint">Persona がこの項目を更新しても、あなたの訂正は保持されます。</string>
+    <string name="knowledge_ui_confirmed_facts_edit_hint">Persona に保持してほしい事実を入力してください。消去するには、すべてのテキストを削除して保存します。</string>
+    <string name="knowledge_ui_confirmed_facts_save_failed">確認済みの事実を保存できませんでした。下書きは保持されています。保存を再試行してください：%1$s</string>
+    <string name="knowledge_ui_confirmed_facts_retry_save">保存を再試行</string>
+    <string name="knowledge_ui_confirmed_facts_refreshing">保存しました。最新の項目を読み込んでいます…</string>
+    <string name="knowledge_ui_confirmed_facts_refresh_failed">確認済みの事実は保存されましたが、最新の項目を読み込めませんでした。再読み込みしてください：%1$s</string>
+    <string name="knowledge_ui_confirmed_facts_retry_refresh">再読み込み</string>
+    <string name="knowledge_ui_confirmed_facts_entry_changed">読み込まれた項目がこのページと一致しません。一覧に戻り、項目を開き直してください。</string>
+
+    <!-- Relationships -->
+    <string name="knowledge_ui_rel_action">関連付けを解除</string>
+    <string name="knowledge_ui_rel_title">関連付けを解除しますか？</string>
+    <string name="knowledge_ui_rel_remove">解除</string>
+    <string name="knowledge_ui_rel_retry_remove">解除を再試行</string>
+    <string name="knowledge_ui_rel_retry_read">確認を再試行</string>
+    <string name="knowledge_ui_rel_close">閉じる</string>
+    <string name="knowledge_ui_rel_confirm">「%1$s」と「%2$s」の関連付けを解除しますか？</string>
+    <string name="knowledge_ui_rel_keep">両方の項目と、その内容および確認済みの情報は保持されます。</string>
+    <string name="knowledge_ui_rel_exclude_title">この関連付けだけが対象です</string>
+    <string name="knowledge_ui_rel_exclude">Persona が「%1$s」と「%2$s」を自動で再び関連付けることはありません。その他の関連付けは引き続き自動で更新されます。</string>
+    <string name="knowledge_ui_rel_lock_option">両方のリストの自動変更も停止する</string>
+    <string name="knowledge_ui_rel_lock">「%1$s」：%2$sリスト全体を自動変更から保護します。</string>
+    <string name="knowledge_ui_rel_lock_hint">この2つのリスト内のすべての関連付けに影響します。自動更新では、これらのリストに他の関連付けを追加したり、削除したりしなくなります。</string>
+    <string name="knowledge_ui_rel_list_people">人物</string>
+    <string name="knowledge_ui_rel_list_chats">チャット</string>
+    <string name="knowledge_ui_rel_list_projects">プロジェクト</string>
+    <string name="knowledge_ui_rel_list_items">関連項目</string>
+    <string name="knowledge_ui_rel_list_locked">ロック済み</string>
+    <string name="knowledge_ui_rel_removing">関連付けを解除中…</string>
+    <string name="knowledge_ui_rel_reading">両方の項目を確認中…</string>
+    <string name="knowledge_ui_rel_success">関連付けの解除と、両方の項目のリスト保護を確認しました。</string>
+    <string name="knowledge_ui_rel_success_excluded">関連付けを解除しました。Persona が自動で元に戻すことはありません。</string>
+    <string name="knowledge_ui_rel_accepted_read_error">Persona サーバーはリクエストを受け付けましたが、確認に失敗しました：%1$s。確認を再試行しても解除リクエストは再送信せず、両方の項目のみを確認します。</string>
+    <string name="knowledge_ui_rel_rejected_read_error">解除リクエストに失敗しました：%1$s。一部の変更は保存されている可能性があります。確認にも失敗しました：%2$s。解除を再試行する前に、確認を再試行してください。</string>
+    <string name="knowledge_ui_rel_partial">解除リクエストに失敗しました：%1$s。最新の項目からは、解除とリスト保護の完了を確認できません。一部の変更は保存されている可能性があります。解除を再試行して、同じ修正を完了してください。</string>
+    <string name="knowledge_ui_rel_unconfirmed">Persona サーバーから応答がありましたが、両方の項目で解除とリスト保護を確認できません。Persona サーバーの更新が必要な可能性があります。確認を再試行するか、閉じて Persona サーバーのバージョンを確認してからやり直してください。</string>
+    <string name="knowledge_ui_rel_pending">「%1$s」と「%2$s」の関連付けの修正は未完了です。修正を確認して解除を完了するか、結果を確認してください。</string>
+    <string name="knowledge_ui_rel_review">未完了の修正を確認</string>
+    <string name="knowledge_ui_rel_removed_title">解除した関連付け</string>
+    <string name="knowledge_ui_rel_removed_hint">Persona はこれらを自動で再び関連付けません。再び許可すると、Persona が自動で判断します。</string>
+    <string name="knowledge_ui_rel_allow">再び許可</string>
+    <string name="knowledge_ui_rel_allow_label">「%1$s」を再び許可</string>
+    <string name="knowledge_ui_rel_allow_failed">再び許可できませんでした：%1$s</string>
+    <string name="knowledge_ui_rel_allow_unconfirmed">Persona サーバーから応答がありましたが、「%1$s」はまだ除外されています。Persona サーバーの更新が必要な可能性があります。</string>
+
+    <!-- Project lessons -->
+    <string name="knowledge_ui_lessons_title">完了したタスクから学んだこと</string>
+    <plurals name="knowledge_ui_lessons_show_all">
+        <item quantity="other">%1$d件をすべて表示</item>
+    </plurals>
+    <string name="knowledge_ui_lessons_footer_on">このプロジェクトのタスクが、やり直しや補足を経て承認されたときに学んだことです。このプロジェクトの新しい Agent は、始める前に繰り返しの多いものを受け取ります。違っていれば修正できます。削除したものは二度と学びません。</string>
+    <string name="knowledge_ui_lessons_footer_off">「完了したタスクから学ぶ」はオフです（設定 › Persona）。新しく学ぶことはなく、新しい Agent もこれらを受け取りません。ここで修正や削除はできます。</string>
+    <string name="knowledge_ui_lessons_kind_repeated_mistake">繰り返したミス</string>
+    <string name="knowledge_ui_lessons_kind_missing_context">補足が必要だった背景</string>
+    <string name="knowledge_ui_lessons_kind_wasted_step">時間を無駄にした手順</string>
+    <string name="knowledge_ui_lessons_kind_improvement">よりよい進め方</string>
+    <string name="knowledge_ui_lessons_stale">最近は見られない</string>
+    <plurals name="knowledge_ui_lessons_seen">
+        <item quantity="other">%1$d回</item>
+    </plurals>
+    <string name="knowledge_ui_lessons_last_seen">最後は%1$s</string>
+    <string name="knowledge_ui_lessons_from">元のタスク：%1$s</string>
+    <string name="knowledge_ui_lessons_untitled_task">完了したタスク</string>
+    <string name="knowledge_ui_lessons_edited">あなたが修正</string>
+    <string name="knowledge_ui_lessons_edit">修正</string>
+    <string name="knowledge_ui_lessons_delete">削除</string>
+    <string name="knowledge_ui_lessons_edit_title">教訓を修正</string>
+    <string name="knowledge_ui_lessons_edit_hint">このプロジェクトの新しい Agent に読んでほしい形で書いてください。</string>
+    <string name="knowledge_ui_lessons_too_long">%1$d文字以内にしてください。</string>
+    <string name="knowledge_ui_lessons_save_failed">保存できませんでした：%1$s</string>
+    <string name="knowledge_ui_lessons_delete_title">この教訓を削除しますか？</string>
+    <string name="knowledge_ui_lessons_delete_body">このプロジェクトの新しい Agent はこれを受け取らなくなり、Persona も二度と学びません。</string>
+    <string name="knowledge_ui_lessons_delete_failed">削除できませんでした：%1$s</string>
+    <string name="knowledge_ui_lessons_changed_elsewhere">この教訓は別のデバイスで変更されました。最新の内容を表示しています。</string>
+
+    <!-- Project tree -->
+    <string name="knowledge_ui_tree_title">プロジェクトツリー</string>
+    <string name="knowledge_ui_tree_parent">親プロジェクト</string>
+    <string name="knowledge_ui_tree_top_level">最上位（親なし）</string>
+    <string name="knowledge_ui_tree_change">変更</string>
+    <string name="knowledge_ui_tree_move_to">移動…</string>
+    <string name="knowledge_ui_tree_rename">名前を変更</string>
+    <string name="knowledge_ui_tree_rename_title">プロジェクト名を変更</string>
+    <string name="knowledge_ui_tree_rename_placeholder">プロジェクト名</string>
+    <string name="knowledge_ui_tree_locked">あなたが配置</string>
+    <string name="knowledge_ui_tree_deep_hint">%1$d 階層です。このままでも使えますが、%2$d 階層以内のほうが見やすくなります。</string>
+    <string name="knowledge_ui_tree_why_self">このプロジェクト自身です</string>
+    <string name="knowledge_ui_tree_why_below">このプロジェクトの配下にあります</string>
+    <string name="knowledge_ui_tree_why_here">すでにここにあります</string>
+    <string name="knowledge_ui_tree_warn_deep">%1$d 階層になります（推奨：%2$d 階層以内）</string>
+    <string name="knowledge_ui_tree_children">サブプロジェクト</string>
+    <string name="knowledge_ui_tree_move_out">外に出す</string>
+    <string name="knowledge_ui_tree_no_children">サブプロジェクトはまだありません。</string>
+    <string name="knowledge_ui_tree_moved_under">「%1$s」を「%2$s」の下に移動しました</string>
+    <string name="knowledge_ui_tree_moved_top">「%1$s」を最上位に移動しました</string>
+    <string name="knowledge_ui_tree_move_failed">移動できませんでした：%1$s</string>
+    <string name="knowledge_ui_tree_undo">取り消す</string>
+    <string name="knowledge_ui_tree_milestones">マイルストーン</string>
+    <string name="knowledge_ui_tree_add_milestone">マイルストーンを追加</string>
+    <string name="knowledge_ui_tree_edit_milestone">マイルストーンを編集</string>
+    <string name="knowledge_ui_tree_no_milestones">マイルストーンはまだありません。追加すると目標日と確認状況を示せます。</string>
+    <string name="knowledge_ui_tree_ms_title">タイトル</string>
+    <string name="knowledge_ui_tree_ms_title_placeholder">マイルストーン名</string>
+    <string name="knowledge_ui_tree_ms_target">目標日</string>
+    <string name="knowledge_ui_tree_ms_target_unset">目標日なし</string>
+    <string name="knowledge_ui_tree_ms_target_clear">日付をクリア</string>
+    <string name="knowledge_ui_tree_ms_state">確認</string>
+    <string name="knowledge_ui_tree_ms_state_open">進行中</string>
+    <string name="knowledge_ui_tree_ms_state_accepted">承認済み</string>
+    <string name="knowledge_ui_tree_ms_state_not_accepted">未承認</string>
+    <string name="knowledge_ui_tree_milestone_added">マイルストーンを追加しました</string>
+    <string name="knowledge_ui_tree_milestone_saved">マイルストーンを保存しました</string>
+    <string name="knowledge_ui_tree_milestone_removed">マイルストーンを削除しました</string>
+    <string name="knowledge_ui_tree_remove">削除</string>
+
+    <!-- Detail search matches -->
+    <string name="knowledge_ui_matches_title">「%1$s」の検索結果</string>
+    <string name="knowledge_ui_matches_in_name">「%1$s」はタイトルまたは詳細情報に含まれています。</string>
+    <string name="knowledge_ui_matches_chat_day">チャット履歴 · %1$s</string>
+    <string name="knowledge_ui_matches_source_minutes">議事録</string>
+    <string name="knowledge_ui_matches_source_recap">1日のまとめ</string>
+    <string name="knowledge_ui_matches_message_line">%1$s：%2$s</string>
+    <plurals name="knowledge_ui_matches_show_all">
+        <item quantity="other">%1$d 件の一致をすべて表示</item>
+    </plurals>
+
+    <!-- Chat In Inbox -->
+    <string name="knowledge_ui_inbox_title">受信トレイ</string>
+    <plurals name="knowledge_ui_inbox_done">
+        <item quantity="other">対応済み %1$d 件</item>
+    </plurals>
+    <string name="knowledge_ui_inbox_open_item">受信トレイで開く：%1$s</string>
+    <string name="knowledge_ui_inbox_tier_action">対応が必要</string>
+    <string name="knowledge_ui_inbox_tier_working">処理中</string>
+    <string name="knowledge_ui_inbox_tier_fyi">共有</string>
+    <string name="knowledge_ui_inbox_tier_noise">低優先</string>
+    <string name="knowledge_ui_cancel">キャンセル</string>
+</resources>

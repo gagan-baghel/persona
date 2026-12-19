@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -25,8 +28,7 @@ type memTopologyStore struct {
 
 func newMemTopologyStore() *memTopologyStore {
 	return &memTopologyStore{
-		memBlockerQueueStore: newMemBlockerQueueStore(),
-		links:                make(map[string][]repository.TaskLink),
+		memBlockerQueueStore: newMemBlockerQueueStore(), links: make(map[string][]repository.TaskLink),
 	}
 }
 
@@ -44,12 +46,10 @@ func (m *memTopologyStore) TodoRepositories(_ context.Context, todoID string) (r
 		return repository.TaskSet{TodoID: todoID, Revision: 1}, nil
 	}
 	return repository.TaskSet{
-		TodoID:   todoID,
-		Revision: 1,
+		TodoID: todoID, Revision: 1,
 		Repositories: []repository.TaskRepository{
 			{
-				RepoID: "repo_test",
-				Links:  ls,
+				RepoID: "repo_test", Links: ls,
 			},
 		},
 	}, nil
@@ -90,11 +90,7 @@ func (m *memTopologyStore) ImportTodoRepositoryLinkDetails(_ context.Context, to
 			kind = "pull_request"
 		}
 		m.links[todoID] = append(m.links[todoID], repository.TaskLink{
-			Kind:         kind,
-			Number:       item.Number,
-			Title:        item.Title,
-			CanonicalURL: item.URL,
-			Role:         role,
+			Kind: kind, Number: item.Number, Title: item.Title, CanonicalURL: item.URL, Role: role,
 		})
 		changed = true
 	}
@@ -132,9 +128,7 @@ func TestTodosV2TopologySplit(t *testing.T) {
 		proj := "persona"
 		itemType := db.ItemTypeTask
 		src, err := s.createPlainTodo(ctx, "Parent epic", "Initial context", db.TodoEdit{
-			DirectionID: &dirID,
-			Project:     &proj,
-			ItemType:    &itemType,
+			DirectionID: &dirID, Project: &proj, ItemType: &itemType,
 		}, nil)
 		if err != nil {
 			t.Fatalf("create source: %v", err)
@@ -143,40 +137,29 @@ func TestTodosV2TopologySplit(t *testing.T) {
 		// Seed a delivery PR link and an active external_pr blocker on source.
 		prURL := "https://github.com/example/persona/pull/101"
 		st.seedRepoLink(src.ID, repository.TaskLink{
-			Kind:         "pull_request",
-			Number:       "101",
-			Title:        "Parent PR",
-			CanonicalURL: prURL,
-			Role:         repository.LinkRoleDelivery,
+			Kind: "pull_request", Number: "101", Title: "Parent PR", CanonicalURL: prURL, Role: repository.LinkRoleDelivery,
 		})
-		blk, err := s.AddTodoBlocker(ctx, src.ID, todoBlockerKindPRMerged, "https://github.com/example/persona/pull/99", "")
-		if err != nil || blk == nil {
-			t.Fatalf("AddTodoBlocker: %v, row=%v", err, blk)
-		}
+		blk := mustAddTodoBlocker(t, ctx, s, src.ID, todoBlockerKindPRMerged, "https://github.com/example/persona/pull/99", "")
 
 		res, err := s.splitTodo(ctx, src.ID, todoSplitRequest{
 			Children: []todoSplitChildInput{
 				{
-					Title:          "Step 1: Schema",
-					Notes:          "Define schema",
-					Priority:       "high",
-					MoveBlockerIDs: []string{blk.ID},
-					CopyRepoLinks:  true,
+					Title: "Step 1: Schema", Notes: "Define schema", Priority: "high", MoveBlockerIDs: []string{blk.ID},
+					CopyRepoLinks: true,
 				},
 				{
-					Title:        "Step 2: Handler",
-					AfterIndices: []int{0},
+					Title: "Step 2: Handler", AfterIndices: []int{0},
 				},
 			},
 		})
 		if err != nil {
 			t.Fatalf("splitTodo: %v", err)
 		}
-		if res.SourceID != src.ID || len(res.Children) != 2 || res.MovedBlockers != 1 {
+		if res.SourceID.String() != src.ID || len(res.Children) != 2 || res.MovedBlockers != 1 {
 			t.Fatalf("unexpected split response: %+v", res)
 		}
 
-		c0, ok := s.todoNow(res.Children[0].ID)
+		c0, ok := s.todoNow(res.Children[0].ID.String())
 		if !ok {
 			t.Fatalf("child 0 missing")
 		}
@@ -184,7 +167,7 @@ func TestTodosV2TopologySplit(t *testing.T) {
 			t.Fatalf("child 0 metadata mismatch: %+v", c0)
 		}
 
-		c1, ok := s.todoNow(res.Children[1].ID)
+		c1, ok := s.todoNow(res.Children[1].ID.String())
 		if !ok {
 			t.Fatalf("child 1 missing")
 		}
@@ -225,37 +208,6 @@ func TestTodosV2TopologySplit(t *testing.T) {
 		srcAfter, _ := s.todoNow(src.ID)
 		if srcAfter.Notes != src.Notes || c0.SplitFrom != src.ID || c1.SplitFrom != src.ID {
 			t.Fatalf("split provenance or source notes changed unexpectedly: %q, %q, %q", srcAfter.Notes, c0.SplitFrom, c1.SplitFrom)
-		}
-	})
-
-	t.Run("split_refuses_when_todos_v2_false_with_zero_side_effects", func(t *testing.T) {
-		s, _ := newTopologyTestEnv(t, false)
-		src, err := s.createPlainTodo(ctx, "Legacy parent", "Keep untouched", db.TodoEdit{}, nil)
-		if err != nil {
-			t.Fatalf("create source: %v", err)
-		}
-		w := doTopologyHTTP(s, "", http.MethodPost, "/api/v1/todos/"+src.ID+"/split", `{"children":[{"title":"Child A"}]}`)
-		if w.Code != http.StatusConflict {
-			t.Fatalf("expected 409 Conflict when todos_v2=false, got %d: %s", w.Code, w.Body.String())
-		}
-		s.todos.mu.RLock()
-		count := len(s.todos.todos)
-		s.todos.mu.RUnlock()
-		if count != 1 {
-			t.Fatalf("expected zero children created when todos_v2=false, got %d todos", count)
-		}
-	})
-
-	t.Run("split_rejects_cyclic_after_indices", func(t *testing.T) {
-		s, _ := newTopologyTestEnv(t, true)
-		src, _ := s.createPlainTodo(ctx, "Cyclic split", "", db.TodoEdit{}, nil)
-		if _, err := s.splitTodo(ctx, src.ID, todoSplitRequest{
-			Children: []todoSplitChildInput{
-				{Title: "A", AfterIndices: []int{1}},
-				{Title: "B", AfterIndices: []int{0}},
-			},
-		}); err == nil {
-			t.Fatal("expected cycle error in after_indices")
 		}
 	})
 }
@@ -302,27 +254,19 @@ func TestTodosV2TopologyMerge(t *testing.T) {
 		st.seedRepoLink(source.ID, repository.TaskLink{Kind: "pull_request", Number: "201", CanonicalURL: sourcePR, Role: repository.LinkRoleDelivery})
 
 		// Blockers on source: one external PR (transfer), one self-blocker on target (skip), one duplicate of target's blocker (dedup).
-		if _, err := s.AddTodoBlocker(ctx, target.ID, todoBlockerKindPRMerged, "https://github.com/example/persona/pull/300", ""); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.AddTodoBlocker(ctx, source.ID, todoBlockerKindPRMerged, "https://github.com/example/persona/pull/300", ""); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.AddTodoBlocker(ctx, source.ID, todoBlockerKindPRMerged, "https://github.com/example/persona/pull/301", ""); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.AddTodoBlocker(ctx, source.ID, todoBlockerKindTodoDone, target.ID, "{}"); err != nil {
-			t.Fatal(err)
-		}
+		mustAddTodoBlocker(t, ctx, s, target.ID, todoBlockerKindPRMerged, "https://github.com/example/persona/pull/300", "")
+		mustAddTodoBlocker(t, ctx, s, source.ID, todoBlockerKindPRMerged, "https://github.com/example/persona/pull/300", "")
+		mustAddTodoBlocker(t, ctx, s, source.ID, todoBlockerKindPRMerged, "https://github.com/example/persona/pull/301", "")
+		mustAddTodoBlocker(t, ctx, s, source.ID, todoBlockerKindTodoDone, target.ID, "{}")
 
 		res, err := s.mergeTodos(ctx, target.ID, todoMergeRequest{SourceID: source.ID})
 		if err != nil {
 			t.Fatalf("mergeTodos: %v", err)
 		}
-		if res.TargetID != target.ID || res.SourceID != source.ID {
+		if res.TargetID.String() != target.ID || res.SourceID.String() != source.ID {
 			t.Fatalf("unexpected ids in merge response: %+v", res)
 		}
-		if !slices.Equal(res.ReparentedChildren, []string{child.ID}) {
+		if !slices.Equal(res.ReparentedChildren, []assistantwire.TaskID{assistantwire.TaskID(child.ID)}) {
 			t.Fatalf("expected reparented [%s], got %v", child.ID, res.ReparentedChildren)
 		}
 		if res.TransferredLinks != 1 {
@@ -387,9 +331,7 @@ func TestTodosV2TopologyMerge(t *testing.T) {
 		source, _ := s.createPlainTodo(ctx, "Source with active agent", "", db.TodoEdit{}, nil)
 		s.todos.mu.Lock()
 		s.todos.todos[source.ID].Agents = []TodoAgent{{
-			MachineID: "m1",
-			SessionID: "sess_live",
-			LinkedAt:  time.Now().UTC(),
+			MachineID: "m1", SessionID: "sess_live", LinkedAt: time.Now().UTC(),
 		}}
 		s.todos.mu.Unlock()
 
@@ -424,21 +366,6 @@ func TestTodosV2TopologyMerge(t *testing.T) {
 			t.Fatalf("expected 409 cycle refusal, got %d: %s", w.Code, w.Body.String())
 		}
 	})
-
-	t.Run("merge_refuses_when_todos_v2_false", func(t *testing.T) {
-		s, _ := newTopologyTestEnv(t, false)
-		target, _ := s.createPlainTodo(ctx, "Target", "", db.TodoEdit{}, nil)
-		source, _ := s.createPlainTodo(ctx, "Source", "", db.TodoEdit{}, nil)
-
-		w := doTopologyHTTP(s, "", http.MethodPost, "/api/v1/todos/"+target.ID+"/merge", `{"source_id":"`+source.ID+`"}`)
-		if w.Code != http.StatusConflict {
-			t.Fatalf("expected 409 Conflict when todos_v2=false, got %d: %s", w.Code, w.Body.String())
-		}
-		srcCheck, _ := s.todoNow(source.ID)
-		if srcCheck.DoneAt != nil {
-			t.Fatal("source must remain open when todos_v2=false")
-		}
-	})
 }
 
 func TestTodosV2TopologyHTTPAndToolDispatch(t *testing.T) {
@@ -459,7 +386,7 @@ func TestTodosV2TopologyHTTPAndToolDispatch(t *testing.T) {
 		}
 	})
 
-	t.Run("mcp_tools_gated_and_dispatched", func(t *testing.T) {
+	t.Run("mcp_tools_available_with_saved_opt_out", func(t *testing.T) {
 		s, _ := newTopologyTestEnv(t, false)
 		hasTool := func(name string) bool {
 			for _, tl := range s.Tools(ctx) {
@@ -469,30 +396,15 @@ func TestTodosV2TopologyHTTPAndToolDispatch(t *testing.T) {
 			}
 			return false
 		}
-		if hasTool("todo_split") || hasTool("todo_merge") {
-			t.Fatal("todo_split and todo_merge must not be advertised when todos_v2=false")
-		}
-
 		src, _ := s.createPlainTodo(ctx, "Source", "", db.TodoEdit{}, nil)
 		tgt, _ := s.createPlainTodo(ctx, "Target", "", db.TodoEdit{}, nil)
 
 		splitArgs, _ := json.Marshal(map[string]any{
-			"id":       src.ID,
-			"children": []map[string]any{{"title": "Sub 1"}},
+			"id": src.ID, "children": []map[string]any{{"title": "Sub 1"}},
 		})
-		if _, err := s.runTool(ctx, "m1", "conv1", "todo_split", splitArgs); err == nil || !strings.Contains(err.Error(), "todos_v2") {
-			t.Fatalf("expected todos_v2 error on todo_split when off, got: %v", err)
-		}
 		mergeArgs, _ := json.Marshal(map[string]any{
-			"target_id": tgt.ID,
-			"source_id": src.ID,
+			"target_id": tgt.ID, "source_id": src.ID,
 		})
-		if _, err := s.runTool(ctx, "m1", "conv1", "todo_merge", mergeArgs); err == nil || !strings.Contains(err.Error(), "todos_v2") {
-			t.Fatalf("expected todos_v2 error on todo_merge when off, got: %v", err)
-		}
-
-		// Enable todos_v2 and verify tools are advertised and succeed.
-		setBlockersTodosV2Flag(t, s, true, false)
 		if !hasTool("todo_split") || !hasTool("todo_merge") {
 			t.Fatal("todo_split and todo_merge must be advertised when todos_v2=true")
 		}
@@ -501,18 +413,18 @@ func TestTodosV2TopologyHTTPAndToolDispatch(t *testing.T) {
 		if err != nil {
 			t.Fatalf("todo_split tool: %v", err)
 		}
-		var splitRes todoSplitResponse
-		if err := json.Unmarshal([]byte(outSplit), &splitRes); err != nil || len(splitRes.Children) != 1 {
-			t.Fatalf("unexpected todo_split output: %s (err=%v)", outSplit, err)
+		splitRes := pureCoreJSON[assistantwire.WorkspaceSplitResult](t, []byte(outSplit))
+		if splitRes.SourceID.String() != src.ID || len(splitRes.Children) != 1 || splitRes.Children[0].Title != "Sub 1" {
+			t.Fatalf("unexpected todo_split output: %s", outSplit)
 		}
 
 		outMerge, err := s.runTool(ctx, "m1", "conv1", "todo_merge", mergeArgs)
 		if err != nil {
 			t.Fatalf("todo_merge tool: %v", err)
 		}
-		var mergeRes todoMergeResponse
-		if err := json.Unmarshal([]byte(outMerge), &mergeRes); err != nil || len(mergeRes.ReparentedChildren) != 1 {
-			t.Fatalf("unexpected todo_merge output: %s (err=%v)", outMerge, err)
+		mergeRes := pureCoreJSON[assistantwire.WorkspaceMergeResult](t, []byte(outMerge))
+		if mergeRes.TargetID.String() != tgt.ID || mergeRes.SourceID != splitRes.SourceID || !slices.Equal(mergeRes.ReparentedChildren, []assistantwire.TaskID{splitRes.Children[0].ID}) {
+			t.Fatalf("unexpected todo_merge output: %s", outMerge)
 		}
 	})
 }

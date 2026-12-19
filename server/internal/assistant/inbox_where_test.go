@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -61,7 +63,7 @@ func TestFillMigratedWhere(t *testing.T) {
 func TestMigratedInboxWhere(t *testing.T) {
 	ctx := context.Background()
 	h := newInboxHub(t)
-	if err := h.inboxReady(ctx); err != nil {
+	if err := h.Service.inboxReady(ctx); err != nil {
 		t.Fatal(err)
 	}
 	p := &extensionLark{}
@@ -77,7 +79,7 @@ func TestMigratedInboxWhere(t *testing.T) {
 	}
 	p.things = []connector.InboxThing{chat("5", "Example Group")}
 	h.collectInbox(ctx, roundPoll)
-	it := h.inbox.items["lark:10:5"]
+	it := h.Service.inbox.items["lark:10:5"]
 	if it == nil || it.Where != "Example Group" {
 		t.Fatalf("item %+v", it)
 	}
@@ -89,7 +91,7 @@ func TestMigratedInboxWhere(t *testing.T) {
 	// The chat is renamed in the source: the next move carries the new name.
 	p.things[0] = chat("6", "Renamed Group")
 	h.collectInbox(ctx, roundPoll)
-	if it = h.inbox.items["lark:10:5"]; it == nil || it.Last != "6" || it.Where != "Renamed Group" {
+	if it = h.Service.inbox.items["lark:10:5"]; it == nil || it.Last != "6" || it.Where != "Renamed Group" {
 		t.Fatalf("a rename did not follow: %+v", it)
 	}
 
@@ -98,7 +100,7 @@ func TestMigratedInboxWhere(t *testing.T) {
 		Extra: &connector.ThingExtra{Source: "lark", Account: "feishu", AccountName: "飞书", LegacyID: "doc:n1:100", Count: 1,
 			StartedAt: now, Doc: rawJSON(InboxDoc{NoticeID: "n1", Type: "sheet"})}})
 	h.collectInbox(ctx, roundPoll)
-	doc := h.inbox.items["doc:n1:100"]
+	doc := h.Service.inbox.items["doc:n1:100"]
 	if doc == nil || doc.Where != "" {
 		t.Fatalf("doc item %+v", doc)
 	}
@@ -133,9 +135,9 @@ func TestInboxWhereListed(t *testing.T) {
 	h := muteHub(t)
 	it := &InboxItem{ID: "lark:F1:5", Source: "lark", Kind: KindGroup, Title: "示例 A 周四下午可以", Where: "Example Group",
 		UpdatedAt: time.Now(), Last: "5", Count: 1, Lark: &InboxLark{FeedID: "F1", IsGroup: true, SenderID: "u1"}, Sender: "丙"}
-	h.inbox.mu.Lock()
-	h.inbox.items[it.ID] = it
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[it.ID] = it
+	h.Service.inbox.mu.Unlock()
 	mux := h.routes()
 
 	code, out := inboxCall(t, mux, "GET", "/api/v1/inbox", "")
@@ -161,7 +163,7 @@ func TestInboxWhereListed(t *testing.T) {
 func TestMigratedRenameOnABlockOnlyWrite(t *testing.T) {
 	ctx := context.Background()
 	h := newInboxHub(t)
-	if err := h.inboxReady(ctx); err != nil {
+	if err := h.Service.inboxReady(ctx); err != nil {
 		t.Fatal(err)
 	}
 	p := &extensionLark{}
@@ -174,12 +176,12 @@ func TestMigratedRenameOnABlockOnlyWrite(t *testing.T) {
 	}
 	p.things = []connector.InboxThing{thing("Example Group", "")}
 	h.collectInbox(ctx, roundPoll)
-	if it := h.inbox.items["lark:10:5"]; it == nil || it.Where != "Example Group" {
+	if it := h.Service.inbox.items["lark:10:5"]; it == nil || it.Where != "Example Group" {
 		t.Fatalf("first write: %+v", it)
 	}
 	p.things[0] = thing("Renamed Group", "m5") // same last message, another block (read further in the chat)
 	h.collectInbox(ctx, roundPoll)
-	if it := h.inbox.items["lark:10:5"]; it == nil || it.Lark == nil || it.Lark.ReplyTo != "m5" || it.Where != "Renamed Group" {
+	if it := h.Service.inbox.items["lark:10:5"]; it == nil || it.Lark == nil || it.Lark.ReplyTo != "m5" || it.Where != "Renamed Group" {
 		t.Fatalf("a rename on a blocks-only write did not follow: where %q, block %+v", it.Where, it.Lark)
 	}
 }
@@ -191,11 +193,11 @@ func TestConnectorItemWhere(t *testing.T) {
 	h := newInboxHub(t)
 	now := time.Now()
 	apply := func(tags []connector.Tag, last string) *InboxItem {
-		h.inbox.mu.Lock()
-		defer h.inbox.mu.Unlock()
+		h.Service.inbox.mu.Lock()
+		defer h.Service.inbox.mu.Unlock()
 		th := thing(last, now)
 		th.Tags = tags
-		h.inbox.applyConnector("example", "Example", []connector.InboxThing{th}, now)
+		h.Service.inbox.applyConnector("example", "Example", []connector.InboxThing{th}, now)
 		return openItems(h)[0]
 	}
 	repo := func(name string) []connector.Tag {
@@ -228,7 +230,7 @@ func TestPutEventWhere(t *testing.T) {
 	existing := ""
 	write := func(last, name, title string, byModel bool) *InboxItem {
 		thing.Last, thing.Title, thing.Tags = last, title, chatTags(name)
-		it := h.putEvent(source, thing.Thread, plannedEvent{existing: existing, messages: []string{last}, title: title, tier: TierAction}, thing, byModel)
+		it := h.Service.putEvent(source, thing.Thread, plannedEvent{existing: existing, messages: []string{last}, title: title, tier: TierAction}, thing, byModel)
 		existing = thing.ID
 		return it
 	}

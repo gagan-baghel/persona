@@ -1,0 +1,25 @@
+{
+  "cases": [
+    {
+      "name": "full-access client compatibility preview",
+      "http": {
+        "can_update": true,
+        "upgrade": {
+          "epoch": "11111111111111111111111111111111",
+          "revision": 1,
+          "candidate_id": "22222222222222222222222222222222",
+          "risk": "client_compat_warning",
+          "newly_incompatible_count": 1,
+          "previously_incompatible_count": 1,
+          "affected_clients": [
+            {"name": "Phone", "platform": "ios", "version": "1.2", "build": "12", "online": true, "previously_incompatible": false, "collapsed": false},
+            {"name": "Tablet", "platform": "android", "version": "1.0", "build": "5", "online": false, "last_seen": "2026-10-01T00:00:00Z", "previously_incompatible": true, "collapsed": true}
+          ],
+          "checks": [
+            {"category": "client", "severity": "warning", "code": "client_incompatible", "affected": ["active_clients"], "next_step": "update_client"}
+          ]
+        }
+      }
+    }
+  ]
+}

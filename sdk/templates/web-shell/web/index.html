@@ -257,18 +257,52 @@
       return hasFeature("extensions") || hasFeature("plugins");
     }
 
+    function readShellCookie() {
+      const name = location.protocol === "https:" ? "__Host-persona_web_shell" : "persona_web_shell";
+      const matches = [];
+      for (const part of document.cookie.split(";")) {
+        const trimmed = part.trim();
+        if (trimmed.startsWith(`${name}=`)) matches.push(trimmed.slice(name.length + 1));
+      }
+      if (matches.length !== 1) return "";
+      try { return decodeURIComponent(matches[0]).trim(); } catch (_) { return ""; }
+    }
+
     function writeShellCookie(choice) {
-      const sec = location.protocol === "https:" ? "; Secure" : "";
+      const isHTTPS = location.protocol === "https:";
+      if (isHTTPS) {
+        if (!choice || choice === "builtin") {
+          document.cookie = `__Host-persona_web_shell=; Path=/; Max-Age=0; SameSite=Lax; Secure`;
+        } else {
+          document.cookie = `__Host-persona_web_shell=${choice}; Path=/; Max-Age=31536000; SameSite=Lax; Secure`;
+        }
+        document.cookie = `persona_web_shell=; Path=${COOKIE_PATH}; Max-Age=0; SameSite=Lax; Secure`;
+        if (COOKIE_PATH !== "/") {
+          document.cookie = `persona_web_shell=; Path=/; Max-Age=0; SameSite=Lax; Secure`;
+        }
+        return;
+      }
       if (!choice || choice === "builtin") {
-        document.cookie = `persona_web_shell=; Path=${COOKIE_PATH}; Max-Age=0; SameSite=Lax${sec}`;
+        document.cookie = `persona_web_shell=; Path=${COOKIE_PATH}; Max-Age=0; SameSite=Lax`;
       } else {
-        document.cookie = `persona_web_shell=${choice}; Path=${COOKIE_PATH}; Max-Age=31536000; SameSite=Lax${sec}`;
+        document.cookie = `persona_web_shell=${choice}; Path=${COOKIE_PATH}; Max-Age=31536000; SameSite=Lax`;
       }
     }
 
+    const clientProtocol = "2", minHubProtocol = "1";
+    function hubHeaders() {
+      const credential = token();
+      if (!credential) return {};
+      return {
+        "Authorization": "Bearer " + credential,
+        "X-Persona-Client": "web/1",
+        "X-Persona-Client-Protocol": clientProtocol,
+        "X-Persona-Min-Hub-Protocol": minHubProtocol,
+      };
+    }
+
     async function apiGet(path) {
-      const headers = {};
-      if (token()) headers["Authorization"] = "Bearer " + token();
+      const headers = path === "/api/v1/health" ? {} : hubHeaders();
       const res = await fetch(apiUrl(path), { headers });
       if (res.status === 401) { state.authMissing = true; throw new Error("unauthorized"); }
       if (!res.ok) throw new Error(`${res.status}`);
@@ -276,8 +310,7 @@
     }
 
     async function apiPost(path, body) {
-      const headers = { "Content-Type": "application/json" };
-      if (token()) headers["Authorization"] = "Bearer " + token();
+      const headers = { ...hubHeaders(), "Content-Type": "application/json" };
       const res = await fetch(apiUrl(path), { method: "POST", headers, body: JSON.stringify(body) });
       if (!res.ok) {
         let detail = "";
@@ -297,7 +330,7 @@
         let settled = false;
         const done = (v) => { if (!settled) { settled = true; resolve(v); } };
         const proto = location.protocol === "https:" ? "wss:" : "ws:";
-        const url = `${proto}//${location.host}${BASE}/api/v1/ws?token=${encodeURIComponent(token())}`;
+        const url = `${proto}//${location.host}${BASE}/api/v1/ws?platform=web&client_protocol=${clientProtocol}&min_hub_protocol=${minHubProtocol}&token=${encodeURIComponent(token())}`;
         let ws;
         const timer = setTimeout(() => { try { ws && ws.close(); } catch (_) {} done(null); }, 2500);
         try {
@@ -469,8 +502,7 @@
       }
 
       const sel = $("#shellSelect");
-      const currentCookie = (document.cookie.match(/(?:^|;\s*)persona_web_shell=([^;]+)/) || [])[1] || "";
-      const decoded = currentCookie ? decodeURIComponent(currentCookie) : "builtin";
+      const decoded = readShellCookie() || "builtin";
       sel.innerHTML = `<option value="builtin">内置官方界面</option>` + state.shells.map((sh) =>
         `<option value="${esc(sh.key)}" ${sh.key === decoded ? "selected" : ""}>${esc(sh.name)}</option>`
       ).join("");

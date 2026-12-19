@@ -104,6 +104,36 @@ func TestPageOpenDuplicateBodyAndConnectionOwnership(t *testing.T) {
 		t.Fatal("request ID crossed principal ownership")
 	}
 }
+func TestPageOpenPinsNegotiatedFallbackThroughRetryAndAction(t *testing.T) {
+	h, process, _ := pageProcessManagerWithUI(t, json.RawMessage(`[
+		{"id":"primary","title":"Primary","placement":"nav_page","clients":["android"],"fallback_ui":"home"},
+		{"id":"home","title":"Synthetic page","placement":"extension_page","clients":["web"]}
+	]`))
+	req := retryOpenRequest()
+	req.Contribution = "primary"
+	raw, err := pageCall(t, h, pageWho, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := retryOpenTree(t, raw)
+	raw, err = pageCall(t, h, pageWho, req)
+	if err != nil || retryOpenTree(t, raw).Session() != tree.Session() {
+		t.Fatalf("fallback retry did not reuse its session: %s (%v)", raw, err)
+	}
+	event := pageEvent(t, tree, "increment", "fallback-increment")
+	if _, err := pageCall(t, h, pageWho, event); err != nil {
+		t.Fatal(err)
+	}
+	if stats := pageStats(t, process); stats["mounts"] != 1 || stats["writes"] != 1 {
+		t.Fatalf("fallback should mount and handle the action once: %v", stats)
+	}
+	req.RequestID = "unsupported-open"
+	req.Context.Platform = "ios"
+	if _, err := pageCall(t, h, pageWho, req); pageFailureCode(err) != "unsupported_client" {
+		t.Fatalf("unsupported stream open: %v", err)
+	}
+}
+
 func TestPageConcurrentDuplicateOpensMountOnce(t *testing.T) {
 	h, process, _ := pageProcessManager(t)
 	req := retryOpenRequest()

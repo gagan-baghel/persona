@@ -6,7 +6,8 @@ import type { Machine } from "../../lib/types";
 import { MachineTool, type MachineToolProps } from "./MachinePicker";
 import { Button, cx, Dialog, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { t } from "../../i18n";
+import { Tabs } from "../../ui/Tabs";
+import { formatDate, t } from "../../i18n";
 
 export interface ListeningPort {
   protocol: string;
@@ -95,7 +96,7 @@ function formatUptime(seconds: number): string {
 function formatTime(unixSec: number): string {
   if (!unixSec) return "";
   try {
-    return new Date(unixSec * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    return formatDate(unixSec * 1000, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   } catch {
     return "";
   }
@@ -163,44 +164,89 @@ function PortsProcesses({ machine }: { machine?: Machine }) {
   const [confirmPidInput, setConfirmPidInput] = useState("");
   const [killing, setKilling] = useState(false);
 
+  const mountedRef = useRef(true);
+  const scopeSeq = useRef(0);
+  const loadSeq = useRef(0);
+  const killSeq = useRef(0);
+  const killingRef = useRef(false);
   const ctrlRef = useRef<AbortController | null>(null);
+  const viewRef = useRef({ mid, tab, protocol, sort });
+  viewRef.current = { mid, tab, protocol, sort };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const load = useCallback(async (targetMid: string, targetTab: PanelTab, targetProto: ProtocolFilter, targetSort: ProcessSort) => {
     if (!targetMid) return;
     ctrlRef.current?.abort();
     const ctrl = new AbortController();
     ctrlRef.current = ctrl;
+    const mine = ++loadSeq.current;
     setLoading(true);
     setError("");
     try {
       if (targetTab === "ports") {
         const qs = targetProto ? `?protocol=${encodeURIComponent(targetProto)}` : "";
         const res = await api<MachinePortsResponse>(`/machines/${enc(targetMid)}/ports${qs}`, { signal: ctrl.signal });
-        if (ctrl.signal.aborted) return;
+        if (!mountedRef.current || ctrl.signal.aborted || mine !== loadSeq.current) return;
         setPortsData({ ...res, ports: res.ports ?? [] });
       } else {
         const params = new URLSearchParams({ sort: targetSort, limit: "150" });
         const res = await api<MachineProcessesResponse>(`/machines/${enc(targetMid)}/processes?${params.toString()}`, { signal: ctrl.signal });
-        if (ctrl.signal.aborted) return;
+        if (!mountedRef.current || ctrl.signal.aborted || mine !== loadSeq.current) return;
         setProcsData({ ...res, processes: res.processes ?? [] });
       }
     } catch (e) {
-      if (ctrl.signal.aborted || isAbort(e)) return;
+      if (!mountedRef.current || ctrl.signal.aborted || isAbort(e) || mine !== loadSeq.current) return;
       setError(friendlyError(e));
     } finally {
-      if (!ctrl.signal.aborted) setLoading(false);
+      if (ctrlRef.current === ctrl) ctrlRef.current = null;
+      if (mountedRef.current && !ctrl.signal.aborted && mine === loadSeq.current) setLoading(false);
     }
   }, []);
 
+  // Reset machine-scoped state and fence in-flight kill actions whenever the online machine changes or unmounts.
+  useEffect(() => {
+    const currentScope = ++scopeSeq.current;
+    ctrlRef.current?.abort();
+    ctrlRef.current = null;
+    loadSeq.current++;
+    killSeq.current++;
+    killingRef.current = false;
+    setKilling(false);
+    setConfirmTarget(null);
+    setConfirmPidInput("");
+    setError("");
+    setPortsData(null);
+    setProcsData(null);
+    if (!mid) {
+      setLoading(false);
+    }
+    return () => {
+      if (scopeSeq.current === currentScope) {
+        scopeSeq.current++;
+      }
+      ctrlRef.current?.abort();
+      ctrlRef.current = null;
+      loadSeq.current++;
+      killSeq.current++;
+      killingRef.current = false;
+    };
+  }, [mid]);
+
   // On-demand load when machine, tab, protocol, or sort changes (no background timer).
   useEffect(() => {
-    if (!mid) {
-      setPortsData(null);
-      setProcsData(null);
-      return;
-    }
+    if (!mid) return;
     void load(mid, tab, protocol, sort);
-    return () => ctrlRef.current?.abort();
+    return () => {
+      ctrlRef.current?.abort();
+      ctrlRef.current = null;
+      loadSeq.current++;
+    };
   }, [mid, tab, protocol, sort, load]);
 
   const filteredPorts = useMemo(() => {
@@ -240,27 +286,36 @@ function PortsProcesses({ machine }: { machine?: Machine }) {
   };
 
   const closeConfirm = () => {
-    if (killing) return;
+    if (killing || killingRef.current) return;
     setConfirmTarget(null);
     setConfirmPidInput("");
   };
 
   const executeKill = async () => {
-    if (!confirmTarget || !mid) return;
+    if (!confirmTarget || !mid || killingRef.current) return;
     const { pid, signal } = confirmTarget;
     if (signal === "SIGKILL" && confirmPidInput.trim() !== String(pid)) return;
+    const scope = scopeSeq.current;
+    const mine = ++killSeq.current;
+    killingRef.current = true;
     setKilling(true);
     try {
       const payload = signal === "SIGKILL" ? { signal, confirm: true, confirm_pid: pid } : { signal, confirm: true };
       await api(`/machines/${enc(mid)}/processes/${pid}/kill`, { method: "POST", json: payload });
+      if (!mountedRef.current || scope !== scopeSeq.current || mine !== killSeq.current) return;
       toast(t("machines-procs.kill_sent", { signal, pid }), "ok");
       setConfirmTarget(null);
       setConfirmPidInput("");
-      void load(mid, tab, protocol, sort);
+      const cur = viewRef.current;
+      if (cur.mid) void load(cur.mid, cur.tab, cur.protocol, cur.sort);
     } catch (e) {
+      if (!mountedRef.current || scope !== scopeSeq.current || mine !== killSeq.current) return;
       toast(t("machines-procs.kill_failed", { pid, error: errorText(e) }), "error");
     } finally {
-      setKilling(false);
+      if (scope === scopeSeq.current && mine === killSeq.current) {
+        killingRef.current = false;
+        if (mountedRef.current) setKilling(false);
+      }
     }
   };
 
@@ -291,43 +346,24 @@ function PortsProcesses({ machine }: { machine?: Machine }) {
         </div>
       </div>
 
-      {/* Sub-tabs & summary */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1 rounded-control bg-inset p-0.5 shadow-hairline" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "ports"}
-            onClick={() => setTab("ports")}
-            className={cx(
-              "h-7 rounded-[6px] px-3 text-xs transition-colors",
-              tab === "ports" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
+      {/* Ports | Processes (the shared tab bar, #24539), the shown one's summary at the row's end */}
+      <Tabs
+        label={t("machines-procs.tabs_label")}
+        value={tab}
+        onChange={setTab}
+        items={[
+          { id: "ports", label: t("machines-procs.tab_ports"), count: portsData?.supported ? portsData.ports.length : undefined },
+          { id: "processes", label: t("machines-procs.tab_processes"), count: procsData?.supported ? procsData.total_count : undefined },
+        ]}
+        end={
+          <div className="flex items-center gap-3 text-xs text-ink-3">
+            {tab === "processes" && procsData?.supported && (
+              <span>{t("machines-procs.summary_processes", { total: procsData.total_count, orphans: procsData.orphan_count })}</span>
             )}
-          >
-            {t("machines-procs.tab_ports")}
-            {portsData?.supported ? ` (${portsData.ports.length})` : ""}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "processes"}
-            onClick={() => setTab("processes")}
-            className={cx(
-              "h-7 rounded-[6px] px-3 text-xs transition-colors",
-              tab === "processes" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
-            )}
-          >
-            {t("machines-procs.tab_processes")}
-            {procsData?.supported ? ` (${procsData.total_count})` : ""}
-          </button>
-        </div>
-        <div className="flex items-center gap-3 text-xs text-ink-3">
-          {tab === "processes" && procsData?.supported && (
-            <span>{t("machines-procs.summary_processes", { total: procsData.total_count, orphans: procsData.orphan_count })}</span>
-          )}
-          {updatedAt ? <span className="tabular-nums">{t("machines-procs.updated_at", { time: formatTime(updatedAt) })}</span> : null}
-        </div>
-      </div>
+            {updatedAt ? <span className="tabular-nums">{t("machines-procs.updated_at", { time: formatTime(updatedAt) })}</span> : null}
+          </div>
+        }
+      />
 
       {/* Filter toolbar */}
       {tab === "ports" ? (

@@ -192,11 +192,6 @@ nonisolated enum RecordingRun {
 nonisolated enum RecordingSentenceBuilder {
     static let terminators: Set<Character> = [".", "?", "!", "。", "？", "！", "…", "؟", "।"] // i18n-ignore
 
-    /// Languages written without spaces between words.
-    static func usesSpaces(_ locale: Locale) -> Bool {
-        !["zh", "ja", "th", "yue", "lo", "km", "my", "bo"].contains(locale.language.languageCode?.identifier ?? "")
-    }
-
     static func build(_ tokens: [(text: String, start: Double, end: Double)]) -> [RecordingSentence] {
         var out: [RecordingSentence] = []
         var text = "", start = 0.0, end = 0.0

@@ -290,6 +290,64 @@ describe("turning Web Push on and off", () => {
     await sendTestPush();
     expect(api).toHaveBeenCalledWith(`/push/web/${encodeURIComponent(device())}/test`, { method: "POST" });
   });
+
+  it("does not let a stale turnOffWebPush overwrite or unsubscribe a newer turnOnWebPush", async () => {
+    current = new FakeSubscription("https://fcm.googleapis.com/fcm/send/old", KEY);
+    const oldSub = current;
+    localStorage.setItem("persona.webPush", "1");
+    let finishDelete!: () => void;
+    let finishPut!: (status: { subscribed: boolean; service: string }) => void;
+    api.mockImplementation((path: string, init?: { method?: string }) => {
+      if (init?.method === "DELETE") return new Promise<void>((resolve) => { finishDelete = resolve; });
+      if (path === "/push/web") return Promise.resolve({ key: KEY });
+      if (init?.method === "PUT") return new Promise<{ subscribed: boolean; service: string }>((resolve) => { finishPut = resolve; });
+      return Promise.reject(new Error(`unexpected ${path}`));
+    });
+
+    const disabling = turnOffWebPush();
+    await vi.waitFor(() => expect(api.mock.calls.filter((c) => c[1]?.method === "DELETE")).toHaveLength(1));
+
+    const enabling = turnOnWebPush();
+    await vi.waitFor(() => expect(api.mock.calls.filter((c) => c[1]?.method === "PUT")).toHaveLength(1));
+
+    // Stale DELETE finishes while the newer enable is still in flight: working stays true and subscription stays intact.
+    finishDelete();
+    await disabling;
+    expect(oldSub.unsubscribed).toBe(false);
+    expect(webPushSnapshot().working).toBe(true);
+
+    finishPut({ subscribed: true, service: "FCM" });
+    await enabling;
+    expect(localStorage.getItem("persona.webPush")).toBe("1");
+    expect(webPushSnapshot().status?.subscribed).toBe(true);
+    expect(webPushSnapshot().working).toBe(false);
+    expect(api.mock.calls.filter((c) => c[1]?.method === "DELETE")).toHaveLength(1);
+  });
+
+  it("does not self-cancel overlapping turnOnWebPush calls with a spurious DELETE", async () => {
+    const finishPuts: ((status: { subscribed: boolean; service: string }) => void)[] = [];
+    api.mockImplementation((path: string, init?: { method?: string }) => {
+      if (path === "/push/web") return Promise.resolve({ key: KEY });
+      if (init?.method === "PUT") return new Promise<{ subscribed: boolean; service: string }>((resolve) => { finishPuts.push(resolve); });
+      if (init?.method === "DELETE") return Promise.resolve({ ok: true });
+      return Promise.reject(new Error(`unexpected ${path}`));
+    });
+
+    const first = turnOnWebPush();
+    const second = turnOnWebPush();
+    await vi.waitFor(() => expect(finishPuts).toHaveLength(2));
+
+    finishPuts[0]!({ subscribed: true, service: "FCM" });
+    await first;
+    expect(webPushSnapshot().working).toBe(true);
+
+    finishPuts[1]!({ subscribed: true, service: "FCM" });
+    await second;
+    expect(api.mock.calls.filter((c) => c[1]?.method === "DELETE")).toHaveLength(0);
+    expect(localStorage.getItem("persona.webPush")).toBe("1");
+    expect(webPushSnapshot().status?.subscribed).toBe(true);
+    expect(webPushSnapshot().working).toBe(false);
+  });
 });
 
 describe("syncWebPush", () => {
@@ -453,6 +511,52 @@ describe("syncWebPush", () => {
     expect(subscribed).toEqual([KEY]);
     await syncWebPush("put-completion");
     expect(puts).toBe(2);
+  });
+
+  it("re-syncs after Web Push is turned off and re-enabled in the same document", async () => {
+    stubSyncSupport();
+    localStorage.setItem("persona.webPush", "1");
+    api.mockImplementation((path: string, init?: { method?: string }) => {
+      if (path === "/push/web") return Promise.resolve({ key: KEY });
+      if (init?.method === "PUT") return Promise.resolve({ subscribed: true });
+      if (init?.method === "DELETE") return Promise.resolve({ ok: true });
+      return Promise.resolve({ subscribed: true });
+    });
+
+    await syncWebPush("re-enable-owner");
+    expect(api.mock.calls.filter((c) => c[1]?.method === "PUT")).toHaveLength(1);
+
+    await turnOffWebPush();
+    localStorage.setItem("persona.webPush", "1");
+    await syncWebPush("re-enable-owner");
+    expect(api.mock.calls.filter((c) => c[1]?.method === "PUT")).toHaveLength(2);
+
+    // Also invalidates synced cache when another tab disables Push via storage event.
+    localStorage.removeItem("persona.webPush");
+    window.dispatchEvent(new StorageEvent("storage", { key: "persona.webPush", newValue: null }));
+    localStorage.setItem("persona.webPush", "1");
+    await syncWebPush("re-enable-owner");
+    expect(api.mock.calls.filter((c) => c[1]?.method === "PUT")).toHaveLength(3);
+  });
+
+  it("attempts disable cleanup at most once when syncWebPush cleanup DELETE fails", async () => {
+    stubSyncSupport();
+    localStorage.setItem("persona.webPush", "1");
+    let finishPut!: (status: { subscribed: boolean }) => void;
+    api.mockImplementation((path: string, init?: { method?: string }) => {
+      if (path === "/push/web") return Promise.resolve({ key: KEY });
+      if (init?.method === "PUT") return new Promise<{ subscribed: boolean }>((resolve) => { finishPut = resolve; });
+      if (init?.method === "DELETE") return Promise.reject(new ApiError(500, "offline", {}));
+      return Promise.reject(new Error(`unexpected ${path}`));
+    });
+
+    const renewal = syncWebPush("single-cleanup-on-failure");
+    await vi.waitFor(() => expect(api.mock.calls.filter((c) => c[1]?.method === "PUT")).toHaveLength(1));
+    localStorage.removeItem("persona.webPush");
+    window.dispatchEvent(new StorageEvent("storage", { key: "persona.webPush", newValue: null }));
+    finishPut({ subscribed: true });
+    await renewal;
+    expect(api.mock.calls.filter((c) => c[1]?.method === "DELETE")).toHaveLength(1);
   });
 });
 

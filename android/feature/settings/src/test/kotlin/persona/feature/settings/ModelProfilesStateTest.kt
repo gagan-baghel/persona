@@ -172,6 +172,56 @@ class ModelProfilesStateTest {
         assertTrue(showsEffort(triage, markedChat))
     }
 
+    @Test fun codexEffortDraftsUseTheLaunchersAgentAndPreserveCapturedValues() {
+        val providers = listOf(
+            ModelProvider(id = "launcher.custom", agent = "codex"),
+            ModelProvider(id = "launcher.codex", agent = "claude"),
+        )
+        val profile = ModelProfile(
+            id = "work",
+            name = "Work",
+            purposes = mapOf("assistant" to ModelBinding(provider = "launcher.custom", effort = "minimal")),
+            launchers = mapOf("custom" to ModelProfileLauncherModels(effort = "ultra")),
+            tiers = mapOf("dev" to ModelProfileTier(launcher = "custom", effort = "ultra")),
+        )
+        val draft = profileToDraft(profile)
+        assertTrue(profileDraftProblems(draft, providers).isEmpty())
+        assertTrue(profileDraftProblems(draft).isEmpty())
+        val input = draftToProfileInput(draft.copy(name = "Work profile"), revision = 1)
+        assertEquals("minimal", input.purposes?.get("assistant")?.effort)
+        assertEquals("ultra", input.launchers?.get("custom")?.effort)
+        assertEquals("ultra", input.tiers?.get("dev")?.effort)
+
+        val purpose = draft.purposes.getValue("assistant")
+        val tier = draft.tiers.single()
+        val claude = draft.copy(
+            purposes = mapOf("assistant" to purpose.copy(provider = "launcher.codex")),
+            tiers = listOf(tier.copy(launcher = "claude")),
+        )
+        assertEquals(2, profileDraftProblems(claude, providers).size)
+        assertEquals(1, profileDraftProblems(draft.copy(tiers = listOf(tier.copy(effort = "bogus"))), providers).size)
+    }
+
+    @Test fun effortChoicesUseCatalogAndKeepOnlyValidEfforts() {
+        val provider = ModelProvider(id = "launcher.custom", agent = "codex")
+        val codex = listOf("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+        assertEquals(codex, profilePickerEffortLevels(provider.id, listOf(provider), null, emptyList(), null, null))
+
+        val models = listOf(AgentModel(id = "gpt-test", efforts = listOf("minimal", "high", "ultra")))
+        assertEquals(
+            listOf("minimal", "high", "ultra"),
+            profilePickerEffortLevels(provider.id, listOf(provider), "gpt-test", models, null, "bogus"),
+        )
+        assertEquals(
+            ModelProfileRules.EFFORT_LEVELS + "ultra",
+            profilePickerEffortLevels(provider.id, emptyList(), null, emptyList(), null, "ultra"),
+        )
+        assertEquals(
+            ModelProfileRules.EFFORT_LEVELS,
+            profilePickerEffortLevels("launcher.claude", emptyList(), null, emptyList(), null, "ultra"),
+        )
+    }
+
     @Test fun draftToProfileInputOmitsDefaultStandardSpeedAndEmptyPermissionMode() {
         val compatProfile = ModelProfile(
             id = "compat",

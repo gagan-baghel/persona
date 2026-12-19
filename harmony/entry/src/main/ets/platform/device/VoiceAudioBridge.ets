@@ -1,21 +1,75 @@
 import { audio } from '@kit.AudioKit';
+import { computePcm16RawRms } from '../../core/VoiceBargeIn';
 
 const PLAYBACK_BUFFER_SECONDS: number = 3;
 const DEFAULT_OUTPUT_RATE: number = 24000;
 
-/** Foreground-only PCM16 mono capture and playback for the voice extension. */
+/** PCM16 mono capture and playback for the voice extension with live input/output level metering. */
 export class VoiceAudioBridge {
   private capturer: audio.AudioCapturer | undefined;
   private renderer: audio.AudioRenderer | undefined;
   private readListener: ((data: ArrayBuffer) => void) | undefined;
   private writeListener: audio.AudioRendererWriteDataCallback | undefined;
   private sender: ((payload: ArrayBuffer) => void) | undefined;
+  private levelListener: ((inputLevel: number, outputLevel: number) => void) | undefined;
+  private captureMeterListener: ((rawRms: number, durationMs: number) => void) | undefined;
+  private inputLevel: number = 0;
+  private outputLevel: number = 0;
+  private lastLevelAt: number = 0;
+  private inputSampleRate: number = 16000;
+  private plannedEchoCancelOverrideForTest: boolean | undefined = undefined;
+  private activeEchoCancelOverrideForTest: boolean | undefined = undefined;
+  private echoCancelled: boolean = false;
   private muted: boolean = false;
   private generation: number = 0;
   private playback: Uint8Array[] = [];
   private playbackOffset: number = 0;
   private playbackBytes: number = 0;
   private maxPlaybackBytes: number = DEFAULT_OUTPUT_RATE * 2 * PLAYBACK_BUFFER_SECONDS;
+
+  setLevelListener(listener: ((inputLevel: number, outputLevel: number) => void) | undefined): void {
+    this.levelListener = listener;
+  }
+
+  setCaptureMeterListener(listener: ((rawRms: number, durationMs: number) => void) | undefined): void {
+    this.captureMeterListener = listener;
+  }
+
+  /**
+   * HarmonyOS 7 API 26 exposes only the device capability query
+   * `isAcousticEchoCancelerSupported(...)` and no runtime active-AEC getter on
+   * `AudioCapturer`. Report `false` conservatively in production so local
+   * barge-in stays disarmed until active per-capturer AEC can be verified.
+   */
+  plannedCancelsEcho(): boolean {
+    return this.plannedEchoCancelOverrideForTest === true;
+  }
+
+  setEchoCancelForTest(planned: boolean | undefined, active: boolean | undefined = planned): void {
+    this.plannedEchoCancelOverrideForTest = planned;
+    this.activeEchoCancelOverrideForTest = active;
+  }
+
+  setPlannedCancelsEchoForTest(enabled: boolean | undefined): void {
+    this.setEchoCancelForTest(enabled, enabled);
+  }
+
+  cancelsEcho(): boolean {
+    return this.echoCancelled;
+  }
+
+  hasQueuedPlayback(): boolean {
+    return this.playbackBytes > 0;
+  }
+
+  private emitLevels(): void {
+    const listener = this.levelListener;
+    if (!listener) return;
+    const now = Date.now();
+    if (now - this.lastLevelAt < 90) return;
+    this.lastLevelAt = now;
+    listener(this.muted ? 0 : this.inputLevel, this.outputLevel);
+  }
 
   /** Bounds the short window in which the extension may speak before the renderer has finished starting. */
   setPlaybackRate(outputRate: number): void {
@@ -26,6 +80,7 @@ export class VoiceAudioBridge {
 
   async start(inputRate: number, outputRate: number, send: (payload: ArrayBuffer) => void): Promise<void> {
     const generation = ++this.generation;
+    this.inputSampleRate = inputRate;
     this.setPlaybackRate(outputRate);
     await this.releaseAudio();
     if (generation !== this.generation) return;
@@ -72,13 +127,24 @@ export class VoiceAudioBridge {
         const captured = new Uint8Array(audioData);
         captured.set(source);
         if (captured.length % 2 !== 0) return;
-        if (this.muted) captured.fill(0);
+        if (this.muted) {
+          captured.fill(0);
+          this.inputLevel = 0;
+          this.emitLevels();
+          this.captureMeterListener?.(0, this.inputSampleRate > 0 ? (captured.length / 2 / this.inputSampleRate) * 1000 : 0);
+        } else {
+          const rawRms = computePcm16RawRms(captured);
+          this.inputLevel = Math.max(0, Math.min(1, rawRms * 3.2));
+          this.emitLevels();
+          this.captureMeterListener?.(rawRms, this.inputSampleRate > 0 ? (captured.length / 2 / this.inputSampleRate) * 1000 : 0);
+        }
         this.sender(audioData);
       };
       this.readListener = read;
       input.on('readData', read);
       await input.start();
       if (generation !== this.generation) return;
+      this.echoCancelled = this.activeEchoCancelOverrideForTest === true;
     } catch (_) {
       if (generation === this.generation) await this.stop();
       throw new Error('voice_audio_unavailable');
@@ -101,6 +167,8 @@ export class VoiceAudioBridge {
     this.playback = [];
     this.playbackOffset = 0;
     this.playbackBytes = 0;
+    this.outputLevel = 0;
+    this.emitLevels();
     this.renderer?.flush().catch(() => undefined);
   }
 
@@ -111,6 +179,9 @@ export class VoiceAudioBridge {
 
   private async releaseAudio(): Promise<void> {
     this.sender = undefined;
+    this.echoCancelled = false;
+    this.inputLevel = 0;
+    this.outputLevel = 0;
     this.playback = [];
     this.playbackOffset = 0;
     this.playbackBytes = 0;
@@ -172,6 +243,8 @@ export class VoiceAudioBridge {
         this.playbackOffset = 0;
       }
     }
+    this.outputLevel = written > 0 ? Math.max(0, Math.min(1, computePcm16RawRms(output.subarray(0, written)) * 3.2)) : 0;
+    this.emitLevels();
     return audio.AudioDataCallbackResult.VALID;
   }
 }

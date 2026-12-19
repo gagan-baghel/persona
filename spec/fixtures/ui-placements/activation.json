@@ -1,0 +1,205 @@
+{
+  "cases": [
+    {
+      "name": "existing_hub_first_enable_and_legacy_reconnect",
+      "input": {
+        "hub_origin": "existing",
+        "retired_navigation": {
+          "start": "inbox",
+          "tabs": [],
+          "pages": {"order": ["inbox"], "shown": ["inbox"], "hidden": []},
+          "overview": [{"section": "needs_you", "hidden": true}],
+          "layout_mode": "retired_sidebar"
+        },
+        "first_initial": {
+          "owner": {"kind": "hub_public", "hub_scope": "example-hub", "manager_id": "layout-manager"},
+          "revision": "layout-a",
+          "baseline": [
+            {
+              "scope": "global",
+              "region_id": "core/conversation.header",
+              "entries": [
+                {
+                  "id": "core/conversation.tasks",
+                  "binding": {"group": "work", "hosts": ["web", "ios"]},
+                  "visibility": "pinned"
+                },
+                {
+                  "id": "core/conversation.find",
+                  "binding": {"group": "tools", "hosts": ["web", "ios"]},
+                  "visibility": "more"
+                }
+              ],
+              "limit": 2,
+              "variant": "standard"
+            }
+          ],
+          "overrides": []
+        },
+        "second_initial": {
+          "owner": {"kind": "hub_public", "hub_scope": "example-hub", "manager_id": "layout-manager"},
+          "revision": "layout-b",
+          "baseline": [
+            {
+              "scope": "global",
+              "region_id": "core/conversation.header",
+              "entries": [
+                {
+                  "id": "core/conversation.tasks",
+                  "binding": {"group": "work", "hosts": ["web", "ios"]},
+                  "visibility": "more"
+                },
+                {
+                  "id": "core/conversation.find",
+                  "binding": {"group": "tools", "hosts": ["web", "ios"]},
+                  "visibility": "more"
+                },
+                {
+                  "id": "module/voice/open",
+                  "binding": {"group": "tools", "hosts": ["web", "ios"]},
+                  "visibility": "pinned"
+                }
+              ],
+              "limit": 3,
+              "variant": "dense"
+            }
+          ],
+          "overrides": []
+        },
+        "legacy_write": {
+          "pages": {"order": ["inbox", "todos"], "shown": ["todos"], "hidden": ["kb"]},
+          "overview": [{"extension": "example-widget", "id": "summary", "span": "full"}]
+        }
+      },
+      "expected": {
+        "first_read": {
+          "owner": {"kind": "hub_public", "hub_scope": "example-hub", "manager_id": "layout-manager"},
+          "revision": "layout-a",
+          "baseline": [
+            {
+              "scope": "global",
+              "region_id": "core/conversation.header",
+              "entries": [
+                {
+                  "id": "core/conversation.tasks",
+                  "binding": {"group": "work", "hosts": ["web", "ios"]},
+                  "visibility": "pinned"
+                },
+                {
+                  "id": "core/conversation.find",
+                  "binding": {"group": "tools", "hosts": ["web", "ios"]},
+                  "visibility": "more"
+                }
+              ],
+              "limit": 2,
+              "variant": "standard"
+            }
+          ],
+          "overrides": []
+        },
+        "second_read": {
+          "owner": {"kind": "hub_public", "hub_scope": "example-hub", "manager_id": "layout-manager"},
+          "revision": "layout-a",
+          "baseline": [
+            {
+              "scope": "global",
+              "region_id": "core/conversation.header",
+              "entries": [
+                {
+                  "id": "core/conversation.tasks",
+                  "binding": {"group": "work", "hosts": ["web", "ios"]},
+                  "visibility": "pinned"
+                },
+                {
+                  "id": "core/conversation.find",
+                  "binding": {"group": "tools", "hosts": ["web", "ios"]},
+                  "visibility": "more"
+                }
+              ],
+              "limit": 2,
+              "variant": "standard"
+            }
+          ],
+          "overrides": []
+        },
+        "legacy_navigation": {
+          "start": "inbox",
+          "tabs": [],
+          "pages": {"order": ["inbox", "todos"], "shown": ["todos"], "hidden": ["kb"]},
+          "overview": [
+            {"section": "needs_you", "hidden": true},
+            {"extension": "example-widget", "id": "summary", "span": "full"}
+          ]
+        }
+      }
+    },
+    {
+      "name": "explicit_creation_accepts_current_recommendation",
+      "input": {
+        "hub_origin": "new",
+        "first_initial": {
+          "owner": {"kind": "hub_public", "hub_scope": "new-example-hub", "manager_id": "layout-manager"},
+          "revision": "created-a",
+          "baseline": [
+            {
+              "scope": "global",
+              "region_id": "core/conversation.header",
+              "entries": [
+                {
+                  "id": "core/conversation.tasks",
+                  "binding": {"group": "work", "hosts": ["web", "ios"]},
+                  "visibility": "more"
+                },
+                {
+                  "id": "core/conversation.find",
+                  "binding": {"group": "tools", "hosts": ["web", "ios"]},
+                  "visibility": "more"
+                },
+                {
+                  "id": "module/voice/open",
+                  "binding": {"group": "tools", "hosts": ["web", "ios"]},
+                  "visibility": "pinned"
+                }
+              ],
+              "limit": 3,
+              "variant": "dense"
+            }
+          ],
+          "overrides": []
+        }
+      },
+      "expected": {
+        "first_read": {
+          "owner": {"kind": "hub_public", "hub_scope": "new-example-hub", "manager_id": "layout-manager"},
+          "revision": "created-a",
+          "baseline": [
+            {
+              "scope": "global",
+              "region_id": "core/conversation.header",
+              "entries": [
+                {
+                  "id": "core/conversation.tasks",
+                  "binding": {"group": "work", "hosts": ["web", "ios"]},
+                  "visibility": "more"
+                },
+                {
+                  "id": "core/conversation.find",
+                  "binding": {"group": "tools", "hosts": ["web", "ios"]},
+                  "visibility": "more"
+                },
+                {
+                  "id": "module/voice/open",
+                  "binding": {"group": "tools", "hosts": ["web", "ios"]},
+                  "visibility": "pinned"
+                }
+              ],
+              "limit": 3,
+              "variant": "dense"
+            }
+          ],
+          "overrides": []
+        }
+      }
+    }
+  ]
+}

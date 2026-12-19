@@ -43,9 +43,16 @@ func wireSamples(t *testing.T, ty reflect.Type) []reflect.Value {
 	var out []reflect.Value
 	add := func(v any) { out = append(out, reflect.ValueOf(v).Convert(ty)) }
 	switch {
+	case ty == reflect.TypeFor[OptionalBool]():
+		add(BoolFalse)
+		add(BoolTrue)
 	case ty == reflect.TypeFor[TitleSource]():
 		for _, source := range []TitleSource{TitleSourceUnknown, TitleSourceManual, TitleSourceAuto, TitleSourcePrompt, TitleSourceRuntime, 255} {
 			add(source)
+		}
+	case ty == reflect.TypeFor[SessionSpaceRole]():
+		for _, role := range []SessionSpaceRole{SessionSpaceOrdinary, SessionSpaceHome, 255} {
+			add(role)
 		}
 	case ty == reflect.TypeFor[PermissionModeSet]():
 		for _, set := range []PermissionModeSet{PermissionModeSetOf("default", "bypassPermissions"), PermissionModeSetOf("default"), 255} {
@@ -331,6 +338,55 @@ func TestBackgroundStalledSinceWire(t *testing.T) {
 	}
 }
 
+func TestForegroundStalledSinceWire(t *testing.T) {
+	const stamp = "2026-11-23T01:02:03Z"
+	at := UnixTime32Of(time.Date(2026, 11, 23, 1, 2, 3, 0, time.UTC))
+	s := Session{SessionID: "s1", Status: StatusWorking, ForegroundStalledSince: at}
+	b, err := json.Marshal(&s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(b, []byte(`"foreground_stalled_since":"`+stamp+`"`)) {
+		t.Fatalf("wrong timestamp on the wire: %s", b)
+	}
+	var old struct {
+		SessionID string `json:"session_id"`
+		Status    string `json:"status"`
+	}
+	if err := json.Unmarshal(b, &old); err != nil || old.SessionID != s.SessionID || old.Status != s.Status {
+		t.Fatalf("an older reader lost session fields: %+v, %v", old, err)
+	}
+	var decoded Session
+	if err := json.Unmarshal(b, &decoded); err != nil || decoded.ForegroundStalledSince != at {
+		t.Fatalf("round trip: %v, %v", decoded.ForegroundStalledSince, err)
+	}
+	var legacy Session
+	if err := json.Unmarshal([]byte(`{"session_id":"s1","status":"working"}`), &legacy); err != nil || legacy.ForegroundStalledSince != 0 {
+		t.Fatalf("new reader lost an older row: %v, %v", legacy.ForegroundStalledSince, err)
+	}
+	b, err = json.Marshal(&Session{SessionID: "s1", Status: StatusWorking})
+	if err != nil || bytes.Contains(b, []byte("foreground_stalled_since")) {
+		t.Fatalf("unset timestamp must be omitted: %s, %v", b, err)
+	}
+}
+
+func TestSessionBackgroundUnreadRoundTrip(t *testing.T) {
+	for _, decision := range []OptionalBool{BoolUnset, BoolFalse, BoolTrue} {
+		s := Session{State: StateUnread, SessionID: "sample"}
+		s.SetAgentIntroduced(true)
+		s.ProjectBackgroundUnread(decision != BoolUnset, decision == BoolTrue)
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded Session
+		if err := json.Unmarshal(data, &decoded); err != nil || !decoded.AgentIntroduced() ||
+			decoded.Hierarchy.BackgroundUnread != decision || bytes.Contains(data, []byte("background_unread")) != (decision != BoolUnset) {
+			t.Fatalf("decision %v lost in %s: %v", decision, data, err)
+		}
+	}
+}
+
 func TestSessionAgentIntroducedRoundTrip(t *testing.T) {
 	base := Session{SessionID: "s1"}
 	copyRow := base
@@ -347,5 +403,139 @@ func TestSessionAgentIntroducedRoundTrip(t *testing.T) {
 	decoded.SetAgentIntroduced(false)
 	if decoded.Hierarchy != nil || !(&Session{IsSubagent: true}).IsAgentIntroduced() || !(&Session{ParentSessionID: "p1"}).IsAgentIntroduced() {
 		t.Fatal("clear/ancestry check failed")
+	}
+}
+
+func TestSessionTopicSummaryRoundTrip(t *testing.T) {
+	base := Session{SessionID: "conv-1", Assistant: true}
+	if b, err := json.Marshal(base); err != nil || bytes.Contains(b, []byte("topic_summary")) {
+		t.Fatalf("empty session must omit topic_summary: err=%v body=%s", err, b)
+	}
+	copyRow := base
+	want := &ConversationTopicSummary{
+		NeedsAction: 2,
+		HandedOff:   1,
+		Resolved:    3,
+		Total:       6,
+		Freshness:   "fresh",
+		Version:     4,
+	}
+	copyRow.SetTopicSummary(want)
+	want.NeedsAction = 99 // caller mutation must not affect the stored copy
+	if base.TopicSummary() != nil {
+		t.Fatal("copy-on-write SetTopicSummary mutated base row")
+	}
+	if got := copyRow.TopicSummary(); got == nil || got.NeedsAction != 2 || got.Total != 6 || got.Freshness != "fresh" || got.Version != 4 {
+		t.Fatalf("unexpected topic summary on copyRow: %+v", got)
+	}
+	checkWire(t, "topic_summary session", copyRow)
+	b, err := json.Marshal(copyRow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Session
+	if err := json.Unmarshal(b, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !decoded.TopicSummary().Equal(&ConversationTopicSummary{
+		NeedsAction: 2, HandedOff: 1, Resolved: 3, Total: 6, Freshness: "fresh", Version: 4,
+	}) {
+		t.Fatalf("decoded topic_summary = %+v", decoded.TopicSummary())
+	}
+	// Explicit zero needs_action on an existing board must still serialize "needs_action":0 (not omitted).
+	zeroRow := Session{SessionID: "conv-2", Assistant: true}
+	zeroRow.SetTopicSummary(&ConversationTopicSummary{NeedsAction: 0, Resolved: 2, Total: 2, Freshness: "fresh", Version: 2})
+	zb, err := json.Marshal(zeroRow)
+	if err != nil || !bytes.Contains(zb, []byte(`"needs_action":0`)) {
+		t.Fatalf("existing board with 0 needs_action must serialize explicit zero: err=%v body=%s", err, zb)
+	}
+	decoded.SetTopicSummary(nil)
+	if decoded.Hierarchy != nil {
+		t.Fatalf("clearing TopicSummary should release empty Hierarchy: %+v", decoded.Hierarchy)
+	}
+}
+
+func TestSessionLineageWireRoundTrip(t *testing.T) {
+	plain := Session{SessionID: "plain-1", Title: "Own title"}
+	pb, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, omitted := range []string{`"origin"`, `"origin_ref"`, `"opened_by"`, `"parent_session_id"`, `"parent_machine_id"`, `"spawn_from"`} {
+		if bytes.Contains(pb, []byte(omitted)) {
+			t.Fatalf("plain session unexpectedly emitted %s: %s", omitted, pb)
+		}
+	}
+
+	row := Session{
+		SessionID:       "worker-1",
+		Title:           "Own title",
+		Origin:          "task",
+		OriginRef:       "sched-42",
+		OpenedBy:        "ext-alpha",
+		ParentSessionID: "lead-1",
+	}
+	row.SetParentMachineID("box")
+	checkWire(t, "non-assistant lineage session", row)
+	b, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"origin":"task"`,
+		`"origin_ref":"sched-42"`,
+		`"opened_by":"ext-alpha"`,
+		`"parent_session_id":"lead-1"`,
+		`"parent_machine_id":"box"`,
+	} {
+		if !bytes.Contains(b, []byte(want)) {
+			t.Fatalf("marshaled lineage session missing %s: %s", want, b)
+		}
+	}
+	if bytes.Contains(b, []byte(`"assistant":true`)) || bytes.Contains(b, []byte(`"spawn_from"`)) {
+		t.Fatalf("marshaled non-assistant lineage session had unexpected keys: %s", b)
+	}
+	var decoded Session
+	if err := json.Unmarshal(b, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Assistant || decoded.Title != "Own title" || decoded.Origin != "task" || decoded.OriginRef != "sched-42" || decoded.OpenedBy != "ext-alpha" || decoded.ParentSessionID != "lead-1" || decoded.ParentMachineID() != "box" || decoded.SpawnFrom != "" {
+		t.Fatalf("decoded lineage session = %+v (pm=%q)", decoded, decoded.ParentMachineID())
+	}
+}
+
+func TestProjectUnreadQuietMatrix(t *testing.T) {
+	mk := func(intro bool) Session {
+		s := Session{SessionID: "s1", State: StateUnread, Status: StatusDone}
+		s.Hierarchy = &SessionHierarchy{AgentIntroduced: intro, ScheduledRun: true, RuntimeFollowup: true}
+		return s
+	}
+	for _, tc := range []struct {
+		name      string
+		intro     bool
+		selective bool
+		quiet     bool
+		promoted  bool
+		want      OptionalBool
+	}{
+		{"quiet folds ordinary", false, false, true, false, BoolTrue},
+		{"quiet folds introduced", true, false, true, false, BoolTrue},
+		{"selective keeps handoff visible", true, true, false, false, BoolFalse},
+		{"non-selective preserves broad mode", true, false, false, false, BoolUnset},
+		{"promoted clears quiet on ordinary", false, true, true, true, BoolUnset},
+		{"promoted overrides broad on introduced", true, false, true, true, BoolFalse},
+	} {
+		s := mk(tc.intro)
+		s.ProjectUnreadQuiet(tc.selective, tc.quiet, tc.promoted)
+		got := BoolUnset
+		if s.Hierarchy != nil {
+			if s.Hierarchy.ScheduledRun || s.Hierarchy.RuntimeFollowup {
+				t.Errorf("%s: runtime hints not cleared", tc.name)
+			}
+			got = s.Hierarchy.BackgroundUnread
+		}
+		if got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

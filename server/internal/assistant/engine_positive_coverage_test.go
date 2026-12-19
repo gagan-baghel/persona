@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -24,7 +26,7 @@ func TestCodexAndPiAssistantConversationRoles(t *testing.T) {
 					f.launcherList = append(f.launcherList, proto.Launcher{Name: launcher, Agent: "pi", Source: "pi-web", Assistant: true, SupervisionPolicy: true})
 				}
 				binding := ModelBinding{Provider: "launcher." + launcher}
-				for _, purpose := range []string{"assistant", purposeMain, purposeSupervise} {
+				for _, purpose := range []string{"assistant", models.PurposeMain, models.PurposeSupervise} {
 					setModel(t, s, purpose, binding)
 				}
 				yes := role != "background_supervisor"
@@ -91,7 +93,7 @@ func TestCodexAndPiAssistantConversationRoles(t *testing.T) {
 					}
 				case "scheduled_task":
 					wantPolicy = false
-					setTasks(s, Task{ID: "engine-check", Prompt: "Check the current status.", Repeat: repeatInterval, EveryMinutes: 30, Enabled: true})
+					setTasks(s, schedule.Task{ID: "engine-check", Prompt: "Check the current status.", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true})
 					setModel(t, s, "task.engine-check", binding)
 					first, err := runNow(t, s, "engine-check")
 					if err != nil || first.SessionID == "" {

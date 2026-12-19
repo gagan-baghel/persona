@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -7,12 +9,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 )
 
 // scheduleWriteStore rejects just one setting, without disrupting model settings or reads.
@@ -38,13 +39,6 @@ func (st *scheduleWriteStore) PutSetting(ctx context.Context, key string, value 
 	return st.Store.PutSetting(ctx, key, value)
 }
 
-func scheduleState(s *Service) ([]Task, []ScheduleRun) {
-	sc := s.loadSchedule(context.Background())
-	sc.mu.Lock()
-	defer sc.mu.Unlock()
-	return append([]Task{}, sc.tasks...), append([]ScheduleRun{}, sc.runs...)
-}
-
 func scheduleStorageFixture(t *testing.T) (*Service, *fakeHub, *scheduleWriteStore) {
 	t.Helper()
 	return scheduleStorageOn(t, &memStore{})
@@ -54,37 +48,31 @@ func scheduleStorageOn(t *testing.T, store Store) (*Service, *fakeHub, *schedule
 	t.Helper()
 	st := &scheduleWriteStore{Store: store}
 	at := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
-	tasks := []Task{
-		{ID: "once", Title: "Once", Prompt: "Example", Repeat: repeatOnce, At: at, Enabled: true,
+	tasks := []schedule.Task{
+		{ID: "once", Title: "Once", Prompt: "Example", Repeat: schedule.RepeatOnce, At: at, Enabled: true,
 			RunMachineID: "server", RunSessionID: "kept", RunLauncher: "claude"},
-		{ID: "daily", Title: "Daily", Prompt: "Example", Repeat: repeatDaily, Time: "09:00", Enabled: true,
-			Weekdays: []int{1, 3}, Launcher: "claude", PermissionMode: "default", LastStatus: runOK, LastSessionID: "previous"},
-		{ID: "interval", Title: "Interval", Prompt: "Example", Repeat: repeatInterval, At: at, EveryMinutes: 30, Enabled: true},
+		{ID: "daily", Title: "Daily", Prompt: "Example", Repeat: schedule.RepeatDaily, Time: "09:00", Enabled: true,
+			Weekdays: []int{1, 3}, Launcher: "claude", PermissionMode: "default", LastStatus: schedule.RunOK, LastSessionID: "previous"},
+		{ID: "interval", Title: "Interval", Prompt: "Example", Repeat: schedule.RepeatInterval, At: at, EveryMinutes: 30, Enabled: true},
 	}
-	if err := st.PutSetting(t.Context(), tasksKey, tasks); err != nil {
+	if err := st.PutSetting(t.Context(), schedule.TasksKey, tasks); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutSetting(t.Context(), runsKey, []ScheduleRun{{ID: "existing", RefID: "daily", SessionID: "previous", Status: runOK}}); err != nil {
+	if err := st.PutSetting(t.Context(), schedule.RunsKey, []schedule.ScheduleRun{{ID: "existing", RefID: "daily", SessionID: "previous", Status: schedule.RunOK}}); err != nil {
 		t.Fatal(err)
 	}
 	f := readyHub()
 	f.known["kept"] = true
 	s := newServiceOn(t, f, st)
-	s.loadSchedule(t.Context())
+	s.schedule().LoadSchedule(t.Context())
 	return s, f, st
-}
-
-func scheduleRequest(s *Service, method, path, body string) *httptest.ResponseRecorder {
-	w := httptest.NewRecorder()
-	s.ServeHTTP(w, httptest.NewRequest(method, "/api/v1/assistant/"+path, strings.NewReader(body)))
-	return w
 }
 
 func assertScheduleStored(t *testing.T, s *Service, st Store) {
 	t.Helper()
 	live, _ := scheduleState(s)
-	var stored []Task
-	if _, err := st.Setting(t.Context(), tasksKey, &stored); err != nil {
+	var stored []schedule.Task
+	if _, err := st.Setting(t.Context(), schedule.TasksKey, &stored); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(live, stored) {
@@ -110,7 +98,7 @@ func TestScheduleMutationWriteFailure(t *testing.T) {
 			s, f, st := scheduleStorageFixture(t)
 			before, history := scheduleState(s)
 			events := f.eventTypes()
-			st.failWrites(tasksKey)
+			st.failWrites(schedule.TasksKey)
 			w := scheduleRequest(s, tc.method, tc.path, tc.body)
 			if w.Code != http.StatusServiceUnavailable || w.Body.Len() == 0 {
 				t.Fatalf("failed save: HTTP %d: %s", w.Code, w.Body)
@@ -133,28 +121,34 @@ func TestScheduleMutationWriteFailure(t *testing.T) {
 }
 
 func TestScheduleToolWriteFailure(t *testing.T) {
-	for _, tc := range []struct{ name, session, args string }{
-		{"schedule_followup", "", `{"at":"30m","title":"New","prompt":"New task"}`},
-		{"schedule_followup", "previous", `{"at":"30m","title":"Daily","prompt":"Example"}`},
-		{"schedule_followup", "once-run", `{"at":"30m","title":"Once","prompt":"Example"}`},
-		{"schedule_routine", "", `{"title":"New","prompt":"Example","time":"10:00"}`},
-		{"schedule_routine", "", `{"id":"daily","title":"Edited","time":"10:00"}`},
-		{"cancel_followup", "", `{"id":"once"}`},
-		{"delete_routine", "", `{"id":"daily"}`},
+	for _, tc := range []struct {
+		name, session, args string
+		attest              bool
+	}{
+		{"schedule_followup", "", `{"at":"30m","title":"New","prompt":"New task"}`, false},
+		{"schedule_followup", "previous", `{"at":"30m","title":"Daily","prompt":"Example updated","user_requested":true}`, true},
+		{"schedule_followup", "once-run", `{"at":"30m","title":"Once","prompt":"Example","user_requested":true}`, true},
+		{"schedule_routine", "s1", `{"title":"New","prompt":"Example","time":"10:00","user_requested":true}`, true},
+		{"schedule_routine", "s1", `{"id":"daily","title":"Edited","time":"10:00","user_requested":true}`, true},
+		{"cancel_followup", "", `{"id":"once"}`, false},
+		{"delete_routine", "", `{"id":"daily"}`, false},
 	} {
 		t.Run(tc.name+tc.args, func(t *testing.T) {
 			s, f, st := scheduleStorageFixture(t)
 			if tc.session == "once-run" {
-				s.sched.mu.Lock()
-				s.sched.tasks[s.sched.indexLocked("once")].Enabled = false
-				s.sched.mu.Unlock()
-				s.recordRun(ScheduleRun{RefID: "once", SessionID: tc.session, Status: runOK, At: time.Now().UTC()})
+				s.schedule().SchedState().Mu.Lock()
+				s.schedule().SchedState().Tasks[s.schedule().SchedState().IndexLocked("once")].Enabled = false
+				s.schedule().SchedState().Mu.Unlock()
+				s.schedule().RecordRun(schedule.ScheduleRun{RefID: "once", SessionID: tc.session, Status: schedule.RunOK, At: time.Now().UTC()})
+			}
+			if tc.attest {
+				attestScheduleOwnerTurn(t, s, f, "server", tc.session, "每天定时帮我新建或修改这个周期任务")
 			}
 			before, history := scheduleState(s)
 			events := f.eventTypes()
-			st.failWrites(tasksKey)
+			st.failWrites(schedule.TasksKey)
 			out, err := s.runTool(t.Context(), "server", tc.session, tc.name, json.RawMessage(tc.args))
-			if !errors.Is(err, errScheduleSave) || out != "" {
+			if !errors.Is(err, schedule.ErrScheduleSave) || out != "" {
 				t.Fatalf("failed tool save returned %q, %v", out, err)
 			}
 			after, runs := scheduleState(s)
@@ -185,36 +179,36 @@ func scheduleSendCount(f *fakeHub) int {
 
 func TestScheduleDueAdmissionWriteFailure(t *testing.T) {
 	now := time.Date(2026, 11, 2, 9, 1, 0, 0, time.UTC)
-	for _, repeat := range []string{repeatOnce, repeatInterval, repeatDaily, "stale daily"} {
+	for _, repeat := range []string{schedule.RepeatOnce, schedule.RepeatInterval, schedule.RepeatDaily, "stale daily"} {
 		t.Run(repeat, func(t *testing.T) {
 			s, f, st := scheduleStorageFixture(t)
 			if _, err := s.updateSettings(t.Context(), func(v *Settings) error { v.Timezone = "UTC"; return nil }); err != nil {
 				t.Fatal(err)
 			}
-			task := Task{ID: "due", Title: "Due", Prompt: "Example", Repeat: repeat, Enabled: true,
+			task := schedule.Task{ID: "due", Title: "Due", Prompt: "Example", Repeat: repeat, Enabled: true,
 				At: now.Add(-time.Minute), EveryMinutes: 30, Time: "09:00", LastRun: now.Add(-24 * time.Hour)}
 			if repeat == "stale daily" {
-				task.Repeat, task.Time = repeatDaily, "08:00"
+				task.Repeat, task.Time = schedule.RepeatDaily, "08:00"
 			}
 			// Include a completed task that cleanup would remove in the same batch.
-			tasks := []Task{task, {ID: "done", Repeat: repeatOnce, LastRun: now.Add(-48 * time.Hour)}}
-			if err := st.PutSetting(t.Context(), tasksKey, tasks); err != nil {
+			tasks := []schedule.Task{task, {ID: "done", Repeat: schedule.RepeatOnce, LastRun: now.Add(-48 * time.Hour)}}
+			if err := st.PutSetting(t.Context(), schedule.TasksKey, tasks); err != nil {
 				t.Fatal(err)
 			}
 			setTasks(s, tasks...)
 			before, history := scheduleState(s)
 			events := f.eventTypes()
-			st.failWrites(tasksKey)
-			s.runDue(t.Context(), now)
-			s.sched.inflight.Wait()
+			st.failWrites(schedule.TasksKey)
+			s.schedule().RunDue(t.Context(), now)
+			s.schedule().SchedState().Inflight.Wait()
 			after, runs := scheduleState(s)
 			if !reflect.DeepEqual(before, after) || !reflect.DeepEqual(history, runs) || scheduleSendCount(f) != 0 || f.eventTypes() != events {
 				t.Fatalf("failed admission consumed or dispatched tasks: %+v, %+v", after, runs)
 			}
 			assertScheduleStored(t, s, st)
 			st.failWrites("")
-			s.runDue(t.Context(), now)
-			s.sched.inflight.Wait()
+			s.schedule().RunDue(t.Context(), now)
+			s.schedule().SchedState().Inflight.Wait()
 			wantSends := 1
 			if repeat == "stale daily" {
 				wantSends = 0
@@ -224,8 +218,8 @@ func TestScheduleDueAdmissionWriteFailure(t *testing.T) {
 			}
 			assertScheduleStored(t, s, st)
 			restarted := newServiceOn(t, readyHub(), st)
-			restarted.runDue(t.Context(), now)
-			restarted.sched.inflight.Wait()
+			restarted.schedule().RunDue(t.Context(), now)
+			restarted.schedule().SchedState().Inflight.Wait()
 			_, reloadedRuns := scheduleState(restarted)
 			if len(reloadedRuns) != len(history)+1 {
 				t.Fatalf("restart repeated a consumed run: %+v", reloadedRuns)
@@ -240,7 +234,7 @@ func TestScheduleManualAdmissionWriteFailure(t *testing.T) {
 			s, f, st := scheduleStorageFixture(t)
 			before, history := scheduleState(s)
 			events := f.eventTypes()
-			st.failWrites(tasksKey)
+			st.failWrites(schedule.TasksKey)
 			if w := scheduleRequest(s, "POST", path, ""); w.Code != http.StatusServiceUnavailable {
 				t.Fatalf("failed admission: HTTP %d: %s", w.Code, w.Body)
 			}
@@ -261,49 +255,11 @@ func TestScheduleManualAdmissionWriteFailure(t *testing.T) {
 	}
 }
 
-func TestScheduleRuntimeWriteFailureRetainsOutcomes(t *testing.T) {
-	for _, key := range []string{tasksKey, runsKey} {
-		t.Run(key, func(t *testing.T) {
-			s, _, st := scheduleStorageFixture(t)
-			now := time.Now().UTC()
-			st.failWrites(key)
-			s.adoptConversation("daily", "server", "new-session", "claude")
-			r := ScheduleRun{RefID: "daily", Kind: "routine", SessionID: "new-session", Status: runOK, At: now, of: now}
-			r.ID = s.recordRun(r)
-			if r.ID == "" {
-				t.Fatal("an executed run lost its ID, so its watcher cannot update it")
-			}
-			s.updateRun(r, runFailed, "Example runtime failure")
-			task, _ := taskByID(s, "daily")
-			_, runs := scheduleState(s)
-			if task.LastStatus != runFailed || task.RunSessionID != "new-session" || runs[len(runs)-1].Status != runFailed {
-				t.Fatalf("runtime result or ownership rolled back: %+v, %+v", task, runs)
-			}
-			// A rejected user mutation must preserve even runtime state not yet saved, including history.
-			st.failWrites(tasksKey)
-			if ok, err := s.deleteTask(t.Context(), "daily"); ok || !errors.Is(err, errScheduleSave) {
-				t.Fatalf("delete: %v, %v", ok, err)
-			}
-			if task, _ := taskByID(s, "daily"); task.LastStatus != runFailed || task.RunSessionID != "new-session" {
-				t.Fatalf("rejected edit erased a real result: %+v", task)
-			}
-			st.failWrites("")
-			s.updateRun(r, runFailed, "Example runtime failure")
-			assertScheduleStored(t, s, st)
-			restarted := newServiceOn(t, newFakeHub(), st)
-			_, reloaded := scheduleState(restarted)
-			if len(reloaded) != 2 || reloaded[0].ID != "existing" || reloaded[1].ID != r.ID || reloaded[1].Status != runFailed {
-				t.Fatalf("runtime history did not recover: %+v", reloaded)
-			}
-		})
-	}
-}
-
 func TestScheduleSentRunSurvivesOutcomeWriteFailure(t *testing.T) {
-	for _, key := range []string{tasksKey, runsKey} {
+	for _, key := range []string{schedule.TasksKey, schedule.RunsKey} {
 		t.Run(key, func(t *testing.T) {
 			s, f, st := scheduleStorageFixture(t)
-			if _, _, err := s.forgetConversation(t.Context(), "once"); err != nil {
+			if _, _, err := s.schedule().ForgetConversation(t.Context(), "once"); err != nil {
 				t.Fatal(err)
 			}
 			f.mu.Lock()
@@ -316,11 +272,11 @@ func TestScheduleSentRunSurvivesOutcomeWriteFailure(t *testing.T) {
 			task, _ := taskByID(s, "once")
 			_, runs := scheduleState(s)
 			r := runs[len(runs)-1]
-			if task.Enabled || task.RunSessionID == "" || task.RunSessionID != r.SessionID || r.Status != runOK {
+			if task.Enabled || task.RunSessionID == "" || task.RunSessionID != r.SessionID || r.Status != schedule.RunOK {
 				t.Fatalf("executed work or its conversation was rolled back: %+v, %+v", task, r)
 			}
 			st.failWrites("")
-			s.updateRun(r, runOK, "")
+			s.schedule().UpdateRun(r, schedule.RunOK, "")
 			assertScheduleStored(t, s, st)
 			restarted := newServiceOn(t, newFakeHub(), st)
 			_, reloaded := scheduleState(restarted)
@@ -331,44 +287,37 @@ func TestScheduleSentRunSurvivesOutcomeWriteFailure(t *testing.T) {
 	}
 }
 
-type blockedScheduleWrite struct {
-	Store
-	once    sync.Once
-	entered chan struct{}
-	release chan struct{}
-}
-
-func (st *blockedScheduleWrite) PutSetting(ctx context.Context, key string, value any) error {
-	blocked := false
-	if key == tasksKey {
-		st.once.Do(func() {
-			blocked = true
-			close(st.entered)
-		})
-	}
-	if blocked {
-		select {
-		case <-st.release:
-			return errors.New("injected delayed write failure")
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	return st.Store.PutSetting(ctx, key, value)
-}
-
 func TestScheduleFailedMutationPreservesConcurrentChanges(t *testing.T) {
 	for _, outcome := range []bool{false, true} {
 		t.Run(map[bool]string{false: "user edit", true: "runtime outcome"}[outcome], func(t *testing.T) {
 			s, _, base := scheduleStorageFixture(t)
-			st := &blockedScheduleWrite{Store: base, entered: make(chan struct{}), release: make(chan struct{})}
+			var blockOnce sync.Once
+			entered, release := make(chan struct{}), make(chan struct{})
+			st := &storeOver{Store: base, putSetting: func(ctx context.Context, key string, value any) error {
+				blocked := false
+				if key == schedule.TasksKey {
+					blockOnce.Do(func() {
+						blocked = true
+						close(entered)
+					})
+				}
+				if blocked {
+					select {
+					case <-release:
+						return errors.New("injected delayed write failure")
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				return base.PutSetting(ctx, key, value)
+			}}
 			s.setStore(func() Store { return st })
 			failed := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				failed <- scheduleRequest(s, "PUT", "tasks/daily", `{"title":"Rejected","prompt":"Rejected","repeat":"daily","time":"10:00","enabled":false}`)
 			}()
 			select {
-			case <-st.entered:
+			case <-entered:
 			case <-time.After(5 * time.Second):
 				t.Fatal("mutation did not reach the failing write")
 			}
@@ -376,12 +325,12 @@ func TestScheduleFailedMutationPreservesConcurrentChanges(t *testing.T) {
 			go func() {
 				defer close(done)
 				if outcome {
-					s.recordRun(ScheduleRun{RefID: "once", Status: runFailed, Error: "Example failure"})
+					s.schedule().RecordRun(schedule.ScheduleRun{RefID: "once", Status: schedule.RunFailed, Error: "Example failure"})
 				} else {
-					_, _, _ = s.forgetConversation(context.Background(), "once")
+					_, _, _ = s.schedule().ForgetConversation(context.Background(), "once")
 				}
 			}()
-			close(st.release)
+			close(release)
 			if w := <-failed; w.Code != http.StatusServiceUnavailable {
 				t.Fatalf("failed write: HTTP %d: %s", w.Code, w.Body)
 			}
@@ -395,7 +344,7 @@ func TestScheduleFailedMutationPreservesConcurrentChanges(t *testing.T) {
 			if daily.Title != "Daily" || daily.Time != "09:00" || !daily.Enabled {
 				t.Fatalf("rejected mutation leaked: %+v", daily)
 			}
-			if outcome && once.LastStatus != runFailed || !outcome && once.RunSessionID != "" {
+			if outcome && once.LastStatus != schedule.RunFailed || !outcome && once.RunSessionID != "" {
 				t.Fatalf("concurrent valid change was lost: %+v", once)
 			}
 			assertScheduleStored(t, s, st)
@@ -403,69 +352,10 @@ func TestScheduleFailedMutationPreservesConcurrentChanges(t *testing.T) {
 	}
 }
 
-func TestScheduleLateOutcomesPreserveOwnership(t *testing.T) {
-	s, _, st := scheduleStorageFixture(t)
-	now := time.Now().UTC()
-	s.sched.mu.Lock()
-	i := s.sched.indexLocked("daily")
-	s.sched.tasks[i].LastRun = now
-	s.sched.tasks[i].RunSessionID = "current"
-	err := s.saveLocked(&s.sched, s.sched.tasks)
-	s.sched.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	st.failWrites(tasksKey)
-	r := ScheduleRun{RefID: "daily", SessionID: "old", Status: runFailed, of: now.Add(-time.Hour)}
-	r.ID = s.recordRun(r)
-	s.updateRun(r, runFailed, "Old run failed")
-	cur, _ := taskByID(s, "daily")
-	if cur.LastStatus != runOK || cur.LastSessionID != "previous" || cur.RunSessionID != "current" {
-		t.Fatalf("an old result took ownership of the current task: %+v", cur)
-	}
-	st.failWrites("")
-	if _, err := s.deleteTask(t.Context(), "daily"); err != nil {
-		t.Fatal(err)
-	}
-	s.adoptConversation("daily", "server", "late", "claude")
-	s.updateRun(r, runFailed, "Old run failed")
-	if _, ok := taskByID(s, "daily"); ok {
-		t.Fatal("a late result or adoption resurrected a deleted task")
-	}
-	assertScheduleStored(t, s, st)
-	restarted := newServiceOn(t, newFakeHub(), st)
-	_, runs := scheduleState(restarted)
-	if len(runs) != 2 || runs[1].ID != r.ID || runs[1].Error != "Old run failed" {
-		t.Fatalf("deletion erased a real run's history: %+v", runs)
-	}
-}
-
-func TestScheduleDefaultUpgradeWriteFailure(t *testing.T) {
-	st := &scheduleWriteStore{Store: &memStore{}}
-	old := Task{ID: "morning", Title: "Morning", Repeat: repeatDaily, Time: "09:00", Prompt: prompts.FormerMorningRoutines()[0],
-		RunMachineID: "server", RunSessionID: "kept", LastSessionID: "previous", LastStatus: runOK}
-	if err := st.PutSetting(t.Context(), tasksKey, []Task{old}); err != nil {
-		t.Fatal(err)
-	}
-	st.failWrites(tasksKey)
-	s := newServiceOn(t, newFakeHub(), st)
-	if got, ok := taskByID(s, "morning"); !ok || !reflect.DeepEqual(got, old) {
-		t.Fatalf("failed default upgrade changed the task: %+v", got)
-	}
-	assertScheduleStored(t, s, st)
-	st.failWrites("")
-	restarted := newServiceOn(t, newFakeHub(), st)
-	got, ok := taskByID(restarted, "morning")
-	if !ok || got.Prompt != prompts.RenderMorningRoutine() || !got.Facts || got.RunSessionID != old.RunSessionID || got.LastStatus != old.LastStatus {
-		t.Fatalf("default upgrade did not recover or changed ownership: %+v", got)
-	}
-	assertScheduleStored(t, restarted, st)
-}
-
 func TestSchedulePostgresWriteFailure(t *testing.T) {
 	s, f, st := scheduleStorageOn(t, scheduleStore(t))
 	before, history := scheduleState(s)
-	st.failWrites(tasksKey)
+	st.failWrites(schedule.TasksKey)
 	body := `{"title":"New","prompt":"Example","repeat":"once","at":"2099-01-01T09:00:00Z","enabled":true}`
 	if w := scheduleRequest(s, "POST", "tasks", body); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("Postgres write failure: HTTP %d: %s", w.Code, w.Body)
@@ -481,25 +371,25 @@ func TestSchedulePostgresWriteFailure(t *testing.T) {
 	}
 	// Admit real scheduled work against the same database, with only the node simulated.
 	now := time.Now().UTC()
-	tasks := []Task{{ID: "due", Title: "Due", Prompt: "Example", Repeat: repeatOnce, Enabled: true, At: now.Add(-time.Minute)}}
-	if err := st.PutSetting(t.Context(), tasksKey, tasks); err != nil {
+	tasks := []schedule.Task{{ID: "due", Title: "Due", Prompt: "Example", Repeat: schedule.RepeatOnce, Enabled: true, At: now.Add(-time.Minute)}}
+	if err := st.PutSetting(t.Context(), schedule.TasksKey, tasks); err != nil {
 		t.Fatal(err)
 	}
 	setTasks(s, tasks...)
-	st.failWrites(tasksKey)
-	s.runDue(t.Context(), now)
-	s.sched.inflight.Wait()
+	st.failWrites(schedule.TasksKey)
+	s.schedule().RunDue(t.Context(), now)
+	s.schedule().SchedState().Inflight.Wait()
 	if scheduleSendCount(f) != 0 {
 		t.Fatal("failed consumed marker dispatched work")
 	}
 	assertScheduleStored(t, s, st)
 	st.failWrites("")
-	s.runDue(t.Context(), now)
-	s.sched.inflight.Wait()
+	s.schedule().RunDue(t.Context(), now)
+	s.schedule().SchedState().Inflight.Wait()
 	assertScheduleStored(t, s, st)
 	restarted := newServiceOn(t, readyHub(), st)
-	restarted.runDue(t.Context(), now)
-	restarted.sched.inflight.Wait()
+	restarted.schedule().RunDue(t.Context(), now)
+	restarted.schedule().SchedState().Inflight.Wait()
 	_, runs := scheduleState(restarted)
 	if scheduleSendCount(f) != 1 || len(runs) != len(history)+1 {
 		t.Fatalf("Postgres readback did not keep admission/history: sends %d, runs %+v", scheduleSendCount(f), runs)

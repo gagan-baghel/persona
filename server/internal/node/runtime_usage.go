@@ -1,41 +1,17 @@
 package node
 
 import (
-	"container/list"
 	"encoding/json"
-	"maps"
-	"slices"
-	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/tokenuse"
+	"github.com/nwverse/persona/server/internal/usagemeter"
 )
 
-const (
-	runtimeUsageRetention  = 30 * time.Minute
-	runtimeUsageMaxIDs     = 65536
-	runtimeUsageMaxCount   = 1_000_000_000
-	runtimeUsageMaxPending = 4096
-)
+const runtimeUsageMaxCount = 1_000_000_000
 
-// Runtime usage is a per-request delta, without a replayable local transcript.
-// Pending buckets share the file meter's clock and request IDs are scoped to a
-// runtime connection.
-type runtimeUsageReports struct {
-	mu      sync.Mutex
-	seen    map[runtimeUsageRequest]struct{}
-	order   list.List
-	pending map[usageKey]proto.UsageBucket
-}
-type runtimeUsageRequest struct {
-	serial           int
-	session, request string
-}
-type runtimeUsageSeen struct {
-	key runtimeUsageRequest
-	at  time.Time
-}
+type runtimeUsageReports = runtimeextras.UsageReports
 
 type runtimeUsageReport struct {
 	SessionID  string    `json:"session_id"`
@@ -70,7 +46,7 @@ func (n *Node) runtimeUsageReport(h *runtimeConn, params json.RawMessage, now ti
 		return
 	}
 	agent := n.runtimes.usageAgent(h, p.SessionID)
-	if !runtimeIDRe.MatchString(agent) || tokenuse.FileMetered(agent) {
+	if !runtimeIDRe.MatchString(agent) || usagemeter.FileMetered(agent) {
 		return
 	}
 	st, _ := n.state.get(p.SessionID)
@@ -85,54 +61,20 @@ func (n *Node) runtimeUsageReport(h *runtimeConn, params json.RawMessage, now ti
 		dir = n.usageDirKey(cwd, dirs.temps)
 		dirs.want(dir)
 	}
-	u := &n.runtimeUsage
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	bucketKey := usageKey{minute.Unix(), p.Model, st.Launcher, agent, dir}
-	if _, exists := u.pending[bucketKey]; !exists && len(u.pending) >= runtimeUsageMaxPending {
-		return
-	}
-	if p.RequestID != "" {
-		cutoff := now.Add(-runtimeUsageRetention)
-		for first := u.order.Front(); first != nil && !first.Value.(runtimeUsageSeen).at.After(cutoff); first = u.order.Front() {
-			delete(u.seen, u.order.Remove(first).(runtimeUsageSeen).key)
-		}
-		key := runtimeUsageRequest{h.serial, p.SessionID, p.RequestID}
-		if _, ok := u.seen[key]; ok {
-			return
-		}
-		if len(u.seen) == runtimeUsageMaxIDs {
-			delete(u.seen, u.order.Remove(u.order.Front()).(runtimeUsageSeen).key)
-		}
-		if u.seen == nil {
-			u.seen = map[runtimeUsageRequest]struct{}{}
-		}
-		u.seen[key] = struct{}{}
-		u.order.PushBack(runtimeUsageSeen{key, now})
-	}
-	if u.pending == nil {
-		u.pending = map[usageKey]proto.UsageBucket{}
-	}
-	b := u.pending[bucketKey]
-	b.Minute, b.Model, b.Launcher, b.Agent, b.Dir = bucketKey.minute, bucketKey.model, bucketKey.launcher, bucketKey.agent, bucketKey.dir
-	b.Input += p.Input
-	b.Output += p.Output
-	b.CacheRead += p.CacheRead
-	b.CacheWrite += p.CacheWrite
-	b.Requests++
-	u.pending[bucketKey] = b
+	n.runtimeUsage.Record(h.serial, p.SessionID, p.RequestID, now, proto.UsageBucket{
+		Minute: minute.Unix(), Model: p.Model, Launcher: st.Launcher, Agent: agent, Dir: dir,
+		Input: p.Input, Output: p.Output, CacheRead: p.CacheRead, CacheWrite: p.CacheWrite, Requests: 1,
+	})
 }
 
 func (n *Node) flushRuntimeUsage() {
-	u := &n.runtimeUsage
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if len(u.pending) > 0 && n.peer != nil {
-		buckets := slices.Collect(maps.Values(u.pending))
-		if n.peer.Notify("usage", map[string]any{"add": true, "buckets": buckets}) == nil {
-			clear(u.pending)
-		}
+	if n.peer == nil {
+		return
 	}
+	dirs := n.usageDirs.get()
+	n.runtimeUsage.Flush(dirs != nil && dirs.sessions, func(buckets []proto.UsageReportBucket) error {
+		return n.peer.Notify("usage", map[string]any{"add": true, "buckets": buckets})
+	})
 }
 
 // Resolve ownership, the listed row and its authorized attribution at one registry snapshot.

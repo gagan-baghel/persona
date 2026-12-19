@@ -17,18 +17,19 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Delivering a finished task for review (docs/assistant/todos.md "Automatic completion", #1092, #5732). Every test runs without a store (h.store nil: nothing
-// reaches a database) and with a stubbed judge model.
+// Delivering a finished task for review (docs/assistant/todos.md "Automatic completion", #1092, #5732).
+// The tests run without a database.
 
 // judgeStub answers the judge's calls with reply (status 200) or fails them (status ≠ 200), counting them and keeping
 // the last input.
 type judgeStub struct {
-	triage, kb *ai.Config // the manager's triage and kb models, pointed at the stubs
-	calls      atomic.Int32
-	input      atomic.Value
+	model ai.Config
+	calls atomic.Int32
+	input atomic.Value
 }
 
 // infoTagPromptStart is how the information tagging prompt (prompts/assistant/info_tag.md) starts.
@@ -43,56 +44,58 @@ func stubJudge(t *testing.T, h *Hub, status int, reply string) *judgeStub {
 			return
 		}
 		raw, _ := io.ReadAll(r.Body)
-		// Information tagging (info.tag) inherits Sorting's model too, and tags a text leaving a conversation
-		// (#13246); its requests are answered here and do not change the judge's count or input.
-		if strings.Contains(string(raw), infoTagPromptStart) {
-			_ = json.NewEncoder(w).Encode(map[string]any{"content": []any{map[string]any{"type": "text", "text": `{"categories":[]}`}}})
+		var request struct {
+			System string `json:"system"`
+		}
+		if err := json.Unmarshal(raw, &request); err != nil {
+			http.Error(w, "invalid model request", http.StatusBadRequest)
 			return
 		}
-		js.input.Store(string(raw))
-		js.calls.Add(1)
-		if status != http.StatusOK {
-			http.Error(w, "upstream down", status)
-			return
+		// Naming, information tagging, and judging share the background connection in these tests.
+		answer := "example-task"
+		switch {
+		case strings.Contains(request.System, "verdict 五选一"): // i18n-ignore
+			js.input.Store(string(raw))
+			js.calls.Add(1)
+			if status != http.StatusOK {
+				http.Error(w, "upstream down", status)
+				return
+			}
+			answer = reply
+		case strings.HasPrefix(request.System, infoTagPromptStart):
+			answer = `{"categories":[]}`
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"content": []any{map[string]any{"type": "text", "text": reply}}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"content": []any{map[string]any{"type": "text", "text": answer}}})
 	}))
 	t.Cleanup(srv.Close)
 	key := filepath.Join(t.TempDir(), "key")
-	_ = os.WriteFile(key, []byte("k"), 0o600)
-	// inbox.judge inherits "Triage" (inbox.triage) when nothing else is set, as in the inbox's own tests.
-	triage := ai.Config{BaseURL: srv.URL, APIKeyFile: key, Model: "m"}
-	// Naming inherits kb; its requests must not change the judge's count or input.
-	naming := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"content": []any{map[string]any{"type": "text", "text": "example-task"}}})
-	}))
-	t.Cleanup(naming.Close)
-	kbAI := ai.Config{BaseURL: naming.URL, APIKeyFile: key, Model: "m"}
-	js.triage, js.kb = &triage, &kbAI
-	// The manager's models (its manager.json): a connected one reads them again.
-	setManagerJSON(t, h, "inbox", map[string]any{"triage_ai": triage})
-	setManagerJSON(t, h, "kb", map[string]any{"ai": kbAI})
+	if err := os.WriteFile(key, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	js.model = ai.Config{API: "messages", BaseURL: srv.URL, APIKeyFile: key, Model: "m"}
+	setManagerJSON(t, h, "kb.ai", js.model)
 	return js
 }
 
 func TestJudgeStubSeparatesNamingCalls(t *testing.T) {
 	h, _ := newTaskHub(t)
 	js := stubJudge(t, h, http.StatusOK, `{"verdict":"done","reason":"Example completed task"}`)
-	if _, err := ai.New(*js.kb).Complete(context.Background(), "Example naming system", "Example task", 200); err != nil {
-		t.Fatal(err)
+	model := ai.New(js.model)
+	if answer, err := model.Complete(t.Context(), "Example naming system", "Example task", 200); err != nil || answer != "example-task" {
+		t.Fatalf("naming result %q, %v", answer, err)
 	}
 	if js.calls.Load() != 0 {
 		t.Fatal("a naming request was counted as a completion judgment")
 	}
 	var result struct{ Verdict string }
-	if err := ai.New(*js.triage).JSON(context.Background(), "Example judgment system", "Example completed work", &result); err != nil {
+	if err := model.JSON(t.Context(), prompts.RenderTaskDone(prompts.TaskDone{Owner: "Example user"}), "Example completed work", &result); err != nil {
 		t.Fatal(err)
 	}
 	if result.Verdict != "done" || js.calls.Load() != 1 {
 		t.Fatalf("judgment result %q, calls %d", result.Verdict, js.calls.Load())
 	}
 	input := js.input.Load()
-	probe, err := http.Get(js.triage.BaseURL)
+	probe, err := http.Get(js.model.BaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +103,7 @@ func TestJudgeStubSeparatesNamingCalls(t *testing.T) {
 	if js.calls.Load() != 1 || js.input.Load() != input {
 		t.Fatal("a non-model probe changed the completion judgment's count or input")
 	}
-	if _, err := ai.New(*js.kb).Complete(context.Background(), "Example naming system", "Another example task", 200); err != nil {
+	if _, err := model.Complete(t.Context(), "Example naming system", "Another example task", 200); err != nil {
 		t.Fatal(err)
 	}
 	if js.calls.Load() != 1 || js.input.Load() != input {
@@ -231,7 +234,7 @@ func TestTaskReopenedNotAutoDoneAgain(t *testing.T) {
 	handler := h.routes()
 	patch := func(body string) Todo {
 		req := todoRequest("PATCH", "/api/v1/todos/"+todo.ID, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
 		var out struct {
@@ -296,7 +299,7 @@ func TestTaskDoneSkipAndCheck(t *testing.T) {
 	}
 	check := func(id string) (int, doneCheck) {
 		req := todoRequest("POST", "/api/v1/todos/"+id+"/done-check", nil)
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
 		var c doneCheck
@@ -484,7 +487,7 @@ func TestTaskDoneJudgeSkipsACutOffTurn(t *testing.T) {
 	js := stubJudge(t, h, http.StatusOK, `{"verdict":"done","reason":"做完了"}`)
 	todo := startedTask(t, h)
 	time.Sleep(50 * time.Millisecond)
-	before := js.calls.Load() // naming the agent's tab may ask the model too
+	before := js.calls.Load()
 	tn.mu.Lock()
 	tn.items = []proto.Item{
 		{Kind: proto.KindText, Role: "assistant", Text: "改好了一半"},
@@ -516,7 +519,7 @@ type receiptBody struct {
 func assistantPost(h *Hub, path string, out any) int {
 	settleAssistant(h)
 	r := todoRequest(http.MethodPost, path, nil)
-	r.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	r.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	w := httptest.NewRecorder()
 	h.routes().ServeHTTP(w, r)
 	_ = json.Unmarshal(w.Body.Bytes(), out)

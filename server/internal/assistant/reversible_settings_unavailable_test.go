@@ -27,7 +27,7 @@ func TestUnavailableBriefingPreservesReversibleSettings(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s, st := newReversibleSettingService(t, test.auto)
-			if s.modules.Loaded("briefing") {
+			if s.moduleRuntime.Current().Kernel().Loaded("briefing") {
 				t.Fatal("this build unexpectedly loaded the briefing module")
 			}
 			putReversibleRaw(t, st, setting, test.before)

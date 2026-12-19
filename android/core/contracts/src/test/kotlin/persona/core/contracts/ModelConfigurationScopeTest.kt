@@ -7,6 +7,11 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import persona.core.contracts.api.*
+import persona.core.contracts.generated.ModelInheritanceCounts
+import persona.core.contracts.generated.ModelOverrideResetRequest
+import persona.core.contracts.generated.ModelOverrideResetResult
+import persona.core.contracts.generated.ModelOverrideScope
+import persona.core.contracts.generated.ModelOverrideScopeKind
 
 class ModelConfigurationScopeTest {
     @Test fun capturedOwnersSurviveSelectionChangesAndLateReplies() = runBlocking {
@@ -66,14 +71,39 @@ class ModelConfigurationScopeTest {
             override suspend fun saveProfile(id: String, input: ModelProfileSaveInput): ModelProfileSave {
                 record("save:$id"); return ModelProfileSave.Saved(emptyView)
             }
+            override suspend fun inheritanceCatalog(): ModelCatalog {
+                record("inheritanceCatalog"); return ModelCatalog()
+            }
+            override suspend fun resetOverrides(request: ModelOverrideResetRequest): ModelOverrideResetOutcome {
+                record("reset:${request.scope.kind.raw}")
+                return ModelOverrideResetOutcome.Done(
+                    ModelOverrideResetResult(
+                        revision = "r2",
+                        planned = emptyList(),
+                        applied = emptyList(),
+                        skipped = emptyList(),
+                        unchanged = emptyList(),
+                        counts = ModelInheritanceCounts(total = 0, byRoot = emptyMap(), plugins = 0),
+                    ),
+                )
+            }
         }
         val scoped = source.forManager("work")
         scoped.profiles()
         scoped.applyProfile("economy")
         scoped.rollbackProfile()
         scoped.saveProfile("performance", ModelProfileSaveInput(revision = 2, name = "Performance"))
+        scoped.inheritanceCatalog()
+        scoped.resetOverrides(ModelOverrideResetRequest(ModelOverrideScope(ModelOverrideScopeKind.All), "r1", dryRun = false))
         assertEquals(
-            listOf("profiles" to "work", "apply:economy" to "work", "rollback" to "work", "save:performance" to "work"),
+            listOf(
+                "profiles" to "work",
+                "apply:economy" to "work",
+                "rollback" to "work",
+                "save:performance" to "work",
+                "inheritanceCatalog" to "work",
+                "reset:all" to "work",
+            ),
             calls,
         )
     }

@@ -5,8 +5,11 @@ import { useEffect, useState } from "react";
 import type { ModelBinding } from "../lib/model-config";
 import { exactModelMatch, foldLauncherModels, type LauncherModelOption } from "../lib/launcher-model-binding";
 import { customModel, defaultDetail, defaultModel, LAUNCHER_DEFAULT_MODEL_ID, listedModel, matches, modelDetail, modelName, modelRows, type AgentModel, type LauncherModels } from "../lib/launcher-models";
+import { localizeModelDescription, localizeModelName, withModelSource } from "../lib/model-copy";
 import { cleanModelId } from "../lib/model-id";
 import { suggestModelId, typedModelProblem } from "../lib/model-id-input";
+import { contextSize } from "../lib/model-panel";
+import { modelQuotaReason } from "../lib/quota";
 import { Collapse, cx, IconButton, Spinner } from "./atoms";
 import { Icon } from "./icons";
 import { ModelIdField } from "./ModelIdField";
@@ -81,10 +84,13 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
     else if (rows[0]) onPick(rows[0].id);
     else if (typed) onPick(typed);
   };
-  const label = picked ? modelName(picked) : unlisted ? modelName({ id: unlisted }) : followLabel;
+  const label = picked ? localizeModelName(modelName(picked), picked.id) : unlisted ? modelName({ id: unlisted }) : followLabel;
   const detail = picked ? (picked.variants ? model : picked.custom ? t("ui-modelpicker.typed") : modelDetail(picked)) : unlisted ? (typing ? t("ui-modelpicker.typed") : t("ui-modelpicker.not_in_list")) : locked ? (ownModel ?? "") : defaultDetail(all, followed);
-  const fallbackDescription = (picked ?? (locked ? undefined : defaultModel(all)))?.description;
-  const hasTriggerSecondary = Boolean((loading && !all.length) || (models.status === "error" && !unlisted && !typing) || detail || fallbackDescription);
+  const fallbackDescription = localizeModelDescription((picked ?? (locked ? undefined : defaultModel(all)))?.description);
+  const followedOwner = followed.model ? listedModel(all, followed.model)?.owned_by : defaultModel(all)?.owned_by;
+  const owner = model ? listedModel(all, model)?.owned_by : locked ? undefined : followedOwner;
+  const secondary = withModelSource(owner, detail || fallbackDescription);
+  const hasTriggerSecondary = Boolean((loading && !all.length) || (models.status === "error" && !unlisted && !typing) || secondary);
   const otherLabel = all.some((m) => m.id !== LAUNCHER_DEFAULT_MODEL_ID && !m.custom) ? t("ui-modelpicker.other") : t("ui-modelpicker.enter_id");
   const typedRow = (m: AgentModel) => (
     <div key={m.id} className="flex items-center gap-0.5">
@@ -98,10 +104,10 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
       <button
         type="button"
         disabled={!!locked}
-        aria-label={ariaLabel ? `${ariaLabel} · ${label}` : undefined}
+        aria-label={ariaLabel ? [ariaLabel, label, owner && withModelSource(owner)].filter(Boolean).join(" · ") : undefined}
         aria-expanded={open}
         onClick={onToggle}
-        title={picked?.description ?? (picked || unlisted ? undefined : defaultModel(all)?.description)}
+        title={owner ? [secondary, detail && fallbackDescription].filter(Boolean).join(" · ") : localizeModelDescription(picked?.description ?? (picked || unlisted ? undefined : defaultModel(all)?.description))}
         className="flex h-9 w-full items-center gap-2 rounded-control bg-inset px-3 text-left shadow-hairline outline-none transition-colors enabled:hover:bg-hover focus-visible:shadow-[0_0_0_1px_var(--line-strong)] disabled:cursor-not-allowed"
       >
         <span className={cx("min-w-0 truncate text-[12.5px]", hasTriggerSecondary && "max-w-[60%]", locked ? "text-ink-3" : "text-ink", unlisted && "font-mono")}>{label}</span>
@@ -109,6 +115,8 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
           <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[11.5px] text-ink-3"><Spinner size={10} /><span className="truncate">{t("ui-modelpicker.loading")}</span></span>
         ) : models.status === "error" && !unlisted && !typing ? (
           <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3">{t("ui-modelpicker.load_failed")}</span>
+        ) : owner ? (
+          <span className="min-w-0 flex-1 truncate text-submeta text-ink-3">{secondary}</span>
         ) : detail ? (
           <span className={cx("min-w-0 flex-1 truncate text-ink-3", unlisted ? "text-[11.5px]" : "font-mono text-[11px]")}>{detail}</span>
         ) : (
@@ -152,15 +160,19 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
           </div>
           {/* the rows' 4 px corners: the box's 8 px less the list's 4 px padding (concentric) */}
           <div role="listbox" aria-label={t("ui-modelpicker.list_label")} className="max-h-[min(50vh,360px)] overflow-y-auto p-1">
-            {showDefault && <ModelRow name={followLabel} detail={defaultDetail(all, followed)} note={defaultModel(all)?.description} selected={!picked && !unlisted} onPick={() => onPick("")} />}
+            {showDefault && <ModelRow name={followLabel} owner={followedOwner} detail={defaultDetail(all, followed)} note={localizeModelDescription(defaultModel(all)?.description)} selected={!picked && !unlisted} onPick={() => onPick("")} />}
             {unlisted && !query.trim() && <ModelRow name={modelName({ id: unlisted })} note={typing ? t("ui-modelpicker.typed") : t("ui-modelpicker.current_unlisted")} selected onPick={() => onPick(unlisted)} mono />}
             {own.map((m) => (
               <ModelRow
                 key={m.id}
-                name={modelName(m)}
-                detail={modelDetail(m)}
-                note={m.description}
+                name={localizeModelName(modelName(m), m.id)}
+                detail={[modelDetail(m), m.context_window && t("ui-modelpanel.context", { value: contextSize(m.context_window) })].filter(Boolean).join(" · ")}
+                note={localizeModelDescription(m.description)}
+                owner={m.owned_by}
                 badge={isCurrentDefault(m) ? t("ui-modelpicker.current_default") : undefined}
+                cooldown={modelQuotaReason(models.list, m.id)}
+                pendingQuota={models.list?.pending_quota_models?.includes(m.id)}
+                bridgeTier={m.edge_tier === "bridged_stable" || m.edge_tier === "bridged_experimental" ? m.edge_tier : undefined}
                 selected={m === picked}
                 onPick={() => onPick(m.id)}
               />
@@ -222,19 +234,28 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
 
 // A row of the list: the model's name, then the id / concrete model it stands for, or its description when the name
 // already says that (Codex's GPT-5.5-Mini), plus an optional restrained badge for the launcher's current default model.
-function ModelRow({ name, detail, note, badge, selected, onPick, mono }: { name: string; detail?: string; note?: string; badge?: string; selected: boolean; onPick: () => void; mono?: boolean }) {
-  const hasSecondary = Boolean(detail || note);
+function ModelRow({ name, detail, note, owner, badge, cooldown, pendingQuota, bridgeTier, selected, onPick, mono }: { name: string; detail?: string; note?: string; owner?: string; badge?: string; cooldown?: string; pendingQuota?: boolean; bridgeTier?: "bridged_stable" | "bridged_experimental"; selected: boolean; onPick: () => void; mono?: boolean }) {
+  const secondary = withModelSource(owner, detail || note);
+  const hasSecondary = Boolean(secondary);
   return (
     <button
       type="button"
       role="option"
       aria-selected={selected}
       onClick={onPick}
-      title={note}
+      title={owner ? [secondary, detail && note].filter(Boolean).join(" · ") : note}
       className={cx("flex min-h-8 w-full items-center gap-2 rounded-[4px] px-2 py-1 text-left outline-none transition-colors focus-visible:shadow-[0_0_0_1px_var(--line-strong)]", selected ? "bg-accent-tint" : "hover:bg-hover")}
     >
       <span className={cx("min-w-0 truncate text-[12.5px]", hasSecondary && "max-w-[60%]", selected ? "font-medium text-accent-ink" : "text-ink", mono && "font-mono")}>{name}</span>
-      {detail ? <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink-3">{detail}</span> : note ? <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3">{note}</span> : <span className="min-w-0 flex-1" />}
+      <span className={cx("min-w-0 flex-1 truncate text-ink-3", owner ? "text-submeta" : detail ? "font-mono text-[11px]" : "text-[11.5px]")}>{secondary}</span>
+      {bridgeTier && (
+        <span
+          data-bridge-badge={bridgeTier}
+          className="shrink-0 whitespace-nowrap rounded-full bg-orange-tint px-1.5 py-0.5 text-submeta font-medium text-orange"
+        >
+          {t(bridgeTier === "bridged_experimental" ? "ui-modelpanel.bridged_experimental" : "ui-modelpanel.bridged")}
+        </span>
+      )}
       {badge && (
         <span
           data-current-default-badge=""
@@ -246,6 +267,7 @@ function ModelRow({ name, detail, note, badge, selected, onPick, mono }: { name:
           {badge}
         </span>
       )}
+      {cooldown && <span title={cooldown} data-model-cooldown="" className="shrink-0 whitespace-nowrap rounded-full bg-orange-tint px-1.5 py-0.5 text-submeta font-medium text-orange">{pendingQuota ? t("ui-modelpanel.quota_pending") : t("ui-modelpanel.quota_exhausted")}</span>}
       {selected && <Icon name="check" size={13} stroke={2.5} className="shrink-0 text-accent-ink" />}
     </button>
   );

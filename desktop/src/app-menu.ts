@@ -1,9 +1,23 @@
+import type { EntryPreferences } from "./entry-preferences.js";
 import type { MenuItemConstructorOptions } from "electron";
+import { SHORTCUTS, TRAY, type NATIVE_ROLES, type ShortcutOn } from "./shell-actions.js";
 import type { DesktopStrings } from "./strings.js";
 
-/** Electron 45.3.2's default macOS menu; unchanged role labels stay with Electron, and only the three app-named labels are localized. */
-export function appMenuTemplate(platform: NodeJS.Platform, appName: string, strings: DesktopStrings): MenuItemConstructorOptions[] | null {
+type AppItem = Omit<MenuItemConstructorOptions, "role" | "submenu"> & {
+  role?: typeof NATIVE_ROLES[number];
+  submenu?: AppItem[];
+};
+
+/** The macOS menu keeps Electron's default roles even when no shortcuts are enabled. */
+export function appMenuTemplate(
+  platform: NodeJS.Platform,
+  appName: string,
+  strings: DesktopStrings,
+  entries: EntryPreferences,
+  actions: Readonly<Record<ShortcutOn<"view">, () => void>>,
+): MenuItemConstructorOptions[] | null {
   if (platform !== "darwin") return null;
+  const showLocate = entries.enabled("locateInSidebar");
   return [
     {
       label: appName, role: "appMenu", type: "submenu", submenu: [
@@ -15,7 +29,7 @@ export function appMenuTemplate(platform: NodeJS.Platform, appName: string, stri
         { role: "hideOthers", type: "normal" },
         { role: "unhide", type: "normal" },
         { type: "separator" },
-        { label: strings.tray_quit ?? "Quit Persona", role: "quit", type: "normal" },
+        { label: strings[TRAY.quit] ?? "Quit Persona", role: "quit", type: "normal" },
       ],
     },
     {
@@ -63,6 +77,8 @@ export function appMenuTemplate(platform: NodeJS.Platform, appName: string, stri
         { role: "zoomOut", type: "normal" },
         { type: "separator" },
         { role: "togglefullscreen", type: "normal" },
+        { type: "separator", visible: showLocate },
+        { label: strings[SHORTCUTS.locateInSidebar.title] ?? "Locate Current Conversation in Sidebar", type: "normal", visible: showLocate, click: actions.locateInSidebar },
       ],
     },
     {
@@ -73,5 +89,5 @@ export function appMenuTemplate(platform: NodeJS.Platform, appName: string, stri
         { role: "front", type: "normal" },
       ],
     },
-  ];
+  ] satisfies AppItem[];
 }

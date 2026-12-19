@@ -67,6 +67,8 @@ nonisolated enum NotificationActions {
         #if os(iOS)
         // A calendar meeting's reminder (#8731 G2): Start (MeetingReminders).
         all.insert(MeetingReminders.notificationCategory)
+        // The hub's reminder while a meeting records (#22604): End (MeetingGuardPush).
+        all.insert(MeetingGuardPush.notificationCategory)
         #endif
         return all
     }
@@ -84,12 +86,14 @@ nonisolated enum NotificationActions {
         }
     }
 
-    /// Whether a button may settle the displayed occurrence: not one its task's supervisor holds, and not a same-ID
-    /// replacement the app already knows about. An unknown card is left to the hub, with the occurrence header when present.
-    static func answerable(_ id: String, occurrence: String? = nil, among cards: some Sequence<Interaction>) -> Bool {
+    /// Whether a button may settle the displayed occurrence: not one its task's supervisor holds, not a same-ID
+    /// replacement the app already knows about, and never a silent Allow for cards requiring interactive input or
+    /// sender selection. An unknown card is left to the hub, with the occurrence header when present.
+    static func answerable(_ id: String, occurrence: String? = nil, action: String? = nil, among cards: some Sequence<Interaction>) -> Bool {
         for card in cards where card.id == id {
             if let occurrence, card.createdAtWire != occurrence { return false }
             if !card.answerableHere { return false }
+            if action == allow, card.requiresInput { return false }
         }
         return true
     }

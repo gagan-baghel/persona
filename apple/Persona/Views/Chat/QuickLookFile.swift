@@ -29,6 +29,7 @@ enum MachineFileDownload {
     }
 
     /// The file at path on ref's machine, saved under name (the viewer's Download, before the file's details are here).
+    /// A ref to a file inside an archive (`FileRef.entry`, #23801) gets that one entry from `…/file/archive/entry`.
     static func fetch(_ ref: FileRef, path: String, name: String, api: APIClient, prefix: String,
                       progress: @escaping @MainActor @Sendable (Int64, Int64) -> Void) async throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(prefix + UUID().uuidString, isDirectory: true)
@@ -36,8 +37,9 @@ enum MachineFileDownload {
         var kept = false
         defer { if !kept { try? FileManager.default.removeItem(at: directory) } }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try await api.download("/api/v1/machines/\(ref.machineID)/file/download",
-                               query: ["path": path, "cwd": ref.cwd ?? ""], to: url) { received, total in
+        let (route, query) = ref.entry.map { (APIClient.archiveEntryPath(machine: ref.machineID), $0.query(cwd: ref.cwd)) }
+            ?? ("/api/v1/machines/\(ref.machineID)/file/download", ["path": path, "cwd": ref.cwd ?? ""])
+        try await api.download(route, query: query, to: url) { received, total in
             Task { @MainActor in progress(received, total) }
         }
         try Task.checkCancellation()
@@ -58,6 +60,8 @@ final class QuickLookFileModel {
     @ObservationIgnored private let api: APIClient?
     private(set) var localURL: URL?
     private(set) var error: String?
+    /// Plain-language refusal when opening a file inside an archive (`ref.entry`, #23801).
+    private(set) var archiveProblem: ArchiveProblem?
     private(set) var received: Int64 = 0
     private(set) var total: Int64 = 0
     @ObservationIgnored private var generation = 0
@@ -72,6 +76,7 @@ final class QuickLookFileModel {
     func load() async {
         stop()
         error = nil
+        archiveProblem = nil
         received = 0
         guard let api else {
             error = String(localized: "Not connected to the hub [App Model 93d955]")
@@ -88,7 +93,11 @@ final class QuickLookFileModel {
             localURL = url
         } catch {
             guard generation == mine, !Task.isCancelled else { return }
-            self.error = error.shown
+            if ref.entry != nil {
+                archiveProblem = ArchiveProblem.of(error, listing: false) ?? .failed(listing: false, detail: error.shown)
+            } else {
+                self.error = error.shown
+            }
         }
     }
 

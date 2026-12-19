@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { loadPages } from "../../lib/lazy-page";
 import type { PlanTask, TaskPlan } from "../../lib/feed";
+import { todoID } from "../../lib/ids-wire";
 
 const { getState } = await import("../../lib/store");
 const { formatList } = await import("../../i18n");
@@ -77,4 +78,18 @@ it("offers nothing for a hard gate or a reason this client does not know", async
   const future = { reason: "future_gate", remember: [0] } as unknown as TaskPlan["start"];
   await act(async () => root.render(<PlanCard plan={plan([task()], future)} />));
   expect(host.querySelector("input[type=checkbox]"), "unknown reason").toBeNull();
+});
+
+it("excludes confirmed-covered and skipped tasks from rememberScope", async () => {
+  await act(async () => root.render(<PlanCard plan={plan([
+    task({ title: "Covered", cwd: "/home/me/src/covered" }),
+    task({ title: "Remaining", machine: "m2", cwd: "/opt/keep" }),
+  ], {
+    reason: "start_authorization",
+    remember: [0, 1],
+    overlaps: [{ task_index: 0, certainty: "confirmed", todo_id: todoID("t_cov"), todo_title: "Covered", todo_state: "working" }],
+  })} />));
+  const label = [...host.querySelectorAll("label")].find((l) => l.querySelector("input[type=checkbox]"));
+  expect(label?.textContent).toContain("/opt/keep");
+  expect(label?.textContent).not.toContain("/home/me/src/covered");
 });

@@ -1,6 +1,6 @@
 {
   "name": "inbox_post",
-  "description": "Put this conversation into the user's Inbox as a row that opens it, so a result is not missed behind a quiet unread dot. Call it only when the user explicitly asked for it (for example \"tell me if there is anything worth a look\", \"send me the briefing every time\") or when the scheduled task you are running is set to put findings in the Inbox. Never decide on your own to interrupt the user: an ordinary reply, a run with nothing new, or something merely interesting does not go there. `title` is a short name for the row (the task's name or what was found), `summary` one or two sentences saying what to look at, `tier` is `action` when the user has to do something and `fyi` (the default) when it is worth knowing, and `reason` names the request or task setting that makes this post (the user can read it on the row). Calling it again for this conversation soon after updates the same row instead of adding another. It does not push to the phone: use notify_user for that when the user asked for a push.",
+  "description": "Post this conversation to the user's Inbox (opens it). Call only when the user explicitly asked (e.g. \"tell me if worth a look\", \"send briefing every time\") or the scheduled task enables Inbox posting—never on your own for ordinary replies or no-op runs. `title`: short row name; `summary`: 1-2 sentences on what to check; `tier`: `action` (user acts) or `fyi` (default); `reason`: authorizing request/task setting (shown on row). Re-calling soon updates the row. Does not push to phone (use notify_user).",
   "input_schema": {
     "type": "object",
     "required": [
@@ -24,6 +24,11 @@
       },
       "reason": {
         "type": "string"
+      },
+      "source_label": {
+        "type": "string",
+        "maxLength": 24,
+        "description": "Source label (inherits task label if omitted)"
       }
     }
   }

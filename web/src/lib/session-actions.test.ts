@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canSwitchToBypass, EFFORTS, effortOptions, effortTitle, hasEffortOnly, hasModes, isMuted, listedModesOf, modeTitle, renameBody, SWITCHABLE_MODES, switchableModes, toggleMute } from "./session-actions";
+import { canSwitchToBypass, efforts, effortOptions, effortTitle, hasEffortOnly, hasModes, isMuted, listedModesOf, modeTitle, renameUnifiedBody, switchableModes, toggleMute } from "./session-actions";
 import type { Session } from "./types";
 
 const s = (over: Partial<Session> = {}): Session => ({ machine_id: "mac", session_id: "s1", title: "修登录", cwd: "/home/me/app", status: "idle", space_name: "app", slot_id: "p1", slot_name: "login", ...over });
@@ -43,10 +43,9 @@ describe("modes", () => {
   });
 
   it("never offers 完全访问 on a running session that can't reach it", () => {
-    expect(SWITCHABLE_MODES.some((m) => m.id === "bypassPermissions")).toBe(false);
-    expect(switchableModes(false)).toBe(SWITCHABLE_MODES);
-    expect(switchableModes(undefined)).toBe(SWITCHABLE_MODES);
-    expect(switchableModes(false, "claude", false)).toBe(SWITCHABLE_MODES);
+    expect(switchableModes(false).some((m) => m.id === "bypassPermissions")).toBe(false);
+    expect(switchableModes(undefined).map((m) => m.id)).toEqual(switchableModes(false).map((m) => m.id));
+    expect(switchableModes(false, "claude", false).map((m) => m.id)).toEqual(switchableModes(false).map((m) => m.id));
     expect(canSwitchToBypass(s({ permission_mode: "acceptEdits" }))).toBe(false);
   });
 
@@ -121,24 +120,46 @@ describe("modes", () => {
     expect(hasEffortOnly(s({ assistant: true, efforts: ["low"] }))).toBe(false);
     expect(hasEffortOnly(s({ efforts: ["low"] }))).toBe(false); // Claude Code has both chips
     expect(hasEffortOnly(undefined)).toBe(false);
-    expect(effortOptions(s())).toBe(EFFORTS);
+    expect(effortOptions(s())).toEqual(efforts());
   });
 });
 
-describe("rename", () => {
-  it("sends only what changed", () => {
-    expect(renameBody(s(), "login", "修登录")).toBeNull();
-    expect(renameBody(s(), "auth", "修登录")).toEqual({ tab_name: "auth" });
-    expect(renameBody(s(), "login", "修登录页")).toEqual({ title: "修登录页" });
-    expect(renameBody(s(), " auth ", " 新名 ")).toEqual({ tab_name: "auth", title: "新名" });
+describe("rename (one name synced to tab and session, UX review G15)", () => {
+  it("writes one typed name to every renameable target", () => {
+    // Default fixture: a Claude agent with a herdr tab ("login") and a session title ("修登录").
+    expect(renameUnifiedBody(s(), "新名")).toEqual({ tab_name: "新名", title: "新名" });
+    expect(renameUnifiedBody(s(), " 新名 ")).toEqual({ tab_name: "新名", title: "新名" });
+    // Opening on the title and saving it unchanged still converges the drifted tab to the same name.
+    expect(renameUnifiedBody(s(), "修登录")).toEqual({ tab_name: "修登录" });
+    // Opening on the tab name converges the title instead.
+    expect(renameUnifiedBody(s(), "login")).toEqual({ title: "login" });
+    // Already in sync: nothing to send.
+    expect(renameUnifiedBody(s({ slot_name: "修登录" }), "修登录")).toBeNull();
   });
 
-  it("never renames a tab the agent has not got", () => {
-    expect(renameBody(s({ slot_id: undefined }), "auth", "x")).toEqual({ title: "x" });
-    expect(renameBody(s({ assistant: true }), "auth", "x")).toEqual({ title: "x" });
+  it("renames a title-only session by its title", () => {
+    expect(renameUnifiedBody(s({ slot_id: undefined }), "x")).toEqual({ title: "x" });
+    expect(renameUnifiedBody(s({ slot_id: undefined, title: "x" }), "x")).toBeNull();
+    expect(renameUnifiedBody(s({ assistant: true }), "x")).toEqual({ title: "x" });
   });
 
   it("ignores empty names", () => {
-    expect(renameBody(s(), "", "")).toBeNull();
+    expect(renameUnifiedBody(s(), "")).toBeNull();
+    expect(renameUnifiedBody(s(), "   ")).toBeNull();
+  });
+
+  it.each(["agy", "gemini", "kimi"])("only sends a tab rename for a terminal %s session", (agent) => {
+    expect(renameUnifiedBody(s({ agent }), "auth")).toEqual({ tab_name: "auth" });
+    expect(renameUnifiedBody(s({ agent }), "login")).toBeNull();
+    expect(renameUnifiedBody(s({ agent, slot_id: undefined }), "auth")).toBeNull();
+  });
+
+  it("keeps title renames for Codex and for runtimes that declare support", () => {
+    expect(renameUnifiedBody(s({ agent: "codex" }), "New title")).toEqual({ tab_name: "New title", title: "New title" });
+    expect(renameUnifiedBody(s({ agent: "opencode", source_kind: "runtime", slot_id: undefined, capabilities: { rename: true } }), "New title"))
+      .toEqual({ title: "New title" });
+    // A runtime without the rename capability edits only its tab.
+    expect(renameUnifiedBody(s({ agent: "opencode", source_kind: "runtime", capabilities: {} }), "New tab"))
+      .toEqual({ tab_name: "New tab" });
   });
 });

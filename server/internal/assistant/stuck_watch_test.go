@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -5,11 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
 // autoRetryTask plans one supervised task whose start fails with startErr until fail starts have been tried, and
@@ -44,6 +50,9 @@ func autoRetryTask(t *testing.T, s *Service, f *fakeHub, startErr error, fail in
 	}
 	var found Todo
 	waitFor(t, "the task's start to settle", func() bool {
+		if s.taskStarting.Load() != 0 {
+			return false
+		}
 		for _, todo := range s.todosOf(context.Background(), "conv1") {
 			if known[todo.ID] {
 				continue
@@ -64,12 +73,6 @@ func autoRetryTask(t *testing.T, s *Service, f *fakeHub, startErr error, fail in
 	return found
 }
 
-func startCount(f *fakeHub) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.starts)
-}
-
 func stuckSignals(list []superviseSignal, kind string) []superviseSignal {
 	var out []superviseSignal
 	for _, g := range list {
@@ -78,17 +81,6 @@ func stuckSignals(list []superviseSignal, kind string) []superviseSignal {
 		}
 	}
 	return out
-}
-
-// assignSupervisor makes conversation to the task's explicitly assigned supervisor, apart from the main one.
-func assignSupervisor(t *testing.T, s *Service, id, to string) {
-	t.Helper()
-	if _, _, err := s.updateSupervision(context.Background(), id, func(v *Supervision) bool {
-		v.Supervisor, v.SupervisorSource = to, "explicit"
-		return true
-	}); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestAutoRetryableStartSortsPassingFromDefinite(t *testing.T) {
@@ -111,6 +103,11 @@ func TestAutoRetryableStartSortsPassingFromDefinite(t *testing.T) {
 		{errors.New("Failed to authenticate"), false},
 		{errors.New("synthetic start failure"), false},
 		{&rpc.Error{Code: "bad_request", Message: "session.start: missing cwd"}, false},
+		{taskworkspace.Failure("operation_unknown", "start", "op1", "", "/ws"), false},
+		{taskworkspace.FailureReason("operation_unknown", "start", "op1", "", "/ws", errors.New(proto.CodeAgentStartStalled+": Codex exited\nCould not stop pane: context deadline exceeded")), false},
+		{taskworkspace.FailureReason("operation_unknown", "start", "op1", "", "/ws", errors.New("Codex exited during startup")), false},
+		{taskworkspace.FailureReason("operation_unknown", "start", "op1", "", "/ws", errors.New("context deadline exceeded")), true},
+		{taskworkspace.Failure("engine_start_failed", "start", "op1", "", "/ws"), false},
 		{nil, false},
 	} {
 		if got := autoRetryableStart(tc.err); got != tc.want {
@@ -157,16 +154,22 @@ func TestPassingStartFailureExhaustsRetriesThenWakesTheSupervisor(t *testing.T) 
 	if r := s.startAutoRetriesOf(context.Background(), todo.ID); r == nil || r.Count != 3 {
 		t.Fatalf("recorded retries = %+v", r)
 	}
-	assignSupervisor(t, s, todo.ID, "conv_lead")
-	woke := stuckSignals(s.stuckWatch(context.Background(), time.Now(), nil), sigStuck)
-	if len(woke) != 1 || woke[0].Todo != todo.ID || !strings.Contains(woke[0].Detail, "retried the start automatically 3 time(s)") {
-		t.Fatalf("wake = %+v", woke)
+	// The failed event records its wake off the start's goroutine; the watch shares it once it is in the ledger
+	// (noteFailedStartWake). Wait for it, or the watch can be first and take the one wake itself.
+	var detail string
+	waitFor(t, "the failed start's wake in the stuck ledger", func() bool {
+		s.readStuckLedger(context.Background(), func(doc *stuckLedger) {
+			if inc := doc.Incidents[todo.ID]; inc != nil {
+				detail = inc.Detail
+			}
+		})
+		return detail != ""
+	})
+	if woke := s.stuckWatch(context.Background(), time.Now(), nil); len(woke) != 0 {
+		t.Fatalf("failure already notified, duplicate watch wake = %+v", woke)
 	}
-	if to := s.digestTo(context.Background(), s.settings(context.Background()), woke[0]); to != "conv_lead" {
-		t.Fatalf("the wake goes to %q, want the task's supervisor", to)
-	}
-	if e, ok := s.digestEntry(context.Background(), woke[0], ""); !ok || e.Kind != sigStuck {
-		t.Fatalf("digest entry = %+v, %v; a failed start's stuck wake must be told although it is stored done", e, ok)
+	if !strings.Contains(detail, "retried the start automatically 3 time(s)") {
+		t.Fatalf("missing retry history: %s", detail)
 	}
 }
 
@@ -174,6 +177,11 @@ func TestPassingStartFailureExhaustsRetriesThenWakesTheSupervisor(t *testing.T) 
 // stuckEscalateAfter, the main conversation is woken, once.
 func TestDefiniteStartFailureWakesTheSupervisorThenEscalatesToMain(t *testing.T) {
 	s, f, _ := failedStartReviewService(t, false)
+	// The wake's digest waits until the supervisor is set and the escalation queued, as when this all runs at once: under
+	// load it went first, to the main conversation, and left the escalation for a time 31 minutes ahead (#28071).
+	s.supervise.digestMu.Lock()
+	release := sync.OnceFunc(s.supervise.digestMu.Unlock)
+	t.Cleanup(release) // a failure before the release must not leave the digest locked
 	todo := autoRetryTask(t, s, f, errors.New("session.start: directory /code/none does not exist"), 99)
 	if n := startCount(f); n != 1 {
 		t.Fatalf("starts = %d, want no automatic retry of a definite failure", n)
@@ -181,9 +189,9 @@ func TestDefiniteStartFailureWakesTheSupervisorThenEscalatesToMain(t *testing.T)
 	assignSupervisor(t, s, todo.ID, "conv_lead")
 	ctx := context.Background()
 	now := time.Now()
-	woke := s.stuckWatch(ctx, now, nil)
-	if len(woke) != 1 || woke[0].Kind != sigStuck || !strings.Contains(woke[0].Detail, "did not retry") {
-		t.Fatalf("first pass = %+v", woke)
+	s.updateStuckLedger(ctx, func(doc *stuckLedger) bool { doc.Incidents[todo.ID].Supervisor = "conv_lead"; return true })
+	if woke := s.stuckWatch(ctx, now, nil); len(woke) != 0 {
+		t.Fatalf("failed event already woke the supervisor: %+v", woke)
 	}
 	if got := s.stuckWatch(ctx, now.Add(time.Minute), nil); len(got) != 0 {
 		t.Fatalf("the same stretch woke again: %+v", got)
@@ -201,6 +209,7 @@ func TestDefiniteStartFailureWakesTheSupervisorThenEscalatesToMain(t *testing.T)
 	if got := s.stuckWatch(ctx, now.Add(stuckEscalateAfter+10*time.Minute), nil); len(got) != 0 {
 		t.Fatalf("escalated twice: %+v", got)
 	}
+	release()
 	waitFor(t, "the escalation in the main conversation", func() bool {
 		for _, n := range f.notices() {
 			if strings.Contains(n, todo.ID) && strings.Contains(n, "升级给主对话") { // i18n-ignore: the supervision prompt's words
@@ -211,14 +220,96 @@ func TestDefiniteStartFailureWakesTheSupervisorThenEscalatesToMain(t *testing.T)
 	})
 }
 
-// A supervisor that acts on the woken task in time (here: a message to its Agent) keeps it from the main conversation.
+func TestStuckEscalationUsesOriginalWakeReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name, blocker, wording string
+		phase                  supervisequeue.WakePhase
+	}{
+		{"hub queue", "still running a turn", "has yet to receive", supervisequeue.WakeQueued()},
+		{"legacy node queue", "receiving conversation’s queue", "has yet to receive", supervisequeue.WakeQueued()},
+		{"delivered", "waiting for the supervisor to act", "received the reminder", supervisequeue.WakeDelivered()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := newQuietServiceOn(t, &memStore{})
+			stopSupervisionTimers(s)
+			ctx := t.Context()
+			f.setLocale("en")
+			main := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+			lead := proto.Session{SessionID: "conv_lead", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+			f.mu.Lock()
+			f.known[lead.SessionID] = true
+			if tc.name == "legacy node queue" {
+				f.omitSentItems = true
+				f.assistantAnswer = func(map[string]any) map[string]any { return map[string]any{"queued": true} }
+			}
+			f.mu.Unlock()
+			if tc.name == "hub queue" {
+				lead.Status = proto.StatusWorking
+			}
+			f.setSessions("server", main, lead)
+			todo, err := s.createTodo(ctx, "Overdue sample", "Review the sample", main.SessionID, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.superviseTodo(ctx, todo.ID, main.SessionID, []string{"Reviewed the sample"}, 0); err != nil {
+				t.Fatal(err)
+			}
+			assignSupervisor(t, s, todo.ID, lead.SessionID)
+			wakeAt := time.Now().Add(-time.Minute)
+			setTodoDue(t, s, todo.ID, wakeAt.Add(-time.Minute))
+			if woke := s.stuckWatch(ctx, wakeAt, nil); len(woke) != 1 || woke[0].Kind != sigStuck {
+				t.Fatalf("initial wake = %+v", woke)
+			}
+			s.sendDigest(ctx)
+			at := wakeAt.Add(stuckEscalateAfter + time.Minute)
+			up := s.stuckWatch(ctx, at, nil)
+			if len(up) != 1 || up[0].Kind != sigStuckEscalated || up[0].To != main.SessionID {
+				t.Fatalf("escalation = %+v", up)
+			}
+			wake := up[0].WakeDelivery
+			if wake == nil || wake.Phase != tc.phase || wake.QueueAgeSeconds <= 0 || !strings.Contains(wake.Blocker, tc.blocker) {
+				t.Fatalf("wake delivery = %+v", wake)
+			}
+			entry, ok := s.digestEntry(ctx, up[0], "")
+			if !ok || !strings.Contains(s.renderQueuedDigest(ctx, main.SessionID, []prompts.SuperviseEntry{entry}), tc.wording) {
+				t.Fatalf("main conversation escalation = %+v", entry)
+			}
+			if tc.name == "legacy node queue" {
+				// The receiving conversation resumes manually and writes the input, with its original relay ID.
+				texts := f.sentTexts(lead.SessionID)
+				if len(texts) != 1 {
+					t.Fatalf("send count = %d, want one", len(texts))
+				}
+				f.setItems(proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: texts[0], TS: time.Now()})
+				advanceRelayLook(t, s, lead.SessionID, 0)
+				drainRelayTest(t, s, lead)
+				if s.queuedFor(lead.SessionID) != 0 || f.sentTo(lead.SessionID) != 1 {
+					t.Fatal("recovery did not confirm the original wake without resending")
+				}
+			}
+			s.stuck.mu.Lock()
+			s.stuck.loaded = false // read the incident from storage on the next pass
+			s.stuck.mu.Unlock()
+			if again := s.stuckWatch(ctx, at.Add(time.Minute), nil); len(again) != 0 {
+				t.Fatalf("repeat escalation after reload = %+v", again)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.stopped) != 0 {
+				t.Fatalf("escalation stopped a conversation: %v", f.stopped)
+			}
+		})
+	}
+}
+
+// A supervisor that acts on the woken task in time keeps the incident from escalating.
 func TestStuckWakeHandledInTimeIsNotEscalated(t *testing.T) {
 	s, f, _ := failedStartReviewService(t, false)
 	todo := autoRetryTask(t, s, f, errors.New("session.start: directory /code/none does not exist"), 99)
 	ctx := context.Background()
 	now := time.Now()
-	if got := s.stuckWatch(ctx, now, nil); len(got) != 1 {
-		t.Fatalf("first pass = %+v", got)
+	if got := s.stuckWatch(ctx, now, nil); len(got) != 0 {
+		t.Fatalf("duplicate first pass = %+v", got)
 	}
 	acted := now.Add(10 * time.Minute)
 	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.FollowedUpAt = &acted; return true }); err != nil {
@@ -227,16 +318,11 @@ func TestStuckWakeHandledInTimeIsNotEscalated(t *testing.T) {
 	if got := s.stuckWatch(ctx, now.Add(stuckEscalateAfter+time.Minute), nil); len(got) != 0 {
 		t.Fatalf("a handled wake was escalated or repeated: %+v", got)
 	}
-	// Still not started an hour after its supervisor's action: it is woken again, as a new stretch.
+	// Handling the failed attempt retires it even if no replacement has started yet.
 	again := stuckSignals(s.stuckWatch(ctx, acted.Add(stuckAfter+time.Minute), nil), sigStuck)
-	if len(again) != 1 {
-		t.Fatalf("no new wake for a failed start still not taken up: %+v", again)
+	if len(again) != 0 {
+		t.Fatalf("handled failure woke again: %+v", again)
 	}
-}
-
-func stuckLedgerTask(now time.Time) Todo {
-	return Todo{ID: "todo_sample", Title: "sample", CreatedAt: now.Add(-3 * time.Hour),
-		Supervision: &Supervision{Supervisor: "conv1", UpdatedAt: now.Add(-3 * time.Hour)}}
 }
 
 func TestStuckOfOpenTasks(t *testing.T) {
@@ -258,6 +344,7 @@ func TestStuckOfOpenTasks(t *testing.T) {
 		{name: "handed out under an hour ago", edit: func(t *Todo) { t.CreatedAt = now.Add(-50 * time.Minute) }},
 		{name: "its agent stopped long ago", edit: func(t *Todo) { t.Agents = []TodoAgent{worker} },
 			agents: []proto.Session{session(proto.StateIdle, 70*time.Minute)}, want: stuckStopped},
+		{name: "its agent waits for a usage limit reset", edit: func(t *Todo) { t.Agents = []TodoAgent{worker} }, agents: []proto.Session{limitTurn("s1", now.Add(time.Hour), false)}},
 		{name: "its agent was closed", edit: func(t *Todo) { t.Agents = []TodoAgent{worker} }, want: stuckStopped},
 		{name: "working with no progress for over an hour", edit: func(t *Todo) { t.Agents = []TodoAgent{worker} },
 			agents: []proto.Session{session(proto.StateWorking, 65*time.Minute)}, want: stuckNoProgress},
@@ -309,20 +396,21 @@ func TestStuckOfOpenTasks(t *testing.T) {
 	}
 }
 
-// An open supervised task with no Agent progress for over an hour wakes its supervisor, then the main conversation
-// 30 minutes later; parking it until a time still to come ends the stretch and wakes nobody.
+// An open supervised task with no Agent progress for over an hour wakes its supervisor, then the main conversation 30 minutes later; parking it until a time still to come ends the stretch and wakes nobody.
 func TestStuckWatchWakesForASilentOpenTaskThenEscalates(t *testing.T) {
 	s, _ := newQuietService(t)
 	ctx := context.Background()
-	todo, err := s.createTodo(ctx, "sample silent task", "do the sample work", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.superviseTodo(ctx, todo.ID, "conv1", []string{"the sample is done"}, 0); err != nil {
-		t.Fatal(err)
-	}
-	assignSupervisor(t, s, todo.ID, "conv_lead")
 	start := time.Now()
+	plan := &TaskPlan{ID: "plan_silent", Conversation: "conv1", State: planStarted, CreatedAt: start, UpdatedAt: start}
+	task := pendingRecoveryTask(t, s, plan.ID)
+	plan.Tasks = []PlanTask{task}
+	if err := s.savePlan(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.superviseTodo(ctx, task.TodoID, "conv1", []string{"the sample is done"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	assignSupervisor(t, s, task.TodoID, "conv_lead")
 	if got := s.stuckWatch(ctx, start.Add(30*time.Minute), nil); len(got) != 0 {
 		t.Fatalf("woke before an hour without progress: %+v", got)
 	}
@@ -357,5 +445,224 @@ func TestStuckWatchWakesForASilentOpenTaskThenEscalates(t *testing.T) {
 		if g.Todo == parked.ID {
 			t.Fatalf("a task parked until a time still to come was told stuck: %+v", g)
 		}
+	}
+}
+
+func TestFailedStartSharesOneInitialWakeWithWatch(t *testing.T) {
+	s, f, _ := failedStartReviewService(t, false)
+	todo := autoRetryTask(t, s, f, errors.New("session.start: directory /code/none does not exist"), 99)
+	now := time.Now()
+	if got := s.stuckWatch(t.Context(), now, nil); len(got) != 0 {
+		t.Fatalf("failed event was followed by another wake: %+v", got)
+	}
+	var incident *stuckIncident
+	s.readStuckLedger(t.Context(), func(doc *stuckLedger) { incident = doc.Incidents[todo.ID] })
+	if incident == nil || incident.Cause != stuckFailed {
+		t.Fatalf("missing escalation backstop: %+v", incident)
+	}
+	if got := s.stuckWatch(t.Context(), now.Add(stuckEscalateAfter+time.Minute), nil); len(got) != 1 || got[0].Kind != sigStuckEscalated {
+		t.Fatalf("unhandled failure lost escalation: %+v", got)
+	}
+}
+
+func TestQueuedStuckRechecksHandlingAndRestartBeforeWatch(t *testing.T) {
+	for _, action := range []string{"followup", "retry", "continues", "new failure"} {
+		t.Run(action, func(t *testing.T) {
+			s, _, _ := failedStartReviewService(t, false)
+			now := time.Now()
+			todo, err := s.createTodo(t.Context(), "Repair a task", "", "conv1", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			assignSupervisor(t, s, todo.ID, "conv1")
+			old := now.Add(-time.Hour)
+			s.updateStuckLedger(t.Context(), func(doc *stuckLedger) bool {
+				doc.Incidents = map[string]*stuckIncident{todo.ID: {Key: "old", Cause: stuckFailed, WokeAt: old}}
+				return true
+			})
+			s.todos.mu.Lock()
+			task := s.todos.todos[todo.ID]
+			task.DoneAt, task.StartError = &old, "launch failed"
+			switch action {
+			case "followup":
+				task.Supervision.FollowedUpAt = &now
+			case "retry":
+				task.DoneAt, task.StartError, task.ReopenedAt = nil, "", &now
+			case "continues":
+				task.DoneAt, task.StartError = nil, ""
+				task.Agents = []TodoAgent{{MachineID: "box", SessionID: "replacement", LinkedAt: now}}
+			case "new failure":
+				task.DoneAt = &now
+			}
+			s.todos.mu.Unlock()
+			for _, kind := range []string{sigStuck, sigStuckEscalated} {
+				key := "old"
+				if kind == sigStuckEscalated {
+					key = "escalated@old"
+				}
+				if s.stuckSignalHolds(t.Context(), superviseSignal{Todo: todo.ID, Kind: kind, Key: key}) {
+					t.Fatalf("%s survived %s before watch reconciliation", kind, action)
+				}
+			}
+		})
+	}
+}
+
+func TestUserCheckSuppressesQueuedAndFreshStuck(t *testing.T) {
+	s, _, todo := newSupervisedService(t)
+	holdDigest(s)
+	now := time.Now().UTC()
+	for _, cause := range []string{stuckOverdue, stuckStopped} {
+		t.Run(cause, func(t *testing.T) {
+			s.updateStuckLedger(t.Context(), func(doc *stuckLedger) bool {
+				doc.Incidents = map[string]*stuckIncident{todo.ID: {Key: cause, Cause: cause, WokeAt: now}}
+				return true
+			})
+			setState := func(state string) {
+				t.Helper()
+				if _, _, err := s.updateSupervision(t.Context(), todo.ID, func(v *Supervision) bool {
+					v.State = state
+					return true
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			signals := []superviseSignal{
+				{Todo: todo.ID, Kind: sigStuck, Key: cause},
+				{Todo: todo.ID, Kind: sigStuckEscalated, Key: "escalated@" + cause},
+			}
+			setState(reviewRework)
+			if !s.stuckSignalHolds(t.Context(), signals[0]) {
+				t.Fatal("fixture must have a live stuck incident")
+			}
+			setState(reviewUserCheck)
+			for _, g := range signals {
+				if _, ok, _ := s.digestEntryRecheck(t.Context(), g, "", true); ok {
+					t.Fatalf("%s survived user verification", g.Kind)
+				}
+			}
+			if got := s.stuckWatch(t.Context(), now.Add(2*time.Hour), nil); len(got) != 0 {
+				t.Fatalf("watch emitted during owner verification: %+v", got)
+			}
+		})
+	}
+}
+
+func TestFailedStartRetryDiscardsQueuedFailureAndStuck(t *testing.T) {
+	s, f, _ := failedStartReviewService(t, false)
+	todo := autoRetryTask(t, s, f, errors.New("session.start: directory /code/none does not exist"), 99)
+	var key string
+	s.readStuckLedger(t.Context(), func(doc *stuckLedger) { key = doc.Incidents[todo.ID].Key })
+	failedAt := time.Now()
+	failure := superviseSignal{Todo: todo.ID, Kind: sigFailed, At: failedAt, Generation: failedAt}
+	if _, ok := s.digestEntry(t.Context(), failure, ""); !ok {
+		t.Fatal("current failure was hidden")
+	}
+	f.mu.Lock()
+	f.failStart = nil
+	f.onStart = nil
+	f.mu.Unlock()
+	if _, err := s.retryTask(t.Context(), todo.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "replacement agent", func() bool { return len(todoNow(s, todo.ID).Agents) > 0 })
+	if _, ok := s.digestEntry(t.Context(), failure, ""); ok {
+		t.Fatal("old failure survived retry")
+	}
+	if s.stuckSignalHolds(t.Context(), superviseSignal{Todo: todo.ID, Kind: sigStuck, Key: key}) {
+		t.Fatal("old stuck survived retry")
+	}
+}
+
+func r3Deadline(t *testing.T, mode string) (*Service, Todo, time.Time) {
+	s, f, todo := plannedTask(t, nil)
+	t0 := time.Now().UTC()
+	at, old := t0.Add(70*time.Minute), t0.Add(-time.Hour).Truncate(time.Minute)
+	longTurn(s, f, "working", "")
+	setTodoDue(t, s, todo.ID, old)
+	p, i, err := s.currentPlanAssignmentIn(t.Context(), todoNow(s, todo.ID), nil)
+	mustDo(t, err)
+	if p == nil || i < 0 {
+		t.Fatal("no current plan task")
+	}
+	mustDo(t, s.patchPlanTask(t.Context(), p.ID, i, func(pt *PlanTask) { pt.Due, pt.DueSource = old.Format(time.RFC3339), dueAuto }))
+	if mode == "reassign" {
+		f.setSessions("box", proto.Session{SessionID: longAgent, MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusOffline})
+		_, err := s.toolTaskPlan(t.Context(), "conv1", continuesArgs(todo.ID))
+		mustDo(t, err)
+		fresh := roundAgentOn(t, s, todo.ID, longAgent)
+		f.setSessions("box", proto.Session{SessionID: fresh, MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: t0})
+		s.taskWorking(t.Context(), "box", fresh, startRow{})
+		waitFor(t, "replacement start to settle", func() bool { return !s.taskStartOnWay(todo.ID) })
+	} else {
+		s.todos.mu.Lock()
+		for k := range s.todos.todos[todo.ID].Agents {
+			s.todos.todos[todo.ID].Agents[k].LinkedAt = t0.Add(-8 * time.Hour)
+		}
+		s.todos.mu.Unlock()
+		if mode == "resume" {
+			_, _, _ = s.updateSupervision(t.Context(), todo.ID, func(v *Supervision) bool { v.ResumedAt = &t0; return true })
+		}
+	}
+	_, _, err = s.updateSupervision(t.Context(), todo.ID, func(v *Supervision) bool {
+		until := at.Add(30 * time.Minute)
+		v.QuietSince, v.QuietUntil = &t0, &until
+		return true
+	})
+	mustDo(t, err)
+	return s, todo, at
+}
+func r3Check(t *testing.T, mode string) {
+	s, todo, at := r3Deadline(t, mode)
+	for _, g := range s.stuckWatch(t.Context(), at, nil) {
+		if g.Todo == todo.ID && (strings.HasPrefix(g.Key, stuckOverdue+"@") || strings.HasPrefix(g.Key, stuckNoProgress+"@")) {
+			t.Fatal(mode + " reset missing")
+		}
+	}
+}
+func TestStuckWatchReassignViaTaskPlanRestartsHubDeadline(t *testing.T) { r3Check(t, "reassign") }
+func TestStuckWatchResumeRestartsHubDeadline(t *testing.T)              { r3Check(t, "resume") }
+func TestQuietWindowWiringChain(t *testing.T) {
+	s, f := newQuietService(t)
+	now := time.Now().UTC()
+	c := proto.Session{SessionID: "qchain01", MachineID: "box", State: proto.StateWorking, Status: proto.StatusWorking, UpdatedAt: now}
+	f.setSessions("box", c)
+	_, err := runJSON(t, s, "conv1", "agent_supervise", map[string]any{"machine": "box", "session_id": "qchain01", "expect_minutes": 30})
+	mustDo(t, err)
+	id := onlyTodo(s).ID
+	raw, _ := json.Marshal(map[string]any{"kind": "progress", "text": "build", "quiet_until": now.Add(90 * time.Minute).Format(time.RFC3339)})
+	_, err = s.reportToSupervisor(t.Context(), "box", "qchain01", raw, now)
+	mustDo(t, err)
+	q := todoNow(s, id)
+	if q.Supervision.QuietUntil == nil || q.Supervision.QuietSince == nil {
+		t.Fatal("M5")
+	}
+	c.UpdatedAt = now.Add(-3 * time.Hour)
+	for _, g := range watchSignals(q, []proto.Session{c}, now) {
+		if g.Kind == sigStalled {
+			t.Fatalf("M3 %+v", g)
+		}
+	}
+	u, si := now.Add(90*time.Minute), now.Add(-30*time.Minute)
+	qt := Todo{ID: "tq", Supervision: &Supervision{ExpectMinutes: 30, QuietUntil: &u, QuietSince: &si}}
+	for _, off := range []int{-60, -12, -9, -6, -3, 0} {
+		at := now.Add(time.Duration(off) * time.Minute)
+		if _, told := s.noProgressSignal(qt, spinning(at, 0), at); told {
+			t.Fatal("M4")
+		}
+	}
+	s.startSupervisionRound(t.Context(), id)
+	if z := todoNow(s, id).Supervision; z.QuietUntil != nil || z.QuietSince != nil {
+		t.Fatal("M6")
+	}
+	_, _, err = s.updateSupervision(t.Context(), id, func(v *Supervision) bool {
+		su, uu := now.Add(-10*time.Minute), now.Add(time.Hour)
+		v.State, v.Round, v.QuietSince, v.QuietUntil = reviewPending, 1, &su, &uu
+		return true
+	})
+	mustDo(t, err)
+	s.supervisedWorking(t.Context(), todoNow(s, id))
+	if z := todoNow(s, id).Supervision; z.QuietUntil != nil || z.QuietSince != nil {
+		t.Fatal("M7")
 	}
 }

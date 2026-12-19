@@ -1,11 +1,17 @@
 // Reader-controlled expansion survives live remounts and history paging; a run's completion collapses its summary.
-import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 
 export const MAX_EXPANDED_ENTRIES = 500;
 
 const opened = new Map<string, boolean>();
 /** The drawn groups, told when something outside them opened theirs (`openExpanded`). */
 const openListeners = new Set<(keys: ReadonlySet<string>) => void>();
+/** Readers that need to update their layout on both local toggles and external reveals. */
+const changeListeners = new Map<string, Set<() => void>>();
+
+function notifyChanged(key: string) {
+  changeListeners.get(key)?.forEach((listen) => listen());
+}
 
 /** Opens these keys from outside their groups ("Jump to the step that started it"): the ones on screen redraw open. */
 export function openExpanded(keys: string[]) {
@@ -13,6 +19,7 @@ export function openExpanded(keys: string[]) {
   for (const k of keys) setCapped(opened, k, true);
   const set = new Set(keys);
   openListeners.forEach((l) => l(set));
+  set.forEach(notifyChanged);
 }
 
 /** Listens for keys something outside opened (`openExpanded`), told in the same update as the groups' own redraw; returns
@@ -51,6 +58,16 @@ export function inOpenedFold(scope: string, seq?: number): boolean {
   return seq !== undefined && (foldRanges.get(scope) ?? []).some(([a, b]) => seq >= a && seq <= b);
 }
 
+/** Expansion entries under a chat scope (read-only, for the measured height cache's fold state key). */
+export function expandedEntries(scope: string): ReadonlyArray<readonly [string, boolean]> {
+  return [...opened.entries()].filter(([key]) => key.startsWith(scope));
+}
+
+/** Fold ranges opened for a chat scope. */
+export function foldRangesFor(scope: string): ReadonlyArray<readonly [number, number]> {
+  return foldRanges.get(scope) ?? [];
+}
+
 export function useExpanded(key: string, initial = false): [boolean, (next: boolean | ((v: boolean) => boolean)) => void] {
   const [, bump] = useState(0);
   const value = opened.get(key) ?? initial;
@@ -64,6 +81,7 @@ export function useExpanded(key: string, initial = false): [boolean, (next: bool
       const v = typeof next === "function" ? next(opened.get(key) ?? initial) : next;
       setCapped(opened, key, v);
       bump((n) => n + 1);
+      notifyChanged(key);
     },
     [key, initial],
   );
@@ -72,6 +90,22 @@ export function useExpanded(key: string, initial = false): [boolean, (next: bool
 
 /** Manual run overrides for every conversation style: dropped at completion, retained across live remounts. */
 const liveOverrides = new Map<string, boolean>();
+
+/** Observe the same expansion memory as the header, without owning the live lifecycle. */
+export function useWorkGroupExpansion(key: string | undefined, live: boolean): boolean | undefined {
+  const subscribe = useCallback((listen: () => void) => {
+    if (key === undefined) return () => {};
+    const listeners = changeListeners.get(key) ?? new Set<() => void>();
+    changeListeners.set(key, listeners);
+    listeners.add(listen);
+    return () => {
+      listeners.delete(listen);
+      if (!listeners.size) changeListeners.delete(key);
+    };
+  }, [key]);
+  const snapshot = () => key === undefined ? undefined : live ? liveOverrides.get(key) ?? false : opened.get(key);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
 
 /** A run's manual override (initially collapsed), retained across remounts and dropped on completion. */
 export function useLiveOverride(key: string, running: boolean): [boolean | undefined, (next: boolean) => void] {
@@ -95,11 +129,13 @@ export function useLiveOverride(key: string, running: boolean): [boolean | undef
     setCapped(opened, key, false);
     const keys = new Set([key]);
     openListeners.forEach((l) => l(keys));
+    notifyChanged(key);
   }, [key, running]);
   const set = useCallback(
     (next: boolean) => {
       setCapped(liveOverrides, key, next);
       bump((n) => n + 1);
+      notifyChanged(key);
     },
     [key],
   );

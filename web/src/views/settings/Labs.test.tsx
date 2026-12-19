@@ -1,16 +1,29 @@
 // @vitest-environment jsdom
 // Settings › Labs (#9877) through the generic configuration form: the terminal renderer module's choice kept in this
-// browser (Standard as no key), the old WebGL switch shown as WebGL, a value from another version named and left until a
+// browser (Standard as an explicit opt-out), the old WebGL switch shown as WebGL, a value from another version named and left until a
 // choice replaces it, a browser that won't keep the choice saying the save is unconfirmed, and another tab's change.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerModule, resetModulesForTest } from "../../core/module-host";
+import { forgetModuleSwitches } from "../../core/module-switch";
 import { t } from "../../i18n";
 import { allTypes } from "../../lib/configuration/fixtures/shared";
 import type { ConfigurationUpdate } from "../../lib/configuration/contract";
-import { chooseManager, MANAGER_HEADER } from "../../lib/manager-choice";
-import { resetTodosV2StateForTest } from "../../lib/labs-todos-v2";
+import { TERMINAL_LOCAL_OUTPUT_KEY, terminalLocalOutputEnabled } from "../../lib/labs";
+import { chooseManager, MANAGER_HEADER, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
+import { HEALTH_DASHBOARD_KEY } from "../../lib/labs-health-dashboard";
+import { HEALTH_WORKSPACE_KEY } from "../../lib/labs-health-workspace";
+import { resetRoster } from "../../lib/managers";
+import { MODEL_ROLES_FEATURE } from "../../lib/model-profiles";
+import { COLLABORATION_ROLES_SETTINGS_ANCHOR } from "../../lib/settings-href";
+import { getState, reset as resetStore } from "../../lib/store";
+import * as placementsClient from "../../lib/ui-placements-client";
+import { uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope } from "../../lib/ui-placements-wire";
+import { CONVERSATION_CHROME_REGION, CONVERSATION_LEADER_TIMELINE, CONVERSATION_NAV_RAIL } from "../chat/conversation-chrome-placements";
+import { ONLINE_MEETINGS, ONLINE_MEETINGS_REGION } from "../meetings/online-meetings-placements";
+import { MEETING_AUTO_JOIN, MEETING_AUTO_JOIN_REGION } from "./integrations/meeting-auto-join-placements";
+import { SEARCH_INDEX } from "./search";
 import { LabsDialog, LabsSettings, type LabsModule } from "./Labs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -30,9 +43,21 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   vi.restoreAllMocks();
-  resetTodosV2StateForTest();
+  resetStore();
+  resetRoster();
+  resetManagerChoice();
+  resetModulesForTest();
+  forgetModuleSwitches();
   localStorage.clear();
 });
+
+const EXAMPLE_ROSTER = {
+  default: "assistant",
+  managers: [
+    { id: "assistant", name: "Personal", online: true },
+    { id: "example", name: "Example", online: true },
+  ],
+};
 
 const settle = async () => {
   for (let i = 0; i < 4; i++) await act(async () => {});
@@ -49,57 +74,254 @@ const click = async (el: HTMLElement) => {
   await settle();
 };
 
+const detailsButton = (row: Element) =>
+  row.querySelector<HTMLButtonElement>("[data-configuration-details] button")!;
+
 describe("Settings › Labs", () => {
+  it("places all experiments in the seven Settings categories with their original search targets", async () => {
+    setRosterDefault("assistant");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ manager: "assistant" }));
+    await render();
+
+    const categories = [...host.querySelectorAll<HTMLElement>('section[id^="labs-category-"]')];
+    const cards = categories.map((category) =>
+      [...category.querySelectorAll<HTMLElement>("[data-configuration]")].map((form) => form.dataset.configuration));
+    expect(cards).toEqual([
+      ["rpg_role_icons", "assistant-visual-answers", "assistant-readable-work-rows", "graph-narrow"],
+      ["focused_directions", "leader-timeline", "hide-leader-view-bar", "sidebar-keep-place", "code-projects", "sidebar-derived-nav", "side-workspace", "todo-detail-layout", "task_detail_tabs", "verify-drawer"],
+      ["assistant-timeline-highlights", "assistant-main-context-menu", "session-insights", "selection-menu", "selection-autofocus"],
+      ["kb-topic-tree"],
+      ["assistant-collaboration-workspace", "assistant-covered-by-task", "review-report"],
+      ["assistant-agents-highlights", "terminal", "terminal-local-output"],
+      ["meeting-auto-join", "online-meetings", "health-main-chat", "health-workspace", "health-dashboard", "assistant-health-strength-atlas"],
+    ]);
+    expect(host.querySelectorAll("[data-configuration]")).toHaveLength(32);
+    expect(host.querySelectorAll("[data-configuration] h2")).toHaveLength(0);
+    expect([...host.querySelectorAll("[data-configuration] h3")].map((heading) => heading.textContent)).toEqual([
+      t("settings-labs.visual_answers_group"),
+      t("settings-labs.collaboration_workspace_title"),
+    ]);
+
+    for (const { anchor } of SEARCH_INDEX.filter(({ tab }) => tab === "labs")) {
+      expect(host.querySelectorAll(`[data-settings-group="${anchor}"], [data-settings-row="${anchor}"], [id="${anchor}"]`), anchor).toHaveLength(1);
+    }
+
+    const disclosures = [...host.querySelectorAll<HTMLElement>("[data-configuration-details]")];
+    expect(disclosures).toHaveLength(36);
+    expect(disclosures.every((item) => item.querySelector('button[aria-expanded="false"]'))).toBe(true);
+    expect(host.querySelector("details, [data-configuration] dl")).toBeNull();
+    act(() => disclosures.forEach((item) => item.querySelector("button")!.click()));
+    for (const item of disclosures) {
+      expect([...item.querySelectorAll("dt")].map((term) => term.textContent)).toEqual([
+        t("settings-labs.scope"), t("settings-labs.activation"), t("settings-labs.rollback"),
+      ]);
+    }
+  });
+
+  it("previews the default-off task tabs and reflects the saved selection", async () => {
+    setRosterDefault("assistant");
+    let task_detail_tabs: boolean | null = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      if (init?.method === "PUT") task_detail_tabs = JSON.parse(String(init.body)).task_detail_tabs;
+      return Response.json({ manager: "assistant", task_detail_tabs });
+    });
+    await render();
+    const lab = host.querySelector('[data-settings-group="task-detail-tabs-lab"]')!;
+    const toggle = lab.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    const preview = () => lab.querySelector("[data-preview-value]")?.getAttribute("data-preview-value");
+    expect(preview()).toBe("off");
+    await click(toggle);
+    expect(task_detail_tabs).toBe(true);
+    expect(preview()).toBe("on");
+    await click(toggle);
+    expect(task_detail_tabs).toBe(false);
+    expect(preview()).toBe("off");
+  });
+
+  it("switches the default assistant's ongoing Health conversation on and off", async () => {
+    registerModule({ id: "health", title: () => "Health", description: () => "Health", load: async () => ({}) });
+    setRosterDefault("assistant");
+    let health_main_chat: boolean | null = null;
+    const writes: unknown[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      if (init?.method === "PUT") {
+        const patch = JSON.parse(String(init.body));
+        writes.push(patch);
+        health_main_chat = patch.health_main_chat;
+      }
+      return Response.json({ manager: "assistant", health_main_chat });
+    });
+    await render();
+    const lab = host.querySelector('[data-settings-group="health-main-chat-lab"]')!;
+    const toggle = () => lab.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    await click(detailsButton(lab));
+    expect(lab.textContent).toContain(t("settings-labs.health_main_chat_rollback"));
+    await click(toggle());
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    await click(toggle());
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect(writes).toEqual([
+      { health_main_chat: true, expected_ui_labs: { health_main_chat: null } },
+      { health_main_chat: false, expected_ui_labs: { health_main_chat: true } },
+    ]);
+  });
+
+  it("shows the ongoing Health switch as unavailable on an older assistant", async () => {
+    registerModule({ id: "health", title: () => "Health", description: () => "Health", load: async () => ({}) });
+    setRosterDefault("assistant");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ manager: "assistant" }));
+    await render();
+    const lab = host.querySelector('[data-settings-group="health-main-chat-lab"]')!;
+    expect(lab.textContent).toContain(t("settings-labs.health_main_chat_unsupported"));
+    expect(lab.querySelector<HTMLButtonElement>('[role="switch"]')!.disabled).toBe(true);
+  });
+
+  it("previews and saves the Health layout as a browser-only opt-in", async () => {
+    registerModule({ id: "health", title: () => "Health", description: () => "Health", load: async () => ({}) });
+    await render();
+    const lab = host.querySelector('[data-settings-group="health-workspace-lab"]')!;
+    const toggle = () => lab.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    const preview = () => lab.querySelector('[data-settings-preview="health-workspace"]')!;
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect(preview().getAttribute("data-preview-value")).toBe("off");
+    await click(detailsButton(lab));
+    expect(lab.textContent).toContain(t("settings-labs.scope_browser"));
+    expect(lab.textContent).toContain(t("settings-labs.health_workspace_activation"));
+    expect(lab.textContent).toContain(t("settings-labs.health_workspace_rollback"));
+    expect(localStorage.getItem(HEALTH_WORKSPACE_KEY)).toBeNull();
+
+    await click(toggle());
+    expect(localStorage.getItem(HEALTH_WORKSPACE_KEY)).toBe("1");
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    expect(preview().getAttribute("data-preview-value")).toBe("on");
+    expect(preview().querySelector('[aria-current="true"]')?.textContent).toContain(t("settings-labs.graph_preview_after"));
+
+    await click(toggle());
+    expect(localStorage.getItem(HEALTH_WORKSPACE_KEY)).toBeNull();
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect(preview().querySelector('[aria-current="true"]')?.textContent).toContain(t("settings-labs.graph_preview_before"));
+  });
+
+  it("previews the new Health dashboard and saves its choice independently of the workspace", async () => {
+    registerModule({ id: "health", title: () => "Health", description: () => "Health", load: async () => ({}) });
+    await render();
+    const lab = host.querySelector('[data-settings-group="health-dashboard-lab"]')!;
+    const toggle = () => lab.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    const preview = () => lab.querySelector('[data-settings-preview="health-dashboard"]')!;
+    expect(toggle().disabled).toBe(true);
+    expect(lab.textContent).toContain(t("settings-labs.health_dashboard_requires_workspace"));
+    expect(localStorage.getItem(HEALTH_DASHBOARD_KEY)).toBeNull();
+    const workspace = host.querySelector<HTMLButtonElement>('[data-settings-group="health-workspace-lab"] [role="switch"]')!;
+    await click(workspace);
+    expect(toggle().disabled).toBe(false);
+    expect(preview().getAttribute("data-preview-value")).toBe("off");
+    expect(preview().textContent?.split(t("settings-labs.health_dashboard_sample_sets"))).toHaveLength(3);
+    await click(toggle());
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    expect(preview().getAttribute("data-preview-value")).toBe("on");
+    expect(localStorage.getItem(HEALTH_DASHBOARD_KEY)).toBe("1");
+    await click(toggle());
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect(preview().getAttribute("data-preview-value")).toBe("off");
+    expect(localStorage.getItem(HEALTH_DASHBOARD_KEY)).toBe("0");
+    expect(localStorage.getItem(HEALTH_WORKSPACE_KEY)).toBe("1");
+  });
+
+  it("explains where Health has to be enabled when its layout trial is unavailable", async () => {
+    await render();
+    const lab = host.querySelector('[data-settings-group="health-workspace-lab"]')!;
+    expect(lab.querySelector<HTMLButtonElement>('[role="switch"]')?.disabled).toBe(true);
+    expect(lab.textContent).toContain(t("settings-labs.health_workspace_requires_health"));
+  });
+
   it("keeps shipped module switches out of Labs and its dialog", async () => {
     registerModule({ id: "garden", title: () => "Garden", description: () => "A synthetic module", load: async () => ({}) });
     try {
       await render();
       expect(host.querySelector('[data-configuration="features"]')).toBeNull();
       await act(async () => root.render(<LabsDialog open onClose={() => {}} />));
-      expect(document.querySelector('[data-labs-dialog] [data-configuration="terminal"]')).not.toBeNull();
+      const terminal = document.querySelector('[data-labs-dialog] [data-configuration="terminal"]')!;
+      expect(terminal.querySelector("h2")?.textContent).toBe(t("settings-labs.area_agents"));
+      expect(terminal.querySelector("[data-group-title]")?.textContent).toBe(t("settings-labs.terminal_group"));
       expect(document.querySelector('[data-labs-dialog] [data-configuration="features"]')).toBeNull();
     } finally {
       resetModulesForTest();
     }
   });
 
-  it("explains Labs and that each item states its own scope, and shows the terminal renderer under Agents", async () => {
+  it("starts with the labs when the assistant has no feature channel, and shows the terminal renderer under Agents", async () => {
     await render();
-    expect(host.textContent).toContain(t("settings-labs.intro"));
-    expect(host.textContent).toContain(t("settings-labs.scope_note"));
-    expect(host.querySelector('[data-configuration="terminal"] h2')?.textContent).toBe(t("settings-labs.area_agents"));
+    expect(host.querySelector("[data-feature-channel]")).toBeNull();
+    expect(host.querySelector('[data-settings-group="labs"]')).not.toBeNull();
+    expect(host.querySelector('#labs-category-agents [data-configuration="terminal"]')).not.toBeNull();
     expect(field().textContent).toContain(t("settings-labs.terminal_renderer"));
     expect(field().textContent).toContain(t("settings-labs.terminal_renderer_hint"));
   });
 
-  it("shows the module's default in the footer and its scope, activation and rollback as details", async () => {
+  it("opens and closes the terminal scope, activation and rollback without changing the choice", async () => {
     await render();
-    expect(field().textContent).toContain(`${t("settings-configuration.default")} ${t("settings-labs.terminal_renderer_standard")}`);
+    const disclosure = detailsButton(field());
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(field().querySelector("dl")).toBeNull();
+    await click(disclosure);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
     expect([...field().querySelectorAll("dt")].map((d) => d.textContent)).toEqual([t("settings-labs.scope"), t("settings-labs.activation"), t("settings-labs.rollback")]);
     expect([...field().querySelectorAll("dd")].map((d) => d.textContent)).toEqual([
       t("settings-labs.scope_browser"),
       t("settings-labs.terminal_renderer_activation"),
       t("settings-labs.terminal_renderer_rollback"),
     ]);
+    await click(disclosure);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
+    expect(localStorage.getItem(KEY)).toBeNull();
   });
 
-  it("offers Standard and WebGL as one named choice, Standard chosen with nothing saved", async () => {
+  it("offers Standard and WebGL as one named choice, WebGL chosen with nothing saved", async () => {
     await render();
     expect(field().querySelector('[role="radiogroup"]')?.getAttribute("aria-label")).toBe(t("settings-labs.terminal_renderer"));
     expect(radios().map((r) => r.textContent)).toEqual([t("settings-labs.terminal_renderer_standard"), t("settings-labs.terminal_renderer_webgl")]);
-    expect(chosen()).toBe(t("settings-labs.terminal_renderer_standard"));
+    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
   });
 
-  it("keeps WebGL as the old switch's value, says it is saved, and Reset removes it again", async () => {
+  it("saves Standard as an explicit opt-out and Reset restores the WebGL default", async () => {
     await render();
-    await click(radios()[1]);
-    expect(localStorage.getItem(KEY)).toBe("1");
-    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
+    await click(radios()[0]);
+    expect(localStorage.getItem(KEY)).toBe("0");
+    expect(chosen()).toBe(t("settings-labs.terminal_renderer_standard"));
     expect(field().textContent).toContain(t("settings-configuration.saved"));
     const reset = [...field().querySelectorAll("button")].find((b) => b.textContent === t("settings-configuration.reset"))!;
     await click(reset);
     expect(localStorage.getItem(KEY)).toBeNull();
-    expect(chosen()).toBe(t("settings-labs.terminal_renderer_standard"));
+    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
+  });
+
+  it("offers faster local terminal output as a default-off Desktop trial", async () => {
+    await render();
+    const row = host.querySelector('[data-settings-row="configuration-terminal-local-output-local_output"]')!;
+    const label = t("settings-labs.terminal_local_output_title");
+    const toggle = row.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`)!;
+    expect(row.textContent).toContain(t("settings-labs.terminal_local_output_hint"));
+    await click(detailsButton(row));
+    expect([...row.querySelectorAll("dd")].map((d) => d.textContent)).toEqual([
+      t("settings-labs.terminal_local_output_scope"),
+      t("settings-labs.terminal_local_output_activation"),
+      t("settings-labs.terminal_local_output_rollback"),
+    ]);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await click(toggle);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(terminalLocalOutputEnabled()).toBe(true);
+    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
+    await click(toggle);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(localStorage.getItem(TERMINAL_LOCAL_OUTPUT_KEY)).toBeNull();
+  });
+
+  it("keeps the sidebar conversation tree switch out of Labs", async () => {
+    await render();
+    expect(host.querySelector('[data-configuration="sidebar-main-tasks"]')).toBeNull();
   });
 
   it("shows WebGL for the WebGL switch saved before Labs", async () => {
@@ -112,11 +334,11 @@ describe("Settings › Labs", () => {
   it("names a saved value it doesn't recognize, leaves it, and replaces it once a choice is made", async () => {
     localStorage.setItem(KEY, "webgl2");
     await render();
-    expect(chosen()).toBe(t("settings-labs.terminal_renderer_standard"));
+    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
     expect(field().textContent).toContain(t("settings-labs.invalid"));
     expect(localStorage.getItem(KEY)).toBe("webgl2");
-    await click(radios()[1]);
-    expect(localStorage.getItem(KEY)).toBe("1");
+    await click(radios()[0]);
+    expect(localStorage.getItem(KEY)).toBe("0");
     expect(field().textContent).not.toContain(t("settings-labs.invalid"));
   });
 
@@ -125,9 +347,9 @@ describe("Settings › Labs", () => {
       throw new DOMException("full", "QuotaExceededError");
     });
     await render();
-    await click(radios()[1]);
+    await click(radios()[0]);
     expect(field().querySelector('[role="alert"]')?.textContent).toBe(t("settings-labs.save_failed"));
-    expect(chosen()).toBe(t("settings-labs.terminal_renderer_standard"));
+    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
     expect(field().querySelector("[aria-live]")?.textContent).not.toContain(t("settings-configuration.saved"));
   });
 
@@ -137,75 +359,28 @@ describe("Settings › Labs", () => {
     });
     await render();
     expect(field().textContent).toContain(t("settings-labs.unreadable"));
-    expect(chosen()).toBe(t("settings-labs.terminal_renderer_standard"));
+    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
   });
 
   it("follows a choice made in another tab", async () => {
     await render();
-    localStorage.setItem(KEY, "1");
+    localStorage.setItem(KEY, "0");
     act(() => void window.dispatchEvent(new StorageEvent("storage", { key: KEY })));
     await settle();
-    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
+    expect(chosen()).toBe(t("settings-labs.terminal_renderer_standard"));
   });
 
-  it("shows New To-dos & Tasks on by default and saves opt-out and Reset for the chosen manager", async () => {
-    let enabled = true;
-    const writes: unknown[] = [];
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (!url.endsWith("/api/v1/assistant")) return new Response("{}", { status: 404 });
-      if (init?.method === "PUT") {
-        const body = JSON.parse(String(init.body)) as { todos_v2: boolean };
-        writes.push(body);
-        expect(new Headers(init.headers).get(MANAGER_HEADER)).toBe("example");
-        enabled = body.todos_v2;
-      }
-      return Response.json({ manager: "example", todos_v2: enabled });
-    });
-    chooseManager("example");
-    try {
-      await render();
-      const todosForm = host.querySelector<HTMLElement>('[data-configuration="assistant-todos-v2"]');
-      expect(todosForm).not.toBeNull();
-      const row = todosForm!.querySelector<HTMLElement>('[data-configuration-field="todos_v2"]')!;
-      expect(row.textContent).toContain(t("settings-labs.todos_v2_title"));
-      expect(row.textContent).toContain(t("settings-labs.todos_v2_hint"));
-      expect([...row.querySelectorAll("dt")].map((d) => d.textContent)).toEqual([
-        t("settings-labs.scope"),
-        t("settings-labs.activation"),
-        t("settings-labs.rollback"),
-      ]);
-      const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
-      expect(toggle.getAttribute("aria-checked")).toBe("true");
-      await click(toggle);
-      expect(toggle.getAttribute("aria-checked")).toBe("false");
-      expect(row.textContent).toContain(t("settings-labs.todos_v2_saved"));
-      const reset = [...row.querySelectorAll("button")].find((button) => button.textContent === t("settings-configuration.reset"))!;
-      await click(reset);
-      expect(toggle.getAttribute("aria-checked")).toBe("true");
-      expect(writes).toEqual([
-        { todos_v2: false, expected_todos_v2: true },
-        { todos_v2: true, expected_todos_v2: false },
-      ]);
-    } finally {
-      act(() => chooseManager(null));
-    }
-  });
-
-  it("shows Unified Integrations & Extensions on by default and saves an opt-out for the chosen manager", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  it.each([false, true])("omits the graduated Integrations, todos_v2, and tasks_kernel cards when their flags are %s", async (enabled) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
       if (url.endsWith("/api/v1/assistant")) {
-        if (init?.method === "PUT") {
-          const body = JSON.parse(String(init.body ?? "{}")) as { integrations_v2?: boolean };
-          return new Response(JSON.stringify({ manager: "example", todos_v2: false, integrations_v2: body.integrations_v2 === true }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-        return new Response(JSON.stringify({ manager: "example", todos_v2: false, integrations_v2: true }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
+        return Response.json({
+          manager: "example",
+          integrations_v2: enabled,
+          todos_v2: enabled,
+          tasks_kernel: enabled,
+          timeline_highlights: false,
         });
       }
       return new Response("{}", { status: 404 });
@@ -213,32 +388,24 @@ describe("Settings › Labs", () => {
     chooseManager("example");
     try {
       await render();
-      const integrationsForm = host.querySelector<HTMLElement>('[data-configuration="assistant-integrations-v2"]');
-      expect(integrationsForm).not.toBeNull();
-      const row = integrationsForm!.querySelector<HTMLElement>('[data-configuration-field="integrations_v2"]')!;
-      expect(row.textContent).toContain(t("settings-labs.integrations_v2_title"));
-      expect(row.textContent).toContain(t("settings-labs.integrations_v2_hint"));
-      expect([...row.querySelectorAll("dt")].map((d) => d.textContent)).toEqual([
-        t("settings-labs.scope"),
-        t("settings-labs.activation"),
-        t("settings-labs.rollback"),
-      ]);
-      const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
-      expect(toggle.getAttribute("aria-checked")).toBe("true");
-      await click(toggle);
-      expect(toggle.getAttribute("aria-checked")).toBe("false");
-      const putCall = fetchMock.mock.calls.find(([, init]) => init?.method === "PUT");
-      expect(putCall).toBeDefined();
-      expect(new Headers(putCall?.[1]?.headers).get(MANAGER_HEADER)).toBe("example");
-      expect(JSON.parse(String(putCall?.[1]?.body))).toEqual({ integrations_v2: false, expected_integrations_v2: true });
+      expect(host.querySelector('[data-configuration-field="timeline_highlights"]')).not.toBeNull();
+      expect(host.querySelector('[data-configuration-field="integrations_v2"]')).toBeNull();
+      expect(host.querySelector('[data-configuration="assistant-todos-v2"]')).toBeNull();
+      expect(host.querySelector('[data-configuration-field="todos_v2"]')).toBeNull();
+      expect(host.querySelector('[data-configuration="assistant-tasks-kernel"]')).toBeNull();
+      expect(host.querySelector('[data-configuration-field="tasks_kernel"]')).toBeNull();
+      expect(host.querySelector('[data-tasks-kernel-modules]')).toBeNull();
+      expect(host.querySelector('[data-todos-v2-attention-prefs]')).toBeNull();
+      expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
     } finally {
       act(() => chooseManager(null));
     }
   });
 
-  it("keeps unified integrations and other assistant trials read-only when an older manager omits their flags", async () => {
+  it("keeps assistant trials read-only when an older manager omits their flags", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
       if (url.endsWith("/api/v1/assistant")) {
         return new Response(JSON.stringify({ manager: "example" }), {
           status: 200,
@@ -251,9 +418,10 @@ describe("Settings › Labs", () => {
     try {
       await render();
       for (const [field, hint] of [
-        ["todos_v2", t("settings-labs.todos_v2_unsupported")],
-        ["integrations_v2", t("settings-labs.integrations_v2_unsupported")],
         ["timeline_highlights", t("settings-labs.timeline_highlights_unsupported")],
+        ["collaboration_roles", t("settings-labs.collaboration_roles_unsupported")],
+        ["workspace_checkpoint_rewind", t("settings-labs.checkpoint_rewind_unsupported")],
+        ["worktree_build_cache", t("settings-labs.worktree_build_cache_unsupported")],
         ["agents_highlights", t("settings-labs.agents_highlights_unsupported")],
       ]) {
         const row = host.querySelector<HTMLElement>(`[data-configuration-field="${field}"]`)!;
@@ -267,47 +435,389 @@ describe("Settings › Labs", () => {
     }
   });
 
-  it("mounts the assistant-scoped Chat timeline highlights toggle and persists optimistic updates", async () => {
-    let enabled = false;
-    const writes: unknown[] = [];
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+  it("draws one combined orchestration card in place of the old roles and build-cache cards", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (!url.endsWith("/api/v1/assistant")) return new Response("{}", { status: 404 });
-      if (init?.method === "PUT") {
-        const body = JSON.parse(String(init.body ?? "{}")) as { timeline_highlights?: boolean };
-        writes.push(body);
-        expect(new Headers(init.headers).get(MANAGER_HEADER)).toBe("example");
-        enabled = body.timeline_highlights === true;
+      if (url.endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
+      if (url.endsWith("/api/v1/assistant")) {
+        return Response.json({ manager: "example", collaboration_roles: false, workspace_checkpoint_rewind: false, worktree_build_cache: false });
       }
-      return Response.json({ manager: "example", todos_v2: false, integrations_v2: true, timeline_highlights: enabled });
+      return new Response("{}", { status: 404 });
     });
     chooseManager("example");
     try {
       await render();
-      const form = host.querySelector<HTMLElement>('[data-configuration="assistant-timeline-highlights"]')!;
+      expect(host.querySelector('[data-configuration="assistant-collaboration-roles"]')).toBeNull();
+      expect(host.querySelector('[data-configuration="assistant-worktree-build-cache"]')).toBeNull();
+      const cards = host.querySelectorAll('[data-configuration="assistant-collaboration-workspace"]');
+      expect(cards).toHaveLength(1);
+      expect([...cards[0].querySelectorAll("[data-configuration-field]")].map((row) => row.getAttribute("data-configuration-field")))
+        .toEqual(["collaboration_roles", "workspace_checkpoint_rewind", "worktree_build_cache"]);
+      expect(cards[0].textContent).toContain(t("settings-labs.collaboration_workspace_intro"));
+      expect(cards[0].querySelector("[data-collaboration-workspace-status]")?.textContent)
+        .toBe(t("settings-labs.collaboration_workspace_status_off"));
+      expect(cards[0].querySelector("[data-collaboration-roles-link]")).toBeNull();
+      for (const field of ["collaboration_roles", "workspace_checkpoint_rewind", "worktree_build_cache"]) {
+        const preview = cards[0].querySelector<HTMLElement>(`[data-settings-preview="${field}"]`)!;
+        expect(preview, field).not.toBeNull();
+        expect(preview.getAttribute("data-preview-value")).toBe("off");
+        const before = preview.querySelector<HTMLElement>('[data-preview-option="before"]')!;
+        const after = preview.querySelector<HTMLElement>('[data-preview-option="after"]')!;
+        expect(before.getAttribute("aria-current")).toBe("true");
+        expect(before.className).toContain("ring-1");
+        expect(before.className).toContain("ring-accent");
+        expect(after.getAttribute("aria-current")).toBeNull();
+        expect(after.className).toContain("border-line");
+      }
+    } finally {
+      act(() => chooseManager(null));
+    }
+  });
+
+  it("writes each orchestration switch on its own with that field's expected value", async () => {
+    const values: Record<string, boolean> = { collaboration_roles: false, workspace_checkpoint_rewind: false, worktree_build_cache: false };
+    const writes: Record<string, unknown>[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
+      if (!url.endsWith("/api/v1/assistant")) return new Response("{}", { status: 404 });
+      if (init?.method === "PUT") {
+        const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+        writes.push(body);
+        expect(new Headers(init.headers).get(MANAGER_HEADER)).toBe("example");
+        for (const key of Object.keys(values)) if (typeof body[key] === "boolean") values[key] = body[key] as boolean;
+      }
+      return Response.json({ manager: "example", ...values });
+    });
+    chooseManager("example");
+    try {
+      await render();
+      const workspace = () => host.querySelector<HTMLElement>('[data-configuration="assistant-collaboration-workspace"]')!;
+      const toggle = (field: string) => workspace().querySelector<HTMLButtonElement>(`[data-configuration-field="${field}"] [role="switch"]`)!;
+      const status = () => workspace().querySelector("[data-collaboration-workspace-status]")?.textContent;
+      const preview = (field: string) => workspace().querySelector<HTMLElement>(`[data-settings-preview="${field}"]`)!;
+      const previewValue = (field: string) => preview(field).getAttribute("data-preview-value");
+      const currentOption = (field: string) => preview(field).querySelector<HTMLElement>('[aria-current="true"]')?.getAttribute("data-preview-option");
+      expect(toggle("collaboration_roles").getAttribute("aria-checked")).toBe("false");
+      expect(toggle("workspace_checkpoint_rewind").getAttribute("aria-checked")).toBe("false");
+      expect(toggle("worktree_build_cache").getAttribute("aria-checked")).toBe("false");
+
+      await click(toggle("collaboration_roles"));
+      expect(status()).toBe(t("settings-labs.collaboration_workspace_status", { count: 1, total: 3 }));
+      expect(previewValue("collaboration_roles")).toBe("on");
+      expect(previewValue("workspace_checkpoint_rewind")).toBe("off");
+      expect(previewValue("worktree_build_cache")).toBe("off");
+      expect(currentOption("collaboration_roles")).toBe("after");
+      expect(currentOption("workspace_checkpoint_rewind")).toBe("before");
+      await click(toggle("workspace_checkpoint_rewind"));
+      expect(status()).toBe(t("settings-labs.collaboration_workspace_status", { count: 2, total: 3 }));
+      expect(previewValue("collaboration_roles")).toBe("on");
+      expect(previewValue("workspace_checkpoint_rewind")).toBe("on");
+      expect(previewValue("worktree_build_cache")).toBe("off");
+      expect(currentOption("workspace_checkpoint_rewind")).toBe("after");
+      await click(toggle("worktree_build_cache"));
+      expect(status()).toBe(t("settings-labs.collaboration_workspace_status", { count: 3, total: 3 }));
+      expect(previewValue("worktree_build_cache")).toBe("on");
+      expect(currentOption("worktree_build_cache")).toBe("after");
+      expect(writes).toEqual([
+        { collaboration_roles: true, expected_collaboration_roles: false },
+        { workspace_checkpoint_rewind: true, expected_workspace_checkpoint_rewind: false },
+        { worktree_build_cache: true, expected_worktree_build_cache: false },
+      ]);
+    } finally {
+      act(() => chooseManager(null));
+    }
+  });
+
+  it("turns all three on and off as one atomic compare-and-swap update", async () => {
+    const values: Record<string, boolean> = { collaboration_roles: false, workspace_checkpoint_rewind: false, worktree_build_cache: false };
+    const writes: Record<string, unknown>[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
+      if (!url.endsWith("/api/v1/assistant")) return new Response("{}", { status: 404 });
+      if (init?.method === "PUT") {
+        const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+        writes.push(body);
+        for (const key of Object.keys(values)) if (typeof body[key] === "boolean") values[key] = body[key] as boolean;
+      }
+      return Response.json({ manager: "example", ...values });
+    });
+    chooseManager("example");
+    try {
+      await render();
+      const workspace = () => host.querySelector<HTMLElement>('[data-configuration="assistant-collaboration-workspace"]')!;
+      const status = () => workspace().querySelector("[data-collaboration-workspace-status]")?.textContent;
+      const enable = workspace().querySelector<HTMLButtonElement>("[data-collaboration-workspace-enable]")!;
+      const disable = workspace().querySelector<HTMLButtonElement>("[data-collaboration-workspace-disable]")!;
+      const previewValues = () => ["collaboration_roles", "workspace_checkpoint_rewind", "worktree_build_cache"]
+        .map((field) => workspace().querySelector(`[data-settings-preview="${field}"]`)?.getAttribute("data-preview-value"));
+      expect(disable.disabled).toBe(true);
+      await click(enable);
+      expect(status()).toBe(t("settings-labs.collaboration_workspace_status", { count: 3, total: 3 }));
+      expect(previewValues()).toEqual(["on", "on", "on"]);
+      expect(enable.disabled).toBe(true);
+      await click(disable);
+      expect(status()).toBe(t("settings-labs.collaboration_workspace_status_off"));
+      expect(previewValues()).toEqual(["off", "off", "off"]);
+      expect(writes).toEqual([
+        {
+          collaboration_roles: true, expected_collaboration_roles: false,
+          workspace_checkpoint_rewind: true, expected_workspace_checkpoint_rewind: false,
+          worktree_build_cache: true, expected_worktree_build_cache: false,
+        },
+        {
+          collaboration_roles: false, expected_collaboration_roles: true,
+          workspace_checkpoint_rewind: false, expected_workspace_checkpoint_rewind: true,
+          worktree_build_cache: false, expected_worktree_build_cache: true,
+        },
+      ]);
+    } finally {
+      act(() => chooseManager(null));
+    }
+  });
+
+  it("shows all three previews and the summary at their target while a shortcut write is still on the way", async () => {
+    let resolvePut!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { resolvePut = resolve; });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
+      if (!url.endsWith("/api/v1/assistant")) return new Response("{}", { status: 404 });
+      if (init?.method === "PUT") return pending;
+      return Response.json({ manager: "example", collaboration_roles: false, workspace_checkpoint_rewind: false, worktree_build_cache: false });
+    });
+    chooseManager("example");
+    try {
+      await render();
+      const workspace = () => host.querySelector<HTMLElement>('[data-configuration="assistant-collaboration-workspace"]')!;
+      const previewValue = (field: string) => workspace().querySelector(`[data-settings-preview="${field}"]`)?.getAttribute("data-preview-value");
+      const enable = workspace().querySelector<HTMLButtonElement>("[data-collaboration-workspace-enable]")!;
+      act(() => enable.click());
+      expect(workspace().querySelector("[data-collaboration-workspace-status]")?.textContent)
+        .toBe(t("settings-labs.collaboration_workspace_status", { count: 3, total: 3 }));
+      expect(["collaboration_roles", "workspace_checkpoint_rewind", "worktree_build_cache"].map(previewValue))
+        .toEqual(["on", "on", "on"]);
+      expect(enable.disabled).toBe(true);
+      await act(async () => {
+        resolvePut(Response.json({ manager: "example", collaboration_roles: true, workspace_checkpoint_rewind: true, worktree_build_cache: true }));
+      });
+      await settle();
+      expect(["collaboration_roles", "workspace_checkpoint_rewind", "worktree_build_cache"].map(previewValue))
+        .toEqual(["on", "on", "on"]);
+    } finally {
+      act(() => chooseManager(null));
+    }
+  });
+
+  it("leaves a switch an older manager omits read-only and out of the group shortcuts", async () => {
+    const values: Record<string, boolean> = { collaboration_roles: false, workspace_checkpoint_rewind: false };
+    const writes: Record<string, unknown>[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
+      if (!url.endsWith("/api/v1/assistant")) return new Response("{}", { status: 404 });
+      if (init?.method === "PUT") {
+        const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+        writes.push(body);
+        for (const key of Object.keys(values)) if (typeof body[key] === "boolean") values[key] = body[key] as boolean;
+      }
+      return Response.json({ manager: "example", ...values });
+    });
+    chooseManager("example");
+    try {
+      await render();
+      const workspace = () => host.querySelector<HTMLElement>('[data-configuration="assistant-collaboration-workspace"]')!;
+      const cache = workspace().querySelector<HTMLElement>('[data-configuration-field="worktree_build_cache"]')!;
+      expect(cache.textContent).toContain(t("settings-labs.worktree_build_cache_unsupported"));
+      expect(cache.querySelector<HTMLButtonElement>('[role="switch"]')?.disabled).toBe(true);
+      const enable = workspace().querySelector<HTMLButtonElement>("[data-collaboration-workspace-enable]")!;
+      expect(enable.textContent).toContain(t("settings-labs.collaboration_workspace_enable_all"));
+      await click(enable);
+      expect(workspace().querySelector("[data-collaboration-workspace-status]")?.textContent)
+        .toBe(t("settings-labs.collaboration_workspace_status", { count: 2, total: 2 }));
+      expect(writes).toEqual([{
+        collaboration_roles: true, expected_collaboration_roles: false,
+        workspace_checkpoint_rewind: true, expected_workspace_checkpoint_rewind: false,
+      }]);
+      await click(workspace().querySelector<HTMLButtonElement>('[data-configuration-field="collaboration_roles"] [role="switch"]')!);
+      expect(workspace().querySelector("[data-collaboration-workspace-status]")?.textContent)
+        .toBe(t("settings-labs.collaboration_workspace_status", { count: 1, total: 2 }));
+    } finally {
+      act(() => chooseManager(null));
+    }
+  });
+
+  it("offers the collaboration roles card only while roles are on, through the standard Models route", async () => {
+    let roles = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
+      if (!url.endsWith("/api/v1/assistant")) return new Response("{}", { status: 404 });
+      if (init?.method === "PUT") roles = JSON.parse(String(init.body ?? "{}")).collaboration_roles === true;
+      return Response.json({ manager: "example", collaboration_roles: roles, workspace_checkpoint_rewind: false, worktree_build_cache: false });
+    });
+    history.replaceState(null, "", "/");
+    chooseManager("example");
+    await settle();
+    Object.assign(getState(), {
+      features: [MODEL_ROLES_FEATURE],
+      labsSeen: undefined,
+      assistant: { manager: "example", machine_id: "example", conversations: [], collaboration_roles: true },
+    });
+    try {
+      await render();
+      const workspace = () => host.querySelector<HTMLElement>('[data-configuration="assistant-collaboration-workspace"]')!;
+      const link = () => workspace().querySelector<HTMLAnchorElement>("[data-collaboration-roles-link]");
+      expect(link()?.getAttribute("href"))
+        .toBe(`/settings?tab=models&manager=example&view=uses#${COLLABORATION_ROLES_SETTINGS_ANCHOR}`);
+      expect(link()?.textContent).toContain(t("settings-labs.collaboration_workspace_manage_roles"));
+      await click(workspace().querySelector<HTMLButtonElement>('[data-configuration-field="collaboration_roles"] [role="switch"]')!);
+      expect(link()).toBeNull();
+    } finally {
+      act(() => chooseManager(null));
+    }
+  });
+
+  it.each([
+    ["the hub does not offer model roles", [], true, "example", false],
+    ["the feature is offered for the selected assistant", [MODEL_ROLES_FEATURE], true, "example", true],
+    ["the store assistant has roles off", [MODEL_ROLES_FEATURE], false, "example", false],
+    ["the store assistant belongs to another manager", [MODEL_ROLES_FEATURE], true, "other", false],
+  ] as const)("gates the collaboration roles link when %s", async (_case, features, collaborationRoles, assistantManager, shown) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
+      if (url.endsWith("/api/v1/assistant")) {
+        return Response.json({ manager: "example", collaboration_roles: true, workspace_checkpoint_rewind: false, worktree_build_cache: false });
+      }
+      return new Response("{}", { status: 404 });
+    });
+    chooseManager("example");
+    await settle();
+    Object.assign(getState(), {
+      features: [...features],
+      labsSeen: undefined,
+      assistant: { manager: assistantManager, machine_id: "example", conversations: [], collaboration_roles: collaborationRoles },
+    });
+    try {
+      await render();
+      const link = host.querySelector<HTMLAnchorElement>("[data-collaboration-roles-link]");
+      if (shown) {
+        expect(link?.getAttribute("href"))
+          .toBe(`/settings?tab=models&manager=example&view=uses#${COLLABORATION_ROLES_SETTINGS_ANCHOR}`);
+      } else {
+        expect(link).toBeNull();
+      }
+    } finally {
+      act(() => chooseManager(null));
+    }
+  });
+
+  it.each([
+    ["timeline_highlights", "assistant-timeline-highlights"],
+  ])("mounts the assistant-scoped %s toggle and persists compare-and-swap updates", async (field, id) => {
+    let enabled = false;
+    const writes: unknown[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
+      if (!url.endsWith("/api/v1/assistant")) return new Response("{}", { status: 404 });
+      if (init?.method === "PUT") {
+        const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+        writes.push(body);
+        expect(new Headers(init.headers).get(MANAGER_HEADER)).toBe("example");
+        enabled = body[field] === true;
+      }
+      return Response.json({ manager: "example", todos_v2: false, integrations_v2: true, [field]: enabled });
+    });
+    chooseManager("example");
+    try {
+      await render();
+      const form = host.querySelector<HTMLElement>(`[data-configuration="${id}"]`)!;
       expect(form).not.toBeNull();
-      const row = form.querySelector<HTMLElement>('[data-configuration-field="timeline_highlights"]')!;
-      expect(row.textContent).toContain(t("settings-labs.timeline_highlights_title"));
-      expect(row.textContent).toContain(t("settings-labs.timeline_highlights_hint"));
+      const row = form.querySelector<HTMLElement>(`[data-configuration-field="${field}"]`)!;
+      expect(row.textContent).toContain(t(`settings-labs.${field}_title`));
+      expect(row.textContent).toContain(t(`settings-labs.${field}_hint`));
+      await click(detailsButton(row));
       expect([...row.querySelectorAll("dd")].map((d) => d.textContent)).toEqual([
-        t("settings-labs.timeline_highlights_scope"),
-        t("settings-labs.timeline_highlights_activation"),
-        t("settings-labs.timeline_highlights_rollback"),
+        t(`settings-labs.${field}_scope`),
+        t(`settings-labs.${field}_activation`),
+        t(`settings-labs.${field}_rollback`),
       ]);
       const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
       expect(toggle.getAttribute("aria-checked")).toBe("false");
       await click(toggle);
       expect(toggle.getAttribute("aria-checked")).toBe("true");
-      expect(row.textContent).toContain(t("settings-labs.timeline_highlights_saved"));
+      expect(row.textContent).toContain(t(`settings-labs.${field}_saved`));
       await click(toggle);
       expect(toggle.getAttribute("aria-checked")).toBe("false");
       expect(writes).toEqual([
-        { timeline_highlights: true, expected_timeline_highlights: false },
-        { timeline_highlights: false, expected_timeline_highlights: true },
+        { [field]: true, [`expected_${field}`]: false },
+        { [field]: false, [`expected_${field}`]: true },
       ]);
     } finally {
       act(() => chooseManager(null));
     }
+  });
+
+  it("keeps the strength trial off until the default assistant accepts an explicit change", async () => {
+    let enabled = false;
+    const writes: unknown[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/managers")) return Response.json({ ...EXAMPLE_ROSTER, default: "example" });
+      if (!url.endsWith("/api/v1/assistant")) return new Response("{}", { status: 404 });
+      const manager = new Headers(init?.headers).get(MANAGER_HEADER);
+      if (manager !== "example") return Response.json({ manager });
+      if (init?.method === "PUT") {
+        const body = JSON.parse(String(init.body));
+        writes.push(body);
+        enabled = body.health_strength_atlas;
+      }
+      return Response.json({ manager, health_strength_atlas: enabled });
+    });
+    setRosterDefault("example");
+    chooseManager("assistant");
+    await render();
+    const row = host.querySelector<HTMLElement>('[data-configuration-field="health_strength_atlas"]')!;
+    await click(detailsButton(row));
+    expect([...row.querySelectorAll("dd")].map((detail) => detail.textContent)).toEqual([
+      t("settings-labs.health_strength_atlas_scope"),
+      t("settings-labs.health_strength_atlas_activation"),
+      t("settings-labs.health_strength_atlas_rollback"),
+    ]);
+    const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await click(toggle);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await click(toggle);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(writes).toEqual([
+      { health_strength_atlas: true, expected_health_strength_atlas: false },
+      { health_strength_atlas: false, expected_health_strength_atlas: true },
+    ]);
+  });
+
+  it("previews focused directions and keeps the switch local on an older manager", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input).endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
+      return Response.json({ manager: "example" });
+    });
+    chooseManager("example");
+    await render();
+    const row = host.querySelector<HTMLElement>('[data-configuration-field="focused_directions"]')!;
+    const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    const current = () => row.querySelector('[data-settings-preview] [aria-current="true"]')?.textContent;
+    await click(detailsButton(row));
+    expect(row.textContent).toContain(t("settings-labs.scope_browser"));
+    expect(current()).toContain(t("settings-labs.graph_preview_before"));
+    await click(toggle);
+    expect(current()).toContain(t("settings-labs.graph_preview_after"));
+    expect(localStorage.getItem("persona.labs.focused_directions")).toBe("1");
+    await click(toggle);
+    expect(localStorage.getItem("persona.labs.focused_directions")).toBeNull();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
   });
 
   it("shows the Agents Highlights tab off by default and toggles it with expected_agents_highlights", async () => {
@@ -315,6 +825,7 @@ describe("Settings › Labs", () => {
     const writes: unknown[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
       if (!url.endsWith("/api/v1/assistant")) return new Response("{}", { status: 404 });
       if (init?.method === "PUT") {
         const body = JSON.parse(String(init.body)) as { agents_highlights: boolean };
@@ -345,178 +856,385 @@ describe("Settings › Labs", () => {
     }
   });
 
-  it("hides todos_v2 attention preferences when todos_v2 is false and expands them on toggle", async () => {
+  it("syncs sidebar_derived_nav with the selected assistant when supported and reacts to assistant_settings", async () => {
+    let enabled = false;
+    const writes: unknown[] = [];
+    localStorage.setItem("persona.labs.sidebar_derived_nav", "1");
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.endsWith("/api/v1/assistant")) {
-        if (init?.method === "PUT") {
-          const body = JSON.parse(String(init.body ?? "{}")) as { todos_v2?: boolean };
-          return new Response(JSON.stringify({ manager: "example", todos_v2: body.todos_v2 === true }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-        return new Response(JSON.stringify({ manager: "example", todos_v2: false }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+      if (url.endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
+      if (!url.endsWith("/api/v1/assistant")) return new Response("{}", { status: 404 });
+      if (init?.method === "PUT") {
+        const body = JSON.parse(String(init.body)) as { sidebar_derived_nav: boolean };
+        writes.push(body);
+        expect(new Headers(init.headers).get(MANAGER_HEADER)).toBe("example");
+        enabled = body.sidebar_derived_nav;
       }
+      return Response.json({ manager: "example", sidebar_derived_nav: enabled });
+    });
+    chooseManager("example");
+    try {
+      await render();
+      const row = host.querySelector<HTMLElement>('[data-configuration-field="derived_nav"]')!;
+      expect(row.textContent).toContain(t("settings-labs.sidebar_derived_nav_title"));
+      const preview = () => row.querySelector<HTMLElement>('[data-settings-preview="sidebar-derived-nav"]')!;
+      expect(preview().getAttribute("data-preview-value")).toBe("off");
+      expect(preview().querySelector('[data-preview-side="current"]')?.getAttribute("data-preview-option")).toBe("before");
+      expect(preview().textContent).toContain(t("sidebar.camp_chats"));
+      expect(preview().textContent).toContain(t("sidebar.camp_dispatched"));
+      expect(preview().textContent).toContain(t("sidebar.camp_local"));
+      await click(detailsButton(row));
+      expect([...row.querySelectorAll("dd")].map((d) => d.textContent)).toEqual([
+        t("settings-labs.sidebar_derived_nav_scope"),
+        t("settings-labs.sidebar_derived_nav_activation"),
+        t("settings-labs.sidebar_derived_nav_rollback"),
+      ]);
+      const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      await click(toggle);
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      expect(preview().getAttribute("data-preview-value")).toBe("on");
+      expect(preview().querySelector('[data-preview-side="current"]')?.getAttribute("data-preview-option")).toBe("after");
+      expect(row.textContent).toContain(t("settings-labs.sidebar_derived_nav_saved"));
+      expect(localStorage.getItem("persona.labs.sidebar_derived_nav")).toBeNull();
+      await click(toggle);
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      expect(preview().getAttribute("data-preview-value")).toBe("off");
+      expect(writes).toEqual([
+        { sidebar_derived_nav: true, expected_sidebar_derived_nav: false },
+        { sidebar_derived_nav: false, expected_sidebar_derived_nav: true },
+      ]);
+    } finally {
+      act(() => chooseManager(null));
+      localStorage.removeItem("persona.labs.sidebar_derived_nav");
+    }
+  });
+
+  it("shows the sidebar_derived_nav preview at the pending choice before the save completes", async () => {
+    let resolvePut!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { resolvePut = resolve; });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
+      if (!url.endsWith("/api/v1/assistant")) return new Response("{}", { status: 404 });
+      if (init?.method === "PUT") return pending;
+      return Response.json({ manager: "example", sidebar_derived_nav: false });
+    });
+    chooseManager("example");
+    try {
+      await render();
+      const row = host.querySelector<HTMLElement>('[data-configuration-field="derived_nav"]')!;
+      const preview = () => row.querySelector<HTMLElement>('[data-settings-preview="sidebar-derived-nav"]')!;
+      expect(preview().getAttribute("data-preview-value")).toBe("off");
+      const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
+      act(() => toggle.click());
+      expect(preview().getAttribute("data-preview-value")).toBe("on");
+      expect(preview().querySelector('[data-preview-side="current"]')?.getAttribute("data-preview-option")).toBe("after");
+      await act(async () => {
+        resolvePut(Response.json({ manager: "example", sidebar_derived_nav: true }));
+      });
+      await settle();
+      expect(preview().getAttribute("data-preview-value")).toBe("on");
+    } finally {
+      act(() => chooseManager(null));
+      localStorage.removeItem("persona.labs.sidebar_derived_nav");
+    }
+  });
+
+  it("falls back to browser localStorage for sidebar_derived_nav when an older manager omits it", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
+      if (url.endsWith("/api/v1/assistant")) return Response.json({ manager: "example" });
       return new Response("{}", { status: 404 });
     });
     chooseManager("example");
     try {
       await render();
-      const todosForm = host.querySelector<HTMLElement>('[data-configuration="assistant-todos-v2"]')!;
-      expect(todosForm.querySelector("[data-todos-v2-attention-prefs]")).toBeNull();
-
-      const toggle = todosForm.querySelector<HTMLButtonElement>('[data-configuration-field="todos_v2"] [role="switch"]')!;
+      const row = host.querySelector<HTMLElement>('[data-configuration-field="derived_nav"]')!;
+      await click(detailsButton(row));
+      expect([...row.querySelectorAll("dd")].map((d) => d.textContent)).toEqual([
+        t("settings-labs.scope_browser"),
+        t("settings-labs.sidebar_derived_nav_activation"),
+        t("settings-labs.sidebar_derived_nav_rollback"),
+      ]);
+      const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
       await click(toggle);
-      const panel = todosForm.querySelector<HTMLElement>("[data-todos-v2-attention-prefs]");
-      expect(panel).not.toBeNull();
-      expect(panel!.textContent).toContain(t("settings-labs.todos_v2_prefs_title"));
-      // Older hub omitting the 4 fields falls back to defaults: all_autonomous, 24h, 48h, true
-      const autoSeenChecked = panel!.querySelector('[data-todos-v2-pref="todos_v2_auto_seen"] [aria-checked="true"]');
-      expect(autoSeenChecked?.textContent).toBe(t("settings-labs.todos_v2_auto_seen_all_autonomous"));
-      const pendingChecked = panel!.querySelector('[data-todos-v2-pref="todos_v2_pending_review_sla_hours"] [aria-checked="true"]');
-      expect(pendingChecked?.textContent).toBe(t("settings-labs.todos_v2_hours", { hours: 24 }));
-      const canWaitChecked = panel!.querySelector('[data-todos-v2-pref="todos_v2_can_wait_sla_hours"] [aria-checked="true"]');
-      expect(canWaitChecked?.textContent).toBe(t("settings-labs.todos_v2_hours", { hours: 48 }));
-      const foldSwitch = panel!.querySelector<HTMLButtonElement>('[data-todos-v2-pref="todos_v2_fold_children"] [role="switch"]')!;
-      expect(foldSwitch.getAttribute("aria-checked")).toBe("true");
-
-      // Turning todos_v2 back off hides the sub-panel immediately
-      await click(toggle);
-      expect(todosForm.querySelector("[data-todos-v2-attention-prefs]")).toBeNull();
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      expect(localStorage.getItem("persona.labs.sidebar_derived_nav")).toBe("1");
     } finally {
       act(() => chooseManager(null));
+      localStorage.removeItem("persona.labs.sidebar_derived_nav");
     }
   });
 
-  it("displays server attention preferences, saves all 4 individually without expected_todos_v2, and refreshes to-dos", async () => {
-    const serverState: Record<string, unknown> = {
-      manager: "example",
-      todos_v2: true,
-      todos_v2_auto_seen: "subtasks",
-      todos_v2_pending_review_sla_hours: 12,
-      todos_v2_can_wait_sla_hours: 72,
-      todos_v2_fold_children: false,
+  it.each(["revision_conflict", "recommendation_conflict", "anchor_unavailable", "conflict", "outcome_unknown"] as const)(
+    "requires Reload after a timeline placement %s and failed refresh",
+    async (reason) => {
+      const owner = { kind: "hub_public" as const, hub_scope: "test-hub", manager_id: uIPlacementManagerID("assistant") };
+      const region_id = uIPlacementRegionID(CONVERSATION_CHROME_REGION);
+      const id = uIPlacementID(CONVERSATION_LEADER_TIMELINE);
+      const baseline = [{
+        scope: uIPlacementScope("global"), region_id,
+        entries: [{ id, visibility: "hidden" as const, binding: { hosts: ["web"] } }],
+      }];
+      const snapshot: placementsClient.PublicPlacements = {
+        layout: { owner, revision: uIPlacementRevision("rev-1"), overrides: [], baseline },
+        recommendation: { digest: "digest-leader", baseline },
+      };
+      const current = vi.spyOn(placementsClient, "publicPlacementsSnapshot").mockReturnValue(snapshot);
+      vi.spyOn(placementsClient, "publicPlacementsReadOnly").mockReturnValue(undefined);
+      const patch = vi.spyOn(placementsClient, "patchPublicUIPlacements").mockResolvedValueOnce({
+        status: "conflict", reason, refreshError: new Error("Offline"),
+      });
+      setRosterDefault("assistant");
+      vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ manager: "assistant" }));
+      await render();
+
+      const lab = host.querySelector<HTMLElement>('[data-settings-group="leader-timeline-lab"]')!;
+      const toggle = () => lab.querySelector<HTMLButtonElement>('[role="switch"]')!;
+      expect(toggle().disabled).toBe(false);
+      await click(toggle());
+      expect(toggle().getAttribute("aria-checked")).toBe("false");
+      expect(toggle().disabled).toBe(true);
+      const error = reason === "outcome_unknown" ? "error_configuration_unavailable" : "error_configuration_conflict";
+      expect(lab.querySelector('[role="alert"]')?.textContent).toBe(t(`settings-configuration.${error}`));
+
+      current.mockReturnValue({
+        ...snapshot,
+        layout: {
+          ...snapshot.layout, revision: uIPlacementRevision("rev-2"),
+          overrides: [{ scope: uIPlacementScope("web:regular"), region_id, entries: [{ id, visibility: "pinned" }] }],
+        },
+      });
+      await click([...lab.querySelectorAll("button")].find((b) => b.textContent === t("settings-configuration.reload"))!);
+      expect(lab.querySelector('[role="alert"]')).toBeNull();
+      expect(toggle().disabled).toBe(false);
+      expect(toggle().getAttribute("aria-checked")).toBe("true");
+      expect(patch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("reads and patches core/conversation.leader-timeline directly in Labs without a second switch (#33369)", async () => {
+    const owner = { kind: "hub_public" as const, hub_scope: "test-hub", manager_id: uIPlacementManagerID("assistant") };
+    const region_id = uIPlacementRegionID(CONVERSATION_CHROME_REGION);
+    const leaderId = uIPlacementID(CONVERSATION_LEADER_TIMELINE);
+    const navRailId = uIPlacementID(CONVERSATION_NAV_RAIL);
+
+    // 1. Pre-upgrade accepted layout: leader-timeline is adoptable via recommendation, default OFF.
+    let snapshot: placementsClient.PublicPlacements | undefined = {
+      layout: {
+        owner,
+        revision: uIPlacementRevision("rev-1"),
+        baseline: [{ scope: uIPlacementScope("global"), region_id, entries: [{ id: navRailId, visibility: "pinned", binding: { hosts: ["web"] } }] }],
+        overrides: [],
+      },
+      recommendation: {
+        digest: "digest-leader",
+        baseline: [{
+          scope: uIPlacementScope("global"),
+          region_id,
+          entries: [
+            { id: navRailId, visibility: "pinned", binding: { hosts: ["web"] } },
+            { id: leaderId, visibility: "hidden", binding: { hosts: ["web"] } },
+          ],
+        }],
+      },
     };
-    const putPayloads: Record<string, unknown>[] = [];
-    let todosRefreshes = 0;
-
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.endsWith("/api/v1/assistant")) {
-        if (init?.method === "PUT") {
-          const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
-          putPayloads.push(body);
-          Object.assign(serverState, body);
-          return new Response(JSON.stringify(serverState), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-        return new Response(JSON.stringify(serverState), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (url.split("?")[0].endsWith("/api/v1/todos")) {
-        todosRefreshes++;
-        return new Response(JSON.stringify({ todos: [] }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return new Response("{}", { status: 404 });
+    const listeners = new Set<() => void>();
+    const notify = () => listeners.forEach((fn) => fn());
+    vi.spyOn(placementsClient, "publicPlacementsSnapshot").mockImplementation(() => snapshot);
+    vi.spyOn(placementsClient, "publicPlacementsReadOnly").mockReturnValue(undefined);
+    vi.spyOn(placementsClient, "subscribePublicUIPlacements").mockImplementation((fn) => {
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
+    });
+    const patchSpy = vi.spyOn(placementsClient, "patchPublicUIPlacements").mockImplementation(async ({ operations }) => {
+      const visOp = operations.find((op) => op.op === "set_visibility");
+      const nextVis = visOp && visOp.op === "set_visibility" ? visOp.visibility : "hidden";
+      const nextRev = uIPlacementRevision(nextVis === "pinned" ? "rev-2" : "rev-3");
+      snapshot = {
+        ...snapshot!,
+        layout: {
+          ...snapshot!.layout,
+          revision: nextRev,
+          baseline: [{
+            scope: uIPlacementScope("global"),
+            region_id,
+            entries: [
+              { id: navRailId, visibility: "pinned", binding: { hosts: ["web"] } },
+              { id: leaderId, visibility: "hidden", binding: { hosts: ["web"] } },
+            ],
+          }],
+          overrides: [{ scope: uIPlacementScope("web:regular"), region_id, entries: [{ id: leaderId, visibility: nextVis }] }],
+        },
+      };
+      notify();
+      return { status: "saved", revision: nextRev };
     });
 
-    chooseManager("example");
-    try {
-      await render();
-      const panel = host.querySelector<HTMLElement>("[data-todos-v2-attention-prefs]")!;
-      expect(panel).not.toBeNull();
+    setRosterDefault("assistant");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ manager: "assistant" }));
+    await render();
 
-      // Verify initial server values
-      expect(panel.querySelector('[data-todos-v2-pref="todos_v2_auto_seen"] [aria-checked="true"]')?.textContent)
-        .toBe(t("settings-labs.todos_v2_auto_seen_subtasks"));
-      expect(panel.querySelector('[data-todos-v2-pref="todos_v2_pending_review_sla_hours"] [aria-checked="true"]')?.textContent)
-        .toBe(t("settings-labs.todos_v2_hours", { hours: 12 }));
-      expect(panel.querySelector('[data-todos-v2-pref="todos_v2_can_wait_sla_hours"] [aria-checked="true"]')?.textContent)
-        .toBe(t("settings-labs.todos_v2_hours", { hours: 72 }));
-      const foldSwitch = panel.querySelector<HTMLButtonElement>('[data-todos-v2-pref="todos_v2_fold_children"] [role="switch"]')!;
-      expect(foldSwitch.getAttribute("aria-checked")).toBe("false");
+    const lab = host.querySelector<HTMLElement>('[data-settings-group="leader-timeline-lab"]')!;
+    expect(lab).not.toBeNull();
+    const toggle = () => lab.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(toggle().disabled).toBe(false);
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
 
-      // 1. Change auto_seen -> "off"
-      const offAutoSeen = [...panel.querySelectorAll<HTMLButtonElement>('[data-todos-v2-pref="todos_v2_auto_seen"] [role="radio"]')]
-        .find((b) => b.textContent === t("settings-labs.todos_v2_auto_seen_off"))!;
-      await click(offAutoSeen);
-      expect(putPayloads.at(-1)).toEqual({ todos_v2_auto_seen: "off" });
-      expect(panel.textContent).toContain(t("settings-configuration.saved"));
+    // 2. Enabling in Labs sends atomic [adopt_recommendation, set_visibility: pinned] to the shared placement.
+    await click(toggle());
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+    expect(patchSpy.mock.calls[0][0].operations).toEqual([
+      {
+        op: "adopt_recommendation",
+        revision: uIPlacementRevision("rev-1"),
+        recommendation_digest: "digest-leader",
+        confirmed: [{ target: { region_id, id: leaderId }, leaf: "binding" }],
+      },
+      { op: "set_visibility", target: { region_id, id: leaderId }, visibility: "pinned" },
+    ]);
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    // No separate localStorage lab switch is written.
+    expect(localStorage.length).toBe(0);
 
-      // 2. Change pending_review_sla_hours -> 0
-      const offPending = [...panel.querySelectorAll<HTMLButtonElement>('[data-todos-v2-pref="todos_v2_pending_review_sla_hours"] [role="radio"]')]
-        .find((b) => b.textContent === t("settings-labs.todos_v2_pending_review_sla_off"))!;
-      await click(offPending);
-      expect(putPayloads.at(-1)).toEqual({ todos_v2_pending_review_sla_hours: 0 });
+    // 3. Disabling in Labs sends [set_visibility: hidden] directly (entry is already live).
+    await click(toggle());
+    expect(patchSpy).toHaveBeenCalledTimes(2);
+    expect(patchSpy.mock.calls[1][0].operations).toEqual([
+      { op: "set_visibility", target: { region_id, id: leaderId }, visibility: "hidden" },
+    ]);
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
 
-      // 3. Change can_wait_sla_hours -> 24
-      const canWait24 = [...panel.querySelectorAll<HTMLButtonElement>('[data-todos-v2-pref="todos_v2_can_wait_sla_hours"] [role="radio"]')]
-        .find((b) => b.textContent === t("settings-labs.todos_v2_hours", { hours: 24 }))!;
-      await click(canWait24);
-      expect(putPayloads.at(-1)).toEqual({ todos_v2_can_wait_sla_hours: 24 });
-
-      // 4. Toggle fold_children -> true
-      await click(foldSwitch);
-      expect(putPayloads.at(-1)).toEqual({ todos_v2_fold_children: true });
-      expect(foldSwitch.getAttribute("aria-checked")).toBe("true");
-
-      expect(putPayloads).toHaveLength(4);
-      expect(todosRefreshes).toBeGreaterThanOrEqual(4);
-    } finally {
-      act(() => chooseManager(null));
-    }
+    // 4. Older Hub without leader-timeline in recommendation disables the Labs switch cleanly.
+    snapshot = {
+      layout: { owner, revision: uIPlacementRevision("rev-old"), baseline: [], overrides: [] },
+      recommendation: { digest: "digest-old", baseline: [] },
+    };
+    await act(async () => { notify(); });
+    await settle();
+    expect(toggle().disabled).toBe(true);
+    expect(lab.textContent).toContain(t("settings-labs.leader_timeline_unsupported"));
   });
 
-  it("shows an error alert and preserves the previous preference value when saving fails", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.endsWith("/api/v1/assistant")) {
-        if (init?.method === "PUT") {
-          return new Response(JSON.stringify({ error: "hub unavailable" }), {
-            status: 500,
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-        return new Response(JSON.stringify({
-          manager: "example",
-          todos_v2: true,
-          todos_v2_auto_seen: "all_autonomous",
-          todos_v2_pending_review_sla_hours: 24,
-          todos_v2_can_wait_sla_hours: 48,
-          todos_v2_fold_children: true,
-        }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return new Response("{}", { status: 404 });
+  it("shows the Feishu bot's auto-join rules only through their own hidden placement", async () => {
+    const owner = { kind: "hub_public" as const, hub_scope: "test-hub", manager_id: uIPlacementManagerID("assistant") };
+    const region_id = uIPlacementRegionID(MEETING_AUTO_JOIN_REGION);
+    const id = uIPlacementID(MEETING_AUTO_JOIN);
+    const baseline = [{ scope: uIPlacementScope("global"), region_id, entries: [{ id, visibility: "hidden" as const, binding: { hosts: ["web"] } }] }];
+    let snapshot: placementsClient.PublicPlacements = {
+      layout: { owner, revision: uIPlacementRevision("rev-1"), baseline: [], overrides: [] },
+      recommendation: { digest: "digest-rules", baseline },
+    };
+    const listeners = new Set<() => void>();
+    vi.spyOn(placementsClient, "publicPlacementsSnapshot").mockImplementation(() => snapshot);
+    vi.spyOn(placementsClient, "publicPlacementsReadOnly").mockReturnValue(undefined);
+    vi.spyOn(placementsClient, "subscribePublicUIPlacements").mockImplementation((fn) => {
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
     });
+    const patch = vi.spyOn(placementsClient, "patchPublicUIPlacements").mockImplementation(async ({ operations }) => {
+      const op = operations.find((o) => o.op === "set_visibility");
+      const visibility = op && op.op === "set_visibility" ? op.visibility : "hidden";
+      const revision = uIPlacementRevision(visibility === "pinned" ? "rev-2" : "rev-3");
+      snapshot = {
+        ...snapshot,
+        layout: { ...snapshot.layout, revision, baseline, overrides: [{ scope: uIPlacementScope("web:regular"), region_id, entries: [{ id, visibility }] }] },
+      };
+      listeners.forEach((fn) => fn());
+      return { status: "saved", revision };
+    });
+    setRosterDefault("assistant");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ manager: "assistant" }));
+    await render();
 
-    chooseManager("example");
-    try {
-      await render();
-      const panel = host.querySelector<HTMLElement>("[data-todos-v2-attention-prefs]")!;
-      const offBtn = [...panel.querySelectorAll<HTMLButtonElement>('[data-todos-v2-pref="todos_v2_auto_seen"] [role="radio"]')]
-        .find((b) => b.textContent === t("settings-labs.todos_v2_auto_seen_off"))!;
-      await click(offBtn);
+    const lab = host.querySelector<HTMLElement>('[data-settings-group="meeting-auto-join-lab"]')!;
+    const toggle = () => lab.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    // off on a fresh install and after an upgrade: the rules' settings start hidden
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    await click(toggle());
+    expect(patch.mock.calls[0][0].operations).toEqual([
+      {
+        op: "adopt_recommendation",
+        revision: uIPlacementRevision("rev-1"),
+        recommendation_digest: "digest-rules",
+        confirmed: [{ target: { region_id, id }, leaf: "binding" }],
+      },
+      { op: "set_visibility", target: { region_id, id }, visibility: "pinned" },
+    ]);
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    expect(localStorage.length).toBe(0);
+    await click(toggle());
+    expect(patch.mock.calls[1][0].operations).toEqual([{ op: "set_visibility", target: { region_id, id }, visibility: "hidden" }]);
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
 
-      expect(panel.querySelector('[role="alert"]')?.textContent).toContain("hub unavailable");
-      expect(panel.querySelector('[data-todos-v2-pref="todos_v2_auto_seen"] [aria-checked="true"]')?.textContent)
-        .toBe(t("settings-labs.todos_v2_auto_seen_all_autonomous"));
-    } finally {
-      act(() => chooseManager(null));
-    }
+    // a Persona server whose catalog has no such entry: the switch is off and says why
+    snapshot = { layout: { owner, revision: uIPlacementRevision("rev-old"), baseline: [], overrides: [] }, recommendation: { digest: "old", baseline: [] } };
+    await act(async () => { listeners.forEach((fn) => fn()); });
+    await settle();
+    expect(toggle().disabled).toBe(true);
+    expect(lab.textContent).toContain(t("settings-labs.meeting_auto_join_unsupported"));
+  });
+
+  it("turns the Meetings page's Online meetings card on and off through its own hidden placement", async () => {
+    const owner = { kind: "hub_public" as const, hub_scope: "test-hub", manager_id: uIPlacementManagerID("assistant") };
+    const region_id = uIPlacementRegionID(ONLINE_MEETINGS_REGION);
+    const id = uIPlacementID(ONLINE_MEETINGS);
+    const baseline = [{ scope: uIPlacementScope("global"), region_id, entries: [{ id, visibility: "hidden" as const, binding: { hosts: ["web"] } }] }];
+    let snapshot: placementsClient.PublicPlacements = {
+      layout: { owner, revision: uIPlacementRevision("rev-1"), baseline: [], overrides: [] },
+      recommendation: { digest: "digest-meetings", baseline },
+    };
+    const listeners = new Set<() => void>();
+    vi.spyOn(placementsClient, "publicPlacementsSnapshot").mockImplementation(() => snapshot);
+    vi.spyOn(placementsClient, "publicPlacementsReadOnly").mockReturnValue(undefined);
+    vi.spyOn(placementsClient, "subscribePublicUIPlacements").mockImplementation((fn) => {
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
+    });
+    const patch = vi.spyOn(placementsClient, "patchPublicUIPlacements").mockImplementation(async ({ operations }) => {
+      const op = operations.find((o) => o.op === "set_visibility");
+      const visibility = op && op.op === "set_visibility" ? op.visibility : "hidden";
+      const revision = uIPlacementRevision(visibility === "pinned" ? "rev-2" : "rev-3");
+      snapshot = {
+        ...snapshot,
+        layout: { ...snapshot.layout, revision, baseline, overrides: [{ scope: uIPlacementScope("web:regular"), region_id, entries: [{ id, visibility }] }] },
+      };
+      listeners.forEach((fn) => fn());
+      return { status: "saved", revision };
+    });
+    setRosterDefault("assistant");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ manager: "assistant" }));
+    await render();
+
+    const lab = host.querySelector<HTMLElement>('[data-settings-group="online-meetings-lab"]')!;
+    const toggle = () => lab.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    // off on a fresh install and after an upgrade: the card starts hidden
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    await click(toggle());
+    expect(patch.mock.calls[0][0].operations).toEqual([
+      {
+        op: "adopt_recommendation",
+        revision: uIPlacementRevision("rev-1"),
+        recommendation_digest: "digest-meetings",
+        confirmed: [{ target: { region_id, id }, leaf: "binding" }],
+      },
+      { op: "set_visibility", target: { region_id, id }, visibility: "pinned" },
+    ]);
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    expect(localStorage.length).toBe(0);
+    await click(toggle());
+    expect(patch.mock.calls[1][0].operations).toEqual([{ op: "set_visibility", target: { region_id, id }, visibility: "hidden" }]);
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+
+    // a Persona server whose catalog has no such card: the switch is off and says why
+    snapshot = { layout: { owner, revision: uIPlacementRevision("rev-old"), baseline: [], overrides: [] }, recommendation: { digest: "old", baseline: [] } };
+    await act(async () => { listeners.forEach((fn) => fn()); });
+    await settle();
+    expect(toggle().disabled).toBe(true);
+    expect(lab.textContent).toContain(t("settings-labs.online_meetings_unsupported"));
   });
 });
 

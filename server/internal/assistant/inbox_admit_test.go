@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -16,25 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/connector"
 )
-
-// extensionLark is the plugin that took Feishu over (connector lark), on made-up things.
-type extensionLark struct {
-	things []connector.InboxThing
-	got    []connector.InboxReply
-}
-
-func (*extensionLark) ID() string   { return "lark" }
-func (*extensionLark) Name() string { return "飞书" }
-func (*extensionLark) Manifest() connector.Manifest {
-	return connector.Manifest{Capabilities: []connector.Capability{connector.CapInbox}, Kinds: []string{KindDM, KindDoc}}
-}
-func (c *extensionLark) Collect(context.Context) ([]connector.InboxThing, error) {
-	return c.things, nil
-}
-func (c *extensionLark) Reply(_ context.Context, r connector.InboxReply) error {
-	c.got = append(c.got, r)
-	return nil
-}
 
 // triageModelStub is a triage model whose answer the test switches: ok (reply), fail (HTTP 500), quota (429, quota
 // used up, back after a second), busy (503, no channel for the model), gone (404), slow (answers after delay). It
@@ -106,23 +89,11 @@ func (m *triageModelStub) asked() []capturedCall {
 	return append([]capturedCall(nil), m.calls...)
 }
 
-// admitHub is an assistant with an inbox, a store that records writes, a triage model and the given connectors (a
-// plugin's each).
-func admitHub(t *testing.T, model *ai.Client, cs ...connector.Connector) (*inboxHub, *inboxMemStore) {
-	t.Helper()
-	h := newInboxHub(t)
-	h.in.model = model
-	for _, c := range cs {
-		h.addConnector(c, true)
-	}
-	return h, h.st
-}
-
 // collectAndAdmit is one round, and the triage of its new plugin items (in the background) done.
 func collectAndAdmit(h *inboxHub) {
 	h.collectInbox(context.Background(), roundPoll)
-	h.inbox.admitting.Lock()
-	h.inbox.admitting.Unlock() //nolint:staticcheck // waiting for the admission
+	h.Service.inbox.admitting.Lock()
+	h.Service.inbox.admitting.Unlock() //nolint:staticcheck // waiting for the admission
 }
 
 // genericThing is a connector's thing its rules leave to the model (no tier: no fallback).
@@ -132,9 +103,9 @@ func genericThing(thread, last, text string) connector.InboxThing {
 }
 
 func itemOf(h *inboxHub, source, thread string) *InboxItem {
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
-	for _, it := range h.inbox.items {
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
+	for _, it := range h.Service.inbox.items {
 		if it.Source == source && it.Connector != nil && it.Connector.Thread == thread {
 			return it
 		}
@@ -188,7 +159,7 @@ func TestInboxHoldsNewItemsWithoutFallback(t *testing.T) {
 
 	// The model is back: the next round sorts it and it comes in, stored once; nothing waits.
 	model.mode.Store("ok")
-	time.Sleep(1100 * time.Millisecond) // Retry-After: 1
+	pauseOver(t, client) // Retry-After: 1
 	before := len(model.asked())
 	collectAndAdmit(h)
 	it := itemOf(h, "example", th.Thread)
@@ -212,9 +183,10 @@ func sevenThings() []connector.InboxThing {
 	return things
 }
 
-// pauseOver waits until the pause on client's connection has run out (it stays held until a request finds out).
+// pauseOver waits out the pause on client's connection (held until a request finds out); a quota pause it ends at once.
 func pauseOver(t *testing.T, client *ai.Client) {
 	t.Helper()
+	ai.EndQuotaPauseForTest(t, client.Config(), time.Second) // a quota pause (Retry-After: 1) is run out, not waited out
 	waitFor(t, "the end of the pause", func() bool {
 		p := ai.Held(client.Config())
 		return p != nil && !time.Now().Before(p.Until)
@@ -222,10 +194,10 @@ func pauseOver(t *testing.T, client *ai.Client) {
 }
 
 // A short outage of the triage model's upstream (#6698): it answers 503, the connection is held, and once the pause
-// is over it answers 404 for a while, then works again. The round after it is healthy sorts every item that
+// is over it answers 500 for a while, then works again. The round after it is healthy sorts every item that
 // waited: nothing is left reported as "the model is at its concurrency limit" with nothing in flight. Before, only
 // the one request finding out went and the others were put off at once, so that round let one item in and left the
-// rest held as busy until a later round; and the 404s were reported as busy too.
+// rest held as busy until a later round; and the 500s were reported as busy too. A missing-model 404 is a terminal cooldown (#32050).
 func TestInboxTriageRecoversInTheRoundAfterAnOutage(t *testing.T) {
 	ai.SetBusyPauseForTest(t, 50*time.Millisecond)
 	model, client := newTriageModel(t, "busy", `{"tier":"fyi","summary":"示例","reason":"示例"}`)
@@ -240,17 +212,17 @@ func TestInboxTriageRecoversInTheRoundAfterAnOutage(t *testing.T) {
 		t.Fatal("the connection is not held after the 503s")
 	}
 
-	// The pause is over and the upstream answers 404: every item is asked about (one finds out after the other), and
+	// The pause is over and the upstream answers 500: every item is asked about (one finds out after the other), and
 	// the status says the model failed, not that it is busy.
 	pauseOver(t, client)
-	model.mode.Store("gone")
+	model.mode.Store("fail")
 	before := len(model.asked())
 	collectAndAdmit(h)
 	if _, status := inboxTriageOf(t, h); status.State != triageFailed || status.Waiting != len(things) {
-		t.Fatalf("while the upstream answers 404: triage %+v", status)
+		t.Fatalf("while the upstream answers 500: triage %+v", status)
 	}
 	if n := len(model.asked()) - before; n != len(things) {
-		t.Fatalf("%d of %d items asked about while the upstream answers 404", n, len(things))
+		t.Fatalf("%d of %d items asked about while the upstream answers 500", n, len(things))
 	}
 
 	// Healthy again: one round, and all seven are in.
@@ -394,7 +366,7 @@ func TestInboxFallbackIsRetried(t *testing.T) {
 	h, st := admitHub(t, client, lark, gen)
 
 	collectAndAdmit(h)
-	dm := h.inbox.items["lark:10:5"]
+	dm := h.Service.inbox.items["lark:10:5"]
 	if dm == nil || dm.Tier != TierAction || dm.Reason != "按规则" || dm.TriagedAt == dm.Last || dm.RuleOf != dm.Last || !st.saved(dm.ID) {
 		t.Fatalf("the DM with a fallback: %+v", dm)
 	}
@@ -420,14 +392,41 @@ func TestInboxFallbackIsRetried(t *testing.T) {
 	if len(calls) != 1 || !strings.Contains(calls[0].User, "在吗") {
 		t.Fatalf("triage calls in the round after: %+v", calls)
 	}
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	tier, reason, summary, triaged, ruleOf := dm.Tier, dm.Reason, dm.Summary, dm.TriagedAt == dm.Last, dm.RuleOf
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if tier != TierNoise || reason != "示例" || summary != "示例" || !triaged || ruleOf != "" {
 		t.Fatalf("the DM after the model is back: tier %q reason %q summary %q triaged %v rule_of %q", tier, reason, summary, triaged, ruleOf)
 	}
 	if it := itemOf(h, "example", th.Thread); it == nil || it.Tier != TierNoise {
 		t.Fatalf("the waiting item: %+v", it)
+	}
+}
+
+// A connector thing whose rules only give a fallback (Extra.RuleTier, not Tier) is sorted by the model first, like
+// iMessage's direct chats (persona.go thing(), #8298): the fallback stands in only once the model fails, not before.
+func TestInboxRuleTierExtraIsNotForcedWhileTheModelAnswers(t *testing.T) {
+	model, client := newTriageModel(t, "ok", `{"tier":"fyi","summary":"示例","reason":"示例"}`)
+	th := connector.InboxThing{Thread: "example-org/example-repo#9", Kind: KindDM, Title: "示例", Sender: "bob", Preview: "在吗",
+		Context: "在吗", At: time.Now().Add(-time.Minute), Last: "a", Extra: &connector.ThingExtra{RuleTier: string(TierAction)}}
+	gen := &inboxConnector{things: []connector.InboxThing{th}}
+	h, _ := admitHub(t, client, gen)
+
+	collectAndAdmit(h)
+	waitTriage(h)
+	it := itemOf(h, "example", th.Thread)
+	if it == nil || it.Tier != TierFYI || it.Connector.RuleTier != string(TierAction) {
+		t.Fatalf("the model's own tier should stand (the fallback is only kept for later use): %+v", it)
+	}
+
+	// The model fails: the fallback tier (Extra.RuleTier, carried as Connector.RuleTier) stands in until it answers.
+	model.mode.Store("fail")
+	th.Last = "b"
+	gen.things = []connector.InboxThing{th}
+	collectAndAdmit(h)
+	waitTriage(h)
+	if it = itemOf(h, "example", th.Thread); it == nil || it.Tier != TierAction || it.Reason != "按规则" {
+		t.Fatalf("the fallback should give action once the model fails: %+v", it)
 	}
 }
 
@@ -439,12 +438,12 @@ func TestInboxConnectorItemIsNotSilentlyNoise(t *testing.T) {
 	h.asExtension("example", true)
 	it := &InboxItem{ID: "example:1", Source: "example", Kind: "review_requested", Tier: TierAction, Reason: "示例", Last: "b", TriagedAt: "a",
 		Context: "示例：新评论", UpdatedAt: time.Now(), Connector: &InboxConnector{Thread: "example-org/example-repo#5"}}
-	h.inbox.items[it.ID] = it
-	if h.triageOne(context.Background(), it) || it.Tier != TierAction || it.TriagedAt != "a" {
+	h.Service.inbox.items[it.ID] = it
+	if h.Service.triageOne(context.Background(), it) || it.Tier != TierAction || it.TriagedAt != "a" {
 		t.Fatalf("after a failure: %+v", it)
 	}
 	model.mode.Store("ok")
-	if !h.triageOne(context.Background(), it) || it.Tier != TierFYI || it.TriagedAt != "b" {
+	if !h.Service.triageOne(context.Background(), it) || it.Tier != TierFYI || it.TriagedAt != "b" {
 		t.Fatalf("after the model is back: %+v", it)
 	}
 }
@@ -531,11 +530,11 @@ func TestInboxBuiltinSourcesAsBefore(t *testing.T) {
 	if it == nil || !st.saved(it.ID) {
 		t.Fatal("a built-in source's new item did not come in at once")
 	}
-	h.inbox.triaging.Lock() // the triage pass runs in the background: wait for it
-	h.inbox.triaging.Unlock()
-	h.inbox.mu.Lock()
+	h.Service.inbox.triaging.Lock() // the triage pass runs in the background: wait for it
+	h.Service.inbox.triaging.Unlock()
+	h.Service.inbox.mu.Lock()
 	tier, reason, ruled := it.Tier, it.Reason, it.TriagedAt != it.Last && it.RuleOf == it.Last
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if tier != TierNoise || reason != "按规则" || !ruled || len(model.asked()) != 1 {
 		t.Fatalf("after the pass: tier %q reason %q ruled %v, %d call(s)", tier, reason, ruled, len(model.asked()))
 	}
@@ -552,18 +551,18 @@ func TestInboxTriageKeepsWhatTheUserFiled(t *testing.T) {
 	h, _ := admitHub(t, client)
 	it := &InboxItem{ID: "mail:1", Source: "mail", Kind: KindMail, Last: "a", Read: true, Context: "示例：周报",
 		UpdatedAt: time.Now(), Mail: &InboxMail{AccountID: "acc1"}}
-	h.inbox.mu.Lock()
-	h.inbox.items[it.ID] = it
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[it.ID] = it
+	h.Service.inbox.mu.Unlock()
 	done := make(chan bool, 1)
-	go func() { done <- h.triageOne(context.Background(), it) }()
+	go func() { done <- h.Service.triageOne(context.Background(), it) }()
 	time.Sleep(100 * time.Millisecond) // the model is thinking
-	if _, err := h.setInboxDone(context.Background(), it.ID, true, false); err != nil {
+	if _, err := h.Service.setInboxDone(context.Background(), it.ID, true, false); err != nil {
 		t.Fatal(err)
 	}
 	<-done
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
 	if it.DoneBy != "user" {
 		t.Fatalf("filed by the user, then triage said %q", it.DoneBy)
 	}

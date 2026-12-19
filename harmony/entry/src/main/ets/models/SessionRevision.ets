@@ -26,6 +26,7 @@ import {
   transcriptItemSourceKind,
 } from '../core/RewindEdit';
 import type {
+  BranchGroupMeta,
   BranchPayload,
   BranchViewProjection,
   EditActionLabel,
@@ -103,6 +104,19 @@ function injectedItem(item: TranscriptItem): boolean {
   return value === true || (value !== undefined && value !== null && typeof value === 'object');
 }
 
+function hasOwnQueuedEntries(data: Record<string, Object>): boolean {
+  const raw = data['queued'];
+  if (!Array.isArray(raw)) return false;
+  const total = (raw as Object[]).length;
+  if (total === 0) return false;
+  const relayed = Wire.has(data, 'queued_relayed') ? Math.max(0, Math.floor(Wire.number(data, 'queued_relayed'))) : 0;
+  return total > relayed;
+}
+
+function hasWaitingUndelivered(data: Record<string, Object>): boolean {
+  return Wire.rows(data, 'undelivered').some((item: Record<string, Object>) => Wire.text(item, 'state') === 'waiting');
+}
+
 function defaultSettleDelay(ms: number): Promise<void> {
   return new Promise<void>((resolve: () => void) => {
     setTimeout(resolve, ms);
@@ -141,6 +155,7 @@ export class SessionRevision {
   @Trace editTurnsAfter: number = 0;
   @Trace editHiddenBackgroundTurns: number = 0;
   @Trace editConfirmNotice: string = '';
+  @Trace editHasImages: boolean = false;
 
   // Read-only historical branch state (#18238)
   @Trace selectedBranchGroupId: string = '';
@@ -148,6 +163,8 @@ export class SessionRevision {
   @Trace branchLoading: boolean = false;
   @Trace branchError: string = '';
   @Trace branchRevision: number = 0;
+  @Trace archivedNoticeCurrent: number = 0;
+  @Trace archivedNoticeTotal: number = 0;
 
   private model: ClientModel | undefined;
   private row: ResourceRow | undefined;
@@ -171,7 +188,6 @@ export class SessionRevision {
   private editSourcePrefix: string = '';
   private editFingerprint: string = '';
   private editExpectedHistory: string = '';
-  private editHasImages: boolean = false;
   private editClientMsgId: string = '';
   private editGroupId: string = '';
   private editClearDraft: string = '';
@@ -181,6 +197,8 @@ export class SessionRevision {
   // Lazy-loaded historical branch cache (bounded to MAX_CACHED_BRANCHES)
   private branchPayloads: Map<string, BranchPayload> = new Map();
   private branchFetchEpoch: number = 0;
+  private lastBranchGroupId: string = '';
+  private lastBranchId: string = '';
 
   // Injectable delay for terminal Claude settle wait so unit tests run synchronously without sleeping.
   private settleDelay: (ms: number) => Promise<void> = defaultSettleDelay;
@@ -291,8 +309,12 @@ export class SessionRevision {
     this.branchFetchEpoch++;
     this.selectedBranchGroupId = '';
     this.selectedBranchId = '';
+    this.lastBranchGroupId = '';
+    this.lastBranchId = '';
     this.branchLoading = false;
     this.branchError = '';
+    this.archivedNoticeCurrent = 0;
+    this.archivedNoticeTotal = 0;
     this.branchPayloads.clear();
     this.branchRevision++;
   }
@@ -793,9 +815,39 @@ export class SessionRevision {
     return this.selectBranch(target.group_id, target.branch_id);
   }
 
+  /** Returns the decoded BranchGroup metadata for an active or historical transcript item if it has multiple versions. */
+  branchGroupFor(itemId: string): BranchGroupMeta | undefined {
+    if (!itemId) return undefined;
+    const item = this.items.find((candidate: TranscriptItem) => candidate.id === itemId);
+    if (item) {
+      const activeGroup = parseBranchGroup(item['branch_group']);
+      if (activeGroup !== undefined) return activeGroup;
+    }
+    const selected = this.selectedBranch();
+    const payload = selected ? this.branchPayloads.get(selected.branch_id) : undefined;
+    if (!payload) return undefined;
+    const histItem = payload.items.find((candidate: TranscriptItem) => candidate.id === itemId);
+    if (histItem) {
+      const nested = parseBranchGroup(histItem['branch_group']);
+      if (nested !== undefined) return nested;
+    }
+    const rootId = payload.replaced_item_id || (payload.items.length > 0 ? payload.items[0].id : '');
+    if (itemId === rootId) {
+      for (const candidate of this.items) {
+        const group = parseBranchGroup(candidate['branch_group']);
+        if (group !== undefined && group.group_id === payload.group_id) return group;
+      }
+    }
+    return undefined;
+  }
+
   /** Lazily fetches and enters a read-only historical branch via GET .../branches/{branch_id}. */
   async selectBranch(groupId: string, branchId: string): Promise<boolean> {
     if (!groupId || !branchId || !this.isCurrent() || this.editState !== 'idle') return false;
+    this.lastBranchGroupId = groupId;
+    this.lastBranchId = branchId;
+    this.archivedNoticeCurrent = 0;
+    this.archivedNoticeTotal = 0;
     if (this.branchPayloads.has(branchId)) {
       this.selectedBranchGroupId = groupId;
       this.selectedBranchId = branchId;
@@ -844,13 +896,41 @@ export class SessionRevision {
     }
   }
 
+  /** Retries the most recently requested historical branch after a transient load failure. */
+  async retrySelectedBranch(): Promise<boolean> {
+    if (this.branchLoading || !this.lastBranchGroupId || !this.lastBranchId) return false;
+    return this.selectBranch(this.lastBranchGroupId, this.lastBranchId);
+  }
+
+  /** Opens an edited/archived historical branch version and records version notice metadata. */
+  async openArchivedItem(groupId: string, branchId: string, currentIndex?: number, total?: number): Promise<boolean> {
+    const ok = await this.selectBranch(groupId, branchId);
+    if (!ok) return false;
+    const group = this.items
+      .map((candidate: TranscriptItem) => parseBranchGroup(candidate['branch_group']))
+      .find((entry: BranchGroupMeta | undefined) => entry !== undefined && entry.group_id === groupId);
+    const matchedVersion = group?.versions.find((v) => v.branch_id === branchId);
+    const resolvedCurrent = currentIndex ?? matchedVersion?.version_index ?? this.branchPayloads.get(branchId)?.version_index ?? 0;
+    const resolvedTotal = total ?? group?.total ?? 0;
+    if (resolvedCurrent > 0 && resolvedTotal > 1) {
+      this.archivedNoticeCurrent = resolvedCurrent;
+      this.archivedNoticeTotal = resolvedTotal;
+    }
+    this.branchRevision++;
+    return true;
+  }
+
   /** Returns immediately to the current active branch with zero network requests. */
   returnToCurrentBranch(): void {
     this.branchFetchEpoch++;
     this.selectedBranchGroupId = '';
     this.selectedBranchId = '';
+    this.lastBranchGroupId = '';
+    this.lastBranchId = '';
     this.branchLoading = false;
     this.branchError = '';
+    this.archivedNoticeCurrent = 0;
+    this.archivedNoticeTotal = 0;
     this.branchRevision++;
   }
 
@@ -876,6 +956,11 @@ export class SessionRevision {
     const assistant = row.kind === 'conversation' || Wire.bool(sessData, 'assistant') || Wire.bool(convData, 'assistant');
     const agent = Wire.text(sessData, 'agent') || Wire.text(sessData, 'launcher') ||
       Wire.text(convData, 'agent') || Wire.text(convData, 'launcher');
+    // Pass the raw driver descriptor through into the eligibility snapshot so the
+    // RewindEdit branch can parse descriptor-declared behaviors (e.g. behaviors.rewind).
+    const driver = Object.keys(Wire.object(sessData, 'driver')).length > 0
+      ? Wire.object(sessData, 'driver')
+      : (Object.keys(Wire.object(convData, 'driver')).length > 0 ? Wire.object(convData, 'driver') : undefined);
     const rawSource = Wire.text(sessData, 'source_kind') || Wire.text(convData, 'source_kind');
     const sourceKind = rawSource ? rawSource : null;
     const isSubagent = Wire.bool(sessData, 'is_subagent') || Wire.bool(convData, 'is_subagent') || sid.includes('@');
@@ -894,9 +979,9 @@ export class SessionRevision {
       row.state,
     ];
     let state = 'idle';
-    if (states.includes('offline')) state = 'offline';
-    else if (states.includes('needs_you') || states.includes('blocked')) state = 'needs_you';
+    if (states.includes('needs_you') || states.includes('blocked')) state = 'needs_you';
     else if (states.includes('working')) state = 'working';
+    else if (states.includes('offline')) state = 'offline';
 
     const starting = Wire.bool(sessData, 'starting') || Wire.bool(convData, 'starting');
     let pendingInteractions = Math.max(
@@ -906,13 +991,19 @@ export class SessionRevision {
     if (this.hasOpenDecision(model)) pendingInteractions = Math.max(1, pendingInteractions);
 
     const hasQueuedMessages = Wire.bool(sessData, 'has_queued_messages') || Wire.bool(convData, 'has_queued_messages') ||
-      Wire.strings(sessData, 'queued').length > 0 || Wire.strings(convData, 'queued').length > 0;
+      hasOwnQueuedEntries(sessData) || hasOwnQueuedEntries(convData) ||
+      hasWaitingUndelivered(sessData) || hasWaitingUndelivered(convData);
     const hasPendingInput = Wire.bool(sessData, 'has_pending_input') || Wire.bool(convData, 'has_pending_input') ||
+      Wire.bool(sessData, 'pending_input') || Wire.bool(convData, 'pending_input') ||
       Wire.bool(sessData, 'conversation_input_pending') || Wire.bool(convData, 'conversation_input_pending');
     const switching = Wire.bool(sessData, 'switching') || Wire.bool(convData, 'switching') ||
       Object.keys(Wire.object(sessData, 'pending_switch')).length > 0 ||
       Object.keys(Wire.object(convData, 'pending_switch')).length > 0;
-    const localSending = typeof model.hasLocalSendInFlight === 'function' ? model.hasLocalSendInFlight() : false;
+    const compacting =
+      Wire.text(Wire.object(sessData, 'compaction'), 'state') === 'running' ||
+      Wire.text(Wire.object(convData, 'compaction'), 'state') === 'running' ||
+      (typeof model.hasCompactionInFlight === 'function' ? model.hasCompactionInFlight() : false);
+    const localSending = (typeof model.hasLocalSendInFlight === 'function' ? model.hasLocalSendInFlight() : false) || compacting;
 
     return {
       sessionId: sid,
@@ -932,6 +1023,7 @@ export class SessionRevision {
       switching,
       localSending,
       capabilities: caps,
+      driver,
     };
   }
 
@@ -954,6 +1046,7 @@ export class SessionRevision {
       sourceKind: transcriptItemSourceKind(item),
       beforeCompact: item['before_compact'] === true,
       retiredSegment: item['retired_segment'] === true,
+      withdrawn: (item as Object as Record<string, Object>)['withdrawn'] === true,
     };
   }
 
@@ -966,7 +1059,7 @@ export class SessionRevision {
   private currentOwner(epoch: number): boolean {
     const model = this.model, row = this.row, repo = this.repository;
     if (!this.visible || epoch !== this.epoch || !model || !row || !repo || !this.ownerMachine || !this.ownerSession ||
-      !model.connected || model.demo) return false;
+      !model.connected) return false;
     if (model.connectionGeneration() !== this.ownerGeneration || model.scope() !== this.ownerScope || !model.owns(this.ownerGeneration, this.ownerScope)) return false;
     if (model.target() !== this.ownerTarget || model.target(row) !== this.ownerTarget || model.selected.key() !== this.ownerRowKey) return false;
     if (model.selected.manager !== row.manager || model.selected.machine !== this.ownerMachine || sessionId(model.selected) !== this.ownerSession) return false;
@@ -979,6 +1072,10 @@ export class SessionRevision {
     const model = this.model;
     if (!model) return 'request_updated';
     const row = model.selected;
+    const sid = this.ownerSession || sessionId(row);
+    if (sid.includes('@') || Wire.bool(row.data(), 'is_subagent') || Wire.text(row.data(), 'source_kind') === 'subagent_transcript') {
+      return 'session_revision_unsupported';
+    }
     if (!isConversation(row) || Wire.bool(row.data(), 'can_fork') !== true) return 'session_revision_unsupported';
     if (includeBusy) {
       if (this.forkInFlight || this.forkState === 'pending' || this.forkState === 'unknown') return 'pending_action';

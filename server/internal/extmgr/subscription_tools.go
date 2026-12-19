@@ -630,9 +630,27 @@ func (h *Manager) saveCreate(ctx context.Context, by asker, a saveArgs) (any, er
 			beforeIDs[candidate.ID] = true
 		}
 	}
+	beforeIDList := make([]string, 0, len(beforeIDs))
+	for id := range beforeIDs {
+		beforeIDList = append(beforeIDList, id)
+	}
+	warningsJSON, _ := json.Marshal(dr.Warnings)
+	durableMeta := extSubscriptionDurableMeta{
+		BeforeIDs:      beforeIDList,
+		ResolvedRecipe: recipe,
+		PatchRecipe:    r,
+		ExpectedAfter: extSubscriptionExpected{
+			Label:           after.Label,
+			SourceName:      after.SourceName,
+			IntervalSeconds: after.IntervalSeconds,
+			DailyAt:         after.DailyAt,
+			Recipe:          after.Recipe,
+		},
+		Warnings: warningsJSON,
+	}
 	text := subscriptionsui.Card(ctx, h.subs, h.subscriptionCardEnv(), subscriptionsui.Change{Action: "create", After: after, Source: src,
 		Connector: h.subscriptionConnectorName(a.Connector), DryRun: &dr})
-	return h.askSubscriptionCard(ctx, by, after.Label, "create", text, "create\x00"+a.Connector+"\x00"+a.Source+"\x00"+after.Label,
+	return h.askSubscriptionCardDurable(ctx, by, after.Label, "create", text, "create\x00"+a.Connector+"\x00"+a.Source+"\x00"+after.Label, &a, &durableMeta,
 		func(ctx context.Context) (string, error) {
 			// The source's name, limits and defaults are part of the visible
 			// proposal. Rebuild them now; a changed proposal needs a fresh card.
@@ -739,10 +757,31 @@ func (h *Manager) saveUpdate(ctx context.Context, by asker, a saveArgs, cur subs
 	if err := checkSchedule(after, p); err != nil {
 		return nil, err
 	}
+	var warningsJSON json.RawMessage
+	if dr != nil {
+		warningsJSON, _ = json.Marshal(dr.Warnings)
+	}
+	durableMeta := extSubscriptionDurableMeta{
+		TargetID:         cur.ID,
+		ExpectedRevision: cur.Revision,
+		PatchRecipe:      r,
+		ExpectedAfter: extSubscriptionExpected{
+			Label:           after.Label,
+			IntervalSeconds: after.IntervalSeconds,
+			DailyAt:         after.DailyAt,
+			ToInbox:         after.ToInbox,
+			ToKB:            after.ToKB,
+			TriageRules:     after.TriageRules,
+			FallbackTier:    after.FallbackTier,
+			Recipe:          after.Recipe,
+		},
+		HasDryRun: dr != nil,
+		Warnings:  warningsJSON,
+	}
 	text := subscriptionsui.Card(ctx, h.subs, h.subscriptionCardEnv(), subscriptionsui.Change{Action: "update", Before: &cur, After: after,
 		Source: h.cachedSource(ctx, cur.Connector, cur.Source), Connector: h.subscriptionConnectorName(cur.Connector), DryRun: dr,
 		Existing: cmpOr(p.Existing, subscriptions.ExistingDigest)})
-	return h.askSubscriptionCard(ctx, by, cur.Label, "update", text, cur.ID, func(ctx context.Context) (string, error) {
+	return h.askSubscriptionCardDurable(ctx, by, cur.Label, "update", text, cur.ID, &a, &durableMeta, func(ctx context.Context) (string, error) {
 		// Get is the immediate precondition check; Update repeats the same
 		// revision predicate atomically in the store.
 		current, _, err := h.subs.Get(ctx, cur.ID)
@@ -810,9 +849,14 @@ func previousOf(cur subscriptions.Subscription, p subscriptions.Patch) map[strin
 }
 
 func (h *Manager) saveDelete(ctx context.Context, by asker, a saveArgs, cur subscriptions.Subscription) (any, error) {
+	durableMeta := extSubscriptionDurableMeta{
+		TargetID:         cur.ID,
+		ExpectedRevision: cur.Revision,
+		DeleteData:       a.DeleteData,
+	}
 	text := subscriptionsui.Card(ctx, h.subs, h.subscriptionCardEnv(), subscriptionsui.Change{Action: "delete", After: cur,
 		Source: h.cachedSource(ctx, cur.Connector, cur.Source), Connector: h.subscriptionConnectorName(cur.Connector), DeleteData: a.DeleteData})
-	return h.askSubscriptionCard(ctx, by, cur.Label, "delete", text, cur.ID, func(ctx context.Context) (string, error) {
+	return h.askSubscriptionCardDurable(ctx, by, cur.Label, "delete", text, cur.ID, &a, &durableMeta, func(ctx context.Context) (string, error) {
 		current, _, err := h.subs.Get(ctx, cur.ID)
 		if err != nil {
 			if subscriptionConflict(err) {
@@ -838,6 +882,12 @@ func (h *Manager) saveDelete(ctx context.Context, by asker, a saveArgs, cur subs
 // keep the existing {saved:false, why} shape. No captured resolution is reused.
 func (h *Manager) askSubscriptionCard(ctx context.Context, by asker, label, action, text, replacement string,
 	apply func(context.Context) (string, error)) (any, error) {
+	return h.askSubscriptionCardDurable(ctx, by, label, action, text, replacement, nil, nil, apply)
+}
+
+func (h *Manager) askSubscriptionCardDurable(ctx context.Context, by asker, label, action, text, replacement string,
+	args *saveArgs, durableMeta *extSubscriptionDurableMeta,
+	apply func(context.Context) (string, error)) (any, error) {
 	shown, _ := json.Marshal(map[string]string{"subscription": label, "action": action})
 	now := time.Now().UTC()
 	class := proto.DecisionOwnerKnows
@@ -847,10 +897,18 @@ func (h *Manager) askSubscriptionCard(ctx context.Context, by asker, label, acti
 	ix := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: by.machine, SessionID: by.session,
 		Kind: proto.IxPermission, ToolName: "subscription_save", Summary: text, ToolInput: shown, SessionTitle: "Persona",
 		Cwd: h.askerCwd(by), DecisionClass: class, CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute)}
+	repScope := by.machine + "\x00" + by.session + "\x00subscription\x00" + replacement
+	deniedText := "The user declined on the phone: nothing changed. Do not retry unless they ask."
+	unansweredText := prompts.RenderSettingUnanswered()
+	var durable *approval.Durable
+	if args != nil && durableMeta != nil {
+		durable = buildSubscriptionDurable(by, *args, *durableMeta, ix, repScope, deniedText, unansweredText)
+	}
 	outcome, err := h.waitPrepared(ctx, ix, approval.Operation{
-		Replacement: by.machine + "\x00" + by.session + "\x00subscription\x00" + replacement,
-		Denied:      "The user declined on the phone: nothing changed. Do not retry unless they ask.",
-		Unanswered:  prompts.RenderSettingUnanswered(),
+		Replacement: repScope,
+		Denied:      deniedText,
+		Unanswered:  unansweredText,
+		Durable:     durable,
 		Apply: func(ctx context.Context, _ proto.Resolution) (string, error) {
 			return apply(ctx)
 		},

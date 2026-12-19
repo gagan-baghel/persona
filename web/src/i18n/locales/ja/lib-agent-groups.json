@@ -2,6 +2,8 @@
   "by_highlights": "おすすめ",
   "by_machine": "マシン別",
   "by_repo": "リポジトリ別",
+  "by_code_projects": "コードプロジェクト",
+  "seg_code_projects": "プロジェクト",
   "by_project": "プロジェクト別",
   "by_state": "状態別",
   "by_todo": "ToDo別",

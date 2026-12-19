@@ -62,10 +62,9 @@ struct InjectedLine: View {
                         .foregroundStyle(.primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if detail != nil {
-                        ThemedIcon(Theme.Icon.disclosure)
+                        DisclosureChevron(open: open)
                             .font(Theme.Font.labelStrong)
                             .foregroundStyle(.tertiary)
-                            .rotationEffect(.degrees(open ? 90 : 0))
                             .accessibilityHidden(true)
                     }
                 }
@@ -99,10 +98,9 @@ struct InjectedLine: View {
             ThemedIcon(InjectedLook.icon(injected)).font(Theme.Font.labelStrong).foregroundStyle(InjectedLook.tint(injected))
             Text(injected.line).lineLimit(1).truncationMode(.middle)
             if todo != nil || expandable {
-                ThemedIcon(Theme.Icon.disclosure)
+                DisclosureChevron(open: open)
                     .font(Theme.Font.labelStrong)
                     .foregroundStyle(.tertiary)
-                    .rotationEffect(.degrees(open ? 90 : 0))
                     .accessibilityHidden(true)
             }
         }

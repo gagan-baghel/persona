@@ -2,19 +2,29 @@
 // A 常驻 row's disclosure (#4352): each leader row (#4610's, with "Doing N · Needs you N") folds open to the tasks the
 // hub's direction tree lists under it, each task to its agents and theirs; folded by default, kept per leader. The
 // secretary's group has no row of its own (the main chat's row is it). A hub without the tree keeps the plain rows.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+const screen = vi.hoisted(() => ({ narrow: false }));
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
-  window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
+  window.matchMedia ??= ((query: string) => ({ get matches() { return query === "(max-width: 1023px)" && screen.narrow; }, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 import { t } from "../i18n";
 import { resetDirectionNames } from "../lib/direction-names";
-import { resetDirectionTree, type DirectionTree } from "../lib/direction-tree";
+import { DIRECTION_SESSIONS_FEATURE, resetDirectionSessions } from "../lib/direction-sessions";
+import { refreshDirectionTree, resetDirectionTree, type DirectionTree } from "../lib/direction-tree";
+import { writeSidebarConversationTreeEnabled } from "../lib/sidebar-conversation-tree";
+import { setSidebarRowDisplayOption } from "../lib/sidebar-display";
+import { SIDEBAR_KEEP_PLACE_KEY } from "../lib/labs-sidebar-keep-place";
+import { holdSidebarScroll, sidebarScrollHeld } from "../lib/sidebar-api";
 import { refresh, reset } from "../lib/store";
 import type { Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
+import { SidebarDirectionsSection } from "./SidebarDirections";
+import { SessionRow } from "./shell/navigation/SidebarRows";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -22,6 +32,10 @@ const conversation = (session_id: string, title: string): Session => ({
   machine_id: "hub", session_id, title, cwd: "/persona", status: "idle", state: "idle", assistant: true, origin: "user", updated_at: "2026-11-10T09:00:00Z",
 });
 const counts = (working: number, needs_you: number) => ({ working, needs_you, stuck: 0, review: 0 });
+const SECRETARY = {
+  id: "main", name: "", secretary: true, counts: counts(1, 0), running: false,
+  tasks: [{ id: "t-own", title: "Own task", state: "stuck", agents: [{ machine_id: "mac", session_id: "main-worker", title: "Own task Agent", state: "idle" }] }],
+} satisfies DirectionTree["directions"][number];
 const TREE: DirectionTree = {
   directions: [
     {
@@ -35,30 +49,43 @@ const TREE: DirectionTree = {
       ],
     },
     { id: "lead-b", name: "Infrastructure", counts: counts(0, 0), running: false, tasks: [] },
-    { id: "main", name: "", secretary: true, counts: counts(1, 0), running: false, tasks: [{ id: "t-own", title: "Own task", state: "stuck", agents: [] }] },
+    SECRETARY,
   ],
 };
 let leaders: string[] | undefined;
 let tree: DirectionTree | undefined;
+let conversations: Session[];
+let pinnedTags: string[] | undefined;
 
 let host: HTMLDivElement;
 let root: Root;
 const flush = async () => {
+  await act(async () => { await vi.dynamicImportSettled(); });
   for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
 };
 const direction = (id: string) => host.querySelector<HTMLElement>(`[data-direction="${id}"]`);
 const disclosure = (id: string) => direction(id)!.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
 const taskLinks = () => [...host.querySelectorAll<HTMLAnchorElement>('a[href^="/todos?id="]')].map((a) => a.textContent);
+const mainChatRow = () => host.querySelector<HTMLAnchorElement>("[data-main-chat-row]")!;
 
 beforeEach(() => {
   localStorage.clear();
+  screen.narrow = false;
   leaders = ["lead-a", "lead-b"];
   tree = TREE;
+  conversations = [
+    conversation("main", "Persona"),
+    conversation("lead-a", "Growth"),
+    conversation("lead-b", "Payments"),
+    conversation("other", "Trip plan"),
+    conversation("plain", "Favorite books"),
+  ];
+  pinnedTags = undefined;
   vi.stubGlobal("fetch", vi.fn((url: string) => {
     const path = new URL(url, "http://x").pathname;
     if (path === "/api/v1/assistant/directions/tree" && !tree) return Promise.resolve(new Response(JSON.stringify({ error: "not found" }), { status: 404, headers: { "Content-Type": "application/json" } }));
     const body = path === "/api/v1/assistant"
-      ? { machine_id: "hub", main: "main", leaders, conversations: [conversation("main", "Persona"), conversation("lead-a", "Growth"), conversation("lead-b", "Payments"), conversation("other", "Trip plan")] }
+      ? { machine_id: "hub", main: "main", leaders, conversations, conversation_tag_filters: pinnedTags }
       : path === "/api/v1/assistant/directions/tree" ? tree
       : path === "/api/v1/assistant/leaders" ? { leaders: [{ id: "lead-a", name: "Product" }, { id: "lead-b", name: "Infrastructure" }] }
       : path === "/api/v1/machines" ? { machines: [{ id: "hub", name: "Hub", online: true }] } : {};
@@ -76,13 +103,18 @@ afterEach(() => {
   reset();
   resetDirectionNames();
   resetDirectionTree();
+  resetDirectionSessions();
   vi.unstubAllGlobals();
 });
 
-async function renderSidebar() {
-  await act(() => refresh());
+async function drawSidebar() {
   act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
   await flush();
+}
+
+async function renderSidebar() {
+  await act(() => refresh());
+  await drawSidebar();
 }
 
 describe("the 常驻 rows' disclosure", () => {
@@ -94,7 +126,7 @@ describe("the 常驻 rows' disclosure", () => {
     expect(lead.querySelector('a[href="/persona/lead-a"]')!.textContent).toContain("Product");
     // its tasks waiting on you in words, what runs under it as the arc alone (#6626)
     expect(lead.querySelector('a[href="/persona/lead-a"]')!.textContent).toContain("待处理 1");
-    expect(lead.querySelector('a[href="/persona/lead-a"]')!.textContent).not.toContain("在做");
+    expect(lead.querySelector('a[href="/persona/lead-a"]')!.textContent).not.toContain("进行中");
     expect(lead.querySelector('a[href="/persona/lead-a"] [data-shape="arc"][data-state="working"]')).not.toBeNull();
     expect(host.textContent).not.toContain("书记官");
     expect(disclosure("lead-a").getAttribute("aria-expanded")).toBe("false");
@@ -116,8 +148,9 @@ describe("the 常驻 rows' disclosure", () => {
     expect(disclosure("lead-a").getAttribute("aria-label")).toBe(t("sidebar.direction_tasks_collapse", { name: "Product" }));
     expect(localStorage.getItem("fold:direction:lead-a")).toBe("0");
     const open = direction("lead-a")!;
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect([...open.querySelectorAll('a[href^="/todos?id="]')].map((a) => a.getAttribute("href"))).toEqual(["/todos?id=t-ask", "/todos?id=t-run"]);
-    expect([...open.querySelectorAll("[data-task-state]")].map((el) => el.textContent)).toEqual(["等你", "在做"]);
+    expect([...open.querySelectorAll("[data-task-state]")].map((el) => el.textContent)).toEqual(["需要你", "进行中"]);
     // the task's fold says it opens the agents, apart from the link to the to-do of the same name
     const task = open.querySelector<HTMLButtonElement>(`button[aria-label="${t("sidebar.task_agents", { name: "Pick the icon" })}"]`)!;
     expect(task.getAttribute("aria-expanded")).toBe("false");
@@ -166,5 +199,616 @@ describe("the 常驻 rows' disclosure", () => {
     expect(host.querySelector("[data-direction]")).toBeNull();
     expect(host.textContent).not.toContain("书记官");
     expect(taskLinks()).toEqual([]);
+  });
+});
+
+describe("opening an Agent under a to-do (#21604)", () => {
+  beforeEach(() => {
+    // Expire any scroll hold on this row from a previous test.
+    holdSidebarScroll("s:mac/s1", 0);
+  });
+
+  const openIcon = async () => {
+    await renderSidebar();
+    act(() => disclosure("lead-a").click());
+    await flush();
+    act(() => direction("lead-a")!.querySelector<HTMLButtonElement>(`button[aria-label="${t("sidebar.task_agents", { name: "Pick the icon" })}"]`)!.click());
+    await flush();
+    const row = direction("lead-a")!.querySelector<HTMLAnchorElement>('a[href="/s/mac/s1"]');
+    expect(row).not.toBeNull();
+    act(() => row!.click());
+  };
+
+  it("keeps the sidebar's scroll where it is when the lab is on", async () => {
+    localStorage.setItem(SIDEBAR_KEEP_PLACE_KEY, "1");
+    await openIcon();
+    expect(sidebarScrollHeld("s:mac/s1")).toBe(true);
+  });
+
+  it("changes nothing when the lab is off (the default)", async () => {
+    await openIcon();
+    expect(sidebarScrollHeld("s:mac/s1")).toBe(false);
+  });
+});
+
+describe("direction_sessions filed rows and details link (#24314)", () => {
+  it("opens directions with tasks or live filed sessions and leaves an empty direction without a disclosure", async () => {
+    const withSessions: DirectionTree = {
+      directions: [
+        {
+          ...TREE.directions[0],
+          sessions: [
+            { machine_id: "mac", session_id: "ext-1", title: "External audit", source: "owner", at: "2026-12-04T08:00:00Z", state: "working" },
+            { machine_id: "mac", session_id: "ext-2", title: "Urgent check", source: "leader", at: "2026-12-04T07:00:00Z", state: "needs_you" },
+          ],
+        },
+        TREE.directions[1],
+        { ...TREE.directions[0], id: "tasks-only" },
+        { ...TREE.directions[1], id: "sessions-only", sessions: [
+          { machine_id: "mac", session_id: "linked", title: "Linked session", source: "owner", state: "working" },
+        ] },
+      ],
+    };
+    act(() => {
+      root.render(
+        <SidebarDirectionsSection
+          directions={withSessions.directions.map(({ id, name }) => ({ id, conversation: conversation(id, name) }))}
+          nameOf={(d) => d.conversation?.title ?? d.id}
+          renderRow={(d) => <span>{d.conversation?.title}</span>}
+          reg={() => () => {}}
+          hover={() => {}}
+          go={() => (e) => e.preventDefault()}
+          directionTree={withSessions}
+          agentSessions={[]}
+          features={[DIRECTION_SESSIONS_FEATURE]}
+        />,
+      );
+    });
+    await flush();
+
+    expect(disclosure("lead-a").getAttribute("aria-expanded")).toBe("false");
+    expect(disclosure("lead-b")).toBeNull();
+    expect(direction("lead-b")!.querySelector("[data-direction-view-all]")).toBeNull();
+
+    // Tasks remain separate above the filed sessions, followed by the detail link.
+    act(() => disclosure("lead-a").click());
+    await vi.waitFor(() => expect(direction("lead-a")!.querySelector("[data-direction-view-all]")).not.toBeNull());
+    const leadA = direction("lead-a")!;
+    const todoLinks = [...leadA.querySelectorAll<HTMLAnchorElement>('a[href^="/todos?id="]')];
+    expect(todoLinks).toHaveLength(2);
+    const filedLinks = [...leadA.querySelectorAll<HTMLAnchorElement>("[data-direction-filed]")];
+    expect(filedLinks.map((a) => a.getAttribute("href"))).toEqual(["/s/mac/ext-2", "/s/mac/ext-1"]);
+    expect(filedLinks[0].textContent).toContain("Urgent check");
+    expect(filedLinks[1].textContent).toContain("External audit");
+    const viewAll = leadA.querySelector<HTMLAnchorElement>('[data-direction-view-all="lead-a"]')!;
+    expect(viewAll.getAttribute("href")).toBe("/todos?direction=lead-a");
+    expect(viewAll.textContent).toBe(t("external-sources.direction_details"));
+
+    for (const id of ["tasks-only", "sessions-only"]) {
+      act(() => disclosure(id).click());
+      await vi.waitFor(() => expect(direction(id)!.querySelector("[data-direction-view-all]")?.getAttribute("href")).toBe(`/todos?direction=${id}`));
+    }
+    expect(direction("tasks-only")!.querySelector("[data-task-state]")).not.toBeNull();
+    expect(direction("sessions-only")!.querySelector("[data-direction-filed]")?.textContent).toContain("Linked session");
+
+    // Filed rows align their leading icon at L_tree (pl-6 = 24px) while the details footer aligns with titles (52px).
+    for (const filed of filedLinks) {
+      expect(filed.className.split(/\s+/)).toContain("pl-6");
+      expect(filed.className.split(/\s+/)).not.toContain("pl-2");
+    }
+    expect(viewAll.className.split(/\s+/)).toEqual(expect.arrayContaining(["sidebar-branch-start", "pr-2"]));
+    expect(viewAll.className.split(/\s+/)).not.toContain("px-2");
+  });
+});
+
+describe("the main chat's opt-in disclosure", () => {
+  const expectPlainMainChat = () => {
+    const pinned = mainChatRow().parentElement!;
+    expect(pinned.className).toBe("mb-1");
+    expect([...pinned.children]).toEqual([mainChatRow()]);
+    expect(pinned.querySelector("button[aria-expanded]")).toBeNull();
+    expect(direction("main")).toBeNull();
+  };
+  const mainChatMarkup = () => {
+    const pinned = mainChatRow().parentElement!.cloneNode(true) as HTMLElement;
+    // The avatar's SVG definitions have mount-specific IDs.
+    pinned.querySelector("svg")?.replaceChildren();
+    return pinned.outerHTML;
+  };
+
+  it("keeps the original pinned markup when the preference is off even with a saved open fold", async () => {
+    localStorage.setItem("fold:direction:main", "0");
+    await renderSidebar();
+    expectPlainMainChat();
+    const original = mainChatMarkup();
+
+    await act(async () => { writeSidebarConversationTreeEnabled(true); });
+    await flush();
+    expect(direction("main")?.querySelector("button[aria-expanded]")?.getAttribute("aria-expanded")).toBe("true");
+    act(() => { writeSidebarConversationTreeEnabled(false); });
+    expectPlainMainChat();
+    expect(mainChatMarkup()).toBe(original);
+  });
+
+  it("opens the secretary's single Agent directly without a second fold", async () => {
+    writeSidebarConversationTreeEnabled(true);
+    leaders = undefined;
+    tree = { directions: [SECRETARY] };
+    await renderSidebar();
+    const expand = t("sidebar.direction_tasks_expand", { name: t("sidebar.main_chat") });
+    const toggle = direction("main")?.querySelector<HTMLButtonElement>("button[aria-expanded]");
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle?.getAttribute("aria-label")).toBe(expand);
+    expect(toggle?.title).toBe(expand);
+    expect(taskLinks()).toEqual([]);
+
+    act(() => toggle!.click());
+    await flush();
+    expect(toggle!.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle!.getAttribute("aria-label")).toBe(t("sidebar.direction_tasks_collapse", { name: t("sidebar.main_chat") }));
+    expect(localStorage.getItem("fold:direction:main")).toBe("0");
+    const main = direction("main")!;
+    expect(main.querySelector('a[href="/todos?id=t-own"]')?.textContent).toContain("Own task");
+    expect(main.querySelector("[data-task-state]")?.textContent).toBe(t("lib-state-labels.direction_stuck"));
+    const agent = main.querySelector<HTMLAnchorElement>('a[href="/s/mac/main-worker"]');
+    expect(agent?.getAttribute("aria-label")).toBe(t("sidebar.open_task_agent", { name: "Own task" }));
+    expect(main.querySelector(`[aria-label="${t("sidebar.task_agents", { name: "Own task" })}"]`)).toBeNull();
+    act(() => agent!.click());
+    expect(location.pathname).toBe("/s/mac/main-worker");
+  });
+
+  it("uses the plain row when the enabled preference has an empty or unavailable tree", async () => {
+    writeSidebarConversationTreeEnabled(true);
+    await renderSidebar();
+    expect(direction("main")?.contains(mainChatRow())).toBe(true);
+    tree = { directions: [TREE.directions[0], TREE.directions[1], { ...SECRETARY, tasks: [] }] };
+    await act(() => refreshDirectionTree());
+    expectPlainMainChat();
+    tree = undefined;
+    await act(() => refreshDirectionTree());
+    expectPlainMainChat();
+  });
+
+  it("keeps the secretary's tasks under the main chat while pinned rows still expand", async () => {
+    writeSidebarConversationTreeEnabled(true);
+    await renderSidebar();
+    const main = direction("main");
+    expect(main?.contains(mainChatRow())).toBe(true);
+    act(() => disclosure("lead-a").click());
+    await flush();
+    expect(direction("lead-a")?.querySelector('a[href="/todos?id=t-ask"]')?.textContent).toContain("Pick the icon");
+    expect(host.querySelector('a[href="/todos?id=t-own"]')).toBeNull();
+
+    act(() => disclosure("main").click());
+    await flush();
+    const ownTask = host.querySelector('a[href="/todos?id=t-own"]');
+    expect(ownTask?.closest("[data-direction]")).toBe(main);
+    expect(direction("lead-b")?.querySelector("span[aria-hidden].invisible")).not.toBeNull();
+  });
+
+  it("gates the compact waiting and work marks in the drawer's header", async () => {
+    writeSidebarConversationTreeEnabled(true);
+    tree = { directions: [{ ...SECRETARY, running: true, counts: counts(1, 2) }] };
+    await renderSidebar();
+    expect(direction("main")?.contains(mainChatRow())).toBe(true);
+
+    screen.narrow = true;
+    await drawSidebar();
+    expect(mainChatRow()).toBeNull();
+    expect(direction("main")).toBeNull();
+    const compact = host.querySelector("[data-compact-main-chat]");
+    expect(compact?.querySelector("[data-main-compact-badge]")?.textContent).toBe("2");
+    expect(compact?.querySelector('[data-main-compact-status] [data-state="working"]')).not.toBeNull();
+    act(() => { writeSidebarConversationTreeEnabled(false); });
+    expect(compact?.querySelector("[data-main-compact-badge]")).toBeNull();
+    expect(compact?.querySelector("[data-main-compact-status]")).toBeNull();
+  });
+
+  it("puts task counts in the main row's trailing slot and falls back to time when work is quiet", async () => {
+    writeSidebarConversationTreeEnabled(true);
+    tree = { directions: [{ ...SECRETARY, running: true, counts: { ...counts(1, 2), user_check: 1 } }] };
+    await renderSidebar();
+    const row = mainChatRow();
+    expect(row.querySelector("[data-persona-orbit]")?.classList.contains("busy-motion")).toBe(true);
+    expect(row.textContent).toContain(`${t("sidebar.leader_needs_you", { count: 2 })} · ${t("sidebar.leader_user_check", { count: 1 })}`);
+    expect(row.querySelector("time")).toBeNull();
+
+    tree = { directions: [SECRETARY] };
+    await act(() => refreshDirectionTree());
+    expect(row.querySelector("[data-persona-orbit]")).toBeNull();
+    expect(row.querySelector("time")?.dateTime).toBe(conversations[0].updated_at);
+    act(() => setSidebarRowDisplayOption("timestamp", false));
+    expect(row.querySelector("time")).toBeNull();
+    act(() => setSidebarRowDisplayOption("timestamp", true));
+    expect(row.querySelector("time")?.dateTime).toBe(conversations[0].updated_at);
+  });
+});
+
+describe("pinned direction trailing-edge alignment (#25978)", () => {
+  const stylesCss = readFileSync(join(__dirname, "../styles.css"), "utf8");
+  const ruleSelector = (trailing: "plain" | "menu") => {
+    const match = stylesCss.match(
+      new RegExp(`(\\.sidebar-direction:has\\([^)]*\\[data-sidebar-trailing="${trailing}"\\][^)]*\\))\\s*\\{([^}]*)\\}`),
+    );
+    expect(match, `missing .sidebar-direction:has rule for ${trailing}`).not.toBeNull();
+    return { selector: match![1]!, body: match![2]! };
+  };
+
+  it("matches .sidebar-direction:has(...) for both unwrapped and drag-wrapped pinned directions without matching Collapse descendants", async () => {
+    const plainRule = ruleSelector("plain");
+    const menuRule = ruleSelector("menu");
+    expect(plainRule.body).toContain("--sidebar-direction-end: --spacing(2);");
+    expect(menuRule.body).toContain("--sidebar-direction-end: --spacing(2);");
+    expect(stylesCss).toMatch(/@media\s*\(hover:\s*none\)\s*\{[^}]*--sidebar-direction-end:\s*calc\(--spacing\(2\.5\) \+ var\(--sidebar-inline-menu-size\)\);/);
+
+    const extLeader = { id: "ext-dir", name: "External", external: true, machine_id: "mac", session_id: "ext-sess" };
+    const extTree: DirectionTree = {
+      directions: [
+        TREE.directions[0],
+        { id: "ext-dir", name: "External", external: true, machine_id: "mac", session_id: "ext-sess", counts: counts(1, 0), running: true, tasks: [{ id: "t-ext", title: "Ext task", state: "working", agents: [] }] },
+      ],
+    };
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      const path = new URL(url, "http://x").pathname;
+      const body = path === "/api/v1/assistant"
+        ? { machine_id: "hub", main: "main", leaders, conversations: [conversation("main", "Persona"), conversation("lead-a", "Growth")] }
+        : path === "/api/v1/assistant/directions/tree" ? extTree
+        : path === "/api/v1/assistant/leaders" ? { leaders: [{ id: "lead-a", name: "Product" }, extLeader] }
+        : path === "/api/v1/machines" ? { machines: [{ id: "hub", name: "Hub", online: true }] } : {};
+      return Promise.resolve(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
+    }));
+
+    // 1. Single pinned conversation direction: direct child [data-sidebar-trailing="menu"], no drag handle.
+    leaders = ["lead-a"];
+    await renderSidebar();
+    const singleMenu = direction("lead-a")!;
+    expect(singleMenu.querySelector(":scope > [data-direction-drag-handle]")).toBeNull();
+    expect(singleMenu.querySelector(':scope > [data-sidebar-trailing="menu"]')).not.toBeNull();
+    expect(singleMenu.matches(menuRule.selector)).toBe(true);
+    expect(singleMenu.matches(plainRule.selector)).toBe(false);
+
+    // 2. Single pinned external direction: direct child [data-sidebar-trailing="plain"], no drag handle.
+    reset();
+    resetDirectionNames();
+    resetDirectionTree();
+    leaders = ["ext-dir"];
+    await renderSidebar();
+    const singlePlain = direction("ext-dir")!;
+    expect(singlePlain.querySelector(":scope > [data-direction-drag-handle]")).toBeNull();
+    expect(singlePlain.querySelector(':scope > [data-sidebar-trailing="plain"]')).not.toBeNull();
+    expect(singlePlain.matches(plainRule.selector)).toBe(true);
+    expect(singlePlain.matches(menuRule.selector)).toBe(false);
+
+    // 3. Multiple pinned directions (reorderable): wrapped in [data-direction-drag-handle], still matches identically.
+    reset();
+    resetDirectionNames();
+    resetDirectionTree();
+    leaders = ["lead-a", "ext-dir"];
+    await renderSidebar();
+    const wrappedMenu = direction("lead-a")!;
+    const wrappedPlain = direction("ext-dir")!;
+    expect(wrappedMenu.querySelector(':scope > [data-direction-drag-handle="lead-a"] > [data-sidebar-trailing="menu"]')).not.toBeNull();
+    expect(wrappedPlain.querySelector(':scope > [data-direction-drag-handle="ext-dir"] > [data-sidebar-trailing="plain"]')).not.toBeNull();
+    expect(wrappedMenu.matches(menuRule.selector)).toBe(true);
+    expect(wrappedMenu.matches(plainRule.selector)).toBe(false);
+    expect(wrappedPlain.matches(plainRule.selector)).toBe(true);
+    expect(wrappedPlain.matches(menuRule.selector)).toBe(false);
+
+    // Expanded task rows carry sidebar-direction-end so they align with the parent row's trailing edge.
+    act(() => disclosure("lead-a").click());
+    await flush();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const taskRow = wrappedMenu.querySelector<HTMLElement>("[data-tree-branch-row]")!;
+    expect(taskRow.className.split(/\s+/)).toContain("sidebar-direction-end");
+  });
+
+  it("aligns filed session rows on drag-wrapped directions and ignores nested trailing markers inside Collapse", async () => {
+    const plainRule = ruleSelector("plain");
+    const menuRule = ruleSelector("menu");
+    const treeWithFiled: DirectionTree = {
+      directions: [
+        {
+          ...TREE.directions[0],
+          sessions: [{ machine_id: "mac", session_id: "ext-1", title: "Filed check", source: "owner", at: "2026-12-04T08:00:00Z", state: "working" }],
+        },
+        { ...TREE.directions[1], id: "plain-header", name: "Plain header", tasks: [{ id: "t-p", title: "Nested task", state: "working", agents: [] }] },
+      ],
+    };
+    const convs = [conversation("lead-a", "Product"), conversation("plain-header", "Plain header")];
+
+    act(() => {
+      root.render(
+        <SidebarDirectionsSection
+          directions={convs.map((c) => ({ id: c.session_id, conversation: c }))}
+          nameOf={(d) => d.conversation?.title ?? d.id}
+          renderRow={(d) => (leading) => (
+            d.id === "lead-a" ? (
+              <SessionRow
+                s={d.conversation!}
+                k={`j:${d.id}`}
+                reg={() => () => {}}
+                hover={() => {}}
+                active={false}
+                to={{ name: "persona", sid: d.id }}
+                go={() => () => {}}
+                keepTrailing
+                leading={leading}
+                onMenu={() => {}}
+              />
+            ) : (
+              // Header without [data-sidebar-trailing]; nested child tasks must not trigger header trailing rules.
+              <div className="flex items-center">
+                {leading}
+                <span>{d.conversation?.title}</span>
+              </div>
+            )
+          )}
+          reg={() => () => {}}
+          hover={() => {}}
+          go={() => (e) => e.preventDefault()}
+          directionTree={treeWithFiled}
+          agentSessions={[]}
+          features={[DIRECTION_SESSIONS_FEATURE]}
+          onReorder={vi.fn()}
+        />,
+      );
+    });
+    await flush();
+
+    const dirA = direction("lead-a")!;
+    expect(dirA.querySelector(':scope > [data-direction-drag-handle="lead-a"] > [data-sidebar-trailing="menu"]')).not.toBeNull();
+    expect(dirA.matches(menuRule.selector)).toBe(true);
+
+    act(() => disclosure("lead-a").click());
+    await vi.waitFor(() => expect(dirA.querySelector("[data-direction-filed]")).not.toBeNull());
+    expect(dirA.querySelector("[data-tree-branch-row]")!.className.split(/\s+/)).toContain("sidebar-direction-end");
+    expect(dirA.querySelector("[data-direction-filed]")!.className.split(/\s+/)).toContain("sidebar-direction-end");
+
+    const plainHeaderDir = direction("plain-header")!;
+    act(() => disclosure("plain-header").click());
+    await vi.waitFor(() => expect(plainHeaderDir.querySelector("[data-tree-branch-row]")).not.toBeNull());
+    // Simulate a nested descendant inside <Collapse> carrying [data-sidebar-trailing="menu"] (must never match).
+    const nestedSlot = document.createElement("div");
+    nestedSlot.setAttribute("data-sidebar-trailing", "menu");
+    plainHeaderDir.querySelector("[data-tree-branch-row]")!.append(nestedSlot);
+    expect(plainHeaderDir.matches(menuRule.selector)).toBe(false);
+    expect(plainHeaderDir.matches(plainRule.selector)).toBe(false);
+  });
+});
+
+describe("ordinary conversation disclosure", () => {
+  beforeEach(() => { writeSidebarConversationTreeEnabled(true); });
+
+  const chatLink = (id: string) => host.querySelector<HTMLAnchorElement>(`a[href="/persona/${id}"]`)!;
+  const key = (id: string, key: string) => act(() => chatLink(id).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+  const slot = (id: string) => chatLink(id).closest(".group\\/row")?.querySelector("[data-conversation-slot]")?.getAttribute("data-conversation-slot");
+  const agent = (session_id: string, title: string) => ({ machine_id: "garden", session_id, title, state: "working", agent: "codex" });
+  const node = (id: string): NonNullable<DirectionTree["conversations"]>[number] => ({
+    id, name: "", running: true, counts: counts(1, 1),
+    tasks: [
+      { id: "t-map", title: "Choose a map", state: "needs_you", agents: [agent("map", "Map scout")] },
+      { id: "t-garden", title: "Plan the garden", state: "working", agents: [agent("soil", "Soil notes"), agent("light", "Sunlight notes")] },
+    ],
+    sessions: [{ ...agent("weather", "Weather scout"), source: "leader" }],
+  });
+
+  it("keeps the default mode flat and out of Recent overflow, and restores saved folds when enabled again", async () => {
+    writeSidebarConversationTreeEnabled(false);
+    pinnedTags = ["Garden"];
+    conversations.push(
+      { ...conversation("waiting-tree", "Choose a color"), state: "needs_you" },
+      { ...conversation("tag-tree", "Garden project"), tags: ["Garden"] },
+      { ...conversation("old", "Older outing"), updated_at: "2026-11-01T09:00:00Z" },
+      conversation("recipe", "November recipes"),
+      conversation("birds", "Bird lists"),
+      conversation("budget", "Travel budget"),
+    );
+    tree = {
+      directions: [TREE.directions[0], TREE.directions[1], { ...SECRETARY, running: true, counts: counts(1, 2) }],
+      conversations: [node("old"), node("other"), node("waiting-tree"), node("tag-tree")],
+    };
+    localStorage.setItem("fold:direction:other", "0");
+    await renderSidebar();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const waitingHeading = () => host.querySelector('[data-waiting-chats] [role="heading"]')?.textContent?.trim();
+    const expectClassic = () => {
+      expect(direction("main")).toBeNull();
+      expect(mainChatRow().querySelector("[data-persona-orbit], time")).toBeNull();
+      expect(mainChatRow().hasAttribute("data-main-waiting")).toBe(false);
+      expect(waitingHeading()).toBe(t("sidebar.waiting_chats"));
+      expect(chatLink("tag-tree").closest("[data-tag-group]")).not.toBeNull();
+      expect(chatLink("old")).toBeNull();
+      for (const id of ["other", "plain", "waiting-tree", "tag-tree"]) {
+        expect(slot(id)).toBeUndefined();
+        expect(direction(id)).toBeNull();
+      }
+    };
+    expectClassic();
+    act(() => disclosure("lead-a").click());
+    await flush();
+    expect(disclosure("lead-a").getAttribute("aria-expanded")).toBe("true");
+
+    act(() => { writeSidebarConversationTreeEnabled(true); });
+    await flush();
+    expect(disclosure("other").getAttribute("aria-expanded")).toBe("true");
+    expect(disclosure("lead-a").getAttribute("aria-expanded")).toBe("true");
+    expect(chatLink("old")).not.toBeNull();
+    expect(mainChatRow().querySelector("[data-persona-orbit]")).not.toBeNull();
+    expect(slot("waiting-tree")).toBe("disclosure");
+    expect(slot("tag-tree")).toBe("disclosure");
+
+    act(() => { writeSidebarConversationTreeEnabled(false); });
+    await flush();
+    expectClassic();
+    expect(disclosure("lead-a").getAttribute("aria-expanded")).toBe("true");
+    expect(localStorage.getItem("fold:direction:other")).toBe("0");
+  });
+
+  it("flattens single-agent and directly started work and preserves the two-agent task branch", async () => {
+    tree = { ...TREE, conversations: [node("other")] };
+    await renderSidebar();
+    expect(slot("other")).toBe("disclosure");
+    expect(slot("plain")).toBe("spacer");
+    expect(chatLink("other").querySelector('[data-shape="arc"][data-state="working"]')).not.toBeNull();
+    expect(chatLink("other").textContent).toContain(t("sidebar.leader_needs_you", { count: 1 }));
+    expect(direction("other")?.querySelector("[data-conversation-children]")).toBeNull();
+
+    key("other", "ArrowRight");
+    await flush();
+    expect(disclosure("other").getAttribute("aria-expanded")).toBe("true");
+    const body = direction("other")!.querySelector("[data-conversation-children]")!;
+    expect(disclosure("other").getAttribute("aria-controls")).toBe(body.id);
+    expect([...body.querySelectorAll("[data-conversation-agent]")].map((a) => a.getAttribute("href"))).toEqual(["/s/garden/map", "/s/garden/weather"]);
+    expect(body.querySelector('[data-conversation-agent][href="/s/garden/map"]')?.textContent).toContain("Map scout");
+    expect(body.querySelector('[data-conversation-agent-todo]')?.getAttribute("aria-label")).toBe(t("sidebar.open_backing_todo", { title: "Choose a map" }));
+    expect(body.querySelectorAll("[data-conversation-agent-todo]")).toHaveLength(1);
+    expect(body.querySelector("[data-direction-view-all]")).toBeNull();
+    const multiple = body.querySelector<HTMLButtonElement>(`button[aria-label="${t("sidebar.task_agents", { name: "Plan the garden" })}"]`)!;
+    act(() => multiple.click());
+    await flush();
+    expect(body.querySelector('a[href="/s/garden/soil"]')).not.toBeNull();
+    expect(body.querySelector('a[href="/s/garden/light"]')).not.toBeNull();
+    act(() => body.querySelector<HTMLAnchorElement>("[data-conversation-agent-todo]")!.click());
+    expect(location.pathname + location.search).toBe("/todos?id=t-map");
+    act(() => body.querySelector<HTMLAnchorElement>("[data-conversation-agent]")!.click());
+    expect(location.pathname).toBe("/s/garden/map");
+
+    key("other", "ArrowLeft");
+    expect(disclosure("other").getAttribute("aria-expanded")).toBe("false");
+    expect(body.hasAttribute("inert")).toBe(true);
+  });
+
+  it("reserves zero chevron space for a pure-chat Recent group", async () => {
+    await renderSidebar();
+    expect(slot("other")).toBeUndefined();
+    expect(slot("plain")).toBeUndefined();
+  });
+
+  it("opens an Assistant child from the tree before its conversation list row arrives", async () => {
+    const child = { ...agent("research-chat", "Research chat"), machine_id: "hub", source: "leader", assistant: true as const, state: "needs_you" };
+    tree = { ...TREE, conversations: [{ ...node("other"), sessions: [child] }] };
+    await renderSidebar();
+    expect(chatLink("other").textContent).toContain(t("sidebar.leader_needs_you", { count: 2 }));
+    key("other", "ArrowRight");
+    await flush();
+    const link = direction("other")!.querySelector<HTMLAnchorElement>('[data-conversation-agent][href="/persona/research-chat"]')!;
+    expect(link.textContent).toContain("Research chat");
+    act(() => link.click());
+    expect(location.pathname).toBe("/persona/research-chat");
+  });
+
+  it("shares the disclosure column within each Waiting and tag group independently", async () => {
+    pinnedTags = ["Garden"];
+    conversations.push(
+      { ...conversation("waiting-tree", "Choose a color"), state: "needs_you" },
+      { ...conversation("waiting-plain", "Confirm the date"), state: "needs_you" },
+      { ...conversation("tag-tree", "Garden project"), tags: ["Garden"] },
+      { ...conversation("tag-plain", "Seed notes"), tags: ["Garden"] },
+    );
+    tree = { ...TREE, conversations: [node("waiting-tree"), node("tag-tree")] };
+    await renderSidebar();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const waiting = host.querySelector('[data-waiting-chats] [role="heading"]')?.textContent?.trim();
+    expect(waiting).toBe(t("sidebar.waiting_chats"));
+    expect(slot("waiting-tree")).toBe("disclosure");
+    expect(slot("waiting-plain")).toBe("spacer");
+    expect(slot("tag-tree")).toBe("disclosure");
+    expect(slot("tag-plain")).toBe("spacer");
+    expect(slot("other")).toBeUndefined();
+    act(() => disclosure("tag-tree").click());
+    await flush();
+    expect(direction("tag-tree")?.closest('[data-tag-group="Garden"]')?.querySelector('[data-conversation-agent][href="/s/garden/map"]')).not.toBeNull();
+  });
+
+  it("renders parked waiting tasks in a calm neutral waiting tone alongside active orange Working tasks", async () => {
+    tree = {
+      directions: [
+        {
+          id: "lead-a",
+          name: "Product",
+          counts: { working: 1, waiting: 1, needs_you: 0, stuck: 0, review: 0 },
+          running: true,
+          tasks: [
+            {
+              id: "t-working",
+              title: "Implement parser",
+              state: "working",
+              agents: [{ machine_id: "mac", session_id: "s-run", title: "Parser worker", state: "working" }],
+            },
+            {
+              id: "t-parked-pr",
+              title: "Wait for upstream PR",
+              state: "waiting",
+              wait_kind: "pr_merge",
+              agents: [
+                { machine_id: "mac", session_id: "s-idle-1", title: "PR worker 1", state: "idle" },
+                { machine_id: "mac", session_id: "s-idle-2", title: "PR worker 2", state: "idle" },
+              ],
+            },
+          ],
+        },
+        {
+          id: "lead-b",
+          name: "Infrastructure",
+          counts: { working: 0, waiting: 1, needs_you: 0, stuck: 0, review: 0 },
+          running: false,
+          tasks: [
+            {
+              id: "t-ext",
+              title: "Wait for vendor rollout",
+              state: "waiting",
+              wait_kind: "external_event",
+              agents: [{ machine_id: "mac", session_id: "s-idle-3", title: "Rollout worker", state: "idle" }],
+            },
+          ],
+        },
+        SECRETARY,
+      ],
+    };
+    await renderSidebar();
+    // Default folded state is preserved; lead-b with only waiting tasks shows no running arc.
+    expect(disclosure("lead-a").getAttribute("aria-expanded")).toBe("false");
+    expect(direction("lead-b")!.querySelector('[data-shape="arc"][data-state="working"]')).toBeNull();
+
+    act(() => disclosure("lead-a").click());
+    act(() => disclosure("lead-b").click());
+    await flush();
+
+    const workingBadge = direction("lead-a")!.querySelector<HTMLElement>('[data-tree-branch="todo:t-working"] [data-task-state]')!;
+    expect(workingBadge.dataset.taskState).toBe("working");
+    expect(workingBadge.textContent).toBe(t("lib-state-labels.working"));
+    expect(workingBadge.className).toContain("text-orange");
+
+    const prBadge = direction("lead-a")!.querySelector<HTMLElement>('[data-tree-branch="todo:t-parked-pr"] [data-task-state]')!;
+    expect(prBadge.dataset.taskState).toBe("waiting");
+    expect(prBadge.textContent).toBe(t("task-wait.kind_pr_merge"));
+    expect(prBadge.className).toContain("text-ink-2");
+    expect(prBadge.className).not.toContain("text-orange");
+
+    const extBadge = direction("lead-b")!.querySelector<HTMLElement>('[data-tree-branch="todo:t-ext"] [data-task-state]')!;
+    expect(extBadge.dataset.taskState).toBe("waiting");
+    expect(extBadge.textContent).toBe(t("task-wait.kind_external_event"));
+    expect(extBadge.className).toContain("text-ink-2");
+    expect(extBadge.className).not.toContain("text-orange");
+  });
+});
+
+describe("pinned direction drag handle styles", () => {
+  const stylesCss = readFileSync(join(__dirname, "../styles.css"), "utf8");
+  const ruleBody = (selector: string) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(stylesCss);
+    expect(match, `missing CSS rule ${selector}`).not.toBeNull();
+    return match![1]!;
+  };
+
+  it("makes the whole header a grab surface without negative margin gutters or floating grip icons", () => {
+    const handle = ruleBody("[data-direction-drag-handle]");
+    expect(handle).toContain("cursor: grab");
+    expect(handle).toContain("position: relative");
+    expect(handle).not.toContain("margin-inline-start");
+    expect(handle).not.toContain("padding-inline-start");
+    expect(ruleBody('[data-direction-dragging] [data-direction-drag-handle]')).toContain("cursor: grabbing");
+    expect(stylesCss).not.toContain(".direction-drag-grip");
   });
 });

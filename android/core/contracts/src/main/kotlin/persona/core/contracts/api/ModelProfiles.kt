@@ -6,6 +6,8 @@ import kotlinx.serialization.KeepGeneratedSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import persona.core.contracts.WireSerializer
@@ -56,6 +58,55 @@ data class ModelProfileTier(
     @SerialName("permission_mode") val permissionMode: String? = null,
     @SerialName("description") val description: String? = null,
     @SerialName("orchestrator") val orchestrator: OrchestratorConfig? = null,
+    @SerialName("display_name") val displayName: String? = null,
+    @SerialName("prompt") val prompt: String? = null,
+    @SerialName("candidates") val candidates: List<ModelProfileTierCandidate> = emptyList(),
+    @SerialName("aliases") val aliases: List<String> = emptyList(),
+    @SerialName("host") val host: String? = null,
+    @SerialName("candidate_policy") val candidatePolicy: String? = null,
+    /** "always" when the assistant must hand this role's work to an Agent; the default "prefer" is stored as "". */
+    @SerialName("delegation_mode") val delegationMode: String? = null,
+    /** A hard role constraint: every dispatch on this role runs read-only (absent or false: unchanged). */
+    @SerialName("readonly") val readonly: Boolean? = null,
+) {
+    fun firstCandidate() = ModelProfileTierCandidate(launcher, model, effort, runtime, channel, speed, permissionMode, orchestrator)
+
+    /**
+     * [roleContract]: a role save always names `candidate_policy`, `delegation_mode` and `readonly`, including their
+     * default spellings ("" / "" / false), so clearing an opt-in on the hub is possible. A profile save only names the
+     * values it sets, leaving an omitted field as the hub stored it (docs/assistant/model-profiles.md).
+     */
+    fun toJson(roleContract: Boolean = false): JsonObject = buildJsonObject {
+        firstCandidate().toJson().forEach { (name, value) -> put(name, value) }
+        description?.let { put("description", it) }
+        displayName?.let { put("display_name", it) }
+        prompt?.let { put("prompt", it) }
+        if (candidates.isNotEmpty()) put("candidates", JsonArray(candidates.map { it.toJson() }))
+        if (aliases.isNotEmpty()) put("aliases", JsonArray(aliases.map(::JsonPrimitive)))
+        host?.let { put("host", it) }
+        if (roleContract) {
+            put("candidate_policy", if (candidatePolicy == "ordered") "ordered" else "")
+            put("delegation_mode", if (delegationMode == "always") "always" else "")
+            put("readonly", readonly == true)
+        } else {
+            candidatePolicy?.takeIf(String::isNotBlank)?.let { put("candidate_policy", it) }
+            delegationMode?.takeIf(String::isNotBlank)?.let { put("delegation_mode", it) }
+            if (readonly == true) put("readonly", true)
+        }
+    }
+}
+
+@KeepGeneratedSerializer
+@Serializable(with = ModelProfileTierCandidateSerializer::class)
+data class ModelProfileTierCandidate(
+    @SerialName("launcher") val launcher: String = "",
+    @SerialName("model") val model: String? = null,
+    @SerialName("effort") val effort: String? = null,
+    @SerialName("runtime") val runtime: String? = null,
+    @SerialName("channel") val channel: String? = null,
+    @SerialName("speed") val speed: String? = null,
+    @SerialName("permission_mode") val permissionMode: String? = null,
+    @SerialName("orchestrator") val orchestrator: OrchestratorConfig? = null,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("launcher", launcher)
@@ -65,7 +116,6 @@ data class ModelProfileTier(
         channel?.takeIf(String::isNotBlank)?.let { put("channel", it) }
         speed?.trim()?.takeIf { it.isNotEmpty() && it != "standard" }?.let { put("speed", it) }
         permissionMode?.takeIf(String::isNotBlank)?.let { put("permission_mode", it) }
-        description?.takeIf(String::isNotBlank)?.let { put("description", it) }
         orchestrator?.normalized()?.let { put("orchestrator", it.toJson()) }
     }
 }
@@ -196,6 +246,7 @@ sealed interface ModelProfileSave {
 
 object ModelProfileLauncherModelsSerializer : WireSerializer<ModelProfileLauncherModels>(ModelProfileLauncherModels.generatedSerializer())
 object ModelProfileTierSerializer : WireSerializer<ModelProfileTier>(ModelProfileTier.generatedSerializer())
+object ModelProfileTierCandidateSerializer : WireSerializer<ModelProfileTierCandidate>(ModelProfileTierCandidate.generatedSerializer())
 object ProfileActorSerializer : WireSerializer<ProfileActor>(ProfileActor.generatedSerializer())
 object ModelProfileEventSerializer : WireSerializer<ModelProfileEvent>(ModelProfileEvent.generatedSerializer())
 object ModelProfileSerializer : WireSerializer<ModelProfile>(ModelProfile.generatedSerializer())

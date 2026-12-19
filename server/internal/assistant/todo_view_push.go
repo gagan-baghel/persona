@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -54,6 +55,7 @@ type todoClass struct {
 	reason        assistantwire.TodoReason
 	asks          string // the ids, each with its card's, in order, one per line
 	inactive      int64  // the Inactive mark's time in Unix nanoseconds; 0 without one
+	laterUntil    int64  // the owner's deferral ends, even when an independent run keeps this row in Needs you
 	canWait, seen bool
 	steps         assistantwire.TodoStepCount
 }
@@ -103,8 +105,9 @@ type todoViewBook struct {
 }
 
 type todoListedClass struct {
-	view todoClass
-	task [32]byte
+	view             todoClass
+	task             [32]byte // zero when the row has no Core list fingerprint
+	taskNextChangeAt time.Time
 }
 
 // clock is the views' now.
@@ -209,13 +212,17 @@ func (s *Service) todoViewsSeen(gen uint64, p todoProjection, ids map[string]boo
 	}
 	for i := range p.facts {
 		c := todoClassOf(p.views[i])
+		if at := p.facts[i].DecisionLaterUntil; !at.IsZero() {
+			c.laterUntil = at.UnixNano()
+		}
 		if was, ok := b.told[p.facts[i].ID]; ok && was != c {
 			changed = true
 		}
 		b.told[p.facts[i].ID] = c
 		listed := todoListedClass{view: c}
-		if p.tasksKernel {
-			listed.task = s.taskFingerprint(p, i)
+		if p.taskListErr == nil && p.tasks != nil && p.tasks[i].listed {
+			listed.task = taskview.Fingerprint(p.tasks[i].summary)
+			listed.taskNextChangeAt = p.tasks[i].nextChangeAt
 		}
 		b.listed[p.facts[i].ID] = listed
 	}
@@ -274,10 +281,8 @@ func (s *Service) todoViewSettled() {
 
 // ---- the runs ----
 
-// todoRunsChanged: what the apps get of machine's sessions may have changed (its node's list, a card, a turn seen).
-// When an open to-do has a run there, the views of those with one are worked out again once todoViewSettle passed
-// (todoRunsRecheck).
-func (s *Service) todoRunsChanged(machine string) {
+// todoRunsChanged schedules a recheck for open to-dos with runs on machine after its list, cards, or seen turns change.
+func (s *Service) todoRunsChanged(machine string, refreshTree bool) {
 	if s.runCtx().Err() != nil || !s.todoRunsOn(machine) { // before b.mu: the to-dos' lock is never taken under it
 		return
 	}
@@ -289,7 +294,9 @@ func (s *Service) todoRunsChanged(machine string) {
 	b.machines[machine] = true
 	s.todoViewSettleLocked()
 	b.mu.Unlock()
-	s.directionTreeSoon()
+	if refreshTree {
+		s.directionTreeSoon()
+	}
 }
 
 // todoRunsOn: an open to-do has an active run on machine (activeBySession, as the direction tree reads it).
@@ -400,10 +407,11 @@ func (s *Service) todoViewsOf(ctx context.Context, ids map[string]bool, now time
 	if err != nil {
 		return todoProjection{}, err
 	}
-	var superseded map[string]bool
+	var superseded map[string][2]string
 	if slices.ContainsFunc(list, func(row listedTodo) bool { return row.StartError != "" }) {
-		superseded = s.todoSupersededFor(list)
+		superseded = s.todoSupersededFor(list, now)
 	}
+	s.populateTodoEffectiveDirections(list, s.todoDirectionLabels(ctx, cfg)) // keep the shared task fingerprint equal to the Core list
 	p := s.projectTodoRows(ctx, list, now, superseded, cfg, true)
 	return p, p.err
 }

@@ -1,0 +1,341 @@
+{
+  "title": "LLM Decode Bottleneck Simulator (7B BF16 · A100 80GB)",
+  "display_mode": "inline",
+  "fallback": "7B BF16 decode on A100 (ridge 156 FLOP/Byte): Batch=1 is 1.00 FLOP/B (memory-bound, 0.6% compute util); Batch=32 is 30.87 FLOP/B (memory-bound); Batch=128 is 111.67 FLOP/B (memory-bound); Batch=256 reaches 198.05 FLOP/B (compute-bound, ~22,286 tok/s).",
+  "model": {
+    "batch": 32,
+    "weights_gb": 14,
+    "kv_gb_per_seq": 0.016,
+    "flops_per_tok_g": 14,
+    "peak_tflops": 312,
+    "mem_bw_tbs": 2.0,
+    "ridge_point": 156
+  },
+  "sections": [
+    {
+      "key": "controls",
+      "items": [
+        {
+          "type": "control_bar",
+          "key": "batch-picker",
+          "kind": "pills",
+          "label": "Batch Size",
+          "bind": "batch",
+          "options": [
+            { "label": "B = 1", "value": 1 },
+            { "label": "B = 32", "value": 32 },
+            { "label": "B = 128", "value": 128 },
+            { "label": "B = 256", "value": 256 }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "metrics",
+      "items": [
+        {
+          "type": "stat_grid",
+          "key": "decode-stats",
+          "stats": [
+            {
+              "label": "Arithmetic Intensity",
+              "value": {
+                "$expr": [
+                  "fmt",
+                  "{0} FLOP/B",
+                  [
+                    "fixed",
+                    [
+                      "div",
+                      ["mul", ["get", "batch"], ["get", "flops_per_tok_g"]],
+                      ["add", ["get", "weights_gb"], ["mul", ["get", "batch"], ["get", "kv_gb_per_seq"]]]
+                    ],
+                    2
+                  ]
+                ]
+              },
+              "detail": {
+                "$expr": [
+                  "if",
+                  [
+                    "gte",
+                    [
+                      "div",
+                      ["mul", ["get", "batch"], ["get", "flops_per_tok_g"]],
+                      ["add", ["get", "weights_gb"], ["mul", ["get", "batch"], ["get", "kv_gb_per_seq"]]]
+                    ],
+                    ["get", "ridge_point"]
+                  ],
+                  "Compute-Bound (past 156 ridge)",
+                  "Memory-Bound (limited by HBM bandwidth)"
+                ]
+              },
+              "tone": {
+                "$expr": [
+                  "if",
+                  [
+                    "gte",
+                    [
+                      "div",
+                      ["mul", ["get", "batch"], ["get", "flops_per_tok_g"]],
+                      ["add", ["get", "weights_gb"], ["mul", ["get", "batch"], ["get", "kv_gb_per_seq"]]]
+                    ],
+                    ["get", "ridge_point"]
+                  ],
+                  "positive",
+                  "caution"
+                ]
+              }
+            },
+            {
+              "label": "Compute Utilization",
+              "value": {
+                "$expr": [
+                  "percent",
+                  [
+                    "clamp",
+                    [
+                      "div",
+                      ["mul", ["get", "batch"], ["get", "flops_per_tok_g"]],
+                      [
+                        "mul",
+                        ["add", ["get", "weights_gb"], ["mul", ["get", "batch"], ["get", "kv_gb_per_seq"]]],
+                        ["get", "ridge_point"]
+                      ]
+                    ],
+                    0,
+                    1
+                  ],
+                  1
+                ]
+              },
+              "detail": "Relative to A100 312 TFLOPS peak"
+            },
+            {
+              "label": "Est. Throughput (tok/s)",
+              "value": {
+                "$expr": [
+                  "fixed",
+                  [
+                    "div",
+                    ["mul", ["get", "batch"], 1000],
+                    [
+                      "max",
+                      [
+                        "div",
+                        ["add", ["get", "weights_gb"], ["mul", ["get", "batch"], ["get", "kv_gb_per_seq"]]],
+                        ["get", "mem_bw_tbs"]
+                      ],
+                      [
+                        "div",
+                        ["mul", ["get", "batch"], ["get", "flops_per_tok_g"]],
+                        ["get", "peak_tflops"]
+                      ]
+                    ]
+                  ],
+                  0
+                ]
+              },
+              "detail": "max(memory time, compute time)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "visuals",
+      "items": [
+        {
+          "type": "formula",
+          "key": "ai-formula",
+          "title": "Live Arithmetic Intensity Substitution",
+          "terms": [
+            { "kind": "symbol", "text": "AI" },
+            { "kind": "op", "text": "=" },
+            {
+              "kind": "fraction",
+              "num": [
+                {
+                  "kind": "value",
+                  "text": { "$expr": ["fmt", "{0} × 14 GFLOPs", ["get", "batch"]] },
+                  "color": "blue"
+                }
+              ],
+              "den": [
+                {
+                  "kind": "value",
+                  "text": {
+                    "$expr": [
+                      "fmt",
+                      "14 GB + {0} GB (KV)",
+                      ["fixed", ["mul", ["get", "batch"], ["get", "kv_gb_per_seq"]], 2]
+                    ]
+                  },
+                  "color": "amber"
+                }
+              ]
+            },
+            { "kind": "op", "text": "=" },
+            {
+              "kind": "value",
+              "text": {
+                "$expr": [
+                  "fmt",
+                  "{0} FLOP/B",
+                  [
+                    "fixed",
+                    [
+                      "div",
+                      ["mul", ["get", "batch"], ["get", "flops_per_tok_g"]],
+                      ["add", ["get", "weights_gb"], ["mul", ["get", "batch"], ["get", "kv_gb_per_seq"]]]
+                    ],
+                    2
+                  ]
+                ]
+              },
+              "tone": {
+                "$expr": [
+                  "if",
+                  [
+                    "gte",
+                    [
+                      "div",
+                      ["mul", ["get", "batch"], ["get", "flops_per_tok_g"]],
+                      ["add", ["get", "weights_gb"], ["mul", ["get", "batch"], ["get", "kv_gb_per_seq"]]]
+                    ],
+                    ["get", "ridge_point"]
+                  ],
+                  "positive",
+                  "caution"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "type": "cell_strip",
+          "key": "traffic-split",
+          "title": "Single-Step HBM Traffic Split (Weights vs KV Cache)",
+          "cells": [
+            {
+              "id": "weights",
+              "label": "Model Weights (14.0 GB)",
+              "value": {
+                "$expr": [
+                  "percent",
+                  [
+                    "div",
+                    ["get", "weights_gb"],
+                    ["add", ["get", "weights_gb"], ["mul", ["get", "batch"], ["get", "kv_gb_per_seq"]]]
+                  ],
+                  1
+                ]
+              },
+              "color": "blue",
+              "active": true,
+              "width_ratio": {
+                "$expr": [
+                  "div",
+                  ["get", "weights_gb"],
+                  ["add", ["get", "weights_gb"], ["mul", ["get", "batch"], ["get", "kv_gb_per_seq"]]]
+                ]
+              }
+            },
+            {
+              "id": "kv",
+              "label": "KV Cache",
+              "value": {
+                "$expr": [
+                  "fmt",
+                  "{0} GB",
+                  ["fixed", ["mul", ["get", "batch"], ["get", "kv_gb_per_seq"]], 2]
+                ]
+              },
+              "color": "amber",
+              "active": true,
+              "width_ratio": {
+                "$expr": [
+                  "div",
+                  ["mul", ["get", "batch"], ["get", "kv_gb_per_seq"]],
+                  ["add", ["get", "weights_gb"], ["mul", ["get", "batch"], ["get", "kv_gb_per_seq"]]]
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "type": "diagram",
+          "key": "roofline-bar",
+          "alt": "Roofline arithmetic intensity bar relative to A100 156 FLOP/Byte ridge point",
+          "view_box": [0, 0, 320, 68],
+          "aspect": "wide",
+          "nodes": [
+            { "kind": "rect", "x": 16, "y": 24, "w": 288, "h": 14, "rx": 4, "fill_color": "gray", "opacity": 0.2 },
+            {
+              "kind": "rect",
+              "x": 16,
+              "y": 24,
+              "w": {
+                "$expr": [
+                  "mul",
+                  288,
+                  [
+                    "clamp",
+                    [
+                      "div",
+                      [
+                        "div",
+                        ["mul", ["get", "batch"], ["get", "flops_per_tok_g"]],
+                        ["add", ["get", "weights_gb"], ["mul", ["get", "batch"], ["get", "kv_gb_per_seq"]]]
+                      ],
+                      220
+                    ],
+                    0.02,
+                    1
+                  ]
+                ]
+              },
+              "h": 14,
+              "rx": 4,
+              "fill_tone": {
+                "$expr": [
+                  "if",
+                  [
+                    "gte",
+                    [
+                      "div",
+                      ["mul", ["get", "batch"], ["get", "flops_per_tok_g"]],
+                      ["add", ["get", "weights_gb"], ["mul", ["get", "batch"], ["get", "kv_gb_per_seq"]]]
+                    ],
+                    ["get", "ridge_point"]
+                  ],
+                  "positive",
+                  "caution"
+                ]
+              }
+            },
+            { "kind": "line", "x": 220, "y": 14, "x2": 220, "y2": 46, "stroke_color": "red", "stroke_width": 2 },
+            { "kind": "text", "x": 220, "y": 58, "text": "A100 Ridge (156)", "text_anchor": "middle", "fill_color": "red" }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "actions",
+      "items": [
+        {
+          "type": "button",
+          "key": "apply-batch",
+          "title": "Analyze memory & latency at selected batch",
+          "action": {
+            "id": "ask_selected_batch",
+            "reply": "Give memory ceiling and latency breakdown for the selected Batch Size",
+            "values": {
+              "selected_batch": { "$expr": ["fmt", "{0}", ["get", "batch"]] }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

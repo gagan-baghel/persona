@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -11,7 +13,7 @@ import (
 )
 
 func (s *Service) agyRelayText(ctx context.Context, machine, to string, msg relayMsg) string {
-	return s.agyRelayBlock(ctx, machine, to, msg) + relayDeliveryText(msg)
+	return s.agyRelayBlock(ctx, machine, to, msg) + relayDeliveryText(msg, s.quoteWords(ctx, msg.Quote))
 }
 
 func TestAgyUnlinkedRelayUsesFinalRecipientAndCurrentInventory(t *testing.T) {

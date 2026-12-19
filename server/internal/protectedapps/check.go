@@ -436,17 +436,21 @@ func (l *Look) pointCheck(where string, t target, open string) Verdict {
 		return Verdict{Why: CoveredRefusal(where, name), Rule: "covered", App: name}
 	}
 	if t.desktop { // the screen's pixels: from its top-left corner, out to the farthest window
-		var far point
-		for _, w := range l.windows {
-			if w.OnScreen && w.Bounds != nil {
-				far.x, far.y = max(far.x, w.Bounds.X+w.Bounds.Width), max(far.y, w.Bounds.Y+w.Bounds.Height)
-			}
-		}
 		if t.zoom { // a zoom image's pixels: anywhere on the screen
 			return covered(open)
 		}
+		if t.nonPrimaryDisplay { // non-primary display origins are not in list_windows
+			return Verdict{Why: UnplacedRefusal(where, open), Rule: "unplaced", App: open}
+		}
+		var origin, far point
+		for _, w := range l.windows {
+			if w.OnScreen && w.Bounds != nil {
+				origin.x, origin.y = min(origin.x, w.Bounds.X), min(origin.y, w.Bounds.Y)
+				far.x, far.y = max(far.x, w.Bounds.X+w.Bounds.Width), max(far.y, w.Bounds.Y+w.Bounds.Height)
+			}
+		}
 		for _, p := range t.points {
-			if name, ok := l.coveredAlong(ray(Rect{Width: far.x, Height: far.y}, p)); ok {
+			if name, ok := l.coveredAlong(desktopRay(origin, far, p)); ok {
 				return covered(name)
 			}
 		}
@@ -549,6 +553,24 @@ func ray(r Rect, p point) (from, to point) {
 	}
 }
 
+// desktopRay traces a desktop point outward from (0, 0) in p's quadrant to origin/far so negative coordinates on
+// displays left of or above the primary display are checked across scales instead of collapsing to a single point.
+func desktopRay(origin, far, p point) (from, to point) {
+	if math.IsNaN(p.x) || math.IsNaN(p.y) || math.IsInf(p.x, 0) || math.IsInf(p.y, 0) {
+		return point{}, point{}
+	}
+	sx, ax, maxX := 1.0, p.x, far.x
+	if p.x < 0 {
+		sx, ax, maxX = -1.0, -p.x, -origin.x
+	}
+	sy, ay, maxY := 1.0, p.y, far.y
+	if p.y < 0 {
+		sy, ay, maxY = -1.0, -p.y, -origin.y
+	}
+	from, to = ray(Rect{Width: maxX, Height: maxY}, point{ax, ay})
+	return point{sx * from.x, sy * from.y}, point{sx * to.x, sy * to.y}
+}
+
 // coveredAlong is the System Settings window on top somewhere between a and b, if any: looked at each place the line
 // crosses a window's edge, and between.
 func (l *Look) coveredAlong(a, b point) (string, bool) {
@@ -639,6 +661,7 @@ func above(a, b Window) bool {
 // target is where one action acts, as its arguments say; in steps, a step that names no window has the call's or
 // the step before's.
 type target struct {
+	raw     json.RawMessage // original action, before inheriting a target
 	tool    string
 	app     string // an app by name or bundle id
 	title   string // a window by its title
@@ -650,7 +673,21 @@ type target struct {
 	zoom    bool    // the points are in a zoom image's pixels
 	hasZoom bool
 	// desktop: the points are the screen's pixels, and keys go to the frontmost app.
-	desktop bool
+	desktop           bool
+	nonPrimaryDisplay bool // desktop call names a display_id other than "primary"
+}
+
+func isNonPrimaryDisplay(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return false
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		s = strings.TrimSpace(s)
+		return s != "" && !strings.EqualFold(s, "primary")
+	}
+	return true
 }
 
 // placed says whether t names the window or app it acts on.
@@ -662,7 +699,7 @@ func (t target) placed() bool {
 func targetOf(tool string, raw json.RawMessage) target {
 	var a map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &a)
-	t := target{tool: tool}
+	t := target{tool: tool, raw: raw}
 	text := func(k string) string {
 		var s string
 		_ = json.Unmarshal(a[k], &s)
@@ -695,8 +732,14 @@ func targetOf(tool string, raw json.RawMessage) target {
 			}
 		}
 		t.desktop = rawStringField(aim, "kind") == "desktop"
+		if raw, ok := aim["display_id"]; ok && isNonPrimaryDisplay(raw) {
+			t.nonPrimaryDisplay = true
+		}
 	}
 	t.desktop = t.desktop || text("scope") == "desktop"
+	if raw, ok := a["display_id"]; ok && isNonPrimaryDisplay(raw) {
+		t.nonPrimaryDisplay = true
+	}
 	for _, k := range [][2]string{{"x", "y"}, {"from_x", "from_y"}, {"to_x", "to_y"}} {
 		x, hasX := number(k[0])
 		y, hasY := number(k[1])
@@ -710,42 +753,78 @@ func targetOf(tool string, raw json.RawMessage) target {
 	return t
 }
 
-// carriesTarget reports whether a single-action step for tool establishes an active window/app
-// target that subsequent steps may inherit. Windowless, browser, page, and launch_app actions
-// never establish a desktop-window focus target for later steps.
-func carriesTarget(tool string) bool {
-	return tool != "" && tool != "launch_app" && !windowless[tool] && !strings.HasPrefix(tool, "browser_") && tool != "page"
+// carriesPointerTarget reports whether a single-action step for tool establishes a window/desktop
+// coordinate target (including zoom/display context) that subsequent unplaced pointer steps inherit.
+func carriesPointerTarget(tool string) bool {
+	switch tool {
+	case "click", "double_click", "right_click", "drag", "move_cursor", "scroll",
+		"bring_to_front", "invoke_menu", "type_text", "press_key", "hotkey":
+		return true
+	default:
+		return false
+	}
+}
+
+// carriesFocusTarget reports whether a single-action step for tool activates/focuses its target
+// window so subsequent unplaced keyboard steps (or untargeted scroll steps) do not land on the
+// previously frontmost app. Non-activating actions (kill_app, set_window_frame, set_value,
+// move_cursor, scroll, launch_app, windowless, browser_*, page) never establish keyboard focus.
+func carriesFocusTarget(tool string) bool {
+	switch tool {
+	case "click", "double_click", "right_click", "drag",
+		"bring_to_front", "invoke_menu", "type_text", "press_key", "hotkey":
+		return true
+	default:
+		return false
+	}
 }
 
 // stepsTargets is each action of a run_steps call: a step names its tool ({"tool": …, "args": …} or {<tool>: args});
 // one naming no window has the call's default (app, window, pid, window_id), or the window of a previous single-action
-// step that carries a target. A step that is only a check (wait_for, expect) acts on nothing.
+// step that carries a matching pointer or focus target. A step that is only a check (wait_for, expect) acts on nothing.
 func stepsTargets(call json.RawMessage) []target {
+	return actionTargets(call, targetOf)
+}
+
+func actionTargets(call json.RawMessage, parse func(string, json.RawMessage) target) []target {
 	var top map[string]json.RawMessage
 	_ = json.Unmarshal(call, &top)
 	var steps []map[string]json.RawMessage
 	_ = json.Unmarshal(top["steps"], &steps)
 	topTarget := targetOf("", call)
 	last := topTarget
+	focus := topTarget
 	var out []target
 	for _, s := range steps {
 		actions := stepActions(s)
-		prev := last
-		var nextLast target
-		updateLast := false
+		prev, prevFocus := last, focus
+		var nextLast, nextFocus target
+		updateLast, updateFocus, clearFocus := false, false, false
 		for _, a := range actions {
-			t := targetOf(a.tool, a.raw)
+			if a.tool == "kill_app" {
+				clearFocus = true
+			}
+			t := parse(a.tool, a.raw)
 			if t.placed() || t.desktop {
 				if !t.hasZoom && topTarget.zoom {
 					t.zoom = true
 				}
-				if len(actions) == 1 && carriesTarget(a.tool) {
-					nextLast, updateLast = t, true
+				if len(actions) == 1 {
+					if carriesPointerTarget(a.tool) {
+						nextLast, updateLast = t, true
+					}
+					if carriesFocusTarget(a.tool) {
+						nextFocus, updateFocus = t, true
+					}
 				}
 			} else {
-				t.app, t.title, t.pids, t.wids, t.token, t.desktop = prev.app, prev.title, prev.pids, prev.wids, prev.token, prev.desktop
+				src := prev
+				if keyTools[a.tool] || (a.tool == "scroll" && len(t.points) == 0) {
+					src = prevFocus
+				}
+				t.app, t.title, t.pids, t.wids, t.token, t.desktop, t.nonPrimaryDisplay = src.app, src.title, src.pids, src.wids, src.token, src.desktop, src.nonPrimaryDisplay
 				if !t.hasZoom {
-					t.zoom = prev.zoom || topTarget.zoom
+					t.zoom = src.zoom || topTarget.zoom
 				}
 			}
 			out = append(out, t)
@@ -753,6 +832,51 @@ func stepsTargets(call json.RawMessage) []target {
 		if updateLast {
 			last = nextLast
 		}
+		if clearFocus {
+			focus = target{}
+		} else if updateFocus {
+			focus = nextFocus
+		}
 	}
 	return out
+}
+
+// CanBatch reports whether an unnamed sequence can use the same checked
+// snapshot. A focus change, click or key can raise a permission dialog, so
+// only a final action may activate a control. Never rely on inherited focus.
+func (l *Look) CanBatch(steps json.RawMessage) bool {
+	if l == nil || !l.windowsRead || !l.windowsOK || len(l.windows) == 0 || len(l.listed(prompt, true)) != 0 || len(l.listed(settings, false)) != 0 {
+		return false
+	}
+	var list []map[string]json.RawMessage
+	if json.Unmarshal(steps, &list) != nil || len(list) < 2 {
+		return false
+	}
+	var snapshot string
+	for i, step := range list {
+		actions := stepActions(step)
+		if len(actions) != 1 || len(step) != 1 {
+			return false
+		}
+		a := actions[0]
+		switch a.tool {
+		case "scroll", "move_cursor":
+		case "click", "type_text", "set_value":
+			if i != len(list)-1 {
+				return false
+			}
+		default:
+			return false
+		}
+		t := targetOf(a.tool, a.raw)
+		if t.desktop || t.zoom || t.nonPrimaryDisplay || len(t.points) > 0 || len(t.pids) > 0 || len(t.wids) > 0 || t.app != "" {
+			return false
+		}
+		snap, row, ok := strings.Cut(t.token, ":")
+		if !ok || !isSnapshotID(snap) || !isBareRow(row) || (i > 0 && snap != snapshot) {
+			return false
+		}
+		snapshot = snap
+	}
+	return true
 }

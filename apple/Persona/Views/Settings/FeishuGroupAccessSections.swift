@@ -58,10 +58,9 @@ struct FeishuGroupAccessSections: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: Theme.Space.s)
-                    ThemedIcon(Theme.Icon.disclosure)
+                    DisclosureChevron(open: sharingOpen)
                         .font(Theme.Font.captionStrong)
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(sharingOpen ? 90 : 0))
+                        .foregroundStyle(Theme.accent)
                 }
                 .contentShape(.rect)
             }

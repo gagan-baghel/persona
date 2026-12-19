@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -19,15 +20,9 @@ import (
 // With the AI twin off, these changes are still recorded. With the twin off, an existing conversation gets no note or
 // wake and is not moved to Looking.
 func (s *Service) applyGroupStates(ctx context.Context, src assistantwire.InboxSource, things []connector.InboxThing) ([]connector.InboxThing, []*InboxItem) {
-	rest := things[:0:0]
-	var states []connector.InboxThing
-	for _, t := range things {
-		if t.Group != nil && t.Group.Batch == "" && len(t.Group.New) == 0 {
-			states = append(states, t)
-		} else {
-			rest = append(rest, t)
-		}
-	}
+	rest, states := inboxreconcile.PartitionGroupStates(things, func(t connector.InboxThing) bool {
+		return t.Group != nil && t.Group.Batch == "" && len(t.Group.New) == 0
+	})
 	if len(states) == 0 {
 		return rest, nil
 	}
@@ -45,7 +40,7 @@ func (s *Service) applyGroupStates(ctx context.Context, src assistantwire.InboxS
 	for _, t := range states {
 		it := b.items[t.ID]
 		if it == nil || !it.open() || it.Group == nil || it.Group.Connector != src.ID ||
-			!sameConversation(it.Group.Thread, t.Thread) || t.Last != it.Last {
+			!sameConversation(it.Group.Thread, t.Thread) || !it.holdsLast(t.Last) {
 			continue
 		}
 		replied := t.Done == connector.DoneReplied
@@ -60,40 +55,46 @@ func (s *Service) applyGroupStates(ctx context.Context, src assistantwire.InboxS
 		}
 
 		if replied {
-			if groupStateHasSelfReply(it, t.Last) {
+			if groupStateHasSelfReply(it, it.Last) {
 				continue
 			}
+			b.noteOwnerChatActive(it, t.At, now)
 			b.roundWrite(it)
 			b.noteSelfReplied(it, now)
 			entry := &it.Chain[len(it.Chain)-1]
-			entry.Via = it.Source
-			entry.Link.Type = LinkSource
-			entry.Link.Position = t.Last
-			it.RepliedOf = t.Last
-			if hasConversation {
-				follow := defaultInboxFollow(now)
-				if it.Follow != nil {
-					follow.Who, follow.Next = it.Follow.Who, it.Follow.Next
+			entry.Via, entry.Link.Type, entry.Link.Position = it.Source, LinkSource, t.Last
+			it.RepliedOf = it.Last
+			action := inboxreconcile.DecideGroupRepliedAction(it.Suggestion != nil, replaceableReplyDraft(it, it.Suggestion),
+				it.Suggestion != nil && it.Suggestion.Kind == SuggestConclusion && !it.Suggestion.Handback,
+				legacySuggestion(it) != nil, it.Handling != nil && it.Handling.State == HandlingAgent)
+			if action.ClearSuggestion() {
+				if it.Suggestion != nil && it.Suggestion.OnDemand {
+					rememberRejectedReplyDraft(it, it.Suggestion.Text)
 				}
-				it.Follow = follow
-				resetInboxFollowChecks(it)
-				it.Suggestion = nil // the owner's source reply supersedes a suggestion still waiting for confirmation
+				it.Suggestion = nil
 				clearDraft(it)
-				wasAgent := it.Handling != nil && it.Handling.State == HandlingAgent
-				interrupted := HandlingWaiting
-				if wasAgent {
-					interrupted = HandlingAgent
-				}
-				b.setHandling(it, interrupted, "", now)
-				if twinEnabled {
-					at := t.At
-					if at.IsZero() {
-						at = now
+			} else if action.DisarmAutoStart() && it.Suggestion != nil && it.Suggestion.Kind == SuggestAgent && it.Suggestion.AutoStartAt != nil {
+				it.Suggestion.AutoStartAt, it.Suggestion.AutoStartPaused = nil, ""
+			}
+			resetInboxFollowChecks(it)
+			if hasConversation {
+				if action.SynthesizeFollow() {
+					follow := defaultInboxFollow(now)
+					if it.Follow != nil {
+						follow.Who, follow.Next = it.Follow.Who, it.Follow.Next
 					}
-					b.queueInboxWake(it, inboxNote{Name: prompts.NoteSelfReplied, Text: at.In(loc).Format("2006-01-02 15:04")}, reuseSlot, now)
+					it.Follow = follow
+				}
+				if action.KeepAgent() {
+					b.setHandling(it, HandlingAgent, "", now)
+				} else if action.SetWaiting() {
+					b.setHandling(it, HandlingWaiting, "", now)
+				}
+				if twinEnabled {
+					b.queueInboxWake(it, inboxNote{Name: prompts.NoteSelfReplied, Text: inboxreconcile.GroupStateReplyStamp(t.At, now, loc)}, reuseSlot, now)
 					fresh[it] = it.Agent.DeferredAt != nil
 				}
-			} else {
+			} else if action.ClearSuggestion() {
 				it.done(now, connector.DoneReplied)
 				b.closeHandling(it, "self_replied", now)
 			}
@@ -103,17 +104,14 @@ func (s *Service) applyGroupStates(ctx context.Context, src assistantwire.InboxS
 			}
 			b.roundWrite(it)
 			it.Read = true
-			switch {
-			case own || groupStateHasSelfReply(it, t.Last):
-				// Persona's own send, or a reply already recorded at this position, is not a new read by the owner.
-			case hasConversation && it.Handling != nil && (it.Handling.State == HandlingWaiting || it.Handling.State == HandlingAgent):
-				// Waiting for the other side or an Agent needs no new look merely because the owner read the source.
-			case hasConversation:
-				if twinEnabled {
-					b.queueInboxWake(it, inboxNote{Name: prompts.NoteSelfRead}, reuseSlot, now)
-					fresh[it] = it.Agent.DeferredAt != nil
-				}
-			case it.Tier == TierFYI || it.Tier == TierNoise:
+			hasPendingWake := it.Agent != nil && (it.Agent.Wake || it.Agent.DeferredAt != nil || it.Agent.State == AgentQueued)
+			legacyRunning := it.Handling == nil && it.Agent != nil && it.Agent.State == AgentRunning
+			switch inboxreconcile.DecideGroupReadAction(own || groupStateHasSelfReply(it, it.Last), currentSuggestion(it) != nil,
+				it.handlingActive() || reuseSlot || legacyRunning, hasConversation, twinEnabled, it.Follow != nil, hasPendingWake, it.Tier) {
+			case inboxreconcile.GroupReadWake():
+				b.queueInboxWake(it, inboxNote{Name: prompts.NoteSelfRead}, reuseSlot, now)
+				fresh[it] = it.Agent.DeferredAt != nil
+			case inboxreconcile.GroupReadFile():
 				b.file(it, now, connector.DoneRead)
 				b.closeHandling(it, "read", now)
 			}
@@ -126,19 +124,10 @@ func (s *Service) applyGroupStates(ctx context.Context, src assistantwire.InboxS
 	return rest, changed
 }
 
-// groupStateHasSelfReply says whether this position already has the reply's idempotency marker: RepliedOf, or the
-// self_replied entry at it, which is all an item recorded before RepliedOf has (while the chain still keeps it).
+// groupStateHasSelfReply reports whether last already has the reply's idempotency marker.
 func groupStateHasSelfReply(it *InboxItem, last string) bool {
-	if positionAfter(it.SettledOf, "-1") && !positionAfter(last, it.SettledOf) { // a conversation position, not mail: / todo:
-		return true // the manager filed it on evidence up to there (inbox_settle.go): reopened since, it stays open
-	}
-	if it.RepliedOf != "" && it.RepliedOf == last {
-		return true
-	}
-	for _, e := range it.Chain {
-		if e.Kind == ChainSelfReplied && e.Link != nil && e.Link.Position == last {
-			return true
-		}
-	}
-	return false
+	return inboxreconcile.GroupStateHasSelfReply(it.SettledOf, it.RepliedOf, last, it.Chain, positionAfter,
+		func(e InboxChainEntry) bool {
+			return e.Kind == ChainSelfReplied && e.Link != nil && e.Link.Position == last
+		})
 }

@@ -70,6 +70,7 @@ func TestInteractionPayloadDefaultInterruption(t *testing.T) {
 // one of them to passive without a sound (the existing downgrade is kept).
 func TestCardPushInterruptionOnAPNs(t *testing.T) {
 	h, f := testLive(t)
+	disablePushGradingForTest(t, h.push)
 	day := time.Date(2026, 11, 6, 14, 0, 0, 0, time.UTC)
 	var clock atomic.Int64
 	clock.Store(day.UnixNano())
@@ -108,6 +109,7 @@ func TestCardPushInterruptionOnAPNs(t *testing.T) {
 // derived, or a P0 / P1 one, names no level and stays active as before.
 func TestSummaryPushInterruption(t *testing.T) {
 	h, f := gradingHub(t)
+	disablePushGradingForTest(t, h.push)
 	send := []struct {
 		level string
 		want  any

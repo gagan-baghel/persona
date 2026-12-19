@@ -11,6 +11,7 @@ import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.Supervision
 import persona.core.contracts.TaskProgress
+import persona.core.contracts.TaskReview
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoAgent
 import java.time.Instant
@@ -174,6 +175,7 @@ class AssistantOverviewTest {
         val noteOnlyTask = Todo(
             id = "t-note",
             title = "Draft architecture doc",
+            origin = "main",
             notes = "Outline caching strategy\nMore details",
             createdAt = recent,
             updatedAt = recent,
@@ -205,7 +207,7 @@ class AssistantOverviewTest {
 
         val parkedItem = overview.externalItems.first { it.id == "t-parked" }
         assertTrue(parkedItem.passiveExternal)
-        assertEquals(OverviewSummary.ExternalWait("Waiting on partner sign-off"), parkedItem.summary)
+        assertEquals(OverviewSummary.ExternalWait("Waiting on partner sign-off", parkedTask.wait), parkedItem.summary)
 
         assertEquals(1, overview.standaloneAgents.size)
         assertEquals("manual-1", overview.standaloneAgents.single().session.sessionId)
@@ -422,10 +424,11 @@ class AssistantOverviewTest {
         assertEquals(listOf("t-parked"), overview.externalItems.map { it.id })
 
         assertEquals(
-            setOf("t-active", "t-bg-wait", "t-undispatched", "t-needs-start-view", "t-needs-start-plan", "t-orphaned"),
+            setOf("t-active", "t-bg-wait", "t-needs-start-view", "t-needs-start-plan", "t-orphaned"),
             overview.activeItems.map { it.id }.toSet(),
         )
-        assertEquals(TriageStatus.NotStarted, overview.activeItems.first { it.id == "t-undispatched" }.steps.single().status)
+        assertEquals(listOf("t-undispatched"), overview.notStarted.map { it.todo.id })
+        assertEquals(TriageStatus.NotStarted, overview.notStarted.single().status)
 
         val details = partitionRunningDetails(
             running = running,
@@ -439,12 +442,13 @@ class AssistantOverviewTest {
             setOf("t-queued-after", "t-queued-view"),
             details.queued.map { it.entry.todo.id }.toSet(),
         )
-        assertEquals(TriageStatus.NotStarted, details.active.filterIsInstance<RunningEntry.Task>().first { it.todo.id == "t-undispatched" }.status)
+        assertEquals(listOf("t-undispatched"), details.notStarted.map { it.todo.id })
+        assertEquals(TriageStatus.NotStarted, details.notStarted.single().status)
         assertEquals(
             listOf("Build core package"),
             details.queued.first { it.entry.todo.id == "t-queued-after" }.waitingOnTitles,
         )
-        assertEquals(running.size, details.active.size + details.queued.size)
+        assertEquals(running.size, details.active.size + details.queued.size + details.notStarted.size)
     }
 
     @Test
@@ -807,6 +811,9 @@ class AssistantOverviewTest {
         )
 
         val lookup = { key: SessionKey -> if (key == worker.key) worker else null }
+        assertEquals(listOf("task:t-dep-open"), entries.running.map { it.key })
+        assertEquals(listOf("task:t-explicit-park"), entries.parked.map { it.key })
+
         val overview = buildRunningOverview(entries.running, todos, lookup, now = now)
         val details = partitionRunningDetails(entries.running, todos, lookup, now = now)
 
@@ -814,12 +821,327 @@ class AssistantOverviewTest {
         assertEquals(listOf("t-dep-open"), overview.activeItems.map { it.id })
         assertEquals(0, overview.queuedCount)
         assertTrue(overview.queuedItems.isEmpty())
-        assertEquals(1, overview.externalCount)
-        assertEquals(listOf("t-explicit-park"), overview.externalItems.map { it.id })
-        assertTrue(overview.externalItems.single().passiveExternal)
-        assertFalse(overview.externalItems.single().queued)
-
+        assertEquals(0, overview.externalCount)
         assertTrue(details.queued.isEmpty())
-        assertTrue(details.active.any { it is RunningEntry.Task && it.todo.id == "t-explicit-park" })
+
+        // Direct buildRunningOverview call still classifies explicit generic park as passiveExternal, never queued
+        val directOverview = buildRunningOverview(
+            entries.running + entries.parked,
+            todos,
+            lookup,
+            now = now,
+        )
+        assertEquals(0, directOverview.queuedCount)
+        assertEquals(listOf("t-explicit-park"), directOverview.externalItems.map { it.id })
+        assertTrue(directOverview.externalItems.single().passiveExternal)
+        assertFalse(directOverview.externalItems.single().queued)
+    }
+
+    @Test
+    fun `parent summary ignores in-tree sibling after dependencies and surfaces root child external wait reason`() {
+        val parent = Todo(
+            id = "c-multi-pr",
+            title = "Ship multi-PR feature",
+            kind = "concern",
+            origin = "main",
+            createdAt = earlier,
+            updatedAt = recent,
+        )
+        val pr1 = Todo(
+            id = "t-pr-1",
+            title = "PR-1: Domain API",
+            partOf = "c-multi-pr",
+            origin = "main",
+            supervision = Supervision(state = "parked"),
+            wait = TodoWait(
+                kind = TodoWaitKind.ExternalEvent,
+                reason = "Waiting for upstream CI session_id=ses_abc12345\nSecond line details",
+            ),
+            view = TodoSummary(section = TodoListSection.Waiting, reason = TodoReason.Parked),
+            createdAt = earlier,
+            updatedAt = recent,
+        )
+        val pr2 = Todo(
+            id = "t-pr-2",
+            title = "PR-2: Android drawer",
+            partOf = "c-multi-pr",
+            origin = "main",
+            after = listOf("t-pr-1"),
+            prerequisiteBlockers = listOf("t-pr-1"),
+            wait = TodoWait(
+                kind = TodoWaitKind.TodoHandoff,
+                handoffTodoId = TodoID("t-pr-1"),
+                waitingOn = "PR-1: Domain API",
+                reason = "Waiting on PR-1: Domain API",
+            ),
+            view = TodoSummary(section = TodoListSection.Waiting, reason = TodoReason.Parked),
+            createdAt = recent,
+            updatedAt = recent,
+        )
+        val pr3 = Todo(
+            id = "t-pr-3",
+            title = "PR-3: Verification",
+            partOf = "c-multi-pr",
+            origin = "main",
+            after = listOf("t-pr-2"),
+            createdAt = recent,
+            updatedAt = recent,
+        )
+
+        val todos = listOf(parent, pr1, pr2, pr3)
+        val entries = assistantEntries(
+            conversation = "main",
+            main = "main",
+            todos = todos,
+            sessions = emptyList(),
+            interactions = emptyList(),
+            plans = emptyList(),
+            feed = emptyList(),
+            now = now,
+        )
+
+        val overview = buildRunningOverview(
+            running = entries.running,
+            allTodos = todos,
+            lookup = { null },
+            now = now,
+            parked = entries.parked,
+        )
+
+        assertEquals(0, overview.activeCount)
+        assertEquals(0, overview.queuedCount)
+        assertEquals(1, overview.externalCount)
+
+        val item = overview.externalItems.single()
+        assertEquals("c-multi-pr", item.id)
+        assertTrue(item.passiveExternal)
+        assertFalse(item.queued)
+        assertTrue(item.waitingOnTitles.isEmpty())
+        assertEquals(OverviewSummary.ExternalWait("Waiting for upstream CI", pr1.wait), item.summary)
+
+        val step1 = item.steps.first { it.todo.id == "t-pr-1" }
+        assertTrue(step1.passiveExternal)
+        assertFalse(step1.queued)
+        assertEquals("Waiting for upstream CI", step1.externalWaitReason)
+
+        val step2 = item.steps.first { it.todo.id == "t-pr-2" }
+        assertTrue(step2.queued)
+        assertFalse(step2.passiveExternal)
+        assertEquals(listOf("PR-1: Domain API"), step2.waitingOnTitles)
+
+        val step3 = item.steps.first { it.todo.id == "t-pr-3" }
+        assertTrue(step3.queued)
+        assertEquals(listOf("PR-2: Android drawer"), step3.waitingOnTitles)
+    }
+
+    @Test
+    fun `parent summary ignores in-tree sibling after dependencies and surfaces root child external PR status`() {
+        val parent = Todo(
+            id = "c-pr-chain",
+            title = "Land PR stack",
+            kind = "concern",
+            origin = "main",
+            createdAt = earlier,
+            updatedAt = recent,
+        )
+        val pr1 = Todo(
+            id = "t-stack-1",
+            title = "PR-1: Core parser",
+            partOf = "c-pr-chain",
+            origin = "main",
+            prUrl = "https://github.com/org/repo/pull/101",
+            prStatus = TodoPRStatus(
+                url = "https://github.com/org/repo/pull/101",
+                state = "open",
+                review = "required",
+                checkedAt = recent,
+            ),
+            createdAt = earlier,
+            updatedAt = recent,
+        )
+        val pr2 = Todo(
+            id = "t-stack-2",
+            title = "PR-2: Follow-up cleanup",
+            partOf = "c-pr-chain",
+            origin = "main",
+            after = listOf("t-stack-1"),
+            createdAt = recent,
+            updatedAt = recent,
+        )
+
+        val todos = listOf(parent, pr1, pr2)
+        val entries = assistantEntries(
+            conversation = "main",
+            main = "main",
+            todos = todos,
+            sessions = emptyList(),
+            interactions = emptyList(),
+            plans = emptyList(),
+            feed = emptyList(),
+            now = now,
+        )
+        val overview = buildRunningOverview(
+            running = entries.running,
+            allTodos = todos,
+            lookup = { null },
+            now = now,
+            parked = entries.parked,
+        )
+
+        val item = overview.externalItems.single()
+        assertTrue(item.waitingOnTitles.isEmpty())
+        assertEquals(OverviewSummary.ExternalPr(TodoRestStatus.PrInReview), item.summary)
+        val step2 = item.steps.first { it.todo.id == "t-stack-2" }
+        assertTrue(step2.queued)
+        assertEquals(listOf("PR-1: Core parser"), step2.waitingOnTitles)
+    }
+
+    @Test
+    fun `parent summary preserves real out-of-tree after prerequisite while excluding in-tree sibling`() {
+        val externalPrereq = Todo(
+            id = "t-ext-dep",
+            title = "Land shared contract",
+            origin = "main",
+            createdAt = earlier,
+            updatedAt = recent,
+        )
+        val parent = Todo(
+            id = "c-with-ext",
+            title = "Build mobile drawer",
+            kind = "concern",
+            origin = "main",
+            createdAt = earlier,
+            updatedAt = recent,
+        )
+        val child1 = Todo(
+            id = "t-c1",
+            title = "PR-1: Wire view model",
+            partOf = "c-with-ext",
+            origin = "main",
+            after = listOf("t-ext-dep"),
+            wait = TodoWait(kind = TodoWaitKind.ExternalEvent, reason = "Waiting on external review"),
+            createdAt = earlier,
+            updatedAt = recent,
+        )
+        val child2 = Todo(
+            id = "t-c2",
+            title = "PR-2: Polish animation",
+            partOf = "c-with-ext",
+            origin = "main",
+            after = listOf("t-c1"),
+            createdAt = recent,
+            updatedAt = recent,
+        )
+
+        val todos = listOf(externalPrereq, parent, child1, child2)
+        val overview = buildRunningOverview(
+            running = listOf(RunningEntry.Task(parent, TriageStatus.NotStarted), RunningEntry.Task(child2, TriageStatus.NotStarted)),
+            allTodos = todos,
+            lookup = { null },
+            now = now,
+        )
+
+        val item = overview.externalItems.single { it.id == "c-with-ext" }
+        assertEquals(listOf("Land shared contract"), item.waitingOnTitles)
+        assertEquals(OverviewSummary.WaitingAfter(listOf("Land shared contract")), item.summary)
+        val step2 = item.steps.first { it.todo.id == "t-c2" }
+        assertEquals(listOf("PR-1: Wire view model"), step2.waitingOnTitles)
+    }
+
+    @Test
+    fun `parent summary and step resolve parked review note, legacy external agent wait, and older over-48h parked child`() {
+        val stale72h = Instant.ofEpochMilli(now - 72 * 3_600_000L).toString()
+        val parentParkedNote = Todo(
+            id = "c-parked-note",
+            title = "Partner rollout",
+            kind = "concern",
+            origin = "main",
+            createdAt = earlier,
+            updatedAt = recent,
+        )
+        val parkedByReview = Todo(
+            id = "t-parked-review",
+            title = "Step 1: Partner sign-off",
+            partOf = "c-parked-note",
+            origin = "main",
+            supervision = Supervision(
+                state = "parked",
+                reviews = listOf(
+                    TaskReview(
+                        at = recent,
+                        verdict = "parked",
+                        note = "Paused for partner window agy-1234abcd\nInternal line",
+                    ),
+                ),
+            ),
+            createdAt = stale72h,
+            updatedAt = stale72h,
+        )
+        val queuedSibling = Todo(
+            id = "t-parked-next",
+            title = "Step 2: Flip rollout flag",
+            partOf = "c-parked-note",
+            origin = "main",
+            after = listOf("t-parked-review"),
+            createdAt = recent,
+            updatedAt = recent,
+        )
+        val legacySession = Session(
+            machineId = "box",
+            sessionId = "ses_legacy_wait",
+            title = "Legacy worker",
+            state = "idle",
+            status = "done",
+            work = WorkState(phase = "blocked", on = "external", wait = "Waiting on DNS propagation machine_id=host-9"),
+            updatedAt = recent,
+        )
+        val legacyParent = Todo(
+            id = "c-legacy-ext",
+            title = "DNS cutover",
+            kind = "concern",
+            origin = "main",
+            createdAt = earlier,
+            updatedAt = recent,
+        )
+        val legacyChild = Todo(
+            id = "t-legacy-child",
+            title = "Verify DNS record",
+            partOf = "c-legacy-ext",
+            origin = "main",
+            agents = listOf(TodoAgent(machineId = "box", sessionId = "ses_legacy_wait", title = "Legacy worker")),
+            createdAt = recent,
+            updatedAt = recent,
+        )
+
+        val todos = listOf(parentParkedNote, parkedByReview, queuedSibling, legacyParent, legacyChild)
+        val entries = assistantEntries(
+            conversation = "main",
+            main = "main",
+            todos = todos,
+            sessions = listOf(legacySession),
+            interactions = emptyList(),
+            plans = emptyList(),
+            feed = emptyList(),
+            now = now,
+        )
+        val overview = buildRunningOverview(
+            running = entries.running,
+            allTodos = todos,
+            lookup = { if (it == legacySession.key) legacySession else null },
+            now = now,
+            parked = entries.parked,
+        )
+
+        val noteItem = overview.externalItems.first { it.id == "c-parked-note" }
+        assertEquals(OverviewSummary.ExternalWait("Paused for partner window", null), noteItem.summary)
+        val reviewStep = noteItem.steps.first { it.todo.id == "t-parked-review" }
+        assertTrue(reviewStep.passiveExternal)
+        assertEquals("Paused for partner window", reviewStep.externalWaitReason)
+
+        val legacyItem = overview.externalItems.first { it.id == "c-legacy-ext" }
+        assertEquals(OverviewSummary.ExternalWait("Waiting on DNS propagation", null), legacyItem.summary)
+        val legacyStep = legacyItem.steps.first { it.todo.id == "t-legacy-child" }
+        assertTrue(legacyStep.passiveExternal)
+        assertEquals("Waiting on DNS propagation", legacyStep.externalWaitReason)
     }
 }

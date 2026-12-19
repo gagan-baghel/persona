@@ -6,48 +6,86 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
-// The CLAUDE.md of the assistant and of the health space are written on the assistant's machine right after the hub
-// starts, again only when what they say changes, and not while the machine is offline (refreshInstructions).
 func TestRefreshInstructions(t *testing.T) {
-	ctx := context.Background()
 	f := healthHub()
-	f.devices[0].Online = true
 	s := newTestService(t, f)
 	setSettings(t, s, func(v *Settings) { v.MachineID = "server" })
+	main, health := s.assistantRel(), s.healthRel()
+	refresh := func(online bool, version string, want ...string) {
+		t.Helper()
+		f.mu.Lock()
+		f.devices[0].Online, f.devices[0].Version = online, version
+		f.mu.Unlock()
+		before := len(f.prepared)
+		reads := countDeviceCalls(f, DeviceAll, DeviceDevicesList)
+		s.refreshInstructions(t.Context())
+		var dirs []string
+		for _, params := range f.prepared[before:] {
+			dir, _ := params["dir"].(string)
+			dirs = append(dirs, dir)
+		}
+		if added := countDeviceCalls(f, DeviceAll, DeviceDevicesList) - reads; !slices.Equal(dirs, want) || added != 1 {
+			t.Fatalf("build %q: prepared %v, want %v, with %d inventory reads, want 1", version, dirs, want, added)
+		}
+	}
+	refresh(false, "")
+	refresh(true, "", main, health)
+	refresh(true, "")
+	for _, version := range []string{"v1", "v2"} { // First reported build, then an independent upgrade.
+		refresh(true, version, main, health)
+		for _, dir := range []string{main, health} {
+			if got := s.prepared["server\x00"+dir].nodeVersion; got != version {
+				t.Errorf("cached build for %s = %q, want %q", dir, got, version)
+			}
+		}
+		refresh(true, version)
+	}
+	s.prepared["server\x00"+health] = preparedState{md: "old prompt", nodeVersion: "v2"}
+	refresh(true, "v2", health)
+	before := len(f.prepared)
+	if _, err := s.prepare(t.Context(), "server"); err != nil || len(f.prepared) != before+1 {
+		t.Fatalf("conversation prepare: %v, wrote %d directories", err, len(f.prepared)-before)
+	}
+	refresh(true, "v2")
+}
 
-	s.refreshInstructions(ctx)
-	if len(f.prepared) != 2 || f.prepared[0]["dir"] != s.assistantRel() || f.prepared[1]["dir"] != s.healthRel() {
-		t.Fatalf("after start: %v", f.prepared)
-	}
-	s.refreshInstructions(ctx)
-	if len(f.prepared) != 2 {
-		t.Fatalf("unchanged, written again: %d", len(f.prepared))
-	}
-	// What the machine has is not what this hub renders (an older hub's prompts): only that one is written.
-	s.preparedMu.Lock()
-	s.prepared["server\x00"+s.healthRel()] = preparedState{md: "old prompt"}
-	s.preparedMu.Unlock()
-	s.refreshInstructions(ctx)
-	if len(f.prepared) != 3 || f.prepared[2]["dir"] != s.healthRel() {
-		t.Fatalf("changed: %v", f.prepared[2:])
-	}
-	// A conversation started in between writes it too and counts as written.
-	if _, err := s.prepare(ctx, "server"); err != nil {
-		t.Fatal(err)
-	}
-	s.refreshInstructions(ctx)
-	if len(f.prepared) != 4 {
-		t.Fatalf("after prepare: %d", len(f.prepared))
-	}
+type settingsSkillDevices struct {
+	Devices
+	announced bool
+}
 
-	off := healthHub() // Online false
-	s = newTestService(t, off)
-	setSettings(t, s, func(v *Settings) { v.MachineID = "server" })
-	s.refreshInstructions(ctx)
-	if len(off.prepared) != 0 {
-		t.Fatalf("offline machine: %v", off.prepared)
+func (devices settingsSkillDevices) NodeAnnounced(machine, capability string) bool {
+	return devices.announced && machine == "server" && capability == nodeproto.AssistantSettingsSkillDefault
+}
+
+func TestRefreshInstructionsSettingsSkillCapability(t *testing.T) {
+	hub := healthHub()
+	hub.devices[0].Online = true
+	service := newTestService(t, hub)
+	setSettings(t, service, func(settings *Settings) { settings.MachineID = "server" })
+	devices := &settingsSkillDevices{Devices: newFleetDevs()}
+	service.devs = devices
+	for _, announced := range []bool{false, true, false} {
+		devices.announced = announced
+		hub.prepared = nil
+		service.refreshInstructions(t.Context())
+		if len(hub.prepared) != 2 {
+			t.Fatalf("announced=%t: prepared %d directories, want main and health", announced, len(hub.prepared))
+		}
+		for _, params := range hub.prepared {
+			flag, present := params["settings_v2"]
+			if announced && present || !announced && flag != true {
+				t.Errorf("announced=%t, dir=%s: settings_v2=%v, present=%t", announced, params["dir"], flag, present)
+			}
+		}
+		service.refreshInstructions(t.Context())
+		if len(hub.prepared) != 2 {
+			t.Fatalf("announced=%t: unchanged refresh repeated assistant.prepare", announced)
+		}
 	}
 }
 
@@ -94,8 +132,8 @@ type skillsNode struct {
 
 // skillsPrepared is one assistant.prepare: its directory, and whether the skill came with its files.
 type skillsPrepared struct {
-	dir   string
-	files bool
+	dir, settingsV2 string
+	files           bool
 }
 
 func newSkillsNode(f *fakeHub, digest string) *skillsNode {
@@ -120,8 +158,9 @@ func newSkillsNode(f *fakeHub, digest string) *skillsNode {
 	})
 	f.answerNode(DeviceAssistantPrepare, func(_ string, params json.RawMessage) (any, error) {
 		var a struct {
-			Dir    string `json:"dir"`
-			Skills []struct {
+			Dir        string          `json:"dir"`
+			SettingsV2 json.RawMessage `json:"settings_v2"`
+			Skills     []struct {
 				Name   string            `json:"name"`
 				Digest string            `json:"digest"`
 				Files  map[string][]byte `json:"files"`
@@ -130,7 +169,7 @@ func newSkillsNode(f *fakeHub, digest string) *skillsNode {
 		if err := json.Unmarshal(params, &a); err != nil {
 			return nil, err
 		}
-		p, need := skillsPrepared{dir: a.Dir}, []string{}
+		p, need := skillsPrepared{dir: a.Dir, settingsV2: string(a.SettingsV2)}, []string{}
 		for _, sk := range a.Skills {
 			switch {
 			case sk.Files != nil:
@@ -145,31 +184,27 @@ func newSkillsNode(f *fakeHub, digest string) *skillsNode {
 	return n
 }
 
-// A plugin skill an extension upgrade changes reaches the assistant's machine on the next refresh though the
-// CLAUDE.md stays the same: its files go to the node, and the health space's directory is prepared after them for
-// its copy. The files used to be dropped, as the CLAUDE.md had not changed, and the machine kept the old skill.
+// A plugin upgrade refreshes skills in both directories even if their instructions stay the same.
+// Older Nodes keep receiving Settings v2 even when the stored Labs preference is off.
 func TestRefreshInstructionsSkillChanged(t *testing.T) {
-	ctx := context.Background()
 	f := healthHub()
 	f.devices[0].Online = true
 	n := newSkillsNode(f, "v1")
 	s := newTestService(t, f)
-	setSettings(t, s, func(v *Settings) { v.MachineID = "server" })
 	mainDir, healthDir := s.assistantRel(), s.healthRel()
-
-	s.refreshInstructions(ctx)
-	s.refreshInstructions(ctx)
-	if want := []skillsPrepared{{mainDir, true}, {healthDir, false}}; !slices.Equal(n.prepares, want) || n.has != "v1" {
-		t.Fatalf("after start: %v, the node has %q", n.prepares, n.has)
-	}
-	n.digest = "v2"
-	s.refreshInstructions(ctx)
-	if want := []skillsPrepared{{mainDir, true}, {healthDir, false}}; !slices.Equal(n.prepares[2:], want) || n.has != "v2" {
-		t.Fatalf("after the upgrade: %v, the node has %q", n.prepares[2:], n.has)
-	}
-	s.refreshInstructions(ctx)
-	if len(n.prepares) != 4 {
-		t.Fatalf("unchanged, prepared again: %v", n.prepares[4:])
+	for _, step := range []struct {
+		digest     string
+		preference uint8
+	}{
+		{"v1", labsUnset}, {"v2", labsOff}, {"v3", labsOn},
+	} {
+		setSettings(t, s, func(v *Settings) { v.MachineID, v.SettingsV2.state = "server", step.preference })
+		n.digest, n.prepares = step.digest, nil
+		s.refreshInstructions(t.Context())
+		s.refreshInstructions(t.Context())
+		if want := []skillsPrepared{{mainDir, "true", true}, {healthDir, "true", false}}; !slices.Equal(n.prepares, want) || n.has != step.digest {
+			t.Fatalf("refresh with %+v: prepares %v (want %v), node has %q", step, n.prepares, want, n.has)
+		}
 	}
 }
 
@@ -190,8 +225,8 @@ func TestRefreshInstructionsSkillsNeed(t *testing.T) {
 		space string
 		want  []skillsPrepared // the conversation's start, then the refresh's
 	}{
-		{"", []skillsPrepared{{mainDir, false}, {mainDir, true}}},
-		{SpaceHealth, []skillsPrepared{{healthDir, false}, {mainDir, true}, {healthDir, false}}},
+		{"", []skillsPrepared{{mainDir, "true", false}, {mainDir, "true", true}}},
+		{SpaceHealth, []skillsPrepared{{healthDir, "true", false}, {mainDir, "true", true}, {healthDir, "true", false}}},
 	} {
 		n.has = "" // the machine lost its plugin skills (a new data directory)
 		from := len(n.prepares)

@@ -6,6 +6,7 @@ package nodeiphone
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -21,32 +22,57 @@ func init() { iphones = iphoneSessions{iphone.Default} }
 // (and reads its directory) only once something asks about iPhones.
 type iphoneSessions struct{ m func() *iphone.Manager }
 
-// iphoneBridgeSeen is the last answer of Bridge, kept a while: finding the bridge runs it (its version), and the
-// manager asks for the status every few seconds while the app waits on a pairing.
+// iphoneBridgeSeen is the last successful answer of Bridge, kept a while for the same manager and binary file:
+// finding the bridge runs it (its version), and the manager asks for the status every few seconds while the app waits
+// on a pairing. Negative and errored probes are never cached so installs, upgrades, removals, and transient canceled
+// contexts take effect immediately.
 var iphoneBridgeSeen struct {
 	sync.Mutex
-	at        time.Time
-	installed bool
-	version   string
+	at      time.Time
+	mgr     *iphone.Manager
+	path    string
+	stat    os.FileInfo
+	version string
 }
 
 const iphoneBridgeFresh = 30 * time.Second
 
+func sameBridgeFile(a, b os.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b) && a.ModTime().Equal(b.ModTime()) && a.Size() == b.Size()
+}
+
 // Bridge: installed, and its version ("persona-iphone-bridge 0.1.0 (wire 1)" says 0.1.0).
 func (s iphoneSessions) Bridge(ctx context.Context) (bool, string) {
+	m := s.m()
 	seen := &iphoneBridgeSeen
 	seen.Lock()
 	defer seen.Unlock()
-	if time.Since(seen.at) < iphoneBridgeFresh {
-		return seen.installed, seen.version
+
+	curPath, findErr := iphone.FindBridge()
+	var curStat os.FileInfo
+	if findErr == nil {
+		curStat, findErr = os.Stat(curPath)
 	}
-	b := s.m().Bridge(ctx)
+	if findErr == nil && seen.mgr == m && seen.path == curPath && sameBridgeFile(seen.stat, curStat) && time.Since(seen.at) < iphoneBridgeFresh {
+		return true, seen.version
+	}
+
+	b := m.Bridge(ctx)
 	version := b.Version
 	if f := strings.Fields(version); len(f) >= 2 {
 		version = f[1]
 	}
-	seen.at, seen.installed, seen.version = time.Now(), b.Installed, version
-	return b.Installed, version
+	if !b.Installed || b.Error != "" {
+		seen.at, seen.mgr, seen.path, seen.stat, seen.version = time.Time{}, nil, "", nil, ""
+		return b.Installed, version
+	}
+	afterStat, afterErr := os.Stat(b.Path)
+	if findErr == nil && afterErr == nil && b.Path == curPath && sameBridgeFile(curStat, afterStat) {
+		seen.at, seen.mgr, seen.path, seen.stat, seen.version = time.Now(), m, b.Path, afterStat, version
+	} else {
+		seen.at, seen.mgr, seen.path, seen.stat, seen.version = time.Time{}, nil, "", nil, ""
+	}
+	return true, version
 }
 
 // Devices are the manager's devices as links. Their network addresses stay on this computer.

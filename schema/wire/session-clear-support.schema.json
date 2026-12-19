@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "session-clear-support.schema.json",
+  "title": "Terminal context clear support",
+  "description": "The current node's support for terminal context clearing. Older hubs omit the machine field.",
+  "x-out": {
+    "go": "server/internal/proto/session_clear_support_gen.go",
+    "ts": "web/src/lib/session-clear-support-wire.ts"
+  },
+  "$defs": {
+    "SessionClearSupport": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["supported", "unsupported"]
+    }
+  }
+}

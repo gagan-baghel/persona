@@ -84,9 +84,10 @@ final class NewChatTopBarTests: XCTestCase {
         XCTAssertTrue(menu.waitForExistence(timeout: 20), "no sidebar button")
         RunLoop.current.run(until: Date().addingTimeInterval(1))
         menu.tap()
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "帮我约周五")).firstMatch
+        // Recent honors the hub's order, including when another chat has moved ahead of this fixture's first side chat.
+        let row = app.buttons.matching(identifier: "sidebar-conversation").firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10), "the sidebar did not list the conversation\n\(app.debugDescription)")
-        row.tap()
+        row.tapCenter()
         try newChat(app, from: "from the sidebar")
         app.terminate()
     }

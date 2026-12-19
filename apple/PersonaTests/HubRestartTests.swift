@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Synchronization
 import Testing
 @testable import Persona
 
@@ -211,6 +212,22 @@ import Testing
 
     // MARK: The socket through a restart
 
+    @Test(.timeLimit(.minutes(1))) func clientHelloSendsProtocolVersions() async throws {
+        let hub = try LoopbackHub()
+        defer { hub.stop() }
+        try await hub.ready()
+        let live = LiveConnection()
+        defer { live.disconnect() }
+        live.connect(ServerConfig(url: URL(string: "http://127.0.0.1:\(hub.port)")!, token: "t"))
+
+        try await until { hub.firstClientFrame != nil }
+        let data = try #require(hub.firstClientFrame)
+        let frame = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        #expect(frame?["type"] as? String == "client_hello")
+        #expect(frame?["client_protocol"] as? Int == 2)
+        #expect(frame?["min_hub_protocol"] as? Int == 1)
+    }
+
     /// A real socket on the loopback: the hub says hub_restarting and closes with 1001; the app drops into the
     /// restart's grace (still looking connected), comes back in well under a second, and takes the resumed hello.
     @Test(.timeLimit(.minutes(1))) func aPlannedRestartIsRiddenOut() async throws {
@@ -240,6 +257,59 @@ import Testing
         live.disconnect()
     }
 
+    @Test(arguments: [true, false])
+    func confirmedRecheckTriesTheVerifiedAddressAndRecoversIfItsSocketFails(upgradeWorks: Bool) async throws {
+        let first = try LoopbackHub(), second = try LoopbackHub()
+        defer { first.stop(); second.stop() }
+        try await first.ready()
+        try await second.ready()
+        let primary = URL(string: "http://127.0.0.1:\(first.port)")!
+        let alternative = URL(string: "http://127.0.0.1:\(upgradeWorks ? second.port : 1)")!
+        let config = ServerConfig(url: primary, token: "test")
+        var hub = PairedHub(config: config, hubID: "test-hub")
+        hub.mergePairingAddresses([ServerConfig(url: alternative, token: "test")])
+
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let model = AppModel(stateFolder: folder)
+        model.registry = HubRegistry(hubs: [hub])
+        model.buildLinks()
+        let link = try #require(model.link(""))
+        link.live.onConnected = nil
+        link.live.onEvent = nil
+        link.live.prepareConnection = nil
+        model.routeCheckForTests = { $0.url == primary ? .answers : .unreachable }
+        link.live.connect(config)
+        defer { model.suspendLinks() }
+        try await until { link.live.state == .connected }
+
+        model.routesInForeground = true
+        let generation = link.live.generation
+        let probes = Mutex<[URL]>([])
+        model.routeCheckForTests = { candidate in
+            probes.withLock { $0.append(candidate.url) }
+            return candidate.url == alternative ? .answers : .unreachable
+        }
+        await model.recheckDirectRoutes(link)
+        #expect(link.live.generation == generation)
+        #expect(link.live.currentConfig?.url == primary)
+        await model.recheckDirectRoutes(link)
+        #expect(link.live.generation == generation + 1)
+
+        // A successful handoff uses the verified challenger without a second race.
+        // If its upgrade fails, the following dial gives the former route a chance even though both pass health.
+        model.routeCheckForTests = { candidate in
+            probes.withLock { $0.append(candidate.url) }
+            return .answers
+        }
+        let expectedURL = upgradeWorks ? alternative : primary
+        let expectedGeneration = generation + (upgradeWorks ? 1 : 2)
+        try await until {
+            link.live.generation == expectedGeneration && link.live.state == .connected && link.live.currentConfig?.url == expectedURL
+        }
+        #expect(probes.withLock { Array($0.dropFirst(4)) } == (upgradeWorks ? [] : [primary]))
+    }
+
     private func until(_ ok: () -> Bool) async throws {
         for _ in 0..<200 where !ok() { try await Task.sleep(for: .milliseconds(25)) }
         #expect(ok())
@@ -255,6 +325,7 @@ private final class LoopbackHub: @unchecked Sendable {
     private let queue = DispatchQueue(label: "loopback-hub")
     private var connections: [NWConnection] = []
     private var count = 0
+    private var firstReceivedFrame: Data?
 
     init() throws {
         let params = NWParameters.tcp
@@ -265,6 +336,7 @@ private final class LoopbackHub: @unchecked Sendable {
     }
 
     var port: UInt16 { listener.port?.rawValue ?? 0 }
+    var firstClientFrame: Data? { queue.sync { firstReceivedFrame } }
 
     func ready() async throws {
         listener.start(queue: queue)
@@ -297,7 +369,11 @@ private final class LoopbackHub: @unchecked Sendable {
     }
 
     private func read(_ c: NWConnection) {
-        c.receiveMessage { [weak self] _, _, _, error in if error == nil { self?.read(c) } }
+        c.receiveMessage { [weak self] data, _, _, error in
+            guard error == nil, let self else { return }
+            if self.firstReceivedFrame == nil { self.firstReceivedFrame = data }
+            self.read(c)
+        }
     }
 
     private func send(_ c: NWConnection, _ text: String) {

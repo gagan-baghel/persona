@@ -14,9 +14,7 @@ final class IdleSpaceMenuUITests: XCTestCase {
     }
 
     @MainActor func testIdleSpaceAndHeaderLongPressOpenTheSpaceMenu() throws {
-        guard let hub = ProcessInfo.processInfo.environment["PERSONA_IDLE_SPACES_HUB"] else {
-            throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_LOOSE=1 (PERSONA_IDLE_SPACES_HUB)")
-        }
+        let hub = try UITestHub.url("PERSONA_IDLE_SPACES_HUB", flags: "MOCK_LOOSE=1")
         app = XCUIApplication()
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
         app.launchArguments = ["-pairURL", pair, "-app.tab", "chats", "-tab", "dev", "-dev.openChat", "",

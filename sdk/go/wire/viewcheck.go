@@ -15,12 +15,13 @@ import (
 )
 
 const (
-	ItemsMost  = 300
-	StringMost = 2000
-	StateMost  = 16 << 10
-	SeriesMost = 4
-	PointsMost = 120
-	StatsMost  = 6
+	ItemsMost             = 300
+	StringMost            = 2000
+	StateMost             = 16 << 10
+	WorkspaceEnvelopeMost = 32 << 10
+	SeriesMost            = 4
+	PointsMost            = 120
+	StatsMost             = 6
 	// The code a view carries (code texts and diff lines, UI version 4) is at most CodeMost bytes, and a diff at most
 	// DiffLinesMost lines: an extension pages the rest (code's load, diff's collapsed and load).
 	CodeMost      = 4 << 20
@@ -99,6 +100,7 @@ func DecodeCheckedStreamViewJSON(raw []byte) (View, error) {
 }
 
 func decodeCheckedView(raw []byte, hubNames bool) (View, error) {
+	raw = NormalizeChartPointsJSON(raw)
 	if err := ValidateJSON("View", raw); err != nil {
 		return View{}, err
 	}
@@ -113,7 +115,14 @@ func checkViewSemantics(v *View, hubNames bool) error {
 	if len(v.State) > StateMost {
 		return fmt.Errorf("state: more than %d bytes", StateMost)
 	}
+	if err := checkViewV14(v); err != nil {
+		return err
+	}
 	for _, a := range Actions(v) {
+		if a.Copy != nil && (a.Set != nil || a.Push != nil || a.Pop || a.Open != "" || a.Reply != "" ||
+			a.Submit || a.Confirm != "" || len(a.Values)+len(a.ValueBindings) != 0) {
+			return fmt.Errorf("action %s: copy is local and cannot combine with another action, confirm, submit or values", a.ID)
+		}
 		if a.Push != nil && len(a.Push.State) > StateMost {
 			return fmt.Errorf("action %s: the state it pushes is more than %d bytes", a.ID, StateMost)
 		}
@@ -150,6 +159,12 @@ func checkViewSemantics(v *View, hubNames bool) error {
 		}
 	}
 	for i, s := range v.Sections {
+		if s.Collapsed != SectionFoldFlagDefault && s.Collapsible != SectionFoldFlagTrue {
+			return fmt.Errorf("section %d: collapsed requires collapsible", i)
+		}
+		if err := checkVisibleV15(s.Visible, v.Model); err != nil {
+			return fmt.Errorf("section %d visible: %w", i, err)
+		}
 		for j, e := range s.Items {
 			// a grid's or a carousel's tiles, a graph's nodes, a scene's pins and a map's markers are components of the page each
 			if n += max(1, len(e.Tiles)+len(e.Nodes)+len(e.Pins)+len(e.Markers)); n > ItemsMost {
@@ -167,6 +182,10 @@ func checkViewSemantics(v *View, hubNames bool) error {
 				err = CheckHTTPS(e.URL, "link")
 			case "field":
 				switch {
+				case e.Bind != "" && e.Kind == FieldKindSecret:
+					err = errors.New("a secret field cannot bind to the view model")
+				case isForbiddenProtoKey(e.Bind):
+					err = errors.New("bind: forbidden prototype-chain key")
 				case e.Kind == "choice" && len(e.Choices) == 0:
 					err = errors.New("a choice field needs choices")
 				case e.Kind == "secret" && e.Value != "":
@@ -227,6 +246,12 @@ func checkViewSemantics(v *View, hubNames bool) error {
 			}
 			if err == nil {
 				err = pc.checkV12(&e)
+			}
+			if err == nil {
+				err = pc.checkV14(&e)
+			}
+			if err == nil {
+				err = checkComponentV15(&e, v.Model)
 			}
 			if err == nil && code > CodeMost {
 				err = fmt.Errorf("a view carries at most %d bytes of code: page the rest (load)", CodeMost)
@@ -354,7 +379,10 @@ func checkChart(e Component) error {
 			}
 		}
 	}
-	return checkChartV6(e)
+	if err := checkChartV6(e); err != nil {
+		return err
+	}
+	return checkChartV17(&e)
 }
 
 func checkStats(stats []Stat) error {
@@ -362,13 +390,13 @@ func checkStats(stats []Stat) error {
 		return fmt.Errorf("a stat_grid has 1 to %d stats", StatsMost)
 	}
 	for k, st := range stats {
-		if st.Label == "" || st.Value == "" {
+		if (st.Label == "" && len(st.Bindings["label"]) == 0) || (st.Value == "" && len(st.Bindings["value"]) == 0) {
 			return fmt.Errorf("stat %d: label and value", k)
 		}
 		if utf8.RuneCountInString(st.Label)+utf8.RuneCountInString(st.Value)+utf8.RuneCountInString(st.Detail) > StringMost {
 			return fmt.Errorf("stat %d: too long", k)
 		}
-		if !slices.Contains(tones, st.Tone) {
+		if st.Tone != "" && !slices.Contains(tones, st.Tone) {
 			return fmt.Errorf("stat %d: tone is neutral, positive, caution or danger", k)
 		}
 		if err := checkSpark(st.Spark); err != nil {

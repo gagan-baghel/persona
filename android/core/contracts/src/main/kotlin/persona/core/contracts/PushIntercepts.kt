@@ -1,12 +1,17 @@
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+
 package persona.core.contracts
 
+import kotlinx.serialization.KeepGeneratedSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-/** One push the hub held in low-distraction mode. Optional destination fields allow rolling upgrades. */
-@Serializable
+/** One push the hub held in low-distraction or attention mode. Optional destination fields allow rolling upgrades. */
+@KeepGeneratedSerializer
+@Serializable(with = PushInterceptSerializer::class)
 data class PushIntercept(
     val at: String,
+    @WireEnum("P0", "P1", "P2", "unknown")
     val level: String,
     val reason: String,
     val summary: String? = null,
@@ -22,8 +27,16 @@ data class PushIntercept(
     val url: String? = null,
 )
 
-@Serializable
-data class LnModeResponse(val enabled: Boolean)
+object PushInterceptSerializer : WireSerializer<PushIntercept>(PushIntercept.generatedSerializer())
 
-@Serializable
-data class PushInterceptsResponse(val intercepts: List<PushIntercept>)
+@KeepGeneratedSerializer
+@Serializable(with = LnModeResponseSerializer::class)
+data class LnModeResponse(val enabled: Boolean = false)
+
+object LnModeResponseSerializer : WireSerializer<LnModeResponse>(LnModeResponse.generatedSerializer())
+
+@KeepGeneratedSerializer
+@Serializable(with = PushInterceptsResponseSerializer::class)
+data class PushInterceptsResponse(val intercepts: List<PushIntercept> = emptyList())
+
+object PushInterceptsResponseSerializer : WireSerializer<PushInterceptsResponse>(PushInterceptsResponse.generatedSerializer())

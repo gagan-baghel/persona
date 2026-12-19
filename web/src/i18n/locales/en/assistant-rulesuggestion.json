@@ -15,7 +15,7 @@
   "made_standing": "Standing authorization added.",
   "made_delegate": "No rule was stored and nothing was turned on.",
   "where": "Listed and removed in Settings › {tab} › {list}.",
-  "where_delegate": "No app has a switch for this yet: it is turned on in the assistant's configuration file on the hub's computer ({setting}).",
+  "where_delegate": "No app has a switch for this yet: it is turned on in the assistant's configuration file on the computer running the Persona server ({setting}).",
   "open_settings": "Open settings",
   "hidden": "Not suggested again for 30 days.",
   "failed": "Couldn't save your answer. {error}"

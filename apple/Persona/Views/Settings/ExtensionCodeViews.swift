@@ -1,4 +1,5 @@
 import SwiftUI
+import PersonaWire
 
 // The code-hosting components drawn with the design system (#2961, docs/extensions/extensions.md「UI version 4: code hosting」). Each is drawn
 // from plain values (ExtensionCodeModels.swift works them out); `ExtensionCodePage.swift` maps the wire's
@@ -398,7 +399,7 @@ struct CodeDiffFileHeader: View {
     private var fold: some View {
         Button(action: toggle) {
             HStack(spacing: Theme.Space.s) {
-                ThemedIcon(folded ? Theme.Icon.disclosure : Theme.Icon.expand)
+                DisclosureChevron(open: !folded)
                     .foregroundStyle(.secondary)
                     .scaledFrame(width: Theme.Size.iconS, height: Theme.Size.iconS)
                 if let l = CodeFileStatus.letter(status) {
@@ -454,7 +455,7 @@ struct CodeTreeRowView: View {
                 if !drills {
                     Group {
                         if n.isDir {
-                            ThemedIcon(row.open ? Theme.Icon.expand : Theme.Icon.disclosure)
+                            DisclosureChevron(open: row.open)
                                 .foregroundStyle(.secondary)
                         } else {
                             Color.clear
@@ -517,20 +518,14 @@ struct CodeTreeRowView: View {
 
 // MARK: Comments
 
-/// The relative time of an RFC 3339 instant ("3 hours ago"), or the text as it came when it is no instant.
+/// When a comment was written, from its RFC 3339 instant, said the one way (`WhenText`, docs/design/DESIGN_SYSTEM.md
+/// "5.8 Times", #25679): "3 hr. ago" today, "Nov 5" before today. Text that is no instant shows as it came.
 enum CodeTime {
-    static func relative(_ s: String?, now: Date = .now) -> String? {
+    static func text(_ s: String?, now: Date = AppClock.now) -> String? {
         guard let s, !s.isEmpty else { return nil }
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = f.date(from: s) ?? {
-            f.formatOptions = [.withInternetDateTime]
-            return f.date(from: s)
-        }()
-        guard let date else { return s }
-        let r = RelativeDateTimeFormatter()
-        r.unitsStyle = .short
-        return r.localizedString(for: date, relativeTo: now)
+        guard let date = JSON.parseDate(s) else { return s }
+        let said = WhenText.text(of: date, now: now)
+        return said.isEmpty ? nil : said
     }
 }
 
@@ -553,7 +548,7 @@ struct CodeCommentView: View {
             HStack(spacing: Theme.Space.s) {
                 ThemedIcon(Theme.Icon.dot).font(Theme.Font.caption).foregroundStyle(.tertiary)
                 Text("\(author) \(markdown)").font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(2)
-                if let t = CodeTime.relative(at) { Text(t).font(Theme.Font.caption).foregroundStyle(.tertiary).lineLimit(1) }
+                if let t = CodeTime.text(at) { Text(t).font(Theme.Font.caption).foregroundStyle(.tertiary).lineLimit(1) }
                 Spacer(minLength: 0)
             }
             .accessibilityElement(children: .combine)
@@ -563,7 +558,7 @@ struct CodeCommentView: View {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     HStack(spacing: Theme.Space.s) {
                         Text(author).font(Theme.Font.labelStrong).lineLimit(1)
-                        if let t = CodeTime.relative(at) { Text(t).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1) }
+                        if let t = CodeTime.text(at) { Text(t).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1) }
                         if let badge {
                             Chip(text: badge.text, look: badge.tone == nil || badge.tone == "neutral" ? .neutral : .tint(ExtensionUIStyle.tone(badge.tone)))
                                 .lineLimit(1)

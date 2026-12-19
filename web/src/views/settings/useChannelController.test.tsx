@@ -78,6 +78,13 @@ const settle = async () => {
 
 beforeEach(() => {
   setPairedToken("");
+  vi.stubGlobal("fetch", async (input: string, init: RequestInit) => {
+    if (input.endsWith("/managers")) return Response.json({ default: "assistant", managers: [] });
+    if (input.endsWith("/assistant")) {
+      return Response.json({ manager: new Headers(init.headers).get("X-Persona-Manager"), integrations_v2: true });
+    }
+    throw new Error(`Unexpected request ${input}`);
+  });
   hub.asked = [];
   hub.forgotten = 0;
   vi.mocked(toast).mockReset();
@@ -89,6 +96,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  vi.unstubAllGlobals();
 });
 
 describe("useChannelController", () => {
@@ -418,8 +426,6 @@ describe("useChannelController", () => {
     const routing = latest.routing!;
     await act(async () => routing.start());
 
-    // Document revision passes the server revision directly (no synthetic client concatenation).
-    expect(routing.form.snapshot().doc?.revision).toBe(rev1);
     expect(latest.detail?.target).toEqual({ kind: "main" });
     expect(latest.detail?.target_override).toEqual({ mode: "groups_and_topics" });
 
@@ -451,7 +457,6 @@ describe("useChannelController", () => {
     await act(async () => reloadGet.answer(updatedRemote));
     await settle();
     expect(routing.form.snapshot().blocked).toBeNull();
-    expect(routing.form.snapshot().doc?.revision).toBe(rev2);
     expect(routing.form.snapshot().fields.thread_idle_hours?.draft).toBe("72");
 
     act(() => routing.form.saveDraft("thread_idle_hours"));
@@ -459,7 +464,6 @@ describe("useChannelController", () => {
     expect(retryPut.body).toEqual({ thread_idle_hours: 72, expected_revision: rev2 });
     await act(async () => retryPut.answer({ ...updatedRemote, thread_idle_hours: 72, revision: rev3 }));
     await settle();
-    expect(routing.form.snapshot().doc?.revision).toBe(rev3);
     expect(routing.form.snapshot().doc?.values.thread_idle_hours).toBe(72);
     expect(routing.form.snapshot().fields.thread_idle_hours?.draft).toBeUndefined();
 

@@ -202,7 +202,7 @@ module off change from found to not found; confirm with the owner"). The owner's
 
 - `recordingwire` counts as Core. The contract package (1,805 non-test lines, `git ls-files server/internal/recordingwire`
   without tests) is the Core's vocabulary for recordings; moving types into it is not a Core reduction.
-- The extension write path to recording files stays in Core (`ApplyExtension`, `server/internal/assistant/kb_rpc.go:259`;
+- The extension write path to recording files stays in Core (`ApplyExtension`, `server/internal/assistant/knowledge/kb_rpc.go:259`;
   `editTagging`, `server/internal/kb/attribution.go:420`). It was open question 6; it is closed.
 - Crash recovery: see section 3.2 (iii). It stays in Core and keeps running in `NewStore` as today, so the old plan's decision
   "recover at module start plus lazily" is not needed (open question 4 is closed).
@@ -232,8 +232,8 @@ the core (https://github.com/nwverse/persona/issues/13407#issuecomment-712177382
   lines (comments and blanks included), as `core_size.py` counts them; I did not run `core_size.py` itself (no Go toolchain
   on the machine I worked on).
 - **Today the module being off only removes the module's own seam.** The recording lanes are not gated on it: `WriteMinutes`,
-  `TitleRecordings` and `WriteDayRecaps` run from `server/internal/assistant/kb_lanes.go:118,121,124` and `PruneRecordings`
-  and `SummarizeRecordings` from `server/internal/assistant/kb.go:538,543` whether or not the module is loaded; the module
+  `TitleRecordings` and `WriteDayRecaps` run from `server/internal/assistant/knowledge/kb_lanes.go:118,121,124` and `PruneRecordings`
+  and `SummarizeRecordings` from `server/internal/assistant/knowledge/kb.go:538,543` whether or not the module is loaded; the module
   only fills the engine's callbacks (`Layer.Hook`, `server/internal/modules/recording/layer.go:25-30`; `recordingHook`
   calls it only when `s.rec != nil`, `server/internal/assistant/recording.go:133`). Reads, the index and the web detail
   differ: the server answers them with the module off; the web hides them (section 8). So "stop the lanes with the module off"
@@ -329,16 +329,16 @@ Not counted as recording: `attribution.go` (extension write attribution; `editTa
 | `kb/edit.go:73-95,233-247`, `kb/attribution.go:420-446` | `putEntity`, `putSummary`, `editTagging`: for a recording they take `recFilesMu` and run `recoverRecordingLocked` | write, generic | stays: every meta.json writer goes through `putEntity` |
 | `kb/readonly.go:49,80` | a read-only archive refuses a pending journal (`:49`) and decodes `Recording` (`:80`) | read | unchanged: precedent for reading without the writer |
 | `kb/archive.go` (callback fields `RecordingDaysFunc`, `MinutesDaysFunc`, `MeetingChanged`, `MinutesWritten`, `DayRecapWritten`, `DayRecordingName`) | settings and callbacks | callbacks | stay; nil callbacks are no-ops today |
-| `assistant/kb.go:538,543` | the retention tick `PruneRecordings` and `SummarizeRecordings(ctx, 3)` | write, every tick | prune stays (3.2); summarise is the module's (gated) |
-| `assistant/kb_lanes.go:118,121,124` | lanes `WriteMinutes(ctx,2)`, `TitleRecordings(ctx,2)`, `WriteDayRecaps(ctx,1)` | background jobs | the module's (gated by the port) |
-| `modules/briefing/day.go:33` | `Day` and its recording/recap reads for the evening briefing | read | unchanged (R) |
-| `assistant/tools_apps.go:80-81,168-190,743-789` | `kb_list`/`kb_get` of recordings: `Recordings()`, `Recording(id)`, `PhotosMarkdown`, the trimmed-transcript note | read | unchanged (R) |
+| `assistant/knowledge/kb.go:538,543` | the retention tick `PruneRecordings` and `SummarizeRecordings(ctx, 3)` | write, every tick | prune stays (3.2); summarise is the module's (gated) |
+| `assistant/knowledge/kb_lanes.go:118,121,124` | lanes `WriteMinutes(ctx,2)`, `TitleRecordings(ctx,2)`, `WriteDayRecaps(ctx,1)` | background jobs | the module's (gated by the port) |
+| `assistant/briefingadapt/day.go:34` | `Day` and its recording/recap reads for the evening briefing | read | unchanged (R) |
+| `assistant/kbtools/kbtools.go` (`recordingLines`, `recordingsAt`) | `kb_list`/`kb_get` of recordings: `Recordings()`, `Recording(id)`, `PhotosMarkdown`, the trimmed-transcript note | read | unchanged (R) |
 | `assistant/space_recordings.go:160` | `HoldsRecording` | read | unchanged (R) |
 | `assistant/profile.go`, `assistant/settings_tool.go` | `kb.MinutesDaysFor` | pure | unchanged (R) |
-| `assistant/kb_rpc.go:259` | `ApplyExtension` | write, extension | stays (decided) |
+| `assistant/knowledge/kb_rpc.go:259` | `ApplyExtension` | write, extension | stays (decided) |
 
 The core callers that only read are exactly the ones the review found: `kb/items.go`, `find.go`, `update.go` (Detail),
-`assistant/tools_apps.go`, `briefing_day.go`. The core sections that write under recording locks are `kb/edit.go:73-95,233-247`
+`assistant/kbtools/kbtools.go`, `briefing_day.go`. The core sections that write under recording locks are `kb/edit.go:73-95,233-247`
 and `kb/attribution.go:420-446` (`recFilesMu`), `kb/update.go:771` and `kb/dedupe.go:519` (`recMu`).
 
 ### 2b. Recording to core kb (what the module uses of kb)
@@ -382,7 +382,7 @@ and the background work, and reaches Core's storage primitives through a port.**
 // package recordingwire (contract). kb holds Engine.Recordings Provider; it is never nil: with the module absent it is a
 // no-op value, so a call site never checks.
 type Provider interface {
-	// Background rounds, same cadence and lane names as today (assistant/kb_lanes.go, assistant/kb.go).
+	// Background rounds, same cadence and lane names as today (assistant/knowledge/kb_lanes.go, assistant/knowledge/kb.go).
 	WriteMinutes(ctx context.Context, max int) int
 	TitleRecordings(ctx context.Context, max int) int
 	WriteDayRecaps(ctx context.Context, max int) int
@@ -430,7 +430,7 @@ triggers deletion", and equally never *stops* a deletion the user asked for). Re
 running in Core with the module off**, exactly as today. What it costs in lines: section 1's K column, **865 lines stay in
 Core** (`pruneRecordings` 70, `trimPruned` 22, the trim 110, the photo book and `trimPhotosLocked` 251, the meeting.json update
 primitive 109, the commit primitive 137, the planners and the tombstones). It runs, in the order of today's tick
-(`assistant/kb.go:538`), `pruneRecordings`, then the module's `AfterPrune` (the hub transcript sweep) only when the module is on.
+(`assistant/knowledge/kb.go:538`), `pruneRecordings`, then the module's `AfterPrune` (the hub transcript sweep) only when the module is on.
 What retention does not do with the module off: it does not run `sweepTranscriptions`'s repairs and "make minutes again after
 the final pass" (they write minutes, a module job); an unfinished final pass leaves its audio on disk until the trim removes
 the whole audio directory, which `trimRecording` does for every recording past `recording_days`
@@ -507,7 +507,7 @@ Same as before: the interfaces and types are in the contract package, pure; `int
 module (`TestCoreImportsNoModule`); the module imports the contract and the library packages it already imports. The adapter
 that implements `Core` is in `internal/kb` (a recording-port file). With no import of `internal/kb` left in the module, the
 `recording internal/kb` pair is deleted by the PR that removes the last import (a stale pair fails the guard). The
-`knowledge-ui internal/kb` line is a different module and is not touched. Whether this design gets there: section 6, PR 5.
+`knowledge-history internal/kb` line (`knowledge-ui` until #16266) is a different module and is not touched. Whether this design gets there: section 6, PR 5.
 
 ## 4. Locks and data
 
@@ -566,7 +566,7 @@ for it is the follow-up in section 8. I did not check how the clients draw the s
 PR 1 is **done**: #15022 (the `recordingwire` contract) and #15086 (the method-carrying types made movable, 44 methods into kb
 functions, types moved). The first version's PR 2 (the port with every Core call site rerouted) is replaced; read call
 sites do not change now because the reader stays in kb, so **the new PR 2 is smaller than the old one**: it touches the four
-write/lane call sites in `assistant/kb.go` and `assistant/kb_lanes.go`, not about fifteen files.
+write/lane call sites in `assistant/knowledge/kb.go` and `assistant/knowledge/kb_lanes.go`, not about fifteen files.
 
 Each PR is a pure move or an interface extraction; with the module on, the default build and the wire stay byte-identical.
 **Verification for every PR:** the kb and module test suites with a test database under the default build, `persona_without_recording`
@@ -581,7 +581,7 @@ before and after; plus the script checks below).
 | # | PR | Files | Non-test lines out of Core | Tests that move | Conflicts |
 | --- | --- | --- | --- | --- | --- |
 | 1 | done: `recordingwire` and movable types (#15022, #15086) | | 0 net (contracts count as Core) | | |
-| 2 | **Reader/writer split and the write-side port.** Split the mixed files by function into reader, kept-write and writer files (a move inside the package); add `Provider` with a no-op value and gate the lanes, summarise and after-prune on it; the audio hook; a Core delete route; the derived `paused` response field; the new module-off checks | `recordings.go`, `minutes.go`, `day_recap.go`, `day_recap_write.go`, `recording_day.go`, `recording_photos.go`, `recording_commit.go`, `recording_title.go`, `recording_space.go`, `live.go`, `meeting.go`, `transcription.go`, `hub_segments.go` (split only); `assistant/kb.go`, `kb_lanes.go`; `modules/recording/layer.go` | 0 (adds about 250 to 350 in Core: the port types, the no-op, the route, the paused field; estimate) | the module-off test is new; no test moves | `assistant/kb_lanes.go`, `kb.go`; the split touches the files PRs 3 to 5 move |
+| 2 | **Reader/writer split and the write-side port.** Split the mixed files by function into reader, kept-write and writer files (a move inside the package); add `Provider` with a no-op value and gate the lanes, summarise and after-prune on it; the audio hook; a Core delete route; the derived `paused` response field; the new module-off checks | `recordings.go`, `minutes.go`, `day_recap.go`, `day_recap_write.go`, `recording_day.go`, `recording_photos.go`, `recording_commit.go`, `recording_title.go`, `recording_space.go`, `live.go`, `meeting.go`, `transcription.go`, `hub_segments.go` (split only); `assistant/knowledge/kb.go`, `kb_lanes.go`; `modules/recording/layer.go` | 0 (adds about 250 to 350 in Core: the port types, the no-op, the route, the paused field; estimate) | the module-off test is new; no test moves | `assistant/knowledge/kb_lanes.go`, `kb.go`; the split touches the files PRs 3 to 5 move |
 | 3 | **done**: the minutes and day-recap writers, into `server/internal/modules/recording/writers`, behind the storage port `recordingwire.Core` (32 methods; see "PR 3 has landed" at the top) | `minutes.go`, `minutes_overview.go`, `minutes_timeout.go`, `day_recap.go`, `day_recap_write.go` (moved whole; the declarations readers name stayed in the `_read.go` and `_keep.go` files) | about 3,570 out of `internal/kb`; about 500 into `recordingwire` (Core) | the minutes and day-recap tests and their prompt goldens, and the tests of other files that ran the minutes round; `internal/kb` keeps the reader, trim and module-off tests with minutes written as files | the port is the one PR 4 and PR 5 extend |
 | 4 | **done**: photos, audio, titles, transcription, the hub's transcript (see "PR 4 has landed" at the top; `echo.go` stayed) | `recording_photos.go` W side, `recording_audio.go`, `recording_title.go` W side, `transcription.go` W side, `hub_segments.go` W side | estimated about 2,580 (709 + 940 + 237 + 264 + 247 + 191 = 2,588, less declarations); measured 2,189 out of `internal/kb`, 321 into `recordingwire`, a net 1,867 | `recording_photos_test.go`, `recording_audio_test.go`, `recording_title_test.go`, `transcription*_test.go`, `hub_segments_test.go`, `echo_test.go`, `recordings_echo_test.go` | the audio socket and `meeting_audio.go` in the module; decide the audio `recFilesMu` read-lock wrapper (section 4) |
 | 5 | **done**: the store's write half (see "PR 5 has landed" at the top: measured 2,379 out of `internal/kb`, 145 into the contracts, a net 2,230; the debt line kept, shortened). As planned: | `recordings.go` W side (608), `recording_day.go` W side (472), `live.go` (708), `meeting.go` W side (254), `meeting_material.go` (334), `recording_commit.go` W side (34), `recording_space.go` (3), `recording_upload_rest.go` (124) and the decision on `echo.go` (180); the module's imports of `internal/kb` replaced by the contract | about 2,400 (2,413, less declarations) | `recordings_test.go`, `live_test.go`, `meeting*_test.go`; kb keeps black-box tests with a fake provider and the reader/commit/retention tests | `store.go`, `edit.go`; the `liveMu`/`meetMu` order test |
@@ -666,7 +666,7 @@ walk (risk 1), the index purge on a path class change (the search view does not 
 3. **Photo reads and audio playback with the module off. DECIDED by the supervisor (the owner's rule: what the user
    has stays readable): photo lists and images are readable through Core's read-only routes; stored audio is not applicable.**
    - Photos, implemented: `GET /api/v1/recordings/{id}/photos` and `GET …/photos/{n}` are served by Core
-     (`assistant/kb_recording_media.go`, reading `kb.Engine.PhotosRead` and `PhotoImage` in `kb/recording_photos_read.go`)
+     (`assistant/knowledge/kb_recording_media.go`, reading `kb.Engine.PhotosRead` and `PhotoImage` in `kb/recording_photos_read.go`)
      with the module on and off: the same paths, full credentials only, the existing JSON and image responses, and the
      existing `410`/`404` and knowledge-base `503` errors. They write nothing. Adding and deleting photos stay the
      module's routes; the module no longer registers its copies of the GETs.

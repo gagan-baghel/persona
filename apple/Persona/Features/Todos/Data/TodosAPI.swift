@@ -35,6 +35,8 @@ nonisolated enum TodoNotThere {
 /// route's own codes, which means the route is not there, so the answer goes through today's routes instead.
 nonisolated enum TodoAskRefusal {
     static let stale = "ask_stale"
+    /// 409 on a blocked round (#25534): only its recorded answer can be sent again; the hub's message names it.
+    static let answerRecorded = "answer_recorded"
     static let notFound = "ask_not_found"
 
     /// The route is not there: 405, or a 404 that names neither the to-do nor the ask.
@@ -70,7 +72,19 @@ nonisolated extension APIClient {
         id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))) ?? id
     }
 
-    private struct TodoAnswer: Decodable, Sendable { var todo: TodoItem }
+    private struct TodoAnswer: Decodable, Sendable {
+        var todo: TodoItem
+        /// What the closed to-do's Agent still runs (#25811); absent when nothing does, and from an older hub.
+        var stillRunning: StillRunningWork?
+
+        enum CodingKeys: String, CodingKey { case todo, stillRunning = "still_running" }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            todo = try c.decode(TodoItem.self, forKey: .todo)
+            stillRunning = (try? c.decodeIfPresent(StillRunningWork.self, forKey: .stillRunning)).flatMap { $0 }
+        }
+    }
 
     /// `GET /api/v1/todos/{id}`: the row as the list has it, its view included. The answer names no manager: the caller
     /// keeps the list's stamp (it asked through the to-do's manager). `TodoNotThere` when the hub has no such route.
@@ -90,10 +104,18 @@ nonisolated extension APIClient {
         return ViewedTodo(todo: answer.todo, view: answer.view)
     }
 
-    /// `GET /api/v1/todos/places`: All To-dos, Today, Upcoming and each project with open to-dos, and the list's
-    /// counts. Asked only while the hub lists `todo_places`; `TodoNotThere` from a hub without it.
-    func todoPlaces() async throws -> TodoPlaces {
-        try await getDecodedOffMain("/api/v1/todos/places", as: TodoPlaces.self)
+    /// All To-dos, Today, Upcoming and each project with open to-dos, and the list's counts. Asked only while the hub
+    /// lists `todo_places`; `TodoNotThere` from a hub without it.
+    ///
+    /// The task-workspace module's `/places` (#34278) serves one Manager's answer, while `/api/v1/todos/places` is the
+    /// hub's merged read that stamps each project place with its manager. A single-manager hub uses the module route,
+    /// with the legacy route as its N-1 fallback; a multi-manager hub keeps the merged read.
+    func todoPlaces(viaTaskWorkspaceModule: Bool = true) async throws -> TodoPlaces {
+        try await TaskRouteFallback.read(canonical: viaTaskWorkspaceModule && taskWorkspaceModule) {
+            try await getDecodedOffMain("/api/v1/modules/task-workspace/places", as: TodoPlaces.self)
+        } legacy: {
+            try await getDecodedOffMain("/api/v1/todos/places", as: TodoPlaces.self)
+        }
     }
 
     /// Someday (`PUT …/someday`): back on `until`, or with none on no set day. The hub answers the to-do; its `view`
@@ -116,17 +138,29 @@ nonisolated extension APIClient {
     // again on its own once it may have reached the hub.
 
     /// The tick (`PATCH …/todos/{id}` with `done`), which also stops the follow-ups of its Agents, or a reopen.
-    /// Closing a to-do with active Agent work may block up to 45 s on the hub's confirmation card (`todoCloseConfirmWait`).
+    /// An older hub may block up to 45 s closing a to-do with active Agent work, on its confirmation card in the main chat
+    /// (`todoCloseConfirmWait`); a hub since #25875 closes it at once and says what still runs (`setTodoDoneReply`).
     func setTodoDone(id: String, done: Bool, opID: UUID) async throws -> TodoItem {
+        try await setTodoDoneReply(id: id, done: done, opID: opID).todo
+    }
+
+    /// `setTodoDone` with what the closed to-do's Agent still runs (#25811).
+    func setTodoDoneReply(id: String, done: Bool, opID: UUID) async throws -> TodoWriteReply {
         struct Body: Encodable { var done: Bool }
         let timeout: TimeInterval = done ? Self.todoCloseConfirmWait : 30
         let data = try await request("PATCH", "/api/v1/todos/\(Self.todoPath(id))", body: Body(done: done), timeout: timeout, opID: opID)
-        return try JSON.decoder.decode(TodoAnswer.self, from: data).todo
+        let answer = try JSON.decoder.decode(TodoAnswer.self, from: data)
+        return TodoWriteReply(todo: answer.todo, stillRunning: answer.stillRunning)
     }
 
-    /// `DELETE …/todos/{id}`.
+    /// `DELETE …/tasks/{id}` (legacy `/todos/{id}` on an older hub).
     func deleteTodo(id: String, opID: UUID) async throws {
-        _ = try await request("DELETE", "/api/v1/todos/\(Self.todoPath(id))", opID: opID)
+        let path = Self.todoPath(id)
+        _ = try await TaskRouteFallback.write(canonical: taskWriteRoutes) {
+            try await request("DELETE", "/api/v1/tasks/\(path)", opID: opID)
+        } legacy: {
+            try await request("DELETE", "/api/v1/todos/\(path)", opID: opID)
+        }
     }
 
     /// `POST /api/v1/todos`: a new to-do with its title and notes, named by the hub. Made in a To-dos place, its due day
@@ -147,13 +181,17 @@ nonisolated extension APIClient {
         return try JSON.decoder.decode(TodoAnswer.self, from: data).todo
     }
 
-    /// An answer to one of a to-do's own asks (`POST …/todos/{id}/asks/{ask}/answer`, while the hub lists `todo_asks`),
-    /// by the id its view lists, escaped as one path segment (a step's ask carries a `/`). `opID` rides as
-    /// `X-Persona-Op-Id`: a repeat after an unknown outcome gets the first one's answer. The answer carries the row as it
-    /// reads after it, which says whether the ask still waits.
+    /// An answer to one of a to-do's own asks (`POST …/tasks/{id}/asks/{ask}/answer`, legacy `/todos/…` on an older
+    /// hub, while the hub lists `todo_asks`), by the id its view lists, escaped as one path segment (a step's ask carries
+    /// a `/`). `opID` rides as `X-Persona-Op-Id`: a repeat after an unknown outcome gets the first one's answer. The
+    /// answer carries the row as it reads after it, which says whether the ask still waits.
     func answerAsk(todo id: String, ask: String, _ answer: TodoAskAnswer, opID: UUID) async throws -> TodoAskAnswered {
-        let data = try await request("POST", "/api/v1/todos/\(Self.todoPath(id))/asks/\(Self.todoPath(ask))/answer", body: answer,
-                                     timeout: Self.todoRelayWait, opID: opID)
+        let suffix = "\(Self.todoPath(id))/asks/\(Self.todoPath(ask))/answer"
+        let data = try await TaskRouteFallback.write(canonical: taskWriteRoutes) {
+            try await request("POST", "/api/v1/tasks/\(suffix)", body: answer, timeout: Self.todoRelayWait, opID: opID)
+        } legacy: {
+            try await request("POST", "/api/v1/todos/\(suffix)", body: answer, timeout: Self.todoRelayWait, opID: opID)
+        }
         return try JSON.decoder.decode(TodoAskAnswered.self, from: data)
     }
 
@@ -163,18 +201,46 @@ nonisolated extension APIClient {
         return try JSON.decoder.decode(TodoAnswer.self, from: data).todo
     }
 
+    /// Result of `POST /api/v1/todos/{id}/criteria/review`.
+    nonisolated struct CriterionReviewResponse: Decodable, Sendable {
+        var todo: TodoItem
+        var delivery: String?
+
+        enum CodingKeys: String, CodingKey { case todo, delivery }
+    }
+
+    /// Returns one acceptance criterion for rework (`POST /api/v1/todos/{id}/criteria/review`).
+    func returnCriterion(todoID: String, criterion: String, revision: String, reason: String,
+                         opID: UUID = UUID()) async throws -> CriterionReviewResponse {
+        struct Body: Encodable {
+            var criterion: String
+            var revision: String
+            var action: String
+            var reason: String
+        }
+        let body = Body(criterion: criterion, revision: revision, action: "return",
+                        reason: HubNaming.outbound(reason, canonical: personaNaming))
+        let data = try await request("POST", "/api/v1/todos/\(Self.todoPath(todoID))/criteria/review", body: body,
+                                     timeout: Self.todoRelayWait, opID: opID)
+        return try JSON.decoder.decode(CriterionReviewResponse.self, from: data)
+    }
+
     /// Tells a to-do's work something through its origin conversation (`POST …/conversations/{origin}/route`); with
-    /// `askedAt`, as the answer to the decision of that round. `opID` rides as `X-Persona-Op-Id`, so a send repeated
+    /// `askedAt`, as the answer to the decision of that round (or with `verification: true`, as verification rework
+    /// feedback that reopens the `user_check` round). `opID` rides as `X-Persona-Op-Id`, so a send repeated
     /// after an unknown outcome gets the first one's answer; the answer is the conversation's new `routed` item.
-    func route(conversation: String, todoID: String, text: String, askedAt: String?, opID: UUID) async throws -> FeedItem {
+    func route(conversation: String, todoID: String, text: String, askedAt: String?, opID: UUID,
+               verification: Bool = false) async throws -> FeedItem {
         struct Body: Encodable {
             var todoID: String
             var text: String
             var askedAt: String?
-            enum CodingKeys: String, CodingKey { case text, todoID = "todo_id", askedAt = "asked_at" }
+            var verification: Bool?
+            enum CodingKeys: String, CodingKey { case text, verification, todoID = "todo_id", askedAt = "asked_at" }
         }
         struct Answer: Decodable { var item: FeedItem }
-        let body = Body(todoID: todoID, text: HubNaming.outbound(text, canonical: personaNaming), askedAt: askedAt)
+        let body = Body(todoID: todoID, text: HubNaming.outbound(text, canonical: personaNaming),
+                        askedAt: askedAt, verification: verification ? true : nil)
         let data = try await request("POST", "/api/v1/assistant/conversations/\(Self.todoPath(conversation))/route", body: body,
                                      timeout: Self.todoRelayWait, opID: opID)
         return try JSON.decoder.decode(Answer.self, from: data).item

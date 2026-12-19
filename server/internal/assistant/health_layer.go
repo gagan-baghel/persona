@@ -14,6 +14,8 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
+	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/healthhost"
@@ -27,11 +29,15 @@ import (
 // persona_core_only) or switched off (the modules row), and then the core serves no intake route, announces no
 // health_intake or health_items capability, offers no health_intake tool and sends no water reminder. The Health space (health.go)
 // stays in the core.
+//
+// This file's seams are the only places that read s.healthMod: every core ask of the module (Routes, Tool,
+// ReminderLoop, CardAction, Items, WorkoutReceived, WorkoutReport) goes through one of them, each a stable no-op or
+// error without a layer, so health.go and assistant/workouts never reach into the module directly.
 
 // healthRoutes makes the module's layer, unless the build has no module or the modules row switches it off (the port
 // asks the switch, moduleswitch, as every provider seam does), and registers its routes in the core's order.
-func (s *Service) healthRoutes() {
-	if l, ok := healthhost.New(s.moduleSwitch, healthHost{s}); ok {
+func (s *Service) healthRoutes(catalogDir string) {
+	if l, ok := healthhost.New(s.moduleSwitch, healthHost{s: s, catalogDir: catalogDir}); ok {
 		s.healthMod = l
 		l.Routes(s.handle)
 	}
@@ -55,6 +61,35 @@ func (s *Service) healthTool(ctx context.Context, call healthhost.ToolCall) (str
 	return s.healthMod.Tool(ctx, call)
 }
 
+// healthItems returns the owner's added health items. present is false without a layer, so the health space's prompt
+// leaves every item flag off and mentions no health_intake tooling; the module's read failure is returned as err, and
+// the caller keeps the flags off then too.
+func (s *Service) healthItems(ctx context.Context) (items []string, present bool, err error) {
+	if s.healthMod == nil {
+		return nil, false, nil
+	}
+	items, err = s.healthMod.Items(ctx)
+	return items, true, err
+}
+
+// healthWorkoutReceived hands a strength workout to the module for enrichment; without a layer it is a no-op, so a
+// strength upload is still accepted and recorded by the core when the module is off or built out.
+func (s *Service) healthWorkoutReceived(ctx context.Context, w assistantwire.StrengthWorkout) error {
+	if s.healthMod == nil {
+		return nil
+	}
+	return s.healthMod.WorkoutReceived(ctx, w)
+}
+
+// healthWorkoutReport is the module's assembled strength report prompt for a workout. Without a layer ok is false, so
+// the workout task keeps its stored generic report instead of a module-built one.
+func (s *Service) healthWorkoutReport(ctx context.Context, id, language string) (assistantwire.StrengthReportPrompt, bool, error) {
+	if s.healthMod == nil {
+		return assistantwire.StrengthReportPrompt{}, false, nil
+	}
+	return s.healthMod.WorkoutReport(ctx, id, language)
+}
+
 // withHealth removes the intake and items capabilities when svc has no Health layer (or, before construction,
 // when the build has no Health module), so the hub announces neither feature.
 func withHealth(caps []string, svc *Service) []string {
@@ -71,9 +106,13 @@ func withHealth(caps []string, svc *Service) []string {
 }
 
 // healthHost is the core as the Health module reaches it (healthhost.Host).
-type healthHost struct{ s *Service }
+type healthHost struct {
+	s          *Service
+	catalogDir string // Options.HealthCatalogDir; the module reads it once, when it is made (health.New)
+}
 
 func (h healthHost) Logf(format string, args ...any) { h.s.logf(format, args...) }
+func (h healthHost) CatalogDirectory() string        { return h.catalogDir }
 
 func (h healthHost) Settings() healthhost.Settings {
 	if st := h.s.store(); st != nil {
@@ -130,13 +169,34 @@ func (h healthHost) FitPage(view *wire.View, version int, l i18n.Lang) error {
 
 func (h healthHost) UIVersion() int { return extension.UIVersion }
 
+// A missing field tells Labs that this manager's Health module is unavailable.
+func (s *Service) healthStrengthAtlasView(v Settings) *bool {
+	if !s.healthOn() {
+		return nil
+	}
+	on := v.on(featurechannel.FeatureHealthStrengthAtlas())
+	return &on
+}
+
+func (s *Service) healthStrengthAtlasChanged(ctx context.Context) {
+	if s.healthMod != nil {
+		s.healthMod.StrengthAtlasChanged(ctx)
+	}
+}
+
+func (h healthHost) RunCtx() context.Context { return h.s.runCtx() }
+
+func (h healthHost) StrengthAtlasEnabled(ctx context.Context) bool {
+	return h.s.settings(ctx).on(featurechannel.FeatureHealthStrengthAtlas())
+}
+
 func (h healthHost) StrengthStore() healthhost.StrengthStore {
 	st, _ := h.s.store().(healthhost.StrengthStore)
 	return st
 }
 func (h healthHost) CardShown(ctx context.Context, c assistantwire.StrengthCard) {
 	row := db.AssistantViewRow{ID: c.ID, Conversation: c.Conversation, MachineID: c.MachineID, View: c.View, Version: c.Version, CreatedAt: c.At, UpdatedAt: c.At}
-	out, err := storedView(row)
+	out, err := views.StoredView(row)
 	if err != nil {
 		h.s.logf("Health card: %v", err)
 		return
@@ -146,11 +206,11 @@ func (h healthHost) CardShown(ctx context.Context, c assistantwire.StrengthCard)
 		h.s.logf("Health card: %v", err)
 		return
 	}
-	h.s.broadcastFeedItem(ctx, c.Conversation, FeedItem{ID: c.FeedID, Conversation: c.Conversation, At: c.At, Kind: feedView, Ref: c.ID, Body: body})
+	h.s.broadcastFeedItem(ctx, c.Conversation, FeedItem{ID: c.FeedID, Conversation: c.Conversation, At: c.At, Kind: assistantwire.FeedView, Ref: c.ID, Body: body})
 }
 func (h healthHost) CardChanged(ctx context.Context, c assistantwire.StrengthCard) {
 	if c.CreatedAt.IsZero() {
-		if st, ok := h.s.store().(viewStore); ok {
+		if st, ok := h.s.store().(views.ViewStore); ok {
 			if row, err := st.AssistantView(ctx, c.Conversation, c.ID); err == nil {
 				c.CreatedAt = row.CreatedAt
 			} else {
@@ -176,7 +236,7 @@ func (h healthHost) PageLink(ctx context.Context, ui, state string) string {
 }
 
 // healthCardAction never enters the generic action outbox or starts an assistant turn.
-func (s *Service) healthCardAction(w http.ResponseWriter, r *http.Request, st viewActionStore, conversation, key string, in viewActionInput) {
+func (s *Service) healthCardAction(w http.ResponseWriter, r *http.Request, st views.ViewActionStore, conversation, key string, in views.ViewActionInput) {
 	if s.healthMod == nil {
 		apierr.WriteBody(w, http.StatusNotFound, apierr.Body(http.StatusNotFound, "not_found", i18n.Err("assistant-health_strength.unavailable")))
 		return
@@ -186,7 +246,7 @@ func (s *Service) healthCardAction(w http.ResponseWriter, r *http.Request, st vi
 		return
 	}
 	// Settlement receipts must be checked before rejecting the old version carried by a retry.
-	row, v, ok := storedCard(w, r, st, conversation, key, 0)
+	row, v, ok := views.StoredCard(w, r, st, conversation, key, 0)
 	if !ok {
 		return
 	}
@@ -208,11 +268,11 @@ func (s *Service) healthCardAction(w http.ResponseWriter, r *http.Request, st vi
 	a := db.AssistantViewActionRow{Conversation: conversation, Key: key, Action: res.Action, ClientMsgID: res.ClientMsgID, Values: json.RawMessage(`{}`), Status: "sent", At: res.At, UpdatedAt: res.At, Version: res.Version}
 	switch res.Outcome {
 	case "done":
-		apierr.WriteJSON(w, map[string]any{"action": wireViewAction(a)})
+		apierr.WriteJSON(w, map[string]any{"action": views.WireViewAction(a)})
 	case "answered":
-		writeAlreadyAnswered(w, a)
+		views.WriteAlreadyAnswered(w, a)
 	case "changed":
-		viewChangedNow(w, r, st, conversation, key)
+		views.ViewChangedNow(w, r, st, conversation, key)
 	case "invalid_draft":
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-health_strength.invalid_draft"))
 	case "not_found":

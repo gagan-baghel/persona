@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_memory_dream_off">Automatic organization is off</string>
+    <string name="assistant_memory_dream_waiting">Waiting to organize</string>
+    <string name="assistant_memory_dream_running">Organizing memory</string>
+    <string name="assistant_memory_dream_unknown">Status unavailable</string>
+    <string name="assistant_memory_dream_last">Last run</string>
+    <string name="assistant_memory_dream_empty">No runs yet</string>
+    <string name="assistant_memory_dream_history">Organization history</string>
+    <string name="assistant_memory_dream_details">Memory changes</string>
+    <string name="assistant_memory_dream_unavailable">Could not load organization history.</string>
+    <string name="assistant_memory_dream_no_change">Completed without changes</string>
+    <string name="assistant_memory_dream_changed">Memory updated</string>
+    <string name="assistant_memory_dream_failed">Could not organize memory</string>
+    <string name="assistant_memory_dream_preferences">Preferences and corrections</string>
+    <string name="assistant_memory_dream_communication_style">Communication preferences</string>
+    <string name="assistant_memory_dream_before">Before</string>
+    <string name="assistant_memory_dream_after">After</string>
+    <string name="assistant_memory_dream_no_text">No text</string>
+    <string name="assistant_memory_dream_sources">Sources</string>
+    <string name="assistant_memory_dream_source_deleted">Original conversation was deleted</string>
+    <string name="assistant_memory_dream_source_message">Open source message %1$d</string>
+    <string name="assistant_memory_dream_source_conversation">Open source conversation %1$d</string>
+    <string name="assistant_memory_dream_missing">This run is no longer in recent history.</string>
+    <string name="assistant_memory_dream_undo">Undo change</string>
+    <string name="assistant_memory_dream_undo_confirm">Restore the previous memory? Persona checks for newer edits first.</string>
+    <string name="assistant_memory_dream_undone">Change undone.</string>
+    <string name="assistant_memory_dream_undo_conflict">Memory was edited later. The newer edits were kept.</string>
+    <string name="assistant_memory_dream_undo_pending">Undo requested. Persona will finish when it can reach the memory.</string>
+    <string name="assistant_memory_dream_undo_expired">This change can no longer be undone.</string>
+    <string name="assistant_memory_dream_undo_failed">Could not confirm the undo. Try again.</string>
+    <string name="assistant_memory_dream_disabled">Turn it on to let Persona organize eligible memory.</string>
+    <string name="assistant_memory_dream_no_conversation">Waiting for a main chat to organize.</string>
+    <string name="assistant_memory_dream_conversation_busy">Waiting for your main chat to become idle.</string>
+    <string name="assistant_memory_dream_computer_offline">Waiting for the computer that stores your memory.</string>
+    <string name="assistant_memory_dream_daily_limit">Persona has already checked today.</string>
+    <string name="assistant_memory_dream_no_input">Waiting for new messages or corrections worth remembering.</string>
+    <string name="assistant_memory_dream_checking">Checking what is ready to organize.</string>
+    <string name="assistant_memory_dream_model_failure">Persona could not process the material this time.</string>
+    <string name="assistant_memory_dream_memory_failure">Persona could not read or update memory this time.</string>
+    <string name="assistant_memory_dream_interrupted">The run was interrupted before it could finish.</string>
+    <string name="assistant_memory_dream_changed_elsewhere">Memory changed while Persona was organizing it.</string>
+    <string name="assistant_memory_dream_computer_update">Update Persona Link on the computer that stores your memory to continue.</string>
+    <string name="assistant_memory_dream_next">%1$s Next check from %2$s.</string>
+</resources>

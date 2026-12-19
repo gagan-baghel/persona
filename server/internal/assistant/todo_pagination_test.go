@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -21,24 +23,10 @@ import (
 // a row added between two pages shifts nothing, bad limits and cursors are refused, a full answer over 4 MiB is read
 // in pages that stay below it, and a single oversized row is answered whole and flagged rather than truncated.
 
-// todoPageGet is GET /api/v1/todos with query, failing unless it answers 200.
-func todoPageGet(t *testing.T, s *Service, query string) (todoPage, []byte) {
-	t.Helper()
-	w := serve(s, "GET", "/api/v1/todos"+query, "")
-	if w.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/todos%s: %d %s", query, w.Code, w.Body)
-	}
-	var p todoPage
-	if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil {
-		t.Fatalf("GET /api/v1/todos%s: %v", query, err)
-	}
-	return p, w.Body.Bytes()
-}
-
 // walkTodoPages follows next_cursor from the first page, limit rows a page, and answers every page read.
-func walkTodoPages(t *testing.T, s *Service, limit int) []todoPage {
+func walkTodoPages(t *testing.T, s *Service, limit int) []todoPageRows {
 	t.Helper()
-	var pages []todoPage
+	var pages []todoPageRows
 	cursor := ""
 	for n := 0; ; n++ {
 		if n > 1000 {
@@ -74,7 +62,7 @@ func todoIDs(rows []listedTodo) []string {
 	return ids
 }
 
-func pageIDs(pages []todoPage) []string {
+func pageIDs(pages []todoPageRows) []string {
 	var ids []string
 	for _, p := range pages {
 		ids = append(ids, todoIDs(p.Todos)...)
@@ -290,13 +278,6 @@ func TestTodosV2FoldedMetadataIncludesClosedHistoryOutsideTheWindow(t *testing.T
 	}
 	if got := rows["todo_child"].ParentTitle; got != "Current goal" {
 		t.Errorf("folded child parent title = %q, want Current goal", got)
-	}
-	setTodosV2ForTest(t, s, false, true)
-	list = read()
-	if list.Board != nil || slices.ContainsFunc(list.Todos, func(row listedTodo) bool {
-		return row.ChildSummary != nil || row.ParentTitle != ""
-	}) {
-		t.Fatal("v2 metadata survived rolling back the flag")
 	}
 }
 
@@ -651,7 +632,7 @@ func TestTodosPaginationPagesExtensionRowsAfterScoping(t *testing.T) {
 		if pw.Code != http.StatusOK {
 			t.Fatalf("an extension's page: %d %s", pw.Code, pw.Body)
 		}
-		var page todoPage
+		var page todoPageRows
 		if err := json.Unmarshal(pw.Body.Bytes(), &page); err != nil {
 			t.Fatal(err)
 		}

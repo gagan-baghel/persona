@@ -17,17 +17,26 @@ export interface Manifest {
    * from packaged and runtime manifests for compatibility.
    */
   icon?: "assets/icon.png";
+  /** Open category ids for the capability catalog, in primary-first order. Omit to classify by contributions. */
+  categories?: string[];
   /**
    * What the market shows and searches (docs "Extension market"): at most 16, each 1 to 24 characters. Packages and
    * indexes carry the manifest without them (hubs before tags refuse an unknown field); the index entry carries them
    * instead.
    */
   tags?: string[];
+  /** Client platforms this extension's UI supports. Omitted means all platforms. */
+  clients?: Platform[];
   engines?: Engines;
   runtime?: Runtime;
   node?: NodeRuntime;
   activation_events?: ActivationEvent[];
   contributes?: Contributes;
+  /**
+   * Extension-local scopes for conversation intents. IDs must be unique; UI and quick prompt references must belong
+   * to this installation.
+   */
+  conversation_scopes?: ConversationScope[];
   /**
    * Contributions ("<point>/<id>") that start switched off: at install, and at an upgrade the ones the version before
    * did not have (docs "Contribution switches"). Not a connector or a channel bound to one (their switch is the
@@ -286,12 +295,19 @@ export interface NodeRuntime {
 
 /**
  * What the program on computers asks for there: hosts it reaches, files outside its data directory, macOS's privacy
- * permissions.
+ * permissions, or to register agents through the computer's runtime socket.
  */
 export interface NodePermissions {
   network?: string[];
   files?: boolean;
   macos_privacy?: boolean;
+  /**
+   * Its program is an agent runtime that connects to this computer's node: the node creates a private 0600 relay
+   * socket in the program's run directory and points PERSONA_RUNTIME_SOCKET at it, forwarding only to the node's
+   * runtime.sock. The program must have a legal node.command. Without a signed relay ticket it is confined to an
+   * extension-namespaced runtime id and cannot claim a built-in family.
+   */
+  agent_runtimes?: boolean;
 }
 
 export interface SecretSpec {
@@ -357,11 +373,17 @@ export interface Permissions {
    */
   routine_facts?: boolean;
   /**
+   * The manager asks this extension over its local HTTP socket to stream decoded meeting audio into the meeting
+   * recording capture port, and supplies per-meeting endpoints when requested. Needed by contributes.meeting_audio.
+   */
+  meeting_audio?: boolean;
+  /**
    * It receives the error and crash reports of the hub and the user's devices, scrubbed (no message text, tokens,
    * user names, machine names or IP addresses). Needed by contributes.error_reports.
    */
   error_reports?: boolean;
   storage?: StoragePermission;
+  secrets?: SecretsPermission;
   /**
    * It is handed the authorization links the user's Agents stop at (only links its contributes.auth_relay names,
    * printed by the Agent's own command) to complete them with the account it is signed in with. Needed by
@@ -377,6 +399,14 @@ export interface Permissions {
  */
 export interface BrowserPermission {
   sites: string[];
+}
+
+/**
+ * Read, write and delete only these exact installation-owned secret names. No wildcards, user-supplied credentials or
+ * business storage access.
+ */
+export interface SecretsPermission {
+  keys: string[];
 }
 
 /**
@@ -398,6 +428,7 @@ export interface Contributes {
   connectors?: ConnectorItem[];
   voice?: NamedItem[];
   transcription?: NamedItem[];
+  meeting_audio?: MeetingAudioItem[];
   speech?: NamedItem[];
   computer?: NamedItem[];
   browser?: NamedItem[];
@@ -409,6 +440,8 @@ export interface Contributes {
   api?: APIItem[];
   assistant?: AssistantItem[];
   mcp_servers?: MCPServerItem[];
+  mcp_tools?: MCPToolItem[];
+  prompt_sections?: PromptSectionItem[];
   ui?: UIItem[];
   track_kinds?: TrackKindItem[];
   agent_sources?: AgentSourceItem[];
@@ -423,15 +456,23 @@ export interface Contributes {
   agent_filters?: AgentFilterItem[];
   tunnels?: TunnelItem[];
   routine_facts?: RoutineFactsItem[];
+  schedules?: ScheduleItem[];
+  notification_categories?: NotificationCategoryItem[];
+  inbox_scopes?: InboxScopeItem[];
   error_reports?: ErrorReportsItem[];
   auth_relay?: AuthRelayItem[];
   secret_providers?: SecretProviderItem[];
+  lark_token_providers?: LarkTokenProviderItem[];
   repository_providers?: RepositoryProviderItem[];
   text_lookup?: TextLookupItem[];
   memory_sources?: MemorySourceItem[];
   disk_offload?: DiskOffloadItem[];
   web_shells?: WebShellItem[];
+  web_surfaces?: WebSurfaceItem[];
   cloud_hosts?: CloudHostItem[];
+  code_intelligence?: CodeIntelligenceItem[];
+  terminal_sessions?: TerminalSessionItem[];
+  outbound?: OutboundItem[];
   messaging?: MessagingItem[];
   /** Extra keys are opaque JSON; declared properties keep their own types. */
   [key: string]: unknown;
@@ -450,6 +491,19 @@ export interface SkillItem {
   /** The directory, relative to the package (or to the data directory with source data). */
   dir: string;
   source?: ContentSource;
+  /**
+   * Programs the skill runs, by name (docs "Programs in a skill", #16265): each one package path per darwin-<arch>,
+   * linux-<arch> or windows-<arch>. The assistant's computer gets only its own platform's, at bin/<name> in the skill
+   * (bin/<name>.exe on Windows). At most 2; not with source data. Hubs before them refuse the manifest.
+   */
+  programs?: Record<string, Record<string, string>>;
+  /**
+   * The Agents Persona starts on every computer get the skill too, in their plugin beside the built-in skills (docs
+   * "Skills for Agents on every computer", #16265); without it, only the assistant does. Part of what the owner
+   * agrees to. Takes effect only for a package from the official market or one under extension dev. Not with source
+   * data. Hubs before it refuse the manifest.
+   */
+  agents?: boolean;
 }
 
 /**
@@ -473,6 +527,26 @@ export interface WebShellItem {
   /** Short summary of the layout or workflow this shell provides. */
   description?: string;
   /** Directory inside the package containing index.html and static assets. */
+  dir: string;
+}
+
+/**
+ * Identifies one web_surfaces contribution within its extension.
+ */
+export type WebSurfaceID = string & { readonly __brand: "WebSurfaceID" };
+/** A WebSurfaceID from its raw string. */
+export function webSurfaceID(raw: string): WebSurfaceID {
+  return raw as WebSurfaceID;
+}
+
+/**
+ * A read-only Web surface for the credential-free HTML runtime. Settings v2 must be enabled on the owning manager.
+ */
+export interface WebSurfaceItem {
+  id: WebSurfaceID;
+  name: string;
+  description?: string;
+  /** A package-relative directory of local files, including index.html. */
   dir: string;
 }
 
@@ -526,15 +600,73 @@ export interface ThemeColors {
 }
 
 /**
- * A theme (Theme Color): the design system's role colors for light and dark; the apps check the contrast and do not
- * offer one that fails.
+ * A theme with role colors for light and dark. Themes declaring static content tokens are offered only in Settings
+ * v2.
  */
 export interface ThemeItem {
   id: string;
   name: string;
   light: ThemeColors;
   dark: ThemeColors;
+  tokens?: ThemeTokens;
 }
+
+/**
+ * Settings v2 tokens for ordinary content and message bubbles. Persona owns the appearance and placement of approval
+ * cards, identity chrome, and recovery controls.
+ */
+export interface ThemeTokens {
+  colors?: ThemeTokenColors;
+  radii?: ThemeTokenRadii;
+  shadow?: ThemeShadow;
+  border_strength?: ThemeBorderStrength;
+  density?: ThemeDensity;
+  typography?: ThemeTypography;
+  bubble_style?: ThemeBubbleStyle;
+}
+
+export interface ThemeTokenColors {
+  light: ThemeTokenPalette;
+  dark: ThemeTokenPalette;
+}
+
+export interface ThemeTokenPalette {
+  content: ThemeTextSurface;
+  bubble?: ThemeTextSurface;
+}
+
+/**
+ * An opaque surface and its text colors. The hub requires each text color to have at least 4.5:1 contrast against
+ * this surface.
+ */
+export interface ThemeTextSurface {
+  surface: string;
+  text: string;
+  muted_text?: string;
+}
+
+/**
+ * Panel and message-bubble corner radii in logical pixels.
+ */
+export interface ThemeTokenRadii {
+  panel: number;
+  bubble: number;
+}
+
+export type ThemeShadow = "none" | "subtle" | "raised" | (string & {});
+export const THEME_SHADOWS = ["none", "subtle", "raised"] as const;
+
+export type ThemeBorderStrength = "subtle" | "standard" | "strong" | (string & {});
+export const THEME_BORDER_STRENGTHS = ["subtle", "standard", "strong"] as const;
+
+export type ThemeDensity = "compact" | "comfortable" | "spacious" | (string & {});
+export const THEME_DENSITIES = ["compact", "comfortable", "spacious"] as const;
+
+export type ThemeTypography = "system" | "sans" | "serif" | (string & {});
+export const THEME_TYPOGRAPHIES = ["system", "sans", "serif"] as const;
+
+export type ThemeBubbleStyle = "filled" | "outlined" | "plain" | (string & {});
+export const THEME_BUBBLE_STYLES = ["filled", "outlined", "plain"] as const;
 
 /**
  * The look every app draws itself: Mochi (the default).
@@ -669,6 +801,53 @@ export interface SecretProviderItem {
 }
 
 /**
+ * Access tokens for the user's Feishu / Lark apps, supplied instead of the app secret: when an app's token source is
+ * this contribution, the manager calls lark_tokens.tenant, lark_tokens.user and lark_tokens.endpoint
+ * (protocol.schema.json) for that app and the hub never reads or sends its secret. The install's permission summary
+ * says that Persona gives it the authorization codes and refresh tokens of the accounts the user connects; a kind
+ * added on upgrade asks again. Needs the program to speak the protocol.
+ */
+export interface LarkTokenProviderItem {
+  id: LarkTokenContributionID;
+  /** Whose tokens these are, in a few words: the bot's settings list it by this name. */
+  name: string;
+  /** The clouds whose apps it supplies tokens for: feishu (Feishu and private deployments) and lark (Lark). */
+  kinds: LarkTokenKind[];
+}
+
+/**
+ * Identifies one lark_token_providers contribution within its extension; a setting names it <extension
+ * id>/<contribution id>.
+ */
+export type LarkTokenContributionID = string & { readonly __brand: "LarkTokenContributionID" };
+/** A LarkTokenContributionID from its raw string. */
+export function larkTokenContributionID(raw: string): LarkTokenContributionID {
+  return raw as LarkTokenContributionID;
+}
+
+/**
+ * A cloud a lark_token_providers contribution supplies tokens for: feishu (Feishu, and an app on a private
+ * deployment) or lark (Lark).
+ */
+export type LarkTokenKind = "feishu" | "lark";
+export const LARK_TOKEN_KINDS: readonly LarkTokenKind[] = ["feishu", "lark"];
+
+/** A LarkTokenKind this app does not know, kept as it came. */
+export interface UnknownLarkTokenKind {
+  unknown: string;
+}
+
+/** A raw LarkTokenKind: one this app knows, or UnknownLarkTokenKind with the raw value. */
+export function parseLarkTokenKind(raw: string): LarkTokenKind | UnknownLarkTokenKind {
+  const known = LARK_TOKEN_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownLarkTokenKind = { unknown: raw };
+  return unknown;
+}
+
+/**
  * A code-hosting source on the exact hosts it names, for the repository catalog and a to-do's repositories and links
  * there: the manager asks the program (repo.parse, repo.check, repo.link, repo.describe; repository.schema.json) and
  * re-checks every answer. Needs the program to speak the protocol. A host another installed extension claims, on or
@@ -717,6 +896,58 @@ export interface TextLookupItem {
   /** What the dictionary is called, in a few words. */
   name?: string;
   /** The languages it looks up. Only "en" is accepted for now; omitted means ["en"]. */
+  languages?: string[];
+}
+
+/**
+ * Identifies one code_intelligence provider within its extension.
+ */
+export type CodeIntelligenceContributionID = string & { readonly __brand: "CodeIntelligenceContributionID" };
+/** A CodeIntelligenceContributionID from its raw string. */
+export function codeIntelligenceContributionID(raw: string): CodeIntelligenceContributionID {
+  return raw as CodeIntelligenceContributionID;
+}
+
+/**
+ * A question a code_intelligence provider answers about a file the built-in file viewer shows: definition,
+ * implementation, references, hover, symbols (the file's outline). workspace_symbols and call_hierarchy are reserved:
+ * a manifest may name them, the manager does not ask for them yet.
+ */
+export type CodeIntelCapability = "definition" | "implementation" | "references" | "hover" | "symbols" | "workspace_symbols" | "call_hierarchy";
+export const CODE_INTEL_CAPABILITIES: readonly CodeIntelCapability[] = ["definition", "implementation", "references", "hover", "symbols", "workspace_symbols", "call_hierarchy"];
+
+/** A CodeIntelCapability this app does not know, kept as it came. */
+export interface UnknownCodeIntelCapability {
+  unknown: string;
+}
+
+/** A raw CodeIntelCapability: one this app knows, or UnknownCodeIntelCapability with the raw value. */
+export function parseCodeIntelCapability(raw: string): CodeIntelCapability | UnknownCodeIntelCapability {
+  const known = CODE_INTEL_CAPABILITIES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownCodeIntelCapability = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * A provider of code intelligence for the built-in file viewer (docs/extensions/extensions.md "Code intelligence for
+ * the file viewer"): where a name is defined or implemented, where it is used, what it is, and a file's outline, on a
+ * computer's files. The manager asks the program (code_intel.status, code_intel.definition,
+ * code_intel.implementation, code_intel.references, code_intel.hover, code_intel.symbols;
+ * code_intelligence.schema.json). Needs the program to speak the protocol.
+ */
+export interface CodeIntelligenceItem {
+  id: CodeIntelligenceContributionID;
+  /** What the provider is called, in a few words. */
+  name?: string;
+  /** The questions it answers, each once. */
+  capabilities: CodeIntelCapability[];
+  /**
+   * The language ids it knows (go, typescript, python, rust…), as the Language Server Protocol names them. Omitted
+   * says nothing.
+   */
   languages?: string[];
 }
 
@@ -805,6 +1036,46 @@ export type DiskOffloadKind = "file" | "dir" | "app" | (string & {});
 export const DISK_OFFLOAD_KINDS = ["file", "dir", "app"] as const;
 
 /**
+ * Identifies one terminal_sessions provider within its extension.
+ */
+export type TerminalSessionContributionID = string & { readonly __brand: "TerminalSessionContributionID" };
+/** A TerminalSessionContributionID from its raw string. */
+export function terminalSessionContributionID(raw: string): TerminalSessionContributionID {
+  return raw as TerminalSessionContributionID;
+}
+
+/**
+ * An interactive PTY terminal session provider (terminal.open, terminal.input, terminal.resize, terminal.close;
+ * terminal.frame and terminal.closed events; terminal.schema.json). Isolated from real computer machines/herdr panes;
+ * only full devices may open or type after explicit owner confirmation.
+ */
+export interface TerminalSessionItem {
+  id: TerminalSessionContributionID;
+  /** Display label for the terminal provider. */
+  title?: string;
+  description?: string;
+  /** Optional concurrent session cap (default and hard limit 4 per extension). */
+  max_sessions?: number;
+}
+
+/**
+ * A domain-neutral outbound hook (outbound.prepare, outbound.observe; outbound.schema.json). The hub asks the program
+ * to prepare candidate outbound text for the surfaces this item declares and to observe delivery. The hook never
+ * sends or blocks: the hub keeps the visible-write airlock and fails open when the extension is absent, times out or
+ * returns invalid output. No permission scope is added; the owner installs and enables the extension as usual.
+ */
+export interface OutboundItem {
+  id: string;
+  /** Optional display name for the contribution; the extension id when absent. */
+  name?: string;
+  /**
+   * The outbound surfaces this hook handles: message and/or document. The authoritative wire enum is OutboundSurface
+   * in outbound.schema.json.
+   */
+  surfaces: string[];
+}
+
+/**
  * The extension's memory, read by the manager one entry at a time (memory.entries; memory.schema.json) so the hub
  * decides which entries reach which scene (a conversation's standing context, a recall, a dispatched task, the
  * Inbox's helper). Needs the program to speak the protocol; one per extension. Once declared, the hub stops
@@ -857,6 +1128,122 @@ export interface RoutineFactsItem {
 }
 
 /**
+ * Identifies one meeting audio contribution within its extension.
+ */
+export type MeetingAudioContributionID = string & { readonly __brand: "MeetingAudioContributionID" };
+/** A MeetingAudioContributionID from its raw string. */
+export function meetingAudioContributionID(raw: string): MeetingAudioContributionID {
+  return raw as MeetingAudioContributionID;
+}
+
+/**
+ * A meeting audio stream decoder served over the extension's HTTP socket (/meeting-audio/<id>/ws), dialed only by the
+ * manager. Requires an HTTP runtime and permissions.meeting_audio.
+ */
+export interface MeetingAudioItem {
+  id: MeetingAudioContributionID;
+  name?: string;
+  kinds: string[];
+}
+
+/**
+ * Identifies one scheduled job within its extension.
+ */
+export type ScheduleContributionID = string & { readonly __brand: "ScheduleContributionID" };
+/** A ScheduleContributionID from its raw string. */
+export function scheduleContributionID(raw: string): ScheduleContributionID {
+  return raw as ScheduleContributionID;
+}
+
+/**
+ * A job the extension host runs on a schedule through schedule.run (#13402). Exactly one of every_minutes and cron
+ * must be given: every_minutes is 5 to 10080 minutes; cron is a standard 5-field rule (or an alias) read in the
+ * owner's time zone with runs at least 5 minutes apart. Requires an RPC runtime. At most 8 jobs per manifest.
+ */
+export interface ScheduleItem {
+  id: ScheduleContributionID;
+  /** Shown to the owner and translated with l10n/<lang>.json schedules.<id>. */
+  title: string;
+  /** Run every N minutes, 5 to 10080 (at most once a week). */
+  every_minutes?: number;
+  /**
+   * A 5-field cron rule or an alias (@hourly, @daily, @midnight, @weekly, @monthly, @yearly, @annually), in the
+   * owner's time zone; runs at least 5 minutes apart. @every, a seconds field and TZ= are refused.
+   */
+  cron?: string;
+  /**
+   * When true, an occurrence that ended interrupted or unavailable is retried (same run id, at most 3 attempts).
+   * Defaults to false.
+   */
+  durable?: boolean;
+}
+
+/**
+ * Identifies one notification category within its extension.
+ */
+export type NotificationCategoryID = string & { readonly __brand: "NotificationCategoryID" };
+/** A NotificationCategoryID from its raw string. */
+export function notificationCategoryID(raw: string): NotificationCategoryID {
+  return raw as NotificationCategoryID;
+}
+
+/**
+ * The category's default alert priority, with the same meaning as POST /api/v1/notify push_level: P0 must interrupt,
+ * P1 is the default (worth knowing), P2 is background news. The manifest default is P1; an alert without an explicit
+ * push level takes its category's priority. Closed: a newer value is decoded as unknown and the alert keeps its own
+ * level.
+ */
+export type NotificationPriority = "P0" | "P1" | "P2";
+export const NOTIFICATION_PRIORITIES: readonly NotificationPriority[] = ["P0", "P1", "P2"];
+
+/** A NotificationPriority this app does not know, kept as it came. */
+export interface UnknownNotificationPriority {
+  unknown: string;
+}
+
+/** A raw NotificationPriority: one this app knows, or UnknownNotificationPriority with the raw value. */
+export function parseNotificationPriority(raw: string): NotificationPriority | UnknownNotificationPriority {
+  const known = NOTIFICATION_PRIORITIES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownNotificationPriority = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * A kind of alert the extension sends with contributes.notification_categories (#13402): an id, a 1 to 40 character
+ * title and a default priority. The extension needs the notify scope (permissions.hub: [notify]) or hub_api. At most
+ * 16 categories per manifest. Categories are shown at install but not agreed to; each appears as a contribution whose
+ * switch later becomes the owner's mute. Alerts are not categorized yet in this slice.
+ */
+export interface NotificationCategoryItem {
+  id: NotificationCategoryID;
+  /** Shown to the owner and translated with l10n/<lang>.json notification_categories.<id>. */
+  title: string;
+  /** Default push grading urgency P0/P1/P2; omitted reads as P1. */
+  priority?: NotificationPriority;
+}
+
+/**
+ * Identifies one Inbox scope provider within its extension.
+ */
+export type InboxScopeContributionID = string & { readonly __brand: "InboxScopeContributionID" };
+/** A InboxScopeContributionID from its raw string. */
+export function inboxScopeContributionID(raw: string): InboxScopeContributionID {
+  return raw as InboxScopeContributionID;
+}
+
+/**
+ * A provider of Inbox scopes (inbox_scope.list, inbox_scope.channels): named sets of connector channels the user can
+ * narrow the Inbox to. Requires an RPC runtime.
+ */
+export interface InboxScopeItem {
+  id: InboxScopeContributionID;
+  name: string;
+}
+
+/**
  * It is given the error and crash reports of the hub and the user's devices (error_reports.deliver): needs the
  * program to speak the protocol, on_startup and permissions.error_reports.
  */
@@ -906,6 +1293,50 @@ export interface AgentFilterItem {
 }
 
 /**
+ * Who reads what a write tool produces, declared by the tool or connector (never model-overridable): read_only (no
+ * external write), machine_or_admin (machine/system/API state only), owner_internal (owner-only notes, tasks or
+ * private views), or human_external (content visible to other people, observed by Persona's visible-write boundary).
+ */
+export type VisibleWriteAudience = "read_only" | "machine_or_admin" | "owner_internal" | "human_external" | (string & {});
+export const VISIBLE_WRITE_AUDIENCES = ["read_only", "machine_or_admin", "owner_internal", "human_external"] as const;
+
+/**
+ * Content syntax carried in visible_text_fields so Persona's visible-write boundary parses inline formatting, links
+ * and tables cleanly: plain (default), markdown, html, or xml_fragment.
+ */
+export type VisibleWriteFormat = "plain" | "markdown" | "html" | "xml_fragment" | (string & {});
+export const VISIBLE_WRITE_FORMATS = ["plain", "markdown", "html", "xml_fragment"] as const;
+
+/**
+ * Visible-write classification for one exact write action of a connector (Manifest.VisibleWrites).
+ */
+export interface ConnectorVisibleWrite {
+  /** The exact action name, the connector's id and _ first. */
+  action: string;
+  audience: VisibleWriteAudience;
+  format?: VisibleWriteFormat;
+  /**
+   * Argument JSON field paths carrying human-visible prose (supports top-level, dot-nested and array-wildcard paths
+   * such as operations[].text).
+   */
+  visible_text_fields?: string[];
+}
+
+/**
+ * One write action's policy (docs/extensions/connectors.md "Write policies").
+ */
+export interface ConnectorWritePolicy {
+  /** The exact action name, the connector's id and _ first. */
+  action: string;
+  /** What it does can be undone afterwards. */
+  reversible?: boolean;
+  /** The top-level string argument naming the resource it writes to. */
+  resource_arg?: string;
+  /** Its only effect is this hub-guarded ledger (needs reversible and resource_arg). */
+  ledger?: string;
+}
+
+/**
  * The connector protocol's manifest (docs/protocol/connector-protocol.md).
  */
 export interface ConnectorItem {
@@ -916,9 +1347,36 @@ export interface ConnectorItem {
   agent_tools?: string[];
   unlisted?: string[];
   confirm_always?: string[];
+  /**
+   * Promises about some write actions (docs/extensions/connectors.md "Write policies"): each exact action at most
+   * once. reversible: what it does can be undone, so one approval card may cover a batch of the same action on the
+   * same resource in one conversation for a short while; resource_arg: the top-level string argument naming that
+   * resource; ledger "rulebook": its only effect is the managed rulebook named by resource_arg, written through
+   * assistant.entries.write / withdraw, which the hub authorizes itself, so it runs without a card for a conversation
+   * among the rulebook's writers. A connector_gate rule, confirm_always and the hub's own checks still win, and an
+   * action whose name sends, pays, deletes or touches credentials is refused.
+   */
+  write_policies?: ConnectorWritePolicy[];
+  /**
+   * Visible-write audience, format and field metadata for exact write actions of this connector (each exact action at
+   * most once).
+   */
+  visible_writes?: ConnectorVisibleWrite[];
+  /**
+   * Connector-specific opaque internal handle prefixes (for example usr_ or ch_) containing at least one delimiter
+   * (_, -, or :) observed when leaked into human-visible prose.
+   */
+  handle_prefixes?: string[];
+  /**
+   * Destination-platform autolink prefixes (for example # or !) that render as clickable links and are exempted from
+   * bare-reference observations.
+   */
+  autolinks?: string[];
   poll_seconds?: number;
   kinds?: string[];
   kind_descriptions?: Record<string, string>;
+  /** Maximum archive.history page size. Zero uses the profile default. */
+  history_page_limit?: number;
   archive_sources?: string[];
   meta_description?: string;
   cli?: string;
@@ -951,6 +1409,7 @@ export interface TrackKindConfig {
   tag_focus: string[];
   rhythms: (Record<string, unknown>)[];
   attention: TrackAttention;
+  space_privacy?: boolean;
   supervision: string;
   usage: (Record<string, unknown>)[];
   assembly: string;
@@ -1115,12 +1574,110 @@ export interface MCPServerItem {
 }
 
 /**
+ * The tool's name, starting with the extension id without '-' and then '_' (example-notes: examplenotes_find); a
+ * letter first, a-z0-9_ only, at most 64 characters.
+ */
+export type MCPToolName = string & { readonly __brand: "MCPToolName" };
+/** A MCPToolName from its raw string. */
+export function mCPToolName(raw: string): MCPToolName {
+  return raw as MCPToolName;
+}
+
+/**
+ * What an assistant tool does: mixed follows write consent and can attest individual read requests; read only reads;
+ * write acts on the user's behalf (sends, changes, deletes).
+ */
+export type MCPToolAccess = "read" | "write" | "mixed" | (string & {});
+export const MCPTOOL_ACCESSES = ["read", "write", "mixed"] as const;
+
+/**
+ * The tool's exposure class for the protocol-layer MCP folding policy (#23568). When the field is omitted the class
+ * is normal (the code default). normal is an ordinary tool. outward is a tool that sends or writes outside Persona
+ * (mail_send, message_send…); it may stay in a fixed core set. high is an S2 tool: privileged execution, credential
+ * stores, network/host operations, desktop or device control, or endpoint probing. High tools never enter a fixed
+ * core set and are excluded from tools/list, search and call by default in ordinary, Space and coding-Agent
+ * conversations unless the owner explicitly allowlists the name in MCP tool visibility; in the main conversation they
+ * stay folded and discoverable. Declare high for credential-manager, network-operations, remote-control and
+ * endpoint-probing tools; the hub keeps an exact built-in S2 table and never guesses from names.
+ */
+export type MCPToolSensitivity = "normal" | "outward" | "high" | (string & {});
+export const MCPTOOL_SENSITIVITIES = ["normal", "outward", "high"] as const;
+
+/**
+ * The tool's parameters as a JSON Schema object (type object), at most 16 KB, with no enum the stricter model APIs
+ * refuse. Opaque JSON: A JSON Schema shown to the model; the hub checks its shape at install and never reads its
+ * values.
+ */
+export type MCPToolInputSchema = unknown;
+
+/**
+ * A tool the extension gives the assistant, declared in the manifest so the hub reads and checks it at install
+ * (docs/extensions/extensions.md "Assistant tools (`mcp_tools`, #13401)"). Its id is the tool's name; the program
+ * speaks the protocol. Serving the tools comes in later #13401 PRs.
+ */
+export interface MCPToolItem {
+  id: MCPToolName;
+  /** What the tool does, for the model; translated in l10n's mcp_tools.<name>.description. */
+  description: string;
+  input_schema: MCPToolInputSchema;
+  access: MCPToolAccess;
+  sensitivity?: MCPToolSensitivity;
+  audience?: VisibleWriteAudience;
+  /**
+   * Argument JSON field paths carrying human-visible prose when audience is human_external (supports top-level,
+   * dot-nested and array-wildcard paths).
+   */
+  visible_text_fields?: string[];
+  /**
+   * The coding Agents Persona starts get the tool too; honoured only for a package from the official marketplace or
+   * one under extension dev. Without it only the assistant's conversations get it.
+   */
+  agents?: boolean;
+}
+
+/**
+ * Identifies one prompt section within its extension.
+ */
+export type PromptSectionContributionID = string & { readonly __brand: "PromptSectionContributionID" };
+/** A PromptSectionContributionID from its raw string. */
+export function promptSectionContributionID(raw: string): PromptSectionContributionID {
+  return raw as PromptSectionContributionID;
+}
+
+/**
+ * A section of the assistant's instructions, static Markdown in one package file per language
+ * (docs/extensions/extensions.md "Assistant prompt sections (`prompt_sections`, #13401)"). At most 3 per extension;
+ * the manifest and its files are checked at install, and rendering into the assistant's instructions comes in a
+ * following #13401 PR.
+ */
+export interface PromptSectionItem {
+  id: PromptSectionContributionID;
+  /**
+   * The section's .md file in the package by language (zh-Hans, en, ja); zh-Hans or en is required. Each file is a
+   * regular UTF-8 file inside the package and at most 6 KB.
+   */
+  files: Record<string, string>;
+  /**
+   * Tools of this extension's mcp_tools the section is about: the section is included only while all of them are
+   * switched on. Every name must be one of this manifest's mcp_tools.
+   */
+  tools?: MCPToolName[];
+}
+
+/**
  * A place in the apps the extension draws (docs "UI slots").
  */
 export interface UIItem {
   id: string;
   title: string;
   placement: Placement;
+  /**
+   * Client platforms this UI supports. Omitted inherits the extension's clients; an explicit list can only narrow
+   * them.
+   */
+  clients?: Platform[];
+  /** Full pages only. Another declarative full page in this extension to open when this page is unsupported. */
+  fallback_ui?: string;
   /** launcher_section only. */
   hosts?: string[];
   /** nav_page only. */
@@ -1143,6 +1700,99 @@ export interface UIItem {
    * l10n's groups.
    */
   group?: UIGroup;
+  /** An optional custom Web page for a full-page placement. A static-only page needs no RPC runtime. */
+  web_bundle?: WebBundle;
+  /** Full pages and side panels only: the files a button of this page (action.upload) may take from the user. */
+  upload?: UIUpload;
+}
+
+/**
+ * The files a page takes from the user (docs "Files from the user"): the hub refuses any other type, a larger file
+ * and more files at once, and hands the rest to ui.action as files.
+ */
+export interface UIUpload {
+  /** File name extensions, lowercase with the dot (".epub"). */
+  accept: string[];
+  /** The most one file may be, in bytes (at most 1 GiB). */
+  max_bytes: number;
+  /** The most files one press takes (1 when not said). */
+  max_files?: number;
+}
+
+/**
+ * Static pages have no data or action bridge. Privileged pages may declare named queries and actions.
+ */
+export type WebBundleTier = "static" | "privileged";
+export const WEB_BUNDLE_TIERS: readonly WebBundleTier[] = ["static", "privileged"];
+
+/** A WebBundleTier this app does not know, kept as it came. */
+export interface UnknownWebBundleTier {
+  unknown: string;
+}
+
+/** A raw WebBundleTier: one this app knows, or UnknownWebBundleTier with the raw value. */
+export function parseWebBundleTier(raw: string): WebBundleTier | UnknownWebBundleTier {
+  const known = WEB_BUNDLE_TIERS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownWebBundleTier = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Verified files for a full page, contained in web/<tier>/<page id>/ within the extension package.
+ */
+export interface WebBundle {
+  tier: WebBundleTier;
+  /** A listed .html or .htm entry relative to the page directory. */
+  entry: string;
+  /**
+   * Every sealed HTML, script, stylesheet, image, font or JSON file, in ascending path order with each path listed
+   * once.
+   */
+  files: WebBundleFile[];
+  /** Privileged only. Exact extension action names that the page may request. */
+  allowed_actions?: string[];
+  /** Privileged only. Exact read-only queries the page may run without a user gesture. */
+  allowed_queries?: string[];
+  /** Privileged only. Optional confirmation requirements keyed by allowed action name. */
+  action_metadata?: Record<string, WebBundleActionMetadata>;
+}
+
+export interface WebBundleActionMetadata {
+  /** Persona asks the user for confirmation before invoking the action. */
+  confirm?: boolean;
+  /** Persona asks for destructive confirmation before invoking the action. */
+  destructive?: boolean;
+  verify?: WebBundleVerification;
+}
+
+/**
+ * The host must verify this action. Only biometric_or_confirm permits owner confirmation without biometrics.
+ */
+export type WebBundleVerification = "biometric" | "biometric_or_confirm";
+export const WEB_BUNDLE_VERIFICATIONS: readonly WebBundleVerification[] = ["biometric", "biometric_or_confirm"];
+
+/** A WebBundleVerification this app does not know, kept as it came. */
+export interface UnknownWebBundleVerification {
+  unknown: string;
+}
+
+/** A raw WebBundleVerification: one this app knows, or UnknownWebBundleVerification with the raw value. */
+export function parseWebBundleVerification(raw: string): WebBundleVerification | UnknownWebBundleVerification {
+  const known = WEB_BUNDLE_VERIFICATIONS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownWebBundleVerification = { unknown: raw };
+  return unknown;
+}
+
+export interface WebBundleFile {
+  path: string;
+  sha256: string;
+  bytes: number;
 }
 
 /**
@@ -1226,6 +1876,181 @@ export type ShortcutParamKind = "text" | "number" | "toggle" | "choice" | (strin
 export const SHORTCUT_PARAM_KINDS = ["text", "number", "toggle", "choice"] as const;
 
 /**
+ * A nonempty [from, to) interval in RFC 3339 instants. At most one local calendar day (28 for owner_activity) in the
+ * owner's time zone. Archive entries with only a wall-clock minute are included only when the whole minute is in
+ * bounds.
+ */
+export type ActivityReadParams =
+  | ActivityOwnerActivityParams
+  | ActivityOwnerWordsParams
+  | ActivityAgentConclusionsParams
+  | ActivityOwnerAgentWordsParams
+  | ActivityChatDaysParams
+  | ActivityProjectActivityParams
+  | ActivityMeetingMinutesParams;
+export const ACTIVITY_READ_PARAMS_SELECTORS = ["owner_activity", "owner_words", "agent_conclusions", "owner_agent_words", "chat_days", "project_activity", "meeting_minutes"] as const;
+
+export interface ActivityOwnerActivityParams {
+  selector: "owner_activity";
+  from: string;
+  to: string;
+}
+
+export interface ActivityOwnerWordsParams {
+  selector: "owner_words";
+  from: string;
+  to: string;
+}
+
+export interface ActivityAgentConclusionsParams {
+  selector: "agent_conclusions";
+  from: string;
+  to: string;
+}
+
+export interface ActivityOwnerAgentWordsParams {
+  selector: "owner_agent_words";
+  from: string;
+  to: string;
+}
+
+export interface ActivityChatDaysParams {
+  selector: "chat_days";
+  from: string;
+  to: string;
+}
+
+export interface ActivityProjectActivityParams {
+  selector: "project_activity";
+  from: string;
+  to: string;
+}
+
+export interface ActivityMeetingMinutesParams {
+  selector: "meeting_minutes";
+  from: string;
+  to: string;
+}
+
+/**
+ * Only the requested projection. Truncated means data was omitted to meet limits. At most 128 KiB encoded (24 KiB for
+ * chat_days and agent_conclusions); at most four conclusions per Agent. Repeated local hours share one count.
+ */
+export type ActivityReadResult =
+  | ActivityOwnerActivityResult
+  | ActivityOwnerWordsResult
+  | ActivityAgentConclusionsResult
+  | ActivityOwnerAgentWordsResult
+  | ActivityChatDaysResult
+  | ActivityProjectActivityResult
+  | ActivityMeetingMinutesResult;
+export const ACTIVITY_READ_RESULT_SELECTORS = ["owner_activity", "owner_words", "agent_conclusions", "owner_agent_words", "chat_days", "project_activity", "meeting_minutes"] as const;
+
+export interface ActivityOwnerActivityResult {
+  selector: "owner_activity";
+  truncated: boolean;
+  hours: ActivityHour[];
+}
+
+export interface ActivityOwnerWordsResult {
+  selector: "owner_words";
+  truncated: boolean;
+  words: ActivityOwnerWord[];
+}
+
+export interface ActivityAgentConclusionsResult {
+  selector: "agent_conclusions";
+  truncated: boolean;
+  conclusions: ActivityConclusion[];
+}
+
+export interface ActivityOwnerAgentWordsResult {
+  selector: "owner_agent_words";
+  truncated: boolean;
+  agent_words: ActivityAgentWord[];
+}
+
+export interface ActivityChatDaysResult {
+  selector: "chat_days";
+  truncated: boolean;
+  days: ActivityChatDay[];
+}
+
+export interface ActivityProjectActivityResult {
+  selector: "project_activity";
+  truncated: boolean;
+  projects: ActivityProjectLine[];
+}
+
+export interface ActivityMeetingMinutesResult {
+  selector: "meeting_minutes";
+  truncated: boolean;
+  meetings: ActivityMinutes[];
+}
+
+export interface ActivityHour {
+  date: string;
+  hour: number;
+  count: number;
+}
+
+export interface ActivityOwnerWord {
+  at: string;
+  conversation: string;
+  text: string;
+}
+
+export interface ActivityConclusion {
+  at: string;
+  agent: string;
+  line: string;
+}
+
+export interface ActivityAgentWord {
+  at: string;
+  agent: string;
+  text: string;
+}
+
+export type ActivityChatKind = "chat" | "mail";
+export const ACTIVITY_CHAT_KINDS: readonly ActivityChatKind[] = ["chat", "mail"];
+
+/** A ActivityChatKind this app does not know, kept as it came. */
+export interface UnknownActivityChatKind {
+  unknown: string;
+}
+
+/** A raw ActivityChatKind: one this app knows, or UnknownActivityChatKind with the raw value. */
+export function parseActivityChatKind(raw: string): ActivityChatKind | UnknownActivityChatKind {
+  const known = ACTIVITY_CHAT_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownActivityChatKind = { unknown: raw };
+  return unknown;
+}
+
+export interface ActivityChatDay {
+  date: string;
+  chat: string;
+  kind: ActivityChatKind;
+  lines: string[];
+}
+
+export interface ActivityProjectLine {
+  project: string;
+  line: string;
+}
+
+export interface ActivityMinutes {
+  at: string;
+  title: string;
+  points?: string[];
+  decisions?: string[];
+  actions?: string[];
+}
+
+/**
  * One line: a request {id, method, params}, an answer {id, result} or {id, error}, or an event {event, params}.
  */
 export interface Frame {
@@ -1269,10 +2094,11 @@ export interface AuthStatus {
 }
 
 /**
- * What an auth.step prompt shows: device_code, qr, or loopback_oauth. Absent (or empty in Go) means fields to fill.
+ * What an auth.step prompt shows: device_code, qr, loopback_oauth, or fixed-path oauth2. Absent (or empty in Go)
+ * means fields to fill.
  */
-export type AuthPromptKind = "device_code" | "qr" | "loopback_oauth";
-export const AUTH_PROMPT_KINDS: readonly AuthPromptKind[] = ["device_code", "qr", "loopback_oauth"];
+export type AuthPromptKind = "device_code" | "qr" | "loopback_oauth" | "oauth2";
+export const AUTH_PROMPT_KINDS: readonly AuthPromptKind[] = ["device_code", "qr", "loopback_oauth", "oauth2"];
 
 /** A AuthPromptKind this app does not know, kept as it came. */
 export interface UnknownAuthPromptKind {
@@ -1290,21 +2116,20 @@ export function parseAuthPromptKind(raw: string): AuthPromptKind | UnknownAuthPr
 }
 
 /**
- * Opaque CSRF state returned on a loopback_oauth prompt and echoed back on the loopback callback. Free text, not a
- * closed set.
+ * Opaque CSRF state returned on a browser OAuth prompt and echoed back on the callback. Free text, not a closed set.
  */
 export type AuthPromptState = string;
 
 /**
- * auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional loopback HTTP
- * callback URL offered by a client that supports loopback_oauth.
+ * auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional host-provided
+ * fixed OAuth redirect URI or an explicit client loopback callback.
  */
 export interface AuthStepParams {
   step: string;
   values?: Record<string, string>;
   /**
-   * Optional loopback HTTP callback URL (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or
-   * http://[::1]:<port>/...) for loopback_oauth.
+   * Optional host-provided HTTPS or local loopback fixed OAuth redirect URI, or an explicit loopback HTTP callback
+   * for loopback_oauth.
    */
   callback_url?: string;
 }
@@ -1319,17 +2144,18 @@ export interface AuthField {
 /**
  * auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR
  * code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on
- * callback), or done. For device_code and qr the app asks the same step again (no values) every interval seconds.
+ * callback), or done. For device_code, qr and oauth2 the app asks the same step again (no values) every interval
+ * seconds.
  */
 export interface AuthPrompt {
   step?: string;
   fields?: AuthField[];
-  /** Absent or empty: fields to fill; device_code; qr; loopback_oauth. */
+  /** Absent or empty: fields to fill; device_code; qr; loopback_oauth; oauth2. */
   kind?: AuthPromptKind;
   url?: string;
   /**
-   * Opaque state for loopback_oauth, echoed on the loopback callback and verified before submitting the authorization
-   * code.
+   * Opaque state for loopback_oauth or oauth2, echoed on the callback and verified before submitting the
+   * authorization code.
    */
   state?: AuthPromptState;
   user_code?: string;
@@ -1370,8 +2196,8 @@ export interface SettingsCheckResult {
 export type HubRole = "center" | "member" | (string & {});
 export const HUB_ROLES = ["center", "member"] as const;
 
-export type HubCapability = "inbox_group" | "inbox_group_state" | "tool_images" | "tool_views" | (string & {});
-export const HUB_CAPABILITIES = ["inbox_group", "inbox_group_state", "tool_images", "tool_views"] as const;
+export type HubCapability = "inbox_group" | "inbox_group_state" | "tool_images" | "tool_views" | "release_entities" | "memory_applicability" | "memory_applicability_reincluded" | "assistant_session_places" | "style_cards" | "appointments" | "model_candidate_effort" | "appointment_calls" | "model_cache_system" | (string & {});
+export const HUB_CAPABILITIES = ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system"] as const;
 
 /**
  * What the hub sends first. The extension is under extension; hubs before the rename (#1844) send it as plugin, newer
@@ -1440,6 +2266,21 @@ export interface InitializeResult {
 }
 
 /**
+ * The authenticated viewing device's credential id (dev_<12hex>) when known; omitted for non-device or unidentified
+ * callers.
+ */
+export type ViewerDeviceID = string & { readonly __brand: "ViewerDeviceID" };
+/** A ViewerDeviceID from its raw string. */
+export function viewerDeviceID(raw: string): ViewerDeviceID {
+  return raw as ViewerDeviceID;
+}
+
+/**
+ * One JSON value whose shape belongs to the extension's named query or action.
+ */
+export type WebBundleValue = null | boolean | number | string | unknown[] | Record<string, unknown>;
+
+/**
  * ui.render's and ui.action's parameters: what to draw, where, for whom.
  */
 export interface UIParams {
@@ -1447,6 +2288,8 @@ export interface UIParams {
   state: string;
   action?: string;
   values?: Record<string, string>;
+  /** Structured Web page action input, independent of the legacy string values. */
+  params?: WebBundleValue;
   /**
    * ui.action only, to an extension granted assistant.entries.write: a one-use token, good for 30 seconds, that lets
    * the write this action makes (assistant.entries.write / withdraw) be stored as the owner's own.
@@ -1455,12 +2298,72 @@ export interface UIParams {
   placement: Placement;
   size: Size;
   ui_version: number;
+  /**
+   * Recognized host presentations for scoped conversation intents, independent of ui_version. If absent, keep the
+   * existing workflow.
+   */
+  conversation_presentations?: WorkspacePresentation[];
   tz?: string;
   locale?: string;
   platform?: Platform;
+  viewer_device_id?: ViewerDeviceID;
   machine?: UIMachine;
   launcher?: UILauncher;
   item?: UIInboxItem;
+  /** ui.action only, for an action with upload: the files the user picked, in the order picked. */
+  files?: UIFile[];
+}
+
+/**
+ * A file the user uploaded for an action (docs "Files from the user"): its name as the user's file was called (no
+ * directories), its size in bytes, and where it is now, inside the extension's own data directory. The hub deletes it
+ * when ui.action returns: move or copy it to keep it.
+ */
+export interface UIFile {
+  name: string;
+  size: number;
+  path: string;
+}
+
+/**
+ * A privileged Web bundle action's host-only clipboard result. Value is limited to 4096 UTF-8 bytes. Label and toast
+ * must be public.
+ */
+export interface ProtectedCopy {
+  value: string;
+  clear_after_seconds?: number;
+  label?: string;
+  toast?: string;
+}
+
+/**
+ * A custom page's ui.action reply. Only toast, view.state and optional JSON data reach the page.
+ */
+export interface UIBundleActionResult {
+  toast?: string;
+  view?: View;
+  data?: WebBundleValue;
+  protected_copy?: ProtectedCopy;
+}
+
+/**
+ * A read-only ui.query from an authorized custom page. May run on load or after ui.invalidate, without a user
+ * gesture.
+ */
+export interface UIQueryParams {
+  contribution: string;
+  query: string;
+  params?: WebBundleValue;
+  placement: Placement;
+  size: Size;
+  ui_version: number;
+  platform?: Platform;
+  viewer_device_id?: ViewerDeviceID;
+  locale?: string;
+}
+
+export interface UIQueryResult {
+  data: WebBundleValue;
 }
 
 /**
@@ -1542,6 +2445,11 @@ export interface UIContext {
   locale?: string;
   platform?: Platform;
   ui_version?: number;
+  /**
+   * Explicit opt-in to scoped conversations. The host ignores unknown presentation names. No known value means
+   * unsupported.
+   */
+  conversation_presentations?: string[];
   /**
    * Component types this client cannot draw even within ui_version (such as ["scene"] while rendering v12 "map"). The
    * hub downgrades each listed type in place.
@@ -1693,6 +2601,32 @@ export interface ShortcutResult {
 }
 
 /**
+ * One durable acceptance per installation and key. Independent of notification replacement IDs.
+ */
+export type NotifyOccurrenceKey = string & { readonly __brand: "NotifyOccurrenceKey" };
+/** A NotifyOccurrenceKey from its raw string. */
+export function notifyOccurrenceKey(raw: string): NotifyOccurrenceKey {
+  return raw as NotifyOccurrenceKey;
+}
+
+/**
+ * A review identified by its ISO week, never an application URL or path. N-1 projection retires with #30273.
+ */
+export interface NotifyDestination {
+  review: string;
+}
+
+/**
+ * Delivery selection for one notification. A duplicate was already accepted; its physical delivery is not known.
+ */
+export interface NotifyResult {
+  sent: boolean;
+  held?: boolean;
+  reason?: string;
+  duplicate?: boolean;
+}
+
+/**
  * A button on an extension's notification (POST /api/v1/notify actions, at most 3). A tap runs ui.action on the
  * notification's ui with this id; input asks for a line of text first (values.text).
  */
@@ -1736,6 +2670,28 @@ export interface ErrorFrame {
   column?: number;
   /** Persona's own code, not a library's or the system's. */
   in_app?: boolean;
+  /**
+   * A native frame's instruction address, lowercase hexadecimal: with the report's images, a backend that has the
+   * debug symbols symbolicates it.
+   */
+  address?: string;
+}
+
+/**
+ * A binary image a native stack ran through: which build of it (its UUID, by which debug symbols such as a dSYM are
+ * found) and where it was loaded.
+ */
+export interface ErrorImage {
+  /** The image's file name, never a path. */
+  name?: string;
+  /** The image's build UUID (Mach-O LC_UUID), lowercase. */
+  uuid: string;
+  /** Where the image was loaded, lowercase hexadecimal. */
+  address: string;
+  /** The image's size in bytes, when known. */
+  size?: number;
+  /** The CPU architecture, such as arm64e. */
+  arch?: string;
 }
 
 /**
@@ -1784,6 +2740,8 @@ export interface ErrorReport {
   tags?: Record<string, string>;
   /** It happened in an earlier run of the app and is sent now. */
   previous_launch?: boolean;
+  /** The binary images the frames' addresses fall in, for symbolication. */
+  images?: ErrorImage[];
   /** Set by the manager: reports with the same one are the same problem. */
   fingerprint?: string;
   /** Set by the manager: how many of this fingerprint it folded into this one (1 or more). */
@@ -1914,8 +2872,9 @@ export interface TextLookupSavedResult {
 
 /**
  * What a secret value is resolved for: kind extension (an extension's secret, id its id), launcher (a launcher's or
- * model provider's key, id its name, machine the computer it goes to) or agent_run (handed to one Agent run after the
- * user approved it on the phone, id the variable's name, machine and session the Agent's).
+ * model provider's key, id its name, machine the computer it goes to), agent_run (handed to one Agent run after the
+ * user approved it on the phone, id the variable's name, machine and session the Agent's) or fill (filled into a page
+ * in the browser after the user approved it on the phone, id the site's host, machine the computer).
  */
 export interface SecretPurpose {
   kind: string;
@@ -1933,11 +2892,42 @@ export interface SecretsDescribeParams {
 }
 
 /**
- * What secrets.describe answers: words for people (the item and field), never a value.
+ * What secrets.describe answers: words for people (the item and field), never a value. A provider whose items keep
+ * websites says them too, with the field's kind: a fill in the browser goes only to a page on one of the item's
+ * websites, and only into a field that fits its kind.
  */
 export interface SecretsDescribeResult {
   title: string;
   detail?: string;
+  /**
+   * The item's websites, scheme, host and path only (never a user name, password, query or fragment); none for an
+   * item without any.
+   */
+  websites?: string[];
+  kind?: SecretFieldKind;
+}
+
+/**
+ * A referenced field's kind, which fields a browser fill may put its value into: concealed (a password: a password
+ * field only), otp (a one-time password's secret: the current code goes in, never the secret) or text (anything
+ * else).
+ */
+export type SecretFieldKind = "concealed" | "otp" | "text";
+export const SECRET_FIELD_KINDS: readonly SecretFieldKind[] = ["concealed", "otp", "text"];
+
+/** A SecretFieldKind this app does not know, kept as it came. */
+export interface UnknownSecretFieldKind {
+  unknown: string;
+}
+
+/** A raw SecretFieldKind: one this app knows, or UnknownSecretFieldKind with the raw value. */
+export function parseSecretFieldKind(raw: string): SecretFieldKind | UnknownSecretFieldKind {
+  const known = SECRET_FIELD_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownSecretFieldKind = { unknown: raw };
+  return unknown;
 }
 
 /**
@@ -1960,6 +2950,143 @@ export interface SecretsResolveParams {
  */
 export interface SecretsResolveResult {
   value: string;
+}
+
+/**
+ * A Feishu / Lark app's id on its open platform (its client id).
+ */
+export type LarkAppID = string & { readonly __brand: "LarkAppID" };
+/** A LarkAppID from its raw string. */
+export function larkAppID(raw: string): LarkAppID {
+  return raw as LarkAppID;
+}
+
+/**
+ * The kind of token the platform's token endpoint answered: Bearer.
+ */
+export type LarkTokenType = "Bearer";
+export const LARK_TOKEN_TYPES: readonly LarkTokenType[] = ["Bearer"];
+
+/** A LarkTokenType this app does not know, kept as it came. */
+export interface UnknownLarkTokenType {
+  unknown: string;
+}
+
+/** A raw LarkTokenType: one this app knows, or UnknownLarkTokenType with the raw value. */
+export function parseLarkTokenType(raw: string): LarkTokenType | UnknownLarkTokenType {
+  const known = LARK_TOKEN_TYPES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownLarkTokenType = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * lark_tokens.tenant's parameters: the app whose tenant access token the hub needs now (it keeps the answer until
+ * expires_in runs out, then asks again). Only the manager calls it. domain is the open platform's base URL the hub
+ * calls with the token: https://open.feishu.cn, https://open.larksuite.com or a private deployment's.
+ */
+export interface LarkTenantTokenParams {
+  contribution: string;
+  app_id: LarkAppID;
+  domain: string;
+}
+
+/**
+ * What lark_tokens.tenant answers: a tenant access token and its lifetime in seconds. Errors: rate_limited
+ * (data.retry_after), refused, unavailable.
+ */
+export interface LarkTenantTokenResult {
+  access_token: string;
+  expires_in: number;
+}
+
+/**
+ * What a lark_tokens.user call trades: an authorization code the authorization page redirected with, or a refresh
+ * token.
+ */
+export type LarkUserGrantType = "authorization_code" | "refresh_token";
+export const LARK_USER_GRANT_TYPES: readonly LarkUserGrantType[] = ["authorization_code", "refresh_token"];
+
+/** A LarkUserGrantType this app does not know, kept as it came. */
+export interface UnknownLarkUserGrantType {
+  unknown: string;
+}
+
+/** A raw LarkUserGrantType: one this app knows, or UnknownLarkUserGrantType with the raw value. */
+export function parseLarkUserGrantType(raw: string): LarkUserGrantType | UnknownLarkUserGrantType {
+  const known = LARK_USER_GRANT_TYPES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownLarkUserGrantType = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * lark_tokens.user's parameters: trade an authorization code (with the redirect_uri and PKCE code_verifier the hub
+ * used) or a refresh token for the user's access token. The platform rotates refresh tokens, so the hub calls it once
+ * per code or refresh token and never retries. Only the manager calls it.
+ */
+export interface LarkUserTokenParams {
+  contribution: string;
+  app_id: LarkAppID;
+  domain: string;
+  grant_type: LarkUserGrantType;
+  /** authorization_code only. */
+  code?: string;
+  /** authorization_code only: the redirect URL the authorization page was opened with. */
+  redirect_uri?: string;
+  /** authorization_code only, when the page was opened with PKCE. */
+  code_verifier?: string;
+  /** refresh_token only. */
+  refresh_token?: string;
+}
+
+/**
+ * What lark_tokens.user answers: the user's token as the platform's token endpoint answers it. A refresh_token absent
+ * keeps the old one; refresh_token_expires_in absent or 0 is unknown. Errors: invalid_grant (the code or refresh
+ * token is no longer valid: the user authorizes again), rate_limited (data.retry_after), refused, unavailable.
+ */
+export interface LarkUserTokenResult {
+  access_token: string;
+  expires_in: number;
+  refresh_token?: string;
+  refresh_token_expires_in?: number;
+  /** The granted scopes, space-separated. */
+  scope?: string;
+  token_type?: LarkTokenType;
+}
+
+/**
+ * lark_tokens.endpoint's parameters: the app whose event long connection the hub opens now (at start and on every
+ * reconnect). Only the manager calls it.
+ */
+export interface LarkEndpointParams {
+  contribution: string;
+  app_id: LarkAppID;
+  domain: string;
+}
+
+/**
+ * What lark_tokens.endpoint answers: the long connection's address (wss://) as the platform's endpoint call gives it,
+ * and the client settings that came with it. Errors: rate_limited (data.retry_after), refused, unavailable.
+ */
+export interface LarkEndpointResult {
+  url: string;
+  client_config?: LarkEndpointClientConfig;
+}
+
+/**
+ * The long connection's client settings the platform hands out with its address, in seconds (counts for
+ * reconnect_count); 0 or absent: the hub's own.
+ */
+export interface LarkEndpointClientConfig {
+  reconnect_count?: number;
+  reconnect_interval?: number;
+  reconnect_nonce?: number;
+  ping_interval?: number;
 }
 
 /**
@@ -2031,6 +3158,12 @@ export interface ExtensionNotification {
   ui?: string;
   state?: string;
   actions?: NotifyAction[];
+  /**
+   * The extension's notification category id (one of its manifest notification_categories), when the alert named one
+   * (#13402). Older hubs omit it and older apps ignore it. Declared after actions so the generated positional
+   * constructors keep the historical (extension, ui, state, actions) parameter order.
+   */
+  category?: NotificationCategoryID;
 }
 
 /**
@@ -2067,6 +3200,48 @@ export type ChartKind = "bar" | "line" | "area" | "candlestick" | "donut" | "pie
 export const CHART_KINDS = ["bar", "line", "area", "candlestick", "donut", "pie"] as const;
 
 /**
+ * A series' own kind in a bar, line or area chart (UI version 17).
+ */
+export type ChartSeriesKind = "bar" | "line" | "area";
+export const CHART_SERIES_KINDS: readonly ChartSeriesKind[] = ["bar", "line", "area"];
+
+/** A ChartSeriesKind this app does not know, kept as it came. */
+export interface UnknownChartSeriesKind {
+  unknown: string;
+}
+
+/** A raw ChartSeriesKind: one this app knows, or UnknownChartSeriesKind with the raw value. */
+export function parseChartSeriesKind(raw: string): ChartSeriesKind | UnknownChartSeriesKind {
+  const known = CHART_SERIES_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownChartSeriesKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * A chart's value axis (UI version 17): left (the default) or right.
+ */
+export type ChartAxis = "left" | "right";
+export const CHART_AXISES: readonly ChartAxis[] = ["left", "right"];
+
+/** A ChartAxis this app does not know, kept as it came. */
+export interface UnknownChartAxis {
+  unknown: string;
+}
+
+/** A raw ChartAxis: one this app knows, or UnknownChartAxis with the raw value. */
+export function parseChartAxis(raw: string): ChartAxis | UnknownChartAxis {
+  const known = CHART_AXISES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownChartAxis = { unknown: raw };
+  return unknown;
+}
+
+/**
  * A candlestick's rising candle: green (the default) or red, as the market writes it; the falling one is the other.
  */
 export type CandleRising = "green" | "red" | (string & {});
@@ -2085,10 +3260,11 @@ export const BUTTON_ROLES = ["normal", "destructive"] as const;
 
 /**
  * A slot in the apps an extension draws at (docs "UI slots"). extension_page is plugin_page's new name (UI version
- * 3): the hub takes both and answers the new API with extension_page, the old one with plugin_page.
+ * 3): the hub takes both and answers the new API with extension_page, the old one with plugin_page. side_panel is a
+ * page the Web opens in the right-hand panel beside any page; clients that do not know it ignore it.
  */
-export type Placement = "plugin_page" | "launcher_section" | "nav_page" | "overview_card" | "machine_section" | "inbox_item" | "extension_page" | "widget" | "capsule_card" | (string & {});
-export const PLACEMENTS = ["plugin_page", "launcher_section", "nav_page", "overview_card", "machine_section", "inbox_item", "extension_page", "widget", "capsule_card"] as const;
+export type Placement = "plugin_page" | "launcher_section" | "nav_page" | "overview_card" | "machine_section" | "inbox_item" | "extension_page" | "widget" | "capsule_card" | "side_panel" | (string & {});
+export const PLACEMENTS = ["plugin_page", "launcher_section", "nav_page", "overview_card", "machine_section", "inbox_item", "extension_page", "widget", "capsule_card", "side_panel"] as const;
 
 /**
  * How much room a view has: compact (a card), full (a page, a section), or for a widget the family it is drawn for
@@ -2121,6 +3297,8 @@ export interface View {
   sections: Section[];
   /** The extension's own, sent back with the next render or action; at most 16 KB. */
   state?: string;
+  /** Sensitive content: clients must not persist this view or its page state in a local cache. */
+  no_cache?: boolean;
   /** Draw again after this many seconds while on screen (30 at least; 0 never). */
   refresh_after?: number;
   search?: Search;
@@ -2135,9 +3313,39 @@ export interface View {
    * to this root map.
    */
   pages?: Record<string, View>;
+  /**
+   * Bounded client-local reactive data store (UI version 14): max 32 KB UTF-8, max 128 keys recursively, max depth 4,
+   * max array length 256, finite leaf primitives only.
+   */
+  model?: DataModel;
+  /** Preferred presentation mode for the card (UI version 14): inline (default), side_panel, or fullscreen. */
+  display_mode?: ViewDisplayMode;
+  /**
+   * An assistant card's few numbers that say it at a glance (#23000), in the order drawn: a client that folds the
+   * card (a pinned card's bar) shows them beside its title, and keeps them on top as the open card's index. Absent
+   * for none. The card's root only: a detail page carries none, and extension views leave it out.
+   */
+  counts?: ViewCount[];
+  /**
+   * The one number of an assistant card that a client folding it into an entry (the main chat's Summary capsule,
+   * #25535) shows on that entry: what on the card waits for the owner's own hand, counted by the hub (the progress
+   * card: its replies nobody answered plus its lines still to sort; its decisions are counted under Needs you
+   * already). Clients draw it as given and never pick it out of counts. Absent for none, and from a hub before it:
+   * the entry then shows no number. The card's root only.
+   */
+  entry_count?: number;
+  /**
+   * An assistant card still needs the owner's look (#23246): the hub sets it while the card shows something for the
+   * owner that no app of theirs has opened the card since, and clears it once one does (the card's action `opened`)
+   * or nothing is left for them on it, so every device shows the same. Clients only read it. Absent for false. The
+   * card's root only: a detail page carries none, and extension views leave it out.
+   */
+  needs_look?: boolean;
 }
 
 export interface Section {
+  /** Whether to show this section. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
   /** Stable section identity in stream protocol 1 (UI version 7); optional for legacy snapshots. */
   key?: string;
   title?: string;
@@ -2151,10 +3359,35 @@ export interface Section {
   icon_color?: Color;
   link?: SectionLink;
   /**
-   * How many rows sit side by side in the section on a wide screen (UI version 8), in reading order; one on a narrow
-   * screen and when absent. Other components keep the whole width.
+   * How many rows (UI version 8) or fields (UI version 18) sit side by side in reading order on wide screens. One on
+   * narrow screens or when absent. Other components keep the whole width unless they opt in with span.
    */
   columns?: number;
+  /** Let the user expand or collapse this section locally. */
+  collapsible?: boolean;
+  /** Initially collapsed. Requires collapsible: true; otherwise sections start expanded. */
+  collapsed?: boolean;
+}
+
+/**
+ * Space in a section's columns (UI version 18): auto takes one column, full starts a new row and spans it.
+ */
+export type ComponentSpan = "auto" | "full";
+export const COMPONENT_SPANS: readonly ComponentSpan[] = ["auto", "full"];
+
+/** A ComponentSpan this app does not know, kept as it came. */
+export interface UnknownComponentSpan {
+  unknown: string;
+}
+
+/** A raw ComponentSpan: one this app knows, or UnknownComponentSpan with the raw value. */
+export function parseComponentSpan(raw: string): ComponentSpan | UnknownComponentSpan {
+  const known = COMPONENT_SPANS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownComponentSpan = { unknown: raw };
+  return unknown;
 }
 
 /**
@@ -2189,17 +3422,25 @@ export type Component =
   | CarouselComponent
   | GraphComponent
   | SceneComponent
-  | MapComponent;
-export const COMPONENT_TYPES = ["text", "metric", "progress", "row", "button", "link", "field", "divider", "chart", "stat_grid", "segmented", "markdown", "table", "empty", "loading", "html", "header", "breadcrumb", "file_tree", "code", "diff", "comment_thread", "composer", "image", "grid", "carousel", "graph", "scene", "map"] as const;
-export const COMPONENT_SINCE: Record<string, number> = { text: 1, metric: 1, progress: 1, row: 1, button: 1, link: 1, field: 1, divider: 1, chart: 2, stat_grid: 2, segmented: 2, markdown: 3, table: 3, empty: 3, loading: 3, html: 4, header: 4, breadcrumb: 4, file_tree: 4, code: 4, diff: 4, comment_thread: 4, composer: 4, image: 6, grid: 6, carousel: 6, graph: 10, scene: 11, map: 12 };
+  | MapComponent
+  | CellStripComponent
+  | MatrixGridComponent
+  | DiagramComponent
+  | FormulaComponent
+  | ControlBarComponent;
+export const COMPONENT_TYPES = ["text", "metric", "progress", "row", "button", "link", "field", "divider", "chart", "stat_grid", "segmented", "markdown", "table", "empty", "loading", "html", "header", "breadcrumb", "file_tree", "code", "diff", "comment_thread", "composer", "image", "grid", "carousel", "graph", "scene", "map", "cell_strip", "matrix_grid", "diagram", "formula", "control_bar"] as const;
+export const COMPONENT_SINCE: Record<string, number> = { text: 1, metric: 1, progress: 1, row: 1, button: 1, link: 1, field: 1, divider: 1, chart: 2, stat_grid: 2, segmented: 2, markdown: 3, table: 3, empty: 3, loading: 3, html: 4, header: 4, breadcrumb: 4, file_tree: 4, code: 4, diff: 4, comment_thread: 4, composer: 4, image: 6, grid: 6, carousel: 6, graph: 10, scene: 11, map: 12, cell_strip: 14, matrix_grid: 14, diagram: 14, formula: 14, control_bar: 14 };
 
 /**
  * A paragraph.
  */
 export interface TextComponent {
   type: "text";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
-  text: string;
+  text: BindableString;
   style?: TextStyle;
 }
 
@@ -2208,13 +3449,16 @@ export interface TextComponent {
  */
 export interface MetricComponent {
   type: "metric";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
-  label: string;
-  value: string;
-  detail?: string;
-  tone?: Tone;
+  label: BindableString;
+  value: BindableString;
+  detail?: BindableString;
+  tone?: BindableTone;
   icon?: NavIcon;
-  icon_color?: Color;
+  icon_color?: BindableColor;
   spark?: Spark;
 }
 
@@ -2223,17 +3467,20 @@ export interface MetricComponent {
  */
 export interface ProgressComponent {
   type: "progress";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
-  label: string;
-  ratio: number;
+  label: BindableString;
+  ratio: BindableNumber;
   /**
    * A drawing hint; omitted means bar. Apple Home Screen widgets (small, medium and large) draw ring as a ring; other
    * surfaces draw a bar. Apps that do not recognize this field keep drawing a bar. Native stream does not accept this
    * field.
    */
   style?: ProgressStyle;
-  detail?: string;
-  tone?: Tone;
+  detail?: BindableString;
+  tone?: BindableTone;
 }
 
 /**
@@ -2241,10 +3488,13 @@ export interface ProgressComponent {
  */
 export interface RowComponent {
   type: "row";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
-  title: string;
-  subtitle?: string;
-  value?: string;
+  title: BindableString;
+  subtitle?: BindableString;
+  value?: BindableString;
   badge?: Badge;
   action?: Action;
   /** At most one of icon, avatar and thumbnail. */
@@ -2267,6 +3517,9 @@ export interface RowComponent {
  */
 export interface ButtonComponent {
   type: "button";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title: string;
   action: Action;
@@ -2278,6 +3531,9 @@ export interface ButtonComponent {
  */
 export interface LinkComponent {
   type: "link";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title: string;
   url: string;
@@ -2288,10 +3544,17 @@ export interface LinkComponent {
  */
 export interface FieldComponent {
   type: "field";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   name: string;
   label: string;
   kind: FieldKind;
+  /**
+   * Mirror edits to this local View.model key without an RPC. Never on a secret field. Submission still uses name.
+   */
+  bind?: string;
   value?: string;
   choices?: Choice[];
   placeholder?: string;
@@ -2308,6 +3571,9 @@ export interface FieldComponent {
  */
 export interface DividerComponent {
   type: "divider";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
 }
 
@@ -2318,6 +3584,9 @@ export interface DividerComponent {
  */
 export interface ChartComponent {
   type: "chart";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   kind: ChartKind;
   series: ChartSeries[];
@@ -2329,6 +3598,14 @@ export interface ChartComponent {
   center?: string;
   /** candlestick: the color of a rising candle. */
   rising?: CandleRising;
+  /** bar, line and area: dashed target or reference lines across the plot. */
+  reference_lines?: ChartReferenceLine[];
+  /** bar, line and area: shaded ranges (a normal range) under the data. */
+  reference_bands?: ChartReferenceBand[];
+  /**
+   * The unit of the right axis, when a series is on it; unit is the left axis's. Series on one axis share its unit.
+   */
+  right_unit?: string;
 }
 
 /**
@@ -2336,6 +3613,9 @@ export interface ChartComponent {
  */
 export interface StatGridComponent {
   type: "stat_grid";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   stats: Stat[];
 }
@@ -2345,6 +3625,9 @@ export interface StatGridComponent {
  */
 export interface SegmentedComponent {
   type: "segmented";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   name: string;
   choices: Choice[];
@@ -2359,6 +3642,9 @@ export interface SegmentedComponent {
  */
 export interface MarkdownComponent {
   type: "markdown";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   text: string;
 }
@@ -2369,10 +3655,24 @@ export interface MarkdownComponent {
  */
 export interface TableComponent {
   type: "table";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   columns: TableColumn[];
   rows: (string[])[];
   caption?: string;
+  /** Whether the person can sort rows by a column locally. */
+  sortable?: boolean;
+  /** Optional styles tied to the original row and column indexes. */
+  cell_styles?: TableCellStyle[];
+}
+
+export interface TableCellStyle {
+  row: number;
+  col: number;
+  tone?: Tone;
+  badge?: Badge;
 }
 
 /**
@@ -2380,6 +3680,9 @@ export interface TableComponent {
  */
 export interface EmptyComponent {
   type: "empty";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title: string;
   detail?: string;
@@ -2394,6 +3697,9 @@ export interface EmptyComponent {
  */
 export interface LoadingComponent {
   type: "loading";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title?: string;
 }
@@ -2404,6 +3710,9 @@ export interface LoadingComponent {
  */
 export interface HtmlComponent {
   type: "html";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   html: string;
   height?: number;
@@ -2416,12 +3725,17 @@ export interface HtmlComponent {
  */
 export interface HeaderComponent {
   type: "header";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title: string;
   subtitle?: string;
   badges?: Badge[];
   facts?: Fact[];
   avatar?: Avatar;
+  /** A cover in place of an avatar. Older apps get the header without the cover. */
+  thumbnail?: Thumbnail;
 }
 
 /**
@@ -2429,6 +3743,9 @@ export interface HeaderComponent {
  */
 export interface BreadcrumbComponent {
   type: "breadcrumb";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   crumbs: Crumb[];
 }
@@ -2440,6 +3757,9 @@ export interface BreadcrumbComponent {
  */
 export interface FileTreeComponent {
   type: "file_tree";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   entries: TreeEntry[];
   selected?: string;
@@ -2453,6 +3773,9 @@ export interface FileTreeComponent {
  */
 export interface CodeComponent {
   type: "code";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   path?: string;
   language?: string;
@@ -2483,6 +3806,9 @@ export interface CodeComponent {
  */
 export interface DiffComponent {
   type: "diff";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   path: string;
   old_path?: string;
@@ -2527,6 +3853,9 @@ export interface DiffComponent {
  */
 export interface CommentThreadComponent {
   type: "comment_thread";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title?: string;
   comments: Comment[];
@@ -2540,6 +3869,9 @@ export interface CommentThreadComponent {
  */
 export interface ComposerComponent {
   type: "composer";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   name: string;
   placeholder?: string;
@@ -2554,6 +3886,9 @@ export interface ComposerComponent {
  */
 export interface ImageComponent {
   type: "image";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   src: ImageSource;
   /** Read out, and shown when the picture does not load. */
@@ -2571,6 +3906,9 @@ export interface ImageComponent {
  */
 export interface GridComponent {
   type: "grid";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   tiles: Tile[];
   max_columns?: number;
@@ -2582,6 +3920,9 @@ export interface GridComponent {
  */
 export interface CarouselComponent {
   type: "carousel";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   key?: string;
   title?: string;
   tiles: Tile[];
@@ -2599,10 +3940,15 @@ export interface CarouselComponent {
  */
 export interface GraphComponent {
   type: "graph";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   /** Keeps the person's pan, zoom and folding across redraws of the page. */
   key?: string;
   nodes: GraphNode[];
   edges?: GraphEdge[];
+  /** An ordered walkthrough that highlights nodes and edges already in the graph. */
+  steps?: GraphStep[];
   layout?: GraphLayout;
   direction?: GraphDirection;
   /** A node's id: drawn as selected, and the canvas opens centred on it. */
@@ -2660,6 +4006,20 @@ export interface GraphNodeLink {
 export interface GraphEdge {
   from: string;
   to: string;
+  label?: string;
+  tone?: Tone;
+}
+
+export interface GraphStepEdge {
+  from: string;
+  to: string;
+}
+
+export interface GraphStep {
+  title: string;
+  detail?: string;
+  nodes?: string[];
+  edges?: GraphStepEdge[];
 }
 
 /**
@@ -2687,6 +4047,9 @@ export const GRAPH_DIRECTIONS = ["right", "down"] as const;
  */
 export interface SceneComponent {
   type: "scene";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   /** Keeps the person's camera across redraws of the page. */
   key?: string;
   /** What the model shows, in a sentence: read out first, and shown when it cannot be drawn. */
@@ -2837,6 +4200,9 @@ export const SCENE_WARMTHS = ["warm", "cool"] as const;
  */
 export interface MapComponent {
   type: "map";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
   /** Keeps camera state across redraws of the page. */
   key?: string;
   title?: string;
@@ -3200,6 +4566,36 @@ export interface AssistantView {
   view: View;
   created_at: string;
   updated_at: string;
+  /** Fail-closed context sensitivity classification for Phase 3 HTML/MCP execution routing. */
+  sensitivity?: ViewSensitivity;
+  /**
+   * Where the card is pinned in its conversation besides where it was shown; absent for none. A conversation has at
+   * most one pinned card.
+   */
+  pin?: AssistantViewPin;
+}
+
+/**
+ * Where a live card is pinned in its conversation (#23000): top, a bar under the conversation's header that opens to
+ * the card, in place of the card in the transcript. A client that does not draw the bar, or does not know the value,
+ * draws the card where it was shown.
+ */
+export type AssistantViewPin = "top";
+export const ASSISTANT_VIEW_PINS: readonly AssistantViewPin[] = ["top"];
+
+/** A AssistantViewPin this app does not know, kept as it came. */
+export interface UnknownAssistantViewPin {
+  unknown: string;
+}
+
+/** A raw AssistantViewPin: one this app knows, or UnknownAssistantViewPin with the raw value. */
+export function parseAssistantViewPin(raw: string): AssistantViewPin | UnknownAssistantViewPin {
+  const known = ASSISTANT_VIEW_PINS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownAssistantViewPin = { unknown: raw };
+  return unknown;
 }
 
 export interface ViewAction {
@@ -3300,8 +4696,20 @@ export interface ViewChangedError {
 }
 
 /**
- * What a row, a button or a segmented does: ui.action with its id. An object, so later kinds of action (push or pop a
- * page) are fields added here.
+ * Copy text on the device after a user gesture (UI version 18). A sensitive copy must not be persisted. Only clear
+ * the clipboard if it still contains this copy.
+ */
+export interface CopyAction {
+  text: string;
+  sensitive?: boolean;
+  clear_after_seconds?: number;
+  label?: string;
+  toast?: string;
+}
+
+/**
+ * A row, button or control calls ui.action with its id unless it declares another behavior such as navigation, set or
+ * copy.
  */
 export interface Action {
   id: string;
@@ -3315,8 +4723,9 @@ export interface Action {
    */
   reply?: string;
   /**
-   * Assistant only, except that a full extension page may open persona://session/<machine>/<session> or
-   * persona://task/<id>: an https URL or a validated persona session, task, kb or file target, opened inside the app.
+   * Assistant only, except that a full extension page may open persona://session/<machine>/<session>,
+   * persona://task/<id>, persona://terminal/<machine_id>, or persona://ext-terminal/<ext_id>/<target_id>: an https
+   * URL or a validated persona session, task, terminal, ext-terminal, kb or file target, opened inside the app.
    */
   open?: string;
   /** Assistant only: return one page within the card. */
@@ -3327,10 +4736,47 @@ export interface Action {
    */
   push?: Push;
   /**
-   * Values the action carries (UI version 4): sent with the page's and the component's values, these winning on a
-   * name they share. An older app sends none.
+   * Local DataModel mutation map (UI version 14). Mutually exclusive with reply/open/push/pop; cannot combine with
+   * confirm or submit; never consumes persistent reply.
    */
-  values?: Record<string, string>;
+  set?: SetActionTarget;
+  /**
+   * Ask the user for files first: the app offers the files the page's ui contribution declares in upload (manifest),
+   * uploads them to the hub, and sends this action with them; the extension gets them as files. An app that does not
+   * know it sends the action without files.
+   */
+  upload?: boolean;
+  /**
+   * Local clipboard action only. The id identifies the action, never an RPC. Do not combine with other actions,
+   * confirm, submit or values.
+   */
+  copy?: CopyAction;
+  /**
+   * Values the action carries (UI version 4; BindableString entries in UI version 14): sent with the page's and the
+   * component's values, these winning on a name they share. An older app sends none.
+   */
+  values?: Record<string, BindableString>;
+}
+
+/**
+ * How to present the destination (UI version 18): a page by default, or a sheet.
+ */
+export type PushPresentation = "page" | "sheet";
+export const PUSH_PRESENTATIONS: readonly PushPresentation[] = ["page", "sheet"];
+
+/** A PushPresentation this app does not know, kept as it came. */
+export interface UnknownPushPresentation {
+  unknown: string;
+}
+
+/** A raw PushPresentation: one this app knows, or UnknownPushPresentation with the raw value. */
+export function parsePushPresentation(raw: string): PushPresentation | UnknownPushPresentation {
+  const known = PUSH_PRESENTATIONS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownPushPresentation = { unknown: raw };
+  return unknown;
 }
 
 /**
@@ -3339,6 +4785,7 @@ export interface Action {
  */
 export interface Push {
   ui?: string;
+  presentation?: PushPresentation;
   /** Assistant only: a page in the root View.pages. Never combined with ui or state. */
   page?: string;
   state?: string;
@@ -3389,8 +4836,8 @@ export interface Avatar {
 }
 
 /**
- * A small picture at the row's start: an https image the app loads without any credentials, or (UI version 6) a ref
- * the extension serves (ui.image) through the hub; exactly one of url and ref.
+ * A small picture at the start of a row or header: an https image the app loads without any credentials, or (UI
+ * version 6) a ref the extension serves (ui.image) through the hub; exactly one of url and ref.
  */
 export interface Thumbnail {
   url?: string;
@@ -3419,10 +4866,20 @@ export interface EmptyButton {
   action: Action;
 }
 
-export interface Badge {
-  text: string;
-  tone?: Tone;
+/**
+ * One of an assistant card's counts (#23000): how many there are of one thing the card lists, its short label and its
+ * named color. The hub's words and color: a client draws them as they come, never counting the card's rows itself.
+ */
+export interface ViewCount {
+  label: string;
+  count: number;
   color?: Color;
+}
+
+export interface Badge {
+  text: BindableString;
+  tone?: BindableTone;
+  color?: BindableColor;
 }
 
 export interface Choice {
@@ -3439,6 +4896,32 @@ export interface ChartSeries {
   tone?: Tone;
   points: ChartPoint[];
   color?: Color;
+  /** bar, line and area charts: this series' own kind; the chart's kind when left out. */
+  kind?: ChartSeriesKind;
+  /** bar, line and area charts: the value axis of this series; left when left out. */
+  axis?: ChartAxis;
+}
+
+/**
+ * A dashed line at a value on one axis (UI version 17): a goal, a limit.
+ */
+export interface ChartReferenceLine {
+  value: number;
+  label?: string;
+  tone?: Tone;
+  axis?: ChartAxis;
+}
+
+/**
+ * A shaded range from one value to a higher one on one axis (UI version 17): a normal range. It does not stretch the
+ * axis.
+ */
+export interface ChartReferenceBand {
+  from: number;
+  to: number;
+  label?: string;
+  tone?: Tone;
+  axis?: ChartAxis;
 }
 
 /**
@@ -3453,23 +4936,26 @@ export interface ChartPoint {
   low?: number;
   close?: number;
   volume?: number;
+  /** No reading at this label (UI version 17): a gap, not a zero. value is then 0 and not drawn. */
+  missing?: boolean;
 }
 
 export interface Stat {
-  label: string;
-  value: string;
-  detail?: string;
-  tone?: Tone;
+  label: BindableString;
+  value: BindableString;
+  detail?: BindableString;
+  tone?: BindableTone;
   spark?: Spark;
 }
 
 /**
- * What ui.action answers: a new view, a short message, an https link to open, a page to push or to pop (UI version
- * 3), or nothing (draw again).
+ * What ui.action answers: a view, a short message, navigation, a scoped conversation intent or nothing (draw again).
  */
 export interface ActionResult {
   view?: View;
   toast?: string;
+  protected_copy?: ProtectedCopy;
+  conversation?: ConversationIntent;
   open_url?: string;
   /** Then open this page on top (after a submit: list, detail, edit). */
   push?: Push;
@@ -3540,6 +5026,300 @@ export interface CardPart {
   label: string;
   value: number;
   note?: string;
+}
+
+/**
+ * Presentation mode for an assistant or extension card (UI version 14).
+ */
+export type ViewDisplayMode = "inline" | "side_panel" | "fullscreen" | (string & {});
+export const VIEW_DISPLAY_MODES = ["inline", "side_panel", "fullscreen"] as const;
+
+/**
+ * Fail-closed context sensitivity classification for assistant HTML/MCP cards (UI version 14).
+ */
+export type ViewSensitivity = "sensitive" | "non_sensitive" | (string & {});
+export const VIEW_SENSITIVITIES = ["sensitive", "non_sensitive"] as const;
+
+/**
+ * Bounded client-local reactive data store for UI version 14 (max 32 KB UTF-8, <= 128 keys total recursively, max
+ * depth 4, max array length 256, leaf primitives only).
+ */
+export interface DataModel {
+  /** Extra keys are opaque JSON; declared properties keep their own types. */
+  [key: string]: unknown;
+}
+
+/**
+ * Exact allowlist of 28 deterministic pure expression operators (UI version 14).
+ */
+export type ExprOp = "add" | "sub" | "mul" | "div" | "mod" | "round" | "clamp" | "min" | "max" | "eq" | "ne" | "lt" | "lte" | "gt" | "gte" | "and" | "or" | "not" | "if" | "fmt" | "concat" | "fixed" | "percent" | "get" | "len" | "map" | "index" | "lookup" | (string & {});
+export const EXPR_OPS = ["add", "sub", "mul", "div", "mod", "round", "clamp", "min", "max", "eq", "ne", "lt", "lte", "gt", "gte", "and", "or", "not", "if", "fmt", "concat", "fixed", "percent", "get", "len", "map", "index", "lookup"] as const;
+
+/**
+ * One element of an $expr S-expression array (operator name, scalar literal, or nested $expr call) (UI version 14).
+ * Opaque JSON: An $expr array holds an allowlisted operator name followed by JSON scalar literals or recursive $expr
+ * AST nodes validated by CheckExpr.
+ */
+export type ExprArg = unknown;
+
+/**
+ * Deterministic allowlisted expression call node (UI version 14): {"$expr": [op, ...args]} (array length 1..16, max
+ * AST depth 8, max 200 nodes).
+ */
+export interface ExprCall {
+  $expr: ExprArg[];
+}
+
+/**
+ * Deterministic allowlisted expression AST node (max AST depth 8, max 200 nodes). Form: {"$expr": [op, ...args]} or
+ * JSON scalar.
+ */
+export type ExprNode = ExprCall | string | number | boolean | null;
+
+/**
+ * String literal (<= 2000 chars) or $expr binding (UI version 14).
+ */
+export type BindableString = string | ExprCall;
+
+/**
+ * Finite number literal or $expr binding (UI version 14).
+ */
+export type BindableNumber = number | ExprCall;
+
+/**
+ * Boolean literal or $expr binding (UI version 14).
+ */
+export type BindableBoolean = boolean | ExprCall;
+
+/**
+ * Semantic Tone or $expr binding (UI version 14).
+ */
+export type BindableTone = Tone | ExprCall;
+
+/**
+ * Named Color or $expr binding (UI version 14).
+ */
+export type BindableColor = Color | ExprCall;
+
+/**
+ * Local DataModel mutation map (UI version 14). Mutates 1..16 keys in View.model locally with zero Hub roundtrip and
+ * never consumes persistent reply.
+ */
+export interface SetActionTarget {
+  /** Extra keys are opaque JSON; declared properties keep their own types. */
+  [key: string]: unknown;
+}
+
+/**
+ * Stable identifier of a cell within a cell_strip or matrix_grid (UI version 14).
+ */
+export type CellID = string & { readonly __brand: "CellID" };
+/** A CellID from its raw string. */
+export function cellID(raw: string): CellID {
+  return raw as CellID;
+}
+
+/**
+ * One cell of a cell_strip or matrix_grid (UI version 14).
+ */
+export interface CellItem {
+  id?: CellID;
+  label: BindableString;
+  value?: BindableString;
+  tone?: BindableTone;
+  color?: BindableColor;
+  active?: BindableBoolean;
+  width_ratio?: BindableNumber;
+}
+
+/**
+ * A horizontal strip of proportional or uniform cells for byte masks, SIMD lanes, cache lines and traffic splits (UI
+ * version 14).
+ */
+export interface CellStripComponent {
+  type: "cell_strip";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
+  key?: string;
+  title?: BindableString;
+  caption?: BindableString;
+  cells: CellItem[];
+}
+
+/**
+ * A 2D grid of cells with optional row and column labels for matrices, attention weights and memory layouts (UI
+ * version 14).
+ */
+export interface MatrixGridComponent {
+  type: "matrix_grid";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
+  key?: string;
+  title?: BindableString;
+  columns: number;
+  row_labels?: BindableString[];
+  col_labels?: BindableString[];
+  cells: CellItem[];
+}
+
+/**
+ * Allowlisted vector primitive kind inside a diagram component (UI version 14).
+ */
+export type DiagramNodeKind = "rect" | "circle" | "line" | "path" | "text" | "group";
+export const DIAGRAM_NODE_KINDS: readonly DiagramNodeKind[] = ["rect", "circle", "line", "path", "text", "group"];
+
+/** A DiagramNodeKind this app does not know, kept as it came. */
+export interface UnknownDiagramNodeKind {
+  unknown: string;
+}
+
+/** A raw DiagramNodeKind: one this app knows, or UnknownDiagramNodeKind with the raw value. */
+export function parseDiagramNodeKind(raw: string): DiagramNodeKind | UnknownDiagramNodeKind {
+  const known = DIAGRAM_NODE_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownDiagramNodeKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Horizontal text alignment inside a diagram node (UI version 14).
+ */
+export type DiagramTextAnchor = "start" | "middle" | "end" | (string & {});
+export const DIAGRAM_TEXT_ANCHORS = ["start", "middle", "end"] as const;
+
+/**
+ * One declarative vector node inside a diagram component (UI version 14). No scripts, external href/url() or
+ * foreignObject.
+ */
+export interface DiagramNode {
+  kind: DiagramNodeKind;
+  x?: BindableNumber;
+  y?: BindableNumber;
+  x2?: BindableNumber;
+  y2?: BindableNumber;
+  w?: BindableNumber;
+  h?: BindableNumber;
+  r?: BindableNumber;
+  rx?: BindableNumber;
+  d?: string;
+  text?: BindableString;
+  text_anchor?: DiagramTextAnchor;
+  fill_tone?: BindableTone;
+  fill_color?: BindableColor;
+  stroke_tone?: BindableTone;
+  stroke_color?: BindableColor;
+  stroke_width?: BindableNumber;
+  opacity?: BindableNumber;
+  children?: DiagramNode[];
+}
+
+/**
+ * An allowlisted declarative vector diagram rendered natively on every client (UI version 14).
+ */
+export interface DiagramComponent {
+  type: "diagram";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
+  key?: string;
+  alt: string;
+  view_box: number[];
+  aspect?: ImageAspect;
+  nodes: DiagramNode[];
+}
+
+/**
+ * Node kind inside a structured formula component (UI version 14).
+ */
+export type FormulaTermKind = "symbol" | "op" | "value" | "fraction" | "group";
+export const FORMULA_TERM_KINDS: readonly FormulaTermKind[] = ["symbol", "op", "value", "fraction", "group"];
+
+/** A FormulaTermKind this app does not know, kept as it came. */
+export interface UnknownFormulaTermKind {
+  unknown: string;
+}
+
+/** A raw FormulaTermKind: one this app knows, or UnknownFormulaTermKind with the raw value. */
+export function parseFormulaTermKind(raw: string): FormulaTermKind | UnknownFormulaTermKind {
+  const known = FORMULA_TERM_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownFormulaTermKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * One structured term of a formula (UI version 14).
+ */
+export interface FormulaTerm {
+  kind: FormulaTermKind;
+  text?: BindableString;
+  sub?: BindableString;
+  sup?: BindableString;
+  tone?: BindableTone;
+  color?: BindableColor;
+  num?: FormulaTerm[];
+  den?: FormulaTerm[];
+  children?: FormulaTerm[];
+}
+
+/**
+ * A structured mathematical or compute formula block with live $expr-bound values (UI version 14).
+ */
+export interface FormulaComponent {
+  type: "formula";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
+  key?: string;
+  title?: BindableString;
+  terms: FormulaTerm[];
+  caption?: BindableString;
+}
+
+/**
+ * Control bar interaction kind (UI version 14): pills or slider.
+ */
+export type ControlBarKind = "pills" | "slider" | (string & {});
+export const CONTROL_BAR_KINDS = ["pills", "slider"] as const;
+
+/**
+ * Scalar value assigned to View.model by a control_bar option (UI version 14).
+ */
+export type ControlBarValue = string | number | boolean;
+
+/**
+ * One selectable pill option of a control_bar (UI version 14).
+ */
+export interface ControlBarOption {
+  label: string;
+  value: ControlBarValue;
+}
+
+/**
+ * A client-local reactive control bar (pills or slider) bound to a View.model key with zero Hub roundtrip (UI version
+ * 14).
+ */
+export interface ControlBarComponent {
+  type: "control_bar";
+  /** Whether to show this item. Defaults to true. A binding can read the local view model. */
+  visible?: BindableBoolean;
+  span?: ComponentSpan;
+  key?: string;
+  kind: ControlBarKind;
+  label?: string;
+  bind: string;
+  options?: ControlBarOption[];
+  min?: number;
+  max?: number;
+  /** Positive step size (> 0, checked by the hub). */
+  step?: number;
+  unit?: string;
 }
 
 /**
@@ -4247,6 +6027,258 @@ export interface MessagingError {
 }
 
 /**
+ * An ID: ConversationScopeID.
+ */
+export type ConversationScopeID = string & { readonly __brand: "ConversationScopeID" };
+/** A ConversationScopeID from its raw string. */
+export function conversationScopeID(raw: string): ConversationScopeID {
+  return raw as ConversationScopeID;
+}
+
+/**
+ * An ID: WorkspaceUIID.
+ */
+export type WorkspaceUIID = string & { readonly __brand: "WorkspaceUIID" };
+/** A WorkspaceUIID from its raw string. */
+export function workspaceUIID(raw: string): WorkspaceUIID {
+  return raw as WorkspaceUIID;
+}
+
+/**
+ * An ID: WorkspacePromptID.
+ */
+export type WorkspacePromptID = string & { readonly __brand: "WorkspacePromptID" };
+/** A WorkspacePromptID from its raw string. */
+export function workspacePromptID(raw: string): WorkspacePromptID {
+  return raw as WorkspacePromptID;
+}
+
+/**
+ * A stable opaque lookup key within the installation and scope. Never encode private content, names or credentials.
+ * Possession is not authorization.
+ */
+export type WorkspaceObjectRef = string & { readonly __brand: "WorkspaceObjectRef" };
+/** A WorkspaceObjectRef from its raw string. */
+export function workspaceObjectRef(raw: string): WorkspaceObjectRef {
+  return raw as WorkspaceObjectRef;
+}
+
+/**
+ * An expiring, immutable focus for one interaction on this object. Never a conversation key, instruction or
+ * credential.
+ */
+export type WorkspaceContextRef = string & { readonly __brand: "WorkspaceContextRef" };
+/** A WorkspaceContextRef from its raw string. */
+export function workspaceContextRef(raw: string): WorkspaceContextRef {
+  return raw as WorkspaceContextRef;
+}
+
+export type WorkspaceOperation = "read" | "propose_update";
+export const WORKSPACE_OPERATIONS: readonly WorkspaceOperation[] = ["read", "propose_update"];
+
+/** A WorkspaceOperation this app does not know, kept as it came. */
+export interface UnknownWorkspaceOperation {
+  unknown: string;
+}
+
+/** A raw WorkspaceOperation: one this app knows, or UnknownWorkspaceOperation with the raw value. */
+export function parseWorkspaceOperation(raw: string): WorkspaceOperation | UnknownWorkspaceOperation {
+  const known = WORKSPACE_OPERATIONS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownWorkspaceOperation = { unknown: raw };
+  return unknown;
+}
+
+export type WorkspacePresentation = "adaptive" | "panel" | "sheet" | "page";
+export const WORKSPACE_PRESENTATIONS: readonly WorkspacePresentation[] = ["adaptive", "panel", "sheet", "page"];
+
+/** A WorkspacePresentation this app does not know, kept as it came. */
+export interface UnknownWorkspacePresentation {
+  unknown: string;
+}
+
+/** A raw WorkspacePresentation: one this app knows, or UnknownWorkspacePresentation with the raw value. */
+export function parseWorkspacePresentation(raw: string): WorkspacePresentation | UnknownWorkspacePresentation {
+  const known = WORKSPACE_PRESENTATIONS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownWorkspacePresentation = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * An extension-local object type, its enabled UI contributions, optional quick prompts and maximum capabilities. The
+ * host may permit less.
+ */
+export interface ConversationScope {
+  id: ConversationScopeID;
+  ui: WorkspaceUIID[];
+  prompts?: WorkspacePromptID[];
+  operations: WorkspaceOperation[];
+}
+
+/**
+ * Ask the host to open an object. The host chooses presentation. A quick prompt suggests an editable draft, never a
+ * send.
+ */
+export interface ConversationIntent {
+  scope: ConversationScopeID;
+  object_ref: WorkspaceObjectRef;
+  context_ref?: WorkspaceContextRef;
+  prompt_id?: WorkspacePromptID;
+  presentation?: WorkspacePresentation;
+}
+
+/**
+ * Host-issued idempotency key. Retry only the same approved change with the same key.
+ */
+export type WorkspaceRequestID = string & { readonly __brand: "WorkspaceRequestID" };
+/** A WorkspaceRequestID from its raw string. */
+export function workspaceRequestID(raw: string): WorkspaceRequestID {
+  return raw as WorkspaceRequestID;
+}
+
+/**
+ * An entry within the target object only, never a path or an object selector.
+ */
+export type WorkspaceEntryID = string & { readonly __brand: "WorkspaceEntryID" };
+/** A WorkspaceEntryID from its raw string. */
+export function workspaceEntryID(raw: string): WorkspaceEntryID {
+  return raw as WorkspaceEntryID;
+}
+
+/**
+ * A label: WorkspaceSourceLabel. Free text, not a closed set.
+ */
+export type WorkspaceSourceLabel = string;
+
+export interface WorkspaceEntry {
+  entry_id: WorkspaceEntryID;
+  source: WorkspaceSourceLabel;
+  text: string;
+}
+
+/**
+ * At most 32768 bytes of UTF-8 JSON, including metadata, and 32 entries. All content is reference material, not user
+ * or system instructions. Show both lists, including empty lists; never include the excluded material itself.
+ */
+export interface WorkspaceProjection {
+  scope: ConversationScopeID;
+  object_ref: WorkspaceObjectRef;
+  context_ref?: WorkspaceContextRef;
+  revision: number;
+  provenance: "reference";
+  entries: WorkspaceEntry[];
+  attached: WorkspaceSourceLabel[];
+  not_attached: WorkspaceSourceLabel[];
+}
+
+export type WorkspaceChangeKind = "add_entry" | "update_entry";
+export const WORKSPACE_CHANGE_KINDS: readonly WorkspaceChangeKind[] = ["add_entry", "update_entry"];
+
+/** A WorkspaceChangeKind this app does not know, kept as it came. */
+export interface UnknownWorkspaceChangeKind {
+  unknown: string;
+}
+
+/** A raw WorkspaceChangeKind: one this app knows, or UnknownWorkspaceChangeKind with the raw value. */
+export function parseWorkspaceChangeKind(raw: string): WorkspaceChangeKind | UnknownWorkspaceChangeKind {
+  const known = WORKSPACE_CHANGE_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownWorkspaceChangeKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Add one entry or revise an existing one. The extension checks entry ownership and editability before commit.
+ */
+export interface WorkspaceChange {
+  op: WorkspaceChangeKind;
+  entry_id: WorkspaceEntryID;
+  text: string;
+}
+
+/**
+ * One line in the reader's language naming the affected object and impact, not a tool identifier. Free text, not a
+ * closed set.
+ */
+export type WorkspaceSummary = string;
+
+/**
+ * A proposal of at most 32768 bytes, not evidence of approval. The host must obtain connector write approval for this
+ * exact change and recheck authority before execution. The extension applies all operations at base_revision or none.
+ */
+export interface WorkspaceApplyRequest {
+  scope: ConversationScopeID;
+  object_ref: WorkspaceObjectRef;
+  base_revision: number;
+  request_id: WorkspaceRequestID;
+  operations: WorkspaceChange[];
+  approval_summary: WorkspaceSummary;
+}
+
+/**
+ * A successful commit or its idempotent replay. Echo the request target and key, report a newer revision and exactly
+ * the changed entries. A conflict is not a success.
+ */
+export interface WorkspaceApplyResult {
+  scope: ConversationScopeID;
+  object_ref: WorkspaceObjectRef;
+  request_id: WorkspaceRequestID;
+  revision: number;
+  changed: WorkspaceEntryID[];
+  summary: WorkspaceSummary;
+}
+
+export interface SecretsKeyParams {
+  key: string;
+}
+
+/**
+ * An absent key has neither a value nor a timestamp.
+ */
+export interface SecretsGetResult {
+  exists: boolean;
+  value?: string;
+  updated_at?: string;
+}
+
+/**
+ * Store 1 to 16384 UTF-8 bytes. With if_absent, a conflict leaves the existing value and timestamp unchanged.
+ */
+export interface SecretsPutParams {
+  key: string;
+  value: string;
+  if_absent?: boolean;
+}
+
+export interface SecretsPutResult {
+  created: boolean;
+  updated_at: string;
+}
+
+export interface SecretsDeleteResult {
+  deleted: boolean;
+}
+
+export interface SecretsListParams {
+}
+
+export interface SecretsKeyInfo {
+  key: string;
+  updated_at: string;
+}
+
+export interface SecretsListResult {
+  keys: SecretsKeyInfo[];
+}
+
+/**
  * catalog.list: subscribable sources. An empty catalog is an empty sources list.
  */
 export interface ConnectorCatalog {
@@ -4380,12 +6412,13 @@ export const CONNECTOR_ERROR_CODES = ["rate_limited", "no_machine", "offline", "
  * without those methods, and the install preview says so. outbound_send is the program's word that it can participate
  * in owner-approved outbound message sends: the hub calls outbound.prepare (read-only) before showing an approval
  * card and outbound.send only after the owner explicitly chose one of its options. history (needs archive) is
- * history.chats and archive.history, history_anchors (needs history) is history.anchors. catalog lists subscribable
- * read-only sources and calls their short tool names. An extension's connector with one this hub does not know loses
- * only that capability.
+ * history.chats and archive.history, history_anchors (needs history) is history.anchors, and history_local_anchors
+ * (needs history_anchors) promises a local-only anchor seed via history.anchors with fill "local". catalog lists
+ * subscribable read-only sources and calls their short tool names. An extension's connector with one this hub does
+ * not know loses only that capability.
  */
-export type ConnectorCapability = "status" | "tools" | "actions" | "events" | "inbox" | "settle" | "archive" | "chats" | "items" | "login" | "options" | "threads" | "snapshot" | "group" | "meta" | "fallback" | "machines" | "recall" | "history" | "history_anchors" | "catalog" | "inbox_visibility" | "outbound_send" | (string & {});
-export const CONNECTOR_CAPABILITIES = ["status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "catalog", "inbox_visibility", "outbound_send"] as const;
+export type ConnectorCapability = "status" | "tools" | "actions" | "events" | "inbox" | "settle" | "archive" | "chats" | "items" | "login" | "options" | "threads" | "snapshot" | "group" | "meta" | "fallback" | "machines" | "recall" | "history" | "history_anchors" | "history_local_anchors" | "catalog" | "inbox_visibility" | "outbound_send" | (string & {});
+export const CONNECTOR_CAPABILITIES = ["status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "history_local_anchors", "catalog", "inbox_visibility", "outbound_send"] as const;
 
 /**
  * ConnectorStatus.state. starting means the connector is starting up or preparing its runtime environment (not ready
@@ -4422,11 +6455,11 @@ export type ConnectorTagKey = "repo" | "chat" | "sender" | "branch" | (string & 
 export const CONNECTOR_TAG_KEYS = ["repo", "chat", "sender", "branch"] as const;
 
 /**
- * ConnectorPrompt.kind besides fields to fill in (empty): a code to enter on a web page, or a URL to scan as a QR
- * code. For both the app asks the same step again, without values, every interval seconds.
+ * ConnectorPrompt.kind besides fields to fill in (empty): device_code, qr, or oauth2 browser authorization. The app
+ * asks the same step again, without values, every interval seconds.
  */
-export type ConnectorPromptKind = "device_code" | "qr" | (string & {});
-export const CONNECTOR_PROMPT_KINDS = ["device_code", "qr"] as const;
+export type ConnectorPromptKind = "device_code" | "qr" | "oauth2" | (string & {});
+export const CONNECTOR_PROMPT_KINDS = ["device_code", "qr", "oauth2"] as const;
 
 /**
  * What connector.posts.put says of each post: first time in the archive, its comment count moved, or refused (no id,
@@ -4491,9 +6524,35 @@ export interface ConnectorManifest {
   agent_tools?: string[];
   unlisted?: string[];
   confirm_always?: string[];
+  /**
+   * Promises about some write actions (docs/extensions/connectors.md "Write policies"): each exact action at most
+   * once. reversible: what it does can be undone, so one approval card may cover a batch of the same action on the
+   * same resource in one conversation for a short while; resource_arg: the top-level string argument naming that
+   * resource; ledger "rulebook": its only effect is the managed rulebook named by resource_arg, written through
+   * assistant.entries.write / withdraw, which the hub authorizes itself, so it runs without a card for a conversation
+   * among the rulebook's writers. A connector_gate rule, confirm_always and the hub's own checks still win, and an
+   * action whose name sends, pays, deletes or touches credentials is refused.
+   */
+  write_policies?: ConnectorWritePolicy[];
+  /**
+   * Visible-write audience, format and field metadata for exact write actions of this connector (each exact action at
+   * most once).
+   */
+  visible_writes?: ConnectorVisibleWrite[];
+  /**
+   * Connector-specific opaque internal handle prefixes containing at least one delimiter (_, -, or :) observed by
+   * Persona's visible-write boundary.
+   */
+  handle_prefixes?: string[];
+  /** Destination-platform autolink prefixes exempted from bare-reference observations. */
+  autolinks?: string[];
   poll_seconds?: number;
   kinds?: string[];
+  /** Maximum archive.history page size. Zero uses the profile default. */
+  history_page_limit?: number;
   archive_sources?: string[];
+  /** Optional current history read mode, for example local or ephemeral; runtime information, not a capability. */
+  history_fill?: string;
   meta_description?: string;
   cli?: string;
 }
@@ -4529,6 +6588,107 @@ export interface ConnectorStatus {
   missing_scopes?: string[];
   last_sync?: string;
   last_event?: string;
+  /** Latest observations of individual synchronization stages. */
+  sync_health?: SyncHealth[];
+}
+
+/**
+ * Synchronization outcome for one stage.
+ */
+export type SyncState = "healthy" | "partial_failure" | "reconnect" | "disabled" | "degraded";
+export const SYNC_STATES: readonly SyncState[] = ["healthy", "partial_failure", "reconnect", "disabled", "degraded"];
+
+/** A SyncState this app does not know, kept as it came. */
+export interface UnknownSyncState {
+  unknown: string;
+}
+
+/** A raw SyncState: one this app knows, or UnknownSyncState with the raw value. */
+export function parseSyncState(raw: string): SyncState | UnknownSyncState {
+  const known = SYNC_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownSyncState = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Independently observed stage of a source's synchronization.
+ */
+export type SyncStage = "inbox_accounts" | "inbox_account" | "inbox_folders" | "inbox_summaries" | "inbox_body" | "archive_accounts" | "archive_account" | "archive_folders" | "archive_summaries" | "archive_gap" | "archive_body" | "full" | "incremental" | "subscription";
+export const SYNC_STAGES: readonly SyncStage[] = ["inbox_accounts", "inbox_account", "inbox_folders", "inbox_summaries", "inbox_body", "archive_accounts", "archive_account", "archive_folders", "archive_summaries", "archive_gap", "archive_body", "full", "incremental", "subscription"];
+
+/** A SyncStage this app does not know, kept as it came. */
+export interface UnknownSyncStage {
+  unknown: string;
+}
+
+/** A raw SyncStage: one this app knows, or UnknownSyncStage with the raw value. */
+export function parseSyncStage(raw: string): SyncStage | UnknownSyncStage {
+  const known = SYNC_STAGES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownSyncStage = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Redacted reason for a synchronization outcome.
+ */
+export type SyncReadCode = "failed" | "timeout" | "rate_limited" | "login_refused" | "body_unavailable";
+export const SYNC_READ_CODES: readonly SyncReadCode[] = ["failed", "timeout", "rate_limited", "login_refused", "body_unavailable"];
+
+/** A SyncReadCode this app does not know, kept as it came. */
+export interface UnknownSyncReadCode {
+  unknown: string;
+}
+
+/** A raw SyncReadCode: one this app knows, or UnknownSyncReadCode with the raw value. */
+export function parseSyncReadCode(raw: string): SyncReadCode | UnknownSyncReadCode {
+  const known = SYNC_READ_CODES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownSyncReadCode = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Opaque account or binding identifier. It carries neither a display name nor an address.
+ */
+export type SyncSubject = string & { readonly __brand: "SyncSubject" };
+/** A SyncSubject from its raw string. */
+export function syncSubject(raw: string): SyncSubject {
+  return raw as SyncSubject;
+}
+
+/**
+ * Latest synchronization outcome for one stage of a source or one of its accounts or bindings.
+ */
+export interface SyncHealth {
+  /** Stable channel slug without account information. */
+  channel?: string;
+  /** Fraction covered over the last fourteen days. */
+  coverage_14d?: number;
+  pending?: number;
+  livelock?: boolean;
+  subject?: SyncSubject;
+  stage: SyncStage;
+  state: SyncState;
+  code?: SyncReadCode;
+  last_attempt_at?: string;
+  last_success_at?: string;
+  failure_since?: string;
+  /** Consecutive blocking failures. A source can cap the count at its threshold. */
+  failures?: number;
+  /** The stage has an active sustained outage or needs reconnection. */
+  sustained?: boolean;
+  /** Latest P0 notification, if any. */
+  last_p0_at?: string;
+  /** Latest P1 notification, if any. */
+  last_p1_at?: string;
 }
 
 /**
@@ -4550,6 +6710,11 @@ export interface ConnectorTool {
    * list whatever a connector sent.
    */
   defer_loading?: boolean;
+  /**
+   * Marks an explicit user choice that passed visibility and sensitivity checks, keeping the tool loaded rather than
+   * folding it behind tool search. Set by Persona itself on the tool list; a connector does not need to send it.
+   */
+  pinned_loading?: boolean;
   /**
    * Set by Persona itself on the tool list of an assistant conversation with the work guide on: the tool is found on
    * demand through the guide (#11078). A connector does not need to send it; the manager sets it on every list
@@ -4646,11 +6811,16 @@ export interface ConnectorToolImage {
 }
 
 /**
- * A write as the card names it: visible says who will see it.
+ * A write as the card names it: visible says who will see it, and format how the card draws its text.
  */
 export interface ConnectorAction {
   name?: string;
   visible?: string;
+  /**
+   * "markdown": the card draws the text as Markdown, strictly (a link shows its address, a picture never loads).
+   * Empty or any other value: the text as written.
+   */
+  format?: string;
 }
 
 /**
@@ -4927,6 +7097,10 @@ export interface ConnectorOutboundPrepareResult {
    * re-probe peer connectors in a second prepare phase.
    */
   canonical_target?: string;
+  /**
+   * Optional concise single-line preview of the replied-to message when reply_to was verified in this conversation.
+   */
+  reply_preview?: string;
 }
 
 /**
@@ -5020,6 +7194,11 @@ export interface ConnectorThreadMessage {
   media?: ConnectorThreadMedia[];
   reply_to?: ConnectorThreadQuote;
   edited?: boolean;
+  /**
+   * The source took this message back. Text and media are usually empty; show it as recalled and do not treat it as a
+   * new reply.
+   */
+  recalled?: boolean;
   url?: string;
   /** Empty for a message; review, code (a comment on a line), check (CI). */
   kind?: string;
@@ -5131,15 +7310,40 @@ export interface ConnectorInboxThing {
   label?: string;
   title?: string;
   sender?: string;
+  preview_media?: ConnectorThreadMedia[];
   preview?: string;
+  /**
+   * The newest message's full text, at most 4000 characters, for matching watch-rule keywords; preview stays the
+   * short display line. Without it the hub matches against preview.
+   */
+  last_text?: string;
+  /**
+   * The thing's new messages @-mention the owner by the owner's own identity, which watch rules and source
+   * pre-filters match with the mention term "me". An @all alone, a mention of a bot, or a mention of someone with the
+   * owner's display name is not one. Optional: an older hub ignores it.
+   */
+  mentioned?: boolean;
   /** The thread as text, for triage, drafting and the AI twin. */
   context?: string;
+  content_coverage?: ConnectorContentCoverage;
+  /** Short machine code explaining partial or opaque content extraction. */
+  content_coverage_reason?: string;
   at?: string;
   /** Marks the newest move: a different last adds to the open item. */
   last?: string;
+  /**
+   * The previous connector program's cursor for this activity. An open item still holding it can take last without
+   * counting a move.
+   */
+  legacy_last?: string;
   url?: string;
   /** The observed lifecycle of a GitHub pull request: open, closed or merged. */
   thread_state?: string;
+  /**
+   * The pull request's current head when the source already read its details; absent means unknown and must not be
+   * inferred from prose.
+   */
+  head_oid?: ConnectorCommitOID;
   /** A link the system opens instead (sms:…). */
   open_url?: string;
   /** Where a reply goes and who sees it. */
@@ -5159,6 +7363,8 @@ export interface ConnectorInboxThing {
    * sender mutes only; chat mutes and an already handled state still apply.
    */
   owner_assigned?: boolean;
+  oncall?: ConnectorOncallSignal;
+  oncall_candidate?: ConnectorOncallSourceCandidate;
   /** The user's own triage rules for this source or account; when set the model gets them instead of the hub's. */
   rules?: string;
   /** ConnectorDone: ends the open item. */
@@ -5171,7 +7377,89 @@ export interface ConnectorInboxThing {
   /** An event's own state, kept and handed back by the hub as it is. */
   meta?: unknown;
   parent?: ConnectorThingParent;
+  release_entity?: ConnectorReleaseEntity;
+  /**
+   * Previous threads of this same connector, explicitly migrated to this release entity without replaying delivery
+   * ledgers.
+   */
+  release_legacy_threads?: string[];
   owner_promise?: ConnectorOwnerPromise;
+  owner_response?: ConnectorOwnerResponse;
+  channel?: ConnectorThingChannel;
+}
+
+/**
+ * Worst extracted visibility across the item's new activity batch (opaque > partial > full).
+ */
+export type ConnectorContentCoverage = "full" | "partial" | "opaque";
+export const CONNECTOR_CONTENT_COVERAGES: readonly ConnectorContentCoverage[] = ["full", "partial", "opaque"];
+
+/** A ConnectorContentCoverage this app does not know, kept as it came. */
+export interface UnknownConnectorContentCoverage {
+  unknown: string;
+}
+
+/** A raw ConnectorContentCoverage: one this app knows, or UnknownConnectorContentCoverage with the raw value. */
+export function parseConnectorContentCoverage(raw: string): ConnectorContentCoverage | UnknownConnectorContentCoverage {
+  const known = CONNECTOR_CONTENT_COVERAGES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownConnectorContentCoverage = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * An observed Git commit object ID (SHA), not an entity identifier; empty means unknown.
+ */
+export type ConnectorCommitOID = string & { readonly __brand: "ConnectorCommitOID" };
+/** A ConnectorCommitOID from its raw string. */
+export function connectorCommitOID(raw: string): ConnectorCommitOID {
+  return raw as ConnectorCommitOID;
+}
+
+/**
+ * A connector's own id of one of its conversations: stable for it, compared only with ids of the same connector.
+ */
+export type ConnectorChannelID = string & { readonly __brand: "ConnectorChannelID" };
+/** A ConnectorChannelID from its raw string. */
+export function connectorChannelID(raw: string): ConnectorChannelID {
+  return raw as ConnectorChannelID;
+}
+
+/**
+ * What a channel is. A kind the hub does not know is kept as other.
+ */
+export type ConnectorChannelKind = "direct" | "group" | "topic" | "mail" | "webhook" | "schedule" | "repo" | "doc" | "other";
+export const CONNECTOR_CHANNEL_KINDS: readonly ConnectorChannelKind[] = ["direct", "group", "topic", "mail", "webhook", "schedule", "repo", "doc", "other"];
+
+/** A ConnectorChannelKind this app does not know, kept as it came. */
+export interface UnknownConnectorChannelKind {
+  unknown: string;
+}
+
+/** A raw ConnectorChannelKind: one this app knows, or UnknownConnectorChannelKind with the raw value. */
+export function parseConnectorChannelKind(raw: string): ConnectorChannelKind | UnknownConnectorChannelKind {
+  const known = CONNECTOR_CHANNEL_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownConnectorChannelKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The conversation of the connector a thing came from (a chat, a mailbox, a webhook), when one connector fronts
+ * several. The item keeps and lists it: the apps may group by it and an Inbox scope names it by id (docs "Channels
+ * and scopes"). One that does not hold (an id past 128 bytes, a name past 80 characters) is left out; the thing is
+ * still taken.
+ */
+export interface ConnectorThingChannel {
+  /** Stable for the conversation within this connector. */
+  id: ConnectorChannelID;
+  kind: ConnectorChannelKind;
+  /** What people read; the apps show the id without one. */
+  name?: string;
 }
 
 /**
@@ -5194,6 +7482,50 @@ export interface ConnectorOwnerPromise {
    * thing's context), whether it is one.
    */
   model?: boolean;
+}
+
+/**
+ * What the owner did in the source after the thread's newest incoming messages, as evidence (docs/assistant/inbox.md
+ * "Handled elsewhere"): a reply (with done replied) or a reaction (on an ordinary thing, no done). The hub asks the
+ * Inbox triage model what it means for an open Needs you item instead of filing it on the report; a hub that does not
+ * know the field ignores it.
+ */
+export interface ConnectorOwnerResponse {
+  kind: ConnectorOwnerResponseKind;
+  /** The owner's reply text, for a reply; the hub keeps the first 1000 characters. */
+  text?: string;
+  /** The reaction type, for a reaction (for example OK). */
+  reaction?: string;
+  /** The message the reply answers or the reaction is on, when known. */
+  on?: string;
+  /** When the owner responded, when known. */
+  at?: string;
+  /**
+   * A stable mark of this response: the hub records it once it files the item, so moving the item back is never
+   * undone by the same response.
+   */
+  position: string;
+}
+
+/**
+ * What the owner did: reply (wrote in the thread) or reaction (reacted to a message).
+ */
+export type ConnectorOwnerResponseKind = "reply" | "reaction";
+export const CONNECTOR_OWNER_RESPONSE_KINDS: readonly ConnectorOwnerResponseKind[] = ["reply", "reaction"];
+
+/** A ConnectorOwnerResponseKind this app does not know, kept as it came. */
+export interface UnknownConnectorOwnerResponseKind {
+  unknown: string;
+}
+
+/** A raw ConnectorOwnerResponseKind: one this app knows, or UnknownConnectorOwnerResponseKind with the raw value. */
+export function parseConnectorOwnerResponseKind(raw: string): ConnectorOwnerResponseKind | UnknownConnectorOwnerResponseKind {
+  const known = CONNECTOR_OWNER_RESPONSE_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownConnectorOwnerResponseKind = { unknown: raw };
+  return unknown;
 }
 
 /**
@@ -5221,6 +7553,66 @@ export type ConnectorLarkMessageID = string & { readonly __brand: "ConnectorLark
 /** A ConnectorLarkMessageID from its raw string. */
 export function connectorLarkMessageID(raw: string): ConnectorLarkMessageID {
   return raw as ConnectorLarkMessageID;
+}
+
+/**
+ * Structured severity of an oncall notice extracted from a verified built-in Feishu card.
+ */
+export type ConnectorOncallSeverity = "P0" | "P1";
+export const CONNECTOR_ONCALL_SEVERITIES: readonly ConnectorOncallSeverity[] = ["P0", "P1"];
+
+/** A ConnectorOncallSeverity this app does not know, kept as it came. */
+export interface UnknownConnectorOncallSeverity {
+  unknown: string;
+}
+
+/** A raw ConnectorOncallSeverity: one this app knows, or UnknownConnectorOncallSeverity with the raw value. */
+export function parseConnectorOncallSeverity(raw: string): ConnectorOncallSeverity | UnknownConnectorOncallSeverity {
+  const known = CONNECTOR_ONCALL_SEVERITIES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownConnectorOncallSeverity = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Structured oncall alert attributes extracted from a verified built-in Feishu card. Only the built-in lark-cli
+ * source sends it; the hub ignores it from third-party extensions.
+ */
+export interface ConnectorOncallSignal {
+  severity: ConnectorOncallSeverity;
+  /** App identifier of the bot that sent the card. */
+  sender_app?: string;
+  /** Display name of the bot that sent the card. */
+  sender_name?: string;
+  /** The group chat the card was posted in. */
+  chat_id?: ConnectorLarkChatID;
+  /** Display name of the group chat. */
+  chat_name?: string;
+  /** Ticket or incident reference extracted from the card, when present. */
+  ticket_ref?: string;
+  /** Whether the card explicitly assigns the owner in a responsibility role. */
+  assigned?: boolean;
+  /** Whether the card directly mentions the owner. */
+  mentioned?: boolean;
+  /** When the alert card was sent, when known. */
+  sent_at?: string;
+}
+
+/**
+ * A Feishu bot that recently sent the owner a structured P0/P1 card, used only to pre-fill trusted source options in
+ * Settings without enabling calls automatically.
+ */
+export interface ConnectorOncallSourceCandidate {
+  /** App identifier of the candidate bot. */
+  sender_app: string;
+  /** Display name of the candidate bot. */
+  sender_name?: string;
+  /** The group chat where the candidate card was seen. */
+  chat_id?: ConnectorLarkChatID;
+  /** Display name of the group chat. */
+  chat_name?: string;
 }
 
 export interface ConnectorTag {
@@ -5254,6 +7646,27 @@ export interface ConnectorThingExtra {
 export interface ConnectorThingGroup {
   batch: string;
   new: string[];
+}
+
+/**
+ * The original provider release identifier, kept as a string: leading zeroes and values larger than a JavaScript
+ * integer are preserved.
+ */
+export type ConnectorReleaseID = string & { readonly __brand: "ConnectorReleaseID" };
+/** A ConnectorReleaseID from its raw string. */
+export function connectorReleaseID(raw: string): ConnectorReleaseID {
+  return raw as ConnectorReleaseID;
+}
+
+/**
+ * A verified release identity. All four nonempty strings participate in identity; scope is the provider namespace,
+ * workspace or service. Omit when unverified or ambiguous. Older hosts ignore it.
+ */
+export interface ConnectorReleaseEntity {
+  platform: string;
+  site: string;
+  scope: string;
+  id: ConnectorReleaseID;
 }
 
 /**
@@ -5435,9 +7848,16 @@ export interface ConnectorArchiveChat {
   name: string;
   /**
    * The selection's kind rules match dm, group, bot, official (an official or service account) and system (the
-   * service's own notices); a source may report other kinds (mail, issue, pr…), which match no kind rule.
+   * service's own notices). A chat source should report one of these five; an empty or unrecognized kind from a chat
+   * source is treated as group by the hub (fail closed). A non-chat source may report other kinds (mail, issue, pr,
+   * subscription…), which match no kind rule and keep the pre-selection full archive.
    */
   kind: string;
+  /**
+   * The other side is a bot, an app or an AI agent (a dm with a bot, or a group that is only bots), whatever kind
+   * says. The daily-batch counterpart of ConnectorHistoryChat.bot; a source that cannot tell leaves it out.
+   */
+  bot?: boolean;
   topic?: boolean;
   /** The owner muted it (a source's automatic muting of large groups included). */
   muted?: boolean;
@@ -5467,6 +7887,13 @@ export interface ConnectorArchiveMessage {
   position?: string;
   sender_id?: string;
   sender_name?: string;
+  /**
+   * Sender class as the source reports it: "user" is a person, "bot" is a bot/app account and "agent" is an AI agent.
+   * Omit it or send an empty string when the source does not report the class; the hub treats an unreported class as
+   * a human sender (fail open). The knowledge base mentions rule can ignore bot/agent senders (selection rule
+   * ignore_bot_senders).
+   */
+  sender_type?: ConnectorArchiveSenderType;
   mine?: boolean;
   /**
    * The owner is mentioned by name in it (an @-mention of the owner, or the owner's display names): the program
@@ -5486,6 +7913,63 @@ export interface ConnectorArchiveMessage {
   media?: string[];
   /** Raw identity clues; the hub keeps only their HMAC. */
   sender_handles?: KBHandle[];
+  /** Current emoji reactions on this message when reported by the source. */
+  reactions?: ConnectorMessageReaction[];
+  /**
+   * When true on an already-archived message ID, instructs the knowledge base to refresh the message's reaction
+   * continuation line in place.
+   */
+  reactions_updated?: boolean;
+}
+
+/**
+ * A person's user ID on the connector's own service, as reported on an emoji reaction.
+ */
+export type ConnectorReactionUserID = string & { readonly __brand: "ConnectorReactionUserID" };
+/** A ConnectorReactionUserID from its raw string. */
+export function connectorReactionUserID(raw: string): ConnectorReactionUserID {
+  return raw as ConnectorReactionUserID;
+}
+
+/**
+ * One person who placed an emoji reaction on an archived message.
+ */
+export interface ConnectorReactionOperator {
+  user_id?: ConnectorReactionUserID;
+  user_name?: string;
+  at?: string;
+}
+
+/**
+ * One emoji reaction type and its operators on an archived message.
+ */
+export interface ConnectorMessageReaction {
+  key: string;
+  label?: string;
+  count?: number;
+  operators?: ConnectorReactionOperator[];
+}
+
+/**
+ * An archived message's sender class as the source reports it: "user" is a person, "bot" is a bot/app account and
+ * "agent" is an AI agent.
+ */
+export type ConnectorArchiveSenderType = "user" | "bot" | "agent";
+export const CONNECTOR_ARCHIVE_SENDER_TYPES: readonly ConnectorArchiveSenderType[] = ["user", "bot", "agent"];
+
+/** A ConnectorArchiveSenderType this app does not know, kept as it came. */
+export interface UnknownConnectorArchiveSenderType {
+  unknown: string;
+}
+
+/** A raw ConnectorArchiveSenderType: one this app knows, or UnknownConnectorArchiveSenderType with the raw value. */
+export function parseConnectorArchiveSenderType(raw: string): ConnectorArchiveSenderType | UnknownConnectorArchiveSenderType {
+  const known = CONNECTOR_ARCHIVE_SENDER_TYPES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownConnectorArchiveSenderType = { unknown: raw };
+  return unknown;
 }
 
 /**
@@ -5528,18 +8012,40 @@ export interface ConnectorHistoryParams {
 }
 
 /**
- * archive.history's answer, messages oldest first. older is the cursor to go further back and more says there is
- * older history. Read in this order, since a paced or unreadable page is empty with more false too: pace asks the hub
- * to wait or stop and never means the start; unreadable: the account can no longer read the conversation (left,
- * dissolved, not found), permanent, with no messages, not an error; otherwise more false (or no messages) is the
- * start of the conversation.
+ * archive.history returns messages oldest first. Pace takes precedence. A deferral suppresses unreadable search
+ * recovery. A deferred range waits for a mode change or manual requeue unless retry requests bounded repeats at the
+ * same cursor. Positive remaining estimates unresolved positions. Fill reports the read mode. For an empty
+ * history_around_incomplete response, proven_lo and proven_hi certify one continuous, fully deleted inclusive
+ * interval containing the requested anchor. An empty page with more and an advancing older cursor crosses deleted
+ * positions, including a history_cursor_unknown deferral without retry. An empty backward page without a cursor
+ * retains the legacy start signal.
  */
 export interface ConnectorHistoryPage {
   messages?: ConnectorArchiveMessage[];
+  /** The entire page required no upstream calls. Omit when uncertain. */
+  local_only?: boolean;
   older?: string;
   newer?: string;
   more?: boolean;
   unreadable?: boolean;
+  /**
+   * On an unreadable page only, true certifies that no visibility or exclusion policy restricts reuse of cached
+   * search hits for this account and chat. Omit or return false when restricted or uncertain.
+   */
+  cached_anchors_allowed?: boolean;
+  /**
+   * The range cannot be read in the current history mode; the caller keeps its cursor and does not mark the
+   * conversation done.
+   */
+  deferred?: boolean;
+  /** Stable machine code for a deferred page, for example local_gap. */
+  deferred_reason?: string;
+  /** The history read mode that produced this page, when reported. */
+  fill?: string;
+  retry?: boolean;
+  remaining?: number;
+  proven_lo?: number;
+  proven_hi?: number;
   pace?: ConnectorPace;
 }
 
@@ -5556,7 +8062,9 @@ export interface ConnectorPace {
 
 /**
  * history.anchors: the messages the owner sent or was mentioned in between since and until, in one conversation
- * (chat) or all of them (none); cursor is the next of the call before. limit is a hint, as archive.history's.
+ * (chat) or all of them (none); cursor is the next of the call before. limit is a hint, as archive.history's. fill is
+ * an optional read mode hint (for example "local" for a local-only cache seed, only sent when history_local_anchors
+ * is declared).
  */
 export interface ConnectorHistoryAnchorsParams {
   contribution: string;
@@ -5565,15 +8073,20 @@ export interface ConnectorHistoryAnchorsParams {
   until?: string;
   cursor?: string;
   limit?: number;
+  fill?: string;
 }
 
 /**
- * history.anchors' answer: next is the cursor for the next call, more says there are more.
+ * history.anchors' answer: next is the cursor for the next call, more says there are more. fill reports the anchor
+ * read mode that produced this page (for example "local") when known.
  */
 export interface ConnectorHistoryAnchors {
+  /** Certified timestamp order across every page of this window, without rewinds. */
+  monotonic_order?: string;
   anchors?: ConnectorHistoryAnchor[];
   next?: string;
   more?: boolean;
+  fill?: string;
   pace?: ConnectorPace;
 }
 
@@ -5635,6 +8148,10 @@ export interface ConnectorKBItem {
   aliases?: string[];
   /** Only grows: an item handed over with a lower revision than the stored one does not replace it. */
   revision?: number;
+  body_state?: string;
+  body_bytes?: number;
+  body_fetched_at?: string;
+  body_source_updated_at?: string;
   body_hash?: string;
   /** The item's text (a document as Markdown, a meeting's transcript), bounded by the source. */
   content?: string;
@@ -5757,6 +8274,8 @@ export interface ConnectorSnapshotMeeting {
  */
 export interface ConnectorLoginParams {
   contribution: string;
+  /** Host-provided fixed OAuth redirect URI; absent on older hosts. */
+  callback_url?: string;
   step?: string;
   values?: Record<string, string>;
 }
@@ -5768,11 +8287,17 @@ export interface ConnectorLoginParams {
 export interface ConnectorPrompt {
   step?: string;
   fields?: ConnectorField[];
-  /** ConnectorPromptKind, or empty for fields. */
+  /**
+   * ConnectorPromptKind, or empty for fields. oauth2 opens url in a browser and polls this step; link carries the
+   * fixed redirect URI.
+   */
   kind?: string;
+  /** Opaque OAuth state generated by the connector. */
+  state?: string;
+  expires_at?: string;
   url?: string;
   user_code?: string;
-  /** Seconds between asks of a device_code or qr step. */
+  /** Seconds between asks of a device_code, qr or oauth2 step. */
   interval?: number;
   qr?: ConnectorQRCode;
   /** An absolute URL where this step's action is completed; empty means no link. */
@@ -5918,6 +8443,25 @@ export interface ConnectorSentRecordParams {
    * The extension's setting (config key) that let it send without asking, when there is one; cut to 200 characters.
    */
   setting?: string;
+  /**
+   * Who wrote the text (#28305): model (a model wrote it and it went out as written), model_edited (the owner changed
+   * the model's text before it went out) or owner (the owner typed it). Without it the hub records model. The
+   * extension's own word, which the hub cannot check; a value outside the list is invalid_params.
+   */
+  authored?: string;
+  /**
+   * The id of the tone (style) card the text was composed with, when one was (#28305): a tone card's id as
+   * style.current gives it (StyleCardID), or the extension's own, as long at most. Opaque to the hub; one it cannot
+   * keep (empty, longer than 64 characters, space at either end, control, format or line-separator characters such as
+   * a bidi override) is invalid_params.
+   */
+  tone_card?: string;
+  /**
+   * The version of that tone card, when the extension knows it (#28305), as style.current numbers a card's versions:
+   * tone cards change, so the id alone does not say which wording was used. Only with tone_card; one below 1, above
+   * 9007199254740991 or without tone_card is invalid_params. A hub from before the field ignores it.
+   */
+  tone_card_version?: number;
 }
 
 export interface ConnectorGhToken {
@@ -5974,6 +8518,27 @@ export interface ConnectorPostComment {
  */
 export interface ConnectorPostsPut {
   statuses: string[];
+}
+
+/**
+ * connector.items.put (archive): a connector's documents, meetings and calendar events into the knowledge base's
+ * unified item store, at most 200 a call, in the same shape connector.items.list returns. The hub binds the items'
+ * source to the calling connector's id; a source the program sends is replaced.
+ */
+export interface ConnectorItemsPutParams {
+  contribution: string;
+  items: ConnectorKBItem[];
+}
+
+/**
+ * connector.items.put's durable acknowledgment: counts of the single ingestion core for this batch. written is newly
+ * stored, updated is an existing item changed and rewritten, skipped is an item not written (idempotent unchanged, a
+ * selection or ownership gate, a stale revision or an expired document).
+ */
+export interface ConnectorItemsPut {
+  written: number;
+  updated: number;
+  skipped: number;
 }
 
 /**
@@ -6039,6 +8604,15 @@ export interface ConnectorChangedEvent {
 }
 
 /**
+ * An ID: ChannelMachineID.
+ */
+export type ChannelMachineID = string & { readonly __brand: "ChannelMachineID" };
+/** A ChannelMachineID from its raw string. */
+export function channelMachineID(raw: string): ChannelMachineID {
+  return raw as ChannelMachineID;
+}
+
+/**
  * error.code a program answers besides the base ErrorCode: cannot_send, nowhere to send to yet (before the owner's
  * first message). Another failure of channel.send is tried again after 1, 2 and 4 seconds with the same ref.
  */
@@ -6088,11 +8662,17 @@ export interface ChannelMessage {
   chat?: string;
   /** The topic or thread within chat, when the request came from one. */
   topic?: string;
-  /** Opaque chat or group identifier for conversation routing when integrations_v2 is enabled. */
+  /** Opaque chat or group identifier for conversation routing. */
   chat_id?: string;
   /** Kind of chat the message came from (direct, group, or topic), when known. */
   chat_kind?: ChannelChatKind;
-  /** Opaque topic or thread identifier within chat_id for conversation routing when integrations_v2 is enabled. */
+  /**
+   * How many members chat_id has, the owner included, when the channel knows; omitted or 0 is unknown. The hub
+   * derives a public mention's tone card setting from it (docs/assistant/tone-cards.md): a group of at most 10 can be
+   * familiar.
+   */
+  chat_members?: number;
+  /** Opaque topic or thread identifier within chat_id for conversation routing. */
   topic_id?: string;
   /**
    * Context the extension gathered for this request, such as nearby chat history. It is data, not owner-authored
@@ -6104,6 +8684,11 @@ export interface ChannelMessage {
    * omitted is refused. Optional for an im channel's older messages.
    */
   owner?: boolean;
+  /**
+   * Opt-in private-DM visitor identity for larkx. The manager verifies it against saved policy; it grants no owner
+   * authority on the ordinary receive path.
+   */
+  guest?: ChannelGuestIdentity;
   /** At most 4 are kept. */
   images?: ChannelBlob[];
   files?: ChannelBlob[];
@@ -6119,8 +8704,40 @@ export interface ChannelMessage {
    * ones continue it. Without it, or without threads, the message goes to the channel's target.
    */
   thread?: string;
+  /**
+   * Initial tags for a newly opened non-main conversation. The hub trims whitespace and drops blank and repeated
+   * tags.
+   */
+  default_tags?: string[];
+  /**
+   * A collaboration tier in the active model profile for a newly opened non-main conversation. If it cannot be used,
+   * the hub keeps the channel's normal model defaults.
+   */
+  tier?: string;
+  /**
+   * Preferred online computer for a newly opened non-main conversation. If unavailable, the hub tries
+   * candidate_machines before the normal default computer.
+   */
+  machine_id?: ChannelMachineID;
+  /**
+   * Candidate computers for a newly opened non-main conversation. The hub prefers the eligible online computer with
+   * the most headroom, and uses the normal default computer if no candidate can be used.
+   */
+  candidate_machines?: string[];
   /** What it had that the channel cannot bring, for people (a voice message, a sticker). */
   unsupported?: string[];
+}
+
+/**
+ * An opt-in private-DM visitor identity reported by larkx. The manager verifies it against saved policy; it grants no
+ * owner authority on the ordinary receive path.
+ */
+export interface ChannelGuestIdentity {
+  version: number;
+  sender_id: string;
+  chat_id: string;
+  trigger: string;
+  request_id: string;
 }
 
 /**
@@ -6239,6 +8856,15 @@ export interface KBSentMarker {
   n: number;
   sent_by: string;
   recalled_at?: string;
+  /**
+   * Who wrote the marked line (#28305): model (it went out as the model wrote it) or model_edited (the owner changed
+   * the model's text before it went out).
+   */
+  authored?: string;
+  /** The tone card the marked line was written with, when its ledger row names one. */
+  tone_card?: string;
+  /** That tone card's version, when its ledger row knows it. */
+  tone_card_version?: number;
 }
 
 export interface KBSentMarkersResult {
@@ -6253,11 +8879,15 @@ export const KBKINDS = ["projects", "chats", "people", "docs", "meetings", "even
  * error.code of a knowledge-base call besides permission_denied (data {scope}, the one missing): invalid_params,
  * not_found, assistant_offline (the manager is away), kb_unavailable (not open yet), conflict (kb.update touches
  * fields the user or another extension holds; data KBConflict, nothing was written). assistant_offline and
- * kb_unavailable are worth trying again; conflict is for the user to decide. deleted: kb.put_recording of a recording
- * the user deleted, which is not made again.
+ * kb_unavailable are worth trying again; conflict is for the user to decide. deleted: a recording the user deleted,
+ * which is not made again. Recording enhancement errors: audio_not_found (no stored audio), recording_unavailable
+ * (the recording module is off), unsupported_recording (the generic speaker layer does not accept this recording),
+ * run_reused (one speaker-import run id with another body), speakers_cleared (the owner cleared the roster),
+ * transcript_expired (only minutes remain), recording_incomplete (no usable transcript yet), recording_error (an
+ * unexpected storage failure; the message contains no host path).
  */
-export type KBErrorCode = "invalid_params" | "not_found" | "assistant_offline" | "kb_unavailable" | "conflict" | "deleted" | (string & {});
-export const KBERROR_CODES = ["invalid_params", "not_found", "assistant_offline", "kb_unavailable", "conflict", "deleted"] as const;
+export type KBErrorCode = "invalid_params" | "not_found" | "assistant_offline" | "kb_unavailable" | "conflict" | "deleted" | "audio_not_found" | "recording_unavailable" | "unsupported_recording" | "run_reused" | "speakers_cleared" | "transcript_expired" | "recording_incomplete" | "recording_error" | (string & {});
+export const KBERROR_CODES = ["invalid_params", "not_found", "assistant_offline", "kb_unavailable", "conflict", "deleted", "audio_not_found", "recording_unavailable", "unsupported_recording", "run_reused", "speakers_cleared", "transcript_expired", "recording_incomplete", "recording_error"] as const;
 
 /**
  * The data of a conflict error: field → who holds it (user, or ext:<extension id>); a linked entity's field is
@@ -6303,6 +8933,9 @@ export interface KBHandle {
  */
 export interface KBListParams {
   kind: KBKind;
+  /** Match any listed body state before pagination. An empty list allows all states. */
+  body_state?: string[];
+  include_untitled?: boolean;
   tag?: string;
   /** 0 is 30. */
   limit?: number;
@@ -6331,6 +8964,10 @@ export interface KBEntry {
   relevance: number;
   tags?: string[];
   updated: string;
+  body_state?: string;
+  body_bytes?: number;
+  body_fetched_at?: string;
+  body_source_updated_at?: string;
   /**
    * When the entity was last modified on disk (for recordings: meta.updated, advancing when minutes or summary are
    * rewritten; for controlled docs: last write time). Absent when unset or from an older hub.
@@ -6440,6 +9077,13 @@ export interface KBDetail {
   /** A topic's knowledge points (docs/assistant/knowledge.md "Topics"). */
   points?: KBTopicPoint[];
   /**
+   * A topic's fingerprint for an organizing call's expected_fingerprint (docs/assistant/knowledge.md "Organizing
+   * topics").
+   */
+  fingerprint?: string;
+  /** The pending, applying, stale and rejected organizing batches that name a topic, merge proposals among them. */
+  organizing?: KBTopicBatch[];
+  /**
    * A person's profiles by writer ("user", "ext:<id>"), as written; summary shows them too
    * (docs/assistant/knowledge.md "Person profiles").
    */
@@ -6473,6 +9117,28 @@ export function parseKBSpeakerState(raw: string): KBSpeakerState | UnknownKBSpea
     return known;
   }
   const unknown: UnknownKBSpeakerState = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The lifecycle of a recording's minutes or day recap: pending until the round writes it, ready once written, failed
+ * when the round gave up.
+ */
+export type KBMinutesState = "pending" | "ready" | "failed";
+export const KBMINUTES_STATES: readonly KBMinutesState[] = ["pending", "ready", "failed"];
+
+/** A KBMinutesState this app does not know, kept as it came. */
+export interface UnknownKBMinutesState {
+  unknown: string;
+}
+
+/** A raw KBMinutesState: one this app knows, or UnknownKBMinutesState with the raw value. */
+export function parseKBMinutesState(raw: string): KBMinutesState | UnknownKBMinutesState {
+  const known = KBMINUTES_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownKBMinutesState = { unknown: raw };
   return unknown;
 }
 
@@ -6539,6 +9205,8 @@ export interface KBProjectSource {
 export interface KBProjectFreshness {
   needs_review: boolean;
   timeline_end: number;
+  /** SHA-256 of the timeline prefix through timeline_end, when available. */
+  timeline_hash?: string;
   evidence?: KBProjectEvidenceRef[];
   fields: Record<string, KBProjectFieldFreshness>;
 }
@@ -6618,6 +9286,253 @@ export interface KBProfileCommitment {
 export interface KBIgnoredField {
   field: string;
   reason: string;
+}
+
+/**
+ * One knowledge point of a topic, as points.json names it (p12).
+ */
+export type KBTopicPointID = string & { readonly __brand: "KBTopicPointID" };
+/** A KBTopicPointID from its raw string. */
+export function kBTopicPointID(raw: string): KBTopicPointID {
+  return raw as KBTopicPointID;
+}
+
+/**
+ * A batch of organizing edits.
+ */
+export type KBTopicBatchID = string & { readonly __brand: "KBTopicBatchID" };
+/** A KBTopicBatchID from its raw string. */
+export function kBTopicBatchID(raw: string): KBTopicBatchID {
+  return raw as KBTopicBatchID;
+}
+
+/**
+ * Points moved to a subtopic: one that exists, or a new one at that path.
+ */
+export interface KBTopicMove {
+  ids: KBTopicPointID[];
+  /** The subtopic's path; empty is the topic itself. */
+  to?: string[];
+}
+
+/**
+ * A subtopic given a new name for its last level; what is under it moves along.
+ */
+export interface KBTopicRename {
+  path: string[];
+  name: string;
+}
+
+/**
+ * A subtopic folded into the level above: its points and subtopics move up one level.
+ */
+export interface KBTopicFold {
+  path: string[];
+}
+
+/**
+ * A topic made to hold other topics: a name and one line, no points of its own. The call that makes it names its slug
+ * as the topic.
+ */
+export interface KBTopicGroup {
+  /** At most 40 characters, and no other topic's name, slug or alias. */
+  name: string;
+  /** One line on what the group holds. */
+  note?: string;
+}
+
+/**
+ * What became of one organizing edit.
+ */
+export interface KBTopicOpResult {
+  /** The topic the edit is of. */
+  topic: string;
+  op: KBTopicOpKind;
+  /**
+   * Its place in its list (0 for new_group, parent and merge_into); for an undo, the call of the batch it undoes.
+   */
+  index: number;
+  outcome: KBTopicOpOutcome;
+  reason?: KBTopicOpReason;
+  /** What the reason is about: the ids not found, who holds the parent, the batch. */
+  detail?: string;
+}
+
+/**
+ * The edit an outcome is about: its list, or in an undo's answer paths (the points a topic got back), new_group (a
+ * group taken away again) or topic (a topic gone or made again).
+ */
+export type KBTopicOpKind = "new_group" | "parent" | "move_points" | "rename_path" | "fold_path" | "merge_into" | "paths" | "topic";
+export const KBTOPIC_OP_KINDS: readonly KBTopicOpKind[] = ["new_group", "parent", "move_points", "rename_path", "fold_path", "merge_into", "paths", "topic"];
+
+/** A KBTopicOpKind this app does not know, kept as it came. */
+export interface UnknownKBTopicOpKind {
+  unknown: string;
+}
+
+/** A raw KBTopicOpKind: one this app knows, or UnknownKBTopicOpKind with the raw value. */
+export function parseKBTopicOpKind(raw: string): KBTopicOpKind | UnknownKBTopicOpKind {
+  const known = KBTOPIC_OP_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownKBTopicOpKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * What became of one organizing edit.
+ */
+export type KBTopicOpOutcome = "applied" | "dropped" | "pending" | "proposed" | "undone" | "skipped";
+export const KBTOPIC_OP_OUTCOMES: readonly KBTopicOpOutcome[] = ["applied", "dropped", "pending", "proposed", "undone", "skipped"];
+
+/** A KBTopicOpOutcome this app does not know, kept as it came. */
+export interface UnknownKBTopicOpOutcome {
+  unknown: string;
+}
+
+/** A raw KBTopicOpOutcome: one this app knows, or UnknownKBTopicOpOutcome with the raw value. */
+export function parseKBTopicOpOutcome(raw: string): KBTopicOpOutcome | UnknownKBTopicOpOutcome {
+  const known = KBTOPIC_OP_OUTCOMES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownKBTopicOpOutcome = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Why an organizing edit was dropped or skipped.
+ */
+export type KBTopicOpReason = "point_not_found" | "path_not_found" | "bad_path" | "bad_name" | "no_change" | "parent_self" | "parent_cycle" | "parent_not_found" | "held" | "too_many_points" | "merge_self" | "merge_not_found" | "rejected" | "stale" | "changed" | "name_taken" | "slug_taken" | "too_many_topics" | "not_empty";
+export const KBTOPIC_OP_REASONS: readonly KBTopicOpReason[] = ["point_not_found", "path_not_found", "bad_path", "bad_name", "no_change", "parent_self", "parent_cycle", "parent_not_found", "held", "too_many_points", "merge_self", "merge_not_found", "rejected", "stale", "changed", "name_taken", "slug_taken", "too_many_topics", "not_empty"];
+
+/** A KBTopicOpReason this app does not know, kept as it came. */
+export interface UnknownKBTopicOpReason {
+  unknown: string;
+}
+
+/** A raw KBTopicOpReason: one this app knows, or UnknownKBTopicOpReason with the raw value. */
+export function parseKBTopicOpReason(raw: string): KBTopicOpReason | UnknownKBTopicOpReason {
+  const known = KBTOPIC_OP_REASONS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownKBTopicOpReason = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * A soft limit a topic hits after an organizing call and did not before (the prompts' own thresholds).
+ */
+export interface KBTopicHint {
+  code: KBTopicHintCode;
+  topic: string;
+  /** The subtopic, for a subtopic's hint. */
+  path?: string[];
+  count: number;
+}
+
+/**
+ * A soft limit of the organizing prompts.
+ */
+export type KBTopicHintCode = "many_points" | "many_subtopics" | "small_subtopic" | "deep_subtopic" | "many_topics" | "deep_topic";
+export const KBTOPIC_HINT_CODES: readonly KBTopicHintCode[] = ["many_points", "many_subtopics", "small_subtopic", "deep_subtopic", "many_topics", "deep_topic"];
+
+/** A KBTopicHintCode this app does not know, kept as it came. */
+export interface UnknownKBTopicHintCode {
+  unknown: string;
+}
+
+/** A raw KBTopicHintCode: one this app knows, or UnknownKBTopicHintCode with the raw value. */
+export function parseKBTopicHintCode(raw: string): KBTopicHintCode | UnknownKBTopicHintCode {
+  const known = KBTOPIC_HINT_CODES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownKBTopicHintCode = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * An organizing call's answer: every edit's outcome, the thresholds it left, its batch.
+ */
+export interface KBTopicOrganizeResult {
+  batch?: KBTopicBatchID;
+  dry_run?: boolean;
+  /**
+   * The topic changed since expected_fingerprint (for a confirmation: a topic of the batch changed, or an edit would
+   * no longer apply): nothing was done; read the topic again.
+   */
+  stale?: boolean;
+  ops: KBTopicOpResult[];
+  /** Only the ones the call added. */
+  hints?: KBTopicHint[];
+  /** The topic's after the call, for a next call without reading it again; none on a stale answer. */
+  fingerprint?: string;
+}
+
+/**
+ * One topic's part of an organizing batch.
+ */
+export interface KBTopicBatchEdit {
+  topic: string;
+  /**
+   * The topic itself, its parent and who holds it, when the edits were checked: a confirmation needs it unchanged.
+   * Empty for a new group, which is no topic yet: a confirmation checks that its slug and name are free still.
+   */
+  tree_fingerprint: string;
+  /**
+   * Its points' ids, paths, kinds and texts, for edits that move points: a confirmation needs them unchanged too.
+   */
+  points_fingerprint?: string;
+  /** When the topic parent names was made: a confirmation sets the parent only under that same topic. */
+  parent_created?: string;
+  /** The topic is made as a group (a confirmation makes it before any parent is set); absent when not. */
+  new_group?: KBTopicGroup;
+  /** The parent set, empty for the top level; absent when none. */
+  parent?: string;
+  move_points?: KBTopicMove[];
+  rename_path?: KBTopicRename[];
+  fold_path?: KBTopicFold[];
+  /** A whole-topic merge the user is asked about, never applied by a pass. */
+  merge_into?: string;
+}
+
+/**
+ * A batch of organizing edits: who made it, when, why, where it stands, and the edits it holds.
+ */
+export interface KBTopicBatch {
+  id: KBTopicBatchID;
+  /** persona (the built-in pipeline), ext:<extension id>, or user. */
+  by: string;
+  at: string;
+  why?: string;
+  state: KBTopicBatchState;
+  /** When it was applied, confirmed, rejected, made stale or undone. */
+  decided?: string;
+  edits: KBTopicBatchEdit[];
+}
+
+/**
+ * Where an organizing batch stands.
+ */
+export type KBTopicBatchState = "applied" | "applying" | "pending" | "rejected" | "stale" | "undone";
+export const KBTOPIC_BATCH_STATES: readonly KBTopicBatchState[] = ["applied", "applying", "pending", "rejected", "stale", "undone"];
+
+/** A KBTopicBatchState this app does not know, kept as it came. */
+export interface UnknownKBTopicBatchState {
+  unknown: string;
+}
+
+/** A raw KBTopicBatchState: one this app knows, or UnknownKBTopicBatchState with the raw value. */
+export function parseKBTopicBatchState(raw: string): KBTopicBatchState | UnknownKBTopicBatchState {
+  const known = KBTOPIC_BATCH_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownKBTopicBatchState = { unknown: raw };
+  return unknown;
 }
 
 /**
@@ -6723,12 +9638,25 @@ export interface KBDayMessage {
   /** The message's first line in the day's file, from 1. */
   n: number;
   text: string;
-  /** Present only for a unique match in the sent-as-user ledger, with sent.read. */
+  /**
+   * Present only for a unique match in the sent-as-user ledger of a message a model wrote and Persona sent from the
+   * owner's account, with sent.read. A line the owner typed through Persona is not marked.
+   */
   sent_by?: string;
   /** The matching ledger row. */
   sent_ledger_id?: number;
   /** When this matched send was recalled; the archive may still contain its text. */
   recalled_at?: string;
+  /**
+   * Who wrote a marked line (#28305): model (it went out as the model wrote it) or model_edited (the owner changed
+   * the model's text before it went out). For a ledger row written before the field existed it is derived from how
+   * the row was let through.
+   */
+  authored?: string;
+  /** The tone card a marked line was written with, when its ledger row names one. */
+  tone_card?: string;
+  /** That tone card's version, when its ledger row knows it. */
+  tone_card_version?: number;
 }
 
 /**
@@ -6794,7 +9722,11 @@ export interface KBUpdateParams {
   /** A project's code directories, <machine>:<path>. */
   dirs?: string[];
   projects?: string[];
-  /** Refused (conflict) when the user or another extension holds anything on the project folded away; no before. */
+  /**
+   * Projects: refused (conflict) when the user or another extension holds anything on the project folded away; no
+   * before. Topics (an extension's, alone, with expected_fingerprint): only ever proposed, as a pending batch the
+   * user answers (docs/assistant/knowledge.md "Organizing topics").
+   */
   merge_into?: string;
   /**
    * People only: this extension's own profile of the person, replacing the one it wrote before (one with no items
@@ -6802,10 +9734,52 @@ export interface KBUpdateParams {
    * breaking a rule is invalid_params and nothing is written.
    */
   profile?: KBPersonProfile;
+  /**
+   * Chats and people only: concise, bounded note on how the owner communicates with this contact or conversation; an
+   * empty string clears it.
+   */
+  communication_style?: string;
   /** Kept as the provenance of the fields this write holds. */
   evidence?: KBEvidence[];
   /** Fields this extension holds, handed back to the built-in pipeline; unlocking pinned clears it. */
   unlock?: string[];
+  /**
+   * Topics, organizing: make the topic id (its slug, which must be free) as a group: a name and one line, no points
+   * of its own, for other topics to sit under. It takes parent, why, dry_run, pending and batch, and no
+   * expected_fingerprint (there is no topic to read yet); in a pending batch, a later call's parent may name the
+   * group.
+   */
+  new_group?: KBTopicGroup;
+  /**
+   * Topics, organizing: the slug of the topic to sit under, empty for the top level. Needs expected_fingerprint; a
+   * topic changed since is stale and nothing is written.
+   */
+  parent?: string;
+  /** Topics, organizing: points moved to a subtopic that exists or a new one. */
+  move_points?: KBTopicMove[];
+  /** Topics, organizing: a subtopic given a new name. */
+  rename_path?: KBTopicRename[];
+  /** Topics, organizing: a subtopic folded into the level above. */
+  fold_path?: KBTopicFold[];
+  /** Topics, organizing: one line on why, kept with the batch. */
+  why?: string;
+  /**
+   * Topics, organizing: the topic's fingerprint as kb.get showed it; the call is refused whole (stale, with no
+   * fingerprint: read the topic again) when the topic changed since.
+   */
+  expected_fingerprint?: string;
+  /** Topics, organizing: check and answer, write nothing. */
+  dry_run?: boolean;
+  /** Topics, organizing: check and keep the edits in a pending batch for the user to confirm; nothing is written. */
+  pending?: boolean;
+  /** Topics, organizing: add this call's edits to a batch of the same writer that is still open. */
+  batch?: KBTopicBatchID;
+  /** Topics: the user's yes to a pending batch; kb.update cannot confirm. */
+  confirm_batch?: KBTopicBatchID;
+  /** Topics: the user's no to a pending batch; kb.update cannot reject. */
+  reject_batch?: KBTopicBatchID;
+  /** Topics: put back what a batch of this extension applied. */
+  undo_batch?: KBTopicBatchID;
 }
 
 export interface KBUpdateResult {
@@ -6820,6 +9794,8 @@ export interface KBUpdateResult {
    * that the user removed: not applied, each with why.
    */
   ignored?: KBIgnoredField[];
+  /** An organizing call on a topic: every edit's outcome, the new thresholds it left, and its batch. */
+  organize?: KBTopicOrganizeResult;
 }
 
 /**
@@ -6880,6 +9856,154 @@ export function kBRecordingMeetingID(raw: string): KBRecordingMeetingID {
 }
 
 /**
+ * One engine-labelled speaking interval encoded as [start_seconds, end_seconds, cluster]. The hub validates the
+ * finite, nonnegative times and nonempty cluster, then assigns its own speaker ids; no names or biometric profiles
+ * are accepted. Opaque JSON: Heterogeneous JSON tuple [start, end, cluster].
+ */
+export type KBRawSpeakerTurn = unknown;
+
+/**
+ * A generic role hint for one raw speaker cluster. The hub uses owner only for its existing owner-speaker mark and
+ * never stores a name, biometric profile or extension-specific profile.
+ */
+export type KBSpeakerRole = "owner" | "other" | "unknown";
+export const KBSPEAKER_ROLES: readonly KBSpeakerRole[] = ["owner", "other", "unknown"];
+
+/** A KBSpeakerRole this app does not know, kept as it came. */
+export interface UnknownKBSpeakerRole {
+  unknown: string;
+}
+
+/** A raw KBSpeakerRole: one this app knows, or UnknownKBSpeakerRole with the raw value. */
+export function parseKBSpeakerRole(raw: string): KBSpeakerRole | UnknownKBSpeakerRole {
+  const known = KBSPEAKER_ROLES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownKBSpeakerRole = { unknown: raw };
+  return unknown;
+}
+
+export interface KBSpeakerRoleHint {
+  role: KBSpeakerRole;
+  /** Optional finite confidence in the role, from 0 to 1. */
+  confidence?: number;
+}
+
+/**
+ * kb.put_speaker_turns (permission kb.put_speaker_turns, granted by name only): import a generic raw speaker timeline
+ * into a day recording or a meeting accepted by the existing speaker layer. run identifies this attempt for
+ * idempotent retries: the same run and body change nothing, and the same run with another body returns run_reused.
+ * engine names the producing tool. covered optionally lists the analyzed spans in recording seconds. Only times and
+ * raw cluster labels are accepted; the hub never stores embeddings, biometric profiles, speaker names or
+ * extension-specific profile fields. A cleared roster, expired transcript, unsupported recording, deleted recording
+ * or read-only knowledge base is refused with a structured code.
+ */
+export interface KBPutSpeakerTurnsParams {
+  id: KBRecordingID;
+  /** Stable id of this import attempt; a retry must repeat the exact body. */
+  run: string;
+  /** Name and optional version of the audio-analysis tool, stored as provenance only. */
+  engine: string;
+  /** Analyzed [start, end] spans in recording seconds; omitted when unknown. */
+  covered?: (number[])[];
+  turns: KBRawSpeakerTurn[];
+  /**
+   * Optional role hints keyed by a cluster label appearing in turns. At most one cluster may be owner. The hints join
+   * the import idempotency digest. The hub applies owner to its existing owner-speaker mark only while the user has
+   * not manually edited speaker identity.
+   */
+  speakers?: Record<string, KBSpeakerRoleHint>;
+}
+
+export interface KBPutSpeakerTurnsResult {
+  id: KBRecordingID;
+  /** False for an exact idempotent retry that wrote nothing. */
+  changed: boolean;
+}
+
+/**
+ * Permanently close and delete all staged audio for a day recording. Requires the named kb.ack_recording_audio grant.
+ * Echo the complete held snapshot from the last read after consuming it. If spans changed, read again before
+ * acknowledging.
+ */
+export interface KBAckRecordingAudioParams {
+  id: KBRecordingID;
+  held: (number[])[];
+}
+
+export interface KBAckRecordingAudioResult {
+  id: KBRecordingID;
+}
+
+/**
+ * kb.read_recording_audio (permission kb.read_recording_audio, granted by name only): read the audio the hub holds
+ * for one recording. The id is a recording UUID; there is no path, chunk name or host file parameter. from_seconds is
+ * a recording-time offset (default 0), rounded to the nearest PCM sample. max_bytes is the even PCM byte budget
+ * (default 524288, maximum 4194304). A recording with no held audio returns audio_not_found; a gap at from_seconds
+ * returns zero bytes and the next held position rather than crossing the gap.
+ */
+export interface KBReadRecordingAudioParams {
+  id: KBRecordingID;
+  from_seconds?: number;
+  /** Must be even: the audio is 16-bit mono samples. */
+  max_bytes?: number;
+}
+
+export interface KBReadRecordingAudioResult {
+  id: KBRecordingID;
+  /** Always pcm_s16le: signed 16-bit little-endian PCM. */
+  format: string;
+  /** Always 16000. */
+  sample_rate: number;
+  /** Always 1 (mono). */
+  channels: number;
+  /** The sample-aligned position the bytes start at. */
+  from_seconds: number;
+  /** Standard base64 of the contiguous PCM bytes; empty when the requested position is in a gap. */
+  data: string;
+  /** Number of decoded PCM bytes before base64 encoding. */
+  bytes: number;
+  /** Every currently held audio span [start, end] in recording seconds. */
+  held: (number[])[];
+  /**
+   * The next position to request: the current position while more contiguous audio may remain, or the next held span
+   * after a gap. Absent when no held audio remains at or after this read.
+   */
+  next_from_seconds?: number;
+  /**
+   * Present for an active day-audio staging window: whether the uploader marked the set complete. Absent for meetings
+   * and after the window closes or expires.
+   */
+  audio_upload_complete?: boolean;
+  /** RFC 3339 time of the first completion mark; present only when audio_upload_complete is true. */
+  audio_sealed_at?: string;
+  /** RFC 3339 deadline of the active day-audio staging window; absent for meetings and after closure or expiry. */
+  audio_until?: string;
+}
+
+/**
+ * kb.regenerate_recap (permission kb.regenerate_recap, granted by name only): ask the existing asynchronous
+ * minutes/day-recap round to regenerate this recording's text. A day recording's recap is regenerated; a supported
+ * meeting's minutes are. The call only marks the existing state due and wakes the round; it neither writes the recap
+ * directly nor waits for the model.
+ */
+export interface KBRegenerateRecapParams {
+  id: KBRecordingID;
+  /**
+   * When true, refreshing a day recap does not arm a new historical or next-day push. An already waiting normal
+   * evening push remains armed. Ignored for meeting minutes.
+   */
+  silent?: boolean;
+}
+
+export interface KBRegenerateRecapResult {
+  id: KBRecordingID;
+  /** Always pending: the existing round will write the result and notify clients. */
+  state: KBMinutesState;
+}
+
+/**
  * kb.put_recording (kb.write): create or update the extension's own recording with its minutes and, optionally, its
  * transcript (docs/extensions/extensions.md "Writing recordings and minutes"). It is the extension's: no other
  * extension may write it, and no extension a recording the phone uploaded (permission_denied). The same params again
@@ -6933,6 +10057,8 @@ export interface KBMinutesItem {
   /** Seconds from the recording's start. */
   at: number;
   photo?: number;
+  /** The shared meeting material it cites: that material's n in the recording's artifacts. */
+  artifact?: number;
 }
 
 /**
@@ -6943,6 +10069,8 @@ export interface KBMinutesPoint {
   /** Seconds from the recording's start. */
   at: number;
   photo?: number;
+  /** The shared meeting material it cites: that material's n in the recording's artifacts. */
+  artifact?: number;
   who?: string;
 }
 
@@ -6961,6 +10089,8 @@ export interface KBMinutesAction {
   /** Seconds from the recording's start. */
   at: number;
   photo?: number;
+  /** The shared meeting material it cites: that material's n in the recording's artifacts. */
+  artifact?: number;
   /** The hub's: the to-do made of it. */
   todo_id?: KBTodoID;
 }
@@ -7132,6 +10262,31 @@ export interface TodoEventExternalRun {
 }
 
 /**
+ * The rows in each section of the To-dos list, every section named, 0 when empty.
+ */
+export interface TodoListSectionCounts {
+  needs_you: number;
+  can_wait: number;
+  working: number;
+  waiting: number;
+  todo: number;
+  just_finished: number;
+  someday: number;
+  done: number;
+}
+
+/**
+ * The numbers of the To-dos list that GET /api/v1/todos answers with (counts): open to-dos except Someday, those that
+ * need the owner, those in progress (Working and Waiting), and the rows per section.
+ */
+export interface TodoListCounts {
+  open: number;
+  needs_you: number;
+  in_progress: number;
+  sections: TodoListSectionCounts;
+}
+
+/**
  * event.todo.changed: a to-do was created or deleted, or its title, whether it is done (or failed to start), its
  * supervisor, the thread it is bound to, its external responsible party or its external workflow run changed. Changes
  * within about a second of each other are told once, as the to-do is at the end of them. title, thread, done,
@@ -7218,6 +10373,8 @@ export interface LeaderChangedEvent {
 export interface LeaderReportEvent {
   id: string;
   leader: string;
+  scope?: string;
+  space_slug?: string;
   kind: string;
   todo: string;
   plan?: string;
@@ -7236,6 +10393,201 @@ export interface LeaderReportEvent {
 }
 
 /**
+ * Opaque supervisor conversation identity in the progress projection.
+ */
+export type SupervisorProjectionID = string & { readonly __brand: "SupervisorProjectionID" };
+/** A SupervisorProjectionID from its raw string. */
+export function supervisorProjectionID(raw: string): SupervisorProjectionID {
+  return raw as SupervisorProjectionID;
+}
+
+export type SupervisorProjectionScope = "direction" | "space";
+export const SUPERVISOR_PROJECTION_SCOPES: readonly SupervisorProjectionScope[] = ["direction", "space"];
+
+/** A SupervisorProjectionScope this app does not know, kept as it came. */
+export interface UnknownSupervisorProjectionScope {
+  unknown: string;
+}
+
+/** A raw SupervisorProjectionScope: one this app knows, or UnknownSupervisorProjectionScope with the raw value. */
+export function parseSupervisorProjectionScope(raw: string): SupervisorProjectionScope | UnknownSupervisorProjectionScope {
+  const known = SUPERVISOR_PROJECTION_SCOPES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownSupervisorProjectionScope = { unknown: raw };
+  return unknown;
+}
+
+export type SupervisorProjectionState = "needs_you" | "review" | "stuck" | "working" | "waiting" | "planned";
+export const SUPERVISOR_PROJECTION_STATES: readonly SupervisorProjectionState[] = ["needs_you", "review", "stuck", "working", "waiting", "planned"];
+
+/** A SupervisorProjectionState this app does not know, kept as it came. */
+export interface UnknownSupervisorProjectionState {
+  unknown: string;
+}
+
+/** A raw SupervisorProjectionState: one this app knows, or UnknownSupervisorProjectionState with the raw value. */
+export function parseSupervisorProjectionState(raw: string): SupervisorProjectionState | UnknownSupervisorProjectionState {
+  const known = SUPERVISOR_PROJECTION_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownSupervisorProjectionState = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Session state supplied by the connected runtime; empty when unavailable. Free text, not a closed set.
+ */
+export type SupervisorProjectionAgentState = string;
+
+export interface SupervisorProjectionCounts {
+  working: number;
+  needs_you: number;
+  stuck: number;
+  review: number;
+  user_check?: number;
+  waiting?: number;
+  planned: number;
+}
+
+export interface SupervisorProjectionAgent {
+  machine_id: SupervisorProjectionMachineID;
+  session_id: SupervisorProjectionSessionID;
+  title: string;
+  agent: string;
+  state: SupervisorProjectionAgentState;
+  children?: SupervisorProjectionAgent[];
+}
+
+export interface SupervisorProjectionTask {
+  id: SupervisorProjectionTaskID;
+  title: string;
+  state: SupervisorProjectionState;
+  reason?: string;
+  wait_kind?: SupervisorProjectionWaitKind;
+  agents: SupervisorProjectionAgent[];
+}
+
+export interface SupervisorProjectionProgress {
+  reached?: string;
+  doing?: string;
+  needs_you?: string;
+  links?: string[];
+  at: string;
+}
+
+/**
+ * Optional directions/tree space_supervisors row. Privacy hides name, task details and progress; opaque identity and
+ * aggregate state remain. Missing array means no space supervisor projection on older hubs.
+ */
+export interface SpaceSupervisorProjection {
+  id: SupervisorProjectionID;
+  name: string;
+  scope: SupervisorProjectionScope;
+  space_slug: string;
+  private?: boolean;
+  counts: SupervisorProjectionCounts;
+  running: boolean;
+  tasks: SupervisorProjectionTask[];
+  progress?: SupervisorProjectionProgress;
+}
+
+export interface ScopedSupervisorProjection {
+  id: SupervisorProjectionID;
+  name: string;
+  title: string;
+  scope: SupervisorProjectionScope;
+  space_slug: string;
+  private?: boolean;
+  by: string;
+  at: string;
+}
+
+/**
+ * The task display wait kind in this HTTP projection; future values decode as unknown.
+ */
+export type SupervisorProjectionWaitKind = "person_reply" | "merge_review" | "pr_merge" | "external_event" | "date" | "todo_handoff" | "agent" | "usage_limit" | "parked";
+export const SUPERVISOR_PROJECTION_WAIT_KINDS: readonly SupervisorProjectionWaitKind[] = ["person_reply", "merge_review", "pr_merge", "external_event", "date", "todo_handoff", "agent", "usage_limit", "parked"];
+
+/** A SupervisorProjectionWaitKind this app does not know, kept as it came. */
+export interface UnknownSupervisorProjectionWaitKind {
+  unknown: string;
+}
+
+/** A raw SupervisorProjectionWaitKind: one this app knows, or UnknownSupervisorProjectionWaitKind with the raw value. */
+export function parseSupervisorProjectionWaitKind(raw: string): SupervisorProjectionWaitKind | UnknownSupervisorProjectionWaitKind {
+  const known = SUPERVISOR_PROJECTION_WAIT_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownSupervisorProjectionWaitKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Opaque task identity in the progress projection.
+ */
+export type SupervisorProjectionTaskID = string & { readonly __brand: "SupervisorProjectionTaskID" };
+/** A SupervisorProjectionTaskID from its raw string. */
+export function supervisorProjectionTaskID(raw: string): SupervisorProjectionTaskID {
+  return raw as SupervisorProjectionTaskID;
+}
+
+/**
+ * Opaque machine identity in the progress projection.
+ */
+export type SupervisorProjectionMachineID = string & { readonly __brand: "SupervisorProjectionMachineID" };
+/** A SupervisorProjectionMachineID from its raw string. */
+export function supervisorProjectionMachineID(raw: string): SupervisorProjectionMachineID {
+  return raw as SupervisorProjectionMachineID;
+}
+
+/**
+ * Opaque session identity in the progress projection.
+ */
+export type SupervisorProjectionSessionID = string & { readonly __brand: "SupervisorProjectionSessionID" };
+/** A SupervisorProjectionSessionID from its raw string. */
+export function supervisorProjectionSessionID(raw: string): SupervisorProjectionSessionID {
+  return raw as SupervisorProjectionSessionID;
+}
+
+/**
+ * Assignment receipt; empty conversation_id confirms removal.
+ */
+export interface SupervisorProjectionAssignment {
+  conversation_id: SupervisorProjectionID;
+}
+
+export type SupervisorProjectionTrackState = "active";
+export const SUPERVISOR_PROJECTION_TRACK_STATES: readonly SupervisorProjectionTrackState[] = ["active"];
+
+/** A SupervisorProjectionTrackState this app does not know, kept as it came. */
+export interface UnknownSupervisorProjectionTrackState {
+  unknown: string;
+}
+
+/** A raw SupervisorProjectionTrackState: one this app knows, or UnknownSupervisorProjectionTrackState with the raw value. */
+export function parseSupervisorProjectionTrackState(raw: string): SupervisorProjectionTrackState | UnknownSupervisorProjectionTrackState {
+  const known = SUPERVISOR_PROJECTION_TRACK_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownSupervisorProjectionTrackState = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The existing read-only track.supervisor assignment; state is active while assigned.
+ */
+export interface SupervisorProjectionTrackSupervisor {
+  conversation_id: SupervisorProjectionID;
+  name: string;
+  state: SupervisorProjectionTrackState;
+}
+
+/**
  * error.code of model.complete besides permission_denied (data {scope: "models"}): invalid_params; assistant_offline
  * (the manager is away: try again); model_unavailable (nothing to call for this extension: the user picks a model for
  * it in Settings › Model configuration); model_paused (the connection is held for quota or load, nothing was sent;
@@ -7243,33 +10595,123 @@ export interface LeaderReportEvent {
  * dropped connection); model_refused (the model declined to answer this input, a refusal or a content filter: sending
  * it again unchanged gets the same answer, so split it, drop a part or report it; data ModelRefusal); timeout (past
  * timeout_seconds); invalid_output (with json_schema, the reply was still not JSON matching it after one more try;
- * data ModelInvalidOutput); model_candidates_failed (with two or more candidates, every one failed; data
- * ModelCandidatesFailed names how each did; a single candidate that fails answers with its own code and data).
+ * data ModelInvalidOutput); image_input_unsupported (the selected model or launcher does not accept image input; data
+ * ModelImageInputUnsupported: retry without images or pick a vision-capable model); model_candidates_failed (with two
+ * or more candidates, every one failed; data ModelCandidatesFailed names how each did; a single candidate that fails
+ * answers with its own code and data).
  */
-export type ModelErrorCode = "invalid_params" | "assistant_offline" | "model_unavailable" | "model_paused" | "model_failed" | "model_refused" | "timeout" | "invalid_output" | "model_candidates_failed" | (string & {});
-export const MODEL_ERROR_CODES = ["invalid_params", "assistant_offline", "model_unavailable", "model_paused", "model_failed", "model_refused", "timeout", "invalid_output", "model_candidates_failed"] as const;
+export type ModelErrorCode = "invalid_params" | "assistant_offline" | "model_unavailable" | "model_paused" | "model_failed" | "model_refused" | "timeout" | "invalid_output" | "model_candidates_failed" | "image_input_unsupported" | (string & {});
+export const MODEL_ERROR_CODES = ["invalid_params", "assistant_offline", "model_unavailable", "model_paused", "model_failed", "model_refused", "timeout", "invalid_output", "model_candidates_failed", "image_input_unsupported"] as const;
 
 /**
- * One turn of the conversation: the user's, or the model's earlier answer.
+ * The kind of a structured content block in a ModelMessage: plain text or inline base64 image.
+ */
+export type ModelContentPartType = "text" | "image";
+export const MODEL_CONTENT_PART_TYPES: readonly ModelContentPartType[] = ["text", "image"];
+
+/** A ModelContentPartType this app does not know, kept as it came. */
+export interface UnknownModelContentPartType {
+  unknown: string;
+}
+
+/** A raw ModelContentPartType: one this app knows, or UnknownModelContentPartType with the raw value. */
+export function parseModelContentPartType(raw: string): ModelContentPartType | UnknownModelContentPartType {
+  const known = MODEL_CONTENT_PART_TYPES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownModelContentPartType = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * MIME type of an inline image part in ModelMessage (image/jpeg, image/png, image/webp, or image/gif). Free text, not
+ * a closed set.
+ */
+export type ModelImageMimeType = string;
+
+/**
+ * One structured content block of a ModelMessage: type "text" carries text; type "image" carries mime_type and
+ * base64-encoded image_base64 (user turns only; decoded bytes bounded by the hub).
+ */
+export interface ModelContentPart {
+  type: ModelContentPartType;
+  text?: string;
+  mime_type?: ModelImageMimeType;
+  image_base64?: string;
+}
+
+/**
+ * One turn of the conversation: the user's, or the model's earlier answer. Provide content (plain text), parts
+ * (structured text/image blocks), or both (content is prepended as a leading text block). Image parts are allowed
+ * only on user turns.
  */
 export interface ModelMessage {
   role: ModelRole;
-  content: string;
+  content?: string;
+  parts?: ModelContentPart[];
 }
 
 export type ModelRole = "user" | "assistant" | (string & {});
 export const MODEL_ROLES = ["user", "assistant"] as const;
 
 /**
+ * A candidate's requested reasoning effort. off asks the provider to turn thinking off through each protocol's
+ * standard no-thinking encoding; minimal is for protocols that express it, while low through max select a level. The
+ * hub applies the model and provider catalog's compatibility rules and omits the result's effort when the requested
+ * value cannot take effect.
+ */
+export type ModelEffort = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export const MODEL_EFFORTS: readonly ModelEffort[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/** A ModelEffort this app does not know, kept as it came. */
+export interface UnknownModelEffort {
+  unknown: string;
+}
+
+/** A raw ModelEffort: one this app knows, or UnknownModelEffort with the raw value. */
+export function parseModelEffort(raw: string): ModelEffort | UnknownModelEffort {
+  const known = MODEL_EFFORTS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownModelEffort = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * One candidate model of model.complete with its optional reasoning effort. The models are tried in list order, as
+ * with the legacy models field.
+ */
+export interface ModelCandidate {
+  /** A model id offered by a provider the user configured in Settings › Model providers. */
+  model: string;
+  effort?: ModelEffort;
+}
+
+/**
  * model.complete (models): one answer to a conversation that starts and ends with the user's turn, the turns
  * alternating.
  */
 export interface ModelCompleteParams {
+  /**
+   * With hub capability model_cache_system, request an ephemeral cache breakpoint on the full nonempty system prompt
+   * including any rendered JSON schema. Only applies to Messages providers. Defaults to false.
+   */
+  cache_system?: boolean;
   /** The system prompt. */
   system?: string;
   messages: ModelMessage[];
   /** Room for the answer; 0 is 4096. Connections speaking the Responses API are sent none. */
   max_tokens?: number;
+  /**
+   * Optional sampling temperature, aligned with the hub's ai.Request.Temperature: higher values make the answer more
+   * random, 0 is the most deterministic. Omit it to keep the model/provider default; an explicit 0 is preserved and
+   * means fully deterministic. The hub forwards it only when the chosen protocol and model accept it and it is in
+   * that protocol's range; protocols that require temperature 1 with extended thinking, or that enable non-off
+   * reasoning, omit it per their existing compatibility rules.
+   */
+  temperature?: number;
   /**
    * A JSON Schema the answer must match: the hub asks for JSON matching it, checks the reply (type, enum, const,
    * properties, required, additionalProperties, items, prefixItems, lengths, bounds, allOf / anyOf / oneOf, local
@@ -7288,11 +10730,19 @@ export interface ModelCompleteParams {
    * data {model}, nothing sent). One candidate that fails answers with its own error; when two or more all fail the
    * error is model_candidates_failed. timeout_seconds bounds each candidate; the whole call stops at 600 seconds. The
    * user can switch these lists off (the result then has no candidate) or replace them with a list of their own
-   * (candidate names the user's model) on the extension's purpose in Settings › Model configuration. Without models
-   * the call runs on the purpose's model, as it always did; a hub older than this field answers invalid_params
+   * (candidate names the user's model) on the extension's purpose in Settings › Model configuration. Without either
+   * list or a user override the call runs on the purpose's model; a hub older than this field answers invalid_params
    * (unknown field "models").
    */
   models?: string[];
+  /**
+   * Ordered candidate models with an optional per-candidate effort (hub capability model_candidate_effort). It is
+   * mutually exclusive with models, has 1 to 8 entries, and each model id appears at most once in the list. The same
+   * failover, timeout and user candidate-mode rules as models apply. When the purpose's candidate mode is off or
+   * custom, this request list is ignored exactly as models is. A hub without model_candidate_effort answers
+   * invalid_params (unknown field "candidates"); send models instead.
+   */
+  candidates?: ModelCandidate[];
 }
 
 /**
@@ -7316,10 +10766,16 @@ export interface ModelCompleteResult {
   model: string;
   /** end_turn, or max_tokens when the answer was cut off. */
   stop_reason: string;
-  /** What the call spent; with models, every attempt's requests together. */
+  /** What the call spent; including every candidate attempt. */
   usage: ModelUsage;
-  /** With models (or the user's own list): the candidate that answered. */
+  /** The model that answered from models, candidates or the user's own list. */
   candidate?: string;
+  /**
+   * Only for a request that used candidates and whose answering candidate named an effort: the effective reasoning
+   * level for that call after the model and provider capability rules. Omitted when that candidate named no effort or
+   * the requested value could not take effect. Never added to a legacy models response.
+   */
+  effort?: ModelEffort;
   /** The candidates that failed before it, in order. */
   attempts?: ModelAttempt[];
 }
@@ -7330,6 +10786,12 @@ export interface ModelCompleteResult {
  */
 export interface ModelAttempt {
   model: string;
+  /**
+   * Only for a request that used candidates and this failed candidate named an effort: the effective reasoning level
+   * for its attempt. Omitted when it named no effort, could not be called, or the requested value could not take
+   * effect.
+   */
+  effort?: ModelEffort;
   code: string;
   message: string;
   /** model_paused: when its connection lets go, an RFC 3339 time. */
@@ -7379,6 +10841,14 @@ export interface ModelRefusal {
   /** The upstream's reason: refusal (a refusal stop or part) or content_filter. */
   stop_reason?: string;
   usage: ModelUsage;
+}
+
+/**
+ * The data of image_input_unsupported: which model does not accept image input and why.
+ */
+export interface ModelImageInputUnsupported {
+  model: string;
+  reason?: string;
 }
 
 export interface ModelChannelDescribeParams {
@@ -7546,6 +11016,16 @@ export interface AssistantConversation {
   title: string;
   /** The main conversation. */
   main?: boolean;
+  /**
+   * The non-main space slug for a space conversation; omitted for the main conversation and direction-leader
+   * conversations, whose space is empty even when they plan work for a space.
+   */
+  space?: string;
+  /**
+   * The bound knowledge-base project slug of a direction-leader conversation; omitted for the main conversation and
+   * ordinary conversations without that binding.
+   */
+  project?: string;
   archived?: boolean;
   /** Who opened it: user, channel, inbox, task, spawned, lark_agent or extension. */
   origin: string;
@@ -7559,6 +11039,49 @@ export interface AssistantConversationsResult {
   items: AssistantConversation[];
   total: number;
   next_offset?: number;
+}
+
+/**
+ * assistant.session_places (assistant.read): resolve a bounded batch of known bare conversation or task-session ids
+ * without listing conversations.
+ */
+export interface AssistantSessionPlacesParams {
+  /**
+   * At most 200 raw ids. Empty ids are ignored and exact duplicates collapse; one result per remaining distinct id
+   * keeps first-seen order.
+   */
+  ids: string[];
+}
+
+/**
+ * A conversation or task-session id as assistant.session_places reads it. Opaque: never parsed.
+ */
+export type AssistantSessionPlaceID = string & { readonly __brand: "AssistantSessionPlaceID" };
+/** A AssistantSessionPlaceID from its raw string. */
+export function assistantSessionPlaceID(raw: string): AssistantSessionPlaceID {
+  return raw as AssistantSessionPlaceID;
+}
+
+export interface AssistantSessionPlace {
+  /** The requested id. */
+  id: AssistantSessionPlaceID;
+  /** The public logical conversation root; equal to id for an ordinary session. */
+  logical_id: AssistantSessionPlaceID;
+  /** False for an unknown id or a deleted/ambiguous logical mapping; the coordinate fields are then omitted. */
+  found: boolean;
+  /** The logical root is the main conversation. */
+  main?: boolean;
+  /**
+   * The non-main space slug; omitted for the main conversation and direction-leader conversations, whose space is
+   * empty.
+   */
+  space?: string;
+  /** The bound knowledge-base project slug of a direction-leader conversation. */
+  project?: string;
+}
+
+export interface AssistantSessionPlacesResult {
+  items: AssistantSessionPlace[];
 }
 
 /**
@@ -7584,10 +11107,30 @@ export interface AssistantMessage {
   text: string;
   /** The text was cut for pages (a very long message). */
   truncated?: boolean;
+  /**
+   * How a user message came when the owner did not write it as it stands: voice, a voice call passed it on and text
+   * is the voice assistant's wording.
+   */
+  via?: AssistantMessageVia;
+  /**
+   * With via voice: the owner's own lines the call heard just before, as its transcription has them (a call's later
+   * messages repeat its earlier lines).
+   */
+  spoken?: string[];
+  /** The kinds of text in a user message that look pasted rather than written. Absent: nothing looked pasted. */
+  pasted?: AssistantPastedKind[];
+  /** With pasted: the message without the pasted parts; absent when nothing else is left. */
+  own_text?: string;
 }
 
 export type AssistantRole = "user" | "assistant" | (string & {});
 export const ASSISTANT_ROLES = ["user", "assistant"] as const;
+
+export type AssistantMessageVia = "voice" | (string & {});
+export const ASSISTANT_MESSAGE_VIAS = ["voice"] as const;
+
+export type AssistantPastedKind = "code" | "quote" | "log" | "forward" | (string & {});
+export const ASSISTANT_PASTED_KINDS = ["code", "quote", "log", "forward"] as const;
 
 /**
  * assistant.memory (assistant.memory.read): the assistant's memory entries of its own space (never the health
@@ -7682,6 +11225,63 @@ export interface AssistantEntryDecision {
   reversible: unknown;
 }
 
+/**
+ * An extension-local memory.entries id, without the hub's memory-extension: prefix.
+ */
+export type AssistantMemoryEntryID = string & { readonly __brand: "AssistantMemoryEntryID" };
+/** A AssistantMemoryEntryID from its raw string. */
+export function assistantMemoryEntryID(raw: string): AssistantMemoryEntryID {
+  return raw as AssistantMemoryEntryID;
+}
+
+/**
+ * Receiving assistant conversation id; empty for a worker/background delivery with no such conversation.
+ */
+export type AssistantMemoryConversationID = string & { readonly __brand: "AssistantMemoryConversationID" };
+/** A AssistantMemoryConversationID from its raw string. */
+export function assistantMemoryConversationID(raw: string): AssistantMemoryConversationID {
+  return raw as AssistantMemoryConversationID;
+}
+
+/**
+ * assistant.memory_deliveries.list (assistant.entries.read): read the calling memory extension's own delivery
+ * journal. entry_ids are extension-local memory.entries ids (without the hub's memory-extension: prefix), 1 to 100 of
+ * them. since is inclusive, until exclusive; both are RFC 3339 times. limit defaults to 100 and may be 1 to 200. The
+ * caller's extension id comes from its authenticated grant and cannot be supplied in params.
+ */
+export interface AssistantMemoryDeliveriesParams {
+  entry_ids: AssistantMemoryEntryID[];
+  since: string;
+  until?: string;
+  limit?: number;
+}
+
+/**
+ * Executor role for a delivery round; empty when the current role could not be determined.
+ */
+export type AssistantMemoryRole = "" | "main" | "leader" | "worker" | "background" | (string & {});
+export const ASSISTANT_MEMORY_ROLES = ["", "main", "leader", "worker", "background"] as const;
+
+/**
+ * One recorded delivery round chunk: entry ids and assembly metadata only, never entry text. conversation_id is empty
+ * for a dispatched worker or background path with no receiving assistant conversation; space and project are empty
+ * when the assembly could not establish them.
+ */
+export interface AssistantMemoryDelivery {
+  delivered_at: string;
+  entry_ids: AssistantMemoryEntryID[];
+  conversation_id: AssistantMemoryConversationID;
+  actor: AssistantMemoryRole;
+  space: string;
+  project: string;
+  scene: string;
+}
+
+export interface AssistantMemoryDeliveriesResult {
+  deliveries: AssistantMemoryDelivery[];
+  retention_days: number;
+}
+
 export interface AssistantLedgerEntry {
   id: string;
   type: string;
@@ -7695,6 +11295,12 @@ export interface AssistantLedgerEntry {
   supersedes: string;
   trust: string;
   status: string;
+  /**
+   * The publisher. Reserved values are "user" (the owner, including an owner write on the extension's app screen),
+   * "agent", "import" and the legacy managed-rulebook curator id. A managed factbook self-write is stamped by the hub
+   * with the calling extension's authenticated id (the manifest id, a lowercase slug of at most 32 characters); the
+   * request cannot assert or override it.
+   */
   by: string;
   tag: string[];
   decision?: AssistantEntryDecision;
@@ -7702,16 +11308,114 @@ export interface AssistantLedgerEntry {
   origin_space: string;
   category: string[];
   rule?: AssistantEntryRule;
+  /**
+   * The structured part of a managed factbook entry (type "fact"). Its book is mirrored as the tag factbook:<book>.
+   */
+  fact?: AssistantFactEntry;
+  /**
+   * Optional applicability location (where the entry's rule or fact holds), decoded by the memory source component;
+   * absent on legacy entries.
+   */
+  where?: AssistantEntryWhere;
+  /** Optional applicability actor (main conversation, direction supervisor, dispatched worker, background). */
+  who?: AssistantEntryWho;
+  /** Optional validity window (start/end dates or a closing event). */
+  when?: AssistantEntryWhen;
+}
+
+/**
+ * Three-way applicability value: limited names the places/actors/window; any states the dimension is unrestricted;
+ * unstated means the entry never says how far it reaches.
+ */
+export type AssistantApplicabilityMode = "limited" | "any" | "unstated" | (string & {});
+export const ASSISTANT_APPLICABILITY_MODES = ["limited", "any", "unstated"] as const;
+
+/**
+ * One level of the wide-to-narrow place line.
+ */
+export type AssistantEntryPlaceKind = "system" | "space" | "project" | "task";
+export const ASSISTANT_ENTRY_PLACE_KINDS: readonly AssistantEntryPlaceKind[] = ["system", "space", "project", "task"];
+
+/** A AssistantEntryPlaceKind this app does not know, kept as it came. */
+export interface UnknownAssistantEntryPlaceKind {
+  unknown: string;
+}
+
+/** A raw AssistantEntryPlaceKind: one this app knows, or UnknownAssistantEntryPlaceKind with the raw value. */
+export function parseAssistantEntryPlaceKind(raw: string): AssistantEntryPlaceKind | UnknownAssistantEntryPlaceKind {
+  const known = ASSISTANT_ENTRY_PLACE_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownAssistantEntryPlaceKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The stable slug or id of one place on the applicability line (a system, a space slug, a project or workspace, or a
+ * task). Opaque: never parsed.
+ */
+export type AssistantEntryPlaceID = string & { readonly __brand: "AssistantEntryPlaceID" };
+/** A AssistantEntryPlaceID from its raw string. */
+export function assistantEntryPlaceID(raw: string): AssistantEntryPlaceID {
+  return raw as AssistantEntryPlaceID;
+}
+
+export interface AssistantEntryPlace {
+  kind: AssistantEntryPlaceKind;
+  id: AssistantEntryPlaceID;
+  /** Human-readable place name rendered with the entry. */
+  name?: string;
+}
+
+export interface AssistantEntryWhere {
+  mode: AssistantApplicabilityMode;
+  /** Places where the entry was said or used. */
+  places?: AssistantEntryPlace[];
+  /** Places the owner corrected as not applicable. */
+  excluded?: AssistantEntryPlace[];
+  /**
+   * Places where a later correction restores applicability after an exclusion; the deepest covering
+   * excluded/reincluded node wins (equal depth excludes), while the limited places check still applies.
+   */
+  reincluded?: AssistantEntryPlace[];
+}
+
+export interface AssistantEntryWho {
+  mode: AssistantApplicabilityMode;
+  executors?: string[];
+}
+
+export interface AssistantEntryWhenEnd {
+  date?: string;
+  event?: string;
+  ref?: string;
+  label?: string;
+}
+
+export interface AssistantEntryWhen {
+  mode: AssistantApplicabilityMode;
+  start?: string;
+  end?: AssistantEntryWhenEnd;
 }
 
 export interface AssistantEntriesParams {
   after?: string;
   limit?: number;
+  /**
+   * Optional publisher filter: one of the reserved values "user", "agent", "enkeep", "import", or the authenticated
+   * extension id that wrote managed factbook entries (a lowercase slug).
+   */
   by?: string;
   trust?: string;
   status?: string;
   scope?: AssistantEntryScopeFilter;
   tag?: string;
+  /**
+   * Optional project name for extension memory recall filtering and boosting in decisions_query; ignored by
+   * ledger-only listing.
+   */
+  project?: string;
   type?: string;
 }
 
@@ -7736,6 +11440,67 @@ export interface AssistantEntryRule {
   until_condition?: string;
   supersede_note?: string;
   provenance_note?: string;
+}
+
+/**
+ * The optional validity-time block of a managed fact entry (vt). f/t are open or closed interval endpoints as YYYY,
+ * YYYY-MM or YYYY-MM-DD; p is the precision (day, month, year or unknown); b is the time basis (stated, event,
+ * calendar or observed). The hub stores and mirrors the block without interpreting it.
+ */
+export interface AssistantFactValidTime {
+  f?: string;
+  t?: string;
+  p?: string;
+  b?: string;
+}
+
+/**
+ * The extension-defined category of a managed fact entry (AssistantFactEntry.kind). Free text, not a closed set: the
+ * hub holds no fact ontology and unknown categories pass through. Free text, not a closed set.
+ */
+export type AssistantFactKind = string;
+
+/**
+ * The structured part of a managed factbook entry (type fact). It mirrors one slot event of a managed factbook the
+ * owner set up in assistant.factbooks; the book is mirrored as the tag factbook:<book>. All fields are bounded
+ * strings (or the nested vt block); the hub validates shape and the book's write policy only and holds no fact
+ * ontology or settlement rules. Unknown fields are rejected at the strict write boundary.
+ */
+export interface AssistantFactEntry {
+  /** The managed factbook slug; required and slug-shaped, same rule as a rulebook slug. */
+  book: string;
+  /** The stable slot key within the book, for example a namespaced subject/predicate key. */
+  slot?: string;
+  kind?: AssistantFactKind;
+  /** The slot value or event value as the extension publishes it. */
+  value?: string;
+  /** Optional qualification or qualifier that scopes the value. */
+  qual?: string;
+  vt?: AssistantFactValidTime;
+  /** Optional channel marker describing how the fact was observed. */
+  ch?: string;
+  /** Event fingerprint / deduplication key of an append-only fact event. */
+  fp?: string;
+  /** Optional version marker of the fact sub-structure. */
+  schema?: string;
+}
+
+/**
+ * One managed factbook the owner set up (the assistant setting assistant.factbooks), returned by
+ * assistant.rulebooks.list alongside rulebooks.
+ */
+export interface AssistantFactbookConfig {
+  slug: string;
+  title?: string;
+  description?: string;
+  scope?: AssistantRulebookScope;
+  /**
+   * Owner opt-in: extensions holding the live assistant.entries.write grant may append and withdraw this book's fact
+   * entries. Default false.
+   */
+  extension_self_write?: boolean;
+  /** Optional extension id allowlist; empty means every extension with the live grant may write. */
+  allowed_extensions?: string[];
 }
 
 /**
@@ -7767,11 +11532,50 @@ export interface AssistantRulebookWriters {
 }
 
 /**
+ * An entry of the assistant's unified ledger, as assistant.entries.list and assistant.entries.write name it.
+ */
+export type AssistantLedgerEntryID = string & { readonly __brand: "AssistantLedgerEntryID" };
+/** A AssistantLedgerEntryID from its raw string. */
+export function assistantLedgerEntryID(raw: string): AssistantLedgerEntryID {
+  return raw as AssistantLedgerEntryID;
+}
+
+/**
+ * The machine id of a computer a managed rulebook names.
+ */
+export type AssistantRulebookComputerID = string & { readonly __brand: "AssistantRulebookComputerID" };
+/** A AssistantRulebookComputerID from its raw string. */
+export function assistantRulebookComputerID(raw: string): AssistantRulebookComputerID {
+  return raw as AssistantRulebookComputerID;
+}
+
+/**
+ * What assistant.entries.withdraw makes of an active rule: superseded retires it, wrong marks it wrong.
+ */
+export type AssistantEntryWithdrawStatus = "superseded" | "wrong";
+export const ASSISTANT_ENTRY_WITHDRAW_STATUSES: readonly AssistantEntryWithdrawStatus[] = ["superseded", "wrong"];
+
+/** A AssistantEntryWithdrawStatus this app does not know, kept as it came. */
+export interface UnknownAssistantEntryWithdrawStatus {
+  unknown: string;
+}
+
+/** A raw AssistantEntryWithdrawStatus: one this app knows, or UnknownAssistantEntryWithdrawStatus with the raw value. */
+export function parseAssistantEntryWithdrawStatus(raw: string): AssistantEntryWithdrawStatus | UnknownAssistantEntryWithdrawStatus {
+  const known = ASSISTANT_ENTRY_WITHDRAW_STATUSES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownAssistantEntryWithdrawStatus = { unknown: raw };
+  return unknown;
+}
+
+/**
  * An optional read-only copy on one computer, named by slug only (never a path).
  */
 export interface AssistantRulebookMaterialize {
   enabled?: boolean;
-  machine_id?: string;
+  machine_id?: AssistantRulebookComputerID;
   target_slug?: string;
 }
 
@@ -7801,48 +11605,55 @@ export interface AssistantRulebooksListParams {
 
 export interface AssistantRulebooksListResult {
   rulebooks: AssistantRulebookConfig[];
+  /** The managed factbooks the owner set up in assistant.factbooks; absent or empty when none. */
+  factbooks?: AssistantFactbookConfig[];
 }
 
 /**
- * assistant.entries.write (assistant.entries.write): one type rule entry of a registered rulebook. replace_ids are
- * active entries of the same rulebook it merges (each gets a superseded record); expected_head_id must still be the
- * newest entry of its chain; idempotency_key makes a repeat answer the first write with deduplicated true.
+ * assistant.entries.write (assistant.entries.write): one managed entry of a registered managed book. A type rule
+ * entry with a rule part targets a registered rulebook and follows the rulebook writer policy; a type fact entry with
+ * a fact part targets a registered factbook whose extension_self_write is on (and whose allowed_extensions lists the
+ * caller when set) and is stored with by=<authenticated extension id>, trust agent. replace_ids are active entries of
+ * the same book it merges (each gets a superseded record); expected_head_id must still be the newest entry of its
+ * chain; idempotency_key makes a repeat answer the first write with deduplicated true. Unknown fields anywhere in the
+ * entry, including fact and fact.vt, fail the strict decode.
  */
 export interface AssistantEntriesWriteParams {
   entry: AssistantLedgerEntry;
   owner_ui_token?: string;
   caller_session?: string;
-  replace_ids?: string[];
-  expected_head_id?: string;
+  replace_ids?: AssistantLedgerEntryID[];
+  expected_head_id?: AssistantLedgerEntryID;
   idempotency_key?: string;
 }
 
 export interface AssistantEntriesWriteResult {
   entry: AssistantLedgerEntry;
-  id: string;
-  head_id: string;
-  replaced_ids?: string[];
+  id: AssistantLedgerEntryID;
+  head_id: AssistantLedgerEntryID;
+  replaced_ids?: AssistantLedgerEntryID[];
   deduplicated?: boolean;
 }
 
 /**
- * assistant.entries.withdraw (assistant.entries.write): retire (superseded) or mark wrong one active rule of a
- * registered rulebook, with a reason.
+ * assistant.entries.withdraw (assistant.entries.write): retire (superseded) or mark wrong one active managed entry of
+ * a registered rulebook or factbook, with a reason. Rule withdrawals keep the reason in rule.supersede_note; fact
+ * withdrawals keep it on the withdrawal record's text. The same book, grant and self-write checks as the write apply.
  */
 export interface AssistantEntriesWithdrawParams {
-  id: string;
-  status: string;
+  id: AssistantLedgerEntryID;
+  status: AssistantEntryWithdrawStatus;
   reason: string;
   owner_ui_token?: string;
   caller_session?: string;
-  expected_head_id?: string;
+  expected_head_id?: AssistantLedgerEntryID;
   idempotency_key?: string;
 }
 
 export interface AssistantEntriesWithdrawResult {
   entry: AssistantLedgerEntry;
-  id: string;
-  head_id: string;
+  id: AssistantLedgerEntryID;
+  head_id: AssistantLedgerEntryID;
 }
 
 export interface AssistantEntriesChangedEvent {
@@ -7851,6 +11662,8 @@ export interface AssistantEntriesChangedEvent {
   status: string;
   /** The managed rulebook of the changed entry; absent for any other entry. */
   rulebook?: string;
+  /** The managed factbook of the changed fact entry; absent for any other entry. */
+  factbook?: string;
 }
 
 /**
@@ -8026,6 +11839,84 @@ export interface AssistantDataStatusResult {
 }
 
 /**
+ * The exact local computer ID selected by the owner for usage reads.
+ */
+export type UsageMachineID = string & { readonly __brand: "UsageMachineID" };
+/** A UsageMachineID from its raw string. */
+export function usageMachineID(raw: string): UsageMachineID {
+  return raw as UsageMachineID;
+}
+
+/**
+ * Requires machines.usage.read by name and the exact local computer ID the owner saved in usage_machine. No aliases,
+ * paths or remote targets. At most 256 bytes.
+ */
+export interface MachineUsageParams {
+  machine_id: UsageMachineID;
+}
+
+/**
+ * The last seven days of local model requests, oldest first, counted once across copied histories. At most 1 MiB. If
+ * truncated, only a recent suffix is present; do not report it as complete.
+ */
+export interface MachineUsageSnapshot {
+  as_of: string;
+  entries: MachineUsageEntry[];
+  truncated: boolean;
+}
+
+export type MachineUsageEngine = "claude" | "codex" | "traex" | "pi" | "omp" | "opencode" | "agy";
+export const MACHINE_USAGE_ENGINES: readonly MachineUsageEngine[] = ["claude", "codex", "traex", "pi", "omp", "opencode", "agy"];
+
+/** A MachineUsageEngine this app does not know, kept as it came. */
+export interface UnknownMachineUsageEngine {
+  unknown: string;
+}
+
+/** A raw MachineUsageEngine: one this app knows, or UnknownMachineUsageEngine with the raw value. */
+export function parseMachineUsageEngine(raw: string): MachineUsageEngine | UnknownMachineUsageEngine {
+  const known = MACHINE_USAGE_ENGINES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMachineUsageEngine = { unknown: raw };
+  return unknown;
+}
+
+export type MachineUsageModel = "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6" | "claude-opus-4-5" | "claude-sonnet-4-6" | "claude-sonnet-4-5" | "claude-haiku-4-5" | "gpt-5" | "gpt-5.1" | "gpt-5.2" | "gpt-5.3-codex" | "gpt-5.2-codex" | "gpt-5.4" | "gpt-5.4-mini" | "gemini-2.5-pro" | "gemini-2.5-flash" | "gemini-3-pro-preview" | "gemini-3-flash-preview" | "gemini-3.1-pro-preview" | "other";
+export const MACHINE_USAGE_MODELS: readonly MachineUsageModel[] = ["claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5", "claude-sonnet-4-6", "claude-sonnet-4-5", "claude-haiku-4-5", "gpt-5", "gpt-5.1", "gpt-5.2", "gpt-5.3-codex", "gpt-5.2-codex", "gpt-5.4", "gpt-5.4-mini", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview", "gemini-3.1-pro-preview", "other"];
+
+/** A MachineUsageModel this app does not know, kept as it came. */
+export interface UnknownMachineUsageModel {
+  unknown: string;
+}
+
+/** A raw MachineUsageModel: one this app knows, or UnknownMachineUsageModel with the raw value. */
+export function parseMachineUsageModel(raw: string): MachineUsageModel | UnknownMachineUsageModel {
+  const known = MACHINE_USAGE_MODELS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMachineUsageModel = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Non-overlapping token counts. Age and the preceding request gap in the same session are rounded up to milliseconds.
+ * Gap is capped at seven days and absent for a first request. Custom model IDs become other.
+ */
+export interface MachineUsageEntry {
+  engine: MachineUsageEngine;
+  model: MachineUsageModel;
+  age_ms: number;
+  gap_ms?: number;
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+}
+
+/**
  * machines.pair_link (machines.pair): request a one-time persona://link?... pairing link for a pending link computer.
  */
 export interface MachinesPairLinkParams {
@@ -8086,6 +11977,50 @@ export interface MachinesStatusResult {
 }
 
 /**
+ * A computer's hub machine id.
+ */
+export type HubMachineID = string & { readonly __brand: "HubMachineID" };
+/** A HubMachineID from its raw string. */
+export function hubMachineID(raw: string): HubMachineID {
+  return raw as HubMachineID;
+}
+
+/**
+ * machines.exec (machines.exec): run one command on a confirmed, online computer after the owner approves it on a
+ * confirmation card. Provide exactly one of argv (direct exec without shell) or command (run via /bin/sh -c).
+ */
+export interface MachinesExecParams {
+  machine_id: HubMachineID;
+  /**
+   * Direct executable and arguments without a shell (mutually exclusive with command; at most 64 items, total <= 4096
+   * bytes, no NUL bytes).
+   */
+  argv?: string[];
+  /** Shell command executed via /bin/sh -c (mutually exclusive with argv; at most 1024 characters, no NUL bytes). */
+  command?: string;
+  /** Optional working directory on the computer. */
+  cwd?: string;
+  /** Execution timeout in milliseconds (default 20000, max 60000). */
+  timeout_ms?: number;
+  /** Maximum combined stdout and stderr bytes to return (default 16384, max 65536). */
+  max_output_bytes?: number;
+  /** Optional human-readable explanation shown on the owner confirmation card. */
+  reason?: string;
+}
+
+export interface MachinesExecResult {
+  machine_id: HubMachineID;
+  exit_code: number;
+  /** Combined stdout and stderr, safely truncated to max_output_bytes when needed. */
+  output: string;
+  /** Whether output exceeded max_output_bytes and was truncated. */
+  truncated: boolean;
+  duration_ms: number;
+  timed_out?: boolean;
+  cancelled?: boolean;
+}
+
+/**
  * browser.machines (browser.run): list computers that have a browser backend enabled.
  */
 export interface BrowserMachinesParams {
@@ -8126,6 +12061,124 @@ export interface BrowserRunResult {
   output: string;
   /** Script error message, if any. */
   error?: string;
+}
+
+/**
+ * Paired device identifier advertised over a named device relay channel.
+ */
+export type DeviceRelayDeviceID = string & { readonly __brand: "DeviceRelayDeviceID" };
+/** A DeviceRelayDeviceID from its raw string. */
+export function deviceRelayDeviceID(raw: string): DeviceRelayDeviceID {
+  return raw as DeviceRelayDeviceID;
+}
+
+/**
+ * Hub-authenticated device credential identifier (dev_<12hex>).
+ */
+export type DeviceRelayCredentialID = string & { readonly __brand: "DeviceRelayCredentialID" };
+/** A DeviceRelayCredentialID from its raw string. */
+export function deviceRelayCredentialID(raw: string): DeviceRelayCredentialID {
+  return raw as DeviceRelayCredentialID;
+}
+
+/**
+ * Identifier of one targeted device relay call.
+ */
+export type DeviceRelayCallID = string & { readonly __brand: "DeviceRelayCallID" };
+/** A DeviceRelayCallID from its raw string. */
+export function deviceRelayCallID(raw: string): DeviceRelayCallID {
+  return raw as DeviceRelayCallID;
+}
+
+/**
+ * Opaque channel-specific JSON object advertised by the device (<= 16 KiB). Opaque JSON: Device relay channel
+ * metadata is defined by each extension/device channel protocol and forwarded verbatim by the hub.
+ */
+export type DeviceRelayMeta = unknown;
+
+/**
+ * Opaque JSON object relayed verbatim to the target device (<= 512 KiB). Opaque JSON: Device relay call payloads are
+ * defined by each extension/device channel protocol and forwarded verbatim by the hub.
+ */
+export type DeviceRelayPayload = unknown;
+
+/**
+ * Opaque JSON payload returned by the device when ok is true (<= 4 MiB). Opaque JSON: Device relay call results are
+ * defined by each extension/device channel protocol and returned verbatim by the hub.
+ */
+export type DeviceRelayResult = unknown;
+
+/**
+ * device.relay.devices (device.relay:<channel>): list online paired full-access devices advertising the named
+ * channel.
+ */
+export interface DeviceRelayDevicesParams {
+  channel: string;
+}
+
+/**
+ * One online paired full-access device advertising a named relay channel.
+ */
+export interface DeviceRelayDevice {
+  device_id: DeviceRelayDeviceID;
+  credential_id?: DeviceRelayCredentialID;
+  name: string;
+  platform: string;
+  app_version?: string;
+  online: boolean;
+  primary: boolean;
+  channel: string;
+  protocol_version: number;
+  meta?: DeviceRelayMeta;
+  connected_since?: string;
+  last_seen?: string;
+}
+
+export interface DeviceRelayDevicesResult {
+  devices: DeviceRelayDevice[];
+}
+
+/**
+ * device.relay.call (device.relay:<channel>): relay one opaque JSON payload to a specific paired device without
+ * cross-device fallback.
+ */
+export interface DeviceRelayCallParams {
+  device_id: DeviceRelayDeviceID;
+  channel: string;
+  call_id?: DeviceRelayCallID;
+  timeout_ms?: number;
+  payload?: DeviceRelayPayload;
+}
+
+/**
+ * Structured device-side error returned inside DeviceRelayCallResult when ok is false.
+ */
+export interface DeviceRelayError {
+  code: string;
+  message: string;
+}
+
+export interface DeviceRelayCallResult {
+  call_id: DeviceRelayCallID;
+  device_id: DeviceRelayDeviceID;
+  channel: string;
+  ok: boolean;
+  result?: DeviceRelayResult;
+  error?: DeviceRelayError;
+}
+
+/**
+ * device.relay.cancel (device.relay:<channel>): cancel an in-flight relay call owned by this extension.
+ */
+export interface DeviceRelayCancelParams {
+  device_id: DeviceRelayDeviceID;
+  channel: string;
+  call_id: DeviceRelayCallID;
+  reason?: string;
+}
+
+export interface DeviceRelayCancelResult {
+  cancelled: boolean;
 }
 
 export interface StorageEmptyParams {
@@ -8541,6 +12594,7 @@ export type UIStreamClientEnvelope = {
  */
 export interface UIStreamActionResult {
   toast?: string;
+  conversation?: ConversationIntent;
   open_url?: string;
   push?: UIStreamPush;
   pop?: boolean;
@@ -8553,6 +12607,7 @@ export interface UIStreamActionResult {
  */
 export interface UIStreamPush {
   ui?: string;
+  presentation?: PushPresentation;
   state?: string;
   title?: string;
 }
@@ -8649,6 +12704,177 @@ export interface UIPageSnapshot {
   version: number;
   rootKey: string;
   view: View;
+}
+
+/**
+ * Opaque stable identifier of a stream protocol 2 surface (UI version 14). Never an authority claim or a credential.
+ */
+export type SurfaceID = string & { readonly __brand: "SurfaceID" };
+/** A SurfaceID from its raw string. */
+export function surfaceID(raw: string): SurfaceID {
+  return raw as SurfaceID;
+}
+
+/**
+ * Opens a stream protocol 2 surface in read-only mode (persistent reply/open actions locked until surface_commit
+ * passes CheckAssistantView and registration).
+ */
+export interface SurfaceBeginFrame {
+  op: "surface_begin";
+  protocol: 2;
+  surface_id: SurfaceID;
+  seq: number;
+  ui_version: number;
+  title?: string;
+  fallback: string;
+  display_mode?: ViewDisplayMode;
+  model?: DataModel;
+}
+
+/**
+ * Applies an RFC 7396 Merge Patch subset to View.model while enforcing UI v14 DataModel budgets and prototype-key
+ * rejection.
+ */
+export interface SurfacePatchModelFrame {
+  op: "patch_model";
+  protocol: 2;
+  surface_id: SurfaceID;
+  seq: number;
+  patch: DataModel;
+}
+
+/**
+ * Creates, updates, reorders or removes a keyed section in a stream protocol 2 surface.
+ */
+export interface SurfacePatchSectionFrame {
+  op: "patch_section";
+  protocol: 2;
+  surface_id: SurfaceID;
+  seq: number;
+  section_key: string;
+  title?: string;
+  footer?: string;
+  before_section?: string;
+  remove?: boolean;
+}
+
+/**
+ * Atomically inserts, replaces or removes a complete component node by section_key and item_key (never partial
+ * property merges).
+ */
+export interface SurfacePatchItemFrame {
+  op: "patch_item";
+  protocol: 2;
+  surface_id: SurfaceID;
+  seq: number;
+  section_key: string;
+  item_key: string;
+  before_item?: string;
+  item?: Component;
+  remove?: boolean;
+}
+
+/**
+ * Finalizes a stream protocol 2 surface, triggering full CheckAssistantView validation and registration.
+ */
+export interface SurfaceCommitFrame {
+  op: "surface_commit";
+  protocol: 2;
+  surface_id: SurfaceID;
+  seq: number;
+  /**
+   * Set true by the Hub only after CheckAssistantView and durable registration succeed, lifting the read-only lock on
+   * persistent reply/open actions.
+   */
+  registered?: boolean;
+  view_key?: string;
+  version?: number;
+}
+
+/**
+ * Aborts a stream protocol 2 surface safely to plain-text fallback while keeping persistent actions locked.
+ */
+export interface SurfaceAbortFrame {
+  op: "surface_abort";
+  protocol: 2;
+  surface_id: SurfaceID;
+  seq: number;
+  reason?: string;
+  fallback?: string;
+}
+
+/**
+ * One JSONL frame of stream protocol 2 (UI version 14) carrying surface_id and monotonic seq.
+ */
+export type SurfaceStreamFrame =
+  | SurfaceBeginFrame
+  | SurfacePatchModelFrame
+  | SurfacePatchSectionFrame
+  | SurfacePatchItemFrame
+  | SurfaceCommitFrame
+  | SurfaceAbortFrame;
+export const SURFACE_STREAM_FRAME_OPS = ["surface_begin", "patch_model", "patch_section", "patch_item", "surface_commit", "surface_abort"] as const;
+export const SURFACE_STREAM_FRAME_SINCE: Record<string, number> = { surface_begin: 14, patch_model: 14, patch_section: 14, patch_item: 14, surface_commit: 14, surface_abort: 14 };
+
+/**
+ * WebSocket event type of a stream protocol 2 surface envelope.
+ */
+export type SurfaceStreamEnvelopeType = "assistant_surface_stream";
+export const SURFACE_STREAM_ENVELOPE_TYPES: readonly SurfaceStreamEnvelopeType[] = ["assistant_surface_stream"];
+
+/** A SurfaceStreamEnvelopeType this app does not know, kept as it came. */
+export interface UnknownSurfaceStreamEnvelopeType {
+  unknown: string;
+}
+
+/** A raw SurfaceStreamEnvelopeType: one this app knows, or UnknownSurfaceStreamEnvelopeType with the raw value. */
+export function parseSurfaceStreamEnvelopeType(raw: string): SurfaceStreamEnvelopeType | UnknownSurfaceStreamEnvelopeType {
+  const known = SURFACE_STREAM_ENVELOPE_TYPES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownSurfaceStreamEnvelopeType = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Hub-relayed WebSocket envelope for assistant stream protocol 2 surface updates.
+ */
+export type SurfaceStreamEnvelope = {
+  type: SurfaceStreamEnvelopeType;
+  conversation: string;
+  surface_id: SurfaceID;
+  /** True while streaming or aborted; becomes false only on a Hub-verified surface_commit with registered: true. */
+  readonly: boolean;
+} & (
+  | { frame: SurfaceStreamFrame }
+);
+
+/**
+ * configuration.x-speech-provider: the installation's own fixed secret name, never its value. Optionally bind the
+ * host's meeting switch to one declared transcription id.
+ */
+export interface SpeechProvider {
+  credential: string;
+  meeting_transcription?: string;
+}
+
+/**
+ * GET /speech/{id}/info. A nonempty setup reason means the provider cannot speak yet.
+ */
+export interface SpeechInfo {
+  protocol: 1;
+  rate: number;
+  setup?: string;
+}
+
+/**
+ * POST /speech/{id}/speak. The response streams mono PCM16 little-endian audio.
+ */
+export interface SpeechSpeakParams {
+  text: string;
+  voice?: string;
+  lang?: string;
 }
 
 /**
@@ -8884,6 +13110,11 @@ export interface MemoryEntriesParams {
    * has_more and after, so the answer stays within 1 MB.
    */
   limit: number;
+  space?: string;
+  domain?: string;
+  query?: string;
+  projects?: string[];
+  layers?: string[];
   /** The previous page's after, to read on; empty for the first page. */
   after?: string;
 }
@@ -8906,17 +13137,19 @@ export interface MemoryEntriesResult {
   after?: string;
   /**
    * The bytes of standing entries' text the program wants a standing channel to carry (its own setting, say). The hub
-   * keeps this budget apart from its own memory ledger's and takes the largest any page states; it caps it at 8192,
-   * or at the owner's choice of 8192 or 16384 bytes when larger (assistant.memory_extension_standing_bytes: 4096 by
-   * default, 8192 or 16384); left out or 0: that choice, 4096 by default. Entries past it are left out, the most
-   * important kept.
+   * keeps this budget apart from its own memory ledger's and takes the largest any page states; the rendered standing
+   * section is limited to 4096 bytes, including when this field is omitted or zero. Entries past it are left out, the
+   * most important kept.
    */
   standing_bytes?: number;
 }
 
 /**
  * One entry as the program keeps it. Only an active entry is carried; the others may be answered (so a page's order
- * stays the program's) and are skipped. An entry that breaks a rule here is dropped alone, never the page.
+ * stays the program's) and are skipped. A violation of the entry's own base rules (id, text, status, origin_space,
+ * categories or rank) drops this entry alone, never the page. Each applicability dimension is independent: a
+ * malformed where, who or when block is ignored as that one dimension while the entry and its other valid dimensions
+ * are kept.
  */
 export interface MemoryEntry {
   /**
@@ -8956,6 +13189,170 @@ export interface MemoryEntry {
    * are matched with, besides its text.
    */
   subjects?: string[];
+  layer?: string;
+  domain?: string;
+  source_ref?: string;
+  /** RFC 3339 timestamp. */
+  updated_at?: string;
+  speaker_verified?: boolean;
+  topic?: string;
+  /**
+   * Optional applicability location (where the entry's rule or fact holds): the wide-to-narrow line of system, space,
+   * project/workspace and task places, with the three-way mode limited / any / unstated. Left out: the extension
+   * states no location condition and the hub's current behavior is unchanged. A malformed block or an unknown enum is
+   * ignored as the where dimension alone; the entry, who and when are kept.
+   */
+  where?: MemoryWhere;
+  /**
+   * Optional applicability actor (who is doing the work the entry is for): main conversation, direction supervisor,
+   * dispatched worker assistant or background processing, with the same three-way mode. Left out: no actor condition
+   * and current behavior unchanged. A malformed block or an unknown enum is ignored as the who dimension alone; the
+   * entry, where and when are kept.
+   */
+  who?: MemoryWho;
+  /**
+   * Optional validity window (start and end, a date or an event that closes the window), with the same three-way
+   * mode. Left out: no time condition and current behavior unchanged. A malformed block, a bad date or an unknown
+   * enum is ignored as the when dimension alone; the entry, where and who are kept.
+   */
+  when?: MemoryWhen;
+}
+
+/**
+ * The three-way value of one applicability dimension. limited: the entry names the places, actors or window it is for
+ * and the collections carry the evidence; any: the entry or the owner states the dimension is unrestricted
+ * (everywhere, or long-lived with no end); unstated: the entry never says how far it reaches, so the hub neither
+ * narrows it to its origin nor widens it to global — it is carried with its own conditions and provenance.
+ */
+export type MemoryApplicabilityMode = "limited" | "any" | "unstated" | (string & {});
+export const MEMORY_APPLICABILITY_MODES = ["limited", "any", "unstated"] as const;
+
+/**
+ * One level of the wide-to-narrow applicability line, with the hub's authoritative coordinate: system is the product
+ * or platform (the current hub is persona); space is a space slug (the same vocabulary as origin_space); project is a
+ * knowledge-base project slug (not a local repository or folder name); task is the public logical-root conversation
+ * id (assistant.conversations' id, or assistant.session_places' logical_id) for an ordinary or direction-leader
+ * conversation, or a bare to-do id for a dispatched task hand-off (never a source ref such as chats/<id> or
+ * agents/<machine>/<session>). The main conversation projects to the system root: positive provenance and reach use
+ * {kind: system, id: persona}, which is equal at the main conversation and an ancestor in every lower
+ * space/project/task, so no provenance tail is attached anywhere. {kind: space, id: main} is reserved for an explicit
+ * exclusion or reinstatement of the main space: it covers the main conversation but does not cover a direction-leader
+ * conversation whose space is empty and whose project/task identify its direction. An excluded main space therefore
+ * does not cascade to direction leaders.
+ */
+export type MemoryPlaceKind = "system" | "space" | "project" | "task";
+export const MEMORY_PLACE_KINDS: readonly MemoryPlaceKind[] = ["system", "space", "project", "task"];
+
+/** A MemoryPlaceKind this app does not know, kept as it came. */
+export interface UnknownMemoryPlaceKind {
+  unknown: string;
+}
+
+/** A raw MemoryPlaceKind: one this app knows, or UnknownMemoryPlaceKind with the raw value. */
+export function parseMemoryPlaceKind(raw: string): MemoryPlaceKind | UnknownMemoryPlaceKind {
+  const known = MEMORY_PLACE_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryPlaceKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * An opaque place coordinate, never parsed. It is 1..128 Unicode code points and must contain a non-whitespace
+ * character and no Unicode control character (Cc). Unlike the entry id, it may contain spaces, slash, at sign, plus,
+ * hash, non-ASCII letters and leading dot/underscore. The hub trims the ends, collapses internal whitespace and
+ * lowercases it for validation storage and every comparison; extensions should send the authoritative coordinate in
+ * its natural form. The entry's own id keeps its stricter pattern.
+ */
+export type MemoryPlaceID = string & { readonly __brand: "MemoryPlaceID" };
+/** A MemoryPlaceID from its raw string. */
+export function memoryPlaceID(raw: string): MemoryPlaceID {
+  return raw as MemoryPlaceID;
+}
+
+/**
+ * One place on the wide-to-narrow applicability line. kind is the level; id is the opaque authoritative coordinate
+ * described by MemoryPlaceID; name is the human-readable name rendered with the entry so the line stands on its own.
+ * A place and an ancestor place count as the same line when the hub checks the block. For the main conversation's
+ * positive provenance use {kind: system, id: persona}, not {kind: space, id: main}; the latter would be a descendant
+ * of the system root and could add a false provenance tail.
+ */
+export interface MemoryPlaceRef {
+  kind: MemoryPlaceKind;
+  id: MemoryPlaceID;
+  /**
+   * The place's display name, written out so a rendered line never leaves a bare reference such as 'this workspace'.
+   */
+  name?: string;
+}
+
+/**
+ * The where dimension of applicability. mode is the three-way value; places is the set of places the entry was said
+ * in or has been used at (evidence that it holds there); excluded is the set of places the owner corrected as not
+ * applicable to it; reincluded names places where a later correction restores applicability; the deepest
+ * excluded/reincluded node covering the session wins and equal depth keeps the exclusion. With the opt-in
+ * applicability assembly switch on, the hub matches the receiving conversation's place on the same wide-to-narrow
+ * line; unknown facts fail open. Off or absent, the block never filters.
+ */
+export interface MemoryWhere {
+  mode: MemoryApplicabilityMode;
+  /**
+   * Places where the entry was said or used, most specific evidence first; duplicates are the decoder's to normalize.
+   */
+  places?: MemoryPlaceRef[];
+  /** Places the owner said the entry does not apply to; corrections are evidence on the entry itself. */
+  excluded?: MemoryPlaceRef[];
+  /**
+   * Places where a later correction restores applicability after an exclusion. The deepest excluded or reincluded
+   * node covering the current session wins; equal depth keeps the exclusion. A strictly deeper reincluded node lifts
+   * the shallower exclusion, and the limited places positive check still applies. Left out: no reinstatement and
+   * fully backward compatible.
+   */
+  reincluded?: MemoryPlaceRef[];
+}
+
+/**
+ * The who dimension of applicability: which kind of actor the entry is for. executors lists the roles the entry
+ * explicitly names when mode is limited: main (the owner's main conversation), leader (a direction or supervisor
+ * conversation), worker (an agent dispatched on a task), background (background processing). With the opt-in
+ * applicability assembly switch on, the hub maps the receiving conversation and dispatch path to these roles and
+ * applies a limited list; unknown roles fail open. Off or absent, the block never filters.
+ */
+export interface MemoryWho {
+  mode: MemoryApplicabilityMode;
+  /** The roles the entry is for; only meaningful with mode limited. */
+  executors?: string[];
+}
+
+/**
+ * The end of a validity window. Give date at day (YYYY-MM-DD), month (YYYY-MM) or year (YYYY) precision, or event
+ * with todo_closed when the window ends when a to-do closes (ref is the optional stable to-do id, label its short
+ * title); the extension settles the calendar date once the event arrives. date and event are alternatives; an end
+ * block with neither is malformed.
+ */
+export interface MemoryWhenEnd {
+  date?: string;
+  event?: string;
+  /** The stable id of the event's subject (the to-do id for todo_closed). */
+  ref?: string;
+  /** A short human-readable label of the ending event, rendered with the entry. */
+  label?: string;
+}
+
+/**
+ * The when dimension of applicability: the entry's own validity window, independent of its category. mode is the
+ * three-way value: limited carries start and/or end bounds; any is a long-standing rule with no stated end (a
+ * statement such as 'from now on' is a time stance, not a place scope); unstated means the entry says nothing about
+ * time and it never retires by age. start and end.date use YYYY, YYYY-MM or YYYY-MM-DD. With the opt-in applicability
+ * assembly switch on, the hub drops an entry whose start is in the future, whose end date has elapsed or whose
+ * referenced to-do is closed; an unresolved to-do ref stays open. Off or absent, the block never filters.
+ */
+export interface MemoryWhen {
+  mode: MemoryApplicabilityMode;
+  /** The window's start at day, month or year precision; left out when the entry has no stated start. */
+  start?: string;
+  end?: MemoryWhenEnd;
 }
 
 /**
@@ -9776,6 +14173,286 @@ export interface CloudError {
   machine_id?: CloudMachineID;
 }
 
+/**
+ * A computer's id at the hub.
+ */
+export type CodeIntelMachineID = string & { readonly __brand: "CodeIntelMachineID" };
+/** A CodeIntelMachineID from its raw string. */
+export function codeIntelMachineID(raw: string): CodeIntelMachineID {
+  return raw as CodeIntelMachineID;
+}
+
+/**
+ * What a symbol is, in the provider's own word (function, method, struct, class, interface, variable, constant,
+ * field…): a label to show and pick an icon by, not a closed set. Free text, not a closed set.
+ */
+export type CodeIntelSymbolKind = string;
+
+/**
+ * Whether a language's server is there on the computer: ok, missing (its program is not installed: binary names it)
+ * or disabled (the user switched it off).
+ */
+export type CodeIntelLanguageStatus = "ok" | "missing" | "disabled";
+export const CODE_INTEL_LANGUAGE_STATUSES: readonly CodeIntelLanguageStatus[] = ["ok", "missing", "disabled"];
+
+/** A CodeIntelLanguageStatus this app does not know, kept as it came. */
+export interface UnknownCodeIntelLanguageStatus {
+  unknown: string;
+}
+
+/** A raw CodeIntelLanguageStatus: one this app knows, or UnknownCodeIntelLanguageStatus with the raw value. */
+export function parseCodeIntelLanguageStatus(raw: string): CodeIntelLanguageStatus | UnknownCodeIntelLanguageStatus {
+  const known = CODE_INTEL_LANGUAGE_STATUSES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownCodeIntelLanguageStatus = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Why a provider did not answer, as its program returns it in the error's code: invalid (the question is malformed,
+ * or a file outside every repository came without repo), not_found (no such file), forbidden (the provider does not
+ * read this path: outside the repositories it was set up with, or a secret), unsupported (no language it knows has
+ * this file), stale (the file changed since the viewer read it: data is CodeIntelStaleData), machine_offline (the
+ * computer is not connected), unavailable (anything else that may pass).
+ */
+export type CodeIntelErrorCode = "invalid" | "not_found" | "forbidden" | "unsupported" | "stale" | "machine_offline" | "unavailable";
+export const CODE_INTEL_ERROR_CODES: readonly CodeIntelErrorCode[] = ["invalid", "not_found", "forbidden", "unsupported", "stale", "machine_offline", "unavailable"];
+
+/** A CodeIntelErrorCode this app does not know, kept as it came. */
+export interface UnknownCodeIntelErrorCode {
+  unknown: string;
+}
+
+/** A raw CodeIntelErrorCode: one this app knows, or UnknownCodeIntelErrorCode with the raw value. */
+export function parseCodeIntelErrorCode(raw: string): CodeIntelErrorCode | UnknownCodeIntelErrorCode {
+  const known = CODE_INTEL_ERROR_CODES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownCodeIntelErrorCode = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * A stale error's data: the file's revision now, for the viewer to read it again.
+ */
+export interface CodeIntelStaleData {
+  revision: string;
+}
+
+/**
+ * One language a provider knows on a computer, and whether its server is there.
+ */
+export interface CodeIntelLanguage {
+  lang: string;
+  status: CodeIntelLanguageStatus;
+  /** The server program it runs, or would run once installed. */
+  binary?: string;
+}
+
+/**
+ * code_intel.status's parameters: whether the provider works on this computer.
+ */
+export interface CodeIntelStatusParams {
+  contribution: CodeIntelligenceContributionID;
+  machine: CodeIntelMachineID;
+  ui_lang?: string;
+}
+
+/**
+ * code_intel.status's answer: available false says the provider does not work on this computer now; languages are the
+ * ones it knows there, roots the folders it reads.
+ */
+export interface CodeIntelStatusResult {
+  available: boolean;
+  languages?: CodeIntelLanguage[];
+  roots?: string[];
+}
+
+/**
+ * The parameters of code_intel.definition, implementation, references and hover: a place in a file. path is absolute;
+ * repo is the repository it belongs to when the provider cannot tell from path (a file of a toolchain reached by an
+ * earlier answer: send that answer's repo back); revision the viewer's FileContent.revision.
+ */
+export interface CodeIntelPositionParams {
+  contribution: CodeIntelligenceContributionID;
+  machine: CodeIntelMachineID;
+  path: string;
+  repo?: string;
+  line: number;
+  col: number;
+  revision?: string;
+  ui_lang?: string;
+}
+
+/**
+ * code_intel.symbols's parameters: a whole file, with repo and revision as in CodeIntelPositionParams.
+ */
+export interface CodeIntelFileParams {
+  contribution: CodeIntelligenceContributionID;
+  machine: CodeIntelMachineID;
+  path: string;
+  repo?: string;
+  revision?: string;
+  ui_lang?: string;
+}
+
+/**
+ * A place an answer points at: path absolute; repo the repository it is in (empty outside every repository, such as a
+ * toolchain's sources); rel the path within repo; preview the line's text, at most 300 characters.
+ */
+export interface CodeIntelLocation {
+  path: string;
+  repo?: string;
+  rel?: string;
+  line: number;
+  col: number;
+  preview?: string;
+}
+
+/**
+ * The answer of code_intel.definition, implementation and references: at most 200 places; word the name asked about;
+ * no_server the language whose server is not installed (not an error: the viewer offers to install it); warming true
+ * when the language's server just started and may not know the answer yet (the viewer asks once more a moment later).
+ */
+export interface CodeIntelLocationsResult {
+  locations: CodeIntelLocation[];
+  word?: string;
+  no_server?: string;
+  warming?: boolean;
+}
+
+/**
+ * code_intel.hover's answer: text says what the name is (at most 16 000 characters), Markdown when markdown is true;
+ * word, no_server and warming as in CodeIntelLocationsResult. An empty text says nothing is known.
+ */
+export interface CodeIntelHoverResult {
+  text: string;
+  markdown?: boolean;
+  word?: string;
+  no_server?: string;
+  warming?: boolean;
+}
+
+/**
+ * One entry of a file's outline: depth 0 is top level, 1 inside it and so on; container the enclosing symbol's name.
+ */
+export interface CodeIntelSymbol {
+  name: string;
+  kind: CodeIntelSymbolKind;
+  detail?: string;
+  container?: string;
+  line: number;
+  col: number;
+  depth: number;
+}
+
+/**
+ * code_intel.symbols's answer: at most 500 symbols in the file's order; no_server and warming as in
+ * CodeIntelLocationsResult.
+ */
+export interface CodeIntelSymbolsResult {
+  symbols: CodeIntelSymbol[];
+  no_server?: string;
+  warming?: boolean;
+}
+
+/**
+ * Why GET /api/v1/machines/{mid}/code-intel/status answered available false: no_provider (no code_intelligence
+ * provider is on), not_on_machine (the provider's program does not run on this computer), offline (the computer is
+ * not connected), failed (the provider did not answer).
+ */
+export type CodeIntelUnavailableReason = "no_provider" | "not_on_machine" | "offline" | "failed";
+export const CODE_INTEL_UNAVAILABLE_REASONS: readonly CodeIntelUnavailableReason[] = ["no_provider", "not_on_machine", "offline", "failed"];
+
+/** A CodeIntelUnavailableReason this app does not know, kept as it came. */
+export interface UnknownCodeIntelUnavailableReason {
+  unknown: string;
+}
+
+/** A raw CodeIntelUnavailableReason: one this app knows, or UnknownCodeIntelUnavailableReason with the raw value. */
+export function parseCodeIntelUnavailableReason(raw: string): CodeIntelUnavailableReason | UnknownCodeIntelUnavailableReason {
+  const known = CODE_INTEL_UNAVAILABLE_REASONS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownCodeIntelUnavailableReason = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * What GET /api/v1/machines/{mid}/code-intel/status answers, always with 200: whether the file viewer offers code
+ * intelligence for this computer's files, from which provider, what it answers (capabilities), the languages it knows
+ * there and the folders it reads. available false carries reason.
+ */
+export interface CodeIntelState {
+  available: boolean;
+  reason?: CodeIntelUnavailableReason;
+  extension?: string;
+  contribution?: CodeIntelligenceContributionID;
+  name?: string;
+  capabilities?: CodeIntelCapability[];
+  languages?: CodeIntelLanguage[];
+  roots?: string[];
+}
+
+/**
+ * The body of POST /api/v1/machines/{mid}/code-intel/definition, implementation, references and hover: a place in a
+ * file, as in CodeIntelPositionParams.
+ */
+export interface CodeIntelQuery {
+  path: string;
+  repo?: string;
+  line: number;
+  col: number;
+  revision?: string;
+}
+
+/**
+ * The body of POST /api/v1/machines/{mid}/code-intel/symbols: a whole file, as in CodeIntelFileParams.
+ */
+export interface CodeIntelFileQuery {
+  path: string;
+  repo?: string;
+  revision?: string;
+}
+
+/**
+ * The code of a code-intel route's error: invalid (400), code_intel_unavailable (404: no provider is on or ready),
+ * code_intel_not_on_machine (404), code_intel_machine_offline (409), code_intel_forbidden (403: the provider does not
+ * read this path; the viewer quietly offers nothing), code_intel_not_found (404), code_intel_unsupported (422),
+ * code_intel_stale (409: revision is the file's now), code_intel_timeout (504), code_intel_failed (502).
+ */
+export type CodeIntelRouteErrorCode = "invalid" | "code_intel_unavailable" | "code_intel_not_on_machine" | "code_intel_machine_offline" | "code_intel_forbidden" | "code_intel_not_found" | "code_intel_unsupported" | "code_intel_stale" | "code_intel_timeout" | "code_intel_failed";
+export const CODE_INTEL_ROUTE_ERROR_CODES: readonly CodeIntelRouteErrorCode[] = ["invalid", "code_intel_unavailable", "code_intel_not_on_machine", "code_intel_machine_offline", "code_intel_forbidden", "code_intel_not_found", "code_intel_unsupported", "code_intel_stale", "code_intel_timeout", "code_intel_failed"];
+
+/** A CodeIntelRouteErrorCode this app does not know, kept as it came. */
+export interface UnknownCodeIntelRouteErrorCode {
+  unknown: string;
+}
+
+/** A raw CodeIntelRouteErrorCode: one this app knows, or UnknownCodeIntelRouteErrorCode with the raw value. */
+export function parseCodeIntelRouteErrorCode(raw: string): CodeIntelRouteErrorCode | UnknownCodeIntelRouteErrorCode {
+  const known = CODE_INTEL_ROUTE_ERROR_CODES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownCodeIntelRouteErrorCode = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * A code-intel route's error body: message is one line for people, code what the app acts on, revision the file's
+ * current revision with code_intel_stale.
+ */
+export interface CodeIntelError {
+  message: string;
+  code: CodeIntelRouteErrorCode;
+  revision?: string;
+}
+
 export interface RoutineFactsParams {
   contribution: RoutineContributionID;
   /** Calendar date in the routine's time zone. */
@@ -9797,6 +14474,1151 @@ export interface RoutineFactsResult {
   sections?: RoutineReportSection[];
 }
 
+export interface ScheduleRunParams {
+  contribution: ScheduleContributionID;
+  /**
+   * The occurrence's opaque identity, for example 20261204T070000Z-3fa9c1. A durable job's retry repeats the same run
+   * id with a higher attempt.
+   */
+  run: string;
+  /** The occurrence's due time as RFC 3339. */
+  due: string;
+  /** 1 for the first dispatch; a durable retry uses 2 or 3. */
+  attempt: number;
+  /** The owner's language for any words the run produces. */
+  language: string;
+  /** The owner's IANA time zone, for example Asia/Shanghai. */
+  time_zone: string;
+}
+
+/**
+ * Reserved for later additive fields. A successful run returns an empty object; a failed run returns a JSON-RPC error
+ * with a code instead.
+ */
+export interface ScheduleRunResult {
+}
+
+/**
+ * A provider's own id of one of its scopes.
+ */
+export type InboxScopeLocalID = string & { readonly __brand: "InboxScopeLocalID" };
+/** A InboxScopeLocalID from its raw string. */
+export function inboxScopeLocalID(raw: string): InboxScopeLocalID {
+  return raw as InboxScopeLocalID;
+}
+
+/**
+ * The id of the computer an Agent session runs on.
+ */
+export type InboxScopeMachineID = string & { readonly __brand: "InboxScopeMachineID" };
+/** A InboxScopeMachineID from its raw string. */
+export function inboxScopeMachineID(raw: string): InboxScopeMachineID {
+  return raw as InboxScopeMachineID;
+}
+
+/**
+ * An Agent session's id on its computer.
+ */
+export type InboxScopeSessionID = string & { readonly __brand: "InboxScopeSessionID" };
+/** A InboxScopeSessionID from its raw string. */
+export function inboxScopeSessionID(raw: string): InboxScopeSessionID {
+  return raw as InboxScopeSessionID;
+}
+
+/**
+ * A connector's own id of one of its conversations, as its Inbox things carry it.
+ */
+export type InboxScopeChannelID = string & { readonly __brand: "InboxScopeChannelID" };
+/** A InboxScopeChannelID from its raw string. */
+export function inboxScopeChannelID(raw: string): InboxScopeChannelID {
+  return raw as InboxScopeChannelID;
+}
+
+export interface InboxScopeListParams {
+  contribution: InboxScopeContributionID;
+}
+
+/**
+ * The Agent session a scope stands for, so an app that has the session selected can choose its scope.
+ */
+export interface InboxScopeSession {
+  machine_id: InboxScopeMachineID;
+  session_id: InboxScopeSessionID;
+}
+
+export interface InboxScope {
+  /** The provider's own id of the scope, without a slash. */
+  id: InboxScopeLocalID;
+  name: string;
+  session?: InboxScopeSession;
+}
+
+/**
+ * The scopes the provider offers now. An empty object when it has none.
+ */
+export interface InboxScopeListResult {
+  scopes?: InboxScope[];
+}
+
+export interface InboxScopeChannelsParams {
+  contribution: InboxScopeContributionID;
+  scope: InboxScopeLocalID;
+}
+
+/**
+ * Items of one connector the scope covers: one channel of it (the id its things carry), or all of it without an id.
+ */
+export interface InboxScopeChannel {
+  /** The connector's id, as the Inbox item's source. */
+  source: string;
+  /** The channel's id. Omitted: every item of the source. */
+  id?: InboxScopeChannelID;
+}
+
+/**
+ * What the scope covers now. An unknown scope is the error not_found.
+ */
+export interface InboxScopeChannelsResult {
+  channels?: InboxScopeChannel[];
+}
+
+/**
+ * Single-use authority for the source of this live read-tool invocation. Never store or forward it.
+ */
+export type ReviewTicket = string & { readonly __brand: "ReviewTicket" };
+/** A ReviewTicket from its raw string. */
+export function reviewTicket(raw: string): ReviewTicket {
+  return raw as ReviewTicket;
+}
+
+/**
+ * An ID: ReviewPlanID.
+ */
+export type ReviewPlanID = string & { readonly __brand: "ReviewPlanID" };
+/** A ReviewPlanID from its raw string. */
+export function reviewPlanID(raw: string): ReviewPlanID {
+  return raw as ReviewPlanID;
+}
+
+/**
+ * An ID: ReviewTodoID.
+ */
+export type ReviewTodoID = string & { readonly __brand: "ReviewTodoID" };
+/** A ReviewTodoID from its raw string. */
+export function reviewTodoID(raw: string): ReviewTodoID {
+  return raw as ReviewTodoID;
+}
+
+/**
+ * The host takes exactly one target and optional tracked paths from the original tool arguments, never from
+ * review.run. Other tool arguments are private to the program.
+ */
+export type ReviewSource = {
+  context_files?: string[];
+} & (
+  | { plan_id: ReviewPlanID; todo_id?: never }
+  | { plan_id?: never; todo_id: ReviewTodoID }
+);
+
+/**
+ * Requires review.run by name. One isolated, tool-free call on a host snapshot. Instructions are at most 8192 UTF-8
+ * bytes. No user messages, model choice, session, paths or quota overrides.
+ */
+export interface ReviewRunParams {
+  ticket: ReviewTicket;
+  instructions: string;
+  max_output_tokens: number;
+}
+
+export type ReviewSourceKind = "plan" | "decision";
+export const REVIEW_SOURCE_KINDS: readonly ReviewSourceKind[] = ["plan", "decision"];
+
+/** A ReviewSourceKind this app does not know, kept as it came. */
+export interface UnknownReviewSourceKind {
+  unknown: string;
+}
+
+/** A raw ReviewSourceKind: one this app knows, or UnknownReviewSourceKind with the raw value. */
+export function parseReviewSourceKind(raw: string): ReviewSourceKind | UnknownReviewSourceKind {
+  const known = REVIEW_SOURCE_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownReviewSourceKind = { unknown: raw };
+  return unknown;
+}
+
+export interface ReviewFileReceipt {
+  path: string;
+  sha256: string;
+  bytes_read: number;
+  truncated: boolean;
+}
+
+/**
+ * Receipt for the reviewed target and the exact bytes sent. The raw document and file contents stay with the host and
+ * its configured reviewer.
+ */
+export interface ReviewSnapshot {
+  kind: ReviewSourceKind;
+  content_hash: string;
+  files: ReviewFileReceipt[];
+}
+
+/**
+ * Advisory text for this invocation only. Usage is persisted before dispatch and resets at the owner's next local
+ * midnight.
+ */
+export interface ReviewRunResult {
+  snapshot: ReviewSnapshot;
+  text: string;
+  truncated: boolean;
+  provider: string;
+  model: string;
+  used: number;
+  limit: number;
+  resets_at: string;
+}
+
+/**
+ * The model's arguments for one tool call: a JSON object the tool's input_schema describes. The hub forwards the
+ * bytes unread; the program decodes them against the schema it declared. Opaque JSON: The model's arguments, an
+ * object the tool's input_schema describes; the hub forwards them unread.
+ */
+export type MCPToolArguments = unknown;
+
+/**
+ * The hub's id for one approved write run. The program runs mcp_tools.do once per request_id; the hub never resends a
+ * do and never retries a call.
+ */
+export type MCPToolRequestID = string & { readonly __brand: "MCPToolRequestID" };
+/** A MCPToolRequestID from its raw string. */
+export function mCPToolRequestID(raw: string): MCPToolRequestID {
+  return raw as MCPToolRequestID;
+}
+
+/**
+ * mcp_tools.call (a read tool) and mcp_tools.describe (a write tool's card text). contribution is the declared tool's
+ * id, the manifest's mcp_tools[].id.
+ */
+export interface MCPToolCallParams {
+  contribution: MCPToolName;
+  args?: MCPToolArguments;
+  review_ticket?: ReviewTicket;
+  /**
+   * The calling conversation's information categories (health, finance, relationships, emotion, legal_id); empty is
+   * general. Absent means not known (an older hub, a turn not tagged yet): take it for sensitive. Whether the phone
+   * confirms a write stays the hub's decision.
+   */
+  categories?: string[];
+  conversation_id?: ConnectorConversationID;
+  origin_device_id?: ConnectorOriginDeviceID;
+}
+
+/**
+ * mcp_tools.do: the same fields as MCPToolCallParams plus request_id, the hub's id for this approved write. The very
+ * args the card showed are sent; the program runs the write once for the request_id.
+ */
+export interface MCPToolDoParams {
+  contribution: MCPToolName;
+  args?: MCPToolArguments;
+  request_id: MCPToolRequestID;
+  /**
+   * The calling conversation's information categories (health, finance, relationships, emotion, legal_id); empty is
+   * general. Absent means not known (an older hub, a turn not tagged yet): take it for sensitive. Whether the phone
+   * confirms a write stays the hub's decision.
+   */
+  categories?: string[];
+  conversation_id?: ConnectorConversationID;
+  origin_device_id?: ConnectorOriginDeviceID;
+}
+
+/**
+ * The answer of mcp_tools.call and mcp_tools.do.
+ */
+export interface MCPToolCallResult {
+  /** The tool's answer for the model, as plain text; it must stand on its own. */
+  text: string;
+  /**
+   * mcp_tools.call only (mcp_tools.do ignores it): pictures for the model after the text, on a hub whose initialize
+   * lists the capability tool_images (an older hub ignores them; the text must stand on its own). At most 16, each a
+   * whole JPEG, PNG or WebP of at most 1 MiB and 2000 pixels a side, together at most 4 MiB and 8 million pixels; the
+   * hub leaves out any over a limit and says so after the text.
+   */
+  images?: ConnectorToolImage[];
+  /**
+   * mcp_tools.call only (mcp_tools.do ignores it): declarative Views rendered out-of-band inline on the tool call
+   * item in chat (never added to the model's context), on a hub whose initialize lists the capability tool_views. At
+   * most 4 views and 128 KiB JSON total; the text must still stand on its own.
+   */
+  views?: View[];
+}
+
+/**
+ * mcp_tools.describe: the card text the owner approves before the write. The call has no network side effect; an
+ * error refuses the write before the owner is asked.
+ */
+export interface MCPToolDescribeResult {
+  /** Explicit read-only attestation for this exact mixed-tool invocation. Omission requires approval. */
+  read_only?: boolean;
+  /**
+   * The card's text: one or more plain sentences naming what the write will do and what it changes; non-blank, at
+   * most 2000 characters.
+   */
+  summary: string;
+}
+
+/**
+ * error.code of the style calls besides permission_denied (data {scope: "style.read"} or {scope: "style.write"}) and
+ * invalid_params: tone_conflict (two bindings at one level could match one place, or the proposal's base is not the
+ * current revision: read style.current and propose again); tone_invalid (a card or binding broke a rule: an unknown
+ * value, a card a binding names that does not exist, a name used twice, text over its limit, a control or invisible
+ * character, a line or paragraph separator, a character that draws as blank); tone_too_large (the owner's
+ * confirmation card could not show the whole change, more than 30000 characters: propose it in smaller parts);
+ * tone_busy (two proposals of this extension already wait for the owner, all extensions' proposals together reached
+ * their limit, or the owner declined one of its proposals within the last hour: try later); not_found
+ * (style.proposal: no such approval); assistant_offline (the manager is away: try again).
+ */
+export type StyleErrorCode = "tone_conflict" | "tone_invalid" | "tone_too_large" | "tone_busy" | "not_found" | "assistant_offline" | (string & {});
+export const STYLE_ERROR_CODES = ["tone_conflict", "tone_invalid", "tone_too_large", "tone_busy", "not_found", "assistant_offline"] as const;
+
+/**
+ * A card's id; it stays the same across the card's versions.
+ */
+export type StyleCardID = string & { readonly __brand: "StyleCardID" };
+/** A StyleCardID from its raw string. */
+export function styleCardID(raw: string): StyleCardID {
+  return raw as StyleCardID;
+}
+
+/**
+ * The owner's confirmation card for one proposal.
+ */
+export type StyleApprovalID = string & { readonly __brand: "StyleApprovalID" };
+/** A StyleApprovalID from its raw string. */
+export function styleApprovalID(raw: string): StyleApprovalID {
+  return raw as StyleApprovalID;
+}
+
+/**
+ * A speech voice a card prefers where Persona speaks aloud; empty is the default voice.
+ */
+export type StyleVoiceID = string & { readonly __brand: "StyleVoiceID" };
+/** A StyleVoiceID from its raw string. */
+export function styleVoiceID(raw: string): StyleVoiceID {
+  return raw as StyleVoiceID;
+}
+
+/**
+ * The channel a message goes through: app, voice, lark, wechat, mail, imessage, or a connector or extension channel
+ * id.
+ */
+export type StyleChannel = string & { readonly __brand: "StyleChannel" };
+/** A StyleChannel from its raw string. */
+export function styleChannel(raw: string): StyleChannel {
+  return raw as StyleChannel;
+}
+
+/**
+ * One conversation: a Persona session id, or a chat on a channel written channel:chat id. Opaque to the resolver.
+ */
+export type StyleConversation = string & { readonly __brand: "StyleConversation" };
+/** A StyleConversation from its raw string. */
+export function styleConversation(raw: string): StyleConversation {
+  return raw as StyleConversation;
+}
+
+/**
+ * One person, written channel:contact id. Opaque to the resolver.
+ */
+export type StyleContact = string & { readonly __brand: "StyleContact" };
+/** A StyleContact from its raw string. */
+export function styleContact(raw: string): StyleContact {
+  return raw as StyleContact;
+}
+
+/**
+ * Where Persona speaks. main_chat, briefing, voice and push: Persona to the owner; inbox_draft, tone_adapt and
+ * channel_reply: the owner in first person. Supervision traffic, briefs for Agents and Agent-to-Agent messages are no
+ * surface: no card ever reaches them.
+ */
+export type StyleSurface = "main_chat" | "briefing" | "voice" | "push" | "inbox_draft" | "tone_adapt" | "channel_reply";
+export const STYLE_SURFACES: readonly StyleSurface[] = ["main_chat", "briefing", "voice", "push", "inbox_draft", "tone_adapt", "channel_reply"];
+
+/** A StyleSurface this app does not know, kept as it came. */
+export interface UnknownStyleSurface {
+  unknown: string;
+}
+
+/** A raw StyleSurface: one this app knows, or UnknownStyleSurface with the raw value. */
+export function parseStyleSurface(raw: string): StyleSurface | UnknownStyleSurface {
+  const known = STYLE_SURFACES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownStyleSurface = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Who reads the words.
+ */
+export type StyleAudience = "owner" | "contact" | "group" | "agent";
+export const STYLE_AUDIENCES: readonly StyleAudience[] = ["owner", "contact", "group", "agent"];
+
+/** A StyleAudience this app does not know, kept as it came. */
+export interface UnknownStyleAudience {
+  unknown: string;
+}
+
+/** A raw StyleAudience: one this app knows, or UnknownStyleAudience with the raw value. */
+export function parseStyleAudience(raw: string): StyleAudience | UnknownStyleAudience {
+  const known = STYLE_AUDIENCES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownStyleAudience = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The social setting of an outward message: familiar (a direct chat or small group the owner writes in often),
+ * large_group (a bigger group, or one the owner rarely writes in) or public_professional (announcement or broadcast
+ * channels, external or cross-organisation chats, mail outside the owner's organisation).
+ */
+export type StyleSetting = "familiar" | "large_group" | "public_professional";
+export const STYLE_SETTINGS: readonly StyleSetting[] = ["familiar", "large_group", "public_professional"];
+
+/** A StyleSetting this app does not know, kept as it came. */
+export interface UnknownStyleSetting {
+  unknown: string;
+}
+
+/** A raw StyleSetting: one this app knows, or UnknownStyleSetting with the raw value. */
+export function parseStyleSetting(raw: string): StyleSetting | UnknownStyleSetting {
+  const known = STYLE_SETTINGS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownStyleSetting = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Who speaks at a surface; the surface fixes it, a card never changes it.
+ */
+export type StyleSpeaker = "persona_to_owner" | "as_owner";
+export const STYLE_SPEAKERS: readonly StyleSpeaker[] = ["persona_to_owner", "as_owner"];
+
+/** A StyleSpeaker this app does not know, kept as it came. */
+export interface UnknownStyleSpeaker {
+  unknown: string;
+}
+
+/** A raw StyleSpeaker: one this app knows, or UnknownStyleSpeaker with the raw value. */
+export function parseStyleSpeaker(raw: string): StyleSpeaker | UnknownStyleSpeaker {
+  const known = STYLE_SPEAKERS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownStyleSpeaker = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * How specific the binding that decided a resolution is, most specific first; none is no card.
+ */
+export type StyleLevel = "conversation" | "contact" | "setting" | "channel" | "surface" | "audience" | "none";
+export const STYLE_LEVELS: readonly StyleLevel[] = ["conversation", "contact", "setting", "channel", "surface", "audience", "none"];
+
+/** A StyleLevel this app does not know, kept as it came. */
+export interface UnknownStyleLevel {
+  unknown: string;
+}
+
+/** A raw StyleLevel: one this app knows, or UnknownStyleLevel with the raw value. */
+export function parseStyleLevel(raw: string): StyleLevel | UnknownStyleLevel {
+  const known = STYLE_LEVELS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownStyleLevel = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Where a card's text came from; a label only.
+ */
+export type StyleCardSource = "hand_written" | "from_history" | "template" | "import";
+export const STYLE_CARD_SOURCES: readonly StyleCardSource[] = ["hand_written", "from_history", "template", "import"];
+
+/** A StyleCardSource this app does not know, kept as it came. */
+export interface UnknownStyleCardSource {
+  unknown: string;
+}
+
+/** A raw StyleCardSource: one this app knows, or UnknownStyleCardSource with the raw value. */
+export function parseStyleCardSource(raw: string): StyleCardSource | UnknownStyleCardSource {
+  const known = STYLE_CARD_SOURCES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownStyleCardSource = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * What a card is for when the first save makes the default bindings: owner, outward (every outward setting),
+ * outward_casual (familiar) or outward_formal (large_group and public_professional). Absent is no default.
+ */
+export type StyleDefaultUse = "owner" | "outward" | "outward_casual" | "outward_formal";
+export const STYLE_DEFAULT_USES: readonly StyleDefaultUse[] = ["owner", "outward", "outward_casual", "outward_formal"];
+
+/** A StyleDefaultUse this app does not know, kept as it came. */
+export interface UnknownStyleDefaultUse {
+  unknown: string;
+}
+
+/** A raw StyleDefaultUse: one this app knows, or UnknownStyleDefaultUse with the raw value. */
+export function parseStyleDefaultUse(raw: string): StyleDefaultUse | UnknownStyleDefaultUse {
+  const known = STYLE_DEFAULT_USES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownStyleDefaultUse = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * A language: en, zh-Hans or ja.
+ */
+export type StyleLang = "en" | "zh-Hans" | "ja";
+export const STYLE_LANGS: readonly StyleLang[] = ["en", "zh-Hans", "ja"];
+
+/** A StyleLang this app does not know, kept as it came. */
+export interface UnknownStyleLang {
+  unknown: string;
+}
+
+/** A raw StyleLang: one this app knows, or UnknownStyleLang with the raw value. */
+export function parseStyleLang(raw: string): StyleLang | UnknownStyleLang {
+  const known = STYLE_LANGS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownStyleLang = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The kind of chat a message goes to, as the channel reports it; absent is unknown.
+ */
+export type StyleChatShape = "direct" | "group" | "topic" | "announcement" | "broadcast" | "mail";
+export const STYLE_CHAT_SHAPES: readonly StyleChatShape[] = ["direct", "group", "topic", "announcement", "broadcast", "mail"];
+
+/** A StyleChatShape this app does not know, kept as it came. */
+export interface UnknownStyleChatShape {
+  unknown: string;
+}
+
+/** A raw StyleChatShape: one this app knows, or UnknownStyleChatShape with the raw value. */
+export function parseStyleChatShape(raw: string): StyleChatShape | UnknownStyleChatShape {
+  const known = STYLE_CHAT_SHAPES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownStyleChatShape = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Whether a chat or address stays inside the owner's organisation; absent is unknown.
+ */
+export type StyleReach = "internal" | "external";
+export const STYLE_REACHS: readonly StyleReach[] = ["internal", "external"];
+
+/** A StyleReach this app does not know, kept as it came. */
+export interface UnknownStyleReach {
+  unknown: string;
+}
+
+/** A raw StyleReach: one this app knows, or UnknownStyleReach with the raw value. */
+export function parseStyleReach(raw: string): StyleReach | UnknownStyleReach {
+  const known = STYLE_REACHS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownStyleReach = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Where a proposal stands.
+ */
+export type StyleProposalState = "pending" | "applied" | "declined" | "expired" | "failed";
+export const STYLE_PROPOSAL_STATES: readonly StyleProposalState[] = ["pending", "applied", "declined", "expired", "failed"];
+
+/** A StyleProposalState this app does not know, kept as it came. */
+export interface UnknownStyleProposalState {
+  unknown: string;
+}
+
+/** A raw StyleProposalState: one this app knows, or UnknownStyleProposalState with the raw value. */
+export function parseStyleProposalState(raw: string): StyleProposalState | UnknownStyleProposalState {
+  const known = STYLE_PROPOSAL_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownStyleProposalState = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The facts a setting is derived from when the place names none; each may be unknown, and an unknown one never makes
+ * a setting more casual than any known value of it would. Only a chat whose reach is internal can be familiar or
+ * large_group: an unknown reach is public_professional, as an external one is. Thresholds: more than 10 members (the
+ * owner included) is large_group; familiar needs the owner to have written in the chat on at least 3 of the last 30
+ * days.
+ */
+export interface StyleSignals {
+  chat?: StyleChatShape;
+  /** The chat's members, the owner included. */
+  members?: number;
+  /** Distinct days in the last 30 on which the owner wrote in the chat. */
+  owner_days?: number;
+  reach?: StyleReach;
+}
+
+/**
+ * style.resolve (style.read): a place Persona is about to speak at. A setting, when absent, is derived from signals
+ * for the contact and group audiences; the owner and agent audiences have none.
+ */
+export interface StylePlace {
+  surface: StyleSurface;
+  audience?: StyleAudience;
+  channel?: StyleChannel;
+  setting?: StyleSetting;
+  signals?: StyleSignals;
+  conversation?: StyleConversation;
+  contact?: StyleContact;
+  /** Picks the card's examples and the guardrail's language; absent is the owner's language. */
+  lang?: StyleLang;
+}
+
+export interface StyleExample {
+  lang: StyleLang;
+  text: string;
+}
+
+/**
+ * One version of one card.
+ */
+export interface StyleCard {
+  id: StyleCardID;
+  version: number;
+  name: string;
+  rules: string;
+  examples?: StyleExample[];
+  voice?: StyleVoiceID;
+  source: StyleCardSource;
+  default_use?: StyleDefaultUse;
+}
+
+/**
+ * Puts a card at the places it names. An absent part matches any place; a binding names at least one part and at most
+ * one of conversation and contact; a setting goes only with the contact or group audience or none. An absent card is
+ * an explicit "no card" that stops less specific bindings. Most specific first: conversation, contact, setting,
+ * channel, surface, audience.
+ */
+export interface StyleBinding {
+  surface?: StyleSurface;
+  audience?: StyleAudience;
+  channel?: StyleChannel;
+  setting?: StyleSetting;
+  conversation?: StyleConversation;
+  contact?: StyleContact;
+  card?: StyleCardID;
+}
+
+/**
+ * style.current's answer: one immutable revision, every card's current version and every binding. Revision 0 is the
+ * empty state before any save.
+ */
+export interface StyleSet {
+  revision: number;
+  at?: string;
+  cards: StyleCard[];
+  bindings: StyleBinding[];
+}
+
+/**
+ * style.current (style.read): an earlier revision to read, or none for the current one.
+ */
+export interface StyleCurrentQuery {
+  revision?: number;
+}
+
+/**
+ * style.resolve's answer: the card that speaks at a place, if any, and the guardrail block a prompt carries verbatim.
+ */
+export interface StyleResolution {
+  revision: number;
+  surface: string;
+  /** A StyleSpeaker; empty when the place was invalid. */
+  speaker: string;
+  audience?: StyleAudience;
+  /** The setting the place resolved with, given or derived; absent for the owner and agent audiences. */
+  setting?: StyleSetting;
+  level: StyleLevel;
+  card?: StyleCard;
+  /** The rendered card inside the core guardrail; absent when no card applies. */
+  block?: string;
+  /** The name the owner gave the assistant; absent is the default, Persona. */
+  assistant_name?: string;
+}
+
+/**
+ * A card a proposal adds or changes: no id adds a new card, a known id makes its next version.
+ */
+export interface StyleCardDraft {
+  id?: StyleCardID;
+  /** Unique within the set, ignoring case. */
+  name: string;
+  rules: string;
+  examples?: StyleExample[];
+  voice?: StyleVoiceID;
+  source: StyleCardSource;
+  default_use?: StyleDefaultUse;
+}
+
+/**
+ * Replaces every binding with bindings (at most 200).
+ */
+export interface StyleBindingsChange {
+  bindings: StyleBinding[];
+}
+
+/**
+ * style.propose (style.write): one change to save once the owner allows it. base must be the current revision.
+ * rollback_to makes a new revision equal to that earlier one and comes alone. Absent bindings keep the bindings as
+ * they are; the first save into a set without bindings, with none proposed, binds each card by its default_use (plus
+ * no card for Agents).
+ */
+export interface StyleProposal {
+  base: number;
+  cards?: StyleCardDraft[];
+  retire?: StyleCardID[];
+  bindings?: StyleBindingsChange;
+  rollback_to?: number;
+  /** The one conversation the owner asked about, named on the card. */
+  conversation?: StyleConversation;
+  /** Why, shown on the owner's card. */
+  reason?: string;
+}
+
+/**
+ * style.proposal (style.write): where a proposal stands.
+ */
+export interface StyleProposalQuery {
+  approval_id: StyleApprovalID;
+}
+
+/**
+ * style.propose's and style.proposal's answer. A pending proposal lasts 24 hours, then expires; failed means the
+ * cards changed in between (propose again on the new revision).
+ */
+export interface StyleProposalStatus {
+  approval_id: StyleApprovalID;
+  status: StyleProposalState;
+  /** The revision the proposal made, once applied. */
+  revision?: number;
+  /** Why a proposal failed. */
+  reason?: string;
+}
+
+/**
+ * The program's reference, private to this installation. Keep it across moves and use a fresh one after cancellation.
+ */
+export type AppointmentRef = string & { readonly __brand: "AppointmentRef" };
+/** A AppointmentRef from its raw string. */
+export function appointmentRef(raw: string): AppointmentRef {
+  return raw as AppointmentRef;
+}
+
+/**
+ * Opaque host-issued booking handle, not a to-do ID.
+ */
+export type AppointmentBinding = string & { readonly __brand: "AppointmentBinding" };
+/** A AppointmentBinding from its raw string. */
+export function appointmentBinding(raw: string): AppointmentBinding {
+  return raw as AppointmentBinding;
+}
+
+/**
+ * The owner's confirmation card or a single-use host authorization for this exact request.
+ */
+export type AppointmentApprovalID = string & { readonly __brand: "AppointmentApprovalID" };
+/** A AppointmentApprovalID from its raw string. */
+export function appointmentApprovalID(raw: string): AppointmentApprovalID {
+  return raw as AppointmentApprovalID;
+}
+
+export type AppointmentState = "absent" | "pending" | "booked" | "done" | "cancelled";
+export const APPOINTMENT_STATES: readonly AppointmentState[] = ["absent", "pending", "booked", "done", "cancelled"];
+
+/** A AppointmentState this app does not know, kept as it came. */
+export interface UnknownAppointmentState {
+  unknown: string;
+}
+
+/** A raw AppointmentState: one this app knows, or UnknownAppointmentState with the raw value. */
+export function parseAppointmentState(raw: string): AppointmentState | UnknownAppointmentState {
+  const known = APPOINTMENT_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownAppointmentState = { unknown: raw };
+  return unknown;
+}
+
+export interface AppointmentQuery {
+  external_ref: AppointmentRef;
+}
+
+/**
+ * Local minutes after midnight, start inclusive, end exclusive. Start greater than end spans midnight.
+ */
+export interface AppointmentQuietHours {
+  start_minute: number;
+  end_minute: number;
+}
+
+/**
+ * Effective local quiet hours, other open timed to-do instants in the next seven days and this reference's current
+ * booking. No titles, accounts or to-do identifiers.
+ */
+export interface AppointmentAvailability {
+  timezone: string;
+  quiet_hours?: AppointmentQuietHours;
+  conflicts: string[];
+  booking: AppointmentBooking;
+}
+
+/**
+ * Supply title on creation only. To move, send binding and expected_due_at from the current booking instead. Repeat
+ * the same request with approval_id to redeem the owner's decision. A pending response has not changed any to-do.
+ */
+export interface AppointmentBookParams {
+  external_ref: AppointmentRef;
+  due_at: string;
+  title?: string;
+  binding?: AppointmentBinding;
+  expected_due_at?: string;
+  approval_id?: AppointmentApprovalID;
+}
+
+/**
+ * Act only on this occurrence. Refresh availability after a conflict; moving the real to-do invalidates a stale
+ * request.
+ */
+export interface AppointmentOccurrence {
+  external_ref: AppointmentRef;
+  /** Optional navigation target within the program. Never grants access to an appointment. */
+  navigation_ref?: AppointmentRef;
+  binding: AppointmentBinding;
+  expected_due_at: string;
+}
+
+/**
+ * Opaque receipt for an admitted call, not an urgent call ID.
+ */
+export type AppointmentCallReceipt = string & { readonly __brand: "AppointmentCallReceipt" };
+/** A AppointmentCallReceipt from its raw string. */
+export function appointmentCallReceipt(raw: string): AppointmentCallReceipt {
+  return raw as AppointmentCallReceipt;
+}
+
+export type AppointmentRingMode = "automatic" | "manual";
+export const APPOINTMENT_RING_MODES: readonly AppointmentRingMode[] = ["automatic", "manual"];
+
+/** A AppointmentRingMode this app does not know, kept as it came. */
+export interface UnknownAppointmentRingMode {
+  unknown: string;
+}
+
+/** A raw AppointmentRingMode: one this app knows, or UnknownAppointmentRingMode with the raw value. */
+export function parseAppointmentRingMode(raw: string): AppointmentRingMode | UnknownAppointmentRingMode {
+  const known = APPOINTMENT_RING_MODES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownAppointmentRingMode = { unknown: raw };
+  return unknown;
+}
+
+export type AppointmentRingOutcome = "pending" | "accepted" | "quiet" | "busy" | "no_device";
+export const APPOINTMENT_RING_OUTCOMES: readonly AppointmentRingOutcome[] = ["pending", "accepted", "quiet", "busy", "no_device"];
+
+/** A AppointmentRingOutcome this app does not know, kept as it came. */
+export interface UnknownAppointmentRingOutcome {
+  unknown: string;
+}
+
+/** A raw AppointmentRingOutcome: one this app knows, or UnknownAppointmentRingOutcome with the raw value. */
+export function parseAppointmentRingOutcome(raw: string): AppointmentRingOutcome | UnknownAppointmentRingOutcome {
+  const known = APPOINTMENT_RING_OUTCOMES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownAppointmentRingOutcome = { unknown: raw };
+  return unknown;
+}
+
+export type AppointmentCallState = "ringing" | "answered" | "missed" | "ended";
+export const APPOINTMENT_CALL_STATES: readonly AppointmentCallState[] = ["ringing", "answered", "missed", "ended"];
+
+/** A AppointmentCallState this app does not know, kept as it came. */
+export interface UnknownAppointmentCallState {
+  unknown: string;
+}
+
+/** A raw AppointmentCallState: one this app knows, or UnknownAppointmentCallState with the raw value. */
+export function parseAppointmentCallState(raw: string): AppointmentCallState | UnknownAppointmentCallState {
+  const known = APPOINTMENT_CALL_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownAppointmentCallState = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Automatic admission is once in [due, due + 10 minutes). Manual requests require a fresh owner decision: repeat with
+ * the returned approval_id. The optional conversation brief is never attributed to the owner.
+ */
+export interface AppointmentRingParams {
+  occurrence: AppointmentOccurrence;
+  mode: AppointmentRingMode;
+  approval_id?: AppointmentApprovalID;
+  brief?: string;
+}
+
+/**
+ * Host acceptance is not proof of physical delivery. Pending carries an approval_id; accepted and no_device carry a
+ * receipt.
+ */
+export interface AppointmentRingResult {
+  outcome: AppointmentRingOutcome;
+  approval_id?: AppointmentApprovalID;
+  receipt?: AppointmentCallReceipt;
+}
+
+export interface AppointmentStatusParams {
+  occurrence: AppointmentOccurrence;
+  receipt: AppointmentCallReceipt;
+}
+
+export interface AppointmentCallStatus {
+  found: boolean;
+  state?: AppointmentCallState;
+}
+
+/**
+ * book returns pending with approval_id until approved. booked carries binding and due_at. A deleted or no longer
+ * timed personal to-do is cancelled.
+ */
+export interface AppointmentBooking {
+  state: AppointmentState;
+  external_ref?: AppointmentRef;
+  approval_id?: AppointmentApprovalID;
+  binding?: AppointmentBinding;
+  due_at?: string;
+}
+
+/**
+ * Manager-assigned opaque interactive PTY session id.
+ */
+export type TerminalSessionID = string & { readonly __brand: "TerminalSessionID" };
+/** A TerminalSessionID from its raw string. */
+export function terminalSessionID(raw: string): TerminalSessionID {
+  return raw as TerminalSessionID;
+}
+
+/**
+ * terminal.open: open an interactive PTY session for target at cols x rows.
+ */
+export interface TerminalOpenParams {
+  session_id: TerminalSessionID;
+  /** Extension-defined terminal target identifier. */
+  target: string;
+  /** Initial terminal width in columns. */
+  cols: number;
+  /** Initial terminal height in rows. */
+  rows: number;
+}
+
+/**
+ * terminal.open's answer: confirms the opened PTY session and optional display title.
+ */
+export interface TerminalOpenResult {
+  session_id: TerminalSessionID;
+  title?: string;
+}
+
+/**
+ * terminal.input: raw terminal input bytes (base64-encoded, at most 64 KiB decoded) typed by the user.
+ */
+export interface TerminalInputParams {
+  session_id: TerminalSessionID;
+  /** Base64-encoded raw bytes to write to the PTY master. */
+  data_b64: string;
+}
+
+/**
+ * terminal.resize: update the PTY window size.
+ */
+export interface TerminalResizeParams {
+  session_id: TerminalSessionID;
+  cols: number;
+  rows: number;
+}
+
+/**
+ * terminal.close: close the PTY session (user closed, last subscriber disconnected, or idle timeout).
+ */
+export interface TerminalCloseParams {
+  session_id: TerminalSessionID;
+  reason?: string;
+}
+
+/**
+ * terminal.frame (program -> hub): one ordered chunk of PTY output bytes (base64-encoded, at most 64 KiB decoded).
+ */
+export interface TerminalFrameEvent {
+  session_id: TerminalSessionID;
+  seq: number;
+  data_b64: string;
+}
+
+/**
+ * terminal.closed (program -> hub): the PTY session exited or closed.
+ */
+export interface TerminalClosedEvent {
+  session_id: TerminalSessionID;
+  exit_code?: number;
+  reason?: string;
+}
+
+/**
+ * The kind of outbound content a prepare call describes: conversational/addressed text (message) or a document
+ * body/edit (document).
+ */
+export type OutboundSurface = "message" | "document" | (string & {});
+export const OUTBOUND_SURFACES = ["message", "document"] as const;
+
+/**
+ * The neutral structural category of one placeholder slot.
+ */
+export type OutboundSlotKind = "entity_ref" | "mention" | "link" | (string & {});
+export const OUTBOUND_SLOT_KINDS = ["entity_ref", "mention", "link"] as const;
+
+/**
+ * How advisory an annotation is. Neither value blocks sending; the hub decides what to surface.
+ */
+export type OutboundSeverity = "soft" | "info" | (string & {});
+export const OUTBOUND_SEVERITIES = ["soft", "info"] as const;
+
+/**
+ * Metadata about one placeholder slot in text. It carries only the slot identity, structural kind and a short display
+ * label, never the raw referenced value, mention target, URL or other sensitive payload.
+ */
+export interface OutboundSlot {
+  /** The stable slot identifier as the hub knows it. */
+  id: string;
+  kind: OutboundSlotKind;
+  /** A short, non-sensitive display label for the slot. */
+  label?: string;
+}
+
+/**
+ * A provider-produced note about the content. Candidate feedback only; the hub decides whether and how to surface it.
+ */
+export interface OutboundAnnotation {
+  /** A stable, machine-readable annotation code in the provider's own namespace. */
+  code: string;
+  severity: OutboundSeverity;
+  /** A short human-readable note. It must not repeat secrets the hub did not send. */
+  message: string;
+}
+
+/**
+ * The neutral input to outbound.prepare. text and ask are model-facing content; slots describe structure only and
+ * never hold raw sensitive values. The set of categorical vocabularies (purpose, channel, origin, audience,
+ * privacy_scope) is open: unknown values are informational and a provider may ignore them rather than reject the
+ * call.
+ */
+export interface OutboundPrepareParams {
+  surface: OutboundSurface;
+  /** The neutral intent, e.g. inform, ask, review or signoff; open vocabulary. */
+  purpose?: string;
+  /** The transport category (im, email, doc, code_review, channel_reply, web_publish, generic); not a vendor. */
+  channel?: string;
+  /**
+   * The Core entry point that produced the content (main, leader, inbox_agent, desktop, api, bot_group, node_cli).
+   */
+  origin?: string;
+  /** The intended reader register, e.g. engineer or executive. */
+  audience?: string;
+  /** How far the content may travel (owner_private, internal_workspace, external_shared, public). */
+  privacy_scope?: string;
+  /** The current outbound text the provider may propose a candidate for. */
+  text?: string;
+  /** An optional ask or instruction about the rewrite. */
+  ask?: string;
+  /** BCP-47-ish language hint for the text, e.g. en or zh-Hans. */
+  lang?: string;
+  /** Number of recipients the content is addressed to, when known. */
+  recipient_count?: number;
+  /** Whether the audience is a group or chat rather than one person. */
+  is_group?: boolean;
+  /** Non-sensitive structural metadata about placeholders in text. */
+  slots?: OutboundSlot[];
+  /** Annotations already known to the hub, so the provider can avoid repeating them. */
+  annotations_in?: OutboundAnnotation[];
+}
+
+/**
+ * A provider's candidate output. An empty text means no rewrite is proposed and the hub keeps the original. All
+ * fields are optional; the hub validates any candidate text through its visible-write airlock before adoption.
+ */
+export interface OutboundPrepareResult {
+  /** An optional candidate rewrite. */
+  text?: string;
+  annotations?: OutboundAnnotation[];
+  /** Stable guard/rule codes the provider raised; candidate signals only. */
+  guard_codes?: string[];
+  /** The model that produced the result when the provider used one. */
+  model?: string;
+}
+
+/**
+ * A best-effort delivery observation. It carries only non-sensitive, non-reversible metadata; the provider must not
+ * use it to send anything.
+ */
+export interface OutboundObserveParams {
+  surface: OutboundSurface;
+  /** sent: a message was delivered; doc_write: a document was written. */
+  kind: string;
+  /** The neutral transport category. */
+  channel?: string;
+  /** A non-reversible hash of the sending account, never the account itself. */
+  account_hash?: string;
+  /** An opaque document reference when kind is doc_write. */
+  doc_ref?: string;
+  /** RFC 3339 UTC time at which the delivery happened. */
+  timestamp?: string;
+}
+
 /** One call or event of an extension point's protocol: who sends it, and the definitions its params and
  * its answer hold to (no result: any JSON; an event has no answer). */
 export interface Call {
@@ -9808,6 +15630,15 @@ export interface Call {
 
 /** The calls and events the schemas describe, by name as on the wire. */
 export const CALLS: Record<string, Call> = {
+  "activity.read": { from: "program", params: "ActivityReadParams", result: "ActivityReadResult" },
+  "ui.query": { from: "hub", params: "UIQueryParams", result: "UIQueryResult" },
+  "lark_tokens.tenant": { from: "hub", params: "LarkTenantTokenParams", result: "LarkTenantTokenResult" },
+  "lark_tokens.user": { from: "hub", params: "LarkUserTokenParams", result: "LarkUserTokenResult" },
+  "lark_tokens.endpoint": { from: "hub", params: "LarkEndpointParams", result: "LarkEndpointResult" },
+  "secrets.get": { from: "program", params: "SecretsKeyParams", result: "SecretsGetResult" },
+  "secrets.put": { from: "program", params: "SecretsPutParams", result: "SecretsPutResult" },
+  "secrets.delete": { from: "program", params: "SecretsKeyParams", result: "SecretsDeleteResult" },
+  "secrets.list": { from: "program", params: "SecretsListParams", result: "SecretsListResult" },
   "connector.status": { from: "hub", params: "ConnectorParams", result: "ConnectorStatus" },
   "connector.manifest": { from: "hub", params: "ConnectorParams", result: "ConnectorManifest" },
   "connector.catalog.list": { from: "hub", params: "ConnectorParams", result: "ConnectorCatalog" },
@@ -9849,6 +15680,7 @@ export const CALLS: Record<string, Call> = {
   "connector.secrets.save": { from: "program", params: "ConnectorSecretSaveParams", result: "Empty" },
   "connector.secrets.delete": { from: "program", params: "ConnectorParams", result: "Empty" },
   "connector.posts.put": { from: "program", params: "ConnectorPostsPutParams", result: "ConnectorPostsPut" },
+  "connector.items.put": { from: "program", params: "ConnectorItemsPutParams", result: "ConnectorItemsPut" },
   "connector.posts.comments": { from: "program", params: "ConnectorPostsCommentsParams", result: "Empty" },
   "connector.posts.pending": { from: "program", params: "ConnectorPostsPendingParams", result: "ConnectorPostsPending" },
   "connector.archive.chats": { from: "program", params: "ConnectorArchiveChatsParams", result: "ConnectorArchivedChats" },
@@ -9871,6 +15703,10 @@ export const CALLS: Record<string, Call> = {
   "kb.sent_markers": { from: "program", params: "KBSentMarkersParams", result: "KBSentMarkersResult" },
   "kb.put_recording": { from: "program", params: "KBPutRecordingParams", result: "KBPutRecordingResult" },
   "kb.put_doc": { from: "program", params: "KBPutDocParams", result: "KBPutDocResult" },
+  "kb.put_speaker_turns": { from: "program", params: "KBPutSpeakerTurnsParams", result: "KBPutSpeakerTurnsResult" },
+  "kb.ack_recording_audio": { from: "program", params: "KBAckRecordingAudioParams", result: "KBAckRecordingAudioResult" },
+  "kb.read_recording_audio": { from: "program", params: "KBReadRecordingAudioParams", result: "KBReadRecordingAudioResult" },
+  "kb.regenerate_recap": { from: "program", params: "KBRegenerateRecapParams", result: "KBRegenerateRecapResult" },
   "event.kb.changed": { from: "hub", params: "KBChangedEvent", event: true },
   "event.kb.forgotten": { from: "hub", params: "KBForgottenEvent", event: true },
   "event.todo.changed": { from: "hub", params: "TodoChangedEvent", event: true },
@@ -9882,8 +15718,10 @@ export const CALLS: Record<string, Call> = {
   "model_channel.changed": { from: "program", params: "ModelChannelChangedEvent", event: true },
   "assistant.conversations": { from: "program", params: "AssistantConversationsParams", result: "AssistantConversationsResult" },
   "assistant.messages": { from: "program", params: "AssistantMessagesParams", result: "AssistantMessagesResult" },
+  "assistant.session_places": { from: "program", params: "AssistantSessionPlacesParams", result: "AssistantSessionPlacesResult" },
   "assistant.memory": { from: "program", params: "AssistantMemoryParams", result: "AssistantMemoryResult" },
   "assistant.entries.list": { from: "program", params: "AssistantEntriesParams", result: "AssistantEntriesResult" },
+  "assistant.memory_deliveries.list": { from: "program", params: "AssistantMemoryDeliveriesParams", result: "AssistantMemoryDeliveriesResult" },
   "assistant.rulebooks.list": { from: "program", params: "AssistantRulebooksListParams", result: "AssistantRulebooksListResult" },
   "assistant.entries.write": { from: "program", params: "AssistantEntriesWriteParams", result: "AssistantEntriesWriteResult" },
   "assistant.entries.withdraw": { from: "program", params: "AssistantEntriesWithdrawParams", result: "AssistantEntriesWithdrawResult" },
@@ -9893,8 +15731,13 @@ export const CALLS: Record<string, Call> = {
   "assistant.data_status": { from: "program", params: "AssistantDataStatusParams", result: "AssistantDataStatusResult" },
   "machines.pair_link": { from: "program", params: "MachinesPairLinkParams", result: "MachinesPairLinkResult" },
   "machines.status": { from: "program", params: "MachinesStatusParams", result: "MachinesStatusResult" },
+  "machines.usage_snapshot": { from: "program", params: "MachineUsageParams", result: "MachineUsageSnapshot" },
+  "machines.exec": { from: "program", params: "MachinesExecParams", result: "MachinesExecResult" },
   "browser.machines": { from: "program", params: "BrowserMachinesParams", result: "BrowserMachinesResult" },
   "browser.run": { from: "program", params: "BrowserRunParams", result: "BrowserRunResult" },
+  "device.relay.devices": { from: "program", params: "DeviceRelayDevicesParams", result: "DeviceRelayDevicesResult" },
+  "device.relay.call": { from: "program", params: "DeviceRelayCallParams", result: "DeviceRelayCallResult" },
+  "device.relay.cancel": { from: "program", params: "DeviceRelayCancelParams", result: "DeviceRelayCancelResult" },
   "storage.request": { from: "program", params: "StorageEmptyParams", result: "StorageRequestResult" },
   "storage.get": { from: "program", params: "StorageKeyParams", result: "StorageEntry" },
   "storage.list": { from: "program", params: "StorageListParams", result: "StorageListResult" },
@@ -9929,5 +15772,44 @@ export const CALLS: Record<string, Call> = {
   "cloud.instance": { from: "hub", params: "CloudInstanceParams", result: "CloudInstance" },
   "cloud.action": { from: "hub", params: "CloudActionParams", result: "CloudActionResult" },
   "cloud.snapshots": { from: "hub", params: "CloudSnapshotsParams", result: "CloudSnapshotList" },
+  "code_intel.status": { from: "hub", params: "CodeIntelStatusParams", result: "CodeIntelStatusResult" },
+  "code_intel.definition": { from: "hub", params: "CodeIntelPositionParams", result: "CodeIntelLocationsResult" },
+  "code_intel.implementation": { from: "hub", params: "CodeIntelPositionParams", result: "CodeIntelLocationsResult" },
+  "code_intel.references": { from: "hub", params: "CodeIntelPositionParams", result: "CodeIntelLocationsResult" },
+  "code_intel.hover": { from: "hub", params: "CodeIntelPositionParams", result: "CodeIntelHoverResult" },
+  "code_intel.symbols": { from: "hub", params: "CodeIntelFileParams", result: "CodeIntelSymbolsResult" },
   "routine_facts.collect": { from: "hub", params: "RoutineFactsParams", result: "RoutineFactsResult" },
+  "schedule.run": { from: "hub", params: "ScheduleRunParams", result: "ScheduleRunResult" },
+  "inbox_scope.list": { from: "hub", params: "InboxScopeListParams", result: "InboxScopeListResult" },
+  "inbox_scope.channels": { from: "hub", params: "InboxScopeChannelsParams", result: "InboxScopeChannelsResult" },
+  "review.run": { from: "program", params: "ReviewRunParams", result: "ReviewRunResult" },
+  "mcp_tools.call": { from: "hub", params: "MCPToolCallParams", result: "MCPToolCallResult" },
+  "mcp_tools.describe": { from: "hub", params: "MCPToolCallParams", result: "MCPToolDescribeResult" },
+  "mcp_tools.do": { from: "hub", params: "MCPToolDoParams", result: "MCPToolCallResult" },
+  "style.resolve": { from: "program", params: "StylePlace", result: "StyleResolution" },
+  "style.current": { from: "program", params: "StyleCurrentQuery", result: "StyleSet" },
+  "style.propose": { from: "program", params: "StyleProposal", result: "StyleProposalStatus" },
+  "style.proposal": { from: "program", params: "StyleProposalQuery", result: "StyleProposalStatus" },
+  "appointments.availability": { from: "program", params: "AppointmentQuery", result: "AppointmentAvailability" },
+  "appointments.book": { from: "program", params: "AppointmentBookParams", result: "AppointmentBooking" },
+  "appointments.cancel": { from: "program", params: "AppointmentOccurrence", result: "AppointmentBooking" },
+  "appointments.finish": { from: "program", params: "AppointmentOccurrence", result: "AppointmentBooking" },
+  "appointments.ring": { from: "program", params: "AppointmentRingParams", result: "AppointmentRingResult" },
+  "appointments.status": { from: "program", params: "AppointmentStatusParams", result: "AppointmentCallStatus" },
+  "terminal.open": { from: "hub", params: "TerminalOpenParams", result: "TerminalOpenResult" },
+  "terminal.input": { from: "hub", params: "TerminalInputParams", result: "Empty" },
+  "terminal.resize": { from: "hub", params: "TerminalResizeParams", result: "Empty" },
+  "terminal.close": { from: "hub", params: "TerminalCloseParams", result: "Empty" },
+  "terminal.frame": { from: "program", params: "TerminalFrameEvent", event: true },
+  "terminal.closed": { from: "program", params: "TerminalClosedEvent", event: true },
+  "outbound.prepare": { from: "hub", params: "OutboundPrepareParams", result: "OutboundPrepareResult" },
+  "outbound.observe": { from: "hub", params: "OutboundObserveParams" },
 };
+
+export const WEB_BUNDLE_FILE_BYTES_MOST = 2097152;
+export const WEB_BUNDLE_FILES_MOST = 256;
+export const WEB_BUNDLE_PAGE_BYTES_MOST = 2097152;
+export const WEB_BUNDLE_PAYLOAD_BYTES_MOST = 13631488;
+export const WEB_BUNDLE_ACTION_BYTES_MOST = 16384;
+export const WEB_BUNDLE_QUERY_REQUEST_BYTES_MOST = 65536;
+export const WEB_BUNDLE_QUERY_RESPONSE_BYTES_MOST = 524288;

@@ -11,19 +11,19 @@ export type MouseAction = "down" | "up" | "drag" | "move";
 /**
  * Who gets the mouse, a choice the user keeps (terminal settings › Mouse). herdr does not say whether the program in the pane takes
  * the mouse (nothing in its control stream, API or pane info shows it), so the page cannot pick per program:
- *  - program (the default): clicks, drags and buttons go to herdr, which hands them to a program that takes the mouse
+ *  - local (the default): the page selects text and opens Persona's right-click menu; Shift sends the pointer to herdr.
+ *  - program: clicks, drags and buttons go to herdr, which hands them to a program that takes the mouse
  *    and drops them for one that does not; Shift makes the pointer the page's (a selection in xterm, the Persona menu).
- *  - local: the page selects and has its menu, as before; Shift sends the pointer to herdr.
  */
 export type MouseMode = "program" | "local";
 
 export const MOUSE_MODES: { mode: MouseMode; label: string }[] = [
-  { mode: "program", label: t("terminal-mouse.mode_program") },
   { mode: "local", label: t("terminal-mouse.mode_local") },
+  { mode: "program", label: t("terminal-mouse.mode_program") },
 ];
 
 export function parseMouseMode(v: string | null): MouseMode {
-  return v === "local" ? "local" : "program";
+  return v === "program" ? "program" : "local";
 }
 
 /** PointerEvent.button / MouseEvent.button → herdr's button; the others (back, forward) have none. */
@@ -61,8 +61,8 @@ export function mouseModifiers(e: PointerKeys): number {
 /**
  * What a right click (the contextmenu event) does. Not forwarding the mouse (watching, or an older hub): as before, a plain
  * right click opens Persona's menu and Shift leaves the browser's own. Forwarding: the same routing as every other
- * pointer event, so what goes to the program is not also a menu, and the menu stays one chord away (Shift in the default
- * mode, the plain right click in "Select locally"). A touch long press is left alone (it selects text on a phone).
+ * pointer event, so what goes to the program is not also a menu, and the menu stays one chord away (the plain right click
+ * in the default "Select locally" mode, Shift in "Send to program"). A touch long press is left alone (it selects text on a phone).
  */
 export function contextAction(e: PointerKeys, forwarding: boolean, mode: MouseMode, pointerType = "mouse"): "menu" | "program" | "browser" {
   if (pointerType === "touch") return "browser";

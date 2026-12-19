@@ -6,7 +6,10 @@
 package quota
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 )
 
@@ -80,7 +84,7 @@ type Window struct {
 }
 
 // ErrUnsupported: no quota plugin reads this launcher's gateway.
-var ErrUnsupported = errors.New("这个网关没有能查的额度：没有装能读它的额度扩展")
+var ErrUnsupported = i18n.Err("quota.unsupported")
 
 // KeyPlaceholder stands for the launcher's key in a plugin's request (its URL, headers or body).
 const KeyPlaceholder = "${launcher_key}"
@@ -111,9 +115,18 @@ type Response struct {
 func Root(base string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(base))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("网关地址 %q 不对", base)
+		return nil, i18n.Err("quota.bad_gateway", i18n.Args{"base": i18n.Verbatim(fmt.Sprintf("%q", base))})
 	}
-	u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), "/v1")
+	escaped := strings.TrimRight(u.EscapedPath(), "/")
+	u.Path = strings.TrimRight(u.Path, "/")
+	if strings.HasSuffix(escaped, "/v1") {
+		escaped = strings.TrimSuffix(escaped, "/v1")
+		u.Path = strings.TrimSuffix(u.Path, "/v1")
+	}
+	u.RawPath = ""
+	if escaped != (&url.URL{Path: u.Path}).EscapedPath() {
+		u.RawPath = escaped
+	}
 	u.RawQuery, u.Fragment, u.User = "", "", nil
 	return u, nil
 }
@@ -131,13 +144,18 @@ func Target(base, raw string) (*url.URL, error) {
 			return nil, err
 		}
 		out := *root
+		escaped := strings.TrimRight(root.EscapedPath(), "/") + u.EscapedPath()
 		out.Path = strings.TrimRight(root.Path, "/") + u.Path
+		out.RawPath = ""
+		if escaped != (&url.URL{Path: out.Path}).EscapedPath() {
+			out.RawPath = escaped
+		}
 		out.RawQuery = u.RawQuery
 		return &out, nil
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != root.Scheme || !strings.EqualFold(u.Host, root.Host) || u.User != nil {
-		return nil, fmt.Errorf("只能向这个启动器自己的网关（%s://%s）发请求", root.Scheme, root.Host)
+		return nil, i18n.Err("quota.other_origin", i18n.Args{"origin": i18n.Verbatim(root.Scheme + "://" + root.Host)})
 	}
 	u.Fragment = ""
 	return u, nil
@@ -153,22 +171,22 @@ func Do(ctx context.Context, client *http.Client, base, key string, r Request) (
 		method = http.MethodGet
 	}
 	if !slices.Contains(methods, method) {
-		return Response{}, fmt.Errorf("不支持的方法 %s", r.Method)
-	}
-	if len(r.Body) > RequestBodyMost {
-		return Response{}, errors.New("请求体太大")
+		return Response{}, i18n.Err("quota.bad_method", i18n.Args{"method": i18n.Verbatim(r.Method)})
 	}
 	put := func(s string) string { return strings.ReplaceAll(s, KeyPlaceholder, key) }
+	expandedBody := ""
+	if len(r.Body) <= RequestBodyMost && r.Body != "" {
+		expandedBody = put(r.Body)
+	}
+	if len(r.Body) > RequestBodyMost || len(expandedBody) > RequestBodyMost {
+		return Response{}, i18n.Err("quota.request_too_large")
+	}
 	target, err := Target(base, r.URL)
 	if err != nil {
 		return Response{}, err
 	}
-	if strings.Contains(target.Path, KeyPlaceholder) {
-		// The path carries the key as one escaped segment: a key with "/" or "?" must not add segments or a query.
-		placeholder := (&url.URL{Path: KeyPlaceholder}).EscapedPath()
-		target.RawPath = strings.ReplaceAll(target.EscapedPath(), placeholder, url.PathEscape(key))
-		target.Path = strings.ReplaceAll(target.Path, KeyPlaceholder, key)
-	}
+	// The path carries the key as one escaped segment: a key with "/" or "?" must not add segments or a query.
+	replacePathKey(target, key)
 	q := target.Query()
 	for k, vs := range q {
 		for i := range vs {
@@ -178,15 +196,15 @@ func Do(ctx context.Context, client *http.Client, base, key string, r Request) (
 	}
 	target.RawQuery = q.Encode()
 	var body io.Reader
-	if r.Body != "" {
-		body = strings.NewReader(put(r.Body))
+	if expandedBody != "" {
+		body = strings.NewReader(expandedBody)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target.String(), body)
 	if err != nil {
 		return Response{}, err
 	}
 	for k, v := range r.Headers {
-		if strings.EqualFold(k, "host") {
+		if ignoredRequestHeader(k) {
 			continue
 		}
 		req.Header.Set(k, put(v))
@@ -201,11 +219,11 @@ func Do(ctx context.Context, client *http.Client, base, key string, r Request) (
 	c := *client
 	origin := target.Scheme + "://" + strings.ToLower(target.Host)
 	c.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-		if next.URL.Scheme+"://"+strings.ToLower(next.URL.Host) != origin {
-			return errors.New("网关把请求转到了别的地址，没有跟过去")
+		if next.URL.Scheme+"://"+strings.ToLower(next.URL.Host) != origin || next.URL.User != nil {
+			return i18n.Err("quota.redirect_elsewhere")
 		}
 		if len(via) >= 5 {
-			return errors.New("重定向太多")
+			return i18n.Err("quota.too_many_redirects")
 		}
 		return nil
 	}
@@ -214,15 +232,15 @@ func Do(ctx context.Context, client *http.Client, base, key string, r Request) (
 		return Response{}, errors.New(takeKey(err.Error(), key))
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, ResponseBodyMost+1))
+	data, decompressed, err := readResponseBody(resp, key)
 	if err != nil {
 		return Response{}, err
 	}
-	if len(data) > ResponseBodyMost {
-		return Response{}, errors.New("网关的回答太大")
-	}
 	out := Response{Status: resp.StatusCode, Headers: map[string][]string{}}
 	for k, vs := range resp.Header {
+		if decompressed && (strings.EqualFold(k, "Content-Encoding") || strings.EqualFold(k, "Content-Length")) {
+			continue
+		}
 		for _, v := range vs {
 			out.Headers[k] = append(out.Headers[k], takeKey(v, key))
 		}
@@ -231,14 +249,107 @@ func Do(ctx context.Context, client *http.Client, base, key string, r Request) (
 	return out, nil
 }
 
-// takeKey replaces key in s with KeyPlaceholder, both as written and as escaped in a URL: a key in the query of a
-// request that failed shows up escaped in the error (and so does any echo of the URL).
+// ignoredRequestHeader reports plugin-supplied headers that must not be forwarded because they override routing
+// (Host), disable transparent gzip decoding or negotiate uninspectable encodings (Accept-Encoding), or allow
+// partial-response slicing around key redaction (Range / If-Range).
+func ignoredRequestHeader(name string) bool {
+	return strings.EqualFold(name, "host") ||
+		strings.EqualFold(name, "accept-encoding") ||
+		strings.EqualFold(name, "range") ||
+		strings.EqualFold(name, "if-range")
+}
+
+func responseEncodings(h http.Header) []string {
+	var out []string
+	for _, raw := range h.Values("Content-Encoding") {
+		for _, part := range strings.Split(raw, ",") {
+			enc := strings.ToLower(strings.TrimSpace(part))
+			if enc == "" || enc == "identity" {
+				continue
+			}
+			out = append(out, enc)
+		}
+	}
+	return out
+}
+
+func readResponseBody(resp *http.Response, key string) ([]byte, bool, error) {
+	encodings := responseEncodings(resp.Header)
+	if len(encodings) == 1 && (encodings[0] == "gzip" || encodings[0] == "x-gzip") {
+		var first [1]byte
+		n, err := io.ReadFull(resp.Body, first[:])
+		if n == 0 && err == io.EOF {
+			return nil, true, nil
+		}
+		if err != nil {
+			return nil, false, errors.New(takeKey(err.Error(), key))
+		}
+		src := io.MultiReader(bytes.NewReader(first[:n]), resp.Body)
+		gz, err := gzip.NewReader(io.LimitReader(src, ResponseBodyMost+(1<<20)))
+		if err != nil {
+			return nil, false, errors.New(takeKey(err.Error(), key))
+		}
+		defer gz.Close()
+		data, err := io.ReadAll(io.LimitReader(gz, ResponseBodyMost+1))
+		if err != nil {
+			return nil, false, errors.New(takeKey(err.Error(), key))
+		}
+		if len(data) > ResponseBodyMost {
+			return nil, false, i18n.Err("quota.response_too_large")
+		}
+		return data, true, nil
+	}
+	if len(encodings) > 0 && key != "" {
+		return nil, false, errors.New(takeKey(fmt.Sprintf("unsupported response content-encoding %q", strings.Join(encodings, ", ")), key))
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, ResponseBodyMost+1))
+	if err != nil {
+		return nil, false, errors.New(takeKey(err.Error(), key))
+	}
+	if len(data) > ResponseBodyMost {
+		return nil, false, i18n.Err("quota.response_too_large")
+	}
+	return data, false, nil
+}
+
+// replacePathKey substitutes KeyPlaceholder in each path segment of u with key escaped as part of that segment,
+// preserving existing escaped segments (such as %2F) and handling any percent-encoding of the placeholder itself.
+func replacePathKey(u *url.URL, key string) {
+	if !strings.Contains(u.Path, KeyPlaceholder) {
+		return
+	}
+	segs := strings.Split(u.EscapedPath(), "/")
+	for i, seg := range segs {
+		decoded, err := url.PathUnescape(seg)
+		if err != nil || !strings.Contains(decoded, KeyPlaceholder) {
+			continue
+		}
+		segs[i] = url.PathEscape(strings.ReplaceAll(decoded, KeyPlaceholder, key))
+	}
+	escaped := strings.Join(segs, "/")
+	u.Path = strings.ReplaceAll(u.Path, KeyPlaceholder, key)
+	u.RawPath = ""
+	if escaped != (&url.URL{Path: u.Path}).EscapedPath() {
+		u.RawPath = escaped
+	}
+}
+
+// takeKey replaces key in s with KeyPlaceholder, as written, URL-escaped, or JSON-escaped: a key in the query of a
+// request that failed or echoed in JSON shows up escaped.
 func takeKey(s, key string) string {
 	if key == "" {
 		return s
 	}
-	for _, form := range []string{key, url.QueryEscape(key), url.PathEscape(key)} {
-		s = strings.ReplaceAll(s, form, KeyPlaceholder)
+	forms := []string{url.QueryEscape(key), url.PathEscape(key)}
+	if jb, err := json.Marshal(key); err == nil && len(jb) >= 2 {
+		je := string(jb[1 : len(jb)-1])
+		forms = append(forms, strings.ReplaceAll(je, "/", `\/`), je)
+	}
+	forms = append(forms, strings.ReplaceAll(key, "/", `\/`), key)
+	for _, form := range forms {
+		if form != "" {
+			s = strings.ReplaceAll(s, form, KeyPlaceholder)
+		}
 	}
 	return s
 }

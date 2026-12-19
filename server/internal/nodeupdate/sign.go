@@ -30,7 +30,7 @@ func (m *Manager) signedStage(ctx context.Context, u *upload) (string, string) {
 		return u.Path, u.Spec.SHA256
 	}
 	check := func(path string) error {
-		_, err := selfCheck(ctx, path, u.Spec, m.requireResidentHandover)
+		_, err := selfCheck(ctx, path, u.Spec, m.requireResidentHandover, m.requireRuntimePackages)
 		return err
 	}
 	for _, adhoc := range []bool{false, true} {
@@ -66,7 +66,9 @@ func (m *Manager) signedStage(ctx context.Context, u *upload) (string, string) {
 func (m *Manager) SignInstalled(ctx context.Context) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.signer == nil || m.exe == "" || m.closed.Load() || (m.launchd && inAppBundle(m.exe)) || updatePending(m.exe) || m.signer.Meets(ctx, m.exe) {
+	// Never sign when updates are disabled (unmanaged / non-recoverable), inside a .app bundle,
+	// or when the executable already carries a verified certificate-backed signature.
+	if m.signer == nil || m.exe == "" || m.reason != "" || m.closed.Load() || inAppBundle(m.exe) || updatePending(m.exe) || preserveOfficial(ctx, m.exe) || m.signer.Meets(ctx, m.exe) {
 		return false
 	}
 	signed, err := m.signInstalledLocked(ctx)
@@ -89,7 +91,7 @@ func (m *Manager) signInstalledLocked(ctx context.Context) (string, error) {
 	}
 	signed, err := m.signedCopy(ctx, m.exe, false, func(path string) error {
 		got, err := runCheck(ctx, path)
-		if err == nil && got != want {
+		if err == nil && !got.Equal(want) {
 			err = errors.New("the signed copy's node-update-check differs from the installed file's")
 		}
 		return err

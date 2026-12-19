@@ -38,12 +38,13 @@ function refused(code) {
 test('waiting input survives snapshots, and concurrent and stale answers cannot type twice', async t => {
   const prompt = () => ({ task: params.task, wait_id: randomUUID(), command: 'login', prompt: 'Code?', output: 'Ready', masked: true })
   let waiting = prompt()
+  let rev = 1
   const first = waiting
   const typed = []
   const claimed = Promise.withResolvers()
   const confirmation = Promise.withResolvers()
   const { node, runtime } = await connect(t, {
-    listSessions: () => [{ session_id: params.session_id, waiting_inputs: waiting ? [waiting] : [] }],
+    listSessions: () => [{ session_id: params.session_id, rev, waiting_inputs: waiting ? [waiting] : [] }],
     async input({ session_id, task, wait_id, line }) {
       if (session_id !== params.session_id || !waiting || task !== waiting.task || wait_id !== waiting.wait_id) {
         throw new RpcError('obsolete', 'prompt_changed')
@@ -61,6 +62,7 @@ test('waiting input survives snapshots, and concurrent and stale answers cannot 
   await until('first wait', waits)
   assert.deepEqual(waits(), [first])
   const snapshots = node.all('runtime.sessions').length
+  rev++
   runtime.sessionsChanged(0)
   await until('second snapshot', () => node.all('runtime.sessions').length > snapshots)
   assert.deepEqual(waits(), [first])

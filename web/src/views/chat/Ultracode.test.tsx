@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openFirstScreenGateForRoute } from "../../lib/first-screen-gate";
 import { getState, upsertSession } from "../../lib/store";
 import type { Session } from "../../lib/types";
 import { resetUltracodeAsks } from "../../lib/ultracode";
@@ -18,9 +19,9 @@ vi.hoisted(() => {
 vi.mock("../../ui/model-panel/ModelPanel", () => ({ ModelPanel: ({ currentExtra }: { currentExtra?: React.ReactNode }) => <div data-testid="panel">{currentExtra}</div> }));
 
 const { AgentModelPill } = await import("./ModelPill");
-const { UltracodeLostNote } = await import("./Ultracode");
+const { UltracodeLostNote } = await import("./UltracodeLostNote");
 const { UltracodeStartRow, UltracodeSwitchRow } = await import("./UltracodeControls");
-const { SessionRow } = await import("../Sidebar");
+const { SessionRow } = await import("../shell/navigation/Sidebar");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -44,6 +45,7 @@ function render(node: React.ReactNode) {
 }
 
 beforeEach(() => {
+  openFirstScreenGateForRoute({ name: "agents" });
   resetUltracodeAsks();
   hub(["ultracode"]);
   calls = [];
@@ -148,12 +150,12 @@ describe("the switch row", () => {
   });
 
   it("an old node's refusal says the hub's words under the row, and the switch is not left gray", async () => {
-    answer = (url) => (url.endsWith("/modes") ? json({ code: "node_outdated", error: "这台机器上的 personad 太旧，还不支持 ultracode，需要更新 node" }, 409) : json({ accounts: [] }));
+    answer = (url) => (url.endsWith("/modes") ? json({ code: "node_outdated", error: "这台电脑上的 Persona 太旧，还不支持 ultracode，需要更新" }, 409) : json({ accounts: [] }));
     upsertSession(base);
     render(<UltracodeSwitchRow session={base} />);
     await act(async () => theSwitch()!.click());
     await flush();
-    expect(host.querySelector('[role="alert"]')!.textContent).toBe("切换 ultracode 失败：这台机器上的 personad 太旧，还不支持 ultracode，需要更新 node");
+    expect(host.querySelector('[role="alert"]')!.textContent).toBe("切换 ultracode 失败：这台电脑上的 Persona 太旧，还不支持 ultracode，需要更新");
     expect(theSwitch()!.getAttribute("aria-checked")).toBe("false");
     // the node updated meanwhile: the next click goes to the hub
     expect(theSwitch()!.disabled).toBe(false);

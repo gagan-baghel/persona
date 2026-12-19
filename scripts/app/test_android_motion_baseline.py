@@ -151,6 +151,41 @@ class MotionBaselineTest(unittest.TestCase):
         self.assertIn('AnimatedContent-default', kinds)
         self.assertEqual(1, kinds.count('AnimatedContent-default'))
 
+    def test_nested_named_args_and_comparisons_do_not_misclassify_calls(self):
+        nested_defaults = '''
+            Crossfade(
+                targetState = tab,
+                modifier = Modifier.animateContentSize(animationSpec = SharedMotion.reveal()),
+            ) { Text(it) }
+            animateFloatAsState(
+                target,
+                finishedListener = { anim.animateTo(0f, animationSpec = SharedMotion.reveal()) },
+            )
+            AnimatedContent(
+                targetState = tab,
+                contentKey = { t.animateFloat(transitionSpec = { SharedMotion.reveal() }) { 1f } },
+            ) { Text(it) }
+            anim.animateTo(1f, block = { other.animateTo(0f, animationSpec = SharedMotion.reveal()) })
+            anim.animateTo(flag == true)
+        '''
+        self.assertEqual(
+            [
+                'Crossfade-default',
+                'animateAsState-default',
+                'AnimatedContent-default',
+                'animateTo-default',
+                'animateTo-default',
+            ],
+            self.kinds(nested_defaults),
+        )
+
+        token_backed_comparisons = '''
+            animateFloatAsState(state == Active, SharedMotion.reveal())
+            animateFloatAsState(count < 10, SharedMotion.reveal())
+            animateFloatAsState(mapOf<String, Int>(), SharedMotion.reveal())
+        '''
+        self.assertEqual([], self.kinds(token_backed_comparisons))
+
     def test_new_file_or_rise_fails(self):
         baseline = baseline_of({'version': 1, 'files': {'a.kt': 2}})
         self.assertEqual(1, len(regressions({'files': {'a.kt': 3}}, baseline)))

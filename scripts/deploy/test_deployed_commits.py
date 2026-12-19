@@ -40,6 +40,8 @@ class DeployedCommitsTest(unittest.TestCase):
         self.commit("fix: a local fix")
         self.git("merge", "-q", "--no-ff", "-m", "Merge branch 'feature' into local", "feature")
         self.deployed = self.git("rev-parse", "HEAD")
+        # A fetched origin/main baseline, as the deploy machine has before the generator runs.
+        self.git("update-ref", "refs/remotes/origin/main", "main")
 
     def git(self, *args, cwd=None):
         run = subprocess.run([GIT, *args], cwd=cwd or self.repo, env=self.env, capture_output=True, text=True, check=True)
@@ -64,9 +66,11 @@ class DeployedCommitsTest(unittest.TestCase):
         run = self.run_script("--out", str(out), "--no-open-prs", "--pr", f"31={self.head}", "--pr", f"#32={self.other}")
         self.assertEqual(run.returncode, 0, run.stderr)
         lines = out.read_text().splitlines()
-        self.assertEqual(lines[:3], ["# persona deployed commits v1", "# repo: owner/repo", f"# pr: 31 {self.head}"])
+        self.assertEqual(lines[:2], ["# persona deployed commits v1", "# repo: owner/repo"])
+        self.assertIn(f"# base: {self.git('rev-parse', 'main')}", lines)
+        self.assertEqual(lines[3], f"# pr: 31 {self.head}")
         self.assertNotIn(f"# pr: 32 {self.other}", lines)  # not in the deployed commit
-        self.assertEqual(lines[3], f"{self.deployed} Merge branch 'feature' into local")
+        self.assertEqual(lines[4], f"{self.deployed} Merge branch 'feature' into local")
         self.assertIn(f"{self.head} feat: the open PR's work", lines)
         self.assertIn("PRs by head: #31", run.stdout)
         self.assertFalse((self.bin / "calls").exists())
@@ -88,9 +92,45 @@ class DeployedCommitsTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         lines = (self.base / "deployed-commits.txt").read_text().splitlines()
         self.assertEqual([x for x in lines if x.startswith("# pr:")], [f"# pr: 41 {self.head}"])
-        # One commit of history asked for: the PR's head is listed after it, so the hub can check the PR line.
-        self.assertEqual(lines[3:], [f"{self.deployed} Merge branch 'feature' into local", f"{self.head} (head of PR 41)"])
+        self.assertTrue(lines[2].startswith("# base: "))
+        # One commit of history asked for: the PR's head is listed after it, so the hub can check the PR line; the
+        # merge-base anchor is appended too when it lies outside the one-commit window.
+        self.assertEqual(lines[4:6], [f"{self.deployed} Merge branch 'feature' into local", f"{self.head} (head of PR 41)"])
+        self.assertTrue(lines[6].endswith("(upstream base)"))
         self.assertIn("pr list -R owner/repo --state open", (self.bin / "calls").read_text())
+
+    def test_base_line_names_the_upstream_baseline(self):
+        # The resolved --base (default origin/main) is recorded as a full sha so the hub can prove a merged PR is in a
+        # local integration build without comparing the unpushed integration commit.
+        self.git("checkout", "-q", "main")
+        base = self.git("rev-parse", "HEAD")
+        out = self.base / "base.txt"
+        run = self.run_script("--out", str(out), "--no-open-prs")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        lines = out.read_text().splitlines()
+        self.assertEqual(lines[:3], ["# persona deployed commits v1", "# repo: owner/repo", f"# base: {base}"])
+
+    def test_missing_base_is_omitted(self):
+        out = self.base / "nobase.txt"
+        run = self.run_script("--out", str(out), "--no-open-prs", "--base", "does-not-exist")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn("# base:", out.read_text())
+
+    def test_base_is_the_merge_base_not_a_drifted_ref_tip(self):
+        # The upstream ref can advance after the batch froze its integration. Its tip is then not in the deployed build,
+        # so anchoring "# base:" at the tip would fail the hub's base-must-be-listed proof; the merge-base is listed.
+        self.git("checkout", "-q", "main")
+        frozen_main = self.git("rev-parse", "HEAD")
+        advanced = self.commit("feat: upstream moved after the integration froze")
+        self.git("update-ref", "refs/remotes/origin/main", advanced)
+        out = self.base / "merge-base.txt"
+        run = self.run_script("--out", str(out), "--no-open-prs", "--commit", self.deployed)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        lines = out.read_text().splitlines()
+        self.assertIn(f"# base: {frozen_main}", lines)
+        self.assertNotIn(f"# base: {advanced}", lines)
+        self.assertTrue(any(line.startswith(f"{frozen_main} ") for line in lines),
+                        "the merge-base anchor must itself be a listed commit")
 
     def test_pr_branch_that_merged_the_base_since(self):
         # After the local build took the PR's branch, main moved on and the PR branch merged it: its head is not in the
@@ -126,6 +166,56 @@ class DeployedCommitsTest(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("--repo", run.stderr)
         self.assertFalse(os.path.exists(self.base / "g.txt"))
+
+    def test_since_supports_utc_z_defaults_naive_to_utc_and_rejects_bad_values(self):
+        self.git("checkout", "-q", "-b", "utc-boundary", "main")
+        early_utc = self.commit("feat: early UTC commit", "2026-11-08T02:00:00+00:00")
+        later_utc = self.commit("feat: later UTC commit", "2026-11-08T12:00:00+00:00")
+        self.assertTrue(later_utc)
+        out = self.base / "since.txt"
+        west_env = dict(self.env, TZ="UTC+8")  # POSIX TZ: 8 hours west of UTC (UTC-08:00)
+        for flag in ("2026-11-08T00:00:00Z", "2026-11-08T00:00:00", "2026-11-08"):
+            run = subprocess.run(
+                [sys.executable, "-I", str(SCRIPT), "--out", str(out), "--no-open-prs", "--since", flag],
+                cwd=self.repo, env=west_env, capture_output=True, text=True,
+            )
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn(f"{early_utc} feat: early UTC commit", out.read_text().splitlines())
+
+        bad = self.run_script("--out", str(self.base / "bad-since.txt"), "--no-open-prs", "--since", "not-a-date")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("--since", bad.stderr)
+        self.assertNotIn("Traceback", bad.stderr)
+
+    def test_remote_url_anchoring_and_dot_repo_rejection(self):
+        out = self.base / "remote.txt"
+        for valid_url in ("ssh://github.com:22/Owner/Repo.git", "github.com:Owner/Repo.git"):
+            self.git("remote", "set-url", "origin", valid_url)
+            run = self.run_script("--out", str(out), "--no-open-prs")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("# repo: owner/repo", out.read_text().splitlines())
+
+        for bad_url in (
+            "https://notgithub.com/Owner/Repo.git",
+            "https://mirror.example.com/github.com/Owner/Repo.git",
+            "git@notgithub.example.com:Owner/Repo.git",
+        ):
+            self.git("remote", "set-url", "origin", bad_url)
+            bad = self.run_script("--out", str(self.base / "bad-remote.txt"), "--no-open-prs")
+            self.assertNotEqual(bad.returncode, 0, bad_url)
+            self.assertIn("--repo", bad.stderr)
+
+        for bad_repo in ("./..", "../repo", "owner/.."):
+            bad = self.run_script("--out", str(self.base / "bad-repo.txt"), "--no-open-prs", "--repo", bad_repo)
+            self.assertNotEqual(bad.returncode, 0, bad_repo)
+
+    def test_pr_argument_rejects_bad_numbers_and_malformed_explicit_shas(self):
+        self.fake_gh({"headRefOid": self.head})
+        for bad_pr in ("0", "##31", "²", "31=", "31=not-a-sha", "#31=1234"):
+            bad = self.run_script("--out", str(self.base / "bad-pr.txt"), "--no-open-prs", "--pr", bad_pr)
+            self.assertNotEqual(bad.returncode, 0, bad_pr)
+            self.assertIn("--pr", bad.stderr)
+        self.assertFalse((self.bin / "calls").exists())
 
 
 if __name__ == "__main__":

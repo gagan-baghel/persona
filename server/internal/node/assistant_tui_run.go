@@ -8,6 +8,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/node/tuisubmit"
 )
 
 // run starts the interactive Claude Code and serves the node until stdin ends, the node stops it, or Claude Code
@@ -90,12 +92,19 @@ func (b *tuiBridge) control(ctx context.Context, l []byte, started bool) bool {
 	var err error
 	switch subtype {
 	case "initialize":
+		if started {
+			// The node uses initialize to refresh its inventory even when the screen has not changed.
+			b.mu.Lock()
+			b.taskInventory.Reset()
+			b.mu.Unlock()
+		}
 	case "interrupt": // the stream-json request; the apps' Stop ends the process, as for claude -p (assistantInterrupt)
 		if now, _ := c.Request["send_now"].(bool); now {
 			err = errors.New("send now is not available while the assistant runs in interactive Claude Code")
 		} else if !started {
 			err = errors.New("interactive Claude Code has not started yet")
 		} else {
+			b.interruptMark.Mark(time.Now()) // bind the next screen settle to this Esc (#33624 R2-Q3)
 			err = b.tm.Keys(ctx, tuiPane, "escape")
 		}
 	case "background_tasks":
@@ -208,58 +217,40 @@ func (b *tuiBridge) undelivered(err error, count int) {
 // answered on the phone).
 var tuiTypeableWait = 10 * time.Minute
 
-// submit pastes text into the input box and presses Enter, until the box is empty again. A draft left in the box
-// is a message of the bridge's that missed its Enter: Enter sends it first.
+// submit pastes once and confirms submission (tuisubmit): dual evidence unless
+// the manager explicitly turned the confirmation off (the setting's rollback).
 func (b *tuiBridge) submit(ctx context.Context, text string) error {
-	deadline := time.Now().Add(tuiTypeableWait)
-	draftSince := time.Time{}
-	for {
-		_, ansi, err := b.screens(ctx)
-		if err != nil {
-			return err
-		}
-		code, _ := screenCheck(ansi)
-		if code == "" {
-			break
-		}
-		if code == "input_draft" {
-			if draftSince.IsZero() {
-				draftSince = time.Now()
-			} else if time.Since(draftSince) > 3*time.Second {
-				_ = b.tm.Keys(ctx, tuiPane, "enter")
-				draftSince = time.Time{}
+	strict := b.spec.SubmitConfirm == nil || *b.spec.SubmitConfirm
+	return tuisubmit.Submit(ctx, b.tm, tuiPane, text,
+		tuisubmit.WithStrict(strict),
+		tuisubmit.WithRead(b.screens),
+		tuisubmit.WithRefusal(func(ctx context.Context) (string, error) {
+			_, ansi, err := b.screens(ctx)
+			if err != nil {
+				return "", err
 			}
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("the input box did not take a message within %s (%s)", tuiTypeableWait, code)
-		}
-		time.Sleep(300 * time.Millisecond)
-	}
-	if err := b.tm.SendText(ctx, tuiPane, text); err != nil {
-		return err
-	}
-	if !b.waitDraft(ctx, true, 5*time.Second) {
-		return errors.New("the pasted message did not show in the input box")
-	}
-	for range 3 {
-		if err := b.tm.Keys(ctx, tuiPane, "enter"); err != nil {
-			return err
-		}
-		if b.waitDraft(ctx, false, 3*time.Second) {
-			return nil
-		}
-	}
-	return errors.New("the message stayed in the input box after Enter")
+			code, _ := screenCheck(ansi)
+			return code, nil
+		}),
+		tuisubmit.WithAnchor(b.transcriptAnchor),
+		tuisubmit.WithOwn(func(box string) bool { return pendingPrompt(box, text) }),
+		tuisubmit.WithWarn(func(format string, args ...any) { fmt.Fprintf(b.stderr, format+"\n", args...) }),
+		tuisubmit.WithTypeableTimeout(tuiTypeableWait),
+	)
 }
 
-// waitDraft waits up to d for the input box to hold a draft (want) or not.
-func (b *tuiBridge) waitDraft(ctx context.Context, want bool, d time.Duration) bool {
-	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(150 * time.Millisecond) {
-		if _, ansi, err := b.screens(ctx); err == nil && screenDraft(ansi) == want {
-			return true
-		}
+// transcriptAnchor snapshots the transcript path and byte offset to watch from.
+func (b *tuiBridge) transcriptAnchor() (string, int64) {
+	b.mu.Lock()
+	path, off := b.path, b.offset
+	b.mu.Unlock()
+	if path != "" {
+		return path, off
 	}
-	return false
+	if p := tuiTranscript(b.spec.ConfigDirs, b.spec.Session); p != "" {
+		return p, 0
+	}
+	return "", 0
 }
 
 // tuiMessageText is a message's content as what is typed: its texts, and each image saved in dir with its path, as a

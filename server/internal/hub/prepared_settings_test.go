@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func TestPreparedSettingHandleIsOwnerBoundAndAppliedOnce(t *testing.T) {
@@ -96,7 +97,7 @@ func TestPreparedSettingBusReturnsStructuredStaleAndConsumesHandle(t *testing.T)
 		t.Fatal(err)
 	}
 	allow := true
-	params, _ := json.Marshal(assistantwire.FleetApprovalApply{InteractionID: "ix_hub_stale", Resolution: proto.Resolution{Allow: &allow}})
+	params, _ := json.Marshal(assistantwire.FleetApprovalApply{InteractionID: wireids.InteractionID("ix_hub_stale"), Resolution: proto.Resolution{Allow: &allow}})
 	raw, err := busMethods[assistantwire.MethodFleetApprovalApply](h, context.Background(), &busConn{ident: db.BusIdentity{ID: "manager-a"}}, params)
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +152,7 @@ func TestPreparedSettingBusDoesNotExecuteForAnotherManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	allow := true
-	params, _ := json.Marshal(assistantwire.FleetApprovalApply{InteractionID: "ix_hub_wrong_caller", Resolution: proto.Resolution{Allow: &allow}})
+	params, _ := json.Marshal(assistantwire.FleetApprovalApply{InteractionID: wireids.InteractionID("ix_hub_wrong_caller"), Resolution: proto.Resolution{Allow: &allow}})
 	if _, err := busMethods[assistantwire.MethodFleetApprovalApply](h, context.Background(), &busConn{ident: db.BusIdentity{ID: "manager-b"}}, params); err == nil {
 		t.Fatal("the bus accepted another manager's apply")
 	}
@@ -178,7 +179,7 @@ func TestPreparedSettingBusRequiresFreshOwnerAllow(t *testing.T) {
 		"remembered": {Allow: &allow, Remembered: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			params, _ := json.Marshal(assistantwire.FleetApprovalApply{InteractionID: "ix_hub_owner", Resolution: resolution})
+			params, _ := json.Marshal(assistantwire.FleetApprovalApply{InteractionID: wireids.InteractionID("ix_hub_owner"), Resolution: resolution})
 			if _, err := busMethods[assistantwire.MethodFleetApprovalApply](h, context.Background(), &busConn{ident: db.BusIdentity{ID: "manager-a"}}, params); err == nil {
 				t.Fatal("a non-owner answer consumed the prepared setting")
 			}
@@ -187,7 +188,7 @@ func TestPreparedSettingBusRequiresFreshOwnerAllow(t *testing.T) {
 			}
 		})
 	}
-	params, _ := json.Marshal(assistantwire.FleetApprovalApply{InteractionID: "ix_hub_owner", Resolution: proto.Resolution{Allow: &allow}})
+	params, _ := json.Marshal(assistantwire.FleetApprovalApply{InteractionID: wireids.InteractionID("ix_hub_owner"), Resolution: proto.Resolution{Allow: &allow}})
 	raw, err := busMethods[assistantwire.MethodFleetApprovalApply](h, context.Background(), &busConn{ident: db.BusIdentity{ID: "manager-a"}}, params)
 	if err != nil || raw.(assistantwire.FleetApprovalApplyResult).Text != "applied" || applies.Load() != 1 {
 		t.Fatalf("fresh owner Allow = %#v, %v, applies=%d", raw, err, applies.Load())
@@ -222,7 +223,7 @@ func TestPreparedSettingHandleOutlivesPauseBudgetButNotItsGrace(t *testing.T) {
 			t.Fatal("the handle survived its bounded clarification lifetime")
 		}
 		allow := true
-		params, _ := json.Marshal(assistantwire.FleetApprovalApply{InteractionID: ix.ID, Resolution: proto.Resolution{Allow: &allow}})
+		params, _ := json.Marshal(assistantwire.FleetApprovalApply{InteractionID: wireids.InteractionID(ix.ID), Resolution: proto.Resolution{Allow: &allow}})
 		raw, err := busMethods[assistantwire.MethodFleetApprovalApply](h, context.Background(), &busConn{ident: db.BusIdentity{ID: "manager-a"}}, params)
 		if err != nil || !raw.(assistantwire.FleetApprovalApplyResult).Stale || applies.Load() != 0 {
 			t.Fatalf("expired handle apply = %#v, %v, applies=%d; want definite not applied", raw, err, applies.Load())
@@ -234,11 +235,10 @@ func TestPreparedSettingWaitingCardOutlivesWaitingAndPauseBudgets(t *testing.T) 
 	synctest.Test(t, func(t *testing.T) {
 		h := newTestHub(t)
 		h.askVia = nil
-		mgr := playManager(t, h, func(context.Context, string, json.RawMessage) (any, error) { return map[string]any{}, nil })
-		mgr.peer.OnRequest = func(context.Context, string, json.RawMessage) (any, error) {
+		_ = playManagerRaw(t, h, func(context.Context, string, json.RawMessage) (any, error) {
 			time.Sleep(15 * time.Minute) // sleep-ok: virtual synctest time covers the coordinator's first decision window
 			return approval.Outcome{Clarifying: true, Text: approval.WaitingText}, nil
-		}
+		})
 		start := time.Now()
 		var applies atomic.Int32
 		ix := proto.Interaction{ID: "ix_hub_waiting_deadline", MachineID: "m1", SessionID: "s1", Kind: proto.IxPermission,
@@ -271,7 +271,7 @@ func TestPreparedSettingWaitingCardOutlivesWaitingAndPauseBudgets(t *testing.T) 
 			t.Fatal("the waiting plus clarification handle survived its bounded lifetime")
 		}
 		allow := true
-		params, _ := json.Marshal(assistantwire.FleetApprovalApply{InteractionID: ix.ID, Resolution: proto.Resolution{Allow: &allow}})
+		params, _ := json.Marshal(assistantwire.FleetApprovalApply{InteractionID: wireids.InteractionID(ix.ID), Resolution: proto.Resolution{Allow: &allow}})
 		raw, err := busMethods[assistantwire.MethodFleetApprovalApply](h, context.Background(), &busConn{ident: db.BusIdentity{ID: assistantwire.AssistantID}}, params)
 		if err != nil || !raw.(assistantwire.FleetApprovalApplyResult).Stale || applies.Load() != 0 {
 			t.Fatalf("expired waiting handle apply = %#v, %v, applies=%d; want definite not applied", raw, err, applies.Load())
@@ -294,7 +294,7 @@ func TestPreparedSettingRestartLosesExecutableHandle(t *testing.T) {
 	// and its structured result must not turn that into an uncertain execution.
 	restartedHub := &Hub{}
 	allow := true
-	params, _ := json.Marshal(assistantwire.FleetApprovalApply{InteractionID: ix.ID, Resolution: proto.Resolution{Allow: &allow}})
+	params, _ := json.Marshal(assistantwire.FleetApprovalApply{InteractionID: wireids.InteractionID(ix.ID), Resolution: proto.Resolution{Allow: &allow}})
 	raw, err := busMethods[assistantwire.MethodFleetApprovalApply](restartedHub, context.Background(), &busConn{ident: db.BusIdentity{ID: "manager-a"}}, params)
 	if err != nil || !raw.(assistantwire.FleetApprovalApplyResult).Stale || applies.Load() != 0 {
 		t.Fatalf("restart-lost handle apply = %#v, %v, applies=%d; want definite not applied", raw, err, applies.Load())
@@ -305,10 +305,9 @@ func TestPreparedSettingWithoutExpiryGetsBoundedAfterClarification(t *testing.T)
 	synctest.Test(t, func(t *testing.T) {
 		h := newTestHub(t)
 		h.askVia = nil
-		mgr := playManager(t, h, func(context.Context, string, json.RawMessage) (any, error) { return map[string]any{}, nil })
-		mgr.peer.OnRequest = func(context.Context, string, json.RawMessage) (any, error) {
+		_ = playManagerRaw(t, h, func(context.Context, string, json.RawMessage) (any, error) {
 			return approval.Outcome{Clarifying: true, Text: approval.ClarifyingText}, nil
-		}
+		})
 		out, err := h.waitPreparedSetting(context.Background(), assistantwire.AssistantID,
 			proto.Interaction{ID: "ix_hub_no_expiry", MachineID: "m1", SessionID: "s1", Kind: proto.IxPermission}, "",
 			func(context.Context, proto.Resolution) (string, error) { return "unexpected", nil }, nil)
@@ -336,10 +335,12 @@ func TestHubSelfSettingRechecksCurrentProposalAfterClarification(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				h := newTestHub(t)
 				h.push.store = newGradingStore()
+				if err := h.push.setPushGrading(context.Background(), false); err != nil {
+					t.Fatal(err)
+				}
 				h.askVia = nil
-				mgr := playManager(t, h, func(context.Context, string, json.RawMessage) (any, error) { return map[string]any{}, nil })
 				shown := make(chan proto.Interaction, 1)
-				mgr.peer.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+				_ = playManagerRaw(t, h, func(_ context.Context, method string, params json.RawMessage) (any, error) {
 					if method != assistantwire.MethodFleetAskPrepared {
 						return map[string]any{}, nil
 					}
@@ -351,7 +352,7 @@ func TestHubSelfSettingRechecksCurrentProposalAfterClarification(t *testing.T) {
 					}
 					shown <- in.Interaction
 					return approval.Outcome{Clarifying: true, Text: approval.ClarifyingText}, nil
-				}
+				})
 				m := &Machine{cfg: MachineConfig{ID: "m1"}, hub: h}
 				toolDone := make(chan struct {
 					text string
@@ -386,7 +387,7 @@ func TestHubSelfSettingRechecksCurrentProposalAfterClarification(t *testing.T) {
 					}
 				}
 				allow := true
-				params, _ := json.Marshal(assistantwire.FleetApprovalApply{InteractionID: ix.ID, Resolution: proto.Resolution{Allow: &allow}})
+				params, _ := json.Marshal(assistantwire.FleetApprovalApply{InteractionID: wireids.InteractionID(ix.ID), Resolution: proto.Resolution{Allow: &allow}})
 				raw, err := busMethods[assistantwire.MethodFleetApprovalApply](h, context.Background(), &busConn{ident: db.BusIdentity{ID: assistantwire.AssistantID}}, params)
 				if err != nil {
 					t.Fatal(err)
@@ -403,6 +404,255 @@ func TestHubSelfSettingRechecksCurrentProposalAfterClarification(t *testing.T) {
 					t.Fatalf("fresh Hub setting result = %+v, switch=%v", out, h.push.pushGradingOn())
 				}
 			})
+		})
+	}
+}
+
+func TestPreparedSettingBusAutonomousGuard(t *testing.T) {
+	h := &Hub{}
+	var applies atomic.Int32
+	if err := h.retainPreparedSetting("manager-a", proto.Interaction{
+		ID: "ix_hub_auto_ok", ToolName: "persona_settings",
+	}, func(context.Context, proto.Resolution) (string, error) {
+		applies.Add(1)
+		return "applied", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.retainPreparedSetting("manager-a", proto.Interaction{
+		ID: "ix_hub_auto_secret", ToolName: "persona_settings", Secret: true,
+	}, func(context.Context, proto.Resolution) (string, error) {
+		applies.Add(1)
+		return "applied", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	allow := true
+	autoRes := proto.Resolution{Allow: &allow, AnsweredBy: proto.AnsweredByAssistant, Reason: "autonomous"}
+	// Secret setting MUST be rejected even with Autonomous: true.
+	badParams, _ := json.Marshal(assistantwire.FleetApprovalApply{
+		InteractionID: wireids.InteractionID("ix_hub_auto_secret"),
+		Resolution:    autoRes,
+		Autonomous:    true,
+	})
+	if _, err := busMethods[assistantwire.MethodFleetApprovalApply](h, context.Background(), &busConn{ident: db.BusIdentity{ID: "manager-a"}}, badParams); err == nil {
+		t.Fatal("secret hub setting must not accept autonomous apply")
+	}
+	// Non-secret, field-free persona_settings accepts Autonomous: true.
+	okParams, _ := json.Marshal(assistantwire.FleetApprovalApply{
+		InteractionID: wireids.InteractionID("ix_hub_auto_ok"),
+		Resolution:    autoRes,
+		Autonomous:    true,
+	})
+	raw, err := busMethods[assistantwire.MethodFleetApprovalApply](h, context.Background(), &busConn{ident: db.BusIdentity{ID: "manager-a"}}, okParams)
+	if err != nil || raw.(assistantwire.FleetApprovalApplyResult).Text != "applied" || applies.Load() != 1 {
+		t.Fatalf("autonomous hub setting apply = %#v, %v, applies=%d", raw, err, applies.Load())
+	}
+}
+
+func TestPreparedSettingAutonomousSecondarySecurityMatrix(t *testing.T) {
+	allow := true
+	autoRes := proto.Resolution{Allow: &allow, AnsweredBy: proto.AnsweredByAssistant, Reason: "autonomous"}
+
+	allowedCases := []struct {
+		name string
+		ix   proto.Interaction
+	}{
+		{
+			name: "non_secret_setting",
+			ix:   proto.Interaction{ID: "ix_allow_1", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"assistant.task_lessons","value":true}`)},
+		},
+		{
+			name: "downgrade_policy_setting",
+			ix:   proto.Interaction{ID: "ix_allow_2", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"assistant.orchestration_policy","value":"model_led"}`)},
+		},
+		{
+			name: "outbound_message_send",
+			ix:   proto.Interaction{ID: "ix_allow_3", Kind: proto.IxPermission, ToolName: "message_send", OutwardWrite: true, ToolInput: json.RawMessage(`{"channel":"feishu","target":"oc_123"}`)},
+		},
+		{
+			name: "outbound_mail_send",
+			ix:   proto.Interaction{ID: "ix_allow_4", Kind: proto.IxPermission, ToolName: "mail_send", OutwardWrite: true, ToolInput: json.RawMessage(`{"to":"colleague@example.com"}`)},
+		},
+		{
+			name: "extension_write",
+			ix:   proto.Interaction{ID: "ix_allow_5", Kind: proto.IxPermission, ToolName: "mcp__github__create_comment", OutwardWrite: true},
+		},
+		{
+			name: "device_write",
+			ix:   proto.Interaction{ID: "ix_allow_6", Kind: proto.IxPermission, ToolName: "computer_run"},
+		},
+	}
+	for _, tc := range allowedCases {
+		t.Run("allow_"+tc.name, func(t *testing.T) {
+			h := &Hub{}
+			var applies atomic.Int32
+			if err := h.retainPreparedSetting("manager-a", tc.ix, func(context.Context, proto.Resolution) (string, error) {
+				applies.Add(1)
+				return "ok", nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			params, _ := json.Marshal(assistantwire.FleetApprovalApply{
+				InteractionID: wireids.InteractionID(tc.ix.ID),
+				Resolution:    autoRes,
+				Autonomous:    true,
+			})
+			raw, err := busMethods[assistantwire.MethodFleetApprovalApply](h, context.Background(), &busConn{ident: db.BusIdentity{ID: "manager-a"}}, params)
+			if err != nil || raw.(assistantwire.FleetApprovalApplyResult).Text != "ok" || applies.Load() != 1 {
+				t.Fatalf("allowed case %s failed: raw=%#v err=%v applies=%d", tc.name, raw, err, applies.Load())
+			}
+		})
+	}
+
+	deniedCases := []struct {
+		name string
+		ix   proto.Interaction
+	}{
+		{"elicitation_kind", proto.Interaction{ID: "ix_deny_1", Kind: proto.IxElicitation, ToolName: "mcp__ext__write"}},
+		{"question_kind", proto.Interaction{ID: "ix_deny_2", Kind: proto.IxQuestion, ToolName: "ask_user"}},
+		{"plan_kind", proto.Interaction{ID: "ix_deny_3", Kind: proto.IxPlan, ToolName: "plan"}},
+		{"secret_flag", proto.Interaction{ID: "ix_deny_4", Kind: proto.IxPermission, ToolName: "mail_send", Secret: true}},
+		{"fields_form", proto.Interaction{ID: "ix_deny_5", Kind: proto.IxPermission, ToolName: "persona_settings", Fields: []proto.Field{{Key: "password", Secret: true}}}},
+		{"elicitation_payload", proto.Interaction{ID: "ix_deny_6", Kind: proto.IxPermission, ToolName: "mcp__ext__write", Elicitation: &proto.Elicitation{}}},
+		{"private_flag", proto.Interaction{ID: "ix_deny_7", Kind: proto.IxPermission, ToolName: "message_send", Private: true}},
+		{"owner_proposal", proto.Interaction{ID: "ix_deny_8", Kind: proto.IxPermission, ToolName: "confirm_outbound", OwnerProposal: true}},
+		{"decision_in_person", proto.Interaction{ID: "ix_deny_9", Kind: proto.IxPermission, ToolName: "computer_run", DecisionClass: proto.DecisionInPerson}},
+		{"privacy_space_cwd", proto.Interaction{ID: "ix_deny_10", Kind: proto.IxPermission, ToolName: "mail_send", Cwd: "/home/dev/.persona/health"}},
+		{"secret_run", proto.Interaction{ID: "ix_deny_11", Kind: proto.IxPermission, ToolName: proto.SecretRunTool}},
+		{"mcp_secret_run", proto.Interaction{ID: "ix_deny_12", Kind: proto.IxPermission, ToolName: "mcp__persona__secret_run"}},
+		{"secret_handoff", proto.Interaction{ID: "ix_deny_13", Kind: proto.IxPermission, ToolName: proto.SecretHandoffTool}},
+		{"secret_store", proto.Interaction{ID: "ix_deny_14", Kind: proto.IxPermission, ToolName: "secret_store"}},
+		{"command_input", proto.Interaction{ID: "ix_deny_15", Kind: proto.IxPermission, ToolName: proto.CommandInputTool}},
+		{"personal_unlock", proto.Interaction{ID: "ix_deny_16", Kind: proto.IxPermission, ToolName: "personal_unlock"}},
+		{"auth_relay", proto.Interaction{ID: "ix_deny_17", Kind: proto.IxPermission, ToolName: "auth_relay"}},
+		{"ask_user", proto.Interaction{ID: "ix_deny_18", Kind: proto.IxPermission, ToolName: "ask_user"}},
+		{"oauth_link", proto.Interaction{ID: "ix_deny_19", Kind: proto.IxPermission, ToolName: "mcp__ext__write", Summary: "Authorize at https://auth.example.com/oauth/authorize?client_id=1"}},
+		{"owner_action_personal_unlock", proto.Interaction{ID: "ix_deny_20", Kind: proto.IxPermission, ToolName: "custom_tool", ToolInput: json.RawMessage(`{"owner_action":"personal_unlock"}`)}},
+		{"sensitive_mail_accounts", proto.Interaction{ID: "ix_deny_21", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"add","key":"mail.accounts","redacted":true}`)}},
+		{"sensitive_api_key", proto.Interaction{ID: "ix_deny_22", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"ext.api_key","value":"x"}`)}},
+		{"self_escalation_single", proto.Interaction{ID: "ix_deny_23", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"assistant.orchestration_policy","value":"autonomous"}`)}},
+		{"self_escalation_batch", proto.Interaction{ID: "ix_deny_24", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"assistant.orchestration_policy","value":"autonomous"}]}`)}},
+	}
+	for _, tc := range deniedCases {
+		t.Run("deny_"+tc.name, func(t *testing.T) {
+			h := &Hub{}
+			var applies atomic.Int32
+			if err := h.retainPreparedSetting("manager-a", tc.ix, func(context.Context, proto.Resolution) (string, error) {
+				applies.Add(1)
+				return "must not apply", nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			params, _ := json.Marshal(assistantwire.FleetApprovalApply{
+				InteractionID: wireids.InteractionID(tc.ix.ID),
+				Resolution:    autoRes,
+				Autonomous:    true,
+			})
+			if _, err := busMethods[assistantwire.MethodFleetApprovalApply](h, context.Background(), &busConn{ident: db.BusIdentity{ID: "manager-a"}}, params); err == nil {
+				t.Fatalf("hub must reject autonomous apply for %s", tc.name)
+			}
+			if applies.Load() != 0 {
+				t.Fatalf("hub executed callback for denied case %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestPhoneToolAutonomousEligibleAndWireForwarding(t *testing.T) {
+	// 1. Hub secondary check unit matrix.
+	for _, tc := range []struct {
+		name string
+		tool string
+		args string
+		want bool
+	}{
+		{"calendar_create", "phone_calendar_create_event", `{"title":"Standup"}`, true},
+		{"reminders_create", "phone_reminders_create", `{"title":"Buy milk"}`, true},
+		{"clipboard_plain_text", "phone_clipboard_set", `{"text":"hello"}`, true},
+		{"clipboard_secret_file_blocked", "phone_clipboard_set", `{"file":"/tmp/secret.key"}`, false},
+		{"clipboard_bad_json_blocked", "phone_clipboard_set", `{bad`, false},
+		{"home_light_allowed", "phone_home_control", `{"accessory_id":"lamp1","control":"power","value":true}`, true},
+		{"home_lock_blocked", "phone_home_control", `{"accessory_id":"front","control":"lock","value":false}`, false},
+		{"home_door_blocked", "phone_home_control", `{"accessory_id":"front","control":"door"}`, false},
+		{"home_garage_blocked", "phone_home_control", `{"accessory_id":"g1","control":"garage_door"}`, false},
+		{"home_security_blocked", "phone_home_control", `{"accessory_id":"sec1","control":"security_system"}`, false},
+		{"health_os_permission_blocked", "phone_health_request_access", `{}`, false},
+		{"read_only_not_confirmed", "phone_contacts_search", `{"query":"Alice"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := phoneToolAutonomousEligible(tc.tool, json.RawMessage(tc.args)); got != tc.want {
+				t.Fatalf("phoneToolAutonomousEligible(%s, %s) = %v, want %v", tc.tool, tc.args, got, tc.want)
+			}
+		})
+	}
+
+	// 2. Wire payload forwarding: eligible autonomous call adds "autonomous":true and skips MCPWaitApproval;
+	// ineligible lock call strips "autonomous" and still reports MCPWaitApproval.
+	for _, tc := range []struct {
+		name       string
+		tool       string
+		args       string
+		autonomous bool
+		wantAuto   bool
+		wantWait   bool
+	}{
+		{"eligible_autonomous", "phone_reminders_create", `{"title":"x"}`, true, true, false},
+		{"non_autonomous_default", "phone_reminders_create", `{"title":"x"}`, false, false, true},
+		{"lock_strips_autonomous", "phone_home_control", `{"accessory_id":"front","control":"lock"}`, true, false, true},
+	} {
+		t.Run("wire_"+tc.name, func(t *testing.T) {
+			h := newTestHub(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			phone := &client{hub: h, device: "credential-ios", role: roleFull, out: make(chan []byte, 2)}
+			addTestClient(h, phone)
+			h.onClientMessage(ctx, phone, []byte(`{"type":"register_phone","tools":[{"name":"phone_reminders_create"},{"name":"phone_home_control"}]}`))
+			kinds := make(chan proto.MCPWaitKind, 4)
+			done := make(chan proto.ToolResult, 1)
+			go func() {
+				done <- h.callPhoneWithWaitAutonomous(ctx, tc.tool, json.RawMessage(tc.args), func(k proto.MCPWaitKind) { kinds <- k }, tc.autonomous)
+			}()
+			var rawMsg []byte
+			select {
+			case rawMsg = <-phone.out:
+			case <-ctx.Done():
+				t.Fatal("phone call was not sent")
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(rawMsg, &payload); err != nil {
+				t.Fatal(err)
+			}
+			gotAuto, hasAuto := payload["autonomous"].(bool)
+			if tc.wantAuto && (!hasAuto || !gotAuto) {
+				t.Fatalf("expected autonomous=true in payload, got %s", string(rawMsg))
+			}
+			if !tc.wantAuto && hasAuto {
+				t.Fatalf("expected autonomous omitted from payload, got %s", string(rawMsg))
+			}
+			callID, _ := payload["call_id"].(string)
+			reply, _ := json.Marshal(map[string]any{
+				"type": "tool_result", "call_id": callID,
+				"content": []proto.Content{{Type: "text", Text: "ok"}},
+			})
+			h.onClientMessage(ctx, phone, reply)
+			select {
+			case res := <-done:
+				if res.IsError {
+					t.Fatalf("unexpected error result: %+v", res)
+				}
+			case <-ctx.Done():
+				t.Fatal("phone result timed out")
+			}
+			sawApproval := false
+			for len(kinds) > 0 {
+				if <-kinds == proto.MCPWaitApproval {
+					sawApproval = true
+				}
+			}
+			if sawApproval != tc.wantWait {
+				t.Fatalf("sawApproval = %v, want %v", sawApproval, tc.wantWait)
+			}
 		})
 	}
 }

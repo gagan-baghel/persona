@@ -1,0 +1,11 @@
+{
+  "scope": "checklist",
+  "object_ref": "obj_7f2a",
+  "base_revision": 18,
+  "request_id": "req_38ca",
+  "operations": [
+    {"op": "update_entry", "entry_id": "entry_03", "text": "Pack art supplies"},
+    {"op": "add_entry", "entry_id": "entry_04", "text": "Pack water"}
+  ],
+  "approval_summary": "Clarify which supplies to pack and add water to the packing list."
+}

@@ -6,9 +6,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const live = vi.hoisted(() => ({ thinking: false }));
+vi.hoisted(() => {
+  globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
+});
 vi.mock("../../lib/live", async (load) => ({ ...(await load<typeof import("../../lib/live")>()), useSessionLive: () => (live.thinking ? { thinking: true } : null) }));
 
 import { emptyTaskIndex } from "../../lib/tasks";
+import { loadPages } from "../../lib/lazy-page";
 import type { Item } from "../../lib/types";
 import { segmentIdentity, type Segment, type Step } from "../../lib/turns";
 import { ChatContext, type ChatContextValue } from "./chat-context";
@@ -53,9 +57,9 @@ beforeEach(() => {
   root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
-function draw(s: Segment, isLive: boolean, style: "agents" | "assistant" = "agents") {
+function draw(s: Segment, isLive: boolean, style: "agents" | "assistant" = "agents", streaming?: string) {
   const ctx: ChatContextValue = { tasks: emptyTaskIndex(), subagents: [], scope: "x:", lineStyle: style };
-  act(() => root.render(<ChatContext.Provider value={ctx}><SegmentView key={segmentIdentity(s)} seg={s} live={isLive} mid="m" sid="s" expandFold={async () => {}} /></ChatContext.Provider>));
+  return act(() => root.render(<ChatContext.Provider value={ctx}><SegmentView key={segmentIdentity(s)} seg={s} live={isLive} mid="m" sid="s" streaming={streaming} expandFold={async () => {}} /></ChatContext.Provider>));
 }
 const groupsShown = () => [...host.querySelectorAll<HTMLElement>("[data-work-group]")];
 const head = (g: HTMLElement) => g.querySelector<HTMLButtonElement>(":scope > button")!;
@@ -67,6 +71,9 @@ const tap = (b: HTMLElement) => act(() => b.click());
 const loaded = () => act(async () => { await vi.dynamicImportSettled(); });
 const rows = () => [...host.querySelectorAll("[data-action-row]")].map((r) => r.textContent ?? "");
 const thoughtRows = () => [...host.querySelectorAll<HTMLElement>('[data-thinking="words"] > div')];
+const slot = () => host.querySelector("[data-latest-text]");
+const detail = () => outer().querySelector("[data-work-detail]");
+const occurrences = (text: string) => (host.textContent ?? "").split(text).length - 1;
 
 describe.each(["agents", "assistant"] as const)("%s: the timeline", (style) => {
   it("a finished turn is one folded line; opened, its narration and inner summaries, each open with every row", async () => {
@@ -129,7 +136,7 @@ describe.each(["agents", "assistant"] as const)("%s: the timeline", (style) => {
   it("live: the last run is Working… with its own clock, earlier runs are done; nothing opens by itself", async () => {
     draw(seg(running), true, style);
     expect(groupsShown()).toHaveLength(1);
-    expect(title(outer())).toContain(style === "agents" ? "正在运行 echo 13" : "正在工作…");
+    expect(title(outer())).toContain("正在运行命令");
     expect(head(outer()).querySelector("[data-work-elapsed]")).not.toBeNull();
     expect(head(outer()).getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector("[data-latest-text]")?.textContent).toContain("Checking once more.");
@@ -143,29 +150,47 @@ describe.each(["agents", "assistant"] as const)("%s: the timeline", (style) => {
     expect(rows().join(" ")).toContain("echo 13");
   });
 
-  it("shows current narration once, then restores it between its tools when newer words arrive (#10246)", async () => {
+  it("moves the collapsed preview into the open timeline and keeps it there as newer words arrive", async () => {
     const prefix = [tool(1), words(3, "Current narration B."), tool(4)];
     draw(seg(prefix), true, style);
     expect(head(outer()).getAttribute("aria-expanded")).toBe("false");
+    expect(slot()?.textContent).toContain("Current narration B.");
     tap(head(outer()));
     await loaded();
-    const occurrences = (text: string) => (host.textContent ?? "").split(text).length - 1;
+    expect(slot()).toBeNull();
     expect(occurrences("Current narration B.")).toBe(1);
-    expect(outer().textContent).not.toContain("Current narration B.");
-    expect(rows().join(" ")).toContain("echo 4");
-    // A newly streamed segment replaces B in the slot: B is now inspectable in chronology.
-    const ctx: ChatContextValue = { tasks: emptyTaskIndex(), subagents: [], scope: "x:", lineStyle: style };
-    act(() => root.render(<ChatContext.Provider value={ctx}><SegmentView key={segmentIdentity(seg(prefix))} seg={seg(prefix)} live mid="m" sid="s" streaming="New narration D." expandFold={async () => {}} /></ChatContext.Provider>));
+    const narration = () => [...outer().querySelectorAll("[data-answer]")].find((el) => el.textContent === "Current narration B.");
+    const previous = narration();
+    expect(previous).toBeDefined();
+    tap(head(inner()[0]));
+    const timeline = detail()!.textContent!;
+    expect(timeline.indexOf("echo 1")).toBeLessThan(timeline.indexOf("Current narration B."));
+    expect(timeline.indexOf("Current narration B.")).toBeLessThan(timeline.indexOf("echo 4"));
+    draw(seg(prefix), true, style, "New narration D.");
+    expect(narration()).toBe(previous);
     expect(occurrences("Current narration B.")).toBe(1);
     expect(occurrences("New narration D.")).toBe(1);
-    const detail = outer().querySelector("[data-work-detail]")!.textContent!;
-    expect(detail.indexOf("echo 1")).toBeLessThan(detail.indexOf("Current narration B."));
-    expect(detail.indexOf("Current narration B.")).toBeLessThan(detail.indexOf("echo 4"));
+    expect(detail()?.textContent).toContain("New narration D.");
+    expect(detail()?.contains(slot())).toBe(true);
+    expect(slot()?.closest('[style*="grid-template-rows"]')).toBeNull();
+    const openSlot = slot();
+    tap(head(outer()));
+    expect(detail()?.contains(slot())).not.toBe(true);
+    expect(slot()).toBe(openSlot);
+    expect(slot()?.textContent).toContain("New narration D.");
+    expect(occurrences("New narration D.")).toBe(1);
+    tap(head(outer()));
     draw(seg([...prefix, words(6, "New narration D.")]), true, style);
+    expect(detail()?.textContent).toContain("New narration D.");
+    expect(slot()).toBe(openSlot);
     expect(occurrences("New narration D.")).toBe(1);
     draw(seg([...prefix, words(6, "New narration D."), words(7, "Final answer.")]), false, style);
     expect(head(outer()).getAttribute("aria-expanded")).toBe("false");
+    expect(slot()).toBe(openSlot);
     tap(head(outer()));
+    expect(slot()?.textContent).toContain("Final answer.");
+    expect(detail()?.textContent).not.toContain("Final answer.");
+    expect(detail()?.textContent).toContain("New narration D.");
     expect(occurrences("Final answer.")).toBe(1);
     expect(occurrences("Current narration B.")).toBe(1);
     expect(occurrences("New narration D.")).toBe(1);
@@ -174,6 +199,60 @@ describe.each(["agents", "assistant"] as const)("%s: the timeline", (style) => {
     draw(seg([...prefix, words(6, "New narration D."), words(7, "Final answer.")]), false, style);
     expect(occurrences("Final answer.")).toBe(1);
     expect(occurrences("Current narration B.")).toBe(1);
+  });
+
+  it("keeps narration in the reply slot when there is no inspectable work", () => {
+    draw(seg([]), true, style, "Just narration.");
+    expect(groupsShown()).toHaveLength(0);
+    expect(slot()?.textContent).toContain("Just narration.");
+    draw(seg([words(1, "Just narration.")]), true, style);
+    expect(head(outer()).disabled).toBe(true);
+    expect(slot()?.textContent).toContain("Just narration.");
+    expect(occurrences("Just narration.")).toBe(1);
+  });
+
+  it.each(["image", "tool view"])("keeps the %s before the text when the timeline opens", async (kind) => {
+    const call = tool(1) as Extract<Step, { kind: "tool" }>;
+    const selector = kind === "image" ? "[data-turn-images]" : "[data-tool-views]";
+    if (kind === "image") {
+      call.use = { ...call.use, tool_name: "Read", tool_input: { file_path: "example.png" } };
+    } else {
+      const view = { title: "Example", sections: [{ items: [{ type: "text", text: "Tool output" }] }] };
+      call.result = { ...call.result!, tool_views: [view] };
+    }
+    await draw(seg([call, words(3, "Here is what it shows.")]), true, style);
+    await act(async () => { await loadPages(); await vi.dynamicImportSettled(); });
+    const card = host.querySelector(selector);
+    expect(card).not.toBeNull();
+    tap(head(outer()));
+    expect(slot()?.textContent).toContain("Here is what it shows.");
+    expect(card!.compareDocumentPosition(slot()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps narration in the rail when a failed notification produces no card", async () => {
+    const call = tool(1) as Extract<Step, { kind: "tool" }>;
+    call.use = { ...call.use, tool_name: "mcp__persona__notify_user", tool_input: { title: "Example" } };
+    call.result = { ...call.result!, is_error: true };
+    await draw(seg([call, words(3, "The notification failed.")]), true, style);
+    await loaded();
+    tap(head(outer()));
+    expect(host.querySelector("[data-notify-user-cards]")).toBeNull();
+    expect(detail()?.textContent).toContain("The notification failed.");
+  });
+
+  it("an interrupted history turn moves its latest narration on every toggle without duplicating it", async () => {
+    const stopped = { ...seg([tool(1), words(3, "Stopped narration."), tool(4)]), cut: true };
+    draw(stopped, false, style);
+    expect(slot()?.textContent).toContain("Stopped narration.");
+    tap(head(outer()));
+    await loaded();
+    expect(slot()).toBeNull();
+    expect(occurrences("Stopped narration.")).toBe(1);
+    const detail = outer().querySelector("[data-work-detail]")!.textContent!;
+    expect(detail).toMatch(/echo 1.*Stopped narration\..*echo 4/s);
+    tap(head(outer()));
+    expect(slot()?.textContent).toContain("Stopped narration.");
+    expect(occurrences("Stopped narration.")).toBe(1);
   });
 
   it("the live Thinking line is drawn once, in the innermost live group", () => {

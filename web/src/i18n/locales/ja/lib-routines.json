@@ -29,6 +29,10 @@
   "off": "オフ",
   "next": "次回：{moment} · {until}",
   "last": "前回：{moment} · {status}",
+  "status_accepted": "受け付けました",
+  "status_running": "実行中",
+  "status_unconfirmed": "結果は未確認です",
+  "status_succeeded": "完了",
   "status_failed": "失敗",
   "status_skipped": "スキップ",
   "status_ran": "実行済み",
@@ -66,5 +70,6 @@
   "cron_example_weekdays": "平日 9:00",
   "cron_example_monthly": "毎月 1 日 10:00",
   "skip_next_pending": "{when} の実行をスキップします",
-  "status_owner_skipped": "自分でスキップ"
+  "status_owner_skipped": "自分でスキップ",
+  "status_quiet": "報告なし"
 }

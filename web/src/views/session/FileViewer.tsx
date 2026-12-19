@@ -1,5 +1,6 @@
 // The file viewer as its own panel (a path from a tool step or a message; docs/apple/ios.md "File viewer"):
 // shares the unified File Workbench (FilesPanel) with a collapsible directory tree and in-place file switching.
+import type { MarkdownAnchor } from "../../lib/comments";
 import { dirName, fileName } from "../../lib/files";
 import { relativeSegments, sameTreePath } from "../../lib/files-tree";
 import { openPanel } from "../../lib/panel";
@@ -13,6 +14,7 @@ export function FileViewerPanel({
   cwd,
   line,
   to,
+  markdown,
   readOnly,
   onClose,
 }: {
@@ -22,6 +24,7 @@ export function FileViewerPanel({
   cwd?: string;
   line?: number;
   to?: number;
+  markdown?: MarkdownAnchor;
   readOnly?: boolean;
   onClose: () => void;
 }) {
@@ -47,6 +50,7 @@ export function FileViewerPanel({
       file={path}
       line={line}
       to={to}
+      markdown={markdown}
       readOnly={readOnly}
       onClose={onClose}
       // Show in Files: the Files panel at its folder, the file marked (#5827). Omitted in read-only mode so it cannot escape to writable file management.

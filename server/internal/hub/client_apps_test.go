@@ -129,6 +129,18 @@ func TestClientAppSanitizeAndPrune(t *testing.T) {
 	}
 }
 
+func TestClientAppInventoryExpiresWithoutAnotherHello(t *testing.T) {
+	hub := newTestHub(t)
+	now := time.Now().UTC()
+	hub.apps.byCred = map[string]assistantwire.ClientApp{
+		"stale": {Platform: "ios", Version: "1", SeenAt: now.Add(-clientAppsMaxAge - time.Second)},
+		"kept":  {Platform: "android", Version: "2", SeenAt: now},
+	}
+	if apps := hub.clientAppList(t.Context()); len(apps) != 1 || apps[0].Version != "2" {
+		t.Fatalf("read returned stale apps: %+v", apps)
+	}
+}
+
 // End to end in the hub and the assistant: an iPhone's hello reaches the <persona-context> a node gets for an
 // assistant message, after the phone has gone (the app in the background).
 func TestClientAppVersionInAssistantContext(t *testing.T) {

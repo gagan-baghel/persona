@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/kbwire"
@@ -31,6 +32,9 @@ const (
 	MinutesMinCalendar = 5 * 60
 	// MinutesLineRunes: a transcript line, or a photo's text, longer than this is cut where the model reads it.
 	MinutesLineRunes = 4000
+	// CalendarAhead is how long before a recording a calendar item or imported meeting may start and still be the one
+	// it recorded (InMatchWindow).
+	CalendarAhead = 15 * time.Minute
 	// MinutesHubWait is how long a hub-mode meeting's minutes wait for its final transcript after the complete upload.
 	MinutesHubWait = 45 * time.Minute
 	// SpeakersFinalWait is the minimum wait for speaker separation after the final transcript was stored (#17674).
@@ -42,12 +46,13 @@ const (
 	PhotoLabel = "photo:"
 	// The kinds of knowledge-base entry the recordings' writers name.
 	KindRecording = "recordings"
+	KindProject   = "projects"
 	KindMeeting   = "meetings"
 	KindEvent     = "events"
-	// DirAudio is the subdirectory under DirAttachments holding a hub-mode
-	// meeting's ephemeral audio (recordings/<id>/attachments/audio/); backups
-	// omit it so audio never outlives post-minutes deletion.
-	DirAudio = "audio"
+	// DirAudio is the subdirectory under DirAttachments holding temporary
+	// meeting and day audio. Backups omit the entire subtree.
+	DirAudio             = "audio"
+	DayAudioDeadlineFile = "day.until"
 	// The day recap's files next to a day recording's meta.json.
 	RecapFile      = "recap.json"
 	RecapMarkdown  = "recap.md"
@@ -57,7 +62,7 @@ const (
 )
 
 // IsMeetingAudioPath reports whether kbRelPath (slash-separated, relative to a
-// knowledge-base root) is a recording's ephemeral hub-transcribed audio
+// knowledge-base root) is a recording's ephemeral meeting or day audio
 // directory or a path inside it: recordings/<id>/attachments/audio[/...].
 func IsMeetingAudioPath(kbRelPath string) bool {
 	clean := path.Clean(strings.TrimPrefix(kbRelPath, "/"))
@@ -83,6 +88,24 @@ func RecordingEnd(r *Recording) time.Time {
 		end = r.StartedAt.Add(time.Minute)
 	}
 	return end
+}
+
+// MatchWindow is when a calendar item or imported meeting starts that can be the one r recorded: from CalendarAhead
+// before r started (included) until r ended (excluded, RecordingEnd). The writers match a recording in it
+// (matchCalendar), and the knowledge base folds an imported meeting's other join entries in it (kb meetingFold). False
+// for no recording or one with no start, which a stored recording always has: a damaged one matches nothing rather
+// than everything since the year 1.
+func MatchWindow(r *Recording) (from, to time.Time, ok bool) {
+	if r == nil || r.StartedAt.IsZero() {
+		return time.Time{}, time.Time{}, false
+	}
+	return r.StartedAt.Add(-CalendarAhead), RecordingEnd(r), true
+}
+
+// InMatchWindow reports whether a calendar item or imported meeting starting at at is in r's MatchWindow.
+func InMatchWindow(r *Recording, at time.Time) bool {
+	from, to, ok := MatchWindow(r)
+	return ok && !at.Before(from) && at.Before(to)
 }
 
 // MinutesSpan is the recording's start and end in the user's zone, to the second: the span minutes are about.
@@ -208,6 +231,45 @@ func MinutesPhotos(m *Minutes) map[int]bool {
 	return out
 }
 
+// MinutesArtifacts are the shared artifacts m cites (all four sections, and the overview's bullets and conclusions);
+// empty without minutes.
+func MinutesArtifacts(m *Minutes) map[int]bool {
+	out := map[int]bool{}
+	if m == nil {
+		return out
+	}
+	add := func(n int) {
+		if n > 0 {
+			out[n] = true
+		}
+	}
+	for _, p := range m.Points {
+		add(p.Artifact)
+	}
+	for _, d := range m.Decisions {
+		add(d.Artifact)
+	}
+	for _, a := range m.Actions {
+		add(a.Artifact)
+	}
+	for _, o := range m.Open {
+		add(o.Artifact)
+	}
+	if o := m.Overview; o != nil {
+		for _, c := range o.Conclusions {
+			add(c.Artifact)
+		}
+		for _, g := range o.Groups {
+			for _, t := range g.Topics {
+				for _, b := range t.Bullets {
+					add(b.Artifact)
+				}
+			}
+		}
+	}
+	return out
+}
+
 // HubTranscription is r's hub-mode transcription, nil when r is not transcribed on the hub.
 func HubTranscription(r *Recording) *MeetingTranscription {
 	if !r.HubTranscribed() {
@@ -297,6 +359,9 @@ var (
 
 // ErrTranscriptExpired: the recording was trimmed; only its minutes are kept.
 var ErrTranscriptExpired = errors.New("the transcript expired; only the minutes are kept")
+
+// ErrRecordingIncomplete: the transcript is not complete yet, so there is nothing to make minutes or a recap of.
+var ErrRecordingIncomplete = errors.New("the transcript is not complete yet")
 
 // The model purposes of the meeting recordings' calls (docs/assistant/model-config.md): the minutes job, a question
 // asked during a meeting, an attended meeting's room conversation.
@@ -492,14 +557,14 @@ func MeetingParts(before, after Meeting) []string {
 	return out
 }
 
-// roomShown is room without what only the manager reads (its batching and a lean room's bookkeeping, #8253), whose
-// changes raise no revision: the apps see nothing new of it.
+// roomShown is room without what only the manager reads (its batching and a lean room's bookkeeping, #8253, the role
+// it was told and the count of role messages, #28665), whose changes raise no revision: the apps see nothing new of it.
 func roomShown(room *MeetingRoom) *MeetingRoom {
 	if room == nil {
 		return nil
 	}
 	r := *room
-	r.Batching, r.Lean = 0, MeetingRoomLean{}
+	r.Batching, r.Lean, r.Told, r.ToldN = 0, MeetingRoomLean{}, "", 0
 	return &r
 }
 
@@ -544,28 +609,65 @@ func transcriptionShown(t *MeetingTranscription) any {
 }
 
 // TranscriptOfRecord is a recording's text of record: in device mode the upload's segments; in hub mode the hub's
-// sentences, and each upload segment the hub's sentences, taken together (their union), cover no more than half of,
-// in time order (the hub's first at the same start), with Source set (SourceHub, SourceDevice). The phone's text is
-// made on the device in the recording's language only, so in hub mode it fills only where the hub has none. Persona's
-// echo stays in it, marked (Echo: the hub's by the echo rule, the phone's as uploaded); what is built from the meeting
-// reads it through MeetingLines.
+// sentences, and each upload segment the hub's sentences, taken together (their union), cover no more than half of
+// and, for zero-length arrival-time captions (start == end), do not duplicate a nearby hub line or short consecutive
+// run of hub lines: within [-60 s, +15 s] by ordered token alignment (>= 80% similarity), and beyond +15 s up to
+// +60 s only when the normalized token sequence matches identically (covering median-calibrated captions whose
+// individual lag was shorter than the median without dropping nearby lines that differ by even one word; short
+// captions under 4 normalized runes or 3 tokens require an exact normalized token-sequence match against a single hub
+// line within [-45 s, +45 s]; because text alone cannot distinguish a lagged copy from a real repeat, any zero-length
+// caption repeating a nearby hub line within its window during a hub gap can also be dropped), in time order (the
+// hub's first at the same start), with Source set (SourceHub, SourceDevice). Timed upload segments (end > start) use
+// only the half-coverage rule so hub gaps are never dropped by text matching. The phone's text is made on the device
+// in the recording's language only, so in hub mode it fills only where the hub has none. Persona's echo stays in it,
+// marked (Echo: the hub's by the echo rule, the phone's as uploaded); what is built from the meeting reads it through
+// MeetingLines.
 func TranscriptOfRecord(hubMode bool, device, hub []kbwire.RecordingSegment) []kbwire.RecordingSegment {
 	if !hubMode {
 		return slices.Clone(device)
 	}
 	out := make([]kbwire.RecordingSegment, 0, len(hub)+len(device))
 	spans := make([][2]float64, 0, len(hub))
+	hubNorms := make([]normHubSegment, 0, len(hub))
 	for _, sg := range hub {
 		sg.Source = SourceHub
 		out = append(out, sg)
 		spans = append(spans, [2]float64{sg.Start, sg.End})
+		if tokens, runeCount := transcriptNormTokens(sg.Text); runeCount > 0 {
+			hubNorms = append(hubNorms, normHubSegment{
+				start:  sg.Start,
+				end:    sg.End,
+				tokens: tokens,
+			})
+		}
+	}
+	slices.SortStableFunc(hubNorms, func(a, b normHubSegment) int {
+		switch {
+		case a.start < b.start:
+			return -1
+		case a.start > b.start:
+			return 1
+		}
+		return 0
+	})
+	prefixMaxEnd := make([]float64, len(hubNorms))
+	maxEnd := 0.0
+	for i, h := range hubNorms {
+		if i == 0 || h.end > maxEnd {
+			maxEnd = h.end
+		}
+		prefixMaxEnd[i] = maxEnd
 	}
 	union := UnionSpans(spans)
 	for _, sg := range device {
-		if CoveredByUnion(sg.Start, sg.End, union) <= 0.5 {
-			sg.Source = SourceDevice
-			out = append(out, sg)
+		if CoveredByUnion(sg.Start, sg.End, union) > 0.5 {
+			continue
 		}
+		if deviceSegmentDuplicatesHub(sg, hubNorms, prefixMaxEnd) {
+			continue
+		}
+		sg.Source = SourceDevice
+		out = append(out, sg)
 	}
 	slices.SortStableFunc(out, func(a, b kbwire.RecordingSegment) int {
 		switch {
@@ -577,4 +679,219 @@ func TranscriptOfRecord(hubMode bool, device, hub []kbwire.RecordingSegment) []k
 		return 0
 	})
 	return out
+}
+
+const (
+	// Caption delivery from meeting bots can lag hub ASR by ~20-45 s (capped at 60 s in clock calibration) and
+	// arrive without per-utterance timestamps (start == end). Similarity matching (>= 80% ordered token alignment)
+	// applies only within [-60 s, +15 s]. Beyond +15 s up to +60 s — where median arrival-offset calibration can
+	// place a caption whose own lag was shorter than the median — deduplication requires an identical normalized
+	// token sequence so an earlier distinct line in a hub gap is not dropped for sharing most words. Short
+	// captions always require an exact normalized token-sequence match against a single hub line within ±45 s.
+	captionLagLookbackSec     = 60.0
+	captionLagSimLookaheadSec = 15.0
+	captionLagLookaheadSec    = 60.0
+	captionShortLagBackSec    = 45.0
+	captionShortLagFwdSec     = 45.0
+	zeroLenDupSimilarity      = 0.80
+	maxHubRunLines            = 3
+	maxTinyHubRunLines        = 5
+	maxTinyHubRunSpanSec      = 12.0
+	maxHubRunGapSec           = 10.0
+	maxDedupDeviceTokens      = 250
+)
+
+type normHubSegment struct {
+	start, end float64
+	tokens     []string
+}
+
+func hubWindowBounds(hub []normHubSegment, prefixMaxEnd []float64, winFrom, winTo float64) (lo, hi int) {
+	hi, _ = slices.BinarySearchFunc(hub, winTo, func(h normHubSegment, target float64) int {
+		if h.start <= target {
+			return -1
+		}
+		return 1
+	})
+	lo, _ = slices.BinarySearchFunc(prefixMaxEnd[:hi], winFrom, func(end float64, target float64) int {
+		if end < target {
+			return -1
+		}
+		return 1
+	})
+	return lo, hi
+}
+
+func deviceSegmentDuplicatesHub(sg kbwire.RecordingSegment, hub []normHubSegment, prefixMaxEnd []float64) bool {
+	// Timed segments (end > start) already use CoveredByUnion; only zero-length arrival-time captions need text dedup.
+	if len(hub) == 0 || sg.End > sg.Start {
+		return false
+	}
+	devTokens, devRunes := transcriptNormTokens(sg.Text)
+	if devRunes == 0 || len(devTokens) == 0 || len(devTokens) > maxDedupDeviceTokens {
+		return false
+	}
+	// Short zero-length captions (< 4 normalized runes or < 3 tokens) require an exact normalized token-sequence
+	// match against a single hub line within ±45 s. As with longer captions, any zero-length caption repeating a
+	// nearby hub line within its window during a hub gap can also be dropped.
+	if devRunes < 4 || len(devTokens) < 3 {
+		winFrom, winTo := sg.Start-captionShortLagBackSec, sg.Start+captionShortLagFwdSec
+		lo, hi := hubWindowBounds(hub, prefixMaxEnd, winFrom, winTo)
+		for i := lo; i < hi; i++ {
+			h := hub[i]
+			if h.end >= winFrom && h.start <= winTo && slices.Equal(h.tokens, devTokens) {
+				return true
+			}
+		}
+		return false
+	}
+	winFrom := sg.Start - captionLagLookbackSec
+	winSimTo := sg.Start + captionLagSimLookaheadSec
+	maxDist := len(devTokens) - int(math.Ceil(zeroLenDupSimilarity*float64(len(devTokens))))
+	if maxDist < 0 {
+		maxDist = 0
+	}
+	var run []string
+	if lo, hi := hubWindowBounds(hub, prefixMaxEnd, winFrom, winSimTo); lo < hi {
+		for i := lo; i < hi; i++ {
+			if hub[i].end < winFrom || hub[i].start > winSimTo {
+				continue
+			}
+			run = run[:0]
+			run = append(run, hub[i].tokens...)
+			prevEnd := hub[i].end
+			for j := i + 1; j < hi; j++ {
+				count := j - i + 1
+				if count > maxTinyHubRunLines {
+					break
+				}
+				if hub[j].start > winSimTo || hub[j].start-prevEnd > maxHubRunGapSec {
+					break
+				}
+				if count > maxHubRunLines && hub[j].end-hub[i].start > maxTinyHubRunSpanSec {
+					break
+				}
+				run = append(run, hub[j].tokens...)
+				if hub[j].end > prevEnd {
+					prevEnd = hub[j].end
+				}
+			}
+			if semiGlobalEditDist(devTokens, run) <= maxDist {
+				return true
+			}
+		}
+	}
+	// Extended forward lookahead (+15 s .. +60 s): exact normalized token sequence only.
+	winFwdTo := sg.Start + captionLagLookaheadSec
+	lo, hi := hubWindowBounds(hub, prefixMaxEnd, winFrom, winFwdTo)
+	for i := lo; i < hi; i++ {
+		if hub[i].end < winFrom || hub[i].start > winFwdTo {
+			continue
+		}
+		run = run[:0]
+		run = append(run, hub[i].tokens...)
+		if slices.Equal(devTokens, run) {
+			return true
+		}
+		if len(run) >= len(devTokens) {
+			continue
+		}
+		prevEnd := hub[i].end
+		for j := i + 1; j < hi; j++ {
+			count := j - i + 1
+			if count > maxTinyHubRunLines {
+				break
+			}
+			if hub[j].start > winFwdTo || hub[j].start-prevEnd > maxHubRunGapSec {
+				break
+			}
+			if count > maxHubRunLines && hub[j].end-hub[i].start > maxTinyHubRunSpanSec {
+				break
+			}
+			run = append(run, hub[j].tokens...)
+			if slices.Equal(devTokens, run) {
+				return true
+			}
+			if len(run) >= len(devTokens) {
+				break
+			}
+			if hub[j].end > prevEnd {
+				prevEnd = hub[j].end
+			}
+		}
+	}
+	return false
+}
+
+// semiGlobalEditDist returns the minimum edit distance (substitutions, insertions, deletions) to align all of needle
+// against any contiguous sub-slice of haystack.
+func semiGlobalEditDist(needle, haystack []string) int {
+	m := len(needle)
+	if m == 0 {
+		return 0
+	}
+	if len(haystack) == 0 {
+		return m
+	}
+	prev := make([]int, m+1)
+	curr := make([]int, m+1)
+	for i := 0; i <= m; i++ {
+		prev[i] = i
+	}
+	best := m
+	for _, hTok := range haystack {
+		curr[0] = 0
+		for i := 1; i <= m; i++ {
+			cost := 1
+			if needle[i-1] == hTok {
+				cost = 0
+			}
+			sub := prev[i-1] + cost
+			del := curr[i-1] + 1
+			ins := prev[i] + 1
+			curr[i] = min(sub, min(del, ins))
+		}
+		if curr[m] < best {
+			best = curr[m]
+			if best == 0 {
+				return 0
+			}
+		}
+		prev, curr = curr, prev
+	}
+	return best
+}
+
+func transcriptNormTokens(s string) (tokens []string, runeCount int) {
+	runes := []rune(s)
+	var word []rune
+	flushWord := func() {
+		if len(word) == 0 {
+			return
+		}
+		tokens = append(tokens, string(word))
+		word = word[:0]
+	}
+	for i, r := range runes {
+		if r >= 0xFF01 && r <= 0xFF5E {
+			r -= 0xFEE0
+		}
+		r = unicode.ToLower(r)
+		switch {
+		case unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r):
+			flushWord()
+			tokens = append(tokens, string(r))
+			runeCount++
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			word = append(word, r)
+			runeCount++
+		case (r == '\'' || r == '’') && len(word) > 0 && i+1 < len(runes) && (unicode.IsLetter(runes[i+1]) || unicode.IsDigit(runes[i+1])):
+			// Keep contractions and possessives ("let's", "Monday's") as a single token.
+			continue
+		default:
+			flushWord()
+		}
+	}
+	flushWord()
+	return tokens, runeCount
 }

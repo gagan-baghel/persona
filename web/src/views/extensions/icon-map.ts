@@ -15,9 +15,11 @@ export const NEW_ICON_GLYPH: Record<(typeof NEW_ICONS_6)[number], IconName> = {
   trash: "trash", edit: "pencil", refresh: "retry", share: "share", info: "info",
 };
 
-/** Every icon of the fixed vocabulary, as one of the web's icons (`plugin` is `extension` under its old name). */
+/** Every icon of the fixed vocabulary, as one of the web's icons (`plugin` is `extension` under its old name). The names
+ *  are the icon library's aliases (ui/icon-library/icons.json), each drawing its canonical icon; `doc` is the document
+ *  with lines, apart from `file` (the library merged `read` into `file`). */
 export const ROW_ICON: Record<RowIcon, IconName> = {
-  extension: "extension", plugin: "extension", chart: "chart", gauge: "gauge", list: "list", bell: "bell", doc: "read", calendar: "calendar",
+  extension: "extension", plugin: "extension", chart: "chart", gauge: "gauge", list: "list", bell: "bell", doc: "file-text", calendar: "calendar",
   money: "money", person: "person", chat: "chat", mail: "mail", link: "link", folder: "folder", star: "star", check: "check",
   warning: "warning", clock: "clock", tag: "tag", search: "search", settings: "gear", branch: "branch", commit: "commit", code: "code",
   pull_request: "pullRequest", merge: "merge", file: "read",

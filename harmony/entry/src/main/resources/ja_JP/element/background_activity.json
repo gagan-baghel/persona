@@ -13,6 +13,10 @@
       "value": "完了した静かなラウンドはここに保持され、確認できます。"
     },
     {
+      "name": "activity_task_notice",
+      "value": "タスク通知"
+    },
+    {
       "name": "activity_record",
       "value": "バックグラウンドで処理済み"
     },
@@ -75,6 +79,22 @@
     {
       "name": "activity_start_failed",
       "value": "エージェントを起動できませんでした"
+    },
+    {
+      "name": "activity_waiting_prerequisites",
+      "value": "前提タスク待ち"
+    },
+    {
+      "name": "activity_waiting_for_prerequisites",
+      "value": "{titles} の完了待ち"
+    },
+    {
+      "name": "activity_waiting_for_prerequisites_more",
+      "value": "{titles} ほか {count} 件の完了待ち"
+    },
+    {
+      "name": "activity_list_separator",
+      "value": "、"
     }
   ]
 }

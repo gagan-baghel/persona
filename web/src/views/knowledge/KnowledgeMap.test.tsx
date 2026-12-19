@@ -142,16 +142,33 @@ describe("the knowledge map", () => {
     expect(zh[0].length).toBeGreaterThan(en[0].length); // Chinese fills its lines to the edge, as before
   });
 
+  it("shows Loading in the middle of the map's room while each view reads", async () => {
+    // the shared page loading (ui/atoms PageLoading), not against the left edge
+    const centred = () => {
+      const status = host.querySelector("[role=status]");
+      expect(status?.textContent).toBe("Loading");
+      expect(status!.parentElement!.className.split(" ")).toEqual(expect.arrayContaining(["flex", "items-center", "justify-center", "flex-1"]));
+    };
+    act(() => root.render(<KnowledgeMap onToggleSidebar={() => {}} />));
+    centred();
+    await answer("/api/v1/kb/topics", empty);
+    await answer("/api/v1/assistant", {});
+    for (const name of ["Projects", "Project tree"]) {
+      act(() => [...host.querySelectorAll<HTMLButtonElement>("[role=radio]")].find((b) => b.textContent === name)!.click());
+      centred();
+    }
+  });
+
   it("switches to the projects view", async () => {
     act(() => root.render(<KnowledgeMap onToggleSidebar={() => {}} />));
     await answer("/api/v1/kb/topics", empty);
     await answer("/api/v1/assistant", {});
-    const tab = [...host.querySelectorAll<HTMLButtonElement>("[role=tab]")].find((b) => b.textContent === "Projects")!;
+    const tab = [...host.querySelectorAll<HTMLButtonElement>("[role=radio]")].find((b) => b.textContent === "Projects")!;
     act(() => tab.click());
     await answer("/api/v1/kb/projects", { items: [{ kind: "projects", id: "alpha", name: "Project Alpha", relevance: 0, importance: "P1", extra: "short · active" }] });
     await answer("/api/v1/kb/projects/alpha", { detail: { kind: "projects", id: "alpha", path: "", meta: { name: "Project Alpha", goal: "Ship it" } } });
     expect(host.querySelector("svg[data-map]")?.getAttribute("aria-label")).toBe("Mind map: Projects");
-    expect(tab.getAttribute("aria-selected")).toBe("true");
+    expect(tab.getAttribute("aria-checked")).toBe("true");
   });
 });
 
@@ -307,6 +324,41 @@ describe("zooming and panning the map", () => {
     check("Conflicts", () => node("Conflicts").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
     check("Conflicts", () => node("Conflicts").dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
     expect(toggle("Expand Conflicts")).toBeTruthy();
+  });
+
+  it("draws each link from its parent as drawn, after opening a node moved the map", async () => {
+    const facts = (path: string, n: number) => Array.from({ length: n }, (_, i) => ({ id: `${path}${i}`, path: [path], kind: "fact", text: `${path} fact ${i + 1}` }));
+    const search: KBDetailResponse = { detail: { kind: "topics", id: "search", path: "", meta: { name: "Search" }, points: [...facts("Cache", 12), ...facts("Index", 9)] } };
+    const sync: KBDetailResponse = { detail: { kind: "topics", id: "sync", path: "", meta: { name: "Sync" }, points: facts("Conflicts", 8) } };
+    act(() => root.render(<KnowledgeMap onToggleSidebar={() => {}} />));
+    await answer("/api/v1/kb/topics", { items: [{ kind: "topics", id: "search", name: "Search", relevance: 0 }, { kind: "topics", id: "sync", name: "Sync", relevance: 0 }] });
+    await answer("/api/v1/assistant", {});
+    await answer("/api/v1/kb/topics/search", search);
+    await answer("/api/v1/kb/topics/sync", sync);
+    const svg = host.querySelector<SVGSVGElement>("svg[data-map]")!;
+    const button = (name: string) => [...svg.querySelectorAll<SVGGElement>("g[role=button]")].find((g) => g.getAttribute("aria-label") === name)!;
+    const at = (g: SVGGElement) => /translate\(\s*([-\d.e]+)px,\s*([-\d.e]+)px\)/.exec(g.style.transform)!.slice(1).map(Number);
+    // where each link starts: its first point's x, halfway between its first and last points' y
+    const starts = () => [...svg.querySelectorAll(":scope > path")].map((p) => {
+      const d = p.getAttribute("d")!, first = /^M([-\d.e]+),([-\d.e]+)/.exec(d)!, last = /([-\d.e]+),([-\d.e]+) Z$/.exec(d)!;
+      return [Number(first[1]), (Number(first[2]) + Number(last[2])) / 2];
+    });
+    // the links leaving an open node: from just past its toggle (9 px further out), at its middle height
+    const from = (name: string) => {
+      const g = button(`Collapse ${name}`), [tx, ty] = at(g), [nx] = at([...svg.querySelectorAll<SVGGElement>("g[role=button][tabindex]")].find((x) => x.getAttribute("aria-label")!.startsWith(`${name} · `))!);
+      const x = tx + (tx > nx ? 9 : -9);
+      return starts().filter(([sx, sy]) => Math.abs(sx - x) < 0.01 && Math.abs(sy - ty) < 0.01).length;
+    };
+    const viewBox = () => svg.getAttribute("viewBox")!.split(" ").slice(0, 2).map(Number);
+    expect(from("Search")).toBe(2);
+    act(() => button("Expand Cache").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(viewBox()).not.toEqual([0, 0]); // the map moved to keep Cache in place…
+    expect(from("Cache")).toBe(12); // …and its links still leave it, as do its parent's
+    expect(from("Search")).toBe(2);
+    // a second node open, on the other side
+    act(() => button("Expand Conflicts").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(from("Conflicts")).toBe(8);
+    expect(from("Cache")).toBe(12);
   });
 
   it("brings what the side panel opens to the middle, straight there under reduced motion", async () => {

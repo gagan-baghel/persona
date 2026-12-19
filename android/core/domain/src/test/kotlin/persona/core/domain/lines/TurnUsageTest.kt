@@ -7,6 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import persona.core.contracts.CompactBoundary
 import persona.core.contracts.Fold as WireFold
 import persona.core.contracts.Item
 import persona.core.contracts.JsonCodec
@@ -260,8 +261,8 @@ class TurnUsageTest {
         assertEquals(listOf(
             "Request details",
             "Token value this turn: $0.12",
-            "Tokens: 1.2M total · input 2 · output 3.4k",
-            "Cache breakdown: read 1.2M · write 9.0k · hit rate 99.3%",
+            "Tokens: 1.21M total · input 2 · output 3.4K",
+            "Cache breakdown: read 1.2M · write 9K · hit rate 99.3%",
             "Time 1m 5s",
             "Model: Opus 5.5",
         ), usageLinesEn(one, TurnCost(0.1234, listOf(ModelShare(OPUS, 0.1234))), 65_000))
@@ -272,12 +273,12 @@ class TurnUsageTest {
             "By model:",
             "· Opus 5.5 $0.10",
             "· Sonnet 5.5 $0.02",
-            "Tokens: 7.0k total · input 0 · output 7.0k",
+            "Tokens: 7K total · input 0 · output 7K",
             "Cache breakdown: read 0 · write 0",
         ), usageLinesEn(two, TurnCost(0.12, listOf(ModelShare(OPUS, 0.1), ModelShare(SONNET, 0.02)))))
         val unpriced = UsageSummary(listOf(tokens(input = 100, output = 23_300), tokens(model = "claude-haiku-5-5", output = 10)))
         assertEquals(listOf(
-            "Tokens: 23.4k total · input 100 · output 23.3k",
+            "Tokens: 23.4K total · input 100 · output 23.3K",
             "Cache breakdown: read 0 · write 0 · hit rate 0%",
             "Model: 2 models",
             "Cost unavailable for this turn; showing usage only",
@@ -369,6 +370,45 @@ class TurnUsageTest {
         assertNull(replyUsageMillis(listOf(user, work, again, reply))["a#0"])
         val live = work.copy(live = true)
         assertNull(replyUsageMillis(listOf(user, live, reply))["a#0"])
+    }
+
+    @Test fun standaloneCompactionSeparatesUsageAndTimeFromPostCheckpointContinuation() {
+        val items = listOf(
+            user(1, "summarize"),
+            answer(2, "Real reply.", listOf(opus(input = 4000, output = 150, cacheRead = 200_000))),
+            Item("n3#0", 3, role = "system", kind = "notice", text = CompactCommandNotice),
+            Item("n4#0", 4, role = "system", kind = "notice", text = CompactedNotice, compact = CompactBoundary(preTokens = 482_775)),
+            answer(5, "Context compaction completed.", listOf(opus(input = 1200, output = 20, cacheRead = 15_000))),
+        )
+        val exchanges = chatUsage(items)
+        assertEquals(2, exchanges.size)
+        assertEquals("a2#0", exchanges[0].answerId)
+        assertEquals(listOf(tokens(input = 4000, output = 150, cacheRead = 200_000)), models(exchanges[0]))
+        assertEquals("a5#0", exchanges[1].answerId)
+        assertEquals(listOf(tokens(input = 1200, output = 20, cacheRead = 15_000)), models(exchanges[1]))
+
+        // Mid-turn auto-compaction stays in a single exchange.
+        val midTurn = listOf(
+            user(1, "do"),
+            call(2, "c1", usage = listOf(opus(input = 1000, output = 50))),
+            result(3, "c1"),
+            Item("n4#0", 4, role = "system", kind = "notice", text = CompactedNotice, compact = CompactBoundary("auto", 200_000)),
+            answer(5, "Done.", listOf(opus(input = 500, output = 30))),
+        )
+        val midExchanges = chatUsage(midTurn)
+        assertEquals(1, midExchanges.size)
+        assertEquals("a5#0", midExchanges[0].answerId)
+        assertEquals(listOf(tokens(input = 1500, output = 80)), models(midExchanges[0]))
+
+        // Elapsed work time does not leak across a standalone compaction divider into a post-compact reply.
+        val start = Instant.parse("2026-12-13T07:00:00Z")
+        val divider = ChatLine.Row(ChatRow("notice", LineItem(
+            Item("n4#0", 4, role = "system", kind = "notice", text = CompactedNotice),
+            compaction = Compaction(preTokens = 482_775, notes = listOf(CompactCommandNotice, CompactedNotice)),
+        )))
+        val work = ChatLine.Work("w1", emptyList(), live = false, start = start, end = start.plusMillis(30_000), open = false)
+        val postReply = ChatLine.Row(ChatRow("reply", LineItem(answer(5, "Context compaction completed."))))
+        assertNull(replyUsageMillis(listOf(work, divider, postReply))["a5#0"])
     }
 
     private companion object {

@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "wave44d_trace_debug_toggle", "value": "このチャットの診断情報を記録" },
+    { "name": "wave44d_trace_entries", "value": "{count} 件のトレース記録" },
+    { "name": "wave44d_trace_copy", "value": "トレースをコピー" },
+    { "name": "wave44d_trace_copied", "value": "診断トレースをコピーしました" }
+  ]
+}

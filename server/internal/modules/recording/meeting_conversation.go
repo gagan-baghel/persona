@@ -74,6 +74,56 @@ func (s *Recordings) meetingConversationRoutes() {
 		}
 		apierr.WriteJSON(w, map[string]any{"private": private})
 	})
+	s.handle("PUT /api/v1/recordings/{id}/attendance", func(w http.ResponseWriter, r *http.Request) {
+		if !meetingCaller(w, r) {
+			return
+		}
+		e := s.meetingEngine(w, r)
+		if e == nil {
+			return
+		}
+		raw, ok := meetingBody(w, r, maxPrivateBody, "1 KiB")
+		if !ok {
+			return
+		}
+		id := r.PathValue("id")
+		_, rec, ok := meetingRecording(w, e, id)
+		if !ok {
+			return
+		}
+		var in struct {
+			Attendance json.RawMessage `json:"attendance"`
+		}
+		var attendance string
+		if json.Unmarshal(raw, &in) != nil || !given(in.Attendance) || json.Unmarshal(in.Attendance, &attendance) != nil {
+			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-meeting.bad_attendance"))
+			return
+		}
+		attendance = strings.ToLower(strings.TrimSpace(attendance))
+		if attendance != recordingwire.AttendanceParticipant && attendance != recordingwire.AttendanceListener {
+			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-meeting.bad_attendance"))
+			return
+		}
+		if !s.meetingWritable(r.Context(), e) {
+			apierr.WriteCode(w, http.StatusForbidden, assistantwire.CodeKBReadOnly, i18n.Err("assistant-kb_routes.read_only"))
+			return
+		}
+		if _, err := writersOf(e).SetAttendance(id, attendance); err != nil {
+			writeMeetingError(w, err)
+			return
+		}
+		s.meetingKick(string(rec.ID)) // the room is told its new role (roomRole)
+		canSpeak, why := false, recordingwire.SpeakUnavailable("")
+		if run := s.hubRunOf(string(rec.ID)); run != nil {
+			canSpeak, why = run.speakState()
+			run.notifyAttendance(attendance)
+		}
+		out := map[string]any{"attendance": attendance, "can_speak": canSpeak}
+		if why != "" {
+			out["speak_unavailable"] = why
+		}
+		apierr.WriteJSON(w, out)
+	})
 	s.handle("POST /api/v1/recordings/{id}/just-me", s.justMeRoute)
 	s.handle("POST /api/v1/recordings/{id}/followup", s.followupRoute)
 }

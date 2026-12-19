@@ -5,8 +5,5 @@
   "countdown_deny": "{time} 后自动拒绝",
   "countdown_allow": "{time} 后自动允许",
   "countdown_over_deny": "已超时，Claude Code 将自动拒绝",
-  "countdown_over_allow": "已超时，Claude Code 将自动允许",
-  "show_original": "显示原文",
-  "hide_original": "隐藏原文",
-  "show_all": "查看全部"
+  "countdown_over_allow": "已超时，Claude Code 将自动允许"
 }

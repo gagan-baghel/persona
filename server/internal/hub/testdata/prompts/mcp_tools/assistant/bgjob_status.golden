@@ -1,0 +1,13 @@
+{
+  "name": "bgjob_status",
+  "description": "Read one job or list your jobs and incidents.",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "job_id": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false
+  }
+}

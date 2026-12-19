@@ -1,46 +1,76 @@
-// Settings › Weekly review (docs/assistant/weekly-review.md "Settings"): whether Persona prepares a review on its own
+// Settings › Integrations › Weekly review (docs/assistant/weekly-review.md "Settings"): whether Persona prepares a review on its own
 // each week and when, what it may read, Review my week, and the past reviews. Off by default; every change is the whole
 // settings object, saved at once (the hub answers the settings now in force).
-import { useEffect, useState } from "react";
-import type { ModuleSettingsProps } from "../../core/module-host";
+import { useEffect, useRef, useState } from "react";
+import { hubServes, useModuleStates, type ModuleSettingsProps } from "../../core/module-host";
 import { formatLocale, t } from "../../i18n";
-import { errorText } from "../../lib/api";
+import { credentialOwner, errorText } from "../../lib/api";
 import { navigate } from "../../lib/router";
 import { Button, Loading, Pill, toast } from "../../ui/atoms";
 import { Group, Row, RowFailed, settingsInputClass, Switch } from "../../views/settings/SettingsParts";
-import type { WeeklyReviewSettings, WeeklyReviewSummary } from "../../lib/weekly-review-wire";
+import { WEEKLY_REVIEW_CALL_MODES, type WeeklyReviewCallMode, type WeeklyReviewSettings, type WeeklyReviewSummary } from "../../lib/weekly-review-wire";
 import { getReviewSettings, listReviews, putReviewSettings, reviewPath, startReview } from "./api";
+import { weeklyReviewFeature } from "./module";
 
 /** Monday first, as the hub numbers them (1 Monday … 7 Sunday). */
 const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7];
 
-export function ReviewSettings(_: ModuleSettingsProps) {
+export function ReviewSettings({ manager }: ModuleSettingsProps) {
+  useModuleStates();
+  const active = hubServes(weeklyReviewFeature, undefined, manager);
+  return (
+    <div>
+      {active && <ReviewOptions key={`options:${manager ?? ""}`} manager={manager} />}
+      <PastReviews key={`past:${manager ?? ""}`} canStart={active} manager={manager} />
+    </div>
+  );
+}
+
+function ReviewOptions({ manager }: { manager?: string }) {
   const [value, setValue] = useState<WeeklyReviewSettings | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [round, setRound] = useState(0);
+  const alive = useRef(true);
+  const savingRef = useRef(false);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   useEffect(() => {
     let live = true;
-    getReviewSettings().then((v) => { if (live) setValue(v); }, (e: unknown) => { if (live) setFailed(errorText(e)); });
+    const owner = credentialOwner();
+    getReviewSettings(manager).then(
+      (v) => { if (live && credentialOwner() === owner) setValue(v); },
+      (e: unknown) => { if (live && credentialOwner() === owner) setFailed(errorText(e)); },
+    );
     return () => { live = false; };
-  }, [round]);
+  }, [round, manager]);
 
   const save = async (next: WeeklyReviewSettings) => {
+    if (savingRef.current) return;
     const before = value;
+    const owner = credentialOwner();
+    const current = () => alive.current && credentialOwner() === owner;
+    savingRef.current = true;
     setValue(next); // shown at once; put back if the hub refuses it
     setBusy(true);
     try {
-      setValue(await putReviewSettings(next));
+      const saved = await putReviewSettings(next, manager);
+      if (current()) setValue(saved);
     } catch (e) {
-      setValue(before);
-      toast(t("weekly-review.save_failed", { error: errorText(e) }), "error");
+      if (current()) {
+        setValue(before);
+        toast(t("weekly-review.save_failed", { error: errorText(e) }), "error");
+      }
     } finally {
-      setBusy(false);
+      savingRef.current = false;
+      if (alive.current) setBusy(false);
     }
   };
 
   return (
-    <div>
+    <>
       <p className="mb-4 px-1 text-meta text-ink-2">{t("weekly-review.settings_intro")}</p>
       {failed ? (
         <Group title={t("weekly-review.settings_group")}>
@@ -85,37 +115,64 @@ export function ReviewSettings(_: ModuleSettingsProps) {
               <Switch on={value.sources.knowledge} disabled={busy} label={t("weekly-review.source_knowledge")} onChange={(on) => void save({ ...value, sources: { ...value.sources, knowledge: on } })} />
             </Row>
           </Group>
+          {/* the meeting's call (#19127): only where the hub's settings carry a mode this app knows, since a module from
+              before refuses a PUT with a field it does not know, and a newer mode would read as one it is not */}
+          {value.call !== undefined && WEEKLY_REVIEW_CALL_MODES.includes(value.call) && (
+            <Group title={t("weekly-review.call_group")} footer={t("weekly-review.call_hint")}>
+              <Row label={t("weekly-review.call_label")}>
+                <select className={settingsInputClass} value={value.call} disabled={busy} aria-label={t("weekly-review.call_label")} data-testid="weekly-review-call-mode"
+                  onChange={(e) => void save({ ...value, call: e.target.value as WeeklyReviewCallMode })}>
+                  <option value="ring">{t("weekly-review.call_ring")}</option>
+                  <option value="notify">{t("weekly-review.call_notify")}</option>
+                </select>
+              </Row>
+            </Group>
+          )}
         </>
       )}
-      <PastReviews />
-    </div>
+    </>
   );
 }
 
 /** Review my week, then the kept reviews, newest first; each opens its presenter. */
-function PastReviews() {
+function PastReviews({ canStart, manager }: { canStart: boolean; manager?: string }) {
   const [list, setList] = useState<WeeklyReviewSummary[] | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [round, setRound] = useState(0);
   const [starting, setStarting] = useState(false);
+  const alive = useRef(true);
+  const startingRef = useRef(false);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   useEffect(() => {
     let live = true;
-    listReviews().then((v) => { if (live) setList(v.reviews ?? []); }, (e: unknown) => { if (live) setFailed(errorText(e)); });
+    const owner = credentialOwner();
+    listReviews(manager).then(
+      (v) => { if (live && credentialOwner() === owner) setList(v.reviews ?? []); },
+      (e: unknown) => { if (live && credentialOwner() === owner) setFailed(errorText(e)); },
+    );
     return () => { live = false; };
-  }, [round]);
+  }, [round, manager]);
   const start = async () => {
+    if (startingRef.current) return;
+    const owner = credentialOwner();
+    const current = () => alive.current && credentialOwner() === owner;
+    startingRef.current = true;
     setStarting(true);
     try {
-      const r = await startReview();
-      navigate(reviewPath(r.id));
+      const r = await startReview(manager);
+      if (current()) navigate(reviewPath(r.id, manager));
     } catch (e) {
-      toast(t("weekly-review.start_failed", { error: errorText(e) }), "error");
+      if (current()) toast(t("weekly-review.start_failed", { error: errorText(e) }), "error");
     } finally {
-      setStarting(false);
+      startingRef.current = false;
+      if (alive.current) setStarting(false);
     }
   };
   return (
-    <Group title={t("weekly-review.past_group")} right={<Button tone="primary" icon="play" busy={starting} onClick={() => void start()}>{t("weekly-review.review_now")}</Button>}>
+    <Group title={t("weekly-review.past_group")} right={canStart && <Button tone="primary" icon="play" busy={starting} onClick={() => void start()}>{t("weekly-review.review_now")}</Button>}>
       {failed ? (
         <RowFailed text={t("weekly-review.load_failed", { error: failed })} retry={t("weekly-review.retry")} onRetry={() => { setFailed(null); setRound((n) => n + 1); }} />
       ) : !list ? (
@@ -124,7 +181,7 @@ function PastReviews() {
         <p className="px-4 py-3 text-meta text-ink-3">{t("weekly-review.none_yet")}</p>
       ) : (
         list.map((r) => (
-          <Row key={r.id} label={r.title} hint={rangeText(r.from, r.to)} onClick={() => navigate(reviewPath(r.id))}>
+          <Row key={r.id} label={r.title} hint={rangeText(r.from, r.to)} onClick={() => navigate(reviewPath(r.id, manager))}>
             {r.state === "preparing" && <Pill tone="accent" size="sm">{t("weekly-review.state_preparing")}</Pill>}
             {r.state === "failed" && <Pill tone="red" size="sm">{t("weekly-review.state_failed")}</Pill>}
           </Row>

@@ -170,6 +170,24 @@ func (c *Conn) fetch(parent context.Context) {
 		}
 		return
 	}
+	if c.cfg.Link != nil && c.Manifest().Has(connector.CapHistory) {
+		// A linked plugin's static contribution cannot carry a runtime read mode. Ask the running program for its
+		// manifest and keep HistoryFill fresh; older programs that lack the method simply leave it unchanged.
+		var m serve.Manifest
+		if err := call(serve.MManifest, struct{}{}, &m); err == nil {
+			c.mu.Lock()
+			if sameRunLocked() {
+				c.man.HistoryFill = m.HistoryFill
+				c.man.HistoryPageLimit = m.HistoryPageLimit
+			}
+			c.mu.Unlock()
+		} else {
+			var re *rpc.Error
+			if !(errors.As(err, &re) && (re.Code == serve.CodeNoCapability || re.Code == serve.CodeUnknownMethod)) && parent.Err() == nil {
+				c.cfg.Logf("connector %s: manifest: %v", c.cfg.ID, err)
+			}
+		}
+	}
 	tools, toolsErr := listTools(call, serve.MTools)
 	if errors.Is(toolsErr, errNotRunning) || errors.Is(toolsErr, rpc.ErrClosed) {
 		return

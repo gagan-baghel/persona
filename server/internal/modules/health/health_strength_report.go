@@ -5,11 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
+
+func strengthLocation(loc *time.Location) *time.Location {
+	if loc == nil {
+		return time.UTC
+	}
+	return loc
+}
 
 // WorkoutReceived persists only strength windows, before the core acknowledges the upload.
 func (s *Service) WorkoutReceived(ctx context.Context, w assistantwire.StrengthWorkout) error {
@@ -51,6 +59,7 @@ type strengthReportExercise struct {
 }
 
 func strengthReportInputs(rows, prior []assistantwire.StrengthSet, es []assistantwire.StrengthExercise, loc *time.Location) []strengthReportExercise {
+	loc = strengthLocation(loc)
 	out := []strengthReportExercise{}
 	for _, e := range es {
 		current := strengthExerciseSets(rows, e.ID)
@@ -72,8 +81,15 @@ func strengthReportInputs(rows, prior []assistantwire.StrengthSet, es []assistan
 			}
 			slices.Reverse(item.Previous.Sets)
 		}
+		bestWeight, bestE1RM := best["weight"], best["e1rm"]
 		for _, v := range current {
-			record := hasBaseline && !v.Warmup && (v.Weight > best["weight"] || v.Weight*(1+float64(v.Reps)/30) > best["e1rm"])
+			record := false
+			if !v.Warmup {
+				e1rm := v.Weight * (1 + float64(v.Reps)/30)
+				record = hasBaseline && (v.Weight > bestWeight || e1rm > bestE1RM)
+				bestWeight = max(bestWeight, v.Weight)
+				bestE1RM = max(bestE1RM, e1rm)
+			}
 			item.Sets = append(item.Sets, strengthReportSet{Weight: v.Weight, Reps: v.Reps, Warmup: v.Warmup, Record: record})
 		}
 		out = append(out, item)
@@ -109,9 +125,10 @@ func (s *Service) WorkoutReport(ctx context.Context, id, language string) (assis
 	if err != nil {
 		return assistantwire.StrengthReportPrompt{}, false, err
 	}
+	loc := strengthLocation(s.h.Location(ctx))
 	strength := &prompts.WorkoutStrength{}
 	if len(rows) > 0 {
-		raw, err := json.Marshal(strengthReportInputs(rows, prior, es, s.h.Location(ctx)))
+		raw, err := json.Marshal(strengthReportInputs(rows, prior, es, loc))
 		if err != nil {
 			return assistantwire.StrengthReportPrompt{}, false, err
 		}
@@ -121,7 +138,7 @@ func (s *Service) WorkoutReport(ctx context.Context, id, language string) (assis
 	if err != nil {
 		return assistantwire.StrengthReportPrompt{}, false, err
 	}
-	day := w.Start.In(s.h.Location(ctx)).Format("2006-01-02")
+	day := w.Start.In(loc).Format("2006-01-02")
 	for _, d := range drafts {
 		if d.Kind == "plan" && d.PlanDay != nil && d.PlanDay.Format("2006-01-02") == day {
 			var body strengthDraftBody
@@ -153,11 +170,11 @@ type strengthReportPlanSet struct {
 func strengthReportPlan(sets []draftSet, es []assistantwire.StrengthExercise) ([]strengthReportPlanSet, error) {
 	names := map[string]string{}
 	for _, e := range es {
-		names[e.ID] = e.Name
+		names[strings.ToLower(e.ID)] = e.Name
 	}
 	out := make([]strengthReportPlanSet, 0, len(sets))
 	for _, v := range sets {
-		name := names[v.Exercise]
+		name := names[strings.ToLower(v.Exercise)]
 		if name == "" || v.Weight == nil {
 			return nil, errors.New("plan exercise or weight is missing")
 		}

@@ -64,6 +64,11 @@ export function answerLines(ix: Interaction, r: Resolution): AnswerLine[] {
     case "elicitation":
       return elicitationLines(ix, r);
     default: {
+      // a held message's card (#25941): whether it went in, not the option's words
+      const held = ix.dialog?.held;
+      if (held && str(r.option) && (r.option === held.deliver || r.option === held.deny)) {
+        return [{ label: "", answer: t(r.option === held.deliver ? "lib-answered.held_delivered" : "lib-answered.held_declined") }];
+      }
       const options = ix.dialog?.options ?? [];
       const labelOf = (key: string) => {
         const label = options.find((o) => o.key === key)?.label;
@@ -94,8 +99,14 @@ function elicitationLines(ix: Interaction, r: Resolution): AnswerLine[] {
   return lines.length ? lines : [{ label: "", answer: t("lib-answered.elicitation_submitted") }];
 }
 
-/** Why a card could not be answered any more (410, its `status`). */
-export function endedText(status: unknown): string {
+/** Why a card could not be answered any more (410, its `status` and optional `code`). */
+export function endedText(status: unknown, code?: unknown): string {
+  if (code === "approval_stale" || status === "stale") {
+    return t("lib-answered.ended_stale");
+  }
+  if (code === "approval_not_applied") {
+    return t("lib-answered.ended_not_applied");
+  }
   switch (status) {
     case "expired":
       return t("lib-answered.ended_expired");

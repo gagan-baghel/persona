@@ -129,20 +129,22 @@ func TestTodoImageHandoffCarriesStoredBytes(t *testing.T) {
 // Image creation is offered only while every manager whose to-dos the list merges can persist them. An older manager
 // must never receive a create whose additive images field it would drop (#11084).
 func TestTodoImagesFeatureWhileEveryManagerNamesIt(t *testing.T) {
-	h, _, a, b, _, _ := todoViewHub(t)
-	listed := func() bool { return slices.Contains(h.features(), "todo_images") }
-	todoViewCapabilities(t, a, "todo_images")
-	todoViewCapabilities(t, b, assistantwire.CapabilityTodoView)
-	if listed() {
-		t.Fatal("listed while an older manager cannot store images")
-	}
-	todoViewCapabilities(t, b, "todo_images")
-	if !listed() {
-		t.Fatal("not listed with every manager capable of storing images")
-	}
-	todoViewCapabilities(t, a)
-	if listed() {
-		t.Fatal("listed after the default manager became too old to store images")
+	for _, feat := range []string{"todo_images", assistantwire.CapabilityHandoffImages} {
+		h, _, a, b, _, _ := todoViewHub(t)
+		listed := func() bool { return slices.Contains(h.features(), feat) }
+		todoViewCapabilities(t, a, feat)
+		todoViewCapabilities(t, b, assistantwire.CapabilityTodoView)
+		if listed() {
+			t.Fatalf("%s listed while an older manager lacks it", feat)
+		}
+		todoViewCapabilities(t, b, feat)
+		if !listed() {
+			t.Fatalf("%s not listed with every manager capable", feat)
+		}
+		todoViewCapabilities(t, a)
+		if listed() {
+			t.Fatalf("%s listed after the default manager became too old", feat)
+		}
 	}
 }
 

@@ -260,7 +260,7 @@
               {
                 "machine_id": "m1",
                 "session_id": "s-err",
-                "score": 999,
+                "score": 949,
                 "reason_code": "needs_you",
                 "reason_arg": "",
                 "pinned": false,
@@ -520,6 +520,348 @@
                   "updated_at": "2026-11-28T12:00:00Z",
                   "pending_interactions": 0,
                   "view": { "phase": "idle", "rank": 8 }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "restart_stops_and_own_work_first",
+      "description": "An unmuted stop on an error or a restart joins needs_you after every row that waits on the owner if it is the owner's own, last active less than a day ago and unopened since. In focused the owner's own sessions come before supervised and externally started sessions. An own session the owner messaged in the last three days stays in focused however low it scores.",
+      "input": {
+        "now": "2026-12-07T12:00:00Z",
+        "records": [
+          {
+            "session": {
+              "machine_id": "m1",
+              "session_id": "s-restart-fresh",
+              "title": "Draft the release notes",
+              "cwd": "/workspace/notes",
+              "status": "interrupted",
+              "state": "unknown",
+              "updated_at": "2026-12-07T11:00:00Z",
+              "view": {
+                "phase": "error",
+                "reason": {
+                  "kind": "restart_interrupted",
+                  "resumable": true
+                },
+                "rank": 0
+              }
+            },
+            "last_opened_at": "2026-12-07T10:00:00Z",
+            "last_user_msg_at": "2026-12-07T10:00:00Z"
+          },
+          {
+            "session": {
+              "machine_id": "m2",
+              "session_id": "s-card",
+              "title": "Pick a color scheme",
+              "cwd": "/workspace/theme",
+              "status": "blocked",
+              "state": "needs_you",
+              "pending_interactions": 1,
+              "updated_at": "2026-12-07T11:48:00Z",
+              "view": {
+                "phase": "needs_you",
+                "reason": {
+                  "kind": "cards",
+                  "n": 1
+                },
+                "counted": true,
+                "rank": 10
+              }
+            },
+            "last_opened_at": "2026-12-07T09:00:00Z",
+            "last_user_msg_at": "2026-12-07T09:00:00Z"
+          },
+          {
+            "session": {
+              "machine_id": "m3",
+              "session_id": "s-restart-old",
+              "title": "Scratch experiment",
+              "cwd": "/workspace/scratch",
+              "status": "interrupted",
+              "state": "unknown",
+              "updated_at": "2026-12-04T12:00:00Z",
+              "view": {
+                "phase": "error",
+                "reason": {
+                  "kind": "restart_interrupted",
+                  "resumable": true
+                },
+                "rank": 0
+              }
+            }
+          },
+          {
+            "session": {
+              "machine_id": "m4",
+              "session_id": "s-task-restart",
+              "title": "Migrate settings",
+              "cwd": "/workspace/settings",
+              "status": "interrupted",
+              "state": "unknown",
+              "updated_at": "2026-12-07T10:00:00Z",
+              "view": {
+                "phase": "error",
+                "reason": {
+                  "kind": "restart_interrupted",
+                  "resumable": true
+                },
+                "rank": 0
+              }
+            },
+            "todo_open": true,
+            "todo_title": "Settings migration",
+            "direction_member": true,
+            "direction_title": "Core Reliability",
+            "supervised": true
+          },
+          {
+            "session": {
+              "machine_id": "m1",
+              "session_id": "s-task-work",
+              "title": "Fix flaky sync test",
+              "cwd": "/workspace/sync",
+              "status": "working",
+              "state": "working",
+              "updated_at": "2026-12-07T11:54:00Z",
+              "view": {
+                "phase": "working",
+                "reason": {
+                  "kind": "turn"
+                },
+                "rank": 30
+              }
+            },
+            "todo_open": true,
+            "todo_title": "Flaky sync test",
+            "direction_member": true,
+            "direction_title": "Core Reliability",
+            "supervised": true
+          },
+          {
+            "session": {
+              "machine_id": "m2",
+              "session_id": "s-own-2d",
+              "title": "Fix the photo export",
+              "cwd": "/workspace/photos",
+              "status": "idle",
+              "state": "idle",
+              "updated_at": "2026-12-05T11:00:00Z",
+              "view": {
+                "phase": "idle",
+                "reason": {
+                  "kind": "seen"
+                },
+                "rank": 40
+              }
+            },
+            "last_opened_at": "2026-12-05T10:00:00Z",
+            "last_user_msg_at": "2026-12-05T10:00:00Z"
+          },
+          {
+            "session": {
+              "machine_id": "m4",
+              "session_id": "s-external-work",
+              "title": "Refresh the search index",
+              "cwd": "/workspace/search",
+              "status": "working",
+              "state": "working",
+              "updated_at": "2026-12-07T11:55:00Z",
+              "view": {
+                "phase": "working",
+                "reason": {
+                  "kind": "turn"
+                },
+                "rank": 30
+              }
+            },
+            "external": true
+          },
+          {
+            "session": {
+              "machine_id": "m4",
+              "session_id": "s-external-stop",
+              "title": "Index the archive",
+              "cwd": "/workspace/archive",
+              "status": "interrupted",
+              "state": "unknown",
+              "updated_at": "2026-12-07T11:10:00Z",
+              "view": {
+                "phase": "error",
+                "reason": {
+                  "kind": "restart_interrupted",
+                  "resumable": true
+                },
+                "rank": 0
+              }
+            },
+            "external": true
+          }
+        ]
+      },
+      "expected": {
+        "mode": "rules",
+        "fallback_reason": "",
+        "generated_at": "2026-12-07T12:00:00Z",
+        "groups": [
+          {
+            "id": "needs_you",
+            "kind": "needs_you",
+            "title": "",
+            "default_folded": false,
+            "items": [
+              {
+                "machine_id": "m2",
+                "session_id": "s-card",
+                "score": 990,
+                "reason_code": "needs_you",
+                "reason_arg": "",
+                "pinned": false,
+                "last_opened_at": "2026-12-07T09:00:00Z",
+                "summary": {
+                  "machine_id": "m2",
+                  "session_id": "s-card",
+                  "started_by_persona": false,
+                  "assistant": false,
+                  "title": "Pick a color scheme",
+                  "cwd": "/workspace/theme",
+                  "status": "blocked",
+                  "state": "needs_you",
+                  "updated_at": "2026-12-07T11:48:00Z",
+                  "pending_interactions": 1,
+                  "view": {
+                    "phase": "needs_you",
+                    "reason": {
+                      "kind": "cards",
+                      "n": 1
+                    },
+                    "counted": true,
+                    "rank": 10
+                  }
+                }
+              },
+              {
+                "machine_id": "m1",
+                "session_id": "s-restart-fresh",
+                "score": 950,
+                "reason_code": "needs_you",
+                "reason_arg": "",
+                "pinned": false,
+                "last_opened_at": "2026-12-07T10:00:00Z",
+                "summary": {
+                  "machine_id": "m1",
+                  "session_id": "s-restart-fresh",
+                  "started_by_persona": false,
+                  "assistant": false,
+                  "title": "Draft the release notes",
+                  "cwd": "/workspace/notes",
+                  "status": "interrupted",
+                  "state": "unknown",
+                  "updated_at": "2026-12-07T11:00:00Z",
+                  "pending_interactions": 0,
+                  "view": {
+                    "phase": "error",
+                    "reason": {
+                      "kind": "restart_interrupted",
+                      "resumable": true
+                    },
+                    "rank": 0
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "id": "focused",
+            "kind": "focused",
+            "title": "",
+            "default_folded": false,
+            "items": [
+              {
+                "machine_id": "m2",
+                "session_id": "s-own-2d",
+                "score": 5.5,
+                "reason_code": "recent_msg",
+                "reason_arg": "",
+                "pinned": false,
+                "last_opened_at": "2026-12-05T10:00:00Z",
+                "summary": {
+                  "machine_id": "m2",
+                  "session_id": "s-own-2d",
+                  "started_by_persona": false,
+                  "assistant": false,
+                  "title": "Fix the photo export",
+                  "cwd": "/workspace/photos",
+                  "status": "idle",
+                  "state": "idle",
+                  "updated_at": "2026-12-05T11:00:00Z",
+                  "pending_interactions": 0,
+                  "view": {
+                    "phase": "idle",
+                    "reason": {
+                      "kind": "seen"
+                    },
+                    "rank": 40
+                  }
+                }
+              },
+              {
+                "machine_id": "m1",
+                "session_id": "s-task-work",
+                "score": 31,
+                "reason_code": "working",
+                "reason_arg": "",
+                "pinned": false,
+                "summary": {
+                  "machine_id": "m1",
+                  "session_id": "s-task-work",
+                  "started_by_persona": false,
+                  "assistant": false,
+                  "title": "Fix flaky sync test",
+                  "cwd": "/workspace/sync",
+                  "status": "working",
+                  "state": "working",
+                  "updated_at": "2026-12-07T11:54:00Z",
+                  "pending_interactions": 0,
+                  "view": {
+                    "phase": "working",
+                    "reason": {
+                      "kind": "turn"
+                    },
+                    "rank": 30
+                  }
+                }
+              },
+              {
+                "machine_id": "m4",
+                "session_id": "s-external-work",
+                "score": 16,
+                "reason_code": "working",
+                "reason_arg": "",
+                "pinned": false,
+                "summary": {
+                  "machine_id": "m4",
+                  "session_id": "s-external-work",
+                  "started_by_persona": false,
+                  "assistant": false,
+                  "title": "Refresh the search index",
+                  "cwd": "/workspace/search",
+                  "status": "working",
+                  "state": "working",
+                  "updated_at": "2026-12-07T11:55:00Z",
+                  "pending_interactions": 0,
+                  "view": {
+                    "phase": "working",
+                    "reason": {
+                      "kind": "turn"
+                    },
+                    "rank": 30
+                  }
                 }
               }
             ]

@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { TextReader } from '@kit.SpeechKit';
 import { textToSpeech } from '@kit.CoreSpeechKit';
-import { buildReadAloudBody, detectSpeechLocale, splitSpeechChunks, SpeechChunk } from '../core/ReplySpeechText';
+import { buildReadAloudBody, detectSpeechLocale, normalizeSpeechLocale, splitSpeechChunks, SpeechChunk } from '../core/ReplySpeechText';
 import { EffectiveHandSide } from '../core/HandPreference';
 import { tr } from '../design/Strings';
 import { toastCenter } from '../models/ToastCenter';
@@ -102,11 +102,12 @@ export class NativeReadAloudController {
     try { engine.shutdown(); } catch (_) {}
   }
 
-  private async speakViaCoreSpeech(markdown: string, epoch: number): Promise<boolean> {
+  private async speakViaCoreSpeech(markdown: string, epoch: number, preferredLocale?: string): Promise<boolean> {
     if (!this.isCoreSpeechSupported()) return false;
-    const chunks = splitSpeechChunks(markdown, 420);
+    const chunks = splitSpeechChunks(markdown, 420, preferredLocale);
     if (chunks.length === 0) return false;
-    const primaryLocale = chunks[0].locale === 'zh-CN' ? 'zh-CN' : 'en-US';
+    const chunkLocale = chunks[0].locale;
+    const primaryLocale = chunkLocale === 'ja-JP' ? 'ja-JP' : chunkLocale === 'zh-CN' ? 'zh-CN' : 'en-US';
     const person = primaryLocale === 'zh-CN' ? 13 : 8;
 
     try {
@@ -200,7 +201,8 @@ export class NativeReadAloudController {
     context: common.Context | undefined,
     markdown: string,
     title: string = '',
-    articleId: string = 'persona-reply'
+    articleId: string = 'persona-reply',
+    preferredLocale?: string
   ): Promise<boolean> {
     const body = buildReadAloudBody(markdown);
     if (!body) {
@@ -230,8 +232,8 @@ export class NativeReadAloudController {
     }
 
     if (epoch !== this.speakEpoch) return false;
-    const fallbackLocale = detectSpeechLocale(body);
-    if (fallbackLocale && await this.speakViaCoreSpeech(markdown, epoch)) {
+    const fallbackLocale = normalizeSpeechLocale(preferredLocale, body) || detectSpeechLocale(body);
+    if (fallbackLocale && await this.speakViaCoreSpeech(markdown, epoch, preferredLocale)) {
       return true;
     }
 

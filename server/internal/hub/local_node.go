@@ -7,16 +7,41 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
+// residentHandover is one look at the managed resident: still the previous
+// executable, and whether this call sent the idle-restart signal.
+type residentHandover struct {
+	behind   bool
+	signaled bool
+	next     time.Time
+}
+
 // SyncLocalNode requests an idle handover from the managed resident node of
 // this state root, after the Hub has started serving the verified build.
 func SyncLocalNode(ctx context.Context, version string, build int64) error {
 	return syncLocalNode(ctx, identity.HomeDir(), systemServices(), &update.Manifest{Version: version, Build: build})
+}
+
+// residentHandoverWatchAllowed is false for a test binary. runHub is called
+// from tests, and the watcher would otherwise signal the operator's resident node.
+func residentHandoverWatchAllowed() bool {
+	base := filepath.Base(os.Args[0])
+	return !strings.HasSuffix(base, ".test") && !strings.HasSuffix(base, ".test.exe")
+}
+
+// startResidentHandoverWatch repeats an idle restart while the managed resident
+// is still the previous executable. sync-local-node itself stays one signal.
+func startResidentHandoverWatch(ctx context.Context, version string, build int64, logf func(string, ...any)) {
+	if version == "" || build <= 0 || !residentHandoverWatchAllowed() {
+		return
+	}
+	startResidentHandoverWatchLoop(ctx, version, build, logf)
 }
 
 func residentProgram(binDir, path string) (string, string) {

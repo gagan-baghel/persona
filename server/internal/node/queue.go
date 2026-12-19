@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/rpc"
+	screenstate "github.com/nwverse/persona/server/internal/screen"
 )
 
 const (
@@ -121,13 +124,6 @@ func (n *Node) paneless(id, code, why string, err error) error {
 	return err
 }
 
-// offersSendNow: the screen shows a queued message with a send-now Persona knows how to press (sendNowOffer,
-// sendnow_hint.go).
-func offersSendNow(screen string) bool {
-	_, keys := sendNowOffer(screen)
-	return keys != nil
-}
-
 // sendNowWait is how long the node looks for the send-now hint to go once the key is pressed.
 var sendNowWait = 3 * time.Second
 
@@ -139,6 +135,17 @@ var sendNowScrollWait = time.Second
 // it: that is the queue right now (the transcript says a message was taken about a second late, and a key pressed then
 // would hit a turn that already has it), and an older CLI without it offers nothing.
 func (n *Node) sendQueuedNow(ctx context.Context, id string) error {
+	// Codex has its own app-server reconcile (steer + persistent queue removal, #21867);
+	// the pane key path below is Claude/agy only.
+	if a, hasAgent := n.agent(id); hasAgent && a.Agent == "codex" {
+		return n.sendCodexQueuedNow(ctx, id)
+	}
+	return n.sendQueuedNowAt(ctx, id, "")
+}
+
+// expected qualifies an automatic in-turn send to just the message this call
+// queued. The user's explicit queue action keeps the existing whole-queue mode.
+func (n *Node) sendQueuedNowAt(ctx context.Context, id, expected string) error {
 	a, hasAgent := n.agent(id)
 	if hasAgent && a.Agent != "claude" && a.Agent != agyAgent {
 		return refusal("send_now_unsupported", "only Claude Code and Antigravity CLI can send queued messages now", nil)
@@ -149,11 +156,14 @@ func (n *Node) sendQueuedNow(ctx context.Context, id string) error {
 	}
 	screen, err := n.readPane(ctx, pane, "visible", 80)
 	if err != nil {
+		if expected != "" {
+			return refusal("send_now_unrecognized", "The native send-now screen could not be read safely.", nil)
+		}
 		return err
 	}
 	// A fullscreen Claude Code scrolled up shows older lines, with the queued message and its hint off screen (#4537):
 	// back to the end with its own scroll key, which sends nothing, and the hint is read there.
-	if jump, ok := scrolledUp(screen); ok && n.sendKeys(ctx, pane, jump...) == nil {
+	if jump, ok := nodekit.ScrolledUp(screen); ok && n.sendKeys(ctx, pane, jump...) == nil {
 		for deadline := time.Now().Add(sendNowScrollWait); time.Now().Before(deadline); {
 			select {
 			case <-ctx.Done():
@@ -162,7 +172,7 @@ func (n *Node) sendQueuedNow(ctx context.Context, id string) error {
 			}
 			if s, err := n.readPane(ctx, pane, "visible", 80); err == nil {
 				screen = s
-				if _, still := scrolledUp(s); !still {
+				if _, still := nodekit.ScrolledUp(s); !still {
 					break
 				}
 			}
@@ -178,7 +188,42 @@ func (n *Node) sendQueuedNow(ctx context.Context, id string) error {
 			beforeSize, beforeMod = st.Size(), st.ModTime()
 		}
 	}
-	hint, keys := sendNowOffer(screen)
+	if expected != "" {
+		ansi, err := n.readPaneANSI(ctx, pane, "visible", 80)
+		if err != nil {
+			return refusal("send_now_unrecognized", "The native input screen could not be read safely.", nil)
+		}
+		code, input := screenstate.CheckClaude(ansi)
+		if code != "" || !input.Box {
+			return refusal("send_now_unrecognized", "The native input is not empty or a dialog is open.", nil)
+		}
+		screen = screenstate.Plain(ansi)
+		if !strings.Contains(strings.Join(strings.Fields(screen), ""), strings.Join(strings.Fields(expected), "")) {
+			return refusal("send_now_unrecognized", "The expected queued message is not visible.", nil)
+		}
+		if !hasStat {
+			return refusal("send_now_unrecognized", "The queued message cannot be identified safely.", nil)
+		}
+		st, err := os.Stat(p)
+		if err != nil {
+			return refusal("send_now_unrecognized", "The queued message cannot be read safely.", nil)
+		}
+		queue := n.metaNow(p, st).queue
+		if len(queue) == 0 {
+			return refusal("nothing_queued", "The message is no longer queued.", nil)
+		}
+		if len(queue) != 1 || queue[0] != expected {
+			return refusal("send_now_other_inputs", "Other inputs are queued; they must not be sent by this message.", nil)
+		}
+	}
+	hint, keys := nodekit.SendNowOffer(screen)
+	if expected != "" && keys != nil {
+		switch strings.Join(keys, " ") {
+		case "ctrl+enter", "ctrl+x ctrl+s":
+		default:
+			return refusal("send_now_unrecognized", "This native send-now binding has not been verified for automatic delivery.", nil)
+		}
+	}
 	if keys == nil {
 		// Something is queued but its hint is not one Persona can press: nothing pressed, and no guess at the keys.
 		if hint != "" {
@@ -203,7 +248,9 @@ func (n *Node) sendQueuedNow(ctx context.Context, id string) error {
 			return ctx.Err()
 		case <-time.After(150 * time.Millisecond):
 		}
-		if s, err := n.readPane(ctx, pane, "visible", 80); err == nil && !offersSendNow(s) {
+		s, readErr := n.readPane(ctx, pane, "visible", 80)
+		absorbed := expected != "" && claudeQueuedMessageAbsorbed(p, beforeSize, expected)
+		if absorbed || (expected == "" && readErr == nil && !nodekit.OffersSendNow(s)) {
 			if hasAgent && a.Agent == agyAgent {
 				n.clearAgyQueue(id, pane)
 			}
@@ -219,4 +266,24 @@ func (n *Node) sendQueuedNow(ctx context.Context, id string) error {
 	}
 	// the key went in and the queue is still shown: perhaps it was taken, perhaps not (not "none", as a refusal says)
 	return &rpc.Error{Code: "send_now_in_doubt", Message: "the queued messages are still shown as queued", Data: json.RawMessage(`{"delivered":"unknown"}`)}
+}
+
+func claudeQueuedMessageAbsorbed(path string, offset int64, text string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if _, err := f.Seek(offset, 0); err != nil {
+		return false
+	}
+	s := bufio.NewScanner(f)
+	s.Buffer(make([]byte, 4096), 1<<20)
+	for s.Scan() {
+		var event struct{ Type, Operation, Reason, Content string }
+		if json.Unmarshal(s.Bytes(), &event) == nil && event.Type == "queue-operation" && event.Operation == "remove" && event.Reason == "absorbed_mid_turn" && event.Content == text {
+			return true
+		}
+	}
+	return false
 }

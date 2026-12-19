@@ -20,6 +20,6 @@ export function reconcileInventory(previous: WorkspaceCatalogSnapshot, result: W
   // Discovery responses may complete in machine order rather than display order. A reorder is not a change.
   const next = [...unique].sort(([a], [b]) => a.localeCompare(b)).map(([, w]) => w);
   const failedMachines = [...new Set(failed.map(e => e.machine_id))].sort();
-  if (sameValue(failedMachines, previous.failedMachines) && next.length === previous.workspaces.length && next.every((w, i) => w === previous.workspaces[i])) return previous;
-  return { ...previous, workspaces: next, failedMachines };
+  if (result.stale === previous.stale && sameValue(failedMachines, previous.failedMachines) && next.length === previous.workspaces.length && next.every((w, i) => w === previous.workspaces[i])) return previous;
+  return { ...previous, workspaces: next, failedMachines, stale: result.stale };
 }

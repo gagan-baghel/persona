@@ -9,7 +9,8 @@ import { refreshExtensionPlaces } from "./extension-slots";
 import { EXTENSIONS_CHANGED } from "./extension-prompts";
 import type { Contribution, DependencyState, PackMember } from "./extension-model";
 import type { ExtensionAuth, ExtensionTool } from "./extension-auth";
-import type { SetupGuideSpec, SetupGuideStep } from "./extension-wire";
+import type { Platform, SetupGuideSpec, SetupGuideStep } from "./extension-wire";
+import type { ExtensionScheduleView } from "./extension-schedules-wire";
 import { clock } from "./format";
 import type { SecretReference } from "./secret-reference";
 import type { ScopedAssistantClient } from "./scoped-assistant-api";
@@ -34,6 +35,8 @@ export interface HubExtension {
   source?: string;
   enabled?: boolean;
   description?: string;
+  /** Client platforms supported by the installed release's UI. Omitted means all. */
+  clients?: Platform[];
   /** Public catalog artwork: absolute HTTPS without URL credentials; absent on older hubs. */
   icon_url?: string;
   /** Cumulative package downloads across all versions, not users or Persona installations. Explicit zero is meaningful. */
@@ -46,7 +49,7 @@ export interface HubExtension {
   needs_setup?: string[];
   warnings?: string[];
   /** An extension from a market (a hub with plugin_auto_upgrade): its own auto-upgrade switch, its newer version and what
-   *  happened last with an upgrade (docs/extensions/extensions.md "Automatic upgrades"). */
+   *  happened last with an upgrade (docs/extensions/extensions.md "Auto-upgrade"). */
   auto_upgrade?: boolean;
   /** Why its own switch does not apply now (the switch is kept either way): "market_removed" once its market is no longer
    *  registered, "disabled" while the extension is off. */
@@ -201,8 +204,14 @@ export interface ExtensionField {
   default?: Json;
   required?: boolean;
   enum?: ExtensionChoice[];
-  /** uri | email | hostname | machine (one of the hub's machines, by id) | launcher (one of its launchers, by name). */
+  /** uri | email | hostname | machine | launcher | model | effort */
   format?: string;
+  /** format model: sibling string field (format launcher) whose models this picker lists. */
+  launcher_field?: string;
+  /** format model: optional sibling string field (format machine) scoping the model catalog. */
+  machine_field?: string;
+  /** format effort: sibling string field (format model) whose supported effort levels this picker lists. */
+  model_field?: string;
   /** format machine: only machines of these systems (x-os). */
   os?: string[];
   pattern?: string;
@@ -299,6 +308,8 @@ export interface HubExtensionDetail extends HubExtension {
   /** The field (format machine) that picks the computers its program runs on; their rows say how it is there. */
   node_machines?: string;
   contributions?: Contribution[];
+  /** The extension's declared scheduled jobs with server words and state (#13402); omitted when it declares none. */
+  schedules?: ExtensionScheduleView[];
   depends?: DependencyState[];
   extension_pack?: PackMember[];
   /** A pack whose Enabled switch takes its installed members along (#1830); a hub before it switches the pack alone. */
@@ -307,6 +318,9 @@ export interface HubExtensionDetail extends HubExtension {
   pack_off?: string[];
   /** The installed members that are on: the ones switching the pack off switches off, named in its confirmation. */
   pack_on?: { id: string; name: string }[];
+  /** What turning it off or uninstalling it takes away besides its own entries, in the hub's words (e.g. the Lark bot's tokens); the
+   * confirmations show them. A hub from before leaves it out. */
+  turn_off_warnings?: string[];
   /** A secret provider's: the settings that hold its references, and its Always rules for hand-offs. */
   secret_users?: SecretUser[];
   handoff_rules?: HandoffRule[];
@@ -315,9 +329,9 @@ export interface HubExtensionDetail extends HubExtension {
 // ── the hub ─────────────────────────────────────────────
 
 const base = (id: string) => `${extRoot()}/${enc(id)}/-`;
-// Every detail-returning settings request uses the same capability flag. A response without it would hide the entry
-// editor immediately after a save or lifecycle operation.
-const withEntryLists = (path: string) => `${path}${path.includes("?") ? "&" : "?"}entry_lists=1`;
+// Every detail-returning settings request uses the same capability flags. Responses without them would hide
+// entry-list or plain-object-list editors immediately after a save or lifecycle operation.
+const withEntryLists = (path: string) => `${path}${path.includes("?") ? "&" : "?"}entry_lists=1&object_lists=1`;
 
 type ListAnswer = { extensions?: HubExtension[]; plugins?: HubExtension[]; can_install?: boolean; markets?: boolean };
 
@@ -336,10 +350,22 @@ export const extensionDetail = (id: string, options?: Pick<Parameters<typeof api
   return (client ? client.request<HubExtensionDetail>(path) : api<HubExtensionDetail>(path, options)).then(detailOf);
 };
 
-function extensionWrite(id: string, path: string, mutation: { method: "PUT" | "DELETE"; json?: unknown }, client?: ScopedAssistantClient, preserveEntries = false) {
+/**
+ * Explicit credential context for a write that belongs to a loaded credential generation (#23142). When a caller
+ * loaded rows under one login and then verifies that the credential is still current at dispatch, it pins the token
+ * and owner generation here so the request's `Authorization` header and the 401/redirect fencing cannot borrow a
+ * replacement login's token (a cross-tab token swap whose `storage` event is still queued). Omitted, `api` reads the
+ * ambient token at request time as before.
+ */
+export type ExtensionWriteAuth = Pick<NonNullable<Parameters<typeof api>[1]>, "token" | "tokenOwner" | "isAuthContextCurrent">;
+
+function extensionWrite(id: string, path: string, mutation: { method: "PUT" | "DELETE"; json?: unknown }, client?: ScopedAssistantClient, preserveEntries = false, auth?: ExtensionWriteAuth) {
   const request = client?.request ?? api;
   const endpoint = withEntryLists(`${base(id)}/${path}`);
-  return request<HubExtensionDetail>(preserveEntries ? `${endpoint}&preserve_entries=1` : endpoint, mutation).then(detailOf);
+  // Merge the pinned credential context after the mutation so the method/body stay authoritative; the scoped
+  // assistant client ignores these REST-only fields (the alert path always calls the ambient `api`, no client).
+  const init = { ...mutation, ...(auth ?? {}) };
+  return request<HubExtensionDetail>(preserveEntries ? `${endpoint}&preserve_entries=1` : endpoint, init).then(detailOf);
 }
 /** After a change that can start, stop or reconfigure an extension: its entries, cards and sections are asked for again. */
 export const changed = <T>(r: T): T => {
@@ -349,8 +375,8 @@ export const changed = <T>(r: T): T => {
 };
 export const setExtensionEnabled = (id: string, enabled: boolean, cascade = false, client?: ScopedAssistantClient) =>
   extensionWrite(id, "enabled", { method: "PUT", json: { enabled, ...(cascade ? { cascade } : {}) } }, client).then(changed);
-export const setContribution = (id: string, point: string, cid: string, enabled: boolean, client?: ScopedAssistantClient) =>
-  extensionWrite(id, `contributions/${enc(point)}/${enc(cid)}`, { method: "PUT", json: { enabled } }, client).then(changed);
+export const setContribution = (id: string, point: string, cid: string, enabled: boolean, client?: ScopedAssistantClient, auth?: ExtensionWriteAuth) =>
+  extensionWrite(id, `contributions/${enc(point)}/${enc(cid)}`, { method: "PUT", json: { enabled } }, client, false, auth).then(changed);
 export const setExtensionAutoUpgrade = (id: string, auto: boolean, client?: ScopedAssistantClient) =>
   extensionWrite(id, "auto-upgrade", { method: "PUT", json: { auto } }, client);
 /** The auto-upgrade switch for all market extensions; a hub from before it has no route (null). */
@@ -370,6 +396,8 @@ export const removeHandoffRule = (id: string, rule: string, client?: ScopedAssis
   extensionWrite(id, `handoff-rules/${enc(rule)}`, { method: "DELETE" }, client).then(changed);
 export const clearExtensionSecret = (id: string, name: string, client?: ScopedAssistantClient) =>
   extensionWrite(id, `secrets/${enc(name)}`, { method: "DELETE" }, client).then(changed);
+export const revokeImpliedEvents = (id: string, client?: ScopedAssistantClient) =>
+  extensionWrite(id, "implied-events", { method: "DELETE" }, client).then(changed);
 
 export function isExtensionConfigConflict(error: unknown): error is ApiError {
   return error instanceof ApiError && error.status === 409 && error.code === "settings_moved";
@@ -500,8 +528,13 @@ export function permissionDetail(p: { key: string; detail?: string }): string {
   return p.detail ?? "";
 }
 
+/** The extension contribution point in plain words, never the hub's internal key for the points owners see (#13402). */
 export function pointText(name: string): string {
-  return name === "connectors" ? t("lib-extensions.point_connectors") : name === "voice" ? t("lib-extensions.point_voice") : name;
+  if (name === "connectors") return t("lib-extensions.point_connectors");
+  if (name === "voice") return t("lib-extensions.point_voice");
+  if (name === "schedules") return t("lib-extensions.point_schedules");
+  if (name === "notification_categories") return t("lib-extensions.point_notification_categories");
+  return name;
 }
 
 /** The detail's line under the name: state · version · source. */
@@ -686,13 +719,18 @@ function setNested(current: Json | undefined, path: string[], value: Json | unde
   return out;
 }
 
-/** Without empty strings and lists the user cleared: "not set" (the schema's default applies). A required entry list
- *  named in requiredEntryLists is the exception: its explicit [] is a present, valid value the hub must receive. */
-export function compact(obj: JsonObject, requiredEntryLists?: ReadonlySet<string>): JsonObject {
+/** Without empty strings and lists the user cleared: "not set" (the schema's default applies). Lists named in
+ *  keepEmptyLists (required entry lists, or array fields with non-empty defaults) keep an explicit [] so the hub
+ *  receives "cleared/disabled" instead of restoring defaults. */
+export function compact(obj: JsonObject, keepEmptyLists?: ReadonlySet<string>): JsonObject {
   const out: JsonObject = {};
   for (const [k, v] of Object.entries(obj)) {
-    if (v === null || v === "" || (Array.isArray(v) && !v.length && !requiredEntryLists?.has(k))) continue;
-    if (typeof v === "object" && !Array.isArray(v)) {
+    if (v === null || v === "" || (Array.isArray(v) && !v.length && !keepEmptyLists?.has(k))) continue;
+    if (Array.isArray(v)) {
+      out[k] = v.map((item) => (isGroup(item) ? compact(item) : item));
+      continue;
+    }
+    if (typeof v === "object") {
       const inner = compact(v);
       if (Object.keys(inner).length) out[k] = inner;
       continue;
@@ -767,7 +805,7 @@ export function prefillDraft(draft: JsonObject, prefill: JsonObject, fields: Ext
     let next = out;
     for (const [name, value] of Object.entries(values)) {
       const field = at.find((f) => f.name === name);
-      if (!field || field.secret || isEntryList(field) || value === null || value === undefined) continue;
+      if (!field || field.secret || isEntryList(field) || isObjectList(field) || value === null || value === undefined) continue;
       if (field.type === "object") {
         if (typeof value !== "object" || Array.isArray(value)) continue;
         next = apply(next, value as JsonObject, field.fields ?? [], [...path, field.name]);
@@ -800,9 +838,32 @@ export function isEntryList(f: ExtensionField): boolean {
   return f.type === "array" && f.items?.type === "object" && !!f.secret && !!f.items.fields?.length;
 }
 
+export function isObjectList(f: ExtensionField): boolean {
+  return f.type === "array" && f.items?.type === "object" && !f.secret && !!f.items.fields?.length;
+}
+
+/** Field names whose explicit [] must be preserved on save (required entry lists or arrays with non-empty defaults). */
+export function keepEmptyArrayFields(fields?: ExtensionField[]): Set<string> {
+  const out = new Set<string>();
+  for (const f of fields ?? []) {
+    if ((isEntryList(f) && f.required) || (isObjectList(f) && (f.required || (Array.isArray(f.default) && f.default.length > 0)))) {
+      out.add(f.name);
+    }
+  }
+  return out;
+}
+
 export function entryItems(draft: JsonObject, path: string[]): JsonObject[] {
   const value = valueAt(draft, path);
   return Array.isArray(value) ? value.filter(isGroup) : [];
+}
+
+/** Items of a plain object list: the saved/edited array (including explicit []), else the schema default array. */
+export function objectListItems(draft: JsonObject, path: string[], f: ExtensionField): JsonObject[] {
+  const value = valueAt(draft, path);
+  if (Array.isArray(value)) return value.filter(isGroup);
+  if (Array.isArray(f.default)) return f.default.filter(isGroup);
+  return [];
 }
 
 export function entryID(entry: JsonObject): string | undefined {

@@ -1,13 +1,18 @@
 # Only server/, web/, deploy/docker/, the shared cases the web tests read (spec/fixtures/) and the desktop bridge's types, the extension schema
 # the web build uses (schema/extension/) and the runtime packages' sources (integrations/, go generate) go into the hub
-# image (Dockerfile).
+# image (Dockerfile), along with the browser extension that Settings distributes.
 *
 !server/
 !web/
+!browser-extension/
+browser-extension/test/
+browser-extension/README.md
+browser-extension/package.json
 !deploy/docker/
 !integrations/antigravity/
 !integrations/claude-code-plugin/
 !integrations/dsh/
+!integrations/kiro/
 !integrations/opencode/
 !integrations/paseo/
 !integrations/pi/
@@ -31,6 +36,7 @@ web/dist/
 web/public/pake/client.wasm
 web/public/pake/wasm_exec.js
 web/public/pake/THIRD_PARTY_NOTICES.txt
+web/public/pake/.pake-build-stamp.json
 # A hub run from this folder: its secrets and data (docs/operations/docker.md).
 deploy/docker/.env
 deploy/docker/data/

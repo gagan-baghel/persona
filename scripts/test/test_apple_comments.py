@@ -74,6 +74,33 @@ class LexerTest(unittest.TestCase):
         self.assertEqual(apple_comments.problems("p.py", "msg = 'it\\'s # 中文'\n"), [])
         self.assertEqual(apple_comments.problems("p.yml", "msg: 'it''s # 中文'\n"), [])
 
+    def test_js_regex_literals_do_not_hide_comments_or_corrupt_strip(self):
+        src = (
+            "const a = /\\/\\*/; // 中文一\n"
+            "const b = /[/*]/; // 中文二\n"
+            "const c = /https?:\\/\\//; // 中文三\n"
+            "const d = /'/; // 中文四\n"
+            "const q = a / b; // 中文五\n"
+        )
+        self.assertEqual([p.split(":")[0] for p in apple_comments.problems("a.js", src)], ["1", "2", "3", "4", "5"])
+        self.assertEqual(
+            apple_comments.strip("const c = /https?:\\/\\//; // 中文\nconst a = /\\/\\*/; // 注释\n", "a.ts"),
+            "const c = /https?:\\/\\//; \nconst a = /\\/\\*/; \n",
+        )
+
+    def test_python_multiline_strings_and_non_spaced_comments(self):
+        doc = 'doc = """\n# 中文标题\n"""\n'
+        self.assertEqual(apple_comments.problems("p.py", doc), [])
+        self.assertEqual(apple_comments.strip(doc, "p.py"), doc)
+        src = "x = '''a\nb''' # 中文注释\ny = 1# 无空格注释\n"
+        self.assertEqual([p.split(":")[0] for p in apple_comments.problems("p.py", src)], ["2", "3"])
+        self.assertEqual(apple_comments.strip(src, "p.py"), "x = '''a\nb''' \ny = 1\n")
+
+    def test_yaml_plain_scalar_apostrophes_and_quotes_do_not_hide_comments(self):
+        src = "description: don't break # 中文注释\nnote: 5\" screen # 屏幕说明\n"
+        self.assertEqual([p.split(":")[0] for p in apple_comments.problems("p.yml", src)], ["1", "2"])
+        self.assertEqual(apple_comments.strip(src, "p.yml"), "description: don't break \nnote: 5\" screen \n")
+
 
 if __name__ == "__main__":
     unittest.main()

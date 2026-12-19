@@ -17,10 +17,13 @@ import persona.core.domain.diff.WordSpan
 import persona.core.domain.diff.foldUnchanged
 import persona.core.domain.isInterjectContext
 import persona.core.domain.lines.WorkItem
+import persona.core.domain.lines.isApprovalDenied
 import persona.core.domain.messageText
 import persona.core.domain.parseContexts
 import persona.core.domain.AttachedFile
+import persona.core.domain.SkillContextRef
 import persona.core.domain.parseAttachedFiles
+import persona.core.domain.skillEditText
 import java.time.Instant
 import kotlinx.serialization.json.*
 
@@ -60,6 +63,8 @@ internal data class MessageModel(
     val fromCard: Boolean = false,
     /** Files sent with it as `<persona-file>` tags (a video, a recording…): cards above the bubble, not tag text. */
     val attached: List<AttachedFile> = emptyList(),
+    /** [fromCard]'s tag: the card it answered and the form's values ([CardReplyNote]). */
+    val cardTag: persona.core.domain.views.PersonaActionTag? = null,
 ) {
     /** What it says without its contexts: what the long-press menu copies, shares and quotes. */
     val plain: String get() = parts.mapNotNull {
@@ -70,13 +75,37 @@ internal data class MessageModel(
     }.joinToString("\n\n")
 }
 
+private val legacyCompactionRecoveryTitles = setOf(
+    "Compaction recovery",
+    "压缩恢复块", // i18n-ignore: canonical persisted prompt title
+    "圧縮後の復元", // i18n-ignore: canonical persisted prompt title
+)
+
+/**
+ * Whether [this] is a hub compaction-recovery block rather than user-picked context (#27061, #27124).
+ * Drops both the explicit `compaction-recovery` kind and the legacy `context` header with a nonblank
+ * `checkpoint`, absent `url`, and either an absent or canonical recovery title.
+ */
+internal fun MessageContext.isCompactionRecoveryContext(): Boolean {
+    val normalizedKind = kind.ifBlank { "context" }
+    if (normalizedKind == "compaction-recovery") return true
+    if (normalizedKind != "context" || url != null) return false
+    val checkpoint = attributes["checkpoint"]?.trim()
+    if (checkpoint.isNullOrEmpty()) return false
+    return title.isEmpty() || title in legacyCompactionRecoveryTitles
+}
+
 internal fun messageModel(raw: String, from: String? = null, user: Boolean = false): MessageModel {
-    // The hub's interject note is model instructions, never a quote chip in the owner's bubble (#6595); parseContexts
-    // already strips the block from the written text, so only drop it from the rendered contexts.
-    val (parsedContexts, written) = parseContexts(raw)
+    // The hub's interject note and compaction recovery blocks are model instructions, never quote chips or
+    // forwarded/exported user quotes (#6595, #27124).
+    val (parsedContexts, rawWritten) = parseContexts(raw)
     val contexts = parsedContexts.filterNot {
-        it.isInterjectContext() || (user && EngineChanges.fromContext(it) != null)
+        it.isInterjectContext() ||
+            it.isCompactionRecoveryContext() ||
+            it.kind == SkillContextRef.KIND_SKILL_INSTRUCTIONS ||
+            (user && EngineChanges.fromContext(it, collaborationRoles = true) != null)
     }
+    val written = stripInlineDirectionAnchors(rawWritten, contexts.any { it.isDirectionContext() })
     // Only the exact tag the hub ends a card's answer with, only on the user's own message.
     val card = if (user) persona.core.domain.views.PersonaActionTag.split(written) else null
     val (attached, text) = parseAttachedFiles(card?.first ?: written)
@@ -85,9 +114,9 @@ internal fun messageModel(raw: String, from: String? = null, user: Boolean = fal
     val parts = buildList {
         var offset = 0
         fun plain(value: String) {
-            val shown = messageText(value)
+            val shown = messageText(value, files = user)
             images += shown.images
-            files += shown.files
+            files += if (user) shown.files else replyPathsInText(shown.text, shown.images)
             shown.text.takeIf { it.isNotBlank() }?.let { add(MessagePart.Text(it)) }
         }
         messageTag.findAll(text).forEach { match ->
@@ -106,7 +135,8 @@ internal fun messageModel(raw: String, from: String? = null, user: Boolean = fal
     }
     val photos = images.distinct()
     val sent = attached.map { it.path }.toSet()
-    return MessageModel(parts, photos, files.distinct().filterNot { it in photos || it in sent }.take(6), contexts, fromCard = card != null, attached = attached)
+    val fileLimit = if (user) 6 else REPLY_FILE_CANDIDATE_LIMIT
+    return MessageModel(parts, photos, files.distinct().filterNot { it in photos || it in sent }.take(fileLimit), contexts, fromCard = card != null, attached = attached, cardTag = card?.second)
 }
 
 internal fun messageParts(text: String, from: String? = null): List<MessagePart> = messageModel(text, from).parts
@@ -193,7 +223,8 @@ internal class MarkdownPrewarm(private val limit: Int = 80) {
         }
         if (same) return latest to earlier
         val replies = items.filter { it.kind == "text" && it.role == "assistant" }.takeLast(limit)
-        val lastUser = items.lastOrNull { it.role == "user" && it.kind == "text" }
+        val hidden = persona.core.domain.WithdrawnMessages.hiddenItemIds(items)
+        val lastUser = items.lastOrNull { it.role == "user" && it.kind == "text" && it.id !in hidden }
         fun newer(item: Item) = lastUser == null || chatItemOrder.compare(item, lastUser) > 0
         val (newer, older) = replies.partition(::newer)
         // The last item, when it is a reply, is the last of its side.
@@ -239,10 +270,12 @@ internal class MarkdownPrewarm(private val limit: Int = 80) {
  * What "Edit" puts back in the composer for a message: its words, and its photos as `<attached_images>` again, which the
  * composer turns back into (already uploaded) attachments.
  */
-internal fun MessageModel.editText(): String =
-    (if (images.isEmpty()) plain else plain + "\n\n<attached_images>\n" + images.joinToString("\n") + "\n</attached_images>") +
+internal fun MessageModel.editText(): String {
+    val body = (if (images.isEmpty()) plain else plain + "\n\n<attached_images>\n" + images.joinToString("\n") + "\n</attached_images>") +
         // Its files go along again: the tags were taken out of the text for the cards.
         if (attached.isEmpty()) "" else attached.joinToString("\n", prefix = "\n\n") { it.toXml() }
+    return skillEditText(contexts, body)
+}
 
 /** One line of a tool's diff; [changed] are the words that changed in a line paired with the one it was changed from or to. */
 internal data class DiffLine(val text: String, val sign: Char, val old: Int?, val new: Int?, val changed: List<WordSpan> = emptyList())
@@ -545,7 +578,9 @@ internal fun WorkItem.Folded.stepCount(): Int = item.fold?.let { it.tools + it.t
  * what the header says, "Waiting for you", with no time: nothing is at work.
  */
 internal fun workSummary(res: Resources, line: ChatLine.Work, recordedDuration: Long?, now: Instant? = null,
-    waiting: Boolean = false, names: ToolNames = ToolNames()): String {
+    waiting: Boolean = false, names: ToolNames = ToolNames(), awaitingSteps: Set<String> = emptySet()): String {
+    val awaitingTools = if (awaitingSteps.isEmpty()) 0 else line.steps.count { it is WorkItem.Tool && it.call.id in awaitingSteps }
+    if (line.live && awaitingTools > 0) return res.getString(R.string.chat_approval_step_waiting)
     if (line.live && waiting) return res.getString(R.string.chat_chrome_status_needs_you)
     // As iOS's work line (#4339 C5): while it runs, the step it is on ("Reading a.kt +2 · 39 s"), else "Working 39 s ·
     // Tools 2 · Thinking 1"; done, "Tools 3 · Thinking 1 · 1m 20s".
@@ -560,11 +595,20 @@ internal fun workSummary(res: Resources, line: ChatLine.Work, recordedDuration: 
             .joinToString(" · ")
     }
     val parts = counts + listOfNotNull(recordedDuration?.takeIf { it >= 0 }?.let { workDuration(res, it) })
-    var summary = if (parts.isEmpty()) res.getString(R.string.chat_work_done) else parts.joinToString(" · ")
-    if (line.knownFailedTools > 0)
-        summary = res.getQuantityString(R.plurals.chat_work_failed, line.knownFailedTools, summary, line.knownFailedTools)
-    if (line.unresolvedTools > 0)
-        summary = res.getQuantityString(R.plurals.chat_work_unresolved, line.unresolvedTools, summary, line.unresolvedTools)
+    var summary = if (parts.isEmpty()) {
+        if (awaitingTools > 0) res.getString(R.string.chat_approval_step_waiting) else res.getString(R.string.chat_work_done)
+    } else parts.joinToString(" · ")
+    val deniedTools = line.steps.count { it is WorkItem.Tool && it.call.id !in awaitingSteps && it.call.isApprovalDenied() }
+    val failedTools = line.steps.count { it is WorkItem.Tool && it.call.id !in awaitingSteps && it.call.failed && !it.call.isApprovalDenied() }
+    val unresolvedTools = line.steps.count { it is WorkItem.Tool && it.call.id !in awaitingSteps && it.call.running }
+    if (awaitingTools > 0 && parts.isNotEmpty())
+        summary = res.getQuantityString(R.plurals.chat_approval_work_waiting, awaitingTools, summary, awaitingTools)
+    if (deniedTools > 0)
+        summary = res.getQuantityString(R.plurals.chat_approval_work_declined, deniedTools, summary, deniedTools)
+    if (failedTools > 0)
+        summary = res.getQuantityString(R.plurals.chat_work_failed, failedTools, summary, failedTools)
+    if (unresolvedTools > 0)
+        summary = res.getQuantityString(R.plurals.chat_work_unresolved, unresolvedTools, summary, unresolvedTools)
     return summary
 }
 

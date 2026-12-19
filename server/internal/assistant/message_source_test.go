@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -20,10 +22,7 @@ func assertSentSource(t *testing.T, f *fakeHub, want *proto.MessageSource) {
 		t.Fatalf("sent source = %+v, want %+v; params %v", got, want, p)
 	}
 	if want != nil {
-		b, err := json.Marshal(p["message_source"])
-		if err != nil {
-			t.Fatal(err)
-		}
+		b := mustMarshal(p["message_source"])
 		var wire proto.MessageSource
 		if err := json.Unmarshal(b, &wire); err != nil || !reflect.DeepEqual(&wire, want) {
 			t.Fatalf("send source field = %s, want %+v: %v", b, want, err)
@@ -65,44 +64,73 @@ func TestMessageSourcesRelayQueueRestart(t *testing.T) {
 func TestMessageSourcesInternalRelayNotices(t *testing.T) {
 	f := newFakeHub().withMachine()
 	f.known["receiver"] = true
-	s := newTestService(t, f)
-	for _, tool := range []string{prFollowupTool, taskEndTool, relayRefusedTool, spawnNoticeTool, chatReplyTool} {
+	want := &proto.MessageSource{Kind: proto.SourceNotice, Title: "Persona"}
+	for _, tool := range []string{"compact_audit", "promise_check", prFollowupTool, taskEndTool, relayRefusedTool, keptwatch.Tool, spawnNoticeTool, chatReplyTool, pushDeliveryFailedTool, noticeTool, askAnswerTool} {
 		t.Run(tool, func(t *testing.T) {
-			msg := relayMsg{From: "origin", FromTitle: "Example", Tool: tool, Text: "An update from Persona", At: time.Now().UTC()}
-			if err := s.deliverRelay(t.Context(), "server", "receiver", msg); err != nil {
-				t.Fatal(err)
+			s := newTestService(t, f)
+			msg := relayMsg{From: "origin", FromTitle: " Example ", Tool: tool, Text: "An update from Persona", At: time.Now().UTC()}
+			if tool == noticeTool {
+				msg.FromTitle = " "
 			}
-			assertSentSource(t, f, &proto.MessageSource{Kind: proto.SourceNotice, Title: "Persona"})
-			if text, _ := f.lastSend(t)["text"].(string); relayWords(text) != msg.Text {
-				t.Fatalf("marked relay changed its text: %q", text)
+			requireSupervisionOK(t, s.deliverRelay(t.Context(), "server", "receiver", msg))
+			assertSentSource(t, f, want)
+			text, _ := f.lastSend(t)["text"].(string)
+			failSupervisionIf(t, relayWords(text) != msg.Text || relayDeliveryText(msg, quoteWords{}) != msg.Text, "notice text changed: %q", text)
+			if tool == "compact_audit" || tool == "promise_check" {
+				s.queueRelay(tool, msg)
+				labels, ok := s.queuedRelays()
+				failSupervisionIf(t, !ok || !reflect.DeepEqual(labels[tool], []string{msg.FromTitle + "的通知"}), "labels: %v", labels)
+				failSupervisionIf(t, s.handedOver("receiver"), "notice held the receiver")
+				s.relays.mu.Lock()
+				defer s.relays.mu.Unlock()
+				failSupervisionIf(t, len(s.relays.st.Hops) != 0, "notice changed relay hops")
 			}
 		})
+	}
+	// Owner card answers carry owner-visible notice provenance; routed card reviews use supervision.
+	ownerAnswer := relayMsg{From: "ix_owner", FromTitle: "Persona", Tool: askAnswerTool, Owner: true, Text: "Owner answered"}
+	wantOwner := &proto.MessageSource{Kind: proto.SourceNotice, Title: "Persona", OwnerSubscribed: true}
+	if got := ownerAnswer.source(); !reflect.DeepEqual(got, wantOwner) {
+		t.Fatalf("owner card answer source = %+v, want %+v", got, wantOwner)
+	}
+	for _, tool := range []string{cardAgentPermission, cardAgentQuestion, cardConfirmOutbound, cardParkWatchApproval} {
+		routed := relayMsg{From: tool, FromTitle: "Bash", Tool: tool, Card: "ix_1", Internal: true, Text: "Review card"}
+		wantSup := &proto.MessageSource{Kind: proto.SourceSupervision}
+		if got := routed.source(); !reflect.DeepEqual(got, wantSup) {
+			t.Fatalf("routed %s source = %+v, want %+v", tool, got, wantSup)
+		}
 	}
 }
 
 func TestMessageSourcesScheduledPaths(t *testing.T) {
-	for _, repeat := range []string{repeatOnce, repeatDaily, repeatInterval} {
+	for _, repeat := range []string{schedule.RepeatOnce, schedule.RepeatDaily, schedule.RepeatInterval} {
 		t.Run(repeat, func(t *testing.T) {
 			f := newFakeHub().withMachine()
 			s := newStorelessService(t, f)
-			task := Task{ID: "scheduled-source", Title: "Inspection", Prompt: "Read the result.", Repeat: repeat, EveryMinutes: 30, Time: "09:00", At: time.Now(), Enabled: true}
+			task := schedule.Task{ID: "scheduled-source", Title: "Inspection", Prompt: "Read the result.", Repeat: repeat, EveryMinutes: 30, Time: "09:00", At: time.Now(), Enabled: true}
 			setTasks(s, task)
-			if _, err := runNow(t, s, task.ID); err != nil {
-				t.Fatal(err)
+			ids := map[string]bool{} // each send also carries an ID of its own: the run it records
+			for i := range 3 {
+				if i == 2 { // A follow-up addressed to an existing conversation uses the same source.
+					task.SessionID, task.MachineID = "receiver", "server"
+					setTasks(s, task)
+				}
+				if _, err := runNow(t, s, task.ID); err != nil {
+					t.Fatal(err)
+				}
+				want := schedule.TaskMessageSource(task)
+				sent, _ := f.lastSend(t)["message_source"].(map[string]any)
+				want.ScheduleRunID, _ = sent["schedule_run_id"].(string)
+				assertSentSource(t, f, want)
+				ids[want.ScheduleRunID] = true
 			}
-			assertSentSource(t, f, taskMessageSource(task))
-			if _, err := runNow(t, s, task.ID); err != nil {
-				t.Fatal(err)
+			n := len(ids)
+			for _, r := range waitRuns(t, s, 3) {
+				delete(ids, r.ID)
 			}
-			assertSentSource(t, f, taskMessageSource(task))
-			// A follow-up addressed to an existing conversation uses the same source.
-			task.SessionID, task.MachineID = "receiver", "server"
-			setTasks(s, task)
-			if _, err := runNow(t, s, task.ID); err != nil {
-				t.Fatal(err)
+			if n != 3 || len(ids) > 0 {
+				t.Fatalf("want three different run IDs, each a recorded run's: %d different, %v not recorded", n, ids)
 			}
-			assertSentSource(t, f, taskMessageSource(task))
-			waitRuns(t, s, 3)
 		})
 	}
 }
@@ -146,32 +174,24 @@ func TestMessageSourcesUserEntryAndFilters(t *testing.T) {
 	assertSentSource(t, f, source)
 }
 
-// A relay into the main conversation carries is_main, or the node starts it (or restarts it when idle, is_main being
-// part of what a process runs) on the ordinary compaction limits (#3028). Another conversation's relay is not main,
-// and an is_main a sender set is not overridden.
+// The node uses is_main to pick compaction limits (#3028). Respect the destination and an explicit sender value.
 func TestRelayCarriesIsMain(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	f := newFakeHub().withMachine()
 	f.settings = &Settings{MachineID: "server", Main: "main-conv"}
 	f.known["main-conv"], f.known["other-conv"] = true, true
 	s := newTestService(t, f)
-	for _, tt := range []struct {
-		machine, to string
-		want        bool
-	}{
-		{"server", "main-conv", true},
-		{"server", "other-conv", false},
-	} {
+	for _, to := range []string{"main-conv", "other-conv"} {
 		for _, msg := range []relayMsg{
 			{From: "conversation-1", Tool: "conversation_send", Text: "Read the result.", Hop: 1, At: time.Now().UTC()},
 			{Tool: superviseTool, Text: "A supervision prompt."},
 			{Tool: noticeTool, Text: "A task finished."},
 		} {
-			if err := s.deliverRelay(ctx, tt.machine, tt.to, msg); err != nil {
+			if err := s.deliverRelay(ctx, "server", to, msg); err != nil {
 				t.Fatal(err)
 			}
-			if got := f.lastSend(t)["is_main"]; got != tt.want {
-				t.Fatalf("%s on %s, %s: is_main %v, want %v", tt.to, tt.machine, msg.Tool, got, tt.want)
+			if want, got := to == "main-conv", f.lastSend(t)["is_main"]; got != want {
+				t.Fatalf("%s, %s: is_main %v, want %v", to, msg.Tool, got, want)
 			}
 		}
 	}

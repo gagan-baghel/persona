@@ -70,13 +70,13 @@ func TestConnectedLinesFollowTheMac(t *testing.T) {
 		Address: "https://192.0.2.2:8443", Kind: "lan", Since: at(-90 * time.Minute), Node: "online"})
 	v := Build(i18n.En, s)
 	want := []string{
-		"Connected to the hub",
+		"Connected to the Persona server",
 		"This computer connects (active)",
 		"LAN · 192.0.2.2:8443",
-		"Hub “home” · 2 hubs in its group",
+		"Persona server “home” · one of 2 linked servers",
 		"Connected for 1 h 30 min",
-		"Local node online",
-		"This computer is “desk” on the hub",
+		"Persona's background service is running",
+		"This computer is “desk” on the Persona server",
 	}
 	if got := texts(v.Lines); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("lines\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -104,7 +104,7 @@ func TestNodeOfflineSaysWhatToDoSecond(t *testing.T) {
 func TestWaitingSplitsFailures(t *testing.T) {
 	v := Build(i18n.ZhHans, running(link.Status{State: "waiting", Retry: at(12 * time.Second), Error: "内网：超时；域名：拒绝连接；"}))
 	got := texts(v.Lines)
-	if got[0] != "离线 · 12 秒后重试" || got[1] != "我去连 hub（主动）" || got[2] != "内网：超时" || got[3] != "域名：拒绝连接" {
+	if got[0] != "离线 · 12 秒后重试" || got[1] != "这台电脑去连（主动）" || got[2] != "内网：超时" || got[3] != "域名：拒绝连接" {
 		t.Fatalf("lines %q", got)
 	}
 }
@@ -112,7 +112,7 @@ func TestWaitingSplitsFailures(t *testing.T) {
 func TestPassiveLines(t *testing.T) {
 	s := running(link.Status{State: "listening", Mode: link.ModePassive, Listen: ":18663", HubName: "home", LastSeen: at(-3 * time.Hour), From: "198.51.100.2"})
 	got := texts(Build(i18n.En, s).Lines)
-	want := []string{"Listening for the hub", "Hub connects (passive) · listening on :18663", "Hub “home”", "Hub last connected 3 h ago · from 198.51.100.2"}
+	want := []string{"Listening for the Persona server", "Persona server connects (passive) · listening on :18663", "Persona server “home”", "The Persona server last connected 3 h ago · from 198.51.100.2"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("lines %q", got)
 	}
@@ -179,7 +179,7 @@ func TestParseLink(t *testing.T) {
 	if ok.Kind != LinkOK || ok.Hub != "hub.example.com:8443" || !ok.Pinned || ok.Machine != "desk" || len(ok.Lines) != 3 {
 		t.Fatalf("ok %+v", ok)
 	}
-	if p := ParseLink(i18n.En, "persona://link?token=abc"); p.Kind != LinkOK || p.Lines[0].Text != "The link doesn't say where the hub is" {
+	if p := ParseLink(i18n.En, "persona://link?token=abc"); p.Kind != LinkOK || p.Lines[0].Text != "The link doesn't say where the Persona server is" {
 		t.Fatalf("no url %+v", p)
 	}
 	// Older hubs print the baseline scheme: the same link.
@@ -214,9 +214,9 @@ func TestTextHelpers(t *testing.T) {
 		Until(i18n.En, 0):                           "retrying now",
 		Until(i18n.En, 125*time.Second):             "retrying in 2 min",
 		Left(i18n.ZhHans, 30*time.Second):           "不到 1 分钟",
-		HubText(i18n.En, "home", 1):                 "Hub “home” · not linked to other hubs",
+		HubText(i18n.En, "home", 1):                 "Persona server “home” · not linked to other servers",
 		KindText(i18n.En, "weird"):                  "Address",
-		CodeAddrs(i18n.En, []string{"a:1", "b:2"}):  "The hub tries these addresses in order: a:1, b:2. If it can't reach any of them, change the address in the hub's admin page.",
+		CodeAddrs(i18n.En, []string{"a:1", "b:2"}):  "The Persona server tries these addresses in order: a:1, b:2. If it can't reach any of them, change the address in Server admin.",
 	}
 	for got, want := range cases {
 		if got != want {
@@ -284,9 +284,9 @@ func TestErrorText(t *testing.T) {
 	}{
 		{i18n.En, fmt.Errorf("restart: %w", ErrNoService), "The background service isn't installed", false},
 		{i18n.En, ErrInstallInTerminal, "Can't install from here", false},
-		{i18n.En, unreachable, "Can't reach the hub (192.0.2.1:18662, hub.example.com:18662).", true},
-		{i18n.Ja, unreachable, "ハブ（192.0.2.1:18662、hub.example.com:18662）に接続できません", true},
-		{i18n.En, &PairError{Rejected: true, Err: raw}, "The hub doesn't accept this pairing link", true},
+		{i18n.En, unreachable, "Can't reach the Persona server (192.0.2.1:18662, hub.example.com:18662).", true},
+		{i18n.Ja, unreachable, "Persona サーバー（192.0.2.1:18662、hub.example.com:18662）に接続できません", true},
+		{i18n.En, &PairError{Rejected: true, Err: raw}, "The Persona server doesn't accept this pairing link", true},
 		{i18n.En, raw, raw.Error(), false},
 	} {
 		got := ErrorText(tc.l, tc.err)
@@ -302,7 +302,7 @@ func TestTheHubsNameAndRename(t *testing.T) {
 	st := link.Status{State: "connected", Mode: link.ModeActive, Machine: "desk", MachineName: "87K-itx", HubName: "home",
 		Address: "https://192.0.2.2:8443", Kind: "lan", Node: "online"}
 	v := Build(i18n.En, running(st))
-	if got := texts(v.Lines); got[len(got)-1] != "This computer is “87K-itx” on the hub" || v.Name != "87K-itx" {
+	if got := texts(v.Lines); got[len(got)-1] != "This computer is “87K-itx” on the Persona server" || v.Name != "87K-itx" {
 		t.Fatalf("lines %q name %q", got, v.Name)
 	}
 	if !hasAction(v, ActRename) {

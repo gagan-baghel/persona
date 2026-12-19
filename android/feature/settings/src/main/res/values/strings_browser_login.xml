@@ -16,7 +16,7 @@
     <string name="settings_browser_login_requested">Requested</string>
     <string name="settings_browser_login_gets">Gets</string>
     <string name="settings_browser_login_full_access">The same full access as this phone</string>
-    <string name="settings_browser_login_revoke">You can revoke it any time in Settings › Devices</string>
+    <string name="settings_browser_login_revoke">You can revoke it any time in Settings › Advanced › Devices</string>
     <string name="settings_browser_login_internet_warning">This request came from the internet. Only allow a browser you are signing in to yourself, right now.</string>
     <string name="settings_browser_login_allow">Allow sign-in</string>
     <string name="settings_browser_login_cancel">Cancel</string>
@@ -27,7 +27,7 @@
     <string name="settings_browser_login_number_waiting">Waiting for the browser…</string>
     <string name="settings_browser_login_decided">This sign-in has already been answered.</string>
     <string name="settings_browser_login_signed_in">Browser signed in</string>
-    <string name="settings_browser_login_signed_in_detail">“%1$s” is now in Settings › Devices.</string>
+    <string name="settings_browser_login_signed_in_detail">“%1$s” is now in Settings › Advanced › Devices.</string>
     <string name="settings_browser_login_voided">The number didn\'t match, so this sign-in was cancelled</string>
     <string name="settings_browser_login_voided_detail">Refresh the code in the browser to try again.</string>
     <string name="settings_browser_login_denied">This sign-in was declined</string>

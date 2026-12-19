@@ -17,7 +17,7 @@
   "more": "显示更多消息",
   "retry": "重试",
   "unsupported": "消息收藏不可用",
-  "unsupported_hint": "更新 hub 和助手后即可使用消息收藏。",
+  "unsupported_hint": "更新 Persona 服务器和助手后即可使用消息收藏。",
   "truncated_other": "原消息还有 {count} 个字符",
   "show_snapshot": "显示已保存的全文",
   "show_less": "收起",

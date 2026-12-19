@@ -1,0 +1,121 @@
+# The entries the toolNames literal in server/internal/assistant/tools.go may have, each by its source text (the
+# constant views.PageToolName bare, the rest quoted), frozen (#13401): TestCentralListsTakeNoNewName in
+# server/internal/archguard/central_lists_test.go fails on any other; the assistant_tool_names row is registered from
+# central_lists_assistant_test.go. A new assistant tool goes to its module's module.json mcp_tools and is served with
+# modapi.Host.AddMCPTool, or is listed through the module's provider seam (knowledgeuihost.Tools, as the
+# knowledge-history module's kb_history_* tools are), or to an extension's contributes.mcp_tools
+# (docs/architecture/core-and-modules.md "Slots"; docs/server/architecture.md "Frozen central lists"). Delete a line
+# once the test's notice names it; add none.
+"agent_archive"
+"agent_autoname"
+"agent_autoname_receipt"
+"agent_interrupt"
+"agent_modes"
+"agent_read"
+"agent_send"
+"agent_start"
+"agent_supervise"
+"agent_switch"
+"agent_transfer"
+"agent_unarchive"
+"agents_list"
+"agents_switch"
+"ask_escalate"
+"ask_user"
+"ask_user_withdraw"
+"cancel_followup"
+"concern_report"
+"conversation_archive"
+"conversation_new"
+"conversation_read"
+"conversation_rename"
+"conversation_send"
+"conversation_tags_set"
+"conversation_unarchive"
+"conversations_list"
+"conversations_switch"
+"decision_record"
+"decisions_query"
+"delete_routine"
+"direction_name"
+"inbox_draft"
+"inbox_folders"
+"inbox_move"
+"inbox_post"
+"inbox_replay"
+"inbox_suggest"
+"interaction_answer"
+"kb_get"
+"kb_list"
+"kb_search"
+"kb_update"
+"launcher_import"
+"leader_progress"
+"list_followups"
+"list_places"
+"machine_redeploy"
+"machines_list"
+"message_send"
+"model_probe"
+"model_profile_capture"
+"model_profile_clear"
+"model_profile_deactivate"
+"model_profile_get"
+"model_profile_rollback"
+"model_profile_switch"
+"model_profiles_list"
+"notify_user"
+"persona_settings"
+"repositories_list"
+"repository_add"
+"repository_get"
+"resource_status"
+"rulebook_read"
+"save_place"
+"schedule_followup"
+"schedule_routine"
+"schedule_run_quiet"
+"schedule_state_set"
+"secret_run"
+"skill_import"
+"supervision_finish"
+"task_decided"
+"task_plan"
+"task_plan_withdraw"
+"task_retry"
+"task_review"
+"task_scope"
+"task_start_keys"
+"task_start_screen"
+"todo_complete"
+"todo_create"
+"todo_delete"
+"todo_get"
+"todo_list"
+"todo_reopen"
+"todo_repositories_get"
+"todo_repositories_set"
+"todo_repository_links_add"
+"todo_repository_links_set"
+"todo_update"
+"todo_workspace"
+"view_get"
+"view_show"
+"view_update"
+views.PageToolName
+
+# Pending: the names the PRs open when this freeze landed were adding, each with its PRs
+# (python3 scripts/test/name_freezes.py pending --write, 2026-12-04; drafts idle more than 14 days left out).
+# A name stays when its PR merges; a rerun of --write drops one whose PRs have all closed. No PR opened later gets a
+# line here.
+"concern_file" #15068 #16713
+"health_intake" #15369 #16713
+"todo_sort" #13796 #13914 #14029 #14104 #14362 #14630 #15320 #15369
+"watch_confirm" #13914 #14029 #14104 #14362 #15320 #15369
+"watch_delete" #13914 #14029 #14104 #14362 #15320 #15369
+"watch_draft" #13914 #14029 #14104 #14362 #15320 #15369
+"watch_list" #13914 #14029 #14104 #14362 #15320 #15369
+"watch_reorder" #13914 #14029 #14104 #14362 #15320 #15369
+"watch_report" #13914 #14029 #14104 #14362 #15320 #15369
+"watch_update" #13914 #14029 #14104 #14362 #15320 #15369
+source.ToolName #22626

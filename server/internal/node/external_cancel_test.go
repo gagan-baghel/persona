@@ -251,46 +251,6 @@ func TestExternalCancelPendingGenerationsAreIndependent(t *testing.T) {
 	}
 }
 
-func TestExternalCancelStartFailureNeverLeaksLocalCommand(t *testing.T) {
-	for _, failure := range []string{"deleted-after-validation", "argument-list-too-long"} {
-		t.Run(failure, func(t *testing.T) {
-			f, launcher, execution, _ := externalAssistantFixture(t)
-			cmd, cleanup, err := f.n.externalCLICommand(t.Context(), execution.External.SessionID, launcher, t.TempDir(), execution, nil, os.Environ())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer cleanup()
-			const marker = "synthetic-private-adapter-path"
-			private := filepath.Join(t.TempDir(), marker)
-			if failure == "deleted-after-validation" {
-				writeFile(t, private, "#!/bin/sh\nexit 0\n")
-				if err := os.Chmod(private, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				cmd.Path = private
-				cmd.Args[0] = private
-				if err := os.Remove(private); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				cmd.Args = append(cmd.Args, strings.Repeat(marker, 1<<16))
-			}
-			err = startExternalCommand(t.Context(), cmd, nil)
-			requireExternalCode(t, err, "adapter_unavailable")
-			response, _ := json.Marshal(err)
-			for _, secret := range []string{marker, private, f.n.external.config.Command[0]} {
-				if strings.Contains(err.Error(), secret) || strings.Contains(string(response), secret) || strings.Contains(f.log.String(), secret) {
-					t.Fatal("a native start failure exposed a local command, argument or path")
-				}
-			}
-			if cmd.Process != nil {
-				t.Fatal("a pre-execution failure started an adapter process")
-			}
-			externalInventoryNoNative(t, f)
-		})
-	}
-}
-
 // This fixture establishes a lifecycle mechanism, not behavior observed from a real Claude Code process: after
 // acknowledging initialize, the leader leaves a TERM-ignoring child in its original process group and exits first.
 func TestExternalCancelLeaderExitSweepsGroupBeforeSettingsCleanup(t *testing.T) {
@@ -342,8 +302,12 @@ func TestExternalCancelCompletedStartupDoesNotOwnProcessLifetime(t *testing.T) {
 	f, launcher, execution, _ := externalAssistantFixture(t)
 	ctx, finish := f.n.beginExternalStartup(t.Context(), execution.External.SessionID)
 	defer finish()
+	// The shared startup lifecycle (launch under the startup lock, kill until detached) is what the hosted
+	// external path uses too; drive it with a real short-lived command here instead of the removed direct wrapper.
+	startup := externalStartupOf(ctx)
 	cmd := exec.Command("/bin/sh", "-c", "/bin/sleep 0.1")
-	if err := startExternalCommand(ctx, cmd, nil); err != nil {
+	kill := func() { _ = osproc.StopGroup(cmd.Process.Pid, true) }
+	if err := startup.launch(cmd.Start, kill); err != nil {
 		t.Fatal(err)
 	}
 	if err := finishExternalStartup(ctx); err != nil {
@@ -396,7 +360,7 @@ func TestExternalCancelAfterModeSyncDoesNotLeakBusy(t *testing.T) {
 		done <- err
 	}()
 	// Wait until assistantSend has entered the send critical section and reached <-modec.
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond) // sleep-ok: let the goroutine block on modec before the test cancels it
 	cancel()
 	p.settingsMu.Unlock()
 

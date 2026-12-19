@@ -12,7 +12,11 @@ import (
 func TestInboxConfigViewCarriesVisibilityFromManagerConfig(t *testing.T) {
 	visibility := &assistantwire.InboxVisibilityConfig{Sources: []string{"lark"}, Chats: []string{"synthetic-private"}}
 	h := &Manager{cfg: &Config{Inbox: InboxConfig{Visibility: visibility}}}
-	got := h.inboxConfigView(context.Background()).Visibility
+	cfg, err := h.inboxConfigView(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.Visibility
 	if got != visibility {
 		t.Fatalf("inbox visibility = %#v, want the manager's configured boundary %#v", got, visibility)
 	}

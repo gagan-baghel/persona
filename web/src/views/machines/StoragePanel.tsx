@@ -8,7 +8,9 @@ import { bytesBin, percent } from "../../lib/machine-detail";
 import type { Machine } from "../../lib/types";
 import { MachineTool, type MachineToolProps } from "./MachinePicker";
 import { Button, cx, Dialog, Loading } from "../../ui/atoms";
+import { DisclosureSection } from "../../ui/DisclosureSection";
 import { Icon } from "../../ui/icons";
+import { GitStorageSection } from "./GitStorageSection";
 import { UsageMap } from "./UsageMap";
 
 export interface MountStat {
@@ -552,9 +554,12 @@ function Storage({ machine, focus }: { machine?: Machine; focus?: StorageFocus }
         )}
       </section>
 
+      {/* Authoritative Git workspaces, object stores & repository mirrors (#25963) */}
+      <GitStorageSection machine={machine} onReclaimed={() => setMountRefreshTick((n) => n + 1)} />
+
       {/* On-demand hotspot analysis & selective safe cleanup */}
-      <details className="rounded-card bg-surface px-4 py-3.5 shadow-card" data-testid="storage-hotspots-section">
-        <summary className="cursor-pointer py-2 text-label font-medium text-ink">{t("machines-storage.hotspots_title")}</summary>
+      <DisclosureSection className="rounded-card bg-surface px-4 py-3.5 shadow-card" testId="storage-hotspots-section"
+        headerClassName="flex w-full min-w-0 items-center gap-2 py-2 text-label font-medium text-ink" header={t("machines-storage.hotspots_title")}>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <p className="text-submeta text-ink-3">{t("machines-storage.hotspots_hint")}</p>
@@ -692,7 +697,7 @@ function Storage({ machine, focus }: { machine?: Machine; focus?: StorageFocus }
             </ul>
           </div>
         )}
-      </details>
+      </DisclosureSection>
 
       {/* Confirmation dialog populated from frozen server dry-run preview */}
       <Dialog

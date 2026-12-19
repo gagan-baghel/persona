@@ -1,8 +1,21 @@
-List every scheduled task (with ids): follow-ups that have not run yet, repeating ones, daily routines. A repeating task with an end time shows that time.{{template "shared/mcp_language" .}}
+{{if .Sota}}List follow-ups/routines with IDs. Default own; scope=space+slug.{{else}}List follow-ups/routines. Default own. scope=space + space slug.{{template "shared/mcp_language" .}}{{end}}
 
 ```json
 {
   "type": "object",
-  "properties": {}
+  "properties": {
+    "scope": {
+      "type": "string",
+      "enum": [
+        "own",
+        "space",
+        "main",
+        "all"
+      ]
+    },
+    "space": {
+      "type": "string"
+    }
+  }
 }
 ```

@@ -30,6 +30,30 @@ func (h *Hub) machineStorageRoutes(api *http.ServeMux) {
 	api.HandleFunc("POST /api/v1/machines/{mid}/storage/cleanup", h.postMachineStorageCleanup)
 }
 
+func (h *Hub) forwardMachineGitStorage() http.HandlerFunc {
+	return h.withMachine(func(w http.ResponseWriter, r *http.Request, _ *Machine) {
+		if !h.requireStorageFullRole(w, r) {
+			return
+		}
+		if r.Method == http.MethodPost {
+			in, ok := proto.DecodeStorageReclaim(http.MaxBytesReader(w, r.Body, proto.StorageReclaimBodyLimit))
+			if !ok {
+				writeErrCode(w, http.StatusBadRequest, "invalid_storage_selection", errors.New(http.StatusText(http.StatusBadRequest)))
+				return
+			}
+			body, _ := json.Marshal(in)
+			r = withBody(r, body)
+			if in.Confirm {
+				if id, ok := h.owner(w, r, h.byMachine); ok {
+					h.forwardSend(w, r, id)
+				}
+				return
+			}
+		}
+		h.forwardOwned(w, r, h.byMachine)
+	})
+}
+
 func (h *Hub) requireStorageFullRole(w http.ResponseWriter, r *http.Request) bool {
 	if principalOf(r.Context()).Role != roleFull {
 		writeErrCode(w, http.StatusForbidden, proto.CodeReadOnly, errors.New("machine storage inspection and cleanup require full device credentials"))

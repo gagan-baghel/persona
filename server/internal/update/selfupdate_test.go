@@ -255,7 +255,7 @@ func TestWatch(t *testing.T) {
 		if before != nil {
 			before(dir, pending)
 		}
-		err := Watch(context.Background(), srv.Client(), p, pending, time.Now().Add(300*time.Millisecond), 50*time.Millisecond,
+		err := Watch(context.Background(), srv.Client(), p, pending, time.Now().Add(300*time.Millisecond), 50*time.Millisecond, nil,
 			func() error { restored = true; return nil }, func() error { restarted = true; return nil })
 		if err != nil {
 			t.Fatal(err)
@@ -296,9 +296,29 @@ func TestWatchLeavesADirectDeploy(t *testing.T) {
 	p := Pending{FromBuild: 202611021500, ToBuild: 202611021700, HealthURL: srv.URL}
 	Save(PendingPath(dir), p)
 	restored := false
-	if err := Watch(context.Background(), srv.Client(), p, PendingPath(dir), time.Now().Add(200*time.Millisecond), 50*time.Millisecond,
+	if err := Watch(context.Background(), srv.Client(), p, PendingPath(dir), time.Now().Add(200*time.Millisecond), 50*time.Millisecond, nil,
 		func() error { restored = true; return nil }, func() error { return nil }); err != nil || restored {
 		t.Fatalf("undid a direct deploy: %v %v", err, restored)
+	}
+}
+
+func TestWatchChecksRollbackBeforeClaimingPending(t *testing.T) {
+	dir := t.TempDir()
+	path := PendingPath(dir)
+	p := Pending{FromBuild: 1, ToBuild: 2}
+	if err := Save(path, p); err != nil {
+		t.Fatal(err)
+	}
+	blocked := errors.New("commit outcome unknown")
+	err := Watch(t.Context(), nil, p, path, time.Now(), time.Second, func() error {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("pending moved before reading the install verdict: %v", err)
+		}
+		return blocked
+	}, func() error { t.Fatal("restored a fenced program"); return nil },
+		func() error { t.Fatal("restarted after a fenced rollback"); return nil })
+	if !errors.Is(err, blocked) {
+		t.Fatalf("Watch returned %v", err)
 	}
 }
 
@@ -330,7 +350,7 @@ func TestWatchLeavesAnUpdateConfirmedAtTheDeadline(t *testing.T) {
 			client := srv.Client()
 			client.Timeout = tc.timeout
 			restored, restarted := false, false
-			err := Watch(context.Background(), client, p, pending, time.Now(), 50*time.Millisecond,
+			err := Watch(context.Background(), client, p, pending, time.Now(), 50*time.Millisecond, nil,
 				func() error { restored = true; return nil }, func() error { restarted = true; return nil })
 			if err != nil || restored || restarted {
 				t.Fatalf("went back on a confirmed update: %v, restored %v, restarted %v", err, restored, restarted)
@@ -352,7 +372,7 @@ func TestWatchKeepsTheMarkerWhenRestoreFails(t *testing.T) {
 	p := Pending{FromBuild: 202611021500, ToBuild: 202611021700, HealthURL: srv.URL}
 	Save(PendingPath(dir), p)
 	restarted := false
-	err := Watch(context.Background(), srv.Client(), p, PendingPath(dir), time.Now(), 50*time.Millisecond,
+	err := Watch(context.Background(), srv.Client(), p, PendingPath(dir), time.Now(), 50*time.Millisecond, nil,
 		func() error { return errors.New("disk full") }, func() error { restarted = true; return nil })
 	if err == nil || restarted {
 		t.Fatalf("a failed restore: %v, restarted %v", err, restarted)
@@ -386,7 +406,7 @@ func TestWatchGoesBackWhenTheMarkerCannotBeClaimed(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(dir, 0o700) })
 	restored, restarted := false, false
-	err := Watch(context.Background(), srv.Client(), p, PendingPath(dir), time.Now(), 50*time.Millisecond,
+	err := Watch(context.Background(), srv.Client(), p, PendingPath(dir), time.Now(), 50*time.Millisecond, nil,
 		func() error { restored = true; return nil }, func() error { restarted = true; return nil })
 	if err != nil || !restored || !restarted {
 		t.Fatalf("did not go back: %v, restored %v, restarted %v", err, restored, restarted)
@@ -430,7 +450,7 @@ func TestWatchEndsAnUpdateUnclaimedWhileItWentBack(t *testing.T) {
 	dir := t.TempDir()
 	p := Pending{FromBuild: 202611021500, ToBuild: 202611021700, HealthURL: srv.URL}
 	Save(PendingPath(dir), p)
-	err := Watch(context.Background(), srv.Client(), p, PendingPath(dir), time.Now(), 50*time.Millisecond,
+	err := Watch(context.Background(), srv.Client(), p, PendingPath(dir), time.Now(), 50*time.Millisecond, nil,
 		func() error { return Unclaim(PendingPath(dir)) }, func() error { return nil })
 	if err != nil {
 		t.Fatal(err)

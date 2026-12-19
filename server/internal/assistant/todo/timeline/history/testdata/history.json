@@ -1,0 +1,241 @@
+[
+  {
+    "name": "Old and current receipts name the same live run",
+    "input": {
+      "todo": {
+        "id": "work",
+        "created_at": "2026-12-01T23:59:58.000000001+05:30",
+        "seen_at": "2026-12-01T23:59:58.000000001+05:30",
+        "agents": [{"machine_id": "box","session_id": "s","linked_at": "2026-12-01T23:59:58.000000002+05:30","title": "Old"}]
+      },
+      "machines": {"box": "Desk"},
+      "sessions": [
+        {
+          "machine_id": "box",
+          "session_id": "s",
+          "title": "Current",
+          "state": "working",
+          "activity": "Checking",
+          "state_since": "2026-12-01T18:30:00.123456789Z"
+        }
+      ],
+      "feed": [
+        {
+          "id": "start",
+          "kind": "routed",
+          "at": "2026-12-01T23:59:58.000000003+05:30",
+          "body": {"new_agent": "s","new_agent_machine": "box","text": "Check"}
+        },
+        {
+          "id": "legacy",
+          "kind": "receipt",
+          "at": "2026-12-01T18:29:59.999999999Z",
+          "body": {"machine": "Desk","state": "done","summary": "Earlier","pr": "https://example.com/Pull/7/?a=1"}
+        },
+        {
+          "id": "now",
+          "kind": "receipt",
+          "at": "2026-12-01T18:30:00.000000001Z",
+          "body": {"machine_id": "box","session_id": "s","state": "interrupted"}
+        },
+        {"id": "bad","kind": "answered","at": "2026-12-01T18:30:00Z","body": {"items": false}}
+      ]
+    },
+    "expected": {
+      "Rounds": [
+        {
+          "id": "r:feed:start",
+          "kind": "owner",
+          "at": "2026-12-01T18:29:58.000000003Z",
+          "header": {
+            "id": "feed:start",
+            "type": "instruction",
+            "at": "2026-12-01T18:29:58.000000003Z",
+            "actor": {"kind": "owner"},
+            "text": "Check",
+            "run": {"machine_id": "box","session_id": "s","title": "Current"},
+            "state": "delivered"
+          },
+          "entries": [
+            {
+              "id": "run:box/s:linked",
+              "type": "run_started",
+              "at": "2026-12-01T18:29:58.000000002Z",
+              "actor": {"kind": "run","run": {"machine_id": "box","session_id": "s","title": "Current"}},
+              "line": {"key": "run_started","args": {"run": "Current"}},
+              "run": {"machine_id": "box","session_id": "s","title": "Current"}
+            },
+            {
+              "id": "run:box/s@r:feed:start",
+              "type": "run",
+              "at": "2026-12-01T18:30:00.000000001Z",
+              "actor": {"kind": "run","run": {"machine_id": "box","session_id": "s","title": "Current"}},
+              "text": "Checking",
+              "run": {"machine_id": "box","session_id": "s","title": "Current"},
+              "turns": 2,
+              "live": true
+            }
+          ]
+        }
+      ],
+      "Results": [
+        {
+          "id": "change:https://example.com/pull/7",
+          "kind": "change",
+          "at": "2026-12-01T18:29:59.999999999Z",
+          "url": "https://example.com/Pull/7/?a=1",
+          "run": {"machine_id": "box","session_id": "s","title": "Current"}
+        }
+      ],
+      "Recap": {"since": "2026-12-01T18:29:58.000000001Z","round": "r:feed:start","counts": {"interrupted": 1,"run": 1}}
+    }
+  },
+  {
+    "name": "Feed review, ledger answer and offset ask keep distinct identities",
+    "input": {
+      "todo": {
+        "id": "work",
+        "ask": {"outcome": "decide","asked_at": "2026-12-02T00:10:00.123456789+05:30"},
+        "supervision": {
+          "reviews": [
+            {
+              "at": "2026-12-02T00:00:00.123456789+05:30",
+              "verdict": "needs_user",
+              "reason": "Next?",
+              "owner_response": "explain_first",
+              "owner_response_at": "2026-12-02T00:01:00.12345679+05:30"
+            },
+            {
+              "at": "2026-12-02T00:02:00.000000001+05:30",
+              "verdict": "parked",
+              "until": "2026-12-02T00:03:00.999999999+05:30"
+            }
+          ]
+        },
+        "delivery": {"state": "live","at": "2026-12-02T00:05:00.000000001+05:30"}
+      },
+      "feed": [{"id": "review","kind": "review","at": "2026-12-02T00:01:00.123456789+05:30","body": {"verdict": "needs_user"}}]
+    },
+    "expected": {
+      "Rounds": [
+        {
+          "id": "start",
+          "kind": "start",
+          "at": "2026-12-01T18:31:00.123456789Z",
+          "entries": [
+            {
+              "id": "feed:review",
+              "type": "ask",
+              "at": "2026-12-01T18:31:00.123456789Z",
+              "actor": {"kind": "persona"},
+              "text": "Next?",
+              "ask": "todo:decision@2026-12-02T00:10:00.123456789+05:30"
+            }
+          ]
+        },
+        {
+          "id": "r:review:2026-12-01T18:30:00.123456789Z:response",
+          "kind": "owner",
+          "at": "2026-12-01T18:31:00.12345679Z",
+          "header": {
+            "id": "review:2026-12-01T18:30:00.123456789Z:response",
+            "type": "answer",
+            "at": "2026-12-01T18:31:00.12345679Z",
+            "actor": {"kind": "owner"},
+            "question": "Next?",
+            "line": {"key": "owner_response","args": {"response": "explain_first"}}
+          },
+          "entries": []
+        },
+        {
+          "id": "bg:2026-12-02",
+          "kind": "background",
+          "at": "2026-12-01T18:32:00.000000001Z",
+          "entries": [
+            {
+              "id": "review:2026-12-01T18:32:00.000000001Z",
+              "type": "parked",
+              "at": "2026-12-01T18:32:00.000000001Z",
+              "actor": {"kind": "persona"},
+              "line": {"key": "parked","args": {"until": "2026-12-01T18:33:00.999999999Z"}}
+            }
+          ]
+        }
+      ],
+      "Results": [{"id": "deploy@2026-12-01T18:35:00.000000001Z","kind": "deploy","at": "2026-12-01T18:35:00.000000001Z"}],
+      "Recap": null
+    }
+  },
+  {
+    "name": "A relay at five minutes still joins, one nanosecond later it does not",
+    "input": {
+      "todo": {"id": "work","seen_at": "2026-12-02T00:00:00Z"},
+      "decisions": [{"id": "first","source": "manual","choice": "Yes","created_at": "2026-12-02T00:00:00.000000001Z"}],
+      "feed": [
+        {"id": "next","kind": "routed","at": "2026-12-02T00:04:00Z","body": {"text": "Next"}},
+        {
+          "id": "paired",
+          "kind": "routed",
+          "at": "2026-12-02T00:05:00.000000001Z",
+          "body": {"relay": "answer","answer": "Yes","text": "Relayed"}
+        },
+        {
+          "id": "late",
+          "kind": "routed",
+          "at": "2026-12-02T00:05:00.000000002Z",
+          "body": {"relay": "answer","text": "Late"}
+        }
+      ]
+    },
+    "expected": {
+      "Rounds": [
+        {
+          "id": "r:dec:first",
+          "kind": "owner",
+          "at": "2026-12-02T00:00:00.000000001Z",
+          "header": {
+            "id": "dec:first",
+            "type": "answer",
+            "at": "2026-12-02T00:00:00.000000001Z",
+            "actor": {"kind": "owner"},
+            "text": "Yes",
+            "decision": "first"
+          },
+          "entries": [
+            {
+              "id": "feed:paired",
+              "type": "relay",
+              "at": "2026-12-02T00:05:00.000000001Z",
+              "actor": {"kind": "hub"},
+              "text": "Relayed"
+            }
+          ]
+        },
+        {
+          "id": "r:feed:next",
+          "kind": "owner",
+          "at": "2026-12-02T00:04:00Z",
+          "header": {
+            "id": "feed:next",
+            "type": "instruction",
+            "at": "2026-12-02T00:04:00Z",
+            "actor": {"kind": "owner"},
+            "text": "Next",
+            "state": "delivered"
+          },
+          "entries": [
+            {
+              "id": "feed:late",
+              "type": "relay",
+              "at": "2026-12-02T00:05:00.000000002Z",
+              "actor": {"kind": "hub"},
+              "text": "Late"
+            }
+          ]
+        }
+      ],
+      "Results": null,
+      "Recap": {"since": "2026-12-02T00:00:00Z","round": "r:feed:next","counts": {"relay": 1}}
+    }
+  }
+]

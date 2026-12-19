@@ -306,3 +306,106 @@ func TestNotifyInputReportsPushOutcome(t *testing.T) {
 		t.Fatalf("answer with one device = %+v", res)
 	}
 }
+
+func TestWithdrawSupersededQueueStopsTimerAndPreservesRateBudget(t *testing.T) {
+	h, f, open := withdrawHub(t, featureWithdraw)
+	h.push.withdrawals.gather = 30 * time.Millisecond
+	h.push.withdrawals.every = 5 * time.Second
+	t.Cleanup(func() {
+		h.push.withdrawals.mu.Lock()
+		for _, q := range h.push.withdrawals.queue {
+			if q.timer != nil {
+				q.timer.Stop()
+			}
+		}
+		h.push.withdrawals.mu.Unlock()
+	})
+
+	h.notifyInteraction("", card("ix_a"), "notebook", false)
+	h.notifyInteraction("", card("ix_b"), "notebook", false)
+	f.wait(t, 2)
+
+	h.push.withdraw("ix_a")
+	// Supersede ix_a before the gather timer fires so the withdrawal queue becomes empty.
+	h.push.cardPushedTo("ix_a", "phone")
+
+	h.push.withdrawals.mu.Lock()
+	q := h.push.withdrawals.queue["phone"]
+	timerStillArmed := q != nil && q.timer != nil
+	h.push.withdrawals.mu.Unlock()
+	if timerStillArmed {
+		t.Error("superseded empty withdrawal queue left its timer armed")
+	}
+
+	// An empty flush must not stamp q.last or consume the withdrawEvery rate budget.
+	h.push.flushWithdraw("phone")
+	h.push.withdrawals.mu.Lock()
+	lastStamped := q != nil && !q.last.IsZero()
+	h.push.withdrawals.mu.Unlock()
+	if lastStamped {
+		t.Error("empty flushWithdraw stamped q.last and consumed withdrawEvery rate budget")
+	}
+
+	started := time.Now()
+	h.push.withdraw("ix_b")
+	got := f.wait(t, 3)
+	if elapsed := time.Since(started); elapsed >= time.Second {
+		t.Fatalf("next withdrawal delayed by %v (want ~gather 30ms, not withdrawEvery 5s)", elapsed)
+	}
+	if got[2].PushType != "background" {
+		t.Fatalf("push type = %q, want background", got[2].PushType)
+	}
+	if p := open(got[2]); fmt.Sprint(p["resolved_interaction_ids"]) != "[ix_b]" {
+		t.Fatalf("payload = %v, want [ix_b]", p)
+	}
+}
+
+func TestWithdrawStaleTimerCallbackIgnored(t *testing.T) {
+	h, f, open := withdrawHub(t, featureWithdraw)
+	h.push.withdrawals.gather = time.Hour
+	h.push.withdrawals.every = time.Hour
+	t.Cleanup(func() {
+		h.push.withdrawals.mu.Lock()
+		for _, q := range h.push.withdrawals.queue {
+			if q.timer != nil {
+				q.timer.Stop()
+			}
+		}
+		h.push.withdrawals.mu.Unlock()
+	})
+
+	h.notifyInteraction("", card("ix_a"), "notebook", false)
+	h.notifyInteraction("", card("ix_b"), "notebook", false)
+	f.wait(t, 2)
+
+	h.push.withdraw("ix_a")
+	h.push.withdrawals.mu.Lock()
+	staleGen := h.push.withdrawals.queue["phone"].gen
+	h.push.withdrawals.mu.Unlock()
+
+	// Supersede ix_a (cancels timer and advances generation), then enqueue ix_b on a new timer.
+	h.push.cardPushedTo("ix_a", "phone")
+	h.push.withdraw("ix_b")
+
+	// Simulate the old timer callback arriving late after acquiring w.mu.
+	h.push.flushWithdrawGen("phone", staleGen)
+	h.push.sends.Wait()
+	if bg := backgroundPushes(f); len(bg) != 0 {
+		t.Fatalf("stale timer callback flushed new queue prematurely: %+v", bg)
+	}
+	h.push.withdrawals.mu.Lock()
+	q := h.push.withdrawals.queue["phone"]
+	stillQueued := q != nil && len(q.cards) == 1 && q.cards[0].ID == "ix_b" && q.timer != nil && q.last.IsZero()
+	currentGen := q.gen
+	h.push.withdrawals.mu.Unlock()
+	if !stillQueued {
+		t.Fatalf("stale timer callback corrupted active queue state: q=%+v", q)
+	}
+
+	// The current generation callback still flushes ix_b cleanly.
+	h.push.flushWithdrawGen("phone", currentGen)
+	got := f.wait(t, 3)
+	if p := open(got[2]); fmt.Sprint(p["resolved_interaction_ids"]) != "[ix_b]" {
+		t.Fatalf("payload = %v, want [ix_b]", p)
+	}
+}

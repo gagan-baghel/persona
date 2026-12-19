@@ -1,15 +1,18 @@
 {
   "name": "todo_delete",
-  "description": "Delete one of the user's Persona to-dos for good (its notes, links to agents and decisions go with it), only when the user asks for it to be deleted; one that is finished is completed instead (todo_complete). Every delete is confirmed on the phone first; if the user declines, writes instead, or does not answer, nothing is deleted. The agents that worked on it are left as they are.",
+  "description": "Permanently delete the requested Persona to-dos with one confirmation. Pass either id or ids from todo_list (up to 100 distinct IDs). Delete only at the user's request. Use todo_complete for finished work. Deletion removes notes, agent links and decisions. Agents stay as they are. Declining, replying in chat or timing out leaves all to-dos in place.",
   "input_schema": {
     "type": "object",
-    "required": [
-      "id"
-    ],
     "properties": {
       "id": {
-        "type": "string",
-        "description": "the to-do's id (todo_…), as todo_list gives it"
+        "type": "string"
+      },
+      "ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1
       }
     }
   }

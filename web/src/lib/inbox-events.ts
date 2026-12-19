@@ -10,9 +10,11 @@
 import { t } from "../i18n";
 import type { DocChange, InboxItem } from "./inbox";
 import type { InboxSuggestionOffers } from "./inbox-offers-wire";
+import type { VoiceLintReport } from "./voice-lint-wire";
+import { countProseMentionNames } from "./lark-people";
 import type { Route } from "./router";
 
-export { actedText, actOnSuggestion, statusOf, type SuggestionResult } from "./inbox-suggestion";
+export { actedText, actOnSuggestion, statusOf, type AgentConfirmOptions, type SuggestionResult } from "./inbox-suggestion";
 
 // ── wire types ───────────────────────────────────────────
 
@@ -36,53 +38,55 @@ export interface InboxMention {
   name: string;
 }
 
-const MENTION_FENCE_OPEN_RE = /^```[a-zA-Z0-9_+#-]*\s*$/;
-const MENTION_FENCE_CLOSE_RE = /^```\s*$/;
-const MENTION_CODE_OR_LINK_RE = /`[^`\n]+`|\[[^\]\n]+\]\(https?:\/\/[^\s<>()]+\)/g;
-const MENTION_WORD_CHAR_RE = /^[\p{L}\p{N}_-]/u;
-
-function mentionPresentInSegment(segment: string, needle: string): boolean {
-  let offset = 0;
-  while (offset <= segment.length - needle.length) {
-    const idx = segment.indexOf(needle, offset);
-    if (idx < 0) return false;
-    const rest = segment.slice(idx + needle.length);
-    if (!rest || !MENTION_WORD_CHAR_RE.test(rest)) return true;
-    offset = idx + 1;
-  }
-  return false;
+export interface InboxSuggestionLink {
+  title?: string;
+  url: string;
 }
 
-function mentionPresentInText(text: string, name: string): boolean {
-  if (!text || !name) return false;
-  const needle = `@${name}`;
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
-  for (let i = 0; i < lines.length; ) {
-    if (MENTION_FENCE_OPEN_RE.test(lines[i])) {
-      let j = i + 1;
-      while (j < lines.length && !MENTION_FENCE_CLOSE_RE.test(lines[j])) j++;
-      if (j < lines.length) {
-        i = j + 1;
-        continue;
-      }
+const MAX_SUGGESTION_LINKS = 5;
+
+/** Validate, deduplicate, and cap structured suggestion artifact links (http/https only, no credentials). */
+export function safeSuggestionLinks(links?: InboxSuggestionLink[]): { title: string; url: string }[] {
+  if (!links?.length) return [];
+  const out: { title: string; url: string }[] = [];
+  const seen = new Set<string>();
+  for (const item of links) {
+    if (out.length >= MAX_SUGGESTION_LINKS) break;
+    const raw = item?.url?.trim();
+    if (!raw || raw.length > 2048 || /[\u0000-\u0020\u007f-\u009f]/.test(raw)) continue;
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      continue;
     }
-    const line = lines[i];
-    MENTION_CODE_OR_LINK_RE.lastIndex = 0;
-    let pos = 0;
-    let match: RegExpExecArray | null;
-    while ((match = MENTION_CODE_OR_LINK_RE.exec(line)) !== null) {
-      if (match.index > pos && mentionPresentInSegment(line.slice(pos, match.index), needle)) return true;
-      pos = match.index + match[0].length;
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname || parsed.username || parsed.password) {
+      continue;
     }
-    if (pos < line.length && mentionPresentInSegment(line.slice(pos), needle)) return true;
-    i++;
+    const key = `${parsed.protocol}//${parsed.host.toLowerCase()}${parsed.pathname === "/" ? "" : parsed.pathname}${parsed.search}${parsed.hash}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const cleanTitle = (item.title ?? "").replace(/\s+/g, " ").trim();
+    let title = cleanTitle;
+    if (!title) {
+      const segs = parsed.pathname.split("/").filter(Boolean);
+      const host = parsed.hostname.toLowerCase();
+      title = segs.length >= 2 ? `${host}/${segs[segs.length - 2]}/${segs[segs.length - 1]}` : segs.length === 1 ? `${host}/${segs[0]}` : host;
+    }
+    out.push({ title: title.slice(0, 80), url: raw });
   }
-  return false;
+  return out;
 }
 
 export function activeMentions(text: string, mentions?: InboxMention[]): InboxMention[] {
-  if (!text || !mentions?.length) return [];
-  return mentions.filter((m) => m.id && m.name && mentionPresentInText(text, m.name));
+  if (!text || !mentions?.length || !text.includes("@")) return [];
+  const names: string[] = [];
+  for (const m of mentions) {
+    if (m.id && m.name) names.push(m.name);
+  }
+  if (!names.length) return [];
+  const counts = countProseMentionNames(text, names);
+  return mentions.filter((m) => Boolean(m.id && m.name && (counts.get(m.name) ?? 0) > 0));
 }
 
 /** `actions` (InboxSuggestionOffers): the card's buttons as its manager offers them (#19151); absent from an older hub. */
@@ -99,13 +103,26 @@ export interface InboxSuggestion extends InboxSuggestionOffers {
   /** The Hub has newer conversation content than this reply answers. */
   target_stale?: boolean;
   machine_id?: string;
-  /** The existing conversation proposed by a handoff suggestion. */
+  /** The existing conversation proposed by a handoff suggestion, or the linked Agent session an agent suggestion proposes continuing. */
   session_id?: string;
   target_title?: string;
+  /** Optional model preset tier for a new agent suggestion. */
+  tier?: string;
+  /** Optional model identifier for a new agent suggestion. */
+  model?: string;
+  /** Whether a new agent suggestion runs in read-only mode. */
+  readonly?: boolean;
   changes?: DocChange[];
+  links?: InboxSuggestionLink[];
   at?: string;
+  /** When the server will automatically start this kind="agent" suggestion unless the user acts first. */
+  auto_start_at?: string;
+  /** Why auto-start was skipped/paused for this kind="agent" suggestion ("work_hours" or "manual"). */
+  auto_start_paused?: "work_hours" | "manual" | string;
   /** The conversation the item was handed to that handed it in (Hand to AI); absent for the item's own AI twin. */
   conversation?: { machine_id: string; session_id: string };
+  /** Server-computed deterministic voice and fact lint report for reply suggestions. */
+  lint_report?: VoiceLintReport;
 }
 
 /** A server-kept reply attempt. Its text is the actual confirmed payload, including edits. */
@@ -188,6 +205,11 @@ export function handlingFailed(it: InboxItem): boolean {
   return it.handling?.state === "failed";
 }
 
+/** Whether an agent suggestion targets an existing linked Agent session instead of starting a new one. */
+export function isContinueAgentSuggestion(s: Pick<InboxSuggestion, "kind" | "session_id">): boolean {
+  return s.kind === "agent" && Boolean(s.session_id?.trim());
+}
+
 /** The suggestion's name: "Suggested reply" / "Suggested Agent" / "Conclusion" (an unknown kind: "Suggestion"). */
 export function suggestionTitle(s: InboxSuggestion, isMainTarget = false): string {
   switch (s.kind) {
@@ -196,6 +218,10 @@ export function suggestionTitle(s: InboxSuggestion, isMainTarget = false): strin
     case "handoff":
       return t("lib-inbox-events.kind_handoff", { target: s.target_title || (isMainTarget ? t("sidebar.main_chat") : t("lib-format.untitled_session")) });
     case "agent":
+      if (isContinueAgentSuggestion(s)) {
+        const target = s.target_title?.trim();
+        return target ? t("lib-inbox-events.kind_agent_continue_named", { target }) : t("lib-inbox-events.kind_agent_continue");
+      }
       return t("lib-inbox-events.kind_agent");
     case "conclusion":
       return t("lib-inbox-events.kind_conclusion");
@@ -226,7 +252,7 @@ function ownSuggestionButtons(s: InboxSuggestion): { confirm: string; edit: bool
     case "handoff":
       return { confirm: t("lib-inbox-events.hand_off"), edit: true };
     case "agent":
-      return { confirm: t("lib-inbox-events.start"), edit: true };
+      return { confirm: t(isContinueAgentSuggestion(s) ? "lib-inbox-events.continue" : "lib-inbox-events.start"), edit: true };
     case "conclusion":
       return { confirm: t("lib-inbox-events.got_it"), edit: false };
     case "todo":
@@ -251,7 +277,12 @@ export type ChainTap =
 
 /** Where an entry goes. `conversation` maps a processing conversation to its route (the assistant's or an agent's);
  *  `manager`: whose item the chain is (an item it links is that manager's too). */
-export function chainTap(e: ChainEntry, conversation: (mid: string, sid: string) => Route, manager?: string): ChainTap {
+export function chainTap(
+  e: ChainEntry,
+  conversation: (mid: string, sid: string) => Route,
+  manager?: string,
+  todoRoute: (id: string) => Route | undefined = (id) => ({ name: "todos", id }),
+): ChainTap {
   const l = e.link as Record<string, unknown> | undefined;
   if (l?.type === "source") {
     return { kind: "source", position: typeof l.position === "string" ? l.position : undefined, uid: typeof l.uid === "number" ? l.uid : undefined, url: typeof l.url === "string" ? l.url : undefined };
@@ -259,7 +290,10 @@ export function chainTap(e: ChainEntry, conversation: (mid: string, sid: string)
   if (l?.type === "session" && typeof l.machine_id === "string" && typeof l.session_id === "string" && l.machine_id && l.session_id) {
     return { kind: "route", route: conversation(l.machine_id, l.session_id) };
   }
-  if (l?.type === "todo" && typeof l.id === "string" && l.id) return { kind: "route", route: { name: "todos", id: l.id } };
+  if (l?.type === "todo" && typeof l.id === "string" && l.id) {
+    const route = todoRoute(l.id);
+    if (route) return { kind: "route", route };
+  }
   if (l?.type === "item" && typeof l.id === "string" && l.id) return { kind: "route", route: manager ? { name: "inbox", id: l.id, manager } : { name: "inbox", id: l.id } };
   return canExpand(e) ? { kind: "expand" } : { kind: "none" };
 }
@@ -276,6 +310,28 @@ export function chainTime(iso?: string, now = new Date()): string {
   const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   const same = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
   return same ? hm : t("lib-inbox-events.day_time", { month: d.getMonth() + 1, day: d.getDate(), time: hm });
+}
+
+/** Localized countdown or policy-pause notice for a kind="agent" suggestion; empty when neither applies. */
+export function autoStartNotice(
+  s: Pick<InboxSuggestion, "kind" | "handback" | "conversation" | "auto_start_at" | "auto_start_paused">,
+  now = new Date(),
+): string {
+  if (s.kind !== "agent" || s.handback || s.conversation) return "";
+  if (s.auto_start_at) {
+    const d = new Date(s.auto_start_at);
+    if (Number.isNaN(d.getTime())) return "";
+    const remMs = d.getTime() - now.getTime();
+    if (remMs <= 0) return t("inbox-inboxevent.auto_start_soon");
+    if (remMs < 2 * 60_000) {
+      const hms = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+      return t("inbox-inboxevent.auto_start_at", { time: hms });
+    }
+    return t("inbox-inboxevent.auto_start_at", { time: chainTime(s.auto_start_at, now) });
+  }
+  if (s.auto_start_paused === "work_hours") return t("inbox-inboxevent.auto_start_paused_work_hours");
+  if (s.auto_start_paused === "manual") return t("inbox-inboxevent.auto_start_paused_manual");
+  return "";
 }
 
 /** The item with its mail thread cut at `uid`, so the mail body opens that mail (the body shows a thread's last). */

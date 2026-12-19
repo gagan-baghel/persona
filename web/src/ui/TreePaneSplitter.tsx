@@ -20,6 +20,8 @@ export interface ResizableTreeWidthOptions {
 export interface ResizableTreeWidth {
   /** Displayed width in pixels, clamped to [min, max]. */
   width: number;
+  /** The width chosen (dragged or stored), before the container's room caps it. */
+  wanted: number;
   min: number;
   /** Upper bound in pixels, dynamically capped so the right viewer retains minViewerWidth. */
   max: number;
@@ -96,7 +98,7 @@ export function useResizableTreeWidth({
     }
   }, [storageKey, defaultWidth]);
 
-  return { width, min: minWidth, max, setWidth, commitWidth, resetWidth };
+  return { width, wanted: stored, min: minWidth, max, setWidth, commitWidth, resetWidth };
 }
 
 export function TreePaneSplitter(props: {

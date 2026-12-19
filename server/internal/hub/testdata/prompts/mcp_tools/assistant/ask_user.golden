@@ -1,19 +1,21 @@
 {
   "name": "ask_user",
-  "description": "Ask multiple-choice questions with explicit decision rights. Use decision_scope=internal for execution choices or recommendations: a designated supervisor is woken and answers as the assistant. Owner decisions require why_owner or owner_action. For a personal unlock, use owner_action=personal_unlock and let the owner act in their own app; never request a password or private key. Owners can also type an answer. Default wait=true holds this turn; a user message withdraws a waiting question, and a queued message can release the turn after two minutes. With wait=false, return at once, end the turn without guessing, and receive one later receipt with the answer, cancellation or expiry, including after restart. Questions wait up to two hours, or until deadline. An unanswered internal question authorizes nothing. Owner deadline defaults require reversible=true and recommend on every question; outward, spending, personal and irreversible actions never take a default.",
+  "description": "Multiple-choice questions. internal=supervisor execution choices; unanswered grants no authority. Owner needs why_owner/owner_action (personal_unlock is in-app); non-action decisions also need prior_decision, new_context, recommend. No credentials. wait=true (default) holds (new input withdraws; queued input may release after 2m); wait=false returns now. Never default outward/spending/personal/irreversible actions. Task acceptance/visual checks: task_review(needs_user)+visual_evidence (output checks refused).",
   "input_schema": {
     "type": "object",
     "required": [
       "questions"
     ],
     "properties": {
+      "todo_id": {
+        "type": "string"
+      },
       "decision_scope": {
         "type": "string",
         "enum": [
           "internal",
           "owner"
-        ],
-        "description": "Internal execution questions go to a supervisor. Owner questions require why_owner or owner_action. Omitting all decision-right metadata is rejected."
+        ]
       },
       "why_owner": {
         "type": "string",
@@ -24,7 +26,7 @@
           "visible_to_others",
           "irreversible"
         ],
-        "description": "Why this decision requires the owner; omit for internal execution questions"
+        "description": "Owner reason"
       },
       "owner_action": {
         "type": "string",
@@ -35,19 +37,41 @@
           "experience_check",
           "spending"
         ],
-        "description": "An action only the owner can perform; never include credentials"
+        "description": "Owner action; no credentials"
+      },
+      "prior_decision": {
+        "type": "string",
+        "description": "Prior stance/date or none"
+      },
+      "new_context": {
+        "type": "string",
+        "description": "Change or gap since prior decision"
       },
       "wait": {
         "type": "boolean",
-        "description": "default true: hold this turn until the user answers. false: put the card up and return at once; the answer arrives later as a new message in this conversation"
+        "description": "false: return now"
       },
       "deadline": {
         "type": "string",
-        "description": "optional: until when the questions wait, a duration (\"30m\", \"4h\") or an RFC 3339 time, 1 minute to 30 days ahead; needs reversible and a recommend on every question"
+        "description": "1m–30d duration/RFC3339; needs reversible+recommend"
       },
       "reversible": {
         "type": "boolean",
-        "description": "with deadline: whether going ahead with the recommended options can be undone later. false for deleting, sending anything to other people, spending money or changing production: those are never taken by default"
+        "description": "true allows default; false for delete/external/spend/prod"
+      },
+      "context_view": {
+        "type": "object",
+        "description": "Read-only view ≤32 KiB + text fallback; no HTML/inputs",
+        "required": [
+          "fallback"
+        ],
+        "properties": {
+          "fallback": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          }
+        }
       },
       "questions": {
         "type": "array",
@@ -61,18 +85,28 @@
           ],
           "properties": {
             "question": {
-              "type": "string"
+              "type": "string",
+              "description": "1–2句标题（答案键）"
+            },
+            "body": {
+              "type": "string",
+              "maxLength": 16384,
+              "description": "多行草稿/理由（UTF-8≤16KiB，禁NUL）"
+            },
+            "body_format": {
+              "type": "string",
+              "description": "markdown 排版，其余纯文本"
             },
             "header": {
               "type": "string",
-              "description": "short label, ≤12 chars"
+              "description": "≤12 chars"
             },
             "multiSelect": {
               "type": "boolean"
             },
             "recommend": {
               "type": "string",
-              "description": "the label of the option you recommend; required with deadline"
+              "description": "Option label"
             },
             "options": {
               "type": "array",
@@ -89,6 +123,10 @@
                   },
                   "description": {
                     "type": "string"
+                  },
+                  "grants_execute": {
+                    "type": "boolean",
+                    "description": "true only on explicit owner choice for read-only task writable continuation (records strict continuation-gate execute grant; spending/personal unlock/outward/irreversible still need Start/approval)"
                   }
                 }
               }

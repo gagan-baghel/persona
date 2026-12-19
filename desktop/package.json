@@ -12,8 +12,10 @@
     "clean": "node scripts/clean.mjs",
     "build": "npm run clean && tsc -p tsconfig.json && tsc -p tsconfig.preload.json && node scripts/copy-assets.mjs",
     "start": "npm run build && electron .",
-    "test": "npm run clean && tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js && node --test scripts/update-test-cache.test.mjs scripts/update-test-receipts.test.mjs scripts/update-test-native.test.mjs scripts/update-test-lifecycle.test.mjs scripts/link-real-common.test.mjs",
+    "test": "npm run clean && tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js && node --test scripts/e2e-viewport.test.mjs scripts/update-test-cache.test.mjs scripts/update-test-receipts.test.mjs scripts/update-test-native.test.mjs scripts/update-test-lifecycle.test.mjs scripts/link-real-common.test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.preload.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test:html-sandbox-e2e": "npm run build && node scripts/e2e-html-sandbox.mjs",
+    "test:terminal-local-e2e": "npm run build && node test/terminal-local.electron.mjs",
     "smoke": "npm run build && node scripts/smoke.mjs",
     "dist": "npm run build && electron-builder",
     "dist:unsigned": "npm run build && electron-builder --config electron-builder.unsigned.yml"
@@ -29,6 +31,7 @@
     "electron-updater": "6.8.11"
   },
   "overrides": {
-    "minimatch": "11.0.1"
+    "minimatch": "11.0.10",
+    "tar": "8.0.5"
   }
 }

@@ -1,3 +1,6 @@
+import type { WorkInspectionStep } from '../core/Domain';
+import { systemEmphasisColors } from '../design/LookTheme';
+import { workExportText } from '../core/WorkPresentation';
 import { common } from '@kit.AbilityKit';
 import { uniformTypeDescriptor } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
@@ -17,6 +20,7 @@ import {
   ChatExportCardModel,
   ChatExportMode
 } from '../core/ChatExportCard';
+import { chatTrace } from '../core/ChatDiagnostics';
 import { Colors } from '../design/Colors';
 import { ButtonStyles } from '../design/Controls';
 import { IconActions } from '../design/IconActions';
@@ -48,10 +52,26 @@ export struct ChatExportSheet {
   @Local private sharing: boolean = false;
   @Local private mounted: boolean = true;
   @Local private env: NativeEnvironment = nativeEnvironment;
+  @Local private traceCaptureEnabled: boolean = false;
+  @Local private traceEntryCount: number = 0;
+  @Local private capturedTraceKey: string = '';
+  private traceCurrent: () => boolean = (): boolean => false;
+  private stopTraceObserver: (() => void) | undefined;
   private harmonyShareId: string = 'chat-export:' + util.generateRandomUUID();
 
   aboutToAppear(): void {
     this.mounted = true;
+    const host = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    const owner = this.model;
+    if (host?.applicationInfo?.debug === true && owner.isChat() && owner.selected.id) {
+      const key = owner.target(), generation = owner.connectionGeneration(), scope = owner.scope();
+      this.capturedTraceKey = key;
+      this.traceCurrent = (): boolean => this.mounted && this.model === owner && owner.owns(generation, scope) && owner.target() === key;
+      this.stopTraceObserver = chatTrace.observe(key, (enabled: boolean, count: number): void => {
+        this.traceCaptureEnabled = enabled;
+        this.traceEntryCount = count;
+      });
+    }
     const winId = nativeHarmonyShare.resolveWindowId(this.getUIContext());
     if (winId > 0) {
       nativeHarmonyShare.register(this.harmonyShareId, winId, async () => {
@@ -75,6 +95,10 @@ export struct ChatExportSheet {
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.stopTraceObserver?.();
+    this.stopTraceObserver = undefined;
+    this.capturedTraceKey = '';
+    this.traceCurrent = (): boolean => false;
     this.sharing = false;
     nativeHarmonyShare.unregister(this.harmonyShareId);
   }
@@ -108,12 +132,18 @@ export struct ChatExportSheet {
     return this.model.selected.title || tr('conversation');
   }
 
+  private workText(step: WorkInspectionStep): string {
+    if (step.kind === 'narration') return step.item.text || '';
+    if (step.kind === 'fold') return tr('work_summary') + ' · ' + (step.toolCount + step.thoughtCount);
+    return workExportText(step.use, step.results, tr('work_summary'));
+  }
+
   @Computed get exportInputs(): ChatExportMessageInput[] {
     return this.model.messages.map((msg: ChatMessage): ChatExportMessageInput => ({
       id: msg.id,
       role: msg.role,
       text: msg.text,
-      work: msg.work,
+      work: msg.work?.inspectionSteps.map((step: WorkInspectionStep) => this.workText(step)).filter((text: string) => !!text).join('\n\n'),
       toolCount: msg.toolCount,
       thoughtCount: msg.thoughtCount,
       at: msg.at
@@ -191,31 +221,32 @@ export struct ChatExportSheet {
     return this.cardDark ? Colors.exportCardDarkBorder : Colors.exportCardLightBorder;
   }
 
+  private cardBrandFillColor(): ResourceColor {
+    return this.cardDark ? Colors.exportCardDarkSelection : Colors.exportCardLightSelection;
+  }
+
+  private cardBrandInkColor(): ResourceColor {
+    return this.cardDark ? Colors.exportCardDarkBubble : Colors.exportCardLightBubble;
+  }
+
   private cardMarkdownTheme(dark: boolean): CustomTheme {
     const ink = dark ? Colors.exportCardDarkInk : Colors.exportCardLightInk;
     const secondary = dark ? Colors.exportCardDarkSecondary : Colors.exportCardLightSecondary;
     const bubble = dark ? Colors.exportCardDarkBubble : Colors.exportCardLightBubble;
     const bg = dark ? Colors.exportCardDarkBg : Colors.exportCardLightBg;
-    return {
-      colors: {
-        fontPrimary: ink,
-        fontSecondary: secondary,
-        fontEmphasize: bubble,
-        compBackgroundTertiary: bg
-      },
-      darkColors: {
-        fontPrimary: Colors.exportCardDarkInk,
-        fontSecondary: Colors.exportCardDarkSecondary,
-        fontEmphasize: Colors.exportCardDarkBubble,
-        compBackgroundTertiary: Colors.exportCardDarkBg
-      }
-    };
+    // Built on the system emphasis, as before the app's look became the default theme (#30971).
+    const colors = systemEmphasisColors();
+    colors.fontPrimary = ink; colors.fontSecondary = secondary; colors.fontEmphasize = bubble; colors.compBackgroundTertiary = bg;
+    const darkColors = systemEmphasisColors();
+    darkColors.fontPrimary = Colors.exportCardDarkInk; darkColors.fontSecondary = Colors.exportCardDarkSecondary;
+    darkColors.fontEmphasize = Colors.exportCardDarkBubble; darkColors.compBackgroundTertiary = Colors.exportCardDarkBg;
+    return { colors, darkColors };
   }
 
   @Builder bottomScrollFade(fadeStart: ResourceColor, fadeEnd: ResourceColor) {
     Row()
       .width('100%')
-      .height(20)
+      .height(32)
       .linearGradient({
         direction: GradientDirection.Bottom,
         colors: [
@@ -240,10 +271,36 @@ export struct ChatExportSheet {
     }
   }
 
+  private copyDiagnostics(): void {
+    if (!this.traceCurrent()) return;
+    const payload = chatTrace.text(this.capturedTraceKey, tr('wave44d_trace_entries'));
+    if (!payload) return;
+    try {
+      pasteboard.getSystemPasteboard().setDataSync(
+        pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, payload)
+      );
+      Haptics.success();
+      toastCenter.success(tr('wave44d_trace_copied'));
+    } catch (_) {
+      Haptics.error();
+      toastCenter.error(tr('failed'));
+    }
+  }
+
+  private toggleTraceCapture(enabled: boolean): void {
+    if (this.traceCurrent()) chatTrace.setEnabled(this.capturedTraceKey, enabled);
+  }
+
   private prepareExportDir(context: common.UIAbilityContext, extension: string): string {
     const dir = context.cacheDir + '/chat-export';
-    if (!fileIo.accessSync(dir)) fileIo.mkdirSync(dir, true);
-    for (const name of fileIo.listFileSync(dir)) {
+    let names: string[];
+    try {
+      if (!fileIo.accessSync(dir)) fileIo.mkdirSync(dir, true);
+      names = fileIo.listFileSync(dir);
+    } catch (_) {
+      throw new Error('cache_unavailable');
+    }
+    for (const name of names) {
       if (!name.endsWith(extension)) continue;
       const oldPath = dir + '/' + name;
       try {
@@ -345,12 +402,19 @@ export struct ChatExportSheet {
   @Builder modeSegmentButton(targetMode: ChatExportMode, label: string, identity: string) {
     Button(label, { type: ButtonType.Capsule })
       .layoutWeight(1)
-      .height(Tokens.controlBar)
-      .fontSize(Tokens.typeSecondary)
-      .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
-      .fontWeight(this.mode === targetMode ? FontWeight.Medium : FontWeight.Normal)
-      .fontColor(this.mode === targetMode ? Colors.onAction : Colors.ink)
-      .backgroundColor(this.mode === targetMode ? Colors.action : Color.Transparent)
+      .constraintSize({ minHeight: Tokens.controlCompact })
+      .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+      .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+      .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+      .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+      .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
+      .fontWeight(this.mode === targetMode ? 600 : FontWeight.Normal)
+      .fontColor(this.mode === targetMode ? Colors.ink : Colors.secondary)
+      .backgroundColor(this.mode === targetMode ? Colors.surface : Color.Transparent)
+      .shadow(this.mode === targetMode
+        ? { radius: 4, color: Colors.floatingShadow, offsetY: 1 }
+        : { radius: 0, color: Color.Transparent })
+      .responseRegion(ButtonStyles.barTouchRegion(Tokens.controlCompact))
       .enabled(!this.sharing)
       .onClick(() => {
         if (!this.sharing && this.mode !== targetMode) {
@@ -365,20 +429,26 @@ export struct ChatExportSheet {
     Button({ type: ButtonType.Capsule }) {
       Row({ space: Tokens.spaceXs }) {
         SymbolGlyph(symbol)
-          .fontSize(Tokens.interfaceFontVp(13, this.env.fontScale))
-          .fontColor([this.cardDark === dark ? Colors.onAction : Colors.ink])
+          .fontSize(Tokens.cappedFontVp('caption', this.env.fontScale, this.env.isCompactSlab))
+          .fontColor([this.cardDark === dark ? Colors.ink : Colors.secondary])
         Text(label)
-          .fontSize(Tokens.typeCaption)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.cardDark === dark ? Colors.onAction : Colors.ink)
+          .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .fontWeight(this.cardDark === dark ? 600 : FontWeight.Medium)
+          .fontColor(this.cardDark === dark ? Colors.ink : Colors.secondary)
           .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
     }
-    .height(Tokens.controlCompact)
+    .layoutWeight(1)
+    .constraintSize({ minHeight: Tokens.controlCompact })
     .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
-    .backgroundColor(this.cardDark === dark ? Colors.action : Color.Transparent)
-    .responseRegion(ButtonStyles.touchRegion(Tokens.controlCompact))
+    .backgroundColor(this.cardDark === dark ? Colors.surface : Color.Transparent)
+    .shadow(this.cardDark === dark
+      ? { radius: 4, color: Colors.floatingShadow, offsetY: 1 }
+      : { radius: 0, color: Color.Transparent })
+    .responseRegion(ButtonStyles.barTouchRegion(Tokens.controlCompact))
     .enabled(!this.sharing)
     .onClick(() => {
       if (!this.sharing && this.cardDark !== dark) {
@@ -392,14 +462,16 @@ export struct ChatExportSheet {
   @Builder optionRow(label: string, checked: boolean, id: string, onChange: (value: boolean) => void) {
     Row({ space: Tokens.spaceM }) {
       Text(label)
-        .fontSize(Tokens.typeBody)
-        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeBody))
+        .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('bodyUi'))
+        .maxFontScale(Tokens.typeMaxScale('bodyUi'))
         .fontColor(Colors.ink)
         .layoutWeight(1)
-        .maxLines(1)
+        .maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
       Toggle({ type: ToggleType.Switch, isOn: checked })
         .selectedColor(Colors.action)
+        .accessibilityText(label)
         .onChange((isOn: boolean) => {
           Haptics.tap();
           onChange(isOn);
@@ -416,13 +488,20 @@ export struct ChatExportSheet {
     Column({ space: Tokens.spaceM }) {
       Column({ space: Tokens.spaceXs }) {
         Row({ space: Tokens.spaceS }) {
-          PersonaStatusPill({
-            tone: 'ai',
-            label: this.cardModel.footerText
-          })
+          Text(this.cardModel.footerText)
+            .fontSize(Tokens.cappedFontVp('badge', 1, false))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.cardBrandInkColor())
+            .padding({ left: Tokens.spaceS, right: Tokens.spaceS, top: Tokens.spaceXxs + 1, bottom: Tokens.spaceXxs + 1 })
+            .backgroundColor(this.cardBrandFillColor())
+            .borderRadius(Tokens.radiusCapsule)
+            .border({ width: Tokens.divider, color: this.cardBorderColor(), radius: Tokens.radiusCapsule })
+            .maxLines(1)
+            .flexShrink(0)
           if (this.cardModel.badgeText) {
             Text(this.cardModel.badgeText)
-              .fontSize(Tokens.typeLabel)
+              .fontSize(Tokens.cappedFontVp('label', 1, false))
+              .fontFeature(Tokens.tabularNumerals)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.cardSecondaryColor())
               .padding({ left: Tokens.spaceS, right: Tokens.spaceS, top: Tokens.spaceXxs, bottom: Tokens.spaceXxs })
@@ -438,14 +517,17 @@ export struct ChatExportSheet {
         .alignItems(VerticalAlign.Center)
 
         Text(this.cardModel.title)
-          .fontSize(Tokens.typeTitle)
+          .fontSize(Tokens.cappedFontVp('pageTitle', 1, false))
+          .lineHeight(Tokens.typeLineHeightVp('pageTitle', 1, false))
           .fontWeight(FontWeight.Bold)
           .fontColor(this.cardInkColor())
           .width('100%')
 
         if (this.cardModel.subtitle) {
           Text(this.cardModel.subtitle)
-            .fontSize(Tokens.typeCaption)
+            .fontSize(Tokens.cappedFontVp('caption', 1, false))
+            .lineHeight(Tokens.typeLineHeightVp('caption', 1, false))
+            .fontFeature(Tokens.tabularNumerals)
             .fontColor(this.cardSecondaryColor())
             .width('100%')
         }
@@ -460,8 +542,8 @@ export struct ChatExportSheet {
           if (msg.role === 'user') {
             Column({ space: Tokens.spaceXxs }) {
               Text(msg.text)
-                .fontSize(Tokens.typeSecondary)
-                .lineHeight(Tokens.lineHeightSecondary)
+                .fontSize(Tokens.cappedFontVp('secondary', 1, false))
+                .lineHeight(Tokens.typeLineHeightVp('secondary', 1, false))
                 .fontColor(this.cardOnBubbleColor())
                 .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: Tokens.spaceS, bottom: Tokens.spaceS })
                 .backgroundColor(this.cardBubbleColor())
@@ -469,23 +551,25 @@ export struct ChatExportSheet {
                 .constraintSize({ maxWidth: '84%' })
               if (msg.timeLabel) {
                 Text(msg.timeLabel)
-                  .fontSize(Tokens.typeLabel)
+                  .fontSize(Tokens.cappedFontVp('label', 1, false))
+                  .fontFeature(Tokens.tabularNumerals)
                   .fontColor(this.cardSecondaryColor())
               }
             }
             .width('100%')
             .alignItems(HorizontalAlign.End)
           } else {
-            Column({ space: Tokens.spaceXs }) {
+            Column({ space: Tokens.spaceS }) {
               Row({ space: Tokens.spaceS }) {
                 Text(msg.speaker)
-                  .fontSize(Tokens.typeLabel)
+                  .fontSize(Tokens.cappedFontVp('label', 1, false))
                   .fontWeight(FontWeight.Bold)
                   .fontColor(this.cardSecondaryColor())
                   .layoutWeight(1)
                 if (msg.timeLabel) {
                   Text(msg.timeLabel)
-                    .fontSize(Tokens.typeLabel)
+                    .fontSize(Tokens.cappedFontVp('label', 1, false))
+                    .fontFeature(Tokens.tabularNumerals)
                     .fontColor(this.cardSecondaryColor())
                 }
               }
@@ -499,6 +583,8 @@ export struct ChatExportSheet {
                   MarkdownText({
                     text: msg.text,
                     chatReply: true,
+                    compactHeadings: true,
+                    fixedType: true,
                     nativeTextSelection: false,
                     forceTheme: dark ? 'dark' : 'light'
                   })
@@ -506,7 +592,7 @@ export struct ChatExportSheet {
               }, (dark: boolean) => String(dark))
             }
             .width('100%')
-            .padding(Tokens.spaceM)
+            .padding(Tokens.spaceL)
             .alignItems(HorizontalAlign.Start)
             .backgroundColor(this.cardSurfaceColor())
             .borderRadius(Tokens.radiusCard)
@@ -520,12 +606,13 @@ export struct ChatExportSheet {
 
       Row({ space: Tokens.spaceS }) {
         Text(this.cardModel.footerText)
-          .fontSize(Tokens.typeLabel)
+          .fontSize(Tokens.cappedFontVp('label', 1, false))
           .fontWeight(FontWeight.Bold)
           .fontColor(this.cardSecondaryColor())
         if (this.cardModel.badgeText) {
           Text('· ' + this.cardModel.badgeText)
-            .fontSize(Tokens.typeLabel)
+            .fontSize(Tokens.cappedFontVp('label', 1, false))
+            .fontFeature(Tokens.tabularNumerals)
             .fontColor(this.cardSecondaryColor())
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -567,37 +654,25 @@ export struct ChatExportSheet {
         .borderRadius(Tokens.radiusCapsule)
 
         if (this.mode === 'card') {
-          Row({ space: Tokens.spaceS }) {
-            Row({ space: Tokens.spaceS }) {
-              Text(tr('export_include_timestamps'))
-                .fontSize(Tokens.typeSecondary)
-                .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
-                .fontColor(Colors.ink)
-                .layoutWeight(1)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              Toggle({ type: ToggleType.Switch, isOn: this.includeTimestamps })
-                .selectedColor(Colors.action)
-                .onChange((isOn: boolean) => {
-                  Haptics.tap();
-                  this.includeTimestamps = isOn;
-                })
-                .id('export.toggle.timestamps')
+          Column({ space: 0 }) {
+            this.optionRow(tr('export_include_timestamps'), this.includeTimestamps, 'export.toggle.timestamps', (v: boolean) => {
+              this.includeTimestamps = v;
+            })
+            Divider().strokeWidth(Tokens.divider).color(Colors.divider).margin({ left: Tokens.spaceL })
+            Row() {
+              Row({ space: Tokens.spaceXxs }) {
+                this.cardThemeButton(false, tr('export_card_theme_light'), $r('sys.symbol.sun_max'), 'export.card.theme.light')
+                this.cardThemeButton(true, tr('export_card_theme_dark'), $r('sys.symbol.moon'), 'export.card.theme.dark')
+              }
+              .width('100%')
+              .padding(Tokens.spaceXs)
+              .backgroundColor(Colors.control)
+              .borderRadius(Tokens.radiusCapsule)
             }
-            .layoutWeight(1)
-            .constraintSize({ minHeight: Tokens.controlBar })
-            .alignItems(VerticalAlign.Center)
-
-            Row({ space: Tokens.spaceXxs }) {
-              this.cardThemeButton(false, tr('export_card_theme_light'), $r('sys.symbol.sun_max'), 'export.card.theme.light')
-              this.cardThemeButton(true, tr('export_card_theme_dark'), $r('sys.symbol.moon'), 'export.card.theme.dark')
-            }
-            .padding(Tokens.spaceXxs)
-            .backgroundColor(Colors.control)
-            .borderRadius(Tokens.radiusCapsule)
+            .width('100%')
+            .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: Tokens.spaceXs, bottom: Tokens.spaceS })
           }
           .width('100%')
-          .padding({ left: Tokens.spaceL, right: Tokens.spaceS, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
           .backgroundColor(Colors.sheetCard)
           .borderRadius(Tokens.radiusCard)
           .border({
@@ -605,18 +680,24 @@ export struct ChatExportSheet {
             color: Colors.hairlineGlass,
             radius: Tokens.radiusCard
           })
-          .alignItems(VerticalAlign.Center)
 
           if (this.cardModel.omittedMessagesCount > 0) {
             Text(tr('export_card_omitted_notice').replace('{count}', String(this.cardModel.messages.length)))
-              .fontSize(Tokens.typeLabel)
+              .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('label'))
+              .maxFontScale(Tokens.typeMaxScale('label'))
+              .fontFeature(Tokens.tabularNumerals)
               .fontColor(Colors.secondary)
               .width('100%')
               .padding({ left: Tokens.spaceXs, right: Tokens.spaceXs })
           }
 
           Scroll() {
-            this.shareCardCanvas()
+            Column() {
+              this.shareCardCanvas()
+            }
+            .width('100%')
+            .padding({ bottom: Tokens.spaceL })
           }
           .width('100%')
           .layoutWeight(1)
@@ -629,19 +710,21 @@ export struct ChatExportSheet {
                 LoadingProgress().width(15).height(15).color(Colors.onAction)
               } else {
                 SymbolGlyph($r('sys.symbol.share'))
-                  .fontSize(Tokens.interfaceFontVp(15, this.env.fontScale))
+                  .fontSize(Tokens.cappedFontVp('buttonSecondary', this.env.fontScale, this.env.isCompactSlab))
                   .fontColor([Colors.onAction])
               }
               Text(tr('export_card_save_share'))
-                .fontSize(Tokens.typeSecondary)
-                .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+                .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+                .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Colors.onAction)
                 .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
           }
           .width('100%')
-          .height(Tokens.controlBar)
+          .constraintSize({ minHeight: Tokens.controlBar })
           .backgroundColor(Colors.action)
           .enabled(!this.sharing && this.cardModel.messages.length > 0)
           .onClick(() => { void this.shareCardImage(); })
@@ -655,6 +738,12 @@ export struct ChatExportSheet {
             this.optionRow(tr('export_include_work_steps'), this.includeWorkSteps, 'export.toggle.work', (v: boolean) => {
               this.includeWorkSteps = v;
             })
+            if (this.capturedTraceKey && this.traceCurrent()) {
+              Divider().strokeWidth(Tokens.divider).color(Colors.divider).margin({ left: Tokens.spaceL })
+              this.optionRow(tr('wave44d_trace_debug_toggle'), this.traceCaptureEnabled, 'export.toggle.trace', (v: boolean) => {
+                this.toggleTraceCapture(v);
+              })
+            }
           }
           .width('100%')
           .backgroundColor(Colors.sheetCard)
@@ -665,9 +754,44 @@ export struct ChatExportSheet {
             radius: Tokens.radiusCard
           })
 
+          if (this.traceCaptureEnabled && this.traceCurrent()) {
+            Row({ space: Tokens.spaceS }) {
+              Text(tr('wave44d_trace_entries').replace('{count}', String(this.traceEntryCount)))
+                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontFeature(Tokens.tabularNumerals)
+                .fontColor(Colors.secondary)
+                .layoutWeight(1)
+              Button({ type: ButtonType.Capsule }) {
+                Text(tr('wave44d_trace_copy'))
+                  .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+                  .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Colors.ink)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .constraintSize({ minHeight: Tokens.controlBar })
+              .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+              .backgroundColor(Colors.control)
+              .accessibilityText(tr('wave44d_trace_copy'))
+              .enabled(this.traceEntryCount > 0)
+              .onClick(() => this.copyDiagnostics())
+              .id('export.copy.trace')
+            }
+            .width('100%')
+            .padding({ left: Tokens.spaceXs, right: Tokens.spaceXs })
+            .alignItems(VerticalAlign.Center)
+          }
+
           Row({ space: Tokens.spaceS }) {
             Text(tr('export_preview_count').replace('{count}', String(this.exported.messageCount)))
-              .fontSize(Tokens.typeCaption)
+              .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontFeature(Tokens.tabularNumerals)
               .fontColor(Colors.secondary)
               .layoutWeight(1)
             if (this.exported.truncatedCount > 0) {
@@ -682,9 +806,11 @@ export struct ChatExportSheet {
 
           Scroll() {
             Text(this.exported.markdown)
-              .fontSize(Tokens.typeCode)
+              .fontSize(Tokens.typeSize('codeBlock', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('codeBlock'))
+              .maxFontScale(Tokens.typeMaxScale('codeBlock'))
               .fontFamily('monospace')
-              .lineHeight(Tokens.lineHeightCaption)
+              .lineHeight(Tokens.typeLineHeightVp('codeBlock', this.env.fontScale, this.env.isCompactSlab))
               .fontColor(Colors.ink)
               .width('100%')
               .copyOption(CopyOptions.LocalDevice)
@@ -707,18 +833,20 @@ export struct ChatExportSheet {
             Button({ type: ButtonType.Capsule }) {
               Row({ space: Tokens.spaceXs }) {
                 SymbolGlyph(IconActions.symbol('copy'))
-                  .fontSize('15vp')
+                  .fontSize(Tokens.cappedFontVp('buttonSecondary', this.env.fontScale, this.env.isCompactSlab))
                   .fontColor([Colors.onAction])
                 Text(tr('export_copy_markdown'))
-                  .fontSize(Tokens.typeSecondary)
-                  .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+                  .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+                  .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Colors.onAction)
                   .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
               }
             }
             .layoutWeight(1)
-            .height(Tokens.controlBar)
+            .constraintSize({ minHeight: Tokens.controlBar })
             .backgroundColor(Colors.action)
             .onClick(() => this.copyMarkdown())
             .id('export.copy')
@@ -729,19 +857,21 @@ export struct ChatExportSheet {
                   LoadingProgress().width(15).height(15).color(Colors.ink)
                 } else {
                   SymbolGlyph($r('sys.symbol.share'))
-                    .fontSize('15vp')
+                    .fontSize(Tokens.cappedFontVp('buttonSecondary', this.env.fontScale, this.env.isCompactSlab))
                     .fontColor([Colors.ink])
                 }
                 Text(tr('export_save_share'))
-                  .fontSize(Tokens.typeSecondary)
-                  .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+                  .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+                  .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Colors.ink)
                   .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
               }
             }
             .layoutWeight(1)
-            .height(Tokens.controlBar)
+            .constraintSize({ minHeight: Tokens.controlBar })
             .backgroundColor(Colors.control)
             .enabled(!this.sharing)
             .onClick(() => { void this.shareMarkdown(); })

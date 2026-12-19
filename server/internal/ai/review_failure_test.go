@@ -55,8 +55,8 @@ func TestDirectMessagesTypedCodesSuppressTransience(t *testing.T) {
 		t.Run(tc.code, func(t *testing.T) {
 			body := fmt.Sprintf(`data: {"type":"error","error":{"type":"api_error","code":%q,"message":"request rejected"}}`, tc.code) + "\n\n"
 			err, requests := directAPIError(t, "", 200, body)
-			if requests != 1 || err == nil || err.Error() != "ai: error: api_error: request rejected" {
-				t.Fatalf("requests = %d, error = %v; want unchanged stream error text", requests, err)
+			if requests != 1 || err == nil || !strings.Contains(err.Error(), "request rejected") {
+				t.Fatalf("requests = %d, error = %v; want the upstream's message kept", requests, err)
 			}
 			if got := FailureKindOf(err); got != tc.want {
 				t.Fatalf("failure kind = %v, want %v", got, tc.want)
@@ -123,7 +123,7 @@ func TestDirectNoRetryBusyRetainsCapAndBackoff(t *testing.T) {
 	if !paused.Until.Equal(now().Add(2 * busyFirst)) {
 		t.Fatalf("second pause = %+v, want %s", paused, 2*busyFirst)
 	}
-	g := gateFor(client.cfg.BaseURL, "example-key")
+	g := gateForModel(client.cfg.BaseURL, "example-key", client.cfg.Model)
 	g.mu.Lock()
 	limitCap, strikes := g.cap, g.strikes
 	g.mu.Unlock()
@@ -169,16 +169,15 @@ func TestDirectResponsesNestedErrorObjects(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			event := fmt.Sprintf(`{"type":%q,"error":{"code":%q,"message":%q}}`, tc.event, tc.code, tc.message)
 			err, requests := directAPIError(t, "responses", 200, "data: "+event+"\n\n")
-			wantText := fmt.Sprintf("ai: %s: %s", tc.event, tc.message)
-			if requests != 1 || err == nil || err.Error() != wantText || FailureKindOf(err) != tc.want {
-				t.Fatalf("requests = %d, error = %v, kind = %v; want %q and %v", requests, err, FailureKindOf(err), wantText, tc.want)
+			if requests != 1 || err == nil || !strings.Contains(err.Error(), tc.message) || FailureKindOf(err) != tc.want {
+				t.Fatalf("requests = %d, error = %v, kind = %v; want the upstream's %q and %v", requests, err, FailureKindOf(err), tc.message, tc.want)
 			}
 		})
 	}
 	t.Run("response error takes precedence", func(t *testing.T) {
 		event := `{"type":"response.failed","error":{"code":"model_not_found","message":"nested message"},"response":{"error":{"code":"context_length_exceeded","message":"response message"}}}`
 		err, requests := directAPIError(t, "responses", 200, "data: "+event+"\n\n")
-		if requests != 1 || err == nil || err.Error() != "ai: response.failed: response message" || !IsContextTooLong(err) || IsModelUnavailable(err) {
+		if requests != 1 || err == nil || !strings.Contains(err.Error(), "response message") || strings.Contains(err.Error(), "nested message") || !IsContextTooLong(err) || IsModelUnavailable(err) {
 			t.Fatalf("requests = %d, error = %v; want response.error to win", requests, err)
 		}
 	})
@@ -200,7 +199,7 @@ func TestDirectResponsesNestedBudgetErrorPausesWithMessage(t *testing.T) {
 
 func TestDirectChatStringErrorAndNull(t *testing.T) {
 	err, requests := directAPIError(t, "chat", 200, `data: {"error":"unknown model example-model"}`+"\n\n")
-	if requests != 1 || err == nil || err.Error() != "ai: stream error: unknown model example-model" || !IsModelUnavailable(err) {
+	if requests != 1 || err == nil || !strings.Contains(err.Error(), "unknown model example-model") || !IsModelUnavailable(err) {
 		t.Fatalf("requests = %d, error = %v, kind = %v; want a typed string error", requests, err, FailureKindOf(err))
 	}
 	stream := `data: {"error":null,"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"

@@ -175,3 +175,24 @@ test('askPersonaProviders decodes multi-byte UTF-8 split across socket chunks', 
   const got = await askPersonaProviders({ socket })
   assert.equal(got.providers[0].name, 'Persona · 网关')
 })
+
+test('userPiConfig ignores array providers and askPersonaProviders parses JSON closed on EOF without newline', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pp-eof-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: ['persona-gw'] }))
+  const cfg = userPiConfig({ agentDir: dir, cwd: dir })
+  assert.equal(cfg.providers.size, 0)
+
+  writeFileSync(join(dir, 'launch.key'), KEY + '\n', { mode: 0o600 })
+  const payload = JSON.stringify(answer())
+  const server = createServer((c) => {
+    c.once('data', () => c.end(payload))
+  })
+  const socket = join(dir, 'node.sock')
+  await new Promise((r) => server.listen(socket, r))
+  t.after(() => server.close())
+
+  const got = await askPersonaProviders({ socket })
+  assert.equal(got?.providers.length, 2)
+  assert.equal(got?.default?.provider, 'persona-gw')
+})

@@ -45,10 +45,17 @@ const type = (value: string) => act(async () => {
   el.dispatchEvent(new Event("input", { bubbles: true }));
 });
 const puts = () => requests.filter((r) => r.method === "PUT");
+/** The owner field is a fold that mounts it (and asks for candidates) when it opens. */
+const openOwner = async () => {
+  const header = [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded='false']")].find((b) => b.textContent === t("settings.botmux_owner_details"));
+  if (header) await act(async () => header.click());
+  await settle();
+};
 
 it("shows the field only while botmux sessions are shown, and only from a hub that has it", async () => {
   await act(async () => root.render(<AgentsDisplayRow />));
   await settle();
+  await openOwner();
   expect(input()).not.toBeNull();
   expect(host.textContent).toContain(t("settings.botmux_owner"));
   expect(host.textContent).toContain("~/.botmux/bots.json");
@@ -71,6 +78,7 @@ it("shows the field only while botmux sessions are shown, and only from a hub th
 it("fills the suggestion without saving, then saves it trimmed, and clears it", async () => {
   await act(async () => root.render(<AgentsDisplayRow />));
   await settle();
+  await openOwner();
   expect(host.querySelector('[data-testid="botmux-owner-suggestion"]')?.textContent).toContain("on_found1");
   await act(async () => button("botmux-owner-fill")!.click());
   expect(input()!.value).toBe("on_found1");
@@ -94,6 +102,7 @@ it("fills the suggestion without saving, then saves it trimmed, and clears it", 
 it("refuses a value that is not a union_id before sending it", async () => {
   await act(async () => root.render(<AgentsDisplayRow />));
   await settle();
+  await openOwner();
   await type("ou_not_union");
   expect(host.querySelector('[role="alert"]')?.textContent).toBe(t("settings.botmux_owner_invalid"));
   expect(button("botmux-owner-save")!.disabled).toBe(true);
@@ -108,6 +117,7 @@ it("offers no suggestion when none was found or the hub cannot say", async () =>
   candidates = [];
   await act(async () => root.render(<AgentsDisplayRow />));
   await settle();
+  await openOwner();
   expect(input()).not.toBeNull();
   expect(button("botmux-owner-fill")).toBeNull();
 });

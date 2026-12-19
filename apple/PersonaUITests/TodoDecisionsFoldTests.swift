@@ -1,7 +1,7 @@
 import XCTest
 
 /// A to-do's Decisions fold (#6447, docs/assistant/todos.md "Decision records"): the first five with Show All under them,
-/// Show All and Show First 5, Collapse All folding the list away and Expand All showing it whole, the header's count
+/// Show All N and Show Less (the shared fold, #23900), Collapse All folding the list away and Expand All showing it whole, the header's count
 /// unchanged. Against scripts/mock/mock_hub.py with MOCK_TODO_DECISIONS=1 (PERSONA_MOCK_HUB); the test gives the weather
 /// to-do twelve decisions first (eleven in effect, made-up words). TEST_RUNNER_PERSONA_SHOTS=<dir> keeps each screen,
 /// TEST_RUNNER_PERSONA_SCHEMES picks the appearances (light and dark by default).
@@ -33,7 +33,7 @@ final class TodoDecisionsFoldTests: XCTestCase {
 
             more.tap()
             reveal(app, more, top: 520)
-            XCTAssertEqual(more.label, "只显示前 5 条")
+            XCTAssertEqual(more.label, "收起")
             XCTAssertTrue(text(app, "测试设备覆盖到哪一代？").exists, "Show All leaves out the eleventh")
             shot(app, "\(scheme)-3-all")
 
@@ -52,7 +52,7 @@ final class TodoDecisionsFoldTests: XCTestCase {
             XCTAssertTrue(element(app, firstRow).waitForExistence(timeout: 5), "Expand All shows no decisions")
             XCTAssertEqual(fold.label, "全部折叠")
             reveal(app, more, top: 520)
-            XCTAssertEqual(more.label, "只显示前 5 条", "Expand All shows them all")
+            XCTAssertEqual(more.label, "收起", "Expand All shows them all")
             shot(app, "\(scheme)-5-expanded")
             app.terminate()
         }

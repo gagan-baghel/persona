@@ -50,14 +50,5 @@
   "unavailable": "不可用",
   "provider_unavailable": "{provider} 当前不可用。已有链接仍可正常打开，但添加新链接需要该服务恢复可用。",
   "link_pending": "保存时校验",
-  "another_source": "其他来源",
-  "role_target": "目标仓",
-  "role_reference": "参考仓",
-  "role_target_hint": "参与交付门禁",
-  "role_reference_hint": "只读参考，不阻塞关单",
-  "link_role_reference": "只读参考",
-  "quick_paste_aria": "粘贴 PR 或 Issue 链接",
-  "quick_paste_placeholder": "粘贴 PR 或 Issue 链接直接挂载…",
-  "quick_paste_submit": "挂载",
-  "quick_paste_invalid": "请输入已保存仓库下的 Issue 或 PR 链接。"
+  "another_source": "其他来源"
 }

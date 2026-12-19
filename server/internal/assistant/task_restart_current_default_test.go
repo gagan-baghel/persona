@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -5,11 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -25,117 +27,6 @@ import (
 // that names neither a launcher nor a tier, and whose previous Agent ran on no tier, gets Model configuration › Agents
 // as it is now. What a default or the Agents binding resolved on an earlier start is not kept. Launcher, model and tier
 // names are placeholders.
-
-// restartHistoryStore is profileTaskStore that lists every plan as the plans' history, as the database does, so a
-// continuation's failed start is retried through the plan that binds its to-do now (currentPlanAssignment).
-type restartHistoryStore struct{ *profileTaskStore }
-
-func (st restartHistoryStore) TaskPlansMadeSince(context.Context, time.Time) ([]db.TaskPlanRow, error) {
-	st.planMu.Lock()
-	defer st.planMu.Unlock()
-	out := make([]db.TaskPlanRow, 0, len(st.plans))
-	for _, p := range st.plans {
-		p.Tasks = slices.Clone(p.Tasks)
-		out = append(out, p)
-	}
-	return out, nil
-}
-
-// restartHub: box has Claude Code and launchers of its own, first and second (Claude Code) and other (another agent);
-// conv1 is the main conversation. Model configuration › Agents starts first with model-one at high effort.
-func restartHub(t *testing.T) (*Service, *fakeHub) {
-	t.Helper()
-	return restartHubWithStore(t, restartHistoryStore{&profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}})
-}
-
-func restartHubWithStore(t *testing.T, store Store) (*Service, *fakeHub) {
-	t.Helper()
-	f := newFakeHub().withMachine()
-	f.sessions["box"] = nil
-	f.devices = []Device{
-		{ID: "server", Name: "server", Home: "/home/me", Online: true, Reachable: true},
-		{ID: "box", Name: "box", Home: "/Users/me", Online: true, Reachable: true, ClaudeVersion: "2.1.0"},
-	}
-	f.zshrc = map[string][]proto.Launcher{"box": {
-		{Name: "first", Source: "zshrc"}, {Name: "second", Source: "zshrc"}, {Name: "other", Source: "zshrc", Agent: "codex"},
-	}}
-	s := newServiceOn(t, f, store)
-	setSettings(t, s, func(v *Settings) { v.MachineID, v.Main = "server", "conv1" })
-	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.first", Model: "model-one", Effort: "high"})
-	return s, f
-}
-
-// restartTask is a writable task on box with extra (its launcher, tier, model, effort, continues…) merged in.
-func restartTask(extra map[string]any) json.RawMessage {
-	task := map[string]any{"title": "Fix the build", "prompt": "Fix the build", "machine": "box", "cwd": "/Users/me/code/app",
-		"why": "the repository is on box", "done_when": []string{"CI is green"}}
-	for k, v := range extra {
-		task[k] = v
-	}
-	raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{task}})
-	return raw
-}
-
-// planRestartTask plans task in conv1 and answers its plan's id.
-func planRestartTask(t *testing.T, s *Service, extra map[string]any) string {
-	t.Helper()
-	res, err := s.toolTaskPlan(context.Background(), "conv1", restartTask(extra))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return planID(t, res)
-}
-
-// startRestartPlan starts plan id (the card's Start) with the node answering failure (nil: the agent starts), waits
-// until its start is over, and answers the to-do and what its session.start carried.
-func startRestartPlan(t *testing.T, s *Service, f *fakeHub, id string, failure error) (string, map[string]any) {
-	t.Helper()
-	f.mu.Lock()
-	f.failStart = failure
-	before := len(f.starts)
-	f.mu.Unlock()
-	if _, err := s.startPlan(context.Background(), id, nil, false); err != nil {
-		t.Fatal(err)
-	}
-	todo := todoIDOfPlan(t, s, id)
-	waitFor(t, "the start to be over", func() bool {
-		cur := todoNow(s, todo)
-		inRemedy := false
-		if p, err := s.loadPlan(context.Background(), id); err == nil && len(p.Tasks) == 1 && p.Tasks[0].Start != nil {
-			inRemedy = p.Tasks[0].Start.State == remedying
-		}
-		over := len(cur.Agents) == 1 || failure != nil && (cur.StartError != "" || inRemedy)
-		return over && len(startsOf(f)) > before && s.taskStarting.Load() == 0
-	})
-	f.mu.Lock()
-	f.failStart = nil
-	f.mu.Unlock()
-	return todo, startsOf(f)[before]
-}
-
-// retryRestart is task_retry from the main conversation with extra (launcher, model), waiting for its start.
-func retryRestart(t *testing.T, s *Service, f *fakeHub, todo string, extra map[string]any) map[string]any {
-	t.Helper()
-	before := len(startsOf(f))
-	a := map[string]any{"todo_id": todo, "reason": "the start failed once"}
-	for k, v := range extra {
-		a[k] = v
-	}
-	args, _ := json.Marshal(a)
-	if _, err := s.runTool(context.Background(), "server", "conv1", "task_retry", args); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the retry's start", func() bool { return len(startsOf(f)) > before && s.taskStarting.Load() == 0 })
-	return startsOf(f)[before]
-}
-
-// launchOf is what a session.start carried: launcher, model, effort ("" for one it did not carry).
-func launchOf(st map[string]any) [3]string {
-	l, _ := st["launcher"].(string)
-	m, _ := st["model"].(string)
-	e, _ := st["effort"].(string)
-	return [3]string{l, m, e}
-}
 
 // failedOnceOnFirst plans a task with extra (nothing of its launch when nil) while Model configuration › Agents runs
 // the other agent, then starts it after the default moved to first (model-one, high): Claude Code runs with Allow all,
@@ -195,14 +86,14 @@ func TestOwnerRetryFollowsTheCurrentDefault(t *testing.T) {
 // whose candidate changed no longer lists the candidate the failed start ran on, so there is nothing to keep.
 func TestTaskRetryResolvesTheTaskTierNow(t *testing.T) {
 	s, f := restartHub(t)
-	saveTier(t, s, "deep", ModelTier{Launcher: "other", Model: "model-zero"})
+	saveTier(t, s, "deep", models.ModelTier{Launcher: "other", Model: "model-zero"})
 	id := planRestartTask(t, s, map[string]any{"tier": "deep"})
-	saveTier(t, s, "deep", ModelTier{Launcher: "first", Model: "model-one", Effort: "high"})
+	saveTier(t, s, "deep", models.ModelTier{Launcher: "first", Model: "model-one", Effort: "high"})
 	todo, first := startRestartPlan(t, s, f, id, errors.New("the example start failed"))
 	if got := launchOf(first); got != [3]string{"first", "model-one", "high"} {
 		t.Fatalf("first start %v", got)
 	}
-	saveTier(t, s, "deep", ModelTier{Launcher: "second", Model: "model-two", Effort: "low"})
+	saveTier(t, s, "deep", models.ModelTier{Launcher: "second", Model: "model-two", Effort: "low"})
 	if got := launchOf(retryRestart(t, s, f, todo, nil)); got != [3]string{"second", "model-two", "low"} {
 		t.Fatalf("task_retry started %v, want tier deep as it is now [second model-two low]", got)
 	}
@@ -255,14 +146,14 @@ func continuedOnFirst(t *testing.T, s *Service, f *fakeHub, original map[string]
 func TestTaskPlanContinuesKeepsTheTiersCandidate(t *testing.T) {
 	saveTiers := func(t *testing.T, s *Service) {
 		t.Helper()
-		ps := modelProfiles{Revision: 1, Profiles: []ModelProfile{{ID: "p", Name: "P", Tiers: map[string]ModelTier{
+		ps := models.ModelProfiles{Revision: 1, Profiles: []models.ModelProfile{{ID: "p", Name: "P", Tiers: map[string]models.ModelTier{
 			"deep":  {Launcher: "first", Model: "model-one", Effort: "high"},
 			"quick": {Launcher: "second", Model: "model-four", Effort: "medium"},
 		}}}}
-		if err := s.store().PutSetting(context.Background(), modelProfilesKey, ps); err != nil {
+		if err := s.store().PutSetting(context.Background(), models.ModelProfilesKey, ps); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.store().PutSetting(context.Background(), modelProfileStateKey, modelProfileState{Active: "p"}); err != nil {
+		if err := s.store().PutSetting(context.Background(), models.ModelProfileStateKey, models.ModelProfileState{Active: "p"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -350,7 +241,7 @@ func TestAnEarlierTrysSwapIsNotALaterTrysDefault(t *testing.T) {
 	if st := startsOf(f)[1]; st["launcher"] != "gateway" || st["model"] != "gw-model" {
 		t.Fatalf("box started %v", st)
 	}
-	if kept := task.storedLaunch(); kept.launcher != "" || kept.model != "" || kept.effort != "" || kept.tier != "" {
+	if kept := task.storedLaunch(); kept.Launcher != "" || kept.Model != "" || kept.Effort != "" || kept.Tier != "" {
 		t.Fatalf("the plan keeps %+v, want the task's own launch (none)", kept)
 	}
 }
@@ -402,7 +293,7 @@ func TestDispatchStandInKeepsTheTasksModel(t *testing.T) {
 	f.mu.Lock()
 	f.hostLaunchers["pbox"] = host
 	f.mu.Unlock()
-	s.invalidateLauncherListCache("pbox")
+	s.models().InvalidateLauncherListCache("pbox")
 	if _, err := s.startPlan(ctx, id, nil, false); err != nil {
 		t.Fatal(err)
 	}
@@ -497,7 +388,7 @@ func TestTaskRetryLauncherOnlyUsesTheLaunchersOwnModel(t *testing.T) {
 // Otherwise a kept-tab read-back resurrects the tier and its model on the next start.
 func TestTaskRetrySameLauncherDropsSavedTier(t *testing.T) {
 	s, f := restartHub(t)
-	saveTier(t, s, "deep", ModelTier{Launcher: "first", Model: "model-three", Effort: "low"})
+	saveTier(t, s, "deep", models.ModelTier{Launcher: "first", Model: "model-three", Effort: "low"})
 	todo, _ := startRestartPlan(t, s, f, planRestartTask(t, s, map[string]any{"launcher": "first"}), keptRefusal(proto.CodeShellWaiting))
 	_, p, i, err := s.remedyOf(context.Background(), todo)
 	if err != nil {
@@ -630,6 +521,8 @@ func TestTaskRetrySameAgentPermissionSurvivesQueueReadBack(t *testing.T) {
 	if !ok {
 		t.Fatal("box not found")
 	}
+	// Keep the failed source unhealthy. It still identifies the runtime that ran the plan.
+	s.models().RecordHealth(t.Context(), "box", "codex-a", models.HealthResult{Source: models.HealthSourceCheck, Err: "sign-in required", Kind: models.ErrKindAuth})
 	if err := s.retryOn(context.Background(), &pt, m, retryWith{launcher: "codex-b"}); err != nil {
 		t.Fatal(err)
 	}
@@ -637,12 +530,8 @@ func TestTaskRetrySameAgentPermissionSurvivesQueueReadBack(t *testing.T) {
 		t.Fatalf("retryOn permission %q, want the settled plan", pt.Permission)
 	}
 	pt.ErrorArgs, pt.Queue = nil, &TaskQueue{Retry: true} // what the retry write-back and admission queue persist
-	raw, err := json.Marshal(pt)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var queued PlanTask
-	if err := json.Unmarshal(raw, &queued); err != nil {
+	if err := json.Unmarshal(mustMarshal(pt), &queued); err != nil {
 		t.Fatal(err)
 	}
 	setSettings(t, s, func(v *Settings) { v.DefaultPermissionMode = "acceptEdits" })
@@ -810,17 +699,13 @@ func TestPlanTimeSubstitutionStaysPlanOwned(t *testing.T) {
 	if pt := p.Tasks[0]; pt.Launcher != "claude" || pt.Model != "model-three" {
 		t.Fatalf("plan-time substitution saved %q/%q, want claude with the explicit model", pt.Launcher, pt.Model)
 	}
-	f.mu.Lock()
-	f.failStart = errors.New("the example start failed")
-	f.mu.Unlock()
+	f.setFailStart(errors.New("the example start failed"))
 	if _, err := s.startPlan(ctx, id, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	todo := todoIDOfPlan(t, s, id)
 	waitFor(t, "the substituted start to fail", func() bool { return todoNow(s, todo).StartError != "" && s.taskStarting.Load() == 0 })
-	f.mu.Lock()
-	f.failStart = nil
-	f.mu.Unlock()
+	f.setFailStart(nil)
 	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.gateway", Model: "model-four", Effort: "low"})
 	before := len(startsOf(f))
 	if _, err := s.retryTask(ctx, todo); err != nil {
@@ -919,17 +804,13 @@ func TestTaskPlanEditDoesNotPromoteSettledPermission(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			s, f := restartHub(t)
 			id := planRestartTask(t, s, nil)
-			f.mu.Lock()
-			f.failStart = errors.New("the example start failed")
-			f.mu.Unlock()
+			f.setFailStart(errors.New("the example start failed"))
 			if _, err := s.startPlan(context.Background(), id, []PlanTask{c.edit}, false); err != nil {
 				t.Fatal(err)
 			}
 			todo := todoIDOfPlan(t, s, id)
 			waitFor(t, "the edited start to fail", func() bool { return todoNow(s, todo).StartError != "" && s.taskStarting.Load() == 0 })
-			f.mu.Lock()
-			f.failStart = nil
-			f.mu.Unlock()
+			f.setFailStart(nil)
 			setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.other", Model: "model-two", PermissionMode: "plan"})
 			if st := retryRestart(t, s, f, todo, nil); st["permission_mode"] != c.want {
 				t.Fatalf("retry after card edit carried %v, want %q", st["permission_mode"], c.want)
@@ -952,7 +833,7 @@ func TestAgentStartFallbackKeepsExplicitModel(t *testing.T) {
 		t.Fatalf("fallback confirmation does not name the explicit model: %q", out)
 	}
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-		note, _, err := s.fitLauncher(i18n.With(context.Background(), lang), Device{ID: "l4", Name: "l4"}, startPick{model: "model-three"}, map[string]any{"launcher": "gateway", "model": "model-three"})
+		note, _, err := s.models().FitLauncher(i18n.With(context.Background(), lang), Device{ID: "l4", Name: "l4"}, models.StartPick{Model: "model-three"}, map[string]any{"launcher": "gateway", "model": "model-three"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1008,13 +889,13 @@ func TestPolicyPresetKeepsAssignmentPermissionForTaskSpawn(t *testing.T) {
 	}{
 		{"unchanged default", "acceptEdits", "", "other", "", "acceptEdits", "acceptEdits"},
 		{"changed default", "plan", "", "other", "", "plan", "plan"},
-		{"explicit caller with Allow all", "acceptEdits", "acceptEdits", "first", "", "acceptEdits", "bypassPermissions"},
+		{"explicit caller mode preserved on Allow all", "acceptEdits", "acceptEdits", "first", "", "acceptEdits", "acceptEdits"},
 		{"explicit plan on Allow all", "acceptEdits", "plan", "first", "plan", "plan", "plan"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, f := restartHub(t)
 			setSettings(t, s, func(v *Settings) { v.DefaultPermissionMode = "acceptEdits" })
-			saveTier(t, s, "deep", ModelTier{Launcher: c.presetLauncher})
+			saveTier(t, s, "deep", models.ModelTier{Launcher: c.presetLauncher})
 			stubStartDefaults(s, func(StartFacts) (StartDefaults, bool) {
 				return StartDefaults{Presets: []PresetChoice{{Name: "deep"}}, By: "Example"}, true
 			})

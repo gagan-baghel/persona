@@ -6,7 +6,7 @@ import type { Session } from "../../lib/types";
 import { Icon } from "../../ui/icons";
 import { FeedLineView } from "./Tasks";
 import { LatestReport, ReviewBadge } from "./Supervision";
-import { ReviewChecklist } from "../Todos";
+import { ReviewChecklist } from "./ReviewChecklist";
 
 const todo: Todo = {
   id: "todo_1",
@@ -56,6 +56,26 @@ describe("a supervised task", () => {
     expect(html).not.toContain(by);
     expect(html).toContain("go test: PASS");
     expect(html).toContain('dateTime="2026-11-11T01:00:00Z"');
+  });
+  it.each(["judge", " judge "])("shows judge provenance once without an unchecked label (%s)", (by) => {
+    const detail: Todo = { ...todo, supervision: { supervisor: "main", done_when: ["Delivery"], criteria: [{ criterion: "Delivery", state: "met", evidence: "Verified", by }] } };
+    const html = renderToStaticMarkup(<ReviewChecklist todo={detail} />);
+    expect(html.match(/评审/g)).toHaveLength(1);
+    expect(html).not.toContain("未核对");
+  });
+  it("folds only current owner passes and keeps expired proof visible", () => {
+    const detail: Todo = { ...todo, supervision: { supervisor: "main", done_when: ["Delivery"], criteria: [{ criterion: "Delivery", state: "met", evidence: "Private proof", by: "user" }] } };
+    const html = renderToStaticMarkup(<ReviewChecklist todo={detail} />);
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain("已通过 · 用户");
+    expect(html.match(/已通过 · 用户/g)).toHaveLength(1);
+    expect(html).not.toContain("用户核过");
+    expect(html).not.toContain("Private proof");
+    detail.supervision!.criteria![0].artifacts = [{ kind: "deploy", build: "old", current_build: "new", stale: true }];
+    const stale = renderToStaticMarkup(<ReviewChecklist todo={detail} />);
+    expect(stale).toContain("证据已过期");
+    expect(stale).toContain("Private proof");
+    expect(stale).not.toContain('aria-expanded="false"');
   });
   it("keeps the upstream parked explanation beside the persisted criterion", () => {
     const html = renderToStaticMarkup(<ReviewChecklist todo={{ ...todo, supervision: {
@@ -161,6 +181,29 @@ describe("a supervised task", () => {
     expect(reviewed({ id: "rv_1", state: "running" })).toContain("进行中");
     expect(reviewed({ id: "rv_1", state: "failed" })).toContain("未完成评审");
     expect(reviewed({ id: "rv_1", state: "cancelled" })).not.toContain("auto-review");
+  });
+
+  it("renders acceptance_recheck status inside ReviewChecklist including compact mode", () => {
+    const waitingTodo: Todo = {
+      ...todo,
+      supervision: {
+        supervisor: "main",
+        state: "user_check",
+        done_when: [],
+        acceptance_recheck: { reason: "repository", requested_at: "2026-12-13T08:00:00Z", queued: true },
+      },
+    };
+    const full = renderToStaticMarkup(<ReviewChecklist todo={waitingTodo} />);
+    expect(full).toContain("data-acceptance-recheck");
+    expect(full).toContain("交付关联信息有变化");
+    expect(full).toContain("主管通知队列");
+    const compact = renderToStaticMarkup(<ReviewChecklist todo={waitingTodo} compact />);
+    expect(compact).toContain("data-acceptance-recheck");
+    const retrying = renderToStaticMarkup(
+      <ReviewChecklist todo={{ ...waitingTodo, supervision: { ...waitingTodo.supervision!, acceptance_recheck: { reason: "delivery", requested_at: "2026-12-13T08:00:00Z", queued: false } } }} />,
+    );
+    expect(retrying).toContain("交付内容有变化");
+    expect(retrying).toContain("会自动重试");
   });
 
 });

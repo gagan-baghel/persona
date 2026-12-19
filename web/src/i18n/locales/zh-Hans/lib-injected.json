@@ -7,6 +7,20 @@
   "wake": "Persona 叫醒了它：看看「{title}」好了没有",
   "followup_due": "跟进「{title}」到时间了",
   "scheduled_started": "定时任务「{title}」开始运行",
-  "lost_tasks_count_other": "node 重启过，{count} 个后台任务停了",
-  "lost_tasks": "node 重启过，后台任务停了"
+  "lost_tasks_count_other": "助手所在电脑上的 Persona 重启过，{count} 个后台任务停了",
+  "lost_tasks": "助手所在电脑上的 Persona 重启过，后台任务停了",
+  "approval_approved": "已批准工具重试",
+  "approval_applied": "批准的操作已执行",
+  "approval_covered": "已允许此操作",
+  "approval_denied": "已拒绝审批",
+  "approval_expired": "审批已过期",
+  "approval_cancelled": "审批已取消",
+  "approval_stale": "审批已失效",
+  "approval_replaced": "审批已被替换",
+  "approval_dismissed": "审批已关闭",
+  "approval_failed": "审批操作结果不确定",
+  "approval_finished": "审批已结束",
+  "approval_consumed": "已批准的重试不再可用",
+  "approval_invalidated": "重启后审批已失效",
+  "approval_question_invalidated": "重启后问题已失效"
 }

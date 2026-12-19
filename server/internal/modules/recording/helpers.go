@@ -90,13 +90,17 @@ const (
 
 // fullRole: the request came from a device that may do everything (RoleHeader; none: a test's own request).
 func fullRole(r *http.Request) bool {
-	role := r.Header.Get(assistantwire.RoleHeader)
-	return role == "" || role == roleFull
+	roles := r.Header.Values(assistantwire.RoleHeader)
+	return len(roles) == 0 || (len(roles) == 1 && strings.TrimSpace(roles[0]) == roleFull)
 }
 
 // todoWriter says whether r may change todos: a full device, or an extension token (todos.write).
 func todoWriter(r *http.Request) bool {
-	return fullRole(r) || r.Header.Get(assistantwire.RoleHeader) == roleExtension
+	if fullRole(r) {
+		return true
+	}
+	roles := r.Header.Values(assistantwire.RoleHeader)
+	return len(roles) == 1 && strings.TrimSpace(roles[0]) == roleExtension
 }
 
 // The knowledge-base routes' answers while it is off or not open (the assistant's kb_routes.go says them so).

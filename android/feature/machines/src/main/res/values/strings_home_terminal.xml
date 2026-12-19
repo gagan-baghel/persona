@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="machines_terminal_title">Terminal</string>
+    <string name="machines_terminal_subtitle">My terminals</string>
+</resources>

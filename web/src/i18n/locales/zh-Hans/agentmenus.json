@@ -1,5 +1,8 @@
 {
   "back_to_chat": "返回聊天",
+  "keep_in_unread": "拉回未看跟进",
+  "kept_in_unread": "已拉回未看跟进",
+  "keep_in_unread_failed": "无法拉回未看跟进：{error}",
   "mark_seen": "标为已看",
   "unpin": "取消置顶",
   "pin": "置顶",
@@ -9,6 +12,7 @@
   "hand_to_persona": "交给 Persona",
   "move_to_other_todo": "改挂到其他待办…",
   "link_to_todo": "关联到待办…",
+  "move_to_direction": "移到方向…",
   "unlink": "解除关联",
   "copy_folder": "复制目录路径",
   "copy_resume": "复制恢复命令",
@@ -27,10 +31,17 @@
   "space_header": "空间 {name}",
   "mark_all_seen_body_other": "确定将 {count} 个完成未看的会话标为已看？此状态会同步到手机和其他浏览器。",
   "open_space": "打开空间页",
+  "open_spatial_window": "在空间窗口中打开",
+  "open_in_split": "在分屏中打开",
   "archive": "归档",
   "close": "关闭…",
   "archive_busy": "当前正在运行，完成后即可归档",
   "close_busy": "当前正在运行：执行任务、等待、运行循环或运行服务期间无法关闭",
   "archived_agents": "已归档会话",
-  "worktree_source_unavailable": "请先在支持工作树的终端工作区中打开此仓库。"
+  "worktree_source_unavailable": "请先在支持工作树的终端工作区中打开此仓库。",
+  "developer": "开发者",
+  "section_conversation": "对话",
+  "section_view": "查看",
+  "section_terminal": "终端",
+  "section_organize": "整理"
 }

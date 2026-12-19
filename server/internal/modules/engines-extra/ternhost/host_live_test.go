@@ -15,9 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/engines-extra/terncli"
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/modules/engines-extra/terncli"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 func TestTernLive(t *testing.T) {
@@ -91,7 +90,7 @@ func TestTernLive(t *testing.T) {
 	if pids, err := h.PaneProcesses(ctx, pane); err != nil || len(pids) == 0 {
 		t.Errorf("processes %v %v", pids, err)
 	}
-	if fg, err := h.PaneForeground(ctx, pane); err != nil || len(fg) == 0 || !nodekit.ShellProgram(fg[0]) {
+	if fg, err := h.PaneForeground(ctx, pane); err != nil || len(fg) == 0 || !host.ShellProgram(fg[0]) {
 		t.Errorf("foreground %v %v", fg, err)
 	}
 

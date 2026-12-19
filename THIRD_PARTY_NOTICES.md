@@ -21,7 +21,7 @@ The Harmony phone resources named `machine_os_*.svg` reuse the operating-system 
 
 `apple/Persona/Resources/Assets.xcassets/Brands` and `apple/PersonaWatch/Assets.xcassets/Brands` hold other products' marks
 (`web/src/views/inbox/lark.svg` is a copy of `brand-lark` for the web inbox, and
-`android/core/designsystem/src/main/res/drawable/brand_lark.xml`, `brand_claude.xml`, `brand_openai.xml` and `brand_trae.xml`
+`android/core/designsystem/src/main/res/drawable/brand_lark.xml`, `brand_github.xml`, `brand_claude.xml`, `brand_openai.xml` and `brand_trae.xml`
 the same marks as Android vector drawables),
 shown next to the service Persona connects to. The marks are trademarks of their owners; using them here does not imply
 endorsement. They are drawn as published: not recolored (the one-color OS marks take the distribution's color), not
@@ -35,7 +35,7 @@ redrawn.
 | `brand-lark` | 飞书 / Lark | github.com/larksuite/lark-samples, `public/svg/icon.svg` (viewBox cropped to the mark) | Lark user agreement; no public logo guidelines found |
 | `brand-google` | Google G | developers.google.com/identity/branding-guidelines, `signin-assets.zip` (the G matted from the light and dark buttons) | Google Sign-In branding guidelines |
 | `brand-gmail` | Gmail | gstatic.com Google product icon `gmail_2020q4_512dp.png` | Google brand terms |
-| `brand-github` | GitHub mark, also at the right of the iPhone's screenshot banner (#10172) | github.com/primer/octicons `icons/mark-github-24.svg` as published, a one-color template that takes the color of the words beside it (MIT for the file, license under "Primer Octicons" below) | GitHub's logo usage terms |
+| `brand-github`, `brand_github.xml` | GitHub mark, also at the right of the iPhone and Android chat screenshot banners (#10172, #10175) | github.com/primer/octicons `icons/mark-github-24.svg` as published, a one-color template that takes the color of the words beside it (MIT for the file, license under "Primer Octicons" below) | GitHub's logo usage terms |
 | `brand-microsoft` | Microsoft logo | The four-square logo of Microsoft's sign-in branding guidelines (learn.microsoft.com, Microsoft identity platform), written as four squares in its colors | Microsoft Trademark and Brand Guidelines |
 | `brand-telegram` | Telegram | telegram.org/img/t_logo.svg | Telegram's trademark |
 | `ios-app-*` | Apple 通讯录、日历、提醒事项、健康、照片、地图 app icons | App Store artwork of each app (iTunes lookup `artworkUrl512`, fetched at 240×240), shown next to the data Persona reads from that app | Apple trademarks; Apple's terms for its marks |
@@ -61,6 +61,12 @@ redrawn.
 | `web/src/ui/brands/github.svg` | GitHub mark in the web client | Same file as `brand-github` | GitHub's logo usage terms |
 | `web/src/ui/brands/telegram.svg` | Telegram in the web client | Same file as `brand-telegram` | Telegram's trademark |
 | `os-*` | Ubuntu, Debian, Fedora, Red Hat, CentOS, Rocky Linux, AlmaLinux, Arch Linux, Alpine Linux, openSUSE, NixOS, Linux (Tux) | Simple Icons (CC0 for the files) | Debian CC-BY-SA-3.0, NixOS CC-BY-4.0, Rocky Linux CC-BY-SA-4.0; the others under each project's trademark policy |
+
+The HarmonyOS conversation uses the same Primer GitHub mark for links and the Figma, Google Drive, Linear and Notion marks from [Simple Icons 16.38.1](https://github.com/simple-icons/simple-icons/tree/16.38.1/icons) (CC0 for the files) as `reference_*.svg`. The marks identify links to their respective services. Its `agent_brand_*.svg` files are the same files as the web client's Claude, Codex, Gemini and OpenCode agent marks above.
+
+The HarmonyOS device directory identifies the signing-in browser with the single-color Google Chrome, Firefox and Safari marks from Simple Icons 16.38.1 (`googlechrome.svg`, `firefoxbrowser.svg`, `safari.svg`; CC0 for the files), used under each owner's trademark terms. Microsoft Edge is no longer in Simple Icons and is shown with a generic glyph.
+
+The Apple, Android and Windows system glyphs come from [Bootstrap Icons 1.13.1](https://github.com/twbs/icons/tree/v1.13.1). The Linux distribution marks are shared with the iOS app. The HAP includes attribution and the Bootstrap Icons license in `rawfile/device-mark-notices.txt`.
 
 ## Lobe Icons
 
@@ -111,6 +117,11 @@ a license file.
 The client also includes the unmodified Latin variable WOFF2 subsets of Inter and JetBrains Mono from
 Fontsource 5.3.0. Their SIL Open Font License 1.1 texts are included beside their sources in
 `web/src/ui/font-assets/` and in the generated `third-party-licenses.txt`.
+
+`web/public/agent-embed/tailwindcss.min.js` is an unmodified browser build of Tailwind CSS (MIT License,
+https://github.com/tailwindlabs/tailwindcss, mirrored from
+`https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js`) served on demand for sandboxed
+`<agent-embed>` views so they render offline under a strict `default-src 'none'` CSP.
 
 ## Ovis
 
@@ -257,9 +268,9 @@ beside it.
 ## KaTeX, Mermaid and Phosphor Icons
 
 The apps draw formulas and diagrams offline with copies of KaTeX 0.16.22 (`katex.min.js`, `katex.min.css`) and Mermaid
-12.3.0 (`mermaid.min.js`) in `apple/Persona/Resources/Render` and `android/core/designsystem/src/main/assets/render`
-(the same files), each with its license beside it (`KaTeX-LICENSE.txt`, `mermaid-LICENSE.txt`). The web client takes
-the npm packages instead (see "Web client").
+12.3.0 (`mermaid.min.js`) in `apple/Persona/Resources/Render`, `android/core/designsystem/src/main/assets/render`, and
+`harmony/entry/src/main/resources/rawfile/render` (the same files), each with its license beside it (`KaTeX-LICENSE.txt`,
+`mermaid-LICENSE.txt`). The web client takes the npm packages instead (see "Web client").
 
 `mermaid.min.js` is Mermaid's own bundle and carries its dependencies, among them DOMPurify, used under Apache-2.0, and
 elkjs, used under EPL-2.0 (source at https://github.com/kieler/elkjs). The web client's generated notices list the same
@@ -523,11 +534,42 @@ WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEM
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+## Hugeicons
+
+The web client's icons (`web/src/ui/icon-library/nodes.ts` and `nodes-rest.ts`, generated by
+`web/src/ui/icon-library/build-icons.mjs` from `icons.json`) take their path data from Hugeicons' free set, the npm
+package `@hugeicons/core-free-icons`. The build joins each icon's shapes into one path and rounds its coordinates; three
+are changed further (`scan` without its middle line, `phone-hang-up` turned, `zap-double` drawn from two scaled bolts).
+The icons in `web/src/ui/icon-library/svg/` are Persona's own.
+
+https://github.com/hugeicons/hugeicons
+
+MIT License
+
+Copyright (c) 2025 Hugeicons
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ## Lucide
 
-The plan card's step marks (`web/src/views/chat/PlanCard.tsx`: circle, circle-check and the in-progress arc) and several
-web icons drawn in `web/src/ui/icons.tsx` (sparkles, corner-down-right, workflow and others its comments name) take their
-path data from Lucide, the icon set cindy uses.
+The Space Pro app's `ic_lucide_*` drawables take their path data from Lucide, the icon set cindy uses (each file names
+its Lucide icon).
 
 https://github.com/lucide-icons/lucide
 
@@ -549,7 +591,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ## Primer Octicons
 
-GitHub's mark (`brand-github` above, and `web/src/ui/brands/github.svg`) is the `mark-github` icon of Primer Octicons,
+GitHub's mark (`brand-github` above, `android/core/designsystem/src/main/res/drawable/brand_github.xml`, and `web/src/ui/brands/github.svg`) is the `mark-github` icon of Primer Octicons,
 drawn as published.
 
 https://github.com/primer/octicons
@@ -578,7 +620,7 @@ SOFTWARE.
 
 ## cindy
 
-`server/internal/assistant/models_catalog.json` (the built-in model catalog that fills in what a gateway lists) is taken from
+`server/internal/assistant/models/models_catalog.json` (the built-in model catalog that fills in what a gateway lists) is taken from
 cindy's model registry (`packages/model-providers/catalog/model-registry.json`): for the Claude series and the GLM,
 Kimi, DeepSeek V4, Qwen3, MiniMax, Seed and MiMo models cindy runs on Claude Code, only the id, name, context window,
 thinking levels (low, medium, high, xhigh, max) and default level, as the registry states them, reformatted to a flat
@@ -605,19 +647,19 @@ The changed-files card (`web/src/views/chat/TurnChanges.tsx`, #5157) and the err
 are ported from cindy's `TurnChangesCard.tsx` and `components/ui/error-notice.tsx` with changes: their layout, sizes and
 states; the counting, review targets and fold data are Persona's own.
 
-The web chat's bar under a turn's last reply (`web/src/views/chat/ReplyBar.tsx`, #5314) is ported from cindy's
+The web chat's bar under a turn's last reply (`web/src/views/shell/chat/ReplyBar.tsx`, #5314) is ported from cindy's
 `MessageActionBar.tsx` with changes: which reply has it, the order of its actions, its sizes, the linger before it fades
 and when its copy check resets. `web/src/lib/relative-time.ts` is ported from cindy's `hooks/useRelativeTime.ts` with
 changes (the wording of the time and its exact form); the actions behind the buttons are Persona's own.
 
 The web composer follows cindy's design at the owner's request (2026-11-12): the toolbar, the + / @ panel and the
-permission picker (`web/src/views/chat/Composer.tsx`, `ComposerPanel.tsx`, `PermissionPicker.tsx`, after cindy's
+permission picker (`web/src/views/shell/chat/Composer.tsx`, `ComposerPanel.tsx`, `PermissionPicker.tsx`, after cindy's
 `ChatInput`, `ExtraDirsButton`, `AtMentionPanel`, `PermissionSelector` and `SendButton`), the `/` palette
 (`SlashPalette.tsx`, after `SlashCommandPalette`) and the queued messages (`QueuePanel.tsx`, after `PendingQueuePanel`):
 layout, states and wording, with the permission mode names and the placeholders' tone taken from cindy's English
 strings. No code is copied for those.
 
-The web chat's run status bar (`web/src/views/chat/RunningStatusBar.tsx` and its speed card
+The web chat's run status bar (`web/src/views/shell/chat/RunningStatusBar.tsx` and its speed card
 `web/src/views/chat/RunningSpeedCard.tsx`, #5312) is ported from cindy's `RunningStatusBar` (in `CCAgentSessionView.tsx`)
 and `RunningTokenRatePopover.tsx` with changes: their layout, state words, the Done pop and the card's sparkline. The
 speed history (`web/src/lib/token-rate.ts`) is ported from `packages/maker-shared/src/runningTokenRateHistory.ts` and
@@ -626,7 +668,7 @@ over time; the state words follow `localizeAgentStatus.ts` and `workingStatus.ts
 transcript items (`web/src/lib/run-step.ts`).
 
 The web chat's top bar and its background work follow cindy's design at the owner's request (2026-11-12, #5421): the
-top bar (`Header` in `web/src/views/chat/ChatView.tsx`, after cindy's `SessionContentHeader`, `AgentDeviceIndicator`,
+top bar (`Header` in `web/src/views/shell/chat/ChatView.tsx`, after cindy's `SessionContentHeader`, `AgentDeviceIndicator`,
 `SessionRenameInput` and `GitContextBadge`), the goal bar over the composer (`web/src/views/chat/GoalBar.tsx`, after
 `GoalIndicator`) and the Background tasks side panel (`web/src/views/chat/BackgroundPanel.tsx`, after the right sidebar's
 `background-tasks` plugin, `BackgroundTasksBody` and `openBackgroundTasksTab`): layout, states, wording and how they
@@ -662,6 +704,17 @@ the License. You may obtain a copy of the License at http://www.apache.org/licen
 applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language
 governing permissions and limitations under the License.
+
+## OpenRouter
+
+The hub prices models its built-in catalog has no price for (the reply bar's cost estimate, the model panel's figures)
+from OpenRouter's public model list (`https://openrouter.ai/api/v1/models`, `server/internal/assistant/models/models_reference_prices.go`).
+Each hub reads that list itself, at most a few times a day, without a key or anything of the user's, and keeps the
+prices in its own database for its own use; this repository holds none of that data except a few entries in a test
+fixture (`server/internal/assistant/models/testdata/openrouter_models.json`). The prices are OpenRouter's and are subject
+to OpenRouter's terms (`https://openrouter.ai/terms`). Persona shows them as estimates at list prices, never as a bill:
+what a model costs depends on the provider, plan and prompt size that serve it (`docs/integrations/launchers.md`,
+"Reference prices").
 
 ## Orca and T3 Code
 

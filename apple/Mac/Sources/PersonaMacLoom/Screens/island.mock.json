@@ -1,0 +1,13 @@
+{
+  "width": 360,
+  "height": 200,
+  "state": {
+    "left": {"category": "needs_you", "count": 2, "symbol": "exclamationmark.circle.fill"},
+    "right": {"category": "working", "count": 3, "symbol": "circle.dotted"},
+    "rows": [{"machine_id": "laptop", "session_id": "s-1", "title": "Fix the build", "state": "needs_you"}]
+  },
+  "scenarios": {
+    "expanded": {"state": {"expanded": true}},
+    "dark": {"theme": "dark", "state": {"expanded": true}}
+  }
+}

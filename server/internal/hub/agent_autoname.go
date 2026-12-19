@@ -11,8 +11,8 @@ import (
 
 // featureAgentAutoname: POST /api/v1/sessions/{mid}/{sid}/autoname names one Agent session with the model when the
 // user asks (docs/protocol/protocol.md "Naming an Agent on request", #7432). The name and the model call are the
-// manager's (assistant/agent_naming_request.go); the hub checks who asks, gates a rolling upgrade and routes to the
-// machine's owner.
+// manager's (assistant/agentnaming/agent_naming_request.go); the hub checks who asks, gates a rolling upgrade and
+// routes to the machine's owner.
 const featureAgentAutoname = assistantwire.CapabilityAgentAutoname
 
 // agentAutonameFeatures is the feature while every manager that carries Agents takes the request. A hub-wide feature

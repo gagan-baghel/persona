@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // Archiving closed sessions by themselves (docs/assistant/todos.md "Closed sessions archive themselves", #3618). A
@@ -19,9 +19,14 @@ import (
 // reads), or working, starting or with background work; one
 // with a card waiting or queued input; one the manager is to wake or continue (session_work); one linked to an open
 // to-do; one the owner filed under a current direction (direction_sessions_keep.go, #11515); an assistant
-// conversation; a review's reviewer; a subagent's row; a session another tool owns (its archive would also move it in
-// that tool); a desktop app's session, which that app's sidebar keeps whatever its age (only an archive there or the
-// user's here takes it off, #3304); with no to-do, one whose last words ask the user something.
+// conversation; a review's reviewer; a subagent's row; a session another tool lists live (an app-server's row); the
+// Claude desktop app's session, which that app's sidebar keeps whatever its age (only an archive there or the user's
+// here takes it off, #3304, #8408); with no to-do, one whose last words ask the user something.
+//
+// A closed Codex thread (codex_history, the Codex App's too, #25286) or runtime session is archived like the rest. Every
+// automatic archive is Persona's alone (personaOnly): the tool that owns it is not asked to archive it (#25036,
+// internal/assistant/nativearchive), nor to restore it when the archive is lifted. Only the user's archive changes
+// another tool.
 
 const (
 	// defaultArchiveClosedDays is archive_closed_days when unset; 0 turns the pass off.
@@ -45,109 +50,36 @@ func (s *Service) archiveClosedAfter(ctx context.Context) time.Duration {
 	return time.Duration(d) * 24 * time.Hour
 }
 
-// sessionLinks is what the to-dos say of the sessions: the ones an open to-do counts on, when the latest to-do of each
-// was done, and the reviews' reviewers.
-type sessionLinks struct {
-	open      map[[2]string]bool
-	done      map[[2]string]time.Time
-	reviewers map[[2]string]bool
-}
-
-// link is what the to-dos say of machine's session.
-func (l sessionLinks) link(machine, session string) (open, onTodo, reviewer bool, lastDone time.Time) {
-	key := [2]string{machine, session}
-	lastDone, onTodo = l.done[key]
-	return l.open[key], onTodo || l.open[key], l.reviewers[key], lastDone
-}
-
-// sessionLinks reads the to-dos' links. A link that was released or dismissed no longer holds its session for an open
-// to-do; for a done one it still dates the session's last use.
-func (s *Service) sessionLinks() sessionLinks {
+// sessionLinks reads the to-dos' links into the pure archiveread index. A link that was released or dismissed no
+// longer holds its session for an open to-do; for a done one it still dates the session's last use.
+func (s *Service) sessionLinks() archiveread.SessionLinks {
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
-	l := sessionLinks{open: map[[2]string]bool{}, done: map[[2]string]time.Time{}, reviewers: map[[2]string]bool{}}
+	l := archiveread.SessionLinks{Open: map[[2]string]bool{}, Done: map[[2]string]time.Time{}, Reviewers: map[[2]string]bool{}}
 	for _, t := range s.todos.todos {
 		for _, a := range t.Agents {
 			key := [2]string{a.MachineID, a.SessionID}
 			if a.Source == sourceReview {
-				l.reviewers[key] = true
+				l.Reviewers[key] = true
 			}
 			switch {
 			case t.DoneAt == nil:
 				if a.ReleasedAt == nil && a.DismissedAt == nil {
-					l.open[key] = true
+					l.Open[key] = true
 				}
-			case t.DoneAt.After(l.done[key]):
-				l.done[key] = *t.DoneAt
+			case t.DoneAt.After(l.Done[key]):
+				l.Done[key] = *t.DoneAt
 			}
 		}
 	}
 	for key := range s.todos.activeBySession { // the open to-do each agent works for, as the rest of the manager reads it
-		l.open[key] = true
+		l.Open[key] = true
 	}
 	return l
 }
 
-// sessionClosed: c's tab is gone: it runs in no host (no pane, no engine host), is not working or starting, and only
-// its transcript is listed.
-//
-// The status does not say so. A closed session often reads `interrupted`, not `offline`: when a node restarts, it
-// marks the offline rows Persona had started in a pane before that boot as interrupted, so the apps offer "Continue"
-// (node interrupted.go), and the mark stays until a message resumes the session. The unified state has no case for
-// that status, so those rows read `unknown` (agentState, fleet.go). A row can also keep the `idle` or `unknown` its
-// host last said after the pane went. So `unknown` means "the host cannot tell" only while there is a host or a pane.
-//
-// A session another tool lists (SourceKind) never has a pane of ours: it is closed only when that tool says offline.
-func sessionClosed(c proto.Session) bool {
-	if c.PaneID != "" || c.Host != "" || c.Starting {
-		return false
-	}
-	if c.Status == proto.StatusWorking || c.Status == proto.StatusBlocked || c.State == proto.StateWorking {
-		return false
-	}
-	return c.SourceKind == "" || c.Status == proto.StatusOffline
-}
-
-// wakePending: the manager is to act on c by itself (a wake to check, a "Continue"), or c waits on something the
-// manager follows for it (the user's answer, another agent, CI, a moment's model failure).
-func wakePending(c proto.Session) bool {
-	return c.Work != nil && (c.Work.Phase == proto.WorkBlocked || c.Work.WakeAt != nil)
-}
-
-// autoArchivable says whether c may be archived by itself now: closed, idle for `idle` since its last step, since its
-// latest to-do was done (lastDone) and since its archive state last changed (a session the user restored is not taken
-// straight back), and none of the cases above (filed: the owner filed it under a current direction).
-func autoArchivable(c proto.Session, now time.Time, idle time.Duration, onOpenTodo, filed, onTodo, reviewer bool, lastDone time.Time) bool {
-	switch {
-	case idle <= 0 || c.Archived || onOpenTodo || filed || reviewer:
-		return false
-	case c.Assistant || c.IsSubagent || c.SourceKind != "":
-		return false
-	case c.AgentSurface == transcript.SurfaceDesktop:
-		// The node sets source_kind only while the app has the session open; the rows it lists offline as the app's
-		// sidebar does (node/sessions_offline.go) say just the surface.
-		return false
-	case !sessionClosed(c) || c.UpdatedAt.IsZero():
-		return false
-	case agentCloseBusy(c):
-		return false // working, starting, a card waiting, queued input, background work
-	case wakePending(c):
-		return false
-	case !onTodo && c.AwaitsReply:
-		return false // nobody answered what it asked, and no to-do says the matter is over
-	}
-	last := c.UpdatedAt
-	if lastDone.After(last) {
-		last = lastDone
-	}
-	if at := c.ArchiveChangedAt; at != nil && at.After(last) {
-		last = *at
-	}
-	return now.Sub(last) >= idle
-}
-
-// autoArchiveCandidates are the sessions on reachable machines that may be archived now (autoArchivable), by machine
-// and session id.
+// autoArchiveCandidates are the sessions on reachable machines that may be archived now (archiveread.AutoArchivable),
+// by machine and session id.
 func (s *Service) autoArchiveCandidates(ctx context.Context, now time.Time) [][2]string {
 	idle := s.archiveClosedAfter(ctx)
 	if idle <= 0 || !s.todosLoaded() { // without the to-dos nothing says which sessions open ones count on
@@ -169,8 +101,8 @@ func (s *Service) autoArchiveCandidates(ctx context.Context, now time.Time) [][2
 			continue
 		}
 		for _, c := range list {
-			open, onTodo, reviewer, lastDone := links.link(d.ID, c.SessionID)
-			if autoArchivable(c, now, idle, open, filed[[2]string{s.canonical(d.ID), c.SessionID}], onTodo, reviewer, lastDone) {
+			open, isFiled, onTodo, reviewer, lastDone := links.Row(d.ID, s.canonical(d.ID), c, filed)
+			if archiveread.AutoArchivable(c, now, idle, open, isFiled, onTodo, reviewer, lastDone) {
 				out = append(out, [2]string{d.ID, c.SessionID})
 			}
 		}
@@ -193,12 +125,12 @@ func (s *Service) archiveClosedSessions(ctx context.Context, now time.Time) int 
 		if err != nil {
 			continue // gone, or an assistant conversation after all
 		}
-		open, onTodo, reviewer, lastDone := s.sessionLinks().link(key[0], key[1])
 		filed, err := s.directionFiledSessions(ctx, s.settings(ctx))
 		if err != nil {
 			break // the book could not be read: the next pass tries again
 		}
-		if !autoArchivable(row, now, idle, open, filed[[2]string{s.canonical(key[0]), key[1]}], onTodo, reviewer, lastDone) {
+		open, isFiled, onTodo, reviewer, lastDone := s.sessionLinks().Row(key[0], s.canonical(key[0]), row, filed)
+		if !archiveread.AutoArchivable(row, now, idle, open, isFiled, onTodo, reviewer, lastDone) {
 			continue
 		}
 		actx := withArchiveSource(ctx, &proto.ArchiveSource{

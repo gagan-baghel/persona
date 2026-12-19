@@ -18,9 +18,7 @@ func TestNodeMissingSaysHowThisComputerRunsTheNode(t *testing.T) {
 		if !strings.HasPrefix(msg, "本机的常驻 node 没在运行（/home/u/.persona/node-attach.sock 连不上）：") || !strings.Contains(msg, want) {
 			t.Errorf("%s: %s", goos, msg)
 		}
-		if strings.Contains(msg, "node-launchd.sh") {
-			t.Errorf("%s: names the old script: %s", goos, msg)
-		}
+		checkThat(t, !strings.Contains(msg, "node-launchd.sh"), "%s: names the old script: %s", goos, msg)
 	}
 }
 
@@ -28,8 +26,7 @@ func TestNodeMissingSaysHowThisComputerRunsTheNode(t *testing.T) {
 // over TCP and no socket file name is in the message.
 func TestNodeMissingCarriesTheMarker(t *testing.T) {
 	for _, goos := range []string{"windows", "darwin", "linux", "freebsd"} {
-		if msg := nodeMissing(goos, "127.0.0.1:7001").Error(); !strings.Contains(msg, NodeDownMarker) {
-			t.Errorf("%s: %s", goos, msg)
-		}
+		msg := nodeMissing(goos, "127.0.0.1:7001").Error()
+		checkThat(t, strings.Contains(msg, NodeDownMarker), "%s: %s", goos, msg)
 	}
 }

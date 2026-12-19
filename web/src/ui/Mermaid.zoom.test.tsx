@@ -2,18 +2,30 @@
 // The zoomed Mermaid diagram is a modal: the focus moves into it, and closing it (Esc or a click) gives it back to "Enlarge".
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // jsdom has no matchMedia (useMedia reads it); the diagram is drawn already, so Mermaid itself never loads
-vi.hoisted(() => {
-  window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
+const media = vi.hoisted(() => {
+  const state = { touch: false };
+  window.matchMedia ??= (query: string) => ({
+    get matches() { return state.touch && query === "(hover: none)"; },
+    media: query, onchange: null, addEventListener() {}, removeEventListener() {},
+    addListener() {}, removeListener() {}, dispatchEvent: () => false,
+  });
+  return state;
 });
-vi.mock("../lib/mermaid", () => ({
-  cachedMermaid: () => '<svg data-drawn=""></svg>',
-  renderMermaid: () => Promise.resolve('<svg data-drawn=""></svg>'),
-  mermaidProblem: () => ({ summary: "", detail: "" }),
-}));
+vi.mock("../lib/mermaid", () => {
+  const svg = '<svg data-drawn=""><text>Draft</text></svg>';
+  return {
+    cachedMermaid: vi.fn(() => svg),
+    renderMermaid: () => Promise.resolve(svg),
+    mermaidProblem: () => ({ summary: "", detail: "" }),
+  };
+});
 import { t } from "../i18n";
+import { cachedMermaid } from "../lib/mermaid";
+import { Icon, type IconName } from "./icons";
 import { MermaidBlock, MermaidViewer } from "./Mermaid";
 
 // The zoomed view is its own chunk (Mermaid.tsx): in before the clicks, so each one draws it at once, as after a hover.
@@ -36,11 +48,16 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  media.touch = false;
+  window.getSelection()?.removeAllRanges();
+  vi.mocked(cachedMermaid).mockReset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-const zoomButton = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("ui-mermaid.zoom")}"]`)!;
+const button = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+const zoomButton = () => button(t("ui-mermaid.zoom"));
+const diagram = () => host.querySelector<HTMLElement>("[data-mermaid-diagram]")!;
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 
 function open() {
@@ -50,6 +67,63 @@ function open() {
 }
 
 describe("Mermaid zoom", () => {
+  it("uses Enlarge, Source and Show diagram icons for the toolbar actions", () => {
+    function expectIcon(control: HTMLButtonElement, name: IconName) {
+      const template = document.createElement("template");
+      template.innerHTML = renderToStaticMarkup(<Icon name={name} size={13} />);
+      expect(control.querySelector("svg")?.isEqualNode(template.content.firstElementChild)).toBe(true);
+    }
+    const showSource = button(t("ui-mermaid.show_source"));
+    expectIcon(zoomButton(), "expand");
+    expectIcon(showSource, "code");
+    act(() => showSource.click());
+    expect(zoomButton()).toBeNull();
+    const showDiagram = button(t("ui-mermaid.show_diagram"));
+    expectIcon(showDiagram, "image");
+    act(() => showDiagram.click());
+    expectIcon(button(t("ui-mermaid.show_source")), "code");
+  });
+
+  it.each(["mouse", "touch"] as const)("opens the viewer from the diagram with %s input", (pointerType) => {
+    media.touch = pointerType === "touch";
+    expect(diagram().classList.contains("cursor-zoom-in")).toBe(true);
+    act(() => diagram().dispatchEvent(new PointerEvent("click", { bubbles: true, pointerType })));
+    expect(dialog()).not.toBeNull();
+    expect(document.activeElement).toBe(dialog());
+    act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(zoomButton());
+  });
+
+  it("preloads when a pointer hovers over the diagram", () => {
+    const preload = vi.spyOn(MermaidViewer, "preload");
+    act(() => diagram().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+    expect(preload).toHaveBeenCalledTimes(1);
+    expect(dialog()).toBeNull();
+  });
+
+  it("leaves diagram text selected without opening the viewer", () => {
+    const label = diagram().querySelector("text")!;
+    window.getSelection()!.selectAllChildren(label);
+    expect(window.getSelection()!.toString()).toBe("Draft");
+    act(() => label.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(dialog()).toBeNull();
+    expect(window.getSelection()!.toString()).toBe("Draft");
+  });
+
+  it.each([
+    ["a text", '<a href="#details"><text>Details</text></a>'],
+    ["button span", '<foreignObject><button type="button"><span>Action</span></button></foreignObject>'],
+  ])("leaves clicks on %s to the embedded control", (selector, control) => {
+    vi.mocked(cachedMermaid).mockReturnValue(`<svg>${control}</svg>`);
+    act(() => root.render(<MermaidBlock key="interactive" code="graph TD; A-->B" />));
+    const label = diagram().querySelector(selector)!;
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    act(() => label.dispatchEvent(click));
+    expect(click.defaultPrevented).toBe(false);
+    expect(dialog()).toBeNull();
+  });
+
   function openStage() {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);

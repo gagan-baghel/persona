@@ -14,10 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdiscovery"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // Model and effort of a Codex on the terminal route (codex_terminal_modes.go), against a fake herdr whose Codex answers
@@ -138,6 +140,62 @@ func TestCodexTerminalRow(t *testing.T) {
 				t.Errorf("efforts %v, effort %q", s.Efforts, s.Effort)
 			}
 		})
+	}
+}
+
+func TestCodexTerminalRequestedModel(t *testing.T) {
+	for _, start := range []string{"gpt-a", ""} {
+		t.Run("start="+start, func(t *testing.T) {
+			n, f, path := cxTerminalNode(t, proto.StatusIdle, "0.169.1", "gpt-a", "medium")
+			n.state.put(cxID, sessionState{Launcher: "codex", Model: start})
+			cxModelAnswers(t, f, path, "gpt-a", nil)
+			check := func(want, running string) {
+				t.Helper()
+				s := paneRow(t, n, cxID)
+				if s.RequestedModel == nil {
+					t.Fatal("missing requested_model")
+				}
+				if *s.RequestedModel != want || s.Model != running {
+					t.Fatalf("model %q, requested %q, want %q / %q", s.Model, *s.RequestedModel, running, want)
+				}
+			}
+			check(start, "gpt-a")
+			if err := cxModes(t, n, map[string]any{"effort": "low"}); err != nil {
+				t.Fatal(err)
+			}
+			check(start, "gpt-a")
+			if err := cxModes(t, n, map[string]any{"model": "gpt-b"}); err != nil {
+				t.Fatal(err)
+			}
+			if got := n.pickedModel(cxID); got != "gpt-b" {
+				t.Fatalf("pick before the next rollout scan = %q, want gpt-b", got)
+			}
+			check("gpt-b", "gpt-b")
+			if err := cxModes(t, n, map[string]any{"model": "gpt-a", "effort": "medium"}); err != nil {
+				t.Fatal(err)
+			}
+			check("gpt-a", "gpt-a")
+		})
+	}
+}
+
+func TestCodexTerminalRequestedModelAfterReload(t *testing.T) {
+	n, _, path := cxTerminalNode(t, proto.StatusIdle, "0.169.1", "gpt-a", "medium")
+	n.state.put(cxID, sessionState{Launcher: "codex", Model: "gpt-a"})
+	// A node loading an existing terminal has the original launch and Codex's settings, no in-memory picks.
+	appendLine(t, path, cxSettingsLine("gpt-b", "medium"))
+	appendLine(t, path, cxSettingsLine("gpt-b", "max"))
+	s := paneRow(t, n, cxID)
+	if s.RequestedModel == nil {
+		t.Fatal("missing requested_model")
+	}
+	if *s.RequestedModel != "gpt-b" || s.Model != "gpt-b" || s.Effort != "max" {
+		t.Fatalf("model %q, requested %q, effort %q", s.Model, *s.RequestedModel, s.Effort)
+	}
+	// Reusing the rollout for a new launch must not revive an earlier switch.
+	n.state.put(cxID, sessionState{Launcher: "codex", Model: "gpt-a", StartedAt: time.Now().Add(time.Second)})
+	if s := paneRow(t, n, cxID); s.RequestedModel == nil || *s.RequestedModel != "gpt-a" {
+		t.Fatal("a switch before the new launch replaced its pick")
 	}
 }
 
@@ -311,6 +369,9 @@ func TestCodexTerminalModesRefused(t *testing.T) {
 		if refusalCode(err) != proto.CodeModesCodexRefused || err.Error() != words {
 			t.Fatalf("err %v", err)
 		}
+		if got := n.pickedModel(cxID); got != "" {
+			t.Fatalf("recorded refused pick %q", got)
+		}
 		if typed := cxTyped(f); len(typed) != 1 {
 			t.Fatalf("typed %q", typed)
 		}
@@ -337,10 +398,13 @@ func TestCodexTerminalModesRefused(t *testing.T) {
 	})
 	t.Run("unconfirmed", func(t *testing.T) {
 		n, f, _ := cxTerminalNode(t, proto.StatusIdle, "0.169.1", "gpt-a", "medium")
-		err := cxModes(t, n, map[string]any{"effort": "high"})
+		err := cxModes(t, n, map[string]any{"model": "gpt-b", "effort": "low"})
 		var re *rpc.Error
 		if refusalCode(err) != proto.CodeModesCodexUnconfirmed || !errors.As(err, &re) || deliveredOf(re) != deliveredUnknown {
 			t.Fatalf("err %v", err)
+		}
+		if got := n.pickedModel(cxID); got != "" {
+			t.Fatalf("recorded unconfirmed pick %q", got)
 		}
 		if typed := cxTyped(f); len(typed) != 1 {
 			t.Fatalf("typed %q", typed)
@@ -514,9 +578,7 @@ func resetCodexVersionTestHooks(t *testing.T) {
 	oldExec, oldArgv, oldRun := codexProcessExecPath, codexProcessArgv, codexRunVersion
 	oldTimeout, oldRetry := codexBinaryVersionTimeout, codexBinaryVersionRetry
 	clearCache := func() {
-		codexBinaryVersions.Lock()
-		codexBinaryVersions.byPath = map[string]codexBinaryVersionEntry{}
-		codexBinaryVersions.Unlock()
+		codexdiscovery.ResetBinaryVersionCache()
 	}
 	clearCache()
 	t.Cleanup(func() {
@@ -533,6 +595,9 @@ func writeFakeCodexBin(t *testing.T, path, body string) string {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
+	}
+	if strings.HasPrefix(body, "#!") {
+		return fakeexe.Write(t, path, body) // <path>.exe on Windows (#32726)
 	}
 	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
 		t.Fatal(err)

@@ -11,8 +11,7 @@ export const APPEARANCES: TerminalAppearance[] = ["page", "light", "dark"];
 
 export const APPEARANCE_KEY = "persona.terminal.appearance";
 
-/** The attribute that gives an element one scheme's tokens whatever the page's (the terminal's screen, and where its colors are read). */
-export const SCHEME_ATTR = "data-terminal-scheme";
+export { SCHEME_ATTR } from "./terminal-scheme-attr";
 
 export function parseAppearance(raw: string | null | undefined): TerminalAppearance {
   return raw === "light" || raw === "dark" ? raw : "page";

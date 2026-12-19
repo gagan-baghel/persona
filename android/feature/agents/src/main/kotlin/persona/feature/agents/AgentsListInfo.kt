@@ -116,11 +116,26 @@ internal fun Interaction.cardTitle(res: Resources): String {
 /** Preserve the full supplied summary; use type-specific content when older hubs omit it. */
 internal fun Interaction.cardSummary(res: Resources): String = summary?.takeIf { it.isNotBlank() } ?: when (kind) {
     "question" -> questions.orEmpty().joinToString("\n\n") { it.question }
-    "permission" -> permissionSummary().let { listOfNotNull(it.text, it.description).joinToString("\n") }
+    "permission" -> permissionSummary().let { listOfNotNull(it.text.resolve(res).takeIf(String::isNotBlank), it.description).joinToString("\n") }
     "plan" -> plan.orEmpty()
     "screen" -> listOfNotNull(dialog?.question?.takeIf { it.isNotBlank() }, dialog?.detail?.takeIf { it.isNotBlank() })
         .joinToString("\n").ifBlank { screen.orEmpty() }
     else -> res.getString(R.string.agents_card_open_session)
+}
+
+private val AskWhitespace = Regex("\\s+")
+
+/**
+ * One-line summary for a collapsed request card (#27823, web `interactionAskLine`):
+ * tool approvals (`permission`) and terminal prompts (`screen`) keep commands and globs verbatim with whitespace
+ * folded; questions, plans and forms strip Markdown.
+ */
+internal fun Interaction.oneLineCardSummary(res: Resources): String? = when (kind) {
+    "permission" -> (summary?.takeIf(String::isNotBlank) ?: permissionSummary().text.resolve(res))
+        .replace(AskWhitespace, " ").trim().takeIf(String::isNotEmpty)
+    "screen" -> (dialog?.question?.takeIf(String::isNotBlank) ?: summary?.takeIf(String::isNotBlank) ?: screen.orEmpty())
+        .replace(AskWhitespace, " ").trim().takeIf(String::isNotEmpty)
+    else -> markdownPreview(cardSummary(res)).lineSequence().firstOrNull()
 }
 
 // Compiled once: the preview runs for every line of every row as the list draws.

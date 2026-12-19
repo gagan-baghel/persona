@@ -3,6 +3,7 @@ package screenlink
 import (
 	"bytes"
 	"math/rand"
+	"net"
 	"testing"
 )
 
@@ -101,6 +102,49 @@ func TestReedSolomonRefusesWhatItCannotDo(t *testing.T) {
 	}
 	if _, err := rsEncode(nil, 1); err == nil {
 		t.Fatal("encoded an empty block")
+	}
+}
+
+func TestCandidatesWireOffsetsAndRSBounds(t *testing.T) {
+	// 1. Candidates: nil *net.IPNet safety, duplicate IP deduplication, and 128-bit IPv4-mapped mask prefix normalization.
+	up := net.FlagUp | net.FlagBroadcast | net.FlagMulticast
+	lan := net.IPv4(192, 168, 1, 20) // 16-byte IPv4-in-IPv6 slice in Go stdlib
+	mapped := &net.IPNet{IP: lan, Mask: net.CIDRMask(96+24, 128)}
+	dup := &net.IPNet{IP: lan.To4(), Mask: net.CIDRMask(24, 32)}
+	got := Candidates([]Iface{
+		{Name: "en0", Flags: up, Addrs: []*net.IPNet{nil, mapped, dup}},
+		{Name: "en1", Flags: up, Addrs: []*net.IPNet{dup}},
+	})
+	if len(got) != 1 || got[0].Prefix != 24 || got[0].Addr != lan.String() {
+		t.Fatalf("Candidates = %+v, want single candidate with Prefix=24", got)
+	}
+
+	// 2. offsets: reject channel 0 and duplicate channel entries.
+	if _, err := offsets(chanOffset(0, 10)); err == nil {
+		t.Fatal("offsets accepted channel 0")
+	}
+	dupUse := append(chanOffset(RFB, 10), chanOffset(RFB, 20)...)
+	if _, err := offsets(dupUse); err == nil {
+		t.Fatal("offsets accepted duplicate channel entries")
+	}
+
+	// 3. rsReconstruct: reject negative k, mismatched shard lengths with no missing data shards,
+	// and mismatched trailing parity shard lengths after k rows are collected.
+	if err := rsReconstruct([][]byte{{1, 2}, {3, 4}}, -1); err == nil {
+		t.Fatal("rsReconstruct accepted negative k")
+	}
+	if err := rsReconstruct([][]byte{{1, 2}, {3}}, 2); err == nil {
+		t.Fatal("rsReconstruct accepted mismatched lengths when no data shards are missing")
+	}
+	r := rand.New(rand.NewSource(9))
+	data := shardsOf(r, 2, 8)
+	parity, err := rsEncode(data, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shards := [][]byte{nil, data[1], parity[0], {1, 2, 3}} // 4th shard has mismatched length
+	if err := rsReconstruct(shards, 2); err == nil {
+		t.Fatal("rsReconstruct accepted mismatched trailing parity shard length")
 	}
 }
 

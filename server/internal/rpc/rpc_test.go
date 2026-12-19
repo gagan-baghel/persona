@@ -14,13 +14,17 @@ import (
 
 // pair builds two Peers wired back to back through io.Pipe, the way hub and node talk over SSH stdio.
 // Each Serve runs in its own goroutine and is stopped by the returned cleanup.
-func pair(t *testing.T) (*Peer, *Peer) {
+func pair(t *testing.T) (*Peer, *Peer) { return pipePair(t, "h", "n", nil) }
+
+func pipePair(t *testing.T, left, right string, setup func(*Peer, *Peer)) (*Peer, *Peer) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	a2bR, a2bW := io.Pipe()
 	b2aR, b2aW := io.Pipe()
-	hub := New("h", a2bW)
-	node := New("n", b2aW)
+	hub, node := New(left, a2bW), New(right, b2aW)
+	if setup != nil {
+		setup(hub, node)
+	}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); _ = hub.Serve(ctx, b2aR) }()
@@ -37,9 +41,7 @@ func pair(t *testing.T) (*Peer, *Peer) {
 func jsonArg(t *testing.T, raw json.RawMessage) map[string]any {
 	t.Helper()
 	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatalf("params %s: %v", raw, err)
-	}
+	requireOK(t, json.Unmarshal(raw, &m))
 	return m
 }
 
@@ -62,38 +64,32 @@ func TestCallBothDirections(t *testing.T) {
 		return map[string]any{"who": jsonArg(t, params)["who"]}, nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx := testTimeout(t, 5*time.Second)
 
 	var pong struct {
 		Pong string `json:"pong"`
 	}
-	if err := hub.Call(ctx, "node.ping", map[string]any{"n": "hi"}, &pong); err != nil {
-		t.Fatalf("hub→node call: %v", err)
-	}
-	if pong.Pong != "hi" {
-		t.Fatalf("pong = %q", pong.Pong)
-	}
-
 	var sum struct {
 		Sum float64 `json:"sum"`
 	}
-	if err := hub.Call(ctx, "node.add", map[string]any{"a": 2, "b": 3}, &sum); err != nil {
-		t.Fatalf("node.add: %v", err)
-	}
-	if sum.Sum != 5 {
-		t.Fatalf("sum = %v", sum.Sum)
-	}
-
-	// The reverse direction shares the same two peers.
 	var hello struct {
 		Who string `json:"who"`
 	}
-	if err := node.Call(ctx, "hub.hello", map[string]any{"who": "node"}, &hello); err != nil {
-		t.Fatalf("node→hub call: %v", err)
-	}
-	if hello.Who != "node" {
-		t.Fatalf("who = %q", hello.Who)
+	for _, tc := range []struct {
+		peer    *Peer
+		method  string
+		params  map[string]any
+		out     any
+		matches func() bool
+	}{
+		{hub, "node.ping", map[string]any{"n": "hi"}, &pong, func() bool { return pong.Pong == "hi" }},
+		{hub, "node.add", map[string]any{"a": 2, "b": 3}, &sum, func() bool { return sum.Sum == 5 }},
+		{node, "hub.hello", map[string]any{"who": "node"}, &hello, func() bool { return hello.Who == "node" }},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			requireOK(t, tc.peer.Call(ctx, tc.method, tc.params, tc.out))
+			require(t, tc.matches(), "unexpected reply %#v", tc.out)
+		})
 	}
 }
 
@@ -102,16 +98,11 @@ func TestCallPropagatesErrorMessage(t *testing.T) {
 	node.OnRequest = func(context.Context, string, json.RawMessage) (any, error) {
 		return nil, errors.New("herdr is not running")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx := testTimeout(t, 5*time.Second)
 	err := hub.Call(ctx, "session.start", nil, nil)
-	if err == nil || err.Error() != "herdr is not running" {
-		t.Fatalf("want the remote message, got %v", err)
-	}
+	require(t, err != nil && err.Error() == "herdr is not running", "want the remote message, got %v", err)
 }
 
-// A call's params and its reply cross the line with < > & as they are, not six bytes each (#2907): a message or a
-// tool input of HTML or code would go out at up to three times its size.
 func TestCallKeepsHTMLCharacters(t *testing.T) {
 	const html = `<b>&amp;</b>`
 	hub, node := pair(t)
@@ -120,27 +111,19 @@ func TestCallKeepsHTMLCharacters(t *testing.T) {
 		got = append(json.RawMessage(nil), params...)
 		return map[string]string{"html": html}, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx := testTimeout(t, 5*time.Second)
 	var reply json.RawMessage
-	if err := hub.Call(ctx, "session.send", map[string]string{"html": html}, &reply); err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, hub.Call(ctx, "session.send", map[string]string{"html": html}, &reply))
 	for hop, b := range map[string]json.RawMessage{"params": got, "reply": reply} {
-		if want := `{"html":"` + html + `"}`; string(b) != want {
-			t.Errorf("%s: %s, want %s", hop, b, want)
-		}
+		t.Run(hop, func(t *testing.T) { checkEqual(t, string(b), `{"html":"`+html+`"}`) })
 	}
 }
 
 func TestNoHandlerIsAnError(t *testing.T) {
 	hub, node := pair(t)
 	node.OnRequest = nil
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := hub.Call(ctx, "node.info", nil, nil); err == nil {
-		t.Fatal("want an error when the far side has no handler")
-	}
+	ctx := testTimeout(t, 5*time.Second)
+	require(t, hub.Call(ctx, "node.info", nil, nil) != nil, "want an error when the far side has no handler")
 }
 
 func TestNotifyDeliversEvents(t *testing.T) {
@@ -152,51 +135,27 @@ func TestNotifyDeliversEvents(t *testing.T) {
 		}
 		got <- jsonArg(t, params)
 	}
-	if err := hub.Notify("session.screen", map[string]any{"session_id": "s1", "status": "working"}); err != nil {
-		t.Fatalf("notify: %v", err)
-	}
-	select {
-	case p := <-got:
-		if p["session_id"] != "s1" || p["status"] != "working" {
-			t.Fatalf("unexpected params %+v", p)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("event was not delivered")
+	requireOK(t, hub.Notify("session.screen", map[string]any{"session_id": "s1", "status": "working"}))
+	if p := receiveWithin(t, got, 5*time.Second, "event was not delivered"); p["session_id"] != "s1" || p["status"] != "working" {
+		t.Fatalf("unexpected params %+v", p)
 	}
 }
 
 func TestNotifyWithoutHandlerDoesNotBlock(t *testing.T) {
 	hub, node := pair(t)
 	node.OnEvent = nil
-	done := make(chan error, 1)
-	go func() { done <- hub.Notify("sessions.changed", map[string]any{}) }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("notify: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("notify blocked")
-	}
+	done := async(func() error { return hub.Notify("sessions.changed", map[string]any{}) })
+	requireOK(t, receiveWithin(t, done, 5*time.Second, "notify blocked"))
 }
 
 func TestCallAfterPeerClosedReturnsErrClosed(t *testing.T) {
 	hub := New("h", io.Discard)
 	hub.Close(io.EOF)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := hub.Call(ctx, "x", nil, nil); !errors.Is(err, ErrClosed) {
-		t.Fatalf("want ErrClosed, got %v", err)
-	}
-	select {
-	case <-hub.Done():
-	default:
-		t.Fatal("Done() should be closed")
-	}
+	ctx := testTimeout(t, time.Second)
+	requireErrorIs(t, hub.Call(ctx, "x", nil, nil), ErrClosed)
+	require(t, ready(hub.Done()), "Done() should be closed")
 }
 
-// A call refused before its request went out is ErrClosed; one whose connection closed while it was out is
-// ErrDropped (the other side may have done it), which is ErrClosed too.
 func TestCallDroppedWhileOutIsErrDropped(t *testing.T) {
 	closed := New("h", io.Discard)
 	closed.Close(io.EOF)
@@ -208,27 +167,19 @@ func TestCallDroppedWhileOutIsErrDropped(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 		out.Close(io.EOF)
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx := testTimeout(t, 5*time.Second)
 	err := out.Call(ctx, "x", nil, nil)
-	if !errors.Is(err, ErrDropped) || !errors.Is(err, ErrClosed) || err.Error() != ErrClosed.Error() || errors.Is(err, ErrNotSent) {
-		t.Fatalf("want ErrDropped (as ErrClosed), not marked not sent, got %v", err)
-	}
+	require(t, errors.Is(err, ErrDropped) && errors.Is(err, ErrClosed) && err.Error() == ErrClosed.Error() && !errors.Is(err, ErrNotSent), "want ErrDropped (as ErrClosed), not marked not sent, got %v", err)
 }
 
 type writeErrStub struct{ err error }
 
 func (f writeErrStub) Write([]byte) (int, error) { return 0, f.err }
 
-// A transport write failure during Call (whether on lines or on a framed laneWriter whose transport cannot resume)
-// marks the error as ErrDropped (and ErrClosed) while preserving the underlying cause, so higher layers never drop
-// the error to an uncoded 502 internal. Started and held-for-resume lines stopped by peer close also carry ErrDropped.
 func TestCallWriteFailureAndLaneStopMarkErrDropped(t *testing.T) {
 	p := New("h", writeErrStub{err: io.ErrClosedPipe})
 	err := p.Call(context.Background(), "session.modes", map[string]any{"permission_mode": "bypassPermissions"}, nil)
-	if !errors.Is(err, ErrDropped) || !errors.Is(err, ErrClosed) || !errors.Is(err, io.ErrClosedPipe) || errors.Is(err, ErrNotSent) {
-		t.Fatalf("lines write failure = %v, want ErrDropped + ErrClosed + io.ErrClosedPipe (not ErrNotSent)", err)
-	}
+	require(t, errors.Is(err, ErrDropped) && errors.Is(err, ErrClosed) && errors.Is(err, io.ErrClosedPipe) && !errors.Is(err, ErrNotSent), "lines write failure = %v, want ErrDropped + ErrClosed + io.ErrClosedPipe (not ErrNotSent)", err)
 
 	// Framed non-resumable write failure.
 	fp := New("h", writeErrStub{err: io.EOF})
@@ -237,9 +188,7 @@ func TestCallWriteFailureAndLaneStopMarkErrDropped(t *testing.T) {
 	lw.start()
 	fp.out.Store(lw)
 	ferr := fp.Call(context.Background(), "session.modes", map[string]any{"permission_mode": "bypassPermissions"}, nil)
-	if !errors.Is(ferr, ErrDropped) || !errors.Is(ferr, ErrClosed) || !errors.Is(ferr, io.EOF) || errors.Is(ferr, ErrNotSent) {
-		t.Fatalf("framed write failure = %v, want ErrDropped + ErrClosed + io.EOF (not ErrNotSent)", ferr)
-	}
+	require(t, errors.Is(ferr, ErrDropped) && errors.Is(ferr, ErrClosed) && errors.Is(ferr, io.EOF) && !errors.Is(ferr, ErrNotSent), "framed write failure = %v, want ErrDropped + ErrClosed + io.EOF (not ErrNotSent)", ferr)
 
 	// Held-for-resume line stopped when the peer closes before resume finishes must carry ErrDropped, not bare ErrClosed.
 	closed := make(chan struct{})
@@ -260,104 +209,74 @@ func TestCallWriteFailureAndLaneStopMarkErrDropped(t *testing.T) {
 func TestServeReturnsOnEOF(t *testing.T) {
 	r, w := io.Pipe()
 	p := New("h", io.Discard)
-	errc := make(chan error, 1)
-	go func() { errc <- p.Serve(context.Background(), r) }()
+	errc := async(func() error { return p.Serve(context.Background(), r) })
 	_ = w.Close()
-	select {
-	case err := <-errc:
-		if !errors.Is(err, io.EOF) {
-			t.Fatalf("want io.EOF, got %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Serve did not return")
-	}
+	requireErrorIs(t, receiveWithin(t, errc, 5*time.Second, "Serve did not return"), io.EOF)
 }
 
 // servePipe serves p from a pipe. Each write is one raw read of Serve's, and returns only once Serve has taken it in:
 // an empty write follows it, which goes through only when Serve reads again, after the lines it had.
-func servePipe(t *testing.T, p *Peer) (write func(read string)) {
+func serveInput(t *testing.T, p *Peer, wait time.Duration) *io.PipeWriter {
 	t.Helper()
 	r, w := io.Pipe()
-	serveDone := make(chan error, 1)
-	go func() { serveDone <- p.Serve(context.Background(), r) }()
+	done := async(func() error { return p.Serve(context.Background(), r) })
 	t.Cleanup(func() {
 		_ = w.Close()
 		_ = r.Close()
 		p.Close(io.EOF)
 		select {
-		case <-serveDone:
-		case <-time.After(time.Second):
+		case <-done:
+		case <-time.After(wait):
 			t.Error("Serve did not stop")
 		}
 	})
-	return func(read string) {
-		t.Helper()
-		done := make(chan error, 1)
-		go func() {
-			_, err := io.WriteString(w, read)
-			if err == nil {
-				_, err = w.Write(nil)
-			}
-			done <- err
-		}()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("write: %v", err)
-			}
-		case <-time.After(time.Second):
-			t.Fatal("write did not reach Serve")
-		}
-	}
+	return w
 }
 
-// A frame still arriving counts as activity only once it outgrows pingFrameMiddleBytes: below that, transport framing
-// could just be splitting a small line across reads, which must not keep a dead link alive (#8771).
+func writeRead(t *testing.T, w *io.PipeWriter, b []byte, timeout time.Duration) {
+	t.Helper()
+	done := async(func() error {
+		if _, err := w.Write(b); err != nil {
+			return err
+		}
+		_, err := w.Write(nil) // Serve asks for another read after it consumes the preceding bytes.
+		return err
+	})
+	requireOK(t, receiveWithin(t, done, timeout, "write did not reach Serve"))
+}
+
+func servePipe(t *testing.T, p *Peer) func(string) {
+	w := serveInput(t, p, time.Second)
+	return func(read string) { writeRead(t, w, []byte(read), time.Second) }
+}
+
 func TestPingActivityTracksAnUnfinishedFrame(t *testing.T) {
 	const start = `{"event":"file.chunk","params":"`
 	p := New("h", io.Discard)
-	if got := p.PingActivity(); !got.IsZero() {
-		t.Fatalf("PingActivity before Serve = %v, want zero", got)
-	}
+	require(t, p.PingActivity().IsZero(), "expected a zero timestamp")
 	write := servePipe(t, p)
 	write(start)
-	if got := p.PingActivity(); !got.IsZero() {
-		t.Fatalf("the read that began a frame counted as activity: %v", got)
-	}
+	require(t, p.PingActivity().IsZero(), "expected a zero timestamp")
 	write(`still being written`)
-	if got := p.PingActivity(); !got.IsZero() {
-		t.Fatalf("the middle of a small frame counted as activity: %v", got)
-	}
+	require(t, p.PingActivity().IsZero(), "expected a zero timestamp")
 	write(strings.Repeat("x", pingFrameMiddleBytes+100))
-	if got := p.PingActivity(); got.IsZero() {
-		t.Fatal("PingActivity stayed zero although a large frame is still arriving")
-	}
+	require(t, !p.PingActivity().IsZero(), "expected a timestamp")
 }
 
-// Even an error response whose caller has already gone away is not new evidence of a working node. A late reply
-// before it remains activity; another late deadline does not move that timestamp forward.
 func TestPingActivityIgnoresLateDeadlineResponses(t *testing.T) {
 	p := New("h", io.Discard)
 	write := servePipe(t, p)
 	write(`{"id":"h1","error":{"message":"context deadline exceeded"}}` + "\n")
-	if got := p.PingActivity(); !got.IsZero() {
-		t.Fatalf("late deadline created activity %v", got)
-	}
+	require(t, p.PingActivity().IsZero(), "expected a zero timestamp")
 	write(`{"id":"h2","result":{}}` + "\n")
 	active := p.PingActivity()
-	if active.IsZero() {
-		t.Fatal("a late reply did not count as activity")
-	}
+	require(t, !active.IsZero(), "a late reply did not count as activity")
 	write(`{"id":"h3","error":{"message":"context deadline exceeded"}}` + "\n")
 	if got := p.PingActivity(); !got.Equal(active) {
 		t.Fatalf("another late deadline moved activity from %v to %v", active, got)
 	}
 }
 
-// Only input that can explain a late pong is ping activity (#8771): a reply, also one nobody waits for any more, and
-// a read from the middle of a frame. Requests and events the other side starts itself are not, nor is a read that
-// begins or finishes a line: a busy node's small lines are cut at arbitrary read boundaries. A line that cannot be
-// decoded still counts.
 func TestPingActivityCountsRepliesAndFramesStillArriving(t *testing.T) {
 	const (
 		request = `{"id":"n1","method":"state.load","params":{}}` + "\n"
@@ -403,8 +322,6 @@ func TestPingActivityCountsRepliesAndFramesStillArriving(t *testing.T) {
 	}
 }
 
-// A deadline reply wakes its caller only after the rest of its raw read is classified: a reply behind it counts, a
-// request or event does not, whole or begun (#8771), nor does another deadline.
 func TestPingActivityClassifiesReadAheadBeforeReply(t *testing.T) {
 	const deadline = `{"id":"h1","error":{"message":"context deadline exceeded"}}`
 	for _, tc := range []struct {
@@ -426,43 +343,16 @@ func TestPingActivityClassifiesReadAheadBeforeReply(t *testing.T) {
 		{name: "partial second deadline", tail: `{"id":"h2","error":{"message":"context dead`, active: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, w := io.Pipe()
 			p := New("h", io.Discard)
 			reply := make(chan message, 1)
-			p.pending["h1"], p.methods["h1"] = reply, "ping"
-			serveDone := make(chan error, 1)
-			go func() { serveDone <- p.Serve(context.Background(), r) }()
-			t.Cleanup(func() {
-				_ = w.Close()
-				_ = r.Close()
-				p.Close(io.EOF)
-				select {
-				case <-serveDone:
-				case <-time.After(time.Second):
-					t.Error("Serve did not stop")
-				}
-			})
-			writeDone := make(chan error, 1)
-			go func() {
-				_, err := io.WriteString(w, deadline+"\n"+tc.tail)
-				writeDone <- err
-			}()
-			select {
-			case <-reply:
-			case <-time.After(time.Second):
-				t.Fatal("deadline reply was not delivered")
-			}
+			p.pending["h1"] = pendingCall{reply: reply, method: "ping"}
+			w := serveInput(t, p, time.Second)
+			writeDone := async(func() error { _, err := io.WriteString(w, deadline+"\n"+tc.tail); return err })
+			receiveWithin(t, reply, time.Second, "deadline reply was not delivered")
 			if got := p.PingActivity(); got.IsZero() == tc.active {
 				t.Fatalf("PingActivity = %v, active = %v", got, tc.active)
 			}
-			select {
-			case err := <-writeDone:
-				if err != nil {
-					t.Fatalf("write: %v", err)
-				}
-			case <-time.After(time.Second):
-				t.Fatal("combined write did not finish")
-			}
+			requireOK(t, receiveWithin(t, writeDone, time.Second, "combined write did not finish"))
 		})
 	}
 }
@@ -471,8 +361,7 @@ func TestCallContextCancelled(t *testing.T) {
 	// The far side never answers, so the caller has to fall back to its context.
 	p := New("h", io.Discard)
 	p.OnRequest = nil
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
+	ctx := testTimeout(t, 100*time.Millisecond)
 	if err := p.Call(ctx, "x", nil, nil); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNotSent) {
 		t.Fatalf("want the context error of a request that went out (not ErrNotSent), got %v", err)
 	}
@@ -485,25 +374,15 @@ func TestPeerPrefixDistinguishesIDs(t *testing.T) {
 		seen <- method
 		return struct{}{}, nil
 	}
-	hub.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
-		seen <- method
-		return struct{}{}, nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := hub.Call(ctx, "a", nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := node.Call(ctx, "b", nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	hub.OnRequest = node.OnRequest
+	ctx := testTimeout(t, 5*time.Second)
+	requireOK(t, hub.Call(ctx, "a", nil, nil))
+	requireOK(t, node.Call(ctx, "b", nil, nil))
 	got := map[string]bool{}
 	for range 2 {
 		got[<-seen] = true
 	}
-	if !got["a"] || !got["b"] {
-		t.Fatalf("missing calls: %+v", got)
-	}
+	require(t, got["a"] && got["b"], "missing calls: %+v", got)
 }
 
 func TestUnknownJSONLinesAreSkipped(t *testing.T) {
@@ -511,8 +390,7 @@ func TestUnknownJSONLinesAreSkipped(t *testing.T) {
 	p := New("h", io.Discard)
 	events := make(chan string, 4)
 	p.OnEvent = func(event string, _ json.RawMessage) { events <- event }
-	errc := make(chan error, 1)
-	go func() { errc <- p.Serve(context.Background(), r) }()
+	errc := async(func() error { return p.Serve(context.Background(), r) })
 	for _, line := range []string{"garbage", `{}`, `{"event":"one"}`, `{"event":"two"}`} {
 		if _, err := w.Write([]byte(line + "\n")); err != nil {
 			t.Fatal(err)
@@ -525,28 +403,17 @@ func TestUnknownJSONLinesAreSkipped(t *testing.T) {
 	for e := range events {
 		got = append(got, e)
 	}
-	if len(got) != 2 || got[0] != "one" || got[1] != "two" {
-		t.Fatalf("events = %+v", got)
-	}
+	require(t, len(got) == 2 && got[0] == "one" && got[1] == "two", "events = %+v", got)
 }
 
 func TestCodedErrorReachesCaller(t *testing.T) {
-	a2b, b2a := io.Pipe()
-	c2d, d2c := io.Pipe()
-	a := New("a", b2a)
-	b := New("b", d2c)
+	a, b := pair(t)
 	b.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		return nil, &Error{Code: "input_draft", Message: "draft there", Data: json.RawMessage(`{"draft":"hi"}`)}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { _ = a.Serve(ctx, c2d) }()
-	go func() { _ = b.Serve(ctx, a2b) }()
-	err := a.Call(ctx, "x", nil, nil)
+	err := a.Call(t.Context(), "x", nil, nil)
 	var re *Error
-	if !errors.As(err, &re) || re.Code != "input_draft" || string(re.Data) != `{"draft":"hi"}` || re.Message != "draft there" {
-		t.Fatalf("got %#v", err)
-	}
+	require(t, errors.As(err, &re) && re.Code == "input_draft" && string(re.Data) == `{"draft":"hi"}` && re.Message == "draft there", "got %#v", err)
 }
 
 // A caller that stopped waiting before dispatch must not start work on the remote machine.
@@ -568,9 +435,7 @@ func TestCanceledCallDoesNotSend(t *testing.T) {
 				!errors.Is(err, ErrNotSent) || err.Error() != wantErr.Error() {
 				t.Fatalf("call = %v, want %v marked not sent", err, wantErr)
 			}
-			if wire.Len() != 0 {
-				t.Fatalf("canceled request reached wire: %s", wire.String())
-			}
+			requireEqual(t, wire.Len(), 0)
 		})
 	}
 }
@@ -591,9 +456,7 @@ func TestCallCanceledDuringMarshalDoesNotSend(t *testing.T) {
 	if err := p.Call(ctx, "session.start", params, nil); !errors.Is(err, context.Canceled) || !errors.Is(err, ErrNotSent) {
 		t.Fatalf("call = %v, want canceled, not sent", err)
 	}
-	if wire.Len() != 0 {
-		t.Fatalf("canceled request reached wire: %s", wire.String())
-	}
+	requireEqual(t, wire.Len(), 0)
 }
 
 // stuckWriter blocks every Write until release is closed, like SSH stdin to a frozen node; then it records the
@@ -627,11 +490,7 @@ func (w *stuckWriter) String() string {
 func blockWriter(t *testing.T, p *Peer, w *stuckWriter) {
 	t.Helper()
 	go func() { _ = p.Notify("stuck", nil) }()
-	select {
-	case <-w.started:
-	case <-time.After(time.Second):
-		t.Fatal("first write did not start")
-	}
+	receiveWithin(t, w.started, time.Second, "first write did not start")
 }
 
 func TestCallCanceledBeforeWriterAvailableDoesNotSend(t *testing.T) {
@@ -646,8 +505,7 @@ func TestCallCanceledBeforeWriterAvailableDoesNotSend(t *testing.T) {
 	})
 	// Another outbound message owns the writer until after this call loses its caller.
 	blockWriter(t, p, w)
-	done := make(chan error, 1)
-	go func() { done <- p.Call(ctx, "session.start", params, nil) }()
+	done := async(func() error { return p.Call(ctx, "session.start", params, nil) })
 	select {
 	case <-marshaled:
 	case <-time.After(time.Second):
@@ -655,13 +513,8 @@ func TestCallCanceledBeforeWriterAvailableDoesNotSend(t *testing.T) {
 		t.Fatal("request did not reach serialization")
 	}
 	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrNotSent) {
-			t.Fatalf("call = %v, want canceled, not sent", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("canceled call did not return while the writer was busy")
+	if err := receiveWithin(t, done, time.Second, "canceled call did not return while the writer was busy"); !errors.Is(err, context.Canceled) || !errors.Is(err, ErrNotSent) {
+		t.Fatalf("call = %v, want canceled, not sent", err)
 	}
 	close(w.release)
 	time.Sleep(50 * time.Millisecond)
@@ -675,16 +528,12 @@ func TestCallDeadlineWhileWriterBlocked(t *testing.T) {
 	w := newStuckWriter()
 	p := New("h", w)
 	blockWriter(t, p, w)
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
+	ctx := testTimeout(t, 200*time.Millisecond)
 	start := time.Now()
-	done := make(chan error, 1)
-	go func() { done <- p.Call(ctx, "session.start", nil, nil) }()
+	done := async(func() error { return p.Call(ctx, "session.start", nil, nil) })
 	select {
 	case err := <-done:
-		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrNotSent) {
-			t.Fatalf("call = %v, want deadline exceeded, not sent", err)
-		}
+		require(t, errors.Is(err, context.DeadlineExceeded) && errors.Is(err, ErrNotSent), "call = %v, want deadline exceeded, not sent", err)
 		if took := time.Since(start); took > time.Second {
 			t.Fatalf("call took %v, want about its 200ms deadline", took)
 		}
@@ -714,17 +563,13 @@ func TestCloseWakesWritersWaitingBehindStuckWrite(t *testing.T) {
 	for name, ch := range map[string]chan error{"call": callDone, "notify": notifyDone} {
 		select {
 		case err := <-ch:
-			if !errors.Is(err, ErrClosed) || !errors.Is(err, ErrNotSent) || errors.Is(err, ErrDropped) {
-				t.Fatalf("%s = %v, want ErrClosed, not sent", name, err)
-			}
+			require(t, errors.Is(err, ErrClosed) && errors.Is(err, ErrNotSent) && !errors.Is(err, ErrDropped), "%s = %v, want ErrClosed, not sent", name, err)
 		case <-time.After(time.Second):
 			t.Fatalf("%s still blocked behind a stuck write after Close", name)
 		}
 	}
 }
 
-// A call the caller gives up on ends on the other side too, for the methods in Cancels (#2597); the others run on
-// there, as they always did.
 func TestCancelReachesTheHandler(t *testing.T) {
 	hub, node := pair(t)
 	node.Cancels = map[string]bool{"wait": true}
@@ -740,24 +585,18 @@ func TestCancelReachesTheHandler(t *testing.T) {
 	}
 	for _, method := range []string{"wait", "other"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		if err := node.Call(ctx, method, nil, nil); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("%s: %v", method, err)
-		}
+		requireErrorIs(t, node.Call(ctx, method, nil, nil), context.DeadlineExceeded)
 		cancel()
 		select {
 		case got := <-ended:
 			want := map[string]string{"wait": "wait cancelled", "other": "other ran on"}[method]
-			if got != want {
-				t.Fatalf("got %q, want %q", got, want)
-			}
+			require(t, got == want, "got %q, want %q", got, want)
 		case <-time.After(2 * time.Second):
 			t.Fatalf("%s: the handler never ended", method)
 		}
 	}
 }
 
-// A handler's ctx ends with its reply; ConnContext is the connection's, which a watch that keeps pushing after the
-// reply hangs off (#3139).
 func TestConnContextOutlivesTheRequest(t *testing.T) {
 	hub, node := pair(t)
 	type seen struct{ req, conn context.Context }
@@ -766,19 +605,112 @@ func TestConnContextOutlivesTheRequest(t *testing.T) {
 		got <- seen{ctx, ConnContext(ctx)}
 		return nil, nil
 	}
-	if err := node.Call(context.Background(), "watch", nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, node.Call(context.Background(), "watch", nil, nil))
 	s := <-got
-	select {
-	case <-s.req.Done():
-	case <-time.After(2 * time.Second):
-		t.Fatal("the request's ctx did not end with its reply")
-	}
+	receiveWithin(t, s.req.Done(), 2*time.Second, "the request's ctx did not end with its reply")
 	if s.conn.Err() != nil {
 		t.Fatalf("the connection's ctx ended with the request: %v", s.conn.Err())
 	}
-	if ConnContext(context.Background()) == nil {
-		t.Fatal("a ctx that did not come from Serve is its own connection")
+	require(t, ConnContext(context.Background()) != nil, "a ctx that did not come from Serve is its own connection")
+}
+
+func receiveWithin[T any](t *testing.T, ch <-chan T, timeout time.Duration, failure string) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(timeout):
+		t.Fatal(failure)
 	}
+	var zero T
+	return zero
+}
+
+func require(t *testing.T, ok bool, format string, args ...any) {
+	if !ok {
+		t.Helper()
+		t.Fatalf(format, args...)
+	}
+}
+
+func check(t *testing.T, ok bool, format string, args ...any) {
+	if !ok {
+		t.Helper()
+		t.Errorf(format, args...)
+	}
+}
+
+func requireOK(t *testing.T, err error) {
+	if err != nil {
+		t.Helper()
+		t.Fatal(err)
+	}
+}
+
+func requireErrorIs(t *testing.T, got, want error) {
+	if !errors.Is(got, want) {
+		t.Helper()
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func requireEqual[T comparable](t *testing.T, got, want T) {
+	if got != want {
+		t.Helper()
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func checkEqual[T comparable](t *testing.T, got, want T) {
+	if got != want {
+		t.Helper()
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func testTimeout(t *testing.T, d time.Duration) context.Context {
+	ctx, cancel := context.WithTimeout(t.Context(), d)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func async[T any](fn func() T) <-chan T {
+	result := make(chan T, 1)
+	go func() { result <- fn() }()
+	return result
+}
+
+func ready[T any](ch <-chan T) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+func testWriter(t *testing.T, w io.Writer) *laneWriter {
+	closed := make(chan struct{})
+	t.Cleanup(func() { close(closed) })
+	return newLaneWriter(w, closed, func(error) {}, nil)
+}
+
+func acceptOn(p *Peer, conn io.ReadWriter) error {
+	line, rest, err := ReadFirstLine(conn, resumeLineMax)
+	if err != nil {
+		return err
+	}
+	req, ok := ParseResume(line)
+	if !ok {
+		return io.ErrUnexpectedEOF
+	}
+	return p.AcceptResume(req, rest, conn)
+}
+
+func serveDuplex(t *testing.T, left *Peer, a io.ReadWriteCloser, right *Peer, b io.ReadWriteCloser) {
+	t.Helper()
+	var readers sync.WaitGroup
+	readers.Go(func() { left.Serve(context.Background(), a) })
+	readers.Go(func() { right.Serve(context.Background(), b) })
+	t.Cleanup(func() { _ = a.Close(); _ = b.Close(); readers.Wait() })
 }

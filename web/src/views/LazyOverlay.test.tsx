@@ -8,9 +8,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const reported = vi.hoisted(() => vi.fn());
-vi.mock("../lib/error-reports", () => ({ reportBoundary: reported }));
+vi.mock("../lib/error-hook", () => ({ reportBoundary: reported }));
+const toasted = vi.hoisted(() => vi.fn());
+vi.mock("../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../ui/atoms")>()), toast: toasted }));
+import { t } from "../i18n";
 
-import { lazyDialog, lazyOverlay } from "./LazyOverlay";
+import { lazy, Suspense } from "react";
+import { lazyDialog, lazyOverlay, OverlayBoundary } from "./LazyOverlay";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -76,6 +80,8 @@ describe("lazyDialog", () => {
       own.render(<Dialog open onClose={onClose} />);
       await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 3000 });
       expect(reported).toHaveBeenCalledWith(failing, "overlay_boundary", true, expect.anything());
+      // a stale chunk says so and offers the reload: never a click that opens nothing (2026-12-02)
+      expect(toasted).toHaveBeenCalledWith(t("app.stale_overlay"), "info", expect.objectContaining({ label: t("app.new_version_reload") }));
       expect(box.innerHTML).toBe("");
 
       offline = false;
@@ -98,6 +104,31 @@ describe("lazyOverlay", () => {
     const Overlay = lazyOverlay(async () => ({ label }: { label: string; onClose: () => void }) => <p>{label}</p>);
     await render(<Overlay label="popover" onClose={() => {}} />);
     expect(host.textContent).toBe("popover");
+  });
+});
+
+describe("OverlayBoundary", () => {
+  it("leaves the stale-chunk notice to a caller that posts its own (ownNotice)", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failing = new TypeError("Failed to fetch dynamically imported module");
+    const Failing = lazy(async (): Promise<{ default: () => null }> => { throw failing; });
+    const onClose = vi.fn();
+    toasted.mockClear();
+    const box = document.createElement("div");
+    document.body.append(box);
+    const own = createRoot(box);
+    try {
+      own.render(<OverlayBoundary open onClose={onClose} ownNotice><Suspense fallback={null}><Failing /></Suspense></OverlayBoundary>);
+      await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 3000 });
+      expect(reported).toHaveBeenCalledWith(failing, "overlay_boundary", true, expect.anything());
+      expect(toasted).not.toHaveBeenCalled();
+    } finally {
+      own.unmount();
+      box.remove();
+      error.mockRestore();
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    }
   });
 });
 

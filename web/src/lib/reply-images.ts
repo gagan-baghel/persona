@@ -20,8 +20,7 @@ export function isWebImage(src: string | undefined | null): boolean {
   return !!src && /^https?:\/\/[^/\s]/i.test(src.trim());
 }
 
-/** The hub's remote image route for `src` at `size` (the token in the query, as every picture the page loads from the
- *  hub: an <img> sends no header). `encodeURIComponent` escapes `&`, `=`, `#`, `+` and spaces. */
-export function remoteImageURL(src: string, size: number, token: string): string {
-  return `${BASE}/api/v1/remote-image?url=${encodeURIComponent(src)}&size=${size}&token=${encodeURIComponent(token)}`;
+/** Tokenless hub remote image route for `src` at `size`. Media elements sign it via `lib/url-sign.ts`. */
+export function remoteImageURL(src: string, size: number, _token?: string): string {
+  return `${BASE}/api/v1/remote-image?url=${encodeURIComponent(src)}&size=${size}`;
 }

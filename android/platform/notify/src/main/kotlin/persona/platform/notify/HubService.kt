@@ -22,7 +22,6 @@ import persona.core.contracts.api.SessionsRepository
 import persona.core.contracts.api.VerifiedSessionsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -54,6 +53,7 @@ open class HubService : Service() {
     @Inject lateinit var sessions: SessionsRepository
     @Inject lateinit var notificationPreferences: NotificationPreferencesSource
     @Inject lateinit var fleet: FleetFeed
+    @Inject lateinit var extensionChannelSyncSource: ExtensionChannelSyncSource
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var observing = false
@@ -88,7 +88,15 @@ open class HubService : Service() {
             return START_NOT_STICKY
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            pairing.restore()
+            try {
+                pairing.restore()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                Log.w(TAG, "Pairing restore failed: ${failure.javaClass.simpleName}")
+                stopSelf(startId)
+                return@launch
+            }
             if (!pairing.isPaired.value) {
                 stopSelf(startId)
                 return@launch
@@ -125,16 +133,36 @@ open class HubService : Service() {
                         notificationPreferences::refreshPreferences, notifier::deliveredRequests,
                         showing = notifier::showingRequests,
                         retractOccurrence = { id, occurrence -> notifier.retract(id, occurrence) },
-                        notifiedOccurrences = notifier::deliveredOccurrences)
-                    Notify.events.notificationEvents().collect { event ->
-                        try {
-                            // Bound refresh work without terminating observation on a transient HTTP failure.
-                            withTimeout(8_000) { delivery.accept(event) }
-                        } catch (failure: Exception) {
-                            if (failure is CancellationException && failure !is kotlinx.coroutines.TimeoutCancellationException) throw failure
-                            Log.w(TAG, "Notification refresh failed: ${failure.javaClass.simpleName}")
-                        }
+                        notifiedOccurrences = notifier::deliveredOccurrences,
+                        receipts = Notify.receipts, acknowledge = connection::acknowledgeNotify,
+                        groupPreferences = notificationPreferences::refreshPreferencesForGroup,
+                        postWithPreferences = notifier::postNotify)
+                    Notify.events.deliverTo(delivery) { failure ->
+                        Log.w(TAG, "Notification refresh failed: ${failure.javaClass.simpleName}")
                     }
+                }
+                // #13402: reconcile the per-extension alert channels across EVERY connected hub group. Alerts arrive
+                // from all groups (ConnectionRuntime.events merges them) and each hub owns its category list; the app
+                // source emits one hello-generation key per open group and fetches each list on that group's own
+                // connection. The coordinator opens a FRESH fetch sweep per key-set emission (category lists change
+                // on extension install/upgrade/removal without a hello change), applies non-destructive create/rename
+                // upserts from each hub as soon as its list succeeds (so one offline group never blocks healthy
+                // hubs' naming/importance), and runs the deleting sync only once the whole current sweep has a
+                // successful list. Ids lazily created by an alert during that sweep are passed as protected ids so a
+                // raced list cannot delete them; a later post-creation sweep adjudicates them. A zero-group startup
+                // emission, featureless old hubs, or a failed sweep with a stale snapshot therefore never delete
+                // channels; the first categorized alert also creates its channel lazily through Notifier.
+                scope.launch {
+                    collectExtensionChannelUnions(
+                        connections = extensionChannelSyncSource.connections,
+                        fetchCategories = { key -> extensionChannelSyncSource.fetchCategories(key) },
+                        applyUpsert = { categories ->
+                            ExtensionNotificationChannels.upsert(this@HubService, categories)
+                        },
+                        applyReconcile = { union, protectedIds ->
+                            ExtensionNotificationChannels.sync(this@HubService, union, protectedIds)
+                        },
+                    )
                 }
                 // Requests answered elsewhere while a reconnect did not resume (#3401).
                 scope.launch(Dispatchers.Default) {

@@ -2,29 +2,35 @@ import SwiftUI
 
 /// The voice a voice chat speaks with, outside a call (docs/assistant/voice.md 5.7, 6.7, #2411): a section on the voice
 /// extension's page in Settings › Extensions. Lists the voices of the model the use `plugin.<id>` picks, with the
-/// current one (picked on this device, else the model's default); a pick is kept per group of hubs (`VoiceTimbre`),
-/// where every call reads it, and a call going on with this extension takes it up at once. In a call the same choice
-/// is under ⋯ › Voice. Under it, for an extension that takes it, Only Send What I Just Said (`VoiceSpeechGateSection`).
+/// current one (picked on this device, else the model's default); a pick is kept per group of hubs and per manager the
+/// extension runs on (`VoiceTimbre`, #21994), where every call to that copy reads it, and a call going on with this copy
+/// takes it up at once. In a call the same choice is under ⋯ › Voice. Under it, for an extension that takes it, Only Send
+/// What I Just Said (`VoiceSpeechGateSection`).
 struct VoiceTimbreSection: View {
     let extensionID: String
     let group: String
+    /// The manager this copy runs on, which its requests name and its preferences are kept for; nil for the default's.
+    let manager: String?
     @State private var voices: VoiceVoicesLoader
     @State private var chosen: String?
-    /// The extension takes Only Send What I Just Said (its /info; at first what the group's hub said last).
+    /// The extension takes Only Send What I Just Said (its /info; at first what the group's hub said last of this copy).
     @State private var speechGate: Bool
 
-    init(extensionID: String, group: String) {
+    init(extensionID: String, group: String, manager: String? = nil) {
         self.extensionID = extensionID
         self.group = group
-        _voices = State(initialValue: VoiceVoicesLoader(extensionID: extensionID, api: { AppModel.shared.api(group) }))
-        _chosen = State(initialValue: VoiceTimbre.chosen(group: group, extensionID: extensionID))
-        _speechGate = State(initialValue: VoiceSpeechGateSection.supported(VoiceSupport.shared.probes[group]?.info))
+        self.manager = manager
+        _voices = State(initialValue: VoiceVoicesLoader(extensionID: extensionID, manager: manager, api: { AppModel.shared.api(group) }))
+        _chosen = State(initialValue: VoiceTimbre.chosen(group: group, extensionID: extensionID, manager: manager))
+        let probe = VoiceSupport.shared.probes[group]
+        let probed = probe.flatMap { VoiceAvailability.pick($0.extensions)?.id == extensionID && $0.manager == manager ? $0.info : nil }
+        _speechGate = State(initialValue: VoiceSpeechGateSection.supported(probed))
     }
 
-    /// Whether an extension's page has it: the voice extension, on and running, on a device with calls, and the
-    /// default manager's copy (calls talk to that one).
-    static func shows(_ plugin: HubExtension, manager: String?, platform: VoicePlatform = .current) -> Bool {
-        platform == .phone && manager == nil && plugin.kind == "voice" && plugin.status == "running" && plugin.enabled != false
+    /// Whether an extension's page has it: the voice extension, on and running, on a device with calls. Every manager's
+    /// copy has its own (#21994): calls to that copy read what is picked on its page.
+    static func shows(_ plugin: HubExtension, platform: VoicePlatform = .current) -> Bool {
+        platform == .phone && plugin.kind == "voice" && plugin.status == "running" && plugin.enabled != false
     }
 
     var body: some View {
@@ -38,13 +44,14 @@ struct VoiceTimbreSection: View {
         .task {
             // The voices of the model calls start with (the use plugin.<id>; its default when that cannot be used).
             var model: String?
-            if let api = AppModel.shared.api(group), case .ready(let picked) = await VoiceConversation.resolveModel(api, extensionID) {
+            if let api = AppModel.shared.api(group)?.voiceManager(manager),
+               case .ready(let picked) = await VoiceConversation.resolveModel(api, extensionID) {
                 model = picked
             }
             voices.show(model: model)
         }
         .task {
-            guard let api = AppModel.shared.api(group) else { return }
+            guard let api = AppModel.shared.api(group)?.voiceManager(manager) else { return }
             let info = await api.voiceInfo(extensionID)
             if case .failed = info { return } // not reached: what the hub said last stands
             let takes = VoiceSpeechGateSection.supported(info)
@@ -52,7 +59,7 @@ struct VoiceTimbreSection: View {
         }
         .onDisappear { voices.stop() }
         if speechGate {
-            VoiceSpeechGateSection(extensionID: extensionID, group: group)
+            VoiceSpeechGateSection(extensionID: extensionID, group: group, manager: manager)
         }
     }
 
@@ -116,9 +123,9 @@ struct VoiceTimbreSection: View {
 
     private func pick(_ voice: String) {
         chosen = voice
-        VoiceTimbre.choose(voice, group: group, extensionID: extensionID)
-        // A call going on with this extension speaks with it from now on.
-        if let call = VoiceCalls.shared.current, call.key.group == group, call.extensionID == extensionID, !call.phase.isEnded {
+        VoiceTimbre.choose(voice, group: group, extensionID: extensionID, manager: manager)
+        // A call going on with this copy speaks with it from now on.
+        if let call = VoiceCalls.shared.current, call.talks(to: extensionID, manager: manager, group: group), !call.phase.isEnded {
             call.change(voice: voice)
         }
     }

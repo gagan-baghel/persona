@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 // v2 builds a version 2 header: command (0 LOCAL, 1 PROXY), family/transport byte, then payload.
@@ -58,9 +59,7 @@ func TestReadHeader(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := bufio.NewReader(bytes.NewReader(tc.in))
 			got, err := Read(r)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			if got != tc.want {
 				t.Fatalf("header = %+v, want %+v", got, tc.want)
 			}
@@ -137,6 +136,16 @@ func TestReadHeaderV1Limit(t *testing.T) {
 }
 
 type neverNewline struct{}
+
+func TestV2TrailingPayloadPreservesPendingError(t *testing.T) {
+	for _, frame := range [][]byte{v2(0, 0, []byte{1}), v2(1, 0x11, make([]byte, 13))} {
+		// The underlying reader returns its last available bytes together with a timeout, then EOF.
+		src := iotest.DataErrReader(iotest.TimeoutReader(bytes.NewReader(frame[:len(frame)-1])))
+		if _, err := Read(bufio.NewReader(src)); !errors.Is(err, iotest.ErrTimeout) {
+			t.Fatalf("truncated v2 payload: %v", err)
+		}
+	}
+}
 
 func (neverNewline) Read(p []byte) (int, error) {
 	for i := range p {

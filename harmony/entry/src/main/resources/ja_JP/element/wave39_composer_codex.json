@@ -1,0 +1,40 @@
+{
+  "string": [
+    {
+      "name": "composer_paste_action",
+      "value": "ペースト"
+    },
+    {
+      "name": "composer_compaction_running",
+      "value": "コンテキストを圧縮中…"
+    },
+    {
+      "name": "composer_compaction_done",
+      "value": "コンテキストを圧縮しました"
+    },
+    {
+      "name": "composer_compaction_failed",
+      "value": "コンテキスト圧縮に失敗しました: {error}"
+    },
+    {
+      "name": "compaction_unknown_error",
+      "value": "不明なエラー"
+    },
+    {
+      "name": "codex_first_message_placeholder",
+      "value": "{computer} 上の Codex に最初のメッセージを書く"
+    },
+    {
+      "name": "codex_waiting_empty_title",
+      "value": "{computer} 上の Codex は待機中です"
+    },
+    {
+      "name": "codex_waiting_empty_hint",
+      "value": "ここで最初のメッセージを送るか、端末で入力してください。スレッドは自動で続きます。"
+    },
+    {
+      "name": "codex_waiting_computer_fallback",
+      "value": "このコンピューター"
+    }
+  ]
+}

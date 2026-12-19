@@ -9,7 +9,11 @@ data class PhoneToolSpec(val name: String, val description: String, val inputSch
     }
 }
 
-data class PhoneToolCall(val callId: String, val name: String, val args: JsonObject)
+/**
+ * [autonomous]: the hub sent `"autonomous": true` because the owner chose full autonomy and its own check found this
+ * write eligible. The phone still checks for itself before it skips the confirmation card (PhoneToolCatalog).
+ */
+data class PhoneToolCall(val callId: String, val name: String, val args: JsonObject, val autonomous: Boolean = false)
 
 data class PhoneToolResult(val content: JsonArray, val isError: Boolean = false) {
     companion object {

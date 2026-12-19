@@ -10,15 +10,15 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 // every render of the shell draws its sidebar and the page's chat: these stand-ins count them and read nothing from the store
-const drawn = vi.hoisted(() => ({ sidebar: 0, chat: 0, chatSid: "", at: undefined as string | undefined }));
-vi.mock("./views/Sidebar", () => ({
+const drawn = vi.hoisted(() => ({ sidebar: 0, chat: 0, chatSid: "", at: undefined as string | undefined, space: 0, spaceSid: "", spaceAt: undefined as string | undefined }));
+vi.mock("./views/shell/navigation/Sidebar", () => ({
   Sidebar: () => {
     drawn.sidebar++;
     return null;
   },
   SidebarRail: () => null,
 }));
-vi.mock("./views/chat/ChatView", () => ({
+vi.mock("./views/shell/chat/ChatView", () => ({
   ChatView: ({ sid, landAt }: { sid: string; landAt?: string }) => {
     drawn.chat++;
     drawn.chatSid = sid;
@@ -26,22 +26,40 @@ vi.mock("./views/chat/ChatView", () => ({
     return null;
   },
 }));
-vi.mock("./views/Palette", () => ({ Palette: () => null }));
+vi.mock("./views/spaces/Space", () => ({
+  Space: ({ sid, at }: { sid?: string; at?: string }) => {
+    drawn.space++;
+    drawn.spaceSid = sid ?? "";
+    drawn.spaceAt = at;
+    return null;
+  },
+}));
+vi.mock("./views/shell/overlays/Palette", () => ({ Palette: () => null }));
 vi.mock("./views/NewAgent", () => ({ NewAgent: () => null }));
-vi.mock("./views/NewWorktreeHost", () => ({ NewWorktreeHost: () => null }));
-vi.mock("./views/SidePanel", () => ({ SidePanel: () => null }));
-vi.mock("./views/ShortcutHelp", () => ({ ShortcutHelp: () => null }));
+vi.mock("./views/shell/overlays/NewWorktreeHost", () => ({ NewWorktreeHost: () => null }));
+vi.mock("./views/shell/overlays/SidePanel", () => ({ SidePanel: () => null }));
+vi.mock("./views/shell/overlays/ShortcutHelp", () => ({ ShortcutHelp: () => null }));
 vi.mock("./lib/store", async (load) => ({ ...(await load<typeof import("./lib/store")>()), connect: () => {}, disconnect: () => {} }));
-import { getState, refresh, reset, upsertSession } from "./lib/store";
+vi.mock("./lib/first-screen-gate", { spy: true });
+import { getState, refresh, refreshAssistant, reset, upsertSession } from "./lib/store";
+import { openFirstScreenGate, openFirstScreenGateForRoute } from "./lib/first-screen-gate";
+import { navigate } from "./lib/router";
 import { doneSubagentPanelAsk, useSubagentPanelAsk, type SubagentPanelAsk } from "./lib/subagent-link";
 import { doneTeamAsk, useTeamAsk } from "./lib/team";
 import { doneSideAsk, useSideAsk } from "./lib/side-panel";
 import { setSideFold } from "./lib/side-fold";
 import { setToken } from "./lib/api";
+import { setModuleSwitchedOff } from "./core/module-switch";
 import { inboxReturnTo } from "./lib/inbox-nav";
+import { clearSidebarLocate, getPendingSidebarLocate } from "./lib/sidebar-api";
+import { currentPlatform, runShortcut } from "./lib/shortcuts";
+import type { DesktopBridge } from "./lib/desktop-types";
 import type { Machine, Session } from "./lib/types";
 import { App } from "./App";
 import { t } from "./i18n";
+import { MODULES } from "./modules";
+// the core-only lane (#13932) has no Health descriptor at all: there the module can only be off
+const HEALTH = MODULES.some((m) => m.id === "health");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -63,6 +81,7 @@ const sessions: Session[] = [
   row("kid1", { folded_under: "s1", is_subagent: true, parent_session_id: "s1" }),
   row("remote-kid", { machine_id: "box", folded_under: "s1", folded_under_machine_id: "mac", is_subagent: true, parent_machine_id: "mac", parent_session_id: "s1" }),
   row("asst-parent", { assistant: true }),
+  row("health-c1", { assistant: true, space: "health" }),
   row("asst-kid", { machine_id: "box", folded_under: "asst-parent", folded_under_machine_id: "mac", is_subagent: true, parent_machine_id: "mac", parent_session_id: "asst-parent" }),
   row("side1", { folded_under: "s1", folded_as: "side" }),
   row("side-kid", { folded_under: "s1", folded_side: "side1", is_subagent: true, parent_session_id: "side1" }),
@@ -72,7 +91,7 @@ const sessions: Session[] = [
   // a conversation that moved from Claude Code to Codex (#5054): its Claude session is not listed, the Codex one runs it
   row("conv", { agent: "codex", engine_history: [{ session_id: "conv-claude", agent: "claude", until: "2026-11-12T09:00:00Z" }] }),
 ];
-const answers: Record<string, unknown> = { "/api/v1/sessions": { sessions }, "/api/v1/machines": { machines }, "/api/v1/assistant": { machine_id: "mac", conversations: [] } };
+const answers: Record<string, unknown> = { "/api/v1/sessions": { sessions }, "/api/v1/machines": { machines }, "/api/v1/assistant": { machine_id: "mac", main: "asst-parent", conversations: [] } };
 
 let host: HTMLDivElement;
 let root: Root;
@@ -82,6 +101,13 @@ const flush = async () => {
 const open = async (path: string, state: Record<string, unknown> | null = null) => {
   history.replaceState(state, "", path);
   await act(() => refresh());
+  act(() => root.render(<App />));
+  await flush();
+};
+// a cold tab: the first session list has not arrived (loaded stays false, no rows), exactly the window a copied
+// full-UUID link lands in
+const openCold = async (path: string) => {
+  history.replaceState(null, "", path);
   act(() => root.render(<App />));
   await flush();
 };
@@ -99,6 +125,9 @@ beforeEach(() => {
   drawn.sidebar = drawn.chat = 0;
   drawn.chatSid = "";
   drawn.at = undefined;
+  drawn.space = 0;
+  drawn.spaceSid = "";
+  drawn.spaceAt = undefined;
   setSideFold(false);
   vi.stubGlobal("fetch", vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify(answers[new URL(url, "http://x").pathname] ?? {}), { headers: { "Content-Type": "application/json" } }))));
   host = document.createElement("div");
@@ -110,7 +139,199 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   reset();
+  setModuleSwitchedOff("health", false);
+  clearSidebarLocate();
   vi.unstubAllGlobals();
+});
+
+describe("locating the active conversation from the shell", () => {
+  const olderBridge: DesktopBridge = {
+    version: 1, platform: "darwin", deviceName: "Persona desktop",
+    notificationPermission: () => "denied", setBadge: () => {}, notify: () => false,
+    closeNotification: () => {}, clearNotifications: () => {}, onOpenNotification: () => () => {},
+    desktopPresence: () => ({ active: true, notifies: false }), onPresenceChange: () => () => {},
+    setLaunchAtLogin: async () => ({ enabled: false }), getLaunchAtLogin: async () => ({ enabled: false }),
+  };
+
+  it("uses the latest active conversation for the desktop View action and unsubscribes", async () => {
+    const unsubscribe = vi.fn();
+    const subscribe = vi.fn((_callback: () => void) => unsubscribe);
+    vi.stubGlobal("personaDesktop", { ...olderBridge, onLocateInSidebar: subscribe });
+    await open("/s/mac/s1");
+    const selectMenuItem = subscribe.mock.calls[0]![0];
+    act(selectMenuItem);
+    expect(getPendingSidebarLocate()).toMatchObject({
+      key: "s:mac/s1", session: { machineId: "mac", sessionId: "s1" },
+    });
+    clearSidebarLocate();
+
+    await act(async () => navigate({ name: "persona" }));
+    act(selectMenuItem);
+    expect(getPendingSidebarLocate()).toMatchObject({ key: "persona" });
+    clearSidebarLocate();
+
+    await act(() => refreshAssistant());
+    await act(async () => navigate({ name: "persona", sid: "asst-parent" }));
+    act(selectMenuItem);
+    expect(getPendingSidebarLocate()).toMatchObject({ key: "persona" });
+    clearSidebarLocate();
+
+    await act(async () => navigate({ name: "persona", sid: "thread-1" }));
+    act(selectMenuItem);
+    expect(getPendingSidebarLocate()).toMatchObject({ key: "j:thread-1" });
+    clearSidebarLocate();
+
+    for (const name of ["settings", "inbox"] as const) {
+      await act(async () => navigate({ name }));
+      act(selectMenuItem);
+      expect(getPendingSidebarLocate()).toBeNull();
+    }
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    act(() => root.render(null));
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports the keyboard and command palette with an older desktop bridge", async () => {
+    vi.stubGlobal("personaDesktop", olderBridge);
+    await open("/s/mac/s1");
+    const pressLocate = () => {
+      const mac = currentPlatform() === "mac";
+      const e = new KeyboardEvent("keydown", {
+        key: "l", code: "KeyL", altKey: true, metaKey: mac, ctrlKey: !mac, cancelable: true,
+      });
+      act(() => window.dispatchEvent(e));
+      return e.defaultPrevented;
+    };
+    expect(pressLocate()).toBe(true);
+    expect(getPendingSidebarLocate()).toMatchObject({ key: "s:mac/s1" });
+    clearSidebarLocate();
+
+    await act(async () => navigate({ name: "persona", sid: "thread-1" }));
+    act(() => { expect(runShortcut("locate-in-sidebar")).toBe(true); });
+    expect(getPendingSidebarLocate()).toMatchObject({ key: "j:thread-1" });
+    clearSidebarLocate();
+
+    await act(async () => navigate({ name: "settings" }));
+    expect(pressLocate()).toBe(false);
+    expect(getPendingSidebarLocate()).toBeNull();
+  });
+});
+
+describe("first-screen gate route effects", () => {
+  it("signals the new route immediately when leaving the main conversation", async () => {
+    await openCold("/");
+    vi.mocked(openFirstScreenGateForRoute).mockClear();
+    await act(async () => navigate(`/s/mac/${PREFIX_ID}`));
+    expect(openFirstScreenGateForRoute).toHaveBeenCalledWith({ name: "session", mid: "mac", sid: PREFIX_ID });
+  });
+
+  it("opens on a cold offline main conversation", async () => {
+    vi.mocked(openFirstScreenGate).mockClear();
+    Object.assign(getState(), { loaded: false, conn: "offline" });
+    await openCold("/");
+    expect(openFirstScreenGate).toHaveBeenCalled();
+  });
+});
+
+describe("a Health conversation opened at a message with the module off", () => {
+  it("moves /s/… to the read-only archive, keeping ?at= and never drawing the writer chat", async () => {
+    setModuleSwitchedOff("health", true);
+    await open("/s/mac/health-c1?at=item-1");
+    await flush();
+    expect(location.pathname).toBe("/tracks/health/health-c1");
+    expect(location.search).toBe("?at=item-1");
+    expect(drawn.spaceSid).toBe("health-c1");
+    expect(drawn.spaceAt).toBe("item-1");
+    expect(drawn.chat).toBe(0);
+  });
+
+  it("moves a cold /persona/… deep link to the same archive", async () => {
+    setModuleSwitchedOff("health", true);
+    await open("/persona/health-c1?at=item-1");
+    await flush();
+    expect(location.pathname).toBe("/tracks/health/health-c1");
+    expect(location.search).toBe("?at=item-1");
+    expect(drawn.spaceSid).toBe("health-c1");
+    expect(drawn.spaceAt).toBe("item-1");
+    expect(drawn.chat).toBe(0);
+  });
+
+  it.skipIf(!HEALTH)("leaves the same /s/… address on the ordinary chat while Health is on", async () => {
+    await open("/s/mac/health-c1?at=item-1");
+    await flush();
+    expect(location.pathname).toBe("/s/mac/health-c1");
+    expect(drawn.chatSid).toBe("health-c1");
+    expect(drawn.at).toBe("item-1");
+    expect(drawn.space).toBe(0);
+  });
+});
+
+describe("a cold-start Health deep link with the module off", () => {
+  const COLD_UUID = "11111111-1111-4111-8111-111111111111";
+
+  it.skipIf(!HEALTH)("holds a full-UUID /s link on a loading page until the first list proves it a Health conversation", async () => {
+    setModuleSwitchedOff("health", true);
+    await openCold(`/s/mac/${COLD_UUID}?at=item-1`);
+    expect(getState().loaded).toBe(false);
+    // no writer chat while the rows that prove the space have not arrived
+    expect(drawn.chat).toBe(0);
+    expect(location.pathname).toBe(`/s/mac/${COLD_UUID}`);
+    act(() => upsertSession(row(COLD_UUID, { assistant: true, space: "health" })));
+    act(() => Object.assign(getState(), { loaded: true }));
+    await flush();
+    expect(location.pathname).toBe(`/tracks/health/${COLD_UUID}`);
+    expect(location.search).toBe("?at=item-1");
+    expect(drawn.spaceSid).toBe(COLD_UUID);
+    expect(drawn.spaceAt).toBe("item-1");
+    expect(drawn.chat).toBe(0);
+  });
+
+  it.skipIf(!HEALTH)("holds an <parent>@<agent> message link cold, then opens the Health parent's read-only archive", async () => {
+    setModuleSwitchedOff("health", true);
+    await openCold("/s/mac/health-c1@agent42?at=u1%230");
+    expect(drawn.chat).toBe(0);
+    act(() => upsertSession(row("health-c1", { assistant: true, space: "health" })));
+    act(() => Object.assign(getState(), { loaded: true }));
+    await flush();
+    expect(location.pathname).toBe("/tracks/health/health-c1");
+    expect(location.search).toBe("?at=u1%230");
+    expect(drawn.spaceAt).toBe("u1#0");
+    expect(drawn.chat).toBe(0);
+  });
+
+  it.skipIf(!HEALTH)("holds a folded child's message link cold, then opens the Health parent's archive at the message", async () => {
+    setModuleSwitchedOff("health", true);
+    await openCold("/s/box/health-kid?at=u1%230");
+    expect(drawn.chat).toBe(0);
+    act(() => upsertSession(row("health-c1", { assistant: true, space: "health" })));
+    act(() => upsertSession(row("health-kid", {
+      machine_id: "box", folded_under: "health-c1", folded_under_machine_id: "mac",
+      is_subagent: true, parent_machine_id: "mac", parent_session_id: "health-c1",
+    })));
+    act(() => Object.assign(getState(), { loaded: true }));
+    await flush();
+    expect(location.pathname).toBe("/tracks/health/health-c1");
+    expect(location.search).toBe("?at=u1%230");
+    expect(drawn.spaceSid).toBe("health-c1");
+    expect(drawn.spaceAt).toBe("u1#0");
+    expect(drawn.chat).toBe(0);
+  });
+
+  it("a paged hub's summary-only Health row still moves a /s link to the archive after the first list", async () => {
+    setModuleSwitchedOff("health", true);
+    act(() => Object.assign(getState(), {
+      loaded: true,
+      sessionSummaries: [row("health-c1", { assistant: true, space: "health" })],
+    }));
+    history.replaceState(null, "", "/s/mac/health-c1?at=item-1");
+    act(() => root.render(<App />));
+    await flush();
+    expect(location.pathname).toBe("/tracks/health/health-c1");
+    expect(location.search).toBe("?at=item-1");
+    expect(drawn.spaceSid).toBe("health-c1");
+    expect(drawn.spaceAt).toBe("item-1");
+    expect(drawn.chat).toBe(0);
+  });
 });
 
 describe("another session's push on the machine", () => {

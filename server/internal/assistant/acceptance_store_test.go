@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -23,9 +25,7 @@ func TestAcceptStoreFailureIsNotAccepted(t *testing.T) {
 	e.verify("todo_v1", "Fix the login crash", 2*time.Hour)
 	unavailable := i18n.T(e.s.botLang(ctx), "http-status.unavailable")
 	failPut := func(err error) {
-		e.st.mu.Lock()
-		e.st.failPut = err
-		e.st.mu.Unlock()
+		e.st.FailPuts(err)
 	}
 	stage := func() string {
 		e.s.todos.mu.Lock()
@@ -100,18 +100,14 @@ func TestAcceptStoreFailureIsNotAccepted(t *testing.T) {
 	r.s.todos.todos["todo_v1"] = &Todo{ID: "todo_v1", Title: "Fix the login crash", Origin: "conv1"}
 	r.s.todos.mu.Unlock()
 	asked = at.Format(timeKeyLayout)
-	st.mu.Lock()
-	st.failSetting = errors.New("database unavailable")
-	st.mu.Unlock()
+	st.FailSettings(errors.New("database unavailable"))
 	if ok, err := r.s.acceptReviewRound(ctx, "todo_v1", asked); ok.taken || !errors.Is(err, errAcceptStore) {
 		t.Fatalf("acceptReviewRound with the asks unreadable = %v, %v; want errAcceptStore", ok, err)
 	}
 	if code := route(r.s); code != http.StatusServiceUnavailable {
 		t.Fatalf("the web button with the asks unreadable: %d, want 503", code)
 	}
-	st.mu.Lock()
-	st.failSetting = nil
-	st.mu.Unlock()
+	st.FailSettings(nil)
 	if code := route(r.s); code != http.StatusOK || askOf(r.s, "todo_v1").AcceptedAt.IsZero() {
 		t.Fatalf("the web button once the asks read: %d", code)
 	}

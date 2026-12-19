@@ -87,7 +87,8 @@ func TestWireRoutesAreServed(t *testing.T) {
 	herdrMac(t, h, "mac", false)
 	fellThrough := false
 	mux := h.Handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { fellThrough = true }))
-	for _, want := range []string{"GET /api/v1/machines/{mid}/botmux", "PUT /api/v1/machines/{mid}/botmux"} {
+	for _, want := range []string{"GET /api/v1/machines/{mid}/botmux", "PUT /api/v1/machines/{mid}/botmux",
+		"GET /api/v1/machines/{mid}/codex-dirs", "PUT /api/v1/machines/{mid}/codex-dirs/blocked"} {
 		if !slices.Contains(devicewire.Routes, want) {
 			t.Errorf("%s is not relayed by the hub", want)
 		}

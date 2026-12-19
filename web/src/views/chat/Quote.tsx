@@ -1,92 +1,34 @@
-// "Quote", drawn instead of `> ` lines (WeChat / Slack's reply quote): above the input, a bar with who said it and a
-// two-line plain summary, × to drop it; in a sent bubble, the leading `> ` block as a three-line card that opens to
-// the whole passage. The message itself still carries the `> ` block (lib/drafts.ts withQuoteBlock / splitQuote). A
-// task's card quotes as its title (and todo id, on the block's first line) and what its agent said last.
-import { useLayoutEffect, useRef, useState } from "react";
-import { openSpot } from "../../lib/comments";
-import { parseQuote, parseQuotes, type CommentImagePicker, type DraftQuote } from "../../lib/drafts";
-import { getSession } from "../../lib/store";
-import { clock } from "../../lib/format";
+// A sent message's leading `> ` block becomes a compact card that opens to the whole passage. A task quote
+// includes its title and what the Agent said last. Pending quotes in the input use ComposerQuoteBars.
+import { Suspense, useLayoutEffect, useRef, useState } from "react";
+import { parseQuote } from "../../lib/drafts";
+import { isCommentHead } from "../../lib/comments";
+import type { Item } from "../../lib/types";
 import { plainMarkdown } from "../../lib/plain-markdown";
-import { cx, EASE } from "../../ui/atoms";
+import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { Markdown } from "../../ui/Markdown";
-import { CommentBlock, CommentsChip, fileCommentPanel, goToComment } from "./CommentCard";
+import { MarkdownOnDemand } from "../../ui/MarkdownOnDemand";
+import { lazyPage } from "../../lib/lazy-page";
 import { t } from "../../i18n";
 
-/** "Quoting Persona · 16:45" / "Quoting task "…" · 16:45": who said it, or which task, and when, as far as is known. */
-export function quoteSource(q: DraftQuote): string {
-  if (q.task) return [t("chat-quote.quoting_task", { title: q.task.title }), clock(q.ts)].filter(Boolean).join(" · ");
-  return [q.from ? t("chat-quote.quoting_from", { name: q.from }) : t("chat-quote.quoting"), clock(q.ts)].filter(Boolean).join(" · ");
-}
+const SentQuoteComments = lazyPage(() => import("./SentQuoteComments").then((m) => m.SentQuoteComments));
 
-/** The quote waiting above the composer's input. */
-export function QuoteBar({ quote, onRemove }: { quote: DraftQuote; onRemove: () => void }) {
-  const summary = plainMarkdown(quote.text) || quote.text.trim();
-  return (
-    <div
-      className="flex min-w-0 items-start gap-2 rounded-[10px] bg-inset py-1.5 pr-1 pl-2 shadow-hairline"
-      title={quote.task ? `${quote.task.title}\n${quote.text}` : quote.text}
-      aria-label={t("chat-quote.quoted_message")}
-      style={{ animation: `pop-in 180ms ${EASE} both` }}
-    >
-      <span aria-hidden className="w-[3px] shrink-0 self-stretch rounded-full bg-accent" />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5 py-px">
-        <span className="flex min-w-0 items-center gap-1 text-[11.5px] font-medium whitespace-nowrap text-ink-3">
-          <Icon name={quote.task ? "check" : "quote"} size={12} className="shrink-0" />
-          <span className="min-w-0 truncate">{quoteSource(quote)}</span>
-        </span>
-        {summary && <span className="line-clamp-2 text-[12.5px] leading-[1.5] text-ink-2 [overflow-wrap:anywhere]">{summary}</span>}
-      </div>
-      <button
-        type="button"
-        aria-label={t("chat-quote.remove")}
-        title={t("chat-quote.remove")}
-        onClick={onRemove}
-        className="flex size-6 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink-2"
-      >
-        <Icon name="x" size={12} stroke={2.4} />
-      </button>
-    </div>
-  );
-}
-
-/** Everything waiting above the input: the message quote (at most one), then a single compact chip for all comments. */
-export function QuoteBars({ draftKey, quotes, onRemove, onAddCommentImages }: {
-  draftKey?: string; quotes: readonly DraftQuote[]; onRemove: (id: string) => void; onAddCommentImages?: CommentImagePicker;
+/** A sent message's leading quote blocks, with comment previews at the first comment. */
+export function QuoteStack({ blocks, mid, sid, images, imageOwner }: {
+  blocks: readonly string[]; mid?: string; sid?: string; images?: readonly Item[]; imageOwner?: string;
 }) {
-  const messageQuotes = quotes.filter((q) => !q.comment);
-  const comments = quotes.filter((q) => q.comment);
-  return (
-    <div className="relative flex flex-col gap-1.5 px-0.5 pt-0.5" data-quotes>
-      {messageQuotes.map((q) => (
-        <QuoteBar key={q.id} quote={q} onRemove={() => onRemove(q.id!)} />
-      ))}
-      {comments.length > 0 && <CommentsChip draftKey={draftKey} comments={comments} onRemove={onRemove} onAddImages={onAddCommentImages} />}
-    </div>
-  );
-}
-
-/** A sent message's leading quote blocks (splitQuotes): the quote card, and a comment card for each comment. `mid`/`sid`
- *  let a file or code comment open its source again. */
-export function QuoteStack({ blocks, mid, sid }: { blocks: readonly string[]; mid?: string; sid?: string }) {
-  const quotes = parseQuotes(blocks);
-  let n = 0;
+  const first = blocks[0];
+  if (first === undefined) return null;
+  // splitQuotes allows one regular quote before the comment blocks.
+  const plain = !isCommentHead(first.split("\n", 1)[0]);
   return (
     <>
-      {quotes.map((q, i) => {
-        if (!q.comment) return <QuoteBlock key={i} text={blocks[i]} />;
-        const spot = q.comment.spot;
-        const cwd = mid && sid ? getSession(mid, sid)?.cwd : undefined;
-        // the path the agent read is relative to the session's folder; with the folder known it opens again
-        let open = spot && mid && cwd ? () => openSpot({ ...spot, mid, sid, cwd, path: spot.diff || spot.file.startsWith("/") ? spot.path : `${cwd.replace(/\/+$/, "")}/${spot.file}` }) : undefined;
-        if ((q.comment.image && mid && sid) || fileCommentPanel(q.comment.file, mid, sid)) open = () => goToComment(q, { mid, sid });
-        // an element of a preview: that session's preview, at the page it was on (the port is the page's)
-        const el = q.comment.element;
-        const port = el ? Number(new URL(el.url, "http://localhost").port) : 0;
-        if (el && mid && sid && cwd && port) open = () => goToComment({ ...q, comment: { ...q.comment!, element: { ...el, mid, sid, cwd, port } } });
-        return <CommentBlock key={i} quote={q} n={++n} open={open} />;
-      })}
+      {plain && <QuoteBlock text={first} />}
+      {(!plain || blocks.length > 1) && (
+        <Suspense fallback={null}>
+          <SentQuoteComments blocks={plain ? blocks.slice(1) : blocks} mid={mid} sid={sid} images={images} imageOwner={imageOwner} />
+        </Suspense>
+      )}
     </>
   );
 }
@@ -115,7 +57,7 @@ export function QuoteBlock({ text: whole }: { text: string }) {
         )}
         {!text ? null : open ? (
           <div className="max-h-[320px] w-full overflow-y-auto text-ink-2 [overflow-wrap:anywhere]" data-scroll-box>
-            <Markdown text={text} small compact />
+            <MarkdownOnDemand text={text} small compact />
           </div>
         ) : (
           // the words open on a click too; the button under them is the keyboard's way

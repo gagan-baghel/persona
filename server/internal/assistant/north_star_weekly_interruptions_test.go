@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -6,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -15,7 +18,7 @@ func TestNorthStarWeeklyInterruptionsPerFinishedTodo(t *testing.T) {
 	loc, err := time.LoadLocation("America/New_York")
 	mustDo(t, err)
 	now := time.Date(2026, 11, 4, 12, 0, 0, 0, loc)
-	mustDo(t, database.PutSetting(ctx, northStarSinceKey, northStarSince{At: time.Date(2026, 10, 1, 0, 0, 0, 0, loc), Build: "fixture"}))
+	mustDo(t, database.PutSetting(ctx, northstar.RecordingStartKey, northstar.RecordingStart{At: time.Date(2026, 10, 1, 0, 0, 0, 0, loc), Build: "fixture"}))
 	closed := time.Date(2026, 11, 1, 12, 0, 0, 0, loc)
 	for i := 0; i < 10; i++ {
 		row := db.TodoRow{ID: fmt.Sprintf("todo-%02d", i), Title: "synthetic", DoneAt: &closed, CreatedAt: closed.Add(-time.Hour), UpdatedAt: closed}
@@ -36,10 +39,10 @@ func TestNorthStarWeeklyInterruptionsPerFinishedTodo(t *testing.T) {
 	mustDo(t, database.PutTodoSupervision(ctx, db.TodoSupervisionRow{TodoID: "todo-cancelled-state", DoneWhen: []string{}, State: "cancelled"}))
 
 	events := []db.WorkEvent{
-		{At: closed, MachineID: "machine", SessionID: "worker", Kind: notifyEvent, Detail: map[string]any{"todo": "todo-00"}},
-		{At: closed.Add(time.Minute), MachineID: "machine", SessionID: "worker", Kind: notifyEvent, Detail: map[string]any{"todo": "todo-01"}},
-		{At: closed.Add(2 * time.Minute), MachineID: "machine", SessionID: "worker", Kind: notifyEvent, Detail: map[string]any{"todo": "todo-02"}},
-		{At: closed.Add(3 * time.Minute), MachineID: "machine", SessionID: "main-chat", Kind: notifyEvent, Detail: map[string]any{}},
+		{At: closed, MachineID: "machine", SessionID: "worker", Kind: northstar.NotifyEventKind, Detail: map[string]any{"todo": "todo-00"}},
+		{At: closed.Add(time.Minute), MachineID: "machine", SessionID: "worker", Kind: northstar.NotifyEventKind, Detail: map[string]any{"todo": "todo-01"}},
+		{At: closed.Add(2 * time.Minute), MachineID: "machine", SessionID: "worker", Kind: northstar.NotifyEventKind, Detail: map[string]any{"todo": "todo-02"}},
+		{At: closed.Add(3 * time.Minute), MachineID: "machine", SessionID: "main-chat", Kind: northstar.NotifyEventKind, Detail: map[string]any{}},
 		{At: closed.Add(4 * time.Minute), Kind: todoReopenedEvent, Detail: map[string]any{"todo": "todo-00", "after": 86400.0}},
 		{At: closed.Add(5 * time.Minute), Kind: todoReopenedEvent, Detail: map[string]any{"todo": "todo-00", "after": 100.0}},
 		{At: closed.Add(6 * time.Minute), Kind: todoReopenedEvent, Detail: map[string]any{"todo": "todo-01", "after": 86401.0}},
@@ -92,11 +95,11 @@ func TestNorthStarWeeklyInterruptionsPerFinishedTodo(t *testing.T) {
 	dailyTotal, dailyTasks := 0, 0
 	for day := 0; day < 7; day++ {
 		date := time.Date(2026, 10, 28, 0, 0, 0, 0, loc).AddDate(0, 0, day).Format(time.DateOnly)
-		ns, err := northStarCommand(ctx, database, hub, date, "", loc.String(), now)
+		ns, err := northstar.CommandDay(ctx, database, hub, date, "", loc.String(), now)
 		mustDo(t, err)
 		dailyTotal += ns.Interruptions.Total
 		for _, category := range ns.Interruptions.Categories {
-			dailyTasks += category.BySource[nsFromTask]
+			dailyTasks += category.BySource[northstar.FromTask]
 		}
 	}
 	if dailyTotal != 4 || dailyTasks != 3 || last["interruptions"] != dailyTotal || last["from_tasks"] != dailyTasks {

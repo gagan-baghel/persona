@@ -1,8 +1,11 @@
 package ai
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"strconv"
 	"testing"
 )
 
@@ -53,6 +56,75 @@ func TestFailureKindForSyntheticEnvelopes(t *testing.T) {
 	}
 }
 
+// The exact production wording behind the 2026-12 codex/gpt-6.1-sol incident (#31977): a free ChatGPT account
+// cannot use the model, and the sentence puts "model is not supported" after the quoted id, which the old
+// modelFailureWords branch missed. The table pins both the positive fixture and near-identical parameter/effort
+// refusals that must stay FailureOther.
+func TestFailureKindModelNotSupportedWording(t *testing.T) {
+	const codexFreeAccount = "Codex: The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account."
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   FailureKind
+	}{
+		{
+			"exact codex free-account fixture",
+			http.StatusBadRequest,
+			`{"type":"invalid_request_error","code":"invalid_request_error","message":` + strconv.Quote(codexFreeAccount) + `}`,
+			FailureModelUnavailable,
+		},
+		{
+			"same wording without the Codex prefix",
+			http.StatusBadRequest,
+			`{"error":{"message":"The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account."}}`,
+			FailureModelUnavailable,
+		},
+		{
+			"plain text gateway body",
+			http.StatusBadRequest,
+			codexFreeAccount,
+			FailureModelUnavailable,
+		},
+		{
+			"generic reversed word order",
+			http.StatusBadRequest,
+			`{"error":{"message":"The 'foo-bar' model is not supported by this endpoint."}}`,
+			FailureModelUnavailable,
+		},
+		{
+			"unsupported parameter ending with this model stays other",
+			http.StatusBadRequest,
+			`{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model."}}`,
+			FailureOther,
+		},
+		{
+			"reasoning effort parameter refusal stays other",
+			http.StatusBadRequest,
+			`{"error":{"message":"Unsupported parameter: 'reasoning_effort' is not supported with this model."}}`,
+			FailureOther,
+		},
+		{
+			"thinking unsupported for this model stays other",
+			http.StatusBadRequest,
+			`{"error":{"message":"thinking is not supported for this model"}}`,
+			FailureOther,
+		},
+		{
+			"effort value refused with model mention stays other",
+			http.StatusBadRequest,
+			`{"error":{"message":"Unsupported value: 'none' is not supported with the 'gpt-6-astra' model. Supported values are: 'low'."}}`,
+			FailureOther,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FailureKindFor(tc.status, []byte(tc.body)); got != tc.want {
+				t.Fatalf("FailureKindFor(%d, %s) = %v, want %v", tc.status, tc.body, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestGatewayErrorDetailsDecodeFieldsIndependently(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, code, message, typ string
@@ -74,6 +146,124 @@ func TestGatewayErrorDetailsDecodeFieldsIndependently(t *testing.T) {
 	}
 }
 
+// #24951: the context-overflow classifier (contextTooLongMessage, aligned with assistantwire) recognizes the
+// gateway's numeric "prompt length <N> exceeds max length <M>" forms alongside the established wordings, and
+// stays negative on command/line length, output-token limits and plain 400 text without a context marker. The
+// exact production fixture numbers are used verbatim.
+func TestContextFailureWordsOverflowForms(t *testing.T) {
+	const gatewayOverflow = "prompt length 1202961 exceeds max length 1040384"
+	positives := []string{
+		"prompt is too long",
+		"Prompt is too long",
+		"Prompt is too long · automatic compaction failed: no assistant message in summarization response",
+		gatewayOverflow,
+		"API Error: 400 " + gatewayOverflow,
+		"input length 100 exceeds max tokens 50",
+		"request length: 12,029,610 exceeds maximum length: 1,040,384",
+		"message_length=999 exceeds max_length=888",
+		"context_length_exceeded",
+		`{"error":{"code":"context_length_exceeded","message":"request rejected"}}`,
+		"maximum context length is 200000 tokens",
+		"Maximum Prompt Length exceeded",
+		"context window exceeded",
+		"the context window is exceeded by this request",
+		"input is too long",
+		"API Error: 400 This model's maximum context length is 128000 tokens. However, your messages resulted in 130000 tokens.",
+		"input exceeds the model context window",
+		// Alignment with assistantwire: the older exceeds-context branch names prompt as a subject too.
+		"prompt exceeds the model context length",
+		"prompt exceeds context window",
+		// A phrase-shaped input overflow stays positive when max_tokens is only an incidental note.
+		"maximum context length reached for this request; max_tokens is configured as the output budget",
+		// vLLM split accounting where the INPUT share itself exceeds the named ceiling (the numbers are swapped
+		// against the output-budget sample): the input is already over the window, so the split veto must not fire.
+		`This model's maximum context length is 4096 tokens. However, you requested 8208 tokens (8192 in the messages, 16 in the completion).`,
+		`This model's maximum context length is 4,096 tokens. However, you requested 8,208 tokens (8,192 in the messages, 16 in the completion).`,
+	}
+	for _, text := range positives {
+		if !contextTooLongMessage(text) {
+			t.Errorf("contextTooLongMessage did not match overflow text %q", text)
+		}
+	}
+	negatives := []string{
+		"",
+		"ordinary prose: the build passes",
+		"command too long",
+		"the command too long error came from the shell wrapper",
+		"line too long",
+		"this line too long warning is from the linter",
+		"API Error: 400 Bad Request",
+		`{"error":{"message":"invalid request"}}`,
+		"API Error: 400 max_tokens: 1000000 exceeds the maximum output token limit of 64000",
+		"The max_tokens parameter (8192) is greater than the maximum output tokens (4096) supported by this model",
+		"maximum output token limit exceeded: requested 16384, limit 8192",
+		"Output length 9000 exceeds max output length 8192",
+		"Error: completion tokens 9000 exceed the completion token limit 8192",
+		"max_completion_tokens=99999 is above the model's maximum output of 32768 tokens",
+		// vLLM output-budget rejections that also phrase "maximum context length": the output priority wins.
+		`'max_tokens' or 'max_completion_tokens' is too large: 8192. This model's maximum context length is 4096 tokens and your request has 16 input tokens`,
+		`This model's maximum context length is 4096 tokens. However, you requested 8208 tokens (16 in the messages, 8192 in the completion).`,
+		// Split accounting with the input share INSIDE the ceiling: the refusal is the output/completion budget,
+		// even though the total requested tokens exceed the context window (numeric size comparison, #24951).
+		`This model's maximum context length is 4096 tokens. However, you requested 5100 tokens (100 in the messages, 5000 in the completion).`,
+		`This model's maximum context length is 4096 tokens. However, you requested 5000 tokens (3000 in the messages, 2000 in the completion).`,
+		`This model's maximum context length is 4096 tokens. However, you requested 4096 tokens (4096 in the messages, 0 in the completion).`,
+		"API Error: 429 rate limit exceeded",
+		"API Error: 401 invalid API key",
+		"Request too large (max 32MB). Accumulated images and attachments in the conversation pushed the request over the limit.",
+		"I fixed the prompt length issue by shortening the system prompt in our docs",
+	}
+	for _, text := range negatives {
+		if contextTooLongMessage(text) {
+			t.Errorf("contextTooLongMessage matched non-overflow text %q", text)
+		}
+	}
+
+	// The split matchers keep their roles: phrase forms (including the prompt-subject old shape) live in
+	// contextFailureWords; the numeric form lives in contextNumericOverflowWords and is vetoed by output wording.
+	if !contextFailureWords.MatchString("prompt exceeds the model context length") {
+		t.Error("the phrase matcher lost the prompt-subject exceeds-context branch")
+	}
+	if !contextNumericOverflowWords.MatchString(gatewayOverflow) {
+		t.Error("the numeric matcher did not match the production fixture")
+	}
+	if !contextOutputTokenWords.MatchString("max_tokens exceeds the maximum output token limit") {
+		t.Error("the output-token guard did not match its wording")
+	}
+}
+
+// The same forms classify through FailureKindFor as a typed context-too-long failure on a 400 answer, including a
+// plain-text gateway body; the negative shapes stay FailureOther.
+func TestFailureKindForContextOverflowGatewayForms(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want FailureKind
+	}{
+		{"exact numeric gateway fixture as plain text", "prompt length 1202961 exceeds max length 1040384", FailureContextTooLong},
+		{"numeric gateway fixture in an error envelope", `{"error":{"code":"invalid_request","message":"prompt length 1202961 exceeds max length 1040384"}}`, FailureContextTooLong},
+		{"input numeric max tokens", `{"error":{"message":"input length 500000 exceeds max tokens 200000"}}`, FailureContextTooLong},
+		{"prompt subject exceeds context length", `{"error":{"message":"prompt exceeds the model context length"}}`, FailureContextTooLong},
+		{"bare prompt too long envelope", `{"error":{"message":"Prompt is too long"}}`, FailureContextTooLong},
+		{"command too long plain text", "command too long", FailureOther},
+		{"line too long plain text", "line too long", FailureOther},
+		{"output max tokens envelope", `{"error":{"message":"max_tokens 1000000 exceeds the maximum output token limit of 64000"}}`, FailureOther},
+		{"vllm max_tokens too large with context phrase", `{"error":{"message":"'max_tokens' or 'max_completion_tokens' is too large: 8192. This model's maximum context length is 4096 tokens and your request has 16 input tokens"}}`, FailureOther},
+		{"vllm completion split over context", `{"error":{"message":"This model's maximum context length is 4096 tokens. However, you requested 8208 tokens (16 in the messages, 8192 in the completion)."}}`, FailureOther},
+		{"vllm split with input share above ceiling is input overflow", `{"error":{"message":"This model's maximum context length is 4096 tokens. However, you requested 8208 tokens (8192 in the messages, 16 in the completion)."}}`, FailureContextTooLong},
+		{"vllm split with small input and large completion is output budget", `{"error":{"message":"This model's maximum context length is 4096 tokens. However, you requested 5100 tokens (100 in the messages, 5000 in the completion)."}}`, FailureOther},
+		{"vllm split with input at the ceiling and large completion is output budget", `{"error":{"message":"This model's maximum context length is 4096 tokens. However, you requested 5000 tokens (3000 in the messages, 2000 in the completion)."}}`, FailureOther},
+		{"plain 400 text", "400 Bad Request", FailureOther},
+		{"image limit stays its own class", `{"error":{"message":"Request too large (max 32MB)"}}`, FailureOther},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FailureKindFor(http.StatusBadRequest, []byte(tc.body)); got != tc.want {
+				t.Fatalf("FailureKindFor(400, %q) = %v, want %v", tc.body, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestFailureKindOfUnwraps(t *testing.T) {
 	base := errors.New("synthetic upstream failure")
 	err := withFailureKind(fmt.Errorf("outer: %w", base), FailureModelUnavailable)
@@ -85,5 +275,25 @@ func TestFailureKindOfUnwraps(t *testing.T) {
 	}
 	if FailureKindOf(nil) != FailureOther || FailureKindOf(base) != FailureOther {
 		t.Fatal("unclassified error acquired a kind")
+	}
+}
+
+func TestHTTPStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"failed HTTP answer", fmt.Errorf("call: %w", &httpError{status: 429, code: "rate_limit_error"}), 429},
+		{"Messages error event after a 200", &streamFailure{status: 529, kind: "overloaded_error", msg: "overloaded"}, 529},
+		{"no answer", fmt.Errorf("post: %w", context.DeadlineExceeded), 0},
+		{"a reply's own problem", ErrTruncated, 0},
+		{"none", nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := HTTPStatus(tc.err); got != tc.want {
+				t.Fatalf("HTTPStatus = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }

@@ -25,14 +25,17 @@ import persona.core.contracts.api.NavigationFetchResult
 import persona.core.contracts.api.NavigationPreferencesApi
 import persona.core.contracts.api.NavigationSaveResult
 import persona.core.contracts.api.NavigationSyncStatus
+import persona.core.contracts.api.NavigationWire
 import persona.core.contracts.api.SidebarPageGroup
 import persona.core.contracts.api.SidebarPrefs
+import persona.core.contracts.api.SocketHello
 import java.io.IOException
 
 class SidebarNavigationRepositoryTest {
     @get:Rule val temporary = TemporaryFolder()
 
     private class FakeConnection : HubConnection {
+        override val currentHello = MutableStateFlow<SocketHello?>(null)
         override val state = MutableStateFlow(ConnectionState.Online)
         override val events = MutableSharedFlow<ServerEvent>(extraBufferCapacity = 16)
         override fun reconnect() = Unit
@@ -44,6 +47,12 @@ class SidebarNavigationRepositoryTest {
         var save: suspend (SidebarPrefs) -> NavigationSaveResult = { NavigationSaveResult.Saved(it) },
     ) : NavigationPreferencesApi {
         val puts = mutableListOf<SidebarPrefs>()
+        val patches = mutableListOf<Pair<String, Boolean>>()
+        var patch: suspend () -> NavigationSaveResult = { error("Unexpected visibility change") }
+        override suspend fun patchSidebarVisibility(page: String, omitted: Boolean): NavigationSaveResult {
+            patches += page to omitted
+            return patch()
+        }
         var reads = 0
         override suspend fun readNavigation(): NavigationFetchResult {
             reads++
@@ -61,6 +70,85 @@ class SidebarNavigationRepositoryTest {
             block(scope)
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test fun maskOnlyFetchPushAndClearSurvivePageEditsResetAndRestart() = withScope { scope ->
+        val disk = ListSnapshotStore(temporary.newFolder())
+        val conn = FakeConnection()
+        val api = FakeNavigationApi(fetch = { NavigationFetchResult.Loaded(null, listOf("inbox")) })
+        val repo = SidebarNavigationRepository(api, conn, scope, disk)
+        withTimeout(5000) { repo.state.first { it.syncStatus == NavigationSyncStatus.Synced } }
+        assertEquals(listOf("inbox"), repo.state.value.sidebarOmitted)
+        assertTrue(api.puts.isEmpty())
+        withTimeout(5000) { conn.events.subscriptionCount.first { it > 0 } }
+        val pages = SidebarPrefs.parse("""{"shown":["inbox"],"future":true}""")
+        conn.events.emit(NavigationEvent(pages = pages))
+        withTimeout(5000) { repo.state.first { it.prefs == pages } }
+        assertEquals(listOf("inbox"), repo.state.value.sidebarOmitted)
+        assertTrue(repo.reset())
+        assertEquals(SidebarPrefs.parse("""{"future":true}"""), api.puts.single())
+        assertEquals(listOf("inbox"), repo.state.value.sidebarOmitted)
+        val edited = pages.copy(hidden = listOf("kb"))
+        assertTrue(repo.update(edited))
+        conn.events.emit(NavigationEvent(NavigationWire.decode("""{"sidebar_omitted":["settings","kb"]}""")))
+        withTimeout(5000) { repo.state.first { it.sidebarOmitted == listOf("kb") } }
+        val offline = SidebarNavigationRepository(null, null, scope, disk)
+        offline.refresh()
+        assertEquals(edited, offline.state.value.prefs)
+        assertEquals(listOf("kb"), offline.state.value.sidebarOmitted)
+        conn.events.emit(NavigationEvent(NavigationWire.decode("""{"sidebar_omitted":[]}""")))
+        withTimeout(5000) { repo.state.first { it.sidebarOmitted.isEmpty() } }
+        assertEquals(edited, repo.state.value.prefs)
+    }
+
+    @Test fun visibilityRequiresTheCurrentWritableHelloAndOnlyPersistsTheConfirmedMask() = withScope { scope ->
+        val disk = ListSnapshotStore(temporary.newFolder())
+        val pages = SidebarPrefs(hidden = listOf("kb"), order = listOf("kb", "inbox"))
+        val api = FakeNavigationApi(fetch = { NavigationFetchResult.Loaded(pages, listOf("kb")) })
+        val connection = FakeConnection()
+        val repo = SidebarNavigationRepository(api, connection, scope, disk)
+        withTimeout(5000) { repo.state.first { it.syncStatus == NavigationSyncStatus.Synced } }
+        val hello = Hello(features = listOf("navigation_sidebar_visibility_v1"))
+        connection.currentHello.value = SocketHello(1, Hello())
+        assertFalse(repo.setOmitted("kb", false))
+        connection.currentHello.value = SocketHello(2, hello.copy(readOnly = true))
+        assertFalse(repo.setOmitted("kb", false))
+        connection.currentHello.value = SocketHello(3, hello)
+        withTimeout(5000) { repo.state.first { it.canEditVisibility } }
+        assertFalse(repo.setOmitted("settings", true))
+        assertTrue(api.patches.isEmpty())
+        api.patch = { NavigationSaveResult.Saved(null, listOf("inbox")) }
+        assertTrue(repo.setOmitted("knowledge", false))
+        assertEquals(listOf("kb" to false), api.patches)
+        assertEquals(listOf("inbox"), repo.state.value.sidebarOmitted)
+        assertEquals(pages, repo.state.value.prefs)
+        api.patch = { throw IOException() }
+        assertFalse(repo.setOmitted("kb", true))
+        assertEquals(NavigationSyncStatus.Synced, repo.state.value.syncStatus)
+        val offline = SidebarNavigationRepository(null, null, scope, disk)
+        offline.refresh()
+        assertEquals(pages, offline.state.value.prefs)
+        assertEquals(listOf("inbox"), offline.state.value.sidebarOmitted)
+        assertFalse(offline.state.value.canEditVisibility)
+        connection.currentHello.value = null
+        assertFalse(repo.setOmitted("inbox", false))
+        withTimeout(5000) { repo.state.first { !it.canEditVisibility } }
+        assertTrue(api.puts.isEmpty())
+    }
+
+    @Test fun rejectedVisibilityWritesRemoveTheControlWithoutFallingBackToPages() = withScope { scope ->
+        for (failure in listOf(NavigationSaveResult.ReadOnly, NavigationSaveResult.Unsupported)) {
+            val connection = FakeConnection()
+            connection.currentHello.value = SocketHello(1, Hello(features = listOf("navigation_sidebar_visibility_v1")))
+            val api = FakeNavigationApi().apply { patch = { failure } }
+            val repo = SidebarNavigationRepository(api, connection, scope)
+            withTimeout(5000) { repo.state.first { it.canEditVisibility && it.syncStatus == NavigationSyncStatus.Synced } }
+            assertFalse(repo.setOmitted("inbox", true))
+            assertFalse(repo.state.value.canEditVisibility)
+            assertFalse(repo.setOmitted("inbox", true))
+            assertEquals(listOf("inbox" to true), api.patches)
+            assertTrue(api.puts.isEmpty())
         }
     }
 
@@ -185,6 +273,35 @@ class SidebarNavigationRepositoryTest {
         assertEquals(authoritative, restarted.state.value.prefs)
     }
 
+    @Test fun readOnlyStatusSticksAcrossLaterSuccessfulFetches() = withScope { scope ->
+        // A 403 ReadOnly is the device's hub-granted role for the session. Once a write is refused with ReadOnly
+        // (which reverts the optimistic edit to the authoritative record), a later successful GET — the init refresh
+        // racing an explicit refresh, or a retry — must keep ReadOnly instead of overwriting it with Synced, while the
+        // hub's newer pages still update the shown prefs. This is the state-machine interleaving that made
+        // pendingUploadRejectedWith403RevertsWhenHubHasAuthoritativeRecord fail red on loaded CI.
+        val authoritative = SidebarPrefs(hidden = listOf("routines"))
+        val newer = SidebarPrefs(hidden = listOf("kb", "inbox"))
+        val api = FakeNavigationApi(
+            fetch = { NavigationFetchResult.Loaded(authoritative) },
+            save = { NavigationSaveResult.ReadOnly },
+        )
+        val repo = SidebarNavigationRepository(api, FakeConnection(), scope, ListSnapshotStore(temporary.newFolder()))
+        repo.refresh()
+        assertEquals(authoritative, repo.state.value.prefs)
+        assertEquals(NavigationSyncStatus.Synced, repo.state.value.syncStatus)
+
+        // The device tries an edit; the hub refuses it 403 and the repo reverts to the authoritative record.
+        assertFalse(repo.update(SidebarPrefs(hidden = listOf("kb"))))
+        assertEquals(authoritative, repo.state.value.prefs)
+        assertEquals(NavigationSyncStatus.ReadOnly, repo.state.value.syncStatus)
+
+        // A subsequent plain successful fetch returns newer authoritative pages; the read-only role stays sticky.
+        api.fetch = { NavigationFetchResult.Loaded(newer) }
+        repo.refresh()
+        assertEquals(newer, repo.state.value.prefs)
+        assertEquals(NavigationSyncStatus.ReadOnly, repo.state.value.syncStatus)
+    }
+
     @Test fun pendingUploadRejectedWith403RevertsWhenHubHasAuthoritativeRecord() = withScope { scope ->
         val disk = ListSnapshotStore(temporary.newFolder())
         val offlineApi = FakeNavigationApi(
@@ -229,10 +346,15 @@ class SidebarNavigationRepositoryTest {
 
         // Reconnect hello retries pending upload rather than overwriting with stale remote state.
         withTimeout(5000) { conn.events.subscriptionCount.first { it > 0 } }
+        conn.events.emit(NavigationEvent(NavigationWire.decode("""{"pages":{},"sidebar_omitted":["inbox"]}""")))
+        withTimeout(5000) { repo.state.first { it.sidebarOmitted == listOf("inbox") } }
+        assertEquals(edited, repo.state.value.prefs)
+        assertEquals(NavigationSyncStatus.Error, repo.state.value.syncStatus)
         failWrite = false
         conn.events.emit(Hello(hubId = "test-hub", resumed = false))
         withTimeout(5000) { repo.state.first { it.syncStatus == NavigationSyncStatus.Synced } }
         assertEquals(edited, repo.state.value.prefs)
+        assertEquals(listOf("inbox"), repo.state.value.sidebarOmitted)
         assertEquals(NavigationSyncStatus.Synced, repo.state.value.syncStatus)
         assertEquals(2, api.puts.size)
     }

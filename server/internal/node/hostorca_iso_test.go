@@ -21,23 +21,20 @@ package node
 // runtime (#17058)".
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/orcahost/orcaisotest"
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/orcart"
@@ -45,196 +42,20 @@ import (
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-// orcaIso is one isolated Orca server: its temporary root (HOME is root/home), the metadata the client is pinned to,
-// the process the test started, Persona's client and host on it, and a throwaway repository Orca holds as a worktree.
 type orcaIso struct {
-	root, home, meta string
-	cmd              *exec.Cmd
-	exited           chan struct{} // closed once the server this test started has exited
-	c                *orcart.Client
-	h                *orcaHost
-	repo, space      string // the repository and its worktree id
+	*orcaisotest.Runtime
+	h *orcaHost
 }
 
-// startOrcaIso starts the Orca server PERSONA_ORCA_ISO_SERVER names with a fresh HOME, profile and port, waits until
-// it is ready, checks it is the temporary one, and registers a throwaway repository (repo.add). Without the variable,
-// or off Linux, the test is skipped.
 func startOrcaIso(t *testing.T) *orcaIso {
 	t.Helper()
-	server := os.Getenv("PERSONA_ORCA_ISO_SERVER")
-	if server == "" {
-		t.Skip("PERSONA_ORCA_ISO_SERVER is not set: the Orca server install to run in isolation")
-	}
-	if runtime.GOOS != "linux" {
-		t.Skip("the isolation checks read /proc")
-	}
-	nodes, _ := filepath.Glob(filepath.Join(server, "runtimes", "node-*", "bin", "node"))
-	script := filepath.Join(server, "orcad", "orcad-server.js")
-	if len(nodes) != 1 {
-		t.Fatalf("PERSONA_ORCA_ISO_SERVER: want one runtimes/node-*/bin/node, found %d", len(nodes))
-	}
-	if _, err := os.Stat(script); err != nil {
-		t.Fatalf("PERSONA_ORCA_ISO_SERVER: %v", err)
-	}
-	// A short root: the server's unix socket lives under it and its path must fit in sun_path.
-	root, err := os.MkdirTemp("", "orca-iso-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if root, err = filepath.EvalSymlinks(root); err != nil {
-		t.Fatal(err)
-	}
-	o := &orcaIso{root: root, home: filepath.Join(root, "home")}
-	o.meta = filepath.Join(o.home, ".local", "share", "Orca", "orca-runtime.json")
-	t.Cleanup(func() { o.stop(t) })
-	for _, d := range []string{filepath.Join(o.home, ".config"), filepath.Join(o.home, ".local", "share"), filepath.Join(o.home, ".local", "state")} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	logFile, err := os.Create(filepath.Join(root, "serve.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer logFile.Close()
-	o.cmd = exec.Command(nodes[0], script, "--bind", "127.0.0.1", "--port", strconv.Itoa(freeLoopbackPort(t)), "--no-pairing", "--refuse-public")
-	o.cmd.Dir = o.home
-	// An environment of its own: no ORCA_* variable of the user's Orca, no HOME or XDG directory of theirs.
-	o.cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + o.home, "USER=" + os.Getenv("USER"), "LANG=C.UTF-8", "SHELL=/bin/bash",
-		"XDG_CONFIG_HOME=" + filepath.Join(o.home, ".config"), "XDG_DATA_HOME=" + filepath.Join(o.home, ".local", "share"),
-		"XDG_STATE_HOME=" + filepath.Join(o.home, ".local", "state"), "ORCA_USER_DATA_PATH=" + filepath.Join(o.home, ".config", "orca"),
-		"GIT_CONFIG_NOSYSTEM=1"}
-	o.cmd.Stdout, o.cmd.Stderr = logFile, logFile
-	if err := o.cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	o.exited = make(chan struct{})
-	go func() { _ = o.cmd.Wait(); close(o.exited) }()
-	waitWithin(t, 90*time.Second, "the isolated Orca server ready", func() bool {
-		b, _ := os.ReadFile(filepath.Join(root, "serve.log"))
-		_, err := os.Stat(o.meta)
-		return bytes.Contains(b, []byte("Orca server ready")) && err == nil
-	})
-	// Anything in the test process that looks Orca up by ORCA_USER_DATA_PATH (TestMain points it at nothing) finds the
-	// temporary runtime.
-	t.Setenv("ORCA_USER_DATA_PATH", filepath.Dir(o.meta))
-	o.c = &orcart.Client{MetaPath: o.meta, Log: t.Logf}
-	o.h = newOrcaHost(o.c)
+	isolated := orcaisotest.Start(t)
+	o := &orcaIso{Runtime: isolated, h: newOrcaHost(isolated.Client)}
 	o.h.scan = o.scan
-	o.guard(t)
-
-	o.repo = filepath.Join(root, "proj")
-	o.git(t, root, "init", "-q", "-b", "main", o.repo)
-	if err := os.WriteFile(filepath.Join(o.repo, "README.md"), []byte("isolated\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	o.git(t, o.repo, "add", "README.md")
-	o.git(t, o.repo, "commit", "-q", "-m", "first")
-	ctx := isoCtx(t)
-	if err := o.c.RepoAdd(ctx, o.repo, "git"); err != nil {
-		t.Fatalf("repo.add: %v", err)
-	}
-	trees, err := o.c.AllWorktrees(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, w := range trees {
-		if (w.HostID == "" || w.HostID == "local") && realPath(filepath.Clean(w.Path)) == o.repo {
-			o.space = w.WorktreeID
-		}
-	}
-	if o.space == "" {
-		t.Fatalf("repo.add made no worktree for the repository (%d worktrees)", len(trees))
-	}
 	return o
 }
 
-// guard refuses to go on unless the client talks to the temporary runtime (checkMeta), and the runtime that answers is
-// the one the metadata names.
-func (o *orcaIso) guard(t *testing.T) {
-	t.Helper()
-	runtimeID, err := o.checkMeta()
-	if err != nil {
-		t.Fatal(err)
-	}
-	st, err := o.c.Probe(isoCtx(t))
-	if err != nil {
-		t.Fatalf("status.get: %v", err)
-	}
-	if id := o.c.RuntimeID(); runtimeID != "" && id != "" && id != runtimeID {
-		t.Fatalf("refusing: runtime %s answered, the metadata names %s", id, runtimeID)
-	}
-	t.Logf("isolated Orca %s, runtime protocol %d", st.AppVersion, st.RuntimeProtocolVersion)
-}
-
-// checkMeta is why the metadata the client is pinned to is not the temporary runtime's, nil when it is: it must be
-// under the temporary root and not under the real home, every local socket it lists (what the client dials) must be
-// under the temporary root, and a process it names must be the server this test started or have the temporary HOME.
-// It returns the runtime id the metadata names.
-func (o *orcaIso) checkMeta() (string, error) {
-	under := func(path, dir string) bool {
-		return strings.HasPrefix(filepath.Clean(path), dir+string(filepath.Separator))
-	}
-	if !under(o.meta, o.root) {
-		return "", fmt.Errorf("refusing: the metadata %s is not under the temporary root", o.meta)
-	}
-	if real, err := os.UserHomeDir(); err == nil && real != "" && real != "/" && under(o.meta, real) {
-		return "", fmt.Errorf("refusing: the metadata %s is under the real home", o.meta)
-	}
-	b, err := os.ReadFile(o.meta)
-	if err != nil {
-		return "", fmt.Errorf("refusing: %w", err)
-	}
-	var m struct {
-		PID        int    `json:"pid"`
-		RuntimeID  string `json:"runtimeId"`
-		Transports []struct {
-			Kind     string `json:"kind"`
-			Endpoint string `json:"endpoint"`
-		} `json:"transports"`
-	}
-	if err := json.Unmarshal(b, &m); err != nil {
-		return "", fmt.Errorf("refusing: the metadata does not read: %w", err)
-	}
-	local := 0
-	for _, tr := range m.Transports {
-		if tr.Kind != "unix" {
-			continue
-		}
-		local++
-		if !under(tr.Endpoint, o.root) {
-			return "", fmt.Errorf("refusing: the metadata's socket %s is not under the temporary root", tr.Endpoint)
-		}
-	}
-	if local == 0 {
-		return "", errors.New("refusing: the metadata lists no local socket")
-	}
-	if m.PID != 0 && (o.cmd == nil || m.PID != o.cmd.Process.Pid) && !o.ours(m.PID) {
-		return "", fmt.Errorf("refusing: the metadata names pid %d, not a process of the temporary HOME", m.PID)
-	}
-	return m.RuntimeID, nil
-}
-
-// ours: process pid runs with the temporary HOME (its /proc/<pid>/environ holds exactly HOME=<home>).
-func (o *orcaIso) ours(pid int) bool {
-	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
-	if err != nil {
-		return false
-	}
-	return slices.Contains(strings.Split(string(b), "\x00"), "HOME="+o.home)
-}
-
-// processes are the PIDs of every process with the temporary HOME, this test's own process aside.
-func (o *orcaIso) processes() []int {
-	entries, _ := os.ReadDir("/proc")
-	var out []int
-	for _, e := range entries {
-		if pid, err := strconv.Atoi(e.Name()); err == nil && pid != os.Getpid() && o.ours(pid) {
-			out = append(out, pid)
-		}
-	}
-	return out
-}
+func isoCtx(t *testing.T) context.Context { return orcaisotest.Context(t) }
 
 // scan is the host's process scan with only the processes of the temporary HOME: a user's agents in their own Orca
 // are never looked at.
@@ -243,86 +64,12 @@ func (o *orcaIso) scan() (map[string][]orcaProc, error) {
 	out := map[string][]orcaProc{}
 	for key, procs := range all {
 		for _, p := range procs {
-			if o.ours(p.pid) {
+			if o.Owns(p.pid) {
 				out[key] = append(out[key], p)
 			}
 		}
 	}
 	return out, err
-}
-
-// stop ends the server this test started and every process with its temporary HOME (the terminal daemon, the shells,
-// what ran in them), each by PID after checking its environment again, never by name; it fails the test when one is
-// left. Then it removes the temporary root.
-func (o *orcaIso) stop(t *testing.T) {
-	t.Helper()
-	running := func() bool {
-		if o.exited == nil {
-			return false
-		}
-		select {
-		case <-o.exited:
-			return false
-		default:
-			return true
-		}
-	}
-	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
-		pids := o.processes()
-		if running() && !slices.Contains(pids, o.cmd.Process.Pid) {
-			pids = append(pids, o.cmd.Process.Pid) // the server itself, by the PID it was started with
-		}
-		if len(pids) == 0 {
-			break
-		}
-		for _, pid := range pids {
-			if running() && pid == o.cmd.Process.Pid || o.ours(pid) {
-				_ = syscall.Kill(pid, sig)
-			}
-		}
-		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline) && (running() || len(o.processes()) > 0); {
-			time.Sleep(100 * time.Millisecond) // sleep-ok: polls for the processes to exit, bounded by the deadline
-		}
-	}
-	if left := o.processes(); len(left) > 0 || running() {
-		t.Errorf("processes of the temporary HOME still running: %v (the server: %v)", left, running())
-	}
-	if t.Failed() {
-		if b, err := os.ReadFile(filepath.Join(o.root, "serve.log")); err == nil {
-			t.Logf("the server's log, its end:\n%s", lastLines(string(b), 40))
-		}
-	}
-	_ = os.RemoveAll(o.root)
-}
-
-func freeLoopbackPort(t *testing.T) int {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
-}
-
-func isoCtx(t *testing.T) context.Context {
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	t.Cleanup(cancel)
-	return ctx
-}
-
-// git runs git in dir with only the temporary HOME's configuration and a placeholder identity.
-func (o *orcaIso) git(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + o.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=Persona Test",
-		"GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=Persona Test", "GIT_COMMITTER_EMAIL=test@example.com"}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return string(out)
 }
 
 // shows waits for the pane's screen to show want at least n times.
@@ -347,7 +94,7 @@ func (o *orcaIso) inFront(t *testing.T, pane host.PaneRef, program string, want 
 func (o *orcaIso) terminalGone(t *testing.T, what string, gone func(orcart.Terminal) bool) {
 	t.Helper()
 	waitWithin(t, 20*time.Second, what, func() bool {
-		terms, err := o.c.Terminals(isoCtx(t), false)
+		terms, err := o.Client.Terminals(isoCtx(t), false)
 		return err == nil && !slices.ContainsFunc(terms.Terminals, gone)
 	})
 }
@@ -356,7 +103,7 @@ func (o *orcaIso) terminalGone(t *testing.T, what string, gone func(orcart.Termi
 func TestOrcaIsolatedStartSendKeysClose(t *testing.T) {
 	o := startOrcaIso(t)
 	ctx := isoCtx(t)
-	created, err := o.h.CreateSlot(ctx, o.space, o.repo, "iso-start")
+	created, err := o.h.CreateSlot(ctx, o.Space, o.Repo, "iso-start")
 	if err != nil {
 		t.Fatalf("open a terminal for a start: %v", err)
 	}
@@ -394,12 +141,12 @@ func TestOrcaIsolatedStartSendKeysClose(t *testing.T) {
 func TestOrcaIsolatedSplitRenameCloseTab(t *testing.T) {
 	o := startOrcaIso(t)
 	ctx := isoCtx(t)
-	first, err := o.h.OpenShell(ctx, o.space, o.repo, "iso-tab")
+	first, err := o.h.OpenShell(ctx, o.Space, o.Repo, "iso-tab")
 	if err != nil {
 		t.Fatalf("open a shell: %v", err)
 	}
 	o.inFront(t, first.Pane, "cat", false)
-	second, err := o.h.Split(ctx, first.Pane, "right", o.repo)
+	second, err := o.h.Split(ctx, first.Pane, "right", o.Repo)
 	if err != nil {
 		t.Fatalf("split: %v", err)
 	}
@@ -417,10 +164,10 @@ func TestOrcaIsolatedSplitRenameCloseTab(t *testing.T) {
 		t.Fatalf("rename the tab: %v", err)
 	}
 	waitWithin(t, 20*time.Second, "the tab's new name", func() bool {
-		_, custom, err := o.c.TabNames(isoCtx(t), "id:"+o.space)
+		_, custom, err := o.Client.TabNames(isoCtx(t), "id:"+o.Space)
 		return err == nil && custom[first.SlotID] == "iso-renamed"
 	})
-	other, err := o.h.OpenShell(ctx, o.space, o.repo, "iso-other")
+	other, err := o.h.OpenShell(ctx, o.Space, o.Repo, "iso-other")
 	if err != nil {
 		t.Fatalf("open a second tab: %v", err)
 	}
@@ -429,12 +176,12 @@ func TestOrcaIsolatedSplitRenameCloseTab(t *testing.T) {
 		t.Fatalf("close the second tab: %v", err)
 	}
 	o.terminalGone(t, "the second tab closed", func(term orcart.Terminal) bool { return term.TabID == other.SlotID })
-	if err := o.h.RenameSpace(ctx, o.space, "iso-space"); err != nil {
+	if err := o.h.RenameSpace(ctx, o.Space, "iso-space"); err != nil {
 		t.Fatalf("rename the worktree: %v", err)
 	}
 	waitWithin(t, 20*time.Second, "the worktree's new name", func() bool {
 		spaces, err := o.h.Spaces(isoCtx(t))
-		return err == nil && slices.ContainsFunc(spaces, func(s host.Space) bool { return s.ID == o.space && s.DisplayName == "iso-space" })
+		return err == nil && slices.ContainsFunc(spaces, func(s host.Space) bool { return s.ID == o.Space && s.DisplayName == "iso-space" })
 	})
 }
 
@@ -442,7 +189,7 @@ func TestOrcaIsolatedSplitRenameCloseTab(t *testing.T) {
 func TestOrcaIsolatedWorktreeCreateRemove(t *testing.T) {
 	o := startOrcaIso(t)
 	ctx := isoCtx(t)
-	created, err := o.h.CreateWorktree(ctx, o.space, "iso-wt", filepath.Join(o.h.WorktreesDir(o.home), "proj", "iso-wt"))
+	created, err := o.h.CreateWorktree(ctx, o.Space, "iso-wt", filepath.Join(o.h.WorktreesDir(o.Home), "proj", "iso-wt"))
 	if err != nil {
 		t.Fatalf("create the worktree: %v", err)
 	}
@@ -456,7 +203,7 @@ func TestOrcaIsolatedWorktreeCreateRemove(t *testing.T) {
 	if w == nil {
 		t.Fatalf("Orca does not list the new worktree at %s as one Persona may remove", created.Path)
 	}
-	n := &Node{home: o.home, paths: map[string]string{}, agents: map[string]host.Agent{}, panes: map[string]string{},
+	n := &Node{home: o.Home, paths: map[string]string{}, agents: map[string]host.Agent{}, panes: map[string]string{},
 		panePIDs: map[string]panePID{}, state: newState(), cdirs: newClaudeDirs()}
 	n.hosts = host.NewRegistry(o.h)
 	res, done, err := n.orcaAgentWorktreeRemove(ctx, o.h, w, false, false)
@@ -466,7 +213,7 @@ func TestOrcaIsolatedWorktreeCreateRemove(t *testing.T) {
 	if _, err := os.Stat(created.Path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the worktree's folder is still there: %v", err)
 	}
-	if out := o.git(t, o.repo, "branch", "--list", "iso-wt"); !strings.Contains(out, "iso-wt") {
+	if out := o.Git(t, o.Repo, "branch", "--list", "iso-wt"); !strings.Contains(out, "iso-wt") {
 		t.Fatalf("the branch was not kept: %q", out)
 	}
 }
@@ -481,9 +228,9 @@ func TestOrcaIsolatedPinnedWorktree(t *testing.T) {
 		if err != nil {
 			t.Fatalf("catalog: %v", err)
 		}
-		i := slices.IndexFunc(spaces, func(s host.Space) bool { return s.ID == o.space })
+		i := slices.IndexFunc(spaces, func(s host.Space) bool { return s.ID == o.Space })
 		if i < 0 {
-			t.Fatalf("the worktree %s is not in the catalog: %+v", o.space, spaces)
+			t.Fatalf("the worktree %s is not in the catalog: %+v", o.Space, spaces)
 		}
 		return spaces[i].Pinned
 	}
@@ -491,7 +238,7 @@ func TestOrcaIsolatedPinnedWorktree(t *testing.T) {
 		t.Fatal("a new worktree reads pinned")
 	}
 	for _, pin := range []bool{true, false} {
-		if err := o.c.Call(isoCtx(t), orcart.CallTimeout, "worktree.set", map[string]any{"worktree": "id:" + o.space, "isPinned": pin}, nil); err != nil {
+		if err := o.Client.Call(isoCtx(t), orcart.CallTimeout, "worktree.set", map[string]any{"worktree": "id:" + o.Space, "isPinned": pin}, nil); err != nil {
 			t.Fatalf("Orca's Pin %v: %v", pin, err)
 		}
 		waitWithin(t, 20*time.Second, fmt.Sprintf("the catalog reads pinned %v", pin), func() bool { return pinned() == pin })
@@ -503,7 +250,7 @@ func TestOrcaIsolatedPinnedWorktree(t *testing.T) {
 func TestOrcaIsolatedFitAndGiveBack(t *testing.T) {
 	o := startOrcaIso(t)
 	ctx := isoCtx(t)
-	shell, err := o.h.OpenShell(ctx, o.space, o.repo, "iso-fit")
+	shell, err := o.h.OpenShell(ctx, o.Space, o.Repo, "iso-fit")
 	if err != nil {
 		t.Fatalf("open a shell: %v", err)
 	}
@@ -511,8 +258,8 @@ func TestOrcaIsolatedFitAndGiveBack(t *testing.T) {
 	if !o.h.CanFit() {
 		t.Fatal("this Orca does not offer terminal.resizeForClient")
 	}
-	p, ok, err := o.h.inspect(ctx, shell.Pane.ID)
-	if err != nil || !ok || p.ShellPID() <= 0 || !o.ours(p.ShellPID()) {
+	p, ok, err := o.h.Inspect(ctx, shell.Pane.ID)
+	if err != nil || !ok || p.ShellPID() <= 0 || !o.Owns(p.ShellPID()) {
 		t.Fatalf("the shell's process: %+v %v %v", p, ok, err)
 	}
 	size := func() string {
@@ -528,7 +275,7 @@ func TestOrcaIsolatedFitAndGiveBack(t *testing.T) {
 	}
 
 	// Through the node: a drive fits it and keeps the record; letting go gives the size back and drops the record.
-	n := &Node{home: o.home, dir: filepath.Join(o.root, "node"), agents: map[string]host.Agent{}, state: newState()}
+	n := &Node{home: o.Home, dir: filepath.Join(o.Root, "node"), agents: map[string]host.Agent{}, state: newState()}
 	n.hosts = host.NewRegistry(o.h)
 	id := "pane:" + shell.Pane.String()
 	res, err := n.terminalFit(ctx, id, o.h, shell.Pane, termControl{Cols: 60, Rows: 20, Fit: true})
@@ -558,11 +305,11 @@ func TestOrcaIsolatedFitAndGiveBack(t *testing.T) {
 	if err := o.h.FitHeld(ctx, hold); err != nil {
 		t.Fatalf("held = %v", err)
 	}
-	term, err := o.h.terminal(ctx, shell.Pane.ID, true)
+	term, err := o.h.Terminal(ctx, shell.Pane.ID, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := o.c.Call(ctx, orcart.CallTimeout, "terminal.restoreFit", map[string]any{"terminal": term.Handle}, nil); err != nil {
+	if err := o.Client.Call(ctx, orcart.CallTimeout, "terminal.restoreFit", map[string]any{"terminal": term.Handle}, nil); err != nil {
 		t.Fatalf("terminal.restoreFit: %v", err)
 	}
 	waitWithin(t, 10*time.Second, "the computer's size back ("+home+")", func() bool { return size() == home })
@@ -575,7 +322,7 @@ func TestOrcaIsolatedFitAndGiveBack(t *testing.T) {
 	if got := size(); got != home {
 		t.Fatalf("the terminal is %s, want the computer's %s", got, home)
 	}
-	if ms, on, err := o.c.AutoRestoreFit(ctx); err != nil {
+	if ms, on, err := o.Client.AutoRestoreFit(ctx); err != nil {
 		t.Fatalf("terminal.getAutoRestoreFit: %v", err)
 	} else {
 		t.Logf("Orca's own auto-restore: %d ms, on %v (read only)", ms, on)
@@ -591,18 +338,18 @@ func TestOrcaIsolatedFolderProjectWorktree(t *testing.T) {
 	ctx := isoCtx(t)
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull) // the node's own git calls read no configuration of the user's
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	fold := filepath.Join(o.root, "fold")
-	o.git(t, o.root, "init", "-q", "-b", "main", fold)
+	fold := filepath.Join(o.Root, "fold")
+	o.Git(t, o.Root, "init", "-q", "-b", "main", fold)
 	if err := os.WriteFile(filepath.Join(fold, "README.md"), []byte("folder\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	o.git(t, fold, "add", "README.md")
-	o.git(t, fold, "commit", "-q", "-m", "first")
-	if err := o.c.RepoAdd(ctx, fold, "folder"); err != nil {
+	o.Git(t, fold, "add", "README.md")
+	o.Git(t, fold, "commit", "-q", "-m", "first")
+	if err := o.Client.RepoAdd(ctx, fold, "folder"); err != nil {
 		t.Fatalf("repo.add: %v", err)
 	}
 	space := ""
-	trees, err := o.c.AllWorktrees(ctx)
+	trees, err := o.Client.AllWorktrees(ctx)
 	for _, w := range trees {
 		if realPath(filepath.Clean(w.Path)) == fold {
 			space = w.WorktreeID
@@ -611,7 +358,7 @@ func TestOrcaIsolatedFolderProjectWorktree(t *testing.T) {
 	if err != nil || space == "" {
 		t.Fatalf("the folder project's workspace: %v (%d worktrees)", err, len(trees))
 	}
-	path := filepath.Join(o.h.WorktreesDir(o.home), "fold", "task-todo_iso")
+	path := filepath.Join(o.h.WorktreesDir(o.Home), "fold", "task-todo_iso")
 	created, err := o.h.CreateWorktree(ctx, space, "task/todo_iso", path)
 	if err != nil {
 		t.Fatalf("create the worktree: %v", err)
@@ -619,13 +366,13 @@ func TestOrcaIsolatedFolderProjectWorktree(t *testing.T) {
 	if created.Branch != "task/todo_iso" || created.Path != path || !strings.HasSuffix(created.SpaceID, "::"+path) {
 		t.Fatalf("created %+v", created)
 	}
-	if got := strings.TrimSpace(o.git(t, path, "branch", "--show-current")); got != "task/todo_iso" {
+	if got := strings.TrimSpace(o.Git(t, path, "branch", "--show-current")); got != "task/todo_iso" {
 		t.Fatalf("the checkout is on %q", got)
 	}
-	if got := strings.TrimSpace(o.git(t, fold, "branch", "--show-current")); got != "main" {
+	if got := strings.TrimSpace(o.Git(t, fold, "branch", "--show-current")); got != "main" {
 		t.Fatalf("the source checkout is on %q", got)
 	}
-	trees, _ = o.c.AllWorktrees(ctx)
+	trees, _ = o.Client.AllWorktrees(ctx)
 	listed := false
 	for _, w := range trees {
 		if strings.Contains(w.WorktreeID, "::workspace:") {
@@ -649,7 +396,7 @@ func TestOrcaIsolatedFolderProjectWorktree(t *testing.T) {
 	}
 	o.terminalGone(t, "the task's terminal closed", func(term orcart.Terminal) bool { return term.PaneKey() == tab.Pane.ID })
 
-	n := &Node{home: o.home, paths: map[string]string{}, agents: map[string]host.Agent{}, panes: map[string]string{},
+	n := &Node{home: o.Home, paths: map[string]string{}, agents: map[string]host.Agent{}, panes: map[string]string{},
 		panePIDs: map[string]panePID{}, state: newState(), cdirs: newClaudeDirs()}
 	n.hosts = host.NewRegistry(o.h)
 	res, err := n.worktreeRemove(ctx, "orca", created.Path, false, false)
@@ -659,13 +406,13 @@ func TestOrcaIsolatedFolderProjectWorktree(t *testing.T) {
 	if _, err := os.Stat(created.Path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the worktree's folder is still there: %v", err)
 	}
-	if out := o.git(t, fold, "branch", "--list", "task/todo_iso"); !strings.Contains(out, "task/todo_iso") {
+	if out := o.Git(t, fold, "branch", "--list", "task/todo_iso"); !strings.Contains(out, "task/todo_iso") {
 		t.Fatalf("the branch was not kept: %q", out)
 	}
 	if _, err := os.Stat(filepath.Join(fold, "README.md")); err != nil {
 		t.Fatalf("the source folder: %v", err)
 	}
-	trees, _ = o.c.AllWorktrees(ctx)
+	trees, _ = o.Client.AllWorktrees(ctx)
 	for _, w := range trees {
 		if w.WorktreeID == created.SpaceID || realPath(filepath.Clean(w.Path)) == realPath(path) {
 			t.Fatalf("Orca still lists the removed worktree: %+v", w)
@@ -684,7 +431,7 @@ func (o *orcaIso) node(t *testing.T, companion ...proto.Session) *Node {
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
 	n, _ := testNode(t)
-	n.home, n.dir, n.bin = o.home, filepath.Join(o.root, "persona"), "/tmp/persona-test/personad"
+	n.home, n.dir, n.bin = o.Home, filepath.Join(o.Root, "persona"), "/tmp/persona-test/personad"
 	if err := os.MkdirAll(n.dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -736,13 +483,13 @@ func TestOrcaIsolatedAgy(t *testing.T) {
 	o := startOrcaIso(t)
 	ctx := isoCtx(t)
 	conv, row := isoAgyConversation, agyAgent+"-"+isoAgyConversation
-	data := filepath.Join(o.home, ".gemini", "antigravity-cli")
+	data := filepath.Join(o.Home, ".gemini", "antigravity-cli")
 	lock := filepath.Join(data, "presence", conv+".lock")
 	if err := os.MkdirAll(filepath.Dir(lock), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	file := agyTestFile(t, data, conv, `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-01-01T00:00:00Z","content":"<USER_REQUEST>\nFix the auth bug\n</USER_REQUEST>"}`+"\n")
-	n := o.node(t, proto.Session{SessionID: row, Agent: agyAgent, Cwd: o.repo, Status: proto.StatusIdle, Title: "Isolated agy task"})
+	n := o.node(t, proto.Session{SessionID: row, Agent: agyAgent, Cwd: o.Repo, Status: proto.StatusIdle, Title: "Isolated agy task"})
 	holding := func(program string) string {
 		return "( exec 9>" + shellQuote(lock) + " && flock -x 9 && exec " + program + " )"
 	}
@@ -756,7 +503,7 @@ func TestOrcaIsolatedAgy(t *testing.T) {
 	}
 
 	// The real agy.
-	created, err := o.h.CreateSlot(ctx, o.space, o.repo, "iso-agy")
+	created, err := o.h.CreateSlot(ctx, o.Space, o.Repo, "iso-agy")
 	if err != nil {
 		t.Fatalf("open a terminal for agy: %v", err)
 	}
@@ -791,13 +538,13 @@ func TestOrcaIsolatedAgy(t *testing.T) {
 	}
 	t.Logf("the pane as the Orca host lists it: agent %s, state %q, title %q (raw %q)", agents[i].Agent,
 		agents[i].AgentStatus, agents[i].Title, agents[i].RawTitle)
-	if term, err := o.h.terminal(ctx, pane.ID, true); err == nil {
+	if term, err := o.h.Terminal(ctx, pane.ID, true); err == nil {
 		var st json.RawMessage
-		err := o.c.Call(ctx, orcart.CallTimeout, "terminal.agentStatus", map[string]any{"terminal": term.Handle}, &st)
+		err := o.Client.Call(ctx, orcart.CallTimeout, "terminal.agentStatus", map[string]any{"terminal": term.Handle}, &st)
 		t.Logf("Orca's own reading: identity %q, terminal.agentStatus %s (%v)", term.AgentIdentity, st, err)
 	}
 	for _, pid := range pids {
-		if got := agyPresenceOf(pid); got != conv {
+		if got := agyPresenceOf(ctx, pid); got != conv {
 			t.Fatalf("pid %d's open presence lock reads %q, want %s", pid, got, conv)
 		}
 	}
@@ -845,7 +592,7 @@ func TestOrcaIsolatedAgy(t *testing.T) {
 	}
 
 	// The message, to a stand-in agy holding the lock in a second terminal.
-	second, err := o.h.CreateSlot(ctx, o.space, o.repo, "iso-agy-send")
+	second, err := o.h.CreateSlot(ctx, o.Space, o.Repo, "iso-agy-send")
 	if err != nil {
 		t.Fatalf("open a second terminal: %v", err)
 	}
@@ -888,50 +635,5 @@ func TestOrcaIsolatedAgy(t *testing.T) {
 	t.Logf("the message was typed into the second terminal and the send confirmed")
 	if _, err := request(t, n, "session.interrupt", map[string]any{"session_id": row}); err != nil {
 		t.Fatalf("interrupt %s: %v", row, err)
-	}
-}
-
-// The tests refuse to write to any Orca but the temporary one: metadata outside the temporary root (a user's profile),
-// a socket outside it, none at all, or a process that is not of the temporary HOME. No server is needed for this one.
-func TestOrcaIsolatedRefusesAnotherProfile(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("the isolation checks read /proc")
-	}
-	root, profile := t.TempDir(), t.TempDir()
-	o := &orcaIso{root: root, home: filepath.Join(root, "home")}
-	write := func(path, body string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	unix := func(socket string) string {
-		return `{"runtimeId":"r1","transports":[{"kind":"unix","endpoint":"` + socket + `"}]}`
-	}
-	elsewhere := filepath.Join(profile, ".config", "orca", "orca-runtime.json") // a profile that is not the test's
-	write(elsewhere, unix(filepath.Join(profile, "o.sock")))
-	inside := filepath.Join(o.home, ".local", "share", "Orca", "orca-runtime.json")
-	for _, tc := range []struct{ name, meta, body string }{
-		{"metadata of another profile", elsewhere, ""},
-		{"a socket outside the temporary root", inside, unix(filepath.Join(profile, "o.sock"))},
-		{"no local socket", inside, `{"runtimeId":"r1","transports":[{"kind":"websocket","endpoint":"ws://127.0.0.1:1"}]}`},
-		{"a process of another HOME", inside, `{"pid":` + strconv.Itoa(os.Getpid()) + `,"transports":[{"kind":"unix","endpoint":"` +
-			filepath.Join(root, "o.sock") + `"}]}`},
-	} {
-		if tc.body != "" {
-			write(tc.meta, tc.body)
-		}
-		o.meta = tc.meta
-		if _, err := o.checkMeta(); err == nil || !strings.HasPrefix(err.Error(), "refusing") {
-			t.Errorf("%s: checkMeta = %v, want a refusal", tc.name, err)
-		}
-	}
-	write(inside, unix(filepath.Join(root, "o.sock")))
-	o.meta = inside
-	if id, err := o.checkMeta(); err != nil || id != "r1" {
-		t.Errorf("the temporary runtime's metadata: %q, %v", id, err)
 	}
 }

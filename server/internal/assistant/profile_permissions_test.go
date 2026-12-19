@@ -9,8 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -33,6 +34,19 @@ func permissionSettingsRequest(t *testing.T, s *Service, method, path, target, r
 		}
 	}
 	return w, out
+}
+
+func assertProfileWireAbsent(t *testing.T, w *httptest.ResponseRecorder, keys ...string) {
+	t.Helper()
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &top); err != nil {
+		t.Fatalf("decode profile body: %v", err)
+	}
+	for _, key := range keys {
+		if _, ok := top[key]; ok {
+			t.Fatalf("retired profile key %q still emitted: %s", key, w.Body.String())
+		}
+	}
 }
 
 func TestDefaultPermissionSettingsScopeAndReload(t *testing.T) {
@@ -67,10 +81,10 @@ func TestDefaultPermissionSettingsScopeAndReload(t *testing.T) {
 		{"assistant", "full", `{"default_permission_mode":false,"main":"-"}`, 400},
 		{"assistant", "full", `{"default_permission_mode":"unsafe","launcher":"codex-l","main":"-"}`, 400},
 	} {
-		puts := st.putCount()
+		puts := st.Puts()
 		w, _ := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", tc.target, tc.role, tc.body)
 		got, _ := s.savedSettings(ctx)
-		if w.Code != tc.code || !reflect.DeepEqual(got, before) || st.putCount() != puts || len(f.sends) != 0 {
+		if w.Code != tc.code || !reflect.DeepEqual(got, before) || st.Puts() != puts || len(f.sends) != 0 {
 			t.Fatalf("non-atomic refusal: %+v -> %d %s; %+v", tc, w.Code, w.Body, got)
 		}
 	}
@@ -238,7 +252,7 @@ func TestDefaultPermissionLogicalUsesExecutionMachine(t *testing.T) {
 	if err := d.PutConversationHandoff(ctx, "server", "side-chat", "operation", json.RawMessage(`{"summary":"summary"}`)); err != nil {
 		t.Fatal(err)
 	}
-	segment := conversationlog.Segment{ID: "two", MachineID: "other", SessionID: "target-chat", Engine: "claude", Launcher: "shared"}
+	segment := logwire.Segment{ID: "two", MachineID: "other", SessionID: "target-chat", Engine: "claude", Launcher: "shared"}
 	if err := d.PrepareConversationSegment(ctx, "server", "side-chat", "operation", segment, db.SegmentRoute{}, 6); err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +284,7 @@ func TestDefaultPermissionExistingCustomClaudeConversationUsesManagerDefault(t *
 		v.DefaultPermissionMode = proto.ModePlan
 		v.Main, v.MainMachineID = "existing", "server"
 	})
-	setModel(t, s, purposeMain, ModelBinding{Provider: "launcher.custom-claude"})
+	setModel(t, s, models.PurposeMain, ModelBinding{Provider: "launcher.custom-claude"})
 
 	got, err := s.SendParams(context.Background(), SendParams{MachineID: "server", SessionID: "existing", Params: map[string]any{"text": "next"}})
 	if err != nil {
@@ -292,7 +306,7 @@ func TestDefaultPermissionExistingNonClaudeConversationKeepsLegacyMode(t *testin
 		v.DefaultPermissionMode = proto.ModePlan
 		v.Main, v.MainMachineID = "existing", "server"
 	})
-	setModel(t, s, purposeMain, ModelBinding{Provider: "launcher.custom-runtime"})
+	setModel(t, s, models.PurposeMain, ModelBinding{Provider: "launcher.custom-runtime"})
 
 	t.Run("manager default is not emitted", func(t *testing.T) {
 		got, err := s.SendParams(context.Background(), SendParams{MachineID: "server", SessionID: "existing", Params: map[string]any{"text": "next"}})

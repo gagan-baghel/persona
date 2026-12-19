@@ -1,9 +1,10 @@
 import { useEffect, useMemo } from "react";
 import { buildTaskIndex } from "../../lib/tasks";
 import { chatLines } from "../../lib/turns";
-import { loadFeed, loadedFrom, useFeed, type FeedItem } from "../../lib/feed";
+import { loadFeed, loadedFrom, retainFeedConversation, useEarlierFeed, useFeed, type FeedItem } from "../../lib/feed";
 import { splitBackgroundActivity } from "../../lib/quiet-activity";
-import { NO_WORKFLOW_CALLS } from "../../lib/workflows";
+import { useStore } from "../../lib/store";
+import { NO_WORKFLOW_CALLS } from "../../lib/workflow-reads";
 import { t } from "../../i18n";
 import { Button, Dialog, Loading } from "../../ui/atoms";
 import { CardConversation } from "../../ui/AssistantCard";
@@ -17,7 +18,7 @@ const NO_FEED: FeedItem[] = [];
 const NO_SUBAGENTS: never[] = [];
 
 /** The same read-only full quiet-round renderer from either entry. Nothing here calls viewSession or marks seen. */
-export default function BackgroundActivity({ open, onClose, mid, sid, updatedAt, rev, live = false }: {
+export default function BackgroundActivity({ open, onClose, mid, sid, updatedAt, rev, live = false, collaborationRoles = false }: {
   open: boolean;
   onClose: () => void;
   mid: string;
@@ -25,24 +26,35 @@ export default function BackgroundActivity({ open, onClose, mid, sid, updatedAt,
   updatedAt?: string;
   rev?: number;
   live?: boolean;
+  collaborationRoles?: boolean;
 }) {
   return (
     <Dialog open={open} onClose={onClose} title={t("chat-chatview.background_activity")} width={760}>
-      {open && <ActivityBody mid={mid} sid={sid} updatedAt={updatedAt} rev={rev} live={live} />}
+      {open && <ActivityBody mid={mid} sid={sid} updatedAt={updatedAt} rev={rev} live={live} collaborationRoles={collaborationRoles} />}
     </Dialog>
   );
 }
 
-function ActivityBody({ mid, sid, updatedAt, rev, live }: { mid: string; sid: string; updatedAt?: string; rev?: number; live: boolean }) {
+function ActivityBody({ mid, sid, updatedAt, rev, live, collaborationRoles }: { mid: string; sid: string; updatedAt?: string; rev?: number; live: boolean; collaborationRoles: boolean }) {
   const tr = useTranscript(mid, sid, { assistant: true, updatedAt, rev, readOnly: true });
   const feed = useFeed((s) => s.feeds[sid] ?? NO_FEED);
-  useEffect(() => { void loadFeed(sid); }, [sid]);
+  const needsYou = useStore((s) => s.interactions.some((ix) => ix.machine_id === mid && ix.session_id === sid));
+  const pushGrading = useStore((s) => s.pushGrading);
+  // The main chat's own opt-in: rounds it folds as routine relay replies must be here too (ChatView passes the same).
+  const foldRoutineRelayReplies = useStore((s) => sid === s.assistant?.main && s.assistant.fold_routine_relay_replies === true);
+  useEffect(() => {
+    const release = retainFeedConversation(sid);
+    void loadFeed(sid);
+    return release;
+  }, [sid]);
+  const oldest = useMemo(() => loadedFrom(tr.items), [tr.items]);
+  useEarlierFeed(tr.firstRead ? sid : undefined, oldest);
   const activity = useMemo(
-    () => splitBackgroundActivity(chatLines(tr.items, { background: true, main: true, live }), feed, tr.hasMore ? loadedFrom(tr.items) : undefined).activity,
-    [tr.items, tr.hasMore, feed, live],
+    () => splitBackgroundActivity(chatLines(tr.items, { background: true, main: true, pushGrading, foldRoutineRelayReplies, live, needsYou, collaborationRoles }), feed, tr.hasMore ? oldest : undefined).activity,
+    [tr.items, tr.hasMore, oldest, feed, live, needsYou, pushGrading, foldRoutineRelayReplies, collaborationRoles],
   );
   const tasks = useMemo(() => buildTaskIndex(tr.items), [tr.items]);
-  const ctx = useMemo<ChatContextValue>(() => ({ tasks, subagents: NO_SUBAGENTS, scope: `${mid}/${sid}:background:`, workflowCalls: NO_WORKFLOW_CALLS }), [tasks, mid, sid]);
+  const ctx = useMemo<ChatContextValue>(() => ({ tasks, subagents: NO_SUBAGENTS, scope: `${mid}/${sid}:background:`, workflowCalls: NO_WORKFLOW_CALLS, collaborationRoles }), [tasks, mid, sid, collaborationRoles]);
   return (
     <div className="flex flex-col gap-4" data-background-activity>
       <HeldPushesEntry className="inline-flex h-8 shrink-0 items-center gap-2 self-start rounded-full bg-field px-3 text-label font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink" />

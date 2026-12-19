@@ -69,6 +69,7 @@ func TestBypassStartAcceptsTheConfirmationAndSendsTheFirstMessage(t *testing.T) 
 			" --permission-mode plan --allow-dangerously-skip-permissions"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			useSignedInClaudeProbe(t)
 			n, f, home := herdrNode(t)
 			cwd := mkdir(t, filepath.Join(home, "proj"))
 			startInBypassPane(t, f)
@@ -83,7 +84,7 @@ func TestBypassStartAcceptsTheConfirmationAndSendsTheFirstMessage(t *testing.T) 
 			n.firstWait.Wait()
 			id := startedID(f)
 			typed := call("pane.send_input", map[string]any{"pane_id": "w1:p2", "keys": []string{"Enter"},
-				"text": startCmd("claude", "--session-id "+id+tc.flags, personaDir(home))})
+				"text": startCmd("claude", "--session-id "+id+tc.flags, personaDir(home)) + " --strict-mcp-config"})
 			prompt := call("agent.prompt", map[string]any{"target": "w1:p2", "text": "fix the build"})
 			assertTrace(t, f.trace("pane.send_input", "pane.send_keys", "agent.prompt"), []string{
 				typed,
@@ -100,6 +101,7 @@ func TestBypassStartAcceptsTheConfirmationAndSendsTheFirstMessage(t *testing.T) 
 // A confirmation that stays after "Yes, I accept" was chosen bypassConfirmTries times ends the start with what to do,
 // not a wait for the timeout.
 func TestBypassConfirmationThatStaysIsReported(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "proj"))
 	f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": "w1:p2"}})
@@ -123,6 +125,7 @@ func TestBypassConfirmationThatStaysIsReported(t *testing.T) {
 func TestStartWithoutBypassLeavesTheConfirmationToThePerson(t *testing.T) {
 	for _, mode := range []string{"", "default", "plan"} {
 		t.Run("mode="+mode, func(t *testing.T) {
+			useSignedInClaudeProbe(t)
 			n, f, home := herdrNode(t)
 			cwd := mkdir(t, filepath.Join(home, "proj"))
 			startInBypassPane(t, f)
@@ -145,6 +148,7 @@ func TestStartWithoutBypassLeavesTheConfirmationToThePerson(t *testing.T) {
 // presses nothing: the dialog is the user's, answered from its screen card. The first message is held, the session
 // listed as needing the user; once the dialog is answered and the box is back, the message is typed and goes in.
 func TestFirstMessageHeldByADialogGoesInOnceItIsAnswered(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withFirstAfterDialog(t, 10*time.Second, 20*time.Millisecond)
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "proj"))
@@ -181,6 +185,7 @@ func TestFirstMessageHeldByADialogGoesInOnceItIsAnswered(t *testing.T) {
 // A message that reaches the session while its first one waits for a dialog (sent from the phone once the dialog was
 // answered, or typed at the computer) wins: the held first message is not typed as well.
 func TestHeldFirstMessageGivesWayToAnotherMessage(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withFirstAfterDialog(t, 10*time.Second, 20*time.Millisecond)
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "proj"))
@@ -205,6 +210,7 @@ func TestHeldFirstMessageGivesWayToAnotherMessage(t *testing.T) {
 // (its delivery not confirmed, so the transcript has no new message), keeps the held message out: the box is looked at
 // again under the lock, and the first message is not pasted onto that draft and sent with it.
 func TestHeldFirstMessageRechecksTheBoxUnderTheTypingLock(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withFirstAfterDialog(t, 10*time.Second, 20*time.Millisecond)
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "proj"))
@@ -218,7 +224,7 @@ func TestHeldFirstMessageRechecksTheBoxUnderTheTypingLock(t *testing.T) {
 	id := startedID(f)
 
 	// Another send takes the session's typing lock; then the dialog is answered and the box shows empty.
-	unlock := n.typing.lock(id)
+	unlock := n.execution().Writes().Take(id)
 	reads := len(f.trace("pane.read"))
 	f.setScreens("w1:p2", screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))
 	startHerdr(f, "w1:p2", proto.StatusIdle)

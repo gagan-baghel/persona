@@ -5,7 +5,7 @@ import PersonaWire
 /// out (`GET /api/v1/assistant/readiness`, feature `assistant_readiness`) and every client draws the same thing from it —
 /// in `setup` a card over the composer with the first missing step, the send button saying what to do first, example
 /// questions that open local help. Every enum-like field is a String: a newer hub's value decodes and is shown as
-/// 「还差一步」 with its title (docs/assistant/onboarding.md section 5「总规矩」). The web's lib/readiness.ts is the same logic.
+/// "One step left" with its title (docs/assistant/onboarding.md section 5 "Protocol"). The web's lib/readiness.ts is the same logic.
 nonisolated struct AssistantReadiness: Codable, Hashable, Sendable {
     nonisolated struct Machine: Codable, Hashable, Sendable {
         var id: String

@@ -29,6 +29,8 @@ final class AudioFileModel {
     private(set) var player: AVPlayer?
     private(set) var localURL: URL?
     private(set) var error: String?
+    /// Plain-language refusal when opening an audio file inside an archive (`ref.entry`, #23801).
+    private(set) var archiveProblem: ArchiveProblem?
     private(set) var received: Int64 = 0
     private(set) var total: Int64 = 0
     private(set) var position: Double = 0
@@ -49,6 +51,7 @@ final class AudioFileModel {
     func load() async {
         stop()
         error = nil
+        archiveProblem = nil
         received = 0
         guard let api else {
             error = String(localized: "Not connected to the hub [App Model 93d955]")
@@ -59,10 +62,21 @@ final class AudioFileModel {
         var kept = false
         defer { if !kept { MachineFileDownload.remove(url) } }
         do {
-            let fetched = try await MachineFileDownload.fetch(ref, file: file, api: api, prefix: "persona-audio-") { [weak self] received, total in
-                guard let self, self.generation == mine else { return }
-                self.received = received
-                if total > 0 { self.total = total }
+            let fetched: URL
+            do {
+                fetched = try await MachineFileDownload.fetch(ref, file: file, api: api, prefix: "persona-audio-") { [weak self] received, total in
+                    guard let self, self.generation == mine else { return }
+                    self.received = received
+                    if total > 0 { self.total = total }
+                }
+            } catch {
+                guard generation == mine, !Task.isCancelled else { return }
+                if ref.entry != nil {
+                    archiveProblem = ArchiveProblem.of(error, listing: false) ?? .failed(listing: false, detail: error.shown)
+                } else {
+                    self.error = error.shown
+                }
+                return
             }
             url = fetched
             guard generation == mine else { return }

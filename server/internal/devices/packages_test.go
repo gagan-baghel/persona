@@ -24,6 +24,8 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/testkit"
 	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
@@ -666,8 +668,11 @@ func TestNodeOnTheFallbackBuildIsUpToDate(t *testing.T) {
 	if got, _ := d.resolvedTargetKnown(context.Background(), m.info); got != "v9-1" {
 		t.Fatalf("target %s", got)
 	}
-	if s := m.snapshot(); s.NodeMismatch || s.NodeVersion != "v9-1" || s.CanDeploy == nil || !*s.CanDeploy {
+	if s := m.snapshot(); s.NodeMismatch || s.NodePinned || s.NodeVersion != "v9-1" || s.CanDeploy == nil || !*s.CanDeploy {
 		t.Fatalf("on the fallback: %+v", s)
+	}
+	if mach, _, outdated := d.MachineResources("box"); mach == nil || mach.NodePinned || outdated == nil || *outdated {
+		t.Fatalf("release fallback MachineResources: machine=%+v outdated=%v, want pinned=false outdated=false", mach, outdated)
 	}
 	m.updateOnConnect(context.Background())
 	if s := m.snapshot(); s.Deploying {
@@ -994,8 +999,9 @@ func TestOnlyTheHubsVersionDeploysByItself(t *testing.T) {
 			d.cfg.AutoUpdateNodes = true
 			m := newMachine(d, MachineConfig{ID: "box", Name: "box", Kind: "ssh", SSHHost: "box.invalid"})
 			d.addEntry(m)
+			// Connected to a node with nothing at work: an automatic update asks it before restarting it (#23086).
+			attachExplicitSessionsListPeer(t, m, func(*rpc.Peer) (any, error) { return map[string]any{"sessions": []proto.Session{}}, nil })
 			m.mu.Lock()
-			m.online = true
 			m.info = proto.NodeInfo{OS: otherOS, Arch: otherArch, Version: "v8-1", Protocol: nodeproto.Version,
 				ProtocolMin: nodeproto.MinManagerVersion, Capabilities: nodeproto.Announced}
 			m.mu.Unlock()
@@ -1070,7 +1076,7 @@ func TestQueuedRecordNeverResumesAsAFallback(t *testing.T) {
 			n.mu.Lock()
 			begun := n.begin
 			n.mu.Unlock()
-			if saved.State != "failed" || begun != 0 || !strings.Contains(m.snapshot().DeployError, "hub 版本已变化") {
+			if saved.State != "failed" || begun != 0 || !strings.Contains(m.snapshot().DeployError, "Persona 服务器版本已变化") {
 				t.Fatalf("a queued update resumed as a fallback: %+v begin=%d %q", saved, begun, m.snapshot().DeployError)
 			}
 			continue
@@ -1085,6 +1091,7 @@ func TestQueuedRecordNeverResumesAsAFallback(t *testing.T) {
 
 // A download that cannot be made (the site away) says so, not that the build did not check out.
 func TestADownloadThatCannotBeMadeSaysTheSiteIsAway(t *testing.T) {
+	testkit.Slow(t, "waits out the 2 s and 4 s download retry back-offs")
 	plat := otherOS + "-" + otherArch
 	site := newFakeRelease(t)
 	site.publish(t, "v9-1", overlapping("v9-1", 9), true, map[string]string{"personad-" + plat: updatetest.Program(t, "personad", otherOS, otherArch)})

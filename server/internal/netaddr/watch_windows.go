@@ -9,8 +9,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// The callback is one per process: Windows calls it on its own thread pool, and syscall.NewCallback slots are never
-// freed. Each change goes to every Watch subscribed at the time.
+// Windows callback slots live for the process, so all Watch subscribers share one.
 var (
 	interfaceCallback = windows.NewCallback(onInterfaceChange)
 	subscribersMu     sync.Mutex
@@ -26,8 +25,7 @@ func onInterfaceChange(_, _ uintptr, _ uint32) uintptr {
 	return 0
 }
 
-// watchEvents subscribes to interface changes (an adapter coming up or going down, a new address on it), for IPv4
-// and IPv6 at once. nil when the subscription fails: Watch then only polls.
+// watchEvents subscribes to both address families and falls back to polling on failure.
 func watchEvents(ctx context.Context) <-chan struct{} {
 	out := make(chan struct{}, 1)
 	subscribersMu.Lock()

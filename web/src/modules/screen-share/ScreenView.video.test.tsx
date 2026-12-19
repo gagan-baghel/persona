@@ -66,13 +66,18 @@ vi.mock("@novnc/novnc", () => ({
 }));
 vi.mock("../../views/theme", () => ({}));
 vi.mock("./aes", () => ({ ensureSubtleAES: () => {} }));
-vi.mock("../../lib/api", async (actual) => ({
-  ...(await actual<typeof import("../../lib/api")>()),
-  api: async (path: string) =>
-    path === "/machines"
-      ? { machines: [{ id: "macbook", name: "MacBook", online: true }] }
-      : { enabled: true, screen_sharing: true, displays: [], screen_video: status.video },
-}));
+vi.mock("../../lib/api", async (actual) => {
+  const { mockUrlSignResponse } = await import("../../test/url-sign-fixture");
+  return {
+    ...(await actual<typeof import("../../lib/api")>()),
+    api: async (path: string, init?: { json?: unknown }) =>
+      path === "/auth/url-sign"
+        ? mockUrlSignResponse(init)
+        : path === "/machines"
+        ? { machines: [{ id: "macbook", name: "MacBook", online: true }] }
+        : { enabled: true, screen_sharing: true, displays: [], screen_video: status.video },
+  };
+});
 import { ScreenView } from "./ScreenView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

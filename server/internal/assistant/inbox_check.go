@@ -1,77 +1,47 @@
 package assistant
 
 import (
-	"cmp"
 	"context"
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
-// inboxWakeCandidate is one item's next programmatic admission. A deferred source wake and a due check on the same
-// conversation share one position and one slot; the earlier eligibility time represents the pair.
-type inboxWakeCandidate struct {
-	it     *InboxItem
-	at     time.Time
-	source bool
-	check  bool
-}
-
-// inboxWakeCandidates builds the worker's single eligibility order. The caller holds inbox.mu.
-func (b *inboxBook) inboxWakeCandidates(cfg InboxAgentConfig, due []*InboxItem) []inboxWakeCandidate {
-	byItem := map[*InboxItem]*inboxWakeCandidate{}
-	if cfg.Enabled {
-		for _, it := range b.items {
-			a := it.Agent
-			if !it.open() || a == nil || a.SessionID == "" || a.DeferredAt == nil {
-				continue
-			}
-			held := false
-			for _, n := range a.Pending {
-				held = held || n.Deferred
-			}
-			if held {
-				byItem[it] = &inboxWakeCandidate{it: it, at: *a.DeferredAt, source: true}
-			}
-		}
-		for _, it := range due {
-			a, f := it.Agent, it.Follow
-			if a == nil || a.SessionID == "" || f.Checks >= inboxFollowUpAskChecks {
-				continue
-			}
-			c := byItem[it]
-			if c == nil {
-				c = &inboxWakeCandidate{it: it, at: *f.CheckAt}
-				byItem[it] = c
-			} else if f.CheckAt.Before(c.at) {
-				c.at = *f.CheckAt
-			}
-			c.check = true
-		}
+func (b *inboxBook) inboxWakeCandidates(cfg InboxAgentConfig, due []*InboxItem) []inboxreconcile.Wake[*InboxItem] {
+	if !cfg.Enabled {
+		return nil
 	}
-	out := make([]inboxWakeCandidate, 0, len(byItem))
-	for _, c := range byItem {
-		out = append(out, *c)
-	}
-	slices.SortFunc(out, func(a, b inboxWakeCandidate) int {
-		if c := a.at.Compare(b.at); c != 0 {
-			return c
+	return inboxreconcile.OrderWakes(b.items, due, func(it *InboxItem) *time.Time {
+		if it != nil && it.open() && it.Agent != nil && it.Agent.SessionID != "" && it.Agent.DeferredAt != nil && slices.ContainsFunc(it.Agent.Pending, func(n inboxNote) bool { return n.Deferred }) {
+			return it.Agent.DeferredAt
 		}
-		return cmp.Compare(a.it.ID, b.it.ID)
-	})
-	return out
+		return nil
+	}, func(it *InboxItem) *time.Time {
+		if it.Agent != nil && it.Agent.SessionID != "" && it.Follow.Checks < inboxFollowUpAskChecks {
+			return it.Follow.CheckAt
+		}
+		return nil
+	}, func(it *InboxItem) string { return it.ID })
 }
 
 func (b *inboxBook) inboxRunning() int {
 	running := 0
 	for _, it := range b.items {
-		if inboxConversationRunning(it) {
+		if b.closing.Held(it) || inboxConversationRunning(it) {
 			running++
 		}
 	}
 	return running
+}
+
+// Escalation handles unseen content before a due check can consume it.
+func (b *inboxBook) dueChecks(now time.Time) []*InboxItem {
+	return inboxreconcile.OrderedDue(b.items, func(it *InboxItem) bool {
+		return inboxFollowCheckDue(it, now) && it.Agent != nil && it.Agent.Of == it.Last
+	}, func(it *InboxItem) (time.Time, string) { return *it.Follow.CheckAt, it.ID })
 }
 
 // admitFreshInboxWakes preserves the old immediate source path only while doing so cannot overtake an older queue
@@ -81,19 +51,15 @@ func (b *inboxBook) admitFreshInboxWakes(cfg InboxAgentConfig, now time.Time, fr
 	if !cfg.Enabled || len(fresh) == 0 {
 		return
 	}
-	var due []*InboxItem
-	for _, it := range b.items {
-		if inboxFollowCheckDue(it, now) && it.Agent != nil && it.Agent.Of == it.Last {
-			due = append(due, it)
-		}
-	}
+	due := b.dueChecks(now)
 	running := b.inboxRunning()
 	for _, c := range b.inboxWakeCandidates(cfg, due) {
-		if c.check || !c.source || !fresh[c.it] || running >= agentConcurrency(cfg) {
+		item, source, check := c.Parts()
+		if check || !source || !fresh[item] || running >= agentConcurrency(cfg) {
 			return
 		}
-		b.admitInboxSourceWake(c.it, now)
-		if inboxConversationRunning(c.it) {
+		b.admitInboxSourceWake(item, now)
+		if inboxConversationRunning(item) {
 			running++
 		}
 	}
@@ -106,45 +72,34 @@ func (s *Service) checkInboxFollowUps(ctx context.Context, cfg InboxAgentConfig,
 	b := &s.inbox
 	now = now.UTC()
 	b.mu.Lock()
-	var due []*InboxItem
-	for _, it := range b.items {
-		if inboxFollowCheckDue(it, now) && it.Agent != nil && it.Agent.Of == it.Last {
-			// Content the conversation has not seen goes through escalate first: it is news, not an empty due check. This
-			// also leaves it waiting while the twin is off, so enabling the twin again still delivers that content.
-			due = append(due, it)
-		}
-	}
-	slices.SortFunc(due, func(a, b *InboxItem) int {
-		if c := a.Follow.CheckAt.Compare(*b.Follow.CheckAt); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.ID, b.ID)
-	})
+	due := b.dueChecks(now)
 	running := b.inboxRunning()
 	var changed []*inboxWrite
 	checked := map[*InboxItem]bool{}
 	sourceAdmitted := map[*InboxItem]bool{}
 	for _, c := range b.inboxWakeCandidates(cfg, due) {
+		item, source, check := c.Parts()
 		if running >= agentConcurrency(cfg) {
 			break
 		}
-		w := beginWrite(c.it)
-		if c.source {
-			b.admitInboxSourceWake(c.it, now)
-			sourceAdmitted[c.it] = true
+		w := beginWrite(item)
+		if source {
+			b.admitInboxSourceWake(item, now)
+			sourceAdmitted[item] = true
 		}
-		if c.check {
-			f := c.it.Follow
+		if check {
+			f := item.Follow
 			f.Checks++
 			f.Due, f.CheckAt = false, nil
-			b.addInboxCheckChain(c.it, "check_started", now)
-			b.tell(c.it, inboxNote{Name: prompts.NoteCheck, Who: f.Who, Next: f.Next, Checks: f.Checks}, true, now)
-			b.setHandling(c.it, HandlingLooking, "", now)
-			checked[c.it] = true
+			b.addInboxCheckChain(item, "check_started", now)
+			clearTurnRetry(item.Agent, false)
+			b.tell(item, inboxNote{Name: prompts.NoteCheck, Who: f.Who, Next: f.Next, Checks: f.Checks}, true, now)
+			b.setHandling(item, HandlingLooking, "", now)
+			checked[item] = true
 		}
 		b.settle(w)
 		changed = append(changed, w)
-		if inboxConversationRunning(c.it) {
+		if inboxConversationRunning(item) {
 			running++
 		}
 	}
@@ -181,7 +136,7 @@ func (s *Service) checkInboxFollowUps(ctx context.Context, cfg InboxAgentConfig,
 // inboxFollowCheckDue is one open matter waiting for its scheduled look, with no suggestion already awaiting the user.
 // The caller holds the inbox lock.
 func inboxFollowCheckDue(it *InboxItem, now time.Time) bool {
-	return it.open() && it.Handling != nil && it.Handling.State == HandlingWaiting && it.Follow != nil &&
+	return it != nil && it.open() && it.Handling != nil && it.Handling.State == HandlingWaiting && it.Follow != nil &&
 		it.Follow.CheckAt != nil && !it.Follow.CheckAt.After(now) && currentSuggestion(it) == nil
 }
 
@@ -202,7 +157,7 @@ func (b *inboxBook) addInboxCheckChain(it *InboxItem, key string, now time.Time)
 func (b *inboxBook) resumeInboxWaiting(it *InboxItem, now time.Time) {
 	ensureInboxFollowCheckAt(it, now)
 	if it.Agent != nil {
-		it.Agent.Wake = false
+		it.Agent.Wake, it.Agent.TurnRetries = false, 0
 	}
 	b.setHandling(it, HandlingWaiting, "", now)
 }

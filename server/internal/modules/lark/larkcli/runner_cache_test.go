@@ -72,8 +72,8 @@ func (c *fakeClock) Advance(d time.Duration) {
 func cachedRunner(t *testing.T, cfg Config) (*Runner, *fakeClock) {
 	t.Helper()
 	clock := &fakeClock{now: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
+	cfg.Now = clock.Now
 	r := New(cfg)
-	r.clock = clock.Now
 	return r, clock
 }
 
@@ -141,7 +141,7 @@ func TestAuthStatusCacheExpiresAndInvalidates(t *testing.T) {
 	}
 	want = 1
 	check("first read")
-	clock.Advance(authStatusTTL - time.Second)
+	clock.Advance(29 * time.Second)
 	check("within the TTL")
 	clock.Advance(2 * time.Second)
 	want = 2
@@ -231,7 +231,7 @@ func TestAuthStatusFailureIsCachedBriefly(t *testing.T) {
 	if _, auth := spawnCounts(t, log); auth != 1 {
 		t.Fatalf("auth status spawned %d times within the failure TTL, want 1", auth)
 	}
-	clock.Advance(failureTTL + time.Second)
+	clock.Advance(6 * time.Second)
 	if _, err := r.AuthStatus(ctx); err == nil {
 		t.Fatal("a failing auth status succeeded")
 	}
@@ -252,7 +252,7 @@ func TestVersionCheckFollowsTheExecutable(t *testing.T) {
 	if version, _ := spawnCounts(t, log); version != 1 {
 		t.Fatalf("--version spawned %d times, want 1", version)
 	}
-	clock.Advance(versionTTL / 2)
+	clock.Advance(15 * time.Minute)
 	if err := r.CheckVersion(ctx); err != nil {
 		t.Fatal(err)
 	}

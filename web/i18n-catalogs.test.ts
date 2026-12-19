@@ -1,14 +1,15 @@
-// The build and Vitest inline each catalog as one module (i18n-catalogs.ts); the dev server imports each namespace
+// The build inlines each catalog as one module and Vitest reads the same JSON from a file (i18n-catalogs.ts); the dev server imports each namespace
 // file. These tests pin that the inlined catalog holds exactly the strings the import form builds, so the page and
-// the tests see the same keys whichever form loaded them, and that the client catalog's two parts make up the whole.
+// the tests see the same keys whichever form loaded them, and that the client catalog's tiers make up the whole.
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { catalogFallbacks, catalogFiles, catalogModule, i18nCatalogs } from "./i18n-catalogs";
+import { catalogFallbacks, catalogFiles, catalogModule, i18nCatalogs, i18nTestCatalogs } from "./i18n-catalogs";
 import { flatten } from "./src/i18n/locales/flatten";
 import startupNamespaces from "./src/i18n/startup-namespaces.json";
-import { startupMatcher } from "./src/i18n/startup-keys";
+import earlyNamespaces from "./src/i18n/early-namespaces.json";
+import { clientPartMatcher, startupMatcher } from "./src/i18n/startup-keys";
 
 type Catalog = { default: Record<string, string>; fallbacks: Record<string, Record<string, string>> };
 
@@ -16,8 +17,9 @@ const metas = import.meta.glob("./src/i18n/locales/*/_meta.json");
 const client = import.meta.glob<Catalog>("./src/i18n/locales/*/_meta.json", { query: "?catalog=client" });
 const admin = import.meta.glob<Catalog>("./src/i18n/locales/*/_meta.json", { query: "?catalog=admin" });
 const startup = import.meta.glob<Catalog>("./src/i18n/locales/*/_meta.json", { query: "?catalog=client-startup" });
+const early = import.meta.glob<Catalog>("./src/i18n/locales/*/_meta.json", { query: "?catalog=client-early" });
 const rest = import.meta.glob<Catalog>("./src/i18n/locales/*/_meta.json", { query: "?catalog=client-rest" });
-// the feature modules' namespaces (src/modules, docs/web/web.md "Modules"): their own catalogs, in neither part
+// the feature modules' namespaces (src/modules, docs/web/web.md "Modules"): their own catalogs
 const modules = import.meta.glob<Catalog>("./src/i18n/locales/*/_meta.json", { query: "?catalog=modules" });
 // each module's own catalog, by its id (a module added to src/modules/index.ts gets a line here: the test below fails
 // until it does)
@@ -31,6 +33,8 @@ const moduleCatalogs: Record<string, Record<string, () => Promise<Catalog>>> = {
   "screen-share": import.meta.glob<Catalog>("./src/i18n/locales/*/_meta.json", { query: "?catalog=module-screen-share" }),
   "weekly-review": import.meta.glob<Catalog>("./src/i18n/locales/*/_meta.json", { query: "?catalog=module-weekly-review" }),
   "execution-pools": import.meta.glob<Catalog>("./src/i18n/locales/*/_meta.json", { query: "?catalog=module-execution-pools" }),
+  "personal-todos": import.meta.glob<Catalog>("./src/i18n/locales/*/_meta.json", { query: "?catalog=module-personal-todos" }),
+  "task-workspace": import.meta.glob<Catalog>("./src/i18n/locales/*/_meta.json", { query: "?catalog=module-task-workspace" }),
 };
 /** flatten() over a language's namespace files of one kind, keyed like the import form's entries. The files are read
  *  from disk, not through an eager import.meta.glob: that made ~900 JSON modules, the slowest import of the suite. */
@@ -41,7 +45,7 @@ function expected(lang: string, kind: "client" | "admin"): Record<string, string
   const read = (name: string) => JSON.parse(readFileSync(join(dir, name), "utf8")) as Record<string, string>;
   const resources = Object.fromEntries(files.map((name) => [`./${name}`, read(name)]));
   if (kind === "client") {
-    for (const id of ["office", "mail", "execution-pools"]) {
+    for (const id of ["office", "mail", "execution-pools", "personal-todos", "task-workspace"]) {
       resources[`./${id}.json`] = JSON.parse(readFileSync(join(dir, "../../../modules", id, "locales", lang, `${id}.json`), "utf8"));
     }
   }
@@ -80,22 +84,30 @@ describe("i18n catalogs under Vitest", () => {
       const child = readFileSync(fileURLToPath(new URL("./src/views/chat/ChatSearch.tsx", import.meta.url)), "utf8");
       expect(child).toContain('t("chat-chatview.search_load_failed")');
       expect(child).not.toContain("chat-chatsearch.load_failed");
-      const source = readFileSync(fileURLToPath(new URL("./src/views/chat/ChatView.tsx", import.meta.url)), "utf8");
+      const source = readFileSync(fileURLToPath(new URL("./src/views/shell/chat/ChatView.tsx", import.meta.url)), "utf8");
+      // the header's Search entry is one of ChatView's placements since #29310
+      const placements = readFileSync(fileURLToPath(new URL("./src/views/chat/conversation-header-placements.ts", import.meta.url)), "utf8");
       expect(source).not.toContain("chat-chatsearch.");
-      for (const name of primary) expect(source).toContain(`chat-chatview.search_${name}`);
+      expect(placements).not.toContain("chat-chatsearch.");
+      for (const name of primary) expect(name === "menu" ? placements : source).toContain(`chat-chatview.search_${name}`);
     });
-    it(`${lang}: client-startup holds what startup-namespaces.json lists, client-rest the rest but the modules', together the client catalog`, async () => {
-      const [whole, first, second, third] = await Promise.all([client[key](), startup[key](), rest[key](), modules[key]()]);
-      const listed = startupMatcher(startupNamespaces);
-      expect(Object.keys(first.default).every(listed)).toBe(true);
-      expect(Object.keys(second.default).some(listed)).toBe(false);
+    it(`${lang}: client-startup holds what startup-namespaces.json lists, early and rest partition the remainder, excluding module strings`, async () => {
+      const [whole, first, next, last, owned] = await Promise.all([client[key](), startup[key](), early[key](), rest[key](), modules[key]()]);
+      const inStartup = startupMatcher(startupNamespaces);
+      const inEarly = startupMatcher(earlyNamespaces);
+      expect(next.default["notify.needs_title"]).toBeTruthy();
       const ofModule = (k: string) => Object.keys(moduleCatalogs).some((id) => k.startsWith(`${id}.`) || k.startsWith(`${id}-`));
-      expect(Object.keys(third.default).length).toBeGreaterThan(0);
-      expect(Object.keys(third.default).every(ofModule)).toBe(true);
-      expect(Object.keys({ ...first.default, ...second.default }).some(ofModule)).toBe(false);
-      expect({ ...first.default, ...second.default, ...third.default }).toEqual(whole.default);
+      const tierKeys = [first, next, last].flatMap((part) => Object.keys(part.default));
+      expect(new Set(tierKeys).size).toBe(tierKeys.length);
+      expect(Object.keys(owned.default).length).toBeGreaterThan(0);
+      expect(Object.keys(owned.default).every(ofModule)).toBe(true);
+      expect(tierKeys.some(ofModule)).toBe(false);
+      expect(Object.keys(first.default).every(inStartup)).toBe(true);
+      expect(Object.keys(next.default).every((k) => !inStartup(k) && inEarly(k))).toBe(true);
+      expect(Object.keys(last.default).some((k) => inStartup(k) || inEarly(k))).toBe(false);
+      expect({ ...first.default, ...next.default, ...last.default, ...owned.default }).toEqual(whole.default);
       const fallbacks: Catalog["fallbacks"] = {};
-      for (const part of [first, second, third]) for (const [l, entries] of Object.entries(part.fallbacks)) fallbacks[l] = { ...fallbacks[l], ...entries };
+      for (const part of [first, next, last, owned]) for (const [l, entries] of Object.entries(part.fallbacks)) fallbacks[l] = { ...fallbacks[l], ...entries };
       expect(fallbacks).toEqual(whole.fallbacks);
     });
 
@@ -135,14 +147,35 @@ describe("catalogModule", () => {
     expect(code).toMatch(/^export default JSON\.parse\(/);
   });
 
+  it("reads the inlined catalog from a file under Vitest", () => {
+    const code = catalogModule(meta, "admin", "file");
+    const inline = catalogModule(meta, "admin", true);
+    const file = /readFileSync\(("[^"]+"), "utf8"\)/.exec(code)?.[1];
+    expect(file).toBeDefined();
+    expect(code).toMatch(/^import \{ readFileSync \} from "node:fs";$/m);
+    // the same JSON and the same fallbacks as the inline form
+    expect(readFileSync(JSON.parse(file!) as string, "utf8")).toBe(JSON.parse(/^export default JSON\.parse\((".*")\);$/m.exec(inline)![1]));
+    expect(code.split("\n").at(-1)).toBe(inline.split("\n").at(-1));
+  });
+
   it("inlines under Vitest and watches every namespace file, the fallback languages' too", () => {
     const watched: string[] = [];
     const load = i18nCatalogs.load as (this: { addWatchFile(file: string): void }, id: string) => string;
     const code = load.call({ addWatchFile: (file) => watched.push(file) }, `\0i18n-catalog:client:${meta}.js`);
+    // a server a test starts for a real browser (ResourcesPanel.browser.test.ts) must still serve what a browser runs
     expect(code).toBe(catalogModule(meta, "client", true));
     // en falls back only to zh-Hans: its files feed `fallbacks`
     const zh = fileURLToPath(new URL("./src/i18n/locales/zh-Hans/_meta.json", import.meta.url));
     expect(watched).toEqual([meta, ...catalogFiles(meta, "client"), ...catalogFiles(zh, "client")]);
+  });
+
+  it("gives Vitest's own module runner the file form, watching the same files", () => {
+    const watched: string[][] = [[], []];
+    const load = (plugin: unknown, into: string[]) =>
+      ((plugin as { load: (this: { addWatchFile(file: string): void }, id: string) => string }).load).call({ addWatchFile: (file) => into.push(file) }, `\0i18n-catalog:client:${meta}.js`);
+    expect(load(i18nTestCatalogs, watched[0])).toBe(catalogModule(meta, "client", "file"));
+    load(i18nCatalogs, watched[1]);
+    expect(watched[0]).toEqual(watched[1]);
   });
 
   it("inlines in the build, with the strings and fallbacks the import form gives, and imports when serving", () => {
@@ -170,35 +203,38 @@ describe("catalogModule", () => {
     }
   });
 
-  it("lists in startup-namespaces.json only namespaces and keys the client catalog has, none twice", () => {
+  it("lists only live, non-redundant startup and early prefixes", () => {
     const keys = Object.keys(expected("en", "client"));
     const namespaces = new Set(keys.map((k) => k.split(".")[0]));
-    const stale = startupNamespaces.filter((entry) => (entry.includes(".") ? !keys.some((k) => k.startsWith(entry)) : !namespaces.has(entry)));
-    expect(stale).toEqual([]);
     // "ns" takes "ns.a", and "ns.a" takes "ns.ab": the narrower entry says nothing
-    const covers = (wider: string, entry: string) => wider !== entry && (wider.includes(".") ? entry.startsWith(wider) : entry.startsWith(`${wider}.`));
-    expect(startupNamespaces.filter((entry) => startupNamespaces.some((wider) => covers(wider, entry)))).toEqual([]);
-    expect(new Set(startupNamespaces).size).toBe(startupNamespaces.length);
+    const covers = (wider: string, entry: string) => wider.includes(".") ? entry.startsWith(wider) : entry === wider || entry.startsWith(`${wider}.`);
+    for (const list of [startupNamespaces, earlyNamespaces]) {
+      const stale = list.filter((entry) => (entry.includes(".") ? !keys.some((k) => k.startsWith(entry)) : !namespaces.has(entry)));
+      expect(stale).toEqual([]);
+      expect(list.filter((entry, i) => list.some((wider, j) => i !== j && covers(wider, entry)))).toEqual([]);
+    }
+    expect(earlyNamespaces.filter((entry) => startupNamespaces.some((wider) => covers(wider, entry)))).toEqual([]);
   });
 
-  it("gives the dev server each part of the client catalog with the keys the build gives it", async () => {
-    for (const [kind, built] of [["client-startup", startup], ["client-rest", rest]] as const) {
-      // the import form, its imports read from disk as the dev server would load them
-      const body = catalogModule(meta, kind)
-        .replace(/^import (ns\d+) from ("[^"]+");$/gm, (_, name, path) => `const ${name} = read(${path});`)
-        .replace(/^import startupEntries from ("[^"]+");$/m, (_, path) => `const startupEntries = read(${path});`)
-        .replace(/^import \{ (flatten|startupMatcher) \} from .*$/gm, "")
-        .replace(/^export default /m, "const d = ")
-        .replace(/^export const fallbacks = /m, "const f = ");
-      expect(body).not.toMatch(/^(import|export) /m);
-      const run = new Function("read", "flatten", "startupMatcher", `${body}\nreturn d;`);
-      const catalog = run((path: string) => JSON.parse(readFileSync(path, "utf8")), flatten, startupMatcher) as Record<string, string>;
-      expect(catalog).toEqual((await built["./src/i18n/locales/en/_meta.json"]()).default);
+  it.each(langs)("%s: gives the dev server and the build identical keys and fallbacks in every tier", (lang) => {
+    const metaPath = fileURLToPath(new URL(`./src/i18n/locales/${lang}/_meta.json`, import.meta.url));
+    const evaluate = (body: string): Catalog => {
+      const declarations = body.replace(/^export default /m, "const d = ").replace(/^export const fallbacks = /m, "const f = ");
+      expect(declarations).not.toMatch(/^(import|export) /m);
+      const run = new Function("read", "flatten", "clientPartMatcher", `${declarations}\nreturn { default: d, fallbacks: f };`);
+      return run((path: string) => JSON.parse(readFileSync(path, "utf8")), flatten, clientPartMatcher);
+    };
+    for (const kind of ["client-startup", "client-early", "client-rest"] as const) {
+      // Read the imported namespace and list resources from disk as the dev server does.
+      const dev = catalogModule(metaPath, kind)
+        .replace(/^import (ns\d+|startupEntries|earlyEntries) from ("[^"]+");$/gm, (_, name, path) => `const ${name} = read(${path});`)
+        .replace(/^import \{ (flatten|clientPartMatcher) \} from .*$/gm, "");
+      expect(evaluate(dev)).toEqual(evaluate(catalogModule(metaPath, kind, true)));
     }
   });
 
   it("splits client and admin namespaces by the admin- prefix", () => {
-    const name = (file: string) => file.replace(/^.*\//, "");
+    const name = (file: string) => basename(file);
     expect(catalogFiles(meta, "admin").every((file) => name(file).startsWith("admin-"))).toBe(true);
     expect(catalogFiles(meta, "client").some((file) => name(file).startsWith("admin-"))).toBe(false);
     expect(catalogFiles(meta, "client").some((file) => name(file).startsWith("_"))).toBe(false);

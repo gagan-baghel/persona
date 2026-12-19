@@ -53,8 +53,7 @@ window.renderMath = async (tex, display, points) => {
 };
 
 // Mermaid (5.5 MB) is loaded on the first diagram, so a page that draws only formulas never parses it. A failed load
-// leaves `mermaid` undefined and the call below fails as it did when the page loaded it up front. Android's copy only:
-// apple/Persona/Resources/Render still loads it with the page.
+// leaves `mermaid` undefined and the call below fails as it did when the page loaded it up front.
 let mermaidLoaded = null;
 function loadMermaid() {
   if (!mermaidLoaded) {

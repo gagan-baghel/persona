@@ -1,0 +1,53 @@
+# PICO Vibe Lab / PICO Store publishing configuration for Persona on PICO Space Pro.
+# Publish with the PICO Vibe Lab release client for your region (npm `@picoxr/pico-release-cli-us` or `-row`); see its `--help` for commands.
+# Local publishing assets under `assets/` and `.vibelab/` stay untracked; fill `app.id` with the release client.
+
+app:
+  name: Persona
+  slogan: Your assistant and Agent sessions on PICO Space Pro.
+  description: >-
+    Persona brings your self-hosted personal SuperAgent and coding agents into PICO OS 6
+    Shared Space. Continue an existing conversation from your paired computer or start a new one.
+    Open terminal output, permission requests and remote screens when you need them.
+
+    Core capabilities:
+    - Multi-window spatial cockpit with Cloud Crystal materials and viewpoint-following navigation
+    - Dedicated spatial Subwindow and pop-out WindowContainer for live agent terminals and approvals
+    - Floating Needs You toolbar capsule for fast one-tap permission, plan, and question review
+    - Headset camera QR pairing with macro focus, plus full offline Demo Mode out of the box
+    - Floating spatial Remote Screen window and PICO OS 6 App Functions integration
+  tags:
+    - vibelab_server_vibe_app_tag_productivity
+  category: application
+  # Provide 1024x1024 JPEG review icon and 2560x1440 runtime captures under android/spacepro/assets/ before `add`.
+  icon: assets/icon-1024.jpg
+  landscape: assets/landscape-2560x1440.png
+  detail_images:
+    - assets/detail-1-cockpit.png
+    - assets/detail-2-agents-subwindow.png
+    - assets/detail-3-needs-you-toolbar.png
+    - assets/detail-4-remote-screen.png
+  videos: []
+
+version:
+  name: V1.0.0
+  notes: >-
+    Added native PICO Space Pro client built with PICO Spatial Compose 6.3.4:
+    - Added Cloud Crystal multi-window cockpit with Assistant, Agents, and Settings navigation
+    - Added companion Subwindow and independent pop-out windows for live agent terminals and remote screens
+    - Added floating Needs You spatial toolbar capsule and PICO OS 6 App Functions hooks
+    - Added headset camera QR pairing, offline Demo Mode, and full en / zh-Hans / ja localization
+
+build:
+  repo_url: https://github.com/nwverse/persona
+  repo_visibility: public
+  # Leave commit_sha omitted on first release so `commit` resolves the final pushed HEAD.
+  tech_stack: android_spatial
+  ai_tool: Antigravity
+  ai_model: gemini-pro
+  features:
+    - hand_tracking
+    - eye_tracking
+    - mixed_reality
+    - controller_support
+  teammates: []

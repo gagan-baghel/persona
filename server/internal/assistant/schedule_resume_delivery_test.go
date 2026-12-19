@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -12,6 +14,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -64,6 +68,7 @@ func TestTaskResumeConfirmedUnsentRetriesOnce(t *testing.T) {
 					var p struct {
 						SessionID  string               `json:"session_id"`
 						ResumeOnly bool                 `json:"resume_only"`
+						Text       string               `json:"text"`
 						Source     *proto.MessageSource `json:"message_source"`
 					}
 					if err := json.Unmarshal(raw, &p); err != nil {
@@ -88,34 +93,39 @@ func TestTaskResumeConfirmedUnsentRetriesOnce(t *testing.T) {
 						}
 					}
 					effects.Add(1)
+					if retry && !persistent {
+						f.items = []proto.Item{{ID: "retry-prompt", Role: "user", Kind: proto.KindText, Text: p.Text},
+							{ID: "retry-reply", Role: "assistant", Kind: proto.KindText, Text: "Done"}, turnDurationItem()}
+						f.sessions["server"] = []proto.Session{{SessionID: p.SessionID, Assistant: true, Status: proto.StatusDone, State: proto.StateIdle}}
+					}
 					return map[string]string{"session_id": p.SessionID}, nil
 				})
 				synctest.Test(t, func(t *testing.T) {
 					at := time.Now().Add(-time.Minute)
 					// runDue has already disabled a due one-off before dispatching this run.
-					task := Task{ID: "job", Prompt: "Check files", Repeat: repeatOnce, At: at}
+					task := schedule.Task{ID: "job", Prompt: "Check files", Repeat: schedule.RepeatOnce, At: at}
 					if source {
 						task.MachineID, task.SessionID = "server", "prior"
 					} else {
 						task.RunMachineID, task.RunSessionID, task.RunLauncher = "server", "prior", "claude"
 					}
 					setTasks(s, task)
-					if _, err := s.runTask(task, at, time.Now(), false, false); err == nil {
+					if _, err := s.schedule().RunTask(task, at, time.Now(), false, false); err == nil {
 						t.Fatal("failed request reported success")
 					}
 					_, runs := scheduleState(s)
-					if len(runs) != 1 || runs[0].Status != runFailed || runs[0].DeliveryUnknown == retry || runs[0].Retried || runs[0].SessionID != "" {
+					if len(runs) != 1 || runs[0].Status != schedule.RunFailed || runs[0].DeliveryUnknown == retry || runs[0].Retried || runs[0].SessionID != "" {
 						t.Fatalf("first delivery evidence: %+v", runs)
 					}
 					if len(f.pushed()) != 1 {
 						t.Fatal("failed one-off lost its owner notification")
 					}
-					time.Sleep(runRetryDelay / 2) // sleep-ok: advance the synctest clock past the production retry boundary, no wall time
+					time.Sleep(schedule.RunRetryDelay / 2) // sleep-ok: advance the synctest clock past the production retry boundary, no wall time
 					synctest.Wait()
 					if attempts.Load() != 1 {
 						t.Fatal("one-off retried before the existing delay")
 					}
-					time.Sleep(runRetryDelay) // sleep-ok: advance the synctest clock past the production retry boundary, no wall time
+					time.Sleep(schedule.RunRetryDelay) // sleep-ok: advance the synctest clock past the production retry boundary, no wall time
 					synctest.Wait()
 					_, runs = scheduleState(s)
 					want := int32(1)
@@ -130,9 +140,9 @@ func TestTaskResumeConfirmedUnsentRetriesOnce(t *testing.T) {
 						t.Fatalf("after retry delay: attempts=%d effects=%d runs=%+v", attempts.Load(), effects.Load(), runs)
 					}
 					if retry {
-						status, session := runOK, "prior"
+						status, session := schedule.RunOK, "prior"
 						if persistent {
-							status, session = runFailed, ""
+							status, session = schedule.RunFailed, ""
 							if len(f.pushed()) != 2 {
 								t.Fatal("failed retry lost its owner notification")
 							}
@@ -142,10 +152,10 @@ func TestTaskResumeConfirmedUnsentRetriesOnce(t *testing.T) {
 						}
 					}
 					current, ok := taskByID(s, "job")
-					if !ok || current.ID != task.ID || current.Repeat != repeatOnce || !current.At.Equal(at) || current.Enabled {
+					if !ok || current.ID != task.ID || current.Repeat != schedule.RepeatOnce || !current.At.Equal(at) || current.Enabled {
 						t.Fatalf("one-off identity/schedule changed: %+v", current)
 					}
-					time.Sleep(2 * runRetryDelay) // sleep-ok: advance the synctest clock past the production retry boundary, no wall time
+					time.Sleep(2 * schedule.RunRetryDelay) // sleep-ok: advance the synctest clock past the production retry boundary, no wall time
 					synctest.Wait()
 					if attempts.Load() != want || effects.Load() != wantEffects {
 						t.Fatal("one-off was delivered again after its single retry")
@@ -164,45 +174,49 @@ func TestTaskResumeModelPreparationRetriesBeforeSend(t *testing.T) {
 	f.answerNode(DeviceAssistantPrepare, func(string, json.RawMessage) (any, error) {
 		if prepares.Add(1) == 1 {
 			// A provider changes after the run snapshot but before finishModel builds the resume request.
-			putLaunchers(t, s, storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "claude", Kind: "api", API: "responses"}})
+			putLaunchers(t, s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "claude", Kind: "api", API: "responses"}})
 		}
 		return map[string]string{"cwd": "/tmp/assistant"}, nil
 	})
 	f.answerNode(DeviceAssistantSend, func(_ string, raw json.RawMessage) (any, error) {
 		var p struct {
 			SessionID string `json:"session_id"`
+			Text      string `json:"text"`
 		}
 		_ = json.Unmarshal(raw, &p)
 		if p.SessionID != "prior" {
 			t.Fatalf("preparation failure replaced the conversation: %s", raw)
 		}
 		sends.Add(1)
+		f.items = []proto.Item{{ID: "prepare-retry-prompt", Role: "user", Kind: proto.KindText, Text: p.Text},
+			{ID: "prepare-retry-reply", Role: "assistant", Kind: proto.KindText, Text: "Done"}, turnDurationItem()}
+		f.sessions["server"] = []proto.Session{{SessionID: p.SessionID, Assistant: true, Status: proto.StatusDone, State: proto.StateIdle}}
 		return map[string]string{"session_id": p.SessionID}, nil
 	})
 	synctest.Test(t, func(t *testing.T) {
 		at := time.Now().Add(-time.Minute)
-		task := Task{ID: "job", Prompt: "Check files", Repeat: repeatOnce, At: at, RunMachineID: "server", RunSessionID: "prior", RunLauncher: "claude"}
+		task := schedule.Task{ID: "job", Prompt: "Check files", Repeat: schedule.RepeatOnce, At: at, RunMachineID: "server", RunSessionID: "prior", RunLauncher: "claude"}
 		setTasks(s, task)
-		if _, err := s.runTask(task, at, time.Now(), false, false); err == nil || prepares.Load() != 1 || sends.Load() != 0 {
+		if _, err := s.schedule().RunTask(task, at, time.Now(), false, false); err == nil || prepares.Load() != 1 || sends.Load() != 0 {
 			t.Fatalf("resume preparation was not refused before sending: %v prepares=%d sends=%d", err, prepares.Load(), sends.Load())
 		}
 		_, runs := scheduleState(s)
-		if len(runs) != 1 || runs[0].Status != runFailed || runs[0].DeliveryUnknown {
+		if len(runs) != 1 || runs[0].Status != schedule.RunFailed || runs[0].DeliveryUnknown {
 			t.Fatalf("preparation recorded uncertain delivery: %+v", runs)
 		}
-		putLaunchers(t, s)            // the owner fixes the provider before the existing retry is due
-		time.Sleep(runRetryDelay / 2) // sleep-ok: advance the synctest clock past the production retry boundary, no wall time
+		putLaunchers(t, s)                     // the owner fixes the provider before the existing retry is due
+		time.Sleep(schedule.RunRetryDelay / 2) // sleep-ok: advance the synctest clock past the production retry boundary, no wall time
 		synctest.Wait()
 		if sends.Load() != 0 {
 			t.Fatal("preparation failure retried too early")
 		}
-		time.Sleep(runRetryDelay) // sleep-ok: advance the synctest clock past the production retry boundary, no wall time
+		time.Sleep(schedule.RunRetryDelay) // sleep-ok: advance the synctest clock past the production retry boundary, no wall time
 		synctest.Wait()
 		_, runs = scheduleState(s)
-		if sends.Load() != 1 || len(runs) != 2 || !runs[1].Retried || runs[1].Status != runOK || runs[1].SessionID != "prior" {
+		if sends.Load() != 1 || len(runs) != 2 || !runs[1].Retried || runs[1].Status != schedule.RunOK || runs[1].SessionID != "prior" {
 			t.Fatalf("preparation failure did not retain one retry: sends=%d runs=%+v", sends.Load(), runs)
 		}
-		time.Sleep(2 * runRetryDelay) // sleep-ok: advance the synctest clock past the production retry boundary, no wall time
+		time.Sleep(2 * schedule.RunRetryDelay) // sleep-ok: advance the synctest clock past the production retry boundary, no wall time
 		synctest.Wait()
 		if sends.Load() != 1 {
 			t.Fatal("preparation failure delivered more than once")
@@ -211,7 +225,7 @@ func TestTaskResumeModelPreparationRetriesBeforeSend(t *testing.T) {
 }
 
 func TestTaskExecutionBusyRefusalStartsFreshWithoutReplayingUnknown(t *testing.T) {
-	for _, repeat := range []string{repeatOnce, repeatInterval} {
+	for _, repeat := range []string{schedule.RepeatOnce, schedule.RepeatInterval} {
 		for _, uncertain := range []bool{false, true} {
 			name := repeat + "/refused"
 			if uncertain {
@@ -220,7 +234,7 @@ func TestTaskExecutionBusyRefusalStartsFreshWithoutReplayingUnknown(t *testing.T
 			t.Run(name, func(t *testing.T) {
 				f := newFakeHub().withMachine()
 				s := newTestService(t, f)
-				setTasks(s, Task{ID: "job", Prompt: "Check files", Repeat: repeat, EveryMinutes: 30, Enabled: repeat != repeatOnce})
+				setTasks(s, schedule.Task{ID: "job", Prompt: "Check files", Repeat: repeat, EveryMinutes: 30, Enabled: repeat != schedule.RepeatOnce})
 				setModel(t, s, "task.job", ModelBinding{Provider: "launcher.claude", Model: "chosen-model", Effort: "high"})
 				synctest.Test(t, func(t *testing.T) {
 					first, err := runNow(t, s, "job")
@@ -228,12 +242,19 @@ func TestTaskExecutionBusyRefusalStartsFreshWithoutReplayingUnknown(t *testing.T
 						t.Fatal(err)
 					}
 					wanted := f.lastSend(t)
+					firstPrompt, _ := wanted["text"].(string)
+					f.setItems(proto.Item{ID: "initial-prompt", Role: "user", Kind: proto.KindText, Text: firstPrompt},
+						proto.Item{ID: "initial-reply", Role: "assistant", Kind: proto.KindText, Text: "Done"}, turnDurationItem())
+					f.setSessions("server", proto.Session{SessionID: first.SessionID, Assistant: true, Status: proto.StatusDone, State: proto.StateIdle})
+					time.Sleep(2 * schedule.TurnPollInterval) // sleep-ok: let the first real terminal watcher finish in virtual time
+					synctest.Wait()
 					status := proto.StatusWorking // a one-off goes even while its conversation is busy
-					if repeat != repeatOnce {
+					if repeat != schedule.RepeatOnce {
 						status = proto.StatusIdle // background-only work is not the hub's foreground busy skip
 					}
 					f.setSessions("server", proto.Session{SessionID: first.SessionID, Launcher: "claude", Model: "older-model", Status: status})
 					var old, fresh atomic.Int32
+					var freshPrompt string
 					f.answerNode(DeviceAssistantSend, func(_ string, raw json.RawMessage) (any, error) {
 						var p map[string]any
 						_ = json.Unmarshal(raw, &p)
@@ -250,10 +271,11 @@ func TestTaskExecutionBusyRefusalStartsFreshWithoutReplayingUnknown(t *testing.T
 							return nil, errors.New("task execution context differs from this conversation; start a new conversation")
 						}
 						fresh.Add(1)
+						freshPrompt, _ = p["text"].(string)
 						return map[string]string{"session_id": "fresh"}, nil
 					})
 					task, _ := taskByID(s, "job")
-					got, err := s.runTask(task, time.Now(), time.Now(), false, false)
+					got, err := s.schedule().RunTask(task, time.Now(), time.Now(), false, false)
 					if uncertain {
 						if err == nil || got.SessionID != "" || fresh.Load() != 0 {
 							t.Fatalf("unknown delivery replaced its conversation: %+v %v", got, err)
@@ -262,8 +284,16 @@ func TestTaskExecutionBusyRefusalStartsFreshWithoutReplayingUnknown(t *testing.T
 						t.Fatalf("pre-delivery refusal did not start the chosen execution: %+v %v", got, err)
 					}
 					// End both synthetic turns inside this clock so no watcher outlives its fixture.
-					f.setSessions("server", proto.Session{SessionID: first.SessionID, State: proto.StateNeedsYou}, proto.Session{SessionID: "fresh", State: proto.StateNeedsYou})
-					time.Sleep(2 * runRetryDelay) // sleep-ok: advance the synctest clock past the production retry boundary, no wall time
+					if !uncertain {
+						if freshPrompt == "" || freshPrompt == firstPrompt {
+							t.Fatal("the replacement send did not provide its own current-run prompt")
+						}
+						f.setItems(proto.Item{ID: "fresh-prompt", Role: "user", Kind: proto.KindText, Text: freshPrompt},
+							proto.Item{ID: "fresh-reply", Role: "assistant", Kind: proto.KindText, Text: "Done"}, turnDurationItem())
+					}
+					f.setSessions("server", proto.Session{SessionID: first.SessionID, Status: proto.StatusDone, State: proto.StateIdle},
+						proto.Session{SessionID: "fresh", Status: proto.StatusDone, State: proto.StateIdle})
+					time.Sleep(2 * schedule.RunRetryDelay) // sleep-ok: advance the synctest clock past the production retry boundary, no wall time
 					synctest.Wait()
 					if old.Load() != 1 || fresh.Load() != map[bool]int32{true: 0, false: 1}[uncertain] {
 						t.Fatalf("delivery replayed: old=%d fresh=%d", old.Load(), fresh.Load())

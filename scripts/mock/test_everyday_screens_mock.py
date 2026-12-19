@@ -158,7 +158,8 @@ class EndToEndTests(unittest.TestCase):
         import subprocess
         env = {k: v for k, v in os.environ.items() if not k.startswith("MOCK_")}
         out = subprocess.run([sys.executable, "-I", str(HERE / "mock_hub.py"), "--help"],
-                             env=dict(env, PORT=str(free_port())), capture_output=True, text=True, timeout=120).stdout
+                             env=dict(env, PORT=str(free_port())), capture_output=True, text=True,
+                             encoding="utf-8", timeout=120).stdout
         self.assertIn("MOCK_TODO_FOLLOW=1", out)
         self.assertIn("MOCK_INBOX_OFFERS=old", out)
 

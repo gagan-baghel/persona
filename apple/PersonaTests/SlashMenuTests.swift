@@ -56,6 +56,16 @@ struct SlashMenuTests {
         #expect(SlashMenuRow.model.preview == nil)
     }
 
+    @Test func assistantSlashSuggestionsKeepPhrasesAndSavedPrompts() {
+        let saved = SavedPrompt(id: "sample", name: "sample", text: "Make a checklist.")
+        let rows = SlashMenuRow.slashRows(draft: "/", picked: nil, showsList: true, model: true, loop: false,
+                                        agentClear: false, mainClear: true, saved: [saved], includeMaintenance: false)
+        #expect(rows.map(\.word) == ["/继续", "/提交", "/汇报", "/clear", "/sample"])
+        #expect(rows.last?.text == "Make a checklist.")
+        let promptBar = PromptItems.commands(clear: true, includeMaintenance: false)
+        #expect(promptBar.map(\.name) == ["/继续", "/提交", "/汇报", "/clear"])
+    }
+
     /// The prompt bar runs Persona's own commands by id (#11410): a saved prompt named like one types its text, and
     /// `/permissions` opens the mode list only where it is offered.
     @Test func theBarRunsOnlyPersonasOwnCommands() throws {

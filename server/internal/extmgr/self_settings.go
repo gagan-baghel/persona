@@ -9,16 +9,20 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/mailwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/settingscatalog"
 )
 
 // The manager's part of persona_settings (docs/assistant/assistant.md "Current structure", Control Persona itself): the settings of what moved here
@@ -27,7 +31,7 @@ import (
 // the phone is the hub's (waitInteraction). The registry is the hub's, moved as it was.
 
 // selfSettings are the manager's settings (mail only with mail set up).
-func (h *Manager) selfSettings() []selfSetting {
+func (h *Manager) selfSettings(ctx context.Context) []selfSetting {
 	l := h.userLang()
 	rulesTitle, agentRulesTitle := ss(l, "title_inbox_rules"), ss(l, "title_agent_rules")
 	out := append(h.sourceRulesSettings(),
@@ -41,10 +45,10 @@ func (h *Manager) selfSettings() []selfSetting {
 			}},
 		selfSetting{key: "inbox.agent_rules", title: agentRulesTitle,
 			about: "the user's guidance for linking a needs-you inbox item to one of their running tasks; which items the AI twin takes on " +
-				"is set by inbox policies (POST /api/v1/inbox/policies), not here; " + h.twinState(),
+				"is set by inbox policies (POST /api/v1/inbox/policies), not here; " + h.twinState(ctx),
 			value: `a string ("" clears it)`,
 			get: func(ctx context.Context) (string, error) {
-				return h.withTwinOff(orNone(h.inboxAgentRules(ctx))), nil
+				return h.withTwinOff(ctx, orNone(h.inboxAgentRules(ctx))), nil
 			},
 			set: func(ctx context.Context, v json.RawMessage) (*selfChange, error) {
 				c, err := h.textSetting(ctx, v, agentRulesTitle, h.inboxAgentRules, "inbox.agent_rules")
@@ -57,11 +61,102 @@ func (h *Manager) selfSettings() []selfSetting {
 					if err != nil {
 						return out, err
 					}
-					return h.withTwinOff(out), nil
+					return h.withTwinOff(ctx, out), nil
 				}
 				return c, nil
-			}})
-	if h.mail != nil {
+			}},
+		selfSetting{key: inboxTwinKey, title: ss(l, "title_inbox_twin"),
+			about: "whether the AI twin works on inbox items on this assistant; changes take effect immediately and turning it off returns unfinished work to the user",
+			value: "a boolean (true turns it on, false turns it off)",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.FormatBool(state.Enabled), err
+			},
+			set: h.setInboxTwinSetting},
+		selfSetting{key: inboxTwinAutoStartAgentKey, title: ss(l, "title_inbox_twin_auto_start_agent"),
+			about: "whether the AI twin automatically starts suggested Agents after the configured wait window (default off); requires the AI twin to be enabled",
+			value: "a boolean (true turns it on, false turns it off)",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.FormatBool(state.AutoStartAgent), err
+			},
+			set: h.setInboxTwinAutoStartAgentSetting},
+		selfSetting{key: inboxTwinAutoStartDelayKey, title: ss(l, "title_inbox_twin_auto_start_delay"),
+			about: "minutes to wait before automatically starting an AI twin Agent suggestion (0 starts immediately; default 5; range 0–60)",
+			value: "an integer from 0 to 60",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.Itoa(state.AutoStartDelayMinutes), err
+			},
+			set: h.setInboxTwinAutoStartDelaySetting},
+		selfSetting{key: inboxTwinAutoStartDelaySecondsKey, title: ss(l, "title_inbox_twin_auto_start_delay_seconds"),
+			about: "wait time in seconds before auto-starting a kind=agent suggestion (0 starts immediately; default 300; range 0–3600; syncs with auto_start_delay_minutes)",
+			value: "an integer from 0 to 3600",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.Itoa(state.AutoStartDelaySeconds), err
+			},
+			set: h.setInboxTwinAutoStartDelaySecondsSetting},
+		selfSetting{key: inboxTwinAutoStartOffHoursOnlyKey, title: ss(l, "title_inbox_twin_off_hours_only"),
+			about: "whether global AI twin auto-start runs only during off-hours (outside Mon–Fri 09:00–19:00 in the user's timezone; default false)",
+			value: "a boolean (true restricts global auto-start to off-hours, false allows any time)",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.FormatBool(state.AutoStartOffHoursOnly), err
+			},
+			set: h.setInboxTwinOffHoursOnlySetting},
+		selfSetting{key: inboxTwinAutoStartOffHoursDelayKey, title: ss(l, "title_inbox_twin_off_hours_delay"),
+			about: "optional wait time in minutes during off-hours before auto-starting an Agent (null uses the normal delay; range 0–60)",
+			value: "an integer from 0 to 60, or null to use the normal delay",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				if state.AutoStartOffHoursDelayMinutes == nil {
+					return ss(l, "none"), err
+				}
+				return strconv.Itoa(*state.AutoStartOffHoursDelayMinutes), err
+			},
+			set: h.setInboxTwinOffHoursDelaySetting},
+		selfSetting{key: inboxTwinConcurrencyKey, title: ss(l, "title_inbox_twin_concurrency"),
+			about: "how many Inbox AI twin conversations or auto-started Agents may run at the same time (default 1; range 1–5)",
+			value: "an integer from 1 to 5",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.Itoa(state.Concurrency), err
+			},
+			set: h.setInboxTwinConcurrencySetting},
+		selfSetting{key: inboxTwinGroupDebounceKey, title: ss(l, "title_inbox_twin_group_debounce"),
+			about: "seconds to wait for rapid consecutive group chat messages to settle before starting or waking an AI twin turn (0 disables debounce; range 0–120)",
+			value: "an integer from 0 to 120",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.Itoa(state.GroupDebounceSeconds), err
+			},
+			set: h.setInboxTwinGroupDebounceSetting},
+		selfSetting{key: inboxTwinDMDebounceKey, title: ss(l, "title_inbox_twin_dm_debounce"),
+			about: "seconds to wait for rapid consecutive direct chat messages to settle before starting or waking an AI twin turn (0 disables DM debounce; range 0–120)",
+			value: "an integer from 0 to 120",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.Itoa(state.DMDebounceSeconds), err
+			},
+			set: h.setInboxTwinDMDebounceSetting},
+		selfSetting{key: inboxTwinActiveChatCooldownKey, title: ss(l, "title_inbox_twin_active_chat_cooldown"),
+			about: "cooldown window in seconds after the owner replies directly in a chat during which new messages wait longer before waking the AI twin (default 180; 0 disables; range 0–1800)",
+			value: "an integer from 0 to 1800",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.Itoa(state.ActiveChatCooldownSeconds), err
+			},
+			set: h.setInboxTwinActiveChatCooldownSetting},
+		selfSetting{key: inboxTwinSessionReuseKey, title: ss(l, "title_inbox_twin_session_reuse"),
+			about: "minutes within which consecutive matters in the same chat reuse the healthy AI twin context/session instead of starting from scratch (default 20; 0 disables; range 0–60)",
+			value: "an integer from 0 to 60",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.Itoa(state.SessionReuseWindowMinutes), err
+			},
+			set: h.setInboxTwinSessionReuseSetting})
+	if h.mailAvailable() {
 		out = append(out, selfSetting{key: "mail.accounts", title: ss(l, "title_mail"),
 			about: "the user's mail accounts: Persona reads them in the inbox and mail_* use them. add connects (IMAP and SMTP) before saving; " +
 				"the password is typed on the phone, never pass one. Gmail: with Google sign-in set up it is added in the app (Sign In with Google); otherwise a Gmail address with an app password (not the Google password; needs 2-Step Verification, made at myaccount.google.com/apppasswords) is typed in the app's Add Mail Account page. If the hub machine cannot reach Gmail, an admin sets google.proxy (http://[user:pass@]host:port or socks5://[user:pass@]host:port) in manager.json and restarts the hub",
@@ -75,12 +170,26 @@ func (h *Manager) selfSettings() []selfSetting {
 }
 
 // settingsList is extwire.HubSettingsList's answer.
-func (h *Manager) settingsList() []extwire.Setting {
+func (h *Manager) settingsList(ctx context.Context) []extwire.Setting {
 	out := []extwire.Setting{}
-	for _, s := range h.selfSettings() {
+	for _, s := range h.selfSettings(ctx) {
 		out = append(out, extwire.Setting{Key: s.key, Title: s.title, About: s.about, Value: s.value, Actions: s.actions()})
 	}
 	return out
+}
+
+// ListExtensionSettings serves the assistant directly, including when its link to the hub is down.
+func (h *Manager) ListExtensionSettings(ctx context.Context, filter assistantwire.SettingsFilter) (assistantwire.SettingsCatalog, error) {
+	if !h.ready(ctx) {
+		return assistantwire.SettingsCatalog{}, errAssistantOffline
+	}
+	return settingscatalog.Filter(filter, func(yield func(assistantwire.Setting) bool) {
+		for _, s := range h.selfSettings(ctx) {
+			if !yield(assistantwire.Setting{Key: s.key, Title: s.title, About: s.about, Value: s.value, Actions: s.actions()}) {
+				return
+			}
+		}
+	}), nil
 }
 
 // selfSetting is one thing Persona may change. A value setting has set; a list has add / remove.
@@ -95,6 +204,8 @@ type selfSetting struct {
 
 // selfChange is a change waiting for the phone: what the card says, what it asks for, and how it is made.
 type selfChange struct {
+	switchIdentity func() (string, string)
+	runtime        *runtimePatch
 	summary        string
 	fields         []proto.Field
 	preview        *settingPreview
@@ -103,10 +214,12 @@ type selfChange struct {
 }
 
 type settingPreview struct {
-	before   string
-	after    string
-	note     string
-	redacted bool
+	diff        *assistantwire.CardDiff
+	listChanges bool
+	before      string
+	after       string
+	note        string
+	redacted    bool
 }
 
 const maxSettingPreviewBytes = 64 * 1024
@@ -224,6 +337,16 @@ func settingCardToolInput(key, title, action string, value json.RawMessage, prev
 		if cutBefore || cutAfter {
 			payload["truncated"] = true
 		}
+		if diff := preview.diff; diff != nil {
+			raw, err := json.Marshal(diff)
+			if preview.listChanges && len(raw) > maxSettingPreviewBytes {
+				payload["truncated"] = true
+				raw, err = json.Marshal(compactListDiff(diff))
+			}
+			if err == nil && len(raw) <= maxSettingPreviewBytes {
+				payload["settings_diff"] = json.RawMessage(raw)
+			}
+		}
 	} else if len(bytes.TrimSpace(value)) > 0 {
 		if redacted := proto.RedactArgs(value); redacted != "" {
 			payload["value"] = json.RawMessage(redacted)
@@ -284,28 +407,43 @@ func (h *Manager) settingText(ctx context.Context, key, fallback string) string 
 }
 
 func (h *Manager) inboxRules(ctx context.Context) string {
-	return h.settingText(ctx, "inbox.rules", h.cfg.Inbox.Rules)
+	var fallback string
+	if h.cfg != nil {
+		fallback = h.cfg.Inbox.Rules
+	}
+	return h.settingText(ctx, "inbox.rules", fallback)
 }
 func (h *Manager) inboxAgentRules(ctx context.Context) string {
-	return h.settingText(ctx, "inbox.agent_rules", h.cfg.Inbox.Agent.Rules)
+	var fallback string
+	if h.cfg != nil {
+		fallback = h.cfg.Inbox.Agent.Rules
+	}
+	return h.settingText(ctx, "inbox.agent_rules", fallback)
 }
+
+const twinOnState = "the AI twin is on"
 
 // twinState tells the assistant, next to inbox.agent_rules, whether the AI twin runs at all: with it off, a rule
 // written there drafts nothing, yet the assistant told the user drafts would come (#5865).
-func (h *Manager) twinState() string {
-	if h.cfg.Inbox.Agent.Enabled {
-		return "the AI twin is on"
+func (h *Manager) twinState(ctx context.Context) string {
+	state, err := h.inboxTwin(ctx)
+	if err != nil {
+		return "the AI twin's setting is temporarily unavailable"
+	}
+	if state.Enabled {
+		return twinOnState
 	}
 	return "the AI twin is off on this hub (inbox.agent.enabled is false): it drafts nothing for any item, whatever this setting " +
 		"or the inbox policies say, until the user turns it on"
 }
 
 // withTwinOff adds to what reading or changing inbox.agent_rules returns that the AI twin is off, when it is.
-func (h *Manager) withTwinOff(s string) string {
-	if h.cfg.Inbox.Agent.Enabled {
+func (h *Manager) withTwinOff(ctx context.Context, s string) string {
+	state := h.twinState(ctx)
+	if state == twinOnState {
 		return s
 	}
-	return s + "\nNote: " + h.twinState() + "."
+	return s + "\nNote: " + state + "."
 }
 
 // textSetting changes a text setting kept in the manager's settings under key ("" deletes the override).
@@ -328,6 +466,7 @@ func (h *Manager) textSetting(ctx context.Context, v json.RawMessage, title stri
 		preview:        &settingPreview{before: before, after: text},
 		proposalDigest: settingProposalDigest(key, "set", before, text),
 		apply: func(ctx context.Context, _ map[string]string) (string, error) {
+			defer h.inbox.settings.Invalidate()
 			if err := h.store.PutSetting(ctx, key, text); err != nil {
 				return "", err
 			}
@@ -353,7 +492,7 @@ func (h *Manager) getMailAccounts(context.Context) (string, error) {
 func (h *Manager) addMailAccount(_ context.Context, v json.RawMessage) (*selfChange, error) {
 	l := h.userLang()
 	var guide func(lang, email string) string
-	if h.mail != nil {
+	if h.mailAvailable() {
 		guide = h.mail.PasswordGuide
 	}
 	req, summary, err := mailAccountRequest(l, v, guide)
@@ -502,16 +641,20 @@ func (s selfSetting) build(ctx context.Context, action string, value json.RawMes
 }
 
 func (h *Manager) personaSettings(ctx context.Context, machineID, sessionID string, args json.RawMessage) (string, error) {
+	if connector.HasRepeatedField(args) {
+		return "", errors.New("duplicate setting argument")
+	}
 	var a struct {
-		Action string          `json:"action"`
-		Key    string          `json:"key"`
-		Value  json.RawMessage `json:"value"`
-		ID     string          `json:"id"`
+		GrantScope bool            `json:"grant_scope"`
+		Action     string          `json:"action"`
+		Key        string          `json:"key"`
+		Value      json.RawMessage `json:"value"`
+		ID         string          `json:"id"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
 	}
-	s := findSelfSetting(h.selfSettings(), a.Key)
+	s := findSelfSetting(h.selfSettings(ctx), a.Key)
 	if s == nil {
 		return "", fmt.Errorf("no setting %q (action list shows them)", a.Key)
 	}
@@ -533,10 +676,15 @@ func (h *Manager) personaSettings(ctx context.Context, machineID, sessionID stri
 		CreatedAt:     time.Now().UTC(), ExpiresAt: time.Now().Add(15 * time.Minute).UTC()}
 	proposal := change.summary
 	expectedDigest := change.effectiveDigest(s.key, a.Action, proposal)
-	outcome, err := h.waitPrepared(ctx, ix, approval.Operation{
-		Replacement: machineID + "\x00" + sessionID + "\x00setting\x00" + s.key,
-		Denied:      "The user declined the change: nothing changed.",
-		Unanswered:  prompts.RenderSettingUnanswered(),
+	replacement := machineID + "\x00" + sessionID + "\x00setting\x00" + s.key
+	deniedText := "The user declined the change: nothing changed."
+	unansweredText := prompts.RenderSettingUnanswered()
+	durable := buildSettingDurable(machineID, sessionID, a.Action, s.key, a.ID, a.Value, proposal, expectedDigest, sensitive, ix, replacement, deniedText, unansweredText)
+	op := approval.Operation{
+		Replacement: replacement,
+		Denied:      deniedText,
+		Unanswered:  unansweredText,
+		Durable:     durable,
 		Apply: func(ctx context.Context, r proto.Resolution) (string, error) {
 			// Before clarification the original caller still owns this apply. If it
 			// stopped waiting while the answer arrived, preserve the old no-caller/
@@ -547,13 +695,23 @@ func (h *Manager) personaSettings(ctx context.Context, machineID, sessionID stri
 			}
 			// Rebuild the operation from the registry and current state. Only the
 			// exact visible proposal on the card may execute.
-			current := findSelfSetting(h.selfSettings(), a.Key)
+			current := findSelfSetting(h.selfSettings(ctx), a.Key)
 			if current == nil || !current.supportsAction(a.Action) {
 				return "", approval.ErrStale
 			}
 			fresh, err := current.build(ctx, a.Action, a.Value, a.ID)
 			if err != nil {
 				return "", err
+			}
+			if change.switchIdentity != nil {
+				if fresh == nil || fresh.switchIdentity == nil {
+					return "", approval.ErrStale
+				}
+				a, b := change.switchIdentity()
+				c, d := fresh.switchIdentity()
+				if a == "" || a != c || b != d {
+					return "", approval.ErrStale
+				}
 			}
 			if fresh == nil || fresh.apply == nil || fresh.summary != proposal ||
 				fresh.effectiveDigest(s.key, a.Action, fresh.summary) != expectedDigest {
@@ -566,7 +724,29 @@ func (h *Manager) personaSettings(ctx context.Context, machineID, sessionID stri
 			}
 			return fresh.apply(ctx, r.Values)
 		},
-	})
+	}
+	if change.runtime != nil && a.Action == "set" && !sensitive {
+		op.ExtensionConfig = change.runtime
+	}
+	if change.switchIdentity != nil && !sensitive && len(change.fields) == 0 && a.Action == "set" && (string(a.Value) == "true" || string(a.Value) == "false") {
+		op.ScopedSwitch = func() (string, string, string, bool, bool) {
+			install, rev := change.switchIdentity()
+			id := strings.TrimSuffix(strings.TrimPrefix(s.key, extensionSettingPrefix), extensionEnabledSuffix)
+			if live := h.extensions.reg.Snapshot(id); live != nil && live.Record.InstalledAt.UTC().String()+"/"+live.Record.Version == install {
+				rev = switchRevision(live)
+			} else {
+				install, rev = "", ""
+			}
+			return s.key, install, rev, string(a.Value) == "true", a.GrantScope
+		}
+		if a.GrantScope {
+			ix.Summary = i18n.T(h.userLang(), "extmgr-assistant_tools.grant_switch", i18n.Args{"key": s.key}) + "\n" + ix.Summary
+			op.Durable = nil
+		}
+	} else if a.GrantScope {
+		return "", errors.New("grant scope requires an individual boolean extension switch")
+	}
+	outcome, err := h.waitPrepared(ctx, ix, op)
 	return outcome.Text, err
 }
 

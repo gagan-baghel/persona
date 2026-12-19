@@ -51,6 +51,9 @@ func isolate(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	// os.UserHomeDir reads USERPROFILE on Windows: without it the service tests installed their launchd and systemd
+	// files under the real profile (#32462).
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("PERSONA_HOME", filepath.Join(home, ".persona"))
 	t.Setenv("PERSONA_HOME", filepath.Join(home, ".persona"))
 	t.Setenv("PERSONA_DATABASE_URL", "")
@@ -61,6 +64,7 @@ func isolate(t *testing.T) string {
 // The code is traded once for manager.json in the default directory; without Docker for its database and no
 // --database-url nothing is traded (the code works once); a code the hub does not take says so.
 func TestJoin(t *testing.T) {
+	assumeManagerDatabaseCompatible(t)
 	home := isolate(t)
 	j := &joinHub{}
 	srv := httptest.NewServer(j)
@@ -148,6 +152,7 @@ func TestNoDatabaseSpendsNoCode(t *testing.T) {
 
 // `manager join` prints where it is and what is next; run --join skips the join once manager.json is there.
 func TestJoinCommandAndArgs(t *testing.T) {
+	assumeManagerDatabaseCompatible(t)
 	isolate(t)
 	srv := httptest.NewServer(&joinHub{})
 	defer srv.Close()
@@ -217,6 +222,7 @@ func checkReplaced(t *testing.T, path string, old *os.File, had []byte, want str
 // cut short in place, so a crash mid-write cannot leave systemd or launchd a broken one. A former name that links to
 // the file keeps linking to it (the file it names is replaced, not the link).
 func TestInstallReplacesTheServiceFile(t *testing.T) {
+	assumeManagerDatabaseCompatible(t)
 	for _, c := range []struct {
 		name, goos string
 		linked     bool
@@ -283,6 +289,7 @@ func TestInstallReplacesTheServiceFile(t *testing.T) {
 
 // install writes the user unit and enables and restarts it; uninstall takes it away and keeps the directory.
 func TestInstallSystemd(t *testing.T) {
+	assumeManagerDatabaseCompatible(t)
 	home := isolate(t)
 	dir := filepath.Join(home, ".persona", "managers", "m-0a1b2c")
 	if err := assistant.WriteManagerConfig(dir, assistant.ManagerConfig{ID: "m-0a1b2c", Name: "工作", Hub: "http://[fd00::20]:18660", Token: "t"}); err != nil {
@@ -414,6 +421,7 @@ func TestInstallLaunchdRetriesBootstrap(t *testing.T) {
 // clear) unless --allow-plaintext; a code the hub doesn't take is a configuration error (exit 2), so a container's
 // restart doesn't loop on it.
 func TestJoinPlaintextAndBadCode(t *testing.T) {
+	assumeManagerDatabaseCompatible(t)
 	isolate(t)
 	j := &joinHub{}
 	srv := httptest.NewServer(j)
@@ -468,6 +476,7 @@ func nat64At64(a, b, c, d byte) string {
 // Only the hub's own refusal of a plaintext join (403 tls_required) is a configuration error; any other 403 (a
 // proxy's, say) is a plain one.
 func TestJoinForbidden(t *testing.T) {
+	assumeManagerDatabaseCompatible(t)
 	isolate(t)
 	var body atomic.Value
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -494,6 +503,7 @@ func TestJoinForbidden(t *testing.T) {
 // A code the hub refuses (used, expired) makes run --join wait instead of exiting (a container's restart would
 // try it again and again): one line says what to do, and once a join by hand writes manager.json it goes on.
 func TestRunJoinWaitsOnARefusedCode(t *testing.T) {
+	assumeManagerDatabaseCompatible(t)
 	isolate(t)
 	t.Setenv("PATH", t.TempDir()) // no docker
 	j := &joinHub{}
@@ -546,6 +556,7 @@ func TestRunJoinWaitsOnARefusedCode(t *testing.T) {
 // Without --dir, a refused code is the configuration error (exit 2): there is no directory to wait on, and waiting
 // for "the one manager of this computer" would run another manager's directory when there is exactly one.
 func TestRunJoinWithoutDirDoesNotTakeAnotherManager(t *testing.T) {
+	assumeManagerDatabaseCompatible(t)
 	isolate(t)
 	t.Setenv("PATH", t.TempDir()) // no docker
 	j := &joinHub{}
@@ -726,6 +737,7 @@ func TestAwaitRestartHubDown(t *testing.T) {
 
 // A database the user gave is used as it is: no docker, and uninstall leaves it alone.
 func TestGivenDatabaseIsLeftAlone(t *testing.T) {
+	assumeManagerDatabaseCompatible(t)
 	home := isolate(t)
 	dir := filepath.Join(home, "m")
 	given := "postgres://me:pw@[fd00::21]:5432/mine"
@@ -737,7 +749,7 @@ func TestGivenDatabaseIsLeftAlone(t *testing.T) {
 	e := &env{stdout: &out, goos: "plan9", home: home, look: func(string) (string, error) { return "", os.ErrNotExist }}
 	d.wire(e)
 	c, _ := assistant.ReadManagerConfig(dir)
-	if made, err := e.ownDatabase(context.Background(), dir, c); err != nil || made || len(d.calls) != 0 {
+	if made, err := e.prepareDatabase(context.Background(), dir, c); err != nil || made || len(d.calls) != 0 {
 		t.Fatalf("given: %v %v %v", made, err, d.calls)
 	}
 	if err := cmdUninstall(context.Background(), e, []string{"--dir", dir, "--purge"}); err != nil || len(d.calls) != 0 ||
@@ -759,12 +771,12 @@ func TestOwnDatabaseNeedsDocker(t *testing.T) {
 	e := &env{stdout: io.Discard, look: func(string) (string, error) { return "", os.ErrNotExist }}
 	d.wire(e)
 	var ce ConfigError
-	if _, err := e.ownDatabase(context.Background(), dir, c); !errors.As(err, &ce) || !strings.Contains(err.Error(), "--database-url") {
+	if _, err := e.prepareDatabase(context.Background(), dir, c); !errors.As(err, &ce) || !strings.Contains(err.Error(), "--database-url") {
 		t.Fatalf("no docker: %v", err)
 	}
 	d.denied = true
 	e.look = func(name string) (string, error) { return "/usr/bin/" + name, nil }
-	if _, err := e.ownDatabase(context.Background(), dir, c); !errors.As(err, &ce) || !strings.Contains(err.Error(), "usermod") {
+	if _, err := e.prepareDatabase(context.Background(), dir, c); !errors.As(err, &ce) || !strings.Contains(err.Error(), "usermod") {
 		t.Fatalf("denied: %v", err)
 	}
 }
@@ -793,7 +805,7 @@ func (d *fakeDocker) run(_ context.Context, env []string, name string, args ...s
 	switch {
 	case strings.HasPrefix(call, "docker info") && d.down:
 		return []byte("Cannot connect to the Docker daemon"), errors.New("exit status 1")
-	case strings.HasPrefix(call, "docker volume inspect") && d.noVolume:
+	case strings.HasPrefix(call, "docker volume inspect") && (d.noVolume || !d.exists):
 		return []byte("no such volume"), errors.New("exit status 1")
 	case strings.HasPrefix(call, "docker inspect -f {{.State.Status}}") && !d.exists:
 		return []byte("No such object"), errors.New("exit status 1")
@@ -829,6 +841,7 @@ func (d *fakeDocker) count(prefix string) int {
 // traded; a container given its database through PERSONA_MANAGER_DATABASE_URL (`run --join`, never on a command line)
 // keeps it; another database given into a directory whose container install made says the container is left unused.
 func TestJoinAgainAndDatabaseFromTheEnvironment(t *testing.T) {
+	assumeManagerDatabaseCompatible(t)
 	home := isolate(t)
 	t.Setenv("PATH", t.TempDir()) // no docker
 	srv := httptest.NewServer(&joinHub{})
@@ -892,7 +905,7 @@ func TestLostDatabaseAndDockerDown(t *testing.T) {
 		getenv: func(string) string { return "" }}
 	d.wire(e)
 	d.noVolume = true
-	if made, err := e.ownDatabase(context.Background(), dir, &c); err != nil || !made || !strings.Contains(out.String(), "建了一个新的空库") {
+	if made, err := e.prepareDatabase(context.Background(), dir, &c); err != nil || !made || !strings.Contains(out.String(), "建了一个新的空库") {
 		t.Fatalf("lost: %v %v %s", made, err, out.String())
 	}
 	d.down = true
@@ -927,6 +940,7 @@ func TestJoinRefusesADanglingManagerJSONFirst(t *testing.T) {
 // A 3xx redirect from the hub (or an intermediary) must never be followed: Go's http.Client would otherwise replay the
 // POST body containing the one-time install code on 307/308 to another origin or downgrade https:// to plaintext http://.
 func TestJoinDoesNotFollowRedirects(t *testing.T) {
+	assumeManagerDatabaseCompatible(t)
 	docker := func(context.Context) error { return nil }
 	statuses := []int{
 		http.StatusMovedPermanently,

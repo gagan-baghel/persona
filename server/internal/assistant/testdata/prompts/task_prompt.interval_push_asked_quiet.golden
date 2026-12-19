@@ -1,0 +1,5 @@
+⏰ 新邮件（定时任务，每 5 分钟）
+（Persona 会按时再运行它，不用再用 schedule_followup 安排下一次。）
+（这个任务只在你用 notify_user 时才推送到手机：有用户需要知道的事就用 notify_user 推一条，没有就调用 schedule_run_quiet 写一句摘要再简短说一句，这次运行不推送、不标未读。）
+
+看看邮箱有没有新邮件，有就告诉我

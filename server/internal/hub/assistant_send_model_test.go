@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -40,11 +41,11 @@ func TestAFollowUpKeepsItsConversationsLauncher(t *testing.T) {
 	n.known["main"], n.known["side"], n.known["daily"] = true, true, true
 	n.mu.Unlock()
 	seedTasks(t, h,
-		assistant.Task{ID: "fu_main", Prompt: "会前准备", Repeat: "once", Enabled: true, MachineID: "server", SessionID: "main", CreatedBy: "assistant"},
-		assistant.Task{ID: "fu_side", Prompt: "再看一眼", Repeat: "once", Enabled: true, MachineID: "server", SessionID: "side", CreatedBy: "assistant"},
-		assistant.Task{ID: "own", Prompt: "早报", Repeat: "daily", Time: "09:00", Enabled: true},
-		assistant.Task{ID: "r", Prompt: "早报", Repeat: "daily", Time: "09:00", Enabled: true, RunMachineID: "server", RunSessionID: "daily", RunLauncher: "conv"},
-		assistant.Task{ID: "fu_daily", Prompt: "会前准备", Repeat: "once", Enabled: true, MachineID: "server", SessionID: "daily", CreatedBy: "assistant"})
+		schedule.Task{ID: "fu_main", Prompt: "会前准备", Repeat: "once", Enabled: true, MachineID: "server", SessionID: "main", CreatedBy: "assistant"},
+		schedule.Task{ID: "fu_side", Prompt: "再看一眼", Repeat: "once", Enabled: true, MachineID: "server", SessionID: "side", CreatedBy: "assistant"},
+		schedule.Task{ID: "own", Prompt: "早报", Repeat: "daily", Time: "09:00", Enabled: true},
+		schedule.Task{ID: "r", Prompt: "早报", Repeat: "daily", Time: "09:00", Enabled: true, RunMachineID: "server", RunSessionID: "daily", RunLauncher: "conv"},
+		schedule.Task{ID: "fu_daily", Prompt: "会前准备", Repeat: "once", Enabled: true, MachineID: "server", SessionID: "daily", CreatedBy: "assistant"})
 	connectAssistant(t, h) // the follow-ups are the assistant's, the launcher and model they run on its decision
 	for _, c := range []struct{ task, session, launcher, model, effort string }{
 		{"fu_main", "main", "conv", "", "high"},

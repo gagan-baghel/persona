@@ -2,10 +2,23 @@ package assistant
 
 import (
 	"context"
+	"errors"
+	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+// assertReadonlyUnsupported asserts err is the coded read-only fail-closed refusal
+// (rpc.Error code "readonly_unsupported") from the unified capability resolve.
+func assertReadonlyUnsupported(t *testing.T, err error) {
+	t.Helper()
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != "readonly_unsupported" {
+		t.Fatalf("want readonly_unsupported, got %v", err)
+	}
+}
 
 // Shortcuts the tests use into the assistant's own code paths, with the defaults a test wants. Production calls the
 // functions underneath (triage, replyInboxFrom, linkTaskFor, acceptTry, inboxAgentFor) with its own arguments.
@@ -86,3 +99,10 @@ func (b *inboxBook) inboxAgentPromptFor(it *InboxItem, owner string, kbc *prompt
 // after acting sees them. The caller must know nothing else is recording events meanwhile (no Run,
 // no triage goroutine from workTick), as a WaitGroup's Add from zero must not race its Wait.
 func (s *Service) waitWorkEvents() { s.work.eventWrites.Wait() }
+
+// withKnowledge gives s, a Service a test built as a literal, the knowledge component New gives every Service, with
+// no knowledge base: a literal's knowledge field is nil.
+func withKnowledge(s *Service) *Service {
+	s.knowledge = newKnowledge(s, nil)
+	return s
+}

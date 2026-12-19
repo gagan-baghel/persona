@@ -1210,7 +1210,7 @@
     },
     {
       "name": "a_routed_terminal_question_is_held",
-      "description": "A parsed terminal question that went to its task's supervisor (delegating, kind screen) is the supervisor's until it passes it up with ask_escalate: the card is in no row and its session, whose needs_you comes only from the terminal dialog behind it, is no row either, so nothing lists or counts it. The owner confirmed D11's case for routed terminal questions on 2026-11-23 (docs/plans/plan-derived-counts.md, 6.1).",
+      "description": "A parsed terminal question that went to its task's supervisor (delegating, kind screen) is the supervisor's until it passes it up with ask_escalate: the card is in no row and its session, whose needs_you comes only from the terminal dialog behind it, is no row either, so nothing lists or counts it. The same rule covers routed terminal questions.",
       "input": {
         "sessions": [
           {
@@ -1276,7 +1276,7 @@
             "android/core/domain/src/main/kotlin/persona/core/domain/sort/AgentsNeedsYou.kt needsYouBadgeRows",
             "android/app/src/main/java/persona/android/ui/ShellCounts.kt agentRows",
             "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsListInfo.kt agentNeedsYouRows",
-            "docs/plans/plan-derived-counts.md 6.1, D11"
+            "docs/plans/plan-derived-counts.md 6.1"
           ],
           "replace": {
             "rows": [
@@ -1295,7 +1295,7 @@
         "apple/Shared/Models.swift Interaction.supervisorHeld",
         "apple/Persona/Views/Chats/AgentsNeedsYouRows.swift AgentsNeedsYou.rows",
         "android/core/domain/src/main/kotlin/persona/core/domain/sort/AgentsNeedsYou.kt needsYouRows",
-        "docs/plans/plan-derived-counts.md 6.1, D11"
+        "docs/plans/plan-derived-counts.md 6.1"
       ]
     },
     {
@@ -1381,7 +1381,7 @@
             "android/core/domain/src/main/kotlin/persona/core/domain/sort/AgentsNeedsYou.kt needsYouBadgeRows",
             "android/app/src/main/java/persona/android/ui/ShellCounts.kt agentRows",
             "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsListInfo.kt agentNeedsYouRows",
-            "docs/plans/plan-derived-counts.md 6.1, D11"
+            "docs/plans/plan-derived-counts.md 6.1"
           ],
           "replace": {
             "rows": [

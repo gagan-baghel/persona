@@ -6,7 +6,7 @@ export const forwardMaximum = 30;
 export const forwardTotalCharacters = 60000;
 export function forwardLimit(count:number):number { return Math.min(20000,Math.floor(forwardTotalCharacters/Math.max(1,count))); }
 export interface ForwardSource {
-  machineID:string; sessionID:string; item:string; role:string; author:string; chat:string; project:string; machine:string; time:string;
+  machineID:string; sessionID:string; item:string; role:string; author:string; chat:string; project:string; machine:string; time:string; url?:string;
 }
 export interface ForwardBlock {
   kind:string; title:string; url:string; msg:string; role:string; author:string; chat:string;
@@ -102,7 +102,7 @@ export function forwardedBody(raw:string,machine:string,cap:number,cut:string,fi
  return cutBody(parts.concat(files).join('\n\n'),cap,cut);
 }
 export function makeForward(source:ForwardSource,text:string,title:string):ForwardBlock {
- return {kind:'forward',title,url:forwardURL(source.machineID,source.sessionID,source.item),msg:source.item,role:source.role,author:source.author,chat:source.chat,project:source.project,machine:source.machine,time:source.time,text};
+ return {kind:'forward',title,url:source.url||forwardURL(source.machineID,source.sessionID,source.item),msg:source.item,role:source.role,author:source.author,chat:source.chat,project:source.project,machine:source.machine,time:source.time,text};
 }
 export function forwardSendNote(text:string,count:number,single:string,several:string):string {
  return text.trim() || !count ? text : count===1 ? single : several;

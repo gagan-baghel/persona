@@ -6,7 +6,7 @@ import { HubUnreachableError, isNetworkFailure } from "../lib/network-failure";
 import { currentLanguage, t } from "../i18n";
 import { previewConsent } from "../lib/extension-model";
 import { catalogOf, catalogQuery, marketView, type Catalog, type Market, type ExtensionRemovalResult } from "../lib/extension-market";
-import type { AddedMachine, AdminExtension, AdminExtensions, ConnectorRepair, ExtensionMetrics, ExtensionPreview, LinkPair, LogLine, LogsPage, MeshView, MetricsOverview, MetricsWindow, UsageSource, UsageSourceInput, UsageSources, UsageSourceType, UsageTestResult } from "./types";
+import type { AddedMachine, AdminArtifactPermanentDeleteResponse, AdminArtifactRevokeResponse, AdminArtifactsListResponse, AdminArtifactsPauseResponse, AdminExtension, AdminExtensions, AdminManagersView, AdminOwnerOverviewResponse, AdminSessionsResponse, AdminShareRevokeResult, ConnectorRepair, DeviceOwnerBinding, ExtensionMetrics, ExtensionPreview, LinkPair, LogLine, LogsPage, ManagerOwnerBinding, MeshView, MetricsOverview, MetricsWindow, OwnerSubject, OwnershipInspection, SessionAttributionResult, UsageSource, UsageSourceInput, UsageSources, UsageSourceType, UsageTestResult } from "./types";
 
 export class AdminError extends Error {
   status: number;
@@ -44,7 +44,7 @@ export function handleLoginRequired(fn: () => void) {
 
 type Method = "GET" | "POST" | "PUT" | "DELETE";
 
-export async function adminApi<T>(path: string, method: Method = "GET", json?: unknown, assistantId?: string): Promise<T> {
+export async function adminApi<T>(path: string, method: Method = "GET", json?: unknown, assistantId?: string, signal?: AbortSignal): Promise<T> {
   // the hub writes its error text in this language (docs/protocol/i18n.md "Protocol")
   const headers: Record<string, string> = { "Accept-Language": currentLanguage() };
   if (assistantId !== undefined) headers[MANAGER_HEADER] = assistantId;
@@ -54,7 +54,7 @@ export async function adminApi<T>(path: string, method: Method = "GET", json?: u
     body = JSON.stringify(json ?? {});
     if (csrf) CSRF_HEADERS.forEach(name => headers[name] = csrf);
   }
-  return answer<T>(await transport(`/api/v1/admin${path}`, { method, headers, body, credentials: "same-origin", cache: "no-store" }));
+  return answer<T>(await transport(`/api/v1/admin${path}`, { method, headers, body, credentials: "same-origin", cache: "no-store", ...(signal && { signal }) }));
 }
 
 // adminUpload posts a file as it is (application/octet-stream): the one admin write whose body is not JSON (an extension
@@ -89,41 +89,59 @@ async function answer<T>(res: Response): Promise<T> {
   return data as T;
 }
 
-const MESSAGES: Record<string, string> = {
-  bad_password: t("admin-api.err_bad_password"),
-  weak_password: t("admin-api.err_weak_password"),
-  already_set: t("admin-api.err_already_set"),
-  setup_local_only: t("admin-api.err_setup_local_only"),
-  setup_code_required: t("admin-api.err_setup_code_required"),
-  bad_setup_code: t("admin-api.err_bad_setup_code"),
-  login_required: t("admin-api.err_login_required"),
-  csrf: t("admin-api.err_csrf"),
-  tls_required: t("admin-api.err_tls_required"),
-  widen_cli_only: t("admin-api.err_widen_cli_only"),
-  from_env: t("admin-api.err_from_env"),
-  would_lock_you_out: t("admin-api.err_would_lock_you_out"),
-  invalid_cidr: t("admin-api.err_invalid_cidr"),
-  invalid_id: t("admin-api.err_invalid_id"),
-  invalid_ssh_host: t("admin-api.err_invalid_ssh_host"),
-  invalid_name: t("admin-api.err_invalid_name"),
-  invalid_proxy: t("admin-api.err_invalid_proxy"),
-  invalid_kind: t("admin-api.err_invalid_kind"),
-  ssh_unsupported: t("admin-api.err_ssh_unsupported"),
-  not_service: t("admin-api.err_not_service"),
-  exists: t("admin-api.err_exists"),
-  not_active: t("admin-api.err_not_active"),
-  not_link: t("admin-api.err_not_link"),
-  not_in_group: t("admin-api.err_not_in_group"),
-  not_supervised: t("admin-api.err_not_supervised"),
-  not_implemented: t("admin-api.err_not_implemented"),
-  invalid_address: t("admin-api.err_invalid_address"),
-  unreachable: t("admin-api.err_unreachable"),
-  invalid_code: t("admin-api.err_invalid_code"),
-  no_plugins: t("admin-api.err_no_plugins"),
-  busy: t("admin-api.err_busy"),
-  too_large: t("admin-api.err_too_large"),
-  confirm_required: t("admin-api.err_confirm_required"),
-  no_markets: t("admin-api.err_no_markets"),
+const MESSAGE_KEYS: Record<string, string> = {
+  bad_password: "admin-api.err_bad_password",
+  weak_password: "admin-api.err_weak_password",
+  already_set: "admin-api.err_already_set",
+  setup_local_only: "admin-api.err_setup_local_only",
+  setup_code_required: "admin-api.err_setup_code_required",
+  bad_setup_code: "admin-api.err_bad_setup_code",
+  login_required: "admin-api.err_login_required",
+  csrf: "admin-api.err_csrf",
+  tls_required: "admin-api.err_tls_required",
+  widen_cli_only: "admin-api.err_widen_cli_only",
+  from_env: "admin-api.err_from_env",
+  would_lock_you_out: "admin-api.err_would_lock_you_out",
+  invalid_cidr: "admin-api.err_invalid_cidr",
+  invalid_id: "admin-api.err_invalid_id",
+  invalid_ssh_host: "admin-api.err_invalid_ssh_host",
+  invalid_name: "admin-api.err_invalid_name",
+  invalid_proxy: "admin-api.err_invalid_proxy",
+  invalid_kind: "admin-api.err_invalid_kind",
+  ssh_unsupported: "admin-api.err_ssh_unsupported",
+  not_service: "admin-api.err_not_service",
+  exists: "admin-api.err_exists",
+  not_active: "admin-api.err_not_active",
+  not_link: "admin-api.err_not_link",
+  not_in_group: "admin-api.err_not_in_group",
+  not_supervised: "admin-api.err_not_supervised",
+  not_implemented: "admin-api.err_not_implemented",
+  invalid_address: "admin-api.err_invalid_address",
+  unreachable: "admin-api.err_unreachable",
+  invalid_code: "admin-api.err_invalid_code",
+  no_plugins: "admin-api.err_no_plugins",
+  busy: "admin-api.err_busy",
+  too_large: "admin-api.err_too_large",
+  confirm_required: "admin-api.err_confirm_required",
+  no_markets: "admin-api.err_no_markets",
+  enrollment_conflict: "admin-api.err_enrollment_conflict",
+  inspection_changed: "admin-api.err_inspection_changed",
+  source_changed: "admin-api.err_inspection_changed",
+  ownership_conflict: "admin-api.err_ownership_conflict",
+  source_incomplete: "admin-api.err_source_incomplete",
+  source_unsupported: "admin-api.err_source_unsupported",
+  source_limit: "admin-api.err_source_limit",
+  node_outdated: "admin-api.err_node_outdated",
+  machine_offline: "admin-api.err_machine_offline",
+  mesh_machine_unsupported: "admin-api.err_mesh_machine_unsupported",
+  authority_unavailable: "admin-api.err_authority_unavailable",
+  manager_unsupported: "admin-api.err_manager_unsupported",
+  revision_conflict: "admin-api.err_revision_conflict",
+  share_changed: "admin-api.err_revision_conflict",
+  manager_owner_unbound: "admin-api.err_manager_owner_unbound",
+  assistant_offline: "admin-api.err_assistant_offline",
+  no_manager: "admin-api.err_no_manager",
+  invalid_manager: "admin-api.err_invalid_manager",
 };
 
 // errorText is what a person reads for a failed call. Codes not listed here (pair_failed, member_hub,
@@ -131,7 +149,8 @@ const MESSAGES: Record<string, string> = {
 export function errorText(e: unknown): string {
   if (e instanceof AdminError) {
     if (e.code === "rate_limited") return e.retryAfter ? t("admin-api.rate_limited_seconds", { count: e.retryAfter }) : t("admin-api.rate_limited");
-    return MESSAGES[e.code] ?? e.message;
+    const key = MESSAGE_KEYS[e.code];
+    return key ? t(key) : e.message;
   }
   if (isNetworkFailure(e)) return t("admin-api.hub_unreachable");
   return e instanceof Error ? e.message : String(e);
@@ -142,6 +161,20 @@ export function errorText(e: unknown): string {
 const enc = encodeURIComponent;
 
 export const getMesh = () => adminApi<MeshView>("/mesh");
+
+/** Read-only assistant roster (`GET /api/v1/admin/managers`). Returns null on older hubs (404). */
+export async function getAdminManagers(signal?: AbortSignal): Promise<AdminManagersView | null> {
+  try {
+    const view = await adminApi<AdminManagersView>("/managers", "GET", undefined, undefined, signal);
+    return {
+      managers: Array.isArray(view.managers) ? view.managers : [],
+      default: typeof view.default === "string" ? view.default : "",
+    };
+  } catch (e) {
+    if (e instanceof AdminError && e.status === 404) return null;
+    throw e;
+  }
+}
 
 // setCenter makes hubId (this hub's own id too) the group's center. confirm: go ahead although the center now in place
 // cannot be reached (409 confirm_required without it; that hub becomes a member when it comes back).
@@ -322,3 +355,49 @@ export const editUsageSource = (id: string, s: UsageSourceInput) => adminApi<{ s
 export const removeUsageSource = (id: string) => adminApi<{ ok: boolean }>(`/usage-sources/${enc(id)}`, "DELETE");
 // testUsageSource reads once, read-only, and saves nothing. With id the saved key is used at the saved address unless clear_key is set.
 export const testUsageSource = (s: { id?: string; type: UsageSourceType; url: string; key?: string; clear_key?: boolean }) => adminApi<UsageTestResult>("/usage-sources/test", "POST", s);
+
+// ── trusted sharing ownership (docs/server/agent-sharing.md "Trusted ownership") ──
+
+export const getOwnerSubjects = () => adminApi<{ subjects?: OwnerSubject[] }>("/owner-subjects").then((r) => r.subjects ?? []);
+export const getOwnerSubjectsOverview = () => adminApi<AdminOwnerOverviewResponse>("/owner-subjects/overview");
+export const createOwnerSubject = (label: string, reason: string) => adminApi<OwnerSubject>("/owner-subjects", "POST", { label, reason });
+export const renameOwnerSubject = (subject: string, label: string, expectedRevision: number, reason: string) =>
+  adminApi<OwnerSubject>(`/owner-subjects/${enc(subject)}`, "PUT", { label, expected_revision: expectedRevision, reason });
+export const getDeviceOwner = (credentialId: string) => adminApi<DeviceOwnerBinding>(`/devices/${enc(credentialId)}/owner`);
+export const enrollDeviceOwner = (credentialId: string, ownerSubject: string, expectedRevision: number, reason: string) =>
+  adminApi<DeviceOwnerBinding>(`/devices/${enc(credentialId)}/owner`, "PUT", { owner_subject: ownerSubject, expected_revision: expectedRevision, reason });
+export const withdrawDeviceOwner = (credentialId: string, expectedRevision: number, reason: string) =>
+  adminApi<DeviceOwnerBinding>(`/devices/${enc(credentialId)}/owner`, "DELETE", { expected_revision: expectedRevision, reason });
+export const getAdminSessions = (machineId: string, q?: string) => {
+  const params = new URLSearchParams({ machine_id: machineId });
+  if (q && q.trim()) params.set("q", q.trim());
+  return adminApi<AdminSessionsResponse>(`/sessions?${params.toString()}`);
+};
+export const inspectSessionOwnership = (machineId: string, sessionId: string) =>
+  adminApi<OwnershipInspection>(`/sessions/${enc(machineId)}/${enc(sessionId)}/ownership-inspection`);
+export const attributeSessionOwner = (
+  machineId: string,
+  sessionId: string,
+  payload: { verification_id: string; verification_version: string; owner_subject: string; expected_owner_revision: 0; confirmed: true; reason: string },
+) => adminApi<SessionAttributionResult>(`/sessions/${enc(machineId)}/${enc(sessionId)}/owner`, "POST", payload);
+export const getManagerOwner = (managerId: string) =>
+  adminApi<ManagerOwnerBinding>(`/managers/${enc(managerId)}/owner`);
+export const bindManagerOwner = (managerId: string, ownerSubject: string, expectedRevision: number, reason: string) =>
+  adminApi<ManagerOwnerBinding>(`/managers/${enc(managerId)}/owner`, "PUT", { owner_subject: ownerSubject, expected_revision: expectedRevision, reason });
+export const unbindManagerOwner = (managerId: string, expectedRevision: number, reason: string) =>
+  adminApi<ManagerOwnerBinding>(`/managers/${enc(managerId)}/owner`, "DELETE", { expected_revision: expectedRevision, reason });
+export const revokeAdminShare = (shareId: string, payload: { manager_id?: string; expected_revision: number; reason: string }) =>
+  adminApi<AdminShareRevokeResult>(`/shares/${enc(shareId)}`, "DELETE", payload);
+
+// ── web publishing (docs/server/web-publishing.md): tokenless inventory, global pause, force offline ──
+
+export const getAdminArtifacts = () => adminApi<AdminArtifactsListResponse>("/artifacts");
+export const setAdminArtifactsPause = (paused: boolean, reason: string) =>
+  adminApi<AdminArtifactsPauseResponse>("/artifacts/pause", "PUT", { paused, reason });
+export const revokeAdminArtifact = (artifactId: string, reason: string) =>
+  adminApi<AdminArtifactRevokeResponse>(`/artifacts/${enc(artifactId)}/revoke`, "POST", { reason });
+export const permanentDeleteAdminArtifact = (artifactId: string, expectedRevision: number, reason: string) =>
+  adminApi<AdminArtifactPermanentDeleteResponse>(`/artifacts/${enc(artifactId)}/permanent-delete`, "POST", {
+    expected_revision: expectedRevision,
+    reason,
+  });

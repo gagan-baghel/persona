@@ -91,6 +91,7 @@ export function waitReason(todo: Todo, lookup: SessionLookup | undefined, placed
 
 /** waitReason for a waiting to-do, undefined for any other status. */
 export function waitOf(todo: Todo, status: TodoStatus, lookup: SessionLookup | undefined, placed?: Triage): WaitReason | undefined {
+  if (status === "queued") return undefined;
   if (todo.wait != null) return serverWaitReason(todo.wait);
   return status === "waiting" ? waitReason(todo, lookup, placed) : undefined;
 }
@@ -104,6 +105,7 @@ export function waitTone(r: WaitReason): TodoTone {
  *  (`wait`, from waitOf; none reads as unknown), every other status's are todoStatusLabel's and the tone of `toneOf`'s
  *  TODO_STATUS_INFO, as each list took it before: shownStatus (the To-dos page), or the status itself (the overview). */
 export function todoLook(todo: Todo, status: TodoStatus, wait?: WaitReason, toneOf: TodoStatus = shownStatus(todo, status), now = Date.now(), repoGateLook?: TodoRepoGateLook): { label: string; tone: TodoTone } {
+  if (status === "queued") return TODO_STATUS_INFO.queued;
   if (todo.wait != null) {
     if (!todo.done_at && todo.wait.kind === "pr_merge") {
       return openPRLook(todo, now, repoGateLook) ?? { label: waitName("pr_merge"), tone: "idle" };

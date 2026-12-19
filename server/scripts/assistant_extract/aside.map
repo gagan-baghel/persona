@@ -1,0 +1,71 @@
+# The side chats' mappings (internal/assistant/aside, #7891): POST /api/v1/assistant/conversations/{id}/aside, which
+# opens a read-only side chat beside an assistant conversation (a copy on its node, or a new conversation told its
+# record) and sends the owner's question as its first message, and POST .../aside/promote, which turns an idle side
+# question into an ordinary conversation. Replay it from server/ on the commit before the move, after its preparation
+# commit (promotedAsideOrigin, which writes the origin book, moves from aside_promote.go into aside_policy.go):
+#   go run ./scripts/assistant_extract -export-members -set aside.go,aside_promote.go -state asideAnnounced \
+#     -field zzaside -to internal/assistant/aside \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/aside.map rewrite
+# It runs without -tests: the root's side chat tests stay in the root (they open side chats on a whole Service, with
+# its origin book, its tools, its relays and the fake hub's sends) and are edited by hand (below), so no test-only name
+# is exported by the tool.
+# The rewrite moves the two files (git mv), turns s.call, s.session, s.logf and s.handle into the Host's platform.Base
+# and platform.Routes, the Service methods below into Host methods, reads the role with requestrole.Full, takes a new
+# side's id from codereview.NewUUID, the origins from conversationhistory, and makes the tests' stand-in for the nodes'
+# announcement (asideAnnounced) the component's. Then the hand edits, which the move's commit lists:
+# - The generated zzaside_wire.go goes, and service.go and logical_calls.go come back from the commit before the move:
+#   the root's aside_policy.go, the side chats' authority, gets the accessor s.asides() (the component made on first
+#   use through the Service's atomic pointer and CompareAndSwap, so a Service a test builds as a literal gets one too),
+#   the Service field's type asideRef (declared there, so service.go gains no import), the adapter asideHost over
+#   platform.Base and platform.Routes with the Service in a field, and the forwarder DeviceAssistantAside, which
+#   logical_calls.go names. service.go's three edited lines: the field asideAnnounced becomes asideComp, the
+#   component's pointer, with its comment, and New calls s.asides().Routes(). The locals named aside in aside_policy.go
+#   and aside_test.go are named side (the bool aside_test.go declares beside a slice named side is isSide), so none
+#   hides the new import.
+# - Host.DirectionMachine is narrowed from the root's (ctx, cfg, id) to (ctx, id): the adapter reads the settings at
+#   each call, so Settings stays out of the Host.
+# - The origin read of asideEligible, which locked the root's originBook, becomes Host.OriginOf (ok false when the
+#   origins could not be read): the adapter reads the book under its lock.
+# - asideNodeReady's assertion on the root's physicalDevices (nodeAnnouncer) becomes Host.NodeAnnounced: the adapter
+#   keeps the assertion, where the root's TestOptionalDeviceCapabilitiesAreAskedOfThePhysicalDevices reads it.
+# - conversationhistory gains OriginAside, which the root's origins.go now forwards, as it forwards OriginUser,
+#   OriginInbox and OriginTask. sessionreview_wire.go's newSessionReviewUUID, whose only caller was aside.go, goes.
+# - spaceOf is a copy of the root's health.go one, in aside/shared.go.
+# - aside/host.go (the package doc, the layer, the Host, Component and New); aside/hooks.go: the request and answer
+#   types, the opening, a refusal's status and code, and the stand-in for the nodes' announcement, which only the
+#   root's aside_test.go uses, as SideQuestion, SideChatOpened, OpenSideChat, SideChatRefusal and AnnounceSideChats;
+#   the docs of the exported names and the comments that name the root's aside_policy.go.
+# - The root's aside_test.go opens its side chats through s.asides().OpenSideChat, reads a refusal through
+#   aside.SideChatRefusal (its helper asideRefusalCode goes) and announces side chats through AnnounceSideChats.
+#   TestAsideTitleSkipsQuotedContext moves from the root's aside_promote_test.go into aside/aside_test.go, which also
+#   tests the routes, the refusals, a copy, a new conversation and the promotion on a fake Host.
+# - The comments and docs that named aside.go name the package: origins.go, fleet_push.go, fleetinventory/fold.go and
+#   fold_test.go, prompts/assistant_aside.go, docs/assistant/prompts.md, docs/protocol/protocol.md and
+#   sessionreview.map.
+#
+# What stays in the root, and why: aside_policy.go (the side chats' authority: the source a side acts for, its tools
+# and its supervision, with about 30 callers; promotedAsideOrigin, which writes the origin book; the root's side
+# described above) and the root's side chat tests (above). The debt: the forwarder DeviceAssistantAside stays while
+# logical_calls.go (which open PRs edit) names it; New names the component itself.
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# The Service members the component reaches through its Host.
+host appLang AppLang
+host asideParent AsideParent
+host directionMachine DirectionMachine
+host guestOf GuestOf
+host isBackground IsBackground
+host isRoom IsRoom
+host originSet OriginSet
+host promotedAsideOrigin PromoteAsideOrigin
+
+# Root objects: shared packages, and a copy in shared.go.
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident newSessionReviewUUID codereview.NewUUID github.com/nwverse/persona/server/internal/assistant/codereview
+ident OriginAside conversationhistory.OriginAside github.com/nwverse/persona/server/internal/assistant/conversationhistory
+ident spaceOf spaceOf
+
+# The exported names of what the rest of the package uses.
+export asideRoutes Routes

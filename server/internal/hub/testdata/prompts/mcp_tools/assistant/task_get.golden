@@ -1,0 +1,23 @@
+{
+  "name": "task_get",
+  "description": "按 ID 读任务；默认 summary，full 完整。",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id"
+    ],
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "view": {
+        "type": "string",
+        "enum": [
+          "summary",
+          "full"
+        ]
+      }
+    }
+  }
+}

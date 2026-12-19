@@ -9,6 +9,15 @@ import (
 
 const agyTestConv = "11111111-1111-4111-8111-111111111111"
 
+func TestAgyLoopbackAddr(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1:1", "[::1]:65535", "localhost:80", "127.0.0.2:80", "[::ffff:127.0.0.1]:80", "127.0.0.1:0", "[::1]:65536", "127.0.0.1:+80"} {
+		want := addr == "127.0.0.1:1" || addr == "[::1]:65535"
+		if got := AgyLoopbackAddr(addr); (got != "") != want {
+			t.Errorf("endpoint %q accepted: %v", addr, got != "")
+		}
+	}
+}
+
 func TestParseAgyReport(t *testing.T) {
 	in := `{"conversationId":"` + strings.ToUpper(agyTestConv) + `","transcriptPath":"/x/transcript.jsonl","other":1}`
 	r, ok := ParseAgyReport("PreInvocation", []byte(in))
@@ -16,7 +25,7 @@ func TestParseAgyReport(t *testing.T) {
 		t.Fatalf("report = %+v %v", r, ok)
 	}
 	for name, c := range map[string]struct{ ev, in string }{
-		"unknown event": {"PostToolUse", in},
+		"unknown event": {"UnknownEvent", in},
 		"not json":      {"Stop", "nope"},
 		"no id":         {"Stop", `{}`},
 		"bad id":        {"Stop", `{"conversationId":"../../x"}`},

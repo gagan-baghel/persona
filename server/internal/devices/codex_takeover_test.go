@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -20,6 +21,33 @@ func TestCodexTakeoverIsNotAnAssistantNodeTool(t *testing.T) {
 		var re *rpc.Error
 		if !errors.As(err, &re) || re.Code != "user_confirmation_required" {
 			t.Errorf("tool route %s accepted: %v", method, err)
+		}
+	}
+}
+
+func TestClaudeTakeoverRequiresFullDeviceAndCannotBeRelayed(t *testing.T) {
+	d := &Devices{}
+	for _, method := range []string{proto.ClaudeTakeoverPrepare, proto.ClaudeTakeoverCommit} {
+		_, err := d.Call(context.Background(), devicewire.NodeCall{MachineID: "test", Method: method})
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != "user_confirmation_required" {
+			t.Fatalf("tool route %s accepted: %v", method, err)
+		}
+	}
+	for _, role := range []string{"", "answer", "extension", "system"} {
+		get := httptest.NewRequest("GET", "/", nil)
+		post := httptest.NewRequest("POST", "/", strings.NewReader(`{"token":"test","confirm_stop":true}`))
+		for _, req := range []*http.Request{get, post} {
+			req.Header.Set(assistantwire.RoleHeader, role)
+			w := httptest.NewRecorder()
+			if req == get {
+				claudeTakeover.prepare(w, req, nil)
+			} else {
+				claudeTakeover.commit(w, req, nil)
+			}
+			if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "user_confirmation_required") {
+				t.Fatalf("%s role=%q: %d %s", req.Method, role, w.Code, w.Body.String())
+			}
 		}
 	}
 }

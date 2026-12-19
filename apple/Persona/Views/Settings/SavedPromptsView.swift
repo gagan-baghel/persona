@@ -25,7 +25,8 @@ struct SavedPromptsView: View {
         .pageToolbar {
             if store.supported {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { editing = SavedPromptDraft() } label: { ThemedIcon(Theme.Icon.add) }
+                    Button { editing = SavedPromptDraft() } label: { ToolbarIcon(Theme.Icon.add) }
+                        .tint(.primary)
                         .accessibilityLabel("New Prompt")
                         .accessibilityIdentifier("saved-prompts-add")
                 }

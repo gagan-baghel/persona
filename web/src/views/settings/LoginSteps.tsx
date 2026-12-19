@@ -1,5 +1,4 @@
-// Pieces the two step-by-step sign-ins share (Settings › Connectors' login card in HubConnector.tsx, Settings › Channels'
-// binding in Channels.tsx; docs/extensions/connectors.md "Login supports"): the QR code drawn from the hub's modules, saving it as a picture,
+// Shared by connector sign-in and channel binding (docs/extensions/connectors.md "Login supports"): draw and save a QR code,
 // asking a step again every interval until it is scanned / entered, and the note for a step this page cannot draw.
 import { useEffect } from "react";
 import type { ConnectorPrompt } from "../../lib/connectors";
@@ -102,11 +101,11 @@ export function QRLinkStep({ url, app, onCancel }: { url: string; app: string; o
  * A step this page cannot draw (a kind it does not know, a QR code without its modules or link, a form with no
  * fields): says so and what to do next, with a way to start over — never a "Next" that can never light up.
  */
-export function UnsupportedStep({ elsewhere, onRestart, onCancel }: { elsewhere?: string; onRestart: () => void; onCancel: () => void }) {
+export function UnsupportedStep({ onRestart, onCancel }: { onRestart: () => void; onCancel: () => void }) {
   return (
     <div className="flex flex-col gap-2.5 px-4 py-3">
       <p role="alert" className="text-[12.5px] leading-relaxed text-ink-2">
-        {elsewhere ? t("settings-loginsteps.unsupported_elsewhere", { elsewhere }) : t("settings-loginsteps.unsupported")}
+        {t("settings-loginsteps.unsupported")}
       </p>
       <div className="flex items-center gap-2">
         <Button tone="secondary" icon="retry" onClick={onRestart}>{t("settings-loginsteps.restart")}</Button>

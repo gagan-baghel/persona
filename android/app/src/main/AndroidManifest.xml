@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Normal install-time permission (no runtime prompt) for Android 14+ Activity.ScreenCaptureCallback (#9578). -->
+    <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE" />
     <!-- Required on Android 17+ (targetSdk >= 37, ENABLE_RESTRICT_ASSIST_STRUCTURE) for system assist context & screenshot callbacks. -->
     <uses-permission android:name="android.permission.READ_ASSIST_STRUCTURE_SCREEN_CONTENT" />
 
@@ -51,6 +53,11 @@
                 <data android:scheme="persona" android:host="pair" />
                 <data android:scheme="persona" android:host="password-login" />
                 <data android:scheme="persona" android:host="open" />
+                <data android:scheme="persona" android:host="session" />
+                <data android:scheme="persona" android:host="task" />
+                <data android:scheme="persona" android:host="kb" />
+                <data android:scheme="persona" android:host="settings" />
+                <data android:scheme="persona" android:host="extension" />
                 <data android:scheme="persona" android:host="provider" />
                 <data android:scheme="@string/compatibility_legacy_scheme" android:host="pair" />
                 <data android:scheme="@string/compatibility_legacy_scheme" android:host="open" />
@@ -120,6 +127,35 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/dev_file_paths" />
         </provider>
+
+        <activity
+            android:name=".quota.QuotaConfigureActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="@string/app_quota_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".quota.QuotaWidget"
+            android:exported="false"
+            android:label="@string/app_quota_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/quota_widget" />
+        </receiver>
+
+        <!-- Safe pause for ADB automation: only the shell user and the system hold DUMP. -->
+        <receiver
+            android:name="persona.android.privacy.SafePauseShellReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+        <receiver
+            android:name="persona.android.privacy.SafePauseRestoreReceiver"
+            android:exported="false" />
 
         <receiver
             android:name="persona.android.capsule.CapsuleKeeperUpdateReceiver"

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -17,21 +19,6 @@ func sendV2WakeupDigest(t *testing.T, s *Service) {
 	s.sendDigest(t.Context())
 	setSuperviseTimingsForTest(s, heldSuperviseTimings())
 	waitForTodoRelayDrain(t, s)
-}
-
-func waitForTodoRelayDrain(t testing.TB, s *Service) {
-	t.Helper()
-	waitFor(t, "in-flight to-do relay", func() bool {
-		r := &s.relays
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		for to := range r.draining {
-			if q := r.st.Queue[to]; len(q) > 0 && q[0].TodoDeliveryID != "" {
-				return false
-			}
-		}
-		return true
-	})
 }
 
 func wakeupDigests(f *fakeHub, to, todoID, kind string) []string {
@@ -93,9 +80,7 @@ func TestTodosV2WakeupAcceptanceCoalescesAfterDigest(t *testing.T) {
 	root := createRequestAndPiece(t, s, "conv1", "Release", "", "", nil)
 	pre := createRequestAndPiece(t, s, "conv1", "Verify build", "", root.ID, nil)
 	dep := createRequestAndPiece(t, s, "conv1", "Publish build", "Publish the verified build", root.ID, []string{pre.ID})
-	if _, err := s.AddTodoBlocker(ctx, dep.ID, todoBlockerKindTodoDone, pre.ID, ""); err != nil {
-		t.Fatal(err)
-	}
+	mustAddTodoBlocker(t, ctx, s, dep.ID, todoBlockerKindTodoDone, pre.ID, "")
 	if err := s.superviseTodo(ctx, pre.ID, "conv1", nil, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -224,9 +209,7 @@ func TestTodosV2WakeupQueuedUnblockRechecksCurrentBlockers(t *testing.T) {
 
 	waiter := createRequestAndPiece(t, s, "conv1", "Wait for a delivery PR", "", "", nil)
 	url := "https://github.com/example/app/pull/481"
-	if _, err := s.AddTodoBlocker(ctx, waiter.ID, todoBlockerKindPRMerged, url, ""); err != nil {
-		t.Fatal(err)
-	}
+	mustAddTodoBlocker(t, ctx, s, waiter.ID, todoBlockerKindPRMerged, url, "")
 	upstream := newMergeTrainTask(t, s, "Upstream change", url)
 	if err := s.applyPRStatus(ctx, upstream, TodoPRStatus{URL: url, State: "merged", CheckedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
@@ -235,9 +218,7 @@ func TestTodosV2WakeupQueuedUnblockRechecksCurrentBlockers(t *testing.T) {
 	if len(s.queuedDigestSignals("conv1")) == 0 || len(sendsToConversation(f, "conv1")) != 0 {
 		t.Fatal("the busy supervisor must have a queued digest awaiting delivery")
 	}
-	if _, err := s.AddTodoBlocker(ctx, waiter.ID, todoBlockerKindPRMerged, "https://github.com/example/app/pull/482", ""); err != nil {
-		t.Fatal(err)
-	}
+	mustAddTodoBlocker(t, ctx, s, waiter.ID, todoBlockerKindPRMerged, "https://github.com/example/app/pull/482", "")
 	f.setSessions("server", idle)
 	drainRelayTest(t, s, idle)
 	if got := wakeupDigests(f, "conv1", waiter.ID, "blockers_unblocked"); len(got) != 0 || s.queuedFor("conv1") != 0 {

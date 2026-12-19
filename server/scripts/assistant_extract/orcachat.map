@@ -1,0 +1,43 @@
+# "Start new Agents as Orca chats" (#17650) moved into the models component (internal/assistant/models, #7891): the
+# rule that sends a person's New Agent start which keeps New Agent's default to the computer's Orca chat launcher of
+# the same provider, and the default_opens answer of New Agent's launchers route, which reads the same rule. The
+# models already own the launchers, their scope and models and the launchers route, so the file joins them; models.map
+# is the component's first move (#23574). Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set orca_chat_default.go -field zzorcachat \
+#     -to internal/assistant/models \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/orcachat.map rewrite
+# It runs without -tests: the root's one test that names a set's name is edited by hand (below), so no test-only name
+# is exported. The component exists, so its host.go is left as it is. The codemod takes the Service's orcaChats as
+# the set's state (only New names it besides the set), so it reads c.orcaChats in the set and puts a zzorcachat field
+# in its place; the hand edits undo both. Then the hand edits, which the move's commit lists:
+# - models/orca_chat_default.go: the set's models.X lose their qualifier (the package is models now) and the
+#   self-import goes; c.host.Models().X is the component's own c.X; c.orcaChats.OrcaChatStarts becomes the Host's
+#   OrcaChatStarts, so orcaChatFor's and orcaChatDefault's nil checks of the field go (a Host without the devices
+#   answers false, and orcaChatFor answers false on it, as it did on a nil field); orcaChatDefault keeps its name,
+#   since only the component calls it now. The OrcaChats interface goes back to the root (below).
+# - models/host.go: Host.OrcaChatDefault goes and Host.OrcaChatStarts comes, so the Host does not widen;
+#   models_launchers_routes.go calls c.orcaChatDefault itself. The two fake hosts of the component's tests
+#   (models_launchers_main_default_test.go, service_host_test.go) answer OrcaChatStarts false, as they answered
+#   OrcaChatDefault nil.
+# - service.go and agents_start.go (open PRs) come back from the commit before the move (git checkout): service.go
+#   keeps its orcaChats field and names the root's OrcaChats in Options and in that field, and agents_start.go keeps
+#   calling s.routeOrcaChat. The generated zzorcachat_wire.go goes; models_wire.go takes the OrcaChats interface (its
+#   doc now says where the models ask it), a one-line forwarder routeOrcaChat to the component's RouteOrcaChat, and
+#   the adapter's OrcaChatStarts, which reads s.orcaChats on each call (nil: false), because a test sets the field
+#   after the component is made.
+# - orca_chat_default_test.go (the root's): the routed launcher's prefix is the literal "orca-", as its other checks
+#   name "orca-claude" and "orca-codex", so the component exports no name for a root test only.
+# - In the lists commit, after the move: the paths that named the moved file (docs/integrations/engines.md,
+#   docs/integrations/orca.md and devices/orca_chat_starts.go); in a later commit, the root test's opening comment
+#   (orca_chat_default_test.go), which names it as models/orca_chat_default.go. web/src/lib/orca-chat.ts names
+#   assistant/orca_chat_default.go in a comment and is left as it is (a web change runs the web lanes); service.go's
+#   two comments name the file by its base name, which it keeps.
+#
+# What stays in the root, and why: the OrcaChats interface (service.go's Options and Service field name it, and with
+# no names listed in split_clusters_test.go's row the component may not export a name the root declares); the tests
+# of orca_chat_default_test.go, which start through the whole Service (AgentStartParams, the launchers route, the
+# agent_start tool) on the root's fake hub. The debt: the forwarder routeOrcaChat, until agents_start.go calls
+# s.models().RouteOrcaChat itself.
+
+# What the rest of the package uses of the set, under the component's names.
+export routeOrcaChat RouteOrcaChat

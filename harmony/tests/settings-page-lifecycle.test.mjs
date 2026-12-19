@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { phoneSettingsSearchCatalog } from '../entry/src/main/ets/core/PhoneSettingsNavigation.ts';
+import {
+  formatExtensionTurnOffWarningMessage,
+  parseExtensionTurnOffWarnings
+} from '../entry/src/main/ets/core/LarkBotTokenSource.ts';
 
 const source = readFileSync(new URL('../entry/src/main/ets/components/SettingsPage.ets', import.meta.url), 'utf8');
 const directory = readFileSync(new URL('../entry/src/main/ets/components/SettingsDirectory.ets', import.meta.url), 'utf8');
@@ -44,9 +48,19 @@ function method(name) {
   }
   assert.equal(depth, 0, name); return source.slice(start, end);
 }
-const NativeSettings = new Function('Wire', 'tr', 'return ' + stripTypeScriptTypes('class NativeSettings {' +
-  ['confirmExtensionSave', 'confirmExtensionRemove', 'confirmConnectorLogout', 'confirmChannelUnbind'].map(method).join('\n') + '}'))(
-  { text: (row, key, fallback = '') => row[key] || fallback }, value => value);
+const NativeSettings = new Function(
+  'Wire',
+  'tr',
+  'parseExtensionTurnOffWarnings',
+  'formatExtensionTurnOffWarningMessage',
+  'return ' + stripTypeScriptTypes('class NativeSettings {' +
+    ['confirmExtensionSave', 'confirmExtensionRemove', 'confirmConnectorLogout', 'confirmChannelUnbind'].map(method).join('\n') + '}')
+)(
+  { text: (row, key, fallback = '') => row[key] || fallback },
+  value => value,
+  parseExtensionTurnOffWarnings,
+  formatExtensionTurnOffWarningMessage
+);
 function fixture() {
   const page = new NativeSettings(); let generation = 1, dialog, writes = 0, backs = 0;
   page.machineRevision = 2; page.mounted = true; page.active = true;
@@ -85,7 +99,7 @@ test('a late removal ACK cannot pop a reentered native detail page', async () =>
 
 test('core Hub owns its explanatory footer before the separate Advanced card in each published language',()=>{
   const build=directory.slice(directory.indexOf('  build() {'),directory.indexOf('export struct PhoneSettingsOptions'));
-  const hub=build.indexOf("this.section(tr('phone_settings_hub')");
+  const hub=build.indexOf("this.section(() => tr('phone_settings_hub')");
   const common=build.indexOf("'phone_settings_common_groups_footer'");
   const advanced=build.indexOf("this.section('',['phone_settings_advanced'])");
   const advancedFooter=build.indexOf("'phone_advanced_footer'");

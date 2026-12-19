@@ -8,6 +8,8 @@ nonisolated enum ComposerAdvisoryBanner: Equatable, Sendable {
     case ultracodeLost
     case compaction
     case pushHealth
+    /// Where the phone's navigation went, the first time the places are along the foot (#24480).
+    case tabsMoved
     case voiceEnded
     case suggestion
 }
@@ -29,11 +31,12 @@ nonisolated enum ComposerBannerCoordinator {
         var failure = false
         var readinessOrFailure = false
         var pendingConfirmation = false
+        var backgroundTasksBlocked = false
 
         var any: Bool {
             stoppedAgent || terminalOnly || readOnlySource || missingSession || liveRetry || offlineAgent
                 || managerOffline || startingOrError || attention || failure || readinessOrFailure
-                || pendingConfirmation
+                || pendingConfirmation || backgroundTasksBlocked
         }
     }
 
@@ -43,6 +46,7 @@ nonisolated enum ComposerBannerCoordinator {
         var ultracodeLost = false
         var compaction = false
         var pushHealth = false
+        var tabsMoved = false
         var voiceEnded = false
         var suggestion = false
     }
@@ -54,13 +58,15 @@ nonisolated enum ComposerBannerCoordinator {
 
     /// Returns the single secondary advisory banner to show, or `nil` when none should show.
     /// Critical prompts themselves are never gated or hidden by this coordinator; when any critical prompt is active,
-    /// lower-priority advisories (push health, ended voice call, reply suggestion) yield so critical prompts stay clear.
+    /// lower-priority advisories (push health, the navigation's move, an ended voice call, a reply suggestion) yield so
+    /// critical prompts stay clear.
     static func advisory(for inputs: Inputs) -> ComposerAdvisoryBanner? {
         if inputs.advisories.modelFallback { return .modelFallback }
         if inputs.advisories.ultracodeLost { return .ultracodeLost }
         if inputs.advisories.compaction { return .compaction }
         guard !inputs.critical.any else { return nil }
         if inputs.advisories.pushHealth { return .pushHealth }
+        if inputs.advisories.tabsMoved { return .tabsMoved }
         if inputs.advisories.voiceEnded { return .voiceEnded }
         if inputs.advisories.suggestion { return .suggestion }
         return nil

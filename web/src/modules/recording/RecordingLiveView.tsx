@@ -54,7 +54,7 @@ function LiveTopics({ topics, rec }: { topics?: MeetingTopic[]; rec: RecordingVi
               const detail = [since(topic), topic.note].filter(Boolean).join(" · ");
               return (
                 <li key={i} data-topic={topic.state} title={[state, topic.title, detail].filter(Boolean).join(" · ")}
-                  className={cx("inline-flex h-7 min-w-0 max-w-full items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[12.5px]",
+                  className={cx("inline-flex h-7 min-w-0 max-w-full items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-tree-row",
                     current ? "bg-accent-tint font-medium text-accent-ink" : topic.state === "done" ? "bg-field text-ink-3" : "bg-field text-ink-2")}>
                   {topic.state === "done" && <Icon name="check" size={12} stroke={2.2} className="shrink-0" />}
                   {current ? <span className="shrink-0 font-semibold">{state}</span> : <span className="sr-only">{state}</span>}
@@ -64,7 +64,7 @@ function LiveTopics({ topics, rec }: { topics?: MeetingTopic[]; rec: RecordingVi
               );
             })}
           </ol>
-          {nowDetail && <p data-live-topic-now className="mt-1.5 text-[12px] leading-relaxed break-words text-ink-3 select-text">{nowDetail}</p>}
+          {nowDetail && <p data-live-topic-now className="mt-1.5 text-label leading-relaxed break-words text-ink-3 select-text">{nowDetail}</p>}
         </div>
       </Card>
     </section>
@@ -89,16 +89,16 @@ function LiveLines({ lines, cut, rec }: { lines?: LiveLine[]; cut: boolean; rec:
         {!lines ? (
           <div className="flex justify-center py-3"><Spinner /></div>
         ) : !lines.length ? (
-          <p className="px-4 py-2.5 text-[12.5px] leading-relaxed text-ink-3">{t("recording.live_empty")}</p>
+          <p className="px-4 py-2.5 text-tree-row leading-relaxed text-ink-3">{t("recording.live_empty")}</p>
         ) : (
           <div ref={box} role="log" aria-labelledby={heading} tabIndex={0}
             className="max-h-72 overflow-y-auto rounded-card px-4 py-1.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
             onScroll={(ev) => { const el = ev.currentTarget; following.current = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_PX; }}>
-            {cut && <p data-live-earlier className="py-1 text-[11.5px] text-ink-3">{t("recording.live_earlier")}</p>}
+            {cut && <p data-live-earlier className="py-1 text-submeta text-ink-3">{t("recording.live_earlier")}</p>}
             <ol>
               {lines.map((l) => (
-                <li key={l.n} data-live-line={l.n} className="flex gap-3 py-1 text-[13px] leading-relaxed">
-                  <span className="w-[60px] shrink-0 pt-px text-[11.5px] text-ink-3 tabular-nums">{recordingClock(rec.startedAt, l.start, rec.tz)}</span>
+                <li key={l.n} data-live-line={l.n} className="flex gap-3 py-1 text-meta leading-relaxed">
+                  <span className="w-[60px] shrink-0 pt-px text-submeta text-ink-3 tabular-nums">{recordingClock(rec.startedAt, l.start, rec.tz)}</span>
                   <span className="min-w-0 flex-1 break-words text-ink select-text">{l.text}</span>
                 </li>
               ))}

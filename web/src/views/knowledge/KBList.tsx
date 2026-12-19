@@ -20,6 +20,7 @@ import {
   type KBList,
   type KBResult,
 } from "../../lib/kb";
+import { moduleKBKindAt } from "../../core/module-host";
 import { href, navigate } from "../../lib/router";
 import { onHubEvent } from "../../lib/store";
 import { Button, Collapse, cx, Dialog, EASE, IconButton, Loading, Menu, Spinner, toast } from "../../ui/atoms";
@@ -28,8 +29,17 @@ import type { MenuAt } from "../../ui/menu-model";
 import { Icon } from "../../ui/icons";
 import { BrandMark } from "../../ui/BrandMark";
 import { connectorBrand } from "../../lib/connectors";
-import { lists, listKey, remember, searches, searchKey } from "./cache";
+import { currentKBScope, lists, listKey, remember, searches, searchKey } from "./cache";
 import { mergeMeetingLists } from "./meetings";
+import {
+  canDeleteRecordingEntry,
+  fetchActiveRecordingIds,
+  isAllDayRecording,
+  isRecordingHidden,
+  scheduleRecordingDelete,
+  subscribeRecordingDeleteCommitted,
+  useRecordingDeleteVersion,
+} from "./recording-delete";
 import { Badges, Card, importedNotesLabel, KBIcon, KIND_ICON, Marked, onPlainClick, SectionTitle, Tile, TonePill } from "./KBParts";
 import { t } from "../../i18n";
 
@@ -62,6 +72,9 @@ export function ListPane({
   const [list, setList] = useState<KBList | undefined>(() => lists.get(key));
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  const [activeRecordingIds, setActiveRecordingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const deleteVersion = useRecordingDeleteVersion();
+  const scope = currentKBScope();
 
   useEffect(() => {
     setList(lists.get(key));
@@ -129,7 +142,70 @@ export function ListPane({
     });
   }, [error, searchError]);
 
-  const sections = useMemo(() => (list?.items ? groupEntries(kind, list.items, tag) : []), [list, kind, tag]);
+  const hasNonDayRecording = (kind === "meetings" || kind === "recordings")
+    && (list?.items ?? []).some((e) => e.kind === "recordings" && !isAllDayRecording(e));
+  useEffect(() => {
+    if (!hasNonDayRecording || moduleKBKindAt("recordings") === "absent") {
+      setActiveRecordingIds(new Set());
+      return;
+    }
+    const ac = new AbortController();
+    let live = true;
+    const readActive = () => {
+      void fetchActiveRecordingIds(ac.signal).then((ids) => {
+        if (live && !ac.signal.aborted) setActiveRecordingIds(ids);
+      });
+    };
+    readActive();
+    const offHello = onHubEvent("hello", readActive);
+    return () => {
+      live = false;
+      ac.abort();
+      offHello();
+    };
+  }, [hasNonDayRecording, reloadKey, retry, scope]);
+
+  useEffect(() => subscribeRecordingDeleteCommitted((event) => {
+    if (event.scope !== scope) return;
+    const lower = event.id.toLowerCase();
+    setList((prev) => {
+      if (!prev?.items) return prev;
+      let changed = false;
+      const next: KBEntry[] = [];
+      for (const item of prev.items) {
+        if (item.kind === "recordings" && item.id.toLowerCase() === lower) {
+          changed = true;
+          if (
+            kind === "meetings"
+            && item.imported
+            && !prev.items.some((other) => other.kind === item.imported!.kind && other.id === item.imported!.id)
+          ) {
+            next.push(item.imported);
+          }
+        } else {
+          next.push(item);
+        }
+      }
+      return changed ? { ...prev, items: next } : prev;
+    });
+    setFound((prev) => {
+      if (!prev) return prev;
+      const next = prev.results.filter((r) => !(r.entry.kind === "recordings" && r.entry.id.toLowerCase() === lower));
+      return next.length === prev.results.length ? prev : { ...prev, results: next };
+    });
+    if (kind === "meetings" && event.hadImported) setRetry((x) => x + 1);
+  }), [scope, kind]);
+
+  const visibleItems = useMemo(
+    () => (list?.items ? list.items.filter((e) => !(e.kind === "recordings" && isRecordingHidden(e.id, scope))) : undefined),
+    // deleteVersion updates whenever a recording enters/leaves the local undo window or in-flight delete set.
+    [list, scope, deleteVersion],
+  );
+  const visibleFound = useMemo(
+    () => (found ? { ...found, results: found.results.filter((r) => !(r.entry.kind === "recordings" && isRecordingHidden(r.entry.id, scope))) } : null),
+    [found, scope, deleteVersion],
+  );
+  const sections = useMemo(() => (visibleItems ? groupEntries(kind, visibleItems, tag) : []), [visibleItems, kind, tag]);
   const first = sections[0]?.items[0];
   useEffect(() => onFirst?.(first ? { listKind: kind, entry: first } : undefined), [first, kind, onFirst]);
   const [open, setOpen] = useState<Set<string>>(new Set());
@@ -179,7 +255,16 @@ export function ListPane({
     setRetry((x) => x + 1);
     toast(t("knowledge-kblist.restored", { name: e.name }), "ok");
   };
-  const onRowMenu = (e: KBEntry) => (e.kind === "projects" ? (at: MenuAt) => setRowMenu({ e, at }) : undefined);
+  const deleteRecording = (e: KBEntry) => {
+    setConfirm(null);
+    if (!scheduleRecordingDelete({ entry: e, scope })) return;
+    if (isSel(e)) navigate({ name: "kb", kind: "meetings" }, true);
+  };
+  const onRowMenu = (e: KBEntry) => {
+    if (e.kind === "projects") return (at: MenuAt) => setRowMenu({ e, at });
+    if (canDeleteRecordingEntry(e, activeRecordingIds, scope)) return (at: MenuAt) => setRowMenu({ e, at });
+    return undefined;
+  };
 
   return (
     <section className={cx("min-h-0 min-w-0 flex-col @3xl:w-[400px] @3xl:shrink-0 @3xl:border-r @3xl:border-line", detailOpen ? "hidden @3xl:flex" : "flex w-full")}>
@@ -200,7 +285,7 @@ export function ListPane({
               onKeyDown={(e) => e.key === "Escape" && setQuery("")}
               placeholder={t("knowledge-kblist.search_placeholder")}
               aria-label={t("knowledge-kblist.search_label")}
-              className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
+              className="min-w-0 flex-1 bg-transparent text-meta text-ink outline-none placeholder:text-ink-3"
             />
             {query && <IconButton icon="x" label={t("knowledge-kblist.clear")} size={22} iconSize={12} onClick={() => setQuery("")} />}
           </label>
@@ -208,7 +293,7 @@ export function ListPane({
           {q ? (
             <SearchResults
               q={q}
-              found={found}
+              found={visibleFound}
               error={searchError}
               searching={searching}
               isSel={isSel}
@@ -222,18 +307,19 @@ export function ListPane({
                     The chips carry no count: a count on the selected one only changed its width, so picking another kind
                     re-wrapped the row and moved every chip after it; each section under them says how many it holds. With
                     nothing that changes their width they stay put, while a kind loads too. */}
-                <div role="tablist" aria-label={t("knowledge-kblist.kinds")} className="flex min-w-0 flex-1 flex-wrap gap-1">
+                {/* Each kind is a page of its own (its route): links, the current one marked aria-current, not a tab bar
+                    (#24539). */}
+                <nav aria-label={t("knowledge-kblist.kinds")} className="flex min-w-0 flex-1 flex-wrap gap-1">
                   {LIST_KINDS.map((k) => {
                     const on = k === kind;
                     return (
                       <a
                         key={k}
-                        role="tab"
-                        aria-selected={on}
+                        aria-current={on ? "page" : undefined}
                         href={href({ name: "kb", kind: k })}
                         onClick={(e) => onPlainClick(e, () => navigate({ name: "kb", kind: k }))}
                         className={cx(
-                          "inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[12.5px] font-medium transition-[background-color,color,transform] duration-150 active:scale-[0.96]",
+                          "inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-tree-row font-medium transition-[background-color,color,transform] duration-150 active:scale-[0.96]",
                           on ? "bg-ink text-surface" : "bg-field text-ink-2 hover:bg-hover-2 hover:text-ink",
                         )}
                       >
@@ -241,11 +327,11 @@ export function ListPane({
                       </a>
                     );
                   })}
-                </div>
+                </nav>
                 <TagFilter tags={list?.tags ?? lists.get(listKey(kind))?.tags ?? []} value={tag} onChange={setTag} />
               </div>
               {tag && (
-                <div className="mt-2 flex items-center gap-1.5 px-1 text-[12px] text-ink-3">
+                <div className="mt-2 flex items-center gap-1.5 px-1 text-label text-ink-3">
                   {t("knowledge-kblist.only")}
                   <button type="button" onClick={() => setTag(undefined)} className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-full bg-accent-tint px-2 font-medium text-accent-ink hover:brightness-105" title={t("knowledge-kblist.clear_filter_title")}>
                     #{tag}
@@ -269,7 +355,7 @@ export function ListPane({
                   const rows = s.items.slice(0, limit).map((e) => <EntryRow key={`${e.kind}/${e.id}`} e={e} tag={tag} selected={isSel(e)} onOpen={onOpen} onMenu={onRowMenu(e)} />);
                   const more = s.items.length - limit;
                   const moreRow = more > 0 && (
-                    <button type="button" onClick={() => setLimits((x) => ({ ...x, [k]: limit + PAGE }))} className="flex h-9 w-full items-center whitespace-nowrap px-4 text-[12.5px] font-medium text-accent-ink hover:bg-hover">
+                    <button type="button" onClick={() => setLimits((x) => ({ ...x, [k]: limit + PAGE }))} className="flex h-9 w-full items-center whitespace-nowrap px-4 text-tree-row font-medium text-accent-ink hover:bg-hover">
                       {t("knowledge-kblist.show_more", { count: Math.min(more, PAGE), more })}
                     </button>
                   );
@@ -279,8 +365,8 @@ export function ListPane({
                         <>
                           <Card>
                             <button type="button" onClick={() => toggle(k)} aria-expanded={shown} className="flex h-10 w-full items-center gap-2 px-3.5 text-left transition-colors hover:bg-hover">
-                              <span className="whitespace-nowrap text-[13px] text-ink-2">{s.title}</span>
-                              <span className="text-[12px] text-ink-3 tabular-nums">{s.items.length}</span>
+                              <span className="whitespace-nowrap text-meta text-ink-2">{s.title}</span>
+                              <span className="text-label text-ink-3 tabular-nums">{s.items.length}</span>
                               <span className="flex-1" />
                               <Icon name="chevronRight" size={12} stroke={2.2} className={cx("text-ink-3 transition-transform duration-200", shown && "rotate-90")} />
                             </button>
@@ -293,7 +379,7 @@ export function ListPane({
                               )}
                             </Collapse>
                           </Card>
-                          {s.footer && <p className="mt-1.5 px-1 text-[11.5px] leading-relaxed text-ink-3">{s.footer}</p>}
+                          {s.footer && <p className="mt-1.5 px-1 text-submeta leading-relaxed text-ink-3">{s.footer}</p>}
                         </>
                       ) : (
                         <>
@@ -320,13 +406,23 @@ export function ListPane({
           items={[{ key: "delete", label: t("knowledge-kblist.delete"), icon: "trash", danger: true, onSelect: () => setConfirm(rowMenu.e) }]}
         />
       )}
-      <Dialog open={Boolean(confirm)} onClose={() => setConfirm(null)} title={t("knowledge-kblist.delete_title")}>
-        <div className="py-2 text-[13.5px] text-ink-2">{confirm && t("knowledge-kblist.delete_confirm", { name: confirm.name })}</div>
+      <Dialog
+        open={Boolean(confirm)}
+        onClose={() => setConfirm(null)}
+        title={confirm?.kind === "recordings" ? t("knowledge-kblist.delete_recording_title") : t("knowledge-kblist.delete_title")}
+      >
+        <div className="py-2 text-[13.5px] text-ink-2">
+          {confirm && t(confirm.kind === "recordings" ? "knowledge-kblist.delete_recording_confirm" : "knowledge-kblist.delete_confirm", { name: confirm.name })}
+        </div>
         <div className="mt-4 flex justify-end gap-2">
           <Button tone="secondary" onClick={() => setConfirm(null)}>
             {t("common.cancel")}
           </Button>
-          <Button tone="danger" busy={deleting} onClick={() => confirm && void deleteProject(confirm)}>
+          <Button
+            tone="danger"
+            busy={confirm?.kind === "projects" && deleting}
+            onClick={() => confirm && (confirm.kind === "recordings" ? deleteRecording(confirm) : void deleteProject(confirm))}
+          >
             {t("knowledge-kblist.delete")}
           </Button>
         </div>
@@ -380,7 +476,7 @@ function EntryRow({ e, tag, selected, onOpen, onMenu }: { e: KBEntry; tag?: stri
           {e.imported && <span className="sr-only">{importedNotesLabel(e.imported.source)}</span>}
           {when && <span className="shrink-0 whitespace-nowrap text-[11px] text-ink-3">{when}</span>}
         </span>
-        {e.one_line && <span className="mt-0.5 line-clamp-2 text-[12.5px] leading-snug text-ink-2">{e.one_line}</span>}
+        {e.one_line && <span className="mt-0.5 line-clamp-2 text-tree-row leading-snug text-ink-2">{e.one_line}</span>}
         {badges && (
           // One line high: tags that would wrap fall below it and out of sight, so only whole ones show.
           <span className="mt-1.5 flex h-[18px] flex-wrap items-center gap-x-1.5 gap-y-4 overflow-hidden">
@@ -430,7 +526,7 @@ function SearchResults({
           <Icon name="search" size={18} />
         </span>
         <p className="text-[13.5px] font-medium text-ink">{t("knowledge-kblist.no_results", { query: found.q })}</p>
-        <p className="mt-1 text-[12.5px] text-ink-3">{t("knowledge-kblist.no_results_hint")}</p>
+        <p className="mt-1 text-tree-row text-ink-3">{t("knowledge-kblist.no_results_hint")}</p>
       </div>
     );
   }
@@ -463,20 +559,20 @@ function ResultRow({ r, q, selected, onOpen }: { r: KBResult; q: string; selecte
       <Tile entry={r.entry} size={30} />
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-2">
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">
+          <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink">
             <Marked text={r.entry.name} query={q} />
           </span>
           {r.count > hits.length && <span className="shrink-0 whitespace-nowrap text-[11px] text-ink-3">{r.count >= 99 ? t("knowledge-kblist.hits_99_plus") : t("knowledge-kblist.hits", { count: r.count })}</span>}
         </span>
         {!hits.length && r.entry.one_line && (
-          <span className="mt-0.5 line-clamp-2 text-[12.5px] leading-snug text-ink-2">
+          <span className="mt-0.5 line-clamp-2 text-tree-row leading-snug text-ink-2">
             <Marked text={r.entry.one_line} query={q} />
           </span>
         )}
         {hits.map((h, i) => (
           <span key={i} className="mt-1 block">
             <span className="block truncate text-[11px] text-ink-3">{h.source}</span>
-            <span className="line-clamp-2 text-[12.5px] leading-snug text-ink-2">
+            <span className="line-clamp-2 text-tree-row leading-snug text-ink-2">
               <Marked text={h.text} query={q} />
             </span>
           </span>
@@ -514,14 +610,14 @@ function Empty({ kind, tag }: { kind: KBKind; tag?: string }) {
         <KBIcon name={KIND_ICON[kind]} size={18} />
       </span>
       <p className="text-[13.5px] font-medium text-ink">{tag ? t("knowledge-kblist.empty_tag", { tag, kind: KIND_TITLE[kind] }) : EMPTY_TITLE[kind]}</p>
-      <p className="mt-1 max-w-[340px] text-[12.5px] leading-relaxed text-ink-3">{tag ? t("knowledge-kblist.empty_tag_body", { kind: KIND_TITLE[kind] }) : EMPTY_BODY[kind] ?? t("knowledge-kblist.empty_body")}</p>
+      <p className="mt-1 max-w-[340px] text-tree-row leading-relaxed text-ink-3">{tag ? t("knowledge-kblist.empty_tag_body", { kind: KIND_TITLE[kind] }) : EMPTY_BODY[kind] ?? t("knowledge-kblist.empty_body")}</p>
     </div>
   );
 }
 
 export function ErrorBox({ text, onRetry }: { text: string; onRetry?: () => void }) {
   return (
-    <div className="flex items-center gap-2 rounded-card bg-red-tint px-3 py-2.5 text-[12.5px] text-red">
+    <div className="flex items-center gap-2 rounded-card bg-red-tint px-3 py-2.5 text-tree-row text-red">
       <span className="min-w-0 flex-1">{text}</span>
       {onRetry && (
         <button type="button" onClick={onRetry} className="shrink-0 whitespace-nowrap rounded-[6px] px-2 py-1 font-medium hover:bg-surface">
@@ -603,7 +699,7 @@ function TagPopover({ anchor, tags, value, onPick, onClose }: { anchor: HTMLElem
       type="button"
       onClick={pick}
       aria-pressed={on}
-      className={cx("inline-flex h-7 max-w-full items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium transition-colors", on ? "bg-ink text-surface" : "bg-field text-ink-2 hover:bg-hover-2 hover:text-ink")}
+      className={cx("inline-flex h-7 max-w-full items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-label font-medium transition-colors", on ? "bg-ink text-surface" : "bg-field text-ink-2 hover:bg-hover-2 hover:text-ink")}
     >
       {on && <Icon name="check" size={11} stroke={2.6} />}
       <span className="truncate">{label}</span>
@@ -612,9 +708,9 @@ function TagPopover({ anchor, tags, value, onPick, onClose }: { anchor: HTMLElem
   return createPortal(
     <div ref={ref} role="dialog" aria-label={t("knowledge-kblist.filter")} onKeyDown={(e) => moveAmongChips(e, ref.current)} className="fixed z-50 rounded-[12px] bg-surface p-2.5 shadow-overlay" style={{ ...pos, animation: `pop-in 160ms ${EASE} both`, transformOrigin: "top right" }}>
       <div className="mb-2 flex items-center px-0.5">
-        <span className="flex-1 text-[11.5px] font-medium text-ink-3">{t("knowledge-kblist.common_tags")}</span>
+        <span className="flex-1 text-submeta font-medium text-ink-3">{t("knowledge-kblist.common_tags")}</span>
         {value && (
-          <button type="button" onClick={() => onPick(undefined)} className="whitespace-nowrap text-[11.5px] font-medium text-accent-ink hover:underline">
+          <button type="button" onClick={() => onPick(undefined)} className="whitespace-nowrap text-submeta font-medium text-accent-ink hover:underline">
             {t("knowledge-kblist.clear_filter")}
           </button>
         )}
@@ -622,7 +718,7 @@ function TagPopover({ anchor, tags, value, onPick, onClose }: { anchor: HTMLElem
       <div data-chips className="flex max-h-[min(55vh,340px)] flex-wrap gap-1.5 overflow-y-auto">
         {chip(t("knowledge-kblist.all"), !value, () => onPick(undefined))}
         {tags.map((t) => chip(`#${t}`, value === t, () => onPick(t)))}
-        {!tags.length && <p className="w-full px-0.5 py-2 text-[12px] text-ink-3">{t("knowledge-kblist.no_tags")}</p>}
+        {!tags.length && <p className="w-full px-0.5 py-2 text-label text-ink-3">{t("knowledge-kblist.no_tags")}</p>}
       </div>
     </div>,
     document.body,

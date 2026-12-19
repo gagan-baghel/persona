@@ -61,7 +61,7 @@ export function useOwnerNeeds(enabled = true): ReadonlyMap<string, OwnerNeed> {
   return useMemo(() => enabled ? ownerNeeds(todos, lookup, Date.now(), restored) : new Map(), [enabled, todos, lookup, restored, minute]);
 }
 
-/** The settings receipt chooses the layout. Its revision must agree with the list before either layout draws it. */
+/** The settings receipt and server board decide the layout. Their revisions must agree before either layout draws. */
 export function useTodoRead({ id, several }: Scope, enabled = true) {
   const { layout, board, foldChildren, scopedSource } = useStore((state) => {
     const { assistant, todoBoard, boardsByManager, scopedTodoBoard, todoRead } = state;
@@ -69,14 +69,23 @@ export function useTodoRead({ id, several }: Scope, enabled = true) {
     const revisions = todoRead?.settings_revisions_by_manager;
     const revision = revisions ? revisions[id] : several ? undefined : todoRead?.settings_revision;
     const contract = revisions ? profile?.todo_contract : todoRead?.todo_contract ?? profile?.todo_contract;
-    const layout = revision && revision !== profile?.settings_revision ? null : profile?.todos_v2 === true;
     const foldChildren = profile?.todos_v2_fold_children !== false;
-    if (!enabled || layout === null || (!contract?.canonical_states && !layout)) {
+    if (revision && revision !== profile?.settings_revision) {
+      return { layout: null, foldChildren, board: null };
+    }
+    const managerBoard = boardsByManager
+      ? (boardsByManager[id] ?? null)
+      : !several
+        ? todoBoard
+        : (scopedTodoBoard?.manager === id ? scopedTodoBoard.board : null);
+    const needsScopedBoard = Boolean(!boardsByManager && several && todoBoard && scopedTodoBoard?.manager !== id);
+    const layout = Boolean(managerBoard || needsScopedBoard);
+    if (!enabled || (!contract?.canonical_states && !layout)) {
       return { layout, foldChildren, board: null };
     }
-    if (boardsByManager) return { layout, foldChildren, board: boardsByManager[id] ?? null };
+    if (boardsByManager) return { layout, foldChildren, board: managerBoard };
     if (!several) return { layout, foldChildren, board: todoBoard };
-    return { layout, foldChildren, board: scopedTodoBoard?.manager === id ? scopedTodoBoard.board : null, scopedSource: todoBoard };
+    return { layout, foldChildren, board: managerBoard, scopedSource: todoBoard };
   });
   useEffect(() => {
     if (layout !== null) return;
@@ -85,7 +94,7 @@ export function useTodoRead({ id, several }: Scope, enabled = true) {
     void refreshTodos({ coalesce: true });
   }, [id, layout]);
   useEffect(() => {
-    if (scopedSource) void import("../features/todos/board-reads").then((wire) => wire.refreshScopedTodoBoard(id, scopedSource), () => {});
+    if (scopedSource) void import("../features/tasks/board-reads").then((wire) => wire.refreshScopedTodoBoard(id, scopedSource), () => {});
   }, [id, scopedSource]);
   return { layout, board, foldChildren };
 }

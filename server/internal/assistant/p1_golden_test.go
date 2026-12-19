@@ -57,20 +57,21 @@ func TestLeaderStuckTellsTheMainConversation(t *testing.T) {
 	if len(got) != 1 || got[0].Todo != id {
 		t.Fatalf("stuck reports: %+v", got)
 	}
-	b := &e.s.supervise
-	waitFor(t, "the main conversation's stuck entry", func() bool {
+	waitForLeaderStuck(t, e.s, id, "基建 · ")
+}
+
+func waitForLeaderStuck(t *testing.T, s *Service, id, label string) {
+	b := &s.supervise
+	waitFor(t, "stuck signal to main", func() bool {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		for _, g := range b.pending {
-			if g.Kind == sigLeaderStuck && g.Todo == id && strings.HasPrefix(g.Detail, "基建 · ") {
-				return true
+			if g.Kind == sigLeaderStuck && g.Todo == id {
+				return g.To == "conv_main" && strings.Contains(g.Detail, label)
 			}
 		}
 		return false
 	})
-	if to := e.s.digestTo(context.Background(), e.s.settings(context.Background()), superviseSignal{Todo: id, Kind: sigLeaderStuck}); to != "conv_main" {
-		t.Fatalf("goes to %q", to)
-	}
 }
 
 // The main conversation's context lists the current directions by name (by id when one has none at all); a leader's

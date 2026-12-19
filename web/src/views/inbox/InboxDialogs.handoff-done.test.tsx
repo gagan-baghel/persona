@@ -11,6 +11,7 @@ vi.mock("../../lib/store", async (orig) => {
   const real = await orig<typeof import("../../lib/store")>();
   return {
     ...real,
+    getState: () => ({ ...real.getState(), sessions: world.sessions, machines: world.machines }),
     useStore: <T,>(sel: (s: ReturnType<typeof real.getState>) => T) =>
       real.useStore((s) => sel({ ...s, sessions: world.sessions, machines: world.machines } as ReturnType<typeof real.getState>)),
   };
@@ -23,25 +24,38 @@ import { reloadInbox, resetInboxForTests, type InboxItem } from "../../lib/inbox
 import { handOffSourceKey, rememberHandOff, agentTarget } from "../../lib/handoff-memory";
 import { openNewAgent, type NewAgentPreset } from "../../lib/new-agent";
 import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
+import { navigate } from "../../lib/router";
 import type { Session } from "../../lib/types";
+import { handOffs } from "./handoff-send";
 import { HandOffDialog } from "./InboxDialogs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const item: InboxItem = {
   id: "lark:f1:1", manager: "assistant", source: "lark", kind: "dm", account: "feishu", account_name: "Lark", title: "Example", preview: "text", count: 1,
-  updated_at: "2026-11-01T09:00:00Z", tier: "action", lark: { feed_id: "f1", is_group: false },
+  version: "v1", updated_at: "2026-11-01T09:00:00Z", tier: "action", lark: { feed_id: "f1", is_group: false },
   mutes: [{ tag: "chat", value: "oc_example", name: "Example" }],
 };
 const agent = { machine_id: "mac", session_id: "s1", title: "Release check", cwd: "/code", status: "idle", state: "idle" } as Session;
+const handoffURL = `/api/v1/inbox/${item.id}/handoff`;
+const queueURL = `${handoffURL}/queue`;
+const doneURL = `/api/v1/inbox/${item.id}/done`;
+const mainMessagesURL = "/api/v1/sessions/mac/main-a/messages";
 
 let host: HTMLDivElement;
 let root: Root;
-type Call = { url: string; method: string };
+let legacyHub: boolean;
+type Call = { url: string; method: string; body?: Record<string, unknown> };
 const calls: Call[] = [];
+
+function answer(status: number, body: unknown) {
+  return { ok: status < 300, status, text: async () => JSON.stringify(body), headers: new Headers() } as Response;
+}
 
 beforeEach(() => {
   calls.length = 0;
+  legacyHub = false;
+  let operation = "";
   localStorage.clear();
   resetManagerChoice();
   resetInboxForTests();
@@ -49,15 +63,28 @@ beforeEach(() => {
   world.sessions = { mac: [agent] };
   world.machines = [{ id: "mac", name: "Studio", online: true }];
   vi.mocked(openNewAgent).mockClear();
+  vi.mocked(navigate).mockClear();
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-    calls.push({ url: String(url), method: init?.method ?? "GET" });
-    const body = String(url).includes("/inbox?") ? { items: [item] }
-      : String(url).includes("/inbox/") ? item
-      : String(url).endsWith("/handoff") ? { item, session: { machine_id: "mac", session_id: "main-a" } }
-      : String(url).endsWith("/assistant/conversations") ? { session: { machine_id: "mac", session_id: "s-new" } }
-      : String(url).endsWith("/assistant") ? { machine_id: "mac", conversations: [], main: "main-a" }
-      : {};
-    return { ok: true, status: 200, text: async () => JSON.stringify(body), headers: new Headers() };
+    const path = String(url);
+    const method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    calls.push({ url: path, method, body });
+    if (path === queueURL && method === "POST") {
+      if (legacyHub) return answer(404, {});
+      operation = String(body?.client_id ?? "");
+      return answer(202, { operation_id: operation, state: "queued" });
+    }
+    if (path.startsWith("/api/v1/assistant/turns/")) {
+      if (!operation || path !== `/api/v1/assistant/turns/${operation}` || method !== "GET") return answer(404, {});
+      return answer(200, { operation_id: operation, state: "done", session: { machine_id: "mac", session_id: "s-new" } });
+    }
+    if (legacyHub && path === handoffURL && method === "POST") return answer(404, {});
+    if (path === doneURL && method === "POST") return answer(200, { ...item, done_by: "user", done_at: item.updated_at });
+    if (path.startsWith("/api/v1/sessions?")) return answer(200, { sessions: world.sessions.mac });
+    if (path.includes("/inbox?")) return answer(200, { items: [item] });
+    if (path.includes("/inbox/")) return answer(200, item);
+    if (path.endsWith("/assistant")) return answer(200, { machine_id: "mac", conversations: [], main: "main-a" });
+    return answer(200, {});
   }));
   host = document.createElement("div");
   document.body.append(host);
@@ -65,6 +92,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  handOffs.reset();
   act(() => root.unmount());
   host.remove();
   resetManagerChoice();
@@ -86,7 +114,7 @@ const agentRow = () => {
 const doneBox = () => document.body.querySelector('input[type="checkbox"]') as HTMLInputElement;
 const toggle = () => act(() => doneBox().click());
 const newAgentRow = () => document.body.querySelector('[data-testid="handoff-new-agent"]') as HTMLButtonElement;
-const filed = (c: Call) => c.method === "POST" && c.url === "/api/v1/inbox/lark:f1:1/done";
+const filed = (c: Call) => c.method === "POST" && c.url === doneURL;
 
 describe("Hand to AI: the done box's default", () => {
   it("is off for the main chat, a new chat and a running agent", () => {
@@ -140,44 +168,48 @@ describe("Hand to AI: the done box's default", () => {
 });
 
 describe("Hand to AI: what the default does on the way out", () => {
-  it("a new chat leaves the item open by default", async () => {
+  it.each([
+    { outcome: "leaves the item open by default", markDone: false },
+    { outcome: "asks the manager to file the item when checked", markDone: true },
+  ])("a new chat $outcome with a queued handoff (#22192)", async ({ markDone }) => {
     await reloadInbox();
     render();
     pick("Persona（新对话）");
+    if (markDone) toggle();
     const button = [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim() === "发送")!;
     await act(async () => button.click());
-    await vi.waitFor(() => expect(calls.some((c) => c.url.endsWith("/assistant/conversations"))).toBe(true));
-    await new Promise((r) => setTimeout(r, 30));
-    expect(calls.some(filed)).toBe(false);
+
+    // The manager owns filing for this version. The client only posts the handoff and reads its receipt.
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ name: "persona", sid: "s-new" })), { timeout: 2_000 });
+    const posts = calls.filter((c) => c.method === "POST");
+    expect(posts).toEqual([{ url: queueURL, method: "POST", body: expect.objectContaining({
+      client_id: expect.any(String), version: item.version, mark_done: markDone,
+    }) }]);
+    expect(calls).toContainEqual({ url: `/api/v1/assistant/turns/${posts[0].body!.client_id}`, method: "GET" });
   });
 
-  it("a new chat files the item when the user ticked the box", async () => {
-    await reloadInbox();
-    render();
-    pick("Persona（新对话）");
-    toggle();
-    const button = [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim() === "发送")!;
-    await act(async () => button.click());
-    await vi.waitFor(() => expect(calls.some(filed)).toBe(true));
-  });
-
-  it("an older hub's main conversation files the item only when the user ticked the box", async () => {
+  it.each([false, true])("an older hub files after the main chat receives the message only when checked (%s) (#22192)", async (markDone) => {
+    legacyHub = true;
     await reloadInbox();
     const fetcher = vi.mocked(fetch);
-    const answer = fetcher.getMockImplementation()!;
-    fetcher.mockImplementation(async (url, init) => {
-      if (String(url).endsWith("/handoff")) {
-        calls.push({ url: String(url), method: "POST" });
-        return { ok: false, status: 404, text: async () => JSON.stringify({ error: "not found" }), headers: new Headers() } as Response;
-      }
-      return answer(url, init);
+    const otherwise = fetcher.getMockImplementation()!;
+    let acceptMessage: (() => void) | undefined;
+    fetcher.mockImplementation((url, init) => {
+      const response = otherwise(url, init);
+      if (String(url) !== mainMessagesURL || init?.method !== "POST") return response;
+      return new Promise<Response>((resolve) => { acceptMessage = () => resolve(response); });
     });
     render();
+    if (markDone) toggle();
     const button = [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim() === "发送")!;
     await act(async () => button.click());
-    await vi.waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === "/api/v1/sessions/mac/main-a/messages")).toBe(true));
-    await new Promise((r) => setTimeout(r, 30));
+    await vi.waitFor(() => expect(acceptMessage).toBeDefined());
     expect(calls.some(filed)).toBe(false);
+    await act(async () => acceptMessage!());
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.url)).toEqual([
+      queueURL, handoffURL, mainMessagesURL, ...(markDone ? [doneURL] : []),
+    ]);
+    if (markDone) expect(calls.find(filed)?.body).toEqual({ done: true });
   });
 
   it("an agent leaves the item open by default and files it when the user ticked the box", async () => {

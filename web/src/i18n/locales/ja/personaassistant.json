@@ -1,17 +1,18 @@
 {
   "start_work_session": "作業セッションを作成",
-  "suggestion_meetings": "今日の会議は？準備を手伝って",
-  "suggestion_agents": "各コンピューターのエージェントが何をしているか見て",
-  "suggestion_lark": "Lark で返信が必要なメッセージをまとめて",
-  "suggestion_projects": "最近取り組んでいるプロジェクトと進み具合は？",
+  "suggestion_meetings": "今日の会議を整理して準備して",
+  "suggestion_agents": "各コンピューターのエージェントの状況を見て",
+  "suggestion_lark": "Larkで返信が必要なメッセージをまとめて",
+  "suggestion_projects": "進行中プロジェクトの状況をまとめて",
   "profile": "プロフィール",
   "sidebar": "サイドバー",
   "empty_title": "何をお手伝いしましょうか？",
-  "empty_body": "予定、Lark、メール、ナレッジを確認できるほか、お使いのコンピューター上で作業もできます。",
-  "ask_placeholder": "今日は{name}に何をお願いしましょうか〜",
-  "empty_body_setup": "あと一歩で始められます。足りないものを下に示します。",
+  "empty_body": "予定、Lark、メール、ナレッジを確認し、コンピューター上で作業できます。",
+  "ask_placeholder": "{name}に質問や依頼を入力…",
+  "empty_body_setup": "以下の設定を完了すると始められます。",
   "needs_calendar": "スマホのカレンダーを使います",
   "load_failed": "メインチャットを読み込めませんでした：{error}",
   "retry": "再試行",
-  "still_starting": "{launcher} を起動しています…"
+  "still_starting": "{launcher} を起動しています…",
+  "new_chat_status": "新しい会話"
 }

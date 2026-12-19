@@ -1,9 +1,11 @@
 /// <reference types="node" />
-// Home, a first-screen file, says why an offline computer is offline. It needs only classifyConnection: importing it
-// from node-health.ts put that module and the words of its check and feature labels (built with t() at load) on every
-// first screen.
+// Home says why an offline computer is offline. It needs only classifyConnection: importing it from node-health.ts
+// put that module and the words of its check and feature labels (built with t() at load) on Home's chunk. Home is a
+// lazy page of its own since #19554, and not an early entry, so its import waits for the whole catalog: these words
+// load with the rest and belong in neither list (#23435, #23535).
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import early from "../i18n/early-namespaces.json";
 import startup from "../i18n/startup-namespaces.json";
 import { classifyConnection } from "./connection-failure";
 import * as health from "./node-health";
@@ -15,8 +17,8 @@ describe("classifyConnection", () => {
   it("keeps node-health.ts and its check and feature words off the first screen", () => {
     expect(read("../views/Home.tsx")).not.toMatch(runtimeImport("\\.\\./lib/node-health"));
     expect(read("./connection-failure.ts")).not.toMatch(runtimeImport("\\./node-health"));
-    const healthKeys = startup.filter((key) => key.startsWith("node-health."));
-    expect(healthKeys.sort()).toEqual(["node-health.auth_", "node-health.timeout_", "node-health.unreachable_", "node-health.version_"]);
+    expect(startup.filter((key) => key.startsWith("node-health."))).toEqual([]);
+    expect(early.filter((key) => key.startsWith("node-health."))).toEqual([]);
   });
 
   it("is the function node-health.ts offers the machine pages", () => {

@@ -9,10 +9,18 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/extmgr/guestdm"
+	"github.com/nwverse/persona/server/internal/guestworkspace"
 )
 
 // What the assistant asks of the connectors and the extensions for its directory (app.call connectors.*,
 // plugins.*), answered here in its process; the hub answered it before (its assistant_apps.go).
+
+type pluginsAssistantResponse struct {
+	Instructions      string                                    `json:"instructions"`
+	InstructionBlocks []assistantwire.ExtensionInstructionBlock `json:"instruction_blocks,omitempty"`
+	Skills            []ExtensionSkill                          `json:"skills"`
+}
 
 func (h *Manager) assistantAppCall(ctx context.Context, p assistantwire.AppCall) (any, error) {
 	var a struct {
@@ -47,16 +55,37 @@ func (h *Manager) assistantAppCall(ctx context.Context, p assistantwire.AppCall)
 	case assistantwire.AppConnectors + " " + assistantwire.ConnectorsLarkTopic:
 		return h.observeLarkTopic(ctx, p.Params)
 	case assistantwire.AppPlugins + " " + assistantwire.PluginsAssistant:
-		return map[string]any{"instructions": h.extensions.extensionInstructions(ctx, a.BaseDigest), "skills": h.extensions.extensionSkillsFor(a.MachineID)}, nil
+		instructions, blocks := h.extensions.extensionInstructionBlocks(ctx, a.BaseDigest)
+		return pluginsAssistantResponse{
+			Instructions:      instructions,
+			InstructionBlocks: blocks,
+			Skills:            h.extensions.extensionSkillsFor(a.MachineID, h.skillPlatform(a.MachineID)),
+		}, nil
 	case assistantwire.AppPlugins + " " + assistantwire.PluginsProjectContext: // extension_prompt_context.go
 		return assistantwire.ExtensionContextResult{Blocks: h.extensions.projectContext(a.Projects)}, nil
 	case assistantwire.AppPlugins + " " + assistantwire.PluginsInboxContext:
 		return h.extensions.inboxContext(), nil
+	case assistantwire.AppPlugins + " " + assistantwire.PluginsLarkxDMAudit:
+		var audit assistantwire.LarkxDMGuestAudit
+		if err := json.Unmarshal(p.Params, &audit); err != nil {
+			return nil, err
+		}
+		h.larkxDMAudit(audit)
+		return map[string]any{}, nil
+	case assistantwire.AppPlugins + " " + guestworkspace.Method:
+		var req assistantwire.LarkxWorkspaceRequest
+		if err := json.Unmarshal(p.Params, &req); err != nil {
+			return nil, err
+		}
+		return h.guestDM.WorkspaceCall(ctx, larkxDMManagerHost{h: h}, req)
+	case assistantwire.AppPlugins + " " + assistantwire.PluginsMCPServers:
+		return h.extensions.assistantMCPServers(), nil
 	case assistantwire.AppPlugins + " " + assistantwire.PluginsSkillsNeed:
-		if v, ok := h.extensions.skillsSent.Load(a.MachineID); ok {
-			for _, n := range a.Names {
-				v.(*sync.Map).Delete(n)
-			}
+		// Marked rather than forgotten: a skill with programs sends its files only when marked (extensionSkillsFor),
+		// every other one whenever the digest kept is not its own.
+		v, _ := h.extensions.skillsSent.LoadOrStore(a.MachineID, &sync.Map{})
+		for _, n := range a.Names {
+			v.(*sync.Map).Store(n, skillNeeded{})
 		}
 		return map[string]any{}, nil
 	}
@@ -127,4 +156,8 @@ func (h *Manager) githubLogin(ctx context.Context) (login string, known bool) {
 		return strings.TrimSpace(st.Account), true
 	}
 	return "", st.State != ""
+}
+
+func (h *Manager) larkxDMAudit(a assistantwire.LarkxDMGuestAudit) {
+	guestdm.Audit(larkxDMManagerHost{h: h}, a)
 }

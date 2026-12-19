@@ -39,7 +39,7 @@ func TestHubOnlyUpdateNeverFetchesOrInstallsNodePackages(t *testing.T) {
 	if pending.Nodes != "" {
 		t.Fatalf("staged nodes: %s", pending.Nodes)
 	}
-	h.upd.updateNodes(context.Background(), t.TempDir(), pending.FromVersion)
+	h.upd.updateNodes(update.Pending{Nodes: t.TempDir(), FromVersion: pending.FromVersion})
 	if _, err := os.Stat(nodes); !os.IsNotExist(err) {
 		t.Fatalf("node directory recreated: %v", err)
 	}
@@ -69,12 +69,12 @@ func TestHubOnlyUpdateSetsAsideOldNodeBuilds(t *testing.T) {
 	h := newTestHub(t)
 	h.version = "v2"
 
-	h.upd.updateNodes(context.Background(), "", "v2") // the same version again: still the hub's own
+	h.upd.updateNodes(update.Pending{FromVersion: "v2"}) // the same version again: still the hub's own
 	if _, err := os.Stat(filepath.Join(nodes, "personad-linux-arm64")); err != nil {
 		t.Fatalf("a reinstall of the same version moved the hub's own build: %v", err)
 	}
 
-	h.upd.updateNodes(context.Background(), "", "v1")
+	h.upd.updateNodes(update.Pending{FromVersion: "v1"})
 	if _, err := os.Stat(filepath.Join(nodes, "personad-linux-arm64")); !os.IsNotExist(err) {
 		t.Fatalf("the v1 build still passes for v2: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestHubOnlyUpdateSetsAsideOldNodeBuilds(t *testing.T) {
 	h.cfg.AutoUpdateNodes = true
 	write("personad-linux-amd64", "v2 build")
 	h.version = "v3"
-	h.upd.updateNodes(context.Background(), "", "v2")
+	h.upd.updateNodes(update.Pending{FromVersion: "v2"})
 	if _, err := os.Stat(filepath.Join(nodes, "personad-linux-amd64")); !os.IsNotExist(err) {
 		t.Fatalf("the v2 build still passes for v3 with node updates on: %v", err)
 	}
@@ -158,10 +158,10 @@ func TestUpdateBusyIgnoresDisplayMirrorCards(t *testing.T) {
 	}
 }
 
-// A conversation waiting only on the assistant's ask_user cards asked without waiting does not hold the update: no turn
-// waits on them and they outlive a restart (#7392). A waiting question's card, another card next to it, a card the
-// hub was not shown, or a running turn still do.
-func TestUpdateDoesNotWaitForQuestionsAskedWithoutWaiting(t *testing.T) {
+// A conversation waiting only on restart-safe unwaited cards does not hold the update: no turn waits on them and
+// they outlive a restart (#7392, #30725). A waiting question's card, another card next to it, a card the hub was not
+// shown, or a running turn still do.
+func TestUpdateDoesNotWaitForUnwaitedCards(t *testing.T) {
 	p := newPublisher(t, "v2-202611021700", 202611021700)
 	h, m, _, _ := updatingHub(t, p, "release")
 	conv := func(pending int, status string) proto.Session {
@@ -178,8 +178,8 @@ func TestUpdateDoesNotWaitForQuestionsAskedWithoutWaiting(t *testing.T) {
 		cards []proto.Interaction
 		busy  bool
 	}{
-		{"asked without waiting", conv(1, proto.StatusIdle), []proto.Interaction{question("ix_later1", true)}, false},
-		{"two asked without waiting", conv(2, proto.StatusIdle), []proto.Interaction{question("ix_later1", true), question("ix_later2", true)}, false},
+		{"persistent owner batch", conv(1, proto.StatusIdle), []proto.Interaction{{ID: "ix_owner_batch", MachineID: "box", SessionID: "conv1", Kind: proto.IxPermission, ToolName: "owner_action_batch", ApprovalBatchID: "oab_test", OwnerProposal: true, Resumable: true, NoExpiry: true}}, false},
+		{"ask_user and owner item", conv(2, proto.StatusIdle), []proto.Interaction{question("ix_later1", true), {ID: "ix_owner_item", MachineID: "box", SessionID: "conv1", Kind: proto.IxPermission, ToolName: "persona_settings", ApprovalBatchID: "oab_test", ApprovalItemID: "oai_test", OwnerProposal: true, Resumable: true, NoExpiry: true}}, false},
 		{"a waiting question", conv(1, proto.StatusIdle), []proto.Interaction{question("ix_wait1", false)}, true},
 		{"another card next to it", conv(2, proto.StatusIdle), []proto.Interaction{question("ix_later1", true), question("ix_wait1", false)}, true},
 		{"a card the hub was not shown", conv(2, proto.StatusIdle), []proto.Interaction{question("ix_later1", true)}, true},
@@ -218,7 +218,10 @@ func TestHubOnlySlotKeepsRemoteOrcaAgentsIndependent(t *testing.T) {
 }
 
 func TestUpdateBusyRunnerCapabilityMatrix(t *testing.T) {
-	for _, capability := range []bool{false, true} {
+	// The hosted-session signal is either the legacy node_runner_v1 capability (older nodes with the opt-in
+	// switch) or session_host_v1 (current nodes, which announce only that name).
+	for _, capName := range []string{"", nodeproto.NodeRunner, nodeproto.SessionHost} {
+		hosted := capName != ""
 		for _, resident := range []bool{false, true} {
 			for _, local := range []bool{false, true} {
 				for _, slots := range []bool{false, true} {
@@ -236,19 +239,49 @@ func TestUpdateBusyRunnerCapabilityMatrix(t *testing.T) {
 						}
 						m.info.NodeUpdate = resident
 						m.info.Protocol = nodeproto.Version
-						if capability {
-							m.info.Capabilities = []string{nodeproto.NodeRunner}
+						if hosted {
+							m.info.Capabilities = []string{capName}
 						}
 						setSessions(m, proto.Session{SessionID: "conversation", Status: proto.StatusWorking}, proto.Session{SessionID: "approval", State: proto.StateNeedsYou})
-						wantBusy := !(slots && !local && resident && (capability || !auto))
+						// session_host_v1 exempts on any non-local machine; the legacy runner and the pre-existing
+						// conditions still need a resident node with an edge slot (and, without a hosting signal, Hub-only).
+						exempt := !local && (capName == nodeproto.SessionHost || slots && resident && (capName == nodeproto.NodeRunner || !auto))
+						wantBusy := !exempt
 						got := h.updateBusy()
 						if (len(got) > 0) != wantBusy {
-							t.Fatalf("runner=%v resident=%v local=%v slot=%v auto=%v busy=%+v", capability, resident, local, slots, auto, got)
+							t.Fatalf("cap=%q hosted=%v resident=%v local=%v slot=%v auto=%v busy=%+v", capName, hosted, resident, local, slots, auto, got)
 						}
 					}
 				}
 			}
 		}
+	}
+}
+
+// A current node announces only session_host_v1 (current nodes no longer append node_runner_v1). Its runner-hosted
+// working sessions must still be excluded from the Hub self-update busy list on a remote resident machine, exactly
+// like the legacy node_runner_v1 signal; without either capability the session blocks the update.
+func TestUpdateBusySessionHostCapabilitySkipsHostedSessions(t *testing.T) {
+	p := newPublisher(t, "v2-202611021700", 202611021700)
+	h, m, _, _ := updatingHub(t, p, "release")
+	h.cfg.AutoUpdateNodes = true
+	h.slot = &hubedge.Slot{}
+	setSessions(m, proto.Session{SessionID: "conversation", Status: proto.StatusWorking})
+
+	m.mu.Lock()
+	m.info.NodeUpdate = true
+	m.info.Protocol = nodeproto.Version
+	m.info.Capabilities = []string{nodeproto.SessionHost}
+	m.mu.Unlock()
+	if busy := h.updateBusy(); len(busy) != 0 {
+		t.Fatalf("session_host_v1 remote resident sessions must outlive the Hub switch: %+v", busy)
+	}
+
+	m.mu.Lock()
+	m.info.Capabilities = nil
+	m.mu.Unlock()
+	if busy := h.updateBusy(); len(busy) != 1 || busy[0].SessionID != "conversation" {
+		t.Fatalf("a remote working session without a hosted capability must block the Hub update: %+v", busy)
 	}
 }
 

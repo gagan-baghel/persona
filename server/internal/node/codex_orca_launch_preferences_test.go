@@ -64,11 +64,11 @@ func (f *orcaCodexPreferenceFixture) capture(text string) error {
 	if !ok {
 		return fmt.Errorf("typed command %q has no start file", text)
 	}
-	match := startFileRE.FindStringSubmatch(cmd)
-	if match == nil {
+	path := codexStartFilePath(cmd)
+	if path == "" {
 		return fmt.Errorf("start command %q is not codex-start", cmd)
 	}
-	b, err := os.ReadFile(match[1])
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("read Codex start file: %w", err)
 	}
@@ -243,7 +243,7 @@ func TestOrcaCodexLaunchPreferencesBypassConfiguredLaunchersAndExplicitModes(t *
 		{
 			name: "explicit plan mode",
 			mode: "plan",
-			want: []string{"codex", "--sandbox", "read-only", "--ask-for-approval", "never"},
+			want: append([]string{"codex"}, codexCapabilitySpecFor(codexCapReadOnly).cliReadOnlyArgs()...),
 		},
 		{
 			name: "explicit bypass mode",
@@ -282,7 +282,11 @@ func TestOrcaCodexLaunchPreferencesBypassConfiguredLaunchersAndExplicitModes(t *
 			if err := f.start(t, extra); err != nil {
 				t.Fatalf("session.start: %v", err)
 			}
-			f.requireArgv(t, tc.want)
+			want := tc.want
+			if tc.mode == "plan" {
+				want = wantReadonlyReports(slices.Clone(want), f.n.bin)
+			}
+			f.requireArgv(t, want)
 			if got := f.o.Count("settings.getAgentLaunch"); got != 0 {
 				t.Errorf("settings.getAgentLaunch calls = %d, want zero", got)
 			}

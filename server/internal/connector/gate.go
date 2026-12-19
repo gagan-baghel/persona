@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -33,6 +34,12 @@ type Rule struct {
 	// fromUser marks a rule the user made from the ledger (SetUserRules), so a write it let through is told apart from one a
 	// hand-written rule did (LetThrough.UserRule). Not in the JSON: no file can say it.
 	fromUser bool
+	ruleID   string
+	use      *userRuleUse
+	// scope and conversation are an auto-allow rule's (autoallow.go): such a rule matches only an owner caller, and a
+	// conversation one only in its conversation (matchAutoAllow).
+	scope        string
+	conversation string
 }
 
 // Lark is the connector id whose rules are the assistant's Feishu writes (an extension's gated command, lark-cli). Those run on
@@ -69,8 +76,12 @@ func ValidateRules(rules []Rule) error {
 // built-in rules after them.
 func LarkRules(rules []Rule, larkGate []proto.LarkRule) []proto.LarkRule {
 	var out []proto.LarkRule
+	now := userRuleNow()
 	for _, r := range rules {
-		if r.Connector != Lark {
+		if r.Connector != Lark || r.scope != "" {
+			continue
+		}
+		if r.Decision == Allow && !r.use.available(now) {
 			continue
 		}
 		if lr, ok := larkRule(r); ok {
@@ -84,8 +95,12 @@ func LarkRules(rules []Rule, larkGate []proto.LarkRule) []proto.LarkRule {
 // plugin's command gate whose calls go to that connector's service (docs/extensions/extensions.md "Assistant"): the user's say first.
 func GateRules(rules []Rule, id string) []proto.LarkRule {
 	var out []proto.LarkRule
+	now := userRuleNow()
 	for _, r := range rules {
-		if r.Connector != id {
+		if r.Connector != id || r.scope != "" {
+			continue
+		}
+		if r.Decision == Allow && !r.use.available(now) {
 			continue
 		}
 		if lr, ok := larkRule(r); ok {
@@ -117,35 +132,182 @@ func larkRule(r Rule) (proto.LarkRule, bool) {
 // Match reads a name whatever its capitals, so a field spelled in other capitals cannot slip past it (matchFieldsAny);
 // an Allow reads the exact names.
 func Decide(rules []Rule, m Manifest, id, name string, args json.RawMessage) string {
-	d, _ := decide(rules, m, id, name, args)
+	d, _, _ := decide(rules, m, id, name, args, false, gateCall{})
 	return d
 }
 
 // decide is Decide and the rule that said so: nil when no rule did (Confirm because none matched, or because
-// ConfirmAlways turned an Allow into one; Deny because args give a field more than once).
-func decide(rules []Rule, m Manifest, id, name string, args json.RawMessage) (string, *Rule) {
+// ConfirmAlways turned an Allow into one; Deny because args give a field more than once). When consume is true, a
+// matching Allow rule with a turn limit atomically consumes one turn; if it is already exhausted or expired, decide
+// continues to the remaining rules.
+func decide(rules []Rule, m Manifest, id, name string, args json.RawMessage, consume bool, call gateCall) (string, *Rule, int) {
 	if _, repeated := repeatedField(args); repeated {
-		return Deny, nil
+		return Deny, nil, 0
 	}
 	var fields map[string]any
 	_ = json.Unmarshal(args, &fields)
+	now := userRuleNow()
 	for _, r := range rules {
-		if !matches(r.Connector, id) || !matches(r.Action, name) {
+		if r.scope != "" {
+			if !matchAutoAllow(r, call, id, name, args, fields) {
+				continue
+			}
+		} else if !matchRule(r, id, name, fields) {
 			continue
 		}
-		hit := matchFields(r.Match, fields)
-		if r.Decision != Allow {
-			hit = matchFieldsAny(r.Match, fields)
-		}
-		if !hit {
+		if r.Decision == Allow && !r.use.available(now) {
 			continue
 		}
 		if r.Decision == Allow && m.AlwaysConfirms(name) {
-			return Confirm, nil
+			return Confirm, nil, 0
 		}
-		return r.Decision, &r
+		var used int
+		if r.Decision == Allow && consume && r.use != nil {
+			var ok bool
+			used, ok = r.use.tryConsume(now)
+			if !ok {
+				continue
+			}
+		}
+		return r.Decision, &r, used
 	}
-	return Confirm, nil
+	return Confirm, nil, 0
+}
+
+// matchRule reports whether rule r matches a call to action name on connector id with top-level argument fields.
+func matchRule(r Rule, id, name string, fields map[string]any) bool {
+	if r.Decision == Allow && r.Connector == clubConnector {
+		if kind, val, ok := clubRuleOf(r); ok {
+			if id != clubConnector {
+				return false
+			}
+			return matchClubRule(kind, val, name, fields)
+		}
+	}
+	if !matches(r.Connector, id) || !matches(r.Action, name) {
+		return false
+	}
+	if r.Decision != Allow {
+		if matchFieldsAny(r.Match, fields) {
+			return true
+		}
+		if id == clubConnector && (isClubSessionAction(name) || name == clubAgentStart) {
+			if withAcc := clubFieldsWithSessionAccount(fields); withAcc != nil {
+				return matchFieldsAny(r.Match, withAcc)
+			}
+		}
+		return false
+	}
+	return matchFields(r.Match, fields)
+}
+
+func lookupFieldAny(fields map[string]any, target string) (val any, exact, found bool) {
+	if v, ok := fields[target]; ok {
+		return v, true, true
+	}
+	want := strings.Map(foldRune, target)
+	for k, v := range fields {
+		if strings.Map(foldRune, k) == want {
+			return v, false, true
+		}
+	}
+	return nil, false, false
+}
+
+func matchClubRule(kind, val, name string, fields map[string]any) bool {
+	switch kind {
+	case "session":
+		if !isClubSessionAction(name) {
+			return false
+		}
+		got, ok := fields["session_key"].(string)
+		if !ok || !clubSessionKeyOK(got) || got != val {
+			return false
+		}
+		if rawAcc, exact, hasAcc := lookupFieldAny(fields, "account_id"); hasAcc {
+			acc, ok := rawAcc.(string)
+			if !exact || !ok || !clubAccountIDOK(acc) {
+				return false
+			}
+			_, skAcc, _, ok := parseClubSessionKey(got)
+			if !ok || acc != skAcc {
+				return false
+			}
+		}
+		return true
+	case "account":
+		switch {
+		case name == clubAgentStart:
+			gotAcc, ok := fields["account_id"].(string)
+			if !ok || !clubAccountIDOK(gotAcc) || gotAcc != val {
+				return false
+			}
+			if rawSK, exact, hasSK := lookupFieldAny(fields, "session_key"); hasSK {
+				sk, ok := rawSK.(string)
+				if !exact || !ok {
+					return false
+				}
+				_, skAcc, _, ok := parseClubSessionKey(sk)
+				if !ok || skAcc != val {
+					return false
+				}
+			}
+			return true
+		case isClubSessionAction(name):
+			gotSK, ok := fields["session_key"].(string)
+			if !ok {
+				return false
+			}
+			_, skAcc, _, ok := parseClubSessionKey(gotSK)
+			if !ok || skAcc != val {
+				return false
+			}
+			if rawAcc, exact, hasAcc := lookupFieldAny(fields, "account_id"); hasAcc {
+				gotAcc, ok := rawAcc.(string)
+				if !exact || !ok || gotAcc != val {
+					return false
+				}
+			}
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func clubFieldsWithSessionAccount(fields map[string]any) map[string]any {
+	accFold := strings.Map(foldRune, "account_id")
+	skFold := strings.Map(foldRune, "session_key")
+	var sk string
+	for k, v := range fields {
+		if strings.Map(foldRune, k) == skFold {
+			s, ok := v.(string)
+			if !ok {
+				return nil
+			}
+			sk = s
+		}
+	}
+	_, acc, _, ok := parseClubSessionKey(sk)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]any, len(fields)+1)
+	for k, v := range fields {
+		if strings.Map(foldRune, k) == accFold {
+			continue
+		}
+		out[k] = v
+	}
+	out["account_id"] = acc
+	return out
+}
+
+// HasRepeatedField reports whether args contain any duplicate top-level JSON field (including case-folded duplicates).
+func HasRepeatedField(args json.RawMessage) bool {
+	_, repeated := repeatedField(args)
+	return repeated
 }
 
 // repeatedField is the first top-level field args give more than once, as it was first written, and whether there is one.
@@ -214,7 +376,24 @@ func WithOutboundPrivacy(ctx context.Context, needsOwner func(context.Context) b
 	return context.WithValue(ctx, outboundPrivacyKey{}, needsOwner)
 }
 
-func confirmsEach(ctx context.Context) bool { v, _ := ctx.Value(confirmEachKey{}).(bool); return v }
+func outboundPrivacy(ctx context.Context) func(context.Context) bool {
+	if ctx == nil {
+		return nil
+	}
+	fn, _ := ctx.Value(outboundPrivacyKey{}).(func(context.Context) bool)
+	return fn
+}
+
+func confirmsEach(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(confirmEachKey{}).(bool)
+	return v
+}
+
+// ConfirmsEach reports whether ctx marks a call whose writes must be confirmed every time, whatever a rule allows.
+func ConfirmsEach(ctx context.Context) bool { return confirmsEach(ctx) }
 
 // cardMost is the most of Describe's words the card shows (a program's could be any length): more than a Telegram
 // message or a long comment, and the card says when it was cut.
@@ -229,21 +408,45 @@ func card(summary string) string {
 	return string(r[:cardMost]) + fmt.Sprintf("\n\n（后面还有 %d 字，卡片只显示前 %d 字）", len(r)-cardMost, cardMost)
 }
 
-// gate lets the action name of c through or answers instead of it: Deny refuses, Confirm asks the user with the
-// card's words (Describe, and who will see it) and refuses unless they allow it — or, when eligible under a hub-side
-// guarded auto-confirm policy and the extension returns a valid short-lived credential, lets it through with an
-// AutoConfirmApproval — Allow says nothing. A nil result means run it, with the very args the card was made from;
-// how it was let through comes with it.
-func gate(ctx context.Context, rules []Rule, autoConfirm []AutoConfirmPolicy, c Connector, a Actions, name string, args json.RawMessage, ask Ask) (*proto.ToolResult, LetThrough, *AutoConfirmApproval) {
-	d, rule := decide(rules, c.Manifest(), c.ID(), name, args)
-	privacy, _ := ctx.Value(outboundPrivacyKey{}).(func(context.Context) bool)
-	if d == Allow && confirmsEach(ctx) {
+// gatePlan is the result of evaluating the write gate before asking the owner on the phone:
+//   - result != nil: the call was refused (or a batch wait ended without letting it through)
+//   - needsCard: the caller must obtain owner confirmation using summary and input, then apply through/batch
+//   - otherwise: the gate let the call through directly (Allow rule, ledger, live batch, or guarded auto-confirm)
+type gatePlan struct {
+	result      *proto.ToolResult
+	through     LetThrough
+	autoConfirm *AutoConfirmApproval
+	needsCard   bool
+	summary     string
+	// format is how the card draws summary: connectorwire.FormatMarkdown, or "" for literal text.
+	format string
+	batch  *batchOwner
+}
+
+// prepareGate evaluates the write gate up to (but not including) displaying the phone approval card.
+// If needsCard is true and batch != nil, the caller owns settling or detaching *batch via pol.batches.
+func prepareGate(ctx context.Context, rules []Rule, autoConfirm []AutoConfirmPolicy, pol gatePolicy, c Connector, a Actions, name string, args json.RawMessage, onUsed func(ctx context.Context, id string, used int)) gatePlan {
+	each := confirmsEach(ctx)
+	privacy := outboundPrivacy(ctx)
+	cc, _ := CallContextOf(ctx)
+	call := gateCall{conversation: cc.ConversationID, owner: OwnerCallerOf(ctx)}
+	d, rule, used := decide(rules, c.Manifest(), c.ID(), name, args, !each && privacy == nil, call)
+	if d == Allow && each {
 		d = Confirm
 	}
-	if d == Allow && privacy != nil && privacy(ctx) {
-		d = Confirm
+	if d == Allow && privacy != nil {
+		if privacy(ctx) {
+			d = Confirm
+		} else {
+			privacy = nil
+			if rule != nil && rule.use != nil {
+				d, rule, used = decide(rules, c.Manifest(), c.ID(), name, args, true, call)
+			}
+		}
 	}
-	var through LetThrough
+	if d == Allow && rule != nil && rule.use != nil && used > 0 && onUsed != nil && rule.use.id != "" {
+		onUsed(ctx, rule.use.id, used)
+	}
 	switch d {
 	case Deny:
 		text := "The hub's rules (connector_gate) do not allow " + name + "."
@@ -252,37 +455,116 @@ func gate(ctx context.Context, rules []Rule, autoConfirm []AutoConfirmPolicy, c 
 			text = repeatedText(name, field)
 		}
 		res := proto.ErrorResult(proto.ToolErrorDeclined, text, 0)
-		return &res, through, nil
+		return gatePlan{result: &res}
 	case Allow:
-		through = LetThrough{Kind: ThroughRule, Rule: rule, UserRule: rule != nil && rule.fromUser}
+		if rule != nil && rule.scope != "" && pol.autoAllowed != nil {
+			pol.autoAllowed(ctx, rule.ruleID, c.ID(), name)
+		}
+		return gatePlan{through: LetThrough{Kind: ThroughRule, Rule: rule, UserRule: rule != nil && rule.fromUser}}
 	case Confirm:
-		var (
-			act     Action
-			summary string
-			err     error
-		)
-		// Guarded conditional auto-confirm requires ALL of:
-		//  1. no explicit Confirm rule in connector_gate (rule == nil)
-		//  2. not a ConfirmEach conversation (health / space / restricted)
-		//  3. verified owner assistant caller (OwnerCallerOf)
-		//  4. connector supporting ApprovalActions and carrying a hub-verified ExtensionIdentity
-		//  5. an enabled hub-side AutoConfirmPolicy matching that extension, connector and exact action
-		//  6. a valid, unexpired, TTL-bounded AutoConfirmGrant returned from negotiated actions.describe
-		// If any condition is unmet, fall back to the ordinary phone confirmation card.
-		if rule == nil && !confirmsEach(ctx) && OwnerCallerOf(ctx) {
-			if aa, ok := a.(ApprovalActions); ok {
-				if ic, ok := c.(IdentifiedConnector); ok {
-					if ident, ok := ic.ExtensionIdentity(); ok {
-						if match, ok := matchAutoConfirmPolicy(autoConfirm, ident, c.ID(), name); ok {
-							var grant *AutoConfirmGrant
-							act, summary, grant, err = aa.DescribeWithApproval(ctx, name, args, match.protocol)
-							if err != nil {
-								res := proto.TextResult(err.Error(), true)
-								return &res, through, nil
-							}
-							summary = card(summary)
-							if validateAutoConfirmGrant(grant, autoConfirmNow(), match.maxTTL) && (privacy == nil || !privacy(ctx)) {
-								through = LetThrough{
+		var batch *batchOwner // the batch whose first card this is (write_policy_gate.go)
+		// A declared write policy may let it through without a card (the hub's ledger guard) or join a batch the user
+		// already allowed, only when nothing else asks for a card (policyFor).
+		// The ledger's content stays in the hub, so the outbound privacy review is not asked for it; a batch's may
+		// leave, so a review that asks keeps each write on its own card.
+		w, hasPolicy := policyWrite{}, false
+		if _, declared := c.Manifest().WritePolicyFor(name); declared && rule == nil && !confirmsEach(ctx) && OwnerCallerOf(ctx) {
+			w, hasPolicy = policyFor(ctx, d, rule, c.Manifest(), name, args)
+		}
+		if hasPolicy {
+			if t, ok := ledgerThrough(ctx, pol.ledger, c, name, w); ok {
+				return gatePlan{through: t}
+			}
+		}
+		notice := ""
+		if hasPolicy && w.batchable() && pol.batches != nil && (privacy == nil || !privacy(ctx)) {
+			key := batchKey{conversation: w.conversation, connector: c.ID(), action: name, resource: w.resource}
+			for batch == nil {
+				t, wait, ok := pol.batches.take(key, batchNow())
+				switch {
+				case ok:
+					return gatePlan{through: t}
+				case wait != nil:
+					batchWaiting()
+					select {
+					case <-wait.done:
+						if wait.grant.refused { // the batch's card was not allowed: this write goes with it
+							res := proto.ErrorResult(proto.ToolErrorDeclined, "The user did not allow the batch "+name+" belongs to.", 0)
+							return gatePlan{result: &res}
+						}
+						if wait.grant.detached {
+							res := proto.ErrorResult(proto.ToolErrorUnanswered, prompts.RenderOutboundUnanswered(prompts.OutboundUnanswered{
+								Outcome: proto.OutcomeUnanswered, Nothing: name + " did not run"}), 0)
+							return gatePlan{result: &res}
+						}
+					case <-ctx.Done():
+						res := proto.ErrorResult(proto.ToolErrorUnanswered, prompts.RenderOutboundUnanswered(prompts.OutboundUnanswered{
+							Outcome: proto.OutcomeUnanswered, Nothing: name + " did not run"}), 0)
+						return gatePlan{result: &res}
+					}
+				default:
+					if g := pol.batches.open(key); g != nil {
+						batch = &batchOwner{key: key, grant: g}
+					}
+				}
+			}
+			notice = batchNotice(ctx, name, w.resource)
+		}
+		plan := prepareCardFor(ctx, rule, autoConfirm, c, a, name, args, privacy, notice)
+		if plan.needsCard {
+			plan.batch = batch
+			return plan
+		}
+		if batch != nil {
+			// Describe failed or guarded auto-confirm let the call through without a card: close the pending batch
+			// without opening a user-approved batch grant.
+			pol.batches.settle(batch.key, batch.grant, false, "", batchNow())
+		}
+		return plan
+	}
+	return gatePlan{}
+}
+
+// gatePolicy is what the gate needs for write policies (write_policy_gate.go): the hub's ledger guard and the
+// batches the user allowed.
+type gatePolicy struct {
+	ledger  LedgerGuard
+	batches *batchGrants
+	// autoAllowed is told of a write an auto-allow rule let through (Registry.SetAutoAllowed); nil tells nobody.
+	autoAllowed func(ctx context.Context, ruleID, connector, action string)
+}
+
+// prepareCardFor evaluates guarded auto-confirm and otherwise describes the action for an approval card.
+func prepareCardFor(ctx context.Context, rule *Rule, autoConfirm []AutoConfirmPolicy, c Connector, a Actions, name string, args json.RawMessage,
+	privacy func(context.Context) bool, notice string) gatePlan {
+	var (
+		act     Action
+		summary string
+		err     error
+	)
+	// Guarded conditional auto-confirm requires ALL of:
+	//  1. no explicit Confirm rule in connector_gate (rule == nil)
+	//  2. not a ConfirmEach conversation (health / space / restricted)
+	//  3. verified owner assistant caller (OwnerCallerOf)
+	//  4. connector supporting ApprovalActions and carrying a hub-verified ExtensionIdentity
+	//  5. an enabled hub-side AutoConfirmPolicy matching that extension, connector and exact action
+	//  6. a valid, unexpired, TTL-bounded AutoConfirmGrant returned from negotiated actions.describe
+	// If any condition is unmet, fall back to the ordinary phone confirmation card.
+	if rule == nil && !confirmsEach(ctx) && OwnerCallerOf(ctx) {
+		if aa, ok := a.(ApprovalActions); ok {
+			if ic, ok := c.(IdentifiedConnector); ok {
+				if ident, ok := ic.ExtensionIdentity(); ok {
+					if match, ok := matchAutoConfirmPolicy(autoConfirm, ident, c.ID(), name); ok {
+						var grant *AutoConfirmGrant
+						act, summary, grant, err = aa.DescribeWithApproval(ctx, name, args, match.protocol)
+						if err != nil {
+							res := proto.TextResult(err.Error(), true)
+							return gatePlan{result: &res}
+						}
+						summary = card(summary)
+						if validateAutoConfirmGrant(grant, autoConfirmNow(), match.maxTTL) && (privacy == nil || !privacy(ctx)) {
+							return gatePlan{
+								through: LetThrough{
 									Kind:    ThroughAutoConfirm,
 									Summary: summary,
 									AutoConfirm: &AutoConfirmAudit{
@@ -293,45 +575,46 @@ func gate(ctx context.Context, rules []Rule, autoConfirm []AutoConfirmPolicy, c 
 										Protocol:        match.protocol,
 										OwnerAuthorized: true,
 									},
-								}
-								return nil, through, &AutoConfirmApproval{
+								},
+								autoConfirm: &AutoConfirmApproval{
 									Mode:      ApprovalModeAutoConfirm,
 									Token:     grant.Token,
 									ExpiresAt: grant.ExpiresAt,
-								}
+								},
 							}
-							// Missing, malformed, expired or over-TTL grant: fall back to the phone card using the
-							// same Describe result without calling Describe a second time.
-							goto confirmCard
 						}
+						// Missing, malformed, expired or over-TTL grant: fall back to the phone card using the
+						// same Describe result without calling Describe a second time.
+						goto confirmCard
 					}
 				}
 			}
 		}
-		act, summary, err = a.Describe(ctx, name, args)
-		if err != nil {
-			res := proto.TextResult(err.Error(), true)
-			return &res, through, nil
-		}
-		summary = card(summary)
-	confirmCard:
-		through = LetThrough{Kind: ThroughCard, Summary: summary}
-		if act.Visible != "" {
-			summary += "\n\n谁会看到：" + act.Visible
-		}
-		askCtx, told := withAskOutcome(ctx)
-		if ask == nil || !ask(askCtx, summary, args) {
-			if outcome := *told; ask != nil && outcome != "" && outcome != proto.OutcomeDeclined {
-				// Nobody answered the card (TellAskOutcome): not the user's decline, and never told as one.
-				res := proto.ErrorResult(proto.ToolErrorUnanswered, prompts.RenderOutboundUnanswered(prompts.OutboundUnanswered{
-					Outcome: outcome, Nothing: name + " did not run"}), 0)
-				return &res, through, nil
-			}
-			res := proto.ErrorResult(proto.ToolErrorDeclined, "The user declined "+name+".", 0)
-			return &res, through, nil
-		}
 	}
-	return nil, through, nil
+	act, summary, err = a.Describe(ctx, name, args)
+	if err != nil {
+		res := proto.TextResult(err.Error(), true)
+		return gatePlan{result: &res}
+	}
+	summary = card(summary)
+confirmCard:
+	through := LetThrough{Kind: ThroughCard, Summary: summary}
+	if act.Visible != "" {
+		summary += "\n\n谁会看到：" + act.Visible
+	}
+	if notice != "" {
+		summary += "\n\n" + notice
+	}
+	return gatePlan{through: through, needsCard: true, summary: summary, format: cardFormat(act.Format)}
+}
+
+// cardFormat is a connector's Action.Format as the card takes it: Markdown when it says so, literal text otherwise
+// (an extension's unknown value included), as proto.Interaction.Format promises clients.
+func cardFormat(format string) string {
+	if format == connectorwire.FormatMarkdown {
+		return connectorwire.FormatMarkdown
+	}
+	return ""
 }
 
 func matches(pattern, s string) bool {

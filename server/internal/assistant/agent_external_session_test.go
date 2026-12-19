@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -7,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -90,9 +91,7 @@ func TestExternalRuntimeSessionControl(t *testing.T) {
 }
 
 func TestExternalRuntimeSessionControlFailsClosedOnTodoReadError(t *testing.T) {
-	st := &failTodoLoadStore{profileTaskStore: &profileTaskStore{
-		memStore: &memStore{vals: map[string][]byte{}}, plans: map[string]db.TaskPlanRow{},
-	}}
+	st := newFailTodoLoadStore()
 	s, f := newQuietServiceOn(t, st)
 	c := externalRuntimeAgent()
 	f.setSessions("box", c)
@@ -105,7 +104,7 @@ func TestExternalRuntimeSessionControlFailsClosedOnTodoReadError(t *testing.T) {
 			}
 		})
 	}
-	if len(sentToAgent(f)) != 0 || len(f.interrupted()) != 0 || taskCount(s) != 0 {
+	if len(sentToAgent(f)) != 0 || len(f.interrupted()) != 0 || todoCount(s) != 0 {
 		t.Fatal("control went through without access to task assignments")
 	}
 }
@@ -159,6 +158,9 @@ func TestExternalRuntimeSessionControlRechecksAssignmentAfterApproval(t *testing
 }
 
 func TestExternalRuntimeSessionInterruptRechecksAssignmentBeforeRedirect(t *testing.T) {
+	every := interruptSettleEvery
+	interruptSettleEvery = 10 * time.Millisecond // how often it looks again: the turn ends only after the task fails
+	t.Cleanup(func() { interruptSettleEvery = every })
 	s, f := newQuietService(t)
 	c := externalRuntimeAgent()
 	f.setSessions("box", c)

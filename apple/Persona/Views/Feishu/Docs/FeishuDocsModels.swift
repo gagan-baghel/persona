@@ -526,19 +526,19 @@ nonisolated enum FeishuDocsTree {
         return out
     }
 
-    /// The headings as an outline, for trees whose `outline` came back empty.
+    /// The headings as an outline, including lark-cli trees whose headings have no block IDs.
     static func outline(_ doc: FeishuDocsNode) -> [FeishuDocsOutlineItem] {
-        doc.children.compactMap { n in
-            guard n.type == "heading", let id = n.blockID else { return nil }
+        doc.children.enumerated().compactMap { i, n in
+            guard n.type == "heading" else { return nil }
             let title = n.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
-            return title.isEmpty ? nil : FeishuDocsOutlineItem(id: id, title: title, level: Int(n.number("level") ?? 1))
+            return title.isEmpty ? nil : FeishuDocsOutlineItem(id: rowKey(n, index: i), title: title, level: Int(n.number("level") ?? 1))
         }
     }
 
     /// The top-level block an outline entry lives in (headings nested in callouts or columns scroll to their container).
     static func rowID(for blockID: String, in doc: FeishuDocsNode) -> String? {
         func contains(_ n: FeishuDocsNode) -> Bool { n.blockID == blockID || n.children.contains(where: contains) }
-        for (i, n) in doc.children.enumerated() where contains(n) { return rowKey(n, index: i) }
+        for (i, n) in doc.children.enumerated() where rowKey(n, index: i) == blockID || contains(n) { return rowKey(n, index: i) }
         return nil
     }
 
@@ -716,33 +716,60 @@ nonisolated struct FeishuDocsMarkdownTable: Equatable, Sendable {
 
 // MARK: - Errors
 
-/// A failed Lark gateway read: the HTTP status and its `error.code` (DOCUMENT_EXPORT_FORBIDDEN, DOCUMENT_FORMAT_UNSUPPORTED…).
+/// A failed document request through the Lark gateway or the hub's lark-cli reader.
 nonisolated struct FeishuDocsFailure: LocalizedError, Sendable {
     var status: Int
     var code: String?
+    var hubMessage: String? = nil
 
     var errorDescription: String? {
         switch code {
-        case "DOCUMENT_EXPORT_FORBIDDEN": String(localized: "The owner doesn't allow exporting this doc.")
-        case "DOCUMENT_FORMAT_UNSUPPORTED": String(localized: "This kind of doc can't be read in Persona yet.")
-        case "DOCUMENT_NOT_FOUND": String(localized: "This doc doesn't exist or was deleted.")
-        case "DOCUMENT_FORBIDDEN", "DOCUMENT_PERMISSION_DENIED": String(localized: "You don't have access to this doc.")
-        case "DOCUMENT_TIMEOUT": String(localized: "Lark timed out. Try again later.")
-        case "DOCUMENT_INVALID_URL": String(localized: "Unrecognized doc link")
-        default:
-            switch status {
-            case 401: String(localized: "Lark Sign-in Expired")
-            case 403: String(localized: "You don't have access.")
-            case 404: String(localized: "This content doesn't exist or was deleted.")
-            case 502, 503, 504: String(localized: "Lark is unavailable right now. Try again later.")
-            default: code ?? HTTPURLResponse.localizedString(forStatusCode: status)
-            }
+        case "DOCUMENT_EXPORT_FORBIDDEN": return String(localized: "The owner doesn't allow exporting this doc.")
+        case "DOCUMENT_FORMAT_UNSUPPORTED": return String(localized: "This kind of doc can't be read in Persona yet.")
+        case "DOCUMENT_NOT_FOUND": return String(localized: "This doc doesn't exist or was deleted.")
+        case "DOCUMENT_FORBIDDEN", "DOCUMENT_PERMISSION_DENIED": return String(localized: "You don't have access to this doc.")
+        case "DOCUMENT_TIMEOUT": return String(localized: "Lark timed out. Try again later.")
+        case "DOCUMENT_INVALID_URL": return String(localized: "Unrecognized doc link")
+        case "lark_cli_unavailable":
+            return String(localized: "lark-cli isn't available on the computer running the Persona server.",
+                          comment: "Feishu document read error when lark-cli is missing or unsupported on the server.")
+        case "lark_not_logged_in":
+            return String(localized: "lark-cli on the computer running the Persona server isn't signed in to Lark.",
+                          comment: "Feishu document read error when the server's lark-cli needs to sign in.")
+        case "lark_missing_permission":
+            return String(localized: "lark-cli on the computer running the Persona server doesn't have permission to read this document.",
+                          comment: "Feishu document read error when the server's lark-cli has insufficient permissions.")
+        case "lark_rate_limited":
+            return String(localized: "Lark is limiting requests from lark-cli on the computer running the Persona server.",
+                          comment: "Feishu document read error when Lark rate limits the server's lark-cli.")
+        case "lark_cli_timeout":
+            return String(localized: "lark-cli on the computer running the Persona server took too long to read this document.",
+                          comment: "Feishu document read error when the server's lark-cli times out.")
+        case "lark_cli_failed":
+            return String(localized: "lark-cli on the computer running the Persona server couldn't read this document.",
+                          comment: "Generic Feishu document read error from the server's lark-cli.")
+        case "lark_docs_unavailable":
+            return String(localized: "Reading documents with lark-cli is unavailable on the computer running the Persona server.",
+                          comment: "Feishu document read error when the server does not offer the lark-cli reader.")
+        default: break
+        }
+        if let hubMessage { return hubMessage }
+        return switch status {
+        case 401: String(localized: "Lark Sign-in Expired")
+        case 403: String(localized: "You don't have access.")
+        case 404: String(localized: "This content doesn't exist or was deleted.")
+        case 502, 503, 504: String(localized: "Lark is unavailable right now. Try again later.")
+        default: code ?? HTTPURLResponse.localizedString(forStatusCode: status)
         }
     }
 
-    /// `{"error":{"code":…}}` (the Lark gateway) or `{"error":"…"}` (hub).
-    static func code(from data: Data) -> String? {
-        guard let v = try? JSON.decoder.decode(JSONValue.self, from: data), let e = v["error"] else { return nil }
-        return e["code"]?.string ?? e.string
+    /// The gateway nests its code under `error`. The hub sends a top-level code and a user-facing error string.
+    static func decode(status: Int, from data: Data) -> Self {
+        let body = try? JSON.decoder.decode(JSONValue.self, from: data)
+        let error = body?["error"]
+        if let code = body?["code"]?.string {
+            return Self(status: status, code: code, hubMessage: error?.string)
+        }
+        return Self(status: status, code: error?["code"]?.string ?? error?.string)
     }
 }

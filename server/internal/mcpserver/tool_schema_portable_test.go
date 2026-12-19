@@ -8,8 +8,8 @@ import (
 	"github.com/nwverse/persona/server/internal/toolschema"
 )
 
-// An extension tool with an empty string in an enum (enkeep_seed_import's expiring, 2026-11-23) made Gemini refuse
-// every request of an Agy session; the list an agent gets carries no such enum, whoever declared the tool.
+// An extension tool with an empty string in an enum (items[].expiring) makes Gemini refuse every request of an Agy
+// session; the list an agent gets carries no such enum, whoever declared the tool.
 func TestToolsListLeavesNoEmptyEnumForGemini(t *testing.T) {
 	t.Setenv("PERSONA_ASSISTANT", "0")
 	fakeNode(t, func(int) ([]byte, error) {

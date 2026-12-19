@@ -43,6 +43,8 @@ data class OutboxRow(
     val via: String? = null,
     /** The hub's own sentence for the refusal in `error` (#16531); null otherwise and for rows restored from version 7. */
     val reason: String? = null,
+    /** Explicit follow-up steer choice (`true` = steer, `false` = queue); null when omitted or restored from version 8. */
+    val steer: Boolean? = null,
 )
 
 @Entity(tableName = "drafts", primaryKeys = ["scope", "machine", "session"])
@@ -122,10 +124,10 @@ interface PersistentDao {
     suspend fun adoptMessage(row: OutboxRow): Long
 }
 
-@Database(entities = [OutboxRow::class, DraftRow::class, MainConversationRow::class], version = 8,
+@Database(entities = [OutboxRow::class, DraftRow::class, MainConversationRow::class], version = 9,
     autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4),
         AutoMigration(from = 4, to = 5), AutoMigration(from = 5, to = 6), AutoMigration(from = 6, to = 7),
-        AutoMigration(from = 7, to = 8)],
+        AutoMigration(from = 7, to = 8), AutoMigration(from = 8, to = 9)],
     exportSchema = true)
 abstract class PersistentDatabase : RoomDatabase() {
     abstract fun records(): PersistentDao
@@ -142,7 +144,7 @@ class RoomOutboxStore(
         rows.map { row ->
             OutboxEntry(row.client_msg_id, SessionKey(row.machine, row.session), row.text, row.clear_draft,
                 OutboxState.entries.single { it.wire == row.state }, row.error, row.created_at, row.main_target, row.op_id,
-                row.launcher, row.model, applySwitch = row.apply_switch, via = row.via, reason = row.reason)
+                row.launcher, row.model, applySwitch = row.apply_switch, via = row.via, reason = row.reason, steer = row.steer)
                 .withAgentHandOff(handOffs[row.client_msg_id])
         }
     }
@@ -171,7 +173,8 @@ class RoomOutboxStore(
                 require(existing.main_target == entry.mainTarget &&
                     (entry.mainTarget || (existing.machine == entry.session.machineId && existing.session == entry.session.sessionId)) &&
                     existing.text == entry.text && existing.clear_draft == entry.clearDraft &&
-                    existing.launcher == entry.launcher && existing.model == entry.model && existing.via == entry.via) { "Operation id reused with different parameters" }
+                    existing.launcher == entry.launcher && existing.model == entry.model && existing.via == entry.via &&
+                    existing.steer == entry.steer) { "Operation id reused with different parameters" }
             } else {
                 if (draft != null) {
                     val key = draft.key.storageKey()
@@ -185,7 +188,8 @@ class RoomOutboxStore(
                     session = target.sessionId, client_msg_id = entry.clientMessageId, text = entry.text,
                     clear_draft = entry.clearDraft, state = OutboxState.Queued.wire, error = null,
                     created_at = entry.createdAt, main_target = entry.mainTarget, op_id = entry.opId,
-                        launcher = entry.launcher, model = entry.model, apply_switch = entry.applySwitch, via = entry.via))
+                    launcher = entry.launcher, model = entry.model, apply_switch = entry.applySwitch, via = entry.via,
+                    steer = entry.steer))
             }
         }
     }
@@ -299,7 +303,7 @@ interface ItemsDao {
     suspend fun insert(items: List<ItemRow>)
 }
 
-@Database(entities = [ItemRow::class, SessionCursorRow::class], version = 7,
+@Database(entities = [ItemRow::class, SessionCursorRow::class], version = 8,
     autoMigrations = [AutoMigration(from = 2, to = 3)], exportSchema = true)
 abstract class ItemsDatabase : RoomDatabase() {
     abstract fun items(): ItemsDao
@@ -349,6 +353,18 @@ abstract class ItemsDatabase : RoomDatabase() {
          * hub now serves under the same ids (#10436); these are only cache rows.
          */
         val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DELETE FROM `items`")
+                db.execSQL("DELETE FROM `cursors`")
+            }
+        }
+
+        /**
+         * Tool results cached before the client started decoding and rendering `Item.outcome` (#32207, #27830) lack
+         * outcome metadata (such as approval denials vs. failures) and must be fetched again from the hub
+         * (`docs/protocol/protocol.md`); these are only cache rows.
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("DELETE FROM `items`")
                 db.execSQL("DELETE FROM `cursors`")

@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { initI18n } from "../i18n";
 import { type KBDetail, type KBEntry } from "./kb";
 import { type TopicPoint } from "./kb-points";
-import { buildProjectMap, buildTopicMap, layout, parseSummary, personaLine, pointsUnder, walk, type MapNode } from "./kb-map";
+import { buildProjectMap, buildTopicMap, layout, links, moved, parseSummary, personaLine, pointsUnder, walk, type Box, type Layout, type MapNode } from "./kb-map";
 
 beforeAll(async () => {
   await initI18n("en");
@@ -161,5 +161,111 @@ describe("layout", () => {
     expect(r.node).toBe(root);
     expect(a.x > r.x).not.toBe(b.x > r.x); // one on each side
     expect(L.width).toBeGreaterThan(0);
+  });
+});
+
+describe("layout invariants", () => {
+  // Sizes about as the map draws them (KnowledgeMap.tsx measure): a wider box for a longer title, points on up to three lines.
+  const measure = (n: MapNode): Box => {
+    if (n.kind === "root") return { w: 108, h: 108, lines: [] };
+    if (n.kind === "branch") return { w: 80 + n.title.length * 9, h: 44, lines: [] };
+    if (n.kind === "project") return { w: 280, h: 58, lines: [] };
+    if (n.point) return { w: 260, h: 28 + (n.title.length % 3) * 17, lines: [] };
+    return { w: 60 + n.title.length * 7, h: n.kind === "text" ? 27 : 28, lines: [] };
+  };
+  const top = (p: { y: number; box: Box }) => p.y - p.box.h / 2;
+
+  /** What must hold however many nodes are open: each link leaves its parent's middle height just past its outer side
+   *  (the root's from inside its disc); a child sits on its parent's side, further out; a parent is centred on its
+   *  children; no two boxes overlap. */
+  function holds(L: Layout) {
+    const at = new Map(L.placed.map((p) => [p.node, p]));
+    const ls = links(L);
+    expect(ls).toHaveLength(L.placed.length - 1);
+    for (const k of ls) {
+      const p = at.get(k.node)!, a = at.get(p.parent!)!, R = p.side === "R";
+      expect([k.y1, k.y2]).toEqual([a.y, p.y]);
+      expect(k.x2).toBe(R ? p.x : p.x + p.box.w);
+      if (a.depth === 0) {
+        expect(Math.abs(k.x1 - L.cx)).toBeLessThan(a.box.w / 2);
+        expect(R ? p.x > L.cx : p.x + p.box.w < L.cx).toBe(true);
+        continue;
+      }
+      expect(p.side).toBe(a.side);
+      const past = R ? k.x1 - (a.x + a.box.w) : a.x - k.x1;
+      expect(past).toBeGreaterThan(0);
+      expect(past).toBeLessThanOrEqual(30);
+      expect(R ? p.x - k.x1 : k.x1 - (p.x + p.box.w)).toBeGreaterThan(0);
+    }
+    for (const a of L.placed) {
+      const kids = L.placed.filter((p) => p.parent === a.node && a.depth > 0);
+      if (kids.length) expect(a.y).toBeCloseTo((Math.min(...kids.map((k) => k.y)) + Math.max(...kids.map((k) => k.y))) / 2, 6);
+    }
+    for (let i = 0; i < L.placed.length; i++) {
+      for (let j = i + 1; j < L.placed.length; j++) {
+        const a = L.placed[i], b = L.placed[j];
+        const apart = a.x + a.box.w <= b.x || b.x + b.box.w <= a.x || top(a) + a.box.h <= top(b) || top(b) + b.box.h <= top(a);
+        if (!apart) expect.fail(`${a.node.title} overlaps ${b.node.title}`);
+      }
+    }
+  }
+
+  // About the size of a real base: 60 topics split between the sides, one of them on 40 subtopics.
+  const topic = (id: string, name: string, subs: string[], n: number) => ({
+    entry: entry("topics", id, { name }),
+    detail: topicDetail(id, Array.from({ length: n }, (_, i) => ({ ...point(`${id}-${i}`, [subs[i % subs.length]]), text: `Point ${i + 1} of ${name}` }))),
+  });
+  const big = () => buildTopicMap(Array.from({ length: 60 }, (_, i) => {
+    if (i === 10) return topic("big", "Notifications", Array.from({ length: 40 }, (_, j) => `Part ${j + 1}`), 66);
+    if (i === 17) return topic("release", "Release", ["Versions", "Changelog", "Rollback", "Review", "Window"], 48);
+    if (i === 44) return topic("md", "Markdown", ["Autolinks"], 6);
+    const n = Math.max(2, Math.round(300 * 0.93 ** i));
+    return topic(`t${i}`, `Topic ${i}`, Array.from({ length: Math.min(30, Math.max(1, Math.round(n / 5))) }, (_, j) => `Part ${j + 1}`), n);
+  }));
+  const find = (root: MapNode, title: string) => {
+    let out: MapNode | undefined;
+    walk(root, (n) => { if (n.title === title) out ??= n; });
+    return out!;
+  };
+
+  it("holds on a large topic map as nodes open and close, one or several at a time", () => {
+    const root = big();
+    holds(layout(root, measure));
+    const notifications = find(root, "Notifications");
+    expect(notifications.kids).toHaveLength(40);
+    notifications.collapsed = false;
+    let L = layout(root, measure);
+    holds(L);
+    // its 40 subtopics beside it, every link from its middle height
+    const y = L.placed.find((p) => p.node === notifications)!.y;
+    expect(links(L).filter((k) => notifications.kids.includes(k.node) && k.y1 === y)).toHaveLength(40);
+    // more open: two topics on the other side, a subtopic with its points inside the big one, then the big one closed again
+    const release = find(root, "Release"), md = find(root, "Markdown");
+    expect(release.side).not.toBe(notifications.side);
+    release.collapsed = md.collapsed = false;
+    holds(layout(root, measure));
+    notifications.kids[3].collapsed = false;
+    holds(layout(root, measure));
+    notifications.collapsed = true;
+    L = layout(root, measure);
+    holds(L);
+    expect(L.placed.some((p) => p.node === notifications.kids[3])).toBe(false);
+  });
+
+  it("gives an open node taller than its children its own room", () => {
+    // a project card (58 px) open onto its one goal section (28 px) between two closed cards, 6 px apart
+    const list = ["a", "b", "c"].map((id) => entry("projects", id, { importance: "P1", extra: "short · active" }));
+    const root = buildProjectMap(list, new Map([["b", { kind: "projects", id: "b", path: "", meta: { goal: "Ship it" } }]]));
+    const b = find(root, "Example b");
+    expect(b.kids.map((k) => k.title)).toEqual(["Goal"]);
+    b.collapsed = false;
+    holds(layout(root, measure));
+  });
+
+  it("moves the links with the layout", () => {
+    const root = big();
+    find(root, "Notifications").collapsed = false;
+    const L = layout(root, measure), s = { x: -120, y: 640 };
+    expect(links(moved(L, s))).toEqual(links(L).map((k) => ({ ...k, x1: k.x1 + s.x, y1: k.y1 + s.y, x2: k.x2 + s.x, y2: k.y2 + s.y })));
   });
 });

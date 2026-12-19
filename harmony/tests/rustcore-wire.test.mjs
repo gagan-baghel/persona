@@ -32,12 +32,12 @@ test('generated ArkTS config has the exact empty-struct bincode representation',
 });
 
 test('generated ArkTS round-trips all event, action, patch and effect shapes', () => {
-  const batch = {items_json: '[]', history: null, from_seq: -9, to_seq: 0, backlog: true, has_more: null, more_after: true};
+  const batch = {items_json: '[]', history: null, from_seq: -9, to_seq: 0, committed_to_seq: null, backlog: true, has_more: null, more_after: true};
   const values = [
     ['ChatSnapshot', snapshot()],
     ['WireBatch', batch],
     ['ChatEvent', {kind: 'latest', batch}],
-    ['ChatEvent', {kind: 'reloaded', items_json: '[]', history: 'h', to_seq: -1, has_more: false}],
+    ['ChatEvent', {kind: 'reloaded', items_json: '[]', history: 'h', to_seq: -1, committed_to_seq: null, has_more: false}],
     ['ChatEvent', {kind: 'fill_failed'}],
     ['ChatEvent', {kind: 'range', fold_id: null, items_json: '[]', more: true}],
     ['Action', {kind: 'open_chat', chat: 'fixture', snapshot: snapshot()}],
@@ -56,7 +56,7 @@ test('generated ArkTS round-trips all event, action, patch and effect shapes', (
 
 test('generated ArkTS rejects malformed lengths and enum discriminants', () => {
   assert.throws(() => wire.decodeChatEvent(Uint8Array.of(99, 0, 0, 0)));
-  assert.throws(() => wire.decodeWireBatch(wire.encodeWireBatch({items_json: '[]', history: null, from_seq: null, to_seq: null, backlog: false, has_more: null, more_after: false}).slice(0, 1)));
+  assert.throws(() => wire.decodeWireBatch(wire.encodeWireBatch({items_json: '[]', history: null, from_seq: null, to_seq: null, committed_to_seq: null, backlog: false, has_more: null, more_after: false}).slice(0, 1)));
   const malformed = wire.encodeChatSnapshot({items_json: 'x', history: null, covered: 0, has_more: null, loaded_once: false});
   malformed[7] = 2;
   assert.throws(() => wire.decodeChatSnapshot(malformed));

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/devicecontrol"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -25,20 +26,48 @@ import (
 
 const egoExtensionID = "ego"
 
-const egoConfig = `{
-  "type": "object",
-  "properties": {
-    "machines": {"type": "array", "title": "能用的浏览器", "description": "打开的 Mac 上，助手才能用 ego lite。开关即时生效，和它机器页上的「允许助手用这台的浏览器」是同一个", "items": {"type": "string", "format": "machine", "x-os": ["darwin"]}, "uniqueItems": true},
-    "confirm": {"type": "boolean", "title": "操作前在手机上确认", "description": "打开后，助手每次在浏览器里跑脚本（打开网页、点按、填表）之前先在手机上问你；关着时直接做，记进 hub 的日志", "default": false}
-  }
-}`
+func jsonString(value string) string {
+	raw, _ := json.Marshal(value)
+	return string(raw)
+}
 
+// egoConfigSchema is the settings form's canonical (English) schema; egoTranslations supplies zh-Hans/ja field text.
+func egoConfigSchema() json.RawMessage {
+	ct := func(key string) string { return i18n.T(i18n.En, "hub-browser.cfg_"+key) }
+	return json.RawMessage(`{"type":"object","properties":{` +
+		`"machines":{"type":"array","title":` + jsonString(ct("machines_title")) + `,"description":` + jsonString(ct("machines_description")) +
+		`,"items":{"type":"string","format":"machine","x-os":["darwin"]},"uniqueItems":true},` +
+		`"confirm":{"type":"boolean","title":` + jsonString(ct("confirm_title")) + `,"description":` + jsonString(ct("confirm_description")) + `,"default":false}}}`)
+}
+
+// egoManifest is the built-in Browser (ego lite) extension's manifest in English; egoTranslations carries its name
+// and description in the other languages. The Chinese text stays the zh-Hans translation.
 func egoManifest(h *Manager) *extension.Manifest {
 	items, _ := json.Marshal([]extension.ComputerItem{{ID: egoExtensionID, Name: "ego lite"}})
-	return &extension.Manifest{ManifestVersion: extension.ManifestVersion, ID: egoExtensionID, Name: "浏览器（ego lite）", Version: h.version,
-		Description: "让助手在你的 Mac 上用 ego lite 打开网页、点按、填表、截图，用的是你在 ego 里登录过的网站。要在那台 Mac 上装好 ego lite 并做完它的首次设置。",
+	return &extension.Manifest{ManifestVersion: extension.ManifestVersion, ID: egoExtensionID,
+		Name:        i18n.T(i18n.En, "hub-browser.manifest_name"),
+		Version:     h.version,
+		Description: i18n.T(i18n.En, "hub-browser.manifest_description"),
 		Homepage:    "https://lite.ego.app", Contributes: map[string]json.RawMessage{"browser": items},
-		Configuration: json.RawMessage(egoConfig), Node: builtinNode("machines")}
+		Configuration: egoConfigSchema(), Node: builtinNode("machines")}
+}
+
+// egoTranslations are the manifest's name, description and settings-form text in every language but English.
+func egoTranslations() extension.Translations {
+	out := extension.Translations{}
+	for _, l := range []i18n.Lang{i18n.ZhHans, i18n.Ja} {
+		t := func(key string) string { return i18n.T(l, "hub-browser."+key) }
+		ct := func(key string) string { return i18n.T(l, "hub-browser.cfg_"+key) }
+		out[l] = &extension.Translation{
+			Name:        t("manifest_name"),
+			Description: t("manifest_description"),
+			Configuration: map[string]*extension.FieldText{
+				"machines": {Title: ct("machines_title"), Description: ct("machines_description")},
+				"confirm":  {Title: ct("confirm_title"), Description: ct("confirm_description")},
+			},
+		}
+	}
+	return out
 }
 
 // browserOf is m's proto.Machine.Browser: nil unless the plugin is on and m is a Mac; else the last status its node
@@ -48,7 +77,11 @@ func (h *Manager) browserOf(m *Machine) *proto.Browser {
 	m.mu.Lock()
 	darwin, last := m.info.OS == "darwin", m.browser
 	m.mu.Unlock()
-	if !s.On || !darwin {
+	// The ego program moved into the computer-use module (W8-2a): with that module switched off (or trimmed from the
+	// hub build), the hub exposes no browser entry. A full hub can still manage a trimmed node (persona_core_only /
+	// persona_without_computer_use): such a node's node.info lists builtin_programs without ego, so hide the entry too.
+	// An empty list is a legacy node that did not advertise programs and keeps the old call-based path.
+	if !s.On || !darwin || !h.programModuleOn(egoExtensionID) || !h.nodeAdvertisesBuiltin(m, egoExtensionID) {
 		return nil
 	}
 	b := proto.Browser{}
@@ -183,7 +216,16 @@ func (h *Manager) postBrowserJob(w http.ResponseWriter, r *http.Request, m *Mach
 // Tool diagnostics below are model instructions and raw runtime output, not client interface copy.
 
 func (h *Manager) browserTools() []proto.Tool {
-	if s := h.machineExtension(egoExtensionID); !s.On || len(s.Machines) == 0 {
+	if !h.programModuleOn(egoExtensionID) {
+		return nil
+	}
+	s := h.machineExtension(egoExtensionID)
+	if !s.On || len(s.Machines) == 0 {
+		return nil
+	}
+	// Hide the tool surface when every configured Mac is a trimmed node that omits ego; one capable or legacy Mac keeps
+	// the tools (the per-machine browserOf still narrows the state and calls).
+	if !h.builtinProgramAvailableOnConfigured(egoExtensionID, s.Machines) {
 		return nil
 	}
 	return []proto.Tool{mcpTool("browser_run"), mcpTool("browser_look"), mcpTool("browser_fetch_download")}
@@ -219,11 +261,16 @@ func (h *Manager) callBrowserTool(ctx context.Context, callerMachine, sessionID,
 			return proto.TextResult("give script: the body of an async function, with task and page (tab p1) at hand", true)
 		}
 		in["script"], in["screenshot"], in["timeout_ms"] = a.Script, true, a.TimeoutMS
+		if refs := h.scriptSecretRefs(a.Script); len(refs) > 0 { // browser_secrets.go
+			return h.callBrowserWithSecrets(ctx, m, sessionID, a.Script, in, refs)
+		}
 		first, _, _ := strings.Cut(strings.TrimSpace(a.Script), "\n")
 		if h.machineExtension(egoExtensionID).Confirm {
-			if ok, outcome := h.approveOutcome(ctx, h.assistantAsker(sessionID, m.cfg.ID), name, i18n.T(h.userLang(), "hub-browser.confirm_script", i18n.Args{"machine": m.name(), "line": first}), args); !ok {
-				h.logf("[%s] browser_run %s (%d bytes)", m.cfg.ID, refusalWord(outcome), len(a.Script))
-				return notApproved(outcome)
+			by := h.callerAsker(callerMachine, sessionID, m.cfg.ID)
+			class := devicecontrol.BrowserScriptDecisionClass(a.Script)
+			if r, _ := h.approveCardWithClass(ctx, by, name, i18n.T(h.userLang(), "hub-browser.confirm_script", i18n.Args{"machine": m.name(), "line": first}), args, class, false); r.Allow == nil || !*r.Allow {
+				h.logf("[%s] browser_run %s (%d bytes)", m.cfg.ID, refusalWord(r.Outcome()), len(a.Script))
+				return notApprovedResolution(r)
 			}
 		}
 	}
@@ -271,8 +318,8 @@ func (h *Manager) fetchBrowserDownload(ctx context.Context, callerMachine, sessi
 		summary := i18n.T(h.userLang(), "hub-browser.confirm_download", i18n.Args{
 			"filename": a.Filename, "source": src.name(), "destination": dst.name(),
 		})
-		if ok, outcome := h.approveOutcome(ctx, h.assistantAsker(sessionID, src.cfg.ID), "browser_fetch_download", summary, args); !ok {
-			return notApproved(outcome)
+		if r, _ := h.approveCardWithClass(ctx, h.callerAsker(callerMachine, sessionID, src.cfg.ID), "browser_fetch_download", summary, args, "", false); r.Allow == nil || !*r.Allow {
+			return notApprovedResolution(r)
 		}
 	}
 	var info proto.BrowserDownloadInfo

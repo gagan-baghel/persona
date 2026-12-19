@@ -4,14 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"slices"
+
+	"github.com/nwverse/persona/server/internal/hub/todoids"
 )
 
-// A merged list (writeMerged) is written from one scan of each answer, byte for byte what decoding it and encoding it
-// again writes (writeDecoded). The answer is checked once with json.Valid, so the scan can trust its structure; it
-// cuts the answer into its top level's members and the list's items without decoding them, and copies every value
-// encoding/json would write unchanged: compact, with no '<', '>', '&', U+2028 or U+2029 in a string. Anything else is
-// handed to encoding/json, never escaped by hand: its rules are not the classic ones (a RawMessage's U+2028 is
-// escaped even with SetEscapeHTML(false), docs/lessons/server.md).
+// A merged list is written from one scan of each answer, byte for byte what decoding and encoding it again writes.
+// json.Valid runs first, so the scan trusts the structure. Values encoding/json would rewrite are left to it; nothing
+// is escaped by hand (a RawMessage's U+2028 is escaped even with SetEscapeHTML(false), docs/lessons/server.md).
 
 // answerScan is an answer cut as writeDecoded reads it.
 type answerScan struct {
@@ -29,6 +28,7 @@ type jsonMember struct {
 type scannedItem struct {
 	raw   []byte
 	shape itemShape
+	id    []byte // the exact "id" string's bytes, or a todoids sentinel
 }
 
 type itemShape uint8
@@ -78,7 +78,7 @@ func scanAnswer(body []byte, key string) (answerScan, scanUse) {
 		members = slices.DeleteFunc(members, func(m jsonMember) bool { return string(m.key) == key })
 		switch {
 		case list[0] == '[':
-			s.items = scanItems(list, nil)
+			s.items = scanItems(list, nil, key == "todos")
 		case string(list) != "null":
 			return s, scanDecode
 		}
@@ -87,15 +87,16 @@ func scanAnswer(body []byte, key string) (answerScan, scanUse) {
 	return s, scanMerge
 }
 
-// scanItems appends the items of the array list to out.
-func scanItems(list []byte, out []scannedItem) []scannedItem {
+// scanItems appends the array's items. For todos it also reads ids while walking the same members, avoiding a second
+// full scan of large notes and review values in noteTodoOwners.
+func scanItems(list []byte, out []scannedItem, todoIDs bool) []scannedItem {
 	i := jsonWS(list, 1)
 	for list[i] != ']' {
-		end, shape := scanItem(list, i)
+		end, shape, id := scanItem(list, i, todoIDs)
 		if len(out) == 0 { // room for as many items like the first as the list holds, within reason
 			out = slices.Grow(out, min(len(list)/max(end-i, 64), 4096))
 		}
-		out = append(out, scannedItem{raw: list[i:end], shape: shape})
+		out = append(out, scannedItem{raw: list[i:end], shape: shape, id: id})
 		i = jsonWS(list, end)
 		if list[i] == ',' {
 			i = jsonWS(list, i+1)
@@ -105,26 +106,32 @@ func scanItems(list []byte, out []scannedItem) []scannedItem {
 }
 
 // scanItem is the end of the item at b[i] and its shape: an object is stamped unless a key is escaped (it may read
-// "manager") or is "manager", or anything in it is not written as it is.
-func scanItem(b []byte, i int) (int, itemShape) {
+// "manager") or is "manager", or anything in it is not written as it is. When todoIDs, ids reads its top-level id.
+func scanItem(b []byte, i int, todoIDs bool) (int, itemShape, []byte) {
+	var id []byte
 	if b[i] != '{' {
 		end, asIs := jsonValue(b, i)
-		if asIs {
-			return end, itemAsIs
+		if todoIDs {
+			id = todoids.NonObject(b[i])
 		}
-		return end, itemSlow
+		if asIs {
+			return end, itemAsIs, id
+		}
+		return end, itemSlow, id
 	}
 	shape := itemStamp
+	seenID := false
 	j := jsonWS(b, i+1)
 	if j != i+1 {
 		shape = itemSlow
 	}
 	if b[j] == '}' {
-		return j + 1, shape
+		return j + 1, shape, id
 	}
 	for {
 		ke, escaped, encodes := jsonString(b, j)
-		if escaped || encodes || string(b[j+1:ke-1]) == ManagerQuery {
+		key := b[j+1 : ke-1]
+		if escaped || encodes || string(key) == ManagerQuery {
 			shape = itemSlow
 		}
 		if b[ke] != ':' {
@@ -138,12 +145,15 @@ func scanItem(b []byte, i int) (int, itemShape) {
 		if !asIs {
 			shape = itemSlow
 		}
+		if todoIDs {
+			id = todoids.Observe(key, b[v:ve], escaped || encodes, &seenID, id)
+		}
 		j = jsonWS(b, ve)
 		if j != ve {
 			shape = itemSlow
 		}
 		if b[j] == '}' {
-			return j + 1, shape
+			return j + 1, shape, id
 		}
 		next := jsonWS(b, j+1) // after ','
 		if next != j+1 {
@@ -159,9 +169,9 @@ type scannedAnswer struct {
 	use scanUse
 }
 
-// scannedTodoIDs are the ids decodedTodoIDs reads from the body s is a scan of (for "todos"), and whether s alone says
-// them: not when a key could be one of those encoding/json matches regardless of case, is in the list twice or is
-// escaped, nor when an id is anything but plain ASCII.
+// scannedTodoIDs are the ids of a todos list's items as scanItem read them, and whether that is all
+// decodedTodoIDs would read: not when a top-level key could be the list or an item's id is ambiguous, and not for
+// an answer that needs decoding.
 func scannedTodoIDs(s answerScan, use scanUse) ([][]byte, bool) {
 	switch use {
 	case scanSkip: // no JSON object (null decodes to no todos, the rest do not decode)
@@ -175,44 +185,15 @@ func scannedTodoIDs(s answerScan, use scanUse) ([][]byte, bool) {
 		}
 	}
 	ids := make([][]byte, 0, len(s.items))
-	var members []jsonMember
 	for _, it := range s.items {
-		switch it.raw[0] {
-		case 'n': // null: a todo without an id
-			ids = append(ids, nil)
-			continue
-		case '{':
-		default: // no todo: the body does not decode
-			return nil, true
-		}
-		var id []byte
-		var plain bool
-		if members, _, plain = jsonMembers(it.raw, 0, members[:0]); !plain {
+		switch {
+		case todoids.IsUnknown(it.id):
 			return nil, false
+		case todoids.IsNotDecodable(it.id):
+			return nil, true
+		default:
+			ids = append(ids, it.id)
 		}
-		seen := false
-		for _, m := range members {
-			if !bytes.EqualFold(m.key, []byte("id")) {
-				continue
-			}
-			if seen || string(m.key) != "id" {
-				return nil, false
-			}
-			seen = true
-			switch m.val[0] {
-			case '"':
-				id = m.val[1 : len(m.val)-1]
-				for _, c := range id {
-					if c < 0x20 || c > 0x7e || c == '\\' {
-						return nil, false
-					}
-				}
-			case 'n': // null leaves the id unset
-			default: // an id that is no string: the body does not decode
-				return nil, true
-			}
-		}
-		ids = append(ids, id)
 	}
 	return ids, true
 }

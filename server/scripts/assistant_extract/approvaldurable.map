@@ -1,0 +1,69 @@
+# The durable prepared approvals' component mappings (internal/assistant/approvaldurable, #7891): a prepared card's
+# durable descriptor saved before the card shows (prepared_approvals, #21461), the executors that run an owner's answer
+# by family, the claim before one runs, a card's end, the restart's read and rehydration of a waiting card, the
+# fail-closed reconcile of an execution a restart interrupted, and the descriptors of the assistant's own settings (one
+# of its own or a batch of them, a hub-kept one). Replay it from server/ on the commit before the move, after the
+# preparation commit (put the root's side of the durable approvals in approvaldurable_wire.go):
+#   go run ./scripts/assistant_extract -tests -export-members -set approval_durable.go -state preparedExec \
+#     -field zzapprovaldurable -to internal/assistant/approvaldurable \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/approvaldurable.map rewrite
+# Then the hand edits, which the move's commit lists: s.zzapprovaldurable.X becomes s.approvalDurable().X
+# (approvaldurable_wire.go makes the component on first use, in the Service's durables field, an approvalDurableRef
+# that replaces the preparedExec field on its line); the generated zzapprovaldurable_wire.go folds into
+# approvaldurable_wire.go, whose adapter answers the narrow Host methods itself (the preparation's root methods
+# durableHistoryTimeout, durableWaitingWindow, executeDurableExternalSources, executeDurableRepositoryAdd,
+# applyDurableOwnSetting, livePreparedCreatedAt, durableRestoresItself, hasApprovalJournal and finishDurableJournal
+# go); approvaldurable/host.go (the package doc, the layer, the Host over platform.Base, Component and New); the error
+# ErrExecutionUncertain, which the root's errApprovalExecutionUncertain (approval_journal.go) becomes; the comments that
+# name a moved name. A later commit of the same change replaces the Host's Hub with HubKeepsSettings, ApplyHubSetting
+# and DiscardHubSetting, which the adapter answers through the root's hubPreparedBridge, so BusHub's applyPreparedHub
+# and discardPreparedHub, which the replay exports, are unexported again.
+#
+# What stays in the root, and why (approvaldurable_wire.go): the pending card, its prepared approval and the fleet's
+# lock, which the deadline's update, the restored card's rehydration and the live-card check of the reconcile read
+# and write (fleetBook, pending); the approval journal's entries (approvalJournalEntry); the families whose code is the
+# root's: a repository's binding (RepositoryBinding), an own setting's change (settings_tool.go, Settings v2's) and the
+# message send, whose input and meta records, builder, executor and discard stay with the outbound sender
+# (outbound_messages.go's live card builds and sends the same records; exported from the component they would be new
+# exported-field records, which the domain rules refuse); and the forwarder buildAssistantSettingDurable, which
+# settings_tool.go calls. The restart tests (approval_durable_restart_test.go and the restart cases of the approval,
+# outbound and extension tests) run the durable cards through the whole Service and stay too; they reach the moved
+# code through the Service only, so the component has no hooks.go.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host hub Hub
+host durableHistoryTimeout HistoryTimeout
+host durableWaitingWindow ApprovalWaitingWindow
+host executeDurableExternalSources ExecuteExternalSources
+host executeDurableRepositoryAdd ExecuteRepositoryAdd
+host applyDurableOwnSetting ApplyOwnSetting
+host batchSettingsHooks BatchSettingsHooks
+host executeDurableMessageSend ExecuteMessageSend
+host discardDurableMessageSend DiscardMessageSend
+host livePreparedCreatedAt LivePreparedCreatedAt
+host durableRestoresItself RestoresItself
+host hasApprovalJournal HasApprovalJournal
+host finishDurableJournal FinishJournal
+host recordEndOccurrenceStrict RecordEnd
+host recordEndOccurrenceStrictBy RecordEndBy
+host tellResolved TellResolved
+
+# Root objects: the error a claim wraps, the component's own (the root's errApprovalExecutionUncertain names it).
+ident errApprovalExecutionUncertain ErrExecutionUncertain
+
+# What the rest of the package uses of the set, under the component's names.
+export persistPreparedApproval Persist
+export savePreparedApprovalExpiry SaveExpiry
+export claimPreparedApprovalExecution Claim
+export finishPreparedApprovalStore Finish
+export finishExpiredDurableIfPresent FinishExpired
+export reconcileInterruptedPreparedApprovals ReconcileInterrupted
+export retainStoredDurable RetainWaiting
+export readDurableApprovalForRestore ReadForRestore
+export restoreDurableLocked RestoreLocked
+export finalizeUnrestoredDurable FinalizeUnrestored
+export setExtensionPreparedExecutor SetExtensions
+export durableTerminalState TerminalState
+export durableRestoreSnapshot RestoreSnapshot
+export assistantSettingDurable BuildAssistantSetting
+export buildHubSettingDurable BuildHubSetting

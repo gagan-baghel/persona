@@ -3,8 +3,13 @@ package assistant
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/task/links"
+	"github.com/nwverse/persona/server/internal/assistant/task/links/linksadapt"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // inboxTaskLinkResult keeps operational outcomes distinct from a model that found no matching task.
@@ -16,7 +21,7 @@ type inboxTaskLinkResult struct {
 
 func (s *Service) inboxTaskLinkRoutes() {
 	s.handle("POST /api/v1/inbox/{id}/task-link/recheck", func(w http.ResponseWriter, r *http.Request) {
-		if !s.inboxUp(w, r) {
+		if !inboxItemUp(s, w, r) {
 			return
 		}
 		out, code, err := s.recheckInboxTask(r.Context(), r.PathValue("id"))
@@ -85,25 +90,30 @@ func (s *Service) recheckInboxTask(ctx context.Context, id string) (inboxTaskLin
 		b.mu.Unlock()
 		return out, http.StatusOK, nil
 	}
-	if !s.inboxConfig(ctx).Agent.Enabled {
-		out.Status = "disabled"
-		return out, http.StatusConflict, nil
-	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return out, http.StatusServiceUnavailable, err
 	}
-	tasks := s.activeTasks(ctx)
-	out.Status = "unmatched"
-	if len(tasks) == 0 {
-		return out, http.StatusOK, nil
-	}
-	chosen, err := s.judgeInboxTask(ctx, &snapshot, tasks)
-	if err != nil {
-		return out, http.StatusBadGateway, err
-	}
-	out.Method = "judge"
+	chosen, conf, srcKind := s.matchInboxTaskURL(ctx, &snapshot), "", links.SourceKindURL()
+	out.Method = "url"
 	if chosen == "" {
-		return out, http.StatusOK, nil
+		if !s.inboxConfig(ctx).Agent.Enabled {
+			out.Status = "disabled"
+			return out, http.StatusConflict, nil
+		}
+		tasks := s.activeTasks(ctx)
+		out.Status, out.Method = "unmatched", ""
+		if len(tasks) == 0 {
+			return out, http.StatusOK, nil
+		}
+		var err error
+		chosen, conf, _, err = s.judgeInboxAssociation(ctx, &snapshot, tasks, false)
+		if err != nil {
+			return out, http.StatusBadGateway, err
+		}
+		out.Method, srcKind = "judge", links.SourceKindJudge()
+		if chosen == "" {
+			return out, http.StatusOK, nil
+		}
 	}
 	if t, ok := s.todoNow(chosen); !ok || t.DoneAt != nil || t.Cancelled() {
 		out.Status = "task_closed"
@@ -120,6 +130,37 @@ func (s *Service) recheckInboxTask(ctx context.Context, id string) (inboxTaskLin
 		b.mu.Unlock()
 		return out, http.StatusOK, nil
 	}
+	b.mu.Unlock()
+	src, title, rawURL, prov := inboxItemLinkMeta(&snapshot)
+	_, blocked, preserved, persistErr := taskapp.PersistGovernedInboxLink(ctx, s.store(), chosen, snapshot.ID, src, title, rawURL, prov,
+		srcKind, links.AuthorityAutomatic(), linksadapt.ConfidenceFromRaw(conf), time.Now().UTC())
+	if persistErr != nil {
+		return out, http.StatusServiceUnavailable, errInboxNotPersisted
+	}
+	if blocked {
+		out.Status = "rejected"
+		return out, http.StatusOK, nil
+	}
+	confirmed := srcKind != links.SourceKindJudge() || preserved
+	b.mu.Lock()
+	if b.items[id] != it || it.Last != snapshot.Last || !it.open() || !inboxTaskLinkEligible(it) {
+		b.mu.Unlock()
+		out.Status = "changed"
+		return out, http.StatusConflict, nil
+	}
+	if it.Agent != nil && it.Agent.TodoID != "" {
+		out.Status, out.Item = "existing", it.listed()
+		b.mu.Unlock()
+		return out, http.StatusOK, nil
+	}
+	if !confirmed {
+		b.listMemo.forget(id)
+		notify := assistantwire.InboxChangedItem{ID: it.ID, Source: it.Source, Kind: it.Kind, Title: it.Title}
+		out.Status, out.Item = "suggested", it.listed()
+		b.mu.Unlock()
+		s.inboxChanged(ctx, []assistantwire.InboxChangedItem{notify})
+		return out, http.StatusOK, nil
+	}
 	w := beginWrite(it)
 	if it.Agent == nil {
 		it.Agent = &InboxAgent{State: AgentSkipped}
@@ -131,7 +172,6 @@ func (s *Service) recheckInboxTask(ctx context.Context, id string) (inboxTaskLin
 	if failed := s.saveWrites(ctx, []*inboxWrite{w}, "its task link recheck"); failed[id] {
 		return out, http.StatusServiceUnavailable, errInboxNotPersisted
 	}
-	// A draft made before the task was known now gets the same card as a newly submitted draft.
 	b.mu.Lock()
 	card := messageCardOf(it)
 	out.Status, out.Item = "linked", it.listed()

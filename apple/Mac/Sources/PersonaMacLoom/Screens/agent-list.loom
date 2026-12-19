@@ -1,0 +1,78 @@
+title "Agents"
+meta width = 760
+meta height = 600
+import hub
+import app
+
+// An id as one path segment, or as one query value: reserved characters escaped so it cannot split the path or the
+// query (docs/protocol/deep-links.md: an id holding "/" is one escaped segment). Other characters the host escapes.
+func seg(t) = replace(replace(replace(replace(replace(replace(str(t ?? ""), "%", "%25"), "/", "%2F"), "?", "%3F"), "#", "%23"), "\\", "%5C"), " ", "%20")
+func qv(t) = replace(replace(replace(seg(t), "&", "%26"), "=", "%3D"), "+", "%2B")
+
+state sessions = []
+state filterBy = 0
+state query = ""
+state error = ""
+state layout = ["search": "pinned", "filters": "pinned"]
+state showMore = false
+
+func agents() = filter(sessions, s => s.assistant != true && s.deleted != true)
+func stateTone(s) = s.state == "needs_you" ? "orange" : s.state == "working" ? "accent" : s.state == "unread" ? "green" : "secondary"
+func stateTitle(s) = s.state == "needs_you" ? l10n("State.NeedsYou") : s.state == "working" ? l10n("State.Working") : s.state == "unread" ? l10n("State.Unread") : s.state == "offline" ? l10n("State.Offline") : l10n("State.Idle")
+func matches(s) = layout.search == "hidden" || query == "" || contains(lower(s.title ?? ""), lower(query)) || contains(lower(s.cwd ?? ""), lower(query))
+func shown() = filter(agents(), s => matches(s) && (layout.filters == "hidden" || filterBy == 0 || (filterBy == 1 && s.state == "needs_you") || (filterBy == 2 && s.state == "working") || (filterBy == 3 && s.state == "unread")))
+func hasMore() = layout.search == "more" || layout.filters == "more"
+
+component DirectoryControls(placement) {
+    if layout.search == placement || layout.filters == placement {
+        HStack(spacing: 10) {
+            if layout.filters == placement {
+                Segments(titles: [l10n("Filter.All"), l10n("State.NeedsYou"), l10n("State.Working"), l10n("State.Unread")], binding: $filterBy).id("filter")
+            }
+            if layout.search == placement {
+                SearchField(l10n("Agents.Search"), text: $query).frame(width: 220).id("search")
+            }
+            Spacer()
+        }.padding(h: 16, v: 10)
+    }
+}
+
+on appear() {
+    try {
+        let r = await hub.get("/api/v1/sessions")
+        sessions = r.sessions ?? []
+        error = ""
+    } catch err {
+        error = str(err)
+    }
+}
+
+on hubEvent(type, event) {
+    if type == "sessions" || type == "session" || type == "sessions_delta" { emit("appear") }
+}
+
+Page(title: l10n("Nav.Agents"), subtitle: l10n("Agents.Count", count(agents()))) {
+    slot actions {
+        HStack(spacing: 8) {
+            if hasMore() { Button(l10n("Settings.More")) { showMore = !showMore }.id("agents-more") }
+            Button(l10n("Agents.Archived")) { app.open("/agents/archived") }.id("archived")
+            Button(l10n("Action.Refresh")) { emit("appear") }.id("refresh")
+        }
+    }
+    DirectoryControls(placement: "pinned")
+    if showMore { DirectoryControls(placement: "more") }
+    if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
+    if count(shown()) == 0 && error == "" {
+        EmptyState(text: l10n("Agents.Empty")).id("empty")
+    } else {
+        ScrollView {
+            List(spacing: 0) {
+                for s in shown() key "\(s.machine_id)/\(s.session_id)" {
+                    Row(title: s.title ?? s.session_id, subtitle: "\(s.machine_id) · \(s.cwd ?? "")") {
+                        slot leading { Pill(text: stateTitle(s), tone: stateTone(s)) }
+                    }.onTap { app.open("/s/\(seg(s.machine_id))/\(seg(s.session_id))") }.id("agent-\(s.session_id)")
+                }
+            }
+        }.grow().id("list")
+    }
+}

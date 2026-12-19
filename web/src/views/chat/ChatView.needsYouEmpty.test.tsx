@@ -41,7 +41,7 @@ vi.mock("../assistant/Tasks", () => ({
 const store = await import("../../lib/store");
 const { setToken } = await import("../../lib/api");
 const { t } = await import("../../i18n");
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { resetStalePullsForTests } = await import("./useTranscript");
 const { loadPages } = await import("../../lib/lazy-page");
 await loadPages();
@@ -153,7 +153,9 @@ describe("ChatView empty-response guard while waiting for user input", () => {
     expect(stopButton()).toBeUndefined();
     const input = host.querySelector("[data-composer-input]");
     expect(input).not.toBeNull();
-    expect(input?.getAttribute("placeholder") ?? input?.getAttribute("aria-placeholder") ?? "").toContain(t("chat-chatview.queue_placeholder"));
+    // The card above is the one place to answer, so the composer says that rather than offering to queue a message
+    // (#23314, #23362); the queue wording is for a session that is merely busy, covered in ChatView.chrome-renders.
+    expect(input?.getAttribute("placeholder") ?? input?.getAttribute("aria-placeholder") ?? "").toContain(t("chat-chatview.card_waits_placeholder"));
   });
 
   it("keeps approval and question cards visible without showing No response returned when pending_interactions is open", async () => {

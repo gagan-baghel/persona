@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -9,7 +11,6 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,18 +114,18 @@ func TestDeletePersonaFormerMainAndStoredReferences(t *testing.T) {
 
 func TestDeletePersonaStorageFailure(t *testing.T) {
 	f := healthHub()
-	st := &memStore{vals: map[string][]byte{}}
+	st := &memStore{}
 	s := newServiceOn(t, f, st)
 	setSettings(t, s, func(v *Settings) { v.MachineID = "server" })
-	st.setFailPut(errors.New("synthetic storage unavailable"))
+	st.FailPuts(errors.New("synthetic storage unavailable"))
 	if err := s.deleteConversation(context.Background(), "server", "work-0000-0000"); err == nil {
 		t.Fatal("failed storage acknowledged")
 	}
-	st.setFailPut(nil)
+	st.FailPuts(nil)
 	if err := s.conversationAvailable(context.Background(), "server", "work-0000-0000"); err != nil {
 		t.Fatalf("failed delete changed memory: %v", err)
 	}
-	st.failKey(deletedConversationsKey, errors.New("synthetic read failure"))
+	st.FailKey(deletedConversationsKey, errors.New("synthetic read failure"))
 	s2 := newServiceOn(t, f, st)
 	if err := s2.deleteConversation(context.Background(), "server", "work-0000-0000"); err == nil {
 		t.Fatal("unread ledger overwritten")
@@ -147,7 +148,7 @@ func TestListedSessionUnreadDeletionLedger(t *testing.T) {
 	ft.s.deletedConversations.loaded = false
 	ft.s.deletedConversations.rows = nil
 	ft.s.deletedConversations.mu.Unlock()
-	ft.st.failKey(deletedConversationsKey, errors.New("synthetic read failure"))
+	ft.st.FailKey(deletedConversationsKey, errors.New("synthetic read failure"))
 	// The privacy-preserving filter leaves no assistant row; listedSession must not index it (#10305).
 	if got, ok := ft.s.listedSession("mac", row.SessionID); ok || got.SessionID != "" {
 		t.Fatalf("unread deletion ledger exposed a listed assistant row: %+v, %v", got, ok)
@@ -336,81 +337,6 @@ func TestDeletePersonaRefusesAnotherChatsUnfinishedSupervisor(t *testing.T) {
 	if err := s.conversationAvailable(ctx, "server", "work-0000-0000"); err != nil {
 		t.Fatalf("refusal hid supervisor: %v", err)
 	}
-}
-
-type durableDeletionCountingStore struct {
-	*memStore
-	dmu            sync.Mutex
-	settingReads   atomic.Int64
-	singleReads    atomic.Int64
-	idReads        atomic.Int64
-	onSettingRead  func()
-	onSingleRead   func(machine, session string)
-	failSettingKey error
-}
-
-func newDurableDeletionCountingStore() *durableDeletionCountingStore {
-	return &durableDeletionCountingStore{memStore: &memStore{vals: map[string][]byte{}}}
-}
-
-func (st *durableDeletionCountingStore) Setting(ctx context.Context, key string, v any) (bool, error) {
-	if key == deletedConversationsKey {
-		st.settingReads.Add(1)
-		st.dmu.Lock()
-		hook, fail := st.onSettingRead, st.failSettingKey
-		st.dmu.Unlock()
-		if hook != nil {
-			hook()
-		}
-		if fail != nil {
-			return false, fail
-		}
-	}
-	return st.memStore.Setting(ctx, key, v)
-}
-
-func (st *durableDeletionCountingStore) ledgerLocked(ctx context.Context) map[string]json.RawMessage {
-	rows := map[string]json.RawMessage{}
-	_, _ = st.memStore.Setting(ctx, deletedConversationsKey, &rows)
-	return rows
-}
-
-func (st *durableDeletionCountingStore) PutConversationDeletion(ctx context.Context, machine, session string, row json.RawMessage) error {
-	st.dmu.Lock()
-	defer st.dmu.Unlock()
-	rows := st.ledgerLocked(ctx)
-	rows[runtimeListID(machine, session)] = row
-	return st.memStore.PutSetting(ctx, deletedConversationsKey, rows)
-}
-
-func (st *durableDeletionCountingStore) ConversationDeletion(ctx context.Context, machine, session string) (json.RawMessage, bool, error) {
-	st.singleReads.Add(1)
-	st.dmu.Lock()
-	hook, fail := st.onSingleRead, st.failSettingKey
-	st.dmu.Unlock()
-	if hook != nil {
-		hook(machine, session)
-	}
-	if fail != nil {
-		return nil, false, fail
-	}
-	st.dmu.Lock()
-	defer st.dmu.Unlock()
-	raw, ok := st.ledgerLocked(ctx)[runtimeListID(machine, session)]
-	return raw, ok, nil
-}
-
-func (st *durableDeletionCountingStore) ConversationDeletedID(ctx context.Context, session string) (bool, error) {
-	st.idReads.Add(1)
-	st.dmu.Lock()
-	defer st.dmu.Unlock()
-	for _, raw := range st.ledgerLocked(ctx) {
-		var row deletedConversation
-		if json.Unmarshal(raw, &row) == nil && row.ID == session {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func TestDeletionRowsDurableCachesWithinTTLAndRefreshesAfter(t *testing.T) {

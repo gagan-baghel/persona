@@ -3,12 +3,16 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -91,8 +95,8 @@ func TestOutsideDecisionRaiseAnswerAndPush(t *testing.T) {
 		t.Fatalf("Needs you ask: %v", ask)
 	}
 	background, _ := ask["background"].(string)
-	if !strings.Contains(background, "nightly") || !strings.Contains(background, in.Background) {
-		t.Fatalf("source and background: %q", background)
+	if outside, _ := json.Marshal(ask["outside"]); !strings.Contains(background, "nightly") || !strings.Contains(background, in.Background) || string(outside) != `{"kind":"extension","name":"nightly"}` || ask["stands"] != in.Background || ask["from"] != nil {
+		t.Fatalf("source and background: %q, outside %s, stands %v, from %v (#23241)", background, outside, ask["stands"], ask["from"])
 	}
 	responses, _ := json.Marshal(ask["responses"])
 	if string(responses) != `["decide_yourself","not_what_i_asked","explain_first"]` {
@@ -213,14 +217,23 @@ func TestOutsideDecisionReplayAfterParentClosed(t *testing.T) {
 func TestOutsideDecisionPendingBackingCannotEnd(t *testing.T) {
 	e := newTodoEnv(t, nil)
 	d := raiseOutside(t, e, "nightly", outsideFixture())
-	for _, tc := range []struct{ method, body string }{{"PATCH", `{"done":true}`}, {"DELETE", ""}} {
-		w := e.do(tc.method, "/api/v1/todos/"+string(d.AskTodoID), tc.body)
-		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "outside_decision_pending") {
-			t.Fatalf("%s pending backing row: %d %s", tc.method, w.Code, w.Body)
-		}
+	// Non-owner callers (extensions and internal/assistant tool calls) must not bypass the owner's decision.
+	if w := e.doExt("nightly", "PATCH", "/api/v1/todos/"+string(d.AskTodoID), `{"done":true}`); w.Code != http.StatusConflict ||
+		!strings.Contains(w.Body.String(), "outside_decision_pending") {
+		t.Fatalf("extension PATCH pending backing row: %d %s", w.Code, w.Body)
+	}
+	done := true
+	if _, err := e.s.editTodo(t.Context(), string(d.AskTodoID), todoDoneEdit(done)); !errors.Is(err, errOutsideDecisionPending) {
+		t.Fatalf("direct editTodo pending backing row: %v, want errOutsideDecisionPending", err)
+	}
+	if err := e.s.deleteTodo(t.Context(), string(d.AskTodoID)); !errors.Is(err, errOutsideDecisionPending) {
+		t.Fatalf("direct deleteTodo pending backing row: %v, want errOutsideDecisionPending", err)
+	}
+	if got := i18n.T(i18n.En, "assistant-todos.outside_decision_pending"); got == "" || strings.Contains(got, "outside decision") {
+		t.Fatalf("localized English outside_decision_pending copy should be user-facing, got %q", got)
 	}
 	if got := pollOutside(t, e, "nightly", d.ID); got.State != assistantwire.OutsideDecisionPending || listedAsk(t, e.s, string(d.AskTodoID)) == nil {
-		t.Fatalf("pending decision after refused close/delete: %+v", got)
+		t.Fatalf("pending decision after refused non-owner close/delete: %+v", got)
 	}
 	code, withdrawn := outsideCall(t, e, "nightly", "POST", "/api/v1/decisions/"+string(d.ID)+"/withdraw", nil)
 	if code != http.StatusOK || withdrawn.Decision == nil || withdrawn.Decision.State != assistantwire.OutsideDecisionWithdrawn {
@@ -232,6 +245,111 @@ func TestOutsideDecisionPendingBackingCannotEnd(t *testing.T) {
 	if got := pollOutside(t, e, "nightly", d.ID); got.State != assistantwire.OutsideDecisionWithdrawn {
 		t.Fatalf("withdrawn history after deleting its row: %+v", got)
 	}
+}
+
+func TestOutsideDecisionOwnerCloseAndDeleteWithdraws(t *testing.T) {
+	t.Run("owner close withdraws irreversible decision", func(t *testing.T) {
+		st := &memStore{}
+		e := newTodoEnv(t, st)
+		in := outsideFixture()
+		in.WhyOwner, in.Reversible, in.AllowDefault = whyVisible, outsideBool(false), outsideBool(false)
+		d := raiseOutside(t, e, "nightly", in)
+
+		if w := e.do("PATCH", "/api/v1/todos/"+string(d.AskTodoID), `{"done":true}`); w.Code != http.StatusOK {
+			t.Fatalf("owner PATCH done: %d %s", w.Code, w.Body)
+		}
+		if backing := todoNow(e.s, string(d.AskTodoID)); backing.DoneAt == nil {
+			t.Fatal("the backing row was not closed")
+		}
+		got := pollOutside(t, e, "nightly", d.ID)
+		if got.State != assistantwire.OutsideDecisionWithdrawn || got.WithdrawnAt.IsZero() || got.Answer != nil {
+			t.Fatalf("decision after owner close: %+v", got)
+		}
+		if listedAsk(t, e.s, string(d.AskTodoID)) != nil {
+			t.Fatal("withdrawn decision remains in Needs you")
+		}
+		if !toldResolved(e.f, assistantwire.TodoAskCardID(string(d.AskTodoID))) {
+			t.Fatalf("owner close did not emit EventFleetResolved %s", assistantwire.TodoAskCardID(string(d.AskTodoID)))
+		}
+		if rec := answerAsk(e.s, string(d.AskTodoID), map[string]string{"option": "Hold"}); rec.Code != http.StatusConflict {
+			t.Fatalf("answer after owner close: %d %s", rec.Code, rec.Body)
+		}
+		if code, again := outsideCall(t, e, "nightly", "POST", "/api/v1/decisions/"+string(d.ID)+"/withdraw", nil); code != http.StatusOK ||
+			again.Decision == nil || again.Decision.State != assistantwire.OutsideDecisionWithdrawn {
+			t.Fatalf("caller repeat withdraw after owner close: %d %+v", code, again)
+		}
+		restarted := newServiceOn(t, e.f, st)
+		persisted := pollOutside(t, &todoEnv{t: t, s: restarted, f: e.f}, "nightly", d.ID)
+		if persisted.State != assistantwire.OutsideDecisionWithdrawn || persisted.Answer != nil {
+			t.Fatalf("persisted state after restart: %+v", persisted)
+		}
+	})
+
+	t.Run("owner delete withdraws and keeps durable history", func(t *testing.T) {
+		st := &memStore{}
+		e := newTodoEnv(t, st)
+		d := raiseOutside(t, e, "nightly", outsideFixture())
+
+		if w := e.do("DELETE", "/api/v1/todos/"+string(d.AskTodoID), ""); w.Code != http.StatusOK {
+			t.Fatalf("owner DELETE: %d %s", w.Code, w.Body)
+		}
+		if _, ok := e.s.todoNow(string(d.AskTodoID)); ok {
+			t.Fatal("deleted backing row still exists")
+		}
+		got := pollOutside(t, e, "nightly", d.ID)
+		if got.State != assistantwire.OutsideDecisionWithdrawn || got.WithdrawnAt.IsZero() || got.Answer != nil {
+			t.Fatalf("decision after owner delete: %+v", got)
+		}
+		if _, ok := listedTodos(t, e.s)[string(d.AskTodoID)]; ok {
+			t.Fatal("deleted outside decision remains listed")
+		}
+		if !toldResolved(e.f, assistantwire.TodoAskCardID(string(d.AskTodoID))) {
+			t.Fatalf("owner delete did not emit EventFleetResolved %s", assistantwire.TodoAskCardID(string(d.AskTodoID)))
+		}
+		if rec := answerAsk(e.s, string(d.AskTodoID), map[string]string{"option": "Hold"}); rec.Code != http.StatusConflict {
+			t.Fatalf("answer after owner delete: %d %s", rec.Code, rec.Body)
+		}
+		restarted := newServiceOn(t, e.f, st)
+		persisted := pollOutside(t, &todoEnv{t: t, s: restarted, f: e.f}, "nightly", d.ID)
+		if persisted.State != assistantwire.OutsideDecisionWithdrawn || persisted.Answer != nil {
+			t.Fatalf("persisted state after delete + restart: %+v", persisted)
+		}
+	})
+
+	t.Run("owner delete after answer keeps answered state", func(t *testing.T) {
+		e := newTodoEnv(t, nil)
+		d := raiseOutside(t, e, "nightly", outsideFixture())
+		if rec := answerAsk(e.s, string(d.AskTodoID), map[string]string{"option": "Hold"}); rec.Code != http.StatusOK {
+			t.Fatalf("answer: %d %s", rec.Code, rec.Body)
+		}
+		if w := e.do("DELETE", "/api/v1/todos/"+string(d.AskTodoID), ""); w.Code != http.StatusOK {
+			t.Fatalf("owner DELETE answered row: %d %s", w.Code, w.Body)
+		}
+		got := pollOutside(t, e, "nightly", d.ID)
+		if got.State != assistantwire.OutsideDecisionAnswered || got.Answer == nil || got.Answer.Option != "Hold" {
+			t.Fatalf("answered history after owner delete: %+v", got)
+		}
+	})
+
+	t.Run("store failure fails closed without closing or deleting backing row", func(t *testing.T) {
+		st := &downStore{memStore: &memStore{}}
+		e := newTodoEnv(t, st)
+		d := raiseOutside(t, e, "nightly", outsideFixture())
+		st.failing(true)
+		for _, tc := range []struct{ method, body string }{{"PATCH", `{"done":true}`}, {"DELETE", ""}} {
+			w := e.do(tc.method, "/api/v1/todos/"+string(d.AskTodoID), tc.body)
+			if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "store_unavailable") {
+				t.Fatalf("%s with store down: %d %s", tc.method, w.Code, w.Body)
+			}
+		}
+		st.failing(false)
+		if backing, ok := e.s.todoNow(string(d.AskTodoID)); !ok || backing.DoneAt != nil {
+			t.Fatalf("backing row mutated despite store failure: ok=%v %+v", ok, backing)
+		}
+		if got := pollOutside(t, e, "nightly", d.ID); got.State != assistantwire.OutsideDecisionPending {
+			t.Fatalf("decision mutated despite store failure: %+v", got)
+		}
+	})
 }
 
 func TestOutsideDecisionStandaloneHonorsMainMute(t *testing.T) {
@@ -573,5 +691,174 @@ func TestOutsideDecisionValidation(t *testing.T) {
 	}
 	if w := e.doAs("answer", "POST", "/api/v1/decisions", `{}`); w.Code != http.StatusForbidden {
 		t.Fatalf("read-only role: %d, want 403", w.Code)
+	}
+}
+
+func TestOutsideActionLifecycle(t *testing.T) {
+	database := todoTestDB(t)
+	env := newTodoEnv(t, database)
+	ctx := t.Context()
+	for _, status := range []string{"executed", "version_conflict", "revoked", "declined", "target_missing"} {
+		t.Run(status, func(t *testing.T) {
+			todo := env.create("Private subject")
+			row, err := database.GetTodo(ctx, todo.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := fmt.Sprintf(`{"typed_action":{"target_kind":"todo","target_id":%q,"action":"set_priority","priority":"high","expected_version":%d,"idempotency_key":%q,"metadata":{"private":"sensitive","number":9007199254740993}}}`, todo.ID, row.UpdatedAt.UnixMicro(), status)
+			call := func(raw string, code int) assistantwire.OutsideDecisionReply {
+				t.Helper()
+				response := env.doExt("client", "POST", "/api/v1/decisions", raw)
+				body := response.Body.String()
+				var out assistantwire.OutsideDecisionReply
+				if response.Code != code || json.Unmarshal(response.Body.Bytes(), &out) != nil || strings.Contains(body, "sensitive") || strings.Contains(body, todo.ID) || strings.Contains(body, "Private subject") {
+					t.Fatalf("response %d: %s", response.Code, body)
+				}
+				return out
+			}
+			first := call(request, 200)
+			if first.Receipt == nil || first.Receipt.Status != "pending" || !first.Inserted {
+				t.Fatalf("proposal %+v", first)
+			}
+			decision := first.Decision
+			reordered := strings.Replace(request, `"private":"sensitive","number":9007199254740993`, `"number":9007199254740993, "private":"sensitive"`, 1)
+			if retry := call(reordered, 200); retry.Inserted || retry.Decision.ID != decision.ID {
+				t.Fatal("second card")
+			}
+			call(strings.Replace(request, "9007199254740993", "9007199254740992", 1), 409)
+			path := "/api/v1/decisions/" + string(decision.ID)
+			if code, _ := outsideCall(t, env, "other", "GET", path, nil); code != 404 {
+				t.Fatal(code)
+			}
+			switch status {
+			case "revoked":
+				if code, out := outsideCall(t, env, "client", "POST", path+"/withdraw", nil); code != 200 || out.Receipt.Status != "revoked" {
+					t.Fatal(code, out)
+				}
+			case "version_conflict":
+				notes := "changed"
+				row, err = database.UpdateTodo(ctx, todo.ID, nil, &notes, nil, time.Now().Add(time.Second).Truncate(time.Microsecond))
+			case "target_missing":
+				err = env.s.removeTodo(ctx, todo.ID)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			askID := string(decision.AskTodoID)
+			approve := actionDecision(env.s.botLang(ctx), &outsideAction{}).Options[0].Label
+			params := map[string]string{"option": approve}
+			if status == "declined" {
+				params = map[string]string{}
+			}
+			if answer := answerAsk(env.s, askID, params); status != "revoked" && answer.Code != 200 {
+				t.Fatal(answer.Code, answer.Body)
+			}
+			result := call(request, 200)
+			if string(result.Receipt.Status) != status || result.Receipt.FinishedAt.IsZero() {
+				t.Fatalf("receipt %+v", result.Receipt)
+			}
+			answerAsk(env.s, askID, map[string]string{"option": approve})
+			restarted := newServiceOn(t, env.f, database)
+			code, out := outsideCall(t, &todoEnv{t: t, s: restarted, f: env.f}, "client", "GET", path, nil)
+			if code != 200 || out.Receipt == nil || *out.Receipt != *result.Receipt {
+				t.Fatalf("restart %d %+v", code, out.Receipt)
+			}
+			if status == "target_missing" {
+				return
+			}
+			current, err := database.GetTodo(ctx, todo.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status == "executed" {
+				if current.Priority != "high" || result.Receipt.CurrentVersion != current.UpdatedAt.UnixMicro() {
+					t.Fatal("not executed once")
+				}
+			} else if current.Priority != "" || !current.UpdatedAt.Equal(row.UpdatedAt) {
+				t.Fatal("unexpected target write")
+			}
+			if status == "version_conflict" && result.Receipt.CurrentVersion != row.UpdatedAt.UnixMicro() {
+				t.Fatal("wrong current version")
+			}
+		})
+	}
+}
+
+func TestOutsideActionPresence(t *testing.T) {
+	env := newTodoEnv(t, todoTestDB(t))
+	for index, suffix := range []string{"", "", `,"metadata":null`, `,"metadata":""`, `,"metadata":" "`} {
+		raw := fmt.Sprintf(`{"typed_action":{"target_kind":"todo","target_id":"todo_sample","expected_version":1,"action":"set_priority","priority":"low","idempotency_key":"same"%s}}`, suffix)
+		result, ok, err := env.s.NodeAnswer(t.Context(), "server", assistantwire.MethodDecisionRaise, json.RawMessage(`{"source":"test","decision":`+raw+`}`))
+		reply, typed := result.(assistantwire.OutsideDecisionReply)
+		if !ok || err != nil || !typed || reply.Inserted != (index == 0) {
+			t.Fatal(err, reply)
+		}
+		if index < 2 && (reply.Receipt == nil || reply.Receipt.Status != "pending") || index >= 2 && reply.Code != "decision_ref_conflict" {
+			t.Fatal(suffix, reply)
+		}
+	}
+}
+
+func TestOutsideActionEnvelopeParity(t *testing.T) {
+	env := newTodoEnv(t, todoTestDB(t))
+	const field = `"typed_action":{"target_kind":"todo","target_id":"todo_sample","action":"set_priority","priority":"high","expected_version":1,"idempotency_key":"once"}`
+	const prefix = `{` + field + `,`
+	for _, doc := range []string{"null", prefix + field + `}`, prefix + `"ref":""}`, prefix + `"ref":null}`, prefix + `"unknown":0}`, prefix + `"TYPED_ACTION":{}}`} {
+		response := env.doExt("client", "POST", "/api/v1/decisions", doc)
+		result, handled, err := env.s.NodeAnswer(t.Context(), "server", assistantwire.MethodDecisionRaise, json.RawMessage(`{"source":"test","decision":`+doc+`}`))
+		reply, ok := result.(assistantwire.OutsideDecisionReply)
+		if response.Code != http.StatusBadRequest || err != nil || !handled || !ok || reply.Code != "invalid_decision" || reply.Inserted {
+			t.Errorf("%s: HTTP %d, node %+v, %v", doc, response.Code, result, err)
+		}
+	}
+}
+
+func TestOutsideActionOwnerRequestPriority(t *testing.T) {
+	database := todoTestDB(t)
+	env := newTodoEnv(t, database)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	for _, test := range []struct {
+		name, priority                            string
+		owner, override, wantOverride, ranksFirst bool
+	}{
+		{"promoted", "high", true, false, false, true},
+		{"previous_override", "high", true, true, true, false},
+		{"restore", "normal", true, false, false, true},
+		{"keep_override", "normal", true, true, true, false},
+		{"demoted", "low", true, false, true, false},
+		{"ordinary", "low", false, false, false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			target := db.TodoRow{ID: "todo_" + test.name, Title: "Task", CreatedAt: now, UpdatedAt: now,
+				Priority: db.PriorityLow, OwnerRequested: test.owner, OwnerPriorityOverride: test.override}
+			if err := database.CreateTodo(t.Context(), target); err != nil {
+				t.Fatal(err)
+			}
+			raw := fmt.Sprintf(`{"typed_action":{"target_kind":"todo","target_id":%q,"action":"set_priority","priority":%q,"expected_version":%d,"idempotency_key":%q}}`, target.ID, test.priority, now.UnixMicro(), test.name)
+			response := env.doExt("client", "POST", "/api/v1/decisions", raw)
+			var reply assistantwire.OutsideDecisionReply
+			if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &reply) != nil || reply.Decision == nil {
+				t.Fatal(response.Code, response.Body)
+			}
+			approve := actionDecision(env.s.botLang(t.Context()), &outsideAction{}).Options[0].Label
+			if result := answerAsk(env.s, string(reply.Decision.AskTodoID), map[string]string{"option": approve}); result.Code != 200 {
+				t.Fatal(result.Code, result.Body)
+			}
+			row, err := database.GetTodo(t.Context(), target.ID)
+			expected := test.priority
+			if expected == "normal" {
+				expected = ""
+			}
+			if err != nil || row.Priority != expected || row.OwnerRequested != test.owner {
+				t.Fatal(row, err)
+			}
+			ranked := projection.Views([]projection.Facts{
+				{ID: row.ID, Title: row.Title, CreatedAt: row.CreatedAt, Priority: row.Priority, OwnerRequested: row.OwnerRequested, OwnerPriorityOverride: row.OwnerPriorityOverride, PrioritizeOwnerRequests: true},
+				{ID: "todo_peer", Title: "Peer", CreatedAt: now.Add(-time.Minute), OwnerRequested: true, PrioritizeOwnerRequests: true},
+			}, now)
+			if row.OwnerPriorityOverride != test.wantOverride || (ranked[0].Rank < ranked[1].Rank) != test.ranksFirst {
+				t.Fatalf("override=%v, ranks=%d,%d", row.OwnerPriorityOverride, ranked[0].Rank, ranked[1].Rank)
+			}
+		})
 	}
 }

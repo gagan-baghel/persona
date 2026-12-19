@@ -2,9 +2,11 @@
 import importlib.util
 import re
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 
@@ -16,6 +18,38 @@ DUMP = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
 <hierarchy rotation="0"><node text="" content-desc="Close page" bounds="[900,100][1000,200]" />
 <node text="page=a load=7 history=1" content-desc="" bounds="[0,300][1080,400]" />
 <node text="http://192.0.2.10:8000/a" content-desc="" bounds="[100,1000][700,1100]" /></hierarchy>"""
+
+
+class DeviceTimeoutTest(unittest.TestCase):
+    def test_ui_dump_cannot_outlive_page_wait(self):
+        def slow_adb(command, **kwargs):
+            if kwargs.get("timeout") is not None and kwargs["timeout"] <= 1:
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            return subprocess.CompletedProcess(command, 0, DUMP)
+
+        with patch.object(check.subprocess, "run", side_effect=slow_adb), patch.object(check.time, "monotonic", return_value=10):
+            with self.assertRaisesRegex(SystemExit, "adb exec-out timed out"):
+                check.Device("fixture").wait(check.page_state, "page A", timeout=1)
+
+    def test_retry_uses_remaining_time_and_accepts_a_ready_page(self):
+        clock = 10
+
+        def advance(seconds):
+            nonlocal clock
+            clock += seconds
+
+        replies = [subprocess.CompletedProcess([], 0, xml) for xml in (DUMP.replace("page=a", "other=a"), DUMP)]
+        with (patch.object(check.subprocess, "run", side_effect=replies) as adb,
+              patch.object(check.time, "monotonic", side_effect=lambda: clock), patch.object(check.time, "sleep", side_effect=advance)):
+            result = check.Device("fixture").wait(check.page_state, "page A", timeout=0.75)
+        self.assertEqual(result, ("a", 7, 1))
+        self.assertEqual([call.kwargs["timeout"] for call in adb.call_args_list], [0.75, 0.25])
+
+    def test_tap_has_a_command_timeout(self):
+        with patch.object(check.subprocess, "run", side_effect=subprocess.TimeoutExpired([], 20)) as adb:
+            with self.assertRaisesRegex(SystemExit, "adb shell timed out"):
+                check.Device("fixture").tap({"bounds": (0, 0, 10, 10)})
+        self.assertEqual(adb.call_args.kwargs["timeout"], 20)
 
 
 class ServerTest(unittest.TestCase):

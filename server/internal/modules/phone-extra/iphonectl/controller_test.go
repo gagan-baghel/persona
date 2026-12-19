@@ -178,7 +178,9 @@ func TestEveryInputGoesToTheBridgeAsWritten(t *testing.T) {
 
 func TestTypingIntoAField(t *testing.T) {
 	field := el("textField", "Title", 0, 100, 390, 40)
-	h := newHarness(t, Options{}, tree(exampleApp, field))
+	// Nothing here waits out a limit, so the limits are roomy: fastLimits' 150 ms step let a busy CI runner cut the
+	// third step short between its tap and its keys ("the step's time limit was reached").
+	h := newHarness(t, Options{Limits: Limits{Primitive: time.Minute, Action: time.Minute, Call: time.Hour, Settle: time.Millisecond}}, tree(exampleApp, field))
 	resp, r := h.do(`{"steps":[{"action":"type","text":"short","target":{"label":"Title"}}]}`)
 	if st := r.Steps[0]; st.Delivery != DeliverySent || st.At == nil {
 		t.Fatalf("%s", resp.Text)
@@ -504,5 +506,46 @@ func TestEachInputSaysWhetherTheScreenChanged(t *testing.T) {
 	_, r = h.do(`{"steps":[{"action":"button","button":"home"}]}`)
 	if st := r.Steps[0]; st.Delivery != DeliverySent || st.Effect != EffectUnknown {
 		t.Fatalf("%+v", st)
+	}
+}
+
+func TestTargetBySpokenRoleAndBlankLabel(t *testing.T) {
+	heading := el("staticText", "Search", 16, 60, 120, 28)
+	field := el("textField", "Search", 16, 100, 358, 36)
+	anon := el("button", "", 340, 60, 32, 32)
+	anon.Identifier = "closeBtn"
+	h := newHarness(t, Options{}, tree(exampleApp, heading, field, anon))
+
+	lookResp, _ := h.look()
+	for _, want := range []string{`static text "Search"`, `text field "Search"`} {
+		if !strings.Contains(lookResp.Text, want) {
+			t.Fatalf("look text lacks %q:\n%s", want, lookResp.Text)
+		}
+	}
+
+	_, amb := h.do(`{"steps":[{"action":"tap","target":{"label":"Search"}}]}`)
+	if amb.Steps[0].Delivery != DeliveryNotSent || !strings.Contains(amb.Steps[0].Detail, "give a number or a role") {
+		t.Fatalf("expected ambiguity prompt, got %+v", amb.Steps[0])
+	}
+
+	for _, role := range []string{"text field", "textField", "TextField", "text_field"} {
+		resp, r := h.do(`{"steps":[{"action":"tap","target":{"label":"Search","role":"` + role + `"}}]}`)
+		if len(r.Steps) != 1 || r.Steps[0].Delivery != DeliverySent || r.Steps[0].Target == nil || r.Steps[0].Target.Role != "textField" {
+			t.Fatalf("role %q failed:\n%s", role, resp.Text)
+		}
+	}
+
+	tapsBefore := h.f.count("tap")
+	for _, bad := range []string{
+		`{"steps":[{"action":"tap","target":{"label":"   "}}]}`,
+		`{"steps":[{"action":"tap","target":{"label":"Search","role":"   "}}]}`,
+	} {
+		resp := h.handle(Request{Op: OpDo, Args: json.RawMessage(bad)})
+		if resp.Refused != RefusedArgs {
+			t.Fatalf("expected RefusedArgs for %s, got refused=%q text=%q", bad, resp.Refused, resp.Text)
+		}
+	}
+	if h.f.count("tap") != tapsBefore {
+		t.Fatalf("blank label/role sent %d tap(s)", h.f.count("tap")-tapsBefore)
 	}
 }

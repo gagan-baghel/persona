@@ -1,0 +1,3 @@
+{{.Marker}} The previous turn ended with the runtime sentinel "No response requested." (a known stand-in, often after an interrupted tool call or an out-of-memory cascade) while this task's acceptance criteria are still unmet. This is automatic resume attempt {{.Attempt}} of {{.Cap}}.
+
+Inspect the partial state first: the interrupted tool call and its result, any background/build/test commands still running, and the files already changed. Do not repeat completed or side-effecting work; verify the done_when criteria with the task tools, then continue the remaining steps and report concrete evidence.

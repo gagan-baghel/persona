@@ -18,7 +18,7 @@ export function RenameWorktreeDialog({ target, name, model, onClose }: Props & {
     <Button disabled={busy} onClick={onClose}>{t("worktree-actions.cancel")}</Button>
     <Button tone="primary" busy={busy} disabled={!typed.trim() || state.phase === "invalid"} onClick={submit}>{t("worktree-actions.save")}</Button>
   </>}>
-    <form className="space-y-3 text-sm" onSubmit={(event) => { event.preventDefault(); submit(); }}>
+    <form className="space-y-3 text-meta" onSubmit={(event) => { event.preventDefault(); submit(); }}>
       <p className="break-all text-ink-2">{target.cwd}</p>
       <label htmlFor={label} className="block text-ink">{t("worktree-actions.name")}</label>
       <input ref={field} id={label} value={typed} disabled={busy || state.phase === "invalid"} onChange={(event) => setTyped(event.target.value)}
@@ -48,7 +48,7 @@ export function DeleteWorktreeDialog({ target, machineName, model, onClose, clos
       {state.dispatched ? <Button tone="primary" busy={busy} disabled={invalid || state.phase !== "uncertain"} onClick={() => void model.reconcile()}>{t("worktree-actions.check_status")}</Button>
         : <Button tone="danger" busy={busy} disabled={!canRemove} onClick={() => void model.remove(discard, deleteBranch)}>{t(closeOnly ? "worktree-actions.close_confirm" : info?.folder ? "worktree-actions.unregister_confirm" : "worktree-actions.delete_confirm")}</Button>}
     </>}>
-    <div className="space-y-3 text-sm text-ink">
+    <div className="space-y-3 text-meta text-ink">
       <div className="space-y-1 rounded-control border border-line bg-inset p-3">
         <p className="break-words font-medium">{target.label || t("worktree-actions.worktree")}</p>
         <p className="break-words text-ink-2">{machineName || t("worktree-actions.computer")} · {engineName(target.host)}</p>

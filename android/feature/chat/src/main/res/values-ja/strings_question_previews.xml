@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_option_preview_show_full">全文を表示</string>
+    <string name="chat_option_preview_show_less">閉じる</string>
+    <string name="chat_option_preview_expanded">展開済み</string>
+    <string name="chat_option_preview_collapsed">折りたたみ済み</string>
+    <string name="chat_option_preview_expand_for">全文を表示：%1$s</string>
+    <string name="chat_option_preview_collapse_for">閉じる：%1$s</string>
+</resources>

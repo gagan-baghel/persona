@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -64,14 +66,14 @@ func stillWaiting(t *testing.T, s *Service, f *fakeHub, id string, sent int, whe
 	}
 }
 
-// workerSends are the texts sent to Agents other than the owner's own kept messages (which carry their client_msg_id):
-// what the worker was told.
+// workerSends are the texts sent anywhere but the supervisor conversation, where the owner's own kept messages go: what
+// the worker was told. Told apart by recipient, never by a client_msg_id: a decision relay carries one too (#23303).
 func workerSends(f *fakeHub) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []string
 	for _, a := range f.agentSent {
-		if id, _ := a["client_msg_id"].(string); id != "" {
+		if sid, _ := a["session_id"].(string); sid == supervisorRef().SessionID {
 			continue
 		}
 		text, _ := a["text"].(string)
@@ -178,7 +180,7 @@ func TestSupervisorChoiceKeptThenSentSettles(t *testing.T) {
 	s.sweepDecisionDeadlines(time.Now())
 	stillWaiting(t, s, f, todo.ID, sent, "the deadline passing while the message is kept")
 	s.undeliveredSend(context.Background(), "conv1")
-	if got := ownerSends(f); len(got) != 1 || got[0] != "msg-kept" {
+	if got := sendsTo(f, supervisorRef().MachineID, supervisorRef().SessionID); len(got) != 1 || got[0] != want {
 		t.Fatalf("the kept message was not sent once: %q", got)
 	}
 	if q := undeliveredOf(t, s, "conv1"); len(q) != 0 {
@@ -218,11 +220,9 @@ func TestSupervisorChoiceKeptInDoubtFoundSettles(t *testing.T) {
 	sentNotice(s, supervisorRef(), "msg-in-doubt", assistantwire.ConversationUnknown)
 	keepUnknown(t, s, "msg-in-doubt", want, started)
 	stillWaiting(t, s, f, todo.ID, sent, "while the in-doubt message is looked for")
-	f.mu.Lock()
-	f.items = []proto.Item{{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: want, ClientMsgID: "msg-in-doubt", TS: time.Now()}}
-	f.mu.Unlock()
+	f.setItems([]proto.Item{{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: want, ClientMsgID: "msg-in-doubt", TS: time.Now()}}...)
 	s.undeliveredPass(context.Background(), time.Now().Add(time.Hour))
-	if got := ownerSends(f); len(got) != 0 {
+	if got := sendsTo(f, supervisorRef().MachineID, supervisorRef().SessionID); len(got) != 0 {
 		t.Fatalf("an in-doubt message was sent again: %q", got)
 	}
 	if q := undeliveredOf(t, s, "conv1"); len(q) != 0 {
@@ -565,7 +565,7 @@ func TestSupervisorChoiceToldAgainKeepsItsKeptState(t *testing.T) {
 	s.sweepDecisionDeadlines(time.Now())
 	stillWaiting(t, s, f, todo.ID, sent, "the deadline passing after a retry of the kept message")
 	s.undeliveredSend(context.Background(), "conv1")
-	if got := ownerSends(f); len(got) != 1 || got[0] != "msg-retried" {
+	if got := sendsTo(f, supervisorRef().MachineID, supervisorRef().SessionID); len(got) != 1 || got[0] != want {
 		t.Fatalf("the kept message was not sent once: %q", got)
 	}
 	settledTo(t, s, f, todo.ID, want, sent)
@@ -761,9 +761,7 @@ func TestSupervisorChoiceOfAKeptMessageBeingSettledBeatsTheDefault(t *testing.T)
 				spokeOnBus(t, s, supervisorRef(), want, "msg-kept")
 				sentNotice(s, supervisorRef(), "msg-kept", assistantwire.ConversationUnknown)
 				keepUnknown(t, s, "msg-kept", want, time.Now().Add(-time.Minute))
-				f.mu.Lock()
-				f.items = []proto.Item{{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: want, ClientMsgID: "msg-kept", TS: time.Now()}}
-				f.mu.Unlock()
+				f.setItems([]proto.Item{{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: want, ClientMsgID: "msg-kept", TS: time.Now()}}...)
 			},
 			in: func(s *Service) { s.undeliveredPass(context.Background(), time.Now().Add(time.Hour)) },
 		},

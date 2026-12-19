@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { addUsageSource, editUsageSource, getUsageSources, removeUsageSource, saveUsageSettings, testUsageSource, addLinkMachine, addServiceMachine, adminApi, AdminError, errorText, handleLoginRequired, getExtensions, getMarkets, installExtension, linkPair, previewExtension, repairConnector, resetExtensionRoot, setCenter, setCsrf, setTransport, uninstallExtension, uploadExtension } from "./api";
+import { initI18n } from "../i18n";
+import { adminCatalog } from "./catalog";
+import { addUsageSource, attributeSessionOwner, bindManagerOwner, createOwnerSubject, editUsageSource, enrollDeviceOwner, getAdminManagers, getAdminSessions, getDeviceOwner, getManagerOwner, getOwnerSubjects, getOwnerSubjectsOverview, getUsageSources, inspectSessionOwnership, removeUsageSource, renameOwnerSubject, revokeAdminShare, saveUsageSettings, testUsageSource, unbindManagerOwner, addLinkMachine, addServiceMachine, adminApi, AdminError, errorText, handleLoginRequired, getExtensions, getMarkets, installExtension, linkPair, previewExtension, repairConnector, resetExtensionRoot, setCenter, setCsrf, setTransport, uninstallExtension, uploadExtension, withdrawDeviceOwner } from "./api";
 
 type Call = { url: string; init: RequestInit };
 
@@ -116,8 +118,8 @@ describe("the center and connectors", () => {
   it("shows the hub's own words for a failed pairing and a member's refusal", async () => {
     stub(502, { error: "连不上那台电脑的连接器：192.0.2.30:18663：connection refused", code: "pair_failed" });
     expect(errorText(await addServiceMachine({ id: "d", name: "d", icon: "server", pair_link: "x" }).catch((e) => e))).toBe("连不上那台电脑的连接器：192.0.2.30:18663：connection refused");
-    stub(409, { error: "这台 hub 是组里的成员，设备由中心 hub「书房」管理：到它的管理界面去", code: "member_hub" });
-    expect(errorText(await adminApi("/devices").catch((e) => e))).toContain("中心 hub「书房」");
+    stub(409, { error: "这台 Persona 服务器是组里的成员，设备由中心服务器「书房」管理：到它的管理界面去", code: "member_hub" });
+    expect(errorText(await adminApi("/devices").catch((e) => e))).toContain("中心服务器「书房」");
     stub(400, { error: "no ssh", code: "ssh_unsupported" });
     expect(errorText(await addLinkMachine({ id: "a", name: "a", icon: "laptop" }).catch((e) => e))).toContain("电脑主动连接");
   });
@@ -174,6 +176,44 @@ describe("extensions", () => {
     expect((await getMarkets()).map((m) => m.extensions)).toEqual([2]);
     expect(calls.map((c) => c.url)).toEqual(["/api/v1/admin/extensions", "/api/v1/admin/plugins", "/api/v1/admin/plugins/-/markets"]);
   });
+
+  it("loads the admin assistant roster and degrades cleanly on older hubs returning 404", async () => {
+    setCsrf("tok");
+    const calls = stub(200, {
+      managers: [{ id: "assistant", name: "Persona", online: true, default: true, builtin: true }],
+      default: "assistant",
+    });
+    expect(await getAdminManagers()).toEqual({
+      managers: [{ id: "assistant", name: "Persona", online: true, default: true, builtin: true }],
+      default: "assistant",
+    });
+    expect(calls[0].url).toBe("/api/v1/admin/managers");
+    expect(calls[0].init.method).toBe("GET");
+    const headers = calls[0].init.headers as Record<string, string>;
+    expect(headers["X-Persona-Manager"]).toBeUndefined();
+    expect(headers["X-Persona-CSRF"]).toBeUndefined();
+
+    stub(404, { error: "not found" });
+    expect(await getAdminManagers()).toBeNull();
+
+    stub(503, { error: "store unavailable" });
+    await expect(getAdminManagers()).rejects.toMatchObject({ status: 503 });
+  });
+
+  it.each([
+    { lang: "en", offline: "currently offline", unknown: "No assistant with this ID", invalid: "isn't valid" },
+    { lang: "zh-Hans", offline: "当前离线", unknown: "找不到该助手", invalid: "助手参数无效" },
+    { lang: "ja", offline: "オフラインです", unknown: "アシスタントが見つかりません", invalid: "アシスタント指定が正しくありません" },
+  ])("maps assistant routing error codes to plain language in $lang", async ({ lang, offline, unknown, invalid }) => {
+    await initI18n(lang, adminCatalog);
+    try {
+      expect(errorText(new AdminError(503, "raw", { code: "assistant_offline" }))).toContain(offline);
+      expect(errorText(new AdminError(404, "raw", { code: "no_manager" }))).toContain(unknown);
+      expect(errorText(new AdminError(400, "raw", { code: "invalid_manager" }))).toContain(invalid);
+    } finally {
+      await initI18n("zh-Hans", adminCatalog);
+    }
+  });
 });
 
 describe("usage sources (docs/server/usage-windows.md「Account-pool gateways」)", () => {
@@ -197,5 +237,122 @@ describe("usage sources (docs/server/usage-windows.md「Account-pool gateways」
     expect(JSON.parse(String(calls[1].init.body))).toEqual({ enabled: false, poll_minutes: 15 });
     expect(JSON.parse(String(calls[4].init.body))).toEqual({ id: "s1", type: "generic", url: "https://gateway.example.com/u", clear_key: true });
     for (const c of calls.slice(1)) expect((c.init.headers as Record<string, string>)["X-Persona-CSRF"]).toBe("tok");
+  });
+});
+
+describe("trusted sharing ownership (docs/server/agent-sharing.md「Trusted ownership」)", () => {
+  it("lists, creates, reads, enrolls and withdraws with CSRF on every write", async () => {
+    setCsrf("tok");
+    const calls = stub(200, { subjects: [] });
+    await getOwnerSubjects();
+    await createOwnerSubject("Me", "Created from admin");
+    await getDeviceOwner("dev/1");
+    await enrollDeviceOwner("dev/1", "sub-1", 0, "Enrolled");
+    await withdrawDeviceOwner("dev/1", 1, "Withdrawn");
+    expect(calls.map((c) => `${c.init.method} ${c.url.replace("/api/v1/admin", "")}`)).toEqual([
+      "GET /owner-subjects",
+      "POST /owner-subjects",
+      "GET /devices/dev%2F1/owner",
+      "PUT /devices/dev%2F1/owner",
+      "DELETE /devices/dev%2F1/owner",
+    ]);
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({ label: "Me", reason: "Created from admin" });
+    expect(JSON.parse(String(calls[3].init.body))).toEqual({ owner_subject: "sub-1", expected_revision: 0, reason: "Enrolled" });
+    expect(JSON.parse(String(calls[4].init.body))).toEqual({ expected_revision: 1, reason: "Withdrawn" });
+    for (const c of [calls[1], calls[3], calls[4]]) {
+      expect((c.init.headers as Record<string, string>)["X-Persona-CSRF"]).toBe("tok");
+    }
+  });
+
+  it("loads owner overview, renames owners, lists machine sessions, inspects and attributes with CSRF on writes", async () => {
+    setCsrf("tok");
+    const calls = stub(200, { subjects: [], sessions: [], total: 0 });
+    await getOwnerSubjectsOverview();
+    await renameOwnerSubject("sub/1", "Alice", 1, "Renamed");
+    await getAdminSessions("box/1", "legacy");
+    await inspectSessionOwnership("box/1", "sess/1");
+    await attributeSessionOwner("box/1", "sess/1", {
+      verification_id: "ver-1",
+      verification_version: "v-1",
+      owner_subject: "sub/1",
+      expected_owner_revision: 0,
+      confirmed: true,
+      reason: "Claimed",
+    });
+    expect(calls.map((c) => `${c.init.method} ${c.url.replace("/api/v1/admin", "")}`)).toEqual([
+      "GET /owner-subjects/overview",
+      "PUT /owner-subjects/sub%2F1",
+      "GET /sessions?machine_id=box%2F1&q=legacy",
+      "GET /sessions/box%2F1/sess%2F1/ownership-inspection",
+      "POST /sessions/box%2F1/sess%2F1/owner",
+    ]);
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({ label: "Alice", expected_revision: 1, reason: "Renamed" });
+    expect(JSON.parse(String(calls[4].init.body))).toEqual({
+      verification_id: "ver-1",
+      verification_version: "v-1",
+      owner_subject: "sub/1",
+      expected_owner_revision: 0,
+      confirmed: true,
+      reason: "Claimed",
+    });
+    for (const c of [calls[1], calls[4]]) {
+      expect((c.init.headers as Record<string, string>)["X-Persona-CSRF"]).toBe("tok");
+    }
+  });
+
+  it.each([
+    {
+      lang: "zh-Hans",
+      unsupported: "这类会话不支持分享",
+      outdated: "这台电脑上的 Persona 需要更新",
+      offline: "电脑当前不可用",
+      mesh: "通过其他 Persona 服务器连接的电脑暂不支持分享",
+    },
+    {
+      lang: "en",
+      unsupported: "This kind of conversation can't be shared",
+      outdated: "Persona on this computer needs an update",
+      offline: "This computer is currently unavailable",
+      mesh: "connected through another Persona server",
+    },
+    {
+      lang: "ja",
+      unsupported: "この種類の会話は共有できません",
+      outdated: "このコンピューターの Persona の更新が必要です",
+      offline: "コンピューターは現在利用できません",
+      mesh: "別の Persona サーバー経由で接続されたコンピューター",
+    },
+  ])("maps sharing error codes to plain language in $lang", async ({ lang, unsupported, outdated, offline, mesh }) => {
+    await initI18n(lang, adminCatalog);
+    try {
+      expect(errorText(new AdminError(409, "raw", { code: "source_unsupported" }))).toContain(unsupported);
+      expect(errorText(new AdminError(409, "raw", { code: "source_incomplete" }))).toContain(unsupported);
+      expect(errorText(new AdminError(409, "raw", { code: "node_outdated" }))).toContain(outdated);
+      expect(errorText(new AdminError(503, "raw", { code: "machine_offline" }))).toContain(offline);
+      expect(errorText(new AdminError(409, "raw", { code: "mesh_machine_unsupported" }))).toContain(mesh);
+    } finally {
+      await initI18n("zh-Hans", adminCatalog);
+    }
+  });
+
+  it("binds/unbinds assistant managers and revokes any share with CSRF and audit reason", async () => {
+    setCsrf("tok");
+    const calls = stub(200, { share_id: "sh-1", revision: 2, status: "revoked", target_kind: "assistant", owner_subject: "sub-1", manager_id: "assistant", audit_id: "aud-1", notified_credentials: 2 });
+    await getManagerOwner("assistant/1");
+    await bindManagerOwner("assistant/1", "sub-1", 0, "Bind assistant to owner");
+    await unbindManagerOwner("assistant/1", 1, "Unbind assistant");
+    await revokeAdminShare("sh/1", { manager_id: "assistant", expected_revision: 1, reason: "Contains accidental secret" });
+    expect(calls.map((c) => `${c.init.method} ${c.url.replace("/api/v1/admin", "")}`)).toEqual([
+      "GET /managers/assistant%2F1/owner",
+      "PUT /managers/assistant%2F1/owner",
+      "DELETE /managers/assistant%2F1/owner",
+      "DELETE /shares/sh%2F1",
+    ]);
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({ owner_subject: "sub-1", expected_revision: 0, reason: "Bind assistant to owner" });
+    expect(JSON.parse(String(calls[2].init.body))).toEqual({ expected_revision: 1, reason: "Unbind assistant" });
+    expect(JSON.parse(String(calls[3].init.body))).toEqual({ manager_id: "assistant", expected_revision: 1, reason: "Contains accidental secret" });
+    for (const c of [calls[1], calls[2], calls[3]]) {
+      expect((c.init.headers as Record<string, string>)["X-Persona-CSRF"]).toBe("tok");
+    }
   });
 });

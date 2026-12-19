@@ -16,6 +16,10 @@ import (
 // database (a lock names the database it was taken in, and every run's cleanup connects to that one), held by the
 // connection that took it until the drops are done. However many test binaries end at once, their cleanups add at most
 // dropSlots connections; a run that gets none drops one database at a time on the connection it has.
+//
+// At its deadline a cleanup stops waiting but cancels nothing (#20956). pgx cancels a statement whose context ends, and a
+// cancelled drop that waited on a checkpoint left its database for a later run's sweep, 6 hours on; Postgres finishes a
+// statement whose client has gone, so the drops under way still happen once the test binary exits.
 
 // dropSlots is how many extra connections the cleanups of all runs on the server may hold at once.
 const dropSlots = 4
@@ -30,8 +34,10 @@ var dropWorkers struct {
 }
 
 // dropAll drops names (those that do not exist cost nothing), in their order as far as that goes: on admin and on one
-// more connection to base for each slot it can take, at most one fewer than there are names. ctx bounds all of it; what
-// it could not drop stays for a later run's sweep.
+// more connection to base for each slot it can take, at most one fewer than there are names. It closes admin.
+//
+// It returns when ctx ends, leaving the drops under way to finish on their own and their connections to close after
+// them; no drop starts after that, and those names stay for a later run's sweep.
 func dropAll(ctx context.Context, base string, admin *pgx.Conn, names []string) {
 	slots := takeSlots(ctx, admin, len(names)-1)
 	conns := []*pgx.Conn{admin}
@@ -54,15 +60,27 @@ func dropAll(ctx context.Context, base string, admin *pgx.Conn, names []string) 
 	for _, c := range conns {
 		wg.Go(func() {
 			for n := range next {
-				drop(ctx, c, n)
+				if ctx.Err() != nil {
+					return
+				}
+				drop(context.WithoutCancel(ctx), c, n) // not cancelled at the deadline (the file's doc)
 			}
 		})
 	}
-	wg.Wait()
-	for _, c := range conns[1:] {
-		_ = c.Close(context.WithoutCancel(ctx))
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		wg.Wait()
+		for _, c := range conns[1:] {
+			_ = c.Close(context.WithoutCancel(ctx))
+		}
+		releaseSlots(context.WithoutCancel(ctx), admin, slots)
+		_ = admin.Close(context.WithoutCancel(ctx))
+	}()
+	select {
+	case <-finished:
+	case <-ctx.Done():
 	}
-	releaseSlots(context.WithoutCancel(ctx), admin, slots)
 }
 
 // takeSlots takes up to want free slots on admin and returns their numbers.

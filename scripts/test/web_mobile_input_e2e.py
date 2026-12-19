@@ -561,13 +561,6 @@ def files_from_menu(page):
     return aside
 
 
-def depth_is(page, n, what):
-    try:
-        page.wait_for_function(f"({OVERLAY_DEPTH}) === {n}", timeout=3000)
-    except Exception:
-        fail(f"{what}: {page.evaluate(OVERLAY_DEPTH)} overlay entries, not {n}")
-
-
 ROW_MORE = """(sel) => { const b = document.querySelector(sel); if (!b) return null; const r = b.getBoundingClientRect();
   let o = 1; for (let e = b; e; e = e.parentElement) o *= +getComputedStyle(e).opacity;
   const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);

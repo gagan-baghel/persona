@@ -1,0 +1,17 @@
+{
+  "default_uncovered": "本次二审仅基于当前提交的文本与显式附带文件，未执行代码、未验证线上环境或未附带的仓库文件。",
+  "default_summary_blocking_one": "发现阻断风险（共 {count} 项意见），请先核对后再决定是否继续。",
+  "default_summary_blocking_other": "发现阻断风险（共 {count} 项意见），请先核对后再决定是否继续。",
+  "default_summary_clear": "未发现阻断问题；请同时核对未覆盖范围与隐含假设。",
+  "outcome_blocking": "发现阻断风险",
+  "outcome_clear": "未发现阻断问题",
+  "advisory": "仅供参考",
+  "findings": "评审意见",
+  "evidence": "依据",
+  "reconsider": "改变判断的条件",
+  "scope": "未覆盖范围与假设",
+  "files": "已读取的上下文文件",
+  "none": "无",
+  "truncated": "已截断",
+  "bytes": "字节"
+}

@@ -11,7 +11,6 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -76,10 +75,9 @@ class LabsScreenTest {
         override suspend fun applyAssistantConfig(owner: String, config: AssistantConfig) {
             if (mutable.value.managerId == owner) {
                 mutable.value = mutable.value.copy(
-                    integrationsV2 = config.integrationsV2,
-                    todosV2 = config.todosV2,
                     timelineHighlights = config.timelineHighlights,
                     agentsHighlights = config.agentsHighlights,
+                    collaborationRoles = config.collaborationRoles,
                 )
             }
         }
@@ -108,10 +106,9 @@ class LabsScreenTest {
                 failUpdate?.invoke(manager, update)?.let { throw it }
                 val current = configs.getValue(manager)
                 val updated = current.copy(
-                    integrationsV2 = update.integrationsV2 ?: current.integrationsV2,
-                    todosV2 = update.todosV2 ?: current.todosV2,
                     timelineHighlights = update.timelineHighlights ?: current.timelineHighlights,
                     agentsHighlights = update.agentsHighlights ?: current.agentsHighlights,
+                    collaborationRoles = update.collaborationRoles ?: current.collaborationRoles,
                 )
                 configs[manager] = updated
                 return updated
@@ -203,14 +200,12 @@ class LabsScreenTest {
         assistantManagement = management,
     )
 
-    @Test fun togglingIntegrationsV2InLabsUpdatesSettingsHomeLosslessly() {
+    @Test fun labsOmitsGraduatedSwitchesAndKeepsSupportedToggles() {
         val store = AppStyleStore(rule.activity)
         store.setNativeInboxChats(true)
         val repo = FakeAssistantRepo(
             AssistantSnapshot(
                 managerId = "assistant",
-                integrationsV2 = true,
-                todosV2 = true,
                 timelineHighlights = false,
                 agentsHighlights = false,
             ),
@@ -219,8 +214,6 @@ class LabsScreenTest {
             mutableMapOf(
                 "assistant" to AssistantConfig(
                     manager = "assistant",
-                    integrationsV2 = true,
-                    todosV2 = true,
                     timelineHighlights = false,
                     agentsHighlights = false,
                 ),
@@ -267,42 +260,33 @@ class LabsScreenTest {
             }
         }
         rule.waitForIdle()
-        // Unified mode starts ON -> single Integrations & Extensions entry on Settings home.
         rule.onNodeWithText("Integrations & Extensions").assertIsDisplayed()
-        assertEquals(0, rule.onAllNodesWithText("Connectors").fetchSemanticsNodes().size)
 
-        // Open Labs, toggle integrations_v2 OFF (with expected_integrations_v2 = true) and nativeInboxChats OFF.
         rule.onNodeWithText("Labs").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("labs-intro").assertExists()
-        rule.onNodeWithTag("labs-toggle-integrations_v2").assertIsOn().assertIsEnabled().performClick()
+        rule.onNodeWithTag("labs-toggle-integrations_v2").assertDoesNotExist()
+        rule.onNodeWithTag("labs-toggle-todos_v2").assertDoesNotExist()
+        rule.onNodeWithTag("labs-toggle-timeline_highlights").assertIsOff().assertIsEnabled().performClick()
         rule.onNodeWithTag("labs-toggle-native_inbox_chats").assertIsOn().assertIsEnabled().performClick()
         rule.waitForIdle()
 
         assertEquals(
-            listOf("assistant" to AssistantConfigUpdate(integrationsV2 = false, expectedIntegrationsV2 = true)),
+            listOf("assistant" to AssistantConfigUpdate(timelineHighlights = true, expectedTimelineHighlights = false)),
             management.updates,
         )
-        assertFalse(repo.assistant.value.unifiedIntegrationsEnabled)
+        assertTrue(repo.assistant.value.timelineHighlightsEnabled)
         assertTrue(repo.refreshCount >= 1)
         assertFalse(store.nativeInboxChats.value)
 
-        // Return to Settings home -> four legacy entries are immediately restored without losing data.
         rule.runOnIdle { showLabs = false }
-        rule.waitForIdle()
-        assertEquals(0, rule.onAllNodesWithText("Integrations & Extensions").fetchSemanticsNodes().size)
-        rule.onNodeWithText("Connectors").assertExists()
-        rule.onNodeWithText("Inbox Sources").assertExists()
-        rule.onNodeWithText("Extensions").assertExists()
-        rule.onNodeWithText("Channels").assertExists()
+        rule.onNodeWithText("Integrations & Extensions").assertIsDisplayed()
     }
 
     @Test fun conflict409RefreshesAndDisplaysNonSilentConflictNotice() {
         val configs = mutableMapOf(
             "assistant" to AssistantConfig(
                 manager = "assistant",
-                integrationsV2 = true,
-                todosV2 = true,
                 timelineHighlights = false,
                 agentsHighlights = false,
             ),
@@ -351,6 +335,27 @@ class LabsScreenTest {
         assertTrue(management.updates.isEmpty())
     }
 
+    @Test fun collaborationRolesTracksSelectedAssistantSettingAndWritesCas() {
+        val repo = FakeAssistantRepo(AssistantSnapshot(managerId = "work", collaborationRoles = false))
+        val management = FakeAssistantManagement(mutableMapOf("work" to AssistantConfig(manager = "work", collaborationRoles = true)))
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                LabsPage(services(assistant = repo, management = management), currentAssistantOf("work", "Work"),
+                    ConnectionState.Online, onBack = {})
+            }
+        }
+        val toggle = rule.onNodeWithTag("labs-toggle-collaboration_roles")
+        toggle.assertIsOn().performClick()
+        toggle.assertIsOff()
+        assertEquals("work" to AssistantConfigUpdate(collaborationRoles = false, expectedCollaborationRoles = true),
+            management.updates.single())
+        rule.runOnIdle { repo.mutable.value = repo.mutable.value.copy(collaborationRoles = true) }
+        toggle.assertIsOn()
+        rule.runOnIdle { repo.mutable.value = repo.mutable.value.copy(collaborationRoles = null) }
+        toggle.assertIsOff().assertIsNotEnabled()
+        assertEquals(1, management.updates.size)
+    }
+
     @Test fun demoModeIsReadOnlyWithZeroNetworkCallsWhileDeviceSwitchWorks() {
         val store = AppStyleStore(rule.activity)
         store.setNativeInboxChats(true)
@@ -369,7 +374,7 @@ class LabsScreenTest {
         }
         rule.waitForIdle()
         rule.onNodeWithTag("labs-demo-notice").assertIsDisplayed()
-        rule.onNodeWithTag("labs-toggle-integrations_v2").assertIsNotEnabled().assertIsOn()
+        rule.onNodeWithTag("labs-toggle-todos_v2").assertDoesNotExist()
         rule.onNodeWithTag("labs-toggle-timeline_highlights").assertIsNotEnabled().assertIsOff()
         assertTrue(management.getManagers.isEmpty())
         assertTrue(management.updates.isEmpty())
@@ -382,8 +387,8 @@ class LabsScreenTest {
     @Test fun switchingAssistantReloadsLabsForSelectedAssistant() {
         val management = FakeAssistantManagement(
             mutableMapOf(
-                "assistant" to AssistantConfig(manager = "assistant", integrationsV2 = true, todosV2 = true, timelineHighlights = false, agentsHighlights = false),
-                "work" to AssistantConfig(manager = "work", integrationsV2 = false, todosV2 = false, timelineHighlights = true, agentsHighlights = true),
+                "assistant" to AssistantConfig(manager = "assistant", timelineHighlights = false, agentsHighlights = false),
+                "work" to AssistantConfig(manager = "work", timelineHighlights = true, agentsHighlights = true),
             ),
         )
         var current by mutableStateOf(currentAssistantOf("assistant", "Persona"))
@@ -399,19 +404,17 @@ class LabsScreenTest {
             }
         }
         rule.waitForIdle()
-        rule.onNodeWithTag("labs-toggle-integrations_v2").assertIsOn()
         rule.onNodeWithTag("labs-toggle-timeline_highlights").assertIsOff()
 
         rule.runOnIdle {
             current = currentAssistantOf("work", "Work")
         }
         rule.waitForIdle()
-        rule.onNodeWithTag("labs-toggle-integrations_v2").assertIsOff()
         rule.onNodeWithTag("labs-toggle-timeline_highlights").assertIsOn()
         assertEquals(listOf("assistant", "work"), management.getManagers)
     }
 
-    @Test fun offlineAssistantShowsOfflineNoticeWhileKeepingDeviceToggleUsable() {
+    @Test fun offlineAssistantShowsOfflineNoticeWhileKeepingDeviceTogglesUsable() {
         val store = AppStyleStore(rule.activity)
         store.setNativeInboxChats(true)
         val management = FakeAssistantManagement(mutableMapOf("work" to AssistantConfig(manager = "work")))
@@ -433,6 +436,16 @@ class LabsScreenTest {
         rule.onNodeWithTag("labs-toggle-native_inbox_chats").assertIsEnabled().performClick()
         rule.waitForIdle()
         assertFalse(store.nativeInboxChats.value)
+
+        val terminalNativeVt = rule.onNodeWithTag("labs-toggle-terminal_native_vt")
+        terminalNativeVt.assertIsEnabled().assertIsOff().performClick()
+        terminalNativeVt.assertIsOn()
+        assertTrue(store.terminalNativeVt.value)
+
+        terminalNativeVt.performClick()
+        terminalNativeVt.assertIsOff()
+        assertFalse(store.terminalNativeVt.value)
+        assertTrue(management.updates.isEmpty())
     }
 
     @Test fun labsRendersCleanlyAcrossAllThreeThemesInLightAndDarkModes() {
@@ -440,8 +453,6 @@ class LabsScreenTest {
         val state = LabsUiState(
             config = AssistantConfig(
                 manager = "assistant",
-                integrationsV2 = true,
-                todosV2 = true,
                 timelineHighlights = false,
                 agentsHighlights = true,
             ),
@@ -473,9 +484,9 @@ class LabsScreenTest {
                 }
                 rule.waitForIdle()
                 rule.onNodeWithText("Labs").assertExists()
-                rule.onNodeWithTag("labs-toggle-integrations_v2").assertIsOn()
                 rule.onNodeWithTag("labs-toggle-agents_highlights").assertIsOn()
                 rule.onNodeWithTag("labs-toggle-native_inbox_chats").assertExists()
+                rule.onNodeWithTag("labs-toggle-terminal_native_vt").assertExists()
             }
         }
     }

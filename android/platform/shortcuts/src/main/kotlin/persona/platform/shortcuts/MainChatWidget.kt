@@ -80,6 +80,7 @@ class MainChatWidget : GlanceAppWidget() {
         val sessions = dependencies.sessions()
         val interactions = dependencies.interactions()
         val runtime = dependencies.surfaces()
+        val trayFeed = dependencies.mainChatTray().tray
 
         provideContent {
             val revision by lookRevision.collectAsState()
@@ -95,6 +96,7 @@ class MainChatWidget : GlanceAppWidget() {
             val assistantSnapshot by assistant.assistant.collectAsState()
             val sessionList by sessions.sessions.collectAsState()
             val pendingList by interactions.pending.collectAsState()
+            val trayInputs by trayFeed.collectAsState()
             val settledPairing by runtime.mainChatLivePairing.collectAsState()
             val activePairing = if (paired) feed.activePairing()?.takeIf(String::isNotBlank) else null
             val appWidgetId = remember(id) {
@@ -113,6 +115,7 @@ class MainChatWidget : GlanceAppWidget() {
                 interactions = pendingList,
                 resources = context.resources,
                 targetBinding = binding,
+                tray = trayInputs,
             )
             val liveSettled = MainChatWidgetState.isLiveSettled(
                 paired = paired,
@@ -135,7 +138,7 @@ class MainChatWidget : GlanceAppWidget() {
     }
 
     @Composable
-    private fun Content(context: Context, look: MainChatWidgetLook, snapshot: MainChatWidgetSnapshot, appWidgetId: Int) {
+    internal fun Content(context: Context, look: MainChatWidgetLook, snapshot: MainChatWidgetSnapshot, appWidgetId: Int) {
         val size = LocalSize.current
         val fontScale = context.resources.configuration.fontScale
         val phase = snapshot.phase
@@ -335,7 +338,7 @@ class MainChatWidget : GlanceAppWidget() {
         pendingCount: Int,
         compact: Boolean,
     ) {
-        val intent = SurfaceLinks.request(context, pending.toInteraction()) { pending.assistant }
+        val intent = SurfaceLinks.pending(context, pending)
         val vPad = if (compact) Tokens.Space.Standard.xxs else Tokens.Space.Standard.sm
         Row(
             modifier = GlanceModifier

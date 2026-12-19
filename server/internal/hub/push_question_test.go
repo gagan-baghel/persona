@@ -1,9 +1,11 @@
 package hub
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -88,5 +90,42 @@ func TestQuestionPushTitleNamesNoModelItCannotName(t *testing.T) {
 	// A Claude Code permission card keeps its unnamed title: only the question names Claude.
 	if got := alertOf(t, interactionPayloadIn(i18n.En, proto.Interaction{Kind: proto.IxPermission, Agent: "claude"}, "m1"))["title"]; got != "Needs your permission" {
 		t.Errorf("claude permission title %q", got)
+	}
+}
+
+// A P1 card is held while grading is on but still delivered while grading is off; P0 cards always interrupt.
+func TestCardPushLevelHonoursGradingSwitch(t *testing.T) {
+	for _, gradingOn := range []bool{false, true} {
+		t.Run(map[bool]string{false: "off", true: "on"}[gradingOn], func(t *testing.T) {
+			h, _ := gradingHub(t)
+			if err := h.push.setPushGrading(context.Background(), gradingOn); err != nil {
+				t.Fatal(err)
+			}
+			attempts := gradingAttempts(h)
+			card := func(id string) proto.Interaction {
+				return proto.Interaction{ID: id, MachineID: "m1", SessionID: "s1", Kind: proto.IxQuestion,
+					Questions: []proto.Question{{Question: "Continue?"}}}
+			}
+			h.notifyInteractionAt("", card("ix_p1"), "box", false, assistantwire.LevelP1, "")
+			wantP1 := 1
+			if gradingOn {
+				wantP1 = 0
+			}
+			if *attempts != wantP1 {
+				t.Fatalf("P1 alert attempts = %d, want %d", *attempts, wantP1)
+			}
+			h.notifyInteractionAt("", card("ix_p0"), "box", false, assistantwire.LevelP0, "")
+			if *attempts != wantP1+1 {
+				t.Fatalf("P0 alert attempts = %d, want %d", *attempts, wantP1+1)
+			}
+			held := h.push.heldPushesView("", 0)
+			if gradingOn {
+				if len(held) != 1 || held[0].RelatedKey != "ix:ix_p1" || held[0].Reason != interceptReasonP1 {
+					t.Fatalf("held pushes = %+v, want P1 only", held)
+				}
+			} else if len(held) != 0 {
+				t.Fatalf("grading off held pushes = %+v", held)
+			}
+		})
 	}
 }

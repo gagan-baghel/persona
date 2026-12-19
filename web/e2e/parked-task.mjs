@@ -1,9 +1,9 @@
 // A task its supervisor parked (#3804): the real web app with synthetic HTTP/WS only; it never connects to a user's hub
 // or conversation. Parked and ready multi-PR waits share one peer group; active work and owner decisions keep theirs.
-// Also checks the To-dos list and All board, all three languages, both themes and the largest app text size.
+// Also checks the tray's link to Tasks and the wait reason in task detail, across all three languages and both themes.
 // node web/e2e/parked-task.mjs <web URL> --shots <directory> [--chromium <executable>]
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 
@@ -22,8 +22,7 @@ mkdirSync(shots, { recursive: true });
 const watchdog = setTimeout(() => { console.error("TIMEOUT parked-task browser verification (180s)"); process.exit(124); }, 180_000);
 const sid = "parked-task-demo";
 const REASON = "The design team has to pick the icon set first";
-const group = { en: "Parked", "zh-Hans": "搁置", ja: "保留中" };
-const all = { en: "All", "zh-Hans": "全部", ja: "すべて" };
+const group = { en: "Waiting", "zh-Hans": "等待中", ja: "待機中" };
 const readings = [];
 
 function todos() {
@@ -51,12 +50,22 @@ async function run(browser, size, theme, language, textSize = "standard") {
     localStorage.setItem("persona.language", language);
     localStorage.setItem("persona.theme", theme);
     localStorage.setItem("persona.text-size", textSize);
-    localStorage.setItem("persona.todos.view", "list");
-    localStorage.setItem("persona.todos.grouping", "status");
   }, { theme, language, textSize });
   const at = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
   const session = { machine_id: "demo", session_id: sid, title: "Example conversation", assistant: true, state: "idle", status: "idle", updated_at: at };
   const list = todos();
+  const manager = "assistant";
+  const phases = ["waiting", "needs_you", "waiting", "working"];
+  const coreTasks = list.map(({ id, title, updated_at }, i) => ({ id, manager, title, updated_at, phase: phases[i] }));
+  const parked = list[0];
+  const task = {
+    ...parked,
+    ...coreTasks[0],
+    notes: "",
+    quiet: false,
+    done_at: null,
+    wait: { kind: "external", reason: REASON, until: parked.supervision.parked.until },
+  };
   const agents = list.flatMap((t) => t.agents.map((a) => ({ ...a, title: `${t.title} Agent`,
     state: t.id === "demo-writing" ? "working" : t.id === "demo-icons" ? "unread" : "idle",
     status: t.id === "demo-writing" ? "working" : t.id === "demo-icons" ? "unread" : "idle", updated_at: at, state_since: at })));
@@ -65,7 +74,7 @@ async function run(browser, size, theme, language, textSize = "standard") {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace(/^\/api\/v1/, "");
     if (request.method() !== "GET") { // the app's own bookkeeping (read marks); a parked task has nothing to press
-      assert(!path.startsWith("/todos"), `nothing is written to a to-do: ${request.method()} ${path}`);
+      assert(!/^\/(?:tasks|todos)(?:\/|$)/.test(path), `nothing is written to a task: ${request.method()} ${path}`);
       await route.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: true }) });
       return;
     }
@@ -76,6 +85,8 @@ async function run(browser, size, theme, language, textSize = "standard") {
     else if (path === "/interactions") body = { interactions: [] };
     else if (path === "/assistant") body = { machine_id: "demo", main: sid, conversations: [session], tasks: [], memory: [] };
     else if (path === "/todos") body = { todos: list };
+    else if (path === "/tasks") body = { tasks: coreTasks, counts: { open: coreTasks.length, closed: 0, needs_you: 1 } };
+    else if (path === `/tasks/${task.id}`) body = { task, criteria: [], rounds: [], decisions: [] };
     else if (path === "/assistant/repositories") body = { manager: request.headers()["x-persona-manager"] || "assistant", catalog_revision: 0, repositories: [] };
     else if (/^\/todos\/[^/]+\/repositories$/.test(path)) body = { schema_version: 1, manager: request.headers()["x-persona-manager"] || "assistant", todo_id: decodeURIComponent(path.split("/")[2]), revision: 0, repositories: [] };
     else if (path === `/sessions/demo/${sid}`) body = { session };
@@ -83,7 +94,9 @@ async function run(browser, size, theme, language, textSize = "standard") {
     else if (path.endsWith("/items")) body = { items: [], has_more: false };
     else if (path === "/extensions/ui") body = { slots: [] };
     else if (path === "/extensions") body = { extensions: [] };
-    else if (path === "/managers") body = { managers: [] };
+    else if (path === "/managers") body = { default: manager, managers: [
+      { id: manager, name: "Assistant", online: true, tasks_contracts_v1: true, module_features: ["modules"] },
+    ] };
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
   });
   await context.routeWebSocket("**/api/v1/ws**", (ws) => {
@@ -150,35 +163,20 @@ async function run(browser, size, theme, language, textSize = "standard") {
     ]);
     await noOverflow();
     await page.screenshot({ path: name("tray") });
-    await page.locator(".assistant-action-tray").getByRole("button", { name: all[language], exact: true }).click();
-    const board = page.locator('[data-testid="task-board"] [data-board-section="parked"]');
-    await board.waitFor();
-    assert.equal(await board.locator("h3").innerText(), `${group[language]} · 2`);
-    assert((await board.innerText()).includes("Example toolbar icons"));
-    assert((await board.innerText()).includes("Example schedule reviews"));
-    assert.equal(await board.locator('[data-wait-collapsed="true"]').count(), 2, "board parked rows start collapsed");
-    assert.equal(await board.locator(".text-green").count(), 0);
-    await noOverflow();
-    await page.screenshot({ path: name("board") });
-    await page.goto(`${base}/todos`);
-    const section = page.locator('[data-testid="todo-section"][data-section="parked"]');
-    await section.waitFor();
-    assert.equal(await section.getAttribute("data-todos"), "2");
-    assert.equal(await section.locator("[data-todo]").count(), 2);
-    assert.equal(await section.locator('[data-wait-collapsed="true"]').count(), 2, "To-dos parked rows start collapsed");
-    assert.equal(await page.locator('[data-section="pr"]').count(), 0);
-    await section.locator('[data-todo="demo-reviews"] [data-wait-toggle]').click();
-    assert.equal(await section.locator('a[href="https://github.com/example/demo/pull/42"]').count(), 1);
-    if (size === "wide") {
-      const empty = JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}/task-repositories.json`, import.meta.url), "utf8")).no_links;
-      await page.locator("[data-todo-repositories]").getByText(empty, { exact: true }).waitFor();
-      assert.equal(await page.locator("[data-todo-repositories] .text-red").count(), 0, "the isolated fixture has a valid empty repository envelope");
-    }
+    await page.locator(".assistant-action-tray").getByTestId("tray-all-tasks").click();
+    await page.waitForURL(url => url.pathname === "/tasks");
+    const taskList = page.getByTestId("tasks-flat-list");
+    const parkedRow = taskList.locator(`[data-task-row="${task.id}"]`);
+    await parkedRow.waitFor();
+    assert.deepEqual(await taskList.locator("[data-task-row]").evaluateAll(rows => rows.map(row => row.dataset.taskRow)), coreTasks.map(row => row.id));
     await noOverflow();
     await page.screenshot({ path: name("list") });
+    await parkedRow.click();
+    await page.waitForURL(url => url.pathname === `/tasks/${task.id}`);
+    await page.getByTestId("task-detail-wait-banner").getByText(REASON, { exact: true }).waitFor();
     assert.deepEqual(errors, []);
-    readings.push({ size, theme, language, textSize, needsYou: 1, inProgress: 1, parked: 2, boardParked: 2, listParked: 2, feedbackMs: feedback.ms, readyMs, groupApiReads });
-    console.log(`PASS ${size} ${theme} ${language} ${textSize}: needs_you=1, in_progress=1, parked=2, board=2, list=2, feedback=${feedback.ms.toFixed(1)}ms, ready=${readyMs.toFixed(1)}ms, group_api_reads=0`);
+    readings.push({ size, theme, language, textSize, needsYou: 1, inProgress: 1, parked: 2, tasks: coreTasks.length, feedbackMs: feedback.ms, readyMs, groupApiReads });
+    console.log(`PASS ${size} ${theme} ${language} ${textSize}: needs_you=1, in_progress=1, parked=2, tasks=${coreTasks.length}, feedback=${feedback.ms.toFixed(1)}ms, ready=${readyMs.toFixed(1)}ms, group_api_reads=0`);
   } catch (error) {
     await page.screenshot({ path: name("failed") }).catch(() => {});
     throw error;

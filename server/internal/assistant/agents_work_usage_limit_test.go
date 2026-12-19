@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -6,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -15,28 +18,6 @@ import (
 
 // Subscription usage limits in the Agents business (docs/assistant/agent-work.md "Usage limits", #1710): the turn waits
 // for the reset; the CLI goes on by itself or the manager continues it; no push or receipt says it ended meanwhile.
-
-const limitText = "You've hit your session limit · resets 4:20pm (UTC)"
-
-// limitTurn is stopped on a subscription's usage limit, as the lists have it once decorated: its reset known, and
-// whether the CLI said it goes on by itself.
-func limitTurn(id string, reset time.Time, resumes bool) proto.Session {
-	c := apiErrorTurn(id, limitText)
-	c.TurnErrorKind, c.TurnErrorResetsAt, c.TurnErrorResumes = proto.TurnErrorUsageLimit, &reset, resumes
-	return c
-}
-
-func workEvents(s *Service, kind string) int {
-	s.work.mu.Lock()
-	defer s.work.mu.Unlock()
-	n := 0
-	for _, e := range s.work.testEvents {
-		if e.Kind == kind {
-			n++
-		}
-	}
-	return n
-}
 
 // With its reset known a usage limit is an external wait for it, its line saying when; without, the user's card. It
 // is never transient, whatever its words; a gateway's 429 with no subscription limit behind it is as before.
@@ -48,27 +29,27 @@ func TestUsageLimitTriage(t *testing.T) {
 		want    string
 	}{{true, "自己接着做"}, {false, "重置"}} {
 		w, by, skip := triageRules(limitTurn("s1", reset, tc.resumes), time.UTC, "")
-		if skip || by != "rule" || w == nil || w.Phase != proto.WorkBlocked || w.On != proto.WaitExternal || w.ResetsAt == nil ||
+		if skip || by != "rule" || w == nil || w.Phase != proto.WorkBlocked || w.On != proto.WaitExternal || w.ResetsAt.IsZero() ||
 			!w.ResetsAt.Equal(reset) || w.Wait != "" || len(w.Questions) != 0 || !managerWaits(w) ||
-			!strings.Contains(w.Line, limitClock(reset, time.Now(), time.UTC)) || !strings.Contains(w.Line, tc.want) {
+			!strings.Contains(w.Line, turnrecovery.LimitClock(reset, time.Now(), time.UTC)) || !strings.Contains(w.Line, tc.want) {
 			t.Errorf("resumes %v: %+v %s", tc.resumes, w, by)
 		}
 	}
-	if w, _, _ := triageRules(limitTurn("s1", reset, true), time.UTC, i18n.En); !strings.Contains(w.Line, "by itself at "+limitClock(reset, time.Now(), time.UTC)) {
+	if w, _, _ := triageRules(limitTurn("s1", reset, true), time.UTC, i18n.En); !strings.Contains(w.Line, "by itself at "+turnrecovery.LimitClock(reset, time.Now(), time.UTC)) {
 		t.Errorf("in English: %q", w.Line)
 	}
 
 	unknown := limitTurn("s1", reset, false)
 	unknown.TurnErrorResetsAt = nil
 	w, by, _ := triageRules(unknown, time.UTC, "")
-	if w == nil || by != "rule" || w.On != proto.WaitUser || w.ResetsAt != nil || len(w.Questions) != 1 ||
+	if w == nil || by != "rule" || w.On != proto.WaitUser || !w.ResetsAt.IsZero() || len(w.Questions) != 1 ||
 		w.Questions[0].Header != workT("", "header_limit") || !strings.Contains(w.Questions[0].Question, "用量额度") ||
 		w.Questions[0].Options[0].Label != answerRetry || w.Questions[0].Options[1].Label != answerSkip {
 		t.Fatalf("no reset known: %+v", w)
 	}
 	// No reset known, but its CLI said it goes on by itself: no card (its Retry would type into it), no push.
 	unknown.TurnErrorResumes = true
-	if w, _, _ := triageRules(unknown, time.UTC, ""); w == nil || w.On != proto.WaitExternal || len(w.Questions) != 0 || w.ResetsAt != nil ||
+	if w, _, _ := triageRules(unknown, time.UTC, ""); w == nil || w.On != proto.WaitExternal || len(w.Questions) != 0 || !w.ResetsAt.IsZero() ||
 		w.Wait != "" || !managerWaits(w) || !limitTakenUp(unknown, time.Now()) {
 		t.Fatalf("no reset known, goes on by itself: %+v", w)
 	}
@@ -80,23 +61,8 @@ func TestUsageLimitTriage(t *testing.T) {
 	}
 	gateway := apiErrorTurn("s2", "API Error: Request rejected (429) · upstream quota reached")
 	decorateLimit(&gateway)
-	if w, _, _ := triageRules(gateway, time.UTC, ""); gateway.TurnErrorKind != "" || w == nil || w.On != proto.WaitTransient || w.ResetsAt != nil {
+	if w, _, _ := triageRules(gateway, time.UTC, ""); gateway.TurnErrorKind != "" || w == nil || w.On != proto.WaitTransient || !w.ResetsAt.IsZero() {
 		t.Fatalf("a gateway's 429: %q %+v", gateway.TurnErrorKind, w)
-	}
-
-	// The time of day when the reset is today, the month and day as well when it is another day (tomorrow morning too).
-	at := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		reset time.Time
-		want  string
-	}{{at.Add(3 * time.Hour), "13:00"}, {at.Add(-time.Minute), "09:59"}, {at.Add(3 * 24 * time.Hour), "03-07 10:00"},
-		{at.Add(20 * time.Hour), "03-05 06:00"}} {
-		if got := limitClock(tc.reset, at, time.UTC); got != tc.want {
-			t.Errorf("limitClock(%v) = %q, want %q", tc.reset, got, tc.want)
-		}
-	}
-	if got := limitClock(at.Add(3*time.Hour), at, time.FixedZone("UTC+8", 8*3600)); got != "21:00" { // 18:00 → 21:00 there
-		t.Errorf("in the user's time zone: %q", got)
 	}
 }
 
@@ -109,7 +75,7 @@ func TestUsageLimitIsContinuedAfterTheReset(t *testing.T) {
 	f.setSessions("box", limitTurn("s1", reset, false))
 	triage(t, s, "s1")
 	e := entryOf(t, s, "s1")
-	if e.WakeAt == nil || e.Work.On != proto.WaitExternal || e.Work.ResetsAt == nil || e.Work.Max != maxLimitContinues ||
+	if e.WakeAt == nil || e.Work.On != proto.WaitExternal || e.Work.ResetsAt.IsZero() || e.Work.Max != maxLimitContinues ||
 		e.Work.Attempts != 0 || e.InteractionID != "" || len(e.Work.Questions) != 0 {
 		t.Fatalf("entry %+v", e)
 	}
@@ -151,7 +117,7 @@ func TestUsageLimitLeftAlone(t *testing.T) {
 	s, f := workService(t)
 	f.setSessions("box", limitTurn("s1", reset, true))
 	triage(t, s, "s1")
-	if e := entryOf(t, s, "s1"); e.WakeAt != nil || e.InteractionID != "" || e.Work.ResetsAt == nil || !strings.Contains(e.Work.Line, "自己接着做") ||
+	if e := entryOf(t, s, "s1"); e.WakeAt != nil || e.InteractionID != "" || e.Work.ResetsAt.IsZero() || !strings.Contains(e.Work.Line, "自己接着做") ||
 		!managerWaits(workOf("", limitTurn("s1", reset, true), &e.Work, nil)) {
 		t.Fatalf("goes on by itself: %+v", e)
 	}
@@ -224,7 +190,7 @@ func TestUsageLimitCapIsACard(t *testing.T) {
 		t.Fatalf("continued %d times: %v", len(got), got)
 	}
 	e := turn(6, false)
-	if e.Work.On != proto.WaitUser || e.InteractionID == "" || e.Retries != maxLimitContinues || e.Work.ResetsAt == nil {
+	if e.Work.On != proto.WaitUser || e.InteractionID == "" || e.Retries != maxLimitContinues || e.Work.ResetsAt.IsZero() {
 		t.Fatalf("after the cap: %+v", e)
 	}
 	cards := s.workCards()
@@ -251,10 +217,10 @@ func TestUsageLimitCapIsACard(t *testing.T) {
 // A usage limit's count is its own: an ordinary wait's never carries into it, nor the other way round.
 func TestUsageLimitCountIsItsOwn(t *testing.T) {
 	reset := time.Now()
-	limit := proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, ResetsAt: &reset}
+	limit := proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, ResetsAt: reset}
 	wait := proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, Wait: "CI 跑完"}
 	next := reset.Add(5 * time.Hour)
-	later := proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, ResetsAt: &next}
+	later := proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, ResetsAt: next}
 	refused := proto.Session{}
 	for _, tc := range []struct {
 		name          string
@@ -326,57 +292,60 @@ func TestUsageLimitContinueLooksRightBefore(t *testing.T) {
 // takes up (its reset not known, or no continue coming) is pushed as a usage limit, never as a model service failure;
 // a sign-in that is gone is pushed as cut off, and reads as interrupted with its code.
 func TestUsageLimitPush(t *testing.T) {
-	ft := newFleetTestNoStore(t)
-	fastDone(ft)
-	reset := time.Now().Add(time.Hour)
-	run := func(id string, done proto.Session) {
-		work := proto.Session{SessionID: id, Title: "修登录", Cwd: "/code/app", Agent: "claude", Status: proto.StatusWorking, PaneID: "p-" + id,
-			UpdatedAt: time.Now()}
-		done.SessionID, done.Title, done.Cwd, done.Agent, done.PaneID, done.Status, done.UpdatedAt =
-			id, work.Title, work.Cwd, work.Agent, work.PaneID, proto.StatusDone, time.Now()
-		ft.sessions("mac", work)
-		ft.sessions("mac", done)
-	}
-	run("s1", proto.Session{LastText: limitText, TurnError: limitText, TurnErrorKind: proto.TurnErrorUsageLimit, TurnErrorResetsAt: &reset,
-		TurnErrorResumes: true})
-	if sess := listed(t, ft.s, "mac", "s1"); !usageLimitWaiting(sess, time.Now()) || sess.TurnErrorCode != proto.TurnErrorRateLimited {
-		t.Fatalf("listed: %+v", sess)
-	}
-	if got := ft.pushesOf(assistantwire.NotifyDone, 1, 400*time.Millisecond); len(got) != 0 {
-		t.Fatalf("pushed while it waits for the reset: %+v", got)
-	}
-
-	limitPush := func(e string) string { return i18n.T(i18n.ZhHans, "push.usage_limit", i18n.Args{"error": e}) }
-	for name, done := range map[string]proto.Session{
-		"its reset not known": {LastText: "You've hit your session limit · resets 4:20pm"},
-		// The switches off and a CLI that does not go on by itself: nothing continues it, the user is told.
-		"nothing continues it": {LastText: limitText, TurnError: limitText, TurnErrorKind: proto.TurnErrorUsageLimit, TurnErrorResetsAt: &reset},
-	} {
-		ft = newFleetTestNoStore(t)
+	fleetBubble(t, func(t *testing.T, ft *fleetTest) { // the pushes' delay and the 400 ms that see none pass on its clock
 		fastDone(ft)
-		run("s2", done)
-		got := ft.pushesOf(assistantwire.NotifyDone, 1, 2*time.Second)
-		if len(got) != 1 || !strings.HasPrefix(got[0].Title, "⚠️") || got[0].Body != limitPush(done.LastText) {
-			t.Fatalf("%s: %+v", name, got)
+		reset := time.Now().Add(time.Hour)
+		run := func(id string, done proto.Session) {
+			work := proto.Session{SessionID: id, Title: "修登录", Cwd: "/code/app", Agent: "claude", Status: proto.StatusWorking, PaneID: "p-" + id,
+				UpdatedAt: time.Now()}
+			done.SessionID, done.Title, done.Cwd, done.Agent, done.PaneID, done.Status, done.UpdatedAt =
+				id, work.Title, work.Cwd, work.Agent, work.PaneID, proto.StatusDone, time.Now()
+			ft.sessions("mac", work)
+			ft.sessions("mac", done)
 		}
-	}
+		run("s1", proto.Session{LastText: limitText, TurnError: limitText, TurnErrorKind: proto.TurnErrorUsageLimit, TurnErrorResetsAt: &reset,
+			TurnErrorResumes: true})
+		if sess := listed(t, ft.s, "mac", "s1"); !usageLimitWaiting(sess, time.Now()) || sess.TurnErrorCode != proto.TurnErrorRateLimited {
+			t.Fatalf("listed: %+v", sess)
+		}
+		if got := ft.pushesOf(assistantwire.NotifyDone, 1, 400*time.Millisecond); len(got) != 0 {
+			t.Fatalf("pushed while it waits for the reset: %+v", got)
+		}
 
-	for _, text := range []string{"Login expired · Please run /login", "Please run /login · API Error: 403 forbidden"} {
-		ft = newFleetTestNoStore(t)
-		fastDone(ft)
-		run("s3", proto.Session{LastText: text})
-		sess := listed(t, ft.s, "mac", "s3")
-		if sess.TurnError != text || sess.TurnErrorCode != proto.TurnErrorAuthFailed || sess.TurnErrorKind != proto.TurnErrorUser {
-			t.Fatalf("%q listed: %q %q %q", text, sess.TurnError, sess.TurnErrorKind, sess.TurnErrorCode)
+		limitPush := func(e string) string { return i18n.T(i18n.ZhHans, "push.usage_limit", i18n.Args{"error": e}) }
+		for name, done := range map[string]proto.Session{
+			"its reset not known": {LastText: "You've hit your session limit · resets 4:20pm"},
+			// The switches off and a CLI that does not go on by itself: nothing continues it, the user is told.
+			"nothing continues it": {LastText: limitText, TurnError: limitText, TurnErrorKind: proto.TurnErrorUsageLimit, TurnErrorResetsAt: &reset},
+		} {
+			ft = newFleetTestNoStore(t)
+			endFleetQueue(t, ft.s)
+			fastDone(ft)
+			run("s2", done)
+			got := ft.pushesOf(assistantwire.NotifyDone, 1, 2*time.Second)
+			if len(got) != 1 || !strings.HasPrefix(got[0].Title, "⚠️") || got[0].Body != limitPush(done.LastText) {
+				t.Fatalf("%s: %+v", name, got)
+			}
 		}
-		if st := taskState(Todo{}, []proto.Session{sess}); st != "interrupted" {
-			t.Fatalf("%q: the task is %s", text, st)
+
+		for _, text := range []string{"Login expired · Please run /login", "Please run /login · API Error: 403 forbidden"} {
+			ft = newFleetTestNoStore(t)
+			endFleetQueue(t, ft.s)
+			fastDone(ft)
+			run("s3", proto.Session{LastText: text})
+			sess := listed(t, ft.s, "mac", "s3")
+			if sess.TurnError != text || sess.TurnErrorCode != proto.TurnErrorAuthFailed || sess.TurnErrorKind != proto.TurnErrorUser {
+				t.Fatalf("%q listed: %q %q %q", text, sess.TurnError, sess.TurnErrorKind, sess.TurnErrorCode)
+			}
+			if st := taskState(Todo{}, []proto.Session{sess}); st != "interrupted" {
+				t.Fatalf("%q: the task is %s", text, st)
+			}
+			got := ft.pushesOf(assistantwire.NotifyDone, 1, 2*time.Second)
+			if len(got) != 1 || !strings.HasPrefix(got[0].Title, "⚠️") || !strings.HasPrefix(got[0].Body, interruptedSummary) {
+				t.Fatalf("%q pushed as %+v", text, got)
+			}
 		}
-		got := ft.pushesOf(assistantwire.NotifyDone, 1, 2*time.Second)
-		if len(got) != 1 || !strings.HasPrefix(got[0].Title, "⚠️") || !strings.HasPrefix(got[0].Body, interruptedSummary) {
-			t.Fatalf("%q pushed as %+v", text, got)
-		}
-	}
+	})
 }
 
 // A task gets no receipt while one of its agents waits for a usage limit to reset and goes on then; once the wait is
@@ -405,7 +374,7 @@ func TestUsageLimitReceipt(t *testing.T) {
 	}
 
 	// The wait ends in a moment and nothing went on: the receipt then says it was interrupted.
-	stop(time.Now().Add(-limitResumeGrace+time.Second), true)
+	stop(time.Now().Add(-limitResumeGrace+300*time.Millisecond), true) // the check below runs well inside the 300ms
 	if n := strings.Count(feedKinds(s, "conv1"), "receipt"); n != 0 {
 		t.Fatalf("%d receipts before the wait was over", n)
 	}

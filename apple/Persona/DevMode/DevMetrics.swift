@@ -13,10 +13,6 @@ nonisolated final class DevMetrics: NSObject, MXMetricManagerSubscriber, @unchec
 
     init(store: DevStore) { self.store = store }
 
-    /// Stack size for MetricKit payload serialization (`p.jsonRepresentation()`): 4 MB leaves ample room even if the
-    /// system's own JSON serializer walks a deep call-stack tree, while `scrubbed(_:)` itself uses O(1) call stack.
-    static let workerStackBytes = 4 << 20
-
     /// Maximum JSON container depth accepted by `scrubbed(_:)` (>16,000 call-stack frames, while bounding malformed input).
     static let maxScrubDepth = 32_768
 
@@ -26,7 +22,7 @@ nonisolated final class DevMetrics: NSObject, MXMetricManagerSubscriber, @unchec
         let metrics = manager.pastPayloads
         let diagnostics = manager.pastDiagnosticPayloads
         guard !metrics.isEmpty || !diagnostics.isEmpty else { return }
-        let box = UncheckedBox((metrics, diagnostics))
+        let box = LargeStack.Box((metrics, diagnostics))
         Self.onLargeStack(wait: false) { [self] in
             for p in box.value.0 { self.keep(p) }
             for p in box.value.1 { self.keep(p) }
@@ -37,7 +33,7 @@ nonisolated final class DevMetrics: NSObject, MXMetricManagerSubscriber, @unchec
 
     func didReceive(_ payloads: [MXMetricPayload]) {
         guard !payloads.isEmpty else { return }
-        let box = UncheckedBox(payloads)
+        let box = LargeStack.Box(payloads)
         Self.onLargeStack(wait: true) { [self] in
             for p in box.value { self.keep(p) }
         }
@@ -45,7 +41,7 @@ nonisolated final class DevMetrics: NSObject, MXMetricManagerSubscriber, @unchec
 
     func didReceive(_ payloads: [MXDiagnosticPayload]) {
         guard !payloads.isEmpty else { return }
-        let box = UncheckedBox(payloads)
+        let box = LargeStack.Box(payloads)
         Self.onLargeStack(wait: true) { [self] in
             for p in box.value { self.keep(p) }
         }
@@ -107,32 +103,10 @@ nonisolated final class DevMetrics: NSObject, MXMetricManagerSubscriber, @unchec
                                            "timeStampEnd", "terminationReason", "exceptionType", "exceptionCode", "signal",
                                            "virtualMemoryRegionInfo", "callStackPerThread", "lowPowerModeEnabled", "isTestFlightApp"]
 
-    private struct UncheckedBox<Value>: @unchecked Sendable {
-        let value: Value
-        init(_ value: Value) { self.value = value }
-    }
-
-    private final class StackThread: Thread, @unchecked Sendable {
-        private let work: @Sendable () -> Void
-        private let done: DispatchSemaphore?
-        init(work: @escaping @Sendable () -> Void, done: DispatchSemaphore?) {
-            self.work = work
-            self.done = done
-        }
-        override func main() {
-            defer { done?.signal() }
-            work()
-        }
-    }
-
+    /// Payload serialization (`p.jsonRepresentation()`) on a 4 MB stack: the system's own JSON serializer walks a deep
+    /// call-stack tree recursively, while `scrubbed(_:)` itself uses O(1) call stack.
     private static func onLargeStack(wait: Bool, _ work: @escaping @Sendable () -> Void) {
-        let done = wait ? DispatchSemaphore(value: 0) : nil
-        let thread = StackThread(work: work, done: done)
-        thread.name = "persona.dev-mode.metrickit"
-        thread.qualityOfService = .utility
-        thread.stackSize = workerStackBytes
-        thread.start()
-        done?.wait()
+        LargeStack.run(name: "persona.dev-mode.metrickit", wait: wait, work)
     }
 
     /// Iterative RFC 8259 JSON validator and string-value scrubber: O(1) call-stack depth regardless of nesting.

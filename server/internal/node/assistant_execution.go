@@ -17,8 +17,8 @@ func (n *Node) assistantExecution(ctx context.Context, id string) proto.Assistan
 		return out
 	}
 	n.mu.Lock()
-	p := n.procs[id]
-	recovery := n.recoveries[id]
+	p := n.processes.Session(id)
+	recovery := n.recoveryReg().Lookup(id)
 	restarting := recovery != nil && recovery.running
 	n.mu.Unlock()
 	if p != nil && p.alive() {
@@ -62,12 +62,7 @@ func runtimeAssistantExecution(ctx context.Context, id string, row proto.Session
 	out := proto.AssistantExecution{
 		State: proto.ExecutionUnknown, Source: "runtime", Harness: row.Agent, HarnessLabel: row.AgentLabel,
 	}
-	switch row.Status {
-	case proto.StatusWorking, proto.StatusBlocked:
-		out.State = proto.ExecutionRunning
-	case proto.StatusOffline:
-		out.State = proto.ExecutionOffline
-	}
+	out.State = proto.ExecutionStateForSessionStatus(row.Status)
 	if row.Starting {
 		out.State = proto.ExecutionStarting
 	}

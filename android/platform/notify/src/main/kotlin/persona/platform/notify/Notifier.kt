@@ -93,6 +93,14 @@ class Notifier @Inject constructor(
         return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
+    /** Opens a hub-validated app path (e.g. `/reviews/2026-W49`) via `persona://open?route=<path>`. */
+    private fun openAppLink(path: String): PendingIntent? {
+        val uri = appLinkUri(path) ?: return null
+        val intent = Intent(Intent.ACTION_VIEW, uri).setPackage(context.packageName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        return PendingIntent.getActivity(context, uri.hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
     internal fun ongoing(status: OngoingStatus): Notification {
         val icon = persona.core.designsystem.R.drawable.ic_stat
         val title = status.titleRes?.let(context::getString) ?: status.title
@@ -228,7 +236,7 @@ class Notifier @Inject constructor(
             builder.setTimeoutAfter((Instant.parse(deadline).toEpochMilli() - System.currentTimeMillis()).coerceAtLeast(1))
         }
         NotificationPolicy.actions(ix).forEach { action -> builder.addAction(action(ix, action)) }
-        post(interactionTag(ix.id), EVENT_ID, builder.build())
+        post(interactionTag(ix.id), EVENT_ID, builder.build(), retryOnFailure = deliveryPreferences != null)
         return true
     }
 
@@ -257,16 +265,37 @@ class Notifier @Inject constructor(
             }.build()
     }
 
-    fun postNotify(event: NotifyEvent) {
+    fun postNotify(event: NotifyEvent, deliveryPreferences: DeviceNotificationPreferences? = null) {
         val channel = NotificationPolicy.channel(event) ?: return
-        val settings = preferences.preferences.value ?: return
+        val settings = deliveryPreferences ?: preferences.preferences.value ?: run {
+            check(event.deliveryId == null) { "Notification preferences are not ready" }
+            return
+        }
         if (channel == CH_DONE && settings.done == DoneNotification.Off) return
-        if (channel == CH_ALERT && !settings.input) return
+        // An assistant reminder shares the alert channel (#28878) but not the Needs-you switch, which gates alerts only.
+        val alert = event.kind == "alert"
+        if (alert && !settings.input) return
+        // #13402: a categorized extension alert posts on its own channel ext.<extension>.<category> inside the
+        // extension's group, lazily created with a temporary name until the connect sync names it from the server
+        // list. The alert input gate above still applies; uncategorized, missing or malformed categories stay
+        // on the shared alert channel, and a channel failure falls back to it so the alert is never dropped.
+        val extensionPayload = event.extensionNotification
+        val categoryId = extensionPayload?.category?.raw
+        val postChannel = if (alert && extensionPayload != null && categoryId != null &&
+            ExtensionNotificationChannels.isSafeSegment(extensionPayload.extension) &&
+            ExtensionNotificationChannels.isSafeSegment(categoryId)
+        ) {
+            runCatching {
+                ExtensionNotificationChannels.ensure(context, extensionPayload.extension, categoryId)
+            }.getOrDefault(channel)
+        } else {
+            channel
+        }
         val session = NotificationPolicy.session(event)
         val tag = NotificationPolicy.tag(event)
         val extension = prepareExtensionNotification(context, event, tag)
-        val title = event.title.ifBlank { when (channel) { CH_DONE -> context.getString(R.string.notify_title_done); CH_ALERT -> context.getString(R.string.notify_title_alert); else -> "Persona" } }
-        post(tag, EVENT_ID, base(channel).forSession(session)
+        val title = event.title.ifBlank { when { channel == CH_DONE -> context.getString(R.string.notify_title_done); alert -> context.getString(R.string.notify_title_alert); else -> "Persona" } }
+        post(tag, EVENT_ID, base(postChannel, settings.lockDetails).forSession(session)
             .setContentTitle(title)
             .setContentText(event.body.ifBlank { event.subtitle })
             .setSubText(event.subtitle.takeIf { it.isNotBlank() })
@@ -278,8 +307,14 @@ class Notifier @Inject constructor(
                     val intents = ExtensionNotificationIntents(context)
                     setContentIntent(intents.contentIntent(extension.body, title))
                     extension.buttons.forEach { addAction(intents.action(it)) }
-                } else if (session != null) setContentIntent(open(session, if (event.kind == "assistant") true else isAssistant(session)))
-            }.build())
+                } else {
+                    val linkIntent = event.link?.let(::openAppLink)
+                    when {
+                        linkIntent != null -> setContentIntent(linkIntent)
+                        session != null -> setContentIntent(open(session, if (event.kind == "assistant") true else isAssistant(session)))
+                    }
+                }
+            }.build(), retryOnFailure = deliveryPreferences != null || event.deliveryId != null)
     }
 
     internal fun notifyExtensionReport(report: ExtensionNotificationActionReport) = when (report) {
@@ -466,7 +501,7 @@ class Notifier @Inject constructor(
         }
 
     @Synchronized
-    private fun post(tag: String?, id: Int, notification: Notification) {
+    private fun post(tag: String?, id: Int, notification: Notification, retryOnFailure: Boolean = false) {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED) return
         val occurrence = notification.extras.getString(ActionReceiver.EXTRA_CREATED_AT)
@@ -479,11 +514,12 @@ class Notifier @Inject constructor(
             val currentAt = current?.notification?.extras?.getString(ActionReceiver.EXTRA_CREATED_AT)
             if (currentAt != null && currentAt != occurrence) return
         }
-        runCatching { manager.notify(tag, id, notification) }.onSuccess {
+        val posted = runCatching { manager.notify(tag, id, notification) }.onSuccess {
             if (notification.extras.getBoolean(EXTRA_REQUEST) && tag?.startsWith(INTERACTION_PREFIX) == true) {
                 requestHistory.mark(tag.removePrefix(INTERACTION_PREFIX), occurrence)
             }
         }
+        if (retryOnFailure) posted.getOrThrow()
     }
 
     companion object {

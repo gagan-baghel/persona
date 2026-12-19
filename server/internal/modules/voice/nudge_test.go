@@ -115,6 +115,7 @@ func TestNudgeAfterATypedLine(t *testing.T) {
 // The model that answers, in time, by its words, its voice, or a handover (whose result it then speaks about), owes
 // nothing: no nudge.
 func TestNoNudgeWhenTheModelAnswers(t *testing.T) {
+	slow(t, "watches seconds of quiet to show no nudge comes")
 	fastNudge(t)
 	for _, tc := range []struct {
 		name   string
@@ -336,6 +337,7 @@ func TestNoNudgeWithoutEchoCancellation(t *testing.T) {
 
 // A paused upstream is not nudged, nor woken to be: what the session that paused owed went with it.
 func TestNoNudgeWhilePaused(t *testing.T) {
+	slow(t, "watches seconds of quiet to show no nudge comes")
 	quick(t)
 	fastNudge(t)
 	setVar(t, &nudgeAfter, 1500*time.Millisecond) // past pauseAfter

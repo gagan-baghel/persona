@@ -40,9 +40,10 @@ func (e *env) personaNodeBin() string {
 }
 
 // nodeBin is the program a new node service runs: the device's own persona-node where this computer has it, else
-// personad. A computer that runs a hub or a manager too keeps its node on the personad it has (hostsHubOrManager).
+// personad. Windows always runs personad.exe, and a computer that runs a hub or a manager too keeps its node on the
+// personad it has (hostsHubOrManager).
 func (e *env) nodeBin() string {
-	if fileExists(e.personadBin()) && e.hostsHubOrManager() {
+	if e.goos == "windows" || (fileExists(e.personadBin()) && e.hostsHubOrManager()) {
 		return e.personadBin()
 	}
 	if p := e.personaNodeBin(); e.programOf(p) == programPersonaNode {
@@ -98,63 +99,153 @@ func (e *env) switchBackup() string { return filepath.Join(e.personaDir(), "node
 func (e *env) serviceProgram(content string) string {
 	switch e.goos {
 	case "linux":
+		program := ""
 		for _, line := range strings.Split(content, "\n") {
-			if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "ExecStart="); ok {
-				rest = strings.TrimSpace(rest)
-				if !strings.HasPrefix(rest, `"`) {
-					word, _, _ := strings.Cut(rest, " ")
-					return word
+			rest, ok := strings.CutPrefix(strings.TrimSpace(line), "ExecStart=")
+			if !ok {
+				continue
+			}
+			rest = strings.TrimSpace(rest)
+			if rest == "" {
+				program = ""
+				continue
+			}
+			if program == "" {
+				if word, ok := parseExecStartWord(rest); ok {
+					program = word
 				}
-				// systemdQuote's word: backslash escapes inside the quotes, %% and $$ for % and $.
-				var b strings.Builder
-				for i := 1; i < len(rest); i++ {
-					switch c := rest[i]; {
-					case c == '\\' && i+1 < len(rest):
-						i++
-						b.WriteByte(rest[i])
-					case c == '"':
-						return strings.NewReplacer("%%", "%", "$$", "$").Replace(b.String())
-					default:
-						b.WriteByte(c)
-					}
-				}
-				return ""
 			}
 		}
+		return program
 	case "darwin":
-		_, rest, ok := strings.Cut(content, "<key>ProgramArguments</key>")
+		start, end, _, ok := plistProgramArgs(content)
 		if !ok {
 			return ""
 		}
-		_, rest, ok = strings.Cut(rest, "<string>")
-		if !ok {
-			return ""
-		}
-		word, _, _ := strings.Cut(rest, "</string>")
-		return html.UnescapeString(word)
+		return html.UnescapeString(content[start:end])
 	}
 	return ""
+}
+
+func parseExecStartWord(rest string) (string, bool) {
+	if !strings.HasPrefix(rest, `"`) {
+		if idx := strings.IndexAny(rest, " \t"); idx >= 0 {
+			return rest[:idx], true
+		}
+		return rest, true
+	}
+	// systemdQuote's word: backslash escapes inside the quotes, %% and $$ for % and $.
+	var b strings.Builder
+	for i := 1; i < len(rest); i++ {
+		switch c := rest[i]; {
+		case c == '\\' && i+1 < len(rest):
+			i++
+			b.WriteByte(rest[i])
+		case c == '"':
+			return strings.NewReplacer("%%", "%", "$$", "$").Replace(b.String()), true
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return "", false
+}
+
+func skipXMLSpace(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
+	}
+	return i
+}
+
+// plistProgramArgs returns the byte span of the first <string> value inside ProgramArguments' <array>
+// and the remainder of the array after its closing </string>.
+func plistProgramArgs(content string) (valStart, valEnd int, afterFirst string, ok bool) {
+	const (
+		keyTag    = "<key>ProgramArguments</key>"
+		arrayOpen = "<array>"
+		arrayEnd  = "</array>"
+		strOpen   = "<string>"
+		strClose  = "</string>"
+	)
+	keyIdx := strings.Index(content, keyTag)
+	if keyIdx < 0 {
+		return 0, 0, "", false
+	}
+	i := skipXMLSpace(content, keyIdx+len(keyTag))
+	if !strings.HasPrefix(content[i:], arrayOpen) {
+		return 0, 0, "", false
+	}
+	bodyStart := i + len(arrayOpen)
+	endRel := strings.Index(content[bodyStart:], arrayEnd)
+	if endRel < 0 {
+		return 0, 0, "", false
+	}
+	bodyEnd := bodyStart + endRel
+	firstOpen := skipXMLSpace(content, bodyStart)
+	if firstOpen >= bodyEnd || !strings.HasPrefix(content[firstOpen:bodyEnd], strOpen) {
+		return 0, 0, "", false
+	}
+	valStart = firstOpen + len(strOpen)
+	closeRel := strings.Index(content[valStart:bodyEnd], strClose)
+	if closeRel < 0 {
+		return 0, 0, "", false
+	}
+	valEnd = valStart + closeRel
+	return valStart, valEnd, content[valEnd+len(strClose) : bodyEnd], true
 }
 
 // retarget is content with the program it runs, from, replaced by to (the service's other settings stay as they
 // are, whoever wrote them); ok false when from is not there in the form this file names it.
 func (e *env) retarget(content, from, to string) (string, bool) {
-	var old, repl string
 	switch e.goos {
 	case "linux":
-		old, repl = "ExecStart="+systemdQuote(from)+" ", "ExecStart="+systemdQuote(to)+" "
-		if !strings.Contains(content, old) {
-			old, repl = "ExecStart="+from+" ", "ExecStart="+systemdQuote(to)+" "
+		lines := strings.Split(content, "\n")
+		active := -1
+		for i, line := range lines {
+			rest, ok := strings.CutPrefix(strings.TrimSpace(line), "ExecStart=")
+			if !ok {
+				continue
+			}
+			if strings.TrimSpace(rest) == "" {
+				active = -1
+				continue
+			}
+			if active < 0 {
+				active = i
+			}
 		}
+		if active < 0 {
+			return "", false
+		}
+		line := lines[active]
+		eq := strings.Index(line, "ExecStart=")
+		if eq < 0 {
+			return "", false
+		}
+		prefix := line[:eq+len("ExecStart=")]
+		after := line[eq+len("ExecStart="):]
+		trimmedAfter := strings.TrimLeft(after, " \t")
+		lead := after[:len(after)-len(trimmedAfter)]
+		for _, candidate := range []string{systemdQuote(from), from} {
+			if rest, ok := strings.CutPrefix(trimmedAfter, candidate); ok && (strings.HasPrefix(rest, " ") || strings.HasPrefix(rest, "\t")) {
+				lines[active] = prefix + lead + systemdQuote(to) + rest
+				return strings.Join(lines, "\n"), true
+			}
+		}
+		return "", false
 	case "darwin":
-		old, repl = "<string>"+html.EscapeString(from)+"</string><string>node</string>", "<string>"+html.EscapeString(to)+"</string><string>node</string>"
+		valStart, valEnd, afterFirst, ok := plistProgramArgs(content)
+		if !ok || html.UnescapeString(content[valStart:valEnd]) != from {
+			return "", false
+		}
+		next := skipXMLSpace(afterFirst, 0)
+		if !strings.HasPrefix(afterFirst[next:], "<string>node</string>") {
+			return "", false
+		}
+		return content[:valStart] + html.EscapeString(to) + content[valEnd:], true
 	default:
 		return "", false
 	}
-	if !strings.Contains(content, old) {
-		return "", false
-	}
-	return strings.Replace(content, old, repl, 1), true
 }
 
 // bootstrapLaunchd loads a service file after its old job was booted out. Bootstrap right after bootout often fails
@@ -193,16 +284,23 @@ func (e *env) restartNodeService(file string) error {
 // program when program is ""), and says what answered last; it gives up when ctx ends. The ping changes nothing and
 // does not touch the hub's connection (it is not the attach socket).
 var nodeAnswers = func(ctx context.Context, e *env, program string, wait time.Duration) (bool, string) {
-	sock := filepath.Join(identity.SocketDir(e.home), "node.sock")
+	dir := identity.SocketDir(e.home)
+	socks := []string{filepath.Join(dir, "node.sock")}
+	if e.goos == "windows" {
+		socks = []string{filepath.Join(dir, "run", "sock", "node.sock"), filepath.Join(dir, "node.sock")}
+	}
 	deadline := e.now().Add(wait)
-	last := "no answer on " + sock
+	last := "no answer on " + socks[0]
 	for {
-		if got, err := pingNode(sock); err != nil {
-			last = err.Error()
-		} else {
-			last = "it answers as " + got
-			if got == program || program == "" {
-				return true, last
+		for _, sock := range socks {
+			if got, err := pingNode(sock); err != nil {
+				last = err.Error()
+			} else {
+				last = "it answers as " + got
+				if got == program || program == "" {
+					return true, last
+				}
+				break
 			}
 		}
 		if !e.now().Before(deadline) || ctx.Err() != nil {
@@ -392,7 +490,7 @@ func (e *env) placeBundledNode() error {
 		}
 		bundled := filepath.Join(filepath.Dir(exe), e.exeName(programPersonaNode))
 		if bundled != target && e.programOf(bundled) == programPersonaNode {
-			if err := copyExecutable(bundled, target); err != nil {
+			if _, err := placeExecutable(e.goos, bundled, target); err != nil {
 				return fmt.Errorf("could not put persona-node at %s: %w", target, err)
 			}
 			fmt.Fprintf(e.stdout, "Put the persona-node that came with Persona Link at %s.\n", target)

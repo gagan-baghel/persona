@@ -48,6 +48,13 @@ async function mount(answer: unknown) {
 }
 
 describe("LowDistractionSettings", () => {
+  it("shows on by default when a fresh hub returns enabled: true and exposes Held pushes", async () => {
+    await mount({ enabled: true });
+    expect(toggle()?.getAttribute("aria-checked")).toBe("true");
+    expect(host.querySelector('[data-settings-row="held-pushes"]')).not.toBeNull();
+    expect(host.textContent).toContain(t("settings-notifications.low_distraction_footer"));
+  });
+
   it("shows the hub's switch with what it does, and turns it on and back off", async () => {
     await mount({ enabled: false });
     expect(toggle()?.getAttribute("aria-checked")).toBe("false");

@@ -7,16 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/link"
-	"github.com/nwverse/persona/server/internal/osproc"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 func TestBackendWorkspaceRemovesIncompleteBareAfterFailedFetch(t *testing.T) {
@@ -24,6 +23,7 @@ func TestBackendWorkspaceRemovesIncompleteBareAfterFailedFetch(t *testing.T) {
 	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
 	req := taskworkspace.Request{WorkspaceID: "ws_partial", OperationID: "op_partial", Plan: workspacePlan(t, home,
 		repository.LayoutContainer, workspaceRemote(t, "main"), workspaceRemote(t, "develop"))}
+	seedLegacyWorkspace(t, n, req, nil)
 	storage := filepath.Join(n.dir, "task-workspaces", taskworkspace.Hash(req.WorkspaceID))
 	partial := filepath.Join(storage, "git", taskworkspace.Hash(req.Plan.Repositories[1].RepoID)+".git")
 	outside := workspaceTemp(t)
@@ -97,20 +97,15 @@ func TestBackendWorkspaceFetchFailurePreservesPreexistingBare(t *testing.T) {
 			if err := os.WriteFile(marker, []byte("existing"), 0600); err != nil {
 				t.Fatal(err)
 			}
+			identities := make(map[string]string)
 			if owned {
-				id, err := workspaceFileID(common)
+				id, err := localws.FileID(common)
 				if err != nil {
 					t.Fatal(err)
 				}
-				journal := workspaceJournal{
-					Record: taskworkspace.Record{SchemaVersion: 1, Plan: req.Plan, State: "preparing",
-						WorkspaceID: req.WorkspaceID, OperationID: req.OperationID, InputDigest: taskworkspace.InputKey(req.Plan)},
-					Identities: map[string]string{common: id},
-				}
-				if err := workspaceWrite(filepath.Join(storage, "receipt.json"), &journal); err != nil {
-					t.Fatal(err)
-				}
+				identities[common] = id
 			}
+			seedLegacyWorkspace(t, n, req, identities)
 			unownedPack := filepath.Join(common, "objects", "pack", "tmp_pack_unowned")
 			if !owned {
 				writeFile(t, unownedPack, "unowned")
@@ -146,7 +141,7 @@ func TestBackendWorkspaceReapsTemporaryPacksAfterFailedFetch(t *testing.T) {
 			journal.State = "preparing"
 			journal.Repositories[0].State = "pending"
 			journal.Repositories[0].ResolvedCommit = ""
-			if err := workspaceWrite(receipt, &journal); err != nil {
+			if err := localws.WriteReceipt(receipt, &journal); err != nil {
 				t.Fatal(err)
 			}
 			if tc.mirror {
@@ -177,7 +172,17 @@ func TestBackendWorkspaceReapsTemporaryPacksAfterFailedFetch(t *testing.T) {
 			testCtx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 			defer stop()
 			done := make(chan error, 1)
-			go func() { done <- prepareRemoteFetchWorkspace(ctx, n, req) }()
+			raw, err := json.Marshal(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				out, err := n.handle(ctx, "task.workspace.prepare", raw)
+				if err == nil {
+					err = out.(taskworkspace.Record).Error
+				}
+				done <- err
+			}()
 			waitFor(t, "fetch to create temporary packs", func() bool {
 				_, err := os.Stat(marker)
 				return err == nil
@@ -186,8 +191,13 @@ func TestBackendWorkspaceReapsTemporaryPacksAfterFailedFetch(t *testing.T) {
 				cancel()
 			}
 			var problem *taskworkspace.Problem
-			if err := awaitRemoteFetch(t, testCtx, done); !errors.As(err, &problem) || problem.Code != tc.code {
-				t.Fatalf("prepare returned %v, want %s", err, tc.code)
+			select {
+			case <-testCtx.Done():
+				t.Fatal(testCtx.Err())
+			case err := <-done:
+				if !errors.As(err, &problem) || problem == nil || problem.Code != tc.code {
+					t.Fatalf("prepare returned %v, want %s", err, tc.code)
+				}
 			}
 			for _, name := range []string{"tmp_pack_receive", "tmp_idx_receive"} {
 				assertWorkspacePackMissing(t, filepath.Join(pack, name))
@@ -228,7 +238,7 @@ func TestBackendWorkspaceReapsTemporaryPacksOnRetry(t *testing.T) {
 	writeFile(t, filepath.Join(pack, "tmp_other_file"), "unrelated")
 	writeFile(t, filepath.Join(objects, "incoming-file"), "unrelated")
 	journal.InFlight = true
-	if err := workspaceWrite(receipt, &journal); err != nil {
+	if err := localws.WriteReceipt(receipt, &journal); err != nil {
 		t.Fatal(err)
 	}
 	control := filepath.Dir(filepath.Dir(receipt))
@@ -298,21 +308,6 @@ func TestBackendWorkspaceLeavesLinkedPackDirectoryAlone(t *testing.T) {
 	assertWorkspaceFile(t, stale, "outside the repository")
 }
 
-func TestWorkspaceGitFailedFetchTracksSurvivingChild(t *testing.T) {
-	// A surviving pack writer can close the command's output pipes while
-	// retaining the descriptors that belong to the operation.
-	cmd := exec.Command("sh", "-c", "sleep 20 >/dev/null 2>&1 & exit 128")
-	cmd.SysProcAttr = osproc.GroupAttr()
-	err, inFlight := runWorkspaceGit(cmd, true)
-	if cmd.Process != nil {
-		defer osproc.StopGroup(cmd.Process.Pid, true)
-	}
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 128 || !inFlight {
-		t.Fatalf("failed fetch returned %v, in flight = %t", err, inFlight)
-	}
-}
-
 func TestLocalTaskWorkspaceLeavesSourceTemporaryPacksAlone(t *testing.T) {
 	home := workspaceTemp(t)
 	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
@@ -336,6 +331,7 @@ func workspaceWithPackedWorktree(t *testing.T) (*Node, taskworkspace.Request, wo
 	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
 	req := taskworkspace.Request{WorkspaceID: "ws_pack", OperationID: "op_pack",
 		Plan: workspacePlan(t, home, repository.LayoutRoot, workspaceRemote(t, "main"))}
+	seedLegacyWorkspace(t, n, req, nil)
 	ready := workspaceCall(t, n, "prepare", req)
 	if ready.Error != nil || ready.State != "ready" || len(ready.Repositories) != 1 {
 		t.Fatalf("setup returned state %s, error %v", ready.State, ready.Error)

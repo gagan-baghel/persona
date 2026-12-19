@@ -58,7 +58,7 @@ func TestRegistrySendsAsUser(t *testing.T) {
 	if r.SendsAsUser("ext-chat", "recordchat") {
 		t.Error("a disabled extension")
 	}
-	set(func(p *Extension) { p.Record.Enabled = true; p.Problem = "needs a newer hub" })
+	set(func(p *Extension) { p.Record.Enabled = true; p.Problem = "needs a newer version of the Persona server" })
 	if r.SendsAsUser("ext-chat", "recordchat") {
 		t.Error("an extension that cannot run on this hub")
 	}

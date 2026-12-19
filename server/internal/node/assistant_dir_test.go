@@ -100,7 +100,7 @@ func TestAssistantDirsFollowTheDataDir(t *testing.T) {
 	}
 	for _, l := range layouts {
 		t.Run(l.name, func(t *testing.T) {
-			n, home := testNode(t)
+			n, home := testNodeBeforePrepareHome(t)
 			t.Setenv("PERSONA_HOME", "")
 			dataDir, want := l.setup(t, home)
 			n.dir, n.logger = dataDir, log.New(io.Discard, "", 0)
@@ -120,7 +120,7 @@ func TestAssistantDirsFollowTheDataDir(t *testing.T) {
 	}
 
 	t.Run("the state directory is not there", func(t *testing.T) {
-		n, home := testNode(t)
+		n, home := testNodeBeforePrepareHome(t)
 		t.Setenv("PERSONA_HOME", "")
 		n.dir, n.logger = filepath.Join(home, ".persona"), log.New(io.Discard, "", 0)
 		for _, c := range cases {

@@ -75,4 +75,23 @@
     <string name="settings_execution_alias_readonly">チャネル %1$s · 読み取り専用</string>
     <string name="settings_execution_alias_readonly_detail">このプロバイダはチャネル %1$s に属します。キー、Base URL、コンピュータはチャネルで変更してください。</string>
     <string name="settings_execution_alias_edit_in_channels">チャネルで編集</string>
+    <string name="settings_execution_discovered_title">検出されたローカルツール</string>
+    <string name="settings_execution_discovered_footer">コンピューター上で自動検出された外部ツールは既定でオフになっており、Persona のモデル一覧やヘルスチェックには入りません。Persona で使いたいものだけをオンにしてください。</string>
+    <string name="settings_execution_discovered_empty">コンピューター上で検出された外部ローカルツールはありません。</string>
+    <string name="settings_execution_discovered_unsupported">このハブは検出されたローカルツールに対応していません。</string>
+    <string name="settings_execution_discovered_online">オンライン</string>
+    <string name="settings_execution_discovered_offline">オフライン</string>
+    <string name="settings_execution_discovered_source_runtime">外部ランタイム</string>
+    <string name="settings_execution_discovered_source_shell">Shell / PATH</string>
+    <string name="settings_execution_discovered_source_desktop">デスクトップアプリ</string>
+    <string name="settings_execution_discovered_grandfathered">既存バインドのため自動許可</string>
+    <string name="settings_execution_discovered_grandfathered_hint">既存のスケジュールや用途設定、プロファイルが参照しているため自動的に有効になっています。オフにすると Persona の一覧から外れます。</string>
+    <string name="settings_execution_discovered_hidden">プロバイダー一覧で非表示</string>
+    <string name="settings_execution_discovered_references">参照元: %1$s</string>
+    <string name="settings_execution_discovered_enabled_toast">Persona で %1$s を有効にしました</string>
+    <string name="settings_execution_discovered_disabled_toast">Persona で %1$s を無効にしました</string>
+    <string name="settings_cursor_default_permission_mode_title">権限設定</string>
+    <string name="settings_cursor_default_permission_mode_label">デフォルトの権限モード</string>
+    <string name="settings_cursor_default_permission_mode_hint">権限モードを明示せずに新しい Cursor セッションを開始するときに適用されます。既存セッションは再開時に元のモードを維持します。</string>
+    <string name="settings_cursor_default_permission_mode_saved">Cursor のデフォルト権限モードを保存しました</string>
 </resources>

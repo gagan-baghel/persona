@@ -1,15 +1,15 @@
 {
   "busy": "This agent is busy: it is working, waiting for an answer or has background work. Archive it once it is done.",
   "close_busy": "This agent is busy (working, waiting, a loop, queued messages or a server), so it can't be closed now. Archive it without closing, or wait until it is done.",
-  "upgrade": "Update the hub's assistant to archive sessions.",
-  "close_upgrade": "Update the hub's assistant to close agents and archive their sessions.",
+  "upgrade": "Update the Persona server's assistant to archive sessions.",
+  "close_upgrade": "Update the Persona server's assistant to close agents and archive their sessions.",
   "failed": "Couldn't archive: {error}",
   "undo": "Undo",
   "archived": "Archived “{title}”",
   "archived_closed": "Archived and closed “{title}”",
   "archived_not_running": "Archived “{title}”. It wasn't running, so there was nothing to close",
   "archived_still_open": "Archived “{title}”, but it's still open on its computer: {reason}",
-  "archived_close_unknown": "Archived “{title}”. The hub didn't say whether it closed",
+  "archived_close_unknown": "Archived “{title}”. The Persona server didn't say whether it closed",
   "restored": "Restored “{title}”",
   "restore_failed": "Couldn't restore: {error}"
 }

@@ -2,8 +2,8 @@
 import SwiftUI
 
 /// Forward To (#3807, docs/apple/ios.md "Forwarding a message"): Share as Image and Select Messages… (#3838) at the top,
-/// then the message (or the messages), Persona and New Agent, the recent targets, and each computer's Agents, with
-/// search. A tap reads the whole of a message the chat holds cut, then leaves the rest to the chat (`ForwardOutcome`):
+/// then the message (or the messages), Persona and New Agent, then Persona's chats as the sidebar lists them and the
+/// Agents as the Agents list does, under their headings (#28723, `ForwardTargets`), with search that only filters. A tap reads the whole of a message the chat holds cut, then leaves the rest to the chat (`ForwardOutcome`):
 /// the target's chat opens with the forward over its box. The lists come from the sessions the app already has, read
 /// once as the sheet opens.
 struct ForwardSheet: View {
@@ -18,8 +18,8 @@ struct ForwardSheet: View {
     /// The read `pick` started: Cancel, or the sheet going any other way, stops it before it opens anything (#5338).
     @State private var work: Task<Void, Never>?
     @State private var error: String?
-    /// The recent targets, read once when the sheet opens.
-    @State private var recents: [SessionKey] = []
+    /// What the lists are made from (the sidebar's and the Agents list's order), read once when the sheet opens.
+    @State private var lists = ForwardTargets.Lists()
     /// The lists, made when the sheet opens and again as the search changes, never in `body`.
     @State private var sections: [ForwardTargets.Section] = []
 
@@ -30,10 +30,9 @@ struct ForwardSheet: View {
     }
 
     private func list() {
-        let machines = model.machines.filter { $0.group == from.group }.map { (ref: $0.ref, name: $0.name) }
-        sections = ForwardTargets.sections(sessions, from: from, recents: recents, main: main, machines: machines, query: query) {
-            model.machine($0)?.online == true
-        }
+        sections = ForwardTargets.sections(sessions, from: from, main: main, persona: lists.persona, rest: lists.rest, agents: lists.agents,
+                                           machines: lists.machines, query: query, online: { model.machine($0)?.online == true },
+                                           ordered: lists.ordered, title: lists.title)
     }
 
     var body: some View {
@@ -72,13 +71,9 @@ struct ForwardSheet: View {
                 }
                 ForEach(sections) { section in
                     Section {
-                        ForEach(section.sessions) { s in row(s, showsMachine: section.kind != .machine) }
+                        ForEach(section.sessions) { s in row(s, in: section) }
                     } header: {
-                        switch section.kind {
-                        case .recent: Text("Recent")
-                        case .machine: Text(verbatim: section.title)
-                        case .results: EmptyView()
-                        }
+                        if !section.title.isEmpty { Text(verbatim: section.title) }
                     }
                 }
                 if !query.isEmpty && sections.isEmpty {
@@ -105,7 +100,16 @@ struct ForwardSheet: View {
         .presentationDragIndicator(.visible)
         .onAppear {
             sessions = model.sessionsNow
-            recents = ForwardMemory(group: from.group).sessions
+            lists = ForwardTargets.lists(model, group: from.group)
+            list()
+        }
+        .task {
+            // Recent leaves the scheduled tasks' chats out by what the sidebar read of them; read it once if the
+            // sidebar has not since launch, so the lists agree with it (#28723)
+            guard !AssistantTaskChatsStore.shared.hasRead(on: model.api) else { return }
+            await AssistantTaskChatsStore.shared.refresh(model.api)
+            guard !Task.isCancelled else { return }
+            lists = ForwardTargets.lists(model, group: from.group)
             list()
         }
         .onChange(of: query) { list() }
@@ -120,10 +124,12 @@ struct ForwardSheet: View {
         .accessibilityIdentifier(target == .persona ? "forward.persona" : "forward.newAgent")
     }
 
-    private func row(_ s: Session, showsMachine: Bool) -> some View {
-        let machine = showsMachine && !s.assistant ? (model.machine(s.machineRef)?.name ?? s.machineID) : nil
+    /// A chat's row; an Agent's names its computer unless its section is that computer's.
+    private func row(_ s: Session, in section: ForwardTargets.Section) -> some View {
+        let name = model.machine(s.machineRef)?.title ?? s.machineID
+        let machine = s.assistant || section.title == name ? nil : name
         return Button { pick(.session(s.key)) } label: {
-            ForwardSessionRow(session: s, machine: machine, busy: busy == .session(s.key))
+            ForwardSessionRow(session: s, title: s.assistant ? lists.title(s) : nil, machine: machine, busy: busy == .session(s.key))
         }
         .accessibilityIdentifier("forward.session." + s.sessionID)
     }
@@ -185,6 +191,8 @@ struct ForwardFixedRow: View {
 struct ForwardSessionRow: View {
     @Environment(AppModel.self) private var model
     let session: Session
+    /// Its title as the list it comes from names it (a direction's name); its own title otherwise.
+    var title: String?
     /// The computer's name, where the rows of several computers mix.
     let machine: String?
     var busy = false
@@ -197,7 +205,9 @@ struct ForwardSessionRow: View {
         HStack(spacing: Theme.Space.m) {
             if s.assistant { IconTile(Theme.Icon.persona, tint: Theme.accent) } else { AgentMark(s, side: Theme.Size.wellM) }
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                Text(s.displayTitle(preferTab: preferTab)).foregroundStyle(.primary).lineLimit(1)
+                if let title { Text(verbatim: title).foregroundStyle(.primary).lineLimit(1) } else {
+                    Text(s.displayTitle(preferTab: preferTab)).foregroundStyle(.primary).lineLimit(1)
+                }
                 Text(detail).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: Theme.Space.s)

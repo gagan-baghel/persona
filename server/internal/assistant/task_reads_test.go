@@ -1,8 +1,12 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/wireids"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,30 +15,43 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
 func enableCoreTaskReads(t *testing.T, s *Service) {
 	t.Helper()
-	setSettings(t, s, func(v *Settings) { v.TasksKernel = tasksKernelSetting{state: tasksKernelEnabled} })
+	setSettings(t, s, func(v *Settings) { v.TasksKernel = labsPreference{state: labsOn} })
+}
+
+func createLegacyTask(t *testing.T, e *todoEnv, title string) Todo {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{"title": title, "item_type": db.ItemTypeTask})
+	mustDo(t, err)
+	return decodeTaskReply[struct{ Todo Todo }](t, e.must(http.MethodPost, "/api/v1/todos", string(body))).Todo
 }
 
 func TestCoreTaskReadsShareTheTodoLedger(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
-		old := e.create("Old finished task")
+		setSettings(t, e.s, func(v *Settings) { v.TasksKernel.state = labsOff })
+		clock := newFakeClock()
+		e.s.tpush.SetAfter(clock.After)
+		e.s.tview.mu.Lock()
+		e.s.tview.after = clock.After
+		e.s.tview.mu.Unlock()
+		old := createLegacyTask(t, e, "Old finished task")
 		oldPath := "/api/v1/todos/" + old.ID
 		e.must(http.MethodPatch, oldPath, `{"done":true}`)
 		const listPath = "/api/v1/tasks?limit=1"
-		if w := e.do(http.MethodGet, listPath, ""); w.Code != http.StatusConflict {
-			t.Fatalf("disabled task list: %d %s", w.Code, w.Body)
-		}
-		enableCoreTaskReads(t, e.s)
-		open := e.create("Current task")
+		open := createLegacyTask(t, e, "Current task")
 		legacyList := e.must(http.MethodGet, "/api/v1/todos?closed_limit=1", "")
 		var oldList todosList
 		if err := json.Unmarshal(legacyList.Body.Bytes(), &oldList); err != nil || oldList.Board == nil {
 			t.Fatalf("legacy list did not carry its board: %v", err)
+		}
+		if legacyList.Header().Get(assistantwire.TodoRevisionHeader) == "" {
+			t.Fatal("legacy list did not carry its revision header")
 		}
 		w := e.must(http.MethodGet, listPath, "")
 		var keys map[string]json.RawMessage
@@ -91,6 +108,7 @@ func TestCoreTaskReadsShareTheTodoLedger(t *testing.T) {
 			t.Fatal("a Core read changed the legacy board list or its revision")
 		}
 		e.must(http.MethodPatch, oldPath, `{"done":false,"title":"Reopened task"}`)
+		core.Task.DoneAt = nil // open detail omits done_at; an absent key does not clear the reused pointer
 		if err := json.Unmarshal(e.must(http.MethodGet, newPath, "").Body.Bytes(), &core); err != nil || core.Task.DoneAt != nil || core.Task.Title != "Reopened task" || core.Task.Phase == assistantwire.CoreTaskPhaseDone {
 			t.Fatalf("old write is not visible in task detail: %+v (%v)", core.Task, err)
 		}
@@ -101,6 +119,250 @@ func TestCoreTaskReadsShareTheTodoLedger(t *testing.T) {
 			t.Fatalf("missing task: %d %s", w.Code, w.Body)
 		}
 	})
+}
+
+func TestCoreTaskReadsFilterBeforePagination(t *testing.T) {
+	todoStores(t, func(t *testing.T, e *todoEnv, database *db.DB) {
+		todoViewClock(e)
+		enableCoreTaskReads(t, e.s)
+		idle := createLegacyTask(t, e, "Next task")
+		deferred := createLegacyTask(t, e, "Decision that can wait")
+		quiet := createLegacyTask(t, e, "Quiet decision")
+		e.must(http.MethodPut, "/api/v1/tasks/"+quiet.ID+"/quiet", `{"quiet":true}`)
+		finished := createLegacyTask(t, e, "Finished task")
+		e.must(http.MethodPatch, "/api/v1/todos/"+finished.ID, `{"done":true}`)
+		recent := createLegacyTask(t, e, "Recently finished task")
+		e.must(http.MethodPatch, "/api/v1/todos/"+recent.ID, `{"done":true}`)
+
+		now := e.s.todoViewNow()
+		asks := map[string]*acceptAsk{
+			deferred.ID: {Conclusion: true, Outcome: outcomeDecide, AskedAt: now, Reason: "Choose a color", ForBriefing: true},
+			quiet.ID:    {Conclusion: true, Outcome: outcomeDecide, AskedAt: now, Reason: "Review the draft"},
+		}
+		for id, ask := range asks {
+			if _, _, err := e.s.updateSupervision(t.Context(), id, func(v *Supervision) bool {
+				v.State = reviewNeedsUser
+				return true
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if database != nil {
+				storeTodoViewState(t, database, id, db.TodoStateRecord{
+					Lifecycle: "open", ExecutionState: "waiting_owner", AskID: projection.DecisionAskID(now), CanWait: &ask.ForBriefing,
+				})
+			}
+		}
+		e.s.accept.mu.Lock()
+		e.s.accept.loaded = true
+		e.s.accept.asks = asks
+		e.s.accept.mu.Unlock()
+
+		legacy := decodeTaskReply[todosList](t, e.must(http.MethodGet, "/api/v1/todos", ""))
+		i := slices.IndexFunc(legacy.Todos, func(todo listedTodo) bool { return todo.ID == deferred.ID })
+		if i < 0 || legacy.Todos[i].View == nil || legacy.Todos[i].View.Section != assistantwire.TodoListSectionNeedsYou || legacy.Todos[i].View.Reason != assistantwire.TodoReasonCanWait {
+			t.Fatal("the deferred decision fixture did not project to Needs you with the Can wait reason")
+		}
+
+		const listPath = "/api/v1/tasks?limit=1"
+		unfiltered := e.must(http.MethodGet, listPath, "")
+		explicitAll := e.must(http.MethodGet, listPath+"&filter=", "")
+		if !bytes.Equal(unfiltered.Body.Bytes(), explicitAll.Body.Bytes()) ||
+			unfiltered.Header().Get("ETag") != explicitAll.Header().Get("ETag") {
+			t.Fatal("an explicit empty filter changed the default page")
+		}
+		revision := unfiltered.Header().Get(assistantwire.TaskRevisionHeader)
+		if revision == "" {
+			t.Fatal("the full list did not carry a revision")
+		}
+		wantCounts := assistantwire.TaskListCounts{Open: 3, NeedsYou: 2, Closed: 2}
+		phases := map[string]assistantwire.CoreTaskPhase{
+			idle.ID: assistantwire.CoreTaskPhaseIdle, deferred.ID: assistantwire.CoreTaskPhaseNeedsYou,
+			quiet.ID: assistantwire.CoreTaskPhaseNeedsYou, finished.ID: assistantwire.CoreTaskPhaseDone, recent.ID: assistantwire.CoreTaskPhaseDone,
+		}
+		for _, tc := range []struct {
+			filter string
+			ids    []string
+		}{
+			{"", []string{recent.ID, finished.ID, quiet.ID, deferred.ID, idle.ID}},
+			{"active", []string{quiet.ID, deferred.ID, idle.ID}},
+			{"needs_you", []string{quiet.ID, deferred.ID}},
+			{"closed", []string{recent.ID, finished.ID}},
+		} {
+			path := listPath + "&filter=" + tc.filter
+			var cursor assistantwire.TaskPageCursor
+			for i, id := range tc.ids {
+				pagePath := path
+				if cursor != "" {
+					pagePath += "&cursor=" + url.QueryEscape(cursor.String())
+				}
+				w := e.must(http.MethodGet, pagePath, "")
+				list := decodeTaskReply[assistantwire.TaskList](t, w)
+				if len(list.Tasks) != 1 || list.Tasks[0].ID.String() != id || list.Tasks[0].Phase != phases[id] {
+					t.Errorf("filter %q page %d = %+v, want task %s in phase %q", tc.filter, i, list.Tasks, id, phases[id])
+				}
+				if list.Counts != wantCounts {
+					t.Errorf("filter %q page %d counts = %+v, want %+v", tc.filter, i, list.Counts, wantCounts)
+				}
+				if w.Header().Get(assistantwire.TaskRevisionHeader) != revision {
+					t.Errorf("filter %q page %d changed the list revision", tc.filter, i)
+				}
+				cursor = list.NextCursor
+				if (cursor != "") != (i < len(tc.ids)-1) {
+					t.Errorf("filter %q page %d cursor = %q", tc.filter, i, cursor)
+					break
+				}
+			}
+		}
+
+		closedTag := e.must(http.MethodGet, listPath+"&filter=closed", "").Header().Get("ETag")
+		if closedTag == "" {
+			t.Fatal("the closed page did not carry an ETag")
+		}
+		r := httptest.NewRequest(http.MethodGet, listPath+"&filter=active", nil)
+		r.Header.Set("If-None-Match", closedTag)
+		w := httptest.NewRecorder()
+		e.s.ServeHTTP(w, r)
+		if tag := w.Header().Get("ETag"); w.Code != http.StatusOK || tag == "" || tag == closedTag {
+			t.Errorf("closed ETag %q matched the active page: %d, ETag %q", closedTag, w.Code, tag)
+		}
+
+		w = e.do(http.MethodGet, listPath+"&filter=working", "")
+		failure := decodeTaskReply[struct{ Code string }](t, w)
+		if w.Code != http.StatusBadRequest || failure.Code != "invalid_task_filter" {
+			t.Errorf("invalid filter = %d %s", w.Code, w.Body)
+		}
+	})
+}
+
+func TestCoreTaskReadPhasesAndLegacyRollups(t *testing.T) {
+	st := todoTestDB(t)
+	e := newTodoEnv(t, st)
+	todoViewClock(e)
+	ctx := t.Context()
+	parent := e.create("Prepare the release")
+	decision := createRequestAndPiece(t, e.s, "", "Choose a release date", "", parent.ID, nil)
+	verification := createRequestAndPiece(t, e.s, "", "Verify the package", "", parent.ID, nil)
+	supervisor := createLegacyTask(t, e, "Review the release notes")
+	accepted := createLegacyTask(t, e, "Publish the approved package")
+	cancelled := createLegacyTask(t, e, "Publish another package")
+	external := e.create("Run the external checks")
+	for _, review := range []struct{ id, state string }{
+		{decision.ID, reviewNeedsUser}, {verification.ID, reviewUserCheck}, {supervisor.ID, reviewPending},
+	} {
+		if _, _, err := e.s.updateSupervision(ctx, review.id, func(v *Supervision) bool {
+			v.State = review.state
+			return true
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := e.s.todoViewNow()
+	canWait := false
+	storeTodoViewState(t, st, decision.ID, db.TodoStateRecord{
+		Lifecycle: "open", ExecutionState: "waiting_owner", AskID: projection.DecisionAskID(now), CanWait: &canWait,
+	})
+	for _, id := range []string{verification.ID, supervisor.ID} {
+		storeTodoViewState(t, st, id, db.TodoStateRecord{Lifecycle: "open", ExecutionState: "needs_review"})
+	}
+	for _, id := range []string{parent.ID, external.ID} {
+		storeTodoViewState(t, st, id, db.TodoStateRecord{Lifecycle: "open", ExecutionState: "idle"})
+	}
+	for _, close := range []struct {
+		id       string
+		accepted bool
+	}{{accepted.ID, true}, {cancelled.ID, false}} {
+		if closed, err := e.s.reviewDoneTodoWithSupervision(ctx, close.id, "Reviewed the delivery", close.accepted, nil, true); err != nil || !closed {
+			t.Fatalf("close %s: %t, %v", close.id, closed, err)
+		}
+	}
+	record, err := st.ReadTodoState(ctx, accepted.ID)
+	if err != nil || record.Legacy.DoneAt == nil || record.Legacy.SeenAt != nil || record.State.Lifecycle != "delivered" {
+		t.Fatalf("expected an accepted, unseen delivery in the ledger: %+v (%v)", record, err)
+	}
+	e.must(http.MethodPut, "/api/v1/todos/"+external.ID+"/external-run", externalRunBody("workflow", "release-checks", assistantwire.TodoExternalRunStatusDone, now))
+	enableCoreTaskReads(t, e.s)
+	wantPhases := map[string]assistantwire.CoreTaskPhase{
+		parent.ID: assistantwire.CoreTaskPhaseIdle, decision.ID: assistantwire.CoreTaskPhaseNeedsYou,
+		verification.ID: assistantwire.CoreTaskPhasePendingReview, supervisor.ID: assistantwire.CoreTaskPhaseWorking,
+		accepted.ID: assistantwire.CoreTaskPhaseDone, cancelled.ID: assistantwire.CoreTaskPhaseCancelled,
+		external.ID: assistantwire.CoreTaskPhaseIdle,
+	}
+	wantCounts := assistantwire.TaskListCounts{Open: 5, NeedsYou: 2, Closed: 2}
+	for _, tc := range []struct {
+		name        string
+		v2          bool
+		parentPhase assistantwire.TodoPhase
+	}{
+		{"canonical", true, assistantwire.TodoPhaseWorking},
+		{"saved opt-out", false, assistantwire.TodoPhaseWorking},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setTodosV2Enabled(t, e.s, tc.v2)
+			const legacyPath = "/api/v1/todos"
+			const legacyRevisionPath = legacyPath + "/revision"
+			before := e.must(http.MethodGet, legacyPath, "")
+			legacy := decodeTaskReply[todosList](t, before)
+			legacyViews := make(map[string]*assistantwire.TodoSummary, len(legacy.Todos))
+			for _, row := range legacy.Todos {
+				legacyViews[row.ID] = row.View
+			}
+			if legacyViews[parent.ID].Phase != tc.parentPhase || legacyViews[accepted.ID].Section != assistantwire.TodoListSectionJustFinished || legacy.Counts.NeedsYou != 1 {
+				t.Fatalf("legacy parent = %q, accepted section = %q, needs_you = %d", legacyViews[parent.ID].Phase, legacyViews[accepted.ID].Section, legacy.Counts.NeedsYou)
+			}
+			if legacyViews[external.ID].Phase != assistantwire.TodoPhaseReady {
+				t.Fatalf("finished external run legacy phase = %q, want ready", legacyViews[external.ID].Phase)
+			}
+			legacyRevision := e.must(http.MethodGet, legacyRevisionPath, "").Header().Get("ETag")
+			if legacyRevision == "" {
+				t.Fatal("legacy revision endpoint did not return an ETag")
+			}
+
+			w := e.must(http.MethodGet, "/api/v1/tasks", "")
+			list := decodeTaskReply[assistantwire.TaskList](t, w)
+			if len(list.Tasks) != len(wantPhases) || list.Counts != wantCounts {
+				t.Errorf("Core list has %d tasks and counts %+v, want %d and %+v", len(list.Tasks), list.Counts, len(wantPhases), wantCounts)
+			}
+			for _, row := range list.Tasks {
+				if want := wantPhases[row.ID.String()]; row.Phase != want || row.Wait != nil {
+					t.Errorf("%s list phase = %q, wait = %+v, want %q with no wait", row.Title, row.Phase, row.Wait, want)
+				}
+				detail := decodeTaskReply[taskDetails](t, e.must(http.MethodGet, "/api/v1/tasks/"+row.ID.String(), ""))
+				if !bytes.Equal(mustJSON(detail.Task.TaskSummary), mustJSON(row)) { // by value: Idle is a pointer (#24352)
+					t.Errorf("%s detail summary = %+v, list summary = %+v", row.Title, detail.Task.TaskSummary, row)
+				}
+			}
+			for filter, count := range map[assistantwire.TaskListFilter]int{
+				assistantwire.TaskListFilterActive: wantCounts.Open, assistantwire.TaskListFilterNeedsYou: wantCounts.NeedsYou,
+				assistantwire.TaskListFilterClosed: wantCounts.Closed,
+			} {
+				path := "/api/v1/tasks?filter=" + string(filter)
+				page := decodeTaskReply[assistantwire.TaskList](t, e.must(http.MethodGet, path, ""))
+				if len(page.Tasks) != count || page.Counts != wantCounts {
+					t.Errorf("filter %q got %d tasks and counts %+v, want %d and %+v", filter, len(page.Tasks), page.Counts, count, wantCounts)
+				}
+				for _, row := range page.Tasks {
+					if phase := wantPhases[row.ID.String()]; !filter.Matches(phase) {
+						t.Errorf("filter %q included %s (want phase %q)", filter, row.Title, phase)
+					}
+				}
+			}
+			if legacyTag := e.must(http.MethodGet, legacyRevisionPath, "").Header().Get("ETag"); legacyRevision != legacyTag {
+				t.Fatalf("Core reads changed the legacy revision from %q to %q", legacyRevision, legacyTag)
+			}
+			if after := e.must(http.MethodGet, legacyPath, ""); !bytes.Equal(before.Body.Bytes(), after.Body.Bytes()) {
+				t.Fatal("Core reads changed the legacy list")
+			}
+
+			revision := w.Header().Get(assistantwire.TaskRevisionHeader)
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/revision", nil)
+			r.Header.Set("If-None-Match", revision)
+			conditional := httptest.NewRecorder()
+			e.s.ServeHTTP(conditional, r)
+			if revision == "" || conditional.Code != http.StatusNotModified {
+				t.Fatalf("Core revision %q after a legacy read: %d %s", revision, conditional.Code, conditional.Body)
+			}
+		})
+	}
 }
 
 func TestCoreTaskReadsUseTheStoredDetailAndLifecycle(t *testing.T) {
@@ -118,10 +380,7 @@ func TestCoreTaskReadsUseTheStoredDetailAndLifecycle(t *testing.T) {
 	if _, err := dbase.TaskLinks().CreateLink(ctx, link); err != nil {
 		t.Fatal(err)
 	}
-	gate, err := e.s.AddTodoBlocker(ctx, task.ID, todoBlockerKindTodoDone, prerequisite.ID, "{}")
-	if err != nil || gate == nil {
-		t.Fatalf("add gate: %v, %v", gate, err)
-	}
+	gate := mustAddTodoBlocker(t, ctx, e.s, task.ID, todoBlockerKindTodoDone, prerequisite.ID, "{}")
 	brief, err := e.s.putTaskBrief(ctx, briefRecord{Goal: task.Title, StartedBy: briefByOwner, DoneWhen: []string{"Record the results"}}, task.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +389,7 @@ func TestCoreTaskReadsUseTheStoredDetailAndLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err := e.s.persistTodoContextHandoff(ctx, TodoContextHandoff{
-		ID: "handoff-samples", OperationID: "op-samples", TodoID: task.ID, Summary: "Continue the checks", DeliveryStatus: handoffDeliveryRejected,
+		ID: "handoff-samples", OperationID: "op-samples", TodoID: wireids.TodoID(task.ID), Summary: "Continue the checks", DeliveryStatus: handoffDeliveryRejected,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -166,10 +425,36 @@ func TestCoreTaskReadsUseTheStoredDetailAndLifecycle(t *testing.T) {
 	}
 }
 
-func TestCoreTaskReadsGateWaitsWithLegacyViewDisabled(t *testing.T) {
+func TestCoreTaskDetailExposesOptionalStage(t *testing.T) {
+	e := newTodoEnv(t, nil)
+	todoViewClock(e)
+	enableCoreTaskReads(t, e.s)
+	task := createLegacyTask(t, e, "Example task")
+	path := "/api/v1/tasks/" + task.ID
+	readTask := func() map[string]json.RawMessage {
+		t.Helper()
+		return decodeTaskReply[struct {
+			Task map[string]json.RawMessage `json:"task"`
+		}](t, e.must(http.MethodGet, path, "")).Task
+	}
+
+	withoutStage := readTask()
+	if withoutStage["stage"] != nil || withoutStage["stage_kind"] != nil {
+		t.Fatalf("expected omitted stage fields, got stage=%s, stage_kind=%s", withoutStage["stage"], withoutStage["stage_kind"])
+	}
+
+	e.s.publishRuntimeStage(task.ID, todoStage{Stage: "develop", Kind: "code"})
+	withStage := readTask()
+	if string(withStage["stage"]) != `"develop"` || string(withStage["stage_kind"]) != `"code"` {
+		t.Fatalf("expected stage=develop and stage_kind=code, got stage=%s, stage_kind=%s", withStage["stage"], withStage["stage_kind"])
+	}
+}
+
+func TestCoreTaskReadsGateWaitsWithSavedOptOut(t *testing.T) {
 	e := newTodoEnv(t, todoTestDB(t))
-	prerequisite := e.create("Prepare the samples")
-	subject := e.create("Review the samples")
+	todoViewClock(e)
+	prerequisite := createLegacyTask(t, e, "Prepare the samples")
+	subject := createLegacyTask(t, e, "Review the samples")
 	gate, err := e.s.AddTodoBlocker(t.Context(), subject.ID, todoBlockerKindTodoDone, prerequisite.ID, "{}")
 	if err != nil || gate == nil {
 		t.Fatalf("add gate: %v, %v", gate, err)
@@ -180,8 +465,8 @@ func TestCoreTaskReadsGateWaitsWithLegacyViewDisabled(t *testing.T) {
 	legacyList := e.must(http.MethodGet, "/api/v1/todos", "")
 	var legacy struct{ Todo listedTodo }
 	if err := json.Unmarshal(before.Body.Bytes(), &legacy); err != nil || legacy.Todo.View == nil ||
-		legacy.Todo.Wait != nil || legacy.Todo.View.Phase != assistantwire.TodoPhaseTodo {
-		t.Fatalf("expected the legacy idle view: %s (%v)", before.Body, err)
+		legacy.Todo.Wait == nil || legacy.Todo.View.Phase != assistantwire.TodoPhaseWaiting {
+		t.Fatalf("expected the compatibility route to show the gate wait: %s (%v)", before.Body, err)
 	}
 
 	enableCoreTaskReads(t, e.s)
@@ -380,5 +665,58 @@ func TestCoreTaskReadsRetryIncompleteExtensionLists(t *testing.T) {
 		!strings.Contains(w.Body.String(), `"code":"todo_not_told_yet"`) || w.Header().Get("ETag") != "" ||
 		w.Header().Get(assistantwire.TaskRevisionHeader) != "" {
 		t.Fatalf("incomplete Core list: %d %s %v", w.Code, w.Body, w.Header())
+	}
+}
+
+func TestCoreTaskDetailExposesDecisionReviewDismissal(t *testing.T) {
+	st := &memOver{memStore: &memStore{}, feedByRef: func(context.Context, string, []string, int) ([]db.FeedRow, error) {
+		return nil, nil
+	}}
+	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	e := newTodoEnv(t, st)
+	e.s.todos.loaded = true
+	e.s.todos.todos = map[string]*Todo{"task": {ID: "task", Title: "Example task", Supervision: &Supervision{
+		State: reviewNeedsUser, Reviews: []TaskReview{{At: at, Verdict: reviewNeedsUser, Note: "Original explanation"}},
+	}}}
+	e.s.accept.loaded = true
+	e.s.accept.asks = map[string]*acceptAsk{"task": {
+		AskedAt: at.Add(time.Second), Conclusion: true, Outcome: outcomeDecide,
+		Reason: "Which option?", Recommend: "Option A",
+		Options:  []DecisionOption{{Label: "Option A"}, {Label: "Option B"}},
+		Deadline: at.Add(-time.Minute), Reversible: true,
+	}}
+	enableCoreTaskReads(t, e.s)
+
+	readDetail := func() taskDetails {
+		t.Helper()
+		var detail taskDetails
+		w := e.must(http.MethodGet, "/api/v1/tasks/task", "")
+		if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil {
+			t.Fatalf("decode task detail: %v (%s)", err, w.Body)
+		}
+		return detail
+	}
+
+	before := readDetail()
+	if before.Task.Ask == nil || before.Task.DecisionReview == nil || !before.Task.DecisionReview.ReviewAt.Equal(at) || before.Task.DecisionReview.DismissalID != "" {
+		t.Fatalf("before dismiss: ask=%+v decision_review=%+v", before.Task.Ask, before.Task.DecisionReview)
+	}
+
+	dismissed := e.must(http.MethodPost, "/api/v1/tasks/task/decision-dismiss", dismissalBody(at, ""))
+	var receipt decisionReview
+	if err := json.Unmarshal(dismissed.Body.Bytes(), &receipt); err != nil || receipt.DismissalID == "" || !receipt.ReviewAt.Equal(at) {
+		t.Fatalf("dismiss receipt: %s (%v)", dismissed.Body, err)
+	}
+
+	afterDismiss := readDetail()
+	if afterDismiss.Task.Ask == nil || afterDismiss.Task.DecisionReview == nil ||
+		afterDismiss.Task.DecisionReview.DismissalID != receipt.DismissalID || !afterDismiss.Task.DecisionReview.ReviewAt.Equal(at) {
+		t.Fatalf("after dismiss detail: ask=%+v decision_review=%+v", afterDismiss.Task.Ask, afterDismiss.Task.DecisionReview)
+	}
+
+	e.must(http.MethodPost, "/api/v1/tasks/task/decision-undo-dismiss", dismissalBody(at, receipt.DismissalID))
+	afterUndo := readDetail()
+	if afterUndo.Task.DecisionReview == nil || afterUndo.Task.DecisionReview.DismissalID != "" || !afterUndo.Task.DecisionReview.ReviewAt.Equal(at) {
+		t.Fatalf("after undo detail: decision_review=%+v", afterUndo.Task.DecisionReview)
 	}
 }

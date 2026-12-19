@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_cards_views
+
 package assistant
 
 import (
@@ -5,78 +7,12 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
-	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/assistant/views"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-type fakeViewsStore struct {
-	memStore
-	lock  sync.Mutex
-	views map[string]db.AssistantViewRow
-	feed  []db.FeedRow
-}
-
-func (f *fakeViewsStore) CreateAssistantView(_ context.Context, v db.AssistantViewRow, feed db.FeedRow) error {
-	f.lock.Lock()
-	defer f.lock.Unlock()
-	if f.views == nil {
-		f.views = map[string]db.AssistantViewRow{}
-	}
-	f.views[v.ID] = v
-	f.feed = append(f.feed, feed)
-	return nil
-}
-func (f *fakeViewsStore) AssistantView(_ context.Context, c, id string) (*db.AssistantViewRow, error) {
-	f.lock.Lock()
-	defer f.lock.Unlock()
-	v, ok := f.views[id]
-	if !ok || v.Conversation != c {
-		return nil, db.ErrAssistantViewNotFound
-	}
-	return &v, nil
-}
-func (f *fakeViewsStore) AssistantViews(_ context.Context, c string) ([]db.AssistantViewRow, error) {
-	f.lock.Lock()
-	defer f.lock.Unlock()
-	out := []db.AssistantViewRow{}
-	for _, v := range f.views {
-		if v.Conversation == c {
-			out = append(out, v)
-		}
-	}
-	return out, nil
-}
-func (f *fakeViewsStore) UpdateAssistantView(_ context.Context, c, id string, expected int64, raw json.RawMessage, at time.Time) (*db.AssistantViewRow, error) {
-	f.lock.Lock()
-	defer f.lock.Unlock()
-	v, ok := f.views[id]
-	if !ok || v.Conversation != c {
-		return nil, db.ErrAssistantViewNotFound
-	}
-	if v.Version != expected {
-		return nil, db.ErrAssistantViewVersion
-	}
-	v.View = raw
-	v.Version++
-	v.UpdatedAt = at
-	f.views[id] = v
-	return &v, nil
-}
-func (f *fakeViewsStore) Feed(_ context.Context, c string, since time.Time, limit int) ([]db.FeedRow, error) {
-	f.lock.Lock()
-	defer f.lock.Unlock()
-	var out []db.FeedRow
-	for _, v := range f.feed {
-		if v.Conversation == c && v.At.After(since) && len(out) < limit {
-			out = append(out, v)
-		}
-	}
-	return out, nil
-}
 
 func newViewService(t *testing.T) (*Service, *fakeHub, *fakeViewsStore) {
 	t.Helper()
@@ -90,7 +26,7 @@ func newViewService(t *testing.T) (*Service, *fakeHub, *fakeViewsStore) {
 func TestViewToolsPersistAndScope(t *testing.T) {
 	s, f, st := newViewService(t)
 	ctx := context.Background()
-	out, err := s.toolView(ctx, "server", "conversation-a", "view_show", json.RawMessage(`{"view":{"fallback":"Progress","sections":[{"items":[{"type":"progress","label":"Build","ratio":0.2}]}]}}`))
+	out, err := s.viewsComp().ToolView(ctx, "server", "conversation-a", "view_show", json.RawMessage(`{"view":{"fallback":"Progress","sections":[{"items":[{"type":"progress","label":"Build","ratio":0.2}]}]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,20 +46,20 @@ func TestViewToolsPersistAndScope(t *testing.T) {
 		t.Fatal("no feed event")
 	}
 	args := json.RawMessage(`{"id":"` + made.ID + `"}`)
-	if _, err := s.toolView(ctx, "server", "conversation-b", "view_get", args); err == nil || !strings.Contains(err.Error(), "forbidden") {
+	if _, err := s.viewsComp().ToolView(ctx, "server", "conversation-b", "view_get", args); err == nil || !strings.Contains(err.Error(), "forbidden") {
 		t.Fatalf("foreign read: %v", err)
 	}
 	update := json.RawMessage(`{"id":"` + made.ID + `","version":1,"view":{"fallback":"Done","sections":[]}}`)
-	if _, err := s.toolView(ctx, "server", "conversation-b", "view_update", update); err == nil {
+	if _, err := s.viewsComp().ToolView(ctx, "server", "conversation-b", "view_update", update); err == nil {
 		t.Fatal("foreign update accepted")
 	}
-	if _, err := s.toolView(ctx, "server", "conversation-a", "view_update", update); err != nil {
+	if _, err := s.viewsComp().ToolView(ctx, "server", "conversation-a", "view_update", update); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.toolView(ctx, "server", "conversation-a", "view_update", update); err == nil || !strings.Contains(err.Error(), "conflict") {
+	if _, err := s.viewsComp().ToolView(ctx, "server", "conversation-a", "view_update", update); err == nil || !strings.Contains(err.Error(), "conflict") {
 		t.Fatalf("stale update: %v", err)
 	}
-	read, err := s.toolView(ctx, "server", "conversation-a", "view_get", args)
+	read, err := s.viewsComp().ToolView(ctx, "server", "conversation-a", "view_get", args)
 	if err != nil || !strings.Contains(read, `"version":2`) {
 		t.Fatalf("%s %v", read, err)
 	}
@@ -141,20 +77,20 @@ func TestViewToolsRejectInvalidAndNonAssistant(t *testing.T) {
 	s, f, _ := newViewService(t)
 	ctx := context.Background()
 	valid := json.RawMessage(`{"view":{"fallback":"Example","sections":[]}}`)
-	if _, err := s.toolView(ctx, "server", "ordinary", "view_show", valid); err == nil {
+	if _, err := s.viewsComp().ToolView(ctx, "server", "ordinary", "view_show", valid); err == nil {
 		t.Fatal("ordinary agent created a card")
 	}
-	if _, err := s.toolView(ctx, "server", "missing", "view_show", valid); err == nil {
+	if _, err := s.viewsComp().ToolView(ctx, "server", "missing", "view_show", valid); err == nil {
 		t.Fatal("unknown conversation created a card")
 	}
-	if _, err := s.toolView(ctx, "server", "conversation-a", "view_show", json.RawMessage(`{"view":{"sections":[]}}`)); err == nil || !strings.Contains(err.Error(), "fallback") {
+	if _, err := s.viewsComp().ToolView(ctx, "server", "conversation-a", "view_show", json.RawMessage(`{"view":{"sections":[]}}`)); err == nil || !strings.Contains(err.Error(), "fallback") {
 		t.Fatalf("bad view: %v", err)
 	}
 	// An older hub's persona_view false is not read: the tools are always there and work (#5509).
 	f.mu.Lock()
 	f.hello.PersonaView = false
 	f.mu.Unlock()
-	if _, err := s.toolView(ctx, "server", "conversation-a", "view_show", valid); err != nil {
+	if _, err := s.viewsComp().ToolView(ctx, "server", "conversation-a", "view_show", valid); err != nil {
 		t.Fatalf("view_show with an older hub's switch off: %v", err)
 	}
 	n := 0
@@ -170,26 +106,23 @@ func TestViewToolsRejectInvalidAndNonAssistant(t *testing.T) {
 		t.Fatalf("view tools %d", n)
 	}
 	storeless := newStorelessService(t, f)
-	if _, err := storeless.toolView(ctx, "server", "conversation-a", "view_show", valid); err == nil || !strings.Contains(err.Error(), "durable") {
+	if _, err := storeless.viewsComp().ToolView(ctx, "server", "conversation-a", "view_show", valid); err == nil || !strings.Contains(err.Error(), "durable") {
 		t.Fatalf("storeless: %v", err)
 	}
 }
 
-func TestViewInvalidUpdateKeepsLastVersion(t *testing.T) {
-	s, _, st := newViewService(t)
-	ctx := context.Background()
-	v := db.AssistantViewRow{ID: "view_example", Conversation: "conversation-a", MachineID: "server", Version: 1, View: json.RawMessage(`{"fallback":"Keep","sections":[]}`)}
-	if err := st.CreateAssistantView(ctx, v, db.FeedRow{}); err != nil {
-		t.Fatal(err)
-	}
-	_, err := s.toolView(ctx, "server", "conversation-a", "view_update", json.RawMessage(`{"id":"view_example","view":{"sections":[]}}`))
-	if err == nil {
-		t.Fatal("invalid update accepted")
-	}
-	got, err := st.AssistantView(ctx, v.Conversation, v.ID)
-	if err != nil || got.Version != 1 || string(got.View) != string(v.View) {
-		t.Fatalf("%+v %v", got, err)
+func TestGoldenViewTools(t *testing.T) {
+	for _, name := range []string{"view_show", "view_update", "view_get"} {
+		tool := prompts.Tool(name)
+		golden(t, name, tool.Description+"\n\n"+string(tool.InputSchema)+"\n")
 	}
 }
 
-var _ viewStore = (*fakeViewsStore)(nil)
+// The page tool (Dashboards, #15017) as each language's owner gets it: the same schema, the language guidance of
+// shared/mcp_language in English and Japanese, none for the default (zh-Hans) list.
+func TestGoldenPageTool(t *testing.T) {
+	for _, lang := range []string{"en", "zh-Hans", "ja"} {
+		tool := prompts.Tool(views.PageToolName, lang)
+		golden(t, "page."+lang, tool.Description+"\n\n"+string(tool.InputSchema)+"\n")
+	}
+}

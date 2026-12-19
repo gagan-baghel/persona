@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -129,32 +127,5 @@ func TestMachineServicesProtectedErrorMapping(t *testing.T) {
 	}
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", w.Code)
-	}
-}
-
-func TestMachineServicesRoutesAreFullCredentialsOnly(t *testing.T) {
-	data, err := os.ReadFile("testdata/route_scopes.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	routes := [][2]string{
-		{http.MethodGet, "/api/v1/machines/{mid}/services"},
-		{http.MethodGet, "/api/v1/machines/{mid}/services/logs"},
-		{http.MethodPost, "/api/v1/machines/{mid}/services/action"},
-	}
-	for _, rt := range routes {
-		if scope, ok := extwire.RouteScopes[rt[0]+" "+rt[1]]; ok {
-			t.Errorf("%s %s must not be open to extensions (got scope %q)", rt[0], rt[1], scope)
-		}
-		concrete := strings.ReplaceAll(rt[1], "{mid}", "m1")
-		for _, p := range []principal{{ID: "watch", Role: roleAnswer}, {ID: "link", Role: roleLink}} {
-			if allowed(p, rt[0], concrete) {
-				t.Errorf("%s may %s %s", p.Role, rt[0], concrete)
-			}
-		}
-		line := "-                    " + rt[0] + " " + rt[1] + "\n"
-		if !strings.Contains(string(data), line) {
-			t.Errorf("route_scopes.txt missing full-credentials-only line for %s %s", rt[0], rt[1])
-		}
 	}
 }

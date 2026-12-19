@@ -2,7 +2,6 @@ package node
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,68 +12,12 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func writeCodexAppFinishedRollout(t *testing.T, codexHome, threadID, cwd string, age time.Duration, extraLines ...string) string {
-	t.Helper()
-	at := time.Now().Add(-age).UTC()
-	dir := mkdir(t, filepath.Join(codexHome, "sessions", at.Format("2006"), at.Format("01"), at.Format("02")))
-	meta, _ := json.Marshal(map[string]any{
-		"timestamp": at.Add(-2 * time.Minute).Format(time.RFC3339Nano),
-		"type":      "session_meta",
-		"payload": map[string]any{
-			"id":            threadID,
-			"cwd":           cwd,
-			"originator":    "Codex Desktop",
-			"source":        "vscode",
-			"thread_source": "user",
-		},
-	})
-	userMsg, _ := json.Marshal(map[string]any{
-		"timestamp": at.Add(-90 * time.Second).Format(time.RFC3339Nano),
-		"type":      "event_msg",
-		"payload": map[string]any{
-			"type": "item_completed",
-			"item": map[string]any{
-				"type":    "UserMessage",
-				"id":      "u1",
-				"content": []any{map[string]any{"type": "text", "text": "Open a draft MR for the sync fix."}},
-			},
-		},
-	})
-	assistantMsg, _ := json.Marshal(map[string]any{
-		"timestamp": at.Add(-30 * time.Second).Format(time.RFC3339Nano),
-		"type":      "event_msg",
-		"payload": map[string]any{
-			"type": "item_completed",
-			"item": map[string]any{
-				"type":    "AgentMessage",
-				"id":      "a1",
-				"phase":   "final_answer",
-				"content": []any{map[string]any{"type": "text", "text": "Draft MR is ready for follow-up."}},
-			},
-		},
-	})
-	lines := []string{
-		string(meta),
-		`{"timestamp":"` + at.Add(-95*time.Second).Format(time.RFC3339Nano) + `","type":"event_msg","payload":{"type":"task_started"}}`,
-		string(userMsg),
-		string(assistantMsg),
-	}
-	if len(extraLines) == 0 {
-		lines = append(lines, `{"timestamp":"`+at.Format(time.RFC3339Nano)+`","type":"event_msg","payload":{"type":"task_complete"}}`)
-	} else {
-		lines = append(lines, extraLines...)
-	}
-	path := filepath.Join(dir, "rollout-"+at.Format("2006-01-02T15-04-05")+"-"+threadID+".jsonl")
-	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(path, at, at); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return codexapptest.WriteFinishedRollout(t, codexHome, threadID, cwd, age, extraLines...)
 }
 
 func codexAppRecoveryNode(t *testing.T, listed bool, extraLines ...string) (*Node, *fakeHerdr, string, string) {
@@ -190,49 +133,6 @@ func TestCodexAppIdleUnownedOffersContinueTakeoverAndResume(t *testing.T) {
 				t.Fatalf("argv=%v, want %v", file().Argv, want)
 			}
 		})
-	}
-}
-
-func TestCodexAppTakeoverAndResumePreserveCustomCodexHome(t *testing.T) {
-	codexResumes.Delete(startThread)
-	t.Cleanup(func() { codexResumes.Delete(startThread) })
-	n, f, home := herdrNode(t)
-	cwd := mkdir(t, filepath.Join(home, "proj"))
-	customHome := mkdir(t, filepath.Join(home, "custom-codex"))
-	writeCodexAppFinishedRollout(t, customHome, startThread, cwd, 3*time.Hour)
-	n.codices = newCodexRegistry()
-	n.codices.scan = func() []codexProcess { return nil }
-	n.codices.checked = func() ([]codexProcess, bool) { return nil, true }
-	n.configureCodex(proto.CodexConfig{LegacyHome: customHome, Homes: []string{customHome}})
-	n.discoverCodex()
-	listSessions(t, n)
-
-	canonicalCustom := canonicalCodexHome(customHome, n.home)
-	n.takeovers.writers = func(codexSource) ([]codexWriter, error) { return nil, nil }
-	var seenHome string
-	n.takeovers.shared = func(_ context.Context, src codexSource) ([]string, error) {
-		seenHome = src.home
-		return []string{"codex", "--remote", "unix:///custom/socket"}, nil
-	}
-	plan, err := n.prepareCodexTakeover(context.Background(), startThread)
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := resumeFile(f, cwd)
-	f.setScreen("w1:p2", cxReady)
-	f.after(func(c herdrCall) {
-		if c.Method == "pane.send_input" && strings.Contains(str(c.Params["text"]), "codex-start") {
-			takeoverTestOwner(n)
-		}
-	})
-	if _, err := n.commitCodexTakeover(context.Background(), startThread, plan.Token, true); err != nil {
-		t.Fatalf("custom CODEX_HOME takeover failed: %v", err)
-	}
-	if seenHome != canonicalCustom {
-		t.Fatalf("shared daemon home = %q, want %q", seenHome, canonicalCustom)
-	}
-	if want := []string{"CODEX_HOME=" + canonicalCustom, "codex", "--remote", "unix:///custom/socket", "-C", cwd, "resume", startThread}; !slices.Equal(file().Argv, want) {
-		t.Fatalf("argv=%v, want %v", file().Argv, want)
 	}
 }
 
@@ -557,12 +457,7 @@ func TestCodexDesktopProcessDetection(t *testing.T) {
 }
 
 func TestCodexAppRecoveryLocalizedStrings(t *testing.T) {
-	keys := []string{
-		codexDesktopRecoverableKey,
-		codexDesktopContinueOnlyKey,
-		"codex-takeover.app_running",
-		"codex-takeover.app_confirmation_required",
-	}
+	keys := []string{codexDesktopRecoverableKey, codexDesktopContinueOnlyKey, "codex-takeover.app_running", "codex-takeover.app_confirmation_required"}
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		for _, key := range keys {
 			got := i18n.T(lang, key)

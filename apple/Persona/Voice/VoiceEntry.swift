@@ -1,3 +1,4 @@
+import AVFoundation
 import BeautifulUI
 import SwiftUI
 import UIKit
@@ -7,9 +8,12 @@ import UIKit
 // where the bar was after a call ended by itself (「语音已结束 · 继续」).
 
 extension VoiceSupport {
-    /// The group's voice extension, running or not (for Open Settings when it is not ready yet).
-    func voiceExtensionID(group: String) -> String? {
-        probes[group]?.extensions.first { $0.kind == "voice" && VoiceAvailability.validID($0.id) }?.id
+    /// Why the group's hub offers no call (`VoiceUnavailableNote.make`). Its Open Settings opens the group's voice
+    /// extension, running or not, on the manager that extension runs on (#21994; the default's names none).
+    func unavailableNote(_ availability: VoiceAvailability, group: String) -> VoiceUnavailableNote? {
+        let probe = probes[group]
+        let voice = probe?.extensions.first { $0.kind == "voice" && VoiceAvailability.validID($0.id) }
+        return VoiceUnavailableNote.make(availability, extensionID: voice?.id, manager: voice.flatMap { probe?.manager(of: $0) })
     }
 }
 
@@ -19,6 +23,16 @@ extension VoiceSupport {
     static func label(_ key: SessionKey, model: AppModel) -> String {
         guard let session = model.session(key) else { return "Claude" }
         return session.assistant ? model.assistantShownName(in: key) : session.agentLabel
+    }
+
+    /// Whether a call may use the microphone: the system's answer, asked here in the app the first time (a locked phone
+    /// mid-call cannot show the prompt; a call from the new-conversation page asks before it opens anything).
+    static func microphoneAllowed() async -> Bool {
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted: return true
+        case .undetermined: return await AVAudioApplication.requestRecordPermission()
+        default: return false
+        }
     }
 
     /// The phone icon places a system call to its conversation on the iPhone (#9887 one button: the one voice entry, the
@@ -148,7 +162,7 @@ extension VoiceSupport {
             // again once the hub answered (`PersonaCalls.callConversation`).
             let availability = VoiceSupport.shared.availability(for: model.session(key), group: key.group)
             guard availability.isAvailable else {
-                return .said(VoiceUnavailableNote.make(availability, extensionID: VoiceSupport.shared.voiceExtensionID(group: key.group)))
+                return .said(VoiceSupport.shared.unavailableNote(availability, group: key.group))
             }
             Haptics.tap()
             return .ready {
@@ -163,8 +177,8 @@ extension VoiceSupport {
         if !endingCall, let name = voiceChatElsewhere(key, model: model) { return .said(.endVoiceChatFirst(name, key: key)) }
         #endif
         let availability = VoiceSupport.shared.availability(for: model.session(key), group: key.group)
-        guard case .available(let id) = availability else {
-            return .said(VoiceUnavailableNote.make(availability, extensionID: VoiceSupport.shared.voiceExtensionID(group: key.group)))
+        guard case .available(let id, let manager) = availability else {
+            return .said(VoiceSupport.shared.unavailableNote(availability, group: key.group))
         }
         Haptics.tap()
         let recent = VoiceLine.recent(model.chat(key).items)
@@ -174,7 +188,7 @@ extension VoiceSupport {
         #endif
         // A call to Persona that is on (the user said end it) ends first, and the voice chat starts once the system let
         // its audio go (`VoiceCalls.endSystemCall`); an urgent call that rang meanwhile refuses it then.
-        return .ready { await VoiceCalls.shared.start(key, extensionID: id, surface: .phone, recent: recent, deps: deps, endingCall: endingCall) }
+        return .ready { await VoiceCalls.shared.start(key, extensionID: id, manager: manager, surface: .phone, recent: recent, deps: deps, endingCall: endingCall) }
     }
 
     /// The user said yes to `note`'s question (End Call and Start): the call to Persona ends and the voice chat starts or
@@ -195,9 +209,10 @@ extension VoiceSupport {
         case .extensions:
             model.settingsPath = NavigationPath([SettingsPage.plugins])
             model.selectedTab = .settings
-        case .voiceExtension(let id):
-            // The default assistant's copy, which calls talk to (`VoiceSupport` reads it naming none), whichever is current.
-            model.settingsPath = NavigationPath([SettingsPage.plugins, SettingsPage.plugin(id, manager: model.settingsRoute(nil))])
+        case .voiceExtension(let id, let manager):
+            // The copy calls talk to, whichever assistant is current: the manager it runs on (#21994), nil for the
+            // default's (`settingsRoute` names it while another assistant is current).
+            model.settingsPath = NavigationPath([SettingsPage.plugins, SettingsPage.plugin(id, manager: model.settingsRoute(manager))])
             model.selectedTab = .settings
         case .model:
             break

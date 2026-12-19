@@ -1,0 +1,28 @@
+{
+  "manifest_version": 1,
+  "id": "guacamole-rdp",
+  "name": "Guacamole Remote Desktop",
+  "version": "0.1.0",
+  "description": "Opens configured computers' remote desktops through an Apache Guacamole server.",
+  "clients": ["web"],
+  "engines": {"persona": ">=202612060812", "extension_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/guacamole-rdp-linux-amd64",
+      "linux-arm64": "bin/guacamole-rdp-linux-arm64",
+      "darwin-amd64": "bin/guacamole-rdp-darwin-amd64",
+      "darwin-arm64": "bin/guacamole-rdp-darwin-arm64"
+    },
+    "http": true
+  },
+  "activation_events": ["on_startup"],
+  "permissions": {
+    "hub": ["machines.read"],
+    "network": ["host.persona.internal"]
+  },
+  "contributes": {
+    "ui": [
+      {"id": "guacamole-rdp", "title": "Remote Desktop", "placement": "machine_section"}
+    ]
+  }
+}

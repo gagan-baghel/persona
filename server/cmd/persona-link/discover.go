@@ -57,15 +57,27 @@ func browseCompatibleHubs(ctx context.Context, d time.Duration) ([]foundHub, err
 					return
 				}
 				port := e.Port
-				if p, err := strconv.Atoi(e.TXT["tls"]); err == nil && p > 0 {
+				if p, err := strconv.Atoi(e.TXT["tls"]); err == nil && p > 0 && p <= 65535 {
 					port = p
 				}
-				h := foundHub{HubID: id, Name: clip(e.TXT["name"], 60), Version: clip(e.TXT["v"], 60)}
+				if port < 1 || port > 65535 {
+					delete(hubs[service], id)
+					return
+				}
+				h := foundHub{
+					HubID:     id,
+					Name:      clip(e.TXT["name"], 60),
+					Version:   clip(e.TXT["v"], 60),
+					Addresses: []string{},
+				}
 				for _, a := range e.Addrs {
-					if a.Is6() && a.Zone() != "" {
-						continue // link-local: only usable with its interface
+					if !a.IsValid() || (a.Is6() && (a.Zone() != "" || a.IsLinkLocalUnicast())) {
+						continue // invalid or link-local: only usable with its interface
 					}
-					h.Addresses = append(h.Addresses, "https://"+net.JoinHostPort(a.Unmap().String(), strconv.Itoa(port)))
+					addr := "https://" + net.JoinHostPort(a.Unmap().String(), strconv.Itoa(port))
+					if !slices.Contains(h.Addresses, addr) {
+						h.Addresses = append(h.Addresses, addr)
+					}
 				}
 				slices.SortStableFunc(h.Addresses, func(a, b string) int { return addressRank(a) - addressRank(b) })
 				if hubs[service] == nil {

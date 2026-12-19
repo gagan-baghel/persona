@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_tools_prompts
+
 package assistant
 
 import (
@@ -14,11 +16,12 @@ import (
 // Capture the JSON returned to the node, including deferred-loading metadata.
 func TestGoldenMCPDiscoveryLanguages(t *testing.T) {
 	needsLarkLayer(t)
-	needsKnowledgeUIModule(t)               // the golden lists the kb_history_* tools
-	needsHealthModule(t)                    // the goldens list health_intake, the Health module's tool
-	ft := newFleetTest(t, personalModuleID) // the shared catalog captures Assistant discovery with Personal To-dos off
+	needsKnowledgeUIModule(t)                                // the golden lists the kb_history_* tools
+	needsHealthModule(t)                                     // the goldens list health_intake, the Health module's tool
+	ft := newFleetTest(t, personalModuleID, taskWorkspaceID) // the shared catalog captures discovery with the optional task modules off
 	ft.f.hello.Assistant.MachineID = "mac"
-	ctx := i18n.With(context.Background(), i18n.En) // request locale must not replace the owner's
+	setSettings(t, ft.s, func(v *Settings) { v.ToolFolding = ptr(false) }) // legacy catalog golden fixture (#23568)
+	ctx := i18n.With(context.Background(), i18n.En)                        // request locale must not replace the owner's
 	var originalNames []string
 	for _, lang := range []string{"zh-Hans", "en", "ja", "zh-Hans"} {
 		ft.f.mu.Lock()
@@ -79,7 +82,7 @@ func TestGoldenMCPDiscoveryLanguages(t *testing.T) {
 
 func TestMCPLanguageChangeInvalidatesDiscoveryCursor(t *testing.T) {
 	s, f := newQuietService(t)
-	before, changed := s.mcpChanges.snapshot()
+	before, changed := s.mcpChanges.Snapshot()
 	f.mu.Lock()
 	f.hello.Locale = "ja"
 	f.mu.Unlock()
@@ -89,7 +92,7 @@ func TestMCPLanguageChangeInvalidatesDiscoveryCursor(t *testing.T) {
 	default:
 		t.Fatal("tool watch was not invalidated")
 	}
-	after, _ := s.mcpChanges.snapshot()
+	after, _ := s.mcpChanges.Snapshot()
 	if after == before {
 		t.Fatal("language change kept stale revision")
 	}

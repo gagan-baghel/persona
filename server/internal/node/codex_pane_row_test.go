@@ -236,3 +236,48 @@ func TestCodexPaneOfARenamedJoinedThreadKeepsItsRow(t *testing.T) {
 			s.PaneID, s.SourceKind, s.CodexRoute, s.Capabilities)
 	}
 }
+
+func TestCodexPaneFormerTitleNamesAnotherThread(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		hook bool
+	}{
+		{"reported", false},
+		{"reported and observed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, f, path := cxTerminalNode(t, proto.StatusIdle, "0.177.3", "example", "high")
+			pane := n.agents[cxID]
+			pane.AgentSession = &host.AgentSession{Kind: "id", Value: cxID}
+			pane.Title = "Shared title | project"
+			const old = "0a000000-0000-4000-8000-000000000061"
+			now := time.Now()
+			writeRollout(t, n.home, old, pane.Cwd, now, now.Add(-time.Minute), event("task_complete"))
+			writeFile(t, filepath.Join(n.codexHome(), "session_index.jsonl"),
+				`{"id":"`+old+`","thread_name":"Shared title"}
+{"id":"`+cxID+`","thread_name":"Shared title"}
+{"id":"`+cxID+`","thread_name":"Renamed"}
+`)
+			if tc.hook {
+				n.codexHookPanes = map[string]string{cxPane: cxID}
+				n.codexHooks = map[string]codexHookState{cxID: {pane: cxPane, codexHookReport: codexHookReport{At: now, SessionID: cxID}}}
+			}
+			n.setAgents([]host.Agent{pane})
+			if got := n.sessionOfPane(cxPane); got != cxID {
+				t.Fatalf("pane belongs to %q, want %q", got, cxID)
+			}
+			writeFile(t, filepath.Join(n.codexHome(), "models_cache.json"), `{"models":[{"slug":"example","service_tiers":[{"id":"priority","name":"Fast"}]}]}`)
+			f.after(func(c herdrCall) {
+				if c.Method == "agent.prompt" && str(c.Params["text"]) == "/model --speed=fast" {
+					appendLine(t, path, codexSpeedEvent(time.Now(), "priority"))
+				}
+			})
+			if err := n.setSessionSpeed(context.Background(), cxID, "priority"); err != nil {
+				t.Fatal(err)
+			}
+			if row := paneRow(t, n, cxID); row.PaneID != cxPane || row.ServiceTier != "priority" {
+				t.Fatalf("wrong pane or speed after confirmation: %+v", row)
+			}
+		})
+	}
+}

@@ -1,5 +1,5 @@
 {
-  "section_running": "运行中",
+  "section_running": "进行中",
   "section_completed": "已完成",
   "empty": "当前会话暂无后台任务。",
   "back": "返回",
@@ -17,8 +17,6 @@
   "command_runtime": "运行时长",
   "command_started": "开始时间",
   "command": "命令",
-  "command_show_more": "显示完整命令",
-  "command_show_less": "收起",
   "output": "输出",
   "output_lines": "{count} 行",
   "output_tail_lines": "最近 {count} 行",

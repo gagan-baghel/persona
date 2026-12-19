@@ -14,7 +14,7 @@ import { useSyncExternalStore } from "react";
 /** The hub feature that says it has git/review: lib/types.ts, so the chat reads it without loading this module. */
 export { REVIEW_FEATURE } from "./types";
 
-export type ReviewScope = "uncommitted" | "branch" | "commit" | "turn";
+export type ReviewScope = "uncommitted" | "branch" | "commit" | "turn" | "session";
 
 export interface GitReviewFile {
   path: string;
@@ -38,7 +38,7 @@ export interface GitReview {
   scope: ReviewScope;
   session?: string;
   base: { hash?: string; short?: string; subject?: string; ref?: string; empty?: boolean };
-  target?: { hash?: string; short?: string; subject?: string; working?: boolean };
+  target?: { hash?: string; short?: string; subject?: string; ref?: string; working?: boolean };
   turn?: number;
   head?: { hash: string; short: string; branch?: string };
   files: GitReviewFile[];
@@ -70,11 +70,13 @@ export const loadReview = (mid: string, cwd: string, t: ReviewTarget, signal?: A
 /** One file asked for on its own (it came `big`): against the same base, so it is the same review. */
 export async function loadReviewFile(mid: string, cwd: string, res: GitReview, f: GitReviewFile): Promise<GitReviewFile | null> {
   const target: ReviewTarget =
-    res.scope === "turn"
-      ? { scope: "turn", session: res.session, base: res.base.hash, ...(res.target?.hash ? { target: res.target.hash } : { live: true }) }
-      : res.base.hash
-        ? { scope: "commit", base: res.base.hash }
-        : { scope: res.scope };
+    res.scope === "turn" || res.scope === "session"
+      ? { scope: res.scope, session: res.session, base: res.base.hash, ...(res.target?.hash ? { target: res.target.hash } : { live: true }) }
+      : res.scope === "branch" && res.target?.hash
+        ? { scope: "branch", base: res.base.ref || res.base.hash, target: res.target.ref || res.target.hash }
+        : res.base.hash
+          ? { scope: "commit", base: res.base.hash }
+          : { scope: res.scope };
   const got = await api<GitReview>(reviewURL(mid, cwd, target, f.old_path ? [f.old_path, f.path] : [f.path]));
   return got.files.find((x) => x.path === f.path) ?? null;
 }
@@ -87,11 +89,11 @@ export function reviewTotals(files: readonly GitReviewFile[]): { added: number; 
 /** The scope as a comment's `Diff:` line says it: `uncommitted`, `branch since <hash>`, `since <hash>`, `turn <hash>`
  *  (Git's own short hash of the base, unique in the repository). */
 export function reviewDiff(res: Pick<GitReview, "scope" | "base" | "target">): DiffScope {
-  if (res.scope === "turn" && res.base.empty) {
+  if ((res.scope === "turn" || res.scope === "session") && res.base.empty) {
     const target = res.target?.hash;
     return {
       kind: "review",
-      scope: "turn",
+      scope: res.scope,
       base: res.target?.short ?? target?.slice(0, 7) ?? "",
       emptyBase: true,
       ...(target ? { target } : {}),
@@ -107,7 +109,7 @@ export function reviewDiff(res: Pick<GitReview, "scope" | "base" | "target">): D
     ...(res.base.hash ? { baseHash: res.base.hash } : {}),
     ...(res.base.ref ? { ref: res.base.ref } : {}),
     ...(res.target?.hash ? { target: res.target.hash } : {}),
-    ...(res.scope === "turn" && res.target?.working ? { live: true } : {}),
+    ...((res.scope === "turn" || res.scope === "session") && res.target?.working ? { live: true } : {}),
   };
 }
 

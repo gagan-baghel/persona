@@ -2,7 +2,7 @@
   "color": [
     {
       "name": "persona_inline_code_ink",
-      "value": "#48484A"
+      "value": "#E6000000"
     },
     {
       "name": "persona_switcher_surface",
@@ -186,7 +186,7 @@
     },
     {
       "name": "persona_teal",
-      "value": "#087F8C"
+      "value": "#077682"
     },
     {
       "name": "persona_dock_warning",
@@ -331,6 +331,22 @@
     {
       "name": "persona_subtle_scrim",
       "value": "#33000000"
+    },
+    {
+      "name": "persona_photo_viewer_backdrop",
+      "value": "#EC111317"
+    },
+    {
+      "name": "persona_photo_viewer_control",
+      "value": "#442A2D33"
+    },
+    {
+      "name": "persona_media_badge",
+      "value": "#99000000"
+    },
+    {
+      "name": "persona_viewer_control",
+      "value": "#CC24262A"
     },
     {
       "name": "persona_floating_shadow",
@@ -560,36 +576,261 @@
       "name": "export_card_dark_positive_wash",
       "value": "#244CC38A"
     },
-    { "name": "persona_message_surface_own", "value": "#F0F0F3" },
-    { "name": "persona_beautiful_round_ink", "value": "#1F2124" },
-    { "name": "persona_composer_round_ink", "value": "#0D0D0D" },
-    { "name": "persona_beautiful_round_symbol", "value": "#F1F2F3" },
-    { "name": "persona_composer_round_symbol", "value": "#FFFFFF" },
-    { "name": "persona_beautiful_tool_ink", "value": "#62656B" },
-    { "name": "persona_composer_tool_ink", "value": "#000000" },
-    { "name": "persona_beautiful_surface", "value": "#FFFFFF" },
-    { "name": "persona_beautiful_composer_rim", "value": "#ECEDEF" },
-    { "name": "persona_beautiful_control", "value": "#F7F8F9" },
-    { "name": "persona_beautiful_segment_surface", "value": "#F2F2F3" },
-    { "name": "persona_beautiful_segment_rim", "value": "#ECEDEF" },
-    { "name": "persona_peer_action_shadow", "value": "#14000000" },
-    { "name": "persona_avatar_hue_0", "value": "#2E6FD0" },
-    { "name": "persona_avatar_hue_1", "value": "#1D7A4C" },
-    { "name": "persona_avatar_hue_2", "value": "#B35400" },
-    { "name": "persona_avatar_hue_3", "value": "#D62E5C" },
-    { "name": "persona_avatar_hue_4", "value": "#5856D6" },
-    { "name": "persona_switcher_offline", "value": "#8E8E93" },
-    { "name": "persona_drawer_shadow", "value": "#2E000000" },
-    { "name": "persona_decision_top_rim", "value": "#CCFFFFFF" },
-    { "name": "persona_space_tab_needs_border", "value": "#22318AFF" },
-    { "name": "persona_space_tab_working_border", "value": "#24F49B37" },
-    { "name": "persona_space_tab_unread_border", "value": "#2248B78C" },
-    { "name": "persona_patch_added_fill", "value": "#182CAB69" },
-    { "name": "persona_patch_removed_fill", "value": "#1CDA5350" },
-    { "name": "persona_button_primary_shadow", "value": "#24007AFF" },
-    { "name": "persona_readiness_shadow", "value": "#1A000000" },
-    { "name": "persona_swipe_danger_bg", "value": "#D93025" },
-    { "name": "persona_swipe_warning_bg", "value": "#B85D00" },
-    { "name": "persona_swipe_positive_bg", "value": "#1B7E39" }
+    {
+      "name": "persona_message_surface_own",
+      "value": "#F0F0F3"
+    },
+    {
+      "name": "persona_beautiful_round_ink",
+      "value": "#1F2124"
+    },
+    {
+      "name": "persona_composer_round_ink",
+      "value": "#0D0D0D"
+    },
+    {
+      "name": "persona_beautiful_round_symbol",
+      "value": "#F1F2F3"
+    },
+    {
+      "name": "persona_composer_round_symbol",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "persona_beautiful_tool_ink",
+      "value": "#62656B"
+    },
+    {
+      "name": "persona_composer_tool_ink",
+      "value": "#000000"
+    },
+    {
+      "name": "persona_beautiful_surface",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "persona_beautiful_composer_rim",
+      "value": "#ECEDEF"
+    },
+    {
+      "name": "persona_beautiful_control",
+      "value": "#F7F8F9"
+    },
+    {
+      "name": "persona_beautiful_segment_surface",
+      "value": "#F2F2F3"
+    },
+    {
+      "name": "persona_beautiful_segment_rim",
+      "value": "#ECEDEF"
+    },
+    {
+      "name": "persona_peer_action_shadow",
+      "value": "#14000000"
+    },
+    {
+      "name": "persona_avatar_hue_0",
+      "value": "#2E6FD0"
+    },
+    {
+      "name": "persona_avatar_hue_1",
+      "value": "#1D7A4C"
+    },
+    {
+      "name": "persona_avatar_hue_2",
+      "value": "#B35400"
+    },
+    {
+      "name": "persona_avatar_hue_3",
+      "value": "#D62E5C"
+    },
+    {
+      "name": "persona_avatar_hue_4",
+      "value": "#5856D6"
+    },
+    {
+      "name": "persona_switcher_offline",
+      "value": "#8E8E93"
+    },
+    {
+      "name": "persona_drawer_shadow",
+      "value": "#2E000000"
+    },
+    {
+      "name": "persona_decision_top_rim",
+      "value": "#CCFFFFFF"
+    },
+    {
+      "name": "persona_space_tab_needs_border",
+      "value": "#22318AFF"
+    },
+    {
+      "name": "persona_space_tab_working_border",
+      "value": "#24F49B37"
+    },
+    {
+      "name": "persona_space_tab_unread_border",
+      "value": "#2248B78C"
+    },
+    {
+      "name": "persona_patch_added_fill",
+      "value": "#182CAB69"
+    },
+    {
+      "name": "persona_patch_removed_fill",
+      "value": "#1CDA5350"
+    },
+    {
+      "name": "persona_button_primary_shadow",
+      "value": "#24007AFF"
+    },
+    {
+      "name": "persona_readiness_shadow",
+      "value": "#1A000000"
+    },
+    {
+      "name": "persona_swipe_danger_bg",
+      "value": "#D93025"
+    },
+    {
+      "name": "persona_swipe_warning_bg",
+      "value": "#B85D00"
+    },
+    {
+      "name": "persona_swipe_positive_bg",
+      "value": "#1B7E39"
+    },
+    {
+      "name": "persona_plan_surface",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "persona_plan_border",
+      "value": "#E4E4E4"
+    },
+    {
+      "name": "persona_plan_track",
+      "value": "#EBEBEB"
+    },
+    {
+      "name": "persona_plan_arc",
+      "value": "#909090"
+    },
+    {
+      "name": "persona_plan_secondary",
+      "value": "#656565"
+    },
+    {
+      "name": "persona_plan_current",
+      "value": "#191919"
+    },
+    {
+      "name": "persona_brand_claude",
+      "value": "#D97757"
+    },
+    {
+      "name": "persona_progress_text",
+      "value": "#49535F"
+    },
+    {
+      "name": "persona_reference",
+      "value": "#456681"
+    },
+    {
+      "name": "persona_activity",
+      "value": "#6B6F7B"
+    },
+    {
+      "name": "persona_diff_added_background",
+      "value": "#EAF4ED"
+    },
+    {
+      "name": "persona_diff_removed_background",
+      "value": "#FBEDEC"
+    },
+    {
+      "name": "persona_code_keyword",
+      "value": "#5A41A2"
+    },
+    {
+      "name": "persona_code_string",
+      "value": "#126554"
+    },
+    {
+      "name": "persona_code_literal",
+      "value": "#934B10"
+    },
+    {
+      "name": "export_card_light_danger",
+      "value": "#BA1A1A"
+    },
+    {
+      "name": "export_card_light_code_keyword",
+      "value": "#5A41A2"
+    },
+    {
+      "name": "export_card_light_code_string",
+      "value": "#126554"
+    },
+    {
+      "name": "export_card_light_code_literal",
+      "value": "#934B10"
+    },
+    {
+      "name": "export_card_dark_danger",
+      "value": "#FF6961"
+    },
+    {
+      "name": "export_card_dark_code_keyword",
+      "value": "#C4ADFF"
+    },
+    {
+      "name": "export_card_dark_code_string",
+      "value": "#88D8B5"
+    },
+    {
+      "name": "export_card_dark_code_literal",
+      "value": "#F0B27B"
+    },
+    {
+      "name": "persona_clay_top_highlight",
+      "value": "#CCFFFFFF"
+    },
+    {
+      "name": "persona_clay_rim",
+      "value": "#73FFFFFF"
+    },
+    {
+      "name": "persona_beautiful_ambient_shadow",
+      "value": "#0A000000"
+    },
+    {
+      "name": "persona_beautiful_key_shadow",
+      "value": "#0E000000"
+    },
+    {
+      "name": "persona_beautiful_card_ring",
+      "value": "#ECEDEF"
+    },
+    {
+      "name": "persona_beautiful_raised_ring",
+      "value": "#E0E2E5"
+    },
+    {
+      "name": "persona_beautiful_specular_top",
+      "value": "#99FFFFFF"
+    },
+    {
+      "name": "persona_beautiful_capsule_specular",
+      "value": "#24FFFFFF"
+    },
+    {
+      "name": "persona_skeleton_base",
+      "value": "#EBECEF"
+    },
+    {
+      "name": "persona_skeleton_shimmer",
+      "value": "#A6FFFFFF"
+    }
   ]
 }

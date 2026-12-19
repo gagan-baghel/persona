@@ -54,6 +54,14 @@ describe("the resize handle", () => {
     expect([h.getAttribute("aria-valuenow"), h.getAttribute("aria-valuemin"), h.getAttribute("aria-valuemax")]).toEqual(["300", "240", "480"]);
     expect(h.className).toContain("cursor-col-resize");
     expect(h.className).toContain("touch-none");
+    expect(h.className).toContain("focus:outline-none");
+    expect(h.className).toContain("focus-visible:outline-none");
+    expect(h.className).toContain("select-none");
+    expect(h.className).toContain("items-stretch");
+    expect(h.hasAttribute("data-dragging")).toBe(false);
+    const rail = h.querySelector("span")!;
+    expect(rail.className).not.toContain("h-8");
+    expect(rail.className).toContain("opacity-0");
   });
 
   it("drags a right edge: each step drawn, clamped, kept once at the end", () => {
@@ -64,6 +72,8 @@ describe("the resize handle", () => {
     expect(down.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(handle());
     expect(capture).toHaveBeenCalledWith(1);
+    expect(handle().hasAttribute("data-dragging")).toBe(true);
+    expect(handle().querySelector("span")!.className).toContain("opacity-100");
     // no text selection and the resize cursor everywhere while it goes
     expect(document.body.style.userSelect).toBe("none");
     expect(document.body.style.cursor).toBe("col-resize");
@@ -79,6 +89,7 @@ describe("the resize handle", () => {
     expect(calls.resize).toHaveBeenLastCalledWith(260);
     expect(calls.commit).not.toHaveBeenCalled();
     pointer(window, "pointerup", 60);
+    expect(handle().hasAttribute("data-dragging")).toBe(false);
     expect(calls.commit).toHaveBeenCalledTimes(1);
     expect(calls.commit).toHaveBeenCalledWith(260);
     expect(document.body.style.userSelect).toBe("");
@@ -106,8 +117,10 @@ describe("the resize handle", () => {
     expect(calls.commit).not.toHaveBeenCalled();
 
     pointer(handle(), "pointerdown", 100);
+    expect(handle().hasAttribute("data-dragging")).toBe(true);
     pointer(window, "pointermove", 150);
     pointer(window, "pointercancel", 150);
+    expect(handle().hasAttribute("data-dragging")).toBe(false);
     // a cancelled pointer (the browser took it for a scroll) commits what it reached: the column is already drawn there
     expect(calls.commit).toHaveBeenCalledWith(350);
   });

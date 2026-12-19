@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "quicknotes",
   "name": "Quick notes",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A sample of adding a feature to Persona Core without changing it: a page of short notes, an app-facing route and a hub feature flag.",
   "engines": {"extension_protocol": 1, "plugin_protocol": 1},
   "runtime": {
@@ -21,6 +21,32 @@
     ],
     "api": [
       {"id": "quicknotes", "prefix": "quicknotes", "features": ["quicknotes"]}
+    ],
+    "mcp_tools": [
+      {
+        "id": "quicknotes_find",
+        "description": "Find the owner's quick notes whose text has every given word (case does not matter); returns at most 20, newest first.",
+        "access": "read",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "words": {"type": "string", "description": "Words to look for, separated by spaces."}
+          },
+          "required": ["words"],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "prompt_sections": [
+      {
+        "id": "notes",
+        "files": {
+          "en": "assistant/notes.en.md",
+          "zh-Hans": "assistant/notes.zh-Hans.md",
+          "ja": "assistant/notes.ja.md"
+        },
+        "tools": ["quicknotes_find"]
+      }
     ]
   }
 }

@@ -1,5 +1,7 @@
 package persona.feature.chat
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -11,6 +13,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import coil3.ImageLoader
 import kotlinx.coroutines.CancellationException
@@ -24,11 +27,9 @@ import persona.core.contracts.Item
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.ChatRepository
 import persona.core.contracts.api.ChatSnapshot
-import persona.core.designsystem.AppStyle
 import persona.core.designsystem.JLoading
 import persona.core.designsystem.JNotice
 import persona.core.designsystem.JTextButton
-import persona.core.designsystem.PersonaTheme
 import persona.core.domain.lines.ChatLine
 import persona.core.domain.lines.EngineChanges
 import persona.core.domain.lines.EngineHistoryWindow
@@ -74,7 +75,8 @@ internal fun currentEngineSnapshot(snapshot: ChatSnapshot, windows: List<EngineH
     val ids = items.mapTo(hashSetOf()) { it.id }
     return snapshot.copy(items = items, hasOlder = snapshot.hasOlder && !complete,
         loadingOlder = snapshot.loadingOlder && !complete,
-        liveText = snapshot.liveText.filterKeys { it in ids }, streamingItemIds = snapshot.streamingItemIds.intersect(ids))
+        liveText = snapshot.liveText.filterKeys { it in ids }, streamingItemIds = snapshot.streamingItemIds.intersect(ids),
+        canonicalItemIds = snapshot.canonicalItemIds.filterKeys { it in ids })
 }
 
 /** Each load reads one page on demand. It neither subscribes to stopped sessions nor marks old messages seen. */
@@ -205,6 +207,7 @@ internal data class EarlierEngineLine(val window: EngineHistoryWindow, val line:
 /** Build each session's rows on its own sequence axis. A tool result cannot bind to a call in another engine. */
 internal fun earlierEngineLines(
     plan: EngineHistoryPlan, open: Set<EngineLineKey>, folds: Map<EngineLineKey, List<Item>>, showModelChanges: Boolean,
+    collaborationRoles: Boolean = false,
 ): List<EarlierEngineLine> = plan.sections.flatMap { (window, items) ->
     val rows = items.flatMap { item ->
         folds[EngineLineKey(window, item.id)]?.mapIndexed { index, expanded ->
@@ -212,8 +215,8 @@ internal fun earlierEngineLines(
         } ?: listOf(item.asLineItem())
     }
     val openWork = open.filter { it.window == window }.mapTo(mutableSetOf()) { it.item }
-    val lines = chatLines(rows, LineOptions(openWork = openWork, stale = true)).lines
-    val marked = EngineChanges.mark(if (showModelChanges) ModelChanges.mark(lines) else lines)
+    val lines = chatLines(rows, LineOptions(openWork = openWork, stale = true, collaborationRoles = collaborationRoles)).lines
+    val marked = EngineChanges.mark(if (showModelChanges) ModelChanges.mark(lines, collaborationRoles) else lines, collaborationRoles)
     marked.asReversed().map { EarlierEngineLine(window, it) }
 }
 
@@ -240,6 +243,7 @@ internal fun rememberEarlierEngines(
     windows: List<EngineHistoryWindow>,
     live: ChatSnapshot,
     ready: Boolean,
+    collaborationRoles: Boolean = false,
 ): EarlierEnginePresentation? {
     if (windows.isEmpty()) return null
     val store = remember(repository, current, windows) { EarlierEngineHistory(repository) }
@@ -252,9 +256,8 @@ internal fun rememberEarlierEngines(
     }
     val open = store.open
     val folds = store.folds
-    val glass = PersonaTheme.style == AppStyle.Glass
-    val lines by produceState(emptyList<EarlierEngineLine>(), plan.sections, open, folds, glass) {
-        value = withContext(Dispatchers.Default) { earlierEngineLines(plan, open, folds, glass) }
+    val lines by produceState(emptyList<EarlierEngineLine>(), plan.sections, open, folds, collaborationRoles) {
+        value = withContext(Dispatchers.Default) { earlierEngineLines(plan, open, folds, showModelChanges = true, collaborationRoles) }
     }
     return EarlierEnginePresentation(lines, plan.next, store.loading, store.failed, plan.missing, {
         plan.next?.let { next -> scope.launch { store.load(next, current, live) } }
@@ -266,38 +269,48 @@ internal fun LazyListScope.earlierEngineHistory(
     scope: CoroutineScope,
     loader: ImageLoader,
     style: ChatRenderStyle,
+    rowModifier: (String) -> Modifier,
     onReadFullText: (SessionKey, Item) -> Unit,
 ) {
     val workGroups = history.lines.mapNotNull { (window, line) -> (line as? ChatLine.Work)?.let { window to it.id } }.toSet()
-    for ((window, line) in history.lines) {
-        item(key = EarlierEngineLine(window, line).key, contentType = line.contentType()) {
+    for (entry in history.lines) {
+        val (window, line) = entry
+        item(key = entry.key, contentType = line.contentType()) {
             CompositionLocalProvider(LocalChatRowActions provides null, LocalChatChildren provides null,
-                LocalChatSubagents provides null, LocalChatWorkflows provides null, LocalReplyUsage provides emptyMap()) {
+                LocalChatSubagents provides null, LocalChatWorkflows provides null, LocalReplyUsage provides emptyMap(),
+                LocalReplyModels provides emptyMap(),
+                LocalReplyAnswers provides emptySet(), LocalReplyTranslation provides null) {
                 fun expand(item: Item) { scope.launch { history.store.expand(window, item) } }
                 val work = line as? ChatLine.Work
                 val folding = history.store.folding.filter { it.window == window }.mapTo(hashSetOf()) { it.item }
                 val failed = stringResource(R.string.chat_screen_fold_failed)
                 val errors = history.store.failedFolds.filter { it.window == window }.associate { it.item to failed }
-                ChatLineContent(line, window.session, loader, null,
-                    onToggle = { id ->
-                        if (history.store.toggle(window, id)) work?.steps?.filterIsInstance<WorkItem.Folded>()
-                            ?.forEach { expand(it.item.item) }
-                    },
-                    onFold = ::expand, folding = folding, foldErrors = errors, style = style,
-                    onFullText = { item -> onReadFullText(window.session, item) },
-                    showToolViews = line !is ChatLine.Step || (window to line.groupId) !in workGroups)
+                Box(rowModifier(entry.key)) {
+                    ChatLineContent(line, window.session, loader, null,
+                        onToggle = { id ->
+                            if (history.store.toggle(window, id)) work?.steps?.filterIsInstance<WorkItem.Folded>()
+                                ?.forEach { expand(it.item.item) }
+                        },
+                        onFold = ::expand, folding = folding, foldErrors = errors, style = style,
+                        onFullText = { item -> onReadFullText(window.session, item) },
+                        showToolViews = line !is ChatLine.Step || (window to line.groupId) !in workGroups)
+                }
             }
         }
     }
-    if (history.missing) item(key = "history-missing") { JNotice(stringResource(R.string.chat_engine_history_missing)) }
+    if (history.missing) item(key = "history-missing") {
+        Box(rowModifier("history-missing")) { JNotice(stringResource(R.string.chat_engine_history_missing)) }
+    }
     if (history.next != null) item(key = "history-more") {
-        when {
-            history.loading -> JLoading()
-            history.failed -> {
-                JNotice(stringResource(R.string.chat_engine_history_failed))
-                JTextButton(stringResource(R.string.chat_engine_history_retry), onClick = history.load)
+        Column(rowModifier("history-more")) {
+            when {
+                history.loading -> JLoading()
+                history.failed -> {
+                    JNotice(stringResource(R.string.chat_engine_history_failed))
+                    JTextButton(stringResource(R.string.chat_engine_history_retry), onClick = history.load)
+                }
+                else -> JTextButton(stringResource(R.string.chat_screen_load_older), onClick = history.load)
             }
-            else -> JTextButton(stringResource(R.string.chat_screen_load_older), onClick = history.load)
         }
     }
 }

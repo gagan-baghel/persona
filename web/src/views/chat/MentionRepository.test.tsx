@@ -10,8 +10,8 @@ import { t } from "../../i18n";
 import { loadPages } from "../../lib/lazy-page";
 import { getContexts, removeContext } from "../../lib/links";
 import { parseUserText } from "../../lib/turns";
-import { Composer, type Outgoing } from "./Composer";
-import type { MentionSource } from "./ComposerPanel";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
+import type { MentionSource } from "../shell/chat/ComposerPanel";
 import { changeComposerField, composerField, composerFieldText } from "./composer-test-field";
 
 const REPOSITORIES = [

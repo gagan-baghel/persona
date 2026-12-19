@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/url"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/extension"
@@ -63,7 +65,12 @@ func (h *Manager) UsageQuery(ctx context.Context, id, launcher string) (json.Raw
 // DirectUsageSources discovers installed and enabled contributions. Their settings version
 // prevents the gateway poller from reusing samples after the extension configuration changes.
 func (h *Manager) DirectUsageSources() []devices.DirectUsageSource {
-	if h == nil || h.extensions == nil {
+	if h == nil {
+		return nil
+	}
+	select {
+	case <-h.started: // publishes the extension registry before the devices' poller reads it
+	default:
 		return nil
 	}
 	var out []devices.DirectUsageSource
@@ -135,6 +142,11 @@ func directUsageKeysToClear(p *extension.Extension, old, next json.RawMessage) [
 	return keys
 }
 
+// keyNeedsURLError is the refusal of a key while the settings have no address for it (the route answers needs_url).
+type keyNeedsURLError struct{ error }
+
+func (e keyNeedsURLError) Unwrap() error { return e.error }
+
 func directUsageKeyNeedsURL(p *extension.Extension, name string, raw json.RawMessage) error {
 	if p.Full == nil {
 		return nil
@@ -160,4 +172,33 @@ func directUsageURL(value json.RawMessage) string {
 		return ""
 	}
 	return raw
+}
+
+// sameOrigin says whether two addresses have the same scheme, host and port (a default port written or not); two
+// empty ones do, an empty one and another do not.
+func sameOrigin(a, b string) bool {
+	if a == "" || b == "" {
+		return a == b
+	}
+	oa, ok1 := originOf(a)
+	ob, ok2 := originOf(b)
+	return ok1 && ok2 && oa == ob
+}
+
+func originOf(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "wss", "https":
+			port = "443"
+		case "ws", "http":
+			port = "80"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port), true
 }

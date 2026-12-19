@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -16,47 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-const externalPRSource = "https://github.com/example/app/pull/12"
-
-func externalPRParkArgs(source string) map[string]any {
-	evidence := testParkEvidence("external_event", "the upstream change", source, "The PR becomes terminal")
-	evidence["pr_event"] = "terminal"
-	return map[string]any{"verdict": "parked", "reason": "Waiting for the recorded external object",
-		"waiting_on": parkExternalEvent, "until": "2d",
-		"evidence": evidence}
-}
-
-type externalPRForge struct {
-	fakeForge
-	terminal string
-	calls    []string
-	before   func()
-}
-
-func (f *externalPRForge) PRStatus(_ context.Context, repo string, number int) (TodoPRStatus, error) {
-	f.calls = append(f.calls, fmt.Sprintf("%s#%d", repo, number))
-	if f.before != nil {
-		before := f.before
-		f.before = nil
-		before()
-	}
-	if repo == "example/app" && number == 12 {
-		return TodoPRStatus{State: f.terminal}, nil
-	}
-	return TodoPRStatus{State: "open", HeadOID: "other-head"}, nil
-}
-
-func externalPRReceipt(t *testing.T, task Todo) map[string]any {
-	t.Helper()
-	raw, _ := json.Marshal(task.Supervision.Reviews)
-	var reviews []map[string]any
-	if err := json.Unmarshal(raw, &reviews); err != nil || len(reviews) == 0 {
-		t.Fatalf("reviews: %s %v", raw, err)
-	}
-	receipt, _ := reviews[len(reviews)-1]["external_pr"].(map[string]any)
-	return receipt
-}
 
 // Existing entrypoints/raw JSON keep these compiling when the added production implementation is removed.
 func TestExternalPRParkWakesFromItsBoundObject(t *testing.T) {
@@ -318,10 +279,25 @@ func TestExternalPRParkRejectsOlderReceiptAndKeepsPollInterval(t *testing.T) {
 	}
 }
 
+// TestPRWaitAdmissionFreshWaitRefusal wires the prwait rules into task_review for a brand-new park. Reparks are
+// covered by TestExternalPRParkRechecksCapturedWait's sweep fence and must not run the admission refusal.
+func TestPRWaitAdmissionFreshWaitRefusal(t *testing.T) {
+	s, _, task := newSupervisedService(t)
+	holdDigest(s)
+	s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{12: {State: "closed"}}}
+	if _, err := reviewErr(s, task.ID, externalPRParkArgs(externalPRSource)); err == nil ||
+		!strings.Contains(err.Error(), "closed without merging") {
+		t.Fatalf("closed-unmerged fresh wait must be refused: %v", err)
+	}
+	if todoNow(s, task.ID).Supervision.parking() != nil {
+		t.Fatal("refused wait was parked")
+	}
+}
+
 func TestExternalPRParkReceiptAndReviewRecoverTogether(t *testing.T) {
 	ctx := context.Background()
 	store := &ledgerDown{DB: taskRecoveryDatabase(t)}
-	s, _, task := newSupervisedServiceOn(t, store)
+	s, _, task := newSupervisedServiceOn(t, overrideDB(store.DB, store))
 	runCardlessManager(t, s)
 	quietDigest(s)
 	holdDigest(s)
@@ -343,7 +319,7 @@ func TestExternalPRParkReceiptAndReviewRecoverTogether(t *testing.T) {
 	// must not claim the recovery wake from the next process.
 	stopCardlessManager(s)
 	store.down.Store(false)
-	again, previousHub := restartedOn(t, store)
+	again, previousHub := restartedOn(t, overrideDB(store.DB, store))
 	runCardlessManager(t, again)
 	quietDigest(again)
 	holdDigest(again)
@@ -355,7 +331,7 @@ func TestExternalPRParkReceiptAndReviewRecoverTogether(t *testing.T) {
 		t.Fatal("reconstruction did not retry and commit the same external source")
 	}
 	stopCardlessManager(again)
-	third, hub := restartedOn(t, store)
+	third, hub := restartedOn(t, overrideDB(store.DB, store))
 	quietDigest(third)
 	holdDigest(third)
 	if err := third.ensureTodosLoaded(ctx); err != nil {
@@ -406,7 +382,7 @@ func TestExternalPRParkReceiptAndReviewRecoverTogether(t *testing.T) {
 		t.Fatalf("recovered wake did not reach main with the receipt: %q", message)
 	}
 
-	fourth, _ := restartedOn(t, store)
+	fourth, _ := restartedOn(t, overrideDB(store.DB, store))
 	if err := fourth.ensureTodosLoaded(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -480,16 +456,16 @@ func TestQueuedExternalPRWakeStaysWithMainForLegacySideSupervisor(t *testing.T) 
 	}
 }
 
+// The bound PR is one the task delivers. On a PR it only waits on, conflicts are another task's to resolve
+// (TestPREventsRouteOnlyToTheDeliveringTask).
 func TestExternalPRParkWakesOnMergeConflict(t *testing.T) {
-	for _, association := range []string{"current", "earlier", "no association"} {
+	for _, association := range []string{"current", "earlier"} {
 		for _, event := range []string{"terminal", "terminal_or_review"} {
 			t.Run(association+"/"+event, func(t *testing.T) {
 				s, _, task := newSupervisedService(t)
 				holdDigest(s)
 				ctx := context.Background()
-				if association != "no association" {
-					s.setTaskStage(ctx, task.ID, "review", externalPRSource)
-				}
+				s.setTaskStage(ctx, task.ID, "review", externalPRSource)
 				if association == "earlier" {
 					s.setTaskStage(ctx, task.ID, "review", "https://github.com/example/app/pull/99")
 				}
@@ -499,33 +475,22 @@ func TestExternalPRParkWakesOnMergeConflict(t *testing.T) {
 					t.Fatal(err)
 				}
 				now := time.Now().UTC().Truncate(time.Second)
-
+				sweep := func(pr12 TodoPRStatus, after time.Duration) {
+					s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{12: pr12, 99: {State: "open", HeadOID: "other-head"}}}
+					s.sweepPRStatuses(ctx, now.Add(after))
+				}
 				// Open without conflicts stays parked.
-				s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{
-					12: {State: "open", HeadOID: "head-clean", Conflicts: false},
-					99: {State: "open", HeadOID: "other-head"},
-				}}
-				s.sweepPRStatuses(ctx, now)
+				sweep(TodoPRStatus{State: "open", HeadOID: "head-clean", Conflicts: false}, 0)
 				if got := todoNow(s, task.ID); got.Supervision.State != reviewParked || pendingReviewSignal(s, task.ID) {
 					t.Fatalf("clean open PR woke external park: state=%q pending=%v", got.Supervision.State, pendingKinds(s, task.ID))
 				}
-
 				// Conflicting without head OID stays parked.
-				s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{
-					12: {State: "open", Conflicts: true},
-					99: {State: "open", HeadOID: "other-head"},
-				}}
-				s.sweepPRStatuses(ctx, now.Add(deployRecheck))
+				sweep(TodoPRStatus{State: "open", Conflicts: true}, deployRecheck)
 				if got := todoNow(s, task.ID); got.Supervision.State != reviewParked || pendingReviewSignal(s, task.ID) {
 					t.Fatalf("conflict without head woke external park: state=%q pending=%v", got.Supervision.State, pendingKinds(s, task.ID))
 				}
-
 				// Open with conflicts + head wakes the external park once, without duplicating sigPRConflict.
-				s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{
-					12: {State: "open", HeadOID: "head-conflict-1", Conflicts: true},
-					99: {State: "open", HeadOID: "other-head"},
-				}}
-				s.sweepPRStatuses(ctx, now.Add(2*deployRecheck))
+				sweep(TodoPRStatus{State: "open", HeadOID: "head-conflict-1", Conflicts: true}, 2*deployRecheck)
 				got := todoNow(s, task.ID)
 				if got.Supervision.State != reviewPending || !slices.Equal(pendingKinds(s, task.ID), []string{sigReview}) {
 					t.Fatalf("conflicting bound PR did not wake once via sigReview: state=%q pending=%v", got.Supervision.State, pendingKinds(s, task.ID))
@@ -542,7 +507,6 @@ func TestExternalPRParkWakesOnMergeConflict(t *testing.T) {
 				if !ok || !strings.Contains(entry.Detail, "merge conflicts") || !strings.Contains(entry.Detail, "head-conflict-1") || !strings.Contains(entry.Detail, externalPRSource) || strings.Contains(entry.Detail, "pullrequestreview-0") {
 					t.Fatalf("conflict wake detail = %q (ok=%v)", entry.Detail, ok)
 				}
-
 				// Repeated sweep on the same conflicting head must not emit a duplicate sigPRConflict.
 				s.sweepPRStatuses(ctx, now.Add(3*deployRecheck))
 				if !slices.Equal(pendingKinds(s, task.ID), []string{sigReview}) {
@@ -553,71 +517,46 @@ func TestExternalPRParkWakesOnMergeConflict(t *testing.T) {
 	}
 }
 
+// The bound PR is the task's own delivery PR: TestPREventsRouteOnlyToTheDeliveringTask covers one it only waits on.
 func TestExternalPRParkConflictRespectsAgentRoutingAndFallback(t *testing.T) {
-	for _, association := range []string{"current", "no association"} {
-		for _, agentOnline := range []bool{true, false} {
-			name := fmt.Sprintf("%s/agent_online_%t", association, agentOnline)
-			t.Run(name, func(t *testing.T) {
-				agent := proto.Session{
-					SessionID: "agent-ext-park", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-					Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
+	for _, agentOnline := range []bool{true, false} {
+		t.Run(fmt.Sprintf("agent_online_%t", agentOnline), func(t *testing.T) {
+			s, f, task := newBoundPRTask(t, &memStore{}, prWorker("agent-ext-park"))
+			turnPREventsRouteOn(t, s)
+			ctx := context.Background()
+			if !agentOnline {
+				f.devices = []Device{{ID: "server", Name: "server", Online: true, Reachable: true}, {ID: "box", Name: "box", Online: false, Reachable: false}}
+			}
+			if _, err := reviewErr(s, task.ID, externalPRParkArgs(externalPRSource)); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC().Truncate(time.Second)
+			s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{12: {State: "open", HeadOID: "head-ext-1", Conflicts: true}}}
+			before := len(sentToAgent(f))
+			s.sweepPRStatuses(ctx, now)
+			got := todoNow(s, task.ID)
+			if agentOnline {
+				if sent := sentToAgent(f)[before:]; len(sent) != 1 || !strings.Contains(sent[0], "Event: pr_conflict") || !strings.Contains(sent[0], "head-ext-1") ||
+					got.Supervision.State != reviewParked || len(pendingKinds(s, task.ID)) != 0 {
+					t.Fatalf("expected 1 routed conflict to Agent and no supervisor wake, got %q: state=%q pending=%v", sent, got.Supervision.State, pendingKinds(s, task.ID))
 				}
-				s, f, task := newBoundPRTask(t, &memStore{}, agent)
-				turnPREventsRouteOn(t, s)
-				ctx := context.Background()
-				if association == "no association" {
-					s.reports.mu.Lock()
-					delete(s.reports.stages, task.ID)
-					s.reports.mu.Unlock()
-					s.todos.mu.Lock()
-					row := s.todos.todos[task.ID]
-					row.PRURL, row.PRs, row.PRStatus, row.OtherPRs = "", nil, nil, nil
-					s.todos.mu.Unlock()
-				}
-				if !agentOnline {
-					f.devices = []Device{
-						{ID: "server", Name: "server", Online: true, Reachable: true},
-						{ID: "box", Name: "box", Online: false, Reachable: false},
-					}
-				}
-				if _, err := reviewErr(s, task.ID, externalPRParkArgs(externalPRSource)); err != nil {
-					t.Fatal(err)
-				}
-				now := time.Now().UTC().Truncate(time.Second)
-				s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{
-					12: {State: "open", HeadOID: "head-ext-1", Conflicts: true},
-				}}
-				before := len(sentToAgent(f))
-				s.sweepPRStatuses(ctx, now)
-				got := todoNow(s, task.ID)
-				if agentOnline {
-					if sent := sentToAgent(f)[before:]; len(sent) != 1 || !strings.Contains(sent[0], "Event: pr_conflict") || !strings.Contains(sent[0], "head-ext-1") {
-						t.Fatalf("expected 1 routed conflict to Agent, got %q", sent)
-					}
-					if got.Supervision.State != reviewParked || len(pendingKinds(s, task.ID)) != 0 {
-						t.Fatalf("routed conflict unexpectedly woke supervisor: state=%q pending=%v", got.Supervision.State, pendingKinds(s, task.ID))
-					}
-					// Repeated sweep on the same head must dedup without sending or waking supervisor.
-					s.sweepPRStatuses(ctx, now.Add(deployRecheck))
-					if len(sentToAgent(f))-before != 1 || todoNow(s, task.ID).Supervision.State != reviewParked || len(pendingKinds(s, task.ID)) != 0 {
-						t.Fatalf("repeated sweep leaked send or supervisor wake: sends=%d state=%q pending=%v", len(sentToAgent(f))-before, todoNow(s, task.ID).Supervision.State, pendingKinds(s, task.ID))
-					}
-					return
-				}
-				// Agent offline: fallback must wake external park once via sigReview, without duplicate sigPRConflict.
-				if len(sentToAgent(f))-before != 0 {
-					t.Fatalf("offline Agent unexpectedly received sends")
-				}
-				if got.Supervision.State != reviewPending || !slices.Equal(pendingKinds(s, task.ID), []string{sigReview}) {
-					t.Fatalf("fallback did not wake external park cleanly: state=%q pending=%v", got.Supervision.State, pendingKinds(s, task.ID))
-				}
-				// Repeated sweep on same head does not add a duplicate sigPRConflict.
+				// Repeated sweep on the same head must dedup without sending or waking supervisor.
 				s.sweepPRStatuses(ctx, now.Add(deployRecheck))
-				if !slices.Equal(pendingKinds(s, task.ID), []string{sigReview}) {
-					t.Fatalf("fallback repeated sweep added duplicate wake: %v", pendingKinds(s, task.ID))
+				if len(sentToAgent(f))-before != 1 || todoNow(s, task.ID).Supervision.State != reviewParked || len(pendingKinds(s, task.ID)) != 0 {
+					t.Fatalf("repeated sweep leaked send or supervisor wake: sends=%d state=%q pending=%v", len(sentToAgent(f))-before, todoNow(s, task.ID).Supervision.State, pendingKinds(s, task.ID))
 				}
-			})
-		}
+				return
+			}
+			// Agent offline: fallback must wake external park once via sigReview, without duplicate sigPRConflict.
+			if sends := len(sentToAgent(f)) - before; sends != 0 || got.Supervision.State != reviewPending || !slices.Equal(pendingKinds(s, task.ID), []string{sigReview}) {
+				t.Fatalf("fallback did not wake external park cleanly: sends=%d state=%q pending=%v", sends, got.Supervision.State, pendingKinds(s, task.ID))
+			}
+			// Repeated sweep on same head does not add a duplicate sigPRConflict.
+			s.sweepPRStatuses(ctx, now.Add(deployRecheck))
+			if !slices.Equal(pendingKinds(s, task.ID), []string{sigReview}) {
+				t.Fatalf("fallback repeated sweep added duplicate wake: %v", pendingKinds(s, task.ID))
+			}
+		})
 	}
 }
 

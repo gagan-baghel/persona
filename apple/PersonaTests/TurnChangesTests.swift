@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Persona
+import PersonaModuleAPI
 import PersonaWire
 
 /// Completed Agent turn Changed Files card (#12016): shared `spec/fixtures/fold-changes` parity,
@@ -155,6 +156,83 @@ struct TurnChangesTests {
         ]
     }
 
+    @Test func processBlocksMoveWholeAnswerAndKeepTheTurnContents() throws {
+        var items = sampleEditExchange()
+        var thought = item(2, .thinking, text: "Check the example.")
+        thought.id = "sample-thought"
+        items.insert(thought, at: 1)
+        let answer = try #require(items.last)
+        items[items.count - 1].text = (1...95).map { "# Section \($0)\n\nText about the example." }.joined(separator: "\n\n")
+        let transcript = blocks(items)
+        var builder = ChatLines(openWork: [], openAll: true, includeTurnChanges: true, turnChangesCwd: "/workspace/app")
+        let native = builder.build(transcript, live: nil)
+        let defaultIDs = native.map(\.id)
+        let thoughtID = try #require(native.first { line in
+            if case .workStep(_, .step(.thought(let item)), _) = line.content { item.text == thought.text } else { false }
+        }?.id)
+        let headID = try #require(native.first { if case .work = $0.content { true } else { false } }?.id)
+        let files = try #require(changeLines(native).first)
+        let thoughtIndex = try #require(defaultIDs.firstIndex(of: thoughtID))
+        let answerIndex = try #require(defaultIDs.firstIndex(of: answer.id))
+        #expect(thoughtIndex < answerIndex)
+        #expect(defaultIDs.last == files.id)
+
+        builder.processLayout = processLayout(order: [.answer, .thinking, .workSteps, .turnChanges])
+        let placed = builder.build(transcript, live: nil)
+        #expect(Set(placed.map(\.id)) == Set(defaultIDs))
+        #expect(Array(placed.map(\.id).prefix(4)) == [items[0].id, answer.id, thoughtID, headID])
+        #expect(changeLines(placed).first?.changes == files.changes)
+        let split = ChatLines.splitAnswers(placed)
+        let answerRows = split.filter { $0.holds(answer.id) }
+        #expect(answerRows.count > 1)
+        #expect(Array(split.dropFirst().prefix(answerRows.count).map(\.id)) == answerRows.map(\.id))
+        #expect(split[answerRows.count + 1].id == thoughtID)
+
+        builder.openAll = false
+        #expect(builder.build(transcript, live: nil).map(\.id) == [items[0].id, answer.id, headID, files.id])
+        builder.openAll = true
+        builder.processLayout = processLayout(order: [.thinking, .workSteps, .answer, .turnChanges],
+                                              hidden: [.thinking, .workSteps, .turnChanges, .answer])
+        #expect(builder.build(transcript, live: nil).map(\.id) == [items[0].id, answer.id])
+
+        builder.processLayout = processLayout(order: [.thinking, .workSteps, .answer, .turnChanges], hidden: [.workSteps])
+        #expect(builder.build(transcript, live: nil).map(\.id) == [items[0].id, thoughtID, answer.id, files.id])
+    }
+
+    @Test func processBlocksPlaceStreamingTextOnceAndKeepWorkCollapsed() throws {
+        let transcript = blocks(Array(sampleEditExchange().dropLast()))
+        guard case .turn(let turn) = transcript.last else { Issue.record("Expected a live exchange"); return }
+        let builder = ChatLines(openWork: [], processLayout: processLayout(order: [.answer, .thinking, .workSteps, .turnChanges]))
+        let lines = builder.build(transcript, live: turn.id, streaming: true)
+        let anchor = lines.first(where: \.liveReplyBefore)
+        let work = try #require(anchor)
+        let rows = ChatLines.stackRows(lines: lines, placed: ([:], []), kept: [], leading: [.live], liveBefore: work.id)
+        #expect(rows.reversed().map(\.id) == [turn.id, "live", work.id])
+    }
+
+    @Test func hiddenWorkStillAllowsTheExistingFoldRowToLoadThinking() {
+        let fold = Fold(items: 3, tools: 1, thoughts: 1, until: nil, throughSeq: 4, throughID: "4#0")
+        let items = [item(1, .text, role: "user", text: "An example"), item(2, .fold, fold: fold),
+                     item(5, .text, text: "The answer")]
+        let layout = processLayout(order: [.answer, .thinking, .workSteps, .turnChanges], hidden: [.workSteps])
+        let lines = ChatLines(openWork: [], processLayout: layout).build(blocks(items), live: nil)
+        #expect(lines.prefix(2).map(\.id) == [items[0].id, items[2].id])
+        #expect(lines.contains { if case .workStep(_, .step(.folded), _) = $0.content { true } else { false } })
+        #expect(!lines.contains { if case .work = $0.content { true } else { false } })
+    }
+
+    private func processLayout(order: [MessageProcessBlock], hidden: Set<MessageProcessBlock> = []) -> MessageProcessLayout {
+        let region = MessageProcessBlock.registration(on: .iPhone)
+        let baseline = UIPlacementBucket(scope: .init("global"), regionId: region.id, entries: MessageProcessBlock.allCases.map {
+            .init(id: $0.id, binding: .init(hosts: ["ios"]), visibility: .pinned)
+        })
+        let override = UIPlacementBucket(scope: .init("ios:compact"), regionId: region.id,
+                                         entries: hidden.map { .init(id: $0.id, visibility: .hidden) }, order: order.map(\.id))
+        let projection = UIPlacementProjection(layout: .init(baseline: [baseline], overrides: [override]),
+                                               recommendation: .init(baseline: [baseline]), scope: .iPhone, region: region)
+        return MessageProcessLayout(projection, on: .iPhone)
+    }
+
     @Test func completedAgentExchangePlacesCardRightAfterFinalAnswerAndAfterSplitAnswerParts() {
         let items = sampleEditExchange()
         let builder = ChatLines(openWork: [], includeTurnChanges: true, turnChangesCwd: "/workspace/app")
@@ -295,7 +373,7 @@ struct TurnChangesTests {
         #expect(reencodedOlder.fold?.changes == nil)
         #expect(reencodedEmpty.fold?.changes == [])
         #expect(reencodedPopulated.fold?.changes == populated.fold?.changes)
-        #expect(ChatCache.folder == "chats-v25")
+        #expect(ChatCache.folder == "chats-v27")
     }
 
     // MARK: - Clipped counts, CRLF, >3 file expansion, and late-arriving cwd

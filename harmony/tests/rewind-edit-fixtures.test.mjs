@@ -51,9 +51,22 @@ const { ResourceRow } = await import('../entry/src/main/ets/models/Wire.ets');
 const { parseTailBranches } = await import('../entry/src/main/ets/core/RewindEdit.ts');
 const { HttpFailure } = await import('persona-rewind-edit:transport');
 
-const eligibilityFixture = JSON.parse(
-  readFileSync(new URL('../../spec/fixtures/rewind-edit/eligibility.json', import.meta.url), 'utf8')
-);
+function loadEligibilityFixture() {
+  const base = JSON.parse(
+    readFileSync(new URL('../../spec/fixtures/rewind-edit/eligibility.json', import.meta.url), 'utf8')
+  );
+  const overlay = JSON.parse(
+    readFileSync(new URL('../../spec/fixtures/rewind-edit/assistant-offline/eligibility.json', import.meta.url), 'utf8')
+  );
+  const byName = new Map(overlay.cases.map((c) => [c.name, c]));
+  const cases = base.cases.map((c) => byName.get(c.name) ?? c);
+  for (const c of overlay.cases) {
+    if (!base.cases.some((b) => b.name === c.name)) cases.push(c);
+  }
+  return { version: base.version, cases };
+}
+
+const eligibilityFixture = loadEligibilityFixture();
 const branchViewFixture = JSON.parse(
   readFileSync(new URL('../../spec/fixtures/rewind-edit/branch_view.json', import.meta.url), 'utf8')
 );

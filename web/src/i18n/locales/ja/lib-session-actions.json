@@ -32,5 +32,6 @@
   "codex_effort_high_detail": "より丁寧",
   "codex_effort_xhigh_detail": "より丁寧。その分遅く、コストも高め",
   "codex_effort_max_detail": "最も遅く、最も丁寧",
-  "codex_effort_ultra_detail": "最も丁寧。複数のサブエージェントに作業を分担させます · 使用量を大きく消費"
+  "codex_effort_ultra_detail": "最も丁寧。複数のサブエージェントに作業を分担させます · 使用量を大きく消費",
+  "effort_auto": "デフォルト"
 }

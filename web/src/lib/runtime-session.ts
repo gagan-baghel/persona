@@ -25,12 +25,17 @@ export async function exactSession(mid: string, sid: string, signal?: AbortSigna
   return (await exactLookup(mid, sid, signal, manager)).row;
 }
 
+/** Only a fresh, exact answer can authorize a send. A missing row must never open an archived prefix match. */
+export async function deliverySession(mid: string, sid: string, manager: string): Promise<Session | undefined> {
+  return (await exactLookup(mid, sid, undefined, manager, true)).row;
+}
+
 /** exactSession's row, and the revision of the index it was read at. */
-async function exactLookup(mid: string, sid: string, signal?: AbortSignal, manager?: string): Promise<{ row: Session | undefined; revision: string }> {
+async function exactLookup(mid: string, sid: string, signal?: AbortSignal, manager?: string, delivery = false): Promise<{ row: Session | undefined; revision: string }> {
   const archives = getState().features.includes("agent_session_archives");
   const params = new URLSearchParams({ summary: "0", limit: "50", machine_id: mid, session_id: sid, ...(archives ? { include_archived: "1" } : {}) });
   let page: ListPage<Session>;
-  try { page = await api<ListPage<Session>>(`/sessions?${params}`, { signal, ...(manager && { headers: { [MANAGER_HEADER]: manager } }) }); }
+  try { page = await api<ListPage<Session>>(`/sessions?${params}`, { signal, dedupe: !delivery, ...(manager && { headers: { [MANAGER_HEADER]: manager } }) }); }
   catch (error) {
     if (error instanceof ApiError && ([404, 405, 501].includes(error.status) || ["unsupported", "unsupported_feature", "not_supported"].includes(error.code ?? ""))) {
       throw new UnsupportedSessionLookup(t("runtime-session.unsupported"));
@@ -43,6 +48,7 @@ async function exactLookup(mid: string, sid: string, signal?: AbortSignal, manag
   }
   const row = page.sessions[0];
   if (row && (row.machine_id !== mid || row.session_id !== sid || typeof row.waiting === "boolean")) throw new UnsupportedSessionLookup(t("runtime-session.invalid_lookup"));
+  if (delivery) return { row, revision: page.revision };
   if (row?.archived) return { row: normalizeArchivedRow(row), revision: page.revision };
   if (!row && archives) {
     let infoMissing = false;

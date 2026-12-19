@@ -125,14 +125,25 @@ Other points:
 - A slot exits unexpectedly: the edge holds connections and restarts it with backoff; after 5 failed starts in a row, the edge exits itself and leaves it to the service manager.
 - The LAN address set in `public.tls_listen` is no longer on this machine (DHCP changed it): the edge does not hold that port, the slot cannot get its socket either (`ErrNoSocket`),
   so it starts normally with TLS off, the same as when the hub listens itself (`docs/assistant/onboarding.md` 4.1).
-- The edge itself does not update automatically with the hub; it changes only on service restart (the unit changed, or `hub switch` finds the edge protocol older than the new binary, exit code 3).
-  So the edge must stay very thin: forwarding, queuing, two slots, a control socket (`~/.persona/run/hub-edge.sock`, 0600).
+- After a self-update confirms and finishes cleanup, the local slot waits for idle before asking the edge to reload
+  its replaced executable. The edge checks that it is the confirmed slot's file, runs `upgrade check` and asks about
+  idle again. It stops accepting, releases the slot and execs the installed `hub run` under the same PID. Both
+  systemd and self-bound ports keep their TCP backlogs. Existing clients reconnect after the planned shutdown.
+  A failed check leaves the slot serving; a failed exec restarts it behind the old edge. Neither retries that file.
+- A manual `hub switch` alone does not reload the edge. A resident edge that predates the refresh request needs
+  one service restart to pick up the capability. `personad hub doctor` (or `persona-hub doctor`) can report a
+  replaced executable while the old edge still runs. Docker continues to manage its edge separately.
 
 Why not two hubs serving at once (that gateway's parallel switch): the hub has many things that can only exist once at a time: machine connections, assistant processes, bots, connectors, extensions, and database migrations.
 Old and new coexist only during the standby self-check, with a 1–2 second hold at handover. Measured (NAS, 2026-11-06): one switch took 0.68 seconds, with 607 requests across 4 concurrent streams during it and 0 failures.
 
-Cases that bypass the edge: Windows, Docker (image updates), `PERSONA_HUB_EDGE=0`, a data directory path that is too long (Unix socket address limit). In these the hub listens itself as before.
-The in-place exec problem on this path is fixed too: the fds from systemd are kept (close-on-exec), the flag is cleared before exec, and `LISTEN_FDS` / `LISTEN_PID` are passed along (`execKeepingListeners` in `listen.go`: it holds `syscall.ForkLock` for reading from clearing the flag to the exec, so no process started meanwhile inherits the sockets, and sets the flag again when the exec fails).
+Cases that bypass the edge: Windows, `PERSONA_HUB_EDGE=0`, and a data directory path that is too long (Unix socket address limit). In these the hub listens itself as before.
+In Docker deployments (`deploy/docker/compose.yaml`, [docker.md](docker.md)), `edge` runs in external-slots mode (`hub edge --external-slots`) holding the published ports while `hub-blue` and `hub-green` register over the shared `run/hub-edge.sock` control socket (`hub slot --register`). Host-side `deploy/docker/switch.sh` orchestrates `standby self-check → hold → SIGTERM old slot → activate standby` without mounting `docker.sock` in any container, and CI plus preflight (`scripts/ci/migration_contract_check.py`, `db.CheckEmbeddedMigrations`) enforce expand-only SQL migrations so N-1 stays compatible with the new schema during cutover.
+`osproc.ExecKeepingListeners` passes systemd's `LISTEN_FDS` and `LISTEN_PID` on a standalone exec. Edge
+refresh duplicates the live listeners before shutdown. For noncontiguous descriptors it passes their numbers in
+`PERSONA_HUB_EDGE_FDS` with `LISTEN_PID` rather than overwriting descriptors starting at 3. It clears close-on-exec
+under `syscall.ForkLock` and restores it on failure. `claimInherited` consumes the variables and seals the sockets
+before the replacement starts any children.
 
 ### Planned shutdown (`hub/restart.go`)
 
@@ -258,7 +269,7 @@ A manager that is not the hub's child keeps running when the hub stops: one made
   - Items are kept while the hub is not connected, and while older items still wait, so nothing overtakes them.
   - A push or update whose sending got no answer from the hub is kept too: the bus dropped, the call timed out, or the write failed. It may have arrived.
 - **Bounds.** Each kind is bounded on its own, so live updates never crowd out pushes: at most 1000 pushes and 200 updates, oldest out first.
-  - A push older than 24 hours is no news any more.
+  - A push older than 24 hours is no news any more. Source sync alerts also expire when their outage clears or the source is turned off. The manager checks current health before handing them to the hub.
   - A live update older than 10 minutes goes too. Apps of a hub that was away longer start a new event stream and load everything again ("Event resume"), and an old update would only take them back.
 - **What is not kept.** What the hub shows of the manager is reported whole on every connection anyway: the snapshot, the machines' sessions, the cards, the Live Activity.
 - **Handing over.** On every connection the manager first reports its state, its extensions (once they started, at most a minute) and its cards: a card's push needs the card, and an extension's update the extension. Only then does it send the outbox, oldest first, in batches (100 items, 4 MiB), with `manager.outbox {items:[{id, at, notification | message}]}` → `{done:[id…]}`, and it forgets what the hub took.

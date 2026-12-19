@@ -196,13 +196,19 @@ func KBDir(home string) string {
 		return def
 	}
 	var dir string
-	if json.Unmarshal(raw, &dir) != nil || strings.TrimSpace(dir) == "" {
+	if json.Unmarshal(raw, &dir) != nil {
 		return def
 	}
-	if rest, ok := strings.CutPrefix(dir, "~/"); ok {
-		if h, err := os.UserHomeDir(); err == nil {
-			dir = filepath.Join(h, rest)
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return def
+	}
+	if dir == "~" || strings.HasPrefix(dir, "~/") {
+		h, err := os.UserHomeDir()
+		if err != nil || h == "" {
+			return def
 		}
+		dir = filepath.Join(h, strings.TrimPrefix(strings.TrimPrefix(dir, "~"), "/"))
 	}
 	if !filepath.IsAbs(dir) {
 		dir = filepath.Join(DefaultDir(home), dir)

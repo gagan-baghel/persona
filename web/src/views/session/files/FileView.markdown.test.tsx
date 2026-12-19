@@ -11,16 +11,21 @@ vi.hoisted(() => {
 const requested: string[] = [];
 let markdownFile: FileContent;
 let referencedFile: FileContent | undefined;
-vi.mock("../../../lib/api", async (original) => ({
-  ...(await original<typeof import("../../../lib/api")>()),
-  api: async (route: string) => {
-    requested.push(route);
-    const path = new URL(route, "https://hub.invalid").searchParams.get("path");
-    if (path === markdownFile.path) return markdownFile;
-    if (path === referencedFile?.path) return referencedFile;
-    throw new Error(`unexpected request: ${route}`);
-  },
-}));
+vi.mock("../../../lib/api", async (original) => {
+  const { mockUrlSignResponse } = await import("../../../test/url-sign-fixture");
+  return {
+    ...(await original<typeof import("../../../lib/api")>()),
+    getToken: () => "tok",
+    api: async (route: string, init?: { json?: unknown }) => {
+      if (route === "/auth/url-sign") return mockUrlSignResponse(init);
+      requested.push(route);
+      const path = new URL(route, "https://hub.invalid").searchParams.get("path");
+      if (path === markdownFile.path) return markdownFile;
+      if (path === referencedFile?.path) return referencedFile;
+      throw new Error(`unexpected request: ${route}`);
+    },
+  };
+});
 vi.mock("../../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../../ui/atoms")>()), toast: vi.fn() }));
 
 const { FileView } = await import("./FileView");
@@ -78,9 +83,9 @@ async function open(mid: string, reply: FileContent) {
 }
 
 describe("FileView Markdown machine images", () => {
-  it("uses the encoded inline download URL for a streamed PNG descriptor", async () => {
+  it("uses a short-lived signed inline download URL for a streamed PNG descriptor", async () => {
     const img = await open("stream-machine", file({ stream: true, revision: "9-1" }));
-    expect(img.getAttribute("src")).toBe("/api/v1/machines/stream-machine/file/download?path=%2Fw%2Fdiagram.png&cwd=&inline=1&token=");
+    expect(img.getAttribute("src")).toBe("/api/v1/machines/stream-machine/file/download?path=%2Fw%2Fdiagram.png&cwd=&inline=1&sig=v1.test");
   });
 
   it("keeps a legacy base64 PNG as a data URL", async () => {
@@ -114,10 +119,22 @@ describe("FileView Markdown links", () => {
     expect(link.hasAttribute("href")).toBe(false);
   });
 
+  it("opens a local POSIX file URI from a Markdown preview", async () => {
+    const onOpenPath = await renderMarkdown("[Open](file:///tmp/Project%20notes.md)");
+    await act(async () => markdownLink().click());
+    expect(onOpenPath).toHaveBeenCalledExactlyOnceWith("/tmp/Project notes.md");
+  });
+
   it("opens a Windows relative link written with a backslash", async () => {
     const onOpenPath = await renderMarkdown(String.raw`[Open](..\x.md)`, { path: String.raw`C:\work\guide\README.md`, cwd: String.raw`C:\work` });
     await act(async () => markdownLink().click());
     expect(onOpenPath).toHaveBeenCalledExactlyOnceWith(String.raw`C:\work\x.md`);
+  });
+
+  it("keeps the source line when following a Windows file URI inside a preview", async () => {
+    const onOpenPath = await renderMarkdown("[Open](file:///C:/workspace/src/example.cs:28:5)");
+    await act(async () => markdownLink().click());
+    expect(onOpenPath).toHaveBeenCalledExactlyOnceWith(String.raw`C:\workspace\src\example.cs`, 28);
   });
 
   it("exposes a focusable link that opens with Enter", async () => {

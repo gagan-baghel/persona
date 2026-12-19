@@ -1,0 +1,74 @@
+# The memory dreaming's component mappings (internal/assistant/memorydream, #7891): the background loop that every
+# five minutes recovers the runs a restart left open and runs the two passes: the preferences pass, which turns the
+# owner's new words in the idle main conversation into a memory change applied on their computer, and the style pass,
+# which turns the owner's edits of approved sends into style proposals and regression cases; their review routes (the
+# runs' status and undo, the proposals' list, approval and rejection); and the visibility of their sources. The
+# existing memorydream package (the journal, the preferences pass's core, the proposals' and the style's stores)
+# becomes the component. Replay it from server/ on the commit before the move, after the two preparation commits (put
+# the root's side apart in memorydream_wire.go; reach the set from the root's tests through memory_dream_hooks.go):
+#   go run ./scripts/assistant_extract -tests -export-members \
+#     -set memory_dream.go,memory_dream_style.go,memory_dream_hooks.go,memory_dream_watermark_test.go \
+#     -field zzmemorydream -to internal/assistant/memorydream \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/memorydream.map rewrite
+# Then the hand edits, which the move's commit lists: the moved files name memorydream's own objects without the
+# package's qualifier, and drop its import; their aliases of its names give way to the names, and the aliases and
+# constants nothing reads go; the proposals' list, approval and rejection and verifyDreamStyleProposalRecord become
+# the component's methods; Loop and Routes get their docs; s.zzmemorydream.X becomes s.memoryDreams().X (memorydream_wire.go makes
+# the component on each use: it holds no state, so the Service gains no field); the generated zzmemorydream_wire.go
+# folds into memorydream_wire.go, whose adapter answers the narrow Host methods itself (the preparation's root methods
+# memoryDreamBinding, memoryDreamShadowed, memoryDreamHoldDeletes, memoryDreamSessionBusy and memoryDreamLogicalIndex
+# go); dreamHost reaches the owner's typed text through the Host (UserText); memorydream/host.go (the package doc,
+# the layer, the Host over platform.Base and platform.Routes with each method's doc, Component and New);
+# memorydream/shared.go (the copies below); memory_dream_hooks.go becomes memorydream/hooks.go under the hooks'
+# header; memory_dream_watermark_test.go becomes a test of the component; service_run.go, profile.go and
+# settings_tool.go come back from the commit before the move and keep calling the root's one-line forwarders
+# memoryDreamLoop and memoryDreamRoutes, and memoryDreamingOn and memoryDreaming, which stay in memorydream_wire.go.
+#
+# What stays in the root, and why: the two privacy gates (memorydream_wire.go): the origin isolation
+# (checkDreamStyleOriginBlocked and its guest and origin reads), which reads the guests', the origins' and the to-dos'
+# books under their locks, the info tags, the categories and the inbox's visibility of a session's origin, and the
+# knowledge base write check (memoryDreamStyleKBWriteAllowed), which reads the info tags; the settings switch the
+# settings' view and tool read (memoryDreamingOn, memoryDreaming); the owner's typed text as an extension reads it
+# (memoryDreamUserText); and the tests that run the memory dreaming through the whole Service (memory_dream_test.go,
+# memory_dream_style_test.go, memory_dream_same_seq_batch_test.go), on the hooks.
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host memoryDreamBinding Binding
+host memoryDreamShadowed ShadowedAssistant
+host checkDreamStyleOriginBlocked OriginBlocked
+host memoryDreamStyleKBWriteAllowed KBWriteAllowed
+host memoryDreamHoldDeletes HoldDeletes
+host memoryDreamSessionBusy SessionBusy
+host memoryDreamLogicalIndex LogicalIndex
+host ownerstyle OwnerStyle
+host ownerStyleHasBotInboxItem HasBotInboxItem
+host id ManagerID
+
+# Root objects: shared packages, and the component's own copies of the root's small helpers (shared.go, each naming
+# the root file it copies).
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident hasOutboundPrivacySignal outboundscan.HasSignal github.com/nwverse/persona/server/internal/assistant/outboundscan
+ident messageTarget outboundvoice.MessageTarget github.com/nwverse/persona/server/internal/assistant/outboundvoice
+ident larkChatFeed outboundvoice.LarkChatFeed github.com/nwverse/persona/server/internal/assistant/outboundvoice
+ident randomHex randomHex
+ident validSessionID validSessionID
+ident runSpace runSpace
+ident spaceOf spaceOf
+
+# What the rest of the package uses of the set, under the component's names.
+export memoryDreamLoop Loop
+export memoryDreamRoutes Routes
+export dreamBinding Binding
+export newDreamBinding NewBinding
+
+# The test hooks (memory_dream_hooks.go, which becomes hooks.go): what only the root's integration tests take of it.
+export dreamPreferencesNow DreamPreferencesNow
+export dreamStyleNow DreamStyleNow
+export dreamTickNow DreamTickNow
+export recoverDreamRunsNow RecoverDreamRunsNow
+export prepareDreamChangeNow PrepareDreamChangeNow
+export dreamStyleCheckpointKey DreamStyleCheckpointKey
+export dreamStyleMaxEntities DreamStyleMaxEntities

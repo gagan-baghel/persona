@@ -117,6 +117,7 @@ sealed class ChatEvent {
         val items_json: String,
         val history: String?,
         val to_seq: Long?,
+        val committed_to_seq: Long?,
         val has_more: Boolean
     ) : ChatEvent() {
 
@@ -127,6 +128,7 @@ sealed class ChatEvent {
             serializer.serialize_str(this.items_json)
             TraitHelpers.serialize_option_str(this.history, serializer)
             TraitHelpers.serialize_option_i64(this.to_seq, serializer)
+            TraitHelpers.serialize_option_i64(this.committed_to_seq, serializer)
             serializer.serialize_bool(this.has_more)
             serializer.decrease_container_depth()
         }
@@ -138,9 +140,10 @@ sealed class ChatEvent {
                 val items_json = deserializer.deserialize_str()
                 val history = TraitHelpers.deserialize_option_str(deserializer)
                 val to_seq = TraitHelpers.deserialize_option_i64(deserializer)
+                val committed_to_seq = TraitHelpers.deserialize_option_i64(deserializer)
                 val has_more = deserializer.deserialize_bool()
                 deserializer.decrease_container_depth()
-                return Reloaded(items_json, history, to_seq, has_more)
+                return Reloaded(items_json, history, to_seq, committed_to_seq, has_more)
             }
         }
     }

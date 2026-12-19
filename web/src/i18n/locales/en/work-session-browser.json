@@ -28,6 +28,6 @@
   "unknown_harness": "Unknown harness",
   "by_name": "Grouped by name",
   "empty": "No work sessions yet",
-  "legacy": "Showing the hub’s legacy session list. Update the hub to use combined filters, grouping, and full counts.",
+  "legacy": "Showing the Persona server’s legacy session list. Update the Persona server to use combined filters, grouping, and full counts.",
   "details": "Session details"
 }

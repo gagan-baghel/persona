@@ -86,7 +86,7 @@ func (h *Manager) adminExtensionRoutes(mux *http.ServeMux) {
 			if s == nil {
 				return
 			}
-			p := s.reg.Get(r.PathValue("id"))
+			p := s.reg.Snapshot(r.PathValue("id"))
 			if p == nil {
 				writeErrCode(w, http.StatusNotFound, "not_found", i18n.Err("hub-admin_extensions.not_found"))
 				return
@@ -130,7 +130,7 @@ func (h *Manager) adminExtensionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/admin/extensions", func(w http.ResponseWriter, r *http.Request) {
 		out := AdminExtensions{Extensions: []any{}, UploadMost: extension.PackageMost}
 		if h.extensions != nil {
-			for _, p := range h.extensions.reg.List() {
+			for _, p := range h.extensions.reg.Snapshots() {
 				out.Extensions = append(out.Extensions, detailOut(r, h.extensions.detail(r.Context(), p)))
 			}
 			out.CanInstall = h.extensions.reg.HasStore()
@@ -191,9 +191,10 @@ func (h *Manager) adminExtensionRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("POST /api/v1/admin/extensions/install", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			PreviewID string      `json:"preview_id"`
-			Digest    string      `json:"permissions_digest"`
-			Bundle    []bundleRef `json:"bundle,omitempty"`
+			PreviewID       string      `json:"preview_id"`
+			Digest          string      `json:"permissions_digest"`
+			DiscardRetained *bool       `json:"discard_retained,omitempty"`
+			Bundle          []bundleRef `json:"bundle,omitempty"`
 		}
 		if !readAdminJSON(w, r, &in) {
 			return
@@ -206,7 +207,13 @@ func (h *Manager) adminExtensionRoutes(mux *http.ServeMux) {
 			writeErrCode(w, http.StatusBadRequest, "confirm_required", i18n.Err("hub-admin_extensions.confirm_required"))
 			return
 		}
-		p, err := h.installExtensionPlan(r.Context(), "", in.PreviewID, in.Digest, in.Bundle, adminActor)
+		discard, valid := retentionChoice(r, "discard_retained", in.DiscardRetained, false)
+		if !valid {
+			writeErrCode(w, http.StatusBadRequest, "bad_request", i18n.Err("configuration.bad_request"))
+			return
+		}
+		ctx := extension.WithInstallConsent(r.Context(), extension.PreviewRef{PreviewID: in.PreviewID, Digest: in.Digest, DiscardRetained: discard})
+		p, err := h.installExtensionPlan(ctx, "", in.PreviewID, in.Digest, in.Bundle, adminActor)
 		if err != nil {
 			writeExtensionChangeError(w, r, http.StatusBadRequest, "install_failed", err)
 			return
@@ -236,7 +243,12 @@ func (h *Manager) adminExtensionRoutes(mux *http.ServeMux) {
 			writeExtensionResponseError(w, r, http.StatusConflict, "disabled", err)
 			return
 		}
-		writeJSON(w, detailOut(r, ps.detail(r.Context(), ps.reg.Snapshot(p.Record.ID))))
+		d, ok := ps.detailSnapshot(r.Context(), p.Record.ID)
+		if !ok {
+			writeErrCode(w, http.StatusNotFound, "not_found", i18n.Err("hub-admin_extensions.not_found"))
+			return
+		}
+		writeJSON(w, detailOut(r, d))
 	}))
 	mux.HandleFunc("POST /api/v1/admin/extensions/{id}/rollback", one(func(w http.ResponseWriter, r *http.Request, ps *extensions, p *extension.Extension) {
 		ps.packageMu.Lock()
@@ -261,7 +273,12 @@ func (h *Manager) adminExtensionRoutes(mux *http.ServeMux) {
 		if !ok {
 			return
 		}
-		writeJSON(w, detailOut(r, ps.switched(r.Context(), p.Record.ID, warnings)))
+		d, ok := ps.switched(r.Context(), p.Record.ID, warnings)
+		if !ok {
+			writeErrCode(w, http.StatusNotFound, "not_found", i18n.Err("hub-admin_extensions.not_found"))
+			return
+		}
+		writeJSON(w, detailOut(r, d))
 	}))
 	mux.HandleFunc("PUT /api/v1/admin/extensions/{id}/sandbox", func(w http.ResponseWriter, r *http.Request) {
 		h.putSandbox(w, r, adminActor) // the admin session's checks are the mux's (extension_sandbox.go)
@@ -279,24 +296,47 @@ func (h *Manager) adminExtensionRoutes(mux *http.ServeMux) {
 			writeErrCode(w, http.StatusBadRequest, "invalid_host", err)
 			return
 		}
-		writeJSON(w, detailOut(r, ps.detail(r.Context(), ps.reg.Get(p.Record.ID))))
+		d, ok := ps.detailSnapshot(r.Context(), p.Record.ID)
+		if !ok {
+			writeErrCode(w, http.StatusNotFound, "not_found", i18n.Err("hub-admin_extensions.not_found"))
+			return
+		}
+		writeJSON(w, detailOut(r, d))
 	}))
 	mux.HandleFunc("DELETE /api/v1/admin/extensions/{id}/egress/allow", one(func(w http.ResponseWriter, r *http.Request, ps *extensions, p *extension.Extension) {
 		if err := ps.revokeHost(r.Context(), p, r.URL.Query().Get("host"), adminActor); err != nil {
 			writeErrCode(w, http.StatusBadRequest, "invalid_host", err)
 			return
 		}
-		writeJSON(w, detailOut(r, ps.detail(r.Context(), ps.reg.Get(p.Record.ID))))
+		d, ok := ps.detailSnapshot(r.Context(), p.Record.ID)
+		if !ok {
+			writeErrCode(w, http.StatusNotFound, "not_found", i18n.Err("hub-admin_extensions.not_found"))
+			return
+		}
+		writeJSON(w, detailOut(r, d))
 	}))
-	mux.HandleFunc("DELETE /api/v1/admin/extensions/{id}", one(func(w http.ResponseWriter, r *http.Request, ps *extensions, p *extension.Extension) {
+	mux.HandleFunc("DELETE /api/v1/admin/extensions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		plugins := ps(w)
+		if plugins == nil {
+			return
+		}
 		var in struct {
-			KeepData bool `json:"keep_data"`
-			Cascade  bool `json:"cascade"` // switch off the extensions that depend on it
-			Members  bool `json:"members"` // a pack's members go with it
+			KeepData *bool `json:"keep_data"`
+			Cascade  bool  `json:"cascade"` // switch off the extensions that depend on it
+			Members  bool  `json:"members"` // a pack's members go with it
 		}
 		if !readAdminJSON(w, r, &in) {
 			return
 		}
-		h.uninstallPack(w, r, p.Record.ID, uninstallOptions{keepData: in.KeepData, members: in.Members, cascade: in.Cascade, owner: true, failureStatus: http.StatusConflict, actor: adminActor})
-	}))
+		keep, valid := retentionChoice(r, "keep_data", in.KeepData, true)
+		if !valid {
+			writeErrCode(w, http.StatusBadRequest, "bad_request", i18n.Err("configuration.bad_request"))
+			return
+		}
+		id := r.PathValue("id")
+		if !keep && plugins.purgeMissing(w, r, id, adminActor) {
+			return
+		}
+		h.uninstallPack(w, r, plugins.reg.CanonicalID(id), uninstallOptions{keepData: keep, members: in.Members, cascade: in.Cascade, owner: true, failureStatus: http.StatusConflict, actor: adminActor})
+	})
 }

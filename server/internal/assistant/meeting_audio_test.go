@@ -78,16 +78,21 @@ func TestAudioSocketRefusalsAreTheFirstFrame(t *testing.T) {
 func TestAudioSocketTrimmed(t *testing.T) {
 	h := newHubFixture(t)
 	setSettings(t, h.s, func(v *Settings) { days := 14; v.RecordingTextDays = &days }) // the text is kept forever by default
+	e := h.engine()
+	model := minutesModel{reply: `{"title":"Design review","decisions":[{"text":"Keep the cap","line":1}]}`}
+	// Set the test model before uploading, which schedules a background read of the engine.
+	e.Model, e.ModelFor = model, func(string) kb.Model { return model }
 	h.hubUpload(meetingRec, 1, map[string]any{"complete": true, "duration": 60.0, "ended_at": time.Now().UTC().Format(time.RFC3339),
 		"segments": []map[string]any{{"start": 0, "end": 9, "text": "We keep the cap."}}})
-	e := h.engine()
 	if _, err := recWrites(e).TranscriptionUpdate(meetingRec, func(t *kb.MeetingTranscription, _ kb.Recording) error {
 		t.State = kb.TranscriptionFailed
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	h.minutesFor(meetingRec, `{"title":"Design review","decisions":[{"text":"Keep the cap","line":1}]}`)
+	if e.RecordingProvider().WriteMinutes(t.Context(), 5) < 1 {
+		t.Fatal("no minutes written before trimming")
+	}
 	e.PruneRecordings(time.Now().AddDate(0, 0, 30))
 	if rec, _ := e.Store.Recording(meetingRec); rec == nil || !rec.Trimmed() {
 		t.Fatal("not trimmed")
@@ -174,6 +179,8 @@ func TestAudioSocketStartTakesAWholeTimeline(t *testing.T) {
 
 func wholeTimeline(t *testing.T, said string) {
 	h := newHubFixture(t)
+	// wholeTimeline exercises the 4–8 MB wire limit rather than shortHubTimes' 1s start-frame timeout.
+	recTimings(t, h.s, map[string]time.Duration{"audioStartWait": 10 * time.Second}, nil)
 	h.hubUpload(meetingRec, 1, nil)
 	roles := make([]map[string]any, 0, kb.MaxTimelineRoles)
 	for i := range kb.MaxTimelineRoles {

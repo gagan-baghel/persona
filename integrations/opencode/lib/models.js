@@ -1,9 +1,4 @@
 // Model catalog discovery, normalization, and resolution for opencode runtimes (plugin and ACP companion).
-// Supports:
-//  - opencode v2 plugin `ctx.model.list()` (`ModelV2Info[]` or `{ data: ModelV2Info[] }`)
-//  - opencode CLI `opencode models --verbose` (and plain `opencode models`)
-//  - ACP `session/new` / `config_option_update` `configOptions`
-//  - opencode config (`opencode.json` / `opencode.jsonc`) default `model` detection.
 
 import { execFile } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -142,6 +137,88 @@ export function extractEfforts(variants) {
   return PERSONA_EFFORTS.filter((e) => set.has(e))
 }
 
+function sanitizeLimit(limit) {
+  if (!limit || typeof limit !== 'object' || Array.isArray(limit)) return undefined
+  const out = {}
+  if (typeof limit.context === 'number' && Number.isFinite(limit.context)) out.context = limit.context
+  if (typeof limit.output === 'number' && Number.isFinite(limit.output)) out.output = limit.output
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function sanitizeVariants(variants) {
+  if (Array.isArray(variants)) {
+    const out = []
+    for (const v of variants) {
+      if (typeof v === 'string' && v.trim()) out.push(v.trim())
+      else if (typeof v?.id === 'string' && v.id.trim()) out.push({ id: v.id.trim() })
+    }
+    return out.length > 0 ? out : undefined
+  }
+  if (variants && typeof variants === 'object') {
+    const keys = Object.keys(variants)
+    if (keys.length === 0) return undefined
+    const out = {}
+    for (const k of keys) out[k] = {}
+    return out
+  }
+  return undefined
+}
+
+function hasStructuredModelMetadata(list) {
+  return Array.isArray(list) && list.some((m) => Boolean(m?.variants || m?.limit))
+}
+
+/**
+ * Parse JSON output of `opencode api model.list` (top-level array or `{ data: [...] }`).
+ * Strictly allowlists non-sensitive model metadata and drops fields such as `settings.apiKey`.
+ */
+export function parseApiModels(stdout) {
+  const text = String(stdout || '').trim()
+  if (!text) return []
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return []
+  }
+  const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.data) ? parsed.data : []
+  const out = []
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const rawModelId = typeof item.modelID === 'string' ? item.modelID.trim() : ''
+    const rawItemId = typeof item.id === 'string' ? item.id.trim() : ''
+    let providerID = typeof item.providerID === 'string' ? item.providerID.trim() : ''
+    let id = rawModelId || rawItemId
+    if (!id) continue
+    if (!providerID) {
+      const splitFromModel = splitModelId(id)
+      const splitFromItem = splitModelId(rawItemId)
+      if (splitFromModel.providerID && splitFromModel.modelID) {
+        providerID = splitFromModel.providerID
+        id = splitFromModel.modelID
+      } else if (splitFromItem.providerID) {
+        providerID = splitFromItem.providerID
+        if (!rawModelId && splitFromItem.modelID) id = splitFromItem.modelID
+      }
+    } else if (id.startsWith(`${providerID}/`)) {
+      id = id.slice(providerID.length + 1)
+    }
+    if (!id) continue
+    const limit = sanitizeLimit(item.limit)
+    const variants = sanitizeVariants(item.variants)
+    out.push({
+      providerID,
+      id,
+      name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : id,
+      ...(typeof item.status === 'string' ? { status: item.status } : {}),
+      ...(typeof item.enabled === 'boolean' ? { enabled: item.enabled } : {}),
+      ...(limit ? { limit } : {}),
+      ...(variants ? { variants } : {}),
+    })
+  }
+  return out
+}
+
 /**
  * Parse output of `opencode models --verbose` (or plain `opencode models`).
  * Verbose output alternates `<provider>/<model>` header lines and JSON objects.
@@ -182,14 +259,16 @@ export function parseCliModels(stdout) {
       try {
         const obj = JSON.parse(chunk.join('\n'))
         const { providerID, modelID } = splitModelId(line)
+        const limit = sanitizeLimit(obj.limit)
+        const variants = sanitizeVariants(obj.variants)
         out.push({
           providerID: obj.providerID || providerID,
-          id: obj.id || modelID,
+          id: obj.modelID || obj.id || modelID,
           name: obj.name || modelID,
           status: obj.status,
           enabled: obj.enabled,
-          limit: obj.limit,
-          variants: obj.variants,
+          limit,
+          variants,
         })
         continue
       } catch {
@@ -228,10 +307,12 @@ export function parseAcpEffortOptions(configOptions) {
   if (!Array.isArray(configOptions)) return { configId: '', currentEffort: '', efforts: [] }
   const opt = configOptions.find((c) => c && (
     c.id === 'variant' ||
+    c.id === 'effort' ||
     c.id === 'reasoning_effort' ||
     c.id === 'thought_level' ||
     c.category === 'reasoning' ||
-    c.category === 'effort'
+    c.category === 'effort' ||
+    c.category === 'thought_level'
   ))
   if (!opt) return { configId: '', currentEffort: '', efforts: [] }
   const rawCurrent = typeof opt.currentValue === 'string' ? opt.currentValue.trim().toLowerCase() : ''
@@ -244,12 +325,7 @@ export function parseAcpEffortOptions(configOptions) {
   return { configId: typeof opt.id === 'string' ? opt.id : '', currentEffort, efforts }
 }
 
-/**
- * Normalize raw opencode model records (from `ctx.model.list()`, CLI, or ACP) into:
- *  - `models`: Persona `AgentModel[]` (at most 200, default marked)
- *  - `windows`: Map of `provider\0model`, `provider/model`, and `model` -> context window
- *  - `defaultModel`: the selected default model id (or "")
- */
+/** Normalize raw opencode model records into Persona AgentModel[], context windows, and defaultModel. */
 export function normalizeModels(rawList, defaultModel = '') {
   const list = Array.isArray(rawList) ? rawList : Array.isArray(rawList?.data) ? rawList.data : []
   const wantDefault = typeof defaultModel === 'string' ? defaultModel.trim() : ''
@@ -260,42 +336,57 @@ export function normalizeModels(rawList, defaultModel = '') {
   for (const m of list) {
     if (!m || typeof m !== 'object') continue
     if (m.enabled === false) continue
-    const rawId = typeof m.id === 'string' ? m.id.trim() : ''
-    const providerID = typeof m.providerID === 'string' ? m.providerID.trim() : ''
+    const rawModelId = typeof m.modelID === 'string' ? m.modelID.trim() : ''
+    const rawItemId = typeof m.id === 'string' ? m.id.trim() : ''
+    let providerID = typeof m.providerID === 'string' ? m.providerID.trim() : ''
+    let rawId = rawModelId || rawItemId
+    if (!providerID && rawItemId && !rawId.includes('/')) {
+      const split = splitModelId(rawItemId)
+      if (split.providerID) providerID = split.providerID
+    } else if (providerID && rawId.startsWith(`${providerID}/`)) {
+      rawId = rawId.slice(providerID.length + 1)
+    }
     const qualified = typeof m.qualifiedId === 'string' && m.qualifiedId.trim()
       ? m.qualifiedId.trim()
       : qualifyModelId(providerID, rawId)
     if (!qualified || seen.has(qualified)) continue
     seen.add(qualified)
 
-    const ctxLimit = m.limit?.context
-    if (typeof ctxLimit === 'number' && ctxLimit > 0) {
-      if (providerID && rawId) windows.set(`${providerID}\0${rawId}`, ctxLimit)
-      windows.set(qualified, ctxLimit)
-      if (rawId) windows.set(rawId, ctxLimit)
-    }
-
+    const rawCtx = m.limit?.context
+    const ctxLimit = typeof rawCtx === 'number' && Number.isFinite(rawCtx) && rawCtx > 0 ? rawCtx : 0
     const efforts = extractEfforts(m.variants)
     const displayName = typeof m.name === 'string' && m.name.trim()
       ? (providerID && !m.name.includes('/') ? `${providerID}/${m.name.trim()}` : m.name.trim())
       : qualified
-    const isDefault = wantDefault !== '' && (
-      qualified === wantDefault ||
-      rawId === wantDefault ||
-      (providerID && `${providerID}:${rawId}` === wantDefault)
-    )
     entries.push({
       id: qualified,
       name: displayName,
-      ...(isDefault ? { default: true } : {}),
       ...(efforts.length ? { efforts } : {}),
       _deprecated: m.status === 'deprecated',
+      _rawId: rawId,
+      _providerID: providerID,
+      _ctxLimit: ctxLimit,
     })
   }
 
-  // Sort default first, non-deprecated before deprecated, preserving original relative order otherwise.
+  if (wantDefault !== '') {
+    const exactMatch = (e) => e.id === wantDefault || (e._providerID && `${e._providerID}:${e._rawId}` === wantDefault)
+    const chosen = entries.find((e) => !e._deprecated && exactMatch(e))
+      ?? entries.find(exactMatch)
+      ?? entries.find((e) => !e._deprecated && e._rawId === wantDefault)
+      ?? entries.find((e) => e._rawId === wantDefault)
+    if (chosen) chosen.default = true
+  }
+
   entries.sort((a, b) => Number(Boolean(b.default)) - Number(Boolean(a.default)) || Number(a._deprecated) - Number(b._deprecated))
-  const models = entries.slice(0, MAX_MODELS).map(({ _deprecated, ...rest }) => rest)
+  for (const e of entries) {
+    if (e._ctxLimit > 0) {
+      if (e._providerID && e._rawId) windows.set(`${e._providerID}\0${e._rawId}`, e._ctxLimit)
+      windows.set(e.id, e._ctxLimit)
+      if (e._rawId && !windows.has(e._rawId)) windows.set(e._rawId, e._ctxLimit)
+    }
+  }
+  const models = entries.slice(0, MAX_MODELS).map(({ _deprecated, _rawId, _providerID, _ctxLimit, ...rest }) => rest)
   const explicitDefault = models.find((m) => m.default)?.id || wantDefault || ''
   const resolvedDefault = explicitDefault || models[0]?.id || ''
   return { models, windows, defaultModel: resolvedDefault, explicitDefault }
@@ -360,19 +451,24 @@ export function resolveModel(input, catalog = []) {
 
 /** Build the runtime launcher entry for `runtime.hello` / `runtime.launchers`. */
 export function buildLauncher({ name = 'opencode', displayName = 'opencode', models = [], defaultModel = '' } = {}) {
-  const selected = models.find((m) => m.default)
+  const list = Array.isArray(models) ? models : []
+  const selected = list.find((m) => m.default)
   const model = selected?.id || defaultModel || ''
   return {
     name,
     agent: 'opencode',
     display_name: displayName || name,
     ...(model ? { model } : {}),
-    models,
+    models: list,
   }
 }
 
-/** Discover available models by invoking `opencode models --verbose` (no prompt, no token spend). */
-export function discoverCliModels({ bin = 'opencode', env = process.env, timeoutMs = DEFAULT_CLI_TIMEOUT_MS, signal } = {}) {
+/**
+ * Discover available models via CLI (no prompt, no token spend).
+ * Prefers `opencode models --verbose` (1.x), falls back to `opencode api model.list` (2.x) when `--verbose`
+ * fails or omits structured metadata, and finally degrades to plain `opencode models`.
+ */
+export async function discoverCliModels({ bin = 'opencode', env = process.env, timeoutMs = DEFAULT_CLI_TIMEOUT_MS, signal } = {}) {
   const run = (args) => new Promise((resolve, reject) => {
     execFile(bin, args, { env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, signal }, (err, stdout, stderr) => {
       if (err) {
@@ -383,13 +479,25 @@ export function discoverCliModels({ bin = 'opencode', env = process.env, timeout
       resolve(stdout)
     })
   })
-  return run(['models', '--verbose']).then((out) => {
-    const parsed = parseCliModels(out)
-    if (parsed.length > 0) return parsed
-    return run(['models']).then(parseCliModels)
-  }, async (err) => {
+
+  let verboseModels = []
+  try {
+    const out = await run(['models', '--verbose'])
+    verboseModels = parseCliModels(out)
+    if (hasStructuredModelMetadata(verboseModels)) return verboseModels
+  } catch (err) {
     if (signal?.aborted) throw err
-    const out = await run(['models'])
-    return parseCliModels(out)
-  })
+  }
+
+  try {
+    const out = await run(['api', 'model.list'])
+    const apiModels = parseApiModels(out)
+    if (apiModels.length > 0) return apiModels
+  } catch (err) {
+    if (signal?.aborted) throw err
+  }
+
+  if (verboseModels.length > 0) return verboseModels
+  const out = await run(['models'])
+  return parseCliModels(out)
 }

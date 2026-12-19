@@ -34,8 +34,8 @@ func TestInboxLarkAccount(t *testing.T) {
 			h.larkDefault.read = func(context.Context) (int, bool) { return ext, ext > 0 }
 			for i, s := range c.steps {
 				ext = s.ext
-				if got := h.inboxConfigView(context.Background()).LarkAccount; got != s.want {
-					t.Fatalf("step %d (extension %d, hub.json %d): lark_account %d, want %d", i, s.ext, c.config, got, s.want)
+				if cfg, err := h.inboxConfigView(context.Background()); err != nil || cfg.LarkAccount != s.want {
+					t.Fatalf("step %d (extension %d, hub.json %d): lark_account %d, want %d, error %v", i, s.ext, c.config, cfg.LarkAccount, s.want, err)
 				}
 			}
 		})
@@ -45,8 +45,8 @@ func TestInboxLarkAccount(t *testing.T) {
 // Without the Feishu extension running (no messaging source "lark"), the real read gives up and hub.json's is used.
 func TestInboxLarkAccountWithoutExtension(t *testing.T) {
 	h := &Manager{cfg: &Config{Lark: lark.Config{Account: 2}}}
-	if got := h.inboxConfigView(context.Background()).LarkAccount; got != 2 {
-		t.Fatalf("lark_account %d, want hub.json's 2", got)
+	if cfg, err := h.inboxConfigView(context.Background()); err != nil || cfg.LarkAccount != 2 {
+		t.Fatalf("lark_account %d, want hub.json's 2, error %v", cfg.LarkAccount, err)
 	}
 }
 

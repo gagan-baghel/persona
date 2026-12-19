@@ -39,7 +39,7 @@ func TestHubRelaysDurableHistoryCompleteness(t *testing.T) {
 			if err := json.Unmarshal(raw, &page); err != nil {
 				t.Fatal(err)
 			}
-			if page.Partial != flags.partial || page.Fallback != flags.fallback || len(page.Items) != 1 || page.Items[0].Stored == nil || page.Items[0].Stored.ItemID != "tool-1" || page.Items[0].Stored.Complete {
+			if page.Partial != flags.partial || page.Fallback != flags.fallback || len(page.Items) != 1 || page.Items[0].Stored == nil || page.Items[0].Stored.ItemID != "tool-1" || page.Items[0].Stored.Complete || page.Items[0].FullSize != 100000 || page.Items[0].Stored.SourceBytes != 100000 {
 				t.Fatalf("wrong durable history metadata for %+v: %s", flags, raw)
 			}
 		}

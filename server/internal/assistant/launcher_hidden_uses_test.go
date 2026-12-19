@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_launcher
+
 package assistant
 
 import (
@@ -7,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -17,7 +20,7 @@ func TestLauncherUsesForTheHideConfirmation(t *testing.T) {
 	f.launcherList = []proto.Launcher{{Name: "claude"}, {Name: "wrap"}, {Name: "spare"}}
 	s := newTestService(t, f)
 	setModel(t, s, "assistant", ModelBinding{Provider: "launcher.wrap"})
-	putTierProfiles(t, s, "economy", map[string]ModelTier{"review": {Launcher: "wrap"}}, nil)
+	putTierProfiles(t, s, "economy", map[string]models.ModelTier{"review": {Launcher: "wrap"}}, nil)
 	uses := func(name string) []string {
 		t.Helper()
 		w := request(s, http.MethodGet, "/api/v1/launchers/"+name+"/uses", "")
@@ -45,12 +48,12 @@ func TestLauncherUsesForTheHideConfirmation(t *testing.T) {
 // fitLauncher builds reaches agents.start_params' caller.
 func TestAgentStartTellsASwappedDefault(t *testing.T) {
 	s, _ := launcherFitHub(t) // Agents run "gateway", which only box has
-	ctx, note := withLauncherNote(context.Background())
+	ctx, note := models.WithLauncherNote(context.Background())
 	params, err := s.AgentStartParams(ctx, AgentStartParams{MachineID: "l4", Params: map[string]any{"cwd": "/home/me/src"}})
 	if err != nil || params["launcher"] == "gateway" || !strings.Contains(*note, "gateway") {
 		t.Fatalf("%v %q %v", params, *note, err)
 	}
-	ctx, note = withLauncherNote(context.Background())
+	ctx, note = models.WithLauncherNote(context.Background())
 	if _, err := s.AgentStartParams(ctx, AgentStartParams{MachineID: "box", Params: map[string]any{"cwd": "/Users/me/src"}}); err != nil || *note != "" {
 		t.Fatalf("box has it: %q %v", *note, err)
 	}

@@ -8,9 +8,12 @@ const pointer = vi.hoisted(() => ({ fine: true }));
 vi.mock("../../lib/viewport", async (original) => ({ ...(await original<typeof import("../../lib/viewport")>()), hasFinePointer: () => pointer.fine }));
 vi.mock("../../lib/api", async (original) => {
   const real = await original<typeof import("../../lib/api")>();
+  const { mockUrlSignResponse } = await import("../../test/url-sign-fixture");
   return {
     ...real,
-    api: vi.fn(async (path: string) => {
+    getToken: () => "tok",
+    api: vi.fn(async (path: string, init?: { json?: unknown }) => {
+      if (path === "/auth/url-sign") return mockUrlSignResponse(init);
       if (path.includes("/preview/servers")) return { servers: [{ name: "web", port: 5173, listening: true }] };
       if (path.includes("/ports/5173/open")) return { port: 5173, listening: true };
       throw new real.ApiError(404, "not found", {});

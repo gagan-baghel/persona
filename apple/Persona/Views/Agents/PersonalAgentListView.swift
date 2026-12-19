@@ -189,7 +189,7 @@ struct PersonalAgentListView: View {
     /// Removed (N), folded: what Remove from List took out, each with Restore. A new message brings one back by itself.
     private var removedSection: some View {
         Section {
-            DisclosureGroup(isExpanded: $showRemoved) {
+            DisclosureSection(isExpanded: $showRemoved) {
                 ForEach(list.removed) { s in
                     HStack(spacing: Theme.Space.m) {
                         PersonalAgentRow(session: s)

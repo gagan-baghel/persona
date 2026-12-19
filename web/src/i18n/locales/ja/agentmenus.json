@@ -1,5 +1,8 @@
 {
   "back_to_chat": "チャットに戻る",
+  "keep_in_unread": "未読に戻す",
+  "kept_in_unread": "未読に戻しました",
+  "keep_in_unread_failed": "未読に戻せませんでした：{error}",
   "mark_seen": "確認済みにする",
   "unpin": "固定を解除",
   "pin": "固定",
@@ -9,6 +12,7 @@
   "hand_to_persona": "Persona に任せる",
   "move_to_other_todo": "別のToDoに移動…",
   "link_to_todo": "ToDoに関連付け…",
+  "move_to_direction": "方向へ移動…",
   "unlink": "関連付けを解除",
   "copy_folder": "フォルダーのパスをコピー",
   "copy_resume": "再開コマンドをコピー",
@@ -27,10 +31,17 @@
   "space_header": "スペース {name}",
   "mark_all_seen_body_other": "未確認のセッション{count}件を確認済みにしますか？スマートフォンやほかのブラウザーでも確認済みになります。",
   "open_space": "スペースページを開く",
+  "open_spatial_window": "空間ウィンドウで開く",
+  "open_in_split": "分割ステージで開く",
   "archive": "アーカイブ",
   "close": "閉じる…",
   "archive_busy": "処理中：終わってからアーカイブしてください",
   "close_busy": "処理中：作業中、待機中、ループやサーバーの実行中は閉じられません",
   "archived_agents": "アーカイブ済みセッション",
-  "worktree_source_unavailable": "このリポジトリをワークツリー対応のターミナルワークスペースで開いてください。"
+  "worktree_source_unavailable": "このリポジトリをワークツリー対応のターミナルワークスペースで開いてください。",
+  "developer": "開発者向け",
+  "section_conversation": "会話",
+  "section_view": "表示",
+  "section_terminal": "ターミナル",
+  "section_organize": "整理"
 }

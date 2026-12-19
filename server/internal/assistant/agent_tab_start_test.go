@@ -1,9 +1,12 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -69,11 +72,43 @@ func TestTaskStartNamesTabAfterSlowModel(t *testing.T) {
 	}
 	params := renames[0]["rename"].(map[string]any)
 	if params["session_id"] != started.sid || params["tab_id"] != "w1:t1" ||
-		params["expected_tab_name"] != "inspect-the-failure" || params["tab_name"] != "async-login" {
+		params["expected_tab_name"] != "inspect-the-failure" || params["tab_name"] != "Async Login" {
 		t.Fatalf("guarded rename = %v", params)
 	}
-	if got := s.agentDisplayName("box", proto.Session{SessionID: started.sid}); got != "async-login" {
+	if got := s.agentNaming().DisplayName("box", proto.Session{SessionID: started.sid}); got != "Async Login" {
 		t.Fatalf("display title after the guarded rename = %q", got)
+	}
+}
+
+func TestLocalTabNameTaskStart(t *testing.T) {
+	s, f := newQuietService(t)
+	f.tabReply = "解决 PR #13875 合并冲突"
+	f.startReply = func(params map[string]any, sess *proto.Session) *proto.StartInstead {
+		requested, _ := params["tab_name"].(string)
+		sess.SpaceKind, sess.SlotID, sess.SlotName = "herdr", "w1:t1", requested
+		return nil
+	}
+	const title = "再解 PR #13875 合并冲突"
+	task := PlanTask{Title: title, Prompt: title, Machine: "box", Cwd: "/code/app", Readonly: true, Permission: "plan"}
+	_, sid, err := s.startTaskAgent(t.Context(), &task, false)
+	if err != nil || sid == "" {
+		t.Fatalf("start = %q, %v", sid, err)
+	}
+	waitAgentTabNaming(t, s)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.starts) != 1 || f.starts[0]["tab_name"] != "persona" {
+		t.Fatalf("want a task start with the persona placeholder, got %v", f.starts)
+	}
+	if len(f.tabAsked) != 1 || !strings.Contains(f.tabAsked[0], "<task>\n"+title+"\n</task>") || !strings.Contains(f.tabAsked[0], "<title_language>Chinese</title_language>") {
+		t.Fatalf("want the original task title and language hint sent for naming, got %v", f.tabAsked)
+	}
+	if len(f.sends) != 1 {
+		t.Fatalf("renames = %v", f.sends)
+	}
+	rename := f.sends[0]["rename"].(map[string]any)
+	if rename["session_id"] != sid || rename["expected_tab_name"] != "persona" || rename["tab_name"] != "解决 PR #13875 合并冲突" {
+		t.Fatalf("guarded rename = %v", rename)
 	}
 }
 
@@ -155,7 +190,7 @@ func TestLateTabNameWaitsForStartedTab(t *testing.T) {
 		t.Fatalf("session reads = %d, renames = %v", gets, f.sends)
 	}
 	params := f.sends[0]["rename"].(map[string]any)
-	if params["tab_id"] != "w1:t1" || params["expected_tab_name"] != "inspect-the-failure" || params["tab_name"] != "async-login" {
+	if params["tab_id"] != "w1:t1" || params["expected_tab_name"] != "inspect-the-failure" || params["tab_name"] != "Async Login" {
 		t.Fatalf("guarded rename after the tab appeared = %v", params)
 	}
 }
@@ -201,21 +236,30 @@ func TestOrcaStartTabNamedLater(t *testing.T) {
 		t.Fatalf("renames = %v", f.sends)
 	}
 	params := f.sends[0]["rename"].(map[string]any)
-	if params["tab_id"] != "tab1" || params["expected_tab_name"] != "inspect-the-failure" || params["tab_name"] != "async-login" {
+	if params["tab_id"] != "tab1" || params["expected_tab_name"] != "inspect-the-failure" || params["tab_name"] != "Async Login" {
 		t.Fatalf("guarded rename of the Orca tab = %v", params)
 	}
 }
 
-func waitAgentTabNaming(t *testing.T, s *Service) {
-	t.Helper()
-	done := make(chan struct{})
-	go func() {
-		s.agentNames.runs.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("background tab naming did not finish")
+func TestAgentTabNamingLanguagesAndPrefix(t *testing.T) {
+	for _, tc := range []struct{ prompt, reply, wantLang, want string }{
+		{"[体验测试] 复测：只读列出 ~/persona-test-hub 的文件…", "只读列出测试目录的文件", "Chinese", "[体验测试] 只读列出测试目录的文件"},
+		{"[体验测试] 复测：只读列出 ~/persona-test-hub 的文件…", "list-test-hub-files", "Chinese", ""},
+		{"[Test] List files in ~/persona-test-hub", "List test hub files", "English", "[Test] List test hub files"},
+		{"[体験テスト] ~/persona-test-hub のファイルを一覧表示", "テストディレクトリのファイル一覧", "Japanese", "[体験テスト] テストディレクトリのファイル一覧"},
+	} {
+		s, f := newQuietService(t)
+		f.tabReply = tc.reply
+		s.nameAgentTabLater(assistantwire.AgentTabNameStart{MachineID: "box", SessionID: "s1", TabID: "w1:t1", ExpectedTabName: "persona", NameFrom: tc.prompt})
+		waitAgentTabNaming(t, s)
+		if len(f.tabAsked) != 1 || !strings.Contains(f.tabAsked[0], "<title_language>"+tc.wantLang+"</title_language>") {
+			t.Fatalf("prompt=%q asked=%v wantLang=%q", tc.prompt, f.tabAsked, tc.wantLang)
+		}
+		if got := s.agentNaming().DisplayName("box", proto.Session{SessionID: "s1"}); got != tc.want {
+			t.Fatalf("prompt=%q reply=%q display=%q want=%q", tc.prompt, tc.reply, got, tc.want)
+		}
+		if tc.want != "" && (len(f.sends) != 1 || f.sends[0]["rename"].(map[string]any)["tab_id"] != "w1:t1" || f.sends[0]["rename"].(map[string]any)["tab_name"] != tc.want) {
+			t.Fatalf("prompt=%q rename=%v", tc.prompt, f.sends)
+		}
 	}
 }

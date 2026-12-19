@@ -20,7 +20,7 @@ import { KeyBar } from "./KeyBar";
 import { saveKeyBar, savedKeyBar } from "./keybar-pref";
 import { PaneActions } from "./PaneActions";
 import { ShortcutsEditor } from "./Shortcuts";
-import { AppearanceRow, OptionsPopover } from "./TerminalOptions";
+import { AppearanceRow, OptionsPopover, RendererRow, TerminalLabsDialog } from "./TerminalOptions";
 import { UploadStatus } from "./UploadStatus";
 
 const nothing = () => () => {};
@@ -92,6 +92,7 @@ export function FullTerminal({
   const [keyBar, setKeyBar] = useState(savedKeyBar);
   const [editing, setEditing] = useState(false);
   const [options, setOptions] = useState<HTMLElement | null>(null);
+  const [labs, setLabs] = useState(false);
   const [find, dispatchFind] = useReducer(findReducer, FIND_CLOSED);
   const [menu, setMenu] = useState<{ x: number; y: number; selection: boolean } | null>(null);
   // the terminal's own light / dark (Terminal settings › Appearance): its screen takes that scheme's tokens
@@ -316,11 +317,16 @@ export function FullTerminal({
         )}
       </div>
       {feed && v && v.ready && keyBar && <KeyBar feed={feed} v={v} onEditShortcuts={() => setEditing(true)} />}
-      {options && (
+      {options && v && (
         <OptionsPopover anchor={options} label={t("terminal-full.settings")} onClose={() => setOptions(null)}>
           <AppearanceRow />
+          <RendererRow v={v} onOpenLabs={() => {
+            setOptions(null);
+            setLabs(true);
+          }} />
         </OptionsPopover>
       )}
+      <TerminalLabsDialog open={labs} onClose={() => setLabs(false)} />
       {menu && (
         <Menu
           items={menuItems()}

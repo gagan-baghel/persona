@@ -1,4 +1,8 @@
 {
   "forbidden": "This device cannot search chats",
-  "changed": "Search results changed. Please try your search again."
+  "changed": "Search results changed. Please try your search again.",
+  "invalid_request": "Invalid AI search request",
+  "blocked_model": "The requested model is excluded from AI search",
+  "unknown_model": "Requested AI search model is not available",
+  "failed": "AI search failed"
 }

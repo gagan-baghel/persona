@@ -53,6 +53,13 @@ internal fun canRetryEmptyResponse(
 ): Boolean = !readOnly && canSend && !pending && !guards.suppressesLatest && !stoppedAgent && !ended && !replaced
 
 /**
+ * Only the trailing [ChatLine.EmptyResponse] may offer Retry (matching web `ChatView.tsx` `line.id === lastLine?.id`):
+ * historical empty turns never expose Retry so users cannot resend an old prompt out of order.
+ */
+internal fun emptyRetryLine(lines: List<ChatLine>, canRetry: Boolean): String? =
+    if (!canRetry) null else (lines.lastOrNull() as? ChatLine.EmptyResponse)?.id
+
+/**
  * Fallback row rendered when a user turn settled with no assistant reply text (web `EmptyResponse.tsx`, #14014).
  * Reuses the chat page's existing send/retry callback via [LocalChatRowActions] and recovers truncated user messages
  * through [ChatRowActions.fullText].
@@ -61,7 +68,7 @@ internal fun canRetryEmptyResponse(
 @Composable
 internal fun EmptyResponseRow(line: ChatLine.EmptyResponse) {
     val actions = LocalChatRowActions.current
-    val onRetryEmpty = actions?.onRetryEmpty
+    val onRetryEmpty = actions?.takeIf { it.emptyRetryLineId == line.id }?.onRetryEmpty
     val scope = rememberCoroutineScope()
     var busy by remember(line.id) { mutableStateOf(false) }
     var failed by remember(line.id) { mutableStateOf(false) }

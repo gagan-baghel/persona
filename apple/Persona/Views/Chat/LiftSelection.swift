@@ -85,8 +85,10 @@ extension View {
     /// which any part can be selected and copied. Everywhere else they are drawn as they are. parts: an answer drawn in
     /// parts (a lazy stack of them), the lines its parts start on (`AnswerParts.Part.line`): the text view holds all
     /// of its words, its lines on the chat's in each part laid out (`ShownWords.segments`).
-    func selectableInLift(_ text: String, as words: LiftWords, parts: [Int]? = nil) -> some View {
-        modifier(SelectableInLift(text: text, words: words, parts: parts))
+    /// translation: the reply's row (`ReplyTranslations.row`): while its translation shows instead of the words, those
+    /// are the words laid out, in place or under each block (#21598).
+    func selectableInLift(_ text: String, as words: LiftWords, parts: [Int]? = nil, translation: ReplyTranslationRow? = nil) -> some View {
+        modifier(SelectableInLift(text: text, words: words, parts: parts, translation: translation))
     }
 }
 
@@ -99,6 +101,7 @@ private struct SelectableInLift: ViewModifier {
     var text: String
     var words: LiftWords
     var parts: [Int]?
+    var translation: ReplyTranslationRow?
     /// The width the words were offered, which they wrap at (they may take less): the text view wraps there too.
     @State private var place = LiftPlace()
 
@@ -112,8 +115,9 @@ private struct SelectableInLift: ViewModifier {
                         // Past the words by a handle's reach on every side, the words where they are (its inset): a
                         // knob over the first line or under the last is in it, to be dragged.
                         let reach = Theme.Lift.handleReach
-                        LiftTextView(text: source, words: words, parts: parts ?? [], select: select, menu: menu, place: place,
-                                     segments: shown.segments)
+                        let drawn = drawn
+                        LiftTextView(text: source(drawn.text), words: words, parts: drawn.parts, select: select, menu: menu,
+                                     place: place, segments: shown.segments)
                             .frame(width: geo.size.width + 2 * reach, height: geo.size.height + 2 * reach)
                             .offset(x: -reach, y: -reach)
                     }
@@ -130,9 +134,16 @@ private struct SelectableInLift: ViewModifier {
         if parts == nil { RecordsOffer(place: place) { words } } else { words }
     }
 
+    /// The words drawn: a reply's translation while it shows instead of them (in place or under each block, read only
+    /// while selecting), and the lines its parts start on.
+    private var drawn: (text: String, parts: [Int]) {
+        guard let entry = translation?.shown(for: text) else { return (text, parts ?? []) }
+        return entry.selectable(parts: parts ?? [])
+    }
+
     /// The words as the chat draws them: a reply's paths that are there, written as code, are linked as words in the
     /// body's font, not as code (`LinkedMarkdown.linkable`, `PathMarkdown.linked(plainCode:)`), and so laid out here.
-    private var source: String {
+    private func source(_ text: String) -> String {
         #if os(iOS)
         guard case .reply = words, let scope else { return text }
         let paths = PathMarkdown(text)
@@ -246,7 +257,13 @@ private struct LiftTextView: UIViewRepresentable {
             v.quote = nil
         }
         v.ended = { menu.endSelection() }
-        v.copied = { menu.close() }
+        v.copyWords = { picked in
+            switch words {
+            case .plain: menu.copy(ReplyText.copyText(picked), asMarkdown: false)
+            case .reply: menu.copySelection(picked)
+            }
+            menu.close()
+        }
         v.begin(select)
     }
 
@@ -309,7 +326,7 @@ final class LiftUITextView: UITextView, UITextViewDelegate, UIEditMenuInteractio
     private var picked = false
     var quote: ((String) -> Void)?
     var ended: () -> Void = {}
-    var copied: () -> Void = {}
+    var copyWords: ((NSAttributedString) -> Void)?
     /// A finger on the words (in the window), where it went down, the selection then, and which end of it the finger
     /// drags: the handle it went down on, or the end a change of the selection moved (a press's, word by word); held at
     /// an edge it scrolls on (`edgeTick`).
@@ -461,6 +478,9 @@ final class LiftUITextView: UITextView, UITextViewDelegate, UIEditMenuInteractio
         var found: [(start: Int, part: Int, line: LiftLayout.SnapLine)] = []
         var codes: Set<Int> = []
         var shifts: [Int: CGFloat] = [:]
+        // The quote the line before was in: the line after a quote is fresh, since a long quote's Show Full Text /
+        // Show Less row (`ReplyQuote`, #23900) puts room under it the text view has no line for.
+        var lastQuote: Int?
         layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: textContainer)) { rect, _, _, range, _ in
             let chars = self.layout.characterRange(forGlyphRange: range, actualGlyphRange: nil)
             let s = text.substring(with: chars)
@@ -468,11 +488,15 @@ final class LiftUITextView: UITextView, UITextViewDelegate, UIEditMenuInteractio
             shifts[range.location] = self.wrappedStart(rect, range, chars.location, text) ?? self.narrowedBracket(range, chars.location, text)
             let block = self.storage.attribute(.replyBlock, at: chars.location, effectiveRange: nil) as? ReplyBlock
             let id = block.map { ObjectIdentifier($0).hashValue }
-            // A code block's first line, under its title bar: on the chat's next line, wherever the bar put it.
-            let fresh = block?.kind == .code && id.map { codes.insert($0).inserted } == true
+            // A code block's first line, under its title bar: on the chat's next line, wherever the bar put it; so is
+            // the first line after a quote, under its fold's row.
+            let quote = block?.kind == .quote ? id : nil
+            let fresh = (block?.kind == .code && id.map { codes.insert($0).inserted } == true)
+                || (lastQuote != nil && quote != lastQuote)
+            lastQuote = quote
             let part = split ? self.storage.attribute(.replyPart, at: chars.location, effectiveRange: nil) as? Int ?? 0 : 0
             found.append((range.location, part, LiftLayout.SnapLine(baseline: rect.minY + self.layout.location(forGlyphAt: range.location).y,
-                                                                    block: s.contains("\u{FFFC}"), quote: block?.kind == .quote ? id : nil,
+                                                                    block: s.contains("\u{FFFC}"), quote: quote,
                                                                     fresh: fresh)))
         }
         let reach = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection).pointSize * 0.6
@@ -912,10 +936,8 @@ final class LiftUITextView: UITextView, UITextViewDelegate, UIEditMenuInteractio
 
     /// The words as the chat shows them; a table in it as its Markdown.
     override func copy(_ sender: Any?) {
-        guard selectedRange.length > 0 else { return super.copy(sender) }
-        UIPasteboard.general.string = ReplyText.copyText(attributedText.attributedSubstring(from: selectedRange))
-        Haptics.success()
-        copied()
+        guard selectedRange.length > 0, let copyWords else { return super.copy(sender) }
+        copyWords(attributedText.attributedSubstring(from: selectedRange))
     }
 }
 
@@ -995,6 +1017,8 @@ extension NSAttributedString.Key {
     nonisolated static let replyBlock = NSAttributedString.Key("PersonaReplyBlock")
     /// What a picture in the words copies as (a table's Markdown).
     nonisolated static let replySource = NSAttributedString.Key("PersonaReplySource")
+    /// Destination for clipboard export. Links do not handle taps in the text selection overlay.
+    nonisolated static let replyLink = NSAttributedString.Key("PersonaReplyLink")
     /// Which part of an answer drawn in parts a line of its words is in (`AnswerParts.Part`), 0 for one drawn whole.
     nonisolated static let replyPart = NSAttributedString.Key("PersonaReplyPart")
 }
@@ -1050,17 +1074,6 @@ nonisolated final class ReplyLayout: NSLayoutManager {
             if let i = out.firstIndex(where: { $0.0 === block }) { out[i].1 = out[i].1.union(lines) } else { out.append((block, lines)) }
         }
         return out
-    }
-}
-
-/// What is behind the words' blocks (a code block's background, a quote's bar, a rule), under the text view's
-/// selection highlight (`LiftUITextView.behind`).
-final class ReplyBlocksView: UIView {
-    weak var layout: ReplyLayout?
-
-    override func draw(_ rect: CGRect) {
-        guard let layout, let container = layout.textContainers.first else { return }
-        for (block, lines) in layout.blocks() { block.draw(lines: lines, x: 0, width: container.size.width) }
     }
 }
 
@@ -1261,6 +1274,29 @@ enum ReplyText {
         return out
     }
 
+    /// The selected words with their fonts and paragraph styles, without the overlay's attachments or gaps.
+    static func richCopy(_ part: NSAttributedString) -> NSAttributedString? {
+        let range = NSRange(location: 0, length: part.length)
+        let text = part.string as NSString
+        var hasProse = false
+        part.enumerateAttribute(.replyBlock, in: range) { value, span, stop in
+            if (value as? ReplyBlock)?.kind != .code, text.substring(with: span).contains(where: { !$0.isWhitespace }) {
+                hasProse = true
+                stop.pointee = true
+            }
+        }
+        guard hasProse else { return nil }
+        let copy = NSMutableAttributedString(attributedString: part)
+        part.enumerateAttribute(.replyLink, in: range) { value, span, _ in
+            if let link = value as? URL { copy.addAttribute(.link, value: link, range: span) }
+        }
+        part.enumerateAttribute(.replySource, in: range, options: .reverse) { value, span, _ in
+            if let source = value as? String { copy.replaceCharacters(in: span, with: source) }
+        }
+        copy.removeAttribute(.attachment, range: NSRange(location: 0, length: copy.length))
+        return copy
+    }
+
     /// A block's spacing: above and below it (the larger of two neighbours' wins, as in MarkdownUI), and inside its
     /// background.
     private struct Block {
@@ -1282,6 +1318,10 @@ enum ReplyText {
         var ending: [NSAttributedString.Key: Any]?
         /// The answer's part it is in (`replyPart`).
         var part = 0
+        /// A line of a block's translation (`translation`), and the room over it in its block past the line before (its
+        /// first line's); nil: none of its own.
+        var translated = false
+        var gap: CGFloat?
     }
 
     private enum Open {
@@ -1320,8 +1360,12 @@ enum ReplyText {
             // Bold next to CJK punctuation is read as the chat reads it (`CJKEmphasis`, line for line); a table still
             // copies as it was written.
             let written = markdown.components(separatedBy: "\n")
-            // So is the room beside inline code (`InlineCodeGap`), marked to copy as nothing (`unmarkGaps`).
-            let source = CJKEmphasis.apply(InlineCodeGap.apply(markdown, gap: ReplyText.gapMark)).components(separatedBy: "\n")
+            // So is the room beside inline code (`InlineCodeGap`), marked to copy as nothing (`unmarkGaps`). Not a block's
+            // translation (`ReplyTranslationText.selectableBilingual`): its slot draws it as written.
+            var source = CJKEmphasis.apply(InlineCodeGap.apply(markdown, gap: ReplyText.gapMark)).components(separatedBy: "\n")
+            if source.count == written.count {
+                for (n, line) in written.enumerated() where Self.translationLine(line) != nil { source[n] = line }
+            }
             var i = 0
             while i < source.count {
                 while nextPart < parts.count, i >= parts[nextPart] {
@@ -1330,6 +1374,10 @@ enum ReplyText {
                 }
                 let raw = source[i]
                 i += 1
+                if let heading = Self.translationLine(raw) {
+                    translation(String(raw.dropFirst()), heading: heading)
+                    continue
+                }
                 let trimmed = raw.trimmingCharacters(in: .whitespaces)
                 let indent = Self.indent(raw)
                 let deep = indent >= 4
@@ -1472,6 +1520,35 @@ enum ReplyText {
             lines.append(Line(text: NSMutableAttributedString(string: ""), block: nil, part: part))
         }
 
+        /// A line of a block's translation under it (Original and Translation, #21598), as its slot draws it
+        /// (`ReplyTranslationSlotBlock`): `Theme.Space.xxs` under the block's words, where they start (a list item's past
+        /// its marker, a quote's in its card), in the translation's size and ink (a heading's a little heavier). No words:
+        /// the room of a translation still to come (`ReplyTranslationPlaceholder`).
+        private func translation(_ text: String, heading: Bool) {
+            guard let above = lines.last, let block = above.block else { return }
+            let size = ReplyMetrics.points(Theme.Reply.translationSize, of: look.size)
+            let font = heading ? look.weight(look.body.withSize(size), .medium) : look.body.withSize(size)
+            let line = text.isEmpty ? NSMutableAttributedString(string: "") : inline(text, font: font, color: look.secondaryInk)
+            let quote = above.text.length > 0 ? above.text.attribute(.replyBlock, at: 0, effectiveRange: nil) as? ReplyBlock : nil
+            if let quote, quote.kind == .quote {
+                line.addAttribute(.replyBlock, value: quote, range: NSRange(location: 0, length: line.length))
+            }
+            let room = Theme.Reply.translationBarHeight * look.size / (Theme.Level.body.size * Theme.Font.scale) + 2 * Theme.Space.xs
+            add(line, in: block, lineSpacing: !text.isEmpty) { s in
+                s.firstLineHeadIndent = above.style.headIndent
+                s.headIndent = above.style.headIndent
+                s.tailIndent = above.style.tailIndent
+                if text.isEmpty {
+                    s.minimumLineHeight = room
+                    s.maximumLineHeight = room
+                } else {
+                    s.lineSpacing = size * ReplyMetrics.lineSpacing
+                }
+            }
+            lines[lines.count - 1].translated = true
+            if !above.translated { lines[lines.count - 1].gap = Theme.Space.xxs } // its lines after the first: a line apart
+        }
+
         private func code(_ text: String, _ block: ReplyBlock) {
             let attrs: [NSAttributedString.Key: Any] = [.font: look.code, .foregroundColor: look.color, .replyBlock: block]
             add(NSAttributedString(string: text, attributes: attrs), in: blocks.count - 1) { s in
@@ -1573,7 +1650,8 @@ enum ReplyText {
                 }
                 let next = lines[real[k + 1]], nb = blocks[next.block!]
                 if next.block == line.block {
-                    line.style.paragraphSpacing = next.item ? look.size * ReplyMetrics.itemTop : 0
+                    line.style.paragraphSpacing = next.item ? look.size * ReplyMetrics.itemTop
+                        : next.gap.map { max(0, $0 - line.style.lineSpacing) } ?? 0
                 } else {
                     let gap = max(b.bottom, nb.top) + b.pad + nb.pad + nb.head
                     line.style.paragraphSpacing = max(0, gap - line.style.lineSpacing)
@@ -1596,6 +1674,7 @@ enum ReplyText {
                         : (line.block == nil ? [.font: tiny] : [.font: look.body]))
                     attrs[.attachment] = nil // a table's line break is not more of its picture
                     attrs[.replySource] = nil
+                    attrs[.replyLink] = nil
                     text.append(NSAttributedString(string: "\n", attributes: attrs))
                 }
                 let style = line.block == nil ? none : line.style
@@ -1613,11 +1692,18 @@ enum ReplyText {
         /// Code spans (left to the Markdown parser) and formulas (kept as written) in a line.
         private static let spans = try! NSRegularExpression(pattern: #"(`+).+?\1|\$\$.+?\$\$|\$[^\s$](?:[^$\n]*?[^\s$])?\$|\\\(.+?\\\)"#)
 
-        /// Bold, italics, inline code, strikethrough and links of one line; formulas as written.
+        /// Bold, italics, inline code, strikethrough and links of one line; formulas as written. A block's mark at its end
+        /// (Original and Translation) is the space the chat draws there, which copies as nothing: the block's translation
+        /// comes on the next line.
         func inline(_ line: String, font: UIFont, color: UIColor? = nil) -> NSMutableAttributedString {
             let color = color ?? look.color
-            let out = NSMutableAttributedString()
             let ns = line as NSString
+            if let m = Self.slotMark.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
+                let out = inline(ns.substring(to: m.range.location), font: font, color: color)
+                out.append(NSAttributedString(string: " ", attributes: [.font: font, .foregroundColor: color, .replySource: ""]))
+                return out
+            }
+            let out = NSMutableAttributedString()
             var pending = "", at = 0
             for m in Self.spans.matches(in: line, range: NSRange(location: 0, length: ns.length)) {
                 pending += ns.substring(with: NSRange(location: at, length: m.range.location - at))
@@ -1635,7 +1721,7 @@ enum ReplyText {
 
         private func markdown(_ text: String, font: UIFont, color: UIColor) -> NSAttributedString {
             guard !text.isEmpty else { return NSAttributedString() }
-            guard let parsed = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
+            guard let parsed = try? AttributedString(markdown: SingleTildeEscape.apply(text), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
                 return NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
             }
             let out = NSMutableAttributedString()
@@ -1652,7 +1738,10 @@ enum ReplyText {
                     f = UIFont(descriptor: d, size: 0)
                 }
                 if intent.contains(.strikethrough) { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-                if run.link != nil { attrs[.foregroundColor] = look.link } // not followed: a tap here is about the selection
+                if let link = run.link {
+                    attrs[.foregroundColor] = look.link
+                    attrs[.replyLink] = link
+                }
                 attrs[.font] = f
                 out.append(NSAttributedString(string: String(parsed[run.range].characters), attributes: attrs))
             }
@@ -1707,6 +1796,20 @@ enum ReplyText {
             return (String(trimmed.prefix(digits.count + 1)), String(rest.dropFirst(2)))
         }
 
+        /// A line of a block's translation (`ReplyTranslationText.selectableBilingual`): whether it is a heading's; nil: no
+        /// such line.
+        static func translationLine(_ line: String) -> Bool? {
+            switch line.first {
+            case ReplyTranslationText.translationLine: false
+            case ReplyTranslationText.headingTranslationLine: true
+            default: nil
+            }
+        }
+
+        /// A block's mark at the end of a line (Original and Translation, `ReplyTranslationText.slot`): the chat draws the
+        /// space before it and nothing of it.
+        static let slotMark = try! NSRegularExpression(pattern: " \\[\\]\\(\(ReplyTranslationText.slotScheme):[^)]*\\)$")
+
         /// A table's delimiter row: `| --- | :-: |`.
         static func isDelimiterRow(_ line: String) -> Bool {
             let t = line.trimmingCharacters(in: .whitespaces)
@@ -1723,25 +1826,24 @@ enum ReplyText {
         guard width > 0 else { return nil }
         let fontSize = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize * ReplyMetrics.table
         let m = MarkdownTableText.measure(source, fontSize: fontSize)
-        let n = CGFloat(m.natural.count)
-        let plan = TablePlan.fit(natural: m.natural, minimum: m.minimum,
-                                 available: width - n * (FittedTable.cellPadding + FittedTable.border) - FittedTable.border * 3)
+        let plan = TablePlan.fit(natural: m.natural, minimum: m.minimum, whole: m.whole, available: width - TablePlan.chrome(columns: m.natural.count))
         // The table's style inside the theme: the nearer one wins, and the theme's own table scrolls (a renderer draws no
         // scroll views at all).
-        let table = Markdown(source)
+        let table = Markdown(SingleTildeEscape.apply(source))
             .markdownBlockStyle(\.table) { config in
-                FittedTable.drawn(config.label)
-                    .environment(\.tableColumnWidths, plan.widths)
+                FittedTable.framed(FittedTable.drawn(config.label))
+                    .environment(\.tableColumns, plan)
                     .environment(\.tableColumnAlignments, m.alignments)
             }
             .markdownTheme(.persona)
-            // At the columns' planned widths: no clear space beside a narrow table (it would be selected as part of it);
-            // one wider than the words is scaled down to them where it is attached.
-            .fixedSize()
+            // Offered the words' width, its Grid shares it between the columns as the chat's does, and is no wider than they
+            // are: no clear space beside a narrow table (it would be selected as part of it). One that scrolls in the chat
+            // is drawn whole, wider than the words, and scaled down to them where it is attached.
+            .fixedSize(horizontal: false, vertical: true)
             .environment(\.colorScheme, traits.userInterfaceStyle == .dark ? .dark : .light)
             .environment(\.dynamicTypeSize, DynamicTypeSize(traits.preferredContentSizeCategory) ?? .large)
         let r = ImageRenderer(content: table)
-        r.proposedSize = .unspecified
+        r.proposedSize = ProposedViewSize(width: width, height: nil)
         r.scale = traits.displayScale > 0 ? traits.displayScale : 3
         return r.uiImage
     }

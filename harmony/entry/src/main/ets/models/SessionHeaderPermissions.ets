@@ -16,9 +16,10 @@ export class SessionHeaderPermissions {
   private direct: boolean = false;
 
   constructor(row: ResourceRow) {
-    if (row.kind !== 'session' || !row.machine) return;
+    const sid = row.session || row.id;
+    if (row.kind !== 'session' || !row.machine || sid.includes('@')) return;
     const data=row.data(), caps=Wire.object(data,'capabilities');
-    if (Wire.bool(data,'assistant') || Wire.bool(data,'deleted')) return;
+    if (Wire.bool(data,'assistant') || Wire.bool(data,'deleted') || Wire.bool(data,'is_subagent') || Wire.text(data,'source_kind')==='subagent_transcript') return;
     const agent=Wire.text(data,'agent'), source=Wire.text(data,'source_kind');
     const claude=(!agent || agent==='claude') && source!=='codex_app_server' && source!=='codex_history';
     const live=Wire.text(data,'status',row.state)!=='offline' && row.state!=='offline';

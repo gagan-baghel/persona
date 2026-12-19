@@ -160,3 +160,41 @@ func TestPersonaManagerVersionAndModuleCommandArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestPersonaManagerTopLevelHelpArgs(t *testing.T) {
+	home := t.TempDir()
+	runSplit := func(args ...string) (stdout, stderr string, code int) {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], "-test.run=^TestPersonaManagerCommandLine$")
+		cmd.Env = append(os.Environ(), "PERSONA_MANAGER_TEST_ARGS="+strings.Join(args, "\x1f"), "HOME="+home,
+			"PERSONA_HOME="+filepath.Join(home, ".persona"))
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &outBuf, &errBuf
+		err := cmd.Run()
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		return outBuf.String(), errBuf.String(), code
+	}
+
+	wantUsage := usageText() + "\n"
+	for _, helpArg := range []string{"-h", "--help", "-help", "help"} {
+		out, errOut, code := runSplit(helpArg)
+		if code != 0 || out != wantUsage || errOut != "" {
+			t.Errorf("%q: exit %d, stdout=%.120q, stderr=%.120q; want exit 0 with usage on stdout", helpArg, code, out, errOut)
+		}
+	}
+	for _, bad := range [][]string{
+		{"-h", "extra"},
+		{"--help", "extra"},
+		{"-help", "extra"},
+		{"help", "bogus"},
+	} {
+		out, errOut, code := runSplit(bad...)
+		if code != 2 || errOut != wantUsage || out != "" {
+			t.Errorf("%q: exit %d, stdout=%.120q, stderr=%.120q; want exit 2 with usage on stderr", bad, code, out, errOut)
+		}
+	}
+}

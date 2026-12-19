@@ -65,8 +65,11 @@ class ComposerUploadLimiter {
 
 /** Photos go to the computer as JPEG at this quality, the long side at most the hub's `max_side` (default 1600, as iOS/web). */
 internal const val PHOTO_JPEG_QUALITY = 75
-private const val PHOTO_JPEG_FALLBACK_QUALITY = 60
+internal const val PHOTO_JPEG_FALLBACK_QUALITY = 60
 private const val PHOTO_FALLBACK_MAX_SIDE = 1280
+
+internal fun decodeComposerPhotoFallback(maxSide: Int, decode: (BitmapFactory.Options) -> Bitmap?): Bitmap? =
+    decodeSampledBitmap(maxOf(maxSide, PHOTO_FALLBACK_MAX_SIDE), decode)
 
 /** Encodes [bitmap] as JPEG scaled to [limits.maxSide] at quality 75, stepping down if still over [limits.imageBytes]. */
 internal fun encodePhotoJpeg(bitmap: Bitmap, limits: ImageLimits = ImageLimits.Standard): ByteArray {
@@ -79,26 +82,32 @@ internal fun encodePhotoJpeg(bitmap: Bitmap, limits: ImageLimits = ImageLimits.S
 
 /** Measures the scaled JPEG size of a picked photo URI for base64 body-budget checks; null if unreadable. Call off main thread. */
 fun measurePhotoBytes(context: Context, uri: Uri, limits: ImageLimits = ImageLimits.Standard): Long? = runCatching {
-    val bitmap = runCatching { decodePhoto(context, uri, limits.maxSide) }.getOrElse {
-        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return null
+    pickedPhotoJpeg(context, uri, limits).size.toLong()
+}.getOrNull()
+
+private fun pickedPhotoJpeg(context: Context, uri: Uri, limits: ImageLimits): ByteArray {
+    val bitmap = try { decodePhoto(context, uri, limits.maxSide) } catch (error: Exception) {
+        decodeComposerPhotoFallback(limits.maxSide) { options ->
+            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+        } ?: throw error
     }
-    try {
-        encodePhotoJpeg(bitmap, limits).size.toLong()
+    return try {
+        encodePhotoJpeg(bitmap, limits)
     } finally {
         bitmap.recycle()
     }
-}.getOrNull()
+}
 
 /** Measures the scaled JPEG size of encoded image [bytes] through the same decode/encode path; null if unreadable. Call off main thread. */
 internal fun measurePhotoBytes(bytes: ByteArray, limits: ImageLimits = ImageLimits.Standard): Long? = runCatching {
-    val bitmap = runCatching {
+    val bitmap = try {
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             val scale = minOf(1.0, limits.maxSide.toDouble() / maxOf(info.size.width, info.size.height))
             decoder.setTargetSize(maxOf(1, (info.size.width * scale).roundToInt()), maxOf(1, (info.size.height * scale).roundToInt()))
         }
-    }.getOrElse {
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+    } catch (_: Exception) {
+        decodeComposerPhotoFallback(limits.maxSide) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, it) } ?: return null
     }
     try {
         encodePhotoJpeg(bitmap, limits).size.toLong()
@@ -122,7 +131,8 @@ internal fun attachmentName(context: Context, uri: Uri): String =
  */
 fun selectAttachment(context: Context, uri: Uri, image: Boolean, video: Boolean = false): ComposerAttachment {
     val resolver = context.contentResolver
-    runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+    // Best effort: a grant that cannot be persisted throws here; attachmentReadable below finds it missing.
+    val _ = runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
     val name = runCatching { attachmentName(context, uri) }.getOrDefault(context.getString(R.string.chat_attach_default_name))
     val size = runCatching {
         resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
@@ -168,9 +178,7 @@ internal fun stageAttachment(context: Context, attachment: ComposerAttachment, l
     val file = File.createTempFile("upload-", if (attachment.image) ".jpg" else ".bin", directory)
     try {
         if (attachment.image) {
-            val bitmap = decodePhoto(context, uri, limits.maxSide)
-            try { file.writeBytes(encodePhotoJpeg(bitmap, limits)) }
-            finally { bitmap.recycle() }
+            file.writeBytes(pickedPhotoJpeg(context, uri, limits))
         } else {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 file.outputStream().use { output ->
@@ -190,6 +198,38 @@ internal fun stageAttachment(context: Context, attachment: ComposerAttachment, l
     } catch (error: Throwable) { file.delete(); throw error }
 }
 
+/**
+ * A long picture's slices staged as JPEG files, in order, with how it was sliced: its planned [ComposerAttachment.slices],
+ * else planned now in [room]. Null for an ordinary picture, or when it cannot be sliced (it then goes whole, as before).
+ */
+internal fun stageLongImage(
+    context: Context, attachment: ComposerAttachment, limits: ImageLimits, room: () -> Pair<Int, Long>,
+): Pair<LongImageSlices, List<File>>? {
+    if (attachment.uri.isEmpty()) return null
+    val uri = Uri.parse(attachment.uri)
+    val geometry = pictureGeometry(context, uri) ?: return null
+    if (longImageShortSide(geometry.width, geometry.height, limits.maxSide) == null) return null
+    // A plan of one piece comes back as one file with a total of 1: the caller sends it as an ordinary picture (#35244).
+    val slices = attachment.slices ?: room().let { (countRoom, byteRoom) ->
+        longPhoto(context, uri, limits)?.plan?.invoke(countRoom, byteRoom)?.let { it.slices ?: it.single }
+    } ?: return null
+    val directory = File(context.cacheDir, "chat-uploads").apply { mkdirs() }
+    val files = mutableListOf<File>()
+    return try {
+        encodeLongImageSlices(context, uri, geometry, limits.maxSide, SliceStep(slices.shortSide, slices.quality), limit = slices.kept) { bytes ->
+            files += File.createTempFile("upload-", ".jpg", directory).apply { writeBytes(bytes) }
+        }
+        if (files.isEmpty()) { files.forEach(File::delete); null } else slices to files
+    } catch (_: Exception) {
+        // A picture the phone cannot cut goes whole, as it always did; never an error for the user.
+        files.forEach(File::delete)
+        null
+    } catch (_: OutOfMemoryError) {
+        files.forEach(File::delete)
+        null
+    }
+}
+
 /** A local photo as a software bitmap, its long side at most [maxSide]: what goes up, and what the editor marks up. */
 internal fun decodePhoto(context: Context, uri: Uri, maxSide: Int = ImageLimits.DEFAULT_MAX_SIDE): Bitmap =
     ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
@@ -207,14 +247,51 @@ suspend fun uploadAttachment(
     context: Context, service: ChatComposerService, session: SessionKey, attachment: ComposerAttachment,
     destination: String? = null,
     limits: ImageLimits = ImageLimits.Standard,
-    /** The exact staged byte count, for providers whose reported size was missing or stale. */
+    /**
+     * For a photo: the pictures and base64 bytes the message leaves it ([pictureRoom]), so that a long picture goes as
+     * ordered slices (#35106; its [ComposerAttachment.slices] when already planned). Null: every picture goes whole.
+     */
+    sliceRoom: (() -> Pair<Int, Long>)? = null,
+    /**
+     * A long picture planned only now (restored before it went up): how it is sliced, kept with the picture so a retry
+     * reuses it (one piece included, #35266), and for the composer's badge when it has several pieces.
+     */
+    onSliced: suspend (LongImageSlices) -> Unit = {},
+    /** The exact staged byte count, for providers whose reported size was missing or stale. Last: callers pass it trailing. */
     onStaged: suspend (Long) -> Unit = {},
 ): String {
     (service as? MessageTransport)?.readyToSend?.let { ready ->
         withTimeoutOrNull(UPLOAD_READY_WAIT_MILLIS) { ready.first { it } }
     }
-    val staged = withContext(Dispatchers.IO) { stageAttachment(context, attachment, limits) }
+    var single: File? = null
+    var singlePlan: LongImageSlices? = null
+    if (attachment.image && sliceRoom != null) {
+        val sliced = withContext(Dispatchers.IO) { stageLongImage(context, attachment, limits, sliceRoom) }
+        if (sliced != null && sliced.first.total <= 1) {
+            // One piece: an ordinary photo, staged as the piece the composer counted (#35244).
+            single = sliced.second.first()
+            singlePlan = sliced.first
+            sliced.second.drop(1).forEach(File::delete)
+        } else if (sliced != null) {
+            val (slices, files) = sliced
+            try {
+                if (attachment.slices == null) onSliced(slices)
+                onStaged(files.sumOf { it.length() })
+                val base = attachment.name.substringBeforeLast('.')
+                // One path per slice, in order: the message lists them as pictures of their own.
+                return files.mapIndexed { index, file ->
+                    withContext(Dispatchers.IO) { service.upload(session, "$base-${index + 1}.jpg", file, destination ?: "attachment") }
+                }.joinToString("\n")
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) { files.forEach(File::delete) }
+            }
+        }
+    }
+    val staged = single ?: withContext(Dispatchers.IO) { stageAttachment(context, attachment, limits) }
     try {
+        // A one-piece plan made only now is kept like a split one, before the upload, so a retry sends the same piece
+        // however the room changed meanwhile (#35266); `split` still treats the picture as an ordinary one.
+        if (singlePlan != null && attachment.slices == null) onSliced(singlePlan)
         onStaged(staged.length())
         return withContext(Dispatchers.IO) {
             val name = if (attachment.image) "${attachment.name.substringBeforeLast('.')}.jpg" else attachment.name
@@ -287,10 +364,16 @@ internal fun ComposerAttachmentPreviews(
                 photos.forEachIndexed { index, photo ->
                     key(photo.id) {
                         // The badge stays while a send is in flight (no flicker); taps are ignored until it finishes.
-                        AttachmentThumb(rememberThumbnail(photo.uri), stringResource(R.string.chat_attach_photo, index + 1), state = photo.thumbnailState(service),
+                        // A long picture stays one thumbnail, marked with how many slices it goes as (#35106).
+                        val slices = photo.split?.kept ?: photo.pictureCount.takeIf { it > 1 }
+                        val name = stringResource(R.string.chat_attach_photo, index + 1)
+                        AttachmentThumb(rememberThumbnail(photo.uri),
+                            slices?.let { stringResource(R.string.chat_attach_photo_sliced, name, it) } ?: name,
+                            state = photo.thumbnailState(service),
                             onRemove = { if (!sending) remove(photo.id) },
                             onRetry = if (canRetry) ({ retry(photo.id) }) else null,
-                            onEdit = if (onEdit != null && enabled && !sending && photo.editable) ({ onEdit(photo) }) else null)
+                            onEdit = if (onEdit != null && enabled && !sending && photo.editable) ({ onEdit(photo) }) else null,
+                            badge = slices?.let { stringResource(R.string.chat_composer_long_image_badge, it) })
                     }
                 }
             }

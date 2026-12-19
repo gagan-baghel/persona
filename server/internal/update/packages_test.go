@@ -4,7 +4,32 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/nodeproto"
 )
+
+func TestPackageIndexKeepsBuildEdition(t *testing.T) {
+	for _, edition := range []nodeproto.Edition{nodeproto.EditionFull, nodeproto.EditionCore} {
+		t.Run(string(edition), func(t *testing.T) {
+			stage, dir := t.TempDir(), t.TempDir()
+			name := PackageName("persona-manager", "linux-amd64")
+			if err := os.WriteFile(filepath.Join(stage, name), []byte("manager build"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			build := Build{Version: "v2", Number: 202611230950, Commit: "fixture", Edition: edition}
+			if err := PublishPackages(stage, dir, build, nil); err != nil {
+				t.Fatal(err)
+			}
+			var manifest Manifest
+			if ok, err := Load(filepath.Join(dir, PackageIndex), &manifest); err != nil || !ok {
+				t.Fatalf("package index: %t %v", ok, err)
+			}
+			if manifest.Edition != edition.Marker() || manifest.Programs["persona-manager"]["linux-amd64"].Name != name {
+				t.Fatalf("package index lost the Manager artifact or its edition: %+v", manifest)
+			}
+		})
+	}
+}
 
 func TestPublishPackagesMigratesOnlyOwnedAliases(t *testing.T) {
 	stage, dir := t.TempDir(), t.TempDir()
@@ -37,7 +62,7 @@ func TestPublishPackagesMigratesOnlyOwnedAliases(t *testing.T) {
 
 	var previous os.FileInfo
 	for range 2 {
-		if err := PublishPackages(stage, dir, Build{Version: "v2"}); err != nil {
+		if err := PublishPackages(stage, dir, Build{Version: "v2"}, nil); err != nil {
 			t.Fatal(err)
 		}
 		for _, want := range []string{canonical, windows} {
@@ -83,7 +108,7 @@ func TestPublishPackagesDoesNotWriteThroughDirectoryPointer(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stage, "personad-linux-amd64"), []byte("new"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := PublishPackages(stage, dir, Build{Version: "v2"}); err != nil {
+	if err := PublishPackages(stage, dir, Build{Version: "v2"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if files, err := os.ReadDir(outside); err != nil || len(files) != 0 {

@@ -1,7 +1,8 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
-	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
@@ -10,47 +11,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func transferEnv(t *testing.T) (*Service, *fakeHub) {
-	t.Helper()
-	s, f := newQuietService(t)
-	f.known["lead0001"] = true
-	f.known["lead0002"] = true
-	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true},
-		proto.Session{SessionID: "lead0001", MachineID: "server", Assistant: true},
-		proto.Session{SessionID: "lead0002", MachineID: "server", Assistant: true},
-		proto.Session{SessionID: "side0001", MachineID: "server", Assistant: true})
-	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead0001", "lead0002"} })
-	working := boxAgent("work0001")
-	working.Status, working.State = proto.StatusWorking, proto.StateWorking
-	leadWork := boxAgent("leadw001")
-	leadWork.Status, leadWork.State = proto.StatusWorking, proto.StateWorking
-	otherLead := boxAgent("lead2001")
-	otherLead.Status, otherLead.State = proto.StatusWorking, proto.StateWorking
-	sideWork := boxAgent("sidew001")
-	sideWork.Status, sideWork.State = proto.StatusWorking, proto.StateWorking
-	taskLeaderWork := boxAgent("tldr0001")
-	taskLeaderWork.Status, taskLeaderWork.State = proto.StatusWorking, proto.StateWorking
-	f.setSessions("box", working, leadWork, otherLead, sideWork, taskLeaderWork,
-		boxAgent("free0001"), boxAgent("ownr0001"), boxAgent("closed01"))
-	return s, f
-}
-
-func transferArgs(machine, sid, supervisor string) json.RawMessage {
-	raw, _ := json.Marshal(map[string]string{"machine": machine, "session_id": sid, "supervisor": supervisor})
-	return raw
-}
-
-func assertNoAgentControlCalls(t *testing.T, f *fakeHub, callsBefore int) {
-	t.Helper()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, c := range f.calls[callsBefore:] {
-		if slices.Contains([]string{"session.send", "session.start", "session.interrupt", "session.close", "session.resume"}, c.Method) {
-			t.Fatalf("transfer controlled the Agent: %s", c.Method)
-		}
-	}
-}
 
 func TestAgentTransferPreservesRunningWorkAndRoutesSupervision(t *testing.T) {
 	s, f := transferEnv(t)
@@ -260,6 +220,89 @@ func TestAgentTransferIsAnAssistantTool(t *testing.T) {
 	for _, conv := range []string{"conv1", "lead0001"} {
 		if !has(s.sessionMCPTools(ctx, "server", conv, true, false)) {
 			t.Fatalf("agent_transfer must be exposed to %s", conv)
+		}
+	}
+}
+
+func TestUSM05SpaceAdoption(t *testing.T) {
+	s, f := transferEnv(t)
+	f.setSessions("server", proto.Session{MachineID: "server", SessionID: "side-other", Assistant: true, Space: "space-alpha"}, proto.Session{MachineID: "server", SessionID: "side0001", Assistant: true, Space: "space-alpha"}, proto.Session{MachineID: "server", SessionID: "lead-space", Assistant: true, Space: "space-alpha"})
+	spaceSupervised(s, "space-alpha", "lead-space")
+	s.convSpaces.mu.Lock()
+	for _, id := range []string{"side0001", "side-other", "lead-space"} {
+		s.convSpaces.learnLocked(id, "space-alpha")
+	}
+	s.convSpaces.mu.Unlock()
+	task := onBoxTask(t, s, "sidew001", "side0001", false, "Checks pass")
+	args := []byte(`{"machine":"box","session_id":"sidew001"}`)
+	if !s.liveSideSupervisor(t.Context(), "side-other") || s.sideOwnsAgent(t.Context(), "side-other", "box", "sidew001") {
+		t.Fatal("expected a live peer without authority")
+	}
+	if _, err := s.toolAgentSupervise(t.Context(), "side-other", args); err == nil {
+		t.Fatal("peer adopted another conversation's agent")
+	}
+	if _, err := s.toolAgentSupervise(t.Context(), "lead-space", args); err != nil {
+		t.Fatal(err)
+	}
+	if got := todoNow(s, task.ID); supervisorOf(got) != "lead-space" || got.DirectionID != "" {
+		t.Fatal(got)
+	}
+}
+
+func TestUSM06Transfers(t *testing.T) {
+	s, _ := transferEnv(t)
+	ctx := t.Context()
+	spaceSupervised(s, "space-alpha", "side0001")
+	task := onBoxTask(t, s, "work0001", "conv1", false, "Checks pass")
+	from := "conv1"
+	for _, to := range []string{"side0001", "lead0001", "side0001", "conv1"} {
+		if _, err := s.planSupervisor(ctx, from, to); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.toolAgentTransfer(ctx, from, transferArgs("box", "work0001", to)); err != nil {
+			t.Fatal(err)
+		}
+		if got := todoNow(s, task.ID); supervisorOf(got) != to || got.DirectionID == "side0001" {
+			t.Fatal(got)
+		}
+		from = to
+	}
+	for _, to := range []string{"side0001", "lead0001", "side0001", "conv1"} {
+		if _, err := s.reorganizeTodos(ctx, todoReorganizeRequest{IDs: []string{task.ID}, DirectionID: &to, TransferSupervision: true}); err != nil {
+			t.Fatal(err)
+		}
+		if got := todoNow(s, task.ID); supervisorOf(got) != to || got.DirectionID == "side0001" {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestTransferredTaskRejectsFormerSpaceSupervisor(t *testing.T) {
+	s, _ := transferEnv(t)
+	ctx := t.Context()
+	spaceSupervised(s, "space-alpha", "side0001")
+	task := onBoxTask(t, s, "sidew001", "side0001", false, "Checks pass")
+	for _, to := range []string{"conv1", "lead0001"} {
+		if _, err := s.toolAgentTransfer(ctx, "conv1", transferArgs("box", "sidew001", to)); err != nil {
+			t.Fatal(err)
+		}
+		if s.governsSpaceTask(ctx, "side0001", todoNow(s, task.ID)) {
+			t.Fatal("former supervisor governs transferred task")
+		}
+		if _, err := s.toolAgentSupervise(ctx, "side0001", []byte(`{"machine":"box","session_id":"sidew001"}`)); err == nil {
+			t.Fatal("adoption succeeded")
+		}
+		if _, err := s.handTask(ctx, "side0001", Device{ID: "box"}, boxAgent("sidew001"), sendTask{Title: task.Title}, "continue"); err == nil {
+			t.Fatal("handTask succeeded")
+		}
+		if _, err := s.toolTaskScope(ctx, "server", "side0001", []byte(`{"todo_id":"`+task.ID+`","change":"extend","why":"more work","expect_minutes":45}`)); err == nil {
+			t.Fatal("scope changed")
+		}
+		if _, err := s.toolTodoUpdate(ctx, "server", "side0001", []byte(`{"id":"`+task.ID+`","notes":"overwritten"}`)); err == nil {
+			t.Fatal("notes changed")
+		}
+		if got := todoNow(s, task.ID); supervisorOf(got) != to || got.Notes != task.Notes {
+			t.Fatal(got)
 		}
 	}
 }

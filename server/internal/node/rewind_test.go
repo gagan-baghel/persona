@@ -863,3 +863,107 @@ func TestRewindOverALocalCommand(t *testing.T) {
 		})
 	}
 }
+
+func TestRewindTerminalByTargetItemID(t *testing.T) {
+	lines := []string{
+		`{"type":"user","uuid":"u1","parentUuid":null,"timestamp":"2026-11-06T09:00:00Z","message":{"role":"user","content":"again"}}`,
+		`{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":"2026-11-06T09:00:05Z","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"one"}]}}`,
+		`{"type":"user","uuid":"u2","parentUuid":"a1","timestamp":"2026-11-06T09:01:00Z","message":{"role":"user","content":"again"}}`,
+		`{"type":"assistant","uuid":"a2","parentUuid":"u2","timestamp":"2026-11-06T09:01:05Z","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"two"}]}}`,
+		`{"type":"system","subtype":"local_command","uuid":"c1","parentUuid":"a2","timestamp":"2026-11-06T09:02:00Z","content":"<command-name>/rename</command-name>\n            <command-message>rename</command-message>\n            <command-args>again</command-args>","level":"info","isMeta":false,"version":"2.1.309"}`,
+		`{"type":"system","subtype":"local_command","uuid":"c2","parentUuid":"c1","timestamp":"2026-11-06T09:02:00Z","content":"<local-command-stdout>Session renamed to: again</local-command-stdout>","level":"info","isMeta":false,"commandRun":{"command":"rename","args":"again"},"version":"2.1.309"}`,
+		`{"type":"user","uuid":"img1","parentUuid":"c2","timestamp":"2026-11-06T09:02:30Z","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}}`,
+		`{"type":"assistant","uuid":"a3","parentUuid":"img1","timestamp":"2026-11-06T09:02:35Z","message":{"id":"m3","role":"assistant","content":[{"type":"text","text":"saw image"}]}}`,
+		`{"type":"user","uuid":"u3","parentUuid":"a3","timestamp":"2026-11-06T09:03:00Z","message":{"role":"user","content":"again"}}`,
+		`{"type":"assistant","uuid":"a4","parentUuid":"u3","timestamp":"2026-11-06T09:03:05Z","message":{"id":"m4","role":"assistant","content":[{"type":"text","text":"three"}]}}`,
+	}
+	const id = "33333333-3333-3333-3333-333333333333"
+	setup := func(t *testing.T) (*Node, *claudeSim) {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), id+".jsonl")
+		if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sim := newClaudeSim(
+			simPrompt{"again", noCode},
+			simPrompt{"again", noCode},
+			simPrompt{"[Image #1]", noCode},
+			simPrompt{"again", noCode},
+		)
+		n := rewindNode(t, sim, "claude", proto.StatusIdle)
+		n.agents = map[string]host.Agent{id: n.agents["s1"]}
+		n.paths, n.metas, n.bgScans = map[string]string{id: p}, map[string]quickMeta{}, map[string]*bgScan{}
+		n.files, n.watches = map[string]*transcript.File{}, map[string]*watch{}
+		return n, sim
+	}
+
+	t.Run("resolves target_item_id without prompt or occurrence", func(t *testing.T) {
+		n, sim := setup(t)
+		res, err := n.rewind(context.Background(), id, rewindOpts{TargetItemID: "u2#0", Restore: RestoreConversation})
+		if err != nil {
+			t.Fatalf("rewind by target_item_id failed: %v", err)
+		}
+		if res["prompt"] != "again" || res["input_cleared"] != true || sim.rewound != 1 {
+			t.Fatalf("rewound to %d: %v", sim.rewound, res)
+		}
+		f, err := n.file(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, _, _ := f.Page(0, 100)
+		var texts []string
+		for _, it := range items {
+			if it.Text != "" {
+				texts = append(texts, it.Text)
+			}
+		}
+		if strings.Join(texts, "|") != "again|one" {
+			t.Fatalf("rewound transcript items = %q, want %q", strings.Join(texts, "|"), "again|one")
+		}
+	})
+
+	t.Run("resolves target_item_id when prompt is provided with occurrence 0", func(t *testing.T) {
+		n, sim := setup(t)
+		res, err := n.rewind(context.Background(), id, rewindOpts{TargetItemID: "u1#0", Prompt: "again", Occurrence: 0, Restore: RestoreConversation})
+		if err != nil {
+			t.Fatalf("rewind by target_item_id + prompt failed: %v", err)
+		}
+		if res["prompt"] != "again" || sim.rewound != 0 {
+			t.Fatalf("rewound to %d: %v", sim.rewound, res)
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		targetID string
+		wantCode string
+	}{
+		{name: "assistant reply rejected before touching pane", targetID: "a1#0", wantCode: rewindUnsupported},
+		{name: "local slash command rejected before touching pane", targetID: "c1#0", wantCode: rewindUnsupported},
+		{name: "image-only prompt rejected before touching pane", targetID: "img1#0", wantCode: rewindUnsupported},
+		{name: "missing item rejected before touching pane", targetID: "missing#0", wantCode: rewindMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, sim := setup(t)
+			_, err := n.rewind(context.Background(), id, rewindOpts{TargetItemID: tc.targetID, Restore: RestoreConversation})
+			if got := rewindCode(t, err); got != tc.wantCode {
+				t.Fatalf("code = %q (%v), want %q", got, err, tc.wantCode)
+			}
+			if sim.pressed() != "" || len(sim.text) != 0 || sim.rewound != -1 {
+				t.Fatalf("pane was mutated: keys=%q text=%q rewound=%d", sim.pressed(), sim.text, sim.rewound)
+			}
+		})
+	}
+
+	t.Run("missing transcript refuses target_item_id before touching pane", func(t *testing.T) {
+		sim := newClaudeSim(threePrompts()...)
+		n := rewindNode(t, sim, "claude", proto.StatusIdle)
+		_, err := n.rewind(context.Background(), "s1", rewindOpts{TargetItemID: "u1#0", Restore: RestoreConversation})
+		if got := rewindCode(t, err); got != rewindMismatch {
+			t.Fatalf("code = %q (%v), want %q", got, err, rewindMismatch)
+		}
+		if sim.pressed() != "" || len(sim.text) != 0 || sim.rewound != -1 {
+			t.Fatalf("pane was mutated: keys=%q text=%q rewound=%d", sim.pressed(), sim.text, sim.rewound)
+		}
+	})
+}

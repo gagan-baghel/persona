@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="designsystem_wait_summary_person_reply">Waiting on %1$s to reply</string>
+    <string name="designsystem_wait_summary_merge_review">Waiting on %1$s for review</string>
+    <string name="designsystem_wait_summary_pr_merge">Waiting for %1$s to merge</string>
+    <string name="designsystem_wait_summary_external_event">Waiting on %1$s</string>
+    <string name="designsystem_wait_summary_date">Scheduled for %1$s</string>
+    <string name="designsystem_wait_summary_date_time">Auto-recheck %1$s</string>
+    <string name="designsystem_wait_summary_todo_handoff">Waiting on %1$s</string>
+    <string name="designsystem_wait_summary_agent">Waiting on %1$s</string>
+    <string name="designsystem_wait_summary_usage_limit">Usage limit · %1$s</string>
+
+    <string name="designsystem_wait_kind_person_reply">Waiting for a reply</string>
+    <string name="designsystem_wait_kind_merge_review">Waiting for review or merge</string>
+    <string name="designsystem_wait_kind_pr_merge">Waiting for PR merge</string>
+    <string name="designsystem_wait_kind_external_event">Waiting on external update</string>
+    <string name="designsystem_wait_kind_date">Scheduled recheck</string>
+    <string name="designsystem_wait_kind_todo_handoff">Waiting on prerequisite</string>
+    <string name="designsystem_wait_kind_agent">Waiting on another Agent</string>
+    <string name="designsystem_wait_kind_usage_limit">Usage limit reached</string>
+    <string name="designsystem_wait_kind_parked">Waiting on external update</string>
+    <string name="designsystem_wait_kind_watch">Watching for a change</string>
+    <string name="designsystem_wait_kind_unknown">Waiting on external update</string>
+
+    <string name="designsystem_wait_blocker_review_required">Needs review</string>
+    <string name="designsystem_wait_blocker_changes_requested">Changes requested</string>
+    <string name="designsystem_wait_blocker_checks_pending">Checks running</string>
+    <string name="designsystem_wait_blocker_checks_failing">Checks failing</string>
+    <string name="designsystem_wait_blocker_conflicts">Merge conflicts</string>
+</resources>

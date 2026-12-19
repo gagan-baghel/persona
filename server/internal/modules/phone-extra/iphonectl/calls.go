@@ -97,6 +97,11 @@ func (c *Controller) readScreen(ctx context.Context, b Bridge, device string, p 
 	}
 	scr := number(s.screen, snapshot{App: tree.App, Size: size, Elements: tree.Elements(), Locked: info.locked(),
 		Truncated: tree.Truncated})
+	if scr.App.BundleID != "" {
+		if rules := c.ruleSet(); rules.self(scr.App) && !listed(rules.SelfApps, scr.App.BundleID) {
+			c.addSelf([]string{scr.App.BundleID}, nil)
+		}
+	}
 	p.set(func() { s.screen, s.read = scr, time.Now() })
 	return scr, nil
 }

@@ -1,0 +1,53 @@
+# The strength-training uploads' mappings (internal/assistant/workouts, #7891): the phone's workout report (POST
+# /api/v1/assistant/health/workouts), its checks, the receipt that keeps a retried or deleted report from coming back,
+# the Health space's one-off report task, and the report's prompt assembled again when the task runs. Replay it from
+# server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set workouts.go -field zzworkouts \
+#     -to internal/assistant/workouts \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/workouts.map rewrite
+# It runs without -tests: the root's tests are edited by hand (below), so no test-only name is exported.
+# Then the hand edits, which the move's commit lists:
+# - service.go comes back from the commit before the move (git checkout) and keeps calling s.workoutRoutes(), which
+#   healthworkouts_wire.go forwards. The component holds no state, so the Service gains no field:
+#   healthworkouts_wire.go's s.workouts() makes it on each use, and s.zzworkouts.X becomes s.workouts().X
+#   (schedule_wire.go's KeepWorkoutReceipt and WorkoutPromptNow call the component directly).
+# - The generated zzworkouts_wire.go becomes healthworkouts_wire.go (movedClusters' prefix "workouts" keeps the root
+#   from having a file of that name again): the accessor, the adapter workoutsHost over platform.Base and
+#   platform.Routes, and the routes' forwarder.
+# - The Host is narrowed: the codemod's Schedule() becomes LockedSchedule and SaveLocked, the two calls the upload
+#   makes of the schedule; and it embeds platform.Routes beside platform.Base for Handle.
+# - workouts/host.go (the package doc, the layer, the Host's docs, Component and New); doc comments on the exported
+#   names (WorkoutHeartRate, KeepReceipt, PromptNow, Routes); hooks.go (AcceptForTest, the upload's write without the
+#   route, for the root's tests that run it through the whole Service).
+# - The root's tests call s.workouts().AcceptForTest and s.workouts().PromptNow for acceptWorkout and
+#   workoutPromptNow, and name workouts.WorkoutReport. The comments that named workouts.go or the root's two methods
+#   name the component: bus_test.go, health_layer.go, schedule/host.go's two Host lines and schedule/host_l4_test.go.
+# - The tests: TestWorkoutValidation, TestWorkoutValidationSplitsElevationAndHeartRate and
+#   TestWorkoutValidationToleratesClockDrift, which need no root code, move into workouts/workouts_test.go with a
+#   sampleWorkout of their own.
+#
+# What stays in the root, and why: healthworkouts_wire.go; health_layer.go (the Health module's adapter, which the
+# Host's HealthWorkoutReceived and HealthWorkoutReport reach); the root's tests that run an upload through the whole
+# Service (workouts_test.go's receipt, golden and role tests, health_strength_report_test.go,
+# health_training_report_test.go, schedule_effort_catalog_test.go and schedule_effort_catalog_workout_test.go), which
+# reach it through s.workouts() and hooks.go; the route's row in assistantwire's Routes literal (frozen in
+# archguard/testdata/central_lists/assistantwire_routes.txt). The debt: the routes' forwarder, until service.go calls
+# s.workouts().Routes() itself; and the comments that still name workouts.go: schedule.map's list of the health files
+# that stayed (a replay map, kept as it was run) and the health_strength migration's header (a migration is not
+# edited).
+
+# The route: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host healthWorkoutReceived HealthWorkoutReceived
+host healthWorkoutReport HealthWorkoutReport
+
+# Root objects: shared packages.
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident answerLanguage answerlang.Of github.com/nwverse/persona/server/internal/assistant/answerlang
+
+# The exported names of what the rest of the package uses.
+export keepWorkoutReceipt KeepReceipt
+export workoutPromptNow PromptNow
+export workoutRoutes Routes

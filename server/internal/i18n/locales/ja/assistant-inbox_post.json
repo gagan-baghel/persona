@@ -1,4 +1,5 @@
 {
   "label": "アシスタント",
+  "scheduled_source": "スケジュール済みタスク",
   "every_reason": "このタスクは毎回受信箱に入れる設定です"
 }

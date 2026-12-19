@@ -20,16 +20,17 @@ import (
 )
 
 type publicState struct {
-	ddns        *ddnsUpdater
-	mu          sync.RWMutex
-	refreshMu   sync.Mutex
-	id          string
-	port        int
-	fp          string
-	certificate *tls.Certificate
-	previewCert *tls.Certificate
-	server      *http.Server
-	listener    net.Listener
+	ddns          *ddnsUpdater
+	mu            sync.RWMutex
+	refreshMu     sync.Mutex
+	id            string
+	port          int
+	fp            string
+	certificate   *tls.Certificate
+	previewCert   *tls.Certificate
+	artifactsCert *tls.Certificate
+	server        *http.Server
+	listener      net.Listener
 	// testPlaintext is an already-bound listener injected by a test. serveHTTP takes ownership of it as it does of a
 	// listener it opened itself; nil keeps the production bind unchanged.
 	testPlaintext net.Listener
@@ -37,6 +38,8 @@ type publicState struct {
 	proxyLog      proxyLog
 	addresses     addressSource
 	endpoints     []Endpoint
+	pairLAN       []Endpoint
+	mdnsHost      string
 }
 
 func (h *Hub) initHubID(ctx context.Context) error {
@@ -77,6 +80,12 @@ func (h *Hub) startPublic(ctx context.Context) error {
 		return err
 	}
 	if err := h.cfg.checkPreview(); err != nil {
+		return err
+	}
+	if err := h.cfg.checkSandboxOrigin(); err != nil {
+		return err
+	}
+	if err := h.cfg.checkArtifacts(); err != nil {
 		return err
 	}
 	proxy, err := h.cfg.Security.ProxyProtocol.policy()
@@ -136,6 +145,9 @@ func (h *Hub) startPublic(ctx context.Context) error {
 				if hello != nil && h.public.previewCert != nil && h.previewSNIMatch(hello.ServerName) {
 					return h.public.previewCert, nil
 				}
+				if hello != nil && h.public.artifactsCert != nil && h.artifactsSNIMatch(hello.ServerName) {
+					return h.public.artifactsCert, nil
+				}
 				return h.public.certificate, nil
 			},
 		}
@@ -146,8 +158,10 @@ func (h *Hub) startPublic(ctx context.Context) error {
 		h.logf("hub TLS listening on port %d, SPKI SHA-256 %s", port, fp)
 	}
 	port, _ := h.tlsPin()
+	mdnsHost := localPairMDNSHost(ctx)
 	h.public.mu.Lock()
 	h.public.endpoints = collectEndpoints(h.cfg, port, nil, time.Now())
+	h.public.pairLAN, h.public.mdnsHost = nil, mdnsHost
 	h.public.mu.Unlock()
 	h.startDDNS(ctx)
 	if err := h.refreshEndpoints(time.Now()); err != nil {
@@ -187,7 +201,41 @@ func (h *Hub) refreshTLS(now time.Time) error {
 	}
 	h.public.certificate, h.public.fp = &cert, fp
 	h.public.mu.Unlock()
-	return h.refreshPreviewTLS()
+	if err := h.refreshPreviewTLS(); err != nil {
+		return err
+	}
+	return h.refreshArtifactsTLS()
+}
+
+// refreshArtifactsTLS loads or reloads the optional TLS certificate for artifacts.public_origin.
+func (h *Hub) refreshArtifactsTLS() error {
+	if h.cfg == nil || h.cfg.Artifacts == nil {
+		return nil
+	}
+	a := h.cfg.Artifacts
+	if a.CertFile == "" && a.KeyFile == "" {
+		return nil
+	}
+	if a.CertFile == "" || a.KeyFile == "" {
+		return fmt.Errorf("artifacts.cert_file and artifacts.key_file must be set together")
+	}
+	origin := h.artifactsOrigin()
+	if origin == "" {
+		return fmt.Errorf("artifacts.public_origin is required for artifacts.cert_file")
+	}
+	cert, _, err := loadTLSFiles(a.CertFile, a.KeyFile)
+	if err != nil {
+		return fmt.Errorf("load artifacts TLS certificate: %w", err)
+	}
+	if host := normalizeArtifactHost(origin); host != "" {
+		if err := cert.Leaf.VerifyHostname(host); err != nil {
+			return fmt.Errorf("artifacts TLS certificate does not cover %s: %w", host, err)
+		}
+	}
+	h.public.mu.Lock()
+	h.public.artifactsCert = &cert
+	h.public.mu.Unlock()
+	return nil
 }
 
 // refreshPreviewTLS loads or reloads the optional wildcard TLS certificate for *.<preview.domain>.
@@ -244,13 +292,17 @@ func (h *Hub) publicLoop(ctx context.Context) {
 	}
 }
 
+// Allow Chrome's five-minute idle window so a returning tab can reuse its
+// connections. Closing them earlier forces new handshakes for those requests.
+const publicHTTPIdleTimeout = 310 * time.Second
+
 // newHubHTTPServer: no ReadTimeout or WriteTimeout, which would cut WebSockets and long uploads; idleBodies bounds the
 // waits for a request body instead (bodyidle.go).
 func newHubHTTPServer(addr string, handler http.Handler) *http.Server {
 	return &http.Server{
 		Addr: addr, Handler: handler,
 		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
+		IdleTimeout:       publicHTTPIdleTimeout,
 		MaxHeaderBytes:    64 << 10,
 	}
 }
@@ -264,6 +316,7 @@ func (h *Hub) serveHTTP(ctx context.Context) error {
 		h.shutdown = newShutdownBudget(h.cfg)
 		defer h.shutdown.close()
 	}
+	h.tunnel.graceful.Store(true)
 	var servers []*http.Server
 	var listeners []net.Listener
 	if h.public.listener != nil {
@@ -280,6 +333,7 @@ func (h *Hub) serveHTTP(ctx context.Context) error {
 	defer func() {
 		h.shutdown.start()
 		// Close both listeners before draining any clients, including pending upgrades.
+		h.closeLinkTunnelListener()
 		for _, ln := range listeners {
 			_ = ln.Close()
 		}
@@ -297,6 +351,11 @@ func (h *Hub) serveHTTP(ctx context.Context) error {
 					}
 				}()
 			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				h.shutdownLinkTunnel(sctx)
+			}()
 			wg.Wait()
 			return sctx.Err()
 		})
@@ -350,6 +409,9 @@ func (h *Hub) serveHTTP(ctx context.Context) error {
 	} else {
 		logUnclaimedInherited(h.logf) // behind the edge, the edge took the passed sockets (hub_edge.go Serve)
 	}
+	if h.upd != nil && (h.slot != nil || h.upd.controlledBoot != nil) {
+		h.upd.start(ctx)
+	}
 	select {
 	case <-ctx.Done():
 		return nil
@@ -385,13 +447,17 @@ func (h *Hub) tlsPin() (port int, fp string) {
 	return h.public.port, h.public.fp
 }
 
-// pairCandidates keeps the QR small and never includes plaintext or LAN addresses.
+// pairCandidates is the default Persona Link selection, which excludes plaintext and LAN addresses.
+func (h *Hub) pairCandidates() []string {
+	return pairHTTPSCandidates(h.endpointList())
+}
+
 // Prefer one literal address per family, IPv6 first, when both are available.
 // Names do not guarantee either family; otherwise keep the first two eligible candidates.
-func (h *Hub) pairCandidates() []string {
+func pairHTTPSCandidates(endpoints []Endpoint) []string {
 	var urls []string
 	var ipv6, ipv4 string
-	for _, endpoint := range h.endpointList() {
+	for _, endpoint := range endpoints {
 		if endpoint.Scheme != "https" || endpoint.Kind == "lan" {
 			continue
 		}
@@ -451,7 +517,7 @@ func (n *handshakeNoise) Write(p []byte) (int, error) {
 	}
 	n.mu.Unlock()
 	if count > 0 {
-		n.logf("tls: %d failed handshakes since %s (scanners, or a client with an old pin)", count, since.Format(time.TimeOnly))
+		n.logf("INFO tls: %d failed handshakes since %s (scanners, or a client with an old pin)", count, since.Format(time.TimeOnly))
 	}
 	return len(p), nil
 }

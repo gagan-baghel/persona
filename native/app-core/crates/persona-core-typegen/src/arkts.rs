@@ -53,8 +53,14 @@ pub fn write(root: &Path, registry: &BTreeMap<String, ContainerFormat>) -> io::R
            finish(): void { if (this.offset !== this.bytes.length) throw new Error('trailing wire input'); }\n\
          }\n\n",
     );
+    let mut types =
+        String::from("/* Pure ArkTS-strict wire type declarations matching ./Wire.ts (`persona-core-typegen`). */\n\n");
     for name in registry.keys() {
         write_type(&mut source, name, &registry[name]);
+        write_type(&mut types, name, &registry[name]);
+    }
+    while types.ends_with("\n\n") {
+        types.pop();
     }
     for (name, format) in registry {
         register_codecs(&mut source, name);
@@ -82,6 +88,7 @@ pub fn write(root: &Path, registry: &BTreeMap<String, ContainerFormat>) -> io::R
         .unwrap();
     }
     std::fs::create_dir_all(root)?;
+    std::fs::write(root.join("WireTypes.ts"), types)?;
     std::fs::write(root.join("Wire.ts"), source)
 }
 

@@ -165,7 +165,7 @@ func TestIdleReleaseSweep(t *testing.T) {
 			n.sweepAssistants()
 			compacted := strings.Contains(sink.String(), `"/compact"`)
 			n.mu.Lock()
-			kept := n.procs[p.id] == p
+			kept := n.processes.Session(p.id) == p
 			n.mu.Unlock()
 			if compacted != c.wantCompacted || kept != c.wantKept {
 				t.Fatalf("compacted %v kept %v, want compacted %v kept %v", compacted, kept, c.wantCompacted, c.wantKept)

@@ -50,3 +50,9 @@ export function pictureRoom(held: readonly number[], size: number, l: ImageLimit
   if (held.length >= l.per_message) return "count";
   return held.reduce((a, b) => a + b, 0) + size > l.request_bytes - BODY_ROOM ? "bytes" : "ok";
 }
+
+/** The room left beside the pictures held (their base64 lengths), as pictureRoom counts it: how many more pictures, and
+ *  how many more base64 characters. A long picture's slices are fitted to it (lib/image-slices.ts, #35106). */
+export function pictureBudget(held: readonly number[], l: ImageLimits): { count: number; bytes: number } {
+  return { count: l.per_message - held.length, bytes: l.request_bytes - BODY_ROOM - held.reduce((a, b) => a + b, 0) };
+}

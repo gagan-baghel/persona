@@ -11,7 +11,7 @@
     <string name="chat_conversation_model_default">デフォルトモデル</string>
     <string name="chat_conversation_model_selected">選択済みモデル</string>
     <string name="chat_conversation_models_loading">モデルを読み込み中…</string>
-    <string name="chat_conversation_models_failed">モデルを読み込めません</string>
-    <string name="chat_conversation_models_unavailable">このHubにはモデルリストがありません</string>
+    <string name="chat_conversation_models_failed">モデル一覧を読み込めませんでした</string>
+    <string name="chat_conversation_models_unavailable">この Persona サーバーにはモデルリストがありません</string>
     <string name="chat_conversation_launcher_note">選択は次のメッセージから変更するまで適用されます。アシスタント設定は変更されません。</string>
 </resources>

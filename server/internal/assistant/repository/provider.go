@@ -11,14 +11,13 @@ import (
 	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
-// Providers (docs/extensions/repository-providers.md): GitHub and GitLab are built in and work offline as before; an
-// extension's repository_providers contribution is the source of the hosts it claims, with the provider id
-// ext:<extension>/<contribution>. The manager asks the extension (extmgr/repository_providers.go) and re-checks every
-// answer here. A transaction never waits on an extension: the service resolves an extension's links first (ResolvedLink).
+// GitHub and GitLab are built in. Node adapters and extension contributions answer for the hosts they register.
+// The service resolves custom links before a store transaction (ResolvedLink).
 
 const (
-	GitHub = "github"
-	GitLab = "gitlab"
+	GitHub  = "github"
+	GitLab  = "gitlab"
+	Generic = repositorywire.GenericProvider
 )
 
 // Provider states for clients: available, off (installed but switched off, failing or not running) and missing (the
@@ -29,7 +28,7 @@ const (
 	ProviderMissing   = "missing"
 )
 
-// BuiltinHosts are the hosts Parse maps to the built-in providers. No extension may claim one
+// BuiltinHosts are the hosts Parse maps to the built-in providers. Custom providers cannot claim them
 // (extension.ReservedRepositoryHosts is the same list; a test keeps them equal).
 var BuiltinHosts = []string{"github.com", "www.github.com", "api.github.com", "ssh.github.com", "gitlab.com", "altssh.gitlab.com"}
 
@@ -42,12 +41,12 @@ type ProviderInfo = repositorywire.ProviderInfo
 // Builtins are GitHub and GitLab. Their self-hosted instances are chosen explicitly, as before.
 func Builtins() []ProviderInfo {
 	return []ProviderInfo{
-		{ID: GitHub, Name: "GitHub", Builtin: true, Hosts: []string{"github.com"}, State: ProviderAvailable},
-		{ID: GitLab, Name: "GitLab", Builtin: true, Hosts: []string{"gitlab.com"}, State: ProviderAvailable},
+		{ID: GitHub, Name: "GitHub", Builtin: true, Hosts: []string{"github.com"}, State: ProviderAvailable, SourceKind: repositorywire.ProviderSourceBuiltin},
+		{ID: GitLab, Name: "GitLab", Builtin: true, Hosts: []string{"gitlab.com"}, State: ProviderAvailable, SourceKind: repositorywire.ProviderSourceBuiltin},
 	}
 }
 
-// Parsed is an address as its provider normalized it. ProviderName is an extension provider's name (the snapshot kept
+// Parsed is an address as its provider normalized it. ProviderName is a custom provider's name (the snapshot kept
 // beside the identity); DisplayName the provider's own name for the repository. Both are empty for the built-ins.
 type Parsed = repositorywire.Parsed
 
@@ -56,12 +55,13 @@ type Description struct {
 	Title, State string
 }
 
-// ProviderError is why an extension provider did not answer. Code: no_provider (not installed), provider_off (installed
+// ProviderError is why a custom provider did not answer. Code: no_provider (not installed), provider_off (installed
 // but switched off, failing or not running), not_found, not_signed_in, refused or failed; the assistant adds
 // providers_starting (none listed yet, right after a restart). Provider is its name when known, Why one line of the
 // provider's words or the manager's reason.
 type ProviderError struct {
 	Code, Provider, Why string
+	SourceKind          repositorywire.ProviderSourceKind
 }
 
 func (e *ProviderError) Error() string {
@@ -72,7 +72,7 @@ func (e *ProviderError) Error() string {
 	return s
 }
 
-// AnswerError is an extension's answer the manager refused; Why says which rule it broke.
+// AnswerError is a provider's answer the manager refused. Why says which rule it broke.
 type AnswerError = repositorywire.AnswerError
 
 // Extensions are the provider extensions (extmgr.Manager). Lists and lookups never block or call a program; every call
@@ -106,51 +106,125 @@ func IsExtensionProvider(provider string) bool {
 	return repositorywire.IsExtensionProvider(provider)
 }
 
-// Registry routes an address to its provider: the built-ins here, offline and unchanged, the rest to Extensions
-// (nil: no provider extensions).
-type Registry struct {
-	Extensions Extensions
+// IsCustomProvider reports whether an id names a node adapter or an extension contribution.
+func IsCustomProvider(provider string) bool { return repositorywire.IsCustomProvider(provider) }
+
+// NodeAdapters supplies the node inventory and routes calls to a computer that declares the requested adapter and host.
+// CallAdapter returns that computer's own registration so the registry can check the answer against its hosts.
+type NodeAdapters interface {
+	NodeProviders(context.Context) []ProviderInfo
+	CallAdapter(context.Context, []string, repositorywire.AdapterCallRequest) (repositorywire.AdapterInfo, repositorywire.AdapterCallResponse, error)
 }
 
-// Providers are the built-ins, then the installed extension providers.
-func (r Registry) Providers() []ProviderInfo {
+// Registry routes an address to its built-in, node adapter or extension provider.
+type Registry struct {
+	Extensions   Extensions
+	NodeAdapters NodeAdapters
+}
+
+// Providers are the built-ins, the online node adapters, and the installed extension providers.
+func (r Registry) Providers(ctx context.Context) []ProviderInfo {
 	out := Builtins()
+	if r.NodeAdapters != nil {
+		for _, info := range r.NodeAdapters.NodeProviders(ctx) {
+			if info.State == ProviderAvailable {
+				out = append(out, info)
+			}
+		}
+	}
 	if r.Extensions != nil {
-		out = append(out, r.Extensions.RepositoryProviders()...)
+		for _, info := range r.Extensions.RepositoryProviders() {
+			info.SourceKind = repositorywire.ProviderSourceExtension
+			out = append(out, info)
+		}
 	}
 	return out
 }
 
-// Provider is the extension provider an address or provider id names. ok is false for the built-ins: an explicit
-// github or gitlab, and an address no installed extension claims (the built-in rules decide it, as before).
-func (r Registry) Provider(remote, provider string) (ProviderInfo, bool, error) {
+// ProviderByID looks up a custom provider, including a known offline adapter or a switched-off extension.
+func (r Registry) ProviderByID(ctx context.Context, id string) (ProviderInfo, bool) {
+	if repositorywire.IsNodeAdapterProvider(id) && r.NodeAdapters != nil {
+		for _, info := range r.NodeAdapters.NodeProviders(ctx) {
+			if info.ID == id {
+				return info, true
+			}
+		}
+	}
+	if IsExtensionProvider(id) && r.Extensions != nil {
+		if info, ok := r.Extensions.RepositoryProvider(id); ok {
+			info.SourceKind = repositorywire.ProviderSourceExtension
+			return info, true
+		}
+	}
+	return ProviderInfo{}, false
+}
+
+// ProviderForHost gives precedence to built-in hosts, then online adapters, then installed extensions.
+// If only an offline adapter claims the host, return it so callers can report unavailability.
+func (r Registry) ProviderForHost(ctx context.Context, host string) (ProviderInfo, bool) {
+	if slices.Contains(BuiltinHosts, host) {
+		return ProviderInfo{}, false
+	}
+	var offline ProviderInfo
+	if r.NodeAdapters != nil {
+		for _, info := range r.NodeAdapters.NodeProviders(ctx) {
+			if !slices.Contains(info.Hosts, host) {
+				continue
+			}
+			if info.State == ProviderAvailable {
+				return info, true
+			}
+			if offline.ID == "" {
+				offline = info
+			}
+		}
+	}
+	if r.Extensions != nil {
+		if info, ok := r.Extensions.RepositoryProviderForHost(host); ok {
+			info.SourceKind = repositorywire.ProviderSourceExtension
+			return info, true
+		}
+	}
+	return offline, offline.ID != ""
+}
+
+// Provider finds the named custom provider or selects by host. A false ok with no error leaves the decision to Parse.
+func (r Registry) Provider(ctx context.Context, remote, provider string) (ProviderInfo, bool, error) {
 	if provider == GitHub || provider == GitLab {
 		return ProviderInfo{}, false, nil
 	}
 	if provider != "" {
-		if !IsExtensionProvider(provider) {
+		if !IsCustomProvider(provider) {
 			return ProviderInfo{}, false, ErrRemote
 		}
-		if r.Extensions != nil {
-			if info, ok := r.Extensions.RepositoryProvider(provider); ok {
-				return info, true, nil
-			}
+		info, ok := r.ProviderByID(ctx, provider)
+		if !ok {
+			return ProviderInfo{}, false, missingProvider(provider)
 		}
-		_, contribution, _ := SplitExtensionProvider(provider)
-		return ProviderInfo{}, false, &ProviderError{Code: "no_provider", Provider: contribution}
+		if repositorywire.IsNodeAdapterProvider(provider) && info.State != ProviderAvailable {
+			return ProviderInfo{}, false, &ProviderError{Code: "provider_off", Provider: info.Name, SourceKind: info.SourceKind}
+		}
+		return info, true, nil
 	}
 	host, ok := RemoteHost(remote)
-	if !ok || r.Extensions == nil {
+	if !ok {
 		return ProviderInfo{}, false, nil
 	}
-	info, ok := r.Extensions.RepositoryProviderForHost(host)
+	info, ok := r.ProviderForHost(ctx, host)
 	return info, ok, nil
 }
 
-// Parse normalizes an address: an explicit github or gitlab, or an address on a host no extension claims, with today's
-// offline rules; anything else through its extension (repo.parse).
+func missingProvider(provider string) *ProviderError {
+	if id, ok := repositorywire.SplitNodeAdapterProvider(provider); ok {
+		return &ProviderError{Code: "no_provider", Provider: id, SourceKind: repositorywire.ProviderSourceNodeAdapter}
+	}
+	_, contribution, _ := SplitExtensionProvider(provider)
+	return &ProviderError{Code: "no_provider", Provider: contribution}
+}
+
+// Parse normalizes an address offline for a built-in or through its custom provider.
 func (r Registry) Parse(ctx context.Context, remote, provider string) (Parsed, error) {
-	info, ok, err := r.Provider(remote, provider)
+	info, ok, err := r.Provider(ctx, remote, provider)
 	if err != nil {
 		return Parsed{}, err
 	}
@@ -158,25 +232,74 @@ func (r Registry) Parse(ctx context.Context, remote, provider string) (Parsed, e
 		id, err := Parse(remote, provider)
 		return Parsed{Identity: id}, err
 	}
+	return r.ParseProvider(ctx, info, remote, false)
+}
+
+// ParseProvider normalizes an address with a selected custom provider and verifies access when check is set.
+func (r Registry) ParseProvider(ctx context.Context, info ProviderInfo, remote string, check bool) (Parsed, error) {
 	if err := CheckProviderRemote(info, remote); err != nil {
 		return Parsed{}, ErrRemote
 	}
 	if info.State != ProviderAvailable {
-		return Parsed{}, &ProviderError{Code: "provider_off", Provider: info.Name}
+		return Parsed{}, &ProviderError{Code: "provider_off", Provider: info.Name, SourceKind: info.SourceKind}
 	}
-	return r.Extensions.RepositoryParse(ctx, info.ID, remote)
+	if repositorywire.IsNodeAdapterProvider(info.ID) {
+		return r.nodeRepoGet(ctx, info, remote, check)
+	}
+	if r.Extensions == nil {
+		return Parsed{}, missingProvider(info.ID)
+	}
+	parsed, err := r.Extensions.RepositoryParse(ctx, info.ID, remote)
+	if err == nil && check {
+		err = r.Extensions.RepositoryCheck(ctx, parsed.Identity)
+	}
+	return parsed, err
 }
 
-// Link normalizes one link of repo: offline for the built-ins (NormalizeLink), through repo.link for an extension.
+// Check verifies a normalized custom repository. Built-in checks use Checker.
+func (r Registry) Check(ctx context.Context, id Identity) error {
+	if repositorywire.IsNodeAdapterProvider(id.Provider) {
+		info, _, err := r.Provider(ctx, "", id.Provider)
+		if err != nil {
+			return err
+		}
+		parsed, err := r.ParseProvider(ctx, info, id.CanonicalURL, true)
+		if err == nil && parsed.Identity != id {
+			return &AnswerError{Why: "repo.get verified a different repository"}
+		}
+		return err
+	}
+	if r.Extensions == nil {
+		return missingProvider(id.Provider)
+	}
+	return r.Extensions.RepositoryCheck(ctx, id)
+}
+
+// Link normalizes one link of repo, offline for the built-ins and through a custom provider otherwise.
 func (r Registry) Link(ctx context.Context, repo Identity, in LinkInput) (TaskLink, error) {
-	if !IsExtensionProvider(repo.Provider) {
+	if repositorywire.IsNodeAdapterProvider(repo.Provider) {
+		out, _, err := r.nodeLinkResolve(ctx, repo, in)
+		return TaskLink{Kind: string(out.Kind), Number: out.Number, CanonicalURL: out.CanonicalURL, Title: out.Title}, err
+	}
+	if !IsCustomProvider(repo.Provider) {
 		return NormalizeLink(repo, in)
 	}
 	if r.Extensions == nil {
-		_, contribution, _ := SplitExtensionProvider(repo.Provider)
-		return TaskLink{}, &ProviderError{Code: "no_provider", Provider: contribution}
+		return TaskLink{}, missingProvider(repo.Provider)
 	}
 	return r.Extensions.RepositoryLink(ctx, repo, in)
+}
+
+// Describe reads a canonical link's title and state through its custom provider.
+func (r Registry) Describe(ctx context.Context, repo Identity, canonicalURL string) (Description, error) {
+	if repositorywire.IsNodeAdapterProvider(repo.Provider) {
+		out, _, err := r.nodeLinkResolve(ctx, repo, LinkInput{URL: canonicalURL})
+		return Description{Title: out.Title, State: string(out.State)}, err
+	}
+	if r.Extensions == nil {
+		return Description{}, missingProvider(repo.Provider)
+	}
+	return r.Extensions.RepositoryDescribe(ctx, repo.Provider, canonicalURL)
 }
 
 // RemoteHost is the lowercase host of an http(s), ssh:// or git@host:path address; false when it has none.
@@ -235,6 +358,25 @@ func CheckProviderRemote(info ProviderInfo, remote string) error {
 		if slices.Contains(credentialKeys, strings.ToLower(key)) {
 			return &AnswerError{Why: "credentials in the address"}
 		}
+	}
+	return nil
+}
+
+// CheckLinkInput allows a plain web link or a selector by kind and number to be sent to a provider.
+func CheckLinkInput(in LinkInput) error {
+	if in.URL == "" {
+		if !repositorywire.AdapterLinkKind(in.Kind).Valid() || !linkNumber(in.Number) {
+			return Problem("invalid")
+		}
+		return nil
+	}
+	if in.Kind != "" || in.Number != "" {
+		return Problem("invalid")
+	}
+	u, err := url.Parse(in.URL)
+	if err != nil || len(in.URL) > 2048 || u.Scheme != "http" && u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Host == "" ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" {
+		return Problem("link_repository_mismatch")
 	}
 	return nil
 }

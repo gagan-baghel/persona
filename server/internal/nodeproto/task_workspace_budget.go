@@ -6,6 +6,8 @@ package nodeproto
 // repositorywire, taskworkspace and assistantwire turn them into durations. The hub links this contract, not
 // repositorywire (depguard).
 const (
+	// SessionStartSeconds includes runtime admission and cold startup.
+	SessionStartSeconds           = 5 * 60
 	TaskWorkspaceGitSeconds       = 2 * 60
 	TaskWorkspaceColdFetchSeconds = 10 * 60
 	TaskWorkspaceRPCSeconds       = 5 * 60

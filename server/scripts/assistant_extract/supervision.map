@@ -1,0 +1,68 @@
+# The supervision's routine digest policy (internal/assistant/task/supervision, #7891; the first part of step 5 of the
+# move plan on #19908): the settings that make the policy, the small model's fail-open urgency verdict, a to-do's P0
+# priority, and when the pending notices are due under the enabled digest, reading a supervision signal as a Notice.
+# Replay it from server/ on the commit before the move, after the preparation commit (the policy reads a signal
+# through digestNotice, the settings as values, and the to-do book and the model through two narrow root methods; the
+# root's names for it and the parts that stay are in supervision_wire.go):
+#   go run ./scripts/assistant_extract -set supervise_digest_policy.go -field zzsupervision \
+#     -to internal/assistant/task/supervision \
+#     -base github.com/nwverse/persona/server/internal/assistant/platform.Base \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/supervision.map rewrite
+# Without -tests: the one root test that called the moved code directly (TestDigestUrgencyFailsOpen, which calls
+# digestUrgencyWith) is removed from supervise_digest_policy_test.go by hand, with the i18n import only it used, and
+# comes back as the component's own test in the next commit.
+# Then the hand edits, which the move's commit lists: the component holds no state, so the Service gains no field (the
+# rewrite leaves service.go alone and prints a TODO to construct s.zzsupervision in New, which is not done) and
+# s.zzsupervision.X becomes taskSupervisionOf(s).X, a function, not a Service method, that makes the component at each
+# use; the generated zzsupervision_wire.go folds into supervision_wire.go, whose adapter answers the Host itself, so
+# the preparation's narrow Service methods (digestTodoNow, digestModel) go; supervision/host.go (the package doc, the
+# layer, the Host over platform.Base, the Model interface the ident line below names in place of the rewrite's
+# jsonModel TODO, Component and New); supervision/shared.go (the copies the ident lines below name, each naming its
+# source); the doc comments of UrgencyRoutine, UrgencyImmediate and ValidMinutes, and the two that named the
+# preparation's digestNotice and its verdicts; and gofmt of supervision_wire.go. No other root file changes: the rest
+# of the package calls the policy by the root names supervision_wire.go keeps.
+#
+# What stays in the root, and why: the policy in effect, the record supervisionDigestPolicy, which the digest, its gate,
+# the signals, the dedup and the root's tests read and build field by field, so the preparation has PolicyOf return
+# its four values and the wire file fill the record (the component exports no record); the signal itself
+# (superviseSignal, its custody class and the routine allowlist of its kinds, supervisionDigestKnownRoutine) and the
+# supervise book, so the pending priority refresh (refreshPendingDigestPriority, under the book's lock) stays with
+# them. The rest of step 5 stays too: the digest
+# gate and the batch (supervise_digest_gate.go, supervise_batch.go) hold and release the book's signals under its
+# lock; supervise_signals.go declares superviseSignal and superviseBook, which the root's other supervise, task and
+# to-do files read and write directly; the dedup and the queue (supervise_dedup.go, supervise_queue.go) reserve,
+# fingerprint, encode and requeue those signals in the relay book; the review delivery, next step and nudge
+# (supervise_review_delivery.go, supervise_review_next.go, supervise_review_nudge.go) read the Todo, the deploy check,
+# the code hosts and the repository providers, and their reviewDelivery is held by supervise_review.go, which waits for
+# #24898; and the duplicate and reuse hints (supervise_duplicates.go) read the to-do book's Todo and the plan's
+# PlanTask.
+
+# The Service members the policy reaches through its Host, under the names it gives them.
+host digestTodoNow TodoNow
+host digestModel UrgencyModel
+
+# The small model's interface (done.go's jsonModel) is the component's Model, declared in supervision/host.go.
+ident jsonModel Model
+# What the CLAUDE.md asks the assistant to answer in (start.go's answerLanguage forwards to answerlang.Of).
+ident answerLanguage answerlang.Of github.com/nwverse/persona/server/internal/assistant/answerlang
+# The supervision triage's model contract (supervise_triage.go): the item a notice becomes, the verdict, its two
+# decisions and the model call's bound. Copies in supervision/shared.go under the same names.
+ident supervisionTriageItem supervisionTriageItem
+ident supervisionTriageVerdict supervisionTriageVerdict
+ident supervisionWake supervisionWake
+ident supervisionDefer supervisionDefer
+ident supervisionTriageTimeout supervisionTriageTimeout
+
+# What the rest of the package uses of the set, under the component's names.
+export digestUrgencyRoutine UrgencyRoutine
+export digestUrgencyImmediate UrgencyImmediate
+export validDigestMinutes ValidMinutes
+export digestPolicyOf PolicyOf
+export digestSwitchOn SwitchOn
+export digestBatchViewMinutes BatchViewMinutes
+export digestTodoIntervalMinutes TodoIntervalMinutes
+export digestDedupWindowMinutes DedupWindowMinutes
+export digestNotice Notice
+export markDigestNotices MarkPriority
+export waitForDigestPolicy WaitForPolicy
+export digestMustWake MustWake

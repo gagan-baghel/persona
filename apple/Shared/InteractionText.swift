@@ -25,6 +25,23 @@ nonisolated extension Interaction {
     var isSecretRun: Bool { kind == .permission && toolName == SecretRun.tool }
     /// The hand-off card (`SecretHandoff`): approved on the card only, never from a quick path.
     var isSecretHandoff: Bool { kind == .permission && toolName == SecretHandoff.tool }
+    /// Web publishing confirmation card (`web_publish`, docs/server/web-publishing.md).
+    var isWebPublish: Bool { kind == .question && toolName == WebPublishing.toolName }
+    /// Parsed draft confirmation metadata from `toolInput`, when this interaction is a valid `web_publish` card.
+    var webPublishPayload: WebPublishing.ConfirmCardPayload? {
+        guard isWebPublish else { return nil }
+        return WebPublishing.ConfirmCardPayload(toolInput: toolInput)
+    }
+
+    /// A web page to publish says it in one short line: the hub's summary ("Review and publish: Trip checklist"), else the
+    /// page's title. Never the card's question, which is the whole Markdown confirmation the card itself already shows
+    /// (#26825; the web's `interactionAsk`, #26812).
+    var webPublishAskLine: String? {
+        guard isWebPublish else { return nil }
+        if let short = summary?.trimmingCharacters(in: .whitespacesAndNewlines), !short.isEmpty { return short }
+        if let title = webPublishPayload?.title.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return title }
+        return nil
+    }
 }
 
 /// The hand-off card (`secret_handoff`, docs/extensions/secret-providers.md "Who may approve a hand-off"): secret values
@@ -50,6 +67,22 @@ nonisolated struct SecretHandoffRequest: Sendable {
     var machine: String
     var cwd: String
     var prompt: String
+    /// A browser fill's website (`site`, #20352): the card fills a sign-in on that site, not an Agent's start.
+    var site: String
+    /// An app's fill (`app`, its bundle id `app_id`, #20352): computer_run fills a sign-in in that app on the Mac.
+    var app: String
+    var appID: String
+    /// What an Agent's hand-off starts through (`launcher`, `launcher_kind`, #20563): shown as it is.
+    var launcher: String
+    var launcherKind: LauncherKind?
+
+    /// The launchers a hand-off goes to (`launcher_kind`).
+    nonisolated enum LauncherKind: String, Sendable {
+        case provider, claude, script, function, alias, shell
+    }
+
+    var isFill: Bool { !site.isEmpty || isAppFill }
+    var isAppFill: Bool { !app.isEmpty }
 
     init(_ input: JSONValue?) {
         func text(_ v: JSONValue?) -> String { v?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
@@ -65,6 +98,11 @@ nonisolated struct SecretHandoffRequest: Sendable {
         machine = text(input?["machine_name"])
         cwd = text(input?["cwd"])
         prompt = text(input?["prompt"])
+        site = text(input?["site"])
+        app = text(input?["app"])
+        appID = text(input?["app_id"])
+        launcher = text(input?["launcher"])
+        launcherKind = launcher.isEmpty ? nil : LauncherKind(rawValue: text(input?["launcher_kind"]))
     }
 }
 
@@ -79,6 +117,7 @@ nonisolated extension Interaction {
     func askLine(includeToolName: Bool) -> String? {
         switch kind {
         case .question:
+            if isWebPublish, let line = webPublishAskLine { return line }
             return questions?.first?.question
         case .plan:
             return PlanText.title(plan ?? "")
@@ -154,6 +193,17 @@ nonisolated enum AnswerBlock: Equatable, Sendable {
     case attach
     /// Its session's source doesn't let the app answer at all: only the computer can.
     case computer
+    case codexTerminal
+    case sourceUnavailable
+
+    var message: String {
+        switch self {
+        case .attach: String(localized: "Attach live to answer it here, or answer it on the computer.")
+        case .computer: String(localized: "This session can't be answered from here. Answer it on the computer.")
+        case .codexTerminal: String(localized: "Review the hooks in the original Codex terminal.")
+        case .sourceUnavailable: String(localized: "Waiting for the original Codex question to become available again.")
+        }
+    }
 }
 
 nonisolated extension Interaction {
@@ -161,19 +211,36 @@ nonisolated extension Interaction {
     /// session the node could tie it to (docs/integrations/script-cli.md「Attribution」).
     var isSessionless: Bool { sessionID.isEmpty }
 
-    /// Whether the app may answer it: a sessionless card always (no session source says no); else as its session's source
-    /// allows (`canApprove`; a read-only Codex history does not). A folded child's card is not blocked while its row
-    /// is still loading. Any other card whose session is unknown stays blocked.
-    func canAnswer(session: Session?) -> Bool {
-        if let session { return isSessionless || session.canApprove }
-        if requestHomeKey != sessionKey { return true }
-        return isSessionless
+    var codexSourceBlock: AnswerBlock? {
+        if questionSourceUnavailable == true { return .sourceUnavailable }
+        if terminalOnly == true { return kind == .screen ? .codexTerminal : .computer }
+        return nil
     }
 
-    /// Why the app can't answer it, for the line under its greyed card (#6868; Android `approvalBlockedReason`, the
-    /// watch's `blockedReason`): nil where it can (`canAnswer`), and on a manager work card whose local defer and dismiss
-    /// still work (#6839). An attachable session keeps its live-link line.
+    /// Driver facts resolved from `agent` without coercing an absent agent to Claude.
+    var resolvedDriver: ResolvedDriver {
+        resolveDriver(agent: agent, defaultToClaudeWhenEmpty: false)
+    }
+
+    /// Native questions can use the owning desktop session's send route.
+    /// Other cards keep their existing approval and folded-session rules.
+    func canAnswer(session: Session?) -> Bool {
+        guard codexSourceBlock == nil else { return false }
+        if isSessionless { return true }
+        if kind == .question, resolveDriverFamily(agent: agent) == .codex, toolName == "request_user_input_async" {
+            guard let session, session.key == sessionKey, questions?.isEmpty == false,
+                  session.isSubagent != true, (session.parentThreadID ?? "").isEmpty,
+                  session.sourceKind != "identity_conflict" else { return false }
+            return session.canApprove || (session.canSend && session.capabilities?.answerQuestions == true)
+        }
+        if let session { return session.canApprove }
+        return requestHomeKey != sessionKey
+    }
+
+    /// Submitted questions already show their delivery status. Manager work cards keep their local defer and dismiss actions.
     func answerBlock(session: Session?) -> AnswerBlock? {
+        guard !answerLocked else { return nil }
+        if let codexSourceBlock { return codexSourceBlock }
         guard !canAnswer(session: session) else { return nil }
         if session?.canAttach == true { return .attach }
         return isManagerWork ? nil : .computer
@@ -181,6 +248,7 @@ nonisolated extension Interaction {
 
     /// The words a list row shows for this card: the question, else the summary, else the tool.
     var askPreview: String? {
+        if let line = webPublishAskLine { return line }
         if let question = questions?.first?.question.trimmingCharacters(in: .whitespacesAndNewlines), !question.isEmpty {
             return Fmt.plain(question)
         }
@@ -192,6 +260,13 @@ nonisolated extension Interaction {
     /// A manager's work card on an Agent (`persona_triage`). Its put-off choices and its dismiss send nothing to the Agent,
     /// so they stay open once the Agent has stopped and the rest of the card can't be answered (#6839, web #6753).
     var isManagerWork: Bool { kind == .question && toolName == "persona_triage" }
+
+    /// A prose-only Assistant fallback card ("Waiting for your reply in the conversation"):
+    /// manager-generated `persona_triage` question with no tool call, no subagent/side fold marker,
+    /// and no invented choices.
+    var isConversationReplyFallback: Bool {
+        isManagerWork && (toolUseID ?? "").isEmpty && foldedAs == nil && foldedSide == nil && (questions?.first?.options.isEmpty == true)
+    }
 
     /// A choice that only clears the card on the hub: a manager work card's single-choice option marked `defer`.
     func isLocalChoice(_ option: QuestionOption, in question: Question) -> Bool {

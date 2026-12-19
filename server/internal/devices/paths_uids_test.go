@@ -2,9 +2,14 @@ package devices
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"maps"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/devicewire"
 )
 
 // gatedStore holds every write of "mesh.path_uids" until the test lets it through.
@@ -79,5 +84,139 @@ func TestPathUIDsSavedNewestLast(t *testing.T) {
 	want := map[string]string{"cfg:a": "uid-a", "cfg:b": "uid-b"}
 	if !maps.Equal(saved, want) {
 		t.Fatalf("saved %v, want %v", saved, want)
+	}
+}
+
+type blockingLoadStore struct {
+	*memStore
+	loadStarted chan struct{}
+	releaseLoad chan struct{}
+	once        sync.Once
+	loadErr     error
+}
+
+func (s *blockingLoadStore) Setting(ctx context.Context, key string, dst any) (bool, error) {
+	if key == "mesh.path_uids" {
+		if s.loadStarted != nil {
+			s.once.Do(func() { close(s.loadStarted) })
+		}
+		if s.releaseLoad != nil {
+			<-s.releaseLoad
+		}
+		if s.loadErr != nil {
+			return false, s.loadErr
+		}
+	}
+	return s.memStore.Setting(ctx, key, dst)
+}
+
+// Configure arriving while Run is still loading mesh.path_uids must not start machines or regroup on an empty map,
+// which otherwise spawns a duplicate derived machine and can overwrite mesh.path_uids without cfg:<id>.
+func TestRunLoadsPathUIDsBeforeConfigureStartsMachines(t *testing.T) {
+	base := newMemStore()
+	if err := base.PutSetting(context.Background(), "mesh.path_uids", map[string]string{
+		"cfg:devbox":             "uid-devbox",
+		"hub:member-1/devbox":    "uid-devbox",
+		"cfg:other-offline-node": "uid-other",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st := &blockingLoadStore{
+		memStore:    base,
+		loadStarted: make(chan struct{}),
+		releaseLoad: make(chan struct{}),
+	}
+	d := New(Options{Hub: &fakeHost{}, Store: st})
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- d.Run(ctx) }()
+
+	select {
+	case <-st.loadStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not reach loadPathUIDs")
+	}
+
+	cfg := devicewire.Config{
+		HubID:    "center-hub",
+		HubName:  "Center",
+		Machines: []json.RawMessage{json.RawMessage(`{"id":"devbox","name":"devbox","kind":"link"}`)},
+		Mesh: &devicewire.Mesh{
+			Members: []devicewire.MemberRecord{{
+				HubID: "member-1",
+				Machines: []devicewire.RecMachine{{
+					ID:    "devbox",
+					Kind:  "link",
+					Avail: true,
+					Cfg:   json.RawMessage(`{"id":"devbox","name":"devbox-host","kind":"link"}`),
+				}},
+			}},
+		},
+	}
+	// Send Configure twice before loadPathUIDs finishes to cover both the first and follow-up paths.
+	d.Configure(cfg)
+	d.Configure(cfg)
+
+	d.fleet.mu.Lock()
+	derivedBeforeLoad := len(d.fleet.derived)
+	d.fleet.mu.Unlock()
+	if derivedBeforeLoad != 0 {
+		t.Fatalf("derived machines started before loadPathUIDs completed: %d", derivedBeforeLoad)
+	}
+
+	close(st.releaseLoad)
+
+	select {
+	case <-d.ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Devices did not become ready after loadPathUIDs finished")
+	}
+
+	ms := d.machinesNow()
+	if len(ms) != 1 || ms[0].cfg.ID != "devbox" {
+		ids := make([]string, len(ms))
+		for i, m := range ms {
+			ids[i] = m.cfg.ID
+		}
+		t.Fatalf("machines = %v, want single merged [devbox]", ids)
+	}
+
+	// Learning another path UID must preserve cfg:devbox and other persisted entries.
+	d.learnUID(&nodePath{key: "cfg:new-node"}, "uid-new")
+	d.saveFleetMap(true)
+	var saved map[string]string
+	if _, err := base.Setting(context.Background(), "mesh.path_uids", &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved["cfg:devbox"] != "uid-devbox" || saved["cfg:other-offline-node"] != "uid-other" || saved["cfg:new-node"] != "uid-new" {
+		t.Fatalf("persisted mesh.path_uids lost entries: %v", saved)
+	}
+
+	cancel()
+	<-runDone
+}
+
+// A transient store error during loadPathUIDs must not let a subsequent learnUID overwrite persisted mesh.path_uids.
+func TestSaveFleetMapSkipsOverwriteWhenLoadFailed(t *testing.T) {
+	base := newMemStore()
+	want := map[string]string{"cfg:devbox": "uid-devbox"}
+	if err := base.PutSetting(context.Background(), "mesh.path_uids", want); err != nil {
+		t.Fatal(err)
+	}
+	st := &blockingLoadStore{
+		memStore: base,
+		loadErr:  errors.New("postgres unavailable"),
+	}
+	d := New(Options{Hub: &fakeHost{}, Store: st})
+	d.loadPathUIDs(context.Background())
+	d.learnUID(&nodePath{key: "hub:member-1/devbox"}, "uid-devbox")
+	d.saveFleetMap(true)
+
+	var saved map[string]string
+	if _, err := base.Setting(context.Background(), "mesh.path_uids", &saved); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(saved, want) {
+		t.Fatalf("saved %v, want preserved %v", saved, want)
 	}
 }

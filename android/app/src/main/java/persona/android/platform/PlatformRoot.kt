@@ -3,6 +3,7 @@ package persona.android.platform
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -38,9 +39,24 @@ fun PlatformRoot(
     LocalNetworkPermissionDialog(dependencies.permission(), services.connection)
     val session by shell.session.collectAsState()
     val updateState = persona.feature.settings.rememberAppUpdateState(services)
-    persona.feature.settings.AppUpdateHost(updateState, services.updates,
-        enabled = hub != null && session?.demo == null && !checklist && !openTest) {
-        PlatformRootContent(hub, openNavigation, services, shell, pairing, checklist, openTest) { checklist = false }
+    val updateScope = rememberCoroutineScope()
+    val compat by services.connection.compatibility.collectAsState()
+    LaunchedEffect(updateState, compat, hub, session?.demo) {
+        if (hub != null && session?.demo == null && compat == persona.core.contracts.api.HubCompat.AppTooOld) {
+            updateState.check(manual = true)
+        }
+    }
+    CompositionLocalProvider(
+        persona.core.designsystem.LocalAppUpdateTrigger provides {
+            if (hub != null && session?.demo == null) {
+                updateScope.launch { updateState.check(manual = true) }
+            }
+        },
+    ) {
+        persona.feature.settings.AppUpdateHost(updateState, services.updates,
+            enabled = hub != null && session?.demo == null && !checklist && !openTest) {
+            PlatformRootContent(hub, openNavigation, services, shell, pairing, checklist, openTest) { checklist = false }
+        }
     }
 }
 

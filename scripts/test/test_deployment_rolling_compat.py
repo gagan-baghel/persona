@@ -16,6 +16,9 @@ from compose_cli import skip_without_compose
 from test_persona_install import PersonaInstallTests
 from test_persona_script_identity import identity, executable, environment
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE_DIR = Path(__file__).parent / "fixtures" / "deployment"
 # Original Git blob IDs and SHA-256 digests pin the transparent historical inputs.
@@ -142,7 +145,7 @@ class DeploymentRollingCompatibilityTests(unittest.TestCase):
                         "EnvironmentVariables": {PREFIX + "HOME": str(state), "API_KEY": "private-fixture-value"}}))
                 env = environment(home, PATH=str(commands) + ":" + os.environ["PATH"])
                 for action in ("install", "install", "restart-idle", "uninstall"):
-                    result = subprocess.run(["bash", str(ROOT / "scripts/deploy/node-launchd.sh"), action],
+                    result = subprocess.run([host_bash.bash(), str(ROOT / "scripts/deploy/node-launchd.sh"), action],
                                             env=env, capture_output=True, text=True, timeout=10)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertNotIn("private-fixture-value", result.stdout + result.stderr)
@@ -177,7 +180,7 @@ class DeploymentRollingCompatibilityTests(unittest.TestCase):
             commands = home / "commands"
             commands.mkdir()
             executable(commands / "systemctl", '#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/calls"\nexit 0\n')
-            result = subprocess.run(["bash", str(ROOT / "scripts/deploy/hub-systemd.sh")],
+            result = subprocess.run([host_bash.bash(), str(ROOT / "scripts/deploy/hub-systemd.sh")],
                                     env=environment(home, PATH=str(commands) + ":" + os.environ["PATH"]),
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -274,7 +277,7 @@ remote_state() { eval "$2"; }
 ''' + function + 'install_program fixture linux-amd64 personad-examplechat\n'
                     env = environment(home)
                     env.update(MODE=mode, PERSONA_HOME=str(state))
-                    result = subprocess.run(["bash", "--noprofile", "--norc"], input=script,
+                    result = subprocess.run([host_bash.bash(), "--noprofile", "--norc"], input=script,
                                             cwd=work, env=env, text=True, capture_output=True, timeout=10)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertFalse(current.is_symlink())
@@ -299,14 +302,17 @@ remote_state() { eval "$2"; }
                 self.assertEqual(result.returncode, 0, result.stderr)
                 config = json.loads(result.stdout)
                 self.assertEqual(config['name'], FORMER)
-                hub = config['services']['hub']
+                edge = config['services']['edge']
+                hub = config['services']['hub-blue']
                 selected = hub['environment']
                 self.assertEqual(selected['PERSONA_DATABASE_URL'], selected[PREFIX + 'DATABASE_URL'])
                 self.assertEqual(selected['PERSONA_PUBLIC_URL'], selected[PREFIX + 'PUBLIC_URL'])
                 self.assertIn('postgres://' + FORMER + ':' + ('new456' if canonical else 'old123'), selected['PERSONA_DATABASE_URL'])
                 self.assertEqual(config['services']['postgres']['environment']['POSTGRES_USER'], FORMER)
                 self.assertEqual(config['services']['postgres']['environment']['POSTGRES_DB'], FORMER)
-                self.assertEqual(hub['image'], 'example.invalid/fixture-new:2' if canonical else 'example.invalid/fixture-old:1')
+                want_img = 'example.invalid/fixture-new:2' if canonical else 'example.invalid/fixture-old:1'
+                self.assertEqual(edge['image'], want_img)
+                self.assertEqual(hub['image'], want_img)
 
     def test_compose_config_needs_one_image_spelling(self):
         for image in ('example.invalid/fixture-new:2', None):
@@ -323,11 +329,14 @@ remote_state() { eval "$2"; }
                 if image:
                     # The former spelling unset: Compose before 5.0.2 still evaluated a required check inside the default.
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    hub = json.loads(result.stdout)['services']['hub']
-                    self.assertEqual((hub['image'], hub['environment']['PERSONA_IMAGE']), (image, image))
+                    services = json.loads(result.stdout)['services']
+                    for name in ('edge', 'hub-blue', 'manager'):
+                        self.assertEqual(services[name]['image'], image, name)
+                    self.assertEqual(services['hub-blue']['environment']['PERSONA_IMAGE'], image)
                 else:
                     self.assertNotEqual(result.returncode, 0, result.stdout)
-                    self.assertIn('"hub"', result.stderr)
+                    # Compose can report any of the three active consumers first.
+                    self.assertRegex(result.stderr, r'"(edge|hub-blue|manager)"')
                     self.assertIn('image', result.stderr)
 
 

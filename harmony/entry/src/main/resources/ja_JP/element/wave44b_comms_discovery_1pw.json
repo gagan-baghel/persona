@@ -1,0 +1,20 @@
+{
+  "string": [
+    {"name": "wave44b_past_sessions", "value": "過去のセッション"},
+    {"name": "wave44b_session_ended", "value": "終了"},
+    {"name": "wave44b_session_controls", "value": "セッション設定"},
+    {"name": "wave44b_discovered_title", "value": "検出されたローカルツール"},
+    {"name": "wave44b_discovered_empty", "value": "外部ツールが見つかりません。"},
+    {"name": "wave44b_discovered_pending", "value": "変更をリクエストしました。承認後に設定を確認してください。"},
+    {"name": "wave44b_enable_tool", "value": "{tool} を有効にしますか？"},
+    {"name": "wave44b_disable_tool", "value": "{tool} を無効にしますか？"},
+    {"name": "wave44b_onepassword_checking", "value": "設定したコンピューターで 1Password を確認しています。承認を求められた場合はそちらで操作してください。"},
+    {"name": "wave44b_onepassword_update", "value": "サーバーと設定したコンピューターで 1Password 拡張機能を更新し、再確認してください。"},
+    {"name": "wave44b_store_title", "value": "パスワードマネージャーの更新を確認"},
+    {"name": "wave44b_store_check_target", "value": "書き込みを許可する前に、保管庫、アイテム、フィールドを確認してください。"},
+    {"name": "wave44b_store_missing_target", "value": "保存先の情報が不足しています。新しい承認カードをリクエストしてください。"},
+    {"name": "wave44b_store_authorize", "value": "設定で「拡張機能 › 1Password › 接続」を開き、「再確認」を選びます。コンピューターで承認してから、書き込みを再試行してください。"},
+    {"name": "wave44b_session_speed_ultrafast", "value": "超高速"},
+    {"name": "wave44b_session_speed_ultrafast_detail", "value": "このモデルが提供する最速のティアを使う"}
+  ]
+}

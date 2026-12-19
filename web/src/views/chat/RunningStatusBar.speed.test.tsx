@@ -6,17 +6,21 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-vi.hoisted(() => {
+const motion = vi.hoisted(() => {
+  const preference = { reduced: false };
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
-  // a precise pointer (the keyboard goes back to the composer); nothing else matches
-  window.matchMedia = ((query: string) => ({ matches: query === "(any-pointer: fine)", media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    get matches() { return query === "(any-pointer: fine)" || (query === "(prefers-reduced-motion: reduce)" && preference.reduced); },
+    media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+  return preference;
 });
 
 import type { RunStep } from "../../lib/run-step";
 import type { SessionLive } from "../../lib/types";
 import { clearRateHistories } from "../../lib/token-rate";
-import { FADE_OUT_MS, LINGER_MS } from "../../ui/motion";
-import { RunningStatusView } from "./RunningStatusBar";
+import { COUNT_MS, FADE_OUT_MS, LINGER_MS } from "../../ui/motion";
+import { RunningStatusView } from "../shell/chat/RunningStatusBar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -26,6 +30,7 @@ let root: Root;
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(T0);
+  motion.reduced = false;
   clearRateHistories();
   box = document.createElement("div");
   document.body.append(box);
@@ -34,6 +39,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   box.remove();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -61,6 +67,87 @@ const click = (el: Element) => act(() => el.dispatchEvent(new MouseEvent("click"
 const key = (k: string) => act(() => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })));
 /** The speed button and its card load once an Agent's turn runs. */
 const loaded = () => act(async () => { await import("./RunningSpeedCard"); await vi.advanceTimersByTimeAsync(0); });
+
+function controlFrames() {
+  const pending = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  const request = vi.fn((callback: FrameRequestCallback) => {
+    pending.set(++id, callback);
+    return id;
+  });
+  vi.stubGlobal("requestAnimationFrame", request);
+  vi.stubGlobal("cancelAnimationFrame", (frame: number) => pending.delete(frame));
+  function advance(timestamp: number) {
+    act(() => {
+      const callbacks = [...pending.values()];
+      pending.clear();
+      for (const callback of callbacks) callback(timestamp);
+    });
+  }
+  return { pending, request, advance };
+}
+
+describe("the running bar's token animation", () => {
+  const tokens = () => q("[data-running-tokens]");
+
+  it("cancels the pending count frame when speed takes over and requests none while speed shows", async () => {
+    const frames = controlFrames();
+    draw(bar(line(1, 50)));
+    await loaded();
+    await run(2, 4);
+    expect(tokens()).not.toBeNull();
+    expect(frames.pending.size).toBe(1);
+
+    await run(5, 5);
+    expect(q("[data-running-rate]")?.textContent).toBe("50 tok/s");
+    expect(tokens()).toBeNull();
+    expect(frames.pending.size).toBe(0);
+
+    frames.request.mockClear();
+    await run(6, 6);
+    expect(q("[data-running-rate]")?.textContent).toBe("50 tok/s");
+    expect(frames.request).not.toHaveBeenCalled();
+    await tick(4000);
+    expect(tokens()?.textContent).toBe("300 tok");
+    expect(frames.request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["Assistant", { plain: true }],
+    ["background subtasks", { subtasks: true }],
+    ["a background command", { command: { what: "Check the build", more: 0 } }],
+  ])("requests no count frames in %s", (_branch, props) => {
+    const frames = controlFrames();
+    draw(<RunningStatusView live={line(1, 100)} working {...props} />);
+    draw(<RunningStatusView live={line(2, 300)} working {...props} />);
+    expect(tokens()).toBeNull();
+    expect(frames.request).not.toHaveBeenCalled();
+  });
+
+  it("animates a visible count and stops at the exact target", async () => {
+    const frames = controlFrames();
+    draw(bar(line(1, 100)));
+    await loaded();
+    draw(bar(line(2, 300)));
+    expect(tokens()?.textContent).toBe("100 tok");
+    frames.advance(0);
+    frames.advance(COUNT_MS / 2);
+    expect(tokens()?.textContent).toBe("275 tok");
+    frames.advance(COUNT_MS);
+    expect(tokens()?.textContent).toBe("300 tok");
+    expect(frames.pending.size).toBe(0);
+  });
+
+  it("shows the updated count immediately under reduced motion", async () => {
+    motion.reduced = true;
+    const frames = controlFrames();
+    draw(bar(line(1, 100)));
+    await loaded();
+    draw(bar(line(2, 300)));
+    expect(tokens()?.textContent).toBe("300 tok");
+    expect(frames.request).not.toHaveBeenCalled();
+  });
+});
 
 describe("the running bar's speed (#5312)", () => {
   it("shows the latest speed or the tokens, never both, and drops the speed once the count stands still", async () => {
@@ -216,6 +303,49 @@ describe("the running bar's speed (#5312)", () => {
     }
     expect(q("[data-running-rate]")?.textContent).toBe("50 tok/s");
   });
+
+  it("pauses speed on live.paused even without a tool step, and resumes without dragging down tok/s or spiking on zero-gap calibration", async () => {
+    const liveAt = (ms: number, tokens: number, extra: Partial<SessionLive> = {}): SessionLive => ({
+      verb: extra.paused ? "Working" : "Generating",
+      elapsed_s: Math.floor(ms / 1000),
+      tokens_down: tokens,
+      at: new Date(T0 + ms).toISOString(),
+      ...extra,
+    });
+    // Initial burst: 60 tok/s (36 tokens per 600ms) for agy/agy2 style millisecond pushes.
+    draw(bar(liveAt(0, 36), true, "m/agy2-1"));
+    await loaded();
+    for (let i = 1; i <= 6; i++) {
+      const ms = i * 600;
+      vi.setSystemTime(T0 + ms);
+      draw(bar(liveAt(ms, 36 + i * 36), true, "m/agy2-1"));
+    }
+    expect(q("[data-running-rate]")?.textContent).toBe("60 tok/s");
+
+    // External runtime signals live.paused=true during a 10s tool execution (even when step is still "after").
+    vi.setSystemTime(T0 + 4000);
+    draw(bar(liveAt(4000, 252, { paused: true }), true, "m/agy2-1", false, { kind: "after" }));
+    expect(q("[data-running-rate]")).toBeNull();
+    expect(q("[data-running-tokens]")).not.toBeNull();
+
+    // Step-end transcript calibration jumps tokens_down with the same timestamp while paused: updates output, no spike.
+    vi.setSystemTime(T0 + 6000);
+    draw(bar(liveAt(4000, 340, { paused: true }), true, "m/agy2-1", false, { kind: "after" }));
+    expect(q("[data-running-rate]")).toBeNull();
+
+    // Generation resumes at 14s at 40 tok/s (24 tokens per 600ms): tool wait is excluded from both latest rate and turn average.
+    for (let i = 0; i <= 5; i++) {
+      const ms = 14_000 + i * 600;
+      vi.setSystemTime(T0 + ms);
+      draw(bar(liveAt(ms, 364 + i * 24), true, "m/agy2-1", false, { kind: "streaming" }));
+    }
+    expect(q("[data-running-rate]")?.textContent).toBe("40 tok/s");
+    click(speed()!);
+    expect(q("[data-speed-latest]")?.textContent).toBe("40");
+    expect(q("[data-speed-average]")?.textContent).toBe("50 tok/s");
+    expect(q("[data-speed-peak]")?.textContent).toBe("60 tok/s");
+    expect(q("[data-speed-output]")?.textContent).toBe("484 tok");
+  });
 });
 
 describe("the end of a turn", () => {
@@ -281,5 +411,79 @@ describe("the end of a turn", () => {
     draw(<RunningStatusView live={null} working={false} done subtasks />);
     expect(q("[data-running-done]")).toBeNull();
     expect(q("[data-running-background]")?.dataset.runningBackground).toBe("subtasks");
+  });
+});
+
+describe("Assistant opt-in token speed (#26174)", () => {
+  it("keeps plain status words while surfacing live and settled latest-turn tok/s plus RunningSpeedCard when showSpeed is true", async () => {
+    const bashStep: RunStep = { kind: "tool", tool: "Bash" };
+    draw(<RunningStatusView live={line(1, 50)} working plain showSpeed step={bashStep} startedAt="2026-11-12T09:59:59Z" speedKey="asst/c1" />);
+    await loaded();
+    // Plain words stay non-technical even with showSpeed enabled.
+    expect(q("[data-running-verb]")?.textContent).not.toContain("Bash");
+
+    for (let s = 2; s <= 5; s++) {
+      vi.setSystemTime(T0 + s * 1000);
+      draw(<RunningStatusView live={line(s, s * 50)} working plain showSpeed startedAt="2026-11-12T09:59:59Z" speedKey="asst/c1" />);
+    }
+    expect(q("[data-running-rate]")?.textContent).toBe("50 tok/s");
+    click(speed()!);
+    expect(card()?.dataset.speedCard).toBe("pinned");
+    expect(q("[data-speed-latest]")?.textContent).toBe("50");
+    click(q("[data-speed-close]")!);
+
+    // After the turn ends and fades out, settled latest-turn speed remains clickable.
+    draw(<RunningStatusView live={null} working={false} done plain showSpeed speedKey="asst/c1" />);
+    await tick(LINGER_MS + FADE_OUT_MS + 100);
+    expect(q('[data-running-status="settled"]')).not.toBeNull();
+    expect(q("[data-running-verb]")).toBeNull();
+    expect(q("[data-running-rate]")?.textContent).toBe("50 tok/s");
+    click(speed()!);
+    expect(card()?.dataset.speedCard).toBe("pinned");
+    expect(q("[data-speed-latest]")?.textContent).toBe("50");
+  });
+
+  it("falls back to transcript latest-turn usage and timestamps when no streaming samples were recorded", async () => {
+    const items = [
+      { id: "u1#0", seq: 1, role: "user" as const, kind: "text" as const, text: "Summarize this", ts: "2026-11-12T10:00:00Z" },
+      { id: "a1#0", seq: 2, role: "assistant" as const, kind: "text" as const, text: "Here is the summary.", ts: "2026-11-12T10:00:04Z", usage: [{ in: 200, out: 160 }] },
+    ];
+    draw(<RunningStatusView live={null} working={false} plain showSpeed items={items} speedKey="asst/transcript-only" />);
+    await loaded();
+    expect(q('[data-running-status="settled"]')).not.toBeNull();
+    expect(q("[data-running-rate]")?.textContent).toBe("40 tok/s");
+    click(speed()!);
+    expect(card()?.dataset.speedCard).toBe("pinned");
+    expect(q("[data-speed-latest]")?.textContent).toBe("40");
+    expect(q("[data-speed-output]")?.textContent).toContain("160");
+  });
+
+  it("isolates speed state across conversation switches and cancelled unmeasured turns", async () => {
+    const itemsA = [
+      { id: "u1#0", seq: 1, role: "user" as const, kind: "text" as const, text: "Turn one", ts: "2026-11-12T09:59:55Z" },
+      { id: "a1#0", seq: 2, role: "assistant" as const, kind: "text" as const, text: "Reply one", ts: "2026-11-12T10:00:00Z", usage: [{ in: 100, out: 250 }] },
+    ];
+    // Measure 50 tok/s on asst/a1.
+    draw(<RunningStatusView live={line(1, 50)} working plain showSpeed startedAt="2026-11-12T09:59:55Z" speedKey="asst/a1" />);
+    await loaded();
+    for (let s = 2; s <= 5; s++) {
+      vi.setSystemTime(T0 + s * 1000);
+      draw(<RunningStatusView live={line(s, s * 50)} working plain showSpeed startedAt="2026-11-12T09:59:55Z" speedKey="asst/a1" />);
+    }
+    expect(q("[data-running-rate]")?.textContent).toBe("50 tok/s");
+
+    // Switching directly to an idle empty conversation asst/b2 clears the bar immediately without lingering or leaking a1's rate.
+    draw(<RunningStatusView live={null} working={false} plain showSpeed items={[]} speedKey="asst/b2" />);
+    expect(q("[data-running-status]")).toBeNull();
+    expect(q("[data-running-rate]")).toBeNull();
+
+    // Starting Turn 2 on asst/a1 and cancelling after 1s (10 tok, before a new sample) falls back to Turn 1's 250 tok / 50 tok/s.
+    vi.setSystemTime(T0 + 10_000);
+    draw(<RunningStatusView live={line(1, 10)} working plain showSpeed items={itemsA} startedAt="2026-11-12T10:00:10Z" speedKey="asst/a1" />);
+    draw(<RunningStatusView live={null} working={false} plain showSpeed items={itemsA} speedKey="asst/a1" />);
+    await tick(LINGER_MS + FADE_OUT_MS + 100);
+    expect(q("[data-running-rate]")?.textContent).toBe("50 tok/s");
+    click(speed()!);
+    expect(q("[data-speed-output]")?.textContent).toBe("250 tok");
   });
 });

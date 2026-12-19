@@ -1,0 +1,86 @@
+title "To-dos"
+meta width = 760
+meta height = 600
+import hub
+import app
+
+// An id as one path segment, or as one query value: reserved characters escaped so it cannot split the path or the
+// query (docs/protocol/deep-links.md: an id holding "/" is one escaped segment). Other characters the host escapes.
+func seg(t) = replace(replace(replace(replace(replace(replace(str(t ?? ""), "%", "%25"), "/", "%2F"), "?", "%3F"), "#", "%23"), "\\", "%5C"), " ", "%20")
+func qv(t) = replace(replace(replace(seg(t), "&", "%26"), "=", "%3D"), "+", "%2B")
+
+state todos = []
+state showDone = false
+state draft = ""
+state error = ""
+
+// A to-do is done when it has done_at (assistant.Todo); the wire has no status or done field.
+func open(t) = t.done_at == nil || t.done_at == ""
+func shown() = filter(todos, t => showDone || open(t))
+func due(t) = t.due_date ?? t.due_at ?? ""
+
+on appear() {
+    try {
+        let r = await hub.get("/api/v1/todos")
+        todos = r.todos ?? []
+        error = ""
+    } catch err {
+        error = str(err)
+    }
+}
+
+on hubEvent(type, event) {
+    if type == "todos" || type == "todo" || type == "todo_changed" { emit("appear") }
+}
+
+exclusive on add() {
+    let title = trim(draft)
+    if title != "" {
+        try {
+            let r = await hub.post("/api/v1/todos", ["title": title])
+            draft = ""
+            emit("appear")
+        } catch err {
+            error = str(err)
+        }
+    }
+}
+
+exclusive on complete(id) {
+    try {
+        let r = await hub.patch("/api/v1/todos/\(seg(id))", ["done": true])
+        emit("appear")
+    } catch err {
+        error = str(err)
+    }
+}
+
+Page(title: l10n("Nav.Todos"), subtitle: l10n("Todos.Open", count(filter(todos, t => open(t))))) {
+    slot actions {
+        HStack(spacing: 10) {
+            Text(l10n("Todos.ShowDone")).font(.callout)
+            Toggle(isOn: $showDone).accessibilityLabel(l10n("Todos.ShowDone")).id("show-done")
+            Button(l10n("Todos.Calendar")) { app.openWeb("/todos?view=calendar") }.id("calendar")
+        }
+    }
+    HStack(spacing: 8) {
+        TextField(l10n("Todos.New"), text: $draft).onTap { emit("add") }.padding(h: 4).background(.card).border(.separator, 1).cornerRadius(8).grow().id("new")
+        Button(l10n("Action.Add")) { emit("add") }.disabled(trim(draft) == "").id("add")
+    }.padding(h: 16, v: 10)
+    if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
+    if count(shown()) == 0 && error == "" {
+        EmptyState(text: l10n("Todos.Empty")).id("empty")
+    } else {
+        ScrollView {
+            List(spacing: 0) {
+                for t in shown() key t.id {
+                    Row(title: t.title ?? "", subtitle: t.notes_preview ?? "", trailing: due(t)) {
+                        slot leading {
+                            Button(open(t) ? "○" : "●") { emit("complete", t.id) }.disabled(!open(t)).accessibilityLabel(l10n("Todos.Complete")).id("done-\(t.id)")
+                        }
+                    }.onTap { app.openWeb("/todos/\(seg(t.id))") }.id("todo-\(t.id)")
+                }
+            }
+        }.grow().id("list")
+    }
+}

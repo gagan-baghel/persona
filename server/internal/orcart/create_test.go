@@ -38,6 +38,45 @@ func TestCreateTerminal(t *testing.T) {
 	if got := fake.Params("terminal.create")[1]["shell"]; got != "git-bash" {
 		t.Errorf("shell = %v, want git-bash", got)
 	}
+	if _, err := c.CreateTerminal(context.Background(), "id:wt-1", "pwsh-tab", "mut-3", orcart.PowerShell7); err != nil {
+		t.Fatalf("CreateTerminal with PowerShell 7 failed: %v", err)
+	}
+	if got := fake.Params("terminal.create")[2]["shell"]; got != "pwsh.exe" {
+		t.Errorf("shell = %v, want pwsh.exe", got)
+	}
+}
+
+func TestCreateTerminalShellWhitelist(t *testing.T) {
+	fake := orcarttest.New(t)
+	c := &orcart.Client{MetaPath: fake.MetaPath}
+	ctx := context.Background()
+
+	for i, allowed := range []string{
+		"bash", "bash.exe", "cmd", "cmd.exe", "git-bash",
+		"powershell", "powershell.exe", "pwsh", "pwsh.exe", "wsl", "wsl.exe",
+	} {
+		fake.Reset()
+		if _, err := c.CreateTerminal(ctx, "id:wt-1", "ok", "mut-ok", allowed); err != nil {
+			t.Fatalf("CreateTerminal(%q) failed: %v", allowed, err)
+		}
+		if got := fake.Params("terminal.create")[0]["shell"]; got != allowed {
+			t.Fatalf("case %d: shell = %v, want %q", i, got, allowed)
+		}
+	}
+
+	const wantMsg = "shell must be one of: bash, bash.exe, cmd, cmd.exe, git-bash, powershell, powershell.exe, pwsh, pwsh.exe, wsl, wsl.exe"
+	for _, rejected := range []string{
+		`C:\Program Files\PowerShell\7\pwsh.exe`,
+		`C:/Program Files/PowerShell/7/pwsh.exe`,
+		`/usr/local/bin/pwsh`,
+		`zsh`,
+	} {
+		fake.Reset()
+		_, err := c.CreateTerminal(ctx, "id:wt-1", "bad", "mut-bad", rejected)
+		if !orcart.IsCode(err, "invalid_argument") || err == nil || err.Error() != "orca terminal.create: invalid_argument: "+wantMsg {
+			t.Fatalf("CreateTerminal(%q) error = %v, want invalid_argument %q", rejected, err, wantMsg)
+		}
+	}
 }
 
 func TestRenameAndPaneTitle(t *testing.T) {

@@ -1,0 +1,14 @@
+{
+  "name": "Cache monitor",
+  "description": "See prompt cache hits and cold wakes on the computer running the Persona server.",
+  "configuration": {
+    "usage_machine": {
+      "title": "Local computer",
+      "description": "Choose the computer running the Persona server to read its cache usage."
+    }
+  },
+  "ui": {
+    "cache": "Cache monitor",
+    "summary": "Prompt cache · 24h"
+  }
+}

@@ -4,6 +4,5 @@
   "api_repeated_other": "{count}回連続",
   "request_id": "リクエストID",
   "time": "時刻",
-  "copy_raw": "原文をコピー",
   "copy_field": "{label}をコピー"
 }

@@ -135,6 +135,62 @@ import PersonaWire
         #expect(model.seenMark(key("b")) != nil, "sent; the row is the hub's until its next list (no optimistic state)")
     }
 
+    /// The list can show the rest of the batch as unread again between the hub's pushes (#22027).
+    @Test func markAllAsSeenLetsItsRowsGoThroughSeparatePushes() {
+        let b = session("b", state: "unread"), c = session("c", state: "unread")
+        let (model, folder) = makeModel(.stay, [session("a", state: "unread"), b, c])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        model.noteShownUnseen([key("a"): .unread, key("b"): .unread, key("c"): .unread])
+        model.markSeen([key("a"), key("b")])
+        let aSeen = session("a", state: "idle")
+        model.applySessions([machine: [aSeen, b, c]])
+        model.noteShownUnseen([key("b"): .unread, key("c"): .unread])
+        model.applySessions([machine: [aSeen, session("b", state: "idle"), c]])
+        #expect(model.seenThisVisit.isEmpty)
+        #expect(model.shownThisVisit == [key("c"): .unread])
+    }
+
+    /// Under Unread, a push for one row in the batch can update the matches while another row still shows as unread.
+    @Test func unreadFilterKeepsFreshMatchesAfterMarkAllAsSeen() {
+        let b = session("b", state: "unread")
+        let (model, folder) = makeModel(.stay, [session("a", state: "unread"), b, session("c", state: "idle")])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        model.markSeen([key("a"), key("b")])
+        let aSeen = session("a", state: "idle")
+        let c = session("c", state: "unread", updated: 110)
+        model.applySessions([machine: [aSeen, b, c]])
+        let kept = AgentListProjection.keptAfterMatchingChange([], matching: [b.key, c.key],
+                                                               batchSeenPending: model.batchSeenPending)
+        #expect(kept == [c.key])
+
+        let cSeen = session("c", state: "idle", updated: 110)
+        model.applySessions([machine: [aSeen, session("b", state: "idle"), cSeen]])
+        #expect(!model.batchSeenPending.contains(b.key))
+        model.applySessions([machine: [aSeen, session("b", state: "unread", updated: 120), cSeen]])
+        let keptAgain = AgentListProjection.keptAfterMatchingChange(kept, matching: [b.key],
+                                                                    batchSeenPending: model.batchSeenPending)
+        #expect(keptAgain == [b.key, c.key])
+    }
+
+    /// A fresh finish can stay again, even if the hub's list skipped the working state (#22027).
+    @Test func newWorkCanStayAfterMarkAllAsSeen() {
+        let b = session("b", state: "unread")
+        let (model, folder) = makeModel(.stay, [session("a", state: "unread"), b])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        model.noteShownUnseen([key("a"): .unread, key("b"): .unread])
+        model.markSeen([key("a"), key("b")])
+        model.applySessions([machine: [session("a", state: "working", updated: 110), b]])
+        model.applySessions([machine: [session("a", state: "idle", updated: 120, justFinished: true),
+                                       session("b", state: "unread", updated: 120)]])
+        model.noteShownUnseen([key("a"): .justFinished, key("b"): .unread])
+        for id in ["a", "b"] {
+            model.visibleSession = key(id)
+            model.markSeen(key(id))
+            model.visibleSession = nil
+        }
+        #expect(model.seenThisVisit == [key("a"): .justFinished, key("b"): .unread])
+    }
+
     /// A space's Mark All as Seen (its ⋯, and a repository's) passes all of its rows: a row read there before and held
     /// leaves with the unread one, as under the Just finished header.
     @Test func aSpacesMarkAllLetsItsHeldRowsGoWithItsUnreadOnes() throws {

@@ -18,6 +18,14 @@ func (h *Hub) forkSession(w http.ResponseWriter, r *http.Request, m *Machine) {
 		return
 	}
 	p["session_id"] = r.PathValue("sid")
+	if promote, _ := p["promote_side"].(bool); promote {
+		// A distinct method lets old nodes refuse this action rather than silently making a plain fork.
+		out, ok := h.callNode(w, r, m, "session.side_promote", map[string]any{"session_id": r.PathValue("sid")}, 30*time.Second, "", nil)
+		if ok {
+			writeRawJSON(w, out)
+		}
+		return
+	}
 	if side, _ := p["side"].(bool); side && !m.takesSides() {
 		writeErrCode(w, http.StatusConflict, "side_unsupported", i18n.Err("hub-session_side.node_outdated"))
 		return

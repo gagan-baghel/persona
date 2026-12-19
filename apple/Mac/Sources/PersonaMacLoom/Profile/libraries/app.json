@@ -1,0 +1,22 @@
+{
+  "name": "app",
+  "summary": "The Mac app around the screens: navigation, the browser, the pasteboard, notifications, pairing and local settings.",
+  "functions": [
+    {"name": "app.open", "parameters": ["path"], "optional": 0, "kind": "action", "access": "app", "summary": "Open a route by its web path (/s/<machine>/<session>, /todos/<id>); a route the Mac does not draw opens in the browser."},
+    {"name": "app.openWeb", "parameters": ["path"], "optional": 0, "kind": "action", "access": "app", "summary": "Open the hub's web page at a path in the browser."},
+    {"name": "app.openURL", "parameters": ["url"], "optional": 0, "kind": "action", "access": "app", "summary": "Open an http(s) link in the browser."},
+    {"name": "app.copy", "parameters": ["text"], "optional": 0, "kind": "action", "access": "app", "summary": "Put text on the pasteboard."},
+    {"name": "app.pair", "parameters": ["link"], "optional": 0, "kind": "async", "access": "app", "summary": "Pair with a hub from a persona://pair link; replies with the hub's address or fails with an error code."},
+    {"name": "app.signOut", "parameters": [], "optional": 0, "kind": "async", "access": "app", "summary": "Forget the hub on this Mac and revoke this device's credential."},
+    {"name": "app.settings", "parameters": [], "optional": 0, "kind": "async", "access": "app", "summary": "This Mac's own settings: launchAtLogin, island, notifications, closeToMenuBar, dictation, dictationPaste, dictationKey, dictationLanguage, hub, device."},
+    {"name": "app.setSetting", "parameters": ["name", "value"], "optional": 0, "kind": "async", "access": "app", "summary": "Change one of this Mac's settings (a switch takes a Bool; dictationKey and dictationLanguage take one of their option names); replies with the settings after the change."},
+    {"name": "app.editTerminalPlacement", "parameters": ["choice"], "optional": 0, "kind": "async", "access": "app", "summary": "Change the Terminal shortcut on Macs connected to the paired hub, restore its inherited placement, or retry an unavailable layout."},
+    {"name": "app.editSecondaryPlacement", "parameters": ["region", "id", "choice"], "optional": 0, "kind": "async", "access": "app", "summary": "Edit a registered sidebar, Inbox or Agents control for Macs connected to the paired hub."},
+    {"name": "app.selectPromptConversation", "parameters": ["machine", "session", "manager"], "optional": 0, "kind": "action", "access": "app", "summary": "Bind saved prompt choices to the visible conversation."},
+    {"name": "app.savedPromptDraft", "parameters": ["choice"], "optional": 0, "kind": "pure", "access": "app", "summary": "Return text from the current assistant's prompt library for the current draft."},
+    {"name": "app.editSavedPromptPlacement", "parameters": ["id", "choice", "generation"], "optional": 0, "kind": "async", "access": "app", "summary": "Change a saved prompt shortcut for the active assistant on this type of device."},
+    {"name": "app.openTerminalMenu", "parameters": ["path"], "optional": 0, "kind": "action", "access": "app", "summary": "Show the conversation's Terminal shortcut in the system menu."},
+    {"name": "app.dictationPermissions", "parameters": [], "optional": 0, "kind": "async", "access": "app", "summary": "Dictation's permissions on this Mac: microphone and speech (granted, denied or undetermined) and accessibility (Bool)."},
+    {"name": "app.requestDictationPermission", "parameters": ["kind"], "optional": 0, "kind": "async", "access": "app", "summary": "Ask for microphone, speech or accessibility: the system prompt the first time, else the System Settings pane; replies with the permissions."}
+  ]
+}

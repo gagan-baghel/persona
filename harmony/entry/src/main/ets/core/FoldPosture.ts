@@ -195,7 +195,12 @@ export function resolveFoldLayout(input: FoldPostureInput): FoldAdaptiveLayout {
   if (posture === 'dual_unfolded' || posture === 'book_half_open' || (hoverMode && width >= 600)) {
     // Mate X7 unfolded (~707vp) and Mate XT 2-screen (~680vp):
     // True HarmonyOS dual-pane split (master 268vp + live detail 439vp) with toggleable inspector.
-    const masterWidth = width >= 760 ? 296 : Math.max(256, Math.round(width * 0.39));
+    // When half-folded as a book, align the split to the 50% hinge crease.
+    const masterWidth = posture === 'book_half_open'
+      ? Math.min(344, Math.round(width * 0.48))
+      : width >= 760
+        ? 296
+        : Math.max(256, Math.round(width * 0.39));
     return {
       posture: posture,
       navigationMode: 'split',

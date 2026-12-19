@@ -10,6 +10,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Protocol
@@ -276,6 +277,40 @@ class ChatComposerServiceTest {
             assertEquals(listOf("/api/v1/sessions/machine/session/interrupt"), paths)
             assertEquals("$code $body", if (endsPairing) 1 else 0, expired)
         }
+    }
+
+    @Test fun uploadAcceptsAbsolutePathsInTheNodesSyntax() = runBlocking {
+        val scope = HubScope("test-hub", "generation")
+        val session = SessionKey("machine", "session")
+        val transport = object : MessageTransport {
+            override val readyToSend = MutableStateFlow(true)
+            override val supportsClientOps = false
+            override suspend fun send(request: MessageRequest): MessageTransportResult = error("Unexpected delegate send")
+        }
+        var nodePath = ""
+        val service = HttpChatComposerService(scope, transport, request = { _, _, _ ->
+            uploadResponse(200, JsonObject(mapOf("path" to JsonPrimitive(nodePath))).toString())
+        })
+        val file = File.createTempFile("composer-path-", ".jpg")
+        try {
+            val accepted = listOf("/tmp/photo.jpg", "C:/", "E:/uploads/photo.jpg",
+                """C:\Users\example\AppData\Local\Temp\photo-20261203-003848.jpg""",
+                """\\server\share\photo.jpg""", """\\server\share""")
+            for (path in accepted) {
+                nodePath = path
+                assertEquals(path, service.upload(session, "photo.jpg", file))
+            }
+            val refused = listOf("", "  ", "photo.jpg", "../photo.jpg", "C:photo.jpg", "C:", "~/photo.jpg",
+                """~\photo.jpg""", """\\server""", """\\.\share\photo.jpg""", """\photo.jpg""",
+                "C:/bad\nphoto.jpg", "C:/bad\rphoto.jpg", "C:/bad\u0000photo.jpg")
+            for (path in refused) {
+                nodePath = path
+                try {
+                    service.upload(session, "photo.jpg", file)
+                    fail("Accepted invalid upload path ${JsonPrimitive(path)}")
+                } catch (_: IllegalArgumentException) { }
+            }
+        } finally { file.delete() }
     }
 
     @Test fun uploadDestinationFollowsFeaturesAndExplicitHealthAlwaysWins() = runBlocking {

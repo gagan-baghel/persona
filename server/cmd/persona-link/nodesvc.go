@@ -177,6 +177,8 @@ func nodeInstall(e *env, from string, fromAny ...bool) error {
 		}
 		for _, step := range [][]string{{"daemon-reload"}, {"enable", "--now", e.residentUnitName()}} {
 			if out, err := e.systemctl(step...); err != nil {
+				_ = os.Remove(file)
+				_, _ = e.systemctl("daemon-reload")
 				return link.NewTextError("link-cli.systemctl_step_failed", nil, i18n.Args{"step": strings.Join(step, " "), "error": orErr(out, err)})
 			}
 		}
@@ -186,7 +188,8 @@ func nodeInstall(e *env, from string, fromAny ...bool) error {
 		}
 		domain := "gui/" + strconv.Itoa(e.uid)
 		_, _ = e.command("launchctl", "bootout", domain+"/"+e.residentLabel())
-		if out, err := e.command("launchctl", "bootstrap", domain, file); err != nil {
+		if out, err := e.bootstrapLaunchd(domain, file); err != nil {
+			_ = os.Remove(file)
 			return link.NewTextError("link-cli.launchctl_bootstrap_failed", nil, i18n.Args{"error": orErr(out, err)})
 		}
 	}
@@ -351,6 +354,9 @@ func nodeCmd(e *env, args []string) error {
 			if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
+			// Its socket goes too, as node-launchd.sh uninstall removes it: a node the hub starts over ssh takes a socket
+			// left there for a resident node it has not reached yet, and says nothing needs installing (#24268).
+			_ = os.Remove(filepath.Join(e.personaDir(), "node-attach.sock"))
 			if e.goos == "linux" {
 				_, _ = e.systemctl("daemon-reload")
 			}

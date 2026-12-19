@@ -1,0 +1,2393 @@
+/* Task Workspace lazy-loaded board and detail context styles (#19908 P4-6).
+ * Loaded only inside the lazy `task-workspace` chunk; zero impact on FIRST_SCREEN_BUDGET.
+ * Uses only Persona design-system tokens. */
+
+.tw-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  height: 100%;
+  width: 100%;
+  min-width: 0;
+  background: var(--page);
+  color: var(--ink);
+}
+
+.tw-shell[data-host-detail="true"],
+.tw-shell[data-host-detail="true"] > .tw-body {
+  display: contents;
+}
+
+.tw-body {
+  display: flex;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.tw-board-pane {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  background: var(--page);
+  overflow: hidden;
+}
+
+.tw-board-pane[data-split-pane="true"] {
+  flex: 0 0 var(--tasks-split-w, 284px);
+  width: var(--tasks-split-w, 284px);
+  max-width: 480px;
+}
+
+.tw-board-pane[data-rail-animating="true"] {
+  transition:
+    flex-basis 200ms var(--ease-out-strong),
+    width 200ms var(--ease-out-strong),
+    opacity 160ms var(--ease-out-strong);
+}
+
+.tw-board-pane:has(+ [data-dragging]) {
+  transition: none;
+}
+
+.tw-board-pane[data-collapsed="true"] {
+  flex: 0 0 0px;
+  width: 0px;
+  min-width: 0px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+@keyframes tw-pane-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.tw-pane-enter {
+  animation: tw-pane-enter 160ms var(--ease-out-strong) both;
+}
+
+.tw-pane-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.tw-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 56px;
+  box-sizing: border-box;
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  flex-shrink: 0;
+  container-type: inline-size;
+}
+
+.tw-toolbar {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 10px 6px;
+  flex-shrink: 0;
+}
+
+.tw-grouping-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: var(--radius-control);
+  background: var(--inset);
+  color: var(--ink-2);
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: var(--shadow-hairline);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.tw-grouping-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tw-grouping-btn[aria-expanded="true"] {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.tw-grouping-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tw-filter-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.tw-filter-trigger:hover,
+.tw-filter-trigger[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tw-filter-trigger[data-active="true"] {
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+}
+
+.tw-filter-trigger[data-active="true"]:hover,
+.tw-filter-trigger[data-active="true"][aria-expanded="true"] {
+  background: var(--hover-2);
+  color: var(--accent-ink);
+}
+
+.tw-filter-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tw-filter-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  box-shadow: 0 0 0 1.5px var(--page);
+  pointer-events: none;
+}
+
+@keyframes tw-popover-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* under the toolbar row (its containing box) and as wide as the row allows, at most 288 px: the list pane is 284 px
+   wide by default and clips what overflows it. A short window scrolls the popover instead of cutting its foot. */
+.tw-filter-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: min(288px, 100%);
+  max-height: min(560px, calc(100dvh - 140px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-overlay);
+  animation: tw-popover-enter 140ms var(--ease-out-strong) both;
+}
+
+.tw-filter-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tw-filter-section-title {
+  font-size: var(--text-submeta);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.tw-filter-selected-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tw-repo-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0 -4px;
+  padding: 0 4px;
+}
+
+.tw-repo-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: var(--radius-control);
+  color: var(--ink-2);
+  font-size: var(--text-submeta);
+  line-height: 1.35;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.tw-repo-option:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tw-repo-option[data-checked="true"] {
+  background: color-mix(in srgb, var(--accent-tint) 55%, transparent);
+  color: var(--ink);
+}
+
+.tw-repo-option[data-checked="true"]:hover {
+  background: var(--accent-tint);
+}
+
+.tw-repo-option:has(.tw-repo-checkbox-input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.tw-repo-checkbox-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.tw-repo-option-label {
+  min-width: 0;
+  flex: 1 1 0%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.tw-repo-option-count {
+  flex-shrink: 0;
+  color: var(--ink-3);
+  font-size: var(--text-submeta);
+  font-variant-numeric: tabular-nums;
+}
+
+.tw-repo-empty {
+  padding: 8px 6px;
+  border-radius: var(--radius-control);
+  background: var(--inset);
+  color: var(--ink-3);
+  font-size: var(--text-submeta);
+  text-align: center;
+}
+
+.tw-filter-stale-section {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.tw-active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  min-width: 0;
+}
+
+.tw-active-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, opacity 140ms ease;
+}
+
+.tw-active-filter-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tw-active-filter-chip[data-tone="orange"] {
+  background: var(--orange-tint);
+  color: var(--orange);
+}
+
+.tw-active-filter-chip:hover {
+  opacity: 0.85;
+}
+
+.tw-active-filter-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tw-all-entry-wrap {
+  padding: 0 8px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 42%, transparent);
+  flex-shrink: 0;
+}
+
+.tw-all-entry {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  border-radius: var(--radius-control);
+  padding: 2px;
+  transition: background-color 140ms ease;
+}
+
+.tw-all-entry:hover {
+  background: var(--hover);
+}
+
+.tw-all-entry[data-active="true"] {
+  background: color-mix(in srgb, var(--accent-tint) 70%, transparent);
+}
+
+.tw-all-entry-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 0%;
+  min-height: 30px;
+  padding: 3px 8px;
+  border-radius: calc(var(--radius-control) - 2px);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.tw-all-entry-main:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.tw-entry-alert-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  font-size: var(--text-submeta);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  background: var(--inset);
+  color: var(--ink-2);
+  transition: background-color 140ms ease, filter 140ms ease;
+}
+
+.tw-entry-alert-badge[data-tone="attention"] {
+  background: var(--orange-tint);
+  color: var(--attention);
+}
+
+.tw-entry-alert-badge[data-tone="orange"] {
+  background: var(--orange-tint);
+  color: var(--orange);
+}
+
+.tw-entry-alert-badge:hover {
+  filter: brightness(0.96);
+}
+
+.tw-entry-alert-badge:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* the stale-hours field (the shared settings field) says a number it cannot use with a red edge */
+.tw-hours-input[aria-invalid="true"] {
+  box-shadow: inset 0 0 0 1px var(--red);
+}
+
+.tw-stale-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.tw-stale-pill:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tw-stale-pill[aria-pressed="true"] {
+  border-color: var(--orange);
+  background: var(--orange-tint);
+  color: var(--orange);
+}
+
+.tw-stale-pill:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tw-scroll {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px 8px 20px;
+}
+
+/* ── P4-14c Direction Tree Sidebar Rows & History Folds ──────── */
+
+.tw-dir-section {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.tw-dir-section + .tw-dir-section {
+  margin-top: 10px;
+}
+
+.tw-dir-row {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+  border-radius: var(--radius-control);
+  padding-right: 2px;
+  transition: background-color 140ms ease;
+}
+
+.tw-dir-row[data-active="true"] {
+  background: color-mix(in srgb, var(--accent-tint) 70%, transparent);
+}
+
+.tw-dir-chevron-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: var(--radius-chip);
+  color: var(--ink-3);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.tw-dir-chevron-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tw-dir-chevron-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.tw-dir-chevron-spacer {
+  width: 16px;
+  height: 28px;
+  flex-shrink: 0;
+}
+
+.tw-dir-title-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 0%;
+  min-height: 28px;
+  padding: 3px 6px 3px 2px;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.tw-dir-title-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tw-dir-row[data-active="true"] .tw-dir-title-btn {
+  color: var(--ink);
+}
+
+.tw-dir-title-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.tw-dir-done-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 6px;
+  flex-shrink: 0;
+  border-radius: var(--radius-chip);
+  background: transparent;
+  color: var(--ink-3);
+  font-size: var(--text-submeta);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.tw-dir-done-btn:hover {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+
+.tw-dir-done-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tw-section-header {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  min-height: 28px;
+  padding: 3px 6px 3px 3px;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.tw-section-header:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tw-section-header:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.tw-tree-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: 8px;
+  padding-left: 12px;
+  padding-top: 2px;
+  border-left: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+
+.tw-tree-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: 12px;
+  margin-top: 2px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+
+.tw-tree-children-deep {
+  margin-left: 10px;
+}
+
+.tw-task-row {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  border-radius: var(--radius-control);
+  padding: 5px 8px;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.tw-task-row:hover {
+  background: var(--hover);
+}
+
+.tw-task-row[data-selected="true"] {
+  background: color-mix(in srgb, var(--accent-tint) 70%, transparent);
+}
+
+.tw-task-row-hit {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.tw-task-row-hit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.tw-task-row-content {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  flex: 1 1 0%;
+  pointer-events: none;
+}
+
+.tw-parent-progress-btn {
+  position: relative;
+  z-index: 2;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  background: var(--field);
+  color: var(--ink-2);
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.tw-parent-progress-btn:hover {
+  background: var(--hover-2);
+  color: var(--ink);
+}
+
+.tw-parent-progress-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tw-parent-progress-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  background: var(--field);
+  color: var(--ink-2);
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tw-history-root {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.tw-history-fold {
+  border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  padding-top: 6px;
+}
+
+.tw-history-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-3);
+  font-size: var(--text-label);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.tw-history-root[data-focused="true"] > .tw-history-fold + .tw-history-fold {
+  border-top: 0;
+  padding-top: 0;
+}
+
+/* Match the direction row's chevron button and title inset. */
+.tw-history-root[data-focused="true"] .tw-history-toggle {
+  display: grid;
+  grid-template-columns: 16px 16px minmax(0, 1fr);
+  gap: 2px;
+  padding-left: 0;
+}
+
+.tw-history-root[data-focused="true"] .tw-history-toggle > :first-child {
+  justify-self: center;
+}
+
+.tw-history-toggle:hover {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+
+.tw-history-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.tw-history-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.tw-history-filter-bar {
+  padding: 0 2px;
+}
+
+.tw-history-dir-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 9px;
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  border-radius: var(--radius-control);
+  background: var(--inset);
+  color: var(--ink-2);
+  font-size: var(--text-label);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.tw-history-dir-trigger:hover {
+  background: var(--hover);
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+.tw-history-dir-trigger[data-filtered="true"] {
+  border-color: color-mix(in srgb, var(--ink) 20%, var(--line));
+  color: var(--ink);
+}
+
+.tw-history-dir-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.tw-history-feed {
+  display: flex;
+  flex-direction: column;
+}
+
+.tw-history-row {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.tw-history-row + .tw-history-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 26px;
+  right: 8px;
+  height: 1px;
+  background: color-mix(in srgb, var(--line) 42%, transparent);
+  pointer-events: none;
+}
+
+.tw-history-row:hover {
+  background: var(--hover);
+}
+
+.tw-history-row:hover::before,
+.tw-history-row:hover + .tw-history-row::before,
+.tw-history-row[data-selected="true"]::before,
+.tw-history-row[data-selected="true"] + .tw-history-row::before {
+  opacity: 0;
+}
+
+.tw-history-row[data-selected="true"] {
+  background: color-mix(in srgb, var(--accent-tint) 70%, transparent);
+}
+
+.tw-history-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  margin-top: 2px;
+  padding-left: 18px;
+  font-size: var(--text-submeta);
+  line-height: 1.35;
+  color: var(--ink-3);
+}
+
+.tw-history-dir-label {
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tw-history-dir-label:only-child {
+  max-width: 100%;
+}
+
+.tw-history-parent-label {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tw-history-empty {
+  padding: 10px 8px;
+  font-size: var(--text-submeta);
+  color: var(--ink-3);
+  text-align: center;
+}
+
+@media (pointer: coarse) {
+  .tw-dir-title-btn,
+  .tw-dir-chevron-btn,
+  .tw-section-header,
+  .tw-all-entry-main,
+  .tw-task-row,
+  .tw-history-toggle,
+  .tw-history-dir-trigger,
+  .tw-history-row {
+    min-height: 44px;
+  }
+}
+
+.tw-bucket {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.tw-bucket[data-tone="attention"] {
+  border-color: var(--attention);
+}
+
+.tw-bucket-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.tw-bucket-header:hover {
+  background: var(--hover);
+}
+
+.tw-bucket-header:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.tw-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.tw-card:hover {
+  background: var(--hover);
+}
+
+.tw-card[data-selected="true"] {
+  background: var(--hover-2);
+}
+
+.tw-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.tw-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 180px;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  background: var(--inset);
+  color: var(--ink-2);
+  font-size: var(--text-submeta);
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+/* a neutral Tag's width cap in this module's rows: a long direction or repository name truncates inside it */
+.tw-tag-fit {
+  max-width: 180px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.tw-chip[data-tone="attention"] {
+  background: var(--orange-tint);
+  color: var(--attention);
+  font-weight: 500;
+}
+
+.tw-chip[data-tone="orange"] {
+  background: var(--orange-tint);
+  color: var(--orange);
+}
+
+.tw-chip[data-tone="green"] {
+  background: var(--green-tint);
+  color: var(--green);
+}
+
+.tw-chip[data-tone="ai"] {
+  background: var(--ai-tint);
+  color: var(--ai);
+}
+
+.tw-chip[data-tone="danger"] {
+  background: var(--danger-wash);
+  color: var(--red);
+  font-weight: 500;
+}
+
+.tw-context-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  border: 1px solid var(--line);
+  background: var(--inset);
+  color: var(--ink);
+  font-size: var(--text-submeta);
+  line-height: 1.45;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.tw-context-link:hover {
+  background: var(--hover);
+  border-color: var(--line-strong);
+}
+
+.tw-context-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* ── P4-7 Governance Cockpit & Detail Orchestration ────────── */
+
+.tw-cockpit-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--page);
+  flex-shrink: 0;
+}
+
+.tw-cockpit-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 27px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.tw-cockpit-tab:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tw-cockpit-tab[aria-selected="true"] {
+  background: var(--surface);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.tw-cockpit-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tw-panel-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tw-panel-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 12px;
+  min-width: 0;
+}
+
+.tw-receipt {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 12px;
+  min-width: 0;
+}
+
+.tw-receipt[data-tone="green"] {
+  border-color: var(--green);
+  background: var(--green-tint);
+}
+
+.tw-receipt[data-tone="attention"] {
+  border-color: var(--attention);
+  background: var(--orange-tint);
+}
+
+.tw-receipt-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.tw-alert-banner {
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--inset);
+  color: var(--ink);
+  padding: 8px 11px;
+  font-size: var(--text-submeta);
+  line-height: 1.45;
+}
+
+.tw-alert-banner[data-tone="danger"] {
+  border-color: var(--red);
+  background: var(--danger-wash);
+  color: var(--ink);
+}
+
+.tw-alert-banner[data-tone="attention"] {
+  border-color: var(--attention);
+  background: var(--orange-tint);
+  color: var(--ink);
+}
+
+.tw-inline-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--accent-ink);
+  font-size: inherit;
+  cursor: pointer;
+}
+
+.tw-inline-link.truncate {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tw-inline-link:hover {
+  text-decoration: underline;
+}
+
+.tw-inline-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.tw-choice-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 9999px;
+  border: 1px solid var(--line);
+  background: var(--inset);
+  color: var(--ink-2);
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.tw-choice-pill:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tw-choice-pill[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--ai-tint);
+  color: var(--accent-ink);
+}
+
+.tw-choice-pill:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tw-path-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--inset);
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--text-submeta);
+  line-height: 1.4;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.tw-path-chip[data-tone="attention"] {
+  border-color: var(--orange);
+  background: var(--orange-tint);
+  color: var(--ink);
+}
+
+.tw-orch-root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.tw-relations-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tw-orch-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  min-width: 0;
+}
+
+.tw-hierarchy-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.tw-hierarchy-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--text-label);
+}
+
+.tw-hierarchy-parent-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tw-hierarchy-parent-wrap[data-depth="1"],
+.tw-hierarchy-row[data-depth="1"] {
+  padding-left: 12px;
+}
+
+.tw-hierarchy-row[data-depth="2"] {
+  padding-left: 24px;
+}
+
+.tw-hierarchy-current {
+  padding-block: 4px;
+  padding-right: 8px;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--accent-tint) 42%, transparent);
+}
+
+.tw-hierarchy-parent-details {
+  padding-left: 18px;
+  min-width: 0;
+}
+
+.tw-hierarchy-parent-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  color: var(--accent-ink);
+  user-select: none;
+}
+
+.tw-hierarchy-parent-trigger:hover {
+  text-decoration: underline;
+}
+
+.tw-hierarchy-children-indent {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-left: 22px;
+  padding-left: 12px;
+  border-left: 1.5px solid var(--line);
+  min-width: 0;
+}
+
+.tw-hierarchy-children-indent[data-depth="3"] {
+  margin-left: 34px;
+}
+
+.tw-hierarchy-subtasks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tw-trace-layer {
+  display: flex;
+  flex-direction: column;
+  padding-left: 10px;
+  border-left: 2px solid var(--line-strong);
+}
+
+.tw-trace-node {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 8px 10px;
+  min-width: 0;
+}
+
+.tw-trace-node[data-root="true"] {
+  border-color: var(--accent);
+}
+
+/* a tick row keeps its real checkbox (keyboard, form, screen readers) and shows the shared CheckMark; the mark wears
+   the focus ring the hidden input cannot */
+.tw-check-input:focus-visible + .tw-check-mark {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tw-picker-list {
+  max-height: 12rem;
+  overflow-y: auto;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--inset);
+}
+
+.tw-subcard {
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--inset);
+  padding: 10px;
+}
+
+.tw-max-link-xs {
+  max-width: 160px;
+}
+
+.tw-max-link-sm {
+  max-width: 200px;
+}
+
+.tw-max-link-md {
+  max-width: 220px;
+}
+
+.tw-max-link-lg {
+  max-width: 260px;
+}
+
+/* ── P4-14b Dual-Mode Right Canvas & Native Detail Subtasks ── */
+
+.tw-canvas-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--page);
+}
+
+.tw-canvas-header {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  backdrop-filter: blur(8px);
+  flex-shrink: 0;
+}
+
+.tw-canvas-title-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 56px;
+  box-sizing: border-box;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+@container (min-width: 36rem) {
+  .tw-canvas-title-row {
+    padding-inline: 28px;
+  }
+}
+
+.tw-canvas-nav-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 20px;
+}
+
+@container (min-width: 36rem) {
+  .tw-canvas-nav-row {
+    padding-inline: 28px;
+  }
+}
+
+.tw-canvas-scroll {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.tw-canvas-scroll[data-wide="true"] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.tw-canvas-inner {
+  width: 100%;
+  max-width: 920px;
+  margin-inline: auto;
+  padding: 20px 20px 44px;
+}
+
+.tw-canvas-inner-board {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  max-width: none;
+  margin-inline: 0;
+  padding: 14px 16px 16px;
+}
+
+@container (min-width: 36rem) {
+  .tw-canvas-inner {
+    padding: 24px 28px 48px;
+  }
+  .tw-canvas-inner-board {
+    padding: 14px 18px 18px;
+  }
+}
+
+.tw-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@container (min-width: 34rem) {
+  .tw-metrics-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.tw-metric-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  text-align: left;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+button.tw-metric-card:not(:disabled) {
+  cursor: pointer;
+}
+
+button.tw-metric-card:not(:disabled):hover {
+  background: var(--hover);
+  border-color: var(--line-strong);
+}
+
+button.tw-metric-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tw-metric-card[data-tone="attention"] {
+  border-color: color-mix(in srgb, var(--attention) 35%, var(--line));
+}
+
+.tw-metric-card[data-tone="orange"] {
+  border-color: color-mix(in srgb, var(--orange) 35%, var(--line));
+}
+
+.tw-directions-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+@container (min-width: 36rem) {
+  .tw-directions-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.tw-direction-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.tw-direction-card:hover {
+  background: var(--hover);
+  border-color: var(--line-strong);
+}
+
+.tw-direction-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tw-overview-list {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.tw-overview-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 14px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.tw-overview-row + .tw-overview-row {
+  border-top: 1px solid var(--line);
+}
+
+.tw-overview-row:hover {
+  background: var(--hover);
+}
+
+.tw-overview-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.tw-overview-heading {
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  color: var(--ink-3);
+}
+
+.tw-overview-parent {
+  display: none;
+  max-width: 10rem;
+  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-submeta);
+  color: var(--ink-3);
+}
+
+@container (min-width: 34rem) {
+  .tw-overview-parent {
+    display: inline;
+  }
+}
+
+.tw-detail-native {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.tw-detail-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.tw-subtask-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 11px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line);
+  background: var(--canvas);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.tw-subtask-row:hover {
+  background: var(--hover);
+}
+
+.tw-subtask-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.tw-subtask-done-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-3);
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.tw-subtask-done-toggle:hover {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+
+.tw-subtask-done-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* ── P4-14d Direction Kanban, Quick-Peek Drawer & Inline Subtask Add ── */
+
+.tw-kanban-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.tw-kanban-lanes-wrap {
+  position: relative;
+  display: flex;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.tw-kanban-lanes-wrap::before,
+.tw-kanban-lanes-wrap::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 6px;
+  width: 32px;
+  z-index: 3;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.tw-kanban-lanes-wrap::before {
+  left: 0;
+  background: linear-gradient(to right, var(--page) 15%, transparent);
+}
+
+.tw-kanban-lanes-wrap::after {
+  right: 0;
+  background: linear-gradient(to left, var(--page) 15%, transparent);
+}
+
+.tw-kanban-lanes-wrap[data-fade-left="true"]::before {
+  opacity: 1;
+}
+
+.tw-kanban-lanes-wrap[data-fade-right="true"]::after {
+  opacity: 1;
+}
+
+.tw-kanban-lanes {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 6px;
+}
+
+.tw-kanban-col {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 232px;
+  width: 232px;
+  max-height: 100%;
+  min-height: 0;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--line);
+  background: var(--inset);
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+@container (max-width: 980px) {
+  .tw-kanban-col {
+    flex-basis: 224px;
+    width: 224px;
+  }
+}
+
+.tw-kanban-col[data-drop-target="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-tint) 38%, var(--inset));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+.tw-kanban-col-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px 7px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  flex-shrink: 0;
+}
+
+.tw-kanban-col-title {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 4px;
+  margin: -1px -4px;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-label);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.tw-kanban-col-title:hover {
+  background: var(--hover);
+  color: var(--accent-ink);
+}
+
+.tw-kanban-col-title:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tw-kanban-umbrella-wrap {
+  padding: 7px 8px 0;
+  flex-shrink: 0;
+}
+
+.tw-kanban-umbrella-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 6px 4px 8px;
+  border-radius: var(--radius-control);
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+  background: color-mix(in srgb, var(--surface) 72%, var(--inset));
+  color: var(--ink-2);
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+
+.tw-kanban-umbrella-bar:hover {
+  border-color: var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.tw-kanban-umbrella-bar[data-selected="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-tint) 36%, var(--surface));
+  color: var(--ink);
+}
+
+.tw-kanban-umbrella-bar[data-dragging="true"] {
+  opacity: 0.48;
+}
+
+.tw-kanban-umbrella-hit {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.tw-kanban-umbrella-hit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.tw-kanban-umbrella-content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 0%;
+  pointer-events: none;
+}
+
+.tw-kanban-umbrella-icon {
+  color: var(--ink-3);
+}
+
+.tw-kanban-umbrella-bar:hover .tw-kanban-umbrella-icon,
+.tw-kanban-umbrella-bar[data-selected="true"] .tw-kanban-umbrella-icon {
+  color: var(--ink-2);
+}
+
+.tw-kanban-umbrella-progress {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  background: var(--field);
+  color: var(--ink-2);
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.tw-kanban-umbrella-menu-btn {
+  position: relative;
+  z-index: 2;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: -2px -2px -2px 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-3);
+  opacity: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.tw-kanban-umbrella-bar:hover .tw-kanban-umbrella-menu-btn,
+.tw-kanban-umbrella-bar:focus-within .tw-kanban-umbrella-menu-btn,
+.tw-kanban-umbrella-menu-btn[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.tw-kanban-umbrella-menu-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tw-kanban-umbrella-menu-btn:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@media (pointer: coarse) {
+  .tw-kanban-umbrella-bar {
+    min-height: 44px;
+  }
+
+  .tw-kanban-umbrella-menu-btn {
+    opacity: 1;
+  }
+}
+
+.tw-kanban-wait-reason {
+  margin-top: 4px;
+  padding-left: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-submeta);
+  line-height: 1.35;
+  color: var(--ink-2);
+}
+
+.tw-kanban-col-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px;
+}
+
+.tw-kanban-empty {
+  padding: 14px 8px;
+  text-align: center;
+  font-size: var(--text-submeta);
+  color: var(--ink-3);
+}
+
+.tw-kanban-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 8px 9px;
+  box-shadow: var(--shadow-card);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease, opacity 140ms ease;
+}
+
+.tw-kanban-card:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-btn);
+}
+
+.tw-kanban-card[data-selected="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-tint) 36%, var(--surface));
+}
+
+.tw-kanban-card[data-dragging="true"] {
+  opacity: 0.48;
+}
+
+.tw-kanban-card-hit {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.tw-kanban-card-hit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.tw-kanban-card-content {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  pointer-events: none;
+}
+
+.tw-kanban-card-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.4;
+}
+
+.tw-kanban-move-btn {
+  position: relative;
+  z-index: 2;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: -3px -4px -3px 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-3);
+  opacity: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.tw-kanban-card:hover .tw-kanban-move-btn,
+.tw-kanban-card:focus-within .tw-kanban-move-btn,
+.tw-kanban-move-btn[aria-expanded="true"] {
+  opacity: 1;
+}
+
+@media (pointer: coarse) {
+  .tw-kanban-move-btn {
+    opacity: 1;
+  }
+}
+
+.tw-kanban-move-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tw-kanban-move-btn:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tw-kanban-subtask-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  background: var(--field);
+  color: var(--ink-2);
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.tw-kanban-subtasks {
+  position: relative;
+  z-index: 2;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+}
+
+.tw-kanban-subtask-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 5px;
+  border-radius: var(--radius-chip);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--text-submeta);
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.tw-kanban-subtask-row:hover,
+.tw-kanban-subtask-row[data-selected="true"] {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tw-kanban-subtask-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.tw-kanban-col-footer {
+  padding: 4px 8px 8px;
+  flex-shrink: 0;
+}
+
+.tw-kanban-add-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-3);
+  font-size: var(--text-label);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.tw-kanban-add-trigger:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tw-kanban-add-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.tw-kanban-quick-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.tw-kanban-quick-input {
+  min-width: 0;
+  flex: 1 1 0%;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-meta);
+  line-height: 1.4;
+  outline: none;
+}
+
+.tw-kanban-quick-input::placeholder {
+  color: var(--ink-3);
+}
+
+@keyframes tw-drawer-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes tw-drawer-slide-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+.tw-drawer-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  display: flex;
+  justify-content: flex-end;
+  background: rgba(0, 0, 0, 0.16);
+  animation: tw-drawer-fade-in 140ms ease-out both;
+}
+
+.dark .tw-drawer-overlay {
+  background: rgba(0, 0, 0, 0.44);
+}
+
+.tw-drawer-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(620px, 92vw);
+  height: 100%;
+  background: var(--page);
+  border-left: 1px solid var(--line);
+  box-shadow: var(--shadow-overlay);
+  animation: tw-drawer-slide-in 220ms cubic-bezier(0.23, 1, 0.32, 1) both;
+  min-width: 0;
+}
+
+.tw-drawer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 14px 6px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  flex-shrink: 0;
+}
+
+.tw-drawer-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.tw-subtask-quick-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: var(--radius-control);
+  border: 1px dashed transparent;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: var(--text-label);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.tw-subtask-quick-trigger:hover {
+  background: var(--hover);
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+.tw-subtask-quick-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.tw-subtask-quick-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px 5px 11px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.tw-subtask-quick-input {
+  min-width: 0;
+  flex: 1 1 0%;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-meta);
+  line-height: 1.4;
+  outline: none;
+}
+
+.tw-subtask-quick-input::placeholder {
+  color: var(--ink-3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tw-board-pane,
+  .tw-grouping-btn,
+  .tw-filter-trigger,
+  .tw-repo-option,
+  .tw-active-filter-chip,
+  .tw-all-entry,
+  .tw-entry-alert-badge,
+  .tw-dir-row,
+  .tw-dir-chevron-btn,
+  .tw-dir-title-btn,
+  .tw-dir-done-btn,
+  .tw-section-header,
+  .tw-task-row,
+  .tw-parent-progress-btn,
+  .tw-history-toggle,
+  .tw-history-dir-trigger,
+  .tw-history-row,
+  .tw-metric-card,
+  .tw-direction-card,
+  .tw-overview-row,
+  .tw-subtask-row,
+  .tw-subtask-done-toggle,
+  .tw-kanban-lanes-wrap::before,
+  .tw-kanban-lanes-wrap::after,
+  .tw-kanban-col,
+  .tw-kanban-col-title,
+  .tw-kanban-umbrella-bar,
+  .tw-kanban-umbrella-menu-btn,
+  .tw-kanban-card,
+  .tw-kanban-move-btn,
+  .tw-kanban-subtask-row,
+  .tw-kanban-add-trigger,
+  .tw-subtask-quick-trigger {
+    transition: none;
+  }
+
+  .tw-pane-enter,
+  .tw-filter-popover,
+  .tw-drawer-overlay,
+  .tw-drawer-panel {
+    animation: none;
+  }
+}

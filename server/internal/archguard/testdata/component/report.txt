@@ -1,0 +1,28 @@
+new_component.py: the sample component, server/internal/assistant/sample
+
+wrote:
+  server/internal/assistant/sample/sample.go
+  server/internal/assistant/sample/host.go
+  server/internal/assistant/sample/hooks.go
+  server/internal/assistant/sample/sample_test.go
+  server/internal/assistant/sample_wire.go
+
+added to schema/module-classification.txt:
+  go server/internal/assistant/sample core
+
+added to server/internal/assistant/service.go, the import and the field in type Service struct:
+  "github.com/nwverse/persona/server/internal/assistant/sample"
+  // sampleComponent is the sample component (sample_wire.go: sample() reads it, and makes it for a Service a test builds
+  // as a literal).
+  sampleComponent atomic.Pointer[sample.Component]
+
+added to server/internal/archguard/assistant_components_test.go, in componentHooks:
+  {"internal/assistant/sample/hooks.go", 0}, // the root's integration tests that read the sample component's state; none written yet
+
+next:
+  (cd server && go test ./internal/assistant/sample/) runs the component's own tests, without compiling the root package
+  write what the component keeps and what it decides in sample.go; a method it needs of the rest of the assistant goes
+    into its Host (host.go) and is answered in sample_wire.go
+  set the componentHooks row to the number of hooks hooks.go declares as you write them; from then on the row only falls
+  the root ratchet counts the wire file and the Service field: move at least as much out of the root in the same PR
+    (docs/server/architecture.md "The assistant root package")

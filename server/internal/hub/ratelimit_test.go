@@ -28,7 +28,7 @@ func (s *countedTokenStore) DeviceTokenByHash(ctx context.Context, hash string) 
 	return s.tokenStore.DeviceTokenByHash(ctx, hash)
 }
 
-func TestAuthRateLimitBeforeDatabase(t *testing.T) {
+func TestAuthRateLimitAfterAuthentication(t *testing.T) {
 	h := newTestHub(t)
 	s := &countedTokenStore{tokenStore: &tokenStore{rows: map[string]db.DeviceToken{}, rev: map[string]bool{}}}
 	h.store = s
@@ -39,19 +39,19 @@ func TestAuthRateLimitBeforeDatabase(t *testing.T) {
 		requireCode(t, w, 401, "")
 	}
 	before := s.lookups.Load()
-	w := securityRequest(mux, "GET", "/api/v1/machines", "jp_not_in_cache", "", "[2001:db8:1::ffff]:3", true)
+	w := securityRequest(mux, "GET", "/api/v1/machines", "jd_not_in_cache", "", "[2001:db8:1::ffff]:3", true)
 	requireCode(t, w, 429, "rate_limited")
 	seconds, err := strconv.Atoi(w.Header().Get("Retry-After"))
 	if err != nil || seconds < 1 || seconds > 120 {
 		t.Fatalf("Retry-After %q", w.Header().Get("Retry-After"))
 	}
-	if s.lookups.Load() != before {
-		t.Fatal("blocked request queried the database")
+	if s.lookups.Load() != before+1 {
+		t.Fatal("credentials were not checked before the failure limit")
 	}
 	// A different /64 is independent, and a healthy device works over public TLS.
 	w = securityRequest(mux, "GET", "/api/v1/machines", "jd_another", "", "[2001:db8:2::1]:1", true)
 	requireCode(t, w, 401, "")
-	if s.lookups.Load() != before+1 {
+	if s.lookups.Load() != before+2 {
 		t.Fatal("different /64 was blocked")
 	}
 	if err := s.CreateDeviceToken(context.Background(), db.DeviceToken{ID: "dev_test", Role: roleFull}, hashToken("jd_valid")); err != nil {
@@ -59,12 +59,37 @@ func TestAuthRateLimitBeforeDatabase(t *testing.T) {
 	}
 	w = securityRequest(mux, "GET", "/api/v1/machines", "jd_valid", "", "198.51.100.1:1", true)
 	requireCode(t, w, 200, "")
+	w = securityRequest(mux, "GET", "/api/v1/machines", "jd_valid", "", "[2001:db8:1::ffff]:3", true)
+	requireCode(t, w, 200, "")
 	// IPv4 aggregates by address, not by /24 or port.
 	for i := 0; i < 2; i++ {
 		requireCode(t, securityRequest(mux, "GET", "/api/v1/ws", "bad", "", "198.51.100.2:1", true), 401, "")
 	}
 	requireCode(t, securityRequest(mux, "GET", "/api/v1/ws", "bad", "", "198.51.100.2:2", true), 429, "rate_limited")
 	requireCode(t, securityRequest(mux, "GET", "/api/v1/ws", "bad", "", "198.51.100.3:1", true), 401, "")
+}
+
+func TestAuthSourceKeyLoopbackProxy(t *testing.T) {
+	for _, tc := range []struct {
+		remote string
+		values []string
+		want   string
+	}{
+		{"127.0.0.1:1234", []string{"198.51.100.1, 203.0.113.9"}, "127.0.0.1|203.0.113.9"},
+		{"127.0.0.1:1234", []string{"127.0.0.1, 203.0.113.9"}, "127.0.0.1|203.0.113.9"},
+		{"127.0.0.1:1234", []string{"198.51.100.1", "203.0.113.9"}, "127.0.0.1|203.0.113.9"},
+		{"[::1]:1234", []string{"203.0.113.9"}, "::1|203.0.113.9"},
+		{"127.0.0.1:1234", []string{"198.51.100.1, unknown"}, "127.0.0.1"},
+		{"127.0.0.1:1234", []string{"198.51.100.1, "}, "127.0.0.1"},
+		{"127.0.0.1:1234", nil, "127.0.0.1"},
+		{"198.51.100.1:1234", []string{"203.0.113.9"}, "198.51.100.1"},
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr, r.Header = tc.remote, http.Header{"X-Forwarded-For": tc.values}
+		if key := authSourceKey(r); key != tc.want {
+			t.Fatalf("peer %s, XFF %v: key %q, want %q", tc.remote, tc.values, key, tc.want)
+		}
+	}
 }
 
 func TestAuthLocalSourcesAreNotCounted(t *testing.T) {
@@ -143,28 +168,27 @@ func TestNegativeTokenCacheBound(t *testing.T) {
 }
 
 func TestSecurityLogsAreMaskedAndLimited(t *testing.T) {
-	h := newTestHub(t)
-	var logs bytes.Buffer
-	h.logger = log.New(&logs, "", 0)
-	mux := h.routes()
-	for i := 0; i < 4; i++ {
-		requireCode(t, securityRequest(mux, "GET", "/api/v1/ws?token=secret", "jd_secret", "", "[2001:db8:3::abcd]:1", true), 401, "")
+	check := func(store Store, status int, code string, failures int) {
+		t.Helper()
+		var logs bytes.Buffer
+		h := newTestHub(t)
+		h.store, h.logger = store, log.New(&logs, "", 0)
+		mux := h.routes()
+		for range 4 {
+			requireCode(t, securityRequest(mux, "GET", "/api/v1/ws?token=secret", "jd_secret", "", "[2001:db8:3::abcd]:1", true), status, code)
+		}
+		// HTTP failures must not be logged a second time by logRequests.
+		requireCode(t, securityRequest(mux, "GET", "/api/v1/machines", "jd_secret", "", "198.51.100.1:1", true), status, code)
+		requireCode(t, securityRequest(mux, "GET", "/api/v1/machines", "bad", "", "198.51.100.1:1", true), 401, "")
+		got, want := logs.String(), fmt.Sprintf("source=2001:db8:3::/64 path=/api/v1/ws status=%d code=%s failures=%d ", status, code, failures)
+		if strings.Count(got, "\n") != 1 || strings.Count(got, "auth source=") != 1 || !strings.Contains(got, want) || strings.Contains(got, "secret") || strings.Contains(got, "abcd") {
+			t.Fatal(got)
+		}
 	}
-	if strings.Count(logs.String(), "auth source=") != 1 || !strings.Contains(logs.String(), "source=2001:db8:3::/64 path=/api/v1/ws") {
-		t.Fatal(logs.String())
-	}
-	if strings.Contains(logs.String(), "secret") || strings.Contains(logs.String(), "abcd") {
-		t.Fatal("credential or host leaked")
-	}
-	// HTTP failures must not be logged a second time by logRequests.
-	requireCode(t, securityRequest(mux, "GET", "/api/v1/machines", "bad", "", "198.51.100.1:1", true), 401, "")
-	if strings.Count(logs.String(), "\n") != 1 {
-		t.Fatal(logs.String())
-	}
-	r := httptest.NewRequest("GET", "/", nil)
-	r.RemoteAddr = "192.0.2.123:1"
-	if maskedSource(r) != "192.0.2.0/24" {
-		t.Fatal(maskedSource(r))
+	check(&tokenStore{rows: map[string]db.DeviceToken{}, rev: map[string]bool{}}, 401, "", 1)
+	check(nil, 503, codeTokenStoreUnavailable, 0)
+	if got := maskedSource(&http.Request{RemoteAddr: "192.0.2.123:1"}); got != "192.0.2.0/24" {
+		t.Fatal(got)
 	}
 }
 

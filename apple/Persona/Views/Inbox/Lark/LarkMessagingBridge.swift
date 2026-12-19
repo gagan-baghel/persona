@@ -661,6 +661,72 @@ extension APIClient {
         }
     }
 
+    /// Queries the available outbound sender identities for a messaging conversation
+    /// (`GET /api/v1/messaging/{source}/conversations/{id}/senders`).
+    func messagingSenders(_ source: String, _ conversationID: String, replyTo: String? = nil, thread: Bool = false) async throws -> OutboundSendersResponse {
+        var query = messagingQuery()
+        let effectiveReplyTo = replyTo?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let effectiveReplyTo, !effectiveReplyTo.isEmpty {
+            query["reply_to"] = effectiveReplyTo
+            if thread { query["thread"] = "1" }
+        }
+        let allowed = CharacterSet.urlPathAllowed.subtracting(["/"])
+        let encodedSource = source.addingPercentEncoding(withAllowedCharacters: allowed) ?? source
+        let encodedConversation = conversationID.addingPercentEncoding(withAllowedCharacters: allowed) ?? conversationID
+        let raw = try await request("GET", "/api/v1/messaging/\(encodedSource)/conversations/\(encodedConversation)/senders", query: query)
+        return try JSON.decoder.decode(OutboundSendersResponse.self, from: raw)
+    }
+
+    /// Sends a message using an explicit outbound sender identity (`POST /api/v1/messaging/{source}/conversations/{id}/outbound`).
+    func messagingOutbound(_ source: String, _ conversationID: String, selectedSender: String, text: String,
+                           clientID: String?, mentions: [LarkMention] = [], replyTo: String? = nil,
+                           thread: Bool = false) async throws -> LarkSendReceipt {
+        struct Body: Encodable {
+            var selectedSender: String
+            var text: String
+            var clientID: String
+            var account: String?
+            var replyTo: String?
+            var thread: Bool?
+            var mentions: [MessagingOutboundMention]?
+
+            enum CodingKeys: String, CodingKey {
+                case text, account, thread, mentions
+                case selectedSender = "selected_sender"
+                case clientID = "client_id"
+                case replyTo = "reply_to"
+            }
+        }
+        struct Response: Decodable {
+            var messageID: String?
+            var messageRef: String?
+
+            enum CodingKeys: String, CodingKey {
+                case messageID = "message_id"
+                case messageRef = "message_ref"
+            }
+        }
+        let outboundMentions = OutboundSenderRules.sanitizeOutboundMentions(mentions.map { ($0.userID, $0.name) })
+        let trimmedReplyTo = replyTo?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveReplyTo = trimmedReplyTo?.isEmpty == false ? trimmedReplyTo : nil
+        let allowed = CharacterSet.urlPathAllowed.subtracting(["/"])
+        let encodedSource = source.addingPercentEncoding(withAllowedCharacters: allowed) ?? source
+        let encodedConversation = conversationID.addingPercentEncoding(withAllowedCharacters: allowed) ?? conversationID
+        let body = Body(
+            selectedSender: selectedSender,
+            text: text,
+            clientID: clientID ?? UUID().uuidString.lowercased(),
+            account: messagingAccount,
+            replyTo: effectiveReplyTo,
+            thread: effectiveReplyTo != nil && thread ? true : nil,
+            mentions: outboundMentions.isEmpty ? nil : outboundMentions
+        )
+        let raw = try await request("POST", "/api/v1/messaging/\(encodedSource)/conversations/\(encodedConversation)/outbound",
+                                    query: messagingQuery(), body: body, timeout: Self.larkSendTimeout)
+        let response = try JSON.decoder.decode(Response.self, from: raw)
+        return LarkSendReceipt(messageID: response.messageID ?? response.messageRef)
+    }
+
 }
 
 nonisolated extension MessagingShape {

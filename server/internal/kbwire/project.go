@@ -43,8 +43,9 @@ type ProjectFieldFreshness struct {
 
 // ProjectFreshness is the common projection for project list and detail reads.
 type ProjectFreshness struct {
-	NeedsReview bool                             `json:"needs_review"`
-	TimelineEnd int64                            `json:"timeline_end"`
-	Evidence    []ProjectEvidenceRef             `json:"evidence,omitempty"`
-	Fields      map[string]ProjectFieldFreshness `json:"fields"`
+	NeedsReview  bool                             `json:"needs_review"`
+	TimelineEnd  int64                            `json:"timeline_end"`
+	TimelineHash string                           `json:"timeline_hash,omitempty"`
+	Evidence     []ProjectEvidenceRef             `json:"evidence,omitempty"`
+	Fields       map[string]ProjectFieldFreshness `json:"fields"`
 }

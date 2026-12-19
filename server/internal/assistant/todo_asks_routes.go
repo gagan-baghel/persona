@@ -6,12 +6,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -78,7 +77,7 @@ func (s *Service) todoAskRoutes() {
 	// 409s for a failed start it does not start; then the accept route's codes: 423 a node's refusal, 502
 	// accept_not_taken, 503 the store, each delivered "none"; 502 send_in_doubt when the words may be with the Agent
 	// (delivered "unknown") or are, with what followed failed ("yes").
-	s.handle("POST /api/v1/todos/{id}/asks/{ask}/answer", s.postTodoAskAnswer)
+	s.handleTodoAndTask("POST /api/v1/todos/{id}/asks/{ask}/answer", assistantwire.RouteTaskAnswerAsk, s.postTodoAskAnswer)
 }
 
 func (s *Service) postTodoAskAnswer(w http.ResponseWriter, r *http.Request) {
@@ -88,7 +87,7 @@ func (s *Service) postTodoAskAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	if ownerFindingDropRequest(r) {
-		ctx = withOwnerFindingDrop(ctx)
+		ctx = context.WithValue(withOwnerFindingDrop(ctx), ownerDecisionCardKey{}, true)
 	}
 	if strings.TrimSpace(r.Header.Get(ExtensionHeader)) != "" {
 		ctx = withoutCompositeOneShot(ctx)
@@ -98,7 +97,7 @@ func (s *Service) postTodoAskAnswer(w http.ResponseWriter, r *http.Request) {
 		writeTypedNothing(w, http.StatusBadRequest, "", err)
 		return
 	}
-	if err := checkTodoAnswer(in); err != nil {
+	if err := taskapp.CheckTodoAnswer(in, ownerResponses, decisionTextMax); err != nil {
 		writeTypedNothing(w, http.StatusBadRequest, "", err)
 		return
 	}
@@ -120,6 +119,18 @@ func (s *Service) postTodoAskAnswer(w http.ResponseWriter, r *http.Request) {
 		writeTypedNothing(w, http.StatusNotFound, "ask_not_found", err)
 		return
 	}
+	if in.SuccessorRuntime != "" {
+		runtime := strings.ToLower(strings.TrimSpace(in.SuccessorRuntime))
+		if in.Text == "" || ask.kind == assistantwire.OwnerAskKindRetry || !s.collaborationRolesEnabled(ctx) || r.Header.Get(ExtensionHeader) != "" {
+			writeTypedNothing(w, http.StatusBadRequest, "", errors.New("successor_runtime requires a text answer and collaboration roles"))
+			return
+		}
+		if _, ok := s.models().RuntimeCaps(ctx)[runtime]; !ok {
+			writeTypedNothing(w, http.StatusBadRequest, "", errors.New("unknown successor runtime"))
+			return
+		}
+		ctx = context.WithValue(ctx, successorRuntimeKey{}, runtime)
+	}
 	out := assistantwire.TodoAskAnswered{Ask: askID, Outcome: assistantwire.TodoAskOutcomeAnswered}
 	switch ask.kind {
 	case assistantwire.OwnerAskKindRetry:
@@ -134,32 +145,6 @@ func (s *Service) postTodoAskAnswer(w http.ResponseWriter, r *http.Request) {
 		out.Todo = row
 	}
 	apierr.WriteJSON(w, out)
-}
-
-// checkTodoAnswer refuses a body that is not one answer: more than one of option, response, text and outcome, words
-// that are only space, a response or an outcome of no known kind, or a receipt that does not go with an undo.
-func checkTodoAnswer(in assistantwire.TodoAskAnswer) error {
-	given := 0
-	for _, v := range []string{in.Option, in.Response, in.Text, in.Outcome} {
-		if v != "" {
-			given++
-		}
-	}
-	switch {
-	case given > 1:
-		return errors.New("give one of option, response, text and outcome")
-	case in.Text != "" && strings.TrimSpace(in.Text) == "":
-		return errors.New("text is empty")
-	case utf8.RuneCountInString(strings.TrimSpace(in.Text)) > decisionTextMax: // kept whole with the decisions, or refused
-		return errors.New("text is longer than 4000 characters")
-	case in.Response != "" && !slices.Contains(ownerResponses, in.Response):
-		return errors.New("response must be decide_yourself, not_what_i_asked or explain_first")
-	case in.Outcome != "" && !slices.Contains(assistantwire.TodoAskAnswerOutcomes, in.Outcome):
-		return errors.New("outcome must be later, decline or undo")
-	case (in.Outcome == answerUndo) != (in.Receipt != ""):
-		return errors.New("undo takes the receipt the decline answered, and only undo takes one")
-	}
-	return nil
 }
 
 // ownAskOf is the ask of to-do row's row that id names: one of its own, or one of a step's (step:<step>/<id>, a to-do
@@ -206,6 +191,37 @@ func (s *Service) expectedDecisionRound(ctx context.Context, todo, askID, askedA
 // answerDecision answers a decision ask (a decision, or a conclusion that says the work cannot be done) with in,
 // filling out's outcome, delivery and receipt. errAskStale when its round no longer waits.
 func (s *Service) answerDecision(ctx context.Context, ask ownAsk, in assistantwire.TodoAskAnswer, out *assistantwire.TodoAskAnswered) error {
+	if isAskTodo(ask.todo) {
+		return s.answerExpiredQuestionAsk(ctx, ask, in, out)
+	}
+	if in.Option != "" || in.Text != "" {
+		choice := in.Option
+		if choice == "" {
+			choice = in.Text
+		}
+		if result, found, err := s.replayDecisionAnswer(ctx, ask.todo, ask.round, choice); found {
+			if err != nil {
+				return err
+			}
+			return result.answered(out, ask)
+		}
+	}
+	switch b, err := s.blockedDecisionAnswer(ctx, ask.todo, ask.round); {
+	case err != nil:
+		return err
+	case b == nil:
+	case in.Outcome == answerLater:
+		out.Outcome = assistantwire.TodoAskOutcomeLater
+		return nil
+	case in.Outcome == answerDecline: // Don't handle: its supervisor passes the recorded answer on (#25534)
+		result, err := s.handBlockedAnswer(ctx, ask.todo, ask.round)
+		if err == nil {
+			err = result.answered(out, ask)
+		}
+		return err
+	default: // a blocked round takes only its recorded answer, sent again (#25534)
+		return errAnswerRecorded(b)
+	}
 	a, err := s.openOwnAsk(ctx, ask.todo, ask.round)
 	if err != nil {
 		return err
@@ -233,11 +249,11 @@ func (s *Service) answerDecision(ctx context.Context, ask ownAsk, in assistantwi
 	case !decision && (in.Option != "" || in.Response != "" || in.Text != ""):
 		return errAnswerNotForThis // a conclusion that says it cannot be done is acknowledged, or declined
 	case in.Option != "":
-		result, err = s.chooseOption(ctx, ask.todo, ask.round, in.Option)
+		result, err = s.chooseOption(withOwnerDecisionAnswer(ctx), ask.todo, ask.round, in.Option)
 	case in.Response != "":
 		result.taken, err = s.ownerCannotAnswer(ctx, ask.todo, ask.round, in.Response)
 	case in.Text != "":
-		result, err = s.answerDecisionText(ctx, ask.todo, ask.round, in.Text)
+		result, err = s.answerDecisionText(withOwnerDecisionAnswer(ctx), ask.todo, ask.round, in.Text)
 	case decision:
 		return errAnswerNeeded // a decision has no one action: its recommendation is an option like the others
 	default:
@@ -249,10 +265,23 @@ func (s *Service) answerDecision(ctx context.Context, ask ownAsk, in assistantwi
 	if err != nil {
 		return err
 	}
-	if !result.taken {
+	return result.answered(out, ask)
+}
+
+// answered fills out's delivered from an answer to ask the manager took: pending while its way to the Agent is not
+// settled (with the delivery_ref the hub settles its receipt by: the receipt's key), none when the supervisor has it
+// instead. A refusal by the Agent's computer that typed nothing is the error the route answers such a refusal with,
+// the answer kept (recordedRefusal, #25289). errAskStale when it was not taken.
+func (r acceptResult) answered(out *assistantwire.TodoAskAnswered, ask ownAsk) error {
+	at, _ := time.Parse(timeKeyLayout, ask.round) // ownAskOf checked it; so did the conversation route
+	switch {
+	case !r.taken:
 		return errAskStale
-	}
-	if result.undelivered != nil || result.supervisorHandled {
+	case r.delivery == "blocked" && r.undelivered != nil:
+		return recordedRefusal{r.undelivered}
+	case r.delivery == "pending" || r.delivery == "blocked":
+		out.Delivered, out.DeliveryRef = "pending", decisionAnswerSendKey(ask.todo, at)
+	case r.undelivered != nil || r.supervisorHandled:
 		out.Delivered = "none"
 	}
 	return nil
@@ -349,6 +378,9 @@ func (s *Service) writeAnswerError(w http.ResponseWriter, r *http.Request, id st
 	var notRetried startNotRetried
 	if err == nil {
 		return false
+	} else if errors.As(err, new(recordedRefusal)) { // nothing typed, the answer kept: 423 and recorded (#25289)
+		writeNodeRefusal(w, http.StatusLocked, err)
+		return true
 	}
 	if delivered := writeDelivered(err); delivered != "none" && !errors.As(err, &notRetried) {
 		writeInDoubt(w, http.StatusBadGateway, err, delivered, answerInDoubtKeys)
@@ -356,18 +388,15 @@ func (s *Service) writeAnswerError(w http.ResponseWriter, r *http.Request, id st
 	}
 	switch {
 	case errors.Is(err, errAskStale):
-		body := apierr.LocalizedBody(http.StatusConflict, "ask_stale", err, i18n.OfWriter(w))
-		if row, ok := s.answeredRow(r.Context(), id); ok {
-			body["todo"] = row
-		}
-		body["delivered"] = "none"
-		apierr.WriteBody(w, http.StatusConflict, body)
+		s.writeAskStale(w, r, id, err)
 	case errors.Is(err, errCloseNotConfirmed):
 		writeTypedNothing(w, http.StatusUnprocessableEntity, "todo_close_not_confirmed", err)
 	case errors.Is(err, errFindingDropOwnerRequired):
 		writeTypedNothing(w, http.StatusBadGateway, "accept_not_taken", err)
 	case errors.Is(err, errNotDeclinable):
 		writeTypedNothing(w, http.StatusConflict, "not_declinable", err)
+	case errors.As(err, new(answerRecorded)):
+		writeTypedNothing(w, http.StatusConflict, "answer_recorded", err)
 	case errors.Is(err, errDecisionOption), errors.Is(err, errAnswerNeeded), errors.Is(err, errAnswerNotForThis):
 		writeTypedNothing(w, http.StatusBadRequest, "", err)
 	case errors.Is(err, errAcceptStore):
@@ -378,12 +407,23 @@ func (s *Service) writeAnswerError(w http.ResponseWriter, r *http.Request, id st
 		errors.Is(err, errMachineOffline) || errors.As(err, &refused) || errors.Is(err, errPlanNotFound) || errors.Is(err, errPlanNotOpen)):
 		writeTypedNothing(w, http.StatusConflict, "", err) // a start the retry route refuses too: nothing started
 	case nodeRefusal(err): // nothing was typed: 423 with the node's code, as the accept route answers (#7343)
-		writeNodeRefusal(w, err)
+		writeNodeRefusal(w, http.StatusLocked, err)
 	default: // nothing taken; the owner can answer again
 		writeTypedNothing(w, http.StatusBadGateway, "accept_not_taken", i18n.Err("assistant-reports.accept_not_taken",
-			i18n.Args{"error": clip(oneLine(i18n.Localize(err, s.requestCtxLang(r.Context()))), 120)}))
+			i18n.Args{"error": clip(oneLine(i18n.Localize(err, s.models().RequestCtxLang(r.Context()))), 120)}))
 	}
 	return true
+}
+
+// writeAskStale answers a round that no longer waits with 409 ask_stale and the to-do as it reads now, so every client
+// can replace the old card in place instead of treating the answer as a retryable delivery failure.
+func (s *Service) writeAskStale(w http.ResponseWriter, r *http.Request, id string, err error) {
+	body := apierr.LocalizedBody(http.StatusConflict, "ask_stale", err, i18n.OfWriter(w))
+	if row, ok := s.answeredRow(r.Context(), id); ok {
+		body["todo"] = row
+	}
+	body["delivered"] = "none"
+	apierr.WriteBody(w, http.StatusConflict, body)
 }
 
 // answeredRow is to-do id's row with its view as GET /api/v1/todos/{id} answers it, for an answer to carry; false

@@ -9,7 +9,7 @@ import SwiftUI
 /// A card its task's supervisor holds (`Interaction.supervisorHeld`) is the supervisor's, not the user's: it is in no
 /// row, and a session whose pending cards here are all held (one at least) is no row either, though its state says
 /// needs_you (the terminal dialog behind a held screen card is what makes it so); with one card that is not held it is a
-/// row with that card alone (D11 of docs/plans/plan-derived-counts.md, confirmed 2026-11-23).
+/// row with that card alone.
 nonisolated extension AgentsNeedsYou {
     struct Row: Identifiable, Equatable {
         /// The session that waits; a sessionless card's own key.
@@ -220,7 +220,7 @@ struct CompactWaitingRow: View {
             }
             Spacer(minLength: Theme.Space.xs)
             VisibleTimelineView(interval: 30) { now in
-                Text(Fmt.relative(since, now: now)).font(CompactList.meta.monospacedDigit())
+                Text(WhenText.text(of: since, now: now)).font(CompactList.meta.monospacedDigit())
                     .foregroundStyle(.secondary).lineLimit(1)
             }
             .fixedSize()

@@ -2,7 +2,7 @@
 
 Persona Link's "Needs you" summary (docs/operations/link.md "Needs you") lists and counts what the web app's "Needs you"
 badge counts. This fixture holds both sides to it: the manager's summary (`linkAttention` in
-`server/internal/assistant/fleet_attention.go`, `TestLinkAttentionFollowsTheSharedFixtures`) and the web app's own functions
+`server/internal/assistant/fleetlive/fleet_attention.go`, `TestLinkAttentionFollowsTheSharedFixtures`) and the web app's own functions
 (`web/src/lib/attention-fixture.test.ts`).
 
 Scope: on a steady input (rows and the cards as the web app has them, every card already the user's), the set of agents,

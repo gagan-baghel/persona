@@ -16,6 +16,96 @@
           "unit": "px"
         },
         "$description": "Android compact spinner stroke: a small activity arc beside an 8dp dot or in a 20dp inline mark"
+      },
+      "fileChipRadius": {
+        "$type": "dimension",
+        "$value": { "value": 6, "unit": "px" },
+        "$description": "Android inline file-chip corner radius"
+      },
+      "fileChipBorder": {
+        "$type": "dimension",
+        "$value": { "value": 1, "unit": "px" },
+        "$description": "Android inline file-chip outline thickness"
+      },
+      "fileChipPadH": {
+        "$type": "dimension",
+        "$value": { "value": 5, "unit": "px" },
+        "$description": "Android inline file-chip horizontal padding"
+      },
+      "fileChipPadV": {
+        "$type": "dimension",
+        "$value": { "value": 1.5, "unit": "px" },
+        "$description": "Android inline file-chip vertical padding"
+      },
+      "fileChipGap": {
+        "$type": "dimension",
+        "$value": { "value": 3.5, "unit": "px" },
+        "$description": "Android inline file-chip gap between leading icon and filename"
+      },
+      "fileChipIcon": {
+        "$type": "dimension",
+        "$value": { "value": 13, "unit": "px" },
+        "$description": "Android inline file-chip minimum leading icon size"
+      },
+      "fileChipMinWidth": {
+        "$type": "dimension",
+        "$value": { "value": 160, "unit": "px" },
+        "$description": "Android inline file-chip minimum max-width cap on narrow viewports"
+      },
+      "inlineCodeRadius": {
+        "$type": "dimension",
+        "$value": { "value": 4.5, "unit": "px" },
+        "$description": "Android borderless inline-code pill corner radius"
+      },
+      "inlineCodePadH": {
+        "$type": "dimension",
+        "$value": { "value": 3.5, "unit": "px" },
+        "$description": "Android borderless inline-code horizontal background extension"
+      },
+      "inlineCodePadV": {
+        "$type": "dimension",
+        "$value": { "value": 1, "unit": "px" },
+        "$description": "Android borderless inline-code vertical background inset"
+      },
+      "externalLinkIcon": {
+        "$type": "dimension",
+        "$value": { "value": 11, "unit": "px" },
+        "$description": "Android external web-link trailing micro-arrow minimum size"
+      },
+      "externalLinkGap": {
+        "$type": "dimension",
+        "$value": { "value": 1.5, "unit": "px" },
+        "$description": "Android external web-link gap before trailing micro-arrow"
+      },
+      "linkUnderlineStroke": {
+        "$type": "dimension",
+        "$value": { "value": 1, "unit": "px" },
+        "$description": "Android soft hyperlink underline stroke width"
+      },
+      "linkUnderlineOffset": {
+        "$type": "dimension",
+        "$value": { "value": 2, "unit": "px" },
+        "$description": "Android soft hyperlink underline offset below text baseline"
+      },
+      "briefCodeRadius": {
+        "$type": "dimension",
+        "$value": { "value": 10, "unit": "px" },
+        "$description": "Android Brief style code-block card corner radius"
+      },
+      "codeHeaderDivider": {
+        "$type": "dimension",
+        "$value": { "value": 0.5, "unit": "px" },
+        "$description": "Android Brief style subtle divider under code-block compact header"
+      },
+      "briefQuoteBar": {
+        "$type": "dimension",
+        "$value": { "value": 2.5, "unit": "px" },
+        "$description": "Android Brief style blockquote leading rule width"
+      },
+      "briefQuoteRadius": {
+        "$type": "dimension",
+        "$value": { "value": 8, "unit": "px" },
+        "$description": "Android Brief style blockquote card corner radius"
       }
     }
   }

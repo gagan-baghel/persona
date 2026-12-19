@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "description": "Cross-extension aggregate cursor behavior shared by server and clients. A source position is opaque; an expired cursor or a source-declared revision invalidation falls back to a full page, while an altered cursor is rejected without being reflected.",
+  "source": [
+    "server/internal/extmgr/aggregatecursor/handler.go: Handler.ServeHTTP",
+    "server/internal/assistantwire/aggregate_cursor.go: AggregateCursorPage"
+  ],
+  "cases": [
+    {
+      "name": "add",
+      "operation": "add",
+      "before_revision": "revision-before-0001",
+      "after_revision": "revision-after-0002",
+      "id": "item-a",
+      "value": "one",
+      "expected": { "status": 200, "kind": "add", "reset_reason": "", "error_code": "" }
+    },
+    {
+      "name": "update",
+      "operation": "update",
+      "before_revision": "revision-before-0001",
+      "after_revision": "revision-after-0002",
+      "id": "item-a",
+      "value": "two",
+      "expected": { "status": 200, "kind": "update", "reset_reason": "", "error_code": "" }
+    },
+    {
+      "name": "remove",
+      "operation": "remove",
+      "before_revision": "revision-before-0001",
+      "after_revision": "revision-after-0002",
+      "id": "item-a",
+      "value": "",
+      "expected": { "status": 200, "kind": "remove", "reset_reason": "", "error_code": "" }
+    },
+    {
+      "name": "invalidate",
+      "operation": "invalidate",
+      "before_revision": "revision-before-0001",
+      "after_revision": "revision-after-0002",
+      "id": "item-a",
+      "value": "current",
+      "expected": { "status": 200, "kind": "add", "reset_reason": "source_revision", "error_code": "" }
+    },
+    {
+      "name": "expired",
+      "operation": "expired",
+      "before_revision": "revision-before-0001",
+      "after_revision": "revision-after-0002",
+      "id": "item-a",
+      "value": "current",
+      "expected": { "status": 200, "kind": "add", "reset_reason": "expired", "error_code": "" }
+    },
+    {
+      "name": "tampered",
+      "operation": "tampered",
+      "before_revision": "revision-before-0001",
+      "after_revision": "revision-after-0002",
+      "id": "item-a",
+      "value": "",
+      "expected": { "status": 400, "kind": "", "reset_reason": "", "error_code": "invalid_cursor" }
+    }
+  ]
+}

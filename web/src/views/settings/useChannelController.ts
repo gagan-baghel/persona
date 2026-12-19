@@ -11,10 +11,10 @@ import { toast } from "../../ui/atoms";
 import { channelRoutingSource, isChannelSettingsMoved, saveChannelFields } from "./integrations/model";
 import { abortedConfiguration, ResourceConfiguration, resourceConfigurations } from "./integrations/resourceConfiguration";
 import { useResourceConfiguration } from "./integrations/useResourceConfiguration";
-import { useScopedAssistant } from "./integrations/useScopedAssistant";
+import { useScopedAssistant } from "../../lib/useScopedAssistant";
 
 type TestFeedback = { tone: "ok" | "error"; text: string };
-type ChannelRouting = { form: ConfigurationController; start: () => void; reload: () => Promise<void> };
+type ChannelRouting = { form: ConfigurationController; start: () => () => void; reload: () => Promise<void> };
 
 export interface ChannelController {
   resourceKey?: string;
@@ -35,7 +35,8 @@ export interface ChannelController {
 
 const channels = resourceConfigurations((id, client) => {
   const resource = new ResourceConfiguration(id, client, { read: () => channelDetail(id, client) });
-  const form = new ConfigurationController(channelRoutingSource(resource));
+  const source = channelRoutingSource(resource);
+  const form = new ConfigurationController(source);
   let started = false;
   let wasUnconfirmed = false;
   const stopRecovery = resource.subscribe(() => {
@@ -46,12 +47,17 @@ const channels = resourceConfigurations((id, client) => {
   const routing: ChannelRouting = {
     form,
     start() {
-      if (started) return;
-      started = true;
-      form.start();
+      if (!started) {
+        started = true;
+        form.start();
+      }
+      const request = new AbortController();
+      void source.confirm(request.signal);
+      return () => request.abort();
     },
     async reload() {
       await resource.refresh();
+      await source.confirm();
       if (!resource.snapshot().readError) form.reload();
     },
   };

@@ -3,13 +3,13 @@
 // or the transcript's exchange, keeps its did, Verified and evidence rows back until both are in (HOLD_MS at most), so
 // the card grows once; after a failed load they draw without the row. Each test imports the card afresh: the chunk's
 // state belongs to the module.
-import { act, Suspense } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import type { Segment } from "../../lib/turns";
-import type { Session } from "../../lib/types";
+import type { Item, Session } from "../../lib/types";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -89,36 +89,63 @@ describe("CloseoutCard and its evidence chunk", () => {
     expect(source).not.toMatch(/^import[^;]*from\s+["']\.\/closeout-chunks["']/m);
   });
 
-  it("loads the report reader with the card and keeps surrounding replies visible", async () => {
+  it.each(["The sample passed.", ""])("keeps the reply visible until its report card can render (prose: %s)", async (prose) => {
     let calls = 0;
     let release!: () => void;
     const latch = new Promise<void>((resolve) => { release = resolve; });
-    vi.doMock("./CloseoutCard", async (original) => {
+    vi.doMock("./CloseoutCard", async () => {
       calls++;
       await latch;
-      return original();
+      const { stripCloseout } = await import("../../lib/closeout-text");
+      return { stripCloseout, CloseoutCard: () => <article data-test-closeout>Work report</article> };
     });
+    vi.doMock("../../ui/MarkdownOnDemand", () => ({ MarkdownOnDemand: ({ text }: { text: string }) => <p>{text}</p> }));
+    vi.doMock("../shell/chat/MessageActions", () => ({ MessageActions: ({ children }: { children: ReactNode }) => <>{children}</> }));
     try {
-      const { useCloseoutReader, LazyCloseoutCard } = await import("./closeout-chunks");
-      const report = "The sample passed.\n\n### Persona work report\n- Status: done\n- Merged: n/a\n- Deployed: n/a\n---";
-      function Reply({ covered }: { covered: boolean }) {
-        const strip = useCloseoutReader(covered);
-        return <p>{strip ? strip(report) : "Earlier reply."}</p>;
-      }
-      await act(async () => root.render(<Reply covered={false} />));
+      const { LazyCloseoutCard } = await import("./closeout-chunks");
+      const { SegmentView } = await import("./SegmentView");
+      const { ChatContext } = await import("./chat-context");
+      const { emptyTaskIndex } = await import("../../lib/tasks");
+      const report = "### Persona work report\n- Status: done\n- Merged: n/a\n- Deployed: n/a\n---";
+      const text = prose ? `${prose}\n\n${report}` : report;
+      const reply: Item = { id: "answer", seq: 1, kind: "text", role: "assistant", text };
+      const saved: Segment = { ...exchange, steps: [{ id: reply.id, kind: "text", item: reply }] };
+      const render = (finished: boolean) => root.render(
+        <ChatContext.Provider value={{ tasks: emptyTaskIndex(), subagents: [], scope: "test:", closeoutSegment: finished ? exchange.id : undefined }}>
+          {finished && <LazyCloseoutCard session={read} segment={saved} />}
+          <SegmentView seg={finished ? saved : exchange} live={!finished} mid="m" sid="s" streaming={finished ? undefined : text} expandFold={async () => {}} />
+        </ChatContext.Provider>,
+      );
+      const answer = () => host.querySelector("[data-answer]");
+
+      await act(async () => render(false));
       expect(calls).toBe(0);
-      await act(async () => root.render(<><Reply covered={false} /><Suspense fallback={null}><Reply covered /></Suspense></>));
+      const streamed = answer();
+      expect(streamed?.textContent).toBe(text);
+      await act(async () => render(true));
       await vi.waitFor(() => expect(calls).toBe(1));
-      expect(host.textContent).toBe("Earlier reply.");
-      const card = LazyCloseoutCard.preload();
-      await act(async () => { release(); await card; });
-      await turns(() => host.textContent === "Earlier reply.The sample passed.");
-      expect(host.textContent).toBe("Earlier reply.The sample passed.");
+      expect(answer()).toBe(streamed);
+      expect(answer()?.getAttribute("data-items")).toBe(reply.id);
+      expect(answer()?.textContent).toBe(text);
+      expect(host.querySelector("[data-test-closeout]")).toBeNull();
+
+      await act(async () => release());
+      await turns(() => host.querySelector("[data-test-closeout]") !== null);
+      expect(host.querySelector("[data-test-closeout]")).not.toBeNull();
+      if (prose) {
+        expect(answer()).toBe(streamed);
+        expect(answer()?.textContent).toBe(prose);
+      } else {
+        expect(answer()).toBeNull();
+      }
       expect(calls).toBe(1);
     } finally {
+      release();
       vi.doUnmock("./CloseoutCard");
+      vi.doUnmock("../../ui/MarkdownOnDemand");
+      vi.doUnmock("../shell/chat/MessageActions");
     }
-  });
+  }, 15_000);
   it("keeps did, Verified and the evidence row back until the chunk is in, then draws them together", async () => {
     await card(read);
     await asked(1); // the card's own load: nothing started it before

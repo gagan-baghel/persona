@@ -30,6 +30,39 @@ func TestBetaFeedIsIndependentAndPinsImmutableTag(t *testing.T) {
 	}
 }
 
+func TestBetaAndroidReleaseBase(t *testing.T) {
+	const betaFeed = "https://github.com/nwverse/persona/releases/download/beta-channel"
+	for _, tc := range []struct {
+		name string
+		feed string
+		rel  *AndroidRelease
+		want string
+	}{
+		{"valid beta", betaFeed, &AndroidRelease{Version: "0.18.0-beta.4"}, "https://github.com/nwverse/persona/releases/download/v0.18.0-beta.4"},
+		{"trailing slash", betaFeed + "/", &AndroidRelease{Version: "0.18.0-beta.4"}, "https://github.com/nwverse/persona/releases/download/v0.18.0-beta.4"},
+		{"nil release", betaFeed, nil, ""},
+		{"empty version", betaFeed, &AndroidRelease{Version: ""}, ""},
+		{"stable version", betaFeed, &AndroidRelease{Version: "0.18.0"}, ""},
+		{"rc version", betaFeed, &AndroidRelease{Version: "0.18.0-rc.1"}, ""},
+		{"missing beta prefix", betaFeed, &AndroidRelease{Version: "-beta.1"}, ""},
+		{"missing beta suffix", betaFeed, &AndroidRelease{Version: "0.18.0-beta."}, ""},
+		{"parent traversal", betaFeed, &AndroidRelease{Version: "../0.18.0-beta.4"}, ""},
+		{"mid traversal", betaFeed, &AndroidRelease{Version: "0.18.0-beta.4/../v0.18.0"}, ""},
+		{"double dot", betaFeed, &AndroidRelease{Version: "0.18.0-beta..4"}, ""},
+		{"slash in version", betaFeed, &AndroidRelease{Version: "0.18.0-beta.4/extra"}, ""},
+		{"query in version", betaFeed, &AndroidRelease{Version: "0.18.0-beta.4?x=1"}, ""},
+		{"stable feed", "https://github.com/nwverse/persona/releases/latest/download", &AndroidRelease{Version: "0.18.0-beta.4"}, ""},
+		{"custom mirror", "https://mirror.example.com/nwverse/persona/releases/download/beta-channel", &AndroidRelease{Version: "0.18.0-beta.4"}, ""},
+		{"file mirror", "file:///private/releases/download/beta-channel", &AndroidRelease{Version: "0.18.0-beta.4"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := BetaAndroidReleaseBase(tc.feed, tc.rel); got != tc.want {
+				t.Fatalf("BetaAndroidReleaseBase(%q, %+v) = %q, want %q", tc.feed, tc.rel, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCheckChannelRejectsStableAndBetaMixups(t *testing.T) {
 	stableFile := `{"name":"personad-darwin-arm64.gz","size":1,"sha256":"` + strings.Repeat("0", 64) + `","binary_sha256":"` + strings.Repeat("0", 64) + `"}`
 	for _, test := range []struct {

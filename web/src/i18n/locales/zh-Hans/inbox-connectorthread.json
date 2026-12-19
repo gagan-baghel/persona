@@ -29,9 +29,7 @@
   "collapse_description": "收起描述",
   "expand_description": "展开描述",
   "message_card": "消息卡片",
-  "message_details": "详情",
   "author": "作者：{name}",
-  "original_message": "查看原文",
   "read_unsupported": "当前仅显示已收集的内容，该来源暂无会话页。",
   "read_unavailable": "暂时无法访问会话，请在设置中检查来源连接和权限。",
   "read_rate_limited": "该来源触发了访问限流，暂时无法获取最新会话。",
@@ -41,5 +39,8 @@
   "reply_unknown": "暂无法预览该消息",
   "unknown_sender": "未知发送者",
   "message_unavailable": "消息暂不可用",
-  "no_collected_content": "暂无已收集的内容。"
+  "no_collected_content": "暂无已收集的内容。",
+  "image_failed": "图片暂时无法显示",
+  "retry_image": "重试图片",
+  "image_loading": "正在加载图片…"
 }

@@ -1,0 +1,5 @@
+test "lists the scheduled tasks" {
+    handle("appear")
+    advance(20)
+    expect(element("task-r1").exists)
+}

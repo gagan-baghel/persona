@@ -1033,10 +1033,9 @@ struct LarkCardPanel: View {
     }
 
     private var chevron: some View {
-        Image(systemName: Theme.Icon.expand)
+        DisclosureChevron(open: open)
             .font(Theme.Font.labelStrong)
             .foregroundStyle(.secondary)
-            .rotationEffect(.degrees(open ? 180 : 0))
     }
 }
 

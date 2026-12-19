@@ -4,12 +4,13 @@ import (
 	"cmp"
 	"context"
 	"io"
-	"os"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/usagezst"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/tokenuse"
 )
 
 // Token usage backfill (docs/server/machines.md "Backfill", #9484): the hub keeps the token usage history from the
@@ -30,11 +31,12 @@ import (
 // The scan is gentle: it waits a few minutes after the connection, reads at backfillRate at most, and ends with the
 // connection.
 
+var backfillDelay = 3 * time.Minute // after the connection: a node's start is busy enough (var so tests can zero it)
+
 const (
-	backfillDelay = 3 * time.Minute // after the connection: a node's start is busy enough
-	backfillRate  = 4 << 20         // bytes a second, all transcripts together
-	backfillRead  = 256 << 10       // the most one read takes before it waits its turn
-	backfillChunk = 2000            // buckets a request, whole hours
+	backfillRate  = 4 << 20   // bytes a second, all transcripts together
+	backfillRead  = 256 << 10 // the most one read takes before it waits its turn
+	backfillChunk = 2000      // buckets a request, whole hours
 	backfillCall  = 30 * time.Second
 	// backfillSlice is what one pass reads and stores: a cut connection loses one week's reading at most.
 	backfillSlice = 7 * 24 * time.Hour
@@ -123,7 +125,7 @@ func (n *Node) backfillUsage(ctx context.Context, stateLoaded <-chan struct{}) {
 	names := n.usageAgents()
 	var st backfillStatus
 	cctx, cancel := context.WithTimeout(ctx, backfillCall)
-	err := n.peer.Call(cctx, "usage.backfill.status", map[string]any{"agents": names}, &st)
+	err := n.peer.Call(cctx, "usage.backfill.status", map[string]any{"agents": names, "zst": true}, &st)
 	cancel()
 	if err != nil { // an older manager does not know it
 		return
@@ -134,8 +136,7 @@ func (n *Node) backfillUsage(ctx context.Context, stateLoaded <-chan struct{}) {
 	}
 	started := time.Now()
 	lim := &readLimiter{rate: backfillRate, start: started}
-	files := n.backfillFiles(ctx, since, lim)
-	files = slices.DeleteFunc(files, func(f backfillFile) bool { _, want := ranges[f.ad.agent()]; return !want })
+	files := n.backfillFilesFor(ctx, since, lim, ranges)
 	queries := slices.DeleteFunc(n.usageQueries(), func(q usageQuery) bool { _, want := ranges[q.agent()]; return !want })
 	var firsts []time.Time
 	for _, q := range queries {
@@ -149,13 +150,17 @@ func (n *Node) backfillUsage(ctx context.Context, stateLoaded <-chan struct{}) {
 		if end.After(before) {
 			end = before
 		}
-		buckets, err := n.backfillScan(ctx, files, queries, start, end, lim)
+		buckets, err := n.usageScanHorizon(ctx, files, queries, start, end, before, lim, 3600)
 		if err != nil {
+			if ctx.Err() == nil && n.logger != nil {
+				n.logger.Printf("usage backfill: %v (%d hours stored)", err, hours)
+			}
 			return
 		}
 		buckets, agents := backfillWeek(buckets, ranges, start, end)
 		for _, req := range backfillRequests(buckets, end, end.Equal(before)) {
 			req["agents"] = agents
+			req["zst"] = true
 			if dirs := n.backfillDirs(ctx, req["buckets"].([]proto.UsageBucket), resolved); len(dirs) > 0 {
 				req["dirs"] = dirs
 			}
@@ -202,6 +207,8 @@ func backfillRequestsSized(buckets []proto.UsageBucket, end time.Time, done bool
 type backfillFile struct {
 	usagePath
 	first time.Time
+	cwd   string
+	zst   *usagezst.BackfillState
 }
 
 // backfillHead is how much of a transcript's start is read for its first timestamp.
@@ -209,20 +216,40 @@ const backfillHead = 64 << 10
 
 // backfillFiles lists the transcripts changed since since, each with its first line's time (read once, through lim).
 func (n *Node) backfillFiles(ctx context.Context, since time.Time, lim *readLimiter) []backfillFile {
+	return n.backfillFilesFor(ctx, since, lim, nil)
+}
+
+func (n *Node) backfillFilesFor(ctx context.Context, since time.Time, lim *readLimiter, agents map[string]backfillRange) []backfillFile {
 	paths := n.usageFiles(since)
 	out := make([]backfillFile, 0, len(paths))
 	buf := make([]byte, backfillHead)
-	for _, p := range paths {
-		f := backfillFile{usagePath: p}
-		if fh, err := os.Open(p.path); err == nil {
-			nr, _ := io.ReadFull(fh, buf)
-			fh.Close()
+	budget := usagezst.NewBackfillBudget(usagezst.DefaultCacheLimit())
+	wrap := func(r io.Reader) io.Reader { return &limitedReader{ctx: ctx, r: r, lim: lim} }
+	onPlain := func(nr int) {
+		if lim != nil {
 			_ = lim.wait(ctx, nr)
-			f.first = firstTime(buf[:nr])
 		}
+	}
+	for _, p := range paths {
+		if ctx.Err() != nil {
+			break
+		}
+		if agents != nil && !hasAgentRange(agents, p.ad.Agent()) {
+			continue
+		}
+		f := backfillFile{usagePath: p}
+		if usagezst.IsZst(p.path) {
+			f.zst = usagezst.NewBackfillState(budget)
+		}
+		f.first, f.cwd = usagezst.ReadHead(ctx, p.path, usageOpen, buf, wrap, onPlain)
 		out = append(out, f)
 	}
 	return out
+}
+
+func hasAgentRange(ranges map[string]backfillRange, agent string) bool {
+	_, ok := ranges[agent]
+	return ok
 }
 
 // backfillStart is where the weeks begin: since, or the hour of the earliest first line when all the files have one
@@ -261,6 +288,10 @@ func (n *Node) backfillScan(ctx context.Context, files []backfillFile, queries [
 
 // usageScan is backfillScan by steps of step seconds (the re-split's ten minutes, usage_resplit.go).
 func (n *Node) usageScan(ctx context.Context, files []backfillFile, queries []usageQuery, start, end time.Time, lim *readLimiter, step int64) ([]proto.UsageBucket, error) {
+	return n.usageScanHorizon(ctx, files, queries, start, end, time.Time{}, lim, step)
+}
+
+func (n *Node) usageScanHorizon(ctx context.Context, files []backfillFile, queries []usageQuery, start, end, horizon time.Time, lim *readLimiter, step int64) ([]proto.UsageBucket, error) {
 	m := newUsageMeter()
 	m.step, m.until, m.seen = step, end, map[uint64]struct{}{}
 	m.launcherOf = func(session string) string {
@@ -273,11 +304,17 @@ func (n *Node) usageScan(ctx context.Context, files []backfillFile, queries []us
 			return n.usageSessionDir(session, q.dir(session), dirs.temps)
 		}
 	}
-	for _, f := range files {
-		if !f.overlaps(start, end) {
+	for i := range files {
+		if !files[i].overlaps(start, end) {
 			continue
 		}
-		if _, err := m.scanSlice(ctx, f.usagePath, start, end, lim); err != nil {
+		var err error
+		if usagezst.IsZst(files[i].path) {
+			_, err = m.scanZstSlice(ctx, n, &files[i], start, end, horizon, lim)
+		} else {
+			_, err = m.scanSlice(ctx, files[i].usagePath, start, end, lim)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -292,7 +329,7 @@ func (n *Node) usageScan(ctx context.Context, files []backfillFile, queries []us
 	}
 	out := make([]proto.UsageBucket, 0, len(m.buckets))
 	for _, b := range m.buckets {
-		out = append(out, *b)
+		out = append(out, b.UsageBucket)
 	}
 	slices.SortFunc(out, func(a, b proto.UsageBucket) int {
 		return cmp.Or(cmp.Compare(a.Minute, b.Minute), cmp.Compare(a.Model, b.Model), cmp.Compare(a.Launcher, b.Launcher))
@@ -320,14 +357,19 @@ func backfillChunks(buckets []proto.UsageBucket, size int) [][]proto.UsageBucket
 // scanSlice reads f from about start (startOffset, from its start when small) through lim until its lines are past
 // end (backfillPast of them in a row), as scan reads what a file gained; read is how far it got.
 func (m *usageMeter) scanSlice(ctx context.Context, f usagePath, start, end time.Time, lim *readLimiter) (read int64, err error) {
-	fh, err := os.Open(f.path)
+	if usagezst.IsZst(f.path) {
+		return m.scanZstSlice(ctx, nil, &backfillFile{usagePath: f}, start, end, end, lim)
+	}
+	fh, err := usageOpen(f.path)
 	if err != nil {
 		return 0, ctx.Err()
 	}
 	defer fh.Close()
 	off, probed := startOffsetFrom(f.path, f.st.Size(), start, backfillSmall)
-	if err := lim.wait(ctx, int(probed)); err != nil { // the search's reads count against the rate too
-		return 0, err
+	if lim != nil {
+		if err := lim.wait(ctx, int(probed)); err != nil { // the search's reads count against the rate too
+			return 0, err
+		}
 	}
 	uf := m.newFile(f, off)
 	r := &limitedReader{ctx: ctx, r: io.NewSectionReader(fh, off, f.st.Size()-off), lim: lim}
@@ -346,6 +388,50 @@ func (m *usageMeter) scanSlice(ctx context.Context, f usagePath, start, end time
 		return true
 	})
 	return read, ctx.Err()
+}
+
+func (m *usageMeter) newBackfillZstFile(n *Node, f *backfillFile) *usageFile {
+	uf := newUsageFile(f.usagePath, 0)
+	if m.legacyCodex != "" && f.ad.Agent() == tokenuse.Codex {
+		uf.session = codexUsageSource(f.path, m.legacyCodex)
+	}
+	if m.fileDir == nil {
+		return uf
+	}
+	if dir, ok := f.zst.CachedDir(); ok {
+		uf.dir = dir
+		return uf
+	}
+	if n != nil && f.cwd != "" {
+		if dirs := n.usageDirs.get(); dirs != nil {
+			uf.dir = n.usageSessionDir(f.ad.Session(f.path), f.cwd, dirs.temps)
+		}
+	}
+	if uf.dir == "" {
+		uf.dir = m.fileDir(f.usagePath)
+	}
+	f.zst.SetDir(uf.dir)
+	return uf
+}
+
+func (m *usageMeter) scanZstSlice(ctx context.Context, n *Node, f *backfillFile, start, end, horizon time.Time, lim *readLimiter) (int64, error) {
+	var uf *usageFile
+	ensure := func() *usageFile {
+		if uf == nil {
+			uf = m.newBackfillZstFile(n, f)
+		}
+		return uf
+	}
+	return f.zst.ScanSlice(
+		ctx, f.path, f.st.Size(), usageOpen,
+		func(r io.Reader) io.Reader { return &limitedReader{ctx: ctx, r: r, lim: lim} },
+		func(r io.Reader, fn func([]byte) bool) int64 {
+			return eachLineAt(r, func(line []byte, _, _ int64) bool { return fn(line) })
+		},
+		func(line []byte) (tokenuse.Record, bool) { return ensure().parser.Line(line) },
+		func(rec tokenuse.Record) { m.add(ensure(), rec, start) },
+		start, end, horizon, backfillPast,
+	)
 }
 
 // readLimiter keeps the reads of a backfill to rate bytes a second on average.
@@ -383,9 +469,14 @@ func (r *limitedReader) Read(p []byte) (int, error) {
 	if len(p) > backfillRead {
 		p = p[:backfillRead]
 	}
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
 	n, err := r.r.Read(p)
-	if werr := r.lim.wait(r.ctx, n); werr != nil && err == nil {
-		err = werr
+	if r.lim != nil {
+		if werr := r.lim.wait(r.ctx, n); werr != nil && err == nil {
+			err = werr
+		}
 	}
 	return n, err
 }

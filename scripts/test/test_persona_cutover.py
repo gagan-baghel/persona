@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -19,6 +18,8 @@ SCRIPT = Path(__file__).resolve().parents[1] / "migrate" / "persona-cutover.py"
 SPEC = importlib.util.spec_from_file_location("persona_cutover", SCRIPT)
 CUTOVER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CUTOVER)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import file_modes  # noqa: E402
 SOURCE = "previous"
 
 
@@ -107,11 +108,11 @@ class CutoverTests(unittest.TestCase):
         self.assertEqual((self.new / "data/messages.jsonl").read_bytes(), messages)
         self.assertEqual(CUTOVER.snapshot(self.new)["inode"], old_info["inode"])
         self.assertEqual(CUTOVER.snapshot(self.new / "hub.json")["inode"], token_info["inode"])
-        self.assertEqual(stat.S_IMODE(self.new.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE((self.new / "secret.key").stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(self.journal.stat().st_mode), 0o700)
+        file_modes.assert_mode(self, self.new, 0o700)
+        file_modes.assert_mode(self, self.new / "secret.key", 0o600)
+        file_modes.assert_mode(self, self.journal, 0o700)
         for file in self.journal.iterdir():
-            self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o600)
+            file_modes.assert_mode(self, file, 0o600)
         backup = next(op["backup"] for op in self.journal_data()["operations"] if op.get("backup_binary"))
         self.assertEqual((self.journal / backup).read_bytes(), b"old-hub-binary")
         result = self.rollback_cli()
@@ -217,7 +218,7 @@ class CutoverTests(unittest.TestCase):
         os.link(self.old / "secret.key", self.home / "linked-secret")
         self.assertEqual(self.apply_cli().returncode, 1)
         self.assertFalse(self.journal.exists())
-        self.assertEqual(stat.S_IMODE((self.home / "linked-secret").stat().st_mode), 0o644)
+        file_modes.assert_mode(self, self.home / "linked-secret", 0o644)
 
     def test_no_clobber_rename_preserves_empty_destination_directory(self):
         source, target = self.home / "from", self.home / "to"
@@ -329,7 +330,30 @@ class CutoverTests(unittest.TestCase):
         self.assertEqual(changed["extensions"][0]["config"], obj["extensions"][0]["config"])
         self.assertEqual(self.rollback_cli().returncode, 0)
         self.assertEqual(json.loads((self.old / "hub.json").read_text()), obj)
-        self.assertEqual(stat.S_IMODE((self.old / "hub.json").stat().st_mode), 0o640)
+        file_modes.assert_mode(self, self.old / "hub.json", 0o640)
+
+    def test_without_posix_file_modes_it_plans_no_chmod_and_rolls_back_its_journal(self):
+        # Windows keeps no permission bits: chmod(0o600) leaves 0o666, chmod(0o700) a folder 0o777. The tool used to plan
+        # chmods there, stop at the first JSON rewrite and refuse its own journal (#32940). Run that branch everywhere.
+        self.old_store()
+        obj = {"look": {"id": SOURCE}, "extensions": [{"id": SOURCE + "-apps"}]}
+        self.write(self.old.name + "/hub.json", json.dumps(obj), 0o640)
+        with patch.object(CUTOVER, "POSIX_FILE_MODE", False):
+            actions = [op["action"] for op in CUTOVER.plan(self.home, SOURCE)]
+            self.assertNotIn("chmod", actions)
+            self.assertIn("write_json", actions)
+            CUTOVER.apply(self.home, SOURCE, self.journal)
+            self.assertEqual(self.journal_data()["status"], "applied")
+            self.assertEqual(json.loads((self.new / "hub.json").read_text())["look"]["id"], "persona-visor")
+            for path in (self.journal, *self.journal.iterdir()):  # what Windows reports for them
+                path.chmod(0o777 if path.is_dir() else 0o666)
+            CUTOVER.rollback(self.home, SOURCE, self.journal)
+        self.assertEqual(self.journal_data()["status"], "rolled_back")
+        self.assertEqual(json.loads((self.old / "hub.json").read_text()), obj)
+        file_modes.assert_mode(self, self.old / "hub.json", 0o640)
+        if CUTOVER.POSIX_FILE_MODE:  # where files carry modes, the journal must still be private
+            with self.assertRaisesRegex(CUTOVER.Refusal, "0700"):
+                CUTOVER.rollback(self.home, SOURCE, self.journal)
 
     def test_avatar_package_directory_and_id_migrate_without_changing_mochi(self):
         self.write(self.old.name + "/personas/" + SOURCE + "/persona.json", json.dumps({"id": SOURCE, "name": SOURCE}))
@@ -398,10 +422,10 @@ class CutoverTests(unittest.TestCase):
                                                 "ask": ["mcp__persona__*"], "deny": ["mcp__persona__send"]})
         self.assertEqual(changed["application_id"], fixture["application_id"])
         self.assertEqual(changed["message"], SOURCE)
-        self.assertEqual(stat.S_IMODE(harness.stat().st_mode), 0o600)
+        file_modes.assert_mode(self, harness, 0o600)
         self.assertEqual(self.rollback_cli().returncode, 0)
         self.assertEqual(harness.read_bytes(), before)
-        self.assertEqual(stat.S_IMODE(harness.stat().st_mode), 0o640)
+        file_modes.assert_mode(self, harness, 0o640)
 
     def test_harness_tool_identifiers_change_but_arguments_and_other_servers_do_not(self):
         fixture = {"permissions": {
@@ -503,7 +527,7 @@ class CutoverTests(unittest.TestCase):
         return str(path.relative_to(self.home))
 
     def tree(self, root):
-        return {self.rel(path)[len(self.rel(root)) + 1:]: path.read_text() for path in sorted(root.rglob("*")) if path.is_file()}
+        return {path.relative_to(root).as_posix(): path.read_text() for path in sorted(root.rglob("*")) if path.is_file()}
 
     def test_claude_project_directories_move_with_the_root_and_roll_back(self):
         self.old_store()
@@ -613,9 +637,11 @@ class CutoverTests(unittest.TestCase):
     def test_database_sql_rewrites_stored_session_folders_of_listed_homes(self):
         result = self.cli("--print-database-sql", "--session-home", "/srv/other/")
         self.assertEqual(result.returncode, 0, result.stderr)
-        for root in (str(self.home), "/srv/other"):
+        # --home is a root where it is a POSIX path; Windows folders are rewritten by hand (the runbook).
+        for root in (str(self.home), "/srv/other") if os.name != "nt" else ("/srv/other",):
             self.assertIn("INSERT INTO cutover_roots VALUES ('" + root + "/." + SOURCE + "','" + root + "/.persona');",
                           result.stdout)
+        self.assertEqual(result.stdout.count("INSERT INTO cutover_roots VALUES"), 2 if os.name != "nt" else 1)
         for required in ("('node_sessions','cwd','text')", "\\if :cutover_node_sessions",
                          "LOCK TABLE public.node_sessions IN ACCESS EXCLUSIVE MODE;",
                          "Stored session folders remain under a previous root"):

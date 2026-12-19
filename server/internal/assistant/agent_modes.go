@@ -1,93 +1,35 @@
 package assistant
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentwait"
+	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// agent_modes adjusts a running coding Agent's model, reasoning effort, and/or permission mode through the node's
-// existing session.modes RPC (DeviceSessionModes). It stays strictly within the target session's advertised
-// capabilities and Persona's safety boundaries:
-//   - launcher switches stay on agent_switch (unknown fields such as launcher or ultracode are rejected);
-//   - targets are resolved inside the caller's privacy space and re-checked after any confirmation wait;
-//   - assistant conversations, stopped/offline sessions, unmanaged external runtime sessions, provider safety refusals,
-//     read-only tasks (for permission_mode), and sessions with unresolved approvals (for permission_mode) are refused;
-//   - any effective permission_mode change requires an explicit owner-only phone confirmation card (OwnerProposal on
-//     cardSecretForm verified with validInternalAnswer); model/effort-only changes still honor confirmOutbound for
-//     isolated spaces;
-//   - permission_mode changes flow through DeviceSessionModes, which attaches AssistantModeActor and records the change
-//     in session_mode_changes (#10297).
+// agent_modes adjusts a running coding Agent's model, effort, or permission_mode via DeviceSessionModes (#17863, #10297).
 
-const (
-	// agentModesWait matches the hub's 90-second /modes deadline (hub/ultracode.go).
-	agentModesWait          = 90 * time.Second
-	agentModesMaxInputBytes = 16 << 10
-	agentModesMaxModelLen   = 200
-)
+const agentModesWait = 90 * time.Second
 
 type agentModesArgs struct {
-	Machine        string `json:"machine"`
-	SessionID      string `json:"session_id"`
-	Model          string `json:"model"`
-	Effort         string `json:"effort"`
-	PermissionMode string `json:"permission_mode"`
-}
-
-func decodeAgentModesArgs(args json.RawMessage) (agentModesArgs, error) {
-	var a agentModesArgs
-	if len(args) > agentModesMaxInputBytes {
-		return a, fmt.Errorf("arguments exceed %d bytes", agentModesMaxInputBytes)
-	}
-	dec := json.NewDecoder(bytes.NewReader(args))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&a); err != nil {
-		return a, fmt.Errorf("arguments: %w", err)
-	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return a, errors.New("arguments: exactly one JSON object is required")
-	}
-	a.Machine = strings.TrimSpace(a.Machine)
-	a.SessionID = strings.TrimSpace(a.SessionID)
-	a.Model = strings.TrimSpace(a.Model)
-	a.Effort = strings.TrimSpace(a.Effort)
-	a.PermissionMode = strings.TrimSpace(a.PermissionMode)
-	if a.Model == "" && a.Effort == "" && a.PermissionMode == "" {
-		return a, errors.New("at least one of model, effort, or permission_mode is required")
-	}
-	if a.Model != "" {
-		if len(a.Model) > agentModesMaxModelLen {
-			return a, fmt.Errorf("model exceeds %d bytes", agentModesMaxModelLen)
-		}
-		if strings.ContainsFunc(a.Model, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
-			return a, errors.New("model cannot contain control characters")
-		}
-	}
-	if a.Effort != "" && a.Effort != "auto" && !slices.Contains(proto.CodexEffortLevels, a.Effort) {
-		return a, fmt.Errorf("invalid effort %q", a.Effort)
-	}
-	if a.PermissionMode != "" && !slices.Contains(proto.PermissionModes, a.PermissionMode) {
-		return a, fmt.Errorf("invalid permission_mode %q", a.PermissionMode)
-	}
-	return a, nil
+	Machine, SessionID, Model, Effort, PermissionMode string
 }
 
 func (s *Service) toolAgentModes(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
-	a, err := decodeAgentModesArgs(args)
+	m, sid, model, effort, perm, err := agentwait.DecodeAgentModesArgs(args)
 	if err != nil {
 		return "", err
 	}
-	space := s.agentCallerSpace(ctx, machine, self)
-	am, c, err := s.findAgentInSpace(ctx, a.Machine, a.SessionID, &space)
+	a := agentModesArgs{Machine: m, SessionID: sid, Model: model, Effort: effort, PermissionMode: perm}
+	am, c, err := s.findAgentFor(ctx, machine, self, a.Machine, a.SessionID, custody.ActionModes())
 	if err != nil {
 		return "", err
 	}
@@ -100,12 +42,12 @@ func (s *Service) toolAgentModes(ctx context.Context, machine, self string, args
 	}
 
 	approvedFrom := c.PermissionMode
-	approvalInput, err := marshalAgentModesProposal(am.ID, c.SessionID, approvedFrom, a.Model, a.Effort, effPerm)
+	approvalInput, err := agentwait.MarshalAgentModesProposal(am.ID, c.SessionID, approvedFrom, a.Model, a.Effort, effPerm)
 	if err != nil {
 		return "", err
 	}
 
-	changesSummary := formatAgentModesChanges(approvedFrom, a.Model, a.Effort, effPerm)
+	changesSummary := agentwait.FormatAgentModesChanges(approvedFrom, a.Model, a.Effort, effPerm)
 	if effPerm != "" {
 		resText, allowed, err := s.confirmAgentPermissionMode(ctx, machine, self, am, c, approvedFrom, effPerm, changesSummary, approvalInput)
 		if err != nil {
@@ -125,7 +67,7 @@ func (s *Service) toolAgentModes(ctx context.Context, machine, self string, args
 
 	// Re-check after confirmation wait: the target may have stopped, moved spaces, become read-only, or gained an
 	// unresolved approval while the card was waiting.
-	am, c, err = s.findAgentInSpace(ctx, am.ID, c.SessionID, &space)
+	am, c, err = s.findAgentFor(ctx, machine, self, am.ID, c.SessionID, custody.ActionModes())
 	if err != nil {
 		return "", fmt.Errorf("the Agent is no longer available in this space after confirmation: %w. Nothing changed", err)
 	}
@@ -140,14 +82,10 @@ func (s *Service) toolAgentModes(ctx context.Context, machine, self string, args
 	}
 
 	params := map[string]any{"session_id": c.SessionID}
-	if a.Model != "" {
-		params["model"] = a.Model
-	}
-	if a.Effort != "" {
-		params["effort"] = a.Effort
-	}
-	if effPerm != "" {
-		params["permission_mode"] = effPerm
+	for _, kv := range [][2]string{{"model", a.Model}, {"effort", a.Effort}, {"permission_mode", effPerm}} {
+		if kv[1] != "" {
+			params[kv[0]] = kv[1]
+		}
 	}
 
 	wctx, cancel := context.WithTimeout(ctx, agentModesWait)
@@ -161,7 +99,7 @@ func (s *Service) toolAgentModes(ctx context.Context, machine, self string, args
 		return "", fmt.Errorf("%s on %s: %w", agentLabel(c), am.Name, err)
 	}
 
-	appliedChanges := formatAgentModesChanges(c.PermissionMode, a.Model, a.Effort, effPerm)
+	appliedChanges := agentwait.FormatAgentModesChanges(c.PermissionMode, a.Model, a.Effort, effPerm)
 	s.logf("agent_modes %s on %s: %s (from %s)", short(c.SessionID), am.ID, appliedChanges, short(self))
 	if reply.Changed != nil && !*reply.Changed && reply.Applied != "restart" && reply.PendingEffort == "" {
 		return fmt.Sprintf("%s on %s already matched (%s): nothing changed.", agentLabel(c), am.Name, appliedChanges), nil
@@ -169,15 +107,16 @@ func (s *Service) toolAgentModes(ctx context.Context, machine, self string, args
 	var notes []string
 	if reply.Applied == "restart" {
 		notes = append(notes, "permission_mode restart queued for the end of the current turn")
+	} else if reply.Applied == "resume" {
+		notes = append(notes, "saved to take effect on next start")
 	}
 	if reply.PendingEffort != "" {
 		notes = append(notes, fmt.Sprintf("effort %s queued for the end of the current turn", reply.PendingEffort))
 	}
-	suffix := ""
 	if len(notes) > 0 {
-		suffix = " (" + strings.Join(notes, "; ") + ")"
+		return fmt.Sprintf("Updated %s on %s: %s (%s).", agentLabel(c), am.Name, appliedChanges, strings.Join(notes, "; ")), nil
 	}
-	return fmt.Sprintf("Updated %s on %s: %s%s.", agentLabel(c), am.Name, appliedChanges, suffix), nil
+	return fmt.Sprintf("Updated %s on %s: %s.", agentLabel(c), am.Name, appliedChanges), nil
 }
 
 // validateAgentModesTarget checks every policy and capability guard for changing c's modes. It returns the effective
@@ -187,14 +126,11 @@ func (s *Service) validateAgentModesTarget(ctx context.Context, self string, am 
 	if c.Assistant {
 		return "", false, errors.New("that is an assistant conversation, not a coding agent: change its model or settings in Model settings or conversations_switch")
 	}
-	if stoppedAgent(c) || c.Status == proto.StatusOffline {
-		return "", false, fmt.Errorf("%s on %s has stopped or is offline: session.modes only adjusts running Agents. Nothing changed", label, am.Name)
+	if (stoppedAgent(c) || c.Status == proto.StatusOffline) && !stoppedClaudeModesTarget(c) {
+		return "", false, fmt.Errorf("%s on %s has stopped or is offline: session.modes only adjusts running Agents or stopped Claude Code terminal sessions. Nothing changed", label, am.Name)
 	}
 	if err := s.externalSessionRefusal(ctx, self, am, c); err != nil {
 		return "", false, err
-	}
-	if refused, why := sessionSafetyRefusal(c); refused {
-		return "", false, fmt.Errorf("%s is blocked by a provider safety refusal (%s): a safety refusal remains a recorded blocker and cannot be bypassed with mode changes. Nothing changed", label, why)
 	}
 	effPerm = a.PermissionMode
 	if effPerm != "" && c.PermissionMode != "" && c.PermissionMode == effPerm {
@@ -215,10 +151,15 @@ func (s *Service) validateAgentModesTarget(ctx context.Context, self string, am 
 			return "", false, fmt.Errorf("%s is running a read-only task: its permission_mode cannot be changed through agent_modes. Nothing changed", label)
 		}
 	}
-	if err := modesCapabilityRefusal(c, am.Name, a.Model, a.Effort, effPerm); err != nil {
+	if err := agentwait.ModesCapabilityRefusal(c, agentLabel(c), am.Name, a.Model, a.Effort, effPerm); err != nil {
 		return "", false, err
 	}
 	return effPerm, false, nil
+}
+
+// stoppedClaudeModesTarget reports whether a stopped session is a Claude Code terminal session that can save modes for next start.
+func stoppedClaudeModesTarget(c proto.Session) bool {
+	return !c.Assistant && c.SourceKind == "" && c.AgentSurface != "desktop" && (c.Agent == "" || c.Agent == "claude")
 }
 
 // isReadonlyTaskSession reports whether machine/sid is currently executing an open read-only task from a started plan.
@@ -236,55 +177,11 @@ func (s *Service) isReadonlyTaskSession(ctx context.Context, machine, sid string
 		return false, err
 	}
 	for _, plan := range plans {
-		if plan.State != planStarted {
-			continue
-		}
-		for _, task := range plan.Tasks {
-			if task.TodoID == todo.ID && task.Readonly {
-				return true, nil
-			}
+		if plan.State == planStarted && slices.ContainsFunc(plan.Tasks, func(t PlanTask) bool { return t.TodoID == todo.ID && t.Readonly }) {
+			return true, nil
 		}
 	}
 	return false, nil
-}
-
-// modesCapabilityRefusal rejects changes that the session's advertised Capabilities explicitly forbid. Nil capability
-// pointers (older nodes) fall through to the node's own session.modes validation.
-func modesCapabilityRefusal(c proto.Session, machineName, model, effort, perm string) error {
-	caps := c.Capabilities
-	if caps == nil {
-		return nil
-	}
-	label := agentLabel(c)
-	withReason := func(msg string) error {
-		if r := strings.TrimSpace(c.ReadOnlyReason); r != "" {
-			return fmt.Errorf("%s (%s). Nothing changed", msg, r)
-		}
-		return fmt.Errorf("%s. Nothing changed", msg)
-	}
-	if perm != "" {
-		if caps.PermissionModes != 0 {
-			if !caps.PermissionModes.Has(perm) {
-				return fmt.Errorf("%s on %s does not support permission_mode %q (supported: %s). Nothing changed",
-					label, machineName, perm, strings.Join(caps.PermissionModes.List(), ", "))
-			}
-		} else if caps.Modes != nil && !*caps.Modes {
-			return withReason(fmt.Sprintf("%s on %s does not support changing permission_mode via session.modes", label, machineName))
-		}
-	}
-	if model != "" && caps.Model != nil && !*caps.Model {
-		return withReason(fmt.Sprintf("%s on %s does not support changing model via session.modes", label, machineName))
-	}
-	if effort != "" {
-		if len(c.Efforts) > 0 && effort != "auto" && !slices.Contains(c.Efforts, effort) {
-			return fmt.Errorf("%s on %s does not support effort %q (supported: %s). Nothing changed",
-				label, machineName, effort, strings.Join(c.Efforts, ", "))
-		}
-		if caps.Modes != nil && !*caps.Modes && len(c.Efforts) == 0 && (caps.Model == nil || !*caps.Model) {
-			return withReason(fmt.Sprintf("%s on %s does not support changing effort via session.modes", label, machineName))
-		}
-	}
-	return nil
 }
 
 func (s *Service) confirmAgentPermissionMode(ctx context.Context, machine, self string, am Device, c proto.Session, fromMode, toMode, changes string, input json.RawMessage) (string, bool, error) {
@@ -326,42 +223,4 @@ func (s *Service) confirmAgentPermissionMode(ctx context.Context, machine, self 
 		return outboundNotDone(r.Outcome(), "The user declined on the phone: nothing changed.", "nothing changed"), false, nil
 	}
 	return "", true, nil
-}
-
-func marshalAgentModesProposal(machineID, sessionID, fromPerm, model, effort, perm string) (json.RawMessage, error) {
-	p := map[string]string{
-		"machine":    machineID,
-		"session_id": sessionID,
-	}
-	if model != "" {
-		p["model"] = model
-	}
-	if effort != "" {
-		p["effort"] = effort
-	}
-	if perm != "" {
-		if fromPerm != "" {
-			p["from_permission_mode"] = fromPerm
-		}
-		p["permission_mode"] = perm
-	}
-	return json.Marshal(p)
-}
-
-func formatAgentModesChanges(fromPerm, model, effort, perm string) string {
-	var parts []string
-	if model != "" {
-		parts = append(parts, "model="+model)
-	}
-	if effort != "" {
-		parts = append(parts, "effort="+effort)
-	}
-	if perm != "" {
-		if fromPerm != "" {
-			parts = append(parts, fmt.Sprintf("permission_mode=%s→%s", fromPerm, perm))
-		} else {
-			parts = append(parts, "permission_mode="+perm)
-		}
-	}
-	return strings.Join(parts, ", ")
 }

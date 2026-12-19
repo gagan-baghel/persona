@@ -3,17 +3,26 @@ package persona.core.contracts
 // The direction tree (#4352, docs/assistant/unified-entry.md): `GET /api/v1/assistant/directions/tree`,
 // built once by the hub. Clients only draw it: they never group the to-dos by supervisor or work out a task's state.
 
-/** The hub's tree: every current direction in `GET /assistant/leaders` order, then the secretary group last. */
-data class DirectionTree(val directions: List<Direction> = emptyList()) {
+/** The hub's tree: pinned directions and the secretary group, with optional homes for ordinary conversations. */
+data class DirectionTree(
+    val directions: List<Direction> = emptyList(),
+    val conversations: List<Direction> = emptyList(),
+    /** Whether this response came from an opt-in request, even when it has no ordinary conversation homes. */
+    val conversationHomes: Boolean = false,
+) {
+    /** Every task home supplied by the hub, including conversations that are not pinned directions. */
+    val homes: List<Direction> get() = directions + conversations
+
     /** The tree with every agent's and outside target's machine id passed through [machine] (plain ids into merged ones). */
     fun mapMachines(machine: (String) -> String): DirectionTree =
-        copy(directions = directions.map { d ->
-            d.copy(external = d.external?.mapMachine(machine),
-                tasks = d.tasks.map { t -> t.copy(agents = t.agents.map { it.mapMachines(machine) }) })
-        })
+        copy(directions = directions.map { it.mapMachines(machine) },
+            conversations = conversations.map { it.mapMachines(machine) })
 
     /** The direction led by conversation [id], or the secretary group when [id] is its (the main conversation's). */
     fun direction(id: String): Direction? = directions.firstOrNull { it.id == id }
+
+    /** The home of an ordinary conversation with work. */
+    fun conversation(id: String): Direction? = conversations.firstOrNull { it.id == id }
 
     /** The secretary group: the to-dos no current direction supervises. */
     val secretary: Direction? get() = directions.firstOrNull { it.secretary }
@@ -29,8 +38,8 @@ data class DirectionTree(val directions: List<Direction> = emptyList()) {
 }
 
 /**
- * One direction (a leader conversation or an explicitly outside direction) or, [secretary], the group of to-dos supervised by the main conversation or by
- * no current direction; [id] is then the main conversation's and [name] is empty.
+ * A pinned direction, an ordinary conversation, or the [secretary] group. The secretary's [id] is
+ * the main conversation's and its [name] is empty.
  */
 data class Direction(
     val id: String,
@@ -46,7 +55,14 @@ data class Direction(
     val running: Boolean = false,
     /** Non-null only when the hub explicitly marks this as an outside direction, with no Persona conversation. */
     val external: ExternalDirection? = null,
+    /** Sessions filed in this home, outside its task hierarchy. */
+    val sessions: List<DirectionAgent> = emptyList(),
 ) {
+    internal fun mapMachines(machine: (String) -> String): Direction =
+        copy(external = external?.mapMachine(machine),
+            tasks = tasks.map { task -> task.copy(agents = task.agents.map { it.mapMachines(machine) }) },
+            sessions = sessions.map { it.mapMachines(machine) })
+
     /**
      * What a heading calls it: the secretary group is named by the app, a lead the hub has no name for ("" when its
      * conversation has no title either) reads as an untitled chat, as the drawer's row does.
@@ -72,8 +88,15 @@ data class ExternalDirection(
 
 /** How many of a direction's listed tasks are in each state (`counts`): the row shows [needsYou] (#6626: what runs
  *  under it is [Direction.running], its spinner, never a working count). */
-data class DirectionCounts(val working: Int = 0, val needsYou: Int = 0, val stuck: Int = 0, val review: Int = 0,
-    val planned: Int = 0)
+data class DirectionCounts(
+    val working: Int = 0,
+    val needsYou: Int = 0,
+    val stuck: Int = 0,
+    val review: Int = 0,
+    val planned: Int = 0,
+    /** Tasks within [review] awaiting owner verification. */
+    val userCheck: Int = 0,
+)
 
 /** An open to-do of a direction, in the hub's order (needs you, to verify, stuck, working, not started; newest activity first). */
 data class DirectionTask(
@@ -111,6 +134,8 @@ data class DirectionAgent(
     val agent: String = "",
     val state: String = "",
     val children: List<DirectionAgent> = emptyList(),
+    /** A filed Persona conversation opens in Assistant. */
+    val assistant: Boolean = false,
 ) {
     val key: SessionKey get() = SessionKey(machineId, sessionId)
 

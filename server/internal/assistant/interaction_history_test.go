@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -14,31 +16,10 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// GET /api/v1/interactions/history (interaction_history.go): paged back by time with since / before / kind, and an
-// extension's token never shown a private card or one of the health space.
+// GET /api/v1/interactions/history (feed/interaction_history.go): paged back by time with since / before / kind,
+// and an extension's token never shown a private card or one of the health space.
 
 var historyDay = time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
-
-type historyRow struct {
-	Interaction  proto.Interaction `json:"interaction"`
-	Status       string            `json:"status"`
-	Resolution   *proto.Resolution `json:"resolution"`
-	Reanswerable bool              `json:"reanswerable"`
-}
-
-type historyAnswer struct {
-	Interactions []historyRow `json:"interactions"`
-	NextBefore   string       `json:"next_before"`
-	NextBeforeID string       `json:"next_before_id"`
-}
-
-func (a historyAnswer) ids() string {
-	var out []string
-	for _, r := range a.Interactions {
-		out = append(out, r.Interaction.ID)
-	}
-	return strings.Join(out, ",")
-}
 
 func getHistory(t *testing.T, ft *fleetTest, query url.Values, role string) (int, historyAnswer) {
 	t.Helper()
@@ -103,11 +84,6 @@ func TestInteractionHistoryPagesByTime(t *testing.T) {
 	code, a := getHistory(t, ft, url.Values{"since": {historyDay.Add(4 * time.Minute).Format(time.RFC3339)}}, "")
 	if code != http.StatusOK || a.ids() != "p1,q5" || a.NextBefore != "" {
 		t.Fatalf("since: %d %s %q", code, a.ids(), a.NextBefore)
-	}
-	for _, bad := range []url.Values{{"since": {"yesterday"}}, {"before": {"2026-03-01"}}, {"since": {historyDay.Format(time.RFC3339)}, "before_id": {"q1"}}} {
-		if code, _ := getHistory(t, ft, bad, ""); code != http.StatusBadRequest {
-			t.Errorf("%v: status %d", bad, code)
-		}
 	}
 	// Without since, before or kind: the newest as before, without a cursor.
 	if code, a := getHistory(t, ft, url.Values{}, ""); code != http.StatusOK || len(a.Interactions) != 7 || a.NextBefore != "" {

@@ -273,6 +273,7 @@ func refusalData(t *testing.T, err error) string {
 // A start finds herdr down: the node starts it, then goes on to make the workspace in it — also a start into a
 // workspace it names (a task's worktree, #4754), which goes straight to the tab.
 func TestStartStartsHerdrFirst(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	for _, ws := range []string{"", "w1"} {
 		n, f, home := herdrNode(t)
 		real := f.sock
@@ -283,7 +284,7 @@ func TestStartStartsHerdrFirst(t *testing.T) {
 		t.Cleanup(func() { os.RemoveAll(dir) })
 		down := filepath.Join(dir, "herdr.sock")
 		h := n.hosts.Get(host.Herdr).(*herdrHost)
-		h.c.Socket = down // herdr is not running…
+		h.Client().Socket = down // herdr is not running…
 		fl := &fakeLaunch{}
 		withLaunchHerdr(t, fl)
 		launchHerdr = func(_ context.Context, _, sock string) (<-chan error, error) { // …until it is started: the fake
@@ -384,7 +385,7 @@ func TestHerdrServerOfACustomDataDirIsItsOwn(t *testing.T) {
 	t.Setenv("HERDR_SESSION", "")
 	clientOf := func(persona string) *herdr.Client {
 		t.Setenv("PERSONA_HOME", persona)
-		return engineHostsFor(proto.EngineChoice{Hosts: []string{proto.EngineHerdr}}, nil)[0].(*herdrHost).c
+		return engineHostsFor(proto.EngineChoice{Hosts: []string{proto.EngineHerdr}}, nil)[0].(*herdrHost).Client()
 	}
 	def, a, b := clientOf(""), clientOf(filepath.Join(home, "test-a")), clientOf(filepath.Join(home, "test-b"))
 	if def.Session != "" || def.Socket != filepath.Join(cfg, "herdr", "herdr.sock") {
@@ -514,7 +515,7 @@ func TestClaudeResumeArgv(t *testing.T) {
 }
 
 // After a herdr restart, herdr resumes Persona's Claude with Persona's command (regression #1879: the restore ran a
-// bare `claude --resume <id>` in eight panes, which dropped the gateway, the MCP config and the hooks). The pane's
+// bare `claude --resume <id>` in each pane, which dropped the gateway, the MCP config and the hooks). The pane's
 // Claude moving to another session (/clear) moves the command with it; a SessionStart of the same session, or in a
 // pane Persona did not start (the user's own claude), reports nothing.
 func TestPersonaClaudeIsNotResumedBare(t *testing.T) {
@@ -650,13 +651,13 @@ func TestResumeCommandOnAHerdrThatDropsIt(t *testing.T) {
 	if got := f.trace("pane.report_agent_session", "pane.clear_agent_authority", "pane.report_agent"); len(got) != 0 {
 		t.Fatalf("reported to a herdr that drops it: %v", got)
 	}
-	if got := strings.Count(logs.String(), "herdr 0.9.1 drops resume commands"); got != 1 {
+	if got := strings.Count(logs.String(), "0.9.1"); got != 1 { // lines naming this herdr, in whatever words
 		t.Fatalf("warned %d times, want once for the server:\n%s", got, logs.String())
 	}
 	n.mu.Lock()
 	server := n.launches["w1:p2"].Server
 	n.mu.Unlock()
-	if server == "" || server != launch.c.ServerID() {
+	if server == "" || server != launch.Client().ServerID() {
 		t.Fatalf("not settled against this server: %q", server)
 	}
 

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -13,98 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/tonecards"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// newTextAskService is an assistant with a connected text-only plugin channel "examplechat", ixs pending on the hub
-// and already asked in the channel (so a reply answers the latest one). It records the notes sent and the resolutions
-// handed to interactions.resolve.
-func newTextAskService(t *testing.T, ixs ...proto.Interaction) (*Service, *fakeHub, *[]map[string]any, *[]map[string]any) {
-	return newTextAskServiceWithResolve(t, nil, ixs...)
-}
-
-// newTextAskServiceWithResolve is newTextAskService with a custom interactions.resolve answer (nil: always ok).
-func newTextAskServiceWithResolve(t *testing.T, resolve appAnswer, ixs ...proto.Interaction) (*Service, *fakeHub, *[]map[string]any, *[]map[string]any) {
-	t.Helper()
-	f := newFakeHub().withMachine()
-	f.settings = &Settings{MachineID: "server", Main: "m1"}
-	var notes, resolves []map[string]any
-	f.answerApp(AppChannels, ChannelsList, func(json.RawMessage) (any, error) {
-		return map[string]any{"channels": []channel.View{{ID: "examplechat", Name: "Example Chat", Kind: channel.KindIM, Source: channel.SourcePlugin,
-			Installed: true, State: channel.StateConnected, Capabilities: channel.Capabilities{Asks: channel.AsksText}}}}, nil
-	})
-	f.answerApp(AppChannels, ChannelsSend, func(p json.RawMessage) (any, error) {
-		var m map[string]any
-		_ = json.Unmarshal(p, &m)
-		notes = append(notes, m)
-		return map[string]any{}, nil
-	})
-	f.answerApp(AppInteractions, InteractionsResolve, func(p json.RawMessage) (any, error) {
-		var m map[string]any
-		_ = json.Unmarshal(p, &m)
-		resolves = append(resolves, m)
-		if resolve != nil {
-			return resolve(p)
-		}
-		return map[string]any{"ok": true}, nil
-	})
-	f.mu.Lock()
-	f.hubCards = append(f.hubCards, ixs...)
-	f.sessions["server"] = []proto.Session{{SessionID: "m1", MachineID: "server"}}
-	f.mu.Unlock()
-	s := newTestService(t, f)
-	ctx := context.Background()
-	now := time.Now()
-	s.chans.mu.Lock()
-	s.loadChannelStateLocked(ctx)
-	for _, ix := range ixs {
-		s.chans.st.Asks = append(s.chans.st.Asks, channel.NewAsk("examplechat", ix, now))
-	}
-	s.saveChannelStateLocked()
-	s.chans.mu.Unlock()
-	return s, f, &notes, &resolves
-}
-
-// askInState is the channel's pending ask with id ixID as stored now (nil when it was deleted).
-func askInState(s *Service, ixID string) *channel.Ask {
-	s.chans.mu.Lock()
-	defer s.chans.mu.Unlock()
-	for _, a := range s.chans.st.Asks {
-		if a.ID == ixID {
-			cp := *a
-			return &cp
-		}
-	}
-	return nil
-}
-
-// noteTexts joins the note texts sent to the channel.
-func noteTexts(notes *[]map[string]any) string {
-	var b strings.Builder
-	for _, n := range *notes {
-		b.WriteString(n["text"].(string))
-		b.WriteString("\n")
-	}
-	return b.String()
-}
-
-// sendOnceText is the text of the session.send_once call the channel made ("" when it made none).
-func sendOnceText(f *fakeHub) string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	text := ""
-	for _, c := range f.calls {
-		if c.Method != DeviceSessionSendOnce {
-			continue
-		}
-		var p map[string]any
-		_ = json.Unmarshal(c.Params, &p)
-		text, _ = p["text"].(string)
-	}
-	return text
-}
 
 // A command the bot does not handle ("/new help me…") leaves the text for the conversation without its name. With an ask
 // waiting, that text answers it: the name must not be read as part of the answer, and the message is answered, not
@@ -498,28 +414,6 @@ func TestChannelAnswerResolveInFlightNoMapRace(t *testing.T) {
 	}
 }
 
-// channelServiceForKind is a connected plugin channel and an existing main conversation. Replies sent through the
-// ordinary extension sink are recorded in sent.
-func channelServiceForKind(t *testing.T, kind channel.Kind) (*Service, *fakeHub, *[]map[string]any) {
-	t.Helper()
-	f := newFakeHub().withMachine()
-	f.settings = &Settings{MachineID: "server", Main: "m1"}
-	f.setSessions("server", proto.Session{SessionID: "m1", MachineID: "server", Assistant: true})
-	var sent []map[string]any
-	f.answerApp(AppChannels, ChannelsList, func(json.RawMessage) (any, error) {
-		return map[string]any{"channels": []channel.View{{ID: "examplechat", Name: "Example Chat", Kind: kind,
-			Source: channel.SourcePlugin, Installed: true, State: channel.StateConnected,
-			Capabilities: channel.Capabilities{MaxText: 4000}}}}, nil
-	})
-	f.answerApp(AppChannels, ChannelsSend, func(p json.RawMessage) (any, error) {
-		var m map[string]any
-		_ = json.Unmarshal(p, &m)
-		sent = append(sent, m)
-		return map[string]any{}, nil
-	})
-	return newTestService(t, f), f, &sent
-}
-
 // A mention has to opt into main explicitly. An IM channel keeps its existing default, the owner's main chat (#11130).
 func TestMentionChannelDefaultsToNewChatWithoutMainOptIn(t *testing.T) {
 	for _, kind := range []channel.Kind{channel.KindIM, channel.KindMention} {
@@ -581,6 +475,13 @@ func TestMentionChannelMainTurnCarriesOriginContextAndPublicCaution(t *testing.T
 	if len(runs) != 1 || runs[0].SessionID != "m1" || runs[0].ReplyTo != "om_request" {
 		t.Fatalf("main run: %+v", runs)
 	}
+	other := channel.Message{ID: "om_other", Text: "What else?", Owner: m.Owner, Chat: m.Chat, Topic: "Another topic"}
+	if err := s.channelForward(ctx, "examplechat", other); err != nil {
+		t.Fatal(err)
+	}
+	if pending := s.channelRuns("examplechat"); len(pending) != 2 || pending[0].ReplyTo != m.ID || pending[1].ReplyTo != other.ID {
+		t.Fatalf("distinct topics did not keep their reply destinations: %+v", pending)
+	}
 	waitUntil(t, func() bool {
 		_, live := s.channelRunByID(runs[0].ID)
 		return live != nil
@@ -592,30 +493,55 @@ func TestMentionChannelMainTurnCarriesOriginContextAndPublicCaution(t *testing.T
 	}
 }
 
-// Mention runs share the main conversation, not a reply destination. Two public topics must keep independent runs so
-// each answer returns to its own request; the existing same-channel IM folding control above is unchanged (#11130).
-func TestMentionChannelKeepsDistinctTopicsAsDistinctRuns(t *testing.T) {
-	s, _, _ := channelServiceForKind(t, channel.KindMention)
-	ctx := context.Background()
-	v := channel.View{ID: "examplechat", Name: "Example Chat", Kind: channel.KindMention, Source: channel.SourcePlugin}
-	if err := s.updateChannel(ctx, v, nil, &channel.Target{Kind: channel.TargetMain}, nil); err != nil {
-		t.Fatal(err)
-	}
-	owner := true
-	for _, m := range []channel.Message{
-		{ID: "om_a", Text: "first", Owner: &owner, Chat: "chat A", Topic: "topic A"},
-		{ID: "om_b", Text: "second", Owner: &owner, Chat: "chat B", Topic: "topic B"},
-	} {
+// mentionTones is a tone cards Host and store over one set, the owner's card and an outward one for
+// public_professional: only what resolving a place reads.
+type mentionTones struct {
+	tonecards.Host
+	tonecards.Sets
+}
+
+func (h mentionTones) Store() tonecards.Sets                       { return h }
+func (h mentionTones) Now() time.Time                              { return time.Now() }
+func (h mentionTones) Owner(context.Context) string                { return "" }
+func (h mentionTones) AssistantName(context.Context) string        { return "" }
+func (h mentionTones) Lang(context.Context) assistantwire.ToneLang { return assistantwire.ToneLangEN }
+func (h mentionTones) Current(context.Context) (assistantwire.ToneSet, error) {
+	return assistantwire.ToneSet{Revision: 1, Cards: []assistantwire.ToneCard{
+		{ID: "tc_00000000000000c1", Version: 1, Name: "mine", Rules: "OWNER-TONE", Source: assistantwire.ToneCardSourceHandWritten},
+		{ID: "tc_00000000000000c2", Version: 1, Name: "formal", Rules: "OUTWARD-TONE", Source: assistantwire.ToneCardSourceHandWritten}},
+		Bindings: []assistantwire.ToneBinding{{Audience: assistantwire.ToneAudienceOwner, Card: "tc_00000000000000c1"},
+			{Setting: assistantwire.ToneSettingPublicProfessional, Card: "tc_00000000000000c2"}}}, nil
+}
+
+// A public mention's turn carries the outward tone card for its chat (nothing says it stays inside the organisation:
+// public_professional) after the public caution, and says the main chat's own card is not for this reply; the owner's
+// private message into main never carries either. The answer is sent with that card, for its ledger rows.
+func TestMentionChannelTurnCarriesItsToneCard(t *testing.T) {
+	for _, kind := range []channel.Kind{channel.KindMention, channel.KindIM} {
+		s, f, sent := channelServiceForKind(t, kind)
+		ctx, owner := context.Background(), true
+		v := channel.View{ID: "examplechat", Name: "Example Chat", Kind: kind, Source: channel.SourcePlugin}
+		if err := s.updateChannel(ctx, v, nil, &channel.Target{Kind: channel.TargetMain}, nil); err != nil {
+			t.Fatal(err)
+		}
+		s.rulebooksComponent.tone.Store(tonecards.New(mentionTones{}))
+		m := channel.Message{ID: "om_1", Text: "What changed?", Owner: &owner, ChatKind: channel.ChatKindDirect, ChatID: "oc_1"}
 		if err := s.channelForward(ctx, "examplechat", m); err != nil {
 			t.Fatal(err)
 		}
-	}
-	runs := s.channelRuns("examplechat")
-	if len(runs) != 2 {
-		t.Fatalf("distinct public topics folded into one reply destination: %+v", runs)
-	}
-	if runs[0].ReplyTo != "om_a" || runs[1].ReplyTo != "om_b" {
-		t.Fatalf("mention reply destinations: %+v", runs)
+		f.mu.Lock()
+		text, _ := f.sentOnce[len(f.sentOnce)-1]["text"].(string)
+		f.mu.Unlock()
+		caution, after, _ := strings.Cut(text, "</persona-context>")
+		notHere := strings.Contains(caution, "不适用于这条回复") || strings.Contains(caution, "does not apply to this reply")
+		if strings.Contains(text, "OWNER-TONE") || strings.Contains(after, "OUTWARD-TONE") != (kind == channel.KindMention) || notHere != (kind == channel.KindMention) {
+			t.Errorf("%s turn:\n%s", kind, text)
+		}
+		r, _ := s.channelRunByID("examplechat_om_1")
+		_ = extensionSink{s, "examplechat"}.answer(ctx, r, "Only the documentation changed.", "", 0, false, false, "")
+		if card, _ := (*sent)[len(*sent)-1]["tone_card"].(map[string]any); (card["id"] == "tc_00000000000000c2" && card["version"] == 1.0) != (kind == channel.KindMention) {
+			t.Errorf("%s answer: tone card %v", kind, card)
+		}
 	}
 }
 
@@ -712,6 +638,43 @@ func TestChannelReceiveAcknowledgesBeforeBusyMainTurnAndFolds(t *testing.T) {
 	s.finishChannelRun(&runs[0], &channel.Result{Answer: "one answer"})
 	if len(*sent) != 1 || (*sent)[0]["reply_to"] != "m2" {
 		t.Fatalf("busy main answers: %+v", *sent)
+	}
+}
+
+func TestChannelThreadedPluginRepliesIndependently(t *testing.T) {
+	s, f, _ := threadsChannelService(t, true)
+	ids := []string{"first", "second", "third"}
+	want := map[string]string{}
+	var items []proto.Item
+	for i, id := range ids {
+		if err := s.channelForward(t.Context(), "examplechat", channel.Message{ID: id, Text: id, Chat: "Direct chat"}); err != nil {
+			t.Fatal(err)
+		}
+		want[id] = "Answer to " + id
+		items = append(items,
+			proto.Item{Seq: 2*i + 1, Role: "user", Kind: proto.KindText, Text: id, ClientMsgID: channel.ClientMsgID("examplechat", id)},
+			proto.Item{Seq: 2*i + 2, Role: "assistant", Kind: proto.KindText, Text: want[id]})
+	}
+	runs := s.channelRuns("examplechat")
+	if len(runs) != len(ids) {
+		t.Fatalf("independent requests were folded: %+v", runs)
+	}
+	for _, r := range runs {
+		waitUntil(t, func() bool { _, live := s.channelRunByID(r.ID); return live != nil })
+	}
+	f.setItems(items...)
+	s.channelTurnEnded(t.Context(), "server", "m1")
+	waitUntil(t, func() bool { return len(s.channelRuns("examplechat")) == 0 })
+	replies := f.appParams(AppChannels, ChannelsSend)
+	if len(replies) != len(ids) {
+		t.Fatalf("replies = %v", replies)
+	}
+	for _, reply := range replies {
+		id, _ := reply["reply_to"].(string)
+		if want[id] == "" || reply["text"] != want[id] || reply["kind"] != channel.OutAnswer {
+			t.Errorf("reply for %s: %v", id, reply)
+		}
+		delete(want, id)
 	}
 }
 

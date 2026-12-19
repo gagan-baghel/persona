@@ -28,6 +28,16 @@ enum NotificationsTool {
         ]
     }
 
+    static func notificationContent(title: String, body: String, hush: Bool) -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        if !hush {
+            content.sound = .default
+        }
+        return content
+    }
+
     static func notify(_ args: JSONValue) async throws -> [ToolContent] {
         guard let title = ToolArgs.string(args, "title") else {
             throw ToolFailure(.invalidArgument, "title is required")
@@ -36,6 +46,7 @@ enum NotificationsTool {
             throw ToolFailure(.invalidArgument, "body is required")
         }
         let delay = ToolArgs.int(args, "delay_seconds", fallback: 0, min: 0, max: 86_400)
+        let hush = ToolArgs.bool(args, "hush") ?? false
 
         let center = UNUserNotificationCenter.current()
         var status = await center.notificationSettings().authorizationStatus
@@ -55,10 +66,7 @@ enum NotificationsTool {
                     + "so nothing was shown.")
         }
 
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
+        let content = Self.notificationContent(title: title, body: body, hush: hush)
 
         let trigger: UNNotificationTrigger? = delay > 0
             ? UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(delay), repeats: false)

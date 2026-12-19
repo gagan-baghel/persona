@@ -22,6 +22,83 @@ class NotificationExecutionTest {
     private val now = Instant.parse("2030-01-01T00:00:00Z")
     private val request = Interaction("request", machineId = "machine", sessionId = "session", kind = "permission")
 
+    @Test fun liveAlertRetriesPreferencesAndPresentationThenAcknowledgesOnce() = kotlinx.coroutines.test.runTest {
+        var preferencesRead = 0
+        var presentations = 0
+        val posts = mutableListOf<String?>()
+        val acknowledgments = mutableListOf<String>()
+        val sessions = object : SessionsRepository {
+            override val machines = MutableStateFlow<List<Machine>>(emptyList())
+            override val sessions = MutableStateFlow<List<Session>>(emptyList())
+            override suspend fun refresh() = Unit
+        }
+        val delivery = NotificationDelivery(Center(request), sessions, { false }, { _, _, _ -> }, {}, {},
+            groupPreferences = { if (++preferencesRead == 1) null else DeviceNotificationPreferences() },
+            postWithPreferences = { event, _ ->
+                if (++presentations == 1) throw java.io.IOException("temporarily unavailable")
+                posts += event.id
+            }, acknowledge = acknowledgments::add)
+        val event = NotifyEvent("alert", "", "", id = "notice", deliveryId = "delivery")
+        val job = async { delivery.accept(event) }
+        testScheduler.runCurrent()
+        assertTrue(acknowledgments.isEmpty())
+        job.await()
+        assertEquals(listOf("notice"), posts)
+        assertEquals(listOf("delivery"), acknowledgments)
+        assertTrue(testScheduler.currentTime in 1..8_000)
+        delivery.accept(event)
+        assertEquals(listOf("notice"), posts)
+        assertEquals(listOf("delivery", "delivery"), acknowledgments)
+    }
+
+    @Test fun aRefusedAcknowledgmentRetriesWithoutRepostingAndStopsAtThreeAttempts() = kotlinx.coroutines.test.runTest {
+        val receipts = NotificationReceipts()
+        var posts = 0
+        var attempts = 0
+        receipts.deliver("delivery", { attempts++; false }) { posts++; true }
+        assertEquals(1, posts)
+        assertEquals(3, attempts)
+        assertEquals(750L, testScheduler.currentTime)
+        receipts.deliver("delivery", { attempts++; true }) { posts++; true }
+        assertEquals(1, posts)
+        assertEquals(4, attempts)
+    }
+
+    @Test fun ordinaryAlertAtHandlerBacklogLimitIsPresentedOnceAcrossReplay() = kotlinx.coroutines.test.runTest {
+        val resume = CompletableDeferred<Unit>()
+        val posted = mutableListOf<String?>()
+        val sessions = object : SessionsRepository {
+            override val machines = MutableStateFlow<List<Machine>>(emptyList())
+            override val sessions = MutableStateFlow<List<Session>>(emptyList())
+            override suspend fun refresh() = Unit
+        }
+        val receipts = NotificationReceipts()
+        val acknowledgments = mutableListOf<String>()
+        fun service() = NotificationDelivery(Center(request), sessions, { false }, { _, _, _ -> }, { posted += it.id }, {},
+            preferences = { resume.await(); DeviceNotificationPreferences() }, receipts = receipts,
+            acknowledge = acknowledgments::add)
+        val alert = requireNotNull(ServerEvent.decode("""{"type":"notify","kind":"alert","machine_id":"","session_id":"","id":"unique-alert","delivery_id":"delivery-1"}"""))
+        var sent = 0
+        val job = async {
+            kotlinx.coroutines.flow.flow {
+                emit(NotifyEvent("alert", "", "", id = "stall"))
+                repeat(64) { emit(InteractionResolvedEvent("resolved-$it")); sent++ }
+                emit(alert)
+                sent++
+            }.notificationEvents().collect(service()::accept)
+        }
+        testScheduler.runCurrent()
+        assertEquals(64, sent)
+        assertTrue(posted.isEmpty())
+        assertTrue(acknowledgments.isEmpty())
+        resume.complete(Unit)
+        job.await()
+        assertEquals(listOf("delivery-1"), acknowledgments)
+        kotlinx.coroutines.flow.flowOf(alert).notificationEvents().collect(service()::accept)
+        assertEquals(listOf("stall", "unique-alert"), posted)
+        assertEquals(listOf("delivery-1", "delivery-1"), acknowledgments)
+    }
+
     @Test fun extensionAlertsRespectInputAndVisibilityWithoutRefreshingForSessionlessMessages() = runBlocking {
         val center = Center(request)
         var refreshes = 0
@@ -58,6 +135,20 @@ class NotificationExecutionTest {
         delivery.accept(sessionless)
         assertEquals(2, posted.size)
         assertEquals(0, center.refreshes)
+    }
+
+    @Test fun unfinishedNotificationsRetryAndLegacyFramesNeedNoAcknowledgment() = runBlocking {
+        val receipts = NotificationReceipts()
+        val ack = mutableListOf<String>()
+        var processed = 0
+        receipts.deliver("retry", ack::add) { false }
+        assertTrue(runCatching { receipts.deliver("retry", ack::add) { error("presentation failed") } }.isFailure)
+        assertTrue(ack.isEmpty())
+        receipts.deliver("retry", ack::add) { processed++; true }
+        receipts.deliver("retry", ack::add) { error("already handled") }
+        repeat(2) { receipts.deliver(null, ack::add) { processed++; true } }
+        assertEquals(3, processed)
+        assertEquals(listOf("retry", "retry"), ack)
     }
 
     @Test fun deadlineGuardsAnswerAndApprovalEvenWhenPersistenceCrossesTheDeadline() = runBlocking {

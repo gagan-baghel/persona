@@ -5,6 +5,5 @@
   "api_repeated_other": "{count} times in a row",
   "request_id": "Request ID",
   "time": "Time",
-  "copy_raw": "Copy raw text",
   "copy_field": "Copy {label}"
 }

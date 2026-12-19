@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -5,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -13,7 +16,7 @@ func TestNorthStarWeeklySessionsThatMayBeGone(t *testing.T) {
 	ctx := context.Background()
 	_, database, hub, _ := northStarWeeklyDB(t)
 	now := time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC)
-	mustDo(t, database.PutSetting(ctx, northStarSinceKey, northStarSince{At: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), Build: "fixture"}))
+	mustDo(t, database.PutSetting(ctx, northstar.RecordingStartKey, northstar.RecordingStart{At: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), Build: "fixture"}))
 	old := now.Add(-31 * 24 * time.Hour)
 	recent := now.Add(-29 * 24 * time.Hour)
 	for _, id := range []string{"todo-claude", "todo-empty", "todo-review", "todo-recent"} {

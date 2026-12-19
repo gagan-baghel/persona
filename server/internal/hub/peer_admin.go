@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/peercount"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -23,15 +24,17 @@ import (
 
 // peerItem is one paired hub as the admin page lists it.
 type peerItem struct {
-	HubID    string     `json:"hub_id"`
-	Name     string     `json:"name"`
-	State    string     `json:"state"` // connected | connecting | offline | refused
-	Address  string     `json:"address,omitempty"`
-	RTTMS    *int       `json:"rtt_ms,omitempty"`
-	Since    *time.Time `json:"since,omitempty"`
-	Error    string     `json:"error,omitempty"`
-	Machines int        `json:"machines"` // the computers in its hub.json (a member's go through it to the center)
-	Role     string     `json:"role"`     // center | member (plan-hub-center.md 6)
+	HubID           string     `json:"hub_id"`
+	Name            string     `json:"name"`
+	State           string     `json:"state"` // connected | connecting | offline | refused
+	Address         string     `json:"address,omitempty"`
+	RTTMS           *int       `json:"rtt_ms,omitempty"`
+	Since           *time.Time `json:"since,omitempty"`
+	Error           string     `json:"error,omitempty"`
+	Machines        int        `json:"machines"`                   // the computers in its hub.json (a member's go through it to the center)
+	MachinesRelayed int        `json:"machines_relayed,omitempty"` // of Machines, separate relayed (derived) computers on this hub
+	MachinesDirect  int        `json:"machines_direct,omitempty"`  // of Machines, already reached directly on this hub (folded by machine_uid)
+	Role            string     `json:"role"`                       // center | member (plan-hub-center.md 6)
 }
 
 type discoveredHub struct {
@@ -146,6 +149,10 @@ func (h *Hub) registerPeerAdmin(mux *http.ServeMux) {
 			return
 		}
 		if _, err := h.setCenter(r.Context(), target, req.Confirm); err != nil {
+			if errors.Is(err, errMeshElection) {
+				writeErrCode(w, http.StatusInternalServerError, "election_failed", err)
+				return
+			}
 			code := "unreachable"
 			if errors.Is(err, errCenterOffline) {
 				code = "confirm_required"
@@ -169,9 +176,7 @@ type meshHubItem struct {
 
 // meshSummary is GET /api/v1/admin/mesh: this hub's role, the center, the term, and every hub of the group.
 func (h *Hub) meshSummary() map[string]any {
-	g := h.group()
-	self := h.hubID()
-	role := "center"
+	g, self, role := h.group(), h.hubID(), "center"
 	if g.Center != self {
 		role = "member"
 	}
@@ -190,10 +195,8 @@ func (h *Hub) meshSummary() map[string]any {
 
 // inGroup: hub is paired with this one, or can be reached (through another hub of the group).
 func (h *Hub) inGroup(hub string) bool {
-	if _, ok := h.pairedWith(hub); ok {
-		return true
-	}
-	return h.meshView().reachable(hub)
+	_, ok := h.pairedWith(hub)
+	return ok || h.meshView().reachable(hub)
 }
 
 // peerCLIRoutes serve the peers API to `personad hub pair --peer` and `personad hub peer …` on the hub's machine, under
@@ -215,19 +218,25 @@ func (h *Hub) peerCLIRoutes(open *http.ServeMux) {
 }
 
 func (h *Hub) peerItems() []peerItem {
-	v := h.meshView()
+	v, idx := h.meshView(), peercount.NewIndex()
+	for _, m := range h.machinesNow() {
+		if !h.machineLeaving(m.cfg.ID) {
+			m.mu.Lock()
+			idx.Record(m.derived, m.paths)
+			m.mu.Unlock()
+		}
+	}
 	ms := &h.mesh
 	ms.mu.Lock()
-	var out []peerItem
+	out := make([]peerItem, 0, len(ms.peers))
 	for id, p := range ms.peers {
-		it := peerItem{HubID: id, Name: p.Name, State: "connecting"}
+		it := peerItem{HubID: id, Name: p.Name, State: "connecting", Role: "member"}
 		if v != nil && v.hubs[id] != nil && v.hubs[id].rec.Name != "" {
 			it.Name = v.hubs[id].rec.Name
 		}
 		if l := ms.links[id]; l != nil && l.ctx.Err() == nil {
-			it.State, it.Address = "connected", l.address
 			since := l.since
-			it.Since = &since
+			it.State, it.Address, it.Since = "connected", l.address, &since
 			if rtt := l.rttMS(); rtt > 0 {
 				it.RTTMS = &rtt
 			}
@@ -237,25 +246,19 @@ func (h *Hub) peerItems() []peerItem {
 				it.State = "refused"
 			}
 		}
-		it.Role = "member"
 		if id == ms.group.Center {
 			it.Role = "center"
 		}
 		if r := ms.records[id]; r != nil {
 			it.Machines = len(r.Machines)
+			it.MachinesRelayed, it.MachinesDirect = idx.Count(id, len(r.Machines), func(i int) string { return r.Machines[i].ID })
 		}
 		out = append(out, it)
 	}
 	ms.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].Name != out[j].Name {
-			return out[i].Name < out[j].Name
-		}
-		return out[i].HubID < out[j].HubID
+		return out[i].Name < out[j].Name || out[i].Name == out[j].Name && out[i].HubID < out[j].HubID
 	})
-	if out == nil {
-		out = []peerItem{}
-	}
 	return out
 }
 

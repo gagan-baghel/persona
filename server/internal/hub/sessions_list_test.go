@@ -126,8 +126,63 @@ func TestRuntimeAgentsOnly(t *testing.T) {
 	read("agents_only=1&agents_only=0", 400, nil)
 	delta := runtimePage(t, h, "agents_only=1&summary=1&since="+neturl.QueryEscape(first.Revision))
 	if delta.Total != 2 || len(delta.Sessions) != 1 || delta.Sessions[0].SessionID != "assistant" ||
-		!slices.Equal(delta.Remove, []string{runtimeListID("demo", "agent-a")}) {
+		!slices.Equal(delta.Remove, []string{sessionlist.ListID("demo", "agent-a")}) {
 		t.Fatalf("scoped delta: %+v", delta)
+	}
+}
+
+func TestRuntimeSessionSummaryOmitsUsageDetails(t *testing.T) {
+	h := newTestHub(t)
+	m := newMachine(h, MachineConfig{ID: "demo"})
+	h.machines, h.byID["demo"] = []*Machine{m}, m
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	const outputTokens = 2400
+	breakdown := &proto.ContextBreakdown{Source: proto.ContextBreakdownEstimated, Conversation: proto.Int(120000)}
+	s := proto.Session{
+		MachineID: "demo", SessionID: "chat", State: proto.StateIdle, UpdatedAt: at,
+		ContextTokens: 120000, ContextWindow: 200000,
+		Hierarchy: &proto.SessionHierarchy{
+			FoldedUnder: "parent", Children: &proto.SessionChildren{Total: 1}, StartedAt: at,
+			ContextBreakdown: breakdown, ContextSampleAt: at, OutputTokens: outputTokens,
+			PromptCache: proto.NewPromptCache(at, proto.PromptCacheTTLFiveMinutes, 120000),
+		},
+	}
+	m.sessions = []proto.Session{s}
+	read := func(query string) map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.listSessions(w, httptest.NewRequest(http.MethodGet, "/api/v1/sessions?"+query, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", query, w.Code, w.Body)
+		}
+		var page struct {
+			Sessions []map[string]any `json:"sessions"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Sessions) != 1 || page.Sessions[0]["session_id"] != s.SessionID {
+			t.Fatalf("%s: expected the chat row, got %s", query, w.Body)
+		}
+		return page.Sessions[0]
+	}
+	summary := read("summary=1&limit=1")
+	full := read("summary=0&machine_id=demo&session_id=chat")
+	for _, key := range []string{"context_breakdown", "context_sample_at", "output_tokens"} {
+		if _, ok := summary[key]; ok {
+			t.Errorf("summary includes %s", key)
+		}
+		if full[key] == nil {
+			t.Errorf("exact lookup missing %s", key)
+		}
+	}
+	for _, key := range []string{"folded_under", "children", "started_at", "context_tokens", "context_window", "prompt_cache"} {
+		if full[key] == nil || !reflect.DeepEqual(summary[key], full[key]) {
+			t.Errorf("%s: summary has %v, exact lookup has %v", key, summary[key], full[key])
+		}
+	}
+	if s.ContextBreakdown() != breakdown || !s.ContextSampleTime().Equal(at) || s.OutputTokensValue() != outputTokens {
+		t.Fatal("summary changed the source hierarchy")
 	}
 }
 
@@ -373,7 +428,7 @@ func TestRuntimeListDeltaTransitionsAndMachineRemoval(t *testing.T) {
 	m.mu.Unlock()
 	h.sessionsChanged(m)
 	delta := runtimePage(t, h, "summary=1&state=needs_you&since="+neturl.QueryEscape(first.Revision))
-	if len(delta.Sessions) != 0 || len(delta.Remove) != 1 || delta.Remove[0] != runtimeListID("demo", "s/with/slashes") || delta.Total != 0 {
+	if len(delta.Sessions) != 0 || len(delta.Remove) != 1 || delta.Remove[0] != sessionlist.ListID("demo", "s/with/slashes") || delta.Total != 0 {
 		t.Fatalf("exit: %+v", delta)
 	}
 	all := runtimePage(t, h, "summary=1")
@@ -426,7 +481,9 @@ func TestRuntimeListSubscriberOnlyReceivesRevision(t *testing.T) {
 	m.sessions = []proto.Session{{MachineID: "demo", SessionID: "s", State: "idle", Title: "Old"}}
 	h.sessionListIndex()
 	c := &client{hub: h, listMode: true, delta: true, out: make(chan []byte, 4), role: roleFull}
+	cHave := &client{hub: h, listMode: true, delta: true, have: map[string]map[string][]byte{"demo": {"s": []byte("kept")}}, out: make(chan []byte, 4), role: roleFull}
 	addTestClient(h, c)
+	addTestClient(h, cHave)
 	h.sessionListNotice(c)
 	assertNotice := func() {
 		t.Helper()
@@ -448,8 +505,8 @@ func TestRuntimeListSubscriberOnlyReceivesRevision(t *testing.T) {
 	h.sessionsChanged(m)
 	assertNotice()
 	h.sessionsChanged(m)
-	if len(c.out) != 0 {
-		t.Fatal("unchanged list sent a notice")
+	if len(c.out) != 0 || string(cHave.have["demo"]["s"]) != "kept" {
+		t.Fatalf("unchanged list sent a notice or altered list-mode delta state: out=%d have=%v", len(c.out), cHave.have)
 	}
 }
 
@@ -483,19 +540,6 @@ func TestRuntimeListFollowsRevs(t *testing.T) {
 	}
 }
 
-// A paged-index id is json.Marshal's tuple of the machine and session ids, written by hand only when neither has a
-// byte the encoder escapes.
-func TestRuntimeListIDMatchesMarshal(t *testing.T) {
-	for _, sid := range []string{"", "s", "a/b@c?d+e", `q"uote`, `back\slash`, "<b>&", "标题", "line\u2028", "\xff", "\x7f", "tab\t", "~ !#$%'()*,-.:;=[]^_`{|}"} {
-		for _, pair := range [][2]string{{"demo", sid}, {sid, "s"}} {
-			want, _ := json.Marshal(pair)
-			if got := runtimeListID(pair[0], pair[1]); got != string(want) {
-				t.Fatalf("%q: %s, want %s", pair, got, want)
-			}
-		}
-	}
-}
-
 // fullIndexItems is what indexSessionsLocked indexed before it reused rows: every row's summary, full row and search
 // text built from the row itself. The oracle of TestIndexRowReuseMatchesFullPath.
 func fullIndexItems(mid string, list []proto.Session, encoded []sentSession) []sessionlist.Item {
@@ -515,7 +559,7 @@ func fullIndexItems(mid string, list []proto.Session, encoded []sentSession) []s
 		}
 		seen[row.SessionID] = true
 		id, _ := json.Marshal([2]string{mid, row.SessionID})
-		summary, _ := json.Marshal(runtimeSummary(row))
+		summary, _ := json.Marshal(sessionlist.RuntimeSummary(row))
 		root := ""
 		if indexed[row.FoldedUnder()] {
 			root = row.FoldedUnder()
@@ -536,7 +580,7 @@ func fullIndexItems(mid string, list []proto.Session, encoded []sentSession) []s
 			Provider: row.Agent, UpdatedAt: row.UpdatedAt, Fold: fold, Private: spaceSession(&row), Assistant: row.Assistant,
 			SearchText: strings.Join([]string{row.Title, row.Cwd, row.RepoRoot, row.Branch, row.SpaceName, row.SlotName, row.AgentName, row.LastText}, "\n"),
 			Summary:    json.RawMessage(summary),
-			Full: runtimeListFields(full[row.SessionID], struct {
+			Full: sessionlist.ListFields(full[row.SessionID], struct {
 				PaneSource string `json:"pane_source"`
 			}{sessionorigin.Of(row)}),
 		})
@@ -579,7 +623,7 @@ func TestIndexRowReuseMatchesFullPath(t *testing.T) {
 		func(r *proto.Session, n int) { r.UpdatedAt = r.UpdatedAt.Add(time.Second) },
 		func(r *proto.Session, n int) {
 			wake := base.Add(time.Hour)
-			r.Work = []*proto.WorkState{nil, {Phase: "blocked", On: "external", WakeAt: &wake}, {Phase: "blocked", On: "user", Wait: "answer"},
+			r.Work = []*proto.WorkState{nil, {Phase: "blocked", On: "external", WakeAt: wake}, {Phase: "blocked", On: "user", Wait: "answer"},
 				{Phase: "done", Line: strings.Repeat("w", 181)}}[n%4]
 		},
 		func(r *proto.Session, n int) {
@@ -721,7 +765,7 @@ func TestIndexRowReuseMatchesFullPath(t *testing.T) {
 	m.mu.Unlock()
 	index()
 	check("settle")
-	id := runtimeListID("demo", m.sessions[1].SessionID)
+	id := sessionlist.ListID("demo", m.sessions[1].SessionID)
 	kept := got.Items([]string{id})[0].Full.(json.RawMessage)
 	revision := got.Revision()
 	index()
@@ -780,9 +824,9 @@ func TestReindexKeptMatchesDecorated(t *testing.T) {
 	revs := func(revs string) { m.onEvent("sessions.revs", json.RawMessage(`{"revs":`+revs+`}`)) }
 	got := h.sessionListIndex()
 	var ref sessionlist.Index
-	ids := []string{runtimeListID("demo", "gone")}
+	ids := []string{sessionlist.ListID("demo", "gone")}
 	for i := range 8 {
-		ids = append(ids, runtimeListID("demo", fmt.Sprintf("s%02d", i)))
+		ids = append(ids, sessionlist.ListID("demo", fmt.Sprintf("s%02d", i)))
 	}
 	for _, step := range []struct {
 		name string
@@ -836,7 +880,7 @@ func TestSessionsOfOneManager(t *testing.T) {
 	get := func(path string, header map[string]string) (int, string) {
 		t.Helper()
 		req, _ := http.NewRequest("GET", url+path, nil)
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		for k, v := range header {
 			req.Header.Set(k, v)
 		}
@@ -946,7 +990,7 @@ func TestSessionsOfOneManager(t *testing.T) {
 	}
 	eventually(t, 5*time.Second, "A's list is empty after the move", func() bool { return page("limit=10&manager=assistant").Total == 0 })
 	left := page("summary=1&limit=10&manager=assistant&since=" + neturl.QueryEscape(mine.Revision))
-	if len(left.Remove) != 1 || left.Remove[0] != runtimeListID("ma", "s3") || len(left.Sessions) != 0 || left.Total != 0 {
+	if len(left.Remove) != 1 || left.Remove[0] != sessionlist.ListID("ma", "s3") || len(left.Sessions) != 0 || left.Total != 0 {
 		t.Errorf("A's delta after the move: %+v", left)
 	}
 	came := page("summary=1&limit=10&manager=m-0b0b0b&since=" + neturl.QueryEscape(theirs.Revision))
@@ -1067,82 +1111,5 @@ func TestRuntimePageWithCounts(t *testing.T) {
 	}
 	if !slices.Contains(h.features(), featureSessionsPageCounts) || slices.Contains(proto.Features, featureSessionsPageCounts) {
 		t.Error("sessions_page_counts must be advertised by the hub")
-	}
-}
-
-func TestRuntimeSummaryKeepsBypassPending(t *testing.T) {
-	body, err := json.Marshal(runtimeSummary(proto.Session{BypassPending: true}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fields map[string]any
-	if err := json.Unmarshal(body, &fields); err != nil {
-		t.Fatal(err)
-	}
-	if got, ok := fields["bypass_pending"]; !ok || got != true {
-		t.Fatalf("summary lost the queued restart: %s", body)
-	}
-}
-
-func TestRuntimeSummaryKeepsAutoDegraded(t *testing.T) {
-	body, err := json.Marshal(runtimeSummary(proto.Session{AutoDegraded: true}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fields map[string]any
-	if err := json.Unmarshal(body, &fields); err != nil {
-		t.Fatal(err)
-	}
-	if got, ok := fields["auto_degraded"]; !ok || got != true {
-		t.Fatalf("summary lost auto_degraded: %s", body)
-	}
-	cleanBody, err := json.Marshal(runtimeSummary(proto.Session{AutoDegraded: false}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cleanFields map[string]any
-	if err := json.Unmarshal(cleanBody, &cleanFields); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := cleanFields["auto_degraded"]; ok {
-		t.Fatalf("summary should omit auto_degraded when false: %s", cleanBody)
-	}
-}
-
-func TestSessionListPlanItemsBoundedAndCloned(t *testing.T) {
-	at := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
-	big := make([]proto.PlanStep, 16)
-	for i := range big {
-		st := proto.PlanStepPending
-		if i < 6 {
-			st = proto.PlanStepDone
-		} else if i == 6 {
-			st = proto.PlanStepInProgress
-		}
-		big[i] = proto.PlanStep{Text: fmt.Sprintf("Step %d\nignored", i+1), Status: st}
-	}
-	big = append(big, proto.PlanStep{Text: "bad", Status: proto.PlanStepStatus("invalid")})
-	origPlan := &proto.PlanInfo{Done: 6, Total: 16, Current: strings.Repeat("p", 200), At: at, Items: big}
-	sess := proto.Session{MachineID: "m1", SessionID: "s1", Status: proto.StatusWorking, State: proto.StateWorking, Plan: origPlan}
-
-	summary := runtimeSummary(sess)
-	if summary.Plan == nil || summary.Plan.Total != 16 || len(summary.Plan.Items) != proto.PlanItemsMax {
-		t.Fatalf("runtimeSummary plan = %+v", summary.Plan)
-	}
-	if summary.Plan.Items[0].Text != "Step 4" || summary.Plan.Items[3].Text != "Step 7" {
-		t.Fatalf("runtimeSummary window = %+v", summary.Plan.Items)
-	}
-	// Must not mutate origPlan.
-	if len(origPlan.Items) != 17 || origPlan.Items[0].Text != "Step 1\nignored" {
-		t.Fatalf("runtimeSummary mutated original PlanInfo: %+v", origPlan.Items[0])
-	}
-
-	cut := sess
-	legacyListCut(&cut)
-	if cut.Plan == nil || len(cut.Plan.Items) != proto.PlanItemsMax || cut.Plan.Items[0].Text != "Step 4" {
-		t.Fatalf("legacyListCut plan = %+v", cut.Plan)
-	}
-	if len(origPlan.Items) != 17 || origPlan.Current != strings.Repeat("p", 200) {
-		t.Fatalf("legacyListCut mutated original PlanInfo")
 	}
 }

@@ -9,33 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Settings reads several JSON settings in one statement. A caller merging a base
-// configuration with a layer therefore sees one statement-consistent generation,
-// rather than two reads that a concurrent writer could tear apart.
-func (d *DB) Settings(ctx context.Context, keys ...string) (map[string]json.RawMessage, error) {
-	out := map[string]json.RawMessage{}
-	if len(keys) == 0 {
-		return out, nil
-	}
-	rows, err := d.pool.Query(ctx, `SELECT key, value FROM `+d.settingsTable()+` WHERE key = ANY($1)`, keys)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var key string
-		var value json.RawMessage
-		if err := rows.Scan(&key, &value); err != nil {
-			return nil, err
-		}
-		out[key] = value
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 var errPushGradingOwnerConflict = errors.New("push grading layer owner conflict")
 
 // pushGradingWrite serializes every base/layer mutation, including a first
@@ -55,7 +28,7 @@ func (d *DB) pushGradingWrite(ctx context.Context, write func(pgx.Tx) error) err
 // transaction. Omitted or null enabled preserves the existing switch, and layer
 // presence never contributes to this owner-controlled mirror.
 func (d *DB) PutPushGradingBase(ctx context.Context, baseKey, _, mirrorKey string, value any) error {
-	raw, err := json.Marshal(value)
+	raw, err := marshalSettingJSONB(baseKey, value)
 	if err != nil {
 		return err
 	}
@@ -105,7 +78,7 @@ func (d *DB) SetPushGradingSwitch(ctx context.Context, baseKey, mirrorKey string
 // PutPushGradingLayer claims or renews only the extension layer. A different
 // owner changes no row. Neither success nor conflict touches the legacy switch.
 func (d *DB) PutPushGradingLayer(ctx context.Context, _, layerKey, _, manager, source string, value any, out any) (bool, error) {
-	raw, err := json.Marshal(value)
+	raw, err := marshalSettingJSONB(layerKey, value)
 	if err != nil {
 		return false, err
 	}

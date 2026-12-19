@@ -72,8 +72,9 @@ nonisolated enum TodoLineText {
 
     /// The line in words; nil for no line, or a key this build does not know. `since`: when the row came to where it is
     /// (the view's `since`), said on the lines of rows that wait. `closedReason`: the to-do's own words on how it ended.
+    /// `titleOf`: optional lookup to resolve `args["todo_id"]` when `args["todo_title"]` is absent.
     static func said(_ line: TodoLine?, since: Date? = nil, closedReason: String? = nil, now: Date, words: TodoWords = TodoWords(),
-                     calendar: Calendar = .current) -> Said? {
+                     calendar: Calendar = .current, titleOf: ((String) -> String?)? = nil) -> Said? {
         guard let line else { return nil }
         // The line is shared with the to-do's conversation, whose keys are others (TodoLine.key stays a string): read
         // as a row's key, one this build does not say is .unknown.
@@ -166,7 +167,19 @@ nonisolated enum TodoLineText {
         case TodoLineKey.reported:
             said = Said(lead: words("Reported back [To-dos Line]"))
         case TodoLineKey.superseded:
-            said = Said(lead: words("Finished in a related to-do [To-dos Line]"))
+            let trimmedTitle = arg("todo_title")?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let targetID = arg("todo_id")?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lookedUpTitle = targetID.flatMap { id -> String? in
+                guard !id.isEmpty else { return nil }
+                let t = titleOf?(id)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t?.isEmpty == false ? t : nil
+            }
+            let title = (trimmedTitle?.isEmpty == false ? trimmedTitle : nil) ?? lookedUpTitle
+            if let title {
+                said = Said(lead: words("Covered by “\(title)” [To-dos Line]"))
+            } else {
+                said = Said(lead: words("Covered by another task [To-dos Line]"))
+            }
         case TodoLineKey.someday:
             said = Said(lead: StateName.todoSomeday, rest: time(TodoLineArg.until).map { words("from \(day($0)) [To-dos Line]") })
         case .unknown:

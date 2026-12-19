@@ -61,7 +61,7 @@ func TestGeneratedConfigNamesTheNodesDirectory(t *testing.T) {
 	}
 	bin := filepath.Join(home, "bin dir", "personad") // quoted in the hook commands
 	fakeProgram(t, bin, `printf '%s' "${PERSONA_HOME-unset}"`)
-	if err := writeGeneratedConfig(dir, bin); err != nil {
+	if err := writeGeneratedConfig(dir, bin, true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -143,8 +143,39 @@ func TestGeneratedConfigNamesTheNodesDirectory(t *testing.T) {
 	}
 }
 
-// What a start types (agentCommand): the directory and the unset in the sh family, the directory alone in fish, the
-// command as it was in a shell that takes no `VAR=val cmd`, and from a node that has no directory.
+// An Agent never runs with the main conversation's write boundary mark it took over from its pane: the sh family unsets
+// it, fish (which has no unset) empties it, so the Agent's hooks do not have its writes checked as the main
+// conversation's.
+func TestAgentCommandDropsAnInheritedWriteBoundaryMark(t *testing.T) {
+	n, home := testNode(t)
+	n.dir = filepath.Join(home, ".persona")
+	t.Setenv("PERSONA_MAIN_WRITE_BOUNDARY", "1")
+	const cmd = `sh -c 'printf "[%s]" "${PERSONA_MAIN_WRITE_BOUNDARY-}"'`
+	ran := 0
+	for _, sh := range []string{"sh", "bash", "zsh", "fish"} {
+		path, err := exec.LookPath(sh)
+		if err != nil {
+			continue
+		}
+		ran++
+		c := exec.Command(path, "-c", n.agentCommand(cmd, shellQuote, path))
+		c.Env = append(os.Environ(), "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
+		out, err := c.Output()
+		if err != nil {
+			t.Fatalf("%s: %v", sh, err)
+		}
+		if got := string(out); got != "[]" {
+			t.Errorf("%s: the Agent sees PERSONA_MAIN_WRITE_BOUNDARY as %s", sh, got)
+		}
+	}
+	if ran == 0 {
+		t.Skip("no shell to run")
+	}
+}
+
+// What a start types (agentCommand): the directory and the unset in the sh family, the directory and an emptied write
+// boundary mark in fish, the command as it was in a shell that takes no `VAR=val cmd`, and from a node that has no
+// directory.
 func TestAgentCommandByShell(t *testing.T) {
 	n, home := testNode(t)
 	n.dir = filepath.Join(home, "my dir", ".persona")
@@ -154,7 +185,7 @@ func TestAgentCommandByShell(t *testing.T) {
 			t.Errorf("%s: %q\nwant %q", sh, got, want)
 		}
 	}
-	if got, want := n.agentCommand(cmd, shellQuote, "/opt/homebrew/bin/fish"), "PERSONA_HOME="+shellQuote(n.dir)+" "+agentMarkEnv+" "+opGuardCommandPrefix(n.dir, shellQuote, true)+cmd; got != want {
+	if got, want := n.agentCommand(cmd, shellQuote, "/opt/homebrew/bin/fish"), "PERSONA_HOME="+shellQuote(n.dir)+" "+agentMarkEnv+" "+agentWriteBoundaryOff+" "+opGuardCommandPrefix(n.dir, shellQuote, true)+cmd; got != want {
 		t.Errorf("fish: %q, want %q", got, want)
 	}
 	if got := n.agentCommand(cmd, shellQuote, "/bin/zsh", "/opt/homebrew/bin/fish"); strings.HasPrefix(got, "unset") {
@@ -172,7 +203,8 @@ func TestAgentCommandByShell(t *testing.T) {
 	// What the incident left in every Agent (#744) is in the list, in both spellings where Persona has two.
 	names := assistantOnlyEnvNames()
 	for _, k := range []string{"PERSONA_ASSISTANT", legacyEnv("PERSONA_ASSISTANT"), "PERSONA_SESSION_ID", legacyEnv("PERSONA_SESSION_ID"),
-		"CLAUDE_CODE_AUTO_COMPACT_WINDOW", "ENABLE_TOOL_SEARCH", "CLAUDE_EFFORT", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"} {
+		"CLAUDE_CODE_AUTO_COMPACT_WINDOW", "ENABLE_TOOL_SEARCH", "CLAUDE_EFFORT", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT",
+		"PERSONA_MAIN_WRITE_BOUNDARY"} { // an Agent started from the main conversation's Bash is not the main conversation
 		if !slices.Contains(names, k) {
 			t.Errorf("%s is not dropped", k)
 		}
@@ -189,6 +221,7 @@ func TestAgentCommandByShell(t *testing.T) {
 // directory and none of the assistant's variables, and the shell is not left with PERSONA_HOME. A shell that is not
 // installed is skipped.
 func TestAgentStartInRealShellsHasTheNodesDirectoryOnly(t *testing.T) {
+	skipPOSIXOnWindows(t, "bash, zsh, sh and dash as the pane shell with POSIX rc files")
 	posixDefs := "ccf() { claude --model from-function \"$@\"; }\nalias ccv='claude --model from-alias'\n"
 	for _, sh := range []struct{ name, rc string }{{"bash", ".bashrc"}, {"zsh", ".zshrc"}, {"sh", ""}, {"dash", ""}} {
 		t.Run(sh.name, func(t *testing.T) {

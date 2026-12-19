@@ -22,5 +22,9 @@
   "gap_hours_other": "{count} hours",
   "gap_minutes_one": "{count} minute",
   "gap_minutes_other": "{count} minutes",
-  "offline_check": "Offline · What to check"
+  "offline_check": "Offline · What to check",
+  "processes": "Too many processes",
+  "open_files": "Too many open files",
+  "free": "{free} free",
+  "of_limit": "{used} of {limit}"
 }

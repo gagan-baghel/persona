@@ -1,5 +1,5 @@
 {
-  "hub_too_old_preview": "文件超过 2 MB，当前 hub 版本过旧，无法预览，请先更新 hub。",
+  "hub_too_old_preview": "文件超过 2 MB，当前 Persona 服务器版本过旧，无法预览，请先更新 Persona 服务器。",
   "sheet_parse_failed": "表格解析失败",
   "more_failed": "无法加载后续内容：{error}",
   "view_mode": "显示方式",
@@ -12,6 +12,7 @@
   "mode_source_file": "源文件",
   "mode_sheet": "表格",
   "copy_path": "复制路径",
+  "more_actions": "更多操作",
   "downloading": "正在下载",
   "download": "下载",
   "open_failed": "无法打开此文件",
@@ -48,13 +49,15 @@
   "image_fallback": "浏览器不支持此格式，当前显示由该电脑生成的预览图（长边 1024 像素）。",
   "zoomed": "放大 {scale}×",
   "view_large": "查看大图",
-  "hub_too_old_media": "hub 版本过旧，无法播放大文件",
-  "hub_too_old_media_detail": "{size} · 更新 hub 后即可在此直接播放，或先下载。",
+  "hub_too_old_media": "Persona 服务器版本过旧，无法播放大文件",
+  "hub_too_old_media_detail": "{size} · 更新 Persona 服务器后即可在此直接播放，或先下载。",
   "empty_folder": "空文件夹",
   "folder_truncated": "仅显示前 500 项",
   "file_changed": "加载期间文件已更改",
   "file_changed_detail": "分页读取期间文件发生了更改，请重新加载以从头读取。",
+  "markdown_anchor_lost": "无法准确定位原文，你仍可在批注中查看原摘录。",
   "reload": "重新加载文件",
+  "file_history": "修改历史",
   "read_incomplete": "未能完整读取文件。请重试或重新加载。",
   "download_failed": "无法下载此文件：{error}"
 }

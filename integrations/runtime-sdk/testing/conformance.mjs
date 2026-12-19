@@ -82,6 +82,37 @@ export async function conformance(t) {
   await until('the interrupt notice', () => node.items(sid).some((i) => i.kind === 'notice' && i.text === '已中断'), 30_000)
   check('an interrupt from the phone stops the turn', true)
 
+  if (t.queuedHandoff) {
+    await conformanceQueuedHandoff({ ...t, send, status })
+  }
+
   check('pushed batches are continuous', node.gaps(sid).length === 0, `${node.batches(sid).length} batches`)
   return { approval, question }
+}
+
+/** Opt-in conformance check verifying zero-gap queued follow-up handoff with client_msg_id preservation. */
+export async function conformanceQueuedHandoff({
+  node,
+  check,
+  sid,
+  model,
+  send = (text) => node.call('session.send', { session_id: sid, text }),
+  status = async (id) => node.status(id),
+  queuedText = 'queued follow-up',
+}) {
+  await model.script({ sequence: ['slow_success', 'success'], successText: 'queued handoff done', chunkSize: 4, chunkDelayMs: 80 })
+  await send('start slow turn for queued handoff')
+  await until('working before queueing follow-up', async () => (await status(sid)) === 'working', 20_000)
+  const queuedClientMsgId = randomUUID()
+  const res = await node.call('session.send', { session_id: sid, text: queuedText, client_msg_id: queuedClientMsgId })
+  check('follow-up sent while working queues cleanly', res?.queued === true)
+  await until('queued follow-up lands in session items with client_msg_id', () =>
+    node.items(sid).some((it) => it.role === 'user' && it.client_msg_id === queuedClientMsgId), 30_000)
+  check('dequeued follow-up arrives with matching client_msg_id',
+    node.items(sid).filter((it) => it.role === 'user' && it.client_msg_id === queuedClientMsgId).length === 1)
+  await until('queued turn settles', async () => {
+    const s = await status(sid)
+    return s !== undefined && s !== 'working'
+  }, 30_000)
+  check('queued turn pushed batches remain continuous', node.gaps(sid).length === 0, `${node.batches(sid).length} batches`)
 }

@@ -16,6 +16,22 @@ sys.path.insert(0, str(OPERATIONS))
 import pr_watch_common
 import pr_watch_repair
 
+try:
+    import jsonschema  # noqa: F401
+    HAVE_JSONSCHEMA = True
+except ImportError:
+    HAVE_JSONSCHEMA = False
+
+# The resource wrapper relies on Linux cgroup/RLIMIT_AS semantics and
+# sched_setaffinity; macOS neither enforces RLIMIT_AS the same way nor has
+# CPU affinity, so those cases are Linux-only.
+IS_LINUX = sys.platform.startswith("linux")
+
+requires_jsonschema = unittest.skipUnless(
+    HAVE_JSONSCHEMA, "jsonschema is required for interactive result validation")
+requires_linux = unittest.skipUnless(
+    IS_LINUX, "the resource wrapper's RLIMIT_AS/affinity behavior is Linux-only")
+
 
 class HelperTests(unittest.TestCase):
     def test_interactive_stalled_prompt_keeps_accepted_work_on_same_pane(self):
@@ -246,6 +262,7 @@ class HelperTests(unittest.TestCase):
                                           socket_factory=lambda *_: connection)
             connection.close.assert_called_once_with()
 
+    @requires_jsonschema
     def test_interactive_reviewer_keeps_visible_cli_and_validates_result(self):
         module = runpy.run_path(str(HERE / "herdr_review.py"))
         launch, schema = module["interactive_command"]("cc_k3", [
@@ -264,6 +281,7 @@ class HelperTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             module["terminal_result"](screen.replace('"findings"', '"other"'), marker, schema)
 
+    @requires_jsonschema
     def test_interactive_transcript_reads_exact_final_marked_message(self):
         module = runpy.run_path(str(HERE / "herdr_review.py"))
         marker = "PR_REVIEW_RESULT_0123456789abcdef01234567"
@@ -279,7 +297,7 @@ class HelperTests(unittest.TestCase):
             config.mkdir()
             path = module["transcript_path"](worktree, session_id, config)
             path.parent.mkdir(parents=True)
-            expected_project = "-" + str(worktree).lstrip("/").replace("/", "-").replace(".", "-").replace("_", "-")
+            expected_project = "-" + str(worktree.resolve()).lstrip("/").replace("/", "-").replace(".", "-").replace("_", "-")
             self.assertEqual(path.parent.name, expected_project)
             records = [
                 {"type": "assistant", "sessionId": session_id,
@@ -339,6 +357,7 @@ class HelperTests(unittest.TestCase):
                                              "pr-review-r09-123-01234567.scope", 0.1)
             self.assertTrue(calls)
 
+    @requires_jsonschema
     def test_interactive_transcript_rejects_final_malformed_results_without_polling(self):
         module = runpy.run_path(str(HERE / "herdr_review.py"))
         marker = "PR_REVIEW_RESULT_0123456789abcdef01234567"
@@ -555,6 +574,7 @@ class HelperTests(unittest.TestCase):
             module["cleanup_tab"]()
         close.assert_called_once_with("tab", "close", "w3:t9", timeout=10)
 
+    @requires_linux
     def test_resource_lock_survives_exec_and_limits_process(self):
         with tempfile.TemporaryDirectory(prefix="pr-review-resource-test-") as root:
             config = Path(root) / "resources.json"
@@ -590,7 +610,8 @@ class HelperTests(unittest.TestCase):
             self.assertEqual(argv[index - 5:index + 1],
                              ["/tools/repair-bwrap", "--cpu-list", "0-3", "/usr/bin/python3", "-I", "/tools/adapter.py"])
             mount = argv.index("/tools/adapter.py", 0, argv.index("--"))
-            self.assertEqual(argv[mount - 2:mount + 1], ["--ro-bind", str(source), "/tools/adapter.py"])
+            self.assertEqual(argv[mount - 2:mount + 1],
+                             ["--ro-bind", str(source.resolve()), "/tools/adapter.py"])
 
     def test_process_wrapper_is_opt_in_and_never_a_host_default(self):
         with patch.dict(os.environ, {}, clear=True):

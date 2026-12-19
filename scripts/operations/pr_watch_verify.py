@@ -8,6 +8,9 @@ from pathlib import Path
 
 from pr_watch_common import VerificationError, WatchError, bounded, checked, run, test_or_fix, verification_env
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 
 def command_with_prefix(command, arguments):
     if isinstance(command, str):
@@ -42,6 +45,8 @@ def result_summary(result):
 
 def run_check(name, argv, worktree, timeout, environ=None, cwd=None):
     result = run(argv, cwd=cwd or worktree, timeout=timeout, environ=environ)
+    if name == "Core UI Governance" and result.returncode not in (0, 1):
+        raise WatchError(f"{name} could not run; retry verification:\n{result_summary(result)}")
     return {"name": name, "command": argv, "ok": result.returncode == 0,
             "summary": "" if result.returncode == 0 else result_summary(result),
             "stdout": bounded(result.stdout, 24000), "stderr": bounded(result.stderr, 24000)}
@@ -251,7 +256,7 @@ def persona_checks(worktree, pr, timeout, config):
     if focused is not None:
         commands.extend(focused)
     for lane in watcher_lanes(selected, names, focused is not None):
-        commands.append(("CI " + lane, ["bash", "scripts/ci/" + lane + ".sh"]))
+        commands.append(("CI " + lane, [host_bash.bash(), "scripts/ci/" + lane + ".sh"]))
     if focused is None:
         scanner = Path(__file__).resolve().parents[2] / "scripts/privacy_check.py"
         commands.append(("Exact-head privacy scan", ["python3", "-I", str(scanner),
@@ -308,10 +313,10 @@ def extension_checks(worktree, pr, timeout):
     names = checked(["git", "diff", "--name-only", "--no-renames", base + "..." + head], cwd=worktree).splitlines()
     modules = extension_modules(worktree, names)
     if modules is None:
-        return [("extension repository CI", ["bash", "scripts/ci.sh"])]
+        return [("extension repository CI", [host_bash.bash(), "scripts/ci.sh"])]
     if not modules:
         # Documentation-only changes still have repository-wide doc/layout gates.
-        return [("extension repository CI", ["bash", "scripts/ci.sh"])]
+        return [("extension repository CI", [host_bash.bash(), "scripts/ci.sh"])]
     commands = []
     for module in modules:
         commands.extend([
@@ -321,7 +326,7 @@ def extension_checks(worktree, pr, timeout):
         ])
         if module.startswith("extensions/"):
             identifier = module.split("/", 1)[1]
-            commands.append((identifier + " package", ["bash", "scripts/package.sh", identifier]))
+            commands.append((identifier + " package", [host_bash.bash(), "scripts/package.sh", identifier]))
             if Path(worktree, module, "requirements.txt").is_file():
                 commands.append((identifier + " Python tests",
                                  ["python3", "-I", "-B", "-m", "unittest", "discover", "-s", module + "/tests"]))
@@ -334,8 +339,12 @@ def semantic_only_checks(worktree, pr, repository):
         raise WatchError("semantic_only needs an explicit supported repository")
     base, head = pr["baseRefOid"], pr["headRefOid"]
     if repository == "nwverse/persona":
-        scanner = Path(__file__).resolve().parents[2] / "scripts/privacy_check.py"
-        return [("Exact-head privacy scan", ["python3", "-I", str(scanner), "--range", base + ".." + head])]
+        scripts = Path(__file__).resolve().parents[1]
+        return [
+            ("Exact-head privacy scan", ["python3", "-I", str(scripts / "privacy_check.py"), "--range", base + ".." + head]),
+            ("Core UI Governance", ["python3", "-I", "-B", str(scripts / "ci/changed_ratchets.py"), "--ui-only",
+                                    "--root", str(Path(worktree).resolve()), "--base", base, "--head", head]),
+        ]
     guard = str(Path(__file__).resolve().parent / "pr_watch_test_guards.py")
     return [("Privacy and documentation guards", ["python3", "-I", guard,
                                                    "--base", base, "--head", head,

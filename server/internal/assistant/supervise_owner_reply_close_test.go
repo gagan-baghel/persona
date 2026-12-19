@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -13,9 +15,10 @@ import (
 // fallback used by non-Claude/non-Codex runtimes whose transcript has no
 // turn_duration item. The task link carries the same runtime identity as the
 // live row, just as writeTodoAgentLink persists it in production.
-func ownerReplyCloseTask(t *testing.T) (*Service, *fakeHub, Todo, time.Time) {
+func ownerReplyCloseTask(t *testing.T, devs Devices) (*Service, *fakeHub, Todo, time.Time) {
 	t.Helper()
-	s, f := newQuietServiceTimed(t, nil, heldSuperviseTimings())
+	s, f := newQuietServiceWithOpts(t, nil, heldSuperviseTimings(), Options{Devices: devs})
+	t.Cleanup(func() { todosTold(t, s) })
 	todo := startOwnerDeliveryTask(t, s, PlanTask{Title: "Compare two samples", Prompt: "Check whether the samples match.", Cwd: "/code/app"})
 	f.mu.Lock()
 	f.judge = `{"verdict":"done","reason":"The read-only checks are complete."}`
@@ -30,15 +33,21 @@ func ownerReplyCloseTask(t *testing.T) (*Service, *fakeHub, Todo, time.Time) {
 
 	setStatus := func(status, state, text string) {
 		f.mu.Lock()
-		defer f.mu.Unlock()
 		rows := slices.DeleteFunc(f.sessions[agent.MachineID], func(row proto.Session) bool { return row.SessionID == agent.SessionID })
-		f.sessions[agent.MachineID] = append(rows, proto.Session{
+		rows = append(rows, proto.Session{
 			MachineID: agent.MachineID, SessionID: agent.SessionID, Cwd: agent.Cwd, Agent: "agy",
 			Status: status, State: state, LastText: text, UpdatedAt: time.Now(),
 		})
+		f.sessions[agent.MachineID] = rows
+		snapshot := slices.Clone(rows)
+		f.mu.Unlock()
+		if setter, ok := s.devs.(interface{ setSessions(string, []proto.Session) }); ok {
+			setter.setSessions(agent.MachineID, snapshot)
+		}
 	}
 	setStatus(proto.StatusWorking, proto.StateWorking, "")
 	s.taskWorking(t.Context(), agent.MachineID, agent.SessionID, startRow{})
+	reportCleanFindings(t, s, todo)
 	now := time.Now().UTC()
 	items := ownerDeliveryReply(ownerDeliveryInput(now, false), now)
 	items = items[:len(items)-1] // The result reply is the only transcript close.
@@ -82,15 +91,11 @@ func removeOwnerDeliveryClose(t *testing.T, s *Service, f *fakeHub, todo Todo, r
 
 func TestOwnerResultArchivedReplyClose(t *testing.T) {
 	t.Run("known non-Claude runtime accepts without turn duration", func(t *testing.T) {
-		s, f, todo, at := ownerReplyCloseTask(t)
-		archiveOwnerDeliveryWorker(s, true)
+		devs := newOwnerDeliveryDevs()
+		s, f, todo, at := ownerReplyCloseTask(t, devs)
+		archiveOwnerDeliveryWorker(devs, true)
 		ownerDeliveryHistory(f, todo.Origin, ownerDeliveryInput(at.Add(time.Nanosecond), true))
-
-		_, err := s.runTool(t.Context(), "server", todo.Origin, "task_review", reviewRaw(t, todo.ID, map[string]any{
-			"verdict": reviewAccepted,
-			"note":    investigationAnswer,
-		}))
-		if err != nil {
+		if err := reviewOwnerDelivery(t, s, todo, "note"); err != nil {
 			t.Fatalf("the archived reply-closed result must accept: %v", err)
 		}
 		assertOwnerResultClosed(t, s, todo.ID, assistantwire.TodoPhaseDone)
@@ -103,16 +108,12 @@ func TestOwnerResultArchivedReplyClose(t *testing.T) {
 			name = "unknown runtime without exact unnamed receipt"
 		}
 		t.Run(name+" refuses without turn duration", func(t *testing.T) {
-			s, f, todo, at := ownerDeliveryTask(t, nil)
+			devs := newOwnerDeliveryDevs()
+			s, f, todo, at := ownerDeliveryTaskWithDevs(t, nil, devs)
 			removeOwnerDeliveryClose(t, s, f, todo, runtime)
-			archiveOwnerDeliveryWorker(s, true)
+			archiveOwnerDeliveryWorker(devs, true)
 			ownerDeliveryHistory(f, todo.Origin, ownerDeliveryInput(at.Add(time.Nanosecond), true))
-
-			_, err := s.runTool(t.Context(), "server", todo.Origin, "task_review", reviewRaw(t, todo.ID, map[string]any{
-				"verdict": reviewAccepted,
-				"note":    investigationAnswer,
-			}))
-			assertOwnerResultRefused(t, s, todo.ID, err)
+			assertOwnerResultRefused(t, s, todo.ID, reviewOwnerDelivery(t, s, todo, "note"))
 		})
 	}
 }
@@ -124,18 +125,19 @@ func TestOwnerResultReplyCloseCompactionTail(t *testing.T) {
 			name = "archived"
 		}
 		t.Run(name+" reply close followed only by compaction accepts", func(t *testing.T) {
-			s, f, todo, at := ownerReplyCloseTask(t)
+			var devs *fleetDevs
+			var optDevs Devices
+			if archived {
+				devs = newOwnerDeliveryDevs()
+				optDevs = devs
+			}
+			s, f, todo, at := ownerReplyCloseTask(t, optDevs)
 			installCompactTailPoison(t, s, f, todo, at, compactMetaTail(at)...)
 			if archived {
-				archiveOwnerDeliveryWorker(s, true)
+				archiveOwnerDeliveryWorker(devs, true)
 			}
 			ownerDeliveryHistory(f, todo.Origin, ownerDeliveryInput(at.Add(time.Nanosecond), true))
-
-			_, err := s.runTool(t.Context(), "server", todo.Origin, "task_review", reviewRaw(t, todo.ID, map[string]any{
-				"verdict": reviewAccepted,
-				"note":    investigationAnswer,
-			}))
-			if err != nil {
+			if err := reviewOwnerDelivery(t, s, todo, "note"); err != nil {
 				t.Fatalf("a compaction-only reply tail must not block the proven result: %v", err)
 			}
 			assertOwnerResultClosed(t, s, todo.ID, assistantwire.TodoPhaseDone)
@@ -152,18 +154,13 @@ func TestOwnerResultReplyCloseCompactionTail(t *testing.T) {
 		{name: "new tool activity", item: proto.Item{ID: "resume-tool#0", Seq: 8, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "resume-tool", ToolName: "Read"}},
 	} {
 		t.Run(tc.name+" after compaction refuses", func(t *testing.T) {
-			s, f, todo, at := ownerReplyCloseTask(t)
+			s, f, todo, at := ownerReplyCloseTask(t, nil)
 			activity := tc.item
 			activity.TS = at.Add(2 * time.Minute)
 			tail := append(compactMetaTail(at), activity)
 			installCompactTailPoison(t, s, f, todo, at, tail...)
 			ownerDeliveryHistory(f, todo.Origin, ownerDeliveryInput(at.Add(time.Nanosecond), true))
-
-			_, err := s.runTool(t.Context(), "server", todo.Origin, "task_review", reviewRaw(t, todo.ID, map[string]any{
-				"verdict": reviewAccepted,
-				"note":    investigationAnswer,
-			}))
-			assertOwnerResultRefused(t, s, todo.ID, err)
+			assertOwnerResultRefused(t, s, todo.ID, reviewOwnerDelivery(t, s, todo, "note"))
 		})
 	}
 }

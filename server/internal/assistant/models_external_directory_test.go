@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_models
+
 package assistant
 
 import (
@@ -13,11 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestExternalDirectoryIsMainChatOnlyAndMachineLocal(t *testing.T) {
@@ -40,12 +40,12 @@ func TestExternalDirectoryIsMainChatOnlyAndMachineLocal(t *testing.T) {
 	}{{"server", l}, {"other", other}} {
 		r := request(s, "GET", "/api/v1/machines/"+tc.machine+"/launchers?purpose=assistant", "")
 		var out struct {
-			Launchers []launcherWithHealth `json:"launchers"`
+			Launchers []models.LauncherWithHealth `json:"launchers"`
 		}
 		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &out) != nil {
 			t.Fatalf("%s directory: %d %s", tc.machine, r.Code, r.Body.String())
 		}
-		i := slices.IndexFunc(out.Launchers, func(x launcherWithHealth) bool { return x.Name == l.Name })
+		i := slices.IndexFunc(out.Launchers, func(x models.LauncherWithHealth) bool { return x.Name == l.Name })
 		if i < 0 {
 			t.Fatalf("external connection missing from %s: %s", tc.machine, r.Body.String())
 		}
@@ -61,111 +61,19 @@ func TestExternalDirectoryIsMainChatOnlyAndMachineLocal(t *testing.T) {
 			}
 		}
 	}
-	for _, purpose := range modelPurposes {
-		p, err := s.modelPurposeDef(t.Context(), purpose.ID)
+	for _, purpose := range models.ModelPurposes {
+		p, err := s.models().ModelPurposeDef(t.Context(), purpose.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s.modelProviderCompatible(p, ModelProvider{ID: launcherProvider(l.Name), Kind: "launcher", Agent: "claude"}, nil) {
+		if s.models().ModelProviderCompatible(p, models.ModelProvider{ID: models.LauncherProvider(l.Name), Kind: "launcher", Agent: "claude"}, nil) {
 			t.Fatalf("external connection was offered as a configurable provider for %s", p.ID)
 		}
 	}
 	// The shared provider overview has no machine's external execution metadata to mix.
-	for _, v := range s.launcherViews(t.Context()) {
+	for _, v := range s.models().LauncherViews(t.Context()) {
 		if v.Name == l.Name {
 			t.Fatalf("a machine-local connection entered the global provider view: %+v", v)
-		}
-	}
-}
-
-func TestExternalUnavailableUsesExistingProjection(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		edit func(*proto.Launcher)
-	}{
-		{"credentials missing", func(l *proto.Launcher) { l.External.CredentialState = "missing" }},
-		{"adapter unavailable", func(l *proto.Launcher) { l.External.UnavailableCode = "adapter_not_configured" }},
-		{"SDK only", func(l *proto.Launcher) { l.External.Capabilities.Runtimes = []string{"agentsdk"} }},
-		{"not an assistant engine", func(l *proto.Launcher) { l.External.Engine = "another-engine" }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, f, l := externalPickFixture(t)
-			tc.edit(&l)
-			setExternalAdvertisement(f, l)
-			r := appRequest(t, s, "GET", "/api/v1/machines/server/launchers?purpose=assistant", "", "en")
-			var out struct {
-				Launchers   []ConfiguredLauncher  `json:"launchers"`
-				Unavailable []unavailableLauncher `json:"unavailable"`
-			}
-			if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &out) != nil {
-				t.Fatalf("directory: %d %s", r.Code, r.Body.String())
-			}
-			if slices.ContainsFunc(out.Launchers, func(x ConfiguredLauncher) bool { return x.Name == l.Name }) {
-				t.Fatal("unavailable external connection stayed selectable")
-			}
-			i := slices.IndexFunc(out.Unavailable, func(x unavailableLauncher) bool { return x.Name == l.Name })
-			if i < 0 || out.Unavailable[i].DisplayName != l.External.Name || out.Unavailable[i].Reason == "" || out.Unavailable[i].Code == "" {
-				t.Fatalf("unavailable source lost its reason/name: %s", r.Body.String())
-			}
-		})
-	}
-}
-
-func TestExternalDirectoryNameStaysTheSameWhenUnavailable(t *testing.T) {
-	s, f, l := externalPickFixture(t)
-	l.DisplayName = "Another display label"
-	for _, available := range []bool{true, false} {
-		if !available {
-			external := *l.External
-			external.CredentialState = "missing"
-			l.External = &external
-		}
-		setExternalAdvertisement(f, l)
-		r := appRequest(t, s, "GET", "/api/v1/machines/server/launchers?purpose=assistant&refresh=1", "", "en")
-		var out struct {
-			Launchers   []ConfiguredLauncher  `json:"launchers"`
-			Unavailable []unavailableLauncher `json:"unavailable"`
-		}
-		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &out) != nil {
-			t.Fatalf("directory: %d %s", r.Code, r.Body.String())
-		}
-		name := ""
-		if available {
-			for _, item := range out.Launchers {
-				if item.Name == l.Name {
-					name = item.DisplayName
-				}
-			}
-		} else {
-			for _, item := range out.Unavailable {
-				if item.Name == l.Name {
-					name = item.DisplayName
-				}
-			}
-		}
-		if name != l.External.Name {
-			t.Fatalf("available %v: display name %q, want %q", available, name, l.External.Name)
-		}
-	}
-}
-
-func TestExternalModelListKeepsDirectoryOrderWithoutGuessedModels(t *testing.T) {
-	s, f, l := externalPickFixture(t)
-	if err := s.putSetting(t.Context(), launchersCustomModelsKey, []customModel{{Machine: "server", Launcher: l.Name, Model: "vendor/typed-old"}}); err != nil {
-		t.Fatal(err)
-	}
-	f.mu.Lock()
-	f.presets = []assistantwire.LauncherPreset{{ID: "sample/preset", Kind: "launcher", BaseURL: "https://example.invalid",
-		Models: []extwire.ProviderModel{{ID: "vendor/guessed"}}}}
-	f.mu.Unlock()
-	r := request(s, "GET", fmt.Sprintf("/api/v1/machines/server/launchers/%s/models", l.Name), "")
-	var res proto.LauncherModels
-	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &res) != nil || len(res.Models) != len(l.External.Models) {
-		t.Fatalf("models: %d %s", r.Code, r.Body.String())
-	}
-	for i, model := range res.Models {
-		if model.ID != l.External.Models[i].ID || model.Name != l.External.Models[i].Name || model.Default != l.External.Models[i].Default {
-			t.Fatalf("external model order/identity changed: %+v", res.Models)
 		}
 	}
 }
@@ -178,22 +86,22 @@ func TestExternalDirectoryDoesNotWaitForOrReplaceTheOrdinarySource(t *testing.T)
 			f.mu.Lock()
 			f.launcherList = append(f.launcherList, ordinary)
 			f.mu.Unlock()
-			if err := s.putSetting(t.Context(), launchersZshrcKey, map[string][]proto.Launcher{"server": {ordinary}}); err != nil {
+			if err := s.models().PutSetting(t.Context(), models.LaunchersZshrcKey, map[string][]proto.Launcher{"server": {ordinary}}); err != nil {
 				t.Fatal(err)
 			}
 			if r := putPick(t, s, "main", `{"launcher":"ordinary-pick"}`); r.Code != 200 {
 				t.Fatal(r.Body.String())
 			}
-			s.zshrcLaunchersLastSeen(t.Context())
+			s.models().ZshrcLaunchersLastSeen(t.Context())
 			started, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
-			s.hub = externalInventoryContextHub{Hub: f, list: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+			s.hub = externalInventoryContextHub(f, func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 				var params map[string]any
 				if err := json.Unmarshal(p.Params, &params); err != nil {
 					return nil, err
 				}
 				if params["source"] == "external" {
-					return json.Marshal(launcherListing{Source: "external", Launchers: []proto.Launcher{l}})
+					return json.Marshal(models.LauncherListing{Source: "external", Launchers: []proto.Launcher{l}})
 				}
 				once.Do(func() { close(started) })
 				select {
@@ -204,8 +112,8 @@ func TestExternalDirectoryDoesNotWaitForOrReplaceTheOrdinarySource(t *testing.T)
 				if shellFails {
 					return nil, errors.New("example shell inventory failed")
 				}
-				return json.Marshal(launcherListing{Launchers: []proto.Launcher{ordinary}})
-			}}
+				return json.Marshal(models.LauncherListing{Launchers: []proto.Launcher{ordinary}})
+			})
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			// The normal HTTP route must answer before the ordinary shell is released.
@@ -229,11 +137,11 @@ func TestExternalDirectoryDoesNotWaitForOrReplaceTheOrdinarySource(t *testing.T)
 			<-started
 			close(release)
 			waitFor(t, "the ordinary source refresh", func() bool {
-				s.models.zshrcMu.Lock()
-				defer s.models.zshrcMu.Unlock()
-				return !s.models.zshrcRefreshing
+				s.models().ModelsConfigState().ZshrcMu.Lock()
+				defer s.models().ModelsConfigState().ZshrcMu.Unlock()
+				return !s.models().ModelsConfigState().ZshrcRefreshing
 			})
-			seen, _ := s.zshrcLaunchersLastSeen(t.Context())
+			seen, _ := s.models().ZshrcLaunchersLastSeen(t.Context())
 			for _, machine := range seen {
 				if machine.MachineID != "server" {
 					continue
@@ -254,76 +162,45 @@ func TestExternalDirectoryDoesNotWaitForOrReplaceTheOrdinarySource(t *testing.T)
 func TestExternalDirectoryRequiresTheEnabledNodeSignal(t *testing.T) {
 	s, f, l := externalPickFixture(t)
 	pickExternal(t, s, l, "vendor/model-one")
-	if err := s.syncExternalDirectory(t.Context(), f.devices[0], false); err != nil {
+	if err := s.models().SyncExternalDirectory(t.Context(), f.devices[0], false); err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()
 	f.devices[0].ExternalInventory = false
 	f.mu.Unlock()
 	var calls atomic.Int32
-	s.hub = externalInventoryContextHub{Hub: f, list: func(_ context.Context, _ DeviceCall) (json.RawMessage, error) {
+	s.hub = externalInventoryContextHub(f, func(_ context.Context, _ DeviceCall) (json.RawMessage, error) {
 		calls.Add(1)
-		return json.Marshal(launcherListing{})
-	}}
+		return json.Marshal(models.LauncherListing{})
+	})
 	requireExternalError(t, s.sendModel(t.Context(), "server", "main", map[string]any{}, i18n.En), "disabled")
 	if calls.Load() != 0 {
 		t.Fatal("a stale external snapshot caused an inventory RPC on a disabled node")
 	}
-	if err := s.syncExternalDirectory(t.Context(), Device{ID: "server", Online: true}, true); err != nil || calls.Load() != 0 {
+	if err := s.models().SyncExternalDirectory(t.Context(), Device{ID: "server", Online: true}, true); err != nil || calls.Load() != 0 {
 		t.Fatalf("disabled source refresh probed a legacy node: %v calls=%d", err, calls.Load())
 	}
-}
-
-func TestExternalDirectoryFailureIsNotAHealthyEmptySnapshot(t *testing.T) {
-	s, f, l := externalPickFixture(t)
-	ordinary := proto.Launcher{Name: "ordinary-before", Source: "path"}
-	if err := s.putSetting(t.Context(), launchersZshrcKey, map[string][]proto.Launcher{"server": {ordinary}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.syncExternalDirectory(t.Context(), f.devices[0], false); err != nil {
-		t.Fatal(err)
-	}
-	f.answerNode(DeviceLaunchersList, func(_ string, _ json.RawMessage) (any, error) {
-		return nil, &rpc.Error{Code: "adapter_timeout", Message: "example private adapter diagnostic"}
-	})
-	if err := s.syncExternalDirectory(t.Context(), f.devices[0], true); err == nil || strings.Contains(err.Error(), "private") {
-		t.Fatalf("source error was hidden or leaked diagnostics: %v", err)
-	}
-	s.models.zshrcMu.Lock()
-	list := slices.Clone(s.models.zshrc["server"])
-	s.models.zshrcMu.Unlock()
-	if !slices.ContainsFunc(list, func(x proto.Launcher) bool { return x.Name == ordinary.Name }) {
-		t.Fatal("a failed external source removed the ordinary last-seen provider")
-	}
-	for _, item := range list {
-		if item.Name == l.Name {
-			if item.External == nil || item.External.UnavailableCode != "adapter_timeout" || externalLauncherError(item) == nil {
-				t.Fatalf("a failed external source remained healthy: %+v", item)
-			}
-			return
-		}
-	}
-	t.Fatal("the failed source lost its unavailable diagnostic row")
 }
 
 func TestExternalDirectoryRequiresASourceTaggedAnswer(t *testing.T) {
 	s, f, l := externalPickFixture(t)
 	pickExternal(t, s, l, "vendor/model-one")
 	f.answerNode(DeviceLaunchersList, func(_ string, _ json.RawMessage) (any, error) {
-		return launcherListing{Launchers: []proto.Launcher{l}}, nil
+		return models.LauncherListing{Launchers: []proto.Launcher{l}}, nil
 	})
 	requireExternalError(t, s.sendModel(t.Context(), "server", "main", map[string]any{}, i18n.En), "protocol_unsupported")
 }
 
 func TestExternalLaunchersChangedDoesNotWaitForConversationReads(t *testing.T) {
 	st := &memStore{}
-	s := &Service{}
+	s := withKnowledge(&Service{})
 	s.setStore(func() Store { return st })
 	// Block Store reads as a stalled tombstone read would. A machine-level
 	// directory invalidation neither reads nor forwards a conversation's data.
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	s.models.zshrcRefreshing = true // the existing refresher owns the next inventory pass
+	defer st.Stall()()
+	s.models().ModelsConfigState().ZshrcRefreshing = true // the existing refresher owns the next inventory pass
 	done := make(chan bool, 1)
 	go func() {
 		done <- s.NodeEvent("server", "launchers.changed", json.RawMessage(`{}`))
@@ -336,9 +213,9 @@ func TestExternalLaunchersChangedDoesNotWaitForConversationReads(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("directory invalidation waited for an unrelated conversation read")
 	}
-	s.models.zshrcMu.Lock()
-	again := s.models.zshrcRefreshAgain
-	s.models.zshrcMu.Unlock()
+	s.models().ModelsConfigState().ZshrcMu.Lock()
+	again := s.models().ModelsConfigState().ZshrcRefreshAgain
+	s.models().ModelsConfigState().ZshrcMu.Unlock()
 	if !again {
 		t.Fatal("directory invalidation did not schedule another inventory pass")
 	}
@@ -349,9 +226,9 @@ func TestExternalDirectoryInvalidationKeepsDeletedSessionEventsBlocked(t *testin
 	if err := s.deleteConversation(t.Context(), "server", "side"); err != nil {
 		t.Fatal(err)
 	}
-	s.models.zshrcMu.Lock()
-	s.models.zshrcRefreshing = true
-	s.models.zshrcMu.Unlock()
+	s.models().ModelsConfigState().ZshrcMu.Lock()
+	s.models().ModelsConfigState().ZshrcRefreshing = true
+	s.models().ModelsConfigState().ZshrcMu.Unlock()
 	if s.NodeEvent("server", "launchers.changed", json.RawMessage(`{}`)) {
 		t.Fatal("manager-owned launcher event was forwarded")
 	}
@@ -370,11 +247,11 @@ func TestExternalLaunchersChangedRefreshesColdDirectoryWithoutBlocking(t *testin
 	f.mu.Lock()
 	f.launcherList = []proto.Launcher{{Name: "claude"}}
 	f.mu.Unlock()
-	_ = s.zshrcLaunchers(t.Context(), true)
-	s.models.cacheMu.Lock()
-	s.models.cacheAt = map[string]time.Time{"server\x00" + l.Name: time.Now(), "other\x00" + l.Name: time.Now()}
-	s.models.have = map[string]map[string]bool{"server\x00" + l.Name: {"old": true}, "other\x00" + l.Name: {"keep": true}}
-	s.models.cacheMu.Unlock()
+	_ = s.models().ZshrcLaunchers(t.Context(), true)
+	s.models().ModelsConfigState().CacheMu.Lock()
+	s.models().ModelsConfigState().CacheAt = map[string]time.Time{"server\x00" + l.Name: time.Now(), "other\x00" + l.Name: time.Now()}
+	s.models().ModelsConfigState().Have = map[string]map[string]bool{"server\x00" + l.Name: {"old": true}, "other\x00" + l.Name: {"keep": true}}
+	s.models().ModelsConfigState().CacheMu.Unlock()
 	gate := make(chan struct{})
 	f.mu.Lock()
 	f.launcherGate = gate
@@ -387,35 +264,35 @@ func TestExternalLaunchersChangedRefreshesColdDirectoryWithoutBlocking(t *testin
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("node read loop waited for the directory: %v", elapsed)
 	}
-	s.models.cacheMu.Lock()
-	_, invalidated := s.models.cacheAt["server\x00"+l.Name]
-	_, untouched := s.models.cacheAt["other\x00"+l.Name]
-	s.models.cacheMu.Unlock()
+	s.models().ModelsConfigState().CacheMu.Lock()
+	_, invalidated := s.models().ModelsConfigState().CacheAt["server\x00"+l.Name]
+	_, untouched := s.models().ModelsConfigState().CacheAt["other\x00"+l.Name]
+	s.models().ModelsConfigState().CacheMu.Unlock()
 	if invalidated || !untouched {
 		t.Fatal("model-cache invalidation was not machine-scoped")
 	}
 	// A second event arriving while the first refresh runs must schedule another pass.
 	s.NodeEvent("server", "launchers.changed", json.RawMessage(`{}`))
-	s.models.zshrcMu.Lock()
-	again := s.models.zshrcRefreshAgain
-	s.models.zshrcMu.Unlock()
+	s.models().ModelsConfigState().ZshrcMu.Lock()
+	again := s.models().ModelsConfigState().ZshrcRefreshAgain
+	s.models().ModelsConfigState().ZshrcMu.Unlock()
 	if !again {
 		t.Fatal("a directory change during a refresh was dropped")
 	}
 	close(gate)
 	waitFor(t, "the external directory refresh", func() bool {
-		s.models.zshrcMu.Lock()
-		defer s.models.zshrcMu.Unlock()
-		return !s.models.zshrcRefreshing
+		s.models().ModelsConfigState().ZshrcMu.Lock()
+		defer s.models().ModelsConfigState().ZshrcMu.Unlock()
+		return !s.models().ModelsConfigState().ZshrcRefreshing
 	})
-	seen, _ := s.zshrcLaunchersLastSeen(context.Background())
-	if !slices.ContainsFunc(seen, func(x zshrcLaunchers) bool {
+	seen, _ := s.models().ZshrcLaunchersLastSeen(context.Background())
+	if !slices.ContainsFunc(seen, func(x models.ZshrcLaunchers) bool {
 		return x.MachineID == "server" && slices.ContainsFunc(x.Launchers, func(y proto.Launcher) bool { return y.Name == l.Name })
 	}) {
 		t.Fatalf("cold source never reached the last-seen snapshot: %+v", seen)
 	}
 	var saved map[string][]proto.Launcher
-	if ok, err := s.store().Setting(t.Context(), launchersZshrcKey, &saved); err != nil || !ok || !slices.ContainsFunc(saved["server"], func(x proto.Launcher) bool { return x.Name == l.Name }) {
+	if ok, err := s.store().Setting(t.Context(), models.LaunchersZshrcKey, &saved); err != nil || !ok || !slices.ContainsFunc(saved["server"], func(x proto.Launcher) bool { return x.Name == l.Name }) {
 		t.Fatalf("updated directory was not persisted: %v %v", saved, err)
 	}
 }

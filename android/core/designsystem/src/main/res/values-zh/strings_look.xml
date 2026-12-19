@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="designsystem_tone_default">默认</string>
+    <string name="designsystem_tone_graphite">石墨</string>
+    <string name="designsystem_tone_slate">石板</string>
+    <string name="designsystem_tone_warm">暖调</string>
+    <string name="designsystem_tone_midnight">午夜</string>
+    <string name="designsystem_tone_oled">纯黑 OLED</string>
+    <string name="designsystem_tone_forest">森林</string>
+    <string name="designsystem_tone_lavender">薰衣草</string>
+    <string name="designsystem_tone_paper">纸墨</string>
+    <string name="designsystem_color_indigo">靛蓝</string>
+    <string name="designsystem_color_rose">玫瑰红</string>
+    <string name="designsystem_color_green">翠绿</string>
+    <string name="designsystem_text_size_small">小</string>
+    <string name="designsystem_text_size_standard">标准</string>
+    <string name="designsystem_text_size_large">大</string>
+    <string name="designsystem_turn_loading_icon_auto">自动</string>
+    <string name="designsystem_turn_loading_icon_persona">形象</string>
+    <string name="designsystem_turn_loading_icon_arc">琥珀弧</string>
+    <string name="designsystem_turn_loading_icon_ring">细环</string>
+    <string name="designsystem_turn_loading_icon_grid">像素阵</string>
+    <string name="designsystem_turn_loading_icon_pulse">呼吸点</string>
+    <string name="designsystem_turn_loading_surface_plain">无胶囊</string>
+    <string name="designsystem_turn_loading_surface_capsule">微胶囊</string>
+    <string name="designsystem_turn_loading_surface_glow">暖光胶囊</string>
+</resources>

@@ -3,7 +3,7 @@
 <resources>
     <string name="agents_attach_add">添加图片或文件</string>
     <string name="agents_attach_launcher_hold">%1$s 不能带附件</string>
-    <string name="agents_attach_launcher_refusal">这个启动器的第一条消息不能带附件。换一个启动器；或者先只发文字启动，再在会话里发附件。</string>
+    <string name="agents_attach_launcher_refusal">该启动器的首条消息不支持携带附件。请切换其他启动器，或先发送纯文字启动会话，再在会话中发送附件。</string>
     <string name="agents_attach_uploading_hold">正在等文件上传完</string>
     <string name="agents_attach_moved">上传到“%1$s”的文件已移除。要发给这台电脑，请重新添加。</string>
     <string name="agents_attach_remove">移除 %1$s</string>

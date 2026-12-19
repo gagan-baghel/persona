@@ -13,12 +13,16 @@
   "elsewhere_short": "別のデバイス",
   "status_pending": "選択済み、アシスタントに送信中",
   "status_sent": "送信済み",
-  "status_failed": "アシスタントに送信できませんでした。ハブが自動で再試行します",
+  "status_failed": "アシスタントに送信できませんでした。Persona サーバーが自動で再試行します",
   "sending": "送信中…",
   "retry": "再試行",
-  "waiting": "返信が終わり、ハブの確認が済むと回答できます",
-  "unsupported": "このハブはまだカードからの回答に対応していません",
+  "waiting": "返信が終わり、Persona サーバーの確認が済むと回答できます",
+  "unsupported": "この Persona サーバーはまだカードからの回答に対応していません",
+  "unavailable": "このカードを表示できませんでした。",
   "check_number": "数値を確認してください",
   "cannot_open": "Web ではこのリンク先を開けません",
-  "from_card": "カードから"
+  "from_card": "カードから",
+  "reply_chosen": "選択済み",
+  "reply_receipt": "カードで回答",
+  "reply_go_to_card": "元のカードへ"
 }

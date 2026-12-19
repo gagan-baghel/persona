@@ -13,12 +13,16 @@
   "elsewhere_short": "其他设备",
   "status_pending": "已选择，正在发送给助手",
   "status_sent": "已发送",
-  "status_failed": "无法发送到助手，hub 将自动重试",
+  "status_failed": "无法发送到助手，Persona 服务器将自动重试",
   "sending": "正在发送…",
   "retry": "重试",
-  "waiting": "待回复完成并经 hub 确认后即可回复",
-  "unsupported": "当前 hub 暂不支持在卡片上直接回复",
+  "waiting": "待回复完成并经 Persona 服务器确认后即可回复",
+  "unsupported": "当前 Persona 服务器暂不支持在卡片上直接回复",
+  "unavailable": "无法显示此卡片。",
   "check_number": "请检查输入的数字",
   "cannot_open": "网页端无法打开此目标",
-  "from_card": "来自卡片"
+  "from_card": "来自卡片",
+  "reply_chosen": "已点选",
+  "reply_receipt": "卡片已选",
+  "reply_go_to_card": "回到原卡片"
 }

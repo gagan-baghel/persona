@@ -12,12 +12,12 @@ import (
 	"os"
 	"path"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -596,18 +596,5 @@ func readDataSkills(fsys fs.FS, dir string, most int) ([]ExtensionSkill, int, er
 	return out, size, nil
 }
 
-// skillDigest is a skill's digest: its files' names and contents, in name order.
-func skillDigest(files map[string][]byte) string {
-	names := make([]string, 0, len(files))
-	for n := range files {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	h := sha256.New()
-	for _, n := range names {
-		h.Write([]byte(n))
-		h.Write([]byte{0})
-		h.Write(files[n])
-	}
-	return hex.EncodeToString(h.Sum(nil))[:16]
-}
+// skillDigest is a skill's digest: its files' names and contents, in name order, as the node checks it.
+func skillDigest(files map[string][]byte) string { return assistantskills.SkillDigest(files) }

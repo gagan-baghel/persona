@@ -64,7 +64,7 @@ import PersonaWire
         #expect(c.canPick && c.sent == nil && c.title == "默认" && c.detail == "claude-opus-5-5")
         #expect(c.choices.map(\.id) == ["opus", "haiku", "gateway/glm-5.3"])
         c.picked = "gateway/glm-5.3"
-        #expect(c.sent == "gateway/glm-5.3" && c.title == "glm-5.3" && c.detail == "gateway/glm-5.3")
+        #expect(c.sent == "gateway/glm-5.3" && c.title == "GLM 5.3" && c.detail == "gateway/glm-5.3")
         c.picked = "opus"
         #expect(c.detail == "opus → claude-opus-5-5")
         c.picked = "default" // the default entry picked by id is still no model
@@ -326,5 +326,156 @@ import PersonaWire
         #expect(choice.suggestedCustomID("Codex Mini") == "codex-mini-latest")
         #expect(choice.suggestedCustomID("gpt-6.2-sol") == nil)
         #expect(choice.suggestedCustomID("a;b") == nil)
+    }
+
+    @Test func concreteDefaultModelStaysSelectableAndCanBePinned() throws {
+        let codex = try list("""
+        {"agent":"codex","models":[
+          {"id":"gpt-6.1","name":"GPT-6.1","default":true,"efforts":["low","medium","high"]},
+          {"id":"gpt-6.1-sol","name":"GPT-6.1-Sol","efforts":["high"]},
+          {"id":"vendor/custom-default","name":"vendor/custom-default","default":true,"custom":true}
+        ]}
+        """)
+        var c = LauncherModelChoice(list: codex)
+        #expect(c.choices.map(\.id) == ["gpt-6.1", "gpt-6.1-sol", "vendor/custom-default"])
+        #expect(c.hasCatalogModels)
+        #expect(c.isCurrentDefault(codex.models[0]))
+        #expect(!c.isCurrentDefault(codex.models[1]))
+        #expect(!c.isCurrentDefault(codex.models[2]), "custom models do not get the current-default badge")
+
+        // Follow-default: picked == "" sends nil and displays Default + what runs.
+        #expect(c.picked.isEmpty && c.selected == nil && c.sent == nil)
+        #expect(c.title == "默认" && c.detail == "GPT-6.1" && c.efforts == ["low", "medium", "high"])
+
+        // Explicitly pinning the launcher's current default keeps its concrete ID in sent and visually distinguishes it.
+        c.picked = "gpt-6.1"
+        #expect(c.selected?.id == "gpt-6.1")
+        #expect(c.sent == "gpt-6.1")
+        #expect(c.title == "GPT-6.1" && c.detail == "gpt-6.1")
+        #expect(c.unlisted == nil && c.typed == nil)
+        #expect(c.efforts == ["low", "medium", "high"])
+
+        // Search finds the concrete default model by both raw ID and formatted display name, and never offers it as unlisted.
+        #expect(c.matching("").map(\.id) == ["gpt-6.1", "gpt-6.1-sol", "vendor/custom-default"])
+        #expect(c.matching("gpt-6.1").map(\.id) == ["gpt-6.1", "gpt-6.1-sol"])
+        #expect(c.matching("GPT-6.1").map(\.id) == ["gpt-6.1", "gpt-6.1-sol"])
+        #expect(c.customModelID("gpt-6.1") == nil)
+
+        // Switching back to follow-default clears sent back to nil.
+        c.picked = ""
+        #expect(c.sent == nil && c.selected == nil && c.title == "默认" && c.detail == "GPT-6.1")
+
+        // A catalog with only a single concrete default model still counts as having catalog models.
+        let single = LauncherModels(agent: "codex", models: [AgentModel(id: "gpt-6.1", name: "GPT-6.1", isDefault: true)])
+        let singleChoice = LauncherModelChoice(list: single, picked: "gpt-6.1")
+        #expect(singleChoice.choices.map(\.id) == ["gpt-6.1"] && singleChoice.hasCatalogModels && singleChoice.sent == "gpt-6.1")
+
+        // A locked launcher still blocks sending a pinned concrete default model.
+        var locked = codex
+        locked.locked = "fixed"
+        let lockedChoice = LauncherModelChoice(list: locked, picked: "gpt-6.1")
+        #expect(!lockedChoice.canPick && lockedChoice.sent == nil)
+    }
+
+    @Test func concreteDefaultPinningWorksWithPresetsAndModelSettings() throws {
+        let codex = try list("""
+        {"agent":"codex","models":[
+          {"id":"gpt-6.1","name":"GPT-6.1","default":true,"efforts":["low","medium","high"]},
+          {"id":"gpt-6.1-sol","name":"GPT-6.1-Sol","efforts":["high"]}
+        ]}
+        """)
+        // Model Settings sets another model: follow-default uses it, while explicitly pinning the launcher default overrides it.
+        var configured = LauncherModelChoice(list: codex, configured: "gpt-6.1-sol")
+        #expect(configured.sent == nil && configured.detail == "模型配置：GPT-6.1 Sol" && configured.efforts == ["high"])
+        configured.picked = "gpt-6.1"
+        #expect(configured.sent == "gpt-6.1" && configured.title == "GPT-6.1" && configured.detail == "gpt-6.1")
+        #expect(configured.efforts == ["low", "medium", "high"])
+
+        // Model Settings inherits/matches the launcher's current default: follow-default stays nil, explicit pin sends concrete ID.
+        var inherited = LauncherModelChoice(list: codex, configured: "gpt-6.1", configuredLabel: "继承")
+        #expect(inherited.sent == nil && inherited.detail == "继承：GPT-6.1")
+        inherited.picked = "gpt-6.1"
+        #expect(inherited.sent == "gpt-6.1" && inherited.title == "GPT-6.1" && inherited.detail == "gpt-6.1")
+
+        // A preset choosing a concrete default sends its concrete ID whether or not presetDefault is set.
+        let presetConcrete = LauncherModelChoice(list: codex, picked: "gpt-6.1", configured: "gpt-6.1-sol", presetDefault: true)
+        #expect(presetConcrete.sent == "gpt-6.1")
+
+        // Claude Code's synthetic `default` placeholder stays out of choices and collapses to nil unless overriding Model Settings or chosen by a preset.
+        let claudeList = try claude
+        #expect(!LauncherModelChoice(list: claudeList).isCurrentDefault(claudeList.models[0]))
+        #expect(LauncherModelChoice(list: claudeList, picked: "default").sent == nil)
+        #expect(LauncherModelChoice(list: claudeList, picked: "default", configured: "model-chat").sent == "default")
+        #expect(LauncherModelChoice(list: claudeList, picked: "default", presetDefault: true).sent == "default")
+
+        // A catalog carrying both a synthetic `default` placeholder and a concrete default model keeps only the concrete row pickable.
+        let mixed = try list("""
+        {"agent":"claude","models":[
+          {"id":"default","name":"Follow Default","default":true},
+          {"id":"claude-sonnet","name":"Claude Sonnet","default":true,"efforts":["low","high"]},
+          {"id":"claude-opus","name":"Claude Opus"}
+        ]}
+        """)
+        var mixedChoice = LauncherModelChoice(list: mixed)
+        #expect(mixedChoice.choices.map(\.id) == ["claude-sonnet", "claude-opus"])
+        #expect(mixedChoice.defaultModel?.id == "claude-sonnet")
+        #expect(mixedChoice.defaultDetail == "Claude Sonnet")
+        #expect(mixedChoice.sent == nil)
+        mixedChoice.picked = "claude-sonnet"
+        #expect(mixedChoice.sent == "claude-sonnet" && mixedChoice.title == "Claude Sonnet" && mixedChoice.detail == "claude-sonnet")
+
+        // A synthetic `default` placeholder with no resolved model does not repeat "Default" as its own detail.
+        let placeholderOnly = LauncherModels(agent: "claude", models: [AgentModel(id: "default", name: "Default", isDefault: true)])
+        let placeholderChoice = LauncherModelChoice(list: placeholderOnly)
+        #expect(placeholderChoice.defaultDetail == nil && !placeholderChoice.hasCatalogModels && placeholderChoice.choices.isEmpty)
+    }
+
+    @Test func serverSuppliedEffortRuleAndOptionsRenderDirectlyWithoutAgentDerivation() throws {
+        let cursorList = try list("""
+        {"agent":"cursor","effort_rule":"listed","models":[
+          {"id":"auto","name":"Auto","default":true},
+          {
+            "id":"gpt-5.3-codex",
+            "name":"Codex 5.3",
+            "default_effort":"high",
+            "effort_options":[
+              {"id":"minimal","model":"gpt-5.3-codex-minimal"},
+              {"id":"low","model":"gpt-5.3-codex-low"},
+              {"id":"medium","model":"gpt-5.3-codex"},
+              {"id":"high","model":"gpt-5.3-codex-high"},
+              {"id":"xhigh","model":"gpt-5.3-codex-xhigh"}
+            ],
+            "efforts":["minimal","low","medium","high","xhigh"],
+            "effort_models":{
+              "minimal":"gpt-5.3-codex-minimal",
+              "low":"gpt-5.3-codex-low",
+              "medium":"gpt-5.3-codex",
+              "high":"gpt-5.3-codex-high",
+              "xhigh":"gpt-5.3-codex-xhigh"
+            },
+            "aliases":["gpt-5.3-codex-minimal","gpt-5.3-codex-low","gpt-5.3-codex-high","gpt-5.3-codex-xhigh"]
+          }
+        ]}
+        """)
+        let launcher = Launcher(name: "cursor", agent: "cursor")
+        var choice = LauncherModelChoice(list: cursorList, startLauncher: launcher)
+        #expect(choice.effortRule == "listed")
+        // Default model "auto" has no effort_options and effort_rule is "listed": no effort levels offered.
+        #expect(StartModes.efforts(known: choice.efforts, for: launcher, rule: choice.effortRule, serverSupplied: choice.hasServerEffortOptions).isEmpty)
+
+        // Picking a model with effort_options renders every server-supplied level verbatim (including "minimal").
+        choice.picked = "gpt-5.3-codex"
+        #expect(choice.hasServerEffortOptions)
+        #expect(StartModes.efforts(known: choice.efforts, for: launcher, rule: choice.effortRule, serverSupplied: choice.hasServerEffortOptions).map(\.id) == ["minimal", "low", "medium", "high", "xhigh"])
+        #expect(choice.selected?.modelID(forEffort: "medium") == "gpt-5.3-codex")
+        #expect(choice.selected?.modelID(forEffort: "xhigh") == "gpt-5.3-codex-xhigh")
+
+        // Unlisted typed model under effort_rule == "listed" offers no efforts rather than falling back to Claude's 5 levels.
+        choice.picked = "typed-unlisted"
+        #expect(StartModes.efforts(known: choice.efforts, for: launcher, rule: choice.effortRule, serverSupplied: choice.hasServerEffortOptions).isEmpty)
+
+        // ModelConfigurationModel also honors effort_options and effort_rule == "listed".
+        #expect(ModelConfigurationModel.filteredEffortLevels(for: "gpt-5.3-codex", in: cursorList, resolved: nil, currentEffort: nil) == ["minimal", "low", "medium", "high", "xhigh"])
+        #expect(ModelConfigurationModel.filteredEffortLevels(for: "auto", in: cursorList, resolved: nil, currentEffort: nil) == [])
     }
 }

@@ -136,10 +136,15 @@ final class StandingAuthorizationsUITests: XCTestCase {
     @MainActor func testTheProfileRowCountsThemAndAnEmptyListSaysPersonaAsksFirst() async throws {
         try await prepare()
         let app = launch("assistant")
+        let trust = app.buttons["assistant-profile-tab-trust"].firstMatch
+        XCTAssertTrue(trust.waitForExistence(timeout: 10))
+        trust.tap()
         let row = element(app, "assistant-standing-authorizations")
         for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 20), "no Standing Authorizations row:\n\(app.debugDescription)")
-        XCTAssertTrue(row.label.contains("2"), "the count: \(row.label)")
+        eventually("standing authorization count", within: 10) {
+            row.label.contains("2") ? [] : [row.label]
+        }
         try shot(app, "profile-row")
 
         _ = try await call("/api/v1/assistant/standing-authorizations/sa_mock_weather", method: "DELETE")

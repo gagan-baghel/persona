@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -363,10 +364,7 @@ func TestAssistantRecoveryResendKeepsRefusedTurnForFallbackModel(t *testing.T) {
 	rec := &assistantTurnRecovery{retried: map[string]bool{}, used: map[string]bool{}, running: true}
 	f.n.mu.Lock()
 	f.n.paths[id] = path
-	if f.n.recoveries == nil {
-		f.n.recoveries = map[string]*assistantTurnRecovery{}
-	}
-	f.n.recoveries[id] = rec
+	f.n.recoveryReg().Set(id, rec)
 	f.n.mu.Unlock()
 
 	rctx := withAssistantRecovery(context.Background(), rec, false)
@@ -399,5 +397,149 @@ func TestPruneLargeTranscriptTailFastPath(t *testing.T) {
 	}
 	if got := readPruneFile(t, refusedPath); got != strings.Join(clean, "\n")+"\n" {
 		t.Fatalf("large refused transcript did not truncate cleanly (len=%d)", len(got))
+	}
+}
+
+func TestPruneRefusalWithLocalCommandTail(t *testing.T) {
+	clean := cleanTurn("one")
+	lines := append([]string{}, clean...)
+	lines = append(lines, refusalTurnLines("refused")...)
+	lines = append(lines,
+		pruningLine("queue-operation", `"operation":"enqueue","content":"/compact"`),
+		prunePrompt("u-cmd", "<command-name>/compact</command-name>"),
+		prunePrompt("u-cav", "<local-command-caveat>Caveat</local-command-caveat>"),
+		prunePrompt("u-err", "\ufeff<local-command-stderr>Error during compaction</local-command-stderr>"),
+		prunePrompt("u-out", "<local-command-stdout>Done</local-command-stdout>"),
+	)
+	path := writePruneFile(t, lines)
+	if !hasTrailingClaudeRefusalFile(path) {
+		t.Fatalf("expected hasTrailingClaudeRefusalFile=true despite local-command tail")
+	}
+	pruned, hasClean, err := pruneClaudeRefusalFile(path)
+	if err != nil || !pruned || !hasClean {
+		t.Fatalf("local-command tail after refusal: pruned=%v hasClean=%v err=%v", pruned, hasClean, err)
+	}
+	if got := readPruneFile(t, path); got != strings.Join(clean, "\n")+"\n" {
+		t.Fatalf("expected refusal + local-command tail to be truncated:\n%s", got)
+	}
+}
+
+func TestPruneRefusalHonorsCompactBarrier(t *testing.T) {
+	compactBoundary := pruningLine("system", `"subtype":"compact_boundary"`)
+	compactSummary := pruningLine("user", `"uuid":"u-sum"`, `"isCompactSummary":true`, `"message":{"role":"user","content":"Summary of earlier conversation"}`)
+
+	t.Run("seals pre-barrier refusal turn", func(t *testing.T) {
+		lines := append([]string{}, refusalTurnLines("first-refused")...)
+		lines = append(lines, compactBoundary, compactSummary)
+		path := writePruneFile(t, lines)
+		before := readPruneFile(t, path)
+		if hasTrailingClaudeRefusalFile(path) {
+			t.Fatalf("expected compact barrier to seal prior refusal")
+		}
+		pruned, hasClean, err := pruneClaudeRefusalFile(path)
+		if err != nil || pruned || !hasClean {
+			t.Fatalf("pre-barrier refusal sealed by compact: pruned=%v hasClean=%v err=%v", pruned, hasClean, err)
+		}
+		if got := readPruneFile(t, path); got != before {
+			t.Fatalf("compacted transcript was modified:\n%s", got)
+		}
+		if _, err := os.Stat(path + refusalBackupSuffix); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("sealed transcript should not create backup: %v", err)
+		}
+	})
+
+	t.Run("post-barrier orphan refusal cuts strictly after barrier", func(t *testing.T) {
+		prefix := append([]string{}, cleanTurn("one")...)
+		prefix = append(prefix, refusalTurnLines("older-refused")...)
+		prefix = append(prefix, compactBoundary, compactSummary)
+		lines := append([]string{}, prefix...)
+		lines = append(lines,
+			pruningLine("system", `"subtype":"model_refusal_no_fallback"`),
+			pruneSynthetic("e-orphan", `"error":"invalid_request",`,
+				pruneText("API Error: Opus 5.5 can't help with this. Start a new session to continue.")),
+		)
+		path := writePruneFile(t, lines)
+		pruned, hasClean, err := pruneClaudeRefusalFile(path)
+		if err != nil || !pruned || !hasClean {
+			t.Fatalf("post-barrier orphan refusal: pruned=%v hasClean=%v err=%v", pruned, hasClean, err)
+		}
+		want := strings.Join(prefix, "\n") + "\n"
+		if got := readPruneFile(t, path); got != want {
+			t.Fatalf("post-barrier orphan cut across barrier:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("post-barrier orphan refusal with no prior turn keeps summary file", func(t *testing.T) {
+		prefix := []string{compactBoundary, compactSummary}
+		lines := append([]string{}, prefix...)
+		lines = append(lines,
+			pruneSynthetic("e-orphan-only", ``,
+				pruneText("API Error: opus's safeguards flagged this message")),
+		)
+		path := writePruneFile(t, lines)
+		pruned, hasClean, err := pruneClaudeRefusalFile(path)
+		if err != nil || !pruned || !hasClean {
+			t.Fatalf("post-barrier orphan without prior prompt: pruned=%v hasClean=%v err=%v", pruned, hasClean, err)
+		}
+		want := strings.Join(prefix, "\n") + "\n"
+		if got := readPruneFile(t, path); got != want {
+			t.Fatalf("summary was not preserved:\n%s\nwant:\n%s", got, want)
+		}
+	})
+}
+
+func TestBackupRefusalFileAtomicPreservesPriorBackup(t *testing.T) {
+	path := writePruneFile(t, cleanTurn("one"))
+	backup := path + refusalBackupSuffix
+	if err := os.WriteFile(backup, []byte("previous-backup\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	beforeInfo, err := os.Stat(backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if err := backupRefusalFile(f, path); err == nil {
+		t.Fatalf("expected error from closed source file")
+	}
+	if got := readPruneFile(t, backup); got != "previous-backup\n" {
+		t.Fatalf("failed backup corrupted prior backup: %q", got)
+	}
+
+	f2, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f2.Close()
+	if err := backupRefusalFile(f2, path); err != nil {
+		t.Fatalf("backupRefusalFile: %v", err)
+	}
+	if got, want := readPruneFile(t, backup), readPruneFile(t, path); got != want {
+		t.Fatalf("atomic backup mismatch")
+	}
+	afterInfo, err := os.Stat(backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if afterInfo.Mode().Perm() != 0o600 {
+			t.Fatalf("backup mode %o, want 0600", afterInfo.Mode().Perm())
+		}
+		if os.SameFile(beforeInfo, afterInfo) {
+			t.Fatalf("expected atomic rename to replace backup inode rather than truncate in place")
+		}
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".refusal-bak-") {
+			t.Fatalf("leftover temp backup file: %s", e.Name())
+		}
 	}
 }

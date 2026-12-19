@@ -4,7 +4,7 @@
   "review_running": "An independent review is already running for this session.",
   "no_change": "There are no changes to review in this directory.",
   "no_change_not_git": "This directory isn't a Git repository, so there's no change to review.",
-  "read_only_unsupported": "{agent} can't start an enforced read-only review. Independent reviews require Claude Code plan mode.",
+  "read_only_unsupported": "{agent} can't start an enforced read-only review. Choose a read-only-capable reviewer such as Claude Code, Codex, or Antigravity with its companion.",
   "not_supported": "This computer can't start an independent review.",
   "start_failed": "Couldn't start the independent review: {error}",
   "store_failed": "The review state couldn't be read or saved. Try again.",
@@ -13,6 +13,7 @@
   "review_complete": "Review complete",
   "finding_one": "1 finding",
   "findings": "{count} findings",
+  "blocking": "{count} blocking",
   "send_to_agent": "Send to agent",
   "dismiss": "Dismiss"
 }

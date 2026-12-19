@@ -25,6 +25,9 @@ const (
 	MethodKBExtensionDay        = "kb.extension_day"
 	MethodKBProviderCheckpoint  = "kb.provider_import_checkpoint"
 	MethodKBProviderSentMarkers = "kb.provider_sent_markers"
+	// MethodKBBodylessItems lists stored knowledge-base items that have a URL but no body content yet (internal
+	// manager-to-assistant read used to backfill link-only stubs; not on the extensions' allowlist).
+	MethodKBBodylessItems = "kb.bodyless_items"
 	// CodeKBConflict: an extension's kb.update touches fields the user or another extension holds; data is
 	// KBConflict.
 	CodeKBConflict = "conflict"
@@ -52,6 +55,19 @@ type KBEntityID string
 // String returns the ID as it is on the wire.
 func (id KBEntityID) String() string { return string(id) }
 
+// A topic's organizing batch, the user's to confirm, reject or undo, and the user's list of every batch (the
+// assistant's kb_routes.go, docs/assistant/knowledge.md "Organizing topics").
+func init() {
+	Routes = append(Routes, "PUT /api/v1/kb/topics/{id}/organizing", "GET /api/v1/kb-organizing")
+}
+
+// The organizing switch with its limits, the user's to read and change (the assistant's kb_organizing_settings.go,
+// docs/assistant/knowledge.md "Daily tidying of topics (Labs)"). The central Routes literal in bus.go takes no new name,
+// so they are appended here, from the domain's own file.
+func init() {
+	Routes = append(Routes, "GET /api/v1/kb/organizing/settings", "PUT /api/v1/kb/organizing/settings")
+}
+
 var (
 	KBListMethod            = buswire.Method[KBListParams, KBListResult]{Name: MethodKBList}
 	KBRecentMethod          = buswire.Method[KBRecentParams, KBRecentResult]{Name: MethodKBRecent}
@@ -64,6 +80,7 @@ var (
 
 	KBProviderCheckpointMethod  = buswire.Method[KBProviderRequest, wire.KBImportCheckpointResult]{Name: MethodKBProviderCheckpoint}
 	KBProviderSentMarkersMethod = buswire.Method[KBProviderRequest, wire.KBSentMarkersResult]{Name: MethodKBProviderSentMarkers}
+	KBBodylessItemsMethod       = buswire.Method[KBBodylessItemsParams, KBBodylessItemsResult]{Name: MethodKBBodylessItems}
 )
 
 // KBProviderRequest is the manager's authenticated installation and its bounded query.
@@ -105,11 +122,13 @@ type KBConflict struct {
 }
 
 type KBListParams struct {
-	Kind   KBEntityKind `json:"kind"`
-	Tag    string       `json:"tag,omitempty"`
-	Limit  int          `json:"limit,omitempty"`  // default 30, at most 200
-	Offset int          `json:"offset,omitempty"` // default 0; pages reflect the current ranking, without a snapshot
-	Since  string       `json:"since,omitempty"`  // RFC 3339: only entities updated at or after it
+	BodyState       []string     `json:"body_state,omitempty"`
+	IncludeUntitled bool         `json:"include_untitled,omitempty"`
+	Kind            KBEntityKind `json:"kind"`
+	Tag             string       `json:"tag,omitempty"`
+	Limit           int          `json:"limit,omitempty"`  // default 30, at most 200
+	Offset          int          `json:"offset,omitempty"` // default 0; pages reflect the current ranking, without a snapshot
+	Since           string       `json:"since,omitempty"`  // RFC 3339: only entities updated at or after it
 }
 
 type KBListResult struct {
@@ -171,6 +190,8 @@ type KBUpdateParams struct {
 	Kind KBEntityKind `json:"kind"`
 	ID   KBEntityID   `json:"id"`
 	kbwire.Update
+	// TopicOrganize (topics only): an organizing pass's edits of the topic and how they apply (kbwire.TopicOrganize).
+	kbwire.TopicOrganize
 	// Evidence: what the written values rest on, kept as the provenance of the fields this write holds (at most 20).
 	Evidence []kbwire.Evidence `json:"evidence,omitempty"`
 	// Unlock: fields this extension holds that it hands back to the built-in pipeline (unlocking pinned clears it).
@@ -184,4 +205,27 @@ type KBUpdateResult struct {
 	Before map[string]json.RawMessage `json:"before,omitempty"`
 	// Ignored: fields the update carried that its kind does not use, not applied, each with why.
 	Ignored []kbwire.IgnoredField `json:"ignored,omitempty"`
+	// Organize: what an organizing call on a topic did, edit by edit.
+	Organize *kbwire.TopicOrganizeResult `json:"organize,omitempty"`
+}
+
+// KBBodylessItemsParams asks for stored items carrying a URL without body content.
+type KBBodylessItemsParams struct {
+	Kinds         []KBEntityKind `json:"kinds,omitempty"`          // default: docs, meetings
+	ExcludeSource string         `json:"exclude_source,omitempty"` // optional connector/source id to skip
+	Limit         int            `json:"limit,omitempty"`          // default 500, at most 2000
+}
+
+// KBBodylessItem is one link-only knowledge-base item returned by kb.bodyless_items.
+type KBBodylessItem struct {
+	Kind   KBEntityKind `json:"kind"`
+	ID     KBEntityID   `json:"id"`
+	Source string       `json:"source,omitempty"`
+	URL    string       `json:"url"`
+	At     string       `json:"at,omitempty"` // RFC 3339 UTC when known
+}
+
+// KBBodylessItemsResult is kb.bodyless_items' answer.
+type KBBodylessItemsResult struct {
+	Items []KBBodylessItem `json:"items"`
 }

@@ -14,9 +14,11 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 func TestA2ATwoNodesThroughManagerAndHub(t *testing.T) {
+	testkit.Slow(t, "a whole agent-to-agent task over two nodes, a manager and a hub, on the 1 s delivery tick")
 	h, srv, _ := newBusHub(t)
 	h.cfg.Machines = []MachineConfig{{ID: "parent", Name: "Parent", Kind: "local"}, {ID: "worker", Name: "Worker", Kind: "local"}}
 	parent := newMeshNode("a2a-parent-machine", "parent", "parent-session")
@@ -113,10 +115,7 @@ func TestA2AScopedCredentialStreamsOnlyA2A(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("A2A-Version", "1.0")
-	req.Header.Set(extwire.HeaderRole, roleFull)
-	req.Header.Set(extwire.HeaderDevice, "forged")
+	req.Header = http.Header{"Authorization": {"Bearer " + token}, "A2A-Version": {"1.0"}, extwire.HeaderRole: {roleFull}, extwire.HeaderDevice: {"forged"}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	resp, err := srv.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)

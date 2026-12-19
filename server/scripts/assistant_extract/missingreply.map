@@ -1,0 +1,60 @@
+# The missing reply recovery's mappings (internal/assistant/missingreply, #7891): when an Assistant conversation's turn
+# settles with no written answer to the owner's last message (only tool output, or a placeholder such as "No response
+# requested."), the assistant asks the conversation once to answer again (assistant/answer_again.md) and, when that
+# cannot be done, leaves a notice in its feed; the owner's last vouched app input, kept per conversation under the
+# assistant.reply_input/ settings, lets overlapping completions, a newer input and a replacement manager agree on that
+# one attempt. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set missing_reply.go,missing_reply_input.go \
+#     -field zzmissingreply -to internal/assistant/missingreply \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/missingreply.map rewrite
+# It runs without -tests: the root's missing_reply_test.go stays in the root (it drives the whole Service: the fake
+# hub's answer-again calls, SendParams, the settled turn and the fleet's inventory) and is edited by hand (below), so
+# no test-only name is exported by the tool.
+# The rewrite moves both files (git mv; the root then gets a new missing_reply.go, below), turns s.store(), s.lang,
+# s.call and s.logf into the Host's platform.Base and the other Service members into Host methods, maps the root
+# forwarders (noticeBody, feedNotice, short, extensionMessage, latestTurnError, handoffTurnMost, humanSendsKeep,
+# SendParams, DeviceSessionItems) to what they forward to, and exports what the rest of the package calls. Then the
+# hand edits, which the move's commit lists:
+# - fleet_sessions.go, secret_handoff.go, spawned.go and start.go come back from the commit before the move (git
+#   checkout). spawned.go (the task cluster's, #19908, and an open PR's), start.go (open PRs) and fleet_sessions.go
+#   keep calling recoverMissingReply, rememberReplyInput and recheckMissingReplies, which become one-line forwarders
+#   in the root's missing_reply.go. The rewrite leaves service.go alone, and the Service gains no field: the component
+#   holds no state, so the root makes it on each use (s.missingReply()), not in New as the tool's TODO says.
+# - firstReplySendID is not the recovery's: the ledger key of a first message with no client message id belongs to
+#   the record of the owner's sends (secret_handoff.go, start.go and two root tests use it; the moved code does not).
+#   Its declaration stays in the root's missing_reply.go, byte for byte, and the component keeps no copy of it.
+# - The generated zzmissingreply_wire.go becomes the root's missing_reply.go, so the root gains no file name:
+#   firstReplySendID, the accessor, the three forwarders and the adapter missingReplyHost over platform.Base and
+#   platform.SessionLookup with the Service in a field.
+# - The Host embeds platform.SessionLookup for the decorated session, as availability, infotag and convattention do,
+#   rather than declaring DecoratedSession itself.
+# - s.humanSent.claimReply (the in-memory record of the owner's sends, a root type) becomes the Host's ClaimReply,
+#   narrowed to the one method the recovery calls, so no root type is in the Host.
+# - relay_drain.go's ownerTurnMax, which the relay keeps using and a root test helper changes, is not copied: the
+#   ident line below keeps the name, and Recheck takes it as a parameter, which the root's forwarder passes when the
+#   recheck runs, where the code read it.
+# - The import of todo/runtime is named todoruntime.
+# - recheckMissingReply, the settled callback, is the component's own method; the root's
+#   TestMissingReplyOnFirstInventoryAfterRestart runs it through hooks.go's RecheckSession.
+# - missingreply/host.go (the package doc, the layer, the Host's docs, Component and New), missingreply/hooks.go, and
+#   doc comments on Stopped and RememberInput, which had none.
+# - card_wake.go calls missingreply.Stopped itself (the rewrite's edit, kept).
+# - missingreply/missing_reply_test.go (new) tests the exchange, the final reply's check, the durable claim and the
+#   input's currency, the recheck's bound, and a recovery left alone while a card holds the turn or the relay queue
+#   holds a message, on a fake Host over platformtest.FakeBase.
+#
+# What stays in the root, and why: missing_reply.go, the side described above, which keeps the file's name;
+# missing_reply_test.go (above). The debt: the three forwarders, until spawned.go, start.go and fleet_sessions.go call
+# s.missingReply() themselves.
+
+# The relay's owner turn cap, Recheck's parameter (a hand edit adds it).
+ident ownerTurnMax ownerTurnMax
+
+# Root functions the set calls, reached in the packages they forward to.
+ident backgroundRunning runtime.BackgroundRunning github.com/nwverse/persona/server/internal/assistant/todo/runtime
+
+# The exported names of what the rest of the package uses.
+export missingReplyStopped Stopped
+export recoverMissingReply Recover
+export rememberReplyInput RememberInput
+export recheckMissingReplies Recheck

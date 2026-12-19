@@ -2,9 +2,12 @@ package assistant
 
 import (
 	"context"
-	"path"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
+	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
+	"github.com/nwverse/persona/server/internal/assistant/spacework"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -16,13 +19,13 @@ func (s *Service) autoTaskUsesAssistantWorkspace(ctx context.Context, t *PlanTas
 		existing = t.Workspace.Existing
 	}
 	for _, dir := range []string{t.Cwd, existing} {
-		if assistantWorkspace(Device{}, dir) {
+		if s.agentWorkdirBlocked(ctx, Device{}, dir) {
 			return true
 		}
 	}
 	for _, d := range s.devices(ctx) {
 		for _, dir := range []string{t.Cwd, existing} {
-			if assistantWorkspace(d, proto.ExpandHome(dir, d.Home)) {
+			if s.agentWorkdirBlocked(ctx, d, proto.ExpandHome(dir, d.Home)) {
 				return true
 			}
 		}
@@ -30,22 +33,60 @@ func (s *Service) autoTaskUsesAssistantWorkspace(ctx context.Context, t *PlanTas
 	return false
 }
 
-// The node resolves arbitrary aliases. The hub also knows custom state roots
-// from node metadata and must reject those before publishing a plan.
+func workdirCatalog(m Device, tracks []trackEntry) spaceprofileadapt.Catalog {
+	var cat spaceprofileadapt.Catalog
+	cat.AddStateDir(".persona")
+	if compat.StateDir != ".persona" {
+		cat.AddStateDir(compat.StateDir)
+	}
+	dataDir := m.DataDir
+	if dataDir == "" && identity.Getenv("PERSONA_HOME") != "" {
+		dataDir = identity.HomeDir()
+	}
+	cat.SetDataDir(identity.NodePath(dataDir))
+	for _, e := range tracks {
+		cat.Add(e.contextProfile(""))
+	}
+	return cat
+}
+
+// agentWorkdirBlocked is the unified SpaceProfile workdir check: refuses assistant/space roots, allows <space>/work/.
+func (s *Service) agentWorkdirBlocked(ctx context.Context, m Device, cwd string) bool {
+	cat := workdirCatalog(m, s.tracks(ctx))
+	return cat.JudgeWorkdir(identity.NodePath(cwd)).Rejected()
+}
+
+// checkSpaceTaskCwd validates an optional scheduled-task target directory. Empty cwd is the registry probe used by
+// TaskSpaceAllowed; execution returns before calling it with an empty target.
+func (s *Service) checkSpaceTaskCwd(ctx context.Context, machine, space, cwd string) error {
+	if cwd == "" {
+		if _, ok := s.spaceTrack(ctx, space); !ok {
+			return i18n.Err("assistant-schedule.unknown_space")
+		}
+		return nil
+	}
+	m, _ := s.machineByName(ctx, machine)
+	cwd = spacework.NormalizeCwd(cwd, m.Home)
+	cat := workdirCatalog(m, s.tracks(ctx))
+	_, verdict := cat.JudgeWorkdirForCaller(cwd, space)
+	if !verdict.Rejected() {
+		return nil
+	}
+	if verdict == spaceprofile.WorkdirVerdictRejectAssistant() {
+		return i18n.Err("rpc-errors.agent_assistant_workspace")
+	}
+	return i18n.Err("assistant-tasks_workspace.space_workdir_required")
+}
+
 func assistantWorkspace(m Device, cwd string) bool {
-	if identity.IsAssistantDir(cwd) {
-		return true
-	}
-	clean := path.Clean(identity.NodePath(cwd))
-	name := path.Base(clean)
-	data := path.Clean(identity.NodePath(m.DataDir))
-	if identity.ValidTrackSlug(name) && identity.IsManagerDirName(path.Base(path.Dir(clean)), "tracks") {
-		return m.DataDir != "" && path.Dir(path.Dir(clean)) == data // a track's directory (tracks/<slug>, #13472)
-	}
-	if !identity.IsManagerDirName(name, "assistant") && !identity.IsManagerDirName(name, identity.SpaceHealth) {
-		return false
-	}
-	return m.DataDir != "" && path.Dir(clean) == data
+	cat := workdirCatalog(m, nil)
+	return cat.JudgeWorkdir(identity.NodePath(cwd)).Rejected()
+}
+
+// spaceSlugAt identifies the Space owning cwd, including a registered custom directory under this machine's data dir.
+func (s *Service) spaceSlugAt(ctx context.Context, m Device, cwd string) string {
+	cat := workdirCatalog(m, s.tracks(ctx))
+	return cat.OwnerSpaceSlug(identity.NodePath(cwd)).Slug
 }
 
 // checkPlanDirectory checks the submitted directory before saving a plan. An

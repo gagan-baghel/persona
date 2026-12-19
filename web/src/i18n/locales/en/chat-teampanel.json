@@ -5,7 +5,7 @@
   "scroll_left": "Scroll to earlier workers",
   "scroll_right": "Scroll to more workers",
   "no_sides": "No side sessions",
-  "sides_scroll_left": "Scroll to earlier side sessions",
-  "sides_scroll_right": "Scroll to more side sessions",
-  "side_sessions": "Side sessions"
+  "read_only": "Read-only by default",
+  "read_only_hint": "Uses the main conversation’s permissions and tools. Reads and answers by default; acts when you explicitly ask. Dispatched tasks stay supervised by the main conversation.",
+  "sent_to_parent": "Added to the message box. Send it when you're ready."
 }

@@ -19,7 +19,8 @@ import { setToken } from "../../lib/api";
 import { reset, upsertSession } from "../../lib/store";
 import type { Todo, TodoAsk } from "../../lib/todos";
 import type { Interaction, Session } from "../../lib/types";
-import { InteractionCard, underCard } from "../chat/Interactions";
+import { InteractionCard } from "../chat/Interactions";
+import { underCard } from "../chat/under-card";
 import RuleSuggestionLine from "./RuleSuggestionLine";
 import { TaskDecision } from "./TaskDecision";
 import { PlanCard } from "./Tasks";
@@ -139,7 +140,7 @@ describe("the line under a card", () => {
     expect(posts).toEqual([{ path: "/api/v1/assistant/rule-suggestions/rs_merge/always", manager: "second", body: undefined }]);
     expect(line()).toBeNull();
     expect(result()!.textContent).toContain("Standing authorization added.");
-    expect(result()!.textContent).toContain("Listed and removed in Settings › Assistant profile › Standing authorizations.");
+    expect(result()!.textContent).toContain("Listed and removed in Settings › Assistant preferences › Standing authorizations.");
     // the hub takes the suggestion off the card: what was made stays said
     await render(card());
     expect(result()!.textContent).toContain("Standing authorization added.");
@@ -153,7 +154,7 @@ describe("the line under a card", () => {
     await press("Always");
     expect(posts).toEqual([{ path: "/api/v1/assistant/rule-suggestions/rs_plan/always", manager: "second", body: undefined }]);
     expect(line()).toBeNull();
-    expect(result()!.textContent).toContain("Remembered: tasks like this now start without asking. Listed and removed in Settings › Assistant profile › Remembered auto-start rules.");
+    expect(result()!.textContent).toContain("Remembered: tasks like this now start without asking. Listed and removed in Settings › Assistant preferences › Remembered auto-start rules.");
     expect(toast).not.toHaveBeenCalled();
     // the hub sends the card again without the suggestion, and the page draws it anew (another conversation and back)
     act(() => root.unmount());
@@ -172,7 +173,7 @@ describe("the line under a card", () => {
     await render(card(planStart));
     expect(line()!.querySelector("[data-rule-creates]")!.textContent).toContain("Always remembers this kind of task");
     await press("Always");
-    expect(result()!.textContent).toContain("Listed and removed in Settings › Assistant profile › Remembered auto-start rules.");
+    expect(result()!.textContent).toContain("Listed and removed in Settings › Assistant preferences › Remembered auto-start rules.");
     act(() => root.unmount());
     root = createRoot(host);
     answer = { status: 200, body: { ok: true, kind: "delegate", creates: "", setting: "agents.delegate" } };
@@ -181,7 +182,7 @@ describe("the line under a card", () => {
     expect(line()!.querySelector("[data-rule-creates]")!.textContent).toBe("Always stores no rule and turns nothing on: it only puts this suggestion away for 30 days.");
     await press("Always");
     expect(result()!.textContent).toContain("No rule was stored and nothing was turned on.");
-    expect(result()!.textContent).toContain("the assistant's configuration file on the hub's computer (agents.delegate)");
+    expect(result()!.textContent).toContain("the assistant's configuration file on the computer running the Persona server (agents.delegate)");
     expect(result()!.querySelector("button")).toBeNull();
   });
 
@@ -291,7 +292,7 @@ describe("on each kind of card", () => {
     // what was made is said under the card, and stays when the plan is read again without the suggestion
     expect(result()!.textContent).toContain("Remembered: tasks like this now start without asking.");
     await render(<PlanCard plan={plan()} />);
-    expect(result()!.textContent).toContain("Listed and removed in Settings › Assistant profile › Remembered auto-start rules.");
+    expect(result()!.textContent).toContain("Listed and removed in Settings › Assistant preferences › Remembered auto-start rules.");
     expect(result()!.previousElementSibling!.querySelector("[data-plan-actions]")).not.toBeNull();
     act(() => root.unmount());
     root = createRoot(host);

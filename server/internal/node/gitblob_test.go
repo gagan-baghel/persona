@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -84,7 +85,7 @@ func TestGitBlobSameVersionAtOnce(t *testing.T) {
 	os.WriteFile(filepath.Join(repo, "deck.pdf"), want, 0o600)
 	runPullGit(t, repo, "add", ".")
 	runPullGit(t, repo, "commit", "-m", "deck")
-	cache, err := privateCacheDir("blobs")
+	cache, err := localpath.PrivateCacheDir("blobs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +108,7 @@ func TestGitBlobSameVersionAtOnce(t *testing.T) {
 	const at = 16
 	for round := range 3 {
 		os.RemoveAll(cache) // every request misses the cache
-		if _, err := privateCacheDir("blobs"); err != nil {
+		if _, err := localpath.PrivateCacheDir("blobs"); err != nil {
 			t.Fatal(err)
 		}
 		errs := make([]error, at)

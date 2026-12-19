@@ -3,13 +3,10 @@ package extension
 import (
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
 	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/browsersite"
 )
 
 // BrowserPermission is permissions.browser: the sites browser.run may open, the manifest's contract type. The zero
@@ -64,89 +61,18 @@ func normalizedBrowser(p *BrowserPermission) *BrowserPermission {
 	return out
 }
 
-// ParseBrowserOrigin returns the canonical origin of an exact HTTPS origin declaration. It accepts a trailing slash
-// and an explicit default port 443; the returned origin has neither. User information, a non-root path, a query, a
-// fragment, a wildcard and every scheme other than HTTPS are refused.
-func ParseBrowserOrigin(raw string) (string, error) {
-	if raw == "" {
-		return "", errors.New("an HTTPS origin is required")
-	}
-	if raw != strings.TrimSpace(raw) {
-		return "", errors.New("surrounding whitespace is not allowed")
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "", err
-	}
-	if !strings.EqualFold(u.Scheme, "https") {
-		return "", errors.New("only https origins are allowed")
-	}
-	if u.User != nil {
-		return "", errors.New("user information is not allowed")
-	}
-	if u.Host == "" {
-		return "", errors.New("a host is required")
-	}
-	if u.Path != "" && u.Path != "/" {
-		return "", errors.New("a path is not allowed")
-	}
-	if strings.ContainsAny(raw, "?#") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
-		return "", errors.New("a query or fragment is not allowed")
-	}
-	hostname := strings.ToLower(u.Hostname())
-	if hostname == "" {
-		return "", errors.New("a host is required")
-	}
-	if strings.Contains(hostname, "*") {
-		return "", errors.New("host wildcards are not supported")
-	}
-	if ip := net.ParseIP(hostname); ip == nil {
-		if len(hostname) > 253 || !hostPattern.MatchString(hostname) {
-			return "", errors.New("a DNS host or IP address is required")
-		}
-	} else {
-		hostname = strings.ToLower(ip.String())
-	}
-	port := u.Port()
-	if strings.HasSuffix(u.Host, ":") {
-		return "", errors.New("a port after ':' is required")
-	}
-	if port != "" {
-		n, err := strconv.Atoi(port)
-		if err != nil || n < 1 || n > 65535 {
-			return "", errors.New("the port must be between 1 and 65535")
-		}
-		if n == 443 {
-			port = ""
-		}
-	}
-	host := hostname
-	if strings.Contains(hostname, ":") {
-		host = "[" + hostname + "]"
-	}
-	if port != "" {
-		host = net.JoinHostPort(hostname, port)
-	}
-	return "https://" + host, nil
-}
+// ParseBrowserOrigin returns the canonical origin of an exact HTTPS origin declaration. The canonical rules live in
+// the leaf browsersite package so the computer-use node module shares them; this keeps the extension package's name.
+func ParseBrowserOrigin(raw string) (string, error) { return browsersite.ParseOrigin(raw) }
 
 // BrowserOriginAllowed says whether raw is an HTTPS URL whose exact origin is one of sites.
 func BrowserOriginAllowed(raw string, sites []string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || u.Host == "" {
-		return false
-	}
-	origin, err := ParseBrowserOrigin("https://" + u.Host)
-	if err != nil {
-		return false
-	}
-	for _, site := range sites {
-		canonical, err := ParseBrowserOrigin(site)
-		if err == nil && canonical == origin {
-			return true
-		}
-	}
-	return false
+	return browsersite.OriginAllowed(raw, sites)
+}
+
+// FillSiteMatches reports whether origin is on one of websites (see browsersite.Matches for the matching rule).
+func FillSiteMatches(origin string, websites []string) bool {
+	return browsersite.Matches(origin, websites)
 }
 
 // browserCovers says whether p granted at least q's browser site authority.

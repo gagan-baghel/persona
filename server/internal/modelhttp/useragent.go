@@ -3,32 +3,61 @@ package modelhttp
 
 import (
 	"net/http"
+	"slices"
 	"strings"
+	"sync/atomic"
 )
 
-var userAgent = "Persona/dev"
+const defaultUserAgent = "Persona/dev"
+
+var userAgent atomic.Pointer[string]
+
+func hasHeaderControl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
 
 // SetVersion is called at process startup with the version injected into the binary.
 func SetVersion(v string) {
-	if v != "" {
-		userAgent = "Persona/" + v
+	v = strings.TrimSpace(v)
+	if v == "" || hasHeaderControl(v) {
+		return
 	}
+	ua := "Persona/" + v
+	userAgent.Store(&ua)
 }
 
 // UserAgent returns the identity sent to model gateways.
-func UserAgent() string { return userAgent }
+func UserAgent() string {
+	if p := userAgent.Load(); p != nil {
+		return *p
+	}
+	return defaultUserAgent
+}
 
 // SetDefaultUserAgent preserves a caller-supplied header, including an empty value.
 func SetDefaultUserAgent(h http.Header) {
+	if h == nil {
+		return
+	}
 	// Forwarded headers may use non-canonical names. net/http recognizes only the
 	// canonical key when deciding whether to add its own User-Agent.
-	for name, values := range h {
+	var matched []string
+	for name := range h {
 		if name != "User-Agent" && strings.EqualFold(name, "User-Agent") {
-			if _, ok := h["User-Agent"]; !ok {
-				h["User-Agent"] = values
-			}
-			delete(h, name)
+			matched = append(matched, name)
 		}
+	}
+	slices.Sort(matched)
+	for _, name := range matched {
+		if _, ok := h["User-Agent"]; !ok {
+			h["User-Agent"] = h[name]
+		}
+		delete(h, name)
 	}
 	if _, ok := h["User-Agent"]; !ok {
 		h.Set("User-Agent", UserAgent())

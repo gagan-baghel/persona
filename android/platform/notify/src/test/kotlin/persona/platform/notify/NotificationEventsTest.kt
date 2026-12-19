@@ -6,6 +6,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -21,6 +22,28 @@ import persona.core.contracts.ServerEvent
 
 /** A notification being handled holds up no other subscriber of the hub's events (#4038). */
 class NotificationEventsTest {
+    @Test fun aStalledHandlerBackpressuresBurstsAndStillDeliversInOrder() = kotlinx.coroutines.test.runTest {
+        val resume = CompletableDeferred<Unit>()
+        var emitted = 0
+        val received = mutableListOf<String>()
+        val notifications = launch {
+            flow {
+                repeat(1024) {
+                    emit(InteractionResolvedEvent(it.toString()))
+                    emitted++
+                }
+            }.notificationEvents().collect {
+                resume.await()
+                received += (it as InteractionResolvedEvent).id
+            }
+        }
+        testScheduler.runCurrent()
+        org.junit.Assert.assertTrue(emitted in 1..1023)
+        resume.complete(Unit)
+        notifications.join()
+        assertEquals((0 until 1024).map(Int::toString), received)
+    }
+
     @Test fun currentInteractionSnapshotsReachNotificationDelivery() = runBlocking {
         val update = InteractionEvent(Interaction("request", kind = "permission"))
         val resolved = InteractionResolvedEvent(update.interaction.id)

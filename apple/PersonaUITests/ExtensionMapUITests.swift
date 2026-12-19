@@ -138,7 +138,7 @@ final class ExtensionMapUITests: XCTestCase {
             throw XCTSkip("skipped when MOCK_EXTENSION_MAP_DOWNGRADE=1")
         }
         let app = try launch(tab: "settings")
-        if !app.descendants(matching: .any)["settings-list"].waitForExistence(timeout: 5) {
+        if !app.settingsHome.waitForExistence(timeout: 5) {
             let sidebar = app.buttons["assistant-sidebar-button"]
             XCTAssertTrue(sidebar.waitForExistence(timeout: 10), app.debugDescription)
             sidebar.tap()
@@ -146,12 +146,10 @@ final class ExtensionMapUITests: XCTestCase {
             XCTAssertTrue(settings.waitForExistence(timeout: 10), app.debugDescription)
             settings.tap()
         }
-        XCTAssertTrue(app.descendants(matching: .any)["settings-list"].waitForExistence(timeout: 15),
+        XCTAssertTrue(app.settingsHome.waitForExistence(timeout: 15),
                       app.debugDescription)
 
-        let plugins = app.descendants(matching: .any)["settings-plugins"]
-        XCTAssertTrue(plugins.waitForExistence(timeout: 10), app.debugDescription)
-        plugins.tap()
+        try app.settingsLegacyIntegrationRow("extensions").tap()
 
         let card = app.descendants(matching: .any)["plugin-card-example-maps-route-planner-card"]
         let extensionsList = app.descendants(matching: .any)["extensions-list"]

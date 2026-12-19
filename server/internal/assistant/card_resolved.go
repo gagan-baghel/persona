@@ -23,7 +23,7 @@ func (s *Service) resolveCard(id string) {
 	if s.hub == nil || id == "" {
 		return
 	}
-	if err := s.hub.Tell(assistantwire.EventFleetResolved, assistantwire.FleetResolved{ID: id}); err != nil {
+	if err := s.hub.Tell(assistantwire.EventFleetResolved, assistantwire.FleetResolved{ID: assistantwire.FleetResolvedID(id)}); err != nil {
 		s.logf("card %s over: %v", id, err)
 	}
 }

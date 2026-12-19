@@ -40,6 +40,7 @@ type Status struct {
 	App   string `json:"app"`
 	State string `json:"state"` // idle | working | done | blocked | error
 	Kind  string `json:"kind"`  // permission | question | auth (blocked only)
+	Msg   string `json:"msg,omitempty"`
 }
 
 // Foreground is what runs in a terminal right now.
@@ -187,14 +188,29 @@ type Event struct {
 // started once the core accepted it, and fn for each change, until ctx ends or the stream breaks or goes silent (the
 // core sends a heartbeat every 15 s); it returns why it stopped.
 func (c *Client) Subscribe(ctx context.Context, started func(), fn func(Event)) error {
-	err := c.subscribe(ctx, started, fn)
+	return c.subscribe(ctx, false, func(bool) {
+		if started != nil {
+			started()
+		}
+	}, fn)
+}
+
+// SubscribeWithObserverSupport probes hello on the event connection before
+// subscribing. Its advertised capabilities are valid for that connection's
+// lifetime. started runs once the subscription is accepted.
+func (c *Client) SubscribeWithObserverSupport(ctx context.Context, started func(canObserve bool), fn func(Event)) error {
+	return c.subscribe(ctx, true, started, fn)
+}
+
+func (c *Client) subscribe(ctx context.Context, probeObserver bool, started func(bool), fn func(Event)) error {
+	err := c.subscribeOnce(ctx, probeObserver, started, fn)
 	if ctx.Err() == nil {
 		c.note("events.subscribe", err)
 	}
 	return err
 }
 
-func (c *Client) subscribe(ctx context.Context, started func(), fn func(Event)) error {
+func (c *Client) subscribeOnce(ctx context.Context, probeObserver bool, started func(bool), fn func(Event)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -209,6 +225,14 @@ func (c *Client) subscribe(ctx context.Context, started func(), fn func(Event)) 
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	_ = conn.SetDeadline(time.Now().Add(callTimeout))
+	r := bufio.NewReaderSize(conn, 64<<10)
+	var canObserve bool
+	if probeObserver {
+		canObserve, err = observerSupport(ctx, conn, r, c.seq.Add(1))
+		if err != nil {
+			return err
+		}
+	}
 	id := c.seq.Add(1)
 	idStr := strconv.FormatInt(id, 10)
 	if err := writeRequest(conn, id, "events.subscribe", map[string]any{}); err != nil {
@@ -217,7 +241,6 @@ func (c *Client) subscribe(ctx context.Context, started func(), fn func(Event)) 
 		}
 		return fmt.Errorf("herdr-core events.subscribe: %w", err)
 	}
-	r := bufio.NewReaderSize(conn, 64<<10)
 	for live := false; ; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -253,8 +276,11 @@ func (c *Client) subscribe(ctx context.Context, started func(), fn func(Event)) 
 			_ = conn.SetWriteDeadline(time.Time{})
 			_ = conn.SetReadDeadline(time.Now().Add(heartbeatGap))
 			live = true
+			if ctx.Err() == nil {
+				c.note("events.subscribe", nil)
+			}
 			if started != nil {
-				started()
+				started(canObserve)
 			}
 			continue
 		}

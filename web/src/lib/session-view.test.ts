@@ -17,8 +17,9 @@ describe("which view an agent's page draws", () => {
     expect(resolveView(undefined, "term", true)).toBe("term");
     expect(resolveView(undefined, undefined, true)).toBe("chat");
   });
-  it("is the conversation when there is no terminal to show, whatever was asked", () => {
-    expect(resolveView("term", "term", false)).toBe("chat");
+  it("keeps an explicit terminal address while unavailable, without restoring a remembered terminal", () => {
+    expect(resolveView("term", "term", false)).toBe("term");
+    expect(resolveView(undefined, "term", false)).toBe("chat");
   });
   it("flips", () => {
     expect(otherView("term")).toBe("chat");

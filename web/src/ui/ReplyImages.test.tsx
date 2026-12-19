@@ -4,11 +4,14 @@
 // keeps #8162's gate. Runs are one picture or squares, and the viewer pages through every picture of the reply.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatActionsContext } from "../views/chat/chat-actions";
 import { t } from "../i18n";
+import { setToken } from "../lib/api";
 import { getState } from "../lib/store";
 import { REMOTE_IMAGES_FEATURE } from "../lib/reply-images";
+import { resetSignedURLCache } from "../lib/url-sign";
+import { mockUrlSignFetch } from "../test/url-sign-fixture";
 import { Markdown } from "./Markdown";
 import { forgetMarkdown } from "./markdown-cache";
 import { loadReplyImages } from "./reply-images-lazy";
@@ -35,12 +38,15 @@ const reply = [
 let host: HTMLDivElement;
 let root: Root;
 let srcSets: string[];
-let srcDesc: PropertyDescriptor | undefined;
+let setAttrSpy: ReturnType<typeof vi.spyOn> | undefined;
 const flush = async () => {
   for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
 };
 
 beforeEach(async () => {
+  resetSignedURLCache();
+  setToken("tok-test");
+  vi.stubGlobal("fetch", mockUrlSignFetch());
   forgetMarkdown();
   await loadReplyImages();
   await import("./ReplyImages");
@@ -49,23 +55,20 @@ beforeEach(async () => {
   document.body.append(host);
   root = createRoot(host);
   srcSets = [];
-  srcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
-  Object.defineProperty(HTMLImageElement.prototype, "src", {
-    configurable: true,
-    enumerable: srcDesc?.enumerable,
-    get: srcDesc?.get,
-    set(v: string) {
-      srcSets.push(v);
-      srcDesc?.set?.call(this, v);
-    },
+  const origSetAttr = HTMLImageElement.prototype.setAttribute;
+  setAttrSpy = vi.spyOn(HTMLImageElement.prototype, "setAttribute").mockImplementation(function (this: HTMLImageElement, name: string, value: string) {
+    if (name.toLowerCase() === "src") srcSets.push(value);
+    return origSetAttr.call(this, name, value);
   });
 });
 
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
-  if (srcDesc) Object.defineProperty(HTMLImageElement.prototype, "src", srcDesc);
+  setAttrSpy?.mockRestore();
   Object.assign(getState(), { features: [] });
+  resetSignedURLCache();
+  vi.unstubAllGlobals();
 });
 
 /** Until `ready` holds (the runs' chunk resolves at its own pace under a loaded test run), at most about 3 s. */
@@ -76,6 +79,7 @@ const draw = async (text: string, askImages = false) => {
   await act(async () => root.render(<Markdown text={text} lineBreaks askImages={askImages} />));
   await flush();
   await until(() => host.querySelector("[data-reply-images]") !== null);
+  await flush();
 };
 const thirdParty = () => srcSets.filter((s) => s.includes("img.example.com") && !s.includes("/api/v1/remote-image"));
 
@@ -116,6 +120,26 @@ describe("with the hub's remote image route", () => {
     expect(document.body.textContent).toContain("3 / 4");
   });
 
+  it("groups adjacent virtual pictures and pages from a mounted gallery to an offscreen picture", async () => {
+    host.setAttribute("data-chat-scroll", "");
+    Object.defineProperty(host, "clientHeight", { value: 600 });
+    Object.defineProperty(host, "clientWidth", { value: 800 });
+    const photo = (i: number) => `![photo ${i}](https://img.example.com/${i}.jpg)`;
+    const text = [photo(1), photo(2), ...Array(48).fill("Long paragraph. ".repeat(90)), photo(3)].join("\n\n");
+    await act(async () => root.render(<Markdown text={text} virtualSessionKey="chat" virtualSegmentKey="reply" />));
+    await until(() => host.querySelectorAll("[data-reply-picture]").length >= 2);
+    expect(host.querySelectorAll("[data-virtual-blocks] [data-reply-images]")).toHaveLength(1);
+    expect(host.querySelectorAll("[data-reply-picture]")).toHaveLength(2);
+    expect(host.querySelector('[data-reply-picture-src$="/3.jpg"]')).toBeNull();
+    await act(async () => host.querySelectorAll<HTMLElement>("[data-reply-picture]")[1].click());
+    await act(async () => { await import("../views/chat/ImageViewer"); });
+    await until(() => Boolean(document.querySelector('[role="dialog"]')));
+    expect(document.body.textContent).toContain("2 / 3");
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" })); });
+    expect(document.body.textContent).toContain("3 / 3");
+    expect(thirdParty()).toEqual([]);
+  });
+
   it("offers comments only on readable pictures of a reply in a writable chat", async () => {
     const chat = { draftKey: "computer/gallery", title: "Gallery", canCompose: true, speaker: "Agent", images: () => [] };
     const renderChat = async (canCompose: boolean, replyItem?: string) => {
@@ -130,11 +154,12 @@ describe("with the hub's remote image route", () => {
     await renderChat(false, "reply-2");
     await until(() => Boolean(host.querySelector("[data-reply-picture]")));
     await act(async () => host.querySelector<HTMLElement>("[data-reply-picture]")!.click());
-    await until(() => Boolean(document.querySelector('[role="dialog"] img')));
+    await until(() => Boolean(document.querySelector('[role="dialog"] img[src]')));
     expect(action()).toBeUndefined();
     await renderChat(true);
     expect(action()).toBeUndefined();
     await renderChat(true, "reply-2");
+    await flush();
     expect(action()?.disabled).toBe(false);
     await act(async () => document.querySelector('[role="dialog"] img')!.dispatchEvent(new Event("error")));
     expect(action()?.disabled).toBe(true);

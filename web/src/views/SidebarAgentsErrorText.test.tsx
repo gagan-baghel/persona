@@ -24,7 +24,8 @@ import { t } from "../i18n";
 import { connect, getState, reset } from "../lib/store";
 import type { Todo } from "../lib/todos";
 import type { Machine, Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
+import { listMenuButton } from "./sidebar-grouping.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -84,10 +85,16 @@ let root: Root;
 const flush = async () => {
   for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); });
 };
-// the grouping is one menu button on the Agents title row; the block holds it, the list and its notes
-const grouping = () => host.querySelector<HTMLButtonElement>(`button[aria-haspopup="menu"][aria-label^="${t("sidebar.grouping_header")}: "]`)!;
-const agentsBlock = () => grouping().closest<HTMLElement>("[data-sidebar-agents]")!;
+// the block holds the title row's ⋯ (the grouping's home since #22669), the list and its notes
+const agentsBlock = () => listMenuButton(host)!.closest<HTMLElement>("[data-sidebar-agents]")!;
 const alerts = () => [...agentsBlock().querySelectorAll('[role="alert"]')].map((el) => el.textContent);
+/** The errors as they came, folded under "Original" beside Retry (#24539): every fold opened, their texts. */
+const originals = async () => {
+  for (const fold of agentsBlock().querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) {
+    if (fold.textContent?.includes(t("ui-disclosure.raw"))) await act(async () => fold.click());
+  }
+  return [...agentsBlock().querySelectorAll("pre")].map((el) => el.textContent ?? "");
+};
 const retryButton = () => [...agentsBlock().querySelectorAll("button")].find((b) => b.textContent === t("sidebar.retry"));
 const render = async () => {
   act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
@@ -136,7 +143,8 @@ describe("the complete Agents list's failure text", () => {
     await render();
     expect(getState().pins.sessions).toEqual(["mac/s1"]);
     const [said] = alerts();
-    expect(said).toContain(t("sidebar.agents_read_failed", { error: unreachable }));
+    expect(said).toBe(t("sidebar.agents_read_failed"));
+    expect(await originals()).toEqual([unreachable]);
     sessions = agentsResponse;
     await act(async () => retryButton()!.click());
     await flush();
@@ -149,7 +157,7 @@ describe("the complete Agents list's failure text", () => {
     online(["sessions_list"]);
     await render();
     const [said] = alerts();
-    expect(said).toContain(t("sidebar.agents_read_failed", { error: t("lib-api.page_error", { detail: PROGRAM_ERROR }) }));
-    expect(said).not.toContain(unreachable);
+    expect(said).toBe(t("sidebar.agents_read_failed"));
+    expect(await originals()).toEqual([t("lib-api.page_error", { detail: PROGRAM_ERROR })]);
   });
 });

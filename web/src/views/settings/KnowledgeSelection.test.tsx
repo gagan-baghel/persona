@@ -4,11 +4,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
 import { credentialOwner, setToken } from "../../lib/api";
-import { DOC_RULES, MESSAGE_RULES, type KBSelection } from "../../lib/kb-selection";
+import { DOC_RULES, MESSAGE_RULES, validSelection, type KBSelection } from "../../lib/kb-selection";
 import { KnowledgeSelectionEditor } from "./KnowledgeSelection";
 
 const events = vi.hoisted(() => new Map<string, (msg: Record<string, unknown>) => void>());
-vi.mock("../../lib/store", () => ({ onHubEvent: (type: string, callback: (msg: Record<string, unknown>) => void) => { events.set(type, callback); return () => events.delete(type); } }));
+const hello = vi.hoisted(() => ({ features: [] as string[] }));
+vi.mock("../../lib/store", () => ({ useStore: (select: (s: unknown) => unknown) => select({ features: hello.features, loaded: true }), onHubEvent: (type: string, callback: (msg: Record<string, unknown>) => void) => { events.set(type, callback); return () => events.delete(type); } }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const fixture = (): KBSelection => ({
   version: 1,
@@ -20,6 +21,10 @@ const fixture = (): KBSelection => ({
 let host: HTMLDivElement, root: Root;
 let saved: KBSelection[];
 let readFails: boolean, writeFails: boolean;
+// undefined: the hub has no /kb/selection/sources route (an older hub) and the fetch stub rejects it.
+let sourcesAnswer: unknown;
+// undefined: the GET /kb/selection answer is the plain fixture; a test may serve a document with sources overrides.
+let selectionAnswer: KBSelection | undefined;
 const response = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
 const fetcher = async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(String(input), "http://localhost");
@@ -28,7 +33,7 @@ const fetcher = async (input: RequestInfo | URL, init?: RequestInit) => {
     saved.push(JSON.parse(String(init.body)));
     return writeFails ? response({ error: "Read-only device" }, 403) : response(saved.at(-1));
   }
-  if (url.pathname.endsWith("/kb/selection")) return readFails ? response({ error: "Selection unavailable" }, 503) : response(fixture());
+  if (url.pathname.endsWith("/kb/selection")) return readFails ? response({ error: "Selection unavailable" }, 503) : response(selectionAnswer ?? fixture());
   if (url.pathname.endsWith("/connectors")) return response({ connectors: [
     { id: "example-chat", name: "Example chats", capabilities: ["history"], manager: "assistant" },
     { id: "other-manager", name: "Wrong manager", capabilities: ["history"], manager: "other" },
@@ -38,6 +43,10 @@ const fetcher = async (input: RequestInfo | URL, init?: RequestInit) => {
     { id: "chat/one", name: "Same name", source: "example-chat" },
     { id: "chat/two", name: "Same name", source: "example-chat" },
   ] });
+  if (url.pathname.endsWith("/kb/selection/sources")) {
+    if (sourcesAnswer === undefined) throw new Error(`Unexpected request: ${url.pathname}`);
+    return response(sourcesAnswer);
+  }
   if (url.pathname.endsWith("/kb/docs")) return response({ items: [{ kind: "docs", id: "sanitized-file", name: "Same name" }, { kind: "docs", id: "legacy-file", name: "Legacy document" }] });
   if (url.pathname.endsWith("/kb/docs/sanitized-file")) return response({ detail: { id: "sanitized-file", meta: { id: "source/token:exact", source: "example-docs" } } });
   if (url.pathname.endsWith("/kb/docs/legacy-file")) return response({ detail: { id: "legacy-file", meta: {} } });
@@ -57,7 +66,8 @@ const render = async (manager = "assistant") => { await act(async () => root.ren
 beforeEach(async () => {
   await initI18n("en");
   setToken("fixture-token");
-  saved = []; readFails = false; writeFails = false;
+  hello.features = ["modules", "module.knowledge-ui"];
+  saved = []; readFails = false; writeFails = false; sourcesAnswer = undefined; selectionAnswer = undefined;
   vi.stubGlobal("fetch", vi.fn(fetcher));
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
@@ -112,13 +122,35 @@ it("moves complete priority levels and splits/joins a rule without moving item o
 });
 it("uses candidate source/id, filters other managers and distinguishes equal names", async () => {
   await render(); await click("add_chat");
-  const select = host.querySelector<HTMLSelectElement>("select")!;
+  const select = host.querySelector<HTMLSelectElement>('[aria-label="Source"]')!;
   expect([...select.options].map((o) => o.value)).toEqual(["", "example-chat"]);
   await act(async () => { select.value = "example-chat"; select.dispatchEvent(new Event("change", { bubbles: true })); }); await flush();
   expect(host.textContent).toContain(label("cached"));
   expect(button("added").disabled).toBe(true);
   await click("add"); await click("save");
   expect(saved[0].items?.map((i) => i.id)).toEqual(["chat/one", "chat/two"]);
+});
+it("lists exactly the manager-advertised importable sources", async () => {
+  sourcesAnswer = { available: true, sources: [{ id: "example-chat" }, { id: "no-history", history_anchors: true }] };
+  await render(); await click("add_chat");
+  const select = host.querySelector<HTMLSelectElement>('[aria-label="Source"]')!;
+  // The advertisement is authoritative: no-history lacks the history capability but the manager
+  // advertises it; the other-manager connector is excluded by manager ownership.
+  expect([...select.options].map((o) => o.value)).toEqual(["", "example-chat", "no-history"]);
+  expect(select.options[2].textContent).toContain("No history");
+});
+it("shows the no-sources state when the manager advertises the importer unavailable", async () => {
+  sourcesAnswer = { available: false, reason: "history_unavailable", sources: [] };
+  await render(); await click("add_chat");
+  const select = host.querySelector<HTMLSelectElement>('[aria-label="Source"]')!;
+  expect([...select.options].map((o) => o.value)).toEqual([""]);
+  expect(host.textContent).toContain(label("no_sources"));
+});
+it("falls back to the capabilities check when the advertisement shape is unknown", async () => {
+  sourcesAnswer = { future: true };
+  await render(); await click("add_chat");
+  const select = host.querySelector<HTMLSelectElement>('[aria-label="Source"]')!;
+  expect([...select.options].map((o) => o.value)).toEqual(["", "example-chat"]);
 });
 it("uses original document metadata rather than the KB filename and preserves different item semantics", async () => {
   await render(); await click("add_doc"); await click("add");
@@ -189,7 +221,7 @@ it("ignores older source candidates after a newer source selection", async () =>
   let resolve!: (r: Response) => void;
   vi.stubGlobal("fetch", vi.fn((url, init) => String(url).includes("candidates") ? new Promise<Response>((done) => { resolve = done; }) : fetcher(url, init)));
   await click("add_chat");
-  const select = host.querySelector<HTMLSelectElement>("select")!;
+  const select = host.querySelector<HTMLSelectElement>('[aria-label="Source"]')!;
   await act(async () => { select.value = "example-chat"; select.dispatchEvent(new Event("change", { bubbles: true })); });
   await act(async () => { select.value = ""; select.dispatchEvent(new Event("change", { bubbles: true })); });
   await act(async () => resolve(response({ chats: [{ id: "late", name: "Retired source", source: "example-chat" }] }))); await flush();
@@ -234,4 +266,88 @@ it("clears its own change echo only after confirming the saved document through 
   expect(host.textContent).not.toContain(label("external_change"));
   expect(host.textContent).toContain(label("saved"));
   type(input(), "11"); expect(button("save").disabled).toBe(false);
+});
+
+it("offers the chat-history picker only while the knowledge-ui module is on; documents and chosen items stay", async () => {
+  for (const [features, chat] of [[["modules", "module.knowledge-ui"], true], [["modules"], false], [["other-feature"], true], [[], true]] as const) {
+    hello.features = [...features];
+    await render();
+    expect(Boolean(button("add_chat")), features.join()).toBe(chat);
+    expect(button("add_doc")).toBeTruthy();
+    expect(host.textContent).toContain("Same name");
+  }
+});
+
+const overrideSelect = () => host.querySelector<HTMLSelectElement>("[data-source-override-select]")!;
+const overrideRow = (source: string, name: string) => host.querySelector<HTMLElement>(`[data-source-override-rule="${source}/${name}"]`)!;
+const setNumberValue = (field: HTMLInputElement, value: string) => act(() => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+});
+const chooseOverrideSource = async (id: string) => {
+  const select = overrideSelect();
+  await act(async () => { select.value = id; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  await flush();
+};
+
+// A dash-free synthetic source id (the connector-id rule is ^[a-z][a-z0-9]*$); the shared harness roster uses a
+// dashed fixture id for the item-picker tests, so the override tests serve their own roster/advertisement.
+const stubOverrideSource = () => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname.endsWith("/connectors")) {
+      return response({ connectors: [{ id: "imchat", name: "Example IM", capabilities: ["history"], manager: "assistant" }] });
+    }
+    if (url.pathname.endsWith("/kb/selection/sources")) {
+      return response({ available: true, sources: [{ id: "imchat" }] });
+    }
+    return fetcher(input, init);
+  }));
+};
+
+it("configures a per-source rule override with the shared controls and saves a server-valid document", async () => {
+  stubOverrideSource();
+  await render();
+  expect([...overrideSelect().options].map((o) => o.value)).toEqual(["", "imchat"]);
+  await chooseOverrideSource("imchat");
+  const row = overrideRow("imchat", "group");
+  expect(row).toBeTruthy();
+  // The fixture keeps every global rule on with null days; the seeded override shows those effective values.
+  const days = row.querySelectorAll<HTMLInputElement>('input[type="number"]')[0];
+  expect(days.value).toBe("");
+  setNumberValue(days, "45");
+  await click("save");
+  expect(saved).toHaveLength(1);
+  expect(saved[0].messages.sources).toEqual({
+    imchat: { group: { on: true, days: 45, attachment_days: null } },
+  });
+  expect(validSelection(saved[0])).toBe(true);
+  // The saved echo carries the override and the per-rule reset control is now available.
+  expect(overrideRow("imchat", "group").textContent).toContain(label("reset_rule"));
+});
+
+it("shows a stored override's effective state and resets one rule back to the global value", async () => {
+  stubOverrideSource();
+  const sourced = fixture();
+  sourced.messages.sources = { imchat: { group: { on: false, days: null, attachment_days: null } } };
+  selectionAnswer = sourced;
+  await render();
+  await chooseOverrideSource("imchat");
+  const row = overrideRow("imchat", "group");
+  const sw = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  // The override turns group off even though the global group rule is on in the fixture.
+  expect(sw.getAttribute("aria-checked")).toBe("false");
+  expect(row.textContent).toContain(label("reset_rule"));
+  await click("reset_rule", row);
+  await click("save");
+  expect(saved).toHaveLength(1);
+  expect(saved[0].messages.sources ?? null).toBeNull();
+  expect(validSelection(saved[0])).toBe(true);
+});
+
+it("offers override sources from the connector roster when the sources advertisement is unavailable", async () => {
+  // sourcesAnswer stays undefined: the /kb/selection/sources stub rejects, as for an older hub.
+  await render();
+  await flush();
+  expect([...overrideSelect().options].map((o) => o.value)).toEqual(["", "example-chat"]);
 });

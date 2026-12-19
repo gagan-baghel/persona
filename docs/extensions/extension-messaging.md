@@ -27,6 +27,54 @@ The plan and phases are in #2138.
 **Not in this protocol**: settings pages use the existing declarative UI (`ui`'s `extension_page`, pointed to by the source's `settings_ui`); Inbox items stay with connectors (an item carries the conversation's location, see "9");
 assistant tools and knowledge-base archiving stay with connectors / `assistant`.
 
+**The first-party `collab` source**: multi-agent group collaboration (`server/internal/collab`, RFC #18605) is one source
+served by the manager itself instead of an extension program (`server/internal/extmgr/collab_host.go`). It is off by
+default; `PUT /api/v1/settings/collab` with `{"enabled": true}` turns it on, after which `GET /api/v1/messaging` lists it
+and a `messaging` push with `settings_changed` tells the apps. It answers the same routes, schema checks and
+own-device write gate as an extension's source. While enabled, only the built-in handler serves `collab`
+and only full-access apps can read it. Web writes pin `first_party=collab` so a stale tab cannot send
+group text to a same-name extension after the owner disables collaboration.
+Group management (creating a group, its members and runs) lives under `/api/v1/collab/`. Its state is one snapshot in
+the settings table, saved on every change and rolled back in memory when a save fails.
+On the web, open Settings → Notifications → Message sources. Enable Show Messages in sidebar on this
+browser, then Group collaboration on the hub. The Messages toolbar offers group creation and a shortcut
+to setup. Choose a chair and another speaking Agent for a roundtable. An ordinary group can start with
+one speaking member. Creating a group never sends a request. Mention a seat or start a roundtable.
+
+For each issued turn, the manager builds context from this group's log. A private confirmation shows
+the group, destination and proposed text. Assistant validates the turn and the live destination before
+dispatching to a Persona conversation or coding session over A2A. A separate internal task owner scopes
+each delivery to the group, run, epoch and turn. The callback checks the matching request and terminal
+report. Neither delivery nor an unrelated message in the target conversation counts as a reply.
+Personal Agent sources currently advertise send availability without guaranteed sender identity or
+reply correlation. These seats receive only the text the owner reviews and forwards from a relay draft.
+
+The group budget limits time, hops and tokens. Pausing, taking over or ending a run revokes its permit.
+A late reply cannot advance the run. A declined request, failed dispatch or interrupted delivery ends
+with `dispatch_denied`, `dispatch_failed` or `dispatch_interrupted`. Check the destination before issuing a
+new request after an interruption. The server never replays an uncertain send on restart.
+
+During the feedback window, `POST /api/v1/collab/groups/{id}/runs/{run}/summary` with `{}`
+requests a closing chair turn. A 202 response acknowledges the request. The owner's approval,
+the chair's attributed summary and the run status follow the same path as other turns.
+
+The owner can annotate an Agent's answer (comment, critique, evidence or objection, pinned to its current revision)
+and send it back to its author in one step (`POST /api/v1/collab/groups/{id}/messages/{msg}/request-revision`): an
+explicit @ of the author as a reply to the message, so the author's turn names the message as `msg_id@revision` with
+its run and only that revision's annotations.
+
+**Roundtables from a Feishu topic** (#24839, `server/internal/extmgr/collab_lark.go`). On an owner
+device, `PUT /api/v1/settings/collab/lark` with `{"enable_requests":true,"template_group_id":"<group>"}`
+enables requests only. This is off by default. Older hubs reject the new field. The paired owner's
+`@bot /roundtable <topic>` creates a pending request. Review `requests` and `bindings` with
+`GET /api/v1/settings/collab/lark`. Each decision is a separate PUT containing one action and its ID.
+Use `approve_request` or `reject_request` for a specific destination and roster. The bot may reply
+under the approved root with fixed status notices. After `@bot /summary`, use `share_summary` or
+`discard_summary` with the ID of the exact preview. A `delivery_failed` flag indicates an unconfirmed
+write. Refresh before taking further action. The server refuses stale decisions with HTTP 409.
+Use `revoke_binding` to stop a specific table, or `{"enabled":false}` to withdraw all grants.
+See [bots.md](bots.md#roundtables-from-a-topic).
+
 ## 2. Manifest
 
 ```json
@@ -81,7 +129,7 @@ Every other route is capability-gated: clients do not call optional endpoints or
 }
 ```
 
-For Go extensions, `sdk/go/ext` provides `ext.MessagingProvider` (the three minimal methods) plus optional interfaces (`ext.MessagingSender`, `ext.MessagingReadReporter`, `ext.MessagingPinnedProvider`, `ext.MessagingAccountsProvider`, `ext.MessagingIdentityProvider`, `ext.MessagingMediaProvider`), `ext.MessagingCapabilities`, `ext.MessagingHandler`, and `ext.MountMessaging`. Unimplemented optional routes return HTTP `501` with `{"code": "unsupported"}`.
+For Go extensions, `sdk/go/ext` provides `ext.MessagingProvider` (the three minimal methods) plus optional interfaces (`ext.MessagingSender`, `ext.MessagingReadReporter`, `ext.MessagingPinnedProvider`, `ext.MessagingAccountsProvider`, `ext.MessagingIdentityProvider`, `ext.MessagingMediaProvider`, `ext.MessagingMembersProvider`, `ext.MessagingProfileProvider`, `ext.MessagingChatOpener`), `ext.MessagingCapabilities`, `ext.MessagingHandler`, and `ext.MountMessaging`. Unimplemented optional routes return HTTP `501` with `{"code": "unsupported"}`.
 
 | Capability | Enables |
 | --- | --- |

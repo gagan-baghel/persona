@@ -47,8 +47,8 @@ func TestTypedHandleNamespacesStayTyped(t *testing.T) {
 			continue
 		}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			vs, ok := n.(*ast.ValueSpec)
-			if !ok || len(vs.Names) != 1 || vs.Names[0].Name != "p" {
+			vs, ok := n.(*ast.TypeSpec)
+			if !ok || vs.Name.Name != "callParams" {
 				return true
 			}
 			if st, ok := vs.Type.(*ast.StructType); ok {
@@ -62,7 +62,7 @@ func TestTypedHandleNamespacesStayTyped(t *testing.T) {
 		})
 	}
 	if len(shared) == 0 {
-		t.Fatalf("%s's shared parameter struct (var p struct) not found in %s: if the dispatch moved, point the guard at it", dispatch, path)
+		t.Fatalf("%s's shared parameter struct (type callParams struct) not found in %s: if the dispatch moved, point the guard at it", dispatch, path)
 	}
 	for _, ns := range typedHandleNamespaces {
 		for _, field := range ns.fields {

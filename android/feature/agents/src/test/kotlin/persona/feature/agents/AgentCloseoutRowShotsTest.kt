@@ -86,7 +86,7 @@ class AgentCloseoutRowShotsTest {
             rule.onNodeWithText("merged ✓   not deployed", substring = true).assertIsDisplayed()
             rule.onNodeWithText("✗ says merged, isn't", substring = true).assertIsDisplayed()
             rule.onNodeWithText("not merged   not deployed", substring = true).assertIsDisplayed()
-            rule.onNodeWithContentDescription("The hub found its closeout claim untrue", useUnmergedTree = true).assertIsDisplayed()
+            rule.onNodeWithContentDescription("The Persona server found its closeout claim untrue", useUnmergedTree = true).assertIsDisplayed()
             rule.onNodeWithContentDescription("Not finished", useUnmergedTree = true).assertIsDisplayed()
             // rows without a closeout are as before: no mark, today's line
             assertEquals(1, rule.onAllNodesWithContentDescription("Not finished", useUnmergedTree = true).fetchSemanticsNodes().size)

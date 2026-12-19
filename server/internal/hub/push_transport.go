@@ -24,18 +24,32 @@ import (
 // other answers (400, 403, 410…) stand. As for the relay (#2150): one blip used to lose the push (#3989). The same
 // apns-collapse-id makes a push that did land twice show once. Callers run it in their own goroutine.
 func (p *Pusher) sendDirect(d Device, r apns.Request) (apns.Result, error) {
+	return p.sendDirectWithRetry(d, r, p.retryWaits, 0)
+}
+
+func (p *Pusher) sendDirectWithRetry(d Device, r apns.Request, waits []time.Duration, budget time.Duration) (apns.Result, error) {
 	p.sendMu.RLock()
 	defer p.sendMu.RUnlock()
 	if !p.currentPushTarget(d) {
 		return apns.Result{}, errRegistrationChanged
 	}
+	started := p.now()
 	res, err := p.direct.Send(context.Background(), r)
 	tries := 1
-	for _, wait := range p.retryWaits {
+	for _, wait := range waits {
 		if (err == nil && !directRetryable(res.Status)) || errors.Is(err, apns.ErrInvalidDeviceToken) {
 			break
 		}
-		time.Sleep(wait)
+		if budget > 0 {
+			elapsed := p.now().Sub(started)
+			if elapsed >= budget || elapsed+wait > budget {
+				break
+			}
+		}
+		p.sleepFor(wait)
+		if !p.currentPushTarget(d) {
+			return apns.Result{}, errRegistrationChanged
+		}
 		res, err = p.direct.Send(context.Background(), r)
 		tries++
 	}
@@ -84,17 +98,22 @@ func (e *relayRefusal) Error() string { return fmt.Sprintf("%d %s %s", e.status,
 // no longer takes (its secret was replaced) is renewed once with the device's token, which the hub already has. A
 // failure that may pass is tried again (postRelayRetrying): one dropped connection used to lose the push (#2150).
 func (p *Pusher) postRelay(d Device, req relayproto.PushRequest) (res relayResult, err error) {
+	return p.postRelayWithRetry(d, req, p.retryWaits, 0)
+}
+
+func (p *Pusher) postRelayWithRetry(d Device, req relayproto.PushRequest, waits []time.Duration, budget time.Duration) (res relayResult, err error) {
 	p.sendMu.RLock()
 	defer p.sendMu.RUnlock()
 	if !p.currentPushTarget(d) {
 		return res, errRegistrationChanged
 	}
 	defer func() {
-		if !res.gone {
+		if !res.gone && !errors.Is(err, errRegistrationChanged) {
 			p.pushedAs(d, req.Type, err)
 		}
 	}()
-	res, status, err := p.postRelayRetrying(d, req)
+	started := p.now()
+	res, status, err := p.postRelayRetryingWith(d, req, waits, budget, started)
 	if status != http.StatusUnauthorized {
 		return res, err
 	}
@@ -102,7 +121,7 @@ func (p *Pusher) postRelay(d Device, req relayproto.PushRequest) (res relayResul
 	if rerr != nil {
 		return res, fmt.Errorf("%w; renewing the grant: %v", err, rerr)
 	}
-	res, _, err = p.postRelayRetrying(d, req)
+	res, _, err = p.postRelayRetryingWith(d, req, waits, budget, started)
 	return res, err
 }
 
@@ -110,13 +129,26 @@ func (p *Pusher) postRelay(d Device, req relayproto.PushRequest) (res relayResul
 // (relayRetryable). Its callers each run in their own goroutine, so the waits hold up nothing else; a Live Activity
 // update that lands late is harmless, as its aps.timestamp makes iOS drop it behind a newer one.
 func (p *Pusher) postRelayRetrying(d Device, req relayproto.PushRequest) (relayResult, int, error) {
+	return p.postRelayRetryingWith(d, req, p.retryWaits, 0, p.now())
+}
+
+func (p *Pusher) postRelayRetryingWith(d Device, req relayproto.PushRequest, waits []time.Duration, budget time.Duration, started time.Time) (relayResult, int, error) {
 	res, status, err := p.postRelayOnce(d, req)
 	tries, first := 1, err
-	for _, wait := range p.retryWaits {
+	for _, wait := range waits {
 		if err == nil || !relayRetryable(status) {
 			break
 		}
-		time.Sleep(wait)
+		if budget > 0 {
+			elapsed := p.now().Sub(started)
+			if elapsed >= budget || elapsed+wait > budget {
+				break
+			}
+		}
+		p.sleepFor(wait)
+		if !p.currentPushTarget(d) {
+			return relayResult{}, -1, errRegistrationChanged
+		}
 		res, status, err = p.postRelayOnce(d, req)
 		tries++
 	}
@@ -205,7 +237,7 @@ func (p *Pusher) renewGrant(d Device) (Device, error) {
 	defer p.saveMu.Unlock()
 	p.mu.Lock()
 	cur, ok := p.devices[d.DeviceID]
-	kept := ok && cur.RelayURL == d.RelayURL && cur.APNSToken == d.APNSToken
+	kept := ok && samePushTarget(cur, d)
 	p.mu.Unlock()
 	if !kept {
 		return d, fmt.Errorf("push registration changed during grant renewal")

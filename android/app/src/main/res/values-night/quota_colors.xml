@@ -1,0 +1,9 @@
+<resources>
+    <color name="quota_surface">#1C1D21</color>
+    <color name="quota_ink">#F6F4EF</color>
+    <color name="quota_secondary">#BEC0C7</color>
+    <color name="quota_track">#383A40</color>
+    <color name="quota_normal">#4CC38A</color>
+    <color name="quota_low">#FF9F0A</color>
+    <color name="quota_critical">#FF5F57</color>
+</resources>

@@ -13,3 +13,6 @@ fi
 if git diff --cached --name-only | grep -qE '^(spec/icons/|apple/Shared/Design/Icons\.swift$|scripts/assets/(test_)?gen_(icon_meanings|phosphor_icons)\.py$|android/core/designsystem/src/main/kotlin/persona/core/designsystem/icons/)'; then
   (cd "$root/scripts/assets" && python3 -B -m unittest -q test_gen_icon_meanings.RepositoryTests)
 fi
+if git diff --cached --name-only | grep -qE '^integrations/antigravity/(src/|lib/|scripts/build\.mjs$|tsconfig\.json$|package\.json$|package-lock\.json$|\.build-manifest\.json$)'; then
+  python3 -B "$root/scripts/hooks/check_antigravity_manifest.py" --root "$root" --staged
+fi

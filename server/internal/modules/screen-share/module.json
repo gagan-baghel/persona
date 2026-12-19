@@ -4,5 +4,8 @@
   "api": 1,
   "origin": "builtin",
   "title": "Screen sharing",
+  "categories": ["voice_media"],
+  "tier": "advanced",
+  "hot_reload": false,
   "feature": "module.screen-share"
 }

@@ -30,10 +30,7 @@ func (h *Manager) sourceRulesSettings() []selfSetting {
 		if !declaresTriageRules(p.Schema) {
 			continue
 		}
-		id, name := p.Record.ID, p.Record.ID
-		if p.Manifest != nil && p.Manifest.Name != "" {
-			name = p.Manifest.Name
-		}
+		id, name := p.Record.ID, extensionApprovalName(p)
 		title := i18n.T(h.userLang(), "hub-self_settings_sources.title", i18n.Args{"name": name})
 		out = append(out, selfSetting{key: "inbox.rules." + id, title: title,
 			about: fmt.Sprintf("the user's own rules for sorting the inbox items from %s (plugin %s), in their words; when set they "+

@@ -1,0 +1,240 @@
+{
+  "string": [
+    {
+      "name": "outbound_sender_label",
+      "value": "送信元"
+    },
+    {
+      "name": "outbound_send_as",
+      "value": "送信元"
+    },
+    {
+      "name": "outbound_sender_loading",
+      "value": "送信元を読み込み中…"
+    },
+    {
+      "name": "outbound_sender_load_failed",
+      "value": "送信元オプションを読み込めませんでした。再試行してから送信してください。"
+    },
+    {
+      "name": "outbound_sender_unavailable_badge",
+      "value": "利用不可"
+    },
+    {
+      "name": "outbound_sender_personal_warning",
+      "value": "個人アカウントから送信されます（あなた本人として表示されます）。"
+    },
+    {
+      "name": "outbound_sender_all_unavailable_allow",
+      "value": "利用可能な送信元がありません。許可できません。"
+    },
+    {
+      "name": "outbound_sender_all_unavailable_send",
+      "value": "利用可能な送信元がありません。送信できません。"
+    },
+    {
+      "name": "outbound_sender_pick_other_allow",
+      "value": "既定の送信元は利用できません。別の送信元を選んでから許可してください。"
+    },
+    {
+      "name": "outbound_sender_pick_other_send",
+      "value": "既定の送信元は利用できません。別の送信元を選んでから送信してください。"
+    },
+    {
+      "name": "outbound_sender_pick_required_allow",
+      "value": "許可する前に送信元を選択してください。"
+    },
+    {
+      "name": "outbound_sender_pick_required_send",
+      "value": "送信する前に送信元を選択してください。"
+    },
+    {
+      "name": "outbound_scope_owner_dm",
+      "value": "ダイレクトチャット"
+    },
+    {
+      "name": "outbound_scope_bot_dm",
+      "value": "ボットチャット"
+    },
+    {
+      "name": "outbound_scope_group",
+      "value": "グループチャット"
+    },
+    {
+      "name": "outbound_card_only",
+      "value": "許可する前に承認カードを開いて送信元と本文を確認してください。"
+    },
+    {
+      "name": "outbound_error_invalid_sender",
+      "value": "選択した送信元は利用できません。利用可能な送信元を選んで再試行してください。"
+    },
+    {
+      "name": "outbound_error_sender_changed",
+      "value": "利用可能な送信元が変更されました。送信元を確認して再試行してください。"
+    },
+    {
+      "name": "outbound_error_bot_not_in_chat",
+      "value": "ボットがこのチャットに参加していません。別の送信元を選ぶか、ボットを追加してください。"
+    },
+    {
+      "name": "outbound_error_source_signed_out",
+      "value": "このアカウントはサインアウトしています。再接続するか別の送信元を選んでください。"
+    },
+    {
+      "name": "outbound_error_send_refused",
+      "value": "この送信元での送信は拒否されました。"
+    },
+    {
+      "name": "outbound_error_send_unavailable",
+      "value": "現在メッセージを送信できません。"
+    },
+    {
+      "name": "outbound_error_edited_text",
+      "value": "編集後のメッセージは空にできません。"
+    },
+    {
+      "name": "invalid_sender_selection",
+      "value": "選択した送信元は利用できません。利用可能な送信元を選んで再試行してください。"
+    },
+    {
+      "name": "invalid_edited_text",
+      "value": "編集後のメッセージは空にできません。"
+    },
+    {
+      "name": "permission_message_label",
+      "value": "送信するメッセージ"
+    },
+    {
+      "name": "permission_edit_placeholder",
+      "value": "許可する前にメッセージを編集"
+    },
+    {
+      "name": "permission_edit_text",
+      "value": "本文を編集"
+    },
+    {
+      "name": "permission_done_editing",
+      "value": "編集を完了"
+    },
+    {
+      "name": "permission_reset_text",
+      "value": "元に戻す"
+    },
+    {
+      "name": "permission_edited_text_empty",
+      "value": "メッセージは空にできません。"
+    },
+    {
+      "name": "decision_allowed",
+      "value": "許可しました"
+    },
+    {
+      "name": "decision_allowed_edited",
+      "value": "許可しました（編集済み）"
+    },
+    {
+      "name": "decision_always_allowed",
+      "value": "常に許可しました"
+    },
+    {
+      "name": "decision_denied",
+      "value": "拒否しました"
+    },
+    {
+      "name": "decision_denied_reason",
+      "value": "拒否しました: {reason}"
+    },
+    {
+      "name": "items_load_timeout",
+      "value": "メッセージの読み込みがタイムアウトしました。"
+    },
+    {
+      "name": "items_load_failed",
+      "value": "メッセージを読み込めませんでした。"
+    },
+    {
+      "name": "items_load_unavailable",
+      "value": "この会話の履歴は利用できません。"
+    },
+    {
+      "name": "items_retrying",
+      "value": "再試行中…"
+    },
+    {
+      "name": "items_auto_retrying",
+      "value": "自動的に再試行しています…"
+    },
+    {
+      "name": "voice_lint_hard_block_title",
+      "value": "送信前に確認してください（{count}件）"
+    },
+    {
+      "name": "voice_lint_source_label",
+      "value": "元の内容"
+    },
+    {
+      "name": "voice_lint_draft_label",
+      "value": "現在の下書き"
+    },
+    {
+      "name": "voice_lint_ack_checkbox",
+      "value": "上記の注意点を確認したうえで送信します"
+    },
+    {
+      "name": "voice_lint_edit_unlocks_note",
+      "value": "編集後のメッセージは送信前にもう一度確認されます。"
+    },
+    {
+      "name": "voice_lint_soft_hints_title",
+      "value": "表現・長さのメモ（{count}件）"
+    },
+    {
+      "name": "voice_lint_auto_fixes_title",
+      "value": "確認前に体裁を整えました"
+    },
+    {
+      "name": "voice_lint_auto_fix_cjk_latin_space",
+      "value": "文字と英数字の間のスペースを取り除きました"
+    },
+    {
+      "name": "voice_lint_auto_fix_trailing_period",
+      "value": "短い返信の末尾の句点を除きました"
+    },
+    {
+      "name": "voice_lint_ack_required",
+      "value": "上記の注意点を確認してチェックするか、内容を編集してから許可してください。"
+    },
+    {
+      "name": "approved_text_mismatch",
+      "value": "承認内容が最新の下書きと一致しなかったため送信しませんでした。確認してやり直してください。"
+    },
+    {
+      "name": "invalid_edit_reason",
+      "value": "選択した理由はこの操作では使えません。"
+    },
+    {
+      "name": "edit_reason_label",
+      "value": "編集または拒否した理由（任意）"
+    },
+    {
+      "name": "edit_reason_too_long",
+      "value": "長すぎる"
+    },
+    {
+      "name": "edit_reason_tone",
+      "value": "口調が違う"
+    },
+    {
+      "name": "edit_reason_fact_error",
+      "value": "事実が違う"
+    },
+    {
+      "name": "edit_reason_overstepped",
+      "value": "踏み込みすぎ"
+    },
+    {
+      "name": "edit_reason_other",
+      "value": "その他"
+    }
+  ]
+}

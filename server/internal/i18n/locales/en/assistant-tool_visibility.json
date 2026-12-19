@@ -2,5 +2,6 @@
   "invalid": "Provide a tool visibility policy.",
   "owner_only": "Only a device with full access can manage tool visibility.",
   "refused": "This tool is unavailable in this conversation.",
+  "sensitive_refused": "This high-sensitivity tool is excluded from this conversation by the high-sensitivity tool exposure policy (it is hidden from the tool list and search for ordinary, Space and coding-Agent conversations). It cannot be called here. The owner can explicitly allow this tool for the role or session in MCP tool visibility; in the main conversation high-sensitivity tools stay folded and remain discoverable.",
   "unavailable": "Tool visibility settings could not be applied. Try again."
 }

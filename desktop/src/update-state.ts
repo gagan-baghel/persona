@@ -1,3 +1,5 @@
+import { UPDATE } from "./shell-actions.js";
+
 /**
  * Update state and scheduling with no Electron dependency, so every rule here is unit-tested.
  *
@@ -53,7 +55,7 @@ export function reduceUpdate(state: UpdateState, event: UpdateEvent): UpdateStat
   }
 }
 
-export type UpdateAction = "check" | "restart";
+export type UpdateAction = keyof typeof UPDATE;
 export interface UpdateMenuItem {
   readonly label: string;
   /** Absent for a status line, which is shown disabled. */
@@ -61,7 +63,7 @@ export interface UpdateMenuItem {
 }
 
 /** The locale keys the tray's update section reads (`desktop/src/locales`). */
-export const UPDATE_STRING_KEYS = ["update_check", "update_checking", "update_downloading", "update_restart", "update_current", "update_failed"] as const;
+export const UPDATE_STRING_KEYS = [UPDATE.check, "update_checking", "update_downloading", UPDATE.restart, "update_current", "update_failed"] as const;
 export type UpdateStringKey = typeof UPDATE_STRING_KEYS[number];
 
 /** The tray's update section: at most one status line and one action. */
@@ -70,9 +72,9 @@ export function updateMenu(state: UpdateState, strings: Readonly<Record<string, 
   switch (state.phase) {
     case "checking": return [{ label: text("update_checking") }];
     case "downloading": return [{ label: text("update_downloading") }];
-    case "ready": return [{ label: text("update_restart"), action: "restart" }];
+    case "ready": return [{ label: text(UPDATE.restart), action: "restart" }];
     case "idle": {
-      const check: UpdateMenuItem = { label: text("update_check"), action: "check" };
+      const check: UpdateMenuItem = { label: text(UPDATE.check), action: "check" };
       if (state.notice === "current") return [{ label: text("update_current") }, check];
       if (state.notice === "failed") return [{ label: text("update_failed") }, check];
       return [check];
@@ -99,6 +101,7 @@ export class UpdateController {
   private current: UpdateState = INITIAL_UPDATE_STATE;
   private timer: unknown;
   private started = false;
+  private checkGeneration = 0;
 
   constructor(private readonly deps: UpdateDeps, private readonly interval: number = CHECK_INTERVAL_MS) {}
 
@@ -113,6 +116,7 @@ export class UpdateController {
 
   stop(): void {
     this.started = false;
+    this.checkGeneration += 1;
     if (this.timer !== undefined) this.deps.clearTimer(this.timer);
     this.timer = undefined;
   }
@@ -132,21 +136,30 @@ export class UpdateController {
     this.deps.changed(next);
   }
 
+  private canSchedule(): boolean {
+    return this.started && this.current.phase !== "ready";
+  }
+
   private tick(): void {
     this.timer = undefined;
-    if (!this.started || this.current.phase === "ready") return;
+    if (!this.canSchedule()) return;
     this.request(false);
+    if (!this.canSchedule()) return;
     this.timer = this.deps.setTimer(() => this.tick(), this.interval);
   }
 
   private request(manual: boolean): void {
     const idle = this.current.phase === "idle";
+    const generation = idle ? ++this.checkGeneration : this.checkGeneration;
     this.dispatch({ type: "check", manual });
-    if (!idle) return;
-    void Promise.resolve().then(() => this.deps.check()).then(
+    if (!idle || this.checkGeneration !== generation || this.current.phase !== "checking") return;
+    void Promise.resolve().then(() => {
+      if (this.checkGeneration !== generation) return;
+      return this.deps.check();
+    }).then(
       // A check that settles without saying "current" or "available" gave no answer.
-      () => { if (this.current.phase === "checking") this.dispatch({ type: "failed" }); },
-      () => { this.dispatch({ type: "failed" }); },
+      () => { if (this.checkGeneration === generation && this.current.phase === "checking") this.dispatch({ type: "failed" }); },
+      () => { if (this.checkGeneration === generation) this.dispatch({ type: "failed" }); },
     );
   }
 }

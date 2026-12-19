@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, enc, errorText, isAbort } from "../../lib/api";
+import { fileOpenRoutePath, onDownloadLinkClick } from "../../lib/url-sign";
 import { bytes, clock, safeWebURL } from "../../lib/format";
 import { isDone, itemKey, withToken, type InboxItem } from "../../lib/inbox";
 import { defaultManager, itemHeaders, useItemManager, withManager } from "../../lib/manager-choice";
@@ -13,6 +14,7 @@ import { Button, cx, Loading, Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ComposeDialog } from "./ComposeDialog";
 import { Glyph } from "../../views/inbox/InboxParts";
+import { keepHandoffMail } from "../../views/inbox/handoff-content";
 
 export function FullMailBody({ item, onLatest }: { item: InboxItem; onLatest?: () => void }) {
   const m = item.mail!;
@@ -34,6 +36,7 @@ export function FullMailBody({ item, onLatest }: { item: InboxItem; onLatest?: (
 
   useEffect(() => {
     let live = true;
+    let releaseBody: (() => void) | undefined;
     const abort = new AbortController();
     setMsg(null);
     setError("");
@@ -41,11 +44,13 @@ export function FullMailBody({ item, onLatest }: { item: InboxItem; onLatest?: (
       .then((r) => {
         if (!live) return;
         setMsg(r.message);
+        if (r.message) releaseBody = keepHandoffMail(item, r.message);
         if (unread && r.message?.seen !== true) void markMailSeen(m.account_id, uid, mailbox, manager);
       })
       .catch((e) => { if (live && !isAbort(e)) setError(errorText(e)); });
     return () => {
       live = false;
+      releaseBody?.();
       abort.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -152,7 +157,17 @@ export function FullMailBody({ item, onLatest }: { item: InboxItem; onLatest?: (
                 </>
               );
               const cls = "flex max-w-full items-center gap-2 rounded-[8px] bg-surface px-2.5 py-1.5 text-[12.5px] text-ink shadow-card";
-              return url ? <a key={i} href={url} download={a.filename} className={cx(cls, "hover:bg-hover")}>{body}</a> : <span key={i} className={cls}>{body}</span>;
+              return url ? (
+                <a
+                  key={i}
+                  href={fileOpenRoutePath(url, { download: true, name: a.filename })}
+                  download={a.filename}
+                  onClick={(e) => onDownloadLinkClick(e, url, a.filename)}
+                  className={cx(cls, "hover:bg-hover")}
+                >
+                  {body}
+                </a>
+              ) : <span key={i} className={cls}>{body}</span>;
             })}
           </div>
         </div>
@@ -178,7 +193,11 @@ const FRAME_HEAD_OPEN =
 const MAIL_CTRL = /[\u0000-\u001f\u007f]/;
 const SAFE_DATA_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)(?:;[^,]*)?,/i;
 const SAFE_CID = /^cid:[^\s<>"]+$/i;
-const BANNED_MAIL_TAGS = "script,iframe,frame,frameset,object,embed,applet,base,meta,link,template,animate,animatemotion,animatetransform,set,discard";
+const BANNED_MAIL_TAGS =
+  "script,iframe,frame,frameset,object,embed,applet,base,meta,link,template,animate,animatemotion,animatetransform,set,discard," +
+  "xmp,noembed,noframes,plaintext,foreignobject,annotation-xml,mglyph,malignmark";
+const FOREIGN_STYLE_SELECTOR = "svg style, math style";
+const MAX_MXSS_PASSES = 4;
 const BANNED_MAIL_ATTRS = new Set(["action", "srcdoc", "formaction", "ping", "dynsrc", "lowsrc"]);
 const SVG_PAINT_ATTRS = new Set(["cursor", "filter", "mask", "clip-path", "fill", "stroke", "marker", "marker-start", "marker-mid", "marker-end"]);
 const CSS_URL_FN_TRIGGER = /(?:@import\b|(?:^|[^a-z0-9_-])(?:url|image|src|(?:-[a-z0-9]+-)?image-set)\s*\()/i;
@@ -372,8 +391,10 @@ export function buildMailSrcDoc(html: string, ownOrigin = pageOrigin()): string 
     return `${FRAME_HEAD_OPEN}</head><body></body></html>`;
   }
   const normalizedOrigin = normalizeOrigin(ownOrigin);
-  const doc = new DOMParser().parseFromString(html, "text/html");
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(html, "text/html");
   for (const el of doc.querySelectorAll(BANNED_MAIL_TAGS)) el.remove();
+  for (const el of doc.querySelectorAll(FOREIGN_STYLE_SELECTOR)) el.remove();
 
   const headStyles: string[] = [];
   for (const styleEl of doc.head.querySelectorAll("style")) {
@@ -453,11 +474,41 @@ export function buildMailSrcDoc(html: string, ownOrigin = pageOrigin()): string 
     }
   };
 
-  for (const el of doc.body.querySelectorAll("*")) scrubElement(el);
+  const scrubDocBody = (target: Document) => {
+    for (const el of target.querySelectorAll(BANNED_MAIL_TAGS)) el.remove();
+    for (const el of target.querySelectorAll(FOREIGN_STYLE_SELECTOR)) el.remove();
+    for (const el of target.body.querySelectorAll("*")) scrubElement(el);
+  };
+
+  scrubDocBody(doc);
   const bodyStyle = doc.body.getAttribute("style");
   const cleanBodyStyle = bodyStyle ? sanitizeCss(bodyStyle, normalizedOrigin).trim() : "";
   const bodyOpen = cleanBodyStyle ? `<body style="${escapeAttr(cleanBodyStyle)}">` : "<body>";
-  return `${FRAME_HEAD_OPEN}${headStyles.join("")}</head>${bodyOpen}${doc.body.innerHTML}</body></html>`;
+
+  // Verify idempotence across HTML5 serialize -> re-parse cycles so foreign-content / rawtext
+  // mutations (mXSS) cannot materialize unsanitized elements when the iframe parses srcDoc.
+  let bodyHtml = doc.body.innerHTML;
+  let stabilized = false;
+  for (let pass = 0; pass < MAX_MXSS_PASSES; pass++) {
+    const reparsed = parser.parseFromString(`<!doctype html><html><body>${bodyHtml}</body></html>`, "text/html");
+    scrubDocBody(reparsed);
+    const nextHtml = reparsed.body.innerHTML;
+    if (nextHtml === bodyHtml) {
+      stabilized = true;
+      break;
+    }
+    bodyHtml = nextHtml;
+  }
+  if (!stabilized) {
+    const fallback = parser.parseFromString(`<!doctype html><html><body>${bodyHtml}</body></html>`, "text/html");
+    for (const el of fallback.querySelectorAll("svg, math")) el.remove();
+    scrubDocBody(fallback);
+    const stripped = fallback.body.innerHTML;
+    const check = parser.parseFromString(`<!doctype html><html><body>${stripped}</body></html>`, "text/html");
+    scrubDocBody(check);
+    bodyHtml = check.body.innerHTML === stripped ? stripped : "";
+  }
+  return `${FRAME_HEAD_OPEN}${headStyles.join("")}</head>${bodyOpen}${bodyHtml}</body></html>`;
 }
 
 function MailFrame({ html }: { html: string }) {

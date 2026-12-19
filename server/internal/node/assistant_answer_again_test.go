@@ -3,7 +3,6 @@ package node
 import (
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,10 +17,7 @@ func TestAssistantAnswerAgainRequiresTheSameIdleTurn(t *testing.T) {
 	f := cliTest(t)
 	n := f.n
 	ctx := t.Context()
-	cwd := filepath.Join(n.home, ".persona", "assistant")
-	if err := os.MkdirAll(cwd, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	cwd := ownAssistantDir(t, n)
 	id, err := n.assistantSend(ctx, "", cwd, "claude", "Check today's usage.", nil, "", "")
 	if err != nil {
 		t.Fatal(err)

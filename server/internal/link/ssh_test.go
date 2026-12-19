@@ -3,6 +3,7 @@ package link
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -43,15 +45,34 @@ func TestMain(m *testing.M) {
 	for _, name := range proxyEnv {
 		_ = os.Unsetenv(name)
 	}
-	os.Exit(m.Run())
+	// Resolve the synthetic RFC 6761 test host directly to 127.0.0.1 so proxy tests never depend on external DNS.
+	baseDial := (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext
+	restoreDial := UseDialerForTesting(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if host, port, err := net.SplitHostPort(addr); err == nil && host == proxyableTestHost {
+			addr = net.JoinHostPort("127.0.0.1", port)
+		}
+		return baseDial(ctx, network, addr)
+	})
+	code := m.Run()
+	restoreDial()
+	os.Exit(code)
 }
 
 type standInRun struct {
-	PID     int      `json:"pid"`
-	Args    []string `json:"args"`
-	Forward string   `json:"forward"`
-	Port    string   `json:"port"`
-	Dest    string   `json:"dest"`
+	PID      int      `json:"pid"`
+	Args     []string `json:"args"`
+	Forward  string   `json:"forward"`
+	Port     string   `json:"port"`
+	Dest     string   `json:"dest"`
+	BindBusy bool     `json:"bind_busy,omitempty"`
+}
+
+func isStandInBindBusy(err error) bool {
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "address already in use") || strings.Contains(low, "only one usage of each socket address")
 }
 
 func standInSSHMain(args []string) int {
@@ -82,11 +103,13 @@ func standInSSHMain(args []string) int {
 			}
 		}
 	}
-	if b, err := json.Marshal(rec); err == nil {
-		tmp := filepath.Join(dir, fmt.Sprintf(".run-%d-%d.tmp", time.Now().UnixNano(), rec.PID))
-		final := filepath.Join(dir, fmt.Sprintf("run-%020d-%d.json", time.Now().UnixNano(), rec.PID))
-		if os.WriteFile(tmp, b, 0o600) == nil {
-			_ = os.Rename(tmp, final)
+	writeRun := func() {
+		if b, err := json.Marshal(rec); err == nil {
+			tmp := filepath.Join(dir, fmt.Sprintf(".run-%d-%d.tmp", time.Now().UnixNano(), rec.PID))
+			final := filepath.Join(dir, fmt.Sprintf("run-%020d-%d.json", time.Now().UnixNano(), rec.PID))
+			if os.WriteFile(tmp, b, 0o600) == nil {
+				_ = os.Rename(tmp, final)
+			}
 		}
 	}
 	modeBytes, _ := os.ReadFile(filepath.Join(dir, "mode"))
@@ -95,25 +118,48 @@ func standInSSHMain(args []string) int {
 		mode = "forward"
 	}
 	switch mode {
+	case "bind_busy_once":
+		marker := filepath.Join(dir, "bind-busy-fired")
+		f, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_ = f.Close()
+			rec.BindBusy = true
+			writeRun()
+			localAddr, _, _ := splitForwardSpec(rec.Forward)
+			fmt.Fprintf(os.Stderr, "bind [%s]: listen tcp %s: bind: address already in use\n", localAddr, localAddr)
+			return 255
+		}
+	case "late_forward":
+		writeRun()
+		<-time.After(9 * time.Second) // model SSH authentication before the local forward binds
 	case "auth_refused":
+		writeRun()
 		fmt.Fprintln(os.Stderr, "user@example.com: Permission denied (publickey).")
 		return 255
 	case "host_key":
+		writeRun()
 		fmt.Fprintln(os.Stderr, "Host key verification failed.")
 		return 255
 	case "ssh_unreachable":
+		writeRun()
 		fmt.Fprintln(os.Stderr, "ssh: connect to host example.com port 22: Operation timed out")
 		return 255
 	}
 	localAddr, targetAddr, ok := splitForwardSpec(rec.Forward)
 	if !ok {
+		writeRun()
 		fmt.Fprintf(os.Stderr, "Bad local forwarding specification '%s'\n", rec.Forward)
 		return 255
 	}
 	ln, err := net.Listen("tcp", localAddr)
 	if err != nil {
+		rec.BindBusy = isStandInBindBusy(err)
+		writeRun()
 		fmt.Fprintf(os.Stderr, "bind [%s]: %v\n", localAddr, err)
 		return 255
+	}
+	if mode != "late_forward" {
+		writeRun()
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -140,6 +186,80 @@ func standInSSHMain(args []string) int {
 			go pipeForwardConn(conn, targetAddr)
 		}
 	}
+}
+
+func TestFreeLoopbackAddrUsesDynamicRange(t *testing.T) {
+	seen := make(map[string]struct{}, 8)
+	for range 8 {
+		addr, err := freeLoopbackAddr()
+		requireNoError(t, err)
+		host, portRaw, err := net.SplitHostPort(addr)
+		requireNoError(t, err)
+		requireEqual(t, host, "127.0.0.1")
+		port, err := strconv.Atoi(portRaw)
+		requireNoError(t, err)
+		requireThat(t, port >= sshForwardPortMin && port <= sshForwardPortMax,
+			"freeLoopbackAddr port = %d, want in [%d, %d]", port, sshForwardPortMin, sshForwardPortMax)
+		seen[addr] = struct{}{}
+	}
+	requireThat(t, len(seen) > 1, "freeLoopbackAddr returned the same port on every probe: %v", seen)
+}
+
+func TestSSHTunnelRetriesLocalBindCollision(t *testing.T) {
+	ssh := newSSHHarness(t)
+	ssh.setMode("bind_busy_once")
+	hub := newSSHTestHub(t, "")
+	cfg := SSH{Server: "example.org", Target: hub.target}
+	_, err := TestSSH(t.Context(), cfg, hub.pairingLink(hub.pin), nil, ssh.bin)
+	requireNoError(t, err)
+	all := ssh.allRuns()
+	requireEqual(t, len(all), 2)
+	requireThat(t, all[0].BindBusy, "first attempt should record bind_busy")
+	requireThat(t, !all[1].BindBusy, "retry attempt should bind cleanly")
+	requireEqual(t, len(ssh.runs()), 1)
+	for _, run := range all {
+		requireThat(t, !osproc.AliveMine(run.PID), "SSH process %d still alive after TestSSH", run.PID)
+	}
+}
+
+func TestSSHDiagnosticWaitsForTheForward(t *testing.T) {
+	ssh := newSSHHarness(t)
+	ssh.setMode("late_forward")
+	hub := newSSHTestHub(t, "")
+	cfg := SSH{Server: "example.org", Target: hub.target}
+	_, err := TestSSH(t.Context(), cfg, hub.pairingLink(hub.pin), nil, ssh.bin)
+	requireNoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, err = TestSSH(ctx, cfg, "", nil, ssh.bin)
+	requireThat(t, errors.Is(err, context.DeadlineExceeded), "expired diagnostic: %v", err)
+	runs := ssh.runs()
+	requireEqual(t, len(runs), 2)
+	for _, run := range runs {
+		requireThat(t, !osproc.AliveMine(run.PID), "diagnostic left its SSH process running")
+	}
+}
+
+func TestSSHDiagnosticTLSUsesRemainingDeadline(t *testing.T) {
+	hub := newSSHTestHub(t, "")
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		tunnel := &sshTunnel{diagnosticDeadline: start.Add(15 * time.Second), stderr: &stderrCapture{}}
+		<-time.After(4 * time.Second) // time already spent establishing the forward
+		raw, peer := net.Pipe()
+		defer raw.Close()
+		defer peer.Close()
+		server := make(chan error, 1)
+		go func() {
+			<-time.After(9 * time.Second)
+			server <- tls.Server(peer, hub.srv.TLS).HandshakeContext(t.Context())
+		}()
+		client := tlsClient(pinnedTLSConfig(hub.pin), func(context.Context, string, string) (net.Conn, error) { return raw, nil }, tunnel)
+		_, err := client.Transport.(*http.Transport).DialTLSContext(context.WithoutCancel(t.Context()), "tcp", "example.org:443")
+		requireNoError(t, err)
+		requireNoError(t, <-server)
+		requireEqual(t, time.Since(start), 13*time.Second)
+	})
 }
 
 func pipeForwardConn(local net.Conn, targetAddr string) {
@@ -203,9 +323,7 @@ type sshHarness struct {
 func newSSHHarness(t *testing.T) *sshHarness {
 	t.Helper()
 	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	dir := t.TempDir()
 	t.Setenv(standInSSHDirEnv, dir)
 	h := &sshHarness{t: t, dir: dir, bin: exe}
@@ -215,32 +333,39 @@ func newSSHHarness(t *testing.T) *sshHarness {
 
 func (h *sshHarness) setMode(mode string) {
 	h.t.Helper()
-	if err := os.WriteFile(filepath.Join(h.dir, "mode"), []byte(mode+"\n"), 0o600); err != nil {
-		h.t.Fatal(err)
-	}
+	requireNoError(h.t, os.WriteFile(filepath.Join(h.dir, "mode"), []byte(mode+"\n"), 0o600))
 }
 
-func (h *sshHarness) runs() []standInRun {
+func (h *sshHarness) allRuns() []standInRun {
 	h.t.Helper()
 	entries, err := os.ReadDir(h.dir)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	var names []string
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "run-") && strings.HasSuffix(e.Name(), ".json") {
-			names = append(names, e.Name())
+	requireNoError(h.t, err)
+	out := []standInRun{}
+	for _, entry := range entries { // os.ReadDir returns entries in filename order
+		name := entry.Name()
+		if !strings.HasPrefix(name, "run-") || !strings.HasSuffix(name, ".json") {
+			continue
 		}
-	}
-	slices.Sort(names)
-	out := make([]standInRun, 0, len(names))
-	for _, name := range names {
 		b, err := os.ReadFile(filepath.Join(h.dir, name))
 		if err != nil {
 			continue
 		}
 		var r standInRun
 		if json.Unmarshal(b, &r) == nil {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// runs returns stand-in SSH invocations that did not exit immediately on an OS
+// loopback bind collision (which withSSHTunnel retries transparently).
+func (h *sshHarness) runs() []standInRun {
+	h.t.Helper()
+	all := h.allRuns()
+	out := make([]standInRun, 0, len(all))
+	for _, r := range all {
+		if !r.BindBusy {
 			out = append(out, r)
 		}
 	}
@@ -269,9 +394,10 @@ func waitCondition(t *testing.T, within time.Duration, desc string, ok func() bo
 }
 
 type sshHubConn struct {
-	hello Message
-	conn  *websocket.Conn
-	ended chan struct{}
+	hello     Message
+	conn      *websocket.Conn
+	ended     chan struct{}
+	closeCode chan websocket.StatusCode
 }
 
 type sshTestHub struct {
@@ -292,7 +418,8 @@ func newSSHTestHub(t *testing.T, prefix string) *sshTestHub {
 		links:   make(chan sshHubConn, 16),
 		streams: make(chan *websocket.Conn, 16),
 	}
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	cert, _ := selfSigned(t, "example.com", "127.0.0.1", "::1")
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case prefix + "/api/v1/health":
 			w.Header().Set("Content-Type", "application/json")
@@ -322,12 +449,17 @@ func newSSHTestHub(t *testing.T, prefix string) *sshTestHub {
 			if h.beforeInitialWrites != nil {
 				h.beforeInitialWrites(connection)
 			}
-			sendJSON(t, c, `{"type":"endpoints","hub_name":"home"}`)
-			sendJSON(t, c, `{"type":"node","online":true}`)
-			hc := sshHubConn{hello: hello, conn: c, ended: make(chan struct{})}
+			if err := c.Write(r.Context(), websocket.MessageText, []byte(`{"type":"endpoints","hub_name":"home"}`)); err != nil {
+				return
+			}
+			if err := c.Write(r.Context(), websocket.MessageText, []byte(`{"type":"node","online":true}`)); err != nil {
+				return
+			}
+			hc := sshHubConn{hello: hello, conn: c, ended: make(chan struct{}), closeCode: make(chan websocket.StatusCode, 1)}
 			h.links <- hc
 			for {
 				if _, _, err := c.Read(context.Background()); err != nil {
+					hc.closeCode <- websocket.CloseStatus(err)
 					close(hc.ended)
 					return
 				}
@@ -346,6 +478,8 @@ func newSSHTestHub(t *testing.T, prefix string) *sshTestHub {
 			http.NotFound(w, r)
 		}
 	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	tcpAddr := srv.Listener.Addr().(*net.TCPAddr)
 	h.srv = srv
@@ -370,16 +504,12 @@ func TestSSHParseAndDefaults(t *testing.T) {
 			t.Fatalf("%q -> (%q, %q, %q, %v), want (%q, %q, %q, nil)",
 				tc.in, dest, port, canon, err, tc.wantDest, tc.wantPort, tc.wantCanon)
 		}
-		if got := SSHLoginCommand(tc.in); got != tc.wantLogin {
-			t.Fatalf("SSHLoginCommand(%q) = %q, want %q", tc.in, got, tc.wantLogin)
-		}
+		requireEqual(t, SSHLoginCommand(tc.in), tc.wantLogin)
 	}
 	for _, bad := range []string{"", "-oProxyCommand=bad", "user@example.com extra", "ssh://user:secret@example.com", "example.com:99999"} {
 		_, _, _, err := parseSSHServer(bad)
 		var se *SSHError
-		if !errors.As(err, &se) || se.Code != SSHInvalid {
-			t.Fatalf("parseSSHServer(%q) = %v, want SSHInvalid", bad, err)
-		}
+		requireThat(t, errors.As(err, &se) && se.Code == SSHInvalid, "parseSSHServer(%q) = %v, want SSHInvalid", bad, err)
 	}
 
 	loopLink := "persona://link?" + url.Values{
@@ -403,22 +533,36 @@ func TestSSHParseAndDefaults(t *testing.T) {
 	}
 }
 
+func TestPairWithSSHRePairWithoutSSHUsesAndPreservesSavedTunnel(t *testing.T) {
+	ssh := newSSHHarness(t)
+	hub := newSSHTestHub(t, "")
+	path := newConfigPath(t)
+	rawLink := hub.pairingLink(hub.pin)
+	saved := SSH{Server: "user@example.com:2222", Target: hub.target, Always: true}
+	_, err := PairWithSSH(context.Background(), rawLink, "", "", path, &saved, ssh.bin)
+	requireNoError(t, err)
+	before := len(ssh.runs())
+	paired, err := PairWithSSH(context.Background(), rawLink, "", "", path, nil, ssh.bin)
+	requireNoError(t, err)
+	stored, err := Read(path)
+	requireNoError(t, err)
+	requireEqual(t, len(ssh.runs()), before+1)
+	for _, cfg := range []*Config{paired, stored} {
+		if cfg.SSH == nil || *cfg.SSH != saved {
+			t.Fatalf("SSH after re-pair = %+v, want %+v", cfg.SSH, saved)
+		}
+	}
+}
+
 func TestSSHPairLinkAndStreamsShareOneSSHProcess(t *testing.T) {
 	ssh := newSSHHarness(t)
 	hub := newSSHTestHub(t, "")
 	node := newFakeNode(t)
-	path := filepath.Join(t.TempDir(), "link.json")
+	path := newConfigPath(t)
 
 	// Loopback pairing link whose HTTP port is unreachable directly on another computer; target 127.0.0.1:<TLS port>
 	// comes from the pairing link's tls parameter.
-	rawLink := "persona://link?" + url.Values{
-		"url":     {"http://127.0.0.1:1"},
-		"tls":     {hub.port},
-		"fp":      {hub.pin},
-		"hub":     {"h1"},
-		"token":   {"jp_pair"},
-		"machine": {"laptop"},
-	}.Encode()
+	rawLink := hub.pairingLink(hub.pin)
 
 	// Pre-pair "Test connection" infers 127.0.0.1:<TLS port> and verifies the hub's pinned key over the tunnel.
 	norm, err := TestSSH(context.Background(), SSH{Server: "user@example.com:2222", Always: true}, rawLink, nil, ssh.bin)
@@ -426,23 +570,17 @@ func TestSSHPairLinkAndStreamsShareOneSSHProcess(t *testing.T) {
 		t.Fatalf("TestSSH = (%+v, %v), want target %s", norm, err, hub.target)
 	}
 	runsAfterTest := ssh.runs()
-	if len(runsAfterTest) != 1 {
-		t.Fatalf("TestSSH started %d ssh processes, want 1", len(runsAfterTest))
-	}
+	requireEqual(t, len(runsAfterTest), 1)
 	waitCondition(t, 3*time.Second, "TestSSH ssh cleanup", func() bool { return !osproc.AliveMine(runsAfterTest[0].PID) })
 
 	// Pair through the SSH tunnel without passing Target explicitly.
 	cfg, err := PairWithSSH(context.Background(), rawLink, "", "", path, &SSH{Server: "user@example.com:2222", Always: true}, ssh.bin)
-	if err != nil {
-		t.Fatalf("PairWithSSH: %v", err)
-	}
+	requireThat(t, err == nil, "PairWithSSH: %v", err)
 	if cfg.Token != "jd_ssh" || cfg.SSH == nil || cfg.SSH.Server != "user@example.com:2222" || cfg.SSH.Target != hub.target || !cfg.SSH.Always {
 		t.Fatalf("paired config = %+v, ssh = %+v", cfg, cfg.SSH)
 	}
 	runsAfterPair := ssh.runs()
-	if len(runsAfterPair) != 2 {
-		t.Fatalf("runs after pair = %d, want 2", len(runsAfterPair))
-	}
+	requireEqual(t, len(runsAfterPair), 2)
 	pairRun := runsAfterPair[1]
 	if pairRun.Port != "2222" || pairRun.Dest != "user@example.com" || !strings.HasSuffix(pairRun.Forward, ":"+hub.target) ||
 		!slices.Contains(pairRun.Args, "BatchMode=yes") || !slices.Contains(pairRun.Args, "-N") {
@@ -451,86 +589,31 @@ func TestSSHPairLinkAndStreamsShareOneSSHProcess(t *testing.T) {
 	waitCondition(t, 3*time.Second, "PairWithSSH ssh cleanup", func() bool { return !osproc.AliveMine(pairRun.PID) })
 
 	// Start Run: the link and all streams opened over it must reuse one single ssh process.
-	ch := make(chan Status, 128)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = Run(ctx, Options{
-			Path:   path,
-			Target: node.path,
-			SSHBin: ssh.bin,
-			Status: func(s Status) {
-				select {
-				case ch <- s:
-				default:
-				}
-			},
-		})
-	}()
+	ch, cancel, done := startReportingRun(Options{Path: path, Target: node.path, SSHBin: ssh.bin}, 128)
 	t.Cleanup(func() { cancel(); <-done })
 
 	st := waitFor(t, ch, func(s Status) bool {
 		return s.State == "connected" && s.Kind == KindSSH && s.HubName == "home" && s.Node == "online"
 	})
-	if st.Address != "user@example.com:2222" || st.SSH == nil || !st.SSH.Always {
-		t.Fatalf("connected status = %+v", st)
-	}
+	requireThat(t, st.Address == "user@example.com:2222" && st.SSH != nil && st.SSH.Always, "connected status = %+v", st)
 
-	var hc sshHubConn
-	select {
-	case hc = <-hub.links:
-	case <-time.After(5 * time.Second):
-		t.Fatal("hub did not receive link")
-	}
-	if hc.hello.Address != "" {
-		t.Fatalf("hello.Address over SSH = %q, want empty", hc.hello.Address)
-	}
+	hc := receiveWithin(t, hub.links, 5*time.Second, "hub did not receive link")
+	requireEqual(t, hc.hello.Address, "")
 
 	// Open 3 Agent streams and round-trip distinct payloads through fakeNode.
 	for i, payload := range []string{"alpha-payload\n", "bravo-payload\n", "charlie-payload\n"} {
 		id := fmt.Sprintf("stream-%d", i+1)
 		sendJSON(t, hc.conn, fmt.Sprintf(`{"type":"open","id":%q}`, id))
-		var ws *websocket.Conn
-		select {
-		case ws = <-hub.streams:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("stream %s did not arrive", id)
-		}
-		sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
-		nc := websocket.NetConn(sctx, ws, websocket.MessageBinary)
-		greet := make([]byte, len(nodeHello))
-		if _, err := io.ReadFull(nc, greet); err != nil || string(greet) != nodeHello {
-			scancel()
-			_ = nc.Close()
-			t.Fatalf("stream %s greeting = %q (%v)", id, greet, err)
-		}
-		if _, err := nc.Write([]byte(payload)); err != nil {
-			scancel()
-			_ = nc.Close()
-			t.Fatalf("stream %s write: %v", id, err)
-		}
-		echo := make([]byte, len(payload))
-		if _, err := io.ReadFull(nc, echo); err != nil || string(echo) != payload {
-			scancel()
-			_ = nc.Close()
-			t.Fatalf("stream %s echo = %q (%v)", id, echo, err)
-		}
-		_ = nc.Close()
-		scancel()
+		ws := receiveWithin(t, hub.streams, 5*time.Second, "SSH stream "+id+" did not arrive")
+		echoTestStream(t, ws, payload)
 	}
-	if got := node.attachs.Load(); got != 3 {
-		t.Fatalf("fakeNode attachs = %d, want 3", got)
-	}
+	got := node.attachs.Load()
+	requireThat(t, got == 3, "fakeNode attachs = %d, want 3", got)
 
 	runsDuringLink := ssh.runs()
-	if len(runsDuringLink) != 3 {
-		t.Fatalf("total ssh starts = %d (want 3: 1 test + 1 pair + 1 active link carrying all 3 streams)", len(runsDuringLink))
-	}
+	requireEqual(t, len(runsDuringLink), 3)
 	activePID := runsDuringLink[2].PID
-	if !osproc.AliveMine(activePID) {
-		t.Fatalf("active ssh process %d is not alive while link is up", activePID)
-	}
+	requireThat(t, osproc.AliveMine(activePID), "active ssh process %d is not alive while link is up", activePID)
 
 	// Quit leaves no ssh process behind.
 	cancel()
@@ -542,90 +625,60 @@ func TestSSHReconnectsWhenKilledAndLeavesNoProcessOnModeSwitchOrUnpair(t *testin
 	testSSHReconnectLifecycle(t, nil, nil)
 }
 
+func sshFixtureConfig(t *testing.T, hub *sshTestHub, endpoint string, always bool) string {
+	t.Helper()
+	path := newConfigPath(t)
+	saveTestConfig(t, path, Config{
+		Hub:       "h1",
+		Machine:   "laptop",
+		FP:        hub.pin,
+		Token:     "jd_ssh",
+		Endpoints: []Endpoint{{URL: endpoint, Kind: "lan"}},
+		SSH:       &SSH{Server: "user@example.com", Target: hub.target, Always: always},
+	})
+	return path
+}
+
 func testSSHReconnectLifecycle(t *testing.T, beforeInitialWrites func(*sshHarness, int), onStatus func(Status)) {
 	ssh := newSSHHarness(t)
 	hub := newSSHTestHub(t, "")
 	if beforeInitialWrites != nil {
 		hub.beforeInitialWrites = func(connection int) { beforeInitialWrites(ssh, connection) }
 	}
-	path := filepath.Join(t.TempDir(), "link.json")
-	if err := Update(path, func(c *Config) error {
-		*c = Config{
-			Hub:       "h1",
-			Machine:   "laptop",
-			FP:        hub.pin,
-			Token:     "jd_ssh",
-			Endpoints: []Endpoint{{URL: "https://127.0.0.1:" + hub.port, Kind: "lan"}},
-			SSH:       &SSH{Server: "user@example.com", Target: hub.target, Always: true},
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	path := sshFixtureConfig(t, hub, "https://127.0.0.1:"+hub.port, true)
 
-	ch := make(chan Status, 128)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = Run(ctx, Options{
-			Path:      path,
-			SSHBin:    ssh.bin,
-			PairCheck: 30 * time.Millisecond,
-			Status: func(s Status) {
-				select {
-				case ch <- s:
-				default:
-				}
-				if onStatus != nil {
-					onStatus(s)
-				}
-			},
-		})
-	}()
+	ch, cancel, done := startReportingRun(Options{Path: path, SSHBin: ssh.bin, PairCheck: 30 * time.Millisecond, Status: onStatus}, 128)
 	t.Cleanup(func() { cancel(); <-done })
 
-	st1 := waitForSSHReady(t, ch, func(s Status) bool { return s.State == "connected" && s.Kind == KindSSH })
+	st1 := waitForSSHReady(t, ch, connectedVia(KindSSH))
 	runs1 := ssh.runs()
-	if len(runs1) != 1 {
-		t.Fatalf("expected 1 ssh process, got %d", len(runs1))
-	}
+	requireEqual(t, len(runs1), 1)
 	pid1 := runs1[0].PID
 
 	// Kill the ssh child directly: Run notices, reports waiting, and reconnects with a fresh ssh process.
-	if err := osproc.Kill(pid1); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, osproc.Kill(pid1))
 	st2 := waitForSSHReady(t, ch, func(s Status) bool { return s.State == "connected" && s.Kind == KindSSH && s.Conn > st1.Conn })
 	runs2 := ssh.runs()
 	if len(runs2) < 2 {
 		t.Fatalf("expected a new ssh process after kill, got %d", len(runs2))
 	}
 	pid2 := runs2[len(runs2)-1].PID
-	if pid2 == pid1 {
-		t.Fatalf("reconnected with same pid %d", pid2)
-	}
+	requireThat(t, pid2 != pid1, "reconnected with same pid %d", pid2)
 
 	// Switching to passive mode closes the SSH tunnel cleanly.
-	if _, err := SetMode(path, ModePassive, "127.0.0.1:0"); err != nil {
-		t.Fatal(err)
-	}
+	setTestMode(t, path, ModePassive, "127.0.0.1:0")
 	waitFor(t, ch, func(s Status) bool { return s.Mode == ModePassive })
 	waitCondition(t, 3*time.Second, "passive mode ssh cleanup", func() bool { return !osproc.AliveMine(pid2) })
 
 	// Switch back to active mode, then unpair by removing link.json: no ssh process stays behind.
-	if _, err := SetMode(path, ModeActive, ""); err != nil {
-		t.Fatal(err)
-	}
+	setTestMode(t, path, ModeActive, "")
 	waitForSSHReady(t, ch, func(s Status) bool {
 		return s.Mode == ModeActive && s.State == "connected" && s.Kind == KindSSH && s.Conn > st2.Conn
 	})
 	runs3 := ssh.runs()
 	pid3 := runs3[len(runs3)-1].PID
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, ch, func(s Status) bool { return s.State == "unpaired" })
+	requireNoError(t, os.Remove(path))
+	waitFor(t, ch, inState("unpaired"))
 	waitCondition(t, 3*time.Second, "unpair ssh cleanup", func() bool { return !osproc.AliveMine(pid3) })
 }
 
@@ -640,9 +693,7 @@ type gatedDirectListener struct {
 func newGatedDirectListener(t *testing.T, targetAddr string, startAllowed bool) *gatedDirectListener {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
 	g := &gatedDirectListener{url: "https://" + ln.Addr().String()}
 	g.allowed.Store(startAllowed)
@@ -696,171 +747,144 @@ func TestSSHRoutingOrderFallbackStickyReconnectAndDirectRecovery(t *testing.T) {
 	ssh := newSSHHarness(t)
 	hub := newSSHTestHub(t, "")
 	direct := newGatedDirectListener(t, hub.target, true)
-	path := filepath.Join(t.TempDir(), "link.json")
-	if err := Update(path, func(c *Config) error {
-		*c = Config{
-			Hub:       "h1",
-			Machine:   "laptop",
-			FP:        hub.pin,
-			Token:     "jd_ssh",
-			Endpoints: []Endpoint{{URL: direct.url, Kind: "lan"}},
-			SSH:       &SSH{Server: "user@example.com", Target: hub.target, Always: false},
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	path := sshFixtureConfig(t, hub, direct.url, false)
+	// Pin route addresses so host/container interface churn cannot invalidate routeMemory mid-test.
+	addrs := routeTestAddresses("192.0.2.5/24", "127.0.0.1/8", "2001:db8::8/64")
 
 	// Phase 1: direct hub answers and Always is false -> direct wins without starting ssh; live SetSSH toggles routes.
-	ch1 := make(chan Status, 128)
-	ctx1, cancel1 := context.WithCancel(context.Background())
-	done1 := make(chan struct{})
-	go func() {
-		defer close(done1)
-		_ = Run(ctx1, Options{
-			Path:      path,
-			SSHBin:    ssh.bin,
-			PairCheck: 30 * time.Millisecond,
-			Status: func(s Status) {
-				select {
-				case ch1 <- s:
-				default:
-				}
-			},
-		})
-	}()
-	st := waitFor(t, ch1, func(s Status) bool { return s.State == "connected" })
-	if st.Kind != "lan" || st.Address != direct.url || len(ssh.runs()) != 0 {
-		t.Fatalf("direct-first status = %+v, ssh runs = %d", st, len(ssh.runs()))
-	}
-	<-hub.links // drain first link
-
-	// Turn Always on while connected: switches to SSH without re-pairing.
-	if _, err := SetSSH(path, &SSH{Server: "user@example.com", Target: hub.target, Always: true}); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, ch1, func(s Status) bool { return s.State == "connected" && s.Kind == KindSSH })
-	<-hub.links
-	alwaysPID := ssh.runs()[len(ssh.runs())-1].PID
-
-	// Turn Always off again while direct is reachable: switches back to direct and cleans up ssh.
-	if _, err := SetSSH(path, &SSH{Server: "user@example.com", Target: hub.target, Always: false}); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, ch1, func(s Status) bool { return s.State == "connected" && s.Kind == "lan" })
-	<-hub.links
-	waitCondition(t, 3*time.Second, "switch off Always ssh cleanup", func() bool { return !osproc.AliveMine(alwaysPID) })
-	cancel1()
-	<-done1
-
-	// Phase 2: direct is down, Always is false -> tries direct first, falls back to SSH; reconnect goes straight to SSH
-	// without trying direct first; once direct comes back, periodic DirectRetryEvery switches back to direct and closes ssh.
-	direct.allowed.Store(false)
-	direct.attempts.Store(0)
-	ch2 := make(chan Status, 128)
-	ctx2, cancel2 := context.WithCancel(context.Background())
-	done2 := make(chan struct{})
-	go func() {
-		defer close(done2)
-		_ = Run(ctx2, Options{
+	func() {
+		ch1, cancel1, done1 := startReportingRun(Options{
 			Path:             path,
 			SSHBin:           ssh.bin,
 			PairCheck:        30 * time.Millisecond,
-			DirectRetryEvery: 300 * time.Millisecond,
-			Status: func(s Status) {
-				select {
-				case ch2 <- s:
-				default:
-				}
-			},
-		})
+			DirectRetryEvery: time.Hour,
+			routeAddrs:       addrs,
+		}, 128)
+		defer func() { cancel1(); <-done1 }()
+
+		st := waitFor(t, ch1, inState("connected"))
+		if st.Kind != "lan" || st.Address != direct.url || len(ssh.runs()) != 0 {
+			t.Fatalf("direct-first status = %+v, ssh runs = %d", st, len(ssh.runs()))
+		}
+		<-hub.links // drain first link
+
+		// Turn Always on while connected: switches to SSH without re-pairing.
+		if _, err := SetSSH(path, &SSH{Server: "user@example.com", Target: hub.target, Always: true}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, ch1, connectedVia(KindSSH))
+		<-hub.links
+		alwaysPID := ssh.runs()[len(ssh.runs())-1].PID
+
+		// Turn Always off again while direct is reachable: switches back to direct and cleans up ssh.
+		if _, err := SetSSH(path, &SSH{Server: "user@example.com", Target: hub.target, Always: false}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, ch1, connectedVia("lan"))
+		<-hub.links
+		waitCondition(t, 3*time.Second, "switch off Always ssh cleanup", func() bool { return !osproc.AliveMine(alwaysPID) })
 	}()
-	t.Cleanup(func() { cancel2(); <-done2 })
 
-	stFallback := waitFor(t, ch2, func(s Status) bool { return s.State == "connected" && s.Kind == KindSSH })
-	firstSSHLink := <-hub.links
-	afterFallbackAttempts := direct.attempts.Load()
-	if afterFallbackAttempts < 1 {
-		t.Fatalf("direct was not tried before falling back to SSH (attempts = %d)", afterFallbackAttempts)
-	}
+	// Phase 2: direct is down, Always is false -> tries direct first, falls back to SSH, and sticky reconnect goes
+	// straight to SSH without dialing direct first. Periodic direct probes are disabled in this phase so a slow
+	// scheduler cannot fire DirectRetryEvery before the reconnect assertion runs.
+	func() {
+		direct.allowed.Store(false)
+		direct.attempts.Store(0)
+		ch2, cancel2, done2 := startReportingRun(Options{
+			Path:             path,
+			SSHBin:           ssh.bin,
+			PairCheck:        30 * time.Millisecond,
+			DirectRetryEvery: time.Hour,
+			routeAddrs:       addrs,
+		}, 128)
+		defer func() { cancel2(); <-done2 }()
 
-	// Drop the hub's WebSocket immediately (before DirectRetryEvery fires) while direct is still down: reconnect must go
-	// straight to SSH without dialing direct first.
-	_ = firstSSHLink.conn.Close(websocket.StatusGoingAway, "restart")
-	waitFor(t, ch2, func(s Status) bool {
-		return s.State == "connected" && s.Kind == KindSSH && s.Conn > stFallback.Conn
-	})
-	_ = <-hub.links
-	if got := direct.attempts.Load(); got != afterFallbackAttempts {
-		t.Fatalf("reconnect after working SSH tried direct first: attempts went from %d to %d", afterFallbackAttempts, got)
-	}
+		stFallback := waitFor(t, ch2, connectedVia(KindSSH))
+		firstSSHLink := <-hub.links
+		afterFallbackAttempts := direct.attempts.Load()
+		requireThat(t, afterFallbackAttempts >= 1, "direct was not tried before falling back to SSH (attempts = %d)", afterFallbackAttempts)
+
+		// Drop the hub's WebSocket while direct is still down: reconnect must go straight to SSH without dialing direct first.
+		_ = firstSSHLink.conn.Close(websocket.StatusGoingAway, "restart")
+		waitFor(t, ch2, func(s Status) bool {
+			return s.State == "connected" && s.Kind == KindSSH && s.Conn > stFallback.Conn
+		})
+		_ = <-hub.links
+		got := direct.attempts.Load()
+		requireThat(t, got == afterFallbackAttempts, "reconnect after working SSH tried direct first: attempts went from %d to %d", afterFallbackAttempts, got)
+	}()
+
+	// Phase 3: with the saved SSH route hint active and periodic DirectRetryEvery enabled, bringing direct back probes
+	// direct, reconnects over LAN, closes the SSH tunnel, and restores direct-first routing (with SSH fallback if direct
+	// drops again).
+	direct.allowed.Store(false)
+	ch3, cancel3, done3 := startReportingRun(Options{
+		Path:             path,
+		SSHBin:           ssh.bin,
+		PairCheck:        30 * time.Millisecond,
+		DirectRetryEvery: 50 * time.Millisecond,
+		routeAddrs:       addrs,
+	}, 128)
+	t.Cleanup(func() { cancel3(); <-done3 })
+
+	waitFor(t, ch3, connectedVia(KindSSH))
+	<-hub.links
 	stickyPID := ssh.runs()[len(ssh.runs())-1].PID
 
-	// Bring direct back: DirectRetryEvery probes direct, reconnects over LAN, and closes the SSH tunnel.
 	direct.allowed.Store(true)
-	stRecovered := waitFor(t, ch2, func(s Status) bool { return s.State == "connected" && s.Kind == "lan" })
-	if stRecovered.Address != direct.url {
-		t.Fatalf("recovered direct address = %q, want %q", stRecovered.Address, direct.url)
-	}
+	stRecovered := waitFor(t, ch3, connectedVia("lan"))
+	recoveredLink := <-hub.links
+	requireEqual(t, stRecovered.Address, direct.url)
 	waitCondition(t, 3*time.Second, "direct recovery ssh cleanup", func() bool { return !osproc.AliveMine(stickyPID) })
+
+	// After direct recovery clears the SSH hint, reconnecting while direct is healthy stays on direct without spawning SSH.
+	sshRunsAfterRecovery := len(ssh.runs())
+	_ = recoveredLink.conn.Close(websocket.StatusGoingAway, "restart")
+	stDirectAgain := waitFor(t, ch3, func(s Status) bool {
+		return s.State == "connected" && s.Kind == "lan" && s.Conn > stRecovered.Conn
+	})
+	directAgainLink := <-hub.links
+	requireEqual(t, stDirectAgain.Address, direct.url)
+	requireEqual(t, len(ssh.runs()), sshRunsAfterRecovery)
+
+	// If direct fails again after recovery, reconnect tries direct first and falls back to SSH cleanly.
+	direct.allowed.Store(false)
+	beforeSecondFallback := direct.attempts.Load()
+	_ = directAgainLink.conn.Close(websocket.StatusGoingAway, "restart")
+	waitFor(t, ch3, func(s Status) bool {
+		return s.State == "connected" && s.Kind == KindSSH && s.Conn > stDirectAgain.Conn
+	})
+	<-hub.links
+	requireThat(t, direct.attempts.Load() > beforeSecondFallback, "direct was not tried before falling back to SSH after recovery")
 }
 
 func TestSSHPreservesEndToEndTLSPinAndSystemTrust(t *testing.T) {
 	ssh := newSSHHarness(t)
 	hub := newSSHTestHub(t, "")
 
-	wrongPinLink := "persona://link?" + url.Values{
-		"url":     {"http://127.0.0.1:1"},
-		"tls":     {hub.port},
-		"fp":      {"not-the-hubs-pin"},
-		"hub":     {"h1"},
-		"token":   {"jp_pair"},
-		"machine": {"laptop"},
-	}.Encode()
+	wrongPinLink := hub.pairingLink("not-the-hubs-pin")
 
 	if _, err := TestSSH(context.Background(), SSH{Server: "user@example.com", Always: true}, wrongPinLink, nil, ssh.bin); !errors.Is(err, errPin) {
 		t.Fatalf("TestSSH with wrong pin = %v, want errPin", err)
 	}
-	path := filepath.Join(t.TempDir(), "link.json")
+	path := newConfigPath(t)
 	if _, err := PairWithSSH(context.Background(), wrongPinLink, "", "", path, &SSH{Server: "user@example.com", Always: true}, ssh.bin); !errors.Is(err, errPin) {
 		t.Fatalf("PairWithSSH with wrong pin = %v, want errPin", err)
 	}
 
-	if err := Update(path, func(c *Config) error {
-		*c = Config{
-			Hub:       "h1",
-			Machine:   "laptop",
-			FP:        "not-the-hubs-pin",
-			Token:     "jd_ssh",
-			Endpoints: []Endpoint{{URL: "https://127.0.0.1:" + hub.port, Kind: "lan"}},
-			SSH:       &SSH{Server: "user@example.com", Target: hub.target, Always: true},
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	ch := make(chan Status, 32)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = Run(ctx, Options{
-			Path:   path,
-			SSHBin: ssh.bin,
-			Status: func(s Status) {
-				select {
-				case ch <- s:
-				default:
-				}
-			},
-		})
-	}()
-	st := waitFor(t, ch, func(s Status) bool { return s.State == "waiting" })
-	cancel()
-	<-done
-	if st.SSHError != nil || !strings.Contains(st.Error, errPin.Error()) {
-		t.Fatalf("wrong pin status = %+v, want errPin without SSHError", st)
-	}
+	saveTestConfig(t, path, Config{
+		Hub:       "h1",
+		Machine:   "laptop",
+		FP:        "not-the-hubs-pin",
+		Token:     "jd_ssh",
+		Endpoints: []Endpoint{{URL: "https://127.0.0.1:" + hub.port, Kind: "lan"}},
+		SSH:       &SSH{Server: "user@example.com", Target: hub.target, Always: true},
+	})
+	ch, stop := runLink(t, Options{Path: path, SSHBin: ssh.bin})
+	st := waitFor(t, ch, inState("waiting"))
+	stop()
+	requireThat(t, st.SSHError == nil && strings.Contains(st.Error, errPin.Error()), "wrong pin status = %+v, want errPin without SSHError", st)
 
 	// Reverse-proxy hub (TrustSystem) over SSH tunnel: checks CA pool and certificate ServerName end to end.
 	proxyHub := newSSHTestHub(t, "/prefix")
@@ -905,67 +929,20 @@ func TestSSHPreservesEndToEndTLSPinAndSystemTrust(t *testing.T) {
 
 func TestSSHErrorSentences(t *testing.T) {
 	ssh := newSSHHarness(t)
-	cases := []struct {
-		name      string
-		mode      string
-		bin       string
-		server    string
-		target    string
-		wantCode  string
-		wantSubEn string
-	}{
-		{
-			name:      "no_ssh",
-			mode:      "forward",
-			bin:       filepath.Join(t.TempDir(), "does-not-exist-ssh"),
-			server:    "user@example.com",
-			target:    "127.0.0.1:18662",
-			wantCode:  SSHNoBinary,
-			wantSubEn: "no ssh command",
-		},
-		{
-			name:      "auth_refused",
-			mode:      "auth_refused",
-			bin:       ssh.bin,
-			server:    "user@example.com",
-			target:    "127.0.0.1:18662",
-			wantCode:  SSHAuthRefused,
-			wantSubEn: "refused authentication",
-		},
-		{
-			name:      "host_key",
-			mode:      "host_key",
-			bin:       ssh.bin,
-			server:    "user@example.com:2222",
-			target:    "127.0.0.1:18662",
-			wantCode:  SSHHostKey,
-			wantSubEn: "ssh -p 2222 user@example.com",
-		},
-		{
-			name:      "forward_refused",
-			mode:      "forward_refused",
-			bin:       ssh.bin,
-			server:    "user@example.com",
-			target:    "127.0.0.1:18662",
-			wantCode:  SSHForwardRefused,
-			wantSubEn: "AllowTcpForwarding",
-		},
-		{
-			name:      "target_unreachable",
-			mode:      "target_unreachable",
-			bin:       ssh.bin,
-			server:    "user@example.com",
-			target:    "127.0.0.1:18662",
-			wantCode:  SSHTargetUnreachable,
-			wantSubEn: "127.0.0.1:18662",
-		},
+	const server, target = "user@example.com", "127.0.0.1:18662"
+	cases := []struct{ name, mode, bin, server, wantCode, wantSubEn string }{
+		{"no_ssh", "forward", filepath.Join(t.TempDir(), "does-not-exist-ssh"), server, SSHNoBinary, "no ssh command"},
+		{"auth_refused", "auth_refused", ssh.bin, server, SSHAuthRefused, "refused authentication"},
+		{"host_key", "host_key", ssh.bin, server + ":2222", SSHHostKey, "ssh -p 2222 user@example.com"},
+		{"forward_refused", "forward_refused", ssh.bin, server, SSHForwardRefused, "AllowTcpForwarding"},
+		{"target_unreachable", "target_unreachable", ssh.bin, server, SSHTargetUnreachable, target},
 	}
 
 	seenEn := map[string]string{}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ssh.setMode(tc.mode)
-			_, err := TestSSH(context.Background(), SSH{Server: tc.server, Target: tc.target, Always: true}, "", nil, tc.bin)
+			_, err := TestSSH(context.Background(), SSH{Server: tc.server, Target: target, Always: true}, "", nil, tc.bin)
 			var se *SSHError
 			if !errors.As(err, &se) || se.Code != tc.wantCode {
 				t.Fatalf("TestSSH error = %v (type %T), want code %s", err, err, tc.wantCode)
@@ -977,9 +954,7 @@ func TestSSHErrorSentences(t *testing.T) {
 				t.Fatalf("en sentence %q missing %q", enText, tc.wantSubEn)
 			}
 			for lang, txt := range map[string]string{"en": enText, "zh-Hans": zhText, "ja": jaText} {
-				if txt == "" || strings.Contains(txt, "\n") {
-					t.Fatalf("%s text %q must be a single non-empty line", lang, txt)
-				}
+				requireThat(t, txt != "" && !strings.Contains(txt, "\n"), "%s text %q must be a single non-empty line", lang, txt)
 			}
 			if prev, dup := seenEn[enText]; dup {
 				t.Fatalf("code %s produced same sentence as %s: %q", tc.wantCode, prev, enText)
@@ -987,40 +962,38 @@ func TestSSHErrorSentences(t *testing.T) {
 			seenEn[enText] = tc.wantCode
 
 			// Run also attaches SSHError to Status while waiting.
-			path := filepath.Join(t.TempDir(), "link.json")
-			_ = Update(path, func(c *Config) error {
-				*c = Config{
-					Hub:       "h1",
-					Machine:   "laptop",
-					FP:        "pin",
-					Token:     "jd_ssh",
-					Endpoints: []Endpoint{{URL: "https://127.0.0.1:18662", Kind: "lan"}},
-					SSH:       &SSH{Server: tc.server, Target: tc.target, Always: true},
-				}
-				return nil
+			path := newConfigPath(t)
+			saveTestConfig(t, path, Config{
+				Hub:       "h1",
+				Machine:   "laptop",
+				FP:        "pin",
+				Token:     "jd_ssh",
+				Endpoints: []Endpoint{{URL: "https://127.0.0.1:18662", Kind: "lan"}},
+				SSH:       &SSH{Server: tc.server, Target: target, Always: true},
 			})
-			ch := make(chan Status, 16)
-			ctx, cancel := context.WithCancel(context.Background())
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				_ = Run(ctx, Options{
-					Path:   path,
-					SSHBin: tc.bin,
-					Status: func(s Status) {
-						select {
-						case ch <- s:
-						default:
-						}
-					},
-				})
-			}()
-			st := waitFor(t, ch, func(s Status) bool { return s.State == "waiting" })
-			cancel()
-			<-done
+			ch, stop := runLink(t, Options{Path: path, SSHBin: tc.bin})
+			st := waitFor(t, ch, inState("waiting"))
+			stop()
 			if st.SSHError == nil || st.SSHError.Code != tc.wantCode {
 				t.Fatalf("waiting status = %+v, want SSHError.Code %s", st, tc.wantCode)
 			}
 		})
 	}
+}
+
+func (h *sshTestHub) pairingLink(pin string) string {
+	return "persona://link?" + url.Values{"url": {"http://127.0.0.1:1"}, "tls": {h.port}, "fp": {pin},
+		"hub": {"h1"}, "token": {"jp_pair"}, "machine": {"laptop"}}.Encode()
+}
+
+func echoTestStream(t *testing.T, ws *websocket.Conn, payload string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn := websocket.NetConn(ctx, ws, websocket.MessageBinary)
+	defer conn.Close()
+	expectBytes(t, conn, []byte(nodeHello))
+	_, err := conn.Write([]byte(payload))
+	requireNoError(t, err)
+	expectBytes(t, conn, []byte(payload))
 }

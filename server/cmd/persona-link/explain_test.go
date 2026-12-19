@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/link"
 )
 
@@ -94,7 +95,10 @@ func TestExplainAHubThatIsNotThere(t *testing.T) {
 		t.Fatal("paired with nothing")
 	}
 	got := explain(err)
-	want := "连不上 hub（" + addr + "）：检查 hub 在不在跑、地址对不对、这台电脑的网络通不通，再试一次\n（原始错误：" + err.Error() + "）"
+	// The explanation drops the raw error's closing full stop before its "）" (i18n.fill, #6822): Windows' connectex
+	// text ends with one, Linux's "connection refused" does not.
+	raw := strings.TrimSuffix(err.Error(), ".")
+	want := "连不上 hub（" + addr + "）：检查 hub 在不在跑、地址对不对、这台电脑的网络通不通，再试一次\n（原始错误：" + raw + "）"
 	if got != want {
 		t.Fatalf("explain:\n%s\nwant:\n%s", got, want)
 	}
@@ -155,6 +159,18 @@ func TestStatusSaysHowToCheckAnOfflineNode(t *testing.T) {
 		_ = status(f.env, nil)
 		if got := strings.Count(f.out.String(), "persona-link node status 看常驻 node"); got != map[bool]int{true: 1, false: 0}[tc.hint] {
 			t.Errorf("%q: hint %d times:\n%s", tc.nodeErr, got, f.out)
+		}
+	}
+}
+
+// A refused pairing is recognised in today's wording of link-errors.hub_rejected and in the one earlier versions wrote
+// (#29207).
+func TestRejectedReadsTodaysAndEarlierWording(t *testing.T) {
+	today := link.NewTextError("link-errors.hub_rejected", nil, i18n.Args{"error": "invalid token"})
+	earlier := errors.New("hub 拒绝了：invalid token") // i18n-ignore: the wording persona-link wrote before #29207
+	for _, err := range []error{today, earlier} {
+		if !rejected(err) {
+			t.Errorf("not read as a refusal: %q", err.Error())
 		}
 	}
 }

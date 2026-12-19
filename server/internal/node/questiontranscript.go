@@ -3,6 +3,8 @@ package node
 import (
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -23,10 +25,10 @@ func (n *Node) restoreQuestionFromTranscript(in hookInput, attempt string, now t
 	}
 	recovered := n.questionFromTranscript(in)
 	if recovered.ambiguous {
-		return n.questions.handBack(in, attempt, recovered.outstanding, now)
+		return n.questions.HandBack(in, attempt, recovered.outstanding, now)
 	}
 	if recovered.id != "" {
-		n.questions.restore(in, attempt, recovered.id, recovered.completed, now)
+		n.questions.Restore(in, attempt, recovered.id, recovered.completed, now)
 	}
 	return false
 }
@@ -34,8 +36,8 @@ func (n *Node) restoreQuestionFromTranscript(in hookInput, attempt string, now t
 // questionFromTranscript finds one matching call in the current turns. More than one identical call is ambiguous:
 // even completed + outstanding does not say whether this resumed attempt is the old or the new one.
 func (n *Node) questionFromTranscript(in hookInput) transcriptQuestion {
-	f, err := n.file(in.SessionID)
-	if err != nil || n.refresh(in.SessionID, f) != nil {
+	f, err := n.file(string(in.SessionID))
+	if err != nil || n.refresh(string(in.SessionID), f) != nil {
 		return transcriptQuestion{}
 	}
 	items, _, _ := f.PageTurns(0, 2, 2000)
@@ -45,15 +47,15 @@ func (n *Node) questionFromTranscript(in hookInput) transcriptQuestion {
 			results[it.ToolUseID] = true
 		}
 	}
-	key := permissionKey(in)
+	key := hooks.PermissionKey(in)
 	var calls []proto.Item
 	for _, it := range items {
 		if it.Role != "assistant" || it.Kind != proto.KindToolUse || it.ToolName != "AskUserQuestion" || it.ToolUseID == "" {
 			continue
 		}
 		candidate := in
-		candidate.ToolInput = it.ToolInput
-		if permissionKey(candidate) == key {
+		candidate.ToolInput = hookwire.Payload(it.ToolInput)
+		if hooks.PermissionKey(candidate) == key {
 			calls = append(calls, it)
 		}
 	}

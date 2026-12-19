@@ -96,7 +96,7 @@ class InboxLineSectionShotsTest {
         for (s in AppStyle.entries) for (d in listOf(false, true)) {
             style = s; dark = d; run++
             rule.waitForIdle()
-            rule.onNodeWithText("是同一件事…").assertExists()
+            rule.onNodeWithText("关联为同一件事…").assertExists()
             val name = "inbox-same-matter-${s.name.lowercase()}-${if (d) "dark" else "light"}"
             val bitmap = rule.onNode(isDialog()).captureToImage().asAndroidBitmap()
             File(out(), "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }

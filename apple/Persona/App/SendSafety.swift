@@ -166,6 +166,21 @@ extension AppModel {
         #endif
     }
 
+    /// A card can arrive while offline. Check it once, then persist the exact decision before the hub can claim the ID.
+    private func pendingDelivery(_ key: SessionKey, _ msg: PendingMessage) async -> FollowUpDelivery {
+        let store = chat(key)
+        let index = store.pending.firstIndex { $0.id == msg.id }
+        if let index, let saved = store.pending[index].delivery { return saved }
+        let delivery = FollowUpDelivery(steer: msg.steer.flatMap { followUpSteer(key, text: msg.text, choice: $0) },
+                                        launcher: assistantLaunchers[key], model: assistantModels[key])
+        if let index, msg.steer != nil {
+            store.pending[index].delivery = delivery
+            writeOutbox()
+            await CacheWrites.drain()
+        }
+        return delivery
+    }
+
     /// Sends a pending message, telling apart why it failed: a draft on the computer (an alert offers to clear it), an
     /// open dialog, a failure after typing began (it may have arrived; a retry with the same id cannot double it), or
     /// no answer at all (no network, the hub out of reach, a timeout): then it waits and goes again by itself, which
@@ -194,6 +209,11 @@ extension AppModel {
             noteFailure(key, msg.id, away.line)
             return .failed
         }
+        #if canImport(PersonaAgentSwitch)
+        if let intent = AgentSwitchAdapter.decodeIntent(msg.switchIntent) {
+            return await sendSwitchHandoff(key, msg, intent: intent, clearDraft: clearDraft)
+        }
+        #endif
         guard let api = api(key.group) else {
             noteFailure(key, msg.id, String(localized: "Can't reach the hub"))
             return .failed
@@ -206,7 +226,7 @@ extension AppModel {
             // The message's id is its op id too (docs/protocol/protocol.md「Operation receipts」): however often it arrives, the hub
             // types it once. Through a short drop (a hub restart) it keeps trying with that id instead of going to
             // the outbox's clock; once the drop's grace is over the outbox takes it (flushOutbox).
-            let launcher = assistantLaunchers[key], model = assistantModels[key]
+            let delivery = await pendingDelivery(key, msg)
             #if os(iOS)
             let holds = !session.assistant && msg.requiredEffort == nil && canManageHeld(key.group)
             #else
@@ -214,9 +234,9 @@ extension AppModel {
             #endif
             let effectiveClearDraft = clearDraft ?? msg.editClearDraft
             let reply = try await OpRetry.untilDelivered(keepTrying: { socket?.takesWrites == true }) {
-                try await api.sendReply(key, text: msg.text, images: msg.images, launcher: launcher, model: model,
+                try await api.sendReply(key, text: msg.text, images: msg.images, launcher: delivery.launcher, model: delivery.model,
                                         clientMsgID: msg.id.uuidString, clearDraft: effectiveClearDraft, via: msg.via, opID: msg.id,
-                                        holdsAgentMessages: holds, waitForEffort: session.agent == "claude",
+                                        holdsAgentMessages: holds, waitForEffort: session.agent == "claude", steer: delivery.steer,
                                         editGroupID: msg.editGroupID, reuseImagesFromItemID: msg.reuseImagesFromItemID)
             }
             if reply.kept {
@@ -297,6 +317,55 @@ extension AppModel {
         await changeUndelivered(key, id, retry: false, target: target, offer: nil)
     }
 
+    func isStoppingBackgroundUndelivered(_ key: SessionKey) -> Bool {
+        stoppingBackgroundUndelivered.contains(key)
+    }
+
+    func stopBackgroundUndeliveredError(_ key: SessionKey) -> String? {
+        stopBackgroundUndeliveredErrors[key]
+    }
+
+    /// Stops running background tasks/monitors for an assistant conversation on explicit owner action and delivers the
+    /// queued message (#25101). Single-flight per conversation so repeated taps from bubble or banner never double-submit.
+    func stopBackgroundTasksAndSend(_ key: SessionKey, _ id: String) async {
+        guard let row = latest(key),
+              let message = row.undelivered?.first(where: { $0.id == id }),
+              message.isBackgroundBlocked,
+              let client = api(key.group) else { return }
+        guard !stoppingBackgroundUndelivered.contains(key),
+              undeliveredActions[key, default: []].insert(id).inserted else { return }
+        stoppingBackgroundUndelivered.insert(key)
+        stopBackgroundUndeliveredErrors.removeValue(forKey: key)
+        defer {
+            stoppingBackgroundUndelivered.remove(key)
+            undeliveredActions[key]?.remove(id)
+            if undeliveredActions[key]?.isEmpty == true { undeliveredActions.removeValue(forKey: key) }
+        }
+        do {
+            try await client.stopBackgroundTasksAndSend(key, message)
+            patchListedSession(key) { row in
+                guard var list = row.undelivered else { return }
+                for i in list.indices where list[i].id == id || list[i].isBackgroundBlocked {
+                    list[i].state = "waiting"
+                    list[i].blocker = nil
+                    list[i].backgroundTasks = nil
+                    list[i].backgroundTasksCount = nil
+                    list[i].error = nil
+                }
+                row.undelivered = list
+            }
+        } catch {
+            if error.isCancellation { return }
+            if error.isOffline { notDone(); return }
+            if (error as? APIError)?.code == DemoText.code { toast = Toast(DemoText.notSent); return }
+            let hasPendingQuestion = !interactions(for: key).isEmpty || latest(key)?.state == .needsYou
+            let text = UndeliveredMessage.stopBackgroundTasksRefusalMessage(for: error, hasPendingQuestion: hasPendingQuestion)
+            stopBackgroundUndeliveredErrors[key] = text
+            toast = Toast(text, style: .error)
+            Haptics.error()
+        }
+    }
+
     private func changeUndelivered(_ key: SessionKey, _ id: String, retry: Bool, target: HeldActionTarget?, offer: HeldRetryOffer?) async {
         // The existing guards below must see the restored receipt before another Retry or Delete can run.
         await waitForHeldRetryRestoration()
@@ -325,6 +394,9 @@ extension AppModel {
             } else {
                 try await client.deleteUndelivered(key, message)
                 patchListedSession(key) { $0.undelivered?.removeAll { $0.id == id } }
+                if latest(key)?.undelivered?.contains(where: \.isBackgroundBlocked) != true {
+                    stopBackgroundUndeliveredErrors.removeValue(forKey: key)
+                }
             }
         } catch { show(error) }
     }
@@ -401,15 +473,15 @@ extension AppModel {
 
     private static let draftsName = "drafts"
 
-    static func savedDrafts() -> [SessionKey: String] {
-        let list = StateCache.load(draftsName, as: [SavedDraft].self) ?? []
+    static func savedDrafts(in folder: URL? = nil) -> [SessionKey: String] {
+        let list = StateCache.load(draftsName, as: [SavedDraft].self, in: folder) ?? []
         return Dictionary(list.map { ($0.key, $0.text) }, uniquingKeysWith: { a, _ in a })
     }
 
     func saveDrafts() {
         draftWriter.run { [weak self] in
             guard let self else { return }
-            StateCache.save(Self.draftsName, self.drafts.filter { !$0.value.isEmpty }.map { SavedDraft(key: $0.key, text: $0.value) })
+            StateCache.save(Self.draftsName, self.drafts.filter { !$0.value.isEmpty }.map { SavedDraft(key: $0.key, text: $0.value) }, in: self.stateFolder)
         }
     }
 }
@@ -417,29 +489,29 @@ extension AppModel {
 extension AppModel {
     private static let contextsName = "composer-contexts"
 
-    static func savedContexts() -> [SessionKey: [ContextRef]] {
-        let list = StateCache.load(contextsName, as: [SavedContexts].self) ?? []
+    static func savedContexts(in folder: URL? = nil) -> [SessionKey: [ContextRef]] {
+        let list = StateCache.load(contextsName, as: [SavedContexts].self, in: folder) ?? []
         return Dictionary(list.map { ($0.key, $0.refs) }, uniquingKeysWith: { a, _ in a })
     }
 
     func saveContexts() {
         contextWriter.run { [weak self] in
             guard let self else { return }
-            StateCache.save(Self.contextsName, self.composerContexts.filter { !$0.value.isEmpty }.map { SavedContexts(key: $0.key, refs: $0.value) })
+            StateCache.save(Self.contextsName, self.composerContexts.filter { !$0.value.isEmpty }.map { SavedContexts(key: $0.key, refs: $0.value) }, in: self.stateFolder)
         }
     }
 
     private static let commentsName = "composer-comments"
 
-    static func savedComments() -> [SessionKey: [MessageComment]] {
-        let list = StateCache.load(commentsName, as: [SavedComments].self) ?? []
+    static func savedComments(in folder: URL? = nil) -> [SessionKey: [MessageComment]] {
+        let list = StateCache.load(commentsName, as: [SavedComments].self, in: folder) ?? []
         return Dictionary(list.map { ($0.key, $0.comments) }, uniquingKeysWith: { a, _ in a })
     }
 
     func saveComments() {
         commentWriter.run { [weak self] in
             guard let self else { return }
-            StateCache.save(Self.commentsName, self.composerComments.filter { !$0.value.isEmpty }.map { SavedComments(key: $0.key, comments: $0.value) })
+            StateCache.save(Self.commentsName, self.composerComments.filter { !$0.value.isEmpty }.map { SavedComments(key: $0.key, comments: $0.value) }, in: self.stateFolder)
         }
     }
 

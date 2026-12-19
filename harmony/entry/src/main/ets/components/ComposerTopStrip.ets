@@ -11,6 +11,15 @@ import { Tokens } from '../design/Tokens';
 import { toastCenter } from '../models/ToastCenter';
 import { Haptics } from '../platform/Haptics';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
+import type { RelayNotice } from '../models/RelayDelivery';
+
+export function showRelayNotice(notice: RelayNotice, count: number): void {
+  if (notice === 'queued') toastCenter.success(tr('relay_queued').replace('{count}', String(count)));
+  else if (notice === 'empty') toastCenter.info(tr('relay_empty'));
+  else if (notice === 'denied') toastCenter.error(tr('relay_denied'));
+  else if (notice === 'failed') toastCenter.error(tr('relay_failed'));
+  else toastCenter.error(tr('relay_unknown'));
+}
 
 /**
  * Unified composer-top queue dock strip matching iOS `ComposerTopSlot.swift` (#16247).
@@ -20,6 +29,9 @@ import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironm
 export struct ComposerTopStrip {
   @Require @Param queue: ComposerQueueState;
   @Param busy: boolean = false;
+  @Param relayKey: string = '';
+  @Param delivering: boolean = false;
+  @Event onDeliverRelays: (key: string) => void = () => {};
   @Event onSendNow: () => void = () => {};
   @Event onEditQueued: (index: number) => void = () => {};
   @Event onDeleteQueued: (index: number) => void = () => {};
@@ -72,7 +84,7 @@ export struct ComposerTopStrip {
         content: tr('composer_queue_edit'),
         symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.square_and_pencil'))
       })
-        .enabled(!this.busy)
+        .enabled(this.queue.editableQueue && !this.busy)
         .onClick(() => {
           Haptics.tap();
           this.onEditQueued(index);
@@ -84,7 +96,7 @@ export struct ComposerTopStrip {
           content: tr('composer_queue_move_up'),
           symbolStartIcon: new SymbolGlyphModifier(Symbols.up)
         })
-          .enabled(index > 0 && !this.busy)
+          .enabled(this.queue.reordersQueue && index > 0 && !this.busy)
           .onClick(() => {
             Haptics.tap();
             this.onMoveQueued(index, -1);
@@ -95,7 +107,7 @@ export struct ComposerTopStrip {
           content: tr('composer_queue_move_down'),
           symbolStartIcon: new SymbolGlyphModifier(Symbols.down)
         })
-          .enabled(index < this.queue.ownCount - 1 && !this.busy)
+          .enabled(this.queue.reordersQueue && index < this.queue.ownCount - 1 && !this.busy)
           .onClick(() => {
             Haptics.tap();
             this.onMoveQueued(index, 1);
@@ -115,13 +127,54 @@ export struct ComposerTopStrip {
         symbolStartIcon: new SymbolGlyphModifier(IconActions.symbol('delete'))
       })
         .contentFontColor(Colors.danger)
-        .enabled(!this.busy)
+        .enabled(this.queue.editableQueue && !this.busy)
         .onClick(() => {
           Haptics.tap();
           this.onDeleteQueued(index);
         })
         .id('composer.queue.delete.' + item.id)
     }
+  }
+
+  @Builder relayAction() {
+    Row({ space: Tokens.spaceS }) {
+      Text(tr('relay_waiting').replace('{count}', String(this.queue.items.filter(
+        (item: QueuedComposerItem) => item.relayed && item.noWake).length)))
+        .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('caption'))
+        .maxFontScale(Tokens.typeMaxScale('caption'))
+        .fontColor(Colors.secondary)
+        .layoutWeight(1)
+        .id('composer.relay.waiting')
+      Button({ type: ButtonType.Capsule }) {
+        Row({ space: Tokens.spaceXs }) {
+          if (this.delivering) {
+            LoadingProgress().width(Tokens.meta).height(Tokens.meta).color(Colors.secondary)
+          }
+          Text(tr(this.delivering ? 'relay_delivering' : 'relay_deliver'))
+            .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('label'))
+            .maxFontScale(Tokens.typeMaxScale('label'))
+            .maxLines(1)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Colors.ink)
+        }
+      }
+      .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
+      .constraintSize({ minHeight: Tokens.controlBar })
+      .backgroundColor(Colors.control)
+      .accessibilityText(tr(this.delivering ? 'relay_delivering' : 'relay_deliver_label'))
+      .enabled(!this.busy && !this.delivering)
+      .onClick(() => {
+        if (this.busy || this.delivering || !this.relayKey) return;
+        Haptics.tap();
+        this.onDeliverRelays(this.relayKey);
+      })
+      .id('composer.relay.deliver')
+    }
+    .width('100%')
+    .padding({ left: Tokens.spaceS, right: Tokens.spaceXs, bottom: Tokens.spaceXs })
+    .alignItems(VerticalAlign.Center)
   }
 
   build() {
@@ -133,18 +186,21 @@ export struct ComposerTopStrip {
               .fontSize('12.5vp')
               .fontColor([Colors.secondary])
             Text(this.countBadgeLabel())
-              .fontSize(Tokens.typeLabel)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+              .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('label'))
+              .maxFontScale(Tokens.typeMaxScale('label'))
+              .fontFeature(Tokens.tabularNumerals)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Colors.needs)
+              .fontColor(Colors.secondary)
               .maxLines(1)
               .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-              .backgroundColor(Colors.needsWash)
+              .backgroundColor(Colors.control)
               .borderRadius(Tokens.radiusCapsule)
             if (!this.expanded && this.queue.preview) {
               Text(this.queue.preview)
-                .fontSize(Tokens.typeCaption)
-                .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
                 .fontColor(Colors.secondary)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -175,24 +231,25 @@ export struct ComposerTopStrip {
                 LoadingProgress()
                   .width(12)
                   .height(12)
-                  .color(Colors.link)
+                  .color(Colors.secondary)
               } else {
                 SymbolGlyph($r('sys.symbol.bolt'))
                   .fontSize('11.5vp')
-                  .fontColor([Colors.link])
+                  .fontColor([Colors.ink])
               }
               Text(tr('composer_queue_send_now'))
-                .fontSize(Tokens.typeLabel)
-                .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+                .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('label'))
+                .maxFontScale(Tokens.typeMaxScale('label'))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(Colors.link)
+                .fontColor(this.busy ? Colors.secondary : Colors.ink)
                 .maxLines(1)
             }
           }
-          .height(26)
-          .padding({ left: 10, right: 10 })
+          .constraintSize({ minHeight: 26 })
+          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
           .responseRegion({ x: 0, y: -9, width: '100%', height: Tokens.controlBar })
-          .backgroundColor(Colors.needsWash)
+          .backgroundColor(Colors.control)
           .border({
             width: PhoneStyle.surfaceEdgeWidth(0.5),
             color: Colors.hairlineGlass,
@@ -211,28 +268,35 @@ export struct ComposerTopStrip {
       .alignItems(VerticalAlign.Center)
       .id('composer.queue.strip')
 
+      if (this.relayKey) {
+        this.relayAction()
+      }
+
       if (this.expanded) {
         Scroll() {
           Column({ space: Tokens.spaceSm }) {
             ForEach(this.queue.items, (item: QueuedComposerItem, index: number) => {
               Row({ space: Tokens.spaceS }) {
                 Text(String(index + 1))
-                  .fontSize(Tokens.typeLabel)
-                  .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+                  .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('label'))
+                  .maxFontScale(Tokens.typeMaxScale('label'))
+                  .fontFeature(Tokens.tabularNumerals)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(Colors.needs)
+                  .fontColor(Colors.secondary)
                   .textAlign(TextAlign.Center)
-                  .width(20)
-                  .height(20)
+                  .constraintSize({ minWidth: 20, minHeight: 20 })
+                  .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                   .borderRadius(Tokens.radiusControl)
-                  .backgroundColor(Colors.needsWash)
+                  .backgroundColor(Colors.control)
 
                 Column({ space: Tokens.spaceXxs }) {
                   Text(item.text)
-                    .fontSize(Tokens.typeCaption)
-                    .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+                    .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('caption'))
+                    .maxFontScale(Tokens.typeMaxScale('caption'))
                     .fontColor(Colors.ink)
-                    .lineHeight(Tokens.lineHeightCaption)
+                    .lineHeight(Tokens.typeLineHeightVp('caption', this.env.fontScale, this.env.isCompactSlab))
                     .maxLines(3)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .width('100%')
@@ -240,8 +304,9 @@ export struct ComposerTopStrip {
                     Row({ space: Tokens.spaceSm }) {
                       if (item.relayed) {
                         Text(tr('composer_queue_relayed'))
-                          .fontSize(Tokens.typeLabel)
-                          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+                          .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+                          .minFontScale(Tokens.typeMinScale('label'))
+                          .maxFontScale(Tokens.typeMaxScale('label'))
                           .fontWeight(FontWeight.Medium)
                           .fontColor(Colors.secondary)
                           .padding({ left: Tokens.spaceSm, right: Tokens.spaceSm, top: 1, bottom: 1 })
@@ -250,8 +315,9 @@ export struct ComposerTopStrip {
                       }
                       if (item.sender) {
                         Text(item.sender)
-                          .fontSize(Tokens.typeLabel)
-                          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+                          .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+                          .minFontScale(Tokens.typeMinScale('label'))
+                          .maxFontScale(Tokens.typeMaxScale('label'))
                           .fontColor(Colors.secondary)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -259,12 +325,12 @@ export struct ComposerTopStrip {
                     }
                   }
                   if (item.relayed || index >= this.queue.ownCount) {
-                    Text(tr(item.noWake ? 'composer_queue_arrives_next' : 'composer_queue_arrives_turn_end'))
-                      .fontSize(Tokens.typeLabel)
-                      .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+                    Text(tr(item.deferred ? 'relay_arrives_later' : item.noWake ? 'composer_queue_arrives_next' : 'composer_queue_arrives_turn_end'))
+                      .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+                      .minFontScale(Tokens.typeMinScale('label'))
+                      .maxFontScale(Tokens.typeMaxScale('label'))
                       .fontColor(Colors.secondary)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
                   }
                 }
                 .layoutWeight(1)
@@ -315,7 +381,10 @@ export struct ComposerTopStrip {
                 color: Colors.hairlineGlass,
                 radius: Tokens.radiusCard
               })
-            }, (item: QueuedComposerItem, index: number) => item.id + ':' + String(index) + ':' + item.text)
+            }, (item: QueuedComposerItem, index: number) => JSON.stringify([
+              item.id, index, item.text, item.relayed, item.sender, item.noWake, item.deferred,
+              this.queue.ownCount, this.queue.steersQueue, this.queue.editableQueue, this.queue.reordersQueue
+            ]))
           }
           .width('100%')
           .padding({ left: Tokens.spaceXs, right: Tokens.spaceXs, bottom: Tokens.spaceSm })

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -34,12 +35,26 @@ import (
 //
 // A test that changes the structure on purpose asks for a new database (Clone) instead of counting on these checks.
 //
-// At most maxWaiting databases wait for the next test, with no connection: a run never has more databases or connections
-// than its tests hold at once, as when each was dropped. The run's done drops the one waiting at the end, and a killed
-// run's is swept with its other leftovers (its name is a Scratch one).
+// In a run under Main, Return checks and empties the database after it returns (#26136): it closes the test's sessions
+// and renames the database first, and leaves the rest, about 0.1 s a database, to go on while the binary's next tests
+// run, instead of holding up the cleanup of the test that ends. Copy hands out only a database found the same as a fresh
+// copy: one waiting, else a new Clone. It does not wait for a return under way: the next test mostly starts while the
+// last one's database is still being checked, and waiting for that took about 70 ms a test where a new Clone takes about
+// 20 ms (#26136); the database checked waits for a later test instead. Main waits for the returns under way before the
+// run's done drops what is left, so none outlives the binary. A database found different is dropped then, and Main's
+// summary (-v) says why, naming the test that gave it back (ForTest) and the database's name in that test. Outside Main
+// (a test of this package that does not ask for it) Return does it all before it returns and says why it dropped one, as
+// before.
+//
+// At most maxWaiting databases wait for the next tests, counting those that returns under way are checking. One waiting
+// has no connection; one being checked has the one that checks it. A run so has no more than maxWaiting databases, and
+// maxWaiting connections, more than its tests hold at once, but for a moment after a check found one different: its
+// place is free while it is still being dropped, on a connection of its own. The run's done drops those waiting at the
+// end, and a killed run's are swept with its other leftovers (their names are Scratch ones).
 
-// maxWaiting is how many returned databases a test binary keeps for the next tests.
-const maxWaiting = 1
+// maxWaiting is how many returned databases a test binary keeps for the next tests, counting those still being checked:
+// two, so that one can be checked while another waits for the next test.
+const maxWaiting = 2
 
 // volatile are the catalog columns Postgres changes as a database is used, with no change to its structure: a TRUNCATE
 // gives a table new files, VACUUM and ANALYZE update sizes and freeze horizons. A database's name and OID are its own.
@@ -62,15 +77,27 @@ type shape struct {
 // parked is a returned database waiting for the next test that needs a copy of template.
 type parked struct{ template, name string }
 
+// returning is a database Return took back of template and is checking: it holds a place among the maxWaiting until
+// checked ends it, when the database waits for the next test or was found different (and is being dropped). who names it
+// in a refusal (returnedBy).
+type returning struct{ template, who string }
+
 type recycler struct {
-	mu       sync.Mutex
-	query    catalogQuery
-	shapes   map[string]*shape // template → a fresh copy's shape
-	unread   map[string]error  // template → why its fresh copy's shape could not be read
-	lent     map[string]string // database Copy handed out → its template
-	waiting  []parked
-	recycled int // databases Copy handed out again
-	refused  int // databases Return dropped for a difference from a fresh copy, or a failure
+	mu        sync.Mutex
+	query     catalogQuery
+	shapes    map[string]*shape // template → a fresh copy's shape
+	unread    map[string]error  // template → why its fresh copy's shape could not be read
+	lent      map[string]string // database Copy handed out → its template
+	waiting   []parked
+	returning []*returning   // the returns under way
+	late      bool           // Return checks and empties a database after it returns (Main's run, which waits for it)
+	pending   sync.WaitGroup // the returns that go on after Return returned
+	recycled  int            // databases Copy handed out again
+	refused   int            // databases Return dropped for a difference from a fresh copy, or a failure
+	why       []string       // why it dropped them, each with who gave it back (returnedBy)
+
+	// For tests: called as a return under way starts to check its database, with the context it checks it with.
+	checking func(context.Context)
 }
 
 // catalogQuery digests the catalogs of the database it runs in; built once from the server's catalogs.
@@ -86,13 +113,15 @@ func newRecycler() *recycler {
 
 // Copy returns the URL of a database next to own (the URL of a run's database, Main's) with template's contents for one
 // test, which hands it back with Return when it ends: a database an earlier test returned, when one of template is
-// waiting, under a new name, else a new Clone. Nothing may be connected to template.
+// waiting, under a new name, else a new Clone (never one still being checked: the file's doc). Nothing may be connected
+// to template.
 func Copy(ctx context.Context, own, template string) (string, error) {
+	r := bin
 	name := Scratch(own)
-	if from, ok := bin.take(template); ok {
+	if from, ok := r.take(template); ok {
 		err := withAdmin(ctx, own, func(admin *pgx.Conn) error { return rename(ctx, admin, from, name) })
 		if err == nil {
-			bin.lend(name, template, true)
+			r.lend(name, template, true)
 			return urlFor(own, name)
 		}
 		dropIn(ctx, own, from)
@@ -101,62 +130,156 @@ func Copy(ctx context.Context, own, template string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !bin.known(template) {
+	if !r.known(template) {
 		// The first copy of a template, still as it was made: what every returned one has to be.
-		sh, err := readShape(ctx, u)
-		bin.know(template, sh, err)
+		sh, err := r.readShape(ctx, u)
+		r.know(template, sh, err)
 	}
-	bin.lend(name, template, false)
+	r.lend(name, template, false)
 	return u, nil
 }
 
 // Return hands back the database u that Copy gave a test, whose sessions may still be open: it closes them, checks the
 // database and empties it for the next test, or drops it. It returns why the database was dropped instead of kept: the
 // difference from a fresh copy, or what failed; nil when it was kept, or dropped because another one is already waiting.
+//
+// In a run under Main it returns once the test's sessions are closed and the database renamed: the check and the
+// emptying go on after (the file's doc), with ctx's deadline but not its cancellation, and nil says only that they
+// started; a database they find different is dropped then, and Main's summary says why, naming the test ctx names
+// (ForTest).
 func Return(ctx context.Context, own, u string) error {
+	r := bin
 	name := databaseOf(u)
-	template, want, unread, ok := bin.giveBack(name)
+	template, want, unread, ok := r.giveBack(name)
 	if !ok {
 		return fmt.Errorf("%s is not a database Copy handed out", name)
 	}
-	if want == nil || !bin.room() {
+	who := returnedBy(ctx, name)
+	if want == nil {
 		dropIn(ctx, own, name)
-		if want == nil {
-			bin.refuse()
-			return fmt.Errorf("no fresh copy of its template was read to compare it with: %v", unread)
-		}
+		err := fmt.Errorf("no fresh copy of its template was read to compare it with: %v", unread)
+		r.refuse(who, err)
+		return err
+	}
+	ret, late := r.reserve(template, who)
+	if ret == nil {
+		dropIn(ctx, own, name)
 		return nil
 	}
 	away := Scratch(own)
 	if err := withAdmin(ctx, own, func(admin *pgx.Conn) error { return rename(ctx, admin, name, away) }); err != nil {
-		bin.refuse()
+		err = fmt.Errorf("closing its sessions: %w", err)
+		r.checked(ret, "", err)
 		dropIn(ctx, own, name)
-		return fmt.Errorf("closing its sessions: %w", err)
-	}
-	if err := reset(ctx, own, away, want); err != nil {
-		bin.refuse()
-		dropIn(ctx, own, away)
 		return err
 	}
-	if !bin.park(template, away) {
-		dropIn(ctx, own, away)
+	if !late {
+		return r.check(ctx, own, away, want, ret)
 	}
+	// Nothing of the test reaches the database any more: its cleanup may go on, and cancel ctx on its way out.
+	later, cancel := detached(ctx)
+	r.pending.Add(1)
+	go func() {
+		defer r.pending.Done()
+		defer cancel()
+		_ = r.check(later, own, away, want, ret)
+	}()
 	return nil
 }
 
-// counts says how many databases Copy handed out again and how many Return refused.
-func (r *recycler) counts() (recycled, refused int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.recycled, r.refused
+// check empties database name (renamed away from the test that had it) to want and has it wait in ret's place for the
+// next test, or drops it; it returns why it dropped it. A database found different frees its place before it is dropped
+// (the file's doc).
+func (r *recycler) check(ctx context.Context, own, name string, want *shape, ret *returning) error {
+	if r.checking != nil {
+		r.checking(ctx)
+	}
+	err := r.reset(ctx, own, name, want)
+	r.checked(ret, name, err)
+	if err != nil {
+		dropIn(ctx, own, name)
+	}
+	return err
 }
 
-func (r *recycler) refuse() {
+// detached is ctx with its deadline but without its cancellation.
+func detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	if d, ok := ctx.Deadline(); ok {
+		return context.WithDeadline(context.WithoutCancel(ctx), d)
+	}
+	return context.WithCancel(context.WithoutCancel(ctx))
+}
+
+type testKey struct{}
+
+// ForTest is ctx naming test (t.Name()) for Return: when the database it hands back is refused, Main's summary names the
+// test, which in a run under Main has ended by then.
+func ForTest(ctx context.Context, test string) context.Context {
+	return context.WithValue(ctx, testKey{}, test)
+}
+
+// returnedBy names database name, given back with ctx, in a refusal: the test ctx names (ForTest), and the database's
+// name in that test.
+func returnedBy(ctx context.Context, name string) string {
+	if test, _ := ctx.Value(testKey{}).(string); test != "" {
+		return test + ", database " + name
+	}
+	return "database " + name
+}
+
+// run runs tests (Main's m.Run) with Return leaving the check and the emptying of a database to after it returns, and
+// returns their exit code once every return under way has parked or dropped its database: only then may the run's done
+// drop the databases left.
+func (r *recycler) run(tests func() int) int {
+	r.mu.Lock()
+	r.late = true
+	r.mu.Unlock()
+	defer func() {
+		r.settle()
+		r.mu.Lock()
+		r.late = false
+		r.mu.Unlock()
+	}()
+	return tests()
+}
+
+// settle waits for the returns under way: each has its database waiting for the next test, or dropped, when it returns.
+func (r *recycler) settle() { r.pending.Wait() }
+
+// summary says, in a verbose run, how many databases Copy handed out again and how many Return refused, and for each
+// refused, who gave it back and why: each test logged that itself when Return checked the database before it returned.
+func (r *recycler) summary() {
+	recycled, refused, why := r.counts()
+	if !testing.Verbose() || recycled+refused == 0 {
+		return
+	}
+	fmt.Printf("dbtest: %d test databases recycled, %d refused\n", recycled, refused)
+	for _, w := range why {
+		fmt.Printf("dbtest: refused %s\n", w)
+	}
+}
+
+// counts says how many databases Copy handed out again and how many Return refused, and why (refuseLocked).
+func (r *recycler) counts() (recycled, refused int, why []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.recycled, r.refused, slices.Clone(r.why)
+}
+
+func (r *recycler) refuse(who string, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refuseLocked(who, err)
+}
+
+// refuseLocked counts a database refused, and keeps why as "(who): err" (returnedBy).
+func (r *recycler) refuseLocked(who string, err error) {
 	r.refused++
+	r.why = append(r.why, "("+who+"): "+err.Error())
 }
 
+// take hands out a database of template waiting for the next test; false when there is none. It does not wait for a
+// return under way (the file's doc).
 func (r *recycler) take(template string) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -202,20 +325,30 @@ func (r *recycler) giveBack(name string) (template string, want *shape, unread e
 	return template, r.shapes[template], r.unread[template], ok
 }
 
-func (r *recycler) room() bool {
+// reserve takes a place among the maxWaiting for a database of template being returned (who, returnedBy), and says
+// whether the check goes on after Return returns; nil when there is no room.
+func (r *recycler) reserve(template, who string) (*returning, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.waiting) < maxWaiting
+	if len(r.waiting)+len(r.returning) >= maxWaiting {
+		return nil, false
+	}
+	ret := &returning{template: template, who: who}
+	r.returning = append(r.returning, ret)
+	return ret, r.late
 }
 
-func (r *recycler) park(template, name string) bool {
+// checked ends ret: with err nil, database name waits in its place for the next test of its template; else the place is
+// free and why is kept.
+func (r *recycler) checked(ret *returning, name string, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.waiting) >= maxWaiting {
-		return false
+	r.returning = slices.DeleteFunc(r.returning, func(x *returning) bool { return x == ret })
+	if err == nil {
+		r.waiting = append(r.waiting, parked{ret.template, name})
+	} else {
+		r.refuseLocked(ret.who, err)
 	}
-	r.waiting = append(r.waiting, parked{template, name})
-	return true
 }
 
 // rename closes every session connected to database from and renames it to. A session that connects again in between
@@ -241,7 +374,7 @@ func rename(ctx context.Context, admin *pgx.Conn, from, to string) error {
 }
 
 // reset empties database name (renamed away from the test that had it) to want, on a connection of its own (resetOn).
-func reset(ctx context.Context, own, name string, want *shape) error {
+func (r *recycler) reset(ctx context.Context, own, name string, want *shape) error {
 	u, err := urlFor(own, name)
 	if err != nil {
 		return err
@@ -251,12 +384,12 @@ func reset(ctx context.Context, own, name string, want *shape) error {
 		return fmt.Errorf("connect: %w", err)
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
-	return resetOn(ctx, c, want)
+	return r.resetOn(ctx, c, want)
 }
 
 // resetOn empties the database c is connected to, to want: it truncates the tables want has no rows in, puts the
 // sequences back, and then compares all of it with want, and says how it differs.
-func resetOn(ctx context.Context, c *pgx.Conn, want *shape) error {
+func (r *recycler) resetOn(ctx context.Context, c *pgx.Conn, want *shape) error {
 	tables, err := readTables(ctx, c, false)
 	if err != nil {
 		return err
@@ -292,7 +425,7 @@ func resetOn(ctx context.Context, c *pgx.Conn, want *shape) error {
 			return fmt.Errorf("sequence %s: %w", s, err)
 		}
 	}
-	got, err := shapeOn(ctx, c)
+	got, err := r.shapeOn(ctx, c)
 	if err != nil {
 		return err
 	}
@@ -303,18 +436,19 @@ func resetOn(ctx context.Context, c *pgx.Conn, want *shape) error {
 }
 
 // readShape reads database u's shape, on a connection of its own.
-func readShape(ctx context.Context, u string) (*shape, error) {
+func (r *recycler) readShape(ctx context.Context, u string) (*shape, error) {
 	c, err := pgx.Connect(ctx, u)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
-	return shapeOn(ctx, c)
+	return r.shapeOn(ctx, c)
 }
 
-// shapeOn reads the shape of the database c is connected to, as c sees it (inside its transaction, when one is open).
-func shapeOn(ctx context.Context, c *pgx.Conn) (*shape, error) {
-	q, err := bin.catalogQuery(ctx, c)
+// shapeOn reads the shape of the database c is connected to, as c sees it (inside its transaction, when one is open),
+// with r's catalog query: a check under way never reads the package's recycler, which a test of this package swaps.
+func (r *recycler) shapeOn(ctx context.Context, c *pgx.Conn) (*shape, error) {
+	q, err := r.catalogQuery(ctx, c)
 	if err != nil {
 		return nil, err
 	}

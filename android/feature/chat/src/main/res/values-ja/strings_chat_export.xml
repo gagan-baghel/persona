@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_export_select_messages">複数選択</string>
+    <string name="chat_export_select_all">すべて選択</string>
+    <string name="chat_export_deselect_all">クリア</string>
+    <string name="chat_export_include_questions">質問を含める</string>
+    <string name="chat_export_include_questions_hint">各回答の前の質問も一緒に含めます</string>
+    <string name="chat_export_goes_with_answer">回答と一緒に含めます</string>
+    <string name="chat_export_copy">コピー</string>
+    <string name="chat_export_forward">転送</string>
+    <string name="chat_export_image">画像を書き出す</string>
+    <string name="chat_export_select_limit">一度に選択できるのは %1$d 件までです。</string>
+    <string name="chat_export_copied_author">%1$s：</string>
+    <string name="chat_export_copied_one">1 件のメッセージをコピーしました</string>
+    <string name="chat_export_copied_other">%1$d 件のメッセージをコピーしました</string>
+    <string name="chat_export_copy_failed">メッセージをコピーできませんでした</string>
+    <string name="chat_export_image_placeholder">[画像]</string>
+    <string name="chat_export_title">画像を書き出す</string>
+    <string name="chat_export_title_and_date">タイトルと日付</string>
+    <string name="chat_export_page_of">%2$d枚中%1$d枚目</string>
+    <string name="chat_export_page_label">%1$dページ</string>
+    <string name="chat_export_failed">画像を作成できませんでした</string>
+    <string name="chat_export_retry">再試行</string>
+    <string name="chat_export_share">共有</string>
+    <string name="chat_export_share_count">%1$d 枚の画像を共有</string>
+    <string name="chat_export_brand">Persona</string>
+    <string name="chat_export_on">オン</string>
+    <string name="chat_export_off">オフ</string>
+    <string name="chat_export_generating">画像を準備しています…</string>
+</resources>

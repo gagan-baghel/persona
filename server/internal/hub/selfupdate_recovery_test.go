@@ -10,8 +10,210 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/update"
+	installupgrade "github.com/nwverse/persona/server/internal/upgrade"
 )
+
+func TestOrdinaryReleaseRecoversAnIncompleteProgramSet(t *testing.T) {
+	for _, build := range []int64{1, 2} {
+		t.Run(fmt.Sprintf("build-%d", build), func(t *testing.T) {
+			h := newTestHub(t)
+			h.build.Number = build
+			u := h.upd
+			root := t.TempDir()
+			target := filepath.Join(root, "personad")
+			manager := filepath.Join(root, "persona-manager")
+			added := filepath.Join(root, "persona-hub")
+			next := filepath.Join(root, "candidate")
+			for path, body := range map[string]string{target: "old hub", manager: "old manager", next: "new program"} {
+				if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := update.Pending{FromBuild: 1, ToBuild: 2, Target: target,
+				Programs: []update.Swapped{{Target: added}, {Target: manager}}}
+			if err := update.PrepareProgramRecovery(&p); err != nil {
+				t.Fatal(err)
+			}
+			if err := update.Save(update.PendingPath(u.dir), p); err != nil {
+				t.Fatal(err)
+			}
+			// The main program and one split program were replaced before the installer stopped.
+			for _, path := range []string{target, added} {
+				if err := update.InstallPrepared(path, next); err != nil {
+					t.Fatal(err)
+				}
+			}
+			executed := false
+			u.exec = func(path string) error {
+				if path != target {
+					t.Fatalf("wrong restored program: %s", path)
+				}
+				executed = true
+				return nil
+			}
+			if bootUpdater(t, u) != (build == 2) || executed != (build == 2) {
+				t.Fatal("startup did not take the recovery path for this build")
+			}
+			for path, want := range map[string]string{target: "old hub", manager: "old manager"} {
+				if got, err := os.ReadFile(path); err != nil || string(got) != want {
+					t.Errorf("%s: got %q, %v, want %q", filepath.Base(path), got, err, want)
+				}
+			}
+			for _, path := range []string{added, update.PendingPath(u.dir)} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Errorf("recovery left %s: %v", filepath.Base(path), err)
+				}
+			}
+		})
+	}
+}
+
+func TestControlledDevelopmentBindsAdoptionWithoutWebOverride(t *testing.T) {
+	h := newTestHub(t)
+	u := h.upd
+	releaseAdmissionDatabases(t, h, db.MigrationTrack{})
+	hub, err := db.Attach(t.Context(), h.cfg.DatabaseURL, db.HubSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	var plan installupgrade.CutoverPlan
+	ledger, err := db.ReadMigrationLedger(t.Context(), hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.Select(t.Context(), hub, ledger, db.HubMigrationTrack(), db.BaselineGeneration); err != nil {
+		t.Fatal(err)
+	}
+	p := update.Pending{FromBuild: 1, ToBuild: 2, Target: filepath.Join(t.TempDir(), "personad"),
+		Development: &update.DevelopmentCandidate{Commit: strings.Repeat("a", 40)}}
+	if err := os.WriteFile(p.Target, []byte("old program"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := update.BeginDevelopmentAdoption(u.dir, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := update.PrepareDevelopmentAdoption(u.dir, &p); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.prepareControlled(&p, plan); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.detachDevelopmentWeb(&p); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{update.PendingPath(u.dir), update.DevelopmentAdoptionPath(u.dir)} {
+		var journal update.Pending
+		if ok, err := update.Load(path, &journal); err != nil || !ok ||
+			journal.ControlledAttempt == "" || journal.ControlledAttempt != p.ControlledAttempt || journal.Web != "" {
+			t.Fatalf("%s was not bound to the cutover: %v", filepath.Base(path), err)
+		}
+	}
+}
+
+func TestConfirmedDevelopmentAdoptionResumesAfterRestart(t *testing.T) {
+	for _, point := range []string{"ordinary confirmation", "pending claimed", "attempt resolved", "packages published"} {
+		t.Run(point, func(t *testing.T) {
+			h := newTestHub(t)
+			u := h.upd
+			t.Setenv("PERSONA_NODE_BINARIES", t.TempDir())
+			u.exec = func(string) error {
+				t.Error("startup tried to roll back a confirmed development build")
+				return nil
+			}
+			store := installState(u.dir)
+			var id installupgrade.AttemptID
+			p := update.Pending{FromBuild: 1, ToBuild: 2,
+				Target: filepath.Join(t.TempDir(), "personad")}
+			if point != "ordinary confirmation" {
+				store, p = prepareControlledAttemptTo(t, u.dir, 202611021700)
+				var err error
+				id, err = installupgrade.ParseAttemptID(p.ControlledAttempt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, step := range []func(installupgrade.AttemptID) error{store.MarkMayCommit, store.RecordCommitted} {
+					if err := step(id); err != nil {
+						t.Fatal(err)
+					}
+				}
+				p.ControlledReady = true
+			}
+			p.FromBuild, p.ToBuild = 202611021500, 202611021700
+			p.FromVersion, p.ToVersion, p.Started = "v1.0.0", "web-dev-aaaaaaaaaaaa-202611021700", time.Now()
+			p.Development = &update.DevelopmentCandidate{Commit: strings.Repeat("a", 40)}
+			p.Prev = p.Target + ".prev"
+			p.RecoveryReady, p.InstallComplete = true, true
+			h.build.Number, h.build.Commit, h.version = p.ToBuild, p.Development.Commit, p.ToVersion
+			for path, body := range map[string]string{p.Target: "confirmed program", p.Prev: "previous program"} {
+				if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			staged := filepath.Join(u.stagedDir(p.ToBuild), "packages")
+			if err := os.MkdirAll(staged, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(staged, "manifest.json"), []byte("verified package fixture"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := update.Save(update.PendingPath(u.dir), p); err != nil {
+				t.Fatal(err)
+			}
+			adopting := update.DevelopmentAdoptionPath(u.dir)
+			if err := os.MkdirAll(filepath.Dir(adopting), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(update.PendingPath(u.dir), adopting); err != nil {
+				t.Fatal(err)
+			}
+			if point == "attempt resolved" || point == "packages published" {
+				if err := store.Resolve(id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if point == "packages published" {
+				if err := u.publishDevelopmentPackages(p); err != nil {
+					t.Fatal(err)
+				}
+				if err := u.record(t.Context(), updateRecord{ToVersion: p.ToVersion, ToBuild: p.ToBuild,
+					Commit: p.Development.Commit, Started: p.Started, Result: "updated", Source: "web-dev"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if updating, err := u.boot(); updating != (point == "pending claimed") || err != nil {
+				t.Fatalf("confirmed build did not resume startup: updating=%t, %v", updating, err)
+			}
+			if point == "pending claimed" {
+				h.bus.mu.Lock()
+				h.bus.current = map[string]*busConn{busAssistant: {presence: busPresence{Version: p.ToVersion}}}
+				h.bus.mu.Unlock()
+			}
+			u.start(t.Context())
+			waitForUpdate(t, u, "confirmation cleanup", func() bool { return !u.adoptionUnresolved() && u.view().State == "updated" })
+			if status, err := store.Inspect(); err != nil || status.Phase() != installupgrade.NoAttempt() {
+				t.Fatalf("confirmation left an active cutover: %v, %v", status.Phase(), err)
+			}
+			if program, err := os.ReadFile(p.Target); err != nil || string(program) != "confirmed program" {
+				t.Fatalf("confirmed program was replaced: %q, %v", program, err)
+			}
+			retained := filepath.Join(u.packageStore(), p.ToVersion, "manifest.json")
+			if got, err := os.ReadFile(retained); err != nil || string(got) != "verified package fixture" {
+				t.Fatalf("confirmation did not publish the staged packages: %q, %v", got, err)
+			}
+			if _, err := os.Stat(update.RolledBackPath(u.dir)); !os.IsNotExist(err) {
+				t.Fatalf("confirmed build recorded a rollback: %v", err)
+			}
+			u.mu.Lock()
+			defer u.mu.Unlock()
+			if len(u.settings.History) != 1 || u.settings.History[0].Result != "updated" {
+				t.Fatalf("confirmation should have one history record: %+v", u.settings.History)
+			}
+		})
+	}
+}
 
 // Abruptly exit a separate process at the real adoption boundaries: no deferred
 // cleanup or in-memory pending record may assist the subsequent boot.
@@ -198,7 +400,7 @@ func TestDevelopmentFailedRestoreRetainsRecovery(t *testing.T) {
 	u.rollback(p, "fixture: missing preimage")
 	// A refused retry of the same build also must not delete retained staging.
 	u.installCandidate(context.Background(), false, &update.Published{
-		Manifest: &update.Manifest{Build: p.ToBuild}, Development: p.Development})
+		Manifest: &update.Manifest{Build: p.ToBuild}, Development: p.Development}, nil)
 	// A normal startup must not discard material retained by a failed restore.
 	u.pruneDownloads(0)
 	for _, path := range []string{update.PendingPath(u.dir), update.DevelopmentAdoptionPath(u.dir), artifact} {

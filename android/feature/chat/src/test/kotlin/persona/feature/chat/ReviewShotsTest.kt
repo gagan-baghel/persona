@@ -76,7 +76,7 @@ class ReviewShotsTest {
             }
         }
         rule.onNodeWithText("待验收 · 0/1").assertIsDisplayed()
-        rule.onNodeWithText("返工第 1 轮 · 1/2").assertIsDisplayed()
+        rule.onNodeWithText("第 1 轮返工 · 1/2").assertIsDisplayed()
         rule.onNodeWithText("只有浅色").assertIsDisplayed()
         rule.onNodeWithText("督办说明：深色截图没有，补上再交").assertIsDisplayed()
         rule.onNodeWithText("· 已验收").assertIsDisplayed()

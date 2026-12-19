@@ -1,0 +1,24 @@
+title "Dictation"
+meta width = 420
+meta height = 96
+
+// The dictation HUD: shown while the dictation key is held and briefly after, in a panel that never takes focus.
+// The host sets phase (listening, finishing, pasted, copied, secure, empty, failed), text and error.
+state phase = "listening"
+state text = ""
+state error = ""
+
+func symbol(p) = p == "listening" ? "mic.fill" : p == "finishing" ? "ellipsis.circle" : p == "pasted" ? "checkmark.circle.fill" : p == "copied" ? "doc.on.clipboard" : p == "secure" ? "lock.fill" : p == "failed" ? "exclamationmark.triangle.fill" : "mic.slash"
+func tint(p) = p == "listening" ? "red" : p == "pasted" ? "green" : p == "failed" ? "orange" : "white"
+func title(p) = p == "listening" ? l10n("Dictation.Listening") : p == "finishing" ? l10n("Dictation.Finishing") : p == "pasted" ? l10n("Dictation.Pasted") : p == "copied" ? l10n("Dictation.Copied") : p == "secure" ? l10n("Dictation.Secure") : p == "failed" ? l10n("Dictation.Error.\(error)") : l10n("Dictation.Empty")
+func detail(p) = p == "listening" ? (text == "" ? l10n("Dictation.ReleaseToInsert") : text) : ""
+
+HStack(spacing: 12) {
+    Image(symbol(phase)).color(tint(phase)).frame(width: 22, height: 22).id("symbol")
+    VStack(spacing: 3, alignment: .leading) {
+        Text(title(phase)).font(.callout).bold().color(.white).lineLimit(1).id("title")
+        if detail(phase) != "" {
+            Text(detail(phase)).font(.caption).color(.secondary).lineLimit(2).id("detail")
+        }
+    }.grow()
+}.padding(h: 18, v: 14).background(.black, opacity: 0.82).cornerRadius(20).accessibilityLabel(title(phase)).fillWidth()

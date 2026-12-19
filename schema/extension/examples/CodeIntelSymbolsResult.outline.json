@@ -1,0 +1,4 @@
+{"symbols": [
+  {"name": "Server", "kind": "struct", "line": 10, "col": 6, "depth": 0},
+  {"name": "Serve", "kind": "method", "detail": "func(addr string) error", "container": "Server", "line": 18, "col": 18, "depth": 1}
+]}

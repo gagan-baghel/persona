@@ -1,6 +1,6 @@
 # Lessons: Tern engine (`server/internal/modules/engines-extra/ternhost`)
 
-Read before changing the Tern host (`server/internal/modules/engines-extra/ternhost`), its command line client (`server/internal/modules/engines-extra/terncli`), or testing against a real Tern.
+Read before changing the Tern host (`server/internal/modules/engines-extra/ternhost`), its command line client (`server/extensions/engines-extra/terncli`), or testing against a real Tern.
 Design: docs/integrations/engines.md ("Tern").
 
 - **`--window` goes right after the command's first word** (tern 0.9.13, 2026-11-09). Every command works on one window's sessions, so the client

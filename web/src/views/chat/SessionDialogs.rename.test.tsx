@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
 import { setToken } from "../../lib/api";
+import { refreshAgentsDisplay, resetAgentsDisplay } from "../../lib/agents-display";
 import type { Session } from "../../lib/types";
 import { RenameDialog, RenameSpaceDialog } from "./SessionMenuDialogs";
 
@@ -32,6 +33,7 @@ const enter = () => act(() => document.querySelector<HTMLFormElement>("[role=dia
 beforeEach(async () => {
   await initI18n("en");
   setToken("synthetic-owner-a");
+  resetAgentsDisplay();
   closed.mockClear();
   requests = [];
   vi.stubGlobal("matchMedia", (q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }));
@@ -59,7 +61,7 @@ describe("RenameDialog", () => {
   });
 
   it("renames a runtime's session by its title alone, without the herdr / Claude hint (#6294)", async () => {
-    const runtime = { ...session, source_kind: "runtime", agent: "claude", capabilities: { read: true, send: true, rename: true } } as Session;
+    const runtime = { ...session, source_kind: "runtime", agent: "opencode", capabilities: { read: true, send: true, rename: true } } as Session;
     await act(async () => root.render(<RenameDialog session={runtime} open onClose={closed} />));
     expect(document.querySelectorAll("[role=dialog] input")).toHaveLength(1);
     expect(document.querySelector("[role=dialog]")!.textContent).not.toContain("herdr");
@@ -68,9 +70,74 @@ describe("RenameDialog", () => {
     expect(JSON.parse(String(posts("/sessions/m/s/rename")[0].init.body))).toEqual({ title: "New name" });
   });
 
-  it("keeps the hint for an Agent in a terminal", async () => {
+  it("keeps a plain sync hint for a Claude Agent without a terminal tab", async () => {
     await act(async () => root.render(<RenameDialog session={session} open onClose={closed} />));
-    expect(document.querySelector("[role=dialog]")!.textContent).toContain("herdr");
+    const text = document.querySelector("[role=dialog]")!.textContent || "";
+    expect(text).toContain("Also updates the Claude Code session name.");
+    expect(text).not.toContain("/rename");
+    expect(text).not.toContain("herdr");
+  });
+
+  it("opens on the title when slot_name is blank but a title exists, even with the tab preference on (finding 2)", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      String(url).endsWith("/agents/display-settings")
+        ? Response.json({ configured: true, show_botmux: true, use_herdr_tab_name: true })
+        : Response.json({})));
+    await act(async () => { await refreshAgentsDisplay(); });
+    const edge = { ...session, agent: "claude", slot_id: "tab-1", slot_name: "", title: "A real title" } as Session;
+    await act(async () => root.render(<RenameDialog session={edge} open onClose={closed} />));
+    const input = document.querySelector<HTMLInputElement>("[role=dialog] input")!;
+    expect(input.value).toBe("A real title");
+  });
+
+  it("opens on the displayed title for an Orca session whose tab and title differ, with the tab preference on (finding 2)", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      String(url).endsWith("/agents/display-settings")
+        ? Response.json({ configured: true, show_botmux: true, use_herdr_tab_name: true })
+        : Response.json({})));
+    await act(async () => { await refreshAgentsDisplay(); });
+    const orca = {
+      ...session, agent: "opencode", source_kind: "runtime", space_kind: "orca",
+      slot_id: "tab-wt", slot_name: "Orca tab label", title: "Displayed conversation title",
+      capabilities: { read: true, send: true, rename: true },
+    } as Session;
+    await act(async () => root.render(<RenameDialog session={orca} open onClose={closed} />));
+    const input = document.querySelector<HTMLInputElement>("[role=dialog] input")!;
+    expect(input.value).toBe("Displayed conversation title");
+  });
+
+  it("shows one Name field that syncs the herdr tab and the Claude session together (G15)", async () => {
+    const agent = { ...session, agent: "claude", slot_id: "tab-1", slot_name: "list-persona-hub-files", title: "list-persona-hub-files" } as Session;
+    await act(async () => root.render(<RenameDialog session={agent} open onClose={closed} />));
+    const dialog = document.querySelector("[role=dialog]")!;
+    expect(dialog.querySelectorAll("input")).toHaveLength(1);
+    expect([...dialog.querySelectorAll("label")].map((label) => label.textContent)).toEqual(["Name"]);
+    // the old two-field wording and engine/CLI internals are gone from the default path
+    expect(dialog.textContent).not.toContain("herdr tab name");
+    expect(dialog.textContent).not.toContain("/rename");
+    expect(dialog.textContent).toContain("Keeps the Agent's tab and session name in sync");
+    await type("整理测试目录文件");
+    await enter();
+    expect(JSON.parse(String(posts("/sessions/m/s/rename")[0].init.body))).toEqual({
+      tab_name: "整理测试目录文件",
+      title: "整理测试目录文件",
+    });
+  });
+
+  it("shows just the Name field and sends just the tab name for a Gemini terminal", async () => {
+    const terminal = { ...session, agent: "gemini", slot_id: "tab", slot_name: "Old tab" };
+    await act(async () => root.render(<RenameDialog session={terminal} open onClose={closed} />));
+    const dialog = document.querySelector("[role=dialog]")!;
+    expect([...dialog.querySelectorAll("label")].map((label) => label.textContent)).toEqual(["Name"]);
+    expect(dialog.textContent).toContain("Only changes the tab name.");
+    await type("New tab");
+    await enter();
+    expect(JSON.parse(String(posts("/sessions/m/s/rename")[0].init.body))).toEqual({ tab_name: "New tab" });
+  });
+
+  it("shows no rename dialog for a Gemini terminal without a tab", async () => {
+    await act(async () => root.render(<RenameDialog session={{ ...session, agent: "gemini" }} open onClose={closed} />));
+    expect(document.querySelector("[role=dialog]")).toBeNull();
   });
 
   it("sends again once a failed rename has come back", async () => {
@@ -102,5 +169,11 @@ describe("RenameSpaceDialog", () => {
     await type("New project");
     await enter();
     expect(posts("/machines/m/spaces/prj_0000000000000001/rename")).toHaveLength(1);
+  });
+  it("never opens for the computer's home space (My terminals): its node keeps it by its label", async () => {
+    const home = { ...session, space_name: "Persona ~/", space_role: "home" } as Session;
+    await act(async () => root.render(<RenameSpaceDialog session={home} open onClose={closed} />));
+    expect(document.querySelector("[role=dialog]")).toBeNull();
+    expect(requests).toHaveLength(0);
   });
 });

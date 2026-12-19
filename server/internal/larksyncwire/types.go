@@ -34,8 +34,11 @@ const (
 //
 // Retained coarse read-only scopes with no official fine-grained replacement for larksync's endpoints:
 //   - docx:document:readonly (GET /open-apis/docx/v1/documents/:id{,/blocks,/raw_content} accept only docx:document{,:readonly})
-//   - sheets:spreadsheet:readonly (GET /open-apis/sheets/v2/spreadsheets/:token/values/:range accepts only
-//     sheets:spreadsheet{,:readonly} or drive:drive{,:readonly}; sheets:spreadsheet:read covers only sheets/query)
+//
+// Sheets ask for sheets:spreadsheet:read: tenants that moved to fine-grained scopes no longer offer
+// sheets:spreadsheet:readonly in the app console, and the platform accepts sheets:spreadsheet:read for the sheets/v2
+// values read as well as sheets/v3 sheets/query, although the values page still lists only the older names
+// (testdata/sync_scope_requirements.json, "Sheet values").
 var ScopesDocs = []string{
 	"offline_access",
 	"search:message",
@@ -45,7 +48,7 @@ var ScopesDocs = []string{
 	"drive:drive.metadata:readonly",
 	"docx:document:readonly",
 	"docs:document.content:read",
-	"sheets:spreadsheet:readonly",
+	"sheets:spreadsheet:read",
 	"base:table:read",
 	"base:record:retrieve",
 	"wiki:node:read",
@@ -80,14 +83,14 @@ var ScopesFullExtra = []string{
 // (legacy coarse-grained or alternate read-only scopes) that satisfy the exact same larksync endpoint(s).
 // Every mapping matches the Feishu / Lark open platform API permission tables audited in
 // testdata/sync_scope_requirements.json and docs/extensions/bots.md; endpoints without an official fine-grained
-// alternative (such as docx/v1 and sheets/v2 values) are intentionally omitted.
+// alternative (such as docx/v1) are intentionally omitted.
 var scopeEquivalents = map[string][]string{
 	// GET /open-apis/drive/v1/files
 	"space:document:retrieve": {"drive:drive:readonly"},
 	// GET /open-apis/drive/v1/files/:file_token/download
 	"drive:file:download": {"drive:file:readonly", "drive:drive:readonly"},
 	// GET /open-apis/sheets/v3/spreadsheets/:token/sheets/query and GET /open-apis/sheets/v2/spreadsheets/:token/values/:range
-	"sheets:spreadsheet:readonly": {"drive:drive:readonly"},
+	"sheets:spreadsheet:read": {"sheets:spreadsheet:readonly", "drive:drive:readonly"},
 	// GET /open-apis/bitable/v1/apps/:app_token/tables
 	"base:table:read": {"bitable:app:readonly"},
 	// POST /open-apis/bitable/v1/apps/:app_token/tables/:table_id/records/search
@@ -219,6 +222,9 @@ func ContainsScopeToken(text, scope string) bool {
 // so broad fallback scopes listed alongside a specific scope (for example drive:drive:readonly listed on a
 // Sheets error) do not blame unrelated readers; only when no preferred scope appears in errText are legacy
 // equivalent scope names mapped to any preferred scopes they cover that are not directly present in granted.
+// The same holds among equivalents: one standing in for a single requirement of the tier (sheets:spreadsheet:readonly)
+// names the refused reader, so a broad one listed beside it (drive:drive:readonly, which also covers Drive listing and
+// downloads) blames its other readers only when the error names no such narrow equivalent.
 func MissingScopesFromError(tier, errText string, granted []string) []string {
 	if errText == "" {
 		return nil
@@ -233,20 +239,36 @@ func MissingScopesFromError(tier, errText string, granted []string) []string {
 	if len(direct) > 0 {
 		return direct
 	}
+	covers := map[string]int{} // equivalent -> how many requirements of the tier it stands in for
+	for _, s := range req {
+		for _, eq := range scopeEquivalents[s] {
+			covers[eq]++
+		}
+	}
 	have := scopeSet(granted)
-	var mapped []string
+	var narrow, broad []string
 	for _, s := range req {
 		if _, ok := have[s]; ok {
 			continue
 		}
+		named, single := false, false
 		for _, eq := range scopeEquivalents[s] {
 			if ContainsScopeToken(errText, eq) {
-				mapped = append(mapped, s)
-				break
+				named = true
+				single = single || covers[eq] == 1
 			}
 		}
+		switch {
+		case single:
+			narrow = append(narrow, s)
+		case named:
+			broad = append(broad, s)
+		}
 	}
-	return mapped
+	if len(narrow) > 0 {
+		return narrow
+	}
+	return broad
 }
 
 // ValidTier reports whether tier is one of the tiers.
@@ -344,6 +366,52 @@ type App struct {
 	AppSecret string
 	// Domain is "", "feishu", "lark" or the open platform's URL (botcard.ResolveDomain).
 	Domain string
+	// Tokens, when set, supplies the app's tokens instead of AppSecret (which is then empty): an extension the owner
+	// chose (docs/extensions/lark-token-providers.md). Nothing then falls back to a secret, and the flows that need one
+	// (device authorization, registration) are refused.
+	Tokens TokenSource
+}
+
+// TokenSource supplies an app's tokens for an extension that holds what exchanging them takes. Its TenantToken and
+// Endpoint are the bot client's (botcard.TokenSource has the same methods); UserToken trades an authorization code
+// or a refresh token for a user token, as the token endpoint would. Its failures are *Error, of the kind that says
+// what to do (an invalid grant means authorizing again).
+type TokenSource interface {
+	TenantToken(ctx context.Context) (token string, lifetime time.Duration, err error)
+	Endpoint(ctx context.Context) (url string, ping time.Duration, err error)
+	UserToken(ctx context.Context, grant UserTokenGrant) (UserTokenAnswer, error)
+}
+
+// UserGrant is what a user token is asked for with (UserTokenGrant.GrantType).
+type UserGrant string
+
+// User token grants.
+const (
+	GrantAuthorizationCode UserGrant = "authorization_code"
+	GrantRefreshToken      UserGrant = "refresh_token"
+)
+
+// UserTokenType is the kind of a user token as the token endpoint names it ("Bearer"), "" when not said.
+type UserTokenType string
+
+// UserTokenGrant is what a user token is asked for with: an authorization code (with the redirect URI and PKCE
+// verifier it was issued for) or a refresh token.
+type UserTokenGrant struct {
+	GrantType    UserGrant
+	Code         string
+	RedirectURI  string
+	CodeVerifier string
+	RefreshToken string
+}
+
+// UserTokenAnswer is a user token as the token endpoint answers it: lifetimes in seconds, 0 unknown.
+type UserTokenAnswer struct {
+	AccessToken      string
+	ExpiresIn        int64
+	RefreshToken     string
+	RefreshExpiresIn int64
+	Scope            string
+	TokenType        UserTokenType
 }
 
 // AuthRequest starts a browser authorization (OAuth v3 with PKCE).
@@ -418,7 +486,11 @@ const (
 	ErrKindScope        = "scope"         // a scope is missing (not granted or not approved)
 	ErrKindRateLimited  = "rate_limited"  // still limited after the backoff
 	ErrKindTransient    = "transient"     // a network or 5xx failure
-	ErrKindOther        = "other"
+	// ErrKindUnreadable: the open platform never hands out this resource's content through the API, whatever the
+	// scopes (a group chat in restricted mode, which forbids copying and forwarding messages). The resource is skipped,
+	// not failed: the run goes on and the binding's health stays as it is.
+	ErrKindUnreadable = "unreadable"
+	ErrKindOther      = "other"
 )
 
 // Error is an open-platform failure.
@@ -510,6 +582,9 @@ type Doc struct {
 	BodyHash string      `json:"body_hash,omitempty"`
 	At       time.Time   `json:"at"` // last edited
 	Sources  []SourceRef `json:"sources,omitempty"`
+	// Signals are why the document concerns the owner (kbwire.Signal*), normalized with kbwire.CanonicalSignals.
+	// Omitted for meetings (minutes).
+	Signals []string `json:"signals,omitempty"`
 }
 
 // ResourceError is one resource a run could not read: its cursor did not move.
@@ -517,6 +592,8 @@ type ResourceError struct {
 	Resource string `json:"resource"` // a cursor key
 	Kind     string `json:"kind"`     // ErrKind*
 	Detail   string `json:"detail,omitempty"`
+	// Name is the resource's display name where it has one (a chat's name), so the owner can tell which it is.
+	Name string `json:"name,omitempty"`
 }
 
 // Result is what one run read. Messages and Docs are only what is new or newer (the Index decided); Cursors are the
@@ -528,6 +605,9 @@ type Result struct {
 	Errors   []ResourceError   `json:"errors,omitempty"`
 	// Partial: the budget ran out; the rest is read next time.
 	Partial bool `json:"partial,omitempty"`
+	// Completed are the chat and message search steps read to their end, by the Resource their errors carry. A partial
+	// run has them too: they say which earlier failures are over.
+	Completed []string `json:"completed,omitempty"`
 }
 
 // IndexRecord is the dedup index's line for one canonical key.
@@ -758,7 +838,7 @@ const (
 var (
 	SealedPrefsFields    = []string{"registration_device_enc"}
 	SealedBotsFields     = []string{"secret_enc", "registration_device_enc"}
-	SealedBindingsFields = []string{"access_token_enc", "refresh_token_enc", "auth_verifier_enc", "auth_device_enc"}
+	SealedBindingsFields = []string{"access_token_enc", "refresh_token_enc", "auth_verifier_enc", "auth_device_enc", "auth_link_enc"}
 )
 
 // OutboxRow is one row of the lark_sync_outbox table: a chat batch (OutboxChat) or a document (OutboxDoc), its

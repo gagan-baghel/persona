@@ -79,4 +79,23 @@
     <string name="settings_execution_alias_readonly">Channel %1$s · read only</string>
     <string name="settings_execution_alias_readonly_detail">This provider belongs to channel %1$s. Change its key, Base URL or computers on the channel.</string>
     <string name="settings_execution_alias_edit_in_channels">Edit in Channels</string>
+    <string name="settings_execution_discovered_title">Discovered local tools</string>
+    <string name="settings_execution_discovered_footer">External tools found on your computers stay off by default so they don\'t clutter Persona\'s model list or health checks. Turn on only the ones you want to use in Persona.</string>
+    <string name="settings_execution_discovered_empty">No external local tools have been discovered on your computers.</string>
+    <string name="settings_execution_discovered_unsupported">This hub does not expose discovered local tools yet.</string>
+    <string name="settings_execution_discovered_online">Online</string>
+    <string name="settings_execution_discovered_offline">Offline</string>
+    <string name="settings_execution_discovered_source_runtime">Runtime socket</string>
+    <string name="settings_execution_discovered_source_shell">Shell / PATH</string>
+    <string name="settings_execution_discovered_source_desktop">Desktop app</string>
+    <string name="settings_execution_discovered_grandfathered">Auto-enabled for existing bindings</string>
+    <string name="settings_execution_discovered_grandfathered_hint">Kept active automatically because an existing schedule, purpose, or profile references it. Turning it off removes it from Persona\'s model list.</string>
+    <string name="settings_execution_discovered_hidden">Hidden in Providers</string>
+    <string name="settings_execution_discovered_references">Referenced by: %1$s</string>
+    <string name="settings_execution_discovered_enabled_toast">Enabled %1$s in Persona</string>
+    <string name="settings_execution_discovered_disabled_toast">Disabled %1$s in Persona</string>
+    <string name="settings_cursor_default_permission_mode_title">Permissions</string>
+    <string name="settings_cursor_default_permission_mode_label">Default permission mode</string>
+    <string name="settings_cursor_default_permission_mode_hint">Used when starting a new Cursor session without an explicit mode. Existing sessions keep their own mode when resumed.</string>
+    <string name="settings_cursor_default_permission_mode_saved">Saved Cursor default permission mode</string>
 </resources>

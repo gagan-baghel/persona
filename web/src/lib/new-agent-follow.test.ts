@@ -69,7 +69,7 @@ describe("formatFollowDetail", () => {
       list,
       [{ name: "claude" }],
     );
-    expect(detail).toBe("Claude Code · deepseek-v4.1-flash · Max");
+    expect(detail).toBe("Claude Code · DeepSeek V4.1 Flash · Max");
   });
 });
 
@@ -116,6 +116,13 @@ describe("launchDisplayEngine & launchModelForSession", () => {
     // Once the server/transcript reports a model, yield to it.
     expect(
       launchModelForSession(launches, { machine_id: "mac", session_id: "s-1", launcher: "claude", model: "sonnet" }),
+    ).toBeUndefined();
+    // A requested start value is authoritative, including the explicit empty string for launcher default.
+    expect(
+      launchModelForSession(launches, { machine_id: "mac", session_id: "s-1", launcher: "claude", model: undefined, requested_model: "haiku" }),
+    ).toBeUndefined();
+    expect(
+      launchModelForSession(launches, { machine_id: "mac", session_id: "s-1", launcher: "claude", model: undefined, requested_model: "" }),
     ).toBeUndefined();
     // If the launched session actually ran a different launcher, do not force the old model label.
     expect(

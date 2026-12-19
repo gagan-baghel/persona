@@ -1,6 +1,6 @@
 Fix the login crash and run the affected tests.
 
-以下动作用户已长期确认，直接做，无需再请示：
+The following actions are authorized by the user on a standing basis; do them directly without asking again:
 The following standing user authorizations apply only within their stated scope and conditions. Check each condition before acting; if evidence is missing, establish it first. They never override this task's explicit limits or read-only mode, and never grant tool permissions.
 
 - Authorization: auth_example

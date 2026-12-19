@@ -1,0 +1,13 @@
+{
+  "device_forbidden": "Adding a computer over SSH requires a signed-in device with full access.",
+  "invalid_ssh_host": "Enter an SSH host alias that starts with a letter, digit, or underscore. Use only letters, digits, dots, underscores, and hyphens.",
+  "ssh_missing": "The Persona server could not find the SSH client. Install OpenSSH on the computer running the Persona server and try again.",
+  "ssh_timeout": "The Persona server’s SSH connection timed out. Check that the computer is awake and reachable from the Persona server.",
+  "ssh_host_key": "The Persona server could not verify the computer’s SSH host key. Verify the key on the Persona server and try again.",
+  "ssh_authentication": "The computer refused SSH authentication. Check that the Persona server can sign in with its SSH key without a prompt.",
+  "ssh_resolve": "The Persona server could not find the SSH host. Check the alias in the Persona server’s SSH configuration.",
+  "ssh_refused": "The computer refused the SSH connection. Check that its SSH service is running and the port is correct.",
+  "ssh_unreachable": "The Persona server could not reach the computer over SSH. Check the network between the Persona server and the computer.",
+  "ssh_failed": "The SSH test failed. Check that the Persona server’s SSH alias can run a command without a prompt.",
+  "ssh_unavailable": "The Persona server’s assistant cannot test SSH right now. Check that it is online and up to date."
+}

@@ -33,6 +33,7 @@ RECORDS = [
     "function coreProjectRecents(input: string): string",
     "function coreProjectTaskIndex(input: string): string",
     "function coreProjectTurns(input: string): string",
+    "function coreProjectMarkdown(input: string): string",
 ]
 
 

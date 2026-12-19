@@ -3,6 +3,7 @@
     <string name="designsystem_feedback_no_machine">Persona 要在你的一台电脑上干活，现在还没接上电脑。</string>
     <string name="designsystem_feedback_machine_pending">这台电脑还没确认是你的。</string>
     <string name="designsystem_feedback_computer_offline">你的电脑现在不在线，可能睡着了或 Persona Link 没开。</string>
+    <string name="designsystem_feedback_computer_reconnecting">和这台电脑的连接刚断开，正在重连，这次请求还没有发出。请稍等几秒再试。</string>
     <string name="designsystem_feedback_claude_missing">那台电脑上还没装 Claude Code。</string>
     <string name="designsystem_feedback_launcher_missing">在那台电脑上找不到这个模型，可能被删了。</string>
     <string name="designsystem_feedback_not_logged_in">那台电脑上的 Claude Code 还没登录。</string>

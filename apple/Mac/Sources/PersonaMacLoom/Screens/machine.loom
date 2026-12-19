@@ -1,0 +1,51 @@
+title "Computer"
+meta width = 760
+meta height = 600
+import hub
+import app
+
+// An id as one path segment, or as one query value: reserved characters escaped so it cannot split the path or the
+// query (docs/protocol/deep-links.md: an id holding "/" is one escaped segment). Other characters the host escapes.
+func seg(t) = replace(replace(replace(replace(replace(replace(str(t ?? ""), "%", "%25"), "/", "%2F"), "?", "%3F"), "#", "%23"), "\\", "%5C"), " ", "%20")
+func qv(t) = replace(replace(replace(seg(t), "&", "%26"), "=", "%3D"), "+", "%2B")
+
+state params = ["mid": ""]
+state machine = ["id": "", "name": ""]
+state sessions = []
+state error = ""
+
+on appear() {
+    try {
+        let r = await all(hub.get("/api/v1/machines"), hub.get("/api/v1/sessions?machine_id=\(qv(params.mid))"))
+        machine = first(filter(r[0].machines ?? [], m => m.id == params.mid)) ?? ["id": params.mid, "name": params.mid]
+        sessions = r[1].sessions ?? []
+        error = ""
+    } catch err {
+        error = str(err)
+    }
+}
+
+Page(title: machine.name ?? params.mid, subtitle: machine.online == true ? l10n("Machines.OnlineOne") : l10n("State.Offline")) {
+    slot actions {
+        HStack(spacing: 8) {
+            Button(l10n("Machine.Terminals")) { app.open("/terminal?view=terminals") }.id("terminals")
+            Button(l10n("Machine.Screen")) { app.openWeb("/machines/\(seg(params.mid))") }.id("screen")
+        }
+    }
+    if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
+    SectionTitle(text: l10n("Machine.About"))
+    Card {
+        Row(title: l10n("Machine.System"), trailing: machine.os ?? "")
+        Row(title: l10n("Machine.Node"), trailing: machine.node_version ?? "")
+        Row(title: l10n("Machine.Engine"), trailing: machine.engine ?? "herdr")
+    }
+    SectionTitle(text: l10n("Nav.Agents"))
+    ScrollView {
+        List(spacing: 0) {
+            for s in sessions key s.session_id {
+                Row(title: s.title ?? s.session_id, subtitle: s.cwd ?? "", trailing: s.state ?? "")
+                    .onTap { app.open("/s/\(seg(s.machine_id))/\(seg(s.session_id))") }.id("session-\(s.session_id)")
+            }
+        }
+    }.grow().id("sessions")
+}

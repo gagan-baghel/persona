@@ -1,8 +1,8 @@
-import { CLIENT_HEADERS } from "./compatibility";
+import { setClientHeaders } from "./early-contract";
 // Changing a machine's files from the Files panel (#4883, the hub / node side is #4858): upload into a folder, rename,
 // move, move to the trash and put back. Only home is writable there, and not ~/.persona, ~/.persona or ~/Library (the
 // node checks, `read_only`); a delete goes to the system's trash and can be undone, there is no permanent one.
-import { ApiError, api, CLIENT_PLATFORM, CLIENT_VERSION, credentialOwner, enc, errorText, getToken, HubUnreachableError, subscribeCredentialOwner } from "./api";
+import { ApiError, api, credentialOwner, enc, errorText, getToken, HubUnreachableError, subscribeCredentialOwner } from "./api";
 import { BASE } from "./base";
 import { currentLanguage, t } from "../i18n";
 
@@ -80,6 +80,7 @@ function uploadWithProgress(
   q: string,
   opts: { credential?: UploadCredential; signal?: AbortSignal; onProgress?: (sent: number, total: number) => void },
 ): Promise<Uploaded> {
+  const explicitCredential = opts.credential !== undefined;
   const credential = opts.credential ?? { owner: credentialOwner(), token: getToken() };
   return new Promise((resolve, reject) => {
     // XHR, not fetch: only it reports an upload's progress
@@ -100,7 +101,13 @@ function uploadWithProgress(
     };
     const current = () => {
       if (settled) return false;
-      if (opts.signal?.aborted || credential.owner !== credentialOwner() || credential.token !== getToken()) {
+      if (
+        opts.signal?.aborted
+        || (explicitCredential && !credential.token)
+        || credential.owner !== credentialOwner()
+        || credential.token !== getToken()
+        || credential.isAuthContextCurrent?.() === false
+      ) {
         cancel();
         return false;
       }
@@ -111,7 +118,7 @@ function uploadWithProgress(
     xhr.open("POST", `${BASE}/api/v1/machines/${enc(mid)}/files?${q}`);
     xhr.setRequestHeader("Authorization", `Bearer ${credential.token}`);
     xhr.setRequestHeader("Accept-Language", currentLanguage());
-    CLIENT_HEADERS.forEach(name => xhr.setRequestHeader(name, `${CLIENT_PLATFORM}/${CLIENT_VERSION}`));
+    setClientHeaders(xhr);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     xhr.upload.onprogress = (e) => { if (current()) opts.onProgress?.(e.loaded, e.lengthComputable ? e.total : file.size); };
     xhr.onload = () => {

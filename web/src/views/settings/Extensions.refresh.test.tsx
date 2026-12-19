@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Settings › Extensions after an install, upgrade or uninstall finishes while it is open (the hub's auto-upgrade runs as
+// Settings › Integrations after an install, upgrade or uninstall finishes while it is open (the hub's auto-upgrade runs as
 // an operation every app sees, or another device does it): the list reads the extensions again, and an extension's page
 // reads itself again, keeping a draft being typed; an uninstall goes back to the list.
 import { act } from "react";
@@ -44,8 +44,13 @@ vi.mock("../../lib/store", async (original) => ({
   },
 }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
+import { t } from "../../i18n";
 import { setToken } from "../../lib/api";
-import { Extensions } from "./Extensions";
+import { setRoster } from "../../lib/managers";
+import { integrationScope } from "../../lib/settings-href";
+import { getState } from "../../lib/store";
+import { Integrations } from "./Integrations";
+import { IntegrationDetail } from "../../test/legacy-integration-detail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -53,6 +58,7 @@ let host: HTMLDivElement;
 let root: Root;
 let seq = 0;
 let login = 0;
+const previousFeatures = getState().features;
 const flush = async () => {
   for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); });
 };
@@ -67,6 +73,13 @@ const ext = (over: Partial<HubExtension>): HubExtension => ({ id: "example-ext",
 
 beforeEach(() => {
   setToken(`token-${++login}`); // unsaved edits outlive the page (#2800): a new credential drops the case before's
+  getState().features = ["extension_manager"];
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.endsWith("/managers")) {
+      return Response.json({ default: "assistant", managers: [{ id: "assistant", name: "Assistant", online: true, builtin: true }] });
+    }
+    return Response.json({ error: "not found" }, { status: 404 });
+  }));
   hub.listReads = 0;
   hub.detailReads = 0;
   hub.held = null;
@@ -80,12 +93,15 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  setRoster(null);
+  getState().features = previousFeatures;
+  vi.unstubAllGlobals();
 });
 
 describe("the list after an operation", () => {
   it("reads the extensions again when one succeeds, and drops the upgrade note", async () => {
     hub.list = [ext({ upgrade: { state: "needs_permission", market: "m", id: "example-ext", to: "2.0.0" } as HubExtension["upgrade"] })];
-    act(() => root.render(<Extensions open={null} onOpen={() => {}} />));
+    act(() => root.render(<Integrations route={{ scope: integrationScope(), view: { kind: "list" }, filter: "all" }} onOpen={() => {}} onBack={() => {}} />));
     await flush();
     expect(hub.listReads).toBe(1);
     expect(host.textContent).toContain("新版本待确认");
@@ -98,7 +114,7 @@ describe("the list after an operation", () => {
 
   it("does not read again for an operation still running, and reads once for several at once", async () => {
     hub.list = [ext({})];
-    act(() => root.render(<Extensions open={null} onOpen={() => {}} />));
+    act(() => root.render(<Integrations route={{ scope: integrationScope(), view: { kind: "list" }, filter: "all" }} onOpen={() => {}} onBack={() => {}} />));
     await flush();
     await pushOp("example-ext", "upgrade", "running");
     expect(hub.listReads).toBe(1);
@@ -128,12 +144,12 @@ describe("an extension's page after an operation", () => {
 
   it("reads itself again when an upgrade of it succeeds, keeping a draft being typed", async () => {
     hub.detail = detail({});
-    act(() => root.render(<Extensions open="example-ext" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-ext", manager: "assistant" }} />));
     await flush();
     expect(hub.detailReads).toBe(1);
     expect(host.textContent).not.toContain("Network access");
     typeInto(input(), "typed");
-    expect(host.textContent).toContain("还有 1 项待保存");
+    expect(host.textContent).toContain(t("settings-integrations.extension_config_unsaved", { count: 1 }));
 
     hub.detail = detail({ permissions: [{ key: "net", title: "Network access" }] as HubExtensionDetail["permissions"] });
     await pushOp("other-ext", "upgrade");
@@ -146,7 +162,7 @@ describe("an extension's page after an operation", () => {
 
   it("takes the new settings when nothing is being typed", async () => {
     hub.detail = detail({});
-    act(() => root.render(<Extensions open="example-ext" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-ext", manager: "assistant" }} />));
     await flush();
     hub.detail = detail({ config: { greeting: "after" } });
     await pushOp("example-ext", "upgrade");
@@ -155,7 +171,7 @@ describe("an extension's page after an operation", () => {
 
   it("a read asked for before the one shown does not put the older detail back", async () => {
     hub.held = [];
-    act(() => root.render(<Extensions open="example-ext" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-ext", manager: "assistant" }} />));
     await flush();
     const [mount] = hub.held;
     await pushOp("example-ext", "upgrade");
@@ -173,7 +189,7 @@ describe("an extension's page after an operation", () => {
 
   it("a read still out when the settings are saved does not put the old settings back", async () => {
     hub.detail = detail({});
-    act(() => root.render(<Extensions open="example-ext" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-ext", manager: "assistant" }} />));
     await flush();
     hub.held = [];
     await pushOp("example-ext", "upgrade");
@@ -193,7 +209,7 @@ describe("an extension's page after an operation", () => {
 
   it("reconciles a refresh requested while an older save is in flight", async () => {
     hub.detail = detail({ version: "1.0.0" });
-    act(() => root.render(<Extensions open="example-ext" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-ext", manager: "assistant" }} />));
     await flush();
     typeInto(input(), "typed");
     hub.saveHeld = [];
@@ -216,7 +232,7 @@ describe("an extension's page after an operation", () => {
       config: { greeting: "hello", retries: 1 },
     };
     hub.detail = detail(numeric);
-    act(() => root.render(<Extensions open="example-ext" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-ext", manager: "assistant" }} />));
     await flush();
     const retries = host.querySelector<HTMLInputElement>("input[inputmode=numeric]")!;
     typeInto(retries, "02");
@@ -234,13 +250,13 @@ describe("an extension's page after an operation", () => {
 
     expect(retries.value).toBe("03");
     expect(input().value).toBe("authoritative");
-    expect(host.textContent).toContain("还有 1 项待保存");
+    expect(host.textContent).toContain(t("settings-integrations.extension_config_unsaved", { count: 1 }));
     expect(hub.saveSent).toHaveLength(1);
   });
 
   it("keeps an edit back to the previous value while the first save is pending", async () => {
     hub.detail = detail({});
-    await act(async () => root.render(<Extensions open="example-ext" onOpen={() => {}} />));
+    await act(async () => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-ext", manager: "assistant" }} />));
     typeInto(input(), "submitted");
     hub.saveHeld = [];
     const save = [...host.querySelectorAll("button")].find((b) => b.textContent === "保存")!;
@@ -249,16 +265,16 @@ describe("an extension's page after an operation", () => {
     const [finish] = hub.saveHeld;
     await act(async () => finish(detail({ config: { greeting: "submitted" } })));
     expect(input().value).toBe("hello");
-    expect(host.textContent).toContain("还有 1 项待保存");
+    expect(host.textContent).toContain(t("settings-integrations.extension_config_unsaved", { count: 1 }));
     expect(hub.saveSent).toEqual([{ greeting: "submitted" }]);
   });
 
   it("goes back to the list when it is uninstalled", async () => {
     hub.detail = detail({});
     const onOpen = vi.fn();
-    act(() => root.render(<Extensions open="example-ext" onOpen={onOpen} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-ext", manager: "assistant" }} onUninstalled={onOpen} />));
     await flush();
     await pushOp("example-ext", "uninstall");
-    expect(onOpen).toHaveBeenCalledWith(null);
+    expect(onOpen).toHaveBeenCalledOnce();
   });
 });

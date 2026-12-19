@@ -14,6 +14,7 @@ import { AlertChip } from "./MachineAlertChips";
 import { DeploySection } from "./AlertDeploy";
 import { HandoffStep } from "./AlertHandoff";
 import { LauncherSection } from "./AlertLauncher";
+import { LimitSection } from "./AlertLimits";
 import { OfflineSection } from "./AlertOffline";
 import { PressureSection } from "./AlertPressure";
 
@@ -69,6 +70,8 @@ export function MachineAlertSheet(p: AlertSheetProps) {
           <HandoffStep key={m.id} source={m} agents={handoffAgents} machines={p.machines} metrics={p.allMetrics} launcherIssues={p.launcherIssues} onBack={() => setHandoff(false)} onDone={p.onClose} />
         ) : kind === "memory" || kind === "cpu" || kind === "load" ? (
           <PressureSection kind={kind} machine={m} metrics={p.metrics} agents={p.agents} agentsKnown={p.agentsKnown} redeploy={redeploy} onHandoff={onHandoff} />
+        ) : kind === "processes" || kind === "open_files" ? (
+          <LimitSection alert={{ ...(p.alerts.find((a) => a.kind === kind) ?? { severity: "info" }), kind }} redeploy={redeploy} onHandoff={onHandoff} />
         ) : kind === "mismatch" || kind === "deploy_failed" ? (
           <DeploySection machine={m} agents={p.agents} />
         ) : kind === "offline" ? (

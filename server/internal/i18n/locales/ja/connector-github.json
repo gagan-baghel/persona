@@ -1,3 +1,7 @@
 {
-  "device_unreachable": "ハブからgithub.comに接続できず、GitHubにログインできませんでした。ハブのネットワーク接続を確認してください。プロキシが必要な場合は、manager.jsonのgithub.proxyを設定してから再試行してください。"
+  "no_notifications": "受信トレイに GitHub の通知が届きません",
+  "no_write": "コメントやレビューを投稿できません",
+  "private_checks": "非公開リポジトリで失敗したチェックやログを確認できません",
+  "private_read": "非公開リポジトリのプルリクエスト、Issue、コメントの閲覧とコード検索ができません",
+  "public_write": "公開リポジトリでのみコメントやレビューを投稿できます"
 }

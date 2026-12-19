@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/modules/voice/voicetest"
 )
@@ -70,4 +71,67 @@ func TestTranscriptionVADFloorAndJumps(t *testing.T) {
 	if s := x.speech(0, 6*trRate); len(s) != 2 || s[0][1] > 2*trRate {
 		t.Errorf("jump: %v", s)
 	}
+}
+
+func TestNoiseFloorEpochZeroBackwardAndNegative(t *testing.T) {
+	t.Run("epoch_zero_recorded_for_vad_starting_at_sample_zero", func(t *testing.T) {
+		var f noiseFloor
+		for s := int64(0); s < floorSeconds; s++ {
+			got := f.add(time.Unix(s, 0), 360000)
+			if s < floorSeconds-1 && got != 0 {
+				t.Fatalf("second %d: floor = %v, want 0 before %d seconds observed", s, got, floorSeconds)
+			}
+			if s == floorSeconds-1 && got != 360000 {
+				t.Fatalf("second %d: floor = %v, want 360000 (second 0 must be recorded)", s, got)
+			}
+		}
+
+		noise := make([]byte, 2*trRate*10)
+		for k := 0; k < len(noise)/2; k++ {
+			binary.LittleEndian.PutUint16(noise[2*k:], uint16(int16(600*(1-2*(k%2)))))
+		}
+		var v trVAD
+		v.add(0, noise)
+		spans := v.speech(0, 10*trRate)
+		if len(spans) != 1 {
+			t.Fatalf("expected 1 initial noise span, got %v", spans)
+		}
+		if endSec := trSeconds(spans[0][1]); endSec > 5.05 {
+			t.Fatalf("steady noise stayed marked as speech until %.2fs, want <= 5.05s", endSec)
+		}
+	})
+
+	t.Run("backward_clock_jump_does_not_reuse_future_slots", func(t *testing.T) {
+		var f noiseFloor
+		for s := int64(200); s < 200+floorSeconds; s++ {
+			f.add(time.Unix(s, 0), 500000)
+		}
+		// Step backward 100 seconds (e.g., NTP adjustment or backward seek).
+		for off := int64(0); off < floorSeconds-1; off++ {
+			if got := f.add(time.Unix(100+off, 0), 100000); got != 0 {
+				t.Fatalf("after backward jump +%ds: floor = %v, want 0 until %d fresh seconds arrive", off, got, floorSeconds)
+			}
+		}
+		if got := f.add(time.Unix(100+floorSeconds-1, 0), 100000); got != 100000 {
+			t.Fatalf("after %d fresh seconds post-jump: floor = %v, want 100000", floorSeconds, got)
+		}
+	})
+
+	t.Run("negative_unix_timestamps_do_not_panic", func(t *testing.T) {
+		var f noiseFloor
+		for s := int64(-10); s < -10+floorSeconds; s++ {
+			got := f.add(time.Unix(s, 0), 250000)
+			if s < -10+floorSeconds-1 && got != 0 {
+				t.Fatalf("second %d: floor = %v, want 0", s, got)
+			}
+			if s == -10+floorSeconds-1 && got != 250000 {
+				t.Fatalf("second %d: floor = %v, want 250000", s, got)
+			}
+		}
+		// Zero time.Time has a large negative Unix second and must not panic.
+		var zero noiseFloor
+		if got := zero.add(time.Time{}, 100000); got != 0 {
+			t.Fatalf("zero time first frame: floor = %v, want 0", got)
+		}
+	})
 }

@@ -104,11 +104,10 @@ struct TodoDecisionsSection: View {
                 Button {
                     withAnimation(Theme.Motion.standard) { decisions.toggleMore() }
                 } label: {
-                    Text(decisions.display == .first ? String(localized: "Show All \(decisions.listed.count) Decisions")
-                                                     : String(localized: "Show First \(TodoDecisionsLogic.firstCount) [Todo Decisions]"))
-                        .font(Theme.Font.secondaryMedium)
-                        .lineLimit(1)
+                    // Show All N / Show Less (3.10.1 `.all`, #23900).
+                    DisclosureLabel(kind: .all(decisions.listed.count), open: decisions.display != .first)
                 }
+                .accessibilityValue(decisions.display != .first ? String(localized: "Expanded") : String(localized: "Collapsed [Readiness Card ee6046]"))
                 .accessibilityIdentifier("todo.decisions.more")
             }
             if decisions.revisedCount > 0 {

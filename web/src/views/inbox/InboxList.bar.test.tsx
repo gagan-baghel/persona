@@ -28,7 +28,8 @@ vi.mock("../../lib/store", async (orig) => {
 
 import { InboxList } from "./InboxList";
 import { barFade } from "./InboxBar";
-import { reloadInbox, resetInboxForTests, type InboxItem } from "../../lib/inbox";
+import { t } from "../../i18n";
+import { reloadInbox, resetInboxForTests, type InboxChannelKind, type InboxItem } from "../../lib/inbox";
 import { resetMailForTests } from "../../lib/mail";
 import { edgeMask } from "../chat/edge-fade";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -97,21 +98,34 @@ describe("the Inbox's section bar (#9053)", () => {
     expect(bar.getAttribute("aria-label")).toBe("分段");
     // over the list's scroller, so it stays in sight
     expect(bar.closest("[data-inbox-list-scroll]")).toBeNull();
-    // 已折叠 has no choice of its own
-    expect(choices().map((b) => b.dataset.barChoice)).toEqual(["action", "working", "fyi", "done", "all"]);
-    expect(choices().map((b) => b.textContent)).toEqual(["需要你3", "进行中1", "知悉即可2", "已处理", "全部"]);
+    // 已折叠 has a choice of its own while it has a row, before 已处理
+    expect(choices().map((b) => b.dataset.barChoice)).toEqual(["action", "working", "fyi", "noise", "done", "all"]);
+    expect(choices().map((b) => b.textContent)).toEqual(["需要你3", "进行中1", "知悉即可2", "已折叠1", "已处理", "全部"]);
     expect(chosen()).toBe("action");
-    expect(choices().map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1]);
-    expect(choices().map((b) => b.getAttribute("aria-label"))).toEqual(["需要你，3", "进行中，1", "知悉即可，2", null, null]);
+    expect(choices().map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1]);
+    expect(choices().map((b) => b.getAttribute("aria-label"))).toEqual(["需要你，3", "进行中，1", "知悉即可，2", "已折叠，1", null, null]);
     // the blue of 需要你 (the agent waiting counts), the neutral tone for the rest; the number is in the name, not read twice
     const badge = (id: string) => choice(id).querySelector<HTMLElement>("[data-count-badge]");
-    expect([badge("action")?.dataset.countBadge, badge("working")?.dataset.countBadge, badge("fyi")?.dataset.countBadge]).toEqual(["needs", "neutral", "neutral"]);
+    expect([badge("action")?.dataset.countBadge, badge("working")?.dataset.countBadge, badge("fyi")?.dataset.countBadge, badge("noise")?.dataset.countBadge]).toEqual(["needs", "neutral", "neutral", "neutral"]);
     expect(badge("action")?.getAttribute("aria-hidden")).toBe("true");
     expect(badge("done")).toBeNull();
     // only 需要你 is drawn, its title a heading that doesn't fold
     expect(sections()).toEqual(["action"]);
     expect(host.querySelector('[data-section="action"] h3')?.textContent).toContain("需要你");
     expect(host.querySelector('[data-section="action"] > div > button[aria-expanded]')).toBeNull();
+  });
+
+  it("shows 已折叠 alone and open under its own choice, and folded at the end of 全部 as before", async () => {
+    await show();
+    pick("noise");
+    expect(chosen()).toBe("noise");
+    expect(sections()).toEqual(["noise"]);
+    const noise = host.querySelector('[data-section="noise"]')!;
+    expect(noise.querySelector("h3")?.textContent).toContain("已折叠");
+    expect(noise.querySelector(":scope > div > button[aria-expanded]")).toBeNull(); // a heading that doesn't fold
+    expect([...noise.querySelectorAll("[data-item]")].map((r) => r.getAttribute("data-item"))).toEqual(["n1"]);
+    pick("all");
+    expect(host.querySelector('[data-section="noise"] > div > button[aria-expanded]')?.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("shows a choice's section alone with its title's actions, and 全部 stacks them all as before", async () => {
@@ -175,7 +189,7 @@ describe("the Inbox's section bar (#9053)", () => {
     expect(empty.dataset.inboxSectionEmpty).toBe("action");
     // its own words, and under them where the rest are, as the other empty states draw their line
     expect(empty.querySelector("p")?.textContent).toBe("暂无需要你处理的事项");
-    expect(empty.querySelector("[data-inbox-empty-hint]")?.textContent).toBe("其余内容可在上方的其他分区中查看。");
+    expect(empty.querySelector("[data-inbox-empty-hint]")?.textContent).toBe(t("inbox-inboxlist.empty_section_hint"));
     expect(empty.querySelector("[data-inbox-empty-hint]")?.className).toContain("text-ink-3");
     expect(host.textContent).not.toContain("已全部处理完毕");
     expect(host.querySelector(".bg-green-tint")).toBeNull();
@@ -192,7 +206,7 @@ describe("the Inbox's section bar (#9053)", () => {
     expect(chosen()).toBe("working");
     expect(choice("working").textContent).toBe("进行中");
     expect(host.querySelector("[data-inbox-section-empty] p")?.textContent).toBe("暂无进行中的事项");
-    expect(host.querySelector("[data-inbox-section-empty] [data-inbox-empty-hint]")?.textContent).toBe("其余内容可在上方的其他分区中查看。");
+    expect(host.querySelector("[data-inbox-section-empty] [data-inbox-empty-hint]")?.textContent).toBe(t("inbox-inboxlist.empty_section_hint"));
     // left, it goes: no row and not chosen
     pick("action");
     expect(choice("working")).toBeNull();
@@ -209,7 +223,7 @@ describe("the Inbox's section bar (#9053)", () => {
     const empty = host.querySelector<HTMLElement>("[data-inbox-section-empty]")!;
     expect(empty.dataset.inboxSectionEmpty).toBe("done");
     expect(empty.querySelector("p")?.textContent).toBe("暂无已处理的事项");
-    expect(empty.querySelector("[data-inbox-empty-hint]")?.textContent).toBe("标为已处理的事项会显示在这里。");
+    expect(empty.querySelector("[data-inbox-empty-hint]")?.textContent).toBe(t("inbox-inboxlist.empty_done_hint"));
   });
 
   it("says 都处理完了 only when nothing is open anywhere, with 已处理 still a choice", async () => {
@@ -244,7 +258,7 @@ describe("the Inbox's section bar (#9053)", () => {
     expect(host.querySelector('[role="radiogroup"][aria-label="分组方式"]')).toBeNull(); // no row of its own
     // the grouping's own mark, not the filters' (DESIGN_SYSTEM 3.4 "List controls")
     const filterMark = renderToStaticMarkup(<Icon name="filter" />).match(/ d="([^"]+)"/)?.[1];
-    expect(grouping().querySelector("path")?.getAttribute("d")).toMatch(/^M21 12h-8/);
+    expect(grouping().querySelector("svg")?.innerHTML).toBe(renderToStaticMarkup(<Icon name="list-tree" />).replace(/^<svg[^>]*>|<\/svg>$/g, ""));
     expect(grouping().querySelector("path")?.getAttribute("d")).not.toBe(filterMark);
     act(() => grouping().click());
     expect(grouping().getAttribute("aria-expanded")).toBe("true");
@@ -270,20 +284,23 @@ describe("the Inbox's section bar (#9053)", () => {
     expect(host.textContent).toContain("已全部处理完毕");
   });
 
-  // a row a few px too long keeps what is in sight legible; a pill half out still reads as going on
-  it("fades the sections' row over as much as is past each edge, up to the usual fade", () => {
+  // a pill cut at an edge reads as going on, never as a sliver beside All or at the row's start (#21821)
+  it("fades the sections' row by the usual widths at each edge with anything past it, the edge's outer px clear", () => {
     expect(barFade(0, 0)).toBeUndefined();
-    expect(barFade(0, 3)).toBe("linear-gradient(90deg,transparent,#000 0px,#000 calc(100% - 3px),transparent)");
-    expect(barFade(0, 300)).toContain("calc(100% - 44px)");
-    expect(barFade(120, 0)).toContain("#000 28px,");
-    // at full width, the fade every other sideways row draws (its own copy of the widths)
-    expect(barFade(300, 300)).toBe(edgeMask({ left: true, right: true }));
+    // a few px past the end fade as much as many: a pill cut there fades out before the edge, its last px clear (#21821)
+    expect(barFade(0, 3)).toBe("linear-gradient(90deg,#000 0px,#000 calc(100% - 44px),transparent calc(100% - 10px))");
+    expect(barFade(0, 300)).toBe(barFade(0, 3));
+    expect(barFade(120, 0)).toBe("linear-gradient(90deg,transparent 6px,#000 28px,#000 100%)");
+    // the widths every other sideways row fades by (its own copy of them)
+    const both = barFade(300, 300)!;
+    expect(edgeMask({ left: true, right: true })).toContain("#000 28px,#000 calc(100% - 44px)");
+    expect(both).toContain("#000 28px,#000 calc(100% - 44px)");
   });
 
   it("keeps All beside the grouping, out of the row of sections that scrolls sideways", async () => {
     await show();
     const strip = host.querySelector<HTMLElement>("[data-bar-strip]")!;
-    expect([...strip.querySelectorAll<HTMLElement>("[data-bar-choice]")].map((b) => b.dataset.barChoice)).toEqual(["action", "working", "fyi", "done"]);
+    expect([...strip.querySelectorAll<HTMLElement>("[data-bar-choice]")].map((b) => b.dataset.barChoice)).toEqual(["action", "working", "fyi", "noise", "done"]);
     expect(strip.contains(choice("all"))).toBe(false);
     expect(choice("all").closest('[role="radiogroup"]')).toBe(strip.closest('[role="radiogroup"]'));
     expect(choice("all").textContent).toBe("全部");
@@ -301,6 +318,51 @@ describe("the Inbox's section bar (#9053)", () => {
     await show();
     expect(choice("action").querySelector("[data-count-badge]")?.textContent).toBe("99+");
     expect(choice("action").getAttribute("aria-label")).toBe("需要你，121");
+  });
+});
+
+// docs/assistant/inbox.md "Channels and scopes" (#21259): By channel is a grouping the menu offers once some item names its
+// connector's channel; kept on this device as the others, and drawn as By source while no item has one.
+describe("By channel in the grouping menu", () => {
+  const conn = (id: string, channel?: { id: string; kind: InboxChannelKind; name?: string }) =>
+    item(id, { source: "examplechat", account: "examplechat", account_name: "Example chat", lark: undefined, connector: { thread: id, ...(channel && { channel }) } });
+  const grouping = () => host.querySelector<HTMLButtonElement>(`[data-inbox-bar] button[aria-label="${t("inbox-inboxlist.grouping")}"]`)!;
+  const radios = () => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
+  const options = () => radios().map((el) => [el.textContent, el.getAttribute("aria-checked")]);
+  const groups = () => [...host.querySelectorAll<HTMLElement>('[data-section="action"] [data-group]')].map((g) => g.dataset.group!.split("|")[2]);
+  const [bySource, byChannel, byTime] = [t("inbox-inboxlist.by_source"), t("inbox-inboxlist.by_channel"), t("inbox-inboxlist.by_time")];
+
+  beforeEach(() => {
+    hub.waiting = false;
+  });
+
+  it("is not offered while no item names a channel", async () => {
+    hub.items = [item("l1"), conn("g1")];
+    await show();
+    act(() => grouping().click());
+    expect(options()).toEqual([[bySource, "true"], [byTime, "false"]]);
+  });
+
+  it("is offered once one does, groups a connector's items by channel, and is kept on this device", async () => {
+    hub.items = [item("l1"), conn("c1", { id: "oc_a", kind: "group", name: "Room A" }), conn("c2", { id: "oc_b", kind: "group", name: "Room B" })];
+    await show();
+    expect(groups()).toEqual(["lark", "c:examplechat"]);
+    act(() => grouping().click());
+    expect(options()).toEqual([[bySource, "true"], [byChannel, "false"], [byTime, "false"]]);
+    await act(async () => radios().find((el) => el.textContent === byChannel)!.click());
+    await flush();
+    expect(localStorage.getItem("inbox.grouping")).toBe("channel");
+    expect(groups()).toEqual(["lark", "ch:examplechat:oc_a", "ch:examplechat:oc_b"]);
+    expect(host.querySelector('[data-group="|action|ch:examplechat:oc_a"]')?.textContent).toContain("Room A");
+  });
+
+  it("stays in the menu while chosen, and draws as By source with no channel", async () => {
+    localStorage.setItem("inbox.grouping", "channel");
+    hub.items = [item("l1"), conn("g1")];
+    await show();
+    expect(groups()).toEqual(["lark", "c:examplechat"]);
+    act(() => grouping().click());
+    expect(options()).toEqual([[bySource, "false"], [byChannel, "true"], [byTime, "false"]]);
   });
 });
 

@@ -1,7 +1,9 @@
 package hub
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -16,6 +18,16 @@ import (
 
 // developmentBackupRetainMax bounds the snapshot count a Web UI choice may set.
 const developmentBackupRetainMax = 50
+
+func (u *updater) writeUpdateConflict(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errUpgradeRecovery) || errors.Is(err, errUpgradePreflight) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		writeJSON(w, u.viewIn(u.h.requestLang(r)))
+		return
+	}
+	writeErr(w, http.StatusConflict, err)
+}
 
 func (u *updater) writeDevelopmentBackupTree(w http.ResponseWriter, r *http.Request, operation string, out any) {
 	if err := u.load(r.Context()); err != nil {
@@ -59,7 +71,7 @@ func (u *updater) routes(api *http.ServeMux) {
 			return
 		}
 		if err := u.beginDevelopmentRestore(context.WithoutCancel(r.Context()), r.PathValue("id")); err != nil {
-			writeErr(w, http.StatusConflict, err)
+			u.writeUpdateConflict(w, r, err)
 			return
 		}
 		writeJSON(w, u.viewIn(u.h.requestLang(r)))
@@ -69,6 +81,7 @@ func (u *updater) routes(api *http.ServeMux) {
 			writeErr(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
 			return
 		}
+		_ = u.admitUpdate()
 		writeJSON(w, u.viewIn(u.h.requestLang(r)))
 	})
 	api.HandleFunc("POST /api/v1/hub/update/cancel", func(w http.ResponseWriter, r *http.Request) {
@@ -91,18 +104,39 @@ func (u *updater) routes(api *http.ServeMux) {
 			writeBodyErr(w, err, err)
 			return
 		}
-		if _, err := u.checkMode(r.Context(), body.Preview); err != nil && !errors.Is(err, errNotRelease) {
-			writeErr(w, http.StatusBadGateway, err)
+		background := r.URL.Query().Get("async") == "1"
+		job, start, err := u.reserveCheck(r.Context(), updateCheckOptions{
+			preview: body.Preview, fromHTTP: true, async: background, autoAfter: !body.Preview,
+		})
+		if err != nil {
+			u.writeCheckResult(w, r, err, nil)
 			return
 		}
-		if !body.Preview {
-			if u.wantsAuto() {
-				go u.install(context.WithoutCancel(r.Context()), true)
-			} else {
-				u.noteHeld(r.Context())
-			}
+		if start {
+			go u.finishHTTPCheck(context.WithoutCancel(r.Context()), job)
 		}
-		writeJSON(w, u.viewIn(u.h.requestLang(r)))
+		if job == nil {
+			u.writeCheckResult(w, r, nil, nil)
+			return
+		}
+		if background {
+			u.writeAsyncCheck(w, r, job, true)
+			return
+		}
+		_ = job.wait(r.Context())
+		if r.Context().Err() == nil {
+			u.writeAsyncCheck(w, r, job, false)
+		}
+	})
+	api.HandleFunc("GET /api/v1/hub/update/check/{id}", func(w http.ResponseWriter, r *http.Request) {
+		u.mu.Lock()
+		job := u.findCheckLocked(updateCheckID{r.PathValue("id")}, time.Now())
+		u.mu.Unlock()
+		if job == nil {
+			writeErr(w, http.StatusNotFound, i18n.Err("http-status.not_found"))
+			return
+		}
+		u.writeAsyncCheck(w, r, job, false)
 	})
 	api.HandleFunc("POST /api/v1/hub/update", func(w http.ResponseWriter, r *http.Request) {
 		if err := u.load(r.Context()); err != nil {
@@ -110,17 +144,18 @@ func (u *updater) routes(api *http.ServeMux) {
 			return
 		}
 		var body struct {
-			Now    bool   `json:"now"`
-			Target string `json:"target"`
+			Now                 bool   `json:"now"`
+			Target              string `json:"target"`
+			ConfirmClientCompat string `json:"confirm_client_compat"`
 		}
-		// No body (or one that does not decode) is an ordinary update; only an oversized one is refused.
-		if err := decodeJSONBody(w, r, &body, 4<<10); bodyTooLarge(err) {
-			writeBodyErr(w, err, err)
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
+		if err != nil || len(bytes.TrimSpace(raw)) > 0 && (checkUniqueObjectKeys(raw) != nil || json.Unmarshal(raw, &body) != nil) {
+			writeBodyErr(w, err, i18n.Err("http-status.bad_request"))
 			return
 		}
 		// The update outlives this request: it runs on the hub's own context.
-		if err := u.beginTarget(context.WithoutCancel(r.Context()), body.Now, body.Target); err != nil {
-			writeErr(w, http.StatusConflict, err)
+		if err := u.beginTarget(context.WithoutCancel(r.Context()), body.Now, body.Target, body.ConfirmClientCompat); err != nil {
+			u.writeUpdateConflict(w, r, err)
 			return
 		}
 		writeJSON(w, u.viewIn(u.h.requestLang(r)))
@@ -131,10 +166,11 @@ func (u *updater) routes(api *http.ServeMux) {
 			return
 		}
 		var body struct {
-			Source          *string `json:"source"`
-			Auto            *bool   `json:"auto"`
-			AutoNoticeSeen  *bool   `json:"auto_notice_seen"`
-			AutoUpdateNodes *bool   `json:"auto_update_nodes"`
+			Source           *string `json:"source"`
+			Auto             *bool   `json:"auto"`
+			AutoNoticeSeen   *bool   `json:"auto_notice_seen"`
+			AutoUpdateNodes  *bool   `json:"auto_update_nodes"`
+			HideUpdateNotice *bool   `json:"hide_update_notice"`
 			// Declarative snapshot settings only: a folder and a count, never a
 			// command. An empty folder restores the recommended default.
 			DevelopmentBackupDirectory *string `json:"development_backup_directory"`
@@ -298,15 +334,31 @@ func (u *updater) routes(api *http.ServeMux) {
 		if body.AutoNoticeSeen != nil {
 			u.settings.AutoNoticeSeen = *body.AutoNoticeSeen
 		}
+		if body.HideUpdateNotice != nil {
+			u.settings.HideUpdateNotice = *body.HideUpdateNotice
+		}
 		err := u.saveLocked(r.Context())
+		publishStatusChange := false
 		if err != nil {
 			// Not saved: an update waiting for idle and the view sent to the apps keep acting on the stored choice.
 			u.settings = prev
-		} else if u.settings.Source != prev.Source {
-			u.release, u.blocked, u.lastCheck = nil, nil, time.Time{}
-			u.releaseRead, u.refreshTried = time.Time{}, time.Time{}
-			u.setLocked("idle", "", "")
-			u.androidNote, u.behindNote = "", ""
+		} else {
+			if u.settings.HideUpdateNotice != prev.HideUpdateNotice {
+				publishStatusChange = true
+			}
+			if u.settings.Source != prev.Source {
+				u.opGen++
+				u.discardDevelopmentStageLocked(nil)
+				u.release, u.blocked, u.lastCheck = nil, nil, time.Time{}
+				u.upgradeFor, u.upgradeProblem = nil, ""
+				u.releaseRead, u.refreshTried = time.Time{}, time.Time{}
+				u.setLocked("idle", "", "")
+				u.androidNote, u.behindNote = "", ""
+				if u.upgradeStatus != nil {
+					publishStatusChange = true
+					u.setUpgradeStatusLocked("", nil, u.upgradeStatus.Attempt)
+				}
+			}
 		}
 		u.mu.Unlock()
 		if err != nil {
@@ -315,6 +367,9 @@ func (u *updater) routes(api *http.ServeMux) {
 		}
 		if body.AutoUpdateNodes != nil {
 			u.h.queueDevicesConfig(*body.AutoUpdateNodes)
+		}
+		if publishStatusChange {
+			u.broadcastStatus()
 		}
 		writeJSON(w, u.viewIn(u.h.requestLang(r)))
 	})
@@ -331,5 +386,17 @@ func (u *updater) routes(api *http.ServeMux) {
 			out = []updateRecord{}
 		}
 		writeJSON(w, map[string]any{"history": out})
+	})
+	api.HandleFunc("GET /api/v1/hub/update/layers/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if err := u.load(r.Context()); err != nil {
+			writeErr(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
+			return
+		}
+		item, ok := u.layerDetail(r.PathValue("id"))
+		if !ok {
+			writeErr(w, http.StatusNotFound, i18n.Err("http-status.not_found"))
+			return
+		}
+		writeJSON(w, item)
 	})
 }

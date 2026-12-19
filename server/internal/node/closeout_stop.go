@@ -23,7 +23,7 @@ func (n *Node) closeoutStop(parent context.Context, req sockRequest, in hookInpu
 		return nil
 	}
 	reply := in.LastAssistantMessage
-	if trimmed := strings.TrimSpace(reply); trimmed == "" || strings.HasPrefix(trimmed, "API Error") || closeout.Has(reply) || n.isAssistantSession(in.SessionID) {
+	if trimmed := strings.TrimSpace(reply); trimmed == "" || strings.HasPrefix(trimmed, "API Error") || closeout.Has(reply) || n.isAssistantSession(string(in.SessionID)) {
 		return nil
 	}
 	if !turnWorked(in.TranscriptPath) {
@@ -31,7 +31,7 @@ func (n *Node) closeoutStop(parent context.Context, req sockRequest, in hookInpu
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	result, err := buswire.Call(ctx, n.peer, assistantwire.CloseoutCheckMethod, assistantwire.CloseoutCheckRequest{SessionID: in.SessionID})
+	result, err := buswire.Call(ctx, n.peer, assistantwire.CloseoutCheckMethod, assistantwire.CloseoutCheckRequest{SessionID: string(in.SessionID)})
 	if err != nil || result.Reason == "" {
 		return nil
 	}

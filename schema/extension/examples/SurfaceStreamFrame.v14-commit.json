@@ -1,0 +1,9 @@
+{
+  "op": "surface_commit",
+  "protocol": 2,
+  "surface_id": "surf_decode_1",
+  "seq": 3,
+  "registered": true,
+  "view_key": "view_surf_decode_1",
+  "version": 1
+}

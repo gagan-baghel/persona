@@ -5,7 +5,7 @@ import type { ComposerCommand as Command } from "../../lib/extension-prompts";
 import { t } from "../../i18n";
 import { lazyPage } from "../../lib/lazy-page";
 import { OverlayBoundary } from "../LazyOverlay";
-import type { MentionRow, MentionSource } from "./ComposerPanel";
+import type { MentionRow, MentionSource } from "../shell/chat/ComposerPanel";
 import { SlashPalette } from "./SlashPalette";
 import { SkillCatalogStatus } from "./SkillCatalogStatus";
 import type { CatalogMemory } from "./useSkillCatalog";

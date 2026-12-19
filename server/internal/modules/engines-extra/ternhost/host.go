@@ -14,15 +14,21 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/engines-extra/terncli"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/lazyre"
-	"github.com/nwverse/persona/server/internal/modules/engines-extra/terncli"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // PaneEnv is the environment variable Tern sets in every block's processes: the block's number.
 const PaneEnv = "TERN_PANE"
+
+// Open creates a fresh Tern host with its own CLI client.
+func Open(logf func(string, ...any)) *Host {
+	client := terncli.New()
+	client.SetLog(logf)
+	return New(client)
+}
 
 // Host is Tern through its `tern` command line. A pane is a terminal block, its id the block's number — what Tern puts
 // in the block's processes as TERN_PANE. Spaces are Tern sessions and slots their tabs, from every open window (each
@@ -34,11 +40,13 @@ const PaneEnv = "TERN_PANE"
 type Host struct {
 	c *terncli.Client
 
-	mu       sync.Mutex
-	failedAt time.Time // when the last look failed (failErr), for Agents right after a failed Snapshot
-	failErr  error
-	view     *ternView // the last look, reused for a moment (ternViewReuse) and for the windows of ids
-	viewAt   time.Time
+	mu         sync.Mutex
+	gen        uint64    // bumped by remember so an older in-flight look cannot overwrite newer mappings or cache a stale view
+	failedAt   time.Time // when the last look failed (failErr), for Agents right after a failed Snapshot
+	failErr    error
+	view       *ternView // the last look (immutable once published), reused for a moment (ternViewReuse) and for the windows of ids
+	viewAt     time.Time
+	remembered map[string]string // newly created session/tab/block -> window mappings, guarded by mu
 }
 
 var (
@@ -54,16 +62,17 @@ func New(c *terncli.Client) *Host { return &Host{c: c} }
 
 // Probe reports Tern's availability and version for node.info: available when its binary is there and its session
 // daemon answers (`tern inspect`); the version is the binary's, also while Tern is not running.
-func Probe(ctx context.Context, c *terncli.Client) proto.Engine {
-	e := proto.Engine{ID: proto.EngineTern, Name: proto.EngineNames[proto.EngineTern]}
+func Probe(ctx context.Context) (available bool, version string) {
+	return probe(ctx, terncli.New())
+}
+
+func probe(ctx context.Context, c *terncli.Client) (available bool, version string) {
 	if c == nil || c.Bin() == "" {
-		return e
+		return false, ""
 	}
-	e.Version = c.Version(ctx)
-	if _, err := c.Inspect(ctx, ""); err == nil {
-		e.Available = true
-	}
-	return e
+	version = c.Version(ctx)
+	_, err := c.Inspect(ctx, "")
+	return err == nil, version
 }
 
 const (
@@ -121,37 +130,66 @@ type ternView struct {
 // processes. A look that failed a moment ago fails again at once (the node asks for Agents right after a failed
 // Snapshot, and a wedged Tern must not cost it twice); one a moment old is reused unless fresh.
 func (h *Host) look(ctx context.Context, fresh bool) (*ternView, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	h.mu.Lock()
 	if h.failErr != nil && time.Since(h.failedAt) < time.Second {
 		err := h.failErr
 		h.mu.Unlock()
 		return nil, err
 	}
-	if !fresh && h.view != nil && time.Since(h.viewAt) < ternViewReuse {
+	if !fresh && h.view != nil && !h.viewAt.IsZero() && time.Since(h.viewAt) < ternViewReuse {
 		v := h.view
 		h.mu.Unlock()
 		return v, nil
 	}
+	gen := h.gen
 	h.mu.Unlock()
 
 	first, err := h.c.Inspect(ctx, "")
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		err = ternErr(err)
 		h.mu.Lock()
-		h.failedAt, h.failErr = time.Now(), err
+		if h.gen == gen {
+			h.failedAt, h.failErr = time.Now(), err
+		}
 		h.mu.Unlock()
 		return nil, err
 	}
 	ins := []windowInspect{{"", first}}
 	for _, w := range first.Windows()[1:] {
-		if in, err := h.c.Inspect(ctx, w); err == nil { // a window closed meanwhile is left out
-			ins = append(ins, windowInspect{w, in})
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
+		in, err := h.c.Inspect(ctx, w)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			continue // a window closed meanwhile is left out
+		}
+		ins = append(ins, windowInspect{w, in})
 	}
-	v := h.build(ctx, ins)
+	v, err := h.build(ctx, ins)
+	if err != nil {
+		return nil, err
+	}
 	h.mu.Lock()
-	h.failErr = nil
-	h.view, h.viewAt = v, time.Now()
+	if err := ctx.Err(); err != nil {
+		h.mu.Unlock()
+		return nil, err
+	}
+	if h.gen == gen {
+		h.failErr = nil
+		h.view, h.viewAt = v, time.Now()
+		h.remembered = nil
+	} else if h.view == nil {
+		h.view = v
+	}
 	h.mu.Unlock()
 	return v, nil
 }
@@ -163,7 +201,7 @@ type windowInspect struct {
 
 // build turns windows' layouts into one view: sessions as spaces (a session two windows show counts once, in the
 // first), tabs as slots, terminal blocks as panes with their agents.
-func (h *Host) build(ctx context.Context, ins []windowInspect) *ternView {
+func (h *Host) build(ctx context.Context, ins []windowInspect) (*ternView, error) {
 	v := &ternView{layout: &host.Layout{}, window: map[string]string{}, tabBlock: map[string]string{},
 		sessions: map[string]terncli.Session{}}
 	type place struct {
@@ -216,9 +254,18 @@ func (h *Host) build(ctx context.Context, ins []windowInspect) *ternView {
 		wg  sync.WaitGroup
 		sem = make(chan struct{}, ternProcsParallel)
 	)
+loop:
 	for _, p := range blocks {
+		select {
+		case <-ctx.Done():
+			break loop
+		case sem <- struct{}{}:
+		}
+		if ctx.Err() != nil {
+			<-sem
+			break
+		}
 		wg.Add(1)
-		sem <- struct{}{}
 		go func(window, id string) {
 			defer func() { <-sem; wg.Done() }()
 			pr, err := h.c.Process(ctx, window, id)
@@ -231,6 +278,9 @@ func (h *Host) build(ctx context.Context, ins []windowInspect) *ternView {
 		}(p.window, p.b.ID())
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	for _, p := range blocks {
 		a := ternAgent(p.s, p.t, p.b, v.procs[p.b.ID()])
 		v.layout.Panes = append(v.layout.Panes, a)
@@ -238,8 +288,8 @@ func (h *Host) build(ctx context.Context, ins []windowInspect) *ternView {
 			v.layout.Agents = append(v.layout.Agents, a)
 		}
 	}
-	nodekit.FillSpaceDirectories(v.layout.Spaces, v.layout.Panes)
-	return v
+	host.FillSpaceDirectories(v.layout.Spaces, v.layout.Panes)
+	return v, nil
 }
 
 // ternAgent is a terminal block as an agent pane. Its agent is what runs in its foreground (claude, codex, also
@@ -250,7 +300,7 @@ func ternAgent(s terncli.Session, t terncli.Tab, b terncli.Block, p *terncli.Pro
 	a := host.Agent{
 		Cwd: b.Cwd(), PaneID: host.PaneRef{Kind: host.Tern, ID: b.ID()}.String(),
 		WorkspaceID: s.ID(), TabID: t.ID(),
-		Title: nodekit.StripSpinner(b.Title()), RawTitle: b.Title(),
+		Title: host.StripSpinner(b.Title()), RawTitle: b.Title(),
 	}
 	if p == nil || p.Foreground() == nil {
 		return a
@@ -260,7 +310,7 @@ func ternAgent(s terncli.Session, t terncli.Tab, b terncli.Block, p *terncli.Pro
 	if ternShellOrHerdr(fg) {
 		return a
 	}
-	if k := nodekit.AgentOfCmd(fg.Argv()); k != "" {
+	if k := host.AgentOfCmd(fg.Argv()); k != "" {
 		a.Agent, a.AgentStatus = k, proto.StatusUnknown
 	}
 	return a
@@ -272,7 +322,7 @@ func ternShellOrHerdr(fg *terncli.Proc) bool {
 	if argv := fg.Argv(); len(argv) > 0 {
 		argv0 = argv[0]
 	}
-	return nodekit.ShellProgram(fg.Name()) || nodekit.ShellProgram(argv0) || fg.Name() == "herdr" || filepath.Base(argv0) == "herdr"
+	return host.ShellProgram(fg.Name()) || host.ShellProgram(argv0) || fg.Name() == "herdr" || filepath.Base(argv0) == "herdr"
 }
 
 func (h *Host) Snapshot(ctx context.Context) (*host.Layout, error) {
@@ -305,28 +355,111 @@ func (h *Host) Agent(ctx context.Context, pane host.PaneRef) (*host.Agent, error
 	if err != nil {
 		return nil, err
 	}
-	for _, a := range v.layout.Panes {
-		if a.PaneID == pane.String() {
-			p, err := h.c.Process(ctx, v.window[pane.ID], pane.ID)
-			if err != nil {
-				return nil, ternErr(err)
+	find := func(v *ternView) (host.Agent, bool) {
+		target := pane.String()
+		for _, a := range v.layout.Panes {
+			if a.PaneID == target {
+				return a, true
 			}
-			s, t, b := v.sessions[a.WorkspaceID], terncli.NewTabRef(a.TabID), terncli.NewBlockRef(pane.ID, a.Cwd, a.RawTitle)
-			out := ternAgent(s, t, b, p)
-			return &out, nil
+		}
+		return host.Agent{}, false
+	}
+	refreshed := false
+	a, ok := find(v)
+	if !ok {
+		refreshed = true
+		v, err = h.look(ctx, true)
+		if err != nil {
+			return nil, err
+		}
+		if a, ok = find(v); !ok {
+			return nil, fmt.Errorf("tern: no terminal block %s", pane.ID)
 		}
 	}
-	return nil, fmt.Errorf("tern: no terminal block %s", pane.ID)
+	w := v.window[pane.ID]
+	p, err := h.c.Process(ctx, w, pane.ID)
+	if errors.Is(err, terncli.ErrNotFound) && !refreshed {
+		if v2, lookErr := h.look(ctx, true); lookErr != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			if errors.Is(lookErr, host.ErrNotRunning) {
+				return nil, lookErr
+			}
+		} else if a2, ok := find(v2); ok && v2.window[pane.ID] != w {
+			v, a, w = v2, a2, v2.window[pane.ID]
+			p, err = h.c.Process(ctx, w, pane.ID)
+		}
+	}
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, ternErr(err)
+	}
+	s, t, b := v.sessions[a.WorkspaceID], terncli.NewTabRef(a.TabID), terncli.NewBlockRef(pane.ID, a.Cwd, a.RawTitle)
+	out := ternAgent(s, t, b, p)
+	return &out, nil
 }
 
-// windowOf is the window a session, tab or block is in, from the last look ("", the first window, when unknown).
+// windowOf is the window a session, tab or block is in, preferring newly created ids over the last look
+// ("", the first window, when unknown).
 func (h *Host) windowOf(id string) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if w, ok := h.remembered[id]; ok {
+		return w
+	}
 	if h.view == nil {
 		return ""
 	}
 	return h.view.window[id]
+}
+
+// retryWindow refreshes the layout once after a window-scoped call returned ErrNotFound and returns the updated window
+// for id when it differs from tried. Context cancellation and Tern-not-running errors are returned to the caller so
+// Close does not misclassify them as an already-closed block.
+func (h *Host) retryWindow(ctx context.Context, id, tried string) (string, bool, error) {
+	v, err := h.look(ctx, true)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", false, ctxErr
+		}
+		if errors.Is(err, host.ErrNotRunning) {
+			return "", false, err
+		}
+		return "", false, nil
+	}
+	if w, ok := v.window[id]; ok && w != tried {
+		return w, true, nil
+	}
+	h.mu.Lock()
+	w, ok := h.remembered[id]
+	h.mu.Unlock()
+	if ok && w != tried {
+		return w, true, nil
+	}
+	return "", false, nil
+}
+
+// doWithWindow runs a window-scoped Tern call using the cached window for id, refreshing and retrying once if Tern
+// returns ErrNotFound and the refreshed layout places id in a different window.
+func doWithWindow[T any](ctx context.Context, h *Host, id string, call func(window string) (T, error)) (T, string, error) {
+	w := h.windowOf(id)
+	out, err := call(w)
+	if !errors.Is(err, terncli.ErrNotFound) {
+		return out, w, err
+	}
+	w2, ok, lookErr := h.retryWindow(ctx, id, w)
+	if lookErr != nil {
+		var zero T
+		return zero, w, lookErr
+	}
+	if !ok {
+		return out, w, err
+	}
+	out, err = call(w2)
+	return out, w2, err
 }
 
 // ternSGR matches SGR escapes, to tell a row that only resets colors from one with text.
@@ -337,7 +470,9 @@ var ternSGR = lazyre.New(`\x1b\[[0-9;:]*m`)
 // are dropped before Lines cuts it to its last rows.
 func (h *Host) Read(ctx context.Context, pane host.PaneRef, o host.ReadOpts) (string, error) {
 	scrollback := o.Source == "recent" || o.Source == "recent-unwrapped"
-	text, err := h.c.Capture(ctx, h.windowOf(pane.ID), pane.ID, o.ANSI, scrollback)
+	text, _, err := doWithWindow(ctx, h, pane.ID, func(w string) (string, error) {
+		return h.c.Capture(ctx, w, pane.ID, o.ANSI, scrollback)
+	})
 	if err != nil {
 		return "", ternErr(err)
 	}
@@ -360,37 +495,46 @@ func (h *Host) Read(ctx context.Context, pane host.PaneRef, o host.ReadOpts) (st
 
 // SendText types text as keystrokes, without enter.
 func (h *Host) SendText(ctx context.Context, pane host.PaneRef, text string) error {
-	return ternInputErr(h.c.Text(ctx, h.windowOf(pane.ID), pane.ID, text))
+	_, _, err := doWithWindow(ctx, h, pane.ID, func(w string) (struct{}, error) {
+		return struct{}{}, h.c.Text(ctx, w, pane.ID, text)
+	})
+	return ternInputErr(err)
 }
 
 // SendKeys passes Persona's key names through: tern takes the same spelling ("enter", "esc", "shift+tab", "ctrl+u",
 // "up", "backspace"…).
 func (h *Host) SendKeys(ctx context.Context, pane host.PaneRef, keys ...string) error {
-	return ternInputErr(h.c.Keys(ctx, h.windowOf(pane.ID), pane.ID, keys...))
+	_, _, err := doWithWindow(ctx, h, pane.ID, func(w string) (struct{}, error) {
+		return struct{}{}, h.c.Keys(ctx, w, pane.ID, keys...)
+	})
+	return ternInputErr(err)
 }
 
-// front checks that an agent is what runs in front of a block: once it has exited, the shell under it would run the
-// text as a command, so a prompt is refused with nothing typed.
-func (h *Host) front(ctx context.Context, pane host.PaneRef) error {
-	p, err := h.c.Process(ctx, h.windowOf(pane.ID), pane.ID)
+// front checks that an agent is what runs in front of a block and returns the block's resolved window: once the agent
+// has exited, the shell under it would run the text as a command, so a prompt is refused with nothing typed.
+func (h *Host) front(ctx context.Context, pane host.PaneRef) (string, error) {
+	p, w, err := doWithWindow(ctx, h, pane.ID, func(w string) (*terncli.Process, error) {
+		return h.c.Process(ctx, w, pane.ID)
+	})
 	if err != nil {
-		return ternInputErr(err)
+		return "", ternInputErr(err)
 	}
-	if p.Foreground() == nil || ternShellOrHerdr(p.Foreground()) || nodekit.AgentOfCmd(p.Foreground().Argv()) == "" {
-		return host.Mark(fmt.Errorf("tern: no agent runs in front of block %s", pane.ID), host.ErrNotDelivered)
+	if p.Foreground() == nil || ternShellOrHerdr(p.Foreground()) || host.AgentOfCmd(p.Foreground().Argv()) == "" {
+		return "", host.Mark(fmt.Errorf("tern: no agent runs in front of block %s", pane.ID), host.ErrNotDelivered)
 	}
-	return nil
+	return w, nil
 }
 
 // Prompt pastes the text (Tern brackets it when the agent asked for bracketed pastes) and presses enter after a gap
 // that grows with its lines, as for Orca: an agent may take a pasted line break for a submit if enter comes with it.
 // Escapes in the text are made inert so it cannot end the paste early. The block is checked before each step.
 func (h *Host) Prompt(ctx context.Context, pane host.PaneRef, text string) error {
-	if err := h.front(ctx, pane); err != nil {
+	w, err := h.front(ctx, pane)
+	if err != nil {
 		return err
 	}
-	w, id := h.windowOf(pane.ID), pane.ID
-	if err := h.c.Paste(ctx, w, id, strings.ReplaceAll(text, "\x1b", nodekit.InertEscape)); err != nil {
+	id := pane.ID
+	if err := h.c.Paste(ctx, w, id, strings.ReplaceAll(text, "\x1b", host.InertEscape)); err != nil {
 		return ternInputErr(err)
 	}
 	afterPaste := func(err error) error {
@@ -399,9 +543,10 @@ func (h *Host) Prompt(ctx context.Context, pane host.PaneRef, text string) error
 	select {
 	case <-ctx.Done():
 		return afterPaste(ctx.Err())
-	case <-time.After(nodekit.PasteGap(text, nodekit.DefaultSubmitGap)):
+	case <-time.After(host.PasteGap(text, host.DefaultSubmitGap)):
 	}
-	if err := h.front(ctx, pane); err != nil {
+	w, err = h.front(ctx, pane)
+	if err != nil {
 		return afterPaste(err)
 	}
 	if err := h.c.Keys(ctx, w, id, "enter"); err != nil {
@@ -413,7 +558,9 @@ func (h *Host) Prompt(ctx context.Context, pane host.PaneRef, text string) error
 // PaneProcesses: the block's foreground process (claude's own pid, which names its sessions/<pid>.json), then the
 // block's own program (its shell).
 func (h *Host) PaneProcesses(ctx context.Context, pane host.PaneRef) ([]int, error) {
-	p, err := h.c.Process(ctx, h.windowOf(pane.ID), pane.ID)
+	p, _, err := doWithWindow(ctx, h, pane.ID, func(w string) (*terncli.Process, error) {
+		return h.c.Process(ctx, w, pane.ID)
+	})
 	if err != nil {
 		return nil, ternErr(err)
 	}
@@ -429,7 +576,9 @@ func (h *Host) PaneProcesses(ctx context.Context, pane host.PaneRef) ([]int, err
 
 // PaneForeground names the program in front of a block (its name, and its argv[0] when that differs).
 func (h *Host) PaneForeground(ctx context.Context, pane host.PaneRef) ([]string, error) {
-	p, err := h.c.Process(ctx, h.windowOf(pane.ID), pane.ID)
+	p, _, err := doWithWindow(ctx, h, pane.ID, func(w string) (*terncli.Process, error) {
+		return h.c.Process(ctx, w, pane.ID)
+	})
 	if err != nil {
 		return nil, ternErr(err)
 	}
@@ -462,16 +611,19 @@ func (h *Host) CreateSpace(ctx context.Context, cwd, label string) (*host.Create
 	if err != nil {
 		return nil, ternErr(err)
 	}
+	h.remember("", cr.Session(), cr.Tab(), cr.Block())
 	return &host.Created{SpaceID: cr.Session(), SlotID: cr.Tab(), Pane: host.PaneRef{Kind: host.Tern, ID: cr.Block()}}, nil
 }
 
 // CreateSlot opens a tab in a session, in cwd, running the user's shell; a label names the tab.
 func (h *Host) CreateSlot(ctx context.Context, space, cwd, label string) (*host.Created, error) {
-	w := h.windowOf(space)
-	cr, err := h.c.NewTab(ctx, w, space, cwd)
+	cr, w, err := doWithWindow(ctx, h, space, func(w string) (*terncli.Created, error) {
+		return h.c.NewTab(ctx, w, space, cwd)
+	})
 	if err != nil {
 		return nil, ternErr(err)
 	}
+	h.remember(w, space, cr.Tab(), cr.Block())
 	if label != "" {
 		if err := h.c.Rename(ctx, w, cr.Block(), label); err != nil {
 			h.c.Logf("tern: naming tab %s %q: %v", cr.Tab(), label, err)
@@ -480,9 +632,30 @@ func (h *Host) CreateSlot(ctx context.Context, space, cwd, label string) (*host.
 	return &host.Created{SpaceID: space, SlotID: cr.Tab(), Pane: host.PaneRef{Kind: host.Tern, ID: cr.Block()}}, nil
 }
 
+// remember records newly created session, tab and block ids in window so immediate follow-up calls (Run, Read,
+// SendKeys, Agent) address the right window and do not reuse a stale cached view.
+func (h *Host) remember(window string, ids ...string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.remembered == nil {
+		h.remembered = map[string]string{}
+	}
+	for _, id := range ids {
+		if id != "" {
+			h.remembered[id] = window
+		}
+	}
+	h.gen++
+	h.viewAt = time.Time{}
+	h.failErr = nil
+}
+
 // Run types command into a block and presses enter.
 func (h *Host) Run(ctx context.Context, pane host.PaneRef, command string) error {
-	return ternInputErr(h.c.RunCommand(ctx, h.windowOf(pane.ID), pane.ID, command))
+	_, _, err := doWithWindow(ctx, h, pane.ID, func(w string) (struct{}, error) {
+		return struct{}{}, h.c.RunCommand(ctx, w, pane.ID, command)
+	})
+	return ternInputErr(err)
 }
 
 // NameAgent: Tern shows the title the agent sets itself; the tab keeps the name it was opened with.
@@ -490,7 +663,10 @@ func (h *Host) NameAgent(context.Context, host.PaneRef, string) error { return n
 
 // RenameSpace names a Tern session.
 func (h *Host) RenameSpace(ctx context.Context, space, name string) error {
-	return ternErr(h.c.Rename(ctx, h.windowOf(space), space, name))
+	_, _, err := doWithWindow(ctx, h, space, func(w string) (struct{}, error) {
+		return struct{}{}, h.c.Rename(ctx, w, space, name)
+	})
+	return ternErr(err)
 }
 
 // RenameSlot names a tab, through one of its blocks (tern renames a block's tab).
@@ -499,8 +675,10 @@ func (h *Host) RenameSlot(ctx context.Context, slot, name string) error {
 	if err != nil {
 		return err
 	}
+	refreshed := false
 	b, ok := v.tabBlock[slot]
 	if !ok {
+		refreshed = true
 		if v, err = h.look(ctx, true); err != nil {
 			return err
 		}
@@ -508,14 +686,32 @@ func (h *Host) RenameSlot(ctx context.Context, slot, name string) error {
 			return fmt.Errorf("tern: no tab %s", slot)
 		}
 	}
-	return ternErr(h.c.Rename(ctx, v.window[slot], b, name))
+	w := v.window[slot]
+	err = h.c.Rename(ctx, w, b, name)
+	if errors.Is(err, terncli.ErrNotFound) && !refreshed {
+		v2, lookErr := h.look(ctx, true)
+		if lookErr != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			if errors.Is(lookErr, host.ErrNotRunning) {
+				return lookErr
+			}
+			return ternErr(err)
+		}
+		if b2, ok := v2.tabBlock[slot]; ok && (b2 != b || v2.window[slot] != w) {
+			err = h.c.Rename(ctx, v2.window[slot], b2, name)
+		}
+	}
+	return ternErr(err)
 }
 
 // Close closes a block (its tab with it when it was the only one). A session left with no blocks that no window shows
 // (one Persona opened) is ended too: tern keeps an empty session otherwise. A block already gone counts as closed.
 func (h *Host) Close(ctx context.Context, pane host.PaneRef, space, _ string) error {
-	w := h.windowOf(pane.ID)
-	err := h.c.Close(ctx, w, pane.ID)
+	_, _, err := doWithWindow(ctx, h, pane.ID, func(w string) (struct{}, error) {
+		return struct{}{}, h.c.Close(ctx, w, pane.ID)
+	})
 	if err != nil && !errors.Is(err, terncli.ErrNotFound) {
 		return ternErr(err)
 	}

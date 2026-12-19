@@ -4,7 +4,7 @@
   "dialog_open_named": "A dialog is open on the computer: “{dialog}”. Deal with it, then send",
   "delivery_unknown": "Delivery is uncertain. Use Check to look for this message.",
   "delivery_failed": "Confirmed failure",
-  "delivery_not_recorded": "The hub has no record of this send. You can retry.",
+  "delivery_not_recorded": "The Persona server has no record of this send. You can retry.",
   "delivery_check_failed": "Couldn’t check delivery. Your message is kept. Check your connection and retry the check.",
   "not_confirmed": "Not confirmed before the page closed. Retry won't send it twice",
   "not_confirmed_images": "Not confirmed before the page closed, and its pictures weren't kept",

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -20,9 +23,9 @@ import (
 // outsideDirectionEnv is the event-capable assistant with a real file-backed knowledge base in a temporary directory.
 func outsideDirectionEnv(t *testing.T, st *memStore) *todoEventEnv {
 	t.Helper()
-	f := &todoEventHub{fakeHub: newFakeHub().withMachine()}
-	f.hello.KB = &KBSettings{}
-	opts := Options{Hub: f, Logf: testLogf(t), KB: &KBOptions{Dir: t.TempDir()}}
+	f := &todoEventHub{Hub: newFakeHub().withMachine()}
+	f.Hub.(*fakeHub).hello.KB = &KBSettings{}
+	opts := Options{Hub: f, Logf: testLogf(t), KB: &knowledge.Options{Dir: t.TempDir()}}
 	if st != nil {
 		opts.Store = func() Store { return st }
 	}
@@ -31,16 +34,16 @@ func outsideDirectionEnv(t *testing.T, st *memStore) *todoEventEnv {
 	clock.install(s)
 	s.tevents.after = clock.After
 	s.directions.after, s.dtree.after = clock.After, clock.After
-	s = withSettings(t, f.fakeHub, s)
+	s = withSettings(t, f.Hub.(*fakeHub), s)
 	shortSupervise(t, s)
-	t.Cleanup(s.kbEnd)
-	e := &todoEventEnv{todoEnv: &todoEnv{t: t, s: s, f: f.fakeHub}, hub: f, clock: clock}
+	t.Cleanup(s.knowledge.End)
+	e := &todoEventEnv{todoEnv: &todoEnv{t: t, s: s, f: f.Hub.(*fakeHub)}, hub: f, clock: clock}
 	if err := s.ensureTodosLoaded(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
-	f.known["conv1"] = true
-	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+	f.Hub.(*fakeHub).known["conv1"] = true
+	f.Hub.(*fakeHub).setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 	if _, err := kbEng(t, s).Apply(kb.KindProject, "release", kb.Update{Name: "Release", Kind: "long"}); err != nil {
 		t.Fatal(err)
 	}
@@ -92,6 +95,7 @@ func TestOutsideDirectionCreateProgressReadAndEvent(t *testing.T) {
 		t.Fatalf("read-only create: %d %s", w.Code, w.Body)
 	}
 
+	readBack := probeProfileWrite(t, st)
 	bound := outsideLeader(t, outsideRequest(t, e, roleExtension, http.MethodPost, "/api/v1/assistant/directions",
 		`{"name":"Release parity","project":"release","machine_id":"box","session_id":"agent-1"}`))
 	if !strings.HasPrefix(bound.ID, "dir_") || !bound.External || bound.MachineID != "box" || bound.SessionID != "agent-1" ||
@@ -103,7 +107,7 @@ func TestOutsideDirectionCreateProgressReadAndEvent(t *testing.T) {
 	if !standalone.External || standalone.MachineID != "" || standalone.SessionID != "" {
 		t.Fatalf("created standalone direction: %+v", standalone)
 	}
-	if got := e.s.settings(context.Background()).Leaders; !slices.Equal(got, []string{bound.ID, standalone.ID}) {
+	if got := e.s.settings(context.Background()).Leaders; !slices.Equal(got, []string{bound.ID, standalone.ID}) || !slices.Equal(got, readBack().Leaders) {
 		t.Fatalf("current directions: %q", got)
 	}
 	if w := outsideRequest(t, e, roleExtension, http.MethodPost, "/api/v1/assistant/directions",
@@ -196,7 +200,7 @@ func TestOutsideDirectionWriteFailuresAreNotSuccess(t *testing.T) {
 	e := outsideDirectionEnv(t, st)
 	created := outsideLeader(t, outsideRequest(t, e, roleExtension, http.MethodPost, "/api/v1/assistant/directions", `{"name":"Release parity","project":"release"}`))
 	e.syncLeaders()
-	st.setFailPut(errors.New("write refused"))
+	st.FailPuts(errors.New("write refused"))
 	if w := outsideRequest(t, e, roleExtension, http.MethodPost, "/api/v1/assistant/directions/"+created.ID+"/progress", `{"reached":"not durable"}`); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("failed progress save: %d %s", w.Code, w.Body)
 	}

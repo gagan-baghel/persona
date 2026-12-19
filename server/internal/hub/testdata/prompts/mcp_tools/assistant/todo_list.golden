@@ -1,6 +1,6 @@
 {
   "name": "todo_list",
-  "description": "List Persona to-dos (not Feishu tasks): open/failed starts by default, due first and undated last. Returns id, title/state, priority/project, due/reminder, agents and first note line; times use the user's time zone. Filter by the schema fields. Find an id here before edits; use todo_get for details.",
+  "description": "List Persona to-dos (not Feishu tasks): open/failed starts by default, due first. Returns id, state, priority/project, due/remind, agents, waiting and first note line (local time). Filter by schema fields; use todo_get for details.",
   "input_schema": {
     "type": "object",
     "properties": {
@@ -11,15 +11,15 @@
           "done",
           "all"
         ],
-        "description": "Default: open."
+        "description": "Default open."
       },
       "due_before": {
         "type": "string",
-        "description": "Due no later than this date (inclusive through day's end) or datetime (user's time zone/RFC3339); excludes undated to-dos."
+        "description": "Due on/before date or datetime; excludes undated."
       },
       "due_after": {
         "type": "string",
-        "description": "Due from this date/datetime onward; excludes undated to-dos."
+        "description": "Due on/after date or datetime; excludes undated."
       },
       "overdue": {
         "type": "boolean",
@@ -27,15 +27,15 @@
       },
       "with_agents": {
         "type": "boolean",
-        "description": "true: with agents (tasks); false: user's own."
+        "description": "true: tasks; false: user's own."
       },
       "query": {
         "type": "string",
-        "description": "words to find in the title or notes"
+        "description": "Match title or notes."
       },
       "project": {
         "type": "string",
-        "description": "Existing knowledge-base project slug/name."
+        "description": "KB project slug/name."
       },
       "kind": {
         "type": "string",
@@ -43,11 +43,24 @@
           "todo",
           "concern"
         ],
-        "description": "todo or user-raised concerns awaiting concern_report; omitted includes both."
+        "description": "todo or concern (concern_report); omitted includes both."
+      },
+      "conversation_id": {
+        "type": "string",
+        "description": "Filter by conversation ID (or self)."
+      },
+      "waiting_kind": {
+        "type": "string",
+        "enum": [
+          "owner_decision",
+          "owner_action",
+          "external"
+        ],
+        "description": "Filter by waiting kind."
       },
       "limit": {
         "type": "integer",
-        "description": "Default 50; maximum 200."
+        "description": "Default 50, max 200."
       }
     }
   }

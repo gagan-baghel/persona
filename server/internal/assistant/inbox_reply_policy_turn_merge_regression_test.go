@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -16,7 +18,7 @@ func TestInboxReplyPolicyOldTurnCannotPublishAfterNewContentClassificationLegacy
 	h, _, it := handledHub(t)
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = legacyReplyPolicyTestConfig() })
 	h.in.model = fakeModel(t, `{"category":"ordinary_coordination"}`)
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	oldTurn := it.Agent.ProcessingTurn
 	if oldTurn == "" {
 		oldTurn = "synthetic-old-processing-turn"
@@ -30,18 +32,18 @@ func TestInboxReplyPolicyOldTurnCannotPublishAfterNewContentClassificationLegacy
 	it.ReplyCategory, it.ReplyMode, it.ReplyClassifiedOf, it.ReplyPolicyRev = "", "", "", ""
 	it.Agent.Pending = []inboxNote{{Name: prompts.NoteNewMessages, Text: it.Context}}
 	it.Agent.Wake = true
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	var suggestErr error
-	h.inbox.passHook = func() {
-		h.inbox.passHook = nil
+	h.Service.inbox.passHook = func() {
+		h.Service.inbox.passHook = nil
 		if !replyPolicyClassificationCurrent(it, legacyReplyPolicyTestConfig()) {
 			t.Errorf("test did not reach the post-classification / pre-delivery window: %+v", it)
 			return
 		}
-		_, _, suggestErr = h.suggest(context.Background(), "s1", suggestIn{Kind: SuggestReply,
+		_, _, suggestErr = h.Service.suggest(context.Background(), "s1", suggestIn{Kind: SuggestReply,
 			Text: "Old turn text that predates the classified content", ProcessingTurn: oldTurn})
 	}
-	h.handPass(context.Background())
+	h.Service.handPass(context.Background())
 	if !errors.Is(suggestErr, errStaleInboxTurn) {
 		t.Fatalf("old processing turn error = %v, want stale after new content was classified", suggestErr)
 	}
@@ -60,7 +62,7 @@ func TestInboxReplyPolicyInstructedReplacementClassifiesGeneratedTextLegacySchem
 		t.Fatal(err)
 	}
 	instruction := "Synthetic owner instruction to rewrite the reply"
-	if _, err := h.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestInstruct, Text: &instruction}, true); err != nil {
+	if _, err := h.Service.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestInstruct, Text: &instruction}, true); err != nil {
 		t.Fatal(err)
 	}
 	toldConv(t, h, instruction)
@@ -100,16 +102,16 @@ func TestInboxReplyPolicyRemergeUndoPreUpgradeSurvivorKeepsMemberScopeLegacySche
 	newer := actionItem("lark:newer-remerge-survivor", old.UpdatedAt.Add(time.Second))
 	newer.Source = "lark"
 	newer.Context = "Synthetic newer survivor"
-	h.inbox.mu.Lock()
-	h.inbox.items[member.ID] = member
-	h.inbox.items[newer.ID] = newer
-	survivor, _ := h.inbox.merge([]*InboxItem{old, newer}, time.Now())
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[member.ID] = member
+	h.Service.inbox.items[newer.ID] = newer
+	survivor, _ := h.Service.inbox.merge([]*InboxItem{old, newer}, time.Now())
 	if survivor != newer {
-		h.inbox.mu.Unlock()
+		h.Service.inbox.mu.Unlock()
 		t.Fatalf("remerge survivor = %+v, want newer row", survivor)
 	}
-	h.inbox.unmerge(newer, time.Now())
-	h.inbox.mu.Unlock()
+	h.Service.inbox.unmerge(newer, time.Now())
+	h.Service.inbox.mu.Unlock()
 	if !strings.Contains(old.Context, member.Context) || old.MergedInto != "" {
 		t.Fatalf("test did not restore the pre-upgrade survivor with retained member text: %+v", old)
 	}
@@ -131,14 +133,14 @@ func TestInboxReplyPolicyCollectionFollowMergedAppliesBothMembersNewestFirst(t *
 		MergedInto: survivor.ID, Connector: &InboxConnector{Thread: "new-member"}}
 	older := &InboxItem{ID: "synthetic:old", Source: "synthetic", Last: "old-0", Count: 1, UpdatedAt: base, StartedAt: base,
 		MergedInto: survivor.ID, Connector: &InboxConnector{Thread: "old-member"}}
-	h.inbox.mu.Lock()
-	h.inbox.items[survivor.ID], h.inbox.items[newer.ID], h.inbox.items[older.ID] = survivor, newer, older
-	changed := h.inbox.applyConnector("synthetic", "Synthetic", []connector.InboxThing{
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[survivor.ID], h.Service.inbox.items[newer.ID], h.Service.inbox.items[older.ID] = survivor, newer, older
+	changed := h.Service.inbox.applyConnector("synthetic", "Synthetic", []connector.InboxThing{
 		{Thread: "new-member", Last: "new-1", At: base.Add(2 * time.Minute), Context: "Restricted newest member update"},
 		{Thread: "old-member", Last: "old-1", At: base.Add(time.Minute), Context: "Restricted older member update"},
 	}, time.Now())
-	h.inbox.followMerged(changed, time.Now())
-	h.inbox.mu.Unlock()
+	h.Service.inbox.followMerged(changed, time.Now())
+	h.Service.inbox.mu.Unlock()
 	if survivor.Count != 3 || !survivor.UpdatedAt.Equal(base.Add(2*time.Minute)) {
 		t.Fatalf("newest-first member updates reached survivor count %d, want both updates (3) and the newest update last (UpdatedAt=%s)", survivor.Count, survivor.UpdatedAt)
 	}
@@ -156,7 +158,7 @@ func TestInboxReplyPolicyOldTurnCannotPublishAfterNewContentClassification(t *te
 	h, _, it := handledHub(t)
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = replyPolicyTestConfig() })
 	h.in.model = fakeModel(t, `{"category":"ordinary_coordination"}`)
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	oldTurn := it.Agent.ProcessingTurn
 	if oldTurn == "" {
 		oldTurn = "synthetic-old-processing-turn"
@@ -176,19 +178,19 @@ func TestInboxReplyPolicyOldTurnCannotPublishAfterNewContentClassification(t *te
 	}
 	it.Agent.Pending = []inboxNote{{Name: prompts.NoteNewMessages, Text: it.Context}}
 	it.Agent.Wake = true
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	var suggestErr error
-	h.inbox.passHook = func() {
-		h.inbox.passHook = nil
-		h.classifyInboxReplyPolicies(context.Background(), replyPolicyTestConfig())
-		if !replyPolicyClassificationCurrent(it, replyPolicyTestConfig()) {
+	h.Service.inbox.passHook = func() {
+		h.Service.inbox.passHook = nil
+		h.Service.gateReplyPolicyQueue(context.Background(), compileReplyPolicy(replyPolicyTestConfig()), time.Time{})
+		if replyPolicyTestContentVersion(it) != replyPolicyContentVersion(it) {
 			t.Errorf("test did not reach the post-classification / pre-delivery window: %+v", it)
 			return
 		}
-		_, _, suggestErr = h.suggest(context.Background(), "s1", suggestIn{Kind: SuggestReply,
+		_, _, suggestErr = h.Service.suggest(context.Background(), "s1", suggestIn{Kind: SuggestReply,
 			Text: "Old turn text that predates the classified content", ProcessingTurn: oldTurn})
 	}
-	h.handPass(context.Background())
+	h.Service.handPass(context.Background())
 	if !errors.Is(suggestErr, errStaleInboxTurn) {
 		t.Fatalf("old processing turn error = %v, want stale after new content was classified", suggestErr)
 	}
@@ -201,19 +203,12 @@ func TestInboxReplyPolicyInstructedReplacementClassifiesGeneratedText(t *testing
 	h, _, it := handledHub(t)
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = replyPolicyTestConfig() })
 	it.Context = "Synthetic original conversation before an instructed replacement"
-	{
-		replyPolicyTestSetCategory(it, "ordinary_coordination")
-		replyPolicyTestSetRoute(it, "owner_draft")
-	}
-	{
-		replyPolicyTestSetContentVersion(it, replyPolicyContentVersion(it))
-		replyPolicyTestSetPolicyRevision(it, "test-v1")
-	}
+	replyPolicyTestClassify(it, "ordinary_coordination", "owner_draft", "test-v1")
 	if _, err := suggestOrdinaryReplyForFixture(t, h, `{"kind":"reply","text":"Original ordinary draft"}`); err != nil {
 		t.Fatal(err)
 	}
 	instruction := "Synthetic owner instruction to rewrite the reply"
-	if _, err := h.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestInstruct, Text: &instruction}, true); err != nil {
+	if _, err := h.Service.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestInstruct, Text: &instruction}, true); err != nil {
 		t.Fatal(err)
 	}
 	toldConv(t, h, instruction)
@@ -253,16 +248,16 @@ func TestInboxReplyPolicyRemergeUndoPreUpgradeSurvivorKeepsMemberScope(t *testin
 	newer := actionItem("lark:newer-remerge-survivor", old.UpdatedAt.Add(time.Second))
 	newer.Source = "lark"
 	newer.Context = "Synthetic newer survivor"
-	h.inbox.mu.Lock()
-	h.inbox.items[member.ID] = member
-	h.inbox.items[newer.ID] = newer
-	survivor, _ := h.inbox.merge([]*InboxItem{old, newer}, time.Now())
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[member.ID] = member
+	h.Service.inbox.items[newer.ID] = newer
+	survivor, _ := h.Service.inbox.merge([]*InboxItem{old, newer}, time.Now())
 	if survivor != newer {
-		h.inbox.mu.Unlock()
+		h.Service.inbox.mu.Unlock()
 		t.Fatalf("remerge survivor = %+v, want newer row", survivor)
 	}
-	h.inbox.unmerge(newer, time.Now())
-	h.inbox.mu.Unlock()
+	h.Service.inbox.unmerge(newer, time.Now())
+	h.Service.inbox.mu.Unlock()
 	if !strings.Contains(old.Context, member.Context) || old.MergedInto != "" {
 		t.Fatalf("test did not restore the pre-upgrade survivor with retained member text: %+v", old)
 	}

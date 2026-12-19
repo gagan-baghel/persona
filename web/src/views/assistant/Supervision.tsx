@@ -1,9 +1,13 @@
-import { useState } from "react";
+import { useId, useState, useSyncExternalStore, type ReactNode } from "react";
 import { t } from "../../i18n";
+import { sanitizeOneLine } from "../../lib/assistant-overview";
 import { ago } from "../../lib/format";
+import { reviewReportLab, subscribeReviewReportLab } from "../../lib/labs";
+import { plainMarkdown } from "../../lib/plain-markdown";
 import { checkCount, reportText, reviewBadge, type ReviewTone } from "../../lib/supervision";
 import type { Todo } from "../../lib/todos";
-import { cx } from "../../ui/atoms";
+import { Button, cx } from "../../ui/atoms";
+import { DisclosureChevron } from "../../ui/Disclosure";
 import { Icon } from "../../ui/icons";
 import { Markdown } from "../../ui/Markdown";
 
@@ -28,7 +32,7 @@ export function ReviewBadge({ todo, className }: { todo: Todo; className?: strin
     <span data-testid="review-badge" className={cx("inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[11.5px] font-semibold", TONE[badge.tone], className)}>
       <Icon name="target" size={11} stroke={2.2} />
       {badge.label}
-      {count && <span className="font-medium tabular-nums opacity-80">· {count}</span>}
+      {count && <span className="font-medium tabular-nums opacity-80">· {t("todos.acceptance_progress", { count })}</span>}
     </span>
   );
 }
@@ -38,6 +42,7 @@ export function ReviewBadge({ todo, className }: { todo: Todo; className?: strin
  *  details, folding to its title line. Nothing before its first report (or on an older hub). */
 export function LatestReport({ todo, banner }: { todo: Todo; banner?: boolean }) {
   const [open, setOpen] = useState(true);
+  const compact = useSyncExternalStore(subscribeReviewReportLab, reviewReportLab, () => false);
   const text = reportText(todo.supervision);
   if (!text) return null;
   const when = ago(todo.supervision?.progress?.at);
@@ -46,6 +51,11 @@ export function LatestReport({ todo, banner }: { todo: Todo; banner?: boolean })
       <Markdown text={text} small />
     </div>
   );
+  if (banner && compact) {
+    const progress = todo.supervision?.progress;
+    const summary = sanitizeOneLine(plainMarkdown(progress?.line?.trim() || progress?.text?.trim()));
+    return <CompactReportBanner summary={summary} when={when} body={body} />;
+  }
   if (banner) {
     return (
       <section data-testid="latest-report" aria-label={t("assistant-tasks.report_latest")} className="border-b border-line bg-inset px-4 py-2.5">
@@ -67,6 +77,28 @@ export function LatestReport({ todo, banner }: { todo: Todo; banner?: boolean })
         {when && <span className="shrink-0 text-[12px] text-ink-3">{when}</span>}
       </div>
       {body}
+    </section>
+  );
+}
+
+function CompactReportBanner({ summary, when, body }: { summary?: string; when: string; body: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const bodyId = useId();
+  const title = t("assistant-tasks.report_latest");
+  return (
+    <section data-testid="latest-report" aria-label={title} className="min-w-0 border-b border-line bg-inset px-4 py-2">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+          <h3 className="text-meta font-semibold text-ink">{title}</h3>
+          {when && <span className="text-label text-ink-2">{when}</span>}
+        </div>
+        <Button size="sm" tone="quiet" expanded={open} aria-controls={bodyId} className="touch-hit" onClick={() => setOpen((value) => !value)}>
+          {t(open ? "ui-disclosure.show_less" : "assistant-tasks.report_show_full")}
+          <DisclosureChevron open={open} />
+        </Button>
+      </div>
+      {!open && summary && <p className="line-clamp-2 break-words text-meta text-ink-2">{summary}</p>}
+      <div id={bodyId} hidden={!open}>{open && body}</div>
     </section>
   );
 }

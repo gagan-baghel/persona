@@ -140,6 +140,9 @@ func (m *Machine) resumeSucceeded(c *nodeConn, lostAt time.Time, try int) {
 	// A link that came back meanwhile (the one the connection was resumed over, often) has not heard the node is
 	// online: only a new connection said so (serve). Not when it is lost again by then, or no longer the machine's.
 	m.tellLinksIf(true, "", func() bool { return m.nodeConnected(c.peer) })
+	if f := m.d.opts.OnResumed; f != nil && m.nodeConnected(c.peer) {
+		go f(m.cfg.ID)
+	}
 }
 
 // tryResumePath tries a newly better path's transports in the same order establish would. If it moves the route,

@@ -7,6 +7,7 @@ type BotMessage struct {
 	Persona        bool   // a Persona conversation (not a coding agent): add the note about answering in Feishu
 	Topic          bool   // said in a topic of a group chat (the thread of a todo), not in the bot's private chat
 	Owner          string // optional owner name
+	Assistant      string // what the owner calls the assistant; "" is Persona
 	Language       string // owner language; empty preserves the original Chinese instructions
 	Text           string
 	UnboundTopic   bool     // an answer-only or main-decides topic without a to-do

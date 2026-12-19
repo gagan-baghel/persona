@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/streams"
@@ -179,7 +180,7 @@ func (n *Node) loadNetExpose() ([]int, error) {
 	if n.dir == "" {
 		return []int{}, nil
 	}
-	ports, err := LoadNetExpose(NetExposePath(n.dir))
+	ports, err := netdiag.LoadNetExpose(netdiag.NetExposePath(n.dir))
 	if err != nil {
 		return nil, err
 	}
@@ -318,6 +319,10 @@ func validNetMachineID(id nodeproto.NetMachineID) bool {
 // serveNetSock handles net.* requests on node.sock before serveSock's cancel-on-byte goroutine runs,
 // so tunnel bytes on net.dial are never read or discarded by serveSock.
 func (n *Node) serveNetSock(ctx context.Context, c net.Conn, r *bufio.Reader, line []byte) {
+	if err := n.awaitStateLoaded(ctx); err != nil || n.guestCaller(c) || n.closedRuntimeWorkerCaller(c) {
+		_ = writeNetSockReply(c, netSockFailure(nodeproto.NetCodeFailed, asideScriptRefusal))
+		return
+	}
 	var req nodeproto.NetSockRequest
 	if err := json.Unmarshal(line, &req); err != nil {
 		_ = writeNetSockReply(c, netSockFailure(nodeproto.NetCodeBadRequest, "invalid net socket request"))
@@ -489,7 +494,7 @@ func standbyNetAnswer(kind string) nodeproto.NetSockReply {
 	case nodeproto.SockNetDial, nodeproto.SockNetList, nodeproto.SockNetAudit:
 		return netSockFailure(nodeproto.NetCodeOffline, standbyAway)
 	case nodeproto.SockNetExpose:
-		ports, err := LoadNetExpose(NetExposePath(identity.HomeDir()))
+		ports, err := netdiag.LoadNetExpose(netdiag.NetExposePath(identity.HomeDir()))
 		if err != nil {
 			return netSockFailure(nodeproto.NetCodeFailed, err.Error())
 		}

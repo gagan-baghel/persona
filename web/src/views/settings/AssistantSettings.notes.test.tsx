@@ -7,10 +7,11 @@ vi.mock("../../ui/Markdown", () => ({ Markdown: () => null }));
 vi.mock("../../lib/managers", () => ({
   useRoster: () => ({ default: "assistant", managers: [{ id: "assistant", name: "Personal" }, { id: "work", name: "Work" }] }),
   managerOrder: (r: { managers: unknown[] }) => r.managers,
+  managerOf: () => null,
 }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null }));
 vi.mock("./Skills", () => ({ SkillsGroup: () => null }));
-vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn(() => Promise.resolve()) }));
+vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn(() => Promise.resolve()), onHubEvent: () => () => {} }));
 vi.mock("../../ui/atoms", async (original) => ({ ...await original<typeof import("../../ui/atoms")>(), toast: vi.fn() }));
 import { initI18n, t } from "../../i18n";
 import { chooseManager, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
@@ -30,7 +31,8 @@ const key = (manager = "assistant", token = "Bearer example-owner") => `${token}
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); }); };
 const box = () => host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${t("settings-assistantsettings.about_me")}"]`)!;
-const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t(label))!;
+// The editor's own buttons: other cards on the page have a Save button too.
+const button = (label: string) => [...box().parentElement!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t(label))!;
 async function type(value: string) {
   act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), value); box().dispatchEvent(new Event("input", { bubbles: true })); });
   await flush();

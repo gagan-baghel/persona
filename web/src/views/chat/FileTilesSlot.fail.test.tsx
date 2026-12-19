@@ -13,7 +13,7 @@ vi.mock("./FileTilesBody", () => {
   throw new Error("Failed to fetch dynamically imported module: /assets/FileTilesBody-x.js");
 });
 const reported = vi.hoisted(() => [] as string[]);
-vi.mock("../../lib/error-reports", async (load) => ({ ...(await load<typeof import("../../lib/error-reports")>()), reportBoundary: (_e: unknown, where: string) => reported.push(where) }));
+vi.mock("../../lib/error-hook", async (load) => ({ ...(await load<typeof import("../../lib/error-hook")>()), reportBoundary: (_e: unknown, where: string) => reported.push(where) }));
 import { FileTiles } from "./FileTiles";
 
 it("draws nothing and keeps the composer when the chunk cannot load", async () => {

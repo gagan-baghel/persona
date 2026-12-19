@@ -3,7 +3,6 @@ package node
 import (
 	"context"
 	"encoding/json"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -39,10 +38,6 @@ func TestAssistantLeadCompactWindowPolicy(t *testing.T) {
 			c := n.assistantCompactionPolicy(tt.launcher, cwd, "", modelExecution{MainCompactWindow: tt.limit})
 			if got := strings.Join(c.env(), " "); got != tt.env || c.codexLimit() != tt.codex || c.idle() != tt.idle {
 				t.Fatalf("policy %+v: env %q codex %d idle %d, want %q %d %d", c, got, c.codexLimit(), c.idle(), tt.env, tt.codex, tt.idle)
-			}
-			args := strings.Join(codexArgs("personad", "test", c.codexLimit()), " ")
-			if !strings.Contains(args, "model_auto_compact_token_limit="+strconv.Itoa(tt.codex)) {
-				t.Fatalf("codex args %q, want limit %d", args, tt.codex)
 			}
 		})
 	}

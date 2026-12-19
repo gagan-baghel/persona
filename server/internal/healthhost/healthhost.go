@@ -39,6 +39,8 @@ type Layer interface {
 	CardAction(context.Context, CardAction) (CardResult, error)
 	WorkoutReceived(context.Context, assistantwire.StrengthWorkout) error
 	WorkoutReport(context.Context, string, string) (assistantwire.StrengthReportPrompt, bool, error)
+	// StrengthAtlasChanged refreshes connected strength training pages.
+	StrengthAtlasChanged(context.Context)
 	// Routes registers the module's HTTP routes through handle, in their order.
 	Routes(handle func(pattern string, fn http.HandlerFunc))
 	// Tool runs the health_intake tool; the core has checked that the caller is a Health conversation.
@@ -70,6 +72,7 @@ type ImportStore = interface {
 type StrengthStore = interface {
 	HealthStrengthExercises(context.Context, bool) ([]assistantwire.StrengthExercise, error)
 	HealthStrengthExerciseSave(context.Context, assistantwire.StrengthExercise) (assistantwire.StrengthExercise, bool, error)
+	HealthStrengthExerciseLink(ctx context.Context, id, expected, key string) (bool, error)
 	HealthStrengthExerciseDelete(context.Context, string) (bool, error)
 	HealthStrengthSetAdd(context.Context, []assistantwire.StrengthSet) ([]assistantwire.StrengthSet, error)
 	HealthStrengthSetUndo(context.Context, string) (*assistantwire.StrengthSet, bool, error)
@@ -109,6 +112,9 @@ type Host interface {
 	// Settings is nil when the manager has no store; IntakeStore and ImportStore are nil when its store keeps no intake.
 	Settings() Settings
 	IntakeStore() IntakeStore
+	StrengthAtlasEnabled(context.Context) bool
+	CatalogDirectory() string
+	RunCtx() context.Context
 	StrengthStore() StrengthStore
 	CardShown(context.Context, assistantwire.StrengthCard)
 	CardChanged(context.Context, assistantwire.StrengthCard)

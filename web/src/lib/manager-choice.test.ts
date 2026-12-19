@@ -4,7 +4,7 @@
 // pages go by.
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  chooseManager, conversationManager, defaultKnown, defaultManager, fromDefaultManager, fromShownManager, itemHeaders, managerHeaderFor, noteConversation, noteItemManager,
+  chooseManager, conversationManager, defaultKnown, defaultManager, fromDefaultManager, fromShownManager, itemHeaders, machineBelongsToManager, managerHeaderFor, noteConversation, noteItemManager,
   onDefaultManager, ownedSub, ownerHeaders, parseOwnedSub, pinManager, resetManagerChoice, setRosterDefault, settleRosterDefault, shownManager, withManager,
 } from "./manager-choice";
 import { lastSyncedText, managerOrder, multiManager, offlineManagerOf, ownerIn, type ManagerList } from "./managers";
@@ -70,6 +70,17 @@ describe("the manager the assistant page shows", () => {
     expect(managerHeaderFor("/inbox/lark:1/done")).toBeUndefined();
     noteItemManager("/extensions/feishu", undefined); // the default's again
     expect(managerHeaderFor("/extensions/feishu")).toBeUndefined();
+  });
+
+  it("scopes computers to their owner, with an omitted owner meaning only the default", () => {
+    expect(machineBelongsToManager({}, "assistant")).toBe(true);
+    expect(machineBelongsToManager({}, "m-1")).toBe(false);
+    expect(machineBelongsToManager({ manager: "m-1" }, "m-1")).toBe(true);
+    expect(machineBelongsToManager({ manager: "m-2" }, "m-1")).toBe(false);
+
+    setRosterDefault("m-1");
+    expect(machineBelongsToManager({}, "m-1")).toBe(true);
+    expect(machineBelongsToManager({}, "assistant")).toBe(false);
   });
 });
 

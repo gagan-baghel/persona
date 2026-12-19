@@ -1,11 +1,11 @@
 import Foundation
 
 /// The Inbox's section bar (#9053, docs/assistant/inbox.md "Section bar"): one row of choices at the top of the list,
-/// Needs You · In Progress · FYI · Done · All, so FYI and Done are a tap away instead of several screens below a long
-/// Needs You. Pure: the page hands it what its projection already counted, and spec/fixtures/inbox/bar*.json pin it for
+/// Needs You · In Progress · FYI · Collapsed · Done · All, so FYI, Collapsed (#21821) and Done are a tap away instead of
+/// several screens below a long Needs You. Pure: the page hands it what its projection already counted, and spec/fixtures/inbox/bar*.json pin it for
 /// the web and Android too.
 nonisolated enum InboxChoice: String, CaseIterable, Identifiable, Sendable {
-    case action, working, fyi, done, all
+    case action, working, fyi, noise, done, all
 
     var id: String { rawValue }
 
@@ -15,6 +15,7 @@ nonisolated enum InboxChoice: String, CaseIterable, Identifiable, Sendable {
         case .action: .action
         case .working: .working
         case .fyi: .fyi
+        case .noise: .noise
         case .done, .all: nil
         }
     }
@@ -22,7 +23,7 @@ nonisolated enum InboxChoice: String, CaseIterable, Identifiable, Sendable {
     /// The section's own name, as its title in the list says it.
     var title: String {
         switch self {
-        case .action, .working, .fyi: tier?.title ?? ""
+        case .action, .working, .fyi, .noise: tier?.title ?? ""
         case .done: String(localized: "Done [Inbox View 59f6c8]")
         case .all: String(localized: "All")
         }
@@ -74,19 +75,20 @@ nonisolated enum InboxBar {
         var hasDone: Bool { done > 0 || !filtered && doneDays }
     }
 
-    /// The choices on the bar, in order: Needs You and All always; In Progress and FYI while they have a row or are
-    /// chosen (so a choice that empties can still be left); Done while it has something to show or is chosen.
+    /// The choices on the bar, in order: Needs You and All always; In Progress, FYI and Collapsed while they have a row or
+    /// are chosen (so a choice that empties can still be left); Done while it has something to show or is chosen.
     static func entries(_ rows: Rows, chosen: InboxChoice) -> [Entry] {
         var out = [Entry(choice: .action, count: rows.action, look: .needs)]
         if rows.working > 0 || chosen == .working { out.append(Entry(choice: .working, count: rows.working, look: .neutral)) }
         if rows.fyi > 0 || chosen == .fyi { out.append(Entry(choice: .fyi, count: rows.fyi, look: .neutral)) }
+        if rows.noise > 0 || chosen == .noise { out.append(Entry(choice: .noise, count: rows.noise, look: .neutral)) }
         if rows.hasDone || chosen == .done { out.append(Entry(choice: .done)) }
         out.append(Entry(choice: .all))
         return out
     }
 
-    /// Whether the list draws an open section's rows: the chosen one alone, or every one under All (Collapsed has no
-    /// choice of its own and shows only there).
+    /// Whether the list draws an open section's rows: the chosen one alone, or every one under All (Collapsed folded
+    /// near the end there, open under its own choice).
     static func draws(_ tier: InboxItem.Tier, chosen: InboxChoice) -> Bool {
         chosen == .all || chosen.tier == tier
     }
@@ -110,37 +112,38 @@ nonisolated enum InboxBar {
 
     /// What the list says with nothing to show (nil: it has rows). All Caught Up only when nothing is open anywhere; a
     /// chosen section with nothing in it says so in its own words; the filtered and no-match states stay as they were.
-    static func empty(_ rows: Rows, chosen: InboxChoice, source: String, kind: String, query: String) -> InboxPage.EmptyKind? {
-        let whole = InboxPage.emptyKind(source: source, kind: kind, query: query)
+    static func empty(_ rows: Rows, chosen: InboxChoice, source: String, kind: String, query: String, folder: String = "") -> InboxPage.EmptyKind? {
+        let whole = InboxPage.emptyKind(source: source, kind: kind, query: query, folder: folder)
         switch chosen {
         case .done:
             guard !rows.hasDone else { return nil }
             return whole == .caughtUp ? .section : whole
         case .all:
             return rows.open > 0 ? nil : whole
-        case .action, .working, .fyi:
+        case .action, .working, .fyi, .noise:
             guard let tier = chosen.tier, rows.count(tier) == 0 else { return nil }
             return rows.open > 0 ? .section : whole
         }
     }
 
-    /// Where an item opened from outside the list puts the list: its own section, Done for a done one, and All with
-    /// Collapsed open for a collapsed one (Collapsed has no choice).
-    static func landing(_ item: InboxItem) -> (choice: InboxChoice, openCollapsed: Bool) {
-        if item.isDone { return (.done, false) }
+    /// Where an item opened from outside the list puts the list: its own section's choice (Collapsed's too, #21821), Done
+    /// for a done one.
+    static func landing(_ item: InboxItem) -> InboxChoice {
+        if item.isDone { return .done }
         switch item.triage {
-        case .action: return (.action, false)
-        case .working: return (.working, false)
-        case .fyi: return (.fyi, false)
-        case .noise: return (.all, true)
+        case .action: return .action
+        case .working: return .working
+        case .fyi: return .fyi
+        case .noise: return .noise
         }
     }
 
-    /// The agents waiting on the user that head Needs You: none under a source (they have none), only under no kind or
-    /// Agent, never a muted one, and under a search only those it finds (by the card's title as the row draws it).
+    /// The agents waiting on the user that head Needs You: none under a source or folder filter (they appear only in
+    /// All folders), only under no kind or Agent, never a muted one, and under a search only those it finds (by the
+    /// card's title as the row draws it).
     @MainActor static func waiting(_ interactions: [Interaction], source: String, kind: String, query: String,
-                                   muted: (SessionKey) -> Bool) -> [Interaction] {
-        guard source.isEmpty, kind.isEmpty || kind == "agent" else { return [] }
+                                   folder: String = "", muted: (SessionKey) -> Bool) -> [Interaction] {
+        guard source.isEmpty, folder.isEmpty, kind.isEmpty || kind == "agent" else { return [] }
         return interactions.filter { ix in
             !muted(ix.sessionKey) && (query.isEmpty || [ix.sessionTitle ?? "", ix.summary ?? "", ix.title].contains { $0.localizedCaseInsensitiveContains(query) })
         }
@@ -161,7 +164,7 @@ extension InboxBar.Rows {
         // only a day Done's groups can place counts (`InboxGroups.dayCounts`), so Done is on the bar only when it lists
         // a group; the first such day answers, not a pass over the whole history
         self.doneDays = doneDays?.contains { $0.value > 0 && InboxGroups.isDay($0.key) } ?? false
-        filtered = !filter.source.isEmpty || !filter.kind.isEmpty || !filter.query.isEmpty
+        filtered = !filter.source.isEmpty || !filter.kind.isEmpty || !filter.query.isEmpty || !filter.folder.isEmpty
     }
 }
 

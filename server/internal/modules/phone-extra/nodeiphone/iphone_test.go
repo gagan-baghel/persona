@@ -521,3 +521,120 @@ func TestIPhonePrepareStartsAJob(t *testing.T) {
 		t.Fatalf("jobs %v", f.jobs)
 	}
 }
+
+// Regression test (#22224): a paired iPhone parked in State=="idle" with a non-empty ErrorCode after a failed
+// connect cycle surfaces that failure on passive Status reads without re-triggering Connect, while explicit
+// active probes (op=="status") and tool actions still initiate Connect / Call normally.
+func TestIPhoneParkedIdleErrorDoesNotRetriggerPassiveConnect(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeIPhones{
+		installed: true,
+		links: []iphoneLink{
+			{ID: "parked", Name: "Parked Phone", Paired: true, State: "idle", ErrorCode: "unreachable"},
+			{ID: "fresh", Name: "Fresh Phone", Paired: true, State: "idle"},
+		},
+	}
+	useIPhones(t, f, &fakeCore{out: iphoneOutcome{Text: "looked"}})
+
+	p := Status(ctx)
+	byID := map[string]proto.IPhoneDevice{}
+	for _, d := range p.Devices {
+		byID[d.ID] = d
+	}
+	if d := byID["parked"]; d.Code != "unreachable" || d.Note != iphoneNotes["unreachable"] {
+		t.Fatalf("parked idle device on passive Status: got %+v, want unreachable", d)
+	}
+	if d := byID["fresh"]; d.Code != "connecting" || d.Note != iphoneNoteConnecting {
+		t.Fatalf("never-tried idle device on passive Status: got %+v, want connecting", d)
+	}
+	if strings.Join(f.connected, ",") != "fresh" {
+		t.Fatalf("passive Status must connect only never-tried idle devices, got connected=%v", f.connected)
+	}
+
+	// Explicit active status call (op="status") still wakes a parked idle session.
+	res, err := Call(ctx, json.RawMessage(`{"device":"parked","op":"status"}`))
+	if err != nil {
+		t.Fatalf("explicit status Call failed: %v", err)
+	}
+	var active proto.IPhoneDevice
+	if err := json.Unmarshal(res.Output, &active); err != nil {
+		t.Fatal(err)
+	}
+	if active.Code != "connecting" || strings.Join(f.connected, ",") != "fresh,parked" {
+		t.Fatalf("explicit status Call must trigger Connect: got %+v connected=%v", active, f.connected)
+	}
+
+	// Explicit look tool call still proceeds normally.
+	if res, err := Call(ctx, json.RawMessage(`{"device":"parked","op":"look"}`)); err != nil || res.Text != "looked" {
+		t.Fatalf("explicit look Call failed: %+v %v", res, err)
+	}
+}
+
+// Regression test (#23013): a parked paired iPhone plugged in over USB wakes and connects even on passive Status reads,
+// and an explicit StatusWith(Fresh: true) wakes both parked StateIdle and StateBackoff sessions and refreshes live
+// device_info, while absent network-only parked devices remain parked on passive Status reads (#22224).
+func TestIPhoneUSBAndFreshStatusReconnectParkedAndBackoffDevices(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeIPhones{
+		installed: true,
+		links: []iphoneLink{
+			{ID: "usb-parked", Name: "USB Phone", Paired: true, USB: true, State: "idle", ErrorCode: "timeout"},
+			{ID: "wifi-parked", Name: "WiFi Phone", Paired: true, USB: false, State: "idle", ErrorCode: "timeout"},
+			{ID: "backoff", Name: "Backoff Phone", Paired: true, USB: false, State: "backoff", ErrorCode: "timeout"},
+			{ID: "connected", Name: "Ready Phone", Paired: true, State: "connected", Info: json.RawMessage(readyInfo)},
+		},
+		info: map[string]string{
+			"connected": strings.Replace(readyInfo, `"locked":false`, `"locked":true`, 1),
+		},
+	}
+	useIPhones(t, f, nil)
+
+	// Passive Status: wakes USB-attached parked device, keeps network-only parked and backoff devices quiet,
+	// and reuses cached Info on already-connected devices.
+	passive := Status(ctx)
+	byID := map[string]proto.IPhoneDevice{}
+	for _, d := range passive.Devices {
+		byID[d.ID] = d
+	}
+	if d := byID["usb-parked"]; d.Code != "connecting" || d.Note != iphoneNoteConnecting || !d.USB {
+		t.Fatalf("USB-attached parked device must reconnect on passive Status: got %+v", d)
+	}
+	if d := byID["wifi-parked"]; d.Code != "timeout" || d.Note != iphoneNotes["timeout"] {
+		t.Fatalf("network-only parked device must stay parked on passive Status: got %+v", d)
+	}
+	if d := byID["backoff"]; d.Code != "timeout" || d.Note != iphoneNotes["timeout"] {
+		t.Fatalf("backoff device must surface error on passive Status: got %+v", d)
+	}
+	if d := byID["connected"]; !d.Ready || d.Locked {
+		t.Fatalf("connected device should reuse cached info on passive Status: got %+v", d)
+	}
+	if strings.Join(f.connected, ",") != "usb-parked" {
+		t.Fatalf("passive Status connected=%v, want [usb-parked]", f.connected)
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("passive Status should not issue live device_info calls when cached info exists: %v", f.calls)
+	}
+
+	// Explicit fresh StatusWith: wakes both parked and backoff devices and probes live device_info on connected ones.
+	f.connected = nil
+	fresh := StatusWith(ctx, proto.IPhoneStatusRequest{Fresh: true})
+	byID = map[string]proto.IPhoneDevice{}
+	for _, d := range fresh.Devices {
+		byID[d.ID] = d
+	}
+	for _, id := range []string{"usb-parked", "wifi-parked", "backoff"} {
+		if d := byID[id]; d.Code != "connecting" || d.Note != iphoneNoteConnecting {
+			t.Fatalf("fresh StatusWith must wake %s: got %+v", id, d)
+		}
+	}
+	if d := byID["connected"]; !d.Locked || d.Ready {
+		t.Fatalf("fresh StatusWith must refresh live device_info: got %+v", d)
+	}
+	slices.Sort(f.connected)
+	if strings.Join(f.connected, ",") != "backoff,usb-parked,wifi-parked" {
+		t.Fatalf("fresh StatusWith connected=%v, want backoff,usb-parked,wifi-parked", f.connected)
+	}
+	if len(f.calls) != 1 || !strings.HasPrefix(f.calls[0], "connected device_info ") {
+		t.Fatalf("fresh StatusWith calls=%v, want one live device_info on connected", f.calls)
+	}
+}

@@ -20,9 +20,7 @@ func TestVirtualInterfaceSysfsWins(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := virtualInterface(tt.name, func(path string) (string, error) {
-				if path != "/sys/class/net/"+tt.name {
-					t.Fatal("unexpected sysfs path")
-				}
+				requiref(t, path == "/sys/class/net/"+tt.name, "unexpected sysfs path")
 				return tt.target, tt.err
 			})
 			if got != tt.want {

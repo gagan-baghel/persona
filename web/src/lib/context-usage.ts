@@ -4,6 +4,7 @@
 import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { ago, baseName } from "./format";
+import { modelDisplayName } from "./model-display";
 import type { Session } from "./types";
 
 /** At or past this share of the window used, the numbers turn to the warning colour (orange). */
@@ -57,16 +58,25 @@ export function contextTooltip(u: ContextUsage): string {
   return t("context.summary", { used: u.used, left: u.left });
 }
 
-/** The model as a row has room for it: "claude-opus-5-5" → "opus 5.5", "claude-sonnet-4-5-20250929" → "sonnet 4.5",
- *  "claude-opus-5-5[1m]" → "opus 5.5 1M"; ids that are not Claude's (gpt-5.5, a gateway's own) are kept as they are. */
+/** The model as a row has room for it: "claude-opus-5-5" → "Opus 5.5", "claude-sonnet-4-5-20250929" → "Sonnet 4.5",
+ *  "claude-opus-5-5[1m]" → "Opus 5.5 1M"; ids that are not Claude's (gpt-5.5, a gateway's own) are kept as they are. */
 export function modelShort(model: string | undefined): string {
   let id = (model ?? "").trim();
   if (!id) return "";
   const m = /^claude-([a-z]+)((?:-\d{1,2})*)(?:-\d{8})?(\[1m\])?$/i.exec(id);
   if (!m) return id;
   const version = m[2].split("-").filter(Boolean).join(".");
-  id = [m[1].toLowerCase(), version, m[3] ? "1M" : ""].filter(Boolean).join(" ");
+  const family = m[1][0].toUpperCase() + m[1].slice(1).toLowerCase();
+  id = [family, version, m[3] ? "1M" : ""].filter(Boolean).join(" ");
   return id;
+}
+
+/** The model a session's rows name (#26534): what a Persona chat was asked to run (its pick, else the model it was last
+ *  started or switched with), else what its transcript says answered, by its name for people; the id the transcript
+ *  reported is the row's tooltip, and Session info has the whole chain. */
+export function sessionModelName(s: Pick<Session, "assistant" | "model" | "requested_model" | "model_pick">): string {
+  const asked = s.assistant ? s.model_pick?.model || s.requested_model : undefined;
+  return modelDisplayName(asked || s.model);
 }
 
 /** One piece of a sidebar row's second line. */
@@ -82,14 +92,15 @@ export interface DetailPart {
 
 /** The second line of an agent's sidebar row: context share · model · how long ago it moved · folder, most useful
  *  first — the row clips what does not fit at its end, and the folder is mostly the group's own name already. A piece
- *  the session has no value for is left out, so the line is empty (and not drawn) for a session that says nothing yet. */
-export function rowDetail(s: Session, now = Date.now()): DetailPart[] {
+ *  the session has no value for is left out, so the line is empty (and not drawn) for a session that says nothing yet.
+ *  `age: false` leaves out how long ago it moved, for a row whose end already says it (SidebarRows, #23321). */
+export function rowDetail(s: Session, now = Date.now(), { age: withAge = true }: { age?: boolean } = {}): DetailPart[] {
   const parts: DetailPart[] = [];
   const u = contextUsage(s);
   if (u) parts.push({ text: contextLabel(u), usage: u, warn: contextWarn(u), danger: contextTier(u) === "danger", title: contextTooltip(u) });
-  const model = modelShort(s.model);
-  if (model) parts.push({ text: model, title: s.model });
-  const age = s.updated_at ? ago(s.updated_at, now) : "";
+  const model = sessionModelName(s);
+  if (model) parts.push({ text: model, title: s.model || model });
+  const age = withAge && s.updated_at ? ago(s.updated_at, now) : "";
   if (age) parts.push({ text: age });
   const folder = baseName(s.cwd);
   if (folder) parts.push({ text: folder, title: s.cwd });

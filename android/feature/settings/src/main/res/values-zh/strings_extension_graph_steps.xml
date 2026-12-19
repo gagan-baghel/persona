@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_ext_graph_overview">概览</string>
+    <string name="settings_ext_graph_step_index">第 %1$d 步，共 %2$d 步</string>
+    <string name="settings_ext_graph_previous_step">上一步</string>
+    <string name="settings_ext_graph_next_step">下一步</string>
+    <string name="settings_ext_graph_reset_steps">重置步骤</string>
+    <string name="settings_ext_graph_in_step">当前步骤</string>
+    <string name="settings_ext_graph_edge_label">从 %1$s 到 %2$s，%3$s</string>
+</resources>

@@ -11,6 +11,7 @@ fun SettingsPage.toInitialPage(): String = when (this) {
     SettingsPage.Notifications -> "notify"
     SettingsPage.PhoneData -> "phone"
     SettingsPage.Appearance -> "style"
+    SettingsPage.InterfaceLayout -> "interface-layout"
     SettingsPage.Devices -> "devices"
     SettingsPage.About -> "about"
     SettingsPage.Pairing -> "pair"
@@ -23,6 +24,7 @@ fun SettingsPage.toInitialPage(): String = when (this) {
     SettingsPage.Feishu -> "feishu"
     SettingsPage.Channels -> "channels"
     SettingsPage.HubUpdate -> "hub-update"
+    SettingsPage.SharingLinks -> "sharing-links"
     SettingsPage.Translation -> "translate"
     SettingsPage.Triage -> "triage"
     SettingsPage.Capsule -> "capsule"
@@ -64,14 +66,17 @@ private val assistantPages = setOf(SettingsPage.Providers, SettingsPage.ModelCon
 
 /** Whether [page] (an in-place page key, [SettingsPage.toInitialPage]) is one of the current assistant's settings pages. */
 internal fun isAssistantSettingsPage(page: String): Boolean =
-    page.startsWith("connector/") || page == "mail-add" || settingsPageFromInitialPage(page)?.let { it in assistantPages } == true
+    page.startsWith("connector/") || page.startsWith("capability/") || page == "mail-add" || page == "external-sources" || settingsPageFromInitialPage(page)?.let { it in assistantPages } == true
 
 /** Whether the settings destination [key] is one of the current assistant's (its pages and what they open). */
 fun isAssistantSettingsDestination(key: androidx.navigation3.runtime.NavKey): Boolean = when (key) {
     is persona.core.navigation.SettingsPageRoute -> key.page in assistantPages
-    persona.core.navigation.AssistantSettingsRoute, persona.core.navigation.SavedPromptsRoute, is persona.core.navigation.ModelPurposeRoute, is persona.core.navigation.ModelProviderRoute,
+    persona.core.navigation.AssistantSettingsRoute, persona.core.navigation.SavedPromptsRoute,
+    persona.core.navigation.AssistantRepositoriesRoute, persona.core.navigation.AssistantSkillsRoute,
+    is persona.core.navigation.ModelPurposeRoute, is persona.core.navigation.ModelProviderRoute,
     is persona.core.navigation.ExtensionRoute, is persona.core.navigation.ExtensionUiRoute, persona.core.navigation.ExtensionMarketRoute,
     is persona.core.navigation.ExtensionCatalogRoute, persona.core.navigation.ExtensionMarketsRoute, is persona.core.navigation.ConnectorRoute,
+    is persona.core.navigation.CapabilityDetailRoute,
     is persona.core.navigation.ChannelRoute -> true
     else -> false
 }

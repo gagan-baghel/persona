@@ -1,11 +1,11 @@
 {
-  "send_add_computer": "先にパソコンを追加",
-  "send_wake_computer": "先にパソコンを起こす",
-  "send_confirm_computer": "先にパソコンを確認",
-  "send_update_computer": "先にパソコンを更新",
+  "send_add_computer": "先にコンピューターを追加",
+  "send_wake_computer": "先にコンピューターを起こす",
+  "send_confirm_computer": "先にコンピューターを確認",
+  "send_update_computer": "先にコンピューターを更新",
   "send_connect_model": "先にモデルをつなぐ",
-  "action_add_computer": "パソコンを追加",
-  "action_confirm_computer": "自分のパソコンと確認",
+  "action_add_computer": "コンピューターを追加",
+  "action_confirm_computer": "自分のコンピューターと確認",
   "action_wake_computer": "起こし方",
   "action_install_claude": "インストール方法",
   "action_login_claude": "ログイン方法",
@@ -25,5 +25,8 @@
   "turn_model_route": "モデル未接続：このモデルは使えません",
   "turn_model_route_detail": "モデル名が違うか、今は使えません。別のモデルを試してください。",
   "turn_tool_search_unsupported": "モデル未接続：このゲートウェイはツールの必要時読み込みに対応していません",
-  "turn_tool_search_unsupported_detail": "再試行してください。"
+  "turn_tool_search_unsupported_detail": "再試行してください。",
+  "turn_upstream_invalid_argument": "モデルサービスがこのリクエストを拒否しました",
+  "turn_upstream_invalid_argument_detail": "設定に問題はなく、予定していた手順もまだ実行されていません。別のモデルに切り替えるか、もう一度お試しください。",
+  "turn_upstream_invalid_argument_switch": "モデルを切り替える"
 }

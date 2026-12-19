@@ -17,6 +17,8 @@ internal class ChatRealtimeState(private val key: SessionKey) {
     private var active: Draft? = null
     private var nextId = 0L
     private val aliases = mutableMapOf<String, String>()
+    private val canonicalIds = mutableMapOf<String, String>()
+    private var exposedCanonicalIds: Map<String, String>? = emptyMap()
     private val tools = LinkedHashMap<String, ToolCallEvent>()
     private var screen: Item? = null
     private var screenAfter: String? = null
@@ -80,12 +82,15 @@ internal class ChatRealtimeState(private val key: SessionKey) {
     }
 
     fun reset() {
-        drafts.clear(); active = null; aliases.clear(); tools.clear(); screen = null; screenAfter = null
+        drafts.clear(); active = null; aliases.clear(); canonicalIds.clear(); exposedCanonicalIds = emptyMap()
+        tools.clear(); screen = null; screenAfter = null
         invalidate()
     }
 
-    fun canonicalId(id: String): String = aliases.entries.firstOrNull { it.value == id }?.key ?: id
+    fun canonicalId(id: String): String = canonicalIds[id] ?: id
     fun displayId(id: String): String = aliases[id] ?: id
+    fun canonicalItemIds(): Map<String, String> =
+        exposedCanonicalIds ?: (if (canonicalIds.isEmpty()) emptyMap() else canonicalIds.toMap()).also { exposedCanonicalIds = it }
 
     private fun syncExposure() {
         val draft = active
@@ -139,8 +144,14 @@ internal class ChatRealtimeState(private val key: SessionKey) {
                     text.startsWith(draft.item.text.orEmpty()) || draft.item.text.orEmpty().startsWith(text))
             }
             if (final != null) {
+                val previousFinal = draft.finalId
+                if (previousFinal != null && previousFinal != final.id && aliases[previousFinal] == draft.item.id) {
+                    aliases.remove(previousFinal)
+                }
                 draft.finalId = final.id
-                aliases[final.id] = draft.item.id
+                val aliasChanged = aliases.put(final.id, draft.item.id) != draft.item.id
+                val canonicalChanged = canonicalIds.put(draft.item.id, final.id) != final.id
+                if (aliasChanged || canonicalChanged) exposedCanonicalIds = null
                 claimed += final.id
                 // A shorter transcript must not erase the draft while the final record catches up.
                 if (draft.item.text.orEmpty().startsWith(final.text.orEmpty()) &&

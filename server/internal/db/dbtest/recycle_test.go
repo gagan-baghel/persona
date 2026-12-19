@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,7 +15,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// recycleRun is a run's database with a template migrated as a test package's would be, and a recycler of the test's own.
+// recycleRun is a run's database with a template migrated as a test package's would be, and a recycler of the test's own
+// that checks returned databases after Return returns, as in a run under Main.
 type recycleRun struct {
 	own      string
 	template string
@@ -40,6 +44,7 @@ func newRecycleRun(t *testing.T) *recycleRun {
 	}
 	saved := bin
 	bin = newRecycler()
+	bin.late = true
 	t.Cleanup(func() { bin = saved })
 	ctx := context.Background()
 	own, done, err := Own(ctx, base)
@@ -47,6 +52,7 @@ func newRecycleRun(t *testing.T) *recycleRun {
 		t.Fatal(err)
 	}
 	t.Cleanup(done)
+	t.Cleanup(bin.settle) // before done, as in Main: cleanups run last first
 	tpl, err := Template(ctx, own)
 	if err != nil {
 		t.Fatal(err)
@@ -78,6 +84,27 @@ func (r *recycleRun) copy(t *testing.T) (string, uint32) {
 		t.Fatalf("%s is not named as a test's own database", u)
 	}
 	return u, r.oid(t, databaseOf(u))
+}
+
+// give hands u back with Return and waits for the rest of the return: it says why the database was dropped, as Return
+// itself does outside Main.
+func (r *recycleRun) give(t *testing.T, u string) error {
+	t.Helper()
+	_, before, _ := bin.counts()
+	if err := Return(r.ctx, r.own, u); err != nil {
+		return err
+	}
+	return refusedSince(before)
+}
+
+// refusedSince waits for the returns under way and says why the last database refused was, when there were more than
+// before refused; else nil.
+func refusedSince(before int) error {
+	bin.settle()
+	if _, refused, why := bin.counts(); refused > before {
+		return errors.New(why[len(why)-1])
+	}
+	return nil
 }
 
 func (r *recycleRun) oid(t *testing.T, name string) uint32 {
@@ -137,7 +164,8 @@ func (r *recycleRun) value(t *testing.T, u string, sql string) string {
 
 // A database a test filled and left with a session open comes back to the next test as a fresh copy of the template
 // would be: empty but for the template's rows, every sequence where it started, under a new name; the session that was
-// left open is closed, and the old name reaches nothing.
+// left open is closed, and the old name reaches nothing, once Return has returned. The next Copy once the check is done
+// gets that database.
 func TestAReturnedDatabaseComesBackAsAFreshCopy(t *testing.T) {
 	r := newRecycleRun(t)
 	a, oid := r.copy(t)
@@ -166,6 +194,7 @@ func TestAReturnedDatabaseComesBackAsAFreshCopy(t *testing.T) {
 		_ = c.Close(r.ctx)
 		t.Fatal("the old name still reaches the database")
 	}
+	bin.settle()
 	b, again := r.copy(t)
 	if again != oid || b == a {
 		t.Fatalf("not recycled: %s (%d), was %s (%d)", b, again, a, oid)
@@ -184,10 +213,10 @@ func TestAReturnedDatabaseComesBackAsAFreshCopy(t *testing.T) {
 			t.Errorf("%s: %s, want %s", c.sql, got, c.want)
 		}
 	}
-	if err := Return(r.ctx, r.own, b); err != nil {
+	if err := r.give(t, b); err != nil {
 		t.Fatalf("refused the second time: %v", err)
 	}
-	if recycled, refused := bin.counts(); recycled != 1 || refused != 0 {
+	if recycled, refused, _ := bin.counts(); recycled != 1 || refused != 0 {
 		t.Fatalf("recycled %d, refused %d", recycled, refused)
 	}
 }
@@ -259,7 +288,7 @@ func TestAChangedDatabaseIsNotAFreshCopy(t *testing.T) {
 				}
 				t.Fatalf("%s: %v", c.sql, err)
 			}
-			err = resetOn(r.ctx, tx.Conn(), want)
+			err = bin.resetOn(r.ctx, tx.Conn(), want)
 			switch {
 			case c.says == "" && err != nil: // undone in full
 				t.Fatalf("found different: %v", err)
@@ -271,7 +300,7 @@ func TestAChangedDatabaseIsNotAFreshCopy(t *testing.T) {
 		})
 	}
 	_ = conn.Close(r.ctx)
-	if err := Return(r.ctx, r.own, u); err != nil {
+	if err := r.give(t, u); err != nil {
 		t.Fatalf("refused after every change was rolled back: %v", err)
 	}
 	if _, again := r.copy(t); again != oid {
@@ -281,22 +310,42 @@ func TestAChangedDatabaseIsNotAFreshCopy(t *testing.T) {
 
 // End to end, a database a test changed is refused when it is given back, and dropped; the next test gets a new copy,
 // which, given back unchanged, waits for the next one. One change of the catalogs and one of the database's settings:
-// each drop is a checkpoint of the whole server, and the check itself has the test above.
+// each drop is a checkpoint of the whole server, and the check itself has the test above. The first is returned as
+// outside Main, where Return's error says why; the second as in a run under Main, where the check goes on after Return
+// and the test has ended by the time it refuses: what Main's summary prints of a refusal names the test that gave the
+// database back (ForTest) and the database's name in that test.
 func TestAChangedDatabaseIsRefused(t *testing.T) {
 	r := newRecycleRun(t)
-	for _, c := range []struct{ name, sql, says string }{
-		{"a column", `ALTER TABLE parent ADD COLUMN w int`, "catalog"},
-		{"a database setting", inDatabase(`ALTER DATABASE %I SET work_mem = '8MB'`), "database"},
+	for _, c := range []struct {
+		name, sql, says string
+		late            bool
+	}{
+		{"a column", `ALTER TABLE parent ADD COLUMN w int`, "catalog", false},
+		{"a database setting", inDatabase(`ALTER DATABASE %I SET work_mem = '8MB'`), "database", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			bin.mu.Lock()
+			bin.late = c.late
+			bin.mu.Unlock()
 			u, oid := r.copy(t)
 			r.exec(t, u, c.sql)
-			err := Return(r.ctx, r.own, u)
+			_, before, _ := bin.counts()
+			err := Return(ForTest(r.ctx, t.Name()), r.own, u)
+			kept := refusedSince(before)
+			if c.late {
+				if err != nil {
+					t.Fatalf("Return did not leave the check to after it: %v", err)
+				}
+				err = kept
+			}
 			if err == nil {
 				t.Fatal("handed on")
 			}
 			if !strings.Contains(err.Error(), c.says) {
 				t.Errorf("refused for %v, want something about %q", err, c.says)
+			}
+			if who := "(" + t.Name() + ", database " + databaseOf(u) + "): "; kept == nil || !strings.HasPrefix(kept.Error(), who) {
+				t.Errorf("the refusal kept for the summary: %v, want it to start with %q", kept, who)
 			}
 			if r.exists(t, oid) {
 				t.Fatal("refused but not dropped")
@@ -305,7 +354,7 @@ func TestAChangedDatabaseIsRefused(t *testing.T) {
 			if again == oid {
 				t.Fatal("the refused database came back")
 			}
-			if err := Return(r.ctx, r.own, fresh); err != nil {
+			if err := r.give(t, fresh); err != nil {
 				t.Fatalf("an unchanged copy refused: %v", err)
 			}
 			if n := r.scratches(t); n > maxWaiting {
@@ -315,23 +364,29 @@ func TestAChangedDatabaseIsRefused(t *testing.T) {
 	}
 }
 
-// One database at most waits between tests: two given back at once leave one, which the next test gets, and none of
-// them keeps a connection. Return refuses a database Copy never gave.
-func TestOneDatabaseWaits(t *testing.T) {
+// At most maxWaiting databases wait between tests, counting those being checked: one more given back at once leaves
+// maxWaiting, the first of which the next test gets, and none of them keeps a connection once its return is done. Return
+// refuses a database Copy never gave.
+func TestAtMostMaxWaitingDatabasesWait(t *testing.T) {
 	r := newRecycleRun(t)
 	a, oidA := r.copy(t)
-	b, oidB := r.copy(t)
-	if oidA == oidB {
-		t.Fatal("two tests share a database")
+	var given []string
+	var oids []uint32
+	for range maxWaiting {
+		u, oid := r.copy(t)
+		if oid == oidA || slices.Contains(oids, oid) {
+			t.Fatal("two tests share a database")
+		}
+		given, oids = append(given, u), append(oids, oid)
 	}
-	if err := Return(r.ctx, r.own, a); err != nil {
-		t.Fatal(err)
+	for _, u := range append([]string{a}, given...) {
+		if err := Return(r.ctx, r.own, u); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := Return(r.ctx, r.own, b); err != nil {
-		t.Fatal(err)
-	}
-	if n := r.scratches(t); n != 1 {
-		t.Fatalf("%d test databases left, want the one waiting", n)
+	bin.settle()
+	if n := r.scratches(t); n != maxWaiting {
+		t.Fatalf("%d test databases left, want the %d waiting", n, maxWaiting)
 	}
 	var conns int
 	if err := r.admin.QueryRow(r.ctx, `SELECT count(*) FROM pg_stat_activity WHERE starts_with(datname, $1)`,
@@ -341,10 +396,199 @@ func TestOneDatabaseWaits(t *testing.T) {
 	if conns != 0 {
 		t.Fatalf("%d connections to the database waiting", conns)
 	}
-	if _, oid := r.copy(t); oid != oidA || r.exists(t, oidB) {
-		t.Fatalf("got %d, want the first one (%d); the second is there: %v", oid, oidA, r.exists(t, oidB))
+	if last := oids[len(oids)-1]; r.exists(t, last) {
+		t.Fatalf("the database given back past the %d waiting (%d) is there", maxWaiting, last)
+	}
+	kept := append([]uint32{oidA}, oids[:maxWaiting-1]...) // the checks end in any order
+	if _, oid := r.copy(t); !slices.Contains(kept, oid) {
+		t.Fatalf("got %d, want one of those waiting (%v)", oid, kept)
 	}
 	if err := Return(r.ctx, r.own, a); err == nil {
 		t.Fatal("a database given back twice was taken")
+	}
+}
+
+// In a run under Main, Return closes the test's sessions and renames the database before it returns, and checks and
+// empties it after. A Copy of the same template meanwhile does not wait for that check: it gets a new database at once,
+// and the database being checked waits for the test after, never handed out before its check is done. The test's
+// cleanup cancels the context it gave Return as soon as Return returns (each fixture's defer cancel()): the check goes on
+// with that context's deadline but not its cancellation, and keeps the database.
+func TestACopyDoesNotWaitForTheCheckUnderWay(t *testing.T) {
+	r := newRecycleRun(t)
+	a, oid := r.copy(t)
+	r.exec(t, a, `INSERT INTO parent (v) SELECT 'p' || i FROM generate_series(1, 5) i`)
+	leaked, err := pgx.Connect(r.ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer leaked.Close(context.Background())
+	checking, release := make(chan struct{}), make(chan struct{})
+	var released sync.Once
+	t.Cleanup(func() { released.Do(func() { close(release) }) }) // before settle: cleanups run last first
+	type checkContext struct {
+		err      error
+		deadline time.Time
+		ok       bool
+	}
+	checkedWith := make(chan checkContext, 1)
+	bin.checking = func(ctx context.Context) {
+		close(checking)
+		<-release
+		d, ok := ctx.Deadline()
+		checkedWith <- checkContext{ctx.Err(), d, ok}
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, time.Minute)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	returned := make(chan error, 1)
+	go func() { returned <- Return(ctx, r.own, a) }()
+	select {
+	case err := <-returned:
+		if err != nil {
+			t.Fatalf("refused: %v", err)
+		}
+	case <-time.After(time.Minute): // only a failure waits this out
+		t.Fatal("Return waits for the check")
+	}
+	cancel()
+	<-checking
+	if _, err := leaked.Exec(r.ctx, `SELECT 1`); err == nil {
+		t.Fatal("the session left open still works")
+	}
+	if c, err := pgx.Connect(r.ctx, a); err == nil {
+		_ = c.Close(r.ctx)
+		t.Fatal("the old name still reaches the database")
+	}
+	fresh, freshOid := r.copy(t) // the check is still held: Copy returning at all says it did not wait for it
+	if freshOid == oid {
+		t.Fatal("the database being checked was handed out")
+	}
+	if n := r.value(t, fresh, `SELECT count(*)::text FROM parent`); n != "0" {
+		t.Fatalf("%s rows in the new database", n)
+	}
+	released.Do(func() { close(release) })
+	if with := <-checkedWith; with.err != nil || !with.ok || !with.deadline.Equal(deadline) {
+		t.Errorf("checked with a context ended %v, deadline %v (%v), want the deadline Return was given (%v) and no end",
+			with.err, with.deadline, with.ok, deadline)
+	}
+	bin.settle()
+	bin.checking = nil
+	next, again := r.copy(t)
+	if again != oid {
+		t.Fatalf("got %d, want the database returned and checked (%d)", again, oid)
+	}
+	if n := r.value(t, next, `SELECT count(*)::text FROM parent`); n != "0" {
+		t.Fatalf("%s rows of the last test", n)
+	}
+	for _, u := range []string{fresh, next} {
+		if err := r.give(t, u); err != nil {
+			t.Fatalf("refused: %v", err)
+		}
+	}
+	if recycled, refused, _ := bin.counts(); recycled != 1 || refused != 0 {
+		t.Fatalf("recycled %d, refused %d", recycled, refused)
+	}
+}
+
+// Main's run ends only once each return under way has its database waiting for the next test or dropped: the run's
+// done, which drops the run's databases after it, never meets one being checked, and no check outlives the binary.
+func TestTheRunWaitsForTheReturnsUnderWay(t *testing.T) {
+	r := newRecycleRun(t)
+	bin.late = false // the run sets it, as in Main
+	a, oid := r.copy(t)
+	checking, release := make(chan struct{}), make(chan struct{})
+	var released sync.Once
+	t.Cleanup(func() { released.Do(func() { close(release) }) })
+	bin.checking = func(context.Context) { close(checking); <-release }
+	ran := make(chan int, 1)
+	go func() {
+		ran <- bin.run(func() int {
+			if err := Return(r.ctx, r.own, a); err != nil {
+				t.Errorf("refused: %v", err)
+			}
+			return 3
+		})
+	}()
+	select {
+	case <-checking:
+	case code := <-ran: // Return refused or dropped the database before any check
+		t.Fatalf("the run ended (%d) without checking the database returned", code)
+	}
+	select {
+	case <-ran:
+		t.Fatal("the run ended with a return under way")
+	default:
+	}
+	released.Do(func() { close(release) })
+	if code := <-ran; code != 3 {
+		t.Fatalf("the run's exit code %d, want its tests' (3)", code)
+	}
+	bin.mu.Lock()
+	waiting, returning, late := len(bin.waiting), len(bin.returning), bin.late
+	bin.mu.Unlock()
+	if waiting != 1 || returning != 0 || late {
+		t.Fatalf("after the run: %d waiting, %d under way, checking after Return %v", waiting, returning, late)
+	}
+	var conns int
+	if err := r.admin.QueryRow(r.ctx, `SELECT count(*) FROM pg_stat_activity WHERE starts_with(datname, $1)`,
+		databaseOf(r.own)+"_t_").Scan(&conns); err != nil {
+		t.Fatal(err)
+	}
+	if conns != 0 {
+		t.Fatalf("%d connections to the database waiting", conns)
+	}
+	bin.checking = nil
+	if _, again := r.copy(t); again != oid {
+		t.Fatalf("got %d, want the database returned (%d)", again, oid)
+	}
+}
+
+// Tests running at once that copy, fill and return databases of one template each get what a fresh copy would be, never
+// a database still being checked or holding another test's rows; at most maxWaiting are left between tests, with no
+// connection, and none is refused. One database goes round first, so that the tests start with one waiting and the
+// template's fresh copy read.
+func TestReturnsAtOnce(t *testing.T) {
+	r := newRecycleRun(t)
+	first, _ := r.copy(t)
+	if err := r.give(t, first); err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	t.Run("tests", func(t *testing.T) {
+		for w := range 3 {
+			t.Run(strconv.Itoa(w), func(t *testing.T) {
+				t.Parallel()
+				for range 2 {
+					u, err := Copy(r.ctx, r.own, r.template)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if n := r.value(t, u, `SELECT count(*)::text FROM parent`); n != "0" {
+						t.Fatalf("%s rows of another test", n)
+					}
+					if id := r.value(t, u, `INSERT INTO parent (v) VALUES ('first') RETURNING id::text`); id != "1" {
+						t.Fatalf("the first row's id %s, want 1", id)
+					}
+					r.exec(t, u, `INSERT INTO parent (v) SELECT 'p' || i FROM generate_series(1, 20) i`)
+					if err := Return(r.ctx, r.own, u); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+		}
+	})
+	bin.settle()
+	if _, refused, why := bin.counts(); refused != 0 {
+		t.Fatalf("%d refused: %v", refused, why)
+	}
+	if n := r.scratches(t); n > maxWaiting {
+		t.Fatalf("%d test databases left between tests", n)
+	}
+	var conns int
+	if err := r.admin.QueryRow(r.ctx, `SELECT count(*) FROM pg_stat_activity WHERE starts_with(datname, $1)`,
+		databaseOf(r.own)+"_t_").Scan(&conns); err != nil {
+		t.Fatal(err)
+	}
+	if conns != 0 {
+		t.Fatalf("%d connections to the databases waiting", conns)
 	}
 }

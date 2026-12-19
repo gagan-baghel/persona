@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
@@ -24,6 +25,7 @@ import (
 // list); each item gets "manager". The rest of the answer is the default manager's.
 var mergedLists = map[string]string{
 	"GET /api/v1/inbox":                   "items",
+	"GET /api/v1/inbox/sources":           "source_options",
 	"GET /api/v1/todos":                   "todos",
 	"GET /api/v1/extensions":              "extensions",
 	"GET /api/v1/extensions/-/web-shells": "web_shells",
@@ -47,7 +49,7 @@ type listAnswer struct {
 	// localize: a 2xx inbox list as its manager gave it, localized as it is merged (inbox_forms.go); nil when the body
 	// is as the app reads it.
 	localize *inboxLocalize
-	// scanned: the merge's scan of body, when mergeList took it first to read the todos' ids; nil when not yet scanned.
+	// scanned: the merge's scan of body, shared with the to-do owner and Inbox metadata readers.
 	scanned *scannedAnswer
 }
 
@@ -55,10 +57,11 @@ func (a listAnswer) ok() bool { return a.status >= 200 && a.status < 300 }
 
 // bufferedWriter keeps what a handler writes (a manager's answer to a list request).
 type bufferedWriter struct {
-	header   http.Header
-	status   int
-	body     bytes.Buffer
-	localize *inboxLocalize // what its listAnswer gets (forwardInboxList)
+	header          http.Header
+	status          int
+	body            bytes.Buffer
+	localize        *inboxLocalize // what its listAnswer gets (forwardInboxList)
+	busDecodeFailed bool
 }
 
 func newBufferedWriter() *bufferedWriter { return &bufferedWriter{header: http.Header{}} }
@@ -76,6 +79,21 @@ func (b *bufferedWriter) WriteHeader(code int) {
 	if b.status == 0 {
 		b.status = code
 	}
+}
+
+func (b *bufferedWriter) listAnswer(id string) listAnswer {
+	return listAnswer{id: id, status: cmp.Or(b.status, http.StatusOK), header: b.header, body: b.body.Bytes(), localize: b.localize}
+}
+
+// writeBusDecodeFailure sends a malformed bus reply's 502 before it can be skipped as an unavailable manager.
+func (b *bufferedWriter) writeBusDecodeFailure(w http.ResponseWriter) bool {
+	if !b.busDecodeFailed {
+		return false
+	}
+	copyHeader(w.Header(), b.header)
+	w.WriteHeader(b.status)
+	_, _ = w.Write(b.body.Bytes())
+	return true
 }
 
 // listManagers are the managers a merged list asks: the default first, then the others connected now, by id.
@@ -152,6 +170,9 @@ func (h *Hub) mergedAsk(w http.ResponseWriter, r *http.Request) ([]string, []byt
 	} else if r.Method == http.MethodGet && slices.Contains(extwire.KeptRoutes, r.URL.Path) {
 		ids, err = h.retainedListManagers(r.Context())
 		if err != nil {
+			if writeClientClosedRequest(w, r) {
+				return nil, nil, false
+			}
 			writeErr(w, http.StatusServiceUnavailable, err)
 			return nil, nil, false
 		}
@@ -175,34 +196,59 @@ func (h *Hub) mergedAsk(w http.ResponseWriter, r *http.Request) ([]string, []byt
 // answer is given as it is. A paginated to-dos read is one manager's (pagedTodoList): its cursor cannot name rows of
 // another manager's list.
 func (h *Hub) mergeList(w http.ResponseWriter, r *http.Request, key string, ask func(w http.ResponseWriter, r *http.Request, id string)) {
-	if key == "todos" && (r.URL.Query().Has("limit") || r.URL.Query().Has("cursor")) {
-		h.pagedTodoList(w, r, key, ask)
-		return
+	var todoGeneration uint64
+	if key == "todos" {
+		if query := r.URL.Query(); query.Has("limit") || query.Has("cursor") {
+			h.pagedTodoList(w, r, key, ask)
+			return
+		}
+		if r.Method == http.MethodGet {
+			todoGeneration = h.todoAnswers.generation()
+		}
 	}
 	ids, body, ok := h.mergedAsk(w, r)
 	if !ok {
 		return
 	}
+	var todoShape todoAnswerShape
+	if key == "todos" && r.Method == http.MethodGet && len(body) == 0 {
+		todoShape = h.todoAnswerShape(r)
+	}
 	var answers []listAnswer
 	for _, id := range ids {
-		bw := newBufferedWriter()
 		asked := withBody(r, body)
+		var ans listAnswer
 		if key == "todos" {
-			asked.Header.Del("If-None-Match") // the merged list's validator is the hub's: a manager's 304 would leave its todos out
-		}
-		ask(bw, asked, id)
-		ans := listAnswer{id: id, status: cmp.Or(bw.status, http.StatusOK), header: bw.header, body: bw.body.Bytes(), localize: bw.localize}
-		if key == "todos" && ans.ok() {
-			h.noteTodoOwners(&ans)
+			ans, ok = h.askTodoList(w, asked, id, todoShape, todoGeneration, ask)
+			if !ok {
+				return
+			}
+			if ans.ok() {
+				h.noteTodoOwners(&ans)
+			}
+		} else {
+			bw := newBufferedWriter()
+			ask(bw, asked, id)
+			if bw.writeBusDecodeFailure(w) {
+				return
+			}
+			ans = bw.listAnswer(id)
 		}
 		answers = append(answers, ans)
 	}
 	if key == "todos" {
+		if slices.Contains(r.URL.Query()["fields"], assistantwire.TodoFieldsNotes) && writeUnsupportedTodoNotes(w, answers) {
+			return
+		}
 		writeTaggedList(w, r, key, answers, todoListSums(answers)) // the counts added up (todo_view.go)
 		return
 	}
 	if key == "web_shells" {
 		writeMergedWebShells(w, answers)
+		return
+	}
+	if key == "source_options" {
+		writeInboxSourceOptions(w, answers)
 		return
 	}
 	writeMerged(w, key, answers)
@@ -214,6 +260,14 @@ func (h *Hub) mergeList(w http.ResponseWriter, r *http.Request, key string, ask 
 // of the SHA-256 of its bytes>"; a request whose If-None-Match names it gets 304 with the 200's headers and no body.
 // set are top-level members written instead of the default's (writeMergedSet), so the tag covers them too.
 func writeTaggedList(w http.ResponseWriter, r *http.Request, key string, answers []listAnswer, set map[string]json.RawMessage) {
+	writeSeq, hasWriteSeq := todoWriteSeqOfAnswers(answers)
+	if hasWriteSeq && key == "todos" {
+		if set == nil {
+			set = map[string]json.RawMessage{}
+		}
+		// The merged body is rebuilt from the managers, so carry the same high-water mark for clients that read it there.
+		set["todo_write_seq"] = json.RawMessage(strconv.FormatUint(writeSeq, 10))
+	}
 	out := newBufferedWriter()
 	writeMergedSet(out, key, answers, set)
 	status := cmp.Or(out.status, http.StatusOK)
@@ -226,6 +280,9 @@ func writeTaggedList(w http.ResponseWriter, r *http.Request, key string, answers
 			hd.Del(assistantwire.TodoRevisionHeader) // the base answer's manager token is not a hub-wide one
 			if revision, complete := todoRevisionOfAnswers(answers); complete {
 				hd.Set(assistantwire.TodoRevisionHeader, revision)
+			}
+			if hasWriteSeq {
+				hd.Set(assistantwire.TodoWriteSeqHeader, strconv.FormatUint(writeSeq, 10))
 			}
 		}
 		sum := sha256.Sum256(out.body.Bytes())
@@ -244,9 +301,7 @@ func writeTaggedList(w http.ResponseWriter, r *http.Request, key string, answers
 // noteTodoOwners notes a's manager as the owner of each todo in a, a 2xx answer to a todos list. It reads the ids from
 // the scan the merge then writes a from, where that scan alone says what decodedTodoIDs reads, else by decoding.
 func (h *Hub) noteTodoOwners(a *listAnswer) {
-	s, use := scanAnswer(a.body, "todos")
-	a.scanned = &scannedAnswer{s: s, use: use}
-	if ids, ok := scannedTodoIDs(s, use); ok {
+	if ids, ok := scannedTodoIDs(a.rawScan("todos")); ok {
 		for _, id := range ids {
 			if len(id) > 0 {
 				h.noteTodoOwner(string(id), a.id)
@@ -288,7 +343,7 @@ func (h *Hub) pagedList(w http.ResponseWriter, r *http.Request, key string, ask 
 	}
 	bw := newBufferedWriter()
 	ask(bw, r, id)
-	writeMerged(w, key, []listAnswer{{id: id, status: cmp.Or(bw.status, http.StatusOK), header: bw.header, body: bw.body.Bytes(), localize: bw.localize}})
+	writeMerged(w, key, []listAnswer{bw.listAnswer(id)})
 }
 
 // pagedTodoList answers a paginated to-dos read from one manager. A cursor belongs to one manager's list, so merging
@@ -301,6 +356,8 @@ func (h *Hub) pagedTodoList(w http.ResponseWriter, r *http.Request, key string, 
 		writeErrCode(w, http.StatusForbidden, codeOtherManager, err)
 		return
 	}
+	r = r.Clone(r.Context())
+	r.Header.Del("If-None-Match") // the client's validator is for the hub's unpaged list
 	if named == "" {
 		ids, err := h.retainedListManagers(r.Context())
 		if err != nil {
@@ -316,9 +373,7 @@ func (h *Hub) pagedTodoList(w http.ResponseWriter, r *http.Request, key string, 
 				errors.New("a paginated to-do list is one manager's: name it with X-Persona-Manager or the manager query parameter"))
 			return
 		}
-		named = ids[0]
-		r = r.Clone(r.Context())
-		r.Header.Set(assistantwire.ManagerHeader, named)
+		r.Header.Set(assistantwire.ManagerHeader, ids[0])
 	}
 	id, ok := h.owner(w, r, h.byRequest)
 	if !ok {
@@ -326,7 +381,7 @@ func (h *Hub) pagedTodoList(w http.ResponseWriter, r *http.Request, key string, 
 	}
 	bw := newBufferedWriter()
 	ask(bw, r, id)
-	ans := listAnswer{id: id, status: cmp.Or(bw.status, http.StatusOK), header: bw.header, body: bw.body.Bytes(), localize: bw.localize}
+	ans := bw.listAnswer(id)
 	if ans.ok() {
 		// Older managers ignore limit and cursor and answer the complete list. Even a final page
 		// from a pagination-aware manager explicitly includes has_more=false.
@@ -348,7 +403,7 @@ func (h *Hub) pagedTodoList(w http.ResponseWriter, r *http.Request, key string, 
 // reads as InboxJSON on its whole body would have made it. Nobody answered that way: the default's answer as it is.
 //
 // Its bytes are those of decoding each answer and encoding it again (writeDecoded), written from one scan of each
-// (writeScanned, merged_scan.go): 400 inbox items took 13 ms and 6.9 MB that way, about 3.5 ms and 0.5 MB this way.
+// (mergeScanned, merged_scan.go): 400 inbox items took 13 ms and 6.9 MB that way, about 3.5 ms and 0.5 MB this way.
 func writeMerged(w http.ResponseWriter, key string, answers []listAnswer) {
 	writeMergedSet(w, key, answers, inboxStoredSourceMerge(key, answers))
 }
@@ -357,18 +412,20 @@ func writeMerged(w http.ResponseWriter, key string, answers []listAnswer) {
 // instead of the default's, or beside them when it has none: what the hub adds up over the managers (the to-dos'
 // counts). Nobody answered: the default's answer as it is, without them.
 func writeMergedSet(w http.ResponseWriter, key string, answers []listAnswer, set map[string]json.RawMessage) {
-	if writeScanned(w, key, answers, set) {
+	if base, out := mergeScanned(key, answers, set, nil); base != nil {
+		copyHeader(w.Header(), base.header)
+		w.Header().Del("Content-Length")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(base.status)
+		_, _ = w.Write(out)
 		return
-	}
-	for i := range answers {
-		answers[i].localizeWhole()
 	}
 	writeDecoded(w, key, answers, set)
 }
 
-// writeScanned is writeMergedSet from a scan of each answer; false, having written nothing, when an answer is one only
-// decoding reads right (scanDecode) or nobody answered.
-func writeScanned(w http.ResponseWriter, key string, answers []listAnswer, set map[string]json.RawMessage) bool {
+// mergeScanned builds the reply without committing headers. A nil base asks for
+// the decoded fallback. finish, when present, edits only the localized metadata.
+func mergeScanned(key string, answers []listAnswer, set map[string]json.RawMessage, finish func([]jsonMember) []jsonMember) (*listAnswer, []byte) {
 	type part struct {
 		id    string
 		items []scannedItem
@@ -387,10 +444,15 @@ func writeScanned(w http.ResponseWriter, key string, answers []listAnswer, set m
 		case scanSkip:
 			continue
 		case scanDecode:
-			return false
+			return nil, nil
 		}
 		if base == nil {
 			base, top = a, withMembers(s.members, set)
+			if finish != nil {
+				if top = finish(top); top == nil {
+					return nil, nil
+				}
+			}
 			for _, m := range top {
 				size += len(m.key) + len(m.val) + len(`"":,`)
 			}
@@ -401,7 +463,7 @@ func writeScanned(w http.ResponseWriter, key string, answers []listAnswer, set m
 		}
 	}
 	if base == nil {
-		return false
+		return nil, nil
 	}
 	out := make([]byte, 0, size+len(key)+8)
 	out = append(out, '{')
@@ -425,7 +487,7 @@ func writeScanned(w http.ResponseWriter, key string, answers []listAnswer, set m
 					first = false
 					var ok bool
 					if out, ok = appendStamped(out, it, p.id, idJSON); !ok {
-						return false
+						return nil, nil
 					}
 				}
 			}
@@ -449,17 +511,12 @@ func writeScanned(w http.ResponseWriter, key string, answers []listAnswer, set m
 		enc := json.NewEncoder(&b)
 		enc.SetEscapeHTML(false)
 		if enc.Encode(json.RawMessage(m.val)) != nil {
-			return false
+			return nil, nil
 		}
 		out = append(out, bytes.TrimSuffix(b.Bytes(), []byte{'\n'})...)
 	}
 	out = append(out, '}', '\n')
-	copyHeader(w.Header(), base.header)
-	w.Header().Del("Content-Length")
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(base.status)
-	_, _ = w.Write(out)
-	return true
+	return base, out
 }
 
 // withMembers is members (sorted by key, as an answerScan has them) with set's written instead of the ones of the same
@@ -524,6 +581,7 @@ func writeDecoded(w http.ResponseWriter, key string, answers []listAnswer, set m
 		if !a.ok() {
 			continue
 		}
+		a.localizeWhole()
 		var t map[string]json.RawMessage
 		if json.Unmarshal(a.body, &t) != nil || t == nil {
 			continue

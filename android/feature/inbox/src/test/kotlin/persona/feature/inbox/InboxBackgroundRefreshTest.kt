@@ -113,14 +113,14 @@ class InboxBackgroundRefreshTest {
         rule.mainClock.autoAdvance = false
         rule.setContent { PersonaTheme(reduceMotion = true) { OnAll { InboxScreen(inbox, navigator) } } }
         rule.mainClock.advanceTimeBy(100)
-        assertEquals(0, count("更新中…"))
+        assertEquals(0, count("正在更新…"))
         // Updating for half a second, as after every reconnect: nothing under the title.
         inbox.connection.value = ConnectionState.Updating
         rule.mainClock.advanceTimeBy(500)
-        assertEquals(0, count("更新中…"))
+        assertEquals(0, count("正在更新…"))
         inbox.connection.value = ConnectionState.Online
         rule.mainClock.advanceTimeBy(1_500)
-        assertEquals(0, count("更新中…"))
+        assertEquals(0, count("正在更新…"))
         // Lasting longer than a second: it shows.
         inbox.connection.value = ConnectionState.Connecting
         rule.mainClock.advanceTimeBy(1_500)
@@ -128,6 +128,6 @@ class InboxBackgroundRefreshTest {
         // A state that needs the user shows at once.
         inbox.connection.value = ConnectionState.CertificateMismatch
         rule.mainClock.advanceTimeBy(50)
-        assertEquals(1, count("hub 的证书变了"))
+        assertEquals(1, count("Persona 服务器的证书变了"))
     }
 }

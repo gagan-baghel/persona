@@ -26,6 +26,7 @@ struct ImagePagerView: UIViewRepresentable {
     var obscured: ZoomInsets = .zero
     /// The bars are hidden: the viewer's `.statusBarHidden` is on (the pager tells UIKit to look again).
     var barsHidden = false
+    var presentsSheet = false
 
     func makeUIView(context: Context) -> PagerScrollView { PagerScrollView() }
 
@@ -35,7 +36,7 @@ struct ImagePagerView: UIViewRepresentable {
                            page: { i in if index.wrappedValue != i { index.wrappedValue = i } })
         v.update(count: count, images: images, failed: failed, page: index.wrappedValue)
         v.obscured = obscured
-        v.barsHidden = barsHidden
+        v.setChrome(barsHidden: barsHidden, presentsSheet: presentsSheet)
     }
 }
 
@@ -55,19 +56,12 @@ final class PagerScrollView: UIScrollView, UIScrollViewDelegate {
     var obscured: ZoomInsets = .zero {
         didSet { if obscured != oldValue { pages.values.forEach { $0.obscured = obscured } } }
     }
-    /// The bars came or went: the status bar follows (#18225).
-    var barsHidden = false {
-        didSet {
-            #if os(iOS)
-            if barsHidden != oldValue { followStatusBar(frames: 30) }
-            #endif
-        }
-    }
     #if os(iOS)
-    /// The presented cover the viewer is in, which decides the status bar once it captures it (`didMoveToWindow`).
     private weak var statusBarOwner: UIViewController?
-    /// The scene it is shown in: when the viewer goes, the status bar comes back from what is under it.
-    private weak var scene: UIWindowScene?
+    private weak var statusBarWindow: UIWindow?
+    private var statusBarRevision = 0
+    private var barsHidden = false
+    private var presentsSheet = false
     #endif
     private var count = 0
     private var images: [Int: UIImage] = [:]
@@ -100,50 +94,66 @@ final class PagerScrollView: UIScrollView, UIScrollViewDelegate {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    func setChrome(barsHidden: Bool, presentsSheet: Bool) {
+        #if os(iOS)
+        guard barsHidden != self.barsHidden || presentsSheet != self.presentsSheet else { return }
+        self.barsHidden = barsHidden
+        self.presentsSheet = presentsSheet
+        refreshStatusBar()
+        #endif
+    }
+
     #if os(iOS)
     /// The viewer hides the status bar with its bars (`.statusBarHidden`), but its full-screen cover is presented over
     /// full screen, which leaves the status bar to the page under it unless it captures it: the status bar stayed over
     /// the picture (#18225).
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        statusBarRevision += 1
+        statusBarOwner = nil
         guard let window else {
-            // Closed (with the bars hidden too): the page under it decides again.
-            let scene = scene
-            DispatchQueue.main.async { scene?.windows.forEach { $0.rootViewController?.setNeedsStatusBarAppearanceUpdate() } }
+            let previous = statusBarWindow
+            statusBarWindow = nil
+            DispatchQueue.main.async { [weak previous] in
+                if let previous { ToastWindowHook.refreshStatusBar(for: previous) }
+            }
             return
         }
-        scene = window.windowScene
+        statusBarWindow = nil
         var responder: UIResponder? = self
         while let r = responder, !(r is UIViewController) { responder = r.next }
         guard var presented = responder as? UIViewController else { return }
         while let parent = presented.parent { presented = parent }
-        guard presented.presentingViewController != nil else { return }
+        // A viewer pushed in the file sheet leaves status bar ownership to that sheet and its presenter.
+        guard presented.presentingViewController != nil,
+              presented.modalPresentationStyle == .overFullScreen || presented.modalPresentationStyle == .fullScreen else { return }
         statusBarOwner = presented
-        guard !presented.modalPresentationCapturesStatusBarAppearance else { return }
-        presented.modalPresentationCapturesStatusBarAppearance = true
-        statusBarChanged()
+        statusBarWindow = window
+        if presented.modalPresentationStyle == .overFullScreen {
+            presented.modalPresentationCapturesStatusBarAppearance = true
+        }
+        refreshStatusBar()
     }
 
-    /// SwiftUI hands the viewer's `.statusBarHidden` to the cover's controller a moment after the bars change, and the
-    /// windows above the app's that decide the status bar from it (the toasts') are not asked again then: asked too
-    /// early, they kept the old answer (the UI tests saw the status bar stay now and then). So once the cover answers as
-    /// the bars are, they are all asked again; a frame at a time, half a second at most.
-    private func followStatusBar(frames: Int) {
+    private func refreshStatusBar() {
+        statusBarRevision += 1
+        guard statusBarOwner != nil, !presentsSheet else { return }
+        followStatusBar(revision: statusBarRevision, frames: 30)
+    }
+
+    /// Wait for SwiftUI to apply the preference. An older refresh cannot reach a new window or a sheet in transition.
+    private func followStatusBar(revision: Int, frames: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) { [weak self] in
-            guard let self else { return }
-            if frames <= 0 || self.statusBarOwner.map({ $0.prefersStatusBarHidden == self.barsHidden }) ?? true {
-                self.statusBarChanged()
-            } else {
-                self.followStatusBar(frames: frames - 1)
+            guard let self, revision == self.statusBarRevision, let owner = self.statusBarOwner,
+                  let window = self.statusBarWindow, self.window === window, !owner.isBeingDismissed else { return }
+            if owner.presentedViewController == nil, !owner.isBeingPresented,
+               owner.prefersStatusBarHidden == self.barsHidden || frames == 0 {
+                owner.setNeedsStatusBarAppearanceUpdate()
+                ToastWindowHook.refreshStatusBar(for: window)
+            } else if frames > 0 {
+                self.followStatusBar(revision: revision, frames: frames - 1)
             }
         }
-    }
-
-    /// The cover, and the windows above the app's that hand the status bar to the page on top (the toasts', the call's),
-    /// look at it again.
-    private func statusBarChanged() {
-        statusBarOwner?.setNeedsStatusBarAppearanceUpdate()
-        window?.windowScene?.windows.forEach { $0.rootViewController?.setNeedsStatusBarAppearanceUpdate() }
     }
     #endif
 
@@ -172,7 +182,7 @@ final class PagerScrollView: UIScrollView, UIScrollViewDelegate {
         let target = min(max(0, wanted), max(0, count - 1))
         // A swipe under way decides where it ends; the binding catches up when it comes to rest.
         guard target != page, resting, !moving else { return }
-        let jump = abs(target - page) > 1 || window == nil || bounds.width == 0
+        let jump = abs(target - page) > 1 || window == nil || bounds.width == 0 || Theme.Motion.reduced
         page = target
         if jump {
             contentOffset.x = PagerMath.offset(page: target, width: bounds.width, count: count)
@@ -253,7 +263,7 @@ final class PagerScrollView: UIScrollView, UIScrollViewDelegate {
         let x = contentOffset.x
         let target = PagerMath.nearestPage(offset: x, width: bounds.width, count: count)
         let to = PagerMath.offset(page: target, width: bounds.width, count: count)
-        if PagerMath.isAligned(offset: x, width: bounds.width, count: count) {
+        if PagerMath.isAligned(offset: x, width: bounds.width, count: count) || Theme.Motion.reduced {
             moving = false
             if x != to { contentOffset.x = to }
             arrive(at: target)
@@ -326,6 +336,10 @@ final class PagerPage: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func show(_ image: UIImage?, failure said: AnyView? = nil) {
+        if image == nil {
+            zoom?.removeFromSuperview()
+            zoom = nil
+        }
         if let said, image == nil {
             spinner.stopAnimating()
             if let failure { failure.rootView = said; return }
@@ -347,7 +361,7 @@ final class PagerPage: UIView {
         spinner.stopAnimating()
         if let zoom {
             zoom.handlers = handlers
-            if zoom.imageView.image !== image { zoom.imageView.image = image; zoom.relayout() }
+            zoom.setImage(image)
             return
         }
         let z = ZoomScrollView(image: image)
@@ -424,7 +438,15 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
 
     var isFitted: Bool { zoomScale <= minimumZoomScale + 0.01 }
 
-    func relayout() {
+    func setImage(_ image: UIImage) {
+        guard let previous = imageView.image, previous !== image else { return }
+        let oldFit = ZoomMath.fittedSize(image: previous.size, in: bounds.size)
+        let newFit = ZoomMath.fittedSize(image: image.size, in: bounds.size)
+        imageView.image = image
+        if abs(oldFit.width - newFit.width) < Theme.Size.rule, abs(oldFit.height - newFit.height) < Theme.Size.rule {
+            maximumZoomScale = max(zoomScale, ZoomMath.maxScale(image: image.size, fitted: newFit, screenScale: traitCollection.displayScale))
+            return
+        }
         lastBounds = .zero
         setNeedsLayout()
     }
@@ -470,13 +492,14 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
     @objc private func singleTapped() { handlers.tap() }
 
     @objc private func doubleTapped(_ g: UITapGestureRecognizer) {
+        let animated = !Theme.Motion.reduced
         if !isFitted {
-            setZoomScale(minimumZoomScale, animated: true)
+            setZoomScale(minimumZoomScale, animated: animated)
         } else {
             let scale = ZoomMath.doubleTapScale(fitted: imageView.bounds.size, bounds: bounds.size, maximum: maximumZoomScale)
             let finger = g.location(in: self)
             let shown = CGPoint(x: finger.x - contentOffset.x, y: finger.y - contentOffset.y)
-            zoom(to: ZoomMath.doubleTapRect(at: g.location(in: imageView), finger: shown, scale: scale, bounds: bounds.size), animated: true)
+            zoom(to: ZoomMath.doubleTapRect(at: g.location(in: imageView), finger: shown, scale: scale, bounds: bounds.size), animated: animated)
         }
         Haptics.tap()
     }
@@ -486,7 +509,7 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
         let progress = ZoomMath.pullProgress(translation: t.y, height: bounds.height)
         switch g.state {
         case .changed:
-            // A second finger: it was a pinch after all. Ends the pull (the picture springs back, nothing closes).
+            // A second finger: it was a pinch after all. Ends the pull and restores the picture.
             let pinching = pinchGestureRecognizer.map { $0.state == .began || $0.state == .changed } ?? false
             guard ZoomMath.pullGoesOn(touches: g.numberOfTouches, pinching: pinching) else {
                 g.isEnabled = false
@@ -500,12 +523,20 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
             if g.state == .ended, ZoomMath.pullCloses(translation: t.y, velocity: g.velocity(in: self).y) {
                 handlers.pullEnd(true)
             } else {
-                UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0) {
-                    self.imageView.transform = .identity
-                }
+                resetPull()
                 handlers.pullEnd(false)
             }
         default: break
+        }
+    }
+
+    private func resetPull() {
+        if Theme.Motion.reduced {
+            UIView.performWithoutAnimation { imageView.transform = .identity }
+        } else {
+            UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0) {
+                self.imageView.transform = .identity
+            }
         }
     }
 

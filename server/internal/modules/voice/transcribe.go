@@ -46,7 +46,7 @@ func (pl *Plugin) transcriptionCaller(w http.ResponseWriter, r *http.Request) bo
 		writeHTTPJSON(w, http.StatusNotFound, map[string]any{"error": "no such transcription contribution", "code": "not_found"})
 		return false
 	}
-	if role := r.Header.Get(extwire.HeaderRole); role != "" && role != roleFull {
+	if _, ok := callerRole(r, roleFull); !ok {
 		writeHTTPJSON(w, http.StatusForbidden, map[string]any{"error": "only the manager transcribes meetings", "code": codeForbidden})
 		return false
 	}
@@ -93,7 +93,7 @@ func (pl *Plugin) serveTranscriptionWS(w http.ResponseWriter, r *http.Request) {
 // to nobody, its socket open and billed until the service drops it).
 func newTrJob(pl *Plugin, c *websocket.Conn, ctx context.Context, cancel context.CancelFunc, uiLang i18n.Lang) *trJob {
 	return &trJob{pl: pl, id: trJobs.Add(1), c: c, ctx: ctx, cancel: cancel, began: time.Now(), uiLang: uiLang,
-		in: make(chan trIn, 64), ups: make(chan trUp), reads: make(chan trRead, 256)}
+		in: make(chan trIn, 64), ups: make(chan trUp), reads: make(chan trRead, 256), overHook: trOverHook}
 }
 
 // usableForTranscription: a provider meeting transcription can use, GPT-Live-compatible (or the fake dialect).

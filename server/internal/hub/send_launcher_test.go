@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -95,7 +96,7 @@ func TestMainConversationFollowsTheAssistantLauncher(t *testing.T) {
 		{SessionID: "side-3", Launcher: "gone", Assistant: true, Cwd: "/home/u/.persona/assistant"},
 		{SessionID: "daily-4", Launcher: "sss", Assistant: true, Cwd: "/home/u/.persona/assistant"}}
 	m.mu.Unlock()
-	seedTasks(t, h, assistant.Task{ID: "r", Title: "早报", Repeat: "daily", Time: "09:00", Enabled: true, RunMachineID: "box", RunSessionID: "daily-4"})
+	seedTasks(t, h, schedule.Task{ID: "r", Title: "早报", Repeat: "daily", Time: "09:00", Enabled: true, RunMachineID: "box", RunSessionID: "daily-4"})
 	if err := h.store.PutSetting(context.Background(), "execution.discovered_opt_in", map[string]any{
 		"version":     1,
 		"initialized": true,

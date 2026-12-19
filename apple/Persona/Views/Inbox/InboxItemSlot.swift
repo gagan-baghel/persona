@@ -4,84 +4,79 @@ import PersonaWire
 
 // The inbox_item slot (docs/extensions/extensions.md「UI slots」, #1682): a plugin that contributes a UI with placement inbox_item for
 // one of its connectors draws the detail of that connector's inbox items. The app asks the hub which sources have one
-// (GET /api/v1/plugins/-/ui?placement=inbox_item, read once per hub); an item of such a source opens as the plugin's
+// (GET /api/v1/extensions/-/ui?placement=inbox_item, cached for the Hub and assistant); an item of such a source opens as the plugin's
 // View, drawn as a plugin_page is, with `context.item` the item's id. Anything else opens today's detail: a source no
 // plugin draws, a hub without UI slots or without this one (an empty list, an error), and a plugin that cannot or will
 // not draw this item (an error, 404 unsupported, no view).
 
 /// Which sources' inbox items a plugin draws, for the hub the inbox is of.
 @MainActor @Observable final class InboxItemSlots {
-    static let shared = InboxItemSlots()
+    static let shared = InboxItemSlots(app: .shared)
 
-    /// The hub's inbox_item contributions in its order; nil until read for this hub.
-    private(set) var places: [ExtensionUIPlace]?
-    @ObservationIgnored private var lastHub: String?
+    private var listed: [ExtensionUIPlace]?
+    private var loadedSource: ExtensionSlots.Source?
     @ObservationIgnored private var reading: Task<Void, Never>?
-    @ObservationIgnored private let deps: ExtensionViewModel.Deps
-    @ObservationIgnored private let features: () -> Set<String>
+    @ObservationIgnored fileprivate let deps: ExtensionViewModel.Deps
+    @ObservationIgnored private let currentSource: () -> ExtensionSlots.Source
 
-    init(deps: ExtensionViewModel.Deps = .live, features: @escaping () -> Set<String> = { AppModel.shared.hubFeatures }) {
+    convenience init(app: AppModel) {
+        self.init(deps: .active(app: app), source: { ExtensionSlots.source(app) })
+    }
+
+    convenience init(deps: ExtensionViewModel.Deps, features: @escaping () -> Set<String>) {
+        self.init(deps: deps, source: { ExtensionSlots.Source(api: deps.api(), features: features()) })
+    }
+
+    private init(deps: ExtensionViewModel.Deps, source: @escaping () -> ExtensionSlots.Source) {
         self.deps = deps
-        self.features = features
+        self.currentSource = source
     }
 
-    /// The hub may draw items: it has UI slots, or it has not said yet what it has (its hello is not in: an item opened
-    /// at launch must not settle for today's detail; asking costs one request, and a hub without the slot lists
-    /// nothing). One that said it has no slots is never asked, and its items open as they always did.
-    var available: Bool {
-        let f = features()
-        return f.isEmpty || f.hasExtensionFeature("ui_slots")
-    }
+    var source: ExtensionSlots.Source { currentSource().inbox }
+    /// Nil until the active assistant's catalog has been read.
+    var places: [ExtensionUIPlace]? { loadedSource == source ? listed : nil }
 
-    /// The contribution that draws items of `source`: the first the hub lists for that connector.
     func place(for source: String) -> ExtensionUIPlace? {
         places?.first { $0.connector == source }
     }
 
-    /// `item` opens as today's detail without asking anything: the hub has no slots, or its list is read and no plugin
-    /// draws the item's source.
+    /// Before hello, a detail opened at launch can still try discovery. An older Hub returns an empty list.
     func plain(_ item: InboxItem) -> Bool {
-        guard available else { return true }
+        guard source.slots != false else { return true }
         guard let places else { return false }
         return !places.contains { $0.connector == item.source }
     }
 
-    /// Asks the hub again (on another hub, what the last one said is forgotten first). A list that cannot be read keeps
-    /// what there was; read for the first time, it is taken as empty, so nothing waits on it.
-    func reload(for hub: String? = nil) async {
-        if let hub, hub != lastHub {
-            lastHub = hub
-            places = nil
+    /// Coalesce reads within one source. A scope change starts its own read without waiting for the previous one.
+    func reload(for expected: ExtensionSlots.Source? = nil) async {
+        let requested = source
+        guard !Task.isCancelled, expected == nil || expected?.inbox == requested else { return }
+        if requested != loadedSource {
+            reading?.cancel()
             reading = nil
+            listed = nil
+            loadedSource = requested
         }
+        guard requested.slots == true, let api = deps.api(), let scope = requested.scope else { return }
         if let reading { return await reading.value }
-        let t = Task { await read() }
-        reading = t
-        await t.value
-        if reading == t { reading = nil }
+        let task = Task {
+            let list = try? await api.manager(scope.manager).pluginUI(placement: "inbox_item")
+            guard !Task.isCancelled, requested == source else { return }
+            if let list {
+                let next = list.filter { $0.placement == "inbox_item" && $0.connector?.isEmpty == false }
+                if next != listed { listed = next }
+            } else if listed == nil {
+                listed = []
+            }
+        }
+        reading = task
+        await task.value
+        if reading == task { reading = nil }
     }
 
-    /// What the hub said, asking it first when nothing is known yet.
     func known() async -> [ExtensionUIPlace] {
         if places == nil { await reload() }
         return places ?? []
-    }
-
-    private func read() async {
-        let hub = lastHub
-        // Not asked (no slots, not paired): every item is today's (`plain`), and the next reload asks.
-        guard available, let api = deps.api() else {
-            places = nil
-            return
-        }
-        let list = try? await api.pluginUI(placement: "inbox_item")
-        guard hub == lastHub else { return } // paired with another hub meanwhile
-        if let list {
-            let next = list.filter { $0.placement == "inbox_item" && $0.connector?.isEmpty == false }
-            if next != places { places = next }
-        } else if places == nil {
-            places = []
-        }
     }
 }
 
@@ -110,27 +105,52 @@ import PersonaWire
     @ObservationIgnored private let source: String
     @ObservationIgnored private let slots: InboxItemSlots
     @ObservationIgnored private let deps: ExtensionViewModel.Deps
+    @ObservationIgnored private let scope: ExtensionSlots.Scope?
+    @ObservationIgnored private let visitIsCurrent: () -> Bool
 
-    init(item: InboxItem, slots: InboxItemSlots = .shared, deps: ExtensionViewModel.Deps = .live) {
+    convenience init(item: InboxItem, app: AppModel, activeSlots: InboxItemSlots = .shared) {
+        let visit = ExtensionSlots.source(app).scope
+        let manager = app.itemManager(item.manager)
+        let slots: InboxItemSlots
+        if let visit, manager != visit.manager {
+            // An item opened from another assistant still belongs to the manager that stamped it.
+            var deps = ExtensionViewModel.Deps.live(group: visit.group, app: app)
+            deps.api = { app.api(visit.group)?.manager(manager) }
+            slots = InboxItemSlots(deps: deps, features: { app.features(visit.group) })
+        } else {
+            slots = activeSlots
+        }
+        self.init(item: item, slots: slots, visitIsCurrent: { ExtensionSlots.source(app).scope == visit })
+    }
+
+    init(item: InboxItem, slots: InboxItemSlots = .shared, deps: ExtensionViewModel.Deps? = nil,
+         visitIsCurrent: @escaping () -> Bool = { true }) {
         self.item = item.id
         self.source = item.source
         self.slots = slots
-        self.deps = deps
+        self.deps = deps ?? slots.deps
+        self.scope = slots.source.scope
+        self.visitIsCurrent = visitIsCurrent
         // Known not to be a plugin's: today's body at once, with no spinner first.
         phase = slots.plain(item) ? .plain : .asking
     }
 
+    var isCurrent: Bool { visitIsCurrent() && scope == slots.source.scope }
+
     /// Finds the plugin that draws the item and has it draw; anything short of a View is today's body.
     func start() async {
-        guard phase == .asking else { return }
-        _ = await slots.known()
-        guard let place = slots.place(for: source) else {
+        guard phase == .asking, isCurrent else { return }
+        let places = await slots.known()
+        guard isCurrent, !Task.isCancelled else { return }
+        guard let place = places.first(where: { $0.connector == source }), let api = deps.api() else {
             phase = .plain
             return
         }
         self.place = place
-        let page = ExtensionViewModel(plugin: place.owner, ui: place.id, context: ExtensionUIContext.here(item: item), deps: deps)
+        let page = ExtensionViewModel(plugin: place.owner, ui: place.id, context: .here(item: item),
+                                      deps: deps.pinned(to: api), manager: scope?.manager)
         await page.load()
+        guard isCurrent, !Task.isCancelled else { return }
         if page.view != nil, !page.unsupported {
             self.page = page
             failure = nil
@@ -143,7 +163,7 @@ import PersonaWire
 
     /// Retry on the line over today's body: asks the plugin again.
     func retry() async {
-        guard phase == .plain, failure != nil else { return }
+        guard isCurrent, phase == .plain, failure != nil else { return }
         failure = nil
         phase = .asking
         await start()
@@ -171,7 +191,7 @@ import PersonaWire
 
     /// The item changed (new messages, filed or moved back): its plugin draws it again.
     func changed() async {
-        guard phase == .plugin, let page else { return }
+        guard isCurrent, phase == .plugin, let page else { return }
         await page.refresh()
     }
 }
@@ -186,23 +206,25 @@ struct InboxItemSlotContent<Plain: View>: View {
 
     var body: some View {
         Group {
-            switch slot.phase {
-            case .plain:
-                if let failure = slot.failure {
-                    plain.safeAreaInset(edge: .top, spacing: 0) { failed(failure) }
-                } else {
-                    plain
+            if slot.isCurrent {
+                switch slot.phase {
+                case .plain:
+                    if let failure = slot.failure {
+                        plain.safeAreaInset(edge: .top, spacing: 0) { failed(failure) }
+                    } else {
+                        plain
+                    }
+                case .plugin:
+                    if slot.showsSource {
+                        plain.safeAreaInset(edge: .top, spacing: 0) { back }
+                    } else if let page = slot.page {
+                        InboxExtensionItemPage(item: item, page: page, slot: slot)
+                    }
+                case .asking:
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityIdentifier("inbox-plugin-item-loading")
                 }
-            case .plugin:
-                if slot.showsSource {
-                    plain.safeAreaInset(edge: .top, spacing: 0) { back }
-                } else if let page = slot.page {
-                    InboxExtensionItemPage(item: item, page: page, slot: slot)
-                }
-            case .asking:
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityIdentifier("inbox-plugin-item-loading")
             }
         }
         .task { await slot.start() }

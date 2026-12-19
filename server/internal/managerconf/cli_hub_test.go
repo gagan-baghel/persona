@@ -2,11 +2,14 @@ package managerconf
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -38,6 +41,14 @@ func TestCLIHubURL(t *testing.T) {
 		"localhost:18660":        "http://127.0.0.1:18660",
 		"not an address":         "http://127.0.0.1:18660",
 		"192.0.2.10:18660:extra": "http://127.0.0.1:18660",
+		":":                      "http://127.0.0.1:18660",
+		"127.0.0.1:":             "http://127.0.0.1:18660",
+		":0":                     "http://127.0.0.1:18660",
+		"192.0.2.10:0":           "http://127.0.0.1:18660",
+		"127.0.0.1:70000":        "http://127.0.0.1:18660",
+		"127.0.0.1:abc":          "http://127.0.0.1:18660",
+		"[::ffff:0.0.0.0]:18661": "http://127.0.0.1:18661",
+		" 192.0.2.10:018660 ":    "http://192.0.2.10:18660",
 	} {
 		if got := CLIHubURL(listen); got != want {
 			t.Errorf("CLIHubURL(%q) = %q, want %q", listen, got, want)
@@ -96,4 +107,73 @@ func TestCLIDialComesFromLoopback(t *testing.T) {
 		t.Fatalf("the hub saw the command come from %s, not loopback", remote)
 	}
 	t.Logf("from %s", remote)
+}
+
+func TestLocalHubURLAndBindingValidation(t *testing.T) {
+	for listen, want := range map[string]string{
+		"":                         "http://127.0.0.1:18660",
+		":":                        "http://127.0.0.1:18660",
+		"127.0.0.1:":               "http://127.0.0.1:18660",
+		":0":                       "http://127.0.0.1:18660",
+		"127.0.0.1:70000":          "http://127.0.0.1:18660",
+		"127.0.0.1:abc":            "http://127.0.0.1:18660",
+		":18765":                   "http://127.0.0.1:18765",
+		"0.0.0.0:19000":            "http://127.0.0.1:19000",
+		"[::]:19001":               "http://127.0.0.1:19001",
+		"[::0]:19001":              "http://127.0.0.1:19001",
+		"[0:0:0:0:0:0:0:0]:19001":  "http://127.0.0.1:19001",
+		"[::ffff:0.0.0.0]:19001":   "http://127.0.0.1:19001",
+		"[::ffff:127.0.0.1]:19001": "http://127.0.0.1:19001",
+		"[fe80::1%lo0]:19001":      "http://127.0.0.1:19001",
+		"[fd00::20]:19002":         "http://[fd00::20]:19002",
+		" [::]:019003 ":            "http://127.0.0.1:19003",
+	} {
+		if got := LocalHubURL(listen); got != want {
+			t.Errorf("LocalHubURL(%q) = %q, want %q", listen, got, want)
+		}
+	}
+
+	home := t.TempDir()
+	writeFile(t, DefaultFile(home), `{"hub":"   ","token":"secret-token"}`)
+	if b, err := ReadBinding(home); !errors.Is(err, ErrNotBound) || b != (Binding{}) {
+		t.Fatalf("blank hub: got %+v, err=%v", b, err)
+	}
+	writeFile(t, DefaultFile(home), `{"hub":"https://hub.example.com","token":" \t "}`)
+	if b, err := ReadBinding(home); !errors.Is(err, ErrNotBound) || b != (Binding{}) {
+		t.Fatalf("blank token: got %+v, err=%v", b, err)
+	}
+
+	if err := WriteBinding(home, Binding{
+		Hub:         " https://hub.example.com ",
+		HubID:       " hub-1 ",
+		Token:       " tok-1 ",
+		Fingerprint: "   ",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := ReadBinding(home)
+	if err != nil || b.Hub != "https://hub.example.com" || b.HubID != "hub-1" || b.Token != "tok-1" || b.Fingerprint != "" {
+		t.Fatalf("ReadBinding after WriteBinding = %+v, err=%v", b, err)
+	}
+	raw, err := os.ReadFile(DefaultFile(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := ParseObject(raw)
+	if err != nil || !slices.Equal(obj.Keys(), []string{"hub", "hub_id", "token"}) {
+		t.Fatalf("binding keys = %v, err=%v", obj.Keys(), err)
+	}
+}
+
+func TestCLIHubProbeHeaders(t *testing.T) {
+	for _, path := range []string{"/api/v1/health", "/api/v1/endpoints", "/api/v1/managers"} {
+		h := CLIHubHeaders(path, "fixture")
+		if h.Get("Authorization") != "Bearer fixture" {
+			t.Fatalf("lost credential on %s", path)
+		}
+		declared := h.Get("X-Persona-Client-Protocol") == "2" && h.Get("X-Persona-Min-Hub-Protocol") == "1"
+		if declared != (path != "/api/v1/health") {
+			t.Fatalf("wrong declaration on %s", path)
+		}
+	}
 }

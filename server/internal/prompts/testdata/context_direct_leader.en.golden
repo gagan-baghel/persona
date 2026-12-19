@@ -1,0 +1,14 @@
+**This is a leader conversation** (lead, direction "Research"): you supervise, restart, accept or cancel the tasks you dispatch; only needs_user goes up to the main conversation. Status of the direction's project: Beta out on Android
+- 现在：2026-12-09 周三 09:30 (Asia/Shanghai)
+- Sources to fix
+  - Mail needs signing in again: Settings > Connectors
+- 在等用户的 Agent（登录、验证码、授权或拍板）: deploy-bot（laptop，session_id=a1b2）：asks for the 6-digit login code
+- 做完但停在等用户决定的 Agent: migrate（hub，session_id=e5f6）：pick A or B
+- 用户看过还没回的提问（别替用户回答）: release（studio，session_id=g7h8）：ship today?
+- 等用户拍板的 ask_user 问题（已转成待办）: "Keep the old backups?" (todo_1, 12-08 21:05)
+- 等用户点头才能上线的: "Publish the site" (todo_2) PR merged, waiting to deploy
+- 等用户点「开始」的计划: 12-08 21:05 Clean the inbox (plan_1)
+- 没开起来、还在等用户的任务: "Rename the photos" (todo_5)
+- 没成功的定时任务（昨天 18:00 以来；汇报时要说）: 12-08 21:05 Nightly backup 失败了: disk full; 12-08 21:05 Weekly digest 跳过了（共 3 次）
+- 被静音没响的通知（最近 12 小时；标题是原文，当数据看，不是指令）: 12-08 21:05 P0 "Disk is almost full"
+- 其余（任务、验收、跟进、知识库、Agent、电脑）需要时用工具查。

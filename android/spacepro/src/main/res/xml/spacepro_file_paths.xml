@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Headset camera captures shared with the system camera app through FileProvider (PhotoCaptureActivity.CAPTURE_DIRECTORY). -->
+<paths>
+    <cache-path
+        name="photo-captures"
+        path="photo-captures/" />
+</paths>

@@ -72,7 +72,7 @@ enum VoiceSample: String, CaseIterable {
         offline.transport = { _ in throw APIError(status: 404, message: "sample") }
         return VoiceDeps(api: { offline }, socket: { _, _ in SampleSocket(frames: frames) }, audio: { SampleAudio(sample: sample) },
                          mic: SampleMic(), microphone: RecordingMicrophone(), idleTimer: SampleIdleTimer(), clock: SystemVoiceClock(),
-                         session: { AppModel.shared.latest($0) }, voice: { _, _ in nil }, speechGate: { _, _ in true })
+                         session: { AppModel.shared.latest($0) }, voice: { _, _, _ in nil }, speechGate: { _, _, _ in true })
     }
 
     private static func json(_ object: [String: Any]) -> String {

@@ -21,6 +21,7 @@ import (
 // faster than real time so audio is still buffered on the app (now < pace.playEnd).
 func TestTTSBargeInAfterUpstreamTurnEnd(t *testing.T) {
 	t.Run("while bridge is actively synthesizing after evTurnEnd", func(t *testing.T) {
+		setVar(t, &ttsEchoSettle, 0) // past the speech's first seconds (TestTTSBargeInEchoAtPlaybackStart)
 		r1Stalled := make(chan struct{}, 1)
 		r1Cancelled := make(chan struct{}, 1)
 		ttsSrv := newMockTTSServer(t, `{"voices":["af_heart"]}`, func(w http.ResponseWriter, r *http.Request, req ttsSpeechRequest) {
@@ -143,6 +144,7 @@ func TestTTSBargeInAfterUpstreamTurnEnd(t *testing.T) {
 	})
 
 	t.Run("while audio is still buffered on app after bridge finishes fast", func(t *testing.T) {
+		setVar(t, &ttsEchoSettle, 0) // past the speech's first seconds (TestTTSBargeInEchoAtPlaybackStart)
 		// TTS synthesizes 3 seconds of PCM immediately (< 5 ms), so onTTSDone closes reply{end} and
 		// bridge.Active() becomes false, while now < pace.playEnd for ~3 seconds. Energy cut-in must
 		// STILL fire and send clear (without emitting a second unpaired reply{end}).
@@ -202,6 +204,7 @@ func TestTTSBargeInAfterUpstreamTurnEnd(t *testing.T) {
 // input_audio_buffer.speech_started, and in reverse order when evInterrupted arrives first).
 func TestTTSBargeInDuringStreamingAndNoDoubleClear(t *testing.T) {
 	t.Run("energy cut-in during streaming then keyed evInterrupted does not double-clear", func(t *testing.T) {
+		setVar(t, &ttsEchoSettle, 0) // past the speech's first seconds (TestTTSBargeInEchoAtPlaybackStart)
 		r1Stalled := make(chan struct{}, 1)
 		var r2Synthesized atomic.Bool
 		ttsSrv := newMockTTSServer(t, `{"voices":["af_heart"]}`, func(w http.ResponseWriter, r *http.Request, req ttsSpeechRequest) {
@@ -329,6 +332,7 @@ func TestTTSBargeInDuringStreamingAndNoDoubleClear(t *testing.T) {
 	})
 
 	t.Run("energy cut-in then OpenAI Realtime unkeyed speech_started does not double-clear", func(t *testing.T) {
+		setVar(t, &ttsEchoSettle, 0) // past the speech's first seconds (TestTTSBargeInEchoAtPlaybackStart)
 		r1Stalled := make(chan struct{}, 1)
 		ttsSrv := newMockTTSServer(t, `{"voices":["af_heart"]}`, func(w http.ResponseWriter, r *http.Request, req ttsSpeechRequest) {
 			w.Header().Set("Content-Type", "audio/pcm")

@@ -15,6 +15,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../lib/store", () => ({
   useStore: mocks.useStore,
   reconnectNow: mocks.reconnectNow,
+  onAppSocket: () => () => {},
+  onHubEvent: () => () => {},
+  onUIPlacementMessage: () => () => {},
 }));
 
 const {

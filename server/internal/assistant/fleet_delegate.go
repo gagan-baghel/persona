@@ -2,16 +2,15 @@ package assistant
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -39,6 +38,12 @@ func (s *Service) delegable(ix proto.Interaction) (forget func()) {
 	hello := s.hello(ctx)
 	if !hello.Agents.Delegate.On() {
 		return nil
+	}
+	if s.agentCardsToOwner(ctx) && s.ownerKeepsAgentCard(ctx, ix) {
+		return nil // the owner answers their Agents' questions themselves (ask_owner.go, #20354)
+	}
+	if ownerAuthLinkQuestion(ix) {
+		return nil // external login / OAuth / SSO authorization links go straight to the owner
 	}
 	c, hasSession := s.session(ctx, ix.MachineID, ix.SessionID)
 	var sessionPtr *proto.Session
@@ -85,7 +90,7 @@ func asksForInput(ix proto.Interaction) bool {
 	return false
 }
 
-// delegatedAsk is a question the assistant answered (or is deciding on) for the user: its text as delegateText has it,
+// delegatedAsk is a question the assistant answered (or is deciding on) for the user: its text as cardpolicy.AskText has it,
 // when, and the interaction it was (empty for one read back from the events).
 type delegatedAsk struct {
 	text string
@@ -97,53 +102,14 @@ type delegatedAsk struct {
 // agent again.
 const delegateRepeatFor = 24 * time.Hour
 
-// delegateText is what ix asks, for telling the same question again apart: its questions' words, without spaces,
-// punctuation or case.
-func delegateText(ix proto.Interaction) string {
-	var b strings.Builder
-	for _, q := range ix.Questions {
-		for _, r := range strings.ToLower(q.Question) {
-			if unicode.IsLetter(r) || unicode.IsDigit(r) {
-				b.WriteRune(r)
-			}
-		}
-	}
-	return b.String()
-}
-
-// sameAsk: a and b (delegateText's) ask the same thing, word for word or nearly (an agent saying its line again
-// rewords a little: "wait for the runner + release", "wait for the runner and release").
-func sameAsk(a, b string) bool {
-	if a == b {
-		return true
-	}
-	pairs := func(s string) map[[2]rune]int {
-		r := []rune(s)
-		out := map[[2]rune]int{}
-		for i := 0; i+1 < len(r); i++ {
-			out[[2]rune{r[i], r[i+1]}]++
-		}
-		return out
-	}
-	pa, pb := pairs(a), pairs(b)
-	na, nb, both := 0, 0, 0
-	for k, n := range pa {
-		na += n
-		both += min(n, pb[k])
-	}
-	for _, n := range pb {
-		nb += n
-	}
-	return na+nb > 0 && float64(2*both)/float64(na+nb) >= 0.8
-}
-
 // claimDelegate: unless the assistant answered (or is deciding on) the same question of ix's agent within
 // delegateRepeatFor, notes ix as the assistant's, in the same lock as the check, so two of the same question never both
 // go to it. It does not answer one again: the agent asking once more means the answer did not settle it, and the user
-// should see it. forget takes the note back.
+// should see it. forget takes the note back. routeAsk keeps the same record for a statement work card its supervisor
+// gets, so the same statement again goes to the owner; the same card announced again is no repeat.
 func (s *Service) claimDelegate(ctx context.Context, ix proto.Interaction) (forget func(), ok bool) {
 	s.loadDelegated(ctx)
-	text := delegateText(ix)
+	text := cardpolicy.AskText(ix.Questions)
 	if text == "" {
 		return func() {}, true
 	}
@@ -153,7 +119,7 @@ func (s *Service) claimDelegate(ctx context.Context, ix proto.Interaction) (forg
 	s.work.mu.Lock()
 	defer s.work.mu.Unlock()
 	for _, o := range s.work.delegated[k] {
-		if o.at.After(cutoff) && sameAsk(o.text, text) {
+		if o.at.After(cutoff) && o.id != ix.ID && cardpolicy.SameAsk(o.text, text) {
 			return nil, false
 		}
 	}
@@ -173,8 +139,8 @@ func (s *Service) claimDelegate(ctx context.Context, ix proto.Interaction) (forg
 
 // rememberDelegated keeps the answer the assistant gave for ix (claimDelegate's) in the events, so a restart keeps it.
 func (s *Service) rememberDelegated(ix proto.Interaction) {
-	if text := delegateText(ix); text != "" {
-		s.workEvent(ix.MachineID, ix.SessionID, "delegated", map[string]any{"text": text})
+	if text := cardpolicy.AskText(ix.Questions); text != "" {
+		s.workEvent(ix.MachineID, ix.SessionID, "delegated", map[string]any{"text": text, "id": ix.ID}) // the id: the same card announced again after a restart is no repeat
 	}
 }
 
@@ -222,7 +188,8 @@ func (s *Service) loadDelegated(ctx context.Context) {
 	s.work.mu.Unlock()
 	for _, e := range events {
 		if text, _ := e.Detail["text"].(string); e.Kind == "delegated" && text != "" {
-			s.addDelegated([2]string{e.MachineID, e.SessionID}, delegatedAsk{text: text, at: e.At})
+			id, _ := e.Detail["id"].(string)
+			s.addDelegated([2]string{e.MachineID, e.SessionID}, delegatedAsk{text: text, at: e.At, id: id})
 		}
 	}
 }
@@ -277,7 +244,7 @@ func (s *Service) delegateNow(ix proto.Interaction, forget func(), since time.Ti
 		s.logf("delegate %s: %v; asking the user", ix.ID, d.err)
 	case d.res.Answer:
 		// Noted since delegable: the agent has the answer at once and may ask the same again before this goes on.
-		ok, err := s.answerQuestion(ix.MachineID, ix.SessionID, ix.ID, d.res.Answers, d.res.Reason)
+		ok, _, err := s.answerQuestion(ctx, ix.MachineID, ix.SessionID, ix.ID, d.res.Answers, d.res.Reason, "")
 		if ok {
 			s.rememberDelegated(ix)
 		} else if err == nil {
@@ -441,6 +408,8 @@ func (s *Service) reanswer(ctx context.Context, id string, answers map[string]st
 	return s.reanswerFor(ctx, id, answers, false)
 }
 
+type reanswerReservations = agentdelivery.Reservations
+
 func (s *Service) reanswerFor(ctx context.Context, id string, answers map[string]string, ext bool) (int, error) {
 	st, ok := s.store().(interactionRecorder)
 	if !ok {
@@ -450,7 +419,7 @@ func (s *Service) reanswerFor(ctx context.Context, id string, answers map[string
 	if err != nil {
 		return http.StatusInternalServerError, err
 	}
-	if rec == nil || (ext && s.extensionHidesInteraction(ctx, *rec)) ||
+	if rec == nil || (ext && feedOf(s).ExtensionHidesInteraction(ctx, *rec)) ||
 		rec.Status != "resolved" || rec.Resolution == nil || rec.Resolution.AnsweredBy != proto.AnsweredByAssistant {
 		return http.StatusConflict, errNotDelegated
 	}
@@ -476,34 +445,33 @@ func (s *Service) reanswerFor(ctx context.Context, id string, answers map[string
 	text := prompts.RenderAgentReanswer(prompts.AgentReanswer{Language: answerLanguage(s.hello(ctx).Locale), Items: items})
 	// Delivery language is not the identity of the user's answer. Keep the legacy
 	// key so a locale change or upgrade cannot redeliver an already-sent override.
-	sum := sha256.Sum256([]byte(prompts.RenderAgentReanswer(prompts.AgentReanswer{Items: items})))
-	key := id + "_" + hex.EncodeToString(sum[:6])
-	s.fleet.mu.Lock()
-	sent := s.fleet.reanswered[key]
-	s.fleet.mu.Unlock()
-	if sent {
-		return 0, nil // the same answer again: it went already
-	}
-	parts := make([]string, 0, len(items))
-	for _, it := range items {
-		parts = append(parts, it.Answer)
-	}
-	if handedOff, broken := s.handoffBrokenModelAnswer(ctx, ix, strings.Join(parts, "; ")); broken {
-		if !handedOff {
-			return http.StatusConflict, errModelRouteUnavailable
+	key := agentdelivery.ReanswerKey(id, prompts.RenderAgentReanswer(prompts.AgentReanswer{Items: items}))
+	status := http.StatusBadGateway
+	delivered, err := s.fleet.reanswered.Do(key, func() error {
+		parts := make([]string, 0, len(items))
+		for _, it := range items {
+			parts = append(parts, it.Answer)
 		}
-		if err := s.deferWorkCard(ctx, ix, workT(s.lang(ctx), "you_skipped")); err != nil {
-			return http.StatusInternalServerError, err
+		if handedOff, broken := s.handoffBrokenModelAnswer(ctx, ix, strings.Join(parts, "; ")); broken {
+			if !handedOff {
+				status = http.StatusConflict
+				return errModelRouteUnavailable
+			}
+			if err := s.deferWorkCard(ctx, ix, workT(s.lang(ctx), "you_skipped")); err != nil {
+				status = http.StatusInternalServerError
+				return err
+			}
+		} else if err := s.sendWorkText(ctx, ix.MachineID, ix.SessionID, text, false, agentdelivery.ReanswerMessageID(key)); err != nil {
+			return err
 		}
-	} else if err := s.sendToSession(ctx, ix.MachineID, ix.SessionID, text); err != nil {
-		return http.StatusBadGateway, err
+		return nil
+	})
+	if err != nil {
+		return status, err
 	}
-	s.fleet.mu.Lock()
-	if s.fleet.reanswered == nil {
-		s.fleet.reanswered = map[string]bool{}
+	if !delivered {
+		return 0, nil // the same answer is sent or went already
 	}
-	s.fleet.reanswered[key] = true
-	s.fleet.mu.Unlock()
 	res := proto.Resolution{Answers: kept}
 	s.broadcastEvent(ctx, assistantwire.InteractionReansweredEvent{ID: wireids.InteractionID(id), Resolution: res, Type: assistantwire.InteractionReanswered})
 	s.interactionResolvedSoon(context.WithoutCancel(ctx), InteractionResolved{Interaction: ix, Resolution: res, Status: "resolved"})

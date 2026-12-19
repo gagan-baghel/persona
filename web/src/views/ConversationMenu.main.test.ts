@@ -63,7 +63,7 @@ describe("Main chat sidebar menu parity (nwverse/persona#16294)", () => {
       deps,
     );
 
-    expect(items.map((i) => i.key)).toEqual(["compact", "clear", "newmain", "copy", "end"]);
+    expect(items.map((i) => i.key)).toEqual(["open-tab", "compact", "clear", "newmain", "copy", "end"]);
     // Main chat stays non-archivable, non-renamable, non-deletable, and non-leader-toggled.
     expect(items.some((i) => ["leader", "rename", "archive", "delete"].includes(i.key))).toBe(false);
     expect(items.find((i) => i.key === "compact")).toMatchObject({
@@ -92,13 +92,14 @@ describe("Main chat sidebar menu parity (nwverse/persona#16294)", () => {
 
   it("gates each main-chat action independently on hub capabilities and degraded hubs", () => {
     const onNewMain = vi.fn();
-    expect(conversationMenuItems(makeMain(), { main: true }).map((i) => i.key)).toEqual(["copy", "end"]);
-    expect(conversationMenuItems(makeMain(), { main: true }).find((i) => i.key === "copy")?.divider).toBeUndefined();
+    expect(conversationMenuItems(makeMain(), { main: true }).map((i) => i.key)).toEqual(["open-tab", "copy", "end"]);
+    // a hairline under Open in new tab, as above the main chat's own actions
+    expect(conversationMenuItems(makeMain(), { main: true }).find((i) => i.key === "copy")?.divider).toBe(true);
 
-    expect(conversationMenuItems(makeMain(), { main: true, canCompact: true }).map((i) => i.key)).toEqual(["compact", "copy", "end"]);
-    expect(conversationMenuItems(makeMain(), { main: true, canClearMain: true }).map((i) => i.key)).toEqual(["clear", "copy", "end"]);
-    expect(conversationMenuItems(makeMain(), { main: true, canNewMain: true, onNewMain }).map((i) => i.key)).toEqual(["newmain", "copy", "end"]);
-    expect(conversationMenuItems(makeMain({ status: "offline" }), { main: true, canCompact: true, canClearMain: true, canNewMain: true, onNewMain }).map((i) => i.key)).toEqual(["compact", "clear", "newmain", "copy"]);
+    expect(conversationMenuItems(makeMain(), { main: true, canCompact: true }).map((i) => i.key)).toEqual(["open-tab", "compact", "copy", "end"]);
+    expect(conversationMenuItems(makeMain(), { main: true, canClearMain: true }).map((i) => i.key)).toEqual(["open-tab", "clear", "copy", "end"]);
+    expect(conversationMenuItems(makeMain(), { main: true, canNewMain: true, onNewMain }).map((i) => i.key)).toEqual(["open-tab", "newmain", "copy", "end"]);
+    expect(conversationMenuItems(makeMain({ status: "offline" }), { main: true, canCompact: true, canClearMain: true, canNewMain: true, onNewMain }).map((i) => i.key)).toEqual(["open-tab", "compact", "clear", "newmain", "copy"]);
   });
 
   it("disables Compact while compacting and Clear while clearing, and surfaces compact errors via notify", async () => {
@@ -128,7 +129,7 @@ describe("Main chat sidebar menu parity (nwverse/persona#16294)", () => {
       canNewMain: true,
       onNewMain: vi.fn(),
     });
-    expect(nonMain.map((i) => i.key)).toEqual(["leader", "rename", "archive", "copy", "end"]);
+    expect(nonMain.map((i) => i.key)).toEqual(["open-tab", "leader", "rename", "archive", "copy", "end"]);
 
     const supervisor = conversationMenuItems(makeMain({ session_id: "sup-1" }), {
       main: true,
@@ -138,6 +139,6 @@ describe("Main chat sidebar menu parity (nwverse/persona#16294)", () => {
       canNewMain: true,
       onNewMain: vi.fn(),
     });
-    expect(supervisor.map((i) => i.key)).toEqual(["copy"]);
+    expect(supervisor.map((i) => i.key)).toEqual(["open-tab", "copy"]);
   });
 });

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_tasks_panes_show_session">显示会话</string>
+    <string name="agents_tasks_panes_hide_session">收起会话</string>
+    <string name="agents_tasks_panes_show_detail">显示详情</string>
+    <string name="agents_tasks_panes_hide_detail">收起详情</string>
+    <string name="agents_tasks_panes_toggle_with_status">%1$s · %2$s</string>
+    <string name="agents_tasks_panes_session_label">会话</string>
+    <string name="agents_tasks_panes_subtasks">子任务</string>
+    <string name="agents_tasks_panes_empty">还没有 Agent 在做这个任务</string>
+    <string name="agents_tasks_panes_empty_body">把任务交给 Agent 后，可以在这里直接查看和回复会话。</string>
+    <string name="agents_tasks_panes_agent_show_here">在右边查看</string>
+    <string name="agents_tasks_panes_showing_here">当前查看</string>
+    <string name="agents_tasks_panes_select_title">选择一条任务</string>
+    <string name="agents_tasks_panes_select_body">从左侧选一个任务，查看详情和会话。</string>
+</resources>

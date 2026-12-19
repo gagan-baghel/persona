@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -8,14 +10,21 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // These tests deliberately use only the existing service, database and fake-hub
@@ -23,253 +32,16 @@ import (
 // behavior (404), not because a test references an implementation that does not
 // compile yet.
 
-type conversationSwitchTestExecution struct {
-	Machine        string `json:"machine"`
-	Launcher       string `json:"launcher"`
-	Model          string `json:"model"`
-	Effort         string `json:"effort"`
-	PermissionMode string `json:"permission_mode"`
-}
-
-type conversationSwitchTestItem struct {
-	Machine        string                          `json:"machine"`
-	ConversationID string                          `json:"conversation_id"`
-	ExpectedEpoch  int64                           `json:"expected_epoch"`
-	Before         conversationSwitchTestExecution `json:"before"`
-	Target         conversationSwitchTestExecution `json:"target"`
-	OperationID    string                          `json:"operation_id"`
-	Outcome        string                          `json:"outcome"`
-	Reason         string                          `json:"reason"`
-}
-
-type conversationSwitchTestReport struct {
-	BatchID   string                       `json:"batch_id"`
-	Preview   bool                         `json:"preview"`
-	RestoreOf string                       `json:"restore_of"`
-	Items     []conversationSwitchTestItem `json:"items"`
-}
-
-type conversationSwitchTestRig struct {
-	s *Service
-	f *fakeHub
-	d *db.DB
-
-	mu                   sync.Mutex
-	preparations         []map[string]any
-	allowNonBatchPrepare bool
-}
-
-func newConversationSwitchTestRig(t *testing.T) *conversationSwitchTestRig {
+func (r *conversationSwitchTestRig) postSwitch(t *testing.T, body string) convswitch.ConversationSwitchReport {
 	t.Helper()
-	return newConversationSwitchTestRigWithHub(t, nil)
-}
-
-func newConversationSwitchTestRigWithHub(t *testing.T, wrapHub func(Hub) Hub) *conversationSwitchTestRig {
-	t.Helper()
-	s, f, d, _ := historyFixtureWithHub(t, func(string, ...any) {}, wrapHub)
-	r := &conversationSwitchTestRig{s: s, f: f, d: d}
-	f.mu.Lock()
-	for _, id := range []string{"fresh-chat", "busy-chat", "target-chat", "restored-chat", "independent-chat"} {
-		f.known[id] = true
-	}
-	f.mu.Unlock()
-	r.setTurn(proto.StatusWorking)
-	f.answerNode("assistant.segment.check", func(_ string, raw json.RawMessage) (any, error) {
-		var p map[string]any
-		_ = json.Unmarshal(raw, &p)
-		engine := "codex"
-		if p["launcher"] == "sub" || p["launcher"] == "claude" {
-			engine = "claude"
-		}
-		return segmentTarget{Registered: true, Engine: engine, SupervisionPolicy: true, Prepare: true}, nil
-	})
-	f.answerNode("assistant.segment.prepare", func(_ string, raw json.RawMessage) (any, error) {
-		var p map[string]any
-		if err := json.Unmarshal(raw, &p); err != nil {
-			return nil, err
-		}
-		r.mu.Lock()
-		allowNonBatch := r.allowNonBatchPrepare
-		r.mu.Unlock()
-		var state struct {
-			Batches []struct {
-				Items []conversationSwitchTestItem `json:"items"`
-			} `json:"batches"`
-		}
-		found, err := r.d.Setting(context.Background(), "assistant.conversation_switches", &state)
-		if err != nil || (!found && !allowNonBatch) {
-			return nil, fmt.Errorf("prepare started before the batch was durable: found=%v err=%v", found, err)
-		}
-		durableTarget := false
-		for _, batch := range state.Batches {
-			for _, item := range batch.Items {
-				if item.OperationID != "" && item.Target.Launcher == fmt.Sprint(p["launcher"]) && item.Target.Model == fmt.Sprint(p["model"]) && item.Target.Effort == fmt.Sprint(p["effort"]) {
-					durableTarget = true
-				}
-			}
-		}
-		if !durableTarget && !allowNonBatch {
-			return nil, fmt.Errorf("prepare started before its target and operation ID were durable: %+v", p)
-		}
-		r.mu.Lock()
-		r.preparations = append(r.preparations, p)
-		id := fmt.Sprintf("prepared-chat-%d", len(r.preparations))
-		r.mu.Unlock()
-		launcher := fmt.Sprint(p["launcher"])
-		agent, model := "codex", fmt.Sprint(p["model"])
-		if launcher == "sub" || launcher == "claude" {
-			agent = "claude"
-		}
-		// answerNode handlers already run under f.mu.
-		r.f.known[id] = true
-		r.f.sessions["server"] = append(r.f.sessions["server"], proto.Session{SessionID: id, MachineID: "server", Assistant: true, Agent: agent, Launcher: launcher, Model: model, RequestedModel: &model, Effort: fmt.Sprint(p["effort"]), PermissionMode: fmt.Sprint(p["permission_mode"]), Status: proto.StatusIdle, State: proto.StateIdle, Rev: 100})
-		return map[string]any{"session_id": id, "prepared": true}, nil
-	})
-	for _, method := range []string{"assistant.segment.retire", "assistant.segment.restore"} {
-		f.answerNode(method, func(string, json.RawMessage) (any, error) { return map[string]bool{"ok": true}, nil })
-	}
-	return r
-}
-
-func (r *conversationSwitchTestRig) setTurn(busyStatus string) {
-	oldModel := "old-model"
-	busyState := proto.StateIdle
-	if busyStatus == proto.StatusWorking {
-		busyState = proto.StateWorking
-	}
-	r.f.mu.Lock()
-	defer r.f.mu.Unlock()
-	rows := r.f.sessions["server"]
-	haveFresh, haveBusy := false, false
-	for i := range rows {
-		switch rows[i].SessionID {
-		case "fresh-chat":
-			haveFresh = true
-		case "busy-chat":
-			haveBusy = true
-			rows[i].Status, rows[i].State = busyStatus, busyState
-		}
-	}
-	if !haveFresh {
-		rows = append(rows, proto.Session{SessionID: "fresh-chat", MachineID: "server", Assistant: true, Agent: "claude", Launcher: "sub", Model: "transcript-model", RequestedModel: &oldModel, Effort: "high", Status: proto.StatusIdle, State: proto.StateIdle, Rev: 100})
-	}
-	if !haveBusy {
-		rows = append(rows, proto.Session{SessionID: "busy-chat", MachineID: "server", Assistant: true, Agent: "claude", Launcher: "sub", Model: "transcript-model", RequestedModel: &oldModel, Effort: "medium", Status: busyStatus, State: busyState, Rev: 100})
-	}
-	r.f.sessions["server"] = rows
-}
-
-func (r *conversationSwitchTestRig) moveBusyIndependently() {
-	r.setTurn(proto.StatusIdle)
-	r.f.mu.Lock()
-	for i := range r.f.sessions["server"] {
-		if r.f.sessions["server"][i].SessionID == "busy-chat" {
-			r.f.sessions["server"][i].Launcher = "someone-elses-launcher"
-			r.f.sessions["server"][i].Effort = "low"
-		}
-	}
-	r.f.mu.Unlock()
-}
-
-func conversationSwitchTestCall(t *testing.T, s *Service, method, path, role, body string) (int, []byte) {
-	t.Helper()
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	if role != "" {
-		req.Header.Set(RoleHeader, role)
-	}
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, req)
-	return rec.Code, rec.Body.Bytes()
-}
-
-func conversationSwitchTestDecode(t *testing.T, code int, raw []byte) conversationSwitchTestReport {
-	t.Helper()
-	if code != http.StatusOK {
-		t.Fatalf("conversation switch HTTP status %d: %s", code, raw)
-	}
-	var out conversationSwitchTestReport
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatalf("conversation switch response %s: %v", raw, err)
-	}
-	return out
-}
-
-func conversationSwitchTestItemFor(t *testing.T, report conversationSwitchTestReport, id string) conversationSwitchTestItem {
-	t.Helper()
-	for _, item := range report.Items {
-		if item.ConversationID == id {
-			return item
-		}
-	}
-	t.Fatalf("no item for %s: %+v", id, report)
-	return conversationSwitchTestItem{}
-}
-
-func conversationSwitchTestStatus(t *testing.T, s *Service, id string) conversationSwitchTestReport {
-	t.Helper()
-	code, raw := conversationSwitchTestCall(t, s, http.MethodGet, "/api/v1/assistant/conversation-switches/"+id, "", "")
+	code, raw := conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", body)
 	return conversationSwitchTestDecode(t, code, raw)
-}
-
-func conversationSwitchTestDrive(t *testing.T, s *Service, id string, outcomes map[string]string) conversationSwitchTestReport {
-	t.Helper()
-	var report conversationSwitchTestReport
-	defer func() {
-		if t.Failed() {
-			t.Logf("last conversation batch report: %+v", report)
-			if st, ok := s.store().(logicalSwitchStore); ok {
-				for _, item := range report.Items {
-					op, opErr := st.ConversationSwitch(context.Background(), item.Machine, item.ConversationID, item.OperationID)
-					logical, logicalErr := st.LogicalConversation(context.Background(), item.Machine, item.ConversationID)
-					pending, pendingErr := st.ConversationInputPending(context.Background(), item.Machine, item.ConversationID)
-					t.Logf("completion state for %s: op=%+v opErr=%v logical=%+v logicalErr=%v pending=%v pendingErr=%v", item.ConversationID, op, opErr, logical, logicalErr, pending, pendingErr)
-				}
-			}
-		}
-	}()
-	waitFor(t, "conversation batch "+id+" to reach "+fmt.Sprint(outcomes), func() bool {
-		s.logicalSweep(context.Background())
-		report = conversationSwitchTestStatus(t, s, id)
-		for conversation, want := range outcomes {
-			if conversationSwitchTestItemFor(t, report, conversation).Outcome != want {
-				return false
-			}
-		}
-		return true
-	})
-	conversationSwitchTestSettle(t, s)
-	return report
-}
-
-func conversationSwitchTestPreparations(r *conversationSwitchTestRig) []map[string]any {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make([]map[string]any, len(r.preparations))
-	copy(out, r.preparations)
-	return out
-}
-
-func conversationSwitchTestPreparationFor(t *testing.T, r *conversationSwitchTestRig, item conversationSwitchTestItem) map[string]any {
-	t.Helper()
-	operation := logicalNodeOperation(&db.LogicalConversation{MachineID: item.Machine, SessionID: item.ConversationID}, item.OperationID)
-	var found []map[string]any
-	for _, p := range conversationSwitchTestPreparations(r) {
-		if p["operation_id"] == operation {
-			found = append(found, p)
-		}
-	}
-	if len(found) != 1 {
-		t.Fatalf("prepare calls for %s operation %s: %+v", item.ConversationID, item.OperationID, found)
-	}
-	return found[0]
 }
 
 func conversationSwitchTestAllCalls(r *conversationSwitchTestRig) []DeviceCall {
 	r.f.mu.Lock()
 	defer r.f.mu.Unlock()
-	out := make([]DeviceCall, len(r.f.calls))
-	copy(out, r.f.calls)
-	return out
+	return slices.Clone(r.f.calls)
 }
 
 func conversationSwitchTestNodeOperation(call DeviceCall) bool {
@@ -283,16 +55,6 @@ func conversationSwitchTestNodeOperation(call DeviceCall) bool {
 	default:
 		return false
 	}
-}
-
-func conversationSwitchTestUnexpectedPreviewCalls(r *conversationSwitchTestRig) []DeviceCall {
-	var out []DeviceCall
-	for _, call := range conversationSwitchTestAllCalls(r) {
-		if conversationSwitchTestNodeOperation(call) {
-			out = append(out, call)
-		}
-	}
-	return out
 }
 
 func conversationSwitchTestOperationCallsFor(r *conversationSwitchTestRig, id string) []DeviceCall {
@@ -337,8 +99,7 @@ func TestConversationSwitchesPreviewQueueAndRestore(t *testing.T) {
 		t.Fatalf("missing restore execution batch: %d %s", code, raw)
 	}
 
-	code, raw = conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"conversation_ids":["fresh-chat","busy-chat"],"launcher":"fallback","model":"new-model","effort":"low","permission_mode":"plan","preview":true}`)
-	preview := conversationSwitchTestDecode(t, code, raw)
+	preview := r.postSwitch(t, `{"conversation_ids":["fresh-chat","busy-chat"],"launcher":"fallback","model":"new-model","effort":"low","permission_mode":"plan","preview":true}`)
 	if !preview.Preview || preview.BatchID != "" || conversationSwitchTestItemFor(t, preview, "fresh-chat").Outcome != "ready" || conversationSwitchTestItemFor(t, preview, "busy-chat").Outcome != "queued" {
 		t.Fatalf("preview: %+v", preview)
 	}
@@ -349,7 +110,7 @@ func TestConversationSwitchesPreviewQueueAndRestore(t *testing.T) {
 	if c, err := r.d.LogicalConversation(ctx, "server", "fresh-chat"); err != nil || c != nil {
 		t.Fatalf("preview started a logical conversation: %+v %v", c, err)
 	}
-	if calls := conversationSwitchTestUnexpectedPreviewCalls(r); len(calls) != 0 {
+	if calls := conversationSwitchTestOperationCallsFor(r, ""); len(calls) != 0 {
 		t.Fatalf("preview reached a node: %+v", calls)
 	}
 	foundTool := false
@@ -360,8 +121,7 @@ func TestConversationSwitchesPreviewQueueAndRestore(t *testing.T) {
 		t.Fatal("conversations_switch is not an Assistant MCP tool")
 	}
 
-	code, raw = conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", forward)
-	started := conversationSwitchTestDecode(t, code, raw)
+	started := r.postSwitch(t, forward)
 	if started.BatchID == "" {
 		t.Fatalf("execution has no batch id: %+v", started)
 	}
@@ -386,16 +146,14 @@ func TestConversationSwitchesPreviewQueueAndRestore(t *testing.T) {
 	conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"fresh-chat": "switched", "busy-chat": "queued"})
 	conversationSwitchTestNoSyntheticMessage(t, r)
 
-	code, raw = conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"restore_batch_id":"`+started.BatchID+`","preview":true}`)
-	restorePreview := conversationSwitchTestDecode(t, code, raw)
+	restorePreview := r.postSwitch(t, `{"restore_batch_id":"`+started.BatchID+`","preview":true}`)
 	if restorePreview.BatchID != "" || conversationSwitchTestItemFor(t, restorePreview, "fresh-chat").Target.Model != "old-model" || conversationSwitchTestItemFor(t, restorePreview, "busy-chat").Outcome != "refused" {
 		t.Fatalf("restore preview: %+v", restorePreview)
 	}
 
 	r.setTurn(proto.StatusIdle)
 	conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"fresh-chat": "switched", "busy-chat": "switched"})
-	code, raw = conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"restore_batch_id":"`+started.BatchID+`"}`)
-	restoring := conversationSwitchTestDecode(t, code, raw)
+	restoring := r.postSwitch(t, `{"restore_batch_id":"`+started.BatchID+`"}`)
 	if restoring.BatchID == "" || restoring.RestoreOf != started.BatchID || restoring.BatchID == started.BatchID {
 		t.Fatalf("restore batch: %+v", restoring)
 	}
@@ -488,8 +246,7 @@ func TestConversationSwitchesIsolatedHubDemo(t *testing.T) {
 
 func TestConversationSwitchesSurviveRestart(t *testing.T) {
 	r := newConversationSwitchTestRig(t)
-	code, raw := conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"conversation_ids":["busy-chat"],"launcher":"fallback","model":"new-model"}`)
-	started := conversationSwitchTestDecode(t, code, raw)
+	started := r.postSwitch(t, `{"conversation_ids":["busy-chat"],"launcher":"fallback","model":"new-model"}`)
 	operation := conversationSwitchTestItemFor(t, started, "busy-chat").OperationID
 	if started.BatchID == "" || operation == "" || conversationSwitchTestItemFor(t, started, "busy-chat").Outcome != "queued" {
 		t.Fatalf("queued batch: %+v", started)
@@ -510,8 +267,7 @@ func TestConversationSwitchesSurviveRestart(t *testing.T) {
 func TestConversationSwitchesRefuseIndependentChanges(t *testing.T) {
 	t.Run("queued configuration", func(t *testing.T) {
 		r := newConversationSwitchTestRig(t)
-		code, raw := conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"conversation_ids":["busy-chat"],"launcher":"fallback","model":"new-model"}`)
-		started := conversationSwitchTestDecode(t, code, raw)
+		started := r.postSwitch(t, `{"conversation_ids":["busy-chat"],"launcher":"fallback","model":"new-model"}`)
 		r.moveBusyIndependently()
 		after := conversationSwitchTestStatus(t, r.s, started.BatchID)
 		if item := conversationSwitchTestItemFor(t, after, "busy-chat"); item.Outcome != "refused" || item.Reason == "" {
@@ -527,8 +283,7 @@ func TestConversationSwitchesRefuseIndependentChanges(t *testing.T) {
 
 	t.Run("restore target fence", func(t *testing.T) {
 		r := newConversationSwitchTestRig(t)
-		code, raw := conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"conversation_ids":["fresh-chat"],"launcher":"fallback","model":"new-model"}`)
-		started := conversationSwitchTestDecode(t, code, raw)
+		started := r.postSwitch(t, `{"conversation_ids":["fresh-chat"],"launcher":"fallback","model":"new-model"}`)
 		conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"fresh-chat": "switched"})
 
 		// The batch projection can be saved just before the operation's accepted commit. An independent
@@ -549,7 +304,7 @@ func TestConversationSwitchesRefuseIndependentChanges(t *testing.T) {
 			r.allowNonBatchPrepare = false
 			r.mu.Unlock()
 		}()
-		code, raw = conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversations/fresh-chat/switch", "", `{"source_machine_id":"server","operation_id":"independent-operation","expected_epoch":2,"machine_id":"server","launcher":"other","model":"independent-model"}`)
+		code, raw := conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversations/fresh-chat/switch", "", `{"source_machine_id":"server","operation_id":"independent-operation","expected_epoch":2,"machine_id":"server","launcher":"other","model":"independent-model"}`)
 		if code != http.StatusOK {
 			t.Fatalf("independent single switch: %d %s", code, raw)
 		}
@@ -568,8 +323,7 @@ func TestConversationSwitchesRefuseIndependentChanges(t *testing.T) {
 			}
 			return true
 		})
-		code, raw = conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"restore_batch_id":"`+started.BatchID+`"}`)
-		refused := conversationSwitchTestDecode(t, code, raw)
+		refused := r.postSwitch(t, `{"restore_batch_id":"`+started.BatchID+`"}`)
 		if item := conversationSwitchTestItemFor(t, refused, "fresh-chat"); item.Outcome != "refused" || item.Reason == "" || refused.BatchID != "" || refused.Preview {
 			t.Fatalf("restore crossed its fence or mislabeled execution as preview: %+v", refused)
 		}
@@ -587,8 +341,7 @@ func TestConversationSwitchesRefuseIndependentChanges(t *testing.T) {
 			closeAttempts.Add(1)
 			return nil, errors.New("node temporarily offline")
 		})
-		code, raw := conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"conversation_ids":["fresh-chat"],"launcher":"fallback","model":"new-model"}`)
-		started := conversationSwitchTestDecode(t, code, raw)
+		started := r.postSwitch(t, `{"conversation_ids":["fresh-chat"],"launcher":"fallback","model":"new-model"}`)
 		conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"fresh-chat": "switched"})
 
 		c, err := r.d.LogicalConversation(context.Background(), "server", "fresh-chat")
@@ -627,7 +380,7 @@ func TestConversationSwitchesRefuseIndependentChanges(t *testing.T) {
 			return closeAttempts.Load() > beforeAttempts+3
 		})
 
-		code, raw = conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversations/fresh-chat/switch", "", `{"source_machine_id":"server","operation_id":"independent-after-close-pending","expected_epoch":2,"machine_id":"server","launcher":"other","model":"independent-model"}`)
+		code, raw := conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversations/fresh-chat/switch", "", `{"source_machine_id":"server","operation_id":"independent-after-close-pending","expected_epoch":2,"machine_id":"server","launcher":"other","model":"independent-model"}`)
 		if code != http.StatusOK {
 			t.Fatalf("switch during concurrent close_pending sweep: %d %s", code, raw)
 		}
@@ -672,10 +425,7 @@ func TestConversationSwitchToolPreviewIsReadOnly(t *testing.T) {
 	if text, err = r.s.runTool(context.Background(), "server", "main-chat", "conversations_switch", json.RawMessage(`{"conversation_ids":["fresh-cha","fresh-chat"],"launcher":"fallback","preview":true}`)); err == nil {
 		t.Fatalf("two aliases resolved to one batch item twice: %s", text)
 	}
-	r.f.mu.Lock()
-	r.f.known["other-chat"] = true
-	r.f.sessions["other"] = []proto.Session{{SessionID: "other-chat", MachineID: "other", Assistant: true, Agent: "claude", Launcher: "sub", Model: "old-model", Status: proto.StatusIdle, State: proto.StateIdle}}
-	r.f.mu.Unlock()
+	r.addOtherChat("")
 	text, err = r.s.runTool(context.Background(), "server", "main-chat", "conversations_switch", json.RawMessage(`{"conversation_ids":["other-chat"],"machine_id":"other","launcher":"fallback","preview":true}`))
 	if err != nil || !strings.Contains(text, `"machine": "other"`) || !strings.Contains(text, `"outcome": "ready"`) {
 		t.Fatalf("selected machine was not used for space-scoped lookup: %q %v", text, err)
@@ -689,14 +439,13 @@ func TestConversationSwitchToolPreviewIsReadOnly(t *testing.T) {
 			t.Fatalf("tool preview created a confirmation: %+v", ix)
 		}
 	}
-	if calls := conversationSwitchTestUnexpectedPreviewCalls(r); len(calls) != 0 {
+	if calls := conversationSwitchTestOperationCallsFor(r, ""); len(calls) != 0 {
 		t.Fatalf("tool preview reached a node: %+v", calls)
 	}
 }
 
 func TestConversationSwitchRestoreWithInheritedPermissionMode(t *testing.T) {
-	t.Run("forward inherits non-default permission mode", func(t *testing.T) {
-		r := newConversationSwitchTestRig(t)
+	setMode := func(r *conversationSwitchTestRig) {
 		r.f.mu.Lock()
 		for i := range r.f.sessions["server"] {
 			if r.f.sessions["server"][i].SessionID == "fresh-chat" {
@@ -704,17 +453,19 @@ func TestConversationSwitchRestoreWithInheritedPermissionMode(t *testing.T) {
 			}
 		}
 		r.f.mu.Unlock()
+	}
+	t.Run("forward inherits non-default permission mode", func(t *testing.T) {
+		r := newConversationSwitchTestRig(t)
+		setMode(r)
 
-		code, raw := conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"conversation_ids":["fresh-chat"],"launcher":"fallback"}`)
-		started := conversationSwitchTestDecode(t, code, raw)
+		started := r.postSwitch(t, `{"conversation_ids":["fresh-chat"],"launcher":"fallback"}`)
 		item := conversationSwitchTestItemFor(t, started, "fresh-chat")
 		if item.Before.PermissionMode != "bypassPermissions" || item.Target.PermissionMode != "bypassPermissions" {
 			t.Fatalf("inherited permission mode not recorded: %+v", item)
 		}
 		conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"fresh-chat": "switched"})
 
-		code, raw = conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"restore_batch_id":"`+started.BatchID+`"}`)
-		restoring := conversationSwitchTestDecode(t, code, raw)
+		restoring := r.postSwitch(t, `{"restore_batch_id":"`+started.BatchID+`"}`)
 		if restoring.BatchID == "" || restoring.RestoreOf != started.BatchID {
 			t.Fatalf("restore refused or missing batch id: %+v", restoring)
 		}
@@ -728,30 +479,22 @@ func TestConversationSwitchRestoreWithInheritedPermissionMode(t *testing.T) {
 	t.Run("legacy batch with empty target permission mode restores and still fences real changes", func(t *testing.T) {
 		r := newConversationSwitchTestRig(t)
 		ctx := context.Background()
-		r.f.mu.Lock()
-		for i := range r.f.sessions["server"] {
-			if r.f.sessions["server"][i].SessionID == "fresh-chat" {
-				r.f.sessions["server"][i].PermissionMode = "bypassPermissions"
-			}
-		}
-		r.f.mu.Unlock()
+		setMode(r)
 
-		code, raw := conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"conversation_ids":["fresh-chat"],"launcher":"fallback"}`)
-		started := conversationSwitchTestDecode(t, code, raw)
+		started := r.postSwitch(t, `{"conversation_ids":["fresh-chat"],"launcher":"fallback"}`)
 		conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"fresh-chat": "switched"})
 
 		// Simulate a batch saved before Target.PermissionMode inherited Before.PermissionMode.
-		state, _, err := r.s.loadConversationSwitches(ctx)
+		state, _, err := r.s.convswitch().Load(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		state.Batches[0].Items[0].Target.PermissionMode = ""
-		if err := r.s.saveConversationSwitches(ctx, state); err != nil {
+		if err := r.d.PutSetting(ctx, convswitch.SwitchesKey, state); err != nil {
 			t.Fatal(err)
 		}
 
-		code, raw = conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"restore_batch_id":"`+started.BatchID+`","preview":true}`)
-		preview := conversationSwitchTestDecode(t, code, raw)
+		preview := r.postSwitch(t, `{"restore_batch_id":"`+started.BatchID+`","preview":true}`)
 		if got := conversationSwitchTestItemFor(t, preview, "fresh-chat"); got.Outcome != "ready" {
 			t.Fatalf("legacy batch restore preview refused: %+v", got)
 		}
@@ -769,48 +512,35 @@ func TestConversationSwitchRestoreWithInheritedPermissionMode(t *testing.T) {
 		if err := r.d.SetConversationSegmentModes(ctx, "server", "fresh-chat", c.Epoch, active.ID, nil, nil, &plan); err != nil {
 			t.Fatal(err)
 		}
-		code, raw = conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"restore_batch_id":"`+started.BatchID+`","preview":true}`)
-		refused := conversationSwitchTestDecode(t, code, raw)
+		refused := r.postSwitch(t, `{"restore_batch_id":"`+started.BatchID+`","preview":true}`)
 		if got := conversationSwitchTestItemFor(t, refused, "fresh-chat"); got.Outcome != "refused" {
 			t.Fatalf("independent permission mode change was not fenced: %+v", got)
 		}
 	})
 }
 
-func TestConversationSwitchRestoreUsesRecordedItemMachine(t *testing.T) {
-	addOtherChat := func(r *conversationSwitchTestRig) {
-		r.f.mu.Lock()
-		r.f.known["other-chat"] = true
-		r.f.sessions["other"] = []proto.Session{{
-			SessionID: "other-chat",
-			MachineID: "other",
-			Assistant: true,
-			Agent:     "claude",
-			Launcher:  "sub",
-			Model:     "old-model",
-			Effort:    "high",
-			Status:    proto.StatusIdle,
-			State:     proto.StateIdle,
-		}}
-		r.f.mu.Unlock()
-	}
+func (r *conversationSwitchTestRig) addOtherChat(effort string) {
+	r.f.mu.Lock()
+	r.f.known["other-chat"] = true
+	r.f.sessions["other"] = []proto.Session{{SessionID: "other-chat", MachineID: "other", Assistant: true,
+		Agent: "claude", Launcher: "sub", Model: "old-model", Effort: effort, Status: proto.StatusIdle, State: proto.StateIdle}}
+	r.f.mu.Unlock()
+}
 
+func TestConversationSwitchRestoreUsesRecordedItemMachine(t *testing.T) {
 	t.Run("HTTP restore preview and execution resolve on old.Machine", func(t *testing.T) {
 		r := newConversationSwitchTestRig(t)
-		addOtherChat(r)
+		r.addOtherChat("high")
 
-		code, raw := conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"conversation_ids":["other-chat"],"machine_id":"other","launcher":"fallback","model":"new-model"}`)
-		started := conversationSwitchTestDecode(t, code, raw)
+		started := r.postSwitch(t, `{"conversation_ids":["other-chat"],"machine_id":"other","launcher":"fallback","model":"new-model"}`)
 		conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"other-chat": "switched"})
 
-		code, raw = conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"restore_batch_id":"`+started.BatchID+`","preview":true}`)
-		preview := conversationSwitchTestDecode(t, code, raw)
+		preview := r.postSwitch(t, `{"restore_batch_id":"`+started.BatchID+`","preview":true}`)
 		if got := conversationSwitchTestItemFor(t, preview, "other-chat"); got.Outcome != "ready" || got.Machine != "other" {
 			t.Fatalf("HTTP restore preview on non-default machine: %+v", got)
 		}
 
-		code, raw = conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"restore_batch_id":"`+started.BatchID+`"}`)
-		restoring := conversationSwitchTestDecode(t, code, raw)
+		restoring := r.postSwitch(t, `{"restore_batch_id":"`+started.BatchID+`"}`)
 		if restoring.BatchID == "" || restoring.RestoreOf != started.BatchID {
 			t.Fatalf("HTTP restore on non-default machine refused: %+v", restoring)
 		}
@@ -823,23 +553,20 @@ func TestConversationSwitchRestoreUsesRecordedItemMachine(t *testing.T) {
 
 	t.Run("HTTP restore cancels unfinished switch on old.Machine", func(t *testing.T) {
 		r := newConversationSwitchTestRig(t)
-		addOtherChat(r)
+		r.addOtherChat("high")
 		conversationSwitchTestUnknownReceipt(r)
 
-		code, raw := conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"conversation_ids":["other-chat"],"machine_id":"other","launcher":"fallback","model":"new-model"}`)
-		started := conversationSwitchTestDecode(t, code, raw)
+		started := r.postSwitch(t, `{"conversation_ids":["other-chat"],"machine_id":"other","launcher":"fallback","model":"new-model"}`)
 		item := conversationSwitchTestItemFor(t, started, "other-chat")
 		conversationSwitchTestWaitSwitch(t, r, item, "in_doubt", "fake receipt unavailable")
 		conversationSwitchTestSettle(t, r.s)
 
-		code, raw = conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"restore_batch_id":"`+started.BatchID+`","preview":true}`)
-		preview := conversationSwitchTestItemFor(t, conversationSwitchTestDecode(t, code, raw), "other-chat")
+		preview := conversationSwitchTestItemFor(t, r.postSwitch(t, `{"restore_batch_id":"`+started.BatchID+`","preview":true}`), "other-chat")
 		if preview.Outcome != "ready" || preview.Machine != "other" {
 			t.Fatalf("unfinished restore preview on non-default machine: %+v", preview)
 		}
 
-		code, raw = conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"restore_batch_id":"`+started.BatchID+`"}`)
-		restoring := conversationSwitchTestDecode(t, code, raw)
+		restoring := r.postSwitch(t, `{"restore_batch_id":"`+started.BatchID+`"}`)
 		got := conversationSwitchTestItemFor(t, restoring, "other-chat")
 		if restoring.BatchID == "" || got.Outcome != "switched" || got.Machine != "other" || !strings.Contains(got.Reason, "cancelled") {
 			t.Fatalf("unfinished restore cancel on non-default machine: %+v", restoring)
@@ -848,11 +575,10 @@ func TestConversationSwitchRestoreUsesRecordedItemMachine(t *testing.T) {
 
 	t.Run("MCP restore preview and execution resolve on old.Machine", func(t *testing.T) {
 		r := newConversationSwitchTestRig(t)
-		addOtherChat(r)
+		r.addOtherChat("high")
 
 		// Execute a forward switch on machine "other" via HTTP (same space "") so it completes cleanly, then restore via MCP.
-		code, raw := conversationSwitchTestCall(t, r.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"conversation_ids":["other-chat"],"machine_id":"other","launcher":"fallback","model":"new-model"}`)
-		started := conversationSwitchTestDecode(t, code, raw)
+		started := r.postSwitch(t, `{"conversation_ids":["other-chat"],"machine_id":"other","launcher":"fallback","model":"new-model"}`)
 		conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"other-chat": "switched"})
 
 		text, err := r.s.runTool(context.Background(), "server", "main-chat", "conversations_switch", json.RawMessage(`{"restore_batch_id":"`+started.BatchID+`","preview":true}`))
@@ -876,4 +602,704 @@ func TestConversationSwitchRestoreUsesRecordedItemMachine(t *testing.T) {
 			t.Fatalf("MCP restore item mismatch: %+v", got)
 		}
 	})
+}
+
+// These tests pin the way out of a batch switch that never activates its target (#15317): its retries are bounded
+// from the switch's start, it ends refused with its real reason, and restore_batch_id can cancel it while its
+// conversation is still on its saved settings.
+
+func conversationSwitchTestLimit(t *testing.T, s *Service, limit time.Duration) {
+	t.Helper()
+	conversationSwitchTestSettle(t, s)
+	old := logicalSwitchPrepareLimit
+	logicalSwitchPrepareLimit = limit
+	t.Cleanup(func() {
+		conversationSwitchTestSettle(t, s)
+		logicalSwitchPrepareLimit = old
+	})
+}
+
+// conversationSwitchTestUnknownReceipt makes every preparation of the rig end without a receipt: the start is
+// lost on the way back, and every later receipt check fails too.
+func conversationSwitchTestUnknownReceipt(r *conversationSwitchTestRig) {
+	r.f.answerNode("assistant.segment.prepare", func(string, json.RawMessage) (any, error) {
+		return nil, errors.New("fake link reset before the reply")
+	})
+	r.f.answerNode("assistant.segment.receipt", func(string, json.RawMessage) (any, error) {
+		return nil, errors.New("fake receipt unavailable")
+	})
+}
+
+func conversationSwitchTestStart(t *testing.T, r *conversationSwitchTestRig) (conversationSwitchTestReport, conversationSwitchTestItem) {
+	t.Helper()
+	r.setTurn(proto.StatusIdle)
+	started := r.postSwitch(t, `{"conversation_ids":["fresh-chat"],"launcher":"fallback","model":"new-model","effort":"low"}`)
+	item := conversationSwitchTestItemFor(t, started, "fresh-chat")
+	if item.Outcome != "switching" || item.OperationID == "" {
+		t.Fatalf("switch did not start: %+v", started)
+	}
+	return started, item
+}
+
+// conversationSwitchTestWaitSwitch sweeps until fresh-chat's operation reaches phase with an error containing want.
+func conversationSwitchTestWaitSwitch(t *testing.T, r *conversationSwitchTestRig, item conversationSwitchTestItem, phase, want string) *db.ConversationSwitch {
+	t.Helper()
+	var op *db.ConversationSwitch
+	waitFor(t, "operation "+phase+" with "+want, func() bool {
+		r.s.logicalSweep(context.Background())
+		var err error
+		op, err = r.d.ConversationSwitch(context.Background(), item.Machine, item.ConversationID, item.OperationID)
+		return err == nil && op != nil && op.Phase == phase && strings.Contains(op.Error, want)
+	})
+	return op
+}
+
+func conversationSwitchTestOnSource(t *testing.T, r *conversationSwitchTestRig, item conversationSwitchTestItem, segments int) {
+	t.Helper()
+	c, err := r.d.LogicalConversation(context.Background(), item.Machine, item.ConversationID)
+	if err != nil || c == nil {
+		t.Fatalf("logical conversation: %+v %v", c, err)
+	}
+	a, ok := c.Active()
+	if !ok || c.Epoch != item.ExpectedEpoch || c.Switch != nil || a.MachineID != "server" || a.SessionID != "fresh-chat" || len(c.Segments) != segments {
+		t.Fatalf("the conversation left its source: %+v", c)
+	}
+}
+
+func TestConversationSwitchReceiptRetriesAfterDisconnect(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+	}{
+		{"offline", apierr.ErrOffline},
+		{"request_not_sent", rpc.NotSent(rpc.ErrClosed)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newConversationSwitchTestRig(t)
+			lostReply := errors.New("fake link reset after preparation")
+			var receipt any // Both handlers access the receipt under the fake hub's lock.
+			r.f.mu.Lock()
+			prepare := r.f.nodes["assistant.segment.prepare"]
+			r.f.mu.Unlock()
+			r.f.answerNode("assistant.segment.prepare", func(machine string, raw json.RawMessage) (any, error) {
+				var err error
+				receipt, err = prepare(machine, raw)
+				if err != nil {
+					return nil, err
+				}
+				return nil, lostReply
+			})
+			r.f.answerNode("assistant.segment.receipt", func(string, json.RawMessage) (any, error) {
+				return map[string]bool{"unknown": true}, nil
+			})
+			started, item := conversationSwitchTestStart(t, r)
+			conversationSwitchTestWaitSwitch(t, r, item, "in_doubt", lostReply.Error())
+			preparation := conversationSwitchTestPreparationFor(t, r, item)
+
+			r.f.answerNode("assistant.segment.receipt", func(string, json.RawMessage) (any, error) { return nil, tt.err })
+			var op *db.ConversationSwitch
+			waitFor(t, "failed receipt check to be recorded", func() bool {
+				r.s.logicalSweep(t.Context())
+				var err error
+				op, err = r.d.ConversationSwitch(t.Context(), item.Machine, item.ConversationID, item.OperationID)
+				return err == nil && op != nil && (op.Phase == "rejected" || op.Error == tt.err.Error())
+			})
+			if op.Phase != "in_doubt" {
+				t.Fatalf("receipt error %v left switch %q (%q), want in_doubt", tt.err, op.Phase, op.Error)
+			}
+
+			r.f.answerNode("assistant.segment.receipt", func(_ string, raw json.RawMessage) (any, error) {
+				var params struct {
+					OperationID string `json:"operation_id"`
+				}
+				if err := json.Unmarshal(raw, &params); err != nil {
+					return nil, err
+				}
+				if params.OperationID != preparation["operation_id"] {
+					return nil, errors.New("receipt queried a different preparation")
+				}
+				return receipt, nil
+			})
+			conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"fresh-chat": "switched"})
+			conversationSwitchTestPreparationFor(t, r, item)
+		})
+	}
+}
+
+func TestConversationSwitchInitialPrepareOfflineIsRefused(t *testing.T) {
+	r := newConversationSwitchTestRig(t)
+	r.f.answerNode("assistant.segment.prepare", func(string, json.RawMessage) (any, error) {
+		return nil, apierr.ErrOffline
+	})
+	started, item := conversationSwitchTestStart(t, r)
+	conversationSwitchTestWaitSwitch(t, r, item, "rejected", "preparation refused")
+	conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"fresh-chat": "refused"})
+	conversationSwitchTestOnSource(t, r, item, 1)
+}
+
+// A preparation whose receipt stays unknown keeps retrying within the limit, keeping its latest error; past the limit,
+// counted from the switch's start, it ends refused with that error and the conversation stays on its source.
+func TestConversationSwitchUnknownReceiptEndsRefusedWithItsReason(t *testing.T) {
+	r := newConversationSwitchTestRig(t)
+	conversationSwitchTestUnknownReceipt(r)
+	started, item := conversationSwitchTestStart(t, r)
+
+	op := conversationSwitchTestWaitSwitch(t, r, item, "in_doubt", "fake receipt unavailable")
+	created := op.CreatedAt
+	for range 3 {
+		r.s.logicalSweep(context.Background())
+		conversationSwitchTestSettle(t, r.s)
+	}
+	if report := conversationSwitchTestStatus(t, r.s, started.BatchID); conversationSwitchTestItemFor(t, report, "fresh-chat").Outcome != "switching" {
+		t.Fatalf("ended before its limit: %+v", report)
+	}
+	if op, _ = r.d.ConversationSwitch(context.Background(), item.Machine, item.ConversationID, item.OperationID); !op.CreatedAt.Equal(created) {
+		t.Fatalf("retries moved the switch's start: %v then %v", created, op.CreatedAt)
+	}
+
+	conversationSwitchTestLimit(t, r.s, time.Nanosecond)
+	report := conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"fresh-chat": "refused"})
+	got := conversationSwitchTestItemFor(t, report, "fresh-chat")
+	if !strings.Contains(got.Reason, "could not be confirmed") || !strings.Contains(got.Reason, "last error") || !strings.Contains(got.Reason, "fake receipt unavailable") {
+		t.Fatalf("refusal does not name its real cause: %q", got.Reason)
+	}
+	conversationSwitchTestOnSource(t, r, item, 1)
+	conversationSwitchTestNoSyntheticMessage(t, r)
+}
+
+// conversationSwitchTestNotices counts the rolled-back switch notices in conversation's feed.
+func conversationSwitchTestNotices(t *testing.T, r *conversationSwitchTestRig, conversation string) []string {
+	t.Helper()
+	items, err := r.s.feedItems(context.Background(), conversation, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, it := range items {
+		var body noticeBody
+		if it.Kind == feedNotice && json.Unmarshal(it.Body, &body) == nil && strings.HasPrefix(it.ID, "switch-expired-") {
+			out = append(out, body.Text)
+		}
+	}
+	return out
+}
+
+// A switch stuck before activation past its limit is rolled back to its source launcher, which takes messages
+// again, and the main conversation and the conversation itself are told once: a conversation that cannot take
+// messages is never left unnoticed (the switch that stayed preparing for hours, 2026-11-28).
+func TestConversationSwitchPastItsLimitRollsBackAndTellsTheMainConversation(t *testing.T) {
+	r := newConversationSwitchTestRig(t)
+	setSettings(t, r.s, func(cfg *Settings) { cfg.Main = "main-chat" })
+	conversationSwitchTestUnknownReceipt(r)
+	started, item := conversationSwitchTestStart(t, r)
+	conversationSwitchTestWaitSwitch(t, r, item, "in_doubt", "fake receipt unavailable")
+	if got := conversationSwitchTestNotices(t, r, "main-chat"); len(got) != 0 {
+		t.Fatalf("told before the limit: %q", got)
+	}
+
+	conversationSwitchTestLimit(t, r.s, time.Nanosecond)
+	conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"fresh-chat": "refused"})
+	conversationSwitchTestOnSource(t, r, item, 1)
+	for range 3 {
+		r.s.logicalSweep(context.Background())
+		conversationSwitchTestSettle(t, r.s)
+	}
+	for _, conversation := range []string{"main-chat", "fresh-chat"} {
+		got := conversationSwitchTestNotices(t, r, conversation)
+		if len(got) != 1 || !strings.Contains(got[0], "fallback") {
+			t.Fatalf("%s must be told once that the switch was rolled back: %q", conversation, got)
+		}
+	}
+	conversationSwitchTestNoSyntheticMessage(t, r)
+}
+
+// The default limit is minutes, not the half hour a stuck switch used to keep its conversation unreachable for.
+func TestConversationSwitchPrepareLimitIsMinutes(t *testing.T) {
+	if logicalSwitchPrepareLimit > 10*time.Minute || logicalSwitchPrepareLimit < time.Minute {
+		t.Fatalf("prepare limit %s", logicalSwitchPrepareLimit)
+	}
+	if logicalSummaryTimeout > time.Minute || logicalSummaryTimeout*4 > logicalSwitchPrepareLimit {
+		t.Fatalf("summary timeout %s must leave the switch room within its limit %s", logicalSummaryTimeout, logicalSwitchPrepareLimit)
+	}
+}
+
+// A prepared target that cannot take over (its source cannot be retired) ends the same way: the target is abandoned
+// and closed, and the source is told it is not retired.
+func TestConversationSwitchPreparedTargetEndsAndIsClosed(t *testing.T) {
+	r := newConversationSwitchTestRig(t)
+	r.f.answerNode("assistant.segment.retire", func(string, json.RawMessage) (any, error) {
+		return nil, errors.New("fake retire failure")
+	})
+	started, item := conversationSwitchTestStart(t, r)
+	conversationSwitchTestWaitSwitch(t, r, item, "prepared", "fake retire failure")
+
+	conversationSwitchTestLimit(t, r.s, time.Nanosecond)
+	report := conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"fresh-chat": "refused"})
+	if reason := conversationSwitchTestItemFor(t, report, "fresh-chat").Reason; !strings.Contains(reason, "could not take over") || !strings.Contains(reason, "fake retire failure") {
+		t.Fatalf("refusal does not name its real cause: %q", reason)
+	}
+	conversationSwitchTestOnSource(t, r, item, 2)
+	waitFor(t, "the abandoned target to close", func() bool {
+		r.s.logicalSweep(context.Background())
+		for _, call := range conversationSwitchTestAllCalls(r) {
+			if call.Method == "session.close" && strings.Contains(string(call.Params), "prepared-chat-1") {
+				return true
+			}
+		}
+		return false
+	})
+	restored := false
+	for _, call := range conversationSwitchTestAllCalls(r) {
+		restored = restored || call.Method == "assistant.segment.restore" && strings.Contains(string(call.Params), `"fresh-chat"`)
+	}
+	if !restored {
+		t.Fatal("the source was not told it is not retired")
+	}
+}
+
+// restore_batch_id cancels an item whose switch has not activated, back to its saved settings; the original item ends
+// refused, and nothing is prepared again.
+func TestConversationSwitchRestoreCancelsAnUnfinishedItem(t *testing.T) {
+	r := newConversationSwitchTestRig(t)
+	conversationSwitchTestUnknownReceipt(r)
+	started, item := conversationSwitchTestStart(t, r)
+	conversationSwitchTestWaitSwitch(t, r, item, "in_doubt", "fake receipt unavailable")
+	conversationSwitchTestSettle(t, r.s)
+
+	preview := conversationSwitchTestItemFor(t, r.postSwitch(t, `{"restore_batch_id":"`+started.BatchID+`","preview":true}`), "fresh-chat")
+	if preview.Outcome != "ready" || preview.Target != item.Before {
+		t.Fatalf("restore preview of an unfinished item: %+v", preview)
+	}
+	if op, _ := r.d.ConversationSwitch(context.Background(), item.Machine, item.ConversationID, item.OperationID); op.Phase != "in_doubt" {
+		t.Fatalf("preview changed the switch: %+v", op)
+	}
+
+	restoring := r.postSwitch(t, `{"restore_batch_id":"`+started.BatchID+`"}`)
+	got := conversationSwitchTestItemFor(t, restoring, "fresh-chat")
+	if restoring.BatchID == "" || restoring.RestoreOf != started.BatchID || got.Outcome != "switched" || got.Target != item.Before || !strings.Contains(got.Reason, "cancelled") {
+		t.Fatalf("restore of an unfinished item: %+v", restoring)
+	}
+	original := conversationSwitchTestItemFor(t, conversationSwitchTestStatus(t, r.s, started.BatchID), "fresh-chat")
+	if original.Outcome != "refused" || !strings.Contains(original.Reason, "cancelled by restore batch "+restoring.BatchID) {
+		t.Fatalf("original item after the cancel: %+v", original)
+	}
+	conversationSwitchTestOnSource(t, r, item, 1)
+	if again := conversationSwitchTestItemFor(t, conversationSwitchTestStatus(t, r.s, restoring.BatchID), "fresh-chat"); again.Outcome != "switched" {
+		t.Fatalf("restore batch moved on: %+v", again)
+	}
+	if n := len(conversationSwitchTestPreparations(r)); n != 0 {
+		t.Fatalf("restore prepared a conversation: %d", n)
+	}
+}
+
+// An item whose switch activates while the restore waits for confirmation is not cancelled: the re-check after
+// confirmation refuses it, and the switch finishes.
+func TestConversationSwitchRestoreLeavesASwitchThatActivated(t *testing.T) {
+	r := newConversationSwitchTestRig(t)
+	conversationSwitchTestUnknownReceipt(r)
+	started, item := conversationSwitchTestStart(t, r)
+	conversationSwitchTestWaitSwitch(t, r, item, "in_doubt", "fake receipt unavailable")
+	conversationSwitchTestSettle(t, r.s)
+
+	confirm := func(string) (bool, string, error) {
+		// The receipt is found while the person is deciding, and the switch activates.
+		r.f.answerNode("assistant.segment.receipt", func(_ string, raw json.RawMessage) (any, error) {
+			model := "new-model"
+			r.f.known["late-chat"] = true
+			r.f.sessions["server"] = append(r.f.sessions["server"], proto.Session{SessionID: "late-chat", MachineID: "server", Assistant: true, Agent: "codex", Launcher: "fallback", Model: model, RequestedModel: &model, Effort: "low", Status: proto.StatusIdle, State: proto.StateIdle, Rev: 100})
+			return map[string]any{"session_id": "late-chat", "prepared": true}, nil
+		})
+		waitFor(t, "the switch to activate", func() bool {
+			r.s.logicalSweep(context.Background())
+			c, err := r.d.LogicalConversation(context.Background(), item.Machine, item.ConversationID)
+			return err == nil && c != nil && c.Epoch == item.ExpectedEpoch+1
+		})
+		return true, "", nil
+	}
+	a := convswitch.ConversationsSwitchArgs{RestoreBatchID: started.BatchID}
+	report, outcome, err := r.s.convswitch().ExecuteSwitches(context.Background(), a, "", r.s.conversationSwitchResolver("server"), confirm)
+	if err != nil || outcome != "" {
+		t.Fatalf("restore: %v %q", err, outcome)
+	}
+	if got := conversationSwitchTestItemFor(t, report, "fresh-chat"); got.Outcome != "refused" {
+		t.Fatalf("an activated switch was cancelled: %+v", report)
+	}
+	conversationSwitchTestSettle(t, r.s)
+	conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"fresh-chat": "switched"})
+	c, err := r.d.LogicalConversation(context.Background(), item.Machine, item.ConversationID)
+	if a, ok := c.Active(); err != nil || !ok || a.SessionID != "late-chat" {
+		t.Fatalf("the activated switch did not finish: %+v %v", c, err)
+	}
+}
+
+// conversationSwitchTestHold sits between the service and the rig's fake hub. It can hold one node method until
+// released, without holding the fake's lock, and it keeps fresh-chat's retirement mark the way the node does: a
+// restore is refused as busy while a retire holds the conversation's lock.
+type conversationSwitchTestHold struct {
+	inner   Hub
+	method  string
+	entered chan struct{}
+	release chan struct{}
+
+	mu       sync.Mutex
+	retiring bool
+	retired  bool
+}
+
+func conversationSwitchTestHoldOn(r *conversationSwitchTestRig, method string) *conversationSwitchTestHold {
+	h := &conversationSwitchTestHold{inner: r.s.hub, method: method, entered: make(chan struct{}), release: make(chan struct{})}
+	r.s.hub = &hubOver{Hub: r.s.hub, deviceCall: h.call}
+	return h
+}
+
+func (h *conversationSwitchTestHold) call(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+	fresh := strings.Contains(string(p.Params), `"fresh-chat"`)
+	switch {
+	case p.Method == "assistant.segment.retire" && fresh:
+		h.mu.Lock()
+		h.retiring = true
+		h.mu.Unlock()
+		defer func() {
+			h.mu.Lock()
+			h.retiring, h.retired = false, true
+			h.mu.Unlock()
+		}()
+	case p.Method == "assistant.segment.restore" && fresh:
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.retiring {
+			return nil, errors.New("fake conversation busy")
+		}
+		h.retired = false
+	}
+	if p.Method == h.method {
+		select {
+		case <-h.entered:
+		default:
+			close(h.entered)
+			<-h.release
+		}
+	}
+	return h.inner.DeviceCall(ctx, p)
+}
+
+func (h *conversationSwitchTestHold) retirement() (retiring, retired bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.retiring, h.retired
+}
+
+// A restore that cancels a prepared switch while that switch's retire of its source is still on the node: the
+// cancel's own restore meets the node busy, the retire then lands, and the source must still end up not retired.
+func TestConversationSwitchCancelDuringRetireLeavesTheSourceUsable(t *testing.T) {
+	r := newConversationSwitchTestRig(t)
+	hold := conversationSwitchTestHoldOn(r, "assistant.segment.retire")
+	started, item := conversationSwitchTestStart(t, r)
+	go r.s.logicalSweep(context.Background())
+	select {
+	case <-hold.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the switch never retired its source")
+	}
+
+	restoring := r.postSwitch(t, `{"restore_batch_id":"`+started.BatchID+`"}`)
+	if got := conversationSwitchTestItemFor(t, restoring, "fresh-chat"); got.Outcome != "switched" || !strings.Contains(got.Reason, "cancelled") {
+		t.Fatalf("restore during the retire: %+v", restoring)
+	}
+	close(hold.release)
+	waitFor(t, "the source to be usable after the late retire", func() bool {
+		retiring, retired := hold.retirement()
+		return !retiring && !retired
+	})
+	conversationSwitchTestSettle(t, r.s)
+	if _, retired := hold.retirement(); retired {
+		t.Fatal("the late retire left the source retired")
+	}
+	conversationSwitchTestOnSource(t, r, item, 2)
+}
+
+// The restore batch with its cancel is saved before the cancel runs, so a crash on either side of the cancel ends
+// the same way after a restart: the cancel is done once, the restore item is switched and the original refused.
+func TestConversationSwitchRestoreCancelSurvivesACrash(t *testing.T) {
+	r := newConversationSwitchTestRig(t)
+	conversationSwitchTestUnknownReceipt(r)
+	started, item := conversationSwitchTestStart(t, r)
+	conversationSwitchTestWaitSwitch(t, r, item, "in_doubt", "fake receipt unavailable")
+	conversationSwitchTestSettle(t, r.s)
+
+	// A concurrent action holds the epoch lock, so the saved cancel cannot run yet.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	lock, err := pgx.Connect(ctx, os.Getenv("PERSONA_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close(context.Background())
+	tx, err := lock.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `SELECT epoch FROM logical_conversations WHERE machine_id=$1 AND session_id=$2 FOR SHARE`, item.Machine, item.ConversationID); err != nil {
+		t.Fatal(err)
+	}
+	restoring := r.postSwitch(t, `{"restore_batch_id":"`+started.BatchID+`"}`)
+	if got := conversationSwitchTestItemFor(t, restoring, "fresh-chat"); restoring.BatchID == "" || got.Outcome != "queued" || got.OperationID != item.OperationID {
+		t.Fatalf("the cancel was not saved before it ran: %+v", restoring)
+	}
+	if op, _ := r.d.ConversationSwitch(context.Background(), item.Machine, item.ConversationID, item.OperationID); op.Phase != "in_doubt" {
+		t.Fatalf("cancelled under the lock: %+v", op)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := withSettings(t, r.f, New(Options{Hub: r.f, Store: func() Store { return r.d }, Logf: testLogf(t)}))
+	conversationSwitchTestDrive(t, restarted, restoring.BatchID, map[string]string{"fresh-chat": "switched"})
+	reason := "cancelled by restore batch " + restoring.BatchID
+	if op, _ := r.d.ConversationSwitch(context.Background(), item.Machine, item.ConversationID, item.OperationID); op.Phase != "rejected" || !strings.Contains(op.Error, reason) {
+		t.Fatalf("restart did not finish the saved cancel: %+v", op)
+	}
+	conversationSwitchTestDrive(t, restarted, started.BatchID, map[string]string{"fresh-chat": "refused"})
+
+	// After the cancel: the save of its outcome is lost. The next run finds the cancel done by this batch.
+	var state convswitch.ConversationSwitchState
+	if _, err := r.d.Setting(context.Background(), convswitch.SwitchesKey, &state); err != nil {
+		t.Fatal(err)
+	}
+	for bi := range state.Batches {
+		if state.Batches[bi].ID == restoring.BatchID {
+			state.Batches[bi].Items[0].Outcome, state.Batches[bi].Items[0].Reason = convswitch.Queued, ""
+		}
+	}
+	if err := r.d.PutSetting(context.Background(), convswitch.SwitchesKey, state); err != nil {
+		t.Fatal(err)
+	}
+	again := withSettings(t, r.f, New(Options{Hub: r.f, Store: func() Store { return r.d }, Logf: testLogf(t)}))
+	got := conversationSwitchTestItemFor(t, conversationSwitchTestDrive(t, again, restoring.BatchID, map[string]string{"fresh-chat": "switched"}), "fresh-chat")
+	if !strings.Contains(got.Reason, "cancelled") {
+		t.Fatalf("a cancel done before the crash was not recognised: %+v", got)
+	}
+	conversationSwitchTestOnSource(t, r, item, 1)
+	if n := len(conversationSwitchTestPreparations(r)); n != 0 {
+		t.Fatalf("restore prepared a conversation: %d", n)
+	}
+}
+
+func TestConversationSwitchBatchLeavesPoolAvailable(t *testing.T) {
+	const batchSize, poolSize, parallelism = 13, 8, 4
+	release := make(chan struct{})
+	var waiting, peak atomic.Int32
+	r := newConversationSwitchTestRigWithHub(t, func(inner Hub) Hub {
+		return &hubOver{Hub: inner, deviceCall: func(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+			if call.Method == "assistant.segment.prepare" {
+				n := waiting.Add(1)
+				defer waiting.Add(-1)
+				for prev := peak.Load(); prev < n && !peak.CompareAndSwap(prev, n); prev = peak.Load() {
+				}
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-release:
+				}
+			}
+			// The rig's prepare handler reads the batch through the same pool, like a node callback to the hub.
+			return inner.DeviceCall(ctx, call)
+		}}
+	})
+	var chats []string
+	for i := range batchSize {
+		chats = append(chats, fmt.Sprintf("idle-chat-%02d", i))
+	}
+	r.f.mu.Lock()
+	for _, chat := range chats {
+		r.f.known[chat] = true
+		r.f.sessions["server"] = append(r.f.sessions["server"], proto.Session{
+			MachineID: "server", SessionID: chat, Assistant: true, Agent: "claude",
+			Launcher: "sub", Status: proto.StatusIdle, State: proto.StateIdle, Rev: 100,
+		})
+	}
+	r.f.mu.Unlock()
+	body, err := json.Marshal(map[string]any{"conversation_ids": chats, "launcher": "fallback", "model": "new-model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := r.postSwitch(t, string(body))
+	if len(batch.Items) != batchSize {
+		t.Fatalf("expected %d items, got %+v", batchSize, batch)
+	}
+	outcomes := make(map[string]string, batchSize)
+	for _, item := range batch.Items {
+		if item.Outcome != "switching" {
+			t.Fatalf("idle chat did not start switching: %+v", item)
+		}
+		outcomes[item.ConversationID] = "switched"
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	// Observe pool saturation independently so the diagnostic still works when the application's pool is out of slots.
+	observer, err := pgx.Connect(ctx, os.Getenv("PERSONA_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close(context.Background())
+	swept := make(chan struct{})
+	go func() {
+		defer close(swept)
+		r.s.logicalSweep(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-swept
+		conversationSwitchTestSettle(t, r.s)
+	}()
+	var held int
+	waitFor(t, "a wave of blocked preparations or pool saturation", func() bool {
+		if err := observer.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE pid=ANY($1) AND state='idle in transaction'`, r.d.BackendPIDs()).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		return held == poolSize || waiting.Load() >= parallelism && held == 0
+	})
+	probe, stopProbe := context.WithTimeout(ctx, time.Second)
+	defer stopProbe()
+	var saved json.RawMessage
+	if found, err := r.d.Setting(probe, "assistant.conversation_switches", &saved); err != nil || !found {
+		t.Fatalf("settings read during a %d-item switch with MaxConns=%d and %d idle transactions: found=%t, err=%v", batchSize, poolSize, held, found, err)
+	}
+	if held != 0 {
+		t.Fatalf("%d transactions held while node preparation was paused", held)
+	}
+	close(release)
+	<-swept
+	conversationSwitchTestDrive(t, r.s, batch.BatchID, outcomes)
+	if got := peak.Load(); got != parallelism {
+		t.Fatalf("peak concurrent preparations = %d, want %d", got, parallelism)
+	}
+	if got := len(conversationSwitchTestPreparations(r)); got != batchSize {
+		t.Fatalf("started %d preparations for %d switches", got, batchSize)
+	}
+}
+
+func TestConversationSwitchCancelWhileWaitingForPreparation(t *testing.T) {
+	for _, method := range []string{"assistant.segment.prepare", "assistant.segment.receipt"} {
+		t.Run(method, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			entered, release := make(chan struct{}), make(chan struct{})
+			r := newConversationSwitchTestRigWithHub(t, func(inner Hub) Hub {
+				return &hubOver{Hub: inner, deviceCall: func(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+					if call.Method != method {
+						return inner.DeviceCall(ctx, call)
+					}
+					close(entered)
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-release:
+						return json.RawMessage(`{"session_id":"late-candidate","prepared":true}`), nil
+					}
+				}}
+			})
+			_, item := conversationSwitchTestStart(t, r)
+			if method == "assistant.segment.receipt" {
+				if err := r.d.PutConversationHandoff(ctx, item.Machine, item.ConversationID, item.OperationID, json.RawMessage(`{"summary":"saved handoff"}`)); err != nil {
+					t.Fatal(err)
+				}
+				if won, err := r.d.ClaimConversationPreparation(ctx, item.Machine, item.ConversationID, item.OperationID, ""); err != nil || !won {
+					t.Fatalf("preparation claim: won=%t, err=%v", won, err)
+				}
+			}
+			r.s.logicalSweep(ctx)
+			defer func() {
+				cancel()
+				conversationSwitchTestSettle(t, r.s)
+			}()
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatalf("never reached %s: %v", method, ctx.Err())
+			}
+			cancelled, err := r.d.CancelConversationSwitch(ctx, item.Machine, item.ConversationID, item.OperationID, item.ExpectedEpoch, "cancel while preparing")
+			if err != nil || !cancelled {
+				t.Fatalf("cancel while the node waited: cancelled=%t, err=%v", cancelled, err)
+			}
+			close(release)
+			conversationSwitchTestSettle(t, r.s)
+			conversationSwitchTestOnSource(t, r, item, 1)
+			candidates, err := r.d.ConversationPreparedCandidates(ctx)
+			if err != nil || len(candidates) != 1 || candidates[0].SessionID != "late-candidate" || candidates[0].OperationID != item.OperationID {
+				t.Fatalf("late preparation was not retained for cleanup: %+v, %v", candidates, err)
+			}
+			r.s.logicalSweep(ctx)
+			candidates, err = r.d.ConversationPreparedCandidates(ctx)
+			if err != nil || len(candidates) != 0 {
+				t.Fatalf("abandoned candidate was not cleaned up: %+v, %v", candidates, err)
+			}
+			for _, call := range conversationSwitchTestAllCalls(r) {
+				if call.Method == "session.close" && string(call.Params) == `{"session_id":"late-candidate"}` {
+					return
+				}
+			}
+			t.Fatal("late candidate was not closed")
+		})
+	}
+}
+
+func TestConversationSwitchAgyResumeOrHandoff(t *testing.T) {
+	for _, tc := range []struct{ loaded, chat bool }{{true, false}, {false, false}, {false, true}} {
+		loaded := tc.loaded
+		t.Run(fmt.Sprintf("loaded=%t/chat=%t", loaded, tc.chat), func(t *testing.T) {
+			r := newConversationSwitchTestRig(t)
+			launchers := agyWrapperLaunchers("path")
+			r.f.mu.Lock()
+			r.f.launcherList = launchers
+			r.f.mu.Unlock()
+			putRcLaunchers(t, r.s, map[string][]proto.Launcher{"server": launchers})
+			r.f.setSessions("server", proto.Session{SessionID: "fresh-chat", MachineID: "server", Assistant: true, Agent: "agy", Launcher: "agy", SourceKind: proto.SourceRuntime, SourceInstanceID: "agy", Status: proto.StatusIdle, State: proto.StateIdle, Rev: 100})
+			var checked atomic.Bool
+			r.f.answerNode("assistant.segment.check", func(_ string, raw json.RawMessage) (any, error) {
+				var p map[string]any
+				if err := json.Unmarshal(raw, &p); err != nil {
+					return nil, err
+				}
+				result := segmentTarget{Registered: true, Prepare: true, Engine: "agy|runtime:agy", SupervisionPolicy: true}
+				if p["resume_session"] == "fresh-chat" && p["launcher"] == "agy-wrapper" {
+					checked.Store(true)
+					if loaded {
+						result.ResumeSession = "fresh-chat"
+					}
+				}
+				return result, nil
+			})
+			if tc.chat {
+				alias, ok := r.s.models().ExecDeclFor(t.Context(), "assistant").Alias("agy-wrapper")
+				if !ok {
+					t.Fatal("missing wrapper")
+				}
+				result, err := r.s.convswitch().ChatSwitch(t.Context(), assistantwire.ChatModelSwitchReq{Target: botTarget{Kind: targetPersona, MachineID: "server", SessionID: "fresh-chat"}, MessageID: "agy-change", Patch: assistantwire.ChatModelPatch{Runtime: "agy", Channel: alias.Spec.Channel}})
+				if err != nil || result.Outcome != assistantwire.ChatSwitching || !checked.Load() {
+					t.Fatalf("resume escalation: %+v %v checked=%t", result, err, checked.Load())
+				}
+				return
+			}
+			started := r.postSwitch(t, `{"conversation_ids":["fresh-chat"],"launcher":"agy-wrapper"}`)
+			conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"fresh-chat": convswitch.Switched})
+			state, _, err := r.s.convswitch().Load(t.Context())
+			if err != nil || len(state.Batches) != 1 || len(state.Batches[0].Items) != 1 {
+				t.Fatalf("batch: %+v, %v", state, err)
+			}
+			item := state.Batches[0].Items[0]
+			level, prepares, epoch := proto.SwitchResume, 0, int64(1)
+			if !loaded {
+				level, prepares, epoch = proto.SwitchHandoff, 1, 2
+			} else if item.SummarySource != "" || item.SummaryFallback != "" {
+				t.Fatal("a successful resume must not build a handoff summary")
+			}
+			if !checked.Load() || item.Level != level || item.EpochAfter() != epoch || len(conversationSwitchTestPreparations(r)) != prepares {
+				t.Fatalf("checked=%t, item=%+v, prepares=%d", checked.Load(), item, len(conversationSwitchTestPreparations(r)))
+			}
+			conversationSwitchTestNoSyntheticMessage(t, r)
+		})
+	}
 }

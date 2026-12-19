@@ -1,5 +1,5 @@
 {
-  "truncated": "The sheet is too large. Showing the first {count} rows.",
+  "truncated": "Partial spreadsheet preview · {count} rows shown. Open the original for all cells and formatting.",
   "sheets": "Sheets",
   "sheet_n": "Sheet {n}",
   "empty": "Empty sheet",

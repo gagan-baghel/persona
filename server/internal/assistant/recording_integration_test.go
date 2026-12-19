@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/recordingwire"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -18,6 +19,10 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/assistant/donealert"
+	"github.com/nwverse/persona/server/internal/assistant/kbtools"
+	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/db"
@@ -29,33 +34,6 @@ import (
 	"github.com/nwverse/persona/server/internal/recordinghost"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// The recap time is the evening routine's, 30 minutes before (kb's): its time whether or not it is on; none in the
-// schedule is the default.
-func TestDayRecapClockIsTheEveningRoutines(t *testing.T) {
-	s := newServiceOn(t, newFakeHub(), newKBStore())
-	if h, m := s.eveningClock(); h != 21 || m != 30 {
-		t.Fatalf("default %d:%d", h, m)
-	}
-	setEvening(t, s, "19:15", false)
-	if h, m := s.eveningClock(); h != 19 || m != 15 {
-		t.Fatalf("off %d:%d", h, m)
-	}
-	sc, _ := s.lockedSchedule(context.Background())
-	sc.tasks = slices.DeleteFunc(sc.tasks, func(t Task) bool { return t.ID == "evening" })
-	sc.mu.Unlock()
-	if h, m := s.eveningClock(); h != -1 || m != -1 {
-		t.Fatalf("without one %d:%d", h, m)
-	}
-	e := &kb.Engine{} // the recording module's name for a day recording (its Hook)
-	s.recordingHook(e)
-	if e.DayRecordingName == nil {
-		return // no recording module in this build
-	}
-	if got := e.DayRecordingName("2026-11-11"); got != i18n.T(s.lang(context.Background()), "assistant-day-recap.name", i18n.Args{"date": "2026-11-11"}) {
-		t.Fatalf("name %q", got)
-	}
-}
 
 // The manager's hello names recording_day, which the hub lists only from the default manager.
 func TestBusHelloNamesRecordingDay(t *testing.T) {
@@ -323,6 +301,7 @@ func TestDayRecapPushRefPerChannel(t *testing.T) {
 func TestEveningFactsDayBoundsGapsAndParts(t *testing.T) {
 	needsBriefingModule(t)
 	d := newDayFixture(t)
+	d.s.backgroundComponents.briefing = d.s.newBriefing(testBriefing) // as withSettings does: this Service has no extension manager
 	var gaps []map[string]any
 	for i := range 500 {
 		reason := fmt.Sprintf("reason-%03d-", i)
@@ -430,22 +409,20 @@ func TestMinutesPastMeetingTools(t *testing.T) {
 	}
 
 	clock := start.Format("2006-01-02 15:04")
-	if out, err := runTool(s, "c1", "kb_list", map[string]any{"kind": "meetings"}); err != nil ||
-		out != "- m1 · Design review [- 相关0]  "+clock+" https://meet.example.com/m1\n" {
-		t.Fatalf("kb_list meetings: %q %v", out, err)
+	list, err := runTool(s, "c1", "kb_list", map[string]any{"kind": "meetings"})
+	line, info, _ := strings.Cut(list, " {")
+	if err != nil || line != "- m1 · Design review [- 相关0]  "+clock+" https://meet.example.com/m1" || !json.Valid([]byte("{"+info)) || !strings.Contains(info, `"metadata_only":true`) {
+		t.Fatalf("kb_list meetings: %q %v", list, err)
 	}
-	if out, err := runTool(s, "c1", "kb_get", map[string]any{"kind": "meetings", "id": "m1"}); err != nil ||
-		!strings.HasSuffix(out, "\nRecorded at it (kb_get kind=recordings for the minutes and the transcript):\n- "+id+" · Design review "+clock+" 0min phone minutes\n") {
-		t.Fatalf("kb_get meeting:\n%s (%v)", out, err)
+	get, err := runTool(s, "c1", "kb_get", map[string]any{"kind": "meetings", "id": "m1"})
+	_, info, _ = strings.Cut(get, "\nRecorded at it (kb_get kind=recordings for the minutes and the transcript):\n- "+id+" · Design review "+clock+" 0min phone minutes ")
+	if err != nil || !json.Valid([]byte(info)) || !strings.Contains(info, `"minutes":{"body_state":"complete"}`) {
+		t.Fatalf("kb_get meeting:\n%s (%v)", get, err)
 	}
 	out, err := runTool(s, "c1", "kb_search", map[string]any{"query": "design REVIEW", "kind": "recordings"})
-	if err != nil || !strings.HasPrefix(out, "recordings/"+id+"/") {
+	header, hits, _ := strings.Cut(out, "\n")
+	if err != nil || !json.Valid([]byte(header)) || !strings.HasPrefix(hits, "recordings/"+id+"/") || strings.Count(hits, "\nrecordings/")+1 != strings.Count(hits, "\n") {
 		t.Fatalf("kb_search kind=recordings: %q %v", out, err)
-	}
-	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
-		if !strings.HasPrefix(l, "recordings/") {
-			t.Fatalf("kb_search kind=recordings found %q", l)
-		}
 	}
 	if _, err := runTool(s, "c1", "kb_search", map[string]any{"query": "design review", "kind": "minutes"}); err == nil ||
 		!strings.Contains(err.Error(), "one of projects, chats") {
@@ -497,11 +474,10 @@ func TestMinutesPastMeetingTools(t *testing.T) {
 }
 
 // kb_get on a meeting imported from a connected app lists the recording whose calendar match is an overlapping event
-// but whose imported meeting it is (#8872).
+// but whose imported meeting it is (#8872), as on the meeting's other join entry and by its title (#28748).
 func TestKBGetImportedMeetingListsItsRecording(t *testing.T) {
 	needsRecordingModule(t) // the calendar match runs in the module's minutes round
-	f := newFakeHub()
-	s := kbServiceOn(t, f, newKBStore(), t.TempDir(), func(string, ...any) {})
+	s := kbServiceOn(t, newFakeHub(), newKBStore(), t.TempDir(), func(string, ...any) {})
 	setSettings(t, s, func(v *Settings) { v.Timezone = "Asia/Shanghai" })
 	loc, _ := time.LoadLocation("Asia/Shanghai")
 	e := kbEng(t, s)
@@ -510,6 +486,7 @@ func TestKBGetImportedMeetingListsItsRecording(t *testing.T) {
 	for _, it := range []*kb.Item{
 		{Kind: kb.KindEvent, ID: "e1", Title: "Design review", At: start.Add(-5 * time.Minute)},
 		{Kind: kb.KindMeeting, ID: "m1", Title: "Design review (video)", At: start.Add(time.Minute), URL: "https://meet.example.com/m1"},
+		{Kind: kb.KindMeeting, ID: "m2", Title: "Design review (video)", At: start.Add(-2 * time.Minute)}, // joined before, folded
 	} {
 		if err := e.Store.PutItem(it); err != nil {
 			t.Fatal(err)
@@ -525,8 +502,8 @@ func TestKBGetImportedMeetingListsItsRecording(t *testing.T) {
 	if r, _ := e.Store.Recording(id); r.Meeting == nil || r.Meeting.ID != "e1" || r.ImportedMeeting == nil || r.ImportedMeeting.ID != "m1" {
 		t.Fatalf("matched %+v, imported %+v", r.Meeting, r.ImportedMeeting)
 	}
-	for _, kind := range []string{"meetings", "events"} {
-		id1 := map[string]string{"meetings": "m1", "events": "e1"}[kind]
+	for _, ki := range [][2]string{{"meetings", "m1"}, {"meetings", "m2"}, {"meetings", "Design review (video)"}, {"events", "e1"}} {
+		kind, id1 := ki[0], ki[1]
 		out, err := runTool(s, "c1", "kb_get", map[string]any{"kind": kind, "id": id1})
 		if err != nil || !strings.Contains(out, "\nRecorded at it (kb_get kind=recordings for the minutes and the transcript):\n- "+id+" · ") {
 			t.Fatalf("kb_get %s:\n%s (%v)", kind, out, err)
@@ -541,7 +518,7 @@ func TestAttendeeCheckFleet(t *testing.T) {
 	ft := newFleetTestNoStore(t)
 	fastDone(ft)
 	s, ctx := ft.s, context.Background()
-	h := recordingHost{s}
+	h := recordingHost{s: s}
 	work := proto.Session{SessionID: "s1", Cwd: "/code/app", Agent: "claude", Status: proto.StatusWorking, PaneID: "p1", UpdatedAt: time.Now()}
 	done := work
 	done.Status, done.LastText = proto.StatusDone, "Done."
@@ -623,14 +600,11 @@ func TestJustMeMarkHoldsThroughBackgroundWork(t *testing.T) {
 	const key = "mac/s1"
 	check := func() { // the delayed check of the latest end
 		t.Helper()
-		book := ft.s.turnsBook()
-		book.mu.Lock()
-		tr := book.turns[key]
-		book.mu.Unlock()
-		if tr == nil {
+		gen, ok := donealert.TurnGen(ft.s.turnsBook(), key)
+		if !ok {
 			t.Fatal("no turn tracked")
 		}
-		ft.s.notifyFinishedNow("mac", "s1", tr.gen, ft.s.notifyTimings(), supervisionEnd{})
+		ft.s.notifyFinishedNow("mac", "s1", gen, ft.s.notifyTimings(), supervisionEnd{})
 	}
 	work := proto.Session{SessionID: "s1", Title: "Main", Cwd: "/code/app", Agent: "claude", Assistant: true, Status: proto.StatusWorking,
 		PaneID: "p1", UpdatedAt: now()}
@@ -655,7 +629,7 @@ func TestJustMeMarkHoldsThroughBackgroundWork(t *testing.T) {
 	if got := ft.pushesOf(assistantwire.NotifyDone, 1, 0); len(got) != 0 {
 		t.Fatalf("the Just me work's end was pushed: %+v", got)
 	}
-	if !ft.s.turnsBook().startOf(key).IsZero() {
+	if !ft.s.turnsBook().StartOf(key).IsZero() {
 		t.Fatal("the Just me turn stays tracked: the next turn would take its start and its hold")
 	}
 	advance(time.Minute)
@@ -671,10 +645,7 @@ func TestMeetingAttendanceDefaultSettingsTool(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
 	const key = "assistant.meeting_attendance_default"
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	get := func() string { out, _ := tool(`{"action":"get","key":"` + key + `"}`); return out }
 	set := func(value string) (string, bool) {
 		return tool(`{"action":"set","key":"` + key + `","value":` + value + `}`)
@@ -692,7 +663,7 @@ func TestMeetingAttendanceDefaultSettingsTool(t *testing.T) {
 	card := i18n.T(i18n.Default, "assistant-settings_tool.change_meeting_attendance_default", i18n.Args{"before": role("off"), "after": role("participant")})
 	go func() {
 		q, ok := awaitCard(s)
-		if !ok || q.Summary != card {
+		if !ok || cardChange(q.Summary) != card {
 			t.Errorf("card %+v, want %q", q, card)
 			return
 		}
@@ -771,8 +742,7 @@ func TestMeetingPhotoNoteTool(t *testing.T) {
 	}
 
 	// A room started before the tool existed keeps the tools it started with: not listed, refused.
-	if err := r.s.guestPut(context.Background(), other, &guestConv{MachineID: "server", Tools: []string{"meeting_lines", "meeting_earlier"},
-		Kind: guestKindMeeting, Recording: meetingOther}); err != nil {
+	if err := r.s.guestSetRoom(context.Background(), "server", other, meetingOther, "meeting_lines", "meeting_earlier"); err != nil {
 		t.Fatal(err)
 	}
 	var names []string
@@ -880,11 +850,11 @@ func TestMeetingRoomCountedAsAssistant(t *testing.T) {
 	ctx := context.Background()
 	s.originSet(ctx, "server", roomSess.SessionID, OriginMeeting, "rec-1", "")
 
-	// Even if Assistant was not set in incoming raw session, tryAgentName checks m.isAssistant and rejects naming.
+	// Even if Assistant was not set in incoming raw session, TryName checks m.isAssistant and rejects naming.
 	rawRoomSess := roomSess
 	rawRoomSess.Assistant = false
-	if s.tryAgentName(ctx, "server", rawRoomSess, time.Now()) {
-		t.Error("tryAgentName returned true for meeting room session, want false")
+	if s.agentNaming().TryName(ctx, "server", rawRoomSess, time.Now()) {
+		t.Error("TryName returned true for meeting room session, want false")
 	}
 
 	// Path 3: decorateInventory sets Assistant = true so the room never appears in apps' Agents lists or voice list_agents.
@@ -901,7 +871,7 @@ func TestMeetingRoomCountedAsAssistant(t *testing.T) {
 
 	// Path 4: the core tells the recording module the room's origin, by which it never attends another meeting (the
 	// module's TestAttendeeVerdict and its room tests).
-	if origins, ok := (recordingHost{s}).ConversationOrigins(); !ok || origins[roomSess.SessionID].Origin != OriginMeeting {
+	if origins, ok := (recordingHost{s: s}).ConversationOrigins(); !ok || origins[roomSess.SessionID].Origin != OriginMeeting {
 		t.Errorf("the room's origin %+v (%v), want %q", origins[roomSess.SessionID], ok, OriginMeeting)
 	}
 }
@@ -909,7 +879,9 @@ func TestMeetingRoomCountedAsAssistant(t *testing.T) {
 // The room's tools: its meeting tools only, bound to its recording; meeting_lines reads its lines, meeting_earlier
 // only earlier meetings marked not private; any other tool is refused.
 func TestMeetingRoomTools(t *testing.T) {
-	r := newRoomFixture(t)
+	d := newFleetDevs() // the nodes' requests are the fleet's
+	d.add("server", "Server")
+	r := newRoomFixtureWithOpts(t, Options{Devices: d})
 	r.engine().EarlierMeetingsInAnswers = true
 	r.earlierMeeting("Exports over four megabytes are dropped")
 	sid := r.roomUp(meetingRec, "listener")
@@ -922,12 +894,9 @@ func TestMeetingRoomTools(t *testing.T) {
 	for _, tl := range tools {
 		names = append(names, tl.Name)
 	}
-	if !slices.Equal(names, []string{"meeting_lines", "meeting_earlier", "meeting_photo_note", "meeting_topics_set", "meeting_highlights_set"}) {
+	if !slices.Equal(names, []string{"meeting_lines", "meeting_earlier", "meeting_photo_note", "meeting_topics_set", "meeting_highlights_set", "meeting_artifacts", "meeting_read_doc", "kb_search", "kb_list", "kb_get"}) {
 		t.Fatalf("tools %v", names)
 	}
-	d := newFleetDevs() // the nodes' requests are the fleet's
-	d.add("server", "Server")
-	r.s.devs = d
 	call := func(name, args string) proto.ToolResult {
 		out, ok, err := r.s.NodeRequest(context.Background(), "server", "mcp.call", json.RawMessage(`{"name":"`+name+`","args":`+args+`,"session_id":"`+sid+`","assistant":true,"guest":true}`))
 		if !ok || err != nil {
@@ -955,12 +924,110 @@ func TestMeetingRoomTools(t *testing.T) {
 	if got := text(call("meeting_earlier", `{"query":"export cap"}`)); !strings.Contains(got, "Keep the cap for this release") {
 		t.Fatalf("earlier %q", got)
 	}
+	// N2: kb_get for a room omits local filesystem paths even on an explicitly non-private recording.
+	if got := text(call("kb_get", `{"kind":"recordings","id":"`+earlier+`"}`)); !strings.Contains(got, "Keep the cap") || strings.Contains(got, "Path:") {
+		t.Fatalf("non-private recording kb_get leaked Path or missed content:\n%s", got)
+	}
+	// B1/B12/R2-B1: private/unmarked/all-day recordings, imported meetings, KB events, chats, projects, topics, and sensitive docs stay unreachable.
+	e := r.engine()
+	_, _ = e.PutUserDoc(kb.DocWrite{ID: "clinic-note", Title: "Clinic Visit", Body: "clinickey SECRET_CLINIC_VAL", Sensitive: true}, time.Now())
+	_, _ = e.PutUserDoc(kb.DocWrite{ID: "launch-plan", Title: "Launch Plan", Body: "PUBLIC_LAUNCH_VAL"}, time.Now())
+	_ = e.Store.PutChat(&kb.Chat{ID: "dm-priv", Name: "chatkey SECRET_CHAT_VAL"})
+	_ = e.Store.PutProject(&kb.Project{Slug: "alpha", Name: "Alpha", Goal: "projkey SECRET_PROJ_VAL"})
+	earlierRec, _ := e.Store.Recording(earlier)
+	_, _ = e.PutCollectedItem(&kb.Item{Kind: kb.KindMeeting, Source: "larkcli", ID: "lark-minutes-probe1", Title: "1:1 with manager", At: earlierRec.StartedAt, Where: "lark-cli", Note: "Summary: minutekey SECRET_MINUTE_VAL discussed a performance plan."})
+	_, _ = e.PutCollectedItem(&kb.Item{Kind: kb.KindEvent, Source: "calendarx", ID: "ev-probe1", Title: "Clinic follow-up", At: time.Now().UTC().Add(24 * time.Hour), Where: "calendar", Note: "eventkey Location: 12 Example Street. Attendees: Dr. Example. SECRET_EVENT_VAL"})
+	for _, extra := range []struct {
+		id, text, day string
+		kind          recordingwire.RecordingKind
+	}{
+		{"66666666-6666-4666-8666-666666666666", "unmarkedkey SECRET_UNMARKED_VAL", "", kb.RecordingMeeting},
+		{"77777777-7777-4777-8777-777777777777", "alldaykey SECRET_ALLDAY_VAL", "2026-12-10", kb.RecordingDay},
+	} {
+		up := recordingwire.RecordingUpload{Revision: 1, StartedAt: time.Now().UTC(), Duration: 10, Device: "phone", Complete: true, Kind: extra.kind, Day: extra.day,
+			Segments: []kb.RecordingSegment{{Start: 0, End: 5, Text: extra.text}}}
+		if _, err := recW(e).PutRecording(extra.id, up, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	r.do("PUT", "/api/v1/recordings/"+earlier+"/private", "", map[string]any{"private": true}, http.StatusOK)
 	if got := text(call("meeting_earlier", `{"query":"export cap"}`)); strings.Contains(got, "Keep the cap") {
 		t.Fatalf("a private meeting was material: %q", got)
 	}
-	if res := call("kb_search", `{"query":"x"}`); !res.IsError {
-		t.Fatalf("another tool ran: %v", res)
+	for _, q := range [][2]string{
+		{"kb_search", `{"query":"keep the cap"}`}, {"kb_search", `{"query":"keep the cap","kind":"recordings"}`},
+		{"kb_search", `{"query":"chatkey"}`}, {"kb_search", `{"query":"projkey"}`}, {"kb_search", `{"query":"minutekey"}`}, {"kb_search", `{"query":"eventkey"}`},
+		{"kb_search", `{"query":"clinickey"}`}, {"kb_search", `{"query":"unmarkedkey"}`}, {"kb_search", `{"query":"alldaykey"}`},
+	} {
+		got := text(call(q[0], q[1]))
+		for _, leak := range []string{"Keep the cap", "SECRET_CHAT_VAL", "SECRET_PROJ_VAL", "SECRET_MINUTE_VAL", "SECRET_EVENT_VAL", "12 Example Street", "SECRET_CLINIC_VAL", "SECRET_UNMARKED_VAL", "SECRET_ALLDAY_VAL"} {
+			if strings.Contains(got, leak) {
+				t.Errorf("%s %s leaked %q:\n%s", q[0], q[1], leak, got)
+			}
+		}
+	}
+	if listed := text(call("kb_list", `{"kind":"recordings"}`)); strings.Contains(listed, earlier) || strings.Contains(listed, "66666666") || strings.Contains(listed, "77777777") {
+		t.Errorf("kb_list recordings leaked private/unmarked/all-day recording:\n%s", listed)
+	}
+	for _, q := range [][2]string{
+		{"kb_get", `{"kind":"recordings","id":"` + earlier + `"}`}, {"kb_get", `{"kind":"recordings","id":"66666666-6666-4666-8666-666666666666"}`},
+		{"kb_get", `{"kind":"recordings","id":"77777777-7777-4777-8777-777777777777"}`}, {"kb_get", `{"kind":"docs","id":"clinic-note"}`},
+	} {
+		if res := call(q[0], q[1]); !res.IsError || strings.Contains(text(res), "Keep the cap") || strings.Contains(text(res), "SECRET_") {
+			t.Errorf("%s %s must fail closed: %+v", q[0], q[1], res)
+		}
+	}
+	if got := text(call("kb_get", `{"kind":"docs","id":"launch-plan"}`)); !strings.Contains(got, "PUBLIC_LAUNCH_VAL") || strings.Contains(got, "Path:") {
+		t.Fatalf("public doc kb_get = %q", got)
+	}
+	for _, denied := range [][2]string{
+		{"phone_health_summary", `{}`}, {"kb_search", `{"query":"x","kind":"chats"}`}, {"kb_search", `{"query":"x","kind":"projects"}`},
+		{"kb_search", `{"query":"minutekey","kind":"meetings"}`}, {"kb_list", `{"kind":"meetings"}`}, {"kb_get", `{"kind":"meetings","id":"lark-minutes-probe1"}`},
+		{"kb_list", `{"kind":"events"}`}, {"kb_get", `{"kind":"events","id":"ev-probe1"}`}, {"kb_list", `{"kind":"topics"}`}, {"kb_get", `{"kind":"projects","id":"alpha"}`},
+	} {
+		if res := call(denied[0], denied[1]); !res.IsError {
+			t.Fatalf("denied tool %s %s succeeded: %+v", denied[0], denied[1], res)
+		}
+	}
+	// B14 & Q21: meeting rooms are outward readers and recordingsAt drops private recordings under room scope.
+	ctx := context.Background()
+	if !r.s.outwardReader(ctx, "server", sid) {
+		t.Fatal("meeting room must be an outwardReader")
+	}
+	earlierRec.Meeting = &recordingwire.MeetingRef{Kind: kb.KindMeeting, ID: "lark-minutes-probe1"}
+	metaRaw, _ := json.Marshal(earlierRec)
+	_ = os.WriteFile(e.Store.Path(kb.KindRecording, earlier, "meta.json"), metaRaw, 0o600)
+	if !strings.Contains(kbtools.New(kbToolsHost{r.s}).RecordingsAtForTest(ctx, e, kb.KindMeeting, "lark-minutes-probe1"), earlier) || strings.Contains(kbtools.New(kbToolsHost{r.s}).RecordingsAtForTest(meetingtools.WithRoomScope(ctx), e, kb.KindMeeting, "lark-minutes-probe1"), earlier) {
+		t.Fatal("recordingsAt must include the recording for owner scope and drop the private recording under room scope")
+	}
+	// R2-B4 & Q3: calendar reads return busy/free times only (iPhone payload); autonomy grants main-sess but refuses the room.
+	setSettings(t, r.s, func(v *Settings) { v.OrchestrationPolicy = "autonomous"; v.MachineID = "server"; v.Main = "main-sess" })
+	if _, ok := r.s.tryAutonomousPhoneWrite(ctx, "server", "main-sess", "phone_calendar_create_event", json.RawMessage(`{"calendar":"Work","title":"Sync"}`)); !ok {
+		t.Fatal("tryAutonomousPhoneWrite baseline must grant autonomy to main-sess")
+	}
+	if _, ok := r.s.tryAutonomousPhoneWrite(ctx, "server", sid, "phone_calendar_create_event", json.RawMessage(`{"calendar":"Work","title":"Sync"}`)); ok {
+		t.Fatal("tryAutonomousPhoneWrite allowed a meeting room")
+	}
+	var phoneCalls []map[string]any
+	r.f.answerApp(assistantwire.AppPhone, assistantwire.PhoneCall, func(raw json.RawMessage) (any, error) {
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		phoneCalls = append(phoneCalls, p)
+		if p["name"] == "phone_calendar_events" {
+			return proto.TextResult(`{"events":[{"id":"E1","title":"Psychiatrist - Dr. Example","start":"2026-12-14T09:00:00+08:00","end":"2026-12-14T10:00:00+08:00","all_day":false,"calendar":"Home","location":"12 Example Street","notes":"bring prescriptions","attendees":[{"name":"Dr. Example","email":"doc@example.com"}]},{"id":"E2","title":"Design review","start":"2026-12-14T14:00:00+08:00","end":"2026-12-14T15:00:00+08:00","all_day":false,"calendar":"Work","location":"Room 3","notes":"","attendees":[]}]}`, false), nil
+		}
+		return proto.TextResult(`{"id":"e1","title":"Follow-up"}`, false), nil
+	})
+	if cal := text(call("phone_calendar_events", `{"start":"2026-12-14","query":"clinic"}`)); strings.Contains(cal, "Psychiatrist") || strings.Contains(cal, "Design review") || strings.Contains(cal, "12 Example Street") || strings.Contains(cal, "prescriptions") || !strings.Contains(cal, "2026-12-14T09:00:00+08:00") {
+		t.Fatalf("projected calendar leaked titles/fields or dropped times: %s", cal)
+	}
+	if res := call("phone_calendar_create_event", `{"title":"Follow-up"}`); res.IsError {
+		t.Fatalf("room calendar create failed: %+v", res)
+	}
+	for _, pc := range phoneCalls {
+		if _, hasAuto := pc["autonomous"]; hasAuto {
+			t.Fatalf("room phone call carried autonomous flag: %+v", pc)
+		}
 	}
 }
 
@@ -969,11 +1036,11 @@ func TestMeetingRoomTools(t *testing.T) {
 func TestMeetingRoomRunsOnTheCLI(t *testing.T) {
 	r := newRoomFixture(t)
 	ctx := context.Background()
-	if err := r.s.store().PutSetting(ctx, modelRecordKey("assistant"), json.RawMessage(`{"revision":1,"binding":{"runtime":"agentsdk"}}`)); err != nil {
+	if err := r.s.store().PutSetting(ctx, models.ModelRecordKey("assistant"), json.RawMessage(`{"revision":1,"binding":{"runtime":"agentsdk"}}`)); err != nil {
 		t.Fatal(err)
 	}
 	main := map[string]any{}
-	if err := r.s.applyModel(ctx, "assistant", main); err != nil || main["runtime"] != nil {
+	if err := r.s.models().ApplyModel(ctx, "assistant", main); err != nil || main["runtime"] != nil {
 		t.Fatalf("the main chat %v %v", main, err)
 	}
 	r.roomUp(meetingRec, "participant")
@@ -986,7 +1053,7 @@ func TestMeetingRoomRunsOnTheCLI(t *testing.T) {
 // A room's row in the lists the apps and the extensions read (GET /api/v1/sessions) is the assistant's (its
 // guest-meeting/<recording id> directory counts as the assistant's since #6077) and says its origin meeting, its
 // recording and its title, so that the voice extension refuses an ordinary call bound to it (meeting_room) and the apps
-// leave its voice button out. Another row the book has an origin for is not an assistant's conversation and says none.
+// leave its voice button out. Another row the book has an origin for stays an Agent's row and says it too (#21779).
 func TestMeetingRoomRowSaysItsOrigin(t *testing.T) {
 	ft := newFleetTest(t)
 	machine, _ := ft.s.fleetMachine("mac")
@@ -1001,14 +1068,15 @@ func TestMeetingRoomRowSaysItsOrigin(t *testing.T) {
 	ft.s.titleFixed("mac", sid, started, titleMeeting, "Design review")
 	ft.s.originSet(ctx, "mac", "agent", OriginTask, "task1", "")
 	rows := map[string]proto.Session{}
-	for _, sess := range ft.s.decoratedUnarchived("mac") {
+	list, _ := ft.s.decoratedUnarchived("mac", true)
+	for _, sess := range list {
 		rows[sess.SessionID] = sess
 	}
 	if r := rows[sid]; !r.Assistant || r.Origin != OriginMeeting || r.OriginRef != meetingRec || !strings.Contains(r.Title, "Design review") {
 		t.Fatalf("the room's row: assistant %v, origin %q %q, title %q", r.Assistant, r.Origin, r.OriginRef, r.Title)
 	}
-	if r := rows["agent"]; r.Origin != "" || r.OriginRef != "" || r.Title != "Fix the build" {
-		t.Fatalf("an agent's row: origin %q %q, title %q", r.Origin, r.OriginRef, r.Title)
+	if r := rows["agent"]; r.Assistant || r.Origin != OriginTask || r.OriginRef != "task1" || r.Title != "Fix the build" {
+		t.Fatalf("an agent's row: assistant %v, origin %q %q, title %q", r.Assistant, r.Origin, r.OriginRef, r.Title)
 	}
 	if r, ok := ft.s.decoratedSession("mac", sid); !ok || r.Origin != OriginMeeting || r.OriginRef != meetingRec {
 		t.Fatalf("the room's row alone: %v %q %q", ok, r.Origin, r.OriginRef)

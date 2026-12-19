@@ -45,7 +45,7 @@ function revokeProblem(error: unknown): TrustFailure {
 }
 
 function RuleDetails({ rule, machineName }: { rule: TaskTrustRule; machineName: (id: string) => string }) {
-  return <dl className="min-w-0 space-y-1 text-sm text-ink-2">
+  return <dl className="min-w-0 space-y-1 text-ink-2">
     {rule.ambiguous ? <>
       <div>{word("unresolved")}</div>
       <div><dt className="inline font-medium">{word("identifier")}: </dt><dd className="inline whitespace-pre-wrap break-all">{rule.key}</dd></div>
@@ -173,9 +173,9 @@ function TaskTrustList({ manager, context, machineName }: { manager: string; con
       <Button className="pointer-coarse:min-h-11" tone="danger" busy={!!ledger.pending} onClick={() => { if (intent) void revoke(intent); }}>{word("confirm_button")}</Button>
     </>}>
       {intent && <div className="flex flex-col gap-3">
-        <p className="text-sm text-ink-2">{word("confirm_body")}</p>
+        <p className="text-meta text-ink-2">{word("confirm_body")}</p>
         <RuleDetails rule={intent} machineName={machineName} />
-        <p className="text-sm text-ink-2">{word("scope")}</p>
+        <p className="text-meta text-ink-2">{word("scope")}</p>
       </div>}
     </Dialog>
   </>;

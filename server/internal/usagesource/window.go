@@ -24,19 +24,28 @@ func KindMinutes(kind string) (minutes int, ok bool) {
 	return min, ok
 }
 
+func unitMinutes(s string) (int, bool) {
+	m := lengthKind.FindStringSubmatch(s)
+	if m == nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(m[1])
+	unit := map[string]int{"m": 1, "h": 60, "d": 1440, "w": 10080}[m[2]]
+	// The one-year cap is on the length, not on the count: "53w" is longer than a year. Bounding n by the cap over
+	// the unit keeps n*unit within the cap, so it cannot overflow even a 32-bit int.
+	if err == nil && n > 0 && n <= 366*1440/unit {
+		return n * unit, true
+	}
+	return 0, false
+}
+
 // splitKind returns the window length in kind and the words left over once the length words are taken out (the model
 // a scoped window is for, when the gateway did not say it).
 func splitKind(kind string) (minutes int, rest string, ok bool) {
 	k := strings.ToLower(strings.TrimSpace(kind))
-	if m := lengthKind.FindStringSubmatch(k); m != nil {
-		n, err := strconv.Atoi(m[1])
-		unit := map[string]int{"m": 1, "h": 60, "d": 1440, "w": 10080}[m[2]]
-		// The one-year cap is on the length, not on the count: "53w" is longer than a year. Bounding n by the cap over
-		// the unit keeps n*unit within the cap, so it cannot overflow even a 32-bit int.
-		if err == nil && n > 0 && n <= 366*1440/unit {
-			return n * unit, "", true
-		}
-		return 0, "", false
+	if lengthKind.MatchString(k) {
+		min, ok := unitMinutes(k)
+		return min, "", ok
 	}
 	words := strings.FieldsFunc(k, func(r rune) bool { return r == '_' || r == '-' || r == ' ' || r == '.' || r == ':' })
 	var left []string
@@ -48,19 +57,23 @@ func splitKind(kind string) (minutes int, rest string, ok bool) {
 		case minutes != 0:
 		case w == "five" && i+1 < len(words) && (words[i+1] == "hour" || words[i+1] == "hours"):
 			n, skip = 300, 1
-		case w == "5h" || w == "fivehour" || w == "5hour":
+		case w == "fivehour" || w == "5hour":
 			n = 300
 		case w == "hourly" || w == "hour":
 			n = 60
 		case w == "daily" || w == "day":
 			n = 1440
-		case w == "weekly" || w == "week" || w == "7d" || (w == "seven" && i+1 < len(words) && words[i+1] == "day"):
+		case w == "weekly" || w == "week" || (w == "seven" && i+1 < len(words) && (words[i+1] == "day" || words[i+1] == "days")):
 			n = 10080
 			if w == "seven" {
 				skip = 1
 			}
-		case w == "monthly" || w == "month" || w == "30d":
+		case w == "monthly" || w == "month":
 			n = 43200
+		default:
+			if m, ok := unitMinutes(w); ok {
+				n = m
+			}
 		}
 		if n != 0 {
 			minutes = n

@@ -6,11 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestModelProbeVerifiesForwardingAfterEnvironmentUnset(t *testing.T) {
@@ -48,13 +45,6 @@ fixed_both() { command claude --model requested-model --model fixed-model "$@" }
 	}
 }
 
-func TestManagedModelOverrideRemovesDuplicateFlags(t *testing.T) {
-	got := withoutModelArgs([]string{"--model=old", "--verbose", "--model", "old", "--permission-mode", "acceptEdits"})
-	if !slices.Equal(got, []string{"--verbose", "--permission-mode", "acceptEdits"}) {
-		t.Fatalf("%v", got)
-	}
-}
-
 // scriptLauncherHome is a home whose shells define scriptcc as the hub's `ca` is: a function that runs a script of its
 // own, which execs the agent by its absolute path (/usr/bin/true stands in for claude: nothing starts). The probe's
 // stubs never see it. fixedcc is seen and pins its own model.
@@ -78,10 +68,7 @@ func scriptLauncherHome(t *testing.T) string {
 	return home
 }
 
-// A send that names a model goes through a launcher the probe cannot see into, as it did before the check (the model
-// as --model): it used to fail with "did not start an agent when tried", and the assistant on such a launcher could
-// not be sent anything. Its page says what cannot be seen. A launcher that is seen and pins another model is still
-// refused.
+// A model check refuses an unobservable launcher; read-only discovery still explains what could not be seen.
 func TestModelCheckOfALauncherThroughAScript(t *testing.T) {
 	home := scriptLauncherHome(t)
 	n, _ := testNode(t)
@@ -89,10 +76,10 @@ func TestModelCheckOfALauncherThroughAScript(t *testing.T) {
 	if _, err := n.launcherProbe(context.Background(), "scriptcc"); !errors.Is(err, errProbeUnseen) {
 		t.Fatalf("probe: %v", err)
 	}
-	if agent, err := n.launcherModelCheck(context.Background(), "scriptcc", "m-1"); err != nil || agent != "claude" {
+	if agent, err := n.launcherModelCheck(context.Background(), "scriptcc", "m-1"); err == nil || agent != "" || !strings.Contains(err.Error(), "probe did not answer") {
 		t.Fatalf("check: %q %v", agent, err)
 	}
-	if d := n.launcherProbeCached(context.Background(), "scriptcc"); d.Agent != "claude" || !strings.Contains(d.Error, "看不出") {
+	if d, _ := n.launcherProbeCached(context.Background(), "scriptcc"); d.Agent != "claude" || !strings.Contains(d.Error, "看不出") {
 		t.Fatalf("page %+v", d)
 	}
 	if _, err := n.launcherModelCheck(context.Background(), "fixedcc", "m-1"); err == nil || !strings.Contains(err.Error(), "固定了模型") {
@@ -100,24 +87,16 @@ func TestModelCheckOfALauncherThroughAScript(t *testing.T) {
 	}
 }
 
-// An agent started with a model through such a launcher starts, the model passed to it.
+// Discovery may describe an opaque wrapper, but a start cannot assume its agent or profile.
 func TestHerdrStartWithAModelThroughAScriptLauncher(t *testing.T) {
 	home := scriptLauncherHome(t)
 	n, f, nodeHome := herdrNode(t)
 	n.home = home
 	cwd := mkdir(t, filepath.Join(nodeHome, "proj"))
-	f.reply("workspace.list", map[string]any{"workspaces": []any{map[string]any{"workspace_id": "w1", "label": "proj"}}})
-	startHerdr(f, "w1:p2", proto.StatusIdle)
-	f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": "w1:p2"}})
-	f.screenSteps("w1:p2", isKeys(), screenFixture(t, "claude-2.1.312-empty-162.txt"))
-	if _, err := request(t, n, "session.start", map[string]any{"session_id": startID, "cwd": cwd, "launcher": "scriptcc", "model": "m-1",
-		"async": true}); err != nil {
-		t.Fatalf("refused: %v", err)
+	if _, err := request(t, n, "session.start", map[string]any{"session_id": startID, "cwd": cwd, "launcher": "scriptcc", "model": "m-1"}); err == nil || !strings.Contains(err.Error(), "probe did not answer") {
+		t.Fatalf("unobservable launcher was not refused: %v", err)
 	}
-	waitCalls(t, f, "pane.send_input", 1)
-	typed := strings.Join(f.trace("pane.send_input"), "\n")
-	if !strings.Contains(typed, `"text":`+jsonPrefix(inAgentEnv(n.dir, "HERDR_AGENT=claude scriptcc --session-id "+startID, shellQuote))) ||
-		!strings.Contains(typed, "--model m-1") {
-		t.Fatalf("typed %s", typed)
+	if typed := f.trace("pane.send_input"); len(typed) != 0 {
+		t.Fatalf("refused start delivered input: %v", typed)
 	}
 }

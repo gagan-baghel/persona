@@ -40,9 +40,8 @@ final class DefaultLayoutTests: XCTestCase {
 
     @MainActor func testAppearanceHasOnlySupportedChoices() {
         let app = launch(tab: "settings")
-        XCTAssertTrue(app.openSettingsAdvancedPage(), "no Settings › Advanced:\n\(app.debugDescription)")
-        let appearance = app.settingsAdvancedRow("settings-appearance")
-        XCTAssertTrue(appearance.exists)
+        let appearance = app.settingsEntry("settings-appearance")
+        XCTAssertTrue(appearance.exists, "no Appearance & Navigation on the Settings home:\n\(app.debugDescription)")
         appearance.tap()
         let style = element("settings-style", in: app)
         XCTAssertTrue(style.waitForExistence(timeout: 15))

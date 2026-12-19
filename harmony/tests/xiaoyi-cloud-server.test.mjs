@@ -101,9 +101,10 @@ function createMockHubServer({ recordingEnabled = true, rejectAuth = false, wate
             interactions: [{ id: 'dec-1', kind: 'permission', status: 'open', summary: 'Run deploy script' }]
           })
         );
-      } else if (req.url === '/api/v1/todos' && req.method === 'POST') {
+      } else if ((req.url === '/api/v1/todos' || req.url === '/api/v1/tasks') && req.method === 'POST') {
         const parsed = JSON.parse(body);
-        res.end(JSON.stringify({ todo: { id: 'todo-9', title: parsed.title } }));
+        const record = { id: 'todo-9', title: parsed.title };
+        res.end(JSON.stringify(req.url === '/api/v1/tasks' ? { task: record } : { todo: record }));
       } else if (req.url === '/api/v1/assistant/health/intake?space=health' && req.method === 'GET') {
         res.end(
           JSON.stringify({

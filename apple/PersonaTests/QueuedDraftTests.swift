@@ -60,3 +60,42 @@ struct QueuedDraftTests {
         #expect(d.wordsOnly)
     }
 }
+
+/// A queued message that leads with quotes or comments is read as its sent bubble reads them (#27291): its row and the
+/// folded queue's line draw each as a quote line, VoiceOver hears them in words, and none shows its `> Comment 1` block.
+@MainActor struct QueuedQuoteTests {
+    private let standIns: Set<String> = ["参考上面的内容。"] // i18n-ignore
+
+    @Test func leadingCommentsAreReadAsTheSentBubbleReadsThem() {
+        let comments = [MessageComment(quoted: "评测接入对齐报告", note: "排进待办"), // i18n-ignore
+                        MessageComment(quoted: "基准测试认领\n第二周", note: "接一下我们的部分")] // i18n-ignore
+        let draft = QueuedDraft(MessageComments.message(comments, text: "周五前提醒我"), standIns: standIns) // i18n-ignore
+        let lead = QueuedQuote.lead(draft.text)
+        #expect(lead?.quotes == [QueuedQuote(icon: Theme.Icon.quote, quoted: "评测接入对齐报告", note: "排进待办"), // i18n-ignore
+                                 QueuedQuote(icon: Theme.Icon.quote, quoted: "基准测试认领 第二周", note: "接一下我们的部分")]) // i18n-ignore
+        #expect(lead?.rest == "周五前提醒我") // i18n-ignore
+        // the whole message stays what Take Back to Edit and Copy give back
+        #expect(draft.text.hasPrefix("> Comment 1"))
+    }
+
+    @Test func aPlainQuoteLeadsAndWordsThatDoNotStartWithOneHaveNone() {
+        let lead = QueuedQuote.lead("> 周三的会\n> 挪到周四\n\n通知参会的人") // i18n-ignore
+        #expect(lead?.quotes == [QueuedQuote(icon: Theme.Icon.quote, quoted: "周三的会 挪到周四", note: "")]) // i18n-ignore
+        #expect(lead?.rest == "通知参会的人") // i18n-ignore
+        #expect(QueuedQuote.lead("第一行\n> 后面的引用") == nil) // i18n-ignore
+    }
+
+    /// What it quotes is cut by columns, a Chinese character taking two, so a note always has room beside it.
+    @Test func whatItQuotesIsCutByColumns() {
+        #expect(QueuedQuoteLine.cut("评测接入对齐报告截止下周一") == "评测接入对齐…") // i18n-ignore
+        #expect(QueuedQuoteLine.cut("Release notes draft") == "Release note…")
+        #expect(QueuedQuoteLine.cut("评测 v2") == "评测 v2") // i18n-ignore
+    }
+
+    @Test func voiceOverHearsTheQuotesInWordsNotTheirBlocks() {
+        let q = MessageComments.message([MessageComment(quoted: "评测接入对齐报告", note: "排进待办")], text: "") // i18n-ignore
+        let spoken = QueuedWords.spoken(QueuedDraft(q, standIns: standIns))
+        #expect(!spoken.contains("Comment") && !spoken.contains("Selected text") && !spoken.contains(">"))
+        #expect(spoken.contains("评测接入对齐报告") && spoken.contains("排进待办")) // i18n-ignore
+    }
+}

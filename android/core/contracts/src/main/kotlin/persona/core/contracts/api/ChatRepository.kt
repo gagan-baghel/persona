@@ -9,6 +9,13 @@ import persona.core.contracts.TailBranch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
+/** Classification of a `/items` page-load failure so the chat UI can show accurate localized recovery copy. */
+enum class ItemsErrorKind {
+    Timeout,
+    Failed,
+    Unavailable,
+}
+
 data class ChatSnapshot(
     val items: List<Item> = emptyList(),
     val loading: Boolean = true,
@@ -24,12 +31,33 @@ data class ChatSnapshot(
     val streamingItemIds: Set<String> = emptySet(),
     /** Current text for streaming items. Structural observation leaves their row's Item at the last structural event. */
     val liveText: Map<String, StateFlow<String>> = emptyMap(),
+    /**
+     * Maps stable UI display IDs (such as `realtime-delta:...`) to their settled canonical server transcript IDs.
+     * UI rows stay keyed by display ID to avoid list flicker, while server-keyed lookups resolve through this map.
+     */
+    val canonicalItemIds: Map<String, String> = emptyMap(),
     val history: String? = null,
     val recordedTurnDurations: Map<String, Long> = emptyMap(),
     /** The oldest page boundary can survive in the cache before a fresh subscription verifies the latest items. */
     val olderBoundaryKnown: Boolean = verified,
     /** Detached read-only branches from pure rewinds with no replacement message yet (#18238). */
     val tailBranches: List<TailBranch> = emptyList(),
+    /** Non-null when loading the latest `/items` page failed and the tail is still empty or unanchored. */
+    val pageError: String? = null,
+    /** Classification matching [pageError]; null when [pageError] is null. */
+    val pageErrorKind: ItemsErrorKind? = null,
+    /** True only after an authoritative (non-fallback) latest page or catch-up committed for the active session. */
+    val anchored: Boolean = verified,
+    /** True when the displayed items came from a degraded `fallback: true` page. */
+    val partial: Boolean = false,
+    /** True while an explicit or scheduled `/items` retry is in flight. */
+    val retrying: Boolean = false,
+    /** True while a bounded short-backoff auto-retry timer is armed for a retryable `/items` failure. */
+    val autoRetryPending: Boolean = false,
+    /** Incremented each time an authoritative (non-fallback) latest/reload page commits for this chat. */
+    val pageEpoch: Long = 0L,
+    /** True when live pushes or incremental catch-up items arrived after the last authoritative latest page. */
+    val liveUpdatedAfterPage: Boolean = false,
 )
 
 interface ChatRepository {
@@ -37,6 +65,10 @@ interface ChatRepository {
     fun observe(session: SessionKey): Flow<ChatSnapshot>
 
     suspend fun loadOlder(session: SessionKey)
+    /** Explicitly retries loading the latest `/items` page (cancelling any pending auto-retry backoff). */
+    suspend fun retryLatest(session: SessionKey) = Unit
+    /** Bounded full-page reread to confirm an apparently empty settled turn without flashing retry banners. */
+    suspend fun confirmLatest(session: SessionKey) = Unit
     /** One read-only page of an earlier engine's transcript. Null only when the hub explicitly reports it gone. */
     suspend fun earlierEnginePage(session: SessionKey, beforeSeq: Int?): ItemsResponse? =
         throw UnsupportedOperationException("Earlier engine history unavailable")
@@ -51,6 +83,10 @@ interface ChatRepository {
      * cannot read a range on its own.
      */
     suspend fun loadRange(session: SessionKey, fromSeq: Int, throughSeq: Int): List<Item> = emptyList()
+
+    /** One authorized page of the history generation named by a compact handoff. */
+    suspend fun handoffRangePage(session: SessionKey, fromSeq: Int, throughSeq: Int, history: String?): ItemsResponse =
+        throw UnsupportedOperationException("Handoff source unavailable")
 
     /** Implementations fetch authenticated bytes; presentation owns decoding and caching. */
     suspend fun loadImage(session: SessionKey, itemId: String): ByteArray =

@@ -53,6 +53,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
     const path = String(input);
     if (path === "/api/v1/assistant/tasks") return Promise.resolve(json({ tasks: [task] }));
+    if (path === "/api/v1/assistant/watches") return Promise.resolve(json({ watches: [], counts: { active: 0, paused: 0, completed: 0, total: 0 } }));
     if (path === "/api/v1/assistant/runs") return Promise.resolve(json({ runs: [run] }));
     if (path.startsWith("/api/v1/assistant/runs?ref=")) return Promise.resolve(json({ runs: [run] }));
     if (path === "/api/v1/model-config") return Promise.resolve(json({ providers: [] }));

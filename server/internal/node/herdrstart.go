@@ -31,6 +31,13 @@ import (
 // can turn it off per machine (hub.json machines[].herdr_autostart false), and then herdr stays down after
 // `herdr server stop` as before.
 
+// herdrRecycleFlight tracks an in-flight classic-herdr recycle so concurrent pane_not_found starts wait for it
+// instead of probing the still-dying degraded server socket.
+type herdrRecycleFlight struct {
+	done chan struct{}
+	err  error
+}
+
 // herdrStarter is the node's state of starting herdr.
 type herdrStarter struct {
 	mu   sync.Mutex  // one start at a time
@@ -40,9 +47,11 @@ type herdrStarter struct {
 	init sync.Once
 	// started is the socket of a server this node process started itself (startHerdr); n.hstart.mu.
 	started string
-	// lastRecycle is when the #19711 pane_not_found recovery last stopped/restarted the classic server; n.hstart.mu.
-	// It rate-limits recycling so a burst of concurrent failed starts shares one recycle.
+	// lastRecycle is when the #19711 pane_not_found recovery last successfully stopped and restarted the classic
+	// server; recycle holds the currently in-flight recycle so concurrent failed starts share it. Both guarded by
+	// n.hstart.mu.
 	lastRecycle time.Time
+	recycle     *herdrRecycleFlight
 }
 
 func (s *herdrStarter) saidCh() chan struct{} {
@@ -127,7 +136,7 @@ func (n *Node) ensureHerdr(ctx context.Context, why string) error {
 		return nil
 	}
 	h, ok := n.hosts.Get(host.Herdr).(*herdrHost)
-	if !ok || h.c == nil || n.hstart.off.Load() {
+	if !ok || h.Client() == nil || n.hstart.off.Load() {
 		return nil
 	}
 	return n.startOrInstallHerdr(ctx, h, why, n.hinstall.auto.Load()) // hub.json machines[].herdr_autoinstall
@@ -141,18 +150,18 @@ func (n *Node) startHerdrServer(ctx context.Context) (map[string]any, error) {
 		return nil, fmt.Errorf("这台电脑没有启用 herdr 引擎")
 	}
 	h, ok := n.hosts.Get(host.Herdr).(*herdrHost)
-	if !ok || h.c == nil {
+	if !ok || h.Client() == nil {
 		return nil, fmt.Errorf("这台电脑没有 herdr")
 	}
 	if err := n.startOrInstallHerdr(ctx, h, "the user asked for it", true); err != nil { // the user's "Start" installs it
 		return nil, err
 	}
-	return map[string]any{"running": herdrAlive(ctx, h.c.Socket)}, nil
+	return map[string]any{"running": herdrAlive(ctx, h.Client().Socket)}, nil
 }
 
 // startHerdr starts herdr's server unless it already answers or its probe timed out (busy), whatever asked for it.
 func (n *Node) startHerdr(ctx context.Context, h *herdrHost, why string) error {
-	sock := h.c.Socket
+	sock := h.Client().Socket
 	if running, known := herdrProbe(ctx, sock); running {
 		return nil
 	} else if !known {
@@ -182,12 +191,12 @@ func (n *Node) startHerdr(ctx context.Context, h *herdrHost, why string) error {
 		n.logf("herdr: probe timed out on %s (%s); leaving server alone", sock, why)
 		return errHerdrBusy
 	}
-	bin := findHerdr(ctx, h.c.Bin)
+	bin := findHerdr(ctx, h.Client().Bin)
 	if bin == "" {
 		n.logf("herdr: not running and not installed, not started (%s)", why)
 		return errHerdrNotInstalled
 	}
-	n.logf("herdr: not running, starting its server (%s): %s%s", why, bin, sessionNote(h.c.Session))
+	n.logf("herdr: not running, starting its server (%s): %s%s", why, bin, sessionNote(h.Client().Session))
 	start := time.Now()
 	exited, err := launchHerdr(ctx, bin, sock)
 	if err != nil {
@@ -246,7 +255,7 @@ func herdrBinary(ctx context.Context, bin string) string {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	out, err := loginShell(ctx, "command -v "+shellQuote(bin)).Output()
+	out, err := loginShell(ctx, localCommandPath(bin)).Output()
 	if err != nil {
 		return ""
 	}

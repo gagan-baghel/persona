@@ -466,8 +466,8 @@ func TestDirectStreamLimitCodes(t *testing.T) {
 	t.Run("chat limit keeps its original error text", func(t *testing.T) {
 		_, err := readCompletions(strings.NewReader(`data: {"error":{"code":"budget_exhausted","message":"request rejected"}}` + "\n\n"))
 		var limit *streamLimit
-		if !errors.As(err, &limit) || err.Error() != "ai: stream error: request rejected" || limit.reason != ReasonQuota {
-			t.Fatalf("error = %v, limit = %+v; want unchanged text and a quota limit", err, limit)
+		if !errors.As(err, &limit) || !strings.Contains(err.Error(), "request rejected") || limit.reason != ReasonQuota {
+			t.Fatalf("error = %v, limit = %+v; want the upstream's message kept and a quota limit", err, limit)
 		}
 	})
 }

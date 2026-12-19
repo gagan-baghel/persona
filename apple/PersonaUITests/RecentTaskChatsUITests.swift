@@ -120,6 +120,7 @@ final class RecentTaskChatsUITests: XCTestCase {
             shot("all-chats-older-hub")
             app.terminate()
             launch(["-openAssistantPage", "profile"])
+            app.openAssistantProfileChatSettings()
             // where the switch would be: under Task Notifications, over Suggest the Next Message
             let quiet = app.switches["assistant-main-tasks-quiet"].firstMatch
             scroll(to: quiet)
@@ -150,6 +151,7 @@ final class RecentTaskChatsUITests: XCTestCase {
         // Assistant Profile has the same setting, on; turning it off there is the hub's too.
         app.terminate()
         launch(["-openAssistantPage", "profile"])
+        app.openAssistantProfileChatSettings()
         scroll(to: profileSwitch)
         XCTAssertTrue(profileSwitch.exists, "Assistant Profile has no Show Scheduled Task Chats:\n\(app.debugDescription)")
         XCTAssertEqual(profileSwitch.value as? String, "1", "the profile's switch is not on")

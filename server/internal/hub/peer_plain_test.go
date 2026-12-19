@@ -23,9 +23,7 @@ func TestMeshPlaintextLink(t *testing.T) {
 	if l == nil {
 		t.Fatal("no link")
 	}
-	a.h.mesh.mu.Lock()
-	row := a.h.mesh.peers[hubB]
-	a.h.mesh.mu.Unlock()
+	row, _ := a.h.pairedWith(hubB)
 	if row.FP != "" || len(row.Endpoints) == 0 || !isPlainEndpoint(row.Endpoints[0]) {
 		t.Fatalf("pairing kept %+v", row)
 	}
@@ -50,9 +48,7 @@ func TestMeshPlaintextNotAllowed(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	code, err := b.h.newPeerCode(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	meshNoError(t, err)
 	for _, mh := range []*testHub{elsewhere, off} {
 		if _, err := mh.h.joinPeer(ctx, code.Code); !errors.Is(err, errPlainNotAllowed) {
 			t.Fatalf("%s joined a plaintext hub: %v", mh.h.cfg.Name, err)
@@ -80,12 +76,7 @@ func TestPlainPeerRequest(t *testing.T) {
 	h.cfg.Mesh.Plaintext.Allow = []string{"198.51.100.0/24", "192.0.2.9"}
 	gw := netip.MustParseAddr("192.0.2.9")
 	h.admin.gateways = func() []netip.Addr { return []netip.Addr{gw} }
-	for _, tc := range []struct {
-		name, method, path, remote string
-		tls                        bool
-		status                     int
-		code                       string
-	}{
+	for _, tc := range []networkAccessCase{
 		{"allowed link", "GET", peerPath, "198.51.100.7:1", false, 401, ""}, // past the gate: the credential is wrong
 		{"allowed pairing", "POST", peerPairPath, "198.51.100.7:1", false, 401, ""},
 		{"other path", "GET", "/api/v1/machines", "198.51.100.7:1", false, 403, "tls_required"},
@@ -115,26 +106,23 @@ func TestPlainEndpointsRankAndDial(t *testing.T) {
 		t.Fatalf("ranked %q", got)
 	}
 	h := newTestHub(t)
-	if d := h.peerDialable(got); !slices.Equal(d, want[:2]) {
-		t.Fatalf("plaintext off still dials %q", d)
-	}
-	h.cfg.Mesh.Plaintext.Allow = []string{"2001:db8::/32"}
-	if d := h.peerDialable(got); !slices.Equal(d, want) { // names are checked once resolved
-		t.Fatalf("dialable %q", d)
-	}
-	h.cfg.Mesh.Plaintext.Allow = []string{"203.0.113.0/24"}
-	if d := h.peerDialable(got); !slices.Equal(d, []string{want[0], want[1], want[3]}) {
-		t.Fatalf("dialable %q", d)
+	for _, tc := range []struct {
+		allow, dialable []string
+	}{
+		{nil, want[:2]},
+		{[]string{"2001:db8::/32"}, want},
+		{[]string{"203.0.113.0/24"}, []string{want[0], want[1], want[3]}},
+	} {
+		h.cfg.Mesh.Plaintext.Allow = tc.allow
+		if dialable := h.peerDialable(got); !slices.Equal(dialable, tc.dialable) {
+			t.Fatalf("allowed %v: dialable %q, want %q", tc.allow, dialable, tc.dialable)
+		}
 	}
 	if _, err := h.plainPeerDial(context.Background(), nil, "tcp", "[2001:db8::5]:18660"); !errors.Is(err, errPlainNotAllowed) {
 		t.Fatalf("dialed an address not allowed: %v", err)
 	}
-	if u := peerWSURL("http://192.0.2.1:18660", peerPath); u != "ws://192.0.2.1:18660/api/v1/peer" {
-		t.Fatal(u)
-	}
-	if u := peerWSURL("https://192.0.2.1:18662", peerPath); u != "wss://192.0.2.1:18662/api/v1/peer" {
-		t.Fatal(u)
-	}
+	meshEqual(t, "plaintext WebSocket", peerWSURL("http://192.0.2.1:18660", peerPath), "ws://192.0.2.1:18660/api/v1/peer")
+	meshEqual(t, "TLS WebSocket", peerWSURL("https://192.0.2.1:18662", peerPath), "wss://192.0.2.1:18662/api/v1/peer")
 	h.cfg.Mesh.Plaintext.Advertise = []string{"http://hub.example.com:18660/", "https://hub.example.com", "http://u@x:1", "http://x:1/path"}
 	if e := h.plainEndpoints(); !slices.Equal(e, []string{"http://hub.example.com:18660"}) {
 		t.Fatalf("advertised %q", e)
@@ -143,9 +131,7 @@ func TestPlainEndpointsRankAndDial(t *testing.T) {
 
 func TestPlainRules(t *testing.T) {
 	r, err := parsePlainRules([]string{"192.0.2.*", "198.51.*.*", "198.51.100.7", "2001:db8::/32", "*.Example.com", "hub.example.org."})
-	if err != nil {
-		t.Fatal(err)
-	}
+	meshNoError(t, err)
 	want := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.51.0.0/16"),
 		netip.MustParsePrefix("198.51.100.7/32"), netip.MustParsePrefix("2001:db8::/32")}
 	if !slices.Equal(r.prefixes, want) || r.any || !slices.Equal(r.names, []string{"*.example.com", "hub.example.org"}) {
@@ -183,9 +169,7 @@ func TestPlainRules(t *testing.T) {
 // allowed itself.
 func TestPlainPeerDialByName(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	meshNoError(t, err)
 	defer ln.Close()
 	go func() {
 		for {

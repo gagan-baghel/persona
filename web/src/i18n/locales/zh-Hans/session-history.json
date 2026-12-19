@@ -7,7 +7,7 @@
   "all_agents": "所有 Agent 类型",
   "earlier": "更早",
   "empty": "暂无已结束的会话。",
-  "older_search": "当前 hub 仅支持搜索标题和预览。更新 hub 后即可搜索完整对话内容。",
+  "older_search": "当前 Persona 服务器仅支持搜索标题和预览。更新 Persona 服务器后即可搜索完整对话内容。",
   "open_terminals": "浏览标签页",
   "resume_named": "恢复 {title}"
 }

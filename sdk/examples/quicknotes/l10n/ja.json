@@ -1,3 +1,10 @@
-{"name": "クイックメモ",
- "description": "Persona Core を変更せずに機能を追加するサンプル：短いメモのページ、アプリ向けのルート、hub の機能フラグ。",
- "ui": {"quicknotes": "クイックメモ"}}
+{
+  "name": "クイックメモ",
+  "description": "Persona Core を変更せずに機能を追加するサンプル：短いメモのページ、アプリ向けのルート、hub の機能フラグ。",
+  "ui": {"quicknotes": "クイックメモ"},
+  "mcp_tools": {
+    "quicknotes_find": {
+      "description": "指定したすべての語を含むクイックメモを探します（大文字小文字は区別しません）。新しい順に最大 20 件。"
+    }
+  }
+}

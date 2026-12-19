@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -12,27 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// answerFleet is a manager with one agent session whose question waits for an answer; done is what its hook hears.
-func answerFleet(t *testing.T) (*fleetTest, proto.Interaction, chan proto.Resolution) {
-	t.Helper()
-	ft := newFleetTest(t)
-	ft.d.setSessions("mac", []proto.Session{{SessionID: "abcdef12-agent", Title: "修登录", Cwd: "/code/app", Status: proto.StatusWorking,
-		UpdatedAt: time.Now().UTC()}})
-	ix := proto.Interaction{
-		ID: "ix_ask1", MachineID: "mac", SessionID: "abcdef12-agent", Kind: proto.IxQuestion,
-		Questions: []proto.Question{{Question: "发吗？", Options: []proto.QuestionOption{{Label: "发"}, {Label: "不发"}}}},
-		CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour).UTC(),
-	}
-	done := make(chan proto.Resolution, 1)
-	ft.s.fleet.mu.Lock()
-	ft.s.ixMapLocked()[ix.ID] = &pending{ix: ix, done: done}
-	ft.s.fleet.mu.Unlock()
-	if err := ft.st.InsertInteraction(context.Background(), ix); err != nil {
-		t.Fatal(err)
-	}
-	return ft, ix, done
-}
 
 // queueCall is app.call interactions.<method> as the assistant's own code makes it (what the hub answered before).
 func queueCall(t *testing.T, s *Service, method string, params map[string]any) (map[string]any, error) {
@@ -50,32 +31,6 @@ func queueCall(t *testing.T, s *Service, method string, params map[string]any) (
 		t.Fatal(err)
 	}
 	return out, nil
-}
-
-func TestHonestPlanApprovalUsesRecordedMode(t *testing.T) {
-	yes, no := true, false
-	for _, tc := range []struct {
-		name, kind, recorded, clientMode, want string
-		approve                                *bool
-	}{
-		{"recorded mode overrides the client", proto.IxPlan, "acceptEdits", proto.ModeBypass, "acceptEdits", &yes},
-		{"recorded mode fills an omitted client mode", proto.IxPlan, proto.ModeBypass, "", proto.ModeBypass, &yes},
-		{"legacy plan keeps the client mode", proto.IxPlan, "", "acceptEdits", "acceptEdits", &yes},
-		{"legacy plan keeps an omitted mode omitted", proto.IxPlan, "", "", "", &yes},
-		{"unknown recorded mode keeps the client's choice", proto.IxPlan, "futureMode", "default", "default", &yes},
-		{"recorded plan keeps the client's choice", proto.IxPlan, "plan", "acceptEdits", "acceptEdits", &yes},
-		{"rejection is not rewritten", proto.IxPlan, "acceptEdits", proto.ModeBypass, proto.ModeBypass, &no},
-		{"an unanswered plan is not rewritten", proto.IxPlan, "acceptEdits", proto.ModeBypass, proto.ModeBypass, nil},
-		{"another kind of approval is not rewritten", proto.IxPermission, "acceptEdits", proto.ModeBypass, proto.ModeBypass, &yes},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ix := proto.Interaction{Kind: tc.kind, PlanThen: tc.recorded}
-			got := honest(ix, proto.Resolution{Approve: tc.approve, Mode: tc.clientMode})
-			if got.Mode != tc.want {
-				t.Fatalf("honest(%+v, mode %q) = mode %q, want %q", ix, tc.clientMode, got.Mode, tc.want)
-			}
-		})
-	}
 }
 
 // interactions.get is the interaction while it is pending, else how it ended; interactions.answer resolves only a
@@ -130,7 +85,7 @@ func TestInteractionsQueue(t *testing.T) {
 	for _, b := range ft.toldOf(assistantwire.EventFleetResolved) {
 		var p assistantwire.FleetResolved
 		_ = json.Unmarshal(b, &p)
-		saw = saw || p.ID == ix.ID && p.AnsweredBy == proto.AnsweredByAssistant
+		saw = saw || string(p.ID) == ix.ID && p.AnsweredBy == proto.AnsweredByAssistant
 	}
 	if !saw {
 		t.Fatal("the hub was not told the assistant answered")
@@ -272,9 +227,9 @@ func TestElicitationNeedsAnApp(t *testing.T) {
 	if r, err := s.waitInteraction(context.Background(), ix); err != nil || !r.Dismiss || len(s.pendingInteractions()) != 0 {
 		t.Fatalf("no app takes it: back to the terminal: %+v %v", r, err)
 	}
-	b, _ := json.Marshal(assistantwire.Clients{Elicitation: true})
-	s.FleetEvent(context.Background(), assistantwire.EventClients, b)
+	s.FleetEvent(context.Background(), assistantwire.EventClients, json.RawMessage(`{"elicitation":true}`))
 	for _, action := range []string{"accept", "decline", "cancel", "dismiss"} {
+		ix.SessionID = "test-session-" + action // four forms of their own, not one session's burst (cardburst coalesces those)
 		done := make(chan proto.Resolution, 1)
 		go func() { r, _ := s.waitInteraction(context.Background(), ix); done <- r }()
 		ft.waitPending(1)

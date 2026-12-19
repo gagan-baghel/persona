@@ -2,8 +2,11 @@ package secretkey
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 )
 
@@ -28,6 +31,47 @@ func TestSealOpenAcrossBoxes(t *testing.T) {
 	}
 	if _, err := New(path).Seal("x"); err == nil {
 		t.Fatal("a short key file was used")
+	}
+}
+
+func TestBoundSecretNeedsExistingKeyAndContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secret.key")
+	box := NewWithFallback(path)
+	if _, err := box.ExistingKey(); err == nil {
+		t.Fatal("missing key was provisioned by a managed secret call")
+	}
+	if err := os.WriteFile(path, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := box.ExistingKey(); err == nil {
+		t.Fatal("invalid key accepted")
+	}
+	old, err := Fresh()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteKeys(PrevPath(path), old); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteKeys(path, bytes.Repeat([]byte{7}, Size)); err != nil {
+		t.Fatal(err)
+	}
+	aad := []byte("fixture-context")
+	sealed, err := SealWithAAD(old, "fixture", aad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value, err := box.OpenWithAAD(sealed, aad); err != nil || value != "fixture" {
+		t.Fatal("previous key could not open bound secret")
+	}
+	if _, err := box.Open(sealed); err == nil {
+		t.Fatal("a legacy field opened a managed secret")
+	}
+	if _, err := box.OpenWithAAD(sealed, []byte("different")); err == nil {
+		t.Fatal("changed context was accepted")
+	}
+	if _, err := box.OpenWithAAD("", aad); err == nil {
+		t.Fatal("empty ciphertext was accepted")
 	}
 }
 
@@ -168,5 +212,83 @@ func TestDerive(t *testing.T) {
 	}
 	if _, err := b.Derive("", 32); err == nil {
 		t.Fatal("no purpose taken")
+	}
+}
+
+func TestConcurrentBoxCreationNeverSeesPartialFile(t *testing.T) {
+	root := t.TempDir()
+	const rounds, workers = 80, 8
+	for round := range rounds {
+		path := filepath.Join(root, fmt.Sprintf("round-%d", round), "secret.key")
+		start := make(chan struct{})
+		keys := make([][]byte, workers)
+		errs := make([]error, workers)
+		var wg sync.WaitGroup
+		for w := range workers {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				box := New(path)
+				<-start
+				keys[idx], errs[idx] = box.Key()
+			}(w)
+		}
+		close(start)
+		wg.Wait()
+		for w := range workers {
+			if errs[w] != nil {
+				t.Fatalf("round %d worker %d: Key() failed: %v", round, w, errs[w])
+			}
+			if len(keys[w]) != Size || !bytes.Equal(keys[w], keys[0]) {
+				t.Fatalf("round %d worker %d: key mismatch (%x vs %x)", round, w, keys[w], keys[0])
+			}
+		}
+		if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "*.tmp-*")); len(left) != 0 {
+			t.Fatalf("round %d left temp files: %v", round, left)
+		}
+	}
+}
+
+func TestBoxKeyReturnsIsolatedSlice(t *testing.T) {
+	for _, path := range []string{"", filepath.Join(t.TempDir(), "secret.key")} {
+		b := New(path)
+		sealed, err := b.Seal("immutable-secret")
+		if err != nil {
+			t.Fatalf("path %q Seal: %v", path, err)
+		}
+		got, err := b.Key()
+		if err != nil {
+			t.Fatalf("path %q Key: %v", path, err)
+		}
+		orig := slices.Clone(got)
+		clear(got)
+
+		again, err := b.Key()
+		if err != nil {
+			t.Fatalf("path %q second Key: %v", path, err)
+		}
+		if !bytes.Equal(again, orig) {
+			t.Fatalf("path %q: mutating returned Key() corrupted Box.key", path)
+		}
+		if plain, err := b.Open(sealed); err != nil || plain != "immutable-secret" {
+			t.Fatalf("path %q: Open after mutating returned Key() = (%q, %v)", path, plain, err)
+		}
+	}
+}
+
+func TestReadKeysIsolatesSliceCapacity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secret.key.prev")
+	a, b := mustFresh(t), mustFresh(t)
+	wantB := slices.Clone(b)
+	if err := WriteKeys(path, a, b); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := ReadKeys(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = append(keys[0], 0xff)
+	if !bytes.Equal(keys[1], wantB) {
+		t.Fatalf("appending to keys[0] mutated keys[1]: got %x, want %x", keys[1], wantB)
 	}
 }

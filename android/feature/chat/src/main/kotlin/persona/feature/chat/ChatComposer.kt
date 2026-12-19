@@ -1,6 +1,5 @@
 package persona.feature.chat
 
-import persona.core.moduleapi.asMenuActions
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.graphics.Bitmap
@@ -27,15 +26,18 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import persona.core.contracts.ImageLimits
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.ChatComposerService
 import persona.core.contracts.api.ComposerOperationException
 import persona.core.contracts.api.DraftUploadState
+import persona.core.contracts.api.SkillCatalogEntry
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
-import persona.core.designsystem.icons.dismissKeyboard
 import persona.core.designsystem.icons.PhIcons
+import persona.core.domain.skillContext
+import persona.core.moduleapi.UIPlacementFormFactor
 import persona.feature.chat.media.MediaShare
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -82,7 +84,7 @@ fun ChatComposer(
     agentName: String = "Claude",
     /** False for a session whose source does not let the phone interrupt it: no stop while it works. */
     canInterrupt: Boolean = true,
-    /** The @ menu's files and sessions (iOS PromptItems); null: no @ button and no list while typing @. */
+    /** The @ menu's sources. Null hides the button and the list. */
     mentions: ComposerMentions? = null,
     /** A session picked in the @ menu, as the context that goes with the next message. */
     onMention: (ChatLinkContext) -> Unit = {},
@@ -106,6 +108,7 @@ fun ChatComposer(
      */
     blockedLabel: String? = null,
     onBlocked: () -> Unit = {},
+    keepToolbar: Boolean = false,
     useShellSurface: Boolean = false,
     /**
      * The model pill (#5055, Glass): at the right of the toolbar row, before the mic and Send, while the toolbar shows; it
@@ -117,12 +120,16 @@ fun ChatComposer(
     dictate: DictationControl? = rememberComposerDictation(session, state, visible && enabled, onNotice),
     /** The hub's picture limits for this session's agent (docs/protocol/protocol.md "Pictures in a message"). */
     imageLimits: ImageLimits = LocalHubImageLimits.current.forAgent(null),
+    covered: Boolean = false,
+    /** Optional module-contributed trailing action (e.g. voice call on the new-conversation composer). */
+    trailingAction: persona.core.moduleapi.ComposerStarterAction? = null,
+    /** Whether sending right now will queue behind an active turn (controls queue placeholder and caption). */
+    willQueue: Boolean = working,
 ) {
     val context = LocalContext.current
     val currentImageLimits by rememberUpdatedState(imageLimits)
     val performUpload: ComposerAttachmentUpload = upload ?: { uploadService, uploadSession, attachment, onStaged ->
-        uploadAttachment(context, uploadService, uploadSession, attachment, destination = uploadDestination,
-            limits = currentImageLimits, onStaged = onStaged)
+        state.uploadDraftAttachment(context, uploadService, uploadSession, attachment, uploadDestination, currentImageLimits, onStaged)
     }
     val compactShell = useShellSurface && PersonaTheme.style == AppStyle.Glass
     val adaptiveProbePage = "chat:${session.path}"
@@ -130,13 +137,22 @@ fun ChatComposer(
     val photosOnly = stringResource(R.string.chat_composer_photos_only)
     val videosOnly = stringResource(R.string.chat_composer_videos_only)
     val filesOnly = stringResource(R.string.chat_composer_files_only)
-    SideEffect { state.photosOnlyText = photosOnly; state.videosOnlyText = videosOnly; state.filesOnlyText = filesOnly }
+    val contextOnly = stringResource(R.string.chat_links_context_default)
+    SideEffect {
+        state.longImageNote = longImageNote(resources)
+        state.photosOnlyText = photosOnly
+        state.videosOnlyText = videosOnly
+        state.filesOnlyText = filesOnly
+        state.contextOnlyText = contextOnly
+    }
     val hasContent = state.hasContent || extraContent
     val scope = rememberCoroutineScope()
     // Picker callbacks can overlap while a provider is read; serialize them so each sees the places already taken.
     val pickerLock = remember { Mutex() }
     val uploadLimiter = remember(state, session, service) { ComposerUploadLimiter() }
-    var menu by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf<ComposerToolsMenu?>(null) }
+    var modelMenuRequest by remember(session) { mutableStateOf(false) }
+    var reference by remember(session) { mutableStateOf(ComposerReference.All) }
     var confirmClear by remember { mutableStateOf(false) }
     var cameraDenied by remember { mutableStateOf(false) }
     val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -147,7 +163,7 @@ fun ChatComposer(
     var editOpening by remember { mutableStateOf(false) }
     // The draft full screen (#5688): offered once the field has grown to its line limit and scrolls.
     var expandedEditor by rememberSaveable { mutableStateOf(false) }
-    val composerCovered = menu || confirmClear || cameraDenied || editing != null || expandedEditor
+    val composerCovered = menu != null || confirmClear || cameraDenied || editing != null || expandedEditor
     LaunchedEffect(composerCovered, dictate) {
         if (composerCovered) dictate?.stopListening()
         onOverlay(composerCovered)
@@ -213,8 +229,7 @@ fun ChatComposer(
                                 state.attachments += attachment
                                 attachment.error?.let(onNotice)
                             } else {
-                                val scaled = withContext(Dispatchers.IO) { measurePhotoBytes(context, uri, limits) }
-                                photoCandidates += PhotoCandidate(attachment, scaled)
+                                photoCandidates += withContext(Dispatchers.IO) { pickedPhotoCandidate(context, attachment, uri, limits) }
                             }
                         }
                     } catch (e: CancellationException) { throw e }
@@ -227,7 +242,7 @@ fun ChatComposer(
                     val existing = refreshHeldPhotoSizes(context, state.attachments, limits) { id, bytes ->
                         state.updateAttachment(id) { if (it.scaledBytes == null) it.copy(scaledBytes = bytes) else it }
                     }
-                    val plan = planComposerPhotos(existing, photoCandidates, limits, canSpill = service != null)
+                    val plan = withContext(Dispatchers.IO) { planComposerPhotos(existing, photoCandidates, limits, canSpill = service != null) }
                     if (plan.added.isNotEmpty()) {
                         state.beginEdit()
                         state.attachments += plan.added
@@ -266,12 +281,12 @@ fun ChatComposer(
         if (granted) openCamera() else cameraDenied = true
     }
     fun takePhoto() {
-        menu = false
+        menu = null
         if (cameraAllowed(context)) openCamera()
         else try { cameraPermission.launch(Manifest.permission.CAMERA) } catch (_: Exception) { cameraDenied = true }
     }
     fun launchPicker(action: () -> Unit) {
-        menu = false
+        menu = null
         try { action() } catch (_: Exception) { onNotice(resources.getString(R.string.chat_composer_picker_failed)) }
     }
 
@@ -380,7 +395,7 @@ fun ChatComposer(
         }
     }
 
-    LaunchedEffect(visible) { if (!visible) { menu = false; confirmClear = false; cameraDenied = false; editing = null; expandedEditor = false } }
+    LaunchedEffect(visible) { if (!visible) { menu = null; confirmClear = false; cameraDenied = false; editing = null; expandedEditor = false } }
     editing?.let { edit ->
         var done by remember(edit) { mutableStateOf(ImageEditState()) }
         key(edit) { ImageEditor(edit.source, onCancel = { if (editing === edit) editing = null }, onDone = { finishEdit(edit, it, done) },
@@ -398,7 +413,18 @@ fun ChatComposer(
     // Both the "/" list and the + sheet offer only what an Assistant conversation runs, never an Agent's quick messages.
     val useMainCommands = assistantChat || mainClear != null
     val slashDraft = state.value.text.takeIf { enabled && !state.hasPickedSavedPrompt }.orEmpty()
-    val saved = matchingSavedPrompts(LocalSavedPrompts.current, slashDraft)
+    val draftOwner = LocalSavedPromptDraftOwner.current
+    val promptSource = LocalSavedPromptPlacements.current?.takeIf { draftOwner != null && it.owner == draftOwner }
+    val form = if (LocalWindowLayout.current.regular) UIPlacementFormFactor.Regular else UIPlacementFormFactor.Compact
+    val library = LocalSavedPrompts.current
+    val placements = key(promptSource) {
+        promptSource?.let { it.snapshot(it.editor.state.collectAsStateWithLifecycle().value) }
+    }
+    val promptLayout = remember(placements, form, library) {
+        placements?.let { SavedPromptPlacement(it, form, library) }
+    }
+    val saved = matchingSavedPrompts(library, slashDraft)
+        .filter { promptLayout?.choice(it.id) != persona.core.contracts.generated.UIPlacementVisibility.Hidden }
     val suggestions = if (useMainCommands) {
         SlashCommand.mainSuggestions(slashDraft, clear = mainClear != null, resources = resources,
             permissions = onPermissions != null)
@@ -408,51 +434,42 @@ fun ChatComposer(
             workflows = onWorkflows != null && canOpenWorkflows(state, extraContent))
     }
     val hint = if (loop) loopHint(slashDraft, resources) else null
-    // @: the word being typed just before the caret, while nothing is selected and no "/" list is open.
-    val selection = state.value.selection
-    val mention = if (enabled && mentions != null && suggestions.isEmpty() && selection.collapsed) mentionAt(state.value.text, selection.start) else null
-    val mentionOpen = mention != null
-    LaunchedEffect(mentionOpen) { onMentionOpen(mentionOpen) }
-    DisposableEffect(Unit) { onDispose { onMentionOpen(false) } }
-    // A typed folder (New chat's page): read from the computer while the list is open.
-    val browsing = rememberMentionListing(mentions, mention?.query)
-    val mentionRows = remember(mentions, mention?.query, browsing.listing) {
-        if (mentions != null && mention != null) mentionRows(mentions, mention.query, browsing.listing) else emptyList()
-    }
-    val usedFile = stringResource(R.string.chat_mention_used_file)
-    val folderWord = stringResource(R.string.chat_mention_folder)
-    val sessionFolderWord = stringResource(R.string.chat_mention_session_folder)
-    // With tasks in the list each group says what a pick does: iOS's "Message a Task", then the files and sessions.
-    val taskSection = stringResource(R.string.chat_tasks_mention_title)
-    val otherSection = stringResource(R.string.chat_mention).takeIf { mentionRows.any { it is MentionRow.Task } }
-    val mentionItems = mentionRows.map { row ->
-        when (row) {
-            is MentionRow.Task -> ComposerSuggestion(row.task.title, row.task.place, key = row.key, flexible = true,
-                section = taskSection, status = row.task.status)
-            is MentionRow.File -> {
-                val relative = row.insert.removePrefix("@").trimEnd()
-                ComposerSuggestion(relative.substringAfterLast('/'), relative.substringBeforeLast('/', "").ifEmpty { usedFile }, key = row.key,
-                    flexible = true, section = otherSection)
-            }
-            is MentionRow.Quote -> ComposerSuggestion(row.session.displayTitle,
-                stringResource(R.string.chat_mention_session_detail, sessionMentionDetail(row.session)), key = row.key, flexible = true,
-                section = otherSection)
-            // An entry of a folder: its name, a folder's with a slash, and the folder typed so far (iOS `MentionRows`); one of
-            // the session's own folder says so ("Folder" for a folder, "Session folder" for a file), among the other groups.
-            is MentionRow.Entry -> ComposerSuggestion(if (row.folder) "${row.name}/" else row.name,
-                if (!row.top) row.typed else if (row.folder) folderWord else sessionFolderWord, key = row.key, flexible = true,
-                section = otherSection.takeIf { row.top })
-        }
-    }
+    val autocomplete = rememberComposerAutocompleteState(
+        enabled = enabled,
+        state = state,
+        slashDraft = slashDraft,
+        hasBuiltInSuggestions = suggestions.isNotEmpty(),
+        mentions = mentions,
+        reference = reference,
+        onResetReference = { reference = ComposerReference.All },
+        onMentionOpen = onMentionOpen,
+    )
+    val mentionLabel = mentions?.let { stringResource(if (it.roles == null) R.string.chat_mention else R.string.chat_mention_all) }
     // `@` at the caret, whose list opens: the @ button's, and the + menu's Mention a file or session (iOS `typeMention`).
-    fun startMention() { state.beginEdit(); state.value = typeMention(state.value); state.focusRequest++ }
+    fun startMention(kind: ComposerReference = ComposerReference.All) {
+        reference = kind
+        state.beginEdit()
+        state.value = typeMention(state.value)
+        state.focusRequest++
+    }
     fun pickMention(picked: ComposerSuggestion) {
-        val token = mention ?: return
-        val row = mentionRows.firstOrNull { it.key == picked.key } ?: return
+        val token = autocomplete.mention ?: return
+        val row = autocomplete.mentionRows.firstOrNull { it.key == picked.key } ?: return
         state.beginEdit()
         when (row) {
+            is MentionRow.Role -> state.value = replaceMention(state.value, token, row.insert)
             // The @word goes; the next message goes to the task (iOS `TaskMentionList`), as its Message sets it.
             is MentionRow.Task -> { onMentionTask(row.task.id); state.value = replaceMention(state.value, token, "") }
+            is MentionRow.Skill -> {
+                state.addSkill(skillContext(row.skill))
+                state.value = replaceMention(state.value, token, "")
+            }
+            // A direction goes with the message as context and keeps the current Assistant conversation as recipient.
+            is MentionRow.Direction -> {
+                val liveLast = mentions?.sessions?.firstOrNull { it.key == row.direction.target }?.lastText
+                onMention(directionQuote(row.direction, resources, liveLast))
+                state.value = replaceMention(state.value, token, "")
+            }
             is MentionRow.File -> state.value = replaceMention(state.value, token, row.insert)
             // A folder stays typed with its slash, and the list browses it.
             is MentionRow.Entry -> state.value = replaceMention(state.value, token, row.insert)
@@ -467,7 +484,8 @@ fun ChatComposer(
     val slashItems = suggestions.map { ComposerSuggestion(it.word, it.detail, destructive = it.clear && mainClear == null) } +
         saved.map { ComposerSuggestion("/${it.name}", it.text.lineSequence().first(), key = "saved:${it.id}",
             flexible = true, section = savedSection) } +
-        quick.map { ComposerSuggestion(it.title, it.extensionName, key = "extension:${it.extension}/${it.id}", flexible = true) }
+        quick.map { ComposerSuggestion(it.title, it.extensionName, key = "extension:${it.extension}/${it.id}", flexible = true) } +
+        autocomplete.slashSkillItems
     // The main conversation's /clear: any risky state asks first, then the box empties and the hub clears it; /clear goes
     // back into the box if it did not.
     fun clearMain(clear: MainChatClear) {
@@ -514,12 +532,24 @@ fun ChatComposer(
     val fullToolbar = !homeAssistant || state.focused || hasContent
     // Expand once on focus, not when the first character arrives. ComposerFrame keeps the field in the same row across
     // this change, so moving the controls cannot dispose the field and cancel the tap or the IME.
-    val expanded = state.focused || hasContent
-    val composerPlaceholder = if (homeAssistant) stringResource(R.string.chat_composer_ask_persona, LocalPersonaName.current) else placeholder
+    val expanded = state.focused || hasContent || keepToolbar
+    val composerPlaceholder = if (homeAssistant && enabled && LocalAssistantChatPlaceholder.current.isNullOrBlank()) {
+        stringResource(R.string.chat_composer_ask_persona, LocalPersonaName.current)
+    } else {
+        placeholder
+    }
 
     // The composer's own width, for how much of the model pill fits (the web measures its composer card the same way).
     val density = androidx.compose.ui.platform.LocalDensity.current
     var composerDp by remember { mutableFloatStateOf(0f) }
+    val tools = composerToolLayout(session, enabled, compactShell, mentions, dictate, offersExpand,
+        canAttach = service != null, hasModel = modelPill != null, showModel = expanded && (enabled || keepToolbar),
+        hasCommands = !useMainCommands || extensionPrompts.isNotEmpty())
+    val accessModel: @Composable (Boolean) -> Unit = { show ->
+        if (modelPill != null) PlacedComposerModel(composerDp, compactShell, show, modelMenuRequest, tools.placement.modelVariant, modelPill) {
+            modelMenuRequest = false
+        }
+    }
     ComposerFrame(
         modifier = if (!compactShell && modelPill != null) Modifier.onSizeChanged { composerDp = with(density) { it.width.toDp().value } } else Modifier,
         // Blank space around the field (its padding, beside the buttons) types too: one tap, not a hunt for the line.
@@ -527,47 +557,27 @@ fun ChatComposer(
         expanded = expanded,
         useShellSurface = useShellSurface,
         leading = {
-            if (!compactShell || enabled)
-                JIconButton(PhIcons.Plus, stringResource(R.string.chat_composer_add), { menu = true }, enabled = !sending && enabled)
-            if (compactShell && state.focused) {
-                JIconButton(PersonaIcons.dismissKeyboard, stringResource(R.string.chat_composer_hide_keyboard), {
-                    focusManager.clearFocus()
-                    keyboard?.hide()
-                }, raised = false)
-            }
-            if (expanded) {
-                // The + sheet opens the same mention picker. Keep the direct entry while the + sheet is disabled by sending.
-                if (mentions != null && (!compactShell || sending))
-                    JIconButton(PhIcons.At, stringResource(R.string.chat_mention), ::startMention, enabled = enabled)
-                leading?.invoke(this)
-            }
+            ComposerLeadingTools(tools, enabled, sending, compactShell, state.focused, expanded, mentionLabel,
+                onAdd = { menu = ComposerToolsMenu.All }, onHideKeyboard = { focusManager.clearFocus(); keyboard?.hide() },
+                onReference = ::startMention, leading = leading)
         },
+        toolbarEnd = if (tools.keepModelInToolbar) ({ accessModel(tools.showModel) }) else null,
         trailing = {
-            if (expanded && compactShell) {
-                if (enabled && modelPill != null) {
-                    // A model pill that cannot fit its touch target would overlap a neighbor.
-                    BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                        when {
-                            maxWidth >= Tokens.Size.box80 -> modelPill(ModelPillWidth.AgentComposer)
-                            maxWidth >= Tokens.MinTouch.android -> modelPill(ModelPillWidth.Compact)
-                            else -> Unit
-                        }
-                    }
-                } else Spacer(Modifier.weight(1f))
-            } else if (expanded && enabled) modelPill?.invoke(ModelPillWidth.of(composerDp))
-            // The mic stays (iOS ShellComposerBar): more can be dictated after what is typed. Send beside it once there is
-            // something to send, else a stop while the agent works; nothing else while the box is empty. On Glass the button
-            // changing grows and shrinks as iOS's does (ComposerActionSlot, #4210 T3).
-            dictate?.let { DictationMic(it, stringResource(R.string.chat_composer_dictate), enabled = !sending) }
-            if (blockedLabel != null && enabled) BlockedSendButton(blockedLabel, onBlocked)
-            else ComposerActionSlot(
-                when {
-                    hasContent && (!compactShell || enabled) -> ComposerAction(SendKind.Send, enabled = canSend, loading = sending)
-                    working && canInterrupt && (!compactShell || enabled) ->
-                        ComposerAction(SendKind.Stop, enabled = !sending && !interruptPending && service != null)
-                    dictate == null && (!compactShell || enabled && sending) -> ComposerAction(SendKind.Send, enabled = false, loading = sending)
-                    else -> null
-                },
+            ComposerTrailingControls(
+                micInTrailingSlot = tools.micInTrailingSlot,
+                micVisible = tools.micVisible,
+                dictate = dictate,
+                enabled = enabled,
+                sending = sending,
+                hasContent = hasContent,
+                working = working,
+                canInterrupt = canInterrupt,
+                canSend = canSend,
+                interruptPending = interruptPending,
+                hasService = service != null,
+                compactShell = compactShell,
+                blockedLabel = blockedLabel,
+                onBlocked = onBlocked,
                 // A lambda, not `::send`: references to a local function compare equal whatever they capture, so the slot was
                 // skipped and kept calling the `send` from before a quote joined the draft (New chat's first message lost it).
                 onSend = { send() },
@@ -581,9 +591,24 @@ fun ChatComposer(
                         }
                     }
                 },
+                trailingAction = trailingAction,
             )
         },
         accessory = {
+            if (promptSource != null && promptLayout != null && enabled && !sending && !covered &&
+                !composerCovered && !editOpening && state.draftLoaded && dictate?.active != true) {
+                PinnedSavedPromptShortcuts(promptSource, form, session, state, promptLayout.pinned) { dictate?.active == true }
+            }
+            if (tools.useToolRow) {
+                PlacedComposerToolbar(
+                    tools.pinned, enabled, sending, dictate,
+                    onAdd = { menu = ComposerToolsMenu.All },
+                    onLocalAttachment = { menu = ComposerToolsMenu.AttachLocal },
+                    onReference = ::startMention,
+                    onExpand = { expandedEditor = true },
+                    model = { accessModel(true) },
+                )
+            }
             ChatComposerAccessory(
                 dictation = dictate,
                 state = state,
@@ -598,17 +623,19 @@ fun ChatComposer(
                 modeHint = modeHint,
                 onPermissions = onPermissions,
                 accessory = accessory,
-                working = working,
+                working = willQueue,
                 hasContent = hasContent,
                 slashItems = slashItems,
+                slashSkills = autocomplete.slashSkills,
+                slashSkillStatus = autocomplete.slashSkillStatus,
                 saved = saved,
                 quick = quick,
                 suggestions = suggestions,
                 onPick = ::pick,
-                mentionItems = mentionItems,
+                mentionItems = autocomplete.mentionItems,
+                mentionSkillStatus = autocomplete.mentionSkillStatus,
                 onPickMention = ::pickMention,
-                mention = mention,
-                browsing = browsing,
+                emptyMention = autocomplete.emptyMention,
                 hint = hint,
             )
         },
@@ -620,9 +647,9 @@ fun ChatComposer(
                 canSend = canSend,
                 hasContent = hasContent,
                 blocked = blockedLabel != null,
-                offersExpand = offersExpand,
+                offersExpand = tools.expandInField,
                 growLines = growLines,
-                placeholder = if (working && enabled && !homeAssistant) stringResource(R.string.chat_composer_placeholder_working) else composerPlaceholder,
+                placeholder = if (willQueue && enabled && !homeAssistant) stringResource(R.string.chat_composer_placeholder_working) else composerPlaceholder,
                 placeholderMaxLines = if (wrapPlaceholder) growLines else if (compactShell) 1 else 2,
                 adaptiveProbePage = adaptiveProbePage,
                 focusRequester = focusRequester,
@@ -633,24 +660,73 @@ fun ChatComposer(
                 onPasteImages = { pasteImages() },
             )
         }
-        if (offersExpand) ComposerExpandButton(expanded = false, onClick = { expandedEditor = true }, modifier = Modifier.align(Alignment.TopEnd))
+        if (tools.expandInField) ComposerExpandButton(expanded = false, onClick = { expandedEditor = true }, modifier = Modifier.align(Alignment.TopEnd))
     }
     // Same draft and caret as the field; collapsing puts the caret back in the field. Sending closes it.
     if (expandedEditor) ExpandedComposer(state.value, { state.beginEdit(); state.value = it }, composerPlaceholder,
         onCollapse = { expandedEditor = false; state.focusRequest++ }, enabled = enabled) {
         SendButton(onClick = { expandedEditor = false; send() }, enabled = canSend && hasContent && blockedLabel == null, loading = sending)
     }
-    if (menu) ChatActionsSheet(onDismiss = { menu = false }, title = stringResource(R.string.chat_composer_menu_title),
-        actions = composerMenuActions(session, state, service, working, canClear, useMainCommands, currentImageLimits,
-            mentions, extensionPrompts, onCommand, onPhotos = { room ->
-                launchPicker { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo) to room) }
-            }, onCamera = ::takePhoto, onFiles = { launchPicker { files.launch(arrayOf("*/*")) } },
-            onMention = ::startMention, onClear = { confirmClear = true }))
+    menu?.let { open ->
+        ChatComposerToolMenu(open, tools, session, state, service, working, canClear, useMainCommands, currentImageLimits,
+            mentionLabel, enabled && modelPill != null, dictate, offersExpand, extensionPrompts, onCommand,
+            onPhotos = { room -> launchPicker { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo) to room) } },
+            onCamera = ::takePhoto, onFiles = { launchPicker { files.launch(arrayOf("*/*")) } },
+            onReference = ::startMention, onModel = { modelMenuRequest = true }, onExpand = { expandedEditor = true },
+            onClear = { confirmClear = true }, onDismiss = { menu = null })
+    }
     if (confirmClear) ChatComposerClearDialog(agentName, onDismiss = { confirmClear = false }) {
         confirmClear = false
         onCommand(SlashCommand.CLEAR)
     }
     if (cameraDenied) ChatComposerCameraDialog(onDismiss = { cameraDenied = false })
+}
+
+@Composable
+internal fun composerMentionItems(mentionRows: List<MentionRow>): List<ComposerSuggestion> {
+    val usedFile = stringResource(R.string.chat_mention_used_file)
+    val folderWord = stringResource(R.string.chat_mention_folder)
+    val sessionFolderWord = stringResource(R.string.chat_mention_session_folder)
+    // Headings say what a pick does when the menu offers more than files and sessions.
+    val roleSection = stringResource(R.string.chat_mention_roles)
+    val taskSection = stringResource(R.string.chat_tasks_mention_title)
+    val skillSection = stringResource(R.string.chat_mention_skills)
+    val directionSection = stringResource(R.string.chat_mention_directions)
+    val directionAsContext = stringResource(R.string.chat_mention_direction_as_context)
+    val otherSection = stringResource(R.string.chat_mention).takeIf {
+        mentionRows.any { it is MentionRow.Role || it is MentionRow.Task || it is MentionRow.Skill || it is MentionRow.Direction }
+    }
+    return mentionRows.map { row ->
+        when (row) {
+            is MentionRow.Role -> ComposerSuggestion("@${row.handle}", row.detail, key = row.key, section = roleSection)
+            is MentionRow.Task -> ComposerSuggestion(row.task.title, row.task.place, key = row.key, flexible = true,
+                section = taskSection, status = row.task.status)
+            is MentionRow.Skill -> ComposerSuggestion(row.skill.name, skillSuggestionDetail(row.skill), key = row.key,
+                flexible = true, section = skillSection)
+            is MentionRow.Direction -> ComposerSuggestion(
+                word = row.direction.name,
+                detail = if (row.direction.detail.isNotEmpty()) {
+                    stringResource(R.string.chat_mention_session_detail, row.direction.detail)
+                } else directionAsContext,
+                key = row.key,
+                flexible = true,
+                section = directionSection,
+            )
+            is MentionRow.File -> {
+                val relative = row.insert.removePrefix("@").trimEnd()
+                ComposerSuggestion(relative.substringAfterLast('/'), relative.substringBeforeLast('/', "").ifEmpty { usedFile }, key = row.key,
+                    flexible = true, section = otherSection)
+            }
+            is MentionRow.Quote -> ComposerSuggestion(row.session.displayTitle,
+                stringResource(R.string.chat_mention_session_detail, sessionMentionDetail(row.session)), key = row.key, flexible = true,
+                section = otherSection)
+            // An entry of a folder: its name, a folder's with a slash, and the folder typed so far (iOS `MentionRows`); one of
+            // the session's own folder says so ("Folder" for a folder, "Session folder" for a file), among the other groups.
+            is MentionRow.Entry -> ComposerSuggestion(if (row.folder) "${row.name}/" else row.name,
+                if (!row.top) row.typed else if (row.folder) folderWord else sessionFolderWord, key = row.key, flexible = true,
+                section = otherSection.takeIf { row.top })
+        }
+    }
 }
 
 @Composable
@@ -671,14 +747,16 @@ private fun ChatComposerAccessory(
     working: Boolean,
     hasContent: Boolean,
     slashItems: List<ComposerSuggestion>,
+    slashSkills: List<SkillCatalogEntry>,
+    slashSkillStatus: SkillCatalogStatus?,
     saved: List<persona.core.contracts.api.SavedPrompt>,
     quick: List<persona.core.contracts.api.ExtensionQuickPrompt>,
     suggestions: List<SlashCommand>,
     onPick: (SlashCommand) -> Unit,
     mentionItems: List<ComposerSuggestion>,
+    mentionSkillStatus: SkillCatalogStatus?,
     onPickMention: (ComposerSuggestion) -> Unit,
-    mention: MentionToken?,
-    browsing: MentionListing,
+    emptyMention: Int?,
     hint: LoopHint?,
 ) {
     CompactAccessoryStack(gap = Tokens.Space.xs) {
@@ -687,6 +765,7 @@ private fun ChatComposerAccessory(
             color = PersonaTheme.palette.cautionText)
         if (enabled && !sending && service != null && state.focused && clipboardImages.offered)
             PasteImageChip(onPaste = onPasteImages, onDismiss = clipboardImages::dismiss)
+        ComposerSkillChips(state.skills, onRemove = { state.removeSkill(it.id) })
         ComposerAttachmentPreviews(state, service, sending, enabled, onEdit = onEditPhoto)
         if (fullToolbar && (hintChips != null || modeHint != null)) {
             ComposerMetaStrip {
@@ -710,65 +789,27 @@ private fun ChatComposerAccessory(
                 when {
                     row.key.startsWith("saved:") -> saved.firstOrNull { "saved:${it.id}" == row.key }?.let { state.fillSavedPrompt(it.text) }
                     row.key.startsWith("extension:") -> quick.firstOrNull { "extension:${it.extension}/${it.id}" == row.key }?.let { state.fillQuickPrompt(it) }
+                    row.key.startsWith("skill:") -> slashSkills.firstOrNull { "skill:${it.id}" == row.key }?.let { skill ->
+                        state.addSkill(skillContext(skill))
+                        state.value = TextFieldValue()
+                        state.focusRequest++
+                    }
                     else -> suggestions.firstOrNull { it.word == row.key }?.let(onPick)
                 }
             },
             modifier = Modifier.padding(vertical = Tokens.Space.xs))
-        // The @ menu: Persona's open tasks, files this chat used, the session folder's entries, then other sessions; a word
-        // that matches nothing says so. On Glass it grows in and out in iOS's state motion, rising from the field, as the
+        SkillCatalogStatusLine(slashSkillStatus)
+        // The @ menu: collaboration roles when enabled, open tasks, skills, files, the session folder's entries and other sessions.
+        // On Glass it grows in and out in iOS's state motion, rising from the field, as the
         // lines over New chat's composer step aside for it (`NeedsStepAside`).
         Column(Modifier.fillMaxWidth().then(if (PersonaTheme.style == AppStyle.Glass && !PersonaTheme.reduceMotion)
             Modifier.animateContentSize(PersonaTheme.motion.enter(), Alignment.BottomStart) else Modifier)) {
             ComposerSuggestions(mentionItems, onPick = onPickMention, modifier = Modifier.padding(vertical = Tokens.Space.xs))
-            if (mention != null && mentionItems.isEmpty()) Text(stringResource(when {
-                    browsing.reading -> R.string.chat_mention_reading_folder
-                    browsing.browse != null -> R.string.chat_mention_no_match_folder
-                    else -> R.string.chat_mention_no_match
-                }), Modifier.padding(vertical = Tokens.Space.xs), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+            SkillCatalogStatusLine(mentionSkillStatus)
+            if (emptyMention != null && mentionItems.isEmpty()) Text(stringResource(emptyMention),
+                Modifier.padding(vertical = Tokens.Space.xs), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
         }
         hint?.let { Text(it.text, style = PersonaTheme.type.caption, color = if (it.missing) PersonaTheme.palette.cautionText else PersonaTheme.palette.ink2) }
-    }
-}
-
-@Composable
-private fun composerMenuActions(
-    session: SessionKey,
-    state: ChatComposerState,
-    service: ChatComposerService?,
-    working: Boolean,
-    canClear: Boolean,
-    useMainCommands: Boolean,
-    imageLimits: ImageLimits,
-    mentions: ComposerMentions?,
-    extensionPrompts: List<persona.core.contracts.api.ExtensionQuickPrompt>,
-    onCommand: (String) -> Unit,
-    onPhotos: (Int) -> Unit,
-    onCamera: () -> Unit,
-    onFiles: () -> Unit,
-    onMention: () -> Unit,
-    onClear: () -> Unit,
-): List<JAction> {
-    // The modules' composer actions (#13847), asked only while the menu is open.
-    val moduleActions = persona.core.moduleapi.LocalModuleActions.current.actions(persona.core.moduleapi.MenuSlot.ComposerActions,
-        persona.core.moduleapi.ModuleActionTarget(session.machineId, session.sessionId))
-    val resources = LocalResources.current
-    return buildList {
-        // Photos picks pictures (hub image limits + overflow file room) and videos (up to 4) sized by what is left.
-        val mediaRoom = composerMediaPickerRoom(state.attachments, imageLimits, canSpill = service != null)
-        val photoRoom = composerCanAddPhoto(state.attachments, imageLimits, canSpill = service != null)
-        add(JAction(stringResource(R.string.chat_composer_photos), enabled = service != null && mediaRoom > 0) { onPhotos(mediaRoom) })
-        add(JAction(stringResource(R.string.chat_composer_take_photo), enabled = service != null && photoRoom) { onCamera() })
-        add(JAction(stringResource(R.string.chat_composer_files), enabled = service != null) { onFiles() })
-        // iOS's Mention a File or Session, after the attachments (`AttachMoreSection.common`): where the composer has an @ list.
-        if (mentions != null) add(JAction(stringResource(R.string.chat_mention), onClick = onMention))
-        // An Agent's quick messages go out at once and /clear asks first. The main sheet offers neither /clear nor its
-        // quick messages: the command stays in the "/" list and the title menu (#18013).
-        extensionPrompts.forEach { prompt -> add(JAction(prompt.title) { state.fillQuickPrompt(prompt) }) }
-        if (!useMainCommands) {
-            SlashCommand.all(resources).forEach { command -> add(JAction(command.title) { onCommand(command.text) }) }
-            if (canClear && !working) add(JAction(SlashCommand.clearCommand(resources).title, destructive = true, onClick = onClear))
-        }
-        addAll(moduleActions.asMenuActions {})
     }
 }
 
@@ -817,10 +858,10 @@ private fun CompactAccessoryStack(
 /** True when [dispatchComposerSend] opens the permission picker instead of sending the draft. */
 internal fun isPermissionsCommand(state: ChatComposerState, extraContent: Boolean, onPermissions: (() -> Unit)?): Boolean =
     onPermissions != null && !state.hasPickedSavedPrompt && SlashCommand.isPermissions(state.value.text) &&
-        state.attachments.isEmpty() && !extraContent
+        state.attachments.isEmpty() && state.skills.isEmpty() && !extraContent
 
 private fun canOpenWorkflows(state: ChatComposerState, extraContent: Boolean): Boolean =
-    !state.hasPickedSavedPrompt && state.attachments.isEmpty() && !extraContent
+    !state.hasPickedSavedPrompt && state.attachments.isEmpty() && state.skills.isEmpty() && !extraContent
 
 /**
  * Shared send dispatcher for both touch/IME send (`ChatComposer`) and hardware keyboard send (`LargeWindowComposer`):

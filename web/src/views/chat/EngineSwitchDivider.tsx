@@ -10,6 +10,7 @@ import { replyModelName } from "../../lib/model-change";
 import type { Item } from "../../lib/types";
 import { Collapse } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { DisclosureChevron } from "../../ui/Disclosure";
 import { t } from "../../i18n";
 import { useChatContext } from "./chat-context";
 import { useExpanded } from "./expanded";
@@ -30,24 +31,30 @@ export function EngineSwitchDivider({ sw, id, item, mid, sid }: { sw: EngineSwit
   const { scope } = useChatContext();
   const [open, setOpen] = useExpanded(`${scope}engine-switch:${id}`);
   const panel = useId();
-  const label = engineSwitchLabel(sw);
-  const model = sw.model ? replyModelName(sw.model) : "";
-  const badge = t(sw.resumed ? "chat-lines.engine_resumed" : "chat-lines.engine_continued");
-  const has = Boolean(sw.text.trim());
+  const label = sw.handoffId
+    ? [sw.fromTier ? `@${sw.fromTier}` : agentName(sw.from), sw.toTier ? `@${sw.toTier}` : agentName(sw.to)].join(" → ")
+    : engineSwitchLabel(sw);
+  const model = !sw.handoffId && sw.model ? replyModelName(sw.model) : "";
+  const badge = t(sw.handoffId ? "chat-lines.compact_handoff" : sw.resumed ? "chat-lines.engine_resumed" : "chat-lines.engine_continued");
+  const has = Boolean(sw.handoffId || sw.text.trim());
   const [HandoffPanel, setPanel] = useState<Panel | undefined>(() => loadedPanel);
   const fetchPanel = () => void loadPanel().then((p) => setPanel(() => p)).catch(() => {}); // a failed load tries again on the next press
   useEffect(() => {
-    if (has && !HandoffPanel) fetchPanel();
+    if (has && !sw.handoffId && !HandoffPanel) fetchPanel();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [has, HandoffPanel]);
-  // Too narrow for all of it (a long model id): the model and the badge give up their room, the words saying what
-  // happened keep theirs (cut only past the chip's whole width). A phone's column has room for less: the engines as the
-  // model change divider names models ("Claude Code → Codex") and the badge, no model, the hairlines and gaps narrower.
-  const chip = (
+  }, [has, sw.handoffId, HandoffPanel]);
+  const chip = sw.handoffId ? (
+    <>
+      <Icon name="arrowRight" size={12} className="shrink-0" />
+      <span className="shrink-0 font-medium text-ink-2" data-engine-badge>{badge}</span>
+      <span className="min-w-0 truncate text-ink-3">{label}</span>
+      <DisclosureChevron open={open} size={12} className="shrink-0" />
+    </>
+  ) : (
     <>
       <Icon name="arrowLeftRight" size={12} className="shrink-0" />
       <span className="max-w-full min-w-0 shrink-0 truncate max-sm:hidden">{label}</span>
-      <span className="max-w-full min-w-0 shrink-0 truncate sm:hidden">{`${agentName(sw.from)} → ${agentName(sw.to)}`}</span>
+      <span className="max-w-full min-w-0 shrink-0 truncate sm:hidden">{sw.handoffId ? label : `${agentName(sw.from)} → ${agentName(sw.to)}`}</span>
       {model && (
         <>
           <span aria-hidden className="shrink-0 opacity-50 max-sm:hidden">·</span>
@@ -59,7 +66,7 @@ export function EngineSwitchDivider({ sw, id, item, mid, sid }: { sw: EngineSwit
       {has && <Icon name="chevronRight" size={12} className="shrink-0 transition-transform" style={{ transform: open ? "rotate(90deg)" : undefined }} />}
     </>
   );
-  const pill = "flex min-w-0 items-center gap-1.5 rounded-full border border-line-strong bg-page/50 px-2.5 py-1 text-[11px] text-ink-3";
+  const pill = `flex min-w-0 items-center gap-1.5 rounded-full border border-line-strong bg-page/50 px-2.5 py-1 text-ink-3 ${sw.handoffId ? "text-label" : "text-[11px]"}`;
   return (
     <div className="w-full py-2" data-engine-switch={sw.resumed ? "resumed" : "summary"}>
       <div className="flex w-full min-w-0 items-center gap-3 select-none max-sm:gap-2">

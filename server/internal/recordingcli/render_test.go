@@ -103,3 +103,75 @@ func TestRenderRejectsMalformedCaptionTiming(t *testing.T) {
 		t.Fatalf("malformed minutes = %q, %v", got, err)
 	}
 }
+
+func TestStructuredMinutesSkipsBlankItemsAndAttendees(t *testing.T) {
+	detail := kbwire.Detail{
+		ID: "min-1",
+		Minutes: json.RawMessage(`{
+			"title": "Planning",
+			"attendees": ["", "Alice", "  \t ", "Bob"],
+			"points": [{"who": "Alice", "text": "  "}, {"who": "Bob", "text": "Ship v2"}],
+			"decisions": [{"text": "\n"}],
+			"actions": [{"what": " ", "who": "Jo", "by": "Friday"}, {"what": "Write docs", "who": " ", "by": "Monday"}],
+			"open": [{"text": ""}]
+		}`),
+	}
+	got, err := renderRecording(detail, "markdown", i18n.En)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(got)
+	for _, want := range []string{
+		"Attendees: Alice, Bob",
+		"### Key points\n\n- Bob: Ship v2\n",
+		"### Action items\n\n- Write docs (Monday)\n",
+	} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("missing %q in %q", want, doc)
+		}
+	}
+	for _, unwanted := range []string{"Alice, , Bob", "### Decisions", "### Open questions", "Alice:", "Jo:", "\n- \n"} {
+		if strings.Contains(doc, unwanted) {
+			t.Errorf("unexpected %q in %q", unwanted, doc)
+		}
+	}
+
+	blankAttendees := kbwire.Detail{
+		ID:      "min-2",
+		Minutes: json.RawMessage(`{"title":"Solo","attendees":["","  "]}`),
+	}
+	got, err = renderRecording(blankAttendees, "markdown", i18n.En)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), "Attendees:") {
+		t.Fatalf("blank attendees rendered section: %q", got)
+	}
+}
+
+func TestRecapSummaryDedupAndWhitespaceDetailFallback(t *testing.T) {
+	noDetailSummary := kbwire.Detail{
+		ID:    "day-2",
+		Recap: json.RawMessage(`{"markdown":"**the summary**\n\n09:00 – 10:00","summary":"the summary"}`),
+	}
+	got, err := renderRecording(noDetailSummary, "markdown", i18n.En)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(got), "the summary") != 1 {
+		t.Fatalf("recap summary duplicated when detail.Summary is empty: %q", got)
+	}
+
+	blankDetailSummary := kbwire.Detail{
+		ID:      "day-3",
+		Summary: "  \n\t ",
+		Recap:   json.RawMessage(`{"summary":"fallback recap summary"}`),
+	}
+	got, err = renderRecording(blankDetailSummary, "markdown", i18n.En)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "fallback recap summary") {
+		t.Fatalf("recap summary dropped behind whitespace detail.Summary: %q", got)
+	}
+}

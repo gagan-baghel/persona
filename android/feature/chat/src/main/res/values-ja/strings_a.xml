@@ -5,14 +5,17 @@
     <string name="chat_connection_updating">更新中…</string>
     <string name="chat_connection_waiting_network">ネットワーク待ち</string>
     <string name="chat_connection_local_network">ローカルネットワークの許可が必要</string>
-    <string name="chat_connection_certificate">ハブの証明書が変わりました</string>
+    <string name="chat_connection_certificate">Persona サーバーの証明書が変わりました</string>
     <string name="chat_connection_revoked">ペアリングが無効になりました</string>
+    <string name="chat_connection_app_too_old">アプリのアップデートが必要</string>
+    <string name="chat_connection_hub_too_old">サーバーのアップデートが必要</string>
     <string name="chat_action_renamed">名前を変更しました</string>
     <string name="chat_action_info_unavailable">セッション情報はまだ利用できません</string>
     <string name="chat_action_interrupt_sent">中断を送信しました。コンピューターの確認を待っています</string>
     <string name="chat_action_muted">通知をミュートしました</string>
-    <string name="chat_action_unmuted">通知をオンにしました</string>
+    <string name="chat_action_unmuted">通知を再開しました</string>
     <string name="chat_action_modes_updated">設定を更新しました</string>
+    <string name="chat_action_modes_saved_next_start">保存しました。次回起動時に反映されます</string>
     <string name="chat_action_closed">エージェントを閉じました</string>
     <string name="chat_action_attached">リアルタイム接続しました</string>
     <string name="chat_action_deleted">チャットを削除しました</string>
@@ -48,7 +51,7 @@
     <string name="chat_info_effort">思考の強さ</string>
     <string name="chat_info_usage_section">使用量</string>
     <string name="chat_info_context">コンテキスト</string>
-    <string name="chat_info_tokens">%1$sトークン</string>
+    <string name="chat_info_tokens">%1$s tokens</string>
     <string name="chat_info_compactions">圧縮</string>
     <plurals name="chat_info_compaction_count">
         <item quantity="other">%1$d回</item>
@@ -60,7 +63,7 @@
     <string name="chat_info_output">生成合計</string>
     <string name="chat_info_started">開始</string>
     <string name="chat_info_place_section">場所</string>
-    <string name="chat_info_directory">ディレクトリ</string>
+    <string name="chat_info_directory">フォルダー</string>
     <string name="chat_info_branch">ブランチ</string>
     <string name="chat_info_copy_section">コピー</string>
     <string name="chat_info_resume_command">再開コマンド</string>
@@ -83,8 +86,8 @@
     <string name="chat_interaction_resolved_elsewhere">コンピューターで対応済みです</string>
     <string name="chat_interaction_prompt_changed">画面の内容が変わったため、今回は送信していません。新しい質問を確認してから選び直してください</string>
     <string name="chat_interaction_unknown">回答が届いたかまだ分かりません。先にリクエストを確認してください</string>
-    <string name="chat_interaction_refused">ハブはこの回答を受け付けませんでした。もう一度回答できます</string>
-    <string name="chat_interaction_refused_reason">ハブはこの回答を受け付けませんでした：%1$s</string>
+    <string name="chat_interaction_refused">Persona サーバーはこの回答を受け付けませんでした。もう一度回答できます</string>
+    <string name="chat_interaction_refused_reason">Persona サーバーはこの回答を受け付けませんでした：%1$s</string>
     <string name="chat_interaction_already">回答済みです</string>
     <string name="chat_interaction_already_with">回答済み：%1$s</string>
     <string name="chat_interaction_ended_expired">このリクエストは期限切れのため、回答は届きませんでした</string>
@@ -113,14 +116,14 @@
     <string name="chat_answered_mode_bypass">フルアクセス</string>
     <string name="chat_answered_mode_default">デフォルト権限</string>
     <string name="chat_context_ai_edit">AIで修正</string>
-    <string name="chat_context_linked">関連コンテキスト</string>
+    <string name="chat_context_linked">コンテキスト</string>
     <string name="chat_context_web_selection">Webページの選択範囲</string>
     <string name="chat_context_remove">削除</string>
-    <string name="chat_context_view_source">元のページを表示</string>
+    <string name="chat_context_view_source">原文</string>
     <string name="chat_source_attach_to_answer">スマートフォンでこのリクエストに対応するには、リアルタイム接続が必要です（セッションメニューの「リアルタイム接続」）。コンピューターでも対応できます。</string>
     <string name="chat_source_no_phone_approval">このセッションはスマートフォンで承認できません。コンピューターで対応してください。</string>
     <string name="chat_source_read_only_reason">閲覧のみ：%1$s</string>
-    <string name="chat_starting_failed">起動できませんでした：%1$s</string>
+    <string name="chat_starting_failed">開始できませんでした：%1$s</string>
     <string name="chat_start_failed_title">起動できませんでした</string>
     <string name="chat_starting">%1$sを起動中です。準備ができたらメッセージを送信します</string>
     <string name="chat_tabs_tab_description">%1$s、%2$s</string>
@@ -161,11 +164,11 @@
     <string name="chat_screen_terminal_help">ターミナルでの対応について</string>
     <string name="chat_screen_subagent_read_only">サブエージェントのチャットは読み取り専用です</string>
     <string name="chat_screen_placeholder">メッセージを入力</string>
-    <string name="chat_screen_load_older">以前の履歴を読み込む</string>
-    <string name="chat_screen_empty_title">まだメッセージはありません</string>
+    <string name="chat_screen_load_older">以前のメッセージを読み込む</string>
+    <string name="chat_screen_empty_title">メッセージはまだありません</string>
     <string name="chat_screen_empty_read_only">このセッションにはまだチャット履歴がありません。</string>
     <string name="chat_screen_empty_hint">メッセージを送信してチャットを始めましょう。</string>
-    <string name="chat_screen_added_context">コンテキストとして追加しました。次のメッセージと一緒に送信されます</string>
+    <string name="chat_screen_added_context">コンテキストに追加しました。次のメッセージと一緒に送信されます</string>
     <string name="chat_search_category_event">システムイベント</string>
     <string name="chat_search_category_text">本文</string>
     <string name="chat_search_category_quoted">引用</string>
@@ -178,7 +181,7 @@
     <string name="chat_search_older_none">今回は以前の履歴を読み込めませんでした。後でもう一度お試しください</string>
     <string name="chat_search_older_limit">今回は%1$dページ読み込みました。続けて読み込めます</string>
     <string name="chat_photo">写真</string>
-    <string name="chat_photo_named">写真：%1$s</string>
+    <string name="chat_photo_named">写真%1$s</string>
     <string name="chat_state_took_seconds">所要時間%1$d秒</string>
     <string name="chat_state_looping">ループ中</string>
     <plurals name="chat_state_background">
@@ -212,7 +215,7 @@
     <string name="chat_status_confirm_not_delivered">未配信にして入力を保持</string>
     <string name="chat_status_queued">待機中</string>
     <string name="chat_status_waiting">処理待ち</string>
-    <string name="chat_status_loop_title">ループタスク</string>
+    <string name="chat_status_loop_title">ループ</string>
     <string name="chat_status_background">バックグラウンドタスク</string>
     <string name="chat_status_background_untitled">バックグラウンドタスク</string>
     <string name="chat_status_open_terminal">ターミナルを開く</string>
@@ -290,7 +293,7 @@
     <plurals name="chat_tasks_plan_split">
         <item quantity="other">%1$d件に分けて、この内容で開始</item>
     </plurals>
-    <string name="chat_tasks_plan_single">この内容で開始</string>
+    <string name="chat_tasks_plan_single">このように開始します</string>
     <string name="chat_tasks_default_model">デフォルトモデル</string>
     <string name="chat_tasks_preset">プリセット %1$s</string>
     <string name="chat_tasks_launcher_preset">%1$s · %2$s</string>
@@ -306,9 +309,11 @@
     <string name="chat_tasks_now_cut_plain">モデルサービスのエラーで中断しました</string>
     <string name="chat_tasks_now_failed">開始できませんでした：%1$s</string>
     <string name="chat_tasks_now_starting">エージェントを起動中</string>
+    <string name="chat_tasks_waiting_for_other_tasks">他のタスクの完了を待っています</string>
+    <string name="chat_tasks_waiting_for_named_tasks">%1$sの完了を待っています</string>
     <string name="chat_tasks_now_quiet">まだ動きはありません</string>
     <string name="chat_tasks_list_separator">、</string>
-    <string name="chat_tasks_subagents">サブエージェント実行中：%1$s</string>
+    <string name="chat_tasks_subagents">サブエージェント %1$s 件が実行中</string>
     <plurals name="chat_tasks_subagents_many">
         <item quantity="other">サブエージェント実行中：%1$sなど%2$d件</item>
     </plurals>
@@ -345,7 +350,7 @@
     <string name="chat_tasks_quick_reminder">リマインダーを追加しました</string>
     <string name="chat_tasks_quick_calendar">カレンダーに追加しました</string>
     <string name="chat_tasks_quick_undo">取り消す</string>
-    <string name="chat_tasks_quick_undone">取り消しました</string>
+    <string name="chat_tasks_quick_undone">元に戻しました</string>
     <string name="chat_tasks_quick_undo_failed">取り消せませんでした</string>
     <string name="chat_today_done_one">完了：%1$s</string>
     <plurals name="chat_today_done_many">
@@ -372,12 +377,12 @@
     <string name="chat_today_review">確認</string>
     <string name="chat_today_review_prompt">Larkで私がメンションされたメッセージを確認してください：返信が必要なものを挙げ、下書きできるものは先に下書きしてください</string>
     <string name="chat_today_title">今日知っておくこと</string>
-    <string name="chat_today_empty">対応待ちはなく、予定も空いています。</string>
+    <string name="chat_today_empty">要対応のものはなく、予定も空いています。</string>
     <string name="chat_tasks_message_replied">あなたとして返信しました</string>
-    <string name="chat_tasks_message_drafted">タスクの進捗をもとに作成した返信</string>
+    <string name="chat_tasks_message_drafted">タスクの進捗をもとにした返信の下書き</string>
     <string name="chat_tasks_message_blank">下書きに未入力の「%1$s」があります。修正するか削除してから送信してください</string>
     <string name="chat_tasks_send">送信</string>
-    <string name="chat_tasks_later">後で</string>
+    <string name="chat_tasks_later">あとで対応</string>
     <string name="chat_tasks_message_filed">この件は対応済みのため、返信は送信していません。</string>
     <string name="chat_tasks_message_filed_title">対応済み・送信しなかった下書き</string>
     <string name="chat_tasks_dock_waiting">%1$s・要対応</string>
@@ -438,6 +443,9 @@
     <string name="chat_work_thoughts">思考%1$d</string>
     <string name="chat_work_replies">返信%1$d</string>
     <string name="chat_work_reading_files">%1$d件のファイルを読み込み中</string>
+    <plurals name="chat_work_subagents_working">
+        <item quantity="other">%1$d個のサブエージェントが作業中</item>
+    </plurals>
     <plurals name="chat_work_done_steps">
         <item quantity="other">%1$dステップ</item>
     </plurals>
@@ -482,7 +490,7 @@
     <string name="chat_goal_bar_desc">目標、%1$s：%2$s</string>
     <string name="chat_goal_open">目標を見る</string>
     <string name="chat_goal_reason_met">達成と判断した理由</string>
-    <string name="chat_goal_reason_latest">直近のチェック</string>
+    <string name="chat_goal_reason_latest">最新のチェック</string>
     <string name="chat_goal_hint">目標の設定・解除は入力欄で /goal &lt;条件&gt; または /goal clear を送信（Claude Code）。</string>
     <string name="chat_goal_tokens">%1$s tokens</string>
     <string name="chat_goal_tokens_budget">%1$s / %2$s tokens</string>
@@ -493,6 +501,15 @@
     <string name="chat_review_rework">差し戻し %1$d 回目</string>
     <string name="chat_review_needs_user">判断待ち</string>
     <string name="chat_review_user_check">あなたの確認待ち</string>
+    <string name="chat_review_recheck_waiting">監督者の再確認待ち</string>
+    <string name="chat_review_recheck_returned">監督者の再確認待ち：%1$s</string>
+    <string name="chat_review_recheck_reason_repository">成果物の関連情報が変更されました</string>
+    <string name="chat_review_recheck_reason_links">成果物のリンクが変更されました</string>
+    <string name="chat_review_recheck_reason_completion">完了条件が変更されました</string>
+    <string name="chat_review_recheck_reason_delivery">成果物が変更されました</string>
+    <string name="chat_review_recheck_loading">再確認の依頼状況を確認中…</string>
+    <string name="chat_review_recheck_queued">再確認の依頼は監督者への通知待ちです。再確認後に承認できます。</string>
+    <string name="chat_review_recheck_retrying">依頼の送信待ちです。自動的に再試行し、再確認後に承認できます。</string>
     <string name="chat_review_accepted">検収済み</string>
     <string name="chat_review_cancelled">取り消し</string>
     <string name="chat_review_line">検収</string>

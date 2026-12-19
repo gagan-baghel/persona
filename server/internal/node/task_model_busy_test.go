@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestTaskStrictBusyExecutionNeverAdoptsOldModel(t *testing.T) {
@@ -30,6 +32,7 @@ func TestTaskStrictBusyExecutionNeverAdoptsOldModel(t *testing.T) {
 					}
 					t.Run(name, func(t *testing.T) {
 						n := codexTestNode(t)
+						n.setManaged([]proto.ManagedLauncher{{Name: "other"}})
 						withFakeHub(t, n)
 						old := modelExecution{Strict: strict, Model: "old", Effort: "low", UseEffort: true, Fingerprint: "before", Origin: "task"}
 						if change == "interactive effort" {
@@ -68,7 +71,7 @@ func TestTaskStrictBusyExecutionNeverAdoptsOldModel(t *testing.T) {
 						if background {
 							p.tasks = []string{"background work"}
 						}
-						n.procs[testThread] = p
+						n.processes.Register(testThread, "", p)
 						n.state.put(testThread, sessionState{Launcher: "claude", Cwd: p.cwd, StartedAt: time.Now().UTC(), Model: old.Model, ModelEffort: old.Effort, ModelFingerprint: old.Fingerprint, Tasks: p.tasks, Origin: "task"})
 						_, err := n.assistantSend(context.Background(), testThread, p.cwd, launcher, "scheduled request", nil, "default", "", asked)
 						refused := strict && change != "matching"
@@ -79,7 +82,7 @@ func TestTaskStrictBusyExecutionNeverAdoptsOldModel(t *testing.T) {
 						} else if err != nil || !strings.Contains(in.String(), "scheduled request") {
 							t.Fatalf("matching/legacy send refused: error=%v stdin=%q", err, in.String())
 						}
-						if !p.alive() || n.procs[testThread] != p || p.model != old || (len(p.tasks) != 0) != background {
+						if !p.alive() || n.processes.Session(testThread) != p || p.model != old || (len(p.tasks) != 0) != background {
 							t.Fatal("active process or its background work changed")
 						}
 						p.mu.Lock()

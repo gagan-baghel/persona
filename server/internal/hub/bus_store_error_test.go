@@ -30,10 +30,7 @@ func (f *flakyIdents) BusIdentityByHash(ctx context.Context, hash string) (*db.B
 	return f.memIdents.BusIdentityByHash(ctx, hash)
 }
 
-// A store that does not answer is no verdict on a token: the bus answers 503 store_unavailable, a manager's client
-// (StopWhenRevoked) keeps trying and connects once the store is back. Only the hub's explicit word stops it: a 401
-// token_revoked for a bus token it has no identity for, or a hang-up with 4002; a token of another shape is a plain
-// 401, rejected but not revoked.
+// Transient lookup failures retry. Only explicit revocation stops the manager.
 func TestBusStoreErrorIsNotARevokedToken(t *testing.T) {
 	h := newTestHub(t)
 	idents := &flakyIdents{}
@@ -48,11 +45,9 @@ func TestBusStoreErrorIsNotARevokedToken(t *testing.T) {
 
 	idents.down.Store(true)
 	req, _ := http.NewRequest("GET", srv.URL+bus.Path, nil)
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	var body struct{ Code string }
 	_ = json.NewDecoder(resp.Body).Decode(&body)
 	resp.Body.Close()
@@ -75,33 +70,23 @@ func TestBusStoreErrorIsNotARevokedToken(t *testing.T) {
 	default:
 	}
 	idents.down.Store(false)
-	if err := c.Wait(ctx); err != nil {
-		t.Fatalf("not connected once the store was back: %v", err)
-	}
+	requireNoError(t, c.Wait(ctx))
 
 	// Revoked: hung up with 4002, then 401 token_revoked: the client stops.
-	if _, err := h.revokeBusToken(ctx, "m-abc123"); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, resultError(h.revokeBusToken(ctx, "m-abc123")))
 	select {
 	case err := <-ran:
-		if !errors.Is(err, bus.ErrRevoked) {
-			t.Fatalf("Run after the revoke: %v", err)
-		}
+		requireThat(t, errors.Is(err, bus.ErrRevoked), "Run after the revoke: %v", err)
 	case <-time.After(10 * time.Second):
 		t.Fatal("the client went on after its token was revoked")
 	}
-	if _, err := bus.Dial(ctx, srv.URL, tok, nil); !errors.Is(err, bus.ErrRevoked) {
-		t.Fatalf("a revoked token's dial: %v", err)
-	}
+	wantDialError(t, ctx, srv.URL, tok, bus.ErrRevoked)
 	if _, err := bus.Dial(ctx, srv.URL, "not-a-bus-token", nil); !errors.Is(err, bus.ErrRejected) || errors.Is(err, bus.ErrRevoked) {
 		t.Fatalf("another shape of token: %v", err)
 	}
 }
 
-// While the store is down the bus answers 503 without asking it again for a moment (one lookup for a burst of dials),
-// logs one line a minute, and counts nothing against the source: two managers behind one address reconnecting
-// through an outage must not lock that address (the user's phone on it too) out of the apps' API.
+// A store outage charges no authentication failures and bounds lookups and logging.
 func TestBusStoreErrorIsThrottled(t *testing.T) {
 	h := newTestHub(t)
 	idents := &countingIdents{}
@@ -110,7 +95,7 @@ func TestBusStoreErrorIsThrottled(t *testing.T) {
 	h.cfg.Security.AuthFailures = 3
 	var lines atomic.Int32
 	h.logger = log.New(writerFunc(func(p []byte) (int, error) {
-		if strings.Contains(string(p), "looking the token up") {
+		if strings.Contains(string(p), "connection refused") { // flakyIdents' error
 			lines.Add(1)
 		}
 		return len(p), nil
@@ -123,12 +108,8 @@ func TestBusStoreErrorIsThrottled(t *testing.T) {
 			t.Fatalf("dial %d: %d %s", i, w.Code, w.Body.String())
 		}
 	}
-	if n := idents.lookups.Load(); n != 1 {
-		t.Fatalf("%d lookups for a burst of dials", n)
-	}
-	if n := lines.Load(); n != 1 {
-		t.Fatalf("%d log lines", n)
-	}
+	requireEqual(t, idents.lookups.Load(), 1, "identity store lookups")
+	requireEqual(t, lines.Load(), 1, "store-outage log lines")
 	r := httptest.NewRequest("GET", bus.Path, nil)
 	r.RemoteAddr = "198.51.100.1:1"
 	if retry := h.devtok.failures.retry(authSourceKey(r), time.Now(), h.cfg.Security); retry > 0 {
@@ -167,8 +148,7 @@ func (s *slowIdents) BusIdentityByHash(ctx context.Context, hash string) (*db.Bu
 	}
 }
 
-// A client that hangs up mid-lookup (raw TCP, reset at once) neither cancels the lookup nor passes for a store error:
-// the store being healthy, the bus never goes into its "store down" answer, and a manager dialing right after connects.
+// A disconnected caller must not cancel or poison the shared lookup.
 func TestBusHangUpMidLookupIsNotAStoreError(t *testing.T) {
 	h := newTestHub(t)
 	idents := &slowIdents{}
@@ -181,9 +161,7 @@ func TestBusHangUpMidLookupIsNotAStoreError(t *testing.T) {
 	addr := strings.TrimPrefix(srv.URL, "http://")
 	for range 5 {
 		conn, err := net.Dial("tcp", addr)
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		_, _ = conn.Write([]byte("GET " + bus.Path + " HTTP/1.1\r\nHost: " + addr + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
 			"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nAuthorization: Bearer " + tok + "\r\n\r\n"))
 		time.Sleep(20 * time.Millisecond) // the lookup has begun
@@ -191,17 +169,11 @@ func TestBusHangUpMidLookupIsNotAStoreError(t *testing.T) {
 		_ = conn.Close()
 	}
 	time.Sleep(300 * time.Millisecond) // every lookup ran to its end
-	if n := idents.cancelled.Load(); n != 0 {
-		t.Fatalf("%d lookups cancelled by a client's hang-up", n)
-	}
-	if h.bus.storeDown.Load() != 0 {
-		t.Fatal("a hang-up set the store-down answer")
-	}
+	requireEqual(t, idents.cancelled.Load(), 0, "canceled identity lookups")
+	requireThat(t, h.bus.storeDown.Load() == 0, "a hang-up set the store-down answer")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	ws, err := bus.Dial(ctx, srv.URL, tok, nil)
-	if err != nil {
-		t.Fatalf("a manager's dial right after: %v", err)
-	}
+	requireThat(t, err == nil, "a manager's dial right after: %v", err)
 	_ = ws.CloseNow()
 }

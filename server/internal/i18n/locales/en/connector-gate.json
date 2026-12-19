@@ -1,0 +1,3 @@
+{
+  "batch_notice": "Allowing this also covers further {action} writes to “{resource}” in this conversation for the next {minutes} minutes (at most {most}). They can be undone. Sending, paying, deleting and credentials are always asked one by one."
+}

@@ -368,3 +368,201 @@ func TestSyncAndroidManifest(t *testing.T) {
 		t.Fatal("wrote something for a manifest that does not read")
 	}
 }
+
+// The beta-channel release holds only pointer indexes (latest.json and android.json). SyncAndroid reads android.json
+// from the pointer and downloads the APK from the immutable v<version> prerelease tag, never from beta-channel itself.
+func TestSyncAndroidBetaFeedResolvesImmutableTag(t *testing.T) {
+	r := newAndroidRelease("0.18.0-beta.4", 180004)
+	const pointerBase = "https://github.com/nwverse/persona/releases/download/beta-channel"
+	apkName := r.manifest["name"].(string)
+	pointerAPKRequests := 0
+	tagAPKRequests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/nwverse/persona/releases/download/beta-channel/android.json":
+			json.NewEncoder(w).Encode(r.manifest)
+		case "/nwverse/persona/releases/download/beta-channel/" + apkName:
+			pointerAPKRequests++
+			http.NotFound(w, req)
+		case "/nwverse/persona/releases/download/v0.18.0-beta.4/" + apkName:
+			tagAPKRequests++
+			w.Write(r.apk)
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer srv.Close()
+	client := &http.Client{Transport: androidGitHubTransport{host: strings.TrimPrefix(srv.URL, "http://")}}
+	dir := filepath.Join(t.TempDir(), "apps", "android", "beta")
+
+	got, rel, err := SyncAndroid(context.Background(), client, pointerBase, dir)
+	if err != nil || got != AndroidUpdated || rel == nil || rel.Version != "0.18.0-beta.4" || rel.VersionCode != 180004 {
+		t.Fatalf("beta sync: %v %+v %v", got, rel, err)
+	}
+	if pointerAPKRequests != 0 {
+		t.Fatalf("requested APK from beta-channel pointer %d times, want 0", pointerAPKRequests)
+	}
+	if tagAPKRequests != 1 {
+		t.Fatalf("requested APK from immutable beta tag %d times, want 1", tagAPKRequests)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, r.sha()+".apk")); !bytes.Equal(b, r.apk) {
+		t.Fatal("the beta APK is not the release's")
+	}
+	f, err := os.Open(filepath.Join(dir, r.sha()+".apk.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(zr); !bytes.Equal(b, r.apk) || zr.Name != "" || !zr.ModTime.IsZero() {
+		t.Fatalf("the beta gzip copy: name %q, time %v", zr.Name, zr.ModTime)
+	}
+	m := readManifest(t, dir)
+	if m["version"] != "0.18.0-beta.4" || m["sha256"] != r.sha() || m["version_code"] != float64(180004) {
+		t.Fatalf("beta latest.json: %v", m)
+	}
+	want := []string{".publish.lock", r.sha() + ".apk", r.sha() + ".apk.gz", "latest.json"}
+	if got := names(t, dir); !slices.Equal(got, want) {
+		t.Fatalf("files %v, want %v", got, want)
+	}
+
+	// The next check sees the same beta version code and downloads nothing.
+	if got, _, err := SyncAndroid(context.Background(), client, pointerBase, dir); err != nil || got != AndroidCurrent || pointerAPKRequests != 0 || tagAPKRequests != 1 {
+		t.Fatalf("second beta sync: %v %v, pointer=%d tag=%d", got, err, pointerAPKRequests, tagAPKRequests)
+	}
+
+	// A beta pointer whose immutable tag does not carry the listed APK reports it missing without requesting beta-channel/<apk>.
+	missing := newAndroidRelease("0.18.0-beta.5", 180005)
+	missingName := missing.manifest["name"].(string)
+	missingPointerReqs := 0
+	missingTagReqs := 0
+	missingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/nwverse/persona/releases/download/beta-channel/android.json":
+			json.NewEncoder(w).Encode(missing.manifest)
+		case "/nwverse/persona/releases/download/beta-channel/" + missingName:
+			missingPointerReqs++
+			http.NotFound(w, req)
+		case "/nwverse/persona/releases/download/v0.18.0-beta.5/" + missingName:
+			missingTagReqs++
+			http.NotFound(w, req)
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer missingSrv.Close()
+	missingClient := &http.Client{Transport: androidGitHubTransport{host: strings.TrimPrefix(missingSrv.URL, "http://")}}
+	if got, _, err := SyncAndroid(context.Background(), missingClient, pointerBase, t.TempDir()); err == nil || got != AndroidNone || !strings.Contains(err.Error(), "which the release does not have") || missingPointerReqs != 0 || missingTagReqs != 1 {
+		t.Fatalf("missing beta tag APK: got=%v err=%v pointer=%d tag=%d", got, err, missingPointerReqs, missingTagReqs)
+	}
+
+	// A beta pointer without android.json publishes nothing and never falls back to stable GitHub releases.
+	stableAPIRequests := 0
+	emptySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasPrefix(req.URL.Path, "/repos/") {
+			stableAPIRequests++
+		}
+		http.NotFound(w, req)
+	}))
+	defer emptySrv.Close()
+	emptyClient := &http.Client{Transport: androidGitHubTransport{host: strings.TrimPrefix(emptySrv.URL, "http://")}}
+	if got, rel, err := SyncAndroid(context.Background(), emptyClient, pointerBase, filepath.Join(t.TempDir(), "beta")); err != nil || got != AndroidNone || rel != nil || stableAPIRequests != 0 {
+		t.Fatalf("empty beta pointer: got=%v rel=%+v err=%v stableAPI=%d", got, rel, err, stableAPIRequests)
+	}
+}
+
+// A beta-channel android.json with a missing, non-beta, or malformed version is rejected before downloading anything
+// or creating the cache directory.
+func TestSyncAndroidBetaFeedRejectsInvalidVersion(t *testing.T) {
+	const pointerBase = "https://github.com/nwverse/persona/releases/download/beta-channel"
+	for _, tc := range []struct {
+		name    string
+		version string
+	}{
+		{"missing", ""},
+		{"stable", "0.18.0"},
+		{"rc", "0.18.0-rc.1"},
+		{"empty prefix", "-beta.1"},
+		{"empty suffix", "0.18.0-beta."},
+		{"parent traversal", "../0.18.0-beta.4"},
+		{"mid traversal", "0.18.0-beta.4/../v0.18.0"},
+		{"double dot", "0.18.0-beta..4"},
+		{"slash", "0.18.0-beta.4/extra"},
+		{"query", "0.18.0-beta.4?x=1"},
+		{"fragment", "0.18.0-beta.4#frag"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newAndroidRelease("0.18.0-beta.4", 180004)
+			r.manifest["version"] = tc.version
+			apkRequests := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Path == "/nwverse/persona/releases/download/beta-channel/android.json" {
+					json.NewEncoder(w).Encode(r.manifest)
+					return
+				}
+				apkRequests++
+				http.NotFound(w, req)
+			}))
+			defer srv.Close()
+			client := &http.Client{Transport: androidGitHubTransport{host: strings.TrimPrefix(srv.URL, "http://")}}
+			dir := filepath.Join(t.TempDir(), "apps", "android", "beta")
+
+			got, rel, err := SyncAndroid(context.Background(), client, pointerBase, dir)
+			if err == nil || got != AndroidNone || rel != nil {
+				t.Fatalf("version %q: got=%v rel=%+v err=%v", tc.version, got, rel, err)
+			}
+			if apkRequests != 0 {
+				t.Fatalf("version %q made %d unexpected requests after android.json", tc.version, apkRequests)
+			}
+			if _, statErr := os.Stat(dir); !os.IsNotExist(statErr) {
+				t.Fatalf("version %q created directory %s", tc.version, dir)
+			}
+		})
+	}
+}
+
+// A custom non-GitHub mirror whose path happens to end with /releases/download/beta-channel still serves android.json
+// and its APK from the same directory without being treated as a GitHub beta-channel pointer.
+func TestSyncAndroidCustomMirrorEndingWithBetaFeedPath(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version string
+		code    int64
+	}{
+		{"beta version", "0.18.0-beta.4", 180004},
+		{"non-beta version", "0.18.0", 180000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newAndroidRelease(tc.version, tc.code)
+			apkName := r.manifest["name"].(string)
+			served := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch req.URL.Path {
+				case BetaFeedPath + "/android.json":
+					json.NewEncoder(w).Encode(r.manifest)
+				case BetaFeedPath + "/" + apkName:
+					served++
+					w.Write(r.apk)
+				default:
+					http.NotFound(w, req)
+				}
+			}))
+			defer srv.Close()
+
+			dir := filepath.Join(t.TempDir(), "apps", "android")
+			got, rel, err := SyncAndroid(context.Background(), srv.Client(), srv.URL+BetaFeedPath, dir)
+			if err != nil || got != AndroidUpdated || rel == nil || rel.VersionCode != tc.code || served != 1 {
+				t.Fatalf("custom mirror sync (%s): got=%v rel=%+v err=%v served=%d", tc.version, got, rel, err, served)
+			}
+			if b, _ := os.ReadFile(filepath.Join(dir, r.sha()+".apk")); !bytes.Equal(b, r.apk) {
+				t.Fatal("the APK is not the custom mirror's")
+			}
+			if m := readManifest(t, dir); m["sha256"] != r.sha() || m["version"] != tc.version {
+				t.Fatalf("latest.json: %v", m)
+			}
+		})
+	}
+}

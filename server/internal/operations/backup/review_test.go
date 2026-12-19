@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/secretkey"
 )
 
@@ -172,7 +173,9 @@ func TestUnrecordedManagerKeyIsCheckedAgainstSealedValues(t *testing.T) {
 	unrecorded := func(fixture *backupFixture, values ...string) {
 		identity := fixture.backend.identities["manager-one"]
 		identity.SealingKey = ""
-		identity.SealedValues = values
+		for _, sealed := range values {
+			identity.SealedValues = append(identity.SealedValues, db.SealedValue{Sealed: sealed})
+		}
 		fixture.backend.identities["manager-one"] = identity
 		fixture.backend.add(fixture.manager, fixture.manager.Database, "manager-one")
 	}

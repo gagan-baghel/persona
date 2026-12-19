@@ -1,5 +1,5 @@
 {
-  "note_outdated": "このコンピューターのpersonadは古いため、まだiPhoneを操作できません。再デプロイしてください",
+  "note_outdated": "このコンピューターの Persona は古いため、まだiPhoneを操作できません。再デプロイしてください",
   "err_off": "iPhone操作の拡張機能がオフか、このコンピューターはiPhoneに接続できません",
   "err_consent_device": "iPhoneの操作を許可できるのは、サインイン済みのご自身のPersonaアプリだけです",
   "err_no_device": "どのiPhoneか指定されていません",
@@ -8,7 +8,7 @@
   "manifest_machines_title": "iPhoneを操作できるコンピューター",
   "manifest_machines_description": "アシスタントは、ここでオンにしたコンピューターのうちiPhoneとペアリング済みのものを通してだけ操作します。すぐに反映され、コンピューターのページの「このコンピューターを通してアシスタントにiPhoneを操作させる」と同じです",
   "manifest_phones_title": "操作を許可したiPhone",
-  "manifest_phones_description": "各iPhoneは、自身のPersona › 設定 › コネクタ › このiPhoneで許可するとここに追加されます。ここにないiPhoneをアシスタントが操作することはありません",
+  "manifest_phones_description": "各iPhoneは、自身のPersona › 設定 › デバイスと Persona サーバー › このiPhoneで許可するとここに追加されます。ここにないiPhoneをアシスタントが操作することはありません",
   "manifest_confirm_title": "操作のたびにスマートフォンで確認",
   "manifest_confirm_description": "オンにすると、タップ、スワイプ、入力のたびに確認します。オフのときは支払い、送信、削除など重要な操作だけ確認します",
   "err_not_enabled": "このコンピューターではiPhone操作がオンになっていません",

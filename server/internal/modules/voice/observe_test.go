@@ -358,7 +358,7 @@ func TestTransientErrorWaitsForTheTriage(t *testing.T) {
 	a.runStates(m.ID, runWorking)
 	at := stopOn(t, hub, "a1", "API Error: 529 overloaded", func(s *fakeSession) { s.turnError = "API Error: 529 overloaded" })
 	wake := time.Now().Add(time.Minute)
-	triageLater(t, hub, a, logs, "a1", at, "before-triage", &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, WakeAt: &wake})
+	triageLater(t, hub, a, logs, "a1", at, "before-triage", &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, WakeAt: wake})
 	pokeAndSync(t, hub, a, logs, "after-triage-1")
 	pokeAndSync(t, hub, a, logs, "after-triage-2")
 	if n := up.count(func(f map[string]any) bool { return f["delegation_id"] == "dlg1" }); n != 0 {
@@ -430,7 +430,7 @@ func TestModelErrorsSayOnlyTheirSort(t *testing.T) {
 			start := time.Now()
 			if c.retried {
 				wake := time.Now().Add(time.Minute)
-				triageLater(t, hub, a, logs, c.sid, at, "retry-triage-1", &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, WakeAt: &wake})
+				triageLater(t, hub, a, logs, c.sid, at, "retry-triage-1", &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, WakeAt: wake})
 				pokeAndSync(t, hub, a, logs, "retry-triage-1-seen")
 				hub.add(c.sid, proto.Item{Role: "user", Kind: proto.KindText, Text: "继续"})
 				at = fail()

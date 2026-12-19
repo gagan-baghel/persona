@@ -6,6 +6,14 @@ package assistantwire
 var navigationRoutes = []string{
 	"GET /api/v1/navigation",
 	"PUT /api/v1/navigation",
+	"PATCH /api/v1/navigation",
 }
+
+// CapabilityNavigationTabs: the default manager keeps navigation's `tabs`, the pages pinned to a phone's tab bar
+// (#24479, docs/protocol/protocol.md "Navigation"); the hub lists it in hello.features with the manager's others. A
+// client without it keeps its pins on the device and hands them over once it is there.
+const CapabilityNavigationTabs = "navigation_tabs"
+
+const CapabilityNavigationSidebarVisibilityV1 = "navigation_sidebar_visibility_v1"
 
 func init() { Routes = append(Routes, navigationRoutes...) }

@@ -1,6 +1,6 @@
 {
   "via_local": "本机",
   "via_link": "电脑链路",
-  "via_peer": "经互联 hub",
+  "via_peer": "经互联的 Persona 服务器",
   "hops_other": "{count} 跳"
 }

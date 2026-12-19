@@ -5,6 +5,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../i18n";
 
 type Pending = { method: string; json?: unknown; resolve: (v: unknown) => void; reject: (e: unknown) => void };
 const pending: Pending[] = [];
@@ -43,14 +44,14 @@ const answer = async (i: number, v: unknown) => act(async () => pending[i].resol
 const fail = async (i: number, e: Error) => act(async () => pending[i].reject(e));
 const hubSays = (status: number, msg: string) => new ApiError(status, msg, { error: msg }, true);
 
-describe("设置 › 会话分诊", () => {
+describe("Settings › Agent check-ins", () => {
   it("hub 还没答时只写加载中，没有能点的开关", async () => {
     await render();
     expect(switches()).toHaveLength(0);
     expect(host.textContent).toContain("加载中");
     await answer(0, ON);
     expect(switches()).toHaveLength(8);
-    expect(named("会话分诊")!.getAttribute("aria-checked")).toBe("true");
+    expect(named(t("settings-triagesettings.title"))!.getAttribute("aria-checked")).toBe("true");
   });
 
   it("读不到时不画成全关：说为什么，没有开关可点，点重试再读", async () => {
@@ -58,11 +59,13 @@ describe("设置 › 会话分诊", () => {
     await fail(0, hubSays(503, "hub 没回答"));
     expect(switches()).toHaveLength(0);
     // errorText explains a 503 and keeps the hub's own text after it (#3728)
-    expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/^无法加载会话分诊设置：.+（HTTP 503: hub 没回答）$/);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(t("settings-triagesettings.load_failed", {
+      error: t("lib-api.hub_unavailable", { detail: "HTTP 503: hub 没回答" }),
+    }));
     await act(async () => retry()!.click());
     expect(pending).toHaveLength(2);
     expect(pending[1].method).toBe("GET");
-    expect(host.textContent).not.toContain("无法加载");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
     await answer(1, ON);
     expect(retry()).toBeUndefined();
     expect(named("出错自动继续")!.getAttribute("aria-checked")).toBe("true");
@@ -94,7 +97,7 @@ describe("设置 › 会话分诊", () => {
     await act(async () => retry()!.click());
     await fail(1, new TypeError("Failed to fetch"));
     expect(switches()).toHaveLength(0);
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe("无法加载会话分诊设置：无法连接 hub");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(t("settings-triagesettings.load_failed", { error: t("lib-api.cant_reach_hub") }));
     await act(async () => retry()!.click());
     expect(pending).toHaveLength(3);
     await answer(2, ON);
@@ -131,7 +134,7 @@ describe("设置 › 会话分诊", () => {
     await fail(2, hubSays(500, "500"));
     expect(closeout.getAttribute("aria-checked")).toBe("false");
     expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^保存失败：/), "error");
-    await act(async () => named("会话分诊")!.click());
+    await act(async () => named(t("settings-triagesettings.title"))!.click());
     await answer(3, { ...ON, enabled: false });
     expect(named("要求补充收尾记录")!.disabled).toBe(true);
   });
@@ -150,7 +153,7 @@ describe("设置 › 会话分诊", () => {
     await act(async () => ask.click());
     expect(pending[2].json).toEqual({ ...ON, closeout: true, closeout_ask: false });
     await answer(2, { ...ON, closeout: true, closeout_ask: false });
-    await act(async () => named("会话分诊")!.click());
+    await act(async () => named(t("settings-triagesettings.title"))!.click());
     await answer(3, { ...ON, enabled: false, closeout: true });
     expect(named("事后询问一次进展")!.disabled).toBe(true);
   });
@@ -160,21 +163,21 @@ describe("设置 › 会话分诊", () => {
     await fail(0, hubSays(404, "not found"));
     expect(switches()).toHaveLength(0);
     expect(retry()).toBeUndefined();
-    expect(host.textContent).toContain("当前 hub 暂不支持会话分诊");
+    expect(host.textContent).toContain(t("settings-triagesettings.unsupported"));
   });
 
   it("会话分诊关着时另外三项不能点；正在保存时四项都不能点", async () => {
     await render();
     await answer(0, { enabled: false, auto_continue: false, wake: false, decide: false });
-    expect(named("会话分诊")!.disabled).toBe(false);
+    expect(named(t("settings-triagesettings.title"))!.disabled).toBe(false);
     expect(named("需要决策时生成卡片")!.disabled).toBe(true);
     expect(named("出错自动继续")!.disabled).toBe(true);
     expect(named("定时唤醒")!.disabled).toBe(true);
     expect(named("检测工具调用循环")!.disabled).toBe(true);
-    await act(async () => named("会话分诊")!.click());
+    await act(async () => named(t("settings-triagesettings.title"))!.click());
     expect(switches().every((b) => b.disabled)).toBe(true);
     await answer(1, { enabled: true, auto_continue: false, wake: false, decide: false });
-    expect(named("会话分诊")!.disabled).toBe(false);
+    expect(named(t("settings-triagesettings.title"))!.disabled).toBe(false);
     expect(named("定时唤醒")!.disabled).toBe(false);
   });
 
@@ -200,5 +203,38 @@ describe("设置 › 会话分诊", () => {
     expect(host.textContent).toContain("你查看后 60 分钟仍未回复");
     await act(async () => named("定时唤醒")!.click());
     expect(pending[1].json).toEqual({ ...ON, wake: false, reply_reminder: false, reply_reminder_minutes: 60 });
+  });
+
+  it("rejects malformed GET/PUT replies instead of rendering all switches off, blocks double-submit, and silences post-unmount toasts", async () => {
+    // Malformed GET reply must show load error instead of rendering all switches off.
+    await render();
+    await answer(0, null);
+    expect(switches()).toHaveLength(0);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+
+    await act(async () => retry()!.click());
+    await answer(1, ON);
+    expect(switches()).toHaveLength(8);
+
+    // Clicking two switches before re-render sends only one whole-set PUT.
+    await act(async () => {
+      named("定时唤醒")!.click();
+      named("出错自动继续")!.click();
+    });
+    expect(pending).toHaveLength(3);
+    expect(pending[2].method).toBe("PUT");
+
+    // Malformed PUT reply rolls back to previous state and shows save failure toast.
+    await answer(2, {});
+    expect(named("定时唤醒")!.getAttribute("aria-checked")).toBe("true");
+    expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^保存失败：/), "error");
+
+    // Unmounting while a PUT is in flight suppresses post-unmount error toast.
+    toast.mockClear();
+    await act(async () => named("定时唤醒")!.click());
+    expect(pending).toHaveLength(4);
+    act(() => root.unmount());
+    await fail(3, hubSays(500, "late"));
+    expect(toast).not.toHaveBeenCalled();
   });
 });

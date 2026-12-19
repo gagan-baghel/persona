@@ -11,9 +11,12 @@ match word for word (hub output, a prompt, a test's expected UI string). Swift, 
 comments (the UI strings are checked by apple_l10n.py).
 """
 
+import io
 import os
+from pathlib import PurePath
 import re
 import sys
+import tokenize
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 APPLE = os.path.join(ROOT, "apple")
@@ -23,6 +26,11 @@ C_LIKE = (".swift", ".m", ".h", ".mm", ".c", ".js", ".ts")
 HASH = (".yml", ".yaml", ".sh", ".py")
 HTML = (".html",)
 SKIP_DIRS = {".build", "DerivedData", "build", "node_modules", ".swiftpm"}
+JS_REGEX_KEYWORDS = frozenset({
+    "return", "case", "throw", "else", "do", "typeof", "yield", "await",
+    "in", "of", "void", "delete", "new",
+})
+JS_REGEX_PRECEDERS = set("([{=,:;!?&|+-*%^~<>}")
 
 
 def c_comments(src, path=".swift"):
@@ -84,6 +92,26 @@ def c_comments(src, path=".swift"):
             k += 1
         return k
 
+    def js_regex(i):
+        k = i + 1
+        in_class = False
+        while k < n and src[k] != "\n":
+            ch = src[k]
+            if ch == "\\":
+                k += 2
+                continue
+            if ch == "[":
+                in_class = True
+            elif ch == "]":
+                in_class = False
+            elif ch == "/" and not in_class:
+                k += 1
+                while k < n and src[k].isalpha():
+                    k += 1
+                return k
+            k += 1
+        return i + 1
+
     def c_char(i):
         if i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_"):
             for p in ("u8", "L", "u", "U"):
@@ -107,6 +135,7 @@ def c_comments(src, path=".swift"):
     def code(i, stop=None):
         open_ch = "(" if stop == ")" else ("{" if stop == "}" else None)
         depth = 0
+        prev_token = "expr"
         while i < n:
             c = src[i]
             if src.startswith("//", i):
@@ -129,10 +158,18 @@ def c_comments(src, path=".swift"):
             if js:
                 if c in "\"'":
                     i = quoted(i)
+                    prev_token = "value"
                     continue
                 if c == "`":
                     i = js_template(i)
+                    prev_token = "value"
                     continue
+                if c == "/" and prev_token == "expr":
+                    end = js_regex(i)
+                    if end > i + 1:
+                        i = end
+                        prev_token = "value"
+                        continue
             elif swift:
                 if c == '"' or (c == "#" and re.match(r'#+"', src[i:i + 8])):
                     i = swift_string(i)
@@ -151,6 +188,24 @@ def c_comments(src, path=".swift"):
                     if depth == 0:
                         return i + 1
                     depth -= 1
+            if js and not c.isspace():
+                if c.isalpha() or c in "_$":
+                    j = i + 1
+                    while j < n and (src[j].isalnum() or src[j] in "_$"):
+                        j += 1
+                    prev_token = "expr" if src[i:j] in JS_REGEX_KEYWORDS else "value"
+                    i = j
+                    continue
+                if c.isdigit() or c in ")]":
+                    prev_token = "value"
+                elif c in "+-" and i + 1 < n and src[i + 1] == c:
+                    prev_token = "value"
+                    i += 2
+                    continue
+                elif c in JS_REGEX_PRECEDERS or c == "/":
+                    prev_token = "expr"
+                else:
+                    prev_token = "value"
             i += 1
         return i
 
@@ -158,11 +213,29 @@ def c_comments(src, path=".swift"):
     return spans
 
 
+def python_comments(src):
+    """Comment (start, end) spans in Python source via the standard tokenizer."""
+    line_starts = [0]
+    for line in src.splitlines(keepends=True):
+        line_starts.append(line_starts[-1] + len(line))
+    spans = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+            if tok.type == tokenize.COMMENT:
+                start = line_starts[tok.start[0] - 1] + tok.start[1]
+                end = line_starts[tok.end[0] - 1] + tok.end[1]
+                spans.append((start, end))
+    except (tokenize.TokenError, IndentationError):
+        pass
+    return spans
+
+
 def hash_comments(src, path=".yml"):
-    """`#` comments of YAML and shell: from a `#` at the start of a line or after a space, outside quotes."""
+    """`#` comments of YAML, shell, and Python: outside quotes (and multi-line strings for Python)."""
+    if path.endswith(".py"):
+        return python_comments(src)
     yaml = path.endswith((".yml", ".yaml"))
     shell = path.endswith(".sh")
-    py = path.endswith(".py")
     spans, pos = [], 0
     for line in src.splitlines(keepends=True):
         quote = None
@@ -176,9 +249,6 @@ def hash_comments(src, path=".yml"):
                 if c == '"':
                     quote = None
             elif quote == "'":
-                if py and c == "\\":
-                    k += 2
-                    continue
                 if yaml and k + 1 < m and c == "'" and line[k + 1] == "'":
                     k += 2
                     continue
@@ -187,7 +257,7 @@ def hash_comments(src, path=".yml"):
             elif shell and c == "\\":
                 k += 2
                 continue
-            elif c in "\"'":
+            elif c in "\"'" and (not yaml or k == 0 or line[k - 1] in " \t:,[]{}"):
                 quote = c
             elif c == "#" and (k == 0 or line[k - 1].isspace()):
                 spans.append((pos + k, pos + len(line.rstrip("\n"))))
@@ -248,7 +318,7 @@ def check():
         with open(path, encoding="utf-8", errors="replace") as fh:
             found = problems(path, fh.read())
         for p in found:
-            print(f"{os.path.relpath(path, ROOT)}:{p}")
+            print(f"{PurePath(os.path.relpath(path, ROOT)).as_posix()}:{p}")
         bad += len(found)
     if bad:
         print(f"\n{bad} comment(s) under apple/ have Chinese / Japanese text outside 「…」: write them in English "

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -437,9 +439,7 @@ func TestFeishuReadHeldStoreFailureTriesAgain(t *testing.T) {
 	e := newHeldEnv(t)
 	e.read(readEvent("om_h10", "/read 看下", ""))
 	run := e.readLive("fb_om_h10")
-	e.st.mu.Lock()
-	e.st.failPut = errors.New("store down")
-	e.st.mu.Unlock()
+	e.st.FailPuts(errors.New("store down"))
 	e.s.finishChannelRun(run, &channel.Result{Answer: "结论"})
 	if dm, group := e.posts(); len(dm) != 0 || len(group) != 0 {
 		t.Fatalf("posted while the answer could not be kept: %v %v", dm, group)
@@ -447,9 +447,7 @@ func TestFeishuReadHeldStoreFailureTriesAgain(t *testing.T) {
 	if r, _ := e.s.channelRunByID(run.ID); r == nil {
 		t.Fatal("the run ended without its answer")
 	}
-	e.st.mu.Lock()
-	e.st.failPut = nil
-	e.st.mu.Unlock()
+	e.st.FailPuts(nil)
 	e.s.finishChannelRun(run, &channel.Result{Answer: "结论"})
 	if dm, _ := e.posts(); len(dm) != 1 || heldID(dm[0]["card"].(string)) == "" {
 		t.Fatalf("private posts %v", dm)

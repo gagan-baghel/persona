@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getState, reset } from "../lib/store";
-import { PersonaAssistant } from "./PersonaAssistant";
+import { PersonaAssistant } from "./shell/overlays/PersonaAssistant";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -15,7 +15,7 @@ vi.hoisted(() => {
   g.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
 });
 
-vi.mock("./chat/ChatView", () => ({
+vi.mock("./shell/chat/ChatView", () => ({
   ChatView: () => <div data-testid="chat-view">ChatView</div>,
 }));
 
@@ -38,6 +38,16 @@ const flush = async () => {
   for (let i = 0; i < 6; i++) {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0));
+    });
+  }
+};
+
+// The load-failed view is its own on-demand chunk (#22192): wait for it instead of counting on a fixed number of ticks.
+const untilShown = async (what: () => boolean) => {
+  const deadline = Date.now() + 10_000;
+  while (!what() && Date.now() < deadline) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
     });
   }
 };
@@ -68,8 +78,9 @@ describe("PersonaAssistant 主对话 hub 读失败 (#5174)", () => {
       root.render(<PersonaAssistant onToggleSidebar={() => {}} />);
     });
     await flush();
+    await untilShown(() => host.textContent?.includes("无法加载主对话") ?? false);
 
-    expect(host.textContent).not.toContain("有什么我可以帮你的？");
+    expect(host.textContent).not.toContain("有什么可以帮你？");
     expect(host.textContent).toContain("无法加载主对话：HTTP 503: Service Unavailable");
     const retryBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("重试"));
     expect(retryBtn).toBeDefined();
@@ -95,6 +106,7 @@ describe("PersonaAssistant 主对话 hub 读失败 (#5174)", () => {
       root.render(<PersonaAssistant onToggleSidebar={() => {}} />);
     });
     await flush();
+    await untilShown(() => [...host.querySelectorAll("button")].some((b) => b.textContent?.includes("重试")));
 
     const retryBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("重试"))!;
     expect(retryBtn).toBeDefined();
@@ -120,6 +132,6 @@ describe("PersonaAssistant 主对话 hub 读失败 (#5174)", () => {
     });
     await flush();
 
-    expect(host.textContent).toContain("有什么我可以帮你的？");
+    expect(host.textContent).toContain("有什么可以帮你？");
   });
 });

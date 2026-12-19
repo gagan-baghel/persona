@@ -171,7 +171,7 @@ class GlassTokenContractTest {
         val expected = mapOf(
             "Typography.kt" to "c27fdf9ee919e9bd6a9f898d9fb2b959bfae36d5f3a82bf23bbe950df6d2ce93",
             "PersonaTheme.kt" to "33b727267bc7b07e8e4e4666c3afeeb5a7e6eab4b6f17bfff7f81f6111e679e8",
-            "StatusPalette.kt" to "6269abcf94815d8ca5cbd61f121fc594e0fe41e8ca24bb7e7d997e25f6c4ccdf",
+            "StatusPalette.kt" to "063cea654daa8563a4620bed158e7eafc9b5153b524efb146e5985d9b9dac667",
         )
         for ((name, hash) in expected) {
             val source = repositoryFile("android/core/designsystem/src/main/kotlin/persona/core/designsystem/$name").readText()

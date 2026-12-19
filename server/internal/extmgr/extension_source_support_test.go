@@ -67,7 +67,7 @@ func TestCatalogMarksSourceExtensionsThisHubCantRun(t *testing.T) {
 
 	sourceRuntimeOS = "darwin"
 	p := catalogProblems(t, h, phone)
-	if !strings.Contains(p["example-source"], "这台 hub 还不能装") || !strings.Contains(p["example-source"], "Linux") || p["example-ui"] != "" {
+	if !strings.Contains(p["example-source"], "这台 Persona 服务器还不能装") || !strings.Contains(p["example-source"], "Linux") || p["example-ui"] != "" {
 		t.Fatalf("macOS: %q", p)
 	}
 	sourceRuntimeOS = "linux"
@@ -88,7 +88,7 @@ func TestSourcePreviewRefusedBeforeDownload(t *testing.T) {
 	sourceRuntimeOS = "darwin"
 	t.Cleanup(func() { sourceRuntimeOS = was })
 	code, out := call(t, h.routes(), "POST", "/api/v1/extensions/-/catalog/preview", phone, `{"market": "`+market+`", "extension": "example-source"}`)
-	if msg, _ := out["error"].(string); code != http.StatusBadRequest || out["code"] != "cant_run_here" || !strings.Contains(msg, "这台 hub 还不能装") {
+	if msg, _ := out["error"].(string); code != http.StatusBadRequest || out["code"] != "cant_run_here" || !strings.Contains(msg, "这台 Persona 服务器还不能装") {
 		t.Fatalf("preview: %d %v", code, out)
 	}
 	if n := downloads.Load(); n != 0 {

@@ -25,6 +25,18 @@ struct ExtensionCodeReviewTests {
 
     // MARK: The logic
 
+    /// A comment's time follows the time rule (DESIGN_SYSTEM 5.8, #25679): minutes or hours today, the date before
+    /// today (not "4 weeks ago"); a fraction Go writes is read too, and text that is no instant shows as it came.
+    @Test func aCommentSaysWhenByTheTimeRule() throws {
+        let now = try #require(JSON.parseDate("2026-12-08T12:00:00Z"))
+        let written = try #require(JSON.parseDate("2026-11-05T08:00:00Z"))
+        #expect(CodeTime.text("2026-11-05T08:00:00Z", now: now) == WhenText.text(written, now: now))
+        #expect(CodeTime.text("2026-12-08T11:58:30.123456789Z", now: now) == WhenText.text(of: now.addingTimeInterval(-90), now: now))
+        #expect(CodeTime.text("yesterday evening", now: now) == "yesterday evening")
+        #expect(CodeTime.text("", now: now) == nil)
+        #expect(CodeTime.text(nil, now: now) == nil)
+    }
+
     @Test func theWordsThatChangedAreMarked() {
         let lines = CodeDiffModel.lines(oldStart: 1, newStart: 1, raw: ["-\t\treturn err", "+\t\treturn fmt.Errorf(\"upload: %w\", err)", " }"])
         var budget = 1_000_000

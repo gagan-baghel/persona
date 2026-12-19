@@ -1,3 +1,7 @@
 {
-  "device_unreachable": "The hub couldn't reach github.com to sign in to GitHub. Check the hub's network connection. If it needs a proxy, configure github.proxy in manager.json, then retry."
+  "no_notifications": "GitHub notifications won’t appear in your Inbox",
+  "no_write": "You can’t post comments or reviews",
+  "private_checks": "You can’t see failed checks or logs in private repositories",
+  "private_read": "You can’t read pull requests, issues or comments, or search code in private repositories",
+  "public_write": "You can post comments and reviews only in public repositories"
 }

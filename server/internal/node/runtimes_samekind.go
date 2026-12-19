@@ -41,6 +41,9 @@ func (n *Node) exclusiveRuntime(ctx context.Context) *runtimeConn {
 
 // runtimeOfIn resolves an explicitly selected AGY companion or an exclusive engine runtime before the default lookup.
 func (n *Node) runtimeOfIn(ctx context.Context, name string) *runtimeConn {
+	if strings.HasPrefix(name, agyProfilePrefix) {
+		return n.runtimeOf(name)
+	}
 	if assistantLauncherPurpose(ctx) {
 		return n.assistantRuntime(name)
 	}
@@ -72,15 +75,39 @@ func (n *Node) agyRuntimeConnected() bool {
 	return runtimes.byRuntime(agyAgent) != nil
 }
 
+// agyBridgeLastError returns the agy companion bridge's latest startup reason (for example the embedded runtime
+// package was not built with go generate), "" when the node has no runtime host, the bridge has no recorded failure,
+// or a companion is currently connected (a stored earlier failure is then stale and must not be attributed to a later
+// registration timeout, #24107 review P2-1). A bounded start refusal appends the reason so the dispatching task shows
+// the real cause instead of a generic timeout (#24107).
+func (n *Node) agyBridgeLastError() string {
+	if n == nil || n.runtimeHost == nil {
+		return ""
+	}
+	if n.runtimeHost.agyConnected() {
+		return ""
+	}
+	return n.runtimeHost.agy().lastError()
+}
+
 // startRuntimeIn is startRuntime for a start in ctx: the start host's exclusive engine runtime for a name it offers,
-// else what a terminal host's start would go to.
+// else what a terminal host's start would go to. An explicit Companion host (agy) accepts only an Antigravity CLI
+// companion: the built-in one or an external one on its own launcher (agyCompanion, #32589); a launcher another
+// runtime owns is refused there (checkStartHost), and a shell wrapper never resolves to a runtime (#24393).
 func (n *Node) startRuntimeIn(ctx context.Context, name string) (*runtimeConn, string) {
+	if strings.HasPrefix(name, agyProfilePrefix) {
+		return n.runtimeOf(name), ""
+	}
 	if h := n.exclusiveRuntime(ctx); h != nil {
 		if _, own := h.launcherNamed(name); own {
 			return h, ""
 		}
 	}
-	return n.startRuntime(name)
+	h, model := n.startRuntime(name)
+	if n.startKind(ctx) == proto.HostAgy && h != nil && h.id() != agyRuntimeID && !h.agyCompanion() {
+		return nil, ""
+	}
+	return h, model
 }
 
 // usesAgyPane keeps explicitly targeted herdr starts in their pane. With herdr as the default, a
@@ -89,6 +116,9 @@ func (n *Node) startRuntimeIn(ctx context.Context, name string) (*runtimeConn, s
 // desktop companion advertising its own launcher name) stays on that runtime unless the caller
 // explicitly targeted a terminal host or a matching shell/PATH launcher exists.
 func (n *Node) usesAgyPane(ctx context.Context, name, agentType string) bool {
+	if strings.HasPrefix(name, agyProfilePrefix) {
+		return false
+	}
 	kind := n.startKind(ctx)
 	if assistantLauncherPurpose(ctx) || (kind != proto.EngineHerdr && kind != proto.EngineHerdrCore) ||
 		n.agentKindOf(name, agentType) != agyAgent {
@@ -145,6 +175,9 @@ func (n *Node) engineHostLaunchers(h *runtimeConn) []proto.Launcher {
 // what the caller said (the hub's word, from the form or a task), else a launcher kept in Persona's agent, else the
 // login shell's word for it, else what its name says (launcherAgentType).
 func (n *Node) agentKindOf(name, given string) string {
+	if strings.HasPrefix(name, agyProfilePrefix) {
+		return agyAgent
+	}
 	if given != "" {
 		return given
 	}

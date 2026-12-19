@@ -167,6 +167,128 @@ struct QuestionSendingTests {
         #expect(model.pendingInteractions.isEmpty && model.answerProgress(ix.uid) == nil)
     }
 
+    @Test func interactionDeliveryFieldsRoundTrip() throws {
+        let json = #"{"id":"ix_1","machine_id":"m","session_id":"","kind":"question","can_queue_answer":true,"answer_delivery":"queued"}"#
+        let ix = try JSON.decoder.decode(Interaction.self, from: Data(json.utf8))
+        #expect(ix.canQueueAnswer == true && ix.answerDelivery == "queued")
+        let encoded = try JSON.encoder.encode(ix)
+        let object = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(object["can_queue_answer"] as? Bool == true && object["answer_delivery"] as? String == "queued")
+        #expect(try JSON.decoder.decode(Interaction.self, from: encoded) == ix)
+
+        let legacy = try JSON.decoder.decode(Interaction.self, from: Data(#"{"id":"ix_1","machine_id":"m","session_id":"","kind":"question"}"#.utf8))
+        #expect(legacy.canQueueAnswer == nil && legacy.answerDelivery == nil)
+        let legacyEncoded = try #require(try JSONSerialization.jsonObject(with: JSON.encoder.encode(legacy)) as? [String: Any])
+        #expect(legacyEncoded["can_queue_answer"] == nil && legacyEncoded["answer_delivery"] == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func queuedReceiptKeepsTheCardAndBlocksAnotherAnswer(_ legacy: Bool) async {
+        let hub = FakeHub()
+        var ix = card()
+        ix.canQueueAnswer = legacy ? nil : true
+        let model = model(hub, ix)
+        hub.on("POST", path) { _ in
+            if legacy { throw APIError(status: 409, message: "queued", fields: ["code": "answer_queued"]) }
+            return Data(#"{"ok":true,"status":"queued"}"#.utf8)
+        }
+
+        await model.resolve(ix, answer)
+        #expect(model.interactions[ix.uid]?.answerDeliveryState == .queued)
+        #expect(model.answerProgress(ix.uid) == nil && model.answerFailure(ix.uid) == nil && model.toast == nil)
+        await model.retryAnswer(ix)
+        await model.resolve(ix, .cancelled) // The stale card still has no delivery status.
+        #expect(hub.sent("POST", path).map { $0.headers["Prefer"] } == [legacy ? nil : "respond-async"])
+
+        model.handle(.interactionResolved(ix.id, assistant: nil), group: "")
+        #expect(model.pendingInteractions.isEmpty)
+    }
+
+    @Test(arguments: ["input_draft", "dialog_open"])
+    func lateQueuedReceiptLeavesNewerTerminalStateAnswerable(_ status: String) async {
+        let hub = FakeHub()
+        let ix = card()
+        let model = model(hub, ix)
+        var updated = ix
+        updated.answerDelivery = status
+        hub.on("POST", path) { _ in
+            model.handle(.interaction(updated), group: "")
+            return Data(#"{"ok":true,"status":"queued"}"#.utf8)
+        }
+
+        await model.resolve(ix, answer)
+        #expect(model.interactions[ix.uid]?.answerDelivery == status)
+        #expect(model.interactions[ix.uid]?.answerDeliveryState?.blocksAnswer == false)
+        #expect(model.answerFailure(ix.uid) == nil)
+
+        hub.on("POST", path, json: #"{"ok":true,"status":"queued"}"#)
+        await model.resolve(updated, answer)
+        #expect(model.interactions[ix.uid]?.answerDeliveryState == .queued)
+        let ops = hub.sent("POST", path).compactMap { $0.headers[OpRetry.header] }
+        #expect(ops.count == 2 && Set(ops).count == 2)
+    }
+
+    @Test func reconnectSnapshotsReconcileDeliveryWithoutUndoingANewerReceipt() async {
+        let hub = FakeHub()
+        let ix = card()
+        let model = model(hub, ix)
+        hub.on("POST", path, json: #"{"ok":true,"status":"queued"}"#)
+        await model.resolve(ix, answer)
+
+        model.replaceInteractions("", [ix], askedAt: .distantPast)
+        #expect(model.interactions[ix.uid]?.answerDeliveryState == .queued)
+        var updated = ix
+        updated.answerDelivery = "unconfirmed"
+        model.replaceInteractions("", [updated], askedAt: .distantFuture)
+        #expect(model.interactions[ix.uid]?.answerDeliveryState == .unconfirmed)
+        await model.resolve(ix, answer)
+        #expect(hub.sent("POST", path).count == 1)
+        model.replaceInteractions("", [ix], askedAt: .distantFuture)
+        #expect(model.interactions[ix.uid]?.answerDeliveryState == nil)
+    }
+
+    @Test func lateQueuedReceiptDoesNotRestoreAClosedCard() async {
+        let hub = FakeHub()
+        let ix = card()
+        let model = model(hub, ix)
+        hub.on("POST", path) { _ in
+            model.handle(.interactionResolved(ix.id, assistant: nil), group: "")
+            return Data(#"{"ok":true,"status":"queued"}"#.utf8)
+        }
+        await model.resolve(ix, answer)
+        #expect(model.pendingInteractions.isEmpty && model.answerProgress(ix.uid) == nil)
+    }
+
+    @Test(arguments: ["unconfirmed", "answer_unconfirmed"])
+    func unconfirmedConflictKeepsTheCardLockedAndReportsAnError(_ code: String) async {
+        let hub = FakeHub()
+        let ix = card()
+        let model = model(hub, ix)
+        hub.on("POST", path) { _ in
+            throw APIError(status: 409, message: "receipt unconfirmed", fields: ["code": code])
+        }
+        await model.resolve(ix, answer)
+        #expect(model.interactions[ix.uid]?.answerDeliveryState == .unconfirmed)
+        #expect(model.answerFailure(ix.uid) == nil && model.toast?.message == "receipt unconfirmed")
+        #expect(model.toast?.style == .error)
+        await model.retryAnswer(ix)
+        await model.resolve(ix, answer)
+        #expect(hub.sent("POST", path).count == 1)
+    }
+
+    @Test func goneAnswerClosesTheCardWithTheDeliveryError() async {
+        let hub = FakeHub()
+        let ix = card()
+        let model = model(hub, ix)
+        hub.on("POST", path) { _ in
+            throw APIError(status: 410, message: "gone", fields: ["code": "codex_answer_gone"])
+        }
+        await model.resolve(ix, answer)
+        #expect(model.pendingInteractions.isEmpty && model.answerFailure(ix.uid) == nil)
+        #expect(model.toast?.message == "Agent 已结束或问题已关闭，回答未能送达。")
+        #expect(model.toast?.style == .error)
+    }
+
     @Test func aFailedAnswerKeepsTheCardWithItsErrorAndRetrySendsTheSameOp() async {
         let hub = FakeHub()
         let ix = card()

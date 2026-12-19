@@ -4,13 +4,7 @@ import PersonaWire
 /// The user's own "/" prompts (#7329, iOS #9436): instructions they send again and again, kept on the hub as the current
 /// assistant's settings so every device has the same list (docs/protocol/protocol.md, `/api/v1/assistant/saved-prompts`;
 /// docs/web/web.md "Saved prompts (#7329)"). Picking one only types its text into the box.
-nonisolated struct SavedPrompt: Codable, Identifiable, Hashable, Sendable {
-    var id: String
-    var name: String
-    var text: String
-    var created_at: String?
-    var updated_at: String?
-}
+typealias SavedPrompt = PersonaWire.SavedPrompt
 
 /// The hub's rules for a saved prompt, said before asking it (the web's `lib/saved-prompts.ts` checks the same): the hub
 /// still decides, and its own refusal is shown as it comes.

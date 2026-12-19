@@ -2,6 +2,8 @@ package persona.feature.chat
 
 import persona.core.contracts.Interaction
 import persona.core.contracts.JsonCodec
+import persona.core.contracts.api.CodexAnswerGoneException
+import persona.core.contracts.api.CodexAnswerUnconfirmedException
 import persona.core.contracts.api.InteractionGoneException
 import persona.core.contracts.api.InteractionPromptChangedException
 import persona.core.contracts.Resolution
@@ -18,6 +20,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class InteractionSubmissionTest {
+    @Test fun codexQueueAndUnconfirmedKeepTheCardWhileGoneClosesIt() = runTest {
+        val queued = submitInteraction { ResolveOutcome(status = "queued") }
+        assertEquals(InteractionSubmission.Queued, queued.submission)
+        assertFalse(queued.withdraw)
+        val unconfirmed = submitInteraction { throw CodexAnswerUnconfirmedException() }
+        assertEquals(InteractionSubmission.DeliveryUnconfirmed, unconfirmed.submission)
+        assertFalse(unconfirmed.withdraw)
+        val gone = submitInteraction { throw CodexAnswerGoneException() }
+        assertEquals(InteractionSubmission.CodexGone, gone.submission)
+        assertTrue(gone.withdraw)
+    }
+
     @Test fun terminalOutcomesWithdrawStaleCardsAndOnlyLostReceiptsStayUncertain() = runTest {
         assertEquals(InteractionSubmission.Answered, submitInteraction { ResolveOutcome() }.submission)
         val gone = submitInteraction { throw InteractionGoneException() }
@@ -46,6 +60,9 @@ class InteractionSubmissionTest {
             InteractionSubmission.AlreadyAnswered to persona.core.designsystem.Haptic.Success,
             InteractionSubmission.ResolvedElsewhere to null,
             InteractionSubmission.PromptChanged to persona.core.designsystem.Haptic.Attention,
+            InteractionSubmission.Queued to null,
+            InteractionSubmission.DeliveryUnconfirmed to persona.core.designsystem.Haptic.Error,
+            InteractionSubmission.CodexGone to null,
             InteractionSubmission.Refused to persona.core.designsystem.Haptic.Error,
             InteractionSubmission.Unknown to persona.core.designsystem.Haptic.Error,
         ), InteractionSubmission.entries.associateWith { it.haptic })
@@ -96,6 +113,9 @@ class InteractionSubmissionTest {
             InteractionSubmission.AlreadyAnswered to CardAnswer.Withdrawn,
             InteractionSubmission.ResolvedElsewhere to CardAnswer.Withdrawn,
             InteractionSubmission.PromptChanged to CardAnswer.Withdrawn,
+            InteractionSubmission.Queued to CardAnswer.DeliveryPending,
+            InteractionSubmission.DeliveryUnconfirmed to CardAnswer.DeliveryPending,
+            InteractionSubmission.CodexGone to CardAnswer.Withdrawn,
             InteractionSubmission.Refused to CardAnswer.Refused,
             InteractionSubmission.Unknown to CardAnswer.Unconfirmed,
         ), InteractionSubmission.entries.associateWith { InteractionReply(it).card })

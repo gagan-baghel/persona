@@ -1,0 +1,196 @@
+{
+  "string": [
+    {
+      "name": "assistant_watches_title",
+      "value": "見守っていること"
+    },
+    {
+      "name": "assistant_watches_settings_hint",
+      "value": "Personaが見守っているメールやメッセージを確認し、一時停止や削除ができます"
+    },
+    {
+      "name": "assistant_watches_footer",
+      "value": "Personaがメールやメッセージ、更新を自動で見守り、条件に一致するとすぐ通知するか、確認してフォローアップします。"
+    },
+    {
+      "name": "assistant_watches_empty_title",
+      "value": "見守っているものはありません"
+    },
+    {
+      "name": "assistant_watches_empty_body",
+      "value": "チャットでPersonaに「Aliceからメールが来たら教えて」「このグループで請求の話題が出たら知らせて」のように伝えると、ここに表示されます。"
+    },
+    {
+      "name": "assistant_watches_load_failed",
+      "value": "見守りリストを読み込めません：{error}"
+    },
+    {
+      "name": "assistant_watches_refresh_failed",
+      "value": "更新できませんでした：{error}"
+    },
+    {
+      "name": "assistant_watches_retry",
+      "value": "再試行"
+    },
+    {
+      "name": "assistant_watches_active_count",
+      "value": "{count}件有効"
+    },
+    {
+      "name": "assistant_watches_paused_count",
+      "value": "{count}件一時停止"
+    },
+    {
+      "name": "assistant_watches_status_active",
+      "value": "見守り中"
+    },
+    {
+      "name": "assistant_watches_status_paused",
+      "value": "一時停止"
+    },
+    {
+      "name": "assistant_watches_status_completed",
+      "value": "通知済み"
+    },
+    {
+      "name": "assistant_watches_action_notify",
+      "value": "直接通知する"
+    },
+    {
+      "name": "assistant_watches_action_wake",
+      "value": "アシスタントが確認して対応する"
+    },
+    {
+      "name": "assistant_watches_lifecycle_standing",
+      "value": "オフにするまでずっと有効"
+    },
+    {
+      "name": "assistant_watches_lifecycle_once",
+      "value": "1 回のみ"
+    },
+    {
+      "name": "assistant_watches_last_matched",
+      "value": "最終一致：{when}"
+    },
+    {
+      "name": "assistant_watches_never_matched",
+      "value": "まだ一致なし"
+    },
+    {
+      "name": "assistant_watches_match_count",
+      "value": "{count}回一致"
+    },
+    {
+      "name": "assistant_watches_pause",
+      "value": "一時停止"
+    },
+    {
+      "name": "assistant_watches_resume",
+      "value": "再開"
+    },
+    {
+      "name": "assistant_watches_watch_again",
+      "value": "もう一度見守る"
+    },
+    {
+      "name": "assistant_watches_pause_label",
+      "value": "「{title}」を一時停止"
+    },
+    {
+      "name": "assistant_watches_resume_label",
+      "value": "「{title}」を再開"
+    },
+    {
+      "name": "assistant_watches_watch_again_label",
+      "value": "「{title}」をもう一度見守る"
+    },
+    {
+      "name": "assistant_watches_delete_label",
+      "value": "「{title}」を削除"
+    },
+    {
+      "name": "assistant_watches_delete_title",
+      "value": "見守りを削除しますか？"
+    },
+    {
+      "name": "assistant_watches_delete_body",
+      "value": "削除すると、Personaは「{title}」の見守りをすぐに終了します。必要になればチャットでいつでも再度頼めます。"
+    },
+    {
+      "name": "assistant_watches_delete_confirm",
+      "value": "削除"
+    },
+    {
+      "name": "assistant_watches_deleted",
+      "value": "「{title}」を削除しました"
+    },
+    {
+      "name": "assistant_watches_delete_failed",
+      "value": "「{title}」を削除できませんでした。Personaは引き続き見守っています。"
+    },
+    {
+      "name": "assistant_watches_paused_toast",
+      "value": "「{title}」を一時停止しました"
+    },
+    {
+      "name": "assistant_watches_resumed_toast",
+      "value": "「{title}」を再開しました"
+    },
+    {
+      "name": "assistant_watches_already_completed",
+      "value": "この1回限りの見守りはすでに通知済みです。"
+    },
+    {
+      "name": "assistant_watches_forbidden_title",
+      "value": "フルアクセスが必要です"
+    },
+    {
+      "name": "assistant_watches_forbidden_body",
+      "value": "Personaが見守っている内容の確認と変更は、フルアクセスのあるデバイスでのみ行えます。"
+    },
+    {
+      "name": "assistant_watches_unsupported_title",
+      "value": "このハブではまだ使えません"
+    },
+    {
+      "name": "assistant_watches_unsupported_body",
+      "value": "ハブのマシンのPersonaを更新すると、見守っている内容をここで確認・管理できます。"
+    },
+    {
+      "name": "assistant_watches_match_from",
+      "value": "送信元：{value}"
+    },
+    {
+      "name": "assistant_watches_match_keywords",
+      "value": "キーワード：{value}"
+    },
+    {
+      "name": "assistant_watches_match_mentions",
+      "value": "メンション：{value}"
+    },
+    {
+      "name": "assistant_watches_match_any",
+      "value": "新しい更新があったとき"
+    },
+    {
+      "name": "assistant_watches_source_mail",
+      "value": "メール"
+    },
+    {
+      "name": "assistant_watches_source_lark",
+      "value": "Lark"
+    },
+    {
+      "name": "assistant_watches_source_github",
+      "value": "GitHub"
+    },
+    {
+      "name": "assistant_watches_source_subscription",
+      "value": "購読"
+    },
+    {
+      "name": "phone_search_alias_assistant_watches",
+      "value": "見守っていること 見守り ルール メール チャット 購読 通知"
+    }
+  ]
+}

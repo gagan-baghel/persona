@@ -15,7 +15,7 @@ import type { Interaction } from "./types";
  *  only on the card, or a command waiting for a line (#14527), answered only with the line typed on it. Its quick paths
  *  (a row's answers, a notification's buttons) open the chat instead. */
 export function needsFieldValues(ix: Interaction): boolean {
-  return ix.kind === "permission" && (!!ix.fields?.length || !!ix.sender_options?.length || isSecretRun(ix) || isSecretHandoff(ix) || isCommandInput(ix));
+  return ix.kind === "permission" && (!!ix.fields?.length || !!ix.sender_options?.length || !!ix.lint_report?.hard_blocks?.length || isSecretRun(ix) || isSecretHandoff(ix) || isCommandInput(ix));
 }
 
 /** What a permission card's "Allow" sends. */

@@ -3,6 +3,7 @@ package persona.core.domain.tasks
 import persona.core.contracts.CoreTextFailure
 import persona.core.contracts.CoreText.Key
 import persona.core.contracts.CoreText
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -231,6 +232,174 @@ object AssistantLines {
         flush()
         while (next < visible.size) out += feedLine(visible[next++])
         return days(out, zone)
+    }
+
+    /**
+     * Background records for explicit inspection (`AssistantBackgroundRecords`): merges background transcript rounds
+     * and standalone lines with [feed] by real timestamp, ordered newest day first (newest entries first within each
+     * day, while multi-line rounds keep their natural reading order internally). Every `day-YYYY-MM-DD` divider is
+     * guaranteed globally unique, and pre-existing day / step / end markers are stripped before grouping.
+     */
+    fun backgroundLines(
+        lines: List<ChatLine>,
+        feed: List<FeedItem>,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): List<ChatLine> {
+        val entries = ArrayList<BackgroundEntry>(lines.size + feed.size)
+        val seenFeedIds = HashSet<String>(feed.size)
+        var order = 0
+
+        val currentRound = ArrayList<ChatLine>()
+        var currentRoundOpen = false
+        var currentRoundTime: Instant? = null
+        var currentRoundHasUser = false
+        var currentRoundWorkId: String? = null
+
+        fun flushRound() {
+            if (currentRound.isEmpty()) return
+            val members = currentRound.toList()
+            val at = members.mapNotNull(::backgroundLineTime).maxOrNull()
+            entries += BackgroundEntry(members, at, order++)
+            currentRound.clear()
+            currentRoundOpen = false
+            currentRoundTime = null
+            currentRoundHasUser = false
+            currentRoundWorkId = null
+        }
+
+        for (line in lines) {
+            if (line is ChatLine.Step || line is ChatLine.End) continue
+            if ((line as? ChatLine.Extra)?.payload is AssistantExtra.Day) continue
+            val embeddedFeed = (line as? ChatLine.Extra)?.payload as? AssistantExtra.Feed
+            if (embeddedFeed != null) {
+                flushRound()
+                if (seenFeedIds.add(embeddedFeed.item.id)) {
+                    entries += BackgroundEntry(listOf(line), time(embeddedFeed.item.at), order++)
+                }
+                continue
+            }
+
+            val lineAt = backgroundLineTime(line)
+            if (isStandaloneBackgroundLine(line)) {
+                flushRound()
+                entries += BackgroundEntry(listOf(line), lineAt, order++)
+                continue
+            }
+
+            val startsNewRound = when {
+                !currentRoundOpen -> true
+                line is ChatLine.UserImages -> true
+                line is ChatLine.Row && line.row.type == "user" ->
+                    currentRoundHasUser || currentRound.any { it !is ChatLine.UserImages } ||
+                        crossesBackgroundRoundBoundary(currentRoundTime, lineAt, zone)
+                line is ChatLine.Viewed -> {
+                    val expectedWork = "w-" + line.id.removePrefix("vi-")
+                    currentRoundWorkId != expectedWork && !currentRoundHasUser
+                }
+                line is ChatLine.EmptyResponse -> {
+                    val matchesUser = currentRound.any { it is ChatLine.Row && it.row.id == line.user.id }
+                    !matchesUser && (!currentRoundHasUser || crossesBackgroundRoundBoundary(currentRoundTime, lineAt, zone))
+                }
+                else -> !currentRoundHasUser || crossesBackgroundRoundBoundary(currentRoundTime, lineAt, zone)
+            }
+
+            if (startsNewRound) {
+                flushRound()
+                currentRound += line
+                currentRoundOpen = isBackgroundRoundStarter(line) || line is ChatLine.Work
+                currentRoundHasUser = (line is ChatLine.Row && line.row.type == "user") || line is ChatLine.UserImages
+                currentRoundWorkId = (line as? ChatLine.Work)?.id
+                currentRoundTime = lineAt
+            } else {
+                currentRound += line
+                if (line is ChatLine.Row && line.row.type == "user") currentRoundHasUser = true
+                if (line is ChatLine.Work) currentRoundWorkId = line.id
+                if (lineAt != null && (currentRoundTime == null || lineAt.isAfter(currentRoundTime))) {
+                    currentRoundTime = lineAt
+                }
+            }
+        }
+        flushRound()
+
+        for (item in feed) {
+            if (!seenFeedIds.add(item.id)) continue
+            entries += BackgroundEntry(listOf(feedLine(item)), time(item.at), order++)
+        }
+
+        if (entries.isEmpty()) return emptyList()
+
+        entries.sortWith(
+            Comparator { a, b ->
+                when {
+                    a.at != null && b.at != null -> {
+                        val cmp = b.at.compareTo(a.at)
+                        if (cmp != 0) cmp else b.order.compareTo(a.order)
+                    }
+                    a.at != null -> -1
+                    b.at != null -> 1
+                    else -> b.order.compareTo(a.order)
+                }
+            },
+        )
+
+        val out = ArrayList<ChatLine>(lines.size + feed.size + 8)
+        var lastDay: LocalDate? = null
+        for (entry in entries) {
+            val d = entry.at?.atZone(zone)?.toLocalDate()
+            if (d != null && d != lastDay) {
+                out += ChatLine.Extra("day-$d", AssistantExtra.Day(d))
+                lastDay = d
+            }
+            out += entry.lines
+        }
+        return out
+    }
+
+    private data class BackgroundEntry(val lines: List<ChatLine>, val at: Instant?, val order: Int)
+
+    private fun isBackgroundRoundStarter(line: ChatLine): Boolean =
+        (line is ChatLine.Row && line.row.type == "user") || line is ChatLine.UserImages
+
+    private fun isStandaloneBackgroundLine(line: ChatLine): Boolean = when (line) {
+        is ChatLine.Row -> line.row.item?.compaction != null ||
+            line.row.type in setOf("notice", "recap") ||
+            line.row.item?.item?.role == "system" ||
+            line.row.item?.injected?.let { it.kind == "system" && it.state != "supervise" } == true
+        is ChatLine.Recaps,
+        is ChatLine.Wakes,
+        is ChatLine.Extra,
+        is ChatLine.ModeChange,
+        is ChatLine.ModelChange,
+        is ChatLine.EngineChanged,
+        is ChatLine.BotmuxReplies -> true
+        else -> false
+    }
+
+    private fun crossesBackgroundRoundBoundary(previous: Instant?, next: Instant?, zone: ZoneId): Boolean {
+        if (previous == null || next == null) return false
+        if (next.isBefore(previous)) return true
+        return previous.atZone(zone).toLocalDate() != next.atZone(zone).toLocalDate() &&
+            Duration.between(previous, next).toHours() >= 1
+    }
+
+    private fun backgroundLineTime(line: ChatLine): Instant? = when (line) {
+        is ChatLine.Row -> line.row.end ?: line.row.start
+        is ChatLine.UserImages -> line.images.asReversed().firstNotNullOfOrNull { it.time }
+        is ChatLine.Work -> line.end ?: line.start ?: line.steps.asReversed().firstNotNullOfOrNull { it.end ?: it.start }
+        is ChatLine.ApiError -> line.item.time
+        is ChatLine.EmptyResponse -> line.user.time
+        is ChatLine.Recaps -> line.items.asReversed().firstNotNullOfOrNull { it.time }
+        is ChatLine.Wakes -> line.turn.end
+            ?: line.turn.start
+            ?: line.turn.wakes.asReversed().firstNotNullOfOrNull { it.time }
+            ?: line.drawer.asReversed().firstNotNullOfOrNull(::backgroundLineTime)
+        is ChatLine.ModeChange -> time(line.change.at)
+        is ChatLine.Extra -> when (val payload = line.payload) {
+            is AssistantExtra.Feed -> time(payload.item.at)
+            is BackgroundRound -> payload.lines.asReversed().firstNotNullOfOrNull(::backgroundLineTime)
+            else -> null
+        }
+        else -> null
     }
 
     private fun feedLine(item: FeedItem) = ChatLine.Extra("feed-" + item.id, AssistantExtra.Feed(item))

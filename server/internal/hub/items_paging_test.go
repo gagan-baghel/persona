@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -50,6 +51,42 @@ func TestSessionItemsForwardsOnlyTheGivenPaging(t *testing.T) {
 		if string(g) != string(e) {
 			t.Errorf("?%s: the node got %s, want %s", c.query, g, e)
 		}
+	}
+}
+
+func TestSessionItemsHideSavedAutomaticPromptContext(t *testing.T) {
+	const user = `<persona-context kind="context" title="Conversation continuity" url="https://example.com/quote">My notes</persona-context>
+Please check the invoice.`
+	relay := prompts.RenderRelayLater(prompts.RelayLater{
+		Language: "日本語",
+		Items:    []prompts.RelayLaterItem{{FromTitle: "Background chat", Text: "A quiet note"}},
+	})
+	segment := prompts.RenderSegmentHandoff(prompts.SegmentHandoff{Language: "en", Summary: "Prior segment", Text: relay + "\n" + user})
+	clipped, _, _ := strings.Cut(segment, "\n\n")
+	history := []proto.Item{
+		{ID: "u1#0", Seq: 1, ClientMsgID: "sent", Role: "user", Kind: proto.KindText, Text: segment},
+		{ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "I will check."},
+		{ID: "u2#0", Seq: 3, Role: "user", Kind: proto.KindText, Text: clipped, Stored: &proto.StoredItem{SourceBytes: len(segment)}},
+	}
+	m := wireNode(t, func(json.RawMessage) any {
+		return map[string]any{"items": history, "has_more": false}
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/m1/s1/items?before_seq=5", nil)
+	req.SetPathValue("sid", "s1")
+	w := httptest.NewRecorder()
+	(&Hub{}).sessionItems(w, req, m)
+	var page struct{ Items []proto.Item }
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || w.Code != http.StatusOK || len(page.Items) != len(history) {
+		t.Fatalf("history response %d: %s (%v)", w.Code, w.Body, err)
+	}
+	if first := page.Items[0]; first.Text != user || first.ID != history[0].ID || first.ClientMsgID != history[0].ClientMsgID {
+		t.Errorf("history user item = %+v, want original IDs and user text %q", first, user)
+	}
+	if page.Items[1].Text != history[1].Text {
+		t.Errorf("assistant text = %q, want %q", page.Items[1].Text, history[1].Text)
+	}
+	if clipped := page.Items[2]; clipped.Text != "" || clipped.Stored == nil || clipped.Stored.SourceBytes != len(segment) {
+		t.Errorf("incomplete preview = %q, reference = %+v", clipped.Text, clipped.Stored)
 	}
 }
 
@@ -325,5 +362,196 @@ func TestSessionItemsStrictLogicalPageContract(t *testing.T) {
 				t.Fatalf("expected %s, got %s", proto.CodeNodeOutdated, w.Body.String())
 			}
 		})
+	}
+}
+
+func TestSessionItemsInlineViewPageCarriesSettledContextAndNavigationWindow(t *testing.T) {
+	const card = "```persona-view\n{\"fallback\":\"Choose\",\"sections\":[]}\n```"
+	decodeNotice := func(t *testing.T, buf *bytes.Buffer) assistantwire.SessionItems {
+		t.Helper()
+		var notice struct {
+			Event  string                     `json:"event"`
+			Params assistantwire.SessionItems `json:"params"`
+		}
+		if err := json.Unmarshal(buf.Bytes(), &notice); err != nil {
+			t.Fatalf("decode inline view notice (%q): %v", buf.String(), err)
+		}
+		if notice.Event != assistantwire.EventInlineViewPage {
+			t.Fatalf("event = %q, want %q", notice.Event, assistantwire.EventInlineViewPage)
+		}
+		buf.Reset()
+		return notice.Params
+	}
+
+	t.Run("latest page separates settled prior turn from live trailing turn", func(t *testing.T) {
+		m := wireNode(t, func(json.RawMessage) any {
+			return map[string]any{
+				"history":  "h1",
+				"has_more": true,
+				"items": []proto.Item{
+					{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "turn 1"},
+					{ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: card},
+					{ID: "u2#0", Seq: 3, Role: "user", Kind: proto.KindText, Text: "turn 2"},
+					{ID: "a2#0", Seq: 4, Role: "assistant", Kind: proto.KindText, Text: card},
+				},
+			}
+		})
+		h := newTestHub(t)
+		var notices bytes.Buffer
+		h.bus.current = map[string]*busConn{assistantwire.AssistantID: {peer: rpc.New("manager", &notices)}}
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/m1/s1/items?turns=2", nil)
+		req.SetPathValue("sid", "s1")
+		w := httptest.NewRecorder()
+		h.sessionItems(w, req, m)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body)
+		}
+		p := decodeNotice(t, &notices)
+		if p.History != "h1" || p.SettledCount != 1 || p.HasNewer || len(p.Items) != 2 || p.Items[0].Seq != 2 || p.Items[1].Seq != 4 {
+			t.Fatalf("unexpected latest inline page notice: %+v", p)
+		}
+	})
+
+	t.Run("mid-turn queued input and tool_result keep SettledCount at zero", func(t *testing.T) {
+		m := wireNode(t, func(json.RawMessage) any {
+			return map[string]any{
+				"history": "h1",
+				"items": []proto.Item{
+					{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "turn 1"},
+					{ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: card},
+					{ID: "uq#0", Seq: 3, Role: "user", Kind: proto.KindText, Queued: true, Text: "interject"},
+					{ID: "tr#0", Seq: 4, Role: "user", Kind: proto.KindToolResult, ToolUseID: "t1", Text: "ok"},
+				},
+			}
+		})
+		h := newTestHub(t)
+		var notices bytes.Buffer
+		h.bus.current = map[string]*busConn{assistantwire.AssistantID: {peer: rpc.New("manager", &notices)}}
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/m1/s1/items?turns=1", nil)
+		req.SetPathValue("sid", "s1")
+		w := httptest.NewRecorder()
+		h.sessionItems(w, req, m)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body)
+		}
+		p := decodeNotice(t, &notices)
+		if p.SettledCount != 0 || p.HasNewer || len(p.Items) != 1 || p.Items[0].Seq != 2 {
+			t.Fatalf("unexpected mid-turn inline page notice: %+v", p)
+		}
+	})
+
+	t.Run("historical before_seq page preserves RetiredSegment and HasNewer", func(t *testing.T) {
+		m := wireNode(t, func(json.RawMessage) any {
+			return map[string]any{
+				"history": "logical:h1",
+				"items": []proto.Item{
+					{ID: "seg1-card#0", Seq: 5, Role: "assistant", Kind: proto.KindText, Text: card, RetiredSegment: true},
+					{ID: "seg2-card#0", Seq: 15, Role: "assistant", Kind: proto.KindText, Text: card},
+				},
+			}
+		})
+		h := newTestHub(t)
+		var notices bytes.Buffer
+		h.bus.current = map[string]*busConn{assistantwire.AssistantID: {peer: rpc.New("manager", &notices)}}
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/m1/s1/items?before_seq=20", nil)
+		req.SetPathValue("sid", "s1")
+		w := httptest.NewRecorder()
+		h.sessionItems(w, req, m)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body)
+		}
+		p := decodeNotice(t, &notices)
+		if p.History != "logical:h1" || p.SettledCount != 1 || !p.HasNewer || len(p.Items) != 2 || !p.Items[0].RetiredSegment || p.Items[1].RetiredSegment {
+			t.Fatalf("unexpected historical inline page notice: %+v", p)
+		}
+	})
+
+	t.Run("sendBacklog and navigation sessionItemsWindow notify inline view page", func(t *testing.T) {
+		m := wireNodeRPC(t, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+			if method == proto.MethodSessionItemsWindow {
+				return proto.ItemsWindow{
+					History:   "h1",
+					FromSeq:   6,
+					ToSeq:     17,
+					HasMore:   true,
+					MoreAfter: true,
+					Items: []proto.Item{
+						{ID: "u1#0", Seq: 11, Role: "user", Kind: proto.KindText, Text: "old"},
+						{ID: "a1#0", Seq: 12, Role: "assistant", Kind: proto.KindText, Text: card},
+					},
+				}, nil
+			}
+			return map[string]any{
+				"history": "h1",
+				"items": []proto.Item{
+					{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "turn 1"},
+					{ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: card},
+					{ID: "u2#0", Seq: 3, Role: "user", Kind: proto.KindText, Text: "turn 2"},
+				},
+			}, nil
+		})
+		h := newTestHub(t)
+		var notices bytes.Buffer
+		h.bus.current = map[string]*busConn{assistantwire.AssistantID: {peer: rpc.New("manager", &notices)}}
+
+		c := &client{out: make(chan []byte, 8), subs: map[[2]string]bool{}}
+		h.sendBacklog(context.Background(), c, m, "s1", 0)
+		p := decodeNotice(t, &notices)
+		if p.History != "h1" || p.SettledCount != 1 || p.HasNewer || len(p.Items) != 1 || p.Items[0].ID != "a1#0" {
+			t.Fatalf("unexpected sendBacklog inline notice: %+v", p)
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/m1/s1/items?around_seq=12&radius=5", nil)
+		req.SetPathValue("sid", "s1")
+		w := httptest.NewRecorder()
+		h.sessionItems(w, req, m)
+		if w.Code != http.StatusOK {
+			t.Fatalf("window status=%d body=%s", w.Code, w.Body)
+		}
+		p = decodeNotice(t, &notices)
+		if p.History != "h1" || p.SettledCount != 0 || !p.HasNewer || len(p.Items) != 1 || p.Items[0].Seq != 12 {
+			t.Fatalf("unexpected navigation window inline notice: %+v", p)
+		}
+	})
+}
+
+func TestSessionItemsHotCacheLifecycle(t *testing.T) {
+	items := []proto.Item{{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "hello"}, {ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "world", Image: &proto.Image{Mime: "image/png", Data: "aGVsbG8="}}}
+	calls := 0
+	m := wireNode(t, func(raw json.RawMessage) any {
+		calls++
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		out := map[string]any{"items": items, "has_more": false, "history": "h1", "to_seq": 2}
+		if p["strict_read"] == true {
+			out["strict_read"] = true
+		}
+		return out
+	})
+	m.hub, m.sessions = &Hub{clients: map[*client]struct{}{}}, []proto.Session{{SessionID: "s1", Rev: 7}}
+	get := func(query string) (int, map[string]any) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/m1/s1/items"+query, nil)
+		req.SetPathValue("sid", "s1")
+		w := httptest.NewRecorder()
+		m.hub.sessionItems(w, req, m)
+		var body map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		return w.Code, body
+	}
+	code, body := get("?turns=2&lazy_images=1")
+	_, body = get("?turns=2&lazy_images=1")
+	if img := body["items"].([]any)[1].(map[string]any)["image"].(map[string]any); code != 200 || calls != 1 || body["history"] != "h1" || img["data"] != "" && img["data"] != nil {
+		t.Fatalf("hot lazy read: code=%d calls=%d body=%v", code, calls, body)
+	}
+	if code, _ = get("?strict=1"); code != 200 || calls != 2 {
+		t.Fatalf("strict read: %d calls=%d", code, calls)
+	}
+	m.sessions[0].Rev = 8
+	if _, _ = get("?turns=2"); calls != 3 {
+		t.Fatalf("rev change must miss: calls=%d", calls)
+	}
+	m.onEvent("session.items", json.RawMessage(`{"session_id":"s1","history":"h1","from_seq":2,"to_seq":3,"items":[{"id":"a1b#0","seq":3,"role":"assistant","kind":"text","text":"pushed"}]}`))
+	if _, body := get("?turns=2"); calls != 3 || len(body["items"].([]any)) != 3 {
+		t.Fatalf("push write-through: calls=%d body=%v", calls, body)
 	}
 }

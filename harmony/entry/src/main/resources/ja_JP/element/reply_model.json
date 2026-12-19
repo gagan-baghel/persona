@@ -1,0 +1,96 @@
+{
+  "string": [
+    {
+      "name": "rm_reply_switched",
+      "value": "{model} に切り替えました"
+    },
+    {
+      "name": "rm_reply_off",
+      "value": "{answered} が回答しました（選んだのは {picked}）"
+    },
+    {
+      "name": "rm_reply_model_aria",
+      "value": "{model}。モデルの詳細を表示"
+    },
+    {
+      "name": "rm_reply_model_details",
+      "value": "詳細"
+    },
+    {
+      "name": "rm_reply_model_title",
+      "value": "モデル"
+    },
+    {
+      "name": "rm_reply_model_answered",
+      "value": "回答したモデル"
+    },
+    {
+      "name": "rm_reply_model_picked",
+      "value": "選んだモデル"
+    },
+    {
+      "name": "rm_reply_model_copy",
+      "value": "モデル名をコピー"
+    },
+    {
+      "name": "rm_reply_model_off_note",
+      "value": "選んだモデルとは別のモデルでプロバイダーが回答しました。ゲートウェイが経路を変えたり、別のモデルに切り替えたりすると起こります。"
+    },
+    {
+      "name": "rm_default_row",
+      "value": "デフォルトのモデル"
+    },
+    {
+      "name": "rm_default_row_runs",
+      "value": "現在は {model}"
+    },
+    {
+      "name": "rm_default_row_setting",
+      "value": "モデル設定で {model} に設定"
+    },
+    {
+      "name": "rm_effort_default",
+      "value": "デフォルト"
+    },
+    {
+      "name": "rm_effort_not_kept",
+      "value": "{model} には思考の強さ「{effort}」がないため、このモデルのデフォルトを使います"
+    },
+    {
+      "name": "rm_desc_efforts",
+      "value": "思考の強さ：{from}〜{to}"
+    },
+    {
+      "name": "rm_desc_effort",
+      "value": "思考の強さ：{level}"
+    },
+    {
+      "name": "rm_desc_no_efforts",
+      "value": "思考の強さの設定なし"
+    },
+    {
+      "name": "rm_context",
+      "value": "コンテキスト {value}"
+    },
+    {
+      "name": "rm_advanced_routing",
+      "value": "詳細設定"
+    },
+    {
+      "name": "rm_meter",
+      "value": "コンテキスト {tokens}"
+    },
+    {
+      "name": "rm_meter_share",
+      "value": "コンテキスト {tokens} · {percent}%"
+    },
+    {
+      "name": "rm_window",
+      "value": "コンテキストウィンドウ"
+    },
+    {
+      "name": "rm_channel",
+      "value": "チャンネル"
+    }
+  ]
+}

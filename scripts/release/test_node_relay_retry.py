@@ -1,9 +1,12 @@
 """Only bounded, identity-checked, idempotent node calls may be replayed."""
 import base64
 import copy
+import http.client
+import io
+import json
 import unittest
 import urllib.error
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import node_relay_retry as retry
 import promote_node_release as promoter
@@ -171,6 +174,94 @@ class NodeReconnectTests(unittest.TestCase):
                 retry.request(relay, None, {}, 'chunk', 3, retry=True)
         self.assertEqual(timeouts, [3, 0.5])
         self.assertEqual(clock[0], 3)
+
+    def test_install_avoids_python311_file_digest(self):
+        with patch.object(promoter.hashlib, 'file_digest', create=True,
+                          side_effect=AssertionError('Python 3.11+ API used')):
+            self.assertEqual(self.promote(True)['phase'], 'confirmed')
+
+    def test_http_exception_is_transient_for_chunk_commit_and_info(self):
+        self.assertTrue(retry.transient(http.client.IncompleteRead(b'{')))
+        self.assertTrue(retry.transient(http.client.BadStatusLine('')))
+
+        chunk_failed = [False]
+        def chunk_handler(original, root, target, action, params, kwargs):
+            if action == 'chunk' and not chunk_failed[0]:
+                chunk_failed[0] = True
+                raise http.client.IncompleteRead(b'{')
+            return original(root, target, action, params)
+        self.fault(chunk_handler)
+        with patch.object(retry.time, 'sleep'):
+            self.assertEqual(self.promote(True)['phase'], 'confirmed')
+        self.assertNotIn('abort', self.calls)
+
+        self.setUp()
+        info_failed = [False]
+        def commit_and_info_handler(original, root, target, action, params, kwargs):
+            result = original(root, target, action, params)
+            if action == 'commit':
+                raise http.client.BadStatusLine('')
+            if action == 'info' and 'commit' in self.calls and not info_failed[0]:
+                info_failed[0] = True
+                raise http.client.IncompleteRead(b'{')
+            return result
+        self.fault(commit_and_info_handler)
+        with patch.object(retry.time, 'sleep'), patch.object(promoter.time, 'sleep'):
+            self.assertEqual(self.promote(True)['phase'], 'confirmed')
+        self.assertNotIn('abort', self.calls)
+        self.assertEqual(self.calls[-1], 'confirm')
+
+    def test_null_json_fields_and_non_object_payloads_handled_safely(self):
+        self.assertFalse(promoter.busy({'sessions': [
+            {'state': 'idle', 'pending_interactions': None, 'subagents': None},
+        ]}))
+        for bad_snapshot in ([], {'sessions': ['bad']}, {'sessions': [{'subagents': 'bad'}]},
+                             {'sessions': [{'subagents': [None]}]},
+                             {'sessions': [{'pending_interactions': 'bad'}]},
+                             {'sessions': [{'pending_interactions': True}]}):
+            with self.subTest(snapshot=bad_snapshot), self.assertRaises(ValueError):
+                promoter.busy(bad_snapshot)
+
+        self.info['capabilities'] = None
+        with self.assertRaisesRegex(ValueError, 'producer'):
+            self.promote(True)
+        self.assertNotIn('confirm', self.calls)
+
+        # Boolean True must not match a 1-byte chunk offset.
+        one_byte = self.root / 'one-byte-bin'
+        one_byte.write_bytes(b'x')
+        def bool_offset_relay(root, target, action, params=None, **kwargs):
+            if action == 'sessions':
+                return {'sessions': []}
+            if action == 'begin':
+                return {'id': 'tx', 'offset': 0}
+            if action == 'chunk':
+                return {'offset': True}
+            if action == 'abort':
+                return {}
+            raise AssertionError(action)
+        with patch.object(promoter, 'relay', side_effect=bool_offset_relay):
+            with self.assertRaisesRegex(ValueError, 'offset'):
+                promoter.install(self.root, self.payload['target'], one_byte, self.manifest, 60)
+
+        (self.root / 'hub.json').write_text(json.dumps({'listen': ':18660', 'token': 'tok'}))
+        def fake_open(payload):
+            resp = MagicMock()
+            resp.__enter__.return_value = io.BytesIO(payload)
+            return resp
+
+        with patch.object(promoter.urllib.request, 'urlopen', return_value=fake_open(b'[]')):
+            with self.assertRaises(ValueError):
+                promoter.relay(self.root, self.payload['target'], 'info')
+
+        with patch.object(promoter.urllib.request, 'urlopen', return_value=fake_open(b'{"machines": null}')):
+            self.assertEqual(promoter.machine_inventory(self.root), [])
+
+        for bad_inv in (b'[]', b'{"machines": "bad"}', b'{"machines": [null]}'):
+            with self.subTest(inv=bad_inv), \
+                    patch.object(promoter.urllib.request, 'urlopen', return_value=fake_open(bad_inv)), \
+                    self.assertRaises(ValueError):
+                promoter.machine_inventory(self.root)
 
 
 if __name__ == '__main__':

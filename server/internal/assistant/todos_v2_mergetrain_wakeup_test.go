@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -8,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/todo/mergetrain"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 func getMergeTrainHTTP(t *testing.T, s *Service, role string) *httptest.ResponseRecorder {
@@ -33,7 +35,7 @@ func pendingMergeTrainTurn(s *Service, todoID string) (superviseSignal, bool) {
 	return superviseSignal{}, false
 }
 
-func TestTodosV2MergeTrainEndpointSnapshotGateAndScope(t *testing.T) {
+func TestTodosV2MergeTrainEndpointSnapshotAndScope(t *testing.T) {
 	e := newTodoEnv(t, nil)
 	s := e.s
 	ctx := context.Background()
@@ -41,14 +43,6 @@ func TestTodosV2MergeTrainEndpointSnapshotGateAndScope(t *testing.T) {
 	setTodosV2Enabled(t, s, false)
 	e.sessions("server", scopeListed()...)
 
-	// todos_v2=false must reject GET /api/v1/todos/mergetrain with 409 Conflict.
-	wOff := getMergeTrainHTTP(t, s, "full")
-	if wOff.Code != http.StatusConflict {
-		t.Fatalf("todos_v2=false GET /api/v1/todos/mergetrain: code=%d want=409 body=%s", wOff.Code, wOff.Body.String())
-	}
-
-	// Enable todos_v2=true.
-	setMergeTrainTodosV2Flag(t, s, true, false)
 	now := time.Now().UTC()
 
 	// Hidden todo originates from health conversation "h0"; visible todo originates from "conv1".
@@ -84,20 +78,20 @@ func TestTodosV2MergeTrainEndpointSnapshotGateAndScope(t *testing.T) {
 	if wFull.Code != http.StatusOK {
 		t.Fatalf("full role GET /api/v1/todos/mergetrain: code=%d body=%s", wFull.Code, wFull.Body.String())
 	}
-	var fullResp mergeTrainSnapshotResponse
+	var fullResp assistantwire.MergeTrainSnapshot
 	if err := json.Unmarshal(wFull.Body.Bytes(), &fullResp); err != nil {
 		t.Fatalf("unmarshal full response: %v", err)
 	}
-	if len(fullResp.Repos) != 1 || fullResp.Repos[0].Head == nil || fullResp.Repos[0].Head.TodoID != hiddenTodo.ID {
+	if len(fullResp.Repos) != 1 || fullResp.Repos[0].Head == nil || fullResp.Repos[0].Head.TodoID.String() != hiddenTodo.ID {
 		t.Fatalf("full role repos = %+v", fullResp.Repos)
 	}
-	if len(fullResp.Repos[0].Queue) != 1 || fullResp.Repos[0].Queue[0].TodoID != visibleTodo.ID || fullResp.Repos[0].Queue[0].Position != 2 {
+	if len(fullResp.Repos[0].Queue) != 1 || fullResp.Repos[0].Queue[0].TodoID.String() != visibleTodo.ID || fullResp.Repos[0].Queue[0].Position != 2 {
 		t.Fatalf("full role queue = %+v", fullResp.Repos[0].Queue)
 	}
 	if item := fullResp.Repos[0].Queue[0]; !item.Conflicts || item.HeadOID != "pub-1" || !item.CheckedAt.Equal(now.Add(time.Second)) {
 		t.Fatalf("PR conflict observation = %+v", item)
 	}
-	if badge := fullResp.ByTodo[visibleTodo.ID]; badge.Position != 2 || badge.AheadPRURL != hiddenTodo.PRURL || badge.State != string(mergetrain.StateQueued) {
+	if badge := fullResp.ByTodo[assistantwire.TaskID(visibleTodo.ID)]; badge.Position != 2 || badge.AheadPRURL != hiddenTodo.PRURL || badge.State != assistantwire.MergeTrainQueued {
 		t.Fatalf("full role by_todo[visible] = %+v", badge)
 	}
 
@@ -107,20 +101,20 @@ func TestTodosV2MergeTrainEndpointSnapshotGateAndScope(t *testing.T) {
 		t.Fatalf("extension role GET /api/v1/todos/mergetrain: code=%d body=%s", wExt.Code, wExt.Body.String())
 	}
 	noneOf(t, "extension GET /api/v1/todos/mergetrain", wExt.Body.Bytes(), hiddenTodo.ID, hiddenTodo.PRURL)
-	var extResp mergeTrainSnapshotResponse
+	var extResp assistantwire.MergeTrainSnapshot
 	if err := json.Unmarshal(wExt.Body.Bytes(), &extResp); err != nil {
 		t.Fatalf("unmarshal extension response: %v", err)
 	}
 	if len(extResp.Repos) != 1 || extResp.Repos[0].Head != nil {
 		t.Fatalf("extension role should not see hidden head: %+v", extResp.Repos)
 	}
-	if len(extResp.Repos[0].Queue) != 1 || extResp.Repos[0].Queue[0].TodoID != visibleTodo.ID || extResp.Repos[0].Queue[0].Position != 2 {
+	if len(extResp.Repos[0].Queue) != 1 || extResp.Repos[0].Queue[0].TodoID.String() != visibleTodo.ID || extResp.Repos[0].Queue[0].Position != 2 {
 		t.Fatalf("extension role queue = %+v", extResp.Repos[0].Queue)
 	}
-	if _, leaked := extResp.ByTodo[hiddenTodo.ID]; leaked {
+	if _, leaked := extResp.ByTodo[assistantwire.TaskID(hiddenTodo.ID)]; leaked {
 		t.Fatalf("extension role by_todo leaked hidden todo %s", hiddenTodo.ID)
 	}
-	if badge := extResp.ByTodo[visibleTodo.ID]; badge.Position != 2 || badge.AheadPRURL != "" {
+	if badge := extResp.ByTodo[assistantwire.TaskID(visibleTodo.ID)]; badge.Position != 2 || badge.AheadPRURL != "" {
 		t.Fatalf("extension role by_todo[visible] leaked ahead_pr_url or wrong position: %+v", badge)
 	}
 }

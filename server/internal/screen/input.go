@@ -79,26 +79,30 @@ func AboveInputBox(screen string) []string {
 	return lines
 }
 
-// run is a stretch of characters drawn with the same dim / inverse state.
+// run is a stretch of characters drawn with the same dim / inverse / grey state.
 type run struct {
 	text         string
 	dim, inverse bool
+	// grey: the foreground is set to a mid grey (greyColor). Claude Code 2.1.3xx draws its suggested next prompt with
+	// one (`38;2;95;95;95` on a light theme, #33511) where 2.1.312 used dim; what the user types has no color of its own.
+	grey bool
 }
 
 var escRE = lazyre.New(`\x1b(?:\[([0-?]*)[ -/]*([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
 
-// sgrRuns splits an ANSI line by dim (SGR 2) and inverse (SGR 7); 38/48/58 colors are skipped whole, so the 2 of
-// `38;2;r;g;b` is not dim.
+// sgrRuns splits an ANSI line by dim (SGR 2), inverse (SGR 7) and a mid-grey foreground; 38/48/58 colors are
+// skipped whole, so the 2 of `38;2;r;g;b` is not dim, and colon-subparameter SGR codes (e.g. `38:2::r:g:b`, `4:3`)
+// do not reset state.
 func sgrRuns(line string) []run {
 	var out []run
-	dim, inverse := false, false
+	dim, inverse, grey := false, false, false
 	off := 0
 	for _, m := range escRE.FindAllStringSubmatchIndex(line, -1) {
 		if m[0] > off {
-			out = append(out, run{line[off:m[0]], dim, inverse})
+			out = append(out, run{line[off:m[0]], dim, inverse, grey})
 		}
 		off = m[1]
-		if m[4] < 0 || line[m[4]:m[5]] != "m" {
+		if m[4] < 0 || line[m[4]:m[5]] != "m" || !sgrParams.MatchString(line[m[0]:m[1]]) {
 			continue
 		}
 		params := "0"
@@ -107,19 +111,48 @@ func sgrRuns(line string) []run {
 		}
 		codes := strings.Split(params, ";")
 		for i := 0; i < len(codes); i++ {
-			c := atoi(codes[i])
+			c, hasSub, ok := parseSGRCode(codes[i])
+			if !ok {
+				continue
+			}
+			if hasSub {
+				if c == 38 {
+					grey = greyColor(strings.Split(codes[i], ":")[1:])
+				}
+				continue
+			}
 			switch c {
 			case 38, 48, 58:
 				if i+1 < len(codes) {
-					switch atoi(codes[i+1]) {
+					next, nextSub, nextOK := parseSGRCode(codes[i+1])
+					if !nextOK {
+						continue
+					}
+					if nextSub {
+						i++
+						continue
+					}
+					var color []string
+					switch next {
 					case 5:
+						color = codes[i+1 : min(i+3, len(codes))]
 						i += 2
 					case 2:
+						color = codes[i+1 : min(i+5, len(codes))]
 						i += 4
+					}
+					if c == 38 {
+						grey = greyColor(color)
 					}
 				}
 			case 0:
-				dim, inverse = false, false
+				dim, inverse, grey = false, false, false
+			case 39:
+				grey = false
+			case 90:
+				grey = true // bright black
+			case 30, 31, 32, 33, 34, 35, 36, 37, 91, 92, 93, 94, 95, 96, 97:
+				grey = false
 			case 22:
 				dim = false
 			case 2:
@@ -132,9 +165,88 @@ func sgrRuns(line string) []run {
 		}
 	}
 	if off < len(line) {
-		out = append(out, run{line[off:], dim, inverse})
+		out = append(out, run{line[off:], dim, inverse, grey})
 	}
 	return out
+}
+
+// greyColor: an extended foreground color, its parameters after the 38 (`2;r;g;b`, `2::r:g:b` with an empty color
+// space, `5;n`), is a mid grey — equal channels between greyLow and greyHigh. Pure black and white are left out: a
+// theme may draw typed text in them, never a suggestion.
+func greyColor(p []string) bool {
+	if len(p) == 0 {
+		return false
+	}
+	var rgb []int
+	switch atoi(p[0]) {
+	case 2:
+		p = p[1:]
+		if len(p) == 4 {
+			p = p[1:] // `38:2:<color space>:r:g:b`
+		}
+		if len(p) != 3 {
+			return false
+		}
+		rgb = []int{atoi(p[0]), atoi(p[1]), atoi(p[2])}
+	case 5:
+		if len(p) != 2 || p[1] == "" {
+			return false
+		}
+		rgb = xterm256(atoi(p[1]))
+	default:
+		return false
+	}
+	return rgb != nil && rgb[0] == rgb[1] && rgb[1] == rgb[2] && rgb[0] >= greyLow && rgb[0] <= greyHigh
+}
+
+// The mid-grey range of greyColor.
+const (
+	greyLow  = 64
+	greyHigh = 192
+)
+
+// xterm256 is the RGB of an xterm 256-color index, nil outside 0–255 (the 16 system colors are only approximated:
+// 8 is bright black, 7 light grey).
+func xterm256(n int) []int {
+	switch {
+	case n == 8:
+		return []int{128, 128, 128}
+	case n == 7:
+		return []int{192, 192, 192}
+	case n >= 0 && n < 16:
+		return []int{0, 0, 1} // a hue: no grey
+	case n >= 16 && n < 232:
+		level := func(v int) int {
+			if v == 0 {
+				return 0
+			}
+			return 55 + 40*v
+		}
+		n -= 16
+		return []int{level(n / 36), level(n / 6 % 6), level(n % 6)}
+	case n >= 232 && n < 256:
+		v := 8 + 10*(n-232)
+		return []int{v, v, v}
+	}
+	return nil
+}
+
+func parseSGRCode(s string) (code int, hasSub, ok bool) {
+	if s == "" {
+		return 0, false, true
+	}
+	head, _, hasSub := strings.Cut(s, ":")
+	if head == "" {
+		return 0, hasSub, false
+	}
+	n := 0
+	for i := 0; i < len(head); i++ {
+		if head[i] < '0' || head[i] > '9' {
+			return 0, hasSub, false
+		}
+		n = n*10 + int(head[i]-'0')
+	}
+	return n, hasSub, true
 }
 
 func atoi(s string) int {
@@ -256,7 +368,7 @@ func ClaudeInput(ansi string) Input {
 	return in
 }
 
-// typed: anything after the ❯ that is not dim, other than Claude's own cursor (inverse, on the first grey character).
+// typed: anything after the ❯ that is neither dim nor grey (run.grey), other than Claude's own cursor (inverse, on the first grey character).
 func typed(b *box, after string) bool {
 	pill := len([]rune(idePillRE.FindString(after)))
 	prompt, first, cursor, grey := false, true, false, false
@@ -275,7 +387,7 @@ func typed(b *box, after string) bool {
 					continue
 				}
 				switch {
-				case r.dim:
+				case r.dim || r.grey:
 					grey = true
 				case first && r.inverse:
 					cursor = true
@@ -311,7 +423,7 @@ func suggestion(b *box, after string) string {
 					sb.WriteRune(' ')
 					continue
 				}
-				if r.dim || (first && r.inverse) {
+				if r.dim || r.grey || (first && r.inverse) {
 					sb.WriteRune(c)
 				}
 				first = false
@@ -367,8 +479,9 @@ var sgrParams = lazyre.New(`^\x1b\[[0-9;:]*m$`)
 // ClearKeys empty a one-row Claude input box: the row after the cursor, then before it (Ovis, measured on 2.1.295).
 var ClearKeys = []string{"ctrl+k", "ctrl+u"}
 
-// selectedRE is a cursor on a numbered choice: `❯ 1. Yes` (Claude), `› 1. Allow` (Codex).
-var selectedRE = lazyre.New(`^\s*[❯›>]\s*\d+\.\s+\S`)
+// selectedRE is a cursor on a numbered choice: `❯ 1. Yes` (Claude, TRAE CLI), `› 1. Allow` (Codex).
+// Markdown blockquotes (`> 1. …`) use ASCII `>`, never `❯` or `›`.
+var selectedRE = lazyre.New(`^[ \t]*[❯›][ \t]*(?:\[[ ✔✓xX]\][ \t]*)?\d+\.[ \t]+\S`)
 
 // footerRE is a dialog's key hint line: `Enter to confirm · Esc to cancel`, `Esc to cancel` under a picker.
 var footerRE = lazyre.New(`(?i)\b(?:esc to (?:cancel|go back|close)|enter to (?:confirm|select|set))\b|` + navFooter)
@@ -380,49 +493,77 @@ const navFooter = `[↑↓]/[↑↓]\s+navigate\b.*\benter\s+confirm\b`
 // navFooterRE matches that footer alone: a `> label` cursor is read as a choice only under it.
 var navFooterRE = lazyre.New(`(?i)` + navFooter)
 
-// Choosing: the bottom of the screen is a dialog — a key hint footer, or a numbered choice with a cursor below the
-// last rule (above it is history: an old message may read `❯ 1. …`) — where typed text would pick an option or land
-// in the dialog's own field.
-func Choosing(plain string) bool {
-	lines := strings.Split(strings.ReplaceAll(plain, "\r", ""), "\n")
-	seen := 0
-	for i := len(lines) - 1; i >= 0 && seen < 4; i-- {
-		if strings.TrimSpace(lines[i]) == "" {
+// A short Enter/Esc hint corroborates a numbered ASCII cursor only when it follows the option.
+func hasDialogFooter(lines []string, numberedAngle bool) bool {
+	for i, seen := len(lines)-1, 0; i >= 0 && seen < 4; i-- {
+		line := lines[i]
+		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		seen++
-		if footerRE.MatchString(lines[i]) {
-			return true
+		if isHistory(line) {
+			break
 		}
-	}
-	for i := len(lines) - 1; i >= 0 && i >= len(lines)-30; i-- {
-		if isRule(lines[i]) {
-			return false
-		}
-		if selectedRE.MatchString(lines[i]) {
+		if !isBlockquote(line) && (footerRE.MatchString(line) || numberedAngle && angleNumberedFooterRE.MatchString(line)) {
 			return true
 		}
 	}
 	return false
 }
 
-// historyRE starts a row of the conversation above a dialog: the user's prompt at the left edge (`❯ fix it`), the
-// agent's words (⏺), a tool's output (⎿), a finished turn (✻). A dialog's cursor on a numbered choice can be at the
-// left edge too (`❯ 1. Preview`, AskUserQuestion 2.1.316): isHistory leaves it out.
-var historyRE = lazyre.New(`^(?:❯ |\s*[⏺⎿✻])`)
+// angleNumberedCursor distinguishes a single selected option from consecutive Markdown quote rows.
+func angleNumberedCursor(live []string, i int) bool {
+	return isBlockquote(live[i]) && numberedRE.MatchString(live[i]) &&
+		(i == 0 || !isBlockquote(live[i-1])) && (i+1 == len(live) || !isBlockquote(live[i+1])) &&
+		hasDialogFooter(live[i+1:], true)
+}
 
-// codexHistoryRE is the same on a Codex screen (#3214), which has no rule under its conversation: a row at the left
-// edge with the agent's or a status's • (`• Ran …`, `• Working (5s • esc to interrupt)`), the user's › (the input box
-// is one too: no dialog is open while it shows), an event's ✔ ✗ ■, or a finished turn's "Worked for 2s • 9:41 PM".
-// Codex indents its dialogs under them; the › at the edge on an approval's option is the cursor (selectedRE).
-var codexHistoryRE = lazyre.New(`^(?:[•✔✗■] |› )|^\s*Worked for \d`)
+// Choosing reports whether the live part of the screen has a dialog footer or a selected numbered option.
+func Choosing(plain string) bool {
+	lines := dialogLines(plain)
+	if hasDialogFooter(lines, false) {
+		return true
+	}
+	for i := len(lines) - 1; i >= max(0, len(lines)-30); i-- {
+		if isRule(lines[i]) || isHistory(lines[i]) {
+			break
+		}
+		if selectedRE.MatchString(lines[i]) {
+			return true
+		}
+	}
+	live := lines[dialogTop(lines):]
+	for i := range live {
+		if angleNumberedCursor(live, i) {
+			return true
+		}
+	}
+	return false
+}
+
+// historyRE starts a row of the conversation above a dialog: the user's prompt at the left edge (`❯ fix it`, or an
+// empty `❯`), the agent's words (⏺), a tool's output (⎿), a finished turn (✻). A dialog's cursor on a numbered choice
+// can be at the left edge too (`❯ 1. Preview`, AskUserQuestion 2.1.316): isHistory leaves it out.
+var historyRE = lazyre.New(`^(?:❯(?: |$)|\s*[⏺⎿✻])`)
+
+// workedForRE ends a Codex or TRAE CLI turn (`  Worked for 2s • 9:41 PM`, `── Worked for 18s ──────`). Unlike a bullet
+// or prompt row, it does not continue onto wrapped list rows below it.
+var workedForRE = lazyre.New(`^\s*(?:─{2,}\s*)?Worked for \d`)
+
+// codexHistoryRE is the same on a Codex or TRAE CLI screen (#3214), which may have no rule under its conversation: a
+// row at the left edge with the agent's or a status's • / ◆ (`• Ran …`, `◆ Summary`), the user's › or /goal mode's »
+// (the input box is one too: no dialog is open while it shows), or an event's ✔ ✗ ■. Codex indents its dialogs under
+// them; the › / ❯ at the edge on an approval's option is the cursor (selectedRE).
+var codexHistoryRE = lazyre.New(`^(?:[•◆✔✗■] |[›»](?: |$))`)
 
 // isHistory leaves out the dialog's own cursor rows: a numbered choice (selectedRE) and a multi-select question's
 // Submit / Next row, which a ❯ puts at the left edge too (`❯    Submit`).
 func isHistory(line string) bool {
-	return (historyRE.MatchString(line) || codexHistoryRE.MatchString(line)) &&
+	return (historyRE.MatchString(line) || codexHistoryRE.MatchString(line) || workedForRE.MatchString(line)) &&
 		!selectedRE.MatchString(line) && !submitRE.MatchString(strings.TrimSpace(line))
 }
+
+func isBlockquote(line string) bool { return strings.HasPrefix(strings.TrimSpace(line), ">") }
 
 // withoutBlankTail is lines without the blank rows they end in.
 func withoutBlankTail(lines []string) []string {
@@ -439,16 +580,20 @@ func withoutBlankTail(lines []string) []string {
 // agent's own answer is often a numbered list (#2872: its numbers were read as the notice's options, so dismiss_notice
 // refused the notice and the phone offered the agent's prose as buttons).
 func dialogTop(lines []string) int {
+	return dialogTopWithin(lines, DialogLines)
+}
+
+func dialogTopWithin(lines []string, rows int) int {
 	end := len(withoutBlankTail(lines)) // blank rows under the dialog are no part of it (ParseDialog)
-	top := max(0, end-DialogLines)
+	top := max(0, end-rows)
 	start := top
 	for i := end - 1; i >= top; i-- {
 		if isHistory(lines[i]) {
 			if start == top {
 				start = i + 1
-				// A Codex row goes on in the rows right under it, up to a blank line (a prompt wrapped at the pane's
-				// width, an answer's list): they are the conversation too (#3214).
-				if !historyRE.MatchString(lines[i]) {
+				// A Codex or TRAE CLI bullet/prompt row goes on in the rows right under it, up to a blank line (a prompt
+				// wrapped at the pane's width, an answer's list): they are the conversation too (#3214).
+				if codexHistoryRE.MatchString(lines[i]) {
 					for start < len(lines) && strings.TrimSpace(lines[start]) != "" {
 						start++
 					}
@@ -514,7 +659,7 @@ func NoticeOnly(plain string) bool {
 		}
 		t := strings.TrimSpace(lines[i])
 		if selectedRE.MatchString(lines[i]) || numberedRE.MatchString(lines[i]) || cursorRE.MatchString(lines[i]) ||
-			boxRE.MatchString(t) || strings.HasPrefix(t, "❯") || strings.HasPrefix(t, "›") {
+			boxRE.MatchString(t) || strings.HasPrefix(t, "❯") || strings.HasPrefix(t, "›") || strings.HasPrefix(t, "»") {
 			return false
 		}
 	}

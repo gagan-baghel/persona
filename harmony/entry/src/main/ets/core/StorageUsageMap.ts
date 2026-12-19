@@ -25,6 +25,11 @@ export interface StorageUsageVolume {
   readonly free_bytes: number;
 }
 
+export interface StorageUsageApp {
+  readonly bundle_id: string;
+  readonly version: string;
+}
+
 export interface StorageUsageNode {
   readonly id: string;
   readonly name: string;
@@ -42,6 +47,9 @@ export interface StorageUsageNode {
   readonly can_trash: boolean;
   readonly can_offload: boolean;
   readonly refusal: string;
+  readonly cache_id: string;
+  readonly cache_in_use: boolean;
+  readonly app: StorageUsageApp | null;
 }
 
 export interface StorageUsageReport {
@@ -140,6 +148,11 @@ function parseNode(raw: Object | undefined): StorageUsageNode {
   const hasChildren = rec['has_children'] !== undefined
     ? bool(rec, 'has_children', false)
     : children.length > 0;
+  const appRec = asRecord(rec['app']);
+  const bundleId = str(appRec, 'bundle_id');
+  const app: StorageUsageApp | null = bundleId
+    ? { bundle_id: bundleId, version: str(appRec, 'version') }
+    : null;
   return {
     id: str(rec, 'id'),
     name: str(rec, 'name'),
@@ -156,7 +169,10 @@ function parseNode(raw: Object | undefined): StorageUsageNode {
     children,
     can_trash: bool(rec, 'can_trash', false),
     can_offload: bool(rec, 'can_offload', false),
-    refusal: str(rec, 'refusal')
+    refusal: str(rec, 'refusal'),
+    cache_id: str(rec, 'cache_id'),
+    cache_in_use: bool(rec, 'cache_in_use', false),
+    app
   };
 }
 
@@ -415,4 +431,541 @@ export function resolveStorageTargetIndex(
     if (main >= 0) return main;
   }
   return machines.length > 0 ? 0 : -1;
+}
+
+// ---------- Disk Reclaim: Trash, Undo, Purge, Legacy Cleanup & disk_offload ----------
+
+export type StorageTrashItemStatus = 'preview' | 'trashed' | 'refused' | 'missing' | 'failed';
+export type StoragePurgeItemStatus = 'purged' | 'missing' | 'failed' | 'unsupported';
+export type OffloadInventoryState = 'ready' | 'needs_install' | 'needs_setup' | 'unavailable';
+export type OffloadJobState = 'running' | 'done' | 'failed' | 'canceled';
+export type ReclaimActionKind = 'clean' | 'trash' | 'offload';
+
+export interface StorageTrashItem {
+  readonly path: string;
+  readonly display: string;
+  readonly bytes: number;
+  readonly status: StorageTrashItemStatus;
+  readonly refusal: string;
+  readonly error: string;
+  readonly trash_id: string;
+}
+
+export interface StorageTrashResult {
+  readonly machine_id: string;
+  readonly dry_run: boolean;
+  readonly freed_bytes: number;
+  readonly pending_bytes: number;
+  readonly available_before: number;
+  readonly available_after: number;
+  readonly items: StorageTrashItem[];
+  readonly trash_ids: string[];
+}
+
+export interface StorageUntrashResult {
+  readonly machine_id: string;
+  readonly restored: string[];
+}
+
+export interface StoragePurgeItem {
+  readonly trash_id: string;
+  readonly status: StoragePurgeItemStatus;
+  readonly error: string;
+}
+
+export interface StoragePurgeResult {
+  readonly machine_id: string;
+  readonly freed_bytes: number;
+  readonly available_before: number;
+  readonly available_after: number;
+  readonly items: StoragePurgeItem[];
+  readonly unsupported: boolean;
+}
+
+export interface MachineCleanupItem {
+  readonly id: string;
+  readonly bytes: number;
+  readonly status: string;
+  readonly error: string;
+}
+
+export interface MachineCleanupResult {
+  readonly freed_bytes: number;
+  readonly items: MachineCleanupItem[];
+}
+
+export interface OffloadProvider {
+  readonly extension: string;
+  readonly id: string;
+  readonly key: string;
+  readonly name: string;
+  readonly kinds: string[];
+  readonly restore: boolean;
+}
+
+export interface OffloadTool {
+  readonly name: string;
+  readonly title: string;
+  readonly version: string;
+  readonly installed: boolean;
+  readonly source: string;
+  readonly detail: string;
+  readonly shownName: string;
+}
+
+export interface OffloadItem {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: string;
+  readonly bytes: number;
+  readonly stored_bytes: number;
+  readonly origin_path: string;
+  readonly stub_path: string;
+  readonly local_bytes: number;
+  readonly offloaded_at: number;
+  readonly used_at: number;
+  readonly group: string;
+  readonly restorable: boolean;
+}
+
+export interface OffloadInventory {
+  readonly state: OffloadInventoryState;
+  readonly detail: string;
+  readonly tool: OffloadTool | null;
+  readonly at: number;
+  readonly total_bytes: number;
+  readonly stored_bytes: number;
+  readonly partial: boolean;
+  readonly items: OffloadItem[];
+}
+
+export interface OffloadRunCheckItem {
+  readonly path: string;
+  readonly id: string;
+  readonly ok: boolean;
+  readonly reason: string;
+  readonly bytes: number;
+}
+
+export interface OffloadRunResult {
+  readonly status: string;
+  readonly job: string;
+  readonly items: OffloadRunCheckItem[];
+  readonly tool: OffloadTool | null;
+}
+
+export interface OffloadRefusalItem {
+  readonly path: string;
+  readonly id: string;
+  readonly refusal: string;
+  readonly reason: string;
+}
+
+export interface OffloadRunErrorInfo {
+  readonly kind: 'tool_install_required' | 'offload_refused' | 'other';
+  readonly code: string;
+  readonly message: string;
+  readonly tool: OffloadTool | null;
+  readonly items: OffloadRefusalItem[];
+}
+
+export interface OffloadJobItem {
+  readonly path: string;
+  readonly id: string;
+  readonly status: string;
+  readonly error: string;
+  readonly bytes: number;
+}
+
+export interface OffloadJob {
+  readonly state: OffloadJobState;
+  readonly phase: string;
+  readonly done_bytes: number;
+  readonly total_bytes: number;
+  readonly freed_bytes: number;
+  readonly error: string;
+  readonly items: OffloadJobItem[];
+  readonly fraction: number;
+  readonly finished: boolean;
+}
+
+export interface StorageReclaimCandidate {
+  readonly id: string;
+  readonly node: StorageUsageNode;
+  readonly action: ReclaimActionKind;
+}
+
+function encSeg(value: string): string {
+  return encodeURIComponent((value || '').trim());
+}
+
+export function storageTrashPath(machineId: string): string {
+  return '/api/v1/machines/' + encSeg(machineId) + '/storage/trash';
+}
+
+export function storageTrashUndoPath(machineId: string): string {
+  return '/api/v1/machines/' + encSeg(machineId) + '/storage/trash/undo';
+}
+
+export function storageTrashPurgePath(machineId: string): string {
+  return '/api/v1/machines/' + encSeg(machineId) + '/storage/trash/purge';
+}
+
+export function machineCleanupPath(machineId: string): string {
+  return '/api/v1/machines/' + encSeg(machineId) + '/cleanup';
+}
+
+export function offloadProvidersPath(machineId: string): string {
+  return '/api/v1/extensions/-/offload?machine=' + encSeg(machineId);
+}
+
+export function offloadInventoryPath(extensionId: string, contributionId: string, machineId: string, refresh: boolean = false): string {
+  const base = '/api/v1/extensions/' + encSeg(extensionId) + '/-/offload/' + encSeg(contributionId) + '/inventory?machine=' + encSeg(machineId);
+  return refresh ? base + '&refresh=1' : base;
+}
+
+export function offloadRunPath(extensionId: string, contributionId: string): string {
+  return '/api/v1/extensions/' + encSeg(extensionId) + '/-/offload/' + encSeg(contributionId) + '/run';
+}
+
+export function offloadJobPath(extensionId: string, contributionId: string, jobId: string, machineId: string): string {
+  return '/api/v1/extensions/' + encSeg(extensionId) + '/-/offload/' + encSeg(contributionId) +
+    '/jobs/' + encSeg(jobId) + '?machine=' + encSeg(machineId);
+}
+
+export function offloadProviderTakes(provider: OffloadProvider, kind: StorageUsageKind): boolean {
+  if (kind === 'file') return provider.kinds.includes('file');
+  if (kind === 'dir') return provider.kinds.includes('dir');
+  if (kind === 'app') return provider.kinds.includes('app');
+  return false;
+}
+
+export function parseStorageTrashResult(raw: Record<string, Object>): StorageTrashResult {
+  const rawItems = Array.isArray(raw['items']) ? (raw['items'] as Object[]) : [];
+  const items: StorageTrashItem[] = [];
+  const trashIds: string[] = [];
+  for (const item of rawItems) {
+    const rec = asRecord(item);
+    const rawStatus = str(rec, 'status', 'failed');
+    const status: StorageTrashItemStatus =
+      rawStatus === 'preview' || rawStatus === 'trashed' || rawStatus === 'refused' || rawStatus === 'missing'
+        ? rawStatus
+        : 'failed';
+    const trashId = str(rec, 'trash_id');
+    if (status === 'trashed' && trashId) trashIds.push(trashId);
+    items.push({
+      path: str(rec, 'path'),
+      display: str(rec, 'display') || str(rec, 'path'),
+      bytes: Math.max(0, num(rec, 'bytes', 0)),
+      status,
+      refusal: str(rec, 'refusal'),
+      error: str(rec, 'error'),
+      trash_id: trashId
+    });
+  }
+  return {
+    machine_id: str(raw, 'machine_id'),
+    dry_run: bool(raw, 'dry_run', false),
+    freed_bytes: Math.max(0, num(raw, 'freed_bytes', 0)),
+    pending_bytes: Math.max(0, num(raw, 'pending_bytes', 0)),
+    available_before: Math.max(0, num(raw, 'available_before', 0)),
+    available_after: Math.max(0, num(raw, 'available_after', 0)),
+    items,
+    trash_ids: trashIds
+  };
+}
+
+export function parseStorageUntrashResult(raw: Record<string, Object>): StorageUntrashResult {
+  const rawRestored = Array.isArray(raw['restored']) ? (raw['restored'] as Object[]) : [];
+  const restored: string[] = [];
+  for (const item of rawRestored) {
+    const p = str(asRecord(item), 'path');
+    if (p) restored.push(p);
+  }
+  return { machine_id: str(raw, 'machine_id'), restored };
+}
+
+export function parseStoragePurgeResult(raw: Record<string, Object>): StoragePurgeResult {
+  const rawItems = Array.isArray(raw['items']) ? (raw['items'] as Object[]) : [];
+  const items: StoragePurgeItem[] = [];
+  for (const item of rawItems) {
+    const rec = asRecord(item);
+    const rawStatus = str(rec, 'status', 'failed');
+    const status: StoragePurgeItemStatus =
+      rawStatus === 'purged' || rawStatus === 'missing' || rawStatus === 'unsupported'
+        ? rawStatus
+        : 'failed';
+    items.push({
+      trash_id: str(rec, 'trash_id'),
+      status,
+      error: str(rec, 'error')
+    });
+  }
+  return {
+    machine_id: str(raw, 'machine_id'),
+    freed_bytes: Math.max(0, num(raw, 'freed_bytes', 0)),
+    available_before: Math.max(0, num(raw, 'available_before', 0)),
+    available_after: Math.max(0, num(raw, 'available_after', 0)),
+    items,
+    unsupported: items.length > 0 && items.every((i: StoragePurgeItem) => i.status === 'unsupported')
+  };
+}
+
+export function parseMachineCleanupResult(raw: Record<string, Object>): MachineCleanupResult {
+  const rawItems = Array.isArray(raw['items']) ? (raw['items'] as Object[]) : [];
+  const items: MachineCleanupItem[] = [];
+  for (const item of rawItems) {
+    const rec = asRecord(item);
+    items.push({
+      id: str(rec, 'id'),
+      bytes: Math.max(0, num(rec, 'bytes', 0)),
+      status: str(rec, 'status'),
+      error: str(rec, 'error')
+    });
+  }
+  return {
+    freed_bytes: Math.max(0, num(raw, 'freed_bytes', 0)),
+    items
+  };
+}
+
+function parseOffloadTool(raw: Object | undefined | null): OffloadTool | null {
+  const rec = asRecord(raw);
+  const name = str(rec, 'name');
+  const title = str(rec, 'title');
+  if (!name && !title) return null;
+  return {
+    name,
+    title,
+    version: str(rec, 'version'),
+    installed: bool(rec, 'installed', false),
+    source: str(rec, 'source'),
+    detail: str(rec, 'detail'),
+    shownName: title || name
+  };
+}
+
+export function parseOffloadProviders(raw: Record<string, Object>): OffloadProvider[] {
+  const rawProviders = Array.isArray(raw['providers']) ? (raw['providers'] as Object[]) : [];
+  const out: OffloadProvider[] = [];
+  for (const item of rawProviders) {
+    const rec = asRecord(item);
+    const ext = str(rec, 'extension');
+    const id = str(rec, 'id');
+    if (!ext || !id) continue;
+    const rawKinds = Array.isArray(rec['kinds']) ? (rec['kinds'] as Object[]) : [];
+    const kinds: string[] = [];
+    for (const k of rawKinds) {
+      if (typeof k === 'string' && k) kinds.push(k);
+    }
+    out.push({
+      extension: ext,
+      id,
+      key: ext + '/' + id,
+      name: str(rec, 'name') || id,
+      kinds: kinds.length > 0 ? kinds : ['file', 'dir'],
+      restore: bool(rec, 'restore', false)
+    });
+  }
+  return out;
+}
+
+export function parseOffloadInventory(raw: Record<string, Object>): OffloadInventory {
+  const rawState = str(raw, 'state', 'unavailable');
+  const state: OffloadInventoryState =
+    rawState === 'ready' || rawState === 'needs_install' || rawState === 'needs_setup'
+      ? rawState
+      : 'unavailable';
+  const rawItems = Array.isArray(raw['items']) ? (raw['items'] as Object[]) : [];
+  const items: OffloadItem[] = [];
+  let sumBytes = 0;
+  for (const item of rawItems) {
+    const rec = asRecord(item);
+    const id = str(rec, 'id');
+    if (!id) continue;
+    const bytes = Math.max(0, num(rec, 'bytes', 0));
+    sumBytes += bytes;
+    items.push({
+      id,
+      name: str(rec, 'name') || id,
+      kind: str(rec, 'kind', 'other'),
+      bytes,
+      stored_bytes: Math.max(0, num(rec, 'stored_bytes', 0)),
+      origin_path: str(rec, 'origin_path'),
+      stub_path: str(rec, 'stub_path'),
+      local_bytes: Math.max(0, num(rec, 'local_bytes', 0)),
+      offloaded_at: num(rec, 'offloaded_at', 0),
+      used_at: num(rec, 'used_at', 0),
+      group: str(rec, 'group'),
+      restorable: bool(rec, 'restorable', false)
+    });
+  }
+  return {
+    state,
+    detail: str(raw, 'detail'),
+    tool: parseOffloadTool(raw['tool']),
+    at: num(raw, 'at', 0),
+    total_bytes: raw['total_bytes'] !== undefined ? Math.max(0, num(raw, 'total_bytes', 0)) : sumBytes,
+    stored_bytes: Math.max(0, num(raw, 'stored_bytes', 0)),
+    partial: bool(raw, 'partial', false),
+    items
+  };
+}
+
+export function parseOffloadRunResult(raw: Record<string, Object>): OffloadRunResult {
+  const rawItems = Array.isArray(raw['items']) ? (raw['items'] as Object[]) : [];
+  const items: OffloadRunCheckItem[] = [];
+  for (const item of rawItems) {
+    const rec = asRecord(item);
+    items.push({
+      path: str(rec, 'path'),
+      id: str(rec, 'id'),
+      ok: rec['ok'] === true,
+      reason: str(rec, 'reason'),
+      bytes: Math.max(0, num(rec, 'bytes', 0))
+    });
+  }
+  return {
+    status: str(raw, 'status'),
+    job: str(raw, 'job'),
+    items,
+    tool: parseOffloadTool(raw['tool'])
+  };
+}
+
+export function parseOffloadRunError(status: number, code: string, responseBody: string = '', fallbackMessage: string = ''): OffloadRunErrorInfo {
+  let parsed: Record<string, Object> = {};
+  if (responseBody && responseBody.trim().startsWith('{')) {
+    try {
+      parsed = asRecord(JSON.parse(responseBody) as Object);
+    } catch (_) {
+      parsed = {};
+    }
+  }
+  const effectiveCode = str(parsed, 'code') || (code || '').trim();
+  const message = str(parsed, 'error') || fallbackMessage || effectiveCode;
+  if (effectiveCode === 'tool_install_required') {
+    return {
+      kind: 'tool_install_required',
+      code: effectiveCode,
+      message,
+      tool: parseOffloadTool(parsed['tool']),
+      items: []
+    };
+  }
+  if (effectiveCode === 'offload_refused' || (status === 422 && Array.isArray(parsed['items']))) {
+    const rawItems = Array.isArray(parsed['items']) ? (parsed['items'] as Object[]) : [];
+    const items: OffloadRefusalItem[] = [];
+    for (const item of rawItems) {
+      const rec = asRecord(item);
+      items.push({
+        path: str(rec, 'path'),
+        id: str(rec, 'id'),
+        refusal: str(rec, 'refusal'),
+        reason: str(rec, 'reason')
+      });
+    }
+    return {
+      kind: 'offload_refused',
+      code: effectiveCode || 'offload_refused',
+      message,
+      tool: null,
+      items
+    };
+  }
+  return {
+    kind: 'other',
+    code: effectiveCode,
+    message,
+    tool: null,
+    items: []
+  };
+}
+
+export function parseOffloadJob(raw: Record<string, Object>): OffloadJob {
+  const rawState = str(raw, 'state', 'running');
+  const state: OffloadJobState =
+    rawState === 'done' || rawState === 'failed' || rawState === 'canceled'
+      ? rawState
+      : 'running';
+  const doneBytes = Math.max(0, num(raw, 'done_bytes', 0));
+  const totalBytes = Math.max(0, num(raw, 'total_bytes', 0));
+  const rawItems = Array.isArray(raw['items']) ? (raw['items'] as Object[]) : [];
+  const items: OffloadJobItem[] = [];
+  for (const item of rawItems) {
+    const rec = asRecord(item);
+    items.push({
+      path: str(rec, 'path'),
+      id: str(rec, 'id'),
+      status: str(rec, 'status'),
+      error: str(rec, 'error'),
+      bytes: Math.max(0, num(rec, 'bytes', 0))
+    });
+  }
+  return {
+    state,
+    phase: str(raw, 'phase'),
+    done_bytes: doneBytes,
+    total_bytes: totalBytes,
+    freed_bytes: Math.max(0, num(raw, 'freed_bytes', 0)),
+    error: str(raw, 'error'),
+    items,
+    fraction: totalBytes > 0 ? Math.min(1, doneBytes / totalBytes) : (state === 'done' ? 1 : 0),
+    finished: state !== 'running'
+  };
+}
+
+/** Extracts top reclaimable suggestions (caches, trashable, offloadable) sorted by size descending. */
+export function extractStorageReclaimCandidates(
+  root: StorageUsageNode,
+  providers: readonly OffloadProvider[] = [],
+  limit: number = 5
+): StorageReclaimCandidate[] {
+  const found: StorageReclaimCandidate[] = [];
+  const seen = new Set<string>();
+  const walk = (node: StorageUsageNode): void => {
+    if (node.bytes > 0 && !seen.has(node.id)) {
+      if (node.cache_id) {
+        seen.add(node.id);
+        found.push({ id: node.id, node, action: 'clean' });
+      } else if (node.can_trash && node.path) {
+        seen.add(node.id);
+        found.push({ id: node.id, node, action: 'trash' });
+      } else if (node.can_offload && node.path && providers.some((p: OffloadProvider) => offloadProviderTakes(p, node.kind))) {
+        seen.add(node.id);
+        found.push({ id: node.id, node, action: 'offload' });
+      }
+    }
+    for (const child of node.children) {
+      walk(child);
+    }
+  };
+  walk(root);
+  found.sort((a: StorageReclaimCandidate, b: StorageReclaimCandidate) => b.node.bytes - a.node.bytes);
+  return found.slice(0, Math.max(0, limit));
+}
+
+export function storageRefusalMessageKey(code: string): string {
+  switch ((code || '').trim()) {
+    case 'credentials': return 'storage_refusal_credentials';
+    case 'persona_data': return 'storage_refusal_persona_data';
+    case 'agent_data': return 'storage_refusal_agent_data';
+    case 'system_cache': return 'storage_refusal_system_cache';
+    case 'outside_home': return 'storage_refusal_outside_home';
+    case 'home_root':
+    case 'standard_folder':
+      return 'storage_refusal_standard_folder';
+    case 'app_bundle':
+    case 'inside_app':
+    case 'app_managed':
+    case 'managed_library':
+      return 'storage_refusal_app_managed';
+    case 'cloud_synced': return 'storage_refusal_cloud_synced';
+    case 'symlink':
+    case 'mount_point':
+    case 'not_regular':
+    case 'dot_folder':
+      return 'storage_refusal_protected';
+    default: return '';
+  }
 }

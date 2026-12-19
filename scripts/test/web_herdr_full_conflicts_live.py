@@ -65,7 +65,8 @@ def main():
         exe = os.environ.get("PERSONA_E2E_CHROMIUM")
         browser = p.chromium.launch(executable_path=exe) if exe else p.chromium.launch(channel="chrome")
         ctx = browser.new_context(viewport={"width": 1500, "height": 900}, locale="zh-CN", device_scale_factor=2, permissions=["clipboard-read", "clipboard-write"])
-        ctx.add_init_script("localStorage.setItem('persona.token', 'mock'); window.__ctx = []; addEventListener('contextmenu', (e) => window.__ctx.push(e.defaultPrevented));")
+        # This check reads xterm's DOM rows.
+        ctx.add_init_script("localStorage.setItem('persona.terminal.webgl', '0'); localStorage.setItem('persona.token', 'mock'); window.__ctx = []; addEventListener('contextmenu', (e) => window.__ctx.push(e.defaultPrevented));")
         page = ctx.new_page()
         page.set_default_timeout(15000)
         page.goto(f"{a.base}/terminal/server/{SHELL}")

@@ -17,7 +17,8 @@ import { t } from "../../i18n";
 import { setToken } from "../../lib/api";
 import { resetHighlightsCacheForTest, type AgentsHighlights, type HighlightsItem } from "../../lib/agent-highlights";
 import { patchAssistant, refresh, reset } from "../../lib/store";
-import { resetHighlightsUnsupportedForTest, setHighlightsLoaderForTest, Sidebar } from "../Sidebar";
+import { resetHighlightsUnsupportedForTest, setHighlightsLoaderForTest, Sidebar } from "../shell/navigation/Sidebar";
+import { checkedGrouping, groupingRadios, listMenuButton, offeredGroupings } from "../sidebar-grouping.testkit";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -139,18 +140,18 @@ describe("Agents Highlights tab in Sidebar", () => {
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
 
-    // one button on the Agents title row names the grouping; its menu holds the groupings as a radio set
-    const groupingButton = () => host.querySelector<HTMLButtonElement>(`button[aria-haspopup="menu"][aria-label^="${t("sidebar.grouping_header")}: "]`);
+    // the groupings are a radio set in the Agents title row's ⋯ since #22669 (a button of their own before), the
+    // current one checked
     const openGroupings = async () => {
-      if (groupingButton()!.getAttribute("aria-expanded") !== "true") act(() => groupingButton()!.click());
+      if (listMenuButton(host)!.getAttribute("aria-expanded") !== "true") act(() => listMenuButton(host)!.click());
       await flush();
-      return [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitemradio"]')];
+      return groupingRadios();
     };
     const closeGroupings = async () => {
-      if (groupingButton()!.getAttribute("aria-expanded") === "true") act(() => groupingButton()!.click());
+      if (listMenuButton(host)!.getAttribute("aria-expanded") === "true") act(() => listMenuButton(host)!.click());
       await flush();
     };
-    expect(groupingButton()?.getAttribute("aria-label")).toBe(`${t("sidebar.grouping_header")}: ${t("lib-agent-groups.by_machine")}`);
+    expect(await checkedGrouping(host)).toBe(t("lib-agent-groups.by_machine"));
     const radiosOff = await openGroupings();
     expect(radiosOff.map((r) => r.textContent)).toEqual([
       t("lib-agent-groups.by_todo"), t("lib-agent-groups.by_machine"), t("lib-agent-groups.by_repo"), t("lib-agent-groups.by_project"), t("lib-agent-groups.by_state"),
@@ -164,21 +165,24 @@ describe("Agents Highlights tab in Sidebar", () => {
     const radiosOn = await openGroupings();
     expect(radiosOn).toHaveLength(6);
     expect(radiosOn[0].textContent).toBe(t("lib-agent-groups.by_highlights"));
+    // the checked radio is what the title row's button named
     expect(radiosOn.find((r) => r.getAttribute("aria-checked") === "true")?.textContent).toBe(t("lib-agent-groups.by_machine"));
-    expect(groupingButton()?.getAttribute("aria-label")).toBe(`${t("sidebar.grouping_header")}: ${t("lib-agent-groups.by_machine")}`);
     expect(localStorage.getItem("persona.agentGrouping")).toBe("machine");
 
     // Choosing Highlights remembers the choice and loads the lazy view.
     act(() => radiosOn[0].click());
     await waitUntil(() => host.querySelector("[data-agents-highlights]") !== null);
     expect(localStorage.getItem("persona.agentGrouping")).toBe("highlights");
-    expect(groupingButton()?.getAttribute("aria-label")).toBe(`${t("sidebar.grouping_header")}: ${t("lib-agent-groups.by_highlights")}`);
+    // the Highlights block's own ⋯ holds the grouping too (it was a bar under its title), Highlights checked
+    expect(await checkedGrouping(host)).toBe(t("lib-agent-groups.by_highlights"));
 
     // Turning off Labs hides Highlights and falls back losslessly to previous ordinary grouping.
     act(() => patchAssistant({ agents_highlights: false }));
     await flush();
     expect(host.querySelector("[data-agents-highlights]")).toBeNull();
-    expect((await openGroupings()).map((r) => r.textContent)).not.toContain(t("lib-agent-groups.by_highlights"));
+    const radiosAfter = await openGroupings();
+    expect(radiosAfter).toHaveLength(5);
+    expect(radiosAfter.map((r) => r.textContent)).not.toContain(t("lib-agent-groups.by_highlights"));
     await closeGroupings();
   });
 
@@ -293,7 +297,11 @@ describe("Agents Highlights tab in Sidebar", () => {
 
     expect(host.querySelector("[data-agents-highlights]")).toBeNull();
     expect(localStorage.getItem("persona.agentGrouping")).toBe("machine");
-    const radios = [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="' + t("sidebar.grouping_header") + '"] [role="radio"]')];
-    expect(radios.some((r) => r.getAttribute("aria-label") === t("lib-agent-groups.by_highlights"))).toBe(false);
+    // the groupings are the ⋯'s since #22669 (no radio group under the title): the older hub's come without
+    // Highlights
+    expect(await offeredGroupings(host)).toEqual({
+      labels: [t("lib-agent-groups.by_todo"), t("lib-agent-groups.by_machine"), t("lib-agent-groups.by_repo"), t("lib-agent-groups.by_project"), t("lib-agent-groups.by_state")],
+      checked: t("lib-agent-groups.by_machine"),
+    });
   });
 });

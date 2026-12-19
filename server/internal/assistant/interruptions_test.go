@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -42,14 +44,6 @@ func receiptsOf(t *testing.T, s *Service) map[string]receiptBody {
 		out[it.Ref] = rb
 	}
 	return out
-}
-
-// changeTodo changes todo id in memory, as cancelling, closing or linking it does, and tells the apps.
-func changeTodo(s *Service, id string, change func(*Todo)) {
-	s.todos.mu.Lock()
-	change(s.todos.todos[id])
-	s.todos.mu.Unlock()
-	s.todosChanged(context.Background())
 }
 
 // interruptedAt returns the timestamp of todo's interrupted receipt, so a test can put the next effect strictly

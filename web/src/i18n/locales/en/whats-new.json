@@ -1,0 +1,23 @@
+{
+  "title": "What’s new",
+  "open": "View what’s new",
+  "auto_popup": "Show what’s new after upgrades",
+  "disable_auto": "Don’t show automatically",
+  "auto_disabled": "Auto-popup is off. Re-enable in Settings › Persona server.",
+  "summary_pending": "Preparing the highlights…",
+  "empty": "No update notes yet.",
+  "recent_only": "Showing recent changes.",
+  "try_it": "Try it",
+  "enabled": "Enabled ✓",
+  "undo": "Enabled · Undo",
+  "open_settings": "Open in Settings →",
+  "save_failed": "Couldn’t save the setting. Try again.",
+  "load_failed": "Couldn’t load the update notes.",
+  "retry": "Try again",
+  "features": "New features",
+  "fixes": "Fixes",
+  "performance": "Performance",
+  "improvements": "Improvements",
+  "other_changes": "Other changes",
+  "pull_request": "GitHub pull request #{number}"
+}

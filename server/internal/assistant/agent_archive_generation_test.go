@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -8,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -20,7 +21,7 @@ type archiveGenerationWrite struct {
 
 // archiveGenerationStore records the durable order of one session's archive writes.
 type archiveGenerationStore struct {
-	*db.DB
+	DB  *db.DB
 	key string
 
 	mu     sync.Mutex
@@ -71,14 +72,10 @@ func archiveGenerationDrainNative(s *Service, sid string) {
 
 func archiveGenerationFixture(t *testing.T, row proto.Session) (*fleetTest, *db.DB, *archiveGenerationStore) {
 	t.Helper()
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	key := runtimeListID("mac", row.SessionID)
 	store := &archiveGenerationStore{DB: database, key: key}
-	ft := newFleetTestOn(t, store)
+	ft := newFleetTestOn(t, overrideDB(store.DB, store))
 	t.Cleanup(func() { archiveGenerationDrainNative(ft.s, row.SessionID) })
 	ft.f.mu.Lock()
 	ft.f.sessions["mac"] = nil
@@ -223,7 +220,7 @@ func TestAgentArchiveGenerationAutomaticConcurrentReadersRestart(t *testing.T) {
 	archiveGenerationPut(t, database, archived)
 
 	// Restart once so the automatic readers must use the marker ahead of the wall clock.
-	ft = newFleetTestOn(t, store)
+	ft = newFleetTestOn(t, overrideDB(store.DB, store))
 	active := row
 	active.UpdatedAt = time.Now().UTC()
 	ft.d.setSessions("mac", []proto.Session{active})
@@ -622,34 +619,5 @@ func TestAgentArchiveGenerationOrdinaryCloseReadErrorDoesNotReplaceRestore(t *te
 	}
 	if intent == nil || intent.State != nativeArchiveDone || intent.Archived {
 		t.Fatalf("close metadata read error replaced the newer restore: %+v", intent)
-	}
-}
-
-func TestAgentArchiveGenerationCancelledTaskPublishesAfterMetadataFailure(t *testing.T) {
-	ft, row := closeTestService(t, func(s *proto.Session) { s.Status, s.State = proto.StatusOffline, proto.StateOffline })
-	store := &archiveGenerationCloseFailureStore{fleetMem: ft.st}
-	ft.s.setStore(func() Store { return store })
-	t.Cleanup(func() { archiveGenerationDrainNative(ft.s, row.SessionID) })
-	ctx := t.Context()
-	todo, err := ft.s.createTodo(ctx, "Cancelled task", "", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ft.s.linkTodoAgent(ctx, todo.ID, "mac", row.SessionID, row.Title, "/code", row.Agent); err != nil {
-		t.Fatal(err)
-	}
-	if closed, err := ft.s.reviewDoneTodo(ctx, todo.ID, "Cancelled", false); err != nil || !closed {
-		t.Fatalf("cancel: %v, %v", closed, err)
-	}
-	before := len(ft.toldOf(assistantwire.EventFleetSessions))
-	ft.s.archiveRetiredTaskAgent(ctx, doneTaskAgent{
-		todo: todo.ID, machine: "mac", session: row.SessionID, doneAt: *todoNow(ft.s, todo.ID).DoneAt,
-	}, row)
-	after := len(ft.toldOf(assistantwire.EventFleetSessions))
-	if after != before+1 {
-		t.Fatalf("fleet publishes after committed archive = %d, want %d (metadata error must not suppress publish)", after-before, 1)
-	}
-	if !archivedIDs(t, ft.s)[row.SessionID] {
-		t.Fatal("cancelled task's archive was not committed")
 	}
 }

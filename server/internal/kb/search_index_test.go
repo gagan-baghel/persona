@@ -2482,8 +2482,25 @@ func TestSearchMarksOnlyTheIndexItReadAsDamaged(t *testing.T) {
 		}
 		return e
 	}
+	// writtenEarlier sets the damaged index's manifest a minute back, as it is outside a test, where a rebuild reads
+	// the whole data dir after it was written. Linux stamps files from a clock that moves in ticks of a few
+	// milliseconds and this archive is built again within one, so the new manifest could have the old one's mtime
+	// and size, and a store comparing the two would take it for the one it read. Only for the cases whose writer
+	// does not look at the manifest again before rebuilding: the writer holds the mtime it wrote.
+	writtenEarlier := func(t *testing.T, e *Engine) {
+		t.Helper()
+		manifest := filepath.Join(e.Store.searchDir(), indexManifest)
+		fi, err := os.Stat(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		early := fi.ModTime().Add(-time.Minute)
+		if err := os.Chtimes(manifest, early, early); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// rebuild is the writer starting the index again, as after rm -r .search; the new manifest is not the old one
-	// to whoever compares their mtimes, however fast it was written.
+	// to whoever compares their mtimes and sizes (writtenEarlier).
 	rebuild := func(t *testing.T, e *Engine) {
 		t.Helper()
 		manifest := filepath.Join(e.Store.searchDir(), indexManifest)
@@ -2501,6 +2518,7 @@ func TestSearchMarksOnlyTheIndexItReadAsDamaged(t *testing.T) {
 	t.Run("a read-only store whose other search has just dropped what it held", func(t *testing.T) {
 		indexFollowEvery = time.Hour
 		e := damagedIndex(t)
+		writtenEarlier(t, e)
 		ro, err := OpenReadOnly(e.Store.Dir)
 		if err != nil {
 			t.Fatal(err)
@@ -2613,6 +2631,7 @@ func TestSearchMarksOnlyTheIndexItReadAsDamaged(t *testing.T) {
 	})
 	t.Run("the writer, whose update has built the index again", func(t *testing.T) {
 		e := damagedIndex(t)
+		writtenEarlier(t, e)
 		_, man, _, _, _ := readIndex(e.Store.searchDir())
 		damageEveryList(t, filepath.Join(e.Store.searchDir(), man.Segments[0]))
 		// A new store, as a process started over the damaged index: its searches read the segment's lists.

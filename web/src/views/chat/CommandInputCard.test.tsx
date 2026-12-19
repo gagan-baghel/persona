@@ -121,6 +121,19 @@ describe("CommandInputCard", () => {
     expect(field().value).toBe("");
   });
 
+  it("offers Leave to computer where the hub declares it, and hands the card back (#24222)", async () => {
+    act(() => root.render(<CommandInputCard ix={{ ...card(), card: { card_class: "answer", actions: [{ key: "hand_back" }] } }} />));
+    await act(async () => button(t("chat-interactions.hand_back"))!.click());
+    await flush();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).toMatchObject({ dismiss: true });
+  });
+
+  it("offers no Leave to computer without the hub's declaration, as before", () => {
+    act(() => root.render(<CommandInputCard ix={card()} />));
+    expect(button(t("chat-interactions.hand_back"))).toBeUndefined();
+  });
+
   it("empties its field when the card goes", () => {
     act(() => root.render(<CommandInputCard ix={card()} />));
     type("test-code-123");

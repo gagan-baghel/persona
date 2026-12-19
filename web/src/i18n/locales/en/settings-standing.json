@@ -1,7 +1,7 @@
 {
   "title": "Standing authorizations",
   "description": "Permissions for specific computers, directories, or outward-message scopes. Add a message scope above, or ask Persona in the main conversation.",
-  "footer": "Revoking a grant stops its use for future tasks and approvals. It cannot undo work or instructions already delivered. Action reversibility describes the authorized work; every grant can be revoked here.",
+  "footer": "You can revoke any authorization here to stop future use. Actions already taken, including messages sent or code merged, may be irreversible.",
   "refresh": "Refresh",
   "machine": "Computer",
   "directory": "Repository / directory",
@@ -35,5 +35,14 @@
   "action_delete": "Delete data",
   "action_spend": "Spend money",
   "condition_ci_green": "All checks pass",
-  "condition_no_conflicts": "No merge conflicts"
+  "condition_no_conflicts": "No merge conflicts",
+  "delegation_session": "Agent session",
+  "delegation_task": "Task",
+  "delegation_topic": "Topic",
+  "delegation_recipients": "Recipients",
+  "delegation_expires": "Expires",
+  "delegation_groups": "Group messages allowed",
+  "delegation_everyone": "Everyone mentions allowed",
+  "delegation_description": "Communication scopes authorized in the main chat. Revoke a scope here to stop future use.",
+  "delegation_empty": "No communication scopes match this task or Agent."
 }

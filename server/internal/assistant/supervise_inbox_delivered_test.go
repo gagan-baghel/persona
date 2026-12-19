@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -82,22 +84,38 @@ func TestInboxDeliveredCommentAuthorityQuestionsWakeSupervisor(t *testing.T) {
 	}
 }
 
-func TestInboxDeliveredCommentPendingReviewStillWakesSupervisor(t *testing.T) {
-	s, f := newQuietService(t)
-	turnInboxSignalsOn(t, s)
-	todo := agentTask(t, s, f)
-	if _, _, err := s.updateSupervision(context.Background(), todo.ID, func(v *Supervision) bool {
-		v.State = reviewPending
-		return true
-	}); err != nil {
-		t.Fatal(err)
-	}
-	it := linkedPRItem(s, todo.ID, "c1", "Please check the final result.")
-	g, _ := inboxSignalOf(it, true)
-	s.inboxToAgent(context.Background(), g)
-	waitFor(t, "the pending-review comment", func() bool { return len(f.notices()) == 1 })
-	if notice := f.notices()[0]; !strings.Contains(notice, "signal=inbox") || !strings.Contains(notice, "这里是副本") {
-		t.Fatalf("pending review lost its delivered comment: %s", notice)
+// A comment delivered to a task that waits for its review, or for its owner, still wakes the supervisor.
+func TestInboxDeliveredCommentStillWakesSupervisor(t *testing.T) {
+	for _, tc := range []struct {
+		name, comment string
+		wait          func(v *Supervision)
+		want          []string
+	}{
+		{"pending review", "Please check the final result.", func(v *Supervision) { v.State = reviewPending }, []string{"signal=inbox", "这里是副本"}},
+		{"owner wait", "A different scope is needed.", func(v *Supervision) {
+			v.Waits = &OwnerWait{At: time.Now(), Reason: "The owner must choose the scope."}
+		}, []string{"signal=inbox"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := newQuietService(t)
+			turnInboxSignalsOn(t, s)
+			todo := agentTask(t, s, f)
+			if _, _, err := s.updateSupervision(context.Background(), todo.ID, func(v *Supervision) bool {
+				tc.wait(v)
+				return true
+			}); err != nil {
+				t.Fatal(err)
+			}
+			it := linkedPRItem(s, todo.ID, "c1", tc.comment)
+			g, _ := inboxSignalOf(it, true)
+			s.inboxToAgent(context.Background(), g)
+			waitFor(t, "the "+tc.name+" comment", func() bool { return len(f.notices()) == 1 })
+			for _, want := range tc.want {
+				if notice := f.notices()[0]; !strings.Contains(notice, want) {
+					t.Fatalf("%s lost its delivered comment (%q): %s", tc.name, want, notice)
+				}
+			}
+		})
 	}
 }
 
@@ -137,24 +155,5 @@ func TestInboxDeliveredCommentWaitChangesDuringSend(t *testing.T) {
 				t.Fatalf("the task wait was hidden by successful delivery: %s", notice)
 			}
 		})
-	}
-}
-
-func TestInboxDeliveredCommentOwnerWaitStillWakesSupervisor(t *testing.T) {
-	s, f := newQuietService(t)
-	turnInboxSignalsOn(t, s)
-	todo := agentTask(t, s, f)
-	if _, _, err := s.updateSupervision(context.Background(), todo.ID, func(v *Supervision) bool {
-		v.Waits = &OwnerWait{At: time.Now(), Reason: "The owner must choose the scope."}
-		return true
-	}); err != nil {
-		t.Fatal(err)
-	}
-	it := linkedPRItem(s, todo.ID, "c1", "A different scope is needed.")
-	g, _ := inboxSignalOf(it, true)
-	s.inboxToAgent(context.Background(), g)
-	waitFor(t, "the owner-wait comment", func() bool { return len(f.notices()) == 1 })
-	if notice := f.notices()[0]; !strings.Contains(notice, "signal=inbox") {
-		t.Fatalf("the owner wait lost supervision: %s", notice)
 	}
 }

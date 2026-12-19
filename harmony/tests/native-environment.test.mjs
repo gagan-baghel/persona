@@ -7,6 +7,7 @@ const screen = { foldable: false, region: undefined, failure: false, foldStatus:
 globalThis.__personaNativeEnvironment = screen;
 registerHooks({
   resolve(specifier, context, next) {
+    if (specifier === '@kit.AccessibilityKit') return { url:'native-environment:accessibility', shortCircuit:true };
     if (specifier === '@kit.AbilityKit') return { url: 'native-environment:ability', shortCircuit: true };
     if (specifier === '@kit.AccessibilityKit') return {url:'native-environment:accessibility',shortCircuit:true};
     if (specifier === '@kit.ArkUI') return { url: 'native-environment:display', shortCircuit: true };
@@ -14,6 +15,13 @@ registerHooks({
     return next(specifier, context);
   },
   load(url, context, next) {
+    if (url === 'native-environment:accessibility') return {format:'module',shortCircuit:true,source:`
+      const s = globalThis.__personaNativeEnvironment;
+      export const accessibility = {
+        isAnimationReduceEnabledSync:()=>s.readMotion ? s.readMotion() : !!s.reduced,
+        onAnimationReduceStateChange:cb=>{s.motionListener=cb;},
+        offAnimationReduceStateChange:cb=>{if(s.motionListener===cb) s.motionListener=undefined;},
+      };`};
     if (url === 'native-environment:ability') return {format:'module',shortCircuit:true,source:'export const ConfigurationConstant={ColorMode:{COLOR_MODE_DARK:0,COLOR_MODE_LIGHT:1}};'};
     if (url === 'native-environment:accessibility') return {format:'module',shortCircuit:true,source:'export const accessibility={isAnimationReduceEnabledSync:()=>globalThis.__personaNativeEnvironment.readMotion()};'};
     if (url === 'native-environment:display') return { format: 'module', shortCircuit: true, source: `
@@ -23,7 +31,7 @@ registerHooks({
         isFoldable: () => s.foldable,
         getFoldStatus: () => s.foldStatus,
         getFoldDisplayMode: () => s.foldDisplayMode,
-        getDefaultDisplaySync: () => ({ densityPixels: s.density }),
+        getDefaultDisplaySync: () => ({ densityPixels: s.density, width: s.width }),
         on: (name, cb) => s.listeners.set(name, cb),
         off: (name, cb) => { if (s.listeners.get(name) === cb) s.listeners.delete(name); },
         getCurrentFoldCreaseRegion() {
@@ -32,7 +40,7 @@ registerHooks({
       };
     ` };
     if (url.endsWith('/NativeEnvironment.ets')) return { format: 'module', shortCircuit: true,
-      source: stripTypeScriptTypes(readFileSync(new URL(url), 'utf8').replace(/@ObservedV2\s*/g, '').replace(/@Trace\s+/g, '')) };
+      source: stripTypeScriptTypes(readFileSync(new URL(url), 'utf8').replace(/@ObservedV2\s*/g, '').replace(/@Trace\s+/g, '').replace(/@Computed\s+/g, '')) };
     return next(url, context);
   }
 });
@@ -79,6 +87,19 @@ test('keyboard visibility follows its window and a retired listener cannot resiz
  const second=fakeWindow(700);env.bindWindow(second);assert.equal(first.events.size,0);assert.equal(env.keyboardHeightPx,700);
  stale(1200);assert.equal(env.keyboardHeightPx,700);const retired=second.events.get('keyboardHeightChange');env.bindWindow(second);retired(1200);assert.equal(env.keyboardHeightPx,700);second.events.get('keyboardHeightChange')(-10);assert.equal(env.keyboardHeightPx,0);
  const removed=second.events.get('keyboardHeightChange');env.unbindWindow();assert.equal(env.keyboardHeightPx,0);assert.equal(env.keyboardChanged,undefined);removed(900);assert.equal(env.keyboardHeightPx,0);assert.equal(second.events.size,0);
+});
+
+
+test('conversation motion follows the native reduction setting and retires its listener with the window', () => {
+  const env = new NativeEnvironment(), win = {on(){}, off(){}, getWindowProperties(){return {windowRect:{top:0,width:390,height:760}};}, getWindowAvoidArea(){return {bottomRect:{height:0}};}};
+  screen.reduced = true;
+  env.bindWindow(win);
+  assert.equal(env.reduceMotion, true);
+  screen.motionListener(false);
+  assert.equal(env.reduceMotion, false);
+  env.unbindWindow();
+  assert.equal(screen.motionListener, undefined);
+  screen.reduced = false;
 });
 
 test('each transition reads the current system Reduce Motion preference', () => {
@@ -185,4 +206,85 @@ test('NativeEnvironment uses live densityPixels and fold listeners across Mate X
   screen.foldStatus = 0;
   screen.foldDisplayMode = 0;
   screen.region = undefined;
+});
+
+test('windowWidthVp and isCompactSlab reflect display init, refreshWindow, and syncPosture', () => {
+  const prevDensity = screen.density;
+  const prevWidth = screen.width;
+  try {
+    screen.density = 3.2;
+    screen.width = 1216;
+    const env = new NativeEnvironment();
+    assert.equal(env.windowWidthVp, 380);
+    assert.equal(env.isCompactSlab, true);
+
+    env.syncPosture(412, 915, 1);
+    assert.equal(env.windowWidthVp, 412);
+    assert.equal(env.isCompactSlab, false);
+
+    let rect = { width: 1152, height: 2400, top: 0 };
+    const handlers = new Map();
+    const win = {
+      getWindowProperties: () => ({ windowRect: rect }),
+      getWindowStatus: () => 1,
+      getWindowAvoidArea: () => ({ topRect: { height: 0 }, bottomRect: { height: 0 } }),
+      on: (key, fn) => handlers.set(key, fn),
+      off: () => {}
+    };
+    env.bindWindow(win);
+    assert.equal(env.windowWidthVp, 360);
+    assert.equal(env.isCompactSlab, true);
+
+    rect = { width: 1280, height: 2720, top: 0 };
+    handlers.get('windowSizeChange')(rect);
+    assert.equal(env.windowWidthVp, 400);
+    assert.equal(env.isCompactSlab, false);
+    env.unbindWindow();
+  } finally {
+    screen.density = prevDensity;
+    screen.width = prevWidth;
+  }
+});
+
+test('keyboardWillShow/keyboardWillHide populate animation metrics and unsubscribe cleanly with keyboardHeightChange fallback', () => {
+  const env = new NativeEnvironment();
+  const events = new Map();
+  const win = {
+    getWindowProperties: () => ({ windowRect: { top: 0, width: 1260, height: 2720 } }),
+    getWindowAvoidArea: () => ({ topRect: { height: 0 }, bottomRect: { height: 0 } }),
+    on: (name, fn) => events.set(name, fn),
+    off: (name, fn) => {
+      if (events.get(name) === fn) events.delete(name);
+    }
+  };
+  env.bindWindow(win);
+  assert.ok(events.has('keyboardWillShow'));
+  assert.ok(events.has('keyboardWillHide'));
+  assert.ok(events.has('keyboardHeightChange'));
+
+  events.get('keyboardWillShow')({
+    beginRect: { left: 0, top: 2720, width: 1260, height: 0 },
+    endRect: { left: 0, top: 1820, width: 1260, height: 900 },
+    animated: true,
+    config: { curve: 2, duration: 280, param: [0.2, 0.0, 0.0, 1.0] }
+  });
+  assert.equal(env.keyboardTargetHeightPx, 900);
+  assert.equal(env.keyboardAnimDurationMs, 280);
+  assert.equal(env.keyboardAnimCurve, 2);
+  assert.deepEqual(env.keyboardAnimParams, [0.2, 0.0, 0.0, 1.0]);
+
+  events.get('keyboardWillHide')({
+    beginRect: { left: 0, top: 1820, width: 1260, height: 900 },
+    endRect: { left: 0, top: 2720, width: 1260, height: 0 },
+    animated: false
+  });
+  assert.equal(env.keyboardTargetHeightPx, 0);
+  assert.equal(env.keyboardAnimDurationMs, 0);
+  assert.equal(env.keyboardAnimCurve, -1);
+  assert.deepEqual(env.keyboardAnimParams, []);
+
+  env.unbindWindow();
+  assert.equal(events.has('keyboardWillShow'), false);
+  assert.equal(events.has('keyboardWillHide'), false);
+  assert.equal(events.has('keyboardHeightChange'), false);
 });

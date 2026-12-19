@@ -55,3 +55,39 @@ test('server receipts may follow the next genuine input and personal forwarded t
   assert.equal(splitBackgroundRounds([source,finish,receipt],false).rounds.length,1);
   assert.equal(splitBackgroundRounds([{...source,injected:{state:'limit_continue'}},finish,receipt],false).rounds.length,0);
 });
+
+test('owner flags and legacy card answers stay in Main even with a silent receipt', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const golden = name => readFile(new URL('../../server/internal/assistant/testdata/prompts/' + name + '.golden', import.meta.url), 'utf8');
+  const answered = await golden('ask_later.answered');
+  const partial = await golden('ask_later.answered_in_part');
+  const closed = await golden('ask_later.closed');
+  const notice = { kind: 'notice', title: 'Persona' };
+  for (const fields of [
+    { source: { ...notice, owner_subscribed: true } },
+    { source: { kind: 'patrol', owner_quoted: true } },
+    { text: answered, source: notice },
+    { text: partial, source: notice, client_msg_id: 'segment-once:relay-0123456789abcdef01234567' },
+    { text: '<persona-context kind="message-source">{"kind":"notice","title":"Persona"}</persona-context>\n' + answered },
+  ]) {
+    const opening = item(1, 'text', 'user', fields);
+    assert.deepEqual(splitBackgroundRounds([opening, finish, receipt], false).timeline, [opening, finish, receipt]);
+  }
+  for (const fields of [
+    { text: closed, source: notice },
+    { text: '> ' + answered, source: notice },
+    { text: answered, source: notice, client_msg_id: 'ordinary-user-message' },
+  ]) {
+    assert.equal(splitBackgroundRounds([item(1, 'text', 'user', fields), finish, receipt], false).rounds.length, 1);
+  }
+});
+
+test('background disclosure summarizes the successful finish with clean words', () => {
+  const opening = item(1, 'text', 'user', { source: { kind: 'notice', title: 'Persona' } });
+  const done = { ...receipt, text: JSON.stringify({ visibility: 'silent', summary:
+    '<persona-context kind="context">Hidden</persona-context> **Merged** [review](https://example.com).' }) };
+  const view = splitBackgroundRounds([opening, finish, done], false);
+  assert.deepEqual(view.rounds[0].summary, { text: 'Merged review.' });
+  assert.equal(view.rounds[0].sourceTitle, undefined);
+  assert.equal(view.rounds[0].sourceKind, 'notice');
+});

@@ -22,3 +22,13 @@ export function imageDraftOwner(): string | null {
   try { return feedCacheKey(BASE, getToken(), "", credentialEpoch()); }
   catch { return null; }
 }
+
+export function forgetImageDraftMarker(key: string, owner = imageDraftOwner()): void {
+  if (!owner) return;
+  try {
+    const marker = imageDraftMarker(key);
+    if (localStorage.getItem(marker) === owner) localStorage.removeItem(marker);
+  } catch {
+    // Storage may be blocked; IndexedDB cleanup still runs when available.
+  }
+}

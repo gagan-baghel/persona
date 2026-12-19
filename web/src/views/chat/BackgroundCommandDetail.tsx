@@ -10,6 +10,7 @@ import type { BackgroundTask } from "../../lib/types";
 import { documentPage, visiblePoll } from "../../lib/visible-poll";
 import { workDuration } from "../../lib/work-groups";
 import { Button, copyText, cx, IconButton, useNow } from "../../ui/atoms";
+import { DisclosureButton } from "../../ui/Disclosure";
 import { taskStatusWord } from "./TaskCard";
 
 const TAIL_BYTES = 65_536;
@@ -27,12 +28,15 @@ async function readTail(path: string, signal: AbortSignal, manager: string | und
     signal, token, tokenOwner: owner, headers: { Range: `bytes=-${TAIL_BYTES}`, ...(manager ? { [MANAGER_HEADER]: manager } : {}) },
     isAuthContextCurrent: current,
     readBlob: async (response, readSignal) => {
-      const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get("Content-Range") ?? "");
+      const contentRange = response.headers.get("Content-Range") ?? "";
+      const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(contentRange);
       const [start, end, total] = range ? range.slice(1).map(Number) : [];
-      const whole = response.status === 200;
+      // Nothing printed yet, accepted only with no body: a 200 (a server ignoring Range must not hand over a whole file),
+      // or the 206 with this malformed range that Go's http.ServeContent, which serves the hub's files, gives a 0-byte file.
+      const empty = response.status === 200 || (response.status === 206 && contentRange === "bytes 0--1/0");
       const valid = response.status === 206 && range && [start, end, total].every(Number.isSafeInteger)
         && total > 0 && end === total - 1 && start === Math.max(0, total - TAIL_BYTES);
-      if (!whole && !valid) {
+      if (!empty && !valid) {
         await response.body?.cancel();
         throw new Error(t("chat-activity.output_failed"));
       }
@@ -41,8 +45,8 @@ async function readTail(path: string, signal: AbortSignal, manager: string | und
         if (isAbort(error)) throw error;
         throw new Error(t("chat-activity.output_failed"));
       });
-      if (result.size !== (whole ? 0 : end - start + 1)) throw new Error(t("chat-activity.output_failed"));
-      tail = !whole && start > 0;
+      if (result.size !== (empty ? 0 : end - start + 1)) throw new Error(t("chat-activity.output_failed"));
+      tail = !empty && start > 0;
       return result;
     },
   });
@@ -163,9 +167,7 @@ export function BackgroundCommandDetail({ mid, sid, cwd, task, running, focus, o
               <code id={commandId} data-command-full className={cx("min-w-0 flex-1 font-mono whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-ink", fullCommand ? "max-h-48 overflow-y-auto" : "line-clamp-3")}>{task.command}</code>
               <IconButton className="-mt-1 shrink-0" icon="copy" label={t("chat-activity.copy_command")} size={20} iconSize={12} onClick={() => { if (scopeCurrent()) void copyText(task.command!); }} />
             </div>
-            <Button tone="quiet" size="sm" className="touch-hit -ml-2" expanded={fullCommand} aria-controls={commandId} onClick={() => setFullCommand(value => !value)}>
-              {t(fullCommand ? "chat-activity.command_show_less" : "chat-activity.command_show_more")}
-            </Button>
+            <DisclosureButton kind="full" open={fullCommand} controls={commandId} className="-ml-2" onToggle={() => setFullCommand(value => !value)} />
           </dd>
         </div>}
       </dl>

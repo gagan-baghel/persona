@@ -21,7 +21,7 @@ struct InboxBarTests {
         #expect(state.query.isEmpty)
     }
 
-    @Test func aChoiceDrawsItsSectionAloneAndCollapsedOnlyUnderAll() {
+    @Test func aChoiceDrawsItsSectionAloneAndCollapsedUnderItsOwnOrAll() {
         for choice in InboxChoice.allCases {
             let tiers = InboxItem.Tier.allCases.filter { InboxBar.draws($0, chosen: choice) }
             switch choice {
@@ -32,11 +32,13 @@ struct InboxBarTests {
             #expect(InboxBar.drawsDone(chosen: choice) == (choice == .done || choice == .all), "\(choice)")
         }
         #expect(!InboxItem.Tier.allCases.contains { InboxBar.draws($0, chosen: .action) && $0 == .noise })
+        #expect(InboxItem.Tier.allCases.filter { InboxBar.draws($0, chosen: .noise) } == [.noise])
     }
 
     @Test func groupingAppliesWhereASectionHasGroups() {
         #expect(InboxChoice.action.groups)
         #expect(InboxChoice.fyi.groups)
+        #expect(InboxChoice.noise.groups)
         #expect(InboxChoice.all.groups)
         #expect(!InboxChoice.done.groups, "Done is always by when it was done")
         #expect(!InboxChoice.working.groups, "In Progress is never grouped")
@@ -117,7 +119,7 @@ struct InboxBarTests {
     /// "Section bar"), so the three clients read alike.
     @Test func theLineUnderAnEmptyChoiceIsTheContracts() throws {
         #expect(InboxPage.emptyMessage(.done) == String(localized: "What you mark done shows up here."))
-        for choice in [InboxChoice.action, .working, .fyi] {
+        for choice in [InboxChoice.action, .working, .fyi, .noise] {
             #expect(InboxPage.emptyMessage(choice) == String(localized: "The rest are in the other sections above."))
         }
         let words: [String: [String]] = [
@@ -136,19 +138,31 @@ struct InboxBarTests {
 
     /// A choice landed on or tapped scrolls wholly into view, clear of the 24 pt fade at a cut edge, by the least it can;
     /// at the content's ends there is no fade to clear (docs/assistant/inbox.md "Section bar", `.edgeFade()`).
-    @Test func aChosenChipScrollsClearOfTheFade() {
-        // 300 pt in view of 500 pt of content, at its start
-        let start = CapsuleReveal.Visible(offset: 0, width: 300, minOffset: 0, maxOffset: 200)
-        #expect(CapsuleReveal.offset(revealing: 100...160, in: start, fade: 24) == nil, "already clear")
-        #expect(CapsuleReveal.offset(revealing: 250...320, in: start, fade: 24) == 44, "past the end: clear of the trailing fade")
-        #expect(CapsuleReveal.offset(revealing: 4...60, in: start, fade: 24) == nil, "the first chip at rest: no leading fade")
-        let middle = CapsuleReveal.Visible(offset: 120, width: 300, minOffset: 0, maxOffset: 200)
-        #expect(CapsuleReveal.offset(revealing: 110...170, in: middle, fade: 24) == 86, "under the leading fade")
-        #expect(CapsuleReveal.offset(revealing: 430...496, in: middle, fade: 24) == 200, "the last chip: to the content's end")
-        #expect(CapsuleReveal.offset(revealing: 4...60, in: middle, fade: 24) == 0, "the first chip: to the content's start")
+    @Test func aChosenChipScrollsClearOfTheFadeWithItsNeighbourAndNoCutChipAtTheStart() {
+        // eight chips of 60 pt, 4 pt apart from 4 pt in: 300 pt in view of 516 pt of content
+        let chips: [ClosedRange<CGFloat>] = (0..<8).map { (i: Int) -> ClosedRange<CGFloat> in
+            let lower = CGFloat(4 + 64 * i)
+            return lower...(lower + 60)
+        }
+        func reveal(_ i: Int, _ offset: CGFloat) -> CGFloat? {
+            let visible = CapsuleReveal.Visible(offset: offset, width: 300, minOffset: 0, maxOffset: 216)
+            return CapsuleReveal.offset(revealing: i, of: chips, in: visible, fade: 24, clear: 12)
+        }
+        #expect(reveal(1, 0) == nil, "already clear")
+        #expect(reveal(0, 0) == nil, "the first chip at rest: no leading fade")
+        // past the end: with the chip after it clear of the trailing fade, and the chip the leading edge would cut
+        // (68...128) gone under its clear points (its end at 116 + 12), not left showing half its name
+        #expect(reveal(4, 0) == 116)
+        // under the leading fade: with the chip before it, which is the first, so to the content's start
+        #expect(reveal(1, 120) == 0)
+        // the chip before the last: the last can't come in whole without a chip cut at the start (the content's end
+        // cuts 196...256), so the chip alone, chip 2 gone under the clear points
+        #expect(reveal(6, 0) == 180)
+        // from the end back: with the chip before it clear of the leading fade, chip 0 gone under the clear points
+        #expect(reveal(3, 216) == 52)
         // a narrow strip fades a quarter of its width at most
         let narrow = CapsuleReveal.Visible(offset: 0, width: 80, minOffset: 0, maxOffset: 400)
-        #expect(CapsuleReveal.offset(revealing: 100...140, in: narrow, fade: 24) == 80)
+        #expect(CapsuleReveal.offset(revealing: 2, of: chips, in: narrow, fade: 24, clear: 12) != nil)
     }
 
     @Test func theLandingRecordFollowsTheItemInFront() {

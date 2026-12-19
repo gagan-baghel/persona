@@ -15,3 +15,8 @@ import kotlinx.serialization.Serializable
     val prompt: String? = null,
     val context: String? = null,
 ) : NavKey
+
+/** Compare runs (`/compare/<id>`, #8916): 2–4 worktree runs of one New Agent task side by side. */
+@Serializable @SerialName("persona.core.navigation.CompareRunsRoute") data class CompareRunsRoute(
+    val groupId: String,
+) : NavKey

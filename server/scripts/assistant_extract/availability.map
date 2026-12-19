@@ -1,0 +1,61 @@
+# The availability component's mappings (internal/assistant/availability, #24055): the owner's wait for a reply, what
+# an assistant conversation's rounds are spent on, how long system messages wait in its queue, who answers the cards,
+# and what supervision costs per accepted task. Replay it from server/ on the commit before the move, after the three
+# preparation commits (put availability's reads of the books on the root's side; the availability rounds get a book of
+# their own; availability asks the root for the session, the reviews and the work events):
+#   go run ./scripts/assistant_extract -tests -export-members \
+#     -set availability.go,availability_supervision.go \
+#     -state availWaits -field zzavailability -to internal/assistant/availability \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/availability.map rewrite
+# Then the hand edits, which the move's commit lists: s.zzavailability.X becomes s.availability().X
+# (availability_wire.go makes the component on first use), availability/host.go (the package doc, the layer and the
+# Host), availability/shared.go (the copies below), availability/hooks.go (what the root's integration tests read of
+# the waits book), the state type availWaitBook staying unexported as the component's own waitBook, and the root
+# forwarders for the files #19908's lane owns (below).
+#
+# What stays in the root, and why. The metrics' two files move whole; their side of the root's books stays in
+# availability_wire.go, which the preparation wrote: the acceptance book's answered task cards (availAsks), the
+# conversations with system messages waiting (availabilityQueued), the open to-dos (availOpenTasks), the work events
+# of the read's window (availWorkEvents), and the rounds the manager saw (availBook, availRound, availLastRound), with
+# the reviews the task's ledger carries (taskReviewed, leaderTaskReviewed, Supervision.reworkedSinceAccepted). The
+# rounds stay because supervise_background_test.go seeds one through the Service's avail and reads its source back,
+# and #19908's lane owns that file: the four methods the component reaches them through (availRoundOpen,
+# availRoundStarts, availRoundRenamed, availRoundEnds) go with them once that lane's files can be edited.
+#
+# The root forwarders the move keeps, each for a file #19908's lane owns, so it compiles unchanged:
+# availStartedBy and the constants roundEvent, roundOther (supervise_background.go, supervise_background_test.go),
+# askByOwner (supervise_withdraw_needs_user_test.go) and taskReviewedEvent (tasks_test.go,
+# schedule_todo_escalation_test.go). Each is one line in availability_wire.go; they go when those files can name the
+# component themselves. So does the answered task cards' shim beside them, acceptedAsk and availabilityAsks, which
+# supervise_withdraw_needs_user_test.go reads by those names (its kind and who). The same follow-up points two
+# comments in those files at the component's paths: supervise_background.go's availStartedBy call and
+# supervise_review.go's accepted-and-closed check still say availability.go and availability_supervision.go.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host assistantCwdConversation AssistantConversation
+host availAsks TaskAsks
+host availOpenTasks OpenTasks
+host availRoundOpen OpenRound
+host availRoundStarts StartRound
+host availRoundRenamed RenameRound
+host availRoundEnds CloseRound
+host availWorkEvents WorkEvents
+host availabilityQueued QueuedConversations
+host directionMachineNow ConversationMachine
+
+# The root's request rule the read asks through its Host.
+ident fullRole c.host.FullRole
+
+# The root's wire strings the metrics must agree with, copied into availability/shared.go (each names the root file
+# it copies, which keeps its own): a review's verdict as task_review writes it, and the to-do reopen's event kind.
+ident reviewAccepted reviewAccepted
+ident todoReopenedEvent todoReopenedEvent
+
+# The work stats' three numbers over a set of waits (agents_routes.go), copied into availability/shared.go with the
+# JSON the read has always written.
+ident waitStats waitStats
+
+# The names the rest of the package reads the recorded reviews by: the root keeps taskReviewed and
+# leaderTaskReviewed, which take the task's ledger (availability_wire.go).
+export taskReviewedBy TaskReviewed
+export leaderTaskReviewedBy LeaderTaskReviewed

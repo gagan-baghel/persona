@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/subscriptions"
 )
@@ -32,7 +33,8 @@ type Builtin struct {
 	// InboxEvery and ArchiveEvery are how often the Inbox and the knowledge base read it, in seconds (0: unknown).
 	InboxEvery, ArchiveEvery int
 	// Read is the Inbox's latest read of it since the manager started; nil before the first.
-	Read *Read
+	Read       *Read
+	SyncHealth []connectorwire.SyncHealth `json:"sync_health,omitempty"`
 	// Accounts are what it reads one by one (mail accounts), each with its latest read.
 	Accounts []Account
 	// Rules are its own triage rules when it can have them (RulesOwn); RulesLocked: set where the pages can't change
@@ -141,7 +143,9 @@ func (p *pages) duplicates(id string, subs []subscriptions.Subscription) []subsc
 // trouble says what keeps a built-in source from reading: "" when nothing does. Off is not trouble.
 func (p *pages) builtinTrouble(b Builtin) string {
 	switch b.Status {
-	case "ok", "starting", "rate_limited", "disabled":
+	case "disabled":
+		return ""
+	case "ok", "starting", "rate_limited":
 	case "not_signed_in", "not_configured":
 		return p.t("builtin.signed_out")
 	case "no_permission":
@@ -155,6 +159,16 @@ func (p *pages) builtinTrouble(b Builtin) string {
 	for _, a := range b.Accounts {
 		if a.Read != nil && a.Read.Error != "" {
 			return p.t("builtin.account_failed", i18n.Args{"account": a.Name, "problem": p.readProblem(a.Read)})
+		}
+	}
+	for _, health := range b.SyncHealth {
+		if health.State == connectorwire.SyncReconnect {
+			return p.t("builtin.sync_reconnect")
+		}
+	}
+	for _, health := range b.SyncHealth {
+		if health.State == connectorwire.SyncPartial && health.Sustained {
+			return p.t("builtin.sync_behind")
 		}
 	}
 	return ""
@@ -381,7 +395,7 @@ func (p *pages) builtinSwitchVia(values map[string]string) (wire.ActionResult, e
 // builtinConfirm is what turning a built-in source's destination on asks: as a subscription's, what it reads and
 // which model sorts it; nothing is pulled on a schedule the pages set.
 func (p *pages) builtinConfirm(dest string, b Builtin) string {
-	purpose, every := "inbox.triage", b.InboxEvery
+	purpose, every := sortingItems, b.InboxEvery
 	if dest == "to_kb" {
 		purpose, every = "kb", b.ArchiveEvery
 	}
@@ -399,7 +413,7 @@ func (p *pages) builtinConfirm(dest string, b Builtin) string {
 // builtinStatus is how a built-in source is doing: its connection, its latest read, and each account's.
 func (p *pages) builtinStatus(b Builtin) wire.Section {
 	sec := wire.Section{Key: "status", Title: p.t("source.status"), Footer: p.t("builtin.status_footer")}
-	if b.Via != nil && b.Via.On {
+	if len(b.SyncHealth) > 0 || b.Via != nil && b.Via.On {
 		sec.Footer = "" // its reads are its subscription's runs, which a restart keeps (#11762)
 	}
 	conn := row("st.conn", p.t("builtin.connection"))

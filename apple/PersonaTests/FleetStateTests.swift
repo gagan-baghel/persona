@@ -145,11 +145,14 @@ struct FleetStateTests {
         let working = FleetState.Item(id: "box/w", title: "W", kind: .working)
         func tap(_ s: FleetState, stale: Bool = false) -> String? { FleetLink.lockScreen(s, stale: stale)?.absoluteString }
 
-        // The request with buttons is the one row, names shown or not.
+        // A restored ID cannot expose buttons or hijack a tap when only counts are shown.
         let buttons = FleetState(phase: .needsYou, needsYou: 1, working: 1, items: [working, permission])
-        #expect(tap(buttons) == "persona://open?machine=box&session=a")
+        #expect(buttons.lockScreenAction(stale: false) == nil)
+        #expect(tap(buttons) == "persona://open")
         var named = buttons
         named.details = true
+        #expect(named.lockScreenAction(stale: false) == permission)
+        #expect(named.lockScreenAction(stale: true) == nil)
         #expect(tap(named) == "persona://open?machine=box&session=a")
         // Stale: no buttons, two rows drawn, so just the app.
         #expect(tap(named, stale: true) == "persona://open")

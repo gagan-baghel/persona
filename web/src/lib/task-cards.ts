@@ -1,7 +1,6 @@
 import type { FeedItem, TaskPlan } from "./feed";
 import { todoBucket, type TodoBucket } from "./todo-triage";
-import { reviewState } from "./supervision";
-import { taskReviewDecisionAsk, type SessionLookup, type Todo } from "./todos";
+import { isCancelled, isClosedForHistory, type SessionLookup, type Todo } from "./todos";
 import type { Session } from "./types";
 
 /** Feed upserts identify a plan slot before and after a to-do is attached to it. */
@@ -30,15 +29,18 @@ export function upsertTaskCards(previous: TaskCardMetadata[], incoming?: TaskCar
   return [...cards.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
 }
 
-/** Whether a task belongs in this conversation's tray: its origin, or a review this conversation supervises. */
+/** Whether a task belongs in this conversation's tray: its origin, or a task it currently supervises in any
+ *  state (a handed-over task is the supervisor's responsibility while it runs, #28499). An expired ask_user
+ *  question (todo_ask_*, #1617) has no origin by design (it is no task), but its open ask carries the conversation
+ *  the card came from, so it stays in that conversation's Needs-you tray until answered or closed. */
 export function taskInConversation(todo: Todo, conversation: string, everyTodo = false): boolean {
-  const supervisedReview = todo.supervision?.supervisor === conversation && (reviewState(todo) === "user_check" || Boolean(taskReviewDecisionAsk(todo)));
-  return everyTodo || todo.origin === conversation || supervisedReview;
+  const supervised = todo.supervision?.supervisor === conversation;
+  const askedHere = todo.id.startsWith("todo_ask_") && todo.ask?.ask_conversation === conversation;
+  return everyTodo || todo.origin === conversation || supervised || askedHere;
 }
 
 /** Legacy hubs keep their audit events. Fold those events into the same plan-slot identities. `everyTodo`: the main
- *  conversation watches every task (docs/assistant/unified-entry.md), so each to-do gets a row there, whatever its origin,
- *  and its In progress entry counts what the To-dos page counts (#3331). */
+ *  conversation watches every task (docs/assistant/unified-entry.md), so each to-do gets a slot there, whatever its origin. */
 export function taskCardSlots(conversation: string, metadata: TaskCardMetadata[], feed: FeedItem[], plans: Record<string, TaskPlan>, todos: Todo[], everyTodo = false): TaskCardMetadata[] {
   const slots = new Map<string, TaskCardMetadata>();
   const linked = new Map<string, string>();
@@ -105,12 +107,33 @@ export function taskCardSlots(conversation: string, metadata: TaskCardMetadata[]
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
 }
 
-/** Only real reported counts drive a meter; no stage-to-percentage approximation. */
-export function taskMeter(todo?: Todo, lead?: Session): { value: number; total: number } | undefined {
+export interface TaskMeter {
+  value: number;
+  total: number;
+  source: "steps" | "children";
+}
+
+function countMeter(value: number | undefined, total: number | undefined, source: TaskMeter["source"]): TaskMeter | undefined {
+  if (value === undefined || total === undefined || !Number.isFinite(value) || !Number.isFinite(total) || total <= 0 || value < 0 || value > total) return undefined;
+  return { value, total, source };
+}
+
+/** Only real reported counts drive a step meter. */
+export function taskMeter(todo?: Todo, lead?: Session): TaskMeter | undefined {
   const progress = todo?.supervision?.progress;
-  const counts = progress?.steps ? { value: progress.step, total: progress.steps } : lead?.plan ? { value: lead.plan.done, total: lead.plan.total } : undefined;
-  if (!counts || typeof counts.value !== "number" || !Number.isFinite(counts.value) || !Number.isFinite(counts.total) || counts.total <= 0 || counts.value < 0 || counts.value > counts.total) return undefined;
-  return { value: counts.value, total: counts.total };
+  return countMeter(progress?.step, progress?.steps, "steps") ?? countMeter(lead?.plan?.done, lead?.plan?.total, "steps");
+}
+
+/** Direct subtask progress. The hub's counts also cover finished items outside the tray's history window. */
+export function taskSubtaskMeter(todo: Todo, subtasks: readonly Todo[]): TaskMeter | undefined {
+  const steps = todo.view?.steps;
+  const summary = todo.child_summary;
+  const projected = countMeter(steps?.done, steps?.total, "children") ?? countMeter(summary?.done, summary?.total, "children");
+  if (projected) return projected;
+
+  const children = subtasks.filter((child) => child.id !== todo.id && child.part_of?.trim() === todo.id && !isCancelled(child));
+  const done = children.filter((child) => isClosedForHistory(child) || child.view?.phase === "done" || child.view?.section === "done").length;
+  return countMeter(done, children.length, "children");
 }
 
 /** Where an In progress row stands, by the To-dos page's rule (lib/todo-triage `todoBucket`, #3331): a task is open,

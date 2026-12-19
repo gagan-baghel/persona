@@ -19,9 +19,17 @@ data class AnswerReceipt(val interaction: Interaction, val resolution: Resolutio
         if (resolution.dismiss == true) return res.getString(R.string.chat_answered_dismissed)
         return when (interaction.kind) {
             "permission" -> {
-                val about = oneLine(interaction.permissionSummary().text.resolve(res)) ?: return null
+                val about = oneLine(interaction.permissionSummary().text.resolve(res), foldLines = true) ?: return null
                 when (resolution.allow) {
-                    true -> res.getString(if (resolution.always == true) R.string.chat_receipt_always_allowed else R.string.chat_receipt_allowed, about)
+                    true -> {
+                        val base = res.getString(when {
+                            resolution.always == true -> R.string.chat_receipt_always_allowed
+                            !resolution.editedText.isNullOrEmpty() -> R.string.chat_receipt_allowed_edited
+                            else -> R.string.chat_receipt_allowed
+                        }, about)
+                        val senderLabel = resolvedSenderLabel(interaction, resolution)
+                        if (senderLabel != null) res.getString(R.string.chat_receipt_allowed_sender, base, senderLabel) else base
+                    }
                     false -> res.getString(R.string.chat_receipt_denied, about)
                     null -> null
                 }
@@ -50,8 +58,12 @@ data class AnswerReceipt(val interaction: Interaction, val resolution: Resolutio
                 val picked = !resolution.option.isNullOrEmpty() || !resolution.options.isNullOrEmpty() || !resolution.text.isNullOrEmpty()
                 if (!picked) return null
                 val answer = oneLine(AnsweredText.summary(res, interaction, resolution)) ?: return null
-                // The dialog's question, so the receipt says what "Yes" was the answer to (web receiptAbout).
-                val asked = oneLine(plainMarkdown(interaction.dialog?.question?.takeIf(String::isNotBlank) ?: interaction.summary.orEmpty()), ABOUT_MAX)
+                // The dialog's question as written, so the receipt says what "Yes" was the answer to (web receiptAbout / interactionAskLine).
+                val asked = oneLine(
+                    interaction.dialog?.question?.takeIf(String::isNotBlank) ?: interaction.summary.orEmpty(),
+                    ABOUT_MAX,
+                    foldLines = true,
+                )
                 if (asked == null) res.getString(R.string.chat_receipt_answered, answer)
                 else res.getString(R.string.chat_receipt_answered_about, asked, answer)
             }
@@ -65,8 +77,12 @@ data class AnswerReceipt(val interaction: Interaction, val resolution: Resolutio
         return oneLine(first?.takeIf(String::isNotBlank) ?: interaction.summary.orEmpty(), ABOUT_MAX)
     }
 
-    private fun oneLine(text: String, max: Int = MAX): String? {
-        val line = text.lineSequence().map(String::trim).firstOrNull(String::isNotEmpty) ?: return null
+    private fun oneLine(text: String, max: Int = MAX, foldLines: Boolean = false): String? {
+        val line = if (foldLines) {
+            text.replace(WHITESPACE, " ").trim().takeIf(String::isNotEmpty) ?: return null
+        } else {
+            text.lineSequence().map(String::trim).firstOrNull(String::isNotEmpty) ?: return null
+        }
         return if (line.length > max) line.take(max) + "…" else line
     }
 
@@ -74,5 +90,6 @@ data class AnswerReceipt(val interaction: Interaction, val resolution: Resolutio
         const val MAX = 120
         /** What a card was about is a label next to the answer, so it is cut shorter. */
         const val ABOUT_MAX = 60
+        val WHITESPACE = Regex("\\s+")
     }
 }

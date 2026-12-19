@@ -67,7 +67,7 @@ export const recentSetupsKey = (base = BASE) => (base ? `persona.recentSetups.${
 const isSetup = (v: unknown): v is RecentSetup =>
   Boolean(v) && typeof v === "object" && [...FIELDS, "at" as const].every((f) => typeof (v as Record<string, unknown>)[f] === "string") && Boolean((v as RecentSetup).machine);
 
-export function loadRecentSetups(store: Storage = localStorage): RecentSetup[] {
+export function loadRecentSetups(store?: Storage): RecentSetup[] {
   try {
     const raw = storedValue(recentSetupsKey(), store);
     const list: unknown = raw ? JSON.parse(raw) : [];
@@ -79,7 +79,7 @@ export function loadRecentSetups(store: Storage = localStorage): RecentSetup[] {
   }
 }
 
-function saveRecentSetups(entries: RecentSetup[], store: Storage): RecentSetup[] {
+function saveRecentSetups(entries: RecentSetup[], store?: Storage): RecentSetup[] {
   try {
     if (entries.length) storeValue(recentSetupsKey(), JSON.stringify(entries), store);
     else removeStoredValue(recentSetupsKey(), store);
@@ -90,13 +90,13 @@ function saveRecentSetups(entries: RecentSetup[], store: Storage): RecentSetup[]
 }
 
 /** Remembers a setup that started an agent; returns the list as it is now. */
-export const rememberSetup = (setup: RecentSetup, store: Storage = localStorage) => saveRecentSetups(recordSetup(loadRecentSetups(store), setup), store);
+export const rememberSetup = (setup: RecentSetup, store?: Storage) => saveRecentSetups(recordSetup(loadRecentSetups(store), setup), store);
 
 /** "Remove from recent". */
-export const forgetSetup = (setup: RecentSetup, store: Storage = localStorage) => saveRecentSetups(removeSetup(loadRecentSetups(store), setup), store);
+export const forgetSetup = (setup: RecentSetup, store?: Storage) => saveRecentSetups(removeSetup(loadRecentSetups(store), setup), store);
 
 /** "Clear recent setups". */
-export const clearRecentSetups = (store: Storage = localStorage) => saveRecentSetups([], store);
+export const clearRecentSetups = (store?: Storage) => saveRecentSetups([], store);
 
 /** `at` as the fixtures write it (RFC 3339 to the second). */
 export const setupTime = (now = new Date()) => now.toISOString().replace(/\.\d{3}Z$/, "Z");

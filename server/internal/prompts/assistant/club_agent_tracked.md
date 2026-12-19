@@ -1,0 +1,1 @@
+{{if .Created}}Persona opened to-do {{.TodoID}} ("{{.Title}}"){{else}}Persona linked this run to to-do {{.TodoID}} ("{{.Title}}"){{end}} and follows this personal Agent session as its external run. You will be woken when it replies or stops on a confirmation: read its reply with club_agent_read, check it, then tell the owner the result or ask for the approval it needs.

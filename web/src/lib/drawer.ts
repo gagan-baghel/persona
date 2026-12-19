@@ -2,7 +2,7 @@
 // the page pulls it out, a drag to the left while it is open puts it back. The drag is decided by where the finger has
 // got to from where it went down: within 45° of horizontal it is the drawer's, steeper is the page scrolling. The drawer
 // follows the finger; letting go fast goes that way, otherwise past half opens it. Something under the finger that can
-// scroll that way (a code block, a table, the pane tabs, a chart) scrolls first.
+// scroll that way (a code block, a table, the pane tabs) scrolls first; a chart's plot keeps a drag that starts on it.
 import { useEffect, useRef } from "react";
 
 /** How far the finger moves before the drag is decided (px). */
@@ -72,9 +72,12 @@ export function focusBack<T extends { isConnected: boolean }>(opener: T | null, 
   return inDrawer || active === body || active === null ? opener : null;
 }
 
-const SKIP = "input, textarea, select, [contenteditable=''], [contenteditable='true'], [data-decision-swipe]";
+// A drag that starts on one of these is theirs: fields, the decision pager, and a chart's plot (a finger slides along its
+// days to read them, docs/design/DESIGN_SYSTEM.md: "a chart ... keeps it").
+const SKIP = "input, textarea, select, [contenteditable=''], [contenteditable='true'], [data-decision-swipe], [data-chart-hit]";
 
-function yields(target: Element, root: Element, dx: number): boolean {
+/** Whether a drag from `target` belongs to something under the finger rather than the drawer. */
+export function yields(target: Element, root: Element, dx: number): boolean {
   for (let el: Element | null = target; el && el !== root; el = el.parentElement) {
     if (el.matches(SKIP)) return true;
     const h = el as HTMLElement;

@@ -64,8 +64,8 @@ changes modes, switches logical segments, sends input, archives, or deletes.
 | --- | --- | --- | --- |
 | Start or resume an Agent | `POST /api/v1/sessions` | Body includes machine, working directory, launcher and agent type, optional prompt, model, permission mode, effort, speed, ultracode, goal, tab name, images, resume id, workspace and project references, and async start. It uses the `start` operation receipt; an accepted async start finishes even if the caller disconnects. | `server/internal/hub/session_routes.go`, `server/internal/hub/http.go`, `web/src/lib/new-agent-delivery.ts` |
 | Read logical switch availability | `GET /api/v1/assistant/conversations/{id}/segments` | Full role only; `machine_id` is required. Returns `enabled`, current `epoch`, any in-flight switch, and whether supervision applies. An unavailable or private segment is refused rather than guessed from a launcher. | `server/internal/assistant/logical_switch.go` |
-| Switch a logical conversation | `POST /api/v1/assistant/conversations/{id}/switch` | Full role only. Body carries `operation_id`, `expected_epoch`, source and target machines, launcher, model, effort, and permission mode. The epoch is an optimistic concurrency fence; preparing does not send model input. | `server/internal/assistant/logical_switch.go`, `web/src/lib/conversation-switch.ts` |
-| Read switch operation state | `GET /api/v1/assistant/conversations/{id}/switch/{operation}` | Full role only. Returns the operation phase, expected epoch, and error so a retry after uncertainty keeps the same operation rather than starting another. | `server/internal/assistant/logical_switch.go` |
+| Switch a logical conversation | `POST /api/v1/assistant/conversations/{id}/switch` | Full role only. Body carries `operation_id`, `expected_epoch`, source and target machines, launcher, model, effort, and permission mode. The epoch is an optimistic concurrency fence; preparing does not send model input. | `server/internal/assistant/logical_switch.go`, `server/internal/assistant/convswitch/logical_http.go`, `web/src/lib/conversation-switch.ts` |
+| Read switch operation state | `GET /api/v1/assistant/conversations/{id}/switch/{operation}` | Full role only. Returns the operation phase, expected epoch, and error so a retry after uncertainty keeps the same operation rather than starting another. | `server/internal/assistant/logical_switch.go`, `server/internal/assistant/convswitch/logical_http.go` |
 | Change a running session's modes | `POST /api/v1/sessions/{mid}/{sid}/modes` | Changes model, permission, effort, service tier, ultracode, or launcher/engine fields. Launcher and engine switches can become `pending_switch` until the next message; the launcher `from` token detects stale or in-flight switches. | `server/internal/hub/session_routes.go`, `web/src/lib/session-panel.ts` |
 
 The default web prepares a logical switch only when the segment endpoint reports an enabled feature and a valid
@@ -122,7 +122,7 @@ the owner is persisted and broadcast as `task_plan`, but nothing has started unt
 
 | Operation | HTTP route | Data and state contract | Source evidence |
 | --- | --- | --- | --- |
-| Read a conversation feed | `GET /api/v1/assistant/conversations/{id}/feed` | Returns `items`, `plans`, `task_cards`, `views`, `view_actions`, and `view_blocks`; main-chat reads can add `pending_plan_ids`. `paginate=1` adds an opaque `next_cursor`; later pages use `cursor` without `since`. Invalid or cross-conversation cursors are rejected. | `server/internal/assistant/tasks.go` |
+| Read a conversation feed | `GET /api/v1/assistant/conversations/{id}/feed` | Returns `items`, `plans`, `task_cards`, `views`, `view_actions`, and `view_blocks`; main-chat reads can add `pending_plan_ids`. `paginate=1` adds an opaque `next_cursor`; later pages use `cursor` without `since`. Invalid or cross-conversation cursors are rejected. A read without `since`, `cursor` or `before_clear=1` from a client that does not declare `feed_full` in `X-Persona-Features` covers the last 24 hours plus the older cards that are still open (`docs/assistant/agent-work.md`, "Feed windows"). | `server/internal/assistant/tasks.go` |
 | Read a plan | `GET /api/v1/task-plans/{id}` | Returns `{plan:TaskPlan}`. | `server/internal/assistant/tasks.go` |
 | Start a plan | `POST /api/v1/task-plans/{id}/start` | Full role only. Optional `tasks`, `remember`, and `schedule_grant` start the already authored plan. Card edits cover execution settings, not `goal`, `out_of_bounds`, or `scope_revision`. Only one compare-and-set from `open` can win; another start returns 409. Starting binds or creates to-dos before Agents start asynchronously. | `server/internal/assistant/tasks.go`, `server/internal/assistant/tasks_start.go`, `server/internal/assistant/tasks_plan.go` |
 | Dismiss or withdraw a plan | `POST /api/v1/task-plans/{id}/dismiss` | Full role only. Only an `open` plan changes state; repeating after start, dismissal, or withdrawal returns 200 with the current plan. | `server/internal/assistant/tasks.go` |
@@ -199,7 +199,7 @@ carries a top-level `manager`; the built-in assistant's broadcasts omit it (`ser
 | Create | `POST /api/v1/todos` | Accepts title, notes, images, project, kind, acceptance requirement, repository bindings, responsible party, scheduling, priority, audience, and direction fields. Returns `{todo}`. With images, `X-Persona-Op-Id` deduplicates creation; image-less create has no idempotency receipt and can duplicate on retry. | `server/internal/assistant/todos.go`, `server/internal/hub/todo_receipts.go` |
 | Edit | `PATCH /api/v1/todos/{id}` | Pointer and optional fields change only when supplied, including title, notes, `done`, dependencies, acceptance, responsibility, scheduling, audience, and direction. Ordinary PATCH has no expected-revision precondition; supplied text fields replace values rather than three-way merge. | `server/internal/assistant/todos.go`, `server/internal/db/todos.go` |
 | Delete | `DELETE /api/v1/todos/{id}` | Full role only. Deletes the to-do and links, not Agent sessions. Repeated deletion of an absent row returns 404 rather than an idempotent 200. | `server/internal/assistant/todos.go` |
-| Link an Agent | `PUT /api/v1/todos/{id}/agents/{mid}/{sid}` | Links an existing Agent and returns `{ok:true}`; a completed to-do refuses with 409. | `server/internal/assistant/todos.go` |
+| Link an Agent | `PUT /api/v1/todos/{id}/agents/{mid}/{sid}` | Links an existing Agent and returns `{ok:true}`; a completed to-do refuses with 409, and an Agent its computer is on and the live node confirms missing with 409 `agent_not_listed` and `Retry-After` (#27110, #27139). | `server/internal/assistant/todos.go` |
 | Unlink an Agent | `DELETE /api/v1/todos/{id}/agents/{mid}/{sid}` | Soft-releases the link with release or dismissal metadata and returns `{ok:true}`. | `server/internal/assistant/todos.go` |
 | Link a space | `PUT /api/v1/todos/{id}/spaces/{mid}/{space...}` | Links the whole space, returns `{ok:true,linked:N}`, and refuses completed rows with 409. | `server/internal/assistant/todos.go` |
 | Unlink a space | `DELETE /api/v1/todos/{id}/spaces/{mid}/{space...}` | Removes the space link and returns `{ok:true}`. | `server/internal/assistant/todos.go` |
@@ -208,8 +208,8 @@ carries a top-level `manager`; the built-in assistant's broadcasts omit it (`ser
 | Bind a chat thread | `PUT /api/v1/todos/{id}/thread` | Binds `{channel,chat_id,thread_id,title?}` and returns `{todo}`. | `server/internal/assistant/todo_thread.go` |
 | Unbind a chat thread | `DELETE /api/v1/todos/{id}/thread` | Removes the thread binding and returns `{todo}`; this is the thread operation exposed by the current default web. | `server/internal/assistant/todo_thread.go`, `web/src/lib/todo-thread.ts` |
 | Mark restored | `PUT /api/v1/todos/{id}/restored` | Changes the restored mark. This registered Core mutation is not called by the current default web. | `server/internal/assistant/todo_marks.go` |
-| Move to someday | `PUT /api/v1/todos/{id}/someday` | Sets the someday mark; called by the default web from the to-do detail menu. | `server/internal/assistant/todo_marks.go`, `web/src/features/todos/detail/TodoDetail.tsx` |
-| Clear someday | `DELETE /api/v1/todos/{id}/someday` | Clears the someday mark; called by the default web from the to-do detail menu. | `server/internal/assistant/todo_marks.go`, `web/src/features/todos/detail/TodoDetail.tsx` |
+| Move to someday | `PUT /api/v1/todos/{id}/someday` | Sets the someday mark for legacy clients. | `server/internal/assistant/todo_marks.go` |
+| Clear someday | `DELETE /api/v1/todos/{id}/someday` | Clears the someday mark for legacy clients. | `server/internal/assistant/todo_marks.go` |
 | Retitle a batch | `POST /api/v1/todos/retitle` | Applies the batch retitle operation. This registered Core mutation is not called by the current default web. | `server/internal/assistant/todo_titles.go` |
 | Import reminders | `POST /api/v1/todos/import/reminders` | Runs the reminders import. This registered Core mutation is not called by the current default web. | `server/internal/assistant/todo_imports.go` |
 
@@ -228,12 +228,9 @@ is returned whole with `oversized:true`. See `server/internal/assistant/todo_pag
 Pages are never merged across managers. The caller selects one with `X-Persona-Manager` or `?manager=`, except when
 exactly one installed manager exists. Otherwise the hub returns `400 todos_pagination_manager_required`; an older
 manager returns `501 todos_pagination_unsupported` (`server/internal/hub/ownership_lists.go`).
-For the main `/todos` list, the default web still reads a merged, non-paginated list in
-`web/src/lib/store.ts` with `closed_limit:"50"` (all open to-dos plus a bounded closed window, without `limit` or
-`cursor`), and `web/src/features/todos/list/useTodoList.ts` does not wire that main list to the page cursor. The
-only keyset consumer is the closed-history browser added for #15683: `web/src/features/todos/closed-history.ts`
-pages older closed rows with `limit:"50"` and per-manager cursors in `closedCursors` (`web/src/lib/store.ts`),
-loaded from `useTodoList.ts` through `loadOlderClosed`.
+Web's read-only legacy link adapter uses a complete-mode read scoped to the target Manager (`web/src/views/TodosLinkPages.tsx`).
+The closed-history helper (`web/src/features/tasks/closed-history.ts`) still pages older closed rows with `limit:"50"`
+and per-Manager cursors for the derived chats popover (`web/src/views/assistant/DerivedChatsPopover.tsx`).
 
 ### Repository, issue, and pull-request associations
 
@@ -317,7 +314,7 @@ means the opt-in operation protocol above, not an unconditional guarantee for ca
 | Continue in a new chat | `POST /api/v1/sessions/{mid}/{sid}/continue-in-new-chat` | Starts from the prior summary and recent messages. Uses a `start` receipt; an unknown result must not trigger a replacement start. | `server/internal/hub/session_routes.go` |
 | Fork | `POST /api/v1/sessions/{mid}/{sid}/fork` | Forks at `at_item_id` and returns the new `session_id`. Uses a `fork` receipt. | `server/internal/hub/session_routes.go` |
 | Close the Agent | `POST /api/v1/sessions/{mid}/{sid}/close` | Closes the running Agent while retaining its conversation. Uses a `close` receipt. | `server/internal/hub/session_routes.go` |
-| Replace queued input | `POST /api/v1/sessions/{mid}/{sid}/queue` | `{keep}` replaces the queue in the supplied order. There is no operation receipt; queue races are reported as `queue_taken` or `queue_changed`. The web serializes edits behind sends and checks observed queue IDs. | `server/internal/hub/session_routes.go`, `web/src/views/chat/QueuePanel.tsx` |
+| Replace queued input | `POST /api/v1/sessions/{mid}/{sid}/queue` | `{keep}` replaces the queue in the supplied order. There is no operation receipt; queue races are reported as `queue_taken` or `queue_changed`. The web serializes edits behind sends and checks observed queue IDs. | `server/internal/hub/session_routes.go`, `web/src/views/shell/chat/QueuePanel.tsx` |
 | Send queued input now | `POST /api/v1/sessions/{mid}/{sid}/queue/send-now` | Sends the current queued item with a `send_now` receipt, preventing duplicate delivery. | `server/internal/hub/session_routes.go` |
 | Rename | `POST /api/v1/sessions/{mid}/{sid}/rename` | Changes `title` and/or `tab_name`. Uses a `rename` receipt. | `server/internal/hub/session_routes.go` |
 | Delete a session | `DELETE /api/v1/sessions/{mid}/{sid}` | Deletes only an eligible offline session. Running, starting, blocked, assistant, unknown, and held-message cases are refused. The persisted deletion mark is idempotent in effect, without an operation receipt. | `server/internal/hub/session_routes.go`, `server/internal/hub/deleted_sessions.go` |
@@ -326,7 +323,7 @@ means the opt-in operation protocol above, not an unconditional guarantee for ca
 | Read earlier screen content | `POST /api/v1/sessions/{mid}/{sid}/screen/before` | Requests read-only scrollback; it changes no session state and has no receipt. | `server/internal/hub/session_routes.go` |
 | Archive | `POST /api/v1/sessions/{mid}/{sid}/archive` | Persists archived visibility without deleting the transcript. `close=1` also requests close; `force=1` handles an eligible stuck confirmation without approving it. Archive/close completion is generation-fenced so an older close cannot overwrite a newer restore. | `server/internal/assistant/agent_archives.go` |
 | Restore an archived session | `POST /api/v1/sessions/{mid}/{sid}/unarchive` | Restores normal-list visibility without recreating source files. Repeated archive and restore requests preserve the requested visibility. | `server/internal/assistant/agent_archives.go` |
-| Request an automatic name | `POST /api/v1/sessions/{mid}/{sid}/autoname` | Concurrent requests for one session share a model call and result. A hand-written rename racing that call returns `409 renamed_meanwhile`. | `server/internal/assistant/agent_naming_request.go` |
+| Request an automatic name | `POST /api/v1/sessions/{mid}/{sid}/autoname` | Concurrent requests for one session share a model call and result. A hand-written rename racing that call returns `409 renamed_meanwhile`. | `server/internal/assistant/agentnaming/agent_naming_request.go` |
 
 ## Realtime events
 
@@ -372,7 +369,7 @@ and the application `ping` / `pong` below are different mechanisms.
 | Core to panel | `todo_send_state` | Advisory delivery state for a to-do answer or route, distinct from the to-do's own work and acceptance state. | `server/internal/proto/message_send.go` |
 | Core to panel | `conversation_deleted` | `{machine_id,session_id}` is a permanent deletion tombstone; the panel drops cached transcript and outgoing state and refuses further replay. | `server/internal/hub/bus_broadcast.go` |
 | Core to panel | `todos` | A revision-aware invalidation after a to-do, link, or seen-state change. The manager coalesces writes for 100 milliseconds; the frame is not the complete to-do list, so the panel refreshes with its current revision. | `server/internal/hub/bus_broadcast.go`, `web/src/lib/todo-pushes.ts` |
-| Core to panel | `task_plan` | Carries the complete `plan` when a plan is handed out, started, dismissed or withdrawn, or a task start fails. The panel upserts it by plan ID. | `server/internal/hub/bus_broadcast.go`, `server/internal/assistant/tasks_start.go` |
+| Core to panel | `task_plan` | Carries the complete `plan` when a plan is handed out, started, dismissed or withdrawn, or a started task edit changes the stored task. The panel upserts it by plan ID. | `server/internal/hub/bus_broadcast.go`, `server/internal/assistant/tasks.go`, `server/internal/assistant/tasks_start.go` |
 | Core to panel | `assistant_feed` | Carries `conversation` and one feed `item` for plans, task cards, views, receipts, and related assistant-feed changes. The panel merges by item ID. | `server/internal/hub/bus_broadcast.go`, `server/internal/assistant/tasks.go` |
 | Core to panel | `directions` | A direction-tree invalidation without a replacement tree; the panel re-reads the task direction hierarchy. | `server/internal/hub/bus_broadcast.go`, `web/src/lib/store.ts` |
 
@@ -426,12 +423,12 @@ Recordings are the current concrete implementation of this boundary:
 
 | Data | HTTP route | Module-off contract | Source evidence |
 | --- | --- | --- | --- |
-| Recording list | `GET /api/v1/kb/{kind}` | With `kind=recordings`, Core lists every stored recording as before. This is the registered generic route, not a separate literal `/kb/recordings` registration. | `server/internal/assistant/kb_routes.go` |
-| Recording detail | `GET /api/v1/kb/{kind}/{id}` | With `kind=recordings`, Core returns the stored transcript, minutes, recap, and other detail bytes as before. | `server/internal/assistant/kb_routes.go` |
-| Knowledge search | `GET /api/v1/kb-search` | Stored recording text remains searchable and indexed; `kind=recordings` selects that kind. | `server/internal/assistant/kb_routes.go` |
-| Stored photo | `GET /api/v1/recordings/{id}/photos/{n}` | Core serves the stored bytes with their content type and private, no-store headers; adding and deleting photos belong to the module. | `server/internal/assistant/kb_recording_media.go` |
-| Generic metadata edit | `PUT /api/v1/kb/{kind}/{id}` | Core's generic tags, pinned facts, and project metadata edit remains available unless the separate knowledge-base read-only mode applies. Module-off alone does not disable it. | `server/internal/assistant/kb_routes.go` |
-| Explicit delete | `DELETE /api/v1/kb/recordings/{id}` | Core performs the user's explicit deletion. Turning the module off never performs this action by itself. | `server/internal/assistant/kb_recording_routes.go` |
+| Recording list | `GET /api/v1/kb/{kind}` | With `kind=recordings`, Core lists every stored recording as before. This is the registered generic route, not a separate literal `/kb/recordings` registration. | `server/internal/assistant/knowledge/kb_routes.go` |
+| Recording detail | `GET /api/v1/kb/{kind}/{id}` | With `kind=recordings`, Core returns the stored transcript, minutes, recap, and other detail bytes as before. | `server/internal/assistant/knowledge/kb_routes.go` |
+| Knowledge search | `GET /api/v1/kb-search` | Stored recording text remains searchable and indexed; `kind=recordings` selects that kind. | `server/internal/assistant/knowledge/kb_routes.go` |
+| Stored photo | `GET /api/v1/recordings/{id}/photos/{n}` | Core serves the stored bytes with their content type and private, no-store headers; adding and deleting photos belong to the module. | `server/internal/assistant/knowledge/kb_recording_media.go` |
+| Generic metadata edit | `PUT /api/v1/kb/{kind}/{id}` | Core's generic tags, pinned facts, and project metadata edit remains available unless the separate knowledge-base read-only mode applies. Module-off alone does not disable it. | `server/internal/assistant/knowledge/kb_routes.go` |
+| Explicit delete | `DELETE /api/v1/kb/recordings/{id}` | Core performs the user's explicit deletion. Turning the module off never performs this action by itself. | `server/internal/assistant/knowledge/kb_recording_routes.go` |
 
 With no recording provider, `recordingwire.NoProvider` makes the minutes, title, recap, summary, and audio-provider
 calls no-ops. An interrupted upload or pending generated content stays as stored; a read derives

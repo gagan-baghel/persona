@@ -13,7 +13,7 @@ import { lnModeEnabled } from "../../lib/push-intercepts";
 import { setPushGrading } from "../../lib/store";
 import { Spinner, toast } from "../../ui/atoms";
 import { HeldPushesDialog } from "../assistant/HeldPushes";
-import { Group, Row, RowFailed, Switch } from "./SettingsParts";
+import { Group, Row, RowFailed, Switch, SettingMetaBadge } from "./SettingsParts";
 
 type State = "loading" | "unsupported" | { on: boolean } | { error: string };
 
@@ -85,6 +85,7 @@ export function LowDistractionSettings() {
   };
 
   const label = t("settings-notifications.low_distraction");
+  const scopedLabel = <span className="flex flex-wrap items-center gap-1.5">{label}<SettingMetaBadge kind="synced" /></span>;
   const enabled = typeof state === "object" && "on" in state && state.on;
   return (
     <>
@@ -92,10 +93,10 @@ export function LowDistractionSettings() {
         {typeof state === "object" && "error" in state ? (
           <RowFailed text={t("settings-notifications.low_distraction_load_failed")} retry={t("settings-notifications.retry")} onRetry={load} />
         ) : state === "unsupported" ? (
-          <Row icon="bellOff" label={label} hint={t("settings-notifications.low_distraction_unsupported")} wrapHint />
+          <Row icon="bellOff" label={scopedLabel} hint={t("settings-notifications.low_distraction_unsupported")} wrapHint />
         ) : (
           <>
-            <Row icon="bellOff" label={label} hint={t("settings-notifications.low_distraction_hint")}>
+            <Row icon="bellOff" label={scopedLabel} hint={t("settings-notifications.low_distraction_hint")} wrapHint>
               {state === "loading" ? <Spinner /> : <Switch on={state.on} onChange={(next) => void toggle(next)} disabled={busy} label={label} />}
             </Row>
             {enabled && (

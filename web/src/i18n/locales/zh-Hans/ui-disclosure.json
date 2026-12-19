@@ -1,0 +1,11 @@
+{
+  "details": "详情",
+  "hide": "收起",
+  "raw": "原文",
+  "full_text": "展开全文",
+  "show_all": "显示全部 {count} 条",
+  "show_less": "收起",
+  "expand": "展开",
+  "collapse": "收起",
+  "copy": "复制"
+}

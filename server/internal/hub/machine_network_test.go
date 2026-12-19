@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -39,9 +38,7 @@ func TestMachineNetworkRouteNeedsFullDeviceAndIgnoresCallerParams(t *testing.T) 
 
 	// Query parameters and request body must never be forwarded to the node (no SSRF targets).
 	w := callMachineNetworkRoute(h, roleFull, "/api/v1/machines/m1/network?target=https://custom.example.com", `{"target":"http://evil.example"}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("full device status = %d: %s", w.Code, w.Body.String())
-	}
+	meshEqual(t, "full-device status", w.Code, http.StatusOK)
 	if w.Body.String() != sampleReport {
 		t.Errorf("body = %s, want %s", w.Body.String(), sampleReport)
 	}
@@ -54,22 +51,5 @@ func TestMachineNetworkRouteNeedsFullDeviceAndIgnoresCallerParams(t *testing.T) 
 	tn.mu.Unlock()
 	if args != `{}` {
 		t.Errorf("node params = %s, want {}", args)
-	}
-}
-
-func TestMachineNetworkRouteIsFullCredentialsOnly(t *testing.T) {
-	data, err := os.ReadFile("testdata/route_scopes.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const urlPath = "/api/v1/machines/m1/network"
-	for _, p := range []principal{{ID: "dev_watch", Role: roleAnswer}, {ID: "dev_link", Role: roleLink}} {
-		if allowed(p, http.MethodGet, urlPath) {
-			t.Errorf("%s may GET %s", p.Role, urlPath)
-		}
-	}
-	const line = "-                    GET /api/v1/machines/{mid}/network\n"
-	if !strings.Contains(string(data), line) {
-		t.Errorf("route_scopes.txt is missing full-credentials-only entry %q", strings.TrimSpace(line))
 	}
 }

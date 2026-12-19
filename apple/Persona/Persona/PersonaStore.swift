@@ -208,6 +208,7 @@ final class PersonaStore {
         self.defaults = defaults
         _ = NativeStateMigration.defaults(defaults)
         frameCache.countLimit = 6
+        imageCache.countLimit = 32 // avatars: a few personas, each at a few sizes
         if let data = try? Data(contentsOf: indexURL), let list = try? JSONDecoder().decode([PersonaInfo].self, from: data) {
             offered = Persona.builtins + list.filter(Self.supportedPackage).map(Persona.init(info:))
         }
@@ -929,7 +930,7 @@ nonisolated extension APIClient {
         let path = "/api/v1/personas/\(id)/\(file)"
         if transport != nil || config.isDemo { return try await request("GET", path) }
         var req = URLRequest(url: url(path), timeoutInterval: 60)
-        config.authorize(&req)
+        authorize(&req)
         req.setValue(LanguageStore.shared.launched, forHTTPHeaderField: "Accept-Language")
         let (data, resp) = try await Self.uncachedSession.data(for: req)
         try CloudflareAccessError.check(resp, body: data, access: config.access)

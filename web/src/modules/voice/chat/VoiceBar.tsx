@@ -7,6 +7,7 @@ import { t } from "../../../i18n";
 import { BUSY_MOTION, spinStyle } from "../../../lib/busy-motion";
 import { announced, barLine, barStatus, sinceText, type BarAction, type BarLine, type OrbPhase } from "../bar-line";
 import { voiceCalls, useVoiceSnapshot } from "../calls";
+import { openCallPip, pipSupported } from "../outside";
 import type { VoiceConversation } from "../conversation";
 import { chooseVoice, listVoices } from "../support";
 import type { Interaction, Session } from "../../../lib/types";
@@ -14,6 +15,10 @@ import { Button, cx, Dialog, EASE, Menu, useMenu, useNow, type MenuItem } from "
 import { Icon } from "../../../ui/icons";
 import { StatusMark } from "../../../ui/StatusMark";
 import { resolve } from "../../../views/chat/Interactions";
+import { AVATAR_DISPLAY_MODES } from "../avatar-layout";
+import { AvatarModeGlyph, avatarModeLabel, AvatarModeSwitch } from "./AvatarModeSwitch";
+import { useAvatarView } from "./avatar-view";
+import { VoiceAvatarStage } from "./VoiceAvatarStage";
 
 export function VoiceBar({ call, session, cards, label, persona, onStopAgent }: {
   call: VoiceConversation;
@@ -26,6 +31,7 @@ export function VoiceBar({ call, session, cards, label, persona, onStopAgent }: 
   onStopAgent: () => void;
 }) {
   const snap = useVoiceSnapshot(call);
+  const avatar = useAvatarView(call, snap);
   const [typing, setTyping] = useState(false);
   const [captions, setCaptions] = useState(false);
   const more = useMenu();
@@ -67,13 +73,13 @@ export function VoiceBar({ call, session, cards, label, persona, onStopAgent }: 
     }
   };
   const voiceItems = async (): Promise<MenuItem[]> => {
-    const list = await listVoices(call.extensionID, snap.model);
+    const list = await listVoices(call.extensionID, snap.model, call.manager);
     if (!list.voices.length) return [{ key: "none", label: t("voice.voice_none"), note: true, onSelect: () => {} }];
     const picked = snap.voice ?? list.default;
     return list.voices.map((v) => ({
       key: v.id, label: v.name || v.id, radio: true, checked: v.id === picked,
       onSelect: () => {
-        chooseVoice(call.extensionID, v.id);
+        chooseVoice(call.extensionID, v.id, call.manager);
         call.changeVoice(v.id);
       },
     }));
@@ -82,12 +88,32 @@ export function VoiceBar({ call, session, cards, label, persona, onStopAgent }: 
     { key: "type", label: t("voice.type_line"), icon: "keyboard", onSelect: () => setTyping(true) },
     { key: "captions", label: t("voice.all_captions"), icon: "list", onSelect: () => setCaptions(true) },
     { key: "voice", label: t("voice.voice_menu"), icon: "volume", onSelect: () => {}, children: voiceItems },
+    // the bar's three-way switch, in words (Full screen / Side by side / Voice only)
+    ...(snap.avatarNegotiated ? [{
+      key: "avatar",
+      label: t("voice.avatar_mode"),
+      icon: (avatar.mode === "voice" ? "videoOff" : "video") as "video" | "videoOff",
+      onSelect: () => {},
+      children: AVATAR_DISPLAY_MODES.map((m): MenuItem => ({
+        key: m, label: avatarModeLabel(m), lead: <AvatarModeGlyph mode={m} size={15} />, radio: true, checked: m === avatar.mode,
+        onSelect: () => call.setAvatarMode(m),
+      })),
+    }] : []),
+    // a small window over every other one, where the browser has it (#20700): inside this click, as it must be
+    ...(pipSupported() ? [{ key: "pip", label: t("voice.pip"), icon: "appWindow" as const, onSelect: () => openCallPip() }] : []),
   ];
   return (
+    <>
+    <VoiceAvatarStage call={call} phase={status.orb} statusText={status.text} />
     <div
       data-testid="voice-bar"
       data-voice-phase={snap.phase.kind === "live" ? snap.phase.state : snap.phase.kind}
-      className="relative flex flex-col gap-1 rounded-[14px] border border-line bg-surface p-1.5 shadow-card"
+      data-avatar-place={avatar.available ? avatar.place : undefined}
+      className={cx(
+        "relative flex flex-col gap-1 rounded-[14px] border p-1.5 shadow-card",
+        // floating over the avatar Full screen: frosted, so the picture reads through it and its words stay clear
+        avatar.available && avatar.place === "cover" ? "border-line/60 bg-surface/85 backdrop-blur-xl backdrop-saturate-150" : "border-line bg-surface",
+      )}
       style={{ animation: `pop-in 200ms ${EASE} both` }}
     >
       <div className="flex min-h-10 items-center gap-1.5">
@@ -107,6 +133,7 @@ export function VoiceBar({ call, session, cards, label, persona, onStopAgent }: 
         </button>
         <VoiceOrb call={call} phase={status.orb} onInterrupt={() => call.interruptSpeech()} />
         <span data-testid="voice-status" className="min-w-0 flex-1 truncate pl-0.5 text-[13.5px] font-medium text-ink">{status.text}</span>
+        {snap.avatarNegotiated && <AvatarModeSwitch mode={avatar.mode} onChange={(m) => call.setAvatarMode(m)} />}
         <button
           type="button"
           data-testid="voice-more"
@@ -142,6 +169,7 @@ export function VoiceBar({ call, session, cards, label, persona, onStopAgent }: 
       <TypeLine open={typing} onClose={() => setTyping(false)} onSend={(text) => call.say(text)} />
       <CaptionsDialog open={captions} onClose={() => setCaptions(false)} call={call} persona={persona} />
     </div>
+    </>
   );
 }
 
@@ -232,31 +260,92 @@ function Announce({ line, ended }: { line: BarLine; ended: boolean }) {
   return <span role="status" className="sr-only">{said}</span>;
 }
 
+/** Subtle token radial backdrop shared by the avatar fallback square in the main stage and PiP window. */
+export function avatarFallbackBackdrop(dim: boolean): string {
+  return dim
+    ? "radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--ink-3) 8%, var(--inset)) 0%, var(--inset) 74%)"
+    : "radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--ai) 13%, var(--inset)) 0%, var(--inset) 74%)";
+}
+
 /**
  * The orb: the voice's or the microphone's level as a halo, a turning arc while connecting or while the conversation
  * works. While the voice speaks it is the "Interrupt the voice" button (it stops the voice, never the agent); otherwise
  * it is only a picture. The level is read about 20 times a second straight into the halo's style: no render per frame.
  */
-function VoiceOrb({ call, phase, onInterrupt }: { call: VoiceConversation; phase: OrbPhase; onInterrupt: () => void }) {
+export function VoiceOrb({ call, phase, onInterrupt, decorative = false, variant = "bar" }: {
+  call: VoiceConversation;
+  phase: OrbPhase;
+  onInterrupt?: () => void;
+  /** Renders the animated orb without turning into a second "Interrupt the voice" button (e.g. inside the avatar stage). */
+  decorative?: boolean;
+  /** "bar" fits the 36 px toolbar row; "stage" fills its square container as a calm, centered hero orb. */
+  variant?: "bar" | "stage";
+}) {
   const halo = useRef<HTMLSpanElement>(null);
+  const outerHalo = useRef<HTMLSpanElement>(null);
   const live = phase === "listening" || phase === "hearing" || phase === "speaking" || phase === "working";
+  const stage = variant === "stage";
   useEffect(() => {
     const el = halo.current;
-    if (!el) return;
+    const outer = outerHalo.current;
+    if (!el && !outer) return;
     if (!live || matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      el.style.transform = "scale(1)";
+      if (el) el.style.transform = "scale(1)";
+      if (outer) outer.style.transform = "scale(1)";
       return;
     }
     const speaking = phase === "speaking";
     const id = setInterval(() => {
       const l = call.levels();
       const level = speaking ? l.output : l.input;
-      el.style.transform = `scale(${(1 + level * 0.55).toFixed(3)})`;
+      if (stage) {
+        if (el) el.style.transform = `scale(${(1 + level * 0.14).toFixed(3)})`;
+        if (outer) outer.style.transform = `scale(${(1 + level * 0.24).toFixed(3)})`;
+      } else if (el) {
+        el.style.transform = `scale(${(1 + level * 0.55).toFixed(3)})`;
+      }
     }, 50);
     return () => clearInterval(id);
-  }, [call, phase, live]);
+  }, [call, phase, live, stage]);
   const dim = phase === "muted" || phase === "paused" || phase === "ended";
-  const body = (
+  const body = stage ? (
+    <span className="relative flex aspect-square w-full items-center justify-center" aria-hidden>
+      <span
+        ref={outerHalo}
+        className="absolute inset-0 rounded-full transition-transform duration-75 ease-out motion-reduce:transition-none"
+        style={{
+          background: dim
+            ? "radial-gradient(circle, color-mix(in srgb, var(--ink-3) 14%, transparent) 0%, transparent 72%)"
+            : "radial-gradient(circle, color-mix(in srgb, var(--ai) 22%, transparent) 0%, color-mix(in srgb, var(--ai) 8%, transparent) 55%, transparent 74%)",
+        }}
+      />
+      <span
+        ref={halo}
+        className={cx(
+          "absolute inset-[16%] rounded-full border transition-transform duration-75 ease-out motion-reduce:transition-none",
+          dim ? "border-line" : "border-ai/20",
+        )}
+        style={{
+          background: dim
+            ? "color-mix(in srgb, var(--ink-3) 10%, transparent)"
+            : "radial-gradient(circle, color-mix(in srgb, var(--ai) 24%, transparent) 0%, color-mix(in srgb, var(--ai) 10%, transparent) 100%)",
+        }}
+      />
+      <span
+        className="relative size-[56%] rounded-full shadow-raised transition-opacity duration-200 motion-reduce:transition-none"
+        style={{
+          background: dim
+            ? "radial-gradient(circle at 34% 28%, color-mix(in srgb, var(--mark-white) 24%, var(--ink-3)) 0%, var(--ink-3) 60%, color-mix(in srgb, var(--mark-black) 18%, var(--ink-3)) 100%)"
+            : "radial-gradient(circle at 34% 28%, color-mix(in srgb, var(--mark-white) 38%, var(--ai)) 0%, var(--ai) 54%, color-mix(in srgb, var(--mark-black) 20%, var(--ai)) 100%)",
+        }}
+      />
+      {(phase === "connecting" || phase === "working") && (
+        <svg className={cx("absolute inset-[11%] size-[78%] text-ai", BUSY_MOTION)} viewBox="0 0 100 100" style={spinStyle(phase === "connecting" ? 1100 : 1800)}>
+          <circle cx="50" cy="50" r="46" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" pathLength={100} strokeDasharray="24 76" />
+        </svg>
+      )}
+    </span>
+  ) : (
     <span className="relative flex size-9 items-center justify-center" aria-hidden>
       <span ref={halo} className={cx("absolute size-7 rounded-full transition-transform duration-75 ease-out", dim ? "bg-line" : "bg-ai-tint")} />
       <span className={cx("relative size-[18px] rounded-full transition-colors duration-200", dim ? "bg-ink-3" : "bg-ai")} />
@@ -267,7 +356,9 @@ function VoiceOrb({ call, phase, onInterrupt }: { call: VoiceConversation; phase
       )}
     </span>
   );
-  if (phase !== "speaking") return <span data-testid="voice-orb" data-orb={phase} className="shrink-0">{body}</span>;
+  if (decorative || phase !== "speaking" || !onInterrupt) {
+    return <span data-testid="voice-orb" data-orb={phase} className={stage ? "block w-full shrink-0" : "shrink-0"}>{body}</span>;
+  }
   return (
     <button
       type="button"
@@ -276,7 +367,10 @@ function VoiceOrb({ call, phase, onInterrupt }: { call: VoiceConversation; phase
       aria-label={t("voice.interrupt")}
       title={t("voice.interrupt")}
       onClick={onInterrupt}
-      className="touch-hit shrink-0 rounded-full transition-transform duration-150 hover:scale-[1.04] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none active:scale-[0.94]"
+      className={cx(
+        "touch-hit shrink-0 rounded-full transition-transform duration-150 hover:scale-[1.04] focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none active:scale-[0.94]",
+        stage && "block w-full",
+      )}
     >
       {body}
     </button>

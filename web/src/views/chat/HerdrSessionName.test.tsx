@@ -7,8 +7,8 @@ import { refreshAgentsDisplay, resetAgentsDisplay } from "../../lib/agents-displ
 import { sessionTitle } from "../../lib/format";
 import { reset } from "../../lib/store";
 import type { Session } from "../../lib/types";
-import { SessionRow } from "../SidebarRows";
-import { Header } from "./ChatView";
+import { SessionRow } from "../shell/navigation/SidebarRows";
+import { Header } from "../shell/chat/ChatView";
 import { RenameDialog } from "./SessionMenuDialogs";
 
 vi.hoisted(() => {
@@ -98,12 +98,14 @@ describe("Rename dialog", () => {
     expect(renameRequests).toEqual([{ tab_name: "Updated export", title: "Updated export" }]);
   });
 
-  it("keeps separate fields and sends only the edited name when off", async () => {
+  it("shows one Name field on the title when the preference is off and syncs both names (G15)", async () => {
     act(() => root.render(<RenameDialog session={session} open onClose={() => {}} />));
-    expect(fields().map((field) => field.value)).toEqual([session.slot_name, session.title]);
-    type(fields()[1], "CLI only");
+    // With the tab-name preference off the field opens on the displayed session title; the single save still
+    // syncs the engine tab and the CLI session name instead of asking for two names.
+    expect(fields().map((field) => [field.closest("label")?.textContent, field.value])).toEqual([[t("chat-sessiondialogs.name"), session.title]]);
+    type(fields()[0], "Unified export");
     await act(async () => save().click());
-    expect(renameRequests).toEqual([{ title: "CLI only" }]);
+    expect(renameRequests).toEqual([{ tab_name: "Unified export", title: "Unified export" }]);
   });
 
   it("renames just the tab if the CLI has no native rename here", async () => {

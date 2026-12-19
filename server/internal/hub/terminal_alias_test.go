@@ -139,7 +139,12 @@ func TestTerminalOneAppByBothIDsKeepsEachPage(t *testing.T) {
 	h.onClientMessage(context.Background(), c, []byte(`{"type":"terminal_unsubscribe","machine_id":"alias","session_id":"s1"}`))
 	h.terms.mu.Lock()
 	r := h.terms.relays[[2]string{"canonical", "s1"}]
-	still := r != nil && r.subs[c]["canonical"] && !r.subs[c]["alias"] && r.controller == nil
+	still := false
+	if r != nil {
+		_, canonical := r.subs[c]["canonical"]
+		_, alias := r.subs[c]["alias"]
+		still = canonical && !alias && r.controller == nil
+	}
 	h.terms.mu.Unlock()
 	if !still {
 		t.Fatal("after the alias page closed, want the relay kept for the other page, watching only")

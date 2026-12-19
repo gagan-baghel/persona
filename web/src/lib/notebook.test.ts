@@ -105,6 +105,73 @@ describe("parseNotebook", () => {
     expect(parsed.language).toBe("r");
     expect(parsed.cells[0].outputs).toEqual([{ kind: "stream", name: "stdout", text: exact }]);
   });
+
+  it("skips malformed cells, outputs, and attachments and clamps heading levels", () => {
+    const parsed = parseNotebook(
+      nb([
+        null,
+        "bad-cell",
+        { cell_type: "heading", level: -2, source: "Neg" },
+        { cell_type: "heading", level: 99, source: "Deep" },
+        {
+          cell_type: "code",
+          source: "x = 1",
+          outputs: [null, 42, { output_type: "execute_result", data: { "text/plain": "1" } }],
+          attachments: "not-an-object",
+        },
+        { cell_type: "code", source: "y = 2", outputs: { invalid: true } },
+      ]),
+    );
+    expect(parsed.cells.map((c) => [c.type, c.source])).toEqual([
+      ["markdown", "# Neg"],
+      ["markdown", "###### Deep"],
+      ["code", "x = 1"],
+      ["code", "y = 2"],
+    ]);
+    expect(parsed.cells[2].outputs).toEqual([{ kind: "text", text: "1" }]);
+    expect(parsed.cells[2].attachments).toEqual({});
+    expect(parsed.cells[3].outputs).toEqual([]);
+  });
+
+  it("reads cells across all nbformat 3 worksheets and ignores invalid worksheet entries", () => {
+    const parsed = parseNotebook(
+      JSON.stringify({
+        nbformat: 3,
+        worksheets: [
+          null,
+          { cells: "not-an-array" },
+          { cells: [{ cell_type: "markdown", source: "First" }] },
+          { cells: [{ cell_type: "code", input: "2+2", outputs: [] }] },
+        ],
+      }),
+    );
+    expect(parsed.cells.map((c) => c.source)).toEqual(["First", "2+2"]);
+  });
+
+  it("falls through null and empty image or LaTeX MIME entries to populated representations", () => {
+    const [cell] = parseNotebook(
+      nb([
+        {
+          cell_type: "code",
+          source: "",
+          outputs: [
+            { output_type: "display_data", data: { "image/png": null, "text/plain": "<Figure>" } },
+            { output_type: "display_data", data: { "image/png": "   ", "text/html": null, "text/plain": "fallback" } },
+            { output_type: "display_data", data: { "text/latex": "   ", "text/plain": "x^2" } },
+            { output_type: "display_data", data: { "image/svg+xml": "", "text/markdown": "**ok**" } },
+            { output_type: "display_data", data: { "application/json": null } },
+          ],
+        },
+      ]),
+    ).cells;
+    expect(cell.outputs).toEqual([
+      { kind: "text", text: "<Figure>" },
+      { kind: "text", text: "fallback" },
+      { kind: "text", text: "x^2" },
+      { kind: "markdown", text: "**ok**" },
+      { kind: "json", text: "null" },
+    ]);
+  });
 });
 
 describe("helpers", () => {

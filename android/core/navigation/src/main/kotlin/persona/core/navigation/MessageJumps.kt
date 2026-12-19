@@ -20,6 +20,12 @@ object MessageJumps {
         pending = Jump(machineId, sessionId, itemId)
     }
 
+    /** Moves a pending short-prefix link jump onto the resolved full session ID. */
+    fun retarget(machineId: String, fromSessionId: String, toSessionId: String) {
+        val jump = pending?.takeIf { it.machineId == machineId && it.sessionId == fromSessionId } ?: return
+        if (fromSessionId != toSessionId) pending = jump.copy(sessionId = toSessionId)
+    }
+
     /** The message to land on in this conversation, once: null when the pending jump is another chat's or there is none. */
     fun take(machineId: String, sessionId: String): String? {
         val jump = pending?.takeIf { it.machineId == machineId && it.sessionId == sessionId } ?: return null

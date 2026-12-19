@@ -3,13 +3,14 @@ import fixtures from "../../../../spec/fixtures/todo-wait/todo_wait.json";
 import type { TodoWait } from "../../lib/todo-wait-wire";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatDate, initI18n, t } from "../../i18n";
 import { reset } from "../../lib/store";
 import { assistantEntries } from "../../lib/assistant-entries";
 import { todoStatusLabel, TODO_STATUS_INFO, type Todo } from "../../lib/todos";
-import { ParkedTaskRows } from "./ParkedTaskRow";
+import { groupParkedTasks, ParkedTaskRows } from "./ParkedTaskRow";
 import { TaskWaitInfo } from "./TaskWaitInfo";
+import { loadPages } from "../../lib/lazy-page";
 
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
@@ -30,6 +31,13 @@ let root: Root;
 let fetchMock: ReturnType<typeof vi.fn>;
 const render = async (todo: Todo) => act(async () => { root.render(<TaskWaitInfo todo={todo} expanded />); });
 const text = (selector: string) => host.querySelector<HTMLElement>(selector)?.textContent ?? "";
+/** Opens a watch's Details fold and the Original fold inside it (the command), each mounted when it opens. */
+const openWatchDetails = async () => {
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-watch-details] > button[aria-expanded]")!.click());
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-watch-details] button[aria-expanded='false']")!.click());
+};
+
+beforeAll(() => loadPages(), 60_000);
 
 beforeEach(async () => {
   await initI18n("en");
@@ -46,6 +54,22 @@ afterEach(async () => {
 });
 
 describe("task wait information", () => {
+  it("shows the computer wait with a manual retry and a reversible close", async () => {
+    const reason = "Waiting for the computer to come online. The task will start automatically.";
+    const todo = makeTodo(undefined, { supervision: undefined, start_waiting: true, wait: { kind: "external_event", reason } });
+    fetchMock.mockImplementation((_url, request?: RequestInit) => Promise.resolve(Response.json({
+      todo: request?.method === "PATCH" ? { ...todo, done_at: new Date(NOW).toISOString() } : todo, todos: [],
+    })));
+    await render(todo);
+    expect(text('[role="status"]')).toBe(reason);
+    const button = (label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === label);
+    await act(async () => button(t("assistant-tasks.retry"))!.click());
+    expect(fetchMock.mock.calls.some(([url, request]) => (String(url).endsWith("/tasks/wait-1/retry") || String(url).endsWith("/todos/wait-1/retry")) && request.method === "POST")).toBe(true);
+    await act(async () => button(t("assistant-tasks.cancel_start"))!.click());
+    expect(fetchMock.mock.calls.some(([url, request]) => String(url).endsWith("/todos/wait-1") &&
+      request.method === "PATCH" && request.body === JSON.stringify({ done: true }))).toBe(true);
+  });
+
   it("shows both confirmed handoffs in the tray and the same receiving to-do in the detail", async () => {
     const at = new Date(NOW - 61 * 60_000).toISOString();
     const until = new Date(NOW + 60 * 60_000).toISOString();
@@ -139,7 +163,8 @@ describe("task wait information", () => {
     await render(todo);
     const info = host.querySelector<HTMLElement>('[data-task-wait-info="wait-1"]')!;
     expect(info.dataset.waitKind).toBe("external_event");
-    expect(text("[data-wait-target]")).toBe(`${t("task-wait.kind_external_event")}${t("task-wait.target", { target: "Read-only permission prompt already sent" })}`);
+    expect(text("[data-wait-target]")).toBe(t("task-wait.summary_external_event", { target: "Read-only permission prompt already sent" }));
+    expect(text("[data-wait-target]")).not.toContain("External change:");
     expect([...host.querySelectorAll<HTMLAnchorElement>("[data-wait-source]")].map(a => a.href)).toEqual(["https://example.test/connector/permissions/4"]);
     expect(text("[data-wait-wake]")).toContain("The connector's preflight passes");
     expect(info.textContent).toContain(t("task-wait.fallback", { time: formatDate("2026-11-16T12:00:00.000Z", { dateStyle: "medium", timeStyle: "short" }) }));
@@ -436,7 +461,7 @@ describe("TodoWait wire fixtures", () => {
     await render(makeTodo({ kind: "date", target: "Earlier target" }, { wait: {
       kind: "future_kind", waiting_on: "Upstream event", pr_blockers: ["future_blocker"],
     } }));
-    expect(text("[data-wait-target]")).toBe("Waiting: Upstream event");
+    expect(text("[data-wait-target]")).toBe("Waiting on Upstream event");
     expect(host.textContent).not.toMatch(/future_kind|future_blocker|Earlier target/);
   });
 
@@ -452,5 +477,466 @@ describe("TodoWait wire fixtures", () => {
   it.each([undefined, null])("keeps recorded evidence when wait is %s", async (wait) => {
     await render(makeTodo({ kind: "external_event", target: "Earlier target" }, { wait }));
     expect(text("[data-wait-target]")).toContain("Earlier target");
+  });
+});
+
+describe("ParkedTaskRows parent-child deduplication and folding", () => {
+  const parkedTodo = (id: string, title: string, since: string, extra: Record<string, unknown> = {}): Todo => {
+    const evidence = { kind: "external_event", target: `${title} target`, wake: `${title} resumes` };
+    return {
+      id,
+      title,
+      origin: "conversation-1",
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: since,
+      supervision: {
+        supervisor: "conversation-1",
+        state: "parked",
+        reviews: [{ at: since, verdict: "parked", parks: 1, evidence }],
+        parked: {
+          reason: `Waiting for ${title}`,
+          until: "2026-11-20T12:00:00Z",
+          waiting_on: "external_event",
+          count: 1,
+          evidence,
+        },
+      },
+      ...extra,
+    } as Todo;
+  };
+
+  it("folds parked part_of subtasks under their parked parent by default and toggles expansion across locales", async () => {
+    const parent = parkedTodo("parent-1", "Parent release", "2026-11-17T08:00:00Z");
+    const childOlder = parkedTodo("child-z-older", "Subtask A", "2026-11-17T09:00:00Z", {
+      part_of: "parent-1",
+      wait: { kind: "pr_merge", waiting_on: "PR #123", since: "2026-11-17T09:00:00Z", url: "https://github.com/example/demo/pull/123" },
+    });
+    const childNewer = parkedTodo("child-a-newer", "Subtask B", "2026-11-17T10:00:00Z", {
+      part_of: "parent-1",
+      wait: { kind: "date", waiting_on: "2026-12-08 00:06", since: "2026-11-17T10:00:00Z", wake_condition: "Recheck release gate" },
+    });
+    const entries = assistantEntries({
+      conversation: "conversation-1",
+      main: "conversation-1",
+      todos: [childNewer, parent, childOlder],
+      sessions: [],
+      interactions: [],
+      plans: {},
+      feed: [],
+      now: NOW,
+    });
+    // Canonical entries.parked membership remains untouched.
+    expect(entries.parked).toHaveLength(3);
+
+    await act(async () => root.render(<ParkedTaskRows items={entries.parked} todos={[childNewer, parent, childOlder]} />));
+
+    // Collapsed by default: only the parent row is visible.
+    expect([...host.querySelectorAll("[data-parked-task-row]")].map((r) => r.getAttribute("data-parked-task-row")))
+      .toEqual(["parent-1"]);
+    const toggle = host.querySelector<HTMLButtonElement>('[data-parked-subtasks-toggle="parent-1"]')!;
+    expect(toggle).not.toBeNull();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toContain("2 subtasks");
+    expect(host.querySelector('[data-parked-subtasks="parent-1"]')).toBeNull();
+
+    // Expand subtasks on demand.
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const nested = host.querySelector<HTMLElement>('[data-parked-subtasks="parent-1"]')!;
+    expect(nested).not.toBeNull();
+    // the toggle controls the shared fold's body, which holds the list (DisclosureBody, #24685)
+    expect(toggle.getAttribute("aria-controls")).toBe(nested.parentElement?.id);
+    // Ordered deterministically by wait age (older first).
+    expect([...nested.querySelectorAll("[data-parked-task-row]")].map((r) => r.getAttribute("data-parked-task-row")))
+      .toEqual(["child-z-older", "child-a-newer"]);
+    // Child PR marker and natural wait summaries are preserved.
+    expect(nested.querySelector('[data-pr-waiting-row="child-z-older"]')).not.toBeNull();
+    expect(nested.querySelector('[data-task-wait-info="child-z-older"] [data-wait-target]')?.textContent)
+      .toBe("Waiting for PR #123 to merge");
+    expect(nested.querySelector('[data-task-wait-info="child-a-newer"] [data-wait-target]')?.textContent)
+      .toBe("Auto-recheck Dec 8, 00:06");
+
+    // Expanding a child's wait details works independently without collapsing the subtask list.
+    await act(async () => nested.querySelector<HTMLButtonElement>('[data-task-wait-info="child-a-newer"] [data-wait-toggle]')!.click());
+    expect(nested.querySelector('[data-task-wait-info="child-a-newer"] [data-wait-wake]')?.textContent)
+      .toContain("Recheck release gate");
+
+    // Collapse subtasks again: the shared fold glides shut and its list leaves the page once it has (its transitionend,
+    // or Collapse's fallback a moment later where jsdom fires none), as SidebarBoundedFold.test.tsx waits for it.
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await vi.waitFor(() => expect(host.querySelector('[data-parked-subtasks="parent-1"]')).toBeNull(), { timeout: 5000 });
+
+    // Verify zh-Hans and ja labels as well.
+    await initI18n("zh-Hans");
+    await act(async () => root.render(<ParkedTaskRows items={entries.parked} todos={[childNewer, parent, childOlder]} />));
+    expect(host.querySelector('[data-parked-subtasks-toggle="parent-1"]')?.textContent).toContain("含 2 项子任务");
+    expect(host.querySelector('[data-task-wait-info="parent-1"] [data-wait-target]')?.textContent).toBe("等 Parent release target");
+
+    await initI18n("ja");
+    await act(async () => root.render(<ParkedTaskRows items={entries.parked} todos={[childNewer, parent, childOlder]} />));
+    expect(host.querySelector('[data-parked-subtasks-toggle="parent-1"]')?.textContent).toContain("サブタスク 2 件");
+    expect(host.querySelector('[data-task-wait-info="parent-1"] [data-wait-target]')?.textContent).toBe("Parent release target 待ち");
+  });
+
+  it("keeps orphan parked subtasks top-level when their parent is not parked", async () => {
+    const activeParent: Todo = {
+      id: "parent-done",
+      title: "Completed parent",
+      origin: "conversation-1",
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: "2026-11-17T08:00:00Z",
+      done_at: "2026-11-17T08:00:00Z",
+    };
+    const orphan = parkedTodo("orphan-child", "Standalone parked subtask", "2026-11-17T09:00:00Z", {
+      part_of: "parent-done",
+    });
+    const entries = assistantEntries({
+      conversation: "conversation-1",
+      main: "conversation-1",
+      todos: [activeParent, orphan],
+      sessions: [],
+      interactions: [],
+      plans: {},
+      feed: [],
+      now: NOW,
+    });
+    expect(entries.parked).toHaveLength(1);
+
+    await act(async () => root.render(<ParkedTaskRows items={entries.parked} todos={[activeParent, orphan]} />));
+    expect([...host.querySelectorAll("[data-parked-task-row]")].map((r) => r.getAttribute("data-parked-task-row")))
+      .toEqual(["orphan-child"]);
+    expect(host.querySelector("[data-parked-subtasks-toggle]")).toBeNull();
+  });
+
+  it("folds multi-level descendants under the visible parked ancestor, an idle middle parent with them", async () => {
+    const grandparent = parkedTodo("gp", "Grandparent goal", "2026-11-17T07:00:00Z");
+    const middleUnparked: Todo = {
+      id: "mid",
+      title: "Middle task with nothing at work",
+      part_of: "gp",
+      origin: "conversation-1",
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: "2026-11-17T08:00:00Z",
+    };
+    const grandchild = parkedTodo("gc", "Grandchild step", "2026-11-17T09:00:00Z", { part_of: "mid" });
+    const entries = assistantEntries({
+      conversation: "conversation-1",
+      main: "conversation-1",
+      todos: [grandparent, middleUnparked, grandchild],
+      sessions: [],
+      interactions: [],
+      plans: {},
+      feed: [],
+      now: NOW,
+    });
+    // the idle middle task waits with its parked parent (#24770): not an In progress row
+    expect(entries.parked.map((i) => i.key).sort()).toEqual(["task:gc", "task:gp", "task:mid"]);
+    expect(entries.running).toEqual([]);
+
+    await act(async () => root.render(<ParkedTaskRows items={entries.parked} todos={[grandparent, middleUnparked, grandchild]} />));
+    expect([...host.querySelectorAll("[data-parked-task-row]")].map((r) => r.getAttribute("data-parked-task-row")))
+      .toEqual(["gp"]);
+    const toggle = host.querySelector<HTMLButtonElement>('[data-parked-subtasks-toggle="gp"]')!;
+    expect(toggle.textContent).toContain("2 subtasks");
+    await act(async () => toggle.click());
+    // the middle task has no wait start, so it comes last
+    expect([...host.querySelectorAll('[data-parked-subtasks="gp"] [data-parked-task-row]')].map((r) => r.getAttribute("data-parked-task-row")))
+      .toEqual(["gc", "mid"]);
+  });
+
+  it("folds a parked grandchild across a middle parent that is at work, which stays In progress", async () => {
+    const grandparent = parkedTodo("gp", "Grandparent goal", "2026-11-17T07:00:00Z");
+    const middleWorking: Todo = {
+      id: "mid",
+      title: "Middle running task",
+      part_of: "gp",
+      origin: "conversation-1",
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: "2026-11-17T08:00:00Z",
+      agents: [{ machine_id: "m1", session_id: "s-mid", linked_at: "2026-11-17T08:00:00Z" }],
+    };
+    const grandchild = parkedTodo("gc", "Grandchild step", "2026-11-17T09:00:00Z", { part_of: "mid" });
+    const todos = [grandparent, middleWorking, grandchild];
+    const entries = assistantEntries({
+      conversation: "conversation-1",
+      main: "conversation-1",
+      todos,
+      sessions: [{ machine_id: "m1", session_id: "s-mid", title: "Middle", cwd: "/work", state: "working", status: "working", updated_at: "2026-11-17T11:00:00Z" } as never],
+      interactions: [],
+      plans: {},
+      feed: [],
+      now: NOW,
+    });
+    expect(entries.parked.map((i) => i.key).sort()).toEqual(["task:gc", "task:gp"]);
+    expect(entries.running.map((i) => i.key)).toEqual(["task:mid"]);
+
+    await act(async () => root.render(<ParkedTaskRows items={entries.parked} todos={todos} />));
+    expect([...host.querySelectorAll("[data-parked-task-row]")].map((r) => r.getAttribute("data-parked-task-row")))
+      .toEqual(["gp"]);
+    expect(host.querySelector('[data-parked-subtasks-toggle="gp"]')!.textContent).toContain("1 subtask");
+  });
+
+  it("defends against self-references and part_of cycles without looping or dropping parked tasks", async () => {
+    const selfRef = parkedTodo("self-1", "Self-referencing task", "2026-11-17T07:00:00Z", { part_of: "self-1" });
+    const cycA = parkedTodo("cyc-a", "Cycle A", "2026-11-17T08:00:00Z", { part_of: "cyc-b" });
+    const cycB = parkedTodo("cyc-b", "Cycle B", "2026-11-17T09:00:00Z", { part_of: "cyc-a" });
+    const tail = parkedTodo("tail-1", "Tail into cycle", "2026-11-17T10:00:00Z", { part_of: "cyc-a" });
+    const allTodos = [selfRef, cycA, cycB, tail];
+    const entries = assistantEntries({
+      conversation: "conversation-1",
+      main: "conversation-1",
+      todos: allTodos,
+      sessions: [],
+      interactions: [],
+      plans: {},
+      feed: [],
+      now: NOW,
+    });
+    const groups = groupParkedTasks(entries.parked, NOW, allTodos);
+    expect(groups.map((g) => g.item.todo.id)).toEqual(["self-1", "cyc-a", "cyc-b"]);
+    expect(groups.find((g) => g.item.todo.id === "cyc-a")?.subtasks.map((s) => s.todo.id)).toEqual(["tail-1"]);
+    const totalCount = groups.reduce((n, g) => n + 1 + g.subtasks.length, 0);
+    expect(totalCount).toBe(4);
+
+    await act(async () => root.render(<ParkedTaskRows items={entries.parked} todos={allTodos} />));
+    expect([...host.querySelectorAll("[data-parked-task-row]")].map((r) => r.getAttribute("data-parked-task-row")))
+      .toEqual(["self-1", "cyc-a", "cyc-b"]);
+  });
+});
+
+describe("watch evidence", () => {
+  it("renders a typed failure message as inert text", async () => {
+    const todo = makeTodo(undefined, { wait: { kind: "external_event", watch: {
+      park_at: new Date(NOW).toISOString(), machine: "computer", command: "check-build", interval_s: 60, timeout_s: 10, trigger: "changed", exit_code: 0, risk: "low",
+      observation: { checked_at: new Date(NOW).toISOString(), failure: {code: "unavailable", message: "<script>offline</script>"}, failures: 1 },
+    } } });
+    await render(todo);
+    expect(text("[data-watch-result]")).toContain("<script>offline</script>");
+    expect(host.querySelector("[data-watch-result] script")).toBeNull();
+  });
+  it("shows the current result and discloses technical details with command details collapsed", async () => {
+    const todo = makeTodo(undefined, { wait: { kind: "external_event", wake_condition: "The build completes", watch: {
+      park_at: new Date(NOW).toISOString(), machine: "computer", command: "check-build", interval_s: 60, timeout_s: 10, trigger: "exit_code", exit_code: 0, risk: "low",
+      observation: { checked_at: new Date(NOW).toISOString(), result: { exit_code: 1, output_hash: "abc", summary: "Still building" }, failures: 2, hit: false },
+    } } });
+    await render(todo);
+    expect(text("[data-watch-summary]")).toContain("Still building");
+    expect(text("[data-watch-summary]")).toContain("The build completes");
+    expect(text("[data-watch-summary]")).toContain("computer");
+    expect(host.querySelector("[data-watch-details] > button")?.getAttribute("aria-expanded")).toBe("false");
+    expect(text("[data-watch-details]")).not.toContain("check-build");
+    await openWatchDetails();
+    expect(text("[data-watch-details]")).toContain("check-build");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("watch controls", () => {
+  const watch = { park_at: "2026-11-17T11:00:00Z", machine: "computer", command: "check-build", interval_s: 60, timeout_s: 10, trigger: "changed", exit_code: 0, risk: "low" };
+  it("uses the projected review identity, prevents duplicates, and accepts an empty 202", async () => {
+    let finish!: (response: Response) => void;
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    await render(makeTodo(undefined, { wait: { kind: "external_event", watch } }));
+    const check = host.querySelector<HTMLButtonElement>('[data-testid="watch-check"]')!;
+    await act(async () => { check.click(); check.click(); });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, options] = fetchMock.mock.calls[0];
+    // Wave 1 (#34278): the Core /tasks twin is tried first.
+    expect(String(url)).toContain("/api/v1/tasks/wait-1/watch/check");
+    expect(JSON.parse(options.body)).toEqual({ park_at: watch.park_at });
+    expect(check.disabled).toBe(true);
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="watch-stop"]')!.disabled).toBe(true);
+    await act(async () => finish(new Response(null, { status: 202 })));
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("Check requested");
+    expect(check.disabled).toBe(false);
+  });
+  it("stamps a non-default owner manager on the /tasks watch write (#34278 P2 ownership)", async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 202 }));
+    await render(makeTodo(undefined, { manager: "release-manager", wait: { kind: "external_event", watch } }));
+    const check = host.querySelector<HTMLButtonElement>('[data-testid="watch-check"]')!;
+    await act(async () => check.click());
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain("/api/v1/tasks/wait-1/watch/check");
+    const headers = new Headers(options.headers);
+    expect(headers.get("X-Persona-Manager")).toBe("release-manager");
+  });
+  it("restores a stopped watch from the hub after remount and keeps its condition and command", async () => {
+    const todo = makeTodo(undefined, { wait: { kind: "external_event", wake_condition: "The build completes", watch } });
+    todo.supervision!.parked!.watch_stopped = true;
+    await render(todo);
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("Watch stopped");
+    expect(host.querySelector('[data-testid="watch-check"]')).toBeNull();
+    expect(host.querySelector('[data-testid="watch-stop"]')).toBeNull();
+    expect(text("[data-watch-summary]")).toContain("The build completes");
+    await openWatchDetails();
+    expect(text("[data-watch-details]")).toContain(watch.command);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render(JSON.parse(JSON.stringify(todo)));
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("Watch stopped");
+    expect(host.querySelector('[data-testid="watch-check"]')).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it("does not carry an accepted stop into a newer parked review", async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    await render(makeTodo(undefined, { wait: { kind: "external_event", watch } }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="watch-stop"]')!.click());
+    expect(host.querySelector('[data-testid="watch-check"]')).toBeNull();
+    await render(makeTodo(undefined, { wait: { kind: "external_event", watch: { ...watch, park_at: "2026-11-18T11:00:00Z" } } }));
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="watch-check"]')?.disabled).toBe(false);
+    expect(host.textContent).not.toContain("Watch stopped");
+  });
+  it("uses the typed stopped projection without requiring legacy supervision", async () => {
+    const todo = makeTodo(undefined, { wait: { kind: "external_event", watch: { ...watch, stopped: true } } });
+    delete todo.supervision;
+    await render(todo);
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("Watch stopped");
+    expect(host.querySelector('[data-testid="watch-check"]')).toBeNull();
+    expect(host.querySelector('[data-testid="watch-stop"]')).toBeNull();
+    const resumed = makeTodo(undefined, { wait: { kind: "external_event", watch: { ...watch, stopped: false } } });
+    resumed.supervision!.parked!.watch_stopped = true;
+    await render(resumed);
+    expect(host.querySelector('[data-testid="watch-check"]')).not.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it("shows stop failures and allows retry, then accepts 204", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("Review changed", { status: 409 })).mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await render(makeTodo(undefined, { wait: { kind: "external_event", watch } }));
+    const stop = host.querySelector<HTMLButtonElement>('[data-testid="watch-stop"]')!;
+    await act(async () => stop.click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Review changed");
+    expect(stop.disabled).toBe(false);
+    await act(async () => stop.click());
+    expect(String(fetchMock.mock.calls[1][0])).toContain("/watch/stop");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("Watch stopped");
+    expect(host.querySelector('[data-testid="watch-check"]')).toBeNull();
+    expect(host.querySelector('[data-testid="watch-stop"]')).toBeNull();
+  });
+});
+
+describe("existing waiting conditions", () => {
+  it.each([
+    ["pr_event", "merge_review", "The pull request merges"],
+    ["deploy_contains", "external_event", "The hub runs the approved revision"],
+    ["person_reply", "person_reply", "The recipient replies"],
+    ["date", "date", "The scheduled date arrives"],
+  ] as const)("keeps %s visible without borrowing a stale watch", async (_binding, kind, condition) => {
+    await render(makeTodo({ kind: "watch", wake: "Old watch", watch: { command: "old-command" } }, {
+      wait: { kind, waiting_on: "Current target", wake_condition: condition },
+    }));
+    expect(text("[data-wait-wake]")).toContain(condition);
+    expect(host.querySelector("[data-watch-summary]")).toBeNull();
+    expect(host.textContent).not.toContain("old-command");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("parked row touch-hit layout and wait summary hierarchy", () => {
+  it("keeps wait age and overdue label outside the truncated summary container so long summaries never hide them", async () => {
+    const todo = makeTodo(undefined, {
+      id: "long-wait",
+      title: "Track upstream runtime migration",
+      wait: {
+        kind: "external_event",
+        waiting_on: "Very long upstream dependency description that would otherwise truncate and hide the elapsed waiting duration completely on narrower viewports",
+        since: new Date(NOW - 3 * 3600_000).toISOString(),
+        until: new Date(NOW - 10 * 60_000).toISOString(),
+        wake_condition: "Upstream merges",
+      },
+    });
+    await act(async () => root.render(<TaskWaitInfo todo={todo} />));
+    const targetSpan = host.querySelector("[data-wait-target]")!.parentElement!;
+    const age = host.querySelector("[data-wait-age]")!;
+    const due = host.querySelector("[data-wait-due]")!;
+    expect(targetSpan.className).toContain("truncate");
+    expect(targetSpan.contains(age)).toBe(false);
+    expect(age.className).toContain("shrink-0");
+    expect(due.className).toContain("shrink-0");
+  });
+
+  it("uses touch-hit instead of pointer-coarse:min-h-11 on parked row controls and scopes details card surface to collapsible mode", async () => {
+    const parent = makeTodo({
+      kind: "person_reply",
+      target: "External milestone",
+      wake: "Milestone reaches ready",
+      contact,
+      url: "https://example.test/evidence/9",
+    }, {
+      id: "parent-touch",
+      title: "Parent parked item",
+    });
+    const child = makeTodo(undefined, {
+      id: "child-touch",
+      part_of: "parent-touch",
+      title: "Child parked item",
+      wait: {
+        kind: "external_event",
+        waiting_on: "Child blocker",
+        since: new Date(NOW - 3600_000).toISOString(),
+      },
+    });
+    const entries = assistantEntries({
+      conversation: "conversation-1",
+      main: "conversation-1",
+      todos: [parent, child],
+      sessions: [],
+      interactions: [],
+      plans: {},
+      feed: [],
+      now: NOW,
+    });
+    await act(async () => root.render(<ParkedTaskRows items={entries.parked} todos={[parent, child]} />));
+
+    const row = host.querySelector<HTMLElement>("[data-parked-task-row=\"parent-touch\"]")!;
+    const titleBtn = row.querySelector<HTMLButtonElement>("button")!;
+    const subtaskToggle = row.querySelector<HTMLButtonElement>("[data-parked-subtasks-toggle=\"parent-touch\"]")!;
+    const waitToggle = row.querySelector<HTMLButtonElement>("[data-wait-toggle]")!;
+
+    for (const el of [titleBtn, subtaskToggle, waitToggle]) {
+      expect(el.className).toContain("touch-hit");
+      expect(el.className).not.toContain("pointer-coarse:min-h-11");
+    }
+    expect(titleBtn.className).not.toContain("truncate");
+    expect(titleBtn.querySelector("span")?.className).toContain("truncate");
+
+    await act(async () => waitToggle.click());
+    const collapsibleDetails = row.querySelector<HTMLElement>("[data-wait-details]")!;
+    expect(collapsibleDetails.className).toContain("border-l-2");
+    expect(collapsibleDetails.className).toContain("bg-field/45");
+    expect(row.querySelector<HTMLElement>("[data-wait-contact]")!.className).not.toContain("pointer-coarse:min-h-11");
+    expect(row.querySelector<HTMLElement>("[data-wait-source]")!.className).not.toContain("pointer-coarse:min-h-11");
+
+    // Expanded mode (e.g. TodoDetail / FocusBanner / ReviewChecklist) should not add a nested surface wrapper.
+    await render(parent);
+    const expandedDetails = host.querySelector<HTMLElement>("[data-wait-details]")!;
+    expect(expandedDetails.className).not.toContain("border-l-2");
+    expect(expandedDetails.className).not.toContain("bg-field/45");
+  });
+
+  it("keeps collapsed todo_handoff target link touch-hit unclipped by truncating only inside its inner span", async () => {
+    const todo = makeTodo(undefined, {
+      id: "handoff-touch",
+      title: "Release gate",
+      wait: {
+        kind: "todo_handoff",
+        waiting_on: "Release verification",
+        handoff_todo_id: "todo-downstream",
+        handoff_title: "Very long downstream release verification checklist title",
+        since: new Date(NOW - 3600_000).toISOString(),
+        wake_condition: "Verification finishes",
+      },
+    });
+    await act(async () => root.render(<TaskWaitInfo todo={todo} />));
+    const link = host.querySelector<HTMLAnchorElement>("[data-wait-target]")!;
+    expect(link.tagName).toBe("A");
+    expect(link.className).toContain("touch-hit");
+    expect(link.className).not.toContain("truncate");
+    expect(link.querySelector("span")?.className).toContain("truncate");
+    for (let ancestor = link.parentElement; ancestor && ancestor !== host; ancestor = ancestor.parentElement) {
+      expect(ancestor.className).not.toContain("truncate");
+      expect(ancestor.className).not.toContain("overflow-hidden");
+    }
   });
 });

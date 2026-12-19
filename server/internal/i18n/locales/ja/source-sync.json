@@ -1,0 +1,12 @@
+{
+  "heading": "ソースの同期",
+  "behind": "{source}の同期が遅れています。{repair}を開いてください（{entry}）。",
+  "reconnect": "{repair}で{source}を再接続してください（{entry}）。",
+  "mail": "メール",
+  "lark": "Lark 同期",
+  "subscription": "購読ソース",
+  "connector": "接続済みのソース",
+  "inbox_settings": "設定の「受信トレイのソース」",
+  "lark_settings": "設定の「コネクター › Lark ボット」",
+  "mail_settings": "設定の「コネクター › メール」"
+}

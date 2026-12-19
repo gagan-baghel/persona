@@ -68,6 +68,8 @@ export function useLarkOutbox(feed: string, ol: number | undefined, update: Upda
   const pending = useRef(new Map<string, LarkOutgoing>());
   // previews of pictures sent: their local messages still show them until the hub's copy comes
   const sent = useRef<LarkAttachment[]>([]);
+  const discarded = useRef(new WeakSet<LarkOutgoing>());
+  const scopeRef = useRef(0);
   const queue = useRef<Promise<void>>(Promise.resolve());
   const updateRef = useRef(update);
   updateRef.current = update;
@@ -81,6 +83,7 @@ export function useLarkOutbox(feed: string, ol: number | undefined, update: Upda
     const map = pending.current;
     const done = sent.current;
     return () => {
+      scopeRef.current++;
       releaseLarkAttachments([...map.values()].flatMap((o) => (o.attachment ? [o.attachment] : [])));
       releaseLarkAttachments(done);
       map.clear();
@@ -92,9 +95,11 @@ export function useLarkOutbox(feed: string, ol: number | undefined, update: Upda
     updateRef.current((list) => list.map((m) => (m.client_id === clientID && m.id.startsWith("temp-") ? { ...m, ...patch } : m)));
   }, []);
 
-  const run = useCallback(async (o: LarkOutgoing) => {
+  const run = useCallback(async (o: LarkOutgoing, gen: number) => {
+    if (discarded.current.has(o)) return;
     try {
       const r = await deliver(feed, o, ol, manager);
+      if (scopeRef.current !== gen || discarded.current.has(o)) return;
       // a file taken without a message id stays as it is: sent, nothing to send again
       const id = r.message_id;
       updateRef.current((list) => (id && list.some((m) => m.id === id)
@@ -106,37 +111,53 @@ export function useLarkOutbox(feed: string, ol: number | undefined, update: Upda
         if (o.attachment) sent.current.push(o.attachment);
       }
     } catch (e) {
-      const unknown = o.attachment?.kind === "file" && fileOutcomeUnknown(e);
-      mark(o.clientID, { sending: false, failed: true, local_state: unknown ? "unknown" : "failed" });
+      if (discarded.current.has(o)) return;
+      if (scopeRef.current === gen) {
+        const unknown = o.attachment?.kind === "file" && fileOutcomeUnknown(e);
+        mark(o.clientID, { sending: false, failed: true, local_state: unknown ? "unknown" : "failed" });
+      }
       toast(t("inbox-larkthread.send_failed", { error: errorText(e) }), "error");
     }
   }, [feed, ol, manager, mark]);
 
   /** Draws them at once and sends them in order, after whatever is still going out. */
   const send = useCallback((outs: LarkOutgoing[]) => {
+    const gen = scopeRef.current;
     const list = currentRef.current();
     const local: LarkMessage[] = [];
     for (const o of outs) {
+      discarded.current.delete(o);
       pending.current.set(o.clientID, o);
       local.push(localMessage(o, nextLarkPosition([...list, ...local])));
     }
     updateRef.current((have) => [...have, ...local.filter((m) => !have.some((x) => x.id === m.id))]);
-    for (const o of outs) queue.current = queue.current.then(() => run(o));
+    for (const o of outs) queue.current = queue.current.then(() => run(o, gen));
     return queue.current;
   }, [run]);
 
   const retry = useCallback((m: LarkMessage) => {
-    const o = (m.client_id && pending.current.get(m.client_id)) || {
-      clientID: m.client_id || newClientID(), text: m.text ?? "", route: { replyTo: m.reply_to?.id },
-    };
+    const gen = scopeRef.current;
+    const existing = m.client_id ? pending.current.get(m.client_id) : undefined;
+    const clientID = existing?.clientID ?? m.client_id ?? newClientID();
+    const route: LarkAttachmentRoute = m.thread_id
+      ? { replyTo: m.reply_to?.id ?? m.thread_id, thread: true, threadRoot: m.thread_id }
+      : { replyTo: m.reply_to?.id };
+    const o: LarkOutgoing = existing ?? { clientID, text: m.text ?? "", route };
+    discarded.current.delete(o);
     pending.current.set(o.clientID, o);
-    mark(o.clientID, { sending: true, failed: false, local_state: undefined });
-    queue.current = queue.current.then(() => run(o));
+    if (m.client_id) {
+      mark(o.clientID, { sending: true, failed: false, local_state: undefined });
+    } else {
+      updateRef.current((list) => list.map((x) => (x.id === m.id
+        ? { ...x, client_id: o.clientID, sending: true, failed: false, local_state: undefined } : x)));
+    }
+    queue.current = queue.current.then(() => run(o, gen));
     return queue.current;
   }, [mark, run]);
 
   const discard = useCallback((m: LarkMessage) => {
     const o = m.client_id ? pending.current.get(m.client_id) : undefined;
+    if (o) discarded.current.add(o);
     if (o?.attachment) releaseLarkAttachments([o.attachment]);
     if (m.client_id) pending.current.delete(m.client_id);
     updateRef.current((list) => list.filter((x) => x.id !== m.id));
@@ -146,9 +167,11 @@ export function useLarkOutbox(feed: string, ol: number | undefined, update: Upda
   const check = useCallback(async (m: LarkMessage) => {
     const read = newestRef.current;
     if (!read) return;
+    const gen = scopeRef.current;
     try {
       const fresh = await read();
-      const found = fresh.find((x) => x.client_id === m.client_id && !x.id.startsWith("temp-"));
+      if (scopeRef.current !== gen) return;
+      const found = m.client_id ? fresh.find((x) => x.client_id === m.client_id && !x.id.startsWith("temp-")) : undefined;
       if (found) {
         discard(m);
         updateRef.current((list) => (list.some((x) => x.id === found.id) ? list : [...list, found]));
@@ -157,6 +180,7 @@ export function useLarkOutbox(feed: string, ol: number | undefined, update: Upda
         toast(t("inbox-larkthread.check_missing"), "error");
       }
     } catch (e) {
+      if (scopeRef.current !== gen) return;
       toast(errorText(e), "error");
     }
   }, [discard]);

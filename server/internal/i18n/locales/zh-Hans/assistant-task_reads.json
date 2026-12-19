@@ -1,5 +1,6 @@
 {
   "contracts_unavailable": "此助手暂不支持查看任务。",
   "not_found": "此任务已不存在。",
-  "revision_unavailable": "暂时无法检查任务列表是否有更新。"
+  "revision_unavailable": "暂时无法检查任务列表是否有更新。",
+  "search_unavailable": "这个助手暂时还不能搜索全部任务，先在已加载的任务里找。"
 }

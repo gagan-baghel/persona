@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -5,11 +7,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
-	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -23,9 +24,9 @@ func TestDispatchedAgentKnowledge(t *testing.T) {
 	store := &memStore{}
 	s := withSettings(t, hub, New(Options{
 		Hub: hub, Devices: newFleetDevs(), Store: func() Store { return store },
-		Logf: testLogf(t), KB: &KBOptions{Dir: archive},
+		Logf: testLogf(t), KB: &knowledge.Options{Dir: archive},
 	}))
-	t.Cleanup(s.kbEnd)
+	t.Cleanup(s.knowledge.End)
 
 	task, err := s.createTodo(ctx, "Cross-project lookup", "", "assistant-session", "")
 	if err != nil {
@@ -89,7 +90,6 @@ func TestDispatchedAgentKnowledge(t *testing.T) {
 	const query = "synthesis"
 	const project = "projects/other-project/agent-notes.md"
 	const topic = "topics/release-practices/agent-notes.md"
-	const emptySearch = `{"paths":[],"truncated":false}`
 	find := func(t *testing.T, args map[string]string) proto.ToolResult {
 		return call(t, "mac", "worker", assistantwire.KBAgentSearch, args)
 	}
@@ -104,50 +104,13 @@ func TestDispatchedAgentKnowledge(t *testing.T) {
 		}
 	}
 
-	t.Run("private by default", func(t *testing.T) {
-		const private = "synthesis private source"
-		for _, path := range []string{
-			"projects/other-project/summary.md", "projects/other-project/log.md",
-			"projects/other-project/meta.json", "projects/other-project/memory.jsonl",
-			"topics/release-practices/summary.md", "topics/release-practices/points.json",
-			"projects/unshared/agent-notes.md.bak", "projects/.trash/agent-notes.md",
-			"chats/source/agent-notes.md", "mail/source/agent-notes.md", "recordings/source/agent-notes.md",
-			"people/source/agent-notes.md", "docs/source/agent-notes.md", "other/source/agent-notes.md",
-		} {
-			write(t, path, private)
-			if !read(t, path).IsError {
-				t.Errorf("read exposed %s", path)
-			}
-		}
-		assertResult(t, find(t, map[string]string{"query": query}), emptySearch)
-		for _, scope := range []string{"chats", "mail", "recordings", "people", "docs", "other"} {
-			if !find(t, map[string]string{"query": query, "scope": scope}).IsError {
-				t.Errorf("search accepted disallowed scope %s", scope)
-			}
-		}
-		for _, name := range []string{"kb_search", "kb_get", "kb_list", "kb_update"} {
-			if !call(t, "mac", "worker", name, map[string]string{"kind": "chats", "id": "source", "query": query}).IsError {
-				t.Errorf("called unrestricted tool %s", name)
-			}
-		}
-	})
-
 	t.Run("publish, search, read and revoke", func(t *testing.T) {
-		projectNote := write(t, project, "# Project synthesis\n- Timeline: shipped a bounded rollout.")
+		write(t, project, "# Project synthesis\n- Timeline: shipped a bounded rollout.")
 		write(t, topic, "# Topic synthesis\n- Use a dry run before a rollout.")
 		assertResult(t, find(t, map[string]string{"query": "SYNTHESIS"}), `{"paths":["`+project+`","`+topic+`"],"truncated":false}`)
 		assertResult(t, find(t, map[string]string{"query": query, "scope": "topics"}), `{"paths":["`+topic+`"],"truncated":false}`)
 		assertResult(t, read(t, project), "# Project synthesis\n- Timeline: shipped a bounded rollout.")
 		assertResult(t, read(t, topic), "# Topic synthesis\n- Use a dry run before a rollout.")
-		for _, path := range []string{
-			"projects/../chats/source/agent-notes.md", "projects/other-project/../other-project/agent-notes.md",
-			"projects//other-project/agent-notes.md", `projects\other-project\agent-notes.md`,
-			"/" + project, "projects/%2e%2e/agent-notes.md",
-		} {
-			if !read(t, path).IsError {
-				t.Errorf("read accepted non-canonical path %q", path)
-			}
-		}
 
 		for _, caller := range [][2]string{{"mac", ""}, {"mac", "unlinked"}, {"mac", "worker-guest"}} {
 			machine, session := caller[0], caller[1]
@@ -161,6 +124,11 @@ func TestDispatchedAgentKnowledge(t *testing.T) {
 				t.Errorf("%v used a private knowledge tool", caller)
 			}
 		}
+		setSettings(t, s, func(v *Settings) { v.AgentBackgroundSearch = new(true) })
+		defer setSettings(t, s, func(v *Settings) { v.AgentBackgroundSearch = nil })
+		if !call(t, "mac", "unlinked", assistantwire.KBAgentSearch, map[string]string{"query": query}).IsError {
+			t.Fatal("background search accepted an unlinked agent")
+		}
 		// A computer carrying legacy work metadata gets the same agent knowledge tools as a personal computer.
 		for _, name := range agentKnowledgeToolNames {
 			if !slices.ContainsFunc(tools(t, "work", "worker"), func(tool proto.Tool) bool { return tool.Name == name }) {
@@ -170,54 +138,6 @@ func TestDispatchedAgentKnowledge(t *testing.T) {
 		assertResult(t, call(t, "work", "worker", assistantwire.KBAgentRead, map[string]string{"path": project}), "# Project synthesis\n- Timeline: shipped a bounded rollout.")
 		assertResult(t, call(t, "work", "worker", assistantwire.KBAgentSearch, map[string]string{"query": query, "scope": "topics"}), `{"paths":["`+topic+`"],"truncated":false}`)
 
-		if err := os.Remove(projectNote); err != nil {
-			t.Fatal(err)
-		}
-		if !read(t, project).IsError {
-			t.Error("removed note remained readable")
-		}
-		assertResult(t, find(t, map[string]string{"query": query, "scope": "projects"}), emptySearch)
 	})
 
-	t.Run("links do not publish source content", func(t *testing.T) {
-		source := filepath.Join(archive, "recordings", "source", "agent-notes.md")
-		noteDir := filepath.Join(archive, "projects", "linked-file")
-		if err := os.Mkdir(noteDir, 0700); err != nil {
-			t.Fatal(err)
-		}
-		link := filepath.Join(noteDir, "agent-notes.md")
-		if err := os.Link(source, link); err != nil {
-			t.Fatal(err)
-		}
-		if !read(t, "projects/linked-file/agent-notes.md").IsError {
-			t.Error("read followed a hard link to a recording")
-		}
-		if err := os.Remove(link); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(source, link); err == nil {
-			if !read(t, "projects/linked-file/agent-notes.md").IsError {
-				t.Error("read followed a symlink to a recording")
-			}
-		} else if runtime.GOOS != "windows" {
-			t.Fatal(err)
-		}
-		entry := filepath.Join(archive, "projects", "linked-directory")
-		if err := os.Symlink(filepath.Dir(source), entry); err == nil {
-			if !read(t, "projects/linked-directory/agent-notes.md").IsError {
-				t.Error("read followed a linked directory to a recording")
-			}
-		} else if runtime.GOOS != "windows" {
-			t.Fatal(err)
-		}
-		assertResult(t, find(t, map[string]string{"query": query, "scope": "projects"}), emptySearch)
-	})
-
-	t.Run("note has a size bound", func(t *testing.T) {
-		write(t, project, strings.Repeat(query, 16*1024))
-		if !read(t, project).IsError {
-			t.Error("oversized note was read")
-		}
-		assertResult(t, find(t, map[string]string{"query": query, "scope": "projects"}), emptySearch)
-	})
 }

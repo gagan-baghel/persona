@@ -81,6 +81,9 @@ android {
     buildFeatures { buildConfig = true }
     testOptions { unitTests { isIncludeAndroidResources = true } }
     testOptions.unitTests.all { test ->
+        // The pairing and placement suites exercise the app's real hosts. Match Settings' bounded Robolectric workers.
+        test.maxHeapSize = "1536m"
+        test.forkEvery = 40
         // Robolectric under JDK 21 needs the same raw FileDescriptor access as the library modules.
         test.jvmArgs(
             "--add-opens=java.base/java.io=ALL-UNNAMED",
@@ -147,6 +150,7 @@ dependencies {
     implementation(project(":core:terminal"))
     // Phase 1 packages the binding only; production continuity remains native and no core is created on launch.
     implementation(project(":core:rustcore-android"))
+    implementation(project(":core:terminal-vt-android"))
     implementation(project(":core:navigation"))
     implementation(project(":core:hub"))
     implementation(project(":core:data"))
@@ -198,6 +202,7 @@ dependencies {
     testImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("org.robolectric:robolectric:4.17")
     testImplementation("androidx.test.ext:junit:1.3.0")
+    testImplementation("androidx.work:work-testing:${libs.versions.work.get()}")
 }
 
 // Only DEBUG can link the separately compiled answer observer. Release never evaluates a shadow/native dependency.

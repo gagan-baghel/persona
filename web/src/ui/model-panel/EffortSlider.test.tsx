@@ -97,4 +97,12 @@ describe("the effort slider", () => {
     draw("max");
     expect(bubble()).toBe("translateX(-100%)");
   });
+
+  it("keeps the active effort bubble and direction labels visible on touch screens without hover", () => {
+    draw("high");
+    const bubble = host.querySelector<HTMLElement>("[data-effort-bubble]")!;
+    expect(bubble.className).toContain("[@media(hover:none)]:opacity-100");
+    const ends = [...host.querySelectorAll<HTMLElement>("div[aria-hidden]")].find((el) => el.textContent?.includes("更高效"));
+    expect(ends?.className).toContain("[@media(hover:none)]:opacity-100");
+  });
 });

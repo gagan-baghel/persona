@@ -1,0 +1,43 @@
+# The Task Workspace board's projection mappings (internal/assistant/task/workspace, #7891; step 2 of the move plan
+# on #19908): the board's status groups with goal folding, direction groups, sidebar tree and counts, the project
+# groups, a to-do's effective direction, and the projected-view predicates they share, read through narrow row
+# interfaces that the root's listed rows answer.
+# Replay it from server/ on the commit before the move, after the two preparation commits (put the board
+# projection's root side in todo_board_rows.go, and read the listed rows through todoBoardRow and
+# todoBoardDirectionRow):
+#   go run ./scripts/assistant_extract -set todo_board_projection.go -field zzworkspace \
+#     -to internal/assistant/task/workspace \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/workspace.map rewrite
+# Without -tests: no root test changes; the root's tests reach the projection through the root's functions
+# (buildTodoBoardProjectionWithOptions, boardProjectGroups, populateTodoEffectiveDirections, classifyBoardSection).
+# Then the hand edits, which the move's commit lists: the projection uses no Service member and holds no state, so
+# the package is a library of functions with no Host: the generated host.go and zzworkspace_wire.go go, and the
+# rewrite's TODO to construct s.zzworkspace in New is not done (service.go is left alone); workspace/doc.go (the
+# package doc and the layer); the moved file's doc comments of the exported names; and the root's comments that name
+# the projection's functions by their old names. The package's own tests on fake rows come in the next commit.
+#
+# What stays in the root, and why: the rest of step 2's first part. todo_board_rows.go and todo_board_contract.go keep
+# what reads the root's listed rows and to-do book: classifyBoardSection (the section of a listed to-do, from its
+# supervision, cancellation, repository gate and Agents), populateTodoEffectiveDirections, todoBoardOf and
+# pendingBoardDecisions (the ask rounds and the list cache), and the one-line functions the rest of the root calls
+# (projectTodoBoard, boardCountsFromSections, todoBoardCarried, isBoardClosedSection, isBoardOpenSection,
+# treeBuild.resolveEffectiveDirections, boardProjectGroups, projectionViewCountsAsOpen, projectionViewIsClosed,
+# projectionViewNeedsYou). todo_read_neighborhood.go is the to-do book's index under the book's lock;
+# todo_v2_projection_adapters.go maps the view to the root's triage and writes the listed rows in place;
+# todo_v2_attention_gate.go is the push attention gate with its per-Service state, and its quiet-hours window is read
+# by profile.go and #19908's self-check through unexported fields; modules_task_workspace.go is the root's module port
+# (briefTodoPort) over the root's read of the listed rows and settings.
+
+# What the rest of the package uses of the set, under the package's names.
+export todoBoardRow Row
+export todoBoardDirectionRow DirectionRow
+export projectBoard Project
+export projectGroups ProjectGroups
+export sectionCounts SectionCounts
+export boardCarried Carried
+export closedSection ClosedSection
+export openSection OpenSection
+export effectiveDirections EffectiveDirections
+export viewCountsAsOpen ViewCountsAsOpen
+export viewIsClosed ViewIsClosed
+export viewNeedsYou ViewNeedsYou

@@ -10,28 +10,37 @@ import { sessionDeletable, sessionMenuActions, sessionTitle, activityOf, stateOf
 import { dropSession, getState, refresh, upsertSession, useStore } from "./store";
 import { toast } from "../ui/atoms";
 import { t } from "../i18n";
+import { isBlockingBackground } from "./types";
 import type { Session } from "./types";
 
 /** The hub's features (hello): archives at all, and "Archive and close" with them. */
 export const AGENT_ARCHIVES_FEATURE = "agent_session_archives";
 export const AGENT_ARCHIVE_CLOSE_FEATURE = "agent_session_archive_close";
 
+/** A blocked Claude background session with no pending interaction or way to answer, matching the manager's rule. */
+export function isUnanswerableClaudeBg(s: Session): boolean {
+  return s.source_kind === "claude_bg" && s.status === "blocked" && (s.pending_interactions ?? 0) === 0 &&
+    !s.capabilities?.terminal && !s.capabilities?.approve;
+}
+
 /** Busy as the manager counts it for an archive (agent_archives.go agentArchiveBusy): working, starting, waiting for an
  *  answer, background work, running subagents or workflows. Awaiting the user's reply is not busy. */
 export function archiveBusy(s: Session): boolean {
   const st = activityOf(s);
+  const unanswerable = isUnanswerableClaudeBg(s);
   return Boolean(
-    s.starting || s.status === "working" || s.status === "blocked" || st === "working" || st === "needs_you" ||
+    s.starting || s.status === "working" || st === "working" ||
+      (!unanswerable && (s.status === "blocked" || st === "needs_you")) ||
       s.background_working || s.background_waiting || (s.pending_interactions ?? 0) > 0 ||
-      (s.background?.length ?? 0) > 0 || (s.background_count ?? 0) > 0 ||
+      s.background?.some(isBlockingBackground) || (s.background_count ?? 0) > 0 ||
       (s.running_subagents ?? 0) > 0 || s.subagents?.some((x) => x.running) ||
       (s.running_workflows ?? 0) > 0 || s.workflows?.some((x) => x.running),
   );
 }
 
-/** Busy for closing (agent_archive_close.go agentCloseBusy): also a /loop, queued messages, or a server it runs. */
+/** Busy for closing (agent_archive_close.go agentCloseBusy): also blocked/waiting, a /loop, queued messages, or a server it runs. */
 export function closeBusy(s: Session): boolean {
-  return archiveBusy(s) || Boolean(s.loop) || (s.queued?.length ?? 0) > 0 || (s.ports?.length ?? 0) > 0;
+  return archiveBusy(s) || s.status === "blocked" || stateOf(s) === "needs_you" || Boolean(s.loop) || (s.queued?.length ?? 0) > 0 || (s.ports?.length ?? 0) > 0;
 }
 
 /** What closing a busy agent would cut off, said in "Close…" (#7125): an answer it waits for, its work (queued

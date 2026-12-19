@@ -53,21 +53,22 @@ func normalizeGradingManager(manager string) string {
 }
 
 type pushGradingPreviewNotification struct {
-	Kind       string `json:"kind,omitempty"`
-	Level      string `json:"level,omitempty"`
-	RelatedKey string `json:"related_key,omitempty"`
-	MachineID  string `json:"machine_id,omitempty"`
-	SessionID  string `json:"session_id,omitempty"`
-	TodoID     string `json:"todo_id,omitempty"`
-	Track      string `json:"track,omitempty"`
-	Depth      string `json:"depth,omitempty"`
-	Manager    string `json:"manager,omitempty"`
-	Extension  string `json:"extension,omitempty"`
-	Asked      *bool  `json:"asked,omitempty"`
-	Done       bool   `json:"done,omitempty"`
-	System     bool   `json:"system,omitempty"`
-	Title      string `json:"title,omitempty"`
-	Body       string `json:"body,omitempty"`
+	Kind       string                      `json:"kind,omitempty"`
+	Level      string                      `json:"level,omitempty"`
+	RelatedKey string                      `json:"related_key,omitempty"`
+	MachineID  string                      `json:"machine_id,omitempty"`
+	SessionID  string                      `json:"session_id,omitempty"`
+	TodoID     string                      `json:"todo_id,omitempty"`
+	Track      string                      `json:"track,omitempty"`
+	Depth      string                      `json:"depth,omitempty"`
+	Manager    string                      `json:"manager,omitempty"`
+	Extension  string                      `json:"extension,omitempty"`
+	Asked      *bool                       `json:"asked,omitempty"`
+	Done       bool                        `json:"done,omitempty"`
+	System     bool                        `json:"system,omitempty"`
+	GateClass  assistantwire.PushGateClass `json:"gate_class,omitempty"`
+	Title      string                      `json:"title,omitempty"`
+	Body       string                      `json:"body,omitempty"`
 }
 
 type pushGradingPreviewRequest struct {
@@ -151,6 +152,9 @@ func (n pushGradingPreviewNotification) validate() error {
 	}
 	if !validPushGradingDepth(n.Depth) {
 		return errors.New("notification.depth must be quick or deep")
+	}
+	if n.GateClass != "" && !n.GateClass.Valid() {
+		return errors.New("notification.gate_class must be decision, subscribed, urgent or silent")
 	}
 	for name, val := range map[string]string{
 		"related_key": n.RelatedKey,
@@ -471,6 +475,7 @@ func (h *Hub) handlePostPushGradingPreview(w http.ResponseWriter, r *http.Reques
 		derivedLevel: req.Notification.Level == "",
 		asked:        asked,
 		mainConv:     mainConv,
+		gateClass:    req.Notification.GateClass,
 	}
 	decision, err := h.push.previewPushGrading(r.Context(), policy, draft, req.DropLayer)
 	if err != nil {

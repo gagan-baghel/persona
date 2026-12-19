@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 待办批量多选操作栏（对齐 Web TodoBulkBar / TodoBulkParts） -->
+    <string name="agents_todo_bulk_select">选择</string>
+    <string name="agents_todo_bulk_bar">已选的待办</string>
+    <string name="agents_todo_bulk_progress">正在处理 %1$d/%2$d…</string>
+    <string name="agents_todo_bulk_complete">完成</string>
+    <string name="agents_todo_bulk_due">改日期</string>
+    <string name="agents_todo_bulk_due_today">今天</string>
+    <string name="agents_todo_bulk_due_tomorrow">明天</string>
+    <string name="agents_todo_bulk_due_next_week">下周</string>
+    <string name="agents_todo_bulk_due_pick">选择日期…</string>
+    <string name="agents_todo_bulk_due_none">清除日期</string>
+    <string name="agents_todo_bulk_priority">优先级</string>
+    <string name="agents_todo_bulk_exit">取消</string>
+    <string name="agents_todo_bulk_select_all">全选</string>
+    <string name="agents_todo_bulk_deselect_all">取消全选</string>
+    <string name="agents_todo_bulk_section_action">%1$s：%2$s</string>
+    <string name="agents_todo_bulk_concern">关注点要打开后汇报</string>
+    <string name="agents_todo_bulk_action_failed">更新失败：%1$s</string>
+    <plurals name="agents_todo_bulk_selected">
+        <item quantity="other">已选 %1$d 项</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_failed">
+        <item quantity="other">%1$d 项失败</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_completed">
+        <item quantity="other">已完成 %1$d 项待办</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_deleted">
+        <item quantity="other">已删除 %1$d 项待办</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_due_saved">
+        <item quantity="other">已更新 %1$d 项待办的日期</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_priority_saved">
+        <item quantity="other">已更新 %1$d 项待办的优先级</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_delete_title">
+        <item quantity="other">删除 %1$d 项待办？</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_delete_body">
+        <item quantity="other">删除后无法恢复，已关联的 Agent 不受影响。</item>
+    </plurals>
+
+    <!-- 批量决策队列（对齐 Web DecisionQueuePanel + 移动端聚焦卡片流） -->
+    <string name="agents_decision_queue_open">集中处理 %1$d 条决策</string>
+    <string name="agents_decision_queue_title">集中决策</string>
+    <string name="agents_decision_queue_mode_focus">逐条</string>
+    <string name="agents_decision_queue_mode_batch">批量</string>
+    <string name="agents_decision_queue_progress">%1$d / %2$d</string>
+    <string name="agents_decision_queue_hint">逐条选择具体方案，或勾选多项统一回复。不会为你默认预选。</string>
+    <string name="agents_decision_queue_focus_hint">选择一个方案或输入批注后即可拍板并自动推进下一条，不会为你默认预选。</string>
+    <string name="agents_decision_queue_select_item">勾选「%1$s」以统一回复</string>
+    <string name="agents_decision_queue_recommended">推荐</string>
+    <string name="agents_decision_queue_leads_to"> — %1$s</string>
+    <string name="agents_decision_queue_item_submitted">已提交</string>
+    <string name="agents_decision_queue_item_failed">提交失败</string>
+    <string name="agents_decision_queue_stale_conflict">该决策轮次已更新或已在别处处理</string>
+    <string name="agents_decision_queue_refresh">刷新</string>
+    <string name="agents_decision_queue_irreversible">不可逆</string>
+    <string name="agents_decision_queue_visible_to_others">对外可见</string>
+    <string name="agents_decision_queue_confirm_banner">本次包含 %1$d 项不可逆或对外可见的决策，请核对高亮项后再次点击确认提交。</string>
+    <string name="agents_decision_queue_confirm_single">这项决策不可逆或对外可见，请核对你的选择后再次点击确认。</string>
+    <string name="agents_decision_queue_confirm_submit">确认提交 %1$d 条</string>
+    <string name="agents_decision_queue_confirm_decide">确认拍板</string>
+    <string name="agents_decision_queue_decide_next">拍板并下一条</string>
+    <string name="agents_decision_queue_decide_last">拍板并完成</string>
+    <string name="agents_decision_queue_skip">跳过</string>
+    <string name="agents_decision_queue_previous">上一条</string>
+    <string name="agents_decision_queue_next">下一条</string>
+    <string name="agents_decision_queue_note_label">自定义回复或批注</string>
+    <string name="agents_decision_queue_note_placeholder">输入自定义回复或批注…</string>
+    <string name="agents_decision_queue_shared_preview">将发送统一回复：%1$s</string>
+    <string name="agents_decision_queue_clear_choice">清除回复</string>
+    <string name="agents_decision_queue_shared_label">对已勾选的 %1$d 项发送统一回复（提交时直接发送）</string>
+    <string name="agents_decision_queue_shared_placeholder">输入统一回复，点击下方提交即可直接发送…</string>
+    <string name="agents_decision_queue_ready_count">已准备好 %1$d / %2$d 条</string>
+    <string name="agents_decision_queue_submit">提交 %1$d 条决策</string>
+    <string name="agents_decision_queue_all_ok">已提交 %1$d 条决策</string>
+    <string name="agents_decision_queue_partial">已提交 %1$d 条，失败 %2$d 条，请在下方继续处理失败项。</string>
+    <string name="agents_decision_queue_empty_title">待决策项已全部处理</string>
+    <string name="agents_decision_queue_empty_desc">队列中的待决策项都已完成，可以安心继续其他工作。</string>
+    <string name="agents_decision_queue_empty_done_desc">本次共完成 %1$d 条决策，队列已清空。</string>
+    <string name="agents_decision_queue_done">完成</string>
+    <string name="agents_decision_queue_close">关闭</string>
+    <string name="agents_decision_queue_open_todo">打开「%1$s」</string>
+    <string name="agents_decision_queue_open_link">打开链接</string>
+    <string name="agents_decision_queue_cause_shared_blocker">公共卡点</string>
+    <string name="agents_decision_queue_cause_same_pr">同一 PR</string>
+    <string name="agents_decision_queue_group_other">其他决策</string>
+    <string name="agents_decision_queue_select_group">勾选「%1$s」中的全部决策</string>
+    <string name="agents_decision_queue_clear_selection">清空勾选</string>
+</resources>

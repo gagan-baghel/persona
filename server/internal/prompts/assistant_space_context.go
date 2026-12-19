@@ -2,8 +2,13 @@ package prompts
 
 import "time"
 
+const (
+	SpaceRoleMember     = "member"
+	SpaceRoleSupervisor = "supervisor"
+)
+
 // SpaceContext is the <persona-context> text of a conversation in a track other than the main space
-// (assistant/space_context, #13499, docs/assistant/health.md "Tracks and kinds"): the time, the track and the owner's
+// (assistant/space_context, #13499, docs/assistant/health.md "Tracks and kinds"): the role, time, track and owner's
 // language, and nothing of the main chat's snapshot (no Agents, computers, unread chats, tasks or knowledge base).
 // Its lines are sections the node tells apart by the text before a full-width colon (node/assistant_context.go
 // sectionKey), so every language writes "：" after a line's name: with an ASCII colon each new minute would be a new
@@ -17,6 +22,10 @@ type SpaceContext struct {
 	Health bool
 	// Language is the owner's language (answerLanguage: "" for zh-Hans, else its name in itself).
 	Language string
+	Role     string // Empty preserves the original three sections.
+	// Only members see the current supervisor. A title is optional.
+	SpaceSupervisorID    string
+	SpaceSupervisorTitle string
 }
 
 func RenderSpaceContext(c SpaceContext) string { return render("assistant/space_context", c) }

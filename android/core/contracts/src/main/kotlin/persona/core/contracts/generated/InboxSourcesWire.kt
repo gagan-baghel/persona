@@ -3,7 +3,15 @@
 
 package persona.core.contracts.generated
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+
+@Serializable
+data class InboxSourceChoice(
+    val source: String = "",
+    @SerialName("source_label") val sourceLabel: String? = null,
+    val name: String? = null,
+)
 
 /**
  * Core-computed source presence. Lark covers both lark and larkcli items. These are facts about retained data,

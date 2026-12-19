@@ -78,6 +78,7 @@ class TodoTriageFixtureTest(private val name: String, private val fixture: Fixtu
         TriageSection.JustDone -> "just_done"
         TriageSection.Pr -> "pr"
         TriageSection.Other -> "other"
+        TriageSection.Check -> "check"
         TriageSection.Shelved -> "shelved"
         TriageSection.Done -> "done"
         TriageSection.Cancelled -> "cancelled"

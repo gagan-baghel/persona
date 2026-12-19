@@ -2,7 +2,7 @@
 // open review threads (each handed to the agent as a comment for the next message) and merging, and a form to open
 // one. Opening, merging and setting it to merge when ready all leave the computer, so each is confirmed first; a
 // refusal says what happened in gh's own words. The branch is never deleted.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, isAbort } from "../../lib/api";
 import { addCodeComment, commentKey } from "../../lib/comment-target";
 import { addQuote } from "../../lib/drafts";
@@ -20,64 +20,99 @@ import { t } from "../../i18n";
 
 /** The branch's pull request, read when the panel opens and again when what was pushed changes; and its writes. */
 export function useGitPR(base: string, cwd: string, s: GitStatus | null, on: boolean) {
-  // An answer belongs to the branch it was read (or written) for: after a switch, the previous branch's pull request is
-  // not this one's, while the new one is read or when a write for the old one answers late (#9940).
-  const [answer, setAnswer] = useState<{ branch: string; answer: GitPRAnswer } | null>(null);
-  const [failed, setFailed] = useState<{ code: string; detail: string } | null>(null);
+  // An answer belongs to the repository and branch it was read (or written) for: after switching branches,
+  // repositories, or machines, the previous PR state, error, or in-flight write must not leak into the new one (#9940).
+  const [answer, setAnswer] = useState<{ scope: string; answer: GitPRAnswer } | null>(null);
+  const [failed, setFailed] = useState<{ scope: string; error: { code: string; detail: string } } | null>(null);
   const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [refusal, setRefusal] = useState<GitRefusal | null>(null);
+  const [busyByScope, setBusyByScope] = useState<Record<string, { id: object; what: string }>>({});
+  const [refusal, setRefusal] = useState<{ scope: string; refusal: GitRefusal } | null>(null);
   const [reads, setReads] = useState(0);
   const branch = s?.is_repo && s.branch ? s.branch : "";
-  const checkedOut = useRef(branch);
-  useEffect(() => {
-    checkedOut.current = branch;
-  }, [branch]);
+  const scope = branch ? JSON.stringify([base, cwd, branch]) : "";
+  const currentScope = useRef(scope);
+  const mounted = useRef(true);
+  const busyScopes = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    currentScope.current = scope;
+  }, [scope]);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   // gh asks GitHub each time: read again only when the branch, its upstream or what is on it moved
   const pushed = branch ? `${branch}|${s?.upstream ?? ""}|${s?.gone ? "gone" : ""}|${s?.ahead ?? 0}|${s?.head?.hash ?? ""}` : "";
   useEffect(() => {
-    if (!on || !pushed) return;
+    if (!on || !pushed) {
+      setLoading(false);
+      return;
+    }
     const ac = new AbortController();
     setLoading(true);
     gitPR(base, cwd, ac.signal)
       .then((a) => {
-        setAnswer({ branch, answer: a });
+        if (ac.signal.aborted) return;
+        setAnswer({ scope, answer: a });
         setFailed(null);
       })
       .catch((e) => {
-        if (isAbort(e)) return;
-        setFailed({ code: e instanceof ApiError ? (e.code ?? "") : "", detail: gitRefusal(e).detail });
+        if (ac.signal.aborted || isAbort(e)) return;
+        setFailed({ scope, error: { code: e instanceof ApiError ? (e.code ?? "") : "", detail: gitRefusal(e).detail } });
       })
       .finally(() => !ac.signal.aborted && setLoading(false));
     return () => ac.abort();
-  }, [base, cwd, on, pushed, branch, reads]);
+  }, [base, cwd, on, pushed, scope, reads]);
   const reload = useCallback(() => setReads((n) => n + 1), []);
   const run = async (what: string, call: () => Promise<GitPRAnswer>, done?: string) => {
-    if (busy) return null;
-    setBusy(what);
-    const asked = branch;
+    const asked = currentScope.current;
+    if (!asked || busyScopes.current.has(asked)) return null;
+    const op = {};
+    busyScopes.current.add(asked);
+    setBusyByScope((cur) => ({ ...cur, [asked]: { id: op, what } }));
     try {
       const a = await call();
-      // the branch moved while it ran: the new branch's own read is what the card shows
-      if (checkedOut.current === asked) {
-        setAnswer({ branch: asked, answer: a });
+      // the repository or branch moved while it ran: the new scope's own read is what the card shows
+      if (mounted.current && currentScope.current === asked) {
+        setAnswer({ scope: asked, answer: a });
         setFailed(null);
       }
       if (done) toast(done, "ok");
       return a;
     } catch (e) {
-      setRefusal(gitRefusal(e));
+      if (mounted.current && currentScope.current === asked) {
+        setRefusal({ scope: asked, refusal: gitRefusal(e) });
+      }
       return null;
     } finally {
-      setBusy(null);
+      busyScopes.current.delete(asked);
+      if (mounted.current) {
+        setBusyByScope((cur) => {
+          if (cur[asked]?.id !== op) return cur;
+          const next = { ...cur };
+          delete next[asked];
+          return next;
+        });
+      }
     }
   };
   const create = (body: { title: string; body: string; base?: string; draft?: boolean }) =>
     run("create", () => gitPRCreate(base, { cwd, ...body }), t("session-gitpr.created"));
   const merge = (pr: GitPR, how: { method?: MergeMethod; auto?: boolean; auto_off?: boolean }, done: string) =>
     run(how.auto_off ? "auto_off" : how.auto ? "auto" : "merge", () => gitPRMerge(base, { cwd, number: pr.number, ...how }), done);
-  const dialog = <RefusalDialog refusal={refusal} onClose={() => setRefusal(null)} />;
-  return { answer: on && pushed && answer?.branch === branch ? answer.answer : null, failed: on && pushed ? failed : null, loading, busy, reload, create, merge, dialog };
+  const shownRefusal = on && pushed && refusal?.scope === scope ? refusal.refusal : null;
+  const dialog = <RefusalDialog refusal={shownRefusal} onClose={() => setRefusal(null)} />;
+  return {
+    answer: on && pushed && answer?.scope === scope ? answer.answer : null,
+    failed: on && pushed && failed?.scope === scope ? failed.error : null,
+    loading: on && pushed ? loading : false,
+    busy: on && pushed ? (busyByScope[scope]?.what ?? null) : null,
+    reload,
+    create,
+    merge,
+    dialog,
+  };
 }
 
 export type GitPRState = ReturnType<typeof useGitPR>;
@@ -98,7 +133,7 @@ export function PRCard({ s, pr, onOpen, onCreate }: { s: GitStatus; pr: GitPRSta
     return (
       <div className="mt-2 flex items-center gap-2 rounded-card bg-surface px-4 py-2.5 shadow-card">
         <Icon name="pullRequest" size={14} className="shrink-0 text-ink-3" />
-        <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-3" title={pr.failed.detail}>
+        <span className="min-w-0 flex-1 truncate text-tree-row text-ink-3" title={pr.failed.detail}>
           {hint}
         </span>
         <IconButton icon="retry" label={t("session-gitpr.reload")} onClick={pr.reload} disabled={pr.loading} />
@@ -112,7 +147,7 @@ export function PRCard({ s, pr, onOpen, onCreate }: { s: GitStatus; pr: GitPRSta
     return (
       <div className="mt-2 flex items-center gap-2 rounded-card bg-surface px-4 py-2.5 shadow-card">
         <Icon name="pullRequest" size={14} className="shrink-0 text-ink-3" />
-        <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-3">{can ? t("session-gitpr.none") : t("session-gitpr.push_first")}</span>
+        <span className="min-w-0 flex-1 truncate text-tree-row text-ink-3">{can ? t("session-gitpr.none") : t("session-gitpr.push_first")}</span>
         <Button tone="secondary" icon="pullRequest" disabled={!can || pr.busy !== null} onClick={onCreate}>
           {t("session-gitpr.create")}
         </Button>
@@ -124,10 +159,10 @@ export function PRCard({ s, pr, onOpen, onCreate }: { s: GitStatus; pr: GitPRSta
     <button type="button" onClick={onOpen} className="mt-2 flex w-full items-center gap-3 rounded-card bg-surface px-4 py-2.5 text-left shadow-card transition-colors hover:bg-hover">
       <Icon name={p.state === "MERGED" ? "merge" : "pullRequest"} size={15} className={cx("shrink-0", stateTone(p))} />
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13px] font-medium text-ink">
+        <span className="block truncate text-meta font-medium text-ink">
           <span className="text-ink-3">#{p.number}</span> {p.title}
         </span>
-        <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-3">
+        <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-submeta text-ink-3">
           <StateChip pr={p} />
           {p.checks.length > 0 && <ChecksLine checks={p.checks} />}
           {p.threads.length > 0 && <span className="truncate whitespace-nowrap text-orange">· {t("session-gitpr.threads_open", { count: p.threads.length })}</span>}
@@ -226,7 +261,7 @@ export function PRView({ s, pr, mid, sid, onBack, onClose }: { s: GitStatus; pr:
           <>
             <div className="rounded-card bg-surface px-4 py-3 shadow-card">
               <div className="text-[14px] leading-[1.45] font-semibold text-ink">{p.title}</div>
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[12px] text-ink-3">
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-label text-ink-3">
                 <StateChip pr={p} />
                 {p.review && <span className="whitespace-nowrap">· {reviewText(p.review)}</span>}
                 {p.auto_merge && p.state === "OPEN" && <span className="whitespace-nowrap text-accent-ink">· {t("session-gitpr.auto_on")}</span>}
@@ -237,8 +272,8 @@ export function PRView({ s, pr, mid, sid, onBack, onClose }: { s: GitStatus; pr:
                 {p.checks.map((c) => (
                   <button key={c.name} type="button" disabled={!c.url} onClick={() => c.url && openLink(c.url)} className="flex w-full items-center gap-3 px-4 py-2 text-left transition-colors enabled:hover:bg-hover">
                     <Icon name={CHECK[c.state].icon} size={13} stroke={2.6} className={cx("shrink-0", CHECK[c.state].tone)} />
-                    <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{c.name}</span>
-                    <span className="shrink-0 text-[11.5px] text-ink-3">{t(`session-gitpr.check_${c.state}`)}</span>
+                    <span className="min-w-0 flex-1 truncate text-meta text-ink">{c.name}</span>
+                    <span className="shrink-0 text-submeta text-ink-3">{t(`session-gitpr.check_${c.state}`)}</span>
                   </button>
                 ))}
               </PRSection>
@@ -247,14 +282,14 @@ export function PRView({ s, pr, mid, sid, onBack, onClose }: { s: GitStatus; pr:
               title={t("session-gitpr.threads", { count: p.threads.length })}
               right={
                 p.threads.length > 1 && key ? (
-                  <button type="button" onClick={() => hand(p.threads, p.threads.map((_, i) => i))} className="text-[12px] font-medium whitespace-nowrap text-accent-ink hover:underline">
+                  <button type="button" onClick={() => hand(p.threads, p.threads.map((_, i) => i))} className="text-label font-medium whitespace-nowrap text-accent-ink hover:underline">
                     {t("session-gitpr.hand_all")}
                   </button>
                 ) : undefined
               }
             >
               {p.threads.length === 0 ? (
-                <div className="px-4 py-3 text-[13px] text-ink-3">{t("session-gitpr.no_threads")}</div>
+                <div className="px-4 py-3 text-meta text-ink-3">{t("session-gitpr.no_threads")}</div>
               ) : (
                 p.threads.map((th, i) => <ThreadRow key={`${th.path}:${th.line ?? 0}:${i}`} th={th} canHand={key !== null} handed={handed.has(i)} onHand={() => hand([th], [i])} />)
               )}
@@ -270,11 +305,13 @@ export function PRView({ s, pr, mid, sid, onBack, onClose }: { s: GitStatus; pr:
 function PRSection({ title, right, children }: { title: React.ReactNode; right?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="mt-5">
-      <div className="mb-1.5 flex items-end gap-2 px-1 text-[12px] font-medium text-ink-3">
+      <div className="mb-1.5 flex items-end gap-2 px-1 text-label font-medium text-ink-3">
         <h3 className="flex-1">{title}</h3>
         {right}
       </div>
-      <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">{children}</div>
+      {/* #25169: overflow-clip rounds the card without making it a scroll box, so code heads in review comments stick
+          to the session scroll area instead of this section. */}
+      <div className="divide-y divide-line overflow-clip rounded-card bg-surface shadow-card">{children}</div>
     </section>
   );
 }
@@ -292,15 +329,15 @@ function ThreadRow({ th, canHand, handed, onHand }: { th: GitPRThread; canHand: 
     <div className="px-4 py-3">
       <div className="flex items-center gap-2">
         <Icon name="file" size={13} className="shrink-0 text-ink-3" />
-        <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink-2" title={threadWhere(th)}>
+        <span className="min-w-0 flex-1 truncate font-mono text-label text-ink-2" title={threadWhere(th)}>
           {threadWhere(th)}
         </span>
         {th.outdated && <span className="shrink-0 rounded-full bg-field px-1.5 text-[11px] text-ink-3">{t("session-gitpr.outdated")}</span>}
       </div>
       <div ref={body} className={cx("mt-2 space-y-2", !open && "max-h-[8.5em] overflow-hidden")}>
         {th.comments.map((c, i) => (
-          <div key={i} className="text-[12.5px] text-ink-2">
-            <div className="text-[11.5px] text-ink-3">
+          <div key={i} className="text-tree-row text-ink-2">
+            <div className="text-submeta text-ink-3">
               <span className="font-medium text-ink-2">@{c.author}</span> · {ago(c.at)}
             </div>
             <Markdown text={c.body} small compact />
@@ -309,7 +346,7 @@ function ThreadRow({ th, canHand, handed, onHand }: { th: GitPRThread; canHand: 
       </div>
       <div className="mt-2 flex items-center gap-2">
         {(long || open) && (
-          <button type="button" onClick={() => setOpen((o) => !o)} className="text-[12px] whitespace-nowrap text-ink-3 hover:text-ink">
+          <button type="button" onClick={() => setOpen((o) => !o)} className="text-label whitespace-nowrap text-ink-3 hover:text-ink">
             {open ? t("session-gitpr.fold") : t("session-gitpr.unfold")}
           </button>
         )}
@@ -341,11 +378,11 @@ function MergeBox({ pr, state }: { pr: GitPR; state: GitPRState }) {
     <PRSection title={t("session-gitpr.merge_section")}>
       <div className="p-3">
         {ready === "no" ? (
-          <div className="text-[12.5px] text-ink-3">{t("session-gitpr.draft_no_merge")}</div>
+          <div className="text-tree-row text-ink-3">{t("session-gitpr.draft_no_merge")}</div>
         ) : (
           <>
             <div className="flex items-center gap-2">
-              <span className="min-w-0 flex-1 truncate text-[12px] text-ink-3">{t("session-gitpr.method")}</span>
+              <span className="min-w-0 flex-1 truncate text-label text-ink-3">{t("session-gitpr.method")}</span>
               <Segmented
                 value={method}
                 onChange={setMethod}
@@ -357,7 +394,7 @@ function MergeBox({ pr, state }: { pr: GitPR; state: GitPRState }) {
                 ]}
               />
             </div>
-            <div className="mt-2 text-[12px] leading-[1.5] text-ink-3">
+            <div className="mt-2 text-label leading-[1.5] text-ink-3">
               {ready === "conflict" ? t("session-gitpr.conflict", { base: pr.base }) : ready === "later" ? (pr.auto_merge ? t("session-gitpr.auto_waiting") : t("session-gitpr.not_ready")) : t("session-gitpr.ready", { base: pr.base })}
             </div>
             <div className="mt-3 flex flex-wrap justify-end gap-2">
@@ -385,7 +422,7 @@ function MergeBox({ pr, state }: { pr: GitPR; state: GitPRState }) {
         <div className="py-1 text-[13.5px] leading-[1.6] text-ink-2">
           {asking === "auto_off" ? t("session-gitpr.auto_off_confirm") : asking === "auto" ? t("session-gitpr.auto_confirm", { base: pr.base, method: how }) : t("session-gitpr.merge_confirm", { number: pr.number, base: pr.base, method: how })}
         </div>
-        {asking !== "auto_off" && <div className="mt-1 text-[12px] text-ink-3">{t("session-gitpr.keeps_branch", { branch: pr.head })}</div>}
+        {asking !== "auto_off" && <div className="mt-1 text-label text-ink-3">{t("session-gitpr.keeps_branch", { branch: pr.head })}</div>}
         <div className="mt-4 flex justify-end gap-2">
           <Button tone="secondary" onClick={() => setAsking(null)}>
             {t("common.cancel")}
@@ -421,11 +458,11 @@ export function PRCreateView({ s, pr, onBack, onClose, onDone }: { s: GitStatus;
           <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("session-gitpr.pr_title")} aria-label={t("session-gitpr.pr_title")} className={cx(field, "h-9")} />
           <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={6} placeholder={t("session-gitpr.pr_body")} aria-label={t("session-gitpr.pr_body")} className={cx(field, "resize-y py-2")} />
           <div className="flex items-center gap-2">
-            <span className="shrink-0 text-[12px] text-ink-3">{t("session-gitpr.base")}</span>
+            <span className="shrink-0 text-label text-ink-3">{t("session-gitpr.base")}</span>
             <input value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} placeholder={t("session-gitpr.base_default")} aria-label={t("session-gitpr.base")} className={cx(field, "h-8 min-w-0 flex-1 font-mono text-[12px]")} />
           </div>
           <div className="flex items-center gap-2 pt-1">
-            <label className="flex min-w-0 flex-1 items-center gap-2 text-[12px] text-ink-2">
+            <label className="flex min-w-0 flex-1 items-center gap-2 text-label text-ink-2">
               <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} className="accent-(--color-accent)" />
               <span className="truncate">{t("session-gitpr.draft")}</span>
             </label>
@@ -434,7 +471,7 @@ export function PRCreateView({ s, pr, onBack, onClose, onDone }: { s: GitStatus;
             </Button>
           </div>
         </div>
-        {!pushedAll(s) && <div className="mt-2 px-1 text-[12px] text-ink-3">{t("session-gitpr.push_first")}</div>}
+        {!pushedAll(s) && <div className="mt-2 px-1 text-label text-ink-3">{t("session-gitpr.push_first")}</div>}
       </div>
       <Dialog open={asking} onClose={() => setAsking(false)} title={t("session-gitpr.create_confirm_title")}>
         <div className="py-1 text-[13.5px] leading-[1.6] text-ink-2">{t(draft ? "session-gitpr.create_confirm_draft" : "session-gitpr.create_confirm", { branch: s.branch ?? "", base: baseBranch.trim() || t("session-gitpr.base_default") })}</div>

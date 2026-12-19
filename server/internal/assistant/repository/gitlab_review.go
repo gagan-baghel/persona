@@ -34,6 +34,7 @@ func (c Checker) GitLabReview(ctx context.Context, id Identity, link TaskLink, t
 	var mr struct {
 		IID             int64     `json:"iid"`
 		State           string    `json:"state"`
+		Draft           *bool     `json:"draft"`
 		WebURL          string    `json:"web_url"`
 		MergeCommitSHA  *string   `json:"merge_commit_sha"`
 		SquashCommitSHA *string   `json:"squash_commit_sha"`
@@ -48,7 +49,11 @@ func (c Checker) GitLabReview(ctx context.Context, id Identity, link TaskLink, t
 	}
 	switch mr.State {
 	case "opened", "locked":
-		return ReviewStatus{State: ReviewOpen}, nil
+		status := ReviewStatus{State: ReviewOpen}
+		if mr.Draft != nil && mr.State == "opened" {
+			status.Draft, status.DraftKnown = *mr.Draft, true
+		}
+		return status, nil
 	case "closed":
 		return ReviewStatus{State: ReviewClosed, TerminalAt: mr.ClosedAt}, nil
 	case "merged":

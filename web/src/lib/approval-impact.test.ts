@@ -74,6 +74,11 @@ describe("the effect of a tool approval", () => {
     expect(approvalImpact(card("mcp__host__deploy"))).toBe("deploy");
     expect(approvalImpact(card("mail_send"))).toBe("send");
     expect(approvalImpact({ ...card("Bash"), outward_write: true })).toBe("external");
+    expect(approvalImpact({
+      ...card("Lark"),
+      outward_write: true,
+      gated_command: { risk: "unknown", script: true, line_count: 6 },
+    })).toBe("unknown");
     expect(approvalImpact({ ...card("Bash"), editable_text: "Hello" })).toBe("send");
     expect(approvalImpact({
       ...card("custom_outbound"),
@@ -81,5 +86,112 @@ describe("the effect of a tool approval", () => {
     })).toBe("send");
     expect(approvalImpact(card("Write", { file_path: "/project/draft.txt", content: "git push" }))).toBeNull();
     expect(approvalImpact(card("mcp__custom__Read"))).toBe("unknown");
+  });
+
+  it.each([
+    ["send_command_input", "unknown"],
+    ["send_input", "unknown"],
+    ["  SEND_COMMAND_INPUT\t", "unknown"],
+    ["\tSend_Input ", "unknown"],
+    ["mcp__mail__send_input", "send"],
+    ["mcp__slack__send_message", "send"],
+    ["mcp__terminal__send_command_input", "send"],
+    ["__send_input", "send"],
+    ["mail__send_input", "send"],
+    ["send_message", "send"],
+    ["send_input_extra", "send"],
+  ] as const)("distinguishes the exact bare terminal input tool %s", (tool, expected) => {
+    expect(approvalImpact(card(tool))).toBe(expected);
+  });
+
+  it("preserves trusted risk and outward fields on bare terminal input tools", () => {
+    for (const tool of ["send_command_input", "send_input"]) {
+      expect(approvalImpact({ ...card(tool), decision_class: "outward" })).toBe("external");
+      expect(approvalImpact({ ...card(tool), decision_class: "irreversible" })).toBe("irreversible");
+      expect(approvalImpact({ ...card(tool), decision_class: "money" })).toBe("money");
+      expect(approvalImpact({ ...card(tool), outward_write: true })).toBe("external");
+      expect(approvalImpact({ ...card(tool), editable_text: "Hello" })).toBe("send");
+    }
+  });
+
+  const serverTools = [
+    "persona_settings",
+    "schedule_routine",
+    "schedule_followup",
+    "watch_source",
+    "model_profile_capture",
+    "model_profile_deactivate",
+    "model_profile_clear",
+    "agent_archive",
+    "repository_add",
+    "skill_import",
+    "todo_delete",
+    "agent_autoname",
+    "subscription_save",
+  ] as const;
+
+  it.each([
+    ["direction", null],
+    ["owner_knows", null],
+    ["outward", "external"],
+    ["money", "money"],
+    ["irreversible", "irreversible"],
+    ["in_person", "in_person"],
+    [undefined, "unknown"],
+    ["", "unknown"],
+    ["future_class", "unknown"],
+  ] as const)("uses the server decision class %s across trusted built-in approval tools", (decision_class, expected) => {
+    for (const tool of serverTools) {
+      expect(approvalImpact({ ...card(tool), decision_class }), `${tool} (${String(decision_class)})`).toBe(expected);
+    }
+  });
+
+  it("keeps explicit outward writes, forms, outbound editors, and spoofed tool_input subject to review", () => {
+    for (const tool of ["persona_settings", "schedule_routine", "watch_source"]) {
+      const base = { ...card(tool), decision_class: "direction" };
+      expect(approvalImpact({ ...base, outward_write: true })).toBe("external");
+      expect(approvalImpact({ ...base, editable_text: "Hello" })).toBe("send");
+      expect(approvalImpact({
+        ...base,
+        sender_options: [{ key: "larkcli:bot", label: "Bot", connector: "larkcli", identity: "bot" }],
+      })).toBe("send");
+      expect(approvalImpact({
+        ...base,
+        gated_command: { risk: "unknown", script: true, line_count: 3 },
+      })).toBe("unknown");
+      expect(approvalImpact({
+        ...base,
+        gated_command: { risk: "write", line_count: 1 },
+      })).toBe("unknown");
+      expect(approvalImpact({ ...base, fields: [] })).toBeNull();
+      expect(approvalImpact({ ...base, fields: [{ key: "label", label: "Label" }] })).toBe("unknown");
+      expect(approvalImpact({ ...base, fields: [{ key: "secret", label: "Secret", secret: true }] })).toBe("unknown");
+      expect(approvalImpact(card(tool, { decision_class: "direction" }))).toBe("unknown");
+    }
+    expect(approvalImpact(card("OtherTool", { decision_class: "direction" }))).toBe("unknown");
+    expect(approvalImpact(card("OtherTool"))).toBe("unknown");
+  });
+
+  it("never lets decision_class downgrade local file, shell, or outward-named tools", () => {
+    expect(approvalImpact({ ...card("Bash", { command: "git push origin main" }), decision_class: "direction" })).toBe("push");
+    expect(approvalImpact({ ...card("Bash", { command: "npm test" }), decision_class: "direction" })).toBe("unknown");
+    expect(approvalImpact({ ...card("exec_command", { cmd: "npm publish" }), decision_class: "direction" })).toBe("publish");
+    expect(approvalImpact({ ...card("shell", { command: ["bash", "-lc", "git push"] }), decision_class: "owner_knows" })).toBe("push");
+    expect(approvalImpact({ ...card("Write", { file_path: "//server/share/draft.txt" }), decision_class: "direction" })).toBe("unknown");
+    expect(approvalImpact({ ...card("Write", { file_path: "draft.txt" }), cwd: "//shared/project", decision_class: "direction" })).toBe("unknown");
+    expect(approvalImpact({ ...card("Edit", { file_path: "/project/first.txt" }), decision_class: "direction" })).toBe("unknown");
+    expect(approvalImpact({ ...card("Read", { file_path: "smb://server/share/draft.txt" }), decision_class: "owner_knows" })).toBe("unknown");
+    expect(approvalImpact({ ...card("NotebookEdit", { notebook_path: "//server/share/draft.ipynb" }), decision_class: "direction" })).toBe("unknown");
+    expect(approvalImpact({ ...card("apply_patch", { input: "unrecognized patch" }), decision_class: "direction" })).toBe("unknown");
+    expect(approvalImpact({ ...card("Grep", { path: "//server/share/dir" }), decision_class: "direction" })).toBe("unknown");
+    expect(approvalImpact({ ...card("Glob", { path: "smb://server/share/dir" }), decision_class: "direction" })).toBe("unknown");
+    expect(approvalImpact({ ...card("mail_send"), decision_class: "direction" })).toBe("send");
+    expect(approvalImpact({ ...card("mail_reply"), decision_class: "owner_knows" })).toBe("send");
+    expect(approvalImpact({ ...card("mail_forward"), decision_class: "direction" })).toBe("send");
+    expect(approvalImpact({ ...card("github_comment"), decision_class: "direction" })).toBe("send");
+    expect(approvalImpact({ ...card("slack_post_message"), decision_class: "direction" })).toBe("send");
+    expect(approvalImpact({ ...card("mcp__github__push_files"), decision_class: "direction" })).toBe("push");
+    expect(approvalImpact({ ...card("mcp__host__deploy"), decision_class: "direction" })).toBe("deploy");
+    expect(approvalImpact({ ...card("npm_publish"), decision_class: "direction" })).toBe("publish");
   });
 });

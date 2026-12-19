@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -7,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -120,7 +124,7 @@ func TestATaskConversationSignedOutElsewhereIsReplaced(t *testing.T) {
 		t.Helper()
 		f := newFakeHub().withMachine()
 		s := newStorelessService(t, f)
-		setTasks(s, Task{ID: "p", Title: "巡检", Prompt: "巡检", Repeat: repeatInterval, EveryMinutes: 30, Enabled: true})
+		setTasks(s, schedule.Task{ID: "p", Title: "巡检", Prompt: "巡检", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true})
 		first, err := runNow(t, s, "p")
 		if err != nil {
 			t.Fatal(err)
@@ -266,7 +270,7 @@ func TestATaskOnACodexLauncherTheHubCannotTellStarts(t *testing.T) {
 		attempts int
 	}{
 		{"hidden from the pickers", func(t *testing.T, s *Service, _ *fakeHub) {
-			if err := s.putSetting(context.Background(), launchersHiddenKey, []string{"codex-work"}); err != nil {
+			if err := s.models().PutSetting(context.Background(), models.LaunchersHiddenKey, []string{"codex-work"}); err != nil {
 				t.Fatal(err)
 			}
 		}, 1},
@@ -280,7 +284,7 @@ func TestATaskOnACodexLauncherTheHubCannotTellStarts(t *testing.T) {
 			f.onAssistantSend = func(_ *fakeHub, p map[string]any) { asked = append(asked, maps.Clone(p)) }
 			s := newTestService(t, f)
 			tc.setup(t, s, f)
-			setTasks(s, Task{ID: "weekly", Title: "weekly report", Prompt: "write the weekly report", Repeat: repeatInterval, EveryMinutes: 7 * 24 * 60, Enabled: true})
+			setTasks(s, schedule.Task{ID: "weekly", Title: "weekly report", Prompt: "write the weekly report", Repeat: schedule.RepeatInterval, EveryMinutes: 7 * 24 * 60, Enabled: true})
 			setModel(t, s, "task.weekly", ModelBinding{Provider: "launcher.codex-work"})
 			sess, err := runNow(t, s, "weekly")
 			if err != nil {

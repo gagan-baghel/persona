@@ -1,0 +1,4 @@
+🔔 你用 agent_send 发给对话「Order service refactor」（0d000000-0000-4000-8000-00000000000a）的消息没有送到：那边的 Claude Code 把它扣下等电脑上批准，用户选择了不送（owner_declined），不会再自动重发。
+消息开头：Pause the database migration you are running now
+（这是 Persona 的通知，不是用户发的消息，也不是那段对话发来的；这条消息只通知这一次。）
+还需要它，就自己接手，或者告诉用户为什么没送到；没什么要做的就不用回应。

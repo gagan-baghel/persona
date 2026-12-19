@@ -19,7 +19,15 @@ import { Group, Pill, Row, Switch } from "./SettingsParts";
 
 const DOT: Record<Tone, string> = { green: "bg-green", grey: "bg-line-strong", accent: "bg-accent" };
 
-export function ManagersSettings() {
+export function ManagersSettings({
+  title,
+  anchor,
+  showFooter = true,
+}: {
+  title?: React.ReactNode;
+  anchor?: string;
+  showFooter?: boolean;
+} = {}) {
   const [list, setList] = useState<Manager[] | null>(null);
   const [conflicts, setConflicts] = useState<BotConflict[]>([]);
   const [error, setError] = useState("");
@@ -28,6 +36,7 @@ export function ManagersSettings() {
   const [creating, setCreating] = useState(false);
   const [shown, setShown] = useState<ShownCode | null>(null);
   const now = useNow(15_000);
+  const machines = useStore((s) => s.machines);
 
   const load = useCallback(
     () =>
@@ -43,7 +52,7 @@ export function ManagersSettings() {
 
   if (old) {
     return (
-      <Group>
+      <Group title={title} anchor={anchor}>
         <p className="px-4 py-3 text-[12.5px] leading-relaxed text-ink-3">{t("settings-managers.unsupported")}</p>
       </Group>
     );
@@ -72,7 +81,9 @@ export function ManagersSettings() {
         </div>
       )}
       <Group
-        footer={t("settings-managers.hint")}
+        title={title}
+        anchor={anchor}
+        footer={showFooter ? t("settings-managers.hint") : undefined}
         right={
           <Button tone="quiet" icon="plus" onClick={() => setCreating(true)}>
             {t("settings-managers.new")}
@@ -80,7 +91,7 @@ export function ManagersSettings() {
         }
       >
         {list.map((m) => (
-          <ManagerRow key={m.id} m={m} now={now} onOpen={() => setOpen(m.id)} />
+          <ManagerRow key={m.id} m={m} now={now} where={whereText(m, machines)} onOpen={() => setOpen(m.id)} />
         ))}
       </Group>
       {error && <p role="alert" className="px-1 text-[12.5px] text-red">{error}</p>}
@@ -104,9 +115,8 @@ export function ManagersSettings() {
   );
 }
 
-function ManagerRow({ m, now, onOpen }: { m: Manager; now: number; onOpen: () => void }) {
+function ManagerRow({ m, now, where, onOpen }: { m: Manager; now: number; where: string; onOpen: () => void }) {
   const status = statusLine(m, now);
-  const where = whereText(m);
   return (
     <button type="button" onClick={onOpen} className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover pointer-coarse:min-h-11">
       <span aria-hidden className={cx("size-2 shrink-0 rounded-full", DOT[status.tone])} />
@@ -213,7 +223,7 @@ function ManagerDetail({ m, onClose, onChanged, onCode }: { m: Manager | null; o
   const ownMachines = machines.filter((x) => x.manager === shownM.id).length;
   const blocked = deleteBlocked(shownM);
   const status = statusLine(shownM);
-  const where = whereText(shownM);
+  const where = whereText(shownM, machines);
   const code = () => run(() => renewCode(shownM.id, shownM.name, installing).then((r) => onCode(r.code, r.id)));
 
   let body: React.ReactNode;

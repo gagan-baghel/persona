@@ -1,0 +1,132 @@
+{
+  "string": [
+    {
+      "name": "hub_compat_app_too_old_title",
+      "value": "请更新 Persona 应用"
+    },
+    {
+      "name": "hub_compat_app_too_old_guidance",
+      "value": "已停止自动重连。请安装最新版鸿蒙 Persona 应用，或在浏览器中打开 Hub 管理更新与恢复。"
+    },
+    {
+      "name": "hub_compat_open_guidance",
+      "value": "更新指引"
+    },
+    {
+      "name": "hub_compat_guidance_dialog_title",
+      "value": "需要更新应用"
+    },
+    {
+      "name": "hub_compat_guidance_dialog_body",
+      "value": "1. 安装最新版鸿蒙 Persona 应用。\n2. 或在浏览器中打开你的 Hub，继续管理更新与恢复。\n3. 如果已将 Hub 回退至兼容版本，可点击重新检测连接。"
+    },
+    {
+      "name": "hub_compat_recheck",
+      "value": "重新检测"
+    },
+    {
+      "name": "hub_upgrade_auto_paused_title",
+      "value": "自动升级已暂停"
+    },
+    {
+      "name": "hub_upgrade_auto_paused_body",
+      "value": "本次 Hub 升级会导致部分在线或近期使用过的应用无法连接。请查看下方受影响设备，或选择手动确认升级。"
+    },
+    {
+      "name": "hub_upgrade_hard_block_title",
+      "value": "安全检查未通过，已禁止升级"
+    },
+    {
+      "name": "hub_upgrade_recovery_blocked_title",
+      "value": "需先完成本地恢复检查"
+    },
+    {
+      "name": "hub_upgrade_hard_block_body",
+      "value": "数据库代际、必需备份或候选自检存在不可跳过的风险，请先排查后再升级。"
+    },
+    {
+      "name": "hub_upgrade_client_warning_title",
+      "value": "升级后，以下设备需要更新应用"
+    },
+    {
+      "name": "hub_upgrade_client_warning_body",
+      "value": "新版 Hub 将不再支持这些旧版应用，建议先更新应用，再升级 Hub。"
+    },
+    {
+      "name": "hub_upgrade_affected_counts",
+      "value": "本次新增受影响：{newly} 台 · 历史已不兼容：{previous} 台"
+    },
+    {
+      "name": "hub_upgrade_device_online",
+      "value": "在线"
+    },
+    {
+      "name": "hub_upgrade_device_offline",
+      "value": "离线"
+    },
+    {
+      "name": "hub_upgrade_device_last_seen",
+      "value": "上次使用 {time}"
+    },
+    {
+      "name": "hub_upgrade_device_previous",
+      "value": "历史已不兼容"
+    },
+    {
+      "name": "hub_upgrade_collapsed_show",
+      "value": "展开 {count} 台长期离线设备"
+    },
+    {
+      "name": "hub_upgrade_collapsed_hide",
+      "value": "收起 {count} 台长期离线设备"
+    },
+    {
+      "name": "hub_upgrade_confirm_title",
+      "value": "升级后，以下设备需要更新应用"
+    },
+    {
+      "name": "hub_upgrade_confirm_body",
+      "value": "新版 Hub 将不再支持这些应用版本，建议先更新应用，再升级 Hub。"
+    },
+    {
+      "name": "hub_upgrade_confirm_consequence",
+      "value": "如果现在升级 Hub，这些设备需要更新应用才能继续使用 Persona。"
+    },
+    {
+      "name": "hub_upgrade_update_apps_first",
+      "value": "先更新应用"
+    },
+    {
+      "name": "hub_upgrade_proceed_anyway",
+      "value": "仍要升级 Hub"
+    },
+    {
+      "name": "hub_upgrade_check_database_incompatible",
+      "value": "数据库代际或迁移兼容性检查未通过"
+    },
+    {
+      "name": "hub_upgrade_check_extension_incompatible",
+      "value": "已安装扩展与当前候选版本不兼容"
+    },
+    {
+      "name": "hub_upgrade_check_client_incompatible",
+      "value": "存在不兼容的客户端应用版本"
+    },
+    {
+      "name": "hub_upgrade_check_configuration_incompatible",
+      "value": "Hub 配置检查未通过"
+    },
+    {
+      "name": "hub_upgrade_check_topology_unsupported",
+      "value": "当前 Hub 部署拓扑不支持此次升级"
+    },
+    {
+      "name": "hub_upgrade_check_backup_unavailable",
+      "value": "必需的升级前备份不可用"
+    },
+    {
+      "name": "hub_upgrade_check_check_required",
+      "value": "升级前安全自检未能完成"
+    }
+  ]
+}

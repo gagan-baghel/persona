@@ -8,10 +8,23 @@ import (
 	"time"
 )
 
+// memoryRetire is one retire_memory entry: tombstone the project memory record with ID (an outcome, decision or
+// pitfall id from kb_get section=memory), optionally saying why. The tombstone is append-only and idempotent.
+type memoryRetire struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason,omitempty"`
+}
+
 // UserUpdate is an Update from the user's own paths (the assistant's kb_update, HTTP PUT). Unmerge is not part of
 // kbwire.Update, so the extension protocol (kb.update) has no way to send it.
 type UserUpdate struct {
 	Update
+	AckTimelineThrough *int64 `json:"ack_timeline_through,omitempty"`
+	AckTimelineHash    string `json:"ack_timeline_hash,omitempty"`
+	// RetireMemory asks the kb_update tool to append memory_retired tombstones for project memory.jsonl records
+	// (#33599). It is handled before ApplyUser and never reaches the entity fields; the HTTP PUT route rejects it
+	// until the owner memory route lands in the follow-up PR.
+	RetireMemory []memoryRetire `json:"retire_memory,omitempty"`
 	// ExpectedPinned guards a recording correction; omission keeps the original unconditional update.
 	ExpectedPinned *string `json:"expected_pinned,omitempty"`
 	// ProjectMode and SourceURLs are the owner's project settings. An empty SourceURLs list clears the pointers.
@@ -24,24 +37,70 @@ type UserUpdate struct {
 	Milestone  *MilestoneEdit `json:"milestone,omitempty"`
 	// Unmerge (projects): undo the merge that folded this project into another (Unmerge); nothing else applies.
 	Unmerge bool `json:"unmerge,omitempty"`
+	// Refresh (projects): rewrite the summary at the next round, ahead of the rewrite cooldown (pacing.go). Only the
+	// user's own paths send it; the background writers' news waits for the cooldown.
+	Refresh bool `json:"refresh,omitempty"`
+	// NotOwner: the update comes through a path the owner lets others use (an extension's token on the HTTP API, a
+	// conversation that writes to other people) rather than from the owner or the assistant. It may not ask for a
+	// rewrite now (ErrNotOwner), and a merge or unmerge it makes only marks the projects: their rewrite waits for the
+	// cooldown, as an automatic change's does. Not in the JSON: the caller sets it.
+	NotOwner bool `json:"-"`
 	// LockLists: a list a removal takes a link out of is locked whole too, on both entries, so automatic organizing
 	// changes nothing in it (locked_fields); false keeps out only the removed links (exclude.go). Unset: as lock says,
 	// what a removal did before exclusions, so a client that does not send it gets what it asked for.
 	LockLists *bool `json:"lock_lists,omitempty"`
 	// Allow*: links the user removed that automatic organizing may make again; nothing is linked by them.
-	AllowPeople   []string `json:"allow_people,omitempty"`
-	AllowChats    []string `json:"allow_chats,omitempty"`
-	AllowProjects []string `json:"allow_projects,omitempty"`
+	AllowPeople          []string `json:"allow_people,omitempty"`
+	AllowChats           []string `json:"allow_chats,omitempty"`
+	AllowProjects        []string `json:"allow_projects,omitempty"`
+	Create               *bool    `json:"create,omitempty"`
+	StableIdentity       []Handle `json:"stable_identity,omitempty"`
+	OpID                 string   `json:"op_id,omitempty"`
+	projectTarget        *replayProjectTarget
+	replayReceipt        *opReplayEntry
+	replayTree           treeEdit
+	replayPrimaryApplied bool
 }
 
 // ApplyUser is Apply, or Unmerge when u asks for it.
 func (e *Engine) ApplyUser(kind, id string, u UserUpdate) (string, error) {
+	if len(u.RetireMemory) > 0 {
+		// RetireMemory is a memory.jsonl tombstone operation handled by the kb_update tool before ApplyUser. The HTTP
+		// entity update must not silently drop it; the owner DELETE route follows in a later PR (#33599).
+		return "", errors.New("retire_memory is handled by the kb_update tool, not the kb entity update")
+	}
+	if e.Store.ReadOnly() {
+		return "", ErrReadOnly
+	}
+	if u.Refresh && u.NotOwner {
+		return "", ErrNotOwner
+	}
+	e.Store.applyMu.Lock()
+	defer e.Store.applyMu.Unlock()
+	if u.AckTimelineThrough != nil || u.AckTimelineHash != "" {
+		return e.ackStandaloneLocked(kind, id, u)
+	}
+	if u.OpID != "" {
+		return e.replayUserUpdate(kind, id, u)
+	}
+	return e.applyUserLocked(kind, id, u)
+}
+
+func (e *Engine) applyUserLocked(kind, id string, u UserUpdate) (string, error) {
+	if len(u.RetireMemory) > 0 {
+		// RetireMemory is a memory.jsonl tombstone operation handled by the kb_update tool before ApplyUser. The HTTP
+		// entity update must not silently drop it; the owner DELETE route follows in a later PR (#33599).
+		return "", errors.New("retire_memory is handled by the kb_update tool, not the kb entity update")
+	}
+	if u.OpID != "" && (u.Unmerge || u.MergeInto != "") {
+		return "", errors.New("kb_update: merge and unmerge do not accept op_id")
+	}
 	if u.ExpectedPinned != nil && (kind != KindRecording || u.Pinned == nil) {
 		return "", fmt.Errorf("expected_pinned requires a recording pinned update")
 	}
 
 	if !u.Unmerge {
-		return e.applyUser(kind, id, u)
+		return e.applyUserFields(kind, id, u)
 	}
 	if kind != KindProject {
 		return "", errors.New("unmerge applies to projects")
@@ -52,7 +111,7 @@ func (e *Engine) ApplyUser(kind, id string, u UserUpdate) (string, error) {
 	if u.hasTreeEdit() {
 		return "", &TreeError{Code: CodeParentWithMerge}
 	}
-	return e.Unmerge(id)
+	return e.unmergeLocked(id, !u.NotOwner)
 }
 
 // Unmerge undoes, as the user, the merge that folded the project id names (its slug, or its name) into another
@@ -63,11 +122,17 @@ func (e *Engine) Unmerge(id string) (string, error) {
 	}
 	e.Store.applyMu.Lock()
 	defer e.Store.applyMu.Unlock()
+	return e.unmergeLocked(id, true)
+}
+
+// unmergeLocked unmerges the project id names; ask: the owner asked for it, so both summaries are rewritten at the next
+// round rather than after their cooldown (UserUpdate.NotOwner).
+func (e *Engine) unmergeLocked(id string, ask bool) (string, error) {
 	p := e.mergedProject(id)
 	if p == nil {
 		return "", fmt.Errorf("%s: %w", id, ErrNotFound)
 	}
-	return p.Slug, e.unmergeProject(p)
+	return p.Slug, e.unmergeProject(p, ask)
 }
 
 // mergedProject is the project id names for an unmerge: the one with that slug, else the most recently merged one
@@ -103,7 +168,7 @@ func (e *Engine) mergedProject(id string) *Project {
 // Either way drop's lines leave the kept project's timeline (drop's own still has them), both projects are marked
 // dirty so their profiles (goal, kind, status, tags) are rewritten from what each now has, and dedupe never merges
 // the pair again. What another project still merged into the kept one brought it too stays: that merge still holds.
-func (e *Engine) unmergeProject(drop *Project) error {
+func (e *Engine) unmergeProject(drop *Project, ask bool) error {
 	if drop.Live() {
 		return fmt.Errorf("%s is not merged", drop.Slug)
 	}
@@ -191,7 +256,8 @@ func (e *Engine) unmergeProject(drop *Project) error {
 		if err := e.unmergeLogs(keep.Slug, drop.Slug, siblings); err != nil {
 			return err
 		}
-		keep.Dirty, keep.Updated = true, now
+		keep.Updated = now
+		keep.changed(ask) // the owner's own change: both projects' summaries are rewritten at the next round
 		if err := e.Store.putEntity(KindProject, keep.Slug, keep, &keep.Tagging, true); err != nil {
 			return err
 		}
@@ -217,7 +283,8 @@ func (e *Engine) unmergeProject(drop *Project) error {
 	if rec != nil && rec.Status != "" && rec.Status != "merged" {
 		drop.Status = rec.Status
 	}
-	drop.MergedInto, drop.Merge, drop.Dirty, drop.Updated = "", nil, true, now
+	drop.MergedInto, drop.Merge, drop.Updated = "", nil, now
+	drop.changed(ask)
 	if err := e.Store.putEntity(KindProject, drop.Slug, drop, &drop.Tagging, true); err != nil {
 		return err
 	}
@@ -230,6 +297,7 @@ func (e *Engine) unmergeProject(drop *Project) error {
 	if found { // last, so a retry after a failed write does not note the unmerge twice
 		_ = e.Store.AppendLog(keep.Slug, now, "Persona", fmt.Sprintf("拆开了项目「%s」", drop.Name))
 	}
+	e.Store.syncIndexIfRelevant()
 	return nil
 }
 
@@ -259,18 +327,18 @@ func (m *ProjectMerge) joined() []*[]string {
 // keep) has too stays.
 func (e *Engine) unmergeLogs(keepSlug, dropSlug string, others []string) error {
 	theirs := map[string]bool{}
-	for _, l := range e.Store.Log(dropSlug, math.MaxInt) {
+	for _, l := range e.Store.projectLog(dropSlug, math.MaxInt) {
 		theirs[l] = true
 	}
 	for _, slug := range others {
-		for _, l := range e.Store.Log(slug, math.MaxInt) {
+		for _, l := range e.Store.projectLog(slug, math.MaxInt) {
 			delete(theirs, l)
 		}
 	}
 	if len(theirs) == 0 {
 		return nil
 	}
-	lines := e.Store.Log(keepSlug, math.MaxInt)
+	lines := e.Store.projectLog(keepSlug, math.MaxInt)
 	kept := slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return theirs[l] })
 	if len(kept) == len(lines) {
 		return nil

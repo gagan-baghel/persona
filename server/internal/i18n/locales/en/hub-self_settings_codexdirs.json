@@ -1,0 +1,5 @@
+{
+  "title": "Blocked Codex home directories",
+  "block": "Block Codex home directory {path} on {machine} (its sessions leave Agents and it is no longer scanned or hooked; the files stay)",
+  "unblock": "Unblock Codex home directory {path} on {machine} (its sessions can show in Agents again)"
+}

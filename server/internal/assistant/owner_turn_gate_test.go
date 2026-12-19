@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -53,7 +55,7 @@ func TestOwnerTurnGateHoldsTheWholeQueue(t *testing.T) {
 	waitFor(t, "the first queued message after the owner's round", func() bool {
 		return f.sentTo("conv1") == 1 && s.queuedFor("conv1") == 2
 	})
-	if n := f.notices(); len(n) != 1 || n[0] != "the late answer" {
+	if n := f.notices(); len(n) != 1 || relayWords(n[0]) != "the late answer" {
 		t.Fatalf("delivered %v, want the late answer first", n)
 	}
 	if q := s.queuedFor("conv1"); q != 2 {

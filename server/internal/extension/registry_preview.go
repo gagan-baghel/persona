@@ -55,11 +55,14 @@ type Preview struct {
 	source                Source
 	marketSpec, marketKey string
 	builtinHandoff        bool
+	marketRebind          bool         // same-version upgrade rebinding a non-market install to a market
 	verifiedMarketKey     string       // verified entry and package, separate from the mutable market's pin
 	fingerprint           string       // all staged package bytes/modes as approved at preview
 	root                  string       // the staged package
 	l10n                  Translations // its translations, for the name and description shown (In)
 	staging               string
+	webBundles            webBundleSnapshots
+	previousWebBundles    webBundleSnapshots
 	// config is the upgraded extension's saved settings at preview after any declared fixed-slot migration: the
 	// addresses its "config:" lines name. migrationBase and migrating make installation reject configuration drift.
 	config        json.RawMessage
@@ -67,8 +70,13 @@ type Preview struct {
 	migrating     bool
 }
 
-// MarketTrust is the market address and trusted public key pinned at preview time; it adds no protocol field.
-func (pv *Preview) MarketTrust() (string, string) { return pv.marketSpec, pv.marketKey }
+// WebBundleSnapshot returns the server-verified page from this preview, when present.
+func (pv *Preview) WebBundleSnapshot(pageID string) *WebBundleSnapshot { return pv.webBundles[pageID] }
+
+// webBundleChanges compares the verified pages available when the upgrade preview was staged.
+func (pv *Preview) webBundleChanges(pageID string) webBundleDiff {
+	return diffWebBundles(pv.previousWebBundles[pageID], pv.webBundles[pageID])
+}
 
 // previewIDPattern is what newID makes: a preview's staging directory is named so (staging/<id>).
 var previewIDPattern = lazyre.New(`^[0-9a-f]{24}$`)
@@ -148,28 +156,24 @@ func (r *Registry) PreviewMarket(ctx context.Context, mk *Market, marketID strin
 		}
 		renameFrom = upgrade
 	}
-	verifiedKey := ""
-	if IsOfficialMarket(mk.Spec.String()) {
-		if e.verifiedKey == "" || e.verifiedKey != Official.SigningKey || e.verifiedKey != mk.TrustedKey || e.verifiedEntry != entryFingerprint(e) {
+	spec, verifiedKey := mk.Spec.String(), e.verifiedKey
+	provenance := verifiedSigner(spec, verifiedKey, mk.TrustedKeys)
+	if !provenance.Valid() || provenance == OfficialSigned() && verifiedKey != mk.TrustedKey ||
+		verifiedKey != "" && e.verifiedEntry != entryFingerprint(e) {
+		if IsOfficialMarket(spec) {
 			return nil, i18n.Err("extension-market_security.signature")
 		}
-		verifiedKey = e.verifiedKey
-	} else if len(mk.TrustedKeys) > 0 {
-		// A private market with owner keys: the entry must come from a catalog one of them verified, unchanged since.
-		if e.verifiedKey == "" || !slices.Contains(mk.TrustedKeys, e.verifiedKey) || e.verifiedEntry != entryFingerprint(e) {
-			return nil, i18n.Err("extension-market_security.private_signature")
-		}
-		verifiedKey = e.verifiedKey
+		return nil, i18n.Err("extension-market_security.private_signature")
 	}
 	if err := e.EngineProblem(r.build); err != nil {
 		return nil, err
 	}
 	pkg := e.PackageFor(Platform())
 	if pkg == nil {
-		return nil, fmt.Errorf("%s 没有这台 hub（%s）能用的包", e.Parsed.ID, Platform())
+		return nil, fmt.Errorf("%s 没有这台 Persona 服务器（%s）能用的包", e.Parsed.ID, Platform())
 	}
 	src := Source{Kind: "market", Path: marketID + "/" + e.Parsed.ID}
-	pv, err := r.previewIdentity(ctx, src, upgrade, renameFrom, IsOfficialMarket(mk.Spec.String()) && verifiedKey != "" && verifiedKey == Official.SigningKey, func(dir string) (string, error) {
+	pv, err := r.previewIdentity(ctx, src, upgrade, renameFrom, provenance == OfficialSigned(), func(dir string) (string, error) {
 		file, name, err := mk.Download(ctx, pkg, dir)
 		if err != nil {
 			return "", err
@@ -191,7 +195,7 @@ func (r *Registry) PreviewMarket(ctx context.Context, mk *Market, marketID strin
 		}
 		return nil, fmt.Errorf("下载的包（%s %s）的完整清单和市场索引（%s %s）不一致", m.ID, m.Version, e.Parsed.ID, e.Parsed.Version)
 	}
-	pv.Market, pv.marketSpec, pv.marketKey = marketID, mk.Spec.String(), TrustPin(mk.Spec.String(), mk.TrustedKey, mk.TrustedKeys)
+	pv.Market, pv.marketSpec, pv.marketKey = marketID, spec, TrustPin(spec, mk.TrustedKey, mk.TrustedKeys)
 	pv.verifiedMarketKey = verifiedKey
 	pv.RenameFrom, pv.replaces = renameFrom, e.Replaces
 	return pv, nil
@@ -206,7 +210,10 @@ func MorePermissions(cur *Extension, m *Manifest) bool {
 		slices.ContainsFunc(m.Topics(), func(t string) bool { return !slices.Contains(was.Topics(), t) }) ||
 		slices.ContainsFunc(m.Surfaces(), func(t string) bool { return !slices.Contains(was.Surfaces(), t) }) ||
 		len(newChannels(was, m)) > 0 || len(newSendsAsUser(was, m)) > 0 || len(newOutboundSenders(was, m)) > 0 || len(newRepositoryHosts(was, m)) > 0 ||
-		len(newWebShells(was, m)) > 0 ||
+		len(newLarkTokenKinds(was, m)) > 0 ||
+		len(expandedWebBundles(was, m)) > 0 || len(newWebShells(was, m)) > 0 || len(newAgentSkills(was, m)) > 0 ||
+		len(newMCPTools(was, m)) > 0 || len(newAgentMCPTools(was, m)) > 0 ||
+		len(newSchedules(was, m)) > 0 ||
 		slices.ContainsFunc(m.ContributesTo(), func(t string) bool { return !slices.Contains(was.ContributesTo(), t) })
 }
 
@@ -289,7 +296,10 @@ func (r *Registry) previewIdentity(ctx context.Context, src Source, upgrade, ren
 		if err := m.Validate(); err != nil {
 			return nil, err
 		}
-		if err := CheckTriageRules(m); err != nil {
+		if len(m.WebBundleItems()) > 0 || len(m.WebSurfaces()) > 0 {
+			return nil, i18n.Err("extension-web.package_required")
+		}
+		if err := r.checkTriageRules(m, src, verifiedOfficial); err != nil {
 			return nil, err
 		}
 	} else {
@@ -310,7 +320,10 @@ func (r *Registry) previewIdentity(ctx context.Context, src Source, upgrade, ren
 			err = r.checkPackageContext(ctx, m, root)
 		}
 		if err == nil {
-			err = CheckTriageRules(m)
+			pv.webBundles, err = verifyWebPackage(ctx, m, root, r.platform)
+		}
+		if err == nil {
+			err = r.checkTriageRules(m, src, verifiedOfficial)
 		}
 		if err != nil {
 			_ = os.RemoveAll(pv.staging)
@@ -339,7 +352,7 @@ func (r *Registry) previewIdentity(ctx context.Context, src Source, upgrade, ren
 		pv.Warnings = append(pv.Warnings, w)
 	}
 	if src.Kind != "remote" {
-		pv.fingerprint, err = packageFingerprint(pv.root)
+		pv.fingerprint, err = packageFingerprint(pv.root, pv.webBundles)
 		if err != nil {
 			return fail(err)
 		}
@@ -373,16 +386,23 @@ func (r *Registry) previewIdentity(ctx context.Context, src Source, upgrade, ren
 			return fail(ErrIdentity)
 		}
 	}
+	marketID := ""
+	if src.Kind == "market" {
+		marketID = FromMarket(src.String())
+	}
+	pv.marketRebind = upgrade != "" && cur != nil && cur.Record.Source == SourceInstalled &&
+		!cur.Record.AttachedPackage() && FromMarket(cur.Record.Origin) == "" &&
+		marketID != "" && m.Version == cur.Record.Version
 	switch {
 	case upgrade == "" && cur != nil && (!r.yielding(cur) || r.handoffs[m.ID]):
-		return fail(fmt.Errorf("已经有一个叫 %s 的扩展（%s）：要换新版本用升级", m.ID, cur.Record.Source))
+		return fail(errOfKind(ErrIdentity, "已经有一个叫 %s 的扩展（%s）：要换新版本用升级", m.ID, cur.Record.Source))
 	case upgrade != "" && upgrade != m.ID && renameFrom == "":
 		return fail(fmt.Errorf("这个包是 %s，不是 %s", m.ID, upgrade))
 	case upgrade != "" && !pv.builtinHandoff && (cur == nil || cur.Record.Source != SourceInstalled):
 		return fail(i18n.Err("extension-status.upgrade_not_installed", i18n.Args{"id": upgrade}))
 	case upgrade != "" && cur.Record.AttachedPackage():
 		return fail(i18n.Err("extension-status.attached_detach_first", i18n.Args{"id": cur.Record.ID}))
-	case upgrade != "" && !pv.builtinHandoff && !NewerVersion(m.Version, cur.Record.Version):
+	case upgrade != "" && !pv.builtinHandoff && !pv.marketRebind && !NewerVersion(m.Version, cur.Record.Version):
 		return fail(fmt.Errorf("%s 不比已装的 %s 新", m.Version, cur.Record.Version))
 	}
 	if renameFrom != "" {
@@ -403,6 +423,7 @@ func (r *Registry) previewIdentity(ctx context.Context, src Source, upgrade, ren
 		pv.Upgrade, pv.From = true, cur.Record.Version
 		pv.MorePermissions = MorePermissions(cur, m)
 		pv.previous = cur.Full
+		pv.previousWebBundles = cur.webBundles
 		pv.migrationBase = compactConfig(cur.Record.Config)
 		sealed, err := r.store.ExtensionSecrets(ctx, cur.Record.StorageKey())
 		if err != nil {
@@ -453,19 +474,17 @@ func (r *Registry) checkPackageFiles(ctx context.Context, m *Manifest, root stri
 			}
 		}
 	}
+	if err := checkPromptSectionFiles(m, root); err != nil {
+		return err
+	}
 	for _, l := range m.Looks() {
 		if err := CheckLookFiles(l, root); err != nil {
 			return err
 		}
 	}
-	for _, ws := range m.WebShells() {
-		if err := CheckWebShellFiles(ws, root); err != nil {
-			return err
-		}
-	}
 	if m.Node != nil {
 		if !NodePrograms {
-			return errors.New("这个版本的 hub 还不能在电脑上运行扩展的程序（node 段），先升级 hub")
+			return errors.New("这个版本的 Persona 服务器还不能在电脑上运行扩展的程序（node 段），先升级 Persona 服务器")
 		}
 		// Every computer's program is in the package: the hub sends each machine the one for its platform.
 		for _, platform := range slices.Sorted(maps.Keys(m.Node.Command.ByPlatform)) {
@@ -523,6 +542,9 @@ func (r *Registry) conflicts(m *Manifest) error {
 }
 
 func (r *Registry) conflictsCandidates(m *Manifest, candidates []*Manifest) error {
+	if hold := r.moduleHolds[m.ID]; hold.off || hold.builtin != nil {
+		return ErrIdentity
+	}
 	owners := make(map[string]*Manifest, len(r.extensions)+len(candidates))
 	for id, other := range r.extensions {
 		owners[id] = other.Full
@@ -549,6 +571,7 @@ func (r *Registry) conflictsCandidates(m *Manifest, candidates []*Manifest) erro
 		}
 	}
 	errs = append(errs, claimClashes(m, owners)...)
+	errs = append(errs, r.mcpToolFamilyClashes(m)...)
 	return errors.Join(errs...)
 }
 
@@ -605,11 +628,11 @@ func (r *Registry) expire() {
 
 // take is the preview previewID, removed from the waiting ones.
 // canEnable asks CanEnable, when the hub set it.
-func (r *Registry) canEnable(ctx context.Context, source string, m *Manifest) error {
+func (r *Registry) canEnable(ctx context.Context, rec Record, m *Manifest) error {
 	if r.CanEnable == nil {
 		return nil
 	}
-	return r.CanEnable(ctx, source, m)
+	return r.CanEnable(ctx, rec, m)
 }
 
 // peek is a preview, left in place (a refusal before installing does not use it up).

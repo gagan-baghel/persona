@@ -22,9 +22,12 @@ import XCTest
         XCTAssertFalse(app.descendants(matching: .any)["feishu-conversations"].exists)
 
 
+        // The third tab is the Settings home, the categorized one since #27981 (it replaced the short template's
+        // Templates and More rows); Templates is under Agents & Repositories.
         app.tabBars.buttons.element(boundBy: 2).tap()
+        XCTAssertTrue(app.settingsHome.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.openSettingsCategory("agents"), app.debugDescription)
         XCTAssertTrue(app.buttons["settings-templates"].waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(app.buttons["settings-more"].exists)
     }
 
     /// Against scripts/mock/mock_hub.py with MOCK_PERSONAL_AGENTS=1 (PERSONA_PERSONAL_HUB).

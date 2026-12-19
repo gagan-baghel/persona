@@ -1,8 +1,7 @@
-// Package enginesextra is the extra terminal engines module (docs/integrations/engines.md "Tern", "Rex"): the node's
-// Tern and Rex terminal hosts and CLI clients (engines-extra/ternhost, engines-extra/rexhost, engines-extra/terncli,
-// engines-extra/rexcli), which the node's composition root (internal/modules/all/node) provides through
-// internal/node/engineport. This package is what the manager's list (internal/modules/all) holds of it: its manifest,
-// so a hub announces module.engines-extra.
+// Package enginesextra provides the manager manifest for the node's optional Tern and Rex drivers.
+// The node composition root (internal/modules/all/node) registers the trusted ternhost and rexhost
+// adapters through internal/node/engineport. Their CLI clients live in the standalone Go module
+// at server/extensions/engines-extra.
 //
 //persona:layer library
 package enginesextra

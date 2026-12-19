@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -173,14 +175,16 @@ func TestAgentArchiveSourceTrackingAcrossPaths(t *testing.T) {
 			req.Header.Set(assistantwire.ClientHeader, "web/1")
 			req.Header.Set(assistantwire.DeviceNameHeader, "Laptop")
 			w := httptest.NewRecorder()
-			ft.s.spaceCloseHTTP(w, req)
+			ft.s.ServeHTTP(w, req)
 			return w
 		}
 		pw := postSpace(map[string]any{"preview": true, "sessions": []string{row.SessionID}})
 		if pw.Code != http.StatusOK {
 			t.Fatalf("preview: %d %s", pw.Code, pw.Body)
 		}
-		var prev spaceClosePreview
+		var prev struct {
+			Token string `json:"token"`
+		}
 		if err := json.Unmarshal(pw.Body.Bytes(), &prev); err != nil || prev.Token == "" {
 			t.Fatalf("preview decode: %v %s", err, pw.Body)
 		}
@@ -188,7 +192,9 @@ func TestAgentArchiveSourceTrackingAcrossPaths(t *testing.T) {
 		if cw.Code != http.StatusOK {
 			t.Fatalf("confirm: %d %s", cw.Code, cw.Body)
 		}
-		var done spaceCloseDone
+		var done struct {
+			UndoToken string `json:"undo_token"`
+		}
 		if err := json.Unmarshal(cw.Body.Bytes(), &done); err != nil || done.UndoToken == "" {
 			t.Fatalf("confirm decode: %v %s", err, cw.Body)
 		}

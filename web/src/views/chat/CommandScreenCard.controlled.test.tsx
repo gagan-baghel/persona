@@ -127,12 +127,17 @@ describe("CommandScreenCard with controlled props", () => {
     expect(host.querySelector("[data-screen-risk]")?.textContent).toBe(t("chat-commandask.risk_delete"));
     expect(host.querySelector("[data-default-close-blocked]")).toBeNull();
 
-    act(() => buttonByText(t("chat-commandask.show_original"))!.click());
+    act(() => buttonByText(t("ui-disclosure.raw"))!.click());
     expect(host.textContent).toContain("Dangerous rm operation not ruled out");
 
-    act(() => buttonByText(t("chat-interactions.allow"))!.click());
+    const allowTrigger = buttonByText(t("chat-interactions.allow"))!;
+    const approvalActions = allowTrigger.closest(".ml-auto");
+    expect(approvalActions).not.toBeNull();
+    act(() => allowTrigger.click());
     expect(onResolve).not.toHaveBeenCalled();
-    act(() => buttonByText(t("approval-impact.confirm"))!.click());
+    const confirm = buttonByText(t("approval-impact.confirm"))!;
+    expect(confirm.closest(".ml-auto")).toBe(approvalActions);
+    act(() => confirm.click());
     expect(onResolve).toHaveBeenCalledTimes(1);
     expect(onResolve).toHaveBeenCalledWith({ option: "1" });
 
@@ -196,7 +201,9 @@ describe("CommandScreenCard with controlled props", () => {
     });
     await flush();
     expect(onResolve).toHaveBeenCalledTimes(1);
-    act(() => buttonByText(t("approval-impact.confirm"))!.click());
+    const confirm = buttonByText(t("approval-impact.confirm"))!;
+    expect(confirm.closest(".ml-auto")).not.toBeNull();
+    act(() => confirm.click());
     await flush();
     expect(onResolve).toHaveBeenCalledTimes(2);
     expect(onResolve).toHaveBeenLastCalledWith({ option: "2" });

@@ -7,7 +7,27 @@ import Observation
 /// as before. Also holds the card of a start or a send the hub refused with a code (5.2).
 @MainActor @Observable
 final class AssistantReadinessModel {
-    private(set) var readiness: AssistantReadiness?
+    private(set) var readiness: AssistantReadiness? {
+        didSet {
+            guard checklistPending, let readiness else { return }
+            if readiness.dismissed == true {
+                pairingChecklist = .closed
+            } else if pairingChecklist == .waiting {
+                pairingChecklist = OnboardingChecklistModel.allDone(readiness) ? .closed : .engaged
+            }
+        }
+    }
+    private enum PairingChecklist { case closed, waiting, engaged }
+    private var pairingChecklist: PairingChecklist = .closed
+
+    /// The first snapshot decides whether to open the checklist. Once engaged, it stays open through completion.
+    var checklistPending: Bool {
+        get { pairingChecklist != .closed }
+        set { pairingChecklist = newValue ? .waiting : .closed }
+    }
+
+    var showsChecklist: Bool { pairingChecklist == .engaged && current != nil }
+
     /// The hub answered 404: an older hub, the pages as before.
     private(set) var unsupported = false
     private(set) var probing = false
@@ -129,7 +149,9 @@ final class AssistantReadinessModel {
     /// Later: the checklist stops coming up by itself; the card still shows when something is missing.
     func dismiss(api: APIClient?) async {
         guard let api else { return }
+        let gen = generation
         try? await api.dismissAssistantReadiness()
+        guard gen == generation else { return }
         readiness?.dismissed = true
     }
 

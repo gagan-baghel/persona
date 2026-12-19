@@ -97,8 +97,8 @@ keychain is open: from an ssh session codesign fails with `errSecInternalCompone
   the program keeps the signature it has, which may still match the permissions given to it. Usual causes: the
   certificate's name is not exact, the keychain is locked or asks (codesign gets 15 seconds), the certificate expired.
 
-The node of the hub's own Mac runs under the hub's or the manager's agent, and macOS holds it to that agent's program
-([server.md](../server/server.md)); this setting does not sign those programs, nor the Persona Link app.
+On the Hub's own Mac, the hub or manager program can be responsible for the node's privacy access.
+Local source deploys and native builds from Settings → Updates also sign these programs (see “Builds” below).
 
 **The live-screen video helper (Persona Screen) uses the same setting.** Its Screen Recording grant is its own, so
 signing the node alone wouldn't keep it. With this setting the node runs its own copy, `~/.persona/bin/Persona
@@ -112,9 +112,41 @@ runs; Persona Link builds it the same way each time, so its grant lasts until th
 
 ## Builds
 
-`scripts/deploy/deploy.sh` and `scripts/release/publish.sh`, run on a Mac, sign their darwin builds ad hoc again as
-`com.nwverse.<program>` instead of `a.out`. That gives the builds a readable name and nothing more: their DR is still the
-cdhash. Builds made elsewhere (the Docker image, Linux release workers) keep `a.out`.
+On a Mac, a local source deploy (`scripts/deploy/deploy.sh`) and a Web development update (`server/internal/update/webdev.py`)
+sign all staged Darwin binaries (`darwin-arm64` and `darwin-amd64`, including `personad`, `persona-hub`, `persona-manager`,
+`persona-node`, and `persona-link`) before touching any live target, pushing to remote Mac nodes, publishing `bin/nodes/`,
+or computing manifest hashes. Both invoke `server/internal/update/macsign.py`, using `PERSONA_LINK_SIGNING_IDENTITY` when set,
+then the identity in the local `node-signing.json` (and optional `PERSONA_SIGNING_KEYCHAIN` for a dedicated unlocked keychain
+in headless/SSH sessions where `login.keychain-db` returns `errSecInternalComponent`). With neither identity configured, a
+certificate-backed installation reuses its signing key (and companion programs fall back to the installed Hub binary's key).
+An ad-hoc installation adopts the only valid identity when the keychain offers exactly one. With several keys, choose one in
+the signing setting. Every signed build is checked for a certificate-backed (non-`cdhash`) designated requirement, and already
+matching staged binaries are kept byte-identical so installed files and published node packages keep the same SHA-256. A
+signing failure or a candidate that fails the installed designated requirement stops the replacement in staging. Moving from
+ad-hoc signing to a certificate may need one final grant in System Settings.
+
+On macOS, a release-channel Hub update checks each staged replacement against the installed program's
+certificate-backed designated requirement, including the Hub, companion programs and staged Darwin node packages.
+The Hub keeps verified release signatures intact. If a signed replacement fails the installed requirement, the
+update stops in staging and the current installation keeps running. For an intentional signing identity change,
+plan a manual migration and a new grant.
+
+For ad-hoc Darwin binaries, the Hub signs the staged files with `node-signing.json` and applies the same check
+before swapping. Without that setting it refuses to downgrade a certificate-signed installation to ad-hoc.
+Resident-node startup signing (`SignInstalled`) continues to preserve verified certificate-backed signatures.
+
+Non-Darwin cross-built packages retain their build signatures. Self-published release packaging on a Mac gives
+ad-hoc binaries a readable identifier; official release signing is described below.
+
+A self-built hub that builds its own node on Linux and redeploys that darwin binary to Mac nodes therefore always
+ships the Go linker's ad-hoc `a.out` signature: every overnight redeploy installs a program whose cdhash TCC has
+never seen, so Full Disk Access, Accessibility and folder grants are asked for again on every Mac without this
+setting. `node-signing.json` with a certificate from that Mac's login keychain is the only way such a Linux-built
+deployment keeps the grants across updates — the signing happens on the Mac node itself when it installs the new
+executable ([#21415](https://github.com/nwverse/persona/issues/21415)). The node reports the state in `node.info`'s
+optional `signing` field (`ad_hoc`, `configured`, `suggest`, `identities`; see
+[protocol.md](../protocol/protocol.md) "Mac code signing state") so the app can point the owner at this setting when
+a usable identity exists and the running build is still ad-hoc.
 
 ## Official releases: options for the maintainers
 

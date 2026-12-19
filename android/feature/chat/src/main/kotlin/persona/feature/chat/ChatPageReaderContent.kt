@@ -1,6 +1,7 @@
 package persona.feature.chat
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -8,12 +9,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import persona.core.chatlist.ChatList
 import persona.core.chatlist.ChatListState
+import persona.core.chatlist.ChatListEntry
+import persona.core.chatlist.scrollToEntry
 import persona.core.chatlist.scrollToRecord
 import persona.core.contracts.Closeout
 import persona.core.contracts.Item
@@ -22,6 +26,7 @@ import persona.core.contracts.SessionKey
 import persona.core.contracts.UndeliveredMessage
 import persona.core.contracts.WorkState
 import persona.core.contracts.api.ChatRepository
+import persona.core.contracts.api.ChatSnapshot
 import persona.core.contracts.api.ChannelSources
 import persona.core.contracts.api.OutboxMessage
 import persona.core.contracts.api.DeliveryState
@@ -29,8 +34,11 @@ import persona.core.contracts.api.MessageSendReceipt
 import persona.core.contracts.api.ChatComposerService
 import persona.core.designsystem.*
 import persona.core.domain.lines.ChatLine
+import persona.core.domain.lines.isBotmuxNothingToSend
+import persona.core.domain.sort.isBotmux
 import persona.core.domain.lines.isUserMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 /** The Assistant feature supplies its source mark and label for an externally opened conversation. */
@@ -49,6 +57,7 @@ internal fun ChatPageReaderContent(
     lines: List<ChatLine>,
     list: androidx.compose.foundation.lazy.LazyListState,
     listKeys: List<String>,
+    virtualReplies: VirtualChatReplies,
     foldsHeader: Boolean,
     headerScroll: androidx.compose.ui.input.nestedscroll.NestedScrollConnection,
     contentPlans: Map<String, LinePlan?>,
@@ -63,7 +72,7 @@ internal fun ChatPageReaderContent(
     onFreeze: () -> Unit,
     newestVisibleItem: State<Item?>,
     readThrough: Item?,
-    snapshot: persona.core.contracts.api.ChatSnapshot,
+    snapshot: ChatSnapshot,
     deferCount: Boolean,
     placed: persona.core.domain.lines.PlacedMessages,
     pendingDay: java.time.LocalDate?,
@@ -87,6 +96,7 @@ internal fun ChatPageReaderContent(
     onNotice: (String) -> Unit,
     errorLine: String?,
     readyLine: String?,
+    assistantStatus: StatusLineState?,
     projectedFrom: List<Item>?,
     messages: List<OutboxMessage>,
     textUpdates: Map<String, ChatTextUpdate>,
@@ -118,17 +128,46 @@ internal fun ChatPageReaderContent(
     earlierEngines: EarlierEnginePresentation?,
     onReadEarlierText: (SessionKey, Item) -> Unit,
     hasPendingCards: Boolean = false,
+    supervisionActivities: Map<String, persona.core.domain.tasks.SupervisionActivity> = emptyMap(),
+    onJumpToRow: ((String) -> Unit)? = null,
 ) {
     val horizontalPadding = pagePadding
     val res = LocalResources.current
+    // Plan B (CardReplyNote): each card answer's place against its card, and the way back to a loaded card.
+    val canonicalIds = LocalCanonicalItemIds.current
+    val cardPlaces = remember(lines, canonicalIds) { cardReplyPlaces(lines.asReversed()) { canonicalIds.canonicalItemId(it) } }
+    val cardScope = rememberCoroutineScope()
+    val jumpLines by rememberUpdatedState(lines)
+    val jumpUpdates by rememberUpdatedState(textUpdates)
+    val jumpRead by rememberUpdatedState(onJumpToRow)
+    val cardJump: (String, String) -> Unit = remember(chatList, cardScope, virtualReplies) {
+        { lineKey, viewKey ->
+            cardScope.launch {
+                val item = jumpLines.firstOrNull { it.contentKey == lineKey }?.replyItem()
+                val target = if (item != null && (item.isLongReply(jumpUpdates[item.id]?.text) || virtualReplies.hasPlan(lineKey, item))) {
+                    virtualReplies.prepareNavigation(lineKey, item.id, viewKey.substringAfterLast('/').toIntOrNull())
+                } else lineKey
+                if (target == lineKey) {
+                    chatList.scrollToRecord(lineKey)
+                    jumpRead?.invoke(lineKey)
+                } else {
+                    withFrameNanos { }
+                    if (chatList.scrollToEntry(ChatListEntry(target), alignTop = true)) {
+                        jumpRead?.invoke(lineKey)
+                    }
+                }
+            }
+        }
+    }
     val branchView = LocalBranchView.current
     val branchHistory = LocalBranchHistory.current
     val inPlaceEdit = LocalInPlaceEdit.current
     val showsBranchBanner = branchView?.banner != null || branchHistory?.loadingBranchId != null || branchHistory?.error != null
+    val showsItemsErrorBanner = snapshot.showsItemsErrorBanner()
     val detachedEdit = inPlaceEdit?.active?.takeIf { inPlaceEdit.hasDetachedOverlay(snapshot.items) }
     val tailDisclosure = branchView?.tailDisclosure
-    // The closeout card or read-only branch banner takes the room under the top bar; the list then starts right below it.
-    val padding = if (closeoutShown != null || showsBranchBanner) PaddingValues(bottom = pagePaddingValues.calculateBottomPadding()) else pagePaddingValues
+    // The closeout card, branch banner, or /items error banner takes the room under the top bar; the list starts below it.
+    val padding = if (closeoutShown != null || showsBranchBanner || showsItemsErrorBanner) PaddingValues(bottom = pagePaddingValues.calculateBottomPadding()) else pagePaddingValues
     val closeoutReplyId = remember(lines, closeoutShown != null) { if (closeoutShown != null) closeoutReplyId(lines) else null }
     val sourceFor = LocalOpeningMessageSource.current
     val externalSource = remember(session, renderStyle, sourceFor) {
@@ -143,16 +182,57 @@ internal fun ChatPageReaderContent(
     val channels = LocalChannels.current
     val openingChannel = remember(opening?.clientMsgId, channels) { ChannelSources.of(opening?.clientMsgId, channels) }
     val openingSource: (@Composable () -> Unit)? = if (openingChannel != null) ({ JChannelSource(openingChannel) }) else externalSource
-    val interleavedRows = remember(lines, placed.before) {
-        if (placed.before.isEmpty()) null
-        else buildList<TranscriptListRow>(lines.size + placed.before.values.sumOf { it.size }) {
-            for (line in lines) {
-                add(TranscriptListRow.Line(line))
-                placed.before[line.id]?.asReversed()?.forEach { message ->
-                    add(TranscriptListRow.Outbox(message))
+    val decodedBotmux = session?.isBotmux == true && rememberBotmuxMode() == BotmuxMode.Decode
+    val selection = messageMenu.selecting
+    val picking = messageMenu.forwardPick.selected != null
+    val keyOrder = remember(listKeys, lines, virtualReplies, selection, picking) {
+        derivedStateOf { virtualReplies.expandKeys(listKeys, lines, selection, picking) }
+    }.value
+    val hasBlockRows by remember(virtualReplies) { derivedStateOf { virtualReplies.hasPlans } }
+    val selectionGeometry = if (hasBlockRows) rememberReplySelectionGeometry(chatList, selection?.selectionRowKey, keyOrder, onFreeze)
+        else null
+    val restoreLineKey = savedReplyBlock(chatList)?.let { transcriptLineKey(it) as? String }
+    val replyStreams = rememberProjectedReplyStreams(key, snapshot, projectedFrom)
+    val translatedIds = LocalReplyTranslation.current?.visibleItemIds().orEmpty()
+    val excludeFromTiling: (ChatLine, Item) -> Boolean = remember(decodedBotmux, turnFix, lines, translatedIds) {
+        { line, item ->
+            (decodedBotmux && isBotmuxNothingToSend(item)) ||
+                (turnFix != null && line == lines.firstOrNull()) ||
+                item.id in translatedIds
+        }
+    }
+    PrepareVisibleReplies(virtualReplies, list, lines, restoreLineKey, replyStreams.text, textUpdates,
+        replyStreams.ids, closeoutReplyId, chatList, excludeFromTiling)
+    val plainRows = !hasBlockRows && placed.before.isEmpty()
+    val transcriptRows = if (plainRows) emptyList() else remember(lines, placed.before, virtualReplies, selection, picking) {
+        derivedStateOf {
+            buildList {
+                for (line in lines) {
+                    val plan = virtualReplies.plan(line)
+                    if (plan == null) add(TranscriptListRow.Line(line))
+                    else {
+                        val tiles = plan.displayTiles(line.contentKey, selection, picking)
+                        tiles.forEachIndexed { index, tile ->
+                            add(TranscriptListRow.Reply(line, plan, tile, topOfLine = index == tiles.lastIndex))
+                        }
+                    }
+                    placed.before[line.id].orEmpty().asReversed().forEach { add(TranscriptListRow.Outbox(it)) }
                 }
             }
         }
+    }.value
+    val loadingInitialHistory = snapshot.loading && !snapshot.anchored && !showsItemsErrorBanner && lines.isNotEmpty()
+    val oldestKey = when {
+        snapshot.loadingOlder || loadingInitialHistory -> "loading-older"
+        snapshot.hasOlder -> "older"
+        earlierEngines?.next != null -> "history-more"
+        earlierEngines?.missing == true -> "history-missing"
+        else -> earlierEngines?.lines?.lastOrNull()?.key ?: keyOrder.lastOrNull()
+    }
+    val rowSpacing = Tokens.Space.Standard.s
+    // Keep identical spacing above a logical row whether its paragraphs occupy one item or many.
+    val rowGap: (String, Boolean) -> Modifier = remember(oldestKey, rowSpacing) {
+        { rowKey, top -> if (top && rowKey != oldestKey) Modifier.padding(top = rowSpacing) else Modifier }
     }
     Column(Modifier.fillMaxSize()) {
         if (search.selected != null) ReturnChip { search.returnToOrigin(chatList) }
@@ -177,12 +257,32 @@ internal fun ChatPageReaderContent(
                 start = horizontalPadding, end = horizontalPadding,
                 top = (if (showsBranchBanner) Tokens.Space.xs else pagePaddingValues.calculateTopPadding() + Tokens.Space.s)))
         }
+        if (showsItemsErrorBanner) {
+            val unavailableDetail = snapshot.pageError?.takeIf {
+                snapshot.pageErrorKind == persona.core.contracts.api.ItemsErrorKind.Unavailable &&
+                    it == snapshot.error &&
+                    it != persona.core.contracts.CoreText.of(persona.core.contracts.CoreText.Key.ChatSyncFailed).shown
+            }
+            ItemsLoadErrorBanner(
+                kind = snapshot.pageErrorKind,
+                autoRetryPending = snapshot.autoRetryPending,
+                retrying = snapshot.retrying || snapshot.loading,
+                onRetry = { scope.launch { repository.retryLatest(key) } },
+                modifier = Modifier.padding(
+                    start = horizontalPadding,
+                    end = horizontalPadding,
+                    top = if (showsBranchBanner || closeoutShown != null) Tokens.Space.xs else pagePaddingValues.calculateTopPadding() + Tokens.Space.s,
+                    bottom = Tokens.Space.xs,
+                ),
+                unavailableMessage = unavailableDetail,
+            )
+        }
         ChatReaderLayout(
             Modifier.weight(1f).then(if (foldsHeader) Modifier.nestedScroll(headerScroll) else Modifier),
             topInset = padding.calculateTopPadding(), bottomInset = padding.calculateBottomPadding(),
             collapse = {
                 val topInset = padding.calculateTopPadding()
-                WorkCollapseControl(lines, list, listKeys, topInset, onToggle,
+                WorkCollapseControl(lines, list, keyOrder, topInset, onToggle,
                     Modifier.padding(horizontal = horizontalPadding)
                         .padding(top = topInset + Tokens.Space.s, bottom = Tokens.Space.s))
             },
@@ -221,6 +321,7 @@ internal fun ChatPageReaderContent(
                             error = delivery?.refusal?.code ?: message.error),
                             busy = busy, onAction = onAction, receipt = receipt, canSend = canSend, onDetails = onStatusDetails)
                     }
+                    PendingMessageFooter(message.clientMessageId, deliveryState, busy, onAction, Modifier.align(Alignment.End), dontSendLabel = glass)
                     if (!readOnly && failed) {
                         // Edit puts the words back in the box and drops the refused bubble (nothing reached the computer).
                         ComposerRefusalActions(message, composerService, delivery, terminal, canSend = canSend,
@@ -228,31 +329,46 @@ internal fun ChatPageReaderContent(
                     }
                 }
             }
-            ChatList(state = chatList, modifier = Modifier.fillMaxSize().endSelectionOnTapOutside(messageMenu), contentPadding = PaddingValues(
+            ChatList(state = chatList, modifier = Modifier.fillMaxSize().testTag("chat-message-list")
+                .then(if (selectionGeometry == null) Modifier else Modifier.onGloballyPositioned { selectionGeometry.listCoordinates = it })
+                .endSelectionOnTapOutside(messageMenu),
+                verticalArrangement = Arrangement.Bottom,
+                contentPadding = PaddingValues(
                 start = horizontalPadding, end = horizontalPadding,
                 top = padding.calculateTopPadding() + Tokens.Space.m.dense,
                 bottom = listBottomInset + Tokens.Space.m.dense,
             )) {
-                errorLine?.let { error -> item(key = ERROR_ROW, contentType = ERROR_ROW) { ChatSystemLine(error, failed = true) } }
+                if (!showsItemsErrorBanner) {
+                    errorLine?.let { error -> item(key = ERROR_ROW, contentType = ERROR_ROW) {
+                        Box(rowGap(ERROR_ROW, true)) { ChatSystemLine(error, failed = true) }
+                    } }
+                }
                 readyLine?.let { words ->
                     item(key = READY_ROW, contentType = READY_ROW) {
-                        Box(Modifier.fillMaxWidth().animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
+                        Box(Modifier.fillMaxWidth().then(rowGap(READY_ROW, true)).animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
                             TypingLine(words)
+                        }
+                    }
+                }
+                assistantStatus?.let { state ->
+                    item(key = STATUS_ROW, contentType = STATUS_ROW) {
+                        Box(Modifier.fillMaxWidth().then(rowGap(STATUS_ROW, true)).animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
+                            StatusLine(state)
                         }
                     }
                 }
                 if (tailDisclosure != null && branchHistory != null) {
                     item(key = "branch-tail-disclosure", contentType = "branch-tail-disclosure") {
-                        RewoundTailDisclosureRow(
+                        Box(rowGap("branch-tail-disclosure", true)) { RewoundTailDisclosureRow(
                             disclosure = tailDisclosure,
                             loading = branchHistory.loadingBranchId != null,
                             onOpen = { branchHistory.openFirstTailBranch(snapshot.tailBranches) },
-                        )
+                        ) }
                     }
                 }
                 if (detachedEdit != null && inPlaceEdit != null) {
                     item(key = "in-place-edit-detached-${detachedEdit.itemId}", contentType = "in-place-edit-detached") {
-                        when (val phase = detachedEdit.phase) {
+                        Box(rowGap("in-place-edit-detached-${detachedEdit.itemId}", true)) { when (val phase = detachedEdit.phase) {
                             InPlaceEditPhase.Updating -> InPlaceEditUpdatingBubble(detachedEdit.draftText)
                             is InPlaceEditPhase.SendFailed -> InPlaceEditSendFailedBubble(
                                 text = detachedEdit.draftText,
@@ -261,20 +377,20 @@ internal fun ChatPageReaderContent(
                                 onDismiss = inPlaceEdit::dismissSendFailure,
                             )
                             is InPlaceEditPhase.Editing -> Unit
-                        }
+                        } }
                     }
                 }
                 // Newest at the bottom (reverse layout). A failed send sits above the first line written after it.
                 heldRows.asReversed().forEach { row ->
                     item(key = "held-${row.id}", contentType = "held") {
-                        Box(Modifier.fillMaxWidth().animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
+                        Box(Modifier.fillMaxWidth().then(rowGap("held-${row.id}", true)).animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
                             HeldAgentBubble(row, heldActions, canSend, onNotice)
                         }
                     }
                 }
                 undeliveredRows.asReversed().forEach { row ->
                     item(key = "undelivered-${row.id}", contentType = "undelivered") {
-                        Box(Modifier.fillMaxWidth().animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
+                        Box(Modifier.fillMaxWidth().then(rowGap("undelivered-${row.id}", true)).animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
                             UndeliveredBubble(row, glass, row.id in undeliveredBusy, canSend,
                                 if (onUndeliveredAction == null) null else ({ action -> onUndeliveredAction(row, action) }))
                         }
@@ -282,27 +398,31 @@ internal fun ChatPageReaderContent(
                 }
                 placed.rest.asReversed().forEach { message ->
                     item(key = "outbox-${message.clientMessageId}", contentType = "outbox") {
-                        Box(Modifier.fillMaxWidth().animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
+                        Box(Modifier.fillMaxWidth().then(rowGap("outbox-${message.clientMessageId}", true)).animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
                             outboxBubble(message)
                         }
                     }
                 }
                 pendingDay?.let { day ->
                     item(key = PENDING_DAY_ROW, contentType = "day") {
-                        Box(Modifier.fillMaxWidth().animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
+                        Box(Modifier.fillMaxWidth().then(rowGap(PENDING_DAY_ROW, true)).animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
                             DayLine(day, Modifier.testTag("chat-pending-day"))
                         }
                     }
                 }
-                val transcriptLine: @Composable (ChatLine) -> Unit = { line ->
+                val rowChrome: @Composable (@Composable () -> Unit) -> Unit = { content ->
+                    CompositionLocalProvider(LocalAssistantTaskHost provides taskHost,
+                        LocalTurnErrorFixAction provides fixModel, LocalTurnErrorModelActions provides turnModelActions,
+                        LocalOpenRecap provides openRecap, LocalCardReplyPlaces provides cardPlaces, LocalCardReplyJump provides cardJump,
+                        content = content)
+                }
+                val transcriptLine: @Composable (ChatLine, Boolean) -> Unit = { line, holdWholeReply ->
                     val transcriptClientMsgId = (line as? ChatLine.Row)
                         ?.takeIf { it.row.type == "user" }
                         ?.row?.item?.item?.clientMsgId
                     Box(Modifier.fillMaxWidth().sendFlightItem(sendFlight, transcriptClientMsgId, allowFallbackRise = false)) {
                     ChatSearchHighlight(search, line.contentKey) {
-                        androidx.compose.runtime.CompositionLocalProvider(LocalAssistantTaskHost provides taskHost,
-                            LocalTurnErrorFixAction provides fixModel, LocalTurnErrorModelActions provides turnModelActions,
-                            LocalOpenRecap provides openRecap) {
+                        rowChrome {
                             val pictures = contentUserImages[line.id].orEmpty()
                             val isOpening = opening != null && when (line) {
                                 is ChatLine.Row -> line.row.item?.id == opening.id || pictures.any { it.id == opening.id }
@@ -318,7 +438,7 @@ internal fun ChatPageReaderContent(
                                 turnLauncher = turnLauncher,
                                 onLastLine = { extent -> chatList.reportLastLine(line.contentKey, extent) }, onFullText = onFullText,
                                 style = renderStyle, agentSession = session, textUpdates = textUpdates,
-                                liveText = snapshot.liveText, streamingItemIds = snapshot.streamingItemIds,
+                                liveText = replyStreams.text, streamingItemIds = replyStreams.ids,
                                 userImages = pictures, openingSource = if (isOpening) openingSource else null,
                                 imagesInUserBubble = line.id in contentHiddenImages,
                                 workRunning = (line as? ChatLine.Step)?.let { contentWorkGroups[it.groupId]?.live } == true,
@@ -329,30 +449,63 @@ internal fun ChatPageReaderContent(
                                 } == true,
                                 plan = (line as? ChatLine.Step)?.let { contentPlans[it.groupId] },
                                 showSourceLabel = line.id in contentSourceLabels, waiting = waitingOnYou,
-                                closeoutReply = closeoutReplyId, hideTaskPrompts = foldsBackground, onTerminal = onTerminal)
+                                closeoutReply = closeoutReplyId, hideTaskPrompts = foldsBackground, onTerminal = onTerminal,
+                                supervisionActivity = supervisionActivities[line.id], holdWholeReply = holdWholeReply)
                         }
                     }
                     }
                 }
-                if (interleavedRows == null) {
-                    items(lines, key = ChatLine::contentKey, contentType = ChatLine::contentType) { line ->
-                        Box(Modifier.fillMaxWidth().animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
-                            transcriptLine(line)
+                val wholeRow: @Composable LazyItemScope.(ChatLine) -> Unit = { line ->
+                    val item = line.replyItem()
+                    val update = item?.let { textUpdates[it.id] }
+                    val streaming = item != null && (update?.streaming == true || item.id in replyStreams.ids ||
+                        item.id in replyStreams.text)
+                    val coldLongReply = item != null && !streaming && item.isLongReply(update?.text) &&
+                        !excludeFromTiling(line, item) && !virtualReplies.hasDrawnWholeReply(line.contentKey, item.id)
+                    val placement = if (item == null) {
+                        Modifier.animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)
+                    } else Modifier
+                    Box(Modifier.fillMaxWidth().then(rowGap(line.contentKey, true)).then(placement)) {
+                        if (coldLongReply) {
+                            ChatSearchHighlight(search, line.contentKey) {
+                                ReplyLoadingPreview(update?.text ?: item.text.orEmpty())
+                            }
+                        } else {
+                            var wasStreaming by remember(item?.id) { mutableStateOf(streaming) }
+                            if (streaming && !wasStreaming) SideEffect { wasStreaming = true }
+                            val hold = (streaming || wasStreaming) && isReplyReadingAnchor(chatList, line.contentKey)
+                            transcriptLine(line, hold)
+                            if (item != null) SideEffect { virtualReplies.noteWholeReplyDrawn(line.contentKey, item.id) }
                         }
                     }
-                } else {
-                    items(interleavedRows, key = TranscriptListRow::key, contentType = TranscriptListRow::contentType) { row ->
-                        Box(Modifier.fillMaxWidth().animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
-                            when (row) {
-                                is TranscriptListRow.Line -> transcriptLine(row.line)
-                                is TranscriptListRow.Outbox -> outboxBubble(row.message)
+                }
+                if (plainRows) {
+                    items(lines, key = ChatLine::contentKey, contentType = ChatLine::contentType) { line ->
+                        wholeRow(line)
+                    }
+                } else items(transcriptRows, key = TranscriptListRow::key, contentType = TranscriptListRow::contentType) { row ->
+                        when (row) {
+                            is TranscriptListRow.Line -> wholeRow(row.line)
+                            is TranscriptListRow.Reply -> {
+                                Box(Modifier.fillMaxWidth().then(rowGap(row.key, row.topOfLine))) {
+                                    ChatSearchHighlight(search, row.line.contentKey) {
+                                        val hold = isReplyReadingAnchor(chatList, row.key)
+                                        rowChrome { VirtualReplyTile(row.plan, row.tile, virtualReplies, selectionGeometry, hold) }
+                                    }
+                                }
+                            }
+                            is TranscriptListRow.Outbox -> Box(Modifier.fillMaxWidth().then(rowGap(row.key, true))
+                                .animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
+                                outboxBubble(row.message)
                             }
                         }
-                    }
                 }
-                if (earlierEngines != null) earlierEngineHistory(earlierEngines, scope, loader, renderStyle, onReadEarlierText)
-                if (snapshot.loadingOlder) item(key = "loading-older", contentType = "loading") { JLoading() }
-                if (snapshot.hasOlder && !snapshot.loadingOlder) item(key = "older", contentType = "older") {
+                if (earlierEngines != null) earlierEngineHistory(earlierEngines, scope, loader, renderStyle,
+                    rowModifier = { rowGap(it, true) }, onReadEarlierText)
+                if (snapshot.loadingOlder || loadingInitialHistory) item(key = "loading-older", contentType = "loading") {
+                    JLoading(Modifier.testTag("chat.loading-older"))
+                }
+                if (snapshot.hasOlder && !snapshot.loadingOlder && !loadingInitialHistory) item(key = "older", contentType = "older") {
                     JTextButton(stringResource(R.string.chat_screen_load_older), {
                         val resources = res
                         scope.launch { try { repository.loadOlder(key) } catch (e: CancellationException) { throw e } catch (e: Exception) { if (feedback?.failure(e) != true) onNotice(operationFeedback(e).text.resolve(resources)) } }
@@ -367,7 +520,7 @@ internal fun ChatPageReaderContent(
                     bottom = listBottomInset + Tokens.Space.m))
                 else JLoading(Modifier.align(Alignment.Center).padding(readerPadding).padding(horizontal = horizontalPadding))
             }
-            else if (!settling && lines.isEmpty() && messages.isEmpty() && heldRows.isEmpty() && undeliveredRows.isEmpty() && detachedEdit == null && snapshot.error == null && earlierEngines == null)
+            else if (!settling && lines.isEmpty() && messages.isEmpty() && heldRows.isEmpty() && undeliveredRows.isEmpty() && detachedEdit == null && snapshot.error == null && !showsItemsErrorBanner && earlierEngines == null)
                 JEmptyState(stringResource(R.string.chat_screen_empty_title),
                     emptyChatHint(res, session, machineName, readOnly),
                     Modifier.align(Alignment.Center).padding(readerPadding).padding(horizontal = horizontalPadding))
@@ -394,10 +547,43 @@ private sealed interface TranscriptListRow {
         override val contentType: String get() = line.contentType()
     }
 
+    data class Reply(val line: ChatLine, val plan: ReplyTilePlan, val tile: ReplyTile, val topOfLine: Boolean) : TranscriptListRow {
+        override val key: String get() = tile.key
+        override val contentType: String get() = tile.contentType
+    }
+
     data class Outbox(val message: OutboxMessage) : TranscriptListRow {
         override val key: String get() = "outbox-${message.clientMessageId}"
         override val contentType: String get() = "outbox"
     }
+}
+
+private data class ReplyStreams(val text: Map<String, StateFlow<String>>, val ids: Set<String>)
+
+@Composable
+private fun isReplyReadingAnchor(chatList: ChatListState, rowKey: String): Boolean = remember(chatList, rowKey) {
+    derivedStateOf { !chatList.followsEnd && chatList.list.firstVisibleKey() == rowKey }
+}.value
+
+/** The async timeline can still be showing the draft when the newest snapshot clears its holder. */
+@Composable
+private fun rememberProjectedReplyStreams(key: SessionKey, snapshot: ChatSnapshot, projectedFrom: List<Item>?): ReplyStreams {
+    val latest = remember(snapshot.liveText, snapshot.streamingItemIds) { ReplyStreams(snapshot.liveText, snapshot.streamingItemIds) }
+    var previous by remember(key) { mutableStateOf(latest) }
+    val visible = if (projectedFrom === snapshot.items || projectedFrom == null) latest
+    else remember(previous, latest, projectedFrom, snapshot.items) {
+        // An equal structural row is ready even when the snapshot list has a new instance.
+        val cleared = (previous.text.keys + previous.ids) - (latest.text.keys + latest.ids)
+        val stale = cleared.filterTo(hashSetOf()) { id ->
+            val projected = projectedFrom.lastOrNull { it.id == id }
+            projected != null && projected != snapshot.items.lastOrNull { it.id == id }
+        }
+        val text = previous.text.filterKeys { it in stale } + latest.text
+        val ids = previous.ids.filterTo(hashSetOf()) { it in stale } + latest.ids
+        ReplyStreams(text, ids)
+    }
+    SideEffect { previous = visible }
+    return visible
 }
 
 /** The same plan-return and latest-message navigation slot, with the page's plan and timeline state holders. */
@@ -424,10 +610,10 @@ private fun ChatPageReaderNavigation(
     deferCount: Boolean,
 ) {
     val showJump = !chatList.followsEnd
-    // A plan outside the viewport (or inside a folded Glass work line, matching iOS ChatPlan.latest) stays reachable
-    // from the conversation's footer.
+    // A plan outside the viewport (or inside a folded work line, matching iOS ChatPlan.latest) stays reachable
+    // from the conversation's footer across every style.
     val anchor = remember(lines, contentPlans, renderStyle) { latestPlanLine(lines, contentPlans) }
-    val opensSheet = glass && agentChat
+    val opensSheet = agentChat
     val glassPlan = remember(items, opensSheet) { if (opensSheet) latestChatPlan(items) else null }
     val planOut by remember(anchor, glassPlan, opensSheet) { derivedStateOf {
         if (opensSheet) {

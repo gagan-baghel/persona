@@ -1,8 +1,47 @@
 package hub
 
 import (
+	"net/http"
+	"strings"
+
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
+
+func (h *Hub) forwardModelOverrideWrite(w http.ResponseWriter, r *http.Request) {
+	h.forwardManagerModelWrite(w, r, assistantwire.CapabilityModelOverrideWrites)
+}
+
+// forwardModelSwitchAll relays Switch all models like the override commands: only to the Manager the request names,
+// and only when that Manager says it answers it, so a client asking an older Manager gets 404 and hides the entry.
+func (h *Hub) forwardModelSwitchAll(w http.ResponseWriter, r *http.Request) {
+	h.forwardManagerModelWrite(w, r, assistantwire.CapabilityModelSwitchAll)
+}
+
+func (h *Hub) forwardManagerModelWrite(w http.ResponseWriter, r *http.Request, capability string) {
+	if !userDeviceWrite(principalOf(r.Context())) && (!legacyAppOwner(r.Context()) || forwardedLocal(r)) {
+		writeErr(w, http.StatusForbidden, i18n.Err("http-status.forbidden"))
+		return
+	}
+	header := strings.TrimSpace(r.Header.Get(ManagerHeader))
+	if header == "" {
+		writeErr(w, http.StatusBadRequest, i18n.Err("assistant-profile.manager_required"))
+		return
+	}
+	if query := strings.TrimSpace(r.URL.Query().Get(ManagerQuery)); query != "" && query != header {
+		writeErr(w, http.StatusBadRequest, i18n.Err("assistant-profile.manager_conflict"))
+		return
+	}
+	id, ok := h.owner(w, r, h.byRequest)
+	if !ok {
+		return
+	}
+	if h.busConnOf(id) != nil && h.busWithCapability(id, capability) == nil {
+		writeErr(w, http.StatusNotFound, i18n.Err("http-status.not_found"))
+		return
+	}
+	h.forwardSend(w, r, id)
+}
 
 // The model configuration is the assistant's (docs/assistant/model-config.md "Who owns models"): its records, the providers' keys, every
 // model call, the routes of Settings › Model providers / Models and "New agent"'s pickers (assistantwire.Routes, relayed). The

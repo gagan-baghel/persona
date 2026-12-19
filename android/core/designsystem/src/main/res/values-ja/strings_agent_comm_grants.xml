@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="designsystem_agent_comm_section_title">連絡の許可</string>
+    <string name="designsystem_agent_comm_channel_lark">Lark（lark-cli）</string>
+    <string name="designsystem_agent_comm_identity_bot">ボット</string>
+    <string name="designsystem_agent_comm_identity_user">本人</string>
+    <string name="designsystem_agent_comm_status_active">有効</string>
+    <string name="designsystem_agent_comm_status_expired">期限切れ</string>
+    <string name="designsystem_agent_comm_task_badge">タスク %1$s</string>
+    <string name="designsystem_agent_comm_label_topic">トピック</string>
+    <string name="designsystem_agent_comm_label_channel">チャネルと送信者</string>
+    <string name="designsystem_agent_comm_channel_sender">%1$s · %2$s</string>
+    <string name="designsystem_agent_comm_label_capabilities">許可された操作</string>
+    <string name="designsystem_agent_comm_capabilities_send_read">メッセージ送信と新着メッセージの閲覧（購入・削除・承認は不可）</string>
+    <string name="designsystem_agent_comm_capabilities_read_only">新着メッセージの閲覧のみ</string>
+    <string name="designsystem_agent_comm_label_recipients">宛先</string>
+    <string name="designsystem_agent_comm_label_agent">Agent セッション</string>
+    <string name="designsystem_agent_comm_label_task">関連タスク</string>
+    <string name="designsystem_agent_comm_label_expires">有効期限</string>
+    <string name="designsystem_agent_comm_until_task_done">タスク完了または期限の早い方で終了します。</string>
+    <string name="designsystem_agent_comm_label_groups">グループメッセージ</string>
+    <string name="designsystem_agent_comm_label_everyone">全員へのメンション</string>
+    <string name="designsystem_agent_comm_label_source">出典</string>
+    <string name="designsystem_agent_comm_yes">許可</string>
+    <string name="designsystem_agent_comm_no">不許可</string>
+    <string name="designsystem_agent_comm_revoke_note">いつでも取り消せます。送信済みのメッセージは取り消されません。</string>
+    <string name="designsystem_agent_comm_revoke_button">取り消す…</string>
+    <string name="designsystem_agent_comm_revoke_dialog_title">連絡の許可を取り消しますか？</string>
+    <string name="designsystem_agent_comm_revoke_dialog_body">この許可を完全に削除します。以後、この Agent はこの範囲で送信や閲覧を行えません。送信済みのメッセージは取り消されません。</string>
+    <string name="designsystem_agent_comm_revoke_dialog_confirm">許可を取り消す</string>
+    <string name="designsystem_agent_comm_revoke_failed">許可を取り消せませんでした。現在も有効です。接続を確認して再試行してください。</string>
+    <string name="designsystem_agent_comm_revoked_toast">連絡の許可を取り消しました</string>
+    <string name="designsystem_agent_comm_source_main">メインチャット</string>
+    <string name="designsystem_agent_comm_source_chat">チャット</string>
+    <string name="designsystem_agent_comm_source_settings">設定</string>
+    <string name="designsystem_agent_comm_all_chats">すべての会話</string>
+    <string name="designsystem_agent_comm_scenario_inbox_reply">受信トレイの返信案</string>
+    <string name="designsystem_agent_comm_scenario_assistant_message">アシスタントが作成するメッセージ</string>
+</resources>

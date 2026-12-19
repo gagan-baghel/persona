@@ -456,7 +456,7 @@ func (s *Service) reviewToolLoop(ctx context.Context, k [2]string, st *toolLoopS
 			Decision string `json:"decision"`
 		}
 		mctx, cancel := context.WithTimeout(ctx, toolLoopTimeout)
-		err := s.purposeModel("agent.triage").JSON(mctx, prompts.RenderAgentToolLoop(), string(input), &out)
+		err := s.models().PurposeModel("agent.triage").JSON(mctx, prompts.RenderAgentToolLoop(), string(input), &out)
 		cancel()
 		stop = err == nil && strings.TrimSpace(out.Decision) == "STOP"
 	}
@@ -482,7 +482,7 @@ func (s *Service) reviewToolLoop(ctx context.Context, k [2]string, st *toolLoopS
 	question := workT(l, "tool_loop_question")
 	now := time.Now().UTC()
 	ix := proto.Interaction{ID: toolLoopCardPrefix + randomHex(6), MachineID: k[0], SessionID: k[1], SessionTitle: agentLabel(c), Cwd: c.Cwd,
-		Kind: proto.IxQuestion, ToolName: toolLoopCardTool, Summary: question, CanCancel: true, CreatedAt: now, ExpiresAt: now.Add(workCardTTL),
+		Kind: proto.IxQuestion, ToolName: toolLoopCardTool, Summary: question, CanCancel: true, NoHandBack: true, CreatedAt: now, ExpiresAt: now.Add(workCardTTL),
 		Questions: []proto.Question{{Question: question, Options: []proto.QuestionOption{{Label: workT(l, "tool_loop_interrupt")}, {Label: workT(l, "tool_loop_continue")}}}}}
 	s.work.mu.Lock()
 	if s.work.loops[k] != st || !st.pending {

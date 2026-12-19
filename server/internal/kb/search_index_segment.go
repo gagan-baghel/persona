@@ -621,6 +621,26 @@ func (s *indexSeg) candidates(clauses []gramClause) (bitset, error) {
 	return s.candidatesIn(f, clauses)
 }
 
+// candidatesAny is the set of the segment's files that can hold at least one clause's word.
+func (s *indexSeg) candidatesAny(clauses []gramClause) (bitset, error) {
+	f, err := s.open()
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	union := newBitset(len(s.docs))
+	for _, c := range clauses {
+		one, err := s.candidatesIn(f, []gramClause{c})
+		if err != nil {
+			return nil, err
+		}
+		for i := range union {
+			union[i] |= one[i]
+		}
+	}
+	return union, nil
+}
+
 // candidatesIn is candidates read from f, the segment's file.
 func (s *indexSeg) candidatesIn(f io.ReaderAt, clauses []gramClause) (bitset, error) {
 	var err error

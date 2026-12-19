@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/nodesign"
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 // PERSONA_TEST_CODESIGN_IDENTITY names a code signing certificate in this Mac's login keychain (run in the login
@@ -27,7 +27,7 @@ func TestRealCertificateSigning(t *testing.T) {
 	}
 	t.Setenv("HOME", u.HomeDir)
 	ctx := context.Background()
-	signer := nodesign.New(nodesign.Config{Identity: identity}, "personad")
+	signer := update.NewMacSigner(update.MacSignConfig{Identity: identity}, "personad")
 	m, data, _ := testManager(t)
 	logs := &signLog{}
 	m.signer, m.logf = signer, logs.logf

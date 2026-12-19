@@ -58,9 +58,9 @@ type agentState struct {
 
 func agentStateOf(s *proto.Session) agentState {
 	st := agentState{status: s.Status, state: s.State, turnError: s.TurnError, starting: s.Starting,
-		pending: s.PendingInteractions, background: len(s.Background), subagents: agentSubagents(s.Subagents)}
+		pending: s.PendingInteractions, background: s.BlockingBackgroundCount(), subagents: agentSubagents(s.Subagents)}
 	if s.Work != nil {
-		st.phase = s.Work.Phase
+		st.phase = string(s.Work.Phase)
 	}
 	return st
 }

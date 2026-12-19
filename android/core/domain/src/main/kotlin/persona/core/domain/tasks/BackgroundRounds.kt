@@ -3,13 +3,16 @@ package persona.core.domain.tasks
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import persona.core.contracts.Item
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.MessageSource
+import persona.core.contracts.ProtocolCompatibility
 import persona.core.contracts.canonicalMcpToolName
 import persona.core.contracts.stripToolResultTimestampHeaders
 import persona.core.domain.injectedOf
 import persona.core.domain.isPersonaTool
+import persona.core.domain.plainMarkdown
 import persona.core.domain.lines.ChatLine
 import persona.core.domain.lines.isTurnInterrupt
 
@@ -19,7 +22,8 @@ import persona.core.domain.lines.isTurnInterrupt
  * only: every line stays in the transcript, under that line. [open] holds the fold lines the user opened (the chat's
  * open-line set); [reveal] is an item a search or a link lands on, whose round is drawn open. [rounds]: background rounds
  * fold (the main conversation with the hub's switch on); without it only supervision rounds fold, on Glass
- * ([AssistantConversation.project]'s `inline`, iOS `SupervisionRecordLine`).
+ * ([AssistantConversation.project]'s `inline`, iOS `SupervisionRecordLine`). A routed internal card review
+ * ([InternalCardReview], web #22683) folds whatever [rounds] says.
  */
 data class BackgroundFolding(val open: Set<String> = emptySet(), val reveal: String? = null, val rounds: Boolean = true) {
     companion object {
@@ -35,7 +39,7 @@ data class BackgroundFolding(val open: Set<String> = emptySet(), val reveal: Str
          * without a title (nothing to say which task ran).
          */
         fun sourceOf(item: Item): MessageSource? {
-            val source = persona.core.domain.sourceOf(item)?.takeIf { it.kind in kinds } ?: return null
+            val source = persona.core.domain.sourceOf(item)?.takeIf { !it.ownerVisible && it.kind in kinds } ?: return null
             if (source.kind != "followup") return source
             val injected = persona.core.domain.injectedOf(item)
             if (injected?.kind == "limit_continue" || injected?.state in setOf("limit_continue", "wake")) return null
@@ -63,15 +67,63 @@ data class BackgroundFolding(val open: Set<String> = emptySet(), val reveal: Str
 }
 
 /**
- * One folded background round, drawn as one muted line, `@<source> · Reported from the background` (`· Working in the background…`
+ * One folded background round, drawn as one muted line, `<source> · Reported from the background` (`· Working in the background…`
  * while [live]); while [open] its [lines] follow it unchanged.
  */
 data class BackgroundRound(
     val id: String, val source: MessageSource, val live: Boolean, val open: Boolean, val lines: List<ChatLine>,
+    val summary: BackgroundSummary? = null,
 ) {
     /** A quiet supervision round (Glass), drawn "Handled in the background" rather than with a source mention. */
     val supervision: Boolean get() = source.kind == BackgroundFolding.supervision.kind
+
+    /** A routed internal card review ([InternalCardReview]), drawn "Reviewed background card (…)"; [MessageSource.title] is the card's source. */
+    val cardReview: Boolean get() = source.kind == InternalCardReview.KIND
 }
+
+/** The row localizes review verdicts; other outcomes retain the wording recorded in the transcript. */
+data class BackgroundSummary(val text: String, val verdict: ReviewStage? = null, val round: Int? = null)
+
+internal fun backgroundSummary(items: List<Item>, results: Map<String, Item>, source: MessageSource): BackgroundSummary? {
+    fun prose(raw: String?): String? = raw?.takeIf(String::isNotBlank)?.let {
+        val text = plainMarkdown(ProtocolCompatibility.stripContextBlocks(it, " ", trimTrailingWhitespace = true))
+        val points = text.codePointCount(0, text.length)
+        (if (points > 96) text.substring(0, text.offsetByCodePoints(0, 95)).trimEnd() + "…" else text)
+            .takeIf(String::isNotBlank)
+    }
+    var review: BackgroundSummary? = null
+    for (use in items.asReversed()) {
+        if (use.kind != "tool_use") continue
+        val result = use.toolUseId?.let(results::get)
+        if (result?.isError == true) continue
+        val receipt = summaryReceipt(result)
+        val args = use.toolInput as? JsonObject
+        when (supervisionTool(use.toolName)) {
+            "supervision_finish" -> {
+                val text = prose(stringField(receipt, "summary")) ?: prose(stringField(args, "summary"))
+                if (text != null) return BackgroundSummary(text)
+            }
+            "task_review" -> if (review == null && result != null) {
+                val verdict = stringField(args, "verdict")?.let(::reviewVerdictStage)
+                val title = prose(stringField(receipt, "task_title") ?: stringField(receipt, "title") ?: stringField(args, "task_title"))
+                val round = ((receipt?.get("round") ?: args?.get("round")) as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }
+                if (verdict != null && title != null) review = BackgroundSummary(title, verdict, round)
+            }
+        }
+    }
+    if (review != null) return review
+    for (item in items.asReversed()) {
+        val injected = injectedOf(item)?.takeUnless { it.state == "supervise" } ?: continue
+        for (candidate in listOf(injected.line, injected.title)) {
+            val summary = prose(candidate)?.takeUnless { it == source.title }
+            if (summary != null) return BackgroundSummary(summary)
+        }
+    }
+    return prose(backgroundReply(items)?.text)?.let { BackgroundSummary(it) }
+}
+
+private fun summaryReceipt(result: Item?): JsonObject? =
+    result?.text?.let { runCatching { JsonCodec.parseToJsonElement(stripToolResultTimestampHeaders(it)) as? JsonObject }.getOrNull() }
 
 /** Only Persona's visibility tools, not similarly named tools of another MCP server (web `supervisionTool`). */
 fun supervisionTool(rawName: String?): String? {
@@ -89,7 +141,7 @@ fun supervisionTool(rawName: String?): String? {
  */
 fun supervisionVisible(ordered: List<Item>, results: Map<String, Item>, live: Boolean): Boolean {
     if (ordered.any {
-            it.supervisionUser == true || it.fold?.supervisionUser == true ||
+            it.supervisionUser == true || it.fold?.supervisionUser == true || persona.core.domain.sourceOf(it)?.ownerVisible == true ||
                 injectedOf(it)?.let { injected -> injected.state == "supervise" && injected.level == "user" } == true
         }) return true
     var silent = false
@@ -107,9 +159,7 @@ fun supervisionVisible(ordered: List<Item>, results: Map<String, Item>, live: Bo
             "task_review" -> if (stringField(use.toolInput as? JsonObject, "verdict") in setOf("accepted", "needs_user")) return true
             "supervision_finish" -> {
                 // A failed or malformed receipt does not decide visibility.
-                val receipt = runCatching {
-                    JsonCodec.parseToJsonElement(stripToolResultTimestampHeaders(result.text.orEmpty())) as? JsonObject
-                }.getOrNull()
+                val receipt = summaryReceipt(result)
                 when (stringField(receipt, "visibility")) {
                     "user" -> return true
                     "silent" -> silent = true
@@ -118,15 +168,15 @@ fun supervisionVisible(ordered: List<Item>, results: Map<String, Item>, live: Bo
             else -> return true
         }
     }
-    return !live && !silent && hasBackgroundReply(ordered)
+    return !live && !silent && backgroundReply(ordered) != null
 }
 
-private fun hasBackgroundReply(ordered: List<Item>): Boolean {
+private fun backgroundReply(ordered: List<Item>): Item? {
     val last = ordered.lastOrNull {
         isAnswerText(it) || it.kind == "tool_use" || it.kind == "thinking" || it.kind == "fold" ||
             it.wake == true || it.modelRefusal != null || isTurnInterrupt(it)
-    } ?: return false
-    return isAnswerText(last) && last.narration != true && last.codexHeartbeatQuiet != true
+    } ?: return null
+    return last.takeIf { isAnswerText(it) && it.narration != true && it.codexHeartbeatQuiet != true }
 }
 
 private fun isAnswerText(item: Item): Boolean =

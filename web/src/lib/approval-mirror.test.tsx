@@ -14,11 +14,11 @@ vi.mock("./store", async (importOriginal) => {
   return { ...real, useStore: <T,>(select: (s: ReturnType<typeof real.getState>) => T) => select({ ...real.getState(), ...fake.state } as ReturnType<typeof real.getState>) };
 });
 
-const { useCounts } = await import("./sessions");
 const { useScopedInteractions } = await import("./current-assistant");
 const { waitingAgents: managerWaiting } = await import("./manager-attention");
-const { waitingAgents: inboxWaiting } = await import("./inbox");
+const { waitingAgents: inboxWaiting } = await import("./inbox-list");
 const { detectNewCards } = await import("./attention");
+const { userCards } = await import("./supervisor-held");
 
 const at = "2026-11-20T08:00:00Z";
 const original: Interaction = { id: "ix-original", machine_id: "m", session_id: "side", session_title: "Side chat", kind: "permission", created_at: at };
@@ -35,7 +35,8 @@ describe("approval display copies in aggregates", () => {
     fake.state = { sessions: { m: sessions }, sessionSummaries: [], features: [], interactions: cards, loaded: true };
     let out: { count?: number; ids?: string[] } = {};
     function Probe() {
-      out = { count: useCounts().interactions, ids: useScopedInteractions().map((ix) => ix.id) };
+      const scoped = useScopedInteractions();
+      out = { count: userCards(scoped).length, ids: scoped.map((ix) => ix.id) };
       return null;
     }
     renderToStaticMarkup(<Probe />);

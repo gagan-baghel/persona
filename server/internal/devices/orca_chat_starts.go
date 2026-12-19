@@ -2,10 +2,11 @@ package devices
 
 // "Start new Agents as Orca chats" (#17650, docs/integrations/engines.md "Orca chats as New Agent's default"): a switch
 // per computer, off until the user turns it on. With it on, the manager sends a person's New Agent start that keeps
-// the default Claude Code or Codex launcher to the computer's Orca chat launcher (assistant/orca_chat_default.go); the
-// assistant's own starts never go there. The manager keeps the switches in settings (machine_orca_chat_starts) and
-// answers GET / PUT /api/v1/machines/{mid}/orca-chat-starts. The machine on the wire carries it (orca_chat_starts)
-// only while Orca is in its engine set, where it applies, so the apps show it exactly there.
+// the default Claude Code or Codex launcher to the computer's Orca chat launcher
+// (assistant/models/orca_chat_default.go); the assistant's own starts never go there. The manager keeps the switches in
+// settings (machine_orca_chat_starts) and answers GET / PUT /api/v1/machines/{mid}/orca-chat-starts. The machine on
+// the wire carries it (orca_chat_starts) only while Orca is in its engine set, where it applies, so the apps show it
+// exactly there.
 
 import (
 	"context"
@@ -90,8 +91,8 @@ func (d *Devices) setOrcaChatStarts(ctx context.Context, machine string, on bool
 }
 
 // OrcaChatStarts is whether a person's New Agent starts on machine id go to its Orca chat launchers (the assistant's
-// routing, assistant/orca_chat_default.go): the switch is on and Orca is in the computer's engine set. False for an
-// unknown machine.
+// routing, assistant/models/orca_chat_default.go): the switch is on and Orca is in the computer's engine set. False
+// for an unknown machine.
 func (d *Devices) OrcaChatStarts(_ context.Context, id string) bool {
 	m := d.machineByID(id)
 	if m == nil {

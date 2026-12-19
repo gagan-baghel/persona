@@ -59,7 +59,7 @@ import java.io.File
 class ChatMediaShotsTest {
     @get:Rule val rule = createComposeRule()
 
-    private enum class Scene(val glassOnly: Boolean = false) { Composer, Paste, Bubble, Picture(true), Page(true) }
+    private enum class Scene { Composer, Paste, Bubble, Picture, Page }
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val key = SessionKey("mac", "s1")
@@ -163,7 +163,6 @@ class ChatMediaShotsTest {
         }
         val out = File(System.getProperty("persona.shots") ?: "build/chat-media-shots").apply { mkdirs() }
         for (sc in Scene.entries) for (s in AppStyle.entries) for (d in listOf(false, true)) {
-            if (sc.glassOnly && s != AppStyle.Glass) continue
             scene = sc; style = s; dark = d; cardDark = d
             rule.waitForIdle()
             Thread.sleep(200)

@@ -31,4 +31,25 @@ class OperationFailureTest {
         assertEquals(FailureReason.NotDelivered, mapOperationFailure("no_network", null, true, FailureCategory.Network).reason)
         assertEquals(FailureAction.Verify, mapOperationFailure(null, null, true, FailureCategory.Network).action)
     }
+
+    @Test fun nodeReconnectingAndAssistantInDoubtMapToDedicatedNonHubFailureReasons() {
+        val reconnecting = mapOperationFailure("node_reconnecting", "none", retryable = true)
+        assertEquals(FailureReason.ComputerReconnecting, reconnecting.reason)
+        assertEquals(FailureAction.Retry, reconnecting.action)
+        assertFalse(reconnecting.offline)
+
+        val offline = mapOperationFailure("node_unreachable", "none", retryable = true)
+        assertEquals(FailureReason.ComputerOffline, offline.reason)
+        assertEquals(FailureAction.WakeComputer, offline.action)
+        assertFalse(offline.offline)
+
+        val inDoubtUnknown = mapOperationFailure("assistant_in_doubt", "unknown", retryable = false)
+        assertEquals(FailureReason.Unknown, inDoubtUnknown.reason)
+        assertEquals(FailureAction.Verify, inDoubtUnknown.action)
+
+        // Even when delivered is omitted, assistant_in_doubt never invites blind retry.
+        val inDoubtOmitted = mapOperationFailure("assistant_in_doubt", null, retryable = true)
+        assertEquals(FailureReason.Unknown, inDoubtOmitted.reason)
+        assertEquals(FailureAction.Verify, inDoubtOmitted.action)
+    }
 }

@@ -1,0 +1,422 @@
+{
+  "extName": {
+    "message": "Persona"
+  },
+  "extDescription": {
+    "message": "在任意网页划词写一句评论，直接发送到 Persona 主对话。"
+  },
+  "contextMenuSend": {
+    "message": "发送到 Persona 主对话"
+  },
+  "selectionButtonLabel": {
+    "message": "问 Persona"
+  },
+  "popoverTitle": {
+    "message": "发送到 Persona"
+  },
+  "popoverClose": {
+    "message": "关闭"
+  },
+  "popoverPlaceholder": {
+    "message": "写一句评论或问题…"
+  },
+  "popoverCancel": {
+    "message": "取消"
+  },
+  "popoverSend": {
+    "message": "发送"
+  },
+  "popoverSending": {
+    "message": "发送中…"
+  },
+  "popoverRetry": {
+    "message": "重试"
+  },
+  "popoverSentToast": {
+    "message": "已发送到 Persona"
+  },
+  "popoverDefaultComment": {
+    "message": "看看上面这段。"
+  },
+  "popoverHintShortcut": {
+    "message": "Ctrl/⌘ + Enter 发送"
+  },
+  "errorNotSignedIn": {
+    "message": "请先登录 Persona：点击浏览器工具栏中的 Persona 扩展图标完成扫码配对。"
+  },
+  "errorSessionExpired": {
+    "message": "登录已失效或被撤销，请点击浏览器工具栏中的 Persona 扩展图标重新扫码登录。"
+  },
+  "errorUpdateExtension": {
+    "message": "请更新 Persona 浏览器扩展。"
+  },
+  "errorUpdateServer": {
+    "message": "请更新 Persona 服务端。"
+  },
+  "errorSendFailed": {
+    "message": "发送失败：$REASON$",
+    "placeholders": {
+      "reason": {
+        "content": "$1"
+      }
+    }
+  },
+  "errorNoSelection": {
+    "message": "请先在网页中选中文字。"
+  },
+  "errorContextInvalidated": {
+    "message": "Persona 扩展已更新——请刷新此页面后重试。"
+  },
+  "popupTitle": {
+    "message": "Persona"
+  },
+  "popupSubtitle": {
+    "message": "在任意网页划词并写评论，直接发送到 Persona 主对话。"
+  },
+  "popupServerLabel": {
+    "message": "Persona 地址"
+  },
+  "popupServerPlaceholder": {
+    "message": "https://persona.example.com"
+  },
+  "popupConnectButton": {
+    "message": "扫码连接"
+  },
+  "popupWebAuthButton": {
+    "message": "用已登录的 Persona 网页授权"
+  },
+  "popupWebAuthWaiting": {
+    "message": "请在打开的 Persona 网页中点击「授权」，再输入网页显示的 2 位数字。"
+  },
+  "popupConnecting": {
+    "message": "连接中…"
+  },
+  "popupQrTitle": {
+    "message": "用手机上的 Persona 扫码"
+  },
+  "popupQrHint": {
+    "message": "在手机上打开 Persona，前往「设置 › 设备 › 扫描浏览器登录码」。"
+  },
+  "popupQrScanned": {
+    "message": "已读取请求 — 请允许授权以继续。"
+  },
+  "popupQrNumberLabel": {
+    "message": "输入 Persona 网页或手机上显示的 2 位数字"
+  },
+  "popupQrConfirm": {
+    "message": "确认"
+  },
+  "popupQrConfirming": {
+    "message": "确认中…"
+  },
+  "popupQrRefresh": {
+    "message": "刷新二维码"
+  },
+  "popupQrDenied": {
+    "message": "已在手机上拒绝此次登录。"
+  },
+  "popupQrVoided": {
+    "message": "数字不匹配，请刷新二维码重试。"
+  },
+  "popupQrExpired": {
+    "message": "登录二维码已过期。"
+  },
+  "popupQrCancel": {
+    "message": "返回"
+  },
+  "popupConnectedBadge": {
+    "message": "已连接"
+  },
+  "popupToggleSelectionButton": {
+    "message": "划词时显示快捷按钮"
+  },
+  "popupToggleSelectionHint": {
+    "message": "开启后，选中文字时会显示“问 Persona”。关闭时仍可从弹窗评论。"
+  },
+  "popupUrlRulesModeLabel": {
+    "message": "网页工具的适用范围"
+  },
+  "popupUrlRulesModeBlacklist": {
+    "message": "除已屏蔽网站外的所有网站"
+  },
+  "popupUrlRulesModeWhitelist": {
+    "message": "仅限允许的网站"
+  },
+  "popupUrlRulesListLabel": {
+    "message": "每行一条域名或通配符规则"
+  },
+  "popupUrlRulesHint": {
+    "message": "示例：example.com、*.example.com/*、https://news.site.org/article/*。你已连接的 Persona 地址始终默认屏蔽，因为 Persona 网页本身已提供划词评论，避免两个气泡重叠。"
+  },
+  "popupUrlRulesSaved": {
+    "message": "已保存"
+  },
+  "popupOpenPersona": {
+    "message": "打开 Persona"
+  },
+  "popupSignOut": {
+    "message": "退出登录"
+  },
+  "popupSignOutConfirm": {
+    "message": "确认退出登录并撤销此浏览器扩展的访问凭证吗？"
+  },
+  "popupSignOutYes": {
+    "message": "退出"
+  },
+  "popupSignOutCancel": {
+    "message": "取消"
+  },
+  "popupSignOutAnyway": {
+    "message": "仅本地退出"
+  },
+  "popupSignOutUpgrade": {
+    "message": "$UPDATE$你可以先在本地退出，之后在「设置 › 设备」中撤销此次登录。",
+    "placeholders": {
+      "update": {
+        "content": "$1"
+      }
+    }
+  },
+  "popupSignOutRevokeFailed": {
+    "message": "无法连接 Persona 撤销此次登录（$REASON$）。可先仅在本地退出，之后在「设置 › 设备」中撤销。",
+    "placeholders": {
+      "reason": {
+        "content": "$1"
+      }
+    }
+  },
+  "popupErrorBadUrl": {
+    "message": "请输入有效的 http:// 或 https:// Persona 地址。"
+  },
+  "popupErrorNoQrSupport": {
+    "message": "该 Persona 服务不支持浏览器扫码登录。"
+  },
+  "popupDeviceName": {
+    "message": "Persona 浏览器扩展"
+  },
+  "contextMenuDisableSite": {
+    "message": "在此网站关闭 Persona"
+  },
+  "popoverDisableSite": {
+    "message": "在此网站关闭 Persona"
+  },
+  "toastSiteDisabled": {
+    "message": "已在此网站关闭 Persona"
+  },
+  "urlRulesAddRule": {
+    "message": "添加"
+  },
+  "urlRulesRemoveRule": {
+    "message": "删除"
+  },
+  "urlRulesCurrentRules": {
+    "message": "已保存的网站规则"
+  },
+  "urlRulesEmpty": {
+    "message": "还没有网站规则。"
+  },
+  "urlRulesDisableCurrentSite": {
+    "message": "在当前网站关闭"
+  },
+  "commandTogglePersona": {
+    "message": "切换划词按钮"
+  },
+  "commandAnnotatePage": {
+    "message": "点选或标注当前页面的元素"
+  },
+  "popupPickElementCta": {
+    "message": "在当前页面选择元素"
+  },
+  "popupPickElementCtaHint": {
+    "message": "选择元素或框选区域，添加备注。"
+  },
+  "popupPickElementReloadRetry": {
+    "message": "刷新页面并重试"
+  },
+  "popupPickElementStaleHint": {
+    "message": "当前页面需要先刷新，Persona 才能启动选择器；请刷新后再试。"
+  },
+  "popupPickElementBlockedSite": {
+    "message": "已在此网站关闭 Persona。"
+  },
+  "popupPickElementDisabledHint": {
+    "message": "请在“网页工具与快捷方式”中开启元素选择与标注。"
+  },
+  "popupPickElementNoTab": {
+    "message": "没有找到活动网页标签。"
+  },
+  "popupPickElementUnsupportedPage": {
+    "message": "请在普通网页上使用此工具。"
+  },
+  "annotationBlockedSiteToast": {
+    "message": "已在此网站关闭 Persona"
+  },
+  "annotationUnavailableToast": {
+    "message": "无法启动元素选择器——请刷新页面后重试"
+  },
+  "popupToggleAnnotate": {
+    "message": "元素选择与标注"
+  },
+  "popupToggleAnnotateHint": {
+    "message": "开启后，可从弹窗或评论框选择网页元素。关闭后会退出并隐藏选择工具。"
+  },
+  "popupInPageHotkeysHint": {
+    "message": "开启后，可用快捷键切换划词按钮或启动已启用的标注工具。关闭后两个快捷键都不生效。"
+  },
+  "popoverPickElement": {
+    "message": "改为选择页面元素"
+  },
+  "annotationDisabledToast": {
+    "message": "元素选择已关闭——可在 Persona 弹窗中重新开启"
+  },
+  "popupShortcutsTitle": {
+    "message": "快捷键"
+  },
+  "popupShortcutsEdit": {
+    "message": "修改快捷键"
+  },
+  "popupShortcutNotSet": {
+    "message": "未设置 — 点此配置"
+  },
+  "popupShortcutFallbackTitle": {
+    "message": "浏览器未绑定该命令；Persona 会在网页内直接监听此组合键。点「修改快捷键」可设为浏览器全局快捷键。"
+  },
+  "popupShortcutHint": {
+    "message": "浏览器未分配快捷键时，在网页上使用此处显示的按键。Mac 上用 ⌘ 代替 Ctrl。"
+  },
+  "annotationInspectHint": {
+    "message": "点击选择元素 · ↑ 父元素 ↓ 子元素 ← → 兄弟元素 · Shift+点击多选 · 回车标注"
+  },
+  "annotationModeRegion": {
+    "message": "拖拽框选"
+  },
+  "annotationModeInspect": {
+    "message": "点选元素"
+  },
+  "annotationBarHint": {
+    "message": "拖拽框选区域 · 点「点选元素」使用 DOM 树选择器 · 按住空格可临时操作网页"
+  },
+  "annotationCancel": {
+    "message": "退出"
+  },
+  "annotationCancel2": {
+    "message": "取消"
+  },
+  "annotationComposerTitle": {
+    "message": "把标注发送到 Persona"
+  },
+  "annotationPlaceholder": {
+    "message": "为这个标注补充说明…"
+  },
+  "annotationSend": {
+    "message": "发送"
+  },
+  "annotationSendFailed": {
+    "message": "标注发送失败"
+  },
+  "draftSendTo": {
+    "message": "发送到"
+  },
+  "draftMain": {
+    "message": "主对话"
+  },
+  "destinationPinned": {
+    "message": "置顶会话"
+  },
+  "destinationRecent": {
+    "message": "最近对话"
+  },
+  "destinationAgents": {
+    "message": "活跃编程智能体"
+  },
+  "destinationAutomated": {
+    "message": "自动化和定时任务对话"
+  },
+  "destinationUntitled": {
+    "message": "未命名"
+  },
+  "destinationSearch": {
+    "message": "搜索会话"
+  },
+  "destinationClearSearch": {
+    "message": "清空搜索"
+  },
+  "destinationLoading": {
+    "message": "正在刷新会话…"
+  },
+  "destinationNoMatches": {
+    "message": "没有匹配的会话"
+  },
+  "destinationNeedsYou": {
+    "message": "待你处理"
+  },
+  "destinationWorking": {
+    "message": "处理中"
+  },
+  "destinationUnread": {
+    "message": "未读"
+  },
+  "destinationIdle": {
+    "message": "空闲"
+  },
+  "destinationDone": {
+    "message": "已完成"
+  },
+  "destinationOffline": {
+    "message": "离线"
+  },
+  "draftTitle": {
+    "message": "批注草稿"
+  },
+  "draftHeading": {
+    "message": "批注草稿（$1）"
+  },
+  "draftEdit": {
+    "message": "查看第 $1 条批注"
+  },
+  "draftNote": {
+    "message": "备注"
+  },
+  "draftRegion": {
+    "message": "框选区域"
+  },
+  "draftSave": {
+    "message": "保存备注"
+  },
+  "draftRemove": {
+    "message": "删除草稿"
+  },
+  "draftSendAll": {
+    "message": "发送全部"
+  },
+  "draftClear": {
+    "message": "清空草稿"
+  },
+  "draftUndo": {
+    "message": "撤销"
+  },
+  "draftAdd": {
+    "message": "加入草稿"
+  },
+  "errorBatchBudget": {
+    "message": "草稿总长度或数量超出上限。请缩短备注或移除一条草稿后重试。"
+  },
+  "errorTargetUnavailable": {
+    "message": "此收件会话不可用。未改发到其他会话。"
+  },
+  "errorSendUncertain": {
+    "message": "无法确认是否送达。重试将检查同一次发送，不会更换收件会话。"
+  },
+  "popupCommentSelection": {
+    "message": "评论选中的文字"
+  },
+  "popupPageTools": {
+    "message": "网页工具与快捷方式"
+  },
+  "popupToggleContextMenus": {
+    "message": "右键菜单"
+  },
+  "popupToggleContextMenusHint": {
+    "message": "开启后，右键可评论选中文字或在当前网站停用 Persona。关闭后移除这两项。"
+  }
+}

@@ -21,7 +21,7 @@
   "add_topic": "Add missed topic",
   "add_title_placeholder": "What topic was missed?",
   "add_status_label": "Status",
-  "add_resolution_placeholder": "One-sentence outcome (optional)",
+  "add_resolution_placeholder": "One-sentence outcome (required)",
   "add_submit": "Add",
   "add_cancel": "Cancel",
   "reorganize": "Reorganize",
@@ -45,10 +45,14 @@
   "todo_done": "Done",
   "todo_canceled": "Canceled",
   "todo_failed_start": "Start failed",
-  "todo_someday": "Later",
+  "todo_someday": "Someday",
   "todo_open": "To do",
   "todo_missing": "To-do link unavailable",
   "todo_unavailable": "To-do status unavailable",
   "hide_bar": "Hide",
-  "hide_bar_label": "Hide top conversation topics bar"
+  "hide_bar_label": "Hide top conversation topics bar",
+  "resolve_dialog_title": "Resolve topic",
+  "resolve_note_label": "Resolution",
+  "resolve_note_placeholder": "One sentence on how it was resolved (required)",
+  "resolve_note_required": "A resolution note is required to mark a topic resolved."
 }

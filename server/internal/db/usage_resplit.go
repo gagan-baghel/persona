@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/tokenuse"
+	"github.com/nwverse/persona/server/internal/usagemeter"
 )
 
 // ---- re-splitting the last week's usage by directory (docs/server/machines.md "Token usage by project") ----
@@ -75,8 +75,8 @@ func (d *DB) UsageResplit(ctx context.Context, machine, from string) (UsageRespl
 // (rows of a minute or ten minutes): what a re-split of dir could split.
 func (d *DB) UsageNotSplit(ctx context.Context, machine, dir string, since, until time.Time) (bool, error) {
 	var any bool
-	err := d.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM machine_usage WHERE machine_id = $1 AND dir = $5
-		AND agent = ANY($2) AND step IN (60, 600) AND ts >= $3 AND ts < $4)`, machine, tokenuse.FileAgents(), since, until, dir).Scan(&any)
+	err := d.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM machine_usage WHERE machine_id = $1 AND directions IS NULL AND dir = $5
+		AND agent = ANY($2) AND step IN (60, 600) AND ts >= $3 AND ts < $4)`, machine, usagemeter.FileAgents(), since, until, dir).Scan(&any)
 	return any, err
 }
 
@@ -93,6 +93,8 @@ type resplitKey struct {
 // split in the re-read shares (largest remainder), so every key's sums, and the calendar, stay exactly as they were.
 // The temporary folders' re-split splits, with the rows under UsageDirTemp, the rows already stored for the re-read's
 // directories in those ten minutes (a node that named them by path for part of them), so they are not counted twice.
+// A row with session evidence already has a directory. Leave it out of the legacy pool, including when
+// it is one of the destination paths: deleting and rebuilding it from directory shares would erase its owners.
 // A key with no re-read usage stays as it was, and re-read usage with nothing stored is left out. through and done
 // move the machine's record of from's re-split on; one transaction. moved: the keys split.
 func (d *DB) ResplitUsage(ctx context.Context, machine, from string, buckets []proto.UsageBucket, through time.Time, done bool) (moved int, err error) {
@@ -104,7 +106,7 @@ func (d *DB) ResplitUsage(ctx context.Context, machine, from string, buckets []p
 	read := map[resplitKey][]proto.UsageBucket{}
 	dirs := []string{from}
 	for _, b := range buckets {
-		if b.Dir == "" || !tokenuse.FileMetered(b.Agent) {
+		if b.Dir == "" || !usagemeter.FileMetered(b.Agent) {
 			continue
 		}
 		k := resplitKey{b.Minute / UsageResplitStep * UsageResplitStep, b.Model, b.Launcher, b.Agent}
@@ -125,9 +127,9 @@ func (d *DB) ResplitUsage(ctx context.Context, machine, from string, buckets []p
 			rows, err := tx.Query(ctx, `SELECT extract(epoch FROM date_bin('10 minutes', ts, timestamptz 'epoch'))::bigint,
 					model, launcher, agent, dir, sum(input)::bigint, sum(cache_write)::bigint, sum(cache_read)::bigint,
 					sum(output)::bigint, sum(requests)::bigint
-				FROM machine_usage WHERE machine_id = $1 AND dir = ANY($5) AND agent = ANY($2) AND step IN (60, 600)
+				FROM machine_usage WHERE machine_id = $1 AND directions IS NULL AND dir = ANY($5) AND agent = ANY($2) AND step IN (60, 600)
 					AND ts >= to_timestamp($3) AND ts < to_timestamp($4)
-				GROUP BY 1, 2, 3, 4, 5`, machine, tokenuse.FileAgents(), lo, hi, dirs)
+				GROUP BY 1, 2, 3, 4, 5`, machine, usagemeter.FileAgents(), lo, hi, dirs)
 			if err != nil {
 				return err
 			}
@@ -175,7 +177,7 @@ func (d *DB) ResplitUsage(ctx context.Context, machine, from string, buckets []p
 					continue
 				}
 				moved++
-				batch.Queue(`DELETE FROM machine_usage WHERE machine_id = $1 AND dir = ANY($7) AND step IN (60, 600)
+				batch.Queue(`DELETE FROM machine_usage WHERE machine_id = $1 AND directions IS NULL AND dir = ANY($7) AND step IN (60, 600)
 					AND ts >= to_timestamp($2) AND ts < to_timestamp($3) AND model = $4 AND launcher = $5 AND agent = $6`,
 					machine, k.slot, k.slot+UsageResplitStep, k.model, k.launcher, k.agent, wholeDirs)
 				for _, p := range parts {

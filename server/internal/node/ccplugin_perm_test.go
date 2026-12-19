@@ -9,11 +9,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -77,14 +81,151 @@ func withEventHub(t testing.TB, n *Node) *eventHub {
 	return h
 }
 
+func TestCCPluginServesManualClaudePanes(t *testing.T) {
+	for _, tc := range []struct{ kind, env, pane string }{
+		{host.Herdr, herdrPaneEnv, "w1:p1"},
+		{host.HerdrCore, herdrCorePaneEnv, "t1"},
+		{host.Orca, orcaPaneEnv, "p1"},
+		{host.Tern, ternPaneEnv, "42"},
+		{host.Rex, rexPaneEnv, "block:test"},
+		{host.Tmux, "", "main:@1.%1"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			n, _, _ := herdrNode(t)
+			oldEnv, oldArgv := paneEnvOfPID, processArgv
+			paneEnvOfPID = func(int) map[string]string { return map[string]string{tc.env: tc.pane} }
+			processArgv = func(int) ([]string, error) { return []string{"claude"}, nil }
+			t.Cleanup(func() { paneEnvOfPID, processArgv = oldEnv, oldArgv })
+			c := claudeProc{pid: os.Getpid(), SessionID: sidA, Kind: "interactive", Entrypoint: "cli"}
+			if tc.kind == host.Tmux {
+				c.Tmux = tc.pane
+				if outsidePane(c) == "" {
+					t.Fatal("fixture has no external tmux pane")
+				}
+			} else {
+				refs := n.enginePaneRefs(paneEnvOfPID(c.pid))
+				if len(refs) != 1 {
+					t.Fatalf("pane refs = %v", refs)
+				}
+				n.hostAgents = map[string][]host.Agent{tc.kind: {{Agent: "claude", PaneID: refs[0]}}}
+				if n.outsideSource(c) != "" {
+					t.Fatal("fixture must belong to an engine pane")
+				}
+			}
+			if !ccPluginServes(n, c) || !n.ccPluginServesPermissions(c) {
+				t.Fatal("manual Claude without Persona hooks was refused")
+			}
+			processArgv = func(int) ([]string, error) {
+				return []string{"claude", "--plugin-dir", filepath.Join(n.dir, "claude-hooks")}, nil
+			}
+			wantServes := n.outsideSource(c) != ""
+			if ccPluginServes(n, c) != wantServes || n.ccPluginServesPermissions(c) {
+				t.Fatal("managed hooks did not exclude the new service path and permission bridge")
+			}
+			processArgv = func(int) ([]string, error) { return []string{"claude"}, nil }
+			if !n.ccPluginServesPermissions(c) {
+				t.Fatal("manual Claude did not regain authorization after removing hook argv")
+			}
+			n.ccPlugins.notePersonaHook(c.SessionID, c.pid)
+			if ccPluginServes(n, c) != wantServes || n.ccPluginServesPermissions(c) {
+				t.Fatal("observed Persona hook did not revoke plugin authorization")
+			}
+		})
+	}
+}
+
+func TestCCPluginServesSessionGuards(t *testing.T) {
+	n, _, _ := herdrNode(t)
+	for _, c := range []claudeProc{
+		{SessionID: sidA, Kind: "bg", Spare: true},
+		{SessionID: sidA, Kind: "interactive", ParkedJobID: "job"},
+		{SessionID: "../invalid", Kind: "interactive"},
+		{Kind: "interactive"},
+		{SessionID: sidA, Kind: "unknown"},
+	} {
+		if ccPluginServes(n, c) || n.ccPluginServesPermissions(c) {
+			t.Fatalf("ineligible Claude was served: %+v", c)
+		}
+	}
+	for _, kind := range []string{"", "interactive", "bg"} {
+		c := claudeProc{SessionID: sidA, Kind: kind}
+		if !ccPluginServes(n, c) || !n.ccPluginServesPermissions(c) {
+			t.Fatalf("eligible kind %q was refused", kind)
+		}
+	}
+	n.processes.Register(sidA, "", &assistantProc{id: sidA})
+	if c := (claudeProc{SessionID: sidA, Kind: "interactive"}); ccPluginServes(n, c) || n.ccPluginServesPermissions(c) {
+		t.Fatal("Assistant admitted by the manual-session fallback")
+	}
+}
+
+func TestCCPluginTmuxPersonaHookRevokesActivePermission(t *testing.T) {
+	n, f, home := herdrNode(t)
+	noPaneEnv(t)
+	oldArgv := processArgv
+	processArgv = func(int) ([]string, error) { return []string{"claude"}, nil }
+	t.Cleanup(func() { processArgv = oldArgv })
+	h := withEventHub(t, n)
+	bgTranscript(t, home, home, sidA, "default")
+	writeOutsideClaude(t, home, sidA, "cli", "waiting", nil, map[string]any{"tmux": "main:@1.%1"})
+	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+	c := pluginSocket(t, n)
+	status, out := pluginPost(t, c, "poll", map[string]any{
+		"session_id": sidA, "capabilities": []string{"permissions"}, "wait_ms": 50,
+	})
+	if status != http.StatusOK || out["permissions"] != true || !n.ccPluginPermissionsCapable(sidA, os.Getpid()) {
+		t.Fatalf("tmux permission authorization: %d %v", status, out)
+	}
+	req := map[string]any{
+		"session_id": sidA, "req_id": "req-tmux", "tool_name": "Bash",
+		"tool_input": map[string]any{"command": "ls"}, "wait_ms": 50,
+	}
+	status, out = pluginPost(t, c, "permission", req)
+	if status != http.StatusOK || out["action"] != "renew" {
+		t.Fatalf("tmux permission card: %d %v", status, out)
+	}
+	waitFor(t, "tmux plugin card published", func() bool { asked, _, _ := h.counts(); return asked == 1 })
+	n.ccPlugins.notePersonaHook(sidA, os.Getpid())
+	if n.ccPluginPermissionsCapable(sidA, os.Getpid()) || n.ccPlugins.hasActivePermission(sidA) {
+		t.Fatal("Persona hook left plugin authorization or an active card")
+	}
+	waitFor(t, "Persona hook cancels plugin card", func() bool {
+		asked, cancelled, dismissed := h.counts()
+		return asked == 1 && cancelled == 1 && dismissed == 0
+	})
+	status, out = pluginPost(t, c, "permission", req)
+	if status != http.StatusOK || out["action"] != "passthrough" {
+		t.Fatalf("permission after Persona hook takeover: %d %v", status, out)
+	}
+	if asked, _, _ := h.counts(); asked != 1 {
+		t.Fatal("Persona hook takeover created a duplicate card")
+	}
+}
+
 func TestCCPluginPollAuthorizesPermissionsAndBlocksPersonaHooks(t *testing.T) {
 	n, f, home := herdrNode(t)
 	noPaneEnv(t)
+	oldArgv := processArgv
+	var argvMu sync.Mutex
+	curArgv := oldArgv
+	processArgv = func(pid int) ([]string, error) {
+		argvMu.Lock()
+		fn := curArgv
+		argvMu.Unlock()
+		return fn(pid)
+	}
+	t.Cleanup(func() { processArgv = oldArgv })
+	setArgv := func(fn func(int) ([]string, error)) {
+		argvMu.Lock()
+		curArgv = fn
+		argvMu.Unlock()
+	}
 	fh := withFakeHub(t, n)
 	p := bgTranscript(t, home, home, sidA, "default")
 	inbox := newFakeInbox(t, p)
 	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "idle", inbox, nil)
 	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+	t.Cleanup(func() { <-n.notifySessionsSoon() }) // Drain list readers before restoring processArgv.
 	c := pluginSocket(t, n)
 
 	// Older plugin without "permissions" capability does not get permissions: true or Approve.
@@ -102,11 +243,9 @@ func TestCCPluginPollAuthorizesPermissionsAndBlocksPersonaHooks(t *testing.T) {
 	}
 
 	// Custom user --settings /other/claude-settings.json or --plugin-dir /other/claude-hooks must NOT be mistaken for persona-hooks.
-	oldArgv := processArgv
-	processArgv = func(int) ([]string, error) {
+	setArgv(func(int) ([]string, error) {
 		return []string{"claude", "--settings", "/other/dir/claude-settings.json", "--plugin-dir", "/other/dir/claude-hooks"}, nil
-	}
-	t.Cleanup(func() { processArgv = oldArgv })
+	})
 
 	// New plugin with "permissions" capability gets immediate permissions: true authorization (< 500 ms even with wait_ms=5000).
 	start := time.Now()
@@ -136,9 +275,9 @@ func TestCCPluginPollAuthorizesPermissionsAndBlocksPersonaHooks(t *testing.T) {
 	}
 
 	// Process launched with Persona's actual managed hooks path in argv is refused permissions on both /poll and /permission.
-	processArgv = func(int) ([]string, error) {
+	setArgv(func(int) ([]string, error) {
 		return []string{"claude", "--plugin-dir", filepath.Join(n.dir, "claude-hooks")}, nil
-	}
+	})
 	status, out = pluginPost(t, c, "poll", map[string]any{
 		"session_id":     sidA,
 		"plugin_version": "0.3.0",
@@ -160,9 +299,9 @@ func TestCCPluginPollAuthorizesPermissionsAndBlocksPersonaHooks(t *testing.T) {
 	}
 
 	// Persona's actual managed claude-settings.json is also blocked.
-	processArgv = func(int) ([]string, error) {
+	setArgv(func(int) ([]string, error) {
 		return []string{"claude", "--settings=" + filepath.Join(n.dir, "claude-settings.json")}, nil
-	}
+	})
 	status, out = pluginPost(t, c, "permission", map[string]any{
 		"session_id": sidA,
 		"req_id":     "req-blocked-settings",
@@ -175,7 +314,7 @@ func TestCCPluginPollAuthorizesPermissionsAndBlocksPersonaHooks(t *testing.T) {
 	}
 
 	// Clear argv stub, re-authorize, then verify a non-ReportOnly hook dynamically revokes permissions.
-	processArgv = oldArgv
+	setArgv(oldArgv)
 	status, out = pluginPost(t, c, "poll", map[string]any{
 		"session_id":     sidA,
 		"plugin_version": "0.3.0",
@@ -203,7 +342,8 @@ func TestCCPluginPollAuthorizesPermissionsAndBlocksPersonaHooks(t *testing.T) {
 		t.Fatalf("managed hook /permission: %d %v (cards=%d)", status, out, len(fh.interactions()))
 	}
 
-	// External tmux session keeps tmux screen cards instead of plugin permissions (avoids scr_ + ix_ double cards).
+	// External tmux without managed hooks can bridge permissions through the plugin.
+	setArgv(func(int) ([]string, error) { return []string{"claude"}, nil })
 	writeOutsideClaude(t, home, sidB, "cli", "waiting", inbox, map[string]any{"tmux": "main:@1.%1"})
 	status, out = pluginPost(t, c, "poll", map[string]any{
 		"session_id":     sidB,
@@ -211,9 +351,10 @@ func TestCCPluginPollAuthorizesPermissionsAndBlocksPersonaHooks(t *testing.T) {
 		"capabilities":   []string{"busy_input", "interrupt", "settings", "permissions"},
 		"wait_ms":        50,
 	})
-	if status != http.StatusOK || out["permissions"] == true {
-		t.Fatalf("external tmux /poll got permissions: %d %v", status, out)
+	if status != http.StatusOK || out["permissions"] != true {
+		t.Fatalf("external tmux /poll denied permissions: %d %v", status, out)
 	}
+	n.ccPlugins.notePersonaHook(sidB, os.Getpid())
 	status, out = pluginPost(t, c, "permission", map[string]any{
 		"session_id": sidB,
 		"req_id":     "req-blocked-tmux",
@@ -235,6 +376,8 @@ func TestCCPluginClassicPassedOverDisablesPermissionBridge(t *testing.T) {
 	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "waiting", inbox, nil)
 	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
 	c := pluginSocket(t, n)
+	// Drain the pass-over publication before restoring the pane probe.
+	t.Cleanup(func() { <-n.notifySessionsSoon() })
 
 	poll := func(passedBy bool) (int, map[string]any) {
 		t.Helper()
@@ -286,10 +429,6 @@ func TestCCPluginClassicPassedOverDisablesPermissionBridge(t *testing.T) {
 	if n.ccPluginPermissionsCapable(sidA, os.Getpid()) {
 		t.Fatal("passed-over plugin still permissionsCapable")
 	}
-	s := byID(listSessions(t, n))[sidA]
-	if s.Capabilities == nil || s.Capabilities.Approve || s.AttentionReason != proto.AttentionClaudePluginPassedOver {
-		t.Fatalf("passed-over desktop row: %+v caps=%+v", s, s.Capabilities)
-	}
 	select {
 	case got := <-permDone:
 		if got.status != http.StatusOK || got.out["action"] != "passthrough" {
@@ -299,6 +438,10 @@ func TestCCPluginClassicPassedOverDisablesPermissionBridge(t *testing.T) {
 		t.Fatal("active plugin permission card did not end on pass-over")
 	}
 	waitFor(t, "active card cancelled on pass-over", func() bool { _, cancelled, _ := h.counts(); return cancelled == 1 })
+	s := byID(listSessions(t, n))[sidA]
+	if s.Capabilities == nil || s.Capabilities.Approve || s.AttentionReason != proto.AttentionClaudePluginPassedOver {
+		t.Fatalf("passed-over desktop row: %+v caps=%+v", s, s.Capabilities)
+	}
 
 	// Even a direct permission call cannot create a card after the plugin reported the pass-over.
 	status, out = pluginPost(t, c, "permission", map[string]any{
@@ -380,15 +523,12 @@ func TestCCPluginPermissionLongPollRenewalAndDecisions(t *testing.T) {
 	}
 	// Resolve in the gap between renewal polls; the next poll must immediately return the cached decision.
 	close(release)
-	key := ccPluginPermID{sessionID: sidA, pid: os.Getpid(), reqID: "req-bash-renew"}
 	waitFor(t, "perm entry settled", func() bool {
-		n.ccPlugins.mu.Lock()
-		e := n.ccPlugins.perms[key]
-		n.ccPlugins.mu.Unlock()
+		e := n.ccPlugins.permEntryForTest(sidA, os.Getpid(), "req-bash-renew")
 		if e == nil {
 			return false
 		}
-		_, _, done := e.outcome()
+		_, _, done := e.Outcome()
 		return done
 	})
 	status, out := pluginPost(t, c, "permission", permReq)
@@ -537,6 +677,100 @@ func TestCCPluginPermissionLongPollRenewalAndDecisions(t *testing.T) {
 	dec, _ = out["decision"].(map[string]any)
 	if status != http.StatusOK || out["action"] != "decide" || dec["behavior"] != "deny" || !strings.Contains(dec["message"].(string), "add tests first") {
 		t.Fatalf("plan reject result: %d %v", status, out)
+	}
+}
+
+func TestCCPluginElicitation(t *testing.T) {
+	n, f, home := herdrNode(t)
+	noPaneEnv(t)
+	fh := withFakeHub(t, n)
+	p := bgTranscript(t, home, home, sidA, "default")
+	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "waiting", newFakeInbox(t, p), nil)
+	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+	c := pluginSocket(t, n)
+	status, out := pluginPost(t, c, "poll", map[string]any{
+		"session_id": sidA, "capabilities": []string{"permissions"}, "wait_ms": 1,
+	})
+	if status != http.StatusOK || out["permissions"] != true || out["elicitation"] != true {
+		t.Fatalf("elicitation capability: %d %v", status, out)
+	}
+
+	content := map[string]any{"choice": "blue", "allowed": true}
+	for _, tc := range []struct {
+		name, mode string
+		resolution proto.Resolution
+	}{
+		{"form", "", proto.Resolution{Action: "accept", Content: content}},
+		{"url", "url", proto.Resolution{Action: "accept"}},
+		{"decline", "form", proto.Resolution{Action: "decline"}},
+		{"cancel", "form", proto.Resolution{Action: "cancel"}},
+		{"dismiss", "form", proto.Resolution{Dismiss: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(fh.interactions())
+			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			fh.mu.Lock()
+			fh.answer = func(proto.Interaction) proto.Resolution {
+				<-release
+				return tc.resolution
+			}
+			fh.mu.Unlock()
+			req := map[string]any{
+				"session_id": sidA, "req_id": "e-" + tc.name, "wait_ms": 25,
+				"mcp_server_name": "example-mcp", "message": "Choose", "mode": tc.mode,
+				"agent_id": "example-agent", "agent_type": "worker",
+			}
+			if tc.mode == "url" {
+				req["url"], req["elicitation_id"] = "https://example.com/confirm", "example-request"
+			} else {
+				req["requested_schema"] = map[string]any{"type": "object"}
+			}
+			status, out := pluginPost(t, c, "elicitation", req)
+			if status != http.StatusOK || out["action"] != "renew" {
+				t.Fatalf("initial poll: %d %v", status, out)
+			}
+			unblock()
+			req["wait_ms"] = 1_000
+			status, out = pluginPost(t, c, "elicitation", req)
+			want := map[string]any{"action": "passthrough"}
+			if !tc.resolution.Dismiss {
+				output := map[string]any{"hookEventName": "Elicitation", "action": tc.resolution.Action}
+				if tc.resolution.Content != nil {
+					output["content"] = tc.resolution.Content
+				}
+				want = map[string]any{"action": "decide", "decision": map[string]any{"hookSpecificOutput": output}}
+			}
+			if status != http.StatusOK || !reflect.DeepEqual(out, want) {
+				t.Fatalf("renewed poll: %d %v, want %v", status, out, want)
+			}
+			cards := fh.interactions()
+			if len(cards) != before+1 {
+				t.Fatalf("got %d cards across both polls, want 1", len(cards)-before)
+			}
+			ix := cards[before]
+			if ix.Kind != proto.IxElicitation || ix.MCPServerName != "example-mcp" || ix.AgentID != "example-agent" ||
+				ix.AgentType != "worker" || ix.Elicitation == nil || ix.Elicitation.Message != "Choose" {
+				t.Fatalf("unexpected interaction: %+v", ix)
+			}
+			if tc.mode == "url" {
+				if ix.Elicitation.Mode != "url" || ix.Elicitation.URL != req["url"] || ix.Elicitation.ID != req["elicitation_id"] {
+					t.Fatalf("unexpected URL elicitation: %+v", ix.Elicitation)
+				}
+			} else if ix.Elicitation.Mode != "form" || string(ix.Elicitation.RequestedSchema) != `{"type":"object"}` {
+				t.Fatalf("unexpected form elicitation: %+v", ix.Elicitation)
+			}
+		})
+	}
+
+	before := len(fh.interactions())
+	status, out = pluginPost(t, c, "elicitation", map[string]any{
+		"session_id": sidA, "req_id": "e-invalid-url", "mcp_server_name": "example-mcp", "mode": "url",
+		"url": "file:///example", "elicitation_id": "example-request", "wait_ms": 1_000,
+	})
+	if status != http.StatusOK || out["action"] != "passthrough" || len(fh.interactions()) != before {
+		t.Fatalf("invalid elicitation: %d %v", status, out)
 	}
 }
 
@@ -690,8 +924,8 @@ func TestCCPluginPermissionConcurrentAlsoWaitingAndDoneWithdrawal(t *testing.T) 
 }
 
 func TestCCPluginPermissionDedupWithHookDecidedAndOutsideAskAndDesktopPersonOnly(t *testing.T) {
-	defer func(g time.Duration) { permissionGrace = g }(permissionGrace)
-	permissionGrace = 10 * time.Millisecond
+	defer func(g time.Duration) { hooks.PermissionGrace = g }(hooks.PermissionGrace)
+	hooks.PermissionGrace = 10 * time.Millisecond
 
 	n, f, home := herdrNode(t)
 	noPaneEnv(t)
@@ -716,8 +950,7 @@ func TestCCPluginPermissionDedupWithHookDecidedAndOutsideAskAndDesktopPersonOnly
 		t.Fatalf("older plugin should still fall back to clq_ card, got %d", len(cards))
 	}
 
-	// If AskUserQuestion opened BEFORE the plugin's initial /poll authorization, authorizing permissions must NOT
-	// withdraw the existing clq_ fallback card until an active plugin request actually covers that question call.
+	// Permission authorization reserves AskUserQuestion for the native ix_ card even before its request arrives.
 	status, out := pluginPost(t, c, "poll", map[string]any{
 		"session_id":     sidA,
 		"plugin_version": "0.3.0",
@@ -727,8 +960,8 @@ func TestCCPluginPermissionDedupWithHookDecidedAndOutsideAskAndDesktopPersonOnly
 	if status != http.StatusOK || out["permissions"] != true {
 		t.Fatalf("poll: %d %v", status, out)
 	}
-	if cards := n.outsideAskCards(); len(cards) != 1 {
-		t.Fatalf("pre-poll AskUserQuestion must retain clq_ fallback while no plugin request covers it, got %+v", cards)
+	if cards := n.outsideAskCards(); len(cards) != 0 {
+		t.Fatalf("permission-capable plugin must suppress clq_ fallback before its request arrives, got %+v", cards)
 	}
 
 	// Once an active plugin request covers toolu_q_dedup, outsideAskCards suppresses clq_ to avoid double cards.
@@ -770,7 +1003,7 @@ func TestCCPluginPermissionDedupWithHookDecidedAndOutsideAskAndDesktopPersonOnly
 
 	// Another PermissionRequest hook already decided this tool call (hookdecided.go): no card created.
 	bashInput, _ := json.Marshal(map[string]any{"command": "echo bypass"})
-	n.decided.decide(hookInput{
+	n.decided.Decide(hookInput{
 		HookEventName: "PermissionRequest",
 		SessionID:     sidA,
 		ToolName:      "Bash",
@@ -789,9 +1022,7 @@ func TestCCPluginPermissionDedupWithHookDecidedAndOutsideAskAndDesktopPersonOnly
 }
 
 func TestCCPluginPermissionIdleAbandonmentCancelsCard(t *testing.T) {
-	oldIdle := ccPluginPermIdleTTL
-	ccPluginPermIdleTTL = 120 * time.Millisecond
-	t.Cleanup(func() { ccPluginPermIdleTTL = oldIdle })
+	t.Cleanup(setPermIdleTTLForTest(120 * time.Millisecond))
 
 	n, f, home := herdrNode(t)
 	noPaneEnv(t)
@@ -833,16 +1064,16 @@ func TestCCPluginInteractionIDIncludesProcessScope(t *testing.T) {
 		HookEventName: "PermissionRequest",
 		SessionID:     sidA,
 		ToolName:      "Bash",
-		ToolInput:     json.RawMessage(`{"command":"ls"}`),
+		ToolInput:     hookwire.Payload(`{"command":"ls"}`),
 	}
-	id1 := interactionID(in, ccPluginPermAttempt(1001, "p_1000_1"))
-	id1Renew := interactionID(in, ccPluginPermAttempt(1001, "p_1000_1"))
-	id2 := interactionID(in, ccPluginPermAttempt(1002, "p_1000_1"))
+	id1 := hooks.InteractionID(in, ccPluginPermAttempt(1001, "p_1000_1"))
+	id1Renew := hooks.InteractionID(in, ccPluginPermAttempt(1001, "p_1000_1"))
+	id2 := hooks.InteractionID(in, ccPluginPermAttempt(1002, "p_1000_1"))
 	if id1 != id1Renew {
-		t.Fatalf("same process renewal changed interactionID: %q vs %q", id1, id1Renew)
+		t.Fatalf("same process renewal changed hooks.InteractionID: %q vs %q", id1, id1Renew)
 	}
 	if id1 == id2 {
-		t.Fatalf("two processes sharing (session, req_id) collided on interactionID %q", id1)
+		t.Fatalf("two processes sharing (session, req_id) collided on hooks.InteractionID %q", id1)
 	}
 }
 

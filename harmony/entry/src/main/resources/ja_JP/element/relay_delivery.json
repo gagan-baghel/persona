@@ -1,0 +1,44 @@
+{
+  "string": [
+    {
+      "name": "relay_waiting",
+      "value": "他のチャットからの保留中のメッセージ · {count} 件"
+    },
+    {
+      "name": "relay_deliver",
+      "value": "今すぐ届ける"
+    },
+    {
+      "name": "relay_deliver_label",
+      "value": "他のチャットからの保留中のメッセージを今すぐ届ける"
+    },
+    {
+      "name": "relay_delivering",
+      "value": "送信待ちに追加中…"
+    },
+    {
+      "name": "relay_arrives_later",
+      "value": "次のメッセージと一緒に、または指定時刻に届きます"
+    },
+    {
+      "name": "relay_queued",
+      "value": "送信待ちに追加しました · {count} 件"
+    },
+    {
+      "name": "relay_empty",
+      "value": "送信待ちのメッセージはありません。"
+    },
+    {
+      "name": "relay_denied",
+      "value": "これらのメッセージを届けられるのは所有者だけです。"
+    },
+    {
+      "name": "relay_failed",
+      "value": "送信待ちに追加できませんでした。チャットを確認してもう一度お試しください。"
+    },
+    {
+      "name": "relay_unknown",
+      "value": "送信状況を確認できませんでした。再試行する前にキューを確認してください。"
+    }
+  ]
+}

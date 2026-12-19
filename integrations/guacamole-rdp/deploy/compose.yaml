@@ -1,0 +1,34 @@
+services:
+  guacamole:
+    image: guacamole/guacamole:1.6.0
+    restart: unless-stopped
+    depends_on:
+      - guacd
+    environment:
+      GUACD_HOSTNAME: guacd
+      JSON_ENABLED: "true"
+      JSON_SECRET_KEY_FILE: /run/secrets/guacamole_json_key
+    secrets:
+      - guacamole_json_key
+    ports:
+      - "127.0.0.1:${GUACAMOLE_PORT:-18080}:8080"
+    networks:
+      - frontend
+      - gateway
+
+  guacd:
+    image: guacamole/guacd:1.6.0
+    restart: unless-stopped
+    networks:
+      - gateway
+      - rdp
+
+networks:
+  frontend:
+  gateway:
+    internal: true
+  rdp:
+
+secrets:
+  guacamole_json_key:
+    file: "${GUACAMOLE_JSON_KEY_FILE:?Set GUACAMOLE_JSON_KEY_FILE to an absolute path}"

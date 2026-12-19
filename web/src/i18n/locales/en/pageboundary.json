@@ -1,7 +1,7 @@
 {
   "chunk_title": "This page didn't load",
   "error_title": "Something went wrong on this page",
-  "chunk_body": "The hub may have just been updated. Reloading should fix it.",
-  "error_body": "Try reloading. If that doesn't help, go to another page and come back.",
+  "chunk_body": "The Persona server may have updated. Reload to continue.",
+  "error_body": "Reload the page, or switch to another page and come back.",
   "reload": "Reload"
 }

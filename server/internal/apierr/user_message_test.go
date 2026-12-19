@@ -228,3 +228,20 @@ func TestTransportAndReconnectingErrorsNeverBecomeInternal(t *testing.T) {
 		})
 	}
 }
+
+// A start the node refused because the data folder's path leaves its runner no socket names (node/assistant_runner.go
+// runnerPathsFit) reads in the reader's language and names the folder, with nothing delivered.
+func TestDataDirTooLongReadsInTheReadersLanguage(t *testing.T) {
+	const folder = "/Volumes/External Drive/persona data/.persona"
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		t.Run(string(lang), func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			body := call(t, langWriter{rec, lang}, rec, &rpc.Error{Code: "data_dir_too_long", Message: "node message",
+				Data: json.RawMessage(`{"delivered":"none","folder":"` + folder + `"}`)})
+			want := i18n.T(lang, "rpc-errors.data_dir_too_long", i18n.Args{"folder": folder})
+			if body["error"] != want || !strings.Contains(want, folder) || body["delivered"] != "none" || body["code"] != "data_dir_too_long" {
+				t.Fatalf("body = %v, want error %q", body, want)
+			}
+		})
+	}
+}

@@ -1,0 +1,18 @@
+{
+  "name": "提醒示例",
+  "description": "扩展示例：每小时一次的拉伸提醒、每周工作日的持久化检查任务，以及可单独关闭的拉伸提醒类别。",
+  "configuration": {
+    "slow_seconds": {"title": "每次运行等待的秒数（用于测试）"},
+    "always_send": {"title": "即使该提醒类别已关闭也仍然发送（用于测试）"}
+  },
+  "schedules": {
+    "stretch": "拉伸提醒",
+    "check": "工作日检查"
+  },
+  "notification_categories": {
+    "stretch": "拉伸提醒"
+  },
+  "alerts": {
+    "stretch": "该拉伸了"
+  }
+}

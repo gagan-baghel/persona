@@ -5,15 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/acceptloop"
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/nodeclient"
-	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -23,66 +20,22 @@ const standbyAway = "the manager is not connected to this computer"
 // standbyHold is how long after the manager went away hooks that wait on the phone are told to retry.
 var standbyHold = 10 * time.Minute
 
-// holdsForPhone: the hook would wait on the phone if the manager were there (asksPhone), so in standby it is told to
-// retry. A Bash PreToolUse waits only for the assistant's gated commands, which standby cannot tell: it goes on.
-func holdsForPhone(in hookInput, req sockRequest) bool {
-	if req.ReportOnly || req.Attempt == "" || !asksPhone(in) {
-		return false
-	}
-	return !(in.HookEventName == "PreToolUse" && in.ToolName == "Bash")
-}
-
-// spooled says whether standby keeps a hook's event: what the node reports to the manager (notifyHookEvent). A
-// resumed hook was reported by the node it first reached; a global report-only one only for the events it reports.
-func spooled(in hookInput, req sockRequest) bool {
-	if req.Resume || !validID(in.SessionID) {
-		return false
-	}
-	return !req.ReportOnly || reportedEvent(in)
-}
-
-// standby answers node.sock while no manager connection is served (Attach). It listens only where nothing else
-// answers: a `node --stdio` that serves by itself (no resident node reached in time) keeps the socket, and standby
-// takes it once that one is gone.
+// standby answers accepted node.sock requests while the manager is away.
 type standby struct {
-	sp     *spool
+	sp     *hooks.Spool
 	reload *ResidentReload
 	logf   func(string, ...any)
 	now    func() time.Time
-	// retry is how often standby looks whether it can (or still does) own node.sock while it is wanted.
-	retry time.Duration
-	// afterAsk, in tests only, runs between asking whether anything answers on node.sock and taking it.
-	afterAsk func()
 
 	mu      sync.Mutex
-	wanted  bool
-	ln      net.Listener
-	lnFile  os.FileInfo // the socket file ln listens on: another one at the path means someone took it
-	looping bool
-	conns   sync.WaitGroup
 	healthy time.Time // the manager was last there for a while (or the resident node started)
 }
 
-func newStandby(sp *spool, logf func(string, ...any)) *standby {
-	if sp != nil && sp.logf == nil {
-		sp.logf = logf
+func newStandby(sp *hooks.Spool, logf func(string, ...any)) *standby {
+	if sp != nil {
+		sp.SetLogger(logf)
 	}
-	return &standby{sp: sp, logf: logf, now: time.Now, retry: 5 * time.Second}
-}
-
-// want makes standby answer node.sock from now on (as soon as nothing else does).
-func (s *standby) want() {
-	s.mu.Lock()
-	s.wanted = true
-	if s.healthy.IsZero() {
-		s.healthy = s.now() // the resident node starting: its manager is likely on its way
-	}
-	if !s.looping {
-		s.looping = true
-		go s.loop()
-	}
-	s.mu.Unlock()
-	s.tryListen()
+	return &standby{sp: sp, logf: logf, now: time.Now, healthy: time.Now()}
 }
 
 // managerSeen: a manager connection was served for a while, until at; the hold counts from there.
@@ -92,171 +45,15 @@ func (s *standby) managerSeen(at time.Time) {
 	s.mu.Unlock()
 }
 
-// unwant stops standby (a manager connection's Node takes node.sock) and waits for the requests it took.
-func (s *standby) unwant() {
-	s.mu.Lock()
-	s.wanted = false
-	s.closeLocked()
-	s.mu.Unlock()
-	s.conns.Wait()
-}
-
-func (s *standby) loop() {
-	t := time.NewTicker(s.retry)
-	defer t.Stop()
-	for range t.C {
-		if !s.check() {
-			return
-		}
-	}
-}
-
-// check is one look of loop: false once standby is no longer wanted (the loop ends).
-func (s *standby) check() bool {
-	s.mu.Lock()
-	if !s.wanted {
-		s.looping = false
-		s.mu.Unlock()
-		return false
-	}
-	if s.ln != nil && !s.ownsPathLocked() {
-		// A node serving by itself took the path, or is taking it (it removes the file, then listens): let it be for
-		// this round, and take it back once nothing answers there. Listening again now could beat that node's listen.
-		s.closeLocked()
-		s.mu.Unlock()
-		return true
-	}
-	s.mu.Unlock()
-	s.tryListen()
-	return true
-}
-
-func (s *standby) closeLocked() {
-	if s.ln != nil {
-		s.ln.Close()
-		s.ln, s.lnFile = nil, nil
-	}
-}
-
-func (s *standby) ownsPathLocked() bool {
-	fi, err := os.Stat(nodeclient.SocketPath())
-	return err == nil && s.lnFile != nil && os.SameFile(fi, s.lnFile)
-}
-
-// tryListen listens on node.sock unless standby already does or something else answers there. It asks outside mu (a
-// ping takes up to 1.3 s, and holding, managerSeen and unwant wait for mu) and looks again under it. It takes only
-// what it asked about: the file that did not answer, or a path with nothing there. A node serving by itself may take
-// the path meanwhile (remove, then listen); standby removing that node's new file kept the path for good (#1556).
-func (s *standby) tryListen() {
-	s.mu.Lock()
-	skip := !s.wanted || s.ln != nil
-	s.mu.Unlock()
-	if skip {
-		return
-	}
-	path := nodeclient.SocketPath()
-	if ln, fi, ok := keptView(path); ok {
-		// This process keeps the socket (sockkeep.go): whatever waits in it is this node's, so standby takes it
-		// without asking (a ping would only wait in the same backlog).
-		s.mu.Lock()
-		if !s.wanted || s.ln != nil {
-			s.mu.Unlock()
-			ln.Close()
-			return
-		}
-		s.serveOn(ln, fi)
-		s.mu.Unlock()
-		return
-	}
-	asked, _ := os.Lstat(path) // nil: nothing there
-	if answers(path) {
-		return // a live node serves it
-	}
-	if s.afterAsk != nil {
-		s.afterAsk()
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.wanted || s.ln != nil {
-		return // unwanted meanwhile (a connection's Node takes the socket), or another try listened first
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		s.logf("standby: %v", err)
-		return
-	}
-	if now, _ := os.Lstat(path); !sameEntry(asked, now) {
-		return // a node is taking the path: ask again next time
-	} else if now != nil {
-		_ = os.Remove(path)
-	}
-	ln, err := osproc.Listen("unix", path)
-	if err != nil {
-		s.logf("standby: %v", err)
-		return
-	}
-	// Never unlink on close: the next Node listens on the same path, maybe before this one is closed.
-	ln.(*osproc.UnixListener).SetUnlinkOnClose(false)
-	_ = os.Chmod(path, 0o600)
-	fi, err := os.Stat(path)
-	if err != nil {
-		ln.Close()
-		s.logf("standby: %v", err)
-		return
-	}
-	s.serveOn(keepListener(path, ln, fi), fi)
-}
-
-// serveOn makes ln (listening on the socket file fi) standby's and serves it; under s.mu.
-func (s *standby) serveOn(ln net.Listener, fi os.FileInfo) {
-	s.ln, s.lnFile = ln, fi
-	clearRestartMark()
-	// Ends when closeLocked closes ln; a transient Accept error does not end it (acceptloop.Run).
-	go acceptloop.Run(context.Background(), ln, s.logf, func(c net.Conn) {
-		s.mu.Lock()
-		current := s.ln == ln
-		if current {
-			s.conns.Add(1) // under mu: unwant's Wait sees every request taken before it closed ln
-		}
-		s.mu.Unlock()
-		if !current {
-			c.Close() // ln was closed: the next Accept ends the loop
-			return
-		}
-		go func() {
-			defer s.conns.Done()
-			s.serve(c)
-		}()
-	})
-}
-
-// sameEntry says whether a and b (from os.Lstat; nil: nothing there) are the same file, or both nothing.
-func sameEntry(a, b os.FileInfo) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return os.SameFile(a, b)
-}
-
-// answers says whether a node serves path: it answers a ping (a listener that is closing, or a stopped process whose
-// backlog still accepts, does not).
-func answers(path string) bool {
-	c, err := net.DialTimeout("unix", path, 300*time.Millisecond)
-	if err != nil {
-		return false
-	}
-	defer c.Close()
+// A listener can accept connections into its backlog after it has stopped
+// serving requests. A starting resident yields only to one answering the node ping.
+func answersPing(c net.Conn) bool {
 	_ = c.SetDeadline(time.Now().Add(time.Second))
 	if _, err := c.Write([]byte(`{"kind":"ping"}` + "\n")); err != nil {
 		return false
 	}
 	line, err := bufio.NewReader(c).ReadBytes('\n')
 	return err == nil && len(line) > 1
-}
-
-func (s *standby) listening() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.ln != nil
 }
 
 // holding: the manager was there less than standbyHold ago, so a hook that would wait on the phone is told to retry
@@ -268,9 +65,16 @@ func (s *standby) holding() bool {
 	return s.now().Sub(s.healthy) < standbyHold
 }
 
-func (s *standby) serve(c net.Conn) {
+func (s *standby) serve(ctx context.Context, c net.Conn) {
 	defer c.Close()
-	_ = c.SetDeadline(time.Now().Add(2 * time.Second)) // a request is one short line; unwant waits for this
+	// A retained Windows socket can still admit a sandbox after its Node
+	// disconnects. Standby has no Agent identity to authorize its requests.
+	if restricted, err := readonlySocketRestricted(c); err != nil || restricted {
+		return
+	}
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stop()
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second)) // bound the drain of a caller that has yet to send its line
 	r := bufio.NewReader(c)
 	line, err := r.ReadBytes('\n')
 	if err != nil {
@@ -282,7 +86,7 @@ func (s *standby) serve(c net.Conn) {
 	}
 	if strings.HasPrefix(req.Kind, "bundle_update.") {
 		_ = c.SetDeadline(time.Time{})
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		go func() {
 			_, _ = r.ReadByte()
@@ -308,15 +112,17 @@ func (s *standby) answer(req sockRequest) any {
 	case "hook":
 		var in hookInput
 		if json.Unmarshal(req.Input, &in) != nil {
-			return map[string]any{"output": nil}
+			return map[string]any{"output": nil, "standby": true}
 		}
-		if spooled(in, req) {
+		if hooks.Spooled(in, req) {
 			s.keep("hook", req)
 		}
-		if holdsForPhone(in, req) && s.holding() {
+		if hooks.HoldsForPhone(in, req) && s.holding() {
 			return map[string]any{"retry": true} // the hook asks again; the manager is likely back soon
 		}
-		return map[string]any{"output": nil} // the terminal decides, as with no manager at all
+		// The terminal decides, as with no manager at all. "standby" tells a client that enforces the main
+		// conversation's write boundary that nothing checked the call, so it refuses a write as with no node.
+		return map[string]any{"output": nil, "standby": true}
 	case "hook.decided":
 		return map[string]any{"ok": true, "standby": true}
 	case "ping": // which program and build answer, as a Node's does: persona-link node switch waits for it
@@ -351,7 +157,7 @@ func (s *standby) answer(req sockRequest) any {
 }
 
 func (s *standby) keep(kind string, req sockRequest) error {
-	dropped, err := s.sp.add(spoolEntry{ID: newUUID(), At: s.now().UTC(), Kind: kind, Request: req})
+	dropped, err := s.sp.Add(hooks.NewEntry(newUUID(), s.now().UTC(), kind, req))
 	if err != nil {
 		s.logf("standby: keep %s: %v", kind, err)
 	} else if dropped > 0 {

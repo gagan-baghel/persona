@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import json
 
-from .model import DEFAULT_HEADER, Def, SchemaError, TypeRef, reserved_keys, unknown_doc
-from .names import comment, lower_camel, plural, sentence
+from .model import DEFAULT_HEADER, Def, Field, SchemaError, TypeRef, legacy_type_ref, reserved_keys, unknown_doc
+from .names import camel, comment, lower_camel, plural, sentence
 
 
 SWIFT_KEYWORDS = {"protocol", "extension", "default", "func", "class", "struct", "enum", "var", "let", "in", "is", "as",
@@ -98,21 +98,25 @@ def gen_swift(defs: dict[str, Def], header: list[str] | None = None, prefix: str
             raise SchemaError(f"a required field of union type {t.ref}: not in the subset")
         return f"{swift_name(t.ref)}()"
 
+    def sfield_type(f: Field) -> TypeRef:
+        return legacy_type_ref(f.legacy_type) if f.legacy_type else f.type
+
     def struct(d: Def) -> list[str]:
         name = swift_name(d.name)
         lines = comment("/// ", d.doc)
         lines.append(f"public nonisolated struct {name}: Codable, Hashable, Sendable {{")
         for f in d.fields:
+            ft = sfield_type(f)
             lines += comment("    /// ", f.doc)
-            typ = stype(f.type) + ("" if f.required else "?")
+            typ = stype(ft) + ("" if f.required and not f.nullable else "?")
             lines.append(f"    public var {swift_ident(lower_camel(f.name))}: {typ}")
         if d.extra:
             lines += ["    /// Extra keys stay at this object's level on the wire; declared fields always win.",
                       "    public var additionalProperties: [String: JSONValue]"]
         if d.fields:
             lines.append("")
-            params = ", ".join(f"{swift_ident(lower_camel(f.name))}: {stype(f.type)}"
-                               + (f" = {zero(f.type)}" if f.required else "? = nil") for f in d.fields)
+            params = ", ".join(f"{swift_ident(lower_camel(f.name))}: {stype(sfield_type(f))}"
+                               + (f" = {zero(sfield_type(f))}" if f.required and not f.nullable else "? = nil") for f in d.fields)
             if d.extra:
                 params += ", additionalProperties: [String: JSONValue] = [:]"
             lines.append(f"    public init({params}) {{")
@@ -131,27 +135,30 @@ def gen_swift(defs: dict[str, Def], header: list[str] | None = None, prefix: str
             else:
                 lines.append("        let c = try decoder.container(keyedBy: CodingKeys.self)")
             for f in d.fields:
+                ft = sfield_type(f)
                 n = lower_camel(f.name)
                 key = swift_ident(n)
                 if d.extra:
-                    value = f"{helper}.decode({stype(f.type)}.self, from: raw[{json.dumps(f.name)}])"
-                    lines.append(f"        self.{n} = {value}" + (f" ?? {zero(f.type)}" if f.required else ""))
+                    value = f"{helper}.decode({stype(ft)}.self, from: raw[{json.dumps(f.name)}])"
+                    lines.append(f"        self.{n} = {value}" + (f" ?? {zero(ft)}" if f.required and not f.nullable else ""))
+                elif f.required and f.nullable:
+                    lines.append(f"        self.{n} = try c.decode({stype(ft)}?.self, forKey: .{key})")
                 elif d.strict:
                     # x-decode "strict": a missing required field or a mistyped one throws; a closed enum's unknown
                     # value still decodes, to .unknown.
                     method = "decode" if f.required else "decodeIfPresent"
-                    lines.append(f"        self.{n} = try c.{method}({stype(f.type)}.self, forKey: .{key})")
+                    lines.append(f"        self.{n} = try c.{method}({stype(ft)}.self, forKey: .{key})")
                 elif d.preserve_required:
                     # New stream envelopes cannot normalize malformed fields into valid operations. Required JSON
                     # values decode null explicitly; optional typed fields reject a present null or wrong type.
-                    decode = f"try c.decode({stype(f.type)}.self, forKey: .{key})"
+                    decode = f"try c.decode({stype(ft)}.self, forKey: .{key})"
                     lines.append(f"        self.{n} = {decode}" if f.required
                                  else f"        self.{n} = c.contains(.{key}) ? {decode} : nil")
                 elif f.required:
-                    lines.append(f"        self.{n} = (try? c.decodeIfPresent({stype(f.type)}.self, forKey: .{key})) "
-                                 f"?? {zero(f.type)}")
+                    lines.append(f"        self.{n} = (try? c.decodeIfPresent({stype(ft)}.self, forKey: .{key})) "
+                                 f"?? {zero(ft)}")
                 else:
-                    lines.append(f"        self.{n} = try? c.decodeIfPresent({stype(f.type)}.self, forKey: .{key})")
+                    lines.append(f"        self.{n} = try? c.decodeIfPresent({stype(ft)}.self, forKey: .{key})")
             if d.extra:
                 keys = ", ".join(json.dumps(k) for k in reserved_keys(defs, d))
                 lines += [f"        let known: Set<String> = [{keys}]",
@@ -170,6 +177,14 @@ def gen_swift(defs: dict[str, Def], header: list[str] | None = None, prefix: str
                         lines.append(f"        if let value = {n} {{ fields[{key}] = try {helper}.encode(value) }}")
                 lines += ["        var container = encoder.singleValueContainer()",
                           "        try container.encode(fields)", "    }"]
+            elif any(f.required and f.nullable for f in d.fields):
+                lines += ["", "    public func encode(to encoder: Encoder) throws {",
+                          "        var c = encoder.container(keyedBy: CodingKeys.self)"]
+                for f in d.fields:
+                    key = swift_ident(lower_camel(f.name))
+                    method = "encode" if f.required else "encodeIfPresent"
+                    lines.append(f"        try c.{method}(self.{key}, forKey: .{key})")
+                lines.append("    }")
         elif d.extra:
             lines += ["", "    public init(additionalProperties: [String: JSONValue] = [:]) {",
                       "        self.additionalProperties = additionalProperties", "    }", "",
@@ -284,12 +299,33 @@ def gen_swift(defs: dict[str, Def], header: list[str] | None = None, prefix: str
                     "    public init(from decoder: Decoder) throws {",
                     "        let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) "
                     "?? \"\"",
+                    "        let decode: (Decoder, String) -> Self",
                     "        switch t {"]
+            # In Debug (-Onone) the compiler gives every temporary its own stack slot and does not reuse them, so a
+            # union with many/large variants gets a frame of hundreds of KiB and overflows a worker thread's stack.
+            # One indirect call site plus @inline(never) per-variant helpers keeps the init frame tiny; each helper
+            # builds its payload in its own frame and maps a failed payload to .unknown, exactly as before.
+            helper_names: dict[str, str] = {}
+            used_names: set[str] = set()
             for v in d.variants:
-                out.append(f"        case {json.dumps(defs[v].tag)}: self = (try? {swift_name(v)}(from: decoder))"
-                           f".map {{ .{swift_ident(lower_camel(defs[v].tag))}($0) }} ?? .unknown({disc}: t)")
-            out += [f"        default: self = .unknown({disc}: t)", "        }", "    }", "",
-                    "    public func encode(to encoder: Encoder) throws {", "        switch self {"]
+                tag = defs[v].tag
+                name = "decode" + camel(tag)
+                if name in used_names:
+                    # Tags differing only by separators can camel-case alike; the unique variant def name disambiguates.
+                    name += camel(v)
+                used_names.add(name)
+                helper_names[name] = v
+                out.append(f"        case {json.dumps(tag)}: decode = Self.{name}")
+            out += [f"        default: self = .unknown({disc}: t); return", "        }",
+                    "        self = decode(decoder, t)", "    }", ""]
+            for name, v in helper_names.items():
+                tag = defs[v].tag
+                out += ["    @inline(never)",
+                        f"    private static func {name}(_ decoder: Decoder, _ tag: String) -> Self {{",
+                        f"        (try? {swift_name(v)}(from: decoder)).map "
+                        f"{{ .{swift_ident(lower_camel(tag))}($0) }} ?? .unknown({disc}: tag)",
+                        "    }", ""]
+            out += ["    public func encode(to encoder: Encoder) throws {", "        switch self {"]
             for v in d.variants:
                 out.append(f"        case .{swift_ident(lower_camel(defs[v].tag))}(let v): try v.encode(to: encoder)")
             out += ["        case .unknown: break", "        }",

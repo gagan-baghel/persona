@@ -13,12 +13,14 @@ Chrome, or the browser PERSONA_E2E_CHROMIUM points at):
 
 Prints one line per check and a verdict; exits 1 on the first failure. --shots saves light / dark / narrow screenshots.
 """
-import argparse
-import json
 import os
-import urllib.request
+from pathlib import Path
+import sys
 
 from playwright.sync_api import expect, sync_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from web_e2e_common import fresh, hub_json, ok, parse_args  # noqa: E402
 
 # The fake hub's shells sit in folders its file tree does not have; the page is told the weather project's folder.
 WEATHER = "/home/me/code/weather"
@@ -26,14 +28,9 @@ SHELL = "pane%3Aw1%3Ap2"  # a shell of the "persona" workspace, rewritten to WEA
 AGENT = ("macbook", "a1f3c2d4-0000-4000-8000-000000000001")  # a chat whose folder is /Users/me/code/weather
 
 
-def ok(msg):
-    print("ok  ", msg, flush=True)
-
-
 def typed(hub):
     """What the fake hub was sent as terminal input, text only."""
-    with urllib.request.urlopen(hub + "/mock/terminal_input") as r:
-        return [m.get("text", "") for m in json.load(r)["input"]]
+    return [m.get("text", "") for m in hub_json(hub, "/mock/terminal_input")["input"]]
 
 
 def mentions(hub):
@@ -57,14 +54,6 @@ def row(page, name):
 def screen(page):
     # the terminal on show (the ones kept open under it are invisible)
     return page.locator('section[aria-label="终端"] > div:not(.invisible) .xterm-screen').first
-
-
-def fresh(browser, token, viewport, scheme="light"):
-    ctx = browser.new_context(viewport=viewport, color_scheme=scheme, device_scale_factor=2, locale="zh-CN")
-    ctx.add_init_script(f"localStorage.setItem('persona.token', {token!r}); localStorage.setItem('persona.theme', {scheme!r})")
-    page = ctx.new_page()
-    page.set_default_timeout(10000)
-    return ctx, page
 
 
 def driving(page):
@@ -198,14 +187,7 @@ def narrow_shot(browser, base, token, shots, scheme):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("base")
-    ap.add_argument("--hub", required=True)
-    ap.add_argument("--shots")
-    ap.add_argument("--token", default="mock")
-    a = ap.parse_args()
-    if a.shots:
-        os.makedirs(a.shots, exist_ok=True)
+    a = parse_args()
     with sync_playwright() as p:
         exe = os.environ.get("PERSONA_E2E_CHROMIUM")
         browser = p.chromium.launch(executable_path=exe) if exe else p.chromium.launch(channel="chrome")

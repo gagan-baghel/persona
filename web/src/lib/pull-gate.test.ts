@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { endPull, PULL_BUSY_MS, PULL_RETRY_MAX_MS, PULL_RETRY_MS, pullKey, pullWait, resetPullGatesForTests, retryDelay, startPull } from "./pull-gate";
+import { endPull, PULL_BUSY_MS, PULL_RETRY_MAX_MS, PULL_RETRY_MS, PULL_TIMEOUTS_TO_STOP, pullKey, pullStopped, pullWait, resetPullGatesForTests, resumePull, retryDelay, startPull } from "./pull-gate";
 
 afterEach(resetPullGatesForTests);
 
@@ -31,6 +31,46 @@ describe("the pull gate (#13677)", () => {
     expect(startPull(key, now)).toBe(0);
     endPull(key, "ok", now);
     expect(pullWait(key, now)).toBe(0);
+  });
+
+  it("stops after timeouts in a row until the chat is opened again (#28382)", () => {
+    const inputs = pullKey("inputs", "m", "s");
+    let now = 0;
+    for (let i = 0; i < PULL_TIMEOUTS_TO_STOP; i++) {
+      expect(pullStopped(inputs)).toBe(false);
+      now += pullWait(inputs, now);
+      expect(startPull(inputs, now)).toBe(0);
+      endPull(inputs, "timeout", now);
+      expect(pullWait(inputs, now)).toBe(retryDelay(i + 1)); // a timeout is a failure too
+    }
+    expect(pullStopped(inputs)).toBe(true);
+    expect(pullStopped(pullKey("inputs", "m", "other"))).toBe(false);
+    resumePull(inputs);
+    expect(pullStopped(inputs)).toBe(false);
+    expect(pullWait(inputs, now)).toBe(0);
+  });
+
+  it("counts only timeouts in a row; an aborted ask does not break the run", () => {
+    const inputs = pullKey("inputs", "m", "s");
+    const ask = (outcome: "ok" | "failed" | "timeout" | "aborted") => {
+      startPull(inputs, 1e9);
+      endPull(inputs, outcome, 1e9);
+    };
+    ask("timeout");
+    ask("timeout");
+    ask("failed");
+    ask("timeout");
+    expect(pullStopped(inputs)).toBe(false);
+    ask("timeout");
+    ask("aborted");
+    ask("timeout");
+    expect(pullStopped(inputs)).toBe(true);
+    resumePull(inputs);
+    ask("timeout");
+    ask("ok");
+    ask("timeout");
+    ask("timeout");
+    expect(pullStopped(inputs)).toBe(false);
   });
 
   it("does not count an aborted ask", () => {

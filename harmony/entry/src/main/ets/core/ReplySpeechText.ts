@@ -125,10 +125,24 @@ function splitLongSentence(sentence: string, maxChars: number): string[] {
   return parts;
 }
 
+export function normalizeSpeechLocale(preferred: string | undefined, fallbackText: string = ''): SpeechLocaleCode {
+  if (preferred) {
+    const family = preferred.trim().toLowerCase().split(/[-_]/)[0];
+    if (family === 'zh') return 'zh-CN';
+    if (family === 'ja') return 'ja-JP';
+    if (family === 'en') return 'en-US';
+  }
+  return detectSpeechLocale(fallbackText);
+}
+
 /**
  * Splits Markdown into bounded, locale-tagged speakable chunks along paragraph and sentence boundaries.
  */
-export function splitSpeechChunks(markdown: string, maxChars: number = DEFAULT_CHUNK_MAX_CHARS): SpeechChunk[] {
+export function splitSpeechChunks(
+  markdown: string,
+  maxChars: number = DEFAULT_CHUNK_MAX_CHARS,
+  preferredLocale?: string
+): SpeechChunk[] {
   const clean = sanitizeMarkdownForSpeech(markdown);
   if (!clean) return [];
   const limit = Math.max(40, Math.floor(maxChars));
@@ -162,7 +176,7 @@ export function splitSpeechChunks(markdown: string, maxChars: number = DEFAULT_C
       chunks.push({
         id: 'chunk-' + String(chunks.length),
         text: current,
-        locale: detectSpeechLocale(current)
+        locale: preferredLocale ? normalizeSpeechLocale(preferredLocale, current) : detectSpeechLocale(current)
       });
       current = next;
     }
@@ -171,7 +185,7 @@ export function splitSpeechChunks(markdown: string, maxChars: number = DEFAULT_C
     chunks.push({
       id: 'chunk-' + String(chunks.length),
       text: current,
-      locale: detectSpeechLocale(current)
+      locale: preferredLocale ? normalizeSpeechLocale(preferredLocale, current) : detectSpeechLocale(current)
     });
   }
   return chunks;

@@ -13,7 +13,7 @@
     <string name="chat_botmux_voice">音声</string>
     <string name="chat_botmux_truncated">途中まで</string>
     <string name="chat_botmux_original">原文</string>
-    <string name="chat_botmux_hide_original">原文を隠す</string>
+    <string name="chat_botmux_hide_original">原文を閉じる</string>
     <string name="chat_botmux_card_reply">Lark のカードで返信しました。本文は記録されていません。</string>
     <string name="chat_botmux_decode">Lark での表示に整形</string>
     <string name="chat_botmux_decode_note">メッセージと返信を Lark での表示どおりに表示します。オフにすると、エージェントが受け取ったままの原文を表示します。</string>

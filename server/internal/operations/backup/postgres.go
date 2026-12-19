@@ -116,67 +116,12 @@ func (b *postgresBackend) Identity(ctx context.Context, target Target, part, dat
 			}
 		}
 		if identity.SealingKey == "" {
-			if identity.SealedValues, err = sealedValues(ctx, conn); err != nil {
+			if identity.SealedValues, err = db.BackupSealedValues(ctx, conn); err != nil {
 				return DatabaseIdentity{}, targetError(target, "read the sealed secrets", err)
 			}
 		}
 	}
 	return identity, nil
-}
-
-// sealedValues mirrors db.SealedValues over one connection (db.DB would open a
-// pool of its own), skipping tables and columns an older schema lacks.
-func sealedValues(ctx context.Context, conn *pgx.Conn) ([]string, error) {
-	var out []string
-	collect := func(query string, args ...any) error {
-		rows, err := conn.Query(ctx, query, args...)
-		if err != nil {
-			return err
-		}
-		values, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return err
-		}
-		for _, value := range values {
-			if value != "" {
-				out = append(out, value)
-			}
-		}
-		return nil
-	}
-	hasColumn := func(table, column string) (bool, error) {
-		var ok bool
-		err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($1) AND attname = $2 AND attnum > 0 AND NOT attisdropped)`, table, column).Scan(&ok)
-		return ok, err
-	}
-	for _, sealed := range db.SealedColumns() {
-		table, column, _ := strings.Cut(sealed, ".")
-		if ok, err := hasColumn(table, column); err != nil || !ok {
-			if err != nil {
-				return nil, err
-			}
-			continue
-		}
-		if err := collect(`SELECT coalesce(` + pgx.Identifier{column}.Sanitize() + `::text, '') FROM ` + pgx.Identifier{table}.Sanitize()); err != nil {
-			return nil, err
-		}
-	}
-	if ok, err := hasColumn("settings", "value"); err != nil || !ok {
-		return out, err
-	}
-	for _, setting := range db.SealedSettings() {
-		for _, field := range setting.Fields {
-			query := `SELECT coalesce(value->>$2, '') FROM settings WHERE key = $1 AND jsonb_typeof(value) = 'object'`
-			if setting.List {
-				query = `SELECT coalesce(e.elem->>$2, '') FROM settings s, jsonb_array_elements(s.value) AS e(elem)
-					WHERE s.key = $1 AND jsonb_typeof(s.value) = 'array' AND jsonb_typeof(e.elem) = 'object'`
-			}
-			if err := collect(query, setting.Key, field); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return out, nil
 }
 
 func (b *postgresBackend) Quiesced(ctx context.Context, target Target, database string, missingOK bool) error {
@@ -200,6 +145,30 @@ func QuiescedExcept(ctx context.Context, target Target, database string, own ...
 	return newPostgresBackend().quiesced(ctx, target, database, false, own)
 }
 
+// CheckControlledSubscriptions checks logical writers while the service is still connected.
+func CheckControlledSubscriptions(ctx context.Context, target Target) error {
+	b := newPostgresBackend()
+	conn, err := b.connect(ctx, target, target.Database)
+	if err != nil {
+		return err
+	}
+	defer closeConn(ctx, conn)
+	var active bool
+	if err := conn.QueryRow(ctx, `SELECT `+activeSubscriptionQuery+`
+		FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()`).Scan(&active); err != nil {
+		return targetError(target, "check logical replication", err)
+	}
+	if active {
+		return activeSubscriptionError(target)
+	}
+	return nil
+}
+
+func activeSubscriptionError(target Target) error {
+	return fmt.Errorf("%s database has active PostgreSQL logical replication subscriptions or workers. "+
+		"Pause the subscriptions and wait for their workers to stop before retrying", target.Part)
+}
+
 func (b *postgresBackend) quiesced(ctx context.Context, target Target, database string, missingOK bool, own []int32) error {
 	if database == "" {
 		database = target.Database
@@ -216,13 +185,12 @@ func (b *postgresBackend) quiesced(ctx context.Context, target Target, database 
 	}
 	defer closeConn(ctx, conn)
 	var sessions, hidden int
-	if len(own) == 0 {
-		err = conn.QueryRow(ctx, quiescedQuery).Scan(&sessions, &hidden)
-	} else {
-		err = conn.QueryRow(ctx, quiescedExceptQuery, own).Scan(&sessions, &hidden)
-	}
-	if err != nil {
+	var logicalReplication bool
+	if err := conn.QueryRow(ctx, quiescedQuery, own).Scan(&sessions, &hidden, &logicalReplication); err != nil {
 		return targetError(target, "check that writes are stopped", err)
+	}
+	if logicalReplication {
+		return activeSubscriptionError(target)
 	}
 	if sessions != 0 {
 		return fmt.Errorf("%s database still has %d other connection(s); stop the hub and built-in manager before using --writes-quiesced", target.Part, sessions)
@@ -234,26 +202,21 @@ func (b *postgresBackend) quiesced(ctx context.Context, target Target, database 
 	return nil
 }
 
-// quiescedQuery counts the other sessions on the current database that may
-// write. A client backend is one. pg_stat_activity shows a role without
-// pg_read_all_stats only the database, pid, role and application name of
-// another role's session (backend_type and the rest are NULL), so such a row
-// cannot be told apart from a client and counts as hidden: the check fails
-// closed instead of seeing nothing. A row with no role either is not a client
-// (every client backend logs in as a role; autovacuum workers and the like
-// have none), so it is ignored, as visible non-client processes such as a
-// subscription's apply worker are.
-const quiescedQuery = `SELECT
-	count(*) FILTER (WHERE backend_type = 'client backend'),
-	count(*) FILTER (WHERE backend_type IS NULL AND usesysid IS NOT NULL)
-	FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()`
+// Check enabled subscriptions and any workers still running after disable. Scope the cluster-wide catalog to d.oid.
+const activeSubscriptionQuery = `EXISTS (SELECT FROM pg_catalog.pg_subscription s
+	LEFT JOIN pg_catalog.pg_stat_subscription w ON w.subid = s.oid AND w.pid IS NOT NULL
+	WHERE s.subdbid = d.oid AND (s.subenabled OR w.pid IS NOT NULL))`
 
-// quiescedExceptQuery is quiescedQuery for the caller's own connections: the
-// hub's pool keeps its server processes open while it reads the database.
-const quiescedExceptQuery = `SELECT
-	count(*) FILTER (WHERE backend_type = 'client backend' AND NOT (pid = ANY($1::int4[]))),
-	count(*) FILTER (WHERE backend_type IS NULL AND usesysid IS NOT NULL AND NOT (pid = ANY($1::int4[])))
-	FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()`
+// pg_stat_activity hides the backend type of other roles' sessions from a role without pg_read_all_stats.
+// Treat such sessions as possible writers. Only client and hidden session counts can exclude the caller's PIDs.
+const quiescedQuery = `SELECT
+	count(*) FILTER (WHERE a.backend_type = 'client backend'),
+	count(*) FILTER (WHERE a.backend_type IS NULL AND a.usesysid IS NOT NULL), ` + activeSubscriptionQuery + `
+	FROM pg_catalog.pg_database d
+	LEFT JOIN pg_catalog.pg_stat_activity a ON a.datid = d.oid
+		AND a.pid <> pg_catalog.pg_backend_pid() AND a.pid <> ALL (coalesce($1::int4[], '{}'))
+	WHERE d.datname = pg_catalog.current_database()
+	GROUP BY d.oid`
 
 func (b *postgresBackend) Create(ctx context.Context, target Target, name string) error {
 	conn, err := b.admin(ctx, target, name)

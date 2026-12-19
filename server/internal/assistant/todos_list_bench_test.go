@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -8,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
@@ -16,57 +19,6 @@ import (
 
 // The to-do list as it grows: what GET /api/v1/todos and the supervision pass cost with n finished supervised tasks
 // (#5995), and how many {"type":"todos"} events one task's life sends the apps.
-
-// manyTodos is a manager holding n finished supervised tasks from the main conversation, each on a brief of its own,
-// except that every fourth one took over the one before it (two to-dos on one brief, a lineage of two steps). All its
-// times are fixed: the same n gives the same list, byte for byte.
-func manyTodos(n int) *Service { return manyTodosOn(n, Options{Hub: newFakeHub()}) }
-
-// manyTodosOn is manyTodos on a manager made with o (a fleet, a store), its log quiet.
-func manyTodosOn(n int, o Options) *Service {
-	o.Logf = func(string, ...any) {}
-	s := New(o)
-	base := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
-	b := &s.todos
-	b.mu.Lock()
-	b.todos = make(map[string]*Todo, n)
-	b.activeBySession, b.spacesByKey = map[[2]string]string{}, map[string]string{}
-	b.loaded = true
-	tb := &s.tbriefs
-	tb.mu.Lock()
-	tb.init()
-	brief := ""
-	for i := range n {
-		id := fmt.Sprintf("todo_bench%06d", i)
-		at := base.Add(time.Duration(i) * time.Minute)
-		done := at.Add(40 * time.Minute)
-		b.todos[id] = &Todo{ID: id, Title: fmt.Sprintf("fix the login crash %d", i), Notes: "the login page crashes in landscape",
-			CreatedAt: at, UpdatedAt: done, DoneAt: &done, Origin: "conv1", DoneBy: "review", DoneReason: "merged and covered by a UI test",
-			Spaces: []TodoSpace{}, Stage: "merge", PRURL: fmt.Sprintf("https://github.com/o/r/pull/%d", i), StageKind: "code",
-			Agents: []TodoAgent{{MachineID: "box", SessionID: fmt.Sprintf("s%06d", i), LinkedAt: at, Title: "fix the login crash",
-				Cwd: "/code/app", Agent: "claude", Source: "plan"}},
-			Check: &TodoCheck{Verdict: "done", Reason: "PR merged, test added", At: done, WorkSince: at},
-			Supervision: &Supervision{Supervisor: "conv1", DoneWhen: []string{"PR merged to main", "a test covers landscape"},
-				ExpectMinutes: 30, State: reviewAccepted, UpdatedAt: done, Reviews: []TaskReview{{At: done, Verdict: reviewAccepted,
-					Note: "merged and covered by a UI test", Checks: []ReviewCheck{{Criterion: "PR merged to main", Met: true,
-						Evidence: "merged at 3f2c1ab"}, {Criterion: "a test covers landscape", Met: true, Evidence: "LoginLandscapeUITests"}}}}}}
-		link := taskBriefLink{At: at}
-		if i%4 == 3 {
-			link.Brief, link.Continues, link.Reason = brief, fmt.Sprintf("todo_bench%06d", i-1), "the first agent stopped"
-		} else {
-			brief = fmt.Sprintf("brief_bench%06d", i)
-			link.Brief = brief
-			req := &BriefRequest{Text: "the login page crashes in landscape on the iPad, please fix it and add a test", At: at}
-			tb.briefs[brief] = &taskBrief{rec: briefRecord{ID: brief, CreatedAt: at, StartedBy: briefByOwner, Conversation: "conv1",
-				Request: req, Goal: "the login page no longer crashes in landscape",
-				DoneWhen: []string{"PR merged to main", "a test covers landscape"}, ExpectMinutes: 30}}
-		}
-		tb.links[id] = link
-	}
-	tb.mu.Unlock()
-	b.mu.Unlock()
-	return s
-}
 
 func todosListBody(tb testing.TB, s *Service) []byte { return todosListBodyAs(tb, s, "") }
 
@@ -92,7 +44,7 @@ func todosListBodyAs(tb testing.TB, s *Service, role string) []byte {
 func benchTodosManager(b testing.TB, n int, o Options, listed bool) *Service {
 	f := newFakeHub().withMachine()
 	if h, ok := o.Hub.(*todoFlushHub); ok {
-		h.fakeHub = f
+		h.Hub = f
 	} else {
 		o.Hub = f
 	}
@@ -186,7 +138,7 @@ func BenchmarkTodosList(b *testing.B) {
 }
 
 // todoFlushHub is a hub that takes the to-do events and drops them: a hub with no extension installed.
-type todoFlushHub struct{ *fakeHub }
+type todoFlushHub struct{ Hub }
 
 func (todoFlushHub) TodoEvent(string, any) error { return nil }
 
@@ -503,33 +455,35 @@ func TestTodosListLineageAsEachHasIt(t *testing.T) {
 
 // ---- one task's {"type":"todos"} events ----
 
-// taskStepEvents runs one supervised task through the real tools (task_plan with a brief, the agent's turns, one
-// rework round, accepted) and answers how many {"type":"todos"} events the apps got for each step, each counted once
-// the step's events stopped coming.
-func taskStepEvents(tb testing.TB) (steps []string, events []int) {
+// taskStepHub is taskStepEvents' hub with its fake model's server, which a synctest bubble's test starts outside the
+// bubble: there its accept loop does not hold the bubble's clock; its calls close their connections, whose reads would.
+func taskStepHub(tb testing.TB) *fakeHub {
+	f := newFakeHub()
+	f.sessions["box"], f.settings = nil, &Settings{Timezone: "Asia/Shanghai"}
+	f.fakeModel(tb)
+	f.hello.Models.AI.Headers = map[string]string{"Connection": "close"}
+	return f
+}
+
+// taskStepEvents runs one supervised task on hub f (taskStepHub) through the real tools (task_plan with a brief, the
+// agent's turns, one rework round, accepted) and answers how many {"type":"todos"} events the apps got for each step,
+// each counted once the step's events stopped coming.
+func taskStepEvents(tb testing.TB, f *fakeHub) (s *Service, steps []string, events []int) {
 	tb.Helper()
-	s, f, _ := briefService(tb, "the login page crashes in landscape on the iPad, please fix it and add a test")
+	s = newQuietServiceOnHub(tb, f, nil, shortSuperviseTimings, Options{}) // briefService's, on f
+	s.briefsOptional = false
+	f.setItems(proto.Item{ID: "m1", Seq: 1, TS: time.Now().Add(-time.Hour), Role: "user", Kind: proto.KindText,
+		Text: "the login page crashes in landscape on the iPad, please fix it and add a test"})
 	presenceTimes(tb, 0, 0)
 	f.judge = `{"verdict":"done","reason":"PR merged, test added"}`
-	todosSent := func() int {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		n := 0
-		for _, e := range f.events {
-			if e == "todos" {
-				n++
-			}
-		}
-		return n
-	}
-	last := 0
+	e, last := &todoEnv{f: f}, 0
 	step := func(name string) {
 		// The step's writes go on in the background (the leader's link, the judge's answer): its events are in once
 		// none came for a while.
-		n, quiet := todosSent(), time.Now()
+		n, quiet := todosSent(e), time.Now()
 		for time.Since(quiet) < 400*time.Millisecond {
 			time.Sleep(10 * time.Millisecond) // sleep-ok: an event count is final only after a quiet stretch
-			if m := todosSent(); m != n {
+			if m := todosSent(e); m != n {
 				n, quiet = m, time.Now()
 			}
 		}
@@ -555,6 +509,9 @@ func taskStepEvents(tb testing.TB) (steps []string, events []int) {
 	step("task_review rework")
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	step("the agent starts its turn")
+	if _, err := s.reportToSupervisor(context.Background(), "box", todo.Agents[0].SessionID, json.RawMessage(`{"kind":"done","text":"Merged","findings":[]}`), time.Now()); err != nil {
+		tb.Fatalf("report clean findings: %v", err)
+	}
 	agentTurn(s, f, proto.StatusDone, "Merged https://github.com/o/r/pull/901 into main.", 0)
 	waitFor(tb, "pending review again", func() bool { return todoNow(s, todo.ID).Supervision.State == reviewPending })
 	step("its turn ends: judged, waits for review")
@@ -567,7 +524,7 @@ func taskStepEvents(tb testing.TB) (steps []string, events []int) {
 	if todoNow(s, todo.ID).DoneAt == nil {
 		tb.Fatal("the task did not close")
 	}
-	return steps, events
+	return s, steps, events
 }
 
 // BenchmarkTodosEventsOneTask: the {"type":"todos"} events one supervised task sends every app (each one a full read
@@ -575,7 +532,7 @@ func taskStepEvents(tb testing.TB) (steps []string, events []int) {
 func BenchmarkTodosEventsOneTask(b *testing.B) {
 	total := 0
 	for b.Loop() {
-		_, events := taskStepEvents(b)
+		_, _, events := taskStepEvents(b, taskStepHub(b))
 		for _, n := range events {
 			total += n
 		}
@@ -586,13 +543,24 @@ func BenchmarkTodosEventsOneTask(b *testing.B) {
 // Each step of a task changes the list once as the apps see it, and sends them one {"type":"todos"} event: the writes
 // of a step (the to-do, its report, its check, its supervision, its leader) are told together.
 func TestTodosEventsOnePerTaskStep(t *testing.T) {
-	steps, events := taskStepEvents(t)
-	for i, n := range events {
-		t.Logf("  %-48s %d", steps[i], n)
-		if n != 1 {
-			t.Errorf("%s: %d todos events, want 1", steps[i], n)
-		}
+	if todosSettle < 100*time.Millisecond { // what a step's writes, spread over real time, go out together within
+		t.Fatalf("todosSettle %s, want at least 100ms", todosSettle)
 	}
+	f := taskStepHub(t)
+	synctest.Test(t, func(t *testing.T) { // a quiet stretch ends once nothing in the bubble can run before its end
+		s, steps, events := taskStepEvents(t, f)
+		endFleetQueue(t, s)
+		for i, n := range events {
+			t.Logf("  %-48s %d", steps[i], n)
+			want := 1
+			if i == 0 {
+				want = 2 // creation is immediate; the agent-link writes still settle into one trailing read.
+			}
+			if n != want {
+				t.Errorf("%s: %d todos events, want %d", steps[i], n, want)
+			}
+		}
+	})
 }
 
 // The {"type":"todos"} of a write waits todosSettle for the rest of it; a change from the moment it goes out, even
@@ -601,18 +569,8 @@ func TestTodosEventWaitsForTheRestOfTheWrite(t *testing.T) {
 	f := newFakeHub()
 	s := New(Options{Hub: f, Logf: testLogf(t)})
 	clock := newFakeClock()
-	s.tpush.after = clock.After
-	sent := func() int {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		n := 0
-		for _, e := range f.events {
-			if e == "todos" {
-				n++
-			}
-		}
-		return n
-	}
+	s.tpush.SetAfter(clock.After)
+	sent := func() int { return todosSent(&todoEnv{f: f}) }
 	ctx := context.Background()
 	for range 5 {
 		s.todosChanged(ctx)

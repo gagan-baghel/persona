@@ -105,3 +105,19 @@ func TestTodoStateStoreTransitions(t *testing.T) {
 		t.Fatalf("late retry = %v, want the optimistic conflict", err)
 	}
 }
+
+func TestTransitionSettleRunningToIdle(t *testing.T) {
+	observed, err := statestore.Restore(statestore.Record{
+		Lifecycle: "open", ExecutionState: "running", RunEpoch: 3, RepoRevision: 2,
+	}, nil, nil, nil, "", "", "todo-1", "rework", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, failure, err := statestore.Transition(observed, statestore.Record{ExecutionState: "idle"}, "")
+	if err != nil || failure != nil {
+		t.Fatalf("running -> idle failed: err=%v failure=%v", err, failure)
+	}
+	if next.Lifecycle != "open" || next.ExecutionState != "idle" || next.RunEpoch != 3 || next.RepoRevision != 2 {
+		t.Fatalf("settled record = %+v, want open/idle with unchanged run epoch 3", next)
+	}
+}

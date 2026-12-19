@@ -1,7 +1,6 @@
 package update
 
 import (
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -84,16 +83,31 @@ func get(ctx context.Context, client *http.Client, url string, limit int64) ([]b
 	return data, nil
 }
 
+func validArtifactName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if !filepath.IsLocal(name) || filepath.Base(name) != name || strings.ContainsAny(name, `/\?#`) {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		if name[i] < 0x20 || name[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // Download fetches f from base into dir and unpacks it to dir/<name without .gz>: the .gz must match the manifest's
 // size and sha256, what it unpacks to its binary_sha256. A broken download is tried again (3 times in
 // all); anything that does not match is deleted and nothing is left half-written.
 func Download(ctx context.Context, client *http.Client, base string, f File, dir string) (string, error) {
-	if f.Name == "" || filepath.Base(f.Name) != f.Name || strings.ContainsAny(f.Name, `/\`) {
+	if !validArtifactName(f.Name) || !validArtifactName(strings.TrimSuffix(f.Name, ".gz")) {
 		return "", errors.New("invalid artifact name")
 	}
 	remotes := artifactNames(f.Name)
 	if f.Served != "" {
-		if filepath.Base(f.Served) != f.Served || strings.ContainsAny(f.Served, `/\`) {
+		if !validArtifactName(f.Served) {
 			return "", errors.New("invalid artifact name")
 		}
 		remotes = []string{f.Served} // an edition's own name: no older name stands in for it
@@ -306,18 +320,35 @@ func CheckBinary(ctx context.Context, bin string, m *Manifest) error {
 	if !ok {
 		return fmt.Errorf("the release names an unknown edition %q", m.Edition)
 	}
-	return CheckEdition(bin, edition, "the new personad")
+	if err := CheckEdition(bin, edition, "the new personad"); err != nil {
+		return err
+	}
+	return CheckRuntimePackages(bin, "the new personad")
 }
 
 // versionOf is what bin's `version -v` says, trimmed.
 func versionOf(ctx context.Context, bin string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "version", "-v").Output()
-	if err != nil {
+	cmd := exec.CommandContext(ctx, bin, "version", "-v")
+	cmd.Env = []string{}
+	cmd.WaitDelay = 200 * time.Millisecond
+	var out versionOutput
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(bytes.TrimSpace(out))), nil
+	return strings.TrimSpace(string(out.data)), nil
+}
+
+type versionOutput struct{ data []byte }
+
+func (o *versionOutput) Write(p []byte) (int, error) {
+	if len(p) > 8192-len(o.data) {
+		return 0, errors.New("program version output exceeds 8192 bytes")
+	}
+	o.data = append(o.data, p...)
+	return len(p), nil
 }
 
 // releaseLine is what `version -v` says for every binary of release m.

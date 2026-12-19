@@ -92,7 +92,7 @@ class VoiceSessionTest {
         extensions.extension.onText("""{"type":"tool","id":"t1","done":true}""")
         assertEquals("正在说，直接开口就能打断", statusText(state, voiceText()))
         audio.listener!!.onSpeaking(false)
-        assertEquals("在听", statusText(state, voiceText()))
+        assertEquals("聆听中", statusText(state, voiceText()))
         extensions.extension.onText("""{"type":"something_new"}""")
         assertEquals(VoiceState.Phase.Live, state.phase)
     }
@@ -139,18 +139,18 @@ class VoiceSessionTest {
     @Test fun failingBeforeTheConversationSaysWhy() {
         session.start()
         extensions.extension.onFailure(IOException("Expected HTTP 101 response but was '404 Not Found'"), 404)
-        assertEquals("hub 上没有语音扩展", state.error)
+        assertEquals("Persona 服务器上没有语音扩展", state.error)
         assertEquals(VoiceState.Phase.Ended, state.phase)
 
         val unreachable = VoiceSession(extensions, "voice", null, null, FakeAudio(), voiceText())
         unreachable.start()
         extensions.extension.onFailure(IOException("Failed to connect"), null)
-        assertEquals("连不上语音服务：连不上 hub", unreachable.state.value.error)
+        assertEquals("连不上语音服务：连不上 Persona 服务器", unreachable.state.value.error)
 
         extensions.connectError = IOException("no route")
         val noRoute = VoiceSession(extensions, "voice", null, null, FakeAudio(), voiceText())
         noRoute.start()
-        assertEquals("连不上语音服务：连不上 hub", noRoute.state.value.error)
+        assertEquals("连不上语音服务：连不上 Persona 服务器", noRoute.state.value.error)
         assertEquals(VoiceState.Phase.Ended, noRoute.state.value.phase)
     }
 

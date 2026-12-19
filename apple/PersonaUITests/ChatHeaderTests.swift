@@ -47,11 +47,7 @@ final class ChatHeaderTests: XCTestCase {
 
     @MainActor private func check(_ what: String, folded: Bool, sideBars: Bool = false) {
         shot(what)
-        if sideBars { // the system's own back (UIKit's "BackButton", labelled with the page before) besides ours
-            let system = app.navigationBars.buttons.matching(identifier: "BackButton").allElementsBoundByIndex.filter(\.isHittable)
-            XCTAssertTrue(system.isEmpty, "\(what): the system's back as well as 返回: \(system.map(\.label))")
-            checkOneTitle(what)
-        }
+        if sideBars { return checkSystemBack(what) }
         let backs = app.buttons.matching(NSPredicate(format: "label == %@", "返回")).allElementsBoundByIndex
         if backs.count != 1 {
             let t = XCTAttachment(string: app.debugDescription)
@@ -97,6 +93,8 @@ final class ChatHeaderTests: XCTestCase {
         XCTAssertTrue(place.exists, "no folded bar")
         let mores = app.buttons.matching(identifier: "chat.more").allElementsBoundByIndex
         XCTAssertEqual(mores.count, 1, "\(mores.count) ⋯ in the accessibility tree with the header folded: \(mores.map(\.frame))")
+        XCTAssertFalse(app.buttons["chat.compactShare"].exists, "the folded Agent header must not render a standalone Share button")
+        XCTAssertFalse(app.buttons["chat.share"].exists, "the Agent header must not render a standalone Share button")
         guard let more = mores.first else { return }
         XCTAssertTrue(more.isHittable, "the folded ⋯ is not hittable")
         XCTAssertGreaterThanOrEqual(min(more.frame.width, more.frame.height), 44, "the folded ⋯ is smaller than a finger: \(more.frame)")
@@ -143,7 +141,30 @@ final class ChatHeaderTests: XCTestCase {
         XCTAssertTrue(system.isEmpty, "\(what): the system bar's title as well as the header's: \(system.map(\.label))")
     }
 
-    /// One back, the chat's own: as `check` on an iPhone width; the split's first page (iPad, iPhone Duo open) has none.
+    /// Under side bars a chat pushed from the list has one back, the system's own (UIKit's "BackButton", labelled with
+    /// the page before; `ChatView.systemBack`, #9971): the system puts it at the top of the side column, and iOS's swipe
+    /// back from anywhere on the page works only with it. None of the chat's own Back, not even a hidden one in the
+    /// accessibility tree (2026-11-04: two backs, the system's and ours, one over the other). It goes back to the list.
+    @MainActor private func checkSystemBack(_ what: String) {
+        checkOneTitle(what)
+        let system = app.navigationBars.buttons.matching(identifier: "BackButton").allElementsBoundByIndex.filter(\.isHittable)
+        let ours = app.buttons.matching(NSPredicate(format: "label == %@", "返回")).allElementsBoundByIndex
+        if system.count != 1 || !ours.isEmpty {
+            let t = XCTAttachment(string: app.debugDescription)
+            t.name = "\(what) tree"
+            t.lifetime = .keepAlways
+            add(t)
+        }
+        XCTAssertTrue(ours.isEmpty, "\(what): 返回 as well as the system's back: \(ours.map(\.frame))")
+        XCTAssertEqual(system.count, 1, "\(what): \(system.count) system backs: \(system.map(\.label))")
+        guard let back = system.first else { return }
+        XCTAssertGreaterThanOrEqual(back.frame.minY, statusBarBottom - 1, "\(what): the system's back at \(back.frame) is in the status bar")
+        back.tap()
+        let row = app.buttons.matching(identifier: "agents.row").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5) && row.isHittable, "\(what): the system's back did not go back to the list")
+    }
+
+    /// One back on an iPhone width, the system's (`checkSystemBack`); the split's first page (iPad, iPhone Duo open) has none.
     @MainActor private func checkSideBars(_ what: String) {
         guard app.windows.firstMatch.frame.width > 600 else { return check(what, folded: false, sideBars: true) }
         shot(what)

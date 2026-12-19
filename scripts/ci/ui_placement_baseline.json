@@ -1,0 +1,23 @@
+{
+  "server/internal/assistant/views/pages_overview.go": {
+    "overview_card/OverviewCardID(p.ID)": 1
+  },
+  "web/src/lib/overview-cards.ts": {
+    "SECTIONS/computers": 1,
+    "SECTIONS/knowledge": 1,
+    "SECTIONS/persona": 1,
+    "SECTIONS/tokens": 1
+  },
+  "web/src/lib/personal-todos-address.ts": {
+    "PERSONAL_TODOS_PAGE/personal-todos": 1
+  },
+  "web/src/lib/sidebar-pages.ts": {
+    "TOP_PAGES/home": 1,
+    "TOP_PAGES/inbox": 1,
+    "TOP_PAGES/todos": 1
+  },
+  "web/src/views/SidebarParts.tsx": {
+    "top/PERSONAL_TODOS_PAGE/true": 1,
+    "top/tasks/true": 1
+  }
+}

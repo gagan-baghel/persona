@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -40,7 +42,7 @@ func testHealthFirstDiscovery(t *testing.T, directoryEvidence bool) {
 					}
 				}
 			}
-			s.hub = &firstToolsTimingHub{Hub: hub, beforeCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+			s.hub = &hubOver{Hub: hub, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 				if p.Method == DeviceAssistantPrepare {
 					var in struct {
 						Dir string `json:"dir"`

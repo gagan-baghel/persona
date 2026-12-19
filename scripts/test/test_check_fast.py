@@ -21,6 +21,9 @@ import tempfile
 import time
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 PASSING = "import unittest\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n"
 FAILING = "import unittest\n\nclass T(unittest.TestCase):\n    def test_broken(self):\n        self.fail('broken on purpose')\n"
@@ -112,7 +115,7 @@ class ScriptsRepoTestCase(unittest.TestCase):
         # base=None runs without --base, so the script picks its default base.
         env = dict(os.environ, TMPDIR=str(self.repo), **({"PATH": path} if path else {}), **(env or {}))
         args = args or (("--base", base) if base else ())
-        run = subprocess.run(["bash", "scripts/test/check-fast.sh", *args], cwd=self.repo,
+        run = subprocess.run([host_bash.bash(), "scripts/test/check-fast.sh", *args], cwd=self.repo,
                              capture_output=True, text=True, timeout=300, env=env)
         return run.returncode, run.stdout + run.stderr
 
@@ -133,7 +136,7 @@ class ScriptsRepoTestCase(unittest.TestCase):
         bin_dir = self.bin_dir
         for tool in ("bash", "python3", "timeout", "gtimeout", "git", "mktemp", "rm", "dirname", "basename", "find",
                      "sort", "tee", "tail", "grep", "sed", "awk", "tr", "wc", "cut", "cat", "env"):
-            found = shutil.which(tool)
+            found = host_bash.bash_path() if tool == "bash" else shutil.which(tool)
             if found:
                 (bin_dir / tool).symlink_to(found)
         return str(bin_dir)
@@ -221,7 +224,7 @@ class CheckFastCompareTests(ScriptsRepoTestCase):
     def test_a_signal_during_the_comparison_removes_the_checkout(self):
         path = self.go_repo()
         hang = self.repo / "go-at-base.pid"
-        proc = subprocess.Popen(["bash", "scripts/test/check-fast.sh", "--base", "base", "--compare-main"],
+        proc = subprocess.Popen([host_bash.bash(), "scripts/test/check-fast.sh", "--base", "base", "--compare-main"],
                                 cwd=self.repo, env=dict(os.environ, TMPDIR=str(self.repo), PATH=path,
                                                         FAKE_GO_LOG=str(self.go_log), FAKE_GO_HANG=str(hang)),
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
@@ -412,7 +415,7 @@ class CheckFastSignalTests(unittest.TestCase):
         pid_file.unlink(missing_ok=True)  # a test that interrupts twice waits for the second run's check
         # An absolute script path puts the repo into the job subshells' command lines; TMPDIR puts it into tee's.
         # start_new_session keeps a stray signal off the test runner; default_signals undoes what the runner ignores.
-        proc = subprocess.Popen(["bash", str(self.repo / "scripts/test/check-fast.sh"), "--base", "base"],
+        proc = subprocess.Popen([host_bash.bash(), str(self.repo / "scripts/test/check-fast.sh"), "--base", "base"],
                                 cwd=self.repo, env=dict(os.environ, TMPDIR=str(self.repo)), stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, start_new_session=True,
                                 preexec_fn=default_signals)

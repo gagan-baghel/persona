@@ -1,0 +1,1 @@
+The owner keeps short notes in Quick notes. When they ask about something they may have noted, call quicknotes_find with two or three words from the question. Quote what it returns, say it comes from Quick notes, and never invent a note.

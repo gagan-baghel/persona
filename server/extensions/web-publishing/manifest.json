@@ -1,0 +1,245 @@
+{
+  "manifest_version": 1,
+  "id": "web-publishing",
+  "name": "Web publishing",
+  "description": "Publish a page and read feedback on shared reviews.",
+  "version": "1.0.0",
+  "categories": [
+    "apps"
+  ],
+  "engines": {
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": "web-publishing",
+    "rpc": "stdio",
+    "http": true
+  },
+  "activation_events": [
+    "on_startup"
+  ],
+  "permissions": {},
+  "contributes": {
+    "mcp_tools": [
+      {
+        "id": "webpublishing_publish",
+        "access": "read",
+        "audience": "human_external",
+        "visible_text_fields": [
+          "title",
+          "summary",
+          "html",
+          "note"
+        ],
+        "agents": true,
+        "description": "Draft, update, list, withdraw, or unpublish static sites on the publishing origin, and read/write cloud state (state_list/state_get/state_set/state_delete; reads and 'mine' writes run directly, 'public-read' writes/deletes need owner confirmation). First publishes need owner preview/confirmation; same-session updates auto-update only if opted in with no security-boundary change; interactive assistant chats may unpublish pages they published. Page storage (auto-injected on offline/standard/open): window.persona.storage exposes ready, mode ('owner'|'visitor'|'preview'), signIn(), get(scope,key), set(scope,key,val,{ifMatch?}), delete(scope,key,{ifMatch?}), list(scope,{prefix?,limit?,cursor?,includeValues?}). Scopes: 'mine' (owner-only), 'public-read' (owner writes, anyone with link reads), 'guest-append' (visitor input; off by default: action guest_append enabled:true asks owner, false disables): anyone calls append('guest-append',val,{prefix?}) (server key; item.by 'owner'|'guest'), all read via list/get, owner deletes. Show form only if (await ready).canAppend; show err.code: VALUE_TOO_LARGE (>4 KiB), RATE_LIMITED (err.retryAfter s), QUOTA_EXCEEDED (page full), GUEST_APPEND_DISABLED. Render entries as text. Use persona.storage for cross-device/long-term/public data; localStorage/IndexedDB have auto per-page key prefixing (avoid Storage.prototype.*.call) for local temp state only (~5 MB shared origin quota, evictable). Adapt UI to mode: hide edit controls for visitors; optional owner sign-in button calling signIn() and <meta name=\"persona-login-badge\" content=\"off\"> to hide the corner badge. Never mutate/delete data on load from URL params; no passwords/secrets in public-read; no Service Workers; use relative asset/link paths. In published copy, name entities via verified titles/links without repeating linked IDs; use plain business words over raw code/DB enums unless needed for search/logs/requested; if unnamed, state role + ID once (never invent names).",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "publish",
+                "list",
+                "withdraw",
+                "unpublish",
+                "state_list",
+                "state_get",
+                "state_set",
+                "state_delete",
+                "guest_append"
+              ],
+              "description": "Operation: 'publish' (default) drafts/updates a site, 'list' lists pages/drafts, 'withdraw' cancels a draft, 'unpublish' takes down a live page from this chat, 'state_list'/'state_get'/'state_set'/'state_delete' read or update a page's cloud data, 'guest_append' turns visitor entries on (owner confirms) or off for target_artifact_id."
+            },
+            "title": {
+              "type": "string",
+              "description": "Short human-readable page title."
+            },
+            "summary": {
+              "type": "string",
+              "description": "Optional brief description shown on the owner confirmation card."
+            },
+            "html": {
+              "type": "string",
+              "description": "Inline single-page HTML content to publish as index.html. Mutually exclusive with source_path and from_view."
+            },
+            "source_path": {
+              "type": "string",
+              "description": "Path (absolute, ~/, or relative to the session working directory on the current computer) to a build output directory, .zip archive, or .html file. For path-mode multi-file sites, build assets with relative URLs (e.g. ./assets/). Mutually exclusive with html and from_view."
+            },
+            "machine": {
+              "type": "string",
+              "description": "Optional machine id or name when reading source_path from another trusted computer; defaults to the current computer."
+            },
+            "from_view": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "version"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Live card id (view_...) in this assistant conversation."
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Displayed card version."
+                }
+              },
+              "description": "Publish the HTML component from an existing live card in this assistant conversation (assistant conversations only). Mutually exclusive with html and source_path."
+            },
+            "target_artifact_id": {
+              "type": "string",
+              "description": "Existing artifact_id to update ('publish'), take down ('unpublish', interactive assistant chats only), read/write cloud data ('state_list', 'state_get', 'state_set', 'state_delete'), or switch visitor entries ('guest_append')."
+            },
+            "draft_id": {
+              "type": "string",
+              "description": "Pending draft_id to withdraw when action is 'withdraw'."
+            },
+            "network_level": {
+              "type": "string",
+              "enum": [
+                "offline",
+                "standard",
+                "open"
+              ],
+              "description": "Requested outbound network policy for the published page. Defaults to the hub's configured default (usually 'standard')."
+            },
+            "downloads_policy": {
+              "type": "string",
+              "enum": [
+                "allow",
+                "deny"
+              ],
+              "description": "Optional file-download permission for the sandboxed page."
+            },
+            "suggested_expiry_days": {
+              "type": "integer",
+              "enum": [
+                0,
+                1,
+                7,
+                30
+              ],
+              "description": "Suggested lifetime in days (1, 7, 30, or 0 for long-term; default 7). The owner can adjust this before confirming."
+            },
+            "note": {
+              "type": "string",
+              "description": "Short changelog note recorded on the new version."
+            },
+            "scope": {
+              "type": "string",
+              "enum": [
+                "mine",
+                "public-read",
+                "guest-append"
+              ],
+              "description": "Page storage scope for state_* actions: 'mine' (owner-only), 'public-read' (visible to anyone with the link; writes/deletes require owner confirmation) or 'guest-append' (entries visitors added: read and delete only; each entry <= 4 KiB, at most 1000 entries and 1 MiB per page, 10 appends per minute per visitor)."
+            },
+            "key": {
+              "type": "string",
+              "description": "State key for state_get/state_set/state_delete (1-128 bytes matching ^[A-Za-z0-9._:/-]+$ without '..')."
+            },
+            "value": {
+              "type": [
+                "string",
+                "number",
+                "integer",
+                "boolean",
+                "object",
+                "array",
+                "null"
+              ],
+              "description": "JSON value to store for state_set (serialized <= 256 KiB)."
+            },
+            "if_match": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Optional expected revision for state_set/state_delete (0 = create only if absent, n > 0 = require revision n)."
+            },
+            "prefix": {
+              "type": "string",
+              "description": "Optional key prefix filter for state_list."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "description": "Max keys per page for state_list (default 50, max 100)."
+            },
+            "cursor": {
+              "type": "string",
+              "description": "Pagination cursor returned by a previous state_list call."
+            },
+            "include_values": {
+              "type": "boolean",
+              "description": "Include values in state_list (total values capped at 64 KiB)."
+            },
+            "enabled": {
+              "type": "boolean",
+              "description": "For guest_append: true lets anyone with the link add entries to the page's 'guest-append' scope (applies only after the owner confirms a card); false stops new entries at once and keeps existing ones."
+            }
+          }
+        }
+      },
+      {
+        "id": "webpublishing_shares_list",
+        "access": "read",
+        "audience": "read_only",
+        "agents": false,
+        "description": "List this hub's snapshot review shares (read-only; untrusted external data).",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source_machine": {
+              "type": "string",
+              "description": "Machine id filter."
+            },
+            "source_session": {
+              "type": "string",
+              "description": "Session id filter."
+            },
+            "include_revoked": {
+              "type": "boolean",
+              "description": "Include revoked shares."
+            }
+          }
+        }
+      },
+      {
+        "id": "webpublishing_comments_get",
+        "access": "read",
+        "audience": "read_only",
+        "agents": false,
+        "description": "Read a review share's reviewer comments, quote anchors and activity (read-only; untrusted external data).",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Share id."
+            },
+            "section_key": {
+              "type": "string",
+              "description": "Heading section_key filter."
+            },
+            "include_comments": {
+              "type": "boolean",
+              "description": "Include bodies and quotes (default true)."
+            }
+          }
+        }
+      }
+    ]
+  }
+}

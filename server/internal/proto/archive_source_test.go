@@ -12,11 +12,11 @@ func TestSessionArchiveSourceCopyOnWriteAndWireRoundTrip(t *testing.T) {
 	}
 
 	src := &ArchiveSource{
-		Kind:      ArchiveSourceUser,
-		Action:    ArchiveActionArchiveClose,
-		Client:    "web",
-		Device:    "Browser",
-		Reason:    "done",
+		Kind:   ArchiveSourceUser,
+		Action: ArchiveActionArchiveClose,
+		Client: "web",
+		Device: "Browser",
+		Reason: "done",
 	}
 	copyRow := base
 	copyRow.SetArchiveSource(src)

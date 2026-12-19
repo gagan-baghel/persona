@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/githubwire"
 )
 
 // Taking back what was sent as the user (docs/extensions/connectors.md "Sent as the user", #5278). A row of the ledger can be taken
@@ -92,7 +93,11 @@ func (h *Manager) recallCheck(ctx context.Context, row db.SentAsUser, now time.T
 		return nil, recallErr(RecallNotRecallable, c.Name()+" cannot take back what it sent")
 	case row.MessageRef == "":
 		return nil, recallErr(RecallNotRecallable, "the send did not say which message it made")
-	case !rc.CanRecall(row.Action, 0):
+	// GitHub's manifest declares recall for the whole connector. A submitted
+	// review has an ID but cannot be deleted, and historical sent.record
+	// rows have no approved write to retract.
+	case row.Connector == githubwire.ID && (row.Action == "github_review" || row.Action == sentRecordAction),
+		!rc.CanRecall(row.Action, 0):
 		return nil, recallErr(RecallNotRecallable, c.Name()+" cannot take back this kind of message")
 	}
 	if rerr := h.recallOwnerCheck(c, row); rerr != nil {

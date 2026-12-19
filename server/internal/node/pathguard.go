@@ -10,10 +10,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/localpath"
+	"github.com/nwverse/persona/server/internal/machineops/local/machinefile"
 )
 
 // What a client may look at by a path a conversation names (fs.stat, file.read, fs.list, downloads): anything the
@@ -23,13 +26,26 @@ import (
 
 var (
 	errICloud    = errors.New("iCloud Drive files are not readable remotely")
-	errOffLimits = errors.New("this path holds secrets and is not readable remotely")
+	errOffLimits = localpath.ErrOffLimits
 	// errTooManyLinks: more than maxLinks links on the way (a loop of links): the file tree calls such a link broken.
-	errTooManyLinks = errors.New("too many links")
+	errTooManyLinks = localpath.ErrTooManyLinks
+	// errClimbsMissing: the path climbs (..) out of a folder that is not there, as a link's target can. Where it leads
+	// depends on what that folder turns out to be, so nothing on it can be checked: it is refused as off limits
+	// (errors.Is matches errOffLimits), never reported missing, or a caller that lets a missing path through would check
+	// nothing (#23852).
+	errClimbsMissing error = climbsMissing{}
 )
 
+type climbsMissing struct{}
+
+func (climbsMissing) Error() string {
+	return "the path climbs (..) out of a folder that is not there, so where it leads cannot be checked"
+}
+
+func (climbsMissing) Is(target error) bool { return target == errOffLimits }
+
 // maxLinks bounds the links one path may go through (a loop of links ends here).
-const maxLinks = 40
+const maxLinks = localpath.MaxLinks
 
 // secretDirs are folders under the home that hold credentials, refused whole.
 var secretDirs = []string{
@@ -42,11 +58,15 @@ var secretDirs = []string{
 var secretFiles = []string{
 	".netrc", ".git-credentials", ".npmrc", ".pypirc", ".pgpass",
 	".claude/.credentials.json", ".codex/auth.json", ".claude.json", ".claude-custom-oauth.json",
-	".gemini/antigravity-cli/antigravity-oauth-token", ".gemini/antigravity-cli/settings.json",
+	".gemini/antigravity-cli/antigravity-oauth-token",
+	".gemini/antigravity-cli/antigravity-oauth-token-unified",
+	".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
+	".gemini/antigravity-cli/settings.json",
 }
 
-// keyNames are private keys by their usual names, wherever they are.
-var keyNames = map[string]bool{"id_rsa": true, "id_dsa": true, "id_ecdsa": true, "id_ed25519": true, "id_ecdsa_sk": true, "id_ed25519_sk": true}
+// keyNames are private keys by their usual names, wherever they are. The canonical set lives in the
+// standalone machine-file policy package so the RPC classifier and the off-limits guard share it.
+var keyNames = machinefile.KeyNames
 
 // procSecrets are what Linux's /proc holds besides the processes' own folders that hands out a secret: the kernel's
 // memory, its log, its symbols' addresses, the keyrings' entries and the page tables (#4172).
@@ -302,7 +322,7 @@ func (n *Node) dataDirs() []string {
 		}
 		dir = filepath.Clean(dir)
 		n.dataDirList = []string{fold(dir)}
-		if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir {
+		if real := evalExistingPrefix(dir); real != "" && fold(real) != fold(dir) {
 			n.dataDirList = append(n.dataDirList, fold(real))
 		}
 	})
@@ -310,13 +330,16 @@ func (n *Node) dataDirs() []string {
 }
 
 // homeRel is the folded path p relative to home, home as written or with its links followed: realPath hands over
-// the physical path, so a home behind a link (/var -> /private/var) is matched both ways.
+// the physical path, so a home behind a link (/var -> /private/var) or Windows junction is matched both ways.
 func homeRel(p, home string) (string, bool) {
+	if home == "" {
+		return "", false
+	}
 	home = filepath.Clean(home)
 	if rel, ok := strings.CutPrefix(p, fold(home)+"/"); ok {
 		return rel, true
 	}
-	if real, err := filepath.EvalSymlinks(home); err == nil && real != home {
+	if real, err := localpath.EvalPathLinks(home); err == nil && real != home {
 		return strings.CutPrefix(p, fold(real)+"/")
 	}
 	return "", false
@@ -324,17 +347,25 @@ func homeRel(p, home string) (string, bool) {
 
 // realPath follows the links in an absolute, clean path one component at a time, checking each step with offLimits
 // before looking at it. A component that is not there ends the walk: the rest is joined on as written, and the error
-// is the one looking at it gave (fs.ErrNotExist, fs.ErrPermission).
+// is the one looking at it gave (fs.ErrNotExist, fs.ErrPermission); when the rest climbs (..), there is no path and the
+// error is errClimbsMissing.
 func (n *Node) realPath(path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", fmt.Errorf("path is not absolute: %s", path)
+	}
+	if runtime.GOOS == "windows" {
+		var ok bool
+		path, ok = localpath.NormalizeWinLinkTarget(path)
+		if !ok {
+			return "", errOffLimits
+		}
 	}
 	if err := n.offLimits(path); err != nil {
 		return "", err
 	}
 	vol := filepath.VolumeName(path)
 	done := vol + string(filepath.Separator)
-	pending := splitPath(path[len(vol):])
+	pending := localpath.SplitPath(path[len(vol):])
 	links := 0
 	for len(pending) > 0 {
 		c := pending[0]
@@ -346,7 +377,13 @@ func (n *Node) realPath(path string) (string, error) {
 			done = filepath.Dir(done)
 			continue
 		}
+		if runtime.GOOS == "windows" && strings.TrimRight(c, ". ") != c {
+			return "", errOffLimits
+		}
 		next := filepath.Join(done, c)
+		if runtime.GOOS == "windows" && strings.Contains(c, "~") {
+			next = longPath(next)
+		}
 		if err := n.offLimitsResolved(next); err != nil {
 			return "", err
 		}
@@ -354,16 +391,23 @@ func (n *Node) realPath(path string) (string, error) {
 		if err != nil {
 			// What is left is not there to follow: as named, it is still not a manager's folder's credential (a file
 			// a Git panel reads from a commit, gone from the working tree).
-			// A remainder that climbs (..) could lead anywhere once cleaned, so only one below next is looked at.
+			// A remainder that climbs (..) cannot be lexically collapsed across a nonexistent component without
+			// skipping symlink resolution on the climbed-into ancestor, so return no path, and refuse it: reported
+			// missing, the callers that accept a missing path would check the empty one (#23852).
+			if slices.Contains(pending, "..") {
+				return "", fmt.Errorf("%w: %s", errClimbsMissing, next)
+			}
 			rest := filepath.Join(append([]string{next}, pending...)...)
-			if !slices.Contains(pending, "..") {
-				if err := n.offLimitsResolved(rest); err != nil {
-					return "", err
-				}
+			if err := n.offLimitsResolved(rest); err != nil {
+				return "", err
 			}
 			return rest, err
 		}
-		if st.Mode()&fs.ModeSymlink == 0 {
+		target, isLink, err := localpath.ReadPathLink(next, st, len(pending) == 0)
+		if err != nil {
+			return "", err
+		}
+		if !isLink {
 			done = next
 			continue
 		}
@@ -373,22 +417,20 @@ func (n *Node) realPath(path string) (string, error) {
 		if links++; links > maxLinks {
 			return "", fmt.Errorf("%w: %s", errTooManyLinks, path)
 		}
-		target, err := os.Readlink(next)
-		if err != nil {
-			return "", err
-		}
 		if filepath.IsAbs(target) {
 			v := filepath.VolumeName(target)
 			done, target = v+string(filepath.Separator), target[len(v):]
+		} else if runtime.GOOS == "windows" && localpath.IsWinDriveRooted(target) {
+			done = filepath.VolumeName(done) + string(filepath.Separator)
 		}
-		pending = append(splitPath(target), pending...)
+		pending = append(localpath.SplitPath(target), pending...)
 	}
 	return done, nil
 }
 
-func splitPath(p string) []string {
-	return strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == filepath.Separator })
-}
+func stripWinExtendedPath(p string) string { return localpath.StripWinExtendedPath(p) }
+
+func longPath(p string) string { return localpath.LongPath(p) }
 
 // absPath makes a path absolute against the node's own working directory (a relative path asked with no cwd), with
 // Windows short names spelled out (longPath). The file tools resolve every client path through here, so the guard and

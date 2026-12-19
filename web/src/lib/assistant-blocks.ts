@@ -1,85 +1,15 @@
-// The assistant's cards in a reply's text (docs/assistant/assistant-views.md "Card identity"): where the ```persona-view blocks are and
-// what each one's key is, by the same rules as the hub (sdk/go/wire/assistantblocks.go, the shared vectors in
-// schema/extension/examples/assistant-text/fences.json): standalone CommonMark fences only (backticks or tildes, a
-// longer outer fence, any case of the language, LF / CRLF / CR), an example inside another code block does not count,
-// a block that does not read still takes its number, and one never closed shows its fallback only.
-// Also: the plain checks a card must pass before it is drawn (CheckAssistantView's client side). The open targets an
-// action may name (CheckAssistantOpen) and the strict <persona-action> tag the hub ends a card's reply with are in
-// assistant-card-actions.ts, re-exported here, so the first screen's chat can read them without the rest of this file.
-
+// Card identity and validation for the interactive renderer. Plain message text only needs the fence scanner and summaries.
+import { assistantBlocks, cardFallback, cardTooLarge, recoverCardFallback, type AssistantBlock } from "./assistant-card-text";
 import { isObject, openTarget } from "./assistant-card-actions";
-import { KNOWN_ITEMS } from "./extension-ui";
+import { KNOWN_ITEMS } from "./extension-ui-known-items";
+import { isForbiddenProtoKey, SET_ACTION_KEYS_MOST, validateDataModel, validateExprNode } from "./view-expr";
 
-export { cardReply, openTarget, type CardReply, type OpenTarget } from "./assistant-card-actions";
+export { cardReply, openTarget, requiresOpenConfirmation, type CardReply, type OpenTarget } from "./assistant-card-actions";
 
-export interface AssistantBlock {
-  /** The n-th persona-view block of the text, from 0; -1 for a persona-card block (not numbered). */
-  index: number;
-  start: number;
-  end: number;
-  language: string;
-  raw: string;
-  complete: boolean;
-}
+export { assistantBlocks, assistantCardSummary, assistantCardText, CARD_MOST, cardFallback, cardTooLarge, TEXT_MOST, type AssistantBlock } from "./assistant-card-text";
 
-/** At most this many bytes of a card (AssistantViewMost). */
-export const CARD_MOST = 64 << 10;
 /** At most this many named pages (AssistantPagesMost). */
 export const PAGES_MOST = 8;
-/** The most characters of a fallback, a reply or an HTML bridge text. */
-export const TEXT_MOST = 2000;
-
-function fence(line: string): { char: string; n: number; info: string } | null {
-  line = line.replace(/\n$/, "").replace(/\r$/, "");
-  const spaces = line.length - line.replace(/^ +/, "").length;
-  if (spaces > 3) return null;
-  line = line.slice(spaces);
-  if (line.length < 3 || (line[0] !== "`" && line[0] !== "~")) return null;
-  const char = line[0];
-  let n = 0;
-  while (n < line.length && line[n] === char) n++;
-  if (n < 3) return null;
-  let info = line.slice(n).trim();
-  if (char === "`" && info.includes("`")) return null;
-  const first = info.split(/\s+/).filter(Boolean)[0];
-  if (first) info = first;
-  return { char, n, info: info.toLowerCase() };
-}
-
-/** The persona-view and persona-card blocks of a text, in order (AssistantViewBlocks). */
-export function assistantBlocks(text: string): AssistantBlock[] {
-  const out: AssistantBlock[] = [];
-  let char = "";
-  let length = 0;
-  let start = 0;
-  let content = 0;
-  let index = 0;
-  let language = "";
-  let position = 0;
-  const card = (l: string) => l === "persona-view" || l === "persona-card";
-  while (position < text.length) {
-    let end = text.length;
-    const m = /[\r\n]/.exec(text.slice(position));
-    if (m) {
-      end = position + m.index + 1;
-      if (text[end - 1] === "\r" && end < text.length && text[end] === "\n") end++;
-    }
-    const line = text.slice(position, end);
-    const f = fence(line);
-    if (!char) {
-      if (f) [char, length, language, start, content] = [f.char, f.n, f.info, position, position + line.length];
-    } else if (f && f.char === char && f.n >= length && f.info === "") {
-      if (card(language)) {
-        const ordinal = language === "persona-view" ? index++ : -1;
-        out.push({ index: ordinal, start, end: position + line.length, language, raw: text.slice(content, position), complete: true });
-      }
-      char = "";
-    }
-    position += line.length;
-  }
-  if (char && card(language)) out.push({ index: language === "persona-view" ? index : -1, start, end: text.length, language, raw: text.slice(content), complete: false });
-  return out;
-}
 
 /** A text block's key: `<item id>/<n>` (AssistantBlockKey). Opaque past here: never split on / or #. */
 export const blockKey = (itemId: string, index: number) => `${itemId}/${index}`;
@@ -98,24 +28,19 @@ export function sameJSON(a: string, b: string): boolean {
  * one is (a block nested in a list, two identical cards): it is drawn, but no answer is kept for it.
  */
 export function blockOf(text: string, code: string): AssistantBlock | undefined {
-  const found = assistantBlocks(text).filter((b) => b.language === "persona-view" && sameJSON(b.raw, code));
+  if (cardTooLarge(code)) return undefined;
+  const found = assistantBlocks(text).filter((b) => b.language === "persona-view" && !cardTooLarge(b.raw) && sameJSON(b.raw, code));
   return found.length === 1 ? found[0] : undefined;
-}
-
-/** A card's plain-text fallback, when there is one under the exact field name (never HTML or raw JSON). */
-export function cardFallback(raw: unknown): string {
-  if (!isObject(raw) || typeof raw.fallback !== "string") return "";
-  return raw.fallback.trim().slice(0, TEXT_MOST);
 }
 
 /** The JSON a card is, read and held to the hub's rules, or why it is not one (it then shows its fallback). */
 export function checkCard(code: string): { raw: Record<string, unknown> } | { problem: string; fallback: string } {
-  if (new TextEncoder().encode(code).length > CARD_MOST) return { problem: "too_large", fallback: "" };
+  if (cardTooLarge(code)) return { problem: "too_large", fallback: recoverCardFallback(code) };
   let raw: unknown;
   try {
     raw = JSON.parse(code);
   } catch {
-    return { problem: "json", fallback: "" };
+    return { problem: "json", fallback: recoverCardFallback(code) };
   }
   const fallback = cardFallback(raw);
   if (!isObject(raw)) return { problem: "object", fallback };
@@ -126,6 +51,10 @@ export function checkCard(code: string): { raw: Record<string, unknown> } | { pr
   }
   const view = raw as Record<string, unknown>;
   if (!Array.isArray(view.sections)) return { problem: "sections", fallback };
+  if (view.model !== undefined) {
+    const modelCheck = validateDataModel(view.model);
+    if (!modelCheck.ok) return { problem: "model", fallback };
+  }
   const pages = isObject(view.pages) ? view.pages : {};
   if (Object.keys(pages).length > PAGES_MOST) return { problem: "pages", fallback };
   const ids = new Set<string>();
@@ -165,12 +94,28 @@ export function cardKnown(raw: Record<string, unknown>): boolean {
   });
 }
 
-/** checkAssistantAction: exactly one of reply, open, push (a root page) or pop; submit only with reply. */
+/** checkAssistantAction: exactly one of reply, open, push (a root page), pop, or set (UI v14); submit only with reply; set cannot carry confirm or submit. */
 function actionProblem(a: Record<string, unknown>, pages: Record<string, unknown>): string {
   const push = isObject(a.push) ? a.push : undefined;
-  const kinds = [typeof a.reply === "string" && a.reply !== "", typeof a.open === "string" && a.open !== "", !!push, a.pop === true].filter(Boolean).length;
+  const setTarget = isObject(a.set) ? a.set : undefined;
+  const kinds = [
+    typeof a.reply === "string" && a.reply !== "",
+    typeof a.open === "string" && a.open !== "",
+    !!push,
+    a.pop === true,
+    !!setTarget,
+  ].filter(Boolean).length;
   if (kinds !== 1) return "action_kind";
   if (a.submit === true && !a.reply) return "action_submit";
+  if (setTarget) {
+    if (a.confirm !== undefined && a.confirm !== "") return "action_set_confirm";
+    const entries = Object.entries(setTarget);
+    if (entries.length < 1 || entries.length > SET_ACTION_KEYS_MOST) return "action_set";
+    for (const [k, v] of entries) {
+      if (!k || isForbiddenProtoKey(k)) return "action_set";
+      if (!validateExprNode(v).ok) return "action_set";
+    }
+  }
   if (typeof a.reply === "string" && a.reply && !a.reply.trim()) return "action_reply";
   if (typeof a.open === "string" && a.open && openProblem(a.open)) return "action_open";
   if (push && (typeof push.page !== "string" || !push.page || push.ui || push.state || !(push.page in pages))) return "action_push";

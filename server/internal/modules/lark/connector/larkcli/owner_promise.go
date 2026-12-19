@@ -4,18 +4,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/lark/formats"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	adapter "github.com/nwverse/persona/server/internal/modules/lark/larkcli"
 )
 
 const (
-	maxOwnerPromiseGroups = 5
 	ownerPromiseGrace     = 15 * time.Minute
 	ownerPromiseLookback  = 2 * time.Hour
 	ownerPromiseMaxReads  = 8
@@ -39,7 +38,7 @@ func (c *Connector) pollOwnerPromises(ctx context.Context, auth adapter.AuthStat
 		for key, thing := range c.inboxThings {
 			if thing.OwnerPromise != nil {
 				thing.Done = connectorwire.DoneRead
-				c.inboxThings[key] = thing
+				c.inboxThingsForWriteLocked()[key] = thing
 				changed = true
 			}
 		}
@@ -54,12 +53,12 @@ func (c *Connector) pollOwnerPromises(ctx context.Context, auth adapter.AuthStat
 			continue
 		}
 		if now.Sub(thing.At) > ownerPromiseLookback {
-			delete(c.inboxThings, key)
+			delete(c.inboxThingsForWriteLocked(), key)
 			continue
 		}
 		if !slices.Contains(groups, string(thing.OwnerPromise.ChatID)) {
 			thing.Done = connectorwire.DoneRead
-			c.inboxThings[key] = thing
+			c.inboxThingsForWriteLocked()[key] = thing
 			changed = true
 		}
 	}
@@ -117,7 +116,7 @@ func (c *Connector) pollOwnerPromises(ctx context.Context, auth adapter.AuthStat
 				if seen && old.Done == "" {
 					old.Done = connectorwire.DoneRead
 					c.inboxMu.Lock()
-					c.inboxThings[key] = old
+					c.inboxThingsForWriteLocked()[key] = old
 					c.inboxMu.Unlock()
 					changed = true
 				}
@@ -139,13 +138,7 @@ func (c *Connector) pollOwnerPromises(ctx context.Context, auth adapter.AuthStat
 			if !strong && request.MessageID == "" {
 				continue
 			}
-			host := "applink.feishu.cn"
-			if strings.EqualFold(auth.Brand, "lark") {
-				host = "applink.larksuite.com"
-			}
-			source := "https://" + host + "/client/thread/open?" + url.Values{
-				"open_chat_id": {group}, "open_thread_id": {msg.ThreadID}, "message_id": {msg.MessageID},
-			}.Encode()
+			source := formats.ThreadAppLink(auth.Brand, group, msg.ThreadID, msg.MessageID)
 			c.inboxMu.Lock()
 			_, stillSelected := c.ownerPromiseGroups[group]
 			current := c.inboxState.PromiseSince[group]
@@ -153,7 +146,7 @@ func (c *Connector) pollOwnerPromises(ctx context.Context, auth adapter.AuthStat
 				!c.replyChatExcludedLocked(group, "group", "") {
 				// Bound pending observations independently of ordinary Inbox rows.
 				if seen || c.ownerPromiseCountLocked() < ownerPromiseMaxStored {
-					c.inboxThings[key] = connectorwire.InboxThing{
+					c.inboxThingsForWriteLocked()[key] = connectorwire.InboxThing{
 						Thread: key, Kind: connectorwire.OwnerPromiseKind, Title: msg.ChatName, Preview: promiseExcerpt(text),
 						Last: msg.MessageID, At: at, OpenURL: source,
 						Context: promiseExcerpt(messageText(request)),

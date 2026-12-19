@@ -31,8 +31,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.hasScrollAction
-import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -435,7 +435,7 @@ class SentShotsTest {
         rule.onNode(hasText("重试") and hasClickAction()).assertExists()
     }
 
-    /** The real Settings home has one Connectors entry; the ledger is a secondary page with Back to Connectors. */
+    /** Settings search opens Connectors, whose sent records page still returns to Connectors. */
     @Config(sdk = [35], qualifiers = "zh-w400dp-h900dp-xhdpi")
     @Test fun theSettingsRowSitsAfterTheConnectorsAndOpensThePage() {
         var services by mutableStateOf(settingsServices(FakeSent()))
@@ -445,7 +445,7 @@ class SentShotsTest {
             }
         }
         rule.onNodeWithText("以你的名义发出的记录").assertDoesNotExist()
-        rule.onNode(hasScrollAction()).performScrollToNode(hasText("连接器") and hasClickAction())
+        rule.onNode(hasSetTextAction()).performTextInput("邮箱")
         rule.onNode(hasText("连接器") and hasClickAction()).performClick()
         rule.onNodeWithText("以你的名义发出的记录").assertExists()
         val row = rule.onNode(hasText("以你的名义发出的记录") and hasClickAction()).fetchSemanticsNode().boundsInRoot

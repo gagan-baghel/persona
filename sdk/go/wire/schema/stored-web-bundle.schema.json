@@ -1,0 +1,115 @@
+{
+  "$defs": {
+    "StoredWebBundle": {
+      "description": "Verified files for a full page, contained in web/<tier>/<page id>/ within the extension package.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tier": {
+          "$ref": "manifest.schema.json#/$defs/WebBundleTier"
+        },
+        "entry": {
+          "$ref": "manifest.schema.json#/$defs/WebBundlePath",
+          "pattern": "\\.[hH][tT][mM][lL]?$",
+          "description": "A listed .html or .htm entry relative to the page directory."
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "$ref": "manifest.schema.json#/$defs/WebBundlePath"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "bytes": {
+                "type": "integer",
+                "x-go-type": "int64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "path",
+              "sha256",
+              "bytes"
+            ]
+          },
+          "description": "Every sealed HTML, script, stylesheet, image, font or JSON file, in ascending path order with each path listed once."
+        },
+        "allowed_actions": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+          },
+          "description": "Privileged only. Exact extension action names that the page may request."
+        },
+        "allowed_queries": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+          },
+          "description": "Privileged only. Exact read-only queries the page may run without a user gesture."
+        },
+        "action_metadata": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "manifest.schema.json#/$defs/WebBundleActionMetadata"
+          },
+          "description": "Privileged only. Optional confirmation requirements keyed by allowed action name."
+        }
+      },
+      "required": [
+        "tier",
+        "entry",
+        "files"
+      ],
+      "anyOf": [
+        {
+          "properties": {
+            "tier": {
+              "const": "static"
+            }
+          },
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "allowed_actions"
+                ]
+              },
+              {
+                "required": [
+                  "allowed_queries"
+                ]
+              },
+              {
+                "required": [
+                  "action_metadata"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "properties": {
+            "tier": {
+              "const": "privileged"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

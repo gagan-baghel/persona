@@ -33,7 +33,7 @@ vi.mock("../../lib/store", async (original) => ({
   },
 }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
-import { Extensions } from "./Extensions";
+import { IntegrationDetail } from "../../test/legacy-integration-detail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -64,7 +64,7 @@ afterEach(() => {
 describe("an extension's page after a reconnect", () => {
   it("reads the sign-in again of an extension one signs in to, only when the stream was not resumed", async () => {
     hub.detail = detail({ auth: { title: "Account", state: "signed_out" } });
-    act(() => root.render(<Extensions open="example-ext" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-ext", manager: "assistant" }} />));
     await flush();
     await hello(true);
     expect(hub.authReads).toBe(0);
@@ -74,7 +74,7 @@ describe("an extension's page after a reconnect", () => {
 
   it("asks nothing of an extension with no sign-in", async () => {
     hub.detail = detail({});
-    act(() => root.render(<Extensions open="example-ext" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-ext", manager: "assistant" }} />));
     await flush();
     await hello(false);
     await hello(false);

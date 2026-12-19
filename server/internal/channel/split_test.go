@@ -417,3 +417,62 @@ func TestSplitInlineBacktickSpanAtLineStartIsNotAFence(t *testing.T) {
 		})
 	}
 }
+
+func TestSplitStraddlingBacktickOpenerKeptIntact(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		n    int
+		keep string
+	}{
+		{
+			name: "triple-backtick opener straddles room",
+			text: strings.Repeat("a", 50) + "```code here``` tail\nend",
+			n:    60,
+			keep: "```code here```",
+		},
+		{
+			name: "double-backtick opener straddles room in CJK prose",
+			text: strings.Repeat("字", 51) + "``a `b` c`` 结尾\nend",
+			n:    60,
+			keep: "``a `b` c``",
+		},
+		{
+			name: "doomed straddling opener still tracks closing run for later link",
+			text: strings.Repeat("a", 50) + "```" + strings.Repeat("x", 60) + "``` " + "[docs](https://example.com/path)" + " tail\nend",
+			n:    60,
+			keep: "[docs](https://example.com/path)",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parts := Split(tc.text, tc.n)
+			if len(parts) < 2 {
+				t.Fatalf("got %d pieces, want >= 2", len(parts))
+			}
+			if strings.ReplaceAll(strings.Join(parts, ""), "\n", "") != strings.ReplaceAll(tc.text, "\n", "") {
+				t.Fatalf("pieces do not reassemble source: %q", parts)
+			}
+			found := false
+			for i, p := range parts {
+				if l := len([]rune(p)); l > tc.n {
+					t.Fatalf("piece %d has %d runes, limit is %d", i, l, tc.n)
+				}
+				if strings.Contains(p, tc.keep) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("span %q was split across pieces: %q", tc.keep, parts)
+			}
+		})
+	}
+
+	// With prefixRun > 0, the opening run ends at index 1 in line (not 0+btN); a closer starting
+	// right after index 1 must still be found by closeBacktickRun.
+	line := []rune("`x````y")
+	_, open, pending := scanSpans(line, 4, 0, 3)
+	if pending != 4 || len(open) != 1 || open[0].start != 0 || open[0].length != 6 {
+		t.Fatalf("scanSpans with prefixRun: open=%+v pending=%d, want open=[{0 6}] pending=4", open, pending)
+	}
+}

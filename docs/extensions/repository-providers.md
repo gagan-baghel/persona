@@ -223,9 +223,32 @@ Repositories reads the providers beside the list.
   for the hub to ask the extension. With `provider_state` `off` or `missing` the row carries an **Unavailable** pill
   and a note, its links still open, and adding a new one is turned off.
 
-## Not done
+## Mobile
 
-The iPhone and Android apps have no repository screens yet, as for GitHub's and GitLab's repositories; the Assistant
-and Agents can still add a provider's repositories and links with their tools whichever device you talk from. When the
-apps get those screens, they read the same providers route and fields (`provider_name`, `provider_state`, `link_kinds`)
-and follow the web's rules above.
+The iPhone and Android apps now have **Settings › Repositories** screens that read the same `GET …/repositories/providers`
+route as the web: each source's `state` and the saved `provider_name` on a repository row or preview (a 404 or a
+failure falls back to the built-in GitHub and GitLab providers), with preview and add / edit / delete. On iPhone the
+providers' `state` drives the **Available** / **Unavailable** chip on each source row and the "(Unavailable)" suffix
+in the provider picker; the model decodes `link_kinds` but the settings page does not use them. Android decodes the
+same `state` in its provider contract but its settings screen never reads it; its repository row badge falls back to
+the saved `provider_name`.
+
+Android's current taskskernel to-do detail has a native **Links** section
+(`android/feature/agents/src/main/kotlin/persona/feature/agents/taskskernel/CoreTaskDetailWrites.kt`,
+`coreTaskLinksSection` / `CoreTaskLinkRow`, with `CoreTaskAddLinkSheet`): each link opens at its stored address and
+shows its detected kind (the built-in PR / Issue / MR labels) and delivery role; the add sheet takes an HTTP(S)
+address, an optional label and a role, and writable, non-managed links can be removed. The provider-aware
+**Repositories & Links** cards and editor described for the web above — the source's own `link_kinds` wording, a
+repository's `provider_state` `off` / `missing` status tag and the repository picker — are not yet ported to the
+taskskernel Android detail. The Assistant and Agents can still add a provider's repositories and links with their
+tools whichever device you talk from.
+
+What remains not native yet: the Android Settings › Repositories screen decodes each source's `state` but never uses
+it, so an `off` source in the provider chips is neither marked nor disabled. The taskskernel Android link editor does
+not draw the saved source name — the web card name is the matched catalog name, then the saved repository path, then
+the repository id — and it has no `provider_state` concept, so it neither marks nor disables adding a link for an
+`off` or `missing` source; its add action is gated on a parseable HTTP(S) address and no save in flight. The iPhone
+app has no to-do repository-binding editor either (it only shows the
+PR link and the waits on pull requests that the hub returns), and the web's **Ask assistant to connect** / **Ask
+assistant to add a source** drafts are not part of either mobile screen. When these land, they read the same providers
+route and fields and follow the web's rules above.

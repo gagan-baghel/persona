@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"os"
@@ -145,10 +146,10 @@ func TestAgyStartRoutesHerdrAndCompanion(t *testing.T) {
 			var companion *fakeRuntime
 			if tc.companion {
 				n.logger = log.New(io.Discard, "", 0)
-				n.runtimeSock = filepath.Join(filepath.Dir(f.sock), "runtime.sock")
+				path := filepath.Join(filepath.Dir(f.sock), "runtime.sock")
 				ctx, cancel := context.WithCancel(t.Context())
 				t.Cleanup(cancel)
-				if _, err := n.listenRuntimeSocket(ctx); err != nil {
+				if _, err := listenNodeTestRuntime(ctx, n, path); err != nil {
 					t.Fatal(err)
 				}
 				hello := assistantRuntimeHello()
@@ -263,10 +264,10 @@ func TestAgyCompanionHostAwayIsRefused(t *testing.T) {
 	}
 
 	n.logger = log.New(io.Discard, "", 0)
-	n.runtimeSock = filepath.Join(filepath.Dir(f.sock), "runtime.sock")
+	path := filepath.Join(filepath.Dir(f.sock), "runtime.sock")
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	if _, err := n.listenRuntimeSocket(ctx); err != nil {
+	if _, err := listenNodeTestRuntime(ctx, n, path); err != nil {
 		t.Fatal(err)
 	}
 	hello := assistantRuntimeHello()
@@ -291,6 +292,146 @@ func TestAgyCompanionHostAwayIsRefused(t *testing.T) {
 	}
 	if len(f.trace("tab.create")) != 1 {
 		t.Fatalf("panes opened: %d, want only the default host's one", len(f.trace("tab.create")))
+	}
+}
+
+func TestAgyShellLauncherUsesDefaultHostAndRefusesCompanion(t *testing.T) {
+	skipPOSIXOnWindows(t, "shell launchers: scripts on PATH found by #! and the executable bit")
+	n, f, home := herdrNode(t)
+	fakeAgyModels(t, home)
+	wrapper := filepath.Join(home, "bin", "agy-wrapper")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexec agy \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.launchers(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !shellLauncherNames()["agy-wrapper"] {
+		t.Fatal("the wrapper was not discovered as a shell launcher")
+	}
+	n.logger = log.New(io.Discard, "", 0)
+	path := filepath.Join(filepath.Dir(f.sock), "runtime.sock")
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	if _, err := listenNodeTestRuntime(ctx, n, path); err != nil {
+		t.Fatal(err)
+	}
+	hello := assistantRuntimeHello()
+	hello["runtime"], hello["agent"], hello["launcher"] = agyAgent, agyAgent, agyAgent
+	hello["launchers"] = []map[string]any{{"name": agyAgent, "agent": agyAgent}}
+	companion := dialRuntime(t, n, hello)
+	if !n.agyRuntimeConnected() {
+		t.Fatal("the companion is not connected")
+	}
+	params := map[string]any{"cwd": home, "launcher": "agy-wrapper", "host": proto.HostAgy, "workspace_id": "w1"}
+	_, err := nodeCall(t, n, "session.start", params)
+	code, data := refusalOf(t, err)
+	if code != proto.CodeLauncherIncompatible || data["reason"] != "agy_companion_launcher_unsupported" ||
+		data["delivered"] != deliveredNone || !strings.Contains(err.Error(), "Antigravity") || strings.Contains(err.Error(), "unknown host") {
+		t.Fatalf("explicit companion start: %v, data %v", err, data)
+	}
+	if len(f.trace("tab.create")) != 0 || len(f.trace("pane.send_input")) != 0 {
+		t.Fatal("a refused companion start reached the terminal")
+	}
+
+	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+	f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": "w1:p2"}})
+	f.after(func(c herdrCall) {
+		if c.Method == "pane.send_input" && strings.Contains(c.String(), "agy-wrapper") {
+			f.reply("session.snapshot", snapshot(nil, nil, []any{
+				agentOf(agyAgent, "", proto.StatusIdle, "w1:p2", "w1:t2", "w1", home, agyAgent),
+			}, nil))
+			f.setScreen("w1:p2", agyIdleScreen)
+		}
+	})
+	delete(params, "host")
+	res, err := nodeCall(t, n, "session.start", params)
+	var started struct{ Session proto.Session }
+	if err != nil || json.Unmarshal(res, &started) != nil || started.Session.PaneID != "w1:p2" {
+		t.Fatalf("default host start = %s, %v", res, err)
+	}
+	if starts := companion.got("session.start"); len(starts) != 0 {
+		t.Fatalf("shell wrapper reached the companion: %s", starts)
+	}
+
+	n.setManaged([]proto.ManagedLauncher{{Name: "agy-managed", Agent: agyAgent}})
+	companion.mu.Lock()
+	companion.answer = func(method string, _ json.RawMessage) (any, error) {
+		if method == "session.start" {
+			return map[string]any{"session": proto.Session{SessionID: "agy-managed-session", Cwd: home, Status: proto.StatusIdle}}, nil
+		}
+		return map[string]any{"ok": true}, nil
+	}
+	companion.mu.Unlock()
+	params["launcher"], params["host"] = "agy-managed", proto.HostAgy
+	if res, err := nodeCall(t, n, "session.start", params); err != nil || !strings.Contains(string(res), "agy-managed-session") {
+		t.Fatalf("managed companion start = %s, %v", res, err)
+	}
+}
+
+// A second Antigravity companion (an external companion.mjs with a runtime id and launcher of its own, a second agy
+// account) runs terminal-less agy sessions too: a start naming host agy with its launcher goes to it while the built-in
+// companion is connected, not launcher_incompatible (#32589). A runtime running agy that is no companion (Antigravity
+// Desktop declares no companion_source) is still refused there, and the built-in companion takes no foreign start.
+func TestAgyCompanionHostTakesExternalCompanionLauncher(t *testing.T) {
+	n, f, home := herdrNode(t)
+	fakeAgyModels(t, home)
+	n.logger = log.New(io.Discard, "", 0)
+	path := filepath.Join(filepath.Dir(f.sock), "runtime.sock")
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	if _, err := listenNodeTestRuntime(ctx, n, path); err != nil {
+		t.Fatal(err)
+	}
+	dial := func(runtime, launcher, source, session string) *fakeRuntime {
+		hello := assistantRuntimeHello()
+		hello["runtime"], hello["agent"], hello["launcher"] = runtime, agyAgent, launcher
+		hello["launchers"] = []map[string]any{{"name": launcher, "agent": agyAgent}}
+		if source != "" {
+			hello["companion_source"] = source
+		}
+		rt := dialRuntime(t, n, hello)
+		rt.mu.Lock()
+		rt.answer = func(method string, _ json.RawMessage) (any, error) {
+			if method == "session.start" {
+				return map[string]any{"session": proto.Session{SessionID: session, Cwd: home, Status: proto.StatusIdle}}, nil
+			}
+			return map[string]any{"ok": true}, nil
+		}
+		rt.mu.Unlock()
+		return rt
+	}
+	builtin := dial(agyAgent, agyAgent, "builtin", "agy-builtin-session")
+	external := dial("agy-c", "agy-c", "external", "agy-c-session")
+	desktop := dial("agy-desktop", "agy-desktop", "", "agy-desktop-session")
+	if !n.agyRuntimeConnected() {
+		t.Fatal("the built-in companion is not connected")
+	}
+	start := func(launcher string) (json.RawMessage, error) {
+		return nodeCall(t, n, "session.start", map[string]any{"cwd": home, "launcher": launcher, "host": proto.HostAgy, "workspace_id": "w1"})
+	}
+	if res, err := start("agy-c"); err != nil || !strings.Contains(string(res), "agy-c-session") {
+		t.Fatalf("host agy with the external companion's launcher = %s, %v", res, err)
+	}
+	if starts := external.got("session.start"); len(starts) != 1 {
+		t.Fatalf("external companion starts = %s", starts)
+	}
+	if res, err := start(agyAgent); err != nil || !strings.Contains(string(res), "agy-builtin-session") {
+		t.Fatalf("host agy with the built-in launcher = %s, %v", res, err)
+	}
+	_, err := start("agy-desktop")
+	code, data := refusalOf(t, err)
+	if code != proto.CodeLauncherIncompatible || data["reason"] != "agy_companion_launcher_unsupported" || data["delivered"] != deliveredNone {
+		t.Fatalf("host agy with a non-companion runtime's launcher: %v, data %v", err, data)
+	}
+	if starts := desktop.got("session.start"); len(starts) != 0 {
+		t.Fatalf("a non-companion runtime took a host agy start: %s", starts)
+	}
+	if starts := builtin.got("session.start"); len(starts) != 1 {
+		t.Fatalf("built-in companion starts = %s, want only its own launcher's", starts)
+	}
+	if len(f.trace("tab.create")) != 0 || len(f.trace("pane.send_input")) != 0 {
+		t.Fatal("a host agy start reached the terminal")
 	}
 }
 
@@ -327,10 +468,10 @@ func TestAgyCompanionPlanStartNeedsReadonly(t *testing.T) {
 		t.Run(map[bool]string{true: "readonly", false: "unverified"}[readonly], func(t *testing.T) {
 			n, f, home := herdrNode(t)
 			n.logger = log.New(io.Discard, "", 0)
-			n.runtimeSock = filepath.Join(filepath.Dir(f.sock), "runtime.sock")
+			path := filepath.Join(filepath.Dir(f.sock), "runtime.sock")
 			ctx, cancel := context.WithCancel(t.Context())
 			t.Cleanup(cancel)
-			if _, err := n.listenRuntimeSocket(ctx); err != nil {
+			if _, err := listenNodeTestRuntime(ctx, n, path); err != nil {
 				t.Fatal(err)
 			}
 			hello := assistantRuntimeHello()
@@ -366,10 +507,10 @@ func TestAgyCompanionPlanStartNeedsReadonly(t *testing.T) {
 func TestAgyCompanionBypassStartReachesCompanion(t *testing.T) {
 	n, f, home := herdrNode(t)
 	n.logger = log.New(io.Discard, "", 0)
-	n.runtimeSock = filepath.Join(filepath.Dir(f.sock), "runtime.sock")
+	path := filepath.Join(filepath.Dir(f.sock), "runtime.sock")
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	if _, err := n.listenRuntimeSocket(ctx); err != nil {
+	if _, err := listenNodeTestRuntime(ctx, n, path); err != nil {
 		t.Fatal(err)
 	}
 	hello := assistantRuntimeHello()
@@ -440,10 +581,10 @@ func TestAgyRuntimeSessionSendForwardsModelOverride(t *testing.T) {
 func TestAgyRuntimeSessionSendForwardsMode(t *testing.T) {
 	n, f, home := herdrNode(t)
 	n.logger = log.New(io.Discard, "", 0)
-	n.runtimeSock = filepath.Join(filepath.Dir(f.sock), "runtime.sock")
+	path := filepath.Join(filepath.Dir(f.sock), "runtime.sock")
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	if _, err := n.listenRuntimeSocket(ctx); err != nil {
+	if _, err := listenNodeTestRuntime(ctx, n, path); err != nil {
 		t.Fatal(err)
 	}
 	hello := assistantRuntimeHello()
@@ -538,4 +679,618 @@ func TestAgyStartRefusesInvalidEffortBeforeCreatingPane(t *testing.T) {
 	if len(f.trace("tab.create")) != 0 || len(f.trace("pane.send_input")) != 0 {
 		t.Fatal("invalid effort reached herdr")
 	}
+}
+
+// Discovered agy multi-account wrappers (PATH scripts and shell aliases) advertise Assistant when an assistant-capable
+// agy companion is connected, route Assistant sessions and model discovery through isolated ACP channel pools, and
+// leave terminal Agent starts unchanged (#23552).
+func TestDiscoveredAgyWrappersUseAssistantRuntimeChannels(t *testing.T) {
+	bin := t.TempDir()
+	writeExec := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeExec("agy-acct-a", "#!/bin/sh\nAGY_ACCOUNT=a exec agy --dangerously-skip-permissions \"$@\"\n")
+	writeExec("agy-gemini", "#!/bin/sh\nexport GEMINI_API_KEY=example-key\nexec agy \"$@\"\n")
+	writeExec("agy-remote", "#!/bin/sh\nAGY_ACCOUNT=r exec agy --remote-agent \"$@\"\n")
+	writeExec("agy-settings", "#!/bin/sh\nAGY_ACCOUNT=s exec agy --settings '{}' \"$@\"\n")
+	writeExec("agy-dynamic", "#!/bin/sh\nAGY_ACCOUNT=\"$OTHER_ACCT\" exec agy \"$@\"\n")
+
+	for name, prefix := range map[string]string{
+		"agy-profile": "HOME=/tmp/another-profile",
+		"agy-config":  "ANTIGRAVITY_CLI_CONFIG_DIR=/tmp/work",
+		"agy-tilde":   "AGY_ACCOUNT=~/account",
+	} {
+		writeExec(name, "#!/bin/sh\n"+prefix+" exec agy \"$@\"\n")
+	}
+	writeExec("agy-pinned", "#!/bin/sh\nAGY_ACCOUNT=a exec agy --model fixed \"$@\"\n")
+	writeExec("agy-setup", "#!/bin/sh\nread account\nAGY_ACCOUNT=a exec agy \"$@\"\n")
+
+	aliases := "agy-acct-b\x1fexport\x1fAGY_ACCOUNT=b\x1f;\x1fagy\x1f\x1e"
+	parts := []string{"", aliases, "", "", "", "", "", "/opt/agent/bin/agy", "", bin, ""}
+	shadowed := append([]string(nil), parts...)
+	shadowed[8] = agyAgent
+	_, _, _, _, envs := mergeLaunchersWithAgyEnv(launcherBegin + strings.Join(shadowed, "\x1d") + launcherEnd)
+	if _, eligible := envs["agy-acct-b"]; eligible {
+		t.Fatal("alias of a shell override was offered for Assistant")
+	}
+	ls, _, _, _, agyEnvs := mergeLaunchersWithAgyEnv(launcherBegin + strings.Join(parts, "\x1d") + launcherEnd)
+
+	withShellLaunchers(t)
+	launcherCache.Lock()
+	launcherCache.list = ls
+	launcherCache.agyEnvs = agyEnvs
+	launcherCache.Unlock()
+
+	n, hub := runtimeNode(t)
+	assistantHub(hub)
+
+	// Without a connected companion, discovered wrappers are terminal-only.
+	if n.assistantRuntime("agy-acct-a") != nil || n.assistantRuntime("agy-acct-b") != nil {
+		t.Fatal("discovered wrappers should not resolve an assistant runtime while companion is disconnected")
+	}
+
+	hello := assistantRuntimeHello()
+	hello["runtime"], hello["agent"], hello["launcher"] = "agy", "agy", "agy"
+	hello["caps"].(map[string]any)["models"] = true
+	wantModes := proto.PermissionModeSetOf(proto.ModeDefault, proto.ModePlan)
+	hello["launchers"] = []map[string]any{{
+		"name":             "agy",
+		"agent":            "agy",
+		"model":            "companion-default-model",
+		"permission_modes": wantModes,
+		"models":           []map[string]any{{"id": "fallback-model"}},
+	}}
+	host := dialRuntime(t, n, hello)
+	var modelsCalls []map[string]any
+	host.answer = func(method string, raw json.RawMessage) (any, error) {
+		switch method {
+		case "launchers.models":
+			var p map[string]any
+			_ = json.Unmarshal(raw, &p)
+			modelsCalls = append(modelsCalls, p)
+			return map[string]any{"agent": "agy", "models": []map[string]any{{"id": "acct-model"}}}, nil
+		case "session.check_resume":
+			var p struct {
+				Channel agyChannelSpec `json:"channel"`
+			}
+			_ = json.Unmarshal(raw, &p)
+			switch p.Channel.Env["AGY_ACCOUNT"] {
+			case "b":
+				return map[string]string{"loaded_session": "agy-wrapper-test"}, nil
+			case "a":
+				return nil, errors.New("session not found")
+			}
+			return map[string]bool{"ok": true}, nil
+		case "session.start":
+			return map[string]any{"session": map[string]any{"session_id": "agy-wrapper-test", "cwd": n.home, "status": "idle"}}, nil
+		default:
+			return map[string]any{"ok": true}, nil
+		}
+	}
+
+	raw, err := nodeCall(t, n, "launchers.list", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed struct{ Launchers []proto.Launcher }
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	got := byName(listed.Launchers)
+
+	for _, name := range []string{"agy-acct-a", "agy-acct-b", "agy-gemini"} {
+		if !got[name].Assistant {
+			t.Fatalf("%s: Assistant = false, want true (%+v)", name, got[name])
+		}
+		if got[name].SupervisionPolicy {
+			t.Fatalf("%s: SupervisionPolicy = true without companion capability, want false (%+v)", name, got[name])
+		}
+		if got[name].PermissionModes != wantModes {
+			t.Fatalf("%s: PermissionModes = %v, want %v (%+v)", name, got[name].PermissionModes, wantModes, got[name])
+		}
+		if got[name].Model != "" {
+			t.Fatalf("%s: Model = %q, want empty (companion default model must not look like a fixed wrapper flag)", name, got[name].Model)
+		}
+		if got[name].BuiltinCompanion {
+			t.Fatalf("%s: BuiltinCompanion = true, want false (%+v)", name, got[name])
+		}
+		if n.assistantRuntime(name) == nil {
+			t.Fatalf("%s: assistantRuntime = nil, want connected agy companion", name)
+		}
+		if n.runtimeOf(name) != nil {
+			t.Fatalf("%s: runtimeOf != nil; terminal Agent starts must stay on shell wrapper", name)
+		}
+	}
+
+	companion := n.assistantRuntime("agy-acct-a")
+	// When the local agy companion advertises supervision_policy, eligible discovered wrappers inherit it
+	// (matching assistant.segment.check) without taking BuiltinCompanion, while ineligible wrappers stay closed.
+	companion.mu.Lock()
+	companion.hello.Caps.SupervisionPolicy = true
+	companion.mu.Unlock()
+	raw, err = nodeCall(t, n, "launchers.list", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed.Launchers = nil
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	got = byName(listed.Launchers)
+	for _, name := range []string{"agy-acct-a", "agy-acct-b", "agy-gemini"} {
+		if !got[name].SupervisionPolicy || !proto.LauncherSupervisionPolicy(got[name]) {
+			t.Fatalf("%s: expected SupervisionPolicy=true and proto.LauncherSupervisionPolicy=true (%+v)", name, got[name])
+		}
+		if got[name].BuiltinCompanion {
+			t.Fatalf("%s: BuiltinCompanion = true, want false (%+v)", name, got[name])
+		}
+	}
+	segRaw, err := nodeCall(t, n, "assistant.segment.check", map[string]any{"launcher": "agy-acct-a"})
+	if err != nil {
+		t.Fatalf("assistant.segment.check(agy-acct-a): %v", err)
+	}
+	var segCheck struct {
+		Registered        bool `json:"registered"`
+		SupervisionPolicy bool `json:"supervision_policy"`
+	}
+	if err := json.Unmarshal(segRaw, &segCheck); err != nil || !segCheck.Registered || !segCheck.SupervisionPolicy {
+		t.Fatalf("assistant.segment.check(agy-acct-a) = %s, err=%v", segRaw, err)
+	}
+
+	if channel, err := n.agyChannelForRuntime(t.Context(), nil, "agy-acct-a"); err != nil || channel != nil {
+		t.Fatal("account settings escaped the selected companion")
+	}
+
+	// Fail-closed wrappers must stay terminal-only.
+	for _, name := range []string{"agy-remote", "agy-settings", "agy-dynamic", "agy-pinned", "agy-profile", "agy-config", "agy-tilde", "agy-setup"} {
+		if got[name].Assistant || got[name].SupervisionPolicy || got[name].PermissionModes != 0 {
+			t.Fatalf("%s: Assistant/SupervisionPolicy/PermissionModes = (%v/%v/%v), want (false/false/0) (%+v)", name, got[name].Assistant, got[name].SupervisionPolicy, got[name].PermissionModes, got[name])
+		}
+		if n.assistantRuntime(name) != nil {
+			t.Fatalf("%s: assistantRuntime != nil, want nil", name)
+		}
+		if ch, err := n.agyChannelForRuntime(t.Context(), companion, name); err != nil || ch != nil {
+			t.Fatalf("%s: agyChannelFor = (%+v, %v), want (nil, nil)", name, ch, err)
+		}
+	}
+
+	// Verify channel specs for OAuth account wrapper and Gemini API key wrapper.
+	chA, err := n.agyChannelForRuntime(t.Context(), companion, "agy-acct-a")
+	if err != nil || chA == nil || chA.ID != "agy-acct-a" || chA.AuthMode != "oauth" || chA.Rev == "" || chA.Env["AGY_ACCOUNT"] != "a" {
+		t.Fatalf("agy-acct-a channel = (%+v, %v)", chA, err)
+	}
+	chB, err := n.agyChannelForRuntime(t.Context(), companion, "agy-acct-b")
+	if err != nil || chB == nil || chB.ID != "agy-acct-b" || chB.AuthMode != "oauth" || chB.Env["AGY_ACCOUNT"] != "b" {
+		t.Fatalf("agy-acct-b channel = (%+v, %v)", chB, err)
+	}
+	chG, err := n.agyChannelForRuntime(t.Context(), companion, "agy-gemini")
+	if err != nil || chG == nil || chG.ID != "agy-gemini" || chG.AuthMode != "gemini-api-key" ||
+		chG.Env["GEMINI_API_KEY"] != "example-key" || chG.Env["PERSONA_AGY_MODEL_PROVIDER"] != "gemini" {
+		t.Fatalf("agy-gemini channel = (%+v, %v)", chG, err)
+	}
+
+	// Assistant model discovery routes to the agy companion with the wrapper's isolated channel spec.
+	modelsRaw, err := nodeCall(t, n, "launchers.models", map[string]any{"name": "agy-acct-a", "purpose": "assistant"})
+	if err != nil || !strings.Contains(string(modelsRaw), `"id":"acct-model"`) {
+		t.Fatalf("launchers.models(agy-acct-a) = %s, %v", modelsRaw, err)
+	}
+	if len(modelsCalls) != 1 || modelsCalls[0]["launcher"] != "agy" {
+		t.Fatalf("companion launchers.models calls = %+v", modelsCalls)
+	}
+	modelCh, _ := modelsCalls[0]["channel"].(map[string]any)
+	modelChEnv, _ := modelCh["env"].(map[string]any)
+	if modelCh["id"] != "agy-acct-a" || modelChEnv["AGY_ACCOUNT"] != "a" {
+		t.Fatalf("companion launchers.models channel = %+v", modelCh)
+	}
+
+	// Assistant send starts a runtime session carrying the wrapper's isolated channel spec.
+	if _, err := nodeCall(t, n, "assistant.send", map[string]any{
+		"launcher": "agy-acct-a",
+		"cwd":      filepath.Join(n.home, ".persona", "assistant"),
+		"text":     "test wrapper task",
+		"model":    "acct-model",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.got("session.start")) != 1 || len(host.got("session.send")) != 1 {
+		t.Fatalf("expected runtime session.start + session.send, got start=%d send=%d", len(host.got("session.start")), len(host.got("session.send")))
+	}
+	var start map[string]any
+	_ = json.Unmarshal(host.got("session.start")[0], &start)
+	startCh, _ := start["channel"].(map[string]any)
+	startChEnv, _ := startCh["env"].(map[string]any)
+	if start["assistant"] != true || startCh["id"] != "agy-acct-a" || startCh["auth_mode"] != "oauth" || startChEnv["AGY_ACCOUNT"] != "a" {
+		t.Fatalf("session.start params = %+v", start)
+	}
+
+	const sid = "agy-wrapper-test"
+	for _, tc := range []struct {
+		launcher string
+		want     bool
+	}{{"agy-acct-b", true}, {"agy-acct-a", false}, {"agy", false}} {
+		raw, err := nodeCall(t, n, "assistant.segment.check", map[string]any{"launcher": tc.launcher, "resume_session": sid})
+		var reply struct {
+			Resume string `json:"resume_session"`
+		}
+		if err != nil || json.Unmarshal(raw, &reply) != nil || (reply.Resume == sid) != tc.want {
+			t.Fatalf("check %s: %s, %v", tc.launcher, raw, err)
+		}
+	}
+	if len(host.got("session.check_resume")) != 3 || len(host.got("session.send")) != 1 {
+		t.Fatal("resume checks must only load the target")
+	}
+	if _, err := nodeCall(t, n, "assistant.send", map[string]any{"session_id": sid, "launcher": "agy-acct-b", "text": "continue"}); err != nil {
+		t.Fatal(err)
+	}
+	sends := host.got("session.send")
+	var resumed struct {
+		Session string         `json:"session_id"`
+		Channel agyChannelSpec `json:"channel"`
+	}
+	if len(host.got("session.start")) != 1 || len(sends) != 2 || json.Unmarshal(sends[1], &resumed) != nil || resumed.Session != sid || resumed.Channel.Env["AGY_ACCOUNT"] != "b" {
+		t.Fatal("resume must send the original session to account B without starting another session")
+	}
+
+	companion.mu.Lock()
+	companion.hello.Caps.Models = false
+	companion.mu.Unlock()
+	raw, err = nodeCall(t, n, "launchers.models", map[string]any{"name": "agy-acct-a", "purpose": "assistant"})
+	var static proto.LauncherModels
+	if err != nil || json.Unmarshal(raw, &static) != nil || static.Agent != agyAgent || len(static.Models) != 0 {
+		t.Fatalf("wrapper catalog without live discovery: %s, %v", raw, err)
+	}
+
+	// Disconnecting the companion reverts wrappers back to terminal-only.
+	_ = host.conn.Close()
+	waitFor(t, "companion disconnect", func() bool { return n.assistantRuntime("agy-acct-a") == nil })
+	raw, err = nodeCall(t, n, "launchers.list", map[string]any{})
+	listed.Launchers = nil
+	if err != nil || json.Unmarshal(raw, &listed) != nil {
+		t.Fatalf("disconnected launchers.list: %s %v", raw, err)
+	}
+	if got := byName(listed.Launchers); got["agy-acct-a"].Assistant || got["agy-acct-b"].Assistant {
+		t.Fatalf("wrappers remained Assistant after companion disconnect: a=%+v b=%+v", got["agy-acct-a"], got["agy-acct-b"])
+	}
+}
+
+func TestAgyManagedChannelForwardedOnModesRewindAndFork(t *testing.T) {
+	n, hub := runtimeNode(t)
+	assistantHub(hub)
+	n.setManaged([]proto.ManagedLauncher{{
+		Name:    "agy-work",
+		Agent:   agyAgent,
+		BaseURL: "https://gw.example.com",
+		APIKey:  "work-key-1",
+		Rev:     "rev-1",
+	}})
+
+	hello := assistantRuntimeHello()
+	hello["runtime"], hello["agent"], hello["launcher"] = agyRuntimeID, agyAgent, agyAgent
+	caps := hello["caps"].(map[string]any)
+	caps["modes"] = true
+	caps["rewind"] = true
+	caps["fork"] = true
+	caps["models"] = true
+	host := dialRuntime(t, n, hello)
+
+	const (
+		extID           = "agy-11111111-2222-4333-8444-555555555501"
+		extForkID       = "agy-11111111-2222-4333-8444-555555555502"
+		asstID          = "agy-11111111-2222-4333-8444-555555555503"
+		asstForkID      = "agy-11111111-2222-4333-8444-555555555504"
+		extNoModeID     = "agy-11111111-2222-4333-8444-555555555505"
+		extNoModeForkID = "agy-11111111-2222-4333-8444-555555555506"
+		wantChannel     = "agy-work"
+	)
+	extCwd := filepath.Join(n.home, "work")
+	asstCwd := filepath.Join(n.home, ".persona", "assistant")
+	n.state.put(extID, sessionState{Launcher: wantChannel, Cwd: extCwd, AppMode: "acceptEdits"})
+	n.state.put(extNoModeID, sessionState{Launcher: wantChannel, Cwd: extCwd})
+	n.state.put(asstID, sessionState{Launcher: wantChannel, Cwd: asstCwd, RuntimeAssistant: true, AppMode: "default"})
+
+	host.mu.Lock()
+	host.answer = func(method string, params json.RawMessage) (any, error) {
+		var p map[string]any
+		_ = json.Unmarshal(params, &p)
+		switch method {
+		case "session.modes":
+			return map[string]any{"permission_mode": p["permission_mode"]}, nil
+		case "session.rewind":
+			return map[string]any{"ok": true}, nil
+		case "session.fork":
+			switch p["session_id"] {
+			case asstID:
+				return map[string]any{
+					"session_id": asstForkID,
+					"session": map[string]any{
+						"session_id": asstForkID,
+						"agent":      agyAgent,
+						"launcher":   agyAgent,
+						"cwd":        asstCwd,
+						"status":     proto.StatusIdle,
+					},
+				}, nil
+			case extNoModeID:
+				return map[string]any{
+					"session_id": extNoModeForkID,
+					"session": map[string]any{
+						"session_id": extNoModeForkID,
+						"agent":      agyAgent,
+						"launcher":   agyAgent,
+						"cwd":        extCwd,
+						"status":     proto.StatusIdle,
+					},
+				}, nil
+			default:
+				return map[string]any{
+					"session_id": extForkID,
+					"session": map[string]any{
+						"session_id":      extForkID,
+						"agent":           agyAgent,
+						"launcher":        agyAgent,
+						"cwd":             extCwd,
+						"status":          proto.StatusIdle,
+						"permission_mode": "acceptEdits",
+					},
+				}, nil
+			}
+		default:
+			return map[string]any{"ok": true}, nil
+		}
+	}
+	host.mu.Unlock()
+
+	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{
+		{"session_id": extID, "agent": agyAgent, "launcher": agyAgent, "cwd": extCwd, "status": proto.StatusIdle, "can_fork": true, "capabilities": map[string]any{"rewind": true}},
+		{"session_id": extNoModeID, "agent": agyAgent, "launcher": agyAgent, "cwd": extCwd, "status": proto.StatusIdle, "can_fork": true, "capabilities": map[string]any{"rewind": true}},
+		{"session_id": asstID, "agent": agyAgent, "launcher": agyAgent, "cwd": asstCwd, "status": proto.StatusIdle, "can_fork": true, "capabilities": map[string]any{"rewind": true}},
+	}})
+	waitFor(t, "managed sessions listed", func() bool {
+		m := listed(t, n)
+		_, okExt := m[extID]
+		_, okExtNoMode := m[extNoModeID]
+		_, okAsst := m[asstID]
+		return okExt && okExtNoMode && okAsst
+	})
+
+	checkChannel := func(t *testing.T, label string, raw json.RawMessage) {
+		t.Helper()
+		var p map[string]any
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.Fatalf("%s unmarshal: %v", label, err)
+		}
+		ch, _ := p["channel"].(map[string]any)
+		if ch["id"] != wantChannel || ch["auth_mode"] != "gemini-api-key" {
+			t.Fatalf("%s channel = %+v (full params: %s), want id=%q auth_mode=gemini-api-key", label, ch, raw, wantChannel)
+		}
+	}
+
+	// 1. Non-assistant session.modes
+	if _, err := nodeCall(t, n, "session.modes", map[string]any{"session_id": extID, "permission_mode": "default"}); err != nil {
+		t.Fatalf("non-assistant session.modes: %v", err)
+	}
+	modeCalls := host.got("session.modes")
+	if len(modeCalls) != 1 {
+		t.Fatalf("session.modes count = %d, want 1", len(modeCalls))
+	}
+	checkChannel(t, "non-assistant session.modes", modeCalls[0])
+
+	// 2. Assistant session.modes
+	if err := n.setModes(context.Background(), asstID, "acceptEdits", ""); err != nil {
+		t.Fatalf("assistant setModes: %v", err)
+	}
+	modeCalls = host.got("session.modes")
+	if len(modeCalls) != 2 {
+		t.Fatalf("assistant session.modes count = %d, want 2", len(modeCalls))
+	}
+	checkChannel(t, "assistant session.modes", modeCalls[1])
+
+	// 3. Non-assistant session.rewind
+	if _, err := n.rewind(context.Background(), extID, rewindOpts{TargetItemID: "item-1", Restore: RestoreConversation}); err != nil {
+		t.Fatalf("non-assistant rewind: %v", err)
+	}
+	rewindCalls := host.got("session.rewind")
+	if len(rewindCalls) != 1 {
+		t.Fatalf("session.rewind count = %d, want 1", len(rewindCalls))
+	}
+	checkChannel(t, "non-assistant session.rewind", rewindCalls[0])
+
+	// 4. Assistant session.rewind (assistant_rewind.go)
+	if _, err := n.rewind(context.Background(), asstID, rewindOpts{TargetItemID: "item-1", Restore: RestoreConversation}); err != nil {
+		t.Fatalf("assistant rewind: %v", err)
+	}
+	rewindCalls = host.got("session.rewind")
+	if len(rewindCalls) != 2 {
+		t.Fatalf("assistant session.rewind count = %d, want 2", len(rewindCalls))
+	}
+	checkChannel(t, "assistant session.rewind", rewindCalls[1])
+
+	// 5. Non-assistant session.fork preserves channel on call, managed Launcher in state, and follow-up RPCs
+	if _, err := nodeCall(t, n, "session.fork", map[string]any{"session_id": extID}); err != nil {
+		t.Fatalf("non-assistant session.fork: %v", err)
+	}
+	forkCalls := host.got("session.fork")
+	if len(forkCalls) != 1 {
+		t.Fatalf("session.fork count = %d, want 1", len(forkCalls))
+	}
+	checkChannel(t, "non-assistant session.fork", forkCalls[0])
+	if st, ok := n.state.get(extForkID); !ok || st.Launcher != wantChannel {
+		t.Fatalf("forked non-assistant state = (%+v, ok=%v), want Launcher=%q", st, ok, wantChannel)
+	}
+	if _, err := nodeCall(t, n, "session.modes", map[string]any{"session_id": extForkID, "permission_mode": "default"}); err != nil {
+		t.Fatalf("follow-up session.modes on forked non-assistant session: %v", err)
+	}
+	modeCalls = host.got("session.modes")
+	if len(modeCalls) != 3 {
+		t.Fatalf("follow-up non-assistant session.modes count = %d, want 3", len(modeCalls))
+	}
+	checkChannel(t, "follow-up forked non-assistant session.modes", modeCalls[2])
+
+	// 6. Non-assistant session.fork with empty AppMode preserves Launcher without fabricating AppMode
+	if _, err := nodeCall(t, n, "session.fork", map[string]any{"session_id": extNoModeID}); err != nil {
+		t.Fatalf("non-assistant empty-mode session.fork: %v", err)
+	}
+	if st, ok := n.state.get(extNoModeForkID); !ok || st.Launcher != wantChannel || st.AppMode != "" {
+		t.Fatalf("forked empty-mode non-assistant state = (%+v, ok=%v), want Launcher=%q AppMode=\"\"", st, ok, wantChannel)
+	}
+
+	// 7. Assistant session.fork preserves channel on call, managed Launcher in state, and follow-up RPCs
+	if _, err := nodeCall(t, n, "session.fork", map[string]any{"session_id": asstID}); err != nil {
+		t.Fatalf("assistant session.fork: %v", err)
+	}
+	forkCalls = host.got("session.fork")
+	if len(forkCalls) != 3 {
+		t.Fatalf("assistant session.fork count = %d, want 3", len(forkCalls))
+	}
+	checkChannel(t, "assistant session.fork", forkCalls[2])
+	if st, ok := n.state.get(asstForkID); !ok || st.Launcher != wantChannel {
+		t.Fatalf("forked assistant state = (%+v, ok=%v), want Launcher=%q", st, ok, wantChannel)
+	}
+	if err := n.setModes(context.Background(), asstForkID, "acceptEdits", ""); err != nil {
+		t.Fatalf("follow-up setModes on forked assistant session: %v", err)
+	}
+	modeCalls = host.got("session.modes")
+	if len(modeCalls) != 4 {
+		t.Fatalf("follow-up assistant session.modes count = %d, want 4", len(modeCalls))
+	}
+	checkChannel(t, "follow-up forked assistant session.modes", modeCalls[3])
+}
+
+func TestAgyManagedChannelFailClosedAndRemoteLatch(t *testing.T) {
+	t.Run("channel error fails closed on all five RPC sites", func(t *testing.T) {
+		n, hub := runtimeNode(t)
+		hub.mu.Lock()
+		hub.answer = func(method string, params json.RawMessage) (any, error, bool) {
+			if method == "launchers.pull" {
+				return nil, errors.New("launcher pull refused"), true
+			}
+			return nil, nil, false
+		}
+		hub.mu.Unlock()
+		n.setCatalog([]proto.ManagedLauncher{{
+			Name:     "agy-locked",
+			Agent:    agyAgent,
+			Delivery: proto.DeliveryOnDemand,
+			Withheld: true,
+			Rev:      "rev-locked",
+		}})
+
+		hello := assistantRuntimeHello()
+		hello["runtime"], hello["agent"], hello["launcher"] = agyRuntimeID, agyAgent, agyAgent
+		caps := hello["caps"].(map[string]any)
+		caps["modes"] = true
+		caps["rewind"] = true
+		caps["fork"] = true
+		host := dialRuntime(t, n, hello)
+
+		const (
+			extID  = "agy-22222222-2222-4333-8444-555555555501"
+			asstID = "agy-22222222-2222-4333-8444-555555555502"
+		)
+		extCwd := filepath.Join(n.home, "work")
+		asstCwd := filepath.Join(n.home, ".persona", "assistant")
+		n.state.put(extID, sessionState{Launcher: "agy-locked", Cwd: extCwd, AppMode: "default"})
+		n.state.put(asstID, sessionState{Launcher: "agy-locked", Cwd: asstCwd, RuntimeAssistant: true, AppMode: "default"})
+
+		_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{
+			{"session_id": extID, "agent": agyAgent, "launcher": agyAgent, "cwd": extCwd, "status": proto.StatusIdle, "can_fork": true, "capabilities": map[string]any{"rewind": true}},
+			{"session_id": asstID, "agent": agyAgent, "launcher": agyAgent, "cwd": asstCwd, "status": proto.StatusIdle, "can_fork": true, "capabilities": map[string]any{"rewind": true}},
+		}})
+		waitFor(t, "locked sessions listed", func() bool {
+			m := listed(t, n)
+			_, okExt := m[extID]
+			_, okAsst := m[asstID]
+			return okExt && okAsst
+		})
+
+		if _, err := nodeCall(t, n, "session.modes", map[string]any{"session_id": extID, "permission_mode": "acceptEdits"}); err == nil {
+			t.Fatal("non-assistant session.modes succeeded when channel resolution failed")
+		}
+		if err := n.setModes(context.Background(), asstID, "acceptEdits", ""); err == nil {
+			t.Fatal("assistant setModes succeeded when channel resolution failed")
+		}
+		if st, _ := n.state.get(asstID); st.AppMode != "default" {
+			t.Fatalf("assistant AppMode mutated to %q on failed channel resolution, want default", st.AppMode)
+		}
+		if _, err := n.rewind(context.Background(), extID, rewindOpts{TargetItemID: "item-1", Restore: RestoreConversation}); err == nil {
+			t.Fatal("non-assistant rewind succeeded when channel resolution failed")
+		}
+		if _, err := n.rewind(context.Background(), asstID, rewindOpts{TargetItemID: "item-1", Restore: RestoreConversation}); err == nil {
+			t.Fatal("assistant rewind succeeded when channel resolution failed")
+		}
+		if _, err := nodeCall(t, n, "session.fork", map[string]any{"session_id": extID}); err == nil {
+			t.Fatal("non-assistant fork succeeded when channel resolution failed")
+		}
+		if got := host.got("session.modes"); len(got) != 0 {
+			t.Fatalf("session.modes unexpectedly called %d times without channel", len(got))
+		}
+		if got := host.got("session.rewind"); len(got) != 0 {
+			t.Fatalf("session.rewind unexpectedly called %d times without channel", len(got))
+		}
+		if got := host.got("session.fork"); len(got) != 0 {
+			t.Fatalf("session.fork unexpectedly called %d times without channel", len(got))
+		}
+	})
+
+	t.Run("remote antigravity non-assistant fork preserves RemoteAgent security latch", func(t *testing.T) {
+		n, hub := runtimeNode(t)
+		assistantHub(hub)
+		n.setManaged([]proto.ManagedLauncher{{
+			Name:    "agy-work",
+			Agent:   agyAgent,
+			BaseURL: "https://gw.example.com",
+			APIKey:  "work-key-1",
+			Rev:     "rev-1",
+		}})
+
+		hello := assistantRuntimeHello()
+		hello["runtime"], hello["agent"], hello["launcher"] = "agy-remote", agyAgent, agyAgent
+		caps := hello["caps"].(map[string]any)
+		caps["remote_agent"] = true
+		caps["fork"] = true
+		host := dialRuntime(t, n, hello)
+
+		const (
+			srcID  = "agy-33333333-2222-4333-8444-555555555501"
+			forkID = "agy-33333333-2222-4333-8444-555555555502"
+		)
+		cwd := filepath.Join(n.home, "remote-work")
+		n.state.put(srcID, sessionState{Launcher: "agy-work", Cwd: cwd, RemoteAgent: true})
+
+		host.mu.Lock()
+		host.answer = func(method string, params json.RawMessage) (any, error) {
+			if method == "session.fork" {
+				return map[string]any{
+					"session_id": forkID,
+					"session": map[string]any{
+						"session_id": forkID,
+						"agent":      agyAgent,
+						"launcher":   agyAgent,
+						"cwd":        cwd,
+						"status":     proto.StatusIdle,
+					},
+				}, nil
+			}
+			return map[string]any{"ok": true}, nil
+		}
+		host.mu.Unlock()
+
+		_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{
+			{"session_id": srcID, "agent": agyAgent, "launcher": agyAgent, "cwd": cwd, "status": proto.StatusIdle, "can_fork": true},
+		}})
+		waitFor(t, "remote session listed", func() bool {
+			_, ok := listed(t, n)[srcID]
+			return ok
+		})
+
+		if _, err := nodeCall(t, n, "session.fork", map[string]any{"session_id": srcID}); err != nil {
+			t.Fatalf("remote non-assistant fork: %v", err)
+		}
+		if st, ok := n.state.get(forkID); !ok || st.Launcher != "agy-work" || !st.RemoteAgent {
+			t.Fatalf("remote forked state = (%+v, ok=%v), want Launcher=agy-work RemoteAgent=true", st, ok)
+		}
+	})
 }

@@ -1,5 +1,5 @@
 {
-  "timeout": "The hub didn't answer within {seconds} seconds",
+  "timeout": "The Persona server didn't answer within {seconds} seconds",
   "ok": "Synced",
   "offline": "Offline",
   "timed_out": "Timed out",

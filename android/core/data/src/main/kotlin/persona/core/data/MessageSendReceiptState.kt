@@ -64,10 +64,11 @@ internal class MessageSendReceiptState(private val now: () -> Long = System::cur
         if (event.state !in setOf("processing", "delivered", "failed", "unknown", "kept")) return
         val session = SessionKey(event.machineId, event.sessionId)
         val key = session to event.clientMessageId
+        val completedKey = session to event.clientMessageId.lowercase()
         val record = records.getOrPut(key) {
             Record(session, event.clientMessageId, event.clientMessageId, false, now())
         }
-        if (key in completed || record.closed || record.terminal || record.latestAt?.let { at <= it } == true) return
+        if (key in completed || completedKey in completed || record.closed || record.terminal || record.latestAt?.let { at <= it } == true) return
         record.latestAt = at
         record.terminal = event.state != "processing"
         record.delivered = record.delivered || event.state == "delivered"
@@ -102,16 +103,38 @@ internal class MessageSendReceiptState(private val now: () -> Long = System::cur
 
     @Synchronized fun transcript(session: SessionKey, items: List<Item>) {
         val active = records.values.filter { it.session == session && !it.closed }
+        val withdrawnItems = items.filter { it.withdrawn }
+        if (withdrawnItems.isNotEmpty()) {
+            // A message Claude Code took back before answering (#24231, #24370) is over: nothing is processing it
+            // any more, and no late message_send_state frame may reopen it.
+            val withdrawnTags = HashSet<String>()
+            for (item in withdrawnItems) {
+                completed += session to item.id.lowercase()
+                MessageEcho.tag(item)?.let { tag ->
+                    val normalized = tag.lowercase()
+                    completed += session to normalized
+                    withdrawnTags += normalized
+                }
+            }
+            active.forEach { record ->
+                val matchesTag = record.clientId.lowercase() in withdrawnTags || record.operationId.lowercase() in withdrawnTags
+                if (matchesTag || withdrawnItems.any { matches(record, it) }) {
+                    record.terminal = true
+                    record.closed = true
+                }
+            }
+        }
         val lastReply = items.filter { it.role == "assistant" && it.kind != "tool_result" }.maxOfOrNull { it.seq }
         if (lastReply != null) items.filter { MessageEcho.candidate(it) && it.seq < lastReply }.forEach { item ->
             // Historical replies fence replayed ids; a first segment cannot complete a still-active request.
             if (active.none { matches(it, item) } || items.any { it.kind == "turn_duration" && it.seq > item.seq }) {
-                completed += session to item.id
-                MessageEcho.tag(item)?.let { completed += session to it }
+                completed += session to item.id.lowercase()
+                MessageEcho.tag(item)?.let { completed += session to it.lowercase() }
             }
         }
         while (completed.size > Limit) completed.remove(completed.first())
         active.forEach { record ->
+            if (record.closed) return@forEach
             val user = items.firstOrNull { matches(record, it) }
             user?.let { record.echoedUserSeq = it.seq }
             val after = record.echoedUserSeq
@@ -130,6 +153,20 @@ internal class MessageSendReceiptState(private val now: () -> Long = System::cur
     @Synchronized fun sessions(sessions: List<Session>) {
         val next = sessions.associate { it.key to RuntimeEvidence(it.status, it.agentState, it.stateSince, it.queued.orEmpty()) }
         for (session in sessions) {
+            val withdrawnIds = session.withdrawnQueuedIds.orEmpty()
+                .mapNotNull { it.trim().lowercase().takeIf(String::isNotEmpty) }
+                .toHashSet()
+            if (withdrawnIds.isNotEmpty()) {
+                for (id in withdrawnIds) completed += session.key to id
+                while (completed.size > Limit) completed.remove(completed.first())
+                records.values.filter { record ->
+                    record.session == session.key &&
+                        (record.clientId.lowercase() in withdrawnIds || record.operationId.lowercase() in withdrawnIds)
+                }.forEach {
+                    it.terminal = true
+                    it.closed = true
+                }
+            }
             val undeliveredIds = session.undelivered.orEmpty().mapTo(HashSet()) { it.id.lowercase() }
             if (undeliveredIds.isNotEmpty()) {
                 records.values.filter { record ->

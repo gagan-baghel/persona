@@ -3,35 +3,24 @@ package node
 import (
 	"context"
 	"log"
-	"slices"
-	"sync/atomic"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/hooks"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 )
 
-// A session started in plan mode goes on in one mode once its plan is approved, whichever surface approves it
-// (#3784): the mode its start named (session.start's plan_then, sessionState.PlanThen). Approved on Persona's card,
-// the hook's answer sets it (hooks.go). Approved in the terminal's own dialog, Claude Code applies the option picked
-// there; the node watches the footer from the moment the card is raised and moves the session to the recorded mode when it differs.
-
-// planThenOf is the mode to record for a start in mode with the asked-for plan_then: only for a plan-mode start, a
-// mode Persona knows, and not plan itself.
 func planThenOf(mode, then string) string {
-	if mode != "plan" || then == "" || then == "plan" || !slices.Contains(permissionModes, then) {
-		return ""
-	}
-	return then
+	return secgate.PlanThenOf(mode, then, permissionModes)
 }
-
-// planThenFlags are the extra claude flags of a plan-mode start that goes on in bypassPermissions: without one of them
-// that mode is not in the running session's shift+tab cycle, and neither the hook's setMode nor a later change can
-// reach it (argsCanBypass).
 func planThenFlags(mode, then string) string {
-	if planThenOf(mode, then) == proto.ModeBypass {
-		return " --allow-dangerously-skip-permissions"
+	return secgate.PlanThenFlags(mode, then, permissionModes)
+}
+func (n *Node) isDispatchReadonly(id string) bool {
+	if n.state != nil {
+		st, ok := n.state.get(id)
+		return ok && st.DispatchReadonly
 	}
-	return ""
+	return false
 }
 
 // planThen is the mode session id goes on in after its plan, "" when its start named none.
@@ -55,16 +44,12 @@ const planThenSet = 20 * time.Second
 
 // terminalDecided marks an ask whose question the terminal's own dialog answered: its card is withdrawn as dismissed
 // (decided on the computer), where a hook that merely went away is cancelled.
-type terminalDecided struct{ atomic.Bool }
+type terminalDecided = hooks.TerminalDecision
 
-type terminalDecidedKey struct{}
+type terminalDecidedKey = hooks.TerminalKey
 
-// planAfterTerminal follows a plan from the moment its card is raised. The plan dialog hides the TUI's footer; once
-// the footer is back, the terminal decided the plan (approved, or sent back), and decidedHere is called once so the
-// card that still waits is withdrawn. When the footer then shows a mode other than plan, the plan was approved there,
-// and a session whose start recorded a mode (planThen) is moved to it when the dialog picked another. A dialog still
-// in front (no footer) is waited out: a plan approved with "manually approve" is followed at once by a permission
-// dialog. The returned stop ends the watch: the card was answered, and its answer set the mode.
+// planAfterTerminal watches the TUI footer while a plan card is open: when the terminal decides the plan it calls
+// decidedHere once and moves the session to the recorded PlanThen mode if the terminal picked another.
 func (n *Node) planAfterTerminal(id string, decidedHere func()) (stop func()) {
 	want := n.planThen(id)
 	// Both read here, not in the goroutine: a test shortens them (fastPlanThen) and puts them back when it ends, which

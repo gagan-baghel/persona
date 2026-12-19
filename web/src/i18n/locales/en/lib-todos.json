@@ -5,6 +5,7 @@
   "unassigned": "Not on a to-do",
   "unassigned_hint": "On no to-do: opened yourself in a terminal, or started from Lark, the phone or elsewhere. Right-click a row (or its ⋯) › Link to to-do… to file one.",
   "context_title": "To-do · {title}",
+  "context_title_task": "Task · {title}",
   "decision_manual": "Added by hand",
   "decision_agent_question": "Answered in an agent's question",
   "decision_in_question": "Answered in a question from \"{title}\"",
@@ -26,8 +27,7 @@
   "orphaned_error": "closed after an error",
   "orphaned_closed": "closed",
   "orphaned_offline": "computer offline",
-  "create_unconfirmed": "The hub hasn't confirmed this create yet. Check its result before creating another one.",
-  "images_not_saved": "The hub didn't save the images. Your draft is still here; try again.",
-  "images_cleanup_failed": "The hub created a to-do without its images and couldn't remove it. Your draft is still here; check the to-do list.",
-  "images_unsupported": "This hub doesn't support to-do images. Update every assistant to add them."
+  "create_unconfirmed": "The Persona server hasn't confirmed this create yet. Check its result before creating another one.",
+  "images_not_saved": "The Persona server didn't save the images. Your draft is still here; try again.",
+  "images_cleanup_failed": "The Persona server created a to-do without its images and couldn't remove it. Your draft is still here; check the to-do list."
 }

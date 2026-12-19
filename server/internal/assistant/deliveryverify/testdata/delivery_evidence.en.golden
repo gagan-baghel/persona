@@ -1,0 +1,4 @@
+Delivery evidence (automatic; unverified is not a pass):
+- pr: mismatch — "The closeout says merged=yes, but the PR is open." [source: "https://github.com/example/project/pull/7"]
+- gate: mismatch — untrusted verifier summary "Build failed retry later" [source: "https://ci.example/run/1"] [untrusted verifier output: "exit=1"]
+- commit: verified — "Commit 0123456789ab exists and matches the relevant PR head or merge commit." [source: "node:machine-a"]

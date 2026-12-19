@@ -107,11 +107,14 @@ type SpeakerSource string
 
 const (
 	SpeakerSourceHub SpeakerSource = "hub"
+	// SpeakerSourceExtension marks a timeline imported through the explicitly scoped extension RPC. The extension
+	// supplies only raw cluster labels; the hub still assigns the stored speaker ids.
+	SpeakerSourceExtension SpeakerSource = "extension"
 )
 
 // Valid reports whether s is a known speaker timeline source.
 func (s SpeakerSource) Valid() bool {
-	return s == SpeakerSourceHub
+	return s == SpeakerSourceHub || s == SpeakerSourceExtension
 }
 
 // SpeakerSpan is a recording-seconds interval [start, end].

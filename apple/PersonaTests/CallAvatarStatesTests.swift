@@ -348,9 +348,13 @@ struct CallAvatarStatesTests {
         #expect(avatar.contains("let now = ticks ? context.date.timeIntervalSinceReferenceDate : nil"))
         #expect(avatar.contains("let step = speech.pose(look, at: now, level: level)"))
         let screen = try Self.code("Persona/Calls/CallScreen.swift")
-        #expect(screen.contains("CallScreenMiddle(call: call, state: state, page: height, covered: details != nil)"))
+        #expect(screen.contains("CallScreenMiddle(call: call, state: state, page: page.height, covered: covered, open: open)"))
+        #expect(screen.contains("let covered = details != nil"))
         #expect(screen.contains("CallScreenAvatar(call: call, size: size, covered: covered)"))
         #expect(screen.contains("size: size, covered: covered, interrupt:"))
+        // The avatar's box (#30533) stops the own picture's clock where the poster or the video covers it.
+        let stage = try Self.code("Persona/Calls/CallAvatarStage.swift")
+        #expect(stage.contains("CallScreenAvatar(call: call, size: ownSize(box), covered: covered || hidden, interrupts: false)"))
     }
 
     // MARK: The review: Low Power Mode as it is switched
@@ -439,7 +443,8 @@ struct CallAvatarStatesTests {
     }
 
     /// The call screen's line carries the row's words as its value and VoiceOver hears a decision waiting as it comes; the
-    /// avatar stays hidden from VoiceOver unless it is Interrupt Voice; the bar's face says its words within the bar's.
+    /// round head stays hidden from VoiceOver unless it is Interrupt Voice, and the avatar's box says its picture
+    /// (#29298, #30533); the bar's face says its words within the bar's.
     @Test func theWordsInTheSources() throws {
         let screen = try Self.code("Persona/Calls/CallScreen.swift")
         #expect(screen.contains("CallScreenStateLine(call: call, line: state.line)"))
@@ -448,6 +453,8 @@ struct CallAvatarStatesTests {
         #expect(screen.contains(".accessibilityLabel(state.avatar.barWords ?? \"\")"))
         let avatar = try Self.code("Persona/Calls/CallAvatar.swift")
         #expect(avatar.contains(".accessibilityHidden(!isButton)"))
+        let stage = try Self.code("Persona/Calls/CallAvatarStage.swift")
+        #expect(stage.contains("Text(\"Avatar Video [Call Screen]\")"))
     }
 
     // MARK: Mochi's call-only drawing
@@ -637,7 +644,7 @@ struct CallAvatarStatesTests {
         rig.shownName = " "
         #expect(rig.calls.urgentCallerName("call_mock") == "Persona")
         let page = try Self.code("Persona/Calls/UrgentCallView.swift")
-        let header = try #require(page.range(of: "private struct UrgentCallHeader"))
+        let header = try #require(page.range(of: "struct UrgentCallHeader: View"))
         let body = String(page[header.upperBound...].prefix(1400))
         #expect(body.contains("Text(verbatim: calls.urgentCallerName(session.id))") && body.contains("Text(\"Urgent Call\")"))
     }

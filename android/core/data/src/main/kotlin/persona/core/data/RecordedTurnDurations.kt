@@ -3,7 +3,7 @@ package persona.core.data
 import persona.core.contracts.Item
 
 internal val Item.startsRecordedTurn: Boolean
-    get() = (role == "user" && kind == "text" && queued != true) || wake == true
+    get() = !withdrawn && ((role == "user" && kind == "text" && queued != true) || wake == true)
 
 internal data class RecordedDuration(val seconds: Long, val seq: Int)
 

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -8,8 +10,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 // A direction's name and the leader's own progress (#3679). All ids and names are placeholders.
@@ -36,8 +41,6 @@ func TestDirectionNameOrder(t *testing.T) {
 		}
 	}
 }
-
-func (e *todoEventEnv) changedNames() []assistantwire.LeaderChangedEvent { return e.syncLeaders() }
 
 // The name is told with leader.changed, once per change; the owner's PUT and the secretary's tool set it; clearing
 // shows the fallback again; GET leaders lists it.
@@ -129,7 +132,7 @@ func TestLeaderProgress(t *testing.T) {
 	res, err := runJSON(t, e.s, "conv_lead_a", "leader_progress", map[string]any{
 		"reached": "侧栏分组上线并实测", "doing": "平板布局，卡在模拟器排队", "needs_you": "确认平板要不要双栏",
 		"links": []string{"https://example.com/pull/7", "https://example.com/pull/7", " https://example.com/doc "}})
-	if err != nil || !strings.Contains(res, "Reported as the direction") {
+	if err != nil || !strings.Contains(res, "Reported as the supervisor") {
 		t.Fatalf("progress: %s %v", res, err)
 	}
 	var got []assistantwire.LeaderReportEvent
@@ -158,4 +161,44 @@ func TestLeaderProgress(t *testing.T) {
 		t.Fatalf("kept: %+v", d)
 	}
 	_ = context.Background()
+}
+
+func TestUSM07SpaceProgress(t *testing.T) {
+	e := directionEnv(t, &memStore{})
+	s, ctx := e.s, t.Context()
+	setSettings(t, s, func(v *Settings) { v.Main = "conv_main" })
+	spaceSupervised(s, "space-alpha", "lead-space")
+	if _, err := s.toolLeaderProgress(ctx, "lead-space", []byte(`{"doing":"review sample"}`)); err != nil {
+		t.Fatal(err)
+	}
+	e.leaderTask("sample internal title", "lead-space")
+	snapshot := func() string { return s.Context(ctx, ContextParams{SessionID: "conv_main"}).Text }
+	if got := snapshot(); !strings.Contains(got, "space_slug=space-alpha") || !strings.Contains(got, "review sample") {
+		t.Fatal(got)
+	}
+	dirs, _ := s.briefDirections(ctx, time.Now(), s.lang(ctx), "")
+	if !slices.ContainsFunc(dirs, func(d prompts.BriefDirection) bool { return d.Scope == "space" && d.SpaceSlug == "space-alpha" }) {
+		t.Fatal(dirs)
+	}
+	privateSpace(s, "space-alpha")
+	if got := s.directionClearSnapshot(ctx, "server", "lead-space"); !strings.Contains(got, "sample internal title") {
+		t.Fatal(got)
+	}
+	if got := s.contextSnapshot(ctx, "lead-space", false, nil); strings.Contains(got, "sample internal title") {
+		t.Fatal("anonymous read exposed a private title")
+	}
+	if got, _ := s.contextSnapshotRev(ctx, "lead-space", false, false, false, false, "server", "lead-space", nil); !strings.Contains(got, "sample internal title") {
+		t.Fatal(got)
+	}
+	if got := snapshot(); strings.Contains(got, "review sample") || strings.Contains(got, "sample internal title") || !strings.Contains(got, "scope=space") || !strings.Contains(got, "open=1") {
+		t.Fatal(got)
+	}
+}
+
+func TestPrivatePlanBeyondTitleLimit(t *testing.T) {
+	row := planSnapshotRow(&TaskPlan{Tasks: []PlanTask{{Title: "A"}, {Title: "B"}, {Title: "C"}, {Title: "D"}, {Title: "E", Supervisor: "private"}}}, time.UTC)
+	got := livesnapshot.Visible(prompts.Snapshot{Plans: []prompts.SnapshotPlan{row}}, map[string]bool{"private": true}, nil)
+	if !slices.Equal(row.Titles, []string{"A", "B", "C"}) || len(got.Plans) != 0 {
+		t.Fatal(row, got.Plans)
+	}
 }

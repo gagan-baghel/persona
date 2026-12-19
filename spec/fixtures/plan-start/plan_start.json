@@ -48,6 +48,65 @@
           "reason": "continuation"
         }
       }
+    },
+    {
+      "name": "open plan with confirmed and suspected overlaps",
+      "expected": {
+        "start": {
+          "reason": "start_authorization",
+          "remember": [2],
+          "overlaps": [
+            {
+              "task_index": 0,
+              "certainty": "confirmed",
+              "todo_id": "todo_existing_1",
+              "todo_title": "Fix 7 SSTD bugs",
+              "todo_url": "/todos/todo_existing_1",
+              "todo_state": "working"
+            },
+            {
+              "task_index": 1,
+              "certainty": "suspected",
+              "todo_id": "todo_existing_2",
+              "todo_title": "Fix SSTD-007 & 010",
+              "todo_url": "/todos/todo_existing_2",
+              "todo_state": "waiting"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "open plan with needs_you and done overlap states and settled covered_by",
+      "expected": {
+        "start": {
+          "reason": "start_authorization",
+          "overlaps": [
+            {
+              "task_index": 0,
+              "certainty": "suspected",
+              "todo_id": "todo_existing_3",
+              "todo_title": "Await clarification",
+              "todo_url": "/todos/todo_existing_3",
+              "todo_state": "needs_you"
+            },
+            {
+              "task_index": 1,
+              "certainty": "suspected",
+              "todo_id": "todo_existing_4",
+              "todo_title": "Recently finished task",
+              "todo_url": "/todos/todo_existing_4",
+              "todo_state": "done"
+            }
+          ]
+        },
+        "covered_by": {
+          "todo_id": "todo_existing_1",
+          "todo_title": "Fix 7 SSTD bugs",
+          "todo_url": "/todos/todo_existing_1",
+          "auto": true
+        }
+      }
     }
   ]
 }

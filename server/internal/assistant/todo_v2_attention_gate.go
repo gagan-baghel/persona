@@ -8,54 +8,9 @@ import (
 	"time"
 	"weak"
 
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
-
-// todosV2QuietWindow is a parsed 24-hour local-time quiet range [startMin, endMin) in minutes since midnight (#16433).
-// When startMin > endMin the range spans midnight (e.g. "22:00-08:00").
-type todosV2QuietWindow struct {
-	startMin int
-	endMin   int
-}
-
-// parseTodosV2QuietHours parses a strict "HH:MM-HH:MM" 24-hour range with distinct start and end times.
-func parseTodosV2QuietHours(raw string) (todosV2QuietWindow, bool) {
-	raw = strings.TrimSpace(raw)
-	if len(raw) != 11 || raw[2] != ':' || raw[5] != '-' || raw[8] != ':' {
-		return todosV2QuietWindow{}, false
-	}
-	sh, ok1 := parseTwoDigits(raw[0], raw[1])
-	sm, ok2 := parseTwoDigits(raw[3], raw[4])
-	eh, ok3 := parseTwoDigits(raw[6], raw[7])
-	em, ok4 := parseTwoDigits(raw[9], raw[10])
-	if !ok1 || !ok2 || !ok3 || !ok4 {
-		return todosV2QuietWindow{}, false
-	}
-	if sh > 23 || sm > 59 || eh > 23 || em > 59 {
-		return todosV2QuietWindow{}, false
-	}
-	startMin := sh*60 + sm
-	endMin := eh*60 + em
-	if startMin == endMin {
-		return todosV2QuietWindow{}, false
-	}
-	return todosV2QuietWindow{startMin: startMin, endMin: endMin}, true
-}
-
-func parseTwoDigits(a, b byte) (int, bool) {
-	if a < '0' || a > '9' || b < '0' || b > '9' {
-		return 0, false
-	}
-	return int(a-'0')*10 + int(b-'0'), true
-}
-
-func (w todosV2QuietWindow) contains(t time.Time) bool {
-	cur := t.Hour()*60 + t.Minute()
-	if w.startMin < w.endMin {
-		return cur >= w.startMin && cur < w.endMin
-	}
-	return cur >= w.startMin || cur < w.endMin
-}
 
 type todosV2AttentionState struct {
 	mu         sync.Mutex
@@ -130,23 +85,20 @@ func (s *Service) todosV2AttentionBucket(n Notification) string {
 	return "global"
 }
 
-// applyTodosV2PushAttention applies user-configured todos_v2 quiet-hours and digest-window downgrades (#16433).
+// applyTodosV2PushAttention applies user-configured quiet hours and digest windows (#16433).
 // Cards, approvals, explicit notify_user pushes (Asked), and LevelP0 pushes are strictly immune and never downgraded.
 func (s *Service) applyTodosV2PushAttention(ctx context.Context, n *Notification) {
 	if s == nil || n == nil {
 		return
 	}
-	cfg := s.settings(ctx)
-	if !cfg.todosV2On() {
-		return
-	}
 	if cardPush(*n) || n.CardID != "" || n.Asked || n.Level == assistantwire.LevelP0 {
 		return
 	}
+	cfg := s.settings(ctx)
 	now := s.todosV2AttentionNow()
 	if qh := cfg.todosV2QuietHours(); qh != "" {
-		if win, ok := parseTodosV2QuietHours(qh); ok {
-			if win.contains(now.In(zoneOf(cfg.Timezone))) {
+		if win, ok := settings.ParseQuietHours(qh); ok {
+			if win.Contains(now.In(zoneOf(cfg.Timezone))) {
 				n.Level = cappedLevel(n.Kind, n.Level, assistantwire.LevelP2)
 				return
 			}

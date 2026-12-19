@@ -152,32 +152,3 @@ func TestBriefLeadersLongParkedAndStuckWait(t *testing.T) {
 		}
 	}
 }
-
-// The exact morning shape: 09:00 facts naming the previous evening 19:20 stamp and both blocker durations.
-func TestBriefLeadersMorningLineShape(t *testing.T) {
-	out := prompts.RenderBriefFacts(prompts.BriefFacts{Hours: 12, Leaders: []prompts.BriefLeader{{
-		Name: "基建", Open: 2, Stuck: 1, StuckWait: "2 天",
-		ParkedLong: 1, ParkedWait: "3 天",
-		UpdatedAt: "11-29 19:20", Reached: "方向小结：侧栏上线",
-	}}})
-	line := ""
-	for _, l := range strings.Split(out, "\n") {
-		if strings.Contains(l, "基建：") {
-			line = l
-		}
-	}
-	if line == "" {
-		t.Fatalf("leader line not rendered:\n%s", out)
-	}
-	for _, want := range []string{
-		"在办 2 件",
-		"卡住 1 件（最久 2 天）",
-		"长期外部搁置 1 件（最久 3 天）",
-		"主管最近小结（11-29 19:20）",
-		"方向小结：侧栏上线",
-	} {
-		if !strings.Contains(line, want) {
-			t.Fatalf("leader line missing %q\nline: %s", want, line)
-		}
-	}
-}

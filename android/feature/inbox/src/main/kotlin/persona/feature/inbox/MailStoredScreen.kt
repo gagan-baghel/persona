@@ -121,7 +121,7 @@ internal fun MailStoredScreen(repository: InboxRepository, route: MailRoute, nav
             JNotice(stringResource(offNotice), Modifier.padding(top = Tokens.Space.m))
         }
         item("item-state") {
-            JTextButton(stringResource(if (record.item.isDone) R.string.inbox_move_back else R.string.inbox_mail_mark_done), enabled = !busy, onClick = {
+            InboxStatusAction(stringResource(if (record.item.isDone) R.string.inbox_move_back else R.string.inbox_mail_mark_done), asText = true, enabled = !busy, onClick = {
                 busy = true
                 scope.launch {
                     try { repository.setDone(route.itemId, !record.item.isDone); repository.refresh(); error = null }

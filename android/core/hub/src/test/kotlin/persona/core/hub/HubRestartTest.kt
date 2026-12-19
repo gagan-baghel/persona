@@ -31,8 +31,9 @@ class HubRestartTest {
     @Test fun theSocketUrlCarriesTheResumePoint() {
         Fixture().use { fixture ->
             val base = "https://hub.example:8443/".toHttpUrl()
-            assertEquals("https://hub.example:8443/api/v1/ws?features=sessions_list%2Csessions_hierarchy%2Cextension_ui_stream_v1%2Capproval_mirrors%2Cpersona_contracts_v1%2Ctool_views%2Ccounts_view", (fixture.connection.socketUrl(base, null).toString()).zhAny())
-            assertEquals("https://hub.example:8443/api/v1/ws?features=sessions_list%2Csessions_hierarchy%2Cextension_ui_stream_v1%2Capproval_mirrors%2Cpersona_contracts_v1%2Ctool_views%2Ccounts_view&event_stream=s%201&event_seq=42",
+            val socket = "https://hub.example:8443/api/v1/ws?features=sessions_list%2Csessions_hierarchy%2Cextension_ui_stream_v1%2Capproval_mirrors%2Cpersona_contracts_v1%2Ctool_views%2Ccounts_view%2Cws_snapshot_pages_v1%2Cui_placements_v1%2Csession_live%2Ctodo_send_state"
+            assertEquals(socket, (fixture.connection.socketUrl(base, null).toString()).zhAny())
+            assertEquals("$socket&event_stream=s%201&event_seq=42",
                 (fixture.connection.socketUrl(base, "s 1" to 42L).toString()).zhAny())
         }
     }
@@ -41,7 +42,7 @@ class HubRestartTest {
         Fixture().use { fixture ->
             fixture.hello = { """{"type":"hello","hub_id":"test-hub","event_stream":"s1","event_seq":5,"resumed":false}""" }
             val first = fixture.start()
-            assertEquals("sessions_list,sessions_hierarchy,extension_ui_stream_v1,approval_mirrors,persona_contracts_v1,tool_views,counts_view", first.request.url.queryParameter("features"))
+            assertEquals("sessions_list,sessions_hierarchy,extension_ui_stream_v1,approval_mirrors,persona_contracts_v1,tool_views,counts_view,ws_snapshot_pages_v1,ui_placements_v1,session_live,todo_send_state", first.request.url.queryParameter("features"))
             assertNull(first.request.url.queryParameter("event_stream"))
             assertFalse(fixture.connection.resumed)
             assertEquals("s1" to 5L, (fixture.connection.resumePoint).zhAny())
@@ -190,6 +191,282 @@ class HubRestartTest {
         }
     }
 
+    @Test fun aBurstResumesAfterTheLastAcceptedBroadcast() = runBlocking {
+        Fixture().use { fixture ->
+            var last = 1L
+            fixture.replayHello { last }
+            val first = fixture.start()
+            fixture.reachable = false
+            for (seq in 2..900) first.receive("""{"event_seq":$seq,"type":"todos"}""")
+            fixture.scheduler.runCurrent()
+            val accepted = requireNotNull(fixture.connection.resumePoint).second
+            assertTrue("accepted through $accepted", accepted in 500L..899L)
+            last = 900L
+            fixture.reachable = true
+            fixture.pump(2_000)
+            val next = fixture.awaitSocket(2)
+            assertEquals(accepted.toString(), next.request.url.queryParameter("event_seq"))
+            assertTrue(fixture.connection.resumed)
+            for (seq in accepted + 1..last) next.receive("""{"event_seq":$seq,"type":"todos"}""")
+            fixture.pump(100)
+            assertEquals(last, fixture.connection.resumePoint?.second)
+        }
+    }
+
+    @Test fun slowDeliveryKeepsAcceptedBroadcastsAndReplaysTheFirstRefusedOne() = runBlocking {
+        blockedAcrossReconnect(400)
+    }
+
+    @Test fun a401BroadcastGapReplacesStaleDeliveryWithTheCurrentSnapshot() = runBlocking {
+        blockedAcrossReconnect(401)
+    }
+
+    private suspend fun blockedAcrossReconnect(gap: Int) {
+        Fixture().use { fixture ->
+            var last = 0L
+            fixture.replayHello { last }
+            val first = fixture.start()
+            val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val received = mutableListOf<Long>()
+            var snapshot: String? = null
+            var visible = 0L
+            var refreshes = 0
+            val collector = CoroutineScope(StandardTestDispatcher(fixture.scheduler)).launch {
+                fixture.connection.events.collect {
+                    if (it is persona.core.contracts.InteractionResolvedEvent) {
+                        visible = it.id.toLong()
+                        received += visible
+                        release.await()
+                    }
+                    if (it is persona.core.contracts.SessionsEvent) {
+                        val restored = it.sessions.single().sessionId
+                        snapshot = restored
+                        visible = restored.toLong()
+                    }
+                    if (it is persona.core.contracts.ErrorEvent && it.code == "ws_refresh_visible") refreshes++
+                }
+            }
+            try {
+                fixture.scheduler.runCurrent()
+                while (!first.cancelled && last < 1025L) {
+                    first.resolve(++last)
+                    fixture.scheduler.runCurrent()
+                }
+                val accepted = requireNotNull(fixture.connection.resumePoint).second
+                assertTrue("no overflow after $last broadcasts", first.cancelled)
+                last = accepted + gap
+                fixture.afterOpening = { socket ->
+                    val after = requireNotNull(socket.request.url.queryParameter("event_seq")).toLong()
+                    if (last - after <= 400) {
+                        for (seq in after + 1..last) socket.resolve(seq)
+                    } else {
+                        socket.receive("""{"type":"sessions","machine_id":"m","sessions":[{"machine_id":"m","session_id":"$last"}]}""")
+                    }
+                }
+                fixture.pump(2_000)
+                val next = fixture.awaitSocket(2)
+                assertEquals(accepted.toString(), next.request.url.queryParameter("event_seq"))
+                assertEquals(listOf(1L), received)
+                release.complete(Unit)
+                fixture.pump(100)
+                assertEquals(ConnectionState.Online, fixture.connection.state.value)
+                assertEquals(2, fixture.sockets.size)
+                assertEquals(last, fixture.connection.resumePoint?.second)
+                assertEquals(last, visible)
+                assertEquals(1, refreshes)
+                if (gap == 400) {
+                    assertTrue(fixture.connection.resumed)
+                    assertEquals((1L..last).toList(), received)
+                    assertNull(snapshot)
+                } else {
+                    assertFalse(fixture.connection.resumed)
+                    assertEquals(last.toString(), snapshot)
+                    assertTrue(received.size <= 2)
+                }
+            } finally { collector.cancel() }
+        }
+    }
+
+    @Test fun largeSnapshotsUseTheOnlineSocketOrRequestPagesWithoutReconnecting() = runBlocking {
+        Fixture().use { fixture ->
+            val socket = fixture.start()
+            val types = mutableListOf<String>()
+            val watcher = CoroutineScope(StandardTestDispatcher(fixture.scheduler)).launch {
+                fixture.connection.events.collect { types += (it as? persona.core.contracts.ErrorEvent)?.code ?: it::class.simpleName.orEmpty() }
+            }
+            try {
+                fixture.scheduler.runCurrent()
+                val prefix = """{"type":"items","machine_id":"m","session_id":"s","items":[],"padding":""""
+                socket.receive(prefix + "a".repeat(4 * 1024 * 1024 - prefix.length - 2) + "\"}")
+                fixture.scheduler.runCurrent()
+                socket.receive(prefix + "a".repeat(4 * 1024 * 1024) + "\"}")
+                fixture.scheduler.runCurrent()
+                socket.receive("""{"type":"error","code":"ws_items_page_required","machine_id":"m","session_id":"s"}""")
+                fixture.pump(100)
+                assertEquals(listOf("ItemsEvent", "ws_refresh_visible", "ws_items_page_required"), types)
+                assertEquals(1, fixture.sockets.size)
+                assertEquals(ConnectionState.Online, fixture.connection.state.value)
+                socket.fail()
+                fixture.pump(2_000)
+                fixture.awaitSocket(2)
+                assertEquals(ConnectionState.Online, fixture.connection.state.value)
+                assertEquals(1, types.count { it == "ItemsEvent" })
+            } finally { watcher.cancel() }
+        }
+    }
+
+    @Test fun aLegalFrameAtTheLimitWaitsForEarlierDeliveryInsteadOfReconnecting() = runBlocking {
+        Fixture().use { fixture ->
+            fixture.replayHello { 0 }
+            val socket = fixture.start()
+            val resume = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var snapshots = 0
+            val collector = CoroutineScope(StandardTestDispatcher(fixture.scheduler)).launch {
+                fixture.connection.events.collect {
+                    if (it is persona.core.contracts.TodosEvent) resume.await()
+                    if (it is persona.core.contracts.ItemsEvent) snapshots++
+                }
+            }
+            try {
+                fixture.scheduler.runCurrent()
+                repeat(2) {
+                    socket.receive("""{"type":"todos"}""")
+                    fixture.scheduler.runCurrent()
+                }
+                val prefix = """{"type":"items","machine_id":"m","session_id":"s","items":[],"padding":""""
+                socket.receive(prefix + "a".repeat(4 * 1024 * 1024 - prefix.length - 2) + "\"}")
+                fixture.scheduler.runCurrent()
+                assertFalse(socket.cancelled)
+                resume.complete(Unit)
+                fixture.pump(100)
+                assertEquals(1, snapshots)
+                assertEquals(1, fixture.sockets.size)
+                assertEquals(ConnectionState.Online, fixture.connection.state.value)
+            } finally { collector.cancel() }
+        }
+    }
+
+    @Test fun truncatedUnknownFrameRefreshesVisibleWindowsOnTheLiveSocket() = runBlocking {
+        Fixture().use { fixture ->
+            val socket = fixture.start()
+            val errors = mutableListOf<String?>()
+            val collector = CoroutineScope(StandardTestDispatcher(fixture.scheduler)).launch {
+                fixture.connection.events.collect { if (it is persona.core.contracts.ErrorEvent) errors += it.code }
+            }
+            try {
+                fixture.scheduler.runCurrent()
+                socket.receive("""{"type":"error","code":"ws_frame_unavailable","event_seq":2}""")
+                fixture.scheduler.runCurrent()
+                assertEquals(listOf("ws_refresh_visible", "ws_frame_unavailable"), errors)
+                assertEquals(ConnectionState.Online, fixture.connection.state.value)
+                assertEquals(1, fixture.sockets.size)
+            } finally { collector.cancel() }
+        }
+    }
+
+    @Test fun stalledLegacyReaderDisconnectsAndDeliversItsBoundaryAlertBeforeRecovery() = runBlocking {
+        Fixture().use { fixture ->
+            val first = fixture.start()
+            val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val alerts = mutableListOf<String?>()
+            val collector = CoroutineScope(StandardTestDispatcher(fixture.scheduler)).launch {
+                fixture.connection.events.collect {
+                    if (it is persona.core.contracts.TodosEvent) release.await()
+                    if (it is persona.core.contracts.NotifyEvent) alerts += it.id
+                }
+            }
+            fun notify(id: Int) = first.receive("""{"type":"notify","kind":"alert","id":"$id","machine_id":"","session_id":""}""")
+            val reader = java.util.concurrent.Executors.newSingleThreadExecutor()
+            try {
+                fixture.scheduler.runCurrent()
+                repeat(513) {
+                    first.receive("""{"type":"todos"}""")
+                    fixture.scheduler.runCurrent()
+                }
+                val attempted = java.util.concurrent.atomic.AtomicInteger()
+                val boundary = reader.submit {
+                    while (!first.cancelled && attempted.get() < 2_000) notify(attempted.getAndIncrement())
+                }
+                withTimeout(2_000) { while (attempted.get() < 500) delay(1) }
+                assertThrows(java.util.concurrent.TimeoutException::class.java) {
+                    boundary.get(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+                }
+                assertFalse(first.cancelled)
+                fixture.advance(10_001)
+                assertTrue("the stalled socket must close before the subscriber resumes", first.cancelled)
+                boundary.get(2, java.util.concurrent.TimeUnit.SECONDS)
+                assertNotEquals(ConnectionState.Online, fixture.connection.state.value)
+                release.complete(Unit)
+                fixture.pump(2_000)
+                fixture.awaitSocket(2)
+                assertEquals((0 until attempted.get()).map(Int::toString), alerts)
+                assertEquals(ConnectionState.Online, fixture.connection.state.value)
+            } finally {
+                release.complete(Unit)
+                fixture.scheduler.runCurrent()
+                reader.shutdownNow()
+                collector.cancel()
+            }
+        }
+    }
+
+    @Test fun readerDeadlineReleasesTheCallbackEvenWhenTheParserIsNotScheduled() = runBlocking {
+        Fixture().use { fixture ->
+            val first = fixture.start()
+            val received = mutableListOf<String?>()
+            val collector = CoroutineScope(StandardTestDispatcher(fixture.scheduler)).launch {
+                fixture.connection.events.collect { if (it is persona.core.contracts.NotifyEvent) received += it.id }
+            }
+            val reader = java.util.concurrent.Executors.newSingleThreadExecutor()
+            try {
+                fixture.scheduler.runCurrent()
+                repeat(512) { first.receive("""{"type":"todos"}""") }
+                reader.submit {
+                    first.receive("""{"type":"notify","kind":"alert","machine_id":"","session_id":"","id":"last"}""")
+                }.get(15, java.util.concurrent.TimeUnit.SECONDS)
+                assertTrue(first.cancelled)
+                assertEquals(ConnectionState.Connecting, fixture.connection.state.value)
+                fixture.scheduler.runCurrent()
+                fixture.pump(2_000)
+                fixture.awaitSocket(2)
+                assertEquals(listOf("last"), received)
+                assertEquals(ConnectionState.Online, fixture.connection.state.value)
+            } finally {
+                reader.shutdownNow()
+                collector.cancel()
+            }
+        }
+    }
+
+    @Test fun freshReplacementDrainsAcceptedLegacyEventsBeforeResyncing() = runBlocking {
+        Fixture().use { fixture ->
+            val first = fixture.start()
+            val resume = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val ids = mutableListOf<Long>()
+            val collector = CoroutineScope(StandardTestDispatcher(fixture.scheduler)).launch {
+                fixture.connection.events.collect {
+                    if (it is persona.core.contracts.InteractionResolvedEvent) {
+                        ids += it.id.toLong()
+                        resume.await()
+                    }
+                }
+            }
+            try {
+                fixture.scheduler.runCurrent()
+                for (id in 1L..600L) { first.resolve(id); fixture.scheduler.runCurrent() }
+                fixture.advance(10_001)
+                fixture.pump(2_000)
+                fixture.awaitSocket(2)
+                assertTrue(first.cancelled)
+                assertEquals(listOf(1L), ids)
+                resume.complete(Unit)
+                fixture.pump(200)
+                assertEquals((1L..600L).toList(), ids)
+                assertEquals(ConnectionState.Online, fixture.connection.state.value)
+            } finally { collector.cancel() }
+        }
+    }
+
     @Test fun aSlowEventSubscriberDoesNotStopTheConnectionFromReconnecting() = runBlocking {
         Fixture().use { fixture ->
             val first = fixture.start()
@@ -220,6 +497,35 @@ class HubRestartTest {
         Unit
     }
 
+    @Test fun aPeerWithoutPerDeviceReplayBackpressuresAndKeepsTheOrdinaryAlert() = runBlocking {
+        Fixture().use { fixture ->
+            fixture.hello = { """{"type":"hello","hub_id":"test-hub","features":["client_hello","ws_notify_replay_v1"]}""" }
+            val socket = fixture.start()
+            val resume = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val alerts = mutableListOf<String?>()
+            val collector = CoroutineScope(StandardTestDispatcher(fixture.scheduler)).launch {
+                fixture.connection.events.collect {
+                    if (it is persona.core.contracts.TodosEvent) resume.await()
+                    if (it is persona.core.contracts.NotifyEvent) alerts += it.id
+                }
+            }
+            try {
+                fixture.scheduler.runCurrent()
+                repeat(600) {
+                    socket.receive("""{"type":"todos"}""")
+                    fixture.scheduler.runCurrent()
+                }
+                socket.receive("""{"type":"notify","kind":"alert","machine_id":"","session_id":"","id":"one-alert"}""")
+                fixture.scheduler.runCurrent()
+                assertFalse(socket.cancelled)
+                resume.complete(Unit)
+                fixture.pump(100)
+                assertEquals(listOf("one-alert"), alerts)
+                assertEquals(1, fixture.sockets.size)
+            } finally { collector.cancel() }
+        }
+    }
+
     @Test fun aSocketThatStartsOverDropsWhatTheOldOneStillHadQueued() = runBlocking {
         Fixture().use { fixture ->
             val first = fixture.start()
@@ -242,6 +548,34 @@ class HubRestartTest {
             stuck.complete(Unit)
             fixture.pump(100)
             assertEquals(listOf("TodosEvent", "InboxEvent", "Hello"), got)
+        }
+        Unit
+    }
+
+    @Test fun aSocketThatStartsOverKeepsAnAcceptedReminderWhileDroppingStaleState() = runBlocking {
+        // #28878: a refetch on Online rebuilds the old socket's state, but no snapshot holds a reminder it already took.
+        Fixture().use { fixture ->
+            val first = fixture.start()
+            val stuck = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val got = mutableListOf<String>()
+            val watcher = CoroutineScope(StandardTestDispatcher(fixture.scheduler) + Job()).launch {
+                fixture.connection.events.collect { got += it::class.simpleName.orEmpty(); stuck.await() }
+            }
+            try {
+                fixture.scheduler.runCurrent()
+                first.receive("""{"event_seq":2,"type":"todos"}""")
+                first.receive("""{"event_seq":3,"type":"inbox"}""")
+                first.receive("""{"type":"notify","kind":"assistant","machine_id":"machine","session_id":"conversation","title":"Reminder","body":"Ready"}""")
+                first.receive("""{"event_seq":4,"type":"inbox"}""")
+                fixture.pump(100)
+                first.close(1001, "hub restarting")
+                fixture.pump(2_000)
+                fixture.awaitSocket(2)
+                assertFalse(fixture.connection.resumed)
+                stuck.complete(Unit)
+                fixture.pump(100)
+                assertEquals(listOf("TodosEvent", "InboxEvent", "NotifyEvent", "Hello"), got)
+            } finally { watcher.cancel() }
         }
         Unit
     }
@@ -381,6 +715,15 @@ class HubRestartTest {
         val scheduler = TestCoroutineScheduler()
         val sockets = mutableListOf<FakeSocket>()
         @Volatile var hello: () -> String = { """{"type":"hello","hub_id":"test-hub","features":[]}""" }
+        private var logHello: ((Request) -> String)? = null
+        fun replayHello(latest: () -> Long) {
+            logHello = { request ->
+                val after = request.url.queryParameter("event_seq")?.toLong()
+                val head = latest()
+                val resume = request.url.queryParameter("event_stream") == "s1" && after != null && head - after in 0L..400L
+                """{"type":"hello","hub_id":"test-hub","event_stream":"s1","event_seq":$head,"resumed":$resume,"notify_replay":true,"features":["client_hello","ws_notify_replay_v1"]}"""
+            }
+        }
         @Volatile var afterOpening: (FakeSocket) -> Unit = {}
         /** False: each socket fails as soon as it is opened (a hub not yet answering). */
         @Volatile var reachable = true
@@ -408,7 +751,7 @@ class HubRestartTest {
                     }
                     listener.onOpen(socket, Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                         .code(101).message("Switching Protocols").build())
-                    socket.receive(hello())
+                    socket.receive(logHello?.invoke(request) ?: hello())
                     afterOpening(socket)
                     return socket
                 }
@@ -456,8 +799,9 @@ class HubRestartTest {
 
     private class FakeSocket(val request: Request, private val listener: WebSocketListener) : WebSocket {
         val sent = mutableListOf<JsonObject>()
-        var cancelled = false
+        @Volatile var cancelled = false
         fun receive(text: String) = listener.onMessage(this, text)
+        fun resolve(seq: Long) = receive("""{"type":"interaction_resolved","id":"$seq","event_seq":$seq}""")
         fun fail() = listener.onFailure(this, IOException("connection reset"), null)
         override fun request() = request
         override fun queueSize() = 0L

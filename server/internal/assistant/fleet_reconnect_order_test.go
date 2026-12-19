@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -19,7 +21,7 @@ func TestFleetReconnectPreservesAnUnansweredAskUser(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		answer, toolErr = ft.s.toolAskUser(ctx, "mac", "conversation", []byte(`{"why_owner":"priority","questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}`))
+		answer, toolErr = ft.s.toolAskUser(ctx, "mac", "conversation", []byte(`{"prior_decision":"none","new_context":"new case","why_owner":"priority","questions":[{"recommend":"A","question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}`))
 	}()
 	defer func() { cancel(); <-done }()
 	ix := ft.waitPending(1)[0]

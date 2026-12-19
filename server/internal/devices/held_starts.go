@@ -597,17 +597,35 @@ func (d *Devices) heldStartCheck(ctx context.Context, m *Machine, machine string
 		h.mu.Lock()
 		var snap heldStartRow
 		has := false
+		revoke := false
 		if r := h.rowLocked(machine, seq); r != nil {
 			r.checking = false
+			revoke = r.CredentialID != "" && h.revoked[r.CredentialID] && !r.busy && !r.stale && r.State != db.HeldSending && r.Failure != db.HeldSignedOut
 			snap, has = *r, true
 		}
 		h.mu.Unlock()
+		if revoke {
+			d.heldStartFailRevoked(ctx)
+			h.mu.Lock()
+			if r := h.rowLocked(machine, seq); r != nil && r.Failure != db.HeldSignedOut {
+				snap, has = *r, true
+			} else {
+				has = false
+			}
+			h.mu.Unlock()
+		}
 		if broadcast && has {
 			d.pushHeldStartRow(snap)
 		}
 	}
+	isRevoked := func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		r := h.rowLocked(machine, seq)
+		return r != nil && r.CredentialID != "" && h.revoked[r.CredentialID]
+	}
 	if m == nil || !m.supportsStartOpID() {
-		if retried {
+		if retried && !isRevoked() {
 			d.heldStartUnconfirmed(ctx, machine, seq, true)
 			finishCheck(true)
 			return true
@@ -623,7 +641,9 @@ func (d *Devices) heldStartCheck(ctx context.Context, m *Machine, machine string
 		d.logf("[%s] held start %s status check failed: %v", machine, opID, err)
 		h.mu.Lock()
 		tries := 0
+		revoked := false
 		if r := h.rowLocked(machine, seq); r != nil {
+			revoked = r.CredentialID != "" && h.revoked[r.CredentialID]
 			if heldNotWritten(err) && !retried {
 				r.checked = time.Time{} // retry check once the computer reconnects
 			} else {
@@ -632,7 +652,7 @@ func (d *Devices) heldStartCheck(ctx context.Context, m *Machine, machine string
 			}
 		}
 		h.mu.Unlock()
-		if tries >= heldCheckTries {
+		if tries >= heldCheckTries && !revoked {
 			d.heldStartUnconfirmed(ctx, machine, seq, retried)
 		}
 		finishCheck(true)
@@ -661,7 +681,7 @@ func (d *Devices) heldStartCheck(ctx context.Context, m *Machine, machine string
 		return false
 	}
 	// StartStatusUnknown (or started without session_id): never blindly auto-retry.
-	if retried {
+	if retried && !isRevoked() {
 		d.heldStartUnconfirmed(ctx, machine, seq, true)
 	}
 	finishCheck(true)
@@ -748,7 +768,7 @@ func (d *Devices) heldStartDeliver(ctx context.Context, raw json.RawMessage, lan
 	defer cancel()
 	credID := call.Principal.ID
 	if call.Caller != nil && call.Caller.CredentialID != "" {
-		credID = call.Caller.CredentialID
+		credID = string(call.Caller.CredentialID)
 	}
 	if credID != "" {
 		d.heldStarts.mu.Lock()
@@ -966,7 +986,7 @@ func (d *Devices) heldStartFailRevoked(ctx context.Context) {
 	var rows []db.HeldOperation
 	for _, machineRows := range h.rows {
 		for _, r := range machineRows {
-			if r.CredentialID != "" && h.revoked[r.CredentialID] && !r.busy && !r.stale && r.State != db.HeldSending && r.Failure != db.HeldSignedOut {
+			if r.CredentialID != "" && h.revoked[r.CredentialID] && !r.taken() && !r.stale && r.State != db.HeldSending && r.Failure != db.HeldSignedOut {
 				r.busy = true
 				rows = append(rows, r.HeldOperation)
 			}

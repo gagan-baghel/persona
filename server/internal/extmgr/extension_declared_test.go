@@ -41,7 +41,7 @@ func TestDeclarativeKit(t *testing.T) {
 	if ts := out["templates"].([]any); len(ts) != 1 || ts[0].(map[string]any)["text"] != "只看提到我的。" {
 		t.Fatalf("%v", out)
 	}
-	skills := h.extensions.extensionSkills()
+	skills := h.extensions.extensionSkills("")
 	if len(skills) != 1 || skills[0].Name != "review" || string(skills[0].Files["SKILL.md"]) != "# review\n" {
 		t.Fatalf("%+v", skills)
 	}
@@ -54,7 +54,7 @@ func TestDeclarativeKit(t *testing.T) {
 			t.Fatalf("%s: %d %v", c, code, out)
 		}
 	}
-	if len(h.extensions.extensionSkills()) != 0 || strings.Contains(h.extensions.extensionInstructions(context.Background(), ""), "short sentences") {
+	if len(h.extensions.extensionSkills("")) != 0 || strings.Contains(h.extensions.extensionInstructions(context.Background(), ""), "short sentences") {
 		t.Fatal("switched off: not the assistant's any more")
 	}
 	if _, out := call(t, mux, "GET", "/api/v1/extensions/-/prompts", master, ""); len(out["prompts"].([]any)) != 0 {

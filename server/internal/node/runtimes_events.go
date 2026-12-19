@@ -12,48 +12,51 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/closeout"
+	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/writeboundary"
 )
 
-// newRuntimeHost creates a standalone RuntimeHost bound to n.runtimes without listening yet.
-func (n *Node) newRuntimeHost() *RuntimeHost {
-	rh := &RuntimeHost{reg: n.runtimes, path: n.runtimePath(), version: n.Version, logger: n.logger, autoCompanions: n.autoCompanions}
-	if rh.reg == nil {
-		rh.reg = newRuntimeRegistry()
+func (n *Node) modelQueuePane(id, pane, agent string) bool {
+	if agent != "claude" || pane == "" || n.hosts == nil || host.ParsePane(pane).Kind == host.Botmux || n.isAssistantSession(id) {
+		return false
 	}
-	if rh.reg.logf == nil && n.logger != nil {
-		rh.reg.logf = n.logger.Printf
-	}
-	return rh
+	h, _ := n.hosts.Pane(pane)
+	return h != nil && drivesScreen(h)
 }
 
-// listenRuntimeSocket gives n a runtime socket of its own, at runtimePath, for the connection it serves itself
-// (`--stdio` with no resident node: runtimehost.go). A resident node's Nodes share one instead.
-func (n *Node) listenRuntimeSocket(ctx context.Context) (*RuntimeHost, error) {
-	rh := n.newRuntimeHost()
-	n.runtimes = rh.reg
-	if err := rh.Listen(ctx); err != nil {
-		return nil, err
+// ModelQueue is owned by the node's Claude terminal path. Runtime rows keep the
+// capabilities negotiated with their own runtime.
+func (n *Node) terminalModelQueueRow(s *proto.Session) {
+	if s.SourceKind != "" || s.Assistant || s.Archived || s.IsSubagent || s.Starting ||
+		s.Status == proto.StatusOffline || !n.modelQueuePane(s.SessionID, s.PaneID, s.Agent) {
+		return
 	}
-	n.runtimeHost = rh
-	rh.attach(n)
-	return rh, nil
-}
-
-func (n *Node) runtimePath() string {
-	if n.runtimeSock != "" {
-		return n.runtimeSock
+	// The apply path refuses guests (model_switch.go): a guest row never advertises a queue that cannot be applied.
+	if isGuest, _, _, _, _ := n.guestSessionInfoFast(s.SessionID, s.Cwd); isGuest {
+		return
 	}
-	return RuntimeSocketPath()
+	caps := proto.SessionCapabilities{Read: true, Send: true, Interrupt: true, Approve: true, Terminal: true}
+	if s.Capabilities != nil {
+		caps = *s.Capabilities
+	}
+	if caps.Send && (caps.Model == nil || *caps.Model) {
+		caps.ModelQueue = true
+		s.Capabilities = &caps
+	}
 }
 
 // runtimeEvent takes a runtime's push for the hub (its list is the host's: RuntimeHost.event).
@@ -77,8 +80,27 @@ func (n *Node) runtimeEvent(h *runtimeConn, event string, params json.RawMessage
 		n.runtimeUsageWindows(h, params, time.Now())
 	case proto.EventModeSet:
 		var e proto.ModeSetEvent
-		if json.Unmarshal(params, &e) == nil && n.runtimes.owns(h, e.SessionID) && n.peer != nil {
-			_ = n.peer.Notify(proto.EventModeSet, params)
+		if json.Unmarshal(params, &e) == nil && n.runtimes.owns(h, e.SessionID) {
+			if pending, ok := h.takePendingPlanMode(e.SessionID); ok {
+				if !n.applyAgyPlanApprovedMode(h, e.SessionID, pending, e.To) {
+					return
+				}
+				if n.peer != nil && pending.actor != nil && e.From != e.To {
+					_ = n.peer.Notify(proto.EventModeSet, proto.ModeSetEvent{
+						SessionID: e.SessionID,
+						From:      e.From,
+						To:        e.To,
+						Actor:     pending.actor,
+					})
+				}
+				return
+			}
+			if h.agent() == agyAgent {
+				return
+			}
+			if n.peer != nil {
+				_ = n.peer.Notify(proto.EventModeSet, params)
+			}
 		}
 	case "session.items":
 		var p struct {
@@ -102,10 +124,12 @@ func (n *Node) runtimeEvent(h *runtimeConn, event string, params json.RawMessage
 			last = max(last, *p.ToSeq)
 		}
 		n.runtimes.pushed(p.SessionID, last, p.History, p.FromSeq != nil && *p.FromSeq == 0)
+		n.runtimeUserInputsFlights.invalidate(p.SessionID)
 		if n.peer != nil {
 			raw := n.echoedRaw(p.SessionID, params, "items") // echo.go
 			raw = n.toolViews.attachRaw(p.SessionID, raw, "items", true)
 			raw = n.ttft.annotateRaw(p.SessionID, raw, "items", true)
+			raw = markTextLangRaw(raw, "items")
 			_ = n.peer.Notify("session.items", raw)
 		}
 	case "session.delta":
@@ -117,15 +141,26 @@ func (n *Node) runtimeEvent(h *runtimeConn, event string, params json.RawMessage
 			return
 		}
 		n.runtimes.agyWorkDelta(h, p.SessionID)
+		// TTFT is turn telemetry, not live-reply fan-out: record it even when the hub is absent or the delta is suppressed.
+		if p.Text != "" {
+			n.ttft.firstToken(p.SessionID, time.Now(), "")
+		}
 		if n.peer == nil {
 			return
 		}
-		if p.Text != "" {
-			n.ttft.firstToken(p.SessionID, time.Now(), "")
+		// Antigravity's ACP stream is live replies like Claude's (#26900): the machine's switch for the engine settles
+		// whether its text goes out at all, and, as for a Claude session's live text (livereply.go), only a session the
+		// hub watches is told: a chat nobody has open gets no full text. Its turns' presence above is kept either way.
+		// The companion can end already published text after unwatch or after the switch turns off. Forward the empty
+		// boundary so the hub clears its retained text before a later subscription.
+		if h.agent() == agyAgent && p.Text != "" && (n.live.agyOff.Load() || !n.runtimes.watchedOn(h, p.SessionID)) {
+			return
 		}
 		n.deltaMu.Lock()
 		_ = n.peer.Notify("session.delta", params)
 		n.deltaMu.Unlock()
+	case "session.live":
+		n.runtimeLiveEvent(h, params)
 	case "interaction.cancel":
 		if n.peer != nil {
 			_ = n.peer.Notify("interaction.cancel", params)
@@ -138,12 +173,60 @@ func normalizeRuntimeSessions(h *runtimeConn, list []proto.Session) []proto.Sess
 	return normalizeRuntimeRows(h, list, h.runtimePreviews())
 }
 
+func (n *Node) normalizeRuntimeSessionsWithForkDenied(h *runtimeConn, list []proto.Session, forkDenied map[string]bool) []proto.Session {
+	return n.normalizeRuntimeRowsWithForkDenied(h, list, h.runtimePreviews(), forkDenied)
+}
+
+// runtimeForkDenied extracts session IDs whose runtime row explicitly set capabilities.fork=false.
+func runtimeForkDenied(raw json.RawMessage) map[string]bool {
+	var snap struct {
+		Sessions []struct {
+			ID           string `json:"session_id"`
+			Capabilities *struct {
+				Fork *bool `json:"fork"`
+			} `json:"capabilities"`
+		} `json:"sessions"`
+	}
+	if json.Unmarshal(raw, &snap) != nil {
+		return nil
+	}
+	var denied map[string]bool
+	seen := make(map[string]bool, len(snap.Sessions))
+	for _, row := range snap.Sessions {
+		if seen[row.ID] {
+			continue
+		}
+		seen[row.ID] = true
+		if row.Capabilities != nil && row.Capabilities.Fork != nil && !*row.Capabilities.Fork {
+			if denied == nil {
+				denied = map[string]bool{}
+			}
+			denied[row.ID] = true
+		}
+	}
+	return denied
+}
+
 // normalizeRuntimeRows keeps the sessions a runtime may list (valid ids, once each) and fills what the apps expect:
 // the agent and its label, the space kind (the runtime's id). It works in place: the rows kept are list's first ones,
 // in list's own array, the rest cleared, so list is the caller's to give up. Rows share read-only capabilities when equal.
 func normalizeRuntimeRows(h *runtimeConn, list []proto.Session, preview func(id, text string) string) []proto.Session {
+	return (*Node)(nil).normalizeRuntimeRowsWithForkDenied(h, list, preview, nil)
+}
+
+func (n *Node) normalizeRuntimeRowsWithForkDenied(h *runtimeConn, list []proto.Session, preview func(id, text string) string, forkDenied map[string]bool) []proto.Session {
+	var prevUpdated map[string]time.Time
+	hasZeroUpdated := slices.ContainsFunc(list, func(s proto.Session) bool { return s.UpdatedAt.IsZero() })
 	h.mu.Lock()
 	rt, agent, label, caps, daemon := h.hello.Runtime, h.hello.Agent, h.hello.Name, h.hello.Caps, h.daemon != ""
+	if hasZeroUpdated && len(h.sessions) > 0 {
+		prevUpdated = make(map[string]time.Time, len(h.sessions))
+		for _, prev := range h.sessions {
+			if !prev.UpdatedAt.IsZero() {
+				prevUpdated[prev.SessionID] = prev.UpdatedAt
+			}
+		}
+	}
 	h.mu.Unlock()
 	if agent == "" {
 		agent = rt
@@ -151,9 +234,10 @@ func normalizeRuntimeRows(h *runtimeConn, list []proto.Session, preview func(id,
 	if label == "" {
 		label = rt
 	}
+	noSendReason := label + " 没有开放从手机发消息"
 	readOnly := ""
 	if !caps.Send {
-		readOnly = label + " 没有开放从手机发消息"
+		readOnly = noSendReason
 	}
 	// A row names the workspace it is in only for an engine runtime whose workspaces are the catalog's
 	// (runtimeworkspaces.go): the apps tie the session to that catalog row by it. Any other runtime's workspace_id is no
@@ -186,6 +270,11 @@ func normalizeRuntimeRows(h *runtimeConn, list []proto.Session, preview func(id,
 			continue
 		}
 		seen[s.SessionID] = true
+		// Preserve a runtime's wait as a blocked turn before clearing the
+		// manager-owned state and count. A follow-up must not cancel its card.
+		if s.Status == proto.StatusWorking && (s.State == proto.StateNeedsYou || s.PendingInteractions > 0) {
+			s.Status = proto.StatusBlocked
+		}
 		s.MachineID, s.State, s.PendingInteractions = "", "", 0 // the hub's to fill
 		// Started from Persona is the runtime's word for a session the hub started through it (Paseo keeps it on the
 		// agent's label, #8130): it outlives a node restart in the middle of a start, which the manager then adopts
@@ -193,6 +282,13 @@ func normalizeRuntimeRows(h *runtimeConn, list []proto.Session, preview func(id,
 		// or another user's: never. The node's own record of a start says so too (decorateState).
 		s.StartedByPersona = s.StartedByPersona && !daemon
 		s.Assistant = false
+		// Older companions (for example an un-restarted Antigravity runtime) omit is_subagent on
+		// built-in subagents spawned inside an assistant directory, marking only agent_introduced=true
+		// without started_by_persona. Normalize them as subagents so they leak into neither assistant
+		// conversation lists nor top-level Agents lists, Live Activity, or completion pushes.
+		if !s.IsSubagent && s.AgentIntroduced() && !s.StartedByPersona && identity.IsAssistantDir(s.Cwd) {
+			s.IsSubagent = true
+		}
 		// Of the hierarchy (docs/protocol/protocol.md "Session hierarchy") the runtime says when the session began
 		// (started_at); what it folds under and the rollup are the manager's, the parent a blocked child asks for the
 		// node's (below), from what a daemon's own node named (daemons.go) when the row names no other.
@@ -220,9 +316,15 @@ func normalizeRuntimeRows(h *runtimeConn, list []proto.Session, preview func(id,
 		// What a runtime declared, never more: no terminal, no attach, cards always answerable (they are its own asks).
 		s.SourceKind, s.SourceInstanceID, s.SourceThreadID, s.ParentThreadID = proto.SourceRuntime, rt, "", ""
 		s.SetQuotaScope("") // this node owns the scope it publishes
-		if s.TurnErrorKind == proto.TurnErrorUsageLimit && !daemon && s.Launcher != "" {
-			scope := runtimeQuotaScope(rt, s.Launcher)
-			s.SetQuotaScope(scope)
+		if agy && n != nil && n.state != nil {
+			if state, ok := n.state.personaStart(s.SessionID); ok && state.Launcher != "" {
+				s.Launcher = state.Launcher
+			}
+		}
+		if agy && strings.HasPrefix(s.Launcher, agyProfilePrefix) {
+			s.SetQuotaScope(proto.AgyAccountScope(s.Launcher, ""))
+		} else if s.TurnErrorKind == proto.TurnErrorUsageLimit && !daemon && s.Launcher != "" {
+			s.SetQuotaScope(n.runtimeQuotaScope(rt, s.Launcher))
 		}
 		if rt == paseoRuntimeID || rt == cindyRuntimeID || rt == t3codeRuntimeID || rt == orcaRuntimeID && !daemon {
 			// An engine host, though no terminal (#2576). Orca's chats (orcabridge.go) are its engine's too: the apps ask
@@ -234,7 +336,7 @@ func normalizeRuntimeRows(h *runtimeConn, list []proto.Session, preview func(id,
 		// Rename and rewind (#6294) are for the runtime's own top-level sessions, not a sub-Agent's row: a "<session>@<id>"
 		// is an agent inside a session, not one the runtime lists, and a session another one started folds under it.
 		sub := s.IsSubagent || strings.Contains(s.SessionID, subagentSep)
-		// A row may narrow what the runtime declared for its own session: its rewind, its modes and its model (what the
+		// A row may narrow what the runtime declared for its own session: sending, rewind, modes and model (what the
 		// agent behind it can do: Paseo's providers differ, and Paseo changes nothing of an agent it keeps archived,
 		// #8133). Only a row may offer to restore the files with a rewind. A row that says nothing keeps what the runtime
 		// declared (an older bridge's rows).
@@ -242,6 +344,13 @@ func normalizeRuntimeRows(h *runtimeConn, list []proto.Session, preview func(id,
 		if s.Capabilities != nil {
 			own = *s.Capabilities
 		}
+		// An explicit read-only reason and read capability distinguish this restriction from older rows whose
+		// capabilities only describe another feature and whose Send field is consequently the zero value.
+		rowReadOnly := readOnly
+		if caps.Send && own.Read && !own.Send && s.ReadOnlyReason != "" {
+			rowReadOnly = noSendReason
+		}
+		canSend := caps.Send && rowReadOnly == ""
 		keeps := func(c *bool) bool { return c == nil || *c }
 		rewind := caps.Rewind && !sub && keeps(own.Rewind)
 		rewindCode := rewind && own.RewindCode != nil && *own.RewindCode
@@ -252,27 +361,34 @@ func normalizeRuntimeRows(h *runtimeConn, list []proto.Session, preview func(id,
 			s.Efforts = nil
 		}
 		// The permission modes it lists for an agent that is not Claude Code (#8261) go with its modes too, and only where
-		// the apps' Claude Code chips do not stand (claudeModes) — except Antigravity (agy), which keeps capabilities.modes
-		// true while advertising a narrower permission_modes subset when a native mode (such as auto) is unavailable.
+		// the apps' Claude Code chips do not stand (claudeModes) — except Antigravity (agy) and Cursor (cursor), which keep
+		// capabilities.modes true while advertising a narrower permission_modes subset when a native mode (such as auto) is
+		// unavailable.
 		claudeModes := modes && runtimeModes(caps.Modes, rt, agent, s)
 		permissionModes := own.PermissionModes
-		if !modes || (claudeModes && s.Agent != agyAgent && agent != agyAgent) {
+		if !modes || (claudeModes && s.Agent != agyAgent && agent != agyAgent && s.Agent != cursorAgent && agent != cursorAgent) {
 			permissionModes = 0
 		}
-		rowCaps := proto.SessionCapabilities{Read: true, Send: caps.Send, Interrupt: caps.Interrupt, Approve: true,
-			A2AWakeOnSend:     caps.Send && own.A2AWakeOnSend && !sub && !s.Archived,
+		rowCaps := proto.SessionCapabilities{Read: true, Send: canSend, Interrupt: caps.Interrupt, Approve: true,
+			A2AWakeOnSend:     canSend && own.A2AWakeOnSend && !sub && !s.Archived,
 			SupervisionPolicy: caps.Assistant && caps.SupervisionPolicy && !sub,
 			Close:             capBool(caps.Close), Rename: capBool(caps.Rename && !sub), Modes: capBool(claudeModes),
-			Rewind: capBool(rewind), RewindCode: capBool(rewindCode), EditInPlace: rewind, Fork: caps.Fork && !sub,
+			Rewind: capBool(rewind), RewindCode: capBool(rewindCode), EditInPlace: rewind, Fork: caps.Fork && !sub && forkTarget(s) && !forkDenied[s.SessionID],
 			QueueEdit: capBool(caps.QueueEdit && !sub), QueueSendNow: capBool(caps.QueueSendNow && !sub),
 			Model:           capBool(caps.Modes && caps.Model && keeps(own.Model) && !strings.Contains(s.SessionID, subagentSep)),
-			PermissionModes: permissionModes}
+			PermissionModes: permissionModes,
+			StopCause:       own.StopCause}
+		if own.StopCause != "" {
+			h.setStopCause(s.SessionID, own.StopCause)
+		} else if s.Status == proto.StatusWorking {
+			h.clearStopCause(s.SessionID)
+		}
 		if s.Capabilities = capsByValue[rowCaps]; s.Capabilities == nil {
 			s.Capabilities = new(proto.SessionCapabilities)
 			*s.Capabilities = rowCaps
 			capsByValue[rowCaps] = s.Capabilities
 		}
-		s.ReadOnlyReason, s.Attached, s.CodexRoute, s.CodexRouteNote = readOnly, false, "", ""
+		s.ReadOnlyReason, s.Attached, s.CodexRoute, s.CodexRouteNote = rowReadOnly, false, "", ""
 		// The pane is the engine's to show (pi.go joins it with the engine's pane), not part of the runtime's row.
 		if s.PaneID != "" && validPane(s.PaneID) {
 			panes[s.SessionID] = s.PaneID
@@ -298,11 +414,18 @@ func normalizeRuntimeRows(h *runtimeConn, list []proto.Session, preview func(id,
 		default:
 			s.Status = proto.StatusUnknown
 		}
+		if s.Archived && s.Status == proto.StatusDone {
+			s.Status = proto.StatusIdle
+		}
 		if s.Title == "" && s.Cwd != "" {
 			s.Title = filepath.Base(s.Cwd)
 		}
 		if s.UpdatedAt.IsZero() {
-			s.UpdatedAt = time.Now().UTC()
+			if prev := prevUpdated[s.SessionID]; !prev.IsZero() {
+				s.UpdatedAt = prev
+			} else {
+				s.UpdatedAt = time.Now().UTC()
+			}
 		}
 		s.UpdatedAt = s.UpdatedAt.UTC()
 		if bd := s.ContextBreakdown().Sanitized(); bd != nil {
@@ -315,6 +438,9 @@ func normalizeRuntimeRows(h *runtimeConn, list []proto.Session, preview func(id,
 		}
 		s.LastText = preview(s.SessionID, s.LastText)
 		runtimeLastText(&s)
+		if s.Archived {
+			s.Asks, s.AsksRead = "", true
+		}
 		s.Plan = runtimePlan(s.Plan)
 		runtimeWork(&s, agy, preview)
 		out = append(out, s)
@@ -351,22 +477,46 @@ func (n *Node) runtimeWatch(h *runtimeConn, id string, since int) error {
 // interaction (one with an id the runtime chose or a tool call id) answers with code node_gone: the runtime asks the
 // next node with the same id.
 func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMessage) (any, error) {
+	// Decode interaction via RawMessage rather than embedding proto.Interaction:
+	// (*proto.Interaction).UnmarshalJSON (#19406) would otherwise promote onto an
+	// outer struct and silently drop sibling fields such as permission_mode.
 	var p struct {
-		Interaction proto.Interaction `json:"interaction"`
+		Interaction json.RawMessage `json:"interaction"`
 		// TimeoutSeconds: how long the runtime waits at most (default: the hook timeout).
 		TimeoutSeconds int `json:"timeout_seconds"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, fmt.Errorf("bad interaction: %w", err)
 	}
-	ix := p.Interaction
+	var ix proto.Interaction
+	var ixMeta struct {
+		PermissionMode  string `json:"permission_mode"`
+		EnforceReadonly bool   `json:"enforce_readonly"`
+	}
+	if len(p.Interaction) > 0 {
+		if err := json.Unmarshal(p.Interaction, &ix); err != nil {
+			return nil, fmt.Errorf("bad interaction: %w", err)
+		}
+		if err := json.Unmarshal(p.Interaction, &ixMeta); err != nil {
+			return nil, fmt.Errorf("bad interaction: %w", err)
+		}
+	}
 	switch ix.Kind {
-	case proto.IxQuestion, proto.IxPlan, proto.IxPermission:
+	case proto.IxQuestion, proto.IxPlan, proto.IxPermission, proto.IxElicitation:
 	default:
 		return nil, fmt.Errorf("unsupported interaction kind %q", ix.Kind)
 	}
+	// Folded-call permissions (#23568): a runtime permission card for a folded meta-call
+	// (persona_tool_call / persona_call) must present the real inner tool and
+	// arguments. The card title/risk class and the AlwaysKeys computed below all
+	// read ix, so canonicalize once here; the shared pure mapping also backs the
+	// CC hook, tool-view correlation and Codex live-tool reader.
+	canonicalizeFoldInteraction(&ix)
 	if !n.runtimes.owns(h, ix.SessionID) {
 		return nil, fmt.Errorf("session %s is not listed by this runtime", ix.SessionID)
+	}
+	if err := n.awaitStateLoaded(ctx); err != nil {
+		return proto.Resolution{Dismiss: true}, nil
 	}
 	assistantSid := ix.SessionID
 	s, hasRow := h.row(ix.SessionID)
@@ -377,15 +527,27 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 			if parent, _, ok := splitRuntimeChild(ix.SessionID); ok && n.isAssistantSession(parent) {
 				isAsstSession = true
 				assistantSid = parent
+			} else if hasRow {
+				if parent := cmp.Or(s.ParentSessionID, s.AskingParentSessionID()); parent != "" && n.isAssistantSession(parent) {
+					isAsstSession = true
+					assistantSid = parent
+				}
 			}
 		}
 	} else {
-		if hasRow && identity.IsAssistantDir(s.Cwd) {
+		if hasRow && identity.IsAssistantDir(s.Cwd) && !s.IsAssistantSubagent() {
 			isAsstSession = true
 		} else if parent, _, ok := splitRuntimeChild(ix.SessionID); ok {
-			if ps, ok := h.row(parent); ok && identity.IsAssistantDir(ps.Cwd) {
+			if ps, ok := h.row(parent); ok && identity.IsAssistantDir(ps.Cwd) && !ps.IsAssistantSubagent() {
 				isAsstSession = true
 				assistantSid = parent
+			}
+		} else if hasRow {
+			if parent := cmp.Or(s.ParentSessionID, s.AskingParentSessionID()); parent != "" {
+				if ps, ok := h.row(parent); ok && identity.IsAssistantDir(ps.Cwd) && !ps.IsAssistantSubagent() {
+					isAsstSession = true
+					assistantSid = parent
+				}
 			}
 		}
 	}
@@ -423,16 +585,41 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 			return proto.Resolution{Dismiss: true}, nil
 		}
 		if ix.Kind == proto.IxPermission {
-			inboxBaseCwd := execCwd
+			inboxRawCwd := ix.Cwd
+			var inboxBases []string
 			badRawCwd := false
-			if rawCwd != "" {
-				var resolvedCwds []string
-				resolvedCwds, badRawCwd = n.resolveInboxBaseDir(rawCwd, sessionCwd)
-				if !badRawCwd && len(resolvedCwds) > 0 {
-					inboxBaseCwd = resolvedCwds[0]
+			if inboxRawCwd != "" {
+				inboxBases, badRawCwd = n.resolveInboxBaseDir(inboxRawCwd, sessionCwd)
+			}
+			if len(inboxBases) == 0 && execCwd != "" {
+				inboxBases = []string{execCwd}
+			}
+			if len(inboxBases) == 0 {
+				inboxBases = []string{""}
+			}
+			if !badRawCwd {
+				for _, base := range inboxBases {
+					if n.inboxRuntimePermissionMemoryDenied(ix.ToolName, ix.ToolInput, base, sessionCwd) {
+						return proto.Resolution{
+							Allow:   proto.Bool(false),
+							Reason:  "inbox_memory_deny",
+							Message: inboxMemoryWriteRefusal,
+						}, nil
+					}
 				}
 			}
-			if badRawCwd || (rawCwd != "" && n.inboxSecretPathDeniedWithMode(rawCwd, sessionCwd, false)) || n.inboxRuntimePermissionSecretDenied(ix.ToolName, ix.ToolInput, inboxBaseCwd) {
+			secretDenied := badRawCwd || (inboxRawCwd != "" && n.inboxSecretPathDeniedWithMode(inboxRawCwd, sessionCwd, false))
+			if !secretDenied {
+				// Its own spilled tool outputs are the one thing an Antigravity conversation reads in the policy folder (#24923).
+				ownSteps := inboxOwnStepsFor(h.id(), ix.SessionID, ix.ToolName)
+				for _, base := range inboxBases {
+					if n.inboxRuntimePermissionSecretDeniedFor(ownSteps, ix.ToolName, ix.ToolInput, base) {
+						secretDenied = true
+						break
+					}
+				}
+			}
+			if secretDenied {
 				return proto.Resolution{
 					Allow:   proto.Bool(false),
 					Reason:  "inbox_secret_deny",
@@ -487,6 +674,11 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 	}
 	now := time.Now().UTC()
 	ix.MachineID, ix.Screen, ix.Dialog, ix.Secret, ix.OutwardWrite, ix.DecisionClass, ix.EditableText, ix.SenderOptions, ix.DefaultSender = "", "", nil, false, false, "", "", nil, ""
+	ix.LintReport, ix.DraftSHA256 = nil, ""
+	ix.GatedCommand, ix.ReadOnlyCommand, ix.MessagePreview = nil, false, nil
+	ix.LoopPathsVerified, ix.WorkspaceWriteVerified = false, false
+	ix.ContextView = nil
+	ix = ix.WithoutQuestionBodies()
 	if isAsstSession {
 		if sessionCwd != "" && execCwd != "" {
 			ix.Cwd = identity.CardCwd(sessionCwd, execCwd)
@@ -515,9 +707,38 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 	// a dismiss: a dismiss reached the runtime before it heard the hub was gone (detach), and the Paseo bridge took a
 	// Codex or ACP card, which has no tool call id, for one the user handed back (#8128).
 	ix.Resumable = ownID || ix.ToolUseID != ""
-	if h.assistantEnvironment() && ix.Kind == proto.IxPermission && strings.EqualFold(ix.ToolName, "Bash") && isAsstSession {
-		if res, handled, err := n.runtimeAssistantCommandGate(ctx, ix, assistantSid, sessionCwd, execCwd, hasRow, s); handled || err != nil {
+	if h.agent() == agyAgent && (ix.Kind == proto.IxPermission || ix.Kind == proto.IxPlan) &&
+		(ixMeta.EnforceReadonly || n.isDispatchReadonly(ix.SessionID) || (assistantSid != "" && n.isDispatchReadonly(assistantSid))) {
+		return n.runtimeDispatchReadonlyDecision(ctx, ix, cmp.Or(assistantSid, ix.SessionID), cmp.Or(execCwd, st.Cwd), st.Cwd)
+	}
+	if h.assistantEnvironment() && isAsstSession && (ix.Kind == proto.IxPermission || ix.Kind == proto.IxPlan) &&
+		writeboundary.ToolKind(ix.ToolName) == "file" {
+		decision := n.fileBoundaryDecision(ctx, assistantSid, execCwd, ix.ToolName, ix.ToolInput, nil)
+		if decision.Action() == writeboundary.Confirm && ix.Kind == proto.IxPlan {
+			ix.AlwaysKeys, ix.AlwaysLabel = nil, "" // the plan confirmation covers its artifact write
+		} else if res, handled, err := n.resolveWriteBoundary(ctx, ix, decision); handled {
 			return res, err
+		}
+		if decision.Action() == writeboundary.Allow && ix.Kind == proto.IxPermission && ixMeta.PermissionMode != proto.ModePlan {
+			return proto.Resolution{Allow: proto.Bool(true)}, nil
+		}
+	}
+	if h.assistantEnvironment() && ix.Kind == proto.IxPermission && strings.EqualFold(ix.ToolName, "Bash") && isAsstSession {
+		requestMode := ""
+		if rt == agyRuntimeID && ix.SessionID == assistantSid {
+			requestMode = ixMeta.PermissionMode
+		}
+		if res, handled, err := n.runtimeAssistantCommandGate(ctx, ix, assistantSid, sessionCwd, execCwd, hasRow, s, requestMode); handled || err != nil {
+			return res, err
+		}
+	}
+	if ix.ContinueApprovalID != "" {
+		return proto.Resolution{Dismiss: true}, nil
+	}
+	if ix.Kind == proto.IxPlan {
+		if planGuest, _, _, _, _ := n.guestSessionInfo(ix.SessionID, cmp.Or(sessionCwd, ix.Cwd)); planGuest {
+			h.clearPendingPlanMode(ix.SessionID)
+			return proto.Resolution{Dismiss: true}, nil
 		}
 	}
 	res, ok, err := n.ask(ctx, ix)
@@ -528,22 +749,145 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 		return nil, err
 	}
 	if !ok {
+		if ix.Kind == proto.IxPlan {
+			h.clearPendingPlanMode(ix.SessionID)
+		}
 		return proto.Resolution{Dismiss: true}, nil
+	}
+	if ix.Kind == proto.IxPlan && h.agent() == agyAgent && !h.isDaemon() && !strings.Contains(ix.SessionID, subagentSep) {
+		if isGuest, _, _, _, _ := n.guestSessionInfo(ix.SessionID, cmp.Or(sessionCwd, ix.Cwd)); isGuest {
+			h.clearPendingPlanMode(ix.SessionID)
+			return proto.Resolution{Dismiss: true}, nil
+		}
+		approved := ctx.Err() == nil && !res.Dismiss && ((res.Approve != nil && *res.Approve) || (res.Allow != nil && *res.Allow))
+		if approved && n.agyPlanModeAllowed(ix.SessionID, res.Mode) {
+			h.notePendingPlanMode(ix.SessionID, res.Mode, res.ModeActor)
+		} else {
+			h.clearPendingPlanMode(ix.SessionID)
+			if res.Mode != "" && !n.agyPlanModeAllowed(ix.SessionID, res.Mode) {
+				res.Mode = ""
+			}
+		}
+	}
+	isGuestCard, _, _, _, _ := n.guestSessionInfo(ix.SessionID, cmp.Or(sessionCwd, ix.Cwd))
+	if !isGuestCard && assistantSid != "" && assistantSid != ix.SessionID {
+		isGuestCard, _, _, _, _ = n.guestSessionInfo(assistantSid, cmp.Or(sessionCwd, ix.Cwd))
+	}
+	if isGuestCard {
+		res.Always = false
+		res.Mode = ""
 	}
 	return res, nil
 }
 
+// agyPlanModeAllowed reports whether mode is a valid non-plan target mode for an Antigravity ExitPlanMode approval,
+// respecting Guest lock-down and Inbox mode restrictions (and nil-state lightweight nodes).
+func (n *Node) agyPlanModeAllowed(id, mode string) bool {
+	if id == "" || mode == "" || mode == proto.ModePlan || !slices.Contains(permissionModes, mode) {
+		return false
+	}
+	if isGuest, _, _, _, _ := n.guestSessionInfo(id, ""); isGuest {
+		return false
+	}
+	if n.state != nil {
+		if n.assistantOrigin(id) == originInbox && (mode == "auto" || mode == proto.ModePlan) {
+			return false
+		}
+	}
+	return true
+}
+
+// applyAgyPlanApprovedMode persists the settled permission mode reported by the Antigravity companion after
+// applySessionOptions succeeds on an approved ExitPlanMode card. Only the exact requested mode—or an auto->bypassPermissions
+// fallback for non-Inbox, non-Guest sessions—is accepted so a runtime cannot escalate beyond what the user approved.
+func (n *Node) applyAgyPlanApprovedMode(h *runtimeConn, id string, pending pendingPlanMode, applied string) bool {
+	if h == nil || h.agent() != agyAgent || h.isDaemon() || id == "" || strings.Contains(id, subagentSep) {
+		return false
+	}
+	if !n.agyPlanModeAllowed(id, applied) {
+		return false
+	}
+	degraded := false
+	switch {
+	case applied == pending.requested:
+	case pending.requested == "auto" && applied == proto.ModeBypass:
+		if isGuest, _, _, _, _ := n.guestSessionInfo(id, ""); isGuest {
+			return false
+		}
+		if n.state != nil && n.assistantOrigin(id) == originInbox {
+			return false
+		}
+		degraded = true
+	default:
+		return false
+	}
+	n.setRuntimeModeAck(id, h, applied) // the runtime reported it applies the approved plan's mode (#25843)
+	if n.state != nil && n.isAssistantSession(id) {
+		n.noteModes(id, applied, "")
+		n.persistModes(id, applied, "", true)
+		n.setAutoDegraded(id, degraded)
+		n.notifySessionsSoon()
+		return true
+	}
+	n.setAutoDegraded(id, degraded)
+	if n.state != nil {
+		n.state.update(id, func(st *sessionState) bool {
+			if st.AppMode == applied && st.AutoDegraded == degraded {
+				return false
+			}
+			st.AppMode = applied
+			st.AutoDegraded = degraded
+			return true
+		})
+	}
+	if n.state != nil {
+		n.publishSessionsSoon()
+	}
+	return true
+}
+
 var truncatedCommandNoteRe = lazyre.New(`\n…（已截断，共 [0-9]+ 字节）$`)
+
+func (n *Node) runtimeDispatchReadonlyDecision(ctx context.Context, ix proto.Interaction, sid, cwd, stCwd string) (proto.Resolution, error) {
+	if ix.Kind == proto.IxPlan {
+		return proto.Resolution{
+			Allow:   proto.Bool(false),
+			Reason:  "gate_rule",
+			Message: i18n.T(i18n.From(ctx), "node-dispatch-readonly.deny_plan_mode", i18n.Args{"subject": "ExitPlanMode"}),
+		}, nil
+	}
+	classify := n.dispatchReadonlyClassifier(ctx, sid, func() string { return stCwd })
+	v := secgate.EvaluateWithServer(ix.ToolName, ix.MCPServerName, ix.ToolInput, cwd, classify, n.dir, identity.DataDir(n.home))
+	if v.Allowed {
+		return proto.Resolution{Allow: proto.Bool(true)}, nil
+	}
+	return proto.Resolution{
+		Allow:   proto.Bool(false),
+		Reason:  "gate_rule",
+		Message: i18n.T(i18n.From(ctx), "node-dispatch-readonly."+v.Code, i18n.Args{"subject": v.Subject}),
+	}, nil
+}
 
 // runtimeAssistantCommandGate runs a local assistant_environment runtime's Bash command through Persona's shared
 // Lark/command gate (larkCheck) before ordinary permission prompting: classified reads auto-allow, writes confirm on
 // the phone and issue one-use gateProxy grants, and configured or exfiltration rules deny. Truncated or empty commands
-// fail closed to ordinary confirmation. Non-gated commands auto-allow only for non-guest sessions in bypass mode.
-func (n *Node) runtimeAssistantCommandGate(ctx context.Context, ix proto.Interaction, session, sessionCwd, execCwd string, hasRow bool, s proto.Session) (any, bool, error) {
+// fail closed to ordinary confirmation. Non-gated commands auto-allow only for non-guest sessions in bypass mode;
+// guest sessions still enforce gate deny rules and explicit card confirmations, but never auto-allow.
+func (n *Node) runtimeAssistantCommandGate(ctx context.Context, ix proto.Interaction, session, sessionCwd, execCwd string, hasRow bool, s proto.Session, requestMode string) (any, bool, error) {
 	var bashIn struct {
 		Command string `json:"command"`
 	}
 	if json.Unmarshal(ix.ToolInput, &bashIn) != nil || strings.TrimSpace(bashIn.Command) == "" || truncatedCommandNoteRe.MatchString(bashIn.Command) {
+		// A reported command that could not be verified never receives an
+		// ordinary fallback approval while the main boundary is active.
+		gateIx := ix
+		gateIx.SessionID = session
+		gateIx.AlwaysKeys, gateIx.AlwaysLabel = nil, ""
+		decision := n.fileBoundaryDecision(ctx, session, execCwd, "Bash", nil, nil)
+		if decision.Action() != writeboundary.Pass {
+			res, _, err := n.resolveWriteBoundary(ctx, gateIx, decision.AsDenied())
+			return res, true, err
+		}
 		return nil, false, nil
 	}
 	if identity.InSpace(sessionCwd) || (hasRow && (s.Space != "" || identity.InSpace(s.Cwd))) {
@@ -572,8 +916,16 @@ func (n *Node) runtimeAssistantCommandGate(ctx context.Context, ix proto.Interac
 	if err != nil {
 		return nil, true, err
 	}
+	isGuest, _, _, _, _ := n.guestSessionInfo(session, sessionCwd)
+	nonGuest := !isGuest
 	switch out.decision {
 	case "allow":
+		if ix.ContinueApprovalID != "" && out.approvalID != string(ix.ContinueApprovalID) {
+			return proto.Resolution{Dismiss: true}, true, nil
+		}
+		if !nonGuest && out.card.Kind != proto.LarkThroughCard {
+			return nil, false, nil
+		}
 		if editable && out.editedText != "" && out.editedText != original {
 			card := out.card
 			if card.InteractionID == "" {
@@ -583,18 +935,25 @@ func (n *Node) runtimeAssistantCommandGate(ctx context.Context, ix proto.Interac
 				return proto.Resolution{Allow: proto.Bool(false), Message: err.Error(), Reason: "gate_rule"}, true, nil
 			}
 		}
-		return proto.Resolution{Allow: proto.Bool(true), Message: out.reason}, true, nil
+		return proto.Resolution{Allow: proto.Bool(true), ApprovalID: out.approvalID, Message: out.reason}, true, nil
 	case "deny":
 		if out.pending {
 			return proto.Resolution{Dismiss: true, Pending: true, ApprovalID: out.approvalID, Message: out.reason}, true, nil
 		}
 		if out.dismiss {
-			return proto.Resolution{Dismiss: true, ApprovalID: out.approvalID, Message: out.reason}, true, nil
+			return proto.Resolution{Dismiss: true, ApprovalID: out.approvalID, Reason: out.reasonCode, Message: out.reason}, true, nil
 		}
 		if out.userDenied {
 			return proto.Resolution{Allow: proto.Bool(false), Message: out.userNote}, true, nil
 		}
-		return proto.Resolution{Allow: proto.Bool(false), Message: out.reason, Reason: "gate_rule"}, true, nil
+		reason := "gate_rule"
+		if out.reasonCode == assistantWriteBoundaryReason {
+			reason = out.reasonCode
+		}
+		return proto.Resolution{Allow: proto.Bool(false), Message: out.reason, Reason: reason}, true, nil
+	}
+	if ix.ContinueApprovalID != "" {
+		return proto.Resolution{Dismiss: true}, true, nil
 	}
 	mode, _ := n.modesOf(session)
 	rowMode := ""
@@ -602,7 +961,11 @@ func (n *Node) runtimeAssistantCommandGate(ctx context.Context, ix proto.Interac
 		rowMode = s.PermissionMode
 	}
 	isInbox := n.assistantOrigin(session) == originInbox
-	nonGuest := n.guestOf(session) == nil
+	// Antigravity's inventory push can lag behind the permission request after a mode change. A request's own
+	// bypass mode can replace the inventory mode only when the node also has the conversation in bypass.
+	if !isInbox && requestMode != "" && (requestMode != proto.ModeBypass || mode == proto.ModeBypass) {
+		rowMode = requestMode
+	}
 	nodeBypass := mode == proto.ModeBypass && (rowMode == "" || rowMode == proto.ModeBypass)
 	rowFallbackBypass := !isInbox && (mode == "" || mode == "auto") && rowMode == proto.ModeBypass
 	if nonGuest && (nodeBypass || rowFallbackBypass) {
@@ -618,11 +981,24 @@ func (n *Node) runtimeAlwaysKeys(h *runtimeConn, rt string, ix *proto.Interactio
 	keepAlways := h.hello.Caps.KeepAlways
 	remoteCap := h.hello.Caps.RemoteAgent
 	h.mu.Unlock()
-	if !keepAlways || ix.Kind != proto.IxPermission {
+	if ix.Kind != proto.IxPermission {
 		return nil
 	}
-	// Remote-agent runtimes and sessions with latched RemoteAgent confirm-writes posture never get hub AlwaysKeys,
-	// even if caps.keep_always and always_label are present.
+	// Remote-agent runtimes, guest sessions, and sessions with latched RemoteAgent confirm-writes posture never get
+	// hub AlwaysKeys, even if caps.keep_always and always_label are present.
+	if isGuest, _, _, _, _ := n.guestSessionInfo(assistantSid, ix.Cwd); isGuest {
+		ix.AlwaysLabel = ""
+		return nil
+	}
+	if ix.SessionID != assistantSid {
+		if isGuest, _, _, _, _ := n.guestSessionInfo(ix.SessionID, ix.Cwd); isGuest {
+			ix.AlwaysLabel = ""
+			return nil
+		}
+	}
+	if !keepAlways {
+		return nil
+	}
 	if remoteCap || h.remoteAgent() || n.isRemoteSession(assistantSid) || (ix.SessionID != assistantSid && n.isRemoteSession(ix.SessionID)) {
 		if isAsstSession {
 			ix.AlwaysLabel = ""
@@ -645,6 +1021,9 @@ func (n *Node) runtimeAlwaysKeys(h *runtimeConn, rt string, ix *proto.Interactio
 	}
 	if strings.TrimSpace(ix.AlwaysLabel) == "" || toolName == "" || len(ix.Fields) > 0 || inSpace {
 		return nil
+	}
+	if rt == cursor.ECursorACPRuntimeID {
+		return cursor.ECursorACPAlwaysKeys(toolName, ix.ToolInput, ix.Cwd, n.home, n.assistantOrigin(assistantSid))
 	}
 	if strings.EqualFold(toolName, "Bash") && n.assistantOrigin(assistantSid) == originInbox {
 		return nil

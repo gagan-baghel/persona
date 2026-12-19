@@ -43,6 +43,9 @@ func (c *testOutboundConnector) SendOutbound(ctx context.Context, req connector.
 }
 
 func TestExtmgrOutboundPrepareFanoutOrderTimeoutAndSanitization(t *testing.T) {
+	if outboundPrepareTimeout != 8*time.Second {
+		t.Fatalf("default outboundPrepareTimeout = %v, want 8s", outboundPrepareTimeout)
+	}
 	prevTimeout := outboundPrepareTimeout
 	outboundPrepareTimeout = 150 * time.Millisecond
 	t.Cleanup(func() { outboundPrepareTimeout = prevTimeout })
@@ -742,14 +745,17 @@ func TestExtmgrOutboundPrepareTwoPhaseConflictsSanitizationTimeoutAndPanic(t *te
 		if len(res.Options) != 3 {
 			t.Fatalf("options = %+v, want 3", res.Options)
 		}
-		if res.Options[0].Connector != "larkcli" || !res.Options[0].Disabled || !strings.Contains(res.Options[0].UnavailableReason, "timed out") || res.Options[0].DispatchTarget != "" {
+		if res.Options[0].Connector != "larkcli" || !res.Options[0].Disabled || !strings.Contains(res.Options[0].UnavailableReason, "timed out") || res.Options[0].DispatchTarget != "oc_example_shared_budget" {
 			t.Fatalf("slow phase2 option = %+v", res.Options[0])
 		}
-		if res.Options[1].Connector != "phase2fail" || !res.Options[1].Disabled || res.Options[1].DispatchTarget != "" {
+		if res.Options[1].Connector != "phase2fail" || !res.Options[1].Disabled || res.Options[1].DispatchTarget != "oc_example_shared_budget" {
 			t.Fatalf("failing phase2 option = %+v", res.Options[1])
 		}
 		if res.Options[2].Connector != "plugok" || res.Options[2].Disabled || res.Options[2].DispatchTarget != "700123456" {
 			t.Fatalf("healthy phase1 option = %+v", res.Options[2])
+		}
+		if len(res.CanonicalTargets) != 1 || res.CanonicalTargets[0] != "oc_example_shared_budget" {
+			t.Fatalf("CanonicalTargets = %v, want [oc_example_shared_budget]", res.CanonicalTargets)
 		}
 	})
 
@@ -1001,5 +1007,444 @@ func TestExtmgrOutboundSendReplyFieldsAndInputGuards(t *testing.T) {
 	}
 	if plug.sendCalls.Load() != callsBefore {
 		t.Fatalf("connector sendCalls rose from %d to %d on invalid inputs", callsBefore, plug.sendCalls.Load())
+	}
+}
+
+func TestExtmgrOutboundPrepareConnectorFilterReplyPreviewAndThreadGuard(t *testing.T) {
+	reg := connector.NewRegistry(nil)
+
+	var (
+		larkCalls   atomic.Int32
+		pluginCalls atomic.Int32
+	)
+	larkConn := &testOutboundConnector{
+		id:   "larkcli",
+		name: "Lark via lark-cli",
+		caps: []connector.Capability{connector.CapOutboundSend},
+		prepareFn: func(_ context.Context, req connector.OutboundPrepare) (connector.OutboundPrepareResult, error) {
+			larkCalls.Add(1)
+			if req.Target == "oc_example_group" {
+				return connector.OutboundPrepareResult{
+					Supported:    true,
+					ReplyPreview: "Phase2 preview must not win",
+					Options: []connector.OutboundOption{{
+						OptionKey:      "bot",
+						Label:          "Bot (lark-cli)",
+						Identity:       connector.OutboundIdentityBot,
+						ChatScope:      connector.OutboundChatScopeGroup,
+						ResolvedTarget: "oc_example_group",
+						ResolvedName:   "Example Group",
+					}},
+				}, nil
+			}
+			return connector.OutboundPrepareResult{
+				Supported: true,
+				Options: []connector.OutboundOption{{
+					OptionKey:         "bot",
+					Label:             "Bot (lark-cli)",
+					Identity:          connector.OutboundIdentityBot,
+					Disabled:          true,
+					UnavailableReason: "needs oc_ target",
+				}},
+			}, nil
+		},
+	}
+	plugConn := &testOutboundConnector{
+		id:   "plugone",
+		name: "Example Plugin",
+		caps: []connector.Capability{connector.CapOutboundSend},
+		prepareFn: func(_ context.Context, req connector.OutboundPrepare) (connector.OutboundPrepareResult, error) {
+			pluginCalls.Add(1)
+			if req.ReplyTo == "disabled_reply" {
+				return connector.OutboundPrepareResult{
+					Supported:       true,
+					CanonicalTarget: "oc_example_group",
+					ReplyPreview:    "Disabled option preview must not leak",
+					Options: []connector.OutboundOption{{
+						OptionKey:         "user",
+						Label:             "Me (Example)",
+						Identity:          connector.OutboundIdentityUser,
+						Disabled:          true,
+						UnavailableReason: "reply target mismatch",
+					}},
+				}, nil
+			}
+			return connector.OutboundPrepareResult{
+				Supported:       true,
+				CanonicalTarget: "oc_example_group",
+				ReplyPreview:    "\x1b[31mAlice\x1b[0m: Ship \u202e\r\nnow? " + strings.Repeat("z", 220),
+				Options: []connector.OutboundOption{{
+					OptionKey:      "user",
+					Label:          "Me (Example)",
+					Identity:       connector.OutboundIdentityUser,
+					ChatScope:      connector.OutboundChatScopeGroup,
+					ResolvedTarget: req.Target,
+					ResolvedName:   "Example Group",
+				}},
+			}, nil
+		},
+	}
+	for _, c := range []connector.Connector{larkConn, plugConn} {
+		if err := reg.Add(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := &Manager{connectors: reg}
+
+	// 1. ReplyInThread without ReplyTo fails closed before invoking any connector.
+	if _, err := m.outboundPrepare(context.Background(), assistantwire.InboxOutboundPrepareParams{
+		Channel:       "lark",
+		Target:        "741234567890",
+		Text:          "Reply text",
+		ReplyInThread: true,
+	}); err == nil {
+		t.Fatal("expected error when reply_in_thread is true without reply_to")
+	}
+	if larkCalls.Load() != 0 || pluginCalls.Load() != 0 {
+		t.Fatalf("invalid reply_in_thread called connectors: lark=%d plug=%d", larkCalls.Load(), pluginCalls.Load())
+	}
+
+	// 2. Single-connector filter touches ONLY the named connector and skips phase 2.
+	filtered, err := m.outboundPrepare(context.Background(), assistantwire.InboxOutboundPrepareParams{
+		Connector: "larkcli",
+		Channel:   "larkcli",
+		Target:    "oc_example_group",
+		Text:      "Standing check",
+	})
+	if err != nil || len(filtered.Options) != 1 || filtered.Options[0].Connector != "larkcli" {
+		t.Fatalf("filtered prepare = %+v, err=%v", filtered, err)
+	}
+	if pluginCalls.Load() != 0 {
+		t.Fatalf("connector filter invoked non-matching plugin %d times", pluginCalls.Load())
+	}
+	// ReplyPreview must remain empty when ReplyTo is empty.
+	if filtered.ReplyPreview != "" {
+		t.Fatalf("ReplyPreview leaked without reply_to: %q", filtered.ReplyPreview)
+	}
+
+	// 3. Verified phase-1 connector populates sanitized ReplyPreview; phase-2 connector never overwrites it.
+	res, err := m.outboundPrepare(context.Background(), assistantwire.InboxOutboundPrepareParams{
+		Channel: "lark",
+		Target:  "741234567890",
+		Text:    "Looks good",
+		ReplyTo: "7499999991",
+	})
+	if err != nil {
+		t.Fatalf("prepare with reply_to failed: %v", err)
+	}
+	if res.ReplyPreview == "" || !strings.HasPrefix(res.ReplyPreview, "Alice: Ship now?") {
+		t.Fatalf("unexpected ReplyPreview: %q", res.ReplyPreview)
+	}
+	if strings.ContainsAny(res.ReplyPreview, "\x1b\r\n") || strings.ContainsRune(res.ReplyPreview, '\u202e') {
+		t.Fatalf("unsanitized control/BiDi in ReplyPreview: %q", res.ReplyPreview)
+	}
+	if len([]rune(res.ReplyPreview)) > maxOutboundReplyPreviewRunes+1 {
+		t.Fatalf("ReplyPreview rune length = %d, want <= %d", len([]rune(res.ReplyPreview)), maxOutboundReplyPreviewRunes+1)
+	}
+
+	// 4. Disabled phase-1 connector and phase-2 peer must NOT leak ReplyPreview.
+	resDisabled, err := m.outboundPrepare(context.Background(), assistantwire.InboxOutboundPrepareParams{
+		Channel: "lark",
+		Target:  "741234567890",
+		Text:    "Looks good",
+		ReplyTo: "disabled_reply",
+	})
+	if err != nil {
+		t.Fatalf("prepare disabled_reply failed: %v", err)
+	}
+	if resDisabled.ReplyPreview != "" {
+		t.Fatalf("disabled/phase-2 connector leaked ReplyPreview: %q", resDisabled.ReplyPreview)
+	}
+}
+
+func TestExtmgrOutboundPreparePass1Hardening(t *testing.T) {
+	// 1. No CapOutboundSend connectors -> HasCapOutboundSend is false.
+	mEmpty := &Manager{connectors: connector.NewRegistry(nil)}
+	emptyRes, err := mEmpty.outboundPrepare(context.Background(), assistantwire.InboxOutboundPrepareParams{
+		Channel: "larkcli", Target: "oc_example_group", Text: "hi",
+	})
+	if err != nil || emptyRes.HasCapOutboundSend || len(emptyRes.CanonicalTargets) != 0 {
+		t.Fatalf("empty prepare = %+v, err=%v", emptyRes, err)
+	}
+
+	// 2. Leading '-' CLI flag injection rejected in target, reply_to, source_account, and canonical_target.
+	reg := connector.NewRegistry(nil)
+	plugA := &testOutboundConnector{
+		id: "pluga", name: "Plug A", caps: []connector.Capability{connector.CapOutboundSend},
+		prepareFn: func(_ context.Context, req connector.OutboundPrepare) (connector.OutboundPrepareResult, error) {
+			if req.Target == "741234567890" {
+				return connector.OutboundPrepareResult{
+					Supported:       true,
+					CanonicalTarget: "oc_secret_alias_1",
+					Options: []connector.OutboundOption{{
+						OptionKey: "acct:1", Label: "Me\u200b\ufeff\U000E0041", Identity: connector.OutboundIdentityUser,
+						ChatScope: connector.OutboundChatScopeGroup, ResolvedTarget: req.Target, ResolvedName: "Group\u200bOne",
+					}},
+				}, nil
+			}
+			return connector.OutboundPrepareResult{
+				Supported:       true,
+				CanonicalTarget: "--chat-id=oc_evil",
+				Options: []connector.OutboundOption{{
+					OptionKey: "acct:1", Label: "Me", Identity: connector.OutboundIdentityUser,
+					ChatScope: connector.OutboundChatScopeGroup, ResolvedTarget: req.Target, ResolvedName: "Group",
+				}},
+			}, nil
+		},
+	}
+	plugB := &testOutboundConnector{
+		id: "plugb", name: "Plug B", caps: []connector.Capability{connector.CapOutboundSend},
+		prepareFn: func(_ context.Context, req connector.OutboundPrepare) (connector.OutboundPrepareResult, error) {
+			if req.Target == "741234567890" {
+				return connector.OutboundPrepareResult{
+					Supported:       true,
+					CanonicalTarget: "oc_secret_alias_2", // conflicts with plugA -> skips phase 2
+					Options: []connector.OutboundOption{{
+						OptionKey: "acct:2", Label: "Me B", Identity: connector.OutboundIdentityUser,
+						ChatScope: connector.OutboundChatScopeGroup, ResolvedTarget: req.Target, ResolvedName: "Group One",
+					}},
+				}, nil
+			}
+			return connector.OutboundPrepareResult{Supported: false}, nil
+		},
+	}
+	if err := reg.Add(plugA); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Add(plugB); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{connectors: reg}
+
+	for _, bad := range []assistantwire.InboxOutboundPrepareParams{
+		{Channel: "lark", Target: "--chat-id=oc_evil", Text: "hi"},
+		{Channel: "lark", Target: "--help", Text: "hi"},
+		{Channel: "lark", Target: "oc_ok", Text: "hi", ReplyTo: "--all"},
+		{Channel: "lark", Target: "oc_ok", Text: "hi", SourceAccount: "--profile=prod"},
+	} {
+		if _, err := m.outboundPrepare(context.Background(), bad); err == nil {
+			t.Fatalf("expected leading-dash refusal for %+v", bad)
+		}
+	}
+	for _, badSend := range []assistantwire.InboxOutboundSendParams{
+		{Connector: "pluga", OptionKey: "acct:1", RequestKey: "rk1", Channel: "lark", Target: "--chat-id=oc_evil", Text: "hi"},
+		{Connector: "pluga", OptionKey: "acct:1", RequestKey: "rk2", Channel: "lark", Target: "oc_ok", Text: "hi", ReplyTo: "--help"},
+	} {
+		res, err := m.outboundSend(context.Background(), badSend)
+		if err != nil || res.Outcome != connector.OutboundOutcomeRefused {
+			t.Fatalf("expected refused for leading-dash send %+v, got %+v err=%v", badSend, res, err)
+		}
+	}
+
+	// 3. Conflicting phase-1 canonical targets still surface ALL sanitized CanonicalTargets,
+	//    and unicode.Cf characters (U+200B, U+FEFF, Unicode Tags) are stripped from display fields.
+	res, err := m.outboundPrepare(context.Background(), assistantwire.InboxOutboundPrepareParams{
+		Channel: "lark", Target: "741234567890", Text: "hi",
+	})
+	if err != nil || !res.HasCapOutboundSend {
+		t.Fatalf("conflict prepare = %+v, err=%v", res, err)
+	}
+	if len(res.CanonicalTargets) != 2 || res.CanonicalTargets[0] != "oc_secret_alias_1" || res.CanonicalTargets[1] != "oc_secret_alias_2" {
+		t.Fatalf("CanonicalTargets = %v, want [oc_secret_alias_1 oc_secret_alias_2]", res.CanonicalTargets)
+	}
+	if res.Options[0].Label != "Me" || res.Options[0].ResolvedName != "GroupOne" {
+		t.Fatalf("unicode.Cf not stripped from display fields: %+v", res.Options[0])
+	}
+
+	// 4. Malicious canonical_target starting with '-' is dropped cleanly.
+	dashCanon, err := m.outboundPrepare(context.Background(), assistantwire.InboxOutboundPrepareParams{
+		Channel: "lark", Target: "741234567891", Text: "hi",
+	})
+	if err != nil || len(dashCanon.CanonicalTargets) != 0 {
+		t.Fatalf("leading-dash canonical_target leaked: %+v err=%v", dashCanon, err)
+	}
+
+	// 5. Phase-2 degradedOutboundOption preserves DispatchTarget = canonicalTarget.
+	reg2 := connector.NewRegistry(nil)
+	resolver := &testOutboundConnector{
+		id: "extim", name: "Ext IM", caps: []connector.Capability{connector.CapOutboundSend},
+		prepareFn: func(_ context.Context, req connector.OutboundPrepare) (connector.OutboundPrepareResult, error) {
+			return connector.OutboundPrepareResult{
+				Supported:       true,
+				CanonicalTarget: "oc_phase2_fail",
+				Options: []connector.OutboundOption{{
+					OptionKey: "acct:1", Label: "Me", Identity: connector.OutboundIdentityUser,
+					ChatScope: connector.OutboundChatScopeGroup, ResolvedTarget: req.Target, ResolvedName: "Room",
+				}},
+			}, nil
+		},
+	}
+	failingLark := &testOutboundConnector{
+		id: "larkcli", name: "Lark CLI", caps: []connector.Capability{connector.CapOutboundSend},
+		prepareFn: func(_ context.Context, req connector.OutboundPrepare) (connector.OutboundPrepareResult, error) {
+			if req.Target == "oc_phase2_fail" {
+				return connector.OutboundPrepareResult{}, errors.New("phase 2 rpc timeout")
+			}
+			return connector.OutboundPrepareResult{
+				Supported: true,
+				Options: []connector.OutboundOption{{
+					OptionKey: "bot", Label: "Bot", Identity: connector.OutboundIdentityBot, Disabled: true,
+				}},
+			}, nil
+		},
+	}
+	_ = reg2.Add(resolver)
+	_ = reg2.Add(failingLark)
+	m2 := &Manager{connectors: reg2}
+	res2, err := m2.outboundPrepare(context.Background(), assistantwire.InboxOutboundPrepareParams{
+		Channel: "lark", Target: "741234567890", Text: "hi",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res2.CanonicalTargets) != 1 || res2.CanonicalTargets[0] != "oc_phase2_fail" {
+		t.Fatalf("phase-2 fail CanonicalTargets = %v, want [oc_phase2_fail]", res2.CanonicalTargets)
+	}
+	foundDegraded := false
+	for _, opt := range res2.Options {
+		if opt.Connector == "larkcli" {
+			foundDegraded = true
+			if !opt.Disabled || opt.DispatchTarget != "oc_phase2_fail" {
+				t.Fatalf("phase-2 degraded option lost DispatchTarget: %+v", opt)
+			}
+		}
+	}
+	if !foundDegraded {
+		t.Fatalf("missing degraded larkcli option: %+v", res2.Options)
+	}
+}
+
+type testMessageChatConnector struct {
+	testOutboundConnector
+	proxy         bool
+	messageChatFn func(ctx context.Context, identity, messageID string) (string, bool, error)
+}
+
+func (c *testMessageChatConnector) Manifest() connector.Manifest {
+	return connector.Manifest{Capabilities: c.caps, Proxy: c.proxy}
+}
+
+func (c *testMessageChatConnector) MessageChat(ctx context.Context, identity, messageID string) (string, bool, error) {
+	if c.messageChatFn != nil {
+		return c.messageChatFn(ctx, identity, messageID)
+	}
+	return "", false, nil
+}
+
+func TestExtmgrOutboundMessageChatAppCallAndFailClosed(t *testing.T) {
+	reg := connector.NewRegistry(nil)
+	larkConn := &testMessageChatConnector{
+		testOutboundConnector: testOutboundConnector{
+			id: "larkcli", name: "Lark CLI", caps: []connector.Capability{connector.CapOutboundSend},
+		},
+		messageChatFn: func(_ context.Context, identity, messageID string) (string, bool, error) {
+			if identity != "bot" {
+				return "", false, errors.New("unexpected identity")
+			}
+			switch messageID {
+			case "om_example_ok":
+				return "oc_example_group", true, nil
+			case "om_example_bad_target":
+				return "../bad", true, nil
+			case "om_example_err":
+				return "", false, errors.New("cli lookup failed")
+			default:
+				return "", false, nil
+			}
+		},
+	}
+	disabledConn := &testMessageChatConnector{
+		testOutboundConnector: testOutboundConnector{
+			id: "disabledim", name: "Disabled IM", caps: []connector.Capability{connector.CapOutboundSend},
+		},
+		messageChatFn: func(context.Context, string, string) (string, bool, error) {
+			return "oc_should_not_use", true, nil
+		},
+	}
+	proxyConn := &testMessageChatConnector{
+		testOutboundConnector: testOutboundConnector{
+			id: "proxyim", name: "Proxy IM", caps: []connector.Capability{connector.CapOutboundSend},
+		},
+		proxy: true,
+		messageChatFn: func(context.Context, string, string) (string, bool, error) {
+			return "oc_should_not_use", true, nil
+		},
+	}
+	plainConn := &testOutboundConnector{
+		id: "plain", name: "Plain", caps: []connector.Capability{connector.CapOutboundSend},
+	}
+	for _, c := range []connector.Connector{larkConn, disabledConn, proxyConn, plainConn} {
+		if err := reg.Add(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := reg.SetEnabled("disabledim", false); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{connectors: reg}
+
+	call := func(p assistantwire.InboxMessageChatParams) (assistantwire.InboxMessageChatResult, error) {
+		rawParams, _ := json.Marshal(p)
+		rawOut, ok, err := m.inboxAppCall(context.Background(), assistantwire.AppCall{
+			AppID:  assistantwire.AppInbox,
+			Method: assistantwire.InboxMessageChat,
+			Params: rawParams,
+		})
+		if !ok {
+			t.Fatal("inboxAppCall did not handle InboxMessageChat")
+		}
+		if err != nil {
+			return assistantwire.InboxMessageChatResult{}, err
+		}
+		var res assistantwire.InboxMessageChatResult
+		if uerr := json.Unmarshal(rawOut, &res); uerr != nil {
+			t.Fatal(uerr)
+		}
+		return res, nil
+	}
+
+	// Positive lookup returns sanitized target + Found=true.
+	res, err := call(assistantwire.InboxMessageChatParams{
+		Source: "larkcli", Identity: connectorwire.OutboundIdentityBot, ReplyTo: "om_example_ok",
+	})
+	if err != nil || !res.Found || res.Target != "oc_example_group" {
+		t.Fatalf("positive lookup = %+v, err=%v", res, err)
+	}
+
+	// Missing message, unsanitized target, disabled/proxy/non-reader/unknown connectors fail closed (Found=false).
+	for _, tc := range []struct {
+		name string
+		p    assistantwire.InboxMessageChatParams
+	}{
+		{"missing message", assistantwire.InboxMessageChatParams{Source: "larkcli", Identity: connectorwire.OutboundIdentityBot, ReplyTo: "om_example_missing"}},
+		{"unsafe returned target", assistantwire.InboxMessageChatParams{Source: "larkcli", Identity: connectorwire.OutboundIdentityBot, ReplyTo: "om_example_bad_target"}},
+		{"disabled connector skipped", assistantwire.InboxMessageChatParams{Source: "disabledim", Identity: connectorwire.OutboundIdentityBot, ReplyTo: "om_example_ok"}},
+		{"proxy connector skipped", assistantwire.InboxMessageChatParams{Source: "proxyim", Identity: connectorwire.OutboundIdentityBot, ReplyTo: "om_example_ok"}},
+		{"non-reader connector", assistantwire.InboxMessageChatParams{Source: "plain", Identity: connectorwire.OutboundIdentityBot, ReplyTo: "om_example_ok"}},
+		{"unknown source", assistantwire.InboxMessageChatParams{Source: "unknown", Identity: connectorwire.OutboundIdentityBot, ReplyTo: "om_example_ok"}},
+	} {
+		got, err := call(tc.p)
+		if err != nil || got.Found || got.Target != "" {
+			t.Fatalf("%s = %+v, err=%v, want Found=false", tc.name, got, err)
+		}
+	}
+
+	// Connector lookup error propagates.
+	if _, err := call(assistantwire.InboxMessageChatParams{
+		Source: "larkcli", Identity: connectorwire.OutboundIdentityBot, ReplyTo: "om_example_err",
+	}); err == nil {
+		t.Fatal("expected lookup error to propagate")
+	}
+
+	// Invalid params are rejected.
+	for _, bad := range []assistantwire.InboxMessageChatParams{
+		{Source: "", Identity: connectorwire.OutboundIdentityBot, ReplyTo: "om_example_ok"},
+		{Source: "larkcli", Identity: "admin", ReplyTo: "om_example_ok"},
+		{Source: "larkcli", Identity: connectorwire.OutboundIdentityBot, ReplyTo: "--flag"},
+		{Source: "larkcli", Identity: connectorwire.OutboundIdentityBot, ReplyTo: ""},
+	} {
+		if _, err := call(bad); err == nil {
+			t.Fatalf("invalid params accepted: %+v", bad)
+		}
 	}
 }

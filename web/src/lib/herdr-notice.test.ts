@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
 import { HerdrWatch, herdrFailure, herdrFailureText, herdrWatched, type HerdrApi, type HerdrState } from "./herdr-notice";
 
@@ -92,7 +92,7 @@ describe("HerdrWatch", () => {
     await w.refresh([m("mac")]);
     await w.start("mac");
     const failure = w.snapshot().failures.get("mac")!;
-    expect(failure.text).toBe("Agent 服务（herdr）刚启动就退出了。");
+    expect(failure.text).toBe("Agent 服务刚启动就退出了。");
     expect(failure.text).not.toContain("req-42");
     expect(failure.detail).toContain("exit status 1");
     expect(failure.detail).toContain("req-42");
@@ -108,19 +108,147 @@ describe("HerdrWatch", () => {
     await w.refresh([m("down")]);
     expect(told).toBe(1);
   });
+
+  it("ignores stale refresh() responses that settle after a newer refresh()", async () => {
+    let resolveSlowA!: (s: HerdrState) => void;
+    let firstRead = true;
+    const hub: HerdrApi = {
+      read: async (id) => {
+        if (id === "a" && firstRead) {
+          firstRead = false;
+          return new Promise<HerdrState>((resolve) => {
+            resolveSlowA = resolve;
+          });
+        }
+        return state(true);
+      },
+      start: async () => state(true),
+    };
+    const w = new HerdrWatch(hub);
+    const stale = w.refresh([m("a"), m("b")]);
+    // Machine "a" goes offline and a newer refresh completes before poll #1 settles.
+    await w.refresh([m("b")]);
+    expect([...w.snapshot().stopped]).toEqual([]);
+
+    resolveSlowA(state(false));
+    await stale;
+    expect([...w.snapshot().stopped]).toEqual([]);
+  });
+
+  it("does not resurrect a machine restarted by start() while a concurrent refresh() is in flight", async () => {
+    let resolveB: ((s: HerdrState) => void) | null = null;
+    let blockB = false;
+    const hub: HerdrApi = {
+      read: async (id) => {
+        if (id === "b" && blockB) {
+          return new Promise<HerdrState>((resolve) => {
+            resolveB = resolve;
+          });
+        }
+        return state(false);
+      },
+      start: async () => state(true),
+    };
+    const w = new HerdrWatch(hub);
+    await w.refresh([m("a"), m("b")]);
+    expect([...w.snapshot().stopped].sort()).toEqual(["a", "b"]);
+
+    // Start a second refresh where "a" returns stopped immediately and "b" stays in flight.
+    blockB = true;
+    const refreshing = w.refresh([m("a"), m("b")]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // User restarts "a" while refresh is still awaiting "b".
+    await w.start("a");
+    expect([...w.snapshot().stopped]).toEqual(["b"]);
+
+    resolveB!(state(false));
+    await refreshing;
+    expect([...w.snapshot().stopped]).toEqual(["b"]);
+  });
+
+  it("does not apply its own BroadcastChannel echo over newer local state while still syncing other tabs", async () => {
+    const channels = new Set<FakeBC>();
+    const pendingDeliveries: (() => void)[] = [];
+    class FakeBC {
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      closed = false;
+      constructor(readonly name: string) {
+        channels.add(this);
+      }
+      postMessage(data: unknown) {
+        // Spec behavior: deliver asynchronously to every OTHER open channel with the same name.
+        for (const ch of channels) {
+          if (ch !== this && !ch.closed && ch.name === this.name) {
+            pendingDeliveries.push(() => {
+              if (!ch.closed) ch.onmessage?.({ data });
+            });
+          }
+        }
+      }
+      close() {
+        this.closed = true;
+        channels.delete(this);
+      }
+    }
+
+    const storage = new Map<string, string>();
+    vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => void storage.set(k, v),
+      removeItem: (k: string) => void storage.delete(k),
+    });
+    vi.stubGlobal("BroadcastChannel", FakeBC);
+    try {
+      const f = fakeHub({ a: state(false) });
+      const w1 = new HerdrWatch(f.hub, { shared: true, storageKey: "test.herdr.echo" });
+      const w2 = new HerdrWatch(f.hub, { shared: true, storageKey: "test.herdr.echo" });
+      const off1 = w1.subscribe(() => {});
+      const off2 = w2.subscribe(() => {});
+      // Pre-seed w2's watched set with "a" (online, running) so cross-tab sync applies to it.
+      f.rows.a = state(true);
+      await w2.refresh([m("a")]);
+      pendingDeliveries.length = 0;
+
+      // w1 polls and discovers "a" is stopped; writeShared broadcasts while w1's own listener is open.
+      f.rows.a = state(false);
+      storage.clear();
+      await w1.refresh([m("a")]);
+      expect([...w1.snapshot().stopped]).toEqual(["a"]);
+
+      // Before queued BroadcastChannel deliveries run, w1 transitions to a newer state where "a" is running.
+      f.rows.a = state(true);
+      storage.clear();
+      const firstBatch = pendingDeliveries.splice(0);
+      await w1.refresh([m("a")]);
+      expect([...w1.snapshot().stopped]).toEqual([]);
+
+      // Deliver the earlier broadcast: w2 should receive it, but w1 must NOT revert to stopped from its own echo.
+      for (const deliver of firstBatch) deliver();
+      expect([...w2.snapshot().stopped]).toEqual(["a"]);
+      expect([...w1.snapshot().stopped]).toEqual([]);
+
+      off1();
+      off2();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("herdrFailureText", () => {
   it("identifies the service in recovery copy and retains raw errors for copying", () => {
-    expect(herdrFailureText("herdr server stopped right after starting: signal: killed")).toBe("Agent 服务（herdr）刚启动就退出了。");
-    expect(herdrFailureText("herdr server stopped right after starting: exited")).toBe("Agent 服务（herdr）刚启动就退出了。");
-    expect(herdrFailureText("herdr is not installed (no herdr command in PATH or the login shell)")).toBe("这台电脑缺少 Agent 服务（herdr）。");
-    expect(herdrFailureText("herdr did not answer on /tmp/h.sock within 20s")).toBe("Agent 服务（herdr）启动后没有响应。");
+    expect(herdrFailureText("herdr server stopped right after starting: signal: killed")).toBe("Agent 服务刚启动就退出了。");
+    expect(herdrFailureText("herdr server stopped right after starting: exited")).toBe("Agent 服务刚启动就退出了。");
+    expect(herdrFailureText("herdr is not installed (no herdr command in PATH or the login shell)")).toBe("这台电脑缺少 Agent 服务。");
+    expect(herdrFailureText("herdr did not answer on /tmp/h.sock within 20s")).toBe("Agent 服务启动后没有响应。");
     expect(herdrFailureText("unknown method herdr.server.start")).toContain("更新");
     expect(herdrFailureText("MacBook: machine is offline")).toBe("这台电脑已离线。");
     expect(herdrFailureText("context deadline exceeded")).toContain("比平时长");
     expect(herdrFailure(new Error("herdr: unexpected error"))).toEqual({
-      text: "无法重启 Agent 服务（herdr）。请重试。", detail: "herdr: unexpected error",
+      text: "无法重启 Agent 服务。请重试。", detail: "herdr: unexpected error",
     });
   });
 });

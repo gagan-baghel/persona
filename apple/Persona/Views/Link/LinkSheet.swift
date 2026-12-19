@@ -5,6 +5,7 @@ import SwiftUI
 import UIKit
 import WebKit
 import PersonaWire
+import PersonaModuleAPI
 
 // Links open inside the app, Telegram-style (CLAUDE.md): a sheet that rises to 60%, drags up to full screen and down
 // to close, with the chat behind it still usable. Feishu docs open in the native reader and company-feed links as the
@@ -34,6 +35,11 @@ nonisolated struct ContextRef: Identifiable, Hashable, Sendable, Codable {
 
     var host: String { URL(string: url)?.host ?? url }
 
+    var directionID: String? {
+        guard kind == "context", !url.isEmpty, let id = extra?["direction_id"], !id.isEmpty else { return nil }
+        return id
+    }
+
     /// The extra attributes in the order they are written: a forward's metadata and a workspace's location first, then
     /// any others by name.
     static let extraOrder = ["role", "author", "chat", "project", "machine", "cwd", "branch", "time"]
@@ -52,6 +58,7 @@ nonisolated struct ContextRef: Identifiable, Hashable, Sendable, Codable {
     }
 
     private static let attrRe = try! NSRegularExpression(pattern: #"(\w+)="([^"]*)""#)
+    private static let inlineDirectionAnchor = try! NSRegularExpression(pattern: #"(?m)(?:^|\r?\n\r?\n)<!-- persona-inline-v1 \[[^\r\n]*"#)
 
     /// The attributes that have fields of their own; the rest go to `extra`.
     private static let ownAttributes: Set<String> = ["kind", "title", "url", "msg", "part"]
@@ -59,6 +66,18 @@ nonisolated struct ContextRef: Identifiable, Hashable, Sendable, Codable {
     /// The hub's mid-turn interject note title (server/internal/prompts/assistant/interject.md, pinned by
     /// assistant_interject_test.go): model instructions in a context block, never a quote the owner picked (#6595).
     static let interjectTitle = "插话" // i18n-ignore: canonical hub prompt title
+
+    private static let legacyCompactionRecoveryTitles: Set<String> = [
+        "Compaction recovery",
+        "压缩恢复块", // i18n-ignore: canonical persisted prompt title
+        "圧縮後の復元", // i18n-ignore: canonical persisted prompt title
+    ]
+
+    /// The hub's side-conversation wrapping (server/internal/prompts/assistant/side_conversation.md, #24294): a separate
+    /// request to an Agent that holds another conversation's task. Its note for the Agent is no ref, and its standalone
+    /// marker is never drawn, wherever it is in the text; `sideRequest` reads them for the bubble's line.
+    static let sideRequestKind = "side-conversation"
+    private static let sideMarker = try! NSRegularExpression(pattern: #"<persona-side-conversation\s*/>[^\S\n]*\n?"#)
 
     /// The contexts in a message and the message without them.
     private static let memo = TextMemo<(refs: [ContextRef], rest: String)>()
@@ -72,7 +91,7 @@ nonisolated struct ContextRef: Identifiable, Hashable, Sendable, Codable {
 
     private static func scan(_ text: String) -> (refs: [ContextRef], rest: String) {
         let blocks = HubNaming.findContextBlocks(text)
-        guard !blocks.isEmpty else { return ([], text.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        guard !blocks.isEmpty else { return ([], withoutSideMarker(text).trimmingCharacters(in: .whitespacesAndNewlines)) }
         var refs: [ContextRef] = []
         for block in blocks {
             let attrs = block.attributes as NSString
@@ -80,18 +99,60 @@ nonisolated struct ContextRef: Identifiable, Hashable, Sendable, Codable {
             for am in attrRe.matches(in: block.attributes, range: NSRange(location: 0, length: attrs.length)) {
                 a[attrs.substring(with: am.range(at: 1))] = unescape(attrs.substring(with: am.range(at: 2)))
             }
+            let kind = a["kind"] ?? "context"
             // Provenance and protected-user sentinels are transport metadata, never selectable context cards.
-            guard a["kind"] != "message-source" else { continue }
+            guard kind != "message-source" else { continue }
             // The hub's interject note is instructions for the model, not an owner-bubble quote (#6595).
-            guard (a["kind"] ?? "context") != "context" || a["title"] != interjectTitle else { continue }
+            guard kind != "context" || a["title"] != interjectTitle else { continue }
+            // The hub's side-conversation note is for the Agent: the bubble's line says what it means (#24294).
+            guard kind != sideRequestKind else { continue }
+            guard kind != "compaction-recovery" else { continue }
+            // Match Web: old recovery headers carry a checkpoint and omit the URL that picked quotes serialize.
+            if kind == "context", a["url"] == nil,
+               let checkpoint = a["checkpoint"], !checkpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               a["title"].map(legacyCompactionRecoveryTitles.contains) ?? true {
+                continue
+            }
             let extra = a.filter { !Self.ownAttributes.contains($0.key) }
             let decodedBody = ContextText.fromBlock(block.body).trimmingCharacters(in: .whitespacesAndNewlines)
-            refs.append(ContextRef(kind: a["kind"] ?? "context", title: a["title"] ?? "", url: a["url"] ?? "",
+            refs.append(ContextRef(kind: kind, title: a["title"] ?? "", url: a["url"] ?? "",
                                    text: decodedBody, msg: a["msg"] ?? "", part: a["part"],
                                    extra: extra.isEmpty ? nil : extra))
         }
-        let rest = HubNaming.stripContextBlocks(text, replacement: "", trimTrailingWhitespace: true)
+        var rest = withoutSideMarker(HubNaming.stripContextBlocks(text, replacement: "", trimTrailingWhitespace: true))
+        // Web sends cursor anchors as display metadata. Apple shows the parsed references with its existing quote UI.
+        if rest.contains("<!-- persona-inline-v1 "), refs.contains(where: { $0.directionID != nil }) {
+            rest = inlineDirectionAnchor.stringByReplacingMatches(
+                in: rest, range: NSRange(rest.startIndex..., in: rest), withTemplate: "")
+        }
         return (refs, rest.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private static func withoutSideMarker(_ text: String) -> String {
+        guard text.contains("<persona-side-conversation") else { return text }
+        return sideMarker.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: "")
+    }
+
+    private static let sideMemo = TextMemo<String?>()
+
+    /// A side conversation's note for the Agent ("" when the text carries only the marker, which the hub reads as one
+    /// too: `IsSideConversation`), or nil for any other message (#24294).
+    static func sideRequest(_ text: String) -> String? { sideMemo(text, scanSide) }
+
+    private static func scanSide(_ text: String) -> String? {
+        var note: String?
+        for block in HubNaming.findContextBlocks(text) {
+            let attrs = block.attributes as NSString
+            for am in attrRe.matches(in: block.attributes, range: NSRange(location: 0, length: attrs.length))
+            where attrs.substring(with: am.range(at: 1)) == "kind" && unescape(attrs.substring(with: am.range(at: 2))) == sideRequestKind {
+                note = note ?? ContextText.fromBlock(block.body).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        if note == nil, text.contains("<persona-side-conversation"),
+           sideMarker.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) != nil {
+            note = ""
+        }
+        return note
     }
 
     /// What the row of a message's contexts says, folded: the one context's title, or how many.
@@ -297,6 +358,14 @@ struct LinkSheet: View {
     }
     #endif
 
+    private var layoutLink: HubLink? {
+        if let key { return model.link(key.group) }
+        return model.hub
+    }
+
+    private var webLayout: SecondaryLayout<WebPreviewPlacement> { SecondaryLayout(layoutLink) }
+    private var fileLayout: SecondaryLayout<FilePreviewPlacement> { SecondaryLayout(layoutLink) }
+
     private var header: some View {
         HStack(spacing: Theme.Space.m) {
             // The way out first, as on every presented page (#9653); the page's own actions after the title.
@@ -306,7 +375,7 @@ struct LinkSheet: View {
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 Text(title.isEmpty ? (isFeishuDoc ? String(localized: "Lark Doc") : feishuRoute != nil ? String(localized: "Moments") : (target.forwarded != nil ? nil : target.url.host) ?? String(localized: "Web Pages")) : title)
                     .font(Theme.Font.secondaryStrong).lineLimit(1)
-                if canChoose {
+                if canChoose, fileLayout.shows(.previewPort) {
                     Button { Haptics.tap(); choosing = true } label: {
                         HStack(spacing: Theme.Space.xxs) {
                             Text(target.forwarded ?? "").lineLimit(1)
@@ -349,28 +418,26 @@ struct LinkSheet: View {
                     .accessibilityLabel("Refresh")
                     .accessibilityIdentifier("link-reload")
             }
-            Menu {
-                Button {
+            if webLayout.choice(.copyLink) == .pinned { copyLinkButton.labelStyle(.iconOnly) }
+            if target.forwarded == nil, webLayout.choice(.openTab) == .pinned { openBrowserButton.labelStyle(.iconOnly) }
+            if target.forwarded == nil || webLayout.shows(.copyLink, at: .more, native: .more) || canPreviewMode
+                || (canChoose && fileLayout.choice(.previewPort) == .more) {
+                Menu {
+                    if webLayout.shows(.copyLink, at: .more, native: .more) { copyLinkButton }
                     #if os(iOS)
-                    if previewMode.mode == .stream, let copy = streamCopyURL {
-                        UIPasteboard.general.string = copy
-                    } else {
-                        UIPasteboard.general.url = activeURL
-                    }
-                    #else
-                    UIPasteboard.general.url = activeURL
+                    if canPreviewMode { previewModeMenuItems }
                     #endif
-                    Haptics.success()
-                } label: { Label("Copy Link", systemImage: Theme.Icon.link) }
-                #if os(iOS)
-                if key != nil, target.forwarded != nil, hubHasPreview {
-                    previewModeMenuItems
-                }
-                #endif
-                if target.forwarded == nil { browserItems } // the phone's loopback means nothing to another app
-            } label: { ThemedIcon(Theme.Icon.moreMenu) }
-                .accessibilityLabel("More")
-                .accessibilityIdentifier("link-more")
+                    if canChoose, fileLayout.choice(.previewPort) == .more {
+                        Button { choosing = true } label: { Label("Preview Port", systemImage: Theme.Icon.servedPage) }
+                    }
+                    if target.forwarded == nil {
+                        if webLayout.shows(.openTab, at: .more, native: .more) { openBrowserButton }
+                        ShareLink(item: target.url) { Label("Share", systemImage: Theme.Icon.share) }
+                    }
+                } label: { ThemedIcon(Theme.Icon.moreMenu) }
+                    .accessibilityLabel("More")
+                    .accessibilityIdentifier("link-more")
+            }
         }
         .font(Theme.Font.title)
         .padding(.horizontal, Theme.Space.l)
@@ -382,9 +449,31 @@ struct LinkSheet: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
-    @ViewBuilder private var browserItems: some View {
+    private var canPreviewMode: Bool {
+        #if os(iOS)
+        key != nil && target.forwarded != nil && hubHasPreview
+        #else
+        false
+        #endif
+    }
+
+    private var copyLinkButton: some View {
+        Button {
+            #if os(iOS)
+            if previewMode.mode == .stream, let copy = streamCopyURL {
+                UIPasteboard.general.string = copy
+            } else {
+                UIPasteboard.general.url = activeURL
+            }
+            #else
+            UIPasteboard.general.url = activeURL
+            #endif
+            Haptics.success()
+        } label: { Label("Copy Link", systemImage: Theme.Icon.link) }
+    }
+
+    private var openBrowserButton: some View {
         Button { UIApplication.shared.open(target.url) } label: { Label("Open in Safari", systemImage: Theme.Icon.safari) }
-        ShareLink(item: target.url) { Label("Share", systemImage: Theme.Icon.share) }
     }
 
     #if os(iOS)
@@ -805,6 +894,9 @@ final class WebPageState {
 final class WebViewBridge: NSObject, WKNavigationDelegate, WKUIDelegate {
     weak var webView: SelectableWebView?
     let state: WebPageState
+    #if os(iOS)
+    private var appHandoffConfirmationPending = false
+    #endif
 
     init(webView: SelectableWebView, state: WebPageState) {
         self.webView = webView
@@ -812,6 +904,48 @@ final class WebViewBridge: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     // MARK: WKNavigationDelegate
+
+    #if os(iOS)
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        let url = navigationAction.request.url
+        guard let url, LinkSheetNavigation.kind(for: url) == .app else {
+            // Preserve WebKit's download, load, and ignore behavior when this delegate method is absent.
+            let scheme = url?.scheme?.lowercased()
+            let canHandleScheme = scheme.map {
+                WKWebView.handlesURLScheme($0) || webView.configuration.urlSchemeHandler(forURLScheme: $0) != nil
+            } ?? false
+            decisionHandler(LinkSheetNavigation.defaultPolicy(
+                canHandleScheme: canHandleScheme,
+                shouldPerformDownload: navigationAction.shouldPerformDownload
+            ))
+            return
+        }
+        // WebKit can ask for policy on a new window before it calls the UI delegate. Cancel here to handle it only once.
+        decisionHandler(.cancel)
+        handOffToApp(url, isMainFrame: navigationAction.targetFrame?.isMainFrame ?? true,
+                     isLinkActivated: navigationAction.navigationType == .linkActivated)
+    }
+
+    private func handOffToApp(_ url: URL, isMainFrame: Bool, isLinkActivated: Bool) {
+        switch LinkSheetNavigation.appHandoff(isPresented: state.isPresented, isMainFrame: isMainFrame,
+                                              isLinkActivated: isLinkActivated) {
+        case .ignore:
+            break
+        case .open:
+            UIApplication.shared.open(url)
+        case .confirm:
+            guard !appHandoffConfirmationPending else { return }
+            appHandoffConfirmationPending = true
+            let message = String(localized: "Open this link in another app?")
+            state.enqueueDialog(WebDialog(.confirm(message: message, done: { [weak self] accepted in
+                guard let self else { return }
+                self.appHandoffConfirmationPending = false
+                if accepted, self.state.isPresented { UIApplication.shared.open(url) }
+            })))
+        }
+    }
+    #endif
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         state.loadError = nil
@@ -939,6 +1073,12 @@ final class WebViewBridge: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard let url = navigationAction.request.url else { return nil }
+        #if os(iOS)
+        if LinkSheetNavigation.kind(for: url) == .app {
+            handOffToApp(url, isMainFrame: true, isLinkActivated: navigationAction.navigationType == .linkActivated)
+            return nil
+        }
+        #endif
         if PortForwarder.shared.isLoopbackURL(url) {
             webView.load(navigationAction.request)
         } else {
@@ -1411,6 +1551,9 @@ struct ContextGroup: View {
     var refs: [ContextRef]
     /// The message's id: the row stays put in the chat when it opens or closes (`ChatPin`).
     var key: String
+    /// The side it sits on: under a user's bubble the trailing one; in a left-aligned block (a relayed message) the
+    /// leading one, where the row stays as it opens (#23900).
+    var alignment: HorizontalAlignment = .trailing
     @Environment(\.chatPin) private var pin
     @State private var open = ContextGroup.shownOpen
     @State private var unfold = Unfolding()
@@ -1426,7 +1569,7 @@ struct ContextGroup: View {
     }
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: Theme.Space.xs) {
+        VStack(alignment: alignment, spacing: Theme.Space.xs) {
             Button {
                 Haptics.tap()
                 toggleInPlace(pin, pinKey, animation: Theme.Motion.state, unfold: $unfold, closing: open) { open.toggle() }
@@ -1434,7 +1577,7 @@ struct ContextGroup: View {
                 HStack(spacing: Theme.Space.sm) {
                     ThemedIcon(refs.count == 1 ? refs[0].icon : Theme.Icon.contexts).font(Theme.Font.label)
                     Text(ContextRef.summary(refs)).font(Theme.Font.labelMedium).lineLimit(1).truncationMode(.middle)
-                    ThemedIcon(open ? Theme.Icon.collapse : Theme.Icon.expand).font(Theme.Font.label)
+                    DisclosureChevron(open: open).font(Theme.Font.label)
                 }
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, Theme.Space.m)
@@ -1462,7 +1605,74 @@ struct ContextGroup: View {
                 .unfolding(unfold)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .trailing)
+        .frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment, vertical: .center))
+        .chatPinned(pinKey)
+    }
+}
+
+/// The line under a side conversation's bubble (#24294): a message Persona passed to an Agent that holds another
+/// conversation's task (`ContextRef.sideRequest`). The bubble holds only the message; the line says it is a separate
+/// request, where "From a card" goes. A tap opens, under it, a sentence in plain words, then the note as the Agent got
+/// it (left out when the message carried only the marker). It opens and closes in place as a context group does.
+struct SideRequestLine: View {
+    var note: String
+    /// The message's row key: the row stays put in the chat when the line opens or closes (`ChatPin`).
+    var key: String
+    @Environment(\.chatPin) private var pin
+    @State private var open = ContextGroup.shownOpen
+    @State private var unfold = Unfolding()
+    private var pinKey: String { "side-request-\(key)" }
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: Theme.Space.xs) {
+            Button {
+                Haptics.tap()
+                toggleInPlace(pin, pinKey, animation: Theme.Motion.state, unfold: $unfold, closing: open) { open.toggle() }
+            } label: {
+                HStack(spacing: Theme.Space.xs) {
+                    ThemedIcon(Theme.Icon.messages)
+                    Text("Separate request").lineLimit(1)
+                    DisclosureChevron(open: open)
+                }
+                .font(Theme.Font.caption)
+                .foregroundStyle(.secondary)
+                .frame(minHeight: Theme.Size.tapTarget)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? String(localized: "Expanded") : String(localized: "Collapsed [Readiness Card ee6046]"))
+            .accessibilityIdentifier("side-request")
+
+            if open {
+                VStack(alignment: .leading, spacing: Theme.Space.sm) {
+                    Text("Persona passed this on separately. It isn't part of the Agent's current task: the Agent answers it first, then goes back to the task.")
+                        .font(Theme.Font.secondary)
+                        .foregroundStyle(.primary)
+                    if !note.isEmpty {
+                        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                            HStack(spacing: Theme.Space.xs) {
+                                ThemedIcon(Theme.Icon.info)
+                                Text("Sent to the Agent")
+                            }
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(.secondary)
+                            Text(note)
+                                .font(Theme.Font.caption)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Theme.Space.l)
+                .padding(.vertical, Theme.Space.m)
+                .scaledFrame(maxWidth: Theme.Size.box380, alignment: .leading)
+                .background(Theme.Fill.well, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+                .unfolding(unfold)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("side-request-detail")
+            }
+        }
         .chatPinned(pinKey)
     }
 }
@@ -1487,8 +1697,7 @@ private struct ContextRow: View {
                     Text(ref.label).font(Theme.Font.secondary).foregroundStyle(Color.primary).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: Theme.Space.s)
                     if ref.text.isEmpty { Text("Empty").font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1) }
-                    ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.label).foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(open ? 90 : 0))
+                    DisclosureChevron(open: open).font(Theme.Font.label).foregroundStyle(.tertiary)
                 }
                 .padding(.horizontal, Theme.Space.m)
                 .padding(.vertical, Theme.Space.s)

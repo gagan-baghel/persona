@@ -1,6 +1,5 @@
 {
   "group_run": "Run",
-  "model": "Model",
   "launcher": "Launcher",
   "effort": "Thinking effort",
   "version": "Version",
@@ -38,5 +37,8 @@
   "always_empty": "No saved permissions.",
   "always_unknown": "Unnamed permission",
   "always_revoke": "Revoke",
-  "always_retry": "Retry"
+  "always_retry": "Retry",
+  "picked_model": "Picked model",
+  "answered_by": "Answered by",
+  "context_window": "Context window"
 }

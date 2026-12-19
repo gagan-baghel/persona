@@ -34,7 +34,7 @@ func (d *Devices) heldFailRevoked(ctx context.Context) {
 	var rows []db.HeldOperation
 	for _, machineRows := range h.rows {
 		for _, r := range machineRows {
-			if h.revoked[r.CredentialID] && !r.busy && !r.stale && r.State != db.HeldSending && r.Failure != db.HeldSignedOut {
+			if r.CredentialID != "" && h.revoked[r.CredentialID] && !r.taken() && !r.stale && r.State != db.HeldSending && r.Failure != db.HeldSignedOut {
 				r.busy = true
 				rows = append(rows, r.HeldOperation)
 			}

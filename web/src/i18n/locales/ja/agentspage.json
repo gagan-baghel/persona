@@ -1,5 +1,12 @@
 {
   "new_agent": "新規エージェント",
-  "title": "Agents",
-  "no_computers_body": "エージェントはあなたのコンピューターで作業します。1 台追加すると、ここで作業を見守り、いつでも引き継げます。"
+  "title": "エージェント",
+  "no_computers_body": "エージェントはあなたのコンピューターで作業します。1 台追加すると、ここで作業を見守り、いつでも引き継げます。",
+  "dir_empty_title": "エージェントセッションはまだありません",
+  "dir_empty_body": "コンピューターで新しいエージェントを開始すると、ここで進捗確認や承認ができます。",
+  "dir_filter_empty": "この条件に一致するセッションはありません。",
+  "dir_pending_other": "{count} 件の承認待ち",
+  "dir_no_messages": "メッセージはまだありません",
+  "dir_filter_all": "すべて",
+  "dir_history": "履歴"
 }

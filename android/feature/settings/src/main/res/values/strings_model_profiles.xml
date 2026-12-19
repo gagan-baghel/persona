@@ -75,11 +75,13 @@
     <string name="settings_model_profiles_permission_plan">Plan</string>
     <string name="settings_model_profiles_permission_auto">Auto</string>
     <string name="settings_model_profiles_permission_bypass">Full access (bypass)</string>
+    <string name="settings_model_profiles_effort_minimal">Minimal</string>
     <string name="settings_model_profiles_effort_low">Low</string>
     <string name="settings_model_profiles_effort_medium">Medium</string>
     <string name="settings_model_profiles_effort_high">High</string>
     <string name="settings_model_profiles_effort_xhigh">Very high</string>
     <string name="settings_model_profiles_effort_max">Max</string>
+    <string name="settings_model_profiles_effort_ultra">Ultra</string>
     <string name="settings_model_profiles_err_name">Enter a profile name (up to %1$d characters, single line).</string>
     <string name="settings_model_profiles_err_description">Description can be at most %1$d characters.</string>
     <string name="settings_model_profiles_err_value">%1$s (%2$s) contains invalid characters or is too long.</string>

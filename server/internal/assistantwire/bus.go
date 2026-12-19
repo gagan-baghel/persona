@@ -1,6 +1,11 @@
 package assistantwire
 
-import "github.com/nwverse/persona/server/internal/devicewire"
+import (
+	"context"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/devicewire"
+)
 
 // ---- the bus ----
 
@@ -9,6 +14,10 @@ const AssistantID = "assistant"
 
 // Capabilities a manager names in manager.hello's capabilities (stable names: never renamed or reused).
 const (
+	// CapabilitySessionHandoff prepares a side conversation from its source on the owning manager.
+	CapabilitySessionHandoff = "session_handoff"
+	// CapabilityBusLanes: the manager can switch the bus to RPC lanes after the hub confirms it.
+	CapabilityBusLanes = "bus_lanes"
 	// CapabilityConfigOwn: the manager reads its own sections of the configuration from its manager.json (owner,
 	// notes, Agents, the knowledge base, the models, a card's wait): the hello does not carry them any more, and a
 	// manager without it runs on its built-in defaults (docs/assistant/managers.md "Configuration").
@@ -86,6 +95,8 @@ const (
 	// (#6282, docs/protocol/protocol.md "Assistant chat search"). The hub lists the assistant_search feature only while
 	// the default manager names it; the apps keep filtering titles and last messages without it.
 	CapabilityAssistantSearch = "assistant_search"
+	// CapabilityFeedTail advertises bounded conversation tail reads in this manager's roster entry.
+	CapabilityFeedTail = "feed_tail"
 	// CapabilityAssistantPages: the manager keeps the assistant's pages (Dashboards, #15017,
 	// docs/assistant/dashboards.md): the reserved extension -pages in GET /api/v1/extensions/-/ui and its pages, the
 	// dashboards switch in GET/PUT /api/v1/assistant and the assistant_pages event. Only the built-in manager names
@@ -94,8 +105,14 @@ const (
 	CapabilityAssistantPages = "assistant_pages"
 	// CapabilityTaskInput: the manager validates and saves structured scheduled prompts.
 	CapabilityTaskInput = "task_input"
+	// CapabilityModelRoles advertises the live collaboration roles catalog.
+	CapabilityModelRoles = "model_roles"
 	// CapabilityAssistantSegments promises persistent logical routing and explicit switches.
 	CapabilityAssistantSegments = "assistant_segments"
+	// CapabilityAssistantNewSegment lets an owner rotate in place with or without a handoff.
+	CapabilityAssistantNewSegment = "assistant_new_segment"
+	// CapabilityAssistantDirectionClear promises the direction clear action and history boundary.
+	CapabilityAssistantDirectionClear = "assistant_direction_clear"
 	// CapabilityDirectionSessions: the manager files sessions under a direction and reads one direction
 	// (PUT /api/v1/assistant/sessions/{mid}/{sid}/direction, GET /api/v1/assistant/directions/{id}, and the tree's
 	// additive sessions; #11391). The hub lists direction_sessions only while the default manager names it.
@@ -104,6 +121,10 @@ const (
 	// which acknowledges it before the first turn (#6240). The hub lists the feature only for the default manager and
 	// refuses an explicit tier sent to a manager that does not name this capability.
 	CapabilityAssistantStartServiceTier = "assistant_start_service_tier"
+	// CapabilityAssistantStartOpID: the manager deduplicates POST /api/v1/assistant/conversations by X-Persona-Op-Id
+	// across the receipt lifetime, so the hub can release assistant_in_doubt for assistant_start and let retries
+	// reconcile to the original started conversation without starting a second one (#23538).
+	CapabilityAssistantStartOpID = "assistant_start_op_id"
 	// CapabilityHTTPBodyStream: the manager takes MethodHTTPStreamed, a forwarded request whose body comes on a relay
 	// stream of its own instead of inside the bus message (#6574). The hub sends a large body that way only to a
 	// manager that names it; any other gets MethodHTTP as before.
@@ -125,9 +146,17 @@ const (
 	// to-do writes and stable view classes (#13804). The hub lists todo_revision only while every manager whose to-dos it
 	// merges names it; older and mixed fleets keep reading the complete list after a push.
 	CapabilityTodoRevision = "todo_revision"
+	// CapabilityTodoListNotes names support for the full-notes projection of GET /api/v1/todos.
+	CapabilityTodoListNotes = "todo_list_notes"
+	// CapabilityTodoRelatedConversation names support for filtering GET /api/v1/todos by ?related_conversation_id=.
+	CapabilityTodoRelatedConversation = "todo_related_conversation"
+	// CapabilityTodoDecisionLater names durable deferral of a to-do's current owner request.
+	CapabilityTodoDecisionLater = "todo_decision_later"
 	// TodoRevisionHeader carries the manager's or merged hub's lightweight to-do validator on GET /api/v1/todos and
 	// GET /api/v1/todos/revision. It is separate from the full body's ETag.
 	TodoRevisionHeader = "X-Persona-Todos-Revision"
+	// TodoWriteSeqHeader carries the manager's monotonic to-do write high-water mark on the list and revision reads.
+	TodoWriteSeqHeader = "X-Persona-Todo-Write-Seq"
 	// CapabilityTodoPlaces: the manager answers GET /api/v1/todos/places, the To-dos sidebar's places with the list's
 	// counts (#10226, TodoPlaces). The hub lists the todo_places feature only while every manager whose to-dos it
 	// merges names it.
@@ -146,11 +175,107 @@ const (
 	// lists todo_images only while every manager whose to-dos it merges names it, so an older manager never receives an
 	// image create it would silently drop. Existing image metadata and byte reads remain available on capable managers.
 	CapabilityTodoImages = "todo_images"
+	// CapabilityHandoffImages: the manager accepts images on inbox hand-offs (POST /api/v1/inbox/{id}/handoff and
+	// /handoff/queue). The hub lists inbox_handoff_images only while every manager whose inbox it merges names it, and
+	// fails closed with 501 if a request carries images for an older manager so they are never silently dropped.
+	CapabilityHandoffImages = "inbox_handoff_images"
 )
+
+// BusLanesHello is the hub's matching opt-in, returned only to a manager that offered lanes.
+type BusLanesHello struct {
+	BusLanes bool `json:"bus_lanes,omitempty"`
+}
+
+// ManagerStatusHello advertises support for live module and capability lists in manager.status.
+type ManagerStatusHello struct {
+	LiveManagerStatus bool `json:"live_manager_status,omitempty"`
+}
 
 // ManagerStatus is EventManagerStatus's params: live runtime status a connected manager reports to the hub's roster.
 type ManagerStatus struct {
+	// PendingRestart is true while a replaced program binary is waiting for an idle restart.
 	PendingRestart bool `json:"pending_restart"`
+	// Each supplied list replaces the last one. A nil slice leaves it alone, and an empty list clears it.
+	ModuleFeatures []string `json:"module_features,omitzero"`
+	Capabilities   []string `json:"capabilities,omitzero"`
+	// Switch is the manager's switch object (manager-handover.md §11), nil from an older manager.
+	Switch *SwitchStatus `json:"switch,omitempty"`
+}
+
+// SwitchState is one of the switch states below: a manager's in its switch object, and an item's in the status layers
+// (update_layers.go). A state outside them, from a newer manager, is read as it came; the layers show it as blocked.
+type SwitchState string
+
+// The switch states: the closed set of manager-handover.md §11 ("Status layers schema"). A new state is added there first.
+const (
+	SwitchNotNeeded  SwitchState = "not_needed"
+	SwitchPending    SwitchState = "pending"
+	SwitchPreparing  SwitchState = "preparing"
+	SwitchWaiting    SwitchState = "waiting"
+	SwitchDraining   SwitchState = "draining"
+	SwitchSwitching  SwitchState = "switching"
+	SwitchConfirming SwitchState = "confirming"
+	SwitchSwitched   SwitchState = "switched"
+	SwitchRolledBack SwitchState = "rolled_back"
+	SwitchFailed     SwitchState = "failed"
+	SwitchBlocked    SwitchState = "blocked"
+)
+
+// SwitchStatus is a manager's switch object: where its replacement stands. Blockers carry the codes and counts of
+// its idle report; Refs (with titles) travel to the hub and leave it only through the authorized detail. A zero
+// Deadline is none, and is left out.
+type SwitchStatus struct {
+	State    SwitchState   `json:"state"`
+	Epoch    string        `json:"epoch,omitempty"`
+	Since    time.Time     `json:"since"`
+	Deadline time.Time     `json:"deadline,omitzero"`
+	Target   SwitchVersion `json:"target"`
+	Blockers []SwitchBlock `json:"blockers,omitempty"`
+	Degraded []string      `json:"degraded,omitempty"`
+}
+
+// SwitchVersion is a version and build a switch moves to.
+type SwitchVersion struct {
+	Version string `json:"version,omitempty"`
+	Build   int64  `json:"build,omitempty"`
+}
+
+// SwitchBlock is one blocker code with its count and example refs (at most 5).
+type SwitchBlock struct {
+	Code  string      `json:"code"`
+	Count int         `json:"count"`
+	Refs  []SwitchRef `json:"refs,omitempty"`
+}
+
+// SwitchRef points at one thing that holds a manager back.
+type SwitchRef struct {
+	Kind  SwitchRefKind `json:"kind"`
+	ID    SwitchRefID   `json:"id"`
+	Title string        `json:"title,omitempty"`
+}
+
+// SwitchRefKind says what a SwitchRef points at, and so what its id names. A kind this side does not know is read as
+// it came.
+type SwitchRefKind string
+
+// SwitchRefConversation is a conversation; its ref's id is the conversation's session id.
+const SwitchRefConversation SwitchRefKind = "conversation"
+
+// SwitchRefID is the id of what a SwitchRef points at; its Kind says what the id names (a conversation's session id,
+// for "conversation").
+type SwitchRefID string
+
+// TodoAnswerDelivery is EventTodoAnswerDelivery's params (#25289): how the way to its Agent ended for an owner's answer
+// the manager recorded and answered with delivered "pending", said as the answer to the write would have said it.
+// Ref is that answer's delivery_ref. Delivered "yes": its Agent has it. "none" with Handed: no Agent could take it
+// and the to-do's supervisor has it (as a 200 that says delivered "none": delivered on the hub). "none" alone: the
+// Agent's computer refused it before anything was typed (as a refusal that says delivered "none": failed). The hub
+// settles the receipts of the app writes answered with Ref and tells their final todo_send_state; telling it again
+// changes nothing. Sent only to a hub whose Hello says TodoAnswerDelivery.
+type TodoAnswerDelivery struct {
+	Ref       string `json:"ref"`
+	Delivered string `json:"delivered"`
+	Handed    bool   `json:"handed,omitempty"`
 }
 
 // BodyStream is where MethodHTTPStreamed's body comes from: the relay the hub holds with ID (devicewire.RelayPath
@@ -162,7 +287,7 @@ type BodyStream struct {
 }
 
 // The methods and events, by direction. The assistant's handshake is manager.hello {id, host, machine_uid?, os, arch,
-// deploy, version, pending_restart?, capabilities}; its answer is Hello (with the hub's name, role and managers besides).
+// deploy, version, pending_restart?, capabilities, features?}; its answer is Hello (with the hub's name, role and managers besides).
 const (
 	// The assistant calls the hub (Hub).
 	MethodHello  = "manager.hello"
@@ -173,7 +298,9 @@ const (
 	MethodNotify       = "notify.request"
 	MethodSnapshot     = "manager.snapshot"
 	EventBroadcast     = "ws.broadcast"   // one way
-	EventManagerStatus = "manager.status" // one way: ManagerStatus (live roster status, e.g. pending_restart)
+	EventManagerStatus = "manager.status" // one way: ManagerStatus
+	// EventTodoAnswerDelivery is one way: TodoAnswerDelivery, a recorded answer's delivery settled.
+	EventTodoAnswerDelivery = "todo.answer_delivery"
 
 	// The hub calls the assistant (Handler).
 	MethodHTTP = "http.request" // HTTPRequest → HTTPResponse
@@ -198,12 +325,18 @@ const (
 	EventUpdated             = "manager.updated" // Hello again: hub.json's assistant section or the machines changed
 	EventResync              = "manager.resync"  // {}: report the whole snapshot again
 
-	// EventStartEnded (StartEnded): how an app's start the node ran before answering went (POST /api/v1/sessions).
+	// EventStartEnded carries an app start reply, including a background
+	// acknowledgement when the manager advertises CapabilityAgentStartResults.
 	EventStartEnded = "session.start_ended"
 
 	// EventConversationSent (ConversationSent): how an app's message to one of the assistant's conversations went, as
 	// the hub sent it (the north star's availability, docs/assistant/north-star.md). An older manager ignores it.
 	EventConversationSent = "session.assistant_sent"
+
+	// EventPushDeliveryFailed (PushDeliveryFailed): an alert push targeted at least one APNs/relay device, finished
+	// with zero devices accepting (every device refused or unknown), and no live WebSocket or Web Push delivery took it.
+	// An older manager ignores it.
+	EventPushDeliveryFailed = "push.delivery_failed"
 )
 
 // DispatchGuardTools are the assistant tools an opt-in dispatch guard may hide and refuse for an explicitly named
@@ -241,6 +374,10 @@ const (
 	// until compaction ends. Nothing was sent. The hub keeps an owner's message with an id (MethodKeepUndelivered);
 	// the manager sends it again once compaction settles (whether it succeeded or failed).
 	CodeConversationCompacting = "compacting"
+	// CodeAssistantStartFailed means the assistant could not start before its input was sent.
+	CodeAssistantStartFailed = "assistant_start_failed"
+	// CodeCodexWriterBusy means Codex refused to open a thread that has a writer. No input was delivered.
+	CodeCodexWriterBusy = "codex_writer_busy"
 	// CodeTaskDirectoryMissing distinguishes a missing directory from permission and validation failures.
 	CodeTaskDirectoryMissing = "task_directory_missing"
 	// CodeSupervisionRuntime means the runtime cannot receive separate supervision instructions. Nothing was sent.
@@ -261,13 +398,21 @@ type HTTPRequest struct {
 	ModeActor *devicewire.Actor `json:"mode_actor,omitempty"`
 	// OwnerAnswer is the hub's verified full-device provenance for a relayed card answer.
 	// It never comes from HTTP headers or the resolution body.
-	OwnerAnswer     bool                       `json:"owner_answer,omitempty"`
-	Caller          *devicewire.Caller         `json:"caller,omitempty"`
-	ShareAuthority  *devicewire.ShareAuthority `json:"share_authority,omitempty"`
-	HandoffApprover *HandoffApprover           `json:"handoff_approver,omitempty"`
+	OwnerAnswer             bool                                `json:"owner_answer,omitempty"`
+	Caller                  *devicewire.Caller                  `json:"caller,omitempty"`
+	ShareAuthority          *devicewire.ShareAuthority          `json:"share_authority,omitempty"`
+	AssistantShareAuthority *devicewire.AssistantShareAuthority `json:"assistant_share_authority,omitempty"`
+	SessionHandoff          *SessionHandoff                     `json:"session_handoff,omitempty"`
+	HandoffApprover         *HandoffApprover                    `json:"handoff_approver,omitempty"`
 	// ClarificationProof is the hub-issued opaque, one-time proof for this exact
 	// authenticated question. Older managers ignore it and keep unmarked delivery.
 	ClarificationProof string `json:"clarification_proof,omitempty"`
+	// ShareTurnStartProof is the hub-issued one-time proof for a newly opened
+	// user conversation started from an enrolled device on the center hub.
+	ShareTurnStartProof string `json:"share_turn_start_proof,omitempty"`
+	// SharePlanStartProof is the hub-issued one-time proof for a task-plan
+	// Start click from an enrolled device on the center hub.
+	SharePlanStartProof string `json:"share_plan_start_proof,omitempty"`
 	// Human is the hub's word that a person's own app opens this conversation (POST /api/v1/assistant/conversations
 	// with a full device's credential, decided as for SendParams.Human): its first message counts as theirs
 	// (WithHumanStart). Set by the hub on that route only, never from the request; an older hub never sends it.
@@ -278,18 +423,62 @@ type HTTPRequest struct {
 	Path       string              `json:"path"`
 	Query      string              `json:"query,omitempty"`
 	Header     map[string][]string `json:"header,omitempty"`
+	// AcceptBodyGzip is set by the hub for buffered replies it can pass through to a gzip-capable app.
+	AcceptBodyGzip bool `json:"accept_body_gzip,omitempty"`
 	// BodyStream is set on MethodHTTPStreamed only, in place of Body: where the body comes from.
 	BodyStream *BodyStream `json:"body_stream,omitempty"`
 	// Body stays the last field: hub/bus_forward.go httpParams appends it to the rest as written.
 	Body []byte `json:"body,omitempty"`
 }
 
-// HTTPResponse is http.request's answer, written back to the app unchanged.
+// WithContext applies the trusted hub-authenticated fields of p onto ctx.
+func (p HTTPRequest) WithContext(ctx context.Context) context.Context {
+	if p.Caller != nil {
+		ctx = devicewire.WithCaller(ctx, *p.Caller)
+	}
+	if p.ShareAuthority != nil {
+		ctx = devicewire.WithShareAuthority(ctx, *p.ShareAuthority)
+	}
+	if p.AssistantShareAuthority != nil {
+		ctx = devicewire.WithAssistantShareAuthority(ctx, *p.AssistantShareAuthority)
+	}
+	if p.ModeActor != nil {
+		ctx = devicewire.WithModeActor(ctx, p.ModeActor)
+	}
+	if p.OwnerAnswer {
+		ctx = devicewire.WithOwnerAnswer(ctx)
+	}
+	if p.ClarificationProof != "" {
+		ctx = WithClarificationProof(ctx, p.ClarificationProof)
+	}
+	if p.HandoffApprover != nil {
+		ctx = WithHandoffApprover(ctx, *p.HandoffApprover)
+	}
+	if p.SessionHandoff != nil {
+		return WithSessionHandoff(ctx, p.SessionHandoff)
+	}
+	if p.Human {
+		ctx = WithHumanStart(ctx)
+	}
+	if p.ReplyInput {
+		ctx = WithReplyInput(ctx)
+	}
+	if p.ShareTurnStartProof != "" {
+		ctx = WithShareTurnStartProof(ctx, p.ShareTurnStartProof)
+	}
+	if p.SharePlanStartProof != "" {
+		ctx = WithSharePlanStartProof(ctx, p.SharePlanStartProof)
+	}
+	return ctx
+}
+
+// HTTPResponse is http.request's answer. Body uses the coding declared in Header, if any.
 type HTTPResponse struct {
-	ShareAuthority *devicewire.ShareAuthority `json:"share_authority,omitempty"`
-	Status         int                        `json:"status"`
-	Header         map[string][]string        `json:"header,omitempty"`
-	Body           []byte                     `json:"body,omitempty"`
+	ShareAuthority          *devicewire.ShareAuthority          `json:"share_authority,omitempty"`
+	AssistantShareAuthority *devicewire.AssistantShareAuthority `json:"assistant_share_authority,omitempty"`
+	Status                  int                                 `json:"status"`
+	Header                  map[string][]string                 `json:"header,omitempty"`
+	Body                    []byte                              `json:"body,omitempty"`
 }
 
 const (
@@ -405,9 +594,10 @@ var Routes = []string{
 	"DELETE /api/v1/task-trust",
 	// The todos (the assistant's todos.go, docs/assistant/todos.md).
 	"GET /api/v1/todos",
-	"GET /api/v1/todos/places",              // the To-dos places and counts (todo_view_routes.go, #10226); the literal wins over {id}
-	"GET /api/v1/todos/{id}",                // one to-do as the list has it, with its view
-	"GET /api/v1/todos/{id}/images/{image}", // one attached picture's exact bytes (todo_images.go, #11084)
+	"GET /api/v1/todos/places",                // the To-dos places and counts (todo_view_routes.go, #10226); the literal wins over {id}
+	"GET /api/v1/todos/{id}",                  // one to-do as the list has it, with its view
+	"GET /api/v1/todos/{id}/images/{image}",   // one attached picture's exact bytes (todo_images.go, #11084)
+	"GET /api/v1/todos/{id}/reports/{report}", // one card report's exact Markdown/text bytes (todo_reports_http.go, #32747)
 	"GET /api/v1/todos/{id}/repositories",
 	"GET /api/v1/todos/{id}/backend-workspace",
 	"GET /api/v1/todos/{id}/backend-workspace/operations/{operation_id}",
@@ -504,7 +694,7 @@ var Routes = []string{
 	"GET /api/v1/kb/projects/{id}/lessons",
 	"PUT /api/v1/kb/projects/{id}/lessons/{lesson}",
 	"DELETE /api/v1/kb/projects/{id}/lessons/{lesson}",
-	// The assistant's chat search (search_routes.go there, docs/protocol/protocol.md "Assistant chat search", #6282).
+	// The assistant's chat search (searchindex there, docs/protocol/protocol.md "Assistant chat search", #6282).
 	"GET /api/v1/assistant/search",
 	"GET /api/v1/assistant/history",
 	"PUT /api/v1/assistant/history",
@@ -513,7 +703,7 @@ var Routes = []string{
 	"GET /api/v1/assistant/conversations/{id}/segments",
 	"POST /api/v1/assistant/conversations/{id}/switch",
 	"GET /api/v1/assistant/conversations/{id}/switch/{operation}",
-	// A batch of those switches (conversations_switch.go there, docs/assistant/assistant.md, #14222).
+	// A batch of those switches (internal/assistant/convswitch, docs/assistant/assistant.md, #14222).
 	"POST /api/v1/assistant/conversation-switches",
 	"GET /api/v1/assistant/conversation-switches/{batch}",
 	// The selection: what the knowledge base brings in and keeps (kb_selection.go there).

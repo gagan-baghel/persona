@@ -36,6 +36,7 @@ const (
 type inboxSlot struct {
 	route, manager string
 	lang           i18n.Lang
+	initial        bool // a preview must not evict the much larger catch-up response
 }
 
 // inboxLocalize is a 2xx inbox list answer to be localized as it is merged.
@@ -95,15 +96,18 @@ func (h *Hub) forwardInboxList(w http.ResponseWriter, r *http.Request, id string
 	}
 }
 
+// rawScan shares a single validated scan across cursor, source and row processing.
+func (a *listAnswer) rawScan(key string) (answerScan, scanUse) {
+	if a.scanned == nil {
+		s, use := scanAnswer(a.body, key)
+		a.scanned = &scannedAnswer{s: s, use: use}
+	}
+	return a.scanned.s, a.scanned.use
+}
+
 // scan cuts a as writeDecoded reads it, localized first when its relay left that to the merge.
 func (a *listAnswer) scan(key string) (answerScan, scanUse) {
-	var s answerScan
-	var use scanUse
-	if a.scanned != nil {
-		s, use = a.scanned.s, a.scanned.use
-	} else {
-		s, use = scanAnswer(a.body, key)
-	}
+	s, use := a.rawScan(key)
 	if a.localize == nil || use != scanMerge {
 		return s, use
 	}
@@ -127,13 +131,8 @@ func (a *listAnswer) localizeWhole() {
 	a.localize = nil
 }
 
-// items is s localized item by item, as InboxJSON on the whole answer would have made it; false when the answer is to
-// be localized whole: its list is not "items", it is too big to keep, or its top level is an item (InboxJSON then
-// visits that item's slots and not the list). A list that is null or missing reads as an empty one either way.
-func (l *inboxLocalize) items(key string, size int, s answerScan) (answerScan, bool) {
-	if key != "items" || size > inboxFormsMaxBody {
-		return s, false
-	}
+// topJSON omits the list. Only a scanMerge has unescaped, distinct ASCII keys.
+func (s answerScan) topJSON() []byte {
 	top := []byte{'{'}
 	for i, m := range s.members {
 		if i > 0 {
@@ -144,7 +143,17 @@ func (l *inboxLocalize) items(key string, size int, s answerScan) (answerScan, b
 		top = append(top, '"', ':')
 		top = append(top, m.val...)
 	}
-	top = append(top, '}')
+	return append(top, '}')
+}
+
+// items is s localized item by item, as InboxJSON on the whole answer would have made it; false when the answer is to
+// be localized whole: its list is not "items", it is too big to keep, or its top level is an item (InboxJSON then
+// visits that item's slots and not the list). A list that is null or missing reads as an empty one either way.
+func (l *inboxLocalize) items(key string, size int, s answerScan) (answerScan, bool) {
+	if key != "items" || size > inboxFormsMaxBody {
+		return s, false
+	}
+	top := s.topJSON()
 	if i18n.InboxIsItem(top) {
 		return s, false
 	}
@@ -198,7 +207,7 @@ func (f *inboxForms) localize(slot inboxSlot, top []byte, items []scannedItem) (
 			form := next[keys[i]]
 			if form.form == nil {
 				form.form = i18n.InboxReencoded(it.raw)
-				_, form.shape = scanItem(form.form, 0)
+				_, form.shape, _ = scanItem(form.form, 0, false)
 				next[keys[i]] = form
 			}
 			out[i] = scannedItem{raw: form.form, shape: form.shape}
@@ -234,6 +243,6 @@ func inboxFormOf(l i18n.Lang, it scannedItem) inboxForm {
 	if bytes.Equal(localized, it.raw) {
 		return inboxForm{}
 	}
-	_, shape := scanItem(localized, 0)
+	_, shape, _ := scanItem(localized, 0, false)
 	return inboxForm{changed: true, form: localized, shape: shape}
 }

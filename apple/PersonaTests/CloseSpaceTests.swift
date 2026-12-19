@@ -4,7 +4,7 @@ import Testing
 import PersonaWire
 
 /// Close Space… (#19202): what the app asks the hub to close, how it shows the hub's preview and answer, and the
-/// Archived Agents page it restores from (the rules are the hub's, `server/internal/assistant/space_close.go`).
+/// Archived Agents page it restores from (the rules are the hub's, `server/internal/assistant/spaceclose/space_close.go`).
 @MainActor struct CloseSpaceTests {
     private func session(_ id: String, machine: String = "m", space: String? = "w1", workspace: String? = "w1", cwd: String = "/code/course",
                          state: String = "idle", updated: String = "2026-11-30T10:00:00Z") -> Session {
@@ -31,6 +31,22 @@ import PersonaWire
         let folder = try #require(SpaceGroup.build([notes], byProject: true).first)
         let folderTarget = CloseSpaceTarget.of(folder, all: [notes, herdr])
         #expect(folderTarget.sessions == ["notes"] && folderTarget.workspaceID == nil && folderTarget.kind == nil)
+    }
+
+    /// A herdr workspace also lists the folder's agy conversations on the Antigravity companion (#24961). When the row
+    /// Close Space… opens from holds only those, its herdr Agent pinned and listed apart, the workspace's kind is still
+    /// herdr, which the hub closes: "agy" made the hub keep the workspace.
+    @Test func aWorkspacesKindComesFromAllItsAgents() throws {
+        let herdr = session("herdr")
+        let fields: [String: Any] = ["machine_id": "m", "session_id": "agy-1", "title": "agy-1", "cwd": "/code/course",
+                                     "status": "idle", "state": "idle", "updated_at": "2026-11-30T10:00:00Z",
+                                     "space_id": "w1", "space_name": "course", "space_kind": "agy",
+                                     "source_kind": "runtime", "source_instance_id": "agy"]
+        let companion = try JSON.decoder.decode(Session.self, from: JSONSerialization.data(withJSONObject: fields))
+        let space = SpaceGroup(id: "m/w1", machineID: "m", spaceID: "w1", name: "course", index: 0, sessions: [companion])
+        let target = CloseSpaceTarget.of(space, all: [companion, herdr])
+        #expect(Set(target.sessions) == ["agy-1", "herdr"])
+        #expect(target.workspaceID == "w1" && target.kind == "herdr")
     }
 
     @Test func theRequestEncodesOnlyWhatItSays() throws {

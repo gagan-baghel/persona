@@ -9,7 +9,7 @@ import { stateOf } from "./format";
 import { requestHome, requestHomeMachine } from "./child-sessions";
 import { supervisorHeld, supervisorHeldOnly } from "./supervisor-held";
 import { useShownManager } from "./manager-choice";
-import { installedManagers, multiManager, ownerIn, useRoster, type ManagerList } from "./managers";
+import { installedManagers, ownerIn, switcherShowsSeveral, useRoster, type ManagerList } from "./managers";
 import { isMuted } from "./session-actions";
 import { directoryVisibleCards, useCompleteAgentSessions, useFullAgentSessions } from "./sessions";
 import { agentsNeedsYouCount, currentCountsHub } from "./counts-view";
@@ -84,13 +84,12 @@ export function managerBadges(list: ManagerList, sessions: readonly Session[], i
 
 const NONE: Record<string, number> = {};
 
-/** managerBadges for the roster as it is now; empty with one assistant (nothing shows a count then, and the complete
- *  list of agents is not asked for). */
+/** Switcher badges and their complete session reads are enabled only when the switcher lists several assistants. */
 export function useManagerBadges(): Record<string, number> {
   const roster = useRoster();
-  const several = multiManager(roster);
-  const { sessions } = useFullAgentSessions(several);
-  const complete = useCompleteAgentSessions(several).sessions;
+  const several = switcherShowsSeveral(roster);
+  const { sessions } = useFullAgentSessions(several, true);
+  const complete = useCompleteAgentSessions(several, true).sessions;
   const interactions = useStore((s) => directoryVisibleCards(s.interactions));
   const mutes = useStore((s) => s.mutes);
   const counts = useStore((s) => ({ views: s.countsViews, features: s.features }));
@@ -99,7 +98,8 @@ export function useManagerBadges(): Record<string, number> {
   [several, roster, sessions, complete, interactions, mutes, counts]);
 }
 
-/** Whether an assistant other than the current one has something waiting: the dot on the sidebar's avatar. */
+/** Whether the sidebar avatar shows a waiting dot. Returns false with one visible assistant because there is nobody
+ *  else to switch to. */
 export function useOthersWaiting(): boolean {
   const badges = useManagerBadges();
   const current = useShownManager();

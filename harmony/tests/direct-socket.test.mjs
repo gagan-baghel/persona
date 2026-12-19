@@ -11,12 +11,18 @@ const kits = {
 };
 registerHooks({
   resolve(specifier, context, next) {
+    if (specifier === 'libpersona_screen_video.so') return { url: 'socket-kit:empty-so', shortCircuit: true };
     if (Object.hasOwn(kits, specifier)) return { url: 'socket-kit:' + specifier, shortCircuit: true };
     if (context.parentURL?.endsWith('/HubTransport.ets') && specifier.startsWith('../core/'))
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
+    if (context.parentURL?.endsWith('/HubTransport.ets') && specifier === './NativeScreenVideo')
+      return { url: new URL('./NativeScreenVideo.ets', context.parentURL).href, shortCircuit: true };
+    if (context.parentURL?.endsWith('/NativeScreenVideo.ets') && specifier === '../core/ScreenVideoNativeContract')
+      return { url: new URL('../core/ScreenVideoNativeContract.ts', context.parentURL).href, shortCircuit: true };
     return next(specifier, context);
   },
   load(url, context, next) {
+    if (url === 'socket-kit:empty-so') return { format: 'module', shortCircuit: true, source: 'export default undefined;' };
     if (url.startsWith('socket-kit:')) return { format: 'module', shortCircuit: true,
       source: kits[url.slice(11)].map(name => `export const ${name} = globalThis.socketTestKit.${name};`).join('\n') };
     if (url.endsWith('.ets')) return { format: 'module', shortCircuit: true,
@@ -79,7 +85,7 @@ test('held Agent HTTP 202 and client hello use the actual transport contract', a
   client.clientMetadata = () => ({platform:'harmony',version:'1',build:'1',os:{}});
   client.send = message => {envelopes.push(JSON.parse(message));return true;};
   assert.ok(client.hello(['elicitation']));
-  assert.deepEqual(envelopes[0].features, ['elicitation','agent_message_hold']);
+  assert.deepEqual(envelopes[0].features, ['elicitation','agent_message_hold','session_live','session_live_tools','closeout.markdown.v1']);
   const root = '/api/v1/sessions/my%20laptop/chat%2Fone', path = root + '/messages';
   reply = {delivered:'later',undelivered:{id:'own-id',state:'waiting',computer:'Desk'}};
   assert.deepEqual(JSON.parse(await client.request(path,'POST','{}','own-id')), reply);
@@ -97,6 +103,29 @@ test('held Agent HTTP 202 and client hello use the actual transport contract', a
   assert.equal(requests.at(-1).headers['X-Persona-Features'],undefined);
   await assert.rejects(client.request('/api/v1/files/a%2Fb','GET'), /invalid_path/);
 });
+test('only a manager decision receipt distinguishes a recorded answer from an unsettled HTTP 202', async () => {
+  const client = transport(), rcp = globalThis.socketTestKit.rcp;
+  client.clientMetadata = () => ({platform:'harmony',version:'1',build:'1',os:{}});
+  const path = '/api/v1/todos/task-a/accept', scoped = path + '?manager=work';
+  const recorded = {ok:true, delivered:'pending', still_running:{title:'Synthetic task'}};
+  let reply;
+  rcp.Request = class {};
+  rcp.createSession = () => ({close() {}, async fetch(request) {
+    request.destination(new TextEncoder().encode(reply).buffer);
+    return {statusCode:202, headers:{'content-type':'application/json'}};
+  }});
+  const write = (to, method='POST') => client.request(to, method, '{"asked_at":"round","option":"Keep"}', 'own-id');
+  reply = JSON.stringify(recorded);
+  for (const to of [path, scoped]) assert.deepEqual(JSON.parse(await write(to)), recorded);
+  for (const [to, method, body] of [[scoped,'PUT',recorded], ['/api/v1/todos/task-a/retry','POST',recorded],
+    [scoped,'POST',{state:'pending'}], [scoped,'POST',{ok:false,delivered:'pending'}],
+    [scoped,'POST',{ok:true}], [scoped,'POST',{...recorded,state:'unknown'}], [scoped,'POST',{...recorded,recorded:false}],
+    [scoped,'POST',{...recorded,code:'ask_stale'}], [scoped,'POST','broken']]) {
+    reply = typeof body === 'string' ? body : JSON.stringify(body);
+    await assert.rejects(write(to, method), e => e.status === 202 && e.resultUnknown);
+  }
+});
+
 test('chat sends and photo uploads use their own outgoing limits and keep the normal response caps', async () => {
   const client = transport(), mib = 1024 * 1024;
   const message = '/api/v1/sessions/desk/chat/messages';
@@ -126,6 +155,85 @@ test('chat sends and photo uploads use their own outgoing limits and keep the no
   await assert.rejects(client.requestBytes(upload, 'POST', original, 'application/octet-stream', 'photo', original.byteLength - 1), /request_too_large/);
   await assert.rejects(client.requestBytes(upload, 'POST', original), /request_too_large/);
   assert.deepEqual(calls, []);
+});
+
+test('a bounded binary GET cancels in the native destination on the first excess byte', async () => {
+  const client = transport(), rcp = globalThis.socketTestKit.rcp;
+  client.clientMetadata = () => ({platform:'harmony', version:'1', build:'1', os:{}});
+  const chunk = new ArrayBuffer(12 * 1024 * 1024), limit = chunk.byteLength * 2;
+  const path = '/api/v1/review-shares/abc';
+  let overflow = false, cancelled = 0, closed = 0;
+  rcp.Request = class {};
+  rcp.createSession = () => ({
+    close() { closed++; },
+    cancel() { cancelled++; },
+    async fetch(request) {
+      request.destination(chunk);
+      request.destination(chunk);
+      assert.equal(cancelled, 0);
+      if (overflow) {
+        request.destination(new ArrayBuffer(1));
+        assert.equal(cancelled, 1);
+        request.destination(chunk); // A callback already queued by the native adapter.
+        throw Error('cancelled');
+      }
+      return {statusCode:200, headers:{}};
+    }
+  });
+  const get = () => client.requestBytes(path, 'GET', undefined, 'application/json', '', undefined, limit);
+  assert.equal((await get()).data.byteLength, limit);
+  overflow = true;
+  await assert.rejects(get(), error => error.code === 'response_too_large' && !error.resultUnknown);
+  assert.equal(cancelled, 1);
+  assert.equal(closed, 2);
+});
+
+test('an extended binary read allows progress beyond the normal deadline but still times out on a stall', async () => {
+  const client = transport(), rcp = globalThis.socketTestKit.rcp;
+  client.clientMetadata = () => ({platform:'harmony', version:'1', build:'1', os:{}});
+  const path = '/api/v1/review-shares/abc', gap = 6000, snapshots = [];
+  let gaps = [gap, gap, gap, gap];
+  rcp.Request = class {};
+  rcp.createSession = () => ({close() {}, async fetch(request) {
+    const config = request.configuration, timeout = config.transfer.timeout; snapshots.push(timeout);
+    assert.equal(config.transfer.autoRedirect, false); assert.equal(typeof config.security.remoteValidation, 'function');
+    let elapsed = 0;
+    for (const ms of gaps) {
+      elapsed += ms;
+      if (ms > timeout.inactivityMs || elapsed > timeout.transferMs) throw Error('native_timeout');
+      request.destination(Uint8Array.of(97).buffer);
+    }
+    return {statusCode: 200, headers: {}};
+  }});
+  const get = options => client.requestBytes(path, 'GET', undefined, 'application/json', '', undefined, 32, options);
+  const slow = {transferMs: 180000, bindCancel() {}};
+  assert.equal((await get(slow)).data.byteLength, 4);
+  await assert.rejects(get(), err => !err.resultUnknown && err.code === 'transport_failed');
+  assert.equal(snapshots[0].connectMs, snapshots[1].connectMs);
+  assert.equal(snapshots[0].inactivityMs, snapshots[1].inactivityMs);
+  gaps = [snapshots[0].inactivityMs + 1]; await assert.rejects(get(slow), /transport_failed/);
+  gaps = Array(31).fill(gap); await assert.rejects(get(slow), /transport_failed/);
+});
+
+test('cancelling a binary read targets its native request and ignores data queued before cancellation settles', async () => {
+  const client = transport(), rcp = globalThis.socketTestKit.rcp;
+  client.clientMetadata = () => ({platform:'harmony', version:'1', build:'1', os:{}});
+  const sessions = []; rcp.Request = class {};
+  rcp.createSession = () => {
+    const result = Promise.withResolvers();
+    const s = {result, cancelled: [], closes: 0, close() { this.closes++; }, cancel(req) { this.cancelled.push(req); },
+      async fetch(req) { this.req = req; req.destination(Uint8Array.of(1, 2).buffer); return result.promise; }};
+    sessions.push(s); return s;
+  };
+  const stops = [], options = {transferMs: 180000, bindCancel: cancel => stops.push(cancel)};
+  const get = id => client.requestBytes('/api/v1/review-shares/' + id, 'GET', undefined, 'application/json', '', undefined, 3, options);
+  const a = get('a'), b = get('b'); assert.equal(stops.length, 2);
+  stops[0](); stops[0](); sessions[0].req.destination(new ArrayBuffer(5));
+  assert.deepEqual(sessions[0].cancelled, [sessions[0].req]); assert.deepEqual(sessions[1].cancelled, []);
+  for (const s of sessions) s.result.resolve({statusCode: 200, headers: {}});
+  await assert.rejects(a, e => e.code === 'request_updated' && !e.resultUnknown);
+  assert.deepEqual([...new Uint8Array((await b).data)], [1, 2]);
+  stops[1](); assert.deepEqual(sessions[1].cancelled, []); assert.deepEqual(sessions.map(s => s.closes), [1, 1]);
 });
 
 test('only an explicit old-hub refusal of the attachment destination permits a temp-file retry', async () => {

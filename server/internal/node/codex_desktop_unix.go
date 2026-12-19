@@ -15,6 +15,8 @@ import (
 
 func codexDesktopSocket(home string) string { return filepath.Join(home, "ipc", "ipc.sock") }
 
+var codexDesktopQueueCLI = unixCodexDesktopQueueCLI
+
 // codexDesktopBusAvailable requires a listener on the legacy desktop bus, not just the socket file an App update or
 // exit can leave behind. A list pass probes once per home. Connecting and closing sends no bus request and changes
 // no conversation.
@@ -42,10 +44,10 @@ func codexDesktopAvailable(home string) bool {
 	if home == "" {
 		return false
 	}
-	if codexDesktopQueueCLI(home) != "" {
+	if codexDesktopBusAvailable(home) {
 		return true
 	}
-	return codexDesktopBusAvailable(home)
+	return codexDesktopQueueCLI(home) != ""
 }
 
 func dialCodexDesktopBus(ctx context.Context, home string) (net.Conn, error) {

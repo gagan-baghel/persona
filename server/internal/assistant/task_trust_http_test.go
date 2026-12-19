@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -257,7 +259,7 @@ func TestTaskTrustHTTPFailedReadAndRecovery(t *testing.T) {
 	task := PlanTask{Machine: "example", Cwd: "/work"}
 	s.trustKinds(ctx, []PlanTask{task})
 	before := storedTrust(t, st)
-	st.failKey(trustSetting, errors.New("synthetic storage failure"))
+	st.FailKey(trustSetting, errors.New("synthetic storage failure"))
 	w := taskTrustRequest(s, http.MethodGet, "", roleFull)
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "synthetic storage failure") {
 		t.Errorf("GET on failed read: %d %s", w.Code, w.Body.String())
@@ -275,7 +277,7 @@ func TestTaskTrustHTTPFailedReadAndRecovery(t *testing.T) {
 		t.Errorf("DELETE on failed read: %d %s", w.Code, w.Body.String())
 	}
 	// The error reaches apierr intact, so its timeout classification is not lost behind a generic wrapper.
-	st.failKey(trustSetting, context.DeadlineExceeded)
+	st.FailKey(trustSetting, context.DeadlineExceeded)
 	w = taskTrustRequest(s, http.MethodGet, "", roleFull)
 	var failure struct {
 		Code  string `json:"code"`
@@ -284,7 +286,7 @@ func TestTaskTrustHTTPFailedReadAndRecovery(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &failure); err != nil || w.Code != http.StatusServiceUnavailable || failure.Code != "timeout" || failure.Error != context.DeadlineExceeded.Error() {
 		t.Errorf("timeout semantics: %d %s (decode: %v)", w.Code, w.Body.String(), err)
 	}
-	st.failKey(trustSetting, nil)
+	st.FailKey(trustSetting, nil)
 	if after := storedTrust(t, st); !reflect.DeepEqual(before, after) {
 		t.Fatalf("failed read overwrote rules: before %q after %q", before, after)
 	}
@@ -312,18 +314,15 @@ func TestTaskTrustHTTPBadAndMissingValues(t *testing.T) {
 	if len(got.Kinds) != 2 || got.Kinds[0].Key != keys[1] || got.Kinds[0].Readonly || got.Kinds[1].Key != keys[0] || !got.Kinds[1].Readonly {
 		t.Fatalf("legacy/malformed keys: %+v", got)
 	}
-	st.mu.Lock()
-	st.vals[trustSetting] = []byte(`{"not":"a list"}`)
-	st.mu.Unlock()
+	st.SetRaw(trustSetting, []byte(`{"not":"a list"}`))
 	if w := taskTrustRequest(s, http.MethodGet, "", roleFull); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("bad stored value: %d %s", w.Code, w.Body.String())
 	}
 	if w := taskTrustRequest(s, http.MethodDelete, keys[0], roleFull); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("delete bad stored value: %d %s", w.Code, w.Body.String())
 	}
-	st.mu.Lock()
-	raw := string(st.vals[trustSetting])
-	st.mu.Unlock()
+	stored, _ := st.Raw(trustSetting)
+	raw := string(stored)
 	if raw != `{"not":"a list"}` {
 		t.Fatalf("failed operations overwrote the stored value: %s", raw)
 	}

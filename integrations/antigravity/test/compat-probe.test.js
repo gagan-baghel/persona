@@ -356,6 +356,81 @@ describe('once per agy version', () => {
     failing = false
     assert.equal((await probe.verdict(acp)).ok, true)
   })
+
+  it('reset during in-flight observe discards stale verdict without polluting kept or logs (#28498)', async (t) => {
+    const agyDir = scratch(t)
+    summaries(agyDir)
+    transcript(agyDir, 'a', [STEP])
+    const logs = []
+    const probe = createCompatProbe({ agyDir, log: (line) => logs.push(line), portWaitMs: 0 })
+
+    let releaseNative, nativeEntered
+    const entered = new Promise((resolve) => { nativeEntered = resolve })
+    const nativeGate = new Promise((resolve) => { releaseNative = resolve })
+    const staleAcp = {
+      proc: {},
+      agentVersion: '1.5.18',
+      readyPromise: Promise.resolve(),
+      nativeLog: () => 'Language server listening on random port at 54321 for HTTP\n',
+      async nativeRequest() {
+        nativeEntered()
+        await nativeGate
+        const err = new Error('not found')
+        err.code = 'not_found'
+        throw err
+      },
+    }
+
+    const staleFlight = probe.observe(staleAcp)
+    await entered
+    probe.reset()
+    assert.equal(probe.currentVerdict(), undefined)
+
+    releaseNative()
+    await staleFlight
+    assert.equal(probe.currentVerdict(), undefined, 'pre-reset flight must not repopulate kept verdict')
+    assert.equal(logs.length, 0, 'pre-reset flight must not log or pollute lastLine')
+
+    // Pre-reset observe waiting on readyPromise must also not launch after reset().
+    let releaseReady, lateNativeCalls = 0
+    const deferredReady = new Promise((resolve) => { releaseReady = resolve })
+    const delayedAcp = {
+      proc: {},
+      agentVersion: '1.5.18',
+      readyPromise: deferredReady,
+      nativeLog: () => 'Language server listening on random port at 54321 for HTTP\n',
+      async nativeRequest() {
+        lateNativeCalls++
+        const err = new Error('not found')
+        err.code = 'not_found'
+        throw err
+      },
+    }
+    const delayedFlight = probe.observe(delayedAcp)
+    probe.reset()
+    releaseReady()
+    await delayedFlight
+    assert.equal(lateNativeCalls, 0, 'observe queued before reset must not probe after reset')
+    assert.equal(probe.currentVerdict(), undefined)
+
+    // Post-reset verdict runs cleanly and populates currentVerdict.
+    const freshAcp = {
+      proc: {},
+      agentVersion: '1.5.18',
+      readyPromise: Promise.resolve(),
+      ensureStarted: async () => {},
+      nativeLog: () => 'Language server listening on random port at 54321 for HTTP\n',
+      async nativeRequest() {
+        const err = new Error('not found')
+        err.code = 'not_found'
+        throw err
+      },
+    }
+    const fresh = await probe.verdict(freshAcp)
+    assert.equal(fresh.ok, true)
+    assert.equal(probe.currentVerdict(), fresh)
+    assert.equal(logs.length, 1)
+  })
 })
 
 async function runtimeFixture(t, { mode = 'served', version = '1.5.18', table = SUMMARY_TABLE, compatProbe = true, compatCheckWaitMs } = {}) {
@@ -413,4 +488,14 @@ test('without the option the runtime never probes', async (t) => {
   assert.equal((await f.check()).ok, true)
   assert.deepEqual(f.nativeCalls(), [])
   assert.deepEqual(f.logs.filter((line) => /compatib/.test(line)), [])
+})
+
+test('session.start fails fast with agy_incompatible once compatibility probe concludes an incompatible agy', async (t) => {
+  const f = await runtimeFixture(t, { version: '1.6.0', mode: 'missing' })
+  await assert.rejects(f.check(), (err) => err.code === INCOMPATIBLE)
+  await assert.rejects(f.node.peer.call('session.start', { cwd: f.home }), (err) => {
+    assert.equal(err.code, INCOMPATIBLE)
+    assert.equal(err.data?.delivered, 'none')
+    return true
+  })
 })

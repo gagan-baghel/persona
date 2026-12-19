@@ -1,8 +1,16 @@
 package persona.feature.chat
 
+import kotlinx.coroutines.ensureActive
 import java.util.regex.Pattern
+import kotlin.coroutines.coroutineContext
 
 internal data class ReaderRange(val start: Int, val end: Int)
+
+internal data class ReaderSearch(val matches: List<ReaderRange>, val truncated: Boolean) {
+    companion object {
+        val EMPTY = ReaderSearch(emptyList(), truncated = false)
+    }
+}
 
 /** Offsets use UTF-16, matching Compose text layout and Kotlin String indices. */
 internal class ReaderSnapshot(val text: String, pageSize: Int = 8192) {
@@ -37,18 +45,35 @@ internal class ReaderSnapshot(val text: String, pageSize: Int = 8192) {
         return if (found >= 0) found else (-found - 1).coerceIn(pages.indices)
     }
 
-    fun search(query: String, page: Int? = null): List<ReaderRange> {
-        if (query.isEmpty()) return emptyList()
+    /**
+     * Finds at most [limit] ranges. [truncated] says another match exists beyond the retained window. The loop checks
+     * its coroutine job periodically so changing the query or closing the reader can stop a whole-text search.
+     */
+    suspend fun search(query: String, page: Int? = null, limit: Int = MAX_SEARCH_MATCHES): ReaderSearch {
+        require(limit > 0)
+        if (query.isEmpty()) return ReaderSearch.EMPTY
+        coroutineContext.ensureActive()
         val bounds = page?.let { pages[it] } ?: ReaderRange(0, text.length)
-        return buildList {
-            var from = bounds.start
-            while (from <= bounds.end - query.length) {
-                val offset = text.indexOf(query, from, ignoreCase = true)
-                if (offset < 0 || offset + query.length > bounds.end) break
-                add(ReaderRange(offset, offset + query.length))
-                from = offset + query.length
+        val matches = ArrayList<ReaderRange>(minOf(limit, 256))
+        var from = bounds.start
+        var iterations = 0
+        while (from <= bounds.end - query.length) {
+            if ((iterations++ and 255) == 0) coroutineContext.ensureActive()
+            val offset = text.indexOf(query, from, ignoreCase = true)
+            if (offset < 0 || offset + query.length > bounds.end) break
+            matches += ReaderRange(offset, offset + query.length)
+            from = offset + query.length
+            if (matches.size == limit) {
+                val more = from <= bounds.end - query.length &&
+                    text.indexOf(query, from, ignoreCase = true).let { it >= 0 && it + query.length <= bounds.end }
+                return ReaderSearch(matches, more)
             }
         }
+        return ReaderSearch(matches, truncated = false)
+    }
+
+    internal companion object {
+        const val MAX_SEARCH_MATCHES = 5_000
     }
 }
 

@@ -152,4 +152,135 @@ describe("the admin page's markets", () => {
     expect(text()).toContain("暂无可用扩展");
     expect(text()).not.toContain("暂时无法");
   });
+
+  it("ignores a stale market preview after switching extensions so the wrong extension cannot be installed", async () => {
+    const deferred = <T,>() => {
+      let resolve!: (v: T) => void;
+      const promise = new Promise<T>((r) => { resolve = r; });
+      return { promise, resolve };
+    };
+    const previewA = deferred<Response>();
+    const previewB = deferred<Response>();
+    const installedBodies: unknown[] = [];
+    const catalog = [
+      { id: "ext-a", name: "Alpha Ext", version: "1.0.0", market: "official", market_name: "Official", installed: false },
+      { id: "ext-b", name: "Beta Ext", version: "2.0.0", market: "official", market_name: "Official", installed: false },
+    ];
+    const makePreview = (id: string, name: string, digest: string, title: string) => ({
+      preview_id: `pv-${id}`,
+      manifest: { id, name, version: "1.0.0" },
+      permissions: [{ key: `perm-${id}`, title }],
+      permissions_digest: digest,
+      expires_at: "2099-01-01T00:00:00Z",
+    });
+
+    markets = [official()];
+    setTransport(async (url, init) => {
+      const path = url.replace("/api/v1/admin", "").replace(/\?.*$/, "");
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      const reply = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
+      if (path === "/extensions") return reply({ extensions: [] });
+      if (path === "/extensions/-/markets") return reply({ markets });
+      if (path === "/extensions/-/catalog") return reply({ extensions: catalog });
+      if (path === "/extensions/-/catalog/preview") {
+        if (body.extension === "ext-a") return previewA.promise;
+        if (body.extension === "ext-b") return previewB.promise;
+      }
+      if (path === "/extensions/install") {
+        installedBodies.push(body);
+        return reply({ id: "ext-b", name: "Beta Ext", version: "2.0.0" });
+      }
+      return reply({}, 404);
+    });
+
+    await open();
+    const installButtons = [...host.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "安装");
+    expect(installButtons).toHaveLength(2);
+
+    // Click Install on ext-a, cancel while its preview is still in flight, then open ext-b.
+    act(() => installButtons[0].click());
+    await flush();
+    const cancelBtn = [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent?.trim() === "取消") as HTMLButtonElement;
+    act(() => cancelBtn.click());
+    await flush();
+    act(() => installButtons[1].click());
+    await flush();
+
+    // ext-a's late preview resolves while ext-b is still loading: must be ignored.
+    act(() => previewA.resolve(new Response(JSON.stringify(makePreview("ext-a", "Alpha Ext", "digest-a", "Run shell commands")), { status: 200 })));
+    await flush();
+    const dialogText = () => document.querySelector('[role="dialog"]')?.textContent ?? "";
+    expect(dialogText()).not.toContain("Run shell commands");
+    expect(dialogText()).toContain("正在下载并检查所需权限");
+
+    // ext-b's preview resolves and agrees: must install ext-b's preview_id & digest.
+    act(() => previewB.resolve(new Response(JSON.stringify(makePreview("ext-b", "Beta Ext", "digest-b", "Read calendar")), { status: 200 })));
+    await flush();
+    expect(dialogText()).toContain("Read calendar");
+    expect(dialogText()).not.toContain("Run shell commands");
+
+    const agreeBtn = [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent?.includes("同意并安装")) as HTMLButtonElement;
+    expect(agreeBtn).toBeTruthy();
+    act(() => agreeBtn.click());
+    await flush();
+    expect(installedBodies).toEqual([{ preview_id: "pv-ext-b", permissions_digest: "digest-b" }]);
+  });
+
+  it("ignores a stale getMarkets response that finishes after a newer reload", async () => {
+    const deferred = <T,>() => {
+      let resolve!: (v: T) => void;
+      const promise = new Promise<T>((r) => { resolve = r; });
+      return { promise, resolve };
+    };
+    const first = deferred<Response>();
+    const second = deferred<Response>();
+    let count = 0;
+
+    setTransport(async (url, init) => {
+      const path = url.replace("/api/v1/admin", "").replace(/\?.*$/, "");
+      const headers = new Headers(init?.headers);
+      const reply = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
+      if (path === "/extensions") {
+        if (headers.get("X-Persona-Manager") === "!") return reply({ code: "invalid_manager" }, 400);
+        return reply({ extensions: [] });
+      }
+      if (path === "/extensions/-/markets") {
+        count++;
+        if (count === 1) return first.promise;
+        return second.promise;
+      }
+      if (path === "/extensions/-/catalog") return reply({ extensions: [] });
+      return reply({}, 404);
+    });
+
+    const { AdminExtensionAssistant } = await import("../extension-scope");
+    act(() =>
+      root.render(
+        <AdminExtensionAssistant.Provider value="assistant-a">
+          <ExtensionMarkets onChanged={() => {}} />
+        </AdminExtensionAssistant.Provider>,
+      ),
+    );
+    await flush();
+    expect(count).toBe(1);
+    act(() =>
+      root.render(
+        <AdminExtensionAssistant.Provider value="assistant-b">
+          <ExtensionMarkets onChanged={() => {}} />
+        </AdminExtensionAssistant.Provider>,
+      ),
+    );
+    await flush();
+    expect(count).toBe(2);
+
+    // Newer response arrives first, stale response arrives second.
+    act(() => second.resolve(new Response(JSON.stringify({ markets: [github("fresh-market")] }), { status: 200 })));
+    await flush();
+    expect(text()).toContain("fresh-market");
+
+    act(() => first.resolve(new Response(JSON.stringify({ markets: [github("stale-market")] }), { status: 200 })));
+    await flush();
+    expect(text()).toContain("fresh-market");
+    expect(text()).not.toContain("stale-market");
+  });
 });

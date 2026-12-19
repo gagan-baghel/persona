@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="task_workspace_title">タスクワークスペース</string>
+    <string name="task_workspace_demo_unavailable">タスクワークスペースを使用するにはペアリング済みの Persona サーバーが必要です。</string>
+    <string name="task_workspace_refresh">更新</string>
+    <string name="task_workspace_retry">再試行</string>
+    <string name="task_workspace_cancel">キャンセル</string>
+    <string name="task_workspace_done">完了</string>
+    <string name="task_workspace_dismiss">閉じる</string>
+    <string name="task_workspace_clear">クリア</string>
+    <string name="task_workspace_clear_all">すべてクリア</string>
+    <string name="task_workspace_loading">ワークスペースを読み込み中…</string>
+
+    <string name="task_workspace_tab_board">ボード</string>
+    <string name="task_workspace_tab_decisions">一括判断</string>
+    <string name="task_workspace_tab_governance">ガバナンス</string>
+
+    <string name="task_workspace_group_direction">方向別</string>
+    <string name="task_workspace_group_status">状態別</string>
+    <string name="task_workspace_group_project">プロジェクト別</string>
+
+    <string name="task_workspace_search_placeholder">タスクを検索…</string>
+    <string name="task_workspace_filters">フィルター</string>
+    <string name="task_workspace_filter_direction">方向</string>
+    <string name="task_workspace_filter_all_directions">すべての方向</string>
+    <string name="task_workspace_filter_repositories">リポジトリ</string>
+    <string name="task_workspace_filter_repositories_empty">関連付けられたリポジトリはありません。</string>
+    <string name="task_workspace_filter_stale">停滞タスク</string>
+    <string name="task_workspace_filter_stale_hint">72時間以上動きがない未完了タスクのみを表示します。</string>
+    <string name="task_workspace_filter_stale_chip">停滞</string>
+
+    <string name="task_workspace_uncategorized">未分類</string>
+    <string name="task_workspace_untitled_task">無題のタスク</string>
+    <string name="task_workspace_parent_hint">%1$s の一部</string>
+    <string name="task_workspace_child_progress">%1$d/%2$d</string>
+    <string name="task_workspace_pending_decision">要判断</string>
+    <string name="task_workspace_organize_action">タスクを整理</string>
+
+    <string name="task_workspace_bucket_needs_you">対応が必要</string>
+    <string name="task_workspace_bucket_can_wait">後回し可</string>
+    <string name="task_workspace_bucket_in_progress">進行中</string>
+    <string name="task_workspace_bucket_pending_review">レビュー待ち</string>
+    <string name="task_workspace_bucket_waiting">待機中</string>
+    <string name="task_workspace_bucket_todo">未着手</string>
+    <string name="task_workspace_bucket_someday">いつか</string>
+    <string name="task_workspace_bucket_done">完了</string>
+    <string name="task_workspace_bucket_cancelled">キャンセル済み</string>
+    <string name="task_workspace_bucket_other">その他</string>
+
+    <string name="task_workspace_empty_title">進行中のワークスペースタスクはありません</string>
+    <string name="task_workspace_empty_body">Agent やリポジトリのタスクが方向・状態・プロジェクト別にここに表示されます。</string>
+    <string name="task_workspace_empty_filtered_title">一致するタスクはありません</string>
+    <string name="task_workspace_empty_filtered_body">検索語や方向・リポジトリ・停滞フィルターを調整またはクリアしてください。</string>
+    <string name="task_workspace_unavailable_title">タスクワークスペースは利用できません</string>
+    <string name="task_workspace_unavailable_body">このアシスタントで task-workspace モジュールを有効にして再起動してください。</string>
+    <string name="task_workspace_offline_title">アシスタントはオフラインです</string>
+    <string name="task_workspace_offline_body">現在このアシスタントに接続できません。再接続してから再試行してください。</string>
+    <string name="task_workspace_load_error_title">ワークスペースを読み込めませんでした</string>
+    <string name="task_workspace_load_error_body">しばらくしてからもう一度お試しください。</string>
+    <string name="task_workspace_refresh_failed">ボードを更新できませんでした。前回読み込んだ内容を表示しています。</string>
+    <string name="task_workspace_conflict_title">タスクが他の場所で変更されました</string>
+    <string name="task_workspace_conflict_body">最新の状態を読み込んでからもう一度お試しください。</string>
+
+    <string name="task_workspace_history_heading">履歴</string>
+    <string name="task_workspace_history_done">完了</string>
+    <string name="task_workspace_history_cancelled">キャンセル済み</string>
+    <string name="task_workspace_history_empty_done">完了したタスクはありません。</string>
+    <string name="task_workspace_history_empty_cancelled">キャンセルされたタスクはありません。</string>
+    <string name="task_workspace_history_load_more">さらに読み込む</string>
+    <string name="task_workspace_history_load_more_remaining">さらに読み込む（残り %1$d 件）</string>
+    <string name="task_workspace_history_load_error">履歴を読み込めませんでした。</string>
+
+    <string name="task_workspace_organize_title">整理</string>
+    <string name="task_workspace_organize_tab_direction">方向</string>
+    <string name="task_workspace_organize_tab_parent">親タスク</string>
+    <string name="task_workspace_organize_tab_split">分割</string>
+    <string name="task_workspace_organize_tab_merge">統合</string>
+    <string name="task_workspace_move_include_children">サブタスクも含める</string>
+    <string name="task_workspace_move_apply">タスクを移動</string>
+
+    <string name="task_workspace_hierarchy_loading">階層を読み込み中…</string>
+    <string name="task_workspace_hierarchy_current_parent">現在の親タスク: %1$s</string>
+    <string name="task_workspace_hierarchy_no_parent">最上位タスク（親なし）</string>
+    <string name="task_workspace_hierarchy_children_count">直下のサブタスク %1$d 件</string>
+    <string name="task_workspace_hierarchy_pick_parent">親タスクを選択</string>
+    <string name="task_workspace_hierarchy_custom_id">または親タスク ID を入力</string>
+    <string name="task_workspace_hierarchy_save">親タスクを保存</string>
+    <string name="task_workspace_hierarchy_detach">親タスクを解除</string>
+    <string name="task_workspace_hierarchy_self_error">タスク自身を親タスクに設定できません。</string>
+    <string name="task_workspace_hierarchy_required">親タスクを選択するか ID を入力してください。</string>
+
+    <string name="task_workspace_split_hint">このタスクを一度の操作で複数のサブタスクに分割します。</string>
+    <string name="task_workspace_split_child_label">サブタスク %1$d</string>
+    <string name="task_workspace_split_title_placeholder">サブタスクのタイトル</string>
+    <string name="task_workspace_split_notes_placeholder">メモ（任意）</string>
+    <string name="task_workspace_split_priority_high">高</string>
+    <string name="task_workspace_split_priority_normal">通常</string>
+    <string name="task_workspace_split_priority_low">低</string>
+    <string name="task_workspace_split_copy_repos">リポジトリリンクをコピー</string>
+    <string name="task_workspace_split_add_child">サブタスクを追加</string>
+    <string name="task_workspace_split_remove_child">サブタスクを削除</string>
+    <string name="task_workspace_split_submit">%1$d 件に分割</string>
+    <string name="task_workspace_split_titles_required">すべてのサブタスクにタイトルを入力してください。</string>
+
+    <string name="task_workspace_merge_hint">別のタスクをこのタスクに統合します。統合元のタスクはクローズされ、サブタスクとリンクがこちらへ移ります。</string>
+    <string name="task_workspace_merge_pick_source">統合元のタスクを選択</string>
+    <string name="task_workspace_merge_custom_id">または統合元タスク ID を入力</string>
+    <string name="task_workspace_merge_force_active">稼働中の Agent があっても強制統合する</string>
+    <string name="task_workspace_merge_review">統合内容を確認</string>
+    <string name="task_workspace_merge_confirm_body">「%1$s」をクローズしてサブタスクとリンクを「%2$s」に統合しますか？</string>
+    <string name="task_workspace_merge_confirm">統合を確定</string>
+    <string name="task_workspace_merge_source_required">統合するソースタスクを選択または入力してください。</string>
+    <string name="task_workspace_merge_self_error">タスク自身に統合することはできません。</string>
+
+    <string name="task_workspace_decisions_empty_title">保留中の判断はありません</string>
+    <string name="task_workspace_decisions_empty_body">あなたの判断を待っているタスクが共通原因ごとにグループ化されてここに表示されます。</string>
+    <string name="task_workspace_decisions_load_error">判断キューを読み込めませんでした。</string>
+    <string name="task_workspace_decisions_select_group">グループ全選択</string>
+    <string name="task_workspace_decisions_deselect_group">選択解除</string>
+    <string name="task_workspace_decisions_selected_count">%1$d 件選択中</string>
+    <string name="task_workspace_decisions_shared_options">共通の選択肢</string>
+    <string name="task_workspace_decisions_reply_placeholder">選択したタスクへのコメントや返信を入力…</string>
+    <string name="task_workspace_decisions_submit">送信（%1$d）</string>
+    <string name="task_workspace_decisions_answer_required">選択肢を選ぶか返信を入力してください。</string>
+    <string name="task_workspace_decisions_batch_limit">一度に送信できる判断は最大 %1$d 件です。</string>
+    <string name="task_workspace_decisions_receipt_summary">%1$d 件回答済み · %2$d 件却下</string>
+    <string name="task_workspace_decisions_recheck">更新して再確認</string>
+    <string name="task_workspace_decisions_result_ok">回答済み</string>
+    <string name="task_workspace_decisions_result_stale">古い質問</string>
+    <string name="task_workspace_decisions_result_in_doubt">送信状態不明</string>
+    <string name="task_workspace_decisions_result_failed">却下</string>
+
+    <string name="task_workspace_cause_shared_blocker">共通ブロッカー</string>
+    <string name="task_workspace_cause_shared_pr">共通 PR</string>
+    <string name="task_workspace_cause_shared_parent">共通の親タスク</string>
+    <string name="task_workspace_cause_shared_cause">共通原因</string>
+    <string name="task_workspace_cause_singleton">単独の判断</string>
+    <string name="task_workspace_cause_other">判断グループ</string>
+
+    <string name="task_workspace_conflicts_heading">書き込み競合</string>
+    <string name="task_workspace_conflicts_empty_title">書き込み競合はありません</string>
+    <string name="task_workspace_conflicts_empty_body">進行中のタスク計画はリポジトリとファイル単位で分離されています。</string>
+    <string name="task_workspace_conflicts_load_error">書き込み競合を読み込めませんでした。</string>
+    <string name="task_workspace_conflict_layer_static">静的範囲</string>
+    <string name="task_workspace_conflict_layer_runtime">実行ファイル</string>
+    <string name="task_workspace_conflict_layer_both">静的 + 実行</string>
+    <string name="task_workspace_conflict_layer_other">重複</string>
+    <string name="task_workspace_conflict_action_serialize">直列化済み</string>
+    <string name="task_workspace_conflict_action_warn_overridden">上書き警告</string>
+    <string name="task_workspace_conflict_action_other">有効</string>
+    <string name="task_workspace_conflict_paths">パス: %1$s</string>
+    <string name="task_workspace_conflict_files">ファイル: %1$s</string>
+
+    <string name="task_workspace_mergetrain_heading">マージトレイン</string>
+    <string name="task_workspace_mergetrain_empty_title">マージトレインは空です</string>
+    <string name="task_workspace_mergetrain_empty_body">マージ待機中のプルリクエストがリポジトリ別にここに表示されます。</string>
+    <string name="task_workspace_mergetrain_load_error">マージトレインを読み込めませんでした。</string>
+    <string name="task_workspace_mergetrain_head">先頭</string>
+    <string name="task_workspace_mergetrain_position">#%1$d</string>
+    <string name="task_workspace_mergetrain_pr">PR #%1$d</string>
+    <string name="task_workspace_mergetrain_state_active">マージ中</string>
+    <string name="task_workspace_mergetrain_state_queued">待機中</string>
+    <string name="task_workspace_mergetrain_state_awaiting_approval">承認待ち</string>
+    <string name="task_workspace_mergetrain_state_other">保留中</string>
+    <string name="task_workspace_mergetrain_policy_human_review">手動レビュー</string>
+    <string name="task_workspace_mergetrain_policy_auto_merge">自動マージ</string>
+    <string name="task_workspace_mergetrain_approved">承認済み</string>
+    <string name="task_workspace_mergetrain_conflicts">マージ競合</string>
+</resources>

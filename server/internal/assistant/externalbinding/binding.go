@@ -12,14 +12,17 @@ type TargetKind struct{ targetKind string }
 
 func TargetKindDirection() TargetKind { return TargetKind{targetKind: "direction"} }
 func TargetKindTodo() TargetKind      { return TargetKind{targetKind: "todo"} }
+func TargetKindWatch() TargetKind     { return TargetKind{targetKind: "watch"} }
 
-// ParseTargetKind accepts directions and to-dos.
+// ParseTargetKind accepts directions, to-dos, and watches.
 func ParseTargetKind(raw string) (out outcome.Of[TargetKind, Fail]) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "todo":
 		return out.Ok(TargetKindTodo())
 	case "direction":
 		return out.Ok(TargetKindDirection())
+	case "watch":
+		return out.Ok(TargetKindWatch())
 	default:
 		return out.Err(wrong("target.kind.invalid", "targetKind"))
 	}

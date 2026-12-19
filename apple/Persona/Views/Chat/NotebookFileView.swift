@@ -114,12 +114,11 @@ private struct OutputText: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("notebook-output")
             .background(Theme.Fill.well, in: .rect(cornerRadius: Theme.Radius.badge, style: .continuous))
-            if folded {
-                Button("Show All \(lines.count) Lines [Notebook File View 18a740]") { all = true }
-                    .font(Theme.Font.label)
-                    .lineLimit(1)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Theme.accent)
+            if lines.count > NotebookOutputView.foldedLines {
+                // Show All N Lines / Show Less (3.10.1 `.all`, #23900).
+                DisclosureButton(kind: .all(lines.count, unit: .lines), open: all, identifier: "notebook-output.fold") {
+                    withAnimation(Theme.Motion.standard) { all.toggle() }
+                }
             }
         }
     }

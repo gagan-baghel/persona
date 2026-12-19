@@ -1,0 +1,17 @@
+{
+  "string": [
+    { "name": "core_tasks_search_empty_title", "value": "No Results for “{query}”" },
+    { "name": "core_tasks_search_empty_hub_body", "value": "Searched the titles and notes of every task in {filter}." },
+    { "name": "core_tasks_search_empty_loaded_body", "value": "Only the titles of tasks loaded so far in {filter} were searched ({count})." },
+    { "name": "core_tasks_search_loaded_only", "value": "Only the titles of tasks loaded so far were searched ({count})." },
+    { "name": "core_tasks_search_clear", "value": "Clear Search" },
+    { "name": "labs_sidebar_derived_nav_area", "value": "Sidebar" },
+    { "name": "labs_sidebar_derived_nav_title", "value": "3-tab sidebar & derived work navigation" },
+    { "name": "labs_sidebar_derived_nav_hint", "value": "Switch the sidebar into Chats, Dispatched, and Local tabs with inline origin filters, derived worker popovers on conversation/task rows, bidirectional session relation bars, and to-do origin links." },
+    { "name": "labs_sidebar_derived_nav_activation", "value": "Immediately in the sidebar, task details, and open conversations." },
+    { "name": "labs_sidebar_derived_nav_rollback", "value": "Turn it off to restore the default sidebar and navigation immediately. No conversations, to-dos, or sessions are altered." },
+    { "name": "labs_scope_this_device", "value": "This device only." },
+    { "name": "assistant_task_workspace_moved_hint", "value": "Direction notes and task notifications are managed in Task Workspace." },
+    { "name": "assistant_task_workspace_enable_hint", "value": "Turn on Task Workspace in Labs to manage direction notes, automatic task creation from messages, and task notifications together." }
+  ]
+}

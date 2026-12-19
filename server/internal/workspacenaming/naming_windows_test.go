@@ -6,14 +6,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
 func windowsNamingSource() Source {
-	identity, _ := repository.Parse("https://github.com/example/web", "")
-	rows := []repository.TaskRepository{{RepoID: "web", RequestedRef: repository.RequestedRef{Kind: "default"}, SourceSnapshot: repository.SourceSnapshot{Identity: identity}}}
-	snapshot, _ := repository.Snapshot("example", "todo_example", 1, rows, []string{"web"})
-	return Source{Manager: "example", TodoID: "todo_example", MachineID: "computer", Title: "Example task", PlannedAt: time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC), Timezone: "UTC", Rules: Defaults(), Layout: repository.LayoutContainer, Repositories: snapshot}
+	identity, _ := repositorywire.Parse("https://github.com/example/web", "")
+	rows := []repositorywire.TaskRepository{{RepoID: "web", RequestedRef: repositorywire.RequestedRef{Kind: "default"}, SourceSnapshot: repositorywire.SourceSnapshot{Identity: identity}}}
+	snapshot, _ := repositorywire.Snapshot("example", "todo_example", 1, rows, []string{"web"})
+	return Source{Manager: "example", TodoID: "todo_example", MachineID: "computer", Title: "Example task", PlannedAt: time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC), Timezone: "UTC", Rules: Defaults(), Layout: repositorywire.LayoutContainer, Repositories: snapshot}
 }
 
 // These lexical tests use the Windows standard library and perform no filesystem
@@ -28,7 +28,7 @@ func TestWindowsWorkspaceNamingNativePaths(t *testing.T) {
 			{"~/work", `C:\Users\example\work`},
 			{"//files.example.com/share/work", `\\files.example.com\share\work`},
 		} {
-			for _, layout := range []repository.Layout{repository.LayoutRoot, repository.LayoutContainer} {
+			for _, layout := range []repositorywire.Layout{repositorywire.LayoutRoot, repositorywire.LayoutContainer} {
 				t.Run(home+"/"+tc.base+"/"+string(layout), func(t *testing.T) {
 					s := windowsNamingSource()
 					s.Layout, s.Rules.BaseDirectory = layout, tc.base
@@ -40,7 +40,7 @@ func TestWindowsWorkspaceNamingNativePaths(t *testing.T) {
 						t.Fatal(p)
 					}
 					wantRelative, wantAbsolute := ".", p.Plan.RootPath
-					if layout == repository.LayoutContainer {
+					if layout == repositorywire.LayoutContainer {
 						wantRelative, wantAbsolute = "web", wantAbsolute+`\web`
 					}
 					if got := p.Plan.Repositories[0]; got.RelativePath != wantRelative || got.AbsolutePath != wantAbsolute || got.RequestedRef.Kind != "default" {
@@ -103,7 +103,7 @@ func TestWindowsWorkspaceNamingPathBoundaries(t *testing.T) {
 // Namespace paths have different volume names even when they name the same
 // directory. They must not bypass the private-state check in either direction.
 func TestWindowsWorkspaceNamingNamespaces(t *testing.T) {
-	for _, layout := range []repository.Layout{repository.LayoutRoot, repository.LayoutContainer} {
+	for _, layout := range []repositorywire.Layout{repositorywire.LayoutRoot, repositorywire.LayoutContainer} {
 		for _, tc := range []struct{ name, home, state, base string }{
 			{"extended drive base", "C:/Users/example", `C:\Users\example\.persona`, "//?/C:/Users/example/.persona/work"},
 			{"extended drive custom state", "C:/Users/example", "C:/private-state", "//?/c:/PRIVATE-STATE/work"},
@@ -133,7 +133,7 @@ func TestWindowsWorkspaceNamingNamespaces(t *testing.T) {
 }
 
 func TestWindowsWorkspaceNamingReservedTaskPaths(t *testing.T) {
-	for _, layout := range []repository.Layout{repository.LayoutRoot, repository.LayoutContainer} {
+	for _, layout := range []repositorywire.Layout{repositorywire.LayoutRoot, repositorywire.LayoutContainer} {
 		for _, path := range reservedTaskDirectories() {
 			t.Run(string(layout)+"/"+path, func(t *testing.T) {
 				s := windowsNamingSource()

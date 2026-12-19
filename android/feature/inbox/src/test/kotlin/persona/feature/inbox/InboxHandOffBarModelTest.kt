@@ -143,7 +143,7 @@ class InboxHandOffBarModelTest {
         assertTrue(model.state.value.phase is HandOffBarPhase.Sent)
     }
 
-    @Test fun sourceMemoryPreselectsAndAnEndedAgentFallsBackOnce() = runTest {
+    @Test fun sourceMemoryPreselectsAndAnEndedAgentNeedsReselection() = runTest {
         val key = "mail|sender:sender@example.com"
         val repository = HandOffBarTestRepository(agentCount = 15)
         repository.handOffMemory.value = listOf(HandOffMemoryEntry(key, "agent:machine/agent-1"))
@@ -152,8 +152,8 @@ class InboxHandOffBarModelTest {
         assertEquals("machine/agent-1", model.state.value.target?.key)
         assertFalse(model.state.value.markDone)
         assertTrue(model.state.value.lastTime)
-        assertEquals(12, model.liveTargets().size)
-        assertEquals(3, model.liveTargets().take(INBOX_HAND_OFF_MENU_TARGETS).size)
+        assertEquals(15, model.liveTargets().size)
+        assertEquals(5, model.liveTargets().take(INBOX_HAND_OFF_MENU_TARGETS).size)
 
         val gone = HandOffBarTestRepository()
         val goneModel = model(gone, backgroundScope)
@@ -161,6 +161,9 @@ class InboxHandOffBarModelTest {
         assertNull(goneModel.state.value.target)
         assertTrue(goneModel.state.value.lastGone)
         goneModel.queue("Ask", typed = false)
+        assertTrue(goneModel.state.value.lastGone)
+        assertTrue(goneModel.state.value.phase is HandOffBarPhase.Idle)
+        goneModel.selectTarget(null)
         assertFalse(goneModel.state.value.lastGone)
     }
 
@@ -177,7 +180,7 @@ class InboxHandOffBarModelTest {
         assertTrue(model.state.value.markDone)
 
         val restored = model(HandOffBarTestRepository(agentCount = 2), backgroundScope)
-        restored.restoreTarget(restored.liveTargets().first().key)
+        restored.preselect(saved = restored.liveTargets().first().stored)
         assertFalse(restored.state.value.markDone)
     }
 
@@ -232,6 +235,18 @@ class InboxHandOffBarModelTest {
         advanceTimeBy(10_000)
         runCurrent()
         assertTrue(repository.handOffRequests.isEmpty())
+    }
+
+    @Test fun mainAndEmptyMemoryDoNotDependOnAnAgentCatalog() = runTest {
+        val repository = HandOffBarTestRepository()
+        repository.snapshot.value = repository.snapshot.value.copy(targetsReady = false)
+        for (stored in listOf(null, InboxHandOffMemory.MAIN)) {
+            val model = model(repository, backgroundScope)
+            model.preselect(emptyList(), saved = stored)
+            assertFalse(model.state.value.checking)
+            assertFalse(model.state.value.lastGone)
+            assertNull(model.state.value.target)
+        }
     }
 
     @Test fun delayedTargetCatalogKeepsMemoryPendingInsteadOfReportingLastGone() = runTest {

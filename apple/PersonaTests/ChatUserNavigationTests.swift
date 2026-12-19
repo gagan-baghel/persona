@@ -111,4 +111,180 @@ import PersonaWire
         hub.on("GET", path, json: #"{"total":0,"inputs":[],"history":"history-a"}"#)
         #expect(try await hub.client.userInputIndex(key).total == 0)
     }
+
+    private var syntheticConfig: ServerConfig {
+        ServerConfig(url: URL(string: "https://example.invalid")!, token: "synthetic-token")
+    }
+
+    @Test func loaderCoalescesReplayBurstsAndGatesWhileReloading() async throws {
+        let key = SessionKey(machineID: "test", sessionID: "replay-burst")
+        var sleeps: [CheckedContinuation<Void, Never>] = []
+        let loader = ChatUserInputIndexLoader(
+            settleDelay: .milliseconds(350),
+            retryDelay: .zero,
+            sleep: { _ in
+                await withCheckedContinuation { cont in
+                    sleeps.append(cont)
+                }
+            }
+        )
+        var fetches = 0
+        var cancelledFetches = 0
+        var applied: [ChatUserInputIndexLoader.Result] = []
+        let task = Task {
+            await loader.run(
+                for: key,
+                fetch: { _ in
+                    fetches += 1
+                    if Task.isCancelled { cancelledFetches += 1 }
+                    return self.index(50, history: "v2")
+                },
+                reload: { _ in },
+                currentHistory: { "v2" },
+                apply: { applied.append($0) }
+            )
+        }
+        defer { task.cancel() }
+
+        // While a history-switch reload is in flight, no user-input index requests are issued.
+        for i in 1...10 {
+            loader.note(.init(key: key, enabled: true, resets: 0, latestInputID: "p-\(i)", history: "v1", reloading: true, config: syntheticConfig))
+        }
+        await Task.yield()
+        #expect(fetches == 0)
+
+        // Rapid burst of 50 prompt updates after reload finishes coalesces into a single request.
+        loader.note(.init(key: key, enabled: true, resets: 1, latestInputID: "2", history: "v2", reloading: false, config: syntheticConfig))
+        for _ in 0..<20 where sleeps.isEmpty { await Task.yield() }
+        #expect(sleeps.count == 1)
+        for i in 2...50 {
+            loader.note(.init(key: key, enabled: true, resets: 1, latestInputID: "\(i * 2)", history: "v2", reloading: false, config: syntheticConfig))
+        }
+        sleeps.removeFirst().resume()
+        for _ in 0..<20 where sleeps.isEmpty { await Task.yield() }
+        #expect(fetches == 0)
+        sleeps.removeFirst().resume()
+        for _ in 0..<40 where applied.isEmpty { await Task.yield() }
+
+        #expect(fetches == 1)
+        #expect(cancelledFetches == 0)
+        #expect(applied.last?.index.total == 50)
+    }
+
+    @Test func loaderNeverCancelsInFlightFetchWhenNewPromptArrivesMidFlight() async throws {
+        let key = SessionKey(machineID: "test", sessionID: "mid-flight")
+        let loader = ChatUserInputIndexLoader(settleDelay: .zero, retryDelay: .zero, sleep: { _ in })
+        let inFlight = LockedValue<CheckedContinuation<ChatUserInputIndex, Error>?>(nil)
+        let sawCancellation = LockedValue(false)
+        var fetchCalls = 0
+        var appliedTotals: [Int] = []
+
+        let task = Task {
+            await loader.run(
+                for: key,
+                fetch: { _ in
+                    fetchCalls += 1
+                    let call = fetchCalls
+                    if call == 1 {
+                        return try await withTaskCancellationHandler {
+                            try await withCheckedThrowingContinuation { cont in
+                                inFlight.withLock { $0 = cont }
+                            }
+                        } onCancel: {
+                            sawCancellation.withLock { $0 = true }
+                            let pending = inFlight.withLock { cont -> CheckedContinuation<ChatUserInputIndex, Error>? in
+                                defer { cont = nil }
+                                return cont
+                            }
+                            pending?.resume(throwing: CancellationError())
+                        }
+                    }
+                    return self.index(3, history: "v1")
+                },
+                reload: { _ in },
+                currentHistory: { "v1" },
+                apply: { appliedTotals.append($0.index.total) }
+            )
+        }
+        defer { task.cancel() }
+
+        loader.note(.init(key: key, enabled: true, resets: 0, latestInputID: "2", history: "v1", reloading: false, config: syntheticConfig))
+        for _ in 0..<40 where inFlight.withLock({ $0 == nil }) { await Task.yield() }
+        #expect(fetchCalls == 1)
+
+        // Multiple prompt updates arrive while the first HTTP request is still running: it must NOT cancel.
+        loader.note(.init(key: key, enabled: true, resets: 0, latestInputID: "4", history: "v1", reloading: false, config: syntheticConfig))
+        loader.note(.init(key: key, enabled: true, resets: 0, latestInputID: "6", history: "v1", reloading: false, config: syntheticConfig))
+        await Task.yield()
+        #expect(!sawCancellation.withLock { $0 })
+        #expect(fetchCalls == 1)
+
+        // First response only covered up to input 2 ("4#0"): loader completes it cleanly, then fetches once more for input 3 ("6#0").
+        let first = inFlight.withLock { cont -> CheckedContinuation<ChatUserInputIndex, Error>? in
+            defer { cont = nil }
+            return cont
+        }
+        first?.resume(returning: index(2, history: "v1"))
+        for _ in 0..<60 where appliedTotals.count < 2 { await Task.yield() }
+
+        #expect(!sawCancellation.withLock { $0 })
+        #expect(fetchCalls == 2)
+        #expect(appliedTotals == [2, 3])
+    }
+
+    @Test func loaderSkipsRedundantFetchOnTabReturnWhenAlreadySettled() async throws {
+        let key = SessionKey(machineID: "test", sessionID: "tab-return")
+        let loader = ChatUserInputIndexLoader(settleDelay: .zero, retryDelay: .zero, sleep: { _ in })
+        var fetchCalls = 0
+        var appliedCount = 0
+        let trigger = ChatUserInputIndexLoader.Trigger(
+            key: key, enabled: true, resets: 0, latestInputID: "4", history: "v1", reloading: false, config: syntheticConfig
+        )
+
+        let firstVisit = Task {
+            loader.note(trigger)
+            await loader.run(
+                for: key,
+                fetch: { _ in fetchCalls += 1; return self.index(2, history: "v1") },
+                reload: { _ in },
+                currentHistory: { "v1" },
+                apply: { _ in appliedCount += 1 }
+            )
+        }
+        for _ in 0..<40 where appliedCount == 0 { await Task.yield() }
+        firstVisit.cancel()
+        await firstVisit.value
+        #expect(fetchCalls == 1)
+
+        // Returning to the same tab with unchanged state must not fire another network request (P9).
+        let secondVisit = Task {
+            loader.note(trigger)
+            await loader.run(
+                for: key,
+                fetch: { _ in fetchCalls += 1; return self.index(2, history: "v1") },
+                reload: { _ in },
+                currentHistory: { "v1" },
+                apply: { _ in appliedCount += 1 }
+            )
+        }
+        for _ in 0..<20 { await Task.yield() }
+        secondVisit.cancel()
+        await secondVisit.value
+        #expect(fetchCalls == 1)
+    }
+}
+
+private final class LockedValue<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T
+
+    init(_ value: T) {
+        self.value = value
+    }
+
+    func withLock<R>(_ body: (inout T) -> R) -> R {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(&value)
+    }
 }

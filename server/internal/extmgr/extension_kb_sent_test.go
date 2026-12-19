@@ -12,7 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-const kbMarkedDay = `{"day":"2026-01-02","messages":[{"n":1,"text":"20:00 me: assistant words","sent_by":"assistant","sent_ledger_id":7,"recalled_at":"2026-01-03T00:00:00Z"},{"n":2,"text":"20:01 me: my own words"}],"prev":"","next":"","sent_origin":"available"}`
+const kbMarkedDay = `{"day":"2026-01-02","messages":[{"n":1,"text":"20:00 me: assistant words","sent_by":"assistant","sent_ledger_id":7,"recalled_at":"2026-01-03T00:00:00Z","authored":"model_edited","tone_card":"warm-brief","tone_card_version":2},{"n":2,"text":"20:01 me: my own words"}],"prev":"","next":"","sent_origin":"available"}`
 
 func checkKBDayOrigin(t *testing.T, result assistantwire.KBDayResult, allowed bool) {
 	t.Helper()
@@ -25,10 +25,10 @@ func checkKBDayOrigin(t *testing.T, result assistantwire.KBDayResult, allowed bo
 	}
 	first, second := result.Messages[0], result.Messages[1]
 	if allowed {
-		if first.SentBy != "assistant" || first.SentLedgerID != 7 || first.RecalledAt == nil {
+		if first.SentBy != "assistant" || first.SentLedgerID != 7 || first.RecalledAt == nil || first.Authored != "model_edited" || first.ToneCard != "warm-brief" || first.ToneCardVersion != 2 {
 			t.Fatalf("matched row lost origin: %+v", first)
 		}
-	} else if first.SentBy != "" || first.SentLedgerID != 0 || first.RecalledAt != nil {
+	} else if first.SentBy != "" || first.SentLedgerID != 0 || first.RecalledAt != nil || first.Authored != "" || first.ToneCard != "" || first.ToneCardVersion != 0 {
 		t.Fatalf("origin disclosed without sent.read: %+v", first)
 	}
 	if second.SentBy != "" || second.SentLedgerID != 0 || second.RecalledAt != nil {
@@ -48,7 +48,7 @@ func checkKBDayOrigin(t *testing.T, result assistantwire.KBDayResult, allowed bo
 		if allowed && i == 0 {
 			continue
 		}
-		for _, field := range []string{"sent_by", "sent_ledger_id", "recalled_at"} {
+		for _, field := range []string{"sent_by", "sent_ledger_id", "recalled_at", "authored", "tone_card", "tone_card_version"} {
 			if _, ok := row[field]; ok {
 				t.Fatalf("row %d must omit %s: %s", i, field, raw)
 			}

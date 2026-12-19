@@ -1,0 +1,11 @@
+<resources>
+    <string name="designsystem_recorded_answer_pending">回答已记录，正在送达给 Agent…</string>
+    <string name="designsystem_recorded_answer_pending_choice">已记录「%1$s」，正在送达给 Agent…</string>
+    <string name="designsystem_recorded_answer_delivered">已送达给 Agent</string>
+    <string name="designsystem_recorded_answer_delivered_choice">「%1$s」已送达给 Agent</string>
+    <string name="designsystem_recorded_answer_supervisor">回答已记录。暂未送达 Agent，将由督办接手转交</string>
+    <string name="designsystem_recorded_answer_refused">回答已记录，但暂未送达 Agent</string>
+    <string name="designsystem_recorded_answer_refused_choice">已记录「%1$s」，但暂未送达 Agent</string>
+    <string name="designsystem_recorded_answer_refused_reason">原因：%1$s</string>
+    <string name="designsystem_recorded_answer_send_again">再次发送</string>
+</resources>

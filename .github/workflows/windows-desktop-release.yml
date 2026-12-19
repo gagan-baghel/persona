@@ -1,0 +1,145 @@
+name: windows-desktop-release
+
+# Independent per-platform Windows DESKTOP entry point (owner directive 2026-12-04:
+# release every platform independently). This builds the Electron NSIS installer and
+# runs the real Electron acceptance smoke on a native windows-latest runner, using the
+# exact path of the Desktop CI Windows job (scripts/ci/desktop.sh, desktop-web.sh,
+# desktop-smoke.sh, desktop-package.sh win).
+#
+# SIGNING BOUNDARY (issue #14422, owner-gated): the persona-release environment has no
+# WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD / PERSONA_DESKTOP_APP_ID and
+# persona-desktop-release is empty. Without those secrets desktop-package.sh deliberately
+# produces an EXPLICITLY UNSIGNED development package (electron-builder.unsigned.yml,
+# forceCodeSigning: false, placeholder app id). This workflow never sets
+# PERSONA_DESKTOP_REQUIRE_SIGNING=1 and never claims an Authenticode-signed release; the
+# signed installer + updater metadata remain blocked on the owner's certificate decision.
+# The Windows CLI programs (personad/persona-node/persona-link) are built and natively
+# verified by cli-web-release.yml's windows-cli-verify job instead.
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Git ref (branch/tag/SHA) to build the Windows desktop release from"
+        required: true
+        default: "main"
+      version:
+        description: "Desktop package version (semver, e.g. 0.10.1)"
+        required: true
+        default: "0.10.1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-desktop-unsigned:
+    name: Build and smoke-test the Windows desktop package (unsigned until #14422)
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - name: Authorize the Windows desktop release build
+        env:
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        shell: pwsh
+        run: |
+          if ("$env:ACTOR" -ne "chyroc" -or "$env:TRIGGERING_ACTOR" -ne "chyroc") {
+            Write-Error "Only chyroc can trigger an independent Windows desktop release."
+            exit 1
+          }
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Desktop TypeScript, policy tests, typecheck and audit
+        shell: bash
+        run: scripts/ci/desktop.sh
+        # The privacy scan step inside desktop.sh skips itself on a Windows checkout
+        # (line-ending-sensitive exact scan); the Linux/CLI lanes run privacy_check.
+
+      - name: Build the web client bundle for the desktop smoke
+        shell: bash
+        # The web `npm run build` runs `tsc -b` over the whole typed src tree; without
+        # an explicit cap it dies at the V8 ~4 GB ceiling on the runner (beta.2 run
+        # 47659815016, exit 134). Match the CLI/Web release cap raised in #24594.
+        env:
+          NODE_OPTIONS: '--max-old-space-size=8192'
+        run: scripts/ci/desktop-web.sh
+
+      - name: Windows Electron acceptance smoke
+        shell: bash
+        run: scripts/ci/desktop-smoke.sh
+
+      - name: Build the Windows NSIS package (explicitly unsigned)
+        shell: bash
+        env:
+          PERSONA_DESKTOP_VERSION: ${{ inputs.version }}
+          PERSONA_DESKTOP_APP_ID: com.example.persona.desktop
+        run: scripts/ci/desktop-package.sh win
+
+      - name: Record the unsigned-package evidence
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path release-evidence | Out-Null
+          $installer = Get-ChildItem desktop/release/*.exe | Select-Object -First 1
+          if (-not $installer) { throw 'No Windows installer produced' }
+          # electron-builder names the update metadata after the publish channel:
+          # latest.yml for a stable version, beta.yml for a *-beta.N version
+          # (desktop-package.sh passes -c.publish.channel=beta). Record the actual
+          # file so the artifact glob below and the Release assembly bind the right one.
+          $metadata = Get-ChildItem desktop/release/*.yml | Select-Object -First 1
+          if (-not $metadata) { throw 'No electron-builder update metadata (.yml) produced' }
+          $sig = Get-AuthenticodeSignature -LiteralPath $installer.FullName
+          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $evidence = [ordered]@{
+            platform = 'windows-desktop'
+            version = '${{ inputs.version }}'
+            source_ref = '${{ inputs.source_ref }}'
+            installer = $installer.Name
+            size_bytes = $installer.Length
+            sha256 = $hash
+            update_metadata = $metadata.Name
+            authenticode_status = [string]$sig.Status
+            signed = ($sig.Status -eq 'Valid')
+            signing_blocked_by = '#14422 (WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD / PERSONA_DESKTOP_APP_ID absent)'
+            smoke = 'desktop-smoke.sh passed on windows-latest'
+          }
+          $evidence | ConvertTo-Json -Depth 4 | Set-Content release-evidence/windows-desktop-release.json -NoNewline
+          Get-Content release-evidence/windows-desktop-release.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-desktop-smoke-${{ inputs.version }}-${{ github.run_id }}
+          path: desktop/release/smoke
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-desktop-unsigned-${{ inputs.version }}-${{ github.run_id }}
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.blockmap
+            desktop/release/*.yml
+            release-evidence/windows-desktop-release.json
+          if-no-files-found: error
+          retention-days: 30

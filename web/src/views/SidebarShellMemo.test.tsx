@@ -5,6 +5,7 @@ import { openAgentMore } from "../test/agent-menu";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openFirstScreenGateForRoute } from "../lib/first-screen-gate";
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
@@ -13,7 +14,8 @@ const renders = vi.hoisted(() => new Map<string, number>());
 vi.mock("../i18n", async (load) => {
   const real = await load<typeof import("../i18n")>();
   return { ...real, t: (...args: Parameters<typeof real.t>) => {
-    // These labels are read once in the bodies of the grouping bar, filter bar and account row.
+    // These labels are read once in the bodies of the Agents block (its ⋯'s grouping heading), filter bar and
+    // account row.
     renders.set(args[0], (renders.get(args[0]) ?? 0) + 1);
     return real.t(...args);
   } };
@@ -53,12 +55,13 @@ import { buildTodoTree } from "../lib/todo-tree";
 import { buildTodoAgentGroups, type Todo } from "../lib/todos";
 import type { Machine, Session } from "../lib/types";
 import type { UsageAccount } from "../lib/usage-windows";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { SidebarRowHoverHost } from "./SidebarRowHover";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const at = "2026-11-10T10:00:00Z";
+const TODOS_ETAG = 'W/"todos-1"';
 const machines: Machine[] = [
   { id: "laptop", name: "Laptop", online: true, last_seen: at, hub_id: "home", hub_name: "Home" },
   { id: "desktop", name: "Desktop", online: true, last_seen: at, hub_id: "office", hub_name: "Office" },
@@ -95,7 +98,10 @@ const clearCounts = () => {
   vi.mocked(buildTodoTree).mockClear();
   vi.mocked(buildTodoAgentGroups).mockClear();
 };
+// sidebar.grouping_header is the ⋯'s since #22669 (no grouping bar of its own): the Agents block reads it each time it
+// draws, so it stays 0 only while the whole block skips a push. A changed row redraws the block: barReads leaves it out.
 const shellReads = () => ["sidebar.grouping_header", "sidebar.quick_filters", "sidebar.theme_system", "link", "seen", "usage"].map((key) => [key, renders.get(key) ?? 0]);
+const barReads = () => shellReads().filter(([key]) => key !== "sidebar.grouping_header");
 // The probes the first sidebar paint itself must read. The appearance labels (sidebar.theme_system) moved into the
 // assistant switcher's click-loaded menu chunk in #19094, so that key is exercised through openSwitcherMenu().
 const paintReads = () => ["sidebar.grouping_header", "sidebar.quick_filters", "seen", "usage"].map((key) => [key, renders.get(key) ?? 0]);
@@ -123,15 +129,22 @@ beforeEach(() => {
   usage = [account(85)];
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   vi.stubGlobal("WebSocket", FakeSocket);
-  vi.stubGlobal("fetch", vi.fn((url: string) => {
+  vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
     const path = new URL(url, "http://hub.example.com").pathname;
+    // Like the hub, the to-do list carries a validator and an unchanged list answers its re-read with 304: the store
+    // re-reads it each time the tab comes back (#24205), and an unchanged answer must leave the rows as they are.
+    const todos = path === "/api/v1/todos";
+    if (todos && new Headers(init?.headers).get("If-None-Match") === TODOS_ETAG) {
+      return Promise.resolve(new Response(null, { status: 304, headers: { ETag: TODOS_ETAG } }));
+    }
     const answers: Record<string, unknown> = {
       "/api/v1/sessions": { sessions: [agent] },
       "/api/v1/machines": { machines },
       "/api/v1/todos": { todos: [todo] },
       "/api/v1/usage/windows": { accounts: usage },
     };
-    return Promise.resolve(new Response(JSON.stringify(answers[path] ?? {}), { headers: { "Content-Type": "application/json" } }));
+    const headers: Record<string, string> = { "Content-Type": "application/json", ...(todos && { ETag: TODOS_ETAG }) };
+    return Promise.resolve(new Response(JSON.stringify(answers[path] ?? {}), { headers }));
   }));
   history.replaceState(null, "", "/overview");
   host = document.createElement("div");
@@ -150,6 +163,7 @@ afterEach(() => {
 });
 
 async function mount() {
+  openFirstScreenGateForRoute({ name: "home" });
   await act(() => refresh());
   act(() => connect());
   act(() => { FakeSocket.last.readyState = 1; FakeSocket.last.onopen?.(); });
@@ -167,8 +181,8 @@ async function mount() {
   expect(host.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("15");
   expect(buildTodoTree).toHaveBeenCalled();
   expect(buildTodoAgentGroups).toHaveBeenCalled();
-  // The first paint reads the grouping bar, filter bar, mark-seen dialog host and usage meter. The link dialog stays
-  // closed (its chunk loads only on intent), and the assistant switcher's appearance labels moved into its
+  // The first paint reads the Agents block's ⋯ items, filter bar, mark-seen dialog host and usage meter. The link
+  // dialog stays closed (its chunk loads only on intent), and the assistant switcher's appearance labels moved into its
   // click-loaded menu chunk in #19094 (covered by the switcher-menu test below).
   for (const [, count] of paintReads()) {
     expect(count).toBeGreaterThan(0);
@@ -201,7 +215,7 @@ describe("the sidebar shell across store pushes", () => {
     expect(buildTodoTree).toHaveBeenCalledTimes(3);
     expect(buildTodoAgentGroups).toHaveBeenCalledTimes(3);
     expect(host.textContent).toContain("Build app 3");
-    expect(shellReads()).toEqual(shellReads().map(([key]) => [key, 0]));
+    expect(barReads()).toEqual(barReads().map(([key]) => [key, 0]));
     // A change to the counted state must still update the quick filter.
     await push({ type: "sessions", machine_id: "laptop", sessions: [{ ...agent, state: "needs_you", status: "needs_you" }] });
     expect([...filterBar().querySelectorAll("button")].some((b) => b.title === t("lib-state-labels.needs_you"))).toBe(true);
@@ -229,7 +243,10 @@ describe("the sidebar shell across store pushes", () => {
   it("opens and closes the memoized link dialog for the current row", async () => {
     await mount();
     const openLink = async () => {
-      act(() => row()!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
+      await act(async () => {
+        row()!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+        await import("./AgentRowMenu");
+      });
       await flush();
       openAgentMore();
       const link = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((b) => b.textContent?.includes(t("agentmenus.link_to_todo")))!;

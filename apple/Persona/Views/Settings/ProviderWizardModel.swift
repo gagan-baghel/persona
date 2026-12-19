@@ -19,7 +19,7 @@ enum LauncherName {
 /// Settings › Model Providers › Add / Edit (#2455, after cindy's AddProviderWizard): Choose Provider → Connect (name, address, auth, key;
 /// Test Connection, Get Model List) → Choose Models (context window, thinking levels, the default), with the rest under Advanced.
 ///
-/// A hub with `builtin_presets` (docs/assistant/onboarding.md 4.3「三条路」, 5.4, #4197) starts from the providers it offers
+/// A hub with `builtin_presets` (docs/assistant/onboarding.md 4.3「Three routes」, 5.4) starts from the providers it offers
 /// instead: pick one → paste the key (tested by itself) → what now runs on it (`assign`, `assigned` / `kept`); a
 /// compatible gateway typed by hand is the last of the list and goes the three steps above. Beside it, "I already use
 /// Claude Code" tries the main conversation once (readiness `?probe=1`) and "Where to get a model" lists where to get a

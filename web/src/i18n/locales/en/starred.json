@@ -18,7 +18,7 @@
   "more": "Show more messages",
   "retry": "Retry",
   "unsupported": "Starred messages are unavailable",
-  "unsupported_hint": "Update the hub and assistant to use starred messages.",
+  "unsupported_hint": "Update the Persona server and assistant to use starred messages.",
   "truncated_one": "{count} more character in the original message",
   "truncated_other": "{count} more characters in the original message",
   "show_snapshot": "Show saved text",

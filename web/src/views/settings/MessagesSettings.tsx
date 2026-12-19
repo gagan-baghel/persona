@@ -15,6 +15,7 @@ import {
 import { resolveMessagingCapabilities, useMessagingSources } from "../../lib/messaging-sources";
 import { showTurnedOnPage } from "../../lib/sidebar-pages";
 import { Icon } from "../../ui/icons";
+import { CollabSettingsRows } from "./CollabSettingsRows";
 import { Group, Pill, Switch } from "./SettingsParts";
 
 export function MessagesSettings() {
@@ -84,6 +85,8 @@ export function MessagesSettings() {
           })
         )}
       </Group>
+
+      <CollabSettingsRows grouped />
 
       <Group
         title={t("settings-messages.agents_group")}

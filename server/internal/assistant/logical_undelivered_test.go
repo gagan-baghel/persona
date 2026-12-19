@@ -1,15 +1,20 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -29,6 +34,226 @@ func undeliveredByID(list []proto.UndeliveredMessage, id string) (proto.Undelive
 		}
 	}
 	return proto.UndeliveredMessage{}, false
+}
+
+func TestLogicalQueueSettlesOnlyConfirmedStartupRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		sendErr error
+		refused bool
+	}{
+		{"startup failed", &rpc.Error{Code: "assistant_start_failed", Message: "process could not start", Data: json.RawMessage(`{"delivered": "none"}`)}, true},
+		{"writer busy", &rpc.Error{Code: "codex_writer_busy", Message: "thread already has an active writer", Data: json.RawMessage(`{"delivered":"none"}`)}, true},
+		{"legacy writer", &rpc.Error{Message: "codex: thread example already has an active writer (-32600)"}, true},
+		{"writer without data", &rpc.Error{Code: "codex_writer_busy"}, true},
+		{"unrelated invalid request", &rpc.Error{Message: "codex: invalid input (-32600)"}, false},
+		{"transport timeout", context.DeadlineExceeded, false},
+		{"unknown delivery with nested detail", &rpc.Error{Code: "codex_writer_busy", Data: json.RawMessage(`{"delivered":"unknown","detail":{"delivered":"none"}}`)}, false},
+		{"delivery unknown code", &rpc.Error{Code: "delivery_unknown", Data: json.RawMessage(`{"delivered":"none"}`)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, d, _ := historyFixture(t, func(string, ...any) {})
+			ctx := t.Context()
+			const machine, session = "server", "side-chat"
+			f.setSessions(machine, proto.Session{SessionID: session, Assistant: true, Agent: "codex", Rev: 100})
+			if err := d.AdoptConversation(ctx, machine, session, "active", "codex", "history"); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"first", "later"} {
+				payload, err := json.Marshal(logicalInput{Method: DeviceAssistantSend, Params: map[string]any{"text": id + " words", "client_msg_id": id}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := d.EnqueueConversationInput(ctx, machine, session, id, 1, payload); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sends := map[string]int{}
+			f.answerNode(DeviceAssistantSend, func(_ string, raw json.RawMessage) (any, error) {
+				var p struct {
+					ID string `json:"client_msg_id"`
+				}
+				if err := json.Unmarshal(raw, &p); err != nil {
+					return nil, err
+				}
+				sends[p.ID]++
+				if p.ID == "first" {
+					return nil, tc.sendErr
+				}
+				return map[string]string{"session_id": session}, nil
+			})
+			receipts := 0
+			f.answerNode("assistant.segment.input", func(string, json.RawMessage) (any, error) {
+				receipts++
+				return map[string]bool{"accepted": false}, nil
+			})
+			for range 2 {
+				c, err := d.LogicalConversation(ctx, machine, session)
+				if err != nil || c == nil {
+					t.Fatalf("load logical conversation: %v", err)
+				}
+				if err := s.drainLogicalInput(ctx, d, c); err != nil && !errors.Is(err, tc.sendErr) {
+					t.Fatal(err)
+				}
+			}
+			first, ok := undeliveredByID(logicalUndeliveredFor(t, s, machine, session), "first")
+			if tc.refused {
+				if sends["first"] != 1 || sends["later"] != 1 || receipts != 0 {
+					t.Fatalf("confirmed refusal did not release the queue: sends=%v receipt checks=%d", sends, receipts)
+				}
+				if !ok || first.State != proto.UndeliveredFailed || first.Text != "first words" || !first.Deadline.IsZero() {
+					t.Fatalf("confirmed refusal did not keep a failed message for retry: %+v", first)
+				}
+			} else {
+				if sends["first"] != 1 || sends["later"] != 0 || receipts != 1 {
+					t.Fatalf("uncertain attempt was retried or overtaken: sends=%v receipt checks=%d", sends, receipts)
+				}
+				if !ok || first.Reason != proto.UndeliveredAwaitingReceipt || first.Deadline.Sub(first.Since) != logicalInputDeliveryDeadline {
+					t.Fatalf("uncertain attempt lost its delivery deadline: %+v", first)
+				}
+			}
+		})
+	}
+}
+
+func TestLogicalOwnerImageAfterCodexSwitch(t *testing.T) {
+	busy := &rpc.Error{Code: "codex_writer_busy", Message: "thread already has an active writer", Data: json.RawMessage(`{"delivered":"none"}`)}
+	for _, tc := range []struct {
+		name         string
+		idleAccepted bool
+		firstErr     error
+		nextSession  string
+	}{
+		{"refusal after idle switch", true, busy, "target-chat"},
+		{"refusal during first turn", false, busy, "side-chat"},
+		{"lost reply", true, context.DeadlineExceeded, "target-chat"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, d, _ := logicalPair(t, "codex")
+			ctx := t.Context()
+			now := time.Now()
+			s.logicalInputClock = func() time.Time { return now }
+			const machine, session = "server", "side-chat"
+			const first, later, words = "first-owner", "later-owner", "Check this image"
+			setSettings(t, s, func(cfg *Settings) { cfg.Leaders = []string{session} })
+			activatePair(t, d)
+			if tc.idleAccepted {
+				accepted, err := d.AcceptIdleConversationSwitch(ctx, machine, session, "operation", 1)
+				if err != nil || !accepted {
+					t.Fatalf("accept idle switch: %t %v", accepted, err)
+				}
+			}
+			images := []proto.Image{{Mime: "image/png", Data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB9sAAAAASUVORK5CYII="}}
+			ingress := &logicalDevices{s: s, Devices: newFleetDevs()}
+			send := func(id, text string, images []proto.Image) logicalQueuedReply {
+				t.Helper()
+				params, err := json.Marshal(map[string]any{"session_id": session, "client_msg_id": id, "text": text, "images": images})
+				if err != nil {
+					t.Fatal(err)
+				}
+				request, err := json.Marshal(devicewire.NodeCall{
+					MachineID: machine, Method: DeviceSessionSend, Params: params,
+					Caller:     &devicewire.Caller{Kind: devicewire.CallerKindDevice, CredentialID: "fixture-device"},
+					Submission: &devicewire.Submission{ID: devicewire.SubmissionID(id), Kind: devicewire.SubmissionKindOwner, OriginalText: text},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, handled, err := ingress.Request(ctx, devicewire.MethodCall, request)
+				raw, ok := out.(json.RawMessage)
+				var result logicalQueuedReply
+				if err != nil || !handled || !ok || json.Unmarshal(raw, &result) != nil || result.Undelivered == nil {
+					t.Fatalf("owner send did not return an undelivered message: %t %s %v", handled, raw, err)
+				}
+				return result
+			}
+			if queued := send(first, words, images); !queued.Queued || queued.Undelivered.Images != 1 {
+				t.Fatalf("first owner message did not queue its image: %+v", queued.Undelivered)
+			}
+			send(later, "Continue", nil)
+			sends, receipts := map[string]int{}, 0
+			f.answerNode(DeviceSessionSend, func(_ string, raw json.RawMessage) (any, error) {
+				var p struct {
+					SessionID string        `json:"session_id"`
+					ClientID  string        `json:"client_msg_id"`
+					Text      string        `json:"text"`
+					Images    []proto.Image `json:"images"`
+				}
+				if err := json.Unmarshal(raw, &p); err != nil {
+					return nil, err
+				}
+				sends[p.ClientID]++
+				if p.ClientID == first {
+					if !strings.Contains(p.Text, words) || !slices.Equal(p.Images, images) {
+						t.Fatal("dispatch did not preserve the owner's text and image")
+					}
+					if sends[first] == 1 {
+						if p.SessionID != "target-chat" {
+							t.Fatalf("first turn went to %q", p.SessionID)
+						}
+						return nil, tc.firstErr
+					}
+				}
+				if p.SessionID != tc.nextSession {
+					t.Fatalf("follow-up dispatch went to %q, want %q", p.SessionID, tc.nextSession)
+				}
+				return map[string]bool{"ok": true}, nil
+			})
+			f.answerNode("assistant.segment.input", func(_ string, raw json.RawMessage) (any, error) {
+				receipts++
+				if !strings.Contains(string(raw), `"session_id":"target-chat"`) || !strings.Contains(string(raw), `"client_msg_id":"first-owner"`) {
+					t.Fatal("receipt check did not use the original dispatch identity")
+				}
+				return map[string]bool{"accepted": false}, nil
+			})
+			drain := func() {
+				t.Helper()
+				c, err := d.LogicalConversation(ctx, machine, session)
+				if err != nil || c == nil {
+					t.Fatalf("load the logical conversation: %v", err)
+				}
+				if err := s.drainLogicalInput(ctx, d, c); err != nil && !errors.Is(err, tc.firstErr) {
+					t.Fatal(err)
+				}
+			}
+			drain()
+			drain()
+			head, ok := undeliveredByID(logicalUndeliveredFor(t, s, machine, session), first)
+			if tc.firstErr != busy {
+				if !ok || head.Reason != proto.UndeliveredAwaitingReceipt || head.Deadline.Sub(head.Since) != logicalInputDeliveryDeadline ||
+					sends[first] != 1 || sends[later] != 0 || receipts != 1 {
+					t.Fatalf("uncertain owner input lost its receipt wait: %+v sends=%v receipts=%d", head, sends, receipts)
+				}
+				now = head.Deadline.Add(time.Second)
+				drain()
+				head, ok = undeliveredByID(logicalUndeliveredFor(t, s, machine, session), first)
+				if !ok || head.State != proto.UndeliveredFailed || head.Images != 1 || sends[first] != 1 || sends[later] != 1 {
+					t.Fatalf("expiry did not release later input and retain the unconfirmed message: %+v sends=%v", head, sends)
+				}
+				return
+			}
+			if !ok || head.State != proto.UndeliveredFailed || head.Text != words || head.Images != 1 || !head.Deadline.IsZero() ||
+				head.Error != i18n.T(s.lang(ctx), "assistant-undelivered.not_started") || sends[first] != 1 || sends[later] != 1 || receipts != 0 {
+				t.Fatalf("confirmed refusal did not leave one visible failure and release the next input: %+v sends=%v receipts=%d", head, sends, receipts)
+			}
+			if duplicate := send(first, words, images); !duplicate.Duplicate || duplicate.Undelivered.State != proto.UndeliveredFailed {
+				t.Fatalf("repeating the owner request replaced its failure: %+v", duplicate)
+			}
+			path := "/api/v1/assistant/conversations/" + session + "/undelivered/" + first + "/retry"
+			for _, repeated := range []bool{false, true} {
+				status, raw := conversationSwitchTestCall(t, s, "POST", path, "", "{}")
+				var reply logicalOwnerActionReply
+				if status != 200 || json.Unmarshal(raw, &reply) != nil || !reply.OK || reply.Repeated != repeated {
+					t.Fatalf("owner retry: %d %s", status, raw)
+				}
+			}
+			drain()
+			drain()
+			if sends[first] != 2 || sends[later] != 1 || receipts != 0 || len(logicalUndeliveredFor(t, s, machine, session)) != 0 {
+				t.Fatalf("owner retry did not send the original input exactly once: sends=%v receipts=%d", sends, receipts)
+			}
+		})
+	}
 }
 
 // The reported bug: a message sent behind an unconfirmed one was answered "ok" and then nothing showed. Now the
@@ -114,8 +339,8 @@ func TestLogicalUnconfirmedInputExpiresReleasesQueueAndRetriesOnce(t *testing.T)
 		t.Fatalf("expired input not kept for its owner: %+v", list)
 	}
 	row = proto.Session{State: proto.StateIdle, Undelivered: &list}
-	if got := logicalDeliveryState(row); got != proto.StateNeedsYou {
-		t.Fatalf("expired input does not ask its owner: %s", got)
+	if got := logicalDeliveryState(row); got != proto.StateIdle {
+		t.Fatalf("expired input changed idle state to %s", got)
 	}
 	c, _ = d.LogicalConversation(ctx, "server", "side-chat")
 	if c.Switch != nil {
@@ -209,52 +434,11 @@ func TestLogicalExpiredInputDeleteIsAuditedAndIdempotent(t *testing.T) {
 	}
 }
 
-func TestLogicalUndeliveredMessagesSayWhyAndWhere(t *testing.T) {
-	at := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
-	in := func(machine, session, id, state string) db.ConversationUndeliveredInput {
-		return db.ConversationUndeliveredInput{LogicalMachine: machine, LogicalSession: session, Input: db.ConversationInput{ClientMsgID: id, State: state, ClaimedAt: at}, Text: id, CreatedAt: at, ExpiredAt: at.Add(time.Minute)}
-	}
-	switching := in("m", "b", "q2", "queued")
-	switching.SwitchPending = true
-	got := logicalUndeliveredMessages(i18n.Lang("en"), []db.ConversationUndeliveredInput{
-		in("m", "a", "old", db.ConversationInputExpired), in("m", "a", "head", "in_doubt"), in("m", "a", "q1", "queued"), in("m", "a", "q2", "queued"),
-		switching,
-	}, 2*time.Minute)
-	a := got[[2]string{"m", "a"}]
-	if len(a) != 4 || a[0].Reason != proto.UndeliveredReceiptExpired || a[0].State != proto.UndeliveredFailed || !a[0].Since.Equal(at.Add(time.Minute)) {
-		t.Fatalf("expired: %+v", a)
-	}
-	if a[1].Reason != proto.UndeliveredAwaitingReceipt || a[1].Behind != 2 || !a[1].Deadline.Equal(at.Add(2*time.Minute)) {
-		t.Fatalf("head: %+v", a[1])
-	}
-	if a[2].Reason != proto.UndeliveredBehindUnconfirmed || a[2].BlockedBy != "head" || a[2].Ahead != 1 || a[3].Ahead != 2 {
-		t.Fatalf("queued behind: %+v %+v", a[2], a[3])
-	}
-	if b := got[[2]string{"m", "b"}]; len(b) != 1 || b[0].Reason != proto.UndeliveredSwitchPending || b[0].Ahead != 0 {
-		t.Fatalf("switching: %+v", b)
-	}
-	for _, m := range append(a, got[[2]string{"m", "b"}]...) {
-		if m.Error == "" || strings.HasPrefix(m.Error, "assistant-undelivered.") || !m.Reason.Valid() {
-			t.Fatalf("line missing for %+v", m)
-		}
-	}
+func TestLogicalInputDeadlineBounds(t *testing.T) {
 	if _, ok := logicalInputDeadlineFrom("10s"); ok {
 		t.Fatal("deadline below its floor accepted")
 	}
 	if d, ok := logicalInputDeadlineFrom("3m"); !ok || d != 3*time.Minute {
 		t.Fatal("deadline override refused")
-	}
-}
-
-func TestLogicalDeliveryStateLeavesOtherRowsAlone(t *testing.T) {
-	kept := []proto.UndeliveredMessage{{ID: "k", State: proto.UndeliveredFailed}} // #10194's kept message: no reason
-	for _, row := range []proto.Session{{State: proto.StateIdle}, {State: proto.StateIdle, Undelivered: &kept}} {
-		if got := logicalDeliveryState(row); got != proto.StateIdle {
-			t.Fatalf("row changed: %s", got)
-		}
-	}
-	waiting := []proto.UndeliveredMessage{{ID: "w", State: proto.UndeliveredWaiting, Reason: proto.UndeliveredQueued}}
-	if got := logicalDeliveryState(proto.Session{State: proto.StateNeedsYou, Undelivered: &waiting}); got != proto.StateNeedsYou {
-		t.Fatalf("needs-you lowered to %s", got)
 	}
 }

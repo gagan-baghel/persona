@@ -50,6 +50,7 @@ beforeEach(() => {
     requests.push({ path, method, manager: headers.get(MANAGER_HEADER) });
     if (path === "/api/v1/assistant") return Promise.resolve(json({ conversations: [] }));
     if (path === "/api/v1/assistant/runs") return Promise.resolve(json({ runs: [] }));
+    if (path === "/api/v1/assistant/watches") return Promise.resolve(json({ watches: [], counts: { active: 0, paused: 0, completed: 0, total: 0 } }));
     if (path === "/api/v1/subscriptions/catalog") return Promise.resolve(catalogsReply());
     if (path === "/api/v1/model-config") return Promise.resolve(json({ providers: [] }));
     if (path === "/api/v1/assistant/tasks" && method === "GET") return Promise.resolve(json({ tasks: created }));

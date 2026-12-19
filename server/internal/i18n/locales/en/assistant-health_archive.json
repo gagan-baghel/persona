@@ -4,7 +4,7 @@
   "invalid_query": "Check the cursor, type, time range and limit (1–2000), then try again.",
   "invalid_settings": "Send the archive switch as enabled and the revision you read.",
   "conflict": "The Health archive setting changed in the meantime. Here is the current one.",
-  "disabled": "Backing up Apple Health to the hub is switched off.",
+  "disabled": "Backing up Apple Health to the Persona server is switched off.",
   "not_found": "That upload was not found.",
   "unavailable": "The Health archive is unavailable right now. Try again later."
 }

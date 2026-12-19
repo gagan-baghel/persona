@@ -35,9 +35,9 @@ func writeClaudeSession(t *testing.T, home string, pid int, id, entrypoint strin
 // does not count.
 func TestResumeRefusedWhileOpenElsewhere(t *testing.T) {
 	n, _, home := herdrNode(t)
-	const open, closed = "0bd545f1-681d-4d98-bf5a-eb7c1251a0f0", "2e2f25fd-6a4c-4ebb-8615-788af4aaa7e2"
+	const open, closed = "0a000000-0000-4000-8000-0000000000a1", "2b000000-0000-4000-8000-0000000000b2"
 	writeClaudeSession(t, home, os.Getpid(), open, "claude-desktop") // this test's own pid: alive
-	writeClaudeSession(t, home, 999999, closed, "claude-desktop")    // no such process
+	writeClaudeSession(t, home, deadPID, closed, "claude-desktop")   // no such process
 
 	_, err := request(t, n, "session.start", map[string]any{"cwd": home, "resume_session_id": open})
 	if !isRefusal(err, openElsewhere) || !strings.Contains(err.Error(), "Claude 桌面版") {
@@ -54,11 +54,11 @@ func TestResumeRefusedWhileOpenElsewhere(t *testing.T) {
 	}
 }
 
-// The phone's send to such a session (the way the report came in: an idle-looking session, a message) is refused the
-// same way, before anything is started or typed; herdr is never asked to make a tab.
+// A phone's send to such a session is refused the same way, before anything is started or typed; herdr is never
+// asked to make a tab.
 func TestSendRefusedWhileOpenElsewhere(t *testing.T) {
 	n, f, home := herdrNode(t)
-	const open = "0bd545f1-681d-4d98-bf5a-eb7c1251a0f0"
+	const open = "0a000000-0000-4000-8000-0000000000a1"
 	writeClaudeSession(t, home, os.Getpid(), open, "claude-desktop")
 	f.reset()
 	_, err := request(t, n, "session.send", map[string]any{"session_id": open, "text": "still there?", "client_msg_id": "m-1"})

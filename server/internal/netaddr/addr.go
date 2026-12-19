@@ -1,9 +1,11 @@
+// Package netaddr discovers local interface addresses and selects stable public IPv6 candidates.
 package netaddr
 
 import (
 	"cmp"
 	"net"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -14,18 +16,18 @@ type Flags uint32
 
 // Address flags from Linux include/uapi/linux/if_addr.h.
 const (
-	FlagTemporary Flags = 1 << iota
-	FlagNoDAD
-	FlagOptimistic
-	FlagDADFailed
-	FlagHomeAddress
-	FlagDeprecated
-	FlagTentative
-	FlagPermanent
-	FlagManageTempAddr
-	FlagNoPrefixRoute
-	FlagMulticastAutoJoin
-	FlagStablePrivacy
+	FlagTemporary         Flags = 0x01
+	FlagNoDAD             Flags = 0x02
+	FlagOptimistic        Flags = 0x04
+	FlagDADFailed         Flags = 0x08
+	FlagHomeAddress       Flags = 0x10
+	FlagDeprecated        Flags = 0x20
+	FlagTentative         Flags = 0x40
+	FlagPermanent         Flags = 0x80
+	FlagManageTempAddr    Flags = 0x100
+	FlagNoPrefixRoute     Flags = 0x200
+	FlagMulticastAutoJoin Flags = 0x400
+	FlagStablePrivacy     Flags = 0x800
 )
 
 // InfiniteLifetime is the kernel's unlimited lifetime, in seconds.
@@ -80,14 +82,14 @@ const (
 )
 
 var (
-	globalIPv6        = netip.MustParsePrefix("2000::/3")
-	documentationIPv6 = []netip.Prefix{netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("3fff::/20")}
-	transitionIPv6    = []netip.Prefix{netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("2001::/32")}
+	globalIPv6    = netip.MustParsePrefix("2000::/3")
+	docV6         = netip.MustParsePrefix("2001:db8::/32")
+	docV6Extended = netip.MustParsePrefix("3fff::/20")
+	sixToFour     = netip.MustParsePrefix("2002::/16")
+	teredo        = netip.MustParsePrefix("2001::/32")
 )
 
-// Classify separates private, shared, documentation and transition ranges from
-// ordinary unicast addresses. IPv4-mapped addresses are classified as IPv4.
-// PublicIPv4 describes a local address only; NAT and ingress are not probed.
+// Classify identifies the range of an address after unmapping IPv4.
 func Classify(ip netip.Addr) Class {
 	if !ip.IsValid() {
 		return Unknown
@@ -124,39 +126,27 @@ func Classify(ip netip.Addr) Class {
 	case ip.IsPrivate():
 		return ULA
 	}
-	for _, p := range documentationIPv6 {
-		if p.Contains(ip) {
-			return Documentation
-		}
-	}
-	for _, p := range transitionIPv6 {
-		if p.Contains(ip) {
-			return TransitionIPv6
-		}
-	}
-	if globalIPv6.Contains(ip) {
+	switch {
+	case docV6.Contains(ip) || docV6Extended.Contains(ip):
+		return Documentation
+	case sixToFour.Contains(ip) || teredo.Contains(ip):
+		return TransitionIPv6
+	case globalIPv6.Contains(ip):
 		return GlobalIPv6
+	default:
+		return Reserved
 	}
-	return Reserved
 }
 
-// Stable reports whether a snapshot is a publishable stable global IPv6
-// candidate. It requires known address flags, an UP non-loopback non-virtual
-// interface and universe scope. Temporary, deprecated, tentative, failed DAD
-// and expired addresses are rejected. IPv4 must be handled separately by the
-// caller, since a local address does not establish public ingress reachability.
-// Non-Linux snapshots are conservatively rejected because their flags are unknown.
+// Stable requires a global IPv6 address with known, usable Linux flags, scope and lifetimes.
 func Stable(a Addr) bool {
-	return Classify(a.IP) == GlobalIPv6 && a.FlagsKnown && a.ScopeKnown && a.Scope == 0 &&
+	return a.FlagsKnown && a.ScopeKnown && a.Scope == 0 &&
 		a.InterfaceFlags&net.FlagUp != 0 && a.InterfaceFlags&net.FlagLoopback == 0 && !a.Virtual &&
 		a.Flags&(FlagTemporary|FlagDeprecated|FlagTentative|FlagDADFailed) == 0 &&
-		(!a.LifetimesKnown || (a.PreferredLifetime > 0 && a.ValidLifetime > 0))
+		(!a.LifetimesKnown || (a.PreferredLifetime > 0 && a.ValidLifetime > 0)) && Classify(a.IP) == GlobalIPv6
 }
 
-// Candidates returns a new slice of Stable addresses, best first: permanent,
-// mngtmpaddr/EUI-64, then stable-privacy. Within a tier known and longer preferred
-// lifetimes win, then valid lifetimes, then interface/IP for deterministic ties.
-// Netlink cannot distinguish a fixed SLAAC token from ordinary SLAAC.
+// Candidates sorts stable addresses by kernel flags, lifetime and interface identity.
 func Candidates(addrs []Addr) []Addr {
 	out := make([]Addr, 0, len(addrs))
 	for _, a := range addrs {
@@ -164,37 +154,51 @@ func Candidates(addrs []Addr) []Addr {
 			out = append(out, a)
 		}
 	}
-	slices.SortFunc(out, func(a, b Addr) int {
-		if n := cmp.Compare(stabilityRank(a), stabilityRank(b)); n != 0 {
-			return n
-		}
-		if a.LifetimesKnown != b.LifetimesKnown {
-			if a.LifetimesKnown {
-				return -1
-			}
-			return 1
-		}
-		if a.LifetimesKnown {
-			if n := cmp.Compare(b.PreferredLifetime, a.PreferredLifetime); n != 0 {
-				return n
-			}
-			if n := cmp.Compare(b.ValidLifetime, a.ValidLifetime); n != 0 {
-				return n
-			}
-		}
-		return compareIdentity(a, b)
-	})
+	slices.SortFunc(out, compareCandidates)
 	return out
 }
 
-// Select keeps the current interface/IP while it remains Stable in the fresh
-// snapshot, otherwise chooses the best candidate. It never returns stale metadata.
-// Pass Addr{} when nothing has been published yet. The bool is false if none qualify.
+func compareCandidates(a, b Addr) int {
+	if rank := cmp.Compare(stabilityRank(a), stabilityRank(b)); rank != 0 {
+		return rank
+	}
+	if a.LifetimesKnown != b.LifetimesKnown {
+		if a.LifetimesKnown {
+			return -1
+		}
+		return 1
+	}
+	if a.LifetimesKnown {
+		if n := cmp.Or(cmp.Compare(b.PreferredLifetime, a.PreferredLifetime), cmp.Compare(b.ValidLifetime, a.ValidLifetime)); n != 0 {
+			return n
+		}
+	}
+	return compareIdentity(a, b)
+}
+
+// Select returns fresh metadata for the current stable identity, falling back to the best candidate.
 func Select(addrs []Addr, current Addr) (Addr, bool) {
+	matches := func(a *Addr) bool { return a.IP == current.IP && a.Interface == current.Interface }
+	if current.IP.IsValid() {
+		var only *Addr
+		for i := range addrs {
+			a := &addrs[i]
+			if matches(a) && Stable(*a) {
+				if only != nil {
+					only = nil
+					break
+				} // Duplicate rows follow Candidates' tie ordering.
+				only = a
+			}
+		}
+		if only != nil {
+			return *only, true
+		}
+	}
 	candidates := Candidates(addrs)
-	for _, a := range candidates {
-		if a.IP == current.IP && a.Interface == current.Interface {
-			return a, true
+	for i := range candidates {
+		if matches(&candidates[i]) {
+			return candidates[i], true
 		}
 	}
 	if len(candidates) == 0 {
@@ -207,36 +211,53 @@ func stabilityRank(a Addr) int {
 	if a.Flags&FlagPermanent != 0 {
 		return 0
 	}
-	if a.Flags&FlagManageTempAddr != 0 {
-		return 1
-	}
-	if a.Flags&FlagStablePrivacy != 0 {
+	if a.Flags&(FlagManageTempAddr|FlagStablePrivacy) == FlagStablePrivacy {
 		return 2
 	}
 	return 1
 }
 
 func compareIdentity(a, b Addr) int {
-	if n := cmp.Compare(a.Interface, b.Interface); n != 0 {
-		return n
-	}
-	if n := a.IP.Compare(b.IP); n != 0 {
-		return n
-	}
-	if n := cmp.Compare(a.PrefixLen, b.PrefixLen); n != 0 {
-		return n
-	}
-	return cmp.Compare(a.InterfaceIndex, b.InterfaceIndex)
+	return cmp.Or(strings.Compare(a.Interface, b.Interface), a.IP.Compare(b.IP), cmp.Compare(a.PrefixLen, b.PrefixLen), cmp.Compare(a.InterfaceIndex, b.InterfaceIndex))
 }
 
 func virtualName(name string) bool {
-	name = strings.ToLower(name)
-	// Keep the vendor prefix in display case: Go packs string constants together, so unrelated neighboring
-	// protocol text must not manufacture a configured machine name in the raw binary. Matching stays lowercase.
+	// Fold non-ASCII aliases before the allocation-free ASCII prefix check.
+	for i := range len(name) {
+		if name[i] >= 0x80 {
+			name = strings.ToLower(name)
+			break
+		}
+	}
+	// Keep VBoxNet in display case to avoid a private hostname in adjacent binary literals.
 	for _, prefix := range []string{"docker", "veth", "br-", "virbr", "tun", "tap", "utun", "tailscale", "wg", "bridge", "vxlan", "dummy", "VBoxNet", "vmnet", "awdl", "llw", "ipsec"} {
-		if strings.HasPrefix(name, strings.ToLower(prefix)) {
+		if len(name) >= len(prefix) && strings.EqualFold(name[:len(prefix)], prefix) {
 			return true
 		}
 	}
 	return false
+}
+
+func virtualInterface(name string, resolve func(string) (string, error)) bool {
+	if target, err := resolve(filepath.Join("/sys/class/net", name)); err == nil {
+		return strings.HasPrefix(target, "/sys/devices/virtual/")
+	}
+	return virtualName(name)
+}
+
+// interfacePrefix avoids formatting the IPNet entries returned by net.Interface.Addrs.
+func interfacePrefix(address net.Addr) (netip.Prefix, error) {
+	if n, ok := address.(*net.IPNet); ok && n != nil {
+		if ip, valid := netip.AddrFromSlice(n.IP); valid {
+			ip = ip.Unmap()
+			mask := n.Mask
+			if ip.Is4() && len(mask) == net.IPv6len {
+				mask = mask[12:]
+			}
+			if bits, total := mask.Size(); total == ip.BitLen() {
+				return netip.PrefixFrom(ip, bits), nil
+			}
+		}
+	}
+	return netip.ParsePrefix(address.String())
 }

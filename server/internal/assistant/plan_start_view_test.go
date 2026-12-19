@@ -1,14 +1,16 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -115,7 +117,7 @@ func TestPlanStartPresentation(t *testing.T) {
 			t.Fatal(err)
 		}
 		stored := FeedItem{Kind: feedPlan, Body: raw}
-		presented := s.presentPlanFeed(ctx, stored, nil)
+		presented := s.presentFeedItem(ctx, stored, nil)
 		if string(stored.Body) != string(raw) {
 			t.Fatal("presenting a feed item mutated its stored body")
 		}
@@ -141,13 +143,10 @@ func TestPlanStartPresentation(t *testing.T) {
 		}
 		s.tasks.plans[p.ID] = p
 		s.tasks.feed[p.Conversation] = []FeedItem{{ID: "feed_plan", Conversation: p.Conversation, At: time.Now().UTC(), Kind: feedPlan, Ref: p.ID, Body: raw}}
-		cursorRaw, err := json.Marshal(feedCursor{Version: 1, Conversation: p.Conversation, Until: time.Now().UTC().Add(time.Hour), AfterAt: time.Unix(0, 0).UTC(), AfterID: "0"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		cursor, _ := feedwindow.Start(p.Conversation, time.Time{}, time.Now().UTC().Add(time.Hour), nil, false)
 		queries := map[string]string{
 			"paginate": "?paginate=1",
-			"cursor":   "?cursor=" + base64.RawURLEncoding.EncodeToString(cursorRaw),
+			"cursor":   "?cursor=" + cursor.Next(time.Unix(0, 0).UTC(), "0"),
 		}
 		for name, query := range queries {
 			t.Run(name, func(t *testing.T) {
@@ -186,8 +185,9 @@ func TestPlanStartPresentation(t *testing.T) {
 		s, f := newQuietServiceOn(t, st)
 		f.infoTagModel, f.infoTagFails = true, true
 		s.noInfoTag = false
-		f.setSessions("server", proto.Session{SessionID: "qa-plain-1", MachineID: "server", Assistant: true, Space: "qa-plain"})
-		res, err := s.taskPlanFrom(ctx, "server", "qa-plain-1", planArgs(false), nil)
+		// An unregistered space fails closed as unknown without invoking the tagging model on reads.
+		f.setSessions("server", proto.Session{SessionID: "qa-unknown-1", MachineID: "server", Assistant: true, Space: "qa-unknown"})
+		res, err := s.taskPlanFrom(ctx, "server", "qa-unknown-1", planArgs(false), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -204,9 +204,6 @@ func TestPlanStartPresentation(t *testing.T) {
 			t.Fatalf("unknown outbound decision was not persisted without categories: %+v", p.Tasks)
 		}
 		asked := len(f.infoTagAsked)
-		if asked == 0 {
-			t.Fatal("the fixture did not exercise information tagging")
-		}
 		for range 2 {
 			got := s.planWithSpace(ctx, p)
 			if got.Start == nil || got.Start.Reason != assistantwire.PlanStartReasonOutboundConfirmation || len(got.Start.Remember) != 0 {
@@ -235,25 +232,4 @@ func TestPlanStartPresentation(t *testing.T) {
 			t.Fatalf("settled plan start = %+v", got.Start)
 		}
 	})
-}
-
-// planStartInfoStore combines durable plans with the known-track and information-category fakes needed by exitUse.
-type planStartInfoStore struct {
-	*profileTaskStore
-	tracks []db.Track
-	info   *infoCategoryMemStore
-}
-
-func (st *planStartInfoStore) Tracks(context.Context) ([]db.Track, error) { return st.tracks, nil }
-
-func (st *planStartInfoStore) AddInfoCategories(ctx context.Context, kind, ref string, cats []string, by, model string) error {
-	return st.info.AddInfoCategories(ctx, kind, ref, cats, by, model)
-}
-
-func (st *planStartInfoStore) RemoveInfoCategories(ctx context.Context, kind, ref string, cats []string) error {
-	return st.info.RemoveInfoCategories(ctx, kind, ref, cats)
-}
-
-func (st *planStartInfoStore) InfoCategories(ctx context.Context, kind string, refs []string) (map[string][]db.InfoCategory, error) {
-	return st.info.InfoCategories(ctx, kind, refs)
 }

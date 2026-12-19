@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/netshape"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // A slow link with deep buffers on the way, as a node behind Persona Link has: about 200 KB/s, a 300 ms round trip,
@@ -32,12 +33,8 @@ func bulkPushPeers(t *testing.T, creditReplies bool, big string) (h, n *Peer) {
 		}
 		return map[string]bool{"ok": true}, nil
 	}
-	go func() { _ = h.Serve(context.Background(), a) }()
-	go func() { _ = n.Serve(context.Background(), b) }()
-	t.Cleanup(func() { a.Close(); b.Close() })
-	if err := h.UpgradeLanes(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	serveDuplex(t, h, a, n, b)
+	requireOK(t, h.UpgradeLanes(context.Background()))
 	return h, n
 }
 
@@ -58,124 +55,82 @@ func pingDuring(t *testing.T, h, n *Peer, start func()) time.Duration {
 	began := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := h.Call(ctx, "ping", map[string]any{}, nil); err != nil {
-		t.Fatalf("ping: %v after %s", err, time.Since(began))
-	}
+	requireOK(t, h.Call(ctx, "ping", map[string]any{}, nil))
 	return time.Since(began)
 }
 
-// A node's pushes of a session's items (#13677): on the events lane they go to the transport at once, and a pong waits
-// behind the path's whole buffer; NotifyBulk sends them with credit, and the pong passes them.
 func TestNotifyBulkLeavesRoomForThePong(t *testing.T) {
-	big := strings.Repeat("i", 120_000)
-	push := func(n *Peer, bulk bool) func() {
-		return func() {
-			for range 10 { // ten pushes of 120 KB, as a catch-up of a session with screenshots made
-				if bulk {
-					_ = n.NotifyBulk(context.Background(), "session.items", map[string]string{"items": big})
-				} else {
-					_ = n.Notify("session.items", map[string]string{"items": big})
-				}
-			}
-		}
+	comparePong(t, LaneBulk, "", func(_, n *Peer, credit bool) { sendCatchUp(n, credit) })
+}
+
+func sendCatchUp(n *Peer, credit bool) {
+	notify := n.NotifyContext
+	if credit {
+		notify = n.NotifyBulk
 	}
-	h, n := bulkPushPeers(t, false, "")
-	before := pingDuring(t, h, n, push(n, false))
-	h, n = bulkPushPeers(t, false, "")
-	after := pingDuring(t, h, n, push(n, true))
-	t.Logf("ping behind 1.2 MB of pushes: events lane %s, bulk with credit %s", before, after)
-	if before < 2*time.Second {
-		t.Fatalf("the events lane's ping took only %s: the test proves nothing", before)
-	}
-	if after > 1500*time.Millisecond {
-		t.Fatalf("ping took %s behind bulk pushes", after)
-	}
-	if got := n.LaneStats().Lanes[LaneBulk].SentFrames; got == 0 {
-		t.Fatal("NotifyBulk sent nothing on the bulk lane")
+	items := strings.Repeat("i", 120_000)
+	for range 10 {
+		_ = notify(context.Background(), "session.items", map[string]string{"items": items})
 	}
 }
 
-// An answer named by CreditReplies waits for credit; the same answer without it goes to the transport at once, ahead
-// of the pong.
 func TestCreditRepliesLeaveRoomForThePong(t *testing.T) {
-	big := strings.Repeat("r", 1_200_000)
-	ask := func(h *Peer) func() {
-		return func() {
-			var out map[string]string
-			_ = h.Call(context.Background(), "bulky", map[string]any{}, &out)
+	testkit.Slow(t, "pushes megabytes through credit-limited lanes")
+	comparePong(t, LaneInteractive, strings.Repeat("r", 1_200_000), func(h, _ *Peer, _ bool) {
+		var out map[string]string
+		_ = h.Call(context.Background(), "bulky", map[string]any{}, &out)
+	})
+}
+
+func comparePong(t *testing.T, lane Lane, reply string, send func(*Peer, *Peer, bool)) {
+	t.Helper()
+	for _, credit := range []bool{false, true} {
+		h, n := bulkPushPeers(t, credit && lane == LaneInteractive, reply)
+		elapsed := pingDuring(t, h, n, func() { send(h, n, credit) })
+		t.Logf("lane %s, credit %t: pong after %s", lane, credit, elapsed)
+		if credit {
+			require(t, elapsed <= 1500*time.Millisecond, "pong delayed by credited traffic: %s", elapsed)
+			require(t, n.LaneStats().Lanes[lane].SentFrames > 0, "expected traffic on %s", lane)
+		} else {
+			require(t, elapsed >= 2*time.Second, "uncredited control took only %s", elapsed)
 		}
-	}
-	h, n := bulkPushPeers(t, false, big)
-	before := pingDuring(t, h, n, ask(h))
-	h, n = bulkPushPeers(t, true, big)
-	after := pingDuring(t, h, n, ask(h))
-	t.Logf("ping behind a 1.2 MB answer: without credit %s, with credit %s", before, after)
-	if before < 2*time.Second {
-		t.Fatalf("the interactive answer's ping took only %s: the test proves nothing", before)
-	}
-	if after > 1500*time.Millisecond {
-		t.Fatalf("ping took %s behind an answer with credit", after)
-	}
-	if got := n.LaneStats().Lanes[LaneInteractive].SentFrames; got == 0 {
-		t.Fatal("the answer did not stay on the interactive lane")
 	}
 }
 
-// Without lanes both are what they were: NotifyBulk is Notify, CreditReplies changes nothing.
 func TestBulkWithoutLanes(t *testing.T) {
 	hc, nc := net.Pipe()
 	h, n := New("h", hc), New("n", nc)
 	n.CreditReplies("file.chunk")
-	if n.creditReplies != nil {
-		t.Fatal("CreditReplies without lanes recorded methods")
-	}
+	require(t, n.creditReplies == nil, "CreditReplies without lanes recorded methods")
 	got := make(chan string, 1)
 	h.OnEvent = func(event string, params json.RawMessage) { got <- event + string(params) }
-	go func() { _ = h.Serve(context.Background(), hc) }()
-	go func() { _ = n.Serve(context.Background(), nc) }()
-	t.Cleanup(func() { hc.Close(); nc.Close() })
-	if err := n.NotifyBulk(context.Background(), "session.items", map[string]int{"a": 1}); err != nil {
-		t.Fatal(err)
-	}
+	serveDuplex(t, h, hc, n, nc)
+	requireOK(t, n.NotifyBulk(context.Background(), "session.items", map[string]int{"a": 1}))
 	select {
 	case e := <-got:
-		if e != `session.items{"a":1}` {
-			t.Fatalf("got %s", e)
-		}
+		require(t, e == `session.items{"a":1}`, "got %s", e)
 	case <-time.After(5 * time.Second):
 		t.Fatal("no event")
 	}
 }
 
-// A person's read (an answer with credit, interactive) is not held behind a catch-up's pushes (bulk with credit): it
-// goes ahead of them, as it did when the pushes went to the transport at once and the read waited behind them all.
 func TestCreditReplyPassesBulkPushes(t *testing.T) {
 	page := strings.Repeat("p", 60_000)
 	h, n := bulkPushPeers(t, true, page)
 	pushed := make(chan struct{})
 	go func() {
 		defer close(pushed)
-		big := strings.Repeat("i", 120_000)
-		for range 10 { // 1.2 MB, about 6 s on this link
-			_ = n.NotifyBulk(context.Background(), "session.items", map[string]string{"items": big})
-		}
+		sendCatchUp(n, true)
 	}()
 	underway(t, n)
 	began := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
+	ctx := testTimeout(t, 20*time.Second)
 	var out map[string]string
 	if err := h.Call(ctx, "bulky", map[string]any{}, &out); err != nil || len(out["data"]) != len(page) {
 		t.Fatalf("read: %v after %s", err, time.Since(began))
 	}
 	took := time.Since(began)
-	select {
-	case <-pushed:
-		t.Fatal("the pushes finished first: the test proves nothing")
-	default:
-	}
+	require(t, !ready(pushed), "the pushes finished first: the test proves nothing")
 	t.Logf("a 60 KB read behind 1.2 MB of pushes took %s", took)
-	if took > 2*time.Second {
-		t.Fatalf("the read took %s behind the pushes", took)
-	}
+	require(t, took <= 2*time.Second, "the read took %s behind the pushes", took)
 }

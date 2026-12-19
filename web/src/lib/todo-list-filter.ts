@@ -7,14 +7,14 @@ import { addDays, startOfDay, startOfWeek, weekStartDay } from "./todo-calendar"
 import { hasActiveAgentWork, lastActivity, triage, type TriageGroup, type TriageSection } from "./todo-triage";
 import { isCancelled, isOverdue, todoDueBy, todoDueDay, type SessionLookup, type Todo } from "./todos";
 
+export { explicitTodoItemType, isAgentTask } from "./todos";
+
 export type TodoListFilter = "all" | "no_due" | "today" | "week" | "month" | "stale";
 export type TodoListSort = "recent" | "due" | "priority";
-export type TodoKindFilter = "all" | "todos" | "tasks";
 
 export const TODO_LIST_FILTERS: readonly TodoListFilter[] = ["all", "no_due", "today", "week", "month"];
 export const TODO_LIST_FILTERS_V2: readonly TodoListFilter[] = ["all", "no_due", "today", "week", "month", "stale"];
 export const TODO_LIST_SORTS: readonly TodoListSort[] = ["recent", "due", "priority"];
-export const TODO_KIND_FILTERS: readonly TodoKindFilter[] = ["all", "todos", "tasks"];
 
 export const DEFAULT_STALE_HOURS = 72;
 export const TODO_STALE_HOURS_KEY = "persona.todos.board.staleHours";
@@ -22,7 +22,6 @@ const HOUR_MS = 3_600_000;
 
 export const isTodoListFilter = (v: unknown): v is TodoListFilter => TODO_LIST_FILTERS_V2.includes(v as TodoListFilter);
 export const isTodoListSort = (v: unknown): v is TodoListSort => TODO_LIST_SORTS.includes(v as TodoListSort);
-export const isTodoKindFilter = (v: unknown): v is TodoKindFilter => TODO_KIND_FILTERS.includes(v as TodoKindFilter);
 
 export interface StaleContext {
   hours?: number;
@@ -127,44 +126,6 @@ export function isTodoStale(todo: Todo, now: number, context?: StaleContext): bo
   return latest > 0 && now - latest > thresholdMs;
 }
 
-/** The Web's two item types, including explicit aliases accepted on reads. */
-export function explicitTodoItemType(itemType: Todo["item_type"]): "personal" | "task" | undefined {
-  switch (itemType) {
-    case "personal":
-    case "quick":
-    case "concern":
-      return "personal";
-    case "task":
-    case "goal":
-      return "task";
-  }
-}
-
-/** Whether a to-do is an Agent / supervised task rather than a personal to-do (#14642, #15758).
- *  Server-derived `item_type` wins when set, then explicit `audience` (#14619); otherwise falls back
- *  to legacy task signals (linked agents, supervision, assistant conversation origin, plan/brief, or failed agent start). */
-export function isAgentTask(todo: Pick<Todo, "item_type" | "audience" | "agents" | "supervision" | "origin" | "plan_id" | "brief" | "start_error">): boolean {
-  const explicit = explicitTodoItemType(todo.item_type);
-  if (explicit) return explicit === "task";
-  if (todo.audience === "autonomous") return true;
-  if (todo.audience === "human") return false;
-  return Boolean(
-    (todo.agents && todo.agents.length > 0) ||
-    todo.supervision ||
-    todo.origin ||
-    todo.plan_id ||
-    todo.brief ||
-    todo.start_error,
-  );
-}
-
-/** Whether `todo` matches the lightweight All / To-dos / Tasks filter (#14642). */
-export function matchesKindFilter(todo: Todo, kind: TodoKindFilter): boolean {
-  if (kind === "all") return true;
-  const task = isAgentTask(todo);
-  return kind === "tasks" ? task : !task;
-}
-
 /** When a to-do is due, for the filter: its due moment, or the local midnight starting its due day. */
 export function todoDueStart(todo: Todo): number | undefined {
   if (todo.due_at) {
@@ -179,11 +140,11 @@ export function todoDueStart(todo: Todo): number | undefined {
 function span(filter: "today" | "week" | "month", now: number, first: number): [number, number] {
   if (filter === "today") {
     const d = startOfDay(now);
-    return [d, addDays(d, 1)];
+    return [d, startOfDay(addDays(d, 1))];
   }
   if (filter === "week") {
     const w = startOfWeek(now, first);
-    return [w, addDays(w, 7)];
+    return [w, startOfDay(addDays(w, 7))];
   }
   const d = new Date(now);
   return [new Date(d.getFullYear(), d.getMonth(), 1).getTime(), new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime()];

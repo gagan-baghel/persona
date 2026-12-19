@@ -63,7 +63,7 @@ const TAG: Record<NodeState, { tag: string; dot: string }> = {
   queued: { tag: "bg-field text-ink-2", dot: "" },
   ready: { tag: "bg-field text-accent-ink", dot: "var(--accent)" },
   working: { tag: "bg-orange-tint text-orange", dot: "var(--status-working)" },
-  needs_you: { tag: "bg-field text-attention", dot: "var(--status-needs)" },
+  needs_you: { tag: "bg-field text-status-needs-ink", dot: "var(--status-needs)" },
   review: { tag: "bg-green-tint text-green", dot: "var(--status-unread)" },
   stopped: { tag: "bg-field text-ink-2", dot: "var(--ink-3)" },
   done: { tag: "bg-field text-ink-3", dot: "" },

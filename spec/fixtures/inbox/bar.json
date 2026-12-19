@@ -4,7 +4,7 @@
   "cases": [
     {
       "name": "opens_on_needs_you",
-      "description": "默认停在需要你：只画需要你；需要你的数是事项加等你的 Agent，蓝色；进行中和知悉即可是灰色数；已处理和全部不带数；已折叠没有自己的选项。",
+      "description": "默认停在需要你：只画需要你；需要你的数是事项加等你的 Agent，蓝色；进行中和知悉即可是灰色数；已处理和全部不带数；已折叠有条目时有自己的选项，灰色数。",
       "source": [
         "docs/assistant/inbox.md: Section bar (#9053)"
       ],
@@ -151,6 +151,11 @@
           {
             "id": "fyi",
             "count": 2,
+            "tone": "neutral"
+          },
+          {
+            "id": "noise",
+            "count": 1,
             "tone": "neutral"
           },
           {
@@ -319,6 +324,11 @@
           {
             "id": "fyi",
             "count": 2,
+            "tone": "neutral"
+          },
+          {
+            "id": "noise",
+            "count": 1,
             "tone": "neutral"
           },
           {
@@ -494,6 +504,11 @@
             "tone": "neutral"
           },
           {
+            "id": "noise",
+            "count": 1,
+            "tone": "neutral"
+          },
+          {
             "id": "done",
             "count": null,
             "tone": null
@@ -659,6 +674,11 @@
           {
             "id": "fyi",
             "count": 2,
+            "tone": "neutral"
+          },
+          {
+            "id": "noise",
+            "count": 1,
             "tone": "neutral"
           },
           {
@@ -2392,6 +2412,11 @@
             "tone": "neutral"
           },
           {
+            "id": "noise",
+            "count": 1,
+            "tone": "neutral"
+          },
+          {
             "id": "all",
             "count": null,
             "tone": null
@@ -2549,6 +2574,267 @@
         ],
         "shown_sections": [],
         "empty": "filtered"
+      }
+    },
+    {
+      "name": "collapsed_alone",
+      "description": "选已折叠：只画已折叠这一段（展开，不折叠）；已折叠有自己的选项，数是灰色。",
+      "source": [
+        "docs/assistant/inbox.md: Section bar (#9053)"
+      ],
+      "derived": true,
+      "input": {
+        "items": [
+          {
+            "id": "a1",
+            "source": "lark",
+            "kind": "dm",
+            "account": "feishu",
+            "account_name": "飞书",
+            "title": "示例事项",
+            "preview": "示例内容",
+            "count": 1,
+            "updated_at": "2026-01-01T00:59:00Z",
+            "tier": "action",
+            "status": "action"
+          },
+          {
+            "id": "a2",
+            "source": "mail",
+            "kind": "mail",
+            "account": "acc1",
+            "account_name": "个人邮箱",
+            "title": "示例事项",
+            "preview": "示例内容",
+            "count": 1,
+            "updated_at": "2026-01-01T00:58:00Z"
+          },
+          {
+            "id": "w1",
+            "source": "lark",
+            "kind": "dm",
+            "account": "feishu",
+            "account_name": "飞书",
+            "title": "示例事项",
+            "preview": "示例内容",
+            "count": 1,
+            "updated_at": "2026-01-01T00:57:00Z",
+            "tier": "action",
+            "status": "working"
+          },
+          {
+            "id": "f1",
+            "source": "lark",
+            "kind": "dm",
+            "account": "feishu",
+            "account_name": "飞书",
+            "title": "示例事项",
+            "preview": "示例内容",
+            "count": 1,
+            "updated_at": "2026-01-01T00:56:00Z",
+            "tier": "fyi",
+            "status": "fyi"
+          },
+          {
+            "id": "f2",
+            "source": "mail",
+            "kind": "mail",
+            "account": "acc1",
+            "account_name": "个人邮箱",
+            "title": "示例事项",
+            "preview": "示例内容",
+            "count": 1,
+            "updated_at": "2026-01-01T00:55:00Z",
+            "tier": "fyi",
+            "summary": "合同条款确认"
+          },
+          {
+            "id": "n1",
+            "source": "lark",
+            "kind": "dm",
+            "account": "feishu",
+            "account_name": "飞书",
+            "title": "示例事项",
+            "preview": "示例内容",
+            "count": 1,
+            "updated_at": "2026-01-01T00:54:00Z",
+            "tier": "noise",
+            "status": "noise"
+          },
+          {
+            "id": "d1",
+            "source": "lark",
+            "kind": "dm",
+            "account": "feishu",
+            "account_name": "飞书",
+            "title": "示例事项",
+            "preview": "示例内容",
+            "count": 1,
+            "updated_at": "2026-01-01T00:53:00Z",
+            "tier": "fyi",
+            "done_at": "2026-01-01T00:59:30Z"
+          }
+        ],
+        "interactions": [
+          {
+            "id": "q1",
+            "machine_id": "machine-a",
+            "session_id": "q1",
+            "kind": "question",
+            "created_at": "2026-01-01T00:10:00Z",
+            "session_title": "示例会话",
+            "title": "Claude 在问你"
+          }
+        ],
+        "sessions": [
+          {
+            "machine_id": "machine-a",
+            "session_id": "muted",
+            "title": "示例会话",
+            "cwd": "/home/user/project",
+            "status": "idle",
+            "state": "idle",
+            "space_id": "space-a",
+            "space_name": "示例项目"
+          }
+        ],
+        "mutes": {
+          "spaces": [],
+          "sessions": [],
+          "allowed": []
+        },
+        "settings": {
+          "source": "",
+          "kind": "",
+          "query": "",
+          "chosen": "noise"
+        }
+      },
+      "expected": {
+        "bar": [
+          {
+            "id": "action",
+            "count": 3,
+            "tone": "needs"
+          },
+          {
+            "id": "working",
+            "count": 1,
+            "tone": "neutral"
+          },
+          {
+            "id": "fyi",
+            "count": 2,
+            "tone": "neutral"
+          },
+          {
+            "id": "noise",
+            "count": 1,
+            "tone": "neutral"
+          },
+          {
+            "id": "done",
+            "count": null,
+            "tone": null
+          },
+          {
+            "id": "all",
+            "count": null,
+            "tone": null
+          }
+        ],
+        "shown_sections": [
+          "noise"
+        ],
+        "empty": null
+      }
+    },
+    {
+      "name": "a_chosen_collapsed_stays_while_empty",
+      "description": "选中的已折叠清空后：选项留着（数是 0），这一段说「没有已折叠的」。",
+      "source": [
+        "docs/assistant/inbox.md: Section bar (#9053)"
+      ],
+      "derived": true,
+      "input": {
+        "items": [
+          {
+            "id": "a1",
+            "source": "lark",
+            "kind": "dm",
+            "account": "feishu",
+            "account_name": "飞书",
+            "title": "示例事项",
+            "preview": "示例内容",
+            "count": 1,
+            "updated_at": "2026-01-01T00:59:00Z",
+            "tier": "action",
+            "status": "action"
+          },
+          {
+            "id": "f1",
+            "source": "lark",
+            "kind": "dm",
+            "account": "feishu",
+            "account_name": "飞书",
+            "title": "示例事项",
+            "preview": "示例内容",
+            "count": 1,
+            "updated_at": "2026-01-01T00:56:00Z",
+            "tier": "fyi",
+            "status": "fyi"
+          }
+        ],
+        "interactions": [],
+        "sessions": [
+          {
+            "machine_id": "machine-a",
+            "session_id": "muted",
+            "title": "示例会话",
+            "cwd": "/home/user/project",
+            "status": "idle",
+            "state": "idle",
+            "space_id": "space-a",
+            "space_name": "示例项目"
+          }
+        ],
+        "mutes": {
+          "spaces": [],
+          "sessions": [],
+          "allowed": []
+        },
+        "settings": {
+          "source": "",
+          "kind": "",
+          "query": "",
+          "chosen": "noise"
+        }
+      },
+      "expected": {
+        "bar": [
+          {
+            "id": "action",
+            "count": 1,
+            "tone": "needs"
+          },
+          {
+            "id": "fyi",
+            "count": 1,
+            "tone": "neutral"
+          },
+          {
+            "id": "noise",
+            "count": 0,
+            "tone": "neutral"
+          },
+          {
+            "id": "all",
+            "count": null,
+            "tone": null
+          }
+        ],
+        "shown_sections": [],
+        "empty": "section"
       }
     }
   ]

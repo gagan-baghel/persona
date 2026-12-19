@@ -20,26 +20,40 @@ final class MarkdownRenderer {
     }
 
     struct Failure: Error, LocalizedError {
-        var message: String
+        let message: String
+        let isRetryable: Bool
         var errorDescription: String? { message }
+
+        static var timedOut: Self { Self(message: String(localized: "Timed out"), isRetryable: true) }
+        static var unavailable: Self { Self(message: String(localized: "Nothing was drawn"), isRetryable: true) }
     }
 
     /// Diagrams wider than this are drawn at this width (and shown smaller, opened full size).
     static let maxWidth: CGFloat = 2048
 
     private let images = NSCache<NSString, UIImage>()
-    /// Why a drawing failed, by key, so asking again does not draw it again. Bounded: it grew for as long as the app ran.
+    /// Source diagnostics, by key. The same invalid source does not need to be parsed again.
     private let failures = NSCache<NSString, NSString>()
-    private var web: WKWebView?
-    private var loaded: Task<Void, Error>?
+    private let timeout: Duration
+    private let makePage: () throws -> any MarkdownRenderPage
+    private var web: (any MarkdownRenderPage)?
+    private var loaded = false
+    private var pendingStep: (id: UUID, fail: (Failure) -> Void)?
     /// The drawings asked for and not done yet, by key: whoever asks for one already asked for waits for the same one.
     private var jobs: [String: Job] = [:]
     /// The keys of those not begun, oldest first: the web view draws one thing at a time.
     private var waiting: [String] = []
     private var drawing = false
-    private let dir = URL.cachesDirectory.appending(path: "markdown-render", directoryHint: .isDirectory)
+    private let dir: URL
 
-    private init() {
+    init(
+        timeout: Duration = .seconds(15),
+        cacheDirectory: URL = URL.cachesDirectory.appending(path: "markdown-render", directoryHint: .isDirectory),
+        makePage: @escaping () throws -> any MarkdownRenderPage = { try WebKitMarkdownRenderPage() }
+    ) {
+        self.timeout = timeout
+        self.dir = cacheDirectory
+        self.makePage = makePage
         images.totalCostLimit = 48 << 20
         failures.countLimit = 256
     }
@@ -50,9 +64,7 @@ final class MarkdownRenderer {
         let source: String
         let dark: Bool
         let points: CGFloat
-        var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
-        /// Set when it is done; nil for a waiter that stopped waiting before.
-        var result: Result<UIImage, Failure>?
+        var waiters: [UUID: CheckedContinuation<UIImage, Error>] = [:]
 
         init(kind: Kind, source: String, dark: Bool, points: CGFloat) {
             self.kind = kind
@@ -79,54 +91,61 @@ final class MarkdownRenderer {
     /// waiting with `CancellationError`, and a drawing nobody waits for any more is not begun. One already begun is
     /// finished and kept.
     func image(_ kind: Kind, _ source: String, dark: Bool, points: CGFloat, cancellable: Bool = false) async throws -> UIImage {
+        if cancellable { try Task.checkCancellation() }
         let key = Self.key(kind, source, dark: dark, points: points)
         if let image = images.object(forKey: key as NSString) { return image }
-        if let message = failures.object(forKey: key as NSString) { throw Failure(message: message as String) }
+        if let message = failures.object(forKey: key as NSString) { throw Failure(message: message as String, isRetryable: false) }
         // A Full Page strip waits for this (#1609).
         let fullPageLoad = FullPageLoads.shared.begin()
         defer { FullPageLoads.shared.end(fullPageLoad) }
         let file = dir.appending(path: key + ".png")
         let scale = Self.screenScale, template = kind != .mermaid
-        if let image = await Task.detached(priority: .userInitiated, operation: { Self.decode(file, scale: scale, template: template) }).value {
+        let diskImage = await Task.detached(priority: .userInitiated, operation: { Self.decode(file, scale: scale, template: template) }).value
+        if cancellable { try Task.checkCancellation() }
+        if let image = diskImage {
             store(image, key)
             return image
         }
-        // Drawn while this read the disk.
-        if let image = images.object(forKey: key as NSString) { return image }
-        if let message = failures.object(forKey: key as NSString) { throw Failure(message: message as String) }
-        let job = jobs[key] ?? enqueue(Job(kind: kind, source: source, dark: dark, points: points), key)
         let waiter = UUID()
-        if cancellable {
-            await withTaskCancellationHandler {
-                await wait(for: job, as: waiter)
-            } onCancel: {
-                Task { @MainActor in self.stopWaiting(waiter, for: key) }
+        let image = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<UIImage, Error>) in
+                if cancellable && Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                // Another request may have drawn this picture while this one read the disk.
+                if let image = images.object(forKey: key as NSString) {
+                    continuation.resume(returning: image)
+                    return
+                }
+                if let message = failures.object(forKey: key as NSString) {
+                    continuation.resume(throwing: Failure(message: message as String, isRetryable: false))
+                    return
+                }
+                // Register before starting the job, so simultaneous cancellations and subscribers cannot orphan it.
+                let job: Job
+                if let queued = jobs[key] {
+                    job = queued
+                } else {
+                    job = Job(kind: kind, source: source, dark: dark, points: points)
+                    jobs[key] = job
+                    waiting.append(key)
+                }
+                job.waiters[waiter] = continuation
+                drawNext()
             }
-        } else {
-            await wait(for: job, as: waiter)
+        } onCancel: {
+            if cancellable { Task { @MainActor in self.stopWaiting(waiter, for: key) } }
         }
-        guard let result = job.result else { throw CancellationError() }
-        return try result.get()
-    }
-
-    private func wait(for job: Job, as waiter: UUID) async {
-        await withCheckedContinuation { continuation in
-            if job.result != nil { continuation.resume() } else { job.waiters[waiter] = continuation }
-        }
-    }
-
-    private func enqueue(_ job: Job, _ key: String) -> Job {
-        jobs[key] = job
-        waiting.append(key)
-        drawNext()
-        return job
+        if cancellable { try Task.checkCancellation() }
+        return image
     }
 
     /// One waiter's task was cancelled: it stops waiting, and a drawing not begun that nobody waits for is dropped (a
     /// source a streaming reply has since grown past, a block scrolled away).
     private func stopWaiting(_ waiter: UUID, for key: String) {
         guard let job = jobs[key], let continuation = job.waiters.removeValue(forKey: waiter) else { return }
-        continuation.resume()
+        continuation.resume(throwing: CancellationError())
         if job.waiters.isEmpty, let i = waiting.firstIndex(of: key) {
             waiting.remove(at: i)
             jobs[key] = nil
@@ -144,7 +163,7 @@ final class MarkdownRenderer {
             do {
                 result = .success(try await self.draw(job.kind, job.source, dark: job.dark, points: job.points))
             } catch {
-                result = .failure(Failure(message: (error as? Failure)?.message ?? error.localizedDescription))
+                result = .failure(error as? Failure ?? .unavailable)
             }
             self.finish(job, key, result)
             self.drawing = false
@@ -155,7 +174,6 @@ final class MarkdownRenderer {
     /// Keeps what was drawn (also when nobody waits for it any more) and tells those waiting.
     private func finish(_ job: Job, _ key: String, _ result: Result<UIImage, Failure>) {
         jobs[key] = nil
-        job.result = result
         switch result {
         case .success(let image):
             store(image, key)
@@ -166,10 +184,12 @@ final class MarkdownRenderer {
                     try? png.write(to: file, options: .atomic)
                 }
             }
-        case .failure(let failure):
+        case .failure(let failure) where !failure.isRetryable:
             failures.setObject(failure.message as NSString, forKey: key as NSString)
+        case .failure:
+            break
         }
-        for continuation in job.waiters.values { continuation.resume() }
+        for continuation in job.waiters.values { continuation.resume(with: result) }
         job.waiters = [:]
     }
 
@@ -177,144 +197,88 @@ final class MarkdownRenderer {
         images.setObject(image, forKey: key as NSString, cost: Int(image.size.width * image.size.height * 4 * 4))
     }
 
-    private func draw(_ kind: Kind, _ source: String, dark: Bool, points shown: CGFloat) async throws -> UIImage {
-        let web = try await page()
-        // The Mac's offscreen window may be on no screen (1 pixel a point): draw twice as large and keep the picture at
-        // half its size, so it is sharp on a Retina display (thin formula strokes at 1x looked gray, not black).
-        let points = shown * Self.density
-        let answer: Any?
-        do {
-            switch kind {
-            case .mermaid:
-                answer = try await web.callAsyncJavaScript("return await renderMermaid(source, dark, points)",
-                                                           arguments: ["source": source, "dark": dark, "points": points], contentWorld: .page)
-            case .inlineMath, .displayMath:
-                answer = try await web.callAsyncJavaScript("return await renderMath(tex, display, points)",
-                                                           arguments: ["tex": source, "display": kind == .displayMath, "points": points],
-                                                           contentWorld: .page)
+    private func draw(_ kind: Kind, _ source: String, dark: Bool, points: CGFloat) async throws -> UIImage {
+        let page: any MarkdownRenderPage
+        if let web {
+            page = web
+        } else {
+            page = try makePage()
+            web = page
+            page.onTermination = { [weak self, weak page] in
+                guard let page else { return }
+                self?.reset(page, because: .unavailable)
             }
-        } catch {
-            throw Failure(message: Self.scriptMessage(error))
         }
-        guard let box = answer as? [NSNumber], box.count == 4, box[2].doubleValue > 0, box[3].doubleValue > 0 else {
-            throw Failure(message: String(localized: "Nothing was drawn"))
-        }
-        let rect = CGRect(x: max(0, box[0].doubleValue), y: max(0, box[1].doubleValue),
-                          width: min(box[2].doubleValue, Self.maxWidth), height: min(box[3].doubleValue, Self.maxWidth * 4))
-        if web.frame.width < rect.maxX || web.frame.height < rect.maxY {
-            web.frame.size = CGSize(width: max(web.frame.width, rect.maxX), height: max(web.frame.height, rect.maxY))
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        let config = WKSnapshotConfiguration()
-        config.rect = rect
-        #if os(iOS) || os(visionOS)
-        config.afterScreenUpdates = true
-        #else
-        // The offscreen window is never on screen, so a screen update may never come; WebKit paints the snapshot itself.
-        config.afterScreenUpdates = false
-        #endif
-        let image = try await web.takeSnapshot(configuration: config)
-        _ = try? await web.callAsyncJavaScript("clearOut()", arguments: [:], contentWorld: .page)
-        #if os(iOS) || os(visionOS)
-        return kind == .mermaid ? image : image.withRenderingMode(.alwaysTemplate)
-        #else
-        // A bitmap of the drawn size in pixels, shown at 1 / density: the same however many pixels the snapshot had.
-        let pixels = NSSize(width: rect.width, height: rect.height)
-        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(pixels.width), pixelsHigh: Int(pixels.height),
-                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return image }
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        image.draw(in: NSRect(origin: .zero, size: pixels))
-        NSGraphicsContext.restoreGraphicsState()
-        let sharp = NSImage(size: NSSize(width: pixels.width / Self.density, height: pixels.height / Self.density))
-        sharp.addRepresentation(rep)
-        sharp.isTemplate = kind != .mermaid
-        return sharp
-        #endif
-    }
 
-    /// The web view, made and loaded once. It lives in the window, behind everything and outside the screen, on iOS
-    /// and in an offscreen window on the Mac: a web view outside any window does not draw its snapshots, and one made
-    /// transparent (alpha) gives transparent snapshots.
-    private func page() async throws -> WKWebView {
-        if let web, let loaded { try await loaded.value; return web }
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        let web = WKWebView(frame: CGRect(x: -Self.maxWidth * 8, y: 0, width: 800, height: 600), configuration: config)
-        #if os(iOS) || os(visionOS)
-        web.isOpaque = false
-        web.backgroundColor = .clear
-        web.scrollView.backgroundColor = .clear
-        // In the window it gets the safe area as content inset, which moved the page down under the snapshot's rect
-        // (a formula's top showed at the picture's bottom edge).
-        web.scrollView.contentInsetAdjustmentBehavior = .never
-        web.scrollView.contentInset = .zero
-        web.isUserInteractionEnabled = false
-        web.accessibilityElementsHidden = true
-        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-            ?? UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows.first }.first
-        window?.insertSubview(web, at: 0)
-        #else
-        web.setValue(false, forKey: "drawsBackground")
-        let w = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 800, height: 600), styleMask: .borderless, backing: .buffered, defer: false)
-        w.isReleasedWhenClosed = false
-        w.contentView = web
-        w.orderBack(nil)
-        window = w
-        #endif
-        self.web = web
-        let task = Task { @MainActor in
-            if let rules = try? await WKContentRuleListStore.default().compileContentRuleList(
-                forIdentifier: "persona-render-offline", encodedContentRuleList: Self.offline) {
-                web.configuration.userContentController.add(rules)
-            }
-            guard let html = Bundle.main.url(forResource: "render", withExtension: "html") else { throw Failure(message: String(localized: "The render page is missing")) }
-            let loader = Loader()
-            web.navigationDelegate = loader
-            web.loadFileURL(html, allowingReadAccessTo: html.deletingLastPathComponent())
-            try await loader.done()
-        }
-        loaded = task
         do {
-            try await task.value
-        } catch {
-            self.web = nil
-            loaded = nil
-            throw error
+            if !loaded {
+                try await step(on: page, start: page.load)
+                loaded = true
+            }
+            // Draw twice as large on the Mac's offscreen window so the result is sharp on Retina displays.
+            let rect = try await step(on: page) { complete in
+                page.render(kind, source, dark: dark, points: points * Self.density, completion: complete)
+            }
+            let image = try await step(on: page) { complete in
+                page.snapshot(rect, completion: complete)
+            }
+            #if os(iOS) || os(visionOS)
+            return kind == .mermaid ? image : image.withRenderingMode(.alwaysTemplate)
+            #else
+            let pixels = rect.size
+            guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(pixels.width), pixelsHigh: Int(pixels.height),
+                                             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return image }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            image.draw(in: NSRect(origin: .zero, size: pixels))
+            NSGraphicsContext.restoreGraphicsState()
+            let sharp = NSImage(size: NSSize(width: pixels.width / Self.density, height: pixels.height / Self.density))
+            sharp.addRepresentation(rep)
+            sharp.isTemplate = kind != .mermaid
+            return sharp
+            #endif
+        } catch let failure as Failure {
+            if failure.isRetryable { reset(page, because: failure) }
+            throw failure
         }
-        return web
     }
 
-    /// Blocks every load but the bundle's own files.
-    private static let offline = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}},{"trigger":{"url-filter":"^file:"},"action":{"type":"ignore-previous-rules"}}]"#
-
-    private final class Loader: NSObject, WKNavigationDelegate {
-        private var continuation: CheckedContinuation<Void, Error>?
-        private var finished: Result<Void, Error>?
-
-        func done() async throws {
-            if let finished { return try finished.get() }
-            try await withCheckedThrowingContinuation { continuation = $0 }
+    /// WebKit can abandon a callback altogether. The first callback, timeout, or reset settles this continuation
+    /// independently of WebKit, and a late callback cannot settle a different step.
+    private func step<Value: Sendable>(
+        on page: any MarkdownRenderPage,
+        start: (@escaping (Result<Value, Failure>) -> Void) -> Void
+    ) async throws -> Value {
+        guard web === page else { throw Failure.unavailable }
+        let value = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Value, Error>) in
+            let id = UUID()
+            let deadline = ContinuousClock.now + timeout
+            let timer = Task { [weak self, weak page] in
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                guard let self, let page, self.pendingStep?.id == id else { return }
+                self.reset(page, because: .timedOut)
+            }
+            let complete: (Result<Value, Failure>) -> Void = { [weak self] result in
+                guard let self, self.pendingStep?.id == id else { return }
+                self.pendingStep = nil
+                timer.cancel()
+                continuation.resume(with: result)
+            }
+            pendingStep = (id, { complete(.failure($0)) })
+            start(complete)
         }
-
-        private func finish(_ r: Result<Void, Error>) {
-            guard finished == nil else { return }
-            finished = r
-            continuation?.resume(with: r)
-            continuation = nil
-        }
-
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish(.success(())) }
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(.failure(error)) }
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { finish(.failure(error)) }
+        // A termination callback can arrive after success but before this task resumes.
+        guard web === page else { throw Failure.unavailable }
+        return value
     }
 
-    /// KaTeX's or Mermaid's own words, without WebKit's wrapping.
-    private static func scriptMessage(_ error: Error) -> String {
-        let info = (error as NSError).userInfo
-        let message = (info["WKJavaScriptExceptionMessage"] as? String) ?? error.localizedDescription
-        return message.replacingOccurrences(of: "Error: ", with: "")
+    private func reset(_ page: any MarkdownRenderPage, because failure: Failure) {
+        guard web === page else { return }
+        web = nil
+        loaded = false
+        pendingStep?.fail(failure)
+        page.discard()
     }
 
     /// A kept picture, at the screen's scale, a formula as a template again.
@@ -360,6 +324,182 @@ final class MarkdownRenderer {
     }
 }
 
+@MainActor
+protocol MarkdownRenderPage: AnyObject {
+    var onTermination: (() -> Void)? { get set }
+    func load(_ complete: @escaping (Result<Void, MarkdownRenderer.Failure>) -> Void)
+    func render(_ kind: MarkdownRenderer.Kind, _ source: String, dark: Bool, points: CGFloat,
+                completion: @escaping (Result<CGRect, MarkdownRenderer.Failure>) -> Void)
+    func snapshot(_ rect: CGRect, completion: @escaping (Result<UIImage, MarkdownRenderer.Failure>) -> Void)
+    func discard()
+}
+
+/// The hidden page lives in a window so WebKit can paint snapshots. The renderer retains this delegate for the
+/// lifetime of the page, including after navigation finishes.
+@MainActor
+final class WebKitMarkdownRenderPage: NSObject, MarkdownRenderPage, WKNavigationDelegate {
+    private typealias Failure = MarkdownRenderer.Failure
+
+    let webView: WKWebView
+    private var web: WKWebView { webView }
+    private let bundle: Bundle
+    var onTermination: (() -> Void)?
+    private var onLoad: ((Result<Void, Failure>) -> Void)?
+    private var loadTask: Task<Void, Never>?
+    private var discarded = false
+    #if !(os(iOS) || os(visionOS))
+    private var window: NSWindow?
+    #endif
+
+    init(bundle: Bundle = .main) throws {
+        self.bundle = bundle
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let width = MarkdownRenderer.maxWidth
+        webView = WKWebView(frame: CGRect(x: -width * 8, y: 0, width: 800, height: 600), configuration: config)
+        super.init()
+        #if os(iOS) || os(visionOS)
+        web.isOpaque = false
+        web.backgroundColor = .clear
+        web.scrollView.backgroundColor = .clear
+        // Safe area insets would shift the snapshot's contents below its rectangle.
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.scrollView.contentInset = .zero
+        web.isUserInteractionEnabled = false
+        web.accessibilityElementsHidden = true
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let window = scenes.compactMap(\.keyWindow).first ?? scenes.compactMap({ $0.windows.first }).first else {
+            throw Failure.unavailable
+        }
+        window.insertSubview(web, at: 0)
+        #else
+        web.setValue(false, forKey: "drawsBackground")
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 800, height: 600),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = web
+        window.orderBack(nil)
+        self.window = window
+        #endif
+        web.navigationDelegate = self
+    }
+
+    /// Blocks every load but the bundle's own files.
+    private static let offline = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}},{"trigger":{"url-filter":"^file:"},"action":{"type":"ignore-previous-rules"}}]"#
+
+    func load(_ complete: @escaping (Result<Void, MarkdownRenderer.Failure>) -> Void) {
+        guard let html = bundle.url(forResource: "render", withExtension: "html") else {
+            complete(.failure(Failure(message: String(localized: "The render page is missing"), isRetryable: true)))
+            return
+        }
+        onLoad = complete
+        loadTask = Task { [weak self] in
+            let rules = try? await WKContentRuleListStore.default().compileContentRuleList(
+                forIdentifier: "persona-render-offline", encodedContentRuleList: Self.offline)
+            guard let self, !self.discarded else { return }
+            guard let rules else { self.finishLoading(.failure(.unavailable)); return }
+            self.web.configuration.userContentController.add(rules)
+            self.web.loadFileURL(html, allowingReadAccessTo: html.deletingLastPathComponent())
+        }
+    }
+
+    private func finishLoading(_ result: Result<Void, Failure>) {
+        let completion = onLoad
+        onLoad = nil
+        loadTask = nil
+        completion?(result)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finishLoading(.success(())) }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        finishLoading(.failure(.unavailable))
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finishLoading(.failure(.unavailable))
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { onTermination?() }
+
+    func render(_ kind: MarkdownRenderer.Kind, _ source: String, dark: Bool, points: CGFloat,
+                completion: @escaping (Result<CGRect, MarkdownRenderer.Failure>) -> Void) {
+        guard web.window != nil else { completion(.failure(.unavailable)); return }
+        let script: String
+        let arguments: [String: Any]
+        switch kind {
+        case .mermaid:
+            script = "return await renderMermaid(source, dark, points)"
+            arguments = ["source": source, "dark": dark, "points": points]
+        case .inlineMath, .displayMath:
+            script = "return await renderMath(tex, display, points)"
+            arguments = ["tex": source, "display": kind == .displayMath, "points": points]
+        }
+        web.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page, completionHandler: { result in
+            completion(result.mapError { _ in Failure.unavailable }.flatMap { Self.bounds(from: $0) })
+        })
+    }
+
+    private static func bounds(from answer: Any?) -> Result<CGRect, Failure> {
+        if let error = (answer as? [String: Any])?["sourceError"] as? String {
+            return .failure(Failure(message: error, isRetryable: false))
+        }
+        guard let box = answer as? [NSNumber], box.count == 4 else { return .failure(.unavailable) }
+        let values = box.map(\.doubleValue)
+        guard values.allSatisfy(\.isFinite), values[2] > 0, values[3] > 0 else { return .failure(.unavailable) }
+        let width = MarkdownRenderer.maxWidth
+        return .success(CGRect(x: max(0, values[0]), y: max(0, values[1]),
+                               width: min(values[2], width), height: min(values[3], width * 4)))
+    }
+
+    func snapshot(_ rect: CGRect, completion: @escaping (Result<UIImage, MarkdownRenderer.Failure>) -> Void) {
+        if web.frame.width < rect.maxX || web.frame.height < rect.maxY {
+            web.frame.size = CGSize(width: max(web.frame.width, rect.maxX), height: max(web.frame.height, rect.maxY))
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(50))
+                self?.takeSnapshot(rect, completion: completion)
+            }
+        } else {
+            takeSnapshot(rect, completion: completion)
+        }
+    }
+
+    private func takeSnapshot(_ rect: CGRect, completion: @escaping (Result<UIImage, Failure>) -> Void) {
+        guard !discarded, web.window != nil else { completion(.failure(.unavailable)); return }
+        let config = WKSnapshotConfiguration()
+        config.rect = rect
+        #if os(iOS) || os(visionOS)
+        config.afterScreenUpdates = true
+        #else
+        // The offscreen window may never receive a screen update.
+        config.afterScreenUpdates = false
+        #endif
+        web.takeSnapshot(with: config) { [weak self] image, _ in
+            guard let self, !self.discarded else { return }
+            guard let image else { completion(.failure(.unavailable)); return }
+            // Enqueue cleanup before the next drawing, without waiting for another result from WebKit.
+            self.web.evaluateJavaScript("clearOut()", completionHandler: nil)
+            completion(.success(image))
+        }
+    }
+
+    func discard() {
+        discarded = true
+        onLoad = nil
+        onTermination = nil
+        loadTask?.cancel()
+        loadTask = nil
+        web.navigationDelegate = nil
+        web.stopLoading()
+        web.removeFromSuperview()
+        #if !(os(iOS) || os(visionOS))
+        window?.contentView = nil
+        window?.close()
+        window = nil
+        #endif
+    }
+}
+
 /// The text size formulas are drawn at (the body's) and diagrams at (the caption's: a diagram at the body's size
 /// filled the screen with one box).
 @MainActor
@@ -390,12 +530,23 @@ enum RenderedText {
 struct RenderedBlock<Fallback: View>: View {
     let kind: MarkdownRenderer.Kind
     let source: String
+    var renderer: MarkdownRenderer = .shared
     @ViewBuilder var fallback: Fallback
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var image: UIImage?
-    @State private var error: String?
+    @State private var response: (request: Request, result: Result<UIImage, MarkdownRenderer.Failure>)?
+    @State private var retryNonce = 0
     @State private var full: Full?
+
+    private struct Request: Equatable {
+        let kind: MarkdownRenderer.Kind
+        let source: String
+        let scheme: ColorScheme
+        let typeSize: DynamicTypeSize
+        let retryNonce: Int
+
+        var dark: Bool { scheme == .dark }
+    }
 
     /// The diagram opened full screen.
     struct Full: Identifiable {
@@ -404,16 +555,24 @@ struct RenderedBlock<Fallback: View>: View {
     }
 
     var body: some View {
-        Group {
-            if let image = image ?? MarkdownRenderer.shared.cached(kind, source, dark: scheme == .dark, points: RenderedText.points(kind)) {
+        let request = Request(kind: kind, source: source, scheme: scheme, typeSize: typeSize, retryNonce: retryNonce)
+        let points = RenderedText.points(kind)
+        let result = response?.request == request ? response?.result : nil
+        return Group {
+            if let image = (try? result?.get()) ?? renderer.cached(kind, source, dark: request.dark, points: points) {
                 picture(image)
-            } else if let error {
+            } else if case .failure(let error) = result {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     fallback
-                    Label("Couldn't draw this: \(error)", systemImage: Theme.Icon.error)
+                    Label("Couldn't draw this: \(error.message)", systemImage: Theme.Icon.error)
                         .font(Theme.Font.label)
                         .foregroundStyle(Theme.cautionText)
                         .lineLimit(2)
+                    if error.isRetryable {
+                        Button { retryNonce += 1 } label: { Text("Retry").buttonLabelLine() }
+                            .themedButton()
+                            .accessibilityIdentifier("rendered-markdown-retry")
+                    }
                 }
             } else {
                 ProgressView()
@@ -421,15 +580,16 @@ struct RenderedBlock<Fallback: View>: View {
                     .scaledFrame(minHeight: Theme.Size.box56)
             }
         }
-        .task(id: [source, scheme == .dark ? "dark" : "light", "\(typeSize)"]) {
+        .task(id: request) {
             do {
-                image = try await MarkdownRenderer.shared.image(kind, source, dark: scheme == .dark, points: RenderedText.points(kind),
-                                                                cancellable: true)
-                error = nil
+                let image = try await renderer.image(kind, source, dark: request.dark, points: points, cancellable: true)
+                guard !Task.isCancelled else { return }
+                response = (request, .success(image))
             } catch is CancellationError {
                 // Gone, or asking for another picture now: what it shows is the next task's to say.
             } catch {
-                self.error = error.localizedDescription
+                guard !Task.isCancelled else { return }
+                response = (request, .failure(error as? MarkdownRenderer.Failure ?? .unavailable))
             }
         }
         .fullScreenCover(item: $full) { full in ImageViewer(items: [ViewerImage(payload: full.payload, title: String(localized: "Chart"))], index: 0) }

@@ -4,6 +4,7 @@
 // tree (FilesTree). Each action shows only when the hub says it can (`upload_dir`, `file_edit`).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, credentialOwner, enc, errorText, fileDownloadURL, getToken, isAbort, onCredentialChange, subscribeCredentialOwner } from "../../../lib/api";
+import { downloadHubFile } from "../../../lib/url-sign";
 import { onManagerChoice, shownManager, useShownManager } from "../../../lib/manager-choice";
 import { t } from "../../../i18n";
 import {
@@ -31,10 +32,24 @@ import {
 import { joinPath, type FsListing } from "../../../lib/files";
 import { baseName, bytes, shortPath, uuid } from "../../../lib/format";
 import { hubHas, useStore } from "../../../lib/store";
+import { usePublicUIPlacements } from "../../../lib/ui-placements-client";
+import { NARROW, useMedia } from "../../../lib/viewport";
 import { contextMenuProps } from "../../../ui/context-menu";
 import type { MenuAt, MenuItem } from "../../../ui/menu-model";
 import { Button, copyText, cx, Dialog, IconButton, Loading, toast, type ToastAction } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
+import {
+  FILE_BROWSER_COPY_PATH,
+  FILE_BROWSER_COPY_TO,
+  FILE_BROWSER_DELETE,
+  FILE_BROWSER_DOWNLOAD,
+  FILE_BROWSER_MOVE,
+  FILE_BROWSER_OPEN,
+  FILE_BROWSER_RENAME,
+  FILE_BROWSER_UPLOAD,
+  projectFileBrowserToolbar,
+  type FileBrowserToolbarEntryID,
+} from "./file-browser-toolbar-placements";
 import { FileGlyph } from "./parts";
 
 /** A row the actions are about. */
@@ -163,6 +178,12 @@ export const dragHasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer.ty
 
 export function useFileOps({ mid, cwd, path = cwd, workspace = cwd, onChanged }: { mid: string; cwd: string; path?: string; workspace?: string; onChanged: (dirs: string[]) => void }): FileOps {
   const features = useStore((s) => s.features);
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(NARROW);
+  const browserPlacement = useMemo(
+    () => projectFileBrowserToolbar(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
   const canUpload = hubHas(features, UPLOAD_DIR_FEATURE);
   const canEdit = hubHas(features, FILE_EDIT_FEATURE);
   const changed = useRef(onChanged);
@@ -553,13 +574,7 @@ export function useFileOps({ mid, cwd, path = cwd, workspace = cwd, onChanged }:
   const download = useCallback(
     (targets: OpTarget[]) => {
       const save = (path: string, name: string) => {
-        const a = document.createElement("a");
-        a.href = fileDownloadURL(mid, path, cwd);
-        a.download = name;
-        a.rel = "noopener";
-        document.body.append(a);
-        a.click();
-        a.remove();
+        void downloadHubFile(fileDownloadURL(mid, path, cwd), name).catch((e) => !isAbort(e) && toast(opErrorText(e), "error"));
       };
       if (targets.length === 1 && !targets[0].dir) return save(targets[0].path, targets[0].name);
       if (!canZip) {
@@ -594,53 +609,130 @@ export function useFileOps({ mid, cwd, path = cwd, workspace = cwd, onChanged }:
   const rowItems = useCallback(
     (x: OpTarget, open: () => void): MenuItem[] => {
       let renaming = false;
-      const items: MenuItem[] = [{ key: "open", label: x.dir ? t("files-ops.open_folder") : t("files-ops.open"), icon: x.dir ? "folder" : "file", onSelect: open }];
-      if (!x.dir) items.push({ key: "download", label: t("files-ops.download"), icon: "download", onSelect: () => download([x]) });
-      else if (canZip) items.push({ key: "download", label: t("files-ops.download_zip"), icon: "download", onSelect: () => download([x]) });
-      if (x.dir && canUpload) items.push({ key: "upload", label: t("files-ops.upload_here"), icon: "upload", onSelect: () => choose(x.path) });
+      const vis = browserPlacement.visibility;
+      const byId: Partial<Record<FileBrowserToolbarEntryID, MenuItem[]>> = {};
+      if (vis[FILE_BROWSER_OPEN] !== "hidden") {
+        byId[FILE_BROWSER_OPEN] = [
+          // projected core/files.open row menu item
+          { key: "open", label: x.dir ? t("files-ops.open_folder") : t("files-ops.open"), icon: x.dir ? "folder" : "file", onSelect: open },
+        ];
+      }
+      if (vis[FILE_BROWSER_DOWNLOAD] !== "hidden") {
+        if (!x.dir) {
+          byId[FILE_BROWSER_DOWNLOAD] = [
+            // projected core/files.download row menu item
+            { key: "download", label: t("files-ops.download"), icon: "download", onSelect: () => download([x]) },
+          ];
+        } else if (canZip) {
+          byId[FILE_BROWSER_DOWNLOAD] = [
+            // projected core/files.download folder zip row menu item
+            { key: "download", label: t("files-ops.download_zip"), icon: "download", onSelect: () => download([x]) },
+          ];
+        }
+      }
+      if (x.dir && canUpload && vis[FILE_BROWSER_UPLOAD] !== "hidden") {
+        byId[FILE_BROWSER_UPLOAD] = [
+          // projected core/files.upload row menu item
+          { key: "upload", label: t("files-ops.upload_here"), icon: "upload", onSelect: () => choose(x.path) },
+        ];
+      }
       if (canEdit) {
-        items.push(
-          {
-            key: "rename",
-            label: t("files-ops.rename"),
-            icon: "pencil",
-            divider: true,
-            onSelect: () => {},
-            rename: {
-              value: x.name,
-              commit: async (name) => {
-                if (!currentOwner(mutationOwner) || renaming) throw new DOMException("aborted", "AbortError");
-                const problem = nameProblem(name);
-                if (problem) throw new Error(problem);
-                renaming = true;
-                try {
-                  await renameEntry(mutationOwner.mid, x.path, mutationOwner.cwd, name.trim(), { ...mutationOwner.credential, isAuthContextCurrent: () => currentOwner(mutationOwner) });
-                  if (!currentOwner(mutationOwner)) throw new DOMException("aborted", "AbortError");
-                  changed.current([parentOf(x.path)]);
-                } catch (e) {
-                  if (!currentOwner(mutationOwner)) throw new DOMException("aborted", "AbortError");
-                  throw new Error(opErrorText(e));
-                } finally {
-                  renaming = false;
-                }
+        if (vis[FILE_BROWSER_RENAME] !== "hidden") {
+          byId[FILE_BROWSER_RENAME] = [
+            // projected core/files.rename row menu item
+            {
+              key: "rename",
+              label: t("files-ops.rename"),
+              icon: "pencil",
+              divider: true,
+              onSelect: () => {},
+              rename: {
+                value: x.name,
+                commit: async (name) => {
+                  if (!currentOwner(mutationOwner) || renaming) throw new DOMException("aborted", "AbortError");
+                  const problem = nameProblem(name);
+                  if (problem) throw new Error(problem);
+                  renaming = true;
+                  try {
+                    await renameEntry(mutationOwner.mid, x.path, mutationOwner.cwd, name.trim(), { ...mutationOwner.credential, isAuthContextCurrent: () => currentOwner(mutationOwner) });
+                    if (!currentOwner(mutationOwner)) throw new DOMException("aborted", "AbortError");
+                    changed.current([parentOf(x.path)]);
+                  } catch (e) {
+                    if (!currentOwner(mutationOwner)) throw new DOMException("aborted", "AbortError");
+                    throw new Error(opErrorText(e));
+                  } finally {
+                    renaming = false;
+                  }
+                },
               },
             },
-          },
-          { key: "move", label: t("files-ops.move"), icon: "arrowRight", onSelect: () => openMove([x]) },
-          ...(canCopy
-            ? [
-                { key: "copy_to", label: t("files-ops.copy_to"), icon: "copy" as const, onSelect: () => openMove([x], true) },
-                { key: "duplicate", label: t("files-ops.duplicate"), icon: "copy" as const, onSelect: () => duplicate([x]) },
-              ]
-            : []),
-          ...(canZip ? [{ key: "compress", label: t("files-ops.compress"), icon: "archive" as const, onSelect: () => compress([x]) }] : []),
-        );
+          ];
+        }
+        if (vis[FILE_BROWSER_MOVE] !== "hidden") {
+          byId[FILE_BROWSER_MOVE] = [
+            // projected core/files.move row menu item
+            { key: "move", label: t("files-ops.move"), icon: "arrowRight", onSelect: () => openMove([x]) },
+          ];
+        }
+        if (canCopy) {
+          const copyRows: MenuItem[] = [];
+          if (vis[FILE_BROWSER_COPY_TO] !== "hidden") {
+            copyRows.push(
+              // projected core/files.copy-to row menu item
+              { key: "copy_to", label: t("files-ops.copy_to"), icon: "copy" as const, onSelect: () => openMove([x], true) },
+            );
+          }
+          copyRows.push(
+            // sibling duplicate file operation
+            { key: "duplicate", label: t("files-ops.duplicate"), icon: "copy" as const, onSelect: () => duplicate([x]) },
+          );
+          if (canZip) {
+            copyRows.push(
+              // sibling compress file operation
+              { key: "compress", label: t("files-ops.compress"), icon: "archive" as const, onSelect: () => compress([x]) },
+            );
+          }
+          byId[FILE_BROWSER_COPY_TO] = copyRows;
+        } else if (canZip) {
+          byId[FILE_BROWSER_COPY_TO] = [
+            // sibling compress file operation
+            { key: "compress", label: t("files-ops.compress"), icon: "archive" as const, onSelect: () => compress([x]) },
+          ];
+        }
       }
-      items.push({ key: "copy", label: t("files-ops.copy_path"), icon: "copy", divider: !canEdit, onSelect: () => copyText(x.path) });
-      if (canEdit) items.push({ key: "trash", label: t("files-ops.trash"), icon: "trash", danger: true, divider: true, onSelect: () => openTrash([x]) });
+      if (vis[FILE_BROWSER_COPY_PATH] !== "hidden") {
+        byId[FILE_BROWSER_COPY_PATH] = [
+          // projected core/files.copy-path row menu item
+          { key: "copy", label: t("files-ops.copy_path"), icon: "copy", divider: !canEdit, onSelect: () => copyText(x.path) },
+        ];
+      }
+      if (canEdit && vis[FILE_BROWSER_DELETE] !== "hidden") {
+        byId[FILE_BROWSER_DELETE] = [
+          // projected core/files.delete row menu item
+          { key: "trash", label: t("files-ops.trash"), icon: "trash", danger: true, divider: true, onSelect: () => openTrash([x]) },
+        ];
+      }
+      // Keep open -> download -> upload in the default row menu order while honoring any explicit custom order.
+      const rowOrder: readonly FileBrowserToolbarEntryID[] = browserPlacement.live
+        ? browserPlacement.order
+        : [
+            FILE_BROWSER_OPEN,
+            FILE_BROWSER_DOWNLOAD,
+            FILE_BROWSER_UPLOAD,
+            FILE_BROWSER_RENAME,
+            FILE_BROWSER_MOVE,
+            FILE_BROWSER_COPY_TO,
+            FILE_BROWSER_COPY_PATH,
+            FILE_BROWSER_DELETE,
+          ];
+      const items: MenuItem[] = [];
+      for (const id of rowOrder) {
+        const rows = byId[id];
+        if (rows?.length) items.push(...rows);
+      }
       return items;
     },
-    [canUpload, canEdit, canZip, canCopy, download, choose, currentOwner, mutationOwner, openMove, openTrash, duplicate, compress],
+    [browserPlacement, canUpload, canEdit, canZip, canCopy, download, choose, currentOwner, mutationOwner, openMove, openTrash, duplicate, compress],
   );
 
   const remoteConflict = ownedRemoteOperations.find((op) => op.state === "conflict");
@@ -721,7 +813,7 @@ function UploadTray({ uploads, operations, onCancel, onCancelRemote, onRetry }: 
   const remoteLeft = remoteShown.filter((op) => op.state === "running").length;
   return (
     <section aria-label={shown.length ? t("files-ops.uploads") : t("files-ops.file_operations")} className="shrink-0 border-t border-line bg-inset px-3 py-2">
-      <p className="pb-1 text-[11.5px] font-medium text-ink-2" aria-live="polite">
+      <p className="pb-1 text-submeta font-medium text-ink-2" aria-live="polite">
         {left ? t("files-ops.uploading", { count: left }) : remoteLeft ? t("files-ops.operations_running", { count: remoteLeft }) : t("files-ops.uploads_done")}
       </p>
       <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto">
@@ -732,7 +824,7 @@ function UploadTray({ uploads, operations, onCancel, onCancelRemote, onRetry }: 
               <FileGlyph name={u.file.name} />
               <span className="min-w-0 flex-1">
                 <span className="flex items-baseline gap-2">
-                  <span className="truncate text-[12.5px] text-ink" title={joinPath(u.dir, u.file.name)}>
+                  <span className="truncate text-tree-row text-ink" title={joinPath(u.dir, u.file.name)}>
                     {u.file.name}
                   </span>
                   <span className="ml-auto shrink-0 text-[11px] text-ink-3 tabular-nums">
@@ -740,7 +832,7 @@ function UploadTray({ uploads, operations, onCancel, onCancelRemote, onRetry }: 
                   </span>
                 </span>
                 {u.state === "failed" ? (
-                  <span className="block truncate text-[11.5px] text-red" title={u.error}>
+                  <span className="block truncate text-submeta text-red" title={u.error}>
                     {u.error}
                   </span>
                 ) : (
@@ -757,8 +849,14 @@ function UploadTray({ uploads, operations, onCancel, onCancelRemote, onRetry }: 
                   </span>
                 )}
               </span>
-              {u.state === "failed" && <IconButton icon="retry" label={t("files-ops.upload_retry", { name: u.file.name })} onClick={() => onRetry(u)} size={26} iconSize={13} />}
-              {u.state !== "done" && <IconButton icon="x" label={t("files-ops.upload_cancel", { name: u.file.name })} onClick={() => onCancel(u)} size={26} iconSize={13} />}
+              {u.state === "failed" && (
+                // retries failed upload inside progress tray
+                <IconButton icon="retry" label={t("files-ops.upload_retry", { name: u.file.name })} onClick={() => onRetry(u)} size={26} iconSize={13} />
+              )}
+              {u.state !== "done" && (
+                // cancels active upload inside progress tray
+                <IconButton icon="x" label={t("files-ops.upload_cancel", { name: u.file.name })} onClick={() => onCancel(u)} size={26} iconSize={13} />
+              )}
             </li>
           );
         })}
@@ -794,13 +892,16 @@ function RemoteOperationRow({ operation: op, onCancel }: { operation: RemoteOper
         </span>
         <span className="mt-1 block truncate text-xs text-ink-3" title={detail}>{detail}</span>
       </span>
-      {op.state !== "done" && <IconButton
-        icon="x"
-        label={t(op.kind === "copy" ? "files-ops.copy_cancel" : "files-ops.compress_cancel", { name: op.name })}
-        onClick={onCancel}
-        size={26}
-        iconSize={13}
-      />}
+      {op.state !== "done" && (
+        // cancels running remote file operation
+        <IconButton
+          icon="x"
+          label={t(op.kind === "copy" ? "files-ops.copy_cancel" : "files-ops.compress_cancel", { name: op.name })}
+          onClick={onCancel}
+          size={26}
+          iconSize={13}
+        />
+      )}
     </li>
   );
 }
@@ -830,7 +931,7 @@ function PanelNotice({ notice, onDone }: { notice: Notice | null; onDone: (id: n
           onMouseLeave={() => setHeld(false)}
           onFocus={() => setHeld(true)}
           onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setHeld(false)}
-          className="flex items-center gap-2 border-t border-line bg-inset px-3 py-2 text-[12.5px] text-ink"
+          className="flex items-center gap-2 border-t border-line bg-inset px-3 py-2 text-tree-row text-ink"
           style={{ animation: "fade-in 160ms ease-out both" }}
         >
           <Icon name={notice.tone === "error" ? "warning" : "check"} size={13} stroke={2.4} className={cx("shrink-0", notice.tone === "error" ? "text-red" : "text-green")} />
@@ -838,6 +939,7 @@ function PanelNotice({ notice, onDone }: { notice: Notice | null; onDone: (id: n
             {notice.text}
           </span>
           {notice.action && (
+            // executes undo action on panel status notice
             <Button
               tone="quiet"
               onClick={() => {
@@ -848,6 +950,7 @@ function PanelNotice({ notice, onDone }: { notice: Notice | null; onDone: (id: n
               {notice.action.label}
             </Button>
           )}
+          {/* dismisses panel status notice */}
           <IconButton icon="x" label={t("files-ops.dismiss")} onClick={() => onDone(notice.id)} size={24} iconSize={12} />
         </div>
       )}
@@ -867,19 +970,22 @@ function NameDialog({ ask }: { ask: NameAsk | null }) {
       title={t("files-ops.exists_title")}
       footer={
         <>
+          {/* dialog skip confirmation choice */}
           <Button tone="quiet" onClick={() => answer(null)}>
             {t("files-ops.skip")}
           </Button>
+          {/* dialog keep-both confirmation choice */}
           <Button onClick={() => answer("keep")}>{t("files-ops.keep_both")}</Button>
+          {/* dialog replace confirmation choice */}
           <Button tone="primary" onClick={() => answer("replace")}>
             {t("files-ops.replace")}
           </Button>
         </>
       }
     >
-      <p className="text-[13px] leading-relaxed text-ink-2">{ask && t("files-ops.exists_body", { name: ask.name, dir: shortPath(ask.dir) })}</p>
+      <p className="text-meta leading-relaxed text-ink-2">{ask && t("files-ops.exists_body", { name: ask.name, dir: shortPath(ask.dir) })}</p>
       {ask && ask.more > 0 && (
-        <label className="mt-3 flex items-center gap-2 text-[12.5px] text-ink-2">
+        <label className="mt-3 flex items-center gap-2 text-tree-row text-ink-2">
           <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} className="accent-[var(--accent)]" />
           {t("files-ops.same_for_rest", { count: ask.more })}
         </label>
@@ -936,9 +1042,11 @@ function MoveDialog({
       width={420}
       footer={
         <>
+          {/* dialog cancel action */}
           <Button tone="quiet" onClick={onClose} disabled={busy}>
             {t("files-ops.cancel")}
           </Button>
+          {/* dialog confirm move/copy destination */}
           <Button tone="primary" onClick={() => onMove(at)} busy={busy} disabled={blocked || !listing?.dirs}>
             {intent.copy ? t("files-ops.copy_here") : t("files-ops.move_here")}
           </Button>
@@ -946,8 +1054,9 @@ function MoveDialog({
       }
     >
       <div className="flex items-center gap-1 pb-2">
+        {/* navigates to parent folder inside destination picker dialog */}
         <IconButton icon="chevronLeft" label={t("files-ops.up")} onClick={() => setAt(parentOf(at))} disabled={at === "/"} iconSize={16} />
-        <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink" title={at} aria-live="polite">
+        <span className="min-w-0 flex-1 truncate text-tree-row font-medium text-ink" title={at} aria-live="polite">
           {shortPath(at) || "/"}
         </span>
       </div>
@@ -957,20 +1066,21 @@ function MoveDialog({
             <Loading label={t("files-ops.reading")} />
           </div>
         ) : listing.error ? (
-          <p className="p-3 text-[12.5px] text-red">{listing.error}</p>
+          <p className="p-3 text-tree-row text-red">{listing.error}</p>
         ) : listing.dirs!.length === 0 ? (
-          <p className="p-3 text-[12.5px] text-ink-3">{t("files-ops.no_folders")}</p>
+          <p className="p-3 text-tree-row text-ink-3">{t("files-ops.no_folders")}</p>
         ) : (
           listing.dirs!.map((name) => {
             const path = joinPath(at, name);
             const self = targets.some((x) => x.dir && within(x.path, path));
             return (
+              // opens a subfolder inside the move/copy picker dialog
               <button
                 key={name}
                 type="button"
                 disabled={self}
                 onClick={() => setAt(path)}
-                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] text-ink transition-colors hover:bg-hover disabled:opacity-40"
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-meta text-ink transition-colors hover:bg-hover disabled:opacity-40"
               >
                 <FileGlyph name={name} dir />
                 <span className="min-w-0 flex-1 truncate">{name}</span>
@@ -981,7 +1091,7 @@ function MoveDialog({
         )}
       </div>
       {failure && (
-        <p role="alert" className="pt-2 text-[12px] text-red">
+        <p role="alert" className="pt-2 text-label text-red">
           {failure}
         </p>
       )}
@@ -1000,18 +1110,20 @@ function TrashDialog({ targets, busy, onClose, onTrash }: { targets: OpTarget[] 
       width={400}
       footer={
         <>
+          {/* dialog cancel action */}
           <Button tone="quiet" onClick={onClose} disabled={busy}>
             {t("files-ops.cancel")}
           </Button>
+          {/* dialog destructive confirm action */}
           <Button tone="danger" onClick={onTrash} busy={busy}>
             {t("files-ops.trash")}
           </Button>
         </>
       }
     >
-      <p className="text-[13px] leading-relaxed text-ink-2">{one?.dir ? t("files-ops.trash_folder_body") : t("files-ops.trash_body")}</p>
+      <p className="text-meta leading-relaxed text-ink-2">{one?.dir ? t("files-ops.trash_folder_body") : t("files-ops.trash_body")}</p>
       {targets && targets.length > 1 && (
-        <ul className="mt-2 max-h-32 overflow-y-auto text-[12.5px] text-ink">
+        <ul className="mt-2 max-h-32 overflow-y-auto text-tree-row text-ink">
           {targets.map((x) => (
             <li key={x.path} className="flex items-center gap-2 py-0.5">
               <FileGlyph name={x.name} dir={x.dir} />
@@ -1026,18 +1138,60 @@ function TrashDialog({ targets, busy, onClose, onTrash }: { targets: OpTarget[] 
 
 /** The bar a selection brings: how many, and what can be done to them all. */
 export function SelectionBar({ ops, selected, onClear }: { ops: FileOps; selected: OpTarget[]; onClear: () => void }) {
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(NARROW);
+  const placement = useMemo(
+    () => projectFileBrowserToolbar(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
   const files = ops.canZip ? selected : selected.filter((x) => !x.dir);
+  const vis = placement.visibility;
+  const governedButtons: Partial<Record<FileBrowserToolbarEntryID, React.ReactNode>> = {
+    ...(vis[FILE_BROWSER_DOWNLOAD] !== "hidden" ? {
+      [FILE_BROWSER_DOWNLOAD]: (
+        <span key={FILE_BROWSER_DOWNLOAD} data-ui-placement={FILE_BROWSER_DOWNLOAD} className="inline-flex shrink-0 items-center">
+          {/* projected core/files.download bulk action */}
+          <IconButton icon="download" label={t("files-ops.download")} onClick={() => ops.download(files)} disabled={!files.length} iconSize={14} />
+        </span>
+      ),
+    } : {}),
+    ...(ops.canCopy && vis[FILE_BROWSER_COPY_TO] !== "hidden" ? {
+      [FILE_BROWSER_COPY_TO]: (
+        <span key={FILE_BROWSER_COPY_TO} data-ui-placement={FILE_BROWSER_COPY_TO} className="inline-flex shrink-0 items-center">
+          {/* projected core/files.copy-to bulk action */}
+          <IconButton icon="copy" label={t("files-ops.copy_to")} onClick={() => ops.copy(selected)} disabled={!selected.length} iconSize={14} />
+        </span>
+      ),
+    } : {}),
+    ...(ops.canEdit && vis[FILE_BROWSER_MOVE] !== "hidden" ? {
+      [FILE_BROWSER_MOVE]: (
+        <span key={FILE_BROWSER_MOVE} data-ui-placement={FILE_BROWSER_MOVE} className="inline-flex shrink-0 items-center">
+          {/* projected core/files.move bulk action */}
+          <IconButton icon="arrowRight" label={t("files-ops.move")} onClick={() => ops.move(selected)} disabled={!selected.length} iconSize={14} />
+        </span>
+      ),
+    } : {}),
+    ...(ops.canEdit && vis[FILE_BROWSER_DELETE] !== "hidden" ? {
+      [FILE_BROWSER_DELETE]: (
+        <span key={FILE_BROWSER_DELETE} data-ui-placement={FILE_BROWSER_DELETE} className="inline-flex shrink-0 items-center">
+          {/* projected core/files.delete bulk action */}
+          <IconButton icon="trash" label={t("files-ops.trash")} onClick={() => ops.trash(selected)} disabled={!selected.length} iconSize={14} />
+        </span>
+      ),
+    } : {}),
+  };
   return (
     <div role="toolbar" aria-label={t("files-ops.selection")} className="flex h-10 shrink-0 items-center gap-1 border-b border-line bg-inset px-2">
+      {/* exits multi-selection mode */}
       <IconButton icon="x" label={t("files-ops.clear_selection")} onClick={onClear} iconSize={14} />
-      <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink" aria-live="polite">
+      <span className="min-w-0 flex-1 truncate text-tree-row font-medium text-ink" aria-live="polite">
         {t("files-ops.selected", { count: selected.length })}
       </span>
-      <IconButton icon="download" label={t("files-ops.download")} onClick={() => ops.download(files)} disabled={!files.length} iconSize={14} />
-      {ops.canCopy && <IconButton icon="copy" label={t("files-ops.copy_to")} onClick={() => ops.copy(selected)} disabled={!selected.length} iconSize={14} />}
-      {ops.canEdit && <IconButton icon="arrowRight" label={t("files-ops.move")} onClick={() => ops.move(selected)} disabled={!selected.length} iconSize={14} />}
-      {ops.canZip && ops.canEdit && <IconButton icon="archive" label={t("files-ops.compress")} onClick={() => ops.compress(selected)} disabled={!selected.length} iconSize={14} />}
-      {ops.canEdit && <IconButton icon="trash" label={t("files-ops.trash")} onClick={() => ops.trash(selected)} disabled={!selected.length} iconSize={14} />}
+      {placement.order.map((id) => governedButtons[id])}
+      {ops.canZip && ops.canEdit && (
+        // bulk compress action
+        <IconButton icon="archive" label={t("files-ops.compress")} onClick={() => ops.compress(selected)} disabled={!selected.length} iconSize={14} />
+      )}
     </div>
   );
 }
@@ -1046,7 +1200,7 @@ export function SelectionBar({ ops, selected, onClear }: { ops: FileOps; selecte
 export function DropHint({ dir }: { dir: string }) {
   return (
     <div aria-hidden className="pointer-events-none absolute inset-1 z-10 flex items-center justify-center rounded-[12px] border-2 border-dashed border-accent bg-accent-tint/50">
-      <span className="flex items-center gap-1.5 rounded-full bg-surface px-3 py-1.5 text-[12.5px] font-medium text-ink shadow-btn">
+      <span className="flex items-center gap-1.5 rounded-full bg-surface px-3 py-1.5 text-tree-row font-medium text-ink shadow-btn">
         <Icon name="upload" size={14} />
         {t("files-ops.drop_here", { dir: baseName(dir) || dir })}
       </span>
@@ -1093,10 +1247,32 @@ export function RowCheck({ ops, x }: { ops: RowOps | undefined; x: OpTarget }) {
  *  no hover and on iOS no right click, always shows the ⋯, its only way to the row's menu (which has Copy path, so not
  *  that button as well). */
 export function RowEnd({ ops, x, open }: { ops: RowOps | undefined; x: OpTarget; open: () => void }) {
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(NARROW);
+  const placement = useMemo(
+    () => projectFileBrowserToolbar(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
+  const showCopyPath = placement.visibility[FILE_BROWSER_COPY_PATH] === "pinned";
+  const showOpen = placement.visibility[FILE_BROWSER_OPEN] === "pinned";
   return (
     <span className="flex items-center pr-2 opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
-      <IconButton icon="copy" label={t("files-ops.copy_path")} onClick={() => copyText(x.path)} size={26} iconSize={13} className="[@media(hover:none)]:hidden" />
-      {ops && <IconButton icon="more" label={t("files-ops.row_more", { name: x.name })} onClick={(e) => ops.menu(x, { anchor: e.currentTarget }, open)} size={26} iconSize={13} />}
+      {showOpen && (
+        <span data-ui-placement={FILE_BROWSER_OPEN} className="inline-flex shrink-0 items-center [@media(hover:none)]:hidden">
+          {/* projected core/files.open row shortcut */}
+          <IconButton icon={x.dir ? "folder" : "file"} label={x.dir ? t("files-ops.open_folder") : t("files-ops.open")} onClick={open} size={26} iconSize={13} />
+        </span>
+      )}
+      {showCopyPath && (
+        <span data-ui-placement={FILE_BROWSER_COPY_PATH} className="inline-flex shrink-0 items-center [@media(hover:none)]:hidden">
+          {/* projected core/files.copy-path row shortcut */}
+          <IconButton icon="copy" label={t("files-ops.copy_path")} onClick={() => copyText(x.path)} size={26} iconSize={13} />
+        </span>
+      )}
+      {ops && (
+        // opens the governed file row actions menu
+        <IconButton icon="more" label={t("files-ops.row_more", { name: x.name })} onClick={(e) => ops.menu(x, { anchor: e.currentTarget }, open)} size={26} iconSize={13} />
+      )}
     </span>
   );
 }

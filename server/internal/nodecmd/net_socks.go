@@ -89,6 +89,8 @@ func writeSOCKS5Reply(w io.Writer, rep byte) error {
 // and pumps bytes both ways with half-close.
 func handleSOCKSConn(ctx context.Context, env netEnv, logf func(string, ...any), client net.Conn) {
 	defer client.Close()
+	stopClose := context.AfterFunc(ctx, func() { _ = client.Close() })
+	defer stopClose()
 	if err := env.checkSameUser(ctx, client); err != nil {
 		logf("%s net socks: refused connection from %s: %v\n", env.prog, client.RemoteAddr(), err)
 		return

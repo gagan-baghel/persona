@@ -2,15 +2,18 @@ package hub
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,13 +32,14 @@ const (
 // DDNSConfig optionally publishes the hub's stable addresses.
 // TODO: Add DNSPod provider later.
 type DDNSConfig struct {
-	Provider   string `json:"provider"`
-	Record     string `json:"record"`
-	Domain     string `json:"domain,omitempty"`
-	ZoneID     string `json:"zone_id,omitempty"`
-	TokenFile  string `json:"token_file,omitempty"`
-	WebhookURL string `json:"webhook_url,omitempty"`
-	TTL        int    `json:"ttl,omitempty"`
+	Provider       string   `json:"provider"`
+	Record         string   `json:"record"`
+	Domain         string   `json:"domain,omitempty"`
+	ZoneID         string   `json:"zone_id,omitempty"`
+	TokenFile      string   `json:"token_file,omitempty"`
+	WebhookURL     string   `json:"webhook_url,omitempty"`
+	TTL            int      `json:"ttl,omitempty"`
+	IPv4Interfaces []string `json:"ipv4_interfaces,omitempty"`
 }
 
 type ddnsAddresses struct {
@@ -46,19 +50,20 @@ type ddnsAddresses struct {
 
 // All mutable updater state belongs to run's goroutine.
 type ddnsUpdater struct {
-	cfg       DDNSConfig
-	advertise []string
-	client    *http.Client
-	api       string
-	list      func() ([]netaddr.Addr, error)
-	logf      func(string, ...any)
-	now       func() time.Time
-	nonce     func() (string, error)
-	wake      chan struct{}
-	retryMin  time.Duration
-	retryMax  time.Duration
-	selected  netaddr.Addr
-	published ddnsAddresses
+	cfg          DDNSConfig
+	advertise    []string
+	client       *http.Client
+	api          string
+	list         func() ([]netaddr.Addr, error)
+	logf         func(string, ...any)
+	now          func() time.Time
+	nonce        func() (string, error)
+	wake         chan struct{}
+	retryMin     time.Duration
+	retryMax     time.Duration
+	selected     netaddr.Addr
+	selectedIPv4 netaddr.Addr
+	published    ddnsAddresses
 }
 
 func defaultDDNSAPI(provider string) string {
@@ -73,6 +78,7 @@ func defaultDDNSAPI(provider string) string {
 func newDDNSUpdater(cfg DDNSConfig, advertise []string, logf func(string, ...any)) *ddnsUpdater {
 	cfg.Record = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.Record)), ".")
 	cfg.Domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.Domain)), ".")
+	cfg.IPv4Interfaces = append([]string(nil), cfg.IPv4Interfaces...)
 	return &ddnsUpdater{
 		cfg: cfg, advertise: append([]string(nil), advertise...), logf: logf,
 		client: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -148,6 +154,10 @@ func (d *ddnsUpdater) update(ctx context.Context) error {
 	if d.cfg.Record == "" || !strings.Contains(d.cfg.Record, ".") {
 		return errors.New("public.ddns.record must be a full domain name")
 	}
+	ipv4Patterns, err := validateDDNSIPv4Interfaces(d.cfg.IPv4Interfaces)
+	if err != nil {
+		return err
+	}
 	addrs, err := d.list()
 	if err != nil {
 		return errors.New("cannot discover stable DDNS addresses")
@@ -159,20 +169,31 @@ func (d *ddnsUpdater) update(ctx context.Context) error {
 	} else {
 		d.selected = netaddr.Addr{}
 	}
-	// Neither public_url nor an automatically discovered IPv4 proves public ingress.
-	for _, raw := range d.advertise {
-		endpoint, ok := configuredEndpoint(raw, "https", 443, time.Time{})
-		if !ok {
-			continue
-		}
-		u, _ := url.Parse(endpoint.URL)
-		ip, err := netip.ParseAddr(u.Hostname())
-		if err == nil && ip.Zone() == "" && netaddr.Classify(ip) == netaddr.PublicIPv4 {
-			next.IPv4 = ip.Unmap().String()
-			break
+	if len(ipv4Patterns) > 0 {
+		if selected, ok := selectDDNSIPv4(addrs, ipv4Patterns, d.selectedIPv4); ok {
+			d.selectedIPv4 = selected
+			next.IPv4 = selected.IP.Unmap().WithZone("").String()
+		} else {
+			d.selectedIPv4 = netaddr.Addr{}
 		}
 	}
-	if next == d.published || (next.IPv6 == "" && next.IPv4 == "") {
+	// Automatic IPv4 discovery stays disabled unless ipv4_interfaces is configured:
+	// neither public_url nor an arbitrary local IPv4 proves public ingress.
+	if next.IPv4 == "" {
+		for _, raw := range d.advertise {
+			endpoint, ok := configuredEndpoint(raw, "https", 443, time.Time{})
+			if !ok {
+				continue
+			}
+			u, _ := url.Parse(endpoint.URL)
+			ip, err := netip.ParseAddr(u.Hostname())
+			if err == nil && ip.Zone() == "" && netaddr.Classify(ip) == netaddr.PublicIPv4 {
+				next.IPv4 = ip.Unmap().String()
+				break
+			}
+		}
+	}
+	if !d.needsPublish(next) {
 		return nil
 	}
 	token, err := ddnsToken(d.cfg.TokenFile, d.cfg.Provider == "cloudflare" || d.cfg.Provider == "alidns")
@@ -184,6 +205,7 @@ func (d *ddnsUpdater) update(ctx context.Context) error {
 		if err := d.request(ctx, http.MethodPost, d.cfg.WebhookURL, token, next, nil); err != nil {
 			return err
 		}
+		d.published = next
 	case "cloudflare":
 		ttl := d.cfg.TTL
 		if ttl == 0 {
@@ -197,6 +219,7 @@ func (d *ddnsUpdater) update(ctx context.Context) error {
 		}); err != nil {
 			return err
 		}
+		d.published.Record = next.Record
 	case "alidns":
 		accessKeyID, accessKeySecret, err := alidnsCredentials(token)
 		if err != nil {
@@ -214,11 +237,28 @@ func (d *ddnsUpdater) update(ctx context.Context) error {
 		}); err != nil {
 			return err
 		}
+		d.published.Record = next.Record
 	default:
 		return errors.New("unsupported DDNS provider")
 	}
-	d.published = next
 	return nil
+}
+
+// needsPublish reports whether next requires contacting the configured provider.
+// Per-family DNS providers never delete a record when one address family drops transiently,
+// so only a non-empty family differing from its last published value (or a new record) needs work.
+func (d *ddnsUpdater) needsPublish(next ddnsAddresses) bool {
+	if next.IPv6 == "" && next.IPv4 == "" {
+		return false
+	}
+	switch d.cfg.Provider {
+	case "cloudflare", "alidns":
+		return d.published.Record != next.Record ||
+			(next.IPv6 != "" && next.IPv6 != d.published.IPv6) ||
+			(next.IPv4 != "" && next.IPv4 != d.published.IPv4)
+	default:
+		return next != d.published
+	}
 }
 
 // publishFamilies remembers each successful family separately so a partial failure is not republished.
@@ -238,6 +278,104 @@ func (d *ddnsUpdater) publishFamilies(next ddnsAddresses, publish func(kind, add
 		}
 	}
 	return nil
+}
+
+func validateDDNSIPv4Interfaces(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	patterns := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		p := strings.TrimSpace(entry)
+		if p == "" {
+			return nil, errors.New("public.ddns.ipv4_interfaces entries must be an interface name or a non-empty prefix ending with '*'")
+		}
+		if star := strings.IndexByte(p, '*'); star >= 0 && (star != len(p)-1 || star == 0) {
+			return nil, errors.New("public.ddns.ipv4_interfaces entries must be an interface name or a non-empty prefix ending with '*'")
+		}
+		patterns = append(patterns, p)
+	}
+	return patterns, nil
+}
+
+func matchDDNSInterface(iface, pattern string) bool {
+	if prefix, wildcard := strings.CutSuffix(pattern, "*"); wildcard {
+		return strings.HasPrefix(strings.ToLower(iface), strings.ToLower(prefix))
+	}
+	return strings.EqualFold(iface, pattern)
+}
+
+func eligibleDDNSIPv4(a netaddr.Addr) bool {
+	if !a.IP.IsValid() || a.IP.Zone() != "" {
+		return false
+	}
+	ip := a.IP.Unmap()
+	if !ip.Is4() {
+		return false
+	}
+	if a.InterfaceFlags&net.FlagUp == 0 || a.InterfaceFlags&net.FlagLoopback != 0 {
+		return false
+	}
+	switch netaddr.Classify(ip) {
+	case netaddr.PublicIPv4, netaddr.PrivateIPv4, netaddr.SharedIPv4:
+	default:
+		return false
+	}
+	if a.ScopeKnown && a.Scope != 0 {
+		return false
+	}
+	if a.FlagsKnown && a.Flags&(netaddr.FlagDeprecated|netaddr.FlagTentative|netaddr.FlagDADFailed) != 0 {
+		return false
+	}
+	if a.LifetimesKnown && (a.PreferredLifetime == 0 || a.ValidLifetime == 0) {
+		return false
+	}
+	return true
+}
+
+// selectDDNSIPv4 evaluates patterns in priority order and returns the chosen eligible IPv4 address. Within the
+// highest-priority matching pattern, current is kept while it remains eligible to avoid flapping; if a higher-priority
+// pattern later becomes available, it takes precedence.
+func selectDDNSIPv4(addrs []netaddr.Addr, patterns []string, current netaddr.Addr) (netaddr.Addr, bool) {
+	curIP := current.IP.Unmap().WithZone("")
+	for _, pattern := range patterns {
+		var matched []netaddr.Addr
+		for _, a := range addrs {
+			if matchDDNSInterface(a.Interface, pattern) && eligibleDDNSIPv4(a) {
+				matched = append(matched, a)
+			}
+		}
+		if len(matched) == 0 {
+			continue
+		}
+		for _, a := range matched {
+			if a.Interface == current.Interface && a.IP.Unmap().WithZone("") == curIP {
+				return a, true
+			}
+		}
+		slices.SortFunc(matched, func(a, b netaddr.Addr) int {
+			aSec := a.FlagsKnown && a.Flags&netaddr.FlagTemporary != 0
+			bSec := b.FlagsKnown && b.Flags&netaddr.FlagTemporary != 0
+			if aSec != bSec {
+				if !aSec {
+					return -1
+				}
+				return 1
+			}
+			if n := cmp.Compare(a.Interface, b.Interface); n != 0 {
+				return n
+			}
+			if n := a.IP.Unmap().Compare(b.IP.Unmap()); n != 0 {
+				return n
+			}
+			if n := cmp.Compare(a.PrefixLen, b.PrefixLen); n != 0 {
+				return n
+			}
+			return cmp.Compare(a.InterfaceIndex, b.InterfaceIndex)
+		})
+		return matched[0], true
+	}
+	return netaddr.Addr{}, false
 }
 
 func ddnsToken(path string, required bool) (string, error) {

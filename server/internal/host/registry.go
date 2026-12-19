@@ -39,9 +39,12 @@ func NewRegistry(hosts ...Host) *Registry {
 
 // Set replaces the hosts; the first one of a kind wins.
 func (r *Registry) Set(hosts ...Host) {
+	if r == nil {
+		return
+	}
 	var out []Host
 	for _, h := range hosts {
-		if h != nil && !slices.ContainsFunc(out, func(o Host) bool { return o.Kind() == h.Kind() }) {
+		if h != nil && h.Kind() != "" && !slices.ContainsFunc(out, func(o Host) bool { return o.Kind() == h.Kind() }) {
 			out = append(out, h)
 		}
 	}
@@ -57,12 +60,17 @@ func (r *Registry) All() []Host {
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.hosts
+	return slices.Clone(r.hosts)
 }
 
 // Get is the host of a kind, nil when none is registered.
 func (r *Registry) Get(kind string) Host {
-	for _, h := range r.All() {
+	if r == nil || kind == "" {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, h := range r.hosts {
 		if h.Kind() == kind {
 			return h
 		}

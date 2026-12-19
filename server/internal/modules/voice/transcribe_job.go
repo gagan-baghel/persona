@@ -83,6 +83,13 @@ var (
 	trPreviousMost     = 3 // sentences of the previous window a replay window's sessions are told
 )
 
+// ShortenTranscriptionWaits has this process's jobs take a live window's text settle after they got its end instead of
+// trSettleWall, and close a replay window once its sessions were quiet for quiet instead of trReplayQuiet: for another
+// package's end-to-end test against a stand-in that answers at once. Called before any job runs, as it is not locked.
+func ShortenTranscriptionWaits(settle, quiet time.Duration) {
+	trSettleWall, trReplayQuiet = settle, quiet
+}
+
 // The glossary's limits (docs/assistant/meeting-minutes.md "The `transcription` extension point").
 const (
 	trGlossaryMost     = 256
@@ -139,6 +146,9 @@ type trJob struct {
 	noInterim bool
 	firstErr  error
 	behindAt  time.Time
+	prevWin   int     // live window with a matched caption tail, or -1
+	prevItem  *trItem // actual caption, since the service may reuse an ID
+	prevUsed  bool    // the last verbatim sentence covered this item
 
 	// replay
 	refs     []trRef
@@ -150,17 +160,39 @@ type trJob struct {
 
 	all       []*trSession // started and not over
 	opened    int
-	started   int
 	usageDone float64
 	usageSent float64
 	usageAt   time.Time
 
-	sentences, windowsDone, reconnects, replaced int
-	ending, finishing                            bool
-	finishBy                                     time.Time
-	over                                         bool
-	outcome                                      string
+	trTally
+	overHook          func(trTally) // trOverHook as the job began
+	ending, finishing bool
+	finishBy          time.Time
+	over              bool
+	outcome           string
 }
+
+// trTally is what a job did, counted: the last line of its log says most of it, and a test reads it once the job is
+// over (trOverHook).
+type trTally struct {
+	started, sentences, windowsDone, reconnects, replaced int
+
+	rollovers    int                    // sessions started to roll one over before the upstream's limit
+	live         []trWinTally           // live: each window as it was chosen, in order
+	stoppedEarly int                    // replay: the windows' sessions that stopped early
+	refUse       [trRefOutvoted + 1]int // replay: the windows, by how their reference was used
+}
+
+// trWinTally is how a live window's text was chosen.
+type trWinTally struct {
+	speech       float64 // the seconds of speech the adapter heard in it
+	captions     int     // the characters of its captions; -1: no caption session heard all of it
+	dropped      int     // the verbatim sessions not trusted in it
+	captionsSent bool    // the captions' text was sent: no session's was trusted
+}
+
+// trOverHook, when set (tests), is handed the tally of each job that begins while it is set, once that job is over.
+var trOverHook func(trTally)
 
 func (j *trJob) logf(format string, args ...any) {
 	j.pl.logf("transcription %d: "+format, append([]any{j.id}, args...)...)
@@ -220,6 +252,9 @@ func (j *trJob) cleanup() {
 	j.logf("over after %v (%s): windows %d, sentences %d, sessions %d, reconnects %d, replaced %d, usage %.1f s",
 		logDur(time.Since(j.began)), firstNonEmpty(j.outcome, "ended"), j.windowsDone, j.sentences, j.started, j.reconnects,
 		j.replaced, usage)
+	if j.overHook != nil {
+		j.overHook(j.trTally)
+	}
 }
 
 // readManager passes the manager's frames to the loop.
@@ -549,7 +584,7 @@ func (j *trJob) ack(at int64) {
 func (j *trJob) hole(from, to int64) {
 	if j.mode == modeReplay {
 		j.holes = append(j.holes, [2]int64{from, to})
-		if rw := j.rw; rw != nil && rw.to < 0 && from > rw.from && from < rw.cap {
+		if rw := j.rw; rw != nil && rw.to < 0 && from > rw.from && from <= rw.cap {
 			rw.cap, rw.edgeCut = from, true
 			for _, s := range rw.sessions {
 				s.limit.Store(from)

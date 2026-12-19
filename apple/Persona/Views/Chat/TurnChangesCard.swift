@@ -38,7 +38,6 @@ struct TurnChangesCard: View, Equatable {
 
     var body: some View {
         let visible = TurnChanges.visibleFiles(in: changes, expanded: expanded)
-        let hidden = changes.files.count - visible.count
         VStack(alignment: .leading, spacing: Theme.Space.flush) {
             header
                 .padding(.horizontal, Theme.Space.l)
@@ -52,9 +51,9 @@ struct TurnChangesCard: View, Equatable {
                     FoldToggle(
                         open: expanded,
                         prefix: "turn-changes",
+                        kind: .all(changes.files.count, unit: .files),
                         tint: .secondary,
-                        fullRow: true,
-                        title: expanded ? String(localized: "Show Less [Bubble Fold]") : showMoreTitle(hidden)
+                        fullRow: true
                     ) {
                         Haptics.tap()
                         toggleInPlace(pin, pinKey, animation: Theme.Motion.state, closing: expanded) {
@@ -195,9 +194,5 @@ struct TurnChangesCard: View, Equatable {
     private var headerTitle: String {
         let count = changes.files.count
         return count == 1 ? String(localized: "Changed 1 file") : String(localized: "Changed \(count) files")
-    }
-
-    private func showMoreTitle(_ count: Int) -> String {
-        count == 1 ? String(localized: "Show 1 more file") : String(localized: "Show \(count) more files")
     }
 }

@@ -65,6 +65,30 @@ describe("modelFirstView", () => {
     expect(res.rows[0].setup).toMatchObject({ runtime: "codex", channel: "gateway", model: "gpt-6.2-sol" });
   });
 
+  it.each([
+    ["opus", "claude-opus-5-5"],
+    ["sonnet", "claude-sonnet-5-5"],
+    ["haiku", "claude-haiku-5-5"],
+    ["fable", "claude-fable-5-2"],
+  ])("uses the whole recommendation when %s resolves to its model", (alias, model) => {
+    const recommendation = rec(model, "high", "", "claude", "relay");
+    const native = { ...claude, models: [{ id: alias, resolved: model, name: model, efforts: ["low", "high"] }] };
+    const input = { state: { current: null, recommended: [] }, query: "", favorites: [], recent: [], overrides: {}, openFamilies: new Set<string>(), recommended: [recommendation] };
+    expect(modelFirstView({ ...input, providers: [native] }).rows[0].setup).toEqual({ provider: "claude", ...recommendation.spec });
+
+    const explicitNative = { ...native, runtime: "claude", channel: "native:claude" };
+    expect(modelFirstView({ ...input, providers: [explicitNative] }).rows[0].setup).toMatchObject({ channel: "native:claude", model: alias });
+    const current = { provider: "claude", model: alias, effort: "low", runtime: "claude", channel: "native:claude" };
+    expect(modelFirstView({ ...input, providers: [native], state: { current, recommended: [] } }).rows[0].setup).toEqual(current);
+  });
+
+  it("keeps the follow-default and plan aliases when their target has a recommendation", () => {
+    const model = "claude-opus-5-5";
+    const provider = { ...claude, models: ["default", "opusplan"].map((id) => ({ id, resolved: model, name: id, efforts: ["high"] })) };
+    const res = modelFirstView({ providers: [provider], state: { current: null, recommended: [] }, query: "", favorites: [], recent: [], overrides: {}, openFamilies: new Set(), recommended: [rec(model, "high", "", "claude", "relay")] });
+    expect(res.rows[0].setup).toEqual({ provider: "claude", model: "opusplan" });
+  });
+
   it("filters out unavailable providers, deduplicates shared models by route priority, and merges families", () => {
     const state: PanelState = {
       current: { provider: "codex", model: "gpt-6.2-sol", effort: "low" },
@@ -151,6 +175,38 @@ describe("modelFirstView", () => {
     });
     expect(searched.blocks).toEqual([]);
     expect(searched.rows.map((r) => r.model.id)).toEqual(["claude-haiku-4-5"]);
+  });
+
+  it("groups across providers by the user's own rules first", () => {
+    const gateway: PanelProvider = {
+      id: "gateway",
+      name: "Gateway",
+      engine: "claude",
+      models: [
+        { id: "compat/deepseek-v4.1-flash", name: "compat/deepseek-v4.1-flash", efforts: [] },
+        { id: "ds41-flash-x", name: "ds41-flash-x", efforts: [] },
+      ],
+    };
+    const view = (groupRules?: { match: string; group: string }[]) =>
+      modelFirstView({
+        providers: [claude, gateway],
+        state: { current: null, recommended: [] },
+        query: "",
+        favorites: [],
+        recent: [],
+        overrides: {},
+        openFamilies: new Set(),
+        groupRules,
+      }).blocks.map((b) => `${b.family?.label ?? (b.other ? "Other" : "-")}: ${b.rows.map((r) => r.model.id).join(", ")}`);
+    expect(view()).toEqual([
+      "Claude: claude-opus-4-6, claude-sonnet-4-6, claude-haiku-4-5",
+      "DeepSeek: compat/deepseek-v4.1-flash",
+      "Other: ds41-flash-x",
+    ]);
+    expect(view([{ match: "ds41*", group: "DeepSeek" }])).toEqual([
+      "Claude: claude-opus-4-6, claude-sonnet-4-6, claude-haiku-4-5",
+      "DeepSeek: compat/deepseek-v4.1-flash, ds41-flash-x",
+    ]);
   });
 
   it("preserves single-series headers and unfolds older versions when requested", () => {

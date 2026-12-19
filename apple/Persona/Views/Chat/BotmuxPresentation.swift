@@ -45,7 +45,7 @@ nonisolated enum BotmuxPresentation {
                     return (item.fold?.botmux ?? []).enumerated().compactMap { index, message in
                         message.kind == "reply" ? reply(message, from: item, index: index) : nil
                     }
-                case .thought: return []
+                case .thought, .planResult: return []
                 }
             }
         }

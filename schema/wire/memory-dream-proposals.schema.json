@@ -1,0 +1,369 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "memory-dream-proposals.schema.json",
+  "title": "Memory dream proposals",
+  "description": "Owner-confirmed writing style and global action boundary proposals plus anonymized regression cases from automatic memory organization.",
+  "x-out": {
+    "go": "server/internal/assistantwire/memory_dream_proposals_gen.go",
+    "ts": "web/src/lib/memory-dream-proposals-wire.ts"
+  },
+  "$defs": {
+    "MemoryDreamProposalID": {
+      "type": "string",
+      "x-id": "MemoryDreamProposalID",
+      "description": "Stable identifier for a pending or decided memory organization proposal."
+    },
+    "MemoryDreamRegressionID": {
+      "type": "string",
+      "x-id": "MemoryDreamRegressionID",
+      "description": "Stable identifier for an anonymized fact or polarity regression case."
+    },
+    "MemoryDreamDiffClass": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "Deterministic 4-way classification of an owner edit diff before learning.",
+      "enum": [
+        "fact_or_polarity_fix",
+        "action_boundary",
+        "new_info_added",
+        "stable_tone_preference"
+      ]
+    },
+    "MemoryDreamProposalScope": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "Whether a proposal applies to a single chat or person's writing style or to a global outbound action boundary.",
+      "enum": [
+        "entity_style",
+        "global_boundary"
+      ]
+    },
+    "MemoryDreamProposalStatus": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "Decision lifecycle status of a memory organization proposal.",
+      "enum": [
+        "pending",
+        "approved",
+        "rejected"
+      ]
+    },
+    "MemoryDreamProposalEntityKind": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "Target entity bucket for a memory organization proposal.",
+      "enum": [
+        "chats",
+        "people",
+        "global"
+      ]
+    },
+    "MemoryDreamProposalLang": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "Detected language partition for a proposal or regression case.",
+      "enum": [
+        "zh",
+        "en"
+      ]
+    },
+    "MemoryDreamBoundaryPattern": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "Normalized global action-boundary category used for deduplication.",
+      "enum": [
+        "unprompted_commitment",
+        "piggybacked_ask",
+        "overstepped_action"
+      ]
+    },
+    "MemoryDreamRegressionOriginKind": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "Entry point that originated the edited send recorded in the anonymized regression pool.",
+      "enum": [
+        "main",
+        "leader",
+        "inbox_agent",
+        "desktop",
+        "api",
+        "unknown"
+      ]
+    },
+    "MemoryDreamRegressionEditReason": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "Optional owner-selected edit reason recorded on a regression case.",
+      "enum": [
+        "too_long",
+        "tone",
+        "fact_error",
+        "overstepped",
+        "other"
+      ]
+    },
+    "MemoryDreamFewShotPair": {
+      "type": "object",
+      "description": "One anonymized before-to-after example pair demonstrating a preferred edit.",
+      "required": [
+        "before",
+        "after"
+      ],
+      "properties": {
+        "before": {
+          "type": "string"
+        },
+        "after": {
+          "type": "string"
+        }
+      }
+    },
+    "MemoryDreamPreferenceEvidenceStatus": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "Whether the latest preference change has verified original-message quotes.",
+      "enum": [
+        "verified",
+        "unavailable"
+      ]
+    },
+    "MemoryDreamRegressionGateStatus": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "Current approval readiness derived from the proposal's recorded replay report.",
+      "enum": [
+        "missing",
+        "stale",
+        "unverified",
+        "failed",
+        "ready"
+      ]
+    },
+    "MemoryDreamPreferenceEvidenceSummary": {
+      "type": "object",
+      "description": "Original-message evidence status for the most recent preference run while source evidence is enabled.",
+      "required": [
+        "status",
+        "source_message_count"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/MemoryDreamPreferenceEvidenceStatus"
+        },
+        "run_id": {
+          "$ref": "memory-dream.schema.json#/$defs/MemoryDreamOperationID"
+        },
+        "source_message_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "MemoryDreamRegressionSummary": {
+      "type": "object",
+      "description": "Body-free replay summary and current gate decision for one style proposal.",
+      "required": [
+        "status",
+        "pass",
+        "fail",
+        "unverified",
+        "executable",
+        "hard_block",
+        "required_executable"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/MemoryDreamRegressionGateStatus"
+        },
+        "pass": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fail": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unverified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "executable": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hard_block": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "required_executable": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "MemoryDreamProposal": {
+      "type": "object",
+      "description": "A human-confirmed proposal generated from classified owner edits.",
+      "required": [
+        "id",
+        "scope",
+        "status",
+        "entity_key",
+        "entity_label",
+        "entity_kind",
+        "lang",
+        "after",
+        "pairs",
+        "summary",
+        "created_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/MemoryDreamProposalID"
+        },
+        "scope": {
+          "$ref": "#/$defs/MemoryDreamProposalScope"
+        },
+        "status": {
+          "$ref": "#/$defs/MemoryDreamProposalStatus"
+        },
+        "entity_key": {
+          "type": "string"
+        },
+        "entity_label": {
+          "type": "string"
+        },
+        "entity_kind": {
+          "$ref": "#/$defs/MemoryDreamProposalEntityKind"
+        },
+        "lang": {
+          "$ref": "#/$defs/MemoryDreamProposalLang"
+        },
+        "boundary_pattern": {
+          "$ref": "#/$defs/MemoryDreamBoundaryPattern"
+        },
+        "before": {
+          "type": "string"
+        },
+        "after": {
+          "type": "string"
+        },
+        "pairs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MemoryDreamFewShotPair"
+          }
+        },
+        "summary": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "memory-dream.schema.json#/$defs/MemoryDreamSource"
+          }
+        },
+        "sent_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "x-go-type": "int64"
+          }
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "decided_at": {
+          "type": "string"
+        },
+        "applied_run_id": {
+          "$ref": "memory-dream.schema.json#/$defs/MemoryDreamOperationID"
+        },
+        "regression": {
+          "$ref": "#/$defs/MemoryDreamRegressionSummary",
+          "description": "Present only while the style regression gate is enabled and this is an entity style proposal."
+        }
+      }
+    },
+    "MemoryDreamRegressionCase": {
+      "type": "object",
+      "description": "An anonymized fact or polarity correction stored for offline regression checks and excluded from tone learning.",
+      "required": [
+        "id",
+        "lang",
+        "origin_kind",
+        "before_masked",
+        "after_masked",
+        "recorded_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/MemoryDreamRegressionID"
+        },
+        "lang": {
+          "$ref": "#/$defs/MemoryDreamProposalLang"
+        },
+        "origin_kind": {
+          "$ref": "#/$defs/MemoryDreamRegressionOriginKind"
+        },
+        "edit_reason": {
+          "$ref": "#/$defs/MemoryDreamRegressionEditReason"
+        },
+        "hard_block_codes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "before_masked": {
+          "type": "string"
+        },
+        "after_masked": {
+          "type": "string"
+        },
+        "recorded_at": {
+          "type": "string"
+        }
+      }
+    },
+    "MemoryDreamProposalsResponse": {
+      "type": "object",
+      "description": "Owner-only response listing pending proposals and the anonymized fact-regression pool count.",
+      "required": [
+        "proposals",
+        "regression_count"
+      ],
+      "properties": {
+        "proposals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MemoryDreamProposal"
+          }
+        },
+        "regression_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "preference_evidence": {
+          "$ref": "#/$defs/MemoryDreamPreferenceEvidenceSummary",
+          "description": "Present only while preference source evidence is enabled."
+        }
+      }
+    },
+    "MemoryDreamProposalDecisionResponse": {
+      "type": "object",
+      "description": "Response returned after approving or rejecting a memory organization proposal.",
+      "required": [
+        "proposal"
+      ],
+      "properties": {
+        "proposal": {
+          "$ref": "#/$defs/MemoryDreamProposal"
+        },
+        "applied_run": {
+          "$ref": "memory-dream.schema.json#/$defs/MemoryDreamRun"
+        }
+      }
+    }
+  }
+}

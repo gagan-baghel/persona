@@ -75,7 +75,15 @@ public nonisolated struct ChatFollow: Equatable, Sendable {
     /// was scrolled, so nothing is decided and the list goes on as it was (anchored stays anchored). Taken for the end of
     /// a scroll, every tap on a tool row near the newest end decided "following" and ended the anchor, and the next step
     /// took the list to the newest end, the rows just opened off the top (#3005).
+    ///
+    /// Defensive guard: if the list moved past `tolerance` during this touch while not holding a toggled row
+    /// (`draggedAway && mode != .holding`), settle via `released()` rather than dropping `draggedAway` and leaving
+    /// `.following` active far from the newest end.
     public mutating func tapped() {
+        if draggedAway, mode != .holding {
+            released()
+            return
+        }
         touching = false
         draggedAway = false
     }
@@ -175,5 +183,65 @@ public nonisolated struct ChatFollow: Equatable, Sendable {
     public mutating func endHold() {
         guard mode == .holding, !anchored else { return }
         mode = resume
+    }
+}
+
+/// Tracks SwiftUI scroll-phase transitions across a single user touch cycle so catching a decelerating glide with a
+/// tap (`.decelerating -> .tracking -> .idle`) settles `ChatFollow` via `released()` while a stationary tap on a row
+/// (`.idle -> .tracking -> .idle`) continues to settle via `tapped()` (#3005).
+public nonisolated struct ChatScrollGesture: Equatable, Sendable {
+    public enum Phase: Equatable, Sendable {
+        case idle
+        case tracking
+        case interacting
+        case decelerating
+        case animating
+    }
+
+    public enum Outcome: Equatable, Sendable {
+        case none
+        case tapped
+        case released
+    }
+
+    /// True while a finger is on the list or the list is gliding from a user flick.
+    public private(set) var userDragging = false
+    /// True once the active touch cycle has entered `.interacting` or user-initiated `.decelerating`.
+    public private(set) var movedInGesture = false
+
+    public init() {}
+
+    /// Advances the gesture tracker for one scroll-phase edge.
+    /// Returns whether this edge is user-initiated deceleration (`flick`) and the `ChatFollow` settlement (`outcome`)
+    /// when returning to `.idle` from a non-programmatic phase.
+    @discardableResult
+    public mutating func transition(from old: Phase, to phase: Phase) -> (flick: Bool, outcome: Outcome) {
+        let flick = phase == .decelerating && (old == .tracking || old == .interacting || userDragging)
+        if phase == .interacting || flick {
+            movedInGesture = true
+        } else if phase == .animating {
+            movedInGesture = false
+        }
+        userDragging = phase == .tracking || phase == .interacting || flick
+        if phase == .idle {
+            let moved = movedInGesture
+            movedInGesture = false
+            if old != .idle, old != .animating {
+                return (flick, old == .tracking && !moved ? .tapped : .released)
+            }
+        }
+        return (flick, .none)
+    }
+
+    /// Syncs `userDragging` for synthetic scroll drivers (e.g. DEBUG `PagePerf` glides).
+    public mutating func setUserDragging(_ dragging: Bool) {
+        userDragging = dragging
+        if !dragging { movedInGesture = false }
+    }
+
+    /// Clears transient gesture state on chat switch or transcript reset.
+    public mutating func reset() {
+        userDragging = false
+        movedInGesture = false
     }
 }

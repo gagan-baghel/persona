@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_models
+
 package assistant
 
 import (
@@ -5,7 +7,10 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -34,28 +39,28 @@ func TestExternalUnreadablePickBookCannotFallBackAnExternalConversation(t *testi
 
 func TestExternalCannotBeConfiguredForAnyPurpose(t *testing.T) {
 	s, _, l := externalPickFixture(t)
-	binding := ModelBinding{Provider: launcherProvider(l.Name), Model: "vendor/model-one"}
+	binding := ModelBinding{Provider: models.LauncherProvider(l.Name), Model: "vendor/model-one"}
 	st := s.store().(*memStore)
-	_ = s.modelProviders(t.Context())
-	_ = s.taskViews(t.Context())
+	_ = s.models().ModelProviders(t.Context())
+	_ = s.schedule().TaskViews(t.Context())
 	// Provider discovery also initializes the enabled node's external directory asynchronously.
 	// Finish that observable cache write before checking that every rejected edit writes nothing.
 	waitFor(t, "the fixture's external directory initialization", func() bool {
-		s.models.zshrcMu.Lock()
-		defer s.models.zshrcMu.Unlock()
-		return s.models.externalRefresh["server"] == nil && slices.ContainsFunc(s.models.zshrc["server"], func(x proto.Launcher) bool { return x.Name == l.Name })
+		s.models().ModelsConfigState().ZshrcMu.Lock()
+		defer s.models().ModelsConfigState().ZshrcMu.Unlock()
+		return s.models().ModelsConfigState().ExternalRefresh["server"] == nil && slices.ContainsFunc(s.models().ModelsConfigState().Zshrc["server"], func(x proto.Launcher) bool { return x.Name == l.Name })
 	})
 	s.waitWorkEvents()
 	before, puts := profileStoreSnapshot(st)
-	for _, p := range modelPurposes {
-		if err := s.saveModelRecord(t.Context(), p.ID, 0, binding); err == nil {
+	for _, p := range models.ModelPurposes {
+		if err := s.models().SaveModelRecord(t.Context(), p.ID, 0, binding); err == nil {
 			t.Fatalf("external default saved for %s", p.ID)
 		}
-		if err := s.validateModel(t.Context(), p, binding, nil); err == nil {
+		if err := s.models().ValidateModel(t.Context(), p, binding, nil); err == nil {
 			t.Fatalf("external default validated for %s", p.ID)
 		}
 	}
-	if _, err := s.apiConfig(t.Context(), binding); err == nil {
+	if _, err := s.models().ApiConfig(t.Context(), binding); err == nil {
 		t.Fatal("external connection became a direct API/CLI call")
 	}
 	for _, id := range []string{"assistant", "agent.new", "inbox.triage", "kb", "supervise.background"} {
@@ -79,56 +84,54 @@ func TestExternalCannotBeConfiguredForAnyPurpose(t *testing.T) {
 }
 
 func TestExternalStoredConfigurationIsRejectedAtResolution(t *testing.T) {
-	for _, id := range []string{"assistant", "agent.new", "inbox.triage", "kb", purposeSupervise, purposeLarkAgent} {
+	for _, id := range []string{"assistant", "agent.new", "inbox.triage", "kb", models.PurposeSupervise, models.PurposeLarkAgent} {
 		t.Run(id, func(t *testing.T) {
 			s, _, l := externalPickFixture(t)
-			if err := s.store().PutSetting(t.Context(), modelRecordKey(id), modelRecord{Revision: 3,
-				Binding: ModelBinding{Provider: launcherProvider(l.Name), Model: "vendor/model-one"}}); err != nil {
+			if err := s.store().PutSetting(t.Context(), models.ModelRecordKey(id), models.ModelRecord{Revision: 3,
+				Binding: ModelBinding{Provider: models.LauncherProvider(l.Name), Model: "vendor/model-one"}}); err != nil {
 				t.Fatal(err)
 			}
-			_, err := s.resolveModel(t.Context(), id)
+			_, err := s.models().ResolveModel(t.Context(), id)
 			requireExternalError(t, err, "purpose_unsupported")
-			if err := s.applyModel(t.Context(), id, map[string]any{}); err == nil {
+			if err := s.models().ApplyModel(t.Context(), id, map[string]any{}); err == nil {
 				t.Fatal("stored external purpose reached execution")
 			}
 		})
 	}
 	// Legacy hub/settings defaults cannot become an external fallback either.
 	s, f, l := externalPickFixture(t)
-	if err := s.store().PutSetting(t.Context(), modelRecordKey("assistant"), modelRecord{}); err != nil {
+	if err := s.store().PutSetting(t.Context(), models.ModelRecordKey("assistant"), models.ModelRecord{}); err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()
 	f.hello.Assistant.Launcher = l.Name
 	f.mu.Unlock()
-	s.prefs.mu.Lock()
-	s.prefs.cached = &Settings{Main: "main", MachineID: "server", Launcher: l.Name}
-	s.prefs.mu.Unlock()
-	_, err := s.resolveModel(t.Context(), "assistant")
+	s.prefs.profile.Replace(new(storedSettings{}.With(Settings{Main: "main", MachineID: "server", Launcher: l.Name})), time.Time{})
+	_, err := s.models().ResolveModel(t.Context(), "assistant")
 	requireExternalError(t, err, "purpose_unsupported")
 }
 
 func TestExternalCannotEnterProfilesTiersOrManagedProviders(t *testing.T) {
 	s, f, l := externalPickFixture(t)
-	binding := ModelBinding{Provider: launcherProvider(l.Name), Model: "vendor/model-one"}
-	for _, p := range []ModelProfile{
+	binding := ModelBinding{Provider: models.LauncherProvider(l.Name), Model: "vendor/model-one"}
+	for _, p := range []models.ModelProfile{
 		{ID: "sample", Name: "Sample", Purposes: map[string]ModelBinding{"assistant": binding}},
-		{ID: "sample", Name: "Sample", Launchers: map[string]LauncherModels{l.Name: {Model: profileValue("vendor/model-one")}}},
-		{ID: "sample", Name: "Sample", Tiers: map[string]ModelTier{"standard": {Launcher: l.Name, Model: "vendor/model-one"}}},
+		{ID: "sample", Name: "Sample", Launchers: map[string]models.LauncherModels{l.Name: {Model: models.ProfileValue("vendor/model-one")}}},
+		{ID: "sample", Name: "Sample", Tiers: map[string]models.ModelTier{"standard": {Launcher: l.Name, Model: "vendor/model-one"}}},
 	} {
 		p := p
-		requireExternalError(t, checkModelProfile(&p, nil), "purpose_unsupported")
-		if _, err := s.saveModelProfile(t.Context(), nil, "sample", ProfileActor{Kind: "user"}, func(out *ModelProfile, _ bool) error {
+		requireExternalError(t, models.CheckModelProfile(&p, nil), "purpose_unsupported")
+		if _, err := s.models().SaveModelProfile(t.Context(), nil, "sample", models.ProfileActor{Kind: "user"}, func(out *models.ModelProfile, _ bool) error {
 			*out = p
 			return nil
 		}); err == nil {
 			t.Fatalf("external connection entered a saved profile: %+v", p)
 		}
 	}
-	requireExternalError(t, checkModelTiers(map[string]ModelTier{"standard": {Launcher: l.Name}}), "purpose_unsupported")
-	requireExternalError(t, s.tierLauncherCheck(t.Context(), l.Name), "purpose_unsupported")
-	requireExternalError(t, launcherInput{Name: l.Name}.check(), "purpose_unsupported")
-	if _, err := s.saveLauncher(t.Context(), launcherInput{Name: l.Name}, nil); err == nil {
+	requireExternalError(t, models.CheckModelTiers(map[string]models.ModelTier{"standard": {Launcher: l.Name}}), "purpose_unsupported")
+	requireExternalError(t, settings.CheckTierLauncher(t.Context(), settingsHost{s, s}, l.Name), "purpose_unsupported")
+	requireExternalError(t, models.LauncherInput{Name: l.Name}.Check(), "purpose_unsupported")
+	if _, err := s.models().SaveLauncher(t.Context(), models.LauncherInput{Name: l.Name}, nil); err == nil {
 		t.Fatal("external namespace became a hub-managed provider")
 	}
 	for _, kind := range []string{"api", "launcher"} {
@@ -140,18 +143,18 @@ func TestExternalCannotEnterProfilesTiersOrManagedProviders(t *testing.T) {
 	// Old persisted profiles and rollback images must fail at use, not merely at save.
 	st := s.store().(*memStore)
 	if err := st.PutSettings(t.Context(), map[string]any{
-		modelProfilesKey: modelProfiles{Revision: 1, Profiles: []ModelProfile{{ID: "old", Name: "Old",
-			Tiers: map[string]ModelTier{"standard": {Launcher: l.Name}}}}},
-		modelProfileStateKey: modelProfileState{Active: "old", Previous: &modelProfileImage{Purposes: map[string]ModelBinding{"assistant": binding}}},
+		models.ModelProfilesKey: models.ModelProfiles{Revision: 1, Profiles: []models.ModelProfile{{ID: "old", Name: "Old",
+			Tiers: map[string]models.ModelTier{"standard": {Launcher: l.Name}}}}},
+		models.ModelProfileStateKey: models.ModelProfileState{Active: "old", Previous: &models.ModelProfileImage{Purposes: map[string]ModelBinding{"assistant": binding}}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.pickTierCandidate(t.Context(), "standard", tierFacts{})
+	_, err := s.models().PickTierCandidate(t.Context(), "standard", models.TierFacts{})
 	requireExternalError(t, err, "purpose_unsupported")
-	if _, err := s.applyModelProfile(t.Context(), "old", ProfileActor{Kind: "user"}); err == nil {
+	if _, err := s.models().ApplyModelProfile(t.Context(), "old", models.ProfileActor{Kind: "user"}); err == nil {
 		t.Fatal("an old external profile became active")
 	}
-	if _, err := s.rollbackModelProfile(t.Context(), ProfileActor{Kind: "user"}); err == nil {
+	if _, err := s.models().RollbackModelProfile(t.Context(), models.ProfileActor{Kind: "user"}); err == nil {
 		t.Fatal("an external rollback image became a default")
 	}
 	if len(f.sends) != 0 || len(f.starts) != 0 {
@@ -179,39 +182,5 @@ func TestExternalCodingAndResumeRequestsAreRefused(t *testing.T) {
 	}
 	if len(f.starts) != 0 || len(f.sends) != 0 {
 		t.Fatal("refused coding request ran")
-	}
-}
-
-func TestExternalNeverEntersAutomaticFallbackCandidates(t *testing.T) {
-	s, _, l := externalPickFixture(t)
-	fakeShell := l
-	fakeShell.Source = "path" // the reserved identity still wins over a stale/misclassified source
-	for _, list := range [][]proto.Launcher{{l}, {fakeShell}, {l, {Name: "ordinary", Source: "path"}}} {
-		if got := launcherInstead(Device{}, list); proto.IsExternalLauncher(got) {
-			t.Fatalf("external launcher chosen as an Agent fallback: %s", got)
-		}
-	}
-	if got := s.mainChatInstead(t.Context(), Device{ID: "server"}, "missing", "claude", []ConfiguredLauncher{{Launcher: l, AgentType: "claude"}}, []string{l.Name}); got != "" {
-		t.Fatalf("external launcher chosen as main-chat fallback: %s", got)
-	}
-	withoutList, _ := s.launcherWithoutInventory(t.Context(), "mac", l.Name)
-	if startableLauncher(l) || startableLauncher(fakeShell) || withoutList.agent != "" {
-		t.Fatal("reserved external identity was treated as an ordinary automatic launcher")
-	}
-	if !startableLauncher(proto.Launcher{Name: "external_example", Source: "path"}) {
-		t.Fatal("the reserved prefix accidentally captured an ordinary shell launcher")
-	}
-	// A corrupt old managed record cannot participate in an API fallback.
-	putLaunchers(t, s, storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: l.Name, BaseURL: "https://example.invalid", Model: "vendor/model-one"}, KeySealed: "sealed"})
-	if got := s.fallbackAPIProvider(t.Context()); got != "" {
-		t.Fatalf("external launcher chosen as API fallback: %s", got)
-	}
-	if names, _, err := s.healthLaunchers(t.Context(), "server"); err != nil || slices.Contains(names, l.Name) {
-		t.Fatalf("reserved managed record became a health candidate: %v %v", names, err)
-	}
-	// The manual availability-test endpoint is not permission to execute this source.
-	r := request(s, "POST", "/api/v1/launchers/"+l.Name+"/check", "")
-	if r.Code != 400 {
-		t.Fatalf("external availability probe: %d %s", r.Code, r.Body.String())
 	}
 }

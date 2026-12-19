@@ -114,12 +114,28 @@ impl Input {
     }
 
     fn muted(&self, session: &Session) -> bool {
-        let (_, mutes) = self.preferences(session.app_hub_group.as_deref().unwrap_or(""), session.manager.as_deref());
-        if mutes.sessions.iter().any(|id| session.matches_preference(id)) { return true; }
-        if mutes.allowed.iter().any(|id| session.matches_preference(id)) { return false; }
-        if mutes.spaces.is_empty() { return false; }
-        let space_name = session.space_name.as_deref().unwrap_or_else(|| folder_name_str(&session.cwd));
-        mutes.spaces.iter().any(|s| s.strip_prefix(session.machine_id.as_str()).and_then(|r| r.strip_prefix('/')) == Some(space_name))
+        let (_, mutes) = self.preferences(
+            session.app_hub_group.as_deref().unwrap_or(""),
+            session.manager.as_deref(),
+        );
+        if mutes.sessions.iter().any(|id| session.matches_preference(id)) {
+            return true;
+        }
+        if mutes.allowed.iter().any(|id| session.matches_preference(id)) {
+            return false;
+        }
+        if mutes.spaces.is_empty() {
+            return false;
+        }
+        let space_name = session
+            .space_name
+            .as_deref()
+            .unwrap_or_else(|| folder_name_str(&session.cwd));
+        mutes.spaces.iter().any(|s| {
+            s.strip_prefix(session.machine_id.as_str())
+                .and_then(|r| r.strip_prefix('/'))
+                == Some(space_name)
+        })
     }
 
     fn pinned_space(&self, space: &Space<'_>) -> bool {
@@ -198,6 +214,9 @@ pub struct Settings {
     /// Include matches for each quick-filter button, independently of the active button and kept selection.
     #[serde(default)]
     pub include_filter_counts: bool,
+    /// Scoped child ID to displayed parent ID for clients that nest matching sessions.
+    #[serde(default)]
+    pub filter_families: StdHashMap<String, String>,
     /// Paged spaces whose hub totals may not have arrived yet. Missing totals are zero, not local-window counts.
     #[serde(default)]
     pub bounded_spaces: BTreeSet<String>,
@@ -253,7 +272,7 @@ pub enum Grouping {
     Machine,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Deserialize)]
 pub enum Quick {
     #[serde(rename = "all")]
     All,
@@ -776,8 +795,15 @@ impl Query {
     }
 
     fn is_empty(&self) -> bool {
-        self.words.is_empty() && self.machines.is_empty() && self.projects.is_empty() && self.harnesses.is_empty()
-            && self.models.is_empty() && self.states.is_empty() && !self.pinned_only && !self.errors_only && self.since_hours.is_none()
+        self.words.is_empty()
+            && self.machines.is_empty()
+            && self.projects.is_empty()
+            && self.harnesses.is_empty()
+            && self.models.is_empty()
+            && self.states.is_empty()
+            && !self.pinned_only
+            && !self.errors_only
+            && self.since_hours.is_none()
     }
 
     fn matches_one(&self, session: &Session, input: &Input) -> bool {
@@ -792,16 +818,43 @@ impl Query {
         }
         let mut cached_mp: Option<String> = None;
         if !input.settings.machine_filter.is_empty() {
-            let mp = machine_path(session.app_hub_group.as_deref(), session.manager.as_deref(), &session.machine_id);
+            let mp = machine_path(
+                session.app_hub_group.as_deref(),
+                session.manager.as_deref(),
+                &session.machine_id,
+            );
             if mp != input.settings.machine_filter {
-                let legacy = session.app_hub_group.as_deref().filter(|g| !g.is_empty()).map_or_else(|| session.machine_id.clone(), |g| format!("{g}|{}", session.machine_id));
-                if legacy != input.settings.machine_filter { return false; }
+                let legacy = session
+                    .app_hub_group
+                    .as_deref()
+                    .filter(|g| !g.is_empty())
+                    .map_or_else(|| session.machine_id.clone(), |g| format!("{g}|{}", session.machine_id));
+                if legacy != input.settings.machine_filter {
+                    return false;
+                }
             }
             cached_mp = Some(mp);
         }
-        if session.nested_match || self.is_empty() { return true; }
-        let machine_name = input.machines.iter().find(|m| m.id == session.machine_id && m.group.as_deref().unwrap_or("") == session.app_hub_group.as_deref().unwrap_or("") && m.manager.as_deref() == session.manager.as_deref()).map_or("", |m| m.name.as_str()).to_lowercase();
-        let machine_path = cached_mp.unwrap_or_else(|| machine_path(session.app_hub_group.as_deref(), session.manager.as_deref(), &session.machine_id));
+        if session.nested_match || self.is_empty() {
+            return true;
+        }
+        let machine_name = input
+            .machines
+            .iter()
+            .find(|m| {
+                m.id == session.machine_id
+                    && m.group.as_deref().unwrap_or("") == session.app_hub_group.as_deref().unwrap_or("")
+                    && m.manager.as_deref() == session.manager.as_deref()
+            })
+            .map_or("", |m| m.name.as_str())
+            .to_lowercase();
+        let machine_path = cached_mp.unwrap_or_else(|| {
+            machine_path(
+                session.app_hub_group.as_deref(),
+                session.manager.as_deref(),
+                &session.machine_id,
+            )
+        });
         let machine_path = machine_path.to_lowercase();
         if !self
             .machines
@@ -982,14 +1035,21 @@ fn project_impl(input: &Input, oldest_first: bool) -> Projection {
     let hide_agent_unread = input.settings.hide_agent_introduced_unread;
     let quick = input.settings.quick;
     let want_filter_counts = input.settings.include_filter_counts;
-    let kept: Option<HashSet<&str>> = (!input.settings.kept.is_empty())
-        .then(|| input.settings.kept.iter().map(String::as_str).collect());
+    let kept: Option<HashSet<&str>> =
+        (!input.settings.kept.is_empty()).then(|| input.settings.kept.iter().map(String::as_str).collect());
     let mut counts = Counts::default();
     let mut filter_totals = Counts::default();
+    // A family (a main chat and its side chats) counts once per filter, however many of its members match.
+    let families = &input.settings.filter_families;
+    let mut family_seen: HashSet<(&str, u8)> = HashSet::new();
     let mut filtered: Vec<&Row> = Vec::with_capacity(base.len());
     for row in &base {
         let cs = row.counted_state();
-        let needs_match = if row.view.is_some() { cs == AgentState::NeedsYou } else { row.state == AgentState::NeedsYou };
+        let needs_match = if row.view.is_some() {
+            cs == AgentState::NeedsYou
+        } else {
+            row.state == AgentState::NeedsYou
+        };
         let unread_unmuted = cs == AgentState::Unread && !row.muted;
         let agent_unread = unread_unmuted && row.agent_introduced;
         let unread_match = unread_unmuted && (!hide_agent_unread || !row.agent_introduced);
@@ -997,21 +1057,40 @@ fn project_impl(input: &Input, oldest_first: bool) -> Projection {
         let bg_match = row.background_waiting && !row.muted;
         if !row.nested_subtask {
             match cs {
-                AgentState::NeedsYou if row.view.is_some() => counts.needs_you += usize::from(row.view.as_ref().is_some_and(|v| v.counted == Some(true))),
+                AgentState::NeedsYou if row.view.is_some() => {
+                    counts.needs_you += usize::from(row.view.as_ref().is_some_and(|v| v.counted == Some(true)))
+                }
                 AgentState::NeedsYou => counts.needs_you += 1,
-                AgentState::Unread => { counts.agent_introduced_unread += usize::from(agent_unread); counts.unread += usize::from(!(hide_agent_unread && agent_unread)); }
+                AgentState::Unread => {
+                    counts.agent_introduced_unread += usize::from(agent_unread);
+                    counts.unread += usize::from(!(hide_agent_unread && agent_unread));
+                }
                 AgentState::Working => counts.working += 1,
                 _ => {}
             }
             counts.background_waiting += usize::from(bg_match);
         }
         if want_filter_counts {
-            filter_totals.needs_you += usize::from(needs_match); filter_totals.unread += usize::from(unread_match);
-            filter_totals.working += usize::from(working_match); filter_totals.background_waiting += usize::from(bg_match);
-            filter_totals.agent_introduced_unread += usize::from(agent_unread);
+            let owner = families.get(&row.id).map_or(row.id.as_str(), String::as_str);
+            let mut once = |filter: u8, matched: bool| {
+                usize::from(matched && (families.is_empty() || family_seen.insert((owner, filter))))
+            };
+            filter_totals.needs_you += once(0, needs_match);
+            filter_totals.unread += once(1, unread_match);
+            filter_totals.working += once(2, working_match);
+            filter_totals.background_waiting += once(3, bg_match);
+            filter_totals.agent_introduced_unread += once(4, agent_unread);
         }
-        let matched = match quick { Quick::All => true, Quick::NeedsYou => needs_match, Quick::Unread => unread_match, Quick::Working => working_match, Quick::BackgroundWaiting => bg_match };
-        if matched || kept.as_ref().is_some_and(|k| k.contains(row.id.as_str())) { filtered.push(row); }
+        let matched = match quick {
+            Quick::All => true,
+            Quick::NeedsYou => needs_match,
+            Quick::Unread => unread_match,
+            Quick::Working => working_match,
+            Quick::BackgroundWaiting => bg_match,
+        };
+        if matched || kept.as_ref().is_some_and(|k| k.contains(row.id.as_str())) {
+            filtered.push(row);
+        }
     }
     let filtered_ids = input
         .settings
@@ -1360,11 +1439,7 @@ fn add_to_space<'a>(spaces: &mut BTreeMap<String, Space<'a>>, id: String, row: &
     space.quiet &= if row.view.is_some() {
         row.view_idle() && !row.is_waiting && !row.held_unread() && !row.held_just_finished()
     } else {
-        row.state.is_quiet()
-            && !row.is_waiting
-            && !row.awaits_reply()
-            && !row.just_finished()
-            && !row.held_unread()
+        row.state.is_quiet() && !row.is_waiting && !row.awaits_reply() && !row.just_finished() && !row.held_unread()
     };
     space.members.push(row);
 }

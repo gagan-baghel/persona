@@ -1,0 +1,70 @@
+name: HarmonyOS Native CI
+on:
+  workflow_dispatch:
+    inputs:
+      build_release:
+        description: 'Build unsigned Release HAP in addition to Debug and ohosTest HAPs'
+        type: boolean
+        default: false
+      run_emulators:
+        description: 'Run emulator tri-device smoke on the self-hosted Studio runner'
+        type: boolean
+        default: false
+  pull_request:
+    types: [opened, labeled, synchronize, reopened]
+permissions:
+  contents: read
+concurrency:
+  group: harmony-native-${{ github.repository }}-${{ github.ref_name }}-${{ inputs.build_release || 'false' }}-${{ inputs.run_emulators || 'false' }}
+  cancel-in-progress: true
+jobs:
+  harmony-native:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'harmony-native')
+    name: HarmonyOS native, ArkTS & HAP verification
+    runs-on: [self-hosted, macOS, arm64, deveco]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run HarmonyOS native verification gate
+        env:
+          BUILD_RELEASE: ${{ inputs.build_release }}
+          RUN_EMULATORS: ${{ inputs.run_emulators }}
+          HARMONY_CI_LOG_DIR: ${{ runner.temp }}/harmony-native-logs-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HARMONY_CI_LOG_DIR"
+          args=()
+          if [ "${BUILD_RELEASE:-false}" = "true" ]; then
+            args+=(--release)
+          fi
+          if [ "${RUN_EMULATORS:-false}" = "true" ]; then
+            args+=(--emulators)
+          fi
+          bash scripts/ci/harmony-native.sh ${args[@]+"${args[@]}"} 2>&1 | tee "$HARMONY_CI_LOG_DIR/harmony-native.log"
+      - name: Collect HarmonyOS failure logs
+        if: failure()
+        env:
+          HARMONY_CI_LOG_DIR: ${{ runner.temp }}/harmony-native-logs-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          mkdir -p "$HARMONY_CI_LOG_DIR"
+          if [ -d harmony/.hvigor/outputs/logs ]; then
+            cp -R harmony/.hvigor/outputs/logs "$HARMONY_CI_LOG_DIR/hvigor-logs" || true
+          fi
+          if [ -d harmony/.hvigor/outputs/build-logs ]; then
+            cp -R harmony/.hvigor/outputs/build-logs "$HARMONY_CI_LOG_DIR/hvigor-build-logs" || true
+          fi
+          if [ -d harmony/entry/.cxx ]; then
+            find harmony/entry/.cxx -name '*.log' -o -name 'CMakeOutput.log' -o -name 'CMakeError.log' | while IFS= read -r file; do
+              cp "$file" "$HARMONY_CI_LOG_DIR/" || true
+            done
+          fi
+      - name: Upload HarmonyOS failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harmony-native-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/harmony-native-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: warn
+          retention-days: 7

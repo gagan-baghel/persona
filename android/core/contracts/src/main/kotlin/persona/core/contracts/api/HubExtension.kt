@@ -21,6 +21,8 @@ data class HubExtension(
     val source: String? = null,
     val enabled: Boolean? = null,
     val description: String? = null,
+    /** Client platforms this extension's UI supports; omitted means all platforms. */
+    val clients: List<String>? = null,
     /** The extension points it contributes to, with the ids. */
     val contributes: Map<String, List<String>>? = null,
     /** What it still needs before it runs, in words. */

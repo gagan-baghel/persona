@@ -80,6 +80,129 @@ struct ExtensionGraphModelTests {
         #expect(model.nodesByID["root"]?.badge?.text == "Done")
     }
 
+    @Test func annotatedEdgesKeepTheirLabelToneAndDirectedIdentity() async throws {
+        var graph = graph()
+        graph.edges?[0].label = "Reviewed by"
+        graph.edges?[0].tone = "positive"
+        let model = ExtensionGraphModel(graph: graph, keeps: false)
+        await model.reload(graph)
+
+        let layout = try #require(model.layout)
+        #expect(layout.labelledEdges == [ExtensionGraphEdge(from: "root", to: "a", label: "Reviewed by", tone: "positive")])
+        #expect(layout.edges.count == 2)
+
+        graph.edges?[0].label = "Waiting for"
+        graph.edges?[0].tone = "caution"
+        await model.reload(graph)
+        #expect(model.layout?.at == layout.at)
+        #expect(model.layout?.labelledEdges.first?.label == "Waiting for")
+        #expect(model.layout?.labelledEdges.first?.tone == "caution")
+    }
+
+    @Test func walkthroughMovesResetsAndRetainsOnlyClientLocalState() async throws {
+        var graph = graph()
+        let firstEdge = ExtensionGraphStepEdge(from: "root", to: "a")
+        let secondEdge = ExtensionGraphStepEdge(from: "root", to: "b")
+        graph.steps = [
+            ExtensionGraphStep(title: "Check the plan", detail: "This is the first review.", nodes: ["root"], edges: [firstEdge]),
+            ExtensionGraphStep(title: "Compare results", nodes: ["b"], edges: [secondEdge]),
+        ]
+        var saves: [ExtensionGraphSavedState] = []
+        let model = ExtensionGraphModel(graph: graph, keeps: false, onSave: { saves.append($0) })
+        await model.reload(graph)
+
+        let first = try #require(model.walkthrough)
+        #expect(first.index == 0 && !first.hasPrevious && first.hasNext)
+        #expect(first.step?.title == "Check the plan" && first.step?.detail == "This is the first review.")
+        #expect(first.nodes == ["root"] && first.edges == [firstEdge] && first.focusNodes == ["root", "a"])
+        #expect(!first.edges.contains(ExtensionGraphStepEdge(from: "a", to: "root")))
+        await model.previousStep()
+        #expect(model.walkthrough == first)
+
+        await model.nextStep()
+        let second = try #require(model.walkthrough)
+        #expect(second.index == 1 && second.hasPrevious && !second.hasNext)
+        #expect(second.nodes == ["b"] && second.edges == [secondEdge])
+        await model.nextStep()
+        await model.reload(graph)
+        #expect(model.walkthrough == second)
+        await model.resetSteps()
+        #expect(model.walkthrough?.index == nil && model.walkthrough?.nodes.isEmpty == true)
+        #expect(model.walkthrough?.hasNext == true && saves.isEmpty)
+        await model.nextStep()
+        #expect(model.walkthrough == first)
+
+        await model.nextStep()
+        graph.steps?.removeLast()
+        await model.reload(graph)
+        #expect(model.walkthrough?.index == 0 && model.walkthrough?.count == 1)
+        graph.steps = nil
+        await model.reload(graph)
+        #expect(model.walkthrough == nil)
+    }
+
+    @Test func aStepRevealsFoldedAncestorsUntilReset() async {
+        var graph = graph()
+        graph.layout = ExtensionGraphLayout.layered
+        graph.nodes += [
+            ExtensionGraphNode(id: "result", title: "Result"),
+            ExtensionGraphNode(id: "side", title: "Side branch"),
+            ExtensionGraphNode(id: "note", title: "Additional note"),
+        ]
+        graph.edges?.append(contentsOf: [
+            ExtensionGraphEdge(from: "a", to: "result"),
+            ExtensionGraphEdge(from: "b", to: "result"),
+            ExtensionGraphEdge(from: "root", to: "side"),
+            ExtensionGraphEdge(from: "side", to: "note"),
+        ])
+        let directed = ExtensionGraphStepEdge(from: "b", to: "result")
+        graph.steps = [
+            ExtensionGraphStep(title: "Start the review", nodes: ["root"]),
+            ExtensionGraphStep(title: "Read the result", nodes: ["result"], edges: [directed]),
+        ]
+        let restored = ExtensionGraphSavedState(folds: ["root": true, "a": true, "b": true, "side": true])
+        var saves: [ExtensionGraphSavedState] = []
+        let model = ExtensionGraphModel(graph: graph, restored: restored, keeps: false, onSave: { saves.append($0) })
+        await model.reload(graph)
+        #expect(model.folded == ["root", "a", "b", "side"])
+        #expect(model.layout?.order == ["root"])
+
+        await model.nextStep()
+        #expect(model.walkthrough?.edges == [directed])
+        #expect(model.layout?.edges.contains { $0.endpoints == directed } == true)
+        #expect(model.layout?.at["result"] != nil)
+        #expect(model.folded == ["side"] && model.layout?.at["note"] == nil)
+        #expect(!model.canFold("root") && model.canFold("side"))
+
+        await model.previousStep()
+        #expect(model.layout?.order == ["root"])
+        await model.nextStep()
+        await model.resetSteps()
+        #expect(model.folded == ["root", "a", "b", "side"])
+        #expect(model.layout?.order == ["root"] && model.canFold("root"))
+        #expect(model.layout?.at["result"] == nil && saves.isEmpty)
+    }
+
+    @Test func malformedVerticesAndEdgesDoNotCrashTheScene() async {
+        var graph = graph()
+        graph.nodes += [ExtensionGraphNode(id: "root", title: "Duplicate"), ExtensionGraphNode()]
+        graph.edges?.append(contentsOf: [
+            ExtensionGraphEdge(from: "root", to: "a", label: "Duplicate"),
+            ExtensionGraphEdge(from: "a", to: "absent"), ExtensionGraphEdge(from: "absent", to: "root"),
+            ExtensionGraphEdge(from: "a", to: "a"), ExtensionGraphEdge(from: "a", to: "b"),
+        ])
+        let picture = ExtensionGraphModel.picture(graph)
+        #expect(picture.nodesByID["root"]?.title == "Root")
+        #expect(picture.layout?.order == ["root", "a", "b"])
+        #expect(picture.layout?.edges.map(\.endpoints) == [
+            ExtensionGraphStepEdge(from: "root", to: "a"), ExtensionGraphStepEdge(from: "root", to: "b"),
+        ])
+
+        let model = ExtensionGraphModel(graph: graph, keeps: false)
+        await model.reload(graph)
+        #expect(model.layout == picture.layout)
+    }
+
     @Test func persistenceKeysAreScopedToTheirPageAndHub() {
         let first = ExtensionGraphModel(graph: graph(), namespace: "hub-a/page-a", keeps: false)
         let same = ExtensionGraphModel(graph: graph(), namespace: "hub-a/page-a", keeps: false)

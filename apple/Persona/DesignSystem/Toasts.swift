@@ -11,38 +11,92 @@ struct ToastCapsule: View {
     let toast: Toast
     /// Closes the toast after its button (Undo) ran.
     var dismiss: () -> Void = {}
-    /// Told where its button is, in global coordinates (the shell's toast window lets touches through but there).
+    /// Told where its buttons are, as one rectangle in global coordinates (the shell's toast window lets touches through
+    /// but there).
     var onActionFrame: ((CGRect) -> Void)?
     /// Where VoiceOver is on the toast (`ToastOverlay` holds the toast while it is); nil: not followed.
     var focus: AccessibilityFocusState<ToastFocus?>.Binding?
+    /// Where its buttons are, in global coordinates (each null while not drawn).
+    @State private var frames = ButtonFrames()
+
+    private struct ButtonFrames {
+        var secondary = CGRect.null
+        var action = CGRect.null
+        var both: CGRect { secondary.union(action) }
+    }
 
     var body: some View {
-        let row = HStack(spacing: Theme.Space.m) {
-            ThemedIcon(toast.style == .error ? Theme.Icon.errorFilled : toast.style == .success ? Theme.Icon.successFilled : Theme.Icon.infoFilled)
-                .foregroundStyle(toast.style == .error ? Theme.danger : toast.style == .success ? Theme.positive : Theme.accent)
-            Text(toast.message)
-                .font(Theme.Font.secondaryMedium)
-                .lineLimit(3)
-                .toastAccessibilityAction(toast.action, dismiss: dismiss)
-                .toastFocus(focus, .message)
-            if let second = toast.secondary {
-                button(second, frame: nil)
-                    .accessibilityIdentifier("toast-secondary")
-                    .toastFocus(focus, .secondary)
-            }
-            if let action = toast.action {
-                button(action, frame: onActionFrame)
-                    .accessibilityIdentifier("toast-action")
-                    .toastFocus(focus, .action)
-                    .onDisappear { onActionFrame?(.null) }
+        let row = Group {
+            if toast.secondary != nil, toast.action != nil {
+                // Two buttons: beside the words while all of it fits on one line, else under them, so a long message
+                // (what a closed task's Agent still runs, #25811) is read whole rather than cut short beside them.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Theme.Space.m) {
+                        mark
+                        message().fixedSize()
+                        buttons
+                    }
+                    VStack(alignment: .trailing, spacing: Theme.Space.flush) {
+                        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
+                            mark
+                            message(lines: 5).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.top, Theme.Space.s)
+                        HStack(spacing: Theme.Space.m) { buttons }
+                    }
+                }
+            } else {
+                HStack(spacing: Theme.Space.m) {
+                    mark
+                    message()
+                    buttons
+                }
             }
         }
         .padding(.horizontal, Theme.Space.l)
         .padding(.vertical, toast.action == nil && toast.secondary == nil ? Theme.Space.m : Theme.Space.xs)
-        if AppStyle.current.usesBeautifulUI {
+        if toast.secondary != nil, toast.action != nil {
+            // A capsule while on one line (its height is the buttons' plus the padding), rounded as one when stacked.
+            let shape = RoundedRectangle(cornerRadius: (Theme.Size.tapTarget + Theme.Space.xs * 2) / 2, style: .continuous)
+            if AppStyle.current.usesBeautifulUI {
+                row.buiSurface(shape, elevation: .button)
+            } else {
+                row.surface(in: shape)
+            }
+        } else if AppStyle.current.usesBeautifulUI {
             row.buiSurface(Capsule(), elevation: .button)
         } else {
             row.surface(in: .capsule)
+        }
+    }
+
+    private var mark: some View {
+        ThemedIcon(toast.style == .error ? Theme.Icon.errorFilled : toast.style == .success ? Theme.Icon.successFilled : Theme.Icon.infoFilled)
+            .foregroundStyle(toast.style == .error ? Theme.danger : toast.style == .success ? Theme.positive : Theme.accent)
+    }
+
+    private func message(lines: Int = 3) -> some View {
+        Text(toast.message)
+            .font(Theme.Font.secondaryMedium)
+            .lineLimit(lines)
+            .toastAccessibilityAction(toast.action, dismiss: dismiss)
+            .toastFocus(focus, .message)
+    }
+
+    /// Both buttons take a touch in the shell's toast window (`onActionFrame` gets the two as one rectangle): with only
+    /// the action's, a tap on View beside Undo went through to the page under it (#25811).
+    @ViewBuilder private var buttons: some View {
+        if let second = toast.secondary {
+            button(second, frame: onActionFrame.map { told in { frames.secondary = $0; told(frames.both) } })
+                .accessibilityIdentifier("toast-secondary")
+                .toastFocus(focus, .secondary)
+                .onDisappear { frames.secondary = .null; onActionFrame?(frames.both) }
+        }
+        if let action = toast.action {
+            button(action, frame: onActionFrame.map { told in { frames.action = $0; told(frames.both) } })
+                .accessibilityIdentifier("toast-action")
+                .toastFocus(focus, .action)
+                .onDisappear { frames.action = .null; onActionFrame?(frames.both) }
         }
     }
 
@@ -145,9 +199,10 @@ struct ToastTimer: Equatable {
 /// its own that takes no touches but on its button (`ToastWindow`), so nothing under it ever misses a tap.
 struct ToastOverlay: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var tapToDismiss = true
-    /// The edge it slides in from and out to: the one it sits by.
-    var edge: Edge = .top
+    /// The edge it sits by and enters from.
+    var edge: VerticalEdge = .top
     /// Where the toast's button is (`ToastCapsule.onActionFrame`).
     var onActionFrame: ((CGRect) -> Void)?
     @AccessibilityFocusState private var focus: ToastFocus?
@@ -165,7 +220,7 @@ struct ToastOverlay: View {
                 ToastCapsule(toast: toast, dismiss: { dismiss(toast) },
                              onActionFrame: onActionFrame, focus: $focus)
                     .padding(.horizontal, Theme.Space.xl)
-                    .transition(.move(edge: edge).combined(with: .opacity))
+                    .transition(transition)
                     .onTapGesture { if tapToDismiss { dismiss(toast) } }
                     .accessibilityElement(children: toast.action == nil ? .combine : .contain)
                     .accessibilityIdentifier("toast")
@@ -194,11 +249,21 @@ struct ToastOverlay: View {
                     }
             }
         }
-        .animation(Theme.Motion.standard, value: model.toast)
+        .animation(motion, value: model.toast)
+    }
+
+    private var transition: AnyTransition {
+        let slide = AnyTransition.offset(y: edge == .top ? -Theme.Space.s : Theme.Space.s)
+        return .asymmetric(insertion: reduceMotion ? .identity : slide.combined(with: .opacity), removal: .opacity)
+    }
+
+    private var motion: Animation? {
+        if model.toast == nil { return Theme.Motion.conceal }
+        return reduceMotion ? nil : Theme.Motion.state
     }
 
     private func dismiss(_ toast: Toast) {
         guard model.toast?.id == toast.id else { return }
-        withAnimation(Theme.Motion.standard) { model.toast = nil }
+        model.toast = nil
     }
 }

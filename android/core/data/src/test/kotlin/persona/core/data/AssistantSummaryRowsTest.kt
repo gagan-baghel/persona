@@ -25,6 +25,7 @@ import persona.core.contracts.SessionsListEvent
 import persona.core.contracts.api.InboxAssistantConnection
 import persona.core.contracts.api.InboxAssistantTransport
 import persona.core.contracts.api.SessionsRepository
+import persona.core.domain.sort.ownQueued
 
 /**
  * Summary rows landing on Persona's conversations (#5055, riba2534's note on #5055): the launcher, the permission mode
@@ -42,6 +43,7 @@ class AssistantSummaryRowsTest {
                 add(JsonCodec.parseToJsonElement("""{"machine_id":"mac","session_id":"c1","assistant":true,"launcher":"team",
                     "permission_mode":"plan","effort":"high","model":"sonnet","compaction":{"state":"done"},
                     "model_pick":{"launcher":"team","model":"sonnet"}}"""))
+                add(JsonCodec.parseToJsonElement("""{"machine_id":"mac","session_id":"gone","assistant":true,"deleted":true}"""))
             })
         }
         override suspend fun createConversation(main: Boolean) = create(null)
@@ -173,5 +175,81 @@ class AssistantSummaryRowsTest {
         events.tryEmit(SessionRowEvent(doneRow))
         runCurrent()
         assertEquals("done", repository.assistant.value.conversations.single().compaction?.state)
+    }
+
+    @Test fun relayedQueueStaysPairedAcrossSummaryAndClearsOnDetailRefresh() = runTest {
+        var payload = """{"machine_id":"mac","session_id":"c1","assistant":true,"status":"idle","state":"idle",
+            "queued":["来自「示例」（不唤醒）：1","来自「示例」（不唤醒）：2","来自「示例」（不唤醒）：3","来自「示例」（不唤醒）：4"],
+            "queued_relayed":4}"""
+        val transport = object : InboxAssistantTransport {
+            override val scope = "scope"
+            override suspend fun assistant() = buildJsonObject {
+                put("machine_id", "mac"); put("main", "c1")
+                put("conversations", buildJsonArray { add(JsonCodec.parseToJsonElement(payload)) })
+            }
+            override suspend fun createConversation(main: Boolean) = error("unused")
+            override suspend fun pins() = buildJsonObject { put("sessions", buildJsonArray { }) }
+            override suspend fun inbox() = error("unused")
+            override suspend fun setDone(itemId: String, done: Boolean) = error("unused")
+            override suspend fun reply(itemId: String?, feedId: String?, text: String, clientId: String) = error("unused")
+            override suspend fun messages(feedId: String, around: Long?, before: String?, after: String?) = error("unused")
+            override suspend fun mutes() = error("unused")
+            override suspend fun media(ref: String) = error("unused")
+        }
+        val sessions = Sessions()
+        val events = MutableSharedFlow<ServerEvent>(extraBufferCapacity = 8)
+        val connection = object : InboxAssistantConnection { override val current = MutableStateFlow<InboxAssistantTransport?>(transport) }
+        val repository = RealAssistantRepository(connection, sessions, backgroundScope, events = events)
+        runCurrent()
+        val initial = repository.assistant.value.conversations.single()
+        assertEquals(4, initial.queued?.size)
+        assertEquals(4, initial.queuedRelayed)
+        assertEquals(0, initial.ownQueued)
+
+        // Hub consumes all 4 quiet relays and starts working; summary row omits queued and queued_relayed.
+        payload = """{"machine_id":"mac","session_id":"c1","assistant":true,"status":"working","state":"working"}"""
+        sessions.sessions.value = listOf(
+            JsonCodec.decodeFromString("""{"machine_id":"mac","session_id":"c1","assistant":true,"waiting":false,"status":"working","state":"working"}"""),
+        )
+        runCurrent()
+        // Before the debounced /api/v1/assistant refresh finishes, relayed backlog must never turn into ownQueued.
+        val duringSummary = repository.assistant.value.conversations.single()
+        assertEquals(4, duringSummary.queuedRelayed)
+        assertEquals(0, duringSummary.ownQueued)
+
+        // Debounced detail refresh fetches the cleared complete row and removes the stale queue.
+        advanceTimeBy(400)
+        runCurrent()
+        val settled = repository.assistant.value.conversations.single()
+        assertNull(settled.queued)
+        assertNull(settled.queuedRelayed)
+        assertEquals(0, settled.ownQueued)
+    }
+
+    @Test fun deletedTombstonesAreDroppedOnDecodeLiveUpdatesAndCompleteRowEvents() = runTest {
+        val transport = Transport()
+        val sessions = Sessions()
+        val events = MutableSharedFlow<ServerEvent>(extraBufferCapacity = 8)
+        val connection = object : InboxAssistantConnection { override val current = MutableStateFlow<InboxAssistantTransport?>(transport) }
+        val repository = RealAssistantRepository(connection, sessions, backgroundScope, events = events)
+        runCurrent()
+        repository.refresh()
+        runCurrent()
+        assertEquals(listOf("c1"), repository.assistant.value.conversations.map { it.sessionId })
+
+        sessions.sessions.value = listOf(JsonCodec.decodeFromString("""{"machine_id":"mac","session_id":"c1","assistant":true,"deleted":true}"""))
+        runCurrent()
+        assertEquals(emptyList<String>(), repository.assistant.value.conversations.map { it.sessionId })
+
+        // Re-populate via refresh and verify a complete SessionRowEvent with deleted=true removes it immediately too.
+        repository.refresh()
+        runCurrent()
+        assertEquals(listOf("c1"), repository.assistant.value.conversations.map { it.sessionId })
+        val deletedRow = JsonCodec.decodeFromString<Session>(
+            """{"machine_id":"mac","session_id":"c1","assistant":true,"deleted":true}""",
+        )
+        events.tryEmit(SessionRowEvent(deletedRow))
+        runCurrent()
+        assertEquals(emptyList<String>(), repository.assistant.value.conversations.map { it.sessionId })
     }
 }

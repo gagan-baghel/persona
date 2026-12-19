@@ -87,6 +87,8 @@ func TestSearchWorkToolsResults(t *testing.T) {
 			{Name: "ATS_reports"},
 			{Name: "inbox_move", DeferLoading: true},
 			{Name: "ats_deferred", DeferLoading: true},
+			{Name: "a2a_sessions", WorkGuideTool: true, DeferLoading: true},
+			{Name: "a2a_send", WorkGuideTool: true, DeferLoading: true},
 		}})
 	})
 
@@ -99,6 +101,7 @@ func TestSearchWorkToolsResults(t *testing.T) {
 		{"multiple loaded matches", "api reports", "Already loaded in this conversation: ATS_reports, ats_api. Call directly."},
 		{"deferred non-guide match", "inbox", "Matches: inbox_move. Use the runtime's tool search for deferred tools, then call the original tool."},
 		{"mixed loaded and deferred matches", " aTs\tapi ", "Already loaded in this conversation: ATS_reports, ats_api. Call directly. Deferred matches: ats_deferred. Use the runtime's tool search to open them, then call the original tool."},
+		{"a space conversation's A2A tools", "a2a", "Matches: a2a_send, a2a_sessions. Use the runtime's tool search for deferred tools, then call the original tool."},
 		{"search tool excluded", workSearchName, "No matching work tool in this conversation."},
 		{"no match", "unavailable", "No matching work tool in this conversation."},
 	} {
@@ -207,7 +210,7 @@ func TestWorkGuideCatalogStableAcrossSearchAndReconnect(t *testing.T) {
 		}
 	}
 	initial := list(exchange)
-	want := []map[string]any{baseline[2], baseline[0], baseline[1]}
+	want := baseline
 	if len(initial) != len(want)+1 || !reflect.DeepEqual(initial[:len(want)], want) || initial[len(want)]["name"] != workSearchName {
 		t.Fatalf("initial catalog should contain the original tools with their original schemas and loading metadata: %v", initial)
 	}

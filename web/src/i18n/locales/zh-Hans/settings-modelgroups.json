@@ -1,0 +1,22 @@
+{
+  "title": "模型分组",
+  "count_other": "{count} 条规则",
+  "footer": "在模型选择中先按你的规则分组，再用内置的识别（Claude、GPT、DeepSeek…），对所有模型供应商和助手都生效。匹配模式要与模型的完整 ID 或名称一致，不区分大小写，* 代表任意文字：*flash* 匹配所有含「flash」的模型，flash 只匹配恰好叫这个名字的模型。ID 也会去掉最后一个 / 及之前的部分再匹配；按思考强度分别列出的模型按去掉强度后的 ID 匹配。从上往下第一条匹配的规则生效；分组名与内置分组相同（如 DeepSeek）时，模型会加入那个分组。仅保存在此浏览器中。",
+  "new_rule": "新规则",
+  "edit_rule": "编辑规则",
+  "pattern": "匹配模式",
+  "pattern_placeholder": "例如 *deepseek*",
+  "group": "分组",
+  "group_placeholder": "例如 低价",
+  "add": "添加",
+  "edit": "编辑",
+  "remove": "删除",
+  "up": "上移「{pattern}」",
+  "down": "下移「{pattern}」",
+  "goes_to": "归入「{group}」",
+  "empty": "还没有规则：模型按内置的识别分组。",
+  "full": "最多 {count} 条规则：删除一条后才能再添加。",
+  "removed": "已删除规则「{pattern}」",
+  "undo": "撤销",
+  "search_words": "模型选择 系列 归类 分类 排序 通配符"
+}

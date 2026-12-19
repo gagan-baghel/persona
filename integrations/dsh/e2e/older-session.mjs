@@ -19,7 +19,7 @@ if (!dshCheckout || !personad) {
   console.error('set DSH_CHECKOUT (a built dsh source checkout) and PERSONAD (a personad binary)')
   process.exit(2)
 }
-const root = mkdtempSync(join('/tmp', 'jdsh-older-'))
+const root = mkdtempSync(join('/tmp', 'persona-dsh-older-'))
 const dshHome = join(root, 'dsh')
 const workA = join(root, 'a')
 const workB = join(root, 'b')

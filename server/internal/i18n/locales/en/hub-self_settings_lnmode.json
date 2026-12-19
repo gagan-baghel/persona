@@ -3,6 +3,6 @@
   "on": "on",
   "off": "off",
   "change": "Push grading: {before} → {after}. {what}",
-  "when_on": "Only what needs you will notify you: questions, approvals, decisions only you can make, and the main conversation's notices. Task results, “Please verify” requests and other conversations' notices wait for the briefing. Applies to all your devices.",
+  "when_on": "Only what needs you will notify you: questions, approvals, decisions only you can make, subscribed or requested reminders, and P0 alerts. Unrequested progress updates, task results, and “Please verify” requests wait for the briefing. Applies to all your devices.",
   "when_off": "Every notification comes as before, on all your devices."
 }

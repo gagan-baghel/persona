@@ -5,10 +5,10 @@
 // a conflict or an unknown result is never retried, the settings are read again.
 import { useEffect, useSyncExternalStore } from "react";
 import { t } from "../i18n";
-import { api, ApiError } from "./api";
+import { api, ApiError, credentialOwner, onCredentialChange, subscribeCredentialOwner } from "./api";
 import type { LarkMessage, LarkPart } from "./inbox";
 import { larkPath, olAccount } from "./lark-accounts";
-import { fromDefaultManager, itemHeaders, messageManager, useItemManager } from "./manager-choice";
+import { defaultManager, fromDefaultManager, itemHeaders, messageManager, onDefaultManager, useItemManager } from "./manager-choice";
 import { isResumed } from "./reconnect";
 import { onHubEvent } from "./store";
 
@@ -105,6 +105,7 @@ export class LarkDisplayModel {
   private s: LarkDisplayState = { loading: false, saving: false };
   private listeners = new Set<() => void>();
   private pending = false;
+  private disposed = false;
   private running?: Promise<void>;
   constructor(private deps: LarkDisplayDeps) {}
 
@@ -122,11 +123,18 @@ export class LarkDisplayModel {
     };
   };
   private set(patch: Partial<LarkDisplayState>) {
+    if (this.disposed) return;
     this.s = { ...this.s, ...patch };
     this.listeners.forEach((l) => l());
   }
 
+  dispose() {
+    this.disposed = true;
+    this.pending = false;
+  }
+
   refresh(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
     this.pending = true;
     if (this.s.saving) return Promise.resolve(); // the write reads again when it is done
     if (this.running) return this.running;
@@ -139,15 +147,15 @@ export class LarkDisplayModel {
   }
 
   private async readPending() {
-    while (this.pending) {
+    while (this.pending && !this.disposed) {
       this.pending = false;
       try {
         const next = await this.deps.read();
-        if (this.pending) continue; // a change came in meanwhile: only the next read counts
+        if (this.disposed || this.pending) continue; // a change came in meanwhile: only the next read counts
         if (!next?.account_id) throw new Error("no account");
         this.set({ snapshot: next, problem: undefined });
       } catch (e) {
-        if (this.pending) continue;
+        if (this.disposed || this.pending) continue;
         this.set({ snapshot: undefined, problem: readProblem(e) });
       }
     }
@@ -156,22 +164,102 @@ export class LarkDisplayModel {
   async change(key: LarkDisplayKey, value: boolean): Promise<void> {
     const current = this.s.snapshot;
     const expected = current?.[key];
-    if (!current || this.s.saving || this.s.loading || typeof expected !== "boolean") return;
+    if (this.disposed || !current || this.s.saving || this.s.loading || typeof expected !== "boolean") return;
     this.pending = false;
     this.set({ saving: true });
     try {
       const next = await this.deps.write({ account_id: current.account_id, key, value, expected });
+      if (this.disposed) return;
       if (!next?.account_id) throw new Error("no account");
       if (!this.pending) this.set({ snapshot: next, problem: undefined });
     } catch (e) {
+      if (this.disposed) return;
       this.set({ snapshot: undefined, problem: writeProblem(e) });
     }
     this.set({ saving: false });
-    if (this.pending) await this.refresh();
+    if (this.pending && !this.disposed) await this.refresh();
   }
 }
 
 const models = new Map<string, LarkDisplayModel>();
+let watchingScope = false;
+let scopeKey = "";
+let scopeVersion = 0;
+const scopeListeners = new Set<() => void>();
+
+const currentOwner = () => {
+  try {
+    return typeof credentialOwner === "function" ? credentialOwner() : "";
+  } catch {
+    return "";
+  }
+};
+const currentDefault = () => {
+  try {
+    return typeof defaultManager === "function" ? defaultManager() : "";
+  } catch {
+    return "";
+  }
+};
+const readScopeKey = () => `${currentOwner()}\u0000${currentDefault()}`;
+
+function syncScope(notify = true) {
+  const next = readScopeKey();
+  if (next === scopeKey) return;
+  scopeKey = next;
+  for (const m of models.values()) m.dispose();
+  models.clear();
+  scopeVersion++;
+  if (notify) scopeListeners.forEach((l) => l());
+}
+
+function watchScope() {
+  if (watchingScope) return;
+  scopeKey = readScopeKey();
+  watchingScope = true;
+  try {
+    if (typeof onCredentialChange === "function") onCredentialChange(() => syncScope());
+  } catch {
+    // partial ./api mocks in unit tests omit credential hooks
+  }
+  try {
+    if (typeof onDefaultManager === "function") onDefaultManager(() => syncScope());
+  } catch {
+    // partial ./manager-choice mocks in unit tests
+  }
+}
+
+function subscribeScope(l: () => void) {
+  watchScope();
+  scopeListeners.add(l);
+  let stopOwner: (() => void) | undefined;
+  try {
+    if (typeof subscribeCredentialOwner === "function") stopOwner = subscribeCredentialOwner(() => syncScope());
+  } catch {
+    // partial ./api mocks in unit tests omit credential hooks
+  }
+  return () => {
+    scopeListeners.delete(l);
+    stopOwner?.();
+  };
+}
+
+let larkPushRefs = 0;
+let offLarkPush: (() => void) | null = null;
+function watchLarkPush(): () => void {
+  if (larkPushRefs === 0) offLarkPush = onHubEvent("lark", onLarkPush);
+  larkPushRefs++;
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    larkPushRefs--;
+    if (larkPushRefs === 0) {
+      offLarkPush?.();
+      offLarkPush = null;
+    }
+  };
+}
 
 /** A model's key: the account, and the manager whose Lark it is ("": the default's). */
 const modelKey = (ol: number | undefined, manager: string | undefined) => `${itemHeaders(manager) ? manager : ""}|${ol ?? ""}`;
@@ -179,6 +267,8 @@ const modelKey = (ol: number | undefined, manager: string | undefined) => `${ite
 /** The page's one model for a Feishu account (`ol`, lark-accounts.ts; undefined: the hub's own) of manager's Lark
  *  (an inbox item's, docs/assistant/managers.md "Clients"; undefined: the default's). */
 export function larkDisplayModel(ol?: number, manager?: string): LarkDisplayModel {
+  watchScope();
+  syncScope(false);
   const key = modelKey(ol, manager);
   let m = models.get(key);
   if (!m) {
@@ -192,18 +282,21 @@ export function larkDisplayModel(ol?: number, manager?: string): LarkDisplayMode
  *  of the manager the push is from. */
 export function onLarkPush(msg: Record<string, unknown>) {
   if (msg.settings_changed !== true) return;
+  watchScope();
+  syncScope();
   models.get(modelKey(olAccount(msg.ol_account), fromDefaultManager(msg) ? undefined : messageManager(msg)))?.refresh();
 }
 
 /** The settings for one chat or the settings page, read when it shows, when the page comes back to the front, and
  * when the hub says they changed. Use it once per screen; its messages follow with `useLarkDisplay`. */
 export function useLarkDisplayState(ol?: number): LarkDisplayState {
+  useSyncExternalStore(subscribeScope, () => scopeVersion, () => scopeVersion);
   const model = larkDisplayModel(ol, useItemManager());
   useEffect(() => {
     void model.refresh();
     const back = () => document.visibilityState === "visible" && void model.refresh();
     document.addEventListener("visibilitychange", back);
-    const off = onHubEvent("lark", onLarkPush);
+    const off = watchLarkPush();
     // A reconnect the hub could not resume: a `settings_changed` push missed meanwhile is not replayed.
     const offHello = onHubEvent("hello", (msg) => !isResumed(msg) && void model.refresh());
     return () => {
@@ -217,6 +310,7 @@ export function useLarkDisplayState(ol?: number): LarkDisplayState {
 
 /** What a message follows (see `LarkDisplayModel.policy`); reads nothing itself. */
 export function useLarkDisplay(ol?: number): LarkMessageDisplay {
+  useSyncExternalStore(subscribeScope, () => scopeVersion, () => scopeVersion);
   const model = larkDisplayModel(ol, useItemManager());
   return useSyncExternalStore(model.subscribe, () => model.policy, () => model.policy);
 }

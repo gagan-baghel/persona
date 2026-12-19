@@ -43,4 +43,23 @@ class ChatMessageJumpTest {
         assertNull(MessageJumps.take("m1", "s1"))
         assertNull(MessageJumps.pending)
     }
+
+    @Test fun canonicalIdJumpResolvesAliasedRealtimeDisplayRow() {
+        val draftId = "realtime-delta:m1/s1:1#0"
+        val canonicalId = "segment:reply-1#0"
+        val streamedItems = listOf(
+            Item("user#0", 1, role = "user", kind = "text", text = "Question"),
+            Item(draftId, 2, role = "assistant", kind = "text", text = "Streamed answer"),
+        )
+        val streamedLines = chatLines(streamedItems.map(Item::asLineItem), LineOptions()).lines
+        val step = messageJumpStep(
+            streamedLines,
+            canonicalId,
+            emptySet(),
+            hasOlder = true,
+            pages = 0,
+            canonicalItemIds = mapOf(draftId to canonicalId),
+        )
+        assertEquals(MessageJumpStep.Scroll(searchTarget(streamedLines, draftId)!!.rowId), step)
+    }
 }

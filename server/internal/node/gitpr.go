@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,9 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// The current branch's pull request for the Git panel (#6121), through `gh` on this machine as it is signed in: what
-// it is, its checks and its open review threads; creating one, merging it or setting it to merge when ready. gh not
-// installed or not signed in is said as such (proto.CodeNoGh, proto.CodeNotSignedIn), never its raw error.
+// The Git panel (#6121) reads the branch's pull request, checks and open review threads on this machine.
 
 const (
 	gitCodeNotPushed = "git_not_pushed" // a pull request for a branch whose commits are not all on its upstream yet
@@ -109,24 +109,57 @@ type GitPRComment struct {
 	At     time.Time `json:"at"`
 }
 
-// gitPR is the current branch's pull request (nil, with can_create, when there is none).
+// gitPRBranch classifies checkout failures before any provider lookup.
+func gitPRBranch(ctx context.Context, dir string) (string, error) {
+	args := []string{"symbolic-ref", "-q", "--short", "HEAD"}
+	branch, stderr, err := gitExec(ctx, dir, gitTimeout, args...)
+	if err == nil {
+		return strings.TrimSpace(branch), nil
+	}
+	words := strings.TrimSpace(stderr)
+	var exit *exec.ExitError
+	switch {
+	case strings.HasPrefix(words, "fatal: not a git repository"),
+		strings.HasPrefix(words, "fatal: cannot change to ") &&
+			(strings.HasSuffix(words, ": No such file or directory") || strings.HasSuffix(words, ": Not a directory")):
+		return "", &rpc.Error{Code: gitCodeNotRepo, Message: "pull request checkout is not a Git repository"}
+	case words == "" && errors.As(err, &exit) && exit.ExitCode() == 1:
+		return "", &rpc.Error{Code: gitCodeDetached, Message: "HEAD is detached: no branch"}
+	default:
+		return "", gitFailed(ctx, args, stderr, err)
+	}
+}
+
+// gitPR reads the current branch's pull request, or nil when there is none.
 func (n *Node) gitPR(ctx context.Context, cwd string) (map[string]any, error) {
 	dir, err := n.gitDir(cwd)
 	if err != nil {
 		return nil, err
 	}
-	branch, err := git(ctx, dir, "symbolic-ref", "-q", "--short", "HEAD")
+	branch, err := gitPRBranch(ctx, dir)
 	if err != nil {
-		return nil, &rpc.Error{Code: gitCodeDetached, Message: "HEAD is detached: no branch"}
+		return nil, err
 	}
-	branch = strings.TrimSpace(branch)
-	out, err := ghBranchPR(ctx, dir, branch,
-		"number,url,title,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision,reviews,autoMergeRequest,statusCheckRollup")
+	var pr GitPR
+	if adapter, remote, ok := n.repoAdapters.gitPRAdapter(ctx, dir, branch); ok {
+		pr, err = n.readAdapterGitPR(ctx, adapter, remote, branch)
+	} else {
+		pr, err = readGhGitPR(ctx, dir, branch)
+	}
 	if e, ok := err.(*rpc.Error); ok && e.Code == gitCodeNoPR {
 		return map[string]any{"pr": nil, "branch": branch}, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	return map[string]any{"pr": pr, "branch": branch}, nil
+}
+
+func readGhGitPR(ctx context.Context, dir, branch string) (GitPR, error) {
+	out, err := ghBranchPR(ctx, dir, branch,
+		"number,url,title,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision,reviews,autoMergeRequest,statusCheckRollup")
+	if err != nil {
+		return GitPR{}, err
 	}
 	var v struct {
 		Number           int    `json:"number"`
@@ -155,7 +188,7 @@ func (n *Node) gitPR(ctx context.Context, cwd string) (map[string]any, error) {
 		} `json:"statusCheckRollup"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
-		return nil, &rpc.Error{Code: gitCodeFailed, Message: "gh pr view: " + err.Error()}
+		return GitPR{}, &rpc.Error{Code: gitCodeFailed, Message: "gh pr view: " + err.Error()}
 	}
 	pr := GitPR{Number: v.Number, URL: v.URL, Title: v.Title, State: v.State, Draft: v.IsDraft, Base: v.BaseRefName,
 		Head: v.HeadRefName, HeadOID: v.HeadRefOID, Mergeable: v.Mergeable, MergeState: v.MergeStateStatus, Review: v.ReviewDecision,
@@ -200,7 +233,142 @@ func (n *Node) gitPR(ctx context.Context, cwd string) (map[string]any, error) {
 	if threads, complete, err := prThreads(ctx, dir, pr.URL); err == nil {
 		pr.Threads, pr.ThreadsComplete = threads, complete
 	}
-	return map[string]any{"pr": pr, "branch": branch}, nil
+	return pr, nil
+}
+
+// gitPRAdapter checks the branch's tracked remote, then origin, for a local adapter that can read PR status.
+func (r *repoAdapterRegistry) gitPRAdapter(ctx context.Context, dir, branch string) (repositorywire.AdapterInfo, string, bool) {
+	if !r.Available() {
+		return repositorywire.AdapterInfo{}, "", false
+	}
+	remotes := []string{"origin"}
+	if branch != "" {
+		tracked, _ := git(ctx, dir, "config", "--get", "branch."+branch+".remote")
+		if name := strings.TrimSpace(tracked); name != "" && name != "." && name != "origin" {
+			remotes = []string{name, "origin"}
+		}
+	}
+	for _, name := range remotes {
+		raw, err := git(ctx, dir, "remote", "get-url", "--", name)
+		if err != nil {
+			continue
+		}
+		remote := strings.TrimSpace(raw)
+		ref, err := repositorywire.ParseReference(remote)
+		if err != nil {
+			continue
+		}
+		instance, _ := url.Parse(ref.InstanceURL)
+		for _, adapter := range r.byID {
+			if adapter.info.Allows(repositorywire.AdapterOpPRGet) && slices.Contains(adapter.info.Hosts, instance.Hostname()) {
+				return adapter.info, remote, true
+			}
+		}
+	}
+	return repositorywire.AdapterInfo{}, "", false
+}
+
+func (n *Node) readAdapterGitPR(ctx context.Context, adapter repositorywire.AdapterInfo, remote, branch string) (GitPR, error) {
+	var found repositorywire.AdapterRepoGetResult
+	if err := callGitPRAdapter(ctx, n.repoAdapters, adapter.ID, repositorywire.AdapterOpRepoGet,
+		repositorywire.AdapterRepoGetParams{URL: remote, Check: false}, &found); err != nil {
+		return GitPR{}, err
+	}
+	repo := repositorywire.Identity{Provider: repositorywire.NodeAdapterProvider(string(adapter.ID)),
+		InstanceURL: found.InstanceURL, Path: found.Path, CanonicalURL: found.CanonicalURL}
+	var detail repositorywire.AdapterPRGetResult
+	if err := callGitPRAdapter(ctx, n.repoAdapters, adapter.ID, repositorywire.AdapterOpPRGet,
+		repositorywire.AdapterPRGetParams{Repo: repo, HeadRef: branch}, &detail); err != nil {
+		return GitPR{}, err
+	}
+	number, err := strconv.Atoi(detail.Number)
+	if err != nil {
+		return GitPR{}, &rpc.Error{Code: gitCodeFailed, Message: "Repository adapter returned an invalid pull request number."}
+	}
+	pr := GitPR{Number: number, URL: detail.CanonicalURL, Title: detail.Title, State: strings.ToUpper(string(detail.State)),
+		Draft: detail.Draft, Base: detail.BaseRef, Head: detail.HeadRef, HeadOID: detail.HeadSHA, Mergeable: strings.ToUpper(detail.Mergeable),
+		Checks: make([]GitCheck, 0, len(detail.CIChecks)), Threads: []GitPRThread{}}
+	switch detail.ReviewState {
+	case repositorywire.AdapterReviewApproved:
+		pr.Review = "APPROVED"
+	case repositorywire.AdapterReviewChangesRequested:
+		pr.Review = "CHANGES_REQUESTED"
+	case repositorywire.AdapterReviewRequired:
+		pr.Review = "REVIEW_REQUIRED"
+	}
+	for _, c := range detail.CIChecks {
+		check := GitCheck{Name: c.Name, URL: c.URL, State: "pending"}
+		switch c.Status {
+		case repositorywire.AdapterCICheckSuccess:
+			check.State = "pass"
+		case repositorywire.AdapterCICheckFailure:
+			check.State = "fail"
+		case repositorywire.AdapterCICheckSkipped:
+			check.State = "skipped"
+		}
+		pr.Checks = append(pr.Checks, check)
+	}
+	switch detail.CIState {
+	case repositorywire.AdapterCISuccess:
+		pr.ChecksState = "passing"
+	case repositorywire.AdapterCIFailure:
+		pr.ChecksState = "failing"
+	case repositorywire.AdapterCIPending:
+		pr.ChecksState = "pending"
+	case "":
+		pr.ChecksState = checksState(pr.Checks)
+	}
+	if adapter.Allows(repositorywire.AdapterOpPRComments) {
+		var comments repositorywire.AdapterPRCommentsResult
+		if err := callGitPRAdapter(ctx, n.repoAdapters, adapter.ID, repositorywire.AdapterOpPRComments,
+			repositorywire.AdapterPRCommentsParams{Repo: repo, Number: detail.Number, UnresolvedOnly: true, Limit: 30}, &comments); err == nil {
+			for _, item := range comments.Items {
+				if item.Resolved == repositorywire.AdapterCommentResolved {
+					continue
+				}
+				at, _ := time.Parse(time.RFC3339, item.CreatedAt)
+				pr.Threads = append(pr.Threads, GitPRThread{Path: item.Path, Line: item.Line,
+					Comments: []GitPRComment{{Author: item.Author, Body: item.Body, URL: item.URL, At: at}}})
+			}
+			pr.ThreadsComplete = comments.NextCursor == ""
+		}
+	}
+	return pr, nil
+}
+
+func callGitPRAdapter[Params, Result any](ctx context.Context, registry *repoAdapterRegistry, id repositorywire.AdapterID,
+	op repositorywire.AdapterOp, params Params, result *Result) error {
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return err
+	}
+	reply := registry.call(ctx, repositorywire.AdapterCallRequest{AdapterID: id, Op: op, Params: raw})
+	if reply.OK {
+		return json.Unmarshal(reply.Data, result)
+	}
+	code := gitCodeFailed
+	switch {
+	case reply.Error.Code == repositorywire.AdapterErrorNotSignedIn:
+		code = proto.CodeNotSignedIn
+	case reply.Error.Code == repositorywire.AdapterErrorNotFound && op == repositorywire.AdapterOpPRGet:
+		code = gitCodeNoPR
+	}
+	return &rpc.Error{Code: code, Message: reply.Error.Message}
+}
+
+// checkGitPRWriteHost keeps a read-only adapter's PR number from reaching gh in a checkout with mixed remotes.
+func (n *Node) checkGitPRWriteHost(ctx context.Context, dir, branch string) error {
+	if !n.repoAdapters.Available() {
+		return nil
+	}
+	if branch == "" {
+		name, _ := git(ctx, dir, "symbolic-ref", "-q", "--short", "HEAD")
+		branch = strings.TrimSpace(name)
+	}
+	if _, _, ok := n.repoAdapters.gitPRAdapter(ctx, dir, branch); ok {
+		return &rpc.Error{Code: gitCodeNotGitHub, Message: "The repository adapter can only read pull requests."}
+	}
+	return nil
 }
 
 // checksState is the checks in one word: failing over pending over passing.
@@ -314,6 +482,9 @@ func (n *Node) gitPRCreate(ctx context.Context, cwd, title, body, base string, d
 	case st.Upstream == "" || st.Ahead > 0:
 		return nil, &rpc.Error{Code: gitCodeNotPushed, Message: st.Branch + " has commits that are not pushed"}
 	}
+	if err := n.checkGitPRWriteHost(ctx, root, st.Branch); err != nil {
+		return nil, err
+	}
 	args := []string{"pr", "create", "--head", st.Branch, "--title", title, "--body", body}
 	if base != "" {
 		args = append(args, "--base", base)
@@ -339,6 +510,9 @@ func (n *Node) gitPRMerge(ctx context.Context, cwd string, number int, method st
 		return nil, err
 	}
 	defer done()
+	if err := n.checkGitPRWriteHost(ctx, root, ""); err != nil {
+		return nil, err
+	}
 	args := []string{"pr", "merge", strconv.Itoa(number)}
 	switch {
 	case autoOff:

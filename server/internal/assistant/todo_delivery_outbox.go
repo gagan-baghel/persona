@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/freshness"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -21,6 +22,21 @@ func (r todoNodeReceipt) queued() bool { return r.Queued || r.CompactAfterTurn |
 func (s *Service) todoOutbox() (todoruntime.Outbox, bool) {
 	st, ok := s.store().(todoruntime.Settings)
 	return todoruntime.NewOutbox(st), ok
+}
+
+func (s *Service) refreshTodoFreshness(ctx context.Context, todoID string) {
+	sources, _ := s.store().(freshness.Store)
+	_, err := freshness.RefreshTodo(ctx, sources, todoID, time.Now().UTC())
+	if err != nil {
+		s.logf("todo %s: freshness: %v", todoID, err)
+	}
+}
+
+func (s *Service) observeMachineFreshness(ctx context.Context, machineID string, connectedAt time.Time) {
+	sources, _ := s.store().(freshness.Store)
+	if err := freshness.ObserveMachineOnline(ctx, sources, machineID, connectedAt); err != nil {
+		s.logf("machine %s: freshness: %v", machineID, err)
+	}
 }
 
 func wakeDeliveryKey(g superviseSignal) todoruntime.Key {

@@ -27,7 +27,7 @@ func TestTaskContractSamplesRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	definitions := map[string]map[string]func() any{
-		"task-core": taskCoreDefs, "task-wait": taskWaitDefs, "task-external-run": taskExternalRunDefs,
+		"task-core": taskCoreDefs, "task-wait": taskWaitDefs, "task-external-run": taskExternalRunDefs, "todo-view": todoViewDefs,
 	}
 	for _, sample := range fixture.Cases {
 		t.Run(sample.Name, func(t *testing.T) {

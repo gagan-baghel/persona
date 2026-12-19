@@ -59,10 +59,17 @@ func serveSecretProviderExtensionForTest() {
 					if last == "long" { // a detail on several lines, longer than a card's line
 						return wire.SecretsDescribeResult{Title: "Item › long", Detail: "vault Example\n" + strings.Repeat("and more words ", 10)}, nil
 					}
+					if item, websites, ok := fillTestItem(p.Reference); ok { // browser fills (browser_secrets_test.go)
+						return wire.SecretsDescribeResult{Title: item + " › " + last, Detail: "vault Example", Websites: websites,
+							Kind: fillTestKinds[last]}, nil
+					}
 					return wire.SecretsDescribeResult{Title: "Item › " + last, Detail: "vault Example"}, nil
 				case "resolve":
 				default:
 					return nil, pserve.UnknownMethod(method)
+				}
+				if v, ok := fillTestValues[last]; ok {
+					return wire.SecretsResolveResult{Value: v}, nil
 				}
 				switch last {
 				case "ok":

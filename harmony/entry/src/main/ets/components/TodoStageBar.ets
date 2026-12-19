@@ -62,10 +62,31 @@ export struct TodoStageBar {
     return buildTodoStageProjection(resolved, this.done);
   }
 
+  @Computed private get compactType(): boolean {
+    return this.env.isCompactSlab || Tokens.isCompactWidth(this.barWidth);
+  }
+
   @Computed private get showStepNames(): boolean {
-    if (this.barWidth > 0 && this.barWidth < 330) return false;
-    if (this.env.fontScale > 1.25 && this.barWidth < 420) return false;
-    return true;
+    const proj = this.projection;
+    if (!proj) return false;
+    if (this.barWidth <= 0) return true;
+    const fontSizeVp = Tokens.cappedFontVp('label', this.env.fontScale, this.compactType);
+    let maxLabelWidth = 0;
+    try {
+      const ui = this.getUIContext();
+      const measure = ui.getMeasureUtils();
+      for (const step of proj.steps) {
+        const w = ui.px2vp(measure.measureText({
+          textContent: tr(todoStageLabelKey(step.stage)),
+          fontSize: fontSizeVp,
+          fontWeight: 600
+        }));
+        if (Number.isFinite(w) && w > maxLabelWidth) maxLabelWidth = w;
+      }
+    } catch (_) {
+      return this.barWidth >= 360 && this.env.fontScale <= 1.25;
+    }
+    return (maxLabelWidth + 4) * proj.steps.length <= this.barWidth - 2 * Tokens.spaceM;
   }
 
   private dotLabel(step: TodoStageStep, proj: TodoStageProjection): string {
@@ -105,22 +126,22 @@ export struct TodoStageBar {
     } else if (step.state === 'current') {
       Stack({ alignContent: Alignment.Center }) {
         Circle()
-          .width(20)
-          .height(20)
+          .width(22)
+          .height(22)
           .fill(Colors.accentWell)
         Circle()
-          .width(12)
-          .height(12)
+          .width(16)
+          .height(16)
           .fill(Colors.link)
       }
-      .width(20)
-      .height(20)
+      .width(22)
+      .height(22)
     } else {
       Circle()
         .width(14)
         .height(14)
         .fill(Color.Transparent)
-        .stroke(Colors.divider)
+        .stroke(Colors.tertiary)
         .strokeWidth(1.5)
     }
   }
@@ -129,7 +150,7 @@ export struct TodoStageBar {
     Row()
       .layoutWeight(1)
       .height(2)
-      .backgroundColor(reached ? Colors.positive : Colors.control)
+      .backgroundColor(reached ? Colors.positive : Colors.divider)
       .opacity(visible ? (reached ? 0.55 : 1) : 0)
   }
 
@@ -146,16 +167,17 @@ export struct TodoStageBar {
 
   build() {
     if (this.projection) {
-      Column({ space: Tokens.spaceXs }) {
+      Column({ space: Tokens.spaceS }) {
         Row({ space: 0 }) {
           ForEach(this.projection!.steps, (step: TodoStageStep, index: number) => {
             Column({ space: Tokens.spaceXs }) {
               this.dotWithLines(step, index, this.projection!.steps.length, this.projection!.currentIndex)
               if (this.showStepNames) {
                 Text(tr(todoStageLabelKey(step.stage)))
-                  .fontSize(Tokens.typeLabel)
-                  .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
-                  .fontWeight(step.state === 'current' ? FontWeight.Bold : FontWeight.Medium)
+                  .fontSize(Tokens.typeSize('label', this.compactType))
+                  .minFontScale(Tokens.typeMinScale('label'))
+                  .maxFontScale(Tokens.typeMaxScale('label'))
+                  .fontWeight(step.state === 'current' ? 600 : FontWeight.Normal)
                   .fontColor(
                     step.state === 'current'
                       ? Colors.link
@@ -179,19 +201,21 @@ export struct TodoStageBar {
 
         if (!this.showStepNames) {
           Text(this.summaryText(this.projection!))
-            .fontSize(Tokens.typeCaption)
-            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
-            .fontWeight(FontWeight.Medium)
+            .fontSize(Tokens.typeSize('caption', this.compactType))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontFeature(Tokens.tabularNumerals)
+            .fontWeight(600)
             .fontColor(Colors.link)
             .width('100%')
             .id('todo.stage.summary')
         }
       }
       .width('100%')
-      .padding(Tokens.spaceM)
+      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
       .backgroundColor(Colors.surface)
-      .borderRadius(Tokens.radiusCard)
-      .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: Tokens.radiusCard })
+      .borderRadius(PhoneStyle.cardRadius)
+      .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: PhoneStyle.cardRadius })
       .shadow(PhoneStyle.cardElevation(this.env.dark))
       .onAreaChange((_old: Area, area: Area) => {
         const w = Number(area.width);

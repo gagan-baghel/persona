@@ -19,39 +19,27 @@ import (
 func TestPrivateIngressKeyConfiguration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hub.json")
 	body, _ := json.Marshal(map[string]any{"token": "synthetic-unrelated-secret", "sharing": map[string]string{"ingress_key": strings.Repeat("12", 32)}})
-	if err := os.WriteFile(path, body, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, os.WriteFile(path, body, 0o600))
 	info, _ := os.Stat(path)
 	key, err := readIngressKey(path)
 	if !osproc.OwnedByMe(info) {
-		if err == nil {
-			t.Error("unsupported ownership checking did not fail closed")
-		}
+		checkf(t, err != nil, "unsupported ownership checking did not fail closed")
 		return
 	}
 	if err != nil || len(key) != 32 {
 		t.Fatal("private key not loaded")
 	}
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, os.Chmod(path, 0o644))
 	if _, err := readIngressKey(path); err == nil {
 		t.Error("nonprivate key accepted")
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, os.Chmod(path, 0o600))
 	link := filepath.Join(filepath.Dir(path), "symlink.json")
-	if err := os.Symlink(path, link); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, os.Symlink(path, link))
 	if _, err := readIngressKey(link); err == nil {
 		t.Error("symlink file accepted")
 	}
-	if err := os.WriteFile(path, []byte(`{"token":"synthetic-unrelated-secret"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, os.WriteFile(path, []byte(`{"token":"synthetic-unrelated-secret"}`), 0o600))
 	if _, err := readIngressKey(path); err == nil || strings.Contains(err.Error(), "synthetic-unrelated-secret") {
 		t.Error("missing key did not fail privately")
 	}
@@ -68,9 +56,7 @@ func TestMissingKeyAndLegacyUpstreamDoNotOpenListener(t *testing.T) {
 	}))
 	defer legacy.Close()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	address := listener.Addr().String()
 	_ = listener.Close()
 	_, port, _ := net.SplitHostPort(address)
@@ -94,9 +80,7 @@ func TestLostAcknowledgementBlocksFurtherAnonymousRelays(t *testing.T) {
 	}))
 	defer up.Close()
 	h, err := Handler(Config{Listen: ":18081", Upstream: up.URL, PublicOrigin: testOrigin, IngressKey: testIngressKey})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	for range 2 {
 		w := request(h, "GET", shareproof.APIPrefix+testToken, "share.example.test:18081")
 		if w.Code != 502 {
@@ -104,9 +88,7 @@ func TestLostAcknowledgementBlocksFurtherAnonymousRelays(t *testing.T) {
 		}
 		assertHeaders(t, w.Header())
 	}
-	if calls.Load() != 1 {
-		t.Error("continued relay into an unauthenticated shared IP budget")
-	}
+	checkf(t, calls.Load() == 1, "continued relay into an unauthenticated shared IP budget")
 }
 
 func TestInvalidPeerDoesNotDisableOtherReaders(t *testing.T) {
@@ -119,11 +101,7 @@ func TestInvalidPeerDoesNotDisableOtherReaders(t *testing.T) {
 	r.RemoteAddr = "invalid-peer"
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	if w.Code != 404 {
-		t.Error("invalid TCP peer was forwarded")
-	}
+	checkf(t, w.Code == 404, "invalid TCP peer was forwarded")
 	w = request(h, "GET", shareproof.APIPrefix+testToken, "share.example.test:18081")
-	if w.Code != 200 {
-		t.Error("another reader was blocked by an invalid peer")
-	}
+	checkf(t, w.Code == 200, "another reader was blocked by an invalid peer")
 }

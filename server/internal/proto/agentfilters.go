@@ -1,7 +1,6 @@
 package proto
 
 import (
-	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -34,10 +33,26 @@ func (f AgentFilter) Matches(agent string, m SessionMarks, home string) bool {
 		return true
 	}
 	for _, want := range f.AddedDirs {
-		want = filepath.Clean(ExpandHome(want, home))
+		want = strings.TrimSpace(want)
+		if want == "" {
+			continue
+		}
+		want = NodeKey(expandFilterDir(want, home))
+		sep := "/"
+		if WindowsPath(want) {
+			sep = `\`
+		}
+		prefix := want
+		if !strings.HasSuffix(prefix, sep) {
+			prefix += sep
+		}
 		for _, d := range m.AddedDirs {
-			d = filepath.Clean(d)
-			if d == want || strings.HasPrefix(d, want+string(filepath.Separator)) {
+			d = strings.TrimSpace(d)
+			if d == "" {
+				continue
+			}
+			d = NodeKey(d)
+			if d == want || strings.HasPrefix(d, prefix) {
 				return true
 			}
 		}
@@ -49,6 +64,24 @@ func (f AgentFilter) Matches(agent string, m SessionMarks, home string) bool {
 		}
 	}
 	return false
+}
+
+func expandFilterDir(p, home string) string {
+	if home == "" {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		return NodeJoin(home, rest)
+	}
+	if WindowsPath(home) {
+		if rest, ok := strings.CutPrefix(p, `~\`); ok {
+			return NodeJoin(home, rest)
+		}
+	}
+	return p
 }
 
 // AgentFiltered says whether any of filters takes the session.

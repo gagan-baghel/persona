@@ -225,16 +225,16 @@ func TestBundleUpdateCommitExitOverActiveAndStandbySockets(t *testing.T) {
 		sb := newStandby(nil, t.Logf)
 		sb.reload = reload
 
-		ping := sendSockLine(t, sb.serve, `{"kind":"ping"}`)
+		ping := sendSockLine(t, func(c net.Conn) { sb.serve(t.Context(), c) }, `{"kind":"ping"}`)
 		if ping["pid"] != float64(os.Getpid()) || ping["standby"] != true {
 			t.Fatalf("standby ping = %#v", ping)
 		}
-		prep := sendSockLine(t, sb.serve, `{"kind":"bundle_update.prepare","input":{"park_ttl_seconds":5}}`)
+		prep := sendSockLine(t, func(c net.Conn) { sb.serve(t.Context(), c) }, `{"kind":"bundle_update.prepare","input":{"park_ttl_seconds":5}}`)
 		if prep["ok"] != true {
 			t.Fatalf("standby prepare = %#v", prep)
 		}
 		token, _ := prep["token"].(string)
-		cancelResp := sendSockLine(t, sb.serve, `{"kind":"bundle_update.cancel","input":{"token":"`+token+`"}}`)
+		cancelResp := sendSockLine(t, func(c net.Conn) { sb.serve(t.Context(), c) }, `{"kind":"bundle_update.cancel","input":{"token":"`+token+`"}}`)
 		if cancelResp["ok"] != true || cancelResp["canceled"] != true {
 			t.Fatalf("standby cancel = %#v", cancelResp)
 		}
@@ -244,7 +244,7 @@ func TestBundleUpdateCommitExitOverActiveAndStandbySockets(t *testing.T) {
 		liveAssistants.Store(busyProc, struct{}{})
 		defer liveAssistants.Delete(busyProc)
 
-		refused := sendSockLine(t, sb.serve, `{"kind":"bundle_update.commit_exit"}`)
+		refused := sendSockLine(t, func(c net.Conn) { sb.serve(t.Context(), c) }, `{"kind":"bundle_update.commit_exit"}`)
 		if refused["ok"] != false {
 			t.Fatalf("unparked busy commit_exit = %#v, want ok=false", refused)
 		}

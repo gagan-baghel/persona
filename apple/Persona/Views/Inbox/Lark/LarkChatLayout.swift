@@ -41,7 +41,7 @@ nonisolated enum LarkChatLayout {
         return startsDay(m, after: prev, calendar: calendar) || d.timeIntervalSince(p) >= separatorGap
     }
 
-    /// The separator's words, tiered like the list's times (`LarkTime.tier`): 14:32, Yesterday 14:32, Wednesday 14:32,
+    /// The separator's words, tiered by `LarkTime.tier`: 14:32, Yesterday 14:32, Wednesday 14:32,
     /// Oct 21 14:32, Oct 21, 2025 14:32. Days and dates follow the current locale; the time stays 24-hour.
     static func dayLabel(_ d: Date?, now: Date = .now, calendar cal: Calendar = .current) -> String {
         guard let d else { return "" }

@@ -38,7 +38,7 @@ func (s *Service) resolveAppOwnerReply(ctx context.Context, machine, session, cl
 		if err != nil {
 			return false, err
 		}
-		origin, found, err := book.targetOrigin(ctx, target)
+		origin, found, err := book.TargetOrigin(ctx, target)
 		if err != nil {
 			return false, err
 		}
@@ -123,7 +123,7 @@ func (s *Service) botApproveOwnerAction(ctx context.Context, ev botcard.MessageE
 			fail(err)
 			return true
 		}
-		origin, found, err := book.targetOrigin(ctx, id)
+		origin, found, err := book.TargetOrigin(ctx, id)
 		if err != nil {
 			fail(err)
 			return true

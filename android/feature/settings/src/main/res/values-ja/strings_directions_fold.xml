@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_directions_max_visible">サイドバーの方向数</string>
+    <string name="settings_directions_max_visible_hint">サイドバーの「方向」に表示する最大件数です。超えた分は折りたたまれます。「無制限」ではすべて表示されます。この端末にのみ保存されます。</string>
+    <string name="settings_directions_unlimited">無制限</string>
+</resources>

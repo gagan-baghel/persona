@@ -57,9 +57,7 @@ final class ExtensionSettingsReviewTests: XCTestCase {
     }
 
     @MainActor func testReviewShowsTheDownloadAFailureAndTheSheet() throws {
-        guard let hub = env["PERSONA_EXTENSIONS_REVIEW_HUB"] else {
-            throw XCTSkip("needs mock_hub.py with MOCK_EXTENSIONS=1 MOCK_EXTENSION_OPS=stall (PERSONA_EXTENSIONS_REVIEW_HUB)")
-        }
+        let hub = try UITestHub.url("PERSONA_EXTENSIONS_REVIEW_HUB", flags: "MOCK_EXTENSIONS=1 MOCK_EXTENSION_OPS=stall MOCK_EXTENSION_OPS_STEP=3")
         for look in looks {
             let app = launch(hub, look: look)
             let review = reviewButton(in: app)
@@ -112,9 +110,7 @@ final class ExtensionSettingsReviewTests: XCTestCase {
     /// download going, then why it stopped and Retry, with the title, its line and the steps wrapped, not cut; and the
     /// market page's header, its name and line wrapped with the state under them (#4058).
     @MainActor func testTheCardAtTheLargestText() throws {
-        guard let hub = env["PERSONA_EXTENSIONS_REVIEW_HUB"] else {
-            throw XCTSkip("needs mock_hub.py with MOCK_EXTENSIONS=1 MOCK_EXTENSION_OPS=stall (PERSONA_EXTENSIONS_REVIEW_HUB)")
-        }
+        let hub = try UITestHub.url("PERSONA_EXTENSIONS_REVIEW_HUB", flags: "MOCK_EXTENSIONS=1 MOCK_EXTENSION_OPS=stall MOCK_EXTENSION_OPS_STEP=3")
         let large = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         for look in looks {
             for page in ["settings", "market"] {
@@ -170,9 +166,7 @@ final class ExtensionSettingsReviewTests: XCTestCase {
     /// A hub without operations answers the preview when it has the package: the page waits with a spinner as before
     /// (the only way it can), and the sheet opens when the answer comes.
     @MainActor func testAnOlderHubAnswersWhenItHasThePackage() throws {
-        guard let hub = env["PERSONA_EXTENSIONS_REVIEW_OLD_HUB"] else {
-            throw XCTSkip("needs mock_hub.py with MOCK_EXTENSIONS=1 MOCK_EXTENSION_PREVIEW_DELAY=8 (PERSONA_EXTENSIONS_REVIEW_OLD_HUB)")
-        }
+        let hub = try UITestHub.url("PERSONA_EXTENSIONS_REVIEW_OLD_HUB", flags: "MOCK_EXTENSIONS=1 MOCK_EXTENSION_PREVIEW_DELAY=8")
         for look in looks {
             let app = launch(hub, look: look)
             reviewButton(in: app).tap()

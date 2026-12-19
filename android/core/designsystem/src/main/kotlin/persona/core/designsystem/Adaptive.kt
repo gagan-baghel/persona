@@ -63,13 +63,13 @@ fun readingInset(width: Dp): Dp = ((width - ReadingWidth) / 2).coerceAtLeast(0.d
  * on the paper's text column), so there the plate reaches out past the row and the edge lies beside its icon or
  * avatar instead of over it.
  */
-fun Modifier.selectedRow(selected: Boolean): Modifier = if (!selected) this else composed {
+fun Modifier.selectedRow(selected: Boolean, includeSemantics: Boolean = true): Modifier = if (!selected) this else composed {
     val palette = PersonaTheme.palette
     val brief = PersonaTheme.style == AppStyle.Brief
     val edge = if (brief) palette.ink else palette.accent
-    val plate = palette.statusSurface
+    val plate = if (brief && LocalSidebarSurface.current) palette.surfaceStrong else palette.statusSurface
     val outset = if (brief) 12.dp else 0.dp
-    semantics { this.selected = true }.drawWithContent {
+    (if (includeSemantics) semantics { this.selected = true } else Modifier).drawWithContent {
         val out = outset.toPx()
         // The plate is an opaque surface: it lies behind the row's content, the edge over it.
         drawRoundRect(plate, topLeft = Offset(-out, 0f), size = Size(size.width + 2 * out, size.height), cornerRadius = CornerRadius(12.dp.toPx()))

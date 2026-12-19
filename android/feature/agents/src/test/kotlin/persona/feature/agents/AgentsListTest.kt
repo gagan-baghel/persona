@@ -155,6 +155,30 @@ class AgentsListTest {
         assertNull(request.copy(questions = listOf(question.copy(multiSelect = true))).quickQuestion())
         assertNull(request.copy(questions = listOf(question.copy(options = List(5) { QuestionOption("选项 $it") }))).quickQuestion())
         assertNull(request.copy(secret = true).quickQuestion())
+        assertNull(
+            request.copy(
+                questions = listOf(
+                    question.copy(
+                        options = listOf(
+                            QuestionOption("Option A"),
+                            QuestionOption("Option B", preview = "+--+\n|B |\n+--+"),
+                        ),
+                    ),
+                ),
+            ).quickQuestion(),
+        )
+        assertNotNull(
+            request.copy(
+                questions = listOf(
+                    question.copy(
+                        options = listOf(
+                            QuestionOption("Option A", preview = " \n "),
+                            QuestionOption("Option B", preview = "```\n\n```"),
+                        ),
+                    ),
+                ),
+            ).quickQuestion(),
+        )
         assertEquals("即将过期", countdown(request.expiresAt, Instant.parse("2026-01-01T00:00:30Z")))
         assertTrue(request.expired(Instant.parse("2026-01-01T00:01:00Z")))
         assertEquals(RequestExpiry.expiredLabel.shown, countdown(request.expiresAt, Instant.parse("2026-01-01T00:01:01Z")))

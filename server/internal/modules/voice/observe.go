@@ -42,8 +42,10 @@ import (
 
 var (
 	// heartbeatAfter is how long a call is quiet while what was handed over is worked on before the user hears that it
-	// still is (docs/lessons/voice.md "Recommended constants": a say, which the model always speaks; not more often, or it chats).
-	heartbeatAfter = 2 * time.Minute
+	// still is (docs/lessons/voice.md "Recommended constants": a say, which the model always speaks). 45 s, not the 2
+	// minutes it was (#33179): with no word for two minutes users took the call for stuck; each heartbeat carries the
+	// sort of step it is on, so it says something new.
+	heartbeatAfter = 45 * time.Second
 	// triageWait is how long a stopped turn of an agent waits for the hub's triage of it: the manager triages a turn that
 	// stayed stopped triage_settle_seconds (15 s by default), with a model call.
 	triageWait = 30 * time.Second
@@ -352,9 +354,10 @@ func (t *tracker) heartbeat(r *voiceRun, s *proto.Session, now time.Time) {
 		from = s.StateSince // it worked before the call saw it
 	}
 	l := t.c.language()
+	activity := activityIn(l, s.Activity)
 	text := prompts.RenderVoiceProgress(prompts.VoiceProgress{Lang: string(l), To: t.c.target.to(), Do: "working",
-		Activity: activityIn(l, s.Activity), Elapsed: channel.Duration(l, now.Sub(from))})
-	t.c.logf("run %s: quiet for %v while it works: a heartbeat", r.ID, heartbeatAfter)
+		Activity: activity, Elapsed: channel.Duration(l, now.Sub(from))})
+	t.c.logf("run %s: quiet for %v while it works: a heartbeat (%s)", r.ID, heartbeatAfter, firstNonEmpty(activityKind(s.Activity), "no step known"))
 	t.c.deliver(&sentWords{words: plainWords(text), prio: prioHeartbeat, run: r.ID, expires: time.Now().Add(heartbeatStale)})
 }
 
@@ -430,7 +433,7 @@ func (t *tracker) untilTriaged(ctx context.Context, r *voiceRun, s *proto.Sessio
 	switch {
 	case w != nil && w.Phase == proto.WorkBlocked && w.On == proto.WaitTransient:
 		r.transient = r.transient || r.Seen
-		return w.WakeAt != nil && now.Sub(r.stopAt) < channel.QueuedMost // none: the manager does not go on
+		return !w.WakeAt.IsZero() && now.Sub(r.stopAt) < channel.QueuedMost // none: the manager does not go on
 	case outside(w) && r.Seen: // its own turn, not one before its message
 		t.waitOutside(r, w)
 		return true
@@ -488,6 +491,7 @@ func (t *tracker) afterTold(r *voiceRun, s *proto.Session, now time.Time) {
 // once a wait (voice/progress#waiting), and it goes on being followed: the manager wakes the agent, and its answer is
 // told when it is done.
 func (t *tracker) waitOutside(r *voiceRun, w *proto.WorkState) {
+	r.FollowContinuations = true
 	t.set(r, runBlocked)
 	wait := clipRunes(oneLine(firstNonEmpty(w.Wait, w.Line)), 200)
 	agent := ""

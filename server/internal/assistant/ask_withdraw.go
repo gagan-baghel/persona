@@ -25,7 +25,7 @@ type endedAskQuestion struct {
 }
 
 func (qs *questions) recordTerminalLocked(ix proto.Interaction, status, reason string) {
-	if ix.ID == "" || ix.ToolName != "ask_user" || status == "" || status == "pending" {
+	if ix.ID == "" || ix.ToolName != "ask_user" && !parkWatchOwnCard(ix) || status == "" || status == "pending" {
 		return
 	}
 	if qs.terminal == nil {
@@ -86,7 +86,28 @@ func withdrawnConfirmResult(ix proto.Interaction, reason string) string {
 	return head
 }
 
+// parkWatchOwnCard is a watch command approval card its asker may withdraw (park_watch_route.go): one that goes to a
+// reviewer first, or the owner card of a conversation that had no reviewer.
+func parkWatchOwnCard(ix proto.Interaction) bool {
+	return ix.ToolName == "park_watch" && ix.Kind == proto.IxPermission
+}
+
+// withdrawResolution is how a withdrawn card ends: a question is cancelled; a watch command approval, which has no
+// cancel, is withdrawn by its asker and authorizes nothing.
+func withdrawResolution(ix proto.Interaction) proto.Resolution {
+	if parkWatchOwnCard(ix) {
+		return proto.Resolution{Dismiss: true, Reason: proto.DismissedWithdrawn}
+	}
+	return proto.Resolution{Cancel: true}
+}
+
 func validateAskUserOrigin(ix proto.Interaction, machine, self string) error {
+	if parkWatchOwnCard(ix) {
+		if ix.SessionID != self || ix.MachineID != machine {
+			return fmt.Errorf("interaction %s belongs to another conversation; only the conversation that asked for the watch can withdraw it", ix.ID)
+		}
+		return nil
+	}
 	if ix.Kind != proto.IxQuestion || ix.ToolName != "ask_user" {
 		if ix.Kind != proto.IxQuestion {
 			return fmt.Errorf("interaction %s is a %s, not an ask_user question; only the user can decide it", ix.ID, ix.Kind)
@@ -148,7 +169,7 @@ func (s *Service) toolAskUserWithdraw(ctx context.Context, machine, self string,
 		later := q.later
 		s.questions.mu.Unlock()
 
-		cancelRes := proto.Resolution{Cancel: true}
+		cancelRes := withdrawResolution(ix)
 		err := s.resolve(id, cancelRes)
 		if err != nil {
 			if !errors.Is(err, errNotPending) {
@@ -220,7 +241,7 @@ func (s *Service) toolAskUserWithdraw(ctx context.Context, machine, self string,
 		if err := validateAskUserOrigin(ix, machine, self); err != nil {
 			return "", err
 		}
-		if err := s.resolve(id, proto.Resolution{Cancel: true}); err != nil {
+		if err := s.resolve(id, withdrawResolution(ix)); err != nil {
 			if errors.Is(err, errNotPending) {
 				ended := cmpOr(s.endedStatus(ctx, id, err), "cancelled")
 				s.questions.mu.Lock()

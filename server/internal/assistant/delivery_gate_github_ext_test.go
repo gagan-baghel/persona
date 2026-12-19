@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -5,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 )
@@ -45,50 +50,52 @@ func (f *fakeGitHubExt) callCount() int {
 	return f.calls
 }
 
+func fakePRGet(hub, status string) func(context.Context, string, any) (bool, error) {
+	return func(_ context.Context, path string, out any) (bool, error) {
+		switch {
+		case path == "/repos/o/r/pulls/9":
+			return true, json.Unmarshal([]byte(`{"merged":true,"merge_commit_sha":"`+mergeSHA+`"}`), out)
+		case status != "" && strings.HasPrefix(path, "/repos/o/r/compare/"+mergeSHA+"..."+hub):
+			return true, json.Unmarshal([]byte(`{"status":"`+status+`"}`), out)
+		default:
+			return true, fmt.Errorf("GitHub GET %s: 404 Not Found", path)
+		}
+	}
+}
+
 func setVerifiedMode(t *testing.T, s *Service, todoID string) {
 	t.Helper()
-	if _, err := runJSON(t, s, "conv1", "task_scope", map[string]any{
-		"todo_id":         todoID,
-		"change":          "Require live verification",
-		"why":             "Verify standalone GitHub extension delivery gate",
-		"completion_mode": "verified",
-	}); err != nil {
+	if _, err := runJSON(t, s, "conv1", "task_scope", map[string]any{"todo_id": todoID, "change": "Require live verification", "why": "Verify standalone GitHub extension delivery gate", "completion_mode": "verified"}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// End-to-end delivery gate verification through s.ext (standalone GitHub extension), without local gh CLI or env tokens.
-func TestDeliveryGateLiveUsesStandaloneGitHubExtension(t *testing.T) {
+func newExtDeployService(t *testing.T, ext *fakeGitHubExt, hubCommit string, listPaths ...string) (*Service, Todo) {
+	t.Helper()
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "")
+	s, _, todo := newSupervisedService(t)
+	s.ext, s.deploy.forge, s.deploy.hubBuild = ext, nil, (&runningHub{commit: hubCommit}).build
+	if listPaths == nil {
+		listPaths = []string{}
+	}
+	s.deploy.listPaths = listPaths
+	return s, todo
+}
 
+// End-to-end delivery gate verification through s.ext (standalone GitHub extension), without local gh CLI or env tokens.
+func TestDeliveryGateLiveUsesStandaloneGitHubExtension(t *testing.T) {
 	newService := func(t *testing.T, ext *fakeGitHubExt, hubCommit string) (*Service, Todo) {
 		t.Helper()
-		s, _, todo := newSupervisedService(t)
-		s.ext = ext
-		s.deploy.forge = nil // exercise production s.forge() wiring -> s.ext.GitHubGet
-		s.deploy.hubBuild = (&runningHub{commit: hubCommit}).build
-		s.deploy.listPaths = []string{}
+		s, todo := newExtDeployService(t, ext, hubCommit)
 		s.setTaskStage(t.Context(), todo.ID, "review", "https://github.com/o/r/pull/9")
 		setVerifiedMode(t, s, todo.ID)
 		return s, todo
 	}
 
 	t.Run("same repo merged and live accepts through extension", func(t *testing.T) {
-		ext := &fakeGitHubExt{
-			connected: true,
-			get: func(_ context.Context, path string, out any) (bool, error) {
-				switch {
-				case path == "/repos/o/r/pulls/9":
-					return true, json.Unmarshal([]byte(`{"merged":true,"merge_commit_sha":"`+mergeSHA+`"}`), out)
-				case strings.HasPrefix(path, "/repos/o/r/compare/"+mergeSHA+"..."+newHub):
-					return true, json.Unmarshal([]byte(`{"status":"ahead"}`), out)
-				default:
-					return true, fmt.Errorf("GitHub GET %s: 404 Not Found", path)
-				}
-			},
-		}
+		ext := &fakeGitHubExt{connected: true, get: fakePRGet(newHub, "ahead")}
 		s, todo := newService(t, ext, newHub)
 		if res, err := acceptReview(s, todo.ID, nil); err != nil {
 			t.Fatalf("live gate refused deployed PR via extension: %v (%s)", err, res)
@@ -102,19 +109,7 @@ func TestDeliveryGateLiveUsesStandaloneGitHubExtension(t *testing.T) {
 	})
 
 	t.Run("same repo merged but not yet deployed is held", func(t *testing.T) {
-		ext := &fakeGitHubExt{
-			connected: true,
-			get: func(_ context.Context, path string, out any) (bool, error) {
-				switch {
-				case path == "/repos/o/r/pulls/9":
-					return true, json.Unmarshal([]byte(`{"merged":true,"merge_commit_sha":"`+mergeSHA+`"}`), out)
-				case strings.HasPrefix(path, "/repos/o/r/compare/"+mergeSHA+"..."+oldHub):
-					return true, json.Unmarshal([]byte(`{"status":"behind"}`), out)
-				default:
-					return true, fmt.Errorf("GitHub GET %s: 404 Not Found", path)
-				}
-			},
-		}
+		ext := &fakeGitHubExt{connected: true, get: fakePRGet(oldHub, "behind")}
 		s, todo := newService(t, ext, oldHub)
 		_, err := acceptReview(s, todo.ID, nil)
 		if err == nil || !strings.Contains(err.Error(), "does not contain it yet") {
@@ -125,27 +120,12 @@ func TestDeliveryGateLiveUsesStandaloneGitHubExtension(t *testing.T) {
 		}
 	})
 
-	t.Run("external repo merged PR with compare 404 accepts after merge check", func(t *testing.T) {
+	t.Run("external repo merged PR with compare 404 lacks deployment proof", func(t *testing.T) {
 		// Reproduces a plugin repository PR whose hub commit does not exist in the PR repository (404 on compare).
-		ext := &fakeGitHubExt{
-			connected: true,
-			get: func(_ context.Context, path string, out any) (bool, error) {
-				switch {
-				case path == "/repos/o/r/pulls/9":
-					return true, json.Unmarshal([]byte(`{"merged":true,"merge_commit_sha":"`+mergeSHA+`"}`), out)
-				case strings.HasPrefix(path, "/repos/o/r/compare/"):
-					return true, fmt.Errorf("GitHub GET %s: 404 Not Found", path)
-				default:
-					return true, fmt.Errorf("GitHub GET %s: 404 Not Found", path)
-				}
-			},
-		}
+		ext := &fakeGitHubExt{connected: true, get: fakePRGet(newHub, "")}
 		s, todo := newService(t, ext, newHub)
-		if res, err := acceptReview(s, todo.ID, nil); err != nil {
-			t.Fatalf("external-repo merged PR was refused: %v (%s)", err, res)
-		}
-		if got := todoNow(s, todo.ID); got.DoneAt == nil {
-			t.Fatal("external-repo merged PR task did not close")
+		if _, err := acceptReview(s, todo.ID, nil); err == nil || !strings.Contains(err.Error(), "not live") || todoNow(s, todo.ID).DoneAt != nil {
+			t.Fatalf("external-repo merged PR needs deployment proof: %v", err)
 		}
 		if !s.deploy.githubDown.IsZero() {
 			t.Fatalf("compare 404 triggered global GitHub pause: %v", s.deploy.githubDown)
@@ -162,7 +142,7 @@ func TestDeliveryGateLiveUsesStandaloneGitHubExtension(t *testing.T) {
 		s, todo := newService(t, ext, newHub)
 		_, err := acceptReview(s, todo.ID, nil)
 		if err == nil {
-			t.Fatal("expected extension failure to block live acceptance")
+			t.Fatal("expected extension failure to block acceptance")
 		}
 		if !strings.Contains(err.Error(), "502 Bad Gateway") {
 			t.Fatalf("lost extension error detail: %v", err)
@@ -185,31 +165,13 @@ func TestDeliveryGateLiveUsesStandaloneGitHubExtension(t *testing.T) {
 	})
 }
 
-// Truly unconfigured GitHub must degrade under merged gate, fail closed under live gate without arming the 10-minute
-// global circuit breaker or poisoning the deploy cache, and recover immediately once the extension connects.
 func TestDeliveryGateUnconfiguredDoesNotPauseAndRecoversImmediately(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv("GH_TOKEN", "")
-	t.Setenv("GITHUB_TOKEN", "")
-
-	t.Run("merged gate degrades cleanly with host-not-connected note", func(t *testing.T) {
-		ext := &fakeGitHubExt{connected: false}
-		s, _, todo := newSupervisedService(t)
-		s.ext = ext
-		s.deploy.forge = nil
-		s.deploy.hubBuild = (&runningHub{commit: oldHub}).build
-		s.deploy.listPaths = []string{}
+	t.Run("merged gate requires a connected host", func(t *testing.T) {
+		s, todo := newExtDeployService(t, &fakeGitHubExt{connected: false}, oldHub)
 		s.setTaskStage(t.Context(), todo.ID, "review", "https://github.com/o/r/pull/9")
 
-		res, err := acceptReview(s, todo.ID, nil)
-		if err != nil {
-			t.Fatalf("merged gate blocked unconfigured GitHub: %v", err)
-		}
-		if !strings.Contains(res, "github.com") {
-			t.Fatalf("merged gate reply missing host-not-connected note: %q", res)
-		}
-		if got := todoNow(s, todo.ID); got.DoneAt == nil {
-			t.Fatal("merged gate task did not close with host-not-connected note")
+		if _, err := acceptReview(s, todo.ID, nil); err == nil || !strings.Contains(err.Error(), "github.com") || todoNow(s, todo.ID).DoneAt != nil {
+			t.Fatalf("unconfigured GitHub should block acceptance: %v", err)
 		}
 		if !s.deploy.githubDown.IsZero() {
 			t.Fatalf("merged gate unconfigured path armed githubDown: %v", s.deploy.githubDown)
@@ -218,11 +180,7 @@ func TestDeliveryGateUnconfiguredDoesNotPauseAndRecoversImmediately(t *testing.T
 
 	t.Run("live gate fails closed without global pause and recovers as soon as extension connects", func(t *testing.T) {
 		ext := &fakeGitHubExt{connected: false}
-		s, _, todo := newSupervisedService(t)
-		s.ext = ext
-		s.deploy.forge = nil
-		s.deploy.hubBuild = (&runningHub{commit: newHub}).build
-		s.deploy.listPaths = []string{}
+		s, todo := newExtDeployService(t, ext, newHub)
 		s.setTaskStage(t.Context(), todo.ID, "review", "https://github.com/o/r/pull/9")
 		setVerifiedMode(t, s, todo.ID)
 
@@ -249,17 +207,7 @@ func TestDeliveryGateUnconfiguredDoesNotPauseAndRecoversImmediately(t *testing.T
 
 		// Now the standalone GitHub extension connects: the very next acceptance on the SAME PR must succeed immediately.
 		ext.mu.Lock()
-		ext.connected = true
-		ext.get = func(_ context.Context, path string, out any) (bool, error) {
-			switch {
-			case path == "/repos/o/r/pulls/9":
-				return true, json.Unmarshal([]byte(`{"merged":true,"merge_commit_sha":"`+mergeSHA+`"}`), out)
-			case strings.HasPrefix(path, "/repos/o/r/compare/"+mergeSHA+"..."+newHub):
-				return true, json.Unmarshal([]byte(`{"status":"ahead"}`), out)
-			default:
-				return true, fmt.Errorf("GitHub GET %s: 404 Not Found", path)
-			}
-		}
+		ext.connected, ext.get = true, fakePRGet(newHub, "ahead")
 		ext.mu.Unlock()
 
 		if res, err := acceptReview(s, todo.ID, nil); err != nil {
@@ -271,11 +219,9 @@ func TestDeliveryGateUnconfiguredDoesNotPauseAndRecoversImmediately(t *testing.T
 	})
 
 	t.Run("real upstream outage still arms global pause", func(t *testing.T) {
-		s, _, _ := newSupervisedService(t)
+		s, _ := newExtDeployService(t, nil, oldHub)
 		forge := &fakeForge{err: errors.New("upstream 503 service unavailable")}
 		s.deploy.forge = forge
-		s.deploy.hubBuild = (&runningHub{commit: oldHub}).build
-		s.deploy.listPaths = []string{}
 		first := s.compareGitHub(t.Context(), "o/r", 9, oldHub)
 		second := s.compareGitHub(t.Context(), "o/r", 10, oldHub)
 		if first.State != deployUnknown || second.State != deployUnknown || forge.calls != 1 {
@@ -288,32 +234,15 @@ func TestDeliveryGateUnconfiguredDoesNotPauseAndRecoversImmediately(t *testing.T
 }
 
 func TestDeliveryGateUnconfiguredTransitionRace(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv("GH_TOKEN", "")
-	t.Setenv("GITHUB_TOKEN", "")
-
 	var connected atomic.Bool
-	ext := &fakeGitHubExt{
-		get: func(_ context.Context, path string, out any) (bool, error) {
-			if !connected.Load() {
-				return false, nil
-			}
-			switch {
-			case path == "/repos/o/r/pulls/9":
-				return true, json.Unmarshal([]byte(`{"merged":true,"merge_commit_sha":"`+mergeSHA+`"}`), out)
-			case strings.HasPrefix(path, "/repos/o/r/compare/"+mergeSHA+"..."+newHub):
-				return true, json.Unmarshal([]byte(`{"status":"ahead"}`), out)
-			default:
-				return true, fmt.Errorf("GitHub GET %s: 404 Not Found", path)
-			}
-		},
-	}
-	s, _, _ := newSupervisedService(t)
-	s.ext = ext
-	s.deploy.forge = nil
-	s.deploy.hubBuild = (&runningHub{commit: newHub}).build
-	s.deploy.listPaths = []string{}
-
+	prGet := fakePRGet(newHub, "ahead")
+	ext := &fakeGitHubExt{get: func(ctx context.Context, path string, out any) (bool, error) {
+		if !connected.Load() {
+			return false, nil
+		}
+		return prGet(ctx, path, out)
+	}}
+	s, _ := newExtDeployService(t, ext, newHub)
 	var wg sync.WaitGroup
 	for range 6 {
 		wg.Add(1)
@@ -335,5 +264,55 @@ func TestDeliveryGateUnconfiguredTransitionRace(t *testing.T) {
 	}
 	if !s.deploy.githubDown.IsZero() {
 		t.Fatalf("githubDown was armed during unconfigured->connected transition: %v", s.deploy.githubDown)
+	}
+}
+
+func TestDeployCheckDoesNotCacheUnconfiguredOrPausedWithDeployedCommits(t *testing.T) {
+	const pr = "https://github.com/o/r/pull/9"
+	writeList := func(t *testing.T, body string) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), deployedCommitsName)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	t.Run("hasList unconfigured deployNotIn recovers once extension connects", func(t *testing.T) {
+		ext := &fakeGitHubExt{connected: false}
+		s, _ := newExtDeployService(t, ext, newHub, writeList(t, deployedCommitsHeader+"\n# repo: o/r\n"+newHub+" build\n"))
+		if r := s.checkDeployed(t.Context(), pr); r.State != deployNotIn {
+			t.Fatalf("unconfigured with list = %+v, want deployNotIn", r)
+		}
+		ext.mu.Lock()
+		ext.connected, ext.get = true, fakePRGet(newHub, "ahead")
+		ext.mu.Unlock()
+		if r := s.checkDeployed(t.Context(), pr); r.State != deployIn {
+			t.Fatalf("after extension connected = %+v, want deployIn", r)
+		}
+	})
+	for _, tc := range []struct {
+		name   string
+		paused bool
+	}{{"receipt checkMerge unconfigured", false}, {"receipt checkMerge paused", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ext := &fakeGitHubExt{connected: tc.paused}
+			if tc.paused {
+				ext.get = fakePRGet(newHub, "ahead")
+			}
+			s, _ := newExtDeployService(t, ext, newHub, writeList(t, deployedCommitsHeader+"\n# repo: o/r\n"+newHub+" build\n"+mergeSHA+" fix (#9)\n"))
+			if tc.paused {
+				s.deploy.githubDown = time.Now().Add(time.Minute)
+			}
+			if r := s.checkPRDeployment(t.Context(), pr, true); r.State != deployIn || r.Merge != "" {
+				t.Fatalf("initial checkPRDeployment = %+v, want deployIn with empty Merge", r)
+			}
+			s.deploy.githubDown = time.Time{}
+			ext.mu.Lock()
+			ext.connected, ext.get = true, fakePRGet(newHub, "ahead")
+			ext.mu.Unlock()
+			if r := s.checkPRDeployment(t.Context(), pr, true); r.State != deployIn || r.Merge != mergeSHA {
+				t.Fatalf("recovered checkPRDeployment = %+v, want Merge=%s", r, mergeSHA)
+			}
+		})
 	}
 }

@@ -4,6 +4,7 @@ import { t } from "../i18n";
 import { quotePath } from "./attachments";
 import { replaceContextBlocks } from "./compatibility";
 import { unescapeContextBody } from "./context-body";
+import { parseQuotes, splitQuotes, type DraftQuote } from "./drafts";
 import { parseUserText, tagAttrs, type AttachedFile } from "./turns";
 
 /** The order to re-queue in when message `index` moves `by` places (−1 up, +1 down; #6088): every message, that one moved.
@@ -104,6 +105,14 @@ export function parseQueued(raw: string, photosBeside = 0): QueuedParts {
 function isStandIn(text: string): boolean {
   const s = normalize(text);
   return STAND_INS.includes(s) || s === t("lib-links.see_images") || s === t("lib-links.see_context");
+}
+
+/** A queued message's words read as its sent bubble reads them (#27291): the leading quote and comment blocks
+ *  (`splitQuotes` / `parseQuotes`, lib/drafts.ts) apart from what was typed after them. No quotes, `rest` the words
+ *  as they are, when the words do not start with a `> ` block. */
+export function queuedQuotes(text: string): { quotes: DraftQuote[]; rest: string } {
+  const split = splitQuotes(text);
+  return split ? { quotes: parseQuotes(split.quotes), rest: split.rest } : { quotes: [], rest: text };
 }
 
 /** What a pulled-back message puts in the box: its words, then the path of each file that did not go back to its tile

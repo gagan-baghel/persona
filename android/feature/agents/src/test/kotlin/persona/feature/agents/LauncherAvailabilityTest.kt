@@ -63,6 +63,22 @@ class LauncherAvailabilityTest {
         assertEquals(listOf(deepseek), leftOutLaunchers(all, launchers, "claude", "DEEPSEEK"))
         assertTrue(leftOutLaunchers(all, launchers, "claude", "nothing").isEmpty())
         assertTrue(leftOutLaunchers(emptyList(), launchers, "claude").isEmpty())
+
+        // Direct API providers with blank agent stay on engine "api" instead of falling back to "claude".
+        val directApi = UnavailableLauncher("opencode-api", "opencode", "api", "", api = "chat", code = "api_protocol", reason = "Chat Completions only")
+        assertEquals("api", persona.core.domain.models.AgentModelPanel.unavailableAgentType(directApi.kind, directApi.agent))
+        assertEquals(listOf(directApi), leftOutLaunchers(listOf(directApi), launchers, "codex"))
+        assertEquals(listOf(directApi), leftOutLaunchers(listOf(directApi), launchers, "claude"))
+        // Explicit gateway engine on kind="api" keeps its declared engine grouping.
+        val explicitCodexApi = UnavailableLauncher("codex-api", "Codex API", "api", "codex", code = "launcher_own_service", reason = "Codex signed in")
+        assertEquals(listOf(explicitCodexApi), leftOutLaunchers(listOf(explicitCodexApi), launchers, "codex"))
+        assertTrue(leftOutLaunchers(listOf(explicitCodexApi), launchers, "claude").isEmpty())
+        // Paseo unavailable providers keep "paseo" so they stay under the Paseo type instead of leaking into Claude/Codex.
+        val launchersWithPaseo = launchers + AgentLauncher("cursor", agentType = "paseo")
+        val paseoGrok = left("grok", "paseo", "Grok")
+        assertEquals(listOf(paseoGrok), leftOutLaunchers(listOf(paseoGrok), launchersWithPaseo, "paseo"))
+        assertTrue(leftOutLaunchers(listOf(paseoGrok), launchersWithPaseo, "claude").isEmpty())
+        assertTrue(leftOutLaunchers(listOf(paseoGrok), launchersWithPaseo, "codex").isEmpty())
     }
 
     @Test fun theFormStartsOnOneThatIsNotBlocked() {

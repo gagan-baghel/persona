@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "fold_posture_wide_workbench",
+      "value": "宽屏工作台"
+    },
+    {
+      "name": "settings_appearance_haptics_title",
+      "value": "触觉反馈"
+    },
+    {
+      "name": "settings_appearance_haptics_note",
+      "value": "在点击、切换开关和确认操作时提供细腻的线性马达触觉反馈。"
+    }
+  ]
+}

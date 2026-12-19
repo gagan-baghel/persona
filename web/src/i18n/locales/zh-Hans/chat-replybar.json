@@ -5,6 +5,13 @@
   "approx": "约 {cost}",
   "details_title": "本轮明细",
   "value_line": "本轮 token 价值：{cost}",
+  "value_label": "本轮 token 价值",
+  "tokens_total": "Tokens · 共 {total}",
+  "hit_rate": "缓存命中 {rate}",
+  "cache_read": "缓存读取",
+  "cache_write": "缓存写入",
+  "input": "输入",
+  "output": "输出",
   "by_model": "按模型拆分：",
   "model_cost": "· {model} {cost}",
   "token_line": "Tokens：共 {total} · 输入 {input} · 输出 {output}",
@@ -18,5 +25,5 @@
   "low_cache": "缓存命中率偏低，本轮有较多上下文重新计费。",
   "no_cost": "本轮暂无法计算费用，仅显示用量。",
   "persona_cost": "本条回复费用约 {cost}（按公开价格估算）",
-  "persona_title": "本条回复的估算费用"
+  "persona_basis": "按公开价格估算"
 }

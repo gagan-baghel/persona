@@ -141,7 +141,7 @@ func TestMarketGitSucceedsPastAHelperHoldingItsOutput(t *testing.T) {
 func TestToolCheckTimeoutStopsItsHelpers(t *testing.T) {
 	dir, pidFile := fakeWithHelper(t, "tool", "exec sleep 30")
 	took, err := cancelledOnceStarted(t, pidFile, func(ctx context.Context) error {
-		_, err := runCheck(ctx, filepath.Join(dir, "tool"), &ToolCheck{}, os.Environ())
+		_, err := runCheck(ctx, filepath.Join(dir, "tool"), &ToolCheck{}, os.Environ(), nil)
 		return err
 	})
 	if err == nil {
@@ -156,7 +156,7 @@ func TestToolCheckTimeoutStopsItsHelpers(t *testing.T) {
 func TestToolCheckSucceedsPastAHelperHoldingItsOutput(t *testing.T) {
 	dir, pidFile := fakeWithHelper(t, "tool", "echo tool 1.2.3\nexit 0")
 	start := time.Now()
-	v, err := runCheck(context.Background(), filepath.Join(dir, "tool"), &ToolCheck{}, os.Environ())
+	v, err := runCheck(context.Background(), filepath.Join(dir, "tool"), &ToolCheck{}, os.Environ(), nil)
 	if err != nil || v != "1.2.3" {
 		t.Fatalf("got %q, %v", v, err)
 	}
@@ -173,7 +173,7 @@ func TestToolCheckOutputIsBounded(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "tool"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if v, err := runCheck(context.Background(), filepath.Join(dir, "tool"), &ToolCheck{}, os.Environ()); err != nil || v != "1.2.3" {
+	if v, err := runCheck(context.Background(), filepath.Join(dir, "tool"), &ToolCheck{}, os.Environ(), nil); err != nil || v != "1.2.3" {
 		t.Fatalf("got %q, %v", v, err)
 	}
 	var out headBuffer

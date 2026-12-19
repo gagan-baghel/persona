@@ -10,20 +10,23 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A node's built-in programs of a switched-off module (iphone of phone-extra, imessage of imessage) are not used: the
-// manager neither offers nor calls them, as for a node built without them. cua and ego are the core's.
+// A node's built-in programs of a switched-off module (cua and ego of computer-use, iphone of phone-extra, imessage
+// of imessage) are not used: the manager neither offers nor calls them, as for a node built without them.
 func TestManagerDropsSwitchedOffNodePrograms(t *testing.T) {
+	registerFullComputerUseSeam()
 	info := proto.NodeInfo{BuiltinPrograms: []string{"cua", "ego", "imessage", "iphone"}}
 	for _, tt := range []struct {
 		off  []string
 		want []string
 	}{
 		{nil, []string{"cua", "ego", "imessage", "iphone"}},
+		{[]string{"computer-use"}, []string{"imessage", "iphone"}},
 		{[]string{"phone-extra"}, []string{"cua", "ego", "imessage"}},
 		{[]string{"imessage", "phone-extra"}, []string{"cua", "ego"}},
+		{[]string{"computer-use", "phone-extra", "imessage"}, []string{}},
 		{[]string{"github", "voice"}, []string{"cua", "ego", "imessage", "iphone"}},
 	} {
-		h := &Manager{opts: Options{Modules: moduleswitch.Off(tt.off...)}}
+		h := New(Options{Dir: t.TempDir(), Modules: moduleswitch.Off(tt.off...)})
 		if got := h.switchedInfo(info).BuiltinPrograms; !slices.Equal(got, tt.want) {
 			t.Errorf("off %v: builtin programs %v, want %v", tt.off, got, tt.want)
 		}

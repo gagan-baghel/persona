@@ -34,7 +34,12 @@ func cancellationBuildFixture(dir string, in map[string]any, result any) error {
 		return err
 	}
 	m := update.Manifest{Version: in["version"].(string), Build: in["build"].(int64), Commit: in["candidate"].(*update.DevelopmentCandidate).Commit}
-	program := []byte(fmt.Sprintf("#!/bin/sh\necho %s\necho 'channel release, build %d'\n", m.Version, m.Build))
+	m.Protocol, m.HubPreflight, m.MinClientProtocol = proto.Protocol, json.RawMessage(`{"format":1}`), proto.MinClientProtocol // same-contract floors: no client-floor switch pause
+	program := []byte(fmt.Sprintf(`#!/bin/sh
+if [ "$1" = hub ]; then echo '{"format":1,"checks":[]}'; exit; fi
+echo %s
+echo 'channel release, build %d'
+`, m.Version, m.Build))
 	for _, name := range append([]string{"personad"}, update.ProgramNames...) {
 		if err := os.WriteFile(filepath.Join(artifacts, name+"-"+runtime.GOOS+"-"+runtime.GOARCH+".gz"), gz(program), 0600); err != nil {
 			return err
@@ -152,7 +157,7 @@ func TestDevelopmentCancelUntilAdoption(t *testing.T) {
 				w := httptest.NewRecorder()
 				req := httptest.NewRequest(method, path, strings.NewReader(body))
 				req.RemoteAddr = "127.0.0.1:1234"
-				req.Header.Set("Authorization", "Bearer fixture-update-owner")
+				req.Header = http.Header{"Authorization": {"Bearer fixture-update-owner"}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 				gate.ServeHTTP(w, req)
 				if w.Code != code {
 					t.Fatalf("%s %s returned %d, want %d: %s", method, path, w.Code, code, w.Body)

@@ -1,15 +1,17 @@
+//go:build !assistant_shard || assistant_tools_prompts
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/dialogwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -17,68 +19,43 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// runTool runs one of the assistant's tools for conversation self on machine mac: its text, or the error it said.
-func runTool(s *Service, self, name string, args any) (string, error) {
-	raw, _ := json.Marshal(args)
-	r := s.Tool(context.Background(), ToolCall{Name: name, Arguments: raw, MachineID: "mac", SessionID: self})
-	var b strings.Builder
-	for _, c := range r.Content {
-		b.WriteString(c.Text)
+// TestRetireCallerFactsWiring drives the real Service.Tool kb_update entry, which installs the toolCaller (tools.go)
+// and builds facts from live settings/directions (tools_apps.go). It kills the isMain mutant, the wrong leader-bound
+// mutant and the removed withToolCaller-install mutant; the authorize matrix is covered in kbtools.
+func TestRetireCallerFactsWiring(t *testing.T) {
+	s, f := notesEnv(t) // conv_lead is bound to the committed 天气-app fixture project
+	f.setSessions("server",
+		proto.Session{SessionID: "conv_main", Title: "Main", Assistant: true},
+		proto.Session{SessionID: "conv_lead", Title: "Weather", Assistant: true})
+	setSettings(t, s, func(v *Settings) { v.MachineID, v.Main = "server", "conv_main" })
+	e := kbEng(t, s)
+	const bound = "天气-app"
+	for _, id := range []string{"w-m", "w-l", "w-o"} {
+		if err := e.AppendProjectMemory(bound, kb.ProjectMemoryRecord{ID: id, Type: kb.ProjectMemoryPitfall, Conclusion: "x"}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if r.IsError {
-		return "", errors.New(b.String())
+	call := func(session, id string) (string, bool) {
+		args := `{"kind":"projects","id":"` + bound + `","retire_memory":[{"id":"` + id + `"}]}`
+		r := s.Tool(context.Background(), ToolCall{Name: "kb_update", MachineID: "server", SessionID: session, Arguments: json.RawMessage(args)})
+		var b strings.Builder
+		for _, c := range r.Content {
+			b.WriteString(c.Text)
+		}
+		return b.String(), r.IsError
 	}
-	return b.String(), nil
+	if out, isErr := call("conv_main", "w-m"); isErr || !strings.Contains(out, "Retired 1") {
+		t.Fatalf("real main entry: isErr=%v out=%q", isErr, out)
+	}
+	if out, isErr := call("conv_lead", "w-l"); isErr || !strings.Contains(out, "Retired 1") {
+		t.Fatalf("real bound-lead entry: isErr=%v out=%q", isErr, out)
+	}
+	if out, isErr := call("conv_other", "w-o"); !isErr || !strings.Contains(out, "only in the main conversation") {
+		t.Fatalf("unbound lead must be denied at the real entry: isErr=%v out=%q", isErr, out)
+	}
 }
 
 // ---- kb_* ----
-
-func TestKBProjectNoteRoundTrip(t *testing.T) {
-	s := newKBService(t, newFakeHub())
-	out, err := runTool(s, "c1", "kb_update", map[string]any{
-		"kind": "projects", "id": "Project note", "note": "  First line\n second line  ",
-		"project_kind": "invalid", "status": "invalid", "projects": []string{"other"},
-		"importance": "invalid", "relevance": 101,
-		"chats": []string{"missing"},
-	})
-	// A project does not use projects: said, not dropped silently. Invalid values of fields it does use are still
-	// dropped as before (projectUpdate).
-	if err != nil || out != "Saved projects/project-note.\nNot saved: projects (projects entries do not use projects)." {
-		t.Fatalf("update: %q %v", out, err)
-	}
-	out, err = runTool(s, "c1", "kb_get", map[string]any{"kind": "projects", "id": "Project note"})
-	if err != nil || !strings.Contains(out, `"note": "First line second line"`) {
-		t.Fatalf("get note: %q %v", out, err)
-	}
-	if !strings.Contains(out, "\"locked_fields\": [\n    \"note\"\n  ]") || strings.Contains(out, `"locked": true`) {
-		t.Fatalf("get locks: %q", out)
-	}
-}
-
-// kb_update takes a wrong person or chat off a project for good, and only that link: the lists stay open to the
-// pipeline, which no longer brings the removed ones back (#10333).
-func TestKBUpdateRemovesOneLink(t *testing.T) {
-	s := newKBService(t, newFakeHub())
-	e := kbEng(t, s)
-	_ = e.Store.PutPerson(&kb.Person{ID: "alice", Name: "alice", Projects: []string{"billing-migration"}})
-	_ = e.Store.PutChat(&kb.Chat{ID: "team-chat", Name: "team-chat", Kind: "group", Projects: []string{"billing-migration"}})
-	_ = e.Store.PutProject(&kb.Project{Slug: "billing-migration", Name: "billing-migration", Status: "active",
-		People: []string{"alice"}, Chats: []string{"team-chat"}})
-	out, err := runTool(s, "c1", "kb_update", map[string]any{"kind": "projects", "id": "billing-migration",
-		"remove_people": []string{"alice"}, "remove_chats": []string{"team-chat"}})
-	if err != nil || out != "Saved projects/billing-migration." {
-		t.Fatalf("update: %q %v", out, err)
-	}
-	p, _ := e.Store.Project("billing-migration")
-	if len(p.People)+len(p.Chats)+len(p.LockedFields) != 0 || len(p.Excluded["people"]) != 1 || len(p.Excluded["chats"]) != 1 {
-		t.Fatalf("project after the removal: people %v, chats %v, locked %v, excluded %v", p.People, p.Chats, p.LockedFields, p.Excluded)
-	}
-	p.People, p.Chats = []string{"alice", "bob"}, []string{"team-chat", "new-chat"}
-	_ = e.Store.PutProject(p)
-	if p, _ = e.Store.Project("billing-migration"); strings.Join(p.People, ",") != "bob" || strings.Join(p.Chats, ",") != "new-chat" {
-		t.Fatalf("pipeline after the removal: people %v, chats %v", p.People, p.Chats)
-	}
-}
 
 // The app's PUT takes lock_lists and allow_*: a removal that does not lock, the detail naming what was removed, and
 // allowing it again; an allow_* list the kind has no list for is said, not applied.
@@ -123,14 +100,15 @@ func TestKBToolsFormatTheData(t *testing.T) {
 	_ = e.Store.AppendMessages(c, []kb.Line{{At: time.Now(), Sender: "张三", Text: "周五灰度"}, {At: time.Now(), Sender: "李四", Text: "灰度名单"}})
 
 	out, err := runTool(s, "c1", "kb_search", map[string]any{"query": "灰度"})
-	if err != nil || strings.Count(out, "\n") != 2 || !strings.Contains(out, "chats/lark-f1/messages/") || !strings.Contains(out, ": - ") {
+	if head, hits, _ := strings.Cut(out, "\n"); err != nil || !json.Valid([]byte(head)) || strings.Count(hits, "\n") != 2 || !strings.Contains(hits, "chats/lark-f1/messages/") || !strings.Contains(hits, ": - ") {
 		t.Fatalf("search: %q %v", out, err)
 	}
-	if out, err := runTool(s, "c1", "kb_search", map[string]any{"query": "灰度", "limit": 1}); err != nil || strings.Count(out, "\n") != 1 {
+	out, err = runTool(s, "c1", "kb_search", map[string]any{"query": "灰度", "limit": 1})
+	if head, hits, _ := strings.Cut(out, "\n"); err != nil || !json.Valid([]byte(head)) || strings.Count(hits, "\n") != 1 {
 		t.Fatalf("search, one: %q %v", out, err)
 	}
-	if out, err := runTool(s, "c1", "kb_search", map[string]any{"query": "灰度", "messages": false}); err != nil ||
-		out != "知识库里没有与「灰度」相关的内容。" || strings.Contains(out, dir) {
+	out, err = runTool(s, "c1", "kb_search", map[string]any{"query": "灰度", "messages": false})
+	if head, body, _ := strings.Cut(out, "\n"); err != nil || !json.Valid([]byte(head)) || body != "知识库里没有与「灰度」相关的内容。" || strings.Contains(out, dir) {
 		t.Fatalf("search without the messages: %q %v", out, err)
 	}
 
@@ -149,7 +127,7 @@ func TestKBToolsFormatTheData(t *testing.T) {
 	}
 
 	out, err = runTool(s, "c1", "kb_list", map[string]any{"kind": "projects"})
-	if err != nil || !strings.HasPrefix(out, "- persona-发布 · Persona 发布 [P0 相关95] 发布,客户端 ") || !strings.Contains(out, "\n- 别的 · 别的 [- 相关0] ") {
+	if err != nil || !strings.HasPrefix(out, "- persona-发布 · Persona 发布 ") || !strings.Contains(out, `"needs_review":`) || !strings.Contains(out, "\n- 别的 · 别的 [- 相关0] ") {
 		t.Fatalf("list: %q %v", out, err)
 	}
 	if out, err := runTool(s, "c1", "kb_list", map[string]any{"kind": "projects", "limit": 1}); err != nil || strings.Count(out, "\n") != 1 {
@@ -158,6 +136,15 @@ func TestKBToolsFormatTheData(t *testing.T) {
 	if out, err := runTool(s, "c1", "kb_list", map[string]any{"kind": "meetings"}); err != nil ||
 		out != "知识库里还没有内容。" || strings.Contains(out, dir) {
 		t.Fatalf("list, empty: %q %v", out, err)
+	}
+	// Unscored people omit the misleading "[- 相关0]" badge while scored people display their importance/relevance.
+	_ = e.Store.PutPerson(&kb.Person{ID: "lark-u-unscored", Name: "Unscored Person"})
+	_ = e.Store.PutPerson(&kb.Person{ID: "lark-u-scored", Name: "Scored Person", Tagging: kb.Tagging{Importance: "P1", Relevance: 80}})
+	if out, err := runTool(s, "c1", "kb_list", map[string]any{"kind": "people"}); err != nil ||
+		!strings.Contains(out, "- lark-u-scored · Scored Person [P1 相关80]") ||
+		!strings.Contains(out, "- lark-u-unscored · Unscored Person ") ||
+		strings.Contains(out, "Unscored Person [- 相关0]") {
+		t.Fatalf("list people: %q %v", out, err)
 	}
 
 	// A project's Moments (company feed) posts, dated in the user's zone (20:00 UTC is the next day in Shanghai).
@@ -172,7 +159,7 @@ func TestKBToolsFormatTheData(t *testing.T) {
 	out, err = runTool(s, "c1", "kb_get", map[string]any{"kind": "projects", "id": "Persona 发布"})
 	if err != nil || !strings.HasPrefix(out, "Path: "+dir+"/projects/persona-发布\n\nmeta.json:\n{\n  \"") ||
 		!strings.Contains(out, "}\n\n\nsummary.md:\n在推发布\n") || !strings.Contains(out, "\nlog.md (latest):\n- ") || !strings.Contains(out, "定了周五灰度") ||
-		!strings.Contains(out, "\n公司圈 posts about it (full text: moments/posts/<id>.md):\n- p1 2026-11-04 · 2 comments · 讲发布 — 发布了\n") {
+		!strings.Contains(out, "\n公司圈里关于它的帖子（全文：moments/posts/<id>.md）：\n- p1 2026-11-04 · 2 comments · 讲发布 — 发布了\n") {
 		t.Fatalf("get:\n%s (%v)", out, err)
 	}
 	// A chat's latest messages; meta.json as the file has it.
@@ -208,11 +195,11 @@ func TestKBToolsEmptyAnswersAreLocalizedAndPathFree(t *testing.T) {
 		s := newKBService(t, f)
 		dir := kbEng(t, s).Store.Dir
 		out, err := runTool(s, "c1", "kb_search", map[string]any{"query": "发布会"})
-		if err != nil || out != w.search || strings.Contains(out, dir) {
+		if head, body, _ := strings.Cut(out, "\n"); err != nil || !json.Valid([]byte(head)) || body != w.search || strings.Contains(out, dir) {
 			t.Fatalf("%s search empty: %q %v", lang, out, err)
 		}
 		out, err = runTool(s, "c1", "kb_search", map[string]any{"query": "  "})
-		if err != nil || out != w.searchNoQuery || strings.Contains(out, dir) {
+		if head, body, _ := strings.Cut(out, "\n"); err != nil || !json.Valid([]byte(head)) || body != w.searchNoQuery || strings.Contains(out, dir) {
 			t.Fatalf("%s search without a query: %q %v", lang, out, err)
 		}
 		out, err = runTool(s, "c1", "kb_list", map[string]any{"kind": "projects"})
@@ -239,60 +226,32 @@ func TestKBToolsEmptyAnswersAreLocalizedAndPathFree(t *testing.T) {
 func TestKBToolsKnowledgeBaseOff(t *testing.T) {
 	f := newFakeHub()
 	f.hello.KB = &KBSettings{Off: true}
-	s := withSettings(t, f, New(Options{Hub: f, Logf: testLogf(t), KB: &KBOptions{Dir: t.TempDir()}}))
+	s := withSettings(t, f, New(Options{Hub: f, Logf: testLogf(t), KB: &knowledge.Options{Dir: t.TempDir()}}))
 	for _, name := range []string{"kb_search", "kb_list", "kb_get", "kb_update"} {
 		if _, err := runTool(s, "c1", name, map[string]any{"kind": "projects", "id": "x", "query": "x"}); err == nil ||
 			err.Error() != "the knowledge base is off (manager.json kb.enabled)" {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
-	if s.kbReady(context.Background()) || s.kb.dir == "" {
+	if s.kbReady(context.Background()) || s.knowledge.Dir() == "" {
 		t.Fatal("off, yet ready; or its directory forgotten (CLAUDE.md names it)")
 	}
 }
 
 // ---- interaction_answer ----
 
-// answerService is an assistant whose hub has machine mac with an agent (abcdef12-agent) whose question "Send?" waits,
-// and the assistant's own conversation conv-assistant there.
-func answerService(t *testing.T) (*Service, *fakeHub, *fakeQueue, proto.Interaction) {
-	t.Helper()
-	f := newFakeHub()
-	f.sessions["mac"] = []proto.Session{
-		{SessionID: "abcdef12-agent", MachineID: "mac", Title: "修登录", Cwd: "/code/app", Status: proto.StatusWorking, UpdatedAt: time.Now().UTC()},
-		{SessionID: "conv-assistant", MachineID: "mac", Title: "Persona", Assistant: true, UpdatedAt: time.Now().UTC()},
-	}
-	ix := askOn("ix_ask1", "发吗？", false, "发", "不发")
-	q := f.withQueue(ix)
-	return newTestService(t, f), f, q, ix
-}
-
-// askOn is abcdef12-agent's question on mac, waiting for an hour.
-func askOn(id, text string, multi bool, options ...string) proto.Interaction {
-	q := proto.Question{Question: text, MultiSelect: multi}
-	for _, o := range options {
-		q.Options = append(q.Options, proto.QuestionOption{Label: o})
-	}
-	return proto.Interaction{ID: id, MachineID: "mac", SessionID: "abcdef12-agent", Kind: proto.IxQuestion, Questions: []proto.Question{q},
-		CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour).UTC()}
-}
-
-func answerArgs(id string, answers any) map[string]any {
-	return map[string]any{"machine": "mac", "session_id": "abcdef12", "interaction_id": id, "answers": answers}
-}
-
 // A question another agent asks is answered for the user: the hub gets the answers by the question's wording.
 func TestInteractionAnswerAnswersAQuestion(t *testing.T) {
 	s, f, q, ix := answerService(t)
 	out, err := runTool(s, "conv-assistant", "interaction_answer", answerArgs(" "+ix.ID+" ", map[string]string{"发吗？": "发"}))
-	if err != nil || out != "Answered for the user:\n- 发吗？ → 发" {
+	if err != nil || !strings.Contains(out, "not as the user's own answer") || !strings.HasSuffix(out, "- 发吗？ → 发") {
 		t.Fatalf("result: %q %v", out, err)
 	}
 	if q.answered[ix.ID]["发吗？"] != "发" {
 		t.Fatalf("answered: %v", q.answered)
 	}
 	if p := f.appParams(AppInteractions, assistantwire.InteractionsAnswer); len(p) != 1 || p[0]["machine_id"] != "mac" ||
-		p[0]["session_id"] != "abcdef12-agent" || p[0]["interaction_id"] != ix.ID {
+		p[0]["session_id"] != "abcdef12-agent" || p[0]["interaction_id"] != ix.ID || p[0]["source_session"] != "conv-assistant" {
 		t.Fatalf("answer params: %v", p)
 	}
 }
@@ -454,10 +413,10 @@ func TestInboxDraftRules(t *testing.T) {
 	doc := &InboxItem{ID: "doc:1", Source: "lark", Kind: KindDoc, Last: "1", UpdatedAt: time.Now(),
 		Doc:   &InboxDoc{NoticeID: "n1", Rows: []DocRow{{Ref: "r1", Status: []DocStatus{{Field: "状态", Options: []DocOption{{Name: "完成"}}}}}}},
 		Agent: &InboxAgent{State: AgentRunning, SessionID: "s1"}}
-	h.inboxReady(context.Background())
-	h.inbox.mu.Lock()
-	h.inbox.items[doc.ID] = doc
-	h.inbox.mu.Unlock()
+	h.Service.inboxReady(context.Background())
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[doc.ID] = doc
+	h.Service.inbox.mu.Unlock()
 	s := h.Service
 
 	for _, args := range []map[string]any{{"text": "  "}, {"note": "n"}, {"text": "hi", "changes": "x"}} {
@@ -495,75 +454,5 @@ func TestInboxDraftRules(t *testing.T) {
 	if _, err := runTool(s, "s1", "inbox_draft", map[string]any{"text": "hi", "changes": []map[string]string{{"ref": "r1", "field": "状态", "value": "作废"}}}); err == nil ||
 		err.Error() != "change {Ref:r1 Field:状态 Value:作废} is not one the item lists (ref, field and one of its values)" {
 		t.Fatalf("a change the item does not offer: %v", err)
-	}
-}
-
-// An answer that writes out exactly one option, its label then that option's own description ("label：description" as
-// the delegation input lists it, or ":", a dash, the description in brackets, with quotes or padding), is that option's
-// label (#3929). Anything else stays refused: another description or the model's own words after the label, a
-// description alone, two options, a separator with nothing after it, or text that fits two options at once.
-func TestInteractionAnswersTakeAnOptionWrittenOut(t *testing.T) {
-	style := proto.Question{Question: "测试用哪种写法？", Options: []proto.QuestionOption{
-		{Label: "表驱动", Description: "和这个包现有的测试一致"},
-		{Label: "每个用例一个函数", Description: "失败时更好定位"},
-		{Label: "不写"}}}
-	twoReadings := proto.Question{Question: "哪个？", Options: []proto.QuestionOption{
-		{Label: "A", Description: "B：C"}, {Label: "A：B", Description: "C"}}}
-	commas := proto.Question{Question: "缓存策略？", Options: []proto.QuestionOption{
-		{Label: "LRU", Description: "简单, 够用"}, {Label: "TTL"}}}
-	pick := proto.Question{Question: "改哪些？", MultiSelect: true, Options: []proto.QuestionOption{
-		{Label: "iOS", Description: "先修崩溃"}, {Label: "Android", Description: "再修列表"}, {Label: "Web"}}}
-	ask := func(q proto.Question) proto.Interaction {
-		return proto.Interaction{Kind: proto.IxQuestion, Questions: []proto.Question{q}}
-	}
-	for _, tc := range []struct {
-		q    proto.Question
-		in   any
-		want string // "": refused
-	}{
-		{style, "表驱动", "表驱动"},
-		{style, "表驱动：和这个包现有的测试一致", "表驱动"},
-		{style, "表驱动: 和这个包现有的测试一致", "表驱动"},
-		{style, "表驱动:和这个包现有的测试一致", "表驱动"},
-		{style, "表驱动 - 和这个包现有的测试一致", "表驱动"},
-		{style, "表驱动 —— 和这个包现有的测试一致", "表驱动"},
-		{style, "表驱动 — 和这个包现有的测试一致", "表驱动"},
-		{style, "表驱动（和这个包现有的测试一致）", "表驱动"},
-		{style, "表驱动 (和这个包现有的测试一致)", "表驱动"},
-		{style, "  表驱动：和这个包现有的测试一致\n", "表驱动"},
-		{style, "表驱动：和这个包现有的测试一致。", "表驱动"},
-		{style, "「表驱动」：和这个包现有的测试一致", "表驱动"},
-		{style, `"表驱动": 和这个包现有的测试一致`, "表驱动"},
-		{style, "“表驱动：和这个包现有的测试一致”", "表驱动"},
-		{style, " 「表驱动」 ", "表驱动"},
-		{style, "每个用例一个函数：失败时更好定位", "每个用例一个函数"},
-		{commas, "LRU：简单, 够用", "LRU"},
-		{pick, []string{"iOS：先修崩溃", "Web"}, "iOS, Web"},
-		{pick, "Android（再修列表）", "Android"},
-
-		{style, "表驱动：更好维护", ""},
-		{style, "表驱动：失败时更好定位", ""},
-		{style, "表驱动和这个包现有的测试一致", ""},
-		{style, "表驱动：", ""},
-		{style, "不写：", ""},
-		{style, "不写：没必要", ""},
-		{style, "和这个包现有的测试一致", ""},
-		{style, "表驱", ""},
-		{style, "表驱动：和这个包现有的测试一致；每个用例一个函数：失败时更好定位", ""},
-		{style, "表驱动（和这个包现有的测试一致", ""},
-		{twoReadings, "A：B：C", ""},
-		{pick, []string{"iOS：先修崩溃", "Web：顺手"}, ""},
-	} {
-		raw, _ := json.Marshal(map[string]any{tc.q.Question: tc.in})
-		got, err := interactionAnswers(ask(tc.q), raw)
-		if tc.want == "" {
-			if err == nil {
-				t.Errorf("%q: answered %q, want it refused", tc.in, got[tc.q.Question])
-			}
-			continue
-		}
-		if err != nil || got[tc.q.Question] != tc.want {
-			t.Errorf("%q: got %q %v, want %q", tc.in, got[tc.q.Question], err, tc.want)
-		}
 	}
 }

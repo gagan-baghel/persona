@@ -188,9 +188,13 @@ func (n *Node) checkSessionFileCwd(ctx context.Context, id, cwd, text string, st
 }
 
 func (n *Node) validatePromptContent(ctx context.Context, id, cwd, launcher, text string, execution modelExecution) error {
-	st, _ := n.state.get(id)
+	var st sessionState
+	if n.state != nil && id != "" {
+		st, _ = n.state.get(id)
+	}
+	isGuest, _, _, _, _ := n.guestSessionInfo(id, cwd)
 	origin, _ := assistantInputOrigin(st, execution, id != "")
-	if err := checkFileReferenceAudience(ctx, text, origin, st.Guest != nil, execution.Public); err != nil {
+	if err := checkFileReferenceAudience(ctx, text, origin, isGuest, execution.Public); err != nil {
 		return err
 	}
 	strictRuntime := n.strictRuntimeSession(id, execution.Strict)

@@ -5,6 +5,8 @@ import { readFileSync } from 'node:fs';
 
 registerHooks({
   resolve(specifier, context, next) {
+    if (context.parentURL?.endsWith('.ets') && (specifier === '../core/OutboundSenders' || specifier === '../core/DriverDescriptor'))
+      return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.'))
       return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
     return next(specifier, context);
@@ -21,12 +23,109 @@ registerHooks({
 const {
   agentPendingCards, interactionCardAgent, interactionPermissionTool, interactionPermissionSubject, interactionQuestionHeader, interactionSessionAllowance, interactionAllowanceScope,
   decodeInteractionDecision, interactionCanDefer, interactionCanSubmit, interactionElicitationDefaults, interactionElicitationMessage,
-  interactionElicitationMode, interactionElicitationSupported, interactionElicitationUrl, interactionHistoryResolution,
-  interactionPermissionFieldPlaceholder, interactionPlanTitle, interactionQuestionOptions, interactionResolution, interactionScreenOptions,
+  interactionElicitationMode, interactionElicitationSupported, interactionElicitationUrl, interactionHistoryResolution, interactionRequiresCardInput,
+  interactionPermissionFieldPlaceholder, interactionPlanTitle, interactionQuestionOptions, interactionQuestionPresentation,
+  interactionResolution, interactionScreenOptions, questionBodyDisclosure,
   validateInteractionElicitation
 } = await import('../entry/src/main/ets/models/InteractionDecision.ets');
 
 function decision(interaction, extra = {}) { return decodeInteractionDecision({ interaction, ...extra }); }
+
+test('flat and wrapped questions retain optional evidence and require the answer form', () => {
+  const context = { fallback: 'Review one region.', sections: [{ items: [{ type: 'text', text: 'One region' }] }] };
+  const question = { id: 'question', kind: 'question', questions: [{ question: 'Proceed?' }], context_view: context };
+  for (const request of [decodeInteractionDecision(question), decision(question)]) {
+    assert.deepEqual(request.contextView, context);
+    assert.equal(interactionRequiresCardInput(request), true);
+    assert.equal(request.fields[0].title, 'Proceed?');
+  }
+  for (const malformed of [undefined, null, [], 'evidence']) {
+    const request = decision({ ...question, context_view: malformed });
+    assert.equal(request.contextView, undefined);
+    assert.equal(interactionRequiresCardInput(request), false);
+  }
+});
+
+test('flat and wrapped questions decode their own preview without changing exact answer keys', () => {
+  const shortQuestion = ' **Proceed?** ';
+  const body = '\n## Draft\n\nPlease review this **draft**.\n';
+  const plainBody = 'The asterisks in **this draft** are literal.';
+  const wire = {
+    id: 'preview', kind: 'question', format: 'markdown', questions: [
+      { question: shortQuestion, body, body_format: ' markdown ', options: [{ label: 'Yes' }] },
+      { question: 'Which version?', body: plainBody, body_format: 'plain', options: [{ label: 'First' }] }
+    ]
+  };
+  for (const request of [decodeInteractionDecision(wire), decision(wire)]) {
+    const content = interactionQuestionPresentation(request);
+    assert.equal(content.format, 'markdown');
+    assert.deepEqual([...content.bodies], [
+      [shortQuestion, { body, bodyFormat: 'markdown' }],
+      ['Which version?', { body: plainBody, bodyFormat: 'plain' }]
+    ]);
+    assert.deepEqual(request.fields.map(({ key, title }) => [key, title]), [
+      [shortQuestion, shortQuestion],
+      ['Which version?', 'Which version?']
+    ]);
+    assert.equal(interactionRequiresCardInput(request), true);
+    assert.deepEqual(interactionResolution(request, 'answer', {
+      [shortQuestion]: 'Yes', 'Which version?': 'First', [body]: 'Extra', 'Proceed?': 'Extra'
+    }), { answers: { [shortQuestion]: 'Yes', 'Which version?': 'First' } });
+  }
+});
+
+test('headline and body Markdown opt in independently with plain defaults', () => {
+  for (const format of [undefined, null, true, 'plain', 'Markdown', ' markdown ', 'html']) {
+    const request = decision({ kind: 'question', format, questions: [
+      { question: 'Read the draft?', body: '**Draft**', body_format: 'markdown' },
+      { question: 'Use plain text?', body: '**Literal**', body_format: 'html' }
+    ] });
+    const content = interactionQuestionPresentation(request);
+    assert.equal(content.format, 'plain');
+    assert.equal(content.bodies.get('Read the draft?').bodyFormat, 'markdown');
+    assert.equal(content.bodies.get('Use plain text?').bodyFormat, 'plain');
+  }
+  for (const body of [undefined, null, '', '  \n', 42, { text: 'Unexpected' }]) {
+    const request = decision({ kind: 'question', format: 'markdown', questions: [
+      { question: 'Approve the title?', body, body_format: 'markdown' }
+    ] });
+    const content = interactionQuestionPresentation(request);
+    assert.equal(content.format, 'markdown');
+    assert.equal(content.bodies.size, 0);
+    assert.equal(interactionRequiresCardInput(request), false);
+  }
+  const request = decision({ kind: 'question', format: 'markdown', questions: [
+    { question: 'Keep the spacing?', body: '  Indented\n' },
+    { question: 'Use this text?', body: '**Literal**', body_format: 'Markdown' }
+  ] });
+  const content = interactionQuestionPresentation(request);
+  assert.equal(content.bodies.get('Keep the spacing?').body, '  Indented\n');
+  assert.equal(content.bodies.get('Keep the spacing?').bodyFormat, 'plain');
+  assert.equal(content.bodies.get('Use this text?').bodyFormat, 'plain');
+  assert.equal(interactionRequiresCardInput(request), true);
+});
+
+test('question body disclosure follows measured overflow and restores the same preview on collapse', () => {
+  const limit = 216;
+  assert.deepEqual(questionBodyDisclosure(0, limit, false), { height: undefined, action: undefined });
+  assert.deepEqual(questionBodyDisclosure(limit - 1, limit, false), { height: limit - 1, action: undefined });
+  assert.deepEqual(questionBodyDisclosure(limit, limit, true), { height: limit, action: undefined });
+  const naturalHeight = limit + 142;
+  const preview = questionBodyDisclosure(naturalHeight, limit, false);
+  assert.deepEqual(preview, { height: limit, action: 'agent_expand' });
+  assert.deepEqual(questionBodyDisclosure(naturalHeight, limit, true), { height: naturalHeight, action: 'agent_collapse' });
+  assert.deepEqual(questionBodyDisclosure(naturalHeight, limit, false), preview);
+});
+
+test('preview disclosure labels are available in each shipped locale', () => {
+  for (const locale of ['base', 'en_US', 'zh_CN', 'ja_JP']) {
+    const resource = new URL(`../entry/src/main/resources/${locale}/element/string.json`, import.meta.url);
+    const strings = JSON.parse(readFileSync(resource, 'utf8')).string;
+    for (const key of ['agent_expand', 'agent_collapse', 'work_expanded', 'work_collapsed']) {
+      assert.ok(strings.some(({ name, value }) => name === key && value.trim()), `${locale} ${key}`);
+    }
+  }
+});
 
 test('Agent cards show permissions first, followed by the newest questions and plans without changing Hub order', () => {
   const card = (id, kind, created_at) => decision({ id, kind, created_at });
@@ -246,12 +345,124 @@ test('agent cards use the actual question header and one-tap sends share the sam
   const methods=names.map(name=>src.match(new RegExp('^  private '+name+'\\([^]*?^  }','m'))[0]);
   const Form=new Function('interactionSessionAllowance','return '+stripTypeScriptTypes('class Form {'+methods.join('\n')+'}'))(interactionSessionAllowance);
   let admitted=false;const submitted=[],form=Object.assign(new Form(),{request:first,questionPage:0,
+    questionPresentation: interactionQuestionPresentation(first),
     canRespond:()=>admitted,pickQuestion(f,c){this.pick=c.label;},submit(action){submitted.push(action);}});
   form.chooseAgentAnswer(field,choice);assert.deepEqual(submitted,[]);
   admitted=true;form.chooseAgentAnswer(field,choice);assert.equal(form.pick,'JPEG');assert.deepEqual(submitted,['answer']);
   form.chooseAgentAnswer({...field,kind:'multi_choice'},choice);assert.deepEqual(submitted,['answer']);
+  form.request=decision({id:'preview',kind:'question',questions:[{question:field.key,body:'Review the export notes.'}]});
+  form.questionPresentation=interactionQuestionPresentation(form.request);
+  form.pick='';
+  form.chooseAgentAnswer(field,choice);
+  assert.equal(form.pick,'JPEG');assert.deepEqual(submitted,['answer']);
   form.request=decision({id:'a',kind:'permission',always_honored:false});
   form.sendPermission('allow_session');assert.deepEqual(submitted,['answer']);
   form.sendPermission('deny');assert.deepEqual(submitted,['answer','deny']);
   admitted=false;form.sendPermission('allow');assert.deepEqual(submitted,['answer','deny']);
+});
+
+test('option previews stay with the exact question and label, outside answers and screen dialogs', () => {
+  const key = '  Layout? ', preview = '  ┌─┐\n  │A│\n\n  └─┘';
+  const wire = { id: 'q', kind: 'question', format: 'markdown', questions: [
+    { question: key, options: [{ label: 'A', description: 'Narrow', preview }, { label: 'B' }] },
+    { question: 'Keep?', multi_select: true, body: 'Notes', options: [
+      { label: 'A', preview: '**literal**' }, { label: 'B', preview: '  # Just text' }
+    ] }
+  ] };
+  for (const card of [decision(wire), decodeInteractionDecision(wire)]) {
+    const choices = interactionQuestionOptions(card, key);
+    assert.equal(choices[0].preview, preview);
+    assert.equal(choices[0].detail, 'Narrow');
+    assert.equal(choices[0].key, 'A');
+    assert.equal(choices[1].preview, '');
+    assert.deepEqual(interactionQuestionOptions(card, 'Keep?').map(c => c.preview), ['**literal**', '  # Just text']);
+    assert.deepEqual(interactionQuestionOptions(card, key.trim()), []);
+    assert.deepEqual(interactionResolution(card, 'answer', { [key]: 'A', 'Keep?': 'A, B', preview }),
+      { answers: { [key]: 'A', 'Keep?': 'A, B' } });
+    assert.equal(interactionQuestionPresentation(card).bodies.get('Keep?').body, 'Notes');
+  }
+  const screen = decision({ kind: 'screen', dialog: { options: [{ key: '1', label: 'A', preview }] } });
+  assert.equal(interactionScreenOptions(screen)[0].preview, '');
+});
+
+test('only a nonblank option preview requires a full card, including a later question or choice', () => {
+  for (const preview of [undefined, null, {}, [], true, 5, '', ' \n\t', '  X', '~~~\n\n~~~']) {
+    const option = { label: 'B', preview };
+    const q = { question: 'Pick?', options: [{ label: 'A' }, option] };
+    const visible = typeof preview === 'string' && preview.trim().length > 0;
+    for (const questions of [[q], [{ question: 'First?' }, q]]) {
+      const card = decision({ kind: 'question', questions });
+      assert.equal(interactionRequiresCardInput(card), visible);
+      assert.equal(interactionQuestionOptions(card, q.question)[1].preview, visible ? preview : '');
+    }
+  }
+});
+
+test('reanswering a delegated question reads the same preview but only picks a label', async () => {
+  const { parseDelegatedQuestions, initialReanswerPicks } = await import('../entry/src/main/ets/core/DelegateDecisions.ts');
+  const preview = '  one\n    two';
+  const rows = parseDelegatedQuestions({ interaction: { questions: [{ question: 'Pick?',
+    options: [{ label: 'A', preview }, { label: 'B', preview: { text: 'invalid' } }] }] } });
+  assert.equal(rows[0].options[0].preview, preview);
+  assert.ok(!rows[0].options[1].preview);
+  assert.deepEqual(initialReanswerPicks(rows, { 'Pick?': 'A' }).picked[0], ['A']);
+});
+
+test('monospace examples retain blank lines and indentation, stripping only a single outer fence', async () => {
+  const { questionOptionText } = await import('../entry/src/main/ets/models/InteractionDecision.ets');
+  const content = '  **Heading**\n    [link](https://example.invalid)\n\n\t* item  ';
+  assert.equal(questionOptionText('\n\n' + content + '\n   \n'), content);
+  assert.equal(questionOptionText('~~~text\n' + content + '\n~~~'), content);
+  assert.equal(questionOptionText('```ts\r\n  const x = 1;\r\n```'), '  const x = 1;');
+  for (const plain of ['~~~\n1\n~~~\n~~~\n2\n~~~', '```\n  A\n~', '  exact spaces  ', '表'.repeat(400)]) {
+    assert.equal(questionOptionText(plain), plain);
+  }
+  for (const blank of ['', '   \n', '~~~\n \n~~~']) assert.equal(questionOptionText(blank), '');
+});
+
+test('the stepper refreshes illustrated options without reusing another question or changing choice keys', () => {
+  const src = readFileSync(new URL('../entry/src/main/ets/components/InteractionDecisionForm.ets', import.meta.url), 'utf8');
+  const method = src.match(/^  private beautifulStepperQuestions\([^]*?^  }/m)[0];
+  const Form = new Function('interactionQuestionHeader',
+    'return ' + stripTypeScriptTypes('class Form {' + method + '}'))(interactionQuestionHeader);
+  const card = preview => decision({ id: 'q', kind: 'question', questions: [
+    { question: 'Layout?', options: [{ label: 'A', preview }] }, { question: 'Style?', options: [{ label: 'A' }] }
+  ] });
+  const form = Object.assign(new Form(), {
+    request: card('first'), cardActions: () => ({}), recommendedChoicesFor: () => [],
+    questionChoices(field) { return interactionQuestionOptions(this.request, field.key); }
+  });
+  const first = form.beautifulStepperQuestions();
+  assert.equal(first[0].choices[0].preview, 'first');
+  assert.equal(first[1].choices[0].preview, undefined);
+  assert.equal(first, form.beautifulStepperQuestions());
+  for (const preview of ['second', undefined]) {
+    form.request = card(preview);
+    const choice = form.beautifulStepperQuestions()[0].choices[0];
+    assert.equal(choice.preview, preview);
+    assert.equal(choice.key, 'A');
+  }
+});
+
+test('the same read-only option well follows each answer row and owns only its disclosure', () => {
+  const component = name => readFileSync(new URL('../entry/src/main/ets/components/' + name + '.ets', import.meta.url), 'utf8');
+  const well = component('QuestionOptionPreview');
+  assert.match(well, /Text\(this.content\)\s*\.fontFamily\('monospace'\)/);
+  assert.match(well, /onToggle: .*this\.expanded = !this\.expanded/);
+  assert.match(well, /accessibleLabel: .*this\.label/);
+  assert.doesNotMatch(well, /MarkdownText|\.onClick\(|onPick|submit\(|onLink|\.onTouch\(/);
+  const form = component('InteractionDecisionForm');
+  assert.match(form, /this\.questionChoice\(field, choice\)\s*this\.optionPreview\(questionIndex, choice, index\)/);
+  assert.match(form, /\.id\('interaction.question.'\+field.key\+'.'\+choice.label\)\s*this\.optionPreview\(this.questionPage, choice, i\)/);
+  assert.match(component('BeautifulUI'), /onPick: .*\n\s*}\)\s*if \(choice.preview\) \{\s*QuestionOptionPreview/);
+  assert.match(component('DelegateViews'), /\.id\('delegate.reanswer.opt.'.*\n\s*if \(opt.preview\) \{\s*QuestionOptionPreview/);
+});
+
+test('a new snapshot or question remounts value-bound builders, even when all labels match', () => {
+  const read = name => readFileSync(new URL('../entry/src/main/ets/components/' + name + '.ets', import.meta.url), 'utf8');
+  const form = read('InteractionDecisionForm');
+  const stepper = read('BeautifulUI');
+  assert.doesNotMatch(form, /this\.request\.fields\.indexOf\(field\)/);
+  assert.match(form, /ForEach\(this\.request\.fields\.slice\(this\.questionPage, this\.questionPage \+ 1\)[^]*?String\(this\.questionVersion\) \+ '\.' \+ String\(this\.questionPage\)/);
+  assert.match(stepper, /ForEach\(\[this\.activeQuestion!\][^]*?this\.questionBody\(question\)[^]*?this\.identity \+ '\.' \+ String\(this\.stepIndex\)/);
 });

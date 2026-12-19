@@ -23,5 +23,6 @@
   "done_dismissed": "無視しました",
   "done_muted": "ミュート済み",
   "done_superseded": "新しい項目に置き換え済み",
+  "done_aged_out": "更新がないためアーカイブ済み",
   "tomorrow": "明日"
 }

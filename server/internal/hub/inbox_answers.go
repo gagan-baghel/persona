@@ -91,6 +91,8 @@ type inboxAnswer struct {
 	body   []byte
 	shared bool // every manager asked answered with a 2xx, and so did the merge: others may have it
 
+	omitFolded bool // the tag belongs to this shape even when the listed items are identical
+
 	stamp uint64    // the generations it was fetched at (kept answers)
 	at    time.Time // and when that fetch began
 
@@ -309,12 +311,18 @@ func (h *Hub) mergedAnswer(r *http.Request, key string, ids []string, ask func(w
 		asked := withBody(r, nil) // a copy of r's headers
 		asked.Header.Del("If-None-Match")
 		ask(bw, asked, id)
+		if bw.busDecodeFailed {
+			return &inboxAnswer{status: bw.status, header: bw.header, body: bw.body.Bytes()}
+		}
 		ans := listAnswer{id: id, status: cmp.Or(bw.status, http.StatusOK), header: bw.header, body: bw.body.Bytes(), localize: bw.localize}
 		shared = shared && ans.ok()
 		answers = append(answers, ans)
 	}
 	writeMerged(out, key, answers)
-	a := &inboxAnswer{status: cmp.Or(out.status, http.StatusOK), header: out.header, body: out.body.Bytes()}
+	a := &inboxAnswer{
+		status: cmp.Or(out.status, http.StatusOK), header: out.header, body: out.body.Bytes(),
+		omitFolded: inboxOmitsFolded(r.URL.Query()),
+	}
 	a.shared = shared && a.status >= 200 && a.status < 300
 	return a
 }
@@ -353,10 +361,13 @@ func (c *inboxAnswers) write(w http.ResponseWriter, r *http.Request, a *inboxAns
 }
 
 // etag is a's tag: W/"i1-" and the first 128 bits of the SHA-256 of its bytes, but for the value of its top-level
-// as_of, in hex. Made once.
+// as_of, in hex. The omit-folded shape is part of the hash. Made once.
 func (a *inboxAnswer) etag() string {
 	a.tagOnce.Do(func() {
 		sum := sha256.New()
+		if a.omitFolded {
+			sum.Write([]byte("folded=omit\x00"))
+		}
 		if from, to, ok := topLevelValue(a.body, "as_of"); ok {
 			sum.Write(a.body[:from])
 			sum.Write(a.body[to:])

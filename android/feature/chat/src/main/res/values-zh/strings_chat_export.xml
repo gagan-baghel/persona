@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_export_select_messages">多选</string>
+    <string name="chat_export_select_all">全选</string>
+    <string name="chat_export_deselect_all">清空</string>
+    <string name="chat_export_include_questions">包含提问</string>
+    <string name="chat_export_include_questions_hint">把每条回答前面的提问一起带上</string>
+    <string name="chat_export_goes_with_answer">随回答一起</string>
+    <string name="chat_export_copy">复制</string>
+    <string name="chat_export_forward">转发</string>
+    <string name="chat_export_image">导出图片</string>
+    <string name="chat_export_select_limit">一次最多选择 %1$d 条消息。</string>
+    <string name="chat_export_copied_author">%1$s：</string>
+    <string name="chat_export_copied_one">已复制 1 条消息</string>
+    <string name="chat_export_copied_other">已复制 %1$d 条消息</string>
+    <string name="chat_export_copy_failed">没能复制这些消息</string>
+    <string name="chat_export_image_placeholder">[图片]</string>
+    <string name="chat_export_title">导出图片</string>
+    <string name="chat_export_title_and_date">标题和日期</string>
+    <string name="chat_export_page_of">第 %1$d 张，共 %2$d 张</string>
+    <string name="chat_export_page_label">第 %1$d 页</string>
+    <string name="chat_export_failed">无法生成图片</string>
+    <string name="chat_export_retry">再试一次</string>
+    <string name="chat_export_share">分享</string>
+    <string name="chat_export_share_count">分享 %1$d 张图片</string>
+    <string name="chat_export_brand">Persona</string>
+    <string name="chat_export_on">已开启</string>
+    <string name="chat_export_off">已关闭</string>
+    <string name="chat_export_generating">正在生成图片…</string>
+</resources>

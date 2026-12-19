@@ -2,14 +2,14 @@
 <resources>
     <string name="settings_about_commit">提交</string>
     <string name="settings_about_commit_unknown">未知</string>
-    <string name="settings_about_commit_copy">拷贝构建提交</string>
-    <string name="settings_about_commit_copied">已拷贝构建提交</string>
-    <string name="settings_developing_title">Developing Persona</string>
+    <string name="settings_about_commit_copy">复制构建提交</string>
+    <string name="settings_about_commit_copied">已复制构建提交</string>
+    <string name="settings_developing_title">正在开发 Persona</string>
     <string name="settings_developing_footer">记录本应用的日志、错误和能耗。数据仅保存在这台设备上，关闭后会删除。</string>
     <string name="settings_developing_recorded">已记录</string>
     <string name="settings_developing_recorded_since">开始于 %1$s · %2$s</string>
     <string name="settings_developing_export">导出诊断信息…</string>
-    <string name="settings_developing_off_title">关闭 Developing Persona？</string>
+    <string name="settings_developing_off_title">关闭「正在开发 Persona」？</string>
     <string name="settings_developing_off_text">这会删除已记录在这台设备上的诊断信息。如仍需要，请先导出。</string>
     <string name="settings_developing_export_first">先导出…</string>
     <string name="settings_developing_off_delete">关闭并删除</string>
@@ -27,5 +27,5 @@
     <string name="settings_developing_send_agent">发给 Agent…</string>
     <string name="settings_developing_share_failed">无法打开分享。压缩包仍保存在这台设备上，请重试。</string>
     <string name="settings_developing_retry">重试</string>
-    <string name="settings_developing_toggle_failed">无法更改 Developing Persona。原设置和记录仍然保留，请重试。</string>
+    <string name="settings_developing_toggle_failed">无法更改「正在开发 Persona」。原设置和记录仍然保留，请重试。</string>
 </resources>

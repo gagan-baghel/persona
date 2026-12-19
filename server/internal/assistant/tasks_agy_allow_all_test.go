@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -16,11 +18,16 @@ import (
 // the node starts it with --dangerously-skip-permissions (node/workagent.go); on the companion it passes explicit
 // bypassPermissions so runtime.js never falls back to settings.json ("default"). A mode the plan names stays.
 func TestPlannedAgyTaskAllowsAll(t *testing.T) {
-	for _, tc := range []struct{ name, permission, want string }{
-		{"unset", "", "bypassPermissions"},
-		{"named acceptEdits", "acceptEdits", "acceptEdits"},
-		{"named default", "default", "default"},
-		{"named plan", "plan", "plan"},
+	for _, tc := range []struct {
+		name        string
+		permission  string
+		want        string
+		wantRefused bool // an explicit plan is a read-only intent agy cannot enforce
+	}{
+		{"unset", "", "bypassPermissions", false},
+		{"named acceptEdits", "acceptEdits", "acceptEdits", false},
+		{"named default", "default", "default", false},
+		{"named plan", "plan", "plan", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -29,7 +36,11 @@ func TestPlannedAgyTaskAllowsAll(t *testing.T) {
 				setSettings(t, s, func(v *Settings) { v.DefaultPermissionMode = "auto" })
 				task := PlanTask{Title: "Fix login", Prompt: "Fix the login flow and add tests.", Machine: "box", Cwd: "/code/app", Launcher: "agy", Permission: tc.permission}
 				if _, err := s.toolTaskPlan(context.Background(), "agy-chat", readonlyTaskArgs(t, task)); err != nil {
-					t.Fatal(err)
+					if !tc.wantRefused {
+						t.Fatal(err)
+					}
+					assertReadonlyUnsupported(t, err) // permission:"plan" on agy is refused at plan resolution
+					return
 				}
 				synctest.Wait()
 				p := readonlyFeedPlan(t, s, "agy-chat")
@@ -58,9 +69,9 @@ func TestAgyAllowsAllWhenLauncherDiscoveryUnavailable(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			s, f := readonlyTaskService(t)
 			f.launcherList = nil // live launchersHere fails
-			s.models.zshrcMu.Lock()
-			s.models.zshrc = map[string][]proto.Launcher{"box": {{Name: "claude", Agent: "claude", Source: "path"}}}
-			s.models.zshrcMu.Unlock()
+			s.models().ModelsConfigState().ZshrcMu.Lock()
+			s.models().ModelsConfigState().Zshrc = map[string][]proto.Launcher{"box": {{Name: "claude", Agent: "claude", Source: "path"}}}
+			s.models().ModelsConfigState().ZshrcMu.Unlock()
 			task := PlanTask{Title: "Fix auth", Prompt: "Fix auth handling.", Machine: "box", Cwd: "/code/app", Launcher: "agy"}
 			if _, err := s.toolTaskPlan(context.Background(), "agy-slow-plan", readonlyTaskArgs(t, task)); err != nil {
 				t.Fatal(err)
@@ -135,8 +146,8 @@ func TestAgyAllowsAllWhenLauncherDiscoveryUnavailable(t *testing.T) {
 		}
 	})
 
-	t.Run("writable default vs readonly agy companion keeps readonly constraint only on readonly", func(t *testing.T) {
-		for _, readonly := range []bool{false, true} {
+	t.Run("writable agy companion keeps bypass and no readonly constraint; readonly agy refusal is covered by TestReadonlyAgyTaskStartsOnCompanion", func(t *testing.T) {
+		for _, readonly := range []bool{false} {
 			name := "writable"
 			if readonly {
 				name = "readonly"
@@ -184,7 +195,7 @@ func TestAgyAllowsAllWhenLauncherDiscoveryUnavailable(t *testing.T) {
 
 	t.Run("pending placement upgrades settled default permission to bypassPermissions on agy when caller left permission unset", func(t *testing.T) {
 		e := newPlacementTestEnv(t)
-		e.f.launcherList = append(e.f.launcherList, proto.Launcher{Name: "agy", Agent: "agy", Source: "agy", BuiltinCompanion: true})
+		e.f.Hub.(*fakeHub).launcherList = append(e.f.Hub.(*fakeHub).launcherList, proto.Launcher{Name: "agy", Agent: "agy", Source: "agy", BuiltinCompanion: true})
 		ctx := context.Background()
 		_ = e.doReq(http.MethodGet, "/api/v1/assistant/placement/pending", roleExtension, "sched-ext", "")
 		res, err := e.s.toolTaskPlan(ctx, "conv_pub", json.RawMessage(`{
@@ -218,7 +229,7 @@ func TestAgyAllowsAllWhenLauncherDiscoveryUnavailable(t *testing.T) {
 			t.Fatalf("assign = %d %s, want 200", rec.Code, rec.Body.String())
 		}
 		waitFor(t, "assigned agy task starts", func() bool {
-			return len(taskStartMachines(e.f.fakeHub)) == 1 && e.s.taskStarting.Load() == 0
+			return len(taskStartMachines(e.f.Hub.(*fakeHub))) == 1 && e.s.taskStarting.Load() == 0
 		})
 		updated, err := e.s.loadPlan(ctx, planID)
 		if err != nil {
@@ -227,9 +238,9 @@ func TestAgyAllowsAllWhenLauncherDiscoveryUnavailable(t *testing.T) {
 		if updated.Tasks[0].Permission != "bypassPermissions" {
 			t.Fatalf("placed permission = %q, want bypassPermissions", updated.Tasks[0].Permission)
 		}
-		e.f.fakeHub.mu.Lock()
-		starts := append([]map[string]any(nil), e.f.fakeHub.starts...)
-		e.f.fakeHub.mu.Unlock()
+		e.f.Hub.(*fakeHub).mu.Lock()
+		starts := append([]map[string]any(nil), e.f.Hub.(*fakeHub).starts...)
+		e.f.Hub.(*fakeHub).mu.Unlock()
 		if len(starts) != 1 || starts[0]["permission_mode"] != "bypassPermissions" {
 			t.Fatalf("placed start = %v, want permission_mode=bypassPermissions", starts)
 		}

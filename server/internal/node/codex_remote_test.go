@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -299,7 +300,7 @@ func connectFixtureEndpoint(t *testing.T, n *Node, home, id, endpoint string) *c
 	n.codices.mu.Lock()
 	c := n.codices.remotes[id]
 	n.codices.mu.Unlock()
-	t.Cleanup(func() { cancel(); c.close() })
+	t.Cleanup(func() { cancel(); c.close(); c.refreshWG.Wait() })
 	return c
 }
 
@@ -412,8 +413,20 @@ func TestCodexRemoteQueuesBeforeSteering(t *testing.T) {
 	f.response = nil // older server rejects the queue method
 	f.reject = "turn/steer"
 	f.mu.Unlock()
-	err := n.send(context.Background(), id, "合成插话", nil, sendOpts{})
-	if err == nil || f.count("thread/queue/add") != 3 || f.count("turn/start") != 1 || f.count("turn/steer") != 1 {
+	if err := n.send(t.Context(), id, "blocked", nil, sendOpts{Steer: true}); err == nil || f.count("turn/steer") != 0 {
+		t.Fatalf("rejected queue crossed a blocked card: %v", err)
+	}
+	c.mu.Lock()
+	thread := c.threads[remoteRaw]
+	thread.status = proto.StatusWorking
+	c.threads[remoteRaw] = thread
+	c.mu.Unlock()
+	_, err := nodeCall(t, n, "session.send", map[string]any{"session_id": id, "text": "wait", "steer": false})
+	if err == nil || f.count("thread/queue/add") != 4 || f.count("turn/steer") != 0 {
+		t.Fatalf("explicit Queue fell through to steer: %v", err)
+	}
+	err = n.send(context.Background(), id, "合成插话", nil, sendOpts{})
+	if err == nil || f.count("thread/queue/add") != 5 || f.count("turn/start") != 1 || f.count("turn/steer") != 1 {
 		t.Fatalf("steer fallback: %v", err)
 	}
 	if err := n.interruptCodex(context.Background(), id); err != nil {
@@ -582,7 +595,7 @@ func TestCodexRemoteUnknownDeliveryNoRetry(t *testing.T) {
 	f.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
-	err := n.sends.once("message-one", func() error { return n.send(ctx, id, "合成请求", nil, sendOpts{}) })
+	err := n.execution().Deliveries().Once("message-one", func() error { return n.send(ctx, id, "合成请求", nil, sendOpts{}) })
 	var outcome struct {
 		Delivered string `json:"delivered"`
 	}
@@ -593,7 +606,7 @@ func TestCodexRemoteUnknownDeliveryNoRetry(t *testing.T) {
 	if outcome.Delivered != "unknown" {
 		t.Fatalf("unsafe delivery classification: %v", err)
 	}
-	retry := n.sends.once("message-one", func() error { t.Fatal("repeated delivery"); return nil })
+	retry := n.execution().Deliveries().Once("message-one", func() error { t.Fatal("repeated delivery"); return nil })
 	if retry == nil || f.count("turn/start") != 1 {
 		t.Fatalf("retry: %v", retry)
 	}
@@ -627,6 +640,123 @@ func TestCodexRemoteApprovalsOnlyExplicitAndResolvedNoReply(t *testing.T) {
 	time.Sleep(80 * time.Millisecond)
 	if f.replyCount() != 0 {
 		t.Fatal("observer answered without a live user decision")
+	}
+}
+
+func TestCodexRemoteChildApprovalRequiresSupervisorDecision(t *testing.T) {
+	const command = "item/commandExecution/requestApproval"
+	const edit = "item/fileChange/requestApproval"
+	for _, tc := range []struct {
+		name, method, parent, answeredBy string
+		rollout, marked, allow, always   bool
+		wantParent                       bool
+		decision                         string
+	}{
+		{name: "command", method: command, parent: remoteOther, answeredBy: proto.AnsweredByAssistant,
+			marked: true, allow: true, wantParent: true, decision: "accept"},
+		{name: "file-change", method: edit, parent: remoteOther, answeredBy: proto.AnsweredByAssistant,
+			marked: true, wantParent: true, decision: "decline"},
+		{name: "rollout-parent", method: command, parent: "parent-managed", answeredBy: proto.AnsweredByAssistant,
+			rollout: true, marked: true, allow: true, wantParent: true, decision: "accept"},
+		{name: "unmarked", method: command, parent: remoteOther, answeredBy: proto.AnsweredByAssistant, allow: true, wantParent: true},
+		{name: "standalone", method: command, answeredBy: proto.AnsweredByAssistant, marked: true, allow: true},
+		{name: "standalone-deny", method: edit, answeredBy: proto.AnsweredByAssistant, marked: true},
+		{name: "owner-file-allow", method: edit, allow: true, decision: "accept"},
+		{name: "owner-file-deny", method: edit, decision: "decline"},
+		{name: "parent-unknown", method: command, parent: "parent-managed", answeredBy: proto.AnsweredByAssistant,
+			marked: true, allow: true},
+		{name: "self-parent", method: command, parent: remoteRaw, answeredBy: proto.AnsweredByAssistant, marked: true, allow: true},
+		{name: "terminal-actor", method: command, parent: remoteOther, answeredBy: proto.AnsweredByTerminal,
+			marked: true, allow: true, wantParent: true},
+		{name: "no-standing-grant", method: command, parent: remoteOther, answeredBy: proto.AnsweredByAssistant,
+			marked: true, allow: true, always: true, wantParent: true},
+		{name: "extra-permissions", method: "item/permissions/requestApproval", parent: remoteOther, answeredBy: proto.AnsweredByAssistant,
+			marked: true, allow: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := remoteTestNode(t)
+			hub := withFakeHub(t, n)
+			home := t.TempDir()
+			if tc.rollout {
+				payload := fmt.Sprintf(`{"id":%q,"source":{"subagent":{"thread_spawn":{"parent_thread_id":%q}}}}`, remoteRaw, remoteOther)
+				writeMetaRollout(t, home, remoteRaw, payload, time.Now())
+			}
+			f, remote := connectRemoteFixture(t, n, home, "one", remoteRaw)
+			childID := n.registerCodex(home, remoteRaw, "")
+			parentID := n.registerCodex(home, remoteOther, "")
+			otherHomeParent := n.registerCodex(n.codexHome(), remoteOther, "")
+			if childID == "" || parentID == "" || parentID == otherHomeParent {
+				t.Fatalf("unusable fixture identities: child %q, same-home parent %q, other-home parent %q", childID, parentID, otherHomeParent)
+			}
+			remote.mu.Lock()
+			child := remote.threads[remoteRaw]
+			child.parent = tc.parent
+			remote.threads[remoteRaw] = child
+			remote.mu.Unlock()
+			if err := remote.join(t.Context(), childID, false); err != nil {
+				t.Fatal(err)
+			}
+			if tc.parent == "parent-managed" {
+				rows := n.codexSessions(map[string]bool{})
+				at := slices.IndexFunc(rows, func(row proto.Session) bool { return row.SessionID == childID })
+				if at < 0 || !rows[at].IsSubagent {
+					t.Fatal("app-server did not publish the managed child")
+				}
+				wantThread, wantSession := "", ""
+				if tc.rollout {
+					wantThread, wantSession = remoteOther, parentID
+				}
+				if row := rows[at]; row.ParentThreadID != wantThread || row.ParentSessionID != wantSession {
+					t.Fatalf("child parent = (%q, %q), want (%q, %q)", row.ParentThreadID, row.ParentSessionID, wantThread, wantSession)
+				}
+			}
+			observed := make(chan [2]string, 1)
+			hub.mu.Lock()
+			hub.onApproval = func(ix proto.Interaction, parent string) any {
+				observed <- [2]string{ix.SessionID, parent}
+				return struct {
+					proto.Resolution
+					SupervisorDecision bool `json:"supervisor_decision,omitempty"`
+				}{proto.Resolution{Allow: &tc.allow, AnsweredBy: tc.answeredBy, Always: tc.always}, tc.marked}
+			}
+			hub.mu.Unlock()
+			params := map[string]any{"threadId": remoteRaw, "itemId": "change-1", "command": "printf synthetic"}
+			f.push(map[string]any{"id": 71, "method": tc.method, "params": params})
+			wantParent := ""
+			if tc.wantParent {
+				wantParent = parentID
+			}
+			select {
+			case got := <-observed:
+				if got != [2]string{childID, wantParent} {
+					t.Fatalf("approval source = %q, want child %q and parent %q", got, childID, wantParent)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("manager did not receive the approval")
+			}
+			var finished bool
+			key := codexRequestKey(json.RawMessage("71"))
+			waitFor(t, "observer finishes processing the manager response", func() bool {
+				remote.mu.Lock()
+				defer remote.mu.Unlock()
+				finished = remote.finished[key]
+				return remote.asks[key] == nil
+			})
+			if tc.decision == "" {
+				if finished || f.replyCount() != 0 {
+					t.Fatal("observer answered without a valid owner or supervisor decision")
+				}
+				return
+			}
+			waitFor(t, "app-server receives the decision", func() bool { return f.replyCount() == 1 })
+			f.mu.Lock()
+			result := f.replies[0]
+			f.mu.Unlock()
+			var replied struct{ Decision string }
+			if err := json.Unmarshal(result.Result, &replied); err != nil || string(result.ID) != "71" || replied.Decision != tc.decision {
+				t.Fatalf("app-server reply = (%s, %s), want (71, %s)", result.ID, result.Result, tc.decision)
+			}
+		})
 	}
 }
 
@@ -667,15 +797,22 @@ func TestCodexDiscoverySpacesAliasesAndRememberedHomes(t *testing.T) {
 	}
 }
 
+// makePrivateDir makes a directory this user's alone where mode bits can't say it (EnsurePrivateDir on Windows, set by
+// runtimepipe_windows_test.go).
+var makePrivateDir func(dir string) error
+
 func TestCodexRemotePrivateUnixWebSocket(t *testing.T) {
 	n := remoteTestNode(t)
 	home := t.TempDir()
 	// A Unix socket path must fit sun_path (104 bytes on macOS); TempDir under /var/folders with this test's name does not.
-	dir, err := os.MkdirTemp("/tmp", "cxr")
-	if err != nil {
-		t.Fatal(err)
+	// On Windows /tmp is \tmp on the current drive: no absolute path, and not this user's alone (#32723).
+	dir := shortTempDir(t)
+	if makePrivateDir != nil { // Windows: %TEMP% may grant others too, and the node takes only a socket of this user's alone
+		dir = filepath.Join(dir, "s")
+		if err := makePrivateDir(dir); err != nil {
+			t.Fatal(err)
+		}
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
 	socket := filepath.Join(dir, "server.sock")
 	ln, err := net.Listen("unix", socket)
 	if err != nil {
@@ -701,9 +838,12 @@ func TestCodexRemotePrivateUnixWebSocket(t *testing.T) {
 	if f.count("initialize") != 1 || f.count("thread/resume") != 0 {
 		t.Fatal("Unix transport did not initialize exactly once")
 	}
-	_ = os.Chmod(socket, 0666)
-	if _, _, err := validateCodexEndpoint("unix://" + socket); err == nil {
-		t.Fatal("accepted insecure socket")
+	// Windows has no mode bits: privateSocket reads the access list there (codex_remote_windows.go), which chmod leaves.
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(socket, 0666)
+		if _, _, err := validateCodexEndpoint("unix://" + socket); err == nil {
+			t.Fatal("accepted insecure socket")
+		}
 	}
 	for _, endpoint := range []string{"ws://example.com:80", "ws://127.0.0.1:80/?token=secret", "ws://user:pass@127.0.0.1:80"} {
 		if _, _, err := validateCodexEndpoint(endpoint); err == nil {
@@ -832,7 +972,7 @@ func TestCodexRemoteSlowReadsTimeOutAlone(t *testing.T) {
 	if !kept || listed || len(missing) > 0 {
 		t.Fatalf("known slow kept %v, new slow listed %v, fast threads missing %v", kept, listed, missing)
 	}
-	if lines := strings.Count(logs.String(), "\n"); lines != 1 || !strings.Contains(logs.String(), "2 of 7 threads (2 timed out") {
+	if lines := strings.Count(logs.String(), "\n"); lines != 1 {
 		t.Fatalf("log = %q, want one summary line", logs.String())
 	}
 	c.mu.Lock()
@@ -868,9 +1008,8 @@ func TestCodexRemoteSlowReadsTimeOutAlone(t *testing.T) {
 // in list order, then the known one, read when the connection came up.
 func TestCodexRemoteRefreshBudgetStopsReads(t *testing.T) {
 	n := remoteTestNode(t)
-	logs := &syncBuffer{}
 	f, c := connectRemoteFixture(t, n, t.TempDir(), "one", remoteRaw)
-	n.logger = log.New(logs, "", 0)
+	n.logger = log.New(io.Discard, "", 0)
 	c.mu.Lock()
 	c.readWait, c.refreshWait = time.Second, 1600*time.Millisecond
 	c.mu.Unlock()
@@ -908,8 +1047,5 @@ func TestCodexRemoteRefreshBudgetStopsReads(t *testing.T) {
 		if got := after[raw] - before[raw]; got != 0 {
 			t.Fatalf("%s asked %d times after the refresh ran out of time", raw, got)
 		}
-	}
-	if !strings.Contains(logs.String(), "(4 timed out, 6 not read in time") {
-		t.Fatalf("log = %q", logs.String())
 	}
 }

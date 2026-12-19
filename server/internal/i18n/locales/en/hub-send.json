@@ -1,6 +1,7 @@
 {
   "guard_need_id": "Sending to this session needs a message ID, so it isn’t sent twice after a dropped connection",
   "guard_no_record": "Couldn’t record the message ID, so nothing was sent to this session",
+  "invalid_steer": "Choose true or false for steer.",
   "lost_before": "The connection dropped while this message was being sent earlier",
   "lost_during": "The connection to the computer dropped while sending",
   "reserved_id": "This message ID is reserved for Persona. Send the message again.",

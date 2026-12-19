@@ -40,7 +40,7 @@ class InboxSaySomethingTest {
     @Test fun saySomethingSendsVersionZeroTrimsWordsAndClosesAfterSuccess() {
         val repository = FakeRepository(record("current", "Current"))
         show(repository)
-        rule.onNodeWithText("说一句").performClick()
+        rule.onNodeWithText("补充说明").performClick()
         rule.onNode(hasSetTextAction()).performTextReplacement(" 先问时间 ")
         rule.onNodeWithText("告诉 AI").performClick()
         rule.waitForIdle()
@@ -50,7 +50,7 @@ class InboxSaySomethingTest {
         assertEquals(SuggestionAction.Instruct, request.action)
         assertEquals("先问时间", request.text)
         assertTrue(request.clientId.isNotBlank())
-        assertEquals("已交给 AI，等它重新出建议", feedback.notices.single().message)
+        assertEquals("已交给 AI，正在重新生成建议", feedback.notices.single().message)
         assertEquals(FeedbackStyle.Success, feedback.notices.single().style)
         rule.onNodeWithText("告诉 AI").assertDoesNotExist()
     }
@@ -73,7 +73,7 @@ class InboxSaySomethingTest {
             if (calls++ == 0) throw IOException("offline") else SuggestionOutcome.Done
         }
         show(repository)
-        rule.onNodeWithText("说一句").performClick()
+        rule.onNodeWithText("补充说明").performClick()
         rule.onNode(hasSetTextAction()).performTextReplacement("先问时间")
         rule.onNodeWithText("告诉 AI").performClick()
         rule.waitForIdle()
@@ -118,13 +118,13 @@ class InboxSaySomethingTest {
         val repository = FakeRepository(record("current", "Current"))
         repository.answer = { throw CodedFailure(403, "answer_only") }
         show(repository)
-        rule.onNodeWithText("说一句").performClick()
+        rule.onNodeWithText("补充说明").performClick()
         rule.onNode(hasSetTextAction()).performTextReplacement("先问时间")
         rule.onNodeWithText("告诉 AI").performClick()
         rule.waitForIdle()
         assertEquals(1, feedback.failures)
         assertTrue(feedback.notices.isEmpty())
-        rule.onNodeWithText("说一句").assertDoesNotExist()
+        rule.onNodeWithText("补充说明").assertDoesNotExist()
         rule.onNodeWithText("告诉 AI").assertDoesNotExist()
     }
 
@@ -134,18 +134,18 @@ class InboxSaySomethingTest {
         rule.onNodeWithText("再试一次").performClick()
         rule.waitForIdle()
         assertEquals("请再试一次。", repository.requests.single().text)
-        rule.onNodeWithText("说一句").assertDoesNotExist()
+        rule.onNodeWithText("补充说明").assertDoesNotExist()
     }
 
     @Test fun aSuggestionCardHasNoSeparateSayOrRetryEntry() {
         show(FakeRepository(record("current", "Current", suggestion = InboxSuggestion(2, "reply", "好"))))
-        rule.onNodeWithText("说一句").assertDoesNotExist()
+        rule.onNodeWithText("补充说明").assertDoesNotExist()
         rule.onNodeWithText("再试一次").assertDoesNotExist()
     }
 
     @Test fun aDoneItemHasNoInstructionEntry() {
         show(FakeRepository(record("current", "Current", done = true)))
-        rule.onNodeWithText("说一句").assertDoesNotExist()
+        rule.onNodeWithText("补充说明").assertDoesNotExist()
         rule.onNodeWithText("再试一次").assertDoesNotExist()
     }
 

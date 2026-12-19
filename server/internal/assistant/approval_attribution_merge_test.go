@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -55,6 +57,13 @@ type ownerActionAttributionStore struct {
 	*ownerActionTestStore
 	*fleetMem
 }
+
+// It keeps the plan history and feed conversations production code finds by type assertion, which an ambiguous
+// selector would drop without a compile error.
+var (
+	_ planExecutionHistoryStore = (*ownerActionAttributionStore)(nil)
+	_ feedConversationStore     = (*ownerActionAttributionStore)(nil)
+)
 
 func (st *ownerActionAttributionStore) Setting(ctx context.Context, key string, out any) (bool, error) {
 	return st.ownerActionTestStore.Setting(ctx, key, out)
@@ -202,25 +211,16 @@ func TestRecoveredTerminalApprovalKeepsOutcomeAttribution(t *testing.T) {
 	}
 }
 
-type preparedAttributionStore struct {
-	*fleetMem
-	finishBy     []string
-	occurrenceBy []string
-}
-
-func (st *preparedAttributionStore) FinishInteraction(ctx context.Context, id, status string, r *proto.Resolution) error {
-	st.finishBy = append(st.finishBy, db.EndedBy(ctx))
-	return st.fleetMem.FinishInteraction(ctx, id, status, r)
-}
-
-func (st *preparedAttributionStore) FinishInteractionOccurrence(ctx context.Context, ix proto.Interaction, status string, r *proto.Resolution) (bool, bool, error) {
-	st.occurrenceBy = append(st.occurrenceBy, db.EndedBy(ctx))
-	return st.fleetMem.FinishInteractionOccurrence(ctx, ix, status, r)
-}
-
 func TestRecoveredLivePreparedApprovalRecordsCleared(t *testing.T) {
 	ft := newFleetTest(t)
-	st := &preparedAttributionStore{fleetMem: ft.st}
+	var finishBy, occurrenceBy []string // who ended each interaction, by each outcome write
+	st := &fleetOver{fleetMem: ft.st, finishInteraction: func(ctx context.Context, id, status string, r *proto.Resolution) error {
+		finishBy = append(finishBy, db.EndedBy(ctx))
+		return ft.st.FinishInteraction(ctx, id, status, r)
+	}, finishOccurrence: func(ctx context.Context, ix proto.Interaction, status string, r *proto.Resolution) (bool, bool, error) {
+		occurrenceBy = append(occurrenceBy, db.EndedBy(ctx))
+		return ft.st.FinishInteractionOccurrence(ctx, ix, status, r)
+	}}
 	ft.s.setStore(func() Store { return st })
 	preparedTestConversation(ft)
 	ix := detachedTestCard("ix_recovery_live_prepared_attribution")
@@ -249,7 +249,7 @@ func TestRecoveredLivePreparedApprovalRecordsCleared(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := st.endedAs(ix.ID); got != db.EndedByCleared {
-		t.Fatalf("live prepared recovery recorded ended_by %q, want %q; finish calls %q, occurrence calls %q", got, db.EndedByCleared, st.finishBy, st.occurrenceBy)
+		t.Fatalf("live prepared recovery recorded ended_by %q, want %q; finish calls %q, occurrence calls %q", got, db.EndedByCleared, finishBy, occurrenceBy)
 	}
 	select {
 	case <-done:
@@ -273,19 +273,13 @@ func TestRecoveredOutcomePreservesExistingDismissReason(t *testing.T) {
 	}
 }
 
-type codexAttributionStore struct {
-	*fleetMem
-	occurrenceEndedBy []string
-}
-
-func (st *codexAttributionStore) FinishInteractionOccurrence(ctx context.Context, ix proto.Interaction, status string, r *proto.Resolution) (bool, bool, error) {
-	st.occurrenceEndedBy = append(st.occurrenceEndedBy, db.EndedBy(ctx))
-	return st.fleetMem.FinishInteractionOccurrence(ctx, ix, status, r)
-}
-
 func TestCodexSameIDReplacementRecordsCleared(t *testing.T) {
 	ft := newFleetTest(t)
-	st := &codexAttributionStore{fleetMem: ft.st}
+	var occurrenceEndedBy []string // who ended each occurrence written
+	st := &fleetOver{fleetMem: ft.st, finishOccurrence: func(ctx context.Context, ix proto.Interaction, status string, r *proto.Resolution) (bool, bool, error) {
+		occurrenceEndedBy = append(occurrenceEndedBy, db.EndedBy(ctx))
+		return ft.st.FinishInteractionOccurrence(ctx, ix, status, r)
+	}}
 	ft.s.setStore(func() Store { return st })
 	first := proto.Interaction{ID: "ix_codex_same_id", MachineID: "mac", SessionID: "s1", Kind: proto.IxPermission, OutwardWrite: true, CreatedAt: time.Now().UTC()}
 	raw, err := json.Marshal(map[string]any{"interactions": []proto.Interaction{first}})
@@ -300,7 +294,7 @@ func TestCodexSameIDReplacementRecordsCleared(t *testing.T) {
 		t.Fatal(err)
 	}
 	ft.s.syncCodexInteractions("mac", raw)
-	if len(st.occurrenceEndedBy) != 1 || st.occurrenceEndedBy[0] != db.EndedByCleared {
-		t.Fatalf("same-ID Codex replacement recorded ended_by %v, want [%s]", st.occurrenceEndedBy, db.EndedByCleared)
+	if len(occurrenceEndedBy) != 1 || occurrenceEndedBy[0] != db.EndedByCleared {
+		t.Fatalf("same-ID Codex replacement recorded ended_by %v, want [%s]", occurrenceEndedBy, db.EndedByCleared)
 	}
 }

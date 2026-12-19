@@ -1,9 +1,8 @@
 // A subagent's report, folded to one line until the reader opens it (#6381): its first heading, or its first words.
 // The reader's choice is kept per card in the browser (`report:<id>`), so a reload shows it as they left it.
 import { useState } from "react";
-import { t } from "../../i18n";
 import { cx } from "../../ui/atoms";
-import { Icon } from "../../ui/icons";
+import { DisclosureButton } from "../../ui/Disclosure";
 
 /** How much of the report's first line the folded card shows. */
 const FOLDED_CHARS = 80;
@@ -77,13 +76,14 @@ export interface FoldedReportProps {
   children: React.ReactNode;
   /** Controlled open state; skips browser localStorage persistence when supplied. */
   open?: boolean;
-  /** Receives the next open state when the reader clicks Expand or Collapse. */
+  /** Receives the next open state when the reader clicks Show full text or Show less. */
   onOpenChange?: (open: boolean) => void;
   /** Optional persistence adapter for uncontrolled mode; defaults to browser localStorage. */
   storage?: ReportOpenStorage;
 }
 
-/** A report, one line folded with "Expand" after it; open, the whole text (drawn by `children`) and "Collapse". */
+/** A report, one line folded with the shared fold's "Show full text" under it (DESIGN_SYSTEM 3.10.1); open, the whole
+ *  text (drawn by `children`) and "Show less". */
 export function FoldedReport(props: FoldedReportProps) {
   if (props.open !== undefined) {
     return <FoldedReportView {...props} open={props.open} onToggle={() => props.onOpenChange?.(!props.open)} />;
@@ -101,20 +101,8 @@ function FoldedReportView({ text, className, open, onToggle, children }: { text:
   if (!line) return null;
   return (
     <div className={cx("flex min-w-0 flex-col gap-1", className)} data-report={open ? "open" : "folded"}>
-      {open ? (
-        children
-      ) : (
-        <button type="button" onClick={onToggle} aria-expanded={false} className="flex min-w-0 items-baseline gap-2 text-left" data-report-line>
-          <span className="min-w-0 flex-1 truncate text-ink">{line}</span>
-          <span className="shrink-0 text-[12px] font-medium whitespace-nowrap text-accent-ink">{t("chat-report.expand")}</span>
-        </button>
-      )}
-      {open && (
-        <button type="button" onClick={onToggle} aria-expanded className="flex w-fit items-center gap-1 text-[12px] font-medium whitespace-nowrap text-accent-ink" data-report-collapse>
-          <Icon name="up" size={12} />
-          {t("chat-report.collapse")}
-        </button>
-      )}
+      {open ? children : <p className="min-w-0 truncate text-ink" data-report-line>{line}</p>}
+      <DisclosureButton kind="full" open={open} onToggle={onToggle} className="self-start" testId="report-toggle" />
     </div>
   );
 }

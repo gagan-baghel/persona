@@ -196,7 +196,7 @@ func TestRuntimeModes(t *testing.T) {
 	waitFor(t, "listed", func() bool { _, ok := listed(t, n)["session-m2"]; return ok })
 	_, err := nodeCall(t, n, "session.modes", map[string]any{"session_id": "session-m2", "effort": "high"})
 	var re *rpc.Error
-	if !errors.As(err, &re) || re.Code != "unsupported" || len(dsh.got("session.modes")) != 0 {
+	if !errors.As(err, &re) || re.Code != proto.CodeModesUnsupported || len(dsh.got("session.modes")) != 0 {
 		t.Fatalf("a runtime without modes: %v", err)
 	}
 }
@@ -341,7 +341,7 @@ func TestEngineRuntimeAnExtensionsResumeOfAnUnlistedAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	work := mkdir(t, filepath.Join(n.home, "errands"))
-	charts := mkdir(t, filepath.Join(identity.HealthDir(n.home), "charts"))
+	charts := mkdir(t, filepath.Join(identity.HealthDir(n.home), "work", "charts"))
 	host := dialRuntime(t, n, paseoEngineHello())
 	host.answer = func(method string, params json.RawMessage) (any, error) {
 		var p struct {
@@ -626,5 +626,123 @@ func TestRuntimeLauncherCheckFailsOnACLIErrorLine(t *testing.T) {
 	host.mu.Unlock()
 	if result := n.launcherCheck(context.Background(), "paseo-claude"); !result.OK || result.Answer != "OK" {
 		t.Fatalf("an answer failed the check: %+v", result)
+	}
+}
+
+func TestRuntimeManualQuotaRefreshFlagIsForwarded(t *testing.T) {
+	n, _ := runtimeNode(t)
+	hello := paseoEngineHello()
+	hello["caps"].(map[string]any)["check"] = true
+	host := dialRuntime(t, n, hello)
+	enablePaseo(n)
+	var refresh bool
+	host.mu.Lock()
+	host.answer = func(_ string, raw json.RawMessage) (any, error) {
+		var p struct {
+			Refresh bool `json:"refresh_quota"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		refresh = p.Refresh
+		return proto.LauncherCheck{OK: true, Model: "opus", Answer: "ok"}, nil
+	}
+	host.mu.Unlock()
+	if _, err := nodeCall(t, n, "launchers.check", map[string]any{"name": "paseo-claude", "model": "opus", "refresh_quota": true}); err != nil {
+		t.Fatal(err)
+	}
+	if !refresh {
+		t.Fatal("explicit quota refresh was not forwarded to the runtime")
+	}
+}
+
+func TestRuntimeLauncherPromptOptionalPreservedOnHelloLauncher(t *testing.T) {
+	n, _ := runtimeNode(t)
+	h := paseoEngineHello()
+	h["launcher"] = "paseo-codex"
+	h["launcher_model"] = "GPT-Override"
+	h["launchers"] = []map[string]any{
+		{"name": "paseo-claude", "agent": "claude"},
+		{"name": "paseo-codex", "agent": "codex", "model": "GPT", "prompt_optional": true, "auto_accept": true},
+	}
+	dialRuntime(t, n, h)
+	enablePaseo(n)
+
+	raw, err := nodeCall(t, n, "launchers.list", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res struct {
+		Launchers []proto.Launcher `json:"launchers"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, l := range res.Launchers {
+		if l.Source == "paseo" && l.Name == "paseo-codex" {
+			found = true
+			if !l.PromptOptional || !l.AutoAccept || l.Model != "GPT-Override" || l.Agent != "codex" {
+				t.Fatalf("paseo-codex launcher = %+v, want PromptOptional=true AutoAccept=true Model=GPT-Override Agent=codex", l)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("paseo-codex missing from launchers.list: %s", raw)
+	}
+}
+
+func TestCleanLaunchersDropsEmptyEfforts(t *testing.T) {
+	got := cleanLaunchers([]runtimeLauncher{{
+		Name:  "paseo-claude",
+		Agent: "claude",
+		Models: []proto.AgentModel{{
+			ID:      "claude-opus-5-5",
+			Efforts: []string{"", "low", "", "high", "turbo"},
+		}},
+	}})
+	if len(got) != 1 || len(got[0].Models) != 1 {
+		t.Fatalf("cleanLaunchers = %+v, want 1 launcher with 1 model", got)
+	}
+	want := []string{"low", "high"}
+	if gotEfforts := got[0].Models[0].Efforts; len(gotEfforts) != len(want) || gotEfforts[0] != want[0] || gotEfforts[1] != want[1] {
+		t.Fatalf("cleaned efforts = %q, want %q", gotEfforts, want)
+	}
+}
+
+func TestLiveRuntimeModelsHandlesNonIdentifierLauncherNameWithoutPanic(t *testing.T) {
+	n, _ := runtimeNode(t)
+	h := paseoEngineHello()
+	h["caps"].(map[string]any)["models"] = true
+	host := dialRuntime(t, n, h)
+	enablePaseo(n)
+
+	host.mu.Lock()
+	host.answer = func(method string, _ json.RawMessage) (any, error) {
+		if method == "launchers.models" {
+			return proto.LauncherModels{
+				Models: []proto.AgentModel{
+					{ID: "m1", Name: "Model 1", Efforts: []string{"", "low", "high", "turbo"}},
+					{ID: "", Name: "dropped"},
+				},
+			}, nil
+		}
+		return map[string]any{"ok": true}, nil
+	}
+	host.mu.Unlock()
+
+	rc := n.runtimeOf("paseo-claude")
+	if rc == nil {
+		t.Fatal("missing paseo runtime connection")
+	}
+	got, err := n.liveRuntimeModels(context.Background(), rc, "bad name!", "bad name!", false, proto.LauncherModels{Agent: "paseo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Agent != "paseo" || len(got.Models) != 1 || got.Models[0].ID != "m1" {
+		t.Fatalf("models = %+v, want agent=paseo and single m1 model", got)
+	}
+	if e := got.Models[0].Efforts; len(e) != 2 || e[0] != "low" || e[1] != "high" {
+		t.Fatalf("efforts = %q, want [low high]", e)
 	}
 }

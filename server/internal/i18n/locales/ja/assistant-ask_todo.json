@@ -9,7 +9,15 @@
   "overdue_title": "期限を過ぎても判断待ちです",
   "option_recommended_default": "おすすめ · {when} までに返信がなければこれで進めます",
   "option_recommended_irreversible": "おすすめ · 期限 {when}（取り消せないため自動では実行しません）",
-  "followup_title": "Persona が対応しなかった回答を確認する",
+  "followup_title": "Personaが対応しなかった回答を確認する",
+  "followup_title_question": "Personaが回答を未処理のままです：{question}",
   "followup_reviewed": "確認済み",
-  "followup_details": "会話を開いて元の回答を確認し、今後の対応を Persona に伝えてください。{link}"
+  "followup_chat": "チャット：{chat}",
+  "followup_chat_unnamed": "新しいチャット",
+  "followup_question": "元の質問：{question}",
+  "followup_answer": "あなたの回答：{answer}",
+  "followup_reason_no_reply": "理由：1回再試行しましたが、チャットから返信も操作もありませんでした。",
+  "followup_reason_read_only": "理由：1回再試行しましたが、チャットは情報を確認しただけで、操作も返信も行いませんでした。",
+  "followup_reason_reply_error": "理由：1回再試行しましたが、チャットの返信が途中で失敗または途切れ、対応を完了できませんでした。",
+  "followup_details": "チャットを開いて対応が必要か確認し、今後の対応をPersonaに伝えてください。確認後は「確認済み」を選んでこのToDoを閉じられます。"
 }

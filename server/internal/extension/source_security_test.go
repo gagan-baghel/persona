@@ -372,7 +372,7 @@ func TestPackageIconAndFingerprintAcceptRootDotEntriesAndSymlinks(t *testing.T) 
 	if err := os.Symlink("..", filepath.Join(pkgDir, "sub", "root")); err != nil {
 		t.Fatal(err)
 	}
-	if fp, err := packageFingerprint(pkgDir); err != nil || fp == "" {
+	if fp, err := packageFingerprint(pkgDir, nil); err != nil || fp == "" {
 		t.Fatalf("packageFingerprint rejected in-package root symlinks: fp=%q err=%v", fp, err)
 	}
 }

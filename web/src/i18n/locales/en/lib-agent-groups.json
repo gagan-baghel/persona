@@ -2,6 +2,8 @@
   "by_highlights": "Highlights",
   "by_machine": "By machine",
   "by_repo": "By repo",
+  "by_code_projects": "Code projects",
+  "seg_code_projects": "Projects",
   "by_project": "By project",
   "by_state": "By status",
   "by_todo": "By to-do",

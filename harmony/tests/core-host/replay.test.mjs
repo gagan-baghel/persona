@@ -20,8 +20,8 @@ import { Command, Record, ReplayedChat, at, frame, handleField, helperPath, hex,
 // The same values as `samples()` in the helper, written by hand here and built in Rust there. Neither side is
 // generated from the other, and neither comes from the codec under test.
 const sampleSnapshot = {items_json: '[{"id":"s#0","text":"snapshot é ✓ 🌍"}]', history: 'snapshot-history', covered: 4294967303, has_more: true, loaded_once: false};
-const sampleBatch = {items_json: '[{"id":"b#0"}]', history: 'batch-history', from_seq: -3, to_seq: 8589934597, backlog: true, has_more: false, more_after: false};
-const sampleBareBatch = {items_json: '[]', history: null, from_seq: null, to_seq: null, backlog: false, has_more: null, more_after: true};
+const sampleBatch = {items_json: '[{"id":"b#0"}]', history: 'batch-history', from_seq: -3, to_seq: 8589934597, committed_to_seq: 4294967299, backlog: true, has_more: false, more_after: false};
+const sampleBareBatch = {items_json: '[]', history: null, from_seq: null, to_seq: null, committed_to_seq: null, backlog: false, has_more: null, more_after: true};
 const sampleInsert = {kind: 'insert', index: 258, id: '7#1', json: '{"id":"7#1","kind":"text"}'};
 const sampleUpdate = {kind: 'update', index: 65537, id: '7#2', json: '{"id":"7#2","text":"new"}'};
 const sampleRange = {kind: 'fetch_range', fold_id: 'fold:3#0', from_seq: 2, through_seq: 8589934600};
@@ -36,8 +36,8 @@ const expectedSamples = {
   'ChatEvent.latest': {kind: 'latest', batch: sampleBatch},
   'ChatEvent.pushed': {kind: 'pushed', batch: sampleBareBatch},
   'ChatEvent.after': {kind: 'after', batch: sampleBatch},
-  'ChatEvent.reloaded': {kind: 'reloaded', items_json: '[{"id":"r#0"}]', history: 'reloaded-history', to_seq: 77, has_more: true},
-  'ChatEvent.reloaded_bare': {kind: 'reloaded', items_json: '[]', history: null, to_seq: null, has_more: false},
+  'ChatEvent.reloaded': {kind: 'reloaded', items_json: '[{"id":"r#0"}]', history: 'reloaded-history', to_seq: 77, committed_to_seq: 71, has_more: true},
+  'ChatEvent.reloaded_bare': {kind: 'reloaded', items_json: '[]', history: null, to_seq: null, committed_to_seq: null, has_more: false},
   'ChatEvent.older': {kind: 'older', items_json: '[{"id":"o#0"}]', has_more: true},
   'ChatEvent.range': {kind: 'range', fold_id: null, items_json: '[{"id":"g#0"}]', more: false},
   'ChatEvent.reconnected': {kind: 'reconnected'},
@@ -134,7 +134,7 @@ test('request projection retains keyed fold identity without changing the legacy
 });
 function batch(event) {
   return {items_json: JSON.stringify(event.items ?? []), history: event.history ?? null, from_seq: event.from_seq ?? null,
-    to_seq: event.to_seq ?? null, backlog: event.backlog === true, has_more: event.has_more ?? null, more_after: event.more_after === true};
+    to_seq: event.to_seq ?? null, committed_to_seq: event.committed_to_seq ?? null, backlog: event.backlog === true, has_more: event.has_more ?? null, more_after: event.more_after === true};
 }
 function eventAction(event, chat) {
   const items_json = JSON.stringify(event.items ?? []);
@@ -144,7 +144,7 @@ function eventAction(event, chat) {
     case 'ws_items': return {kind: 'chat', chat, event: {kind: 'pushed', batch: batch(event)}};
     case 'http_after': return {kind: 'chat', chat, event: {kind: 'after', batch: batch(event)}};
     case 'http_reload': return {kind: 'chat', chat, event: {kind: 'reloaded', items_json, history: event.history ?? null,
-      to_seq: event.to_seq ?? null, has_more: event.has_more === true}};
+      to_seq: event.to_seq ?? null, committed_to_seq: event.committed_to_seq ?? null, has_more: event.has_more === true}};
     case 'http_older': return {kind: 'chat', chat, event: {kind: 'older', items_json, has_more: event.has_more === true}};
     case 'http_range': return {kind: 'chat', chat, event: {kind: 'range', fold_id: null, items_json, more: event.more === true}};
     case 'reconnect': return {kind: 'chat', chat, event: {kind: 'reconnected'}};
@@ -214,7 +214,7 @@ test('a repeated item is one Update, and a closed handle stays closed', {timeout
   await replay.dispatch({kind: 'open_chat', chat, snapshot: {items_json: item('old'), history: 'h', covered: 1, has_more: false, loaded_once: true}});
   await replay.settle();
   await replay.dispatch({kind: 'chat', chat, event: {kind: 'pushed', batch: {items_json: item('newest'), history: 'h', from_seq: 0,
-    to_seq: 1, backlog: false, has_more: null, more_after: false}}});
+    to_seq: 1, committed_to_seq: null, backlog: false, has_more: null, more_after: false}}});
   const {patch} = await replay.settle();
   assert.equal(patch.ops.length, 1);
   assert.equal(patch.ops[0].kind, 'update');

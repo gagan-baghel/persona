@@ -31,8 +31,8 @@
     <string name="settings_providers_hidden_note">只是在 Persona 里不显示，~/.zshrc 没有改。点进去可以恢复。</string>
     <string name="settings_providers_list_sep">、</string>
     <string name="settings_providers_api_tag">API</string>
-    <string name="settings_providers_delete">删除启动器</string>
-    <string name="settings_providers_delete_title">删除启动器「%1$s」？</string>
+    <string name="settings_providers_delete">删除供应商</string>
+    <string name="settings_providers_delete_title">删除供应商「%1$s」？</string>
     <string name="settings_providers_delete_text">hub 里存的 Key 也一起删掉，不能恢复。</string>
     <string name="settings_providers_hide">隐藏</string>
     <string name="settings_providers_hide_long">在 Persona 里隐藏</string>

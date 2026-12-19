@@ -1,0 +1,44 @@
+{
+  "string": [
+    {
+      "name": "relay_waiting",
+      "value": "其他对话转来的消息 · {count} 条待送达"
+    },
+    {
+      "name": "relay_deliver",
+      "value": "立即送达"
+    },
+    {
+      "name": "relay_deliver_label",
+      "value": "立即送达其他对话转来的待送达消息"
+    },
+    {
+      "name": "relay_delivering",
+      "value": "正在加入队列…"
+    },
+    {
+      "name": "relay_arrives_later",
+      "value": "随下一条消息或到预定时间送达"
+    },
+    {
+      "name": "relay_queued",
+      "value": "已加入投递队列 · {count} 条"
+    },
+    {
+      "name": "relay_empty",
+      "value": "没有待送达的消息。"
+    },
+    {
+      "name": "relay_denied",
+      "value": "仅主人可以送达这些消息。"
+    },
+    {
+      "name": "relay_failed",
+      "value": "未能加入投递队列。请检查对话后重试。"
+    },
+    {
+      "name": "relay_unknown",
+      "value": "未能确认投递结果。重试前请查看队列。"
+    }
+  ]
+}

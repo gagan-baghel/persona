@@ -35,7 +35,7 @@ vi.mock("../ui/atoms", async (original) => ({ ...(await original<typeof import("
 
 import { t } from "../i18n";
 import { loadPages } from "../lib/lazy-page";
-import { Settings } from "./Settings";
+import { SettingsV2Shell as Settings } from "./settings-v2/SettingsV2Shell";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement;

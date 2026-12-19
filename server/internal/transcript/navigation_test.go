@@ -130,3 +130,40 @@ func TestNavigationColdCodexCompactionAndDuplicateItems(t *testing.T) {
 		t.Fatalf("Codex context window %+v, %v", win, err)
 	}
 }
+
+func TestNavigationColdClaudeWithdrawnPreserved(t *testing.T) {
+	old := windowBytes
+	windowBytes = 512
+	t.Cleanup(func() { windowBytes = old })
+	path := filepath.Join(t.TempDir(), "withdrawn.jsonl")
+	var rows strings.Builder
+	fmt.Fprintln(&rows, `{"type":"user","uuid":"u1","message":{"role":"user","content":"First question"}}`)
+	fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":[{"type":"text","text":"First reply."}]}}`)
+	fmt.Fprintln(&rows, `{"type":"user","uuid":"u2","parentUuid":"a1","message":{"role":"user","content":"Taken back question"}}`)
+	fmt.Fprintln(&rows, `{"type":"user","uuid":"u3","parentUuid":"a1","message":{"role":"user","content":"Resent question"}}`)
+	fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a3","parentUuid":"u3","message":{"role":"assistant","content":[{"type":"text","text":"Resent reply."}]}}`)
+	for i := 0; i < 80; i++ {
+		fmt.Fprintln(&rows, `{"type":"unknown","text":"`+strings.Repeat("filler ", 30)+`"}`)
+	}
+	fmt.Fprintln(&rows, `{"type":"user","uuid":"u4","parentUuid":"a3","message":{"role":"user","content":"Latest question"}}`)
+	if err := os.WriteFile(path, []byte(rows.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f := NewFile(path)
+	if _, err := f.Refresh(); err != nil || f.base <= 5 {
+		t.Fatalf("cold fixture: base %d, %v", f.base, err)
+	}
+	win, err := f.ItemsWindow(t.Context(), proto.ItemsWindowRequest{FromSeq: 1, ThroughSeq: 5})
+	if err != nil {
+		t.Fatalf("ItemsWindow: %v", err)
+	}
+	if len(win.Items) != 5 {
+		t.Fatalf("ItemsWindow returned %d items, want 5: %+v", len(win.Items), win.Items)
+	}
+	for _, it := range win.Items {
+		want := uuidOf(it.ID) == "u2"
+		if it.Withdrawn != want {
+			t.Fatalf("item %s Withdrawn=%v, want %v", it.ID, it.Withdrawn, want)
+		}
+	}
+}

@@ -154,6 +154,12 @@ func (d *Direct) openFlow(s *Session, parent *transport) UDPReady {
 	if parent.tls == nil {
 		return UDPReady{Unavailable: "relay"}
 	}
+	s.mu.Lock()
+	dead := s.ended || parent.dead
+	s.mu.Unlock()
+	if dead {
+		return UDPReady{Unavailable: "udp"}
+	}
 	var id [8]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return UDPReady{Unavailable: "udp"}
@@ -171,7 +177,7 @@ func (d *Direct) openFlow(s *Session, parent *transport) UDPReady {
 		out: &udpSealer{aead: keys.toPhone, iv: keys.ivPhone, flow: id}}
 	f.heard.Store(time.Now().UnixNano())
 	d.mu.Lock()
-	if d.udpPort == 0 {
+	if d.udpPort == 0 || d.sessions[tokenKey(s.token)] != s {
 		d.mu.Unlock()
 		return UDPReady{Unavailable: "udp"}
 	}
@@ -194,6 +200,13 @@ func (d *Direct) openFlow(s *Session, parent *transport) UDPReady {
 	d.flows[id] = f
 	port := d.udpPort
 	d.mu.Unlock()
+	s.mu.Lock()
+	dead = s.ended || parent.dead
+	s.mu.Unlock()
+	if dead {
+		f.close()
+		return UDPReady{Unavailable: "udp"}
+	}
 	for _, g := range stale {
 		g.closeTransport()
 	}
@@ -419,9 +432,13 @@ func (s *Session) udpMessage(t *transport, f *udpFlow, kind byte, b []byte) {
 		}
 		var resumed []byte
 		s.mu.Lock()
+		if t.dead || s.ended {
+			s.mu.Unlock()
+			return
+		}
 		for id, off := range want {
 			ch := s.chans[id]
-			if ch == nil || ch.finished || !ch.video() || t.dead {
+			if ch == nil || ch.finished || !ch.video() {
 				continue // RFB never rides UDP
 			}
 			if !s.movePhoneLocked(ch, t, off) {
@@ -539,6 +556,7 @@ func (s *Session) dropFramesLocked(ch *channel, reason string) {
 		ch.buf = append(ch.buf, m...)
 	}
 	s.logf("screenlink: %s: %d bytes dropped for a keyframe", reason, dropped)
+	s.cond.Broadcast()
 	go ch.upstream.inject(ch, keyframeRequest)
 }
 
@@ -592,9 +610,32 @@ func (s *Session) udpLoop(t *transport) {
 	}
 }
 
-// probeDue is when t's next tail probe goes, if one is owed: video sent and not all acknowledged.
+// probeMessageLocked is the newest sent message still in ch's buffer, with its offset, for a tail probe.
+func probeMessageLocked(ch *channel) (uint64, []byte, bool) {
+	end := ch.base + uint64(len(ch.buf))
+	limit := min(ch.sent, end)
+	for i := len(ch.marks) - 1; i >= 0; i-- {
+		off := ch.marks[i].off
+		if off < ch.base || off >= limit {
+			continue
+		}
+		next := end
+		if i+1 < len(ch.marks) {
+			next = min(ch.marks[i+1].off, end)
+		}
+		if next > off {
+			return off, ch.buf[off-ch.base : next-ch.base], true
+		}
+	}
+	return 0, nil, false
+}
+
+// probeDue is when t's next tail probe goes, if one is owed: a sent message boundary is still unacknowledged.
 func (s *Session) probeDue(t *transport, ch *channel) (time.Time, bool) {
 	if ch == nil || ch.active != t || ch.finished || ch.sent <= ch.base || t.sentAt.IsZero() {
+		return time.Time{}, false
+	}
+	if _, _, ok := probeMessageLocked(ch); !ok {
 		return time.Time{}, false
 	}
 	return t.sentAt.Add(min(udpProbeAfter<<min(t.probes, 8), udpProbeMax)), true
@@ -691,13 +732,7 @@ func (s *Session) nextUDPLocked(t *transport) (udpJob, bool) {
 	}
 	if due, ok := s.probeDue(t, ch); ok && !time.Now().Before(due) {
 		// Tail probe: the newest message sent, its last data shard again.
-		var last uint64
-		for _, mk := range ch.marks {
-			if mk.off < ch.sent && mk.off >= ch.base {
-				last = mk.off
-			}
-		}
-		if msg := messageLocked(ch, last); msg != nil {
+		if last, msg, ok := probeMessageLocked(ch); ok {
 			t.sentAt = time.Now()
 			t.probes++
 			blocks := udpBlocks(len(msg))

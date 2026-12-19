@@ -1,0 +1,58 @@
+{
+  "ghostty": {
+    "tag": "vt-1.0.2",
+    "commit": "573c4a21e02311ae87844af26b6a7a179f82858e",
+    "version": "1.0.2",
+    "source": {
+      "url": "https://github.com/ghostty-org/ghostty/archive/refs/tags/vt-1.0.2.tar.gz",
+      "sha256": "c5c138c4a5673999b6678a4c7b48791c195ea86376cbb2221460a826eeaa16fc",
+      "size": 40294103
+    },
+    "deps": {
+      "url": "https://release.files.ghostty.org/libghostty-vt/1.0.2/libghostty-vt-1.0.2-deps.tar.gz",
+      "sha256": "c56156dbea82fdf71f13bf0d704cdf4393b6a04208d7f9691e0d7f60c7f9ca4d",
+      "size": 5865305
+    }
+  },
+  "zig": {
+    "version": "0.17.0",
+    "index": "https://ziglang.org/download/index.json",
+    "hosts": {
+      "aarch64-macos": {
+        "url": "https://ziglang.org/download/0.17.0/zig-aarch64-macos-0.17.0.tar.xz",
+        "sha256": "b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a",
+        "size": 53985220
+      },
+      "x86_64-macos": {
+        "url": "https://ziglang.org/download/0.17.0/zig-x86_64-macos-0.17.0.tar.xz",
+        "sha256": "4f9a1c5269aa17ebda5e6d3c2b89d6cbf36f7d2b22a0306e9ab98f25f95529c6",
+        "size": 59317572
+      },
+      "x86_64-linux": {
+        "url": "https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz",
+        "sha256": "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026",
+        "size": 57332648
+      },
+      "aarch64-linux": {
+        "url": "https://ziglang.org/download/0.17.0/zig-aarch64-linux-0.17.0.tar.xz",
+        "sha256": "9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8",
+        "size": 52877280
+      },
+      "x86_64-windows": {
+        "url": "https://ziglang.org/download/0.17.0/zig-x86_64-windows-0.17.0.zip",
+        "sha256": "b5663f69581dcf391293fbf16c06cb80d81d806545ce618b4d0bab7f0eb8c428",
+        "size": 100268137
+      }
+    }
+  },
+  "android": {
+    "version": "29.0.14206865",
+    "api": 30
+  },
+  "defaults": {
+    "optimize": "ReleaseSmall",
+    "simd": false,
+    "strip": true,
+    "jobs": 2
+  }
+}

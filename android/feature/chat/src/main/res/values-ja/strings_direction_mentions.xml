@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_mention_directions">方向</string>
+    <string name="chat_mention_direction_as_context">コンテキストとして</string>
+    <string name="chat_mention_direction_context">方向：%1$s</string>
+    <string name="chat_mention_direction_last">最近の発言：%1$s</string>
+    <string name="chat_mention_direction_untitled">新しいチャット</string>
+    <string name="chat_quote_direction">方向「%1$s」を引用</string>
+</resources>

@@ -1,0 +1,13 @@
+{
+  "manifest_version": 1,
+  "id": "briefing",
+  "name": "Daily briefing",
+  "description": "Summarize what needs your attention in your morning and evening routines.",
+  "version": "1.0.0",
+  "categories": ["apps"],
+  "engines": {"extension_protocol": 1},
+  "runtime": {"command": "briefing", "rpc": "stdio", "http": true},
+  "activation_events": ["on_startup"],
+  "permissions": {},
+  "contributes": {"api": [{"id": "briefing", "prefix": "briefing"}]}
+}

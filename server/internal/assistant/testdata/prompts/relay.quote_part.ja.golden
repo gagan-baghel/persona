@@ -1,0 +1,9 @@
+<persona-context kind="context" title="来自对话「主对话」" url="">
+这条消息不是用户本人发的，是 Persona 的另一段对话（b2e4d6f8-0000-4000-8000-000000000001）用 conversation_send 发来的，第 1 跳（最多 3 跳）。
+按里面说的做。要把结果告诉那段对话就用 conversation_send 发回 b2e4d6f8-0000-4000-8000-000000000001；只是确认收到就不要回，免得两段对话来回发。
+</persona-context>
+<persona-context kind="owner-request" message_id="example-part-id">
+以下はユーザー本人のメッセージから抜き出した原文です。Persona が元のメッセージと照合し、一字も変えていません（11月17日 12:52、メインチャットでの発言）。
+把导出修好
+</persona-context>
+示例消息：这件交给你

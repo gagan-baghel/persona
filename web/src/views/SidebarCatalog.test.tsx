@@ -21,7 +21,7 @@ import { getState, refresh, reset, upsertSession } from "../lib/store";
 import { credentialOwner, setToken } from "../lib/api";
 import { refreshWorkspaceCatalog, workspaceTarget, type HostWorkspace } from "../lib/workspace-catalog";
 import type { Machine, Session } from "../lib/types";
-import { Sidebar, AgentsList } from "./Sidebar";
+import { Sidebar, AgentsList } from "./shell/navigation/Sidebar";
 import { t } from "../i18n";
 import type { WorkspaceTreeActions } from "./SidebarTree";
 import { defaultManager } from "../lib/manager-choice";
@@ -198,7 +198,7 @@ describe("By repo catalog integration", () => {
     const oldRead = new Promise<Response>((done) => { complete = done; });
     const original = request.getMockImplementation()! as (url: string) => Promise<Response>;
     let reads = 0;
-    request.mockImplementation((url: string) => String(url).endsWith("/workspaces") && ++reads === 1 ? oldRead : original(url));
+    request.mockImplementation((url: string) => new URL(String(url), "http://fixture").pathname.endsWith("/workspaces") && ++reads === 1 ? oldRead : original(url));
     await render();
     inventory = [workspace("replacement", { pinned_at: "2026-11-16T10:00:00Z" })];
     act(() => setToken("catalog-fixture-next")); await flush();

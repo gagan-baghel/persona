@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -6,23 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 )
-
-// commandScreen is the terminal dialog Claude Code asked on its own screen in the case this follows (11-23): a command
-// approval with a warning and a countdown, which no PermissionRequest hook sees and bypassPermissions does not skip.
-func commandScreen(id, session string) proto.Interaction {
-	ix := askQuestion(id, session)
-	ix.Kind, ix.Questions = proto.IxScreen, nil
-	ix.Dialog = &screen.Dialog{Question: "Do you want to proceed?", Command: "rmdir ~/work/pext && echo removed",
-		Warning:        "Dangerous rmdir operation on working directory or its ancestor",
-		Deadline:       "Claude Code will automatically block this request in 1:29, to avoid holding up an unattended session",
-		DeadlineAction: screen.DeadlineDeny, Rev: "r1",
-		Options: []screen.Option{{Key: "1", Label: "Yes", Keys: []string{"1"}}, {Key: "2", Label: "No", Keys: []string{"2"}}}}
-	return ix
-}
 
 // A supervised Agent's terminal command approval goes to its supervisor only: no push, the card shown as delegating,
 // the supervisor told the command and the warning. The supervisor picks the option itself, kept as the assistant's
@@ -43,9 +31,10 @@ func TestSupervisedCommandScreenStaysWithItsSupervisor(t *testing.T) {
 	waitFor(t, "the unsupervised dialog routed to the main conversation", func() bool {
 		return hasRelayFrom(e.s, "conv1", cardAgentQuestion, "interaction_id="+plain.ID)
 	})
-	if !e.lastShown(plain.ID).Delegating {
-		t.Fatal("an unsupervised non-owner dialog was not marked delegating")
-	}
+	waitFor(t, "the unsupervised dialog shown as delegating", func() bool {
+		ix, ok := e.shown(plain.ID)
+		return ok && ix.Delegating
+	})
 
 	trust := commandScreen("trust-folder", "unrelated-session-2")
 	trust.Dialog.Command, trust.Dialog.Warning = "", ""
@@ -108,8 +97,7 @@ func TestSupervisedCommandScreenStaysWithItsSupervisor(t *testing.T) {
 	answerOf(t, trustAnswer)
 }
 
-// allow picks a supervised dialog's Yes or No; a dialog that is the user's (a deletion Claude Code cannot rule out, a
-// folder's trust) is refused for ask_escalate, which rings the owner once.
+// A deletion dialog is the user's; the supervisor cannot allow it, and ask_escalate rings the owner once.
 func TestSupervisorScreenAllowAndTheUsersDialogs(t *testing.T) {
 	e := newRouteEnv(t, nil, false)
 	no := commandScreen("scr_no", "worker-1")
@@ -134,7 +122,11 @@ func TestSupervisorScreenAllowAndTheUsersDialogs(t *testing.T) {
 	if e.pushesOf(rm.ID) != 0 {
 		t.Fatal("the user's dialog rang before its supervisor escalated it")
 	}
-	if _, err := runJSON(t, e.s, "conv1", "ask_escalate", map[string]any{"todo_id": e.todo.ID, "reason": "It may delete files."}); err != nil {
+	if _, err := runJSON(t, e.s, "conv1", "ask_escalate", map[string]any{"todo_id": e.todo.ID, "reason": "It may delete files.", "recommend": "Do not delete."}); err == nil || !strings.Contains(err.Error(), "prior_decision") {
+		t.Fatalf("owner escalation without decision context: %v", err)
+	}
+	if _, err := runJSON(t, e.s, "conv1", "ask_escalate", map[string]any{"todo_id": e.todo.ID, "reason": "It may delete files.", "recommend": "Do not delete.",
+		"prior_decision": "none", "new_context": "the directory is unknown"}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the escalated dialog pushed once", func() bool { return e.pushesOf(rm.ID) == 1 })
@@ -143,22 +135,6 @@ func TestSupervisorScreenAllowAndTheUsersDialogs(t *testing.T) {
 	}
 	answerOf(t, rmAnswered)
 	e.settle()
-}
-
-func TestExternalImportsScreenIsUserOnly(t *testing.T) {
-	ix := proto.Interaction{Kind: proto.IxScreen, Dialog: &screen.Dialog{
-		Question: "Allow external CLAUDE.md file imports?",
-		Options: []screen.Option{
-			{Key: "1", Label: " Yes, allow external imports "},
-			{Key: "2", Label: "No, continue without external imports"},
-		},
-	}}
-	if why := userScreen(ix); why != "authorizes the agent's access, which only the user grants" {
-		t.Fatalf("userScreen = %q", why)
-	}
-	if !routable(ix) || terminalQuestion(ix) {
-		t.Fatal("the supervisor must escalate the dialog to the user")
-	}
 }
 
 func TestSupervisedScreenAndUserScreen(t *testing.T) {
@@ -180,51 +156,6 @@ func TestSupervisedScreenAndUserScreen(t *testing.T) {
 		change(&v)
 		if routable(v) {
 			t.Errorf("%s dialog went to a supervisor", name)
-		}
-	}
-	for name, change := range map[string]func(*screen.Dialog){
-		"delete":  func(d *screen.Dialog) { d.Risk = screen.RiskDelete },
-		"trust":   func(d *screen.Dialog) { d.Options[0].Label = "Yes, I trust this folder" },
-		"outward": func(d *screen.Dialog) { d.Command = "gh pr comment 12 --body done" },
-	} {
-		v, d := ix, *ix.Dialog
-		d.Options = append([]screen.Option(nil), ix.Dialog.Options...)
-		v.Dialog = &d
-		change(&d)
-		if !routable(v) || userScreen(v) == "" {
-			t.Errorf("%s dialog: routable %v, user's %q", name, routable(v), userScreen(v))
-		}
-	}
-}
-
-// The Live Activity and Persona Link's summary leave out an agent whose every pending card its supervisor holds, though
-// its state says needs_you; one with a card of the user's beside it, an unsupervised dialog, or a question the
-// assistant is still deciding on stays counted.
-func TestSupervisorHeldAgentsAreNotTheUsers(t *testing.T) {
-	needs := func(id string) fleetInput {
-		return fleetInput{Machine: "Mac", Session: &proto.Session{MachineID: "mac", SessionID: id, Status: proto.StatusBlocked, State: proto.StateNeedsYou}}
-	}
-	card := func(id, session, kind string, delegating bool) proto.Interaction {
-		return proto.Interaction{ID: id, MachineID: "mac", SessionID: session, Kind: kind, Delegating: delegating}
-	}
-	agents := []fleetInput{needs("held"), needs("mixed"), needs("plain"), needs("deciding"), needs("terminal")}
-	ixs := []proto.Interaction{
-		card("a", "held", proto.IxScreen, true), card("b", "held", proto.IxPermission, true),
-		card("c", "mixed", proto.IxScreen, true), card("d", "mixed", proto.IxQuestion, false),
-		card("e", "plain", proto.IxScreen, false),
-		card("f", "deciding", proto.IxQuestion, true),
-	}
-	st := buildFleet(agents, ixs)
-	if st.NeedsYou != 4 {
-		t.Fatalf("Live Activity needs you = %d, want 4 (all but the supervisor-held agent)", st.NeedsYou)
-	}
-	att := linkAttention(i18n.Default, agents, ixs, map[string]bool{"d": true, "e": true})
-	if att.NeedsYou != 4 {
-		t.Fatalf("Persona Link needs you = %d, want 4", att.NeedsYou)
-	}
-	for _, it := range att.Items {
-		if it.SessionID == "held" {
-			t.Fatalf("the supervisor-held agent is listed: %+v", it)
 		}
 	}
 }

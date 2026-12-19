@@ -10,17 +10,22 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
 // silentNode listens on the node socket under home like a node that is stuck: it takes connections and reads the
-// request but never answers. Each request line read is sent on the returned channel.
+// request but never answers. Each request line read is sent on the returned channel. The socket is where this
+// platform's node listens and `personad launch` dials first, nodeclient.SocketPath(): <data dir>/node.sock, but
+// <data dir>\run\sock\node.sock on Windows, where the top-level one is only an older node's fallback (#33176).
 func silentNode(t *testing.T, home string) (sock string, requests <-chan string) {
 	t.Helper()
-	dir := filepath.Join(home, ".persona")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	sock = nodeclient.SocketPath()
+	if rel, err := filepath.Rel(home, sock); err != nil || !filepath.IsLocal(rel) {
+		t.Fatalf("the node socket %s is not under the test home %s", sock, home)
+	}
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sock = filepath.Join(dir, "node.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -117,8 +122,8 @@ func TestLaunchWithoutANodeIsNotATimeout(t *testing.T) {
 	}
 }
 
-// `launch --ticket <t> <launcher>` and `launch --ticket <t> -- claude …` (node/secretenv.go); without the flag, as
-// before.
+// `launch --ticket <t> <launcher>`, `launch --ticket <t> -- <claude or a script> …` and `launch --ticket <t> --shell --
+// <function or alias> …` (node/secretenv.go); without the flag, as before.
 func TestLaunchTicket(t *testing.T) {
 	for _, c := range []struct {
 		args         []string
@@ -132,6 +137,11 @@ func TestLaunchTicket(t *testing.T) {
 		{args: []string{"--ticket", "", "gw"}, bad: true},
 		{args: []string{"--ticket", "t1", "--"}, bad: true},
 		{args: []string{"--", "claude"}, bad: true},
+		// a function or alias of the login shell (#20563)
+		{args: []string{"--ticket", "t1", "--shell", "--", "ca", "-p"}, ticket: "t1", rest: "--shell -- ca -p"},
+		{args: []string{"--ticket", "t1", "--shell", "ca"}, bad: true},
+		{args: []string{"--ticket", "t1", "--shell", "--"}, bad: true},
+		{args: []string{"--shell", "--", "ca"}, bad: true},
 	} {
 		ticket, rest, err := launchTicket(c.args)
 		if c.bad != (err != nil) || ticket != c.ticket || strings.Join(rest, " ") != c.rest {

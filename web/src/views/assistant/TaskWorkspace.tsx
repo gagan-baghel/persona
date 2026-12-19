@@ -9,10 +9,11 @@ export function workspaceMode(w?: TaskWorkspace): "new" | "existing" | "none" {
   return typeof w === "object" ? ("existing" in w ? "existing" : "new") : w ?? "none";
 }
 
-export function TaskWorkspaceLine({ task }: { task: PlanTask }) {
+export function TaskWorkspaceLine({ task, compact }: { task: PlanTask; compact?: boolean }) {
   if (!task.workspace) return null;
-  return <div className="min-w-0 text-[12px] break-all text-ink-2" data-task-workspace>
-    {t("assistant-tasks.workspace")} · {t(`assistant-tasks.workspace_${workspaceMode(task.workspace)}`)} · {task.workspace_resolved?.path ?? task.cwd}
+  const path = task.workspace_resolved?.path ?? task.cwd;
+  return <div className={compact ? "min-w-0 truncate text-label text-ink-2" : "min-w-0 text-[12px] break-all text-ink-2"} title={compact ? path : undefined} data-task-workspace>
+    {t("assistant-tasks.workspace")} · {t(`assistant-tasks.workspace_${workspaceMode(task.workspace)}`)} · {path}
   </div>;
 }
 

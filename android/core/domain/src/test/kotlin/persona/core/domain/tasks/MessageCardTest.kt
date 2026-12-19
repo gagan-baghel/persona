@@ -31,7 +31,7 @@ import persona.core.contracts.draftPlaceholder
 
 /** The "Reply drafted from task progress" card (#1519): sent is what the hub records on it, and it goes out once. */
 class MessageCardTest {
-    private fun card(id: String = "m1", extra: Map<String, String> = emptyMap()) = FeedItem(id, "c1", "2026-11-04T10:00:00Z", "message", "example:1",
+    private fun card(id: String = "m1", extra: Map<String, String> = emptyMap()) = FeedItem(id, "c1", "2026-11-04T10:00:00Z", "message", "example:1", body =
         buildJsonObject { put("draft", "在修了"); extra.forEach { (k, v) -> put(k, v) } })
 
     @Test fun sentIsReadFromTheCard() {

@@ -60,16 +60,7 @@ func requiresSignature(rec extension.MarketRecord) bool {
 // before; the official one and a private one with keys only while their last catalog verified with a key they trust
 // now.
 func marketVerified(rec extension.MarketRecord) bool {
-	if rec.Signature.Bad() {
-		return false
-	}
-	switch {
-	case extension.IsOfficialMarket(rec.Spec):
-		return rec.Signature.State == extension.SigSigned && rec.Signature.KeyID == keyIDOf(extension.Official.SigningKey)
-	case len(rec.TrustedKeys) > 0:
-		return rec.Signature.State == extension.SigSigned && slices.ContainsFunc(rec.TrustedKeys, func(k string) bool { return keyIDOf(k) == rec.Signature.KeyID })
-	}
-	return true
+	return !rec.Signature.Bad() && (!requiresSignature(rec) || rec.HasTrustedSignature())
 }
 
 // marketKeysEdit changes market id's trusted keys to edit(current) and verifies its saved catalog with them at once
@@ -120,34 +111,43 @@ func (h *Manager) marketKeysEdit(ctx context.Context, id string, edit func([]str
 	return h.marketView(s), nil
 }
 
-// marketSignatureOf is how p, installed from a market, was verified; nil for an extension not from a market.
-func (h *Manager) marketSignatureOf(ctx context.Context, p *extension.Extension) *MarketSignatureView {
-	market := extension.FromMarket(p.Record.Origin)
-	if p.Record.Source != extension.SourceInstalled || market == "" {
-		return nil
-	}
-	key := p.Record.MarketKey
-	if key == "" {
-		return &MarketSignatureView{State: extSigUnsigned}
-	}
-	v := &MarketSignatureView{State: extSigKeyRemoved, KeyID: keyIDOf(key)}
-	if extension.Official.SigningKey != "" && key == extension.Official.SigningKey {
-		v.State = extSigOfficial
+func (h *Manager) verifiedProvenance(ctx context.Context, record extension.Record) extension.VerifiedProvenance {
+	market := extension.FromMarket(record.Origin)
+	if market == "" || record.Source != extension.SourceInstalled {
+		return record.VerifiedProvenance(extension.MarketRecord{})
 	}
 	if h.marketsLoad(ctx) != nil {
-		return v
+		return extension.VerifiedProvenance{}
 	}
 	ms := h.marketsState()
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 	s := ms.byID[market]
 	if s == nil {
-		return v
+		if record.MarketKey == "" {
+			return record.VerifiedProvenance(extension.MarketRecord{})
+		}
+		return extension.KeyRemoved()
 	}
-	if v.State != extSigOfficial && !extension.IsOfficialMarket(s.rec.Spec) && slices.Contains(s.rec.TrustedKeys, key) {
+	return record.VerifiedProvenance(s.rec)
+}
+
+// marketSignatureOf is how p, installed from a market, was verified; nil for an extension not from a market.
+func (h *Manager) marketSignatureOf(ctx context.Context, p *extension.Extension) *MarketSignatureView {
+	if p.Record.Source != extension.SourceInstalled || extension.FromMarket(p.Record.Origin) == "" {
+		return nil
+	}
+	v := &MarketSignatureView{KeyID: extension.MarketKeyID(p.Record.MarketKey)}
+	switch h.verifiedProvenance(ctx, p.Record) {
+	case extension.OfficialSigned():
+		v.State = extSigOfficial
+	case extension.ThirdPartySigned():
 		v.State = extSigSigned
-	}
-	if v.State != extSigKeyRemoved && s.rec.Signature.Bad() {
+	case extension.Unsigned():
+		v.State = extSigUnsigned
+	case extension.KeyRemoved():
+		v.State = extSigKeyRemoved
+	default:
 		v.State = extSigMarketInvalid
 	}
 	return v

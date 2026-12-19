@@ -37,6 +37,9 @@ export interface XiaoYiInteraction {
   quiet: boolean;
   planThen: string;
   hasRequiredFields: boolean;
+  hasSenderOptions?: boolean;
+  hasEditableText?: boolean;
+  hasVoiceLintHardBlocks?: boolean;
 }
 
 export interface XiaoYiMuteRules {
@@ -107,6 +110,31 @@ export interface XiaoYiErrorDescriptor {
   target: string;
 }
 
+export interface XiaoYiWatchRule {
+  id: string;
+  title: string;
+  status: string;
+  triggerCount: number;
+  sourceLabel: string;
+}
+
+export interface XiaoYiWatchSelection {
+  ok: boolean;
+  watch?: XiaoYiWatchRule;
+  targetAction?: 'pause' | 'resume';
+  errorCode: string;
+  target: string;
+}
+
+export interface XiaoYiWatchesSummary {
+  totalCount: number;
+  activeCount: number;
+  pausedCount: number;
+  matchTotal: number;
+  headline: string;
+  spokenText: string;
+}
+
 export const XIAOYI_OUTBOX_MAX_ITEMS: number = 200;
 export const XIAOYI_OUTBOX_TTL_MS: number = 7 * 24 * 3600 * 1000;
 export const XIAOYI_OUTBOX_BATCH_SIZE: number = 20;
@@ -119,6 +147,7 @@ import {
   extractPublishedModules,
   isHubModuleAllowed
 } from './HubModules.ts';
+import { sha256Hex } from './DraftSha256.ts';
 
 export { HUB_MODULES_MARKER, HUB_MODULE_PREFIX, RECORDING_MODULE_FEATURE, extractPublishedModules };
 
@@ -240,6 +269,9 @@ export function buildApprovalPayload(decision: XiaoYiInteraction): XiaoYiApprova
   if (decision.kind === 'permission') {
     if (decision.hasRequiredFields || decision.toolName === 'secret_run' || decision.toolName === 'secret_handoff') {
       return { kind: 'needs_screen', reason: 'secret_fields' };
+    }
+    if (decision.hasSenderOptions || decision.hasEditableText || decision.hasVoiceLintHardBlocks) {
+      return { kind: 'needs_screen', reason: 'outbound_review_required' };
     }
     const body: Record<string, Object> = {};
     body['allow'] = true;
@@ -425,128 +457,8 @@ export function formatStatusSummary(
   };
 }
 
-// Compact pure-TS SHA-256 so dedup keys match iOS ShortcutItem.key (first 16 bytes hex) with zero platform deps.
-const SHA256_K: readonly number[] = [
-  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
-];
-
-function utf8Encode(input: string): Uint8Array {
-  const out: number[] = [];
-  for (let i = 0; i < input.length; i++) {
-    let code = input.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < input.length) {
-      const next = input.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
-        i++;
-      }
-    }
-    if (code < 0x80) {
-      out.push(code);
-    } else if (code < 0x800) {
-      out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
-    } else if (code < 0x10000) {
-      out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
-    } else {
-      out.push(
-        0xf0 | (code >> 18),
-        0x80 | ((code >> 12) & 0x3f),
-        0x80 | ((code >> 6) & 0x3f),
-        0x80 | (code & 0x3f)
-      );
-    }
-  }
-  return new Uint8Array(out);
-}
-
-function rotr32(x: number, n: number): number {
-  return (x >>> n) | (x << (32 - n));
-}
-
 function sha256HexPrefix16(input: string): string {
-  const data = utf8Encode(input);
-  const bitLenHi = Math.floor((data.length * 8) / 0x100000000);
-  const bitLenLo = (data.length * 8) >>> 0;
-  const paddedLen = (((data.length + 9 + 63) >> 6) << 6);
-  const padded = new Uint8Array(paddedLen);
-  padded.set(data, 0);
-  padded[data.length] = 0x80;
-  padded[paddedLen - 8] = (bitLenHi >>> 24) & 0xff;
-  padded[paddedLen - 7] = (bitLenHi >>> 16) & 0xff;
-  padded[paddedLen - 6] = (bitLenHi >>> 8) & 0xff;
-  padded[paddedLen - 5] = bitLenHi & 0xff;
-  padded[paddedLen - 4] = (bitLenLo >>> 24) & 0xff;
-  padded[paddedLen - 3] = (bitLenLo >>> 16) & 0xff;
-  padded[paddedLen - 2] = (bitLenLo >>> 8) & 0xff;
-  padded[paddedLen - 1] = bitLenLo & 0xff;
-
-  let h0 = 0x6a09e667;
-  let h1 = 0xbb67ae85;
-  let h2 = 0x3c6ef372;
-  let h3 = 0xa54ff53a;
-  let h4 = 0x510e527f;
-  let h5 = 0x9b05688c;
-  let h6 = 0x1f83d9ab;
-  let h7 = 0x5be0cd19;
-  const w = new Uint32Array(64);
-
-  for (let offset = 0; offset < paddedLen; offset += 64) {
-    for (let i = 0; i < 16; i++) {
-      const idx = offset + i * 4;
-      w[i] = ((padded[idx] << 24) | (padded[idx + 1] << 16) | (padded[idx + 2] << 8) | padded[idx + 3]) >>> 0;
-    }
-    for (let i = 16; i < 64; i++) {
-      const s0 = (rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >>> 3)) >>> 0;
-      const s1 = (rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >>> 10)) >>> 0;
-      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
-    }
-    let a = h0;
-    let b = h1;
-    let c = h2;
-    let d = h3;
-    let e = h4;
-    let f = h5;
-    let g = h6;
-    let h = h7;
-    for (let i = 0; i < 64; i++) {
-      const S1 = (rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) >>> 0;
-      const ch = ((e & f) ^ ((~e) & g)) >>> 0;
-      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
-      const S0 = (rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)) >>> 0;
-      const maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
-      const temp2 = (S0 + maj) >>> 0;
-      h = g;
-      g = f;
-      f = e;
-      e = (d + temp1) >>> 0;
-      d = c;
-      c = b;
-      b = a;
-      a = (temp1 + temp2) >>> 0;
-    }
-    h0 = (h0 + a) >>> 0;
-    h1 = (h1 + b) >>> 0;
-    h2 = (h2 + c) >>> 0;
-    h3 = (h3 + d) >>> 0;
-    h4 = (h4 + e) >>> 0;
-    h5 = (h5 + f) >>> 0;
-    h6 = (h6 + g) >>> 0;
-    h7 = (h7 + h) >>> 0;
-  }
-
-  const words = [h0, h1, h2, h3];
-  let hex = '';
-  for (let i = 0; i < words.length; i++) {
-    hex += words[i].toString(16).padStart(8, '0');
-  }
-  return hex;
+  return sha256Hex(input).slice(0, 32);
 }
 
 /** Deterministic 1-minute bucket dedup key matching iOS ShortcutItem.key. */
@@ -661,7 +573,10 @@ export function formatXiaoYiError(code: string, host: string = '', target: strin
     'xiaoyi_water_not_enabled',
     'xiaoyi_recording_module_off',
     'xiaoyi_timeout',
-    'xiaoyi_rate_limited'
+    'xiaoyi_rate_limited',
+    'xy2_watch_not_found',
+    'xy2_watch_not_toggleable',
+    'xy2_watch_invalid_action'
   ];
   for (let i = 0; i < known.length; i++) {
     if (known[i] === normalized) {
@@ -675,4 +590,103 @@ export function formatXiaoYiError(code: string, host: string = '', target: strin
     return { key: 'xiaoyi_timeout', host: host, target: target };
   }
   return { key: 'xiaoyi_failed', host: host, target: target };
+}
+
+/** Select an explicit non-destructive watch rule by ID or title with fail-closed validation. */
+export function selectWatchRule(
+  watches: readonly XiaoYiWatchRule[],
+  query: string,
+  requestedAction: string = 'toggle'
+): XiaoYiWatchSelection {
+  const cleanQuery = (query || '').trim();
+  const cleanAction = (requestedAction || 'toggle').trim().toLowerCase();
+  if (cleanAction !== 'pause' && cleanAction !== 'resume' && cleanAction !== 'toggle') {
+    return { ok: false, errorCode: 'xy2_watch_invalid_action', target: cleanQuery };
+  }
+  if (!cleanQuery) {
+    return { ok: false, errorCode: 'xy2_watch_not_found', target: '' };
+  }
+  const lowered = cleanQuery.toLowerCase();
+  let matched = watches.find((w: XiaoYiWatchRule): boolean => w.id === cleanQuery);
+  if (!matched) matched = watches.find((w: XiaoYiWatchRule): boolean => w.title.toLowerCase() === lowered);
+  if (!matched) {
+    const partial = watches.filter((w: XiaoYiWatchRule): boolean =>
+      w.title.toLowerCase().includes(lowered) || w.id.toLowerCase().includes(lowered)
+    );
+    if (partial.length === 1) matched = partial[0];
+  }
+  if (!matched) {
+    return { ok: false, errorCode: 'xy2_watch_not_found', target: cleanQuery };
+  }
+  const st = (matched.status || 'active').trim().toLowerCase();
+  if (st === 'completed') {
+    return { ok: false, errorCode: 'xy2_watch_not_toggleable', target: matched.title || matched.id };
+  }
+  const targetAction: 'pause' | 'resume' = cleanAction === 'pause'
+    ? 'pause'
+    : cleanAction === 'resume'
+      ? 'resume'
+      : st === 'paused'
+        ? 'resume'
+        : 'pause';
+  return {
+    ok: true,
+    watch: matched,
+    targetAction: targetAction,
+    errorCode: '',
+    target: matched.title || matched.id
+  };
+}
+
+/** Build a localized, privacy-safe summary of autonomous "Watching for you" rules. */
+export function formatWatchesSummary(
+  watches: readonly XiaoYiWatchRule[],
+  locale: string = 'en'
+): XiaoYiWatchesSummary {
+  const lang = normalizeLocale(locale);
+  let activeCount = 0;
+  let pausedCount = 0;
+  let matchTotal = 0;
+  for (let i = 0; i < watches.length; i++) {
+    const w = watches[i];
+    const st = (w.status || 'active').toLowerCase();
+    if (st === 'paused') pausedCount++;
+    else if (st !== 'completed') activeCount++;
+    if (w.triggerCount > 0) matchTotal += w.triggerCount;
+  }
+  const names = watches
+    .filter((w: XiaoYiWatchRule): boolean => (w.status || 'active').toLowerCase() !== 'completed')
+    .slice(0, 3)
+    .map((w: XiaoYiWatchRule): string => truncateClip(w.title || w.id, 48))
+    .filter((name: string): boolean => name.length > 0);
+
+  let headline: string;
+  if (lang === 'zh-Hans') {
+    if (watches.length === 0) {
+      headline = '当前没有设置监控规则。';
+    } else {
+      headline = `${activeCount} 条监控进行中，${pausedCount} 条已暂停。`;
+    }
+  } else if (lang === 'ja') {
+    if (watches.length === 0) {
+      headline = '現在設定されているウォッチはありません。';
+    } else {
+      headline = `監視中 ${activeCount} 件、一時停止 ${pausedCount} 件。`;
+    }
+  } else {
+    if (watches.length === 0) {
+      headline = 'No watch rules configured right now.';
+    } else {
+      headline = `${activeCount} watching, ${pausedCount} paused.`;
+    }
+  }
+  const spokenText = names.length > 0 ? headline + ' ' + names.join(', ') + '.' : headline;
+  return {
+    totalCount: watches.length,
+    activeCount: activeCount,
+    pausedCount: pausedCount,
+    matchTotal: matchTotal,
+    headline: headline,
+    spokenText: spokenText
+  };
 }

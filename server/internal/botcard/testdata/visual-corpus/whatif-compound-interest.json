@@ -1,0 +1,96 @@
+{
+  "title": "复利 What-if 计算器",
+  "fallback": "默认本金 10,000 元、年利率 5%：首年利息 500 元，首年末本息 10,500 元。在 Web 端拖动利率或选择年限可实时重算；飞书端不支持滑块与表达式，仅展示默认 5% 情景的对比图。",
+  "model": {
+    "principal": 10000,
+    "annual_rate": 0.05,
+    "years": 10
+  },
+  "sections": [
+    {
+      "key": "controls",
+      "title": "调整参数（仅 Web 可交互）",
+      "items": [
+        {
+          "type": "control_bar",
+          "key": "rate-slider",
+          "kind": "slider",
+          "label": "年利率",
+          "bind": "annual_rate",
+          "min": 0,
+          "max": 0.15,
+          "step": 0.005
+        },
+        {
+          "type": "control_bar",
+          "key": "years-picker",
+          "kind": "pills",
+          "label": "年限",
+          "bind": "years",
+          "options": [
+            {"label": "5 年", "value": 5},
+            {"label": "10 年", "value": 10},
+            {"label": "20 年", "value": 20}
+          ]
+        }
+      ]
+    },
+    {
+      "key": "live-results",
+      "title": "实时结果",
+      "items": [
+        {
+          "type": "stat_grid",
+          "stats": [
+            {
+              "label": "首年利息",
+              "value": {"$expr": ["fixed", ["mul", ["get", "principal"], ["get", "annual_rate"]], 2]},
+              "detail": "本金 × 年利率"
+            },
+            {
+              "label": "首年末本息",
+              "value": {"$expr": ["fixed", ["mul", ["get", "principal"], ["add", 1, ["get", "annual_rate"]]], 2]},
+              "detail": "本金 + 首年利息"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "static-note",
+      "items": [
+        {
+          "type": "markdown",
+          "text": "下图固定为默认 **年利率 5%、十年** 情景，方便在不支持交互的客户端（如飞书）也能读到结论；复利曲线与单利的差距随年限扩大。"
+        }
+      ]
+    },
+    {
+      "key": "baseline-chart",
+      "items": [
+        {
+          "type": "chart",
+          "kind": "line",
+          "title": "默认 5% 情景：复利 vs 单利",
+          "unit": "元",
+          "series": [
+            {"name": "复利", "points": [
+              {"label": "第1年", "value": 10500},
+              {"label": "第3年", "value": 11576},
+              {"label": "第5年", "value": 12763},
+              {"label": "第7年", "value": 14071},
+              {"label": "第10年", "value": 16289}
+            ]},
+            {"name": "单利", "points": [
+              {"label": "第1年", "value": 10500},
+              {"label": "第3年", "value": 11500},
+              {"label": "第5年", "value": 12500},
+              {"label": "第7年", "value": 13500},
+              {"label": "第10年", "value": 15000}
+            ]}
+          ]
+        }
+      ]
+    }
+  ]
+}

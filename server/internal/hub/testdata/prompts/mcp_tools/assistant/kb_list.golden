@@ -1,6 +1,6 @@
 {
   "name": "kb_list",
-  "description": "List knowledge-base entities of one kind ranked by importance (P0 first), relevance to the user, recency: projects (short = a feature / launch, long = a team mission), chats, people, docs, meetings, events, recordings (the user's phone / watch recordings; newest first, saying which have meeting minutes, which are all-day recordings with a day recap and its state, and which transcripts have expired), topics (knowledge points curated by subject out of the timelines and chats: concepts, decisions with their reasons, practices, pitfalls, facts, open questions; the biggest first). Transcripts stay for recording_text_days, minutes and recaps for minutes_days (both forever by default). Meetings, events and recordings show when they started, in the user's time zone. Optional tag filter.",
+  "description": "Rank: importance/relevance/recency; topics by size; recordings newest first; local time. Project sources/freshness: kb_get/include_provenance. group=domain (topics only): domains, else top-level ancestor; headers name/count. Retention recording_text_days/minutes_days (forever by default).",
   "input_schema": {
     "type": "object",
     "required": [
@@ -23,9 +23,31 @@
       "tag": {
         "type": "string"
       },
+      "include_provenance": {
+        "type": "boolean",
+        "default": false
+      },
+      "include_untitled": {
+        "type": "boolean",
+        "description": "Include untitled; default false."
+      },
+      "group": {
+        "type": "string",
+        "enum": [
+          "domain"
+        ]
+      },
+      "body_state": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^(complete|pending_sync|truncated|denied_permission|restricted_l4|unsupported_type|no_minutes|not_found|too_large)?$"
+        },
+        "description": "Docs/meetings/events; \"\"=unspecified."
+      },
       "limit": {
         "type": "integer",
-        "description": "default 30"
+        "default": 30
       }
     }
   }

@@ -1,0 +1,183 @@
+name: android-release
+
+# Independent per-platform Android release entry point (owner directive 2026-12-04):
+# a signed, verified release APK + android.json from any chosen main commit, without
+# waiting for the coupled release-PR chain or the full Android test shards. This runs
+# the exact signed-release path of the release-pr `android` job
+# (scripts/release/android_tag_release.py --release-only): assembleRelease + R8 shrink
+# + build-commit check + zipalign/apksigner + aapt2 certificate/version verification.
+# The full Android suite remains the separate android-test.yml / CI lanes; the owner
+# explicitly decoupled platform releases from the all-green prerequisite.
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Git ref (branch/tag/SHA) to build the Android release from"
+        required: true
+        default: "main"
+      version:
+        description: "Version name stamped into the APK and android.json (e.g. 0.10.1)"
+        required: true
+        default: "0.10.1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android-signed-release:
+    name: Build, sign and verify the Android release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    environment: persona-release
+    steps:
+      - name: Authorize the Android release publisher
+        env:
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          if [[ "$ACTOR" != "chyroc" || "$TRIGGERING_ACTOR" != "chyroc" ]]; then
+            echo "Only chyroc can trigger an independent Android release." >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve the exact source commit (version code counts first-parent history)
+        id: source
+        run: |
+          set -euo pipefail
+          COMMIT="$(git rev-parse HEAD)"
+          test "${#COMMIT}" -eq 40
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "Android release source commit: $COMMIT (ref ${INPUTS_REF})"
+        env:
+          INPUTS_REF: ${{ inputs.source_ref }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          # The default also installs the legacy `tools` package, which the SDK repository no longer has.
+          packages: platform-tools
+
+      - name: Install the reviewed Android SDK, NDK and Rust targets
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' 'platform-tools' 'ndk;29.0.14206865'
+          # The runner image exports ANDROID_NDK_HOME/ROOT pointing at its
+          # preinstalled NDK (27.x). The Terminal VT and core native builds
+          # prefer those variables over $ANDROID_HOME/ndk/<pinned>, so pin
+          # them to the reviewed NDK or the version guard fails (#27749).
+          NDK_ROOT="$ANDROID_HOME/ndk/29.0.14206865"
+          test -f "$NDK_ROOT/source.properties"
+          printf 'ANDROID_NDK_HOME=%s\n' "$NDK_ROOT" >> "$GITHUB_ENV"
+          printf 'ANDROID_NDK_ROOT=%s\n' "$NDK_ROOT" >> "$GITHUB_ENV"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.98.0
+          "$HOME/.cargo/bin/rustup" target add --toolchain 1.98.0 aarch64-linux-android x86_64-linux-android
+          printf '%s\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Prepare protected Android signing configuration without logging secrets
+        env:
+          PERSONA_ANDROID_CERTIFICATE_SHA256: ${{ secrets.PERSONA_ANDROID_CERTIFICATE_SHA256 }}
+          PERSONA_ANDROID_KEYSTORE_BASE64: ${{ secrets.PERSONA_ANDROID_KEYSTORE_BASE64 }}
+          PERSONA_ANDROID_KEY_ALIAS: ${{ secrets.PERSONA_ANDROID_KEY_ALIAS }}
+          PERSONA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.PERSONA_ANDROID_KEYSTORE_PASSWORD }}
+          PERSONA_ANDROID_KEY_PASSWORD: ${{ secrets.PERSONA_ANDROID_KEY_PASSWORD }}
+          PERSONA_ANDROID_APPLICATION_ID: ${{ secrets.PERSONA_ANDROID_APPLICATION_ID }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test -n "$PERSONA_ANDROID_KEYSTORE_BASE64"
+          test -n "$PERSONA_ANDROID_KEYSTORE_PASSWORD"
+          test -n "$PERSONA_ANDROID_KEY_PASSWORD"
+          python3 scripts/operations/ci_release_config.py android --directory "$RUNNER_TEMP/persona-android"
+
+      - name: Verify privacy before the release build
+        run: python3 scripts/privacy_check.py
+
+      - name: Build, sign and verify the release APK and android index
+        env:
+          PERSONA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.PERSONA_ANDROID_KEYSTORE_PASSWORD }}
+          PERSONA_ANDROID_KEY_PASSWORD: ${{ secrets.PERSONA_ANDROID_KEY_PASSWORD }}
+          RUSTUP_TOOLCHAIN: '1.98.0'
+        run: |
+          set -euo pipefail
+          python3 scripts/release/android_tag_release.py \
+            --config "$RUNNER_TEMP/persona-android/android.json" \
+            --worktree "$GITHUB_WORKSPACE" --commit "${{ steps.source.outputs.commit }}" \
+            --version "${{ inputs.version }}" --receipt "$RUNNER_TEMP/android-receipt.json" --release-only
+
+      - name: Verify the signed APK and Android index against the receipt
+        run: |
+          set -euo pipefail
+          mkdir -p release-evidence "$RUNNER_TEMP/release-downloads"
+          cp "$RUNNER_TEMP/android-receipt.json" "$RUNNER_TEMP/release-downloads/android-receipt.json"
+          python3 - <<'PY'
+          import hashlib, json, os, shutil
+          from pathlib import Path
+          receipt = json.loads(Path(os.environ['RUNNER_TEMP'] + '/android-receipt.json').read_text())
+          assert receipt['commit'] == os.environ['SOURCE_COMMIT'], receipt
+          assert len(receipt['assets']) == 2, receipt['assets']
+          out = Path(os.environ['RUNNER_TEMP'] + '/release-downloads')
+          for item in receipt['assets']:
+              path = Path(item['path'])
+              assert path.is_file(), path
+              assert hashlib.sha256(path.read_bytes()).hexdigest() == item['sha256']
+              shutil.copyfile(path, out / item['name'])
+          index = json.loads((out / 'android.json').read_text())
+          assert index['version'] == os.environ['RELEASE_VERSION'], index
+          assert index['source_sha'] == os.environ['SOURCE_COMMIT'], index
+          assert index['name'].startswith('Persona-'), index
+          assert index['sha256'] == hashlib.sha256((out / index['name']).read_bytes()).hexdigest()
+          for name in ('Persona-' + os.environ['RELEASE_VERSION'] + '-android.apk', 'android.json'):
+              shutil.copyfile(out / name, Path('release-evidence') / name)
+          print('Android release verified:', index['name'], 'version_code', index['version_code'],
+                'cert', index['certificate_sha256'][:12])
+          PY
+        env:
+          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+          RELEASE_VERSION: ${{ inputs.version }}
+
+      - name: Record the Android release evidence
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          receipt = json.loads(Path(os.environ['RUNNER_TEMP'] + '/android-receipt.json').read_text())
+          index = json.loads(Path('release-evidence/android.json').read_text())
+          evidence = {
+              'platform': 'android',
+              'version': os.environ['RELEASE_VERSION'],
+              'version_code': index['version_code'],
+              'source_ref': os.environ['SOURCE_REF'],
+              'source_sha': receipt['commit'],
+              'application_id': index['package_name'],
+              'certificate_sha256': index['certificate_sha256'],
+              'apk': {'name': index['name'], 'sha256': index['sha256'], 'size': Path('release-evidence', index['name']).stat().st_size},
+              'assets': [{'name': a['name'], 'sha256': a['sha256']} for a in receipt['assets']],
+          }
+          Path('release-evidence/android-release.json').write_text(json.dumps(evidence, indent=2) + '\n')
+          print(json.dumps(evidence, indent=2))
+          PY
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release-${{ inputs.version }}-${{ github.run_id }}
+          path: release-evidence/
+          if-no-files-found: error
+          retention-days: 30

@@ -16,6 +16,7 @@ import persona.core.contracts.api.UsageAccount
 import persona.core.designsystem.*
 import persona.core.domain.usage.isWarn
 import persona.core.domain.usage.liveAccounts
+import persona.core.domain.usage.usageAccountDisplay
 import java.time.Instant
 
 /** The merged sidebar and Machines use the same subscription snapshot while both are on screen. */
@@ -34,28 +35,35 @@ fun rememberSidebarUsage(management: MachineManagement?, active: Boolean): State
 }
 
 @Composable
-fun SidebarUsageStrip(accounts: List<UsageAccount>, onOpenMachines: () -> Unit) {
+fun SidebarUsageStrip(accounts: List<UsageAccount>, now: Instant? = null, onOpenMachines: () -> Unit) {
     if (accounts.isEmpty()) return
-    val now by produceState(Instant.now()) {
+    val currentNow = now ?: produceState(Instant.now()) {
         while (true) {
             value = Instant.now()
             delay(USAGE_POLL_MILLIS)
         }
-    }
-    val top = remember(accounts, now) { orderedAccounts(liveAccounts(accounts, now)).take(2) }
+    }.value
+    val top = remember(accounts, currentNow) { orderedAccounts(liveAccounts(accounts, currentNow)).take(2) }
     if (top.isEmpty()) return
     Row(
-        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpenMachines)
+        Modifier.fillMaxWidth().height(IntrinsicSize.Min).clickable(role = Role.Button, onClick = onOpenMachines)
             .padding(horizontal = Tokens.Space.s, vertical = Tokens.Space.xs),
         horizontalArrangement = Arrangement.spacedBy(Tokens.Space.l),
     ) {
         for (account in top) {
             val used = fullest(account)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-                    Text(account.name, Modifier.weight(1f), style = PersonaTheme.type.caption,
-                        color = PersonaTheme.palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(usagePercent(used), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 1)
+            val display = usageAccountDisplay(account)
+            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
+                Column(Modifier.padding(bottom = Tokens.Space.xs), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                        Text(display.title, Modifier.weight(1f), style = PersonaTheme.type.caption,
+                            color = PersonaTheme.palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(usagePercent(used), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 1)
+                    }
+                    display.accountLabel?.let { label ->
+                        Text(label, style = PersonaTheme.type.micro, color = PersonaTheme.palette.ink3,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
                 JLinearProgress((used / 100).toFloat(), tone = Tone.Caution.takeIf { isWarn(used) })
             }

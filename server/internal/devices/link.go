@@ -123,6 +123,7 @@ func (s *linkSet) closeAll(why string) {
 
 // acceptLink serves a Persona Link the hub relayed: its hello, then its messages until it goes away.
 func (d *Devices) acceptLink(conn *websocket.Conn, a devicewire.Accept) {
+	defer conn.CloseNow()
 	m := d.cfgMachine(a.MachineID)
 	if m == nil || m.cfg.Kind != kindLink {
 		_ = conn.Close(link.CloseRefused, fmt.Sprintf("hub.json has no machine %q of kind link", a.MachineID))
@@ -187,6 +188,7 @@ func (d *Devices) acceptLink(conn *websocket.Conn, a devicewire.Accept) {
 
 // acceptLinkStream takes a stream Persona Link opened on the manager's asking.
 func (d *Devices) acceptLinkStream(conn *websocket.Conn, a devicewire.Accept) {
+	defer conn.CloseNow()
 	m := d.cfgMachine(a.MachineID)
 	var l *mgrLink
 	if m != nil {
@@ -295,7 +297,7 @@ func (l *mgrLink) info() *proto.MachineLink {
 func (d *Devices) linkEndpoints(machine string) link.Message {
 	cfg := d.config()
 	msg := link.Message{Type: "endpoints", HubName: cfg.HubName, MeshHubs: cfg.MeshHubs, Pending: slices.Contains(cfg.Pending, machine),
-		MachineName: entryNames(cfg)[machine]}
+		MachineName: entryNames(cfg)[machine], Via: cfg.LinkVia}
 	for _, e := range cfg.Endpoints {
 		msg.Endpoints = append(msg.Endpoints, link.Endpoint{URL: e.URL, Kind: e.Kind})
 	}

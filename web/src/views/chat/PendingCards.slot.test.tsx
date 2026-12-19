@@ -7,13 +7,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
-vi.mock("../../lib/ops", () => ({ apiOp: vi.fn(async () => ({})) }));
-import { PendingCards } from "./Interactions";
+// the rest of lib/ops stays real: pages that loadPages() loads read its constants as they load
+vi.mock("../../lib/ops", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/ops")>(), apiOp: vi.fn(async () => ({})) }));
+import { messageStream, preloadInteractiveCards } from "../shell/chat/MessageStream";
 import { getState, reset } from "../../lib/store";
 import type { AnsweredCard } from "../../lib/store";
 import type { Interaction, Session } from "../../lib/types";
 import { loadPages } from "../../lib/lazy-page";
 
+await preloadInteractiveCards();
 await loadPages();
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -25,9 +27,10 @@ const ans = (id: string, allow: boolean, at: number): AnsweredCard => ({ ix: per
 
 let host: HTMLDivElement;
 let root: Root;
-type Props = Partial<Parameters<typeof PendingCards>[0]>;
-const render = (p: Props = {}) =>
-  act(() => root.render(<PendingCards interactions={[]} answered={[]} narrow={false} keyboard={false} onDismissKeyboard={() => {}} {...p} />));
+const interactiveCards = messageStream["core/conversation.interactive-cards"];
+const props = { interactions: [], answered: [], narrow: false, keyboard: false, onDismissKeyboard: () => {} };
+const render = (p: Partial<Parameters<typeof interactiveCards>[0]> = {}) =>
+  act(() => root.render(interactiveCards({ ...props, ...p })));
 const cardsIn = () => [...host.querySelectorAll("[data-card]")].map((e) => e.getAttribute("data-card"));
 const chip = () => host.querySelector<HTMLButtonElement>("[data-chat-cards-position]");
 const summary = () => host.querySelector<HTMLElement>("[data-answered-summary]");
@@ -52,14 +55,22 @@ afterEach(() => {
 });
 
 describe("the slot", () => {
+  it("leaves the dock free for a task decision when the protected surface is empty", () => {
+    expect(interactiveCards(props)).toBeNull();
+    render({ interactions: ids("pending") });
+    expect(cardsIn()).toEqual(["pending"]);
+    render();
+    expect(host.childElementCount).toBe(0);
+  });
+
   it("shows the first waiting card with its place, and the next one as it goes", () => {
     render({ interactions: ids("a", "b", "c") });
     expect(cardsIn()).toEqual(["a"]);
-    expect(chip()?.textContent).toBe("1 / 3");
+    expect(chip()?.textContent).toBe("待处理 1 / 3");
 
     render({ interactions: ids("b", "c"), answered: [ans("a", true, T0)] });
     expect(cardsIn()).toEqual(["b"]);
-    expect(chip()?.textContent).toBe("2 / 3");
+    expect(chip()?.textContent).toBe("待处理 2 / 3");
 
     render({ interactions: ids("c"), answered: [ans("a", true, T0), ans("b", true, T0)] });
     expect(cardsIn()).toEqual(["c"]);
@@ -86,7 +97,7 @@ describe("the slot", () => {
     render({ interactions: ids("a", "b") });
     render({ interactions: ids("b"), answered: [ans("a", true, T0)] });
     render({ interactions: ids("b", "c"), answered: [ans("a", true, T0)] });
-    expect(chip()?.textContent).toBe("2 / 3");
+    expect(chip()?.textContent).toBe("待处理 2 / 3");
   });
 
   it("has no chip for a single card", () => {
@@ -107,7 +118,7 @@ describe("the slot", () => {
     click(chip()!);
     expect(cardsIn()).toEqual(["a"]);
     expect(buttonWith("收起其余")).toBeUndefined();
-    expect(chip()?.textContent).toBe("1 / 3");
+    expect(chip()?.textContent).toBe("待处理 1 / 3");
   });
 
   it("is one card and one answered line however many wait and were answered", () => {
@@ -118,7 +129,7 @@ describe("the slot", () => {
     const boxes = [...host.querySelectorAll("[data-answered]")];
     expect(boxes).toHaveLength(5);
     expect(boxes.every((b) => summary()!.contains(b))).toBe(true);
-    expect(chip()?.textContent).toBe("1 / 6");
+    expect(chip()?.textContent).toBe("待处理 1 / 6");
   });
 });
 
@@ -171,6 +182,14 @@ describe("the answered line", () => {
     expect(summary()?.textContent).toContain("允许");
     expect(summary()?.textContent).toContain("run d1");
   });
+
+  it("names the command it allowed exactly as the card showed it", () => {
+    const command = "find ~/project -maxdepth 3 -not -path '*/.*' | sort | head -100; du -sh ~/project/*";
+    const ix = { ...perm("glob"), summary: command, tool_input: { command } } as Interaction;
+    render({ answered: [{ ix, resolution: { allow: true }, at: T0 }] });
+    expect(summary()?.textContent).toContain(command);
+    expect(summary()!.querySelector("[data-answered-about]")?.textContent).toBe(command);
+  });
 });
 
 describe("narrow", () => {
@@ -179,7 +198,7 @@ describe("narrow", () => {
     // narrow keeps the others mounted in a closed (inert) fold; only the first is open to the user
     const open = [...host.querySelectorAll("[data-card]")].filter((e) => !e.closest("[inert]")).map((e) => e.getAttribute("data-card"));
     expect(open).toEqual(["a"]);
-    expect(chip()?.textContent).toBe("1 / 3");
+    expect(chip()?.textContent).toBe("待处理 1 / 3");
     expect(host.textContent).not.toContain("还有");
     click(chip()!);
     expect([...host.querySelectorAll("[data-card]")].filter((e) => !e.closest("[inert]"))).toHaveLength(3);

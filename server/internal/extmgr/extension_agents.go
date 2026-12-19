@@ -21,6 +21,8 @@ import (
 
 // extensionAgentSource is one agent_sources contribution of a running plugin, as an agents.Source.
 type extensionAgentSource struct {
+	// ext is the id of the extension that contributes it.
+	ext  string
 	item extension.AgentSourceItem
 	proc *host.Proc
 }
@@ -74,7 +76,7 @@ func (s *extensionAgentSource) Status(ctx context.Context) (agents.Status, error
 	for _, a := range st.Accounts {
 		accounts = append(accounts, agents.WithAccountAvatar(a.AgentAccount, a.AvatarURL))
 	}
-	out := agents.Status{Source: s.item.ID, Enabled: true, Setup: st.Setup, Providers: st.Providers, Accounts: accounts}
+	out := agents.Status{Source: s.item.ID, Extension: s.ext, Enabled: true, Setup: st.Setup, Providers: st.Providers, Accounts: accounts}
 	if st.Enabled != nil {
 		out.Enabled = *st.Enabled
 	}
@@ -174,7 +176,7 @@ func (ps *extensions) addAgentSources(id string, m *extension.Manifest, hp *hubE
 		return
 	}
 	for _, item := range m.AgentSources() {
-		if ps.h.agents.Add(&extensionAgentSource{item: item, proc: hp.proc}) {
+		if ps.h.agents.Add(&extensionAgentSource{ext: id, item: item, proc: hp.proc}) {
 			ps.mu.Lock()
 			hp.agentSources = append(hp.agentSources, item.ID)
 			ps.mu.Unlock()

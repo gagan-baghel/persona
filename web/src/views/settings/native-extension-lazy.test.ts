@@ -16,7 +16,8 @@ describe("ExtensionView's native page", () => {
 
   it("loads NativeExtensionUI with a dynamic import, under PageBoundary and Suspense", () => {
     expect(source).toMatch(/import\(\s*["']\.\/NativeExtensionUI["']\s*\)/);
-    expect(source).toMatch(/<PageBoundary [^\n]*>\s*<Suspense [^\n]*>\s*<NativeExtensionUI /);
+    // the component's props may sit on their own lines: match the tag, not the space after its name
+    expect(source).toMatch(/<PageBoundary [^\n]*>\s*<Suspense [^\n]*>\s*<NativeExtensionUI[\s>]/);
   });
 
   it("the dynamic import resolves to the NativeExtensionUI component", async () => {

@@ -1,0 +1,20 @@
+{
+  "string": [
+    { "name": "batch_action_delete", "value": "删除" },
+    { "name": "batch_reschedule_no_date", "value": "无截止日期" },
+    { "name": "batch_reschedule_pick_date", "value": "选择日期…" },
+    { "name": "todo_batch_delete_confirm_message", "value": "删除后无法恢复，关联的 Agent 会话不会被删除。" },
+    { "name": "todo_batch_delete_confirm_title", "value": "删除 {count} 项待办？" },
+    { "name": "todo_batch_delete_failed_toast", "value": "未能删除 {count} 项待办" },
+    { "name": "todo_batch_delete_partial_toast", "value": "已删除 {done}/{total} 项；{failed} 项失败" },
+    { "name": "todo_batch_deleted_toast", "value": "已删除 {count} 项待办" },
+    { "name": "todo_batch_rescheduled_cleared_toast", "value": "已清除 {count} 项待办的截止日期" },
+    { "name": "todo_batch_rescheduled_failed_toast", "value": "未能更新截止日期" },
+    { "name": "todo_batch_rescheduled_partial_toast", "value": "已更新 {done}/{total} 项；{failed} 项失败" },
+    { "name": "todo_due_group_due_today", "value": "今天" },
+    { "name": "todo_due_group_later", "value": "以后" },
+    { "name": "todo_due_group_overdue", "value": "已逾期" },
+    { "name": "todo_due_undated_footer", "value": "无截止日期 · {count}" },
+    { "name": "todo_group_due", "value": "截止日期" }
+  ]
+}

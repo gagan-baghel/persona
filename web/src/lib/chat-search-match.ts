@@ -2,7 +2,8 @@
 // case-insensitive matching over what is loaded of a chat (words, quoted contexts, thoughts, tool names, tool input and
 // output, system events), newest first, at most SEARCH_LIMIT hits. What of an item is searched is the shared rule of
 // spec/fixtures/chat-search: what the chat can show, never a hidden tag (#6281). Loaded with the search panel only.
-import { assistantBlocks, cardFallback, cardReply } from "./assistant-blocks";
+import { assistantCardText } from "./assistant-card-text";
+import { cardReply } from "./assistant-card-actions";
 import type { ChatSearchHit, ChatSearchResults, SearchCategory } from "./chat-search";
 import { injectedOf } from "./injected";
 import type { Item } from "./types";
@@ -19,28 +20,6 @@ function strings(v: unknown): string[] {
   if (Array.isArray(v)) return v.flatMap(strings);
   if (v && typeof v === "object") return Object.values(v).flatMap(strings);
   return [];
-}
-
-/** A reply's text with each card as the words it falls back to (sdk/go/wire AssistantCardText): its fallback, an old
- *  persona-card's title, never its JSON. */
-export function assistantCardText(markdown: string): string {
-  if (!markdown.includes("persona-")) return markdown;
-  const blocks = assistantBlocks(markdown);
-  if (!blocks.length) return markdown;
-  let out = "";
-  let at = 0;
-  for (const b of blocks) {
-    let raw: unknown;
-    try {
-      raw = JSON.parse(b.raw);
-    } catch {
-      raw = undefined;
-    }
-    const title = b.language === "persona-card" && raw && typeof raw === "object" && typeof (raw as { title?: unknown }).title === "string" ? (raw as { title: string }).title.trim() : "";
-    out += markdown.slice(at, b.start) + (title || cardFallback(raw)) + "\n";
-    at = b.end;
-  }
-  return out + markdown.slice(at);
 }
 
 /** What of an item is searched, and as what (spec/fixtures/chat-search): what the chat can show of it. */
@@ -149,10 +128,47 @@ const isLow = (s: string, i: number) => {
   return c >= 0xdc00 && c <= 0xdfff;
 };
 
+const graphemeSegmenter = (() => {
+  const Segmenter = (Intl as { Segmenter?: typeof Intl.Segmenter }).Segmenter;
+  return Segmenter ? new Segmenter(undefined, { granularity: "grapheme" }) : null;
+})();
+
+const isPlainAscii = (c: number) => c >= 0x20 && c <= 0x7e;
+
+/** True when UTF-16 offset `i` is guaranteed by UAX #29 to sit on a grapheme cluster boundary (assuming `\r` normalized). */
+function isSafeGraphemeBreak(text: string, i: number): boolean {
+  if (i <= 0 || i >= text.length) return true;
+  const prev = text.charCodeAt(i - 1);
+  const curr = text.charCodeAt(i);
+  if (prev === 0x0a || curr === 0x0a) return true;
+  return isPlainAscii(prev) && isPlainAscii(curr);
+}
+
+/** Snaps a snippet cut offset outward so multi-codepoint grapheme clusters are never split at an ellipsis. */
+function snapGrapheme(text: string, idx: number, edge: "start" | "end"): number {
+  if (idx <= 0 || idx >= text.length || isSafeGraphemeBreak(text, idx)) return idx;
+  if (!graphemeSegmenter) {
+    if (!isLow(text, idx)) return idx;
+    return edge === "start" ? idx - 1 : idx + 1;
+  }
+  let lo = idx - 1;
+  while (lo > 0 && !isSafeGraphemeBreak(text, lo)) lo--;
+  let hi = idx + 1;
+  while (hi < text.length && !isSafeGraphemeBreak(text, hi)) hi++;
+  const rel = idx - lo;
+  for (const { segment, index } of graphemeSegmenter.segment(text.slice(lo, hi))) {
+    const segEnd = index + segment.length;
+    if (rel === index) return idx;
+    if (rel > index && rel < segEnd) return lo + (edge === "start" ? index : segEnd);
+  }
+  return idx;
+}
+
 export function searchChat(items: Item[], query: string): ChatSearchResults {
-  const needle = query.trim();
+  const needle = query.replace(/\r\n?/g, "\n").trim();
   if (!needle) return { hits: [], truncated: false };
   const lowNeedle = needle.toLowerCase();
+  const snippetNeedle = lowNeedle.replace(/\s*\n\s*/g, " ");
   const seen = new Set<string>();
   const hits: ChatSearchHit[] = [];
   const unique = new Map<string, Item>();
@@ -164,16 +180,15 @@ export function searchChat(items: Item[], query: string): ChatSearchResults {
   for (const item of sortItems([...unique.values()]).reverse()) {
     if (seen.has(item.id)) continue;
     seen.add(item.id);
-    for (const [category, text] of searchFields(item)) {
+    for (const [category, rawText] of searchFields(item)) {
+      const text = rawText.includes("\r") ? rawText.replace(/\r\n?/g, "\n") : rawText;
       const [first] = matchRanges(text, lowNeedle, true);
       if (!first) continue;
       if (hits.length === SEARCH_LIMIT) return { hits, truncated: true };
-      let start = Math.max(0, first[0] - BEFORE);
-      let end = Math.min(text.length, first[1] + AFTER);
-      if (start > 0 && isLow(text, start)) start--;
-      if (end < text.length && isLow(text, end)) end++;
+      const start = snapGrapheme(text, Math.max(0, first[0] - BEFORE), "start");
+      const end = snapGrapheme(text, Math.min(text.length, first[1] + AFTER), "end");
       const snippet = (start > 0 ? "…" : "") + text.slice(start, end).replace(/\s*\n\s*/g, " ") + (end < text.length ? "…" : "");
-      const ranges = matchRanges(snippet, lowNeedle);
+      const ranges = matchRanges(snippet, snippetNeedle);
       hits.push({ itemId: item.id, category, snippet, ranges });
     }
   }
@@ -189,13 +204,24 @@ export function groupHits(hits: ChatSearchHit[]): [SearchCategory, ChatSearchHit
 
 /** The snippet cut at its matches: [text, matched] pieces. */
 export function snippetParts(hit: ChatSearchHit): [string, boolean][] {
+  const len = hit.snippet.length;
+  const normalized: [number, number][] = [];
+  for (const [rawA, rawB] of hit.ranges) {
+    if (!Number.isFinite(rawA) || !Number.isFinite(rawB)) continue;
+    const a = Math.max(0, Math.min(len, Math.trunc(rawA)));
+    const b = Math.max(0, Math.min(len, Math.trunc(rawB)));
+    if (b > a) normalized.push([a, b]);
+  }
+  normalized.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
   const out: [string, boolean][] = [];
   let at = 0;
-  for (const [a, b] of hit.ranges) {
-    if (a > at) out.push([hit.snippet.slice(at, a), false]);
-    out.push([hit.snippet.slice(a, b), true]);
+  for (const [a, b] of normalized) {
+    const start = Math.max(at, a);
+    if (b <= start) continue;
+    if (start > at) out.push([hit.snippet.slice(at, start), false]);
+    out.push([hit.snippet.slice(start, b), true]);
     at = b;
   }
-  if (at < hit.snippet.length) out.push([hit.snippet.slice(at), false]);
+  if (at < len) out.push([hit.snippet.slice(at), false]);
   return out;
 }

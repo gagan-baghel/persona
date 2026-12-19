@@ -1,12 +1,13 @@
 {
-  "online": "已连接 hub",
+  "online": "已连接 Persona 服务器",
   "online_detail": "消息与状态均为最新。",
   "no_network": "无网络连接",
   "no_network_detail": "当前设备未连接网络，网络恢复后将自动重连。",
-  "restarting": "hub 正在更新…",
-  "restarting_detail": "hub 正在重启（版本更新或计划内重启），连接会短暂中断，重启完成后将自动重连。",
+  "restarting": "Persona 服务器正在更新…",
+  "restarting_detail": "Persona 服务器正在重启（版本更新或计划内重启），连接会短暂中断，重启完成后将自动重连。",
   "connecting": "连接中…",
-  "unreachable_detail": "当前网络正常，但无法连接 hub（所在机器可能已关机、进入休眠状态或断网）。系统将持续自动重试。",
+  "unreachable_detail": "当前网络正常，但无法连接 Persona 服务器（运行 Persona 服务器的电脑可能已关机、进入休眠状态或断网）。系统将持续自动重试。",
+  "socket_refused": "Persona 服务器可以访问，登录也有效，但没有建立实时连接，将放慢重试频率。",
   "retry_in_one": "{count} 秒后重试",
   "retry_in_other": "{count} 秒后重试",
   "retrying": "正在重试…",
@@ -17,6 +18,6 @@
   "minutes_ago_other": "{count} 分钟前",
   "retry_now": "立即重试",
   "show_details": "{state}，查看连接详情",
-  "not_done_hub": "无法连接 hub，刚才的操作未能生效",
+  "not_done_hub": "无法连接 Persona 服务器，刚才的操作未能生效",
   "not_done_network": "无网络连接，刚才的操作未能生效"
 }

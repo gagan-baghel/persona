@@ -18,6 +18,7 @@ import persona.core.contracts.Interaction
 import persona.core.contracts.InteractionResolvedEvent
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.Machine
+import persona.core.contracts.NotifyEvent
 import persona.core.contracts.Session
 import persona.core.contracts.Resolution
 import persona.core.contracts.api.DeviceNotificationPreferences
@@ -29,6 +30,51 @@ import persona.core.navigation.NotificationRoute
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35])
 class InteractionNotificationPostingTest {
+    @Config(application = NotifyRestoreApplication::class)
+    @Test fun aReplayAfterDismissalDoesNotPostAgainButAReplacementDoes() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<NotifyRestoreApplication>()
+        app.extensions = object : ExtensionNotificationEnvironment {
+            override fun currentScope() = null
+            override fun extensionUi(record: persona.core.contracts.api.ExtensionNotificationActionRecord) = null
+        }
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val sessions = object : SessionsRepository {
+            override val machines = MutableStateFlow<List<Machine>>(emptyList())
+            override val sessions = MutableStateFlow<List<Session>>(emptyList())
+            override suspend fun refresh() = Unit
+        }
+        val preferences = object : NotificationPreferencesSource {
+            override val preferences = MutableStateFlow<DeviceNotificationPreferences?>(DeviceNotificationPreferences(input = false))
+            override suspend fun refreshPreferences() = preferences.value
+        }
+        val notifier = Notifier(app, sessions, preferences)
+        val manager = app.getSystemService(NotificationManager::class.java)
+        val ack = mutableListOf<String>()
+        var input = true
+        val group = "g1234abcd"
+        val delivery = NotificationDelivery(RecordingCenter(), sessions, { false }, notifier::postInteraction,
+            notifier::postNotify, notifier::retract, preferences::refreshPreferences, acknowledge = ack::add,
+            groupPreferences = { namespace ->
+                assertEquals(group, namespace)
+                DeviceNotificationPreferences(input = input)
+            }, postWithPreferences = notifier::postNotify)
+        val first = NotifyEvent("alert", "", "", title = "Original", id = "alert", deliveryId = "first~$group")
+        delivery.accept(first)
+        val shown = manager.activeNotifications.single { it.tag == "alert:id:alert" }
+        manager.cancel(shown.tag, shown.id)
+        delivery.accept(first)
+        assertTrue(manager.activeNotifications.none { it.tag == shown.tag })
+        delivery.accept(first.copy(title = "Replacement", deliveryId = "second~$group"))
+        input = false
+        val muted = first.copy(title = "Muted", deliveryId = "third~$group")
+        delivery.accept(muted)
+        input = true
+        delivery.accept(muted)
+        assertEquals("Replacement", manager.activeNotifications.single { it.tag == shown.tag }
+            .notification.extras.getCharSequence(Notification.EXTRA_TITLE))
+        assertEquals(listOf("first", "first", "second", "third", "third").map { "$it~$group" }, ack)
+    }
+
     // Only the request itself counts: a verifying / result notice reusing the tag is the answer's own and stays.
     @Test fun resultNoticesAreNotRequests() {
         val app = ApplicationProvider.getApplicationContext<Application>()

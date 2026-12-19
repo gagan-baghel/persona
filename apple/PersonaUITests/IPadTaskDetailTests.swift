@@ -53,7 +53,7 @@ final class IPadTaskDetailTests: XCTestCase {
         try shot(app, "conversation")
 
         // A task: its page is the column's, with ‹ (no sheet's ✕), and the conversation under it is gone from screen.
-        tasks.firstMatch.tap()
+        app.openTrayTask(tasks.firstMatch)
         let back = app.buttons["返回"].firstMatch
         XCTAssertTrue(back.waitForExistence(timeout: 5), "no ‹ on the task's page:\n\(app.debugDescription)")
         XCTAssertFalse(app.buttons["关闭"].exists, "the task rose as a sheet")
@@ -73,7 +73,7 @@ final class IPadTaskDetailTests: XCTestCase {
         app.waitForRows(orders, atLeast: 1)
         let agent = orders.firstMatch
         XCTAssertTrue(agent.waitForExistence(timeout: 5), app.debugDescription)
-        agent.tap()
+        app.openTrayTask(agent)
         XCTAssertTrue(app.buttons.matching(identifier: "chat.title").firstMatch.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["返回"].firstMatch.exists, "no ‹ on the agent's page")
         XCTAssertFalse(app.buttons["关闭"].exists, "the agent rose as a sheet")

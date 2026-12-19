@@ -23,5 +23,6 @@
   "unhealthy_onboarding": "{machine} で初回設定が終わっていません",
   "unhealthy_not_logged_in": "{machine} でサインインしていません",
   "unhealthy_other": "{machine} での前回のチェックに失敗しました",
-  "unhealthy_with_error": "{reason}：{error}"
+  "unhealthy_with_error": "{reason}：{error}",
+  "err_pin_no_pick": "この会話には固定する独自のモデルがありません。先にモデルを選んでください。"
 }

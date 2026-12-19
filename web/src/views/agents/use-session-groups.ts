@@ -1,12 +1,13 @@
 // Reads the groups a paged list is browsed by: the hub's catalog for projects and spaces where it has one (it counts
 // each group's sessions that need the user too), the count maps otherwise, with one more read of those sessions while
 // there are any.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
 import { api, errorText } from "../../lib/api";
 import { filterQuery, type ListCounts, type ListFilters } from "../../lib/session-list";
 import { catalogGroups, countGroups, validCatalog, type GroupDimension, type SessionCatalog, type SessionGroup, type TodoNames } from "../../lib/session-groups";
 import { onShownHint } from "../../lib/shown-hints";
+import { homeSpacesVersion, knownHomeSpace, subscribeHomeSpaces } from "../../lib/space-name";
 import { onHubEvent } from "../../lib/store";
 import { isResumed } from "../../lib/reconnect";
 import { SESSION_LIST_METRICS } from "../../ui/list-metrics";
@@ -133,12 +134,14 @@ export function useSessionGroups({ dimension, catalog, countsPath, scope, facets
   const catalogRead = useHinted<SessionCatalog>(fromCatalog ? groupsPath : null, validCatalog, event, (c) => Boolean(c.pending));
   const countsRead = useHinted<ListCounts>(fromCatalog ? null : groupsPath, validCounts, event);
   const countsNeeds = useHinted<ListCounts>(needsPath, validCounts, event);
+  // the catalog names the home space by its node's label: My terminals once the page has read which space that is
+  const homes = useSyncExternalStore(subscribeHomeSpaces, homeSpacesVersion, homeSpacesVersion);
 
   return useMemo((): SessionGroups => {
     if (!dimension) return { groups: null, total: null, error: "", retry: () => {} };
     if (fromCatalog) {
       const c = catalogRead.value;
-      const groups = c ? catalogGroups(c, dimension as "project" | "group").map((g) => (badge ? g : { ...g, needs: 0 })) : null;
+      const groups = c ? catalogGroups(c, dimension as "project" | "group", knownHomeSpace).map((g) => (badge ? g : { ...g, needs: 0 })) : null;
       return { groups, total: c ? c.total : null, error: catalogRead.error ?? "", retry: catalogRead.retry };
     }
     const counts = shared ? facets : countsRead.value ?? null;
@@ -148,5 +151,5 @@ export function useSessionGroups({ dimension, catalog, countsPath, scope, facets
     return { groups, total: counts ? counts.total : null, error: countsRead.error ?? "", retry: countsRead.retry };
     // the retry functions are new on each render and do the same thing
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dimension, fromCatalog, shared, badge, facets, facetsError, scope, catalogRead.value, catalogRead.error, countsRead.value, countsRead.error, countsNeeds.value, todos, justFinished, machineOrder]);
+  }, [dimension, fromCatalog, shared, badge, facets, facetsError, scope, catalogRead.value, catalogRead.error, countsRead.value, countsRead.error, countsNeeds.value, todos, justFinished, machineOrder, homes]);
 }

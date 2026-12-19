@@ -115,6 +115,26 @@ func (h *Hub) lookupViewLink(tok string) (principal, bool) {
 	}, true
 }
 
+func (h *Hub) hasViewLinkID(id string) bool {
+	if id == "" {
+		return false
+	}
+	now := time.Now().UTC()
+	s := &h.viewLinks
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, e := range s.entries {
+		if e.id == id {
+			if !now.Before(e.expiresAt) {
+				delete(s.entries, k)
+				return false
+			}
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Hub) hubViewLinkMint(_ context.Context, params json.RawMessage) (any, error) {
 	var req viewLinkMintRequest
 	if len(params) > 0 {

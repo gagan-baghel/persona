@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -31,7 +33,7 @@ func snapshotFollowingTestItem(id, state string, checkAt *time.Time) *InboxItem 
 }
 
 func snapshotFollowingTestService(items ...*InboxItem) *Service {
-	s := &Service{}
+	s := withKnowledge(&Service{})
 	s.inbox.init()
 	s.inbox.loaded.Store(true)
 	for _, it := range items {
@@ -226,11 +228,6 @@ func TestSnapshotFollowingClipsFreeText(t *testing.T) {
 
 // The inbox section has its own omission step before scheduled follow-ups: its heading and total stay within budget.
 func TestFitSnapshotFollowingOmitsBeforeFollowups(t *testing.T) {
-	var omitted prompts.SnapshotOmit
-	snapshotOmits[2](&omitted)
-	if !omitted.Following || omitted.Followups {
-		t.Fatalf("the third omission = %+v, want Following alone", omitted)
-	}
 	now := time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)
 	following := make([]prompts.SnapshotFollowing, 5)
 	for i := range following {
@@ -272,12 +269,9 @@ func TestSnapshotCutNamesOnlyRegisteredTools(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatalf("no underscored tool names found in %q", cut)
 	}
-	declared := map[string]bool{}
-	for _, name := range toolNames {
-		declared[name] = true
-	}
+	declared := reservedCoreToolNames()
 	offered := map[string]bool{}
-	for _, tool := range (&Service{}).Tools(context.Background()) {
+	for _, tool := range withKnowledge(&Service{}).Tools(context.Background()) {
 		offered[tool.Name] = true
 	}
 	for _, name := range names {

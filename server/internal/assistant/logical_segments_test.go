@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -8,68 +10,19 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
-
-func logicalPair(t *testing.T, engine string, source ...string) (*Service, *fakeHub, *db.DB, *db.LogicalConversation) {
-	t.Helper()
-	s, f, d, _ := historyFixture(t, func(string, ...any) {})
-	src := "claude"
-	if len(source) > 0 {
-		src = source[0]
-	}
-	ctx := t.Context()
-	for _, method := range []string{"assistant.segment.restore", "assistant.segment.retire"} {
-		f.answerNode(method, func(string, json.RawMessage) (any, error) { return map[string]bool{"ok": true}, nil })
-	}
-	f.setSessions("server", proto.Session{SessionID: "side-chat", Assistant: true, Agent: src, Rev: 100}, proto.Session{SessionID: "target-chat", Assistant: true, Agent: engine, Rev: 100})
-	if err := d.AdoptConversation(ctx, "server", "side-chat", "one", src, "h1"); err != nil {
-		t.Fatal(err)
-	}
-	p, _ := json.Marshal(logicalSwitchRequest{OperationID: "operation", ExpectedEpoch: 1, MachineID: "server", Launcher: engine, Model: "target-model", Effort: "medium"})
-	if err := d.BeginConversationSwitch(ctx, "server", "side-chat", db.ConversationSwitch{OperationID: "operation", ExpectedEpoch: 1, SourceSegment: "one", Request: p}); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.PutConversationHandoff(ctx, "server", "side-chat", "operation", json.RawMessage(`{"summary":"fake source summary","recent":[{"role":"user","text":"same conversation"}]}`)); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.PrepareConversationSegment(ctx, "server", "side-chat", "operation", logicalFixtureTarget(engine), db.SegmentRoute{}, 6); err != nil {
-		t.Fatal(err)
-	}
-	c, err := d.LogicalConversation(ctx, "server", "side-chat")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s, f, d, c
-}
-
-func logicalFixtureTarget(engine string) conversationlog.Segment {
-	return conversationlog.Segment{ID: "two", MachineID: "server", SessionID: "target-chat", Engine: engine, SourceHistory: "h2", Launcher: engine, Model: "target-model", Effort: "medium"}
-}
-
-func activatePair(t *testing.T, d *db.DB) *db.LogicalConversation {
-	t.Helper()
-	ctx := t.Context()
-	if err := d.ActivateConversationSegment(ctx, "server", "side-chat", "operation", 1); err != nil {
-		t.Fatal(err)
-	}
-	c, err := d.LogicalConversation(ctx, "server", "side-chat")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c
-}
 
 func TestLogicalUserInputsKeepsExcerptsWithinVisibleSegments(t *testing.T) {
 	s, f, d, _ := logicalPair(t, "pi")
@@ -100,7 +53,7 @@ func TestLogicalUserInputsKeepsExcerptsWithinVisibleSegments(t *testing.T) {
 		inputs := transcript.UserInputPositions(items)
 		return proto.UserInputIndex{Total: len(inputs), History: "h1", Inputs: inputs}, nil
 	})
-	raw, err := s.logicalHistoryCall(t.Context(), d, c, DeviceSessionItems, json.RawMessage(`{"user_inputs":true}`))
+	raw, err := s.logicalHistory().Call(t.Context(), d, c, DeviceSessionItems, json.RawMessage(`{"user_inputs":true}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +83,7 @@ func TestLogicalHistoryProjectsDatabaseAcrossSegmentsAndFrozenTail(t *testing.T)
 	}
 	c := activatePair(t, d)
 	after := 0
-	page, err := s.logicalHistoryPage(ctx, d, c, historyParams{After: &after, LazyImages: true})
+	page, err := s.logicalHistory().Page(ctx, d, c, historyParams{After: &after, LazyImages: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,16 +98,16 @@ func TestLogicalHistoryProjectsDatabaseAcrossSegmentsAndFrozenTail(t *testing.T)
 	if err = d.PutSetting(ctx, conversationHistoryKey, map[string]bool{"enabled": false}); err != nil {
 		t.Fatal(err)
 	}
-	page, err = s.logicalHistoryPage(ctx, d, c, historyParams{After: &after, LazyImages: true})
+	page, err = s.logicalHistory().Page(ctx, d, c, historyParams{After: &after, LazyImages: true})
 	if err != nil || len(page.Items) != 4 {
 		t.Fatalf("phase-1 rollback disabled logical reads: %+v %v", page, err)
 	}
-	raw, err := s.logicalFullItem(ctx, c, "session.image", historyParams{ItemID: "segment:two:line4#0"})
+	raw, err := s.logicalHistory().FullItem(ctx, c, "session.image", historyParams{ItemID: "segment:two:line4#0"})
 	if err != nil || !strings.Contains(string(raw), "eA==") {
 		t.Fatalf("logical image: %s %v", raw, err)
 	}
 	before := 8
-	page, err = s.logicalHistoryPage(ctx, d, c, historyParams{Before: &before, Turns: 2, FoldWork: true})
+	page, err = s.logicalHistory().Page(ctx, d, c, historyParams{Before: &before, Turns: 2, FoldWork: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,123 +275,6 @@ func TestLogicalInDoubtSendIsNeverRepeated(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("ambiguous input repeated or overtaken %d", count)
-	}
-}
-
-func logicalSummaryTestTimeout(t *testing.T, d time.Duration) {
-	t.Helper()
-	old := logicalSummaryTimeout
-	logicalSummaryTimeout = d
-	t.Cleanup(func() { logicalSummaryTimeout = old })
-}
-
-func logicalSummaryTestHandoff() mainHandoff {
-	h := mainHandoff{}
-	h.Recent = append(h.Recent, struct {
-		Role string `json:"role"`
-		Text string `json:"text"`
-	}{Role: "user", Text: "fake recent turn"})
-	return h
-}
-
-func TestLogicalSummaryIsOneBoundedCall(t *testing.T) {
-	calls := 0
-	out, err := waitLogicalSummary(t.Context(), func(context.Context) (assistantwire.ModelCompleteResult, error) {
-		calls++
-		return assistantwire.ModelCompleteResult{Text: "fake summary"}, nil
-	})
-	if err != nil || calls != 1 || out.Text != "fake summary" {
-		t.Fatalf("summary: %+v %v", out, err)
-	}
-	// A paused model is never waited out: the pause comes back after the one call.
-	calls = 0
-	_, err = waitLogicalSummary(t.Context(), func(context.Context) (assistantwire.ModelCompleteResult, error) {
-		calls++
-		return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelPaused, Message: "fake quota pause", Data: json.RawMessage(`{"until":"2099-01-01T00:00:00Z"}`)}
-	})
-	var re *rpc.Error
-	if calls != 1 || !errors.As(err, &re) || re.Code != assistantwire.CodeModelPaused {
-		t.Fatalf("a paused model must end the wait after one call: calls=%d err=%v", calls, err)
-	}
-	// A call that never answers, and ignores its context, is given up at the timeout.
-	logicalSummaryTestTimeout(t, 50*time.Millisecond)
-	block := make(chan struct{})
-	defer close(block)
-	began := time.Now()
-	_, err = waitLogicalSummary(t.Context(), func(context.Context) (assistantwire.ModelCompleteResult, error) {
-		<-block
-		return assistantwire.ModelCompleteResult{}, nil
-	})
-	if !errors.Is(err, context.DeadlineExceeded) || time.Since(began) > 5*time.Second {
-		t.Fatalf("a hung summary call must end at its timeout: %v after %s", err, time.Since(began))
-	}
-}
-
-func TestLogicalHandoffSummaryFallsBackAtOnce(t *testing.T) {
-	logicalSummaryTestTimeout(t, 50*time.Millisecond)
-	hang := make(chan struct{})
-	defer close(hang)
-	for _, tt := range []struct {
-		name string
-		run  func(context.Context) (assistantwire.ModelCompleteResult, error)
-		want string
-	}{
-		{"paused", func(context.Context) (assistantwire.ModelCompleteResult, error) {
-			return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelPaused, Message: "fake quota pause", Data: json.RawMessage(`{"until":"2099-01-01T00:00:00Z"}`)}
-		}, "paused"},
-		{"unavailable", func(context.Context) (assistantwire.ModelCompleteResult, error) {
-			return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: "fake: nothing to call"}
-		}, "unavailable"},
-		{"failed", func(context.Context) (assistantwire.ModelCompleteResult, error) {
-			return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelFailed, Message: "fake upstream failure"}
-		}, "fake upstream failure"},
-		{"empty", func(context.Context) (assistantwire.ModelCompleteResult, error) {
-			return assistantwire.ModelCompleteResult{Text: "  "}, nil
-		}, "no summary"},
-		{"slow", func(ctx context.Context) (assistantwire.ModelCompleteResult, error) {
-			<-ctx.Done()
-			return assistantwire.ModelCompleteResult{}, ctx.Err()
-		}, "did not answer"},
-		{"hung", func(context.Context) (assistantwire.ModelCompleteResult, error) {
-			<-hang
-			return assistantwire.ModelCompleteResult{}, nil
-		}, "did not answer"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			var calls atomic.Int32 // The callback can finish concurrently with the timeout fallback.
-			began := time.Now()
-			out, fallback, err := summarizeLogicalHandoff(t.Context(), logicalSummaryTestHandoff(), "fake earlier summary", func(ctx context.Context) (assistantwire.ModelCompleteResult, error) {
-				calls.Add(1)
-				return tt.run(ctx)
-			})
-			if err != nil || calls.Load() != 1 || !strings.Contains(fallback, tt.want) {
-				t.Fatalf("the switch must go on without the model after one call: calls=%d fallback=%q err=%v", calls.Load(), fallback, err)
-			}
-			if time.Since(began) > 5*time.Second {
-				t.Fatalf("the fallback waited %s", time.Since(began))
-			}
-			if out.Summary != "fake earlier summary" || out.SummarySource != proto.HandoffSummaryPrevious || !strings.Contains(out.SummaryFallback, tt.want) || !out.Partial || len(out.Recent) != 1 || out.Recent[0].Text != "fake recent turn" {
-				t.Fatalf("fallback handoff lost the recent turns, earlier summary, or source metadata: %+v", out)
-			}
-			if text := renderLogicalHandoff("en", out, "next message"); !strings.Contains(text, "fake recent turn") || !strings.Contains(text, "Some history is unavailable.") {
-				t.Fatalf("fallback handoff renders without the recent turns or the partial note: %q", text)
-			}
-		})
-	}
-	out, fallback, err := summarizeLogicalHandoff(t.Context(), logicalSummaryTestHandoff(), "fake earlier summary", func(context.Context) (assistantwire.ModelCompleteResult, error) {
-		return assistantwire.ModelCompleteResult{Text: "fake new summary"}, nil
-	})
-	if err != nil || fallback != "" || out.Summary != "fake new summary" || out.SummarySource != proto.HandoffSummaryModel || out.SummaryFallback != "" || out.Partial {
-		t.Fatalf("a summary in time is used: %+v %q %v", out, fallback, err)
-	}
-	// Only the end of the sweep's own context is an error.
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, fallback, err = summarizeLogicalHandoff(ctx, mainHandoff{}, "", func(ctx context.Context) (assistantwire.ModelCompleteResult, error) {
-		return assistantwire.ModelCompleteResult{}, ctx.Err()
-	})
-	if !errors.Is(err, context.Canceled) || fallback != "" {
-		t.Fatalf("a cancelled sweep must stop, not fall back: %q %v", fallback, err)
 	}
 }
 
@@ -622,7 +458,7 @@ func TestLogicalPreparationRecoversTheDurablePositiveReceipt(t *testing.T) {
 	if err := d.PutConversationHandoff(ctx, "server", "side-chat", "recover", json.RawMessage(`{"summary":"saved summary"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if won, err := d.ClaimConversationPreparation(ctx, "server", "side-chat", "recover"); err != nil || !won {
+	if won, err := d.ClaimConversationPreparation(ctx, "server", "side-chat", "recover", ""); err != nil || !won {
 		t.Fatalf("claim: %v %v", won, err)
 	}
 	if err := d.RecordConversationPreparedCandidate(ctx, db.ConversationPreparedCandidate{MachineID: "server", SessionID: "recovered-target", LogicalMachine: "server", LogicalSession: "side-chat", OperationID: "recover"}); err != nil {
@@ -698,7 +534,7 @@ func TestLogicalRootTransportSurvivesItsPhysicalMachine(t *testing.T) {
 	if err := d.BeginConversationSwitch(ctx, "removed-source", "retained-chat", db.ConversationSwitch{OperationID: "switch", ExpectedEpoch: 1, SourceSegment: "retained-first", Request: json.RawMessage(`{}`)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.PrepareConversationSegment(ctx, "removed-source", "retained-chat", "switch", conversationlog.Segment{ID: "retained-second", MachineID: "server", SessionID: "active-retained", Engine: "codex"}, db.SegmentRoute{}, 7); err != nil {
+	if err := d.PrepareConversationSegment(ctx, "removed-source", "retained-chat", "switch", logwire.Segment{ID: "retained-second", MachineID: "server", SessionID: "active-retained", Engine: "codex"}, db.SegmentRoute{}, 7); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.ActivateConversationSegment(ctx, "removed-source", "retained-chat", "switch", 1); err != nil {
@@ -745,7 +581,7 @@ func TestLogicalForwardRollbackRestoresALaterSourceSegment(t *testing.T) {
 	if err := d.PutConversationHandoff(ctx, "server", "side-chat", "second-switch", json.RawMessage(`{"summary":"second summary"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.PrepareConversationSegment(ctx, "server", "side-chat", "second-switch", conversationlog.Segment{ID: "three", MachineID: "server", SessionID: "third-chat", Engine: "pi", Launcher: "pi"}, db.SegmentRoute{}, 3); err != nil {
+	if err := d.PrepareConversationSegment(ctx, "server", "side-chat", "second-switch", logwire.Segment{ID: "three", MachineID: "server", SessionID: "third-chat", Engine: "pi", Launcher: "pi"}, db.SegmentRoute{}, 3); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.ActivateConversationSegment(ctx, "server", "side-chat", "second-switch", 2); err != nil {
@@ -859,6 +695,7 @@ func TestLogicalPhysicalDeliveryRequiresPositiveRefusalEvidence(t *testing.T) {
 		refused bool
 	}{
 		{errors.New("connection lost after physical dispatch"), false},
+		{&rpc.Error{Message: "the process is gone after physical dispatch"}, false},
 		{context.DeadlineExceeded, false},
 		{rpc.ErrClosed, false},
 		{apierr.ErrOffline, true},
@@ -1036,7 +873,7 @@ func TestLogicalReusedIDDoesNotOverwriteDurableOccurrenceBeforeRejection(t *test
 }
 
 type logicalPublicationBarrierStore struct {
-	*db.DB
+	DB      *db.DB
 	mu      sync.Mutex
 	armed   bool
 	reads   int
@@ -1117,7 +954,7 @@ func testLogicalConcurrentManagersAdmitOnlyOneOccurrence(t *testing.T, resumable
 	}
 	store := &logicalPublicationBarrierStore{DB: d, release: make(chan struct{})}
 	newManager := func() *Service {
-		return New(Options{Hub: f, Store: func() Store { return store }})
+		return New(Options{Hub: f, Store: func() Store { return overrideDB(store.DB, store) }})
 	}
 	managers := []*Service{newManager(), newManager()}
 	store.mu.Lock()
@@ -1247,69 +1084,47 @@ func TestLogicalNonResumableGraceEndDoesNotReopenCancelledRow(t *testing.T) {
 	}
 }
 
-func TestLogicalUnreachableElicitationDoesNotPersistPendingRow(t *testing.T) {
-	s, _, d, _ := logicalPair(t, "codex")
-	activatePair(t, d)
-	ctx := context.WithValue(t.Context(), logicalAuthenticatedKey{}, logicalAuthenticated{Machine: "server", Session: "side-chat", PhysicalMachine: "server", PhysicalSession: "target-chat", Epoch: 2})
-	ix := proto.Interaction{ID: "logical-unreachable-elicitation", MachineID: "server", SessionID: "side-chat", Kind: proto.IxElicitation, CreatedAt: time.Now().UTC(), Private: true, ExpiresAt: time.Now().Add(time.Hour)}
-	if s.elicitationReachable(ix) {
-		t.Fatal("test requires an unreachable elicitation client")
-	}
-	if err := d.PutConversationInteraction(ctx, ix.ID, "server", "side-chat", "server", "target-chat", 2); err != nil {
-		t.Fatal(err)
-	}
-	res, err := s.waitInteraction(ctx, ix)
-	if err != nil || !res.Dismiss {
-		t.Fatalf("unreachable elicitation = %+v, %v; want dismissal", res, err)
-	}
-	record, err := d.InteractionRecord(ctx, ix.ID)
-	if err != nil || record != nil {
-		t.Fatalf("unreachable elicitation left a durable pending row: %+v, %v", record, err)
-	}
-}
-
-func TestLogicalUnreachableElicitationReplayDoesNotReopenCancelledRow(t *testing.T) {
-	s, _, d, _ := logicalPair(t, "codex")
-	activatePair(t, d)
-	ctx := context.WithValue(t.Context(), logicalAuthenticatedKey{}, logicalAuthenticated{Machine: "server", Session: "side-chat", PhysicalMachine: "server", PhysicalSession: "target-chat", Epoch: 2})
-	ix := proto.Interaction{ID: "logical-unreachable-elicitation-cancelled", MachineID: "server", SessionID: "side-chat", Kind: proto.IxElicitation, CreatedAt: time.Now().UTC(), Private: true, ExpiresAt: time.Now().Add(time.Hour)}
-	if err := d.InsertInteraction(ctx, ix); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.FinishInteraction(ctx, ix.ID, "cancelled", nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.PutConversationInteraction(ctx, ix.ID, "server", "side-chat", "server", "target-chat", 2); err != nil {
-		t.Fatal(err)
-	}
-	res, err := s.waitInteraction(ctx, ix)
-	if err != nil || !res.Dismiss {
-		t.Fatalf("cancelled unreachable elicitation replay = %+v, %v; want dismissal", res, err)
-	}
-	record, err := d.InteractionRecord(ctx, ix.ID)
-	if err != nil || record == nil || record.Status != "cancelled" {
-		t.Fatalf("unreachable replay reopened the cancelled row: %+v, %v", record, err)
-	}
-}
-
-func TestLogicalUnreachableElicitationResolvesRecordedPendingRow(t *testing.T) {
-	s, _, d, _ := logicalPair(t, "codex")
-	activatePair(t, d)
-	ctx := context.WithValue(t.Context(), logicalAuthenticatedKey{}, logicalAuthenticated{Machine: "server", Session: "side-chat", PhysicalMachine: "server", PhysicalSession: "target-chat", Epoch: 2})
-	ix := proto.Interaction{ID: "logical-unreachable-elicitation-pending", MachineID: "server", SessionID: "side-chat", Kind: proto.IxElicitation, CreatedAt: time.Now().UTC(), Private: true, ExpiresAt: time.Now().Add(time.Hour)}
-	if err := d.InsertInteraction(ctx, ix); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.PutConversationInteraction(ctx, ix.ID, "server", "side-chat", "server", "target-chat", 2); err != nil {
-		t.Fatal(err)
-	}
-	res, err := s.waitInteraction(ctx, ix)
-	if err != nil || !res.Dismiss {
-		t.Fatalf("pending unreachable elicitation replay = %+v, %v; want dismissal", res, err)
-	}
-	record, err := d.InteractionRecord(ctx, ix.ID)
-	if err != nil || record == nil || record.Status != "dismissed" || record.Resolution == nil || !record.Resolution.Dismiss {
-		t.Fatalf("unreachable replay stranded the durable pending row: %+v, %v", record, err)
+// An elicitation no client can answer is dismissed: with no durable row it leaves none behind, a recorded pending row
+// is resolved as dismissed, and a replay of one already cancelled does not reopen it.
+func TestLogicalUnreachableElicitationIsDismissed(t *testing.T) {
+	for _, recorded := range []string{"", "pending", "cancelled"} {
+		t.Run("recorded "+recorded, func(t *testing.T) {
+			s, _, d, _ := logicalPair(t, "codex")
+			activatePair(t, d)
+			ctx := context.WithValue(t.Context(), logicalAuthenticatedKey{}, logicalAuthenticated{Machine: "server", Session: "side-chat", PhysicalMachine: "server", PhysicalSession: "target-chat", Epoch: 2})
+			ix := proto.Interaction{ID: "logical-unreachable-elicitation-" + recorded, MachineID: "server", SessionID: "side-chat", Kind: proto.IxElicitation, CreatedAt: time.Now().UTC(), Private: true, ExpiresAt: time.Now().Add(time.Hour)}
+			if recorded == "" && s.elicitationReachable(ix) {
+				t.Fatal("test requires an unreachable elicitation client")
+			}
+			if recorded != "" {
+				if err := d.InsertInteraction(ctx, ix); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if recorded == "cancelled" {
+				if err := d.FinishInteraction(ctx, ix.ID, "cancelled", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := d.PutConversationInteraction(ctx, ix.ID, "server", "side-chat", "server", "target-chat", 2); err != nil {
+				t.Fatal(err)
+			}
+			res, err := s.waitInteraction(ctx, ix)
+			if err != nil || !res.Dismiss {
+				t.Fatalf("unreachable elicitation = %+v, %v; want dismissal", res, err)
+			}
+			record, err := d.InteractionRecord(ctx, ix.ID)
+			switch {
+			case err != nil:
+				t.Fatal(err)
+			case recorded == "" && record != nil:
+				t.Fatalf("unreachable elicitation left a durable pending row: %+v", record)
+			case recorded == "pending" && (record == nil || record.Status != "dismissed" || record.Resolution == nil || !record.Resolution.Dismiss):
+				t.Fatalf("unreachable replay stranded the durable pending row: %+v", record)
+			case recorded == "cancelled" && (record == nil || record.Status != "cancelled"):
+				t.Fatalf("unreachable replay reopened the cancelled row: %+v", record)
+			}
+		})
 	}
 }
 
@@ -1339,57 +1154,37 @@ func TestLogicalUnreachableElicitationDoesNotReplaceTerminalOccurrence(t *testin
 	}
 }
 
-func TestLogicalTerminalDetachableReplayDoesNotReopen(t *testing.T) {
-	s, _, d, _ := logicalPair(t, "codex")
-	activatePair(t, d)
-	ctx := context.WithValue(t.Context(), logicalAuthenticatedKey{}, logicalAuthenticated{Machine: "server", Session: "side-chat", PhysicalMachine: "server", PhysicalSession: "target-chat", Epoch: 2})
-	original := proto.Interaction{ID: "logical-terminal-detachable-replay", MachineID: "server", SessionID: "side-chat", Kind: proto.IxPermission, CreatedAt: time.Now().UTC(), Private: true, ExpiresAt: time.Now().Add(time.Hour), Resumable: true, Detachable: true, ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"write-file"}`), ExecutionCwd: "/workspace"}
-	if err := d.InsertInteraction(ctx, original); err != nil {
-		t.Fatal(err)
-	}
-	allow := true
-	if err := d.FinishInteraction(ctx, original.ID, "approved", &proto.Resolution{Allow: &allow}); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.PutConversationInteraction(ctx, original.ID, "server", "side-chat", "server", "target-chat", 2); err != nil {
-		t.Fatal(err)
-	}
-	replay := original
-	replay.CreatedAt = original.CreatedAt.Add(time.Second)
-	fresh, err := s.logicalPublishInteraction(ctx, replay)
-	if err != nil || fresh {
-		t.Fatalf("terminal detachable replay: fresh=%v err=%v", fresh, err)
-	}
-	record, err := d.InteractionRecord(ctx, original.ID)
-	if err != nil || record == nil || record.Status != "approved" || !record.Interaction.CreatedAt.Equal(original.CreatedAt) {
-		t.Fatalf("terminal detachable replay reopened the operation: %+v, %v", record, err)
-	}
-}
-
-func TestLogicalTerminalPersistentOwnerReplayDoesNotReopen(t *testing.T) {
-	s, _, d, _ := logicalPair(t, "codex")
-	activatePair(t, d)
-	ctx := context.WithValue(t.Context(), logicalAuthenticatedKey{}, logicalAuthenticated{Machine: "server", Session: "side-chat", PhysicalMachine: "server", PhysicalSession: "target-chat", Epoch: 2})
-	original := proto.Interaction{ID: ownerActionInteractionID("logical-owner-batch", "item"), MachineID: "server", SessionID: "side-chat", Kind: proto.IxPermission, CreatedAt: time.Now().UTC(), Private: true, ExpiresAt: time.Now().Add(time.Hour), Resumable: true, NoExpiry: true, OwnerProposal: true, ApprovalBatchID: "logical-owner-batch", ApprovalItemID: "item", ToolName: "persona_settings"}
-	if err := d.InsertInteraction(ctx, original); err != nil {
-		t.Fatal(err)
-	}
-	allow := true
-	if err := d.FinishInteraction(ctx, original.ID, "approved", &proto.Resolution{Allow: &allow}); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.PutConversationInteraction(ctx, original.ID, "server", "side-chat", "server", "target-chat", 2); err != nil {
-		t.Fatal(err)
-	}
-	replay := original
-	replay.CreatedAt = original.CreatedAt.Add(time.Second)
-	fresh, err := s.logicalPublishInteraction(ctx, replay)
-	if err != nil || fresh {
-		t.Fatalf("terminal persistent-owner replay: fresh=%v err=%v", fresh, err)
-	}
-	record, err := d.InteractionRecord(ctx, original.ID)
-	if err != nil || record == nil || record.Status != "approved" || !record.Interaction.CreatedAt.Equal(original.CreatedAt) {
-		t.Fatalf("terminal persistent-owner replay reopened the operation: %+v, %v", record, err)
+// A replay of an interaction that already ended (a detachable one, a persistent owner proposal) does not reopen it.
+func TestLogicalTerminalReplayDoesNotReopen(t *testing.T) {
+	for _, original := range []proto.Interaction{
+		{ID: "logical-terminal-detachable-replay", MachineID: "server", SessionID: "side-chat", Kind: proto.IxPermission, CreatedAt: time.Now().UTC(), Private: true, ExpiresAt: time.Now().Add(time.Hour), Resumable: true, Detachable: true, ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"write-file"}`), ExecutionCwd: "/workspace"},
+		{ID: ownerActionInteractionID("logical-owner-batch", "item"), MachineID: "server", SessionID: "side-chat", Kind: proto.IxPermission, CreatedAt: time.Now().UTC(), Private: true, ExpiresAt: time.Now().Add(time.Hour), Resumable: true, NoExpiry: true, OwnerProposal: true, ApprovalBatchID: "logical-owner-batch", ApprovalItemID: "item", ToolName: "persona_settings"},
+	} {
+		t.Run(original.ID, func(t *testing.T) {
+			s, _, d, _ := logicalPair(t, "codex")
+			activatePair(t, d)
+			ctx := context.WithValue(t.Context(), logicalAuthenticatedKey{}, logicalAuthenticated{Machine: "server", Session: "side-chat", PhysicalMachine: "server", PhysicalSession: "target-chat", Epoch: 2})
+			if err := d.InsertInteraction(ctx, original); err != nil {
+				t.Fatal(err)
+			}
+			allow := true
+			if err := d.FinishInteraction(ctx, original.ID, "approved", &proto.Resolution{Allow: &allow}); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.PutConversationInteraction(ctx, original.ID, "server", "side-chat", "server", "target-chat", 2); err != nil {
+				t.Fatal(err)
+			}
+			replay := original
+			replay.CreatedAt = original.CreatedAt.Add(time.Second)
+			fresh, err := s.logicalPublishInteraction(ctx, replay)
+			if err != nil || fresh {
+				t.Fatalf("terminal replay: fresh=%v err=%v", fresh, err)
+			}
+			record, err := d.InteractionRecord(ctx, original.ID)
+			if err != nil || record == nil || record.Status != "approved" || !record.Interaction.CreatedAt.Equal(original.CreatedAt) {
+				t.Fatalf("terminal replay reopened the operation: %+v, %v", record, err)
+			}
+		})
 	}
 }
 
@@ -1488,14 +1283,14 @@ func TestLogicalPublicationLeavesOrdinaryCardLifetimeUnchanged(t *testing.T) {
 func TestLogicalProviderScopeUsesTheActualExecutionMachine(t *testing.T) {
 	s, f, d, _ := logicalPair(t, "codex")
 	ctx := t.Context()
-	putLaunchers(t, s, storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "target-only", Agent: "codex", BaseURL: "https://provider.example/v1"}, Share: shareSelected, ScopeMachines: []string{"server"}})
+	putLaunchers(t, s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "target-only", Agent: "codex", BaseURL: "https://provider.example/v1"}, Share: models.ShareSelected, ScopeMachines: []string{"server"}})
 	if err := d.AdoptConversation(ctx, "former-machine", "stable-chat", "scoped-source", "claude", "h"); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.BeginConversationSwitch(ctx, "former-machine", "stable-chat", db.ConversationSwitch{OperationID: "switch", ExpectedEpoch: 1, SourceSegment: "scoped-source", Request: json.RawMessage(`{}`)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.PrepareConversationSegment(ctx, "former-machine", "stable-chat", "switch", conversationlog.Segment{ID: "scoped-target", MachineID: "server", SessionID: "physical-scoped", Engine: "codex", Launcher: "target-only"}, db.SegmentRoute{}, 2); err != nil {
+	if err := d.PrepareConversationSegment(ctx, "former-machine", "stable-chat", "switch", logwire.Segment{ID: "scoped-target", MachineID: "server", SessionID: "physical-scoped", Engine: "codex", Launcher: "target-only"}, db.SegmentRoute{}, 2); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.ActivateConversationSegment(ctx, "former-machine", "stable-chat", "switch", 1); err != nil {
@@ -1506,7 +1301,7 @@ func TestLogicalProviderScopeUsesTheActualExecutionMachine(t *testing.T) {
 	if err := s.call(ctx, "former-machine", DeviceSessionSend, map[string]any{"session_id": "stable-chat", "launcher": "target-only", "text": "continue", "client_msg_id": "scope-message"}, nil); err != nil {
 		t.Fatalf("checked scope on retired machine: %v", err)
 	}
-	putLaunchers(t, s, storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "target-only", Agent: "codex", BaseURL: "https://provider.example/v1"}, Share: shareNone})
+	putLaunchers(t, s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "target-only", Agent: "codex", BaseURL: "https://provider.example/v1"}, Share: models.ShareNone})
 	f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
 		t.Fatal("out-of-scope target reached node")
 		return nil, nil
@@ -1557,6 +1352,17 @@ func TestLogicalPreDispatchRestoreFailureRecoversSourceAndUnsentQueue(t *testing
 	}
 	if err := s.drainLogicalInput(ctx, st, c); err != nil || sends != 1 {
 		t.Fatalf("unsent input was stranded: sends=%d %v", sends, err)
+	}
+}
+
+func TestLogicalQueueSettlesSupervision(t *testing.T) {
+	s, _, st, _ := logicalPair(t, "codex")
+	msg := relayMsg{Tool: superviseTool, Text: "Task completed", OnceID: "relay-x", At: time.Now().UTC()}
+	if err := s.tryDirectRelay(t.Context(), "server", "side-chat", &msg); err != nil || msg.DeliveryQueued {
+		t.Fatalf("supervision still awaiting confirmation: %v, %+v", err, msg)
+	}
+	if pending, err := st.ConversationInputPending(t.Context(), "server", "side-chat"); err != nil || !pending {
+		t.Fatalf("missing persistent handoff: pending=%v, err=%v", pending, err)
 	}
 }
 
@@ -1710,7 +1516,7 @@ func TestLogicalHistoryFoldRangeSkipsPriorFrozenSegmentsAndBoundsMore(t *testing
 		}, nil
 	})
 	from, through := 8, 10
-	page, err := s.logicalHistoryPage(ctx, d, c, historyParams{From: &from, Through: &through, LazyImages: true})
+	page, err := s.logicalHistory().Page(ctx, d, c, historyParams{From: &from, Through: &through, LazyImages: true})
 	if err != nil {
 		t.Fatalf("segment 2 fold read failed: %v", err)
 	}
@@ -1723,7 +1529,7 @@ func TestLogicalHistoryFoldRangeSkipsPriorFrozenSegmentsAndBoundsMore(t *testing
 	// Expanding a fold strictly inside retired segment 1 (2..4 within FrozenEnd=6) must not report more=true.
 	called = nil
 	seg1From, seg1Through := 2, 4
-	seg1Page, err := s.logicalHistoryPage(ctx, d, c, historyParams{From: &seg1From, Through: &seg1Through, LazyImages: true})
+	seg1Page, err := s.logicalHistory().Page(ctx, d, c, historyParams{From: &seg1From, Through: &seg1Through, LazyImages: true})
 	if err != nil {
 		t.Fatalf("segment 1 fold read failed: %v", err)
 	}
@@ -1755,11 +1561,159 @@ func TestLogicalHistoryFoldRangeFinishesFrozenSegmentBeforeSuccessor(t *testing.
 		}, nil
 	})
 	from, through := 2, 9
-	page, err := service.logicalHistoryPage(t.Context(), store, conversation, historyParams{From: &from, Through: &through, LazyImages: true})
+	page, err := service.logicalHistory().Page(t.Context(), store, conversation, historyParams{From: &from, Through: &through, LazyImages: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(called, []string{"side-chat"}) || len(page.Items) != 1 || page.Items[0].Seq != 2 || !page.More {
 		t.Fatalf("incomplete frozen fold page = %+v, calls = %v", page, called)
+	}
+}
+
+func TestLogicalMultiSegmentActiveSendsPassRestoreAndQueueWithoutUndelivered(t *testing.T) {
+	seg1 := placeholderSegment("seg-1", 1, "server", "side-chat", "claude", "retired")
+	seg1.Launcher, seg1.SourceHistory = "claude", "h1"
+	seg2 := placeholderSegment("seg-2", 2, "server", "target-chat", "codex", "active")
+	seg2.Launcher, seg2.SourceHistory = "codex", "h2"
+	st := newLogicalHistoryMemStore(db.LogicalConversation{
+		MachineID: "server", SessionID: "side-chat", Epoch: 2, History: "logical-multi", Revision: 2,
+		Segments: []logwire.Segment{seg1, seg2},
+	})
+	s, f := newQuietServiceOn(t, st)
+	ctx := t.Context()
+	f.setSessions("server",
+		proto.Session{SessionID: "side-chat", MachineID: "server", Assistant: true, Agent: "claude", Status: proto.StatusIdle, Rev: 10},
+		proto.Session{SessionID: "target-chat", MachineID: "server", Assistant: true, Agent: "codex", Status: proto.StatusWorking, Rev: 11},
+	)
+
+	c, err := st.LogicalConversation(ctx, "server", "side-chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Epoch != 2 || len(c.Segments) != 2 || c.Switch != nil || !logicalSourceMayBeRetired(c) {
+		t.Fatalf("unexpected steady-state multi-segment conversation: %+v", c)
+	}
+
+	firstInFlight := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var mu sync.Mutex
+	var restoreEpochs []float64
+	var sentTexts []string
+
+	// beforeSend runs outside fakeHub.mu so concurrent restore + send calls proceed while first-active is in flight.
+	f.mu.Lock()
+	f.beforeSend = func() {
+		close(firstInFlight)
+		<-releaseFirst
+	}
+	f.mu.Unlock()
+
+	f.answerNode("assistant.segment.restore", func(_ string, raw json.RawMessage) (any, error) {
+		var p map[string]any
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		if p["session_id"] != "target-chat" {
+			return nil, fmt.Errorf("restore targeted %v, want target-chat", p["session_id"])
+		}
+		ep, _ := p["segment_epoch"].(float64)
+		mu.Lock()
+		restoreEpochs = append(restoreEpochs, ep)
+		mu.Unlock()
+		return map[string]bool{"ok": true}, nil
+	})
+	f.answerNode(DeviceSessionSend, func(_ string, raw json.RawMessage) (any, error) {
+		var p map[string]any
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		if p["session_id"] != "target-chat" {
+			return nil, fmt.Errorf("send targeted %v, want target-chat", p["session_id"])
+		}
+		if ep, _ := p["segment_epoch"].(float64); ep != 2 {
+			return nil, fmt.Errorf("send segment_epoch = %v, want 2", p["segment_epoch"])
+		}
+		text, _ := p["text"].(string)
+		mu.Lock()
+		sentTexts = append(sentTexts, text)
+		mu.Unlock()
+		if text == "second-active" {
+			return map[string]bool{"ok": true, "queued": true}, nil
+		}
+		return map[string]bool{"ok": true}, nil
+	})
+
+	type callResult struct {
+		handled bool
+		err     error
+	}
+	firstDone := make(chan callResult, 1)
+	go func() {
+		_, handled, err := s.logicalCall(ctx, "server", DeviceSessionSend, json.RawMessage(`{"session_id":"side-chat","text":"first-active","client_msg_id":"active-1"}`))
+		firstDone <- callResult{handled: handled, err: err}
+	}()
+	<-firstInFlight
+
+	// While first-active is in flight, a concurrent follow-up send on the multi-segment conversation
+	// passes assistant.segment.restore at epoch 2 and enters session.send cleanly without dropping to undelivered.
+	if _, handled, err := s.logicalCall(ctx, "server", DeviceSessionSend, json.RawMessage(`{"session_id":"side-chat","text":"second-active","client_msg_id":"active-2"}`)); !handled || err != nil {
+		close(releaseFirst)
+		t.Fatalf("second active send while first in flight: handled=%v err=%v", handled, err)
+	}
+
+	close(releaseFirst)
+	if res := <-firstDone; !res.handled || res.err != nil {
+		t.Fatalf("first active send: %+v", res)
+	}
+
+	mu.Lock()
+	gotRestores := slices.Clone(restoreEpochs)
+	gotSent := slices.Clone(sentTexts)
+	mu.Unlock()
+	if !slices.Equal(gotRestores, []float64{2, 2}) {
+		t.Fatalf("restore epochs = %v, want [2 2]", gotRestores)
+	}
+	if len(gotSent) != 2 || !slices.Contains(gotSent, "first-active") || !slices.Contains(gotSent, "second-active") {
+		t.Fatalf("sent texts = %v, want first-active and second-active", gotSent)
+	}
+	if kept := undeliveredOf(t, s, "side-chat"); len(kept) != 0 {
+		t.Fatalf("undelivered queue = %+v, want empty", kept)
+	}
+}
+
+func TestHealthMainChatFollowsActiveLogicalSegment(t *testing.T) {
+	s, f, d, _ := logicalPair(t, "codex")
+	ctx := t.Context()
+	activatePair(t, d)
+	if err := d.ResolveConversationSwitch(ctx, "server", "side-chat", "operation", "accepted", ""); err != nil {
+		t.Fatal(err)
+	}
+	s.logicalChanged()
+	cwd := "/home/me/" + s.healthRel()
+	f.setSessions("server",
+		proto.Session{SessionID: "side-chat", Assistant: true, Space: SpaceHealth, Cwd: cwd, Agent: "claude", Rev: 100},
+		proto.Session{SessionID: "target-chat", Assistant: true, Space: SpaceHealth, Cwd: cwd, Agent: "codex", Rev: 100})
+	setSettings(t, s, func(v *Settings) { v.HealthMainChat = assistantwire.LabOn })
+	if err := d.PutSetting(ctx, "health.main_chat", SessionRef{MachineID: "server", SessionID: "side-chat"}); err != nil {
+		t.Fatal(err)
+	}
+	ref := s.healthTell().MainChat(ctx)
+	if ref.SessionID != "side-chat" {
+		t.Fatalf("pointer lost its public identity: %+v", ref)
+	}
+	calls := 0
+	f.answerNode(DeviceAssistantSend, func(_ string, raw json.RawMessage) (any, error) {
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil || p.SessionID != "target-chat" {
+			t.Fatalf("ongoing report targeted a retired segment: %s (%v)", raw, err)
+		}
+		calls++
+		return map[string]string{"session_id": p.SessionID}, nil
+	})
+	if err := s.Call(ctx, ref.MachineID, DeviceAssistantSend,
+		map[string]any{"session_id": ref.SessionID, "text": "Workout report", "once_id": "workout-report"}, nil); err != nil || calls != 1 {
+		t.Fatalf("logical send calls=%d err=%v", calls, err)
 	}
 }

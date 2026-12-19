@@ -1,16 +1,15 @@
 import XCTest
 
-/// After an upstream refusal (#4489), against scripts/mock/mock_hub.py with MOCK_MODEL_FALLBACK=1 MOCK_MAIN_ACTIONS=1
-/// (`TEST_RUNNER_PERSONA_MODEL_FALLBACK_HUB=http://127.0.0.1:<port>`): a terminal agent shows the refusal's line and a
-/// card with only the /model step, and its API error offers no Continue; the Persona main conversation's card offers
-/// Switch Back (「回到配置的模型」) and New Main Chat, and going back leaves only the pending note. There the line and the card
-/// each say one plain sentence with the model's short name, the record under a closed Details (#5202). Light and dark,
-/// and the main conversation at the largest text size in zh-Hans, English and Japanese, where the card's buttons stack;
+/// After an upstream refusal (#4489, #24333), against scripts/mock/mock_hub.py with MOCK_MODEL_FALLBACK=1
+/// MOCK_MAIN_ACTIONS=1 (`TEST_RUNNER_PERSONA_MODEL_FALLBACK_HUB=http://127.0.0.1:<port>`). In every chat the refusal is
+/// the model divider with its reason, and the card over the composer says one plain sentence, why and the way back, with
+/// the plain facts under Details and the record under Details › Original. A terminal agent's way back is the /model step
+/// in words, with no button, and its API error offers no Continue; the Persona main conversation's card offers Switch
+/// Back to Opus 5.5 and New Main Chat, and going back leaves only that the next message goes back. Light and dark, and
+/// the cards at the largest interface size (xxxLarge, the interface's cap) in zh-Hans, English and Japanese;
 /// `TEST_RUNNER_PERSONA_SHOTS=<dir>` keeps the screenshots (`fallback-<step>-<scheme>.png`).
-/// `TEST_RUNNER_PERSONA_PHASE=before` takes the same screenshots on an older build, checking nothing it doesn't do.
 final class ModelFallbackUITests: XCTestCase {
     private var env: [String: String] { ProcessInfo.processInfo.environment }
-    private var before: Bool { env["PERSONA_PHASE"] == "before" }
     private let agent = "macbook/a1f3c2d4-0000-4000-8000-000000000006"
     private let main = "server/b2e4d6f8-0000-4000-8000-000000000001"
 
@@ -40,7 +39,11 @@ final class ModelFallbackUITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
 
-    @MainActor func testRefusalLineFallbackCardAndGoingBack() throws {
+    @MainActor private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any)[identifier].firstMatch
+    }
+
+    @MainActor func testRefusalDividerFallbackCardAndGoingBack() throws {
         guard let hub = env["PERSONA_MODEL_FALLBACK_HUB"] else {
             throw XCTSkip("needs mock_hub.py with MOCK_MODEL_FALLBACK=1 MOCK_MAIN_ACTIONS=1 (PERSONA_MODEL_FALLBACK_HUB)")
         }
@@ -55,84 +58,57 @@ final class ModelFallbackUITests: XCTestCase {
             default: []
             }
             let look = large
-                ? ["-ui.scheme", "light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] + language
+                ? ["-ui.scheme", "light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"] + language
                 : ["-ui.scheme", scheme]
+
+            // A terminal agent: the divider with its reason, the card with the /model step in words and no button,
+            // nothing of the record before Details › Original, and no Continue.
+            let agentApp = launch(hub, ["-dev.openChat", "", "-openSession", agent] + look)
+            let card = element(agentApp, "model-fallback-card")
+            XCTAssertTrue(card.waitForExistence(timeout: 20), agentApp.debugDescription)
+            let step = element(agentApp, "model-fallback-step")
+            XCTAssertTrue(step.exists && step.label.contains("/model"), step.label)
+            XCTAssertFalse(agentApp.buttons["model-fallback-restore"].exists, "a terminal session can't go back from here")
             if !large {
-                // A terminal agent: the refusal's line after the exchange, the card with only the /model step, no Continue.
-                let app = launch(hub, ["-dev.openChat", "", "-openSession", agent] + look)
-                let card = labeled(app, "/model")
-                if !before {
-                    XCTAssertTrue(app.descendants(matching: .any)["refusal-notice"].firstMatch.waitForExistence(timeout: 20), app.debugDescription)
-                    XCTAssertTrue(card.waitForExistence(timeout: 10), "the fallback card")
-                    XCTAssertTrue(card.label.contains("Sonnet 5.5"), card.label)
-                    XCTAssertFalse(app.buttons["回到配置的模型"].exists, "a terminal session can't go back from here")
-                    XCTAssertFalse(app.buttons["继续"].exists, "Continue would go to the same model")
-                } else {
-                    _ = labeled(app, "API Error").waitForExistence(timeout: 20)
-                }
-                shot(app, "agent-\(scheme)")
+                let line = element(agentApp, "refusal-notice")
+                XCTAssertTrue(line.waitForExistence(timeout: 10), "the refusal's divider")
+                XCTAssertTrue(line.label.contains("Opus 5.5") && line.label.contains("被拒绝"), line.label)
+                XCTAssertFalse(labeled(agentApp, "The upstream provider declined").exists, "the record stays under Original")
+                XCTAssertFalse(labeled(agentApp, "cyber").exists, "the category stays under Original")
+                XCTAssertFalse(agentApp.buttons["继续"].exists, "Continue would go to the same model")
+            }
+            shot(agentApp, "agent-\(scheme)")
+            if !large {
+                agentApp.buttons["model-fallback-details"].firstMatch.tap()
+                XCTAssertTrue(labeled(agentApp, "原来的模型").waitForExistence(timeout: 5), "Details opens to the plain facts")
+                XCTAssertTrue(labeled(agentApp, "换回之前，回复会继续由 Sonnet 5.5 来写").exists, "what happens in a terminal")
+                XCTAssertFalse(element(agentApp, "model-fallback-original-text").exists, "Original stays folded")
+                agentApp.buttons["model-fallback-original"].firstMatch.tap()
+                let raw = element(agentApp, "model-fallback-original-text")
+                XCTAssertTrue(raw.waitForExistence(timeout: 5), "Original opens to the record")
+                XCTAssertTrue(raw.label.contains("类别：cyber") && raw.label.contains("The upstream provider declined this request."), raw.label)
+                XCTAssertTrue(agentApp.buttons["model-fallback-copy"].exists, "Copy beside the record")
+                shot(agentApp, "agent-original-\(scheme)")
             }
 
-            // The Persona main conversation: one plain sentence each, both buttons; going back leaves the pending note
-            // and no button.
+            // The Persona main conversation: the same divider and card, with Switch Back to Opus 5.5 and New Main Chat.
             let app = launch(hub, ["-tab", "assistant", "-openAssistant", main] + look)
-            let back = app.buttons["回到配置的模型"].firstMatch
-            if scheme == "large-en" || scheme == "large-ja" {
-                // The card's words in English and Japanese: one under another, each whole on one line in the
-                // screenshot (the longer Back to Configured Model ended in "…" there, and so did the Japanese).
-                let (backTitle, newTitle) = scheme == "large-en"
-                    ? ("Switch Back", "New Main Chat") : ("元に戻す", "新しいチャット")
-                let card = app.descendants(matching: .any)["model-fallback-card"].firstMatch
-                let backHere = card.buttons[backTitle].firstMatch
-                XCTAssertTrue(backHere.waitForExistence(timeout: 20), app.debugDescription)
-                if !before {
-                    XCTAssertGreaterThanOrEqual(card.buttons[newTitle].firstMatch.frame.minY, backHere.frame.maxY - 1,
-                                                "the buttons stack at the largest size")
-                }
-                shot(app, "main-\(scheme)")
-                continue
-            }
-            if before {
-                _ = labeled(app, "API Error").waitForExistence(timeout: 20)
-                shot(app, "main-\(scheme)")
-                continue
-            }
+            let back = app.buttons["model-fallback-restore"].firstMatch
             XCTAssertTrue(back.waitForExistence(timeout: 20), app.debugDescription)
-            XCTAssertTrue(app.buttons["新建主对话"].firstMatch.exists, "New Main Chat on the main conversation")
-            XCTAssertTrue(labeled(app, "这个对话现在用 Sonnet 5.5 回复").exists, "the card's plain sentence")
-            // At the largest size the line may be above the screen in the lazy list: the card only, its buttons one
-            // under another (side by side each was cut to a letter), and the shot.
+            XCTAssertFalse(element(app, "model-fallback-step").exists, "no /model step in a Persona conversation")
             if large {
-                let card = app.descendants(matching: .any)["model-fallback-card"].firstMatch
-                XCTAssertTrue(card.buttons["回到配置的模型"].firstMatch.exists, "the card's buttons")
-                XCTAssertGreaterThanOrEqual(card.buttons["新建主对话"].firstMatch.frame.minY, card.buttons["回到配置的模型"].firstMatch.frame.maxY - 1,
-                                            "the buttons stack at the largest size")
                 shot(app, "main-\(scheme)")
                 continue
             }
-            let line = labeled(app, "上游拒绝了这次请求，已改用 Sonnet 5.5")
-            XCTAssertTrue(line.waitForExistence(timeout: 10), "the refusal's plain sentence")
-            XCTAssertFalse(labeled(app, "拒绝原文").exists, "the record stays under a closed Details")
+            XCTAssertEqual(back.label, "换回 Opus 5.5")
+            XCTAssertTrue(app.buttons["新建主对话"].firstMatch.exists, "New Main Chat on the main conversation")
+            XCTAssertTrue(labeled(app, "这段对话暂时由 Sonnet 5.5 回复").exists, "the card's plain sentence")
+            XCTAssertTrue(labeled(app, "Opus 5.5 拒绝了上一条请求，已自动换用 Sonnet 5.5。").exists, "why")
+            XCTAssertTrue(element(app, "refusal-notice").waitForExistence(timeout: 10), "the refusal's divider")
             shot(app, "main-\(scheme)")
-            // The identifier may land on the disclosure's own button.
-            let details = app.descendants(matching: .any)["refusal-details"].firstMatch
-            XCTAssertTrue(details.exists, "the refusal's Details")
-            let toggle = details.elementType == .button ? details : details.buttons.firstMatch
-            toggle.tap()
-            XCTAssertTrue(labeled(app, "拒绝原文").waitForExistence(timeout: 5), "Details opens to the record")
-            shot(app, "main-details-\(scheme)")
-            toggle.tap()
-            // The card's own Details: the models and the error since.
-            let cardDetails = app.descendants(matching: .any)["model-fallback-card"].firstMatch.buttons["详情"].firstMatch
-            XCTAssertTrue(cardDetails.exists, "the card's Details")
-            cardDetails.tap()
-            XCTAssertTrue(labeled(app, "回退模型：Sonnet 5.5").waitForExistence(timeout: 5), "the card's Details opens to the record")
-            shot(app, "main-card-details-\(scheme)")
-            cardDetails.tap()
             back.tap()
-            XCTAssertTrue(labeled(app, "下次启动将使用配置的模型").waitForExistence(timeout: 15), app.debugDescription)
-            XCTAssertFalse(app.buttons["回到配置的模型"].exists)
-            XCTAssertTrue(labeled(app, "配置的模型：Opus 5.5").exists)
+            XCTAssertTrue(labeled(app, "下一条消息会换回 Opus 5.5").waitForExistence(timeout: 15), app.debugDescription)
+            XCTAssertFalse(app.buttons["model-fallback-restore"].exists)
             shot(app, "main-pending-\(scheme)")
         }
     }

@@ -1,0 +1,69 @@
+# The external sources' component mappings (internal/assistant/externalsources, #7891): the external source bindings
+# and policies (their routes, the external_sources_read and external_sources_write tools, and the write's durable
+# approval), the watch rules (the watch_source tool and the watch routes, with their plain-language views), and the
+# store interfaces they read. Replay it from server/ on the commit before the move, after the preparation commit (put
+# the root's side of the external sources in externalsources_wire.go, the durable approval in
+# external_sources_durable.go and the watch store's interface in external_watches_routes.go):
+#   go run ./scripts/assistant_extract -tests -export-members \
+#     -set external_sources.go,external_sources_tools.go,external_sources_durable.go,external_watch_tools.go,external_watches_routes.go \
+#     -field zzexternalsources -to internal/assistant/externalsources \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/externalsources.map rewrite
+# Then the hand edits, which the move's commit lists: s.zzexternalsources.X becomes s.externalSources().X, and the
+# Service field zzexternalsources goes: the component holds no state, so externalsources_wire.go makes one on a Service
+# at each use and the move adds no field; the generated zzexternalsources_wire.go folds into externalsources_wire.go,
+# whose adapter answers the narrow Host methods itself (the preparation's root methods externalSourcesDirection,
+# externalSourcesLeaders, externalSourcesMainOn, externalSourcesTodoTitle, externalSourcesTrackTitle,
+# externalSourcesOwnerTurnTexts, externalSourcesToolsNamed and externalSourcesCardWait go) and embeds platform.Request;
+# externalsources/host.go (the package doc, the layer, the Host over platform.Base and platform.Request, Component and
+# New); externalsources/shared.go (the copies below); externalsources/host_test.go; the comments that name a moved
+# file; and the plain assistantwire import the rewrite adds to external_sources_tools.go and external_watch_tools.go
+# beside their w alias, which goes for w.ToolCall. dispatch_guard.go, task_writes.go and orchestration_policy.go
+# (#19908's lane), inbox_external_watch.go, modules.go and the root's tests, which the rewrite edits, come back from the
+# commit before the move: they read the root's one-line forwarders in externalsources_wire.go under the names they used
+# (externalSourceToolCaller, externalSourceTools, externalWatchTools, externalDirectionExists, the tools' three names
+# and the two store interfaces). tools.go keeps the tools' names and calls the component's RunSourceTool and
+# RunWatchTool. Of the forwarders, the store alias externalSourceStore, and so SourceStore's export, serve only the
+# root's external_sources_test.go fixture: both go when that test moves into the component.
+#
+# What stays in the root, and why: broadcastWatchesChanged (externalsources_wire.go), which the Inbox's watch delivery
+# and the orchestration policy call too, and which the hub's broadcast guard reads as the root's event; and the tests
+# that run the external sources through the whole Service (external_sources_test.go, external_sources_tools_test.go,
+# external_watch_tools_test.go, external_watches_routes_test.go), with their fixture in testkit_channels_ext_test.go.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host broadcastWatchesChanged WatchesChanged
+host externalSourcesCardWait CardWait
+host externalSourcesDirection Direction
+host externalSourcesLeaders Leaders
+host externalSourcesMainOn MainOn
+host externalSourcesOwnerTurnTexts OwnerTurnTexts
+host externalSourcesTodoTitle TodoTitle
+host externalSourcesToolsNamed ToolsNamed
+host externalSourcesTrackTitle TrackTitle
+
+# The request's language: platform.Request, which the Host embeds beside platform.Base.
+base requestLang RequestLang
+
+# Root objects: the component's own copies (shared.go), and the Inbox view's watch source label.
+ident errNoDirection errNoDirection
+ident randomHex randomHex
+ident reversibleSettingJSON reversibleSettingJSON
+ident externalWatchSourceLabel inboxview.WatchSourceLabel github.com/nwverse/persona/server/internal/assistant/inboxview
+
+# What the rest of the package uses of the set, under the component's names.
+export executeDurableExternalSources ExecuteDurable
+export externalDirectionExists DirectionExists
+export externalSourceModule SourceRoutes
+export externalWatchModule WatchRoutes
+export externalSourceStore SourceStore
+export externalWatchStore WatchStore
+export externalSourceToolCaller ToolCaller
+export externalSourceTools SourceTools
+export externalWatchTools WatchTools
+export externalSourcesReadTool ReadTool
+export externalSourcesWriteTool WriteTool
+export watchSourceTool WatchTool
+export isExternalSourceTool IsSourceTool
+export isExternalWatchTool IsWatchTool
+export toolExternalSources RunSourceTool
+export toolWatchSource RunWatchTool

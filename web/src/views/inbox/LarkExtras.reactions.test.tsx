@@ -4,6 +4,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setToken } from "../../lib/api";
+import { resetSignedURLCache } from "../../lib/url-sign";
+import { mockUrlSignResponse } from "../../test/url-sign-fixture";
 
 import { CardButtons, Reactions } from "./LarkExtras";
 
@@ -14,14 +17,20 @@ let root: Root;
 let resolveCatalog: ((body: unknown) => void) | null;
 
 beforeEach(() => {
+  resetSignedURLCache();
+  setToken("tok-test");
   resolveCatalog = null;
   vi.stubGlobal(
     "fetch",
     vi.fn(
-      () =>
-        new Promise((resolve) => {
+      (url: string, init?: RequestInit) => {
+        if (String(url).endsWith("/auth/url-sign")) {
+          return Promise.resolve(new Response(JSON.stringify(mockUrlSignResponse(init)), { status: 200, headers: { "content-type": "application/json" } }));
+        }
+        return new Promise((resolve) => {
           resolveCatalog = (body) => resolve(new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } }));
-        }),
+        });
+      },
     ),
   );
   host = document.createElement("div");
@@ -32,6 +41,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  resetSignedURLCache();
   vi.unstubAllGlobals();
 });
 

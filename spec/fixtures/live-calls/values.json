@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "list",
+      "description": "A voice call on a phone in a computer's conversation, and a review meeting call on the web that another device asked to end, as the web browser it is on reads the list.",
+      "expected": {
+        "definition": "LiveCalls",
+        "value": {
+          "calls": [
+            {
+              "id": "voice-3f2a-1",
+              "kind": "voice",
+              "device": { "id": "dev_a1b2c3", "name": "iPhone", "kind": "phone" },
+              "machine_id": "studio",
+              "session_id": "4be0c2d6-0000-4000-8000-000000000001",
+              "started_at": "2026-12-03T09:00:00Z"
+            },
+            {
+              "id": "call_7f3a",
+              "kind": "review",
+              "device": { "id": "dev_d4e5f6", "name": "Browser", "kind": "web" },
+              "machine_id": "studio",
+              "session_id": "4be0c2d6-0000-4000-8000-000000000002",
+              "started_at": "2026-12-03T09:05:00Z",
+              "ending": true,
+              "here": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "empty",
+      "description": "No call is going on.",
+      "expected": { "definition": "LiveCalls", "value": { "calls": [] } }
+    },
+    {
+      "name": "unnamed_device",
+      "description": "A device the hub could not describe (an older hub, or the credential is gone): its id only.",
+      "expected": { "definition": "OwnerDevice", "value": { "id": "dev_a1b2c3" } }
+    },
+    {
+      "name": "changed",
+      "description": "The live_calls message: the list changed; nothing asked to end.",
+      "expected": { "definition": "LiveCallsChanged", "value": { "type": "live_calls" } }
+    },
+    {
+      "name": "changed_end",
+      "description": "The live_calls message when another device asked to end a call.",
+      "expected": { "definition": "LiveCallsChanged", "value": { "type": "live_calls", "end": ["voice-3f2a-1"] } }
+    },
+    {
+      "name": "report",
+      "description": "The voice extension's report of one of its calls.",
+      "expected": {
+        "definition": "LiveCallReport",
+        "value": { "device_id": "dev_a1b2c3", "machine_id": "studio", "session_id": "4be0c2d6-0000-4000-8000-000000000001", "started_at": "2026-12-03T09:00:00Z" }
+      }
+    },
+    {
+      "name": "reported_ending",
+      "description": "The answer to a report of a call another device asked to end.",
+      "expected": { "definition": "LiveCallReported", "value": { "ending": true } }
+    },
+    {
+      "name": "reported",
+      "description": "The answer to a report of a call nothing asked to end.",
+      "expected": { "definition": "LiveCallReported", "value": {} }
+    },
+    {
+      "name": "describe",
+      "description": "The hub's devices.describe call for two credentials.",
+      "expected": { "definition": "DevicesDescribe", "value": { "ids": ["dev_a1b2c3", "dev_d4e5f6"] } }
+    },
+    {
+      "name": "described",
+      "description": "Its answer: one of them is the owner's signed-in device now.",
+      "expected": { "definition": "DevicesDescribed", "value": { "devices": [{ "id": "dev_a1b2c3", "name": "iPhone", "kind": "phone" }] } }
+    }
+  ]
+}

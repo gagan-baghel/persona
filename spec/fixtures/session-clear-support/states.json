@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "cases": [
+    { "name": "connected node announces support", "expected": "supported" },
+    { "name": "unsupported or disconnected node", "expected": "unsupported" }
+  ]
+}

@@ -305,7 +305,7 @@ func personaViewablePath(p string) bool {
 	if p == "" || p == "/" {
 		return true
 	}
-	for _, blocked := range []string{"/admin", "/api", "/share", "/share-assets", "/public-share"} {
+	for _, blocked := range []string{"/admin", "/api", "/share", "/share-assets", "/public-share", "/r", "/review-assets", "/public-review"} {
 		if p == blocked || strings.HasPrefix(p, blocked+"/") {
 			return false
 		}

@@ -34,7 +34,7 @@ func TestAgentDirectoryGuardResolvesAliases(t *testing.T) {
 	}
 	n := &Node{home: home, dir: state}
 	// Resolve symlinks before lexical cleaning: alias/.. names the target's parent.
-	for _, cwd := range []string{assistant, alias, "~/.persona/assistant", "~/" + compat.StateDir + "/assistant", assistant + "/../assistant", childAlias + "/.."} {
+	for _, cwd := range []string{assistant, child, childAlias, filepath.Join(childAlias, "missing"), alias, "~/.persona/assistant", "~/" + compat.StateDir + "/assistant", assistant + "/../assistant", childAlias + "/.."} {
 		if err := n.guardAgentDirectory(context.Background(), cwd); rpcCode(err) != "agent_assistant_workspace" {
 			t.Errorf("%s: expected workspace refusal, got %v", cwd, err)
 		}
@@ -161,7 +161,7 @@ func TestAgentRulesOnStartNotResume(t *testing.T) {
 			t.Fatalf("resume state=%+v", st)
 		}
 		want := call("pane.send_input", map[string]any{"pane_id": "w7:p1", "keys": []string{"Enter"},
-			"text": startCmd("claude", "--session-id "+startID, personaDir(home))})
+			"text": startCmd("claude", "--session-id "+startID, personaDir(home)) + " --strict-mcp-config"})
 		if trace := f.trace(); !slices.Contains(trace, want) {
 			t.Fatalf("no plain --session-id start in %v", trace)
 		}

@@ -7,7 +7,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// LockFile opens or creates path (0600) and acquires an exclusive byte-range lock until the returned unlock func runs.
+// LockFile opens or creates path and acquires an exclusive byte-range lock until the returned unlock func runs.
 func LockFile(path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {

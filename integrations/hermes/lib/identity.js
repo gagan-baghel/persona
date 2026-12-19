@@ -10,7 +10,10 @@ export function profileHome(env) {
   const home = env.HOME || homedir()
   const configured = env.HERMES_HOME?.trim()
   if (configured === '~') return home
-  if (configured?.startsWith('~/')) return resolve(home, configured.slice(2))
+  if (configured?.startsWith('~/') || configured?.startsWith('~\\')) {
+    const rel = home.includes('\\') ? configured.slice(2) : configured.slice(2).replaceAll('\\', '/')
+    return resolve(home, rel)
+  }
   if (configured) return resolve(configured)
   return process.platform === 'win32'
     ? join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'hermes')

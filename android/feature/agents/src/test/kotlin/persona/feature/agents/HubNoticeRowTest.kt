@@ -59,6 +59,7 @@ class HubNoticeRowTest {
 
     private class FakeConnection(private val hello: () -> Hello? = { null }) : HubConnection {
         override val state = MutableStateFlow(ConnectionState.Online)
+        override val compatibility = MutableStateFlow(HubCompat.Ok)
         val eventFlow = MutableSharedFlow<ServerEvent>()
         override val events = eventFlow
         override val lastHello: Hello? get() = hello()
@@ -157,11 +158,13 @@ class HubNoticeRowTest {
 
     @Test
     fun textMappingMatchesCopy() {
-        assertEquals("App 版本太旧，配不上这个 hub：请到 TestFlight 更新", HubNotice.text(HubNotice.AppTooOld).shown)
+        assertEquals("App 版本太旧，配不上这个 Hub：请更新 Android App", HubNotice.text(HubNotice.AppTooOld).shown)
+        assertFalse(HubNotice.text(HubNotice.AppTooOld).shown.contains("TestFlight"))
         assertEquals("hub 版本太旧，部分功能用不了", HubNotice.text(HubNotice.HubTooOld).shown)
         assertEquals("hub 正在更新：正在下载", HubNotice.text(HubNotice.Updating(persona.core.contracts.CoreText.of(persona.core.contracts.CoreText.Key.HubDownloading))).shown)
         assertEquals("起不来", HubNotice.text(HubNotice.RolledBack("起不来", 123)).shown)
         assertEquals("hub 会在空闲时自动更新", HubNotice.text(HubNotice.AutoOn).shown)
+        assertEquals("hub 1.5.0 自动更新已暂停：部分设备需要先更新 App", HubNotice.text(HubNotice.AutoPaused("1.5.0", 150)).shown)
         assertEquals("hub 有新版本 1.5.0", HubNotice.text(HubNotice.Available("1.5.0", 150)).shown)
         assertEquals("hub 有新镜像 1.5.0", HubNotice.text(HubNotice.NewImage("1.5.0")).shown)
     }
@@ -175,11 +178,26 @@ class HubNoticeRowTest {
         assertEquals(HubNotice.Updating(persona.core.contracts.CoreText.of(persona.core.contracts.CoreText.Key.HubDownloading)), HubNotice.of(status.copy(state = "downloading")))
     }
 
-    @Test fun anAppTooOldPreemptsTheRest() {
+    @Test fun anAppTooOldPreemptsTheRestAndPersistsAfterDisconnect() {
         val status = HubUpdateStatus(channel = "release", canUpdate = true, latest = newer, autoNotice = true)
         assertEquals(HubNotice.AppTooOld, HubNotice.of(status, HubCompat.AppTooOld))
         assertEquals(HubCompat.AppTooOld, HubCompat.of(protocolVersion = 1, minAppBuild = 200, appBuild = 150))
-        assertEquals(HubCompat.Ok, HubCompat.of(protocolVersion = 1, minAppBuild = 200, appBuild = 150, connected = false))
+        assertEquals(HubCompat.AppTooOld, HubCompat.of(protocolVersion = 1, minAppBuild = 200, appBuild = 150, connected = false))
+        assertEquals(HubCompat.AppTooOld, HubCompat.of(protocolVersion = 1, minAppBuild = 0, appBuild = 150, connected = false, minClientProtocol = 3))
+    }
+
+    @Test
+    fun incompatibilityNoticePersistsAfterDisconnectFromConnectionCompatibility() = runTest {
+        withModel(HubUpdateStatus(version = "1.0.0", build = 100, canUpdate = true), appBuild = 10L) { model, _, connection ->
+            connection.compatibility.value = HubCompat.AppTooOld
+            connection.state.value = ConnectionState.Connecting
+            runCurrent()
+            assertEquals(HubNotice.AppTooOld, model.hubNotice.value)
+
+            connection.compatibility.value = HubCompat.HubTooOld
+            runCurrent()
+            assertEquals(HubNotice.HubTooOld, model.hubNotice.value)
+        }
     }
     @Test
     fun modelComputesNoticeAndDismisses() = runTest {

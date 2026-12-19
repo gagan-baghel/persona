@@ -6,5 +6,8 @@
   "request_changed": "This move has already been recorded with a different selection. Confirm the new selection separately.",
   "workspace": "The destination must have access to the same working folder.",
   "agent_changed": "This Agent is no longer the only Agent linked to this to-do.",
-  "prior_unconfirmed": "Check whether the previous replacement started before trying this move again."
+  "prior_unconfirmed": "Check whether the previous replacement started before trying this move again.",
+  "handoff_action_changed": "This operation was saved with a different action. Confirm the new action separately.",
+  "rerun_options": "Choose a role to rerun the original request. Clear the launcher, replacement prompt, and continuation options.",
+  "rerun_request": "Persona could not verify the original request for this to-do."
 }

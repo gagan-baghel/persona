@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -7,8 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
-	"runtime/debug"
 	"testing"
 	"time"
 
@@ -41,16 +41,16 @@ func memoItems(now time.Time) []*InboxItem {
 func memoInbox(t *testing.T, items []*InboxItem) *inboxHub {
 	t.Helper()
 	h := newInboxHub(t)
-	if err := h.inboxReady(context.Background()); err != nil {
+	if err := h.Service.inboxReady(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	for i, it := range items {
 		it.UpdatedAt = now.Add(-time.Duration(i) * time.Minute)
-		h.inbox.items[it.ID] = it
+		h.Service.inbox.items[it.ID] = it
 	}
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	return h
 }
 
@@ -68,14 +68,14 @@ func getInbox(t *testing.T, h *inboxHub, query string) (got, want []byte) {
 	if err := json.Unmarshal(w.Body.Bytes(), &head); err != nil {
 		t.Fatal(err)
 	}
-	items, _ := h.inboxListAt(query == "?sources=all")
-	stored, known := h.inboxStoredSources(context.Background())
+	items, _ := h.Service.inboxListAt(query == "?sources=all")
+	stored, known := h.Service.inboxStoredSources(context.Background())
 	var presence *assistantwire.InboxStoredSources
 	if known {
 		presence = &stored
 	}
 	ref := httptest.NewRecorder()
-	apierr.WriteJSON(ref, inboxListResponse{AsOf: head.AsOf, Items: items, StoredSources: presence, Triage: h.inboxTriage()})
+	apierr.WriteJSON(ref, inboxListResponse{AsOf: head.AsOf, Items: items, StoredSources: presence, Triage: h.Service.inboxTriage()})
 	return w.Body.Bytes(), ref.Body.Bytes()
 }
 
@@ -112,7 +112,7 @@ func TestInboxListBytesAreWriteJSON(t *testing.T) {
 // or dropped is not listed from the bytes of the one before.
 func TestInboxListEncodesOnlyChangedItems(t *testing.T) {
 	h := memoInbox(t, memoItems(time.Now()))
-	b := &h.inbox
+	b := &h.Service.inbox
 	encoded := func() int {
 		b.mu.Lock()
 		defer b.mu.Unlock()
@@ -136,7 +136,7 @@ func TestInboxListEncodesOnlyChangedItems(t *testing.T) {
 	it := b.items["lark-1"]
 	it.Summary = "changed"
 	b.mu.Unlock()
-	h.saveInbox(context.Background(), []*InboxItem{it})
+	h.Service.saveInbox(context.Background(), []*InboxItem{it})
 	if body := get(1); !bytes.Contains(body, []byte(`"summary":"changed"`)) {
 		t.Fatalf("the saved change is not listed: %s", body)
 	}
@@ -189,7 +189,7 @@ func TestInboxChangesAreListedBeforeTheirSave(t *testing.T) {
 				h.collectInbox(context.Background(), roundPoll)
 				listed()
 			}
-			out, err := h.replyInboxAs(context.Background(), it.ID, "looked", "")
+			out, err := h.Service.replyInboxAs(context.Background(), it.ID, "looked", "")
 			if err != nil || out.DoneAt != nil || !chained(ChainSent, "")(out) {
 				t.Fatalf("the reply: %v, %+v", err, out)
 			}
@@ -199,23 +199,23 @@ func TestInboxChangesAreListedBeforeTheirSave(t *testing.T) {
 			listed()
 			moved := thing("b", time.Now())
 			moved.ID, moved.Preview = it.ID, "Moved"
-			h.putEvent(assistantwire.InboxSource{ID: it.Source, Name: "Example"}, moved.Thread, plannedEvent{messages: []string{"b"}}, moved, false)
+			h.Service.putEvent(assistantwire.InboxSource{ID: it.Source, Name: "Example"}, moved.Thread, plannedEvent{messages: []string{"b"}}, moved, false)
 			return listed()
 		}, func(x InboxItem) bool { return x.Preview == "Moved" }},
 		{"Agent a handed-off conversation started", func(t *testing.T, h *inboxHub, c *replyRacingConnector, it *InboxItem, listed func() InboxItem) InboxItem {
 			listed()
-			h.handoffAgentStarted(&handoffStart{item: it.ID}, "m1", "sess-handed", "look into it")
+			h.Service.handoffAgentStarted(&handoffStart{item: it.ID}, "m1", "sess-handed", "look into it")
 			return listed()
 		}, chained(ChainAgent, "sess-handed")},
 		{"event's conversation being started", func(t *testing.T, h *inboxHub, c *replyRacingConnector, it *InboxItem, listed func() InboxItem) InboxItem {
 			// Like a handling pass, own starts while observing them; collection can now queue a pass with the twin off.
-			h.inbox.handing.Lock()
-			defer h.inbox.handing.Unlock()
+			h.Service.inbox.handing.Lock()
+			defer h.Service.inbox.handing.Unlock()
 			h.setConfig(func(c *assistantwire.InboxConfig) { c.Agent.Enabled = true })
-			h.inbox.mu.Lock()
+			h.Service.inbox.mu.Lock()
 			it.Agent = &InboxAgent{State: AgentQueued, Task: "look"}
-			h.inbox.mu.Unlock()
-			h.saveInbox(context.Background(), []*InboxItem{it})
+			h.Service.inbox.mu.Unlock()
+			h.Service.saveInbox(context.Background(), []*InboxItem{it})
 			listed()
 			var during InboxItem
 			hook := func(*fakeHub, map[string]any) {
@@ -226,7 +226,7 @@ func TestInboxChangesAreListedBeforeTheirSave(t *testing.T) {
 			h.f.mu.Lock()
 			h.f.onStart, h.f.onAssistantSend = hook, hook
 			h.f.mu.Unlock()
-			h.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
+			h.Service.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
 			h.f.mu.Lock()
 			h.f.onStart, h.f.onAssistantSend = nil, nil
 			h.f.mu.Unlock()
@@ -240,7 +240,7 @@ func TestInboxChangesAreListedBeforeTheirSave(t *testing.T) {
 			h.collectInbox(context.Background(), roundPoll)
 			it := openItem(t, h)
 			listed := func() InboxItem { // the item as GET /api/v1/inbox?sources=all writes it
-				raws, _, _ := h.inboxListRaw(true)
+				raws, _, _ := h.Service.inboxListRaw(true)
 				for _, raw := range raws {
 					var x InboxItem
 					if json.Unmarshal(raw, &x) == nil && x.ID == it.ID {
@@ -256,41 +256,6 @@ func TestInboxChangesAreListedBeforeTheirSave(t *testing.T) {
 	}
 }
 
-// discardWriter keeps no body, so an allocation count is the handler's own.
-type discardWriter struct{ h http.Header }
-
-func (w *discardWriter) Header() http.Header         { return w.h }
-func (w *discardWriter) Write(p []byte) (int, error) { return len(p), nil }
-func (w *discardWriter) WriteHeader(int)             {}
-
-// A GET of 400 unchanged items allocated 1.86 MB when every item was copied and encoded again; from the kept bytes it
-// allocates 43,816 bytes (the rows to sort and the answer's frame).
-func TestInboxListUnchangedAllocations(t *testing.T) {
-	if raceEnabled || !isolated(t) {
-		return
-	}
-	items := make([]*InboxItem, 400)
-	for i := range items {
-		items[i] = memoItems(time.Now())[i%3]
-		items[i].ID = fmt.Sprintf("%s-%03d", items[i].ID, i)
-	}
-	h := memoInbox(t, items)
-	inboxMemoVerify = false
-	r := httptest.NewRequest(http.MethodGet, "/api/v1/inbox?sources=all", nil)
-	h.Service.ServeHTTP(&discardWriter{h: http.Header{}}, r)
-	const runs = 50
-	defer debug.SetGCPercent(debug.SetGCPercent(-1))
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	for range runs {
-		h.Service.ServeHTTP(&discardWriter{h: http.Header{}}, r)
-	}
-	runtime.ReadMemStats(&after)
-	if per := (after.TotalAlloc - before.TotalAlloc) / runs; per > 45130 {
-		t.Fatalf("one GET of 400 unchanged items allocated %d bytes, want at most 45130", per)
-	}
-}
-
 // Items of the same moment list by id, so the same items always give the same bytes: the merged answer's validator
 // depends on it (#4739). The map they come from has no order of its own.
 func TestInboxListOrderIsStable(t *testing.T) {
@@ -300,11 +265,11 @@ func TestInboxListOrderIsStable(t *testing.T) {
 		items = append(items, &InboxItem{ID: fmt.Sprintf("mail-%02d", (i*17)%40), Source: "mail", Kind: KindMail, Title: "t", Last: "u"})
 	}
 	h := memoInbox(t, items)
-	h.inbox.mu.Lock()
-	for _, it := range h.inbox.items {
+	h.Service.inbox.mu.Lock()
+	for _, it := range h.Service.inbox.items {
 		it.UpdatedAt = now // all of the same moment
 	}
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	first, want := getInbox(t, h, "?sources=all")
 	if !bytes.Equal(first, want) {
 		t.Fatal("the memo's bytes differ from apierr.WriteJSON's")

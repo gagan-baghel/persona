@@ -4,7 +4,7 @@ import { t } from "../../../i18n";
 import { errorText, isAbort } from "../../../lib/api";
 import { currentAssistant, ownedAssistant, type ScopedAssistantClient } from "../../../lib/scoped-assistant-api";
 import { toast } from "../../../ui/atoms";
-import { useScopedAssistant } from "./useScopedAssistant";
+import { useScopedAssistant } from "../../../lib/useScopedAssistant";
 
 type Settings = { inbox_todo_forward?: boolean };
 export type RenderForwarding = (enabled: boolean, busy: boolean, toggle: (next: boolean) => void) => ReactNode;

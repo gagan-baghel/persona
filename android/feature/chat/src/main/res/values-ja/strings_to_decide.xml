@@ -1,5 +1,5 @@
 <resources>
-    <string name="chat_to_decide">判断待ち</string>
+    <string name="chat_to_decide">選択待ち</string>
     <string name="chat_to_decide_arrived">判断待ち +%1$d</string>
     <string name="chat_to_decide_view_source">チャットで表示</string>
     <string name="chat_to_decide_skip">スキップ</string>

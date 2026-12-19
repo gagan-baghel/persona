@@ -2,9 +2,11 @@
   "overview": "Overview",
   "machines": "Computers",
   "devices": "Devices",
+  "sharing": "Sharing",
+  "published": "Published pages",
   "extensions": "Extensions",
   "assistant": "Assistant cards",
   "usage": "Usage sources",
   "network": "Network & access",
-  "peers": "Linked hubs"
+  "peers": "Linked servers"
 }

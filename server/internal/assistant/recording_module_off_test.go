@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/recordinghost"
 	"github.com/nwverse/persona/server/internal/recordingwire"
@@ -194,9 +195,9 @@ func TestStoredRecordingsOutliveTheirModule(t *testing.T) {
 	f.hello.KB = &KBSettings{}
 	f.mu.Unlock()
 	st := &memStore{}
-	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), KB: &KBOptions{Dir: dir},
+	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), KB: &knowledge.Options{Dir: dir},
 		ModulesOff: []string{recordinghost.ModuleID}}))
-	t.Cleanup(s.kbEnd)
+	t.Cleanup(s.knowledge.End)
 	if s.recordingOn() {
 		t.Fatal("the recording module is on")
 	}
@@ -312,11 +313,7 @@ func TestStoredRecordingsOutliveTheirModule(t *testing.T) {
 	asked := f.modelRequests
 	f.mu.Unlock()
 	ctx := context.Background()
-	for _, l := range s.kbLaneSet(&kbRounds{}).lanes {
-		if l.name == "minutes" || l.name == "titles" || l.name == "recap" {
-			l.run(ctx, e)
-		}
-	}
+	s.knowledge.RunLaneSteps(ctx, e, "minutes", "titles", "recap")
 	if n := e.RecordingProvider().SummarizeRecordings(ctx, 3); n != 0 {
 		t.Errorf("summarized %d recordings without the module", n)
 	}
@@ -385,8 +382,8 @@ func TestKBRecordingDeleteWithTheModule(t *testing.T) {
 	f.hello.KB = &KBSettings{}
 	f.mu.Unlock()
 	st := &memStore{}
-	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), KB: &KBOptions{Dir: dir}}))
-	t.Cleanup(s.kbEnd)
+	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), KB: &knowledge.Options{Dir: dir}}))
+	t.Cleanup(s.knowledge.End)
 	code, out := moduleOffRequest(t, s, "GET", "/api/v1/kb/recordings")
 	if code != http.StatusOK || strings.Contains(string(out["items"]), "paused") {
 		t.Errorf("the list with the module: %d %s", code, out["items"])
@@ -444,9 +441,9 @@ func TestStoredAudioStaysUntouchedWithoutTheModule(t *testing.T) {
 	f.hello.KB = &KBSettings{}
 	f.mu.Unlock()
 	ms := &memStore{}
-	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return ms }, Logf: testLogf(t), KB: &KBOptions{Dir: dir},
+	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return ms }, Logf: testLogf(t), KB: &knowledge.Options{Dir: dir},
 		ModulesOff: []string{recordinghost.ModuleID}}))
-	t.Cleanup(s.kbEnd)
+	t.Cleanup(s.knowledge.End)
 	if code, out := moduleOffRequest(t, s, "GET", "/api/v1/kb/recordings/"+id); code != http.StatusOK || !strings.Contains(string(out["detail"]), kb.PausedModuleOff) {
 		t.Errorf("the in-flight recording's detail: %d %s", code, out["detail"])
 	}
@@ -457,9 +454,7 @@ func TestStoredAudioStaysUntouchedWithoutTheModule(t *testing.T) {
 	}
 	ctx := context.Background()
 	kbEng(t, s).PruneRecordings(now)
-	for _, l := range s.kbLaneSet(&kbRounds{}).lanes {
-		l.run(ctx, kbEng(t, s))
-	}
+	s.knowledge.RunLaneSteps(ctx, kbEng(t, s))
 	if after := moduleOffFiles(t, dir); !reflect.DeepEqual(after, before) {
 		t.Errorf("recording files changed or appeared without the module")
 	}
@@ -477,8 +472,8 @@ func TestStoredPhotoWithTheModule(t *testing.T) {
 	f.hello.KB = &KBSettings{}
 	f.mu.Unlock()
 	ms := &memStore{}
-	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return ms }, Logf: testLogf(t), KB: &KBOptions{Dir: dir}}))
-	t.Cleanup(s.kbEnd)
+	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return ms }, Logf: testLogf(t), KB: &knowledge.Options{Dir: dir}}))
+	t.Cleanup(s.knowledge.End)
 	photo := "/api/v1/recordings/" + moduleOffRec + "/photos/1"
 	if w := moduleOffGet(s, photo, ""); w.Code != http.StatusOK || w.Body.String() != string(moduleOffPhoto.Data) || w.Header().Get("Content-Type") != kb.PhotoJPEG {
 		t.Errorf("the stored photo with the module: %d %q", w.Code, w.Body.String())

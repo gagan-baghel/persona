@@ -5,11 +5,55 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/kb/kblexicon"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
-var slugRe = lazyre.New(`[^\p{L}\p{N}]+`)
+var (
+	slugRe               = lazyre.New(`[^\p{L}\p{N}]+`)
+	repoPRRefRe          = lazyre.New(`(?i)^([a-z0-9_.-]+/[a-z0-9_.-]+)#\d+\b`)
+	singlePRIssueRe      = lazyre.New(`(?i)^(?:(?:pr|pull\s+request|issue|mr|bug)\s*#?\d+|#\d+)\b`)
+	conventionalCommitRe = lazyre.New(`(?i)^(?:feat|fix|chore|refactor|test|docs|ci|build|perf|style|revert)(?:\([^)]+\))?!?:\s+`)
+)
+
+func isCasualChat(c *Chat) bool {
+	if c == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(c.Importance), "P3") {
+		return true
+	}
+	for _, tag := range c.Tags {
+		if kblexicon.IsCasualTag(tag) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSinglePRorIssueFragment(name string) bool {
+	s := strings.TrimSpace(name)
+	if s == "" {
+		return false
+	}
+	return repoPRRefRe.MatchString(s) || singlePRIssueRe.MatchString(s) || conventionalCommitRe.MatchString(s)
+}
+
+func (e *Engine) findRepoParentProject(name string) *Project {
+	m := repoPRRefRe.FindStringSubmatch(strings.TrimSpace(name))
+	if len(m) < 2 {
+		return nil
+	}
+	full := m[1]
+	if p := e.FindProject(full); p != nil {
+		return p
+	}
+	if _, repo, ok := strings.Cut(full, "/"); ok && repo != "" {
+		return e.FindProject(repo)
+	}
+	return nil
+}
 
 // Slug is the directory name of a project name ("Persona 2.0 Launch" → "persona-2-0-launch"; letters of any script are kept).
 func Slug(name string) string {
@@ -48,9 +92,27 @@ type lookupProject struct {
 
 // ProjectLookup reads the projects now.
 func (e *Engine) ProjectLookup() *ProjectLookup {
+	lookup, _ := e.projectLookup(false)
+	return lookup
+}
+
+func (e *Engine) projectLookup(strict bool) (*ProjectLookup, error) {
 	l := &ProjectLookup{byID: map[string]*Project{}}
-	for _, id := range e.Store.IDs(KindProject) {
-		p, ok := e.Store.Project(id)
+	ids, err := e.Store.entityIDs(KindProject)
+	if strict && err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		var p *Project
+		var ok bool
+		if strict {
+			p, ok, err = e.Store.ProjectStrict(id)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			p, ok = e.Store.Project(id)
+		}
 		if !ok {
 			continue
 		}
@@ -61,7 +123,7 @@ func (e *Engine) ProjectLookup() *ProjectLookup {
 		}
 		l.projects = append(l.projects, lp)
 	}
-	return l
+	return l, nil
 }
 
 // Project is Store.Project as of when the lookup was taken.
@@ -220,7 +282,7 @@ func (e *Engine) takenProjectNames(skip ...string) map[string]bool {
 // every project has.
 func tooGenericAlias(n string) bool {
 	r := []rune(n)
-	if len(r) < 2 || genericWord[n] {
+	if len(r) < 2 || kblexicon.IsGenericWord(n) {
 		return true
 	}
 	return len(r) <= 2 && len(n) == len(r) // ASCII only: "ss", "ai"
@@ -349,10 +411,19 @@ func (e *Engine) evolveProject(name, kind string, aliases []string, myRole strin
 			}
 		}
 	}
+	if p == nil {
+		p = e.findRepoParentProject(name)
+	}
 	if p != nil && p.Status == "ignored" {
 		return ""
 	}
 	if p == nil {
+		if e.ProjectsExistingOnly != nil && e.ProjectsExistingOnly() {
+			return ""
+		}
+		if isCasualChat(c) || isSinglePRorIssueFragment(name) {
+			return ""
+		}
 		name = shownName(name) // not 「X（a、b）」 as a new project's name (#5824)
 		slug := Slug(name)
 		if slug == "" {
@@ -378,7 +449,7 @@ func (e *Engine) evolveProject(name, kind string, aliases []string, myRole strin
 		}
 	}
 	addProjectAliases(p, aliases, e.takenProjectNames(p.Slug))
-	if myRole != "" {
+	if p.MyRole == "" && myRole != "" && !taggingFieldLocked(&p.Tagging, "my_role") && e.chatHasOwnerSpeech(c) {
 		p.MyRole = oneLine(myRole)
 	}
 	var people []string
@@ -391,7 +462,7 @@ func (e *Engine) evolveProject(name, kind string, aliases []string, myRole strin
 		if err := e.Store.AppendLog(p.Slug, now, c.Name, update); err != nil {
 			e.logf("project %s: %v", p.Slug, err)
 		} else {
-			p.Dirty = true
+			p.markDirty()
 			if p.Status == "done" {
 				p.Status = "active"
 			}
@@ -409,6 +480,23 @@ func (e *Engine) evolveProject(name, kind string, aliases []string, myRole strin
 		})
 	}
 	return p.Slug
+}
+
+// chatHasOwnerSpeech reports whether this chat contains an owner-authored message. Legacy metadata may only identify
+// the sender as the self person; newer chats set Mine directly.
+func (e *Engine) chatHasOwnerSpeech(c *Chat) bool {
+	if c == nil {
+		return false
+	}
+	if c.Mine {
+		return true
+	}
+	for _, pid := range c.People {
+		if p, ok := e.Store.Person(pid); ok && p.Status == "self" {
+			return true
+		}
+	}
+	return false
 }
 
 // heldOffProjects reports whether the user holds chat c to no project (Chat.HeldOffProjects, its projects still

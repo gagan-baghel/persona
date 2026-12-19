@@ -39,5 +39,8 @@ func (p *Extension) WarningTexts(l i18n.Lang) []string {
 	for i, text := range p.Warnings {
 		out[i] = i18n.ExtensionStatusText(l, text)
 	}
+	if old := p.Record.superseded; old != nil {
+		out = append(out, i18n.T(l, "extension-status.builtin_replaced_package", i18n.Args{"name": p.Full.Name, "version": old.Version}))
+	}
 	return out
 }

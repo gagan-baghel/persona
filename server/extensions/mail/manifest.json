@@ -1,0 +1,31 @@
+{
+  "manifest_version": 1,
+  "id": "mail",
+  "name": "Mail",
+  "version": "1.0.0",
+  "engines": {"extension_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/mail-linux-amd64",
+      "linux-arm64": "bin/mail-linux-arm64",
+      "darwin-amd64": "bin/mail-darwin-amd64",
+      "darwin-arm64": "bin/mail-darwin-arm64"
+    },
+    "rpc": "stdio"
+  },
+  "permissions": {"network": ["oauth2.googleapis.com", "gmail.googleapis.com", "login.microsoftonline.com", "imap.gmail.com", "smtp.gmail.com", "outlook.office365.com", "smtp.office365.com"]},
+  "contributes": {
+    "connectors": [{
+      "id": "mail",
+      "name": "Mail",
+      "capabilities": ["status", "tools", "actions", "archive"],
+      "agent_tools": ["mail_*"],
+      "confirm_always": ["mail_move"],
+      "poll_seconds": 360,
+      "visible_writes": [
+        {"action":"mail_send","audience":"human_external","format":"plain","visible_text_fields":["subject","text","html"]},
+        {"action":"mail_move","audience":"owner_internal"}
+      ]
+    }]
+  }
+}

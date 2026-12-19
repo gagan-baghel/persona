@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "inbox_scope.schema.json",
+  "title": "Inbox scopes",
+  "description": "The inbox_scopes extension point's calls: the manager asks a provider which scopes it offers and which connector channels a scope covers, and filters the Inbox list itself. The provider never receives an Inbox item.",
+  "x-side": "plugin",
+  "x-methods": {
+    "inbox_scope.list": {"from": "hub", "params": "InboxScopeListParams", "result": "InboxScopeListResult"},
+    "inbox_scope.channels": {"from": "hub", "params": "InboxScopeChannelsParams", "result": "InboxScopeChannelsResult"}
+  },
+  "$defs": {
+    "InboxScopeLocalID": {"type": "string", "x-id": "InboxScopeLocalID", "description": "A provider's own id of one of its scopes."},
+    "InboxScopeMachineID": {"type": "string", "x-id": "InboxScopeMachineID", "description": "The id of the computer an Agent session runs on."},
+    "InboxScopeSessionID": {"type": "string", "x-id": "InboxScopeSessionID", "description": "An Agent session's id on its computer."},
+    "InboxScopeChannelID": {"type": "string", "x-id": "InboxScopeChannelID", "description": "A connector's own id of one of its conversations, as its Inbox things carry it."},
+    "InboxScopeListParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/InboxScopeContributionID"}
+      },
+      "required": ["contribution"]
+    },
+    "InboxScopeSession": {
+      "description": "The Agent session a scope stands for, so an app that has the session selected can choose its scope.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "machine_id": {"type": "string", "x-id": "InboxScopeMachineID", "minLength": 1, "maxLength": 128},
+        "session_id": {"type": "string", "x-id": "InboxScopeSessionID", "minLength": 1, "maxLength": 256}
+      },
+      "required": ["machine_id", "session_id"]
+    },
+    "InboxScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "x-id": "InboxScopeLocalID", "minLength": 1, "maxLength": 128, "pattern": "^[^/]+$", "description": "The provider's own id of the scope, without a slash."},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80},
+        "session": {"$ref": "#/$defs/InboxScopeSession"}
+      },
+      "required": ["id", "name"]
+    },
+    "InboxScopeListResult": {
+      "description": "The scopes the provider offers now. An empty object when it has none.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scopes": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/InboxScope"}}
+      }
+    },
+    "InboxScopeChannelsParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/InboxScopeContributionID"},
+        "scope": {"type": "string", "x-id": "InboxScopeLocalID", "minLength": 1, "maxLength": 128}
+      },
+      "required": ["contribution", "scope"]
+    },
+    "InboxScopeChannel": {
+      "description": "Items of one connector the scope covers: one channel of it (the id its things carry), or all of it without an id.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The connector's id, as the Inbox item's source."},
+        "id": {"type": "string", "x-id": "InboxScopeChannelID", "maxLength": 128, "description": "The channel's id. Omitted: every item of the source."}
+      },
+      "required": ["source"]
+    },
+    "InboxScopeChannelsResult": {
+      "description": "What the scope covers now. An unknown scope is the error not_found.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "channels": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/InboxScopeChannel"}}
+      }
+    }
+  }
+}

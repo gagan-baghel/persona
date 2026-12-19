@@ -23,7 +23,5 @@
   "no_others": "无其他机器",
   "unset": "未设置",
   "key_hint": "配置项 {key}",
-  "copy_key": "复制配置项名称",
-  "show_agent": "展开 {agent}",
-  "hide_agent": "收起 {agent}"
+  "copy_key": "复制配置项名称"
 }

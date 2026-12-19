@@ -3,6 +3,8 @@ package assistantwire
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/buswire"
@@ -76,11 +78,23 @@ type OutsideDecisionOption struct {
 	LeadsTo string                  `json:"leads_to"`
 }
 
+// OutsideAction preserves the original JSON for canonicalization and validation by the manager.
+type OutsideAction json.RawMessage
+
+func (a OutsideAction) MarshalJSON() ([]byte, error) {
+	return json.RawMessage(a).MarshalJSON()
+}
+
+func (a *OutsideAction) UnmarshalJSON(raw []byte) error {
+	return (*json.RawMessage)(a).UnmarshalJSON(raw)
+}
+
 // OutsideDecisionRequest raises a rich owner decision without waiting for its
 // answer. AllowDefault is nil for the normal reversible 24-hour default; false
 // disables it for this decision. Reversible is required and describes the action
 // itself, not whether the caller wants that default.
 type OutsideDecisionRequest struct {
+	TypedAction   OutsideAction           `json:"typed_action,omitempty"`
 	TodoID        wireids.TodoID          `json:"todo_id,omitempty"`
 	Ref           string                  `json:"ref,omitempty"`
 	Title         string                  `json:"title"`
@@ -91,6 +105,40 @@ type OutsideDecisionRequest struct {
 	CostOfWaiting string                  `json:"cost_of_waiting"`
 	Reversible    *bool                   `json:"reversible"`
 	AllowDefault  *bool                   `json:"allow_default,omitempty"`
+}
+
+func (request *OutsideDecisionRequest) UnmarshalJSON(raw []byte) error {
+	if document := bytes.TrimLeft(raw, " \t\r\n"); len(document) == 0 || document[0] != '{' {
+		return errors.New("invalid decision document")
+	}
+	type plain OutsideDecisionRequest
+	var decoded plain
+	if err := jsonv2.Unmarshal(raw, &decoded, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return errors.New("invalid decision document")
+	}
+	if len(decoded.TypedAction) > 0 {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil || len(fields) != 1 || decoded.TypedAction[0] != '{' {
+			return errors.New("typed_action must be the only field and contain an object")
+		}
+	}
+	*request = OutsideDecisionRequest(decoded)
+	return nil
+}
+
+func (request OutsideDecisionRequest) MarshalJSON() ([]byte, error) {
+	if len(request.TypedAction) > 0 {
+		if request.TodoID != "" || request.Ref != "" || request.Title != "" || request.Background != "" ||
+			request.WhyOwner != "" || request.Options != nil || request.Recommend != "" ||
+			request.CostOfWaiting != "" || request.Reversible != nil || request.AllowDefault != nil {
+			return nil, errors.New("typed_action cannot accompany decision fields")
+		}
+		return json.Marshal(struct {
+			Action OutsideAction `json:"typed_action"`
+		}{request.TypedAction})
+	}
+	type plain OutsideDecisionRequest
+	return json.Marshal(plain(request))
 }
 
 // OutsideDecisionSourceKind is the authenticated kind of an outside caller. A
@@ -182,8 +230,27 @@ func (d *OutsideDecision) UnmarshalJSON(data []byte) error {
 // OutsideDecisionReply is a node's answer to a local decision command. Error
 // and Code describe a refused request; transport failures stay Go errors.
 type OutsideDecisionReply struct {
+	Receipt  *ActionReceipt   `json:"receipt,omitempty"`
 	Decision *OutsideDecision `json:"decision,omitempty"`
 	Inserted bool             `json:"inserted,omitempty"`
 	Code     string           `json:"code,omitempty"`
 	Error    string           `json:"error,omitempty"`
+}
+
+type ActionStatus string
+
+func (s ActionStatus) Valid() bool {
+	switch s {
+	case "pending", "revoked", "declined", "target_missing", "version_conflict", "target_closed", "executed":
+		return true
+	}
+	return false
+}
+
+type ActionReceipt struct {
+	Status          ActionStatus `json:"status"`
+	ExpectedVersion int64        `json:"expected_version"`
+	CurrentVersion  int64        `json:"current_version,omitempty"`
+	CreatedAt       time.Time    `json:"created_at"`
+	FinishedAt      time.Time    `json:"finished_at,omitzero"`
 }

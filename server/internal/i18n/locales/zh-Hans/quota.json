@@ -1,0 +1,10 @@
+{
+  "unsupported": "这个网关没有能查的额度：没有装能读它的额度扩展",
+  "bad_gateway": "网关地址 {base} 不对",
+  "other_origin": "只能向这个启动器自己的网关（{origin}）发请求",
+  "bad_method": "不支持的方法 {method}",
+  "request_too_large": "请求体太大",
+  "redirect_elsewhere": "网关把请求转到了别的地址，没有跟过去",
+  "too_many_redirects": "重定向太多",
+  "response_too_large": "网关的回答太大"
+}

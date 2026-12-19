@@ -31,7 +31,7 @@ import persona.core.contracts.api.*
 /** Returning to the app is explicit foreground intent, unlike a background service restart. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [35])
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
 class ForegroundRecoveryRegressionTest {
     private lateinit var app: Application

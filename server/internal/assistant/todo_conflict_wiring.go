@@ -42,20 +42,16 @@ func declaredTaskScope(t PlanTask, todoID string) conflict.TaskScope {
 
 // signalPlannedWriteConflicts advises the newly bound plan's supervisor about persisted overlapping work.
 func (s *Service) signalPlannedWriteConflicts(ctx context.Context, p *TaskPlan) {
-	cfg := s.settings(ctx)
-	if !cfg.todosV2On() || !hasBoundWriteScope(p) {
+	if !hasBoundWriteScope(p) {
 		return
 	}
+	cfg := s.settings(ctx)
 	open, err := s.openWriteScopes(ctx)
 	if err != nil {
 		s.logf("plan %s: read active write scopes: %v", p.ID, err)
 		return
 	}
-	scopes := make([]conflict.TaskScope, 0, len(open))
-	for _, assignment := range open {
-		scopes = append(scopes, assignment.scope)
-	}
-	for _, pair := range conflict.Detect(scopes) {
+	for _, pair := range openWriteConflicts(open) {
 		if pair.Action != conflict.ActionSerialize {
 			continue
 		}
@@ -72,6 +68,14 @@ func (s *Service) signalPlannedWriteConflicts(ctx context.Context, p *TaskPlan) 
 				To: s.todoReadySupervisor(ctx, cfg, t)})
 		}
 	}
+}
+
+func openWriteConflicts(open map[string]plannedWriteAssignment) []conflict.PairConflict {
+	scopes := make([]conflict.TaskScope, 0, len(open))
+	for _, assignment := range open {
+		scopes = append(scopes, assignment.scope)
+	}
+	return conflict.Detect(scopes)
 }
 
 func hasBoundWriteScope(p *TaskPlan) bool {
@@ -100,12 +104,16 @@ func (s *Service) writeScopePlans(ctx context.Context) ([]*TaskPlan, error) {
 	return s.planExecutionHistory(ctx)
 }
 
-// openWriteScopes checks exact current execution bindings. A historical plan or ReuseTodo
-// reference alone confers no write scope, and nothing has to be restored into a process-local map.
 func (s *Service) openWriteScopes(ctx context.Context) (map[string]plannedWriteAssignment, error) {
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return nil, err
 	}
+	return s.readOpenWriteScopes(ctx)
+}
+
+// readOpenWriteScopes checks exact current execution bindings against the loaded inventory. A historical plan or
+// ReuseTodo reference alone confers no write scope.
+func (s *Service) readOpenWriteScopes(ctx context.Context) (map[string]plannedWriteAssignment, error) {
 	plans, err := s.writeScopePlans(ctx)
 	if err != nil {
 		return nil, err
@@ -156,9 +164,6 @@ func (s *Service) currentWriteAssignment(ctx context.Context, todo Todo, history
 
 // planWriteScopeConflicts is the immediate task_plan advisory, before approval or dispatch.
 func (s *Service) planWriteScopeConflicts(ctx context.Context, planned []PlanTask) string {
-	if !s.settings(ctx).todosV2On() {
-		return ""
-	}
 	labels := make(map[string]string, len(planned))
 	plannedIDs := make(map[string]bool, len(planned))
 	skipExisting := make(map[string]bool, len(planned))

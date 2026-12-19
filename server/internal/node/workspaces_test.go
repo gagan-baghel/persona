@@ -260,6 +260,56 @@ func TestWorkspaceResolveCanonicalDirectory(t *testing.T) {
 	}
 }
 
+func TestWorkspaceResolveDirectoryFallback(t *testing.T) {
+	dir := t.TempDir()
+	canonical, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing")
+	_, evalErr := filepath.EvalSymlinks(missing)
+	if !errors.Is(evalErr, os.ErrNotExist) {
+		t.Fatalf("EvalSymlinks(%q) = %v, want a missing-path error", missing, evalErr)
+	}
+	open := workspaceDirectoryFromHandle
+	t.Cleanup(func() { workspaceDirectoryFromHandle = open })
+
+	n := &Node{home: dir}
+	for _, tc := range []struct {
+		name, path, fallback string
+		wantFallback         bool
+		wantErr              error
+	}{
+		{name: "recovered", path: missing, fallback: canonical, wantFallback: true},
+		{name: "failed", path: missing, wantFallback: true, wantErr: evalErr},
+		{name: "existing", path: dir},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			workspaceDirectoryFromHandle = func(path string) string {
+				called = true
+				if path != tc.path {
+					t.Fatalf("fallback called with %q, want %q", path, tc.path)
+				}
+				return tc.fallback
+			}
+			w, err := n.resolveWorkspace(tc.path, false)
+			if called != tc.wantFallback {
+				t.Errorf("fallback called = %t, want %t", called, tc.wantFallback)
+			}
+			if tc.wantErr != nil {
+				if !errors.Is(err, os.ErrNotExist) || err.Error() != "resolve workspace directory: "+tc.wantErr.Error() {
+					t.Fatalf("resolveWorkspace = %v, want wrapped EvalSymlinks error %v", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || w.Cwd != canonical || w.ID != canonical || w.SourceID != canonical {
+				t.Fatalf("resolveWorkspace = %+v, %v, want path %q", w, err, canonical)
+			}
+		})
+	}
+}
+
 func TestWorkspaceSessionCanonicalDirectory(t *testing.T) {
 	n, f, home := herdrNode(t)
 	real := filepath.Join(home, "project")

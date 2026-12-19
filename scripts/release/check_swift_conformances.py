@@ -227,7 +227,9 @@ def read_fixups(binary_path: Path, arch: str, is_fat: bool, run=None) -> tuple[d
 
 def decode_swift_protocol_descriptor_symbol(symbol_or_bind: str) -> str | None:
     """Decode a Swift protocol descriptor mangled symbol such as `SwiftUI/_$s7SwiftUI4ViewMp` -> `SwiftUI.View`."""
-    symbol = symbol_or_bind.split("/", 1)[-1].split(" ", 1)[0].strip()
+    stripped = symbol_or_bind.strip()
+    token = stripped.split(None, 1)[0] if stripped else ""
+    symbol = token.rsplit("/", 1)[-1]
     if symbol.startswith("_"):
         symbol = symbol[1:]
     if not (symbol.startswith("$s") and symbol.endswith("Mp")):
@@ -236,10 +238,10 @@ def decode_swift_protocol_descriptor_symbol(symbol_or_bind: str) -> str | None:
     parts: list[str] = []
     pos = 0
     while pos < len(body):
-        if not body[pos].isdigit():
+        if not (body[pos].isascii() and body[pos].isdigit()):
             return None
         num_start = pos
-        while pos < len(body) and body[pos].isdigit():
+        while pos < len(body) and body[pos].isascii() and body[pos].isdigit():
             pos += 1
         length = int(body[num_start:pos])
         if length <= 0 or pos + length > len(body):
@@ -416,8 +418,15 @@ def _app_executables(app_dir: Path) -> list[Path]:
     except (OSError, ValueError, plistlib.InvalidFileException) as error:
         raise CheckError(f"cannot read {info_path}: {error}") from error
     executable_name = info.get("CFBundleExecutable")
-    if not isinstance(executable_name, str) or not executable_name:
-        raise CheckError(f"{info_path}: CFBundleExecutable is missing")
+    if (
+        not isinstance(executable_name, str)
+        or not executable_name
+        or executable_name in (".", "..")
+        or "/" in executable_name
+        or "\\" in executable_name
+        or Path(executable_name).name != executable_name
+    ):
+        raise CheckError(f"{info_path}: CFBundleExecutable is missing or invalid")
     exec_dir = app_dir / "Contents" / "MacOS" if (app_dir / "Contents" / "MacOS").is_dir() else app_dir
     main_exec = exec_dir / executable_name
     if not main_exec.is_file():
@@ -428,7 +437,12 @@ def _app_executables(app_dir: Path) -> list[Path]:
         try:
             data = main_exec.read_bytes()
             slices = extract_slices(data)
-            has_proto = any(parse_macho64(s)[1].get(("__TEXT", "__swift5_proto")) for s, _, _ in [(b, a, f) for a, b, f in slices])
+            has_proto = False
+            for _, slice_bytes, _ in slices:
+                sec = parse_macho64(slice_bytes)[1].get(("__TEXT", "__swift5_proto"))
+                if sec is not None and sec.size > 0:
+                    has_proto = True
+                    break
             if not has_proto:
                 return [debug_dylib]
         except CheckError:

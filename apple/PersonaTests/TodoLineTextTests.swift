@@ -8,6 +8,8 @@ import PersonaWire
 struct TodoLineTextTests {
     private static let readme = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appending(path: "spec/fixtures/todo-view/README.md")
+    private static let todoViewFixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appending(path: "spec/fixtures/todo-view/todo_view.json")
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private let calendar = Calendar(identifier: .gregorian)
 
@@ -27,7 +29,7 @@ struct TodoLineTextTests {
         let at = "2026-11-17T09:00:00Z"
         return ["error": "Desk Mac is offline", "run": "Widget", "text": "Which ryokan?", "recommend": "Ryokan Hanami",
                 "default_at": at, "reason": "A reviewer to merge", "until": at, "resets_at": at, "on": "agent", "at": at,
-                "by": "auto"]
+                "by": "auto", "todo_id": "todo_replacement", "todo_title": "Ship release"]
     }
 
     @Test func unknownLineAndArgumentsSurviveAnOlderReader() throws {
@@ -82,6 +84,90 @@ struct TodoLineTextTests {
         #expect(TodoTimeWords.separator == "\u{00A0}· ", "the dot stays with the word before it when a line wraps")
         #expect(say("no_such_key", [:]) == nil, "a key this build does not know is not said")
         #expect(TodoLineText.said(nil, now: now) == nil)
+    }
+
+    /// `superseded` consumes `args["todo_title"]`, falls back to `titleOf(todo_id)` when only `todo_id` is sent, and
+    /// degrades smoothly to parameterless everyday copy on older hubs without leaking raw IDs (#21809).
+    @Test func supersededLineConsumesTodoTitleLookupAndDegradesCleanly() throws {
+        let en = TodoWords(locale: Locale(identifier: "en"))
+        let zh = TodoWords(locale: Locale(identifier: "zh-Hans"))
+        let ja = TodoWords(locale: Locale(identifier: "ja"))
+
+        let withTitle = TodoLine(key: "superseded", args: ["todo_id": "todo_cover", "todo_title": "Ship release"])
+        #expect(TodoLineText.said(withTitle, now: now, words: en, calendar: calendar)
+                == TodoLineText.Said(lead: "Covered by “Ship release”", tone: .plain))
+        #expect(TodoLineText.said(withTitle, now: now, words: zh, calendar: calendar)
+                == TodoLineText.Said(lead: "已由「Ship release」覆盖", tone: .plain)) // i18n-ignore: locale assertion
+        #expect(TodoLineText.said(withTitle, now: now, words: ja, calendar: calendar)
+                == TodoLineText.Said(lead: "「Ship release」で対応済み", tone: .plain)) // i18n-ignore: locale assertion
+
+        let idOnly = TodoLine(key: "superseded", args: ["todo_id": "todo_cover"])
+        let lookedUp = TodoLineText.said(idOnly, now: now, words: en, calendar: calendar) {
+            $0 == "todo_cover" ? "Fix login timeout" : nil
+        }
+        #expect(lookedUp == TodoLineText.Said(lead: "Covered by “Fix login timeout”", tone: .plain))
+
+        let missingTitle = TodoLineText.said(idOnly, now: now, words: en, calendar: calendar) { _ in nil }
+        #expect(missingTitle == TodoLineText.Said(lead: "Covered by another task", tone: .plain))
+        #expect(missingTitle?.lead?.contains("todo_cover") == false)
+
+        let legacy = TodoLine(key: "superseded")
+        #expect(TodoLineText.said(legacy, now: now, words: en, calendar: calendar)
+                == TodoLineText.Said(lead: "Covered by another task", tone: .plain))
+        #expect(TodoLineText.said(legacy, now: now, words: zh, calendar: calendar)
+                == TodoLineText.Said(lead: "已由其他任务覆盖", tone: .plain)) // i18n-ignore: locale assertion
+        #expect(TodoLineText.said(legacy, now: now, words: ja, calendar: calendar)
+                == TodoLineText.Said(lead: "別のタスクで対応済み", tone: .plain)) // i18n-ignore: locale assertion
+    }
+
+    /// Contract test against `spec/fixtures/todo-view/todo_view.json` `superseded_failed_start` (parameterless form)
+    /// plus parameterized `todo_id` / `todo_title` wire payload across en/zh-Hans/ja (#21809).
+    @Test func supersededFixtureContractMatchesEveryLanguage() throws {
+        let data = try Data(contentsOf: Self.todoViewFixture)
+        let root = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let cases = try #require(root["cases"] as? [[String: Any]])
+        let fixtureCase = try #require(cases.first { ($0["name"] as? String) == "superseded_failed_start" })
+        let expected = try #require(fixtureCase["expected"] as? [String: Any])
+        let viewObj = try #require(expected["view"] as? [String: Any])
+        let viewData = try JSONSerialization.data(withJSONObject: viewObj)
+        let summary = try JSONDecoder().decode(TodoSummary.self, from: viewData)
+
+        #expect(summary.isSuperseded)
+        #expect(summary.reason == .superseded)
+        #expect(summary.phase == .done)
+        #expect(summary.line?.key == TodoLineKey.superseded.rawValue)
+
+        let expectedFallback: [String: String] = [
+            "en": "Covered by another task",
+            "zh-Hans": "已由其他任务覆盖", // i18n-ignore: locale assertion
+            "ja": "別のタスクで対応済み", // i18n-ignore: locale assertion
+        ]
+        for language in ["en", "zh-Hans", "ja"] {
+            let words = TodoWords(locale: Locale(identifier: language))
+            let said = try #require(TodoLineText.said(summary.line, now: now, words: words, calendar: calendar))
+            #expect(said.tone == .plain)
+            #expect(said.lead == expectedFallback[language], "\(language): \(String(describing: said.lead))")
+        }
+
+        // Parameterized wire view carrying `todo_id` and `todo_title` (#23051).
+        let withArgsJSON = """
+        {"phase":"done","section":"done","reason":"superseded","rank":0,
+         "line":{"key":"superseded","args":{"todo_id":"todo_cover","todo_title":"Fix release pipeline"}}}
+        """
+        let withArgs = try JSONDecoder().decode(TodoSummary.self, from: Data(withArgsJSON.utf8))
+        #expect(withArgs.isSuperseded)
+        for language in ["en", "zh-Hans", "ja"] {
+            let words = TodoWords(locale: Locale(identifier: language))
+            let said = try #require(TodoLineText.said(withArgs.line, now: now, words: words, calendar: calendar))
+            #expect(said.tone == .plain)
+            let lead = try #require(said.lead)
+            #expect(lead.contains("Fix release pipeline"), "\(language): \(lead)")
+            #expect(!lead.contains("todo_cover"), "\(language) must not leak raw todo_id: \(lead)")
+            #expect(!lead.contains("["), "\(language) kept catalog context: \(lead)")
+            if language != "en" {
+                #expect(lead.unicodeScalars.contains { $0.value >= 0x3040 }, "\(language): \(lead)")
+            }
+        }
     }
 
     /// Persona's own pick says when: "on" a day, "at" a time today (proposal 3.4: "… Hanami on Fri unless you answer").
@@ -213,5 +299,34 @@ struct TodoRowContentTests {
         let done = TodoRowContentLogic.content(closed, item: TodoItem(id: "d", title: "Booked", doneAt: now.addingTimeInterval(-7200)),
                                                view: nil, now: now, words: words)
         #expect(done.trailing == "2h ago" && done.spoken.hasSuffix("Done 2 hours ago"), "\(done.spoken)")
+    }
+
+    @Test func supersededRowShowsCalmCoveringTitleAndTarget() {
+        var closed = filed("f1", TodoListSection.done)
+        closed.closed = true
+        let failed = TodoItem(id: "f1", title: "Fix login timeout", startError: "computer offline")
+        let serverView = TodoSummary(
+            phase: .done,
+            section: .done,
+            reason: .superseded,
+            line: TodoLine(key: "superseded", args: ["todo_id": "cover_1", "todo_title": "Fix login timeout (retry)"]),
+            rank: 0
+        )
+        let fromView = TodoRowContentLogic.content(closed, item: failed, view: serverView, now: now, words: words)
+        #expect(fromView.said == TodoLineText.Said(lead: "Covered by “Fix login timeout (retry)”", tone: .plain))
+        #expect(fromView.supersededTodoID == "cover_1")
+        #expect(fromView.mark == nil)
+
+        // Older hub with no view still renders calm covered copy from the locally matched target.
+        let legacy = TodoRowContentLogic.content(
+            closed,
+            item: failed,
+            view: nil,
+            now: now,
+            words: words,
+            supersededTarget: TodoSupersededTarget(id: "cover_2", title: "Fix login timeout")
+        )
+        #expect(legacy.said == TodoLineText.Said(lead: "Covered by “Fix login timeout”", tone: .plain))
+        #expect(legacy.supersededTodoID == "cover_2")
     }
 }

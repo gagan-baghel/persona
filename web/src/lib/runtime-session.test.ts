@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "./api";
 import { AGENT_ARCHIVES_FEATURE, archivedNow, noteArchived, noteArchivedList } from "./agent-archives";
+import { SESSIONS_LOOKUP_FEATURE } from "./runtime-list";
 import { exactSession, MISSING_RETRIES, SessionDetailLoader, UnsupportedSessionLookup, useRuntimeSession, type DetailState } from "./runtime-session";
 import { getState, reset, upsertSession } from "./store";
 import type { Session } from "./types";
@@ -18,10 +19,22 @@ let states: DetailState[];
 let commit: ReturnType<typeof vi.fn<(row: Session) => void>>;
 // every loader a test makes stops after it, so no quiet retry it scheduled reads during a later test
 const made: SessionDetailLoader[] = [];
-const loader = (lookup = true, cached: Session | null = row()) => {
-  const model = new SessionDetailLoader("demo", "row/with/slashes", () => lookup, () => cached ?? undefined, commit, (state) => states.push(state));
+const loader = (lookup = true, cached: Session | null = row(), sid = "row/with/slashes") => {
+  const model = new SessionDetailLoader("demo", sid, () => lookup, () => cached ?? undefined, commit, (state) => states.push(state));
   made.push(model);
   return model;
+};
+const RETIRED_IDS = ["ext.ses_retired_001", "legacy.ses_offline_001"];
+const retiredRow = (sid: string): Session => ({
+  ...row("Retired runtime history"), session_id: sid, status: "offline", state: "offline",
+  agent: undefined, agent_label: undefined, source_kind: undefined, launcher: undefined,
+  archived: true, read_only_reason: "Runtime disconnected", capabilities: { read: true },
+});
+const expectOnlySessionReads = () => {
+  for (const [path, init] of vi.mocked(api).mock.calls) {
+    expect(path.startsWith("/sessions")).toBe(true);
+    expect(init?.method ?? "GET").toBe("GET");
+  }
 };
 beforeEach(() => { vi.clearAllMocks(); states = []; commit = vi.fn(); vi.mocked(api).mockResolvedValue(page()); });
 afterEach(() => { made.splice(0).forEach((model) => model.stop()); });
@@ -110,6 +123,79 @@ describe("exact full-session query", () => {
     const error = new ApiError(403, "Forbidden", { code: "forbidden" });
     vi.mocked(api).mockRejectedValueOnce(error);
     await expect(exactSession("demo", "row/with/slashes")).rejects.toBe(error);
+  });
+});
+
+describe("retired external runtime ids", () => {
+  it.each(RETIRED_IDS)("keeps %s exact and shows its archived snapshot read-only", async (sid) => {
+    Object.assign(getState(), { features: [AGENT_ARCHIVES_FEATURE, SESSIONS_LOOKUP_FEATURE] });
+    vi.mocked(api).mockResolvedValueOnce(page([retiredRow(sid)]));
+    const model = loader(true, null, sid);
+    try {
+      await model.load();
+      expect(commit).toHaveBeenCalledWith(expect.objectContaining({ session_id: sid, archived: true, agent: "Agent" }));
+      expect(states.at(-1)).toMatchObject({ loading: false, error: "", missing: false, ready: true });
+      const [path] = vi.mocked(api).mock.calls[0];
+      const params = new URL(path, "http://demo").searchParams;
+      expect(params.get("machine_id")).toBe("demo");
+      expect(params.get("session_id")).toBe(sid);
+      expectOnlySessionReads();
+    } finally {
+      vi.mocked(api).mockReset();
+      noteArchivedList([]);
+      reset();
+    }
+  });
+
+  it.each(RETIRED_IDS)("falls back to missing when archive metadata for %s is unavailable", async (sid) => {
+    Object.assign(getState(), { features: [AGENT_ARCHIVES_FEATURE, SESSIONS_LOOKUP_FEATURE] });
+    vi.mocked(api)
+      .mockResolvedValueOnce(page([]))
+      .mockRejectedValueOnce(new ApiError(404, "Not found", {}))
+      .mockRejectedValueOnce(new ApiError(503, "Unavailable", { code: "archive_unavailable" }));
+    try {
+      await expect(exactSession("demo", sid)).resolves.toBeUndefined();
+      expect(api).toHaveBeenCalledTimes(3);
+      expect(vi.mocked(api).mock.calls[2][0]).toContain("/sessions/archived?machine_id=demo");
+      expectOnlySessionReads();
+    } finally {
+      vi.mocked(api).mockReset();
+      noteArchivedList([]);
+      reset();
+    }
+  });
+
+  it("renders the opaque id as an unavailable session without an exception or a write", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    reset();
+    Object.assign(getState(), { conn: "online", features: [AGENT_ARCHIVES_FEATURE, SESSIONS_LOOKUP_FEATURE] });
+    const sid = RETIRED_IDS[0];
+    vi.mocked(api)
+      .mockResolvedValueOnce(page([]))
+      .mockRejectedValueOnce(new ApiError(404, "Not found", {}))
+      .mockRejectedValueOnce(new ApiError(503, "Unavailable", { code: "archive_unavailable" }));
+    let shown: Session | undefined;
+    let detail: DetailState | undefined;
+    const Probe = () => {
+      const current = useRuntimeSession("demo", sid);
+      shown = current.session;
+      detail = current.detail;
+      return null;
+    };
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(Probe)));
+      await act(tick);
+      expect(shown).toMatchObject({ machine_id: "demo", session_id: sid, title: sid, status: "idle", state: "unknown", agent: "Agent" });
+      expect(detail).toMatchObject({ loading: false, missing: true, ready: false, error: t("runtime-session.missing") });
+      expectOnlySessionReads();
+    } finally {
+      act(() => root.unmount());
+      vi.mocked(api).mockReset();
+      noteArchivedList([]);
+      reset();
+    }
   });
 });
 

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -84,22 +86,22 @@ func TestChannelUnboundReportsStorageFailures(t *testing.T) {
 	t.Run("read", func(t *testing.T) {
 		st := &memStore{}
 		s := newServiceOn(t, newFakeHub().withMachine(), st)
-		st.setFailSetting(errors.New("synthetic state read failure"))
+		st.FailSettings(errors.New("synthetic state read failure"))
 		if err := s.ChannelUnbound(ctx, ChannelUnbound{Channel: "examplechat"}); err == nil {
 			t.Fatal("unread state reported cleared")
 		}
-		if n := st.putCount(); n != 0 {
+		if n := st.Puts(); n != 0 {
 			t.Fatalf("overwrote unread state with %d writes", n)
 		}
 	})
 	t.Run("write", func(t *testing.T) {
 		st := &memStore{}
 		s := newServiceOn(t, newFakeHub().withMachine(), st)
-		st.setFailPut(errors.New("synthetic unbind failure"))
+		st.FailPuts(errors.New("synthetic unbind failure"))
 		if err := s.ChannelUnbound(ctx, ChannelUnbound{Channel: "examplechat"}); err == nil {
 			t.Fatal("failed state write reported cleared")
 		}
-		st.setFailPut(nil)
+		st.FailPuts(nil)
 		if err := s.ChannelUnbound(ctx, ChannelUnbound{Channel: "examplechat"}); err != nil {
 			t.Fatalf("cleanup cannot be retried: %v", err)
 		}

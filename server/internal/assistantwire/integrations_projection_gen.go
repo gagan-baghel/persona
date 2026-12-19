@@ -131,15 +131,18 @@ const (
 	IntegrationReasonManagedElsewhere IntegrationReason = "managed_elsewhere"
 	IntegrationReasonRateLimited      IntegrationReason = "rate_limited"
 	IntegrationReasonIncompatible     IntegrationReason = "incompatible"
+	IntegrationReasonNotConfigured    IntegrationReason = "not_configured"
+	IntegrationReasonSignedOut        IntegrationReason = "signed_out"
+	IntegrationReasonNoPermission     IntegrationReason = "no_permission"
 )
 
 // IntegrationReasons are the values of IntegrationReason, in order.
-var IntegrationReasons = []IntegrationReason{IntegrationReasonReadFailed, IntegrationReasonNotConnected, IntegrationReasonRuntimeError, IntegrationReasonManagedElsewhere, IntegrationReasonRateLimited, IntegrationReasonIncompatible}
+var IntegrationReasons = []IntegrationReason{IntegrationReasonReadFailed, IntegrationReasonNotConnected, IntegrationReasonRuntimeError, IntegrationReasonManagedElsewhere, IntegrationReasonRateLimited, IntegrationReasonIncompatible, IntegrationReasonNotConfigured, IntegrationReasonSignedOut, IntegrationReasonNoPermission}
 
 // Valid reports whether v is one of IntegrationReasons.
 func (v IntegrationReason) Valid() bool {
 	switch v {
-	case IntegrationReasonReadFailed, IntegrationReasonNotConnected, IntegrationReasonRuntimeError, IntegrationReasonManagedElsewhere, IntegrationReasonRateLimited, IntegrationReasonIncompatible:
+	case IntegrationReasonReadFailed, IntegrationReasonNotConnected, IntegrationReasonRuntimeError, IntegrationReasonManagedElsewhere, IntegrationReasonRateLimited, IntegrationReasonIncompatible, IntegrationReasonNotConfigured, IntegrationReasonSignedOut, IntegrationReasonNoPermission:
 		return true
 	}
 	return false

@@ -172,7 +172,7 @@ import SwiftUI
             let sshLoopbackLink = "persona://link?url=http%3A%2F%2F127.0.0.1%3A18660&tls=18662&machine=macbook&fp=Wm9vb3ZlcnRoZW1vb24&token=jp_ZXhhbXBsZQ"
             let sshTestedTarget = "127.0.0.1:18662"
             png(PairView(model: sshOpen, link: sshLoopbackLink, sshExpanded: true, sshServer: "user@example.com",
-                         sshNotice: (true, linkText("SSH tunnel reached the hub at \(sshTestedTarget)."))),
+                         sshNotice: (true, linkText("SSH tunnel reached the Persona server at \(sshTestedTarget)."))),
                 dark: dark, to: dir.appendingPathComponent("pair-ssh-open-\(mode).png"))
             let sshCfg = SSHConfig(server: "user@example.com", target: sshTestedTarget, always: false)
             var sshConnected = menus[0].1!

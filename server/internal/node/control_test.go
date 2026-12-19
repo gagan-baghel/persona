@@ -3,11 +3,13 @@ package node
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
 // foreground is pane.process_info's answer with these programs in front (name, argv0).
@@ -125,5 +127,83 @@ func TestNearestBlockPicksTheOneWhereWeAre(t *testing.T) {
 	}
 	if got := nearestBlock(all, []string{"a", "b"}, 2); got != 1 {
 		t.Fatalf("nearest to 2: %d", got)
+	}
+}
+
+func TestStartTabFailedBackendLaunchClearOnlyOnConfirmedClose(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		closeFail bool
+		adopted   bool
+		pinned    bool
+		wantClear bool
+	}{
+		{name: "confirmed close clears fresh backend launch", wantClear: true},
+		{name: "failed close keeps backend launch fail-closed", closeFail: true, wantClear: false},
+		{name: "adopted pane never closes or clears launch", adopted: true, wantClear: false},
+		{name: "pinned resume never clears committed launch", pinned: true, wantClear: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, f, home := herdrNode(t)
+			home = resolved(t, home)
+			n.home, n.dir = home, filepath.Join(home, ".persona")
+			source := localWorkspaceSource(t, n, workspaceRemote(t, "trunk"), "")
+			plan := localWorkspacePlan(t, n, source, "")
+			req := taskworkspace.Request{
+				WorkspaceID:  "ws_tabfail",
+				OperationID:  "op_tabfail",
+				UseID:        "launch_tabfail",
+				Plan:         plan,
+				TaskDispatch: true,
+			}
+			if ready := workspaceCall(t, n, "prepare", req); ready.State != "ready" {
+				t.Fatalf("prepare: %s %v", ready.State, ready.Error)
+			}
+			if acq := workspaceCall(t, n, "acquire", req); acq.Error != nil {
+				t.Fatalf("acquire: %v", acq.Error)
+			}
+			e, lock, err := n.localWorkspace().LockBackendReceipt(req.WorkspaceID, "start", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+
+			b := e.Launch(req.UseID, true, tc.pinned)
+			if err := b.BeforeDispatch(startID); err != nil {
+				t.Fatal(err)
+			}
+			if tc.pinned {
+				if err := e.RecordLaunchSession(startID); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			created := &host.Created{SpaceID: "w1", SlotID: "w1:t2", Pane: host.PaneRef{Kind: host.Herdr, ID: "w1:p2"}}
+			f.setScreen("w1:p2", "claude exited during startup\n$ ")
+			if tc.closeFail {
+				f.reply("tab.close", herdrFail{Code: "unavailable", Message: "close failed"})
+			}
+			ctx := b.Context(t.Context())
+			if tc.adopted {
+				ctx = withAdoptedPane(ctx, created, []string{"/bin/zsh"})
+			}
+
+			gotErr := n.startTabFailed(ctx, n.defaultHost().(host.Launcher), created, "w1", startID, errors.New("claude exited during startup"))
+			if gotErr == nil || !strings.Contains(gotErr.Error(), "claude exited during startup") {
+				t.Fatalf("unexpected startTabFailed error: %v", gotErr)
+			}
+			if tc.wantClear {
+				if e.RecordedLaunch() != nil {
+					t.Fatalf("confirmed close did not clear Launch receipt: %+v", e.RecordedLaunch())
+				}
+			} else {
+				if e.RecordedLaunch() == nil {
+					t.Fatal("unconfirmed/adopted/pinned failure unexpectedly cleared Launch receipt")
+				}
+			}
+			if tc.adopted && len(f.trace("tab.close", "pane.close")) != 0 {
+				t.Fatalf("adopted pane was closed: %v", f.trace("tab.close", "pane.close"))
+			}
+		})
 	}
 }

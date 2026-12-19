@@ -1,8 +1,12 @@
 {
   "this_work": "独立审查这项工作",
+  "review_with": "指定评审员…",
+  "default_tag": "默认",
+  "blocking": "{count} 条阻塞",
   "busy": "Agent 正忙、正在启动，或正在等待其他回答",
   "running": "已有一项审查正在进行",
   "no_change": "暂无可审查的改动",
+  "not_git": "需要在 Git 仓库中使用",
   "checking": "正在检查是否可以审查…",
   "starting": "正在启动审查…",
   "requested": "已请求审查",

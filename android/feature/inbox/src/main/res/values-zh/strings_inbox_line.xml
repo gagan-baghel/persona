@@ -5,17 +5,17 @@
     <string name="inbox_line_kind_todo">待办</string>
     <string name="inbox_line_kind_session">Agent 会话</string>
     <string name="inbox_line_next">下一步</string>
-    <string name="inbox_line_gone">已不在收件箱里</string>
+    <string name="inbox_line_gone">已不在收件箱中</string>
     <string name="inbox_line_not_same">不是同一件事</string>
-    <string name="inbox_line_not_same_done">已标为不是同一件事</string>
-    <string name="inbox_line_same">是同一件事…</string>
-    <string name="inbox_line_linked">已连到「%1$s」</string>
+    <string name="inbox_line_not_same_done">已标记为不同事项</string>
+    <string name="inbox_line_same">关联为同一件事…</string>
+    <string name="inbox_line_linked">已关联到「%1$s」</string>
     <string name="inbox_line_search_placeholder">搜索标题和位置</string>
-    <string name="inbox_line_empty">没有符合的未处理事项</string>
+    <string name="inbox_line_empty">没有匹配的未处理事项</string>
     <string name="inbox_line_legacy_meta">%1$s：%2$s</string>
-    <string name="inbox_line_say">说一句</string>
+    <string name="inbox_line_say">补充说明</string>
     <string name="inbox_line_retry">再试一次</string>
     <string name="inbox_line_retry_text">请再试一次。</string>
-    <string name="inbox_line_instructed">已交给 AI，等它重新出建议</string>
-    <string name="inbox_line_link_conflict">这个关联不成立，请选择其他内容。</string>
+    <string name="inbox_line_instructed">已交给 AI，正在重新生成建议</string>
+    <string name="inbox_line_link_conflict">无法建立此关联，请选择其他条目。</string>
 </resources>

@@ -7,6 +7,7 @@ import persona.core.contracts.HubScope
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.*
+import persona.core.contracts.isRemoteAttachmentPath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -88,6 +89,17 @@ class HttpChatComposerService internal constructor(
             message.model?.let { put("model", it) }
             if (message.applySwitch) put("apply_switch", true)
             message.via?.let { put("via", it) }
+            message.steer?.let { put("steer", it) }
+            if (message.images.isNotEmpty()) {
+                put("images", buildJsonArray {
+                    message.images.forEach { image ->
+                        add(buildJsonObject {
+                            put("mime", image.mime.ifBlank { "image/png" })
+                            put("data", image.data)
+                        })
+                    }
+                })
+            }
         }.toString().toRequestBody(jsonType)
         return try {
             request(api("sessions", message.session.machineId, message.session.sessionId, "messages"), body, message.headers).use { response ->
@@ -234,7 +246,7 @@ class HttpChatComposerService internal constructor(
                 }))
             }
             JsonCodec.parseToJsonElement(response.body!!.string()).jsonObject["path"]!!.jsonPrimitive.content.also {
-                require(it.startsWith('/') && !it.contains('\n') && !it.contains('\r'))
+                require(isRemoteAttachmentPath(it))
             }
         }
     }

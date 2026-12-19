@@ -3,6 +3,7 @@ package storage
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -168,5 +169,146 @@ func TestCanonicalDataAndBoundedQueueNames(t *testing.T) {
 	}
 	if err := state.Validate(); !errors.Is(err, ErrQuota) {
 		t.Fatal("empty queue names escaped the count quota", err)
+	}
+}
+
+func TestQueueForgetRemovesEmptyQueueKeySoQuotaDoesNotLeak(t *testing.T) {
+	state, scope := NewState(), testScope()
+	now := time.Date(2026, 11, 21, 1, 0, 0, 0, time.UTC)
+
+	for i := 0; i <= EntriesMost+1; i++ {
+		now = now.Add(ReceiptLifetime + time.Second)
+		key := fmt.Sprintf("queue/run-%03d", i)
+		enq, _, err := call(t, &state, scope, "storage.queue.enqueue", Enqueue{
+			RequestID: NewRequestID(now), Key: key, Dedup: "job", Data: encoded("work"),
+		}, now)
+		if err != nil {
+			t.Fatalf("queue %d (%s) enqueue failed: %v", i, key, err)
+		}
+		id := enq.(map[string]string)["id"]
+		if _, _, err := call(t, &state, scope, "storage.queue.claim", Claim{
+			RequestID: NewRequestID(now), Key: key, LeaseSeconds: 30,
+		}, now); err != nil {
+			t.Fatalf("queue %d claim: %v", i, err)
+		}
+		lease := state.Queues[key][id].Lease
+		if _, _, err := call(t, &state, scope, "storage.queue.ack", Settle{
+			RequestID: NewRequestID(now), Key: key, ID: id, Lease: lease,
+		}, now); err != nil {
+			t.Fatalf("queue %d ack: %v", i, err)
+		}
+		if _, _, err := call(t, &state, scope, "storage.queue.forget", Settle{
+			RequestID: NewRequestID(now), Key: key, ID: id,
+		}, now); err != nil {
+			t.Fatalf("queue %d forget: %v", i, err)
+		}
+		if _, exists := state.Queues[key]; exists {
+			t.Fatalf("queue %d (%s) left an empty map in state.Queues after forgetting its last job", i, key)
+		}
+	}
+	if len(state.Queues) != 0 {
+		t.Fatalf("state.Queues still has %d entries after forgetting all jobs", len(state.Queues))
+	}
+}
+
+func TestQueueAckClearsStaleLeaseFieldsInStateAndList(t *testing.T) {
+	for _, viaTx := range []bool{false, true} {
+		name := "queue_ack"
+		if viaTx {
+			name = "transaction_ack"
+		}
+		t.Run(name, func(t *testing.T) {
+			state, scope := NewState(), testScope()
+			now := time.Date(2026, 11, 21, 1, 0, 0, 0, time.UTC)
+			key := "queue/jobs"
+			enq, _, err := call(t, &state, scope, "storage.queue.enqueue", Enqueue{
+				RequestID: NewRequestID(now), Key: key, Dedup: "job", Data: encoded("work"),
+			}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := enq.(map[string]string)["id"]
+			if _, _, err := call(t, &state, scope, "storage.queue.claim", Claim{
+				RequestID: NewRequestID(now), Key: key, LeaseSeconds: 30,
+			}, now); err != nil {
+				t.Fatal(err)
+			}
+			lease := state.Queues[key][id].Lease
+
+			if viaTx {
+				tx := Transaction{
+					RequestID:  NewRequestID(now),
+					Operations: []Operation{{Kind: "ack", Key: key, JobID: id, Lease: lease}},
+				}
+				if _, _, err := call(t, &state, scope, "storage.transaction", tx, now); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				ack := Settle{RequestID: NewRequestID(now), Key: key, ID: id, Lease: lease}
+				if _, _, err := call(t, &state, scope, "storage.queue.ack", ack, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			job := state.Queues[key][id]
+			if job.State != "completed" || job.Lease != "" || job.Run != "" || job.LeaseUntil != 0 {
+				t.Fatalf("completed job retained stale lease metadata: %+v", job)
+			}
+			listed, _, err := call(t, &state, scope, "storage.queue.list", QueueList{Key: key}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			items := listed.(map[string]any)["items"].([]JobView)
+			if len(items) != 1 || items[0].State != "completed" || items[0].Lease != "" || items[0].LeaseUntil != 0 {
+				t.Fatalf("storage.queue.list exposed stale lease metadata on completed job: %+v", items)
+			}
+		})
+	}
+}
+
+func TestTransactionQueueRevisionReturnsErrInvalid(t *testing.T) {
+	state, scope := NewState(), testScope()
+	now := time.Date(2026, 11, 21, 1, 0, 0, 0, time.UTC)
+	key := "queue/jobs"
+
+	enq, _, err := call(t, &state, scope, "storage.queue.enqueue", Enqueue{
+		RequestID: NewRequestID(now), Key: key, Dedup: "seed", Data: encoded("work"),
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := enq.(map[string]string)["id"]
+	if _, _, err := call(t, &state, scope, "storage.queue.claim", Claim{
+		RequestID: NewRequestID(now), Key: key, LeaseSeconds: 30,
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	lease := state.Queues[key][id].Lease
+	rev := "unexpected-rev"
+	before := jsonValue(t, state)
+
+	enqTx := Transaction{
+		RequestID:  NewRequestID(now),
+		Operations: []Operation{{Kind: "enqueue", Key: key, Dedup: "new", Data: encoded("x"), Revision: &rev}},
+	}
+	if _, changed, err := call(t, &state, scope, "storage.transaction", enqTx, now); !errors.Is(err, ErrInvalid) || changed || jsonValue(t, state) != before {
+		t.Fatalf("transaction enqueue with revision returned err=%v changed=%v, want ErrInvalid", err, changed)
+	}
+
+	ackTx := Transaction{
+		RequestID:  NewRequestID(now),
+		Operations: []Operation{{Kind: "ack", Key: key, JobID: id, Lease: lease, Revision: &rev}},
+	}
+	if _, changed, err := call(t, &state, scope, "storage.transaction", ackTx, now); !errors.Is(err, ErrInvalid) || changed || jsonValue(t, state) != before {
+		t.Fatalf("transaction ack with revision returned err=%v changed=%v, want ErrInvalid", err, changed)
+	}
+
+	// Without queue grant, permission denial still takes precedence.
+	noQueues := scope
+	granted := *scope.Granted
+	granted.Queues = false
+	noQueues.Granted = &granted
+	if _, _, err := call(t, &state, noQueues, "storage.transaction", enqTx, now); !errors.Is(err, ErrDenied) {
+		t.Fatalf("transaction enqueue without queue grant returned %v, want ErrDenied", err)
 	}
 }

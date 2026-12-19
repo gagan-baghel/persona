@@ -23,10 +23,17 @@ import persona.core.domain.FixtureReader
 /** Replays every shared contract case in `spec/fixtures/rewind-edit/` (#18238). */
 class RewindEditFixturesTest {
     @Test fun eligibilityFixturesMatchContract() {
-        val cases = FixtureReader.read("rewind-edit").filter { it.file == "eligibility.json" }
+        fun FixtureReader.Case.name() = value.getValue("name").jsonPrimitive.content
+        val base = FixtureReader.read("rewind-edit").filter { it.file == "eligibility.json" }
+        // Replace matching cases and append new ones, as the web runner does for #22457.
+        val overlay = FixtureReader.read("rewind-edit/assistant-offline").filter { it.file == "eligibility.json" }
+        assertTrue("Expected Assistant offline overlay cases", overlay.isNotEmpty())
+        val replacements = overlay.associateBy { it.name() }
+        val baseNames = base.map { it.name() }.toSet()
+        val cases = base.map { replacements[it.name()] ?: it } + overlay.filter { it.name() !in baseNames }
         assertTrue("Expected eligibility fixture cases", cases.isNotEmpty())
         for (entry in cases) {
-            val name = entry.value.getValue("name").jsonPrimitive.content
+            val name = entry.name()
             val inputObj = entry.value.getValue("input").jsonObject
             val sessionObj = inputObj.getValue("session").jsonObject
             val itemObj = inputObj.getValue("item").jsonObject

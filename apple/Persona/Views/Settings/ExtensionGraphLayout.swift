@@ -24,6 +24,7 @@ nonisolated enum ExtensionGraphLayouter {
         var at: [String: Point]
         var size: Size
         var edges: [ExtensionGraphEdge]
+        var labelledEdges: [ExtensionGraphEdge]
         var order: [String]
         var depth: [String: Int]
         var folds: [String: Int]
@@ -38,9 +39,26 @@ nonisolated enum ExtensionGraphLayouter {
         var title: String
     }
 
+    /// Older or malformed cached payloads can reach the client without the hub's graph checks.
+    static func drawableGraph(_ input: ExtensionGraphComponent) -> ExtensionGraphComponent {
+        var graph = input
+        var ids: Set<String> = []
+        graph.nodes = input.nodes.prefix(300).filter { !$0.id.isEmpty && ids.insert($0.id).inserted }
+        let tree = graph.layout == nil || graph.layout == ExtensionGraphLayout.tree
+        var parented: Set<String> = []
+        var seen: Set<ExtensionGraphStepEdge> = []
+        graph.edges = input.edges?.prefix(600).filter { edge in
+            guard ids.contains(edge.from), ids.contains(edge.to), edge.from != edge.to,
+                  seen.insert(edge.endpoints).inserted else { return false }
+            return !tree || parented.insert(edge.to).inserted
+        }
+        return graph
+    }
+
     /// Lays out `graph` with `folded`, or with the view's starting folds when that is nil. Positions and the total
     /// size are in slots: the canvas multiplies each axis by its own node pitch.
-    static func layout(_ graph: ExtensionGraphComponent, folded overrideFolds: Set<String>? = nil) -> Result {
+    static func layout(_ input: ExtensionGraphComponent, folded overrideFolds: Set<String>? = nil) -> Result {
+        let graph = drawableGraph(input)
         let nodes = graph.nodes
         let ids = nodes.map(\.id)
         let index = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
@@ -78,9 +96,10 @@ nonisolated enum ExtensionGraphLayouter {
             folds[id] = folded.contains(id) ? hiddenCount(id, children: children, visible: visible) : 0
         }
         let edges = (graph.edges ?? []).filter {
-            visible.contains($0.from) && visible.contains($0.to) && !folded.contains($0.from)
+            at[$0.from] != nil && at[$0.to] != nil && !folded.contains($0.from)
         }
         return Result(at: at, size: Size(width: width, height: height), edges: edges,
+                      labelledEdges: edges.filter { $0.label?.isEmpty == false },
                       order: reading.order, depth: reading.depth, folds: folds, frames: placed.frames)
     }
 
@@ -300,6 +319,10 @@ nonisolated enum ExtensionGraphLayouter {
         }
         return (slot, layer, frames)
     }
+}
+
+nonisolated extension ExtensionGraphEdge {
+    var endpoints: ExtensionGraphStepEdge { ExtensionGraphStepEdge(from: from, to: to) }
 }
 
 nonisolated private extension String {

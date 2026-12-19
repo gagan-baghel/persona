@@ -32,6 +32,13 @@ func TestAssistantDefaultPermissionsThroughManagerRouting(t *testing.T) {
 	ids := []string{"assistant", "m-example"}
 	modes := []string{"plan", "bypassPermissions"}
 	permissionReloads := map[string]func(){}
+	var eventsMu sync.Mutex
+	settingsChanges := map[assistantwire.ManagerID]int{}
+	bus := settingsRecordingHub{permissionTestHub{assistantLink{h}}, func(event assistantwire.SettingsChangedEvent) {
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
+		settingsChanges[event.Manager]++
+	}}
 	for _, id := range ids {
 		st := &settingsStore{vals: map[string][]byte{}}
 		var mu sync.RWMutex
@@ -39,7 +46,7 @@ func TestAssistantDefaultPermissionsThroughManagerRouting(t *testing.T) {
 		reload := func() {
 			mu.Lock()
 			defer mu.Unlock()
-			svc = assistant.New(assistant.Options{ID: id, Hub: permissionTestHub{assistantLink{h}}, Store: func() assistant.Store { return st }})
+			svc = assistant.New(assistant.Options{ID: id, Hub: bus, Store: func() assistant.Store { return st }})
 		}
 		reload()
 		connectGuardManager(t, h, srv.URL, id, func(method string, params json.RawMessage) (any, error) {
@@ -70,7 +77,7 @@ func TestAssistantDefaultPermissionsThroughManagerRouting(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		if owner != "" {
 			r.Header.Set(ManagerHeader, owner)
 		}
@@ -138,6 +145,71 @@ func TestAssistantDefaultPermissionsThroughManagerRouting(t *testing.T) {
 	if code, out := do("GET", "", "m-example", h.cfg.Token, ""); code != 200 || out["default_permission_mode"] != "bypassPermissions" {
 		t.Fatalf("other manager changed: %d %v", code, out)
 	}
+	t.Run("collaboration roles preference", func(t *testing.T) {
+		for _, id := range ids {
+			if code, out := do("GET", "", id, h.cfg.Token, ""); code != 200 || out["collaboration_roles"] != false {
+				t.Fatalf("initial preference for %s: %d %v", id, code, out)
+			}
+		}
+		if code, out := do("GET", "", "m-legacy", h.cfg.Token, ""); code != 200 || out["collaboration_roles"] != nil {
+			t.Fatalf("hub synthesized a preference for an older manager: %d %v", code, out)
+		}
+		const enable = `{"collaboration_roles":true,"expected_collaboration_roles":false}`
+		for _, tc := range []struct {
+			query, owner, token, body string
+			code                      int
+		}{
+			{"", "", h.cfg.Token, enable, 400},
+			{"?manager=m-example", "assistant", h.cfg.Token, enable, 400},
+			{"", "m-example", extTokenPrefix + "test-token", enable, 403},
+			{"", "assistant", h.cfg.Token, `{"collaboration_roles":"true"}`, 400},
+		} {
+			if code, out := do("PUT", tc.query, tc.owner, tc.token, tc.body); code != tc.code {
+				t.Fatalf("refusal for %q on %q: got %d, want %d: %v", tc.body, tc.owner, code, tc.code, out)
+			}
+		}
+		if code, out := do("PUT", "?manager=assistant", "", h.cfg.Token, enable); code != 200 || out["manager"] != "assistant" || out["collaboration_roles"] != true {
+			t.Fatalf("opt-in for explicitly selected manager: %d %v", code, out)
+		}
+		if code, out := do("PUT", "", "assistant", h.cfg.Token, `{"collaboration_roles":false,"expected_collaboration_roles":false}`); code != 409 || out["code"] != "configuration_conflict" {
+			t.Fatalf("stale conditional write: %d %v", code, out)
+		}
+		if code, out := do("PUT", "", "assistant", h.cfg.Token, `{"main_tasks_quiet":false}`); code != 200 || out["collaboration_roles"] != true {
+			t.Fatalf("older client's partial write lost the preference: %d %v", code, out)
+		}
+		permissionReloads["assistant"]()
+		if code, out := do("GET", "", "assistant", h.cfg.Token, ""); code != 200 || out["collaboration_roles"] != true {
+			t.Fatalf("opt-in lost on manager restart: %d %v", code, out)
+		}
+		if code, out := do("GET", "", "m-example", h.cfg.Token, ""); code != 200 || out["collaboration_roles"] != false {
+			t.Fatalf("other manager was affected: %d %v", code, out)
+		}
+		if code, out := do("PATCH", "", "assistant", h.cfg.Token, `{"collaboration_roles":false,"expected_collaboration_roles":true}`); code != 200 || out["collaboration_roles"] != false {
+			t.Fatalf("opt-out: %d %v", code, out)
+		}
+		permissionReloads["assistant"]()
+		if code, out := do("GET", "", "assistant", h.cfg.Token, ""); code != 200 || out["collaboration_roles"] != false {
+			t.Fatalf("opt-out lost on manager restart: %d %v", code, out)
+		}
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
+		if settingsChanges["assistant"] != 2 || settingsChanges["m-example"] != 0 {
+			t.Fatalf("expected one settings event per effective preference change from the selected manager: %v", settingsChanges)
+		}
+	})
+}
+
+type settingsRecordingHub struct {
+	permissionTestHub
+	recordSettings func(assistantwire.SettingsChangedEvent)
+}
+
+func (h settingsRecordingHub) Broadcast(ctx context.Context, b assistantwire.Broadcast) {
+	var event assistantwire.SettingsChangedEvent
+	if json.Unmarshal(b.Message, &event) == nil && event.Type == assistantwire.SettingsChangedEventType {
+		h.recordSettings(event)
+	}
+	h.permissionTestHub.Broadcast(ctx, b)
 }
 
 // These notifications are unrelated to preference routing in this isolated harness.

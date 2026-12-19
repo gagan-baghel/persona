@@ -58,12 +58,7 @@ type batchDecisionResponse struct {
 func (s *Service) todoDecisionsBatchRoute() {
 	s.handle("GET /api/v1/todos/decisions/groups", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		if !s.settings(ctx).todosV2On() {
-			apierr.WriteCode(w, http.StatusConflict, "todos_v2_disabled", errors.New("todos_v2 must be enabled to group pending decisions"))
-			return
-		}
-		if err := s.ensureTodosLoaded(ctx); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(ctx, w) {
 			return
 		}
 		res := s.pendingDecisionGroups(ctx, r.Header.Get(RoleHeader) == roleExtension)
@@ -76,10 +71,9 @@ func (s *Service) todoDecisionsBatchRoute() {
 		}
 		ctx := r.Context()
 		if ownerFindingDropRequest(r) {
-			ctx = withOwnerFindingDrop(ctx)
+			ctx = context.WithValue(withOwnerFindingDrop(ctx), ownerDecisionCardKey{}, true)
 		}
-		if err := s.ensureTodosLoaded(ctx); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(ctx, w) {
 			return
 		}
 		var in batchDecisionRequest
@@ -104,7 +98,8 @@ func validateBatchDecisionItems(raw []batchDecisionItem) ([]batchDecisionItem, e
 	seen := make(map[string]bool, len(raw))
 	out := make([]batchDecisionItem, 0, len(raw))
 	for i, it := range raw {
-		todoID := strings.TrimSpace(it.TodoID)
+		it = cleanBatchDecisionItem(it)
+		todoID := it.TodoID
 		if todoID == "" {
 			return nil, fmt.Errorf("items[%d]: todo_id cannot be empty", i)
 		}
@@ -112,26 +107,33 @@ func validateBatchDecisionItems(raw []batchDecisionItem) ([]batchDecisionItem, e
 			return nil, fmt.Errorf("items[%d]: duplicate todo_id %q", i, todoID)
 		}
 		seen[todoID] = true
-		option := strings.TrimSpace(it.Option)
-		reply := strings.TrimSpace(it.Reply)
-		if option == "" && reply == "" {
-			return nil, fmt.Errorf("items[%d]: option or reply must be specified", i)
+		if err := validateBatchDecisionReply(it); err != nil {
+			return nil, fmt.Errorf("items[%d]: %w", i, err)
 		}
-		if option != "" && reply != "" {
-			return nil, fmt.Errorf("items[%d]: specify either option or reply, not both", i)
-		}
-		if utf8.RuneCountInString(reply) > decisionTextMax {
-			return nil, fmt.Errorf("items[%d]: reply is longer than %d characters", i, decisionTextMax)
-		}
-		out = append(out, batchDecisionItem{
-			TodoID:          todoID,
-			Option:          option,
-			Reply:           reply,
-			ExpectedAskID:   strings.TrimSpace(it.ExpectedAskID),
-			ExpectedAskedAt: strings.TrimSpace(it.ExpectedAskedAt),
-		})
+		out = append(out, it)
 	}
 	return out, nil
+}
+
+func cleanBatchDecisionItem(it batchDecisionItem) batchDecisionItem {
+	it.TodoID = strings.TrimSpace(it.TodoID)
+	it.Option = strings.TrimSpace(it.Option)
+	it.Reply = strings.TrimSpace(it.Reply)
+	it.ExpectedAskID = strings.TrimSpace(it.ExpectedAskID)
+	it.ExpectedAskedAt = strings.TrimSpace(it.ExpectedAskedAt)
+	return it
+}
+
+func validateBatchDecisionReply(it batchDecisionItem) error {
+	switch {
+	case it.Option == "" && it.Reply == "":
+		return errors.New("option or reply must be specified")
+	case it.Option != "" && it.Reply != "":
+		return errors.New("specify either option or reply, not both")
+	case utf8.RuneCountInString(it.Reply) > decisionTextMax:
+		return fmt.Errorf("reply is longer than %d characters", decisionTextMax)
+	}
+	return nil
 }
 
 // errBatchDecisionIneligible is returned by a batchDecisionGuard when an item is not allowed
@@ -180,6 +182,9 @@ func (s *Service) resolveBatchDecisionItem(ctx context.Context, item batchDecisi
 }
 
 func (s *Service) answerBatchDecision(ctx context.Context, item batchDecisionItem, guard batchDecisionGuard) error {
+	// Every item in an owner-facing batch confirmation is an explicit answer, whether it chooses an option or writes
+	// a reply. Mark both branches here; the text path also marks itself for non-batch callers (#24559).
+	ctx = withOwnerDecisionAnswer(ctx)
 	id := item.TodoID
 	s.reviewDismissals.actions.acquire(id)
 	defer s.reviewDismissals.actions.release(id)
@@ -229,7 +234,7 @@ func batchDecisionErrStatus(err error) int {
 	switch {
 	case errors.Is(err, errBatchDecisionIneligible):
 		return http.StatusForbidden
-	case errors.Is(err, errAskStale), errors.Is(err, db.ErrTodoCompleted):
+	case errors.Is(err, errAskStale), errors.Is(err, db.ErrTodoCompleted), errors.As(err, new(answerRecorded)):
 		return http.StatusConflict
 	case errors.Is(err, errDecisionOption):
 		return http.StatusBadRequest
@@ -245,7 +250,7 @@ func batchDecisionErrStatus(err error) int {
 }
 
 func (s *Service) batchDecisionErrText(ctx context.Context, err error) string {
-	return i18n.Localize(err, s.requestCtxLang(ctx))
+	return i18n.Localize(err, s.models().RequestCtxLang(ctx))
 }
 
 type pendingDecisionEntry struct {
@@ -255,11 +260,17 @@ type pendingDecisionEntry struct {
 }
 
 func batchDecisionCandidate(todo Todo, ask *todoAsk) bool {
-	return todo.DoneAt == nil && ask != nil && ask.Outcome == outcomeDecide && len(ask.Questions) == 0 &&
+	// A blocked round (#25490) waits for its own answer to be sent again, not for a pick among its options.
+	return todo.DoneAt == nil && ask != nil && ask.Outcome == outcomeDecide && len(ask.Questions) == 0 && ask.Delivery == "" &&
 		slices.ContainsFunc(ask.Options, func(o DecisionOption) bool { return strings.TrimSpace(o.Label) != "" })
 }
 
 func (s *Service) pendingDecisionGroups(ctx context.Context, isExtension bool) assistantwire.TodoDecisionGroupsResponse {
+	pending, titlesByID := s.pendingDecisionEntries(ctx, isExtension)
+	return s.groupPendingDecisions(ctx, pending, titlesByID, true)
+}
+
+func (s *Service) pendingDecisionEntries(ctx context.Context, isExtension bool) ([]pendingDecisionEntry, map[string]string) {
 	s.todos.mu.RLock()
 	openTodos := make([]Todo, 0, len(s.todos.todos))
 	titlesByID := make(map[string]string, len(s.todos.todos))
@@ -301,7 +312,10 @@ func (s *Service) pendingDecisionGroups(ctx context.Context, isExtension bool) a
 		}
 		pending = filtered
 	}
+	return pending, titlesByID
+}
 
+func (s *Service) groupPendingDecisions(ctx context.Context, pending []pendingDecisionEntry, titlesByID map[string]string, _ bool) assistantwire.TodoDecisionGroupsResponse {
 	if len(pending) == 0 {
 		return assistantwire.TodoDecisionGroupsResponse{Groups: []assistantwire.TodoDecisionGroup{}, TotalPending: 0}
 	}
@@ -312,15 +326,13 @@ func (s *Service) pendingDecisionGroups(ctx context.Context, isExtension bool) a
 	})
 
 	blockersByTodo := map[string][]db.TodoBlockerRow{}
-	if s.settings(ctx).todosV2On() {
-		if bst := s.todoBlockerDB(); bst != nil {
-			if rows, err := bst.ListActiveTodoBlockers(ctx); err == nil {
-				for _, row := range rows {
-					if strings.TrimSpace(row.TargetRef) == "" {
-						continue
-					}
-					blockersByTodo[row.TodoID] = append(blockersByTodo[row.TodoID], row)
+	if bst := s.todoBlockerDB(); bst != nil {
+		if rows, err := bst.ListActiveTodoBlockers(ctx); err == nil {
+			for _, row := range rows {
+				if strings.TrimSpace(row.TargetRef) == "" {
+					continue
 				}
+				blockersByTodo[row.TodoID] = append(blockersByTodo[row.TodoID], row)
 			}
 		}
 	}

@@ -5,6 +5,7 @@ package terminalmaintenance
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -96,9 +97,16 @@ func (r Record) validate() error {
 		if k != "HOME" && k != profileKey {
 			return errors.New("recovery environment allows only HOME and the runtime profile path")
 		}
-		if !filepath.IsAbs(v) || strings.ContainsRune(v, 0) {
+		if !filepath.IsAbs(v) || filepath.Clean(v) != v || strings.ContainsAny(v, "\x00\r\n") {
 			return errors.New("invalid recovery environment path")
 		}
+	}
+	home := r.Environment["HOME"]
+	if realHome, err := filepath.EvalSymlinks(home); err != nil || realHome != home {
+		return errors.New("recovery path is unavailable or resolves to another path")
+	}
+	if info, err := os.Stat(home); err != nil || !info.IsDir() {
+		return errors.New("recovery home must exist as a directory")
 	}
 	_, err := r.resumeArguments()
 	return err
@@ -208,5 +216,5 @@ func (p Prepared) Recipe() (RecoveryRecipe, error) {
 		return RecoveryRecipe{}, err
 	}
 	return RecoveryRecipe{Executable: p.Record.Executable, Arguments: args, Cwd: p.Record.Cwd,
-		Environment: p.Record.Environment, Reason: capabilities().Reason}, nil
+		Environment: maps.Clone(p.Record.Environment), Reason: capabilities().Reason}, nil
 }

@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "appointments.schema.json",
+  "title": "Owner-approved personal appointments",
+  "description": "Only the host identifies the installation and the underlying personal to-do. appointments.read, appointments.manage and appointments.call are separate, explicit grants. A reference names one booking for its lifetime, including after deletion.",
+  "x-side": "plugin",
+  "x-methods": {
+    "appointments.availability": {"from": "program", "params": "AppointmentQuery", "result": "AppointmentAvailability"},
+    "appointments.book": {"from": "program", "params": "AppointmentBookParams", "result": "AppointmentBooking"},
+    "appointments.cancel": {"from": "program", "params": "AppointmentOccurrence", "result": "AppointmentBooking"},
+    "appointments.finish": {"from": "program", "params": "AppointmentOccurrence", "result": "AppointmentBooking"},
+    "appointments.ring": {"from": "program", "params": "AppointmentRingParams", "result": "AppointmentRingResult"},
+    "appointments.status": {"from": "program", "params": "AppointmentStatusParams", "result": "AppointmentCallStatus"}
+  },
+  "$defs": {
+    "AppointmentRef": {"type": "string", "x-id": "AppointmentRef", "pattern": "^[A-Za-z0-9._:-]{1,128}$", "description": "The program's reference, private to this installation. Keep it across moves and use a fresh one after cancellation."},
+    "AppointmentBinding": {"type": "string", "x-id": "AppointmentBinding", "minLength": 1, "maxLength": 128, "description": "Opaque host-issued booking handle, not a to-do ID."},
+    "AppointmentApprovalID": {"type": "string", "x-id": "AppointmentApprovalID", "minLength": 1, "maxLength": 128, "description": "The owner's confirmation card or a single-use host authorization for this exact request."},
+    "AppointmentState": {"type": "string", "x-enum": "closed", "enum": ["absent", "pending", "booked", "done", "cancelled"]},
+    "AppointmentQuery": {
+      "type": "object", "additionalProperties": false, "required": ["external_ref"],
+      "properties": {"external_ref": {"$ref": "#/$defs/AppointmentRef"}}
+    },
+    "AppointmentQuietHours": {
+      "description": "Local minutes after midnight, start inclusive, end exclusive. Start greater than end spans midnight.",
+      "type": "object", "additionalProperties": false, "required": ["start_minute", "end_minute"],
+      "properties": {
+        "start_minute": {"type": "integer", "minimum": 0, "maximum": 1439},
+        "end_minute": {"type": "integer", "minimum": 0, "maximum": 1439}
+      }
+    },
+    "AppointmentAvailability": {
+      "description": "Effective local quiet hours, other open timed to-do instants in the next seven days and this reference's current booking. No titles, accounts or to-do identifiers.",
+      "type": "object", "additionalProperties": false, "required": ["timezone", "conflicts", "booking"],
+      "properties": {
+        "timezone": {"type": "string"},
+        "quiet_hours": {"$ref": "#/$defs/AppointmentQuietHours"},
+        "conflicts": {"type": "array", "items": {"type": "string", "format": "date-time"}},
+        "booking": {"$ref": "#/$defs/AppointmentBooking"}
+      }
+    },
+    "AppointmentBookParams": {
+      "description": "Supply title on creation only. To move, send binding and expected_due_at from the current booking instead. Repeat the same request with approval_id to redeem the owner's decision. A pending response has not changed any to-do.",
+      "type": "object", "additionalProperties": false, "required": ["external_ref", "due_at"],
+      "properties": {
+        "external_ref": {"$ref": "#/$defs/AppointmentRef"},
+        "due_at": {"type": "string", "format": "date-time"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 160},
+        "binding": {"$ref": "#/$defs/AppointmentBinding"},
+        "expected_due_at": {"type": "string", "format": "date-time"},
+        "approval_id": {"$ref": "#/$defs/AppointmentApprovalID"}
+      }
+    },
+    "AppointmentOccurrence": {
+      "description": "Act only on this occurrence. Refresh availability after a conflict; moving the real to-do invalidates a stale request.",
+      "type": "object", "additionalProperties": false, "required": ["external_ref", "binding", "expected_due_at"],
+      "properties": {
+        "external_ref": {"$ref": "#/$defs/AppointmentRef"},
+        "navigation_ref": {"$ref": "#/$defs/AppointmentRef", "description": "Optional navigation target within the program. Never grants access to an appointment."},
+        "binding": {"$ref": "#/$defs/AppointmentBinding"},
+        "expected_due_at": {"type": "string", "format": "date-time"}
+      }
+    },
+    "AppointmentCallReceipt": {"type": "string", "x-id": "AppointmentCallReceipt", "minLength": 1, "maxLength": 128, "description": "Opaque receipt for an admitted call, not an urgent call ID."},
+    "AppointmentRingMode": {"type": "string", "x-enum": "closed", "enum": ["automatic", "manual"]},
+    "AppointmentRingOutcome": {"type": "string", "x-enum": "closed", "enum": ["pending", "accepted", "quiet", "busy", "no_device"]},
+    "AppointmentCallState": {"type": "string", "x-enum": "closed", "enum": ["ringing", "answered", "missed", "ended"]},
+    "AppointmentRingParams": {
+      "description": "Automatic admission is once in [due, due + 10 minutes). Manual requests require a fresh owner decision: repeat with the returned approval_id. The optional conversation brief is never attributed to the owner.",
+      "type": "object", "additionalProperties": false, "required": ["occurrence", "mode"],
+      "properties": {
+        "occurrence": {"$ref": "#/$defs/AppointmentOccurrence"},
+        "mode": {"$ref": "#/$defs/AppointmentRingMode"},
+        "approval_id": {"$ref": "#/$defs/AppointmentApprovalID"},
+        "brief": {"type": "string", "maxLength": 16000}
+      }
+    },
+    "AppointmentRingResult": {
+      "description": "Host acceptance is not proof of physical delivery. Pending carries an approval_id; accepted and no_device carry a receipt.",
+      "type": "object", "additionalProperties": false, "required": ["outcome"],
+      "properties": {
+        "outcome": {"$ref": "#/$defs/AppointmentRingOutcome"},
+        "approval_id": {"$ref": "#/$defs/AppointmentApprovalID"},
+        "receipt": {"$ref": "#/$defs/AppointmentCallReceipt"}
+      }
+    },
+    "AppointmentStatusParams": {
+      "type": "object", "additionalProperties": false, "required": ["occurrence", "receipt"],
+      "properties": {
+        "occurrence": {"$ref": "#/$defs/AppointmentOccurrence"},
+        "receipt": {"$ref": "#/$defs/AppointmentCallReceipt"}
+      }
+    },
+    "AppointmentCallStatus": {
+      "type": "object", "additionalProperties": false, "required": ["found"],
+      "properties": {
+        "found": {"type": "boolean"},
+        "state": {"$ref": "#/$defs/AppointmentCallState"}
+      }
+    },
+    "AppointmentBooking": {
+      "description": "book returns pending with approval_id until approved. booked carries binding and due_at. A deleted or no longer timed personal to-do is cancelled.",
+      "type": "object", "additionalProperties": false, "required": ["state"],
+      "properties": {
+        "state": {"$ref": "#/$defs/AppointmentState"},
+        "external_ref": {"$ref": "#/$defs/AppointmentRef"},
+        "approval_id": {"$ref": "#/$defs/AppointmentApprovalID"},
+        "binding": {"$ref": "#/$defs/AppointmentBinding"},
+        "due_at": {"type": "string", "format": "date-time"}
+      }
+    }
+  }
+}

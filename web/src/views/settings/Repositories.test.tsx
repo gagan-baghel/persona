@@ -8,6 +8,7 @@ import { initI18n } from "../../i18n";
 import { credentialOwner, handleUnauthorized, setToken } from "../../lib/api";
 import { onDraftEvent, storeDraft, storedPageDraft } from "../../lib/drafts";
 import { chooseManager, resetManagerChoice, shownManager } from "../../lib/manager-choice";
+import { getState, reset as resetStore } from "../../lib/store";
 import { Toasts } from "../../ui/atoms";
 import { Repositories } from "./Repositories";
 
@@ -20,16 +21,22 @@ const reference = {
   provider: "reference", instance_url: "https://code.example.test", path: "Team/App", canonical_url: "https://code.example.test/Team/App",
   id: "repo_ref", name: "App", verification_status: "unverified",
 };
-// An extension's source on a placeholder host (docs/extensions/repository-providers.md), and one that is switched off.
-const LIST = "/assistant/repositories", CATALOG = LIST + "?include_references=true", PROVIDERS = "/assistant/repositories/providers", PREVIEW = "/assistant/repositories/preview";
+// An extension source and a node adapter source on placeholder hosts, plus one switched off.
+const LIST = "/assistant/repositories", CATALOG = LIST + "?include_references=true", PROVIDERS = "/assistant/repositories/providers", PREVIEW = "/assistant/repositories/preview", MIRROR_DEFAULTS = "/assistant/repositories/mirrors/defaults", MIRRORS = "/assistant/repositories/mirrors";
 const builtins = [
-  { id: "github", name: "GitHub", builtin: true, hosts: ["github.com"], state: "available" },
-  { id: "gitlab", name: "GitLab", builtin: true, hosts: ["gitlab.com"], state: "available" },
+  { id: "github", name: "GitHub", builtin: true, hosts: ["github.com"], state: "available", source_kind: "builtin" },
+  { id: "gitlab", name: "GitLab", builtin: true, hosts: ["gitlab.com"], state: "available", source_kind: "builtin" },
 ];
-const acme = { id: "ext:acme-code/acme", name: "Acme Code", builtin: false, hosts: ["code.acme.test"], state: "available", link_kinds: [{ kind: "pull_request", label: "MR" }] };
-const offSource = { id: "ext:other-code/other", name: "Other Code", builtin: false, hosts: ["code.other.test"], state: "off" };
+const acme = { id: "ext:acme-code/acme", name: "Acme Code", builtin: false, hosts: ["code.acme.test"], state: "available", source_kind: "extension", link_kinds: [{ kind: "pull_request", label: "MR" }] };
+const offSource = { id: "ext:other-code/other", name: "Other Code", builtin: false, hosts: ["code.other.test"], state: "off", source_kind: "extension" };
+const nodeAcme = {
+  id: "node:acme-code", name: "Acme Node", builtin: false, hosts: ["code.example.com"], state: "available",
+  source_kind: "node_adapter", machines: ["m-work", "m-linux"], link_kinds: [{ kind: "pull_request", label: "MR" }],
+};
 const acmeIdentity = { provider: acme.id, instance_url: "https://code.acme.test", path: "acme-code/acme", canonical_url: "https://code.acme.test/acme-code/acme" };
 const acmeBinding = { ...acmeIdentity, id: "repo_acme", name: "Acme app", provider_name: "Acme Code", verified_at: "2026-11-12T00:00:00Z" };
+const nodeIdentity = { provider: nodeAcme.id, instance_url: "https://code.example.com", path: "team/app", canonical_url: "https://code.example.com/team/app" };
+const nodeBinding = { ...nodeIdentity, id: "repo_node", name: "Team App", provider_name: "Acme Node", verification_status: "verified", verified_at: "2026-12-04T08:00:00Z" };
 const text = () => document.body.textContent ?? "";
 const dialogText = () => document.querySelector('[role="dialog"][aria-modal="true"]')?.textContent ?? "";
 const connect = "Ask assistant to connect";
@@ -78,7 +85,7 @@ beforeEach(async () => {
 afterEach(async () => {
   act(() => { document.querySelectorAll<HTMLButtonElement>('[aria-live="polite"] button[aria-label]').forEach((b) => b.click()); });
   act(() => root.unmount()); host.remove(); document.body.innerHTML = ""; handleUnauthorized(() => {}); vi.useRealTimers(); vi.unstubAllGlobals(); setToken("");
-  resetManagerChoice(); storeDraft("persona-new", ""); await initI18n("zh-Hans");
+  resetManagerChoice(); resetStore(); storeDraft("persona-new", ""); await initI18n("zh-Hans");
 });
 
 it("hands an unsupported repository and its form details to a new assistant draft", async () => {
@@ -99,8 +106,11 @@ it("hands an unsupported repository and its form details to a new assistant draf
   expect(document.querySelector('[role="dialog"][aria-modal="true"]')).toBeNull();
   expect(location.pathname + location.search).toBe("/persona/new");
   const draft = assistantDraft();
-  expect(draft).toContain("local repository_providers extension");
-  expect(draft).toContain("docs/extensions/repository-providers.md");
+  expect(draft).toContain("Node Repository Adapter");
+  expect(draft).toContain("docs/operations/node-repository-adapters.md");
+  expect(draft).toContain("~/.persona/repo-adapters.json");
+  expect(draft).not.toContain("repository_providers");
+  expect(draft).not.toContain("docs/extensions/repository-providers.md");
   expect(draft).toContain("future repositories on the same host");
   for (const line of [
     "Repository URL: " + url, "Host: code.example.test", "Name: Example project",
@@ -139,7 +149,9 @@ it("opens a generic onboarding draft from the expanded panel without extension s
   await answer(pending(CATALOG), { manager: "assistant", catalog_revision: 0, repositories: [] });
   await click(addSource);
   expect(location.pathname).toBe("/persona/new");
-  expect(assistantDraft()).toContain("local repository_providers extension");
+  expect(assistantDraft()).toContain("Node Repository Adapter");
+  expect(assistantDraft()).toContain("docs/operations/node-repository-adapters.md");
+  expect(assistantDraft()).not.toContain("repository_providers");
   expect(assistantDraft()).toContain("bind repositories");
   expect(assistantDraft()).not.toContain("Repository URL:");
   expect(writes()).toHaveLength(0);
@@ -154,7 +166,8 @@ it("opens a new draft for the selected manager from the Sources list", async () 
   await click(addSource);
   expect(location.pathname + location.search).toBe("/persona/new");
   expect(shownManager()).toBe("work");
-  expect(assistantDraft()).toContain("local repository_providers extension");
+  expect(assistantDraft()).toContain("Node Repository Adapter");
+  expect(assistantDraft()).not.toContain("repository_providers");
   expect(assistantDraft()).not.toContain("code.acme.test");
 });
 
@@ -168,7 +181,7 @@ it("replaces the open new-chat composer's draft without adding a history entry",
     expect(location.pathname).toBe("/persona/new");
     expect(history.length).toBe(entries);
     expect(listener).toHaveBeenCalledExactlyOnceWith({
-      type: "replace", text: expect.stringContaining("local repository_providers extension"),
+      type: "replace", text: expect.stringContaining("Node Repository Adapter"),
     });
   } finally { off(); }
 });
@@ -176,15 +189,15 @@ it("replaces the open new-chat composer's draft without adding a history entry",
 it("loads only on demand and previews locally before existence-check/save", async () => {
   await render(); expect(calls).toHaveLength(0);
   await click("Manage repositories"); expect(text()).toContain("Loading");
-  // The list first, its sources beside it.
-  expect(calls.map((c) => c.path)).toEqual([CATALOG, PROVIDERS]);
+  // The list first, its sources and mirror settings beside it.
+  expect(calls.map((c) => c.path)).toEqual([CATALOG, PROVIDERS, MIRROR_DEFAULTS, MIRRORS]);
   await answer(pending(CATALOG), { manager: "assistant", catalog_revision: 0, repositories: [] });
   expect(text()).toContain("No repositories bound");
   await answer(pending(PROVIDERS), { manager: "assistant", providers: builtins });
   await click("Bind repository");
   await input("Repository URL", "git@" + "gitlab.com:team/sub/sample.git");
   expect(button("Check existence and save").disabled).toBe(false);
-  expect(calls).toHaveLength(2);
+  expect(calls).toHaveLength(4);
   expect(text()).toContain(identity.path); expect(text()).toContain("Parsed locally; existence not yet checked");
   await click("Check existence and save");
   expect(text()).toContain("Checking repository existence");
@@ -204,7 +217,7 @@ it("immediately replaces local identity and clears invalid input without preview
   await input("Repository URL", "https://token@" + "github.com/example/other");
   expect(button("Check existence and save").disabled).toBe(true);
   expect(document.querySelector('[data-repository-preview]')).toBeNull();
-  expect(calls.map((c) => c.path)).toEqual([CATALOG, PROVIDERS]);
+  expect(calls.map((c) => c.path)).toEqual([CATALOG, PROVIDERS, MIRROR_DEFAULTS, MIRRORS]);
 });
 
 it("submits the canonical preview and leaves a failed check unsaved with its draft", async () => {
@@ -246,7 +259,7 @@ it("fences late reads and 401s when the manager changes", async () => {
   await render("work"); await click("Manage repositories");
   const list = pending(CATALOG);
   await answer(list, { manager: "work", catalog_revision: 0, repositories: [] });
-  await answer(oldList, {}, 401);
+  await answer(oldList, { error: "invalid token" }, 401);
   await answer(oldSources, { manager: "assistant", providers: [...builtins, acme] });
   expect(unauthorized).toBe(0); expect(text()).not.toContain(binding.purpose);
   expect(document.querySelector("[data-repository-sources]")).toBeNull();
@@ -618,4 +631,96 @@ it("shows an Agent check link only on the row with evidence and edits the refere
   await answer(save, { manager: "assistant", repository: { ...reference, name: "Renamed app", agent_check_url: agentCheck } });
   expect(text()).toContain("Renamed app");
   expect(calls.some((call) => call.path === PREVIEW)).toBe(false);
+});
+
+it("lists node adapter sources with online computers, auto-detects and previews on host, and saves verified", async () => {
+  Object.assign(getState(), { machines: [{ id: "m-work", name: "Work Mac", online: true }] });
+  await open([], withSources(nodeAcme));
+  const sources = document.querySelector("[data-repository-sources]")!;
+  expect(sources.textContent).toContain("Your computers can provide sources for other code hosts.");
+  expect(sources.textContent).not.toContain("Extensions can add");
+  const nodeRow = sources.querySelector(`[data-repository-source="${nodeAcme.id}"]`)!;
+  expect(nodeRow.querySelector('[data-repository-mark="node"]')?.getAttribute("aria-hidden")).toBe("true");
+  expect(nodeRow.textContent).toContain("Acme Node");
+  expect(nodeRow.textContent).toContain("code.example.com");
+  expect(nodeRow.querySelector("[data-repository-source-machines]")!.textContent).toBe("Online on Work Mac, m-linux");
+  expect(text()).not.toContain("node:");
+
+  await click("Bind repository");
+  const options = [...document.querySelectorAll<HTMLOptionElement>('[role="dialog"] option')];
+  expect(options.map((o) => o.textContent)).toEqual(["Detect from public host", "GitHub / GitHub Enterprise", "GitLab", "Acme Node"]);
+
+  vi.useFakeTimers();
+  try {
+    await input("Repository URL", "https://code.example.com/team/app/merge_requests/12");
+    expect(dialogText()).toContain("Reading the address with Acme Node…");
+    expect(dialogText()).toContain("from an online computer configured with this source");
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+  } finally { vi.useRealTimers(); }
+
+  const previewCall = pending(PREVIEW, "POST");
+  expect(JSON.parse(previewCall.init.body as string)).toEqual({
+    url: "https://code.example.com/team/app/merge_requests/12",
+    provider: nodeAcme.id,
+  });
+  await answer(previewCall, { manager: "assistant", identity: nodeIdentity, provider_name: "Acme Node" });
+
+  const previewEl = document.querySelector("[data-repository-preview]")!;
+  expect(previewEl.textContent).toContain("Acme Node · https://code.example.com · Online on Work Mac, m-linux");
+  expect(previewEl.textContent).toContain(nodeIdentity.canonical_url);
+  expect(previewEl.textContent).not.toContain("node:");
+
+  await click("Check existence and save");
+  const saveCall = pending(LIST, "POST");
+  expect(JSON.parse(saveCall.init.body as string)).toEqual({
+    url: nodeIdentity.canonical_url, provider: nodeAcme.id, name: "", aliases: [], purpose: "",
+  });
+  await answer(saveCall, { manager: "assistant", repository: nodeBinding });
+
+  const savedCard = document.querySelector('[data-repository="repo_node"]')!;
+  expect(savedCard.querySelector('[data-repository-mark="node"]')).toBeTruthy();
+  expect(savedCard.querySelector("[data-repository-source-name]")!.textContent).toContain("Acme Node");
+  expect(savedCard.querySelector("[data-repository-source-machines]")!.textContent).toContain("Online on Work Mac, m-linux");
+  expect(savedCard.textContent).toContain("Existence confirmed at");
+  expect(text()).not.toContain("node:");
+});
+
+it("keeps a saved node adapter repository viewable, editable and unbindable while its computers are offline", async () => {
+  await open([nodeBinding], withSources());
+  const row = document.querySelector('[data-repository="repo_node"]')!;
+  expect(row.querySelector('[data-repository-mark="node"]')).toBeTruthy();
+  expect(row.querySelector("[data-repository-source-name]")!.textContent).toContain("Acme Node");
+  expect(row.querySelector("[data-repository-source-name]")!.textContent).toContain("Unavailable");
+  expect(row.querySelector("[data-repository-note]")!.textContent).toContain("Acme Node is offline. Bring a computer configured with this source online");
+  expect(row.querySelector("[data-repository-note]")!.textContent).not.toMatch(/extension/i);
+
+  // Edit purpose offline without triggering /preview.
+  await click("Edit");
+  const select = document.querySelector<HTMLSelectElement>('[role="dialog"] select')!;
+  expect(select.value).toBe(nodeAcme.id);
+  expect(select.selectedOptions[0].textContent).toBe("Acme Node (unavailable)");
+  await input("Purpose (optional)", "Core backend service");
+  await click("Save changes");
+  const saveCall = pending(`${LIST}/repo_node`, "PUT");
+  expect(JSON.parse(saveCall.init.body as string)).toMatchObject({
+    url: nodeIdentity.canonical_url, provider: nodeAcme.id, purpose: "Core backend service",
+  });
+  expect(calls.some((c) => c.path === PREVIEW)).toBe(false);
+  await answer(saveCall, { manager: "assistant", repository: { ...nodeBinding, purpose: "Core backend service" } });
+  expect(document.querySelector('[data-repository="repo_node"]')!.textContent).toContain("Core backend service");
+
+  // Changing URL while offline explains bringing a computer online and disables Save.
+  await click("Edit");
+  await input("Repository URL", "https://code.example.com/team/other");
+  expect(dialogText()).toContain("Acme Node is offline, so it can't read this address now. Bring a computer configured with this source online and try again.");
+  expect(button("Save changes").disabled).toBe(true);
+  expect(button(connect)).toBeTruthy();
+  await click("Cancel");
+
+  // Unbind works offline too.
+  await click("Unbind");
+  await click("Unbind repository");
+  const removal = pending(`${LIST}/repo_node`, "DELETE");
+  await answer(removal, { manager: "assistant", receipt: "synthetic-node-undo" });
+  expect(text()).toContain("No repositories bound");
 });

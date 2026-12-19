@@ -129,6 +129,22 @@ struct PushRegistrarTests {
         #expect(health.health.notificationsAllowed == true)
     }
 
+    /// A never-asked device's Turn On answered Don't Allow: kept as turned off, nothing registers, and the status says
+    /// off in Settings, which now has Persona's switch for Settings › Notifications to open.
+    @Test func dontAllowOnTheFirstPromptIsTurnedOff() async throws {
+        let fake = FakeSystem()
+        let (r, health) = registrar(fake)
+        let ask = r.requestPermission()
+        for _ in 0..<100 where fake.prompt == nil { await Task.yield() }
+        try #require(fake.prompt != nil)
+        fake.answer(false)
+        fake.closePrompt()
+        await ask?.value
+        #expect(fake.requests == 1 && fake.registrations == 0 && !r.registered)
+        #expect(health.health.notificationsAllowed == false)
+        #expect(health.health.status(group: "g", allowed: nil).level == .unavailable)
+    }
+
     /// Already allowed (every install from before #18008): launch registers silently, without asking again.
     @Test func allowedInstallsRegisterSilently() async {
         let fake = FakeSystem()
@@ -146,6 +162,48 @@ struct PushRegistrarTests {
         let (r, health) = registrar(fake)
         await r.requestPermission()?.value
         #expect(fake.registrations == 0 && health.health.notificationsAllowed == false)
+    }
+
+    /// Before APNs gave this process a token, no hub has a registration from it to read: the route is not asked for,
+    /// and no missing route is recorded.
+    @Test func noRouteIsReadBeforeAToken() async {
+        let fake = FakeSystem()
+        let (r, health) = registrar(fake)
+        var reads = 0
+        await r.refreshRoute(group: "g") {
+            reads += 1
+            return APIClient.DeviceTokens(tokens: [], current: "me", push: [:])
+        }
+        #expect(reads == 0)
+        #expect(health.health.missingRoutes == nil)
+    }
+
+    /// A missing route read while notifications were never asked (an older version's Settings page) says nothing
+    /// about the registration the first Allow starts: it is forgotten, so no outage shows while that registration
+    /// is on its way.
+    @Test func theFirstAllowForgetsAMissingRouteReadBefore() async throws {
+        let fake = FakeSystem()
+        let (r, health) = registrar(fake)
+        health.update { $0.read(nil, group: "g") }
+        let ask = r.requestPermission()
+        for _ in 0..<100 where fake.prompt == nil { await Task.yield() }
+        try #require(fake.prompt != nil)
+        fake.answer(true)
+        fake.closePrompt()
+        await ask?.value
+        #expect(health.health.missingRoutes == nil)
+        #expect(health.health.status(group: "g", allowed: nil).level != .unavailable)
+    }
+
+    /// Asked before: a later answer keeps a missing route the hub confirmed.
+    @Test func aLaterAnswerKeepsAMissingRoute() async {
+        let fake = FakeSystem()
+        fake.allowed = true
+        let (r, health) = registrar(fake)
+        await r.registerIfPossible()?.value
+        health.update { $0.read(nil, group: "g") }
+        await r.requestPermission()?.value
+        #expect(health.health.missingRoutes == ["g"])
     }
 
     /// Coming back never shows the prompt: a permission not asked yet is Persona's own ask's to ask.
@@ -187,6 +245,7 @@ struct PushRegistrarTests {
     @Test func theRouteIsReadAgainFromTheHub() async {
         let fake = FakeSystem()
         let (r, health) = registrar(fake)
+        await r.didRegister(token: Data([1]))?.value
         health.update { $0.routes["g"] = APIClient.PushRoute(route: "relay") } // what the launch's registration said
         let failing = APIClient.PushRoute(route: "relay", reason: "push_failed", detail: "503 push relay not configured")
         func tokens(_ push: [String: APIClient.PushRoute]?) -> APIClient.DeviceTokens {

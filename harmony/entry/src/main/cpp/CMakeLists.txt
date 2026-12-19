@@ -36,3 +36,13 @@ add_custom_target(persona_core_package ALL
   COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PERSONA_CORE_LIBRARY}" "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libpersona_core_ohos.so"
   DEPENDS "${PERSONA_CORE_LIBRARY}")
+
+add_library(persona_screen_video SHARED screen_video_decoder.cpp ws_fast_mask.cpp)
+target_link_libraries(persona_screen_video PRIVATE
+  libnative_media_vdec.so
+  libnative_media_core.so
+  libnative_media_codecbase.so
+  libnative_window.so
+  libace_napi.z.so
+  libhilog_ndk.z.so
+)

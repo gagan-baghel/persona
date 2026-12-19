@@ -47,7 +47,7 @@ import { backToInboxList, stepsToInbox } from "../../lib/inbox-nav";
 import { settleRosterDefault } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
 import { t } from "../../i18n";
-import { SidePanel } from "../SidePanel";
+import { SidePanel } from "../shell/overlays/SidePanel";
 import { InboxDetail } from "./InboxDetail";
 
 settleRosterDefault();

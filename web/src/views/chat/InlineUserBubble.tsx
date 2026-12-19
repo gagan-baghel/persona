@@ -30,19 +30,19 @@ export default function InlineUserBubble({ body, contexts, mid, cwd, render }: {
   const selected = open === undefined ? undefined : document[open];
   const detail = typeof selected === "object" ? selected : undefined;
   const words = document.map((part, i) => {
-    if (typeof part === "string") return <PathText key={i} text={part} mid={mid} cwd={cwd} />;
+    if (typeof part === "string") return part;
     const label = mentionLabel(part);
     return (
-      <button key={i} type="button" className="inline-reference inline-flex max-w-full items-center gap-1 rounded-chip align-baseline font-medium"
+      <button key={i} type="button" className="inline-reference"
         title={label} aria-expanded={open === i} aria-controls={previewId} onClick={() => setOpen((current) => current === i ? undefined : i)}>
-        <Icon name={referenceIcon(part)} size={14} className="shrink-0" />
+        <Icon name={referenceIcon(part)} size={14} className="inline-reference-icon" />
         <span className="min-w-0 truncate">{label}</span>
       </button>
     );
   });
   return render({
     remaining,
-    words,
+    words: <PathText text={words} mid={mid} cwd={cwd} />,
     details: <div id={previewId} className="w-full" hidden={!detail}>{detail && <ContextDetails contexts={[detail]} />}</div>,
   });
 }

@@ -51,22 +51,22 @@ describe("deriveFeatures", () => {
 
   it("takes the worst state among a feature's checks", () => {
     const r = report({
-      "node.sock": { status: "fail", detail: "不存在", hint: "确认 hub 已连上这台电脑" },
+      "node.sock": { status: "fail", detail: "不存在", hint: "确认 Persona 服务器已连上这台电脑" },
       "mcp.json": { status: "warn", state: "stale", detail: "过期" },
     });
     // node.sock is under approvals, status and mcp: all three break; the note is the worst check's hint.
     expect(state(r, "approvals")).toBe("broken");
     expect(state(r, "status")).toBe("broken");
     expect(state(r, "mcp")).toBe("broken");
-    expect(deriveFeatures(r).find((f) => f.id === "approvals")?.note).toBe("确认 hub 已连上这台电脑");
+    expect(deriveFeatures(r).find((f) => f.id === "approvals")?.note).toBe("确认 Persona 服务器已连上这台电脑");
     // a generated file that is stale or missing points at "Fix", not at a command line
-    const stale = report({ "mcp.json": { status: "warn", state: "stale", hint: "重启 node 会重写；或运行 personad node doctor --fix" } });
+    const stale = report({ "mcp.json": { status: "warn", state: "stale", hint: "重启这台电脑上的 Persona 会重写；或运行 personad node doctor --fix" } });
     expect(deriveFeatures(stale).find((f) => f.id === "mcp")?.note).toContain("修复");
     expect(state(r, "skills")).toBe("ready");
   });
 
   it("calls a stale generated file 部分可用 and a missing critical one 有问题", () => {
-    const stale = report({ "claude-hooks": { status: "warn", state: "stale", detail: "过期：2 处不同", hint: "重启 node 会重写" } });
+    const stale = report({ "claude-hooks": { status: "warn", state: "stale", detail: "过期：2 处不同", hint: "重启这台电脑上的 Persona 会重写" } });
     expect(state(stale, "approvals")).toBe("partial");
     expect(state(stale, "mcp")).toBe("ready");
     const missing = report({ "mcp.json": { status: "fail", state: "missing", detail: "不存在" } });
@@ -121,8 +121,8 @@ describe("deriveFeatures", () => {
     expect(deriveFeatures(detailOnly).find((f) => f.id === "other")).toMatchObject({ state: "broken", finding: "", note: "读不了 /tmp/link" });
     // stale / missing generated files and optional "off" features keep finding empty
     const staleAndOff = report({
-      "mcp.json": { status: "warn", state: "stale", detail: "过期", hint: "重启 node" },
-      "runtime.sock": { status: "warn", detail: "不存在", hint: "没有 node 在监听" },
+      "mcp.json": { status: "warn", state: "stale", detail: "过期", hint: "重启这台电脑上的 Persona" },
+      "runtime.sock": { status: "warn", detail: "不存在", hint: "这台电脑上的 Persona 没在监听" },
     });
     expect(deriveFeatures(staleAndOff).find((f) => f.id === "mcp")?.finding).toBe("");
     expect(deriveFeatures(staleAndOff).find((f) => f.id === "runtimes")?.finding).toBe("");
@@ -202,6 +202,6 @@ describe("classifyConnection", () => {
     expect(classifyConnection(off("Permission denied", { kind: "link" }))?.next).toContain("Persona Link");
     expect(classifyConnection(off("connection refused", { kind: "link" }))?.next).toContain("Persona Link");
     expect(classifyConnection(off("version mismatch", { kind: "ssh" }))?.next).toContain("重新部署");
-    expect(classifyConnection(off("version mismatch", { kind: "local" }))?.next).toContain("本地升级");
+    expect(classifyConnection(off("version mismatch", { kind: "local" }))?.next).toContain("本地更新 Persona");
   });
 });

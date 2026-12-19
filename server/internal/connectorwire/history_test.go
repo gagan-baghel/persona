@@ -43,12 +43,15 @@ func TestHistoryWireRoundTrip(t *testing.T) {
 		{HistoryPage{}, `{}`},
 		{HistoryAnchorsQuery{Chat: "c1", Since: at, Until: at.Add(time.Hour), Cursor: "n1", Limit: 50},
 			`{"chat":"c1","since":"2026-11-04T08:24:00Z","until":"2026-11-04T09:24:00Z","cursor":"n1","limit":50}`},
+		{HistoryAnchorsQuery{Cursor: "n1", Limit: 100, Fill: "local"},
+			`{"cursor":"n1","limit":100,"fill":"local"}`},
 		{HistoryAnchorsQuery{}, `{}`},
 		{HistoryAnchors{Anchors: []HistoryAnchor{{Chat: "c1", Position: "9", At: at, Mention: true, Message: &hit}, {Chat: "c2", Position: "3", Mine: true}},
-			Next: "n2", More: true, Pace: &Pace{RetryAfterMS: 1000}},
+			Next: "n2", More: true, Fill: "local", Pace: &Pace{RetryAfterMS: 1000}},
 			`{"anchors":[{"chat":"c1","position":"9","at":"2026-11-04T08:24:00Z","mention":true,"message":{"id":"m9","position":"9",` +
 				`"sender_name":"Example B","mentioned":true,"text":"a mention","at":"2026-11-04T08:24:00Z"}},{"chat":"c2","position":"3","mine":true}],` +
-				`"next":"n2","more":true,"pace":{"retry_after_ms":1000}}`},
+				`"next":"n2","more":true,"fill":"local","pace":{"retry_after_ms":1000}}`},
+		{HistoryAnchors{Next: "n3"}, `{"next":"n3"}`},
 	} {
 		raw, err := json.Marshal(c.v)
 		if err != nil {
@@ -64,6 +67,9 @@ func TestHistoryWireRoundTrip(t *testing.T) {
 		if !reflect.DeepEqual(back.Elem().Interface(), c.v) {
 			t.Errorf("%T back from the wire: %+v, want %+v", c.v, back.Elem().Interface(), c.v)
 		}
+	}
+	if CapHistoryLocalAnchors != Capability("history_local_anchors") {
+		t.Errorf("CapHistoryLocalAnchors = %q, want %q", CapHistoryLocalAnchors, "history_local_anchors")
 	}
 }
 

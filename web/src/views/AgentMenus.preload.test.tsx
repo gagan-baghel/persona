@@ -17,8 +17,11 @@ it("an Agent row's menu and a space's menu start the Rename and Delete dialogs' 
   const root = createRoot(document.createElement("div"));
   const anchor = document.createElement("button");
   const s = { machine_id: "m", session_id: "s", title: "Synthetic agent", status: "idle", space_id: "sp", space_name: "Synthetic space" } as Session;
-  await act(async () => root.render(<AgentRowMenu s={s} anchor={anchor} onClose={() => {}} onRename={() => {}} onDelete={() => {}} />));
-  expect(preload).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    root.render(<AgentRowMenu s={s} anchor={anchor} onClose={() => {}} onRename={() => {}} onDelete={() => {}} />);
+    await import("./AgentRowMenu");
+  });
+  await vi.waitFor(() => expect(preload).toHaveBeenCalledTimes(1));
   await act(async () => root.render(<SpaceMenu sp={{ key: "m/sp", machineId: "m", name: "Synthetic space", sessions: [s] }} anchor={anchor} onClose={() => {}} onRename={() => {}} onMarkSeen={() => {}} />));
   expect(preload).toHaveBeenCalledTimes(2);
   await act(async () => root.unmount());

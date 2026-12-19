@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every Go package, Apple directory, Gradle project and web directory is classified as Persona Core or a feature module
+"""Every Go package, Gradle project and Apple, web or HarmonyOS directory is classified as Persona Core or a feature module
 in schema/module-classification.txt, and no line there is stale (#13843; docs/architecture/core-and-modules.md
 "Classification").
 
@@ -25,12 +25,16 @@ gradle :core:hub core
 gradle :module:* *
 web web/src/views core
 web web/src/views/chat core
+harmony harmony/entry/src/main/ets/platform core
+harmony harmony/entry/src/main/ets/platform/device voice
 """
 FILES = [
     "server/internal/hub/hub.go", "server/internal/voice/voice.go", "server/internal/voice/voicetest/fake.go",
     "server/internal/voice/testdata/x.go", "server/internal/modules/voice/module.go",
     "apple/Persona/App/App.swift", "apple/Persona/Views/Mail/MailView.swift",
     "web/src/views/chat/Chat.tsx",
+    "harmony/entry/src/main/ets/platform/device/VoiceAudioBridge.ets",
+    "harmony/entry/src/test/ets/ignored/Example.ts", "harmony/entry/src/main/resources/rawfile/example.json",
 ]
 
 
@@ -60,6 +64,7 @@ class Fixture(unittest.TestCase):
         self.assertEqual({":app", ":core:hub", ":module:voice"}, units["gradle"])  # includeBuild is not a project
         self.assertEqual({"apple/Persona/App", "apple/Persona/Views"}, units["apple"])
         self.assertEqual({"web/src/views", "web/src/views/chat"}, units["web"])
+        self.assertEqual({"harmony/entry/src/main/ets/platform", "harmony/entry/src/main/ets/platform/device"}, units["harmony"])
 
     def test_gradle_inventory_ignores_mentions_outside_literal_includes(self):
         settings = '''
@@ -84,6 +89,8 @@ class Fixture(unittest.TestCase):
             ("apple", "apple/Persona/NewThing/X.swift", SETTINGS),
             ("web", "web/src/views/newthing/x.tsx", SETTINGS),
             ("web", "web/src/views/chat/newthing/x.tsx", SETTINGS),
+            ("harmony", "harmony/entry/src/main/ets/newthing/X.ets", SETTINGS),
+            ("harmony", "harmony/entry/src/main/ets/platform/newthing/X.ts", SETTINGS),
             ("gradle", None, SETTINGS + 'include(":feature:newthing")\n'),
         ]:
             with self.subTest(kind=kind):
@@ -109,6 +116,7 @@ class Fixture(unittest.TestCase):
 
     def test_a_stale_line_fails(self):
         for line in ["go server/internal/gone core", "apple apple/Persona/Gone core", "web web/src/gone core",
+                     "harmony harmony/entry/src/main/ets/gone core",
                      "gradle :feature:gone core", "go server/internal/gone/... voice"]:
             with self.subTest(line=line):
                 found = check(FIXTURE + line + "\n")
@@ -136,6 +144,7 @@ class Fixture(unittest.TestCase):
         self.assertEqual("voice", mc.classify("server/internal/voice", "go", rules)[0])
         self.assertEqual("core", mc.classify("server/internal/voice/voicetest", "go", rules)[0])
         self.assertEqual("voice", mc.classify("server/internal/modules/voice", "go", rules)[0])
+        self.assertEqual("voice", mc.classify("harmony/entry/src/main/ets/platform/device", "harmony", rules)[0])
 
     def test_malformed_lines_are_refused(self):
         for bad in ["go server/internal/x/... core",   # core is never inherited

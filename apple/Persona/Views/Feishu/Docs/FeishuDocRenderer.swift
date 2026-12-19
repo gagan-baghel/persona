@@ -1,3 +1,4 @@
+import PersonaKit
 import SwiftUI
 import UIKit
 import PersonaWire
@@ -159,6 +160,7 @@ struct FeishuDocsRenderContext {
     var selectable = true
     var openImage: (String) -> Void = { _ in }
     var manager: String? = nil
+    var showsMedia = true
 
     func media(_ url: String) -> String { LarkMedia.url(url, manager: manager) }
 }
@@ -228,16 +230,24 @@ struct FeishuDocsBlock: View {
             FeishuDocsCodeBlock(node: node)
         case "table":
             FeishuDocsTable(table: node)
-        case "image":
-            FeishuDocsImage(node: node)
-        case "missingImage":
-            placeholder("photo", node.attr("caption").flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Image can't be shown"))
+        case "image", "missingImage":
+            if context.showsMedia, node.type == "image", let src = node.attr("src"), !src.isEmpty {
+                FeishuDocsImage(node: node, src: src)
+            } else {
+                let caption = [node.attr("caption"), node.attr("alt")].compactMap { $0 }.first { !$0.isEmpty }
+                placeholder(Theme.Icon.photo, caption ?? String(localized: "Image can't be shown"))
+            }
         case "bookmark":
             card(symbol: Theme.Icon.link, hue: "blue", title: node.attr("title") ?? node.attr("href") ?? "", subtitle: node.attr("summary"), href: node.attr("href"))
         case "embedLink":
             embed
         case "file":
-            FeishuDocsFileBlock(node: node)
+            if context.showsMedia {
+                FeishuDocsFileBlock(node: node)
+            } else {
+                let name = node.attr("name") ?? node.plainText
+                placeholder(Theme.Icon.document, name.isEmpty ? String(localized: "Attachment") : name)
+            }
         case "docTask":
             docTask
         case "mermaid", "plantuml":
@@ -496,7 +506,7 @@ struct FeishuDocsMarkdownTableView: View {
 
     static func attributed(_ markdown: String) -> AttributedString {
         let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
-        var s = (try? AttributedString(markdown: markdown, options: opts)) ?? AttributedString(markdown)
+        var s = (try? AttributedString(markdown: SingleTildeEscape.apply(markdown), options: opts)) ?? AttributedString(markdown)
         for run in s.runs where run.link != nil { s[run.range].foregroundColor = LarkColor.blue }
         return s
     }
@@ -575,10 +585,10 @@ struct FeishuDocsTableGrid<Cell: View>: View {
 
 struct FeishuDocsImage: View {
     var node: FeishuDocsNode
+    var src: String
     @Environment(\.feishuDocsContext) private var context
 
     var body: some View {
-        let src = node.attr("src") ?? ""
         let w = node.number("width") ?? node.number("displayWidth") ?? 0
         let h = node.number("height") ?? 0
         let ratio = (w > 0 && h > 0) ? w / h : nil

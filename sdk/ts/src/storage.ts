@@ -57,8 +57,11 @@ export class ExtensionStorage {
   }
 }
 
+const CANONICAL_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
 /** Canonical base64 bytes for a bounded value or chunk, not filesystem access. */
 export function storageBytes(bytes: Uint8Array): string {
+  if (!(bytes instanceof Uint8Array)) throw new TypeError("storage bytes must be a Uint8Array");
   if (bytes.length > 65536) throw new RangeError("storage values and chunks are at most 64 KiB");
   let binary = "";
   for (let at = 0; at < bytes.length; at += 8192) binary += String.fromCharCode(...bytes.subarray(at, at + 8192));
@@ -66,7 +69,9 @@ export function storageBytes(bytes: Uint8Array): string {
 }
 
 export function storageValue(value: string): Uint8Array {
+  if (typeof value !== "string") throw new TypeError("noncanonical storage base64");
   if (value.length > 87384) throw new RangeError("storage value exceeds the encoded bound");
+  if (!CANONICAL_BASE64.test(value)) throw new TypeError("noncanonical storage base64");
   const binary = atob(value), bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
   if (bytes.length > 65536 || storageBytes(bytes) !== value) throw new TypeError("noncanonical storage base64");
   return bytes;

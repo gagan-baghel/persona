@@ -33,7 +33,7 @@ conversation starts or its cache has expired, and how much that is on a real ins
 | Snapshot | `server/internal/prompts/assistant/snapshot.md`, `server/internal/prompts/assistant/turn_context.md` | At the start of each message, as a delta |
 | Tool descriptions | `server/internal/prompts/mcp/` | With the tool list, on every turn unless the runtime defers it |
 | Event messages | `server/internal/prompts/assistant/supervise.md`, `server/internal/prompts/agents/wake.md` and others | When the event comes |
-| Skills | `server/internal/assistantskills/builtin/` (today only `persona-office`), extension skills | Name and description always; body when the model opens it |
+| Skills | `server/internal/assistantskills/builtin/` (five built-ins: `persona-work`, `persona-office`, `persona-settings`, `persona-views`, `persona-machine-ops`), extension skills | Name and description always; body when the model opens it |
 
 The instruction file is written per directory, not per conversation. The main chat, the background supervisor and the
 leaders all read the same text; what differs between them is only the role block.

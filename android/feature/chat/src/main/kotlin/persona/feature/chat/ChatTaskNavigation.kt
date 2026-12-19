@@ -26,6 +26,9 @@ internal fun callRecordTarget(lines: List<ChatLine>, toolUseId: String, before: 
 }
 
 private fun recordTarget(lines: List<ChatLine>, matches: (WorkItem) -> Boolean): TaskRecordTarget? {
+    lines.filterIsInstance<ChatLine.Collaboration>().firstOrNull { matches(WorkItem.Tool(it.call)) }?.let {
+        return TaskRecordTarget(rowId = it.id)
+    }
     lines.filterIsInstance<ChatLine.Step>().firstOrNull { matches(it.step) }?.let {
         val folded = it.step as? WorkItem.Folded
         if (folded != null) return TaskRecordTarget(expandFold = folded.item.item)

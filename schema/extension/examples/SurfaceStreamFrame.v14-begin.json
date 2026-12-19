@@ -1,0 +1,13 @@
+{
+  "op": "surface_begin",
+  "protocol": 2,
+  "surface_id": "surf_decode_1",
+  "seq": 1,
+  "ui_version": 14,
+  "title": "LLM Decode Simulator",
+  "fallback": "7B BF16 decode on A100: Batch=32 is memory-bound.",
+  "display_mode": "inline",
+  "model": {
+    "batch": 32
+  }
+}

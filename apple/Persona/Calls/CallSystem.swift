@@ -54,6 +54,15 @@ nonisolated enum CallSystemState: Equatable, Sendable {
     func knows(_ id: UUID) -> Bool
     /// Activates the audio session itself, once, where the system did not: true when it did.
     func activateAudio() async -> Bool
+    /// Every conversation in the system's list, ours live or not (#28350: what a leftover sweep reads).
+    var conversationIDs: [UUID] { get }
+    /// Ends a conversation no call of ours holds any more (#28350): its unanswered actions are answered (an End
+    /// acknowledged, anything else refused), the system hears it ended with `reason` if it lists it, and an End is asked
+    /// for all the same (one the system does not list may still be on its call UI).
+    func endLeftover(_ id: UUID, reason: CallEndedReport)
+    /// The last resort for a conversation the system never lets go (#28350): every conversation ends and every pending
+    /// action fails. The system's side is not used again; the next call makes a new one.
+    func invalidate()
 }
 
 /// The handle a call to Persona carries to the system: what its call UI, the Dynamic Island, the Lock Screen and Recents
@@ -153,6 +162,9 @@ nonisolated enum CallPlatform {
     func report(_ report: CallReport, for id: UUID) {}
     func knows(_ id: UUID) -> Bool { false }
     func activateAudio() async -> Bool { false }
+    var conversationIDs: [UUID] { [] }
+    func endLeftover(_ id: UUID, reason: CallEndedReport) {}
+    func invalidate() {}
 }
 
 // MARK: LiveCommunicationKit
@@ -290,6 +302,44 @@ nonisolated enum CallPlatform {
     }
 
     func knows(_ id: UUID) -> Bool { manager.conversations.contains { $0.uuid == id } }
+
+    /// The conversations not over yet (a `left` one the list may still carry is not a leftover).
+    var conversationIDs: [UUID] { manager.conversations.filter { $0.state != .left }.map(\.uuid) }
+
+    func endLeftover(_ id: UUID, reason: CallEndedReport) {
+        // What the system still waits on for it (an End from its call UI that never reached a manager, a Start): an
+        // End is acknowledged, as for any conversation of ours that is over; anything else is refused.
+        for action in manager.pendingActions where action.conversationUUID == id {
+            if let end = action as? EndConversationAction {
+                end.fulfill(dateEnded: .now)
+            } else {
+                action.fail()
+            }
+            Self.log.notice("call \(id.uuidString, privacy: .public): a leftover's pending \(String(describing: type(of: action)), privacy: .public) answered")
+        }
+        outgoing[id] = nil
+        if let conversation = manager.conversations.first(where: { $0.uuid == id }) {
+            manager.reportConversationEvent(.conversationEnded(.now, Self.reason(reason)), for: conversation)
+            Self.log.notice("call \(id.uuidString, privacy: .public): a leftover reported ended (\(String(describing: reason), privacy: .public)), it was \(String(describing: Self.state(conversation.state)), privacy: .public)")
+        } else {
+            Self.log.notice("call \(id.uuidString, privacy: .public): a leftover the system does not list")
+        }
+        nonisolated(unsafe) let lck = manager
+        Task {
+            do {
+                try await lck.perform([EndConversationAction(conversationUUID: id)])
+            } catch {
+                Self.log.notice("call \(id.uuidString, privacy: .public): a leftover's End: \(CallSystemError(error).description, privacy: .public)")
+            }
+        }
+    }
+
+    func invalidate() {
+        Self.log.notice("call: the conversation manager is invalidated (\(self.manager.conversations.count, privacy: .public) conversations listed)")
+        handler = nil
+        delegate.system = nil
+        manager.invalidate()
+    }
 
     func activateAudio() async -> Bool {
         await Task.detached {
@@ -522,11 +572,31 @@ nonisolated final class PersonaCallsLCKDelegate: ConversationManagerDelegate, @u
         guard known.contains(id) else { return }
         if case .ended = report {
             known.remove(id)
+            // As a device does once the conversation ended: it leaves the system's list.
+            handler?.system(changed: id, state: .left)
             if active == id { Task { await deactivate() } }
         }
     }
 
     func knows(_ id: UUID) -> Bool { known.contains(id) }
+
+    var conversationIDs: [UUID] { Array(known) }
+
+    func endLeftover(_ id: UUID, reason: CallEndedReport) {
+        guard known.remove(id) != nil else { return }
+        Self.log.notice("call \(id.uuidString, privacy: .public): the stand-in ends a leftover")
+        handler?.system(changed: id, state: .left)
+        if active == id { Task { await deactivate() } }
+    }
+
+    func invalidate() {
+        Self.log.notice("call: the stand-in is invalidated")
+        let ids = known
+        known = []
+        for id in ids { handler?.system(changed: id, state: .left) }
+        handler = nil
+        if active != nil { Task { await deactivate() } }
+    }
 
     func activateAudio() async -> Bool { await Self.setActive(true) }
 

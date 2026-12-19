@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 var (
@@ -37,12 +39,13 @@ type TodoImage struct {
 }
 
 type TodoRow struct {
-	ID        string     `json:"id"`
-	Title     string     `json:"title"`
-	Notes     string     `json:"notes"`
-	DoneAt    *time.Time `json:"done_at"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
+	Appointment *TodoAppointment `json:"-"`
+	ID          string           `json:"id"`
+	Title       string           `json:"title"`
+	Notes       string           `json:"notes"`
+	DoneAt      *time.Time       `json:"done_at"`
+	CreatedAt   time.Time        `json:"created_at"`
+	UpdatedAt   time.Time        `json:"updated_at"`
 	// Origin is the assistant conversation that opened it as a task, PlanID the plan it came from (#930); empty
 	// for a todo made by hand.
 	Origin string `json:"origin"`
@@ -66,6 +69,10 @@ type TodoRow struct {
 	RemindAt   *time.Time `json:"remind_at"`
 	RemindedAt *time.Time `json:"reminded_at"`
 	Priority   string     `json:"priority"`
+	// OwnerRequested records hub-verified owner-request provenance set at creation time (#26979).
+	// OwnerPriorityOverride records that the owner explicitly demoted or deferred this to-do so the system never re-elevates it.
+	OwnerRequested        bool `json:"owner_requested,omitempty"`
+	OwnerPriorityOverride bool `json:"owner_priority_override,omitempty"`
 	// Project is the slug of the knowledge-base project the todo belongs to (#2581), "" for none.
 	Project string `json:"project"`
 	// Kind is "" for a to-do or a task, or KindConcern (#3561). Set when it is made, never changed.
@@ -99,8 +106,18 @@ type TodoRow struct {
 	// supervision (supervision.supervisor) and origin. Empty for ungrouped/legacy to-dos.
 	DirectionID     string `json:"direction_id,omitempty"`
 	DirectionStored bool   `json:"-"`
-	SplitFrom       string `json:"split_from,omitempty"`
-	MergedInto      string `json:"merged_into,omitempty"`
+	// ConversationID is the optional originating conversation linked to this to-do (1:N, supporting cross-direction
+	// rooms), decoupled from origin, direction_id, supervision, and todo_agents (#21058).
+	ConversationID string `json:"conversation_id,omitempty"`
+	// WaitingKind and WaitingOn record optional structured waiting-on state on the to-do, distinct from
+	// interaction-card execution_wait_actor and automated dependency blockers (#21058).
+	WaitingKind string `json:"waiting_kind,omitempty"`
+	WaitingOn   string `json:"waiting_on,omitempty"`
+	SplitFrom   string `json:"split_from,omitempty"`
+	MergedInto  string `json:"merged_into,omitempty"`
+	// CoveredBy names the open task already carrying this task's remaining work (#31238); "" when not registered.
+	// Unlike MergedInto it does not close or merge the source; the hub records it via SetTodoCoveredBy.
+	CoveredBy string `json:"covered_by,omitempty"`
 	// ItemType is the optional explicit 2-type classification ("personal" or "task"), or "" (SQL NULL) when unset (#15758).
 	ItemType string `json:"item_type,omitempty"`
 	// Images are the to-do's pictures, in the order the client supplied them. CreateTodo stores Data atomically with
@@ -108,6 +125,21 @@ type TodoRow struct {
 	Images []TodoImage `json:"images,omitempty"`
 	// ExternalRun is the opt-in generic workflow-run binding (#16160); nil unless one is linked.
 	ExternalRun *assistantwire.TodoExternalRun `json:"external_run,omitempty"`
+	// ReviewAt and ExpiresAt are lifecycle clocks, independent of the owner's business DueAt and SomedayUntil.
+	// ReviewIntervalSec is the interval used to renew a review; LifecycleState records observation only.
+	ReviewAt          *time.Time `json:"review_at,omitempty"`
+	ExpiresAt         *time.Time `json:"expires_at,omitempty"`
+	ReviewIntervalSec int        `json:"review_interval_sec,omitempty"`
+	LifecycleState    string     `json:"lifecycle_state,omitempty"`
+	LastReviewedAt    *time.Time `json:"last_reviewed_at,omitempty"`
+	ReviewCount       int        `json:"review_count,omitempty"`
+	// Thread and Source are raw provenance/binding JSON used by the material visual hash.
+	// They stay server-only; their public typed projections have separate readers.
+	Thread json.RawMessage `json:"-"`
+	Source json.RawMessage `json:"-"`
+	// LifecycleProtected is a creation-only hint that an ask is irreversible or outward-facing, so its lifecycle
+	// default leaves expires_at unset. It is not a column: todoDest and the INSERT/UPDATE column lists ignore it.
+	LifecycleProtected bool `json:"-"`
 }
 
 // TodoResponsible is an external responsible party for a to-do (#12712, docs/assistant/todos.md): either a
@@ -199,6 +231,47 @@ func nullableItemType(itemType string) any {
 	return itemType
 }
 
+// A todo's structured waiting-on kind besides unset ("") (#21058).
+const (
+	WaitingKindOwnerDecision = "owner_decision"
+	WaitingKindOwnerAction   = "owner_action"
+	WaitingKindExternal      = "external"
+	MaxTodoWaitingOnLen      = 500
+)
+
+var (
+	// ErrInvalidTodoWaitingKind is returned when waiting_kind is not "", "owner_decision", "owner_action", or "external".
+	ErrInvalidTodoWaitingKind = errors.New(`waiting_kind must be "", "owner_decision", "owner_action", or "external"`)
+	// ErrTodoWaitingOnTooLong is returned when waiting_on exceeds MaxTodoWaitingOnLen characters.
+	ErrTodoWaitingOnTooLong = errors.New("waiting_on must be at most 500 characters")
+	// ErrTodoWaitingOnRequiresKind is returned when waiting_on is non-empty while waiting_kind is empty.
+	ErrTodoWaitingOnRequiresKind = errors.New("waiting_on requires waiting_kind")
+)
+
+// ValidateTodoWaitingKind reports whether kind is "", WaitingKindOwnerDecision, WaitingKindOwnerAction, or WaitingKindExternal.
+func ValidateTodoWaitingKind(kind string) error {
+	switch kind {
+	case "", WaitingKindOwnerDecision, WaitingKindOwnerAction, WaitingKindExternal:
+		return nil
+	default:
+		return fmt.Errorf("%w: %q", ErrInvalidTodoWaitingKind, kind)
+	}
+}
+
+// ValidateTodoWaiting validates waiting_kind and waiting_on together.
+func ValidateTodoWaiting(kind, on string) error {
+	if err := ValidateTodoWaitingKind(kind); err != nil {
+		return err
+	}
+	if utf8.RuneCountInString(on) > MaxTodoWaitingOnLen {
+		return ErrTodoWaitingOnTooLong
+	}
+	if kind == "" && on != "" {
+		return ErrTodoWaitingOnRequiresKind
+	}
+	return nil
+}
+
 // DoneByAuto marks a todo the hub closed because its task's work was judged finished (docs/assistant/todos.md "Automatic completion").
 const DoneByAuto = "auto"
 
@@ -208,6 +281,19 @@ const DoneByReview = "review"
 
 // DoneByCancelled marks a cancelled task; further agent work cannot reopen it (#1851).
 const DoneByCancelled = "cancelled"
+
+// TodoSpaceKey computes the unified machine/space key used by stored todo-space links.
+func TodoSpaceKey(machineID, space string) string {
+	if machineID == "" || space == "" {
+		return ""
+	}
+	return machineID + "/" + space
+}
+
+// SessionSpaceKey applies the session's display-name/ID preference before forming its todo-space key.
+func SessionSpaceKey(machineID string, c proto.Session) string {
+	return TodoSpaceKey(machineID, cmp.Or(c.SpaceName, c.SpaceID))
+}
 
 type TodoSpaceRow struct {
 	TodoID    string    `json:"todo_id"`
@@ -232,14 +318,14 @@ type TodoAgentRow struct {
 }
 
 const todoColumns = `id, title, notes, done_at, created_at, updated_at, origin, plan_id, start_error, done_by, done_reason, reopened_at, quiet,
-	due_at, due_date, remind_at, reminded_at, priority, project, kind, seen_at, auto_seen_undone, inbox_item, part_of, after_ids, restored_at, someday_until, require_accepted_after, responsible, audience, direction_id, direction_stored, COALESCE(item_type, ''), split_from, merged_into, external_run`
+	due_at, due_date, remind_at, reminded_at, priority, owner_requested, owner_priority_override, project, kind, seen_at, auto_seen_undone, inbox_item, part_of, after_ids, restored_at, someday_until, require_accepted_after, responsible, audience, direction_id, direction_stored, conversation_id, waiting_kind, waiting_on, COALESCE(item_type, ''), split_from, merged_into, covered_by, external_run, review_at, expires_at, review_interval_sec, lifecycle_state, last_reviewed_at, review_count, thread, source`
 
 // todoDest is where a row of todoColumns is scanned to.
 func todoDest(r *TodoRow) []any {
 	dest := []any{&r.ID, &r.Title, &r.Notes, &r.DoneAt, &r.CreatedAt, &r.UpdatedAt, &r.Origin, &r.PlanID, &r.StartError, &r.DoneBy,
-		&r.DoneReason, &r.ReopenedAt, &r.Quiet, &r.DueAt, &r.DueDate, &r.RemindAt, &r.RemindedAt, &r.Priority, &r.Project, &r.Kind,
-		&r.SeenAt, &r.AutoSeenUndone, &r.InboxItem, &r.PartOf, &r.After, &r.RestoredAt, &r.SomedayUntil, &r.RequireAcceptedAfter, &r.Responsible, &r.Audience, &r.DirectionID, &r.DirectionStored, &r.ItemType, &r.SplitFrom, &r.MergedInto}
-	return append(dest, &r.ExternalRun)
+		&r.DoneReason, &r.ReopenedAt, &r.Quiet, &r.DueAt, &r.DueDate, &r.RemindAt, &r.RemindedAt, &r.Priority, &r.OwnerRequested, &r.OwnerPriorityOverride, &r.Project, &r.Kind,
+		&r.SeenAt, &r.AutoSeenUndone, &r.InboxItem, &r.PartOf, &r.After, &r.RestoredAt, &r.SomedayUntil, &r.RequireAcceptedAfter, &r.Responsible, &r.Audience, &r.DirectionID, &r.DirectionStored, &r.ConversationID, &r.WaitingKind, &r.WaitingOn, &r.ItemType, &r.SplitFrom, &r.MergedInto, &r.CoveredBy}
+	return append(dest, &r.ExternalRun, &r.ReviewAt, &r.ExpiresAt, &r.ReviewIntervalSec, &r.LifecycleState, &r.LastReviewedAt, &r.ReviewCount, &r.Thread, &r.Source)
 }
 
 // ListTodos returns all todos ordered by created_at DESC, with image metadata but without image bytes.
@@ -322,8 +408,11 @@ func (d *DB) GetTodo(ctx context.Context, id string) (*TodoRow, error) {
 	return getTodo(ctx, d.pool, id, false)
 }
 
-// LockTodoTx returns a to-do and holds its row lock through the caller's transaction.
+// LockTodoTx locks any appointment before its to-do, including for callers that prelock a set of rows.
 func LockTodoTx(ctx context.Context, tx pgx.Tx, id string) (*TodoRow, error) {
+	if _, err := lockTodoAppointmentTx(ctx, tx, id); err != nil {
+		return nil, err
+	}
 	return getTodo(ctx, tx, id, true)
 }
 
@@ -387,7 +476,27 @@ func (d *DB) CreateTodo(ctx context.Context, t TodoRow) error {
 
 // CreateTodoTx inserts a new todo and its images in a caller's transaction.
 func CreateTodoTx(ctx context.Context, tx pgx.Tx, t TodoRow) error {
-	return createTodo(ctx, tx, t)
+	if t.Appointment == nil {
+		if err := createTodo(ctx, tx, t); err != nil {
+			return err
+		}
+		return projectMatterTx(ctx, tx, t, true)
+	}
+	if t.ItemType != ItemTypePersonal || t.Origin != "" || t.DueAt == nil || t.DoneAt != nil {
+		return ErrAppointmentChanged
+	}
+	appointment := *t.Appointment
+	appointment.Title, appointment.DueAt, appointment.UpdatedAt = t.Title, t.DueAt, t.UpdatedAt
+	if err := CreateAppointmentTx(ctx, tx, appointment); err != nil {
+		return err
+	}
+	if err := createTodo(ctx, tx, t); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE todo_appointments SET todo_id=$2, projected_todo_id=$2 WHERE binding=$1`, appointment.Binding, t.ID); err != nil {
+		return err
+	}
+	return checkAppointmentCaller(ctx, appointment.Owner)
 }
 
 func createTodo(ctx context.Context, executor interface {
@@ -399,6 +508,9 @@ func createTodo(ctx context.Context, executor interface {
 	if err := ValidateTodoItemType(t.ItemType); err != nil {
 		return err
 	}
+	if err := ValidateTodoWaiting(t.WaitingKind, strings.TrimSpace(t.WaitingOn)); err != nil {
+		return err
+	}
 	resp, err := responsibleParam(t.Responsible)
 	if err != nil {
 		return err
@@ -408,10 +520,13 @@ func createTodo(ctx context.Context, executor interface {
 		return err
 	}
 	_, err = executor.Exec(ctx, `INSERT INTO todos (id, title, notes, done_at, created_at, updated_at, origin, plan_id, start_error, done_by,
-		done_reason, reopened_at, quiet, due_at, due_date, remind_at, reminded_at, priority, project, kind, inbox_item, part_of, after_ids, require_accepted_after, responsible, audience, direction_id, item_type, split_from, external_run, direction_stored)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, true)`,
+		done_reason, reopened_at, quiet, due_at, due_date, remind_at, reminded_at, priority, owner_requested, owner_priority_override, project, kind, inbox_item, part_of, after_ids, require_accepted_after, responsible, audience, direction_id, conversation_id, waiting_kind, waiting_on, item_type, split_from, external_run, direction_stored,
+		review_at, expires_at, review_interval_sec, lifecycle_state, last_reviewed_at, review_count)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, true,
+		$36, $37, $38, $39, $40, $41)`,
 		t.ID, t.Title, t.Notes, t.DoneAt, t.CreatedAt, t.UpdatedAt, t.Origin, t.PlanID, t.StartError, t.DoneBy, t.DoneReason, t.ReopenedAt, t.Quiet,
-		t.DueAt, t.DueDate, t.RemindAt, t.RemindedAt, t.Priority, t.Project, t.Kind, t.InboxItem, t.PartOf, nonNilIDs(t.After), t.RequireAcceptedAfter, resp, t.Audience, strings.TrimSpace(t.DirectionID), nullableItemType(t.ItemType), t.SplitFrom, externalRun)
+		t.DueAt, t.DueDate, t.RemindAt, t.RemindedAt, t.Priority, t.OwnerRequested, t.OwnerPriorityOverride, t.Project, t.Kind, t.InboxItem, t.PartOf, nonNilIDs(t.After), t.RequireAcceptedAfter, resp, t.Audience, strings.TrimSpace(t.DirectionID), strings.TrimSpace(t.ConversationID), t.WaitingKind, strings.TrimSpace(t.WaitingOn), nullableItemType(t.ItemType), t.SplitFrom, externalRun,
+		t.ReviewAt, t.ExpiresAt, t.ReviewIntervalSec, t.LifecycleState, t.LastReviewedAt, t.ReviewCount)
 	if err != nil {
 		return err
 	}
@@ -436,18 +551,30 @@ type TodoEdit struct {
 	Title, Notes *string
 	InboxItem    *string
 	Done         *bool
+	// ExpectedRun binds a done transition to the reopen/run identity observed before an asynchronous boundary.
+	ExpectedRun *TodoRun
+	// DoneReason optionally records the owner's evidence summary when Done is true; existing edits leave it empty.
+	DoneReason *string
+	Quiet      *bool
 	// CloseGuard reads the caller's current in-memory close protections while the edit can still be rolled back.
 	// It must not access the database.
 	CloseGuard func() error
+	// PersonalFields saves the personal checklist details in the same transaction as the to-do edit.
+	PersonalFields *PersonalTodoFieldsEdit
 	// RestartWorkAt starts a new work round at this time when Done is false, even if the task was already open.
 	RestartWorkAt *time.Time
 	SetDue        bool
 	DueAt         *time.Time
 	DueDate       *time.Time
-	SetRemind     bool
-	RemindAt      *time.Time
-	Priority      *string
-	Project       *string
+	// AutoDue marks the internal estimate-derived deadline at plan start. It is not
+	// persisted; the assistant uses it to keep hub-auto provenance distinct from an
+	// owner/tool due edit, which must be recorded as committed (#33589 R3-1).
+	AutoDue               bool
+	SetRemind             bool
+	RemindAt              *time.Time
+	Priority              *string
+	OwnerPriorityOverride *bool
+	Project               *string
 	// Origin: the conversation (or agent) the task belongs to now; a task whose supervisor was handed to another
 	// conversation moves with it (assistant/task_leader.go rehome).
 	Origin *string
@@ -464,6 +591,13 @@ type TodoEdit struct {
 	// DirectionID updates organizational direction membership ("" clears it, trimmed of surrounding whitespace)
 	// without touching origin, supervision, or todo_agents (#14660).
 	DirectionID *string
+	// ConversationID updates the originating conversation link ("" clears it, trimmed of surrounding whitespace)
+	// without touching origin, direction_id, supervision, or todo_agents (#21058).
+	ConversationID *string
+	// WaitingKind and WaitingOn update structured waiting-on state (#21058). Clearing WaitingKind to "" also clears
+	// WaitingOn unless WaitingOn is explicitly supplied in the same edit.
+	WaitingKind *string
+	WaitingOn   *string
 	// ItemType updates explicit item_type ("" clears it to SQL NULL); validated against "", ItemTypePersonal, ItemTypeTask (#15758).
 	ItemType *string
 }
@@ -481,15 +615,40 @@ func (e TodoEdit) Apply(cur *TodoRow, at time.Time) {
 	if e.Notes != nil {
 		cur.Notes = *e.Notes
 	}
+	if e.Quiet != nil {
+		cur.Quiet = *e.Quiet
+	}
 	if e.Done != nil {
 		if *e.Done {
 			if cur.DoneAt == nil || cur.StartError != "" {
-				cur.projectCompletion(&at, "", "", "")
+				reason := ""
+				if e.DoneReason != nil {
+					reason = *e.DoneReason
+				}
+				cur.projectCompletion(&at, "", reason, "")
 			}
 		} else {
 			if cur.DoneAt != nil || e.RestartWorkAt != nil {
 				cur.ReopenedAt = cmp.Or(e.RestartWorkAt, &at) // the same stretch of work must not close it again
 				cur.SeenAt, cur.AutoSeenUndone = nil, false
+				// A reopen starts a fresh review round: clear the old count and last-review stamp, return the
+				// observation state to active and arm the next review one interval out (24h when the row has no
+				// interval yet). The lifecycle sweep renews from that clock; reopen is the reset the lifecycle
+				// design requires so a reopened item is not immediately judged on its old review history.
+				cur.ReviewCount = 0
+				cur.LastReviewedAt = nil
+				cur.LifecycleState = ItemLifecycleActive
+				reviewInterval := time.Duration(cur.ReviewIntervalSec) * time.Second
+				if reviewInterval <= 0 {
+					reviewInterval = 24 * time.Hour
+				}
+				nextReviewAt := at.Add(reviewInterval)
+				cur.ReviewAt = &nextReviewAt
+				// A reopen starts a fresh round: a hard-expiry clock already in the past must not survive, or the
+				// sweep's expiry branch re-marks the reopened ask as expired within a minute. A future expiry is kept.
+				if cur.ExpiresAt != nil && cur.ExpiresAt.Before(at) {
+					cur.ExpiresAt = nil
+				}
 			}
 			cur.projectCompletion(nil, "", "", "")
 			cur.SomedayUntil = nil // reopened: the owner is on it again, not putting it off (#10226)
@@ -503,6 +662,9 @@ func (e TodoEdit) Apply(cur *TodoRow, at time.Time) {
 	}
 	if e.Priority != nil {
 		cur.Priority = *e.Priority
+	}
+	if e.OwnerPriorityOverride != nil {
+		cur.OwnerPriorityOverride = *e.OwnerPriorityOverride
 	}
 	if e.Project != nil {
 		cur.Project = *e.Project
@@ -532,6 +694,18 @@ func (e TodoEdit) Apply(cur *TodoRow, at time.Time) {
 	}
 	if e.DirectionID != nil {
 		cur.DirectionID, cur.DirectionStored = strings.TrimSpace(*e.DirectionID), true
+	}
+	if e.ConversationID != nil {
+		cur.ConversationID = strings.TrimSpace(*e.ConversationID)
+	}
+	if e.WaitingKind != nil {
+		cur.WaitingKind = strings.TrimSpace(*e.WaitingKind)
+		if cur.WaitingKind == "" && e.WaitingOn == nil {
+			cur.WaitingOn = ""
+		}
+	}
+	if e.WaitingOn != nil {
+		cur.WaitingOn = strings.TrimSpace(*e.WaitingOn)
 	}
 	if e.ItemType != nil {
 		cur.ItemType = strings.TrimSpace(*e.ItemType)
@@ -578,8 +752,23 @@ func EditTodoTx(ctx context.Context, tx pgx.Tx, id string, e TodoEdit, updatedAt
 			return nil, err
 		}
 	}
-	cur, err := LockTodoTx(ctx, tx, id)
+	if e.WaitingKind != nil {
+		if err := ValidateTodoWaitingKind(strings.TrimSpace(*e.WaitingKind)); err != nil {
+			return nil, err
+		}
+	}
+	if e.WaitingOn != nil && utf8.RuneCountInString(strings.TrimSpace(*e.WaitingOn)) > MaxTodoWaitingOnLen {
+		return nil, ErrTodoWaitingOnTooLong
+	}
+	linked, err := lockTodoAppointmentTx(ctx, tx, id)
 	if err != nil {
+		return nil, err
+	}
+	cur, err := getTodo(ctx, tx, id, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkAppointment(ctx, cur); err != nil {
 		return nil, err
 	}
 	if cur.Kind == KindConcern && cur.DoneAt == nil && e.Done != nil && *e.Done {
@@ -587,37 +776,65 @@ func EditTodoTx(ctx context.Context, tx pgx.Tx, id string, e TodoEdit, updatedAt
 	}
 	reopening := e.Done != nil && !*e.Done && (cur.DoneAt != nil || e.RestartWorkAt != nil)
 	e.Apply(cur, updatedAt)
+	if err := ValidateTodoWaiting(cur.WaitingKind, cur.WaitingOn); err != nil {
+		return nil, err
+	}
 	resp, err := responsibleParam(cur.Responsible)
 	if err != nil {
 		return nil, err
 	}
 	if e.Done != nil {
-		if err := writeTodoDoneEdit(ctx, tx, cur, *e.Done, reopening, machine); err != nil {
+		if err := writeTodoDoneEdit(ctx, tx, cur, *e.Done, reopening, machine, e.ExpectedRun); err != nil {
 			return nil, err
 		}
 	}
 	_, err = tx.Exec(ctx, `UPDATE todos SET title = $2, notes = $3, updated_at = $4,
 		due_at = $5, due_date = $6, remind_at = $7, reminded_at = $8,
-		priority = $9, project = $10, origin = $11, part_of = $12, after_ids = $13, inbox_item = $14,
-		require_accepted_after = $15, responsible = $16, audience = $17, direction_id = $18, item_type = $19, direction_stored = direction_stored OR $20
+		priority = $9, owner_priority_override = $10, project = $11, origin = $12, part_of = $13, after_ids = $14, inbox_item = $15,
+		require_accepted_after = $16, responsible = $17, audience = $18, direction_id = $19, item_type = $20,
+		direction_stored = direction_stored OR $21, quiet = $22,
+		conversation_id = $23, waiting_kind = $24, waiting_on = $25,
+		review_at = $26, expires_at = $27, review_interval_sec = $28, lifecycle_state = $29,
+		last_reviewed_at = $30, review_count = $31
 		WHERE id = $1`,
 		cur.ID, cur.Title, cur.Notes, cur.UpdatedAt, cur.DueAt, cur.DueDate, cur.RemindAt, cur.RemindedAt,
-		cur.Priority, cur.Project, cur.Origin, cur.PartOf, nonNilIDs(cur.After), cur.InboxItem,
-		cur.RequireAcceptedAfter, resp, cur.Audience, cur.DirectionID, nullableItemType(cur.ItemType), e.DirectionID != nil)
+		cur.Priority, cur.OwnerPriorityOverride, cur.Project, cur.Origin, cur.PartOf, nonNilIDs(cur.After), cur.InboxItem,
+		cur.RequireAcceptedAfter, resp, cur.Audience, cur.DirectionID, nullableItemType(cur.ItemType), e.DirectionID != nil, cur.Quiet,
+		cur.ConversationID, cur.WaitingKind, cur.WaitingOn,
+		cur.ReviewAt, cur.ExpiresAt, cur.ReviewIntervalSec, cur.LifecycleState, cur.LastReviewedAt, cur.ReviewCount)
 	if err != nil {
 		return nil, err
+	}
+	if e.PartOf != nil || e.ItemType != nil || e.Origin != nil || e.Done != nil || e.After != nil || e.WaitingKind != nil {
+		if err := projectMatterTx(ctx, tx, *cur, false); err != nil {
+			return nil, err
+		}
 	}
 	if cur.DoneAt != nil && e.Done != nil && *e.Done && e.CloseGuard != nil {
 		if err := e.CloseGuard(); err != nil {
 			return nil, err
 		}
 	}
+	if e.PersonalFields != nil {
+		if err := upsertPersonalTodoFieldsTx(ctx, tx, id, *e.PersonalFields); err != nil {
+			return nil, err
+		}
+	}
+	if linked && (cur.ItemType != ItemTypePersonal || cur.Origin != "") {
+		return cur, cancelTodoAppointmentTx(ctx, tx, id)
+	}
+	if linked {
+		return cur, syncTodoAppointmentTx(ctx, tx, cur)
+	}
 	return cur, nil
 }
 
-func writeTodoDoneEdit(ctx context.Context, tx pgx.Tx, row *TodoRow, done, reopening bool, machine TodoStateMachine) error {
+func writeTodoDoneEdit(ctx context.Context, tx pgx.Tx, row *TodoRow, done, reopening bool, machine TodoStateMachine, expectedRun *TodoRun) error {
 	edit, err := readTodoStateEdit(ctx, tx, row.ID, machine)
 	if err != nil {
+		return err
+	}
+	if err := edit.checkRun(expectedRun); err != nil {
 		return err
 	}
 	var change TodoStateRecord
@@ -727,8 +944,19 @@ func (d *DB) SetTodoSomeday(ctx context.Context, id string, until *time.Time) (r
 			change.Lifecycle = "open"
 		}
 		cur.SomedayUntil = until
+		setOwnerOverride := until != nil && cur.OwnerRequested && !cur.OwnerPriorityOverride
+		if setOwnerOverride {
+			cur.OwnerPriorityOverride = true
+		}
 		if err := edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(cur)}); err != nil {
 			return err
+		}
+		// Write the flag after the state write: a separate UPDATE before WriteTodoStateTx changes the row xmin and
+		// trips its optimistic lockTodoState check (ErrTodoStateConflict, #27974).
+		if setOwnerOverride {
+			if _, err := tx.Exec(ctx, `UPDATE todos SET owner_priority_override = true WHERE id = $1`, id); err != nil {
+				return err
+			}
 		}
 		row = cur
 		return nil
@@ -752,9 +980,18 @@ func (d *DB) ClaimTodoReminder(ctx context.Context, id string, remindAt, now tim
 // over one the user gave meanwhile. False (and no error) when the title had changed or the todo is gone.
 func (d *DB) RetitleTodo(ctx context.Context, id, from, to string, at time.Time) (*TodoRow, bool, error) {
 	var r TodoRow
-	err := d.pool.QueryRow(ctx, `UPDATE todos SET title = $3, updated_at = $4 WHERE id = $1 AND title = $2
-		RETURNING `+todoColumns, id, from, to, at).
-		Scan(todoDest(&r)...)
+	err := d.Transaction(ctx, func(tx pgx.Tx) error {
+		linked, err := lockTodoAppointmentTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `UPDATE todos SET title = $3, updated_at = $4 WHERE id = $1 AND title = $2
+			RETURNING `+todoColumns, id, from, to, at).Scan(todoDest(&r)...)
+		if err != nil || !linked {
+			return err
+		}
+		return syncTodoAppointmentTx(ctx, tx, &r)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -764,35 +1001,108 @@ func (d *DB) RetitleTodo(ctx context.Context, id, from, to string, at time.Time)
 	return &r, true, nil
 }
 
+// ErrStartAttemptSuperseded reports that the persisted plan task moved to another attempt before settlement.
+var ErrStartAttemptSuperseded = errors.New("start attempt superseded")
+
+type planTaskSettlement struct {
+	planID     string
+	index      int
+	attemptKey string
+}
+
 // FailTodo records a launch failure. Concerns keep their own lifecycle and can only close with a report.
 func (d *DB) FailTodo(ctx context.Context, id, startError string, at time.Time, runs ...*TodoRun) (row *TodoRow, err error) {
 	err = d.Transaction(ctx, func(tx pgx.Tx) error {
-		cur, edit, err := lockTodoStateEdit(ctx, tx, id, d.todoState)
-		if err != nil {
-			return err
-		}
-		if len(runs) > 0 {
-			if err := edit.checkRun(runs[0]); err != nil {
-				return err
-			}
-		}
-		if edit.completed() {
-			return ErrTodoCompleted
-		}
-		if cur.Kind != KindConcern {
-			cur.ProjectStartFailure(startError, at.Truncate(time.Microsecond))
-			change := TodoStateRecord{ExecutionState: "start_failed"}
-			if edit.record.Lifecycle == "someday" {
-				change.Lifecycle = "open"
-			}
-			if err := edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(cur)}); err != nil {
-				return err
-			}
-		}
-		row = cur
-		return nil
+		row, err = d.failTodoTx(ctx, tx, id, startError, at, nil, runs...)
+		return err
 	})
 	return row, err
+}
+
+// FailTodoForPlanTask verifies the persisted plan task attempt key and fails the to-do in one transaction.
+func (d *DB) FailTodoForPlanTask(ctx context.Context, id, startError string, at time.Time, planID string, index int, attemptKey string, runs ...*TodoRun) (row *TodoRow, err error) {
+	err = d.Transaction(ctx, func(tx pgx.Tx) error {
+		row, err = d.failTodoTx(ctx, tx, id, startError, at, &planTaskSettlement{planID: planID, index: index, attemptKey: attemptKey}, runs...)
+		return err
+	})
+	return row, err
+}
+
+func checkPlanTaskSettlementTx(ctx context.Context, tx pgx.Tx, planID string, index int, todoID, attemptKey string, run *TodoRun) error {
+	if planID == "" {
+		return nil
+	}
+	var state string
+	var raw json.RawMessage
+	err := tx.QueryRow(ctx, `SELECT state, tasks->$2::integer FROM task_plans WHERE id = $1 FOR UPDATE`, planID, index).Scan(&state, &raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrStartAttemptSuperseded
+	}
+	if err != nil {
+		return err
+	}
+	return checkPlanTaskSettlementRaw(state, index, raw, todoID, attemptKey, run)
+}
+
+func checkPlanTaskSettlementRaw(state string, index int, raw json.RawMessage, todoID, attemptKey string, run *TodoRun) error {
+	if state != "started" || index < 0 || len(raw) == 0 {
+		return ErrStartAttemptSuperseded
+	}
+	var pt struct {
+		TodoID       string   `json:"todo_id"`
+		Run          *TodoRun `json:"todo_run,omitempty"`
+		StartAttempt *struct {
+			Key string `json:"idempotency_key"`
+		} `json:"start_attempt,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &pt); err != nil {
+		return err
+	}
+	ptKey := ""
+	if pt.StartAttempt != nil {
+		ptKey = pt.StartAttempt.Key
+	}
+	if pt.TodoID != todoID || (pt.Run != nil && (run == nil || *pt.Run != *run)) || ptKey != attemptKey {
+		return ErrStartAttemptSuperseded
+	}
+	return nil
+}
+
+func (d *DB) failTodoTx(ctx context.Context, tx pgx.Tx, id, startError string, at time.Time, settlement *planTaskSettlement, runs ...*TodoRun) (*TodoRow, error) {
+	// Lock todos before task_plans so settlement matches CompareTaskQueue and ClaimUnstartedTaskQueue.
+	cur, edit, err := lockTodoStateEdit(ctx, tx, id, d.todoState)
+	if err != nil {
+		return nil, err
+	}
+	var run *TodoRun
+	if len(runs) > 0 {
+		run = runs[0]
+		if err := edit.checkRun(run); err != nil {
+			return nil, err
+		}
+	}
+	if settlement != nil {
+		if err := checkPlanTaskSettlementTx(ctx, tx, settlement.planID, settlement.index, id, settlement.attemptKey, run); err != nil {
+			return nil, err
+		}
+	}
+	if edit.completed() {
+		return nil, ErrTodoCompleted
+	}
+	if cur.Kind != KindConcern {
+		cur.ProjectStartFailure(startError, at.Truncate(time.Microsecond))
+		change := TodoStateRecord{ExecutionState: "start_failed"}
+		if edit.record.Lifecycle == "someday" {
+			change.Lifecycle = "open"
+		}
+		if err := edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(cur)}); err != nil {
+			return nil, err
+		}
+		if err := syncTodoAppointmentTx(ctx, tx, cur); err != nil {
+			return nil, err
+		}
+	}
+	return cur, nil
 }
 
 // ProjectStartFailure supplies the v1 timestamp for a failed launch.
@@ -832,7 +1142,7 @@ func (d *DB) RetryTodo(ctx context.Context, id string, at time.Time, failureAt .
 		queued := edit.run()
 		run = &queued
 		row = cur
-		return nil
+		return syncTodoAppointmentTx(ctx, tx, cur)
 	})
 	if err != nil {
 		return nil, nil, err
@@ -840,9 +1150,45 @@ func (d *DB) RetryTodo(ctx context.Context, id string, at time.Time, failureAt .
 	return row, run, nil
 }
 
+// TodoProtectionGuard rechecks reconcile protection under AutoDoneTodo's locked parent transaction.
+type TodoProtectionGuard func(context.Context, pgx.Tx, TodoRow) error
+
+// TodoProtectionReader supplies only transaction-scoped reads; no same-pool reentry is possible during a close.
+type TodoProtectionReader interface {
+	ReadTodoReconcileProtectionTx(context.Context, pgx.Tx, string) (assistantwire.ReconcileTodoSnapshot, []TodoBlockerRow, error)
+}
+
+// TodoProtectionStore is the production AutoDoneTodo path with its transaction-scoped protection fence.
+type TodoProtectionStore interface {
+	AutoDoneTodoProtected(context.Context, string, string, time.Time, time.Time, func() error, TodoProtectionGuard, ...*TodoRun) (*TodoRow, bool, error)
+}
+
+// TodoAutoDoneStore is the existing automatic-close method used by the root.
+type TodoAutoDoneStore interface {
+	AutoDoneTodo(context.Context, string, string, time.Time, time.Time, func() error, ...*TodoRun) (*TodoRow, bool, error)
+}
+
+// AutoDoneTodoWithProtection selects the protected production path without adding dispatch plumbing to the assistant root.
+func AutoDoneTodoWithProtection(ctx context.Context, store TodoAutoDoneStore, id, reason string, at, workSince time.Time,
+	guard func() error, protectionGuard TodoProtectionGuard, runs ...*TodoRun) (*TodoRow, bool, error) {
+	if protectionGuard == nil {
+		return store.AutoDoneTodo(ctx, id, reason, at, workSince, guard, runs...)
+	}
+	protected, ok := store.(TodoProtectionStore)
+	if !ok {
+		return nil, false, errors.New("todo store lacks reconcile protection fence")
+	}
+	return protected.AutoDoneTodoProtected(ctx, id, reason, at, workSince, guard, protectionGuard, runs...)
+}
+
 // AutoDoneTodo delivers a task while the judged work still belongs to the open round. A final guard can roll back
 // activity arriving during the write.
 func (d *DB) AutoDoneTodo(ctx context.Context, id, reason string, at, workSince time.Time, guard func() error, runs ...*TodoRun) (row *TodoRow, closed bool, err error) {
+	return d.AutoDoneTodoProtected(ctx, id, reason, at, workSince, guard, nil, runs...)
+}
+
+// AutoDoneTodoProtected adds a transaction-scoped dynamic-protection guard after the parent row lock.
+func (d *DB) AutoDoneTodoProtected(ctx context.Context, id, reason string, at, workSince time.Time, guard func() error, protectionGuard TodoProtectionGuard, runs ...*TodoRun) (row *TodoRow, closed bool, err error) {
 	err = d.TransactionContext(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		cur, edit, err := lockTodoStateEdit(ctx, tx, id, d.todoState)
 		if err != nil {
@@ -856,6 +1202,11 @@ func (d *DB) AutoDoneTodo(ctx context.Context, id, reason string, at, workSince 
 		if edit.completed() || cur.StartError != "" || cur.Kind == KindConcern ||
 			cur.ReopenedAt != nil && !cur.ReopenedAt.Before(workSince) {
 			return nil
+		}
+		if protectionGuard != nil {
+			if err := protectionGuard(ctx, tx, *cur); err != nil {
+				return err
+			}
 		}
 		if err := writeTodoCompletion(ctx, tx, cur, edit, DoneByAuto, reason, at, nil); err != nil {
 			return err
@@ -887,7 +1238,27 @@ func writeTodoCompletion(ctx context.Context, tx pgx.Tx, cur *TodoRow, edit todo
 	at = at.Truncate(time.Microsecond)
 	cur.projectCompletion(&at, by, reason, "")
 	cur.UpdatedAt = at
-	return edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(cur), Supervision: ledger})
+	if err := edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(cur), Supervision: ledger}); err != nil {
+		return err
+	}
+	return syncTodoAppointmentTx(ctx, tx, cur)
+}
+
+// SetTodoCoveredBy records the forward "covered by another running task" relation (#31238). An empty target clears it.
+// It only updates the relation column and timestamp; it never closes or topology-merges the source, unlike
+// ProjectMerged. The caller validates the target and the feature gate.
+func (d *DB) SetTodoCoveredBy(ctx context.Context, id, target string, at time.Time) (*TodoRow, error) {
+	at = at.UTC()
+	var row TodoRow
+	err := d.pool.QueryRow(ctx, `UPDATE todos SET covered_by = $2, updated_at = $3 WHERE id = $1 RETURNING `+todoColumns,
+		id, strings.TrimSpace(target), at).Scan(todoDest(&row)...)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrTodoNotFound
+		}
+		return nil, err
+	}
+	return &row, nil
 }
 
 // ProjectMerged records the legacy representation of a merged source.
@@ -911,13 +1282,27 @@ func CloseMergedTodoTx(ctx context.Context, tx pgx.Tx, source, target string, at
 		return nil, err
 	}
 	_, err = tx.Exec(ctx, `UPDATE todos SET merged_into = $2 WHERE id = $1`, source, target)
-	return row, err
+	if err != nil {
+		return nil, err
+	}
+	return row, syncTodoAppointmentTx(ctx, tx, row)
 }
 
 // DeleteTodo removes a todo and its owned rows. Incoming prerequisite edges keep
 // their target_ref, and prior settlements for waiting dependents become invalid.
 func (d *DB) DeleteTodo(ctx context.Context, id string) error {
 	return d.Transaction(ctx, func(tx pgx.Tx) error {
+		if expected, guarded := ctx.Value(appointmentGuardKey{}).(TodoAppointment); guarded {
+			if expected.TodoID != id {
+				return ErrAppointmentChanged
+			}
+			if err := LockAppointmentTx(ctx, tx, expected); err != nil {
+				return err
+			}
+		}
+		if err := cancelTodoAppointmentTx(ctx, tx, id); err != nil {
+			return err
+		}
 		var deleted bool
 		err := tx.QueryRow(ctx, `WITH removed AS (DELETE FROM todos WHERE id = $1 RETURNING id, require_accepted_after),
 			remembered AS (INSERT INTO deleted_request_gates (id) SELECT id FROM removed WHERE require_accepted_after ON CONFLICT DO NOTHING)
@@ -1296,18 +1681,23 @@ func (d *DB) LinkTodoAgent(ctx context.Context, todoID, machineID, sessionID, ti
 
 // LinkTodoAgentWithSource links an agent with a specific source ("manual", "space", "spawned") and via.
 func (d *DB) LinkTodoAgentWithSource(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, linkedAt time.Time, runs ...*TodoRun) ([]string, error) {
-	return d.linkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, false, linkedAt, runs...)
+	return d.linkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, false, linkedAt, nil, runs...)
 }
 
 // LinkTodoAgentOfDoneTask links an agent to a todo that is already done (see linkTodoAgentWithSource's allowDone):
 // the agent of a task the user finished while it was still starting. Linking by hand stays refused (#2954).
 func (d *DB) LinkTodoAgentOfDoneTask(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, linkedAt time.Time, runs ...*TodoRun) ([]string, error) {
-	return d.linkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, true, linkedAt, runs...)
+	return d.linkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, true, linkedAt, nil, runs...)
+}
+
+// LinkTodoAgentForPlanTask verifies the persisted plan task attempt key and links the agent in one transaction.
+func (d *DB) LinkTodoAgentForPlanTask(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, allowDone bool, linkedAt time.Time, planID string, index int, attemptKey string, runs ...*TodoRun) ([]string, error) {
+	return d.linkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, allowDone, linkedAt, &planTaskSettlement{planID: planID, index: index, attemptKey: attemptKey}, runs...)
 }
 
 // linkTodoAgentWithSource links an agent to a todo, refusing a todo that is done (ErrTodoCompleted) unless allowDone:
 // a done todo keeps the agents started for it (tasks_close.go retires them), it just gets no new ones by hand.
-func (d *DB) linkTodoAgentWithSource(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, allowDone bool, linkedAt time.Time, runs ...*TodoRun) ([]string, error) {
+func (d *DB) linkTodoAgentWithSource(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, allowDone bool, linkedAt time.Time, settlement *planTaskSettlement, runs ...*TodoRun) ([]string, error) {
 	conn, err := d.pool.Acquire(ctx)
 	if err != nil {
 		return nil, err
@@ -1319,6 +1709,15 @@ func (d *DB) linkTodoAgentWithSource(ctx context.Context, todoID, machineID, ses
 		targetDoneAt, err := lockTodoAgentMembership(ctx, tx, todoID, machineID, sessionID)
 		if err != nil {
 			return err
+		}
+		var expected *TodoRun
+		if len(runs) > 0 {
+			expected = runs[0]
+		}
+		if settlement != nil {
+			if err := checkPlanTaskSettlementTx(ctx, tx, settlement.planID, settlement.index, todoID, settlement.attemptKey, expected); err != nil {
+				return err
+			}
 		}
 		if targetDoneAt != nil && !allowDone {
 			return ErrTodoCompleted
@@ -1374,10 +1773,6 @@ func (d *DB) linkTodoAgentWithSource(ctx context.Context, todoID, machineID, ses
 			return err
 		}
 
-		var expected *TodoRun
-		if len(runs) > 0 {
-			expected = runs[0]
-		}
 		return d.linkTodoRunTx(ctx, tx, todoID, startError, linkedAt, expected, false)
 	})
 	if err != nil {

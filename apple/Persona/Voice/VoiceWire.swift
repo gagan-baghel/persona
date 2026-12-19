@@ -284,6 +284,8 @@ nonisolated struct VoiceReady: Equatable, Sendable {
     var target: VoiceTargetInfo?
     /// Absent when the extension doesn't send audio capabilities.
     var streamingTTS: Bool? = nil
+    /// The avatar's state and video token, when the call negotiated it (#29298).
+    var avatar: VoiceAvatarReady? = nil
 }
 
 nonisolated struct VoiceTranscript: Equatable, Sendable {
@@ -300,7 +302,9 @@ nonisolated struct VoiceTranscript: Equatable, Sendable {
 /// One text frame from the extension.
 nonisolated enum VoiceFrame: Equatable, Sendable {
     case ready(VoiceReady)
-    case clear
+    /// The voice is cut off. With the avatar (#29298) it names the reply it cut (`gen`), so pictures of that reply still
+    /// on their way on the avatar's own socket are dropped; nil from an extension without the avatar.
+    case clear(generation: UInt32? = nil)
     case transcript(VoiceTranscript)
     /// A function tool at work (protocol 2 uses it for those only; reconnects come as `link`).
     case tool(id: String, label: String, done: Bool)
@@ -309,6 +313,8 @@ nonisolated enum VoiceFrame: Equatable, Sendable {
     case link(VoiceLink)
     /// A reply of the voice begins or ends (protocol 2, feature `reply`).
     case reply(VoiceReplyEdge)
+    /// Where the extension's avatar is (feature `avatar`, #29298).
+    case avatar(VoiceAvatarStatus)
     case error(VoiceFailure)
     case other(type: String)
 
@@ -326,9 +332,10 @@ nonisolated enum VoiceFrame: Equatable, Sendable {
                                      inputRate: rate(o["input_rate"]) ?? defaultInputRate,
                                      outputRate: rate(o["output_rate"]) ?? defaultOutputRate,
                                      model: str(o["model"]), voice: str(o["voice"]),
-                                     target: target(o["target"]), streamingTTS: o["streaming_tts"]?.bool))
+                                     target: target(o["target"]), streamingTTS: o["streaming_tts"]?.bool,
+                                     avatar: avatar(o["avatar"])))
         case "clear":
-            return .clear
+            return .clear(generation: whole(o["gen"]).flatMap { UInt32(exactly: $0) })
         case "transcript":
             return .transcript(VoiceTranscript(id: str(o["id"]) ?? "", role: str(o["role"]) ?? "", text: str(o["text"]) ?? "",
                                                final: o["final"]?.bool ?? false,
@@ -350,6 +357,11 @@ nonisolated enum VoiceFrame: Equatable, Sendable {
             return .link(VoiceLink(wire: str(o["state"]) ?? ""))
         case "reply":
             return .reply(VoiceReplyEdge(wire: str(o["state"]) ?? ""))
+        case "avatar":
+            return .avatar(VoiceAvatarStatus(state: VoiceAvatarState(wire: str(o["state"]) ?? ""),
+                                             reason: str(o["reason"]).flatMap { $0.isEmpty ? nil : $0 },
+                                             poster: VoiceAvatarWire.posterVersion(str(o["poster"])),
+                                             video: videoSize(o["video"])))
         case "error":
             return .error(VoiceFailure(code: str(o["code"]).map(VoiceErrorCode.init(wire:)), message: str(o["message"]) ?? "",
                                        fatal: o["fatal"]?.bool ?? false))
@@ -374,6 +386,21 @@ nonisolated enum VoiceFrame: Equatable, Sendable {
     private static func rate(_ value: JSONValue?) -> Int? {
         guard case .number(let n)? = value, n.isFinite, n > 0, n < 1_000_000 else { return nil }
         return Int(n)
+    }
+
+    private static func avatar(_ value: JSONValue?) -> VoiceAvatarReady? {
+        guard case .object(let a)? = value, let token = str(a["token"]), !token.isEmpty else { return nil }
+        return VoiceAvatarReady(state: VoiceAvatarState(wire: str(a["state"]) ?? ""),
+                                reason: str(a["reason"]).flatMap { $0.isEmpty ? nil : $0 }, token: token,
+                                poster: VoiceAvatarWire.posterVersion(str(a["poster"])), video: videoSize(a["video"]))
+    }
+
+    /// The avatar video's expected size (`video: {"width", "height"}`, 5.13 "Video size"): both sides whole numbers from
+    /// 1 to 8192, else none said.
+    private static func videoSize(_ value: JSONValue?) -> VoiceAvatarVideoSize? {
+        guard case .object(let v)? = value, case .number(let w)? = v["width"], case .number(let h)? = v["height"],
+              let width = VoiceAvatarVideoSize.side(w), let height = VoiceAvatarVideoSize.side(h) else { return nil }
+        return VoiceAvatarVideoSize(width: width, height: height)
     }
 
     private static func target(_ value: JSONValue?) -> VoiceTargetInfo? {
@@ -408,6 +435,9 @@ nonisolated struct VoiceStart: Equatable, Sendable {
     /// `"call"` for a system call (a call to Persona, #9290); nil for in-app and CarPlay calls. Informational: the hub
     /// writes it in the call log's start line, and an extension that does not know it ignores it.
     var surface: String? = nil
+    /// What the app can take of a talking-head avatar (#29298): a system call's only, where the call screen shows it.
+    /// An extension that does not know it ignores it; one with an avatar lists `avatar` in `ready`'s features.
+    var avatar: VoiceAvatarOffer? = nil
 
     /// The mode of a meeting call: bound to the recording's room, hearing only Talk spans.
     static let meetingMode = "meeting"
@@ -423,7 +453,8 @@ nonisolated enum VoiceMessage {
                           target: s.target.map { TargetFrame(machineID: $0.machineID, sessionID: $0.sessionID) },
                           recent: s.recent.isEmpty ? nil : s.recent, history: s.history.isEmpty ? nil : s.history,
                           resume: s.resume.isEmpty ? nil : ResumeFrame(runs: s.resume.map(ResumeRun.init)),
-                          echoCancellation: s.echoCancellation, speechGate: s.speechGate, surface: nonEmpty(s.surface)))
+                          echoCancellation: s.echoCancellation, speechGate: s.speechGate, surface: nonEmpty(s.surface),
+                          avatar: s.avatar))
     }
 
     /// A system call went on hold (`true`) or off it (#9290): the extension pauses the realtime upstream at once and
@@ -487,9 +518,10 @@ nonisolated enum VoiceMessage {
         var echoCancellation: Bool?
         var speechGate: Bool?
         var surface: String?
+        var avatar: VoiceAvatarOffer?
 
         enum CodingKeys: String, CodingKey {
-            case type, model, voice, mode, target, recent, history, resume, surface
+            case type, model, voice, mode, target, recent, history, resume, surface, avatar
             case protocolVersion = "protocol"
             case recordingID = "recording_id"
             case echoCancellation = "echo_cancellation"
@@ -571,7 +603,8 @@ nonisolated enum VoiceMessage {
 
 /// Where the call's socket goes: the extension's `/ws` under `/api/v1/extensions` (`/api/v1/plugins` on a hub from before
 /// the rename), through the app's current way to the group's hub (`APIClient.url`: its SSH tunnel when it uses one), with
-/// the device's token. As `RFBWebSocket` opens the Screen Sharing relay.
+/// the device's token and the manager the client names (`X-Persona-Manager`, `APIClient.voiceManager`: the extension's on
+/// another manager than the default, none for the default's). As `RFBWebSocket` opens the Screen Sharing relay.
 nonisolated enum VoiceEndpoint {
     static func url(_ api: APIClient, extensionID: String) -> URL {
         let http = api.url(api.extensionPath("/\(extensionID)/ws"))
@@ -582,7 +615,8 @@ nonisolated enum VoiceEndpoint {
 
     static func request(_ api: APIClient, extensionID: String) -> URLRequest {
         var req = URLRequest(url: url(api, extensionID: extensionID), timeoutInterval: 15)
-        api.config.authorize(&req)
+        api.authorize(&req)
+        for (name, value) in api.routing(api.extensionPath("/\(extensionID)/ws"), [:]) { req.setValue(value, forHTTPHeaderField: name) }
         return req
     }
 }

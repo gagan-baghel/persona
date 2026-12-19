@@ -2,13 +2,19 @@ package devices
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
 
@@ -248,4 +254,326 @@ func TestFileContainsAcrossChunks(t *testing.T) {
 	if ok, err := fileContains(path, []byte("0.9.1-202611190505")); err != nil || ok {
 		t.Fatalf("absent: %v %v", ok, err)
 	}
+}
+
+// A persona-node build bundled inside the hub image (PERSONA_NODE_BUNDLED) may ship without a .version sidecar,
+// matching bundled personad-* builds: lookupPackage accepts it when carriesVersion confirms the hub's version, while
+// still rejecting explicit sidecar mismatches, stale bundled builds, wrong editions, and unlabelled builds in the
+// mutable node binary dir.
+func TestBundledPersonaNodeInfersVersionWithoutSidecar(t *testing.T) {
+	const hub, old = "0.9.2-202612021500", "0.9.1-202611190505"
+	plat := otherOS + "-" + otherArch
+	name := "persona-node-" + plat
+	current := updatetest.VersionedProgram(t, nodeproto.ProgramPersonaNode, otherOS, otherArch, hub)
+	stale := updatetest.VersionedProgram(t, nodeproto.ProgramPersonaNode, otherOS, otherArch, old)
+	coreCurrent := updatetest.CoreProgram(t, nodeproto.ProgramPersonaNode, otherOS, otherArch, hub)
+	ctx := context.Background()
+
+	t.Run("bundled build without sidecar succeeds and skips stale data-dir sidecar", func(t *testing.T) {
+		d, dir, bundled := packageDevices(t, hub, "")
+		copyLocalNodeBuild(t, stale, filepath.Join(dir, name))
+		if err := os.WriteFile(filepath.Join(dir, name+".version"), []byte(old+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wantPath := filepath.Join(bundled, name)
+		copyLocalNodeBuild(t, current, wantPath)
+		pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonaNode)
+		if err != nil || pkg.path != wantPath || pkg.Version != hub || pkg.Program != nodeproto.ProgramPersonaNode {
+			t.Fatalf("bundled persona-node without sidecar: %+v %v", pkg, err)
+		}
+	})
+
+	t.Run("bundled stale build without sidecar is skipped by carriesVersion", func(t *testing.T) {
+		d, _, bundled := packageDevices(t, hub, "")
+		copyLocalNodeBuild(t, stale, filepath.Join(bundled, name))
+		if pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonaNode); err == nil {
+			t.Fatalf("stale bundled persona-node was selected: %+v", pkg)
+		}
+	})
+
+	t.Run("bundled build with mismatched sidecar is rejected even if binary carries hub version", func(t *testing.T) {
+		d, _, bundled := packageDevices(t, hub, "")
+		p := filepath.Join(bundled, name)
+		copyLocalNodeBuild(t, current, p)
+		if err := os.WriteFile(p+".version", []byte(old+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonaNode); err == nil {
+			t.Fatalf("mismatched bundled sidecar was accepted: %+v", pkg)
+		}
+	})
+
+	t.Run("bundled build with matching sidecar succeeds", func(t *testing.T) {
+		d, _, bundled := packageDevices(t, hub, "")
+		p := filepath.Join(bundled, name)
+		copyLocalNodeBuild(t, current, p)
+		if err := os.WriteFile(p+".version", []byte(hub+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonaNode)
+		if err != nil || pkg.path != p || pkg.Version != hub || pkg.Program != nodeproto.ProgramPersonaNode {
+			t.Fatalf("bundled persona-node with sidecar: %+v %v", pkg, err)
+		}
+	})
+
+	t.Run("mutable node binary dir still requires sidecar", func(t *testing.T) {
+		d, dir, _ := packageDevices(t, hub, "")
+		copyLocalNodeBuild(t, current, filepath.Join(dir, name))
+		if pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonaNode); err == nil {
+			t.Fatalf("unlabelled persona-node in mutable dir was selected: %+v", pkg)
+		}
+	})
+
+	t.Run("empty hub version rejects unlabelled bundled build", func(t *testing.T) {
+		d, _, bundled := packageDevices(t, "", "")
+		copyLocalNodeBuild(t, current, filepath.Join(bundled, name))
+		if pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonaNode); err == nil {
+			t.Fatalf("empty hub version accepted unlabelled bundled persona-node: %+v", pkg)
+		}
+	})
+
+	t.Run("bundled build without sidecar enforces edition", func(t *testing.T) {
+		d, _, bundled := packageDevices(t, hub, "")
+		p := filepath.Join(bundled, name)
+		copyLocalNodeBuild(t, coreCurrent, p)
+		fullInfo := proto.NodeInfo{OS: otherOS, Arch: otherArch, Program: nodeproto.ProgramPersonaNode}
+		if pkg, err := d.nodePackageForInfo(ctx, fullInfo); err == nil {
+			t.Fatalf("core bundled persona-node was selected for full node: %+v", pkg)
+		}
+		coreInfo := fullInfo
+		coreInfo.Edition = nodeproto.EditionCore
+		pkg, err := d.nodePackageForInfo(ctx, coreInfo)
+		if err != nil || pkg.path != p || pkg.Version != hub {
+			t.Fatalf("core bundled persona-node for core node: %+v %v", pkg, err)
+		}
+	})
+}
+
+func TestStalePublishedPersonadSidecarAndHubBinaryFallback(t *testing.T) {
+	const hub = "0.9.5-202612041000"
+	const old = "0.9.1-202611190505"
+	const older = "0.9.0-202611010100"
+	const newer = "0.9.4-202612020800"
+
+	hostPlat := runtime.GOOS + "-" + runtime.GOARCH
+	hostName := update.PackageName(nodeproto.ProgramPersonad, hostPlat)
+	hostCurrent := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, runtime.GOOS, runtime.GOARCH, hub)
+	hostStale := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, runtime.GOOS, runtime.GOARCH, old)
+	hostCoreCurrent := updatetest.CoreProgram(t, nodeproto.ProgramPersonad, runtime.GOOS, runtime.GOARCH, hub)
+	otherPlat := otherOS + "-" + otherArch
+	otherCurrent := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, hub)
+	otherStale := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, old)
+	ctx := context.Background()
+
+	writePackageIndex := func(t *testing.T, dir, version string) {
+		t.Helper()
+		b, err := json.Marshal(update.Manifest{Version: version, Build: 202611190505, Commit: strings.Repeat("a", 40)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, update.PackageIndex), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("stale published bin/nodes personad is skipped and falls back to same-platform hub binary", func(t *testing.T) {
+		d, dir, _ := packageDevices(t, hub, "")
+		local := filepath.Join(dir, hostName)
+		copyLocalNodeBuild(t, hostStale, local)
+		if err := os.WriteFile(local+".version", []byte(old+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writePackageIndex(t, dir, old)
+
+		// Without hub's own <dataDir>/bin/personad, stale published build must not be selected.
+		if pkg, err := d.nodePackageFor(ctx, runtime.GOOS, runtime.GOARCH, nodeproto.ProgramPersonad); err == nil {
+			t.Fatalf("stale published bin/nodes personad was selected: %+v", pkg)
+		}
+
+		// Place the hub's own <dataDir>/bin/personad carrying hub's version.
+		hubBinName := nodeproto.ProgramPersonad
+		if runtime.GOOS == "windows" {
+			hubBinName += ".exe"
+		}
+		hubBin := filepath.Join(identity.HomeDir(), "bin", hubBinName)
+		if err := os.MkdirAll(filepath.Dir(hubBin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		copyLocalNodeBuild(t, hostCurrent, hubBin)
+
+		pkg, err := d.nodePackageFor(ctx, runtime.GOOS, runtime.GOARCH, nodeproto.ProgramPersonad)
+		if err != nil || pkg.path != hubBin || pkg.Version != hub || pkg.Fallback || pkg.Pinned {
+			t.Fatalf("hub binary fallback: %+v %v (want path=%s version=%s fallback=false pinned=false)", pkg, err, hubBin, hub)
+		}
+	})
+
+	t.Run("same-platform hub binary fallback checks edition and carriesVersion", func(t *testing.T) {
+		d, _, _ := packageDevices(t, hub, "")
+		hubBinName := nodeproto.ProgramPersonad
+		if runtime.GOOS == "windows" {
+			hubBinName += ".exe"
+		}
+		hubBin := filepath.Join(identity.HomeDir(), "bin", hubBinName)
+		if err := os.MkdirAll(filepath.Dir(hubBin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		// Stale hub binary carrying old version is rejected.
+		copyLocalNodeBuild(t, hostStale, hubBin)
+		if pkg, err := d.nodePackageFor(ctx, runtime.GOOS, runtime.GOARCH, nodeproto.ProgramPersonad); err == nil {
+			t.Fatalf("stale hub binary was accepted: %+v", pkg)
+		}
+
+		// Core-edition hub binary is rejected for a full node, accepted for a core node.
+		copyLocalNodeBuild(t, hostCoreCurrent, hubBin)
+		fullInfo := proto.NodeInfo{OS: runtime.GOOS, Arch: runtime.GOARCH, Program: nodeproto.ProgramPersonad}
+		if pkg, err := d.nodePackageForInfo(ctx, fullInfo); err == nil {
+			t.Fatalf("core hub binary was accepted for full node: %+v", pkg)
+		}
+		coreInfo := fullInfo
+		coreInfo.Edition = nodeproto.EditionCore
+		pkg, err := d.nodePackageForInfo(ctx, coreInfo)
+		if err != nil || pkg.path != hubBin || pkg.Version != hub || pkg.Fallback || pkg.Pinned {
+			t.Fatalf("core hub binary for core node: %+v %v", pkg, err)
+		}
+	})
+
+	t.Run("stale published cross-platform bin/nodes personad falls through to remote release", func(t *testing.T) {
+		site := newFakeRelease(t)
+		site.publish(t, hub, overlapping(hub, 202612041000), false, map[string]string{"personad-" + otherPlat: otherCurrent})
+		d, dir, _ := packageDevices(t, hub, site.srv.URL)
+		local := filepath.Join(dir, "personad-"+otherPlat)
+		copyLocalNodeBuild(t, otherStale, local)
+		if err := os.WriteFile(local+".version", []byte(old+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writePackageIndex(t, dir, old)
+
+		pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonad)
+		if err != nil || pkg.path != "" || pkg.Version != hub || pkg.Fallback || pkg.Pinned {
+			t.Fatalf("stale published cross-platform build was not skipped: %+v %v", pkg, err)
+		}
+	})
+
+	t.Run("manual air-gapped version pin is preserved as fallback", func(t *testing.T) {
+		d, dir, _ := packageDevices(t, hub, "")
+		local := filepath.Join(dir, "personad-"+otherPlat)
+		copyLocalNodeBuild(t, otherStale, local)
+		if err := os.WriteFile(local+".version", []byte(old+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// No package-manifest.json matching old: treated as an intentional manual pin, marked Fallback: true and Pinned: true.
+		pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonad)
+		if err != nil || pkg.path != local || pkg.Version != old || !pkg.Fallback || !pkg.Pinned {
+			t.Fatalf("manual air-gapped pin: %+v %v (want path=%s version=%s fallback=true pinned=true)", pkg, err, local, old)
+		}
+
+		// Even if package-manifest.json exists for a different version, a distinct manual .version pin still wins.
+		writePackageIndex(t, dir, older)
+		pkg, err = d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonad)
+		if err != nil || pkg.path != local || pkg.Version != old || !pkg.Fallback || !pkg.Pinned {
+			t.Fatalf("manual pin with distinct manifest: %+v %v", pkg, err)
+		}
+
+		// A node running the manually pinned build surfaces NodePinned=true without triggering a Redeploy loop,
+		// and MachineResources leaves outdated unknown (nil) instead of claiming the node is up to date.
+		m := newMachine(d, MachineConfig{ID: "pinned-box", Name: "pinned-box", Kind: "ssh", SSHHost: "pinned.invalid"})
+		d.addEntry(m)
+		m.mu.Lock()
+		m.online = true
+		m.info = proto.NodeInfo{
+			OS: otherOS, Arch: otherArch, Version: old, Program: nodeproto.ProgramPersonad,
+			Protocol: nodeproto.Version, ProtocolMin: nodeproto.MinManagerVersion, Capabilities: nodeproto.Announced,
+		}
+		m.mu.Unlock()
+		if got, pinned := d.nodeTargetInfo(m.info); got != old || !pinned {
+			t.Fatalf("nodeTargetInfo for pinned node = (%q, %v), want (%q, true)", got, pinned, old)
+		}
+		if s := m.snapshot(); !s.NodePinned || s.NodeMismatch {
+			t.Fatalf("pinned node snapshot: node_pinned=%v node_mismatch=%v, want true/false", s.NodePinned, s.NodeMismatch)
+		}
+		mach, _, outdated := d.MachineResources("pinned-box")
+		if mach == nil || !mach.NodePinned || mach.NodeMismatch || outdated != nil {
+			t.Fatalf("pinned node MachineResources: machine=%+v outdated=%v, want pinned=true mismatch=false outdated=nil", mach, outdated)
+		}
+	})
+
+	t.Run("nodeTarget and deploy refuse downgrading newer node to fallback package", func(t *testing.T) {
+		d, dir, _ := packageDevices(t, hub, "")
+		local := filepath.Join(dir, "personad-"+otherPlat)
+		copyLocalNodeBuild(t, otherStale, local)
+		if err := os.WriteFile(local+".version", []byte(old+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		m := newMachine(d, MachineConfig{ID: "box", Name: "box", Kind: "ssh", SSHHost: "box.invalid"})
+		d.addEntry(m)
+		setNode := func(version string) {
+			m.mu.Lock()
+			m.online = true
+			m.info = proto.NodeInfo{
+				OS: otherOS, Arch: otherArch, Version: version, Program: nodeproto.ProgramPersonad,
+				Protocol: nodeproto.Version, ProtocolMin: nodeproto.MinManagerVersion, Capabilities: nodeproto.Announced,
+			}
+			m.mu.Unlock()
+		}
+
+		// Prime lookup cache once.
+		if pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonad); err != nil || !pkg.Fallback || !pkg.Pinned || pkg.Version != old {
+			t.Fatalf("prime lookup: %+v %v", pkg, err)
+		}
+
+		// Node already running the hub's own build must not be flagged as mismatched, pinned, or downgraded.
+		setNode(hub)
+		if got, pinned := d.nodeTargetInfo(m.info); got != hub || pinned {
+			t.Fatalf("nodeTargetInfo for hub-matching node = (%q, %v), want (%q, false)", got, pinned, hub)
+		}
+		if got := d.nodeTarget(m.info); got != hub {
+			t.Fatalf("nodeTarget for hub-matching node = %q, want %q", got, hub)
+		}
+		if s := m.snapshot(); s.NodeMismatch || s.NodePinned || (s.CanDeploy != nil && *s.CanDeploy) {
+			t.Fatalf("hub-matching node offered fallback downgrade: mismatch=%v pinned=%v canDeploy=%v reason=%q", s.NodeMismatch, s.NodePinned, s.CanDeploy, s.DeployReason)
+		}
+		if err := m.startDeploy(); err == nil || !strings.Contains(err.Error(), "downgrade") {
+			t.Fatalf("startDeploy allowed fallback downgrade from hub version: %v", err)
+		}
+
+		// Node running a strictly newer build than the fallback must not be downgraded or marked pinned either.
+		setNode(newer)
+		if got, pinned := d.nodeTargetInfo(m.info); got != newer || pinned {
+			t.Fatalf("nodeTargetInfo for newer node = (%q, %v), want (%q, false)", got, pinned, newer)
+		}
+		if got := d.nodeTarget(m.info); got != newer {
+			t.Fatalf("nodeTarget for newer node = %q, want %q", got, newer)
+		}
+		if s := m.snapshot(); s.NodeMismatch || s.NodePinned || (s.CanDeploy != nil && *s.CanDeploy) {
+			t.Fatalf("newer node offered fallback downgrade: mismatch=%v pinned=%v canDeploy=%v reason=%q", s.NodeMismatch, s.NodePinned, s.CanDeploy, s.DeployReason)
+		}
+		if err := m.startDeploy(); err == nil || !strings.Contains(err.Error(), "downgrade") {
+			t.Fatalf("startDeploy allowed fallback downgrade from newer build: %v", err)
+		}
+
+		// Node running the manually pinned build is marked pinned with no mismatch and unknown outdated status.
+		setNode(old)
+		if got, pinned := d.nodeTargetInfo(m.info); got != old || !pinned {
+			t.Fatalf("nodeTargetInfo for pinned-matching node = (%q, %v), want (%q, true)", got, pinned, old)
+		}
+		if s := m.snapshot(); s.NodeMismatch || !s.NodePinned {
+			t.Fatalf("pinned-matching node: mismatch=%v pinned=%v, want false/true", s.NodeMismatch, s.NodePinned)
+		}
+		if _, _, outdated := d.MachineResources("box"); outdated != nil {
+			t.Fatalf("pinned-matching node outdated = %v, want nil (unknown)", *outdated)
+		}
+
+		// Node running an older build than the fallback is still offered the fallback upgrade and marked pinned.
+		setNode(older)
+		if got, pinned := d.nodeTargetInfo(m.info); got != old || !pinned {
+			t.Fatalf("nodeTargetInfo for older node = (%q, %v), want (%q, true)", got, pinned, old)
+		}
+		if got := d.nodeTarget(m.info); got != old {
+			t.Fatalf("nodeTarget for older node = %q, want %q", got, old)
+		}
+		if s := m.snapshot(); !s.NodeMismatch || !s.NodePinned || s.CanDeploy == nil || !*s.CanDeploy {
+			t.Fatalf("older node not offered fallback upgrade: mismatch=%v pinned=%v canDeploy=%v reason=%q", s.NodeMismatch, s.NodePinned, s.CanDeploy, s.DeployReason)
+		}
+	})
 }

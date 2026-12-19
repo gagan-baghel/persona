@@ -23,6 +23,18 @@ func TestExplicitCloseAfterAgentExit(t *testing.T) {
 	}
 }
 
+func TestCloseAfterExitKeepsPaneWhenTailCannotBeSaved(t *testing.T) {
+	n, f, _ := closeAfterExitFixture(t)
+	n.dir = filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(n.dir, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := request(t, n, "session.close", map[string]any{"session_id": sidA}); err == nil {
+		t.Fatal("close succeeded despite unwritable terminal tail directory")
+	}
+	closesNothing(t, f)
+}
+
 func closeAfterExitFixture(t *testing.T) (*Node, *fakeHerdr, string) {
 	t.Helper()
 	n, f, cwd := keptAgent(t)

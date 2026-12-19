@@ -2,7 +2,7 @@
 // in the middle, as the compaction divider draws (Steps.tsx CompactDivider); words that would not leave 16 px of rule
 // each side have none. Not a control: there is nothing to open.
 import { useLayoutEffect, useRef, useState } from "react";
-import { t } from "../../i18n";
+import { currentLanguage, t } from "../../i18n";
 import { clock } from "../../lib/format";
 import { listedModeOption, listedModesOf, modeTitle } from "../../lib/session-actions";
 import type { Session } from "../../lib/types";
@@ -16,8 +16,14 @@ function modeName(id: string | undefined, session: Session | undefined): string 
 
 /** Who made the change: the device by its name, the hub's own token, an extension by its name. */
 function who(c: ModeChange): string {
-  if (c.actor_kind === "hub") return t("chat-modes.by_hub");
-  return c.device_name?.trim() || t("chat-modes.by_unknown");
+  const name = c.actor_kind === "hub" ? t("chat-modes.by_hub") : c.device_name?.trim() || t("chat-modes.by_unknown");
+  return spacedBeforeChinese(name);
+}
+
+/** Chinese puts no space after the name in these lines (「Persona 服务器将…」); a name that ends in a Latin letter or a
+ *  digit keeps one before the Chinese that follows (「MacBook 将…」). English and Japanese word their own spacing. */
+function spacedBeforeChinese(name: string): string {
+  return currentLanguage() === "zh-Hans" && /[A-Za-z0-9]$/.test(name) ? `${name} ` : name;
 }
 
 /** Why a restart went as it did, in words, for the codes the node sends (docs/protocol/protocol.md "Session mode
@@ -40,6 +46,7 @@ export function modeChangeLabel(c: ModeChange, session?: Session): string {
       return because ? t("chat-modes.restart_dropped_why", { to, why: because }) : t("chat-modes.restart_dropped", { to });
   }
   if (c.applied === "restart") return t("chat-modes.restart_queued", { who: who(c), to });
+  if (c.applied === "resume") return t("chat-modes.resume_saved", { who: who(c), to });
   const from = modeName(c.from, session);
   return from && from !== to ? t("chat-modes.changed_from", { who: who(c), from, to }) : t("chat-modes.changed_to", { who: who(c), to });
 }

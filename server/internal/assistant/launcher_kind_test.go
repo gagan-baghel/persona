@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_launcher
+
 package assistant
 
 import (
@@ -14,7 +16,7 @@ import (
 
 // A launcher of the other agent kind picked for a message in an existing conversation is refused with
 // launcher_other_kind, not replaced on the node while the app shows the pick (#4662). Same-kind picks, the Main chat
-// setting (nothing picked), and unknown agent kinds still go through.
+// setting (nothing picked), and unknown agent kinds still go through. The node confirms it resumed rt-side (#31049).
 func TestSendRefusesALauncherOfAnotherAgentKind(t *testing.T) {
 	ctx := context.Background()
 	s, f := mainChatFixture(t)
@@ -40,9 +42,9 @@ func TestSendRefusesALauncherOfAnotherAgentKind(t *testing.T) {
 			return nil, err
 		}
 		if p.Launcher == "unknown-rt" {
-			return segmentTarget{Registered: true, Prepare: true, Engine: "unknown|runtime:example-runtime"}, nil
+			return segmentTarget{Registered: true, Prepare: true, Engine: "unknown|runtime:example-runtime", ResumeSession: "rt-side"}, nil
 		}
-		return segmentTarget{Registered: true, Prepare: true, Engine: "agy|runtime:agy"}, nil
+		return segmentTarget{Registered: true, Prepare: true, Engine: "agy|runtime:agy", ResumeSession: "rt-side"}, nil
 	})
 	send := func(sid, launcher, lang string) (map[string]any, error) {
 		p := map[string]any{"text": "hi"}
@@ -102,7 +104,7 @@ func TestSendRefusesALauncherOfAnotherAgentKind(t *testing.T) {
 		t.Fatal("an unidentified runtime was allowed to resume another connection")
 	}
 	f.launcherList = nil // the machine's list can't be read: its Codex alias isn't known to be one
-	s.invalidateLauncherListCache("server")
+	s.models().InvalidateLauncherListCache("server")
 	if _, err := send("claude-side", "cx", "en"); err != nil && strings.Contains(err.Error(), "wasn't sent") && strings.Contains(err.Error(), "Codex") {
 		t.Fatalf("refused without the list: %v", err)
 	}

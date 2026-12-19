@@ -21,7 +21,7 @@ nonisolated enum VoiceAudioEvent: Equatable, Sendable {
     case outputLevel(Float)
     /// The running microphone changed whether it removes speaker echo.
     case echoCancellation(Bool)
-    /// A phone call, or another app, took the audio session (docs/assistant/voice.md 6.5「来电」).
+    /// A phone call, or another app, took the audio session (docs/assistant/voice.md 6.5「Incoming call」).
     case interrupted
     /// The interruption is over (`shouldResume`: the system says the audio may go on): a call to Persona's (#9290) and the
     /// phone's voice chat's, which paused at `interrupted` (#9887).
@@ -101,6 +101,13 @@ nonisolated enum VoiceCapture: Equatable, Sendable {
     func reconfigure(_ format: VoiceAudioFormat) throws
     /// The voice: PCM16 at the output rate.
     func play(_ pcm: Data)
+    /// The avatar's voice (#29298): PCM16 at the output rate that starts at `stamp` on the avatar's timeline, played as
+    /// `play` plays the rest, its time kept so `playhead` can say what is heard. `pause`: the silence its reply has
+    /// right before it (Opus sends none); only what of it is still ahead of the player is played (`pauseAhead`).
+    func play(_ pcm: Data, at stamp: VoiceMediaStamp, after pause: TimeInterval)
+    /// Where the avatar's timeline is being heard now: nil while none of its voice plays (between replies, before the
+    /// first, an audio without a player of its own).
+    var playhead: VoiceMediaStamp? { get }
     /// A short sound of the app's own (PCM16 at the output rate) through the same player, so echo cancellation takes it
     /// out of the microphone too; it does not count as the voice speaking.
     func cue(_ pcm: Data)
@@ -127,6 +134,9 @@ nonisolated enum VoiceCapture: Equatable, Sendable {
 extension VoiceAudio {
     /// Nothing to bring back by default (the Mac's, a meeting's on the recorder's capture, the samples).
     func resume() throws {}
+    /// The avatar's voice plays as any voice where there is no clock to keep (the Mac's, a meeting's, the tests').
+    func play(_ pcm: Data, at stamp: VoiceMediaStamp, after pause: TimeInterval) { play(pcm) }
+    var playhead: VoiceMediaStamp? { nil }
     /// No jitter buffer by default (the Mac's, the samples, `-openVoice silent`).
     func reply(_ open: Bool) {}
     var lead: VoiceLead { VoiceLead() }

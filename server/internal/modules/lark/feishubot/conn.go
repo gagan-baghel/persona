@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,11 +43,16 @@ type clientConfig struct {
 }
 
 const (
-	defaultPing   = 2 * time.Minute
-	pongGrace     = 5 * time.Second
-	minBackoff    = 2 * time.Second
-	maxBackoff    = time.Minute
-	partsLifetime = 10 * time.Second
+	defaultPing          = 2 * time.Minute
+	pongGrace            = 5 * time.Second
+	minBackoff           = 2 * time.Second
+	maxBackoff           = time.Minute
+	partsLifetime        = 10 * time.Second
+	maxPartialAge        = 2 * time.Minute
+	maxParts             = 1024
+	maxCombinedBytes     = 16 << 20
+	maxPartialTotalBytes = 32 << 20
+	maxPartialMessages   = 64
 )
 
 // Conn is one app's long connection.
@@ -55,16 +61,19 @@ type Conn struct {
 	handler Handler
 	logf    func(string, ...any)
 
-	mu    sync.Mutex
-	state ConnState
-	ping  time.Duration
-	parts map[string]*partial
-	now   func() time.Time // the current moment (time.Now; overridable in tests)
+	mu           sync.Mutex
+	state        ConnState
+	ping         time.Duration
+	parts        map[string]*partial
+	partialBytes int              // retained message IDs and payload bytes
+	now          func() time.Time // the current moment (time.Now; overridable in tests)
 }
 
 type partial struct {
-	bufs [][]byte
-	at   time.Time
+	bufs      [][]byte
+	bytes     int // payload bytes; the global count also includes the message ID
+	at        time.Time
+	createdAt time.Time
 }
 
 func NewConn(api *Client, handler Handler, logf func(string, ...any)) *Conn {
@@ -111,6 +120,9 @@ func (c *Conn) Run(ctx context.Context) {
 
 // endpoint asks for the connection's address.
 func (c *Conn) endpoint(ctx context.Context) (string, *clientConfig, bool, error) {
+	if c.api.tokens != nil {
+		return c.tokenSourceEndpoint(ctx)
+	}
 	body, _ := json.Marshal(map[string]string{"AppID": c.api.appID, "AppSecret": c.api.appSecret})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.api.domain+"/callback/ws/endpoint", bytes.NewReader(body))
 	if err != nil {
@@ -131,7 +143,7 @@ func (c *Conn) endpoint(ctx context.Context) (string, *clientConfig, bool, error
 			ClientConfig *clientConfig `json:"ClientConfig"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := decodeBoundedJSON(resp.Body, controlResponseLimit, &out); err != nil {
 		return "", nil, false, fmt.Errorf("endpoint: HTTP %d: %w", resp.StatusCode, err)
 	}
 	if out.Code != 0 || out.Data == nil || out.Data.URL == "" {
@@ -142,6 +154,53 @@ func (c *Conn) endpoint(ctx context.Context) (string, *clientConfig, bool, error
 	official := (c.api.domain == DomainFeishu || c.api.domain == DomainLark) &&
 		resp.Request.URL.String() == req.URL.String() && verifiedTLS(resp)
 	return out.Data.URL, out.Data.ClientConfig, official, nil
+}
+
+// tokenSourceEndpoint is the address the app's token source gives (NewWithTokens). It counts as the official endpoint's
+// only on the two clouds and only for a host of the app's own cloud (feishu.cn or larksuite.com, or a name under it):
+// the dial itself still has to be wss with a verified TLS peer on that host before callbacks are marked official. A
+// private deployment's, or another host's, never is.
+func (c *Conn) tokenSourceEndpoint(ctx context.Context) (string, *clientConfig, bool, error) {
+	raw, ping, err := c.api.tokens.Endpoint(ctx)
+	if err != nil {
+		return "", nil, false, err
+	}
+	if raw == "" {
+		return "", nil, false, &APIError{Op: "endpoint", Msg: "the token source answered no address"}
+	}
+	var cfg *clientConfig
+	if ping > 0 {
+		cfg = &clientConfig{PingInterval: int(ping / time.Second)}
+	}
+	return raw, cfg, cloudHost(c.api.domain, raw), nil
+}
+
+// cloudHost says whether raw's host is the cloud of domain's: feishu.cn for Feishu's open platform, larksuite.com for
+// Lark's, or a name under it. Any other domain (a private deployment) has none.
+func cloudHost(domain, raw string) bool {
+	cloud := platformCloud(domain)
+	if cloud == "" {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == cloud || strings.HasSuffix(host, "."+cloud)
+}
+
+// platformCloud is the cloud's own domain of one of the two open platforms, read from its constant (DomainFeishu,
+// DomainLark): the platform's host without its "open." label. "" for any other domain.
+func platformCloud(domain string) string {
+	if domain != DomainFeishu && domain != DomainLark {
+		return ""
+	}
+	u, err := url.Parse(domain)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimPrefix(strings.ToLower(u.Hostname()), "open.")
 }
 
 func verifiedTLS(resp *http.Response) bool {
@@ -191,6 +250,7 @@ func (c *Conn) once(ctx context.Context) error {
 	ws.SetReadLimit(16 << 20)
 	c.mu.Lock()
 	clear(c.parts) // a partial from a previous connection cannot inherit this connection's proof
+	c.partialBytes = 0
 	c.state.Connected, c.state.Since, c.state.Error = true, time.Now(), ""
 	c.mu.Unlock()
 	c.logf("feishu bot: connected")
@@ -210,7 +270,7 @@ func (c *Conn) once(ctx context.Context) error {
 	}
 	go func() {
 		for {
-			ping := &Frame{Service: int32(service), Method: frameControl, Headers: []Header{{"type", "ping"}}}
+			ping := &Frame{Service: int32(service), Method: frameControl, Headers: []Header{{Key: "type", Value: "ping"}}}
 			if err := write(ping); err != nil {
 				stop()
 				return
@@ -281,15 +341,25 @@ func (c *Conn) once(ctx context.Context) error {
 
 // data handles one data frame (or a part of one) and answers it.
 func (c *Conn) data(ctx context.Context, f *Frame, write func(*Frame) error) {
-	payload := f.Payload
-	if sum := f.headerInt("sum"); sum > 1 {
-		if payload = c.combine(ctx, f.Header("message_id"), sum, f.headerInt("seq"), payload); payload == nil {
-			return
-		}
-	}
 	typ := f.Header("type")
 	if typ != "event" && typ != "card" {
 		return
+	}
+	payload := f.Payload
+	if f.Header("sum") != "" {
+		sum, ok := f.HeaderInt("sum")
+		if !ok || sum < 1 {
+			return
+		}
+		if sum > 1 {
+			seq, ok := f.HeaderInt("seq")
+			if !ok {
+				return
+			}
+			if payload = c.combine(ctx, f.Header("message_id"), sum, seq, payload); payload == nil {
+				return
+			}
+		}
 	}
 	c.mu.Lock()
 	c.state.LastEvent = time.Now()
@@ -319,7 +389,7 @@ func (c *Conn) data(ctx context.Context, f *Frame, write func(*Frame) error) {
 		Data    []byte            `json:"data"`
 	}{code, nil, body})
 	out := *f
-	out.Headers = append(append([]Header{}, f.Headers...), Header{"biz_rt", strconv.FormatInt(time.Since(start).Milliseconds(), 10)})
+	out.Headers = append(append([]Header{}, f.Headers...), Header{Key: "biz_rt", Value: strconv.FormatInt(time.Since(start).Milliseconds(), 10)})
 	out.Payload = resp
 	if err := write(&out); err != nil {
 		c.logf("feishu bot: answer an event: %v", err)
@@ -327,49 +397,83 @@ func (c *Conn) data(ctx context.Context, f *Frame, write func(*Frame) error) {
 }
 
 // combine collects the parts of a split message; it returns the whole payload once every part is in.
-// The expiry clock restarts with every arriving part: a part proves the sender is still sending the
-// message, so a slow link must not discard a message whose parts arrive more than partsLifetime apart.
+// The idle clock restarts with every accepted part, so a slow link can cross partsLifetime. A hard
+// absolute age and per-message / aggregate budgets keep retransmissions from retaining state forever.
 func (c *Conn) combine(ctx context.Context, id string, sum, seq int, b []byte) []byte {
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if ctx.Err() != nil || seq < 0 || seq >= sum {
+	if ctx.Err() != nil || id == "" || sum < 2 || sum > maxParts || seq < 0 || seq >= sum {
 		return nil
 	}
-	p := c.parts[id]
-	if p == nil || len(p.bufs) != sum {
-		p = &partial{bufs: make([][]byte, sum)}
-		c.parts[id] = p
+	if p := c.parts[id]; p != nil && now.Sub(p.createdAt) > maxPartialAge {
+		c.dropPartial(id)
+		return nil
 	}
-	p.at = now
-	p.bufs[seq] = b
-	// Other messages' partials expire against the clock of their own last arriving part; the id a
-	// part just arrived for is live by definition and is deleted below when the message is complete.
 	for k, q := range c.parts {
-		if k != id && now.Sub(q.at) > partsLifetime {
-			delete(c.parts, k)
+		if k != id && (now.Sub(q.at) > partsLifetime || now.Sub(q.createdAt) > maxPartialAge) {
+			c.dropPartial(k)
 		}
 	}
-	var all []byte
+	if b == nil {
+		b = []byte{}
+	}
+	p := c.parts[id]
+	messageBytes := len(b)
+	if p != nil && len(p.bufs) == sum {
+		messageBytes = p.bytes - len(p.bufs[seq]) + len(b)
+	}
+	totalBytes := c.partialBytes + messageBytes
+	if p == nil {
+		totalBytes += len(id)
+	} else {
+		totalBytes -= p.bytes
+	}
+	if messageBytes > maxCombinedBytes {
+		c.dropPartial(id)
+		return nil
+	}
+	if totalBytes > maxPartialTotalBytes || p == nil && len(c.parts) >= maxPartialMessages {
+		return nil
+	}
+	if p == nil {
+		p = &partial{bufs: make([][]byte, sum), createdAt: now}
+		c.parts[id] = p
+	} else if len(p.bufs) != sum {
+		p.bufs = make([][]byte, sum)
+	}
+	p.at, p.bytes, p.bufs[seq] = now, messageBytes, b
+	c.partialBytes = totalBytes
 	for _, part := range p.bufs {
 		if part == nil {
 			return nil
 		}
+	}
+	all := make([]byte, 0, p.bytes)
+	for _, part := range p.bufs {
 		all = append(all, part...)
 	}
-	delete(c.parts, id)
+	c.dropPartial(id)
 	return all
 }
 
-// sweepParts drops partials whose last part arrived more than partsLifetime ago. The ping tick
-// calls it so abandoned partials are reaped even when no more split frames arrive.
+// dropPartial removes one entry and releases its exact share of the aggregate budget; c.mu is held.
+func (c *Conn) dropPartial(id string) {
+	if p := c.parts[id]; p != nil {
+		c.partialBytes -= p.bytes + len(id)
+		delete(c.parts, id)
+	}
+}
+
+// sweepParts drops partials whose last part arrived more than partsLifetime ago or whose absolute
+// age passed maxPartialAge. The ping tick calls it so abandoned partials are reaped with no data frames.
 func (c *Conn) sweepParts() {
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for k, p := range c.parts {
-		if now.Sub(p.at) > partsLifetime {
-			delete(c.parts, k)
+		if now.Sub(p.at) > partsLifetime || now.Sub(p.createdAt) > maxPartialAge {
+			c.dropPartial(k)
 		}
 	}
 }

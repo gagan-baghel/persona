@@ -14,9 +14,9 @@ describe("connPhase: what the pill says once the socket dropped", () => {
 
   it("titles and explanations like the app's", () => {
     expect(phaseTitle("no_network")).toBe("无网络连接");
-    expect(phaseTitle("restarting")).toBe("hub 正在更新…");
+    expect(phaseTitle("restarting")).toBe("Persona 服务器正在更新…");
     expect(phaseTitle("connecting")).toBe("连接中…");
-    expect(phaseTitle("unreachable")).toBe("无法连接 hub，正在重试…");
+    expect(phaseTitle("unreachable")).toBe("无法连接 Persona 服务器，正在重试…");
     expect(phaseExplanation("unreachable")).toContain("系统将持续自动重试");
   });
 });
@@ -59,7 +59,7 @@ describe("the dot and the sidebar's footer follow the same phase as the pill", (
   it("connStatus: the computers online, else the pill's words for no network and a restart", () => {
     expect(connStatus("online", 2, 3)).toContain("2");
     expect(connStatus("no_network", 2, 3)).toBe("无网络连接");
-    expect(connStatus("restarting", 2, 3)).toBe("hub 正在更新…");
+    expect(connStatus("restarting", 2, 3)).toBe("Persona 服务器正在更新…");
     expect(connStatus("connecting", 0, 0)).not.toBe(connStatus("unreachable", 0, 0));
   });
 });

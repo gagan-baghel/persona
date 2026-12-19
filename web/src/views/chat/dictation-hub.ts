@@ -1,5 +1,5 @@
 import { BASE } from "../../lib/base";
-import { getToken } from "../../lib/api";
+import { signSocketURL } from "../../lib/url-sign";
 import { joinTranscript, normalizeLanguage } from "./dictation-engine";
 
 export function downsampleToPcm16(input: Float32Array, inputRate: number, outputRate = 16000): Int16Array {
@@ -56,7 +56,7 @@ async function openMicrophone(): Promise<AudioInput> {
     await context.resume();
   } };
 }
-function socketURL(): string { const token = getToken(); return `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${BASE}/api/v1/assistant/dictation${token ? `?token=${encodeURIComponent(token)}` : ""}`; }
+function socketURL(): string { return `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${BASE}/api/v1/assistant/dictation`; }
 export class HubDictationSession {
   private audio?: AudioInput;
   private socket?: WebSocket;
@@ -73,7 +73,16 @@ export class HubDictationSession {
       const audio = await (this.options.openAudio ?? openMicrophone)();
       if (this.closed) { audio.close(); return; }
       this.audio = audio;
-      const ws = (this.options.createSocket ?? (() => new WebSocket(socketURL())))(); this.socket = ws;
+      let ws: WebSocket;
+      if (this.options.createSocket) {
+        ws = this.options.createSocket();
+      } else {
+        const signed = await signSocketURL(socketURL());
+        if (this.closed) return;
+        if (!signed) { this.fail("unavailable"); return; }
+        ws = new WebSocket(signed);
+      }
+      this.socket = ws;
       this.timer = setTimeout(() => this.fail("unavailable"), 8000);
       ws.onopen = () => ws.send(JSON.stringify({ type: "start", lang: normalizeLanguage(document.documentElement.lang) }));
       ws.onerror = () => this.fail("network");

@@ -18,6 +18,7 @@ type Entry struct {
 	Description string `json:"description,omitempty"`
 	Source      string `json:"source"`
 	Path        string `json:"-"`
+	Directory   string `json:"-"` // discovered directory, independent of the resolved instruction-file path
 }
 
 // Catalog deliberately distinguishes a bounded local inventory from a runtime's complete answer.

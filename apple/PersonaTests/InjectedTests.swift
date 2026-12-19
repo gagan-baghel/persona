@@ -18,6 +18,8 @@ struct InjectedTests {
             var expected: Injected?
         }
         var version: Int
+        /// In a split/ file: the cases.json cases its own cases replace (spec/fixtures/injected/README.md).
+        var replaces: [String]?
         var cases: [Case]
     }
 
@@ -39,13 +41,19 @@ struct InjectedTests {
         return it
     }
 
-    /// Every shared case: what the hub would send for it (fields left out are empty), or nothing.
+    /// Every shared case: what the hub would send for it (fields left out are empty), or nothing. A case reworded after
+    /// its shared copy froze comes from split/, in place of its namesake in cases.json.
     @Test func readsTheSharedFixturesLikeTheHub() throws {
-        let data = try Data(contentsOf: Self.repo.appending(path: "spec/fixtures/injected/cases.json"))
-        let fixtures = try JSONDecoder().decode(Fixtures.self, from: data)
+        let dir = Self.repo.appending(path: "spec/fixtures/injected")
+        let fixtures = try JSONDecoder().decode(Fixtures.self, from: Data(contentsOf: dir.appending(path: "cases.json")))
         #expect(fixtures.version == 1)
         #expect(fixtures.cases.count >= 10)
-        for c in fixtures.cases {
+        let splitFiles = try FileManager.default.contentsOfDirectory(at: dir.appending(path: "split"), includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+        let splits = try splitFiles.map { try JSONDecoder().decode(Fixtures.self, from: Data(contentsOf: $0)) }
+        let replaced = Set(splits.flatMap { $0.replaces ?? [] })
+        #expect(!replaced.isEmpty)
+        for c in fixtures.cases.filter({ !replaced.contains($0.name) }) + splits.flatMap(\.cases) {
             #expect(Injected.parse(c.input.text) == c.expected, "\(c.name)")
         }
     }
@@ -63,7 +71,7 @@ struct InjectedTests {
 
     @Test func theHubsMarkWinsAndTheUsersLinesStayTheirs() {
         var marked = user(1, "随便什么")
-        marked.injected = Injected(kind: "system", state: "lost_tasks", line: "node 重启过，后台任务停了")
+        marked.injected = Injected(kind: "system", state: "lost_tasks", line: "助手所在电脑上的 Persona 重启过，后台任务停了")
         #expect(Injected.of(marked)?.state == "lost_tasks")
         #expect(Injected.of(user(2, Self.notice))?.line == "任务「整理发布说明」做完了")
         // Sent from an app (it has the id the app sent it with): the user's, whatever it says.

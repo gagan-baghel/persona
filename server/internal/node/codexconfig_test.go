@@ -281,3 +281,41 @@ func TestCodexEffortReconciliationAndLocalDefault(t *testing.T) {
 		t.Fatalf("unexpected broken codex local default: %+v", broken)
 	}
 }
+
+func TestCodexTopLevelAndSetRespectMultilineValues(t *testing.T) {
+	in := "instructions = \"\"\"\n[not_a_table]\nmodel = \"inside-string\"\n\"\"\"\nmodel = \"gpt-old\"\n\n[profiles.fast]\nmodel = \"table-model\"\n"
+	vals := tomlTopLevel(in)
+	if vals["model"] != "gpt-old" {
+		t.Fatalf("tomlTopLevel misread model across multiline string: %v", vals)
+	}
+	if _, bogus := vals["instructions"]; bogus {
+		t.Fatalf("tomlTopLevel misreported multiline string as scalar: %v", vals)
+	}
+	got := tomlSet(in, "model", "gpt-new")
+	want := "instructions = \"\"\"\n[not_a_table]\nmodel = \"inside-string\"\n\"\"\"\nmodel = \"gpt-new\"\n\n[profiles.fast]\nmodel = \"table-model\"\n"
+	if got != want {
+		t.Fatalf("tomlSet corrupted multiline top-level config:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+
+	mlKey := "model = \"\"\"\ngpt-old\n\"\"\"\nhide_agent_reasoning = false\n"
+	if replaced := tomlSet(mlKey, "model", "gpt-new"); replaced != "model = \"gpt-new\"\nhide_agent_reasoning = false\n" {
+		t.Fatalf("tomlSet replacing multiline value left dangling lines:\n%s", replaced)
+	}
+	if removed := tomlSet(mlKey, "model", nil); removed != "hide_agent_reasoning = false\n" {
+		t.Fatalf("tomlSet removing multiline value left dangling lines:\n%s", removed)
+	}
+
+	// Empty single-line basic/literal strings remain valid scalars while triple-quoted strings do not.
+	if v, ok := tomlScalar(`""`); !ok || v != "" {
+		t.Fatalf("empty basic string scalar = (%v, %v)", v, ok)
+	}
+	if v, ok := tomlScalar(`''`); !ok || v != "" {
+		t.Fatalf("empty literal string scalar = (%v, %v)", v, ok)
+	}
+	if v, ok := tomlScalar(`"""hello"""`); ok {
+		t.Fatalf("triple basic string parsed as scalar %v", v)
+	}
+	if v, ok := tomlScalar(`'''hello'''`); ok {
+		t.Fatalf("triple literal string parsed as scalar %v", v)
+	}
+}

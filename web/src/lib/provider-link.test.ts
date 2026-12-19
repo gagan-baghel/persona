@@ -158,6 +158,7 @@ describe("a page opened with an import link", () => {
   it("keeps whatever else the fragment holds for whoever takes it, the link's text whole", () => {
     expect(takeImportLink(`${O}/settings?tab=models#token=jp_x&import=eyJr&v=1`)).toEqual({ text: `${O}/settings?tab=models#token=jp_x&import=eyJr&v=1`, rest: "/settings?tab=models&view=connections#token=jp_x" });
     expect(takeImportLink(`${O}/overview#import=eyJr&hubs=h1`)?.rest).toBe("/settings?tab=models&view=connections#hubs=h1");
+    expect(takeImportLink(`${O}/overview?safe_ui=1#import=eyJr&hubs=h1`)?.rest).toBe("/settings?tab=models&view=connections&safe_ui=1#hubs=h1");
   });
 
   it("leaves the address bar as the page starts, a sign-in link's token still there to sign in with", () => {

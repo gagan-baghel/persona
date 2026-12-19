@@ -437,7 +437,7 @@ it("keeps legacy reads visible but disables mutation without a hub acknowledgeme
   take().answer({ apps, manager: undefined }, 200, null);
   await flush();
   expect(list().textContent).toContain("org.example.editor");
-  expect(list().textContent).toContain("update the hub");
+  expect(list().textContent).toContain("update the Persona server");
   expect(buttons("Revoke", list()).every((row) => row.disabled)).toBe(true);
   click("Retry", list());
   take().answer({ apps });
@@ -479,5 +479,5 @@ it("retains approvals when the authoritative route rejects a stale owner before 
   await flush();
   expect(list().textContent).toContain("org.example.editor");
   expect(list().textContent).not.toContain("Saved approval removed");
-  expect(dialog().textContent).toContain("Refresh the machine page");
+  expect(dialog().textContent).toContain("Refresh the computer's page");
 });

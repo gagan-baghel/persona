@@ -23,7 +23,10 @@ Where they apply: requirements (the issue's acceptance criteria), development (t
 Common tasks work out of the box, with no setup, and the defaults suit most people.
 
 - A new install with only a hub paired can do the frequent tasks: chat with Persona, start an Agent, answer its question, approve a plan or tool.
-- A default is stable and fits in one plain sentence. It never changes silently between versions; a change is announced and the old behavior stays reachable.
+- A default is stable and fits in one plain sentence. An upgrade announcement is not consent. Follow
+  [Core UI governance](../architecture/core-ui-governance.md) for Core-owned experiences, not pages maintained by
+  plugins or extensions. New optional entries start `hidden`, never in More. Ordinary settings belong in their
+  category without changing behavior, adding badges or prompting people on the home screen.
 - A default the user already set elsewhere wins over a new built-in one (for example the permission mode in the computer's own Agent settings).
 
 **How to check**: the PR states the default in one plain sentence; the change works on a fresh install with untouched settings (screenshot or test on a clean profile / mock hub).
@@ -35,12 +38,68 @@ Complex capabilities sit behind settings or an advanced entry and open on reques
 - New advanced options default to off and live in Settings or an advanced group, not on the main chat or Agents screens.
 - Detail opens on request: tool execution stays one summary line (super rule 2); expert terms and raw values (model IDs, ports, paths, hub, node, MCP) appear only in the advanced area that needs them, or come with a plain explanation (`DESIGN_SYSTEM.md` section 5).
 - A new look is an opt-in style or theme color; the default style stays pixel-identical.
-- Web Labs is for temporary trials of real features or new implementations alongside the stable path. Each trial keeps
-  the stable default and a lossless rollback, with a linked issue to graduate or remove it. Shipped module switches
-  belong in Settings › General. Put permanent per-browser and advanced preferences in their owning category and keep
-  irreversible changes, internal debug controls and placeholder demos out of Labs. See [Labs](../web/web.md#labs).
+- Temporary UI trials live in Web Labs and follow the Labs lifecycle (dev, beta, stable: [feature channels](../architecture/feature-channels.md)) and preference placement rules in [Labs](../web/web.md#labs).
 
-**How to check**: with the feature off, before / after screenshots of the primary screens are identical; the PR names where the option lives and that it is off by default.
+### Settings Copy, Live Previews, and Habit-Changing Labs Guardrail
+
+Apply these rules across clients when adding or changing a switch or changing a familiar interaction.
+
+- **Visual and layout switches.** A switch that changes appearance, layout, motion or notification presentation must
+  show a live, labeled Before/After miniature next to the control. Render both states in code from the same sample
+  content using existing design tokens and reflect the user's selection immediately. Use zero static preview assets.
+  Load preview code and copy with Settings and add 0 B to the first-screen bundle. Support light and dark themes.
+  Show the state change without animation when web `prefers-reduced-motion` or native Reduce Motion is on.
+- **Behavior and policy switches.** Describe the user-visible effect in plain language in the title and description.
+  Say what happens when the switch is on, what happens when it is off, and which conditions must be met. Keep internal
+  runtime names and protocol codes in supporting detail, and spell out any unfamiliar abbreviations where they appear.
+- **Dependent switches.** Group dependent controls beside their prerequisite and indent child rows within the group.
+  When a prerequisite is off or unavailable, make the dependent control visibly inactive and show the reason beside
+  it. Name where to find a prerequisite that lives elsewhere. Let the full reason wrap at narrow widths and large
+  text sizes, and expose it to assistive technology.
+
+Put settings copy, preview labels, and Labs instructions in the `en`, `zh-Hans` and `ja` localization resources.
+Follow the [copy and localization rules](../protocol/i18n.md#copy-style).
+
+In the PR, show the preview updating in light, dark and reduced-motion modes. Compare first-screen byte totals with
+the same build settings in each locale. Review the on/off copy and confirm the prerequisite reason stays fully
+visible on a narrow screen when the dependent switch is inactive.
+
+#### Reversible rollout for existing UI interaction changes
+
+A significant change to a familiar action, a core task workflow, or the default presentation of information
+**must first ship behind a Labs switch**.
+
+- Changes to core task workflows.
+- Changes to habitual send or keyboard/shortcut gestures.
+- Changes to primary navigation flows.
+- Replacing an existing page with a new interaction paradigm.
+- Changing which information a primary view shows by default or where people look for it.
+
+Start with the familiar behavior as the default and require explicit opt-in. Name the affected screens, devices or
+accounts, when the trial takes effect, and how to restore the previous behavior with one switch. Switching back
+preserves saved data and drafts. Define exit criteria in the tracking issue and use evidence from actual use to
+confirm stability before considering a default change or switch removal. Keep a lossless opt-out if the default changes.
+Follow the [Labs lifecycle](../web/web.md#labs). Graduation may set an approved default for new users;
+an upgrade or rollout alone must never switch existing users: when such a change reaches stable, an existing assistant
+that never chose keeps the familiar behavior and Labs offers the new one. Choosing the beta or dev
+[feature channel](../architecture/feature-channels.md) counts as an explicit choice of the features at those stages.
+Preserve the distinction between no choice and an explicit choice in either direction.
+
+**Explicit exemptions (do not add toggles for these):**
+- **Bugfixes restoring prior commitments**: fixes that restore documented or tested behavior; the PR cites the original spec, test, or acceptance criterion.
+- **Data-integrity, permission, or security fixes**: must apply unconditionally to every path, including both sides of any active switch.
+- **Minor visual refinements**: polish that preserves interaction flows (still bound by `AppStyle`, theme colors, and `docs/design/DESIGN_SYSTEM.md`).
+- **Constraints locked by super rules**: behavior mandated by `docs/SUPER_RULES.md` Rules 2–5.
+
+**Super rules govern both paths:** any reversible switch—both its stable path and its experimental or switched path—must obey `docs/SUPER_RULES.md` Rules 2–5:
+- **Rule 2**: chat tool execution stays collapsed into one summary line by default on every client.
+- **Rule 3**: never retain legacy home layout switchers or read/migrate saved old-layout preferences.
+- **Rule 4**: restrain accumulating options and engineering jargon in everyday-facing interfaces.
+- **Rule 5**: preserve recoverable drafts, immediate local feedback, and lossless send/delivery reconciliation.
+
+In the PR, name the switch, where people find it, and its initial off state. Compare the affected primary screens
+before and after with the trial off. Verify opt-in and then switch back with existing data and drafts in place.
+Cite the applicable exemption when the change qualifies for one.
 
 ## 3. User control
 
@@ -92,8 +151,10 @@ Never leave the user waiting without feedback; make the work itself faster, not 
 
 - Show local feedback immediately, using local state before network work. A message starts as Sending and becomes
   Processing when the hub receives it, without waiting for scheduling, process startup or the model's first output.
-- Receipt is not delivery or execution. Reconcile optimistic state with authoritative outcomes; show queued work,
-  uncertain delivery and failure honestly, preserve recoverable input, and never retry an uncertain send as a new one.
+- Keep receipt, feedback and execution separate: reconcile optimistic state with authoritative outcomes; preserve
+  optimistic continuity across queue acceptance, server dequeue and transcript echo with exactly one owning surface at a
+  time (never clearing a queued message before its echo arrives); keep explicit withdrawal separate from server dequeue;
+  and never retry an uncertain send as a new one.
 - Measure the full path and remove avoidable waits without changing the user's model, permissions or answer quality.
 
 **How to check**: measure send-to-feedback and send-to-execution separately, before and after in an isolated environment.
@@ -111,6 +172,7 @@ Recent examples, so the principles are concrete. Numbers are issues and PRs in t
 | A manual rollback of an extension was reinstalled by auto-upgrade about a minute later (#1826); #1951 records the rolled-back version as skipped. | 3 User control | An undo or rollback the user made must stick; background automation never silently reverses it. |
 | A finished task's Agent opened from the iPhone showed "No Terminal" (#4328): the hub had closed its tab when the task was done, and the node closed any Persona tab left with a bare shell after ten minutes. #4754 stops the Agent and keeps its terminal, and a guard test pins every place that may close one. | 3 User control | Automation may stop work, but closing what the user may still want to see (a terminal, a tab) is the user's call. |
 | Agents started from the main chat always ran in "Ask every step", ignoring the permission mode the user had set in the computer's Agent settings (#3026); #3047 follows that setting. | 1 Defaults first, 4 Consistency | A built-in default must not override a choice the user already made, and the same start should behave the same from every entry point. |
+| A follow-up queued during an active turn vanished for 5–10s after leaving `Session.queued` while the runtime ran slow turn setup before echoing `client_msg_id` (#22388). | 7 Fast, local-first and stateful, 4 Consistency | Keep queue-to-turn handoff atomic with one owning surface per send, never settle local continuity on queue acceptance, and keep explicit withdrawal separate from implicit server dequeue. |
 
 ## How the principles enter the workflow
 

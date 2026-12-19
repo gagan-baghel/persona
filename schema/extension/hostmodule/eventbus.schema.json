@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eventbus.schema.json",
+  "title": "Durable extension event subscriptions",
+  "description": "The explicit opt-in for delivering one extension's events contribution durably (docs/extensions/hostmodule/eventbus.md). A subscription is off unless it says durable: true. Only the host's own event topics may be named in this version, and only the topics the contribution already subscribes to. Each subscription keeps its own delivery offset; the offsets are never one cursor shared by an extension or by several subscriptions. Nothing is recorded for a subscription that did not opt in.",
+  "x-side": "hub",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "subscriptions"],
+  "properties": {
+    "version": {
+      "const": 1,
+      "description": "The shape of this configuration."
+    },
+    "subscriptions": {
+      "type": "array",
+      "maxItems": 32,
+      "description": "One entry per events contribution that opted in. A contribution not listed keeps the live, non-durable behavior.",
+      "items": {"$ref": "#/$defs/Subscription"}
+    }
+  },
+  "$defs": {
+    "Subscription": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "durable"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "description": "The id of one of the extension's contributes.events entries."
+        },
+        "durable": {
+          "type": "boolean",
+          "default": false,
+          "description": "The opt-in. false (the default) keeps the live wire and writes nothing; true records each matching event for this subscription before the publisher returns."
+        },
+        "topics": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "maxItems": 13,
+          "description": "The host topics to deliver durably. Omitted, the contribution's whole subscribe list is used. A topic the contribution does not subscribe to is refused.",
+          "items": {"$ref": "#/$defs/Topic"}
+        },
+        "activation": {
+          "type": "string",
+          "default": "on_startup",
+          "enum": ["on_startup", "on_event"],
+          "description": "on_event lets a waiting event start the extension's idle process before delivery. on_startup (the default) keeps today's activation and only delivers to a process that is already running."
+        },
+        "queue": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096,
+          "default": 256,
+          "description": "How many events may wait for a slow subscriber. The oldest waiting event is dropped when it is full, and the subscriber is told with event.gap."
+        }
+      }
+    },
+    "Topic": {
+      "type": "string",
+      "description": "A topic of the host's own events (extension.EventTopics). Custom extension topics are not part of this version.",
+      "enum": [
+        "agent.changed",
+        "agent.finished",
+        "agent.needs_you",
+        "assistant.entries.changed",
+        "inbox.changed",
+        "kb.changed",
+        "kb.forgotten",
+        "lark.messages",
+        "leader.changed",
+        "leader.report",
+        "placement.pending",
+        "todo.changed",
+        "todo.decision"
+      ]
+    }
+  }
+}

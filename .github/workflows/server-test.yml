@@ -1,24 +1,49 @@
 name: Server CI
 on:
   workflow_call:
+    inputs:
+      tests:
+        description: 'Run the test shards; false runs only the build shard and the core-only install from packages'
+        type: boolean
+        default: true
   workflow_dispatch:
+    inputs:
+      tests:
+        description: 'Run the test shards; false runs only the build shard and the core-only install from packages'
+        type: boolean
+        default: true
 permissions:
   contents: read
+# The compile-only runs (CI's routine dispatch, tests: false) have a group of their own, so one never cancels a run with
+# the test shards, such as the daily one release selection needs (#28208).
 concurrency:
-  group: server-${{ github.repository }}-${{ github.ref_name }}-server
+  group: server-${{ github.repository }}-${{ github.ref_name }}-server${{ !inputs.tests && '-build' || '' }}
   cancel-in-progress: true
 jobs:
   server:
     name: Server ${{ matrix.shard }}
+    if: inputs.tests
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # managers and core-managers were cancelled at 20 minutes in every run, so how long they take was never measured;
+    # 60, as the compile-only job (#28119).
+    timeout-minutes: ${{ (matrix.shard == 'managers' || matrix.shard == 'core-managers') && 60 || 20 }}
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
         shard: [node, managers, other, build, core-node, core-managers, core-other]
+        include:
+          - shard: managers
+            recovery-drill: TestReferenceHubBuiltinSplitTableCutover/committed_restore_starts_previous_program
+          - shard: core-managers
+            recovery-drill: TestReferenceHubBuiltinSplitTableCutover/committed_restore_starts_previous_program
+          - shard: other
+            recovery-drill: TestReferenceStandaloneManagerSplitTableRecovery/post_commit_startup_failure
+          - shard: core-other
+            recovery-drill: TestReferenceStandaloneManagerSplitTableRecovery/post_commit_startup_failure
     env:
       CI_SERVER_SHARD: ${{ matrix.shard }}
+      CI_RECOVERY_DRILL: ${{ matrix.recovery-drill }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,7 +88,96 @@ jobs:
             fi
             sudo apparmor_parser -r "${profiles[0]}"
           fi
+      - name: Install PostgreSQL 18 client tools
+        if: env.CI_RECOVERY_DRILL != ''
+        shell: bash
+        run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-client-18
+          pg_bin=/usr/lib/postgresql/18/bin
+          "$pg_bin/pg_dump" --version
+          "$pg_bin/pg_restore" --version
+          printf '%s\n' "$pg_bin" >> "$GITHUB_PATH"
+      - name: Cache standalone extension dependencies for offline tests
+        if: matrix.shard == 'build' || matrix.shard == 'other' || matrix.shard == 'core-other'
+        run: bash scripts/ci/cache-extension-deps.sh
       - name: Server checks
+        shell: bash
+        run: |
+          if [ -z "$CI_RECOVERY_DRILL" ]; then
+            exec scripts/ci/server.sh "$CI_SERVER_SHARD"
+          fi
+          log=$(mktemp "$RUNNER_TEMP/recovery-drill.XXXXXX")
+          trap 'rm -f "$log"' EXIT
+          scripts/ci/server.sh "$CI_SERVER_SHARD" | tee "$log"
+          drill=${CI_RECOVERY_DRILL%%/*}
+          # Go can report a passing parent when one of its recovery subtests skips.
+          if grep -Eq "^[[:blank:]]*--- SKIP: ${drill}[[:blank:]/]" "$log"; then
+            echo "::error::Recovery drill $drill or one of its subtests was skipped"
+            exit 1
+          fi
+          if ! grep -Eq "^[[:blank:]]*--- PASS: $CI_RECOVERY_DRILL " "$log"; then
+            echo "::error::Recovery drill $CI_RECOVERY_DRILL did not report a pass"
+            exit 1
+          fi
+      - name: Save shard Go caches
+        if: success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  # CI's routine dispatch passes tests: false (ci.yml's server_tests): the server's compile checks still run every time
+  # (the build shard: Windows build and vet, the build-tags programs, a build without each module, the core-only hub
+  # smoke and the sample extensions) with the core-only install from packages, and no test shard. The test shards run
+  # on a direct dispatch of this workflow (tests defaults to true) or with ci.yml's server_tests.
+  build:
+    name: Server ${{ matrix.shard }} (no tests)
+    if: ${{ !inputs.tests }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: [build, core-other]
+    env:
+      CI_SERVER_SHARD: ${{ matrix.shard }}
+      CI_SERVER_TESTS: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      # Its own cache (server-go-build-v1-…): saved below from a main dispatch, never under the test shards' key, so the two
+      # jobs never save one key twice (scripts/ci/test_shards.py); the test shards' entries are a fallback.
+      - name: Restore shard Go caches
+        id: go-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: server-go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.shard }}-${{ hashFiles('server/go.sum', 'sdk/go/go.sum') }}-${{ hashFiles('server/**/*.go', 'sdk/go/**/*.go') }}
+          restore-keys: |
+            server-go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.shard }}-${{ hashFiles('server/go.sum', 'sdk/go/go.sum') }}-
+            server-go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.shard }}-
+            server-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.shard }}-
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.shard == 'core-other'
+        with:
+          bun-version: '1.4.2'
+      - name: Cache standalone extension dependencies for offline tests
+        if: matrix.shard == 'build'
+        run: bash scripts/ci/cache-extension-deps.sh
+      - name: Server checks
+        shell: bash
         run: scripts/ci/server.sh "$CI_SERVER_SHARD"
       - name: Save shard Go caches
         if: success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'

@@ -63,7 +63,7 @@ vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<
 vi.mock("../../lib/router", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/router")>(), useRoute: () => ({ name: "persona" }) }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
 
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { initI18n } = await import("../../i18n");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -360,7 +360,7 @@ describe("in-place bubble editing (#18238)", () => {
     const editMenuItem = menuItems.find((el) => el.textContent?.includes("编辑") && !el.textContent?.includes("编辑并重发"));
     expect(editMenuItem).toBeDefined();
     expect(editMenuItem?.disabled).toBe(true);
-    expect(editMenuItem?.textContent).toContain("工作中");
+    expect(editMenuItem?.textContent).toContain("进行中");
   });
 
   it("supports ↑ in empty composer to open in-place editor on the last editable Assistant message", async () => {
@@ -404,6 +404,132 @@ describe("in-place bubble editing (#18238)", () => {
       edit_group_id: "bg_1",
       reuse_images_from_item_id: "u1#0",
     });
+  });
+
+  it("enables Edit, Rewind to here, and ↑ quick edit on an idle (offline) Assistant conversation (#22457)", async () => {
+    captured.session = {
+      ...captured.session,
+      assistant: true,
+      status: "offline",
+      state: "offline",
+      view: { phase: "idle", reason: { kind: "not_running" }, rank: 42 },
+      capabilities: { read: true, send: true, rewind: true, rewind_code: false, edit_in_place: true },
+    };
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+
+    // Long-press / context menu on user bubble shows both "编辑" and "回退到这里" enabled (never "未运行").
+    const firstBubble = host.querySelectorAll("[data-user-bubble]")[0]!;
+    act(() => void firstBubble.querySelector("[data-hit-target]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
+    await flush();
+    const menuItems = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    const editItem = menuItems.find((el) => el.textContent?.includes("编辑") && !el.textContent?.includes("编辑并重发"));
+    const rewindItem = menuItems.find((el) => el.textContent?.includes("回退到这里"));
+    expect(editItem).toBeDefined();
+    expect(editItem?.disabled).toBe(false);
+    expect(editItem?.textContent).not.toContain("未运行");
+    expect(rewindItem).toBeDefined();
+    expect(rewindItem?.disabled).toBe(false);
+    expect(rewindItem?.textContent).not.toContain("未运行");
+
+    // Clicking "编辑" in the menu opens the inline editor and submits rewind + resend.
+    act(() => editItem!.click());
+    await flush();
+    expect(editTextarea()?.value).toBe("Plan a 2-day Osaka trip");
+    setInputValue(editTextarea()!, "Plan a 3-day Kobe trip");
+    act(() => buttonByText("发送")!.click());
+    await flush();
+    expect(rewinds()).toHaveLength(1);
+    expect(messages()).toHaveLength(1);
+    expect(JSON.parse(String(messages()[0][1].body))).toMatchObject({
+      text: "Plan a 3-day Kobe trip",
+      edit_group_id: "bg_1",
+    });
+  });
+
+  const offlineAssistant = (): Session => ({
+    ...captured.session,
+    assistant: true,
+    status: "offline",
+    state: "offline",
+    view: { phase: "idle", reason: { kind: "not_running" }, rank: 42 },
+    capabilities: { read: true, send: true, rewind: true, rewind_code: false, edit_in_place: true },
+  });
+
+  it("supports ↑ quick edit on an offline Assistant conversation (#22457)", async () => {
+    captured.session = offlineAssistant();
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+
+    // ↑ in empty composer opens inline editor on the last message while offline.
+    const box = composerTextarea()!;
+    act(() => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })));
+    await flush();
+    expect(editTextarea()?.value).toBe("Add dinner spots");
+    act(() => buttonByText("取消")!.click());
+    await flush();
+  });
+
+  // One case per state: each re-render and menu round takes a few flushes, about 0.6 s on Windows, where every 0 ms
+  // timer waits for the system's ~15 ms tick; the eight rounds in one case took it past the 5 s limit there (#32593).
+  it.each<[string, Partial<Session>, string]>([
+    ["busy", { state: "working", status: "working", view: { phase: "working", reason: { kind: "turn" }, rank: 30 } }, "进行中"],
+    ["starting", { starting: true }, "进行中"],
+    ["waiting on a terminal dialog", { state: "needs_you", status: "blocked", view: { phase: "needs_you", reason: { kind: "terminal_dialog" }, rank: 11 } }, "需要你"],
+    ["holding a pending interaction", { pending_interactions: 1 }, "需要你"],
+    ["holding a queued message", { queued: ["queued next"] }, "排队中"],
+    ["holding pending input", { pending_input: true }, "排队中"],
+    ["holding an undelivered message", { undelivered: [{ id: "u9", text: "queued", state: "waiting", reason: "queued", at: "2026-12-04T00:00:00Z" }] }, "排队中"],
+    ["switching", { switching: true }, "切换中"],
+  ])("disables Edit and Rewind to here when an offline Assistant conversation turns %s (#22457)", async (_, patch, expectedHint) => {
+    const offline = offlineAssistant();
+    captured.session = offline;
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+
+    captured.session = { ...offline, ...patch };
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+    const bubble = host.querySelectorAll("[data-user-bubble]")[0]!;
+    act(() => void bubble.querySelector("[data-hit-target]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
+    await flush();
+    const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    const editItem = items.find((el) => el.textContent?.includes("编辑") && !el.textContent?.includes("编辑并重发"));
+    const rewindItem = items.find((el) => el.textContent?.includes("回退到这里"));
+    expect(editItem?.disabled).toBe(true);
+    expect(editItem?.textContent).toContain(expectedHint);
+    expect(rewindItem?.disabled).toBe(true);
+    expect(rewindItem?.textContent).toContain(expectedHint);
+    act(() => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    await flush();
+  });
+
+  it("keeps Edit and Rewind to here disabled with Not running on an offline regular Agent session (#22457)", async () => {
+    captured.session = {
+      machine_id: "hub",
+      session_id: "c1",
+      title: "Agent",
+      cwd: "/code",
+      status: "offline",
+      state: "offline",
+      view: { phase: "idle", reason: { kind: "not_running" }, rank: 42 },
+      assistant: false,
+      agent: "claude",
+      capabilities: { read: true, send: true, rewind: true, rewind_code: true, edit_in_place: true },
+    };
+    act(() => root.render(<ChatView mid="hub" sid="c1" />));
+    await flush();
+
+    const bubble = host.querySelectorAll("[data-user-bubble]")[0]!;
+    act(() => void bubble.querySelector("[data-hit-target]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
+    await flush();
+    const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    const editItem = items.find((el) => el.textContent?.includes("编辑") && !el.textContent?.includes("编辑并重发"));
+    const rewindItem = items.find((el) => el.textContent?.includes("回退到这里"));
+    expect(editItem?.disabled).toBe(true);
+    expect(editItem?.textContent).toContain("未运行");
+    expect(rewindItem?.disabled).toBe(true);
+    expect(rewindItem?.textContent).toContain("未运行");
   });
 });
 
@@ -523,6 +649,9 @@ describe("read-only collapsed history branches (#18238)", () => {
           anchor_item_id: "a1#0",
           replaced_item_id: "u2_old#0",
           version_index: 1,
+          // The hub counts a rewound tail with the current conversation, before any replacement (#24122).
+          total: 2,
+          return_version_index: 2,
           kind: "rewind",
           source: "hub",
           read_only: true,

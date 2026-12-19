@@ -8,11 +8,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // ErrTodoStateConflict means the to-do, its supervision round, or its repository associations changed after the
 // caller read them. The caller must read again before attempting a new transition.
 var ErrTodoStateConflict = errors.New("todo state changed")
+
+// ErrTodoWorkspaceReclaiming is retryable once the Node accounts for its cleanup attempt.
+var ErrTodoWorkspaceReclaiming = fmt.Errorf("%w: workspace cleanup is in progress", ErrTodoStateConflict)
 
 // ErrTodoRunChanged identifies a dispatch that belongs to an obsolete execution attempt.
 var ErrTodoRunChanged = fmt.Errorf("%w: execution run changed", ErrTodoStateConflict)
@@ -67,10 +71,12 @@ const todoStateBasis = `jsonb_build_array(
 		CASE WHEN t.done_by IN ('auto', 'review') THEN COALESCE(t.seen_at >= t.done_at, false) END,
 		t.done_by = 'review' AND COALESCE(s.state, '') = 'cancelled'),
 	jsonb_build_array(extract(epoch FROM t.done_at), t.start_error <> '', extract(epoch FROM t.reopened_at),
-		s.state, s.round, s.reviews->-1->'at', s.reviews->-1->'owner_response_at',
-		s.reviews->-1->'recheck_at', s.reviews->-1->'hold_released', s.reviews->-1->'park_ended_at',
-		s.reviews->-1->'restate_at', s.waits->'work')
+		s.state, s.round, last_review.value->'at', last_review.value->'owner_response_at',
+		last_review.value->'recheck_at', last_review.value->'hold_released', last_review.value->'park_ended_at',
+		last_review.value->'restate_at', s.waits->'work')
 )`
+
+const todoStateLastReview = `CROSS JOIN LATERAL (SELECT s.reviews->-1 AS value OFFSET 0) last_review`
 
 // ReadTodoState reads the canonical axes, their optimistic guard, and the legacy facts needed to derive missing axes.
 func (d *DB) ReadTodoState(ctx context.Context, id string) (TodoStateRow, error) {
@@ -108,12 +114,13 @@ const todoStateSelect = `SELECT t.id, t.xmin::text, t.state_revision, COALESCE(s
 		COALESCE(t.execution_wait_source, ''), COALESCE(t.execution_wait_ref, ''),
 		COALESCE(t.execution_wake, ''), t.execution_wake_at, t.reopen_epoch, t.run_epoch,
 		t.done_at, t.someday_until, t.seen_at, t.reopened_at, t.done_by, t.done_reason, t.start_error,
-		t.auto_seen_undone, t.updated_at, COALESCE(s.state, ''), s.reviews->-1, s.waits,
+		t.auto_seen_undone, t.updated_at, COALESCE(s.state, ''), last_review.value, s.waits,
 		CASE WHEN s.state = 'needs_user' AND t.state_legacy_basis->1 IS DISTINCT FROM basis.value->1
 			THEN (SELECT value->t.id FROM settings WHERE key = 'assistant.acceptance') END
 	FROM todos t
 	LEFT JOIN todo_supervision s ON s.todo_id = t.id
 	LEFT JOIN todo_repository_sets r ON r.todo_id = t.id
+	` + todoStateLastReview + `
 	CROSS JOIN LATERAL (SELECT ` + todoStateBasis + ` AS value) basis`
 
 func queryTodoState(ctx context.Context, q queryRower, id string) (TodoStateRow, error) {
@@ -167,6 +174,18 @@ func WriteTodoStateTx(ctx context.Context, tx pgx.Tx, prior TodoStateRow, next T
 	if err := lockTodoState(ctx, tx, prior); err != nil {
 		return err
 	}
+	if prior.Legacy.DoneAt != nil && projection.Todo.DoneAt == nil {
+		// Reclaim claims are installed under the same todo row lock. Keep a
+		// task closed until the Node accounts for an in-flight removal.
+		var reclaiming bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM task_workspace_operations
+			WHERE todo_id=$1 AND record ? 'reclaim_claim')`, prior.id).Scan(&reclaiming); err != nil {
+			return err
+		}
+		if reclaiming {
+			return ErrTodoWorkspaceReclaiming
+		}
+	}
 	if ledger := projection.Supervision; ledger != nil {
 		if ledger.TodoID != prior.id {
 			return errors.New("todo supervision belongs to a different todo")
@@ -196,13 +215,19 @@ func WriteTodoStateTx(ctx context.Context, tx pgx.Tx, prior TodoStateRow, next T
 		seen_at = $19, reopened_at = $20, auto_seen_undone = $21, updated_at = $22,
 		state_revision = state_revision + 1,
 		state_legacy_basis = (SELECT `+todoStateBasis+`
-			FROM projection t LEFT JOIN todo_supervision s ON s.todo_id = t.id)
+			FROM projection t LEFT JOIN todo_supervision s ON s.todo_id = t.id
+			`+todoStateLastReview+`)
 	WHERE id = $1`, prior.id, next.Lifecycle, next.CloseReason, next.ExecutionState, next.AskID,
 		next.WaitActor, next.CanWait, next.WaitSource, next.WaitReference, next.Wake, next.WakeAt,
 		next.ReopenEpoch, next.RunEpoch, legacy.DoneAt, legacy.DoneBy, legacy.DoneReason, legacy.StartError,
 		legacy.SomedayUntil, legacy.SeenAt, legacy.ReopenedAt, legacy.AutoSeenUndone, legacy.UpdatedAt)
 	if err != nil {
 		return err
+	}
+	if (prior.Legacy.DoneAt == nil) != (legacy.DoneAt == nil) || projection.Supervision != nil {
+		if err := projectMatterReviewTx(ctx, tx, prior.id, legacy.DoneAt != nil, projection.Supervision); err != nil {
+			return err
+		}
 	}
 	if legacy.DoneBy == DoneByCancelled && prior.Legacy.DoneBy != DoneByCancelled ||
 		next.Lifecycle == "cancelled" && prior.State.Lifecycle != "cancelled" ||
@@ -336,10 +361,7 @@ func (e todoStateEdit) completed() bool {
 }
 
 // TodoRun identifies the to-do round and execution attempt a caller observed before starting work.
-type TodoRun struct {
-	ReopenEpoch int64 `json:"reopen_epoch"`
-	RunEpoch    int64 `json:"run_epoch"`
-}
+type TodoRun = assistantwire.TodoRun
 
 func (e todoStateEdit) run() TodoRun {
 	return TodoRun{ReopenEpoch: e.record.ReopenEpoch, RunEpoch: e.record.RunEpoch}
@@ -429,4 +451,27 @@ func (d *DB) StartTodoWork(ctx context.Context, id string) error {
 		}
 		return edit.write(ctx, tx, TodoStateRecord{ExecutionState: "running"}, "", TodoStateProjection{Todo: edit.row.Legacy})
 	})
+}
+
+// SettleTodoWork records that the observed attempt stopped while its to-do is still open.
+// A pending decision, review or wait keeps its own execution state.
+func (d *DB) SettleTodoWork(ctx context.Context, id string, expected *TodoRun) (changed bool, err error) {
+	err = d.Transaction(ctx, func(tx pgx.Tx) error {
+		_, edit, err := lockTodoStateEdit(ctx, tx, id, d.todoState)
+		if err != nil {
+			return err
+		}
+		if err := edit.checkRun(expected); err != nil {
+			return err
+		}
+		if edit.completed() || edit.record.ExecutionState != "running" {
+			return nil
+		}
+		if err := edit.write(ctx, tx, TodoStateRecord{ExecutionState: "idle"}, "", TodoStateProjection{Todo: edit.row.Legacy}); err != nil {
+			return err
+		}
+		changed = true
+		return nil
+	})
+	return changed && err == nil, err
 }

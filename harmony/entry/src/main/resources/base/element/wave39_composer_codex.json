@@ -1,0 +1,40 @@
+{
+  "string": [
+    {
+      "name": "composer_paste_action",
+      "value": "Paste"
+    },
+    {
+      "name": "composer_compaction_running",
+      "value": "Compacting Context…"
+    },
+    {
+      "name": "composer_compaction_done",
+      "value": "Context compacted"
+    },
+    {
+      "name": "composer_compaction_failed",
+      "value": "Compacting failed: {error}"
+    },
+    {
+      "name": "compaction_unknown_error",
+      "value": "Unknown error"
+    },
+    {
+      "name": "codex_first_message_placeholder",
+      "value": "Write Codex's first message on {computer}"
+    },
+    {
+      "name": "codex_waiting_empty_title",
+      "value": "Codex is waiting on {computer}"
+    },
+    {
+      "name": "codex_waiting_empty_hint",
+      "value": "Send the first message here, or type in its terminal — the thread follows automatically."
+    },
+    {
+      "name": "codex_waiting_computer_fallback",
+      "value": "this computer"
+    }
+  ]
+}

@@ -137,6 +137,8 @@ describe("agendaRows", () => {
       task({ id: "inbox", title: "Inbox sweep", repeat: "interval", every_minutes: 60, last_run: iso(1, 8), next_run: iso(1, 9) }),
       task({ id: "off", title: "Off one", enabled: false, next_run: iso(1, 12) }),
     ];
+    const pending = task({ id: "running", title: "In progress", last_phase_at: iso(1, 8), last_phase: "running" });
+    expect(agendaRows(today, [], [pending], now).find((r) => r.kind === "routine")?.phase).toBe("running");
     expect(agendaRows(today, todos, tasks, now).map((r) => r.title)).toEqual(["Renew TLS", "Morning brief", "Weekly", "1:1", "Evening review"]);
     expect(agendaRows(today, todos, [task({ id: "b", title: "B", last_run: iso(1, 3), last_status: "failed" })], now).find((r) => r.kind === "routine")?.ran).toBe("failed");
   });

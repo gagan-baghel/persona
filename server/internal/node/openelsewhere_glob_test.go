@@ -42,7 +42,7 @@ func TestLiveClaudesLiteralConfigDir(t *testing.T) {
 	const (
 		id         = "0bd545f1-681d-4d98-bf5a-eb7c1251a0f0"
 		siblingID  = "2e2f25fd-6a4c-4ebb-8615-788af4aaa7e2"
-		siblingPID = 999999 // deterministic and not a live process; it must never be deduplicated with the real PID
+		siblingPID = deadPID // deterministic and not a live process; it must never be deduplicated with the real PID
 	)
 	for _, name := range []string{"claude[work", "claude[work]", "claude-work"} {
 		t.Run(name, func(t *testing.T) {

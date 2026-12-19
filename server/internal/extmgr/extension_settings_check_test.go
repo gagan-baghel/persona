@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/egress"
 	pserve "github.com/nwverse/persona/server/internal/extension/serve"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -134,40 +136,72 @@ func TestSettingsCheckRoutes(t *testing.T) {
 		hp := h.extensions.get("example-gateway")
 		return hp != nil && hp.proc != nil && hp.proc.Ready()
 	})
-	put := func(value string) (int, map[string]any) {
+	put := func(t *testing.T, value string, lang i18n.Lang) (int, map[string]any) {
 		b, _ := json.Marshal(map[string]string{"value": value})
-		return call(t, mux, "PUT", "/api/v1/extensions/example-gateway/-/secrets/key", master, string(b))
-	}
-	key := "ag-echo-key-0123456789-zyxw"
-	code, out := put(key)
-	msg, _ := out["error"].(string)
-	if code != 400 || out["code"] != "check_failed" || !strings.Contains(msg, "网关不认这把 Key") {
-		t.Fatalf("refused: %d %v", code, out)
-	}
-	for _, part := range []string{key, key[:10], key[len(key)-8:]} {
-		if strings.Contains(msg, part) {
-			t.Fatalf("the refusal quotes the key (%q): %q", part, msg)
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/extensions/example-gateway/-/secrets/key", bytes.NewReader(b))
+		if lang != "" {
+			req.Header.Set("Accept-Language", string(lang))
 		}
+		return callReq(t, mux, req, master)
+	}
+	const key = "ag-echo-key-0123456789-zyxw"
+	for _, tt := range []struct {
+		name string
+		lang i18n.Lang
+	}{
+		{name: "legacy"},
+		{name: "with_language", lang: i18n.En},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			code, out := put(t, key, tt.lang)
+			msg, _ := out["error"].(string)
+			_, hasDetail := out["detail"]
+			if code != http.StatusBadRequest || out["code"] != "check_failed" || !strings.Contains(msg, "网关不认这把 Key") || hasDetail {
+				t.Fatalf("refused: %d %v", code, out)
+			}
+			for _, part := range []string{key, key[:10], key[len(key)-8:]} {
+				if strings.Contains(msg, part) {
+					t.Fatalf("the refusal quotes the key (%q): %q", part, msg)
+				}
+			}
+		})
 	}
 	if set := h.extensions.reg.SecretsSet(context.Background(), h.extensions.reg.Get("example-gateway")); set["key"] {
 		t.Fatal("a refused key was saved")
 	}
-	if code, out := put("ag-boom-key-0123456789"); code != 400 || strings.Contains(fmt.Sprint(out), "ag-boom-key-0123456789") {
+	if code, out := put(t, "ag-boom-key-0123456789", ""); code != 400 || strings.Contains(fmt.Sprint(out), "ag-boom-key-0123456789") {
 		t.Fatalf("an RPC error quoting the key: %d %v", code, out)
 	}
-	if code, out := put("ag-slow-key-0123456789"); code != 400 || out["code"] != "check_failed" {
+	if code, out := put(t, "ag-slow-key-0123456789", ""); code != 400 || out["code"] != "check_failed" {
 		t.Fatalf("no answer in time: %d %v", code, out)
 	}
-	if code, out := put("ag-good-key-0123456789-7f3a"); code != 200 {
+	if code, out := put(t, "ag-good-key-0123456789-7f3a", ""); code != 200 {
 		t.Fatalf("a key that works: %d %v", code, out)
 	} else if s := fmt.Sprint(out["secrets"]); !strings.Contains(s, "hint:7f3a") || strings.Contains(s, "ag-good") {
 		t.Fatalf("shown by its last four characters only: %s", s)
 	}
-	// Six checks a minute (four so far): the next two reach it, the one after is refused before it.
-	put("ag-good-key-0123456789-0001")
-	put("ag-good-key-0123456789-0002")
-	if code, out := put("ag-good-key-0123456789-0003"); code != 429 || out["code"] != "check_rate_limited" {
+	// Six checks a minute (five so far). The next reaches the extension, then the limiter refuses the seventh.
+	put(t, "ag-good-key-0123456789-0001", "")
+	if code, out := put(t, "ag-good-key-0123456789-0002", ""); code != 429 || out["code"] != "check_rate_limited" {
 		t.Fatalf("too many checks: %d %v", code, out)
+	}
+}
+
+func TestSettingsCheckNotRunningWithLanguage(t *testing.T) {
+	h, _ := extensionTestHub(t)
+	const id = "example-config"
+	m := &extension.Manifest{ID: id, Name: "Example Config", Version: "1.0.0", SettingsCheck: true,
+		Configuration: json.RawMessage(`{"type":"object","properties":{"label":{"type":"string"}}}`)}
+	if err := h.extensions.reg.AddBuiltin(m, "", false); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/extensions/"+id+"/-/config", strings.NewReader(`{"config":{"label":"Example"}}`))
+	req.Header.Set("Accept-Language", string(i18n.En))
+	code, out := callReq(t, h.routes(), req, h.cfg.Token)
+	want := i18n.T(h.userLang(), "hub-extension_settings.check_not_running")
+	_, hasDetail := out["detail"]
+	if code != http.StatusBadRequest || out["code"] != "check_failed" || out["error"] != want || hasDetail {
+		t.Fatalf("disabled extension: HTTP %d %v, want error %q", code, out, want)
 	}
 }
 
@@ -215,7 +249,7 @@ func TestExtensionConfigHTTPChecksRevisionAtCommit(t *testing.T) {
 	}
 	pending := make(chan response, 1)
 	go func() {
-		code, body := call(t, mux, http.MethodPut, path+"config", first, change(`{"second":"paused"}`))
+		code, body := call(t, mux, http.MethodPut, path+"config", first, `{"config":{"second":"paused"}}`)
 		pending <- response{code, body}
 	}()
 	select {

@@ -1,0 +1,1 @@
+Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests.

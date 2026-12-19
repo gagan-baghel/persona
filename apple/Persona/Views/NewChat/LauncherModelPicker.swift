@@ -2,9 +2,14 @@ import SwiftUI
 import PersonaWire
 
 /// New Agent's model: the launcher's list (`LauncherModels`) and what is picked from it. Picking nothing ("") is the
-/// default — what the launcher runs, or Model Settings › New Agent's model when that applies — and sends no model. An ID
-/// the list doesn't have can be typed (#1644, Claude Code and Codex take any `--model`): it stays picked and goes as it is.
+/// default — what the launcher runs, or Model Settings › New Agent's model when that applies — and sends no model.
+/// A concrete model marked `default` by the launcher stays selectable so the user can pin it explicitly without
+/// drifting when the launcher's default changes (#18912). An ID the list doesn't have can be typed (#1644, Claude Code
+/// and Codex take any `--model`): it stays picked and goes as it is.
 nonisolated struct LauncherModelChoice: Equatable {
+    /// The synthetic catalog entry that stands for following the launcher's own default (e.g. Claude Code's `default`).
+    static let defaultModelID = "default"
+
     var list: LauncherModels
     /// The picked model's id; "": the default.
     var picked = ""
@@ -12,7 +17,7 @@ nonisolated struct LauncherModelChoice: Equatable {
     var configured = ""
     /// How Default's line names [configured]: Model Settings (New Agent), Inherited (Model Settings itself, where empty inherits).
     var configuredLabel = String(localized: "Model Settings [Launcher Model Picker 8cbcf7]")
-    /// An Agent preset explicitly chose the list's default model: send its id instead of following Model Settings.
+    /// An Agent preset explicitly chose the synthetic `default` alias: send it instead of collapsing to nil.
     var presetDefault = false
     /// The launcher New Agent will actually start. A shared settings picker leaves this nil.
     var startLauncher: Launcher? = nil
@@ -42,10 +47,21 @@ nonisolated struct LauncherModelChoice: Equatable {
         guard list.locked != nil else { return false }
         return startLauncher?.startsOmp == true ? startsInOmpModelHost : offersModels
     }
-    /// The model the agent runs when it is given none.
-    var defaultModel: AgentModel? { list.models.first(where: \.isDefault) }
-    /// What can be picked besides the default: the agent's own models, then the IDs typed before.
-    var choices: [AgentModel] { list.models.filter { !$0.isDefault } }
+    /// The model the agent runs when it is given none: prefers a concrete default model when the synthetic `default`
+    /// placeholder has no resolved model, otherwise the first entry marked `default`.
+    var defaultModel: AgentModel? {
+        list.models.first { $0.isDefault && ($0.id != Self.defaultModelID || $0.resolved != nil) }
+            ?? list.models.first(where: \.isDefault)
+    }
+    /// Concrete models that can be pinned: the agent's own models (including its current default when it has a concrete
+    /// ID rather than the synthetic `default` placeholder), then the IDs typed before.
+    var choices: [AgentModel] { list.models.filter { $0.id != Self.defaultModelID } }
+    /// Whether the catalog lists any concrete non-custom model (beyond the synthetic `default` placeholder).
+    var hasCatalogModels: Bool { choices.contains { !$0.custom } }
+    /// Whether a listed concrete model is the launcher's current default (shown with a badge in the picker).
+    func isCurrentDefault(_ model: AgentModel) -> Bool {
+        model.isDefault && model.id != Self.defaultModelID && !model.custom
+    }
     /// The IDs typed before that ran here, most recent first (`custom`, remembered by the hub).
     var remembered: [AgentModel] { list.models.filter(\.custom) }
     /// The listed row for a saved ID: exact row IDs win, then the hub's folded aliases (both case-sensitive, as on the
@@ -55,11 +71,18 @@ nonisolated struct LauncherModelChoice: Equatable {
     }
     var selected: AgentModel? { picked.isEmpty ? nil : listed(picked) }
 
-    /// The `model` a start sends: nil for the default; a typed ID the list lacks goes as it is when the agent takes one.
-    /// `presetDefault` keeps a preset's explicit choice of the default entry explicit too.
+    /// The `model` a start sends: nil for follow-default (`picked == ""`); any explicitly picked concrete model (including
+    /// the launcher's current default) sends its concrete ID; a typed ID the list lacks goes as it is when the agent takes
+    /// one. Claude Code's synthetic `default` placeholder collapses to nil unless overriding Model Settings or chosen by a
+    /// preset (`presetDefault`).
     var sent: String? {
         guard canPick, !picked.isEmpty else { return nil }
-        if let m = selected { return m.isDefault && !presetDefault ? nil : picked }
+        if let m = selected {
+            if m.id == Self.defaultModelID {
+                return presetDefault || (!configured.isEmpty && configured != picked) ? picked : nil
+            }
+            return picked
+        }
         return takesTyped && ModelID.isValid(picked) ? picked : nil
     }
 
@@ -79,10 +102,21 @@ nonisolated struct LauncherModelChoice: Equatable {
     /// What runs with no pick: Model Settings' model, or the one the agent defaults to.
     var defaultDetail: String? {
         if !configured.isEmpty { return String(localized: "\(configuredLabel): \(SessionModes.gptModelName(configured) ?? configured)") }
-        return defaultModel.map { model in
+        return defaultModel.flatMap { model in
             if let resolved = model.resolved { return SessionModes.gptModelName(resolved) ?? resolved }
-            return model.displayName
+            return model.id == Self.defaultModelID ? nil : model.displayName
         }
+    }
+
+    /// Server-declared effort rule on this catalog ("any", "listed", "none"), or nil when omitted.
+    var effortRule: String? { list.effortRule }
+
+    /// Whether the active non-custom model row carries server-supplied `effort_options`.
+    var hasServerEffortOptions: Bool {
+        if unlisted != nil { return false }
+        let running = selected ?? (configured.isEmpty ? defaultModel : listed(configured))
+        guard let running, !running.custom else { return false }
+        return running.effortOptions != nil
     }
 
     /// The thinking efforts the model that will run takes; nil: not known (every level stays offered): a typed ID's.
@@ -90,7 +124,7 @@ nonisolated struct LauncherModelChoice: Equatable {
         if unlisted != nil { return nil }
         let running = selected ?? (configured.isEmpty ? defaultModel : listed(configured))
         guard let running, !running.custom else { return nil }
-        return running.efforts ?? []
+        return running.selectableEfforts ?? []
     }
 
     /// What is typed, as an id to use when no model has exactly that id and the hub would take it (`ModelID`); nil: none.
@@ -127,13 +161,18 @@ nonisolated struct LauncherModelChoice: Equatable {
 }
 
 extension AgentModel {
-    /// A separate name is a custom alias and takes precedence over GPT id formatting. Stored/wire fields stay raw.
+    /// A separate name is a custom alias and takes precedence over id formatting (without a trailing context-window
+    /// qualifier, #26534). When the catalog names a row only by its raw or bare id, format it through `ModelNames`.
+    /// Stored and wire fields stay raw.
     nonisolated var displayName: String {
         let raw = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let bareID = Fmt.model(id) ?? id
         guard raw.isEmpty || raw.caseInsensitiveCompare(id) == .orderedSame
-                || raw.caseInsensitiveCompare(bareID) == .orderedSame else { return name }
-        return SessionModes.gptModelName(id) ?? (raw.isEmpty ? id : name)
+                || raw.caseInsensitiveCompare(bareID) == .orderedSame else {
+            return ModelNames.withoutContextQualifier(name).name
+        }
+        let formatted = ModelNames.displayName(id)
+        return formatted.isEmpty ? (raw.isEmpty ? id : name) : formatted
     }
 
     /// Its second line: the id when the displayed name is another word for it, and the model an alias stands for.
@@ -141,8 +180,21 @@ extension AgentModel {
         var parts: [String] = []
         if id != displayName { parts.append(id) }
         if let r = resolved, r != name, r != id { parts.append("→ \(r)") }
+        if let cw = contextWindow, cw > 0 { parts.append(contextWindowShort(cw)) }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
+}
+
+/// Short token-window label for a model row: "128K", "1M", "1.5M", etc.
+/// Must stay nonisolated: LauncherModelChoice.detail is nonisolated on a MainActor-isolated target.
+nonisolated private func contextWindowShort(_ tokens: Int) -> String {
+    if tokens >= 1_000_000 {
+        let m = Double(tokens) / 1_000_000
+        let formatted = m == round(m) ? String(format: "%.0fM", m) : String(format: "%.1fM", m)
+        return formatted
+    }
+    let k = tokens / 1000
+    return "\(k)K"
 }
 
 /// A model row names its launcher without dropping the ID, resolved model or typed-model explanation.
@@ -154,6 +206,7 @@ nonisolated func launcherModelRowDetail(owner: String?, detail: String?) -> Stri
 /// The list behind New Agent's Model row: Default first, then every model the launcher's agent offers, the IDs typed
 /// before (each can be forgotten), and "Other Model…" for one the list doesn't have (#1644); searchable.
 struct LauncherModelPicker: View {
+    @Environment(AppModel.self) private var app
     var choice: LauncherModelChoice
     @Binding var picked: String
     /// Asks the CLI again (pull to refresh).
@@ -164,6 +217,13 @@ struct LauncherModelPicker: View {
     var allowsCustom = false
     /// New Agent: "Other Model…" opens a field for a model ID (`TypedModelSheet`), and a typed pick stays shown.
     var offersTyping = false
+    var agyProfiles: AgyProfilesModel? = nil
+    /// The startLauncher wrapped in `choice` (or nil on a bare model settings page); convenience to detect Agy.
+    private var boundLauncher: Launcher? { choice.startLauncher }
+    private var isAgyLauncher: Bool {
+        guard let l = boundLauncher else { return false }
+        return AgyAccountChoice.matches(l.name)
+    }
     /// Forgets an ID typed before (`DELETE …/models/custom`); nil: those rows can't be forgotten here.
     var forget: ((String) async -> Void)? = nil
     /// Why the last Forget didn't go through.
@@ -196,7 +256,8 @@ struct LauncherModelPicker: View {
             }
             Section {
                 ForEach(own) { m in
-                    row(title: m.displayName, detail: m.detail, description: m.description, id: m.id)
+                    row(title: m.displayName, detail: m.detail, description: m.description, id: m.id,
+                        badge: choice.isCurrentDefault(m) ? String(localized: "Current Default") : nil)
                 }
             } header: {
                 if !own.isEmpty { Text("\(own.count) models") }
@@ -244,7 +305,7 @@ struct LauncherModelPicker: View {
             if typingOffered, query.isEmpty {
                 Section {
                     Button { typing = true } label: {
-                        Label { Text(choice.list.models.contains { !$0.isDefault && !$0.custom } ? String(localized: "Other Model…") : String(localized: "Enter Model ID…")).lineLimit(1) }
+                        Label { Text(choice.hasCatalogModels ? String(localized: "Other Model…") : String(localized: "Enter Model ID…")).lineLimit(1) }
                             icon: { ThemedIcon(Theme.Icon.keyboard) }
                     }
                     .accessibilityIdentifier("newChat.model.other")
@@ -260,6 +321,11 @@ struct LauncherModelPicker: View {
         #if os(iOS) || os(visionOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if query.isEmpty, isAgyLauncher, let launcher = boundLauncher {
+                agyFooter(launcher)
+            }
+        }
         .sheet(isPresented: $typing, onDismiss: {
             guard let id = typedPick else { return }
             typedPick = nil
@@ -273,8 +339,9 @@ struct LauncherModelPicker: View {
     }
 
     /// `mono`: a model ID typed by hand, drawn as the field and the other lists draw one.
-    private func row(title: String, detail: String?, description: String?, id: String, mono: Bool = false) -> some View {
+    private func row(title: String, detail: String?, description: String?, id: String, badge: String? = nil, mono: Bool = false) -> some View {
         let second = launcherModelRowDetail(owner: owner, detail: detail)
+        let isSelected = id == picked || (!id.isEmpty && id == choice.selected?.id)
         return Button {
             picked = id
             Haptics.tap()
@@ -282,8 +349,13 @@ struct LauncherModelPicker: View {
         } label: {
             HStack(spacing: Theme.Space.m) {
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                    Text(title).font(mono ? Theme.Font.heading.monospaced() : Theme.Font.heading).foregroundStyle(Color.primary)
-                        .lineLimit(1).truncationMode(mono ? .middle : .tail)
+                    HStack(spacing: Theme.Space.xs) {
+                        Text(title).font(mono ? Theme.Font.heading.monospaced() : Theme.Font.heading).foregroundStyle(Color.primary)
+                            .lineLimit(1).truncationMode(mono ? .middle : .tail)
+                        if let badge {
+                            Chip(text: badge, look: isSelected ? .tint(Theme.accent) : .neutral, compact: true)
+                        }
+                    }
                     if let second {
                         Text(second).font(Theme.Font.label.monospaced()).foregroundStyle(Color.secondary)
                             .lineLimit(1).truncationMode(.middle)
@@ -293,7 +365,7 @@ struct LauncherModelPicker: View {
                     }
                 }
                 Spacer(minLength: Theme.Space.s)
-                if id == picked || (!id.isEmpty && id == choice.selected?.id) {
+                if isSelected {
                     ThemedIcon(Theme.Icon.done).foregroundStyle(Theme.accent).fontWeight(.semibold)
                 }
             }
@@ -316,6 +388,22 @@ struct LauncherModelPicker: View {
         } else {
             r
         }
+    }
+}
+
+extension LauncherModelPicker {
+    /// When New Agent runs on an Antigravity launcher, surface the bound profile plus pool_mode context under the model list.
+    /// Antigravity's pool mode is a scheduling hint, not storage isolation — the wording keeps that distinction explicit.
+    @ViewBuilder private func agyFooter(_ launcher: Launcher) -> some View {
+        let list = agyProfiles?.list
+        let profile = list?.profiles.first { $0.launcher == launcher.name }
+        let identity = launcher.name == "agy" ? String(localized: "Default account") : launcher.name
+        let mode = (list?.poolMode ?? profile?.poolMode)?.schedulingLabel ?? String(localized: "Unknown scheduling mode")
+        Text(verbatim: "\(identity) · \(mode)")
+            .font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
+            .padding(Theme.Space.m)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .task(id: agyProfiles?.machine) { await agyProfiles?.load(app) }
     }
 }
 

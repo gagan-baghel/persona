@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -9,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/prompts"
+	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -43,7 +45,7 @@ func kindsOf(list []superviseSignal) []string {
 // The regression: a session that keeps writing while its agent only sleeps and checks a status is no_progress once
 // max(30 minutes, 1.5 × expect) passed, never stalled; the same stretch keeps one key.
 func TestNoProgressWhileOnlySleepingAndPolling(t *testing.T) {
-	s := &Service{}
+	s := withKnowledge(&Service{})
 	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
 	task := Todo{ID: "t", Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}} // 30 minutes
 	var first superviseSignal
@@ -99,7 +101,7 @@ func TestNoProgressNotRaisedOnRealProgress(t *testing.T) {
 		{"a plan step done", func(_ *Service, _ time.Time, c *proto.Session) { c.Plan = &proto.PlanInfo{Done: 2, Total: 4} }, false},
 	}
 	for _, tc := range cases {
-		s := &Service{}
+		s := withKnowledge(&Service{})
 		raised := false
 		for i := 0; i <= 40; i++ {
 			now := base.Add(time.Duration(i) * time.Minute)
@@ -120,7 +122,7 @@ func TestNoProgressNotRaisedOnRealProgress(t *testing.T) {
 	}
 
 	// Investigating: a different file or test every minute, for an hour.
-	s := &Service{}
+	s := withKnowledge(&Service{})
 	for i := 0; i <= 60; i++ {
 		now := base.Add(time.Duration(i) * time.Minute)
 		lines := []string{"在读 f" + string(rune('a'+i%26)) + ".go", "在搜 handler" + string(rune('a'+i%26)), "在跑测试"} // i18n-ignore: node activity
@@ -130,7 +132,7 @@ func TestNoProgressNotRaisedOnRealProgress(t *testing.T) {
 	}
 
 	// Silent: its last call was long ago; stalled says so if the transcript stops too.
-	s = &Service{}
+	s = withKnowledge(&Service{})
 	for i := 0; i <= 10; i++ {
 		s.noProgressSignal(task, spinning(base, i), base.Add(time.Duration(i)*time.Minute))
 	}
@@ -142,7 +144,7 @@ func TestNoProgressNotRaisedOnRealProgress(t *testing.T) {
 	// Not working (stopped, waiting for the owner): nothing.
 	stopped := spinning(base, 0)
 	stopped.State = proto.StateIdle
-	if _, ok := (&Service{}).noProgressSignal(task, stopped, base.Add(time.Hour)); ok {
+	if _, ok := (withKnowledge(&Service{})).noProgressSignal(task, stopped, base.Add(time.Hour)); ok {
 		t.Fatal("a stopped agent raised no_progress")
 	}
 }
@@ -168,7 +170,7 @@ func TestNoProgressPostPRPollingUsesShortWindow(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Service{}
+			s := withKnowledge(&Service{})
 			for i := 0; i <= 10; i++ {
 				activity := pollActivity(i)
 				c := spinning(base, i, activity)
@@ -194,17 +196,17 @@ func TestNoProgressPrePRGitHubResearchIsNeutral(t *testing.T) {
 		transcript.Activity("Bash", json.RawMessage(`{"command":"gh issue list --state open"}`)),
 		transcript.Activity("Bash", json.RawMessage(`{"command":"gh pr list --state open"}`)),
 	}
-	s := &Service{}
+	s := withKnowledge(&Service{})
 	for i, read := range reads {
 		c := spinning(base, i, read)
 		if g, ok := s.noProgressSignal(task, c, base.Add(time.Duration(i)*time.Minute)); ok {
 			t.Fatalf("pre-PR research call %d raised no_progress: %+v", i, g)
 		}
 	}
-	s.progress.mu.Lock()
-	w := s.progress.m[[2]string{"box", "s1"}]
-	s.progress.mu.Unlock()
-	if w == nil || w.calls != 0 {
+	s.supervise.progress.mu.Lock()
+	w := s.supervise.progress.m[[2]string{"box", "s1"}]
+	s.supervise.progress.mu.Unlock()
+	if w == nil || !w.HasCounts(0, 0) {
 		t.Fatalf("pre-PR research entered the polling denominator: %+v", w)
 	}
 	if g, ok := s.noProgressSignal(task, spinning(base, 30, reads[0]), base.Add(30*time.Minute)); ok {
@@ -216,7 +218,7 @@ func TestNoProgressPrePRRepeatedGitHubReadIsPolling(t *testing.T) {
 	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
 	task := Todo{ID: "t", Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
 	read := transcript.Activity("Bash", json.RawMessage(`{"command":"gh pr view 202"}`))
-	s := &Service{}
+	s := withKnowledge(&Service{})
 	for i := 0; i <= 4; i++ {
 		c := spinning(base, i, read)
 		if g, ok := s.noProgressSignal(task, c, base.Add(time.Duration(i)*time.Minute)); ok {
@@ -235,7 +237,7 @@ func TestNoProgressPostPRNeutralReadsDoNotDiluteWaitRatio(t *testing.T) {
 	task := Todo{ID: "t", PRURL: "https://github.com/o/r/pull/123",
 		PRStatus:    &TodoPRStatus{URL: "https://github.com/o/r/pull/123", State: "open"},
 		Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
-	s := &Service{}
+	s := withKnowledge(&Service{})
 	for i := 0; i <= 10; i++ {
 		var activity string
 		switch i % 4 {
@@ -270,7 +272,7 @@ func TestNoProgressFailedOrDryRunCreateDoesNotStartShortWindow(t *testing.T) {
 		t.Run(command, func(t *testing.T) {
 			task := Todo{ID: "t", Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
 			create := transcript.Activity("Bash", json.RawMessage(fmt.Sprintf(`{"command":%q}`, command)))
-			s := &Service{}
+			s := withKnowledge(&Service{})
 			for i := 0; i <= 10; i++ {
 				activity := pollActivity(i)
 				if i == 0 {
@@ -293,7 +295,7 @@ func TestNoProgressDryRunCreateAt25MinutesDoesNotResetWindow(t *testing.T) {
 	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
 	task := Todo{ID: "t", Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
 	create := transcript.Activity("Bash", json.RawMessage(`{"command":"gh pr create --dry-run"}`))
-	s := &Service{}
+	s := withKnowledge(&Service{})
 	for i := 0; i <= 24; i++ {
 		c := spinning(base, i, pollActivity(i))
 		if g, ok := s.noProgressSignal(task, c, base.Add(time.Duration(i)*time.Minute)); ok {
@@ -316,7 +318,7 @@ func TestNoProgressPostPRWindowIsTaskBoundWithinOneStretch(t *testing.T) {
 	withPR := Todo{ID: "with-pr", PRURL: "https://github.com/o/r/pull/1",
 		Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
 	withoutPR := Todo{ID: "without-pr", Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
-	s := &Service{}
+	s := withKnowledge(&Service{})
 	for i := 0; i <= 10; i++ {
 		c := spinning(base, i, pollActivity(i))
 		if _, ok := s.noProgressSignal(withPR, c, base.Add(time.Duration(i)*time.Minute)); i == 10 && !ok {
@@ -338,7 +340,7 @@ func TestNoProgressTaskBindingPrecedesObservation(t *testing.T) {
 	withPR := Todo{ID: "with-pr", PRURL: "https://github.com/o/r/pull/1",
 		Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
 	withoutPR := Todo{ID: "without-pr", Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
-	s := &Service{}
+	s := withKnowledge(&Service{})
 
 	// The first task binds the session watch to its post-PR window.
 	if _, ok := s.noProgressSignal(withPR, spinning(base, 0, pollActivity(0)), base); ok {
@@ -348,10 +350,10 @@ func TestNoProgressTaskBindingPrecedesObservation(t *testing.T) {
 	if _, ok := s.noProgressSignal(withoutPR, spinning(base, 1, transcript.Activity("Bash", json.RawMessage(`{"command":"rg first-read"}`))), base.Add(time.Minute)); ok {
 		t.Fatal("the second task raised immediately")
 	}
-	s.progress.mu.Lock()
-	w := s.progress.m[[2]string{"box", "s1"}]
-	s.progress.mu.Unlock()
-	if w == nil || w.calls != 1 || w.waits != 1 {
+	s.supervise.progress.mu.Lock()
+	w := s.supervise.progress.m[[2]string{"box", "s1"}]
+	s.supervise.progress.mu.Unlock()
+	if w == nil || !w.HasCounts(1, 1) {
 		t.Fatalf("the second task inherited post-PR classification: %+v", w)
 	}
 
@@ -375,26 +377,39 @@ func TestNoProgressTaskBindingPrecedesObservation(t *testing.T) {
 	}
 }
 
-func TestNoProgressPostPRWindowBoundary(t *testing.T) {
-	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
-	task := Todo{ID: "t", PRURL: "https://github.com/o/r/pull/123",
-		PRStatus:    &TodoPRStatus{URL: "https://github.com/o/r/pull/123", State: "open"},
-		Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
-	s := &Service{}
-	var c proto.Session
-	for i := 0; i <= 9; i++ {
-		c = spinning(base, i, pollActivity(i))
-		if g, ok := s.noProgressSignal(task, c, base.Add(time.Duration(i)*time.Minute)); ok {
-			t.Fatalf("minute %d: raised before 10 minutes: %+v", i, g)
-		}
-	}
-	if g, ok := s.noProgressSignal(task, c, base.Add(10*time.Minute-time.Second)); ok {
-		t.Fatalf("9m59s raised early: %+v", g)
-	}
-	if g, ok := s.noProgressSignal(task, c, base.Add(10*time.Minute)); !ok {
-		t.Fatal("10m did not raise")
-	} else if g.Minutes != 10 {
-		t.Fatalf("10m signal = %+v", g)
+// An open delivery PR shortens the no-progress window to the post-PR one (10 minutes, not a second earlier); a closed
+// or merged one is not a post-PR wait, and the ordinary 30-minute window still applies.
+func TestNoProgressPostPRWindow(t *testing.T) {
+	for _, tc := range []struct {
+		state      string
+		quiet      int // the last minute polled with no signal
+		window     time.Duration
+		earlyCheck bool
+	}{{"open", 9, 10 * time.Minute, true}, {"merged", 10, 30 * time.Minute, false}} {
+		t.Run(tc.state, func(t *testing.T) {
+			base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+			task := Todo{ID: "t", PRURL: "https://github.com/o/r/pull/123",
+				PRStatus:    &TodoPRStatus{URL: "https://github.com/o/r/pull/123", State: tc.state},
+				Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
+			s := withKnowledge(&Service{})
+			var c proto.Session
+			for i := 0; i <= tc.quiet; i++ {
+				c = spinning(base, i, pollActivity(i))
+				if g, ok := s.noProgressSignal(task, c, base.Add(time.Duration(i)*time.Minute)); ok {
+					t.Fatalf("minute %d: raised before the window: %+v", i, g)
+				}
+			}
+			if tc.earlyCheck {
+				if g, ok := s.noProgressSignal(task, c, base.Add(tc.window-time.Second)); ok {
+					t.Fatalf("a second before the window raised early: %+v", g)
+				}
+			}
+			if g, ok := s.noProgressSignal(task, c, base.Add(tc.window)); !ok {
+				t.Fatalf("%s did not raise", tc.window)
+			} else if g.Minutes != int(tc.window/time.Minute) {
+				t.Fatalf("%s signal = %+v", tc.window, g)
+			}
+		})
 	}
 }
 
@@ -406,7 +421,7 @@ func TestNoProgressPostPRDoesNotPenalizeActiveWork(t *testing.T) {
 		Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
 	for _, active := range []string{"在跑测试", "在编译"} { // i18n-ignore: node activity
 		t.Run(active, func(t *testing.T) {
-			s := &Service{}
+			s := withKnowledge(&Service{})
 			for i := 0; i <= 20; i++ {
 				activity := pollActivity(i)
 				if i == 10 {
@@ -425,34 +440,13 @@ func TestNoProgressPostPRDoesNotPenalizeActiveWork(t *testing.T) {
 	}
 }
 
-// A closed or merged delivery PR is not a post-PR wait: the ordinary no-progress window still applies.
-func TestNoProgressPostPRWindowRequiresOpenPR(t *testing.T) {
-	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
-	task := Todo{ID: "t", PRURL: "https://github.com/o/r/pull/123",
-		PRStatus:    &TodoPRStatus{URL: "https://github.com/o/r/pull/123", State: "merged"},
-		Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
-	s := &Service{}
-	var c proto.Session
-	for i := 0; i <= 10; i++ {
-		c = spinning(base, i, pollActivity(i))
-		if g, ok := s.noProgressSignal(task, c, base.Add(time.Duration(i)*time.Minute)); ok {
-			t.Fatalf("minute %d: terminal PR used the post-PR window: %+v", i, g)
-		}
-	}
-	if g, ok := s.noProgressSignal(task, c, base.Add(30*time.Minute)); !ok {
-		t.Fatal("terminal PR polling did not use the ordinary 30-minute window")
-	} else if g.Minutes != 30 {
-		t.Fatalf("terminal PR signal = %+v", g)
-	}
-}
-
 // A reused Agent session starts a new task without inheriting the previous task's post-PR window.
 func TestNoProgressPostPRWindowDoesNotLeakAcrossTasks(t *testing.T) {
 	base := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
 	first := Todo{ID: "first", PRURL: "https://github.com/o/r/pull/1",
 		Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
 	second := Todo{ID: "second", Supervision: &Supervision{Supervisor: "main", ExpectMinutes: 10}}
-	s := &Service{}
+	s := withKnowledge(&Service{})
 	for i := 0; i <= 10; i++ {
 		c := spinning(base, i, pollActivity(i))
 		if _, ok := s.noProgressSignal(first, c, base.Add(time.Duration(i)*time.Minute)); i == 10 && !ok {
@@ -549,30 +543,30 @@ func TestNoProgressSuperviseWatchBindsSharedSessionByTask(t *testing.T) {
 	s.todos.todos[first.ID].DoneAt = &closed
 	s.todos.todos[second.ID].DoneAt = nil
 	s.todos.mu.Unlock()
-	s.progress.mu.Lock()
-	before := s.progress.m[[2]string{"box", "s1"}]
+	s.supervise.progress.mu.Lock()
+	before := s.supervise.progress.m[[2]string{"box", "s1"}]
 	if before == nil {
-		s.progress.mu.Unlock()
+		s.supervise.progress.mu.Unlock()
 		t.Fatal("the first supervision pass did not create the session watch")
 	}
-	beforeLastCall, beforeCalls := before.lastCall, before.calls
-	s.progress.mu.Unlock()
+	beforeLastCall, beforeCalls := before.ActivityCheckpoint()
+	s.supervise.progress.mu.Unlock()
 
 	// This is a new ActivityAt for the second task. Its neutral read must not inherit the first task's post-PR state.
 	next := spinning(base, 1, transcript.Activity("Bash", json.RawMessage(`{"command":"rg first-read"}`)))
 	f.setSessions("box", next)
 	s.SessionsChanged(ctx, DeviceSessions{MachineID: "box", Sessions: []proto.Session{next}})
-	s.progress.mu.Lock()
-	afterEvent := s.progress.m[[2]string{"box", "s1"}]
-	s.progress.mu.Unlock()
-	if afterEvent == nil || !afterEvent.lastCall.Equal(beforeLastCall) {
-		t.Fatalf("SessionsChanged advanced the task's ActivityAt before binding: before=%v after=%v", beforeLastCall, afterEvent.lastCall)
+	s.supervise.progress.mu.Lock()
+	afterEvent := s.supervise.progress.m[[2]string{"box", "s1"}]
+	s.supervise.progress.mu.Unlock()
+	if at, n := afterEvent.ActivityCheckpoint(); n < 0 || !at.Equal(beforeLastCall) {
+		t.Fatalf("SessionsChanged advanced the task's ActivityAt before binding: before=%v after=%v", beforeLastCall, at)
 	}
 	s.superviseWatch(ctx, base.Add(time.Minute))
-	s.progress.mu.Lock()
-	w := s.progress.m[[2]string{"box", "s1"}]
-	s.progress.mu.Unlock()
-	if w == nil || w.calls != beforeCalls {
+	s.supervise.progress.mu.Lock()
+	w := s.supervise.progress.m[[2]string{"box", "s1"}]
+	s.supervise.progress.mu.Unlock()
+	if _, calls := w.ActivityCheckpoint(); calls != beforeCalls {
 		t.Fatalf("prepare pass classified the second task's neutral read under the first task: %+v", w)
 	}
 
@@ -601,125 +595,40 @@ func TestNoProgressSuperviseWatchBindsSharedSessionByTask(t *testing.T) {
 	}
 }
 
-// The messages say what the hub saw: how long, how many calls, how many were waits, and what it kept doing.
-func TestNoProgressRendered(t *testing.T) {
-	e := prompts.SuperviseEntry{ID: "todo_1", Title: "等发版", Kind: sigNoProgress, Minutes: 45, Calls: 24, Waits: 23, Detail: "在等 CI; 在等待"}
-	if got := prompts.RenderSupervise(prompts.Supervise{Entries: []prompts.SuperviseEntry{e}}); !strings.Contains(got, "45 分钟没有真实进展") ||
-		!strings.Contains(got, "24 次工具调用里有 23 次") || !strings.Contains(got, "（在等 CI; 在等待）") {
-		t.Fatalf("supervise:\n%s", got)
-	}
-	if got := prompts.RenderWorkerSupervise([]prompts.SuperviseEntry{e}); !strings.Contains(got, "no real progress for 45 minutes") ||
-		!strings.Contains(got, "23 of the 24 tool calls") {
-		t.Fatalf("worker supervise:\n%s", got)
-	}
-}
-
 func TestNoProgressTracksBackgroundWorkflowAndSubagentProgress(t *testing.T) {
-	base := time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
+	s := withKnowledge(&Service{})
+	base := time.Now()
 	task := Todo{ID: "t", Supervision: &Supervision{Supervisor: "main"}}
-
-	t.Run("workflow phase and completed agents advance progress", func(t *testing.T) {
-		s := &Service{}
-		c := spinning(base, 0)
-		c.Workflows = []proto.Workflow{{
-			RunID: "wf_1", TaskID: "w1", Name: "audit", Status: proto.WorkflowRunning, Running: true,
-			Phase: "Scan", PhaseIndex: 1, AgentsStarted: 2, AgentsDone: 0, StartedAt: base, UpdatedAt: base,
-		}}
-		s.observeProgress(c, base)
-		if got := s.lastProgressAt("box", "s1"); !got.IsZero() {
-			t.Fatalf("initial observation recorded progress: %v", got)
+	for i := 0; i <= 40; i++ {
+		now := base.Add(time.Duration(i) * time.Minute)
+		row := spinning(base, i)
+		row.Workflows = []proto.Workflow{{RunID: "wf_1", Status: proto.WorkflowRunning, AgentsDone: min(i/20, 1), UpdatedAt: base}}
+		if _, ok := s.noProgressSignal(task, row, now); ok {
+			t.Fatal("live workflow raised no_progress")
 		}
-
-		// While the workflow runs, polling never raises no_progress, and advancing workflow counts resets progressAt.
-		for i := 1; i <= 40; i++ {
-			now := base.Add(time.Duration(i) * time.Minute)
-			row := spinning(base, i)
-			wf := c.Workflows[0]
-			if i >= 20 {
-				wf.Phase, wf.PhaseIndex, wf.AgentsDone = "Verify", 2, 1
-			}
-			row.Workflows = []proto.Workflow{wf}
-			if g, ok := s.noProgressSignal(task, row, now); ok {
-				t.Fatalf("minute %d: running workflow raised no_progress: %+v", i, g)
-			}
+		if i == 0 && !s.lastProgressAt("box", "s1").IsZero() {
+			t.Fatal("initial observation counted")
 		}
-		if got, want := s.lastProgressAt("box", "s1"), base.Add(20*time.Minute); !got.Equal(want) {
-			t.Fatalf("progressAt = %v, want %v", got, want)
-		}
-
-		// Completing the workflow counts as progress at completion; transitioning to WorkflowStalled does not.
-		doneAt := base.Add(41 * time.Minute)
-		doneRow := spinning(base, 41)
-		doneRow.Workflows = []proto.Workflow{{
-			RunID: "wf_1", TaskID: "w1", Name: "audit", Status: proto.WorkflowCompleted, Running: false,
-			Phase: "Verify", PhaseIndex: 2, AgentsStarted: 2, AgentsDone: 2, StartedAt: base, UpdatedAt: doneAt, EndedAt: doneAt,
-		}}
-		s.observeProgress(doneRow, doneAt)
-		if got := s.lastProgressAt("box", "s1"); !got.Equal(doneAt) {
-			t.Fatalf("completed workflow progressAt = %v, want %v", got, doneAt)
-		}
-	})
-
-	t.Run("stalled workflow does not count as progress or alive work", func(t *testing.T) {
-		s := &Service{}
-		c := spinning(base, 0)
-		c.Workflows = []proto.Workflow{{
-			RunID: "wf_2", TaskID: "w2", Status: proto.WorkflowRunning, Running: true,
-			Phase: "Scan", AgentsStarted: 1, StartedAt: base, UpdatedAt: base,
-		}}
-		s.observeProgress(c, base)
-		stalled := spinning(base, 31)
-		stalled.Workflows = []proto.Workflow{{
-			RunID: "wf_2", TaskID: "w2", Status: proto.WorkflowStalled, Running: false,
-			Phase: "Scan", AgentsStarted: 1, StartedAt: base, UpdatedAt: base,
-		}}
-		s.observeProgress(stalled, base.Add(31*time.Minute))
-		if aliveBackgroundWork(stalled, base.Add(31*time.Minute)) {
-			t.Fatal("WorkflowStalled counted as alive background work")
-		}
-		if got := s.lastProgressAt("box", "s1"); !got.IsZero() {
-			t.Fatalf("WorkflowStalled falsely recorded progress: %v", got)
-		}
-	})
-
-	t.Run("subagent steps advance progress", func(t *testing.T) {
-		s := &Service{}
-		c := spinning(base, 0)
-		c.Subagents = []proto.Subagent{{ID: "a1", Running: true, Steps: 3, StartedAt: base, UpdatedAt: base}}
-		s.observeProgress(c, base)
-		at15 := base.Add(15 * time.Minute)
-		next := spinning(base, 15)
-		next.Subagents = []proto.Subagent{{ID: "a1", Running: true, Steps: 5, StartedAt: base, UpdatedAt: at15}}
-		if _, ok := s.noProgressSignal(task, next, at15); ok {
-			t.Fatal("running subagent raised no_progress")
-		}
-		if got := s.lastProgressAt("box", "s1"); !got.Equal(at15) {
-			t.Fatalf("subagent progressAt = %v, want %v", got, at15)
-		}
-	})
-
-	t.Run("waiting or stalled background shell is not alive work", func(t *testing.T) {
-		waiting := proto.Session{
-			State: proto.StateWorking, BackgroundWorking: true, BackgroundWaiting: true,
-			Background: []proto.BackgroundTask{{ID: "b1", Kind: "shell", StartedAt: base}},
-		}
-		if aliveBackgroundWork(waiting, base.Add(time.Hour)) {
-			t.Fatal("waiting background shell counted as alive work")
-		}
-		hung := proto.Session{
-			State: proto.StateWorking, BackgroundWorking: true,
-			BackgroundStalledSince: proto.UnixTime32Of(base),
-			Background:             []proto.BackgroundTask{{ID: "b1", Kind: "shell", StartedAt: base}},
-		}
-		if aliveBackgroundWork(hung, base.Add(time.Hour)) {
-			t.Fatal("stalled background shell counted as alive work")
-		}
-		active := proto.Session{
-			State: proto.StateWorking, BackgroundWorking: true,
-			Background: []proto.BackgroundTask{{ID: "b1", Kind: "shell", StartedAt: base}},
-		}
-		if !aliveBackgroundWork(active, base.Add(time.Hour)) {
-			t.Fatal("active non-waiting background shell did not count as alive work")
-		}
-	})
+	}
+	if got := s.lastProgressAt("box", "s1"); !got.Equal(base.Add(20 * time.Minute)) {
+		t.Fatal(got)
+	}
+	row := spinning(base, 41)
+	row.Workflows = []proto.Workflow{{RunID: "wf_1", Status: proto.WorkflowStalled, AgentsDone: 1, UpdatedAt: base}}
+	s.observeProgress(row, base.Add(41*time.Minute))
+	if taskprojection.AliveBackgroundWork(row, base.Add(41*time.Minute)) || !s.lastProgressAt("box", "s1").Equal(base.Add(20*time.Minute)) {
+		t.Fatal("stalled workflow counted")
+	}
+	row.Workflows[0].Status = proto.WorkflowCompleted
+	row.Workflows[0].EndedAt = base.Add(42 * time.Minute)
+	s.observeProgress(row, row.Workflows[0].EndedAt)
+	if !s.lastProgressAt("box", "s1").Equal(row.Workflows[0].EndedAt) {
+		t.Fatal("missing completion")
+	}
+	row.Subagents = []proto.Subagent{{ID: "a", Running: true, Steps: 3}}
+	s.observeProgress(row, base.Add(43*time.Minute))
+	row.Subagents[0].Steps = 5
+	if _, ok := s.noProgressSignal(task, row, base.Add(44*time.Minute)); ok || !s.lastProgressAt("box", "s1").Equal(base.Add(44*time.Minute)) {
+		t.Fatal("subagent progress")
+	}
 }

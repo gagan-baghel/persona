@@ -1,6 +1,7 @@
 // Recovery rows for the agent service and the agent app on an online computer. Persona can restart only the service.
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { afterFirstMessages } from "../../lib/first-screen-gate";
 import { HERDR_POLL_MS, HerdrWatch, herdrWatched, type HerdrFailure } from "../../lib/herdr-notice";
 import { orcaStopped } from "../../lib/engines";
 import { useStore } from "../../lib/store";
@@ -22,16 +23,22 @@ export function HerdrNotices({ watch: given }: { watch?: HerdrWatch } = {}) {
   const snap = useSyncExternalStore(watch.subscribe, watch.snapshot, watch.snapshot);
   const key = watchKey(machines);
   const watched = useMemo(() => machines.filter(herdrWatched), [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  const ready = useRef(false);
 
   useEffect(() => {
     let dead = false;
     let busy = false;
     const read = () => {
-      if (dead || busy || document.visibilityState !== "visible") return;
+      if (dead || !ready.current || busy || document.visibilityState !== "visible") return;
       busy = true;
       void watch.refresh(watched).finally(() => (busy = false));
     };
-    read();
+    if (ready.current) read();
+    else void afterFirstMessages().then(() => {
+      if (dead) return;
+      ready.current = true;
+      read();
+    });
     const timer = setInterval(read, HERDR_POLL_MS);
     document.addEventListener("visibilitychange", read);
     return () => {
@@ -61,7 +68,7 @@ export function HerdrNotices({ watch: given }: { watch?: HerdrWatch } = {}) {
 function OrcaNoticeRow({ machine }: { machine: Machine }) {
   const name = machine.name || machine.id;
   return (
-    <div data-testid="orca-notice" className="relative z-10 flex items-start gap-2 rounded-[7px] px-2 py-1.5 [@media(pointer:coarse)]:min-h-11">
+    <div data-testid="orca-notice" className="relative z-10 flex items-start gap-2 rounded-row px-2 py-1.5 [@media(pointer:coarse)]:min-h-11">
       <span className="mt-[3px] flex size-3.5 shrink-0 items-center justify-center text-orange">
         <Icon name="warning" size={13} stroke={2.2} />
       </span>
@@ -77,7 +84,7 @@ function HerdrNoticeRow({ machine, starting, failure, onStart }: { machine: Mach
   const [menu, setMenu] = useState<MenuAt | null>(null);
   const name = machine.name || machine.id;
   return (
-    <div data-testid="herdr-notice" className="relative z-10 flex items-start gap-2 rounded-[7px] px-2 py-1.5 [@media(pointer:coarse)]:min-h-11">
+    <div data-testid="herdr-notice" className="relative z-10 flex items-start gap-2 rounded-row px-2 py-1.5 [@media(pointer:coarse)]:min-h-11">
       <span className="mt-[3px] flex size-3.5 shrink-0 items-center justify-center text-orange">
         {starting ? <Spinner size={11} /> : <Icon name="warning" size={13} stroke={2.2} />}
       </span>

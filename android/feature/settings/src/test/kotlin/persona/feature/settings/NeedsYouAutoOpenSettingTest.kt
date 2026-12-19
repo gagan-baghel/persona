@@ -2,10 +2,13 @@ package persona.feature.settings
 
 import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -13,6 +16,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertFalse
@@ -70,7 +74,7 @@ class NeedsYouAutoOpenSettingTest {
         rule.setContent {
             CompositionLocalProvider(LocalAppStyleStore provides store) {
                 PersonaTheme(style = style, reduceMotion = true) {
-                    AppearanceSettings()
+                    AppearanceSettings(Modifier.verticalScroll(rememberScrollState()))
                 }
             }
         }
@@ -80,16 +84,16 @@ class NeedsYouAutoOpenSettingTest {
             rule.runOnIdle { style = s }
             rule.waitForIdle()
             rule.onNodeWithText("Auto-open \"Needs you\" on entering main chat").assertExists()
-            rule.onNodeWithTag("settings-needs-you-auto-open").assertIsOff()
+            rule.onNodeWithTag("settings-needs-you-auto-open").performScrollTo().assertIsOff()
         }
 
-        rule.onNodeWithTag("settings-needs-you-auto-open").performClick()
+        rule.onNodeWithTag("settings-needs-you-auto-open").performScrollTo().performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("settings-needs-you-auto-open").assertIsOn()
         assertTrue(store.needsYouAutoOpen.value)
         assertTrue(AppStyleStore(rule.activity).needsYouAutoOpen.value)
 
-        rule.onNodeWithTag("settings-needs-you-auto-open").performClick()
+        rule.onNodeWithTag("settings-needs-you-auto-open").performScrollTo().performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("settings-needs-you-auto-open").assertIsOff()
         assertFalse(store.needsYouAutoOpen.value)
@@ -120,7 +124,7 @@ class NeedsYouAutoOpenSettingTest {
         rule.setContent {
             CompositionLocalProvider(LocalAppStyleStore provides store) {
                 PersonaTheme(style = style, reduceMotion = true) {
-                    AppearanceSettings()
+                    AppearanceSettings(Modifier.verticalScroll(rememberScrollState()))
                 }
             }
         }
@@ -131,16 +135,16 @@ class NeedsYouAutoOpenSettingTest {
             rule.waitForIdle()
             rule.onNodeWithText("Return Key Sends").assertExists()
             rule.onNodeWithText("Send with Return; Shift-Return starts a new line").assertExists()
-            rule.onNodeWithTag("settings-return-key-sends").assertIsOff()
+            rule.onNodeWithTag("settings-return-key-sends").performScrollTo().assertIsOff()
         }
 
-        rule.onNodeWithTag("settings-return-key-sends").performClick()
+        rule.onNodeWithTag("settings-return-key-sends").performScrollTo().performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("settings-return-key-sends").assertIsOn()
         assertTrue(store.returnKeySends.value)
         assertTrue(AppStyleStore(rule.activity).returnKeySends.value)
 
-        rule.onNodeWithTag("settings-return-key-sends").performClick()
+        rule.onNodeWithTag("settings-return-key-sends").performScrollTo().performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("settings-return-key-sends").assertIsOff()
         assertFalse(store.returnKeySends.value)

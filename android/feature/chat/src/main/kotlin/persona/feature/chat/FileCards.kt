@@ -74,17 +74,21 @@ internal fun attachedDetail(file: AttachedFile, resources: Resources): String {
  * side. A tap opens the file as its chip did; other files stay chips ([FileChips]).
  */
 @Composable
-internal fun DocumentCards(paths: List<String>) {
+internal fun DocumentCards(paths: List<String>, alreadyChecked: Boolean = false, topPadding: Boolean = true) {
     val actions = LocalChatRowActions.current
     val open = actions?.openPath ?: return
     if (paths.isEmpty()) return
-    val presence = actions.paths
-    if (presence != null) LaunchedEffect(presence, paths) { presence.ask(paths) }
-    val shown = (if (presence == null) paths else paths.filter(presence::linkable)).take(6)
+    val shown = if (alreadyChecked) {
+        paths.take(ReplyFileSplit.MOST_EACH)
+    } else {
+        val presence = actions.paths
+        if (presence != null) LaunchedEffect(presence, paths) { presence.ask(paths) }
+        (if (presence == null) paths else paths.filter(presence::linkable)).take(ReplyFileSplit.MOST_EACH)
+    }
     if (shown.isEmpty()) return
     val copy = rememberCopy()
     val pathCopied = stringResource(R.string.chat_file_path_copied)
-    FileCardRow(Modifier.padding(top = Tokens.Space.s)) {
+    FileCardRow(if (topPadding) Modifier.padding(top = Tokens.Space.s) else Modifier) {
         shown.forEach { path ->
             val thumbnail = actions.thumbnails?.invoke(path)
             FileAttachmentCard(fileLabel(path), stringResource(documentKind(path)),

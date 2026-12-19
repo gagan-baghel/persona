@@ -5,6 +5,8 @@ import test from 'node:test';
 
 registerHooks({
   resolve(specifier, context, next) {
+    if (context.parentURL?.endsWith('.ets') && (specifier === '../core/OutboundSenders' || specifier === '../core/SupervisionFleet' || specifier === '../core/DriverDescriptor'))
+      return { url:new URL(specifier+'.ts',context.parentURL).href, shortCircuit:true };
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('./'))
       return { url:new URL(specifier+'.ets',context.parentURL).href, shortCircuit:true };
     return next(specifier,context);
@@ -160,7 +162,7 @@ test('an Agent question preview names the actual provider, including an assistan
 test('the three-line Agents preview uses the interface text size while a question in its full form keeps the reading size',()=>{
   const page=readFileSync(new URL('../entry/src/main/ets/components/AgentListPage.ets',import.meta.url),'utf8');
   const summary=page.slice(page.indexOf('if (card.preview) Text('),page.indexOf('if (card.quickOptions().length) this.decisionChoices'));
-  assert.match(summary,/Text\(this\.decisionPreview\(card\)\)\.fontSize\(17\)\.maxFontScale\(Tokens\.interfaceFontMaxScale\)/);
+  assert.match(summary,/Text\(this\.decisionPreview\(card\)\)[\s\S]*\.fontSize\(Tokens\.typeSize\('secondary',\s*this\.isCompact\)\)[\s\S]*\.maxFontScale\(Tokens\.typeMaxScale\('secondary'\)\)[\s\S]*\.lineHeight\(Tokens\.typeLineHeightVp\('secondary'/);
   assert.match(summary,/\.maxLines\(3\)/);
   assert.match(page,/card\.questionAgent\(binding\.bound\.value\)/);
   assert.match(page,/onClick\(\(\) => this\.openRow\(binding\.bound\.value\)\)\.id\('agents.preview.'/);
@@ -260,4 +262,46 @@ test('permissions use the requesting agent and long question lists still use the
   const question=card({id:'question',kind:'question',questions:[{question:'Pick one',options:labels.map(label=>({label}))}]});
   assert.deepEqual(question.quickOptions(),[]);
   assert.deepEqual(question.request.fields[0].choices,labels);
+});
+
+
+test('InteractionDecisionForm tightens primary/secondary CTAs, uses vp glyphs, and scales prose lineHeights', () => {
+  const form = readFileSync(new URL('../entry/src/main/ets/components/InteractionDecisionForm.ets', import.meta.url), 'utf8');
+  assert.match(form, /Tokens\.typeSize\('buttonPrimary',\s*this\.headerEnvironment\.isCompactSlab\)/);
+  assert.match(form, /Tokens\.typeSize\('buttonSecondary',\s*this\.headerEnvironment\.isCompactSlab\)/);
+  assert.match(form, /maxLines:this\.headerEnvironment\.fontScale<=1\.05\?1:2/);
+  assert.match(form, /Tokens\.typeLineHeightVp\('bodyReading',\s*this\.headerEnvironment\.fontScale,\s*this\.headerEnvironment\.isCompactSlab\)/);
+  assert.doesNotMatch(form, /SymbolGlyph\([^)]*\)\.fontSize\(\d+\)/);
+});
+test('a preview-only refresh retires quick replies and still admits a full form answer', async () => {
+  const p = pair('one'), root = rootFor([p]), queue = new AgentDecisionQueue();
+  await queue.reload(root);
+  const old = queue.forSession(root, p.row)[0];
+  assert.deepEqual(old.quickOptions(), ['Blue', 'Green']);
+  p.state.rows[0].questions[0].options[1].preview = '  Green\n    sample';
+  await queue.answer(root, p.row, old, 'Blue', 'stale', () => true);
+  assert.deepEqual(p.state.writes, []);
+  await queue.reload(root);
+  const fresh = queue.forSession(root, p.row)[0];
+  assert.deepEqual(fresh.quickOptions(), []);
+  await queue.answer(root, p.row, fresh, 'Green', 'quick', () => true);
+  assert.deepEqual(p.state.writes, []);
+  await queue.answerForm(root, p.row, fresh, 'answer', { 'Which color?': 'Green' }, 'full', () => true, true);
+  assert.deepEqual(p.state.writes, [{ body: { answers: { 'Which color?': 'Green' } }, op: 'full' }]);
+});
+
+test('HTTP 410 stale resolve sets request_updated and reloads the queue', async () => {
+  const p = pair('one'), root = rootFor([p]), queue = new AgentDecisionQueue();
+  await queue.reload(root);
+  const card = queue.forSession(root, p.row)[0];
+  p.repo.resolve = async () => {
+    p.state.rows = [];
+    const err = new Error('gone');
+    err.status = 410;
+    err.code = 'approval_stale';
+    throw err;
+  };
+  await queue.answer(root, p.row, card, 'Blue', 'stale-410', () => true);
+  assert.equal(queue.error, 'request_updated');
+  assert.equal(queue.forSession(root, p.row).length, 0);
 });

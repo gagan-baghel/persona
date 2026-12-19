@@ -1,0 +1,96 @@
+{
+  "string": [
+    {
+      "name": "web_publish_new_version",
+      "value": "新しいバージョンをアップロード"
+    },
+    {
+      "name": "web_publish_same_link",
+      "value": "公開すると、同じリンクに新しいバージョンが表示されます。"
+    },
+    {
+      "name": "web_publish_review_version",
+      "value": "新しいバージョンを確認"
+    },
+    {
+      "name": "web_publish_publish_version",
+      "value": "新しいバージョンを公開"
+    },
+    {
+      "name": "web_publish_updated",
+      "value": "同じリンクに新しいバージョンを公開しました。"
+    },
+    {
+      "name": "web_publish_life_keep",
+      "value": "現在の期限を維持"
+    },
+    {
+      "name": "web_publish_keep_detail",
+      "value": "有効期限は変わりません（{expiry}）。"
+    },
+    {
+      "name": "web_publish_change_detail",
+      "value": "有効期限が「{expiry}」から「{duration}」に変わります。"
+    },
+    {
+      "name": "web_publish_not_active",
+      "value": "ページは非公開か期限切れです。再公開してからアップロードまたは復元してください。"
+    },
+    {
+      "name": "web_publish_file",
+      "value": "HTML・ZIP ファイル"
+    },
+    {
+      "name": "web_publish_paste",
+      "value": "HTML を貼り付け"
+    },
+    {
+      "name": "web_publish_html_hint",
+      "value": "ページの HTML をここに貼り付けてください"
+    },
+    {
+      "name": "web_publish_review_html",
+      "value": "下書きを確認"
+    },
+    {
+      "name": "web_publish_open_preview",
+      "value": "プレビューを開く"
+    },
+    {
+      "name": "web_publish_preview_failed",
+      "value": "プレビューを表示できません。下書きは公開できます。"
+    },
+    {
+      "name": "web_publish_version_owner",
+      "value": "オーナーが公開"
+    },
+    {
+      "name": "web_publish_version_restored",
+      "value": "履歴から復元"
+    },
+    {
+      "name": "web_publish_current",
+      "value": "現在の版"
+    },
+    {
+      "name": "web_publish_restore_title",
+      "value": "バージョン {version} を復元しますか？"
+    },
+    {
+      "name": "web_publish_restore_detail",
+      "value": "「{name}」の新しいバージョンを同じリンクで公開します。"
+    },
+    {
+      "name": "web_publish_too_large",
+      "value": "ページが大きすぎます。小さなファイルを選ぶか、貼り付ける HTML を減らしてください。"
+    },
+    {
+      "name": "web_publish_unconfirmed",
+      "value": "更新を確認できませんでした。再試行する前に公開済みページと下書きを確認してください。"
+    },
+    {
+      "name": "web_publish_file_meta",
+      "value": "{count} ファイル · {size}"
+    }
+  ]
+}

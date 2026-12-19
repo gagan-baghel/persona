@@ -4,19 +4,23 @@
 // number, so a retry never logs twice. Shown only when the hub says it has intake; on a hub that keeps what Health tracks
 // (#14716, useHealthItems.ts) only the rings added there, in their order, and nothing when none is. Strength training
 // (#14713), when the hub draws it and it is added, is the hub's own card at its place in that order (HealthStrength.tsx).
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { errorText } from "../../lib/api";
 import { currentLanguage, t } from "../../i18n";
 import { Button, Dialog, Loading, toast } from "../../ui/atoms";
 import { healthIntakePath } from "../../lib/health-intake-ui";
 import { BASE } from "../../lib/base";
+import { confirmedDefaultManager, defaultManager, onDefaultManager } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
+import { Icon } from "../../ui/icons";
 import { GaugeFace } from "../../ui/GaugeFace";
 import { inputClass, SectionTitle } from "../../views/assistant/parts";
 import { INTAKE_KINDS, INTAKE_MIN, INTAKE_MAX, newDraft, parseAmount, type IntakeDraft, type IntakeEntry, type IntakeKind } from "./intake";
 import type { WebItem } from "./items";
 import { StrengthHomeCard } from "./HealthStrength";
-import { useHealthIntake, type Ring } from "./useHealthIntake";
+import type { StrengthDashboardOptions } from "./HealthStrengthDashboard";
+import { StaleIntakeScopeError, useHealthIntake, type HealthIntake, type Ring } from "./useHealthIntake";
+import type { HealthItems } from "./useHealthItems";
 
 const num = (n: number) => new Intl.NumberFormat(currentLanguage(), { maximumFractionDigits: 1 }).format(n);
 const COLOR: Record<IntakeKind, string> = { water: "var(--health-water)", protein: "var(--health-protein)" };
@@ -31,33 +35,51 @@ export interface TodayItems {
 }
 
 export function HealthToday({ items }: { items?: TodayItems }) {
-  const intake = useHealthIntake();
+  return <HealthTodayCards items={items} intake={useHealthIntake()} />;
+}
+
+export function HealthTodayCards({ items, intake, workspace, compact, dashboard }: {
+  items?: TodayItems; intake: HealthIntake; workspace?: boolean; compact?: boolean; dashboard?: StrengthDashboardOptions;
+}) {
   const [ask, setAsk] = useState<IntakeKind | null>(null);
   const [text, setText] = useState("");
   const [invalid, setInvalid] = useState(false);
+  const scopeRef = useRef(0);
+  useEffect(() => onDefaultManager((was) => {
+    if (was.settled) scopeRef.current++;
+  }), []);
   if (!intake.enabled) return null;
   const kinds = items ? items.kinds : INTAKE_KINDS;
   if (kinds?.length === 0) return null;
 
-  const undo = async (e: IntakeEntry) => {
+  const staleScope = (writeScope: number, writeManager: string | undefined) =>
+    scopeRef.current !== writeScope || (writeManager !== undefined && defaultManager() !== writeManager);
+
+  const undo = async (e: IntakeEntry, writeScope = scopeRef.current, writeManager = confirmedDefaultManager()) => {
+    if (staleScope(writeScope, writeManager)) return;
     try {
       await intake.undo(e.id, e.kind, e.amount);
+      if (staleScope(writeScope, writeManager)) return;
       toast(t("health.today_undone"), "info");
     } catch (err) {
-      toast(t("health.today_undo_failed", { error: errorText(err) }), "error", { label: t("health.retry"), run: () => void undo(e) });
+      if (staleScope(writeScope, writeManager) || err instanceof StaleIntakeScopeError) return;
+      toast(t("health.today_undo_failed", { error: errorText(err) }), "error", { label: t("health.retry"), run: () => void undo(e, writeScope, writeManager) });
     }
   };
-  const record = async (draft: IntakeDraft) => {
+  const record = async (draft: IntakeDraft, writeScope = scopeRef.current, writeManager = confirmedDefaultManager()) => {
+    if (staleScope(writeScope, writeManager)) return;
     try {
       const e = await intake.log(draft);
+      if (staleScope(writeScope, writeManager)) return;
       if (e.deleted_at) {
         toast(t("health.today_undone"), "info");
         return;
       }
       const said = e.kind === "water" ? t("health.today_logged_water", { amount: num(e.amount) }) : t("health.today_logged_protein", { amount: num(e.amount) });
-      toast(said, "ok", { label: t("health.today_undo"), run: () => void undo(e) });
+      toast(said, "ok", { label: t("health.today_undo"), run: () => void undo(e, writeScope, writeManager) });
     } catch (err) {
-      toast(t("health.today_log_failed", { error: errorText(err) }), "error", { label: t("health.retry"), run: () => void record(draft) });
+      if (staleScope(writeScope, writeManager) || err instanceof StaleIntakeScopeError) return;
+      toast(t("health.today_log_failed", { error: errorText(err) }), "error", { label: t("health.retry"), run: () => void record(draft, writeScope, writeManager) });
     }
   };
 
@@ -74,21 +96,21 @@ export function HealthToday({ items }: { items?: TodayItems }) {
   };
 
   return (
-    <section className="mb-7" data-testid="health-today">
-      <SectionTitle>{t("health.today_title")}</SectionTitle>
+    <section className={compact ? "mb-3" : "mb-7"} data-testid="health-today">
+      {!compact && <SectionTitle>{t("health.today_title")}</SectionTitle>}
       {kinds ? (
         <div className="flex flex-col gap-2">
           {runsOf(kinds).map((run, i) => run === "strength" ? (
-            <StrengthHomeCard key="strength" />
+            <StrengthHomeCard key="strength" dashboard={dashboard} />
           ) : intake.rings ? (
-            <div key={`rings-${i}`} className="grid grid-cols-2 gap-2">
+            <div key={`rings-${i}`} className={compact ? "health-intake-list" : workspace ? "health-ring-grid" : "grid grid-cols-2 gap-2"}>
               {run.map((kind) => kind === "water" ? (
-                <RingCard key={kind} kind="water" ring={intake.rings!.water}>
+                <RingCard key={kind} kind="water" ring={intake.rings!.water} compact={compact}>
                   <Button tone="primary" onClick={() => void record(newDraft("water"))}>{t("health.today_drank")}</Button>
                   <Button onClick={() => open("water")}>{t("health.today_other")}</Button>
                 </RingCard>
               ) : (
-                <RingCard key={kind} kind="protein" ring={intake.rings!.protein}>
+                <RingCard key={kind} kind="protein" ring={intake.rings!.protein} compact={compact}>
                   <Button tone="primary" onClick={() => open("protein")}>{t("health.today_grams")}</Button>
                 </RingCard>
               ))}
@@ -137,6 +159,29 @@ export function HealthToday({ items }: { items?: TodayItems }) {
   );
 }
 
+/** The phone's entry to the same dashboard, with no extra fetch or locally derived training counts. */
+export function HealthSummary({ intake, items, open, onOpen, strength }: { intake: HealthIntake; items: HealthItems; open: boolean; onOpen: () => void; strength?: string | null }) {
+  const kinds: readonly WebItem[] | null = items.enabled ? items.shown : INTAKE_KINDS;
+  const parts = intake.enabled ? kinds?.flatMap<{ kind: WebItem; text: string }>((kind) => {
+    if (kind === "strength") return [{ kind, text: strength || t("health.strength_title") }];
+    const ring = intake.rings?.[kind];
+    if (!ring) return [];
+    const title = t(kind === "water" ? "health.today_water" : "health.today_protein");
+    return [{ kind, text: `${title} ${num(ring.today)} ${unitOf(kind)}` }];
+  }) : undefined;
+  return (
+    <button type="button" className="health-summary" aria-haspopup="dialog" aria-controls="health-dashboard" aria-expanded={open} onClick={onOpen}>
+      {parts?.length ? parts.map(({ kind, text }) => (
+        <span key={kind}>
+          {text}
+          {kind === "strength" && <Icon name="chevronRight" size={14} />}
+        </span>
+      )) : <span>{t("health.dashboard")}</span>}
+      {!parts?.some(({ kind }) => kind === "strength") && <Icon name="chevronRight" size={14} />}
+    </button>
+  );
+}
+
 /** `kinds` cut where strength training's card goes: the rings on either side of it, in order, each run a grid of its own. */
 function runsOf(kinds: readonly WebItem[]): (IntakeKind[] | "strength")[] {
   const out: (IntakeKind[] | "strength")[] = [];
@@ -162,19 +207,34 @@ function Status({ error, retry }: { error: string; retry: () => void }) {
 }
 
 /** One ring with its goal under it and its buttons. */
-function RingCard({ kind, ring, children }: { kind: IntakeKind; ring: Ring; children: React.ReactNode }) {
+function RingCard({ kind, ring, children, compact }: { kind: IntakeKind; ring: Ring; children: React.ReactNode; compact?: boolean }) {
   const unit = unitOf(kind);
   const title = kind === "water" ? t("health.today_water") : t("health.today_protein");
   const percent = Math.round(ring.ratio * 100);
+  const path = healthIntakePath(kind);
+  const open = (event: React.MouseEvent) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    navigate(path);
+  };
+  if (compact) {
+    return (
+      <div className="health-intake-row" data-testid={`health-today-${kind}`}>
+        <a href={BASE + path} onClick={open} className="health-intake-link" data-testid={`health-today-${kind}-open`}>
+          <span className="font-medium">{title}</span>
+          <span className="text-meta text-ink-2">
+            {t("health.dashboard_intake_amount", { amount: num(ring.today), goal: num(ring.goal), unit })}
+          </span>
+        </a>
+        <div className="health-intake-actions">{children}</div>
+      </div>
+    );
+  }
   return (
     <div className="flex min-w-0 flex-col items-center rounded-card bg-surface pb-3 shadow-card" data-testid={`health-today-${kind}`}>
       <a
-        href={BASE + healthIntakePath(kind)}
-        onClick={(e) => {
-          if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-          e.preventDefault();
-          navigate(healthIntakePath(kind));
-        }}
+        href={BASE + path}
+        onClick={open}
         data-testid={`health-today-${kind}-open`}
         className="min-w-0 max-w-full rounded-card transition-colors hover:bg-hover"
       >

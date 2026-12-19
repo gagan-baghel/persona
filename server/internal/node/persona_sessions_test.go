@@ -92,8 +92,11 @@ func TestPersonaStartedSessionsListAndHistory(t *testing.T) {
 	var update struct {
 		Busy bool `json:"update_busy"`
 	}
-	if err := json.Unmarshal(raw, &update); err != nil || !update.Busy {
-		t.Fatalf("the undisplayed starting session must still block updates: %s (%v)", raw, err)
+	if err := json.Unmarshal(raw, &update); err != nil {
+		t.Fatal(err)
+	}
+	if update.Busy {
+		t.Fatalf("sessions.list must not report the update_busy refusal signal any more: %s", raw)
 	}
 
 	pushRuntime(false)

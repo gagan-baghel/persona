@@ -31,13 +31,16 @@ const (
 
 // StartStatusParams are MethodStartStatus's params.
 type StartStatusParams struct {
-	OpID StartOpID `json:"op_id"`
+	OpID           StartOpID           `json:"op_id,omitempty"`
+	IdempotencyKey StartIdempotencyKey `json:"idempotency_key,omitempty"`
 }
 
 // StartStatus is MethodStartStatus's answer.
 type StartStatus struct {
 	State     StartStatusState  `json:"state"`
 	SessionID wireids.SessionID `json:"session_id,omitempty"`
+	// RetrySafe is evidence from a keyed probe that the expired start did not launch an Agent.
+	RetrySafe bool `json:"retry_safe,omitempty"`
 }
 
 // HeldStartEventType is the WebSocket event type pushed to full clients declaring FeatureAgentStartHold when a held

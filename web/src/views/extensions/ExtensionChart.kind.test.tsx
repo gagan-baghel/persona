@@ -53,11 +53,11 @@ const draw = (item: UIItem) => act(() => root.render(<ExtensionChart item={item}
 describe("a chart drawn again with another kind", () => {
   it("goes from a line to candles and back", () => {
     draw(line);
-    expect(host.querySelector("svg polyline")).not.toBeNull();
+    expect(host.querySelector("svg path[fill='none']")).not.toBeNull();
     draw(candles);
-    expect(host.querySelector("svg polyline")).toBeNull();
+    expect(host.querySelector("svg path[fill='none']")).toBeNull();
     expect(host.querySelectorAll("svg line").length).toBeGreaterThan(0);
     draw(line);
-    expect(host.querySelector("svg polyline")).not.toBeNull();
+    expect(host.querySelector("svg path[fill='none']")).not.toBeNull();
   });
 });

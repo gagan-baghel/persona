@@ -38,10 +38,10 @@ struct SheetClose: ToolbarContent {
     @ViewBuilder private var closeButton: some View {
         // The ink on the icon itself: a bar ignores a foreground style set on the button (docs/lessons/ios.md).
         if #available(iOS 26.0, *) {
-            Button(role: .close, action: action) { ThemedIcon(Theme.Icon.close).sheetBarLabel() }
+            Button(role: .close, action: action) { ToolbarIcon(Theme.Icon.close) }
         } else {
             // iOS 18 has no close role (#6730): the same ✕ on a plain button.
-            Button(action: action) { ThemedIcon(Theme.Icon.close).sheetBarLabel() }
+            Button(action: action) { ToolbarIcon(Theme.Icon.close) }
         }
     }
 }

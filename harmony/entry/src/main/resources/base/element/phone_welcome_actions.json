@@ -18,7 +18,7 @@
     },
     {
       "name": "welcome_action_hint",
-      "value": "Setting up the hub shows a QR code; or, on a device that's already connected, open Settings › Devices › Connect a new device"
+      "value": "Scan the QR code shown during hub setup. You can also get a code on a connected HarmonyOS device under Settings › Devices › Devices & Pairing › Connect Another Device."
     },
     {
       "name": "welcome_action_done",

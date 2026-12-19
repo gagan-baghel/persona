@@ -32,9 +32,6 @@ type todoWriteObservation struct {
 // parents. Closing a prerequisite includes its direct dependents and their parents. Nothing reads the full board.
 func (s *Service) observeTodoWrite(ctx context.Context, id, newParent string, completion bool) *todoWriteObservation {
 	cfg, _ := s.settingsLastGood(ctx)
-	if !cfg.todosV2On() {
-		return nil
-	}
 	obs := &todoWriteObservation{cfg: cfg, now: s.todoViewNow(), writes: s.trevision.writes.Load()}
 	heads := map[string]bool{id: true}
 	if newParent != "" {
@@ -76,7 +73,7 @@ func (s *Service) projectTodoWriteWindow(ctx context.Context, obs *todoWriteObse
 	if err != nil {
 		return nil, todoProjection{}, err
 	}
-	p := s.projectTodoRows(ctx, rows, obs.now, s.todoSupersededFor(rows), obs.cfg, true)
+	p := s.projectTodoRows(ctx, rows, obs.now, s.todoSupersededFor(rows, obs.now), obs.cfg, true)
 	applyTodoProjection(rows, p)
 	return rows, p, p.err
 }

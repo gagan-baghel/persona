@@ -4,7 +4,8 @@
 // these (its Needs you row, the task panel, the to-do's page), all loaded after the first screen, so they are apart
 // from lib/feed.ts and lib/start-failure.ts (startup-preload's budget).
 import { t } from "../i18n";
-import { getFeedState, retryKey, retryTask, type PlanTask, type TaskPlan } from "./feed";
+import { getFeedState, type PlanTask, type TaskPlan } from "./feed";
+import { retryKey, retryTask } from "./feed-actions";
 import { getState, hubHas } from "./store";
 import type { Todo } from "./todos";
 
@@ -27,6 +28,12 @@ export function planTaskOf(todo: Todo, plans: Record<string, TaskPlan>): PlanTas
   return undefined;
 }
 
+/** The manager's description of the plan's current dispatch wait. */
+export function taskPlacementWait(task?: PlanTask): string | undefined {
+  const q = task?.queue;
+  return q?.key === "pending_placement" || q?.key === "machine_reconnect" && !q.claimed ? q.reason : undefined;
+}
+
 /** A failed start's coded refusal, as its plan task carries it (`error_code`, `error_args`). */
 export interface StartFailureCode {
   error_code?: string;
@@ -34,22 +41,47 @@ export interface StartFailureCode {
 }
 
 /** The coded refusal in a short line, read before the text (lib/start-failure.ts startFailureRowLine): a launcher the
- *  new terminal tab could not run (its long sentence, the shells and the file, stays for the details), or a checkout
- *  folder an earlier start left where the new one goes; undefined for any other code. */
-export function startFailureCodeLine(coded: StartFailureCode | undefined): string | undefined {
+ *  new terminal tab could not run (its long sentence, the shells and the file, stays for the details), a checkout
+ *  folder an earlier start left where the new one goes, a start directory that is not on its computer, or an Agent CLI
+ *  that is not signed in there (#24265; `machine`, the computer's name, when the caller knows it); undefined for any
+ *  other code. */
+export function startFailureCodeLine(coded: StartFailureCode | undefined, machine?: string): string | undefined {
   const args = coded?.error_args ?? {};
   switch (coded?.error_code) {
     case "launcher_missing":
       return args.where === "terminal" && args.launcher ? t("lib-start-retry.start_code_launcher_terminal", { launcher: args.launcher }) : undefined;
     case "worktree_path_taken":
       return t("lib-start-retry.start_code_worktree_path_taken");
+    case "directory_missing":
+      return machine ? t("lib-start-retry.start_code_directory_missing", { machine }) : t("lib-start-retry.start_code_directory_missing_unnamed");
+    case "claude_not_logged_in":
+    case "codex_not_logged_in": {
+      const agent = coded.error_code === "codex_not_logged_in" ? "Codex" : "Claude Code";
+      return machine ? t("lib-start-retry.start_code_signed_out", { agent, machine }) : t("lib-start-retry.start_code_signed_out_unnamed", { agent });
+    }
+  }
+  return undefined;
+}
+
+/** What helps when a plain Retry cannot (#24265): another directory or computer for a missing directory, signing in or
+ *  another launcher for a signed-out one, another launcher or setting this one up for one the terminal could not run;
+ *  undefined for any other code (the hub's sentence says it). */
+export function startFailureHelp(coded: StartFailureCode | undefined): string | undefined {
+  switch (coded?.error_code) {
+    case "directory_missing":
+      return t("lib-start-retry.start_help_directory_missing");
+    case "claude_not_logged_in":
+    case "codex_not_logged_in":
+      return t("lib-start-retry.start_help_signed_out");
+    case "launcher_missing":
+      return coded.error_args?.where === "terminal" ? t("lib-start-retry.start_help_launcher_missing") : undefined;
   }
   return undefined;
 }
 
 /** Another launcher a task whose Agent did not start may start with (`task`'s `retry_with`, the first suggested), when the
  *  hub takes it; undefined otherwise. */
-export function retryLauncher(task: PlanTask | undefined, features: string[]): string | undefined {
+export function retryLauncher(task: Pick<PlanTask, "retry_with"> | undefined, features: string[]): string | undefined {
   const launcher = task?.retry_with?.[0];
   return launcher && hubHas(features, TASK_RETRY_LAUNCHER_FEATURE) ? launcher : undefined;
 }

@@ -25,8 +25,9 @@ const (
 
 // AssistantPageActionRow is one tap.
 type AssistantPageActionRow struct {
-	ID     string
-	PageID string
+	Exposure int64 `json:"-"`
+	ID       string
+	PageID   string
 	// Dedupe is the tap's hash (page, version, action, values, device): a second one within AssistantPageTapDedupe is
 	// the same tap.
 	Dedupe      string
@@ -142,6 +143,10 @@ func (d *DB) BeginAssistantPageAction(ctx context.Context, a AssistantPageAction
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', $13, $14, $14) RETURNING `+pageActionColumns,
 			a.ID, a.PageID, a.Dedupe, a.Action, a.SubPage, values, a.PageVersion, a.Text, a.MessageID, a.TargetMachine,
 			a.TargetConversation, a.Redirected, a.Device, a.At))
+		if err != nil {
+			return err
+		}
+		_, err = appendBehavior(ctx, tx, behaviorEvent{Actor: "owner", Entity: "page", Target: a.PageID, Version: a.PageVersion, Event: "tap", Exposure: a.Exposure})
 		created = err == nil
 		return err
 	})

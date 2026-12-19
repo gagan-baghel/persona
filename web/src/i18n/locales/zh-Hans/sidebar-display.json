@@ -1,0 +1,21 @@
+{
+  "row_header": "对话行显示内容",
+  "todo_tag": "行内待办标记",
+  "direction_badge": "行内方向标识",
+  "directions_max_visible": "方向显示数量",
+  "directions_order": "方向排序",
+  "time_sort": "稳定时间排序",
+  "unlimited": "不限",
+  "save_failed": "未能保存显示设置，请重试。",
+  "machine_badge": "行内电脑标记",
+  "origin_mark": "行内来源标记",
+  "timestamp": "行内时间",
+  "secondary_hints": "行内次要提示",
+  "nav_header": "侧边栏与更多显示项",
+  "extensions_group": "扩展",
+  "required": "必选",
+  "reset": "恢复默认",
+  "row_reset_done": "对话行显示选项已恢复默认",
+  "nav_reset_done": "导航显示项已恢复默认",
+  "undo": "撤销"
+}

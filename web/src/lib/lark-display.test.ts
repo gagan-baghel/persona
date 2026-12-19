@@ -74,7 +74,7 @@ describe("LarkDisplayModel", () => {
     expect(m.state.snapshot).toBeUndefined();
     const old = new LarkDisplayModel(deps([async () => { throw new ApiError(404, "not found", {}); }]));
     await old.refresh();
-    expect(old.state.problem).toContain("先更新 hub");
+    expect(old.state.problem).toContain("先更新 Persona 服务器");
   });
 
   it("reads again when a refresh is asked for during a read, publishing only the later read", async () => {

@@ -13,9 +13,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Managed rulebook writes (docs/assistant/rulebooks.md): one atomic append under the ledger's advisory lock that also
-// holds the optimistic head check, the one-active-entry-per-key rule and the retirement of merged entries. Nothing
-// here needs a new column: the entries stay in assistant_entries.body.
+// Managed book writes (docs/assistant/rulebooks.md, docs/assistant/factbooks.md): one atomic append under the ledger's
+// advisory lock that also holds the optimistic head check, the one-active-entry-per-rule-key rule (rulebooks only) and
+// the retirement of merged entries. The same transaction serves managed rulebook entries (type rule, Rule part, tag
+// rulebook:<slug>) and managed factbook entries (type fact, Fact part, tag factbook:<book>); nothing here needs a new
+// column: the entries stay in assistant_entries.body.
 
 // EntryConflictError is a managed write that lost a race or broke the one-active-entry-per-key rule (HTTP/RPC 409).
 // CurrentHeadID is the newest entry of the chain the caller expected to extend; ExistingID the active entry that
@@ -30,20 +32,34 @@ func (e *EntryConflictError) Error() string {
 	return "ledger conflict: " + e.Reason
 }
 
-// RuleEntryWrite is one managed write: Entry is appended; each of ReplaceIDs (active entries Entry merges) gets a
-// superseded record in the same transaction; ExpectedHeadID, when set, must still be the newest entry of its chain.
-type RuleEntryWrite struct {
+// ManagedEntryWrite is one managed book write: Entry is appended; each of ReplaceIDs (active entries Entry merges) gets
+// a superseded record in the same transaction; ExpectedHeadID, when set, must still be the newest entry of its chain.
+// The managed book (rulebook slug or factbook slug) is derived from Entry's structured part.
+type ManagedEntryWrite struct {
 	Entry          proto.AssistantEntry
 	ReplaceIDs     []string
 	ExpectedHeadID string
 }
 
-// RuleEntryWritten is what a managed write stored. Deduplicated: Entry.ID was already stored (an idempotent replay),
+// ManagedEntryWritten is what a managed write stored. Deduplicated: Entry.ID was already stored (an idempotent replay),
 // nothing was written and Entry is the stored one.
-type RuleEntryWritten struct {
+type ManagedEntryWritten struct {
 	Entry        proto.AssistantEntry
 	ReplacedIDs  []string
 	Deduplicated bool
+}
+
+// managedBook names the managed book an entry belongs to: its kind ("rule" or "fact") and slug. An entry without a
+// managed structured part is not a managed-book write.
+func managedBook(e proto.AssistantEntry) (kind, slug string, ok bool) {
+	switch {
+	case e.Rule != nil && e.Rule.Rulebook != "":
+		return "rule", e.Rule.Rulebook, true
+	case e.Fact != nil && e.Fact.Book != "":
+		return "fact", e.Fact.Book, true
+	default:
+		return "", "", false
+	}
 }
 
 // RetirementID is the id of the superseded record that retires replaced on behalf of the write by: stable, so a
@@ -57,15 +73,16 @@ func RetirementID(by, replaced string) string {
 // maxChain bounds how far a head lookup follows successors.
 const maxChain = 256
 
-// WriteAssistantRuleEntry appends a managed rulebook entry atomically (see RuleEntryWrite).
-func (d *DB) WriteAssistantRuleEntry(ctx context.Context, w RuleEntryWrite) (RuleEntryWritten, error) {
+// WriteAssistantManagedEntry appends a managed rulebook or factbook entry atomically (see ManagedEntryWrite).
+func (d *DB) WriteAssistantManagedEntry(ctx context.Context, w ManagedEntryWrite) (ManagedEntryWritten, error) {
 	e := w.Entry
 	NormalizeAssistantEntry(&e)
 	if err := ValidateAssistantEntry(e); err != nil {
-		return RuleEntryWritten{Entry: e}, err
+		return ManagedEntryWritten{Entry: e}, err
 	}
-	if e.Rule == nil || e.Rule.Rulebook == "" {
-		return RuleEntryWritten{Entry: e}, errors.New("a managed write requires a rule entry")
+	bookKind, bookSlug, ok := managedBook(e)
+	if !ok {
+		return ManagedEntryWritten{Entry: e}, errors.New("a managed write requires a rule or fact entry")
 	}
 	var replace []string
 	for _, id := range w.ReplaceIDs {
@@ -73,18 +90,18 @@ func (d *DB) WriteAssistantRuleEntry(ctx context.Context, w RuleEntryWrite) (Rul
 			replace = append(replace, id)
 		}
 	}
-	out := RuleEntryWritten{Entry: e, ReplacedIDs: []string{}}
+	out := ManagedEntryWritten{Entry: e, ReplacedIDs: []string{}}
 	err := d.Transaction(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('assistant_entries'))`); err != nil {
 			return err
 		}
 		// An idempotent replay: the id was derived from the same key, so the stored entry is the answer.
-		if prev, found, err := entryIn(ctx, tx, e.ID); err != nil {
+		if prev, found, err := entryIn(ctx, tx, string(e.ID)); err != nil {
 			return err
 		} else if found {
-			out = RuleEntryWritten{Entry: prev, ReplacedIDs: []string{}, Deduplicated: true}
+			out = ManagedEntryWritten{Entry: prev, ReplacedIDs: []string{}, Deduplicated: true}
 			for _, id := range replace {
-				if _, done, err := entryIn(ctx, tx, RetirementID(e.ID, id)); err != nil {
+				if _, done, err := entryIn(ctx, tx, RetirementID(string(e.ID), id)); err != nil {
 					return err
 				} else if done {
 					out.ReplacedIDs = append(out.ReplacedIDs, id)
@@ -127,8 +144,9 @@ func (d *DB) WriteAssistantRuleEntry(ctx context.Context, w RuleEntryWrite) (Rul
 			if !found {
 				return ErrEntryNotFound
 			}
-			if old.Rule == nil || old.Rule.Rulebook != e.Rule.Rulebook {
-				return errors.New("a replaced entry must belong to the same rulebook")
+			oldKind, oldSlug, oldOK := managedBook(old)
+			if !oldOK || oldKind != bookKind || oldSlug != bookSlug {
+				return errors.New("a replaced entry must belong to the same managed book")
 			}
 			if head, err := chainHead(ctx, tx, id); err != nil {
 				return err
@@ -137,9 +155,11 @@ func (d *DB) WriteAssistantRuleEntry(ctx context.Context, w RuleEntryWrite) (Rul
 			}
 			retire = append(retire, retirement(e, old))
 		}
-		if e.Status == "active" && e.Rule.Key != "" {
+		// The one-active-entry-per-stable-key rule is specific to rulebooks; factbooks keep the extension's event
+		// union semantics and deduplicate through the write idempotency key / event fingerprint instead.
+		if bookKind == "rule" && e.Status == "active" && e.Rule != nil && e.Rule.Key != "" {
 			skip := append([]string{e.Supersedes}, replace...)
-			existing, err := activeRuleKey(ctx, tx, e.Rule.Rulebook, e.Rule.Key, skip)
+			existing, err := activeRuleKey(ctx, tx, bookSlug, e.Rule.Key, skip)
 			if err != nil {
 				return err
 			}
@@ -163,13 +183,27 @@ func (d *DB) WriteAssistantRuleEntry(ctx context.Context, w RuleEntryWrite) (Rul
 	return out, err
 }
 
-// retirement is the superseded record a managed write appends for an entry it merged.
+// retirement is the superseded record a managed write appends for an entry it merged. It keeps the predecessor's
+// structured part (rule or fact) and type so the retirement stays inside the same managed book.
 func retirement(by, old proto.AssistantEntry) proto.AssistantEntry {
-	rule := *old.Rule
 	r := proto.AssistantEntry{
-		OriginSpace: old.OriginSpace, Category: old.Category, ID: RetirementID(by.ID, old.ID), Type: "rule",
-		Text: "Merged into " + by.ID, Quote: by.Quote, Source: by.Source, RelayedVia: []string{}, Scope: old.Scope,
-		Supersedes: old.ID, Trust: by.Trust, Status: "superseded", By: by.By, Tag: old.Tag, Rule: &rule,
+		OriginSpace: old.OriginSpace, Category: old.Category,
+		ID:   proto.AssistantEntryID(RetirementID(string(by.ID), string(old.ID))),
+		Type: old.Type,
+		Text: "Merged into " + string(by.ID), Quote: by.Quote, Source: by.Source, RelayedVia: []string{}, Scope: old.Scope,
+		Supersedes: string(old.ID), Trust: by.Trust, Status: "superseded", By: by.By, Tag: old.Tag,
+	}
+	if old.Rule != nil {
+		rule := *old.Rule
+		r.Rule = &rule
+	}
+	if old.Fact != nil {
+		fact := *old.Fact
+		if fact.VT != nil {
+			vt := *fact.VT
+			fact.VT = &vt
+		}
+		r.Fact = &fact
 	}
 	if r.By == "user" && r.Quote == "" {
 		r.Quote = by.Text
@@ -236,5 +270,8 @@ func insertEntry(ctx context.Context, tx pgx.Tx, e proto.AssistantEntry) (proto.
 		return e, err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO assistant_entries(id,at,supersedes,body) VALUES($1,$2,NULLIF($3,''),$4)`, e.ID, e.At, e.Supersedes, b)
-	return e, err
+	if err != nil {
+		return e, err
+	}
+	return e, recordEntryBehavior(ctx, tx, e)
 }

@@ -1,0 +1,12 @@
+{
+  "navigation": "Session navigation",
+  "previous": "Previous session in this batch",
+  "next": "Next session in this batch",
+  "batch": "Batch · {count}",
+  "older": "Earlier batches ({count})",
+  "derived": "Derived · {count}",
+  "derived_active": "Derived · {count} ({active} active)",
+  "derived_todos": "Related to-dos",
+  "todo": "To-do",
+  "unknown_machine": "Unknown computer"
+}

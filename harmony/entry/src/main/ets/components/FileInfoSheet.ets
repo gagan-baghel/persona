@@ -51,6 +51,9 @@ export struct FileInfoSheet {
   @Local private savingMode: boolean = false;
   @Local private mounted: boolean = true;
   @Local private env: NativeEnvironment = nativeEnvironment;
+  @Local private paneWidth: number = 0;
+
+  @Computed get isCompact(): boolean { return this.env.isCompactSlab || Tokens.isCompactWidth(this.paneWidth); }
 
   aboutToAppear(): void {
     this.mounted = true;
@@ -195,14 +198,17 @@ export struct FileInfoSheet {
   @Builder infoRow(label: string, value: string, mono: boolean = false) {
     Row({ space: Tokens.spaceM }) {
       Text(label)
-        .fontSize(Tokens.typeSecondary)
-        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+        .fontSize(Tokens.typeSize('secondary', this.isCompact))
+        .minFontScale(Tokens.typeMinScale('secondary'))
+        .maxFontScale(Tokens.typeMaxScale('secondary'))
         .fontColor(Colors.secondary)
         .maxLines(1)
       Text(value)
-        .fontSize(mono ? Tokens.typeCode : Tokens.typeSecondary)
+        .fontSize(Tokens.typeSize(mono ? 'codeBlock' : 'secondary', this.isCompact))
         .fontFamily(mono ? 'monospace' : undefined)
-        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+        .minFontScale(Tokens.typeMinScale(mono ? 'codeBlock' : 'secondary'))
+        .maxFontScale(Tokens.typeMaxScale(mono ? 'codeBlock' : 'secondary'))
+        .fontFeature(Tokens.tabularNumerals)
         .fontColor(Colors.ink)
         .textAlign(TextAlign.End)
         .layoutWeight(1)
@@ -266,16 +272,18 @@ export struct FileInfoSheet {
             .backgroundColor(this.isDirectory() ? Colors.accentWell : Colors.control)
 
             Text(this.entry.name)
-              .fontSize(Tokens.typeHeading)
-              .maxFontScale(Tokens.interfaceFontMaxScale)
+              .fontSize(Tokens.typeSize('cardTitle', this.isCompact))
+              .minFontScale(Tokens.typeMinScale('cardTitle'))
+              .maxFontScale(Tokens.typeMaxScale('cardTitle'))
               .fontWeight(FontWeight.Bold)
               .fontColor(Colors.ink)
               .textAlign(TextAlign.Center)
               .maxLines(3)
 
             Text(this.kindLabel())
-              .fontSize(Tokens.typeCaption)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+              .fontSize(Tokens.typeSize('caption', this.isCompact))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
               .fontColor(Colors.secondary)
 
             if (this.loading) {
@@ -294,7 +302,9 @@ export struct FileInfoSheet {
                 if (this.info?.linkBroken || this.entry.linkBroken) {
                   Divider().strokeWidth(Tokens.divider).color(Colors.divider).margin({ left: Tokens.spaceL })
                   Text(tr('file_info_link_missing'))
-                    .fontSize(Tokens.typeSecondary)
+                    .fontSize(Tokens.typeSize('secondary', this.isCompact))
+                    .minFontScale(Tokens.typeMinScale('secondary'))
+                    .maxFontScale(Tokens.typeMaxScale('secondary'))
                     .fontColor(Colors.danger)
                     .padding({ left: Tokens.spaceL, right: Tokens.spaceL, top: Tokens.spaceM, bottom: Tokens.spaceM })
                     .width('100%')
@@ -308,7 +318,9 @@ export struct FileInfoSheet {
                         .fontSize(Tokens.symbolFont)
                         .fontColor([Colors.link])
                       Text(tr('file_info_go_real'))
-                        .fontSize(Tokens.typeSecondary)
+                        .fontSize(Tokens.typeSize('secondary', this.isCompact))
+                        .minFontScale(Tokens.typeMinScale('secondary'))
+                        .maxFontScale(Tokens.typeMaxScale('secondary'))
                         .fontColor(Colors.link)
                     }
                     .width('100%')
@@ -394,7 +406,9 @@ export struct FileInfoSheet {
                           .fontSize(Tokens.symbolFont)
                           .fontColor([Colors.link])
                         Text(tr('file_perm_change'))
-                          .fontSize(Tokens.typeSecondary)
+                          .fontSize(Tokens.typeSize('secondary', this.isCompact))
+                          .minFontScale(Tokens.typeMinScale('secondary'))
+                          .maxFontScale(Tokens.typeMaxScale('secondary'))
                           .fontColor(Colors.link)
                           .layoutWeight(1)
                       }
@@ -413,22 +427,29 @@ export struct FileInfoSheet {
                       Row({ space: Tokens.spaceS }) {
                         Blank().layoutWeight(1)
                         Text(tr('file_perm_col_read'))
-                          .fontSize(Tokens.typeLabel)
+                          .fontSize(Tokens.typeSize('sectionHeader', this.isCompact))
+                          .minFontScale(Tokens.typeMinScale('sectionHeader'))
+                          .maxFontScale(Tokens.typeMaxScale('sectionHeader'))
                           .fontColor(Colors.secondary)
-                          .width(Tokens.controlBar)
+                          .constraintSize({ minWidth: Tokens.controlBar })
                           .textAlign(TextAlign.Center)
                         Text(tr('file_perm_col_write'))
-                          .fontSize(Tokens.typeLabel)
+                          .fontSize(Tokens.typeSize('sectionHeader', this.isCompact))
+                          .minFontScale(Tokens.typeMinScale('sectionHeader'))
+                          .maxFontScale(Tokens.typeMaxScale('sectionHeader'))
                           .fontColor(Colors.secondary)
-                          .width(Tokens.controlBar)
+                          .constraintSize({ minWidth: Tokens.controlBar })
                           .textAlign(TextAlign.Center)
                         Text(tr('file_perm_col_run'))
-                          .fontSize(Tokens.typeLabel)
+                          .fontSize(Tokens.typeSize('sectionHeader', this.isCompact))
+                          .minFontScale(Tokens.typeMinScale('sectionHeader'))
+                          .maxFontScale(Tokens.typeMaxScale('sectionHeader'))
                           .fontColor(Colors.secondary)
-                          .width(Tokens.controlBar)
+                          .constraintSize({ minWidth: Tokens.controlBar })
                           .textAlign(TextAlign.Center)
                       }
                       .width('100%')
+                      .constraintSize({ minHeight: 44 })
 
                       ForEach(
                         permissionMatrix(this.draftMode),
@@ -436,10 +457,14 @@ export struct FileInfoSheet {
                           Row({ space: Tokens.spaceS }) {
                             Column({ space: Tokens.spaceXxs }) {
                               Text(tr(row.labelKey))
-                                .fontSize(Tokens.typeSecondary)
+                                .fontSize(Tokens.typeSize('secondary', this.isCompact))
+                                .minFontScale(Tokens.typeMinScale('secondary'))
+                                .maxFontScale(Tokens.typeMaxScale('secondary'))
                                 .fontColor(Colors.ink)
                               Text(tr(row.accessKey))
-                                .fontSize(Tokens.typeLabel)
+                                .fontSize(Tokens.typeSize('label', this.isCompact))
+                                .minFontScale(Tokens.typeMinScale('label'))
+                                .maxFontScale(Tokens.typeMaxScale('label'))
                                 .fontColor(Colors.secondary)
                             }
                             .layoutWeight(1)
@@ -447,15 +472,15 @@ export struct FileInfoSheet {
 
                             Row() {
                               this.permissionToggleCell(rowIndex, 0, row.read, `${tr(row.labelKey)}: ${tr('file_perm_col_read')}`)
-                            }.width(Tokens.controlBar).justifyContent(FlexAlign.Center)
+                            }.constraintSize({ minWidth: Tokens.controlBar }).justifyContent(FlexAlign.Center)
 
                             Row() {
                               this.permissionToggleCell(rowIndex, 1, row.write, `${tr(row.labelKey)}: ${tr('file_perm_col_write')}`)
-                            }.width(Tokens.controlBar).justifyContent(FlexAlign.Center)
+                            }.constraintSize({ minWidth: Tokens.controlBar }).justifyContent(FlexAlign.Center)
 
                             Row() {
                               this.permissionToggleCell(rowIndex, 2, row.run, `${tr(row.labelKey)}: ${tr('file_perm_col_run')}`)
-                            }.width(Tokens.controlBar).justifyContent(FlexAlign.Center)
+                            }.constraintSize({ minWidth: Tokens.controlBar }).justifyContent(FlexAlign.Center)
                           }
                           .width('100%')
                           .constraintSize({ minHeight: Tokens.controlBar })
@@ -465,28 +490,39 @@ export struct FileInfoSheet {
                       )
 
                       Text(`${symbolicPermissions(this.draftMode)} · ${octalPermissions(this.draftMode)}`)
-                        .fontSize(Tokens.typeCode)
+                        .fontSize(Tokens.typeSize('codeBlock', this.isCompact))
+                        .minFontScale(Tokens.typeMinScale('codeBlock'))
+                        .maxFontScale(Tokens.typeMaxScale('codeBlock'))
+                        .fontFeature(Tokens.tabularNumerals)
                         .fontFamily('monospace')
                         .fontColor(Colors.ink)
                         .width('100%')
 
                       if (this.originalMode !== this.draftMode) {
                         Text(`${tr('file_perm_before')}: ${symbolicPermissions(this.originalMode)} · ${octalPermissions(this.originalMode)}`)
-                          .fontSize(Tokens.typeLabel)
+                          .fontSize(Tokens.typeSize('label', this.isCompact))
+                          .minFontScale(Tokens.typeMinScale('label'))
+                          .maxFontScale(Tokens.typeMaxScale('label'))
+                          .fontFeature(Tokens.tabularNumerals)
                           .fontFamily('monospace')
                           .fontColor(Colors.secondary)
                           .width('100%')
                       }
 
                       Text(tr('file_perm_run_hint'))
-                        .fontSize(Tokens.typeLabel)
+                        .fontSize(Tokens.typeSize('label', this.isCompact))
+                        .minFontScale(Tokens.typeMinScale('label'))
+                        .maxFontScale(Tokens.typeMaxScale('label'))
                         .fontColor(Colors.secondary)
                         .width('100%')
 
                       Row({ space: Tokens.spaceS }) {
                         Button(tr('cancel'), { type: ButtonType.Capsule })
                           .layoutWeight(1)
-                          .height(Tokens.controlBar)
+                          .constraintSize({ minHeight: Tokens.controlBar })
+                          .fontSize(Tokens.typeSize('buttonSecondary', this.isCompact))
+                          .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+                          .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
                           .backgroundColor(Colors.control)
                           .fontColor(Colors.ink)
                           .onClick(() => {
@@ -496,7 +532,10 @@ export struct FileInfoSheet {
                           })
                         Button(tr('save'), { type: ButtonType.Capsule })
                           .layoutWeight(1)
-                          .height(Tokens.controlBar)
+                          .constraintSize({ minHeight: Tokens.controlBar })
+                          .fontSize(Tokens.typeSize('buttonPrimary', this.isCompact))
+                          .minFontScale(Tokens.typeMinScale('buttonPrimary'))
+                          .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
                           .backgroundColor(Colors.action)
                           .fontColor(Colors.onAction)
                           .enabled(this.originalMode !== this.draftMode && !this.savingMode)
@@ -520,12 +559,16 @@ export struct FileInfoSheet {
 
           if (this.error) {
             Text(this.error)
-              .fontSize(Tokens.typeCaption)
+              .fontSize(Tokens.typeSize('caption', this.isCompact))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
               .fontColor(Colors.danger)
               .width('100%')
           } else if (this.info?.kind === 'missing') {
             Text(tr('file_info_missing'))
-              .fontSize(Tokens.typeCaption)
+              .fontSize(Tokens.typeSize('caption', this.isCompact))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
               .fontColor(Colors.secondary)
               .width('100%')
           }
@@ -536,14 +579,15 @@ export struct FileInfoSheet {
                 .fontSize(Tokens.interfaceFontVp(15, this.env.fontScale))
                 .fontColor([Colors.onAction])
               Text(tr('project_copy_path'))
-                .fontSize(Tokens.typeSecondary)
-                .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+                .fontSize(Tokens.typeSize('buttonSecondary', this.isCompact))
+                .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+                .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Colors.onAction)
             }
           }
           .width('100%')
-          .height(Tokens.controlBar)
+          .constraintSize({ minHeight: Tokens.controlBar })
           .backgroundColor(Colors.action)
           .onClick(() => this.copyPath())
           .id('files.info.copy_path')
@@ -558,6 +602,10 @@ export struct FileInfoSheet {
     .width('100%')
     .height('100%')
     .backgroundColor(Colors.sheetBackground)
+    .onAreaChange((_old: Area, area: Area) => {
+      const w = Number(area.width);
+      if (Number.isFinite(w) && w > 0 && Math.abs(w - this.paneWidth) > 0.5) this.paneWidth = w;
+    })
     .id('files.info')
   }
 }

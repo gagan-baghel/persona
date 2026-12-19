@@ -2,9 +2,11 @@
 // first-screen to-do module avoids sending their XML, source-label and link-resolution code before a view needs it.
 import { t } from "../i18n";
 import { contextBody } from "./context-body";
+import type { ContextRef } from "./links";
 import { findTodoForSpace, isCancelled, type SessionLookup, type Todo, type TodoAgent, type TodoSpace } from "./todos";
 import { reviewState } from "./supervision";
 import type { Session } from "./types";
+import { spaceLabel } from "./space-name";
 
 /** Whether Got it can file a finished turn. An open concern moves to Other open after Seen and bypasses only the
  *  ordinary live-delivery restriction; review and supervision still block filing. Seen is never acceptance (#5732). */
@@ -17,15 +19,62 @@ export function cancellationReason(todo: Todo): string {
   return isCancelled(todo) ? (todo.cancelled_reason || todo.done_reason || "") : "";
 }
 
+export interface SupersededInfo {
+  todoId?: string;
+  todoTitle?: string;
+  text: string;
+}
+
+/**
+ * Calm status text and optional covering target for a failed start superseded by another to-do (#21809).
+ * Reads `view.line` (`key === "superseded"`, `args.todo_id` / `args.todo_title`) first, falling back to
+ * `todosById` when only `todo_id` was sent, or to a locally matched replacement on older hubs.
+ * Returns null when the to-do is not superseded.
+ */
+export function supersededSummary(
+  todo: Pick<Todo, "id" | "start_error" | "view">,
+  options: {
+    superseded?: boolean;
+    target?: { id?: string; title?: string };
+    todosById?: ReadonlyMap<string, Pick<Todo, "id" | "title">>;
+  } = {},
+): SupersededInfo | null {
+  const line = todo.view?.line?.key === "superseded" ? todo.view.line : undefined;
+  const isSuperseded = Boolean(line || todo.view?.reason === "superseded" || options.superseded || options.target);
+  if (!isSuperseded) return null;
+  const todoId = line?.args?.todo_id?.trim() || options.target?.id?.trim() || undefined;
+  const todoTitle =
+    line?.args?.todo_title?.trim() ||
+    (todoId ? options.todosById?.get(todoId)?.title?.trim() : undefined) ||
+    options.target?.title?.trim() ||
+    undefined;
+  const text = todoTitle
+    ? t("todos.covered_by_todo", { title: todoTitle })
+    : t("todos.covered_by_other");
+  return { todoId, todoTitle, text };
+}
+
 /**
  * The format when handing it to an agent (the same as the inbox's)
  * `<persona-context kind="context" title="To-do · <title>" url="">notes</persona-context>`
  */
-export function formatTodoContext(title: string, notes?: string): string {
+/** What a to-do is called where it was handed over (#24893): a task on the Tasks page, a to-do on the To-dos page. */
+export type TodoContextKind = "todo" | "task";
+
+const todoContextTitle = (title: string, kind: TodoContextKind) =>
+  kind === "task" ? t("lib-todos.context_title_task", { title }) : t("lib-todos.context_title", { title });
+
+export function formatTodoContext(title: string, notes?: string, kind: TodoContextKind = "todo"): string {
   const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   // a closing tag in the notes would end the block early (either name, #3182)
   const body = contextBody(notes ?? "").trim();
-  return `<persona-context kind="context" title="${escape(t("lib-todos.context_title", { title }))}" url="">${body}</persona-context>`;
+  return `<persona-context kind="context" title="${escape(todoContextTitle(title, kind))}" url="">${body}</persona-context>`;
+}
+
+/** The same block as the card over New Agent's first message (#26246), as the Inbox's "New agent…" hands its item over
+ *  (`handOffContext`): New Agent writes it out (`contextXML`, which escapes the notes as above). */
+export function todoContextRef(todo: Pick<Todo, "id" | "title" | "notes">, kind: TodoContextKind = "todo"): ContextRef {
+  return { id: `todo:${todo.id}`, kind: "context", title: todoContextTitle(todo.title, kind), url: "", text: (todo.notes ?? "").trim() };
 }
 
 /**
@@ -72,7 +121,7 @@ export function formatAgentSource(
     }
     if (!spaceName && lookup) {
       const s = lookup(agent.machine_id, agent.session_id);
-      if (s?.space_name) spaceName = s.space_name;
+      if (s?.space_name) spaceName = spaceLabel(s) ?? s.space_name;
     }
     return spaceName ? t("lib-todos.with_project_named", { name: spaceName }) : t("lib-todos.with_project");
   }

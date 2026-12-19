@@ -1,0 +1,59 @@
+# The supervised task's restart recovery (internal/assistant/task/recovery, #7891; step 4 of the move plan on #19908):
+# the checkpoint of a supervised task's working Agent, its reset, and the sweep that finds the Agents a manager or
+# computer restart interrupted and resumes them or reports them to the supervisor, on todo/runtime's ledger.
+# Replay it from server/ on the commit before the move, after the preparation commit (ask the to-do book, the open
+# asks, the supervisor's wake and the stopped Agent's resume through the narrow root methods in taskrecovery_wire.go):
+#   go run ./scripts/assistant_extract -set todo_recovery.go -field zztaskrecovery \
+#     -to internal/assistant/task/recovery \
+#     -base github.com/nwverse/persona/server/internal/assistant/platform.Base \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/taskrecovery.map rewrite
+# Without -tests: the root test that reads the delivery's session check (todo_recovery_test.go) reaches it through the
+# component's hook instead, by hand.
+# Then the hand edits, which the move's commit lists: the component holds no state, so the Service gains no field (the
+# rewrite leaves service.go alone and prints a TODO to construct s.zztaskrecovery in New, which is not done) and
+# s.zztaskrecovery.X becomes taskRecoveryOf(s).X, a function, not a Service method, that makes the component at each
+# use; the generated zztaskrecovery_wire.go folds into taskrecovery_wire.go, whose adapter answers the Host itself, so
+# the preparation's narrow Service methods go; supervise_review.go, supervise_signals.go, tasks_start.go and
+# todo_tools.go (#19908's lane) come back from the commit before the move and call the root's one-line forwarders
+# RecordSupervisedTaskActive and ResetSupervisedTaskRecovery; recovery/host.go (the package doc, the layer, the Host
+# over platform.Base, Component and New); recovery/shared.go (the copies the ident lines below name, each naming its
+# source); recovery/hooks.go (the delivery's session check for that root test); the doc comments of the exported
+# names; and send's doc comment, which names the Host's ResumeStopped instead of the preparation's
+# resumeStoppedRecovery. The component's own tests on the platform's fake base come in the next commit. Left for
+# #19908's lane: the comment in supervise_sentinel_recovery.go still names recoveryDelivery.send, which is now
+# task/recovery's.
+#
+# What stays in the root, and why: the boot epoch (the Service's, set in New), the graduation switch and the rules that
+# say whether an Agent is still a task's active supervised Agent and whether its supervision waits on nothing (they
+# read the to-do book's Todo; todo_ask.go shares findActiveLinkedAgent), the open asks, the supervisor's wake (a
+# superviseSignal into the to-do Outbox) and a stopped Agent's resume (the root's resume rules). The rest of step 4
+# stays too: the Outbox and the PR event delivery (todo_delivery_outbox.go, todo_pr_delivery.go) carry the supervise
+# cluster's superviseSignal and the relay and supervise books, the context handoff (todo_context_handoff.go,
+# todo_context_snapshot.go) is built from todo_continuation.go's input and the continuation guards
+# (todo_continuation_guards.go) serve the same continuation, which waits for #26817, and tasks_recover.go reads and
+# patches the TaskPlan rows of tasks.go.
+
+# The Service members the recovery reaches through its Host, under the names it gives them.
+host runtimeBootEpoch BootEpoch
+host recoveryAgentActive ActiveAgent
+host recoveryTask Task
+host recoveryTaskNow TaskNow
+host openAskIDs OpenAsks
+host taskStartOnWay TaskStartOnWay
+host sessionUnresolvedApproval SessionUnresolvedApproval
+host todoSessionReceipt SessionReceipt
+host reportRecovery ReportToSupervisor
+host resumeStoppedRecovery ResumeStopped
+host recoverySendWait LiveSendWait
+host recoverySendUnknown SendUnknown
+host appendFeedOnce AppendFeedOnce
+
+# An agent_send's session.send parameters (tools.go) and the routed feed item's kind and sender (tasks.go): copies in
+# recovery/shared.go under the same names.
+ident sendParams sendParams
+ident feedRouted feedRouted
+ident routedFromAssistant routedFromAssistant
+
+# What the rest of the package uses of the set, under the component's names (RecordSupervisedTaskActive and
+# ResetSupervisedTaskRecovery keep theirs).
+export sweepRestartRecovery Sweep

@@ -1,0 +1,211 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "style.schema.json",
+  "title": "Tone cards",
+  "description": "Tone cards and their bindings (docs/extensions/extensions.md \"Tone cards (style.*)\"): named cards that change only the wording of what Persona writes (tone, length, address, phrasing), never facts, commitments, safety rules, confirmations or tool use, bound to the places it speaks. style.resolve says which card speaks at a place, with the setting derived without a model (familiar, large_group, public_professional; a missing signal always goes the more formal way) and the guardrail block a prompt carries; style.current reads the cards and bindings of a revision. Both need style.read; style.resolve is also open to the legacy full-hub grant, style.current only to style.read granted by name. style.propose asks to change cards or bindings and answers at once with a pending approval: nothing changes until the owner allows it on the phone's confirmation card, which no extension and no automatic approval can answer; style.proposal follows it. Both need style.write, granted by name only. The confirmation card shows everything the change saves. Params are strict: an unknown field is invalid_params. Plugin-side: only the hub and the program speak it; full-token programs read a resolution with GET /api/v1/style/resolve instead (query parameters surface, audience, channel, setting, conversation, contact, lang, chat, members, owner_days, reach).",
+  "x-side": "plugin",
+  "x-methods": {
+    "style.resolve": {"from": "program", "params": "StylePlace", "result": "StyleResolution"},
+    "style.current": {"from": "program", "params": "StyleCurrentQuery", "result": "StyleSet"},
+    "style.propose": {"from": "program", "params": "StyleProposal", "result": "StyleProposalStatus"},
+    "style.proposal": {"from": "program", "params": "StyleProposalQuery", "result": "StyleProposalStatus"}
+  },
+  "$defs": {
+    "StyleErrorCode": {
+      "description": "error.code of the style calls besides permission_denied (data {scope: \"style.read\"} or {scope: \"style.write\"}) and invalid_params: tone_conflict (two bindings at one level could match one place, or the proposal's base is not the current revision: read style.current and propose again); tone_invalid (a card or binding broke a rule: an unknown value, a card a binding names that does not exist, a name used twice, text over its limit, a control or invisible character, a line or paragraph separator, a character that draws as blank); tone_too_large (the owner's confirmation card could not show the whole change, more than 30000 characters: propose it in smaller parts); tone_busy (two proposals of this extension already wait for the owner, all extensions' proposals together reached their limit, or the owner declined one of its proposals within the last hour: try later); not_found (style.proposal: no such approval); assistant_offline (the manager is away: try again).",
+      "type": "string",
+      "enum": ["tone_conflict", "tone_invalid", "tone_too_large", "tone_busy", "not_found", "assistant_offline"]
+    },
+    "StyleCardID": {"type": "string", "x-id": "StyleCardID", "maxLength": 64, "description": "A card's id; it stays the same across the card's versions."},
+    "StyleApprovalID": {"type": "string", "x-id": "StyleApprovalID", "description": "The owner's confirmation card for one proposal."},
+    "StyleVoiceID": {"type": "string", "x-id": "StyleVoiceID", "maxLength": 256, "description": "A speech voice a card prefers where Persona speaks aloud; empty is the default voice."},
+    "StyleChannel": {"type": "string", "x-id": "StyleChannel", "pattern": "^[a-z0-9._-]{1,64}$", "description": "The channel a message goes through: app, voice, lark, wechat, mail, imessage, or a connector or extension channel id."},
+    "StyleConversation": {"type": "string", "x-id": "StyleConversation", "maxLength": 256, "description": "One conversation: a Persona session id, or a chat on a channel written channel:chat id. Opaque to the resolver."},
+    "StyleContact": {"type": "string", "x-id": "StyleContact", "maxLength": 256, "description": "One person, written channel:contact id. Opaque to the resolver."},
+    "StyleSurface": {
+      "description": "Where Persona speaks. main_chat, briefing, voice and push: Persona to the owner; inbox_draft, tone_adapt and channel_reply: the owner in first person. Supervision traffic, briefs for Agents and Agent-to-Agent messages are no surface: no card ever reaches them.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["main_chat", "briefing", "voice", "push", "inbox_draft", "tone_adapt", "channel_reply"]
+    },
+    "StyleAudience": {"description": "Who reads the words.", "type": "string", "x-enum": "closed", "enum": ["owner", "contact", "group", "agent"]},
+    "StyleSetting": {
+      "description": "The social setting of an outward message: familiar (a direct chat or small group the owner writes in often), large_group (a bigger group, or one the owner rarely writes in) or public_professional (announcement or broadcast channels, external or cross-organisation chats, mail outside the owner's organisation).",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["familiar", "large_group", "public_professional"]
+    },
+    "StyleSpeaker": {"description": "Who speaks at a surface; the surface fixes it, a card never changes it.", "type": "string", "x-enum": "closed", "enum": ["persona_to_owner", "as_owner"]},
+    "StyleLevel": {"description": "How specific the binding that decided a resolution is, most specific first; none is no card.", "type": "string", "x-enum": "closed", "enum": ["conversation", "contact", "setting", "channel", "surface", "audience", "none"]},
+    "StyleCardSource": {"description": "Where a card's text came from; a label only.", "type": "string", "x-enum": "closed", "enum": ["hand_written", "from_history", "template", "import"]},
+    "StyleDefaultUse": {
+      "description": "What a card is for when the first save makes the default bindings: owner, outward (every outward setting), outward_casual (familiar) or outward_formal (large_group and public_professional). Absent is no default.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["owner", "outward", "outward_casual", "outward_formal"]
+    },
+    "StyleLang": {"description": "A language: en, zh-Hans or ja.", "type": "string", "x-enum": "closed", "enum": ["en", "zh-Hans", "ja"]},
+    "StyleChatShape": {"description": "The kind of chat a message goes to, as the channel reports it; absent is unknown.", "type": "string", "x-enum": "closed", "enum": ["direct", "group", "topic", "announcement", "broadcast", "mail"]},
+    "StyleReach": {"description": "Whether a chat or address stays inside the owner's organisation; absent is unknown.", "type": "string", "x-enum": "closed", "enum": ["internal", "external"]},
+    "StyleProposalState": {"description": "Where a proposal stands.", "type": "string", "x-enum": "closed", "enum": ["pending", "applied", "declined", "expired", "failed"]},
+    "StyleSignals": {
+      "description": "The facts a setting is derived from when the place names none; each may be unknown, and an unknown one never makes a setting more casual than any known value of it would. Only a chat whose reach is internal can be familiar or large_group: an unknown reach is public_professional, as an external one is. Thresholds: more than 10 members (the owner included) is large_group; familiar needs the owner to have written in the chat on at least 3 of the last 30 days.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "chat": {"$ref": "#/$defs/StyleChatShape"},
+        "members": {"type": "integer", "minimum": 0, "x-go-pointer": true, "description": "The chat's members, the owner included."},
+        "owner_days": {"type": "integer", "minimum": 0, "maximum": 30, "x-go-pointer": true, "description": "Distinct days in the last 30 on which the owner wrote in the chat."},
+        "reach": {"$ref": "#/$defs/StyleReach"}
+      }
+    },
+    "StylePlace": {
+      "description": "style.resolve (style.read): a place Persona is about to speak at. A setting, when absent, is derived from signals for the contact and group audiences; the owner and agent audiences have none.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "surface": {"$ref": "#/$defs/StyleSurface"},
+        "audience": {"$ref": "#/$defs/StyleAudience"},
+        "channel": {"$ref": "#/$defs/StyleChannel"},
+        "setting": {"$ref": "#/$defs/StyleSetting"},
+        "signals": {"$ref": "#/$defs/StyleSignals"},
+        "conversation": {"$ref": "#/$defs/StyleConversation"},
+        "contact": {"$ref": "#/$defs/StyleContact"},
+        "lang": {"$ref": "#/$defs/StyleLang", "description": "Picks the card's examples and the guardrail's language; absent is the owner's language."}
+      },
+      "required": ["surface"]
+    },
+    "StyleExample": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "lang": {"$ref": "#/$defs/StyleLang"},
+        "text": {"type": "string", "minLength": 1, "maxLength": 600}
+      },
+      "required": ["lang", "text"]
+    },
+    "StyleCard": {
+      "description": "One version of one card.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/StyleCardID"},
+        "version": {"type": "integer", "minimum": 1, "x-go-type": "int64"},
+        "name": {"type": "string"},
+        "rules": {"type": "string"},
+        "examples": {"type": "array", "maxItems": 12, "items": {"$ref": "#/$defs/StyleExample"}},
+        "voice": {"$ref": "#/$defs/StyleVoiceID"},
+        "source": {"$ref": "#/$defs/StyleCardSource"},
+        "default_use": {"$ref": "#/$defs/StyleDefaultUse"}
+      },
+      "required": ["id", "version", "name", "rules", "source"]
+    },
+    "StyleBinding": {
+      "description": "Puts a card at the places it names. An absent part matches any place; a binding names at least one part and at most one of conversation and contact; a setting goes only with the contact or group audience or none. An absent card is an explicit \"no card\" that stops less specific bindings. Most specific first: conversation, contact, setting, channel, surface, audience.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "surface": {"$ref": "#/$defs/StyleSurface"},
+        "audience": {"$ref": "#/$defs/StyleAudience"},
+        "channel": {"$ref": "#/$defs/StyleChannel"},
+        "setting": {"$ref": "#/$defs/StyleSetting"},
+        "conversation": {"$ref": "#/$defs/StyleConversation"},
+        "contact": {"$ref": "#/$defs/StyleContact"},
+        "card": {"$ref": "#/$defs/StyleCardID"}
+      }
+    },
+    "StyleSet": {
+      "description": "style.current's answer: one immutable revision, every card's current version and every binding. Revision 0 is the empty state before any save.",
+      "type": "object",
+      "properties": {
+        "revision": {"type": "integer", "minimum": 0, "x-go-type": "int64"},
+        "at": {"type": "string", "format": "date-time"},
+        "cards": {"type": "array", "items": {"$ref": "#/$defs/StyleCard"}},
+        "bindings": {"type": "array", "items": {"$ref": "#/$defs/StyleBinding"}}
+      },
+      "required": ["revision", "cards", "bindings"]
+    },
+    "StyleCurrentQuery": {
+      "description": "style.current (style.read): an earlier revision to read, or none for the current one.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "revision": {"type": "integer", "minimum": 0, "x-go-type": "int64"}
+      }
+    },
+    "StyleResolution": {
+      "description": "style.resolve's answer: the card that speaks at a place, if any, and the guardrail block a prompt carries verbatim.",
+      "type": "object",
+      "properties": {
+        "revision": {"type": "integer", "minimum": 0, "x-go-type": "int64"},
+        "surface": {"type": "string"},
+        "speaker": {"type": "string", "description": "A StyleSpeaker; empty when the place was invalid."},
+        "audience": {"$ref": "#/$defs/StyleAudience"},
+        "setting": {"$ref": "#/$defs/StyleSetting", "description": "The setting the place resolved with, given or derived; absent for the owner and agent audiences."},
+        "level": {"$ref": "#/$defs/StyleLevel"},
+        "card": {"$ref": "#/$defs/StyleCard"},
+        "block": {"type": "string", "description": "The rendered card inside the core guardrail; absent when no card applies."},
+        "assistant_name": {"type": "string", "description": "The name the owner gave the assistant; absent is the default, Persona."}
+      },
+      "required": ["revision", "surface", "speaker", "level"]
+    },
+    "StyleCardDraft": {
+      "description": "A card a proposal adds or changes: no id adds a new card, a known id makes its next version.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/StyleCardID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Unique within the set, ignoring case."},
+        "rules": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "examples": {"type": "array", "maxItems": 12, "items": {"$ref": "#/$defs/StyleExample"}},
+        "voice": {"$ref": "#/$defs/StyleVoiceID"},
+        "source": {"$ref": "#/$defs/StyleCardSource"},
+        "default_use": {"$ref": "#/$defs/StyleDefaultUse"}
+      },
+      "required": ["name", "rules", "source"]
+    },
+    "StyleBindingsChange": {
+      "description": "Replaces every binding with bindings (at most 200).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bindings": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/StyleBinding"}}
+      },
+      "required": ["bindings"]
+    },
+    "StyleProposal": {
+      "description": "style.propose (style.write): one change to save once the owner allows it. base must be the current revision. rollback_to makes a new revision equal to that earlier one and comes alone. Absent bindings keep the bindings as they are; the first save into a set without bindings, with none proposed, binds each card by its default_use (plus no card for Agents).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "base": {"type": "integer", "minimum": 0, "x-go-type": "int64"},
+        "cards": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/StyleCardDraft"}},
+        "retire": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/StyleCardID"}},
+        "bindings": {"$ref": "#/$defs/StyleBindingsChange"},
+        "rollback_to": {"type": "integer", "minimum": 1, "x-go-type": "int64"},
+        "conversation": {"$ref": "#/$defs/StyleConversation", "description": "The one conversation the owner asked about, named on the card."},
+        "reason": {"type": "string", "maxLength": 500, "description": "Why, shown on the owner's card."}
+      },
+      "required": ["base"]
+    },
+    "StyleProposalQuery": {
+      "description": "style.proposal (style.write): where a proposal stands.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "approval_id": {"$ref": "#/$defs/StyleApprovalID"}
+      },
+      "required": ["approval_id"]
+    },
+    "StyleProposalStatus": {
+      "description": "style.propose's and style.proposal's answer. A pending proposal lasts 24 hours, then expires; failed means the cards changed in between (propose again on the new revision).",
+      "type": "object",
+      "properties": {
+        "approval_id": {"$ref": "#/$defs/StyleApprovalID"},
+        "status": {"$ref": "#/$defs/StyleProposalState"},
+        "revision": {"type": "integer", "minimum": 1, "x-go-type": "int64", "description": "The revision the proposal made, once applied."},
+        "reason": {"type": "string", "description": "Why a proposal failed."}
+      },
+      "required": ["approval_id", "status"]
+    }
+  }
+}

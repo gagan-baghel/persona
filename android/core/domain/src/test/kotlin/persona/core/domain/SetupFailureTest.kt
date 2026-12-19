@@ -10,7 +10,7 @@ class SetupFailureTest {
             "no_machine" to (FailureReason.NoMachine to FailureAction.AddComputer),
             "machine_pending" to (FailureReason.MachinePending to FailureAction.ConfirmComputer),
             "node_unreachable" to (FailureReason.ComputerOffline to FailureAction.WakeComputer),
-            "node_reconnecting" to (FailureReason.NotDelivered to FailureAction.Retry),
+            "node_reconnecting" to (FailureReason.ComputerReconnecting to FailureAction.Retry),
             "claude_missing" to (FailureReason.ClaudeMissing to FailureAction.InstallClaude),
             "launcher_missing" to (FailureReason.LauncherMissing to FailureAction.ConnectModel),
             "not_logged_in" to (FailureReason.NotLoggedIn to FailureAction.ConnectModel),

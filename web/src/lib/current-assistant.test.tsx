@@ -160,6 +160,24 @@ describe("what the pages list", () => {
     expect(scoped(items, scopeOf(ROSTER, "m-1")).map((x) => x.id)).toEqual([3]);
     expect(scopeOf(ROSTER, "m-1").manager?.name).toBe("工作");
   });
+
+  it("uses one visible assistant for Agents and preserves ownership for merged lists", () => {
+    const hidden: ManagerList = { default: "studio", managers: [
+      { id: "studio", name: "Studio", online: true, default: true },
+      { id: "assistant", name: "Assistant", online: true, builtin: true, hide: true, hidden: true },
+    ] };
+    const own = { manager: "studio" };
+    const unstamped = { manager: undefined };
+    const agents = [own, unstamped];
+    const scope = scopeOf(hidden, "studio");
+    expect(scope.several).toBe(false);
+    expect(scoped(agents, scope)).toBe(agents);
+
+    const builtin = { manager: "assistant" };
+    const merged = [...agents, builtin];
+    expect(scoped(merged, scopeOf(hidden, "studio", null, "installed"))).toEqual(agents);
+    expect(scoped(merged, scopeOf(hidden, "assistant", "assistant"))).toEqual([builtin]);
+  });
 });
 
 describe("what the pages list before the roster is read", () => {
@@ -255,12 +273,11 @@ describe("what waits at each assistant", () => {
 });
 
 describe("an assistant in the switcher", () => {
-  it("has the AI purple when it is the default, else the hue its id's bytes add up to, of five", () => {
-    expect(avatarColor("anything", true)).toBe("var(--ai)");
+  it("gives a monogram the hue its ID's bytes add up to, of five", () => {
     // "a" is 97, 97 % 5 = 2: orange; "b" 98 % 5 = 3: pink; "c" 4: indigo; "d" 0: blue; "e" 1: green
-    expect(["a", "b", "c", "d", "e"].map((id) => avatarColor(id, false))).toEqual(["var(--hue-orange)", "var(--hue-pink)", "var(--hue-indigo)", "var(--hue-blue)", "var(--hue-green)"]);
+    expect(["a", "b", "c", "d", "e"].map((id) => avatarColor(id))).toEqual(["var(--hue-orange)", "var(--hue-pink)", "var(--hue-indigo)", "var(--hue-blue)", "var(--hue-green)"]);
     // UTF-8 bytes, not UTF-16 units: "é" is 0xC3 0xA9 = 364, 364 % 5 = 4
-    expect(avatarColor("é", false)).toBe("var(--hue-indigo)");
+    expect(avatarColor("é")).toBe("var(--hue-indigo)");
   });
 
   it("shows its name's first character, whole and upper case", () => {

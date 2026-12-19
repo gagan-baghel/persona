@@ -1,0 +1,48 @@
+# The page routines' mappings (internal/assistant/pageroutine, #7891): a dashboard page's bound routine follows the
+# page (#13020, docs/assistant/dashboards.md "The routine"), the data grant a routine's run gets for its page, the run's
+# header and skip checks, and the routine's rule in the owner's words. Replay it from server/ on the commit before the
+# move, after the two preparation commits (drop the grant's unread task field; put TestPageWatchPreviewLocalization in
+# pages_routine_preview_test.go):
+#   go run ./scripts/assistant_extract -tests -export-members \
+#     -set pages_routine.go,pages_routine_preview_test.go \
+#     -field zzpageroutine -to internal/assistant/pageroutine \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/pageroutine.map rewrite
+# Then the hand edits, which the move's commit lists:
+# - s.zzpageroutine.X becomes s.pageRoutine().X (views_wire.go, schedule_wire.go, pages_routine_test.go). The
+#   component holds no state, so the root makes it at each use and the Service gains no field; service.go is untouched.
+# - The generated zzpageroutine_wire.go becomes pageroutine_wire.go: the accessor pageRoutine, the adapter
+#   pageRoutineHost over platform.Base, and one-line forwarders under the set's old lower-case names
+#   (isPageRoutineConversation, isPageRoutineSession, pageRoutineTask, originTaskRef) for the files that keep calling
+#   them unchanged: orchestration_policy.go (#19908's), tools.go and tool_loading.go (open PRs), fleet_tools.go,
+#   inbox_bulk.go, externalsources_wire.go and modules_ports.go, whose rewrites are undone (git checkout).
+# - The origin book is read in the adapter: the Host's Origins and OriginsLocked (a root type and its lock) become
+#   SessionOrigin, a session's recorded origin, machine and ref as values, and OriginTaskRef asks it.
+# - The moved preview test drops the root's shard build line.
+# - pageroutine/host.go: the package doc, the layer, the Host's docs, Component and New.
+#
+# What stays in the root, and why: pages_routine_test.go, the routines' integration tests, which drive them through a
+# whole Service, the pages' tool and card helpers and the fake hub; and TestGoldenPageRoutineRun in it, the prompt
+# package's header goldens, which live with the root's other prompt goldens (testdata/prompts, the update command
+# docs/assistant/prompts.md gives).
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host viewsComp Views
+
+# What the rest of the package uses of the set, under the component's names.
+export armPageRoutine Arm
+export pageRoutineRemoved Removed
+export pageRoutineRestored Restored
+export pageRoutineDeleted Deleted
+export pageRoutineUnbound Unbound
+export cleanOrphanPageRoutines CleanOrphans
+export pageRoutineTask Task
+export pageRoutineTimes Times
+export busyTaskRun BusyRun
+export originTaskRef OriginTaskRef
+export routineConversation RoutineConversation
+export pageRoutineOf Of
+export pageRoutineGrant Grant
+export isPageRoutineConversation IsConversation
+export isPageRoutineSession IsSession
+export preparePageRoutineRun PrepareRun
+export pageRoutineRule Rule

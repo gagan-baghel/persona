@@ -1,9 +1,12 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"slices"
 	"testing"
 	"time"
 )
@@ -192,5 +195,42 @@ func TestSubscriptionSeenIsPruned(t *testing.T) {
 	}
 	if known, _ := d.SubscriptionSeen(ctx, "sub_b", []string{"old"}); known["old"] {
 		t.Fatal("a key older than 400 days was kept")
+	}
+}
+
+func TestSourceSyncSubscriptionReceiptSurvivesConcurrentEdit(t *testing.T) {
+	d := openSubscriptions(t)
+	ctx := t.Context()
+	at := time.Now().UTC()
+	row := SubscriptionRow{ID: "sub_sync", Connector: "example", Source: "notices", Revision: 1,
+		Data: []byte("{\"label\":\"Original\",\"triage_rules\":\"one\\u0000two\",\"keep\":{}}"), CreatedAt: at, UpdatedAt: at}
+	if err := d.CreateSubscription(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateSubscriptionWithPushes(ctx, row.ID, at, func(current SubscriptionRow) ([]byte, []assistantwire.Notification, error) {
+		if current.Revision != 1 {
+			t.Fatalf("locked revision = %d", current.Revision)
+		}
+		data := []byte("{\"label\":\"Original\",\"keep\":{\"last_sync_p1_at\":\"2026-12-03T06:00:00Z\"}}")
+		return data, []assistantwire.Notification{{ID: "source_sync_subscription_example", Kind: assistantwire.NotifyPush, Level: assistantwire.LevelP1}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A user edit began before this worker recorded its receipt, while the
+	// public recipe revision was still the same.
+	row.Revision, row.Data = 2, []byte("{\"label\":\"Edited\",\"triage_rules\":\"one\\u0000two\",\"keep\":{}}")
+	if ok, err := d.UpdateSubscription(ctx, row, 1); err != nil || !ok {
+		t.Fatalf("update: %v %v", ok, err)
+	}
+	fresh, err := d.Subscription(ctx, row.ID)
+	if err != nil || fresh == nil {
+		t.Fatalf("load: %v %v", fresh, err)
+	}
+	if !bytes.Contains(fresh.Data, []byte("Edited")) || !bytes.Contains(fresh.Data, []byte("last_sync_p1_at")) {
+		t.Fatalf("edit or receipt lost: %s", fresh.Data)
+	}
+	items, err := d.OutboxItems(ctx, 10)
+	if err != nil || !slices.ContainsFunc(items, func(it OutboxItem) bool { return it.ID == "source_sync_subscription_example" }) {
+		t.Fatalf("pending push missing: %v %v", items, err)
 	}
 }

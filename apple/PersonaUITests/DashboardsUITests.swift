@@ -83,6 +83,7 @@ final class DashboardsUITests: XCTestCase {
     /// Settings › Assistant shows the switch, on (the mock's state), with its footnote.
     @MainActor func testTheSwitchInSettings() throws {
         let app = try launch(["-tab", "settings", "-openAssistantPage", "assistant"])
+        app.openAssistantProfileChatSettings()
         let toggle = app.descendants(matching: .any)["assistant-dashboards"].firstMatch
         for _ in 0..<12 where !(toggle.exists && toggle.isHittable) { app.swipeUp() }
         XCTAssertTrue(toggle.waitForExistence(timeout: 20), "no Dashboards switch:\n\(app.debugDescription)")

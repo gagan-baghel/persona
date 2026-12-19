@@ -1,8 +1,9 @@
 import { t } from "../i18n";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { api, ApiError, errorText, setPairedToken, setToken } from "../lib/api";
 import { deviceName, forgetUnrevoked, pairToken, unrevokedTokenId } from "../lib/auth";
 import { storedCredentials } from "../lib/compatibility";
+import { here } from "../lib/hubs";
 import {
   loginWithPassword,
   passwordApi,
@@ -11,8 +12,10 @@ import {
   type PasswordCredential,
   type PasswordState,
 } from "../lib/password";
-import { Button, Spinner } from "../ui/atoms";
+import { useSignInIdentity } from "../lib/signin-identity";
+import { Button, cx, Spinner } from "../ui/atoms";
 import { Icon } from "../ui/icons";
+import { SignInHeader, useSignInAccentStyle } from "./SignInHeader";
 
 export type PasswordLoginMode = "password" | "token";
 
@@ -35,6 +38,10 @@ export interface PasswordLoginProps {
   native?: NativeLogin | null;
   scopeKey?: string;
   deps?: PasswordLoginDeps;
+  /** Render inside the shared Login shell (its own brand header/identity and top-anchored layout already exist). */
+  embedded?: boolean;
+  /** Whether the surrounding sign-in shell applies a custom look accent color. */
+  hasAccent?: boolean;
 }
 
 export interface PasswordLoginViewProps {
@@ -49,6 +56,11 @@ export interface PasswordLoginViewProps {
   onTokenChange: (value: string) => void;
   onSubmit: (e: React.FormEvent) => void;
   onToggleMode: () => void;
+  /** Render inside the shared Login shell (its own brand header/identity and top-anchored layout already exist). */
+  embedded?: boolean;
+  hasAccent?: boolean;
+  header?: ReactNode;
+  pageStyle?: CSSProperties;
 }
 
 export interface NativePasswordLoginDeps extends PasswordLoginDeps {
@@ -98,56 +110,108 @@ async function defaultPair(input: string, signal: AbortSignal, isCurrent: () => 
 
 /** Pure presentational view for connection-password and token sign-in. */
 export function PasswordLoginView({
-  native, mode, passwordEnabled, loading, busy, token, error, appCallback, onTokenChange, onSubmit, onToggleMode,
+  native,
+  mode,
+  passwordEnabled,
+  loading,
+  busy,
+  token,
+  error,
+  appCallback,
+  onTokenChange,
+  onSubmit,
+  onToggleMode,
+  embedded = false,
+  hasAccent = false,
+  header,
+  pageStyle,
 }: PasswordLoginViewProps) {
-  return (
-    <div className="flex min-h-full items-center justify-center bg-page px-5 py-16">
-      <form onSubmit={onSubmit} className="w-full max-w-[360px]" style={{ animation: "fade-up 450ms cubic-bezier(0.23,1,0.32,1) both" }}>
+  const prompt = native ? t("password.native_prompt", { name: native.name }) : mode === "password" ? t("password.prompt") : t("password.token_prompt");
+  const form = (
+    <form
+      onSubmit={onSubmit}
+      aria-labelledby={embedded || header ? "login-title" : undefined}
+      className={embedded ? "w-full" : header ? "w-full max-w-[400px]" : "w-full max-w-[360px]"}
+      style={embedded ? undefined : { animation: "fade-up 450ms cubic-bezier(0.23,1,0.32,1) both" }}
+    >
+      {embedded ? (
+        <p className="mb-3 text-center text-meta leading-relaxed text-ink-2">{prompt}</p>
+      ) : header ? (
+        <>
+          {header}
+          <p className="mb-3 text-center text-meta leading-relaxed text-ink-2">{prompt}</p>
+        </>
+      ) : (
         <div className="mb-7 flex flex-col items-center gap-3 text-center">
           <span className="flex size-11 items-center justify-center rounded-[12px] bg-ink text-surface shadow-raised">
             <Icon name="spark" size={20} />
           </span>
           <div>
             <h1 className="text-[18px] font-semibold tracking-tight text-ink">{t("password.title")}</h1>
-            <p className="mt-1 text-[13px] leading-relaxed text-ink-2">{native ? t("password.native_prompt", { name: native.name }) : mode === "password" ? t("password.prompt") : t("password.token_prompt")}</p>
+            <p className="mt-1 text-[13px] leading-relaxed text-ink-2">{prompt}</p>
           </div>
         </div>
-        {appCallback ? <div className="rounded-card bg-surface p-4 text-center shadow-card">
-          <p className="mb-3 text-[13px] text-ink" role="status">{t("password.success")}</p>
-          <a href={appCallback} className="inline-flex h-9 items-center justify-center rounded-control bg-ink px-5 text-[13px] text-surface">{t("password.return_app")}</a>
-        </div> : <div className="rounded-card bg-surface p-1.5 shadow-card">
-          <label className="flex h-10 items-center gap-2 rounded-control bg-inset px-3 shadow-hairline focus-within:shadow-[0_0_0_1px_var(--line-strong)]">
-            <Icon name="key" size={14} className="text-ink-3" />
-            <input
-              autoFocus
-              type="password"
-              value={token}
-              onChange={(e) => onTokenChange(e.target.value)}
-              placeholder={mode === "password" ? t("password.connection_password") : "hub token"}
-              aria-label={mode === "password" ? t("password.connection_password") : "hub token"}
-              autoComplete={mode === "password" ? "current-password" : "off"}
-              disabled={loading || busy || Boolean(native && !passwordEnabled)}
-              className="min-w-0 flex-1 bg-transparent font-mono text-[13px] text-ink outline-none placeholder:font-sans placeholder:text-ink-3"
-            />
-          </label>
-          <Button type="submit" tone="primary" disabled={loading || busy || !token || Boolean(native && !passwordEnabled)} className="mt-1.5 h-9 w-full">
-            {busy || loading ? <Spinner /> : t("password.connect")}
-          </Button>
-        </div>}
-        <p className="mt-3 h-5 text-center text-[12.5px] text-red" role="alert">
-          {error}
-        </p>
-        {!native && passwordEnabled && <button type="button" className="mb-4 w-full text-center text-[12.5px] text-ink-2" disabled={busy} onClick={onToggleMode}>
-          {mode === "password" ? t("password.use_token") : t("password.use_password")}
-        </button>}
-        <p className="text-center text-[11.5px] leading-relaxed text-ink-3">{native ? t("password.native_credential") : t("password.browser_credential")}</p>
-      </form>
+      )}
+      {appCallback ? <div className="rounded-card bg-surface p-4 text-center shadow-card">
+        <p className="mb-3 text-[13px] text-ink" role="status">{t("password.success")}</p>
+        <a
+          href={appCallback}
+          className={cx(
+            "inline-flex h-9 items-center justify-center rounded-control px-5 text-[13px] text-surface",
+            hasAccent ? "bg-accent-ink hover:brightness-105" : "bg-ink",
+          )}
+        >
+          {t("password.return_app")}
+        </a>
+      </div> : <div className="rounded-card bg-surface p-1.5 shadow-card">
+        <label className="flex h-10 items-center gap-2 rounded-control bg-inset px-3 shadow-hairline focus-within:shadow-[0_0_0_1px_var(--line-strong)]">
+          <Icon name="key" size={14} className="text-ink-3" />
+          <input
+            autoFocus={typeof document === "undefined" || !document.documentElement.classList.contains("is-spatial")}
+            type="password"
+            value={token}
+            onChange={(e) => onTokenChange(e.target.value)}
+            placeholder={mode === "password" ? t("password.connection_password") : "hub token"}
+            aria-label={mode === "password" ? t("password.connection_password") : "hub token"}
+            autoComplete={mode === "password" ? "current-password" : "off"}
+            disabled={loading || busy || Boolean(native && !passwordEnabled)}
+            className="min-w-0 flex-1 bg-transparent font-mono text-[13px] text-ink outline-none placeholder:font-sans placeholder:text-ink-3"
+          />
+        </label>
+        <Button
+          type="submit"
+          tone={hasAccent ? "accent" : "primary"}
+          disabled={loading || busy || !token || Boolean(native && !passwordEnabled)}
+          className={cx(
+            "mt-1.5 h-9 w-full",
+            hasAccent && "dark:disabled:bg-hover-2 dark:disabled:text-ink-3 dark:disabled:shadow-hairline dark:disabled:opacity-70",
+          )}
+        >
+          {busy || loading ? <Spinner /> : t("password.connect")}
+        </Button>
+      </div>}
+      <p className="mt-3 h-5 text-center text-[12.5px] text-red" role="alert">
+        {error}
+      </p>
+      {!native && passwordEnabled && <button type="button" className="mb-4 w-full text-center text-[12.5px] text-ink-2" disabled={busy} onClick={onToggleMode}>
+        {mode === "password" ? t("password.use_token") : t("password.use_password")}
+      </button>}
+      <p className="text-center text-[11.5px] leading-relaxed text-ink-3">{native ? t("password.native_credential") : t("password.browser_credential")}</p>
+    </form>
+  );
+  if (embedded) return form;
+  return (
+    <div
+      className={cx("flex min-h-full justify-center bg-page px-5", header ? "py-10 sm:py-14" : "items-center py-16")}
+      style={pageStyle}
+    >
+      {form}
     </div>
   );
 }
 
 // Sign in with a connection password or pair with a hub or device token. `linkError` reports an invalid token from a link.
-export function PasswordLogin({ onDone, error: linkError = "", native = null, scopeKey, deps }: PasswordLoginProps) {
+export function PasswordLogin({ onDone, error: linkError = "", native = null, scopeKey, deps, embedded = false, hasAccent = false }: PasswordLoginProps) {
   const scopeId = JSON.stringify([
     scopeKey ?? null,
     native ? [native.state, native.challenge, native.kind, native.name] : null,
@@ -157,6 +221,7 @@ export function PasswordLogin({ onDone, error: linkError = "", native = null, sc
   const [token, setTok] = useState("");
   const [passwordEnabled, setPasswordEnabled] = useState(false);
   const [supportsReplaces, setSupportsReplaces] = useState(false);
+  const [hubName, setHubName] = useState("");
   const [mode, setMode] = useState<PasswordLoginMode>("password");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -169,6 +234,7 @@ export function PasswordLogin({ onDone, error: linkError = "", native = null, sc
     setTok("");
     setPasswordEnabled(false);
     setSupportsReplaces(false);
+    setHubName("");
     setMode("password");
     setLoading(true);
     setBusy(false);
@@ -178,6 +244,12 @@ export function PasswordLogin({ onDone, error: linkError = "", native = null, sc
     setPrevLinkError(linkError);
     setError(linkError);
   }
+
+  const standaloneLive = !embedded && !deps;
+  const signIn = useSignInIdentity(standaloneLive);
+  const accent = useSignInAccentStyle(standaloneLive ? signIn.identity : null);
+  const host = typeof window === "undefined" ? "" : window.location.host;
+  const address = here();
 
   const onDoneRef = useRef(onDone);
   const depsRef = useRef(deps);
@@ -218,6 +290,7 @@ export function PasswordLogin({ onDone, error: linkError = "", native = null, sc
       if (!isCurrent()) return;
       setPasswordEnabled(state.enabled);
       setSupportsReplaces(Boolean(state.replaces));
+      setHubName(state.hub_name?.trim().slice(0, 64) ?? "");
       if (!state.enabled) {
         setMode("token");
         if (runNative) setError(t("password.disabled"));
@@ -302,6 +375,10 @@ export function PasswordLogin({ onDone, error: linkError = "", native = null, sc
       onTokenChange={setTok}
       onSubmit={submit}
       onToggleMode={toggleMode}
+      embedded={embedded}
+      hasAccent={embedded ? hasAccent : accent.hasAccent}
+      pageStyle={standaloneLive ? accent.style : undefined}
+      header={standaloneLive ? <SignInHeader identity={signIn.identity} ready={signIn.ready} hubName={hubName} host={host} address={address} /> : undefined}
     />
   );
 }

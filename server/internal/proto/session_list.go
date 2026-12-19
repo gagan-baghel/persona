@@ -10,9 +10,9 @@ import (
 	"sync"
 )
 
-// A machine's session list travels whole on every change: the node sends it to its manager (sessions.changed), the
-// manager sends it on to the hub (fleet.sessions), and a busy machine lists 150 sessions of about 1 KB of which one
-// changed. Decoding all of them again took about 1.3 ms and 900 KB each time, on each hop. ScanSessionList reads the
+// A machine's session list travels whole on every change: the node sends it to its manager (sessions.changed, or
+// only the rows that changed as sessions.patch, which the manager rebuilds into the whole list: #18637), the manager
+// sends it on to the hub (fleet.sessions), and a busy machine lists 150 sessions of about 1 KB of which one changed. Decoding all of them again took about 1.3 ms and 900 KB each time, on each hop. ScanSessionList reads the
 // list's elements as bytes, and a SessionListDecoder decodes only those whose bytes it has not seen in the last list:
 // the others are the sessions it decoded then, copied.
 

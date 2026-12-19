@@ -282,6 +282,14 @@ export class ConfigurationController {
     this.write(id, { changes: { [id]: value } }, value);
   }
 
+  /** Writes several single-step choices as one atomic update (a themed card's shortcut): every named field must be
+   *  writable now. The first field carries the busy and saved marks; the others follow the committed Document. */
+  chooseMany(changes: Record<string, FieldValue>) {
+    const ids = Object.keys(changes);
+    if (!ids.length || !ids.every((id) => this.canWrite(id))) return;
+    this.write(ids[0], { changes });
+  }
+
   /** Back to the default: the override is removed (the source decides what the default is). */
   reset(id: string) {
     if (!this.canWrite(id)) return;

@@ -43,7 +43,7 @@ DOT_SIZE = re.compile(r'(?:scaledFrame|frame)\(width:\s*([\w.]+)')
 
 def swift_files():
     for t in TARGETS:
-        for p in sorted((APPLE / t).rglob('*.swift')):
+        for p in sorted((APPLE / t).rglob('*.swift'), key=Path.as_posix):
             if p != ICONS:
                 yield p
 
@@ -82,7 +82,7 @@ def statement(lines, i):
 def scan():
     reg, brands = registry()
     files = {p: p.read_text().split('\n') for p in swift_files()}
-    rel = lambda p: str(p.relative_to(APPLE))
+    rel = lambda p: p.relative_to(APPLE).as_posix()  # '/' on every OS, like the inventory macOS writes
 
     candidates = set()
     for lines in files.values():
@@ -119,10 +119,10 @@ def scan():
                 assets_used.append({'file': rel(p), 'line': n + 1, 'name': m.group(1)})
 
     catalogs = {}
-    for cat in sorted(APPLE.rglob('*.xcassets')):
+    for cat in sorted(APPLE.rglob('*.xcassets'), key=Path.as_posix):
         if 'Packages' in cat.parts:
             continue
-        catalogs[rel(cat)] = sorted(str(s.relative_to(cat)) for s in cat.rglob('*') if s.suffix in ('.imageset', '.appiconset', '.iconset', '.solidimagestack', '.brandassets'))
+        catalogs[rel(cat)] = sorted(s.relative_to(cat).as_posix() for s in cat.rglob('*') if s.suffix in ('.imageset', '.appiconset', '.iconset', '.solidimagestack', '.brandassets'))
     icon_files = sorted(rel(p) for p in APPLE.rglob('*.icon') if 'Packages' not in p.parts)
 
     refs = collections.Counter()

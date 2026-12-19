@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -215,4 +216,78 @@ func TestStartInstallHexValidationUppercaseAndUnpackLimit(t *testing.T) {
 	if j := waitJob(t, m); j.State != JobFailed || j.Code != CodeChecksumMismatch || !strings.Contains(j.Error, "couldn't unpack") {
 		t.Fatalf("oversized unpack job = %+v, want checksum_mismatch unpack error", j)
 	}
+}
+
+func TestInstallVerifyCancelStopsProcessGroup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script to spawn a child holding stdout/stderr")
+	}
+	sleepBin, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skipf("sleep not in PATH: %v", err)
+	}
+	home := t.TempDir()
+	t.Setenv("PERSONA_HOME", home)
+	t.Setenv(BridgeEnv, "")
+	t.Setenv("PATH", t.TempDir())
+
+	pidFile := filepath.Join(home, "verify.pid")
+	readyFile := filepath.Join(home, "verify.ready")
+	t.Setenv("VERIFY_PID_FILE", pidFile)
+	t.Setenv("VERIFY_READY_FILE", readyFile)
+
+	body := []byte("#!/bin/sh\n" +
+		"\"" + sleepBin + "\" 30 &\n" +
+		"echo $! > \"$VERIFY_PID_FILE\"\n" +
+		": > \"$VERIFY_READY_FILE\"\n" +
+		"wait\n")
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	outer := sha256.Sum256(buf.Bytes())
+	inner := sha256.Sum256(body)
+	gz := buf.Bytes()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(gz)
+	}))
+	defer srv.Close()
+
+	m := New(filepath.Join(home, "iphone"))
+	t.Cleanup(m.Close)
+	m.logf = t.Logf
+
+	src := InstallSource{
+		URLs:         []string{srv.URL + "/bridge.gz"},
+		Size:         int64(len(gz)),
+		SHA256:       hex.EncodeToString(outer[:]),
+		BinarySHA256: hex.EncodeToString(inner[:]),
+	}
+	if err := m.StartInstall(src); err != nil {
+		t.Fatal(err)
+	}
+
+	childPID := waitForPIDFile(t, readyFile, pidFile)
+	m.Cancel()
+
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.NewTimer(2500 * time.Millisecond)
+	defer deadline.Stop()
+	for m.Job().State == JobRunning {
+		select {
+		case <-tick.C:
+		case <-deadline.C:
+			t.Fatal("install verification hung after Cancel while descendant held pipes open")
+		}
+	}
+	if j := m.Job(); j.State != JobCancelled {
+		t.Fatalf("job = %+v, want cancelled", j)
+	}
+	waitForProcessDead(t, childPID, 2*time.Second)
 }

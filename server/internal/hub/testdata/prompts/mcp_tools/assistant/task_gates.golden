@@ -1,0 +1,43 @@
+{
+  "name": "task_gates",
+  "description": "查看或修改任务的前置条件。add 需 kind 和 target（先完成的任务 ID、PR URL 或人工检查标识）；satisfy/remove 需 gate_id。用户确认才 satisfy 人工检查。对用户说白话。",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id",
+      "action"
+    ],
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "action": {
+        "type": "string",
+        "enum": [
+          "list",
+          "add",
+          "satisfy",
+          "remove"
+        ]
+      },
+      "kind": {
+        "type": "string",
+        "enum": [
+          "todo_done",
+          "pr_merged",
+          "manual_wait"
+        ]
+      },
+      "target": {
+        "type": "string"
+      },
+      "condition": {
+        "type": "object"
+      },
+      "gate_id": {
+        "type": "string"
+      }
+    }
+  }
+}

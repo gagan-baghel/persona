@@ -1,6 +1,6 @@
 {
   "systemd_user_unavailable": "Cannot reach your systemd user instance",
-  "node_install_failed": "The resident node service was not installed: {error}",
+  "node_install_failed": "Persona's background service was not installed: {error}",
   "binary_install_failed": "Cannot install {path}: {error}",
   "binary_installed": "Installed {path}.",
   "bootstrap_failed": "launchctl bootstrap failed: {detail}",

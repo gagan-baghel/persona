@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="terminal_put_pasted_touch">%2$s の %1$s に入れました。⏎ をタップすると実行します。</string>
+    <string name="terminal_put_why_busy">%1$s は別のデバイスで使用中です。</string>
+    <string name="terminal_put_why_watching">このページは %1$s を表示しているだけです。</string>
+    <string name="terminal_put_why_program">%2$s で %1$s が実行中です。</string>
+    <string name="terminal_put_why_lines">このコマンドは複数行あり、%1$s のシェルでは届いた行から実行されるおそれがあります。</string>
+    <string name="terminal_put_why_timeout">%1$s のターミナルの準備が間に合いませんでした。</string>
+    <string name="terminal_put_why_gone">%1$s のそのターミナルは閉じられました。</string>
+    <string name="terminal_put_why_offline">%1$s はオフラインです。</string>
+    <string name="terminal_put_why_unreachable">%1$s のターミナルに接続できませんでした。</string>
+    <string name="terminal_put_copied_instead">%1$s代わりにコマンドをコピーしました。準備ができたら貼り付けてください。</string>
+    <string name="terminal_put_copy">コピー</string>
+    <string name="terminal_put_copied">コピーしました</string>
+</resources>

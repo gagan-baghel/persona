@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -18,16 +20,16 @@ import (
 // snapshotHookHub runs a hook while the card is being announced: the window
 // between registration and the original tool call reaching awaitPrepared.
 type snapshotHookHub struct {
-	*fakeHub
+	Hub    Hub
 	onCard func()
 	once   sync.Once
 }
 
-func (h *snapshotHookHub) Tell(event string, params any) error {
+func (h *snapshotHookHub) tell(event string, params any) error {
 	if event == assistantwire.EventFleetInteraction && h.onCard != nil {
 		h.once.Do(h.onCard)
 	}
-	return h.fakeHub.Tell(event, params)
+	return h.Hub.Tell(event, params)
 }
 
 func TestPreparedSnapshotWaiterCannotStealOriginalResult(t *testing.T) {
@@ -35,8 +37,8 @@ func TestPreparedSnapshotWaiterCannotStealOriginalResult(t *testing.T) {
 		f := newFakeHub()
 		d := newFleetDevs()
 		d.add("mac", "Mac")
-		h := &snapshotHookHub{fakeHub: f}
-		s := New(Options{Hub: h, Logf: testLogf(t), Devices: d})
+		h := &snapshotHookHub{Hub: f}
+		s := New(Options{Hub: &hubOver{Hub: f, tell: h.tell}, Logf: testLogf(t), Devices: d})
 		ft := &fleetTest{t: t, s: s, d: d, f: f}
 		preparedTestConversation(ft)
 		ix := proto.Interaction{ID: "ix_snapshot_first", MachineID: "mac", SessionID: "s1", Kind: proto.IxPermission,
@@ -87,8 +89,7 @@ func TestPreparedSnapshotWaiterCannotStealOriginalResult(t *testing.T) {
 }
 
 func TestPreparedSnapshotAfterOriginalWaitsSharesResult(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ft := newFleetTestNoStore(t)
+	fleetBubble(t, func(t *testing.T, ft *fleetTest) {
 		preparedTestConversation(ft)
 		id := "ix_snapshot_after_original"
 		var applies atomic.Int32
@@ -115,8 +116,7 @@ func TestPreparedSnapshotAfterOriginalWaitsSharesResult(t *testing.T) {
 }
 
 func TestPreparedSnapshotWithdrawalDoesNotCancelOriginal(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ft := newFleetTestNoStore(t)
+	fleetBubble(t, func(t *testing.T, ft *fleetTest) {
 		preparedTestConversation(ft)
 		id := "ix_snapshot_withdrawn"
 		ix := proto.Interaction{ID: id, MachineID: "mac", SessionID: "s1", Kind: proto.IxPermission,

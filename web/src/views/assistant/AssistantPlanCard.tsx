@@ -1,22 +1,41 @@
-import { lazy, Suspense, useId, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { lazy, Suspense, useId, useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { ApiError } from "../../lib/api";
 import {
-  dismissPlan,
-  planUltracodeToSend,
-  startPlan,
+  conversationHeaders,
   useFeed,
+  type PlanStartOptions,
   type PlanTask,
   type TaskPlan,
   type TaskWorkspace,
 } from "../../lib/feed";
+import { dismissPlan, startPlan } from "../../lib/feed-actions";
+import { isAutoMachineValue, planEditsOf, planEditsToSend, planUltracodeToSend } from "../../lib/plan-edits";
+import {
+  buildTaskRecommendRequest,
+  formatRecommendationSummary,
+  resolveAutoMachineName,
+  usePlacementRecommend,
+} from "../../lib/placement-recommend";
 import { openTask } from "../../lib/handoff";
-import { parsePlanStartReason } from "../../lib/plan-start-wire";
+import { openLink } from "../../lib/links";
+import { navigate } from "../../lib/router";
+import {
+  parsePlanOverlapCertainty,
+  parsePlanOverlapTodoState,
+  parsePlanStartReason,
+  type PlanTaskCoveredBy,
+  type PlanTaskOverlap,
+} from "../../lib/plan-start-wire";
+import { todoID } from "../../lib/ids-wire";
 import { getState, hubHas, useStore } from "../../lib/store";
 import { useStoreRows } from "../../lib/store-rows";
+import { isSupersededFailedStart, type Todo } from "../../lib/todos";
+import { supersededFailedStartTargets } from "../../lib/todo-triage";
 import type { Machine } from "../../lib/types";
 import { namedLauncher, providerIdNote, providerTitle, useProviderNames } from "../../lib/provider-names";
-import { useChosenManager, useLinkManager } from "../../lib/manager-choice";
+import { useChosenManager, useLinkManager, useShownManager } from "../../lib/manager-choice";
 import { machineStartBlocked, planOffersUltracode, ULTRACODE_FEATURE } from "../../lib/ultracode";
+import { CardHead, CardQuestion } from "../../ui/CardHead";
 import { Button, cx, Loading, toast } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 import { UltracodeChip } from "../chat/Ultracode";
@@ -27,6 +46,10 @@ import { TaskWorkspaceEditor, TaskWorkspaceLine } from "./TaskWorkspace";
 // The plan's brief and editor remain separate intent-loaded chunks inside this on-demand card implementation.
 const PlanBrief = lazy(() => import("./TaskBrief").then((m) => ({ default: m.PlanBrief })));
 const PlanEditDialog = lazyPage(() => import("./PlanEdit").then((m) => m.PlanEditDialog));
+const SecondOpinionPanel = lazy(() => import("./SecondOpinionPanel"));
+
+const EMPTY_TODOS: Todo[] = [];
+const PlanPipelineChoice = lazy(() => import("./PlanPipelineChoice"));
 
 const PERMISSION: Record<string, string> = { acceptEdits: t("assistant-tasks.perm_accept_edits"), plan: t("assistant-tasks.perm_plan"), auto: t("assistant-tasks.perm_auto"), bypassPermissions: t("assistant-tasks.perm_bypass"), default: t("assistant-tasks.perm_default") };
 
@@ -54,16 +77,69 @@ const ultracodeBlockedNow = (machine: string) => Boolean(machineStartBlocked(get
  *  without asking anyway, so there is nothing to remember. */
 export function rememberScope(tasks: PlanTask[], machines: Machine[]): string {
   const places = [...new Set(tasks.filter((task) => !task.readonly).map((task) =>
-    t("assistant-tasks.plan_remember_place", { machine: machines.find((m) => m.id === task.machine)?.name ?? task.machine, directory: task.cwd })))];
+    t("assistant-tasks.plan_remember_place", {
+      machine: isAutoMachineValue(task.machine)
+        ? t("assistant-tasks.plan_machine_auto")
+        : (machines.find((m) => m.id === task.machine)?.name ?? task.machine),
+      directory: task.cwd,
+    })))];
   return places.length ? t("assistant-tasks.plan_remember", { places: formatList(places) }) : "";
 }
 
 /** A current hub names the uncovered writable tasks; an unknown gate fails closed. No start field means an older hub. */
-function rememberTasks(plan: TaskPlan): PlanTask[] {
-  if (!plan.start) return plan.tasks;
+function rememberTasks(plan: TaskPlan, activeIndices?: ReadonlySet<number>): PlanTask[] {
+  if (!plan.start) {
+    return activeIndices ? plan.tasks.filter((_, index) => activeIndices.has(index)) : plan.tasks;
+  }
   if (parsePlanStartReason(plan.start.reason) !== "start_authorization") return [];
   const offered = new Set(plan.start.remember ?? []);
-  return plan.tasks.filter((_, index) => offered.has(index));
+  return plan.tasks.filter((_, index) => offered.has(index) && (!activeIndices || activeIndices.has(index)));
+}
+
+function safeTodoUrl(raw?: string): string {
+  if (!raw) return "";
+  const trimmed = raw.trim();
+  return /^(\/todos\/|https?:\/\/)/i.test(trimmed) ? trimmed : "";
+}
+
+function parseApiOverlapConflicts(raw: unknown): PlanTaskOverlap[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PlanTaskOverlap[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const taskIndex = typeof rec.task_index === "number" && Number.isInteger(rec.task_index) && rec.task_index >= 0 ? rec.task_index : -1;
+    if (taskIndex < 0) continue;
+    const certRaw = typeof rec.certainty === "string" ? parsePlanOverlapCertainty(rec.certainty) : "suspected";
+    const certainty = certRaw === "confirmed" ? "confirmed" : "suspected";
+    const rawTodoId = typeof rec.todo_id === "string" ? rec.todo_id.trim() : "";
+    const todoStateRaw = typeof rec.todo_state === "string" ? parsePlanOverlapTodoState(rec.todo_state) : undefined;
+    const todoState = typeof todoStateRaw === "string" ? todoStateRaw : undefined;
+    out.push({
+      task_index: taskIndex,
+      certainty,
+      ...(rawTodoId ? { todo_id: todoID(rawTodoId) } : {}),
+      ...(typeof rec.todo_title === "string" && rec.todo_title.trim() ? { todo_title: rec.todo_title.trim() } : {}),
+      ...(typeof rec.todo_url === "string" && safeTodoUrl(rec.todo_url) ? { todo_url: safeTodoUrl(rec.todo_url) } : {}),
+      ...(todoState ? { todo_state: todoState } : {}),
+    });
+  }
+  return out;
+}
+
+function coveredStatusLabel(state?: string): string {
+  const parsed = state ? parsePlanOverlapTodoState(state) : undefined;
+  switch (parsed) {
+    case "working":
+    case "needs_you":
+      return t("assistant-tasks.plan_covered_running");
+    case "done":
+      return t("assistant-tasks.plan_covered_done");
+    case "waiting":
+      return t("assistant-tasks.plan_covered_waiting");
+    default:
+      return t("assistant-tasks.plan_overlap_skipped_label");
+  }
 }
 
 /** The scheduled task whose own run planned this (#8045), named for the card's "Let … start these by itself"; null for
@@ -96,119 +172,462 @@ type PlanCardViewProps = {
 export function PlanCardView({ plan, remember, scheduleGrant, editing, ultraChoice, workspaceChoice, setRemember, setScheduleGrant, setEditing, setUltraChoice, setWorkspaceChoice, numberClass, rememberClass, rule }: PlanCardViewProps) {
   const busy = useFeed((s) => s.busy[plan.id]);
   const machines = useStore((s) => s.machines);
+  const secondOpinionOn = useStore((s) => hubHas(s.features, "module.second-opinion"));
+  const chatManager = useLinkManager();
+  const chosen = useChosenManager();
+  const [secondOpinionPlanId, setSecondOpinionPlanId] = useState<string | null>(null);
+  const secondOpinionOpen = secondOpinionPlanId === plan.id;
+  const checkSuperseded = plan.state === "started" && plan.tasks.some((task) => !task.skipped && !task.covered_by && Boolean(task.error) && Boolean(task.todo_id));
+  const todosForSuperseded = useStore((s) => (checkSuperseded ? s.todos : EMPTY_TODOS));
   const grantId = useId();
   const blocked = usePlanUltracodeBlocked(plan);
-  const [overlap, setOverlap] = useState<{ message: string; todoId: string; todoUrl: string } | null>(null);
+  const [legacyOverlap, setLegacyOverlap] = useState<{ planId: string; message: string; todoId: string; todoUrl: string }>({ planId: "", message: "", todoId: "", todoUrl: "" });
+  const [runtimeConflicts, setRuntimeConflicts] = useState<{ planId: string; items: PlanTaskOverlap[] }>({ planId: "", items: [] });
+  const [overrideStart, setOverrideStart] = useState<{ planId: string; map: Record<number, boolean> }>({ planId: "", map: {} });
+  const [pipelineChoice, setPipelineChoice] = useState<Record<number, import("../../lib/role-pipeline").RolePipelinePlanSpec | undefined>>({});
+  const planManager = useShownManager();
+  const openOverlapTarget = (todoId: string, todoUrl: string) => {
+    if (todoId) openTask(todoId);
+    else if (todoUrl.startsWith("/")) navigate(todoUrl);
+    else if (todoUrl) openLink(todoUrl);
+  };
   if (plan.state !== "open") {
-    const failed = plan.tasks.filter((t) => t.error);
+    if (plan.state === "dismissed" && plan.resolution === "covered") {
+      const coveredTargets: PlanTaskCoveredBy[] = [];
+      const seenTodos = new Set<string>();
+      for (const task of plan.tasks) {
+        if (!task.covered_by?.todo_id) continue;
+        const id = String(task.covered_by.todo_id);
+        if (seenTodos.has(id)) continue;
+        seenTodos.add(id);
+        coveredTargets.push(task.covered_by);
+      }
+      const singleTitle = coveredTargets.length === 1 ? coveredTargets[0].todo_title?.trim() : "";
+      return (
+        <div data-plan-covered className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-inset px-3 py-2 text-meta text-ink-2">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <Icon name="check" size={13} className="shrink-0 text-ink-3" />
+            <span className="min-w-0 truncate">
+              {singleTitle
+                ? t("assistant-tasks.plan_covered_by_title", { title: singleTitle })
+                : t("assistant-tasks.plan_covered_all")}
+            </span>
+          </span>
+          {coveredTargets.length > 0 && (
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {coveredTargets.map((target) => {
+                const targetTitle = coveredTargets.length > 1 ? target.todo_title?.trim() : "";
+                return (
+                  <button
+                    key={String(target.todo_id)}
+                    type="button"
+                    data-plan-covered-open={String(target.todo_id)}
+                    onClick={() => openOverlapTarget(String(target.todo_id), safeTodoUrl(target.todo_url))}
+                    className={cx("whitespace-nowrap text-label font-medium text-ink underline underline-offset-2 hover:opacity-80", targetTitle && "max-w-[180px] truncate")}
+                  >
+                    {targetTitle || t("assistant-tasks.plan_overlap_open")}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      );
+    }
+    const supersededByTask = new Map<number, { id?: string; title?: string }>();
+    if (checkSuperseded && todosForSuperseded.length > 0) {
+      const targets = supersededFailedStartTargets(todosForSuperseded, Date.now());
+      plan.tasks.forEach((task, i) => {
+        if (task.skipped || task.covered_by || !task.error || !task.todo_id) return;
+        const todo = todosForSuperseded.find((row) => row.id === task.todo_id);
+        if (!todo) return;
+        const target = targets.get(todo.id);
+        if (!isSupersededFailedStart(todo) && !target) return;
+        const id = todo.view?.line?.args?.todo_id?.trim() || target?.id || undefined;
+        const title = todo.view?.line?.args?.todo_title?.trim()
+          || (id ? todosForSuperseded.find((row) => row.id === id)?.title?.trim() : undefined)
+          || target?.title
+          || undefined;
+        supersededByTask.set(i, { id, title });
+      });
+    }
+    const skippedTasks = plan.tasks.filter((task) => task.skipped || Boolean(task.covered_by));
+    const startedCount = plan.tasks.length - skippedTasks.length;
+    const failed = plan.tasks.filter((task, i) => !task.skipped && !task.covered_by && task.error && !supersededByTask.has(i));
     return (
       <div className="flex flex-col gap-1 text-meta text-ink-2">
         <span className="flex items-center gap-1.5">
           <Icon name={plan.state === "started" ? "check" : "x"} size={13} />
-          {plan.state === "started" ? t("assistant-tasks.plan_started", { count: plan.tasks.length }) : t("assistant-tasks.plan_dismissed", { count: plan.tasks.length })}
+          {plan.state === "started"
+            ? skippedTasks.length > 0
+              ? t("assistant-tasks.plan_started_partial", { started: startedCount, skipped: skippedTasks.length })
+              : t("assistant-tasks.plan_started", { count: plan.tasks.length })
+            : t("assistant-tasks.plan_dismissed", { count: plan.tasks.length })}
         </span>
         {failed.map((task) => (
           <PlanTaskFailed key={task.title} task={task} />
         ))}
-        {plan.tasks.map((task, i) => <TaskWorkspaceLine key={i} task={task} />)}
+        {plan.tasks.map((task, i) => {
+          const sup = supersededByTask.get(i);
+          if (task.skipped || task.covered_by || sup) {
+            const coverTitle = task.covered_by?.todo_title?.trim() || sup?.title;
+            const coverId = task.covered_by?.todo_id ? String(task.covered_by.todo_id) : sup?.id;
+            const coverUrl = task.covered_by?.todo_url ? safeTodoUrl(task.covered_by.todo_url) : "";
+            return (
+              <div key={i} data-plan-task-covered={i} className="flex items-center justify-between gap-2 rounded-control bg-inset px-2.5 py-1.5 text-label text-ink-2">
+                <span className="truncate">
+                  {task.title} · {coverTitle
+                    ? t("assistant-tasks.plan_covered_by_title", { title: coverTitle })
+                    : task.covered_by
+                      ? t("assistant-tasks.plan_covered_running")
+                      : sup
+                        ? t("assistant-tasks.handoff_covered")
+                        : t("assistant-tasks.plan_overlap_skipped_label")}
+                </span>
+                {coverId && (
+                  <button
+                    type="button"
+                    data-plan-overlap-open={i}
+                    onClick={() => openOverlapTarget(coverId, coverUrl)}
+                    className="shrink-0 whitespace-nowrap font-medium text-ink underline underline-offset-2 hover:opacity-80"
+                  >
+                    {t("assistant-tasks.plan_overlap_open")}
+                  </button>
+                )}
+              </div>
+            );
+          }
+          return <TaskWorkspaceLine key={i} task={task} />;
+        })}
       </div>
     );
   }
-  const openOverlapTarget = (todoId: string, todoUrl: string) => {
-    if (todoId) openTask(todoId);
-    else if (todoUrl) window.open(todoUrl, "_blank", "noopener,noreferrer");
-  };
-  const run = (f: () => Promise<void>) => {
-    setOverlap(null);
+  const activeLegacyOverlap = legacyOverlap.planId === plan.id ? legacyOverlap : null;
+  const run = (f: () => Promise<unknown>) => {
+    if (legacyOverlap.planId === plan.id) setLegacyOverlap({ planId: "", message: "", todoId: "", todoUrl: "" });
     return f().catch((e) => {
       if (e instanceof ApiError && e.code === "plan_overlap") {
         const todoId = typeof e.body.todo_id === "string" ? e.body.todo_id.trim() : "";
-        const rawUrl = typeof e.body.todo_url === "string" ? e.body.todo_url.trim() : "";
-        const todoUrl = /^(\/todos\/|https?:\/\/)/i.test(rawUrl) ? rawUrl : "";
-        setOverlap({ message: e.message, todoId, todoUrl });
+        const todoUrl = safeTodoUrl(typeof e.body.todo_url === "string" ? e.body.todo_url : "");
+        const parsedConflicts = parseApiOverlapConflicts(e.body.conflicts);
+        if (parsedConflicts.length > 0) {
+          setRuntimeConflicts({ planId: plan.id, items: parsedConflicts });
+          setOverrideStart((prev) => {
+            if (prev.planId !== plan.id) return prev;
+            const next = { ...prev.map };
+            let changed = false;
+            for (const ov of parsedConflicts) {
+              if (next[ov.task_index]) {
+                delete next[ov.task_index];
+                changed = true;
+              }
+            }
+            return changed ? { planId: plan.id, map: next } : prev;
+          });
+        } else {
+          const bodyPlan = e.body.plan as TaskPlan | undefined;
+          if (!bodyPlan?.start?.overlaps?.length && !plan.start?.overlaps?.length) {
+            setLegacyOverlap({ planId: plan.id, message: e.message, todoId, todoUrl });
+          }
+        }
         const action = todoId || todoUrl
-          ? { label: t("assistant-tasks.open_task"), run: () => openOverlapTarget(todoId, todoUrl) }
+          ? { label: t("assistant-tasks.plan_overlap_open"), run: () => openOverlapTarget(todoId, todoUrl) }
           : undefined;
-        toast(e.message, "error", action);
+        toast(e.message, "info", action);
         return;
       }
       toast(t("assistant-tasks.start_failed", { error: String(e instanceof Error ? e.message : e) }), "error");
     });
   };
+  const overlapsByIndex = new Map<number, PlanTaskOverlap>();
+  for (const ov of plan.start?.overlaps ?? []) {
+    overlapsByIndex.set(ov.task_index, ov);
+  }
+  if (runtimeConflicts.planId === plan.id) {
+    for (const ov of runtimeConflicts.items) {
+      if (!overlapsByIndex.has(ov.task_index)) overlapsByIndex.set(ov.task_index, ov);
+    }
+  }
+  const activeOverrides = overrideStart.planId === plan.id ? overrideStart.map : {};
+  const classifications = plan.tasks.map((task, i) => {
+    const ov = overlapsByIndex.get(i);
+    const certParsed = ov ? parsePlanOverlapCertainty(ov.certainty) : undefined;
+    const certainty = certParsed === "confirmed" ? "confirmed" : ov ? "suspected" : undefined;
+    const isConfirmedCovered = Boolean(task.skipped || certainty === "confirmed");
+    const suspected = !isConfirmedCovered && certainty === "suspected" ? ov : undefined;
+    const isPreSkipped = Boolean(suspected && !activeOverrides[i]);
+    const willStart = !isConfirmedCovered && !isPreSkipped;
+    return { ov, certainty, isConfirmedCovered, suspected, isPreSkipped, willStart };
+  });
+  const activeIndicesSet = new Set<number>();
+  const coveredIndicesSet = new Set<number>();
+  const skipIndices: number[] = [];
+  const allowOverlapIndices: number[] = [];
+  classifications.forEach((c, i) => {
+    if (c.willStart) activeIndicesSet.add(i);
+    if (c.isConfirmedCovered) coveredIndicesSet.add(i);
+    if (!plan.tasks[i]!.skipped && (c.certainty === "confirmed" || c.isPreSkipped)) skipIndices.push(i);
+    if (c.suspected && activeOverrides[i]) allowOverlapIndices.push(i);
+  });
+  const startCount = activeIndicesSet.size;
+  const hasAnySkipped = startCount < plan.tasks.length;
+  const singleSuspected = plan.tasks.length === 1 && startCount === 0 && Boolean(classifications[0]?.suspected);
+  const startOptions = skipIndices.length > 0 || allowOverlapIndices.length > 0
+    ? { ...(skipIndices.length > 0 ? { skipIndices } : {}), ...(allowOverlapIndices.length > 0 ? { allowOverlapIndices } : {}) }
+    : undefined;
+
   // each task's choice, the card's own else the assistant's: the chip draws it (off where the computer can't), "Edit"
   // opens with it (so a task moved there to a computer that can has it again), and Start sends it, off where it can't
   const ultracode = plan.tasks.map((task, i) => ultraChoice[i] ?? task.ultracode === true);
   const editedPlan = { ...plan, tasks: plan.tasks.map((task, i) => workspaceChoice[i] === undefined ? task : { ...task, workspace: workspaceChoice[i], workspace_resolved: undefined }) };
-  const scope = rememberScope(rememberTasks(editedPlan), machines);
+  const scope = rememberScope(rememberTasks(editedPlan, activeIndicesSet), machines);
   const rememberStart = remember && scope !== "";
   // A hard start gate withdraws only tasks.trust; the scheduled task's independent grant still covers every writable task.
-  const schedule = rememberScope(editedPlan.tasks, machines) ? planSchedule(plan) : null;
+  const activeEditedTasks = editedPlan.tasks.filter((_, i) => activeIndicesSet.has(i));
+  const schedule = rememberScope(activeEditedTasks, machines) ? planSchedule(plan) : null;
   const grant = Boolean(schedule) && scheduleGrant;
   const startEdits = () => {
     const edits = planUltracodeToSend(plan, ultracode, ultracodeBlockedNow) ?? plan.tasks.map(() => ({}));
-    const all = edits.map((e, i) => workspaceChoice[i] === undefined ? e : { ...e, workspace: workspaceChoice[i] });
+    const all = edits.map((e, i) => {
+      const withWorkspace = workspaceChoice[i] === undefined ? e : { ...e, workspace: workspaceChoice[i] };
+      return pipelineChoice[i] === undefined ? withWorkspace : { ...withWorkspace, role_pipeline: pipelineChoice[i] };
+    });
     return all.some((e) => Object.keys(e).length) ? all : undefined;
   };
+  const startWith = (edits?: Partial<PlanTask>[], options?: PlanStartOptions) =>
+    run(async () => {
+      const settled = await startPlan(plan, rememberStart, edits, grant, options);
+      if (settled?.state === "dismissed" && settled.resolution === "covered") {
+        toast(t("assistant-tasks.plan_auto_covered_toast"), "ok");
+      }
+    });
   return (
     // an open plan may carry a suggested rule: its line goes under the card (#5802)
     <>
     <div className="flex flex-col gap-3 rounded-card bg-surface p-4 shadow-card">
-      <div className="flex items-center gap-1.5 text-label font-medium text-ink-2">
-        <Icon name="list" size={13} />
-        {plan.tasks.length > 1 ? t("assistant-tasks.plan_split", { count: plan.tasks.length }) : t("assistant-tasks.plan_single")}
+      {/* the shell every card that waits on the owner has (DESIGN_SYSTEM 4.8, card audit P1): what it is, then the one question */}
+      <div className="flex flex-col gap-0.5">
+        <CardHead word={t("assistant-tasks.plan_card_kicker")} />
+        <CardQuestion>{t("assistant-tasks.plan_question", { count: plan.tasks.length })}</CardQuestion>
       </div>
-      {editedPlan.tasks.map((t, i) => (
-        <div key={i} className="flex min-w-0 flex-col gap-2">
-          <PlanTaskRow n={i + 1} task={t} numbered={plan.tasks.length > 1} numberClass={numberClass} ultra={blocked && planOffersUltracode(t) ? { on: ultracode[i], blocked: blocked[i], usesDefault: !ultracode[i] && t.ultracode === undefined } : undefined} busy={busy} onUltra={(on) => setUltraChoice((c) => ({ ...c, [i]: on }))} />
-          <TaskWorkspaceEditor plan={editedPlan} index={i} disabled={busy} onChange={(workspace) => setWorkspaceChoice((c) => ({ ...c, [i]: workspace }))} />
-        </div>
-      ))}
-      {scope && <label className={cx("flex cursor-pointer items-center gap-2", rememberClass, "text-ink-2")}>
-        <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="accent-[var(--accent)]" />
-        {scope}
+      {editedPlan.tasks.map((tTask, i) => {
+        const c = classifications[i]!;
+        if (c.isConfirmedCovered) {
+          const covId = String(tTask.covered_by?.todo_id ?? c.ov?.todo_id ?? "").trim();
+          const covUrl = safeTodoUrl(tTask.covered_by?.todo_url ?? c.ov?.todo_url);
+          return (
+            <div key={i} data-plan-task-covered={i} className="flex items-center justify-between gap-2 rounded-control bg-inset px-3 py-2 text-meta text-ink-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="truncate font-medium text-ink-2 line-through decoration-ink-3/50">{tTask.title}</span>
+                <span className="shrink-0 whitespace-nowrap rounded-full bg-field px-2 py-0.5 text-submeta font-medium text-ink-2">
+                  {c.ov?.todo_state
+                    ? coveredStatusLabel(c.ov.todo_state)
+                    : tTask.covered_by
+                      ? t("assistant-tasks.plan_covered_running")
+                      : t("assistant-tasks.plan_overlap_skipped_label")}
+                </span>
+              </div>
+              {(covId || covUrl) && (
+                <button
+                  type="button"
+                  data-plan-overlap-open={i}
+                  onClick={() => openOverlapTarget(covId, covUrl)}
+                  className="shrink-0 whitespace-nowrap text-label font-medium text-ink underline underline-offset-2 hover:opacity-80"
+                >
+                  {t("assistant-tasks.plan_overlap_open")}
+                </button>
+              )}
+            </div>
+          );
+        }
+        const sus = c.suspected;
+        const susId = sus ? String(sus.todo_id ?? "").trim() : "";
+        const susUrl = sus ? safeTodoUrl(sus.todo_url) : "";
+        const susTitle = sus?.todo_title?.trim() ?? "";
+        const susMsg = susTitle
+          ? t("assistant-tasks.plan_overlap_suspected_title", { title: susTitle })
+          : t("assistant-tasks.plan_overlap_suspected_untitled");
+        return (
+          <div key={i} data-plan-task={i} className="flex min-w-0 flex-col gap-2 rounded-control bg-inset px-3 py-2.5">
+            <div className={cx(c.isPreSkipped && "opacity-70")}>
+              <PlanTaskRow
+                n={i + 1}
+                planId={plan.id}
+                taskIndex={i}
+                conversation={plan.conversation}
+                open={plan.state === "open"}
+                task={tTask}
+                numbered={plan.tasks.length > 1}
+                numberClass={numberClass}
+                ultra={blocked && planOffersUltracode(tTask) ? { on: ultracode[i], blocked: blocked[i], usesDefault: !ultracode[i] && tTask.ultracode === undefined } : undefined}
+                busy={busy}
+                onUltra={(on) => setUltraChoice((ch) => ({ ...ch, [i]: on }))}
+              />
+              {!tTask.readonly && c.willStart && (
+                <Suspense fallback={null}>
+                  <PlanPipelineChoice manager={planManager} value={pipelineChoice[i] ?? tTask.role_pipeline}
+                    onChange={(next) => setPipelineChoice((cur) => ({ ...cur, [i]: next }))} />
+                </Suspense>
+              )}
+            </div>
+            {sus && (
+              <div role="status" data-plan-task-suspected={i} className="flex flex-col gap-2 rounded-control bg-orange-tint px-3 py-2 text-label text-orange">
+                <div className="flex items-start gap-2">
+                  <span className="mt-px shrink-0 whitespace-nowrap rounded-full bg-surface/85 px-2 py-0.5 text-submeta font-semibold text-orange">
+                    {c.isPreSkipped ? t("assistant-tasks.plan_overlap_will_skip") : t("assistant-tasks.plan_overlap_will_start")}
+                  </span>
+                  <span className="min-w-0 leading-snug">{susMsg}</span>
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-2.5">
+                  {(susId || susUrl) && (
+                    <button
+                      type="button"
+                      data-plan-overlap-open={i}
+                      onClick={() => openOverlapTarget(susId, susUrl)}
+                      className="whitespace-nowrap font-semibold underline underline-offset-2 hover:opacity-80"
+                    >
+                      {t("assistant-tasks.plan_overlap_open")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-plan-overlap-toggle={i}
+                    disabled={busy}
+                    onClick={() => setOverrideStart((prev) => ({
+                      planId: plan.id,
+                      map: { ...(prev.planId === plan.id ? prev.map : {}), [i]: c.isPreSkipped },
+                    }))}
+                    className="whitespace-nowrap rounded-full bg-surface/90 px-2.5 py-0.5 font-semibold text-orange shadow-hairline hover:bg-surface disabled:opacity-50"
+                  >
+                    {c.isPreSkipped ? t("assistant-tasks.plan_overlap_start_anyway") : t("assistant-tasks.plan_overlap_skip_task")}
+                  </button>
+                </div>
+              </div>
+            )}
+            {!c.isPreSkipped && (
+              <TaskWorkspaceEditor plan={editedPlan} index={i} disabled={busy} onChange={(workspace) => setWorkspaceChoice((ch) => ({ ...ch, [i]: workspace }))} />
+            )}
+          </div>
+        );
+      })}
+      {scope && <label className={cx("flex cursor-pointer items-start gap-2", rememberClass, "text-ink-2")}>
+        <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="mt-0.5 shrink-0 accent-[var(--accent)]" />
+        <span className="min-w-0 flex-1 break-all leading-snug">{scope}</span>
       </label>}
       {schedule && <div className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-0.5">
         <input id={grantId} type="checkbox" checked={scheduleGrant} onChange={(e) => setScheduleGrant(e.target.checked)} aria-describedby={`${grantId}-note`} className="accent-[var(--accent)]" />
         <label htmlFor={grantId} className="cursor-pointer text-label text-ink-2">{t("assistant-tasks.plan_schedule_grant", { name: schedule.name })}</label>
         <p id={`${grantId}-note`} className="col-start-2 text-label text-ink-3">{t("assistant-tasks.plan_schedule_grant_note")}</p>
       </div>}
-      {overlap && (
-        <div role="alert" data-plan-overlap className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-red-tint px-3 py-2 text-label text-red">
-          <span className="min-w-0 flex-1">{overlap.message}</span>
-          {(overlap.todoId || overlap.todoUrl) && (
+      {activeLegacyOverlap && (
+        <div role="status" data-plan-overlap className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-orange-tint px-3 py-2 text-label text-orange">
+          <span className="min-w-0 flex-1">{activeLegacyOverlap.message}</span>
+          <div className="flex shrink-0 items-center gap-2.5">
+            {(activeLegacyOverlap.todoId || activeLegacyOverlap.todoUrl) && (
+              <button
+                type="button"
+                data-plan-overlap-open
+                onClick={() => openOverlapTarget(activeLegacyOverlap.todoId, activeLegacyOverlap.todoUrl)}
+                className="whitespace-nowrap font-semibold underline underline-offset-2 hover:opacity-80"
+              >
+                {t("assistant-tasks.plan_overlap_open")}
+              </button>
+            )}
             <button
               type="button"
-              data-plan-overlap-open
-              onClick={() => openOverlapTarget(overlap.todoId, overlap.todoUrl)}
-              className="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80"
+              data-plan-overlap-dismiss
+              onClick={() => run(() => dismissPlan(plan))}
+              className="whitespace-nowrap font-semibold underline underline-offset-2 hover:opacity-80"
             >
-              {t("assistant-tasks.open_task")}
+              {t("assistant-tasks.plan_dismiss")}
             </button>
+          </div>
+        </div>
+      )}
+      {secondOpinionOn && (
+        <div data-plan-second-opinion className="flex flex-col gap-2">
+          {!secondOpinionOpen ? (
+            <div className="flex items-center">
+              <Button tone="quiet" disabled={busy} onClick={() => setSecondOpinionPlanId(plan.id)} className="whitespace-nowrap">
+                {t("assistant-second-opinion.trigger")}
+              </Button>
+            </div>
+          ) : (
+            <Suspense fallback={<Loading />}>
+              <SecondOpinionPanel
+                key={plan.id}
+                kind="plan"
+                plan={editedPlan}
+                manager={chatManager ?? chosen ?? undefined}
+                onClose={() => setSecondOpinionPlanId(null)}
+              />
+            </Suspense>
           )}
         </div>
       )}
       {/* Start stays in reach (#3822): a card taller than the tray it scrolls in (several tasks, an opened brief) keeps
           its buttons at the tray's bottom edge; a card that fits looks as it did (the padding it takes it gives back) */}
-      <div data-plan-actions className="sticky bottom-0 z-[1] -mx-4 -mt-2 -mb-4 flex gap-2 rounded-b-card bg-surface px-4 pt-2 pb-4">
-        <Button tone="accent" busy={busy} onClick={() => run(() => startPlan(plan, rememberStart, startEdits(), grant))} className="flex-1">
-          {plan.tasks.length > 1 ? t("assistant-tasks.plan_start_n", { count: plan.tasks.length }) : t("assistant-tasks.plan_start")}
-        </Button>
-        <Button disabled={busy} onClick={() => setEditing(true)}>
-          {t("assistant-tasks.plan_edit")}
-        </Button>
-        <Button disabled={busy} onClick={() => run(() => dismissPlan(plan))}>
-          {t("assistant-tasks.plan_dismiss")}
-        </Button>
+      {/* the footer every waiting card has: the way out on the left, the action it asks for last on the right */}
+      <div data-plan-actions className="sticky bottom-0 z-[1] -mx-4 -mt-2 -mb-4 flex flex-wrap items-center gap-2 rounded-b-card bg-surface px-4 pt-2 pb-4">
+        {startCount === 0 ? (
+          <>
+            {singleSuspected && (
+              <Button tone="quiet" disabled={busy} onClick={() => startWith(startEdits(), { allowOverlapIndices: [0] })} className="whitespace-nowrap">
+                {t("assistant-tasks.plan_overlap_start_anyway")}
+              </Button>
+            )}
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+              {coveredIndicesSet.size < plan.tasks.length && (
+                <Button disabled={busy} onClick={() => setEditing(true)} className="whitespace-nowrap">
+                  {t("assistant-tasks.plan_edit")}
+                </Button>
+              )}
+              <Button tone="accent" testId="plan-primary" busy={busy} onClick={() => run(() => dismissPlan(plan))} className="whitespace-nowrap">
+                {t("assistant-tasks.plan_dismiss")}
+              </Button>
+            </div>
+          </>
+        ) : (
+          <>
+            <Button tone="quiet" disabled={busy} onClick={() => run(() => dismissPlan(plan))} className="whitespace-nowrap">
+              {t("assistant-tasks.plan_dismiss")}
+            </Button>
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+              <Button disabled={busy} onClick={() => setEditing(true)} className="whitespace-nowrap">
+                {t("assistant-tasks.plan_edit")}
+              </Button>
+              <Button tone="accent" testId="plan-primary" busy={busy} onClick={() => startWith(startEdits(), startOptions)} className="whitespace-nowrap">
+                {hasAnySkipped
+                  ? t("assistant-tasks.plan_start_remaining", { count: startCount })
+                  : plan.tasks.length > 1
+                    ? t("assistant-tasks.plan_start_n", { count: plan.tasks.length })
+                    : t("assistant-tasks.plan_start")}
+              </Button>
+            </div>
+          </>
+        )}
       </div>
       {editing && <Suspense fallback={<Loading />}>
         <PlanEditDialog
           plan={editedPlan}
           original={plan}
+          coveredIndices={coveredIndicesSet}
           ultracode={ultracode}
           onClose={() => setEditing(false)}
           onStart={(edits) => {
             setEditing(false);
-            void run(() => startPlan(plan, rememberStart, edits, grant));
+            const baseline = planEditsToSend(plan, planEditsOf(editedPlan, ultracode), ultracodeBlockedNow);
+            const editedSet = new Set<number>();
+            edits.forEach((entry, idx) => {
+              if (JSON.stringify(entry ?? {}) !== JSON.stringify(baseline[idx] ?? {})) editedSet.add(idx);
+            });
+            const editSkip = skipIndices.filter((idx) => coveredIndicesSet.has(idx) || !editedSet.has(idx));
+            const remainingCount = plan.tasks.filter((task, idx) => !task.skipped && !editSkip.includes(idx)).length;
+            const finalSkip = remainingCount > 0 ? editSkip : skipIndices.filter((idx) => coveredIndicesSet.has(idx));
+            const editOptions = finalSkip.length > 0 || allowOverlapIndices.length > 0
+              ? { ...(finalSkip.length > 0 ? { skipIndices: finalSkip } : {}), ...(allowOverlapIndices.length > 0 ? { allowOverlapIndices } : {}) }
+              : undefined;
+            void startWith(edits, editOptions);
           }}
         />
       </Suspense>}
@@ -259,24 +678,70 @@ function planDispatchReason(dispatch: PlanTask["dispatch"]): string {
   }
 }
 
-function PlanTaskRow({ n, task, numbered, numberClass, ultra, busy, onUltra }: { n: number; task: PlanTask; numbered: boolean; numberClass: string; ultra?: { on: boolean; blocked: string; usesDefault: boolean }; busy?: boolean; onUltra: (on: boolean) => void }) {
+function PlanTaskRow({ n, planId, taskIndex, conversation, open, task, numbered, numberClass, ultra, busy, onUltra }: { n: number; planId: string; taskIndex: number; conversation: string; open: boolean; task: PlanTask; numbered: boolean; numberClass: string; ultra?: { on: boolean; blocked: string; usesDefault: boolean }; busy?: boolean; onUltra: (on: boolean) => void }) {
   const machines = useStore((s) => s.machines);
-  const machine = machines.find((m) => m.id === task.machine)?.name ?? task.machine;
+  const autoMode = isAutoMachineValue(task.machine);
+  const recommendActive = open && autoMode;
+  const recommendReq = useMemo(
+    () => (recommendActive ? buildTaskRecommendRequest(planId, taskIndex, task, true) : null),
+    [recommendActive, planId, taskIndex, task],
+  );
+  const recommendHeaders = useMemo(() => conversationHeaders(conversation), [conversation]);
+  const recommend = usePlacementRecommend(recommendReq, { enabled: recommendActive, headers: recommendHeaders });
+  const recData = recommend.data;
+  const autoName = recData
+    ? resolveAutoMachineName(recData.auto_machine_id, recData.auto_machine_name, recData.recommendations, machines)
+    : "";
+  const machine = autoMode
+    ? (autoName ? t("assistant-tasks.plan_machine_auto_recommended", { name: autoName }) : t("assistant-tasks.plan_machine_auto"))
+    : (machines.find((m) => m.id === task.machine)?.name ?? task.machine);
+
+  let placementNote = "";
+  let placementTone: "muted" | "warn" = "muted";
+  if (open) {
+    if (recData?.pinned_local) {
+      const pinText = !recData.pinned_reason || recData.pinned_reason === "require_hub"
+        ? t("assistant-tasks.plan_machine_pinned_hub")
+        : t("assistant-tasks.plan_machine_pinned_local", { reason: recData.pinned_reason });
+      placementNote = [pinText, recData.auto_reason.trim()].filter(Boolean).join(" · ");
+    } else if (autoMode) {
+      if (recommend.status === "loading") {
+        placementNote = t("assistant-tasks.plan_machine_checking");
+      } else if (recData) {
+        if (recData.auto_machine_id) {
+          const autoRec = recData.recommendations.find((r) => r.machine_id === recData.auto_machine_id);
+          const detail = recData.auto_reason.trim() || formatRecommendationSummary(autoRec);
+          if (recData.hub_fallback) {
+            placementTone = "warn";
+            placementNote = detail || t("assistant-tasks.plan_machine_hub_fallback", { name: autoName });
+          } else {
+            placementNote = detail;
+          }
+        } else {
+          placementTone = "warn";
+          placementNote = t("assistant-tasks.plan_machine_no_match");
+        }
+      }
+    }
+  }
+
   // its launcher by the provider's display name, the startup ID in the chip's tooltip (#5029): the providers of the
   // assistant the chat belongs to, else the current one's
   const chatManager = useLinkManager();
   const chosen = useChosenManager();
-  const names = useProviderNames(chatManager ?? chosen ?? "");
-  const launcher = task.launcher && !task.model ? namedLauncher(task.launcher, names) : null;
+  const launcherId = task.model ? undefined : task.launcher;
+  // Plain Claude always uses its built-in title, so it doesn't need the hub's model configuration.
+  const names = useProviderNames(chatManager ?? chosen ?? "", Boolean(launcherId && launcherId !== "claude"));
+  const launcher = launcherId ? namedLauncher(launcherId, names) : null;
   const chips: { icon: IconName; text: string; title?: string }[] = [
-    { icon: "machine", text: machine },
+    { icon: "machine", text: machine, title: placementNote || undefined },
     { icon: "folder", text: task.cwd.split("/").filter(Boolean).at(-1) ?? task.cwd },
     // an explicit model wins over the preset's (resolved at the start, with the profile in use then); a launcher of its own
     // is said with it: a different one runs instead of the preset's
     { icon: "agent", text: task.model || [launcher && providerTitle(launcher), task.tier && t("assistant-tasks.preset", { tier: task.tier })].filter(Boolean).join(" · ") || t("assistant-tasks.default_model"), title: (launcher && providerIdNote(launcher)) || undefined },
   ];
   return (
-    <div className={cx("flex flex-col gap-1.5", n > 1 && "border-t border-line pt-3")}>
+    <div className="flex flex-col gap-1.5">
       <div className="flex items-baseline gap-2 text-card-title font-semibold">
         {numbered && <span className={cx("flex size-[18px] shrink-0 items-center justify-center rounded-full bg-accent-tint", numberClass, "font-bold text-accent")}>{n}</span>}
         {task.title}
@@ -293,6 +758,15 @@ function PlanTaskRow({ n, task, numbered, numberClass, ultra, busy, onUltra }: {
         </span>
         {ultra && <UltracodeChip on={ultra.on} blocked={ultra.blocked} usesDefault={ultra.usesDefault} disabled={busy} onChange={onUltra} />}
       </div>
+      {placementNote && (
+        <div
+          data-testid="plan-task-placement"
+          data-placement-tone={placementTone}
+          className={cx("text-label [overflow-wrap:anywhere]", placementTone === "warn" ? "text-orange" : "text-ink-3")}
+        >
+          {placementNote}
+        </div>
+      )}
       {/* it is asked for where it can't run: say it starts without */}
       {ultra?.blocked && ultra.on && <div className="text-label text-orange">{t("ultracode.plan_blocked", { reason: ultra.blocked })}</div>}
       {task.why && <div className="text-label text-ink-2">{task.why}</div>}

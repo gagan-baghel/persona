@@ -1,0 +1,90 @@
+component Page(title, subtitle = "") {
+    VStack(spacing: 0, alignment: .leading) {
+        HStack(spacing: 8) {
+            VStack(spacing: 2, alignment: .leading) {
+                Text(title).font(.title)
+                if subtitle != "" { Text(subtitle).font(.caption).color(.secondary) }
+            }
+            Spacer()
+            slot actions { Spacer().frame(width: 1, height: 1) }
+        }.padding(h: 20, v: 14)
+        Divider()
+        content
+    }.background(.groupedBackground).fillWidth().fillHeight()
+}
+
+component SectionTitle(text) {
+    Text(text).font(.caption).bold().color(.secondary).padding(h: 20, top: 14, bottom: 6)
+}
+
+component Card() {
+    VStack(spacing: 0, alignment: .leading) { content }.background(.card).cornerRadius(10).padding(h: 16, v: 4)
+}
+
+component Row(title, subtitle = "", trailing = "") {
+    HStack(spacing: 10) {
+        slot leading { Spacer().frame(width: 0, height: 1) }
+        VStack(spacing: 2, alignment: .leading) {
+            Text(title).font(.body).lineLimit(1)
+            if subtitle != "" { Text(subtitle).font(.caption).color(.secondary).lineLimit(2) }
+        }.grow()
+        if trailing != "" { Text(trailing).font(.caption).color(.secondary) }
+    }.padding(h: 14, v: 10).fillWidth()
+}
+
+component Pill(text, tone = "secondary") {
+    Text(text).font(.caption).bold()
+        .color(tone == "red" ? .red : tone == "green" ? .green : tone == "orange" ? .orange : tone == "accent" ? .accent : .secondary)
+        .padding(h: 8, v: 2)
+        .background(tone == "red" ? .red : tone == "green" ? .green : tone == "orange" ? .orange : tone == "accent" ? .accent : .secondary, opacity: 0.14)
+        .cornerRadius(9)
+}
+
+// The compact built-in Mochi avatar uses the palette and geometry in Shared/Design/PersonaFace.swift.
+component PersonaAvatar() {
+    ZStack {
+        Circle().fill(color(light: "#F4EADF", dark: "#332A26"))
+        Svg("""
+              <svg width="16" height="16" viewBox="0 0 1024 1024">
+              <g transform="translate(512 512) scale(1.16) translate(-545 -548)">
+                <path d="M262 778C420 792 600 790 702 772C742 764 752 700 760 640C800 598 828 562 826 502C825 446 795 418 764 428C736 440 722 468 712 494C690 440 650 350 560 304C470 260 330 288 254 382C184 462 158 582 168 672C176 742 206 772 262 778Z" fill="#FFFFFF" stroke="#1D1816" stroke-width="58" stroke-linejoin="round"/>
+                <circle cx="312" cy="556" r="48" fill="#F2703C"/>
+                <circle cx="397" cy="497" r="38" fill="#1D1816"/>
+                <circle cx="553" cy="480" r="38" fill="#1D1816"/>
+              </g>
+            </svg>
+        """).frame(width: 16, height: 16)
+    }.frame(width: 16, height: 16)
+}
+
+component EmptyState(text) {
+    VStack(spacing: 8) {
+        Spacer()
+        Text(text).color(.secondary)
+        Spacer()
+    }.fillWidth().fillHeight()
+}
+
+component ErrorBanner(text) {
+    HStack(spacing: 8) {
+        Image("exclamationmark.triangle.fill").color(.orange).frame(width: 14, height: 14)
+        Text(text).font(.callout).grow()
+    }.padding(h: 14, v: 10).background(.orange, opacity: 0.12).cornerRadius(8).padding(h: 16, v: 8)
+}
+
+component SavedPromptStrip(choices, draft) {
+    let visible = startsWith(draft, "/")
+        ? filter(choices, p => startsWith(lower("/" + p.name), lower(draft)))
+        : filter(choices, p => p.pinned)
+    if count(visible) > 0 {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                for prompt in slice(visible, 0, 100) key prompt.id {
+                    Button(prompt.name) { emit("fillSavedPrompt", prompt) }
+                        .background(.surface).color(.text)
+                        .accessibilityLabel(prompt.name).id("saved-prompt-\(prompt.id)")
+                }
+            }.padding(h: 12, v: 6)
+        }.id("saved-prompt-strip")
+    }
+}

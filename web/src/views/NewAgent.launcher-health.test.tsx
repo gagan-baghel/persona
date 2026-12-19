@@ -17,10 +17,14 @@ vi.mock("../lib/current-assistant", async () => {
   const store = (await import("../lib/store")) as unknown as { useStore: <T>(select: (s: { machines: unknown[] }) => T) => T };
   return { useScopedMachines: () => store.useStore((s) => s.machines) };
 });
+// since #29558 NewAgent's Add computer entry loads ui-placements-client, which subscribes to these when it loads; no test sends one
 vi.mock("../lib/store", () => ({
   getState: () => state,
   useStore: (selector: (value: typeof state) => unknown) => selector(state),
   hubHas: (features: string[], feature: string, unknown = false) => (features.length ? features.includes(feature) : unknown),
+  onUIPlacementMessage: () => () => {},
+  onHubEvent: () => () => {},
+  onAppSocket: () => () => {},
 }));
 vi.mock("react-dom", async (original) => ({ ...(await original<typeof import("react-dom")>()), createPortal: (children: React.ReactNode) => children }));
 const launched = vi.hoisted(() => [] as Record<string, unknown>[]);
@@ -61,6 +65,7 @@ async function open(key: string) {
 
 async function openPanel() {
   act(() => pill().click());
+  await act(async () => { await vi.dynamicImportSettled(); }); for (let i = 0; i < 8; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); act(() => document.body.querySelector<HTMLButtonElement>('[data-panel-view="models"] [data-panel-view-toggle]')?.click()); // four-dimension picker: New Agent opens on model + effort; these checks are of the engine & channel view
   await act(async () => vi.dynamicImportSettled());
   await flush();
   // These caller tests inspect model actions; disclose the catalog first.
@@ -132,6 +137,10 @@ describe("New agent's launcher health", () => {
     expect(help.textContent).toContain("终端中不可用");
     expect(help.textContent).toContain("「work_gw」");
     expect(help.textContent).toContain("~/.bashrc");
+    // the hub's own words are under Original, mounted when it opens
+    const original = q<HTMLButtonElement>('[data-testid="launcher-blocked-detail"] > button[aria-expanded]')!;
+    expect(original.getAttribute("aria-expanded")).toBe("false");
+    act(() => original.click());
     expect(q('[data-testid="launcher-blocked-detail"]')!.textContent).toContain("bash: work_gw: command not found");
     act(() => button("仍然使用").click());
     await flush();
@@ -194,6 +203,7 @@ describe("New agent's launcher health", () => {
     expect(runs.title).toBe("无法在该电脑的终端中使用");
     expect(fix("work_gw")).toBeDefined();
     act(() => pill().click());
+    await act(async () => { await vi.dynamicImportSettled(); }); for (let i = 0; i < 8; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); act(() => document.body.querySelector<HTMLButtonElement>('[data-panel-view="models"] [data-panel-view-toggle]')?.click()); // four-dimension picker: New Agent opens on model + effort; these checks are of the engine & channel view
     act(() => button("启动").click());
     expect(launched[0]).toMatchObject({ launcher: "work_gw" });
   });
@@ -226,6 +236,7 @@ describe("New agent's launcher health", () => {
     expect(follow.getAttribute("aria-disabled")).toBeNull();
     expect(follow.querySelector("[title]")!.getAttribute("title")).toContain("无法在该电脑的终端中使用");
     act(() => pill().click());
+    await act(async () => { await vi.dynamicImportSettled(); }); for (let i = 0; i < 8; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); act(() => document.body.querySelector<HTMLButtonElement>('[data-panel-view="models"] [data-panel-view-toggle]')?.click()); // four-dimension picker: New Agent opens on model + effort; these checks are of the engine & channel view
     act(() => button("启动").click());
     expect(launched[0]).toMatchObject({ machineId: "mac", launcher: "" });
   });

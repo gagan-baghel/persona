@@ -1,0 +1,57 @@
+# The Health tell's component mappings (internal/assistant/healthtell, #7891): the owner's sentence from the Shortcut
+# (POST /api/v1/assistant/health/tell) kept as a receipt before any model work, and the single worker that delivers
+# the receipts in order to the day's training chat in the Health space, or to a new Health conversation, retrying while
+# the assistant's computer is offline or a send is in doubt. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -set health_tell.go -state healthTells,trainingChatMu \
+#     -field zzhealthtell -to internal/assistant/healthtell \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/healthtell.map rewrite
+# Without -tests: the root's tests are hand edits (below), so the rewrite exports only what production code uses.
+# Then the hand edits, which the move's commit lists: s.zzhealthtell.X becomes s.healthTell().X (healthtell_wire.go
+# makes the component on first use, in the Service's healthTells field, whose type becomes the atomic pointer
+# healthTellRef, so the trainingChatMu field goes and service.go changes those two lines); service.go's
+# s.healthTellRoutes() stays as it is, on the wire file's one-line forwarder; the generated zzhealthtell_wire.go folds
+# into healthtell_wire.go, whose adapter embeds platform.Routes beside platform.Base; the Host is narrowed to the
+# component's own questions, each in its own words: MachineID (the settings' machine, so Settings stays out of the
+# Host), TrainingChatOpen (conversationAvailable and the schedule's TaskSourceCwd in the Health space, one answer),
+# SendText (SendParams and sendOnce, one send), StartUserSignedIn (the root's startUserSignedIn, which had no other
+# caller, goes), ClaudeHealthStart (trackdispatch.IsClaudeHealthStart on the models and the Health space's dispatch),
+# TellUnconfirmed (the failure push stays in the root with its card source, withCard and cardHealthTellFailed, where
+# TestAllAssistantPushesTagCardSource reads it), AnswerOnly (the watch's answer-only role, roleAnswer) and
+# SendUnknown (tools.go's sendUnknown); the wake that captureWork gave the loop becomes the component's own buffered
+# channel (captureWork stays in the root for the captures); healthtell/host.go (the package doc, the layer, the Host,
+# Component and New); shared.go (the copies of randomHex, newGuestSessionID and captureClientID, each naming the root
+# file it copies); healthTellCreate's receiver is c, as every other method's (the replay keeps s there, because the
+# control-character filter named its rune c; the rune is ch now); doc comments on the exported names; hooks.go (what
+# the root's tests that run the delivery through the whole Service reach: a round and a delivery on a given store, the
+# store's interface, the training chat's setting key and record, and the retry interval). TrainingChat now answers
+# the zero ref whenever it answers false (a chat outside the Health space's directory used to come back with its ref
+# beside false); every caller reads the ref only when true.
+#
+# What stays in the root, and why: healthtell_wire.go (the accessor, the Host, the push and the routes' forwarder);
+# health_layer.go, the healthhost module's adapter, and health_deep.go (the manager's deep-health report, which
+# dbleaf.map later moved into internal/assistant/dbpools); the root's tests (health_tell_test.go,
+# health_tell_delivery_test.go, health_tell_retry_test.go, health_training_report_test.go, health_module_test.go,
+# card_decision_classes_test.go and the fixture in testkit_schedule_test.go), which run the delivery through the whole
+# Service on the fake hub, and reach it through s.healthTell() and the hooks; ageHealthTellAttempt moves from
+# health_tell_retry_test.go into health_tell_delivery_test.go, which imports the component already, so the root's test
+# lines do not rise.
+
+# The route: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host noteReportTurn NoteReportTurn
+
+# Root objects: shared packages, the Host, and the component's own copies of the root's small helpers (shared.go, each
+# naming the root file it copies).
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident sendUnknown c.host.SendUnknown
+ident randomHex randomHex
+ident newGuestSessionID newGuestSessionID
+ident captureClientID captureClientID
+
+# The exported names of what the rest of the package uses.
+export healthTellLoop Loop
+export healthTellRoutes Routes
+export keepTrainingChat KeepTrainingChat
+export trainingChat TrainingChat

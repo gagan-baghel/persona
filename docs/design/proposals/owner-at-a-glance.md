@@ -2,8 +2,9 @@
 
 Status for #3465. H1 shipped in #3494, #3519 and #3530, H2 in #3561 (`docs/assistant/todos.md` "Concerns"), and P1 in #3609.
 The H3 New agent and progress work shipped in #3608 and #3679. The New chat offer strip proposed below never shipped,
-and #11700 removed its background classifier from #3607. The owner pins an ordinary chat to make it a direction.
-See `docs/assistant/unified-entry.md` "Pin a chat as a direction", "New agent goes under a leader" and "Names and progress".
+and #11700 removed its background classifier from #3607. The owner makes a chat a direction explicitly; pinning
+does not give it a leadership role (#31269). See `docs/assistant/unified-entry.md` "Ordinary pins and directions",
+"New agent goes under a leader" and "Names and progress".
 The proposal covers the hub, prompts, web, iOS, Mac and Android plus a contract with work-log extensions.
 
 ## 1. Goal
@@ -12,7 +13,7 @@ The proposal covers the hub, prompts, web, iOS, Mac and Android plus a contract 
 it got, and what is waiting for their decision, without asking "how's it going?".
 
 Terms. *Secretary*: the main chat. *Leader*: a side conversation in `assistant.leaders` (`docs/assistant/unified-entry.md`
-"Leader conversations"). **One leader is one direction**; every new chat opens one, a peer of the existing leaders.
+"Leader conversations"). **One leader is one direction**; new chats start as ordinary conversations.
 (This is not a *manager*, which here means a whole assistant process, `docs/assistant/managers.md`.) *Task*: a to-do
 with supervision, worked by agents. *Concern*: something the owner raised in the main chat and wants an answer to.
 
@@ -71,11 +72,11 @@ Agents                                   (only agents under no task; unchanged b
 
 **New chat** (the compose icon on the Persona chats title, section 3). Its first message is the one sentence. The hub
 reads it right after it is sent, off the conversation's path, with a small model under its own purpose
-`assistant.route` (like `assistant.title` in `server/internal/assistant/models.go`), and shows a strip:
+`assistant.route` (like `assistant.title` in `server/internal/assistant/models/models.go`), and shows a strip:
 
 ```
 ┌───────────────────────────────────────────────────────────┐
-│ New direction 「Android parity」 · project android-parity    │
+│ New direction "Android parity" · project android-parity    │
 │ Becomes a leader; a work-log record is created              │
 │                    [Start direction]  [Just a quick chat]   │
 └───────────────────────────────────────────────────────────┘
@@ -154,7 +155,7 @@ Only done inside the PRs of section 4, never on their own.
 
 | # | Where | Fix |
 | --- | --- | --- |
-| U1 | New chat, all clients | The compose icon at the right of the Persona chats title, always (on web today it shows only while folded); web drops the `j:new` row (`web/src/views/Sidebar.tsx`), iOS drops the action row in `phoneActions` (`apple/Persona/Views/Assistant/AssistantSidebar.swift`), Android moves `JSidebarNewChat` into a `JSectionHeader` action |
+| U1 | New chat, all clients | The compose icon at the right of the Persona chats title, always (on web today it shows only while folded); web drops the `j:new` row (`web/src/views/shell/navigation/Sidebar.tsx`), iOS drops the action row in `phoneActions` (`apple/Persona/Views/Assistant/AssistantSidebar.swift`), Android moves `JSidebarNewChat` into a `JSectionHeader` action |
 | U2 | Web chat rows | Show waiting on you and unread like iOS, not only working (`showState={false}` today) |
 | U3 | Web recent chats | A Recent heading with ⋯ (All chats, Archived) and 30 rows + Show all, as iOS; today 5 |
 | U4 | Web auto chats | Right under the heading as on iOS, so a waiting one stays in view |

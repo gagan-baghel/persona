@@ -28,8 +28,7 @@ Never print, store or send the password; you never see it. Result JSON: status (
     },
     "delivery": {
       "type": "string",
-      "enum": ["stdin", "env"],
-      "description": "stdin (default): sudo -S only; env: PERSONA_SECRET for one-off non-sudo commands"
+      "enum": ["stdin", "env"]
     },
     "timeout_seconds": {
       "type": "integer",

@@ -1,12 +1,16 @@
-// UI version 12 (#14730, docs/extensions/extensions.md "Declarative UI"): interactive offline vector `map`
-// component — cosine-corrected equirectangular projection, multi-route selection, draggable/zoomable camera
-// persisted per (owner, key), metric scale bar, marker inspection and actions, optional companion stop list,
-// verified HTTPS links, and Full screen modal overlay. Own lazy chunk (loaded via ViewBody.tsx on demand).
-import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+// UI version 12 (#14730, docs/extensions/extensions.md "Declarative UI"): interactive `map` component — Web Mercator
+// scaled to metres at the map's latitude, over the hub's base map tiles when it names one (#20774, "Base map"; the
+// points shifted to GCJ-02 on such tiles), multi-route selection, draggable/zoomable camera persisted per (owner, key),
+// metric scale bar, marker inspection and actions, optional companion stop list, verified HTTPS links, and Full
+// screen modal overlay. Own lazy chunk (loaded via ViewBody.tsx on demand).
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../i18n";
 import { useCloseOnBack } from "../../lib/back-close";
 import { ownerContext } from "../../lib/extension-owner";
+import { fromGCJ02, toGCJ02 } from "../../lib/gcj02";
+import { EARTH_RADIUS, knownBaseMap, loadBaseMap, placeTiles, type BaseMap } from "../../lib/map-tiles";
+import { useSignedURLs } from "../../lib/url-sign";
 import {
   readMap, type UIAction, type UIItem, type UIMap, type UIMapCoordinate, type UIMapLink,
   type UIMapMarker, type UIMapRoute, type UIMapTravelMode,
@@ -16,12 +20,16 @@ import { linkHref, openLink, opensInApp } from "../../lib/links";
 import { useLinkManager } from "../../lib/manager-choice";
 import { cx, IconButton, Spinner } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
+import { onSegmentKey } from "../../ui/Segmented";
 import { useEscapeClose, useModalFocus } from "../../ui/overlay";
 import { ROW_ICON } from "./ViewBody";
 import { glyphOf } from "./ViewBody6";
 import "./ViewBody12.css";
+import { useSidewaysRow } from "../../ui/use-sideways-row";
 
-const METERS_PER_DEG_LAT = 111_320;
+const RAD = Math.PI / 180;
+const METERS_PER_DEG_LAT = EARTH_RADIUS * RAD;
+const MAX_MERCATOR_LAT = 85.05112878;
 const MIN_SPAN_METERS = 450;
 const STEP = 1.4;
 const KEY_PAN_PX = 48;
@@ -44,6 +52,9 @@ interface ProjectedFrame {
   refLat: number;
   refLon: number;
   cosLat: number;
+  /** Metres per radian at the reference latitude (EARTH_RADIUS × cosLat), and its Mercator ordinate. */
+  k: number;
+  mercRef: number;
   project: (c: UIMapCoordinate) => { x: number; y: number };
   unproject: (x: number, y: number) => UIMapCoordinate;
   fitBounds: (selectedRouteId: string | undefined) => {
@@ -95,6 +106,35 @@ export const forgetMapStores = () => STORES.clear();
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
+/** ln(tan(π/4 + φ/2)): Web Mercator's ordinate of a latitude, within the square world its tiles cover. */
+const mercator = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (clamp(lat, -MAX_MERCATOR_LAT, MAX_MERCATOR_LAT) * RAD) / 2));
+
+/** The map as drawn on GCJ-02 tiles: its points shifted as AMap's own are (lib/gcj02.ts). */
+function shiftedMap(map: UIMap): UIMap {
+  return {
+    ...map,
+    viewport: map.viewport && { ...map.viewport, center: toGCJ02(map.viewport.center) },
+    markers: map.markers?.map((m) => ({ ...m, ...toGCJ02({ lat: m.lat, lon: m.lon }) })),
+    routes: map.routes?.map((r) => ({ ...r, points: r.points.map((pt) => toGCJ02(pt)) })),
+  };
+}
+
+/** The hub's base map: undefined until it has answered (asked once a hub, lib/map-tiles.ts), null for none. */
+function useBaseMap(): BaseMap | null | undefined {
+  const [base, setBase] = useState(knownBaseMap);
+  useEffect(() => {
+    if (base !== undefined) return;
+    let live = true;
+    void loadBaseMap().then((b) => {
+      if (live) setBase(b);
+    });
+    return () => {
+      live = false;
+    };
+  }, [base]);
+  return base;
+}
+
 const TONE_CSS: Record<string, string> = {
   positive: "var(--green)",
   caution: "var(--orange)",
@@ -136,41 +176,7 @@ function ModeGlyph({
   if (mode !== "walking" && mode !== "transit" && mode !== "cycling") {
     return <Icon name="map" size={size} className={className} style={style} />;
   }
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.9}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={className}
-      style={style}
-    >
-      {mode === "walking" && (
-        <g>
-          <circle cx="12" cy="4" r="1.5" />
-          <path d="M13 8.5 9.5 12l2.5 2-1 6M13 8.5l3 3.5-2.5 2 2.5 6" />
-        </g>
-      )}
-      {mode === "transit" && (
-        <g>
-          <rect x="5" y="3" width="14" height="14" rx="3" />
-          <path d="M5 11h14M9 17l-2 4m10-4 2 4M8.5 14h.01M15.5 14h.01" />
-        </g>
-      )}
-      {mode === "cycling" && (
-        <g>
-          <circle cx="5.5" cy="17.5" r="3.5" />
-          <circle cx="18.5" cy="17.5" r="3.5" />
-          <path d="M15 6a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM12 17.5V14l-3-3 4-3 2 3h2" />
-        </g>
-      )}
-    </svg>
-  );
+  return <Icon name={mode === "walking" ? "footprints" : mode === "transit" ? "bus" : "bike"} size={size} className={className} style={style} />;
 }
 
 function modeLabel(mode?: UIMapTravelMode): string {
@@ -246,15 +252,18 @@ function buildFrame(map: UIMap): ProjectedFrame {
   const refLat = map.viewport && !coords.length ? map.viewport.center.lat : (minLat + maxLat) / 2;
   const refLon = map.viewport && !coords.length ? map.viewport.center.lon : (minLon + maxLon) / 2;
   const cosLat = Math.max(0.15, Math.cos((clamp(refLat, -85, 85) * Math.PI) / 180));
+  // Web Mercator in metres at the reference latitude: x as before, y stretched as the tiles are (#20774).
+  const k = EARTH_RADIUS * cosLat;
+  const mercRef = mercator(refLat);
 
   const project = (c: UIMapCoordinate) => ({
-    x: (c.lon - refLon) * cosLat * METERS_PER_DEG_LAT,
-    y: -(c.lat - refLat) * METERS_PER_DEG_LAT,
+    x: (c.lon - refLon) * RAD * k,
+    y: -(mercator(c.lat) - mercRef) * k,
   });
 
   const unproject = (x: number, y: number): UIMapCoordinate => ({
-    lat: clamp(refLat - y / METERS_PER_DEG_LAT, -90, 90),
-    lon: clamp(refLon + x / (cosLat * METERS_PER_DEG_LAT), -180, 180),
+    lat: clamp((2 * Math.atan(Math.exp(mercRef - y / k)) - Math.PI / 2) / RAD, -90, 90),
+    lon: clamp(refLon + x / k / RAD, -180, 180),
   });
 
   const allProjected = coords.map(project);
@@ -313,7 +322,7 @@ function buildFrame(map: UIMap): ProjectedFrame {
     };
   };
 
-  return { refLat, refLon, cosLat, project, unproject, fitBounds, worldExtent };
+  return { refLat, refLon, cosLat, k, mercRef, project, unproject, fitBounds, worldExtent };
 }
 
 function fitCamera(
@@ -410,6 +419,10 @@ export function MapCanvas({
   canPress?: (a: UIAction) => boolean;
 }) {
   const parsed = useMemo(() => readMap(item), [item]);
+  const base = useBaseMap();
+  const onGCJ02 = base?.coords === "gcj02";
+  // What is drawn: on GCJ-02 tiles the points as AMap draws them; the component itself stays WGS-84.
+  const shown = useMemo(() => (parsed && onGCJ02 ? shiftedMap(parsed) : parsed), [parsed, onGCJ02]);
   const scoped = useContext(ownerContext) ?? (typeof location !== "undefined" ? location.pathname : "");
   const keyed = typeof item.key === "string" && item.key ? item.key : null;
   const linkManager = useLinkManager();
@@ -449,13 +462,13 @@ export function MapCanvas({
   useEscapeClose(full, () => setFull(false));
   useCloseOnBack(full, () => setFull(false));
 
-  const routes = parsed?.routes ?? [];
-  const markers = parsed?.markers ?? [];
+  const routes = shown?.routes ?? [];
+  const markers = shown?.markers ?? [];
   const links: UIMapLink[] = parsed?.links ?? [];
   const altText = parsed?.alt || item.alt || item.title || t("extensions-viewbody.map");
   const isStatic = Boolean(parsed?.static ?? item.static);
 
-  const frame = useMemo(() => (parsed ? buildFrame(parsed) : null), [parsed]);
+  const frame = useMemo(() => (shown ? buildFrame(shown) : null), [shown]);
 
   const initialRoute = defaultRouteId(routes);
   const [selectedRouteId, setSelectedRouteId] = useState<string | undefined>(() => {
@@ -476,6 +489,7 @@ export function MapCanvas({
   // Sync route/marker selections when store key or items change.
   const activeRouteId = selectedRouteId && routes.some((r) => r.id === selectedRouteId) ? selectedRouteId : initialRoute;
   const activeRoute = routes.find((r) => r.id === activeRouteId);
+  const routeRow = useSidewaysRow({ chosen: activeRouteId });
   const activeMarkerId = selectedMarkerId && markers.some((m) => m.id === selectedMarkerId) ? selectedMarkerId : undefined;
   const activeMarker = activeMarkerId ? markers.find((m) => m.id === activeMarkerId) : undefined;
   const [fitSelectedRoute, setFitSelectedRoute] = useState(() =>
@@ -779,6 +793,13 @@ export function MapCanvas({
     };
   }, [still, full, panBy, zoomAtPoint, resetCamera]);
 
+  // The base map's tiles for this view (#20774); without any, vector graticule lines for orientation.
+  const tiles = frame && parsed && base
+    ? placeTiles({ refLon: frame.refLon, mercRef: frame.mercRef, k: frame.k, cx: camera.cx, cy: camera.cy, scale: camera.scale,
+      width: stageSize.w, height: stageSize.h }, base)
+    : [];
+  const signedTileURLs = useSignedURLs(tiles.map((tile) => tile.url));
+
   if (!frame || !parsed) {
     return (
       <div className="px-4 py-3">
@@ -805,7 +826,6 @@ export function MapCanvas({
     };
   };
 
-  // Vector graticule lines for geographic orientation without network tiles.
   const worldW = stageSize.w / camera.scale;
   const worldH = stageSize.h / camera.scale;
   const xMin = camera.cx - worldW / 2;
@@ -814,11 +834,11 @@ export function MapCanvas({
   const yMax = camera.cy + worldH / 2;
   const stepM = gridStepMeters(Math.max(worldW, worldH));
   const vGrid: number[] = [];
-  for (let gx = Math.ceil(xMin / stepM) * stepM; gx <= xMax && vGrid.length < 16; gx += stepM) {
+  for (let gx = Math.ceil(xMin / stepM) * stepM; !tiles.length && gx <= xMax && vGrid.length < 16; gx += stepM) {
     vGrid.push(stageSize.w / 2 + (gx - camera.cx) * camera.scale);
   }
   const hGrid: number[] = [];
-  for (let gy = Math.ceil(yMin / stepM) * stepM; gy <= yMax && hGrid.length < 16; gy += stepM) {
+  for (let gy = Math.ceil(yMin / stepM) * stepM; !tiles.length && gy <= yMax && hGrid.length < 16; gy += stepM) {
     hGrid.push(stageSize.h / 2 + (gy - camera.cy) * camera.scale);
   }
 
@@ -827,12 +847,28 @@ export function MapCanvas({
     ...routes.filter((r) => activeRouteId === undefined || r.id === activeRouteId).map((r) => ({ route: r, selected: true })),
   ];
 
-  const centerGeo = frame.unproject(camera.cx, camera.cy);
+  const centerShown = frame.unproject(camera.cx, camera.cy);
+  const centerGeo = onGCJ02 ? fromGCJ02(centerShown) : centerShown;
   const coordReadout = `${Math.abs(centerGeo.lat).toFixed(3)}°${centerGeo.lat >= 0 ? "N" : "S"} · ${Math.abs(centerGeo.lon).toFixed(3)}°${centerGeo.lon >= 0 ? "E" : "W"}`;
   const scaleInfo = niceScaleBar(camera.scale);
 
   const svgOverlay = (
     <>
+      {tiles.length > 0 && (
+        <svg
+          aria-hidden
+          data-map-tiles=""
+          className="map-tiles pointer-events-none absolute inset-0 size-full"
+          viewBox={`0 0 ${stageSize.w} ${stageSize.h}`}
+          preserveAspectRatio="none"
+        >
+          {tiles.map((tile, i) =>
+            signedTileURLs[i] ? (
+              <image key={tile.key} href={signedTileURLs[i]} x={tile.x} y={tile.y} width={tile.width} height={tile.height} preserveAspectRatio="none" />
+            ) : null,
+          )}
+        </svg>
+      )}
       <svg
         aria-hidden
         data-map-svg=""
@@ -925,6 +961,15 @@ export function MapCanvas({
         );
       })}
 
+      {tiles.length > 0 && base?.attribution && (
+        <span
+          data-map-attribution=""
+          className="pointer-events-none absolute top-2.5 right-2.5 z-[2] max-w-[60%] truncate rounded-chip border border-line bg-surface/90 px-2 py-1 text-submeta text-ink-3 shadow-hairline"
+        >
+          {base.attribution}
+        </span>
+      )}
+
       {/* Metric scale bar & coordinates */}
       <div
         aria-hidden
@@ -969,9 +1014,11 @@ export function MapCanvas({
     </div>
   );
 
+  // which route the map draws, picked in a radio group (#24539: not a tab bar)
   const routeSelector = routes.length > 1 ? (
     <div
-      role="tablist"
+      ref={routeRow}
+      role="radiogroup"
       aria-label={t("extensions-viewbody.map_routes")}
       className="flex items-center gap-2 overflow-x-auto pb-0.5"
     >
@@ -983,10 +1030,12 @@ export function MapCanvas({
           <button
             key={r.id}
             type="button"
-            role="tab"
-            aria-selected={selected}
+            role="radio"
+            aria-checked={selected}
+            tabIndex={selected || (i === 0 && !routes.some((x) => x.id === activeRouteId)) ? 0 : -1}
             data-map-route={r.id}
             onClick={() => selectRoute(r.id)}
+            onKeyDown={(e) => onSegmentKey(e, i, routes.length, (j) => selectRoute(routes[j]!.id))}
             className={cx(
               "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-label font-medium transition-colors",
               selected

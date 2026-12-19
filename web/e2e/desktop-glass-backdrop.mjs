@@ -165,12 +165,11 @@ async function createAppContext({ theme, surfaceStyle, desktopBridge }) {
 }
 
 async function openSplitPanelAgent(page) {
-  await page.getByRole("button", { name: /In progress/ }).click();
+  await page.getByRole("button", { name: /^Progress/ }).click();
   const agentRow = page.locator(`[data-running-agent="${MACHINE.id}/${AGENT_ID}"]`);
   await agentRow.waitFor();
   await agentRow.click();
   await page.locator("aside[data-side-panel] header").waitFor();
-  await page.locator("aside[data-side-panel] textarea").waitFor();
 }
 
 async function readBackdropStates(page) {
@@ -270,10 +269,8 @@ try {
     const webState = await readBackdropStates(page);
     check(webState.surfaceStyle === "liquid-glass" && webState.desktopGlass === null, "web-frosted: data-desktop-glass is unset");
     check(
-      Boolean(webState.shell?.backdropFilter.startsWith("blur("))
-        && Boolean(webState.main?.backdropFilter.startsWith("blur("))
-        && Boolean(webState.aside?.backdropFilter.startsWith("blur(")),
-      "web-frosted: [data-app-shell], > main, and > aside keep CSS glass blur",
+      [webState.shell, webState.main, webState.aside].every(isBackdropNone),
+      "web-frosted: [data-app-shell], > main, and > aside use the static backdrop without a CSS blur",
       JSON.stringify({ shell: webState.shell?.backdropFilter, main: webState.main?.backdropFilter, aside: webState.aside?.backdropFilter }),
     );
     const innerBlurred = webState.backdropEls.filter((e) => e.backdropFilter.startsWith("blur("));

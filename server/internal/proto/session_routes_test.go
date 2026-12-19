@@ -132,6 +132,38 @@ func TestSessionRouteLeaseCopyOnWriteAndRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSessionGoalTurnCopyOnWriteAndRoundTrip(t *testing.T) {
+	var base Session
+	copyBefore := base
+	base.SetGoalTurn(true)
+	if copyBefore.GoalTurn() {
+		t.Fatal("prior copy mutated")
+	}
+	b, err := json.Marshal(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if string(raw["goal_turn"]) != "true" {
+		t.Fatalf("goal_turn missing from top-level wire row: %s", b)
+	}
+	var decoded Session
+	if err := json.Unmarshal([]byte(`{"session_id":"s1","goal_turn":true}`), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !decoded.GoalTurn() {
+		t.Fatal("top-level goal_turn did not decode")
+	}
+	cleared := decoded
+	cleared.SetGoalTurn(false)
+	if cleared.GoalTurn() || cleared.Hierarchy != nil || decoded.GoalTurn() != true {
+		t.Fatalf("clear did not use an independent empty hierarchy: %+v", cleared.Hierarchy)
+	}
+}
+
 func TestSessionExternalTurnCopyOnWriteAndRoundTrip(t *testing.T) {
 	var base Session
 	base.SessionID = "s1"

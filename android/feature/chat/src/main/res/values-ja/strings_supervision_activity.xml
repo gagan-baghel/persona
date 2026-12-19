@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_supervision_activity_role">\@進捗チェック</string>
+    <string name="chat_supervision_activity_label">%1$s · %2$s</string>
+    <string name="chat_supervision_activity_status_model">%1$s · %2$s</string>
+    <string name="chat_supervision_activity_title">進捗を確認</string>
+    <string name="chat_supervision_activity_review">「%1$s」をレビュー</string>
+    <string name="chat_supervision_estimate_due_minutes">進捗確認の目安に到達（%1$d 分）</string>
+    <string name="chat_supervision_open_session">会話を開く</string>
+    <string name="chat_supervision_section_evidence">確認資料</string>
+    <string name="chat_supervision_section_latest">Agent の最後のメッセージ</string>
+    <string name="chat_supervision_section_question">回答待ち</string>
+    <string name="chat_supervision_section_report">Agent からの報告</string>
+    <string name="chat_supervision_signal_all_stopped">すべての Agent が停止</string>
+    <string name="chat_supervision_signal_ask">Agent からの質問</string>
+    <string name="chat_supervision_signal_check">定期チェック</string>
+    <string name="chat_supervision_signal_decision_reply">Agent に返信済み</string>
+    <string name="chat_supervision_signal_estimate_due">進捗確認の目安に到達</string>
+    <string name="chat_supervision_signal_failed">Agent を起動できませんでした</string>
+    <string name="chat_supervision_signal_idle">Agent が作業の途中で停止</string>
+    <string name="chat_supervision_signal_inbox">タスクに関する新着メッセージ</string>
+    <string name="chat_supervision_signal_interrupted">Agent の作業が中断</string>
+    <string name="chat_supervision_signal_needs_you">回答待ち</string>
+    <string name="chat_supervision_signal_no_progress">進捗なし</string>
+    <string name="chat_supervision_signal_orphaned">作業中の Agent がいません</string>
+    <string name="chat_supervision_signal_overdue">予定時刻を超過</string>
+    <string name="chat_supervision_signal_park_decided">保留中に決定を受信</string>
+    <string name="chat_supervision_signal_parked_due">保留中のタスクを確認する時期</string>
+    <string name="chat_supervision_signal_parked_summary">引き続き保留中</string>
+    <string name="chat_supervision_signal_pr_conflict">プルリクエストにマージの競合あり</string>
+    <string name="chat_supervision_signal_pr_event">プルリクエストが更新されました</string>
+    <string name="chat_supervision_signal_pr_merged">プルリクエストがマージされました</string>
+    <string name="chat_supervision_signal_report">Agent から進捗報告</string>
+    <string name="chat_supervision_signal_review">レビュー待ち</string>
+    <string name="chat_supervision_signal_review_nudge">引き続きレビュー待ち</string>
+    <string name="chat_supervision_signal_stalled">しばらく進捗なし</string>
+    <string name="chat_supervision_signal_started">再試行で Agent が起動</string>
+    <string name="chat_supervision_signal_stuck">Agent にサポートが必要</string>
+    <string name="chat_supervision_signal_timed_out">時間切れで Agent が停止</string>
+    <string name="chat_supervision_signal_todo_ready">開始できます</string>
+    <string name="chat_supervision_signal_unjudged">Agent が停止、結果は未確認</string>
+    <string name="chat_supervision_signal_unknown">タスクの更新</string>
+    <string name="chat_supervision_source">元の会話</string>
+    <string name="chat_supervision_activity_processing">処理中</string>
+    <string name="chat_supervision_activity_handled">処理済み</string>
+    <string name="chat_supervision_activity_stopped">処理を停止</string>
+    <plurals name="chat_supervision_activity_tasks">
+        <item quantity="other">%1$d 件の進捗を確認</item>
+    </plurals>
+</resources>

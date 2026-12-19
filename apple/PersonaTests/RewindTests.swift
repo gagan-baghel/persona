@@ -72,6 +72,33 @@ struct RewindTests {
         #expect(Rewind.block(nil) == nil)
     }
 
+    private func assistant(_ extra: String = "", state: String = "offline") throws -> Session {
+        try session(#","assistant":true,"capabilities":{"read":true,"send":true,"rewind":true,"rewind_code":false,"edit_in_place":true}"#
+            + extra, state: state)
+    }
+
+    /// Idle assistant conversations are listed offline while their process is released, and still rewind (#22457).
+    @Test func anIdleAssistantConversationRewindsWhileAtRest() throws {
+        #expect(Rewind.block(try assistant()) == "")
+        #expect(Rewind.block(try assistant(state: "idle")) == "")
+        #expect(Rewind.block(try assistant(state: "done")) == "")
+        #expect(Rewind.block(try assistant(#","undelivered":[{"id":"m1","text":"Hi","at":"2026-12-01T00:00:00Z","state":"failed"}]"#)) == "")
+        #expect(Rewind.block(try assistant(#","queued":["relayed"],"queued_relayed":1"#)) == "")
+        #expect(Rewind.block(try assistant(state: "working")) == "工作中")
+        #expect(Rewind.block(try assistant(#","starting":true"#)) == "工作中")
+        #expect(Rewind.block(try assistant(#","compaction":{"state":"running"}"#)) == "工作中")
+        #expect(Rewind.block(try assistant(state: "needs_you")) == "需要你")
+        #expect(Rewind.block(try assistant(#","pending_interactions":1"#)) == "需要你")
+        #expect(Rewind.block(try assistant(#","switching":true"#)) == RewindEditBlockReason.switching.localizedLabel)
+        #expect(Rewind.block(try assistant(#","queued":["next"]"#)) == RewindEditBlockReason.queued.localizedLabel)
+        #expect(Rewind.block(try assistant(#","pending_input":true"#)) == RewindEditBlockReason.queued.localizedLabel)
+        #expect(Rewind.block(try assistant(#","undelivered":[{"id":"m1","text":"Hi","at":"2026-12-01T00:00:00Z","state":"waiting"}]"#))
+            == RewindEditBlockReason.queued.localizedLabel)
+        // An Agent's session is unchanged: offline or starting is "not running".
+        #expect(Rewind.block(try session(#","capabilities":{"read":true,"send":true,"rewind":true}"#, state: "offline")) == "未运行")
+        #expect(Rewind.block(try session(#","compaction":{"state":"running"}"#)) == "工作中")
+    }
+
     @Test func theToastSaysWhatWentBack() {
         #expect(Rewind.done(.init(codeRestored: true, inputCleared: true), asked: .codeAndConversation) == "已回退代码和对话")
         #expect(Rewind.done(.init(codeRestored: false), asked: .codeAndConversation) == "已回退对话（这条之后没有代码改动）")
@@ -79,7 +106,7 @@ struct RewindTests {
     }
 
     @Test func refusalsInWords() {
-        #expect(Rewind.failure(APIError(status: 404, message: "not found")) == "这个 hub 还不支持回退，需要更新")
+        #expect(Rewind.failure(APIError(status: 404, message: "not found")) == "这台 Persona 服务器还不支持回退，需要更新")
         #expect(Rewind.failure(APIError(status: 403, message: "x")) == "回退要用完整权限的设备")
         #expect(Rewind.failure(APIError(status: 409, message: "Claude 的列表和这条消息对不上", fields: ["code": "rewind_mismatch"]))
             == "Claude 的列表和这条消息对不上")

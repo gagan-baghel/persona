@@ -38,30 +38,6 @@ final class ComposerClaudePaneCommandsTests: XCTestCase {
         app.descendants(matching: .any)["shell-composer-field"].firstMatch
     }
 
-    @MainActor private func openQuickCommands(_ app: XCUIApplication) {
-        let plus = app.descendants(matching: .any)["shell-composer-add"].firstMatch
-        XCTAssertTrue(plus.waitForExistence(timeout: 5))
-        if UIDevice.current.userInterfaceIdiom == .pad { plus.tap() } else { plus.press(forDuration: 1) }
-        let quick = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == %@ OR label == %@", "attach-menu-commands", "快捷指令")).firstMatch
-        XCTAssertTrue(quick.waitForExistence(timeout: 5) || scrollToQuickCommands(quick, in: app),
-                      "no Quick Commands:\n\(app.debugDescription)")
-        quick.tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "汇报进展")).firstMatch.waitForExistence(timeout: 5))
-    }
-
-    @MainActor private func scrollToQuickCommands(_ quick: XCUIElement, in app: XCUIApplication) -> Bool {
-        let menu = app.collectionViews.containing(NSPredicate(format: "identifier == %@ OR label == %@",
-                                                                "composer-menu-mention", "提及文件或会话")).firstMatch
-        guard menu.exists else { return false }
-        for _ in 0..<4 where !quick.exists { menu.swipeDown() }
-        return quick.exists
-    }
-
-    @MainActor private func clearCommand(_ app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "identifier == %@ OR label BEGINSWITH %@", "attach-clear", "清空上下文")).firstMatch
-    }
-
     @MainActor private func typeSlash(_ text: String, in app: XCUIApplication) {
         let field = field(app)
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
@@ -91,15 +67,8 @@ final class ComposerClaudePaneCommandsTests: XCTestCase {
     @MainActor func testAntigravityHasNoClearContextCommand() {
         let app = pane(4)
         defer { app.terminate() }
-        openQuickCommands(app)
-        XCTAssertFalse(clearCommand(app).exists)
-        shot("antigravity-quick-commands")
-
-        // A fresh launch closes the system menu without changing the draft.
-        app.terminate()
-        let chat = pane(4)
-        typeSlash("/cl", in: chat)
-        XCTAssertFalse(chat.buttons["slash-menu./clear"].exists)
+        typeSlash("/cl", in: app)
+        XCTAssertFalse(app.buttons["slash-menu./clear"].exists)
         shot("antigravity-slash")
     }
 
@@ -138,43 +107,11 @@ final class ComposerClaudePaneCommandsTests: XCTestCase {
         }
     }
 
-    @MainActor func testClaudeClearUsesTheExistingQuickCommandsAndBusyState() {
-        let idle = pane(1)
-        openQuickCommands(idle)
-        XCTAssertTrue(clearCommand(idle).waitForExistence(timeout: 5))
-        XCTAssertTrue(clearCommand(idle).isEnabled)
-        shot("claude-quick-commands")
-        idle.terminate()
-
-        let working = open(["-openSession", "macbook/a1f3c2d4-0000-4000-8000-000000000002"])
-        defer { working.terminate() }
-        openQuickCommands(working)
-        XCTAssertTrue(clearCommand(working).waitForExistence(timeout: 5))
-        XCTAssertFalse(clearCommand(working).isEnabled)
-    }
-
-    @MainActor func testPhoneAttachmentMoreOffersClearOnlyForClaude() throws {
-        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("More is a sheet on iPhone") }
-        for slot in [1, 4] {
-            let app = pane(slot)
-            let plus = app.descendants(matching: .any)["shell-composer-add"].firstMatch
-            XCTAssertTrue(plus.waitForExistence(timeout: 5))
-            plus.tap()
-            let more = app.buttons["attach-tab-more"]
-            XCTAssertTrue(more.waitForExistence(timeout: 5))
-            more.tap()
-            more.tap() // expand More to the full detent
-            let sheet = app.descendants(matching: .any)["attach-sheet"].firstMatch
-            XCTAssertTrue(sheet.waitForExistence(timeout: 5))
-            let report = app.buttons["attach-command-汇报进展"]
-            let clear = app.buttons["attach-clear"]
-            let target = slot == 1 ? clear : report
-            for _ in 0..<4 where !target.isHittable { sheet.swipeUp() }
-            XCTAssertTrue(target.isHittable, "More did not show the expected quick command:\n\(app.debugDescription)")
-            XCTAssertEqual(clear.exists, slot == 1)
-            shot(slot == 1 ? "claude-attachment-more" : "antigravity-attachment-more")
-            app.terminate()
-        }
+    @MainActor func testBusyClaudeHidesClearFromSlashSuggestions() {
+        let app = open(["-openSession", "macbook/a1f3c2d4-0000-4000-8000-000000000002"])
+        defer { app.terminate() }
+        typeSlash("/cl", in: app)
+        XCTAssertFalse(app.buttons["slash-menu./clear"].exists)
     }
 
     @MainActor func testExplicitModelSupportUsesTheNodesListAndModesRequest() async throws {

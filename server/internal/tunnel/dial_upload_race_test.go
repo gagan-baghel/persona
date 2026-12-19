@@ -67,9 +67,7 @@ func (f *fakeTunnelClient) path(ctx context.Context) (string, error) {
 	return "direct", nil
 }
 
-// Close mirrors tailcat.Client.Close: if the lazy backend has not started yet, Close is a no-op;
-// once started, Close closes the backend. Also records if Close was ever invoked concurrently with
-// an in-flight DialTCPPort/path call.
+// Mirror lazy backend shutdown and record any close concurrent with a client call.
 func (f *fakeTunnelClient) Close() error {
 	f.mu.Lock()
 	f.closeCalls++
@@ -120,241 +118,134 @@ func TestDialerClosePreventsNewClients(t *testing.T) {
 	}
 }
 
-// If Dialer.Close runs after Dial acquired a client entry but before tailcat.Client's lazy backend
-// started (making the initial Close() a no-op), Dial must close any returned connection, return
-// net.ErrClosed, and close the late-started backend on release so nothing leaks.
+func waitFor[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+		var zero T
+		return zero
+	}
+}
+
+func startDial(d *Dialer, addr string, port uint16) <-chan error {
+	done := make(chan error, 1)
+	go func() { _, err := d.Dial(context.Background(), addr, port); done <- err }()
+	return done
+}
+
+func wantClosed(t *testing.T, ch <-chan error, what string) {
+	t.Helper()
+	if err := waitFor(t, ch, what); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("%s: got %v, want net.ErrClosed", what, err)
+	}
+}
+
+func gate(t *testing.T) (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	release := sync.OnceFunc(func() { close(ch) })
+	t.Cleanup(release)
+	return ch, release
+}
+
+func (f *fakeTunnelClient) markStarted() {
+	f.mu.Lock()
+	f.started = true
+	f.mu.Unlock()
+}
+
+func (f *fakeTunnelClient) checkClose(t *testing.T, closed bool, calls int) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.backendClosed != closed || f.closeCalls != calls || f.closeWhileAct {
+		t.Fatalf("backend closed=%t calls=%d while active=%t; want %t/%d/false", f.backendClosed, f.closeCalls, f.closeWhileAct, closed, calls)
+	}
+}
+
 func TestDialerCloseWhileDialStartingClosesLateStartedBackend(t *testing.T) {
 	entered := make(chan struct{})
-	release := make(chan struct{})
-	var retConn *closeTrackingConn
-	var fake *fakeTunnelClient
-
-	d := &Dialer{
-		newClient: func(tailcat.Addr) tunnelClient {
-			fake = &fakeTunnelClient{
-				onDial: func(ctx context.Context, _ uint16) (net.Conn, error) {
-					close(entered)
-					<-release
-					// Simulate lazy startup completing right after Close()'s initial no-op Close().
-					fake.mu.Lock()
-					fake.started = true
-					fake.mu.Unlock()
-					a, b := net.Pipe()
-					_ = b.Close()
-					retConn = &closeTrackingConn{Conn: a}
-					return retConn, nil
-				},
-			}
-			return fake
-		},
+	g, release := gate(t)
+	var wire *closeTrackingConn
+	f := new(fakeTunnelClient)
+	f.onDial = func(context.Context, uint16) (net.Conn, error) {
+		close(entered)
+		<-g
+		f.markStarted()
+		a, b := net.Pipe()
+		b.Close()
+		wire = &closeTrackingConn{Conn: a}
+		return wire, nil
 	}
-
-	dialErr := make(chan error, 1)
-	go func() {
-		_, err := d.Dial(context.Background(), "node-a", NodePort)
-		dialErr <- err
-	}()
-
-	select {
-	case <-entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("Dial did not reach client")
-	}
-
-	// Close runs while Dial is active and fake.started == false: Close must defer e.c.Close()
-	// until the last active caller exits (closeCalls == 0 while active).
+	d := &Dialer{newClient: func(tailcat.Addr) tunnelClient { return f }}
+	done := startDial(d, "node-a", NodePort)
+	waitFor(t, entered, "dial to enter")
 	d.Close()
-	fake.mu.Lock()
-	if fake.backendClosed || fake.closeCalls != 0 {
-		fake.mu.Unlock()
-		t.Fatalf("unexpected active-close state: backendClosed=%v closeCalls=%d, want false/0", fake.backendClosed, fake.closeCalls)
-	}
-	fake.mu.Unlock()
-
-	close(release)
-	select {
-	case err := <-dialErr:
-		if !errors.Is(err, net.ErrClosed) {
-			t.Fatalf("Dial err = %v, want net.ErrClosed", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Dial did not return")
-	}
-
-	if retConn == nil || !retConn.closed.Load() {
-		t.Fatal("returned connection from closed Dialer was not closed")
-	}
-	fake.mu.Lock()
-	closed, calls, whileAct := fake.backendClosed, fake.closeCalls, fake.closeWhileAct
-	fake.mu.Unlock()
-	if !closed || calls != 1 || whileAct {
-		t.Fatalf("backend close mismatch: backendClosed=%v closeCalls=%d closeWhileAct=%v, want true/1/false", closed, calls, whileAct)
-	}
+	f.checkClose(t, false, 0)
+	release()
+	wantClosed(t, done, "late dial")
+	requiref(t, wire != nil && wire.closed.Load(), "late connection was not closed")
+	f.checkClose(t, true, 1)
 }
 
-// Multiple concurrent in-flight callers on the same entry: Close must call e.c.Close()
-// exactly once, and only after the final caller returns (never concurrently with any caller).
 func TestDialerCloseCallsClientCloseOnceAfterAllConcurrentCallersExit(t *testing.T) {
 	entered := make(chan struct{}, 2)
-	rel1 := make(chan struct{})
-	rel2 := make(chan struct{})
-	var fake *fakeTunnelClient
-
-	d := &Dialer{
-		newClient: func(tailcat.Addr) tunnelClient {
-			fake = &fakeTunnelClient{
-				onDial: func(ctx context.Context, port uint16) (net.Conn, error) {
-					entered <- struct{}{}
-					if port == NodePort {
-						<-rel1
-					} else {
-						<-rel2
-					}
-					fake.mu.Lock()
-					fake.started = true
-					fake.mu.Unlock()
-					return nil, ctx.Err()
-				},
-			}
-			return fake
-		},
+	first, releaseFirst := gate(t)
+	last, releaseLast := gate(t)
+	f := new(fakeTunnelClient)
+	f.onDial = func(ctx context.Context, port uint16) (net.Conn, error) {
+		entered <- struct{}{}
+		if port == NodePort {
+			<-first
+		} else {
+			<-last
+		}
+		f.markStarted()
+		return nil, ctx.Err()
 	}
-
-	done1 := make(chan error, 1)
-	done2 := make(chan error, 1)
-	go func() { _, err := d.Dial(context.Background(), "node-a", NodePort); done1 <- err }()
-	go func() { _, err := d.Dial(context.Background(), "node-a", UploadPort); done2 <- err }()
-
+	d := &Dialer{newClient: func(tailcat.Addr) tunnelClient { return f }}
+	one, two := startDial(d, "node-a", NodePort), startDial(d, "node-a", UploadPort)
 	for range 2 {
-		select {
-		case <-entered:
-		case <-time.After(3 * time.Second):
-			close(rel1)
-			close(rel2)
-			t.Fatal("concurrent dials did not enter")
-		}
+		waitFor(t, entered, "concurrent dial to enter")
 	}
-
 	d.Close()
-
-	// Release first caller: second caller is still active, so Close() must not have run yet.
-	close(rel1)
-	select {
-	case err := <-done1:
-		if !errors.Is(err, net.ErrClosed) {
-			t.Fatalf("caller 1 err = %v, want net.ErrClosed", err)
-		}
-	case <-time.After(3 * time.Second):
-		close(rel2)
-		t.Fatal("caller 1 did not return")
-	}
-
-	fake.mu.Lock()
-	midCalls := fake.closeCalls
-	fake.mu.Unlock()
-	if midCalls != 0 {
-		close(rel2)
-		t.Fatalf("e.c.Close called %d time(s) while second caller still active, want 0", midCalls)
-	}
-
-	// Release second caller: now e.c.Close() runs exactly once.
-	close(rel2)
-	select {
-	case err := <-done2:
-		if !errors.Is(err, net.ErrClosed) {
-			t.Fatalf("caller 2 err = %v, want net.ErrClosed", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("caller 2 did not return")
-	}
-
-	fake.mu.Lock()
-	closed, calls, whileAct := fake.backendClosed, fake.closeCalls, fake.closeWhileAct
-	fake.mu.Unlock()
-	if !closed || calls != 1 || whileAct {
-		t.Fatalf("final close state: backendClosed=%v closeCalls=%d closeWhileAct=%v, want true/1/false", closed, calls, whileAct)
-	}
+	releaseFirst()
+	wantClosed(t, one, "first caller")
+	f.checkClose(t, false, 0)
+	releaseLast()
+	wantClosed(t, two, "second caller")
+	f.checkClose(t, true, 1)
 }
 
-// Dialer.Close must cancel every entry in a first pass before calling Close() on idle entries,
-// so a slow Close() on one peer cannot delay cancellation of active calls on another peer.
 func TestDialerCloseCancelsAllBeforeClosingIdle(t *testing.T) {
-	idleCloseEntered := make(chan struct{})
-	releaseIdleClose := make(chan struct{})
-	activeEntered := make(chan struct{})
-	var closeOnce sync.Once
-	t.Cleanup(func() { closeOnce.Do(func() { close(releaseIdleClose) }) })
-
-	d := &Dialer{
-		newClient: func(addr tailcat.Addr) tunnelClient {
-			if addr == "idle-node" {
-				return &fakeTunnelClient{
-					onClose: func() {
-						close(idleCloseEntered)
-						<-releaseIdleClose
-					},
-				}
-			}
-			return &fakeTunnelClient{
-				onDial: func(ctx context.Context, _ uint16) (net.Conn, error) {
-					close(activeEntered)
-					<-ctx.Done()
-					return nil, ctx.Err()
-				},
-			}
-		},
-	}
-
-	// Establish idle-node (active returns to 0 after Dial completes).
-	c, err := d.Dial(context.Background(), "idle-node", NodePort)
-	if err != nil {
-		t.Fatalf("seed idle-node: %v", err)
-	}
-	_ = c.Close()
-
-	// Start an active call on active-node.
-	activeDone := make(chan error, 1)
-	go func() {
-		_, err := d.Dial(context.Background(), "active-node", NodePort)
-		activeDone <- err
-	}()
-	select {
-	case <-activeEntered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("active-node Dial did not enter")
-	}
-
-	closeDone := make(chan struct{})
-	go func() {
-		defer close(closeDone)
-		d.Close()
-	}()
-
-	// Even while idle-node.Close() is blocked, active-node must already be canceled and return.
-	select {
-	case <-idleCloseEntered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("idle-node Close did not start")
-	}
-	select {
-	case err := <-activeDone:
-		if !errors.Is(err, net.ErrClosed) {
-			t.Fatalf("active-node err = %v, want net.ErrClosed", err)
+	idle, active := make(chan struct{}), make(chan struct{})
+	g, release := gate(t)
+	d := &Dialer{newClient: func(addr tailcat.Addr) tunnelClient {
+		if addr == "idle-node" {
+			return &fakeTunnelClient{onClose: func() { close(idle); <-g }}
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("active-node was blocked behind idle-node.Close()")
-	}
-
-	closeOnce.Do(func() { close(releaseIdleClose) })
-	select {
-	case <-closeDone:
-	case <-time.After(3 * time.Second):
-		t.Fatal("Dialer.Close did not finish after releasing idle-node")
-	}
+		return &fakeTunnelClient{onDial: func(ctx context.Context, _ uint16) (net.Conn, error) {
+			close(active)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}
+	}}
+	conn, err := d.Dial(context.Background(), "idle-node", NodePort)
+	requireNoError(t, err)
+	conn.Close()
+	done := startDial(d, "active-node", NodePort)
+	waitFor(t, active, "active dial")
+	closed := make(chan struct{})
+	go func() { d.Close(); close(closed) }()
+	waitFor(t, idle, "idle close")
+	wantClosed(t, done, "active dial while idle close is blocked")
+	release()
+	waitFor(t, closed, "Close after releasing idle client")
 }
 
-// If an entry is already canceled before invoking e.c, Dial/Path must return net.ErrClosed
-// without calling into e.c.
+// A retired entry cannot start a Dial or Path operation.
 func TestDialerSkipsClientWhenEntryCanceledBeforeCall(t *testing.T) {
 	var called atomic.Int32
 	fake := &fakeTunnelClient{
@@ -387,134 +278,65 @@ func TestDialerSkipsClientWhenEntryCanceledBeforeCall(t *testing.T) {
 
 func TestDialerResetCancelsInFlightAndAllowsFreshClient(t *testing.T) {
 	entered := make(chan struct{})
+	first := new(fakeTunnelClient)
+	first.onDial = func(ctx context.Context, _ uint16) (net.Conn, error) {
+		first.markStarted()
+		close(entered)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	var count atomic.Int32
-	var first *fakeTunnelClient
-
-	d := &Dialer{
-		newClient: func(tailcat.Addr) tunnelClient {
-			n := count.Add(1)
-			fc := &fakeTunnelClient{}
-			if n == 1 {
-				first = fc
-				fc.onDial = func(ctx context.Context, _ uint16) (net.Conn, error) {
-					fc.mu.Lock()
-					fc.started = true
-					fc.mu.Unlock()
-					close(entered)
-					<-ctx.Done()
-					return nil, ctx.Err()
-				}
-			}
-			return fc
-		},
-	}
-	defer d.Close()
-
-	dialErr := make(chan error, 1)
-	go func() {
-		_, err := d.Dial(context.Background(), "node-a", NodePort)
-		dialErr <- err
-	}()
-
-	select {
-	case <-entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("first Dial did not enter")
-	}
-
-	d.Reset("node-a")
-	select {
-	case err := <-dialErr:
-		if !errors.Is(err, net.ErrClosed) {
-			t.Fatalf("in-flight Dial after Reset = %v, want net.ErrClosed", err)
+	d := &Dialer{newClient: func(tailcat.Addr) tunnelClient {
+		if count.Add(1) == 1 {
+			return first
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Reset did not cancel in-flight Dial")
-	}
-
-	first.mu.Lock()
-	firstClosed := first.backendClosed
-	first.mu.Unlock()
-	if !firstClosed {
-		t.Fatal("Reset did not close old client")
-	}
-
+		return new(fakeTunnelClient)
+	}}
+	defer d.Close()
+	done := startDial(d, "node-a", NodePort)
+	waitFor(t, entered, "first dial")
+	d.Reset("node-a")
+	wantClosed(t, done, "in-flight dial after reset")
+	first.checkClose(t, true, 1)
 	c, err := d.Dial(context.Background(), "node-a", NodePort)
-	if err != nil {
-		t.Fatalf("fresh Dial after Reset failed: %v", err)
-	}
-	_ = c.Close()
-	if got := count.Load(); got != 2 {
-		t.Fatalf("client count = %d, want 2", got)
+	requireNoError(t, err)
+	c.Close()
+	if n := count.Load(); n != 2 {
+		t.Fatalf("created %d clients, want 2", n)
 	}
 }
 
 func TestDialerPathCancelsOnClose(t *testing.T) {
 	entered := make(chan struct{})
-	d := &Dialer{
-		newClient: func(tailcat.Addr) tunnelClient {
-			return &fakeTunnelClient{
-				onPath: func(ctx context.Context) (string, error) {
-					close(entered)
-					<-ctx.Done()
-					return "", ctx.Err()
-				},
-			}
-		},
-	}
-
-	pathErr := make(chan error, 1)
-	go func() {
-		_, err := d.Path(context.Background(), "node-a")
-		pathErr <- err
-	}()
-	select {
-	case <-entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("Path did not start")
-	}
+	f := &fakeTunnelClient{onPath: func(ctx context.Context) (string, error) { close(entered); <-ctx.Done(); return "", ctx.Err() }}
+	d := &Dialer{newClient: func(tailcat.Addr) tunnelClient { return f }}
+	done := make(chan error, 1)
+	go func() { _, err := d.Path(context.Background(), "node-a"); done <- err }()
+	waitFor(t, entered, "path to enter")
 	d.Close()
-	select {
-	case err := <-pathErr:
-		if !errors.Is(err, net.ErrClosed) {
-			t.Fatalf("Path after Close = %v, want net.ErrClosed", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Path did not return after Close")
-	}
+	wantClosed(t, done, "path after close")
 }
 
 func TestInstallRejectsOversizedHeaderLine(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	ln := listenLocal(t)
 	defer ln.Close()
 	go serveUpload(ln, fakeBinary(t, t.TempDir(), "v1"), nil, 2*time.Second)
 
-	c, err := net.Dial("tcp", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := dialLocal(t, ln)
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 
 	oversized := bytes.Repeat([]byte("a"), maxHeaderBytes+4096)
 	_, _ = c.Write(oversized)
 	line, err := bufio.NewReader(c).ReadString('\n')
-	if err != nil {
-		t.Fatalf("read refusal: %v", err)
-	}
+	requiref(t, err == nil, "read refusal: %v", err)
 	if !strings.Contains(line, errLineTooLong.Error()) {
 		t.Fatalf("reply = %q, want %q", line, errLineTooLong.Error())
 	}
 }
 
 func TestUploadRejectsOversizedReplyLine(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	ln := listenLocal(t)
 	defer ln.Close()
 	go func() {
 		c, err := ln.Accept()
@@ -525,21 +347,18 @@ func TestUploadRejectsOversizedReplyLine(t *testing.T) {
 		_, _ = c.Write(bytes.Repeat([]byte("x"), maxHeaderBytes+4096))
 	}()
 
-	c, err := net.Dial("tcp", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	bin := fakeBinary(t, t.TempDir(), "v2") // before the connection and its deadline: a build on Windows
+	c := dialLocal(t, ln)
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err = Upload(ctx, c, fakeBinary(t, t.TempDir(), "v2"))
+	err := Upload(ctx, c, bin)
 	if err == nil || !strings.Contains(err.Error(), errLineTooLong.Error()) {
 		t.Fatalf("Upload err = %v, want %q", err, errLineTooLong.Error())
 	}
 }
 
-// An oversized reply arriving while send() is still writing a large binary must abort send()
-// via SetWriteDeadline and surface errLineTooLong rather than masking it behind send's write error.
+// An oversized reply must interrupt an in-flight send and preserve the refusal error.
 func TestUploadOversizedReplyAbortsInFlightSend(t *testing.T) {
 	a, b := net.Pipe()
 	defer a.Close()
@@ -553,47 +372,30 @@ func TestUploadOversizedReplyAbortsInFlightSend(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	err := Upload(ctx, a, bigBinary(t, 256<<10))
-	if !errors.Is(err, errLineTooLong) {
-		t.Fatalf("Upload err = %v, want %v", err, errLineTooLong)
-	}
+	requiref(t, errors.Is(err, errLineTooLong), "Upload err = %v, want %v", err, errLineTooLong)
 }
 
 func TestReadLineLimitedBoundaries(t *testing.T) {
-	t.Run("multi_chunk_preserves_trailing_bytes", func(t *testing.T) {
-		payload := append(bytes.Repeat([]byte("a"), 9000), '\n')
-		trailing := []byte("GZIP-PAYLOAD-FOLLOWS")
-		r := bufio.NewReaderSize(bytes.NewReader(append(payload, trailing...)), 4096)
-
-		got, err := readLineLimited(r, maxHeaderBytes)
-		if err != nil {
-			t.Fatalf("readLineLimited: %v", err)
-		}
-		if !bytes.Equal(got, payload) {
-			t.Fatalf("line len = %d, want %d", len(got), len(payload))
-		}
-		rest, err := io.ReadAll(r)
-		if err != nil || !bytes.Equal(rest, trailing) {
-			t.Fatalf("trailing = %q (err=%v), want %q", rest, err, trailing)
-		}
-	})
-
-	t.Run("exact_limit_with_newline_accepted", func(t *testing.T) {
-		line := append(bytes.Repeat([]byte("b"), maxHeaderBytes-1), '\n')
-		trailing := []byte("NEXT")
-		r := bufio.NewReaderSize(bytes.NewReader(append(line, trailing...)), 4096)
-
-		got, err := readLineLimited(r, maxHeaderBytes)
-		if err != nil {
-			t.Fatalf("readLineLimited exact limit: %v", err)
-		}
-		if len(got) != maxHeaderBytes {
-			t.Fatalf("len = %d, want %d", len(got), maxHeaderBytes)
-		}
-		rest, err := io.ReadAll(r)
-		if err != nil || !bytes.Equal(rest, trailing) {
-			t.Fatalf("trailing = %q (err=%v), want %q", rest, err, trailing)
-		}
-	})
+	for _, tc := range []struct {
+		name   string
+		fill   byte
+		length int
+		tail   string
+	}{
+		{"multi_chunk_preserves_trailing_bytes", 'a', 9001, "GZIP-PAYLOAD-FOLLOWS"},
+		{"exact_limit_with_newline_accepted", 'b', maxHeaderBytes, "NEXT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line := append(bytes.Repeat([]byte{tc.fill}, tc.length-1), '\n')
+			r := bufio.NewReaderSize(bytes.NewReader(append(line, tc.tail...)), 4096)
+			got, err := readLineLimited(r, maxHeaderBytes)
+			requiref(t, err == nil && bytes.Equal(got, line), "line length %d, error %v, want %d matching bytes", len(got), err, len(line))
+			rest, err := io.ReadAll(r)
+			if err != nil || string(rest) != tc.tail {
+				t.Fatalf("remaining input %q, %v, want %q", rest, err, tc.tail)
+			}
+		})
+	}
 
 	t.Run("exact_limit_without_newline_fails_immediately_without_blocking", func(t *testing.T) {
 		a, b := net.Pipe()
@@ -613,9 +415,7 @@ func TestReadLineLimitedBoundaries(t *testing.T) {
 
 		select {
 		case err := <-errCh:
-			if !errors.Is(err, errLineTooLong) {
-				t.Fatalf("err = %v, want %v", err, errLineTooLong)
-			}
+			requiref(t, errors.Is(err, errLineTooLong), "err = %v, want %v", err, errLineTooLong)
 		case <-time.After(2 * time.Second):
 			t.Fatal("readLineLimited blocked waiting for byte maxHeaderBytes+1")
 		}
@@ -669,113 +469,68 @@ func TestUploadAnswerWaitTimeoutAndCancelJoinReaderGoroutine(t *testing.T) {
 		tc := &writeFailTrackingConn{Conn: a, failWrites: true}
 
 		err := Upload(context.Background(), tc, bin)
-		if err == nil || !strings.Contains(err.Error(), "injected write failure") {
-			t.Fatalf("Upload err = %v, want injected write failure", err)
-		}
+		requiref(t, err != nil && strings.Contains(err.Error(), "injected write failure"), "Upload err = %v, want injected write failure", err)
 		if got := tc.activeReads.Load(); got != 0 {
 			t.Fatalf("answer reader goroutine still active after Upload returned (activeReads=%d)", got)
 		}
 	})
 
-	t.Run("ctx_canceled_during_answer_wait", func(t *testing.T) {
-		// Repeat 10 rounds so any select race between <-answers and <-ctx.Done() would surface reliably.
-		for range 10 {
-			a, b := net.Pipe()
-			readEntered := make(chan struct{})
-			tc := &writeFailTrackingConn{Conn: a, failWrites: true, readEntered: readEntered}
-
-			ctx, cancel := context.WithCancel(context.Background())
-			done := make(chan error, 1)
-			go func() {
-				done <- Upload(ctx, tc, bin)
-			}()
-
-			select {
-			case <-readEntered:
-			case <-time.After(3 * time.Second):
-				cancel()
-				_ = a.Close()
-				_ = b.Close()
-				t.Fatal("answer reader did not start")
+	for _, tc := range []struct {
+		name       string
+		failWrites bool
+		trials     int
+	}{
+		{"ctx_canceled_during_answer_wait", true, 10},
+		{"ctx_canceled_after_send_waiting_for_reply", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for range tc.trials {
+				checkCanceledUpload(t, bin, tc.failWrites)
 			}
-			start := time.Now()
-			cancel()
+		})
+	}
+}
 
-			select {
-			case err := <-done:
-				if !errors.Is(err, context.Canceled) {
-					_ = a.Close()
-					_ = b.Close()
-					t.Fatalf("Upload err = %v, want context.Canceled", err)
-				}
-				if elapsed := time.Since(start); elapsed > 2*time.Second {
-					_ = a.Close()
-					_ = b.Close()
-					t.Fatalf("Upload took %v after ctx cancel (waited for answerWait)", elapsed)
-				}
-			case <-time.After(3 * time.Second):
-				_ = a.Close()
-				_ = b.Close()
-				t.Fatal("Upload did not return promptly after ctx cancel")
-			}
-			if got := tc.activeReads.Load(); got != 0 {
-				_ = a.Close()
-				_ = b.Close()
-				t.Fatalf("answer reader goroutine still active after canceled Upload (activeReads=%d)", got)
-			}
-			_ = a.Close()
-			_ = b.Close()
-		}
-	})
-
-	t.Run("ctx_canceled_after_send_waiting_for_reply", func(t *testing.T) {
-		a, b := net.Pipe()
-		defer a.Close()
-		defer b.Close()
-		bodyDrained := make(chan struct{})
+func checkCanceledUpload(t *testing.T, bin string, failWrites bool) {
+	t.Helper()
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	ready := make(chan struct{})
+	tc := &writeFailTrackingConn{Conn: a, failWrites: failWrites}
+	if failWrites {
+		tc.readEntered = ready
+	} else {
 		go func() {
 			r := bufio.NewReader(b)
 			if _, err := r.ReadBytes('\n'); err != nil {
 				return
 			}
-			// Read the exact gzip stream so Upload's send() finishes cleanly, then stay silent.
-			zr, err := gzip.NewReader(r)
+			z, err := gzip.NewReader(r)
 			if err != nil {
 				return
 			}
-			zr.Multistream(false)
-			_, _ = io.Copy(io.Discard, zr)
-			_ = zr.Close()
-			close(bodyDrained)
-			_, _ = io.Copy(io.Discard, r)
+			z.Multistream(false)
+			io.Copy(io.Discard, z)
+			z.Close()
+			close(ready)
+			io.Copy(io.Discard, r)
 		}()
-
-		tc := &writeFailTrackingConn{Conn: a}
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() {
-			done <- Upload(ctx, tc, bin)
-		}()
-
-		select {
-		case <-bodyDrained:
-		case <-time.After(3 * time.Second):
-			cancel()
-			t.Fatal("peer did not drain upload body")
-		}
-		cancel()
-
-		select {
-		case err := <-done:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("Upload err = %v, want context.Canceled", err)
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("Upload did not return after ctx cancel")
-		}
-		if got := tc.activeReads.Load(); got != 0 {
-			t.Fatalf("answer reader goroutine still active after Upload returned (activeReads=%d)", got)
-		}
-	})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- Upload(ctx, tc, bin) }()
+	waitFor(t, ready, "peer or answer reader")
+	start := time.Now()
+	cancel()
+	if err := waitFor(t, done, "canceled upload"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Upload returned %v, want context.Canceled", err)
+	}
+	if failWrites && time.Since(start) > 2*time.Second {
+		t.Fatal("cancellation waited for answerWait")
+	}
+	if n := tc.activeReads.Load(); n != 0 {
+		t.Fatalf("%d active reply reads after Upload returned", n)
+	}
 }

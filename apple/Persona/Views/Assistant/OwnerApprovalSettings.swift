@@ -91,8 +91,16 @@ import SwiftUI
         }
     }
 
+    var showsPhraseEditor: Bool {
+        #if os(iOS)
+        config?.ownerReplyApproval == true
+        #else
+        true
+        #endif
+    }
+
     func savePhrases() async {
-        guard !saving, let api = deps.api(), let before = config else { return }
+        guard !saving, let api = deps.api(), let before = config, showsPhraseEditor else { return }
         saving = true
         failure = nil
         let wanted = phrases
@@ -128,30 +136,41 @@ struct OwnerApprovalSettingsView: View {
                let persistent = page.config?.persistentOwnerActionCards,
                let confirmed = page.config?.ownerReplyApprovalPhrases {
                 Section {
-                    Toggle(String(localized: "Approve a Batch with an Exact Reply"), isOn: Binding(
+                    Toggle(isOn: Binding(
                         get: { page.config?.ownerReplyApproval ?? approval },
                         set: { on in Task { await page.saveSwitch(.reply, on: on) } }
-                    ))
+                    )) {
+                        settingLabel(
+                            String(localized: "Approve a Batch by Replying"),
+                            detail: String(localized: "Turn this on to approve the actions on a card by replying with one full saved phrase. With it off, use the approval buttons.")
+                        )
+                    }
                     .accessibilityIdentifier("owner-reply-approval")
-                    Toggle(String(localized: "Keep Unanswered Proposals Until Answered"), isOn: Binding(
+                    Toggle(isOn: Binding(
                         get: { page.config?.persistentOwnerActionCards ?? persistent },
                         set: { on in Task { await page.saveSwitch(.persistent, on: on) } }
-                    ))
+                    )) {
+                        settingLabel(
+                            String(localized: "Keep Unanswered Approval Cards"),
+                            detail: String(localized: "Supported cards stay until you answer, even after a timeout or restart. Turn this off to let cards expire as usual. This setting works whether reply approval is on or off.")
+                        )
+                    }
                     .accessibilityIdentifier("persistent-owner-action-cards")
                 } footer: {
                     Text("Off by default. An exact reply approves only the displayed original text, recipients and actions, once. Edits need fresh approval; this never creates an Always rule.")
                 }
-                Section {
-                    TextEditor(text: $page.phraseText)
-                        .scaledFrame(minHeight: Theme.Size.box110)
-                        .disabled(page.saving)
-                        .accessibilityIdentifier("owner-approval-phrases")
-                    Button(String(localized: "Save Phrases")) { Task { await page.savePhrases() } }
-                        .disabled(page.saving || page.phrases == confirmed)
-                } header: {
-                    Text("Approval Phrases")
-                } footer: {
-                    Text("One exact phrase per line. The whole reply must match. An empty list disables reply approval; ordinary Allow and Deny still work.")
+                if page.showsPhraseEditor {
+                    Section {
+                        TextEditor(text: $page.phraseText)
+                            .scaledFrame(minHeight: Theme.Size.box110)
+                            .accessibilityIdentifier("owner-approval-phrases")
+                        Button(String(localized: "Save Phrases")) { Task { await page.savePhrases() } }
+                            .disabled(page.phrases == confirmed)
+                    } header: {
+                        Text("Approval Phrases")
+                    } footer: {
+                        Text("Enter one phrase per line. Your whole reply must match a phrase. Leave the list empty to use the approval buttons only.")
+                    }
                 }
             }
             if let failure = page.failure {
@@ -162,5 +181,15 @@ struct OwnerApprovalSettingsView: View {
         .disabled(page.saving)
         .task { await page.load() }
         .refreshable { await page.load() }
+    }
+
+    private func settingLabel(_ title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+            Text(title)
+            Text(detail)
+                .font(Theme.Font.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

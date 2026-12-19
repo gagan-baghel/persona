@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -13,42 +15,6 @@ import (
 )
 
 // The owner's "close an Agent's terminal when its session ends" (#10355, agent_terminal_close.go).
-
-func closeOnEnd(t *testing.T, s *Service, on bool) {
-	t.Helper()
-	setSettings(t, s, func(v *Settings) { v.CloseEndedTerminals = &on })
-}
-
-// retireCalls are the node calls that stop or close an agent, each with what it asked.
-func retireCalls(f *fakeHub) []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []string
-	for _, c := range f.calls {
-		if c.Method != deviceSessionStop && c.Method != nodeproto.StopIfIdle && c.Method != deviceSessionRetire && c.Method != "session.close" {
-			continue
-		}
-		var a map[string]any
-		_ = json.Unmarshal(c.Params, &a)
-		out = append(out, c.Method+" "+closeArgs(a))
-	}
-	return out
-}
-
-func closeArgs(a map[string]any) string {
-	var parts []string
-	for _, k := range []string{"retire", "close_terminal", "after_exit", "stop_cause"} {
-		if v, ok := a[k]; ok {
-			parts = append(parts, k+"="+strings.Trim(strings.ReplaceAll(closeArgString(v), `"`, ""), " "))
-		}
-	}
-	return strings.Join(parts, ",")
-}
-
-func closeArgString(v any) string {
-	b, _ := json.Marshal(v)
-	return string(b)
-}
 
 func TestCloseEndedTerminalsIsOffByDefault(t *testing.T) {
 	s, _ := newTaskService(t)

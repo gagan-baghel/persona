@@ -1,0 +1,490 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "chinese",
+      "description": "Plain Chinese prose.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "我把设置页的布局重新整理了一遍，常用的选项放到了最上面，其余的收进了高级设置。你看看这样是不是更清楚？"
+      },
+      "expected": {
+        "lang": "zh",
+        "offer": {
+          "zh-Hans": false,
+          "en": true,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "chinese_with_english_terms",
+      "description": "Chinese with English terms, a list and bold labels: still Chinese.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "评测表里那张 token 用量图换了新画法：按 BMK 分行，每个 BMK 单独一行，不再挤在同一张散点图上。\n\n- **横轴**：每做对一题用掉的 token，取对数。\n- **颜色**：之前 iter1000 和 baseline 用的是同一种灰色，这次给每个模型固定一种颜色。\n\n做完会部署到测试环境，截图发给你看。"
+      },
+      "expected": {
+        "lang": "zh",
+        "offer": {
+          "zh-Hans": false,
+          "en": true,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "chinese_with_code_links_paths",
+      "description": "Code blocks, inline code, link addresses and paths are not words.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "改好了，主要改动在 `server/internal/hub/injected.go`，思路见 [设计说明](https://example.com/docs/design)。\n\n```sh\ngo test ./internal/hub/...\nnpm run build\n```\n\n相关测试都过了，可以合并。顺手也改了 web/src/lib/types.ts 和 README.md。"
+      },
+      "expected": {
+        "lang": "zh",
+        "offer": {
+          "zh-Hans": false,
+          "en": true,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "short_chinese_sentence",
+      "description": "Six Han characters or more is enough.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "好的，我这就去改。"
+      },
+      "expected": {
+        "lang": "zh",
+        "offer": {
+          "zh-Hans": false,
+          "en": true,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "traditional_chinese",
+      "description": "Traditional Chinese is Chinese, as the hub's translation treats it.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "我把設定頁的版面重新整理了一遍，常用的選項放到最上面，其餘的收進進階設定。你看看這樣是不是比較清楚？"
+      },
+      "expected": {
+        "lang": "zh",
+        "offer": {
+          "zh-Hans": false,
+          "en": true,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "chinese_quoting_japanese",
+      "description": "A Japanese word quoted in a Chinese reply (kana under a tenth) keeps it Chinese.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "这个按钮在日文界面里叫「すべて」，在中文界面里叫「全部」，两边的意思是一样的，所以这次不用再改文案了。"
+      },
+      "expected": {
+        "lang": "zh",
+        "offer": {
+          "zh-Hans": false,
+          "en": true,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "japanese",
+      "description": "Plain Japanese prose.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "設定画面のレイアウトを整理しました。よく使う項目を一番上に移動し、それ以外は詳細設定にまとめています。確認してもらえますか？"
+      },
+      "expected": {
+        "lang": "ja",
+        "offer": {
+          "zh-Hans": true,
+          "en": true,
+          "ja": false
+        }
+      }
+    },
+    {
+      "name": "japanese_with_english_terms",
+      "description": "Japanese with English terms.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "token の使用量グラフを BMK ごとに分けました。色はモデルごとに固定しています。"
+      },
+      "expected": {
+        "lang": "ja",
+        "offer": {
+          "zh-Hans": true,
+          "en": true,
+          "ja": false
+        }
+      }
+    },
+    {
+      "name": "english",
+      "description": "Plain English prose.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "I moved the options you use most to the top of the settings page and put the rest under Advanced. Does this look clearer to you?"
+      },
+      "expected": {
+        "lang": "en",
+        "offer": {
+          "zh-Hans": true,
+          "en": false,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "english_with_chinese_names",
+      "description": "Chinese names inside English prose keep it English.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "I sent the draft to 王小明 and 李华 this morning. They will review the layout and get back to us before Thursday."
+      },
+      "expected": {
+        "lang": "en",
+        "offer": {
+          "zh-Hans": true,
+          "en": false,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "english_with_code",
+      "description": "English around code, paths and a link.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "Fixed. The main change is in `web/src/lib/translate.ts`; see the [guide](https://example.com/guide) for why.\n\n```ts\nconst lang = detect(text);\n```\n\nAll the related tests pass now, and the build is green."
+      },
+      "expected": {
+        "lang": "en",
+        "offer": {
+          "zh-Hans": true,
+          "en": false,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "half_and_half",
+      "description": "Neither script leads by twice the other: no answer, the button shows.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "第一部分是中文说明，讲清楚为什么要这样改。\n\nThe second part is in English and explains how to roll it back if anything goes wrong."
+      },
+      "expected": {
+        "lang": null,
+        "offer": {
+          "zh-Hans": true,
+          "en": true,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "code_only",
+      "description": "Only code: no answer.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "```go\nfunc main() {\n\tfmt.Println(\"hello\")\n}\n```"
+      },
+      "expected": {
+        "lang": null,
+        "offer": {
+          "zh-Hans": true,
+          "en": true,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "code_with_one_word",
+      "description": "Code and one word: too little to tell.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "```sh\nnpm ci\nnpm run build\n```\n\nDone."
+      },
+      "expected": {
+        "lang": null,
+        "offer": {
+          "zh-Hans": true,
+          "en": true,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "very_short_chinese",
+      "description": "Under six Han characters: too little to tell.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "好的。"
+      },
+      "expected": {
+        "lang": null,
+        "offer": {
+          "zh-Hans": true,
+          "en": true,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "very_short_english",
+      "description": "Under four Latin words: too little to tell.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "OK, done."
+      },
+      "expected": {
+        "lang": null,
+        "offer": {
+          "zh-Hans": true,
+          "en": true,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "emoji_only",
+      "description": "Emoji are not letters.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "👍🎉✅"
+      },
+      "expected": {
+        "lang": null,
+        "offer": {
+          "zh-Hans": true,
+          "en": true,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "numbers_only",
+      "description": "Numbers and punctuation are not letters.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "2026-12-03 17:10 · $2.97"
+      },
+      "expected": {
+        "lang": null,
+        "offer": {
+          "zh-Hans": true,
+          "en": true,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "french",
+      "description": "Latin script that is not clearly English: no answer (other Latin languages are not told apart).",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "J'ai déplacé les options les plus utilisées en haut de la page des réglages. Est-ce que c'est plus clair pour vous ?"
+      },
+      "expected": {
+        "lang": null,
+        "offer": {
+          "zh-Hans": true,
+          "en": true,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "latin_unclear",
+      "description": "Latin words without common English ones: no answer.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "Lorem ipsum dolor sit amet, consectetur adipiscing elit."
+      },
+      "expected": {
+        "lang": null,
+        "offer": {
+          "zh-Hans": true,
+          "en": true,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "korean",
+      "description": "Another script: no answer.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "설정 화면의 레이아웃을 정리했습니다. 자주 쓰는 항목을 맨 위로 옮겼어요."
+      },
+      "expected": {
+        "lang": null,
+        "offer": {
+          "zh-Hans": true,
+          "en": true,
+          "ja": true
+        }
+      }
+    },
+    {
+      "name": "clipped_english",
+      "description": "A reply the hub cut for a page (full_size set) is read without the note it ends with, whose Chinese would otherwise tie it.",
+      "source": [
+        "server/internal/textlang/textlang.go: Of",
+        "server/internal/hub/text_lang.go: withTextLang",
+        "web/src/lib/reply-translation.ts: offersTranslation",
+        "apple/Persona/Views/Chat/ReplyUsage.swift: ReplyLanguage.offersTranslation",
+        "docs/protocol/protocol.md: text_lang"
+      ],
+      "input": {
+        "text": "The full log is attached below.\n…（已截断，共 52000 字节）",
+        "full_size": 52000
+      },
+      "expected": {
+        "lang": "en",
+        "offer": {
+          "zh-Hans": true,
+          "en": false,
+          "ja": true
+        }
+      }
+    }
+  ]
+}

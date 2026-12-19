@@ -1,5 +1,9 @@
 import Foundation
 import Observation
+import PersonaModuleAPI
+#if os(iOS)
+import UIKit
+#endif
 import PersonaWire
 
 /// One group of paired hubs as the app runs it (docs/protocol/multi-hub.md): its socket, the hello of the hub it is on, and the
@@ -27,8 +31,126 @@ final class HubLink: Identifiable {
     @ObservationIgnored let agentsDisplay: AgentsDisplayStore
     /// The last good workspace snapshot for this group's @ menus; replaced, never accumulated, and dropped with the link.
     @ObservationIgnored let workspaceMentions = MentionWorkspaceCache()
+    /// The group's manager roster as AppModel last read it (`GET /api/v1/managers`), gating task/module routes by the
+    /// target Manager's own advertised capability (#34278); nil before it is read or from a hub without one.
+    @ObservationIgnored var managerRoster: @MainActor () -> ManagerRoster? = { nil }
+    static var placementScope: AppleUIPlacementScope {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone
+        #else
+        // The shared regular-width host uses the existing macos:regular contract.
+        .mac
+        #endif
+    }
+
+    @ObservationIgnored lazy var uiPlacements = Self.placementReader(for: Self.placementScope)
+    private var placementsCredential: String?
+
+    static func placementReader(for placementScope: AppleUIPlacementScope) -> UIPlacementReader {
+        UIPlacementReader(
+            scope: placementScope, region: ConversationHeaderPlacement.region,
+            additionalRegions: [MessageProcessBlock.registration(on: placementScope)]
+                + (placementScope == .mac ? [] : [MessageFooterPlacement.region, ComposerActionPlacement.region, AgyAccountsPlacement.region])
+                + (placementScope == .iPhone ? [PhoneTabPlacement.region] : [])
+                + SecondaryPlacementRegion.registrations(on: placementScope)
+        )
+    }
+
+    var uiPlacementProjection: UIPlacementProjection? {
+        placementsCredential == config.token ? uiPlacements.projection : nil
+    }
+
+    func uiPlacementProjection(in region: UIPlacementRegionID) -> UIPlacementProjection? {
+        guard placementsCredential == config.token else { return nil }
+        return uiPlacements.currentProjection(in: region)
+    }
+
+    /// Region-narrow shell placement views so each SwiftUI host observes only the region it draws (P5).
+    var headerShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, header: uiPlacementProjection)
+    }
+
+    var messageShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, messages: uiPlacementProjection(in: MessageFooterPlacement.region.id))
+    }
+
+    var composerShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, composer: uiPlacementProjection(in: ComposerActionPlacement.region.id))
+    }
+
+    var sidebarShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, sidebar: uiPlacementProjection(in: SidebarConversationPlacement.region.id))
+    }
+
+    var phoneTabShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, phoneTabs: uiPlacementProjection(in: PhoneTabPlacement.region.id))
+    }
+
+    var agyAccountsShellPlacements: AppleShellPlacements {
+        AppleShellPlacements(scope: Self.placementScope, agyAccounts: uiPlacementProjection(in: AgyAccountsPlacement.region.id))
+    }
+
+    var messageProcessProjection: UIPlacementProjection? {
+        placementsCredential == config.token ? uiPlacements.projection(in: MessageProcessBlock.regionID) : nil
+    }
+
+    var uiPlacementEditor: UIPlacementReader? {
+        guard !isDemo, placementsCredential == nil || placementsCredential == config.token else { return nil }
+        return uiPlacements
+    }
+
+    private func receiveUIPlacementsHello(_ hello: HubHello) {
+        // Separate credentials even when a replacement pairing reuses this HubLink's group.
+        if placementsCredential != config.token {
+            placementsCredential = config.token
+            uiPlacements.reset()
+        }
+        // Bind edits to the authenticated route that supplied the owner and revision.
+        let client = placementAPI
+        let placements = UIPlacementHello(features: hello.features, owner: hello.readOnly ? nil : hello.uiPlacementsOwner)
+        uiPlacements.hello(placements, write: { try await client.requestUIPlacements($0, hello: placements) }) {
+            try await client.requestUIPlacements(hello: placements)
+        }
+    }
+
+    var placementAPI: APIClient {
+        var client = api
+        client.requestRoute = nil
+        return client
+    }
+
+    #if os(iOS)
+    private(set) var questionReads: ChatQuestionReads?
+    @ObservationIgnored private var questionReadPairings: [QuestionReadPairing] = []
+
+    private struct QuestionReadPairing: Equatable {
+        let id: String
+        let config: ServerConfig
+    }
+
+    func updateQuestionReadPairings(_ members: [PairedHub]) {
+        let pairings = members.map { QuestionReadPairing(id: $0.id, config: $0.config) }
+        guard pairings != questionReadPairings else { return }
+        questionReadPairings = pairings
+        questionReads?.retire()
+        questionReads = pairings.isEmpty ? nil : ChatQuestionReads { [weak self] in self?.api }
+    }
+    #endif
+    var assistantModelPanels = AssistantModelPanelStore()
     /// Where requests go when the socket has not picked a hub yet: the group's first hub.
     @ObservationIgnored var fallback: ServerConfig
+    @ObservationIgnored let snapshotRefresh = CoalescedRefresh()
+    @ObservationIgnored var countsHello: (generation: Int, key: String)?
+    @ObservationIgnored var routePreferences = HubRoute.Preferences()
+    @ObservationIgnored var routeRechecks: Task<Void, Never>?
+    @ObservationIgnored var routePromotion: (sample: HubRoute.Tried, generation: Int, path: Int)?
+    @ObservationIgnored var routeDial: (generation: Int, path: Int)?
+
+    func stopRouteRechecks() {
+        routeRechecks?.cancel()
+        routeRechecks = nil
+        routePreferences.resetRecheck()
+    }
     #if DEBUG
     /// Unit tests: what answers this link's requests instead of the network or `APIClient.local`
     /// (`AppModel.linkHooksForTests`).
@@ -44,6 +166,7 @@ final class HubLink: Identifiable {
         #if os(iOS)
         live.usesExtensionUIStream = true
         #endif
+        live.usesUIPlacements = true
     }
 
     /// The hub requests go to: the one the socket is on.
@@ -53,11 +176,24 @@ final class HubLink: Identifiable {
         c.requestRoute = { [weak live] in try await live?.waitForRoute() }
         c.extensionsAPI = hello.features.isEmpty ? Self.remembersExtensions(group) : features.contains("extensions")
         c.personaNaming = live.personaContracts
+        let helloRoutes = TaskRouteFeatures(features)
+        c.helloTaskRouteFeatures = helloRoutes
+        if let roster = managerRoster() {
+            let routes = roster.taskRouteFeatures(hello: helloRoutes)
+            TaskRouteCapabilities.apply(managers: routes.managers, defaultManager: routes.defaultManager, to: &c)
+        }
         c.sessionLookup = features.contains("sessions_lookup")
+        c.agentSessionArchives = features.contains("agent_session_archives")
+        c.sessionsSearch = features.contains("sessions_search")
         c.sessionList = features.contains("sessions_list")
         c.sessionsPageCounts = features.contains("sessions_page_counts")
         c.sessionsHierarchy = features.contains(ChildSessions.feature)
         c.sessionsCrossMachineHierarchy = features.contains(ChildSessions.crossMachineFeature)
+        c.onIncompatibility = { [weak live] compat, message in
+            Task { @MainActor in
+                live?.reportHTTPIncompatibility(compat, message: message)
+            }
+        }
         #if DEBUG
         c.transport = transportForTests
         #endif
@@ -116,17 +252,46 @@ final class HubLink: Identifiable {
         let f = Set(hello.features)
         let changed = f != features
         if changed { features = f }
+        receiveUIPlacementsHello(hello)
         // The sources are read again when the hub's features change (a source coming or going changes `messaging`), or
         // while none is known; not on every reconnect.
         if changed || messagingSources.isEmpty { Task { await refreshMessagingSources() } }
         let ext = f.contains("extensions")
         if !f.isEmpty, ext != Self.remembersExtensions(group) { UserDefaults.standard.set(ext, forKey: "hubExtensionsAPI." + group) }
         if !f.isEmpty { SideFold.remember(f.contains(SideFold.feature), group: group) }
+        if !f.isEmpty { TaskRouteCapabilities.remember(hello: f, group: group) }
         if !f.isEmpty { TodosV1.shared.heard(TodoFeatures(f), from: group) }
     }
 }
 
+extension APIClient {
+    func requestUIPlacements(_ patch: UIPlacementPatch? = nil, hello: UIPlacementHello? = nil,
+                             privateManager: UIPlacementManagerID? = nil) async throws -> Data {
+        do {
+            let path = try privateManager.map(UIPlacementHello.privatePath) ?? UIPlacementHello.path
+            let view = privateManager == nil ? hello?.publicView : nil
+            return try await request(patch == nil ? "GET" : "PATCH", path, query: view.map { ["view": $0] } ?? [:],
+                                     body: patch, followRedirects: false)
+        } catch let error as APIError {
+            throw UIPlacementReader.HTTPFailure(status: error.status, code: error.code)
+        }
+    }
+}
+
 extension AppModel {
+    #if os(iOS)
+    /// This comes from the assistant roster. The fixed public layout owner can be another assistant.
+    var promptPlacementManager: String? {
+        guard let hub, !hub.isDemo, !rostersKept.contains(hub.group),
+              hub.surfaceCapabilitiesConfig == hub.config else { return nil }
+        return managerRoster?.owner(assistantManagerID)
+    }
+
+    func refreshSavedPromptPlacements(reconnect: Bool = false) {
+        SavedPromptStore.shared.followPlacements(hub: hub, manager: promptPlacementManager, reconnect: reconnect)
+    }
+    #endif
+
     /// Sends the error reports kept on disk to `group`'s hub (the caller passes the hub-level one), or deletes them when its last hello has no
     /// `error_reports` (#5621, docs/protocol/protocol.md "Error reports"). The watch and visionOS do not report yet.
     func flushErrorReports(_ group: String) {
@@ -160,18 +325,23 @@ extension AppModel {
 
     /// Back in the app: every group's socket opens again.
     func resumeLinks() {
+        routesInForeground = true
         addressBoard.cameToFront(at: .now) // probes from now on say what they came to (#11390)
         reportGroups() // a period in front begins for Developing Persona's connection tally
         for link in links {
             link.live.suspended = false
             link.live.ensureConnected()
+            watchRoutes(link)
         }
     }
 
     /// In the background: every socket closes (the hubs wake the phone with a silent push when they need it).
     func suspendLinks() {
+        routesInForeground = false
         addressBoard.wentToBackground(at: .now) // probes still running are cut short (#11390)
         for link in links {
+            link.stopRouteRechecks()
+            link.routePromotion = nil
             link.live.suspended = true
             link.live.disconnect()
         }
@@ -252,13 +422,56 @@ extension AppModel {
         return { [weak self] in
             guard let self else { return nil }
             self.addressBoard.beginAttempt(group)
-            if !self.hubTunnels(group).isEmpty { return await self.tunnelRoute(group) }
             let candidates = HubRoute.candidates(self.registry, group: group)
+            let link = self.link(group)
+            if let link, candidates.count > 1, !HubRoute.usesManualOrder(candidates) {
+                link.routeDial = (link.live.generation, self.connection.pathGeneration)
+            }
             let start = Date()
-            let (picked, tried) = await HubRoute.pickTried(candidates, check: self.routeCheck)
+            let tunnels = self.hubTunnels(group)
+            if let link, let promotion = link.routePromotion {
+                link.routePromotion = nil
+                if promotion.generation == link.live.generation, promotion.path == self.connection.pathGeneration,
+                   candidates.contains(promotion.sample.candidate), !tunnels.contains(where: \.always),
+                   HubTransport.via(promotion.sample.candidate.url) == nil {
+                    self.attemptAnswered(group, [promotion.sample], since: start)
+                    return promotion.sample.candidate.config
+                }
+            }
+            if !tunnels.isEmpty { return await self.tunnelRoute(group) }
+            guard candidates.count > 1 else { return candidates.first?.config }
+            let (winner, tried) = await self.selectDirectRoute(group, candidates)
             self.attemptTried(group, tried, since: start)
-            return picked?.config
+            return (winner ?? candidates.first)?.config
         }
+    }
+
+    /// Each dial still verifies the candidate, even when the last verified route is tried first.
+    func selectDirectRoute(_ group: String, _ candidates: [HubRoute.Candidate])
+        async -> (winner: HubRoute.Candidate?, tried: [HubRoute.Tried]) {
+        let link = link(group)
+        let transport = connection.routeTransport
+        let path = connection.pathGeneration
+        let ordered = link?.routePreferences.order(candidates, on: transport) ?? candidates
+        let deferred = HubRoute.usesManualOrder(candidates) ? [] : ordered.filter {
+            link?.routePreferences.isDeferred($0, on: transport) == true
+        }
+        let ready = ordered.filter { !deferred.contains($0) }
+        let check = routeCheck
+        var result = await HubRoute.answeringTried(ready, check: check)
+        if !deferred.isEmpty {
+            let rest: (winner: HubRoute.Candidate?, tried: [HubRoute.Tried]) = if result.winner == nil, !Task.isCancelled {
+                await HubRoute.answeringTried(deferred, check: check)
+            } else {
+                (nil, deferred.map { HubRoute.Tried(candidate: $0, outcome: .unknown, at: Date()) })
+            }
+            result = (result.winner ?? rest.winner, HubRoute.settled(result.tried + rest.tried, among: candidates))
+        }
+        if let link, !Task.isCancelled, self.link(group) === link, connection.pathGeneration == path,
+           HubRoute.candidates(registry, group: group) == candidates {
+            link.routePreferences.record(result.tried, winner: nil, on: transport)
+        }
+        return result
     }
 
     /// A hello came: remember which hub answered, its name and its group (`mesh`), and regroup the paired hubs when
@@ -266,7 +479,7 @@ extension AppModel {
     func learned(_ hello: HubHello, group: String) {
         guard let link = link(group), !link.isDemo else { return }
         reportConnected(hello, group: group)
-        defer { watchCenter(group) } // on a member now? (after the registry learned who the center is)
+        defer { watchRoutes(link) } // the hello may have introduced more addresses
         var r = registry
         let on = link.live.currentConfig
         // The paired hub the socket is on (at any of its addresses); on an address only the mesh gave, the group's first
@@ -344,36 +557,69 @@ extension AppModel {
         pushWatchConfigs()
     }
 
-    /// The socket is on a member while the group's center is another hub (docs/protocol/multi-hub.md「Connections and routing」), or on a
-    /// hub's later address while an earlier one is there (#4670): ask the preferred ones every few minutes and move once
-    /// one answers. Ends when the socket is on the best-ranked candidate, or the group is gone.
-    func watchCenter(_ group: String) {
-        guard centerWatch[group] == nil, onMember(group) else { return }
-        centerWatch[group] = Task { @MainActor [weak self] in
-            defer { self?.centerWatch[group] = nil }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: HubRoute.centerRecheck)
-                guard let self, !Task.isCancelled, self.onMember(group) else { return }
-                if await self.preferredAnswers(group) { self.link(group)?.live.reroute(); return }
-            }
-        }
-    }
-
-    /// The network changed (another Wi-Fi, a VPN on or off): a socket on a fallback moves back now when a preferred
-    /// candidate answers, instead of at the next recheck.
+    /// A new network invalidates any in-flight samples and starts a fresh streak on the new transport.
     func recheckRoutes() {
-        for l in links where onMember(l.group) {
-            Task { @MainActor [weak self] in
-                if await self?.preferredAnswers(l.group) == true { l.live.reroute() }
+        for link in links where !link.isDemo {
+            link.stopRouteRechecks()
+            link.routePromotion = nil
+            watchRoutes(link, immediately: true)
+        }
+    }
+
+    private func watchRoutes(_ link: HubLink, immediately: Bool = false) {
+        let candidates = HubRoute.candidates(registry, group: link.group)
+        guard link.routeRechecks == nil, candidates.count > 1, canRecheck(link) else { return }
+        link.routeRechecks = Task { @MainActor [weak self, weak link] in
+            var delay = immediately ? Duration.zero : HubRoute.centerRecheck
+            while !Task.isCancelled {
+                if delay > .zero { try? await Task.sleep(for: delay) }
+                delay = HubRoute.centerRecheck
+                guard let self, let link, !Task.isCancelled else { return }
+                await self.recheckDirectRoutes(link)
             }
         }
     }
 
-    /// One of the candidates ranked before the one the socket is on answers. Nothing while in the background: nothing
-    /// opens the socket anyway.
-    private func preferredAnswers(_ group: String) async -> Bool {
-        guard let link = link(group), !link.live.suspended else { return false }
-        return await askPreferred(group, preferred(group))
+    private func canRecheck(_ link: HubLink) -> Bool {
+        guard routesInForeground, connection.networkUp, !link.isDemo, !link.live.suspended,
+              link.live.state == .connected, let config = link.live.currentConfig else { return false }
+        // A fallback tunnel has its own direct recovery watcher. An always-on tunnel must retain control.
+        return HubTransport.via(config.url) == nil && !hubTunnels(link.group).contains(where: \.always)
+    }
+
+    func recheckDirectRoutes<C: Clock>(_ link: HubLink, clock: C = ContinuousClock()) async where C.Duration == Duration {
+        guard !Task.isCancelled, canRecheck(link), let on = link.live.currentConfig else { return }
+        let group = link.group
+        let candidates = HubRoute.candidates(registry, group: group)
+        guard candidates.count > 1 else { link.stopRouteRechecks(); return }
+        let generation = link.live.generation
+        let path = connection.pathGeneration
+        let transport = connection.routeTransport
+        let active = candidates.first { HubRoute.key($0.url) == HubRoute.key(on.url) }
+        func isCurrent() -> Bool {
+            !Task.isCancelled && self.link(group) === link && canRecheck(link)
+                && generation == link.live.generation && path == connection.pathGeneration
+                && candidates == HubRoute.candidates(registry, group: group)
+        }
+
+        if HubRoute.usesManualOrder(candidates) {
+            link.routePreferences.resetRecheck()
+            let preferred = candidates.filter { candidate in
+                active.map { candidate.rank < $0.rank } ?? candidate.center
+            }
+            if await askPreferred(group, preferred, check: routeCheck), isCurrent() { link.live.reroute() }
+            return
+        }
+        guard let active else { link.routePreferences.resetRecheck(); return }
+        let start = Date()
+        let ordered = link.routePreferences.order(candidates, on: transport)
+        let measured = await HubRoute.measure(ordered, clock: clock, check: routeCheck)
+        tried(group, measured, since: start)
+        guard isCurrent(),
+              let challenger = link.routePreferences.challenger(measured, active: active, on: transport),
+              let verified = measured.first(where: { $0.candidate == challenger }) else { return }
+        link.routePromotion = (verified, generation + 1, path)
+        link.live.reroute()
     }
 
     /// Asks `candidates` in turn until one answers, each try onto the group's lines and the tally. One attempt: a probe
@@ -390,19 +636,6 @@ extension AppModel {
         }
         return false
     }
-
-    /// The candidates ranked before the one the group's socket is on.
-    private func preferred(_ group: String) -> [HubRoute.Candidate] {
-        guard let link = link(group), !link.isDemo, let on = link.live.currentConfig else { return [] }
-        let candidates = HubRoute.candidates(registry, group: group)
-        guard let current = candidates.first(where: { HubRoute.key($0.url) == HubRoute.key(on.url) }) else {
-            return candidates.filter(\.center) // on an address no candidate has (the center known only now)
-        }
-        return candidates.filter { $0.rank < current.rank }
-    }
-
-    /// A group's socket is on a candidate behind another (a member while the center is known, a hub's later address).
-    func onMember(_ group: String) -> Bool { !preferred(group).isEmpty }
 
     // MARK: What each address came to (#11390)
 
@@ -469,7 +702,18 @@ extension AppModel {
         if link.live.route != nil {
             // Only where this attempt's own probe found the address answering: through a tunnel set to be used every
             // time no probe runs, and the socket's failure there is the tunnel's, not the address's.
-            guard outcome != .answers, addressBoard.takeAnswered(group, config.url) else { return }
+            let verified = outcome == .answers
+                ? addressBoard.didAnswer(group, config.url)
+                : addressBoard.takeAnswered(group, config.url)
+            if let dial = link.routeDial, dial.generation == link.live.generation, dial.path == connection.pathGeneration,
+               verified, HubTransport.via(config.url) == nil {
+                let candidates = HubRoute.candidates(registry, group: group)
+                if !HubRoute.usesManualOrder(candidates),
+                   let candidate = candidates.first(where: { HubRoute.key($0.url) == HubRoute.key(config.url) }) {
+                    link.routePreferences.socketResult(candidate, outcome: outcome, on: connection.routeTransport)
+                }
+            }
+            guard outcome != .answers, verified else { return }
         }
         addressBoard.record(group, [(config.url, outcome, Date())])
         // Counted from when the attempt began, as the probes' tries: one begun before the period is left out of it.
@@ -479,8 +723,9 @@ extension AppModel {
     /// The group's socket changed state (`LiveConnection.onChange`): not connected any more, for Developing Persona's
     /// tally. Nothing while the switch is off.
     func socketChanged(_ group: String) {
-        guard DevProbe.listening, let link = link(group), !link.isDemo, link.live.state != .connected else { return }
-        DevProbe.link(.disconnected(group: group))
+        guard let link = link(group), !link.isDemo, link.live.state != .connected else { return }
+        link.stopRouteRechecks()
+        if DevProbe.listening { DevProbe.link(.disconnected(group: group)) }
     }
 
     /// Developing Persona's tally: the groups there are (Demo Mode left out). Nothing while the switch is off.
@@ -598,7 +843,10 @@ extension AppModel {
     /// its way again among them.
     func setHubAddresses(_ addresses: [HubAddress], hub id: String) {
         guard let hub = registry.hubs.first(where: { $0.id == id }), (hub.addresses ?? []) != addresses else { return }
-        updateHub(id) { $0.addresses = addresses.isEmpty ? nil : addresses }
+        updateHub(id) {
+            $0.addresses = addresses.isEmpty ? nil : addresses
+            $0.automaticAddresses = nil
+        }
         buildLinks() // the links' route pickers
         guard let link = link(hub.group), !link.isDemo else { return }
         link.live.disconnect()

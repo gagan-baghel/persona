@@ -1,0 +1,132 @@
+{
+  "string": [
+    {
+      "name": "hub_compat_app_too_old_title",
+      "value": "Update Persona to continue"
+    },
+    {
+      "name": "hub_compat_app_too_old_guidance",
+      "value": "Automatic reconnection is paused. Install the latest HarmonyOS build of Persona, or use the Hub web page for updates and recovery."
+    },
+    {
+      "name": "hub_compat_open_guidance",
+      "value": "How to update"
+    },
+    {
+      "name": "hub_compat_guidance_dialog_title",
+      "value": "Update required"
+    },
+    {
+      "name": "hub_compat_guidance_dialog_body",
+      "value": "1. Install the latest HarmonyOS build of Persona.\n2. Or open your Hub in a web browser to manage updates and recovery.\n3. If you rolled the Hub back to an earlier version, check the connection again."
+    },
+    {
+      "name": "hub_compat_recheck",
+      "value": "Check again"
+    },
+    {
+      "name": "hub_upgrade_auto_paused_title",
+      "value": "Automatic update paused"
+    },
+    {
+      "name": "hub_upgrade_auto_paused_body",
+      "value": "Some connected or recently used apps will stop working after this Hub update. Review affected devices below or confirm a manual update."
+    },
+    {
+      "name": "hub_upgrade_hard_block_title",
+      "value": "Update blocked for safety"
+    },
+    {
+      "name": "hub_upgrade_recovery_blocked_title",
+      "value": "Recovery check required before updating"
+    },
+    {
+      "name": "hub_upgrade_hard_block_body",
+      "value": "This Hub update cannot be skipped because a required database, backup, or candidate safety check did not pass."
+    },
+    {
+      "name": "hub_upgrade_client_warning_title",
+      "value": "Apps that need an update after upgrading Hub"
+    },
+    {
+      "name": "hub_upgrade_client_warning_body",
+      "value": "The new Hub will stop serving these older apps. Updating those apps first is recommended."
+    },
+    {
+      "name": "hub_upgrade_affected_counts",
+      "value": "Newly affected: {newly} · Previously incompatible: {previous}"
+    },
+    {
+      "name": "hub_upgrade_device_online",
+      "value": "Online"
+    },
+    {
+      "name": "hub_upgrade_device_offline",
+      "value": "Offline"
+    },
+    {
+      "name": "hub_upgrade_device_last_seen",
+      "value": "Last seen {time}"
+    },
+    {
+      "name": "hub_upgrade_device_previous",
+      "value": "Previously incompatible"
+    },
+    {
+      "name": "hub_upgrade_collapsed_show",
+      "value": "Show {count} long-offline devices"
+    },
+    {
+      "name": "hub_upgrade_collapsed_hide",
+      "value": "Hide {count} long-offline devices"
+    },
+    {
+      "name": "hub_upgrade_confirm_title",
+      "value": "Apps that need an update after upgrading Hub"
+    },
+    {
+      "name": "hub_upgrade_confirm_body",
+      "value": "The new Hub will no longer support these app versions. Updating your apps first is recommended."
+    },
+    {
+      "name": "hub_upgrade_confirm_consequence",
+      "value": "If you upgrade the Hub now, these devices must update their app before they can continue using Persona."
+    },
+    {
+      "name": "hub_upgrade_update_apps_first",
+      "value": "Update apps first"
+    },
+    {
+      "name": "hub_upgrade_proceed_anyway",
+      "value": "Upgrade Hub anyway"
+    },
+    {
+      "name": "hub_upgrade_check_database_incompatible",
+      "value": "Database version or migration check failed"
+    },
+    {
+      "name": "hub_upgrade_check_extension_incompatible",
+      "value": "An installed extension is incompatible with this Hub release"
+    },
+    {
+      "name": "hub_upgrade_check_client_incompatible",
+      "value": "One or more connected or recently used apps are too old"
+    },
+    {
+      "name": "hub_upgrade_check_configuration_incompatible",
+      "value": "Hub configuration check failed"
+    },
+    {
+      "name": "hub_upgrade_check_topology_unsupported",
+      "value": "Current Hub topology is not supported for this update"
+    },
+    {
+      "name": "hub_upgrade_check_backup_unavailable",
+      "value": "Required pre-upgrade backup is unavailable"
+    },
+    {
+      "name": "hub_upgrade_check_check_required",
+      "value": "Safety preflight check could not be completed"
+    }
+  ]
+}

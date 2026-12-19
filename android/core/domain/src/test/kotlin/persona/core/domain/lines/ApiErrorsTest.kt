@@ -108,4 +108,60 @@ class ApiErrorsTest {
         val single = lines(item("user", "看一下"), item("system", "只有一次", kind = "recap"))
         assertTrue(single.last() is ChatLine.Row)
     }
+
+    @Test fun classifiesImageLimitErrorsAsNonRetryable() {
+        val samples = listOf(
+            "Request too large (max 32MB). Accumulated images and attachments in the conversation pushed the request over the limit.",
+            "API Error: 413 request_too_large: request exceeds maximum size",
+            "API Error: an image in the conversation could not be processed and was removed. Please try again.",
+            "API Error: 400 At least one of the image dimensions exceed max allowed size for many-image requests: 2000 pixels",
+        )
+        for (raw in samples) {
+            assertTrue(raw, imageLimitError(raw))
+            val info = ApiErrorInfo.parse(raw)!!
+            assertEquals(raw, IMAGE_LIMIT_CODE, info.code)
+            assertEquals(raw, false, info.transient)
+            assertTrue(raw, info.needsAction)
+            assertEquals(raw, raw, info.raw)
+            assertTrue(raw, isImageLimitError(info.code, null))
+            assertTrue(raw, isCompactResendError(info.code, null))
+        }
+        assertNull(ApiErrorInfo.parse("I fixed the Request too large error by resizing images."))
+        assertNull(ApiErrorInfo.parse("Done: all checks passed."))
+    }
+
+    @Test fun classifiesContextTooLongAndVetoesOutputBudgetRefusals() {
+        val numericGateway = "API Error: 400 prompt length 1202961 exceeds max length 1040384"
+        val parsed = ApiErrorInfo.parse(numericGateway)!!
+        assertEquals(CONTEXT_TOO_LONG_CODE, parsed.code)
+        assertEquals(false, parsed.transient)
+        assertTrue(parsed.needsAction)
+        assertEquals(false, imageLimitError(numericGateway))
+        assertEquals(CONTEXT_TOO_LONG_CODE, compactResendKind(parsed.code, null))
+        assertEquals(CONTEXT_TOO_LONG_CODE, compactResendKind(null, CONTEXT_TOO_LONG_CODE))
+        assertEquals(IMAGE_LIMIT_CODE, compactResendKind(null, IMAGE_LIMIT_CODE))
+        assertNull(compactResendKind("auth_failed", "bad_request"))
+        assertEquals(false, isImageLimitError(CONTEXT_TOO_LONG_CODE, null))
+
+        // Bare canonical Claude Code context overflow lines without "API Error:" prefix.
+        val bare = ApiErrorInfo.parse("Prompt is too long")!!
+        assertEquals(CONTEXT_TOO_LONG_CODE, bare.code)
+        val bareAuto = ApiErrorInfo.parse("Prompt is too long · automatic compaction failed: upstream 500")!!
+        assertEquals(CONTEXT_TOO_LONG_CODE, bareAuto.code)
+        assertNull(ApiErrorInfo.parse("Prompt is too long means your request exceeds the model window."))
+
+        // Output-budget refusals must NOT classify as context_too_long.
+        assertEquals(
+            false,
+            contextTooLongError("'max_tokens' or 'max_completion_tokens' is too large: 8192. This model's maximum context length is 4096 tokens."),
+        )
+        assertEquals(
+            false,
+            contextTooLongError("This model's maximum context length is 4096 tokens. However, you requested 8208 tokens (16 in the messages, 8192 in the completion)."),
+        )
+        // Input share itself exceeding ceiling IS context_too_long.
+        assertTrue(
+            contextTooLongError("This model's maximum context length is 4096 tokens. However, you requested 8208 tokens (8192 in the messages, 16 in the completion)."),
+        )
+    }
 }

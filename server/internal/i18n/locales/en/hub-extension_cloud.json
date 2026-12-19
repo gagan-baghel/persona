@@ -21,7 +21,7 @@
   "failed": "{name} couldn't do that.",
   "bad_answer": "{name} gave an answer Persona can't use.",
   "deadline": "{name} took too long to answer. Try again.",
-  "no_database": "Cloud server links need the hub's database.",
+  "no_database": "Cloud server links need the Persona server's database.",
   "store_failed": "Couldn't read or save the cloud server links.",
   "recovery_gone": "The server no longer exists.",
   "recovery_start_timeout": "The server didn't start in time.",

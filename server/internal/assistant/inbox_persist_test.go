@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -10,9 +12,9 @@ import (
 	"time"
 )
 
-// inboxOrderStore delays the first write so an undo can race with it.
-type inboxOrderStore struct {
-	*inboxMemStore
+// inboxOrder delays its store's first write so an undo can race with it.
+type inboxOrder struct {
+	mem           *inboxMemStore
 	mu            sync.Mutex
 	calls         atomic.Int32
 	firstEntered  chan struct{}
@@ -22,49 +24,40 @@ type inboxOrderStore struct {
 	deleteOnce    sync.Once
 	saved         []byte
 	done          *time.Time
+	built         sync.Once
+	over          *inboxOver
 }
 
-func (s *inboxOrderStore) PutInboxItem(ctx context.Context, id string, data []byte, updatedAt time.Time, done *time.Time) error {
-	n := s.calls.Add(1)
-	if n == 1 && s.firstEntered != nil {
-		close(s.firstEntered)
-		<-s.releaseFirst
-	}
-	s.mu.Lock()
-	s.saved = append([]byte(nil), data...)
-	s.done = done
-	s.mu.Unlock()
-	if err := s.inboxMemStore.PutInboxItem(ctx, id, data, updatedAt, done); err != nil {
-		return err
-	}
-	if n == 2 && s.secondSaved != nil {
-		close(s.secondSaved)
-	}
-	return nil
+// store is s.mem whose row writes and deletes go through s. It is built once: every call returns the same store.
+func (s *inboxOrder) store() *inboxOver {
+	s.built.Do(func() { s.over = s.newStore() })
+	return s.over
 }
 
-func (s *inboxOrderStore) InboxItems(ctx context.Context, doneSince time.Time, each func(raw []byte) error) error {
-	return s.inboxMemStore.InboxItems(ctx, doneSince, each)
-}
-
-func (s *inboxOrderStore) DeleteInboxSource(ctx context.Context, source string, ids []string) ([]string, error) {
-	if s.deleteEntered != nil {
-		s.deleteOnce.Do(func() { close(s.deleteEntered) })
-	}
-	return s.inboxMemStore.DeleteInboxSource(ctx, source, ids)
-}
-
-// inboxCutStore's start read breaks off after the first row.
-type inboxCutStore struct{ *inboxMemStore }
-
-func (s inboxCutStore) InboxItems(ctx context.Context, doneSince time.Time, each func(raw []byte) error) error {
-	n := 0
-	return s.inboxMemStore.InboxItems(ctx, doneSince, func(raw []byte) error {
-		if n++; n > 1 {
-			return errMuteStoreDown
+func (s *inboxOrder) newStore() *inboxOver {
+	return &inboxOver{inboxMemStore: s.mem, putInboxItem: func(ctx context.Context, id string, data []byte, updatedAt time.Time, done *time.Time) error {
+		n := s.calls.Add(1)
+		if n == 1 && s.firstEntered != nil {
+			close(s.firstEntered)
+			<-s.releaseFirst
 		}
-		return each(raw)
-	})
+		s.mu.Lock()
+		s.saved = append([]byte(nil), data...)
+		s.done = done
+		s.mu.Unlock()
+		if err := s.mem.PutInboxItem(ctx, id, data, updatedAt, done); err != nil {
+			return err
+		}
+		if n == 2 && s.secondSaved != nil {
+			close(s.secondSaved)
+		}
+		return nil
+	}, deleteInboxSource: func(ctx context.Context, source string, ids []string) ([]string, error) {
+		if s.deleteEntered != nil {
+			s.deleteOnce.Do(func() { close(s.deleteEntered) })
+		}
+		return s.mem.DeleteInboxSource(ctx, source, ids)
+	}}
 }
 
 // A start read that breaks off midway takes in nothing (the rows decoded before it are dropped) and is read again the
@@ -72,27 +65,37 @@ func (s inboxCutStore) InboxItems(ctx context.Context, doneSince time.Time, each
 func TestInboxLoadBrokenMidwayTakesNothing(t *testing.T) {
 	st := newInboxMemStore()
 	st.rows["a"], st.rows["b"] = []byte(`{"id":"a","source":"mail"}`), []byte(`{"id":"b","source":"mail"}`)
-	h := New(Options{Hub: newFakeHub().withMachine(), Store: func() Store { return inboxCutStore{st} }, Logf: t.Logf})
+	// The store's start read breaks off after the first row.
+	cut := &inboxOver{inboxMemStore: st, inboxItems: func(ctx context.Context, doneSince time.Time, each func(raw []byte) error) error {
+		n := 0
+		return st.InboxItems(ctx, doneSince, func(raw []byte) error {
+			if n++; n > 1 {
+				return errMuteStoreDown
+			}
+			return each(raw)
+		})
+	}}
+	h := New(Options{Hub: newFakeHub().withMachine(), Store: func() Store { return cut }, Logf: t.Logf})
 	if err := h.inboxReady(context.Background()); !errors.Is(err, errInboxUnavailable) || h.inbox.loaded.Load() || len(h.inbox.items) != 0 {
 		t.Fatalf("a read broken after one row: %v, loaded %v, %d items in memory", err, h.inbox.loaded.Load(), len(h.inbox.items))
 	}
 }
 
-func (s *inboxOrderStore) hasRow(id string) bool {
-	s.imu.Lock()
-	defer s.imu.Unlock()
-	_, ok := s.rows[id]
+func (s *inboxOrder) hasRow(id string) bool {
+	s.mem.imu.Lock()
+	defer s.mem.imu.Unlock()
+	_, ok := s.mem.rows[id]
 	return ok
 }
 
 func TestInboxPersistenceKeepsLatestState(t *testing.T) {
-	s := &inboxOrderStore{
-		inboxMemStore: newInboxMemStore(),
-		firstEntered:  make(chan struct{}),
-		releaseFirst:  make(chan struct{}),
-		secondSaved:   make(chan struct{}),
+	s := &inboxOrder{
+		mem:          newInboxMemStore(),
+		firstEntered: make(chan struct{}),
+		releaseFirst: make(chan struct{}),
+		secondSaved:  make(chan struct{}),
 	}
-	h := New(Options{Hub: newFakeHub().withMachine(), Store: func() Store { return s }, Logf: t.Logf})
+	h := New(Options{Hub: newFakeHub().withMachine(), Store: func() Store { return s.store() }, Logf: t.Logf})
 	if err := h.inboxReady(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +148,7 @@ func TestInboxPersistenceKeepsLatestState(t *testing.T) {
 	if stored.DoneAt != nil || stored.DoneBy != "" || done != nil {
 		t.Fatalf("the completed save overwrote undo: %+v, done column %v", stored, done)
 	}
-	restarted := New(Options{Hub: newFakeHub().withMachine(), Store: func() Store { return s }, Logf: t.Logf})
+	restarted := New(Options{Hub: newFakeHub().withMachine(), Store: func() Store { return s.store() }, Logf: t.Logf})
 	if err := restarted.inboxReady(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -156,14 +159,14 @@ func TestInboxPersistenceKeepsLatestState(t *testing.T) {
 }
 
 func TestInboxForgetSerializesWithPersistence(t *testing.T) {
-	s := &inboxOrderStore{
-		inboxMemStore: newInboxMemStore(),
+	s := &inboxOrder{
+		mem:           newInboxMemStore(),
 		firstEntered:  make(chan struct{}),
 		releaseFirst:  make(chan struct{}),
 		secondSaved:   make(chan struct{}),
 		deleteEntered: make(chan struct{}),
 	}
-	h := New(Options{Hub: newFakeHub().withMachine(), Store: func() Store { return s }, Logf: t.Logf})
+	h := New(Options{Hub: newFakeHub().withMachine(), Store: func() Store { return s.store() }, Logf: t.Logf})
 	if err := h.inboxReady(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -215,29 +218,23 @@ func TestInboxForgetSerializesWithPersistence(t *testing.T) {
 	}
 }
 
-// inboxForgetStore fails deletes on demand, then recovers, so a forget can be retried.
-type inboxForgetStore struct {
-	*inboxMemStore
-	deleteFail error
-	calls      atomic.Int32
-}
-
-func (s *inboxForgetStore) DeleteInboxSource(ctx context.Context, source string, ids []string) ([]string, error) {
-	s.calls.Add(1)
-	if s.deleteFail != nil {
-		return nil, s.deleteFail
-	}
-	return s.inboxMemStore.DeleteInboxSource(ctx, source, ids)
-}
-
 // InboxForget deletes the rows before dropping items from memory: a failed delete keeps everything in place, and the
 // contracted retry finishes the deletion instead of reporting success with the rows still stored.
 func TestInboxForgetPersistsBeforeMemoryDelete(t *testing.T) {
-	st := &inboxForgetStore{inboxMemStore: newInboxMemStore(), deleteFail: errMuteStoreDown}
+	// The store fails deletes while deleteFail is set, then recovers, so a forget can be retried.
+	st, deleteFail := newInboxMemStore(), errMuteStoreDown
+	var calls atomic.Int32
+	forget := &inboxOver{inboxMemStore: st, deleteInboxSource: func(ctx context.Context, source string, ids []string) ([]string, error) {
+		calls.Add(1)
+		if deleteFail != nil {
+			return nil, deleteFail
+		}
+		return st.DeleteInboxSource(ctx, source, ids)
+	}}
 	f := newFakeHub().withMachine()
 	in := newFakeInbox()
 	f.inbox = in
-	h := New(Options{Hub: f, Store: func() Store { return st }, Logf: t.Logf})
+	h := New(Options{Hub: f, Store: func() Store { return forget }, Logf: t.Logf})
 	if err := h.inboxReady(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +246,7 @@ func TestInboxForgetPersistsBeforeMemoryDelete(t *testing.T) {
 	for _, it := range items {
 		h.inbox.items[it.ID] = it
 		raw, _ := json.Marshal(it)
-		if err := st.PutInboxItem(context.Background(), it.ID, raw, it.UpdatedAt, nil); err != nil {
+		if err := forget.PutInboxItem(context.Background(), it.ID, raw, it.UpdatedAt, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -275,7 +272,7 @@ func TestInboxForgetPersistsBeforeMemoryDelete(t *testing.T) {
 		t.Fatalf("a failed forget told the apps %d times, want 0", pushes)
 	}
 
-	st.deleteFail = nil
+	deleteFail = nil
 	if n, err := h.InboxForget(context.Background(), "mail"); err != nil || n != 2 {
 		t.Fatalf("retry: n=%d err=%v", n, err)
 	}
@@ -291,14 +288,14 @@ func TestInboxForgetPersistsBeforeMemoryDelete(t *testing.T) {
 	if pushes := in.pushes(); pushes != 1 {
 		t.Fatalf("the successful forget told the apps %d times, want 1", pushes)
 	}
-	if st.calls.Load() != 2 {
-		t.Fatalf("the store saw %d delete calls, want 2", st.calls.Load())
+	if calls.Load() != 2 {
+		t.Fatalf("the store saw %d delete calls, want 2", calls.Load())
 	}
 }
 
 func TestSaveInboxSkipsForgottenItem(t *testing.T) {
-	s := &inboxOrderStore{inboxMemStore: newInboxMemStore()}
-	h := New(Options{Hub: newFakeHub().withMachine(), Store: func() Store { return s }, Logf: t.Logf})
+	s := &inboxOrder{mem: newInboxMemStore()}
+	h := New(Options{Hub: newFakeHub().withMachine(), Store: func() Store { return s.store() }, Logf: t.Logf})
 	if err := h.inboxReady(context.Background()); err != nil {
 		t.Fatal(err)
 	}

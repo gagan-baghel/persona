@@ -107,15 +107,30 @@ func ActivityError() Activity { return Activity{activity: 7} }
 // ActivityNeedsYou is waiting on the owner.
 func ActivityNeedsYou() Activity { return Activity{activity: 8} }
 
-// NeedsYou records whether the session qualifies for the Needs you tier (counted, error phase, or unmuted awaits reply).
-// The zero NeedsYou is none; Build refuses it.
+// NeedsYou records whether the session waits on the owner (a counted Needs you row, or an unmuted awaits reply). A
+// session stopped on an error or a restart is not one: Rank lets it into the Needs you tier only while the stop is
+// fresh (freshStop). The zero NeedsYou is none; Build refuses it.
 type NeedsYou struct{ needsYou uint8 }
 
-// NeedsYouNo means the session does not belong in the Needs you tier.
+// NeedsYouNo means the session does not wait on the owner.
 func NeedsYouNo() NeedsYou { return NeedsYou{needsYou: 1} }
 
-// NeedsYouYes means the session belongs in the Needs you tier.
+// NeedsYouYes means the session waits on the owner.
 func NeedsYouYes() NeedsYou { return NeedsYou{needsYou: 2} }
+
+// Delegation records whose work a session is: the owner's own, a task Persona supervises on the owner's behalf,
+// or work started with an external credential. The zero Delegation is none; Build refuses it.
+type Delegation struct{ delegation uint8 }
+
+// DelegationOwn is the owner's own session.
+func DelegationOwn() Delegation { return Delegation{delegation: 1} }
+
+// DelegationSupervised is a session Persona supervises for the owner: its stops go to its supervisor, and it ranks
+// after the owner's own sessions in Focused.
+func DelegationSupervised() Delegation { return Delegation{delegation: 2} }
+
+// DelegationExternal is a session started by an extension or a scoped token.
+func DelegationExternal() Delegation { return Delegation{delegation: 3} }
 
 // Quiet records whether the session is marked as a quiet background task. The zero Quiet is none; Build refuses it.
 type Quiet struct{ quiet uint8 }

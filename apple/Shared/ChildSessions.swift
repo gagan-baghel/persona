@@ -516,14 +516,6 @@ struct FetchHint: Equatable {
         return nil
     }
 
-    /// Unobserved lookup across all held children (safe from actions and non-UI code, P5).
-    func rowNow(_ key: SessionKey) -> Session? {
-        for rows in heldNow.values {
-            if let found = rows.first(where: { $0.key == key }) { return found }
-        }
-        return nil
-    }
-
     func hold(_ child: Session) {
         guard let parent = ChildSessions.parentKey(child) ?? (child.isSubagent == true ? ChildSessions.directParentKey(child) : nil) else { return }
         put(parent, ChildSessions.merge(held: heldNow[parent] ?? [], changes: [child], removals: [], baseline: false))

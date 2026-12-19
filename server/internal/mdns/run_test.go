@@ -129,10 +129,7 @@ func (lr *liveRun) halt(t *testing.T, what string) time.Duration {
 	return time.Since(start)
 }
 
-// TestLive runs a real advertiser and real browsers on this machine's interfaces. It sends a few mDNS packets on the
-// LAN, so it only runs with PERSONA_MDNS_LIVE=1. It checks: announcements reach a browser that was already running,
-// a browser started later finds the instance through its query and the answer, a legacy unicast query gets a
-// unicast reply, and stopping the advertiser sends a goodbye.
+// Set PERSONA_MDNS_LIVE=1 to exercise multicast announcements, legacy replies and goodbyes on real interfaces.
 func TestLive(t *testing.T) {
 	if os.Getenv("PERSONA_MDNS_LIVE") != "1" {
 		t.Skip("set PERSONA_MDNS_LIVE=1 to send real mDNS packets on this machine's interfaces")
@@ -150,9 +147,7 @@ func TestLive(t *testing.T) {
 	e := early.await(t, "announcement", 10*time.Second, live)
 	t.Logf("announcement: found after %v: host %s, port %d, %d addresses, TXT %v, TTL %v",
 		time.Since(start).Round(time.Millisecond), e.Host, e.Port, len(e.Addrs), e.TXT, e.TTL)
-	if e.Port != 18443 || e.TXT["hub_id"] != inst || e.TXT["v"] != "test" {
-		t.Errorf("entry = %+v", e)
-	}
+	checkf(t, e.Port == 18443 && e.TXT["hub_id"] == inst && e.TXT["v"] == "test", "entry = %+v", e)
 
 	// After both announcements (1 s apart), a new browser can only learn about the instance by asking.
 	time.Sleep(time.Until(start.Add(1500 * time.Millisecond)))

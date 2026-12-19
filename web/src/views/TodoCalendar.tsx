@@ -1,17 +1,21 @@
 // The to-dos as a calendar (#2029, docs/assistant/todos.md "Calendar"): a day, a week, a month or a year of those with a
 // due date, drawn as the iPhone's after Apple's Calendar (#18857): a to-do is one line with its tick (a click marks it
-// done, or open again, with Undo), red once overdue, faded once done. Clicking one opens it, clicking the empty axis
-// makes a new one due there; those without a due date are counted under it, a click from the list. The page (Todos.tsx)
-// keeps the mode and the day in the address. A to-do can be dragged to another time or day (#2045, useDrag below),
+// done, or open again, with Undo), red once overdue, faded once done. On the day and the week every to-do is in sight
+// (#27121): each its own line in its hour, an hour as tall as its lines, a run of empty hours one thin band that opens.
+// Clicking one opens it, clicking the empty axis makes a new one due there; those without a due date are counted under
+// it, a click from the list. PersonalCalendarView keeps the mode and the day in the address.
+// A to-do can be dragged to another time or day (#2045, useDrag below),
 // saved at once. What goes where: lib/todo-calendar.ts; the lines and the popover: TodoCalendarParts.tsx; the month and
 // the year: TodoCalendarMonth.tsx.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from "react";
 import { currentLanguage, t } from "../i18n";
-import { repoGatePRLook } from "../features/todos/repo-gate";
-import { useTodoPreference } from "../features/todos/preferences";
+import { useTodoPreference } from "../features/tasks/todo-preferences";
 import { lunarDay } from "../lib/calendar-lunar";
 import {
+  AXIS,
   MORNING,
+  axisMinutes,
+  axisY,
   calendarDays,
   calendarEntries,
   calendarHeading,
@@ -21,10 +25,9 @@ import {
   dropPatch,
   entriesOn,
   firstHour,
-  fitDay,
-  foldRows,
   minutesInto,
   movedTodo,
+  planAxis,
   sameDay,
   slotAt,
   startOfDay,
@@ -33,6 +36,8 @@ import {
   weekdayNames,
   weekendDays,
   weekStartDay,
+  type AxisPlan,
+  type AxisSegment,
   type CalendarDrop,
   type CalendarEntry,
   type CalendarMode,
@@ -47,17 +52,20 @@ import { Menu, cx, useMenu, useNow, type MenuItem } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { Segmented } from "./assistant/parts";
 import { DayFigure, Month, Year, type MonthStyle } from "./TodoCalendarMonth";
-import { AxisLine, EntryLine, FoldPopover, clock, formatMonthDay, type DragStart, type TickEntry } from "./TodoCalendarParts";
+import { AxisLine, EntryLine, FoldPopover, MorePill, clock, formatMonthDay, type DragStart, type TickEntry } from "./TodoCalendarParts";
 
-/** An hour on the axis, in px: a to-do's line (ROW px high) takes half of one. */
-const HOUR = 48;
-const ROW = HOUR / 2;
-const ROW_MINUTES = (ROW / HOUR) * 60;
 const GUTTER = 60;
 /** Room the axis opens with above its first hour: that hour's label sits across its line and would be cut. */
-const LABEL_ROOM = HOUR / 4;
-/** Lines a day's All day row shows: its to-dos, or one fewer and "N more". */
-const ALL_DAY_LINES = 2;
+const LABEL_ROOM = 12;
+/** An hour's label is left out this close to the moment's capsule, in px. */
+const NOW_ROOM = 16;
+/** Lines a day's All day row shows (#27121): its to-dos, or one fewer and "N more to-dos"; the day's in two columns
+ * where there is room. */
+const ALL_DAY_LINES = { day: 6, week: 3 } as const;
+/** A dragged to-do held this long over a band of empty hours opens it, in ms. */
+const BAND_HOLD_MS = 500;
+/** A band of empty hours: hatched, so it reads as hours pressed together. */
+const BAND_LOOK = "repeating-linear-gradient(135deg, color-mix(in srgb, var(--ink-3) 14%, transparent) 0 1px, transparent 1px 7px)";
 
 /** A touch drags after this long held still (before it, a swipe scrolls and turns pages); a mouse after MOVE_SLOP px. */
 const HOLD_MS = 350;
@@ -78,11 +86,12 @@ export interface CalendarSlot {
   at?: number;
 }
 
-/** The to-dos folded into one line, listed in a popover under it (FoldPopover). */
+/** A day of the month's to-dos, listed in a popover under its "N more to-dos" (FoldPopover). */
 interface Fold {
   anchor: HTMLElement;
   title: string;
   ids: string[];
+  day: number;
 }
 
 /** A day's head over the axis: its weekday, its figure (today's red disc) and the Chinese calendar's day. */
@@ -106,53 +115,86 @@ function DayHead({ day, name, now, weekend, lunar, onPick }: { day: number; name
   );
 }
 
-/** A day or a week on a time axis: the days' heads, the All day row (two lines a day, else one and "N more"), then the
- * hours, each to-do a line at its due moment, those that would overlap folded into the first ("and N more", a click
- * lists them). The moment is a red line on today with its time in a red capsule, faint across the week's other days.
- * Clicking the empty axis offers a new to-do due there. */
+/** Hours from `from` to `to` (exclusive), as a set. */
+const hoursOf = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => from + i);
+
+/** A day or a week on a time axis (#27121): the days' heads, the All day row (the day's six to-dos in two columns where
+ * there is room, the week's three a day, past that "N more to-dos", which shows the row whole), then the hours. Every
+ * timed to-do is a line of its own in its hour, the day's with its time at the end; an hour is as tall as the most lines
+ * a day shown has in it, and past six it shows five and "N more to-dos", which opens the hour. A run of hours with
+ * nothing due is one thin hatched band, opened by a click (or a to-do dragged and held over it). The moment is a red
+ * line on today with its time in a red capsule, faint across the week's other days, between the to-dos of its hour
+ * due before it and after it. Clicking the empty axis offers a new to-do due there. */
 function Axis({
   days,
   entries,
   now,
   weekend,
   lunar,
+  wide,
   selectedId,
   onOpen,
   onTick,
   onAdd,
   onPickDay,
-  onFold,
   drag,
   onDrag,
+  planRef,
 }: {
   days: number[];
   entries: CalendarEntry[];
   now: number;
   weekend: readonly number[];
   lunar: boolean;
+  /** Room for the day's All day row in two columns. */
+  wide: boolean;
   selectedId?: string;
   onOpen: (id: string) => void;
   onTick?: TickEntry;
   onAdd: (slot: CalendarSlot) => void;
   onPickDay: (day: number) => void;
-  onFold: (fold: Fold) => void;
   drag: Dragging | null;
   onDrag?: DragStart;
+  /** Where the axis is laid out now, for a drag to read. */
+  planRef: MutableRefObject<AxisPlan | null>;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const names = weekdayNames(new Date(days[0]).getDay(), false);
-  const timed = entries.filter((e) => !e.allDay);
-  const today = days.find((d) => sameDay(d, now));
+  const timed = useMemo(() => entries.filter((e) => !e.allDay), [entries]);
   const isWeekend = (d: number) => days.length > 1 && weekend.includes(new Date(d).getDay());
-  // Open where the day's to-dos and the moment are in sight; again whenever the days change.
-  const start = firstHour(days, timed, now);
+  const single = days.length === 1;
+  // hours opened from a band, hours showing all their lines, the All day row whole: until the days change (the page
+  // keys the axis by them)
+  const [open, setOpen] = useState<ReadonlySet<number>>(() => new Set());
+  const [full, setFull] = useState<ReadonlySet<number>>(() => new Set());
+  const [allDayWhole, setAllDayWhole] = useState(false);
+  const plan = useMemo(() => planAxis(days, timed, now, { open, full }), [days, timed, now, open, full]);
   useLayoutEffect(() => {
-    if (scroller.current) scroller.current.scrollTop = Math.max(0, start * HOUR - LABEL_ROOM);
+    planRef.current = plan;
+  });
+  const openBand = useCallback((seg: Pick<AxisSegment, "from" | "to">) => setOpen((o) => new Set([...o, ...hoursOf(seg.from, seg.to)])), []);
+  // Open where the day's to-dos and the moment are in sight; again whenever the days change, and once their to-dos come.
+  const start = firstHour(days, timed, now);
+  const shownTimed = timed.some((e) => days.some((d) => sameDay(e.start, d)));
+  useLayoutEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = Math.max(0, axisY(plan, start * 60) - LABEL_ROOM);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [days[0], days.length]);
+  }, [days[0], days.length, shownTimed]);
+  // a dragged to-do held over a band opens it
+  const dropDay = drag?.drop?.at !== undefined ? days.find((d) => sameDay(d, drag.drop!.day)) : undefined;
+  const dropMinutes = dropDay !== undefined && drag?.drop?.at !== undefined ? minutesInto(drag.drop.at, dropDay) : undefined;
+  const under = dropMinutes === undefined ? undefined : plan.segments.find((g) => g.band && dropMinutes >= g.from * 60 && dropMinutes < g.to * 60);
+  const underKey = under ? `${under.from}-${under.to}` : "";
+  useEffect(() => {
+    if (!underKey) return;
+    const [from, to] = underKey.split("-").map(Number);
+    const timer = setTimeout(() => openBand({ from, to }), BAND_HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [underKey, openBand]);
   const cols = { gridTemplateColumns: `${GUTTER}px repeat(${days.length}, minmax(0, 1fr))` };
-  // the moment's height on the clock: on today's column, and faint across the week's other days
-  const nowY = today !== undefined ? (minutesInto(now, today) / 60) * HOUR : undefined;
+  const nowY = plan.now;
+  const hourName = (h: number) => clock(new Date(2023, 0, 1, h).getTime());
+  const allDayLines = single ? ALL_DAY_LINES.day : ALL_DAY_LINES.week;
 
   return (
     <div className="flex h-full flex-col" data-testid="todo-calendar-axis">
@@ -162,13 +204,14 @@ function Axis({
           <DayHead key={d} day={d} name={names[i]} now={now} weekend={isWeekend(d)} lunar={lunar} onPick={days.length > 1 ? () => onPickDay(d) : undefined} />
         ))}
       </div>
-      <div className="grid shrink-0 border-b border-line-strong" style={cols}>
+      <div className={cx("grid shrink-0 border-b border-line-strong", allDayWhole && "max-h-[40vh] overflow-y-auto")} style={cols}>
         <span className="pt-1.5 pr-2 text-right text-submeta text-ink-3">{t("todos.calendar_all_day")}</span>
         {days.map((d) => {
           const target = drag?.drop && drag.drop.at === undefined && sameDay(drag.drop.day, d);
           const dayLabel = formatMonthDay(d);
           const allDay = entriesOn(d, entries).filter((e) => e.allDay);
-          const fit = fitDay(allDay, ALL_DAY_LINES);
+          const fits = allDayWhole || allDay.length <= allDayLines;
+          const shown = fits ? allDay : allDay.slice(0, allDayLines - 1);
           return (
             <div
               key={d}
@@ -185,27 +228,19 @@ function Axis({
                 onAdd({ day: d });
               }}
               className={cx(
-                "flex min-h-7 min-w-0 cursor-cell flex-col gap-px border-l border-line p-1 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent",
+                "min-h-7 min-w-0 cursor-cell gap-px border-l border-line p-1 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent",
+                single && wide ? "grid grid-cols-2 content-start gap-x-2" : "flex flex-col",
                 isWeekend(d) && "bg-inset",
                 target && "bg-accent/10",
               )}
             >
-              {fit.shown.map((e) => (
+              {shown.map((e) => (
                 <EntryLine key={e.id} e={e} onOpen={onOpen} onTick={onTick} onDrag={onDrag} moving={drag?.entry.id === e.id} />
               ))}
-              {fit.more > 0 && (
-                <button
-                  type="button"
-                  data-testid="todo-calendar-more"
-                  aria-haspopup="dialog"
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    onFold({ anchor: ev.currentTarget, title: `${formatMonthDay(d)} · ${t("todos.calendar_all_day")}`, ids: allDay.map((e) => e.id) });
-                  }}
-                  className="truncate rounded-chip px-1 text-left text-submeta text-ink-3 hover:bg-hover hover:text-ink"
-                >
-                  {t("todos.calendar_more", { count: fit.more })}
-                </button>
+              {!fits && (
+                <span className="flex h-5 items-center px-1">
+                  <MorePill hidden={allDay.slice(shown.length)} onShow={() => setAllDayWhole(true)} />
+                </span>
               )}
               {target && <EntryLine e={drag.entry} onOpen={() => {}} ghost />}
             </div>
@@ -213,14 +248,30 @@ function Axis({
         })}
       </div>
       <div ref={scroller} data-drop-scroll className="relative min-h-0 flex-1 overflow-y-auto">
-        <div className="relative grid" style={{ ...cols, height: 24 * HOUR }}>
+        <div className="relative grid" style={{ ...cols, height: plan.height }}>
           <div className="relative">
-            {Array.from({ length: 23 }, (_, i) => i + 1)
-              .filter((h) => nowY === undefined || Math.abs(h * HOUR - nowY) > HOUR / 3)
-              .map((h) => (
-                <span key={h} className="absolute right-2 -translate-y-1/2 text-submeta whitespace-nowrap text-ink-3 tabular-nums" style={{ top: h * HOUR }}>
-                  {clock(new Date(2023, 0, 1, h).getTime())}
+            {plan.segments
+              .filter((g) => g.top > 0 && (nowY === undefined || Math.abs(g.top - nowY) > NOW_ROOM))
+              .map((g) => (
+                <span key={g.from} className="pointer-events-none absolute right-2 -translate-y-1/2 text-submeta whitespace-nowrap text-ink-3 tabular-nums" style={{ top: g.top }}>
+                  {hourName(g.from)}
                 </span>
+              ))}
+            {plan.segments
+              .filter((g) => g.band)
+              .map((g) => (
+                <button
+                  key={`band-${g.from}`}
+                  type="button"
+                  data-testid="todo-calendar-band"
+                  data-from={g.from}
+                  data-to={g.to}
+                  aria-label={t("todos.calendar_show_hours", { from: hourName(g.from), to: hourName(g.to % 24) })}
+                  title={t("todos.calendar_show_hours", { from: hourName(g.from), to: hourName(g.to % 24) })}
+                  onClick={() => openBand(g)}
+                  className="absolute inset-x-0 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                  style={{ top: g.top + 1, height: g.height - 1 }}
+                />
               ))}
             {nowY !== undefined && (
               <span data-testid="todo-calendar-now-time" className="absolute right-1 z-10 -translate-y-1/2 rounded-full bg-danger-fill px-1.5 text-submeta font-semibold whitespace-nowrap text-white tabular-nums" style={{ top: nowY }}>
@@ -228,8 +279,9 @@ function Axis({
               </span>
             )}
           </div>
-          {days.map((d) => {
+          {days.map((d, i) => {
             const dayLabel = formatMonthDay(d);
+            const column = plan.columns[i];
             return (
               <div
                 key={d}
@@ -240,10 +292,9 @@ function Axis({
                 data-drop="axis"
                 data-day={d}
                 className={cx("relative cursor-cell border-l border-line focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent", isWeekend(d) && "bg-inset")}
-                style={{ backgroundImage: `repeating-linear-gradient(to bottom, var(--line) 0 1px, transparent 1px ${HOUR}px)` }}
                 onClick={(ev) => {
                   const box = ev.currentTarget.getBoundingClientRect();
-                  onAdd({ day: d, at: slotAt(d, ((ev.clientY - box.top) / HOUR) * 60) });
+                  onAdd({ day: d, at: slotAt(d, axisMinutes(plan, ev.clientY - box.top)) });
                 }}
                 onKeyDown={(ev) => {
                   if (ev.target !== ev.currentTarget || (ev.key !== "Enter" && ev.key !== " ")) return;
@@ -251,28 +302,48 @@ function Axis({
                   onAdd({ day: d, at: slotAt(d, MORNING * 60) });
                 }}
               >
-                {foldRows(entriesOn(d, timed), ROW_MINUTES).map(({ entry: e, folded }) => (
+                {plan.segments.map((g) => (
+                  <div key={g.from} aria-hidden className="pointer-events-none absolute inset-x-0 h-px bg-line" style={{ top: g.top }} />
+                ))}
+                {plan.segments
+                  .filter((g) => g.band)
+                  .map((g) => (
+                    <div
+                      key={`band-${g.from}`}
+                      aria-hidden
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        openBand(g);
+                      }}
+                      className="absolute inset-x-0 cursor-pointer hover:bg-hover"
+                      style={{ top: g.top + 1, height: g.height - 1, backgroundImage: BAND_LOOK }}
+                    />
+                  ))}
+                {column.lines.map(({ entry: e, top }) => (
                   <AxisLine
                     key={e.id}
                     e={e}
-                    more={folded.length - 1}
-                    folded={folded}
-                    top={(minutesInto(e.start, d) / 60) * HOUR + 1}
-                    height={ROW - 2}
+                    time={single}
+                    top={top}
+                    height={AXIS.line}
                     onOpen={onOpen}
                     onTick={onTick}
-                    onFold={(anchor) => onFold({ anchor, title: `${formatMonthDay(d)} ${clock(e.start)}`, ids: folded.map((f) => f.id) })}
                     onDrag={onDrag}
-                    selected={folded.some((f) => f.todoId === selectedId)}
+                    selected={e.todoId === selectedId}
                     moving={drag?.entry.id === e.id}
                   />
                 ))}
-                {drag?.drop?.at !== undefined && sameDay(drag.drop.day, d) && <DropLine e={drag.entry} at={drag.drop.at} day={d} />}
+                {column.more.map((m) => (
+                  <div key={`more-${m.hour}`} className="absolute flex items-center px-1.5" style={{ top: m.top, height: AXIS.line, left: 2, right: 2 }}>
+                    <MorePill hidden={m.hidden} onShow={() => setFull((f) => new Set([...f, m.hour]))} />
+                  </div>
+                ))}
+                {drag?.drop?.at !== undefined && sameDay(drag.drop.day, d) && <DropLine e={drag.entry} at={drag.drop.at} top={axisY(plan, minutesInto(drag.drop.at, d))} />}
                 {nowY !== undefined && (
                   <div
                     aria-hidden
                     data-testid={sameDay(d, now) ? "todo-calendar-now" : undefined}
-                    className={cx("pointer-events-none absolute right-0 left-0 -translate-y-1/2 bg-danger-fill", !sameDay(d, now) && "opacity-50")}
+                    className={cx("pointer-events-none absolute right-0 left-0 z-[1] -translate-y-1/2 bg-danger-fill", !sameDay(d, now) && "opacity-50")}
                     style={{ top: nowY, height: sameDay(d, now) ? 1.5 : 1 }}
                   >
                     {sameDay(d, now) && <span className="absolute -left-1 size-2 rounded-full bg-danger-fill" style={{ top: -3.25 }} />}
@@ -287,15 +358,14 @@ function Axis({
   );
 }
 
-/** Where a dragged to-do would land on the axis, and the time it would be due. */
-function DropLine({ e, at, day }: { e: CalendarEntry; at: number; day: number }) {
-  const top = (minutesInto(at, day) / 60) * HOUR;
+/** Where a dragged to-do would land on the axis (`top` px down it), and the time it would be due. */
+function DropLine({ e, at, top }: { e: CalendarEntry; at: number; top: number }) {
   return (
     <div
       data-testid="todo-calendar-drop"
       aria-hidden
       className="pointer-events-none absolute z-10 flex items-center gap-1.5 rounded-chip bg-surface px-1.5 text-submeta shadow-card ring-2 ring-accent"
-      style={{ top: top + 1, height: ROW - 2, left: 2, right: 2 }}
+      style={{ top, height: AXIS.line, left: 2, right: 2 }}
     >
       <span className="min-w-0 truncate text-ink">{e.title}</span>
       <span className="flex-1" />
@@ -313,14 +383,15 @@ interface Dragging {
 }
 
 /** Where entry would land with the pointer at x, y: on an axis column its top edge `grab` px above the pointer (it
- * stays where it was picked up), on a day's All day row all day, on a day of the month at the same time. */
-function dropAt(entry: CalendarEntry, x: number, y: number, grab: number): CalendarDrop | undefined {
+ * stays where it was picked up), the time there as the axis is laid out (`minutesAt`); on a day's All day row all day;
+ * on a day of the month at the same time. */
+function dropAt(entry: CalendarEntry, x: number, y: number, grab: number, minutesAt: (y: number) => number): CalendarDrop | undefined {
   const el = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-drop]");
   const day = Number(el?.dataset.day);
   if (!el || !Number.isFinite(day)) return undefined;
   switch (el.dataset.drop) {
     case "axis":
-      return dropOnAxis(day, ((y - grab - el.getBoundingClientRect().top) / HOUR) * 60);
+      return dropOnAxis(day, minutesAt(y - grab - el.getBoundingClientRect().top));
     case "all-day":
       return dropOnDay(entry, day, true);
     case "month":
@@ -342,7 +413,7 @@ function swallowNextClick() {
 /** Dragging an entry to another time or day: a mouse once it moves a few px (a click still opens the to-do), a touch
  * once it is held still (a swipe still scrolls and turns pages). The axis scrolls when the pointer nears its edge;
  * Escape puts it back; letting go where it can land calls onDrop. */
-function useDrag(root: RefObject<HTMLElement | null>, onDrop: (entry: CalendarEntry, drop: CalendarDrop) => void) {
+function useDrag(root: RefObject<HTMLElement | null>, onDrop: (entry: CalendarEntry, drop: CalendarDrop) => void, plan: RefObject<AxisPlan | null>) {
   const [dragging, setDragging] = useState<Dragging | null>(null);
   const start = useCallback<DragStart>(
     (entry, ev) => {
@@ -385,7 +456,10 @@ function useDrag(root: RefObject<HTMLElement | null>, onDrop: (entry: CalendarEn
           begin();
         }
         scroll(e.clientY);
-        show({ entry, drop: dropAt(entry, e.clientX, e.clientY, grab) });
+        // back where it was picked up, it stays at its own time: on the axis a line stands in its hour's stack, not at
+        // its minute (#27121), so the place under it may say another time
+        const home = Math.hypot(e.clientX - x0, e.clientY - y0) <= MOVE_SLOP;
+        show({ entry, drop: home ? { day: startOfDay(entry.start), at: entry.allDay ? undefined : entry.start } : dropAt(entry, e.clientX, e.clientY, grab, (at) => (plan.current ? axisMinutes(plan.current, at) : 0)) });
       };
       // once held, a touch moves the to-do, not the page
       const still = (e: TouchEvent) => {
@@ -429,7 +503,7 @@ function useDrag(root: RefObject<HTMLElement | null>, onDrop: (entry: CalendarEn
       window.addEventListener("touchmove", still, { passive: false });
       window.addEventListener("contextmenu", menu, true);
     },
-    [root, onDrop],
+    [root, onDrop, plan],
   );
   return { dragging, start };
 }
@@ -440,7 +514,6 @@ export function TodoCalendar({
   mode,
   anchor,
   showDone,
-  todosV2,
   selectedId,
   onMode,
   onAnchor,
@@ -456,7 +529,6 @@ export function TodoCalendar({
   mode: CalendarMode;
   anchor: number;
   showDone: boolean;
-  todosV2?: boolean;
   selectedId?: string;
   onMode: (mode: CalendarMode, day?: number) => void;
   onAnchor: (day: number) => void;
@@ -487,8 +559,8 @@ export function TodoCalendar({
   const [moves, setMoves] = useState<Record<string, DuePatch>>({});
   const shownTodos = useMemo(() => (Object.keys(moves).length ? todos.map((td) => (moves[td.id] ? movedTodo(td, moves[td.id]) : td)) : todos), [todos, moves]);
   const entries = useMemo(
-    () => calendarEntries(shownTodos, { lookup, showDone, from, to, now, repoGateLook: todosV2 ? repoGatePRLook : undefined }),
-    [shownTodos, lookup, showDone, from, to, now, todosV2],
+    () => calendarEntries(shownTodos, { lookup, showDone, from, to, now }),
+    [shownTodos, lookup, showDone, from, to, now],
   );
   const download = () => {
     const hub = getState().mesh.find(h => h.self)?.hub_id || here();
@@ -517,7 +589,8 @@ export function TodoCalendar({
     [todos, onToggleDone],
   );
   const root = useRef<HTMLDivElement>(null);
-  const { dragging, start: startDrag } = useDrag(root, drop);
+  const plan = useRef<AxisPlan | null>(null);
+  const { dragging, start: startDrag } = useDrag(root, drop, plan);
   const onDrag = onMove ? startDrag : undefined;
   const undated = useMemo(() => undatedCount(todos, now), [todos, now]);
   const step = useCallback((n: number) => onAnchor(stepAnchor(anchor, shown, n)), [anchor, shown, onAnchor]);
@@ -547,6 +620,7 @@ export function TodoCalendar({
   const modes: CalendarMode[] = phone ? ["day", "month", "year"] : ["day", "week", "month", "year"];
   const modeName: Record<CalendarMode, string> = { day: t("todos.calendar_day"), week: t("todos.calendar_week"), month: t("todos.calendar_month"), year: t("todos.calendar_year") };
   const heading = calendarHeading(shown, anchor);
+  const axisDays = useMemo(() => (shown === "day" ? [startOfDay(anchor)] : calendarDays("week", anchor, first)), [shown, anchor, first]);
   const styleName: Record<MonthStyle, string> = { stacked: t("todos.calendar_style_stacked"), compact: t("todos.calendar_style_compact") };
   const items: MenuItem[] = [
     {
@@ -613,24 +687,27 @@ export function TodoCalendar({
             onOpen={onOpen}
             onTick={tick}
             onPickDay={(d) => onMode("day", d)}
+            onShowDay={setFold}
             drag={dragging}
             onDrag={onDrag}
           />
         ) : (
           <Axis
-            days={shown === "day" ? [startOfDay(anchor)] : calendarDays("week", anchor, first)}
+            key={`${shown}:${axisDays[0]}`}
+            days={axisDays}
             entries={entries}
             now={now}
             weekend={weekend}
             lunar={lunar}
+            wide={!phone}
             selectedId={selectedId}
             onOpen={onOpen}
             onTick={tick}
             onAdd={onAdd}
             onPickDay={(d) => onMode("day", d)}
-            onFold={setFold}
             drag={dragging}
             onDrag={onDrag}
+            planRef={plan}
           />
         )}
       </div>
@@ -645,7 +722,9 @@ export function TodoCalendar({
           </>
         )}
       </div>
-      {fold && folded.length > 0 && <FoldPopover anchor={fold.anchor} title={fold.title} entries={folded} onOpen={onOpen} onTick={tick} onClose={() => setFold(null)} />}
+      {fold && folded.length > 0 && (
+        <FoldPopover anchor={fold.anchor} title={fold.title} entries={folded} onOpen={onOpen} onTick={tick} onOpenDay={() => onMode("day", fold.day)} onClose={() => setFold(null)} />
+      )}
     </div>
   );
 }

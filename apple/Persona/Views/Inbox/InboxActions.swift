@@ -8,7 +8,7 @@ import SwiftUI
 struct InboxActionBar: View {
     var item: InboxItem
     var draft: () -> Void
-    var handOff: () -> Void
+    var handOff: (() -> Void)?
     @Environment(\.openURL) private var openURL
     @State private var line: InboxTree?
 
@@ -37,7 +37,7 @@ struct InboxActionBar: View {
                         openURL(url)
                     }
                 }
-                if !item.isAssistantRow { // the row already is the assistant's own chat
+                if let handOff, !item.isAssistantRow { // the row already is the assistant's own chat
                     action(String(localized: "Hand to AI"), symbol: Theme.Icon.handToAI, prominent: false, perform: handOff)
                 }
             }
@@ -102,7 +102,10 @@ struct InboxDraftSheet: View {
     @FocusState private var editing: Bool
     /// The AI twin's proposed status moves the user keeps (all of them to start with).
     @State private var kept: Set<InboxItem.DocChange>?
+    @State private var senderState = OutboundSenderSelectionState()
     private var proposed: [InboxItem.DocChange] { item.agentDraft == nil ? [] : item.agent?.changes ?? [] }
+    private var eligibleSenders: Bool { keptChanges.isEmpty && OutboundSenderRules.isEligibleInboxItem(item) }
+    private var senderTaskKey: String { "\(item.key)|\(eligibleSenders)|\(OutboundSendersCache.shared.revision)" }
 
     var body: some View {
         NavigationStack {
@@ -111,6 +114,13 @@ struct InboxDraftSheet: View {
                     agentNote(a)
                 }
                 if !proposed.isEmpty { changesList }
+                if eligibleSenders {
+                    OutboundSenderPickerView(selection: senderState, style: .card, forApproval: false, busy: loading) {
+                        senderState.select($0)
+                    }
+                    .padding(.horizontal, Theme.Space.l)
+                    .padding(.top, Theme.Space.s)
+                }
                 ZStack(alignment: .topLeading) {
                     TextEditor(text: $text)
                         .focused($editing)
@@ -156,8 +166,11 @@ struct InboxDraftSheet: View {
                     Button { Task { await send() } } label: {
                         Text("Send").lineLimit(1)
                     }
-                    .disabled(loading || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && keptChanges.isEmpty)
+                    .disabled(loading || (eligibleSenders && !senderState.canSend) || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && keptChanges.isEmpty)
                 }
+            }
+            .task(id: senderTaskKey) {
+                await loadSenders()
             }
             .task {
                 guard text.isEmpty else { return }
@@ -246,12 +259,32 @@ struct InboxDraftSheet: View {
     /// Closes at once: the store files the item and sends in the background (a failure puts it back, with this text).
     /// The sheet always closes immediately; when opened from the inbox detail, the detail pops itself only if the
     /// send succeeded — a failure rolls the item back and keeps the draft for another try, so no kick to the list.
+    private func loadSenders() async {
+        let scope = item.key
+        guard eligibleSenders else {
+            senderState.update(scopeKey: scope, options: [], defaultSender: nil, loading: false)
+            return
+        }
+        let api = model.api?.manager(model.itemManager(item.manager))
+        if let hit = OutboundSenderLoader.cachedInbox(api: api, itemID: item.id) {
+            senderState.update(scopeKey: scope, options: hit.options, defaultSender: hit.defaultSender, loading: false)
+            return
+        }
+        let keep = senderState.scopeKey == scope
+        senderState.update(scopeKey: scope, options: keep ? senderState.options : [], defaultSender: keep ? senderState.defaultSender : nil, loading: true)
+        let response = await OutboundSenderLoader.fetchInbox(api: api, itemID: item.id)
+        guard !Task.isCancelled else { return }
+        senderState.update(scopeKey: scope, options: response.options, defaultSender: response.defaultSender, loading: false)
+    }
+
     private func send() async {
+        guard !eligibleSenders || senderState.canSend else { return }
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let it = item, changes = keptChanges
+        let selected = eligibleSenders ? senderState.effectiveSelected : nil
         let onSent = onSent
         Task {
-            if await InboxStore.shared.send(it, text: body, changes: changes) { onSent?() }
+            if await InboxStore.shared.send(it, text: body, changes: changes, selectedSender: selected) { onSent?() }
         }
         dismiss()
     }
@@ -269,10 +302,20 @@ struct InboxHandOffSheet: View {
     let item: InboxItem
     @State private var instruction = ""
     @State private var handOff: InboxHandOffModel
+    #if os(iOS)
+    @FocusState private var instructionFocused: Bool
+    @State private var pickingDestination = false
+
+    private func expand() {
+        instructionFocused = false
+        pickingDestination = true
+    }
+    #else
     /// Where this item's source went last time (#2121): preselected and marked Last time.
     @State private var lastTarget: InboxHandOffModel.Target?
     /// That was an Agent that has ended: the main chat stands in, and the section says so.
     @State private var lastGone = false
+    #endif
     /// New Agent… (#5933): New Agent's page, prefilled with the item and the instructions.
     @State private var newAgent: InboxHandOffModel.NewAgentPrefill?
     /// The Agent that page started, handled once the page has gone (`finishNewAgent`).
@@ -285,6 +328,7 @@ struct InboxHandOffSheet: View {
 
     private static let presets = InboxAsk.allCases.map(\.ask)
 
+    #if !os(iOS)
     /// The latest Agents, and the one this source went to last time even when it is older than those.
     private var agents: [Session] {
         let all = InboxHandOffModel.agents(model.allSessions, limit: .max) { model.machine($0)?.online == true }
@@ -304,11 +348,16 @@ struct InboxHandOffSheet: View {
         }
     }
 
+    #endif
     var body: some View {
         NavigationStack {
             Form {
                 Section("Instructions") {
                     TextField(Self.presets[0], text: $instruction, axis: .vertical).lineLimit(2...6)
+                        #if os(iOS)
+                        .focused($instructionFocused)
+                        .accessibilityIdentifier("handoff-instruction")
+                        #endif
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: Theme.Space.s) {
                             ForEach(Self.presets, id: \.self) { p in
@@ -322,6 +371,14 @@ struct InboxHandOffSheet: View {
                         }
                     }
                 }
+                #if os(iOS)
+                Section {
+                    Button(action: expand) { InboxTargetLabel(handOff: handOff, bar: false) }
+                        .modifier(InboxDestinationDrawer(handOff: handOff, bar: false, showing: $pickingDestination, newAgent: openNewAgent))
+                } header: {
+                    Text("Hand To")
+                }
+                #else
                 Section {
                     Picker("Hand To", selection: pick) {
                         HStack(spacing: Theme.Space.s) {
@@ -356,19 +413,31 @@ struct InboxHandOffSheet: View {
                             .accessibilityIdentifier("handoff-last-gone")
                     }
                 }
+                #endif
                 Section {
                     Toggle("Also Mark as Done", isOn: Binding(get: { handOff.markDone }, set: { handOff.setMarkDone($0) }))
                         .disabled(handOff.sending)
                 }
                 if let error = handOff.error { Text(error).foregroundStyle(Theme.danger).font(Theme.Font.caption) }
             }
+            #if !os(iOS)
             .onAppear {
                 guard let r = memory.resolved(for: item, isListed: { InboxHandOffModel.takes($0, model: model) }) else { return }
                 handOff.target = r.target
                 lastTarget = r.lastTime ? r.target : nil
                 lastGone = r.gone
             }
+            #endif
             .sheet(item: $newAgent, onDismiss: finishNewAgent) { p in
+                #if os(iOS)
+                NewChatView(initialPrompt: p.prompt, contextBlock: p.contextBlock, forwarded: [p.card], forwardedIcon: Theme.Icon.inbox,
+                            nameHint: p.nameHint, onlyGroup: p.group, inboxMachine: handOff.route?.owns, onFirstMessage: { s, message in
+                    handOff.newAgentFirstMessage(message, for: s.key)
+                }) { s in
+                    startedAgent = (s.key, p)
+                    newAgent = nil
+                }
+                #else
                 NewChatView(initialPrompt: p.prompt, contextBlock: p.contextBlock, forwarded: [p.card], forwardedIcon: Theme.Icon.inbox,
                             nameHint: p.nameHint, onlyGroup: p.group, onFirstMessage: { s, message in
                     handOff.newAgentFirstMessage(message, for: s.key)
@@ -376,6 +445,7 @@ struct InboxHandOffSheet: View {
                     startedAgent = (s.key, p)
                     newAgent = nil
                 }
+                #endif
             }
             #if DEBUG
             // `-showHandOffNewAgent YES`: New Agent… picked (screenshots). `-showHandOffNewAgent <machine>/<session>`: then,
@@ -399,7 +469,11 @@ struct InboxHandOffSheet: View {
                     Button { Task { await send() } } label: {
                         if handOff.sending { ProgressView() } else { Text("Send").lineLimit(1) }
                     }
+                    #if os(iOS)
+                    .disabled(!handOff.canSubmit)
+                    #else
                     .disabled(handOff.sending)
+                    #endif
                 }
             }
         }
@@ -409,12 +483,17 @@ struct InboxHandOffSheet: View {
     private func send() async {
         let ask = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard await handOff.send(ask: ask.isEmpty ? Self.presets[0] : ask) else { return }
+        #if os(iOS)
+        handOff.route?.rememberSource(handOff.target)
+        #else
         if let key = InboxHandOffMemory.key(item) { memory.remember(key, target: handOff.target) }
+        #endif
         Haptics.success()
         handOff.open() // the tab changes under the sheet as it slides away
         dismiss()
     }
 
+    #if !os(iOS)
     /// The picker's choice. New Agent… (nil) is never the choice: it opens New Agent's page and leaves the choice as it was.
     private var pick: Binding<InboxHandOffModel.Target?> {
         Binding(get: { handOff.target }, set: { picked in
@@ -439,6 +518,7 @@ struct InboxHandOffSheet: View {
         .accessibilityIdentifier("handoff-new-agent")
     }
 
+    #endif
     /// New Agent's page over this sheet, with the item and the instructions (the first ask when empty). Nothing is sent
     /// before Start there; Cancel comes back here with everything as it was.
     private func openNewAgent() {
@@ -458,7 +538,11 @@ struct InboxHandOffSheet: View {
     /// The Agent New Agent's page started: this source remembers it (not New Agent…), the item is filed when asked, and
     /// the Agent opens.
     private func started(_ key: SessionKey, prefill: InboxHandOffModel.NewAgentPrefill) {
+        #if os(iOS)
+        handOff.route?.rememberSource(.agent(key))
+        #else
         memory.rememberStarted(item, agent: key)
+        #endif
         handOff.started(key, markDone: prefill.markDone)
         Haptics.success()
         handOff.open()

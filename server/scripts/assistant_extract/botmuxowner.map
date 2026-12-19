@@ -1,0 +1,58 @@
+# The BotMux Owner Union ID's mappings (internal/assistant/botmuxowner, #7891): the id the computers' botmux sends
+# speak for when botmux takes actor "owner" (Settings › Agents), kept with the other Agents display settings; its read,
+# the hub-wide read for a manager that is not the default one, node.configure on a new connection and on each change
+# to every computer online, and GET /api/v1/agents/botmux-owner-candidates, the suggestions merged from the computers'
+# bots.json. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set agents_botmux_owner.go -state botmuxOwnerPush \
+#     -field zzbotmuxowner -to internal/assistant/botmuxowner \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/botmuxowner.map rewrite
+# It runs without -tests: the root's three TestBotmuxOwner* tests stay in the root (scripts/ci/server.sh's
+# persona_without_lark step runs the root's tests that match "Bot", and they drive the display settings' PUT and the
+# models' new connection calls), and they are ported by hand (below), so no test-only name is exported by the tool.
+# The rewrite moves the file (git mv), turns s.store(), s.appCall, s.logf and s.handle into the Host's platform.Base
+# and platform.Routes, s.fleetOn, s.machinePending and the Service's devs into Host methods, reads the role with
+# requestrole.Full, makes the pushes' lock (botmuxOwnerPush) the component's, and exports what the rest of the package
+# calls. Then the hand edits, which the move's commit lists:
+# - The generated zzbotmuxowner_wire.go goes, and so does the root's file: agents_display.go, the Agents display
+#   settings the id is kept with, gets the accessor s.botmuxOwner() (the component made on first use through the
+#   Service's atomic pointer and CompareAndSwap, so a Service a test builds as a literal gets one too), the Service
+#   field's type botmuxOwnerRef (declared there, so service.go gains no import), and the adapter botmuxownerHost over
+#   platform.Base and platform.Routes with the Service in a field. The adapter reads the Service's devs, its fleet and
+#   its app calls at each call, never in New: the root's tests set s.devs after New.
+# - service.go: the field botmuxOwnerPush becomes botmuxOwnerComp, the component's pointer.
+# - Host.Nodes is narrowed from the Service's Devices to Nodes, the List and CallNode the component makes. The adapter
+#   returns the Service's devs as it is at each call: nil (a nil Devices converts to a nil Nodes) when the assistant
+#   has no fleet, as each `d := s.devs; if d == nil` before it read.
+# - SettingKey goes back to the component's own agentsBotmuxOwnerKey: the display settings' PUT saves the id through
+#   the component's new Save instead of writing the store under the key itself.
+# - botmuxowner/host.go (the package doc, the layer, the Host, Nodes, Component and New); botmuxowner/hooks.go: the
+#   candidates' type and wait, which only the root's TestBotmuxOwnerCandidates reads, as OwnerCandidate and
+#   OwnerCandidatesWait; the docs of the exported names, and the comments that name the root's agents_display.go,
+#   useHerdrTabName and the models' NodeConnectCalls.
+# - The root's three tests and their fleet fake (ownerDevs, ownerFleet) fold into agents_display_test.go, which has
+#   the same build constraint, and agents_botmux_owner_test.go goes: they reach the component through s.botmuxOwner()
+#   (TestBotmuxOwnerUnionIDOnConnect saves its id with Save rather than under the key), its hooks and the models'
+#   NodeConnectCalls. botmuxowner/agents_botmux_owner_test.go (new) tests the suggestions' merge and route, the read,
+#   the save and the hand-over on a fake Host.
+#
+# What stays in the root, and why: agents_display.go's side described above, and the three tests (above). No debt: the
+# callers (agents_display.go, agents_routes.go, models_wire.go) name the component themselves.
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# The Service members the component reaches through its Host.
+host devs Nodes
+host fleetOn FleetOn
+host machinePending MachinePending
+
+# Root objects: a shared package.
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+
+# The exported names of what the rest of the package uses.
+export agentsBotmuxOwnerKey SettingKey
+export errBotmuxOwnerUnionID ErrUnionID
+export readBotmuxOwner Read
+export botmuxOwnerNodeCall NodeCall
+export syncBotmuxOwnerToNodes SyncToNodes
+export botmuxOwnerRoutes Routes

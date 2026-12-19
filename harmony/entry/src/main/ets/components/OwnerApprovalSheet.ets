@@ -261,12 +261,16 @@ export struct OwnerApprovalSheet {
           SymbolGlyph($r('sys.symbol.checkmark_shield')).fontSize('26vp').fontColor([Colors.secondary])
             .symbolEffect(new HierarchicalSymbolEffect(EffectFillStyle.ITERATIVE), !this.env.reduceMotion)
           Text(tr('owner_approval_unsupported_title'))
-            .fontSize(Tokens.typeHeading)
+            .fontSize(Tokens.typeSize('navTitle', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('navTitle'))
+            .maxFontScale(Tokens.typeMaxScale('navTitle'))
             .fontWeight(600)
             .fontColor(Colors.ink)
             .textAlign(TextAlign.Center)
           Text(tr('owner_approval_unsupported_message'))
-            .fontSize(Tokens.typeSecondary)
+            .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('secondary'))
+            .maxFontScale(Tokens.typeMaxScale('secondary'))
             .fontColor(Colors.secondary)
             .textAlign(TextAlign.Center)
             .constraintSize({ maxWidth: 320 })
@@ -283,35 +287,41 @@ export struct OwnerApprovalSheet {
             Column() {
               Row({ space: Tokens.spaceM }) {
                 Text(tr('owner_approval_reply_toggle'))
-                  .fontSize(Tokens.typeBody)
+                  .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('bodyUi'))
+                  .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+                  .lineHeight(Tokens.typeLineHeightVp('bodyUi', this.env.fontScale, this.env.isCompactSlab))
                   .fontColor(Colors.ink)
                   .layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.config.owner_reply_approval })
-                  .selectedColor(Colors.action)
+                  .selectedColor(Colors.positive)
                   .enabled(!this.saving)
                   .onChange((val: boolean) => { void this.saveSwitch('reply', val); })
                   .id('owner.approval.reply_toggle')
               }
               .width('100%')
               .constraintSize({ minHeight: Tokens.controlTouch })
-              .padding({ left: Tokens.spaceL, right: Tokens.spaceL, top: Tokens.spaceS, bottom: Tokens.spaceS })
+              .padding({ left: Tokens.spaceL, right: Tokens.spaceL, top: Tokens.spaceM, bottom: Tokens.spaceM })
 
               Divider().strokeWidth(Tokens.divider).color(Colors.divider).margin({ left: Tokens.spaceL })
 
               Row({ space: Tokens.spaceM }) {
                 Text(tr('owner_approval_persistent_toggle'))
-                  .fontSize(Tokens.typeBody)
+                  .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('bodyUi'))
+                  .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+                  .lineHeight(Tokens.typeLineHeightVp('bodyUi', this.env.fontScale, this.env.isCompactSlab))
                   .fontColor(Colors.ink)
                   .layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: this.config.persistent_owner_action_cards })
-                  .selectedColor(Colors.action)
+                  .selectedColor(Colors.positive)
                   .enabled(!this.saving)
                   .onChange((val: boolean) => { void this.saveSwitch('persistent', val); })
                   .id('owner.approval.persistent_toggle')
               }
               .width('100%')
               .constraintSize({ minHeight: Tokens.controlTouch })
-              .padding({ left: Tokens.spaceL, right: Tokens.spaceL, top: Tokens.spaceS, bottom: Tokens.spaceS })
+              .padding({ left: Tokens.spaceL, right: Tokens.spaceL, top: Tokens.spaceM, bottom: Tokens.spaceM })
             }
             .width('100%')
             .backgroundColor(Colors.sheetCard)
@@ -325,7 +335,10 @@ export struct OwnerApprovalSheet {
             .clip(true)
 
             Text(tr('owner_approval_toggle_footer'))
-              .fontSize(Tokens.typeCaption)
+              .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .lineHeight(Tokens.typeLineHeightVp('caption', this.env.fontScale, this.env.isCompactSlab))
               .fontColor(Colors.secondary)
               .width('100%')
               .padding({ left: Tokens.spaceXs, right: Tokens.spaceXs })
@@ -347,10 +360,19 @@ export struct OwnerApprovalSheet {
               })
                 .width('100%')
                 .constraintSize({ minHeight: 120 })
-                .fontSize(Tokens.typeBody)
+                .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('bodyUi'))
+                .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+                .placeholderFont({ size: Tokens.cappedFontVp('bodyUi', this.env.fontScale, this.env.isCompactSlab) })
                 .fontColor(Colors.ink)
                 .backgroundColor(Colors.sheetCard)
                 .borderRadius(PhoneStyle.cardRadius)
+                .border({
+                  width: PhoneStyle.surfaceEdgeWidth(0.5),
+                  color: PhoneStyle.cardBorder(this.env.dark),
+                  radius: PhoneStyle.cardRadius
+                })
+                .shadow(PhoneStyle.cardElevation(this.env.dark))
                 .padding(Tokens.spaceM)
                 .enabled(!this.saving)
                 .onChange((val: string) => {
@@ -360,7 +382,10 @@ export struct OwnerApprovalSheet {
                 .id('owner.approval.phrases')
 
               Text(tr('owner_approval_phrases_footer'))
-                .fontSize(Tokens.typeCaption)
+                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .lineHeight(Tokens.typeLineHeightVp('caption', this.env.fontScale, this.env.isCompactSlab))
                 .fontColor(Colors.secondary)
                 .width('100%')
                 .padding({ left: Tokens.spaceXs, right: Tokens.spaceXs })
@@ -369,7 +394,9 @@ export struct OwnerApprovalSheet {
 
             if (this.phrasesValidationError() || this.failureMessage) {
               Text(this.phrasesValidationError() || this.failureMessage)
-                .fontSize(Tokens.typeCaption)
+                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
                 .fontColor(Colors.danger)
                 .width('100%')
                 .padding(Tokens.spaceM)
@@ -383,7 +410,9 @@ export struct OwnerApprovalSheet {
                 Button(tr('discard'), { type: ButtonType.Capsule })
                   .constraintSize({ minWidth: 96, minHeight: Tokens.controlBar })
                   .padding({ left: Tokens.spaceL, right: Tokens.spaceL })
-                  .fontSize(Tokens.typeBody)
+                  .fontSize(Tokens.typeSize('buttonPrimary', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('buttonPrimary'))
+                  .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Colors.secondary)
                   .backgroundColor(Colors.control)
@@ -392,12 +421,24 @@ export struct OwnerApprovalSheet {
                   .id('owner.approval.reset')
               }
               Button(tr('owner_approval_save_phrases'), { type: ButtonType.Capsule })
+                .buttonStyle(!this.saving && this.isPhrasesChanged() && !this.phrasesValidationError() ? ButtonStyleMode.EMPHASIZED : ButtonStyleMode.NORMAL)
                 .layoutWeight(1)
                 .constraintSize({ minHeight: Tokens.controlBar })
-                .fontSize(Tokens.typeBody)
+                .fontSize(Tokens.typeSize('buttonPrimary', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('buttonPrimary'))
+                .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(!this.saving && this.isPhrasesChanged() && !this.phrasesValidationError() ? Colors.onAction : Colors.secondary)
                 .backgroundColor(!this.saving && this.isPhrasesChanged() && !this.phrasesValidationError() ? Colors.action : Colors.control)
+                .border({
+                  width: !this.saving && this.isPhrasesChanged() && !this.phrasesValidationError() ? 0 : Tokens.divider,
+                  color: !this.saving && this.isPhrasesChanged() && !this.phrasesValidationError() ? Color.Transparent : Colors.divider,
+                  radius: Tokens.radiusCapsule
+                })
+                .stateStyles({
+                  normal: { .opacity(1) },
+                  disabled: { .opacity(1) }
+                })
                 .enabled(!this.saving && this.isPhrasesChanged() && !this.phrasesValidationError())
                 .onClick(() => { void this.savePhrases(); })
                 .id('owner.approval.save')
@@ -413,10 +454,15 @@ export struct OwnerApprovalSheet {
       } else {
         Column({ space: Tokens.spaceS }) {
           Text(this.failureMessage || tr('failed'))
-            .fontSize(Tokens.typeSecondary)
+            .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('secondary'))
+            .maxFontScale(Tokens.typeMaxScale('secondary'))
             .fontColor(Colors.danger)
           Button(tr('retry'), { type: ButtonType.Capsule })
             .constraintSize({ minWidth: 96, minHeight: Tokens.controlBar })
+            .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+            .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
             .fontColor(Colors.link)
             .backgroundColor(Colors.needsWash)
             .onClick(() => { void this.loadSettings(); })

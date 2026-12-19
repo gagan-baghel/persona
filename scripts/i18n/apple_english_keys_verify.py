@@ -34,7 +34,7 @@ def verify(base, root=ROOT):
     entries, trees, reordered = 0, 0, 0
     errors = []
     for path in sorted((root / 'apple').rglob('*.xcstrings')):
-        relative = path.relative_to(root)
+        relative = path.relative_to(root).as_posix()  # git's <rev>:<path> and the names below take '/'
         old = json.loads(subprocess.check_output(['git', 'show', f'{base}:{relative}'], cwd=root, text=True))
         new = json.loads(path.read_text())
         for key, entry in old['strings'].items():

@@ -157,7 +157,7 @@ describe("SessionInfoDialog with controlled props", () => {
       renderPermissions,
     });
 
-    expect(rowsOf().Model).toBe("claude-sonnet-4-5");
+    expect(rowsOf()["Answered by"]).toBe("claude-sonnet-4-5");
     expect(rowsOf().Machine).toBe("Workstation");
     expect(rowsOf().Context).toBe("2.4K tokens");
     expect(dialog()?.querySelector('[data-custom-permissions="assist-1"]')).not.toBeNull();
@@ -175,6 +175,19 @@ describe("SessionInfoDialog with controlled props", () => {
     expect(button(t("chat-sessioninfo.copy_resume_command"))).toBeUndefined();
 
     expectNoDefaultSingletons();
+  });
+
+  it("copies the native conversation ID and resume command for an AGY pane", async () => {
+    const uuid = "aaaaaaaa-0000-4000-8000-000000000001";
+    const onCopy = vi.fn();
+    await mount({
+      session: { ...agentSession, agent: "agy", cwd: "", session_id: "agy-w6g-p6", pane_id: "w6g:p6", aliases: [`agy-${uuid}`] },
+      machineName: "Workstation", open: true, onClose: vi.fn(), info: sampleInfo, onCopy,
+    });
+    act(() => button(t("chat-sessioninfo.copy_session_id"))!.click());
+    expect(onCopy).toHaveBeenCalledWith(uuid, "session_id");
+    act(() => button(t("chat-sessioninfo.copy_resume_command"))!.click());
+    expect(onCopy).toHaveBeenCalledWith(`agy --conversation ${uuid}`, "resume_command");
   });
 
   it("renders controlled delegated section, copy resume command, controlled loading, and controlled error states", async () => {
@@ -319,7 +332,7 @@ describe("SessionInfoDialog with controlled props", () => {
       await Promise.resolve();
     });
     await flush();
-    expect(rowsOf().Model).toBe("fresh-model-A3");
+    expect(rowsOf()["Answered by"]).toBe("fresh-model-A3");
     expect(hasSpinner()).toBe(false);
 
     // Close and reopen ABA race: stale in-flight request before close cannot overwrite reopened session.
@@ -341,7 +354,7 @@ describe("SessionInfoDialog with controlled props", () => {
       await Promise.resolve();
     });
     await flush();
-    expect(rowsOf().Model).toBe("reopened-model");
+    expect(rowsOf()["Answered by"]).toBe("reopened-model");
 
     // Sync throw from loadInfo renders error cleanly.
     await renderDialog(agentSession, true, () => {
@@ -371,7 +384,7 @@ describe("SessionInfoDialog default compatibility", () => {
       "/sessions/box-1/assist-1/info",
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
-    expect(rowsOf().Model).toBe("claude-sonnet-4-5");
+    expect(rowsOf()["Answered by"]).toBe("claude-sonnet-4-5");
     expect(mocks.AlwaysPermissions).toHaveBeenCalledWith({ session: "assist-1" });
     expect(mocks.DelegatedHistory).not.toHaveBeenCalled();
 

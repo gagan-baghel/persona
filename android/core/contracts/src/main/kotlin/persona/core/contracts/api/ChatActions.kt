@@ -6,6 +6,7 @@ import persona.core.contracts.ModelPrice
 import persona.core.contracts.QueueEdit
 import persona.core.contracts.Session
 import persona.core.contracts.SessionInfo
+import persona.core.contracts.SessionKey
 
 sealed interface ChatAction {
     data object Interrupt : ChatAction
@@ -34,9 +35,23 @@ sealed interface ChatAction {
 
 sealed interface ChatActionResult {
     data object Done : ChatActionResult
+    /** A `POST …/modes` response that reported how the change was applied (`"now"`, `"restart"`, `"resume"`). */
+    data class ModesDone(val applied: String) : ChatActionResult
     data object Unknown : ChatActionResult
     data class Failed(val reason: CoreText, val cause: Throwable? = null) : ChatActionResult
+
+    companion object {
+        const val APPLIED_NOW = "now"
+        const val APPLIED_RESTART = "restart"
+        const val APPLIED_RESUME = "resume"
+    }
 }
+
+val ChatActionResult.isDone: Boolean
+    get() = this is ChatActionResult.Done || this is ChatActionResult.ModesDone
+
+val ChatActionResult.modesApplied: String?
+    get() = (this as? ChatActionResult.ModesDone)?.applied
 
 /** Scope one instance to the paired hub. Unknown operations must be verified before another of the same kind. */
 interface ChatActions {
@@ -73,6 +88,13 @@ interface ChatActions {
     /** Never send a kept assistant message again (DELETE …/assistant/conversations/{id}/undelivered/{msg}). */
     suspend fun deleteUndelivered(session: Session, messageId: String): Unit =
         throw UnsupportedOperationException("Kept message deletion unavailable")
+
+    /**
+     * Stop running background tasks or monitors holding back a kept assistant message and send it immediately
+     * (POST …/assistant/conversations/{id}/undelivered/{msg}/stop-background-and-send).
+     */
+    suspend fun stopBackgroundAndSendUndelivered(session: Session, messageId: String): Unit =
+        throw UnsupportedOperationException("Stop background tasks and send unavailable")
 
     /**
      * "Branch to new chat" (#2137, POST …/fork): the node copies the conversation up to the end of [atItemId]'s turn (a reply's
@@ -113,6 +135,12 @@ interface ChatActions {
      */
     suspend fun completeRow(session: Session): Session? = null
 
+    /**
+     * Complete row lookup optionally opting into archived Agent rows (`include_archived=1`) with an older-hub `/info`
+     * fallback when the hub omits archived rows from `/api/v1/sessions`.
+     */
+    suspend fun completeRow(session: Session, includeArchived: Boolean): Session? = completeRow(session)
+
     /** Every depth folded under this parent; callers gate on sessions_hierarchy. */
     suspend fun childRows(session: Session): List<Session> = emptyList()
 
@@ -125,6 +153,20 @@ interface ChatActions {
      * info's questions the assistant answered. A hub that keeps the history from this device (403) or has none (404) gives none.
      */
     suspend fun interactionHistory(session: Session): List<persona.core.contracts.InteractionRecord> = emptyList()
+
+    /**
+     * Standing authorizations on the hub/manager owning [session] (`GET /api/v1/assistant/standing-authorizations`),
+     * used by Session Info to inspect scoped Agent communication grants.
+     * Returns null when the route is unavailable (404/405/501) or the device lacks full access (403).
+     */
+    suspend fun standingAuthorizations(session: Session): persona.core.contracts.StandingAuthorizationList? = null
+
+    /**
+     * Revokes one standing authorization (`DELETE /api/v1/assistant/standing-authorizations/{id}`) on the hub/manager
+     * owning [session].
+     */
+    suspend fun revokeStandingAuthorization(session: Session, id: String): Unit =
+        throw UnsupportedOperationException("Standing authorizations unavailable")
 
     /**
      * "Back to the configured model" after a refusal fallback (#2528, POST …/restore-model, no body): the node closes a
@@ -156,6 +198,39 @@ interface ChatActions {
     /** Reconcile an unconfirmed Codex continuation start (`GET /api/v1/ops/{operationId}`). */
     suspend fun codexContinuationOperation(session: Session, operationId: String): AgentStartResult =
         throw UnsupportedOperationException("Codex continuation receipt unavailable")
+
+    /**
+     * Load the conversation's per-question read marks (`GET /api/v1/sessions/{mid}/{sid}/question-reads`,
+     * docs/protocol/protocol.md "Question reads", #18592). Older hubs without the route (HTTP 404/405) return
+     * [QuestionReadsResult.Unsupported]; transient network or server errors throw.
+     */
+    suspend fun questionReads(session: SessionKey): QuestionReadsResult<QuestionReadsSnapshot> =
+        QuestionReadsResult.Unsupported
+
+    /**
+     * Record completed answers as read (`POST /api/v1/sessions/{mid}/{sid}/question-reads`, at most
+     * [QUESTION_READS_MAX_BATCH] ids per request). Older hubs without the route (HTTP 404/405) return
+     * [QuestionReadsResult.Unsupported]; transient network or server errors throw.
+     */
+    suspend fun markQuestionsRead(session: SessionKey, ids: List<String>): QuestionReadsResult<Unit> =
+        QuestionReadsResult.Unsupported
+}
+
+/** Server limits for `POST /api/v1/sessions/{mid}/{sid}/question-reads`. */
+const val QUESTION_READS_MAX_BATCH = 200
+const val QUESTION_READS_MAX_ID_BYTES = 256
+
+/** Per-question read marks loaded from the hub for a conversation. */
+@kotlinx.serialization.Serializable
+data class QuestionReadsSnapshot(
+    val since: String? = null,
+    val ids: List<String> = emptyList(),
+)
+
+/** Outcome of a hub `question-reads` call: either a value or HTTP 404/405 (older hub / unsupported route). */
+sealed interface QuestionReadsResult<out T> {
+    data class Ok<T>(val value: T) : QuestionReadsResult<T>
+    data object Unsupported : QuestionReadsResult<Nothing>
 }
 
 /** What "Rewind to here" restores: the conversation alone, or the files changed after the message too. */

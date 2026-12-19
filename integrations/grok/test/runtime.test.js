@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { createGrokRuntime, isConversationDir } from '../lib/runtime.js'
-import { parseTranscript } from '../lib/map.js'
+import { parseTranscript, parseTsMs } from '../lib/map.js'
 
 const RAW = '11111111-2222-4333-8444-555555555555'
 const ID = `grok-chat-${RAW}`
@@ -802,4 +802,604 @@ test('closed conversations persist in persona-runtime.json and stay closed acros
   await assert.rejects(restarted.driver.send({ session_id: ID, text: 'Reopen?' }), (err) => err.code === 'closed')
   await assert.rejects(restarted.driver.modes({ session_id: ID, permission_mode: 'plan' }), (err) => err.code === 'closed')
   await assert.rejects(restarted.driver.rename({ session_id: ID, title: 'Renamed after close' }), (err) => err.code === 'closed')
+})
+
+test('concurrent session/load calls coalesce into one load and keep replay notifications isolated', async (t) => {
+  const f = await fixture(t)
+  await terminalConversation(f)
+  const pendingLoads = []
+  const baseCall = f.acp.call.bind(f.acp)
+  f.acp.call = async (method, params, timeout) => {
+    if (method !== 'session/load') return baseCall(method, params, timeout)
+    f.acp.calls.push({ method, params })
+    await new Promise((resolve) => pendingLoads.push(resolve))
+    f.acp.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Hello from the terminal' } })
+    f.acp.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Replayed reply' } })
+    return f.acp.config()
+  }
+  const modesCall = f.runtime.driver.modes({ session_id: ID, permission_mode: 'plan' })
+  const sendCall = f.runtime.driver.send({ session_id: ID, text: 'Follow up', client_msg_id: 'concurrent-send' })
+  await until('session/load entered', () => pendingLoads.length >= 1)
+  // Flush microtasks so both callers have reached loaded(s) before the native load resolves.
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+  for (const resolve of pendingLoads.splice(0)) resolve()
+  await Promise.all([modesCall, sendCall])
+  await until('follow-up prompt dispatched', () => f.acp.prompts.length === 1)
+  assert.equal(f.acp.calls.filter((c) => c.method === 'session/load').length, 1)
+  await f.done('Fresh reply')
+  const items = f.runtime.sessions.get(ID).items
+  assert.deepEqual(
+    items.filter((i) => i.kind === 'text').map((i) => [i.role, i.text]),
+    [['user', 'Hello from the terminal'], ['user', 'Follow up'], ['assistant', 'Fresh reply']],
+  )
+})
+
+test('closing a conversation revokes its MCP endpoint and MCP rejects non-object JSON-RPC payloads', async (t) => {
+  const f = await fixture(t)
+  await f.start()
+  const [server] = f.acp.calls.find((c) => c.method === 'session/load').params.mcpServers
+  const headers = Object.fromEntries(server.headers.map((h) => [h.name, h.value]))
+  for (const invalidBody of ['null', '[]', '123', '"hello"']) {
+    const bad = await fetch(server.url, { method: 'POST', headers, body: invalidBody })
+    assert.equal(bad.status, 200)
+    assert.equal((await bad.json()).error?.code, -32600)
+  }
+  await f.node.peer.call('session.close', { session_id: ID })
+  const afterClose = await fetch(server.url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'test_tool', arguments: {} } }),
+  })
+  assert.equal(afterClose.status, 404)
+  assert.equal(f.node.toolCalls.length, 0)
+})
+
+test('quiet completed tool updates emit empty text, tolerate malformed content, and backfill tool_use metadata', () => {
+  const updates = [
+    { sessionUpdate: 'tool_call', toolCallId: 'quiet-undef', rawInput: {} },
+    {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'quiet-undef',
+      status: 'completed',
+      _meta: { 'x.ai/tool': { name: 'write_file' } },
+      rawInput: { path: '/tmp/a.txt' },
+      content: [null, { type: 'text', text: '' }],
+    },
+    { sessionUpdate: 'tool_call', toolCallId: 'quiet-null', title: 'run_terminal_command' },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'quiet-null', status: 'completed', content: 'not-an-array', rawOutput: null },
+  ]
+  const parsed = parseTranscript(updates.map((update) => JSON.stringify({ method: 'session/update', params: { update } })).join('\n'))
+  const uses = parsed.items.filter((i) => i.kind === 'tool_use')
+  const results = parsed.items.filter((i) => i.kind === 'tool_result')
+  assert.equal(uses[0].tool_name, 'Write')
+  assert.deepEqual(uses[0].tool_input, { path: '/tmp/a.txt' })
+  assert.deepEqual(results.map((r) => r.text), ['', ''])
+})
+
+test('concurrent send retries during session/load deduplicate and retry cleanly after a load failure', async (t) => {
+  const f = await fixture(t)
+  await nativeSummary(f)
+  await f.runtime.driver.listSessions()
+  const origCall = f.acp.call.bind(f.acp)
+  let loadAction = 'gate'
+  let releaseLoad
+  let loadStarted = false
+  f.acp.call = async (method, params, timeout) => {
+    if (method === 'session/load') {
+      if (loadAction === 'fail') throw new Error('transient load failure')
+      if (loadAction === 'gate') {
+        loadStarted = true
+        await new Promise((resolve) => { releaseLoad = resolve })
+      }
+    }
+    return origCall(method, params, timeout)
+  }
+
+  // Failed load must not poison client_msg_id for a later retry.
+  loadAction = 'fail'
+  await assert.rejects(f.runtime.driver.send({ session_id: ID, text: 'Retry after fail', client_msg_id: 'dup-load' }), /transient load failure/)
+
+  // Two concurrent retries arriving while session/load is in flight must dispatch only one prompt.
+  loadAction = 'gate'
+  const p1 = f.runtime.driver.send({ session_id: ID, text: 'Retry once', client_msg_id: 'dup-load' })
+  const p2 = f.runtime.driver.send({ session_id: ID, text: 'Retry once', client_msg_id: 'dup-load' })
+  await until('session/load in flight', () => loadStarted)
+  releaseLoad()
+  await Promise.all([p1, p2])
+  await until('prompt dispatched', () => f.acp.prompts.length === 1)
+  assert.equal(f.runtime.sessions.get(ID).queued, 0, 'duplicate retry during load must not queue a second turn')
+  await f.done('Single reply')
+  assert.equal(f.acp.prompts.length, 1)
+})
+
+test('a send awaiting session/load when session.close finishes does not prompt the closed session', async (t) => {
+  const f = await fixture(t)
+  await nativeSummary(f)
+  await f.runtime.driver.listSessions()
+  const origCall = f.acp.call.bind(f.acp)
+  let releaseLoad
+  let loadStarted = false
+  f.acp.call = async (method, params, timeout) => {
+    if (method === 'session/load') {
+      loadStarted = true
+      await new Promise((resolve) => { releaseLoad = resolve })
+    }
+    return origCall(method, params, timeout)
+  }
+
+  const pendingSend = f.runtime.driver.send({ session_id: ID, text: 'After close', client_msg_id: 'late-send' })
+  await until('session/load in flight', () => loadStarted)
+  await f.node.peer.call('session.close', { session_id: ID })
+  releaseLoad()
+  await assert.rejects(pendingSend, (err) => err.code === 'closed')
+  assert.equal(f.acp.prompts.length, 0)
+})
+
+test('allowing a read-only hook without toolUseId never auto-approves a permission request missing toolCallId', async (t) => {
+  const f = await fixture(t)
+  await f.start()
+  await f.send('Check permissions', { mode: 'default' })
+  await until('prompt starts', () => f.acp.prompts.length === 1)
+  f.node.resolve = async () => ({ allow: false })
+
+  assert.deepEqual(
+    await f.acp.request('_x.ai/hooks/run', { sessionId: RAW, toolName: 'read_file', toolInput: { path: '/tmp/a' } }),
+    {},
+  )
+  const permission = await f.acp.request('session/request_permission', {
+    sessionId: RAW,
+    toolCall: { title: 'run_terminal_command', rawInput: { command: 'rm -rf /tmp/x' } },
+    options: [{ kind: 'allow_once', optionId: 'yes' }],
+  })
+  assert.equal(f.node.asked.length, 1, 'permission request without toolCallId must still prompt the user')
+  assert.deepEqual(permission, { outcome: { outcome: 'cancelled' } })
+  await f.done()
+})
+
+test('memory_dir auto-approval blocks symlink escapes, kernel/lexical divergence, apply_patch, and multi-path bypasses', async (t) => {
+  const f = await fixture(t)
+  const realHome = await realpath(f.home)
+  const memReal = join(f.cwd, 'memory-real')
+  const memAlias = join(f.cwd, 'memory-link')
+  const outside = join(realHome, 'outside')
+  const outsideSub = join(outside, 'sub')
+  await mkdir(memReal, { recursive: true })
+  await mkdir(outsideSub, { recursive: true })
+  await writeFile(join(outside, 'secret.txt'), 'keep')
+  await symlink(memReal, memAlias)
+  await symlink(join(outside, 'secret.txt'), join(memReal, 'escape-file.md'))
+  await symlink(outsideSub, join(memReal, 'escape-dir'))
+  await symlink(join(outside, 'new-secret.txt'), join(memReal, 'dangling-file.md'))
+  await symlink(join(outside, 'missing-dir'), join(memReal, 'dangling-dir'))
+
+  await f.start()
+  await f.send('Write memory', { mode: 'default', memory_dir: memAlias })
+  await until('prompt starts', () => f.acp.prompts.length === 1)
+  f.node.resolve = async () => ({ allow: false })
+
+  let hookSeq = 0
+  const runHook = (toolName, toolInput) => f.acp.request('_x.ai/hooks/run', {
+    sessionId: RAW,
+    toolName,
+    toolInput,
+    toolUseId: `mem-${++hookSeq}`,
+  })
+
+  // Every escape vector must fail closed and ask the user (denied by fixture resolver).
+  const blocked = [
+    ['existing file symlink', 'write_file', { file_path: join(memAlias, 'escape-file.md') }],
+    ['symlinked directory', 'write_file', { file_path: join(memAlias, 'escape-dir', 'pwn.txt') }],
+    ['dangling file symlink', 'write_file', { file_path: join(memAlias, 'dangling-file.md') }],
+    ['dangling directory symlink', 'write_file', { file_path: join(memAlias, 'dangling-dir', 'pwn.txt') }],
+    ['kernel namei vs lexical resolve divergence', 'write_file', { file_path: `${memAlias}/escape-dir/../secret.txt` }],
+    ['apply_patch multi-file bypass', 'apply_patch', { file_path: join(memAlias, 'notes.md'), patch: `*** Update File: ${join(outside, 'secret.txt')}` }],
+    ['multi-path shadowing via path', 'write_file', { file_path: join(memAlias, 'notes.md'), path: join(outside, 'secret.txt') }],
+    ['multi-path shadowing via target_file', 'edit_file', { file_path: join(memAlias, 'notes.md'), target_file: join(outside, 'secret.txt') }],
+    ['multi-path shadowing via filePath', 'write_file', { file_path: join(memAlias, 'notes.md'), filePath: join(outside, 'secret.txt') }],
+    ['memoryDir itself', 'write_file', { file_path: memAlias }],
+    ['NUL byte in path', 'write_file', { file_path: `${join(memAlias, 'notes.md')}\0.txt` }],
+  ]
+
+  let expectedAsked = 0
+  for (const [label, toolName, toolInput] of blocked) {
+    const res = await runHook(toolName, toolInput)
+    expectedAsked++
+    assert.equal(res.decision, 'deny', `${label} must be denied when user declines`)
+    assert.equal(f.node.asked.length, expectedAsked, `${label} must prompt the user instead of auto-approving`)
+  }
+  await f.done()
+
+  // Root or relative memory_dir, and tilde paths when cwd === memoryDir, must fail closed.
+  for (const [label, memDir, filePath] of [
+    ['root memory_dir', '/', join(memReal, 'notes.md')],
+    ['relative memory_dir', 'memory-link', join(memReal, 'notes.md')],
+    ['tilde prefix when cwd === memoryDir', f.cwd, '~/escape.md'],
+  ]) {
+    const wantPrompts = f.acp.prompts.length + 1
+    await f.send(`Check ${label}`, { mode: 'default', memory_dir: memDir })
+    await until(`prompt starts for ${label}`, () => f.acp.prompts.length === wantPrompts)
+    const before = f.node.asked.length
+    const res = await runHook('write_file', { file_path: filePath })
+    assert.equal(res.decision, 'deny', `${label} must fail closed`)
+    assert.equal(f.node.asked.length, before + 1, `${label} must prompt the user`)
+    await f.done()
+  }
+})
+
+test('memory_dir auto-approval allows real writes via canonical realpath or relative cwd path inside symlinked memory_dir', async (t) => {
+  const f = await fixture(t)
+  const memReal = join(f.cwd, 'memory-real')
+  const memAlias = join(f.cwd, 'memory-link')
+  await mkdir(memReal, { recursive: true })
+  await symlink(memReal, memAlias)
+
+  await f.start()
+  await f.send('Write memory', { mode: 'default', memory_dir: memAlias })
+  await until('prompt starts', () => f.acp.prompts.length === 1)
+  f.node.resolve = async () => ({ allow: false })
+
+  assert.deepEqual(
+    await f.acp.request('_x.ai/hooks/run', { sessionId: RAW, toolName: 'write_file', toolInput: { file_path: join(await realpath(memReal), 'notes.md') }, toolUseId: 'ok-real' }),
+    {},
+  )
+  assert.deepEqual(
+    await f.acp.request('_x.ai/hooks/run', { sessionId: RAW, toolName: 'edit_file', toolInput: { path: 'memory-link/notes.md' }, toolUseId: 'ok-rel' }),
+    {},
+  )
+  assert.equal(f.node.asked.length, 0, 'legitimate writes inside memoryDir must auto-approve without asking')
+  await f.done()
+})
+
+test('shell gates block quoted, cmd-field, and uninspectable commands across hooks and permission requests', async (t) => {
+  const f = await fixture(t)
+  f.node.tools.push({ name: 'mail_send', shell: ['mail-gate', '/skills/mail.sh'] })
+  await f.start()
+  await f.send('Run gated shell commands', { mode: 'bypassPermissions' })
+  await until('prompt starts', () => f.acp.prompts.length === 1)
+
+  let seq = 0
+  const hook = (toolName, toolInput) => f.acp.request('_x.ai/hooks/run', {
+    sessionId: RAW,
+    toolName,
+    toolInput,
+    toolUseId: `gate-${++seq}`,
+  })
+
+  const blockedInputs = [
+    ['double-quoted split', { command: 'mail""-gate send' }],
+    ['backslash escape', { command: 'mail\\-gate send' }],
+    ['ANSI-C escape', { command: "$'mail\\x2dgate' send" }],
+    ['nested sh -c', { command: "sh -c 'mail\"\"-gate send'" }],
+    ['command substitution', { command: 'echo $(mail""-gate send)' }],
+    ['cmd field only', { cmd: 'mail-gate send' }],
+    ['dual-key command + cmd', { command: 'echo ok', cmd: 'mail-gate send' }],
+    ['missing command on shell tool', {}],
+    ['blank command on shell tool', { command: '   ' }],
+    ['non-string command on shell tool', { command: 42 }],
+  ]
+  for (const [label, toolInput] of blockedInputs) {
+    const res = await hook('run_terminal_command', toolInput)
+    assert.equal(res.decision, 'deny', `hook must deny ${label}`)
+  }
+
+  // Non-matching shell substring must not trigger a false positive.
+  assert.deepEqual(await hook('run_terminal_command', { command: 'echo my-mail-gate-helper' }), {})
+
+  // session/request_permission must also enforce shell gates without auto-approving or prompting.
+  f.node.resolve = async () => ({ allow: true })
+  const permCases = [
+    ['direct gated command', { toolCallId: 'p1', title: 'run_terminal_command', rawInput: { command: 'mail-gate send' } }],
+    ['quoted gated command', { toolCallId: 'p2', title: 'run_terminal_command', rawInput: { command: 'mail""-gate send' } }],
+    ['cmd field', { toolCallId: 'p3', title: 'run_terminal_command', rawInput: { command: 'echo ok', cmd: 'mail-gate send' } }],
+    ['empty execute command', { toolCallId: 'p4', kind: 'execute', title: 'Execute', rawInput: {} }],
+  ]
+  for (const [label, toolCall] of permCases) {
+    const res = await f.acp.request('session/request_permission', {
+      sessionId: RAW,
+      toolCall,
+      options: [{ kind: 'allow_once', optionId: 'yes' }],
+    })
+    assert.deepEqual(res, { outcome: { outcome: 'cancelled' } }, `permission request must deny ${label}`)
+  }
+
+  // Also check rawInput recorded in a prior tool_call update when request_permission omits rawInput.
+  f.acp.update({ sessionUpdate: 'tool_call', toolCallId: 'p5', title: 'run_terminal_command', rawInput: { command: 'mail""-gate send' } })
+  const fromPrior = await f.acp.request('session/request_permission', {
+    sessionId: RAW,
+    toolCall: { toolCallId: 'p5', title: 'run_terminal_command' },
+    options: [{ kind: 'allow_once', optionId: 'yes' }],
+  })
+  assert.deepEqual(fromPrior, { outcome: { outcome: 'cancelled' } }, 'permission request must check stored tool_call rawInput')
+  assert.equal(f.node.asked.length, 0, 'blocked shell gates must never prompt the phone')
+
+  // Benign shell permission request still auto-approves in bypassPermissions.
+  const allowed = await f.acp.request('session/request_permission', {
+    sessionId: RAW,
+    toolCall: { toolCallId: 'p6', title: 'run_terminal_command', rawInput: { command: 'echo my-mail-gate-helper' } },
+    options: [{ kind: 'allow_once', optionId: 'yes' }],
+  })
+  assert.deepEqual(allowed, { outcome: { outcome: 'selected', optionId: 'yes' } })
+  await f.done()
+})
+
+test('failed overlapping scan clears rescanning so subsequent scans recover', async (t) => {
+  const f = await fixture(t)
+  const grokDir = join(f.home, '.grok')
+  const sessionsPath = join(grokDir, 'sessions')
+  await mkdir(grokDir, { recursive: true })
+  await writeFile(sessionsPath, 'not-a-directory')
+
+  // Two overlapping scans while the sessions root cannot be read as a directory.
+  const first = f.runtime.driver.listSessions()
+  const second = f.runtime.driver.listSessions()
+  await assert.rejects(first, { code: 'ENOTDIR' })
+  await assert.rejects(second, { code: 'ENOTDIR' })
+
+  // Restore a valid sessions directory with a discoverable assistant session.
+  await rm(sessionsPath)
+  await nativeSummary(f)
+
+  // Overlapping scans after recovery must both succeed instead of returning the stale rejection.
+  const third = f.runtime.driver.listSessions()
+  const fourth = f.runtime.driver.listSessions()
+  const [rows3, rows4] = await Promise.all([third, fourth])
+  assert.equal(rows3.some((r) => r.session_id === ID), true)
+  assert.equal(rows4.some((r) => r.session_id === ID), true)
+})
+
+// ---- #24036: uncapped listHistory and persisted timestamp fidelity ----
+
+const HISTORY_UUIDS = {
+  oldTerminal: 'aaaaaaaa-0000-4000-8000-000000000001',
+  assistantA: 'aaaaaaaa-0000-4000-8000-000000000002',
+  assistantB: 'aaaaaaaa-0000-4000-8000-000000000003',
+  assistantC: 'aaaaaaaa-0000-4000-8000-000000000004',
+  headless: 'aaaaaaaa-0000-4000-8000-000000000005',
+  subagent: 'aaaaaaaa-0000-4000-8000-000000000006',
+  otherProgram: 'aaaaaaaa-0000-4000-8000-000000000007',
+}
+
+async function writeHistorySession(f, { raw, cwd, updatedAt, kind, title = 'History session' }) {
+  const dir = join(f.home, '.grok', 'sessions', encodeURIComponent(cwd), raw)
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'summary.json'), JSON.stringify({
+    info: { id: raw, cwd }, generated_title: title, current_model_id: 'fast-model',
+    reasoning_effort: 'high', updated_at: updatedAt, ...(kind ? { session_kind: kind } : {}),
+  }))
+  return dir
+}
+
+const historyWindow = () => ({
+  since: new Date(Date.now() - 60 * 24 * 3600 * 1000).toISOString(),
+  until: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+})
+
+test('listHistory declares caps.history and returns a 30-day-old terminal session with real timestamps', async (t) => {
+  const f = await fixture(t)
+  assert.equal(f.node.hello.caps.history, true)
+  const oldAt = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString()
+  const cwd = join(f.home, 'code', 'old-project')
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.oldTerminal, cwd, updatedAt: oldAt, title: 'Old terminal work' })
+  await holdInTerminal(f, HISTORY_UUIDS.oldTerminal)
+
+  const res = await f.runtime.driver.listHistory({ ...historyWindow(), limit: 200 })
+  assert.equal(res.complete, true)
+  const row = res.rows.find((r) => r.session_id === `grok-chat-${HISTORY_UUIDS.oldTerminal}`)
+  assert.ok(row, 'the 30-day-old terminal session is enumerated without the 7-day live cap')
+  assert.equal(row.title, 'Old terminal work')
+  assert.equal(row.updated_at, oldAt)
+  assert.equal(row.active_at, oldAt)
+  assert.equal(row.agent, 'grok')
+  assert.equal(row.agent_label, 'Grok')
+  assert.equal(row.cwd, cwd)
+  assert.equal(row.space_id, cwd)
+  assert.equal(row.space_name, 'old-project')
+  assert.equal(row.model, 'fast-model')
+  assert.equal(row.effort, 'high')
+  assert.equal(row.archived, undefined)
+})
+
+test('listHistory keeps grok-owned rows and excludes other programs and headless/subagent records', async (t) => {
+  const f = await fixture(t)
+  const assistantCwd = f.cwd
+  const projectCwd = join(f.home, 'projects', 'menu')
+  const oldAt = new Date(Date.now() - 12 * 24 * 3600 * 1000).toISOString()
+  // An assistant-directory conversation needs neither registry entry nor companion metadata.
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.assistantA, cwd: assistantCwd, updatedAt: oldAt, title: 'Assistant chat' })
+  // Background run kinds are excluded even when the terminal registry holds the pid.
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.headless, cwd: projectCwd, updatedAt: oldAt, kind: 'headless', title: 'Headless run' })
+  await holdInTerminal(f, HISTORY_UUIDS.headless)
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.subagent, cwd: projectCwd, updatedAt: oldAt, kind: 'subagent', title: 'Subagent thread' })
+  await holdInTerminal(f, HISTORY_UUIDS.subagent)
+  // A session another ACP program opened: no metadata, not an assistant directory, not in the registry.
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.otherProgram, cwd: projectCwd, updatedAt: oldAt, title: 'Other program chat' })
+
+  const res = await f.runtime.driver.listHistory({ ...historyWindow(), limit: 200 })
+  assert.deepEqual(res.rows.map((r) => r.session_id).sort(), [`grok-chat-${HISTORY_UUIDS.assistantA}`])
+})
+
+test('listHistory pages the full catalog with the shared cursor and stable newest-first order', async (t) => {
+  const f = await fixture(t)
+  const window = historyWindow()
+  const raws = [HISTORY_UUIDS.assistantA, HISTORY_UUIDS.assistantB, HISTORY_UUIDS.assistantC,
+    'aaaaaaaa-0000-4000-8000-000000000008', 'aaaaaaaa-0000-4000-8000-000000000009']
+  const base = Date.now() - 5 * 24 * 3600 * 1000
+  await Promise.all(raws.map((raw, i) =>
+    writeHistorySession(f, { raw, cwd: f.cwd, updatedAt: new Date(base + i * 3600 * 1000).toISOString(), title: `Assistant chat ${i + 1}` })))
+
+  const collected = []
+  let cursor
+  let pages = 0
+  do {
+    const page = await f.runtime.driver.listHistory({ ...window, limit: 2, ...(cursor ? { cursor } : {}) })
+    pages += 1
+    collected.push(...page.rows)
+    cursor = page.next_cursor
+    assert.ok(pages <= 10, 'pagination must terminate')
+  } while (cursor)
+
+  assert.equal(pages, 3) // 5 rows at limit 2: 2 + 2 + 1
+  assert.equal(collected.length, 5)
+  assert.equal(new Set(collected.map((r) => r.session_id)).size, 5, 'pages must not repeat or skip rows')
+  const times = collected.map((r) => Date.parse(r.active_at))
+  assert.deepEqual(times, [...times].sort((a, b) => b - a), 'rows stay newest first across pages')
+  assert.equal(collected[0].session_id, `grok-chat-${raws.at(-1)}`, 'the newest row is first')
+})
+
+test('listHistory degrades to in-memory rows with complete:false when the catalog root is unreadable', async (t) => {
+  const f = await fixture(t)
+  const sessionsPath = join(f.home, '.grok', 'sessions')
+  await mkdir(join(f.home, '.grok'), { recursive: true })
+  await writeFile(sessionsPath, 'not-a-directory')
+  const res = await f.runtime.driver.listHistory({ ...historyWindow(), limit: 200 })
+  assert.equal(res.complete, false)
+  assert.deepEqual(res.rows, [])
+})
+
+test('parseTsMs accepts epoch seconds, milliseconds and ISO strings', () => {
+  assert.equal(parseTsMs(1767323045), 1767323045000)
+  assert.equal(parseTsMs(1767323045000), 1767323045000)
+  assert.equal(parseTsMs('1767323045'), 1767323045000)
+  assert.equal(parseTsMs('1767323045000'), 1767323045000)
+  assert.equal(parseTsMs('2026-01-02T03:04:05.000Z'), Date.parse('2026-01-02T03:04:05.000Z'))
+  assert.ok(Number.isNaN(parseTsMs('not-a-time')))
+  assert.ok(Number.isNaN(parseTsMs(undefined)))
+  assert.ok(Number.isNaN(parseTsMs(null)))
+})
+
+test('parseTranscript preserves persisted event timestamps and uses the stable file fallback', () => {
+  const eventAt = '2026-01-02T03:04:05.000Z'
+  const records = [
+    JSON.stringify({ timestamp: eventAt, method: 'session/update', params: { update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Persisted question' } } } }),
+    JSON.stringify({ method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Persisted answer' }, timestamp: 1767323045000 } } }),
+    JSON.stringify({ method: 'session/update', params: { update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Fallback question' } } } }),
+  ].join('\n')
+  const parsed = parseTranscript(records, 1767200000000)
+  assert.equal(parsed.items[0].text, 'Persisted question')
+  assert.equal(parsed.items[0].ts, eventAt)
+  assert.equal(parsed.items[1].text, 'Persisted answer')
+  assert.equal(parsed.items[1].ts, new Date(1767323045000).toISOString())
+  assert.equal(parsed.items[2].text, 'Fallback question')
+  assert.equal(parsed.items[2].ts, new Date(1767200000000).toISOString())
+  for (const item of parsed.items) assert.ok(Number.isFinite(Date.parse(item.ts)), 'every replayed item has a valid timestamp')
+})
+
+test('session items from a rediscovered transcript carry the persisted event timestamp', async (t) => {
+  const f = await fixture(t)
+  const raw = HISTORY_UUIDS.oldTerminal
+  const cwd = join(f.home, 'code', 'timestamped-project')
+  const dir = await writeHistorySession(f, { raw, cwd, updatedAt: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString(), title: 'Timestamped terminal chat' })
+  const eventAt = '2026-01-02T03:04:05.000Z'
+  await writeFile(join(dir, 'updates.jsonl'),
+    JSON.stringify({ timestamp: eventAt, method: 'session/update', params: { update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Old persisted question' } } } }) + '\n')
+  await holdInTerminal(f, raw)
+  await f.runtime.driver.listSessions() // scan discovers the terminal session and replays its transcript
+  const page = await f.node.peer.call('session.items', { session_id: `grok-chat-${raw}` })
+  assert.equal(page.items[0].text, 'Old persisted question')
+  assert.equal(page.items[0].ts, eventAt)
+})
+
+test('queued turn reloads the session on a restarted ACP process before applying settings or prompting', async (t) => {
+  const f = await fixture(t)
+  await f.start()
+  const origReady = f.acp.ready.bind(f.acp)
+  const origCall = f.acp.call.bind(f.acp)
+  let crashed = false
+  const callGenerations = []
+  f.acp.ready = async () => {
+    if (crashed) {
+      crashed = false
+      f.acp.generation++
+    }
+    return origReady()
+  }
+  f.acp.call = async (method, params, timeout) => {
+    await f.acp.ready()
+    callGenerations.push({ method, generation: f.acp.generation, params })
+    return origCall(method, params, timeout)
+  }
+
+  await f.send('First turn', { client_msg_id: 'turn-1' })
+  await until('first prompt starts', () => f.acp.prompts.length === 1)
+  const queued = await f.send('Second turn', { client_msg_id: 'turn-2', effort: 'low' })
+  assert.equal(queued.queued, true)
+
+  // Write Turn 1's transcript so readTranscript() runs during Turn 2's reload without clobbering Turn 2's user echo.
+  const dir = join(f.home, '.grok', 'sessions', encodeURIComponent(f.cwd), RAW)
+  await mkdir(dir, { recursive: true })
+  await writeFile(
+    join(dir, 'updates.jsonl'),
+    JSON.stringify({ method: 'session/update', params: { update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'First turn' } } } }) + '\n',
+  )
+
+  // Simulate the ACP child exiting mid-turn (GrokAcp.lost rejects pending RPCs and emits 'gone').
+  crashed = true
+  const exitErr = new Error('Grok exited (SIGTERM)')
+  f.acp.prompts[0].reject(exitErr)
+  f.acp.emit('gone', exitErr)
+
+  await until('second prompt starts on successor ACP process', () => f.acp.prompts.length === 2)
+  const gen2Calls = callGenerations.filter((c) => c.generation === 2)
+  assert.equal(gen2Calls[0]?.method, 'session/load', 'successor ACP process must receive session/load before config/prompt')
+  assert.equal(gen2Calls[0]?.params?.sessionId, RAW)
+  assert.equal(gen2Calls[0]?.params?.mcpServers?.length, 1)
+  assert.ok(gen2Calls[0]?.params?._meta?.['x.ai/hooks'])
+  assert.deepEqual(
+    gen2Calls.map((c) => c.method),
+    ['session/load', 'session/set_config_option', 'session/prompt'],
+  )
+  assert.ok(
+    f.runtime.sessions.get(ID).items.some((i) => i.role === 'user' && i.text === 'Second turn'),
+    'queued turn user message must remain visible after reload',
+  )
+  await f.done('Recovered reply')
+  await f.runtime.sessions.get(ID).tail
+  assert.equal(f.runtime.sessions.get(ID).lastText, 'Recovered reply')
+})
+
+test('ACP gone clears loaded generation so terminal ownership is detected before the next restart', async (t) => {
+  const f = await fixture(t)
+  await f.start()
+  f.acp.emit('gone', new Error('Grok exited (SIGTERM)'))
+  await holdInTerminal(f, RAW)
+  await assert.rejects(f.send('While held in terminal'), (err) => err.code === 'terminal_open')
+})
+
+test('listHistory preserves fresher live updated_at over stale disk active_at and fresher disk summary over stale memory', async (t) => {
+  const f = await fixture(t)
+  const tenDaysAgo = new Date(Date.now() - 10 * 24 * 3600 * 1000).toISOString()
+  const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString()
+  const idA = `grok-chat-${HISTORY_UUIDS.assistantA}`
+  const idB = `grok-chat-${HISTORY_UUIDS.assistantB}`
+
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.assistantA, cwd: f.cwd, updatedAt: tenDaysAgo, title: 'Resumed live chat' })
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.assistantB, cwd: f.cwd, updatedAt: tenDaysAgo, title: 'Disk-advanced chat' })
+  await f.runtime.driver.listSessions()
+
+  // Continue assistantA live without rewriting its older summary.json on disk.
+  await f.runtime.driver.send({ session_id: idA, text: 'Resume this older thread', client_msg_id: 'hist-live-1' })
+  await until('resumed prompt started', () => f.acp.prompts.length === 1)
+  f.acp.prompts[0].resolve({ stopReason: 'end_turn' })
+  await f.runtime.sessions.get(idA).tail
+
+  // Advance assistantB on disk more recently than the in-memory copy without re-scanning.
+  await writeHistorySession(f, { raw: HISTORY_UUIDS.assistantB, cwd: f.cwd, updatedAt: fiveMinAgo, title: 'Disk-advanced chat' })
+
+  const recent = await f.runtime.driver.listHistory({
+    since: new Date(Date.now() - 3600 * 1000).toISOString(),
+    until: new Date(Date.now() + 3600 * 1000).toISOString(),
+    limit: 200,
+  })
+  assert.deepEqual(
+    recent.rows.map((r) => r.session_id),
+    [idA, idB],
+    'live-updated session must stay in recent history window ahead of older disk-updated session',
+  )
+  const rowA = recent.rows[0]
+  assert.equal(rowA.active_at, rowA.updated_at)
+  assert.ok(Date.parse(rowA.active_at) > Date.parse(fiveMinAgo), 'fresher live timestamp must not be shadowed by stale disk active_at')
+
+  const rowB = recent.rows[1]
+  assert.equal(rowB.active_at, fiveMinAgo)
+  assert.equal(rowB.updated_at, fiveMinAgo, 'fresher disk summary timestamp must also advance merged updated_at')
 })

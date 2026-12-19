@@ -5,6 +5,7 @@
 # order after a merge. A union merge (.gitattributes) can bring back a name another branch removed, so check union
 # merges that delete names.
 addMail
+agentSharingDebugPublicOrigin
 dropUsers
 fleetDetails
 fleetIsland
@@ -15,6 +16,7 @@ inboxDrawer
 inboxJumpWait
 jumpEnd
 larkFocus
+larkJoinHoldJoined
 larkMoments
 larkPicker
 larkProfile
@@ -24,6 +26,7 @@ newAssistant
 openAbout
 openAdvancedSettings
 openAgent
+openAgentSettings
 openAgentsFresh
 openAlarms
 openAllWork
@@ -31,6 +34,7 @@ openAppearance
 openAssistant
 openAssistantManager
 openAssistantPage
+openAssistantSharing
 openAssistantSidebar
 openBrowserLogins
 openCalendarDate
@@ -56,6 +60,7 @@ openConnectorMessages
 openConnectorPlugin
 openConnectorTelegram
 openConnectors
+openCoreTask
 openDayCatchUp
 openDayRecap
 openDesktopSheet
@@ -89,6 +94,7 @@ openInboxFirst
 openInboxItem
 openInboxRule
 openInboxSources
+openIntegrations
 openIslandDiagnostics
 openIslandSettings
 openKnowledgeSelection
@@ -109,6 +115,7 @@ openMacTodo
 openMachineClipboard
 openMachineDetail
 openMachineFiles
+openMachineLimit
 openMachineMonitor
 openMachinePage
 openMachines
@@ -150,6 +157,7 @@ openPeople
 openPeopleQuery
 openPermissionModes
 openPersona
+openPersonalTodos
 openPlugin
 openPluginMarket
 openPluginMarkets
@@ -163,7 +171,9 @@ openRecapsFresh
 openRecording
 openReportRecord
 openRescheduleTitled
+openResourcesSection
 openSSHTunnel
+openScanWebSignIn
 openScreenDemo
 openScreenFresh
 openSearch
@@ -175,6 +185,7 @@ openSendDelay
 openSendMessage
 openSentAsYou
 openSession
+openSharingLinks
 openShellPage
 openShortcutsPanel
 openSkills
@@ -244,6 +255,7 @@ showCalendarNow
 showCallFallback
 showCallSample
 showCallSampleAgent
+showCallSampleAvatar
 showCallSampleCaption
 showCallSampleLook
 showCallSampleName
@@ -400,6 +412,9 @@ showPlanSheet
 showPopFrames
 showPreviewPicking
 showPromptMenu
+showPublishedPageData
+showPublishedPageOpen
+showPublishedPagesSignOut
 showPushAsk
 showPushHealth
 showPushKey

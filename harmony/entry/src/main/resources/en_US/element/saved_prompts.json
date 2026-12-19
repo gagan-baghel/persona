@@ -1,0 +1,192 @@
+{
+  "string": [
+    {
+      "name": "saved_prompts_title",
+      "value": "Saved Prompts"
+    },
+    {
+      "name": "saved_prompts_new",
+      "value": "New Prompt"
+    },
+    {
+      "name": "saved_prompts_edit",
+      "value": "Edit Prompt"
+    },
+    {
+      "name": "saved_prompts_insert",
+      "value": "Insert"
+    },
+    {
+      "name": "saved_prompts_save_copy",
+      "value": "Save copy"
+    },
+    {
+      "name": "saved_prompts_search_placeholder",
+      "value": "Search /name or prompt text"
+    },
+    {
+      "name": "saved_prompts_my_prompts",
+      "value": "My Prompts"
+    },
+    {
+      "name": "saved_prompts_quick_templates",
+      "value": "Quick Templates"
+    },
+    {
+      "name": "saved_prompts_synced",
+      "value": "Synced"
+    },
+    {
+      "name": "saved_prompts_on_device",
+      "value": "On-device"
+    },
+    {
+      "name": "saved_prompts_count_format",
+      "value": "{count} / {max}"
+    },
+    {
+      "name": "saved_prompts_empty_title",
+      "value": "No saved prompts"
+    },
+    {
+      "name": "saved_prompts_empty_message",
+      "value": "Save reusable instructions to insert from / in Quick Commands or use a template below."
+    },
+    {
+      "name": "saved_prompts_search_empty",
+      "value": "No matching prompts"
+    },
+    {
+      "name": "saved_prompts_up",
+      "value": "Move Up"
+    },
+    {
+      "name": "saved_prompts_down",
+      "value": "Move Down"
+    },
+    {
+      "name": "saved_prompts_actions",
+      "value": "Actions for /{name}"
+    },
+    {
+      "name": "saved_prompts_delete_title",
+      "value": "Delete /{name}?"
+    },
+    {
+      "name": "saved_prompts_delete_detail",
+      "value": "This prompt will be removed from your saved list."
+    },
+    {
+      "name": "saved_prompts_name",
+      "value": "Name"
+    },
+    {
+      "name": "saved_prompts_name_placeholder",
+      "value": "review"
+    },
+    {
+      "name": "saved_prompts_name_hint",
+      "value": "Single command word after / (letters, digits, ., _, -)."
+    },
+    {
+      "name": "saved_prompts_name_rule",
+      "value": "Use 1-{max} letters, numbers, combining marks, ., _, or - without spaces."
+    },
+    {
+      "name": "saved_prompts_name_taken",
+      "value": "A prompt named /{name} already exists."
+    },
+    {
+      "name": "saved_prompts_text",
+      "value": "Prompt Text"
+    },
+    {
+      "name": "saved_prompts_text_placeholder",
+      "value": "Write the prompt to insert into your message draft..."
+    },
+    {
+      "name": "saved_prompts_text_rule",
+      "value": "Use 1-{max} characters. Line breaks and tabs are allowed."
+    },
+    {
+      "name": "saved_prompts_text_count",
+      "value": "{count} / {max}"
+    },
+    {
+      "name": "saved_prompts_limit_reached",
+      "value": "You can save up to {max} prompts."
+    },
+    {
+      "name": "saved_prompts_saved_toast",
+      "value": "Prompt saved"
+    },
+    {
+      "name": "saved_prompts_deleted_toast",
+      "value": "Prompt deleted"
+    },
+    {
+      "name": "saved_prompts_inserted_toast",
+      "value": "Inserted into draft"
+    },
+    {
+      "name": "saved_prompts_copied_toast",
+      "value": "Prompt copied"
+    },
+    {
+      "name": "saved_prompts_order_conflict",
+      "value": "Prompts changed on another device. Reloaded latest order."
+    },
+    {
+      "name": "saved_prompts_save_failed",
+      "value": "Could not save prompt: {error}"
+    },
+    {
+      "name": "phone_search_alias_saved_prompts",
+      "value": "saved prompts slash commands templates snippets shortcuts"
+    },
+    {
+      "name": "quick_palette_prompts",
+      "value": "Saved Prompts"
+    },
+    {
+      "name": "quick_tpl_review_title",
+      "value": "Code Review"
+    },
+    {
+      "name": "quick_tpl_review_text",
+      "value": "Review this diff for correctness, edge cases, security issues, and missing tests. Report findings ordered by severity."
+    },
+    {
+      "name": "quick_tpl_debug_title",
+      "value": "Root Cause Debug"
+    },
+    {
+      "name": "quick_tpl_debug_text",
+      "value": "Diagnose the root cause from these logs and stack traces. Propose the minimal fix and exact verification steps."
+    },
+    {
+      "name": "quick_tpl_summary_title",
+      "value": "Concise Summary"
+    },
+    {
+      "name": "quick_tpl_summary_text",
+      "value": "Summarize the key changes, open risks, and next concrete actions in 5 brief bullet points."
+    },
+    {
+      "name": "quick_tpl_release_notes_title",
+      "value": "Release Notes"
+    },
+    {
+      "name": "quick_tpl_release_notes_text",
+      "value": "Draft user-facing release notes grouped into Highlights, Fixes, and Breaking Changes."
+    },
+    {
+      "name": "quick_tpl_handoff_title",
+      "value": "Session Handoff"
+    },
+    {
+      "name": "quick_tpl_handoff_text",
+      "value": "Write a handoff note with the current state, modified files, verification results, and remaining next steps."
+    }
+  ]
+}

@@ -78,6 +78,16 @@ nonisolated struct SessionListPage<Row: Decodable & Sendable>: Decodable, Sendab
     }
 }
 
+private nonisolated struct RankedAgentSearchPage: Decodable, Sendable {
+    var sessions: [Session]
+    var searchHits: [String: JSONValue]?
+
+    enum CodingKeys: String, CodingKey {
+        case sessions
+        case searchHits = "search_hits"
+    }
+}
+
 nonisolated extension SessionListPage {
     /// An invalid optional counts object must not discard an otherwise usable page: the model falls back to `counts=1`.
     init(from decoder: Decoder) throws {
@@ -192,7 +202,7 @@ extension APIClient {
 
     /// `sessionListDetail`, with the revision the hub's exact answer stands at (`sessions_lookup` only; nil from the paged
     /// fallback, whose pages are no baseline for one row): what a later hint's `since` is compared with (#9479).
-    func sessionListDetailAnswer(_ key: SessionKey, title: String) async throws -> (row: Session?, revision: String?) {
+    func sessionListDetailAnswer(_ key: SessionKey, title: String, includingArchived: Bool = false) async throws -> (row: Session?, revision: String?) {
         func decode(_ data: Data) async throws -> SessionListPage<Session> {
             try await Task.detached(priority: .userInitiated) { try JSON.decoder.decode(SessionListPage<Session>.self, from: data) }.value
         }
@@ -201,10 +211,14 @@ extension APIClient {
         }
         if sessionLookup {
             // The exact form takes no `since` or `cursor`, and answers with at most the one row (a `limit` is not needed).
-            let query = ["summary": "0", "machine_id": key.machineID, "session_id": key.sessionID]
+            var query = ["summary": "0", "machine_id": key.machineID, "session_id": key.sessionID]
+            if includingArchived && agentSessionArchives { query["include_archived"] = "1" }
             let page = try await decode(try await request("GET", "/api/v1/sessions", query: query))
-            return (match(page), page.revision)
+            if let row = match(page) { return (row, page.revision) }
+            if includingArchived, let row = try await archivedSessionInfo(key) { return (row, nil) }
+            return (nil, page.revision)
         }
+        if includingArchived, let row = try await archivedSessionInfo(key) { return (row, nil) }
         let prefix = String(title.unicodeScalars.prefix(256))
         // A title is mutable. If it changed before the hint's HTTP request, retry by stable machine/id rather than
         // reporting that an existing chat disappeared. Each lookup still uses bounded pages and discards other rows.
@@ -220,6 +234,21 @@ extension APIClient {
             }
         }
         return (nil, nil)
+    }
+
+    /// One bounded page of the hub's ranked Agent search, including history it has archived.
+    /// A legacy list envelope cannot stand in for a search answer.
+    func searchAgentSessions(_ query: String, limit: Int) async throws -> [Session]? {
+        guard sessionsSearch, !query.isEmpty, query.utf8.count <= 1024 else { return nil }
+        var parameters = ["search": query, "summary": "1", "limit": String(limit)]
+        if sessionsHierarchy {
+            parameters["roots"] = "1"
+            if sessionsCrossMachineHierarchy { parameters["cross_machine_hierarchy"] = "1" }
+        }
+        if agentSessionArchives { parameters["include_archived"] = "1" }
+        let page = try await getDecodedOffMain("/api/v1/sessions", query: parameters, as: RankedAgentSearchPage.self)
+        guard page.searchHits != nil else { return nil }
+        return stamp(page.sessions)
     }
 
     /// One page of the sessions folded under `parent` on `machine`. Own states, not folded state. Never `roots`

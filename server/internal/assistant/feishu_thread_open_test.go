@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -98,11 +100,6 @@ func TestMainDecidesOpensAndBindsTopicTodo(t *testing.T) {
 	}
 }
 
-// said is the bot's own text for key, in the language its notes are in.
-func (e *threadEnv) said(key string, args ...i18n.Args) string {
-	return i18n.T(e.s.botLang(context.Background()), "assistant-feishu."+key, args...)
-}
-
 // feedRefs are the refs of the kind items in conversation's feed (the test database keeps what earlier tests put there).
 func feedRefs(s *Service, conversation, kind string) []string {
 	items, _, _ := s.feed(context.Background(), conversation, time.Time{})
@@ -113,17 +110,6 @@ func feedRefs(s *Service, conversation, kind string) []string {
 		}
 	}
 	return out
-}
-
-// lastNote is the text of the last note the bot wrote in the topic.
-func lastNote(t *testing.T, f *fakeHub) string {
-	t.Helper()
-	notes := topicNotes(f)
-	if len(notes) == 0 {
-		t.Fatal("the bot wrote no note")
-	}
-	text, _ := notes[len(notes)-1]["text"].(string)
-	return text
 }
 
 // A topic's first message opens a to-do: titled after the words, the words as its notes, the main conversation its origin
@@ -482,8 +468,8 @@ func TestTakenTopicLeavesNoTodoBehind(t *testing.T) {
 
 func TestThreadOpenStopsWhenSupervisionCannotBeStored(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
-	database := failingSupervisionStore{DB: todoTestDB(t)}
-	e := newThreadEnv(t, database)
+	database := todoTestDB(t)
+	e := newThreadEnv(t, overrideDB(database, failingSupervisionStore{}))
 	cardsBefore := feedRefs(e.s, "m1", feedTask)
 	e.deliver(rootEvent("om_supervision_down", "发版"))
 	if got := todoCount(e.s); got != 0 {

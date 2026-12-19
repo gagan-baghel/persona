@@ -639,4 +639,90 @@ describe("Surface 4a: LarkThread & LarkComposer outbound sender picker", () => {
     const threadGetsAfterResolve = calls.filter((c) => c.method === "GET" && c.path.startsWith("/lark/messages/m1/thread")).length;
     expect(threadGetsAfterResolve).toBe(threadGetsBeforeClose);
   });
+
+  it("passes numeric user_id mentions cleanly on CJK edits and strips invalid leading-boundary cc@Name edits", async () => {
+    const numericMember = { user_id: "7000000000000000001", name: "Alice" };
+    route = (path, method) => {
+      if (method === "GET" && path.startsWith("/lark/conversations/7001/messages")) {
+        return { body: { messages: [sampleMsg("m1", { text: "Sync note" })] } };
+      }
+      if (method === "GET" && path.startsWith("/lark/conversations/7001/members")) {
+        return { body: { members: [numericMember] } };
+      }
+      if (method === "GET" && path.startsWith("/messaging/lark/conversations/7001/senders")) {
+        return {
+          body: {
+            options: [
+              nativeAcct2,
+              { ...botSender, hint: "Sent as plain text via lark-cli (no real mention): @Alice." },
+            ],
+            default_sender: nativeAcct2.key,
+          },
+        };
+      }
+      if (method === "POST" && path === "/messaging/lark/conversations/7001/outbound") {
+        return { body: { outcome: "sent", message_ref: "om_num_1", connector: "larkcli" } };
+      }
+      return undefined;
+    };
+
+    await renderChat();
+    // Switch to alternate sender to verify hint display alongside sender chip.
+    await act(async () => senderChip().click());
+    await flush();
+    await act(async () => radioByKey(botSender.key).click());
+    await flush();
+    expect(host.querySelector("[data-sender-hint]")?.textContent)
+      .toBe("Sent as plain text via lark-cli (no real mention): @Alice.");
+
+    // Pick numeric-ID Alice via @mention picker.
+    await act(async () => mainBox().focus());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await typeInto(mainBox(), "请@Al");
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    await flush();
+    vi.useRealTimers();
+    const aliceOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent?.includes("Alice"))!;
+    expect(aliceOpt).toBeDefined();
+    await act(async () => aliceOpt.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    await act(async () => aliceOpt.click());
+    await flush();
+
+    // Edit text to CJK-adjacent prose -> numeric user_id stays intact on send.
+    await typeInto(mainBox(), "请@Alice今天看下");
+    await act(async () => sendButtons()[0].click());
+    await flush();
+
+    const firstSend = calls.find((c) => c.method === "POST" && c.path === "/messaging/lark/conversations/7001/outbound");
+    expect(firstSend?.body).toMatchObject({
+      selected_sender: "larkcli:bot",
+      text: "请@Alice今天看下",
+      mentions: [{ ref: "7000000000000000001", name: "Alice" }],
+    });
+
+    // Pick Alice again, then edit text to invalid leading boundary "cc@Alice" -> mentions is stripped.
+    await act(async () => mainBox().focus());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await typeInto(mainBox(), "@Al");
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    await flush();
+    vi.useRealTimers();
+    const aliceOpt2 = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent?.includes("Alice"))!;
+    expect(aliceOpt2).toBeDefined();
+    await act(async () => aliceOpt2.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    await act(async () => aliceOpt2.click());
+    await flush();
+
+    await typeInto(mainBox(), "cc@Alice please check");
+    await act(async () => sendButtons()[0].click());
+    await flush();
+
+    const outboundCalls = calls.filter((c) => c.method === "POST" && c.path === "/messaging/lark/conversations/7001/outbound");
+    expect(outboundCalls).toHaveLength(2);
+    expect(outboundCalls[1].body).toMatchObject({
+      selected_sender: "larkcli:bot",
+      text: "cc@Alice please check",
+    });
+    expect((outboundCalls[1].body as { mentions?: unknown }).mentions).toBeUndefined();
+  });
 });

@@ -3,6 +3,7 @@ import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { decisionLaterKey } from "../../lib/assistant-entries";
 import { acceptBrief, later } from "../../lib/feed";
+import { recordedRefusal } from "../../lib/answer-taken";
 import { openTask } from "../../lib/handoff";
 import { refreshTodos } from "../../lib/store";
 import type { Todo, TodoAsk } from "../../lib/todos";
@@ -31,7 +32,8 @@ export function ExpiredQuestion({ todo, ask, rowKey }: { todo: Todo; ask: TodoAs
       setRecorded(true);
       return true;
     } catch (error) {
-      toast(t("assistant-decisionrow.failed", { error: errorText(error) }), "error");
+      if (recordedRefusal(error)) toast(t("assistant-brief.recorded_refused")); // kept; answering again sends it (#25289)
+      else toast(t("assistant-decisionrow.failed", { error: errorText(error) }), "error");
       return false;
     } finally {
       setBusy(false);

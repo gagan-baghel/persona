@@ -132,7 +132,7 @@ class TaskDecisionAnswersTest {
         return todo to ask
     }
 
-    private fun hostFor(api: TasksApi): AssistantTaskHost {
+    private fun hostFor(api: TasksApi, onAskDirection: ((String, String) -> Unit)? = null): AssistantTaskHost {
         val tasks = TasksStore(api, connection, scope).also { it.reloadTodos() }
         return AssistantTaskHost(
             tasks = tasks,
@@ -142,6 +142,7 @@ class TaskDecisionAnswersTest {
             onOpen = {},
             onError = {},
             say = {},
+            onAskDecisionInChat = onAskDirection,
         )
     }
 
@@ -349,8 +350,8 @@ class TaskDecisionAnswersTest {
 
         fun questionOverflows(): Boolean {
             val layouts = mutableListOf<TextLayoutResult>()
-            rule.onNodeWithTag("decision-question").fetchSemanticsNode()
-                .config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
+            assertTrue(rule.onNodeWithTag("decision-question").fetchSemanticsNode()
+                .config[SemanticsActions.GetTextLayoutResult].action!!(layouts))
             return layouts.single().hasVisualOverflow
         }
 
@@ -370,6 +371,58 @@ class TaskDecisionAnswersTest {
 
         assertTrue("expected question to re-clamp after collapsing", questionOverflows())
         assertTrue("expected onExpandedChange(false)", expandedEvents.lastOrNull() == false)
+    }
+
+    @Test fun askInDirectionOpensTargetWithDecisionQuoteAndDoesNotAnswer() {
+        val (todo, baseAsk) = todoWithAsk()
+        val ask = baseAsk.copy(
+            card = persona.core.contracts.generated.PendingCard(
+                actions = listOf(
+                    persona.core.contracts.generated.PendingCardAction(
+                        key = persona.core.contracts.generated.PendingCardActionKey.AskInDirection,
+                        target = "dir-leader",
+                    ),
+                ),
+            ),
+        )
+        val picked = mutableListOf<Pair<String, String>>()
+        val api = FakeTasksApi(listOf(todo))
+        val host = hostFor(api) { target, quote -> picked += target to quote }
+
+        rule.setContent {
+            PersonaTheme {
+                TaskDecisionAnswers(todo = todo, ask = ask, host = host)
+            }
+        }
+
+        rule.onNodeWithContentDescription("More answers").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Ask in direction chat").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+
+        assertEquals(1, picked.size)
+        assertEquals("dir-leader", picked.first().first)
+        assertTrue(picked.first().second.contains("任务「Release verification」"))
+        assertTrue(picked.first().second.contains("How should we finish this task?"))
+        assertTrue(picked.first().second.contains("Accept and close task directly"))
+        // Opening a discussion never answers the decision.
+        assertTrue(api.answers.isEmpty())
+    }
+
+    @Test fun askInDirectionHiddenWithoutHubTargetOrHostCallback() {
+        val (todo, ask) = todoWithAsk()
+        val api = FakeTasksApi(listOf(todo))
+        val host = hostFor(api)
+
+        rule.setContent {
+            PersonaTheme {
+                TaskDecisionAnswers(todo = todo, ask = ask, host = host)
+            }
+        }
+
+        rule.onNodeWithContentDescription("More answers").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Ask in direction chat").assertDoesNotExist()
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)

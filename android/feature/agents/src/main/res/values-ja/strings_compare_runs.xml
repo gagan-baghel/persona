@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_compare_title">実行を比較</string>
+    <string name="agents_compare_menu_action">実行を比較</string>
+    <string name="agents_compare_refresh">変更を読み直す</string>
+    <plurals name="agents_compare_summary">
+        <item quantity="other">%2$s で %1$d 回実行</item>
+    </plurals>
+    <string name="agents_compare_description">同じタスクを、毎回それぞれの worktree で始めました。続けたい実行を開いてください。ここでは何もマージも削除もしません。</string>
+    <string name="agents_compare_run">実行 %1$d</string>
+    <string name="agents_compare_not_started_title">まだ始まっていません</string>
+    <string name="agents_compare_waiting">順番待ち</string>
+    <string name="agents_compare_making_worktree">worktree を作成中…</string>
+    <string name="agents_compare_starting">起動中…</string>
+    <string name="agents_compare_elsewhere">セッションを待っています</string>
+    <string name="agents_compare_elsewhere_hint">アプリが再起動する前に起動を送りました。セッションが現れるとここに表示されます。</string>
+    <string name="agents_compare_stopped">停止</string>
+    <string name="agents_compare_stopped_retry">始まる前に止まりました。再試行で今すぐ始めます。</string>
+    <string name="agents_compare_stopped_gone">始まる前にアプリが再起動したため、タスクの内容はもうここにありません。新しいエージェントからもう一度始めてください。</string>
+    <string name="agents_compare_uncertain">起動したかどうか Persona サーバーが判断できませんでした。開いて決めてください。</string>
+    <plurals name="agents_compare_changes">
+        <item quantity="other">%1$d ファイル · +%2$d −%3$d</item>
+    </plurals>
+    <string name="agents_compare_no_changes">まだ変更はありません</string>
+    <string name="agents_compare_changes_reading">変更を読み込み中…</string>
+    <string name="agents_compare_changes_failed">変更を読み込めませんでした</string>
+    <string name="agents_compare_open">開く</string>
+    <string name="agents_compare_review">変更をレビュー</string>
+    <string name="agents_compare_retry">再試行</string>
+    <string name="agents_compare_not_found_title">この比較はここにありません</string>
+    <string name="agents_compare_not_found_body">比較は開始した端末にだけ、最新 20 件まで保存されます。</string>
+    <string name="agents_compare_go_agents">Agents へ</string>
+
+    <string name="agents_compare_err_task_gone">メモリにはもうタスクの内容がありません。</string>
+    <string name="agents_compare_err_signed_out">始まる前にサインアウトしたか、ペアリングし直しました。</string>
+    <string name="agents_compare_err_offline">このコンピューターはオフラインです。</string>
+
+    <string name="agents_compare_status_needs_you">対応が必要</string>
+    <string name="agents_compare_status_working">実行中</string>
+    <string name="agents_compare_status_done">完了</string>
+    <string name="agents_compare_status_idle">待機</string>
+    <string name="agents_compare_status_offline">オフライン</string>
+
+    <string name="agents_compare_history">最近の比較</string>
+    <plurals name="agents_compare_history_item">
+        <item quantity="other">%1$d 回実行 · %2$s</item>
+    </plurals>
+
+    <string name="agents_compare_review_title">ブランチの変更</string>
+    <string name="agents_compare_review_base">%1$s との比較</string>
+    <string name="agents_compare_review_empty">このブランチにはまだファイルの変更がありません。</string>
+    <string name="agents_compare_review_unsupported">この Persona サーバーはブランチ変更レビューにまだ対応していません。</string>
+    <string name="agents_compare_review_truncated">一部の差分のみ表示しています。すべて確認するにはセッションを開いてください。</string>
+    <string name="agents_compare_review_binary">バイナリ</string>
+    <string name="agents_compare_review_generated">生成ファイル</string>
+    <string name="agents_compare_review_too_big">サイズ超過</string>
+    <string name="agents_compare_review_refused">読み取り不可</string>
+    <string name="agents_compare_review_hunk_omitted">このファイルのパッチは省略されています。</string>
+    <string name="agents_compare_review_status_added">追加</string>
+    <string name="agents_compare_review_status_modified">変更</string>
+    <string name="agents_compare_review_status_deleted">削除</string>
+    <string name="agents_compare_review_status_renamed">名前変更</string>
+    <string name="agents_compare_review_status_untracked">新規</string>
+    <string name="agents_compare_review_expand">差分を表示</string>
+    <string name="agents_compare_review_collapse">差分を隠す</string>
+
+    <string name="agents_compare_uncertain_title">起動状態が未確認です</string>
+    <string name="agents_compare_uncertain_body">実行 %1$d が起動したか Persona サーバーから確認できませんでした。二重起動せずに受付状況を確認するか、Agents で確認してください。</string>
+    <string name="agents_compare_uncertain_check">状態を確認</string>
+    <string name="agents_compare_uncertain_checking">確認中…</string>
+    <string name="agents_compare_uncertain_still_pending">Persona サーバーでまだ起動中です。しばらくしてからもう一度確認してください。</string>
+    <string name="agents_compare_uncertain_still_unknown">Persona サーバーからまだ確認できませんでした。オンライン時に再度お試しください。</string>
+    <string name="agents_compare_uncertain_dismiss">閉じる</string>
+
+    <string name="agents_new_runs_label">実行回数</string>
+    <string name="agents_new_runs_hint">このタスクを %1$d 回、それぞれの worktree で起動して結果を比べます。</string>
+    <string name="agents_new_start_runs">%1$d 回起動</string>
+</resources>

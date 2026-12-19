@@ -8,11 +8,14 @@ import { shouldEndLiveViewOnBackground } from '../core/HubModules';
 import {
   FLEET_END_DELAY_MS,
   FLEET_LIVE_VIEW_ID,
+  RECORDING_LIVE_VIEW_ID,
   buildFleetLiveViewSpec,
+  buildRecordingLiveViewSpec,
   decideFleetStep,
   decodeFleetState,
   deriveFleetFromSessions,
   emptyFleetState,
+  emptyRecordingLiveState,
   isFleetWorthUpdating,
   sampleFleetState,
   shouldClearFleetNow
@@ -21,7 +24,9 @@ import type {
   FleetLiveState,
   FleetLiveViewSpec,
   FleetSessionSummary,
-  FleetStrings
+  FleetStrings,
+  RecordingLiveState,
+  RecordingLiveStrings
 } from '../core/FleetLiveState';
 
 export const LIVE_VIEW_ACTION: string = 'persona.liveview.OPEN';
@@ -54,6 +59,18 @@ function fleetStrings(): FleetStrings {
     capsuleUnread: tr('live_view_capsule_unread'),
     capsuleCaughtUp: tr('live_view_capsule_done'),
     moreSuffix: tr('live_view_more_count')
+  };
+}
+
+function recordingStrings(): RecordingLiveStrings {
+  return {
+    recordingTitle: tr('live_view_recording_title'),
+    pausedTitle: tr('live_view_recording_paused'),
+    uploadingTitle: tr('live_view_recording_uploading'),
+    defaultTopic: tr('live_view_recording_default_topic'),
+    capsuleRecording: tr('live_view_recording_capsule_rec'),
+    capsulePaused: tr('live_view_recording_capsule_paused'),
+    capsuleUploading: tr('live_view_recording_capsule_upload')
   };
 }
 
@@ -101,13 +118,15 @@ function summarizeSession(model: ClientModel, row: ResourceRow): FleetSessionSum
  */
 @ObservedV2
 export class NativeLiveView {
-  @Trace enabled: boolean = true;
+  @Trace enabled: boolean = false;
   @Trace lockDetails: boolean = false;
   @Trace systemEnabled: boolean = false;
   @Trace active: boolean = false;
   @Trace busy: boolean = false;
   @Trace statusCode: string = '';
   @Trace currentState: FleetLiveState = emptyFleetState(false);
+  @Trace recordingActive: boolean = false;
+  @Trace recordingState: RecordingLiveState = emptyRecordingLiveState();
 
   private context: common.UIAbilityContext | undefined;
   private storage: LiveViewPrefsStorage | undefined;
@@ -115,11 +134,23 @@ export class NativeLiveView {
   private lastUpdatedMs: number = 0;
   private sequence: number = 1;
   private endTimer: number = -1;
+  private backgroundGraceTimer: number = -1;
+  private backgroundGraceMs: number = 0;
+  private customCardEnabled: boolean = true;
   private epoch: number = 0;
+  private recordingEpoch: number = 0;
   private foreground: boolean = true;
   private ownerProfile: string = '';
   private ownerManager: string = '';
   private rawHubFleet: Record<string, Object> | undefined;
+
+  setBackgroundGraceMs(ms: number): void {
+    this.backgroundGraceMs = Math.max(0, Math.floor(ms));
+  }
+
+  setCustomCardEnabled(enabled: boolean): void {
+    this.customCardEnabled = enabled;
+  }
 
   async initialize(context: common.UIAbilityContext, storage?: LiveViewPrefsStorage): Promise<void> {
     this.context = context;
@@ -134,7 +165,7 @@ export class NativeLiveView {
       const raw = await this.storage.get(LIVE_VIEW_PREFS_KEY);
       if (!raw) return;
       const parsed = Wire.parse(raw);
-      if (Wire.has(parsed, 'enabled')) this.enabled = Wire.bool(parsed, 'enabled', true);
+      this.enabled = Wire.bool(parsed, 'enabled', false);
       if (Wire.has(parsed, 'lockDetails')) this.lockDetails = Wire.bool(parsed, 'lockDetails', false);
     } catch (_) {
       // Keep defaults when local preference storage is unavailable.
@@ -170,10 +201,10 @@ export class NativeLiveView {
     this.statusCode = '';
     try {
       this.enabled = value;
-      await this.savePrefs();
       if (!value) {
-        await this.stopNow();
+        await Promise.all([this.stopNow(), this.stopRecording(), this.savePrefs()]);
       } else {
+        await this.savePrefs();
         await this.refreshSystemState();
         if (this.currentState.phase !== 'none') await this.applyState(this.currentState, Date.now());
       }
@@ -212,12 +243,96 @@ export class NativeLiveView {
   setForeground(foreground: boolean, hasPushRoute: boolean = true, isDemo: boolean = false): void {
     this.foreground = foreground;
     if (foreground) {
+      this.cancelBackgroundGraceTimer();
       this.refreshSystemState().catch(() => {});
       return;
     }
     if (shouldEndLiveViewOnBackground(hasPushRoute, isDemo, this.active)) {
-      this.stopNow().catch(() => {});
+      if (this.backgroundGraceMs > 0) {
+        this.scheduleBackgroundGraceStop();
+      } else {
+        this.stopNow().catch(() => {});
+      }
     }
+  }
+
+  private cancelBackgroundGraceTimer(): void {
+    if (this.backgroundGraceTimer !== -1) {
+      clearTimeout(this.backgroundGraceTimer);
+      this.backgroundGraceTimer = -1;
+    }
+  }
+
+  private scheduleBackgroundGraceStop(): void {
+    if (this.backgroundGraceTimer !== -1) return;
+    const capturedEpoch = this.epoch;
+    this.backgroundGraceTimer = setTimeout((): void => {
+      this.backgroundGraceTimer = -1;
+      if (!this.foreground && capturedEpoch === this.epoch && this.active) {
+        this.stopNow().catch(() => {});
+      }
+    }, this.backgroundGraceMs);
+  }
+
+  /** Starts or updates the independent Recording LiveView (`id = 7002`), surviving backgrounding while recording. */
+  async startOrUpdateRecording(state: RecordingLiveState, nowMs: number = Date.now()): Promise<boolean> {
+    this.recordingState = state;
+    if (!this.enabled || state.phase === 'none') {
+      await this.stopRecording();
+      return state.phase === 'none';
+    }
+    const capturedEpoch = this.recordingEpoch;
+    try {
+      const systemOn = await this.refreshSystemState();
+      if (!systemOn) {
+        this.statusCode = 'live_view_system_disabled';
+        return false;
+      }
+      const spec = buildRecordingLiveViewSpec(state, recordingStrings(), nowMs);
+      const payload = await this.buildNativePayload(spec, true);
+      if (capturedEpoch !== this.recordingEpoch) return false;
+      if (!this.recordingActive) {
+        try {
+          await liveViewManager.startLiveView(payload);
+        } catch (err) {
+          const code = Wire.number(Wire.record(err as Object), 'code', 0);
+          if (code === 1003500006) await liveViewManager.updateLiveView(payload);
+          else throw err as Error;
+        }
+      } else {
+        try {
+          await liveViewManager.updateLiveView(payload);
+        } catch (err) {
+          const code = Wire.number(Wire.record(err as Object), 'code', 0);
+          if (code === 1003500009 || code === 1003500010) {
+            await liveViewManager.startLiveView(payload);
+          } else {
+            throw err as Error;
+          }
+        }
+      }
+      if (capturedEpoch !== this.recordingEpoch) return false;
+      this.recordingActive = true;
+      this.statusCode = '';
+      return true;
+    } catch (err) {
+      const code = Wire.number(Wire.record(err as Object), 'code', 0);
+      if (code === 1003500004 || code === 1003500005) this.statusCode = 'live_view_entitlement_required';
+      else this.statusCode = 'live_view_unavailable';
+      return false;
+    }
+  }
+
+  async stopRecording(): Promise<void> {
+    this.recordingEpoch++;
+    this.recordingState = emptyRecordingLiveState();
+    if (!this.recordingActive) return;
+    this.recordingActive = false;
+    try {
+      const spec = buildRecordingLiveViewSpec(emptyRecordingLiveState(), recordingStrings(), Date.now());
+      const payload = await this.buildNativePayload(spec, false);
+      await liveViewManager.stopLiveView(payload);
+    } catch (_) {}
   }
 
   /** Called when Hub pushes a `{"type":"fleet","fleet":{...}}` WebSocket event. */
@@ -246,6 +361,7 @@ export class NativeLiveView {
 
   /** Matches iOS `LiveActivityController.showSample`: triggers a live preview directly on the device/emulator. */
   async publishSample(phase: string, nowMs: number = Date.now()): Promise<boolean> {
+    if (!this.enabled && phase !== 'none') return false;
     this.statusCode = '';
     const sample = sampleFleetState(phase, this.lockDetails, nowMs);
     this.currentState = sample;
@@ -260,6 +376,7 @@ export class NativeLiveView {
   async stopNow(hubId: string = ''): Promise<void> {
     if (hubId && this.ownerProfile && this.ownerProfile !== hubId) return;
     this.cancelEndTimer();
+    this.cancelBackgroundGraceTimer();
     this.epoch++;
     if (!this.active) {
       this.shownState = undefined;
@@ -392,7 +509,20 @@ export class NativeLiveView {
       };
     }
 
-    if (spec.layoutKind === 'progress') {
+    const supportsCustomLayout = this.customCardEnabled &&
+      liveViewManager.LayoutType.LAYOUT_TYPE_CUSTOM === 100 &&
+      !!spec.customAbilityName &&
+      !!spec.customAbilityParams &&
+      Object.keys(spec.customAbilityParams).length > 0;
+
+    if (supportsCustomLayout && spec.customAbilityName && spec.customAbilityParams) {
+      const customLayout: liveViewManager.CustomLayout = {
+        layoutType: liveViewManager.LayoutType.LAYOUT_TYPE_CUSTOM,
+        abilityName: spec.customAbilityName,
+        abilityParameters: spec.customAbilityParams
+      };
+      primary.layoutData = customLayout;
+    } else if (spec.layoutKind === 'progress') {
       const progressLayout: liveViewManager.ProgressLayout = {
         layoutType: liveViewManager.LayoutType.LAYOUT_TYPE_PROGRESS,
         progress: spec.progressPercent,
@@ -450,7 +580,7 @@ export class NativeLiveView {
     }
 
     const view: liveViewManager.LiveView = {
-      id: FLEET_LIVE_VIEW_ID,
+      id: spec.id || FLEET_LIVE_VIEW_ID,
       event: spec.event,
       sequence: seq,
       isMute: spec.isMute,

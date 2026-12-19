@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/tokenuse"
+	"github.com/nwverse/persona/server/internal/usagemeter"
 )
 
 // Re-splitting the last week by directory (docs/server/machines.md "Token usage by project", #16530): the usage the
@@ -77,9 +77,9 @@ func (n *Node) resplitPass(ctx context.Context, dirs *usageDirs) bool {
 	since, before := time.Unix(st.Since, 0), time.Unix(st.Before, 0)
 	started := time.Now()
 	lim := &readLimiter{rate: backfillRate, start: started}
-	files := slices.DeleteFunc(n.backfillFiles(ctx, since, lim), func(f backfillFile) bool { return !tokenuse.FileMetered(f.ad.agent()) })
-	queries := slices.DeleteFunc(n.usageQueries(), func(q usageQuery) bool { return !tokenuse.FileMetered(q.agent()) })
-	buckets, err := n.usageScan(ctx, files, queries, since, before, lim, int64(resplitStep/time.Second))
+	files := slices.DeleteFunc(n.backfillFiles(ctx, since, lim), func(f backfillFile) bool { return !usagemeter.FileMetered(f.ad.Agent()) })
+	queries := slices.DeleteFunc(n.usageQueries(), func(q usageQuery) bool { return !usagemeter.FileMetered(q.agent()) })
+	buckets, err := n.usageScanHorizon(ctx, files, queries, since, before, before, lim, int64(resplitStep/time.Second))
 	if err != nil {
 		return false
 	}

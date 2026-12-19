@@ -5,14 +5,17 @@
     <string name="chat_connection_updating">Updating…</string>
     <string name="chat_connection_waiting_network">Waiting for network</string>
     <string name="chat_connection_local_network">Needs local network access</string>
-    <string name="chat_connection_certificate">The hub\'s certificate changed</string>
+    <string name="chat_connection_certificate">The Persona server\'s certificate changed</string>
     <string name="chat_connection_revoked">Pairing is no longer valid</string>
+    <string name="chat_connection_app_too_old">App update required</string>
+    <string name="chat_connection_hub_too_old">Persona server update required</string>
     <string name="chat_action_renamed">Renamed</string>
     <string name="chat_action_info_unavailable">Session info isn\'t connected yet</string>
     <string name="chat_action_interrupt_sent">Interrupt sent, waiting for the computer to confirm</string>
     <string name="chat_action_muted">Notifications muted</string>
     <string name="chat_action_unmuted">Notifications on</string>
     <string name="chat_action_modes_updated">Settings updated</string>
+    <string name="chat_action_modes_saved_next_start">Saved. Takes effect on next start.</string>
     <string name="chat_action_closed">Agent closed</string>
     <string name="chat_action_attached">Attached live</string>
     <string name="chat_action_deleted">Chat deleted</string>
@@ -85,8 +88,8 @@
     <string name="chat_interaction_resolved_elsewhere">Handled on the computer</string>
     <string name="chat_interaction_prompt_changed">The screen changed, so nothing was submitted. Check the new question and choose again.</string>
     <string name="chat_interaction_unknown">Not sure your answer got through. Check the request first.</string>
-    <string name="chat_interaction_refused">The hub didn\'t take this answer. You can answer again.</string>
-    <string name="chat_interaction_refused_reason">The hub didn\'t take this answer: %1$s</string>
+    <string name="chat_interaction_refused">The Persona server didn\'t take this answer. You can answer again.</string>
+    <string name="chat_interaction_refused_reason">The Persona server didn\'t take this answer: %1$s</string>
     <string name="chat_interaction_already">Answered already</string>
     <string name="chat_interaction_already_with">Answered already: %1$s</string>
     <string name="chat_interaction_ended_expired">This request expired, so the answer wasn\'t delivered</string>
@@ -324,6 +327,8 @@
     <string name="chat_tasks_now_cut_plain">Model service error, interrupted</string>
     <string name="chat_tasks_now_failed">Didn\'t start: %1$s</string>
     <string name="chat_tasks_now_starting">Starting the agent</string>
+    <string name="chat_tasks_waiting_for_other_tasks">Waiting for other tasks</string>
+    <string name="chat_tasks_waiting_for_named_tasks">Waiting for %1$s</string>
     <string name="chat_tasks_now_quiet">Nothing yet</string>
     <string name="chat_tasks_list_separator">", "</string>
     <string name="chat_tasks_subagents">Subagents running: %1$s</string>
@@ -462,6 +467,10 @@
     <string name="chat_work_thoughts">Thinking %1$d</string>
     <string name="chat_work_replies">Replies %1$d</string>
     <string name="chat_work_reading_files">Reading %1$d files</string>
+    <plurals name="chat_work_subagents_working">
+        <item quantity="one">%1$d subagent working</item>
+        <item quantity="other">%1$d subagents working</item>
+    </plurals>
     <plurals name="chat_work_done_steps">
         <item quantity="one">%1$d step</item>
         <item quantity="other">%1$d steps</item>
@@ -523,6 +532,15 @@
     <string name="chat_review_rework">Rework round %1$d</string>
     <string name="chat_review_needs_user">Needs your call</string>
     <string name="chat_review_user_check">Awaiting your verification</string>
+    <string name="chat_review_recheck_waiting">Returned to supervisor</string>
+    <string name="chat_review_recheck_returned">Returned to supervisor: %1$s</string>
+    <string name="chat_review_recheck_reason_repository">Delivery associations changed</string>
+    <string name="chat_review_recheck_reason_links">Delivery links changed</string>
+    <string name="chat_review_recheck_reason_completion">Completion requirements changed</string>
+    <string name="chat_review_recheck_reason_delivery">Delivery changed</string>
+    <string name="chat_review_recheck_loading">Checking the review request status…</string>
+    <string name="chat_review_recheck_queued">The review request is queued for your supervisor. Pass will be available after a fresh review.</string>
+    <string name="chat_review_recheck_retrying">The request is waiting to send and will retry automatically. Pass will be available after a fresh review.</string>
     <string name="chat_review_accepted">Accepted</string>
     <string name="chat_review_cancelled">Cancelled</string>
     <string name="chat_review_line">Review</string>

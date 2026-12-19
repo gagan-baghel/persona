@@ -5,41 +5,32 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"slices"
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/fleetcount"
+	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
+	"github.com/nwverse/persona/server/internal/assistant/traytell"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
-	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The counts view (docs/protocol/counts.md, step 7a of docs/plans/plan-derived-counts.md): the counts people see, as
 // this manager works them out, told the hub (counts.view) for the clients to draw instead of counting themselves.
-// liveLoop makes it in each round from the agents and cards the Live Activity's state and Persona Link's summary are
-// made from, after the state is told, so the three agree and a badge is never ahead of the lists the round published.
-// fleetcount decides which Agents rows and Persona cards count. fleetcountadapt writes the view's shape, row keys
-// and held reasons. This file adds the view's place in this run: its epoch, rev, as_of and
+// The live loop makes it in each round from the agents and cards the Live Activity's state and Persona Link's summary
+// are made from, after the state is told, so the three agree and a badge is never ahead of the lists the round
+// published. fleetcount decides which Agents rows and Persona cards count. fleetcountadapt writes the view's shape, row
+// keys and held reasons. This file adds the view's place in this run: its epoch, rev, as_of and
 // build, and when it is told. The view's to-dos count is the to-do list's own (countsTodos): the counts
 // GET /api/v1/todos answers, kept from the last whole-list read.
 
-// linkAndCounts is linkAttention and the counts view of the same agents and cards, decided on one fill of the fleet:
-// liveLoop's round. The view carries the Agents badge and Persona cards (which also take quiet agents), and todos
-// as the manager last worked them out (countsTodos.kept). tellCounts adds the epoch, rev, as_of and build.
-func (r *fleetRound) linkAndCounts(l i18n.Lang, agents []fleetInput, ixs []proto.Interaction, told map[string]bool, quiet []fleetInput, todos opt.Option[assistantwire.TodoCounts]) (link.Attention, assistantwire.CountsView) {
-	r.fillLink(agents, ixs, told, quiet)
-	defer r.letLinkGo()
-	needsYou := fleetcount.AgentsNeedsYou(fleetcount.SurfaceBadge(), r.link.Agents(), r.link.Cards())
-	return r.link.Link(string(l), sessionTitle), r.link.View(needsYou, todos)
-}
-
-// countsTeller is what liveLoop keeps of the counts view between rounds: this run's epoch, the rev of the last view
-// made, its counts and totals as JSON (to tell a new view from a repeat) and the view as told. A view goes up a rev
-// only when its counts or totals change; one the hub was not given (it was away, or it connected again since) is told
-// again as it was.
+// countsTeller is what the live loop keeps of the counts view between rounds: this run's epoch, the rev of the last
+// view made, its counts and totals as JSON (to tell a new view from a repeat) and the view as told. A view goes up a
+// rev only when its counts or totals change; one the hub was not given (it was away, or it connected again since) is
+// told again as it was.
 type countsTeller struct {
 	epoch assistantwire.CountsEpoch
 	rev   int
@@ -103,6 +94,28 @@ func (s *Service) tellCounts(v assistantwire.CountsView) {
 	}
 }
 
+// tellTrays tells the apps each conversation's tray that changed this round (traytell, #25810): sorted from the to-dos
+// as the list last read them, this round's agents (quiet tasks' too) and cards, and the plans the to-dos name.
+func (s *Service) tellTrays(agents, quiet []fleetlive.Input, ixs []proto.Interaction) {
+	ctx, t := context.Background(), &s.fleet.live.counts.todos
+	t.mu.Lock()
+	gen, rows := t.gen, t.rows
+	t.mu.Unlock()
+	cfg := s.settings(ctx)
+	in := assistantwire.TrayInput{Main: wireids.ConversationID(cfg.Main), BackgroundSupervisor: wireids.SessionID(cfg.BackgroundSupervisor), Interactions: ixs, Now: time.Now()}
+	plans := func(ids []string) []byte {
+		if st := s.store(); st != nil { // a plan is decoded again only once its row changed (#34657)
+			return traytell.PlanJSON(ctx, &s.fleet.live.trays, ids, st.TaskPlansByID, planFromRow)
+		}
+		plans, _ := s.taskPlanMap(ctx, ids)
+		b, _ := json.Marshal(plans)
+		return b
+	}
+	for _, ev := range s.fleet.live.trays.Round(gen, rows, plans, in, traytell.Sessions(agents, quiet), zoneOf(cfg.Timezone)) {
+		s.conversationEvent(ctx, string(ev.Conversation), assistantwire.ConversationTrayEvent{Type: assistantwire.ConversationTrayChanged, Conversation: ev.Conversation, Tray: ev.Tray})
+	}
+}
+
 // countsTodos is the to-do list's counts the view carries as todos_needs_you (docs/protocol/counts.md): the Counts() of
 // the whole list's projection, the call GET /api/v1/todos answers its counts with (todoProjection.counts), as the
 // manager last worked it out. Every whole-list read keeps its counts (todosCounted). Every {"type":"todos"} has each
@@ -113,8 +126,9 @@ func (s *Service) tellCounts(v assistantwire.CountsView) {
 type countsTodos struct {
 	mu      sync.Mutex
 	counts  opt.Option[assistantwire.TodoCounts]
-	gen     uint64 // the {"type":"todos"} gone out when the kept counts' to-dos were read (todoViewGen)
-	failing bool   // the last recount could not read the list: its failure is logged once, until a count is kept
+	rows    func() []byte // lazily encoded list rows for the trays, for one new generation (tellTrays)
+	gen     uint64        // the {"type":"todos"} gone out when the kept counts' to-dos were read (todoViewGen)
+	failing bool          // the last recount could not read the list: its failure is logged once, until a count is kept
 
 	armed bool                            // a recount waits for todosCountSettle or reads the list: one at a time
 	timer *time.Timer                     // its real-clock timer, while it waits
@@ -134,20 +148,21 @@ func (t *countsTodos) kept() opt.Option[assistantwire.TodoCounts] {
 }
 
 // todosCounted keeps the counts of p, the whole list's projection of to-dos read while gen {"type":"todos"} had gone
-// out (taken before they were read, todoViewGen), for the counts view, and has liveLoop make the view again (one whose
-// counts did not change tells nothing). Counts of to-dos read before the kept ones' last push are older and change
-// nothing.
-func (s *Service) todosCounted(gen uint64, p todoProjection) {
-	counts := p.counts()
+// out (taken before they were read, todoViewGen), for the counts view, and has the live loop make the view again (one
+// whose counts did not change tells nothing). Counts of to-dos read before the kept ones' last push are older and
+// change nothing.
+func (s *Service) todosCounted(gen uint64, p todoProjection, list []listedTodo) {
+	list = slices.Clone(list)                                          // the HTTP row pass still annotates its slice after this read; the lazy encode reads this copy
+	rows := func() []byte { raw, _ := json.Marshal(list); return raw } // off the list-read path; the teller calls it only for a new generation
 	t := &s.fleet.live.counts.todos
 	t.mu.Lock()
 	older := gen < t.gen
 	if !older {
-		t.counts, t.gen, t.failing = opt.Some(counts), gen, false
+		t.counts, t.gen, t.failing, t.rows = opt.Some(p.counts()), gen, false, rows
 	}
 	t.mu.Unlock()
 	if !older {
-		s.liveChanged(false)
+		s.fleetLive().LiveChanged(false)
 	}
 }
 

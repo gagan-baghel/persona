@@ -141,7 +141,9 @@ describe("board activity readers", () => {
     click("load_more"); await flush();
     expect(document.querySelectorAll("[data-activity-revision]")).toHaveLength(2);
     expect(document.body.textContent).toContain("Historical name");
-    expect(document.querySelector('[role="alert"]')).not.toBeNull();
+    // the plain words in the red line, the error as it came folded under Original (#24539)
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(word("load_more_failed"));
+    expect(document.body.textContent).not.toContain("Temporary failure");
     failing = false; click("load_more"); await flush();
     expect(document.querySelectorAll("[data-activity-revision]")).toHaveLength(3);
     expect(document.querySelector('[data-activity-revision="12"] > button')?.getAttribute("aria-expanded")).toBe("true");

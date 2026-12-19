@@ -18,15 +18,16 @@ acceptance criterion it serves.
   redact every screenshot before uploading** — the privacy scan cannot read text inside images.
 - If a step fails, capture the failure exactly as it appears (screenshot + what you did), and keep going to the
   next section if the app still runs. A failed step is evidence, not something to hide.
-- Two known blockers to watch for, both to **record**, never to route around:
-  1. **Packaged first-run setup** (draft PR #7561): the clean-profile `setup.html` may fail to load from the asar
-     (`ERR_FILE_NOT_FOUND`). If the very first window is an error page instead of "Welcome to Persona", that is
-     this blocker — screenshot it and stop the install part there.
-  2. **Unsigned full-hub load**: on an unsigned/ad-hoc-signed build the hub window may never finish loading,
-     because Electron's cookie encryption (like `safeStorage`) needs a consistent valid signature on macOS
-     (draft PR #7561, "macOS root cause narrowed"). If sign-in reaches a window that never loads, that is this
-     **signing blocker**. Do not disable fuses, strip signatures, or switch to a different app ID to make it
-     "pass".
+- The one known blocker to watch for is the **unsigned full-hub load**: on an unsigned/ad-hoc-signed build the
+  hub window may never finish loading, because Electron's cookie encryption (like `safeStorage`) needs a
+  consistent valid signature on macOS (the root cause was narrowed during the now-closed draft #7561). If
+  sign-in reaches a window that never loads, that is this **signing blocker** — record it, never route around it.
+  Do not disable fuses, strip signatures, or switch to a different app ID to make it "pass".
+- An earlier clean-profile setup blocker — the packaged `setup.html` failing to load from the asar with
+  `ERR_FILE_NOT_FOUND` — was fixed by #10971, which serves setup from the restricted `persona-setup://` scheme
+  instead of `file://`/asar. If a current artifact still shows an error page instead of "Welcome to Persona",
+  screenshot it and record it as a new setup failure rather than assuming it is the old asar issue; stop the
+  install part there.
 
 Suggested evidence layout, one folder per run:
 
@@ -65,14 +66,15 @@ it silently.
 | Step | Do | Expected | Capture | #6770 item |
 | --- | --- | --- | --- | --- |
 | 2.1 | On the setup page, enter `<hub address>` (root path) and **Continue**. | The hub's own sign-in page loads in the window — the same page a browser shows, no Electron-specific login. | Screenshot of the sign-in page. | Sign in to a root-path hub |
-| 2.2 | Sign in as you would in a browser. | You land on the main chat. No blank window, no endless spinner. If the window never loads on this unsigned build, that is the known signing blocker above: screenshot it, note "unsigned full-hub blocked (#7561)", and continue with what still works. | Screenshot of the main chat after sign-in. | Sign in; main flows |
-| 2.3 | Use the local options window (Settings › General › **This computer**) to enter a different hub: `<hub address>/persona` (the sub-path one), and **Continue**. This is the required hub-change flow — do not just sign out, which does not exercise it. | The old hub's window closes, a new window opens on the sub-path hub with its own persisted session, and its sign-in page loads. Links and API calls stay under `/persona`. | Screenshots before and after the switch; the sub-path hub's main chat after signing in. | Sign in to a sub-path hub |
+| 2.2 | Sign in as you would in a browser. | You land on the main chat. No blank window, no endless spinner. If the window never loads on this unsigned build, that is the known signing blocker above: screenshot it, note "unsigned full-hub blocked (signing blocker)", and continue with what still works. | Screenshot of the main chat after sign-in. | Sign in; main flows |
+| 2.3 | Use the local options window (Settings › General › **Desktop options and Persona Link**) to enter a different hub: `<hub address>/persona` (the sub-path one), and **Continue**. This is the required hub-change flow — do not just sign out, which does not exercise it. | The old hub's window closes, a new window opens on the sub-path hub with its own persisted session, and its sign-in page loads. Links and API calls stay under `/persona`. | Screenshots before and after the switch; the sub-path hub's main chat after signing in. | Sign in to a sub-path hub |
 
 **Before sections 4–5, on each hub you sign in to** (and again after the hub switch in 2.3): in the app go to
-**Settings › Notifications** and turn on **Show system notifications** and **When something needs you**. Both are
-off by default; without them no system notification is sent and no `register_desktop` happens, so the next two
-sections would test nothing. The Electron permission prompt is owned by the shell; you may still need to allow
-Persona in System Settings › Notifications.
+**Settings › Notifications** and turn on **Browser notifications**, then confirm **When something needs you** is
+on. **Browser notifications** is off until you switch it on and grant the permission; **When something needs
+you** is on by default for a new profile. Without the browser switch on and permitted, no system notification
+is sent and no `register_desktop` happens, so the next two sections would test nothing. The Electron permission
+prompt is owned by the shell; you may still need to allow Persona in System Settings › Notifications.
 
 ## 3. Main flows
 
@@ -103,7 +105,7 @@ badge is really drawn. The smoke only reads the count the shell received.
 You need your iPhone with the Persona app, signed in to the same hub. Turn on **Phone Muted**: with the desktop
 app active, the phone shows a **"Persona is signed in on your Mac"** banner over the chat list — tap it and enable
 **Phone Muted** in that sheet. (It is not in the phone's general Settings.) It suppresses "Needs you" pushes while
-a desktop is active. Confirm section 2's notification switches are on, or no desktop registration happens.
+a desktop is active. Confirm the notification switches above are on, or no desktop registration happens.
 
 | Step | Do | Expected | Capture | #6770 item |
 | --- | --- | --- | --- | --- |
@@ -115,7 +117,7 @@ a desktop is active. Confirm section 2's notification switches are on, or no des
 
 | Step | Do | Expected | Capture | #6770 item |
 | --- | --- | --- | --- | --- |
-| 6.1 | In the local options window (first-run page, or Settings › General › **This computer** after sign-in), turn on **Open Persona when you sign in to this computer**. Log out of macOS and back in. | Persona starts at login. If macOS asks for approval in System Settings › General › Login Items, the setting must say so rather than claim success; approve it there and log out/in once more. | Screenshot of the setting, and of the app running after login. | Launch at login |
+| 6.1 | In the local options window (first-run page, or Settings › General › **Desktop options and Persona Link** after sign-in), turn on **Open Persona when you sign in to this computer**. Log out of macOS and back in. | Persona starts at login. If macOS asks for approval in System Settings › General › Login Items, the setting must say so rather than claim success; approve it there and log out/in once more. | Screenshot of the setting, and of the app running after login. | Launch at login |
 | 6.2 | Click the menu-bar tray icon. | A menu with **Open Persona**, **Check for updates**, **Quit Persona**. Open brings the window back; Quit really exits (no icon left). | Screenshot of the menu. | Tray |
 | 6.3 | Choose **Check for updates**. | It turns into "Checking for updates…", then a result line, then back to **Check for updates**. Record exactly what it says. This unsigned CI artifact has **no update feed** (`electron-builder.unsigned.yml` sets `publish: null`), so the check is expected to **fail** while loading the missing update configuration — that failure is the correct result here, not a bug. Whether a published feed, a download, or macOS's install refusal works is **not** verifiable from this package. | Screenshot of the menu after the check. | Update UI (not a published update) |
 
@@ -181,9 +183,9 @@ Dock, and what the shell keeps across a hub change.
 - **A published auto-update** from a real GitHub Release, including macOS's Squirrel.Mac accepting the new
   signature.
 - **Windows**: every equivalent step, on a real Windows PC.
-- The packaged **first-run** gate is covered by draft PR #7561 and its owner. The two blockers named at the top
-  (clean-profile setup not loading; the unsigned full-hub cookie/signing block) are that same boundary, not new
-  bugs to route around.
+- The **unsigned full-hub** cookie/signing block named at the top remains open until signed, notarized
+  releases exist; the clean-profile setup failure it was tracked alongside in draft #7561 was fixed by #10971.
+  These are release and first-run boundaries, not new bugs to route around.
 
 Report results on #6770 with the evidence folder's screenshots, naming the exact package artifact and run you
 tested. Mark each criterion you verified; leave the rest explicitly unverified.

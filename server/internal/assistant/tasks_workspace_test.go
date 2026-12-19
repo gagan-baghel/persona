@@ -1,39 +1,28 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/spacework"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
-
-func workspaceTaskService(t *testing.T) (*Service, *fakeHub) {
-	t.Helper()
-	s, f := readonlyTaskService(t)
-	f.nodes = map[string]nodeAnswer{
-		"worktree.status": func(string, json.RawMessage) (any, error) {
-			return proto.WorktreeStatus{Path: "/code/app", Branch: "main"}, nil
-		},
-		"workspace.resolve": func(_ string, raw json.RawMessage) (any, error) {
-			var in struct{ Path string }
-			_ = json.Unmarshal(raw, &in)
-			return proto.Workspace{Cwd: strings.TrimSuffix(in.Path, "/"), Available: true}, nil
-		},
-		"workspaces.list": func(string, json.RawMessage) (any, error) {
-			return proto.WorkspacesResponse{Workspaces: []proto.Workspace{
-				{ID: "ws-one", Source: "herdr", SourceID: "ws-one", Cwd: "/code/other", Branch: "fix/login", Available: true},
-			}}, nil
-		},
-	}
-	return s, f
-}
 
 func workspacePlan(t *testing.T, s *Service, choice string) *TaskPlan {
 	t.Helper()
@@ -126,18 +115,18 @@ func TestTaskWorkspaceOwnershipIsMachineLocalAndOnlyActiveLinks(t *testing.T) {
 	if err := s.linkTodoAgent(ctx, owner.ID, "box", "writer", "", "/code/app", ""); err != nil {
 		t.Fatal(err)
 	}
-	if s.taskWorkspaceOwner(ctx, "another-machine", "/code/app", "", false) != nil ||
-		s.taskWorkspaceOwner(ctx, "box", "/code/other", "", false) != nil ||
-		s.taskWorkspaceOwner(ctx, "box", "/code/app", owner.ID, false) != nil {
+	if s.taskWorkspaceOwner(ctx, "another-machine", "/code/app", "") != nil ||
+		s.taskWorkspaceOwner(ctx, "box", "/code/other", "") != nil ||
+		s.taskWorkspaceOwner(ctx, "box", "/code/app", owner.ID) != nil {
 		t.Fatal("ownership leaked across machine, path, or the same task")
 	}
-	if s.taskWorkspaceOwner(ctx, "box", "/code/app/", "", false) == nil {
+	if s.taskWorkspaceOwner(ctx, "box", "/code/app/", "") == nil {
 		t.Fatal("active canonical path was not occupied")
 	}
 	s.todos.mu.Lock()
 	s.todos.todos[owner.ID].Agents[0].ReleasedAt = &owner.CreatedAt
 	s.todos.mu.Unlock()
-	if s.taskWorkspaceOwner(ctx, "box", "/code/app", "", false) != nil {
+	if s.taskWorkspaceOwner(ctx, "box", "/code/app", "") != nil {
 		t.Fatal("released task still occupies the checkout")
 	}
 }
@@ -286,7 +275,6 @@ func TestTaskWorkspacePreviewEditsAreReadOnlyAndServerOwned(t *testing.T) {
 			t.Fatalf("preview created a workspace: %v", f.worktrees)
 		}
 	}
-	// Invalid choices remain editable; Start cannot get past validation either.
 	for _, choice := range []string{`"invalid"`, `{}`, `{"existing":""}`, `{"existing":"x","new":{}}`} {
 		w := request(s, http.MethodPost, "/api/v1/task-plans/"+p.ID+"/start", `{"tasks":[{"workspace":`+choice+`}]}`)
 		if w.Code != http.StatusBadRequest {
@@ -596,7 +584,6 @@ func TestTaskWorkspaceExplicitNewWithoutCommitsSaysWhy(t *testing.T) {
 	f.nodes[DeviceWorktreePrepare] = func(string, json.RawMessage) (any, error) { return nil, noCommits() }
 	task := PlanTask{Machine: "box", Cwd: "/code/app", Workspace: &TaskWorkspace{Mode: workspaceNew}}
 	err := s.resolveTaskWorkspace(context.Background(), &task)
-	// The manager's own sentence, not the node's text passed through.
 	if err == nil || !strings.Contains(err.Error(), "a new task workspace cannot be made from it") {
 		t.Fatalf("explicit new in a folder without commits: %v", err)
 	}
@@ -613,5 +600,499 @@ func TestTaskWorkspaceInferredGitFailureIsNotNoCommits(t *testing.T) {
 	task := PlanTask{Machine: "box", Cwd: "/code/app"}
 	if err := s.resolveTaskWorkspace(context.Background(), &task); err == nil || !strings.Contains(err.Error(), "signal: killed") {
 		t.Fatalf("a git failure fell back instead of failing: err=%v workspace=%+v", err, task.Workspace)
+	}
+}
+
+// A new plan for a to-do whose earlier start failed (or whose earlier Agent stopped) gets the same task/<todo id>
+// branch and checkout path; the checkout that start left is this to-do's own, and is reused when the node finds it
+// clean and idle in the checkouts folder (#10365). Explicit branches keep #8357's rules.
+
+// ownBranchPrepare answers worktree.prepare: with branch task/<todo>, existing (made by the fake's create) when
+// existing returns one; any other branch is not checked out.
+func ownBranchPrepare(existing func(branch string) (map[string]any, error)) nodeAnswer {
+	return func(_ string, raw json.RawMessage) (any, error) {
+		var in struct{ Branch string }
+		_ = json.Unmarshal(raw, &in)
+		prep := map[string]any{"root": "/code/app", "repoName": "app", "branch": "main", "path": "/wt/app"}
+		if in.Branch != "" && existing != nil {
+			at, err := existing(in.Branch)
+			if err != nil {
+				return nil, err
+			}
+			if at != nil {
+				prep["existing"] = at
+			}
+		}
+		return prep, nil
+	}
+}
+
+// continuePlan plans a writable task that continues to-do from in a new workspace, and starts it.
+func continuePlan(t *testing.T, s *Service, from string) {
+	t.Helper()
+	args, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{"title": "Fix login again", "prompt": "Carry on fixing login",
+		"machine": "box", "cwd": "/code/app", "permission": "bypassPermissions", "why": "the repository is on box",
+		"workspace": "new", "continues": from, "continues_why": "The first start failed",
+		"goal": "login works", "done_when": []string{"a test covers it"}, "expect_minutes": 20}}})
+	if _, err := s.toolTaskPlan(context.Background(), "workspace-chat", args); err != nil {
+		t.Fatal(err)
+	}
+	_, plans, err := s.feed(context.Background(), "workspace-chat", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range plans {
+		if p.State == planOpen {
+			if _, err := s.startPlan(context.Background(), p.ID, nil, false); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+	}
+	t.Fatalf("no open plan to start: %v", plans)
+}
+
+func countCreates(f *fakeHub) int {
+	n := 0
+	for _, call := range f.worktrees {
+		if call["method"] == DeviceWorktreeCreate {
+			n++
+		}
+	}
+	return n
+}
+
+func TestTaskWorkspaceOwnBranchContinuesWithUntrackedDrafts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f := workspaceTaskService(t)
+		f.failStart = errors.New("launcher failed")
+		p := workspacePlan(t, s, `"new"`)
+		if _, err := s.startPlan(context.Background(), p.ID, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		todo := onlyTodo(s)
+		branch, path := "task/"+todo.ID, f.worktrees[len(f.worktrees)-1]["path"].(string)
+		if countCreates(f) != 1 || todo.StartError == "" {
+			t.Fatalf("fixture: the first start should have made a checkout and failed: %v %+v", f.worktrees, todo)
+		}
+		asked := ""
+		prepare := ownBranchPrepare(func(b string) (map[string]any, error) {
+			asked = b
+			if b != branch {
+				return nil, nil
+			}
+			return map[string]any{"path": path, "branch": b, "in_checkouts": true}, nil
+		})
+		f.nodes[DeviceWorktreePrepare] = func(machine string, raw json.RawMessage) (any, error) {
+			var in struct {
+				Branch         string
+				AllowUntracked bool `json:"allow_untracked"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return nil, err
+			}
+			if in.Branch == branch && !in.AllowUntracked {
+				return nil, &rpc.Error{Code: proto.CodeCheckoutDirty, Message: "Untracked draft blocks strict reuse"}
+			}
+			return prepare(machine, raw)
+		}
+		f.failStart = nil
+		continuePlan(t, s, todo.ID)
+		synctest.Wait()
+		if asked != branch || countCreates(f) != 1 || len(f.starts) != 2 || f.starts[1]["cwd"] != path {
+			t.Fatalf("the leftover was not reused: asked %q creates=%d starts=%v", asked, countCreates(f), f.starts)
+		}
+		var task PlanTask
+		_, plans, _ := s.feed(context.Background(), "workspace-chat", time.Time{})
+		for _, p := range plans {
+			if p.Tasks[0].Title == "Fix login again" {
+				task = p.Tasks[0]
+			}
+		}
+		if r := task.WorkspaceResolved; r == nil || !r.Reused || r.Created || r.Path != path || task.MachinePolicy != machineFixed {
+			t.Fatalf("reused checkout not saved truthfully: %+v policy %s", task.WorkspaceResolved, task.MachinePolicy)
+		}
+	})
+}
+
+func TestTaskWorkspaceOwnBranchRefusals(t *testing.T) {
+	coded := func(code string, data map[string]string) error {
+		b, _ := json.Marshal(data)
+		return &rpc.Error{Code: code, Message: code, Data: b}
+	}
+	for _, tc := range []struct {
+		name     string
+		existing map[string]any
+		err      error
+		ownerCwd string
+		want     []string
+	}{
+		{name: "outside the checkouts folder", existing: map[string]any{"path": "/code/app", "in_checkouts": false},
+			want: []string{"/code/app", `{"existing": "/code/app"}`, "outside the folder"}},
+		{name: "dirty", err: coded(proto.CodeCheckoutDirty, map[string]string{"path": "/wt/app/left", "branch": "b", "files": `"app.txt"`}),
+			want: []string{"/wt/app/left", "app.txt", "Commit or stash", "task_retry", "different branch"}},
+		{name: "in use", err: coded(proto.CodeCheckoutInUse, map[string]string{"path": "/wt/app/left", "branch": "b", "owner": "writer"}),
+			want: []string{"/wt/app/left", "writer"}},
+		{name: "unverified", err: coded(proto.CodeCheckoutUnverified, map[string]string{"path": "/wt/app/left", "branch": "b"}),
+			want: []string{"/wt/app/left", `{"existing": "/wt/app/left"}`}},
+		{name: "another to-do works under it", existing: map[string]any{"path": "/wt/app/left", "in_checkouts": true},
+			ownerCwd: "/wt/app/left/sub", want: []string{"Other writer"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, f := workspaceTaskService(t)
+				ctx := context.Background()
+				if tc.ownerCwd != "" {
+					owner, err := s.createTodo(ctx, "Other writer", "", "other-chat", "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := s.linkTodoAgent(ctx, owner.ID, "box", "writer", owner.Title, tc.ownerCwd, ""); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.answerNode(DeviceWorktreePrepare, ownBranchPrepare(func(b string) (map[string]any, error) {
+					if tc.err != nil {
+						return nil, tc.err
+					}
+					at := map[string]any{"branch": b}
+					for k, v := range tc.existing {
+						at[k] = v
+					}
+					return at, nil
+				}))
+				creates := 0
+				f.answerNode(DeviceWorktreeCreate, func(string, json.RawMessage) (any, error) {
+					creates++
+					return proto.WorktreeCreateResult{Path: "/wt/app/new", Branch: "x"}, nil
+				})
+				p := workspacePlan(t, s, `"new"`)
+				if _, err := s.startPlan(ctx, p.ID, nil, false); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				saved, _ := s.loadPlan(ctx, p.ID)
+				msg := saved.Tasks[0].Error
+				if len(f.starts) != 0 || creates != 0 {
+					t.Fatalf("an unusable leftover was taken over or replaced: creates=%d starts=%v", creates, f.starts)
+				}
+				for _, w := range tc.want {
+					if !strings.Contains(msg, w) {
+						t.Errorf("refusal %q lacks %q", msg, w)
+					}
+				}
+				if tc.name == "dirty" {
+					todo := onlyTodo(s)
+					if saved.Tasks[0].ErrorCode != proto.CodeCheckoutDirty || !strings.Contains(todo.StartError, "app.txt") ||
+						!strings.Contains(todo.StartError, "task_retry") || !strings.Contains(todo.StartError, "另选分支") {
+						t.Fatalf("failed card lost its localized recovery info: %q (code %q)", todo.StartError, saved.Tasks[0].ErrorCode)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A brand-new to-do has no checkout of its branch: the lookup finds none (or an older node ignores the branch) and
+// the checkout is made as before, once.
+func TestTaskWorkspaceNewTodoBranchStillCreates(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f := workspaceTaskService(t)
+		var branches []string
+		f.nodes[DeviceWorktreePrepare] = ownBranchPrepare(func(b string) (map[string]any, error) {
+			branches = append(branches, b)
+			return nil, nil
+		})
+		creates := 0
+		f.nodes[DeviceWorktreeCreate] = func(_ string, raw json.RawMessage) (any, error) {
+			creates++
+			var in struct{ Branch, Path string }
+			_ = json.Unmarshal(raw, &in)
+			return proto.WorktreeCreateResult{WorkspaceID: "ws-new", Path: in.Path, Branch: in.Branch}, nil
+		}
+		p := workspacePlan(t, s, `"new"`)
+		if _, err := s.startPlan(context.Background(), p.ID, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		todo := onlyTodo(s)
+		if creates != 1 || len(f.starts) != 1 || len(branches) != 1 || branches[0] != "task/"+todo.ID {
+			t.Fatalf("a new to-do: creates=%d starts=%v lookups=%v", creates, f.starts, branches)
+		}
+	})
+}
+
+// A lookup that fails for another reason (an older node, git unable to list) falls back to making the checkout, and
+// a folder already there is then refused with its path and the {existing} next step, the node's code kept.
+func TestTaskWorkspaceOwnBranchLookupErrorFallsBackToCreate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f := workspaceTaskService(t)
+		f.nodes[DeviceWorktreePrepare] = ownBranchPrepare(func(string) (map[string]any, error) {
+			return nil, errors.New("git worktree list failed")
+		})
+		creates := 0
+		f.nodes[DeviceWorktreeCreate] = func(_ string, raw json.RawMessage) (any, error) {
+			creates++
+			var in struct{ Path string }
+			_ = json.Unmarshal(raw, &in)
+			data, _ := json.Marshal(map[string]string{"path": in.Path})
+			return nil, &rpc.Error{Code: proto.CodeWorktreePathTaken, Message: "taken", Data: data}
+		}
+		p := workspacePlan(t, s, `"new"`)
+		if _, err := s.startPlan(context.Background(), p.ID, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		saved, _ := s.loadPlan(context.Background(), p.ID)
+		path := saved.Tasks[0].WorkspaceResolved.Path
+		if msg := saved.Tasks[0].Error; creates != 1 || len(f.starts) != 0 || !strings.Contains(msg, `{"existing": "`+path+`"}`) {
+			t.Fatalf("lookup failure: creates=%d starts=%v error %q", creates, f.starts, msg)
+		}
+	})
+}
+
+// The hub's sentence keeps the node's coded refusal under it.
+func TestTaskCheckoutRefusalKeepsTheNodeCode(t *testing.T) {
+	data, _ := json.Marshal(map[string]string{"path": "/wt/app/left", "branch": "task/x"})
+	node := &rpc.Error{Code: proto.CodeCheckoutDirty, Message: "dirty", Data: data}
+	err := ownCheckoutRefusal(node)
+	var re *rpc.Error
+	if err == nil || !errors.As(err, &re) || re.Code != proto.CodeCheckoutDirty || !strings.Contains(err.Error(), "/wt/app/left") {
+		t.Fatalf("refusal = %v", err)
+	}
+	if ownCheckoutRefusal(errors.New("other")) != nil || ownCheckoutRefusal(&rpc.Error{Code: "worktree_failed"}) != nil {
+		t.Fatal("an unclassified failure must fall back to creation")
+	}
+	if !spacework.PathWithin("/wt/app/task-x", "/wt/app") || spacework.PathWithin("/wt/app-other", "/wt/app") ||
+		!spacework.PathWithin(`c:\WT\app\x`, `C:\wt\app`) || spacework.PathWithin("/wt/app", "") {
+		t.Fatal("nodePathWithin")
+	}
+}
+
+func TestTaskWorkspaceExplicitBranchReusesIdleCheckout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f := workspaceTaskService(t)
+		creates := 0
+		f.nodes[DeviceWorktreePrepare] = func(_ string, raw json.RawMessage) (any, error) {
+			var in struct{ Branch string }
+			_ = json.Unmarshal(raw, &in)
+			prep := map[string]any{"root": "/code/app", "path": "/wt/app"}
+			if in.Branch == "fix/login" {
+				prep["existing"] = map[string]any{"path": "/code/retained", "branch": in.Branch}
+			}
+			return prep, nil
+		}
+		f.nodes[DeviceWorktreeCreate] = func(string, json.RawMessage) (any, error) {
+			creates++
+			return nil, errors.New("branch already checked out at /code/retained")
+		}
+		p := workspacePlan(t, s, `{"new":{"branch":"fix/login"}}`)
+		if len(f.starts) != 0 || creates != 0 {
+			t.Fatal("preview must not start an Agent or create a checkout")
+		}
+		if _, err := s.startPlan(context.Background(), p.ID, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		saved, _ := s.loadPlan(context.Background(), p.ID)
+		if creates != 0 || len(f.starts) != 1 || f.starts[0]["cwd"] != "/code/retained" ||
+			saved.Tasks[0].Cwd != "/code/retained" || onlyTodo(s).Agents[0].Cwd != "/code/retained" {
+			t.Fatalf("clean branch checkout was not reused: creates=%d starts=%v task=%+v", creates, f.starts, saved.Tasks[0])
+		}
+		task := saved.Tasks[0]
+		if !task.WorkspaceResolved.Reused || task.WorkspaceResolved.Created || task.MachinePolicy != machineFixed ||
+			task.WorkspaceResolved.Origin != repositorywire.WorkspaceOriginBorrowedLocal || task.WorkspaceResolved.OperationID != "" {
+			t.Fatalf("reused checkout was not saved truthfully and machine-local: %+v", task.WorkspaceResolved)
+		}
+		f.nodes[DeviceWorktreePrepare] = func(string, json.RawMessage) (any, error) {
+			t.Fatal("retry must keep the already allocated checkout")
+			return nil, nil
+		}
+		if err := s.admitTaskWorkspace(context.Background(), &task); err != nil || task.Cwd != "/code/retained" {
+			t.Fatalf("retry lost the reused checkout: %+v %v", task, err)
+		}
+		task.Machine = "another-machine"
+		if err := s.admitTaskWorkspace(context.Background(), &task); err == nil {
+			t.Fatal("a reused checkout must not move to a different machine")
+		}
+	})
+}
+
+func TestTaskWorkspaceExplicitBranchReuseRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		existing map[string]any
+		err      error
+		ownerCwd string
+		reserved bool
+		want     string
+	}{
+		{name: "inspection fails", err: errors.New("cannot inspect /code/retained"), want: "/code/retained"},
+		{name: "relative path", existing: map[string]any{"path": "relative", "branch": "fix/login"}, want: "checkout"},
+		{name: "wrong branch", existing: map[string]any{"path": "/code/retained", "branch": "fix/other"}, want: "checkout"},
+		{name: "task owns checkout", existing: map[string]any{"path": "/code/retained", "branch": "fix/login"}, ownerCwd: "/code/retained", want: "Other writer"},
+		{name: "task owns subdirectory", existing: map[string]any{"path": "/code/retained", "branch": "fix/login"}, ownerCwd: "/code/retained/sub", want: "Other writer"},
+		{name: "subdirectory admission is reserved", existing: map[string]any{"path": "/code/retained", "branch": "fix/login"}, ownerCwd: "/code/retained/sub", reserved: true, want: "Other writer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, f := workspaceTaskService(t)
+				ctx := context.Background()
+				if tc.ownerCwd != "" {
+					owner, err := s.createTodo(ctx, "Other writer", "", "other-chat", "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.reserved {
+						s.tasks.workspaceClaims = map[string]string{"box\x00" + tc.ownerCwd: owner.ID}
+					} else {
+						if err := s.linkTodoAgent(ctx, owner.ID, "box", "writer", owner.Title, tc.ownerCwd, ""); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				f.answerNode(DeviceWorktreePrepare, func(_ string, raw json.RawMessage) (any, error) {
+					var in struct{ Branch string }
+					_ = json.Unmarshal(raw, &in)
+					prep := map[string]any{"root": "/code/app", "path": "/wt/app"}
+					if in.Branch != "" {
+						if tc.err != nil {
+							return nil, tc.err
+						}
+						prep["existing"] = tc.existing
+					}
+					return prep, nil
+				})
+				creates := 0
+				f.answerNode(DeviceWorktreeCreate, func(string, json.RawMessage) (any, error) {
+					creates++
+					return proto.WorktreeCreateResult{Path: "/wt/app/fix-login", Branch: "fix/login"}, nil
+				})
+				p := workspacePlan(t, s, `{"new":{"branch":"fix/login"}}`)
+				if _, err := s.startPlan(ctx, p.ID, nil, false); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				saved, _ := s.loadPlan(ctx, p.ID)
+				if len(f.starts) != 0 || creates != 0 || !strings.Contains(saved.Tasks[0].Error, tc.want) {
+					t.Fatalf("unsafe reuse did not refuse: creates=%d starts=%v task=%+v", creates, f.starts, saved.Tasks[0])
+				}
+			})
+		})
+	}
+}
+
+func TestTaskWorkspaceExplicitBranchOlderNodeStillCreates(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f := workspaceTaskService(t)
+		p := workspacePlan(t, s, `{"new":{"branch":"fix/login"}}`)
+		if _, err := s.startPlan(context.Background(), p.ID, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if len(f.starts) != 1 || f.starts[0]["cwd"] != "/wt/app/fix-login" {
+			t.Fatalf("a node without branch lookup must retain normal creation: %v", f.starts)
+		}
+	})
+}
+
+// Occupancy is folder overlap (#22426): a claim inside a folder occupies it, and a claim on a folder occupies the
+// folders inside it; a prefix look-alike sibling does neither.
+func TestTaskCheckoutOwnershipOverlapsNestedClaims(t *testing.T) {
+	for _, tc := range []struct {
+		root, dir string
+		owned     bool
+	}{
+		{"/code/app", "/code/app/sub", true},
+		{"/code/app", "/code/app-other", false},
+		{`C:\code\app`, `c:\CODE\APP\sub`, true},
+		{`C:\code\app`, `C:\code\app-other`, false},
+	} {
+		t.Run(tc.dir, func(t *testing.T) {
+			s, _ := workspaceTaskService(t)
+			ctx := context.Background()
+			owner, err := s.createTodo(ctx, "Reserved writer", "", "other-chat", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			self, err := s.createTodo(ctx, "This task", "", "workspace-chat", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.tasks.workspaceClaims = map[string]string{
+				"box\x00" + proto.NodeKey(tc.root): self.ID,
+				"box\x00" + proto.NodeKey(tc.dir):  owner.ID,
+			}
+			if got := s.taskWorkspaceOwner(ctx, "box", tc.root, self.ID); (got != nil) != tc.owned {
+				t.Fatalf("checkout ownership at %s for %s = %+v; want owned=%v", tc.root, tc.dir, got, tc.owned)
+			}
+			if got := s.taskWorkspaceOwner(ctx, "box", tc.dir, owner.ID); (got != nil && got.ID == self.ID) != tc.owned {
+				t.Fatalf("ownership of %s from the claim on %s = %+v; want owned=%v", tc.dir, tc.root, got, tc.owned)
+			}
+		})
+	}
+}
+
+// Opt-in browser fixture: real plan/settings HTTP handlers and dispatch, with a
+// synthetic machine engine. All unrelated UI routes go to the repository mock.
+// Run the mock hub on 18772 and this test with TASK_WORKSPACE_QA=1; point Vite's
+// PERSONA_HUB_URL at http://127.0.0.1:18773. POST /_qa/stop ends the fixture.
+func TestTaskWorkspaceBrowserHarness(t *testing.T) {
+	if os.Getenv("TASK_WORKSPACE_QA") != "1" {
+		t.Skip("opt-in isolated browser fixture")
+	}
+	const chat = "b2e4d6f8-0000-4000-8000-000000000001"
+	s, f := workspaceTaskService(t)
+	f.sessions["macbook"] = nil
+	f.hello.Assistant.MachineID = "macbook"
+	f.hello.Assistant.Machines = []string{"macbook"}
+	setSettings(t, s, func(v *Settings) { v.MachineID, v.Main = "macbook", chat })
+	raw := `{"tasks":[
+		{"title":"Isolate the login fix","prompt":"Fix the example login","machine":"macbook","cwd":"/code/app","permission":"bypassPermissions","workspace":"new"},
+		{"title":"Reuse the review checkout","prompt":"Update the example tests","machine":"macbook","cwd":"/code/app","permission":"bypassPermissions","workspace":{"existing":"/code/other"}},
+		{"title":"Read the release notes","prompt":"Summarize the example release","machine":"macbook","cwd":"/code/app","readonly":true,"workspace":"none"}
+	]}`
+	if _, err := s.toolTaskPlan(context.Background(), chat, json.RawMessage(raw)); err != nil {
+		t.Fatal(err)
+	}
+	target, _ := url.Parse("http://127.0.0.1:18772")
+	fallback := httputil.NewSingleHostReverseProxy(target)
+	done := make(chan struct{}, 1)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/_qa/stop":
+			done <- struct{}{}
+			apierr.WriteJSON(w, map[string]bool{"stopped": true})
+		case r.URL.Path == "/_qa/dispatch":
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			apierr.WriteJSON(w, map[string]any{"starts": f.starts, "worktrees": f.worktrees})
+		case r.URL.Path == "/api/v1/workspaces":
+			ws := qualifyWorkspace("macbook", proto.Workspace{ID: "ws-one", Source: "herdr", SourceID: "ws-one",
+				Title: "Review checkout", Cwd: "/code/other", Branch: "fix/login", Available: true, Online: true})
+			apierr.WriteJSON(w, proto.WorkspacesResponse{Workspaces: []proto.Workspace{ws}})
+		case r.URL.Path == "/api/v1/assistant",
+			strings.HasPrefix(r.URL.Path, "/api/v1/task-plans/"),
+			strings.HasPrefix(r.URL.Path, "/api/v1/todos"),
+			r.URL.Path == "/api/v1/assistant/conversations/"+chat+"/feed":
+			r.Header.Set(RoleHeader, roleFull)
+			s.ServeHTTP(w, r)
+		default:
+			fallback.ServeHTTP(w, r)
+		}
+	})
+	listener, err := net.Listen("tcp", "127.0.0.1:18773")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	defer srv.Close()
+	go srv.Serve(listener)
+	t.Log("workspace plan/settings fixture ready at http://127.0.0.1:18773")
+	select {
+	case <-done:
+	case <-time.After(30 * time.Minute):
+		t.Fatal("browser fixture deadline exceeded")
 	}
 }

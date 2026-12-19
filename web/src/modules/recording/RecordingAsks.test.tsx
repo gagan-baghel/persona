@@ -12,6 +12,9 @@ import { getState } from "../../lib/store";
 import type { AssistantInfo, Session } from "../../lib/types";
 import { Icon, type IconName } from "../../ui/icons";
 import { EntryDetail } from "../../views/knowledge/KBDetail";
+import { RecordingAsks } from "./RecordingAsks";
+import { RecordingDetail } from "./RecordingDetail";
+import { recordingView } from "./recording-view";
 import "./test-register";
 
 vi.mock("../../ui/atoms", async (original) => ({ ...await original<typeof import("../../ui/atoms")>(), toast: vi.fn() }));
@@ -273,5 +276,68 @@ describe("an attended meeting in Knowledge detail", () => {
     Object.assign(getState(), { features: ["meeting_attendance"] });
     await load(fixture({ kind: "note", attendance: undefined, attending_session: undefined }));
     expect(pending(livePath)).toHaveLength(0);
+  });
+
+  it("resets gone, live, and error state when switching recordings in place", async () => {
+    const idB = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    const livePathB = `/api/v1/recordings/${idB}/live`;
+    const auth = { token: "synthetic-owner-a", tokenOwner: "synthetic-owner-a", headers: { "X-Persona-Manager": "assistant" } };
+    const alwaysCurrent = () => true;
+    const renderAsks = (recId: string) => {
+      const d = { ...fixture({ title: recId }).detail, id: recId, path: `recordings/${recId}` };
+      const rec = recordingView(d.kind, d.meta, d.segments)!;
+      act(() => root.render(<RecordingAsks detail={d} rec={rec} auth={auth} current={alwaysCurrent} />));
+    };
+
+    // Recording A gets 404 on /live; switching in place to Recording B must still fetch B's /live.
+    renderAsks(id);
+    await reply(pending(livePath).at(-1)!, { error: "Not found" }, 404);
+    expect(section()).toBeNull();
+
+    renderAsks(idB);
+    expect(pending(livePathB)).toHaveLength(1);
+    await reply(pending(livePathB)[0], liveFixture({ asks: [ask({ question: "Question B?" })] }));
+    expect(section()!.textContent).toContain("Question B?");
+
+    // Switching back to Recording A must drop B's live asks immediately and show A's error on 500.
+    renderAsks(id);
+    expect(section()).toBeNull();
+    await reply(pending(livePath).at(-1)!, { error: "Temporary failure" }, 500);
+    expect(section()!.querySelector("[role=alert]")!.textContent).toContain("Temporary failure");
+  });
+
+  it("closes open rename dialog when RecordingDetail switches recording id in place", async () => {
+    const idB = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    const auth = { token: "synthetic-owner-a", tokenOwner: "synthetic-owner-a", headers: { "X-Persona-Manager": "assistant" } };
+    const scroller = { current: null };
+    const renderDetail = (recId: string) => {
+      const d = { ...fixture({ complete: true, minutes_state: "ready" }).detail, id: recId, path: `recordings/${recId}` };
+      const entry = { kind: "recordings" as const, id: recId, name: "Design review", one_line: "", relevance: 0 };
+      act(() => root.render(
+        <RecordingDetail
+          kind="recordings"
+          id={recId}
+          detail={d}
+          entry={entry}
+          auth={auth}
+          current={() => true}
+          manager="assistant"
+          reload={async () => true}
+          onSaved={() => {}}
+          onOpen={() => {}}
+          scroller={scroller}
+        >
+          {(parts) => <>{parts.actions}{parts.dialogs}</>}
+        </RecordingDetail>,
+      ));
+    };
+
+    renderDetail(id);
+    const renameBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Rename")!;
+    await act(async () => renameBtn.click());
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+    renderDetail(idB);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 });

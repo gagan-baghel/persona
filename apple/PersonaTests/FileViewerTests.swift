@@ -187,6 +187,28 @@ struct FileViewerTests {
 
     private let localPNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
 
+    @Test(arguments: [true, false])
+    func imageFileRetainsBinaryBytesForZoomAndSave(streamed: Bool) async throws {
+        let hub = FakeHub()
+        let machine = "/api/v1/machines/studio"
+        let bytes = streamed ? "null" : "\"\(localPNG.base64EncodedString())\""
+        hub.on("GET", machine + "/file", json: """
+            {"path":"sample.png","name":"sample.png","size":\(localPNG.count),"mime":"image/png",
+            "truncated":false,"is_dir":false,"stream":\(streamed),"data":\(bytes)}
+            """)
+        hub.on("GET", machine + "/file/download") { [localPNG] _ in localPNG }
+        let model = FileViewerModel(ref: FileRef(machineID: "studio", path: "sample.png", cwd: "/work"),
+                                    api: hub.client, stream: streamed)
+
+        await model.load()
+
+        let file = try #require(model.file)
+        #expect(file.data == nil)
+        #expect(model.imageBytes == localPNG)
+        #expect(model.imagePreview?.size == CGSize(width: 1, height: 1))
+        #expect(hub.sent("GET", machine + "/file/download").count == (streamed ? 1 : 0))
+    }
+
     @Test func markdownImageTargetsReadValidPNGThroughTheSessionMachineAndWorkingDirectory() async throws {
         let hub = FakeHub()
         let route = "/api/v1/machines/studio/file/download"

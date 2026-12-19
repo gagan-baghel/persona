@@ -95,13 +95,13 @@ func (b Build) Behind(m *Manifest) bool {
 func (b Build) Hold(m *Manifest) string {
 	commit, dirty := strings.CutSuffix(b.Commit, "-dirty")
 	if commit == "" {
-		return "这个 hub 没有记下自己是从哪个提交编出来的，确认不了新版本包含它的代码"
+		return "这个 Persona 服务器没有记下自己是从哪个提交编出来的，确认不了新版本包含它的代码"
 	}
 	if dirty {
-		return "这个 hub 是用带着没提交的改动的代码编的，新版本不一定包含这些改动"
+		return "这个 Persona 服务器是用带着没提交的改动的代码编的，新版本不一定包含这些改动"
 	}
 	if _, err := commitKey(commit); err != nil {
-		return fmt.Sprintf("这个 hub 记下的提交 %q 不完整，确认不了新版本包含它的代码", commit)
+		return fmt.Sprintf("这个 Persona 服务器记下的提交 %q 不完整，确认不了新版本包含它的代码", commit)
 	}
 	if strings.EqualFold(m.Commit, commit) {
 		return ""
@@ -109,11 +109,11 @@ func (b Build) Hold(m *Manifest) string {
 	ok, err := m.Contains(commit)
 	switch {
 	case errors.Is(err, errNoAncestors):
-		return "新版本的清单里没有提交记录（发布它的 publish.sh 太旧），确认不了它包含这个 hub 的代码"
+		return "新版本的清单里没有提交记录（发布它的 publish.sh 太旧），确认不了它包含这个 Persona 服务器的代码"
 	case err != nil:
 		return "新版本的清单里的提交记录读不出来"
 	case !ok:
-		return fmt.Sprintf("新版本（提交 %.8s）不包含这个 hub 正在运行的提交 %.8s：发布用的代码比这里的旧，或在另一条分支上，自动装了会退回", m.Commit, commit)
+		return fmt.Sprintf("新版本（提交 %.8s）不包含这个 Persona 服务器正在运行的提交 %.8s：发布用的代码比这里的旧，或在另一条分支上，自动装了会退回", m.Commit, commit)
 	}
 	return ""
 }

@@ -173,7 +173,7 @@ final class AttachPhotoEditTests: XCTestCase {
         }
         XCTAssertTrue(app.buttons["attach-photo"].firstMatch.waitForExistence(timeout: 15), "no photo in the panel (library empty or not allowed?):\n\(app.debugDescription)")
         XCTAssertTrue(pickedCells(app).isEmpty, "a photo is picked before any tap (left by an earlier run?)")
-        app.buttons["attach-tab-photos"].firstMatch.tap() // the tab shown: opens the panel all the way
+        app.buttons["attach-tab-media"].firstMatch.tap() // the tab shown: opens the panel all the way
         settle()
         panelBefore = panelBrightness(app)
         return app

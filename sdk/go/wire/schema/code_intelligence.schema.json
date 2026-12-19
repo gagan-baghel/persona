@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "code_intelligence.schema.json",
+  "title": "Code intelligence provider protocol",
+  "description": "The code_intelligence extension point's calls (version 1; docs/extensions/extensions.md \"Code intelligence for the file viewer\"): the built-in file viewer asks the manager where a name is defined (code_intel.definition) or implemented (code_intel.implementation), where it is used (code_intel.references), what it is (code_intel.hover) and what a file holds (code_intel.symbols), and whether the provider works on a computer at all (code_intel.status); the manager asks the first enabled provider's program. Every params object carries contribution (the code_intelligence item's id) and machine (the computer whose file it is). A position is a 1-based line and a 1-based column counted in Unicode code points, never UTF-16 units or bytes. revision is the file viewer's FileContent.revision: a provider whose file changed since answers stale with the current one in data, and an empty revision is not checked. Which paths may be asked about is the provider's call (forbidden); the manager only checks their form. The apps read the manager's routes' answers (CodeIntelState, CodeIntelLocationsResult, CodeIntelHoverResult, CodeIntelSymbolsResult, CodeIntelError) and send CodeIntelQuery or CodeIntelFileQuery.",
+  "x-methods": {
+    "code_intel.status": {"from": "hub", "params": "CodeIntelStatusParams", "result": "CodeIntelStatusResult"},
+    "code_intel.definition": {"from": "hub", "params": "CodeIntelPositionParams", "result": "CodeIntelLocationsResult"},
+    "code_intel.implementation": {"from": "hub", "params": "CodeIntelPositionParams", "result": "CodeIntelLocationsResult"},
+    "code_intel.references": {"from": "hub", "params": "CodeIntelPositionParams", "result": "CodeIntelLocationsResult"},
+    "code_intel.hover": {"from": "hub", "params": "CodeIntelPositionParams", "result": "CodeIntelHoverResult"},
+    "code_intel.symbols": {"from": "hub", "params": "CodeIntelFileParams", "result": "CodeIntelSymbolsResult"}
+  },
+  "$defs": {
+    "CodeIntelMachineID": {
+      "description": "A computer's id at the hub.",
+      "type": "string",
+      "x-id": "CodeIntelMachineID",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "CodeIntelSymbolKind": {
+      "description": "What a symbol is, in the provider's own word (function, method, struct, class, interface, variable, constant, field…): a label to show and pick an icon by, not a closed set.",
+      "type": "string",
+      "x-text": "CodeIntelSymbolKind",
+      "maxLength": 40
+    },
+    "CodeIntelLanguageStatus": {
+      "description": "Whether a language's server is there on the computer: ok, missing (its program is not installed: binary names it) or disabled (the user switched it off).",
+      "type": "string",
+      "enum": ["ok", "missing", "disabled"],
+      "x-enum": "closed"
+    },
+    "CodeIntelErrorCode": {
+      "description": "Why a provider did not answer, as its program returns it in the error's code: invalid (the question is malformed, or a file outside every repository came without repo), not_found (no such file), forbidden (the provider does not read this path: outside the repositories it was set up with, or a secret), unsupported (no language it knows has this file), stale (the file changed since the viewer read it: data is CodeIntelStaleData), machine_offline (the computer is not connected), unavailable (anything else that may pass).",
+      "type": "string",
+      "enum": ["invalid", "not_found", "forbidden", "unsupported", "stale", "machine_offline", "unavailable"],
+      "x-enum": "closed"
+    },
+    "CodeIntelStaleData": {
+      "description": "A stale error's data: the file's revision now, for the viewer to read it again.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "revision": {"type": "string", "minLength": 1, "maxLength": 64}
+      },
+      "required": ["revision"]
+    },
+    "CodeIntelLanguage": {
+      "description": "One language a provider knows on a computer, and whether its server is there.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "lang": {"type": "string", "minLength": 1, "maxLength": 32},
+        "status": {"$ref": "#/$defs/CodeIntelLanguageStatus"},
+        "binary": {"type": "string", "maxLength": 200, "description": "The server program it runs, or would run once installed."}
+      },
+      "required": ["lang", "status"]
+    },
+    "CodeIntelStatusParams": {
+      "description": "code_intel.status's parameters: whether the provider works on this computer.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/CodeIntelligenceContributionID"},
+        "machine": {"$ref": "#/$defs/CodeIntelMachineID"},
+        "ui_lang": {"type": "string", "maxLength": 35}
+      },
+      "required": ["contribution", "machine"]
+    },
+    "CodeIntelStatusResult": {
+      "description": "code_intel.status's answer: available false says the provider does not work on this computer now; languages are the ones it knows there, roots the folders it reads.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "available": {"type": "boolean"},
+        "languages": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/CodeIntelLanguage"}},
+        "roots": {"type": "array", "maxItems": 200, "items": {"type": "string", "maxLength": 4096}}
+      },
+      "required": ["available"]
+    },
+    "CodeIntelPositionParams": {
+      "description": "The parameters of code_intel.definition, implementation, references and hover: a place in a file. path is absolute; repo is the repository it belongs to when the provider cannot tell from path (a file of a toolchain reached by an earlier answer: send that answer's repo back); revision the viewer's FileContent.revision.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/CodeIntelligenceContributionID"},
+        "machine": {"$ref": "#/$defs/CodeIntelMachineID"},
+        "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "repo": {"type": "string", "maxLength": 4096},
+        "line": {"type": "integer", "minimum": 1},
+        "col": {"type": "integer", "minimum": 1},
+        "revision": {"type": "string", "maxLength": 64},
+        "ui_lang": {"type": "string", "maxLength": 35}
+      },
+      "required": ["contribution", "machine", "path", "line", "col"]
+    },
+    "CodeIntelFileParams": {
+      "description": "code_intel.symbols's parameters: a whole file, with repo and revision as in CodeIntelPositionParams.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/CodeIntelligenceContributionID"},
+        "machine": {"$ref": "#/$defs/CodeIntelMachineID"},
+        "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "repo": {"type": "string", "maxLength": 4096},
+        "revision": {"type": "string", "maxLength": 64},
+        "ui_lang": {"type": "string", "maxLength": 35}
+      },
+      "required": ["contribution", "machine", "path"]
+    },
+    "CodeIntelLocation": {
+      "description": "A place an answer points at: path absolute; repo the repository it is in (empty outside every repository, such as a toolchain's sources); rel the path within repo; preview the line's text, at most 300 characters.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "repo": {"type": "string", "maxLength": 4096},
+        "rel": {"type": "string", "maxLength": 4096},
+        "line": {"type": "integer", "minimum": 1},
+        "col": {"type": "integer", "minimum": 1},
+        "preview": {"type": "string", "maxLength": 300}
+      },
+      "required": ["path", "line", "col"]
+    },
+    "CodeIntelLocationsResult": {
+      "description": "The answer of code_intel.definition, implementation and references: at most 200 places; word the name asked about; no_server the language whose server is not installed (not an error: the viewer offers to install it); warming true when the language's server just started and may not know the answer yet (the viewer asks once more a moment later).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "locations": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/CodeIntelLocation"}},
+        "word": {"type": "string", "maxLength": 200},
+        "no_server": {"type": "string", "maxLength": 32},
+        "warming": {"type": "boolean"}
+      },
+      "required": ["locations"]
+    },
+    "CodeIntelHoverResult": {
+      "description": "code_intel.hover's answer: text says what the name is (at most 16 000 characters), Markdown when markdown is true; word, no_server and warming as in CodeIntelLocationsResult. An empty text says nothing is known.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {"type": "string", "maxLength": 16000},
+        "markdown": {"type": "boolean"},
+        "word": {"type": "string", "maxLength": 200},
+        "no_server": {"type": "string", "maxLength": 32},
+        "warming": {"type": "boolean"}
+      },
+      "required": ["text"]
+    },
+    "CodeIntelSymbol": {
+      "description": "One entry of a file's outline: depth 0 is top level, 1 inside it and so on; container the enclosing symbol's name.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": 400},
+        "kind": {"$ref": "#/$defs/CodeIntelSymbolKind"},
+        "detail": {"type": "string", "maxLength": 400},
+        "container": {"type": "string", "maxLength": 400},
+        "line": {"type": "integer", "minimum": 1},
+        "col": {"type": "integer", "minimum": 1},
+        "depth": {"type": "integer", "minimum": 0, "maximum": 64}
+      },
+      "required": ["name", "kind", "line", "col", "depth"]
+    },
+    "CodeIntelSymbolsResult": {
+      "description": "code_intel.symbols's answer: at most 500 symbols in the file's order; no_server and warming as in CodeIntelLocationsResult.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "symbols": {"type": "array", "maxItems": 500, "items": {"$ref": "#/$defs/CodeIntelSymbol"}},
+        "no_server": {"type": "string", "maxLength": 32},
+        "warming": {"type": "boolean"}
+      },
+      "required": ["symbols"]
+    },
+    "CodeIntelUnavailableReason": {
+      "description": "Why GET /api/v1/machines/{mid}/code-intel/status answered available false: no_provider (no code_intelligence provider is on), not_on_machine (the provider's program does not run on this computer), offline (the computer is not connected), failed (the provider did not answer).",
+      "type": "string",
+      "enum": ["no_provider", "not_on_machine", "offline", "failed"],
+      "x-enum": "closed"
+    },
+    "CodeIntelState": {
+      "description": "What GET /api/v1/machines/{mid}/code-intel/status answers, always with 200: whether the file viewer offers code intelligence for this computer's files, from which provider, what it answers (capabilities), the languages it knows there and the folders it reads. available false carries reason.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "available": {"type": "boolean"},
+        "reason": {"$ref": "#/$defs/CodeIntelUnavailableReason"},
+        "extension": {"type": "string", "maxLength": 200},
+        "contribution": {"$ref": "manifest.schema.json#/$defs/CodeIntelligenceContributionID"},
+        "name": {"type": "string", "maxLength": 80},
+        "capabilities": {"type": "array", "items": {"$ref": "manifest.schema.json#/$defs/CodeIntelCapability"}},
+        "languages": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/CodeIntelLanguage"}},
+        "roots": {"type": "array", "maxItems": 200, "items": {"type": "string", "maxLength": 4096}}
+      },
+      "required": ["available"]
+    },
+    "CodeIntelQuery": {
+      "description": "The body of POST /api/v1/machines/{mid}/code-intel/definition, implementation, references and hover: a place in a file, as in CodeIntelPositionParams.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "repo": {"type": "string", "maxLength": 4096},
+        "line": {"type": "integer", "minimum": 1},
+        "col": {"type": "integer", "minimum": 1},
+        "revision": {"type": "string", "maxLength": 64}
+      },
+      "required": ["path", "line", "col"]
+    },
+    "CodeIntelFileQuery": {
+      "description": "The body of POST /api/v1/machines/{mid}/code-intel/symbols: a whole file, as in CodeIntelFileParams.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "repo": {"type": "string", "maxLength": 4096},
+        "revision": {"type": "string", "maxLength": 64}
+      },
+      "required": ["path"]
+    },
+    "CodeIntelRouteErrorCode": {
+      "description": "The code of a code-intel route's error: invalid (400), code_intel_unavailable (404: no provider is on or ready), code_intel_not_on_machine (404), code_intel_machine_offline (409), code_intel_forbidden (403: the provider does not read this path; the viewer quietly offers nothing), code_intel_not_found (404), code_intel_unsupported (422), code_intel_stale (409: revision is the file's now), code_intel_timeout (504), code_intel_failed (502).",
+      "type": "string",
+      "enum": ["invalid", "code_intel_unavailable", "code_intel_not_on_machine", "code_intel_machine_offline", "code_intel_forbidden",
+        "code_intel_not_found", "code_intel_unsupported", "code_intel_stale", "code_intel_timeout", "code_intel_failed"],
+      "x-enum": "closed"
+    },
+    "CodeIntelError": {
+      "description": "A code-intel route's error body: message is one line for people, code what the app acts on, revision the file's current revision with code_intel_stale.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "message": {"type": "string"},
+        "code": {"$ref": "#/$defs/CodeIntelRouteErrorCode"},
+        "revision": {"type": "string", "maxLength": 64}
+      },
+      "required": ["message", "code"]
+    }
+  }
+}

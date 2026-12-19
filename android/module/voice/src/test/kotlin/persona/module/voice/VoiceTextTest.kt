@@ -22,7 +22,7 @@ class VoiceTextTest {
 
     @Test fun theStatusLineSaysWhatIsHappening() {
         assertEquals("正在连接…", statusText(VoiceState(), text))
-        assertEquals("在听", statusText(live, text))
+        assertEquals("聆听中", statusText(live, text))
         assertEquals("正在说，直接开口就能打断", statusText(live.copy(speaking = true), text))
         assertEquals("已静音", statusText(live.copy(muted = true), text))
         assertEquals("A tool is said over speaking and muting", "查日程…", statusText(live.copy(tool = "查日程", speaking = true, muted = true), text))
@@ -46,10 +46,10 @@ class VoiceTextTest {
     }
 
     @Test fun aSocketThatFailsSaysWhy() {
-        assertEquals("hub 上没有语音扩展", connectFailure(IOException("Expected HTTP 101"), 404, live = false, text = text))
+        assertEquals("Persona 服务器上没有语音扩展", connectFailure(IOException("Expected HTTP 101"), 404, live = false, text = text))
         assertEquals("Mid-conversation it is a restart or the network", text.restarted, connectFailure(IOException("Broken pipe"), null, live = true, text = text))
-        assertEquals("连不上语音服务：连不上 hub", connectFailure(HubFailure(HubError.ConnectionRefused), null, live = false, text = text))
-        assertEquals("连不上语音服务：连不上 hub", connectFailure(IOException("unexpected end of stream"), null, live = false, text = text))
+        assertEquals("连不上语音服务：连不上 Persona 服务器", connectFailure(HubFailure(HubError.ConnectionRefused), null, live = false, text = text))
+        assertEquals("连不上语音服务：连不上 Persona 服务器", connectFailure(IOException("unexpected end of stream"), null, live = false, text = text))
         assertEquals("连不上语音服务：语音服务没有响应", connectFailure(HubFailure(HubError.Server, "plugin voice is not answering", 502), 502, live = false, text = text))
         assertEquals("连不上语音服务：这台设备不能用语音对话", connectFailure(HubFailure(HubError.PairingExpired, "forbidden", 403), 403, live = false, text = text))
         assertEquals("连不上语音服务：配对已失效，请重新扫码", connectFailure(HubFailure(HubError.PairingExpired, "unauthorized", 401), 401, live = false, text = text))
@@ -66,13 +66,13 @@ class VoiceTextTest {
     }
 
     @Test fun readFailuresAreToldApartFromNoConfiguration() {
-        assertEquals("连不上 hub，连上后点重试。", loadFailure(HubFailure(HubError.Timeout), text))
-        assertEquals("hub 没有给出结果：upstream", loadFailure(HubFailure(HubError.Server, "upstream", 502), text))
-        assertEquals("hub 没有给出结果。", loadFailure(HubFailure(HubError.Protocol), text))
+        assertEquals("连不上 Persona 服务器，连上后点重试。", loadFailure(HubFailure(HubError.Timeout), text))
+        assertEquals("Persona 服务器没有给出结果：upstream", loadFailure(HubFailure(HubError.Server, "upstream", 502), text))
+        assertEquals("Persona 服务器没有给出结果。", loadFailure(HubFailure(HubError.Protocol), text))
         assertEquals("配对已失效，请重新扫码", loadFailure(HubFailure(HubError.PairingExpired, "unauthorized", 401), text))
-        assertEquals("连不上 hub", voicesFailure(HubFailure(HubError.Unreachable), text))
+        assertEquals("连不上 Persona 服务器", voicesFailure(HubFailure(HubError.Unreachable), text))
         assertEquals("no such plugin", voicesFailure(HubFailure(HubError.Server, "no such plugin", 404), text))
-        assertEquals("音色列表没拿到：连不上 hub", text.voicesFailed(voicesFailure(IOException("reset"), text)))
+        assertEquals("音色列表没拿到：连不上 Persona 服务器", text.voicesFailed(voicesFailure(IOException("reset"), text)))
     }
 
     @Test fun pairingAndCompatibilityFailuresResolveWithTheVoicePagesResources() {

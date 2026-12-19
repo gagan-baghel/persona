@@ -21,7 +21,7 @@ import { t } from "../../i18n";
 import { openBackgroundPanel } from "../../lib/background-panel";
 import { lazyPage } from "../../lib/lazy-page";
 import { useStore } from "../../lib/store";
-import { formatTokens } from "../../lib/tokens";
+import { formatTokens } from "../../lib/token-count";
 import type { Workflow } from "../../lib/types";
 import { workDuration, type ToolStep } from "../../lib/work-groups";
 import {
@@ -33,7 +33,7 @@ import {
   workflowTaskStatus,
   type AgentRunState,
   type StripCell,
-} from "../../lib/workflows";
+} from "../../lib/workflow-reads";
 import { Collapse, cx, EASE, useNow } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { MOVE_MS } from "../../ui/motion";
@@ -85,7 +85,6 @@ export const WorkflowCallCard = memo(function WorkflowCallCard({ step, mid, sid,
   const ids = [step.use.id, ...(step.result ? [step.result.id] : [])].join(" ");
   return (
     <TaskCard
-      icon="workflow"
       title={name}
       status={workflowTaskStatus(run)}
       meta={meta(run)}
@@ -100,12 +99,12 @@ export const WorkflowCallCard = memo(function WorkflowCallCard({ step, mid, sid,
       }
       ariaLabel={inPanel ? t("chat-subagentcard.open_in_background", { name }) : t(open ? "lib-workflows.collapse_run" : "lib-workflows.expand_run", { name })}
       expanded={inPanel ? undefined : open}
-      trailing={inPanel ? <Icon name="sidebar" size={14} className="mt-1 shrink-0 text-ink-3" /> : undefined}
+      trailing={inPanel ? <Icon name="sidebar" size={14} className="shrink-0 text-ink-3" /> : undefined}
       data={{ "data-workflow-call": workflowStatus(run), "data-tool-use": call, "data-items": ids, "data-workflow-opens": inPanel ? "panel" : "inline" }}
     >
       {!inPanel && (
-        <Collapse open={open} lazy className="-mx-3">
-          <div className="@container flex flex-col pt-2" data-workflow-inline>
+        <Collapse open={open} lazy>
+          <div className="@container flex flex-col pb-1" data-workflow-inline>
             <Suspense fallback={null}>
               <WorkflowRunInline run={run} scope={scope} now={now} />
             </Suspense>

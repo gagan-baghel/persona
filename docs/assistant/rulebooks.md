@@ -35,7 +35,7 @@ every rulebook, group and rule comes from the owner's settings and ledger.
 ## Who may write
 
 `assistant.entries.write` is granted by name only (the legacy full-hub grant never covers it) and reaches only rules
-of a rulebook in the setting (isolation E8): any other entry type, a rule of an unknown rulebook, or superseding or
+of a rulebook in the setting: any other entry type, a rule of an unknown rulebook, or superseding or
 replacing an entry outside the rulebook is refused.
 
 - **The owner on the extension's screen.** When the owner acts on the extension's app screen (a `ui.action` from a
@@ -47,9 +47,20 @@ replacing an entry outside the rulebook is refused.
   roles name; the entry is stored as `by: "enkeep"`, `trust: "agent"`, whatever the request claimed. The session is the
   extension's statement, so it decides who may write, never whose words the rule is.
 
+## Writes through a connector action
+
+A memory extension usually writes rules through one of its own connector actions, which the assistant calls; that
+action passes the connector write gate before the extension relays `assistant.entries.write`. When the action declares
+`write_policies: [{action, reversible: true, resource_arg, ledger: "rulebook"}]`, the gate asks the hub whether the
+calling conversation holds one of the named rulebook's `writers.roles` (`rulebooks.writer_check`, an internal manager
+call) and runs it with no card when it does (`docs/extensions/connectors.md` "Write policies"). A conversation outside
+the roles, a rulebook that is not set up, an extension without the grant or a remote one, and an explicit
+`connector_gate` rule all keep the card. The relayed write is checked again, and a role writer's entry keeps the
+conversation the hub checked as its `source.session`.
+
 ## One write, one transaction
 
-`db.WriteAssistantRuleEntry` runs under the ledger's advisory lock: the idempotent replay (the id is derived from the
+`db.WriteAssistantManagedEntry` runs under the ledger's advisory lock: the idempotent replay (the id is derived from the
 extension and its `idempotency_key`), the head checks (`expected_head_id` and `supersedes` must still be the newest
 entry of their chain), the one-active-entry-per-key rule (not counting the entry superseded or the `replace_ids`), the
 `superseded` records for `replace_ids`, and the insert. A lost race or a held key answers `conflict` with
@@ -63,30 +74,32 @@ owner conversation (main, leaders, side chats; not guests or outward-writing con
 Markdown or as entries, by group, words, review due, with history or one entry by id. It is the hub's own tool, so a
 memory extension's `memory_sources` does not withhold it.
 
-`assistant.RenderRulebook(cfg, entries, now)` is the one renderer: active rules (status active, not expired at `now`)
-by `cfg.Groups` order, then unlisted groups by name, then ungrouped ones under "Other"; within a group by priority
-(highest first), key, id; each rule its `compact_text` or `text` on one line. Everything else is the history, oldest
-first. It returns the Markdown, its line and byte counts and SHA-256, the active count, and the ids expiring within a
-week or due for review. The same entries render the same bytes in any order.
+`rulebooks.Render(cfg, entries, now)` (`assistant/rulebooks/rulebooks.go`) is the one renderer: active rules (status
+active, not expired at `now`) by `cfg.Groups` order, then unlisted groups by name, then ungrouped ones under "Other";
+within a group by priority (highest first), key, id; each rule its `compact_text` or `text` on one line. Everything else
+is the history, oldest first. It returns the Markdown, its line and byte counts and SHA-256, the active count, and the
+ids expiring within a week or due for review. The same entries render the same bytes in any order.
 
 ## In a leader's context
 
 A rulebook whose `audience.inject_snapshot` is on and whose `audience.roles` name a leader (`leader`, or
 `leader:<conversation id or direction project>`), with `audience.project`, when set, equal to the direction's project,
-goes into that leader's `<persona-context>` snapshot (`assistant/leader_rulebooks.go`, called from `withLeaderMemory`;
-template `prompts/assistant/snapshot_rulebooks.md`). Each rulebook is one top-level snapshot line whose heading never
-changes, its active rules indented under it, so the node's section diff (`node/assistant_context.go`) sends nothing for
-an unchanged rulebook and only the changed one otherwise, without restarting the leader or breaking its cached prefix.
-Past `snapshot_max_bytes` (default 12288) every rule with priority 90 or more stays, even past the size; the others
-join by priority while they fit, and a line under the rules says how many were left out and that `rulebook_read` has
-them all. Personal rules go in only where the owner's personal memory may.
+goes into that leader's `<persona-context>` snapshot (`assistant/rulebooks/leader_rulebooks.go`, called from
+`withLeaderMemory` through the root's `leader_rulebooks.go`; template `prompts/assistant/snapshot_rulebooks.md`). Each
+rulebook is one top-level snapshot line whose heading never changes, its active rules indented under it, so the node's
+section diff (`node/assistant_context.go`) sends nothing for an unchanged rulebook and only the changed one otherwise,
+without restarting the leader or breaking its cached prefix. Past `snapshot_max_bytes` (default 12288) every rule with
+priority 90 or more stays, even past the size; the others join by priority while they fit, and a line under the rules
+says how many were left out and that `rulebook_read` has them all. Personal rules go in only where the owner's personal
+memory may.
 
 ## A read-only copy on a computer
 
 With `materialize.enabled`, the hub has the node of `materialize.machine_id` write the rendered rulebook with
-`assistant.view_materialize` (`docs/protocol/protocol.md`, "hub ↔ node RPC"; `assistant/rulebook_materialize.go`,
-`node/view_materialize.go`). The request names only `materialize.target_slug`; which files it writes is that computer's
-own `view-targets.json` in its data folder, and a slug not listed there is refused:
+`assistant.view_materialize` (`docs/protocol/protocol.md`, "hub ↔ node RPC";
+`assistant/rulebooks/rulebook_materialize.go`, `node/view_materialize.go`). The request names only
+`materialize.target_slug`; which files it writes is that computer's own `view-targets.json` in its data folder, and a
+slug not listed there is refused:
 
 ```json
 {"view_targets": {"team-rules": {"active_path": "/path/to/RULES.md", "history_path": "/path/to/HISTORY.md", "git_commit": true}}}
@@ -109,3 +122,10 @@ own `view-targets.json` in its data folder, and a slug not listed there is refus
 ## Not yet
 
 Enforcing `max_lines` / `max_bytes` on writes belongs to a follow-up.
+
+## Related
+
+Managed factbooks (`docs/assistant/factbooks.md`) are the sibling managed-book model for typed `type: "fact"` mirror
+entries (`fact` part, `factbook:<slug>` tag, the `assistant.factbooks` setting with an extension self-write switch).
+They reuse the same ledger transaction, idempotency, head checks and change events but have no rendering,
+`rulebook_read` tool, writer-role flow or computer materialization; rulebook behavior and wire bytes are unchanged.

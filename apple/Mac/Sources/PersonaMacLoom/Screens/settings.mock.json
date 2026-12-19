@@ -1,0 +1,22 @@
+{
+  "width": 760,
+  "height": 1000,
+  "state": {"placements": {"status": "ready", "visibility": "pinned", "hasOverride": false, "canRetry": false, "feedback": ""}},
+  "libraries": {
+    "app.editSavedPromptPlacement": {"value": null, "delayMs": 2},
+    "app.settings": {"value": {"launchAtLogin": false, "island": true, "notifications": true, "closeToMenuBar": true, "dictation": true, "dictationPaste": true, "dictationKey": "rightOption", "dictationLanguage": "auto", "hub": "https://hub.example.com:18662", "device": "Mac"}, "delayMs": 2},
+    "app.setSetting": {"value": {"launchAtLogin": true, "island": true, "notifications": true, "closeToMenuBar": true, "dictation": true, "dictationPaste": true, "dictationKey": "rightOption", "dictationLanguage": "auto", "hub": "https://hub.example.com:18662", "device": "Mac"}, "delayMs": 2},
+    "app.editTerminalPlacement": {"value": null, "delayMs": 2},
+    "app.editSecondaryPlacement": {"value": null, "delayMs": 2},
+    "app.signOut": {"value": true, "delayMs": 2},
+    "app.dictationPermissions": {"value": {"microphone": "granted", "speech": "granted", "accessibility": false}, "delayMs": 2},
+    "app.requestDictationPermission": {"value": {"microphone": "granted", "speech": "granted", "accessibility": true}, "delayMs": 2},
+    "app.openWeb": null
+  },
+  "scenarios": {
+    "loaded": {"actions": [{"handle": "appear"}, {"advance": 20}]},
+    "dark": {"theme": "dark", "actions": [{"handle": "appear"}, {"advance": 20}]},
+    "legacy": {"state": {"placements": {"status": "legacyHub", "visibility": "pinned", "hasOverride": false, "canRetry": false, "feedback": ""}}, "actions": [{"handle": "appear"}, {"advance": 20}]},
+    "signout": {"actions": [{"handle": "appear"}, {"advance": 20}, {"tap": "sign-out"}]}
+  }
+}

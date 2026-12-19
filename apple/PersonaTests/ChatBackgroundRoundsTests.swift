@@ -63,13 +63,99 @@ import PersonaWire
         #expect(lines.count == 1)
         let fold = try #require(folded(lines))
         #expect(fold.source?.kind == "conversation")
-        #expect(fold.source?.mention == "@Release review")
+        #expect(fold.source?.displayLabel == "Release review")
         let opened = build(items, open: [fold.line.id])
         // The message shows as its source block with its text, not as raw supervision input.
         #expect(!opened.contains { if case .supervisionInput = $0.content { true } else { false } })
         let input = try #require(opened.first { if case .row(.user(let i)) = $0.content { i.id == items[0].id } else { false } })
         #expect(!input.hidesPrompt)
         #expect(opened.contains { if case .row(.assistant(let i)) = $0.content { i.id == items[1].id } else { false } })
+    }
+
+    @Test func ownerMarkedInputsStayOpenEvenWithSilentReceipts() {
+        var finish = item(2, kind: .toolUse)
+        finish.toolName = "mcp__persona__supervision_finish"
+        finish.toolUseID = "finish"
+        var receipt = item(3, role: "user", kind: .toolResult, text: #"{"visibility":"silent"}"#)
+        receipt.toolUseID = "finish"
+        for flag in ["owner_subscribed", "owner_quoted"] {
+            for kind in ["notice", "conversation", "patrol", "supervision"] {
+                var input = item(1, role: "user")
+                input.source = .object(["kind": .string(kind), "title": .string("Persona"), flag: .bool(true)])
+                let answer = item(4, text: "This answer stays in the main conversation.")
+                #expect(MessageSource.of(input)?.ownerVisible == true)
+                let lines = build([input, finish, receipt, answer], relayPreference: true)
+                #expect(folded(lines) == nil)
+                #expect(lines.contains { $0.id == answer.id })
+            }
+        }
+    }
+
+    @Test func collapsedSummaryReadsStructuredOutcomeBeforeReplyAndDropsContext() {
+        var finish = item(2, kind: .toolUse)
+        finish.toolName = "supervision_finish"
+        finish.toolUseID = "finish"
+        finish.toolInput = .object(["summary": .string("Previous summary")])
+        var result = item(3, role: "user", kind: .toolResult, text: #"{"summary":"**Merged** [review](https://example.com)."}"#)
+        result.toolUseID = "finish"
+        let answer = item(4, text: "<persona-context kind=\"context\">Private notes</persona-context> **Merged** [review](https://example.com).")
+        #expect(ChatLines.backgroundSummary([relayed(), finish, result, answer], results: ["finish": result], source: nil) == "Merged review.")
+        #expect(ChatLines.backgroundSummary([relayed(), answer], results: [:], source: nil) == "Merged review.")
+    }
+
+    @Test func collapsedSummaryUsesFoldedFinishArguments() {
+        var finish = item(2, kind: .toolUse)
+        finish.toolName = "persona_call"
+        finish.toolUseID = "finish"
+        finish.toolInput = .object([
+            "name": .string("supervision_finish"),
+            "arguments": .object(["summary": .string("The checks passed.")]),
+        ])
+        #expect(ChatLines.backgroundSummary([relayed(), finish], results: [:], source: nil) == "The checks passed.")
+    }
+
+    @Test func inboxFallbackKeepsItsSourceAndCoalescesOnlyTheMatchingReceipt() {
+        var notice = item(1, role: "user", text: """
+            Inbox auto-forward fallback for task "Release review" (release-task)
+            Canonical URL: https://example.com/review/1
+            Fallback reason: Agent unavailable
+
+            <persona-untrusted-inbox-event>
+            source: example
+            inbox_item_id: release-event
+            ---
+            The release checks have finished.
+            </persona-untrusted-inbox-event>
+            """)
+        notice.source = .object(["kind": .string("notice"), "title": .string("Task Release review")])
+        func receipt(_ id: String, task: String, event: String) -> FeedItem {
+            FeedItem(id: id, conversation: "main", at: Date(timeIntervalSince1970: 1), kind: .routed, ref: task, body: .object([
+                "from": .string("assistant"), "todo_forward_status": .string("fallback"), "inbox_item": .string(event),
+                "canonical_url": .string("https://example.com/review/1"),
+            ]))
+        }
+        let matching = receipt("matching", task: "release-task", event: "release-event")
+        let otherTask = receipt("other-task", task: "another-task", event: "release-event")
+        let otherEvent = receipt("other-event", task: "release-task", event: "another-event")
+        let feed = [matching, otherTask, otherEvent]
+        let chat = build([notice])
+        let lines = ChatLines.mergeFeed(chat, feed, compactBackgroundSources: true)
+
+        #expect(lines.contains { $0.holds(notice.id) })
+        #expect(!lines.contains { $0.id == "feed-matching" })
+        #expect(lines.contains { $0.id == "feed-other-task" })
+        #expect(lines.contains { $0.id == "feed-other-event" })
+        #expect(ChatLines.mergeFeed([], [matching], compactBackgroundSources: true).map(\.id) == ["feed-matching"])
+        #expect(ChatLines.mergeFeed(chat, feed).contains { $0.id == "feed-matching" })
+
+        var compacted = notice
+        compacted.text = compacted.text?.replacingOccurrences(of: "inbox_item_id: release-event\n", with: "")
+        #expect(ChatLines.mergeFeed(build([compacted]), [matching], compactBackgroundSources: true)
+            .contains { $0.id == "feed-matching" })
+
+        notice.source = nil
+        let ownerLines = ChatLines.mergeFeed(build([notice]), feed, compactBackgroundSources: true)
+        #expect(ownerLines.contains { $0.id == "feed-matching" })
     }
 
     @Test(arguments: [nil, false, true] as [Bool?])
@@ -271,6 +357,58 @@ import PersonaWire
         #expect(build([input, narration(2)], open: [fold.line.id]).contains { if case .supervisionInput = $0.content { true } else { false } })
     }
 
+    // MARK: A finished reply (#10440) and the main conversation's supervision (#22931, #24154)
+
+    private func supervisionDigest(_ seq: Int = 1) -> Item {
+        var input = item(seq, role: "user", text: "Synthetic supervision digest")
+        input.injected = Injected(kind: "system", state: "supervise", line: "Synthetic supervision", level: "triage")
+        return input
+    }
+
+    /// The main conversation's supervision round ends with a reply and no finish receipt: it stays folded, its digest
+    /// unshown, since only an explicit promotion shows such a round there, as on the web (#22931).
+    @Test func mainSupervisionRoundWithAReplyButNoReceiptStaysFolded() throws {
+        let items = [supervisionDigest(), item(2)]
+        let fold = try #require(folded(build(items)))
+        #expect(fold.source == nil)
+        #expect(!build(items).contains { if case .supervisionInput = $0.content { true } else { false } })
+    }
+
+    /// Outside the main conversation the same round's final reply shows it (#10440).
+    @Test func aLeaderConversationShowsASupervisionRoundsFinalReply() {
+        #expect(folded(build([supervisionDigest(), item(2)], main: false)) == nil)
+    }
+
+    /// A background round with a source ends with a reply and no receipt: the reply shows, in the main conversation
+    /// too (#10440).
+    @Test func aSourcedBackgroundRoundsFinalReplyShowsInTheMainConversation() {
+        #expect(folded(build([relayed(1), item(2)])) == nil)
+    }
+
+    /// A folded round sits at its own time among the hub's cards: a card from before the round above it, one from after
+    /// it below. Without the round's time the older cards went below the folded line, and the newest round showed above
+    /// the cards before it (#24154).
+    @Test func aFoldedRoundSitsAtItsTimeAmongFeedCards() throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        var first = item(1, role: "user", text: "Synthetic user message")
+        first.ts = t0
+        var answer = item(2)
+        answer.ts = t0.addingTimeInterval(10)
+        var digest = supervisionDigest(3)
+        digest.ts = t0.addingTimeInterval(600)
+        var reply = item(4)
+        reply.ts = t0.addingTimeInterval(610)
+        let earlier = FeedItem(id: "earlier-task", conversation: "c1", at: t0.addingTimeInterval(300), kind: .task, ref: "t1", body: nil)
+        let later = FeedItem(id: "later-task", conversation: "c1", at: t0.addingTimeInterval(900), kind: .task, ref: "t2", body: nil)
+        let merged = ChatLines.mergeFeed(build([first, answer, digest, reply]), [earlier, later])
+        let ids = merged.map(\.id)
+        let fold = try #require(folded(merged)).line.id
+        let card = try #require(ids.firstIndex(of: "feed-earlier-task"))
+        let round = try #require(ids.firstIndex(of: fold))
+        let next = try #require(ids.firstIndex(of: "feed-later-task"))
+        #expect(card < round && round < next, "\(ids)")
+    }
+
     // MARK: Needs You
 
     private func task(_ id: String) -> ActionTrayContent.Row { .entry(.task(id: id, status: .needsYou, agents: 1)) }
@@ -322,6 +460,31 @@ import PersonaWire
 
     // MARK: The setting
 
+    @Test func routineReplyPreferenceDoesNotWriteWhileBackgroundFoldingIsOff() async throws {
+        let hub = FakeHub()
+        let model = AppModel(stateFolder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        model.linkHooksForTests = (transport: try #require(hub.client.transport), socket: { SyncSocket() })
+        model.connectOnly(.demo)
+        let path = "/api/v1/assistant"
+        let expanded = #"{"machine_id":"m","launcher":"","cwd":"/tmp","conversations":[],"main_background_folded":false,"fold_routine_relay_replies":true}"#
+        let folded = #"{"machine_id":"m","launcher":"","cwd":"/tmp","conversations":[],"main_background_folded":true,"fold_routine_relay_replies":true}"#
+        let relayOff = #"{"machine_id":"m","launcher":"","cwd":"/tmp","conversations":[],"main_background_folded":true,"fold_routine_relay_replies":false}"#
+        model.assistantSettingsSaved(try JSON.decoder.decode(APIClient.AssistantState.self, from: Data(expanded.utf8)))
+
+        await model.setRoutineRelayReplies(false)
+        #expect(hub.sent("PUT", path).isEmpty)
+        #expect(model.assistantConfig?.foldRoutineRelayReplies == true)
+
+        hub.on("PUT", path, json: folded)
+        await model.setMainBackgroundFolded(true)
+        #expect(model.assistantConfig?.foldRoutineRelayReplies == true)
+
+        hub.on("PUT", path, json: relayOff)
+        await model.setRoutineRelayReplies(false)
+        #expect(hub.sent("PUT", path).count == 2)
+        #expect(model.assistantConfig?.foldRoutineRelayReplies == false)
+    }
+
     @Test func settingDecodesOnWhenMissing() throws {
         func decode(_ json: String) throws -> APIClient.AssistantState {
             try JSON.decoder.decode(APIClient.AssistantState.self, from: Data(json.utf8))
@@ -342,5 +505,21 @@ import PersonaWire
         #expect(body?["main_background_folded"] as? Bool == false)
         let other = try JSONSerialization.jsonObject(with: JSONEncoder().encode(APIClient.AssistantConfigBody(timezone: "UTC"))) as? [String: Any]
         #expect(other?["main_background_folded"] == nil)
+    }
+
+    @Test func interjectBackgroundDecodesAbsentOnOffAndEncodesSparsely() throws {
+        func decode(_ json: String) throws -> APIClient.AssistantState {
+            try JSON.decoder.decode(APIClient.AssistantState.self, from: Data(json.utf8))
+        }
+        let olderHub = try decode(#"{"machine_id":"box","launcher":"claude","cwd":"/a","conversations":[]}"#)
+        #expect(olderHub.interjectBackground == nil)
+        for value in [false, true] {
+            let state = try decode("{\"machine_id\":\"box\",\"launcher\":\"claude\",\"cwd\":\"/a\",\"conversations\":[],\"interject_background\":\(value)}")
+            #expect(state.interjectBackground == value)
+            let write = try JSONSerialization.jsonObject(with: JSONEncoder().encode(APIClient.AssistantConfigBody(interjectBackground: value))) as? [String: Any]
+            #expect(write?["interject_background"] as? Bool == value && write?.count == 1)
+        }
+        let unrelated = try JSONSerialization.jsonObject(with: JSONEncoder().encode(APIClient.AssistantConfigBody(timezone: "UTC"))) as? [String: Any]
+        #expect(unrelated?["interject_background"] == nil)
     }
 }

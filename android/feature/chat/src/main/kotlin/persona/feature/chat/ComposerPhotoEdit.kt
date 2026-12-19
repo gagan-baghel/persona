@@ -11,7 +11,8 @@ import kotlinx.coroutines.CancellationException
  * restored from a sent message has no local copy to draw on.
  */
 internal val ComposerAttachment.editable: Boolean
-    get() = image && uri.isNotEmpty() && path != null && error == null && uploadState != DraftUploadState.Invalid
+    // A long picture sent as slices is not offered: the editor works on the picture scaled to max_side (#35106).
+    get() = image && uri.isNotEmpty() && path != null && error == null && uploadState != DraftUploadState.Invalid && split == null && pictureCount == 1
 
 /**
  * An edited photo's way back into the editor (#4992, iOS `EditedImage`): its untouched source and the edits with their

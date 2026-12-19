@@ -1,13 +1,13 @@
 # Running the hub with Docker (NAS and similar)
 
-The product is Persona. The migrated version's binary is `personad` (`personad` still works), and the default runtime directory is `~/.persona` (`~/.persona` still works). The `.env` / compose variables in this doc keep the old names used in the actual templates; migrated `PERSONA_*` variables take precedence, and `PERSONA_*` keep working. The user in the image, the database role / database name, containers, and persistent volumes must not be renamed after the product; see [Configuration and compatibility](config.md#命名与兼容).
+The product is Persona. The migrated version's binary is `personad` (`personad` still works), and the default runtime directory is `~/.persona` (`~/.persona` still works). The `.env` / compose variables in this doc keep the old names used in the actual templates; migrated `PERSONA_*` variables take precedence, and `PERSONA_*` keep working. The user in the image, the database role / database name, containers, and persistent volumes must not be renamed after the product; see [Configuration and compatibility](config.md#naming-and-configuration).
 
 There are two ways to deploy the hub, with the same features. Pick one based on the hub machine:
 
 | Method | Suits | Install and upgrade |
 | --- | --- | --- |
 | **Native binary** (`docs/server/server.md` ("Deployment")) | A Linux server; the hub machine also runs Agents itself (`kind: local`) | `./scripts/deploy/deploy.sh` from a dev machine (`systemd --user` service + Postgres container); or install the binary with `install.sh` and set up the service yourself. To upgrade, run `deploy.sh` again |
-| **Docker** (this doc) | A NAS (Synology, QNAP, Unraid…) or any machine that is only a hub | `docker compose up -d` (two containers: hub + Postgres). To upgrade, `docker compose pull && docker compose up -d` |
+| **Docker** (this doc) | A NAS (Synology, QNAP, Unraid…) or any machine that is only a hub | `docker compose up -d` (resident `edge` + `hub-blue` + `manager` + Postgres). For zero-downtime blue-green upgrades, run `deploy/docker/switch.sh <new-image>` |
 
 Both run the same `personad` hub; `hub.json`, the database, the protocol, and the App are identical. Switching from one to the other only means moving `~/.persona` and the database.
 
@@ -71,19 +71,19 @@ It shares the hub's data folder (mounted at both of the hub container's paths) a
 
 Every run first builds the amd64 image and runs a smoke test with compose (health check, pairing, tailcat key, web app, owner and permissions of `hub.json`); only if that passes is it pushed.
 
-The repo is private, so images on ghcr are private by default too: on the NAS, first run `docker login ghcr.io` (username is the GitHub account, password a Personal Access Token with
-`read:packages`; if the NAS's Docker config isn't in the default location, use `docker --config <dir> login`). You can also make it public in the repo's
+The GHCR package may be private: if it requires authentication, on the NAS first run `docker login ghcr.io` (username is the GitHub account, password a Personal Access Token with
+`read:packages`; if the NAS's Docker config isn't in the default location, use `docker --config <dir> login`). You can also make the package public in the repository's
 Packages settings. Postgres uses `postgres:18-alpine` from Docker Hub: on networks that can't reach Docker Hub (common in mainland China), set
 `PERSONA_POSTGRES_IMAGE` in `.env` to the same image on a registry mirror or local registry (e.g. `<registry>/library/postgres:18-alpine`).
 
 The image contains:
 - `personad` for the image's own platform (`linux/<arch>`, in `/opt/persona/nodes`, `PERSONA_NODE_BUNDLED`): the hub runs it, and **Redeploy** sends it to computers of that platform.
-  An image built with a release to fetch from (the build argument `UPDATE_URL`) carries no node builds for the other platforms (macOS, the other Linux architecture) and no persona-node: they come from the release, see "Node builds" below. One built without it carries personad for all four platforms, as before;
+  An image built with a release to fetch from (the build argument `UPDATE_URL`) carries no node builds for the other platforms (macOS, the other Linux architecture) and no persona-node: they come from the release, see "Node builds" below. One built without it carries `personad` and `persona-node` (with `.version` sidecars) for all four platforms;
 - the web app embedded in the binary (`docs/web/web.md`): just open the hub's address;
 - `persona-hub` and `persona-manager`, the same version as personad; WeChat is installed independently from the extension marketplace (`docs/extensions/wechat.md`);
 - `openssh-client`, certificates, time zone data.
 
-The personad in the image ships no skills (like every binary): the assistant's skills live in `~/.persona/skills/` on the machine that runs the assistant (`docs/operations/hub-update.md` ("Taking skills out of the binary")).
+The personad in the image carries only Persona's own redistributable built-in skills (`persona-work`, `persona-office`, `persona-settings`, `persona-views`, `persona-machine-ops`); user skills live in `~/.persona/skills/`, and skills deployed by extensions live in `~/.persona/plugin-skills/` on the machine that runs the assistant (`docs/operations/hub-update.md` ("Skills move out of the binary"), `docs/operations/runtime-layout.md`).
 The hub in the image is on the `docker` channel: it never replaces its own binary, and prompts you to pull when a new image exists (see "Upgrading"). At build time the image name (`ghcr.io/<owner>/<repo>`) is written into the binary;
 `PERSONA_IMAGE` passed in by compose takes precedence.
 
@@ -262,7 +262,7 @@ With them a crash can lose up to about 3 s of the hub's last writes, a stuck dat
 **Redeploy** (and the update of every computer after the hub's) sends each computer the node build for its OS and architecture, and persona-node to a device that runs it (`docs/operations/node-update.md` ("Node packages")):
 
 1. a build you put in the data volume's `data/bin/nodes/`. Unpack `personad-<os>-<arch>` for a node that runs `personad`. For a node that runs `persona-node`, unpack `persona-node-<os>-<arch>` and add a `.version` sidecar matching the hub's version;
-2. the image's own builds (its platform's, or all four in an image built without `UPDATE_URL`);
+2. the image's own builds (its platform's `personad`, or `personad` and `persona-node` with `.version` sidecars for all platforms in `NODE_PLATFORMS` in an image built without `UPDATE_URL`);
 3. the release of the hub's version from the publisher's site: the image knows where if it was built with one (the build argument `UPDATE_URL`, a release's `dl/`), or `node_packages.url` in hub.json (or `PERSONA_NODE_PACKAGES` in `.env`) says;
 4. when there is no release of the hub's version (an `edge` image, or one built with a version of your own; a build with the default `VERSION=dev` never fetches), the newest release whose node this hub drives (the node protocol, `docs/protocol/protocol.md` ("Node handshake")); the computer's card then shows the build it got, and no update is offered while it runs it. Such a build (another version than the hub's) is never sent by itself: a computer on another build is offered it, and gets it when you choose **Redeploy**;
 5. otherwise **Redeploy** is not offered, and the card says why.
@@ -276,6 +276,26 @@ Fetched builds are checked before they are used (the release manifest's sha256 o
 An image built with `UPDATE_URL` also uses that address for the install commands it hands out: "Add a computer" shows the one-line Linux install (`install.sh --node`), and the manager install command (`docs/assistant/managers.md`) downloads the published personad, which the script says when it is not the hub's own version.
 
 Builds you put in `data/bin/nodes/` win over the image's and the release's, also after you upgrade the image: replace or remove them when you upgrade. A stale one with a `.version` keeps computers on that build and shows them up to date; one without makes every deploy wait for a version the build does not report.
+
+### Blue-green hot switching with resident edge (`deploy/docker/switch.sh`)
+
+`deploy/docker/compose.yaml` places a thin resident `edge` container (`personad hub edge --external-slots`) in front of two sibling hub slots (`hub-blue` and `hub-green`, each running `personad hub slot --register --slot <blue|green>`) plus the `manager` and `postgres` services. Only `edge` binds the published TCP ports (`18660` / `18662`); slots listen on Unix sockets inside the shared `./data/run/` directory and never mount `docker.sock`.
+
+To switch to a new image without refusing client connections:
+
+```sh
+./switch.sh ghcr.io/<owner>/persona:<new-tag>
+```
+
+`switch.sh` runs on the Docker host and follows five steps:
+
+1. Starts the idle slot (`hub-green` via `--profile green`, or `hub-blue`) and waits for its standby self-check (config, database reachability/compatibility, and expand-only SQL migration verification). A failed self-check stops the standby and leaves the active slot untouched.
+2. Tells `edge` to hold new connections (`personad hub switch --hold`) so incoming HTTP and WebSocket connections queue cleanly instead of receiving connection refused.
+3. Stops the old slot container with `SIGTERM` (`docker compose stop -t 15`) so it drains in-flight work and releases the Postgres single-writer lease immediately instead of waiting out the 15 s lease TTL.
+4. Activates the standby slot (`personad hub switch --to <idle> --hub-only`); `edge` unholds queued connections as soon as the new slot reports ready.
+5. Automatically unholds or restarts the previous slot if stopping or activation fails.
+
+Add `--with-manager` to also roll the `manager` container gracefully after the hub cutover succeeds.
 
 ## Upgrading
 
@@ -306,7 +326,7 @@ A new image doesn't change how the built-in manager runs on an existing install.
 
 ### SSH tunnel to a hub on the same host
 
-The iOS and macOS apps can reach the hub through an SSH server ([network.md](network.md#经-ssh-隧道连-hub直连不通时的后备)). When that server is the Docker host itself and the tunnel target is a port compose publishes (`127.0.0.1:18660`), the connection reaches the container through docker-proxy, and the hub sees it come from the container's gateway: public, as above. The tunnel is plaintext, so every request through it gets `403 tls_required`, although **Test connection and save** succeeds; the hub logs `api: plaintext from <gateway>, this container's gateway …` (at most every 10 minutes). To let the tunnel in:
+The iOS and macOS apps can reach the hub through an SSH server ([network.md](network.md#connecting-to-hub-through-ssh-fallback-when-direct-access-fails)). When that server is the Docker host itself and the tunnel target is a port compose publishes (`127.0.0.1:18660`), the connection reaches the container through docker-proxy, and the hub sees it come from the container's gateway: public, as above. The tunnel is plaintext, so every request through it gets `403 tls_required`, although **Test connection and save** succeeds; the hub logs `api: plaintext from <gateway>, this container's gateway …` (at most every 10 minutes). To let the tunnel in:
 
 1. Publish both ports on loopback only, so that nothing but the host itself reaches the gateway through them: `PERSONA_PORT=127.0.0.1:18660` and `PERSONA_TLS_PORT=127.0.0.1:18662` in `.env`, then `docker compose up -d`.
 2. Find the gateway of the hub's network: `docker network inspect jarvis_default --format '{{(index .IPAM.Config 0).Gateway}}'` (the compose project is `jarvis` unless `PERSONA_COMPOSE_PROJECT` names another). To keep it from changing when the network is recreated, give the network a fixed `subnet` in `compose.yaml` (`networks: default: ipam: config: [{subnet: …}]`).
@@ -367,8 +387,6 @@ With the two common ways of setting up a reverse proxy on a NAS, the source seen
 
 - **Calling hub APIs on the NAS** works the same way: `curl http://127.0.0.1:18660/…` is treated as public internet; use the LAN address instead, or call from inside the container
   (`docker compose exec hub wget -qO- --header "Authorization: Bearer <token>" http://127.0.0.1:18660/api/v1/machines`).
-
-<a id="docker-desktop--orbstack-的明文连接"></a>
 
 ### Plaintext connections on Docker Desktop / OrbStack
 
@@ -439,13 +457,13 @@ which the toolchains treat as unset, so a plain `docker build` is unchanged:
 | `GOFLAGS` | Go (`go-toolchain`, `build`) | Flags for every `go` command, e.g. `-p=2` for fewer parallel compile jobs |
 | `GOMAXPROCS` | Go (`go-toolchain`, `build`) | How many CPUs each Go process uses |
 | `GOMEMLIMIT` | Go (`go-toolchain`, `build`) | Soft memory limit for each Go process, e.g. `2GiB` |
-| `NODE_OPTIONS` | `web` | Node options, e.g. `--max-old-space-size=2048` |
+| `NODE_OPTIONS` | `web` | Node options. A `--max-old-space-size` here replaces the web steps' 8192 MB heap cap; the web type check needs more than 4 GB of heap since December 2026, so a lower cap fails the build (`docs/web/web.md`, "Type-check and build memory") |
 | `UV_THREADPOOL_SIZE` | `web` | Size of Node's worker thread pool (file system, compression, DNS) |
 
 ```sh
 docker build --build-arg VERSION=dev-local \
   --build-arg GOFLAGS=-p=2 --build-arg GOMAXPROCS=2 --build-arg GOMEMLIMIT=2GiB \
-  --build-arg NODE_OPTIONS=--max-old-space-size=2048 --build-arg UV_THREADPOOL_SIZE=2 \
+  --build-arg UV_THREADPOOL_SIZE=2 \
   -t persona-hub .
 ```
 

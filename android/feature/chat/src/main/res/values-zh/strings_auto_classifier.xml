@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_auto_classifier_title">当前模型服务不支持自动审查</string>
+    <string name="chat_auto_classifier_body">由于无法进行自动安全审查，命令和文件修改已被拦截。切换到「%1$s」后，Agent 可以直接向你请求确认。</string>
+    <string name="chat_auto_classifier_body_offline">由于无法进行自动安全审查，命令和文件修改已被拦截。请重新连接这台电脑或发起新对话后再切换到「%1$s」。</string>
+    <string name="chat_auto_classifier_switch">切换到%1$s</string>
+    <string name="chat_auto_classifier_unavailable">请先重新连接这台电脑，再切换权限模式。</string>
+    <string name="chat_auto_classifier_dismiss">关闭提示</string>
+</resources>

@@ -250,22 +250,87 @@ func TestTaskLinkTitlesSurviveOlderEditsAndURLReports(t *testing.T) {
 	}
 }
 
-func TestTaskLinkLegacyMergeRequestRequiresGitLab(t *testing.T) {
-	for _, raw := range []string{
-		"https://code.example.com/team/app/merge_requests/7",
-		"https://code.example.com/group/team/app/merge_requests/7",
-	} {
-		if identity, link, err := ParseTaskLink(raw); err == nil {
-			t.Fatalf("inferred a built-in provider for an unknown legacy MR path: %s -> %+v %+v", raw, identity, link)
-		}
-	}
-	for _, tc := range []struct{ raw, want string }{
-		{"https://gitlab.com/Team/Api/merge_requests/7", "https://gitlab.com/team/api/-/merge_requests/7"},
-		{"https://git.example.com/Team/Api/-/merge_requests/7", "https://git.example.com/team/api/-/merge_requests/7"},
+func TestTaskLinkMultiHostProvidersAndNormalization(t *testing.T) {
+	for _, tc := range []struct {
+		raw      string
+		provider string
+		repoPath string
+		kind     string
+		number   string
+		wantURL  string
+	}{
+		{"https://gitlab.com/Team/Api/merge_requests/7", GitLab, "team/api", "pull_request", "7", "https://gitlab.com/team/api/-/merge_requests/7"},
+		{"https://gitlab.com/Team/Api/issues/9", GitLab, "team/api", "issue", "9", "https://gitlab.com/team/api/-/issues/9"},
+		{"https://git.example.com/Team/Api/-/merge_requests/7", GitLab, "team/api", "pull_request", "7", "https://git.example.com/team/api/-/merge_requests/7"},
+		{"https://code.example.com/Team/App/merge_requests/881", Generic, "team/app", "pull_request", "881", "https://code.example.com/team/app/merge_requests/881"},
+		{"https://code.example.com/Group/Team/App/merge_requests/7", Generic, "group/team/app", "pull_request", "7", "https://code.example.com/group/team/app/merge_requests/7"},
+		{"https://codeberg.org/Team/App/pulls/42", Generic, "team/app", "pull_request", "42", "https://codeberg.org/team/app/pulls/42"},
+		{"https://bitbucket.org/Workspace/Repo/pull-requests/15", Generic, "workspace/repo", "pull_request", "15", "https://bitbucket.org/workspace/repo/pull-requests/15"},
+		{"https://code.example.com/Org/Sub/App/issues/12", Generic, "org/sub/app", "issue", "12", "https://code.example.com/org/sub/app/issues/12"},
 	} {
 		identity, link, err := ParseTaskLink(tc.raw)
-		if err != nil || identity.Provider != GitLab || link.CanonicalURL != tc.want {
-			t.Fatalf("GitLab MR lost its canonical URL: %s -> %+v %+v %v", tc.raw, identity, link, err)
+		if err != nil || identity.Provider != tc.provider || identity.Path != tc.repoPath || link.Kind != tc.kind || link.Number != tc.number || link.CanonicalURL != tc.wantURL {
+			t.Fatalf("ParseTaskLink(%s) = (%+v, %+v, %v), want provider=%s path=%s kind=%s num=%s url=%s",
+				tc.raw, identity, link, err, tc.provider, tc.repoPath, tc.kind, tc.number, tc.wantURL)
 		}
+		if _, err := CloneTransport(identity.CanonicalURL, identity); err != nil {
+			t.Fatalf("CloneTransport(%s): %v", identity.CanonicalURL, err)
+		}
+		if roundTrip, err := NormalizeLink(identity, LinkInput{URL: link.CanonicalURL}); err != nil || roundTrip != link {
+			t.Fatalf("round-trip %s: %+v, %v", link.CanonicalURL, roundTrip, err)
+		}
+	}
+
+	// Grouping and deduplication across mixed-case generic MR URLs.
+	rows, err := MergeTaskLinkDetails(nil, []LinkInput{
+		{URL: "https://Code.Example.com/Team/App/merge_requests/878", Role: LinkRoleReference, Title: "First MR"},
+		{URL: "https://code.example.com/team/app/merge_requests/881", Role: LinkRoleReference},
+		{URL: "https://code.example.com/team/app/merge_requests/878", Role: LinkRoleReference},
+	}, Catalog{}, LinkProvenanceExplicit)
+	if err != nil || len(rows) != 1 || len(rows[0].Links) != 2 {
+		t.Fatalf("MergeTaskLinkDetails generic MRs = %+v, %v", rows, err)
+	}
+	if rows[0].SourceSnapshot.Identity.Provider != Generic ||
+		rows[0].Links[0].CanonicalURL != "https://code.example.com/team/app/merge_requests/878" ||
+		rows[0].Links[0].Title != "First MR" ||
+		rows[0].Links[1].CanonicalURL != "https://code.example.com/team/app/merge_requests/881" {
+		t.Fatalf("unexpected generic MR rows: %+v", rows[0])
+	}
+
+	// Generic provider links cannot be synthesized from bare kind+number without a stored resolved link.
+	if _, err := NormalizeLink(rows[0].SourceSnapshot.Identity, LinkInput{Kind: "pull_request", Number: "881"}); err == nil {
+		t.Fatal("synthesized generic link without URL or resolved stored link")
+	}
+	if got, err := NormalizeLink(rows[0].SourceSnapshot.Identity, LinkInput{
+		Kind:     "pull_request",
+		Number:   "881",
+		Role:     LinkRoleReference,
+		Resolved: &ResolvedLink{Source: rows[0].SourceSnapshot, Link: rows[0].Links[1]},
+	}); err != nil || got.CanonicalURL != rows[0].Links[1].CanonicalURL || got.Role != LinkRoleReference {
+		t.Fatalf("resolved generic link failed: %+v, %v", got, err)
+	}
+
+	// Wrong-host layouts and unsafe URLs remain rejected.
+	for _, bad := range []string{
+		"https://github.com/team/app/merge_requests/7",
+		"https://github.com/team/app/pulls/7",
+		"https://github.com/team/app/pull-requests/7",
+		"https://gitlab.com/team/app/pulls/7",
+		"https://code.example.com/team/app/merge_requests/0",
+		"https://code.example.com/team/app/merge_requests/7/notes",
+		"https://code.example.com/team/app/merge_requests/7?token=secret",
+		"https://code.example.com/team/app/merge_requests/7#note",
+		"https://code.example.com/team/app/merge_requests/%37",
+		"https://user:pass@code.example.com/team/app/merge_requests/7",
+		"https://code.example.com/onlyone/merge_requests/7",
+	} {
+		if id, link, err := ParseTaskLink(bad); err == nil {
+			t.Fatalf("accepted invalid link %s -> %+v %+v", bad, id, link)
+		}
+	}
+
+	// Checker never guesses the GitHub API for a generic provider.
+	if err := (Checker{}).Check(t.Context(), rows[0].SourceSnapshot.Identity); err == nil {
+		t.Fatal("Checker.Check unexpectedly succeeded for generic provider")
 	}
 }

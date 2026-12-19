@@ -63,8 +63,8 @@ final class TaskDockAgentTests: XCTestCase {
         XCTAssertTrue(orders.firstMatch.label.contains("工作中"), orders.firstMatch.label)
         try shot(app, "dock-scrolled")
 
-        // A tap opens the agent's page in the task's sheet.
-        orders.firstMatch.tap()
+        // A tap opens the agent's page in the task's sheet (through its opened row's Open Task, #25668).
+        app.openTrayTask(orders.firstMatch)
         XCTAssertTrue(app.buttons.matching(identifier: "chat.title").firstMatch.waitForExistence(timeout: 5), app.debugDescription)
         sleep(2)
         try shot(app, "sheet")

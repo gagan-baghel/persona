@@ -3,14 +3,17 @@
   "state_scripts": "已开启脚本，联网保持关闭",
   "state_network": "已开启联网，脚本保持关闭",
   "state_none": "已关闭脚本和联网",
-  "local_hint": "页面引用的同目录文件（图片、样式、字体、脚本）会通过 hub 读取并注入页面，沙箱本身仍保持离线。",
+  "local_hint": "页面引用的同目录文件（图片、样式、字体、脚本）会通过 Persona 服务器读取并注入页面，沙箱本身仍保持离线。",
   "loaded_one": "已从该电脑读取 {count} 个同目录文件",
   "loaded_other": "已从该电脑读取 {count} 个同目录文件",
   "missing_one": "{count} 个无法读取",
   "missing_other": "{count} 个无法读取",
   "scripts": "脚本",
   "network": "联网",
+  "publish": "发布",
   "reload": "重新加载",
   "loading_local_one": "正在读取同目录文件 · {count} 个",
-  "loading_local_other": "正在读取同目录文件 · {count} 个"
+  "loading_local_other": "正在读取同目录文件 · {count} 个",
+  "scripts_blocked_hint": "此页面包含脚本，当前安全预览模式已默认拦截，交互或动态内容将不会显示。",
+  "enable_scripts": "启用脚本"
 }

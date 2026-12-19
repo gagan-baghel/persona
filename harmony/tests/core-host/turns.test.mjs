@@ -129,7 +129,7 @@ function projectionInput(c, operation, items) {
   return input;
 }
 function batch(items) {
-  return {items_json: JSON.stringify(items), history: null, from_seq: null, to_seq: null,
+  return {items_json: JSON.stringify(items), history: null, from_seq: null, to_seq: null, committed_to_seq: null,
     backlog: false, has_more: null, more_after: false};
 }
 async function settle(replay) {
@@ -149,7 +149,7 @@ async function replayOperation(replay, operation) {
   } else if (name === 'replace') {
     const seq = items.at(-1).seq;
     await replay.dispatch({kind: 'chat', chat, event: {kind: 'reloaded', items_json: JSON.stringify(items),
-      history: 'replacement', to_seq: seq, has_more: false}});
+      history: 'replacement', to_seq: seq, committed_to_seq: null, has_more: false}});
     assert.deepEqual(await settle(replay), [], name + ': replacement needs no fetch');
   } else if (name === 'unfold') {
     const foldId = operation.fold_id;
@@ -169,7 +169,7 @@ async function replayOperation(replay, operation) {
     assert.deepEqual(await settle(replay), [], name + ': accumulated background batches need no fetch');
     const seq = items.at(-1).seq;
     await replay.dispatch({kind: 'chat', chat, event: {kind: 'reloaded', items_json: JSON.stringify(items),
-      history: 'replacement', to_seq: seq, has_more: false}});
+      history: 'replacement', to_seq: seq, committed_to_seq: null, has_more: false}});
     assert.deepEqual(await settle(replay), [], name + ': final replacement needs no fetch');
   } else {
     assert.fail('unknown existing operation: ' + name);

@@ -8,6 +8,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import persona.core.moduleapi.SecondaryAction.DirectoryNewInGroup
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.rememberSecondaryPlacement
 import persona.core.contracts.*
 import persona.core.designsystem.*
 import persona.core.designsystem.dense
@@ -42,6 +45,8 @@ internal fun SpaceScreen(
     /** Opens an unread folded side session directly in one tap (#13524). */
     onOpenSide: ((AgentSession, SessionKey) -> Unit)? = null,
 ) {
+    val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.AgentsDirectory)
+    val directNew = canStart && placement.pinned(DirectoryNewInGroup)
     val cards = remember(pending) { pending.firstBySession() }
     val visibleSessions = remember(sessions, preferences) { sessions.map { it.listSession(preferences).session } }
     val visibleSessionsByKey = remember(visibleSessions) { visibleSessions.associateBy { it.key } }
@@ -51,13 +56,20 @@ internal fun SpaceScreen(
         // The cards name the computer in their first line, under a large title as on iOS.
         JListPage(title = space?.name ?: title.ifBlank { stringResource(R.string.agents_space) }, onBack = if (LocalIsSidebarRoot.current) null else onDismiss,
             subtitle = machine?.displayName?.takeUnless { grid }, largeTitle = grid,
-            actions = { space?.let { spaceMenu(it) } }) {
+            actions = {
+                space?.let { shown ->
+                    spaceMenu(shown)
+                    if (canStart && placement.more(DirectoryNewInGroup)) AgentPlacementMore(listOf(
+                        JAction(stringResource(R.string.agents_space_new_tab), PersonaIcons.add, enabled = !busy) { onNewTab(shown) },
+                    ))
+                }
+            }) {
             if (space == null) {
                 if (loaded) item("empty") {
                     JEmptyState(stringResource(R.string.agents_space_empty), stringResource(R.string.agents_space_empty_hint), icon = PhIcons.Robot)
                 }
             } else if (grid) {
-                spaceCards(space, machine, pending, cards, preferences, busy, canStart, now, onOpen, onNewTab, sessionMenu, onMachine)
+                spaceCards(space, machine, pending, cards, preferences, busy, directNew, now, onOpen, onNewTab, sessionMenu, onMachine)
             } else {
                 item("location") {
                     JRow(stringResource(R.string.agents_directory), subtitle = space.cwd, leadingIcon = PhIcons.FolderSimple)
@@ -83,7 +95,7 @@ internal fun SpaceScreen(
                         sideUnread = sideUnread, onOpenSide = onOpenSide?.let { cb -> { side -> cb(row, side) } },
                         preferHerdrTabName = preferences.prefersHerdrTabName(row.session))
                 }
-                if (canStart) item("new-tab") {
+                if (directNew) item("new-tab") {
                     JButton(stringResource(R.string.agents_space_new_tab), { onNewTab(space) }, Modifier.fillMaxWidth().padding(top = 16.dp.dense), enabled = !busy, icon = PhIcons.Plus)
                 }
             }

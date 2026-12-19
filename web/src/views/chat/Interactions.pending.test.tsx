@@ -8,7 +8,9 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 const sent = vi.hoisted(() => ({ calls: [] as unknown[], finish: (_: unknown) => {} }));
-vi.mock("../../lib/ops", () => ({
+// the rest of lib/ops stays real: pages that loadPages() loads read its constants as they load
+vi.mock("../../lib/ops", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/ops")>(),
   apiOp: vi.fn((_path: string, init: { json: unknown }) => {
     sent.calls.push(init.json);
     return new Promise((done) => { sent.finish = done; });
@@ -105,6 +107,53 @@ describe("an answer on its way", () => {
     expect(sent.calls).toEqual([{ answers: { "Color?": "Green" } }]);
     expect(getState().interactions[0]?.answer_delivery).toBe("queued");
     expect(host.querySelector("[data-card-pending]")?.textContent).toBe(t("chat-interactions.answer_queued"));
+    expect(host.querySelector("fieldset[disabled]")).toBeTruthy();
+  });
+
+  it.each(["queued", "unconfirmed"] as const)("shows the submitted Codex question without proposing another answer (%s)", async (delivery) => {
+    const ix: Interaction = { ...permission, kind: "question", agent: "codex", tool_name: "request_user_input_async",
+      questions: [{ question: "Which color?", multi_select: false, options: [{ label: "Green" }] }],
+      native_question_indices: [0], answer_delivery: delivery, delegating: true };
+    await act(async () => root.render(<InteractionCard ix={ix} />));
+    expect(host.textContent).toContain("Which color?");
+    expect(host.textContent).toContain(t("chat-interactions.question_submitted"));
+    expect(host.querySelector("[data-card-pending]")?.textContent).toBe(t(delivery === "queued" ? "chat-interactions.answer_queued" : "chat-interactions.question_awaiting_receipt"));
+    expect(host.textContent).not.toContain(t("chat-interactions.single_choice_hint"));
+    expect(host.textContent).not.toContain(t("chat-delegate.looking_hint"));
+    expect(host.querySelector("input, button[aria-pressed], [data-card-answer]")).toBeNull();
+  });
+
+  it("shows the server wait reason and elapsed time, and interrupts the existing delivery only once", async () => {
+    const at = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(at + 12000);
+    const question = {
+      id: "q_wait", machine_id: "m", session_id: "s", kind: "question", tool_name: "request_user_input_async",
+      answer_delivery: "queued", answer_queued_at: new Date(at).toISOString(),
+      answer_wait_reason: "native_unavailable", can_interrupt_answer: true,
+      questions: [{ question: "Which?", multi_select: false, options: [{ label: "One" }] }],
+    } as Interaction;
+    try {
+      act(() => root.render(<InteractionCard ix={question} />));
+      expect(host.textContent).toContain(t("chat-interactions.answer_wait_native"));
+      expect(host.textContent).toContain(t("chat-interactions.answer_wait_elapsed", { seconds: 12 }));
+      const interrupt = button(t("chat-interactions.interrupt_deliver"));
+      expect(locked(interrupt)).toBe(false);
+      act(() => interrupt.click());
+      act(() => interrupt.click());
+      expect(sent.calls).toEqual([{ action: "interrupt_and_deliver" }]);
+      await act(async () => sent.finish({ status: "queued" }));
+    } finally { now.mockRestore(); }
+  });
+
+  it("reads an older manager queued card without a timestamp or recovery capability", () => {
+    const question = {
+      id: "q_legacy", machine_id: "m", session_id: "s", kind: "question", tool_name: "request_user_input_async",
+      answer_delivery: "queued",
+      questions: [{ question: "Which?", multi_select: false, options: [{ label: "One" }] }],
+    } as Interaction;
+    act(() => root.render(<InteractionCard ix={question} />));
+    expect(host.querySelector("[data-card-pending]")?.textContent).toBe(t("chat-interactions.answer_queued"));
+    expect(host.textContent).not.toContain(t("chat-interactions.interrupt_deliver"));
     expect(host.querySelector("fieldset[disabled]")).toBeTruthy();
   });
 

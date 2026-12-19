@@ -15,12 +15,19 @@ import Speech
     func say(_ text: String) async
     /// What the owner said once they stopped for a moment; nil when nothing was heard.
     func listen() async -> String?
+    /// The same, but nil at once when they have not started within `within` seconds (a pause between a review's pages).
+    func listen(within: TimeInterval) async -> String?
     /// Stops whatever it is saying or hearing: a `say` or `listen` in progress returns.
     func stop()
     /// Stops hearing only (the call muted): a `listen` in progress returns, what is being said goes on.
     func stopListening()
     /// Whether it can hear at all (the microphone and speech recognition allowed); false: the call works by taps.
     var canHear: Bool { get }
+}
+
+extension UrgentCallSpeech {
+    /// A voice that has no shorter wait listens as it always does.
+    func listen(within: TimeInterval) async -> String? { await listen() }
 }
 
 @MainActor final class UrgentCallVoice: UrgentCallSpeech {
@@ -175,10 +182,13 @@ import Speech
 
     func listen() async -> String? { await hear(quiet: 1.6, longest: 20) }
 
+    func listen(within: TimeInterval) async -> String? { await hear(quiet: 1.6, longest: 20, start: within) }
+
     var canHear: Bool { Self.allowed }
 
-    /// What the owner said, once they stopped for `quiet` seconds; nil when nothing was heard (or listening is not allowed).
-    func hear(quiet: TimeInterval, longest: TimeInterval) async -> String? {
+    /// What the owner said, once they stopped for `quiet` seconds; nil when nothing was heard (or listening is not allowed),
+    /// or nothing at all within `start` seconds.
+    func hear(quiet: TimeInterval, longest: TimeInterval, start: TimeInterval = 8) async -> String? {
         guard Self.allowed, let recognizer = SFSpeechRecognizer(locale: Locale(identifier: Self.speechLanguage(language))),
               recognizer.isAvailable else { return nil }
         let hearing = Hearing()
@@ -196,7 +206,7 @@ import Speech
             let (text, changed) = hearing.heard
             let now = Date.now
             if !text.isEmpty, now.timeIntervalSince(changed) >= quiet { break }
-            if text.isEmpty, now.timeIntervalSince(began) >= 8 { break } // nothing at all for a while
+            if text.isEmpty, now.timeIntervalSince(began) >= start { break } // nothing at all for a while
             if now.timeIntervalSince(began) >= longest || hearing.over { break }
         }
         hearing.stop()

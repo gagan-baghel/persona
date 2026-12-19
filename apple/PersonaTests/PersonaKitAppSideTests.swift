@@ -44,4 +44,14 @@ struct PersonaKitAppSideTests {
         #expect(MarkdownRenderer.key(.displayMath, "x", dark: true, points: 17) == MarkdownRenderer.key(.displayMath, "x", dark: false, points: 17))
         #expect(MarkdownRenderer.key(.displayMath, "x", dark: false, points: 17) != MarkdownRenderer.key(.inlineMath, "x", dark: false, points: 17))
     }
+
+    @Test func mermaidLoadsWithTheFirstDiagramOnly() throws {
+        let htmlURL = try #require(Bundle.main.url(forResource: "render", withExtension: "html"))
+        let jsURL = try #require(Bundle.main.url(forResource: "render", withExtension: "js"))
+        let html = try String(contentsOf: htmlURL, encoding: .utf8)
+        let js = try String(contentsOf: jsURL, encoding: .utf8)
+        #expect(html.range(of: #"<script[^>]*mermaid"#, options: .regularExpression) == nil)
+        #expect(js.contains("script.src = \"mermaid.min.js\""))
+        #expect(js.range(of: #"renderMermaid = async [^{]*\{\s*await loadMermaid\(\);"#, options: .regularExpression) != nil)
+    }
 }

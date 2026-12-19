@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
-import { isRevisionConflict, runtimeLabel, type ExecutionCatalog } from "../../lib/execution";
+import { isRevisionConflict, runtimeLabel, type ChannelModel, type ExecutionCatalog } from "../../lib/execution";
 import {
   deleteExecutionPool,
   executionPools,
@@ -20,6 +20,23 @@ import {
   type ExecutionPoolResolveResult,
   type ExecutionPoolView,
 } from "./api";
+import {
+  ALL_MACHINES_SCOPE,
+  clampPullMachineScope,
+  classifyPoolModelFetchError,
+  defaultPullMachineForTool,
+  discoverGatewayModels,
+  discoverNativeModels,
+  effortsForRoute,
+  findFoldedOption,
+  localModelsCacheKey,
+  nativeMachinesForTool,
+  resolveConcreteModelForEffort,
+  resolveRouteModelCatalog,
+  type FoldedModelOption,
+  type LiveNativeModelsEntry,
+  type PoolModelFetchIssue,
+} from "./discovery";
 import { ago } from "../../lib/format";
 import { useStore } from "../../lib/store";
 import { Button, Loading, toast } from "../../ui/atoms";
@@ -34,7 +51,14 @@ const inputCls =
 
 type AccessMode = "local" | "gateway" | "api";
 
+let routeKeySeq = 0;
+function nextRouteKey(): string {
+  routeKeySeq += 1;
+  return `r-${routeKeySeq}`;
+}
+
 interface RouteRow {
+  key: string;
   original?: ExecutionPoolCandidate;
   mode: AccessMode;
   runtime: string;
@@ -65,6 +89,7 @@ function routeFromCandidate(c: ExecutionPoolCandidate, kind: ExecutionPoolKind):
   const mode: AccessMode = kind === "api" ? "api" : isNative ? "local" : "gateway";
   const runtime = c.spec?.runtime || (isNative ? ch.slice("native:".length) : "");
   return {
+    key: nextRouteKey(),
     original: c,
     mode,
     runtime,
@@ -131,7 +156,9 @@ function candidateFromRoute(r: RouteRow, kind: ExecutionPoolKind): ExecutionPool
  *  other field takes `latest`, so a save does not put back what another device changed meanwhile. `clash` says a
  *  field both changed, differently (the routes are one field): the person's version is kept there, and they are told. */
 export function rebaseDraft(mine: PoolDraft, base: PoolDraft, latest: PoolDraft): { draft: PoolDraft; clash: boolean } {
-  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const same = (a: unknown, b: unknown) =>
+    JSON.stringify(a, (k, v) => (k === "key" ? undefined : v)) ===
+    JSON.stringify(b, (k, v) => (k === "key" ? undefined : v));
   const next = { ...latest };
   let clash = false;
   for (const key of Object.keys(mine) as (keyof PoolDraft)[]) {
@@ -174,6 +201,7 @@ function emptyDraft(catalog: ExecutionCatalog | null): PoolDraft {
     machines: [],
     routes: [
       {
+        key: nextRouteKey(),
         mode: firstGateway ? "gateway" : "local",
         runtime: firstGateway ? "" : "claude",
         channel: firstGateway || "native:claude",
@@ -221,6 +249,18 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
   const [resolving, setResolving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [round, setRound] = useState(0);
+  const [liveLocalModels, setLiveLocalModels] = useState<Record<string, LiveNativeModelsEntry>>({});
+  const [liveGatewayModels, setLiveGatewayModels] = useState<Record<string, ChannelModel[]>>({});
+  const [fetchingRoute, setFetchingRoute] = useState<Record<string, boolean>>({});
+  const [fetchIssues, setFetchIssues] = useState<Record<string, PoolModelFetchIssue>>({});
+  const [routeMachineScope, setRouteMachineScope] = useState<Record<string, string>>({});
+  const [expandedCLIGateways, setExpandedCLIGateways] = useState<Record<string, boolean>>({});
+  const resetTransientRouteState = () => {
+    setFetchingRoute({});
+    setFetchIssues({});
+    setRouteMachineScope({});
+    setExpandedCLIGateways({});
+  };
   // The catalog revision the draft being edited started from: a save is checked against it, not against whatever
   // revision a later reload brought, so another device's change is never overwritten
   // silently. A conflict keeps the draft and moves it onto the revision the reload brings.
@@ -232,6 +272,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
     const d = draftFromPool(p);
     shown.current = d;
     setDraft(d);
+    resetTransientRouteState();
   };
 
   const reload = () => setRound((n) => n + 1);
@@ -333,6 +374,97 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
   }
 
   const allPools = view.pools;
+
+  const formatFetchIssue = (issue: PoolModelFetchIssue): string => {
+    switch (issue.kind) {
+      case "quota_exhausted":
+        return t("execution-pools.pool_fetch_err_quota", { detail: issue.detail });
+      case "node_offline":
+        return t("execution-pools.pool_fetch_err_offline", { detail: issue.detail });
+      case "native_auth_or_empty":
+        return t("execution-pools.pool_fetch_err_auth", { detail: issue.detail });
+      case "gateway_error":
+        return t("execution-pools.pool_fetch_err_gateway", { detail: issue.detail });
+    }
+  };
+
+  const handleFetchRouteModels = async (routeKey: string, row: RouteRow) => {
+    setFetchingRoute((prev) => ({ ...prev, [routeKey]: true }));
+    setFetchIssues((prev) => {
+      const next = { ...prev };
+      delete next[routeKey];
+      return next;
+    });
+    try {
+      if (draft?.kind === "node" && row.mode === "local") {
+        const rt = row.runtime.trim() || "claude";
+        const explicitMachines = draft.memberMode === "explicit" ? draft.machines : undefined;
+        const eligible = nativeMachinesForTool(catalog, machines, rt, explicitMachines);
+        const defaultMachine = defaultPullMachineForTool(catalog, machines, rt, explicitMachines);
+        const scope = clampPullMachineScope(routeMachineScope[routeKey], eligible, defaultMachine);
+        const targets =
+          scope !== ALL_MACHINES_SCOPE
+            ? eligible.filter((m) => m.id === scope)
+            : eligible;
+        const res = await discoverNativeModels(rt, {
+          machines: targets,
+          refresh: true,
+        });
+        setLiveLocalModels((prev) => ({
+          ...prev,
+          [localModelsCacheKey(rt, scope)]: {
+            models: res.models,
+            gatewayModels: res.gatewayModels,
+            machines: res.machines,
+            machineGroups: res.machineGroups,
+          },
+        }));
+        if (res.code === "models_empty" && res.models.length === 0 && res.gatewayModels.length === 0) {
+          setFetchIssues((prev) => ({
+            ...prev,
+            [routeKey]: { kind: "native_auth_or_empty", detail: res.reason || res.code || "" },
+          }));
+        }
+      } else if (row.channel.trim()) {
+        const ch = row.channel.trim();
+        const models = await discoverGatewayModels(ch);
+        setLiveGatewayModels((prev) => ({ ...prev, [ch]: models }));
+      }
+    } catch (e) {
+      setFetchIssues((prev) => ({ ...prev, [routeKey]: classifyPoolModelFetchError(e) }));
+    } finally {
+      setFetchingRoute((prev) => ({ ...prev, [routeKey]: false }));
+    }
+  };
+
+  const renderModelChip = (
+    idx: number,
+    row: RouteRow,
+    opt: FoldedModelOption,
+    selectedOptId: string | undefined,
+  ) => {
+    const active = selectedOptId === opt.id || row.model === opt.id || opt.concreteIds.includes(row.model);
+    return (
+      <button
+        key={opt.id}
+        type="button"
+        onClick={() => {
+          if (!draft) return;
+          const nextModel = resolveConcreteModelForEffort(opt, row.effort);
+          const next = [...draft.routes];
+          next[idx] = { ...row, model: nextModel };
+          setDraft({ ...draft, routes: next });
+          setDirty(true);
+        }}
+        className={`rounded-control px-2 py-0.5 font-mono text-submeta transition-colors ${
+          active ? "bg-accent text-white" : "bg-surface text-ink-2 shadow-hairline hover:bg-hover"
+        }`}
+        title={opt.label}
+      >
+        {opt.label !== opt.id ? `${opt.label} (${opt.id})` : opt.id}
+      </button>
+    );
+  };
 
   const handleSave = async () => {
     if (!draft || !view) return;
@@ -443,6 +575,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
                   onClick={() => {
                     setSelectedID(null);
                     setDraft(emptyDraft(catalog));
+                    resetTransientRouteState();
                     setDirty(true);
                     setResolveResult(null);
                   }}
@@ -534,123 +667,290 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
 
                   {/* Ordered Candidates (supports hybrid local login + gateway + runtime-optional) */}
                   <div className="flex flex-col gap-2">
-                    {draft.routes.map((row, idx) => (
-                      <div key={idx} className="flex flex-col gap-2 rounded-control bg-inset p-2.5 shadow-hairline">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-mono text-submeta text-ink-3">#{idx + 1}</span>
-                            {draft.kind === "node" && (
-                              <>
-                                <Button
-                                  size="sm"
-                                  tone={row.mode === "local" ? "primary" : "quiet"}
-                                  onClick={() => {
-                                    if (row.mode === "local") return; // the mode it has: nothing of the route changes
-                                    const next = [...draft.routes];
-                                    const rt = row.runtime || "claude";
-                                    next[idx] = { ...row, mode: "local", runtime: rt, channel: `native:${rt}`, launcher: "" };
-                                    setDraft({ ...draft, routes: next });
-                                    setDirty(true);
-                                  }}
-                                >
-                                  {t("execution-pools.pool_mode_local")}
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  tone={row.mode === "gateway" ? "primary" : "quiet"}
-                                  onClick={() => {
-                                    if (row.mode === "gateway") return; // the mode it has: its channel and launcher stay
-                                    const next = [...draft.routes];
-                                    next[idx] = {
-                                      ...row,
-                                      mode: "gateway",
-                                      channel: gatewayChannels[0]?.name || "",
-                                      launcher: "",
-                                    };
-                                    setDraft({ ...draft, routes: next });
-                                    setDirty(true);
-                                  }}
-                                >
-                                  {t("execution-pools.pool_mode_gateway")}
-                                </Button>
-                              </>
+                    {draft.routes.map((row, idx) => {
+                      const routeKey = row.key;
+                      const explicitMachines = draft.memberMode === "explicit" ? draft.machines : undefined;
+                      const nativeMachines =
+                        draft.kind === "node" && row.mode === "local"
+                          ? nativeMachinesForTool(catalog, machines, row.runtime || "claude", explicitMachines)
+                          : [];
+                      const defaultMachine =
+                        nativeMachines.length > 0
+                          ? defaultPullMachineForTool(catalog, machines, row.runtime || "claude", explicitMachines)
+                          : "";
+                      const activeScope = clampPullMachineScope(
+                        routeMachineScope[routeKey],
+                        nativeMachines,
+                        defaultMachine,
+                      );
+                      const routeCatalog = resolveRouteModelCatalog(
+                        { mode: draft.kind === "api" ? "api" : row.mode, runtime: row.runtime, channel: row.channel },
+                        catalog,
+                        liveLocalModels,
+                        liveGatewayModels,
+                        row.mode === "local" ? activeScope : undefined,
+                      );
+                      const selectedOpt = findFoldedOption(row.model, [
+                        ...routeCatalog.options,
+                        ...routeCatalog.gatewayOptions,
+                      ]);
+                      const effortOptions = effortsForRoute(row.model, routeCatalog.options, row.runtime);
+                      const isFetching = Boolean(fetchingRoute[routeKey]);
+                      const issue = fetchIssues[routeKey];
+                      const canFetch =
+                        (draft.kind === "node" && row.mode === "local") || Boolean(row.channel.trim());
+
+                      return (
+                        <div key={routeKey} className="flex flex-col gap-2 rounded-control bg-inset p-2.5 shadow-hairline">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono text-submeta text-ink-3">#{idx + 1}</span>
+                              {draft.kind === "node" && (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    tone={row.mode === "local" ? "primary" : "quiet"}
+                                    onClick={() => {
+                                      if (row.mode === "local") return; // the mode it has: nothing of the route changes
+                                      const next = [...draft.routes];
+                                      const rt = row.runtime || "claude";
+                                      next[idx] = { ...row, mode: "local", runtime: rt, channel: `native:${rt}`, launcher: "" };
+                                      setDraft({ ...draft, routes: next });
+                                      setDirty(true);
+                                    }}
+                                  >
+                                    {t("execution-pools.pool_mode_local")}
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    tone={row.mode === "gateway" ? "primary" : "quiet"}
+                                    onClick={() => {
+                                      if (row.mode === "gateway") return; // the mode it has: its channel and launcher stay
+                                      const next = [...draft.routes];
+                                      next[idx] = {
+                                        ...row,
+                                        mode: "gateway",
+                                        channel: gatewayChannels[0]?.name || "",
+                                        launcher: "",
+                                      };
+                                      setDraft({ ...draft, routes: next });
+                                      setDirty(true);
+                                    }}
+                                  >
+                                    {t("execution-pools.pool_mode_gateway")}
+                                  </Button>
+                                </>
+                              )}
+                            </div>
+                            {draft.routes.length > 1 && (
+                              <Button
+                                size="sm"
+                                tone="quiet"
+                                onClick={() => {
+                                  setDraft({ ...draft, routes: draft.routes.filter((r) => r.key !== routeKey) });
+                                  setFetchingRoute((prev) => {
+                                    const next = { ...prev };
+                                    delete next[routeKey];
+                                    return next;
+                                  });
+                                  setFetchIssues((prev) => {
+                                    const next = { ...prev };
+                                    delete next[routeKey];
+                                    return next;
+                                  });
+                                  setRouteMachineScope((prev) => {
+                                    const next = { ...prev };
+                                    delete next[routeKey];
+                                    return next;
+                                  });
+                                  setExpandedCLIGateways((prev) => {
+                                    const next = { ...prev };
+                                    delete next[routeKey];
+                                    return next;
+                                  });
+                                  setDirty(true);
+                                }}
+                              >
+                                {t("execution-pools.pool_remove")}
+                              </Button>
                             )}
                           </div>
-                          {draft.routes.length > 1 && (
-                            <Button
-                              size="sm"
-                              tone="quiet"
-                              onClick={() => {
-                                setDraft({ ...draft, routes: draft.routes.filter((_, i) => i !== idx) });
-                                setDirty(true);
-                              }}
-                            >
-                              {t("execution-pools.pool_remove")}
-                            </Button>
-                          )}
-                        </div>
 
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                          {draft.kind === "node" && (
-                            <select
-                              className={inputCls}
-                              value={row.runtime}
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                            {draft.kind === "node" && (
+                              <select
+                                className={inputCls}
+                                value={row.runtime}
+                                onChange={(e) => {
+                                  const rt = e.target.value;
+                                  const next = [...draft.routes];
+                                  next[idx] = {
+                                    ...row,
+                                    runtime: rt,
+                                    channel: row.mode === "local" ? `native:${rt || "claude"}` : row.channel,
+                                    launcher: "", // the alias of the old runtime: the hub names the new pair's on save
+                                  };
+                                  setDraft({ ...draft, routes: next });
+                                  setDirty(true);
+                                }}
+                              >
+                                {row.mode === "gateway" && (
+                                  <option value="">{t("execution-pools.pool_runtime_auto")}</option>
+                                )}
+                                {runtimes.map((rt) => (
+                                  <option key={rt} value={rt}>
+                                    {runtimeLabel(rt)}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            {(draft.kind === "api" || row.mode === "gateway") && (
+                              <select
+                                className={inputCls}
+                                value={row.channel}
+                                onChange={(e) => {
+                                  const next = [...draft.routes];
+                                  next[idx] = { ...row, channel: e.target.value, launcher: "" };
+                                  setDraft({ ...draft, routes: next });
+                                  setDirty(true);
+                                }}
+                              >
+                                <option value="">{t("execution.automatic")}</option>
+                                {gatewayChannels.map((ch) => (
+                                  <option key={ch.name} value={ch.name}>
+                                    {ch.display_name || ch.name}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            <input
+                              className={`${inputCls} font-mono`}
+                              value={row.model}
                               onChange={(e) => {
-                                const rt = e.target.value;
                                 const next = [...draft.routes];
-                                next[idx] = {
-                                  ...row,
-                                  runtime: rt,
-                                  channel: row.mode === "local" ? `native:${rt || "claude"}` : row.channel,
-                                  launcher: "", // the alias of the old runtime: the hub names the new pair's on save
-                                };
+                                next[idx] = { ...row, model: e.target.value };
+                                setDraft({ ...draft, routes: next });
+                                setDirty(true);
+                              }}
+                              placeholder={t("execution.model_default")}
+                            />
+                          </div>
+
+                          {/* Effort & model discovery bar */}
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              aria-label="Thinking effort"
+                              className={`${inputCls} !h-8 !w-auto min-w-[130px]`}
+                              value={row.effort}
+                              onChange={(e) => {
+                                const nextEffort = e.target.value;
+                                const nextModel = selectedOpt?.variants
+                                  ? resolveConcreteModelForEffort(selectedOpt, nextEffort)
+                                  : row.model;
+                                const next = [...draft.routes];
+                                next[idx] = { ...row, effort: nextEffort, model: nextModel };
                                 setDraft({ ...draft, routes: next });
                                 setDirty(true);
                               }}
                             >
-                              {row.mode === "gateway" && (
-                                <option value="">{t("execution-pools.pool_runtime_auto")}</option>
+                              {effortOptions.map((eff) => (
+                                <option key={eff || "auto"} value={eff}>
+                                  {eff ? eff : t("execution-pools.pool_effort_auto")}
+                                </option>
+                              ))}
+                            </select>
+
+                            {draft.kind === "node" && row.mode === "local" && nativeMachines.length > 0 && (
+                              <select
+                                aria-label="Pull machine"
+                                className={`${inputCls} !h-8 !w-auto max-w-[200px]`}
+                                value={activeScope}
+                                onChange={(e) =>
+                                  setRouteMachineScope((prev) => ({ ...prev, [routeKey]: e.target.value }))
+                                }
+                              >
+                                {nativeMachines.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.name}
+                                  </option>
+                                ))}
+                                {nativeMachines.length > 1 && (
+                                  <option value={ALL_MACHINES_SCOPE}>
+                                    {t("execution-pools.pool_pull_all_machines")}
+                                  </option>
+                                )}
+                              </select>
+                            )}
+
+                            {canFetch && (
+                              <Button
+                                size="sm"
+                                tone="quiet"
+                                disabled={isFetching}
+                                onClick={() => void handleFetchRouteModels(routeKey, row)}
+                              >
+                                {isFetching
+                                  ? t("execution-pools.pool_fetching_models")
+                                  : t("execution-pools.pool_fetch_models")}
+                              </Button>
+                            )}
+                          </div>
+
+                          {issue && (
+                            <div className="rounded-control bg-danger/10 px-2.5 py-1.5 text-submeta text-danger">
+                              {formatFetchIssue(issue)}
+                            </div>
+                          )}
+
+                          {routeCatalog.machineGroups.length > 1 ? (
+                            <div className="flex flex-col gap-1.5">
+                              {routeCatalog.machineGroups.map((g) => (
+                                <div key={g.machineId} className="flex flex-col gap-1">
+                                  <span className="text-submeta font-medium text-ink-3">{g.machineName}</span>
+                                  <div className="flex flex-wrap gap-1">
+                                    {g.nativeOptions.map((opt) =>
+                                      renderModelChip(idx, row, opt, selectedOpt?.id),
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            routeCatalog.options.length > 0 && (
+                              <div className="flex flex-wrap gap-1">
+                                {routeCatalog.options.map((opt) =>
+                                  renderModelChip(idx, row, opt, selectedOpt?.id),
+                                )}
+                              </div>
+                            )
+                          )}
+
+                          {routeCatalog.gatewayOptions.length > 0 && (
+                            <div className="flex flex-col gap-1">
+                              <button
+                                type="button"
+                                className="self-start text-submeta text-ink-3 hover:text-ink"
+                                onClick={() =>
+                                  setExpandedCLIGateways((prev) => ({ ...prev, [routeKey]: !prev[routeKey] }))
+                                }
+                              >
+                                {expandedCLIGateways[routeKey] ? "▾ " : "▸ "}
+                                {t("execution-pools.pool_cli_gateway_aliases", {
+                                  count: routeCatalog.gatewayOptions.length,
+                                })}
+                              </button>
+                              {expandedCLIGateways[routeKey] && (
+                                <div className="flex flex-wrap gap-1">
+                                  {routeCatalog.gatewayOptions.map((opt) =>
+                                    renderModelChip(idx, row, opt, selectedOpt?.id),
+                                  )}
+                                </div>
                               )}
-                              {runtimes.map((rt) => (
-                                <option key={rt} value={rt}>
-                                  {runtimeLabel(rt)}
-                                </option>
-                              ))}
-                            </select>
+                            </div>
                           )}
-                          {(draft.kind === "api" || row.mode === "gateway") && (
-                            <select
-                              className={inputCls}
-                              value={row.channel}
-                              onChange={(e) => {
-                                const next = [...draft.routes];
-                                next[idx] = { ...row, channel: e.target.value, launcher: "" };
-                                setDraft({ ...draft, routes: next });
-                                setDirty(true);
-                              }}
-                            >
-                              <option value="">{t("execution.automatic")}</option>
-                              {gatewayChannels.map((ch) => (
-                                <option key={ch.name} value={ch.name}>
-                                  {ch.display_name || ch.name}
-                                </option>
-                              ))}
-                            </select>
-                          )}
-                          <input
-                            className={`${inputCls} font-mono`}
-                            value={row.model}
-                            onChange={(e) => {
-                              const next = [...draft.routes];
-                              next[idx] = { ...row, model: e.target.value };
-                              setDraft({ ...draft, routes: next });
-                              setDirty(true);
-                            }}
-                            placeholder={t("execution.model_default")}
-                          />
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
 
                     {draft.kind === "node" && (
                       <div>
@@ -663,6 +963,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
                               routes: [
                                 ...draft.routes,
                                 {
+                                  key: nextRouteKey(),
                                   mode: gatewayChannels.length ? "gateway" : "local",
                                   runtime: gatewayChannels.length ? "" : "codex",
                                   channel: gatewayChannels[0]?.name || "native:codex",

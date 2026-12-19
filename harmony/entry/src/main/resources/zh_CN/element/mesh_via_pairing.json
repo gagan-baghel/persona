@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "mesh_via_badge_member",
+      "value": "Mesh 成员 (via)"
+    },
+    {
+      "name": "mesh_via_qr_included",
+      "value": "包含 {count} 条 Mesh 成员 (via) 备用路径"
+    },
+    {
+      "name": "mesh_via_route_note",
+      "value": "Mesh 成员路径使用系统 TLS 信任将请求转发至主 Hub。"
+    }
+  ]
+}

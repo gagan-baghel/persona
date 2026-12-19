@@ -3,7 +3,7 @@
 // strings (execution-pools.json) load on first use; none of them ship in the first screen.
 //
 // Its hub flag is module.execution-pools (core/module-host.ts, the hub flag rule): off on a new hub that publishes
-// module flags without it, and toggleable per browser in Settings › General › Optional features.
+// module flags without it, and can be hidden in this browser from its integration detail.
 import { byLanguage, t, type CatalogModule } from "../../i18n";
 import { moduleFeature } from "../../core/module-flags";
 import type { ModuleDescriptor } from "../../core/module-host";

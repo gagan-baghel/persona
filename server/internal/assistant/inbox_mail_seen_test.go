@@ -1,7 +1,10 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -28,10 +31,10 @@ func (h *inboxHub) addMail(msgs ...assistantwire.InboxMailSummary) {
 
 // mailItems are the account's items by their newest UID.
 func (h *inboxHub) mailItems() map[uint32]*InboxItem {
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
 	out := map[uint32]*InboxItem{}
-	for _, it := range h.inbox.items {
+	for _, it := range h.Service.inbox.items {
 		if it.Mail != nil && len(it.Mail.UIDs) > 0 {
 			out[it.Mail.UIDs[len(it.Mail.UIDs)-1]] = it
 		}
@@ -42,9 +45,9 @@ func (h *inboxHub) mailItems() map[uint32]*InboxItem {
 // needsYouAndUnread counts what the apps' badges and the hub's Needs you push count: open items in "Needs you", and
 // open unread items.
 func (h *inboxHub) needsYouAndUnread() (needsYou, unread int) {
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
-	for _, it := range h.inbox.items {
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
+	for _, it := range h.Service.inbox.items {
 		if it.status() == StatusAction {
 			needsYou++
 		}
@@ -88,9 +91,9 @@ func TestInboxMailReadOnArrivalIsFiled(t *testing.T) {
 	if it == nil || items[3] != nil || len(items) != 2 {
 		t.Fatalf("second round: items for UIDs %v, want the read code's added", keysOf(items))
 	}
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	open, read, by, tier, status := it.open(), it.Read, it.DoneBy, it.Tier, it.status()
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if open || !read || by != "read" || tier != TierNoise || status == StatusAction || !st.saved(it.ID) {
 		t.Fatalf("the read code: open %v read %v done_by %q tier %q status %q saved %v", open, read, by, tier, status, st.saved(it.ID))
 	}
@@ -100,7 +103,7 @@ func TestInboxMailReadOnArrivalIsFiled(t *testing.T) {
 	if n := len(model.asked()); n != asked {
 		t.Fatalf("%d model call(s) about mail filed on arrival", n-asked)
 	}
-	if kinds := h.chainKinds(it); !hasKind(kinds, ChainReceived) || !hasKind(kinds, ChainDone) {
+	if kinds := h.chainKinds(it); !slices.Contains(kinds, ChainReceived) || !slices.Contains(kinds, ChainDone) {
 		t.Fatalf("chain %v", kinds)
 	}
 
@@ -132,11 +135,11 @@ func TestInboxMailBaselineRenumbered(t *testing.T) {
 	}
 }
 
-// A model that answers an error (here 404, a model that was removed) leaves the item in its rule tier with TriagedAt
+// A model that answers a transient error (here HTTP 500) leaves the item in its rule tier with TriagedAt
 // behind; the passes while it keeps failing don't ask again before the backoff, and once it answers the item gets
 // the model's tier.
 func TestInboxRuleTierIsRetriedAfterAModelError(t *testing.T) {
-	model, client := newTriageModel(t, "gone", `{"tier":"action","summary":"示例","reason":"示例"}`)
+	model, client := newTriageModel(t, "fail", `{"tier":"action","summary":"示例","reason":"示例"}`)
 	h, _ := admitHub(t, client)
 	h.in.mail = &fakeMail{accounts: []assistantwire.InboxMailAccount{{ID: "a1", Email: "me@example.com", Messages: []assistantwire.InboxMailSummary{
 		seenMail(1, "Invitation to App Store Connect", false, time.Minute, "someone-else@example.com"),
@@ -148,12 +151,12 @@ func TestInboxRuleTierIsRetriedAfterAModelError(t *testing.T) {
 		t.Fatal("no item for the mail")
 	}
 	state := func() (tier, reason string, triaged bool, ruleOf string) {
-		h.inbox.mu.Lock()
-		defer h.inbox.mu.Unlock()
+		h.Service.inbox.mu.Lock()
+		defer h.Service.inbox.mu.Unlock()
 		return it.Tier, it.Reason, it.TriagedAt == it.Last, it.RuleOf
 	}
 	if tier, reason, triaged, ruleOf := state(); tier != TierNoise || reason != "按规则" || triaged || ruleOf != "1" || len(model.asked()) != 1 {
-		t.Fatalf("after the 404: tier %q reason %q triaged %v rule_of %q, %d call(s)", tier, reason, triaged, ruleOf, len(model.asked()))
+		t.Fatalf("after the 500: tier %q reason %q triaged %v rule_of %q, %d call(s)", tier, reason, triaged, ruleOf, len(model.asked()))
 	}
 
 	// Still failing: the next rounds don't ask about it before the backoff is over.
@@ -165,17 +168,13 @@ func TestInboxRuleTierIsRetriedAfterAModelError(t *testing.T) {
 		t.Fatalf("%d call(s) during the backoff", n)
 	}
 	// The backoff over and still failing: asked once, then the wait doubles.
-	h.inbox.mu.Lock()
-	h.inbox.ruledRetryAt = time.Now().Add(-time.Second)
-	h.inbox.mu.Unlock()
+	h.Service.inbox.pace.EndRuledWait()
 	h.collectInbox(context.Background(), roundFull)
 	waitTriage(h)
 	h.collectInbox(context.Background(), roundFull)
 	waitTriage(h)
-	h.inbox.mu.Lock()
-	wait, fails := time.Until(h.inbox.ruledRetryAt), h.inbox.ruledFails
-	h.inbox.mu.Unlock()
-	if n := len(model.asked()); n != 2 || wait < ruledBackoffMin-time.Minute || fails != 1 {
+	wait, fails := h.Service.inbox.pace.RuledWait(time.Now())
+	if n := len(model.asked()); n != 2 || wait < 9*time.Minute || fails != 1 {
 		t.Fatalf("after the backoff: %d call(s), next retry in %v, %d failed pass(es)", n, wait, fails)
 	}
 	if tier, _, triaged, ruleOf := state(); tier != TierNoise || triaged || ruleOf != "1" {
@@ -184,18 +183,14 @@ func TestInboxRuleTierIsRetriedAfterAModelError(t *testing.T) {
 
 	// The model is back: the next retry sorts it by the model.
 	model.mode.Store("ok")
-	h.inbox.mu.Lock()
-	h.inbox.ruledRetryAt = time.Now().Add(-time.Second)
-	h.inbox.mu.Unlock()
+	h.Service.inbox.pace.EndRuledWait()
 	h.collectInbox(context.Background(), roundFull)
 	waitTriage(h)
 	if tier, reason, triaged, ruleOf := state(); tier != TierAction || reason != "示例" || !triaged || ruleOf != "" || len(model.asked()) != 3 {
 		t.Fatalf("after the model is back: tier %q reason %q triaged %v rule_of %q, %d call(s)", tier, reason, triaged, ruleOf, len(model.asked()))
 	}
-	h.inbox.mu.Lock()
-	fails, at := h.inbox.ruledFails, h.inbox.ruledRetryAt
-	h.inbox.mu.Unlock()
-	if fails != 0 || !at.IsZero() {
+	at, fails := h.Service.inbox.pace.RuledWait(time.Now())
+	if fails != 0 || at > 0 {
 		t.Fatalf("backoff not reset by the answer: %d, %v", fails, at)
 	}
 }

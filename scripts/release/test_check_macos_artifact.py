@@ -226,6 +226,71 @@ class CheckApp(AppFixture):
         failures = cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15}))
         self.assertTrue(any("missing Contents/Resources/app.asar" in f for f in failures), failures)
 
+    def test_asar_rejects_out_of_bounds_main_boolean_sizes_and_verifies_unpacked_main(self):
+        pkg_bytes = b'{"name":"persona-desktop","main":"dist/main.js"}'
+
+        def raw_asar(tree, payload):
+            header_bytes = json.dumps({"files": tree}, separators=(",", ":")).encode("utf-8")
+            padded = header_bytes + b"\x00" * ((4 - len(header_bytes) % 4) % 4)
+            header = struct.pack("<IIII", 4, 8 + len(padded), 4 + len(padded), len(header_bytes)) + padded
+            return header + payload
+
+        truncated = raw_asar({
+            "package.json": {"size": len(pkg_bytes), "offset": "0"},
+            "dist": {"files": {"main.js": {"size": 32, "offset": str(len(pkg_bytes))}}},
+        }, pkg_bytes)
+        self.bundle(self.app, "Persona", asar_bytes=truncated, asar_integrity=True)
+        failures = cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15}))
+        self.assertTrue(any("dist/main.js" in f for f in failures), failures)
+
+        bool_size = raw_asar({
+            "package.json": {"size": len(pkg_bytes), "offset": "0"},
+            "dist": {"files": {"main.js": {"size": True, "offset": "0"}}},
+        }, pkg_bytes)
+        self.bundle(self.app, "Persona", asar_bytes=bool_size, asar_integrity=True)
+        failures = cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15}))
+        self.assertTrue(any("dist/main.js" in f for f in failures), failures)
+
+        main_bytes = b"console.log('unpacked');\n"
+        unpacked_asar = raw_asar({
+            "package.json": {"size": len(pkg_bytes), "offset": "0"},
+            "dist": {"files": {"main.js": {"size": len(main_bytes), "unpacked": True}}},
+        }, pkg_bytes)
+        self.bundle(self.app, "Persona", asar_bytes=unpacked_asar, asar_integrity=True)
+        failures = cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15}))
+        self.assertTrue(any("dist/main.js" in f for f in failures), failures)
+
+        unpacked_main = self.app / "Contents/Resources/app.asar.unpacked/dist/main.js"
+        unpacked_main.parent.mkdir(parents=True, exist_ok=True)
+        unpacked_main.write_bytes(main_bytes)
+        self.assertEqual(cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15})), [])
+
+    def test_asar_rejects_absolute_and_backslash_main_paths(self):
+        for bad_main in ("/dist/main.js", "dist\\main.js"):
+            with self.subTest(main=bad_main):
+                asar = self.build_asar({
+                    "package.json": json.dumps({"name": "persona-desktop", "main": bad_main}).encode("utf-8"),
+                    "dist/main.js": b"console.log('ready');\n",
+                })
+                self.bundle(self.app, "Persona", asar_bytes=asar, asar_integrity=True)
+                failures = cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15}))
+                self.assertTrue(failures, f"expected failure for {bad_main!r}")
+
+    def test_bundle_rejects_non_dict_info_plist_and_traversing_executable(self):
+        self.bundle(self.app, "Persona")
+        (self.app / "Contents/Info.plist").write_bytes(plistlib.dumps(["not", "a", "dict"]))
+        with self.assertRaises(cma.CheckError):
+            cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15}))
+
+        outside = self.app / "Contents/outside"
+        outside.write_bytes(b"synthetic binary")
+        (self.app / "Contents/Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleExecutable": "../outside",
+            "LSMinimumSystemVersion": "15.0",
+        }))
+        with self.assertRaises(cma.CheckError):
+            cma.check_app(str(self.app), FakeTools({"outside": UNIVERSAL_15}))
+
 
 class CheckDMG(AppFixture):
     def test_hdiutil_verify_must_accept_the_image(self):

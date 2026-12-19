@@ -53,6 +53,7 @@ beforeEach(() => {
     const reply = (): Response => {
       if (gone.has(manager)) return json({ error: "no such manager", code: "no_manager" }, 404);
       if (url.pathname === "/api/v1/assistant/tasks") return json({ tasks: [{ id: `task-${manager}`, title: `Task of ${manager}`, prompt: "p", repeat: "daily", time: "09:00", enabled: true }] });
+      if (url.pathname === "/api/v1/assistant/watches") return json({ watches: [], counts: { active: 0, paused: 0, completed: 0, total: 0 } });
       if (url.pathname === "/api/v1/assistant/runs") return json({ runs: [] });
       // the store reads the new assistant's page when the pick changes (lib/store.ts)
       if (url.pathname === "/api/v1/assistant") return json({ conversations: [] });

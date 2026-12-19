@@ -1,9 +1,9 @@
 {
   "spec_placeholder": "https://…、github:owner/repo 或 git:…",
-  "spec_hint": "支持三种地址格式：https 地址（若指向网站目录则自动读取其中的 persona-extensions.json，也可直接填写索引文件地址）；github:owner/repo[@分支]（通过 GitHub API 读取，私有仓库请填写 token）；git:<地址>[#分支]（支持 git@host:path.git、ssh://…、https://…，其中 git@ 地址可省略 git: 前缀，默认使用 hub 所在机器的 SSH 凭据，无需 token）。地址将原样提交给 hub，若无法读取，hub 会返回具体原因。",
+  "spec_hint": "支持三种地址格式：https 地址（若指向网站目录则自动读取其中的 persona-extensions.json，也可直接填写索引文件地址）；github:owner/repo[@分支]（通过 GitHub API 读取，私有仓库请填写 token）；git:<地址>[#分支]（支持 git@host:path.git、ssh://…、https://…，其中 git@ 地址可省略 git: 前缀，默认使用运行 Persona 服务器的电脑上的 SSH 凭据，无需 token）。地址将原样提交给 Persona 服务器，若无法读取，会返回具体原因。",
   "installed_version": "已安装 {version}",
   "upgrade_to": "可升级到 {version}",
-  "builtin": "hub 内置",
+  "builtin": "Persona 服务器内置",
   "in_hub_json": "在 manager.json 中配置",
   "cant_install": "无法安装",
   "not_installed": "未安装",

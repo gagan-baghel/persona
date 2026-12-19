@@ -1,0 +1,58 @@
+test "lists the pending cards" {
+    handle("appear")
+    advance(20)
+    expect(count(state("cards")) == 12)
+    expect(element("card-p1").exists && element("card-q1").exists && element("card-pl1").exists)
+}
+
+test "allowing a permission resolves it with allow and removes its card" {
+    handle("appear")
+    advance(20)
+    tap("allow-p1")
+    advance(20)
+    expectCall("hub.post", args: ["/api/v1/interactions/p1/resolve", ["allow": true]], count: 1)
+    expect(count(state("cards")) == 11)
+}
+
+test "answering a question resolves it with the chosen label keyed by the question" {
+    handle("appear")
+    advance(20)
+    tap("option-q1-1")
+    advance(20)
+    expectCall("hub.post", args: ["/api/v1/interactions/q1/resolve", ["answers": ["Which library?": "sqlc"]]], count: 1)
+    expect(!element("card-q1").exists)
+}
+
+test "a plan is answered in its session, not with one tap" {
+    handle("appear")
+    advance(20)
+    expect(element("open-pl1").exists)
+    expect(!element("approve-pl1").exists && !element("option-pl1-0").exists)
+}
+
+test "permission cards that need input get no one-tap Allow / Deny" {
+    handle("appear")
+    advance(20)
+    expect(element("open-f1").exists && !element("allow-f1").exists && !element("deny-f1").exists)
+    expect(element("open-so1").exists && !element("allow-so1").exists && !element("deny-so1").exists)
+    expect(element("open-sr1").exists && !element("allow-sr1").exists && !element("deny-sr1").exists)
+    expect(element("open-sh1").exists && !element("allow-sh1").exists && !element("deny-sh1").exists)
+    expect(element("open-ci1").exists && !element("allow-ci1").exists && !element("deny-ci1").exists)
+    expect(element("open-et1").exists && !element("allow-et1").exists && !element("deny-et1").exists)
+    expect(element("open-vl1").exists && !element("allow-vl1").exists && !element("deny-vl1").exists)
+    expect(element("allow-vls1").exists && element("deny-vls1").exists)
+    expect(element("allow-p1").exists)
+    tap("allow-p1")
+    advance(20)
+    expectCall("hub.post", count: 1)
+    expectCall("hub.post", args: ["/api/v1/interactions/p1/resolve", ["allow": true]], count: 1)
+}
+
+test "cards a supervisor holds are left out of the list and its count; a delegating question stays" {
+    handle("appear")
+    advance(20)
+    expect(!element("card-dg1").exists && !element("card-dpl1").exists)
+    expect(count(where(state("cards"), "id", "dg1")) == 0 && count(where(state("cards"), "id", "dpl1")) == 0)
+    expect(element("card-dq1").exists && element("option-dq1-0").exists)
+    expect(count(state("cards")) == 12)
+}

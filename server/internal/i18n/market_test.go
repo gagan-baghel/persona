@@ -14,12 +14,12 @@ func TestMarketText(t *testing.T) {
 		l          Lang
 		text, want string
 	}{
-		{En, limited, "GitHub is limiting requests from this hub (HTTP 403). Try again in about 20 minutes. A GitHub token raises the limit, for public repositories too."},
-		{Ja, limited, "GitHubがこのハブからのリクエストを制限しています（HTTP 403）。約20分後にもう一度お試しください。GitHubトークンを入力すると上限が上がります（公開リポジトリでも有効です）。"},
+		{En, limited, "GitHub is limiting requests from this Persona server (HTTP 403). Try again in about 20 minutes. A GitHub token raises the limit, for public repositories too."},
+		{Ja, limited, "GitHubがこの Persona サーバーからのリクエストを制限しています（HTTP 403）。約20分後にもう一度お試しください。GitHubトークンを入力すると上限が上がります（公開リポジトリでも有効です）。"},
 		{ZhHans, limited, limited},
 		{En, skipped, "Extension 3 isn't listed: example-notes: it needs 1–16 packages."},
 		{En, foreign, "Extension 31 isn't listed: plugin weather: configuration: an object only at the first level"},
-		{En, T(En, "extension-market_read.not_catalog_said", Args{"message": "Forbidden"}), "This address didn't return an extension marketplace; it answered “Forbidden”. If the address is right, a proxy or sign-in page on the hub machine's network may be answering in its place."},
+		{En, T(En, "extension-market_read.not_catalog_said", Args{"message": "Forbidden"}), "This address didn't return an extension marketplace; it answered “Forbidden”. If the address is right, a proxy or sign-in page on the network of the computer running the Persona server may be answering in its place."},
 		{Ja, T(ZhHans, "extension-market_security.cache"), T(Ja, "extension-market_security.cache")},
 		{En, "索引的 market_version 是 0，这个 hub 只认 1", "索引的 market_version 是 0，这个 hub 只认 1"}, // a hub before #5597 wrote it
 		{En, "", ""},

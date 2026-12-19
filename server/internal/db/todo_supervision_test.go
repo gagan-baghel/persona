@@ -180,6 +180,42 @@ func TestTodoSupervision(t *testing.T) {
 	if list, _ = d.ListTodoSupervision(ctx); len(list) != 1 || list[0].PendingSince != nil {
 		t.Fatalf("after the review: %+v", list)
 	}
+	// When its agent worked again after judged or reviewed work (#10839): kept, NULL again once cleared.
+	resumed := now.Add(-5 * time.Minute)
+	r.ResumedAt = &resumed
+	if err := d.PutTodoSupervision(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ = d.ListTodoSupervision(ctx); len(list) != 1 || list[0].ResumedAt == nil || !list[0].ResumedAt.Equal(resumed) {
+		t.Fatalf("resumed_at = %+v, want %v", list, resumed)
+	}
+	r.ResumedAt = nil
+	if err := d.PutTodoSupervision(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ = d.ListTodoSupervision(ctx); len(list) != 1 || list[0].ResumedAt != nil {
+		t.Fatalf("after resumed_at cleared: %+v", list)
+	}
+	// An Agent-declared bounded quiet window (#33589): kept, then NULL again once it ends or is cleared.
+	quietUntil := now.Add(40 * time.Minute)
+	quietSince := now.Add(-10 * time.Minute)
+	r.QuietUntil = &quietUntil
+	r.QuietSince = &quietSince
+	if err := d.PutTodoSupervision(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ = d.ListTodoSupervision(ctx); len(list) != 1 || list[0].QuietUntil == nil || !list[0].QuietUntil.Equal(quietUntil) ||
+		list[0].QuietSince == nil || !list[0].QuietSince.Equal(quietSince) {
+		t.Fatalf("quiet window = %+v, want until %v since %v", list, quietUntil, quietSince)
+	}
+	r.QuietUntil = nil
+	r.QuietSince = nil
+	if err := d.PutTodoSupervision(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ = d.ListTodoSupervision(ctx); len(list) != 1 || list[0].QuietUntil != nil || list[0].QuietSince != nil {
+		t.Fatalf("after quiet cleared: %+v", list)
+	}
 	if err := d.PutTodoSupervision(ctx, TodoSupervisionRow{TodoID: "nope", Supervisor: "main", UpdatedAt: now}); !errors.Is(err, ErrTodoNotFound) {
 		t.Fatalf("missing todo: %v", err)
 	}
@@ -319,5 +355,111 @@ func TestReviewTodoOwnerPassChecksAsk(t *testing.T) {
 	got := readTodoState(t, d, id)
 	if got.State.Lifecycle != "closed" || got.State.CloseReason != "accepted" || !sameMoment(got.Legacy.SeenAt, got.Legacy.DoneAt) {
 		t.Fatalf("Pass left an unacknowledged delivery: %+v", got)
+	}
+}
+
+func TestReviewTodoOwnerPassCannotCloseAReopenedRound(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	const id = "owner-pass-reopened"
+	createTodoState(t, d, id, at)
+	if err := d.PutSetting(ctx, "assistant.acceptance", map[string]any{
+		id: map[string]time.Time{"asked_at": at, "accepted_at": at},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	done := true
+	if _, err := d.EditTodo(ctx, id, TodoEdit{Done: &done}, at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	done = false
+	reopenedAt := at.Add(2 * time.Minute)
+	if _, err := d.EditTodo(ctx, id, TodoEdit{Done: &done}, reopenedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, closed, err := d.ReviewTodo(ctx, id, "Stale Pass", true, reopenedAt.Add(time.Minute), nil, nil,
+		TodoReviewGuard{OwnerPassAt: &at}, nil); closed || !errors.Is(err, ErrTodoStateConflict) {
+		t.Fatalf("a Pass from before close and reopen closed the new round: closed=%v err=%v", closed, err)
+	}
+	got, err := d.GetTodo(ctx, id)
+	if err != nil || got.DoneAt != nil || got.ReopenedAt == nil || !got.ReopenedAt.Equal(reopenedAt) {
+		t.Fatalf("the reopened round changed after stale Pass: %+v err=%v", got, err)
+	}
+
+	fresh := reopenedAt.Add(time.Second)
+	if err := d.PutSetting(ctx, "assistant.acceptance", map[string]any{
+		id: map[string]time.Time{"asked_at": fresh, "accepted_at": fresh},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, closed, err := d.ReviewTodo(ctx, id, "Fresh Pass", true, fresh.Add(time.Minute), nil, nil,
+		TodoReviewGuard{OwnerPassAt: &fresh}, nil); !closed || err != nil {
+		t.Fatalf("a Pass from the reopened round did not close it: closed=%v err=%v", closed, err)
+	}
+}
+
+func TestReviewTodoOwnerPassComparesInstants(t *testing.T) {
+	for _, tc := range []struct {
+		name, asked, accepted string
+		ok                    bool
+	}{
+		{"offset", "2026-12-02T01:17:00.1234+08:00", "2026-12-02T01:18:00+08:00", true},
+		{"fraction", "2026-12-01T17:17:00.123400000Z", "2026-12-01T17:18:00Z", true},
+		{"different nanosecond", "2026-12-01T17:17:00.123400001Z", "2026-12-01T17:18:00Z", false},
+		{"not approved", "2026-12-01T17:17:00.1234Z", "0001-01-01T00:00:00Z", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := open(t)
+			ctx := t.Context()
+			at := time.Date(2026, 12, 1, 17, 17, 0, 123400000, time.UTC)
+			const id = "owner-pass-instant"
+			createTodoState(t, d, id, at)
+			if err := d.PutSetting(ctx, "assistant.acceptance", map[string]any{id: map[string]string{"asked_at": tc.asked, "accepted_at": tc.accepted}}); err != nil {
+				t.Fatal(err)
+			}
+			_, closed, err := d.ReviewTodo(ctx, id, "Passed", true, at.Add(time.Hour), nil, nil, TodoReviewGuard{OwnerPassAt: &at}, nil)
+			if tc.ok && (err != nil || !closed) {
+				t.Fatalf("same instant rejected: closed=%v err=%v", closed, err)
+			}
+			if !tc.ok && (closed || !errors.Is(err, ErrTodoStateConflict)) {
+				t.Fatalf("invalid round accepted: closed=%v err=%v", closed, err)
+			}
+		})
+	}
+}
+
+func TestSupervisionTriageBriefingBacklogSurvivesAnInterruptedSchedule(t *testing.T) {
+	st := open(t)
+	ctx := t.Context()
+	at := time.Now().UTC()
+	backlog := SupervisionTriageRow{
+		ID: "backlog", TodoID: "todo_example", Recipient: "conv1", Signal: "stalled",
+		Decision: "defer", Reason: "Can wait", At: at.Add(-48 * time.Hour),
+	}
+	recent := backlog
+	recent.ID, recent.At = "recent", at.Add(-time.Minute)
+	if _, err := st.SaveSupervisionTriage(ctx, []SupervisionTriageRow{backlog, recent}); err != nil {
+		t.Fatal(err)
+	}
+	changed := backlog
+	changed.Decision, changed.Reason = "wake", "New verdict for the same generation"
+	if saved, err := st.SaveSupervisionTriage(ctx, []SupervisionTriageRow{changed}); err != nil || saved[backlog.ID] != "defer" {
+		t.Fatalf("retry overwrote the original verdict: %+v, %v", saved, err)
+	}
+	before, err := st.DeferredSupervision(ctx, at.Add(-24*time.Hour), at)
+	if err != nil || len(before) != 2 || before[0].ID != backlog.ID || before[0].Reason != backlog.Reason {
+		t.Fatalf("briefing dropped the missed backlog: %+v, %v", before, err)
+	}
+	if err := st.SupervisionBriefed(ctx, []string{backlog.ID, recent.ID}, at); err != nil {
+		t.Fatal(err)
+	}
+	after, err := st.DeferredSupervision(ctx, at.Add(-24*time.Hour), at)
+	if err != nil || len(after) != 1 || after[0].ID != recent.ID {
+		t.Fatalf("next briefing did not retain the recent entry: %+v, %v", after, err)
+	}
+	saved, err := st.SupervisionTriage(ctx, []string{backlog.ID})
+	if err != nil || saved[backlog.ID] != "defer" {
+		t.Fatalf("briefing cleared the audit verdict: %+v, %v", saved, err)
 	}
 }

@@ -10,12 +10,16 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-// extensionErrorCopy keeps opaque program/SDK diagnostics out of translated summaries. Known hub-owned messages
-// are rendered from resources; the optional detail is diagnostic data, not authored interface copy.
+// extensionErrorCopy localizes hub-owned summaries and puts opaque program and SDK diagnostics in detail.
+// Settings check refusals are written for the person saving settings, so their text is the summary.
 func extensionErrorCopy(l i18n.Lang, err error, fallback string) (string, string) {
 	var field *extension.FieldError
 	if errors.As(err, &field) && field.Error() == err.Error() {
 		return field.Text(l), ""
+	}
+	var failed settingsCheckFailed
+	if errors.As(err, &failed) && failed.Error() == err.Error() {
+		return failed.Error(), ""
 	}
 	var msg *i18n.Message
 	if errors.As(err, &msg) && msg.Error() == err.Error() {
@@ -29,8 +33,8 @@ func extensionErrorCopy(l i18n.Lang, err error, fallback string) (string, string
 	return i18n.ExtensionFailureText(l, err.Error(), fallback)
 }
 
-// Explicit language requests get translated summaries and separate diagnostics. No-locale legacy HTTP responses
-// retain their original error text and codes; new fields never replace the machine-readable code.
+// Explicit language requests get a summary for display and optional diagnostic detail. Legacy requests without a
+// language get the original error text and code.
 func writeExtensionResponseError(w http.ResponseWriter, r *http.Request, status int, code string, err error) {
 	if i18n.FromRequest(r) == "" {
 		// A writer may carry the user's fallback even though this older client declared no language.

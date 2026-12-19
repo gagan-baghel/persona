@@ -44,6 +44,8 @@ GO_TARGET = re.compile(
 # Automatic adoption must prove ancestry within this bounded history window.
 # Older/divergent installations can still explicitly choose a manual update.
 HISTORY_LIMIT = 1024
+BUILD_PATHS = ("web", "browser-extension", "server", "sdk/go", "integrations", "scripts",
+               "schema/extension", "schema/configuration", "spec/fixtures")
 PROGRESS_INTERVAL = 0.75
 
 
@@ -57,7 +59,7 @@ class RuntimePathSpec(NamedTuple):
     scope: str = "runtime"
 
 
-BACKUP_POLICY_VERSION = 1
+BACKUP_POLICY_VERSION = 6
 PREVIOUS_WEB = "web.prev/"
 # The Hub generates Manager IDs with six hex digits after m-.
 MANAGER_ID_SUFFIX = "-m-" + "[0-9a-f]" * 6 + "/"
@@ -95,17 +97,22 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("plugin-skills/", "state", True, True, "extension_skills", "Deployed extension skills used by the Assistant at this version."),
     RuntimePathSpec("data/", "state", True, True, "knowledge_base", "The default knowledge base, including history and attachments referenced by the Manager."),
     RuntimePathSpec("uploads/", "state", True, True, "uploads", "Persisted conversation and task files referenced by Hub or Manager state."),
+    RuntimePathSpec("artifacts/", "excluded", False, False, "published_artifacts", "Content-addressed static site blobs for published web pages survive Hub upgrades in place."),
     RuntimePathSpec("extensions/cache/", "excluded", False, False, "extension_cache", "Downloaded extension packages can be fetched again."),
     RuntimePathSpec("extensions/run/", "excluded", False, False, "extension_run", "Extension sockets and work directories are recreated on launch."),
     RuntimePathSpec("plugins/cache/", "excluded", False, False, "legacy_extension_cache", "Download cache at the former extension location."),
     RuntimePathSpec("plugins/run/", "excluded", False, False, "legacy_extension_run", "Transient process directories at the former extension location."),
+    RuntimePathSpec("health-assets/catalog/", "excluded", False, False, "health_catalog", "Downloaded public exercise demonstrations survive in place."),
+    RuntimePathSpec("managers/*/health-assets/catalog/", "excluded", False, False, "manager_health_catalog", "Downloaded public exercise demonstrations for a local Manager survive in place."),
     RuntimePathSpec("managers/*/cache/", "excluded", False, False, "manager_cache", "Derived images and other rebuildable Manager caches."),
     RuntimePathSpec("managers/*/manager.log*", "excluded", False, False, "manager_logs", "Local Manager service logs are operational diagnostics."),
     RuntimePathSpec("managers/*/manager.json.tmp-*", "excluded", False, False, "manager_config_staging", "An unfinished atomic write of the Manager configuration."),
     RuntimePathSpec("managers/*/.lock", "excluded", False, False, "manager_config_lock", "The Manager configuration lock file on Windows."),
     RuntimePathSpec("managers/*/.manager-update.lock", "excluded", False, False, "manager_update_lock", "Process lock used by the Manager updater."),
     RuntimePathSpec("managers/*/.manager-updates/", "excluded", False, True, "manager_update_transactions", "Independent Manager update transactions and their retained preimages."),
+    RuntimePathSpec("managers/*/controlled-upgrade/", "excluded", False, True, "manager_controlled_upgrade", "The Manager's local controlled-upgrade journal and recovery checklist."),
     RuntimePathSpec("managers/*/update/development-manager/run.lock", "excluded", False, False, "manager_worker_lock", "Supervisor process lock for the Manager's development worker."),
+    RuntimePathSpec("managers/*/update/development-manager/retry.json", "excluded", False, False, "manager_worker_retry", "Temporary deadline shared by the Manager supervisor and its worker."),
     RuntimePathSpec("managers/*/update/development-manager/worker-*", "excluded", False, False, "manager_workers", "Per-process Manager worker coordination and staging."),
     RuntimePathSpec("managers/*/extensions/cache/", "excluded", False, False, "manager_extension_cache", "Download cache for a local Manager's extensions."),
     RuntimePathSpec("managers/*/extensions/run/", "excluded", False, False, "manager_extension_run", "Local Manager's transient extension process directories."),
@@ -115,14 +122,20 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec(".search/", "excluded", False, False, "knowledge_search_index", "Full-text index can be rebuilt from the knowledge files.", "knowledge"),
     RuntimePathSpec(".lock", "excluded", False, False, "knowledge_lock", "Process lock for the active knowledge-base writer.", "knowledge"),
     RuntimePathSpec("recordings/*/attachments/audio/", "excluded", False, False, "meeting_audio", "Intermediate Hub-transcribed audio is deleted after minutes are written.", "knowledge"),
+    RuntimePathSpec("outbound_compose.jsonl*", "excluded", False, False, "outbound_compose_telemetry", "Anonymous rotating outbound composer telemetry log is transient operational diagnostics.", "knowledge"),
+    RuntimePathSpec("outbound_doc_writes.jsonl*", "excluded", False, False, "outbound_doc_write_ledger", "Anonymous rotating local doc write ledger for zero-RPC freshness hints is transient operational diagnostics.", "knowledge"),
     RuntimePathSpec("docker/*", "excluded", False, True, "docker_other", "Container setup and upgrade artifacts. Only the declared database password is archived here."),
+    RuntimePathSpec("start-requests/", "excluded", False, False, "start_requests", "Node-owned Agent start reservations and receipts survive Hub upgrades in place."),
+    RuntimePathSpec("finished-terminal-tails/", "excluded", False, False, "finished_terminal_tails", "Node-local terminal tails saved before reclaiming finished Agent panes."),
     RuntimePathSpec("task-workspaces/", "excluded", False, False, "task_workspaces", "Node-managed worktrees, private Git objects, and task execution state survive a Hub upgrade in place."),
+    RuntimePathSpec("task-workspaces/stores/", "excluded", False, False, "task_work_stores", "Node-managed object stores shared by task worktrees survive a Hub upgrade in place."),
     RuntimePathSpec("repos/", "excluded", False, False, "repository_mirrors", "Git mirrors owned and refreshed by the Node independently of the Hub."),
     RuntimePathSpec("runtime-packages/", "excluded", False, False, "node_runtime_packages", "Agent bridge packages installed and managed by the Node."),
     RuntimePathSpec("cache/", "excluded", False, False, "runtime_cache", "Derived images, media, downloads, and package caches can be fetched or rebuilt."),
     RuntimePathSpec("logs/", "excluded", False, False, "runtime_logs", "Local service diagnostics have their own lifecycle."),
-    RuntimePathSpec("run/", "excluded", False, False, "runtime_processes", "Runtime sockets and live process coordination are recreated on restart."),
+    RuntimePathSpec("run/", "excluded", False, False, "runtime_processes", "Runtime sockets and live process coordination, including the atomic runner-root record and its temporary staging files. The record preserves a private runner directory across restarts; it is not portable backup state."),
     RuntimePathSpec("update/", "excluded", False, True, "hub_update_files", "Hub updater staging, journals, and earlier development snapshots."),
+    RuntimePathSpec("controlled-upgrade/", "excluded", False, True, "controlled_upgrade", "The installation's controlled-upgrade journal, recovery checklist, and private database backups."),
     RuntimePathSpec("backups/", "excluded", False, False, "prior_backups", "Previous backups and database exports have their own retention."),
     RuntimePathSpec("releases/", "excluded", False, True, "release_artifacts", "Retained release artifacts have their own distribution lifecycle."),
     RuntimePathSpec(PREVIOUS_WEB, "excluded", False, True, "previous_web", "Previous Web override. Only an active Web target or an explicitly configured source here is collected."),
@@ -134,6 +147,8 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("*.log", "excluded", False, False, "service_logs", "Top-level service logs are operational diagnostics."),
     RuntimePathSpec("*.log.*", "excluded", False, False, "rotated_logs", "Rotated copies of top-level service logs."),
     RuntimePathSpec("*.sock", "excluded", False, False, "sockets", "Top-level Unix sockets and their filesystem placeholders."),
+    RuntimePathSpec("runtime.pipe", "excluded", False, False, "runtime_pipe", "The Windows Node recreates its private runtime pipe discovery record on startup."),
+    RuntimePathSpec("runtime.pipe.tmp-*", "excluded", False, False, "runtime_pipe_staging", "Temporary files used to publish the Windows runtime endpoint atomically."),
     RuntimePathSpec("*.lock", "excluded", False, False, "locks", "Top-level process locks belong to the running installation."),
     RuntimePathSpec("*.run", "excluded", False, False, "run_markers", "Top-level running-service markers are local process state."),
     RuntimePathSpec("node-attach.*", "excluded", False, False, "node_attach", "Resident Node's attach socket, locks, and log files."),
@@ -145,7 +160,10 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("node-switch.*", "excluded", False, False, "node_switch", "Local Node service switch lock and retained service preimage."),
     RuntimePathSpec("machine-uid", "excluded", False, False, "node_machine_uid", "Stable machine identity that belongs to the Node."),
     RuntimePathSpec("node-signing.json", "excluded", False, False, "node_signing", "Local Node signing preferences belong to that computer."),
+    RuntimePathSpec("cwd-todos.json", "excluded", False, False, "todo_bindings", "Local CLI directory bindings are independent of Hub and Manager upgrades."),
+    RuntimePathSpec("report-outbox/", "excluded", False, False, "worker_report_outbox", "Node-local worker report transport; replayed after reconnect and never restored over newer reports."),
     RuntimePathSpec("node-spool.jsonl*", "excluded", False, False, "node_spool", "Resident Node delivery queue is replayed by that Node."),
+    RuntimePathSpec("owner-lines.json*", "excluded", False, False, "node_owner_lines", "Node queue of Agent session lines for its Manager and its transcript read positions; replayed by that Node."),
     RuntimePathSpec("node-plugins/", "excluded", False, False, "node_plugins", "Node-side extension programs and local data belong to the computer."),
     RuntimePathSpec("health/", "excluded", False, False, "health_workspace", "Private health workspace on the Node is outside Hub upgrade recovery."),
     RuntimePathSpec("health" + MANAGER_ID_SUFFIX, "excluded", False, False, "manager_health_workspace", "Another Manager's private health workspace on the Node."),
@@ -153,9 +171,13 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("assistant-bin/", "excluded", False, False, "assistant_bin", "Generated Node launcher shims for the Assistant."),
     RuntimePathSpec("assistant-bins/", "excluded", False, False, "assistant_bins", "Generated per-launcher variants of Assistant shims."),
     RuntimePathSpec("launcher-settings/", "excluded", False, False, "generated_launcher_settings", "Merged launcher settings are regenerated on launch by the Node."),
+    RuntimePathSpec("agy-profiles/", "excluded", False, False, "node_agy_profiles", "Private Node Antigravity profiles and OAuth credentials remain local across Hub upgrades."),
+    RuntimePathSpec("agy-usage/", "excluded", False, False, "node_agy_usage_dirs", "Node-local usage-only Antigravity directories: links to sign-ins, rebuilt before every quota read."),
     RuntimePathSpec("model-settings.key", "excluded", False, False, "node_model_settings_key", "Node-local signing key for generated launcher settings."),
     RuntimePathSpec("agent-plugin/", "excluded", False, False, "agent_plugin", "Generated Agent skill and hook package belongs to the Node."),
     RuntimePathSpec("agent-rules.md", "excluded", False, False, "node_agent_rules", "Optional instructions for Agent dispatch are configured on the Node."),
+    RuntimePathSpec("agent-mcp-policy.json", "excluded", False, False, "node_agent_mcp_policy", "Optional node-local launcher and workspace rules for third-party MCP exposure on new Agent sessions."),
+    RuntimePathSpec("mcp-allow-*.json", "excluded", False, False, "node_mcp_allow_config", "Generated 0600 configs containing only explicitly allowed third-party MCP definitions; rebuilt from the CLI registrations and never restored over newer local state."),
     RuntimePathSpec("agent-sandbox.on", "excluded", False, False, "node_sandbox_switch", "Local Agent sandbox opt-in belongs to the computer."),
     RuntimePathSpec("agent-sandbox-status.json", "excluded", False, False, "node_sandbox_status", "Node-local Agent sandbox status for running sessions."),
     RuntimePathSpec("agent-dirs-blocked.json", "excluded", False, False, "node_blocked_dirs", "Local policy for which Agent directories the Node exposes."),
@@ -174,11 +196,14 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("sessions.json.migrated", "excluded", False, False, "migrated_node_sessions", "Retained preimage of the old Node session ledger."),
     RuntimePathSpec("task-instructions/", "excluded", False, False, "task_instructions", "Node-local instructions materialized for an Agent task."),
     RuntimePathSpec("scratch/", "excluded", False, False, "node_scratch", "Node-managed scratch workspaces have their own lifecycle."),
+    RuntimePathSpec("space-work/", "excluded", False, False, "node_space_work", "Node-managed Space task execution directories with ownership receipts."),
     RuntimePathSpec("worktrees/", "excluded", False, False, "node_worktrees", "Git worktrees stored under the runtime by a terminal or Node setup."),
     RuntimePathSpec("guest-meeting/", "excluded", False, False, "guest_meetings", "Node-local work directories for short-lived meeting guests."),
     RuntimePathSpec("memory-merge/", "excluded", False, False, "memory_merge", "Node-local recovery files from Assistant memory merge runs."),
+    RuntimePathSpec("memory-dream/", "excluded", False, False, "memory_dream", "Node-local receipts and recovery copies for Assistant memory organization."),
     RuntimePathSpec("agy-proxy", "excluded", False, False, "agy_proxy", "Node-local Antigravity bridge endpoint information."),
     RuntimePathSpec("agy-hooks.off", "excluded", False, False, "agy_hooks_opt_out", "Local preference to leave Antigravity hooks uninstalled."),
+    RuntimePathSpec("cursor-hooks.off", "excluded", False, False, "cursor_hooks_opt_out", "Local preference to leave Cursor CLI hooks uninstalled."),
     RuntimePathSpec("traex/", "excluded", False, False, "traex_runtime", "Files owned by the Node's local TraeX runtime."),
     RuntimePathSpec("attachments/mail/", "excluded", False, False, "mail_downloads", "Mail attachments downloaded on the Node can be fetched again."),
     RuntimePathSpec("browser-downloads/", "excluded", False, False, "browser_downloads", "Files downloaded by the browser tool live on the Node."),
@@ -186,7 +211,9 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("iphone/", "excluded", False, False, "node_phone_pairings", "Phone bridge pairings are owned by the computer running the bridge."),
     RuntimePathSpec("phone-screen.json", "excluded", False, False, "phone_screen", "Node-local phone screen settings belong to that computer."),
     RuntimePathSpec("daemons.json", "excluded", False, False, "node_daemons", "Node-side runtime daemon configuration has its own lifecycle."),
+    RuntimePathSpec("t3code-waiting.json", "excluded", False, False, "t3code_waiting", "Which T3 Code thread each started waiting session goes on in belongs to that computer's bridge."),
     RuntimePathSpec("managed-agents.json", "excluded", False, False, "managed_agents", "The Managed Agents runtime reads its own configuration on the Node."),
+    RuntimePathSpec("kiro-runtime/", "excluded", False, False, "kiro_runtime", "The Kiro companion's Persona-to-Kiro session ID map belongs to that computer, beside Kiro's own session store."),
     RuntimePathSpec("tailcat.json", "excluded", False, False, "node_tailcat_key", "Node-side tunnel identity belongs to its computer."),
     RuntimePathSpec("relay.json", "excluded", False, False, "relay_config", "Configuration for the separately run push relay."),
     RuntimePathSpec("relay.secret", "excluded", False, False, "relay_secret", "Push-relay secret belongs to the separately run relay."),
@@ -288,11 +315,19 @@ def defer_cancellation():
             signal.signal(s, handler)
 
 
+class Cancelled(Exception):
+    # Raised by interrupt(). Not an OSError: interrupt() ignores later signals,
+    # so code that catches OSError would swallow the only cancellation. Selectors
+    # do while run() reads a child's output, Python 3.15's kqueue wait on macOS
+    # does while it waits for one (#30000), and so would the file checks here.
+    pass
+
+
 def interrupt(*_):
     # The first signal unwinds into cleanup; later signals cannot abort it.
     for s in (signal.SIGINT, signal.SIGTERM):
         signal.signal(s, signal.SIG_IGN)
-    raise InterruptedError()
+    raise Cancelled()
 
 
 def run(argv, cwd=None, env=None, output=False, timeout=1800, on_tick=None):
@@ -368,6 +403,15 @@ def stream_digest(stream, on_read=None):
     return h.hexdigest()
 
 
+def compress_program(source, archive):
+    checksum = hashlib.sha256()
+    with gzip.open(archive, "wb", compresslevel=zlib.Z_BEST_SPEED) as dst:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            checksum.update(chunk)
+            dst.write(chunk)
+    return checksum.hexdigest()
+
+
 def write_json(path, value):
     with path.open("x", encoding="utf-8") as stream:
         json.dump(value, stream, indent=2)
@@ -416,7 +460,7 @@ class BackupValidationError(ValueError):
 def backup_failure_reason(exc):
     if isinstance(exc, BackupValidationError):
         return exc.reason
-    if isinstance(exc, InterruptedError):
+    if isinstance(exc, Cancelled):
         return "interrupted"
     if isinstance(exc, PermissionError):
         return "permission"
@@ -440,9 +484,9 @@ def resolve(request):
     source.mkdir()
     run(["git", "init", "--quiet", str(source)])
     run(["git", "-C", str(source), "remote", "add", "origin", REPOSITORY])
-    # Read the committer date of the captured object, not a later branch head or check time.
-    run(["git", "-C", str(source), "fetch", "--depth=1", "--filter=blob:none", "--no-tags", "origin", match[1]])
-    updated_at = run(["git", "-C", str(source), "show", "-s", "--format=%cI", match[1]], output=True).strip()
+    run(["git", "-C", str(source), "fetch", "--depth=1", "--filter=tree:0", "--no-tags", "origin", match[1]])
+    # Read the pinned commit's date without the lazy tree fetch that git show can trigger.
+    updated_at = run(["git", "-C", str(source), "log", "-1", "--format=%cI", match[1]], output=True).strip()
     return {"branch": "main", "commit": match[1], "updated_at": updated_at}
 
 
@@ -451,27 +495,82 @@ def binary_name(program, platform):
     return program + "-" + platform + suffix
 
 
+def checkout_candidate(cache, source, commit):
+    git = ["git", "--git-dir", str(cache)]
+    run([*git, "config", "remote.origin.url", REPOSITORY])
+    run([*git, "fetch", f"--depth={HISTORY_LIMIT}", "--filter=blob:none", "--no-tags",
+         "origin", f"+{commit}:refs/heads/candidate"])
+    run([*git, "worktree", "prune", "--expire=now"])
+    run([*git, "worktree", "add", "--detach", "--no-checkout", str(source), commit])
+    # Older Git needs init for cone mode and leaves the cache's core.bare in the shared
+    # config when it enables per-worktree settings. Override it only for this checkout.
+    run(["git", "--work-tree=.", "sparse-checkout", "init", "--cone"], source)
+    run(["git", "config", "--worktree", "core.bare", "false"], source)
+    run(["git", "sparse-checkout", "set", *BUILD_PATHS], source)
+    run(["git", "checkout", "--detach", commit], source)
+    return run(["git", "rev-list", f"--max-count={HISTORY_LIMIT}", commit], source, output=True).splitlines()
+
+
+def cache_is_intact(cache):
+    try:
+        run(["git", "--git-dir", str(cache), "fsck", "--connectivity-only", "--no-dangling"])
+    except subprocess.CalledProcessError:
+        return False
+    return True
+
+
+def prepare_source(root, commit):
+    cache, source = root.parent / "repo-cache.git", root / "source"
+    if cache.is_symlink() or cache.is_file():
+        cache.unlink()
+    if cache.exists():
+        try:
+            if run(["git", "--git-dir", str(cache), "rev-parse", "--is-bare-repository"], output=True).strip() == "true":
+                return checkout_candidate(cache, source, commit)
+        except subprocess.CalledProcessError:
+            if cache_is_intact(cache):
+                raise
+            if source.exists():
+                shutil.rmtree(source)
+        shutil.rmtree(cache)
+    run(["git", "init", "--quiet", "--bare", str(cache)])
+    return checkout_candidate(cache, source, commit)
+
+
+def lower_priority():
+    nice = getattr(os, "nice", None)
+    if nice is not None:
+        with contextlib.suppress(OSError):
+            nice(10)
+
+
 def build(request, progress=None):
+    lower_priority()
     progress = progress or Progress("building")
     progress.step("fetch")
-    selected = request["candidate"]
-    if not re.fullmatch(r"[a-f0-9]{40}", selected["commit"]):
+    commit = request["candidate"]["commit"]
+    if not re.fullmatch(r"[a-f0-9]{40}", commit):
         raise ValueError("development build requires a full commit")
     root = Path(request["work"])
+    with (root.parent / "repo-cache.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        ancestors = prepare_source(root, commit)
+        artifacts = build_artifacts(request, progress)
+    return {"ancestors": ancestors, "artifacts": str(artifacts)}
+
+
+def build_artifacts(request, progress):
+    root, selected = Path(request["work"]), request["candidate"]
     source, artifacts = root / "source", root / "artifacts"
-    source.mkdir()
     artifacts.mkdir()
-    run(["git", "init", "--quiet", str(source)])
-    run(["git", "-C", str(source), "remote", "add", "origin", REPOSITORY])
-    # Fetch the captured object, never a moving branch head; detached checkout only.
-    run(["git", "-C", str(source), "fetch", f"--depth={HISTORY_LIMIT}", "--filter=blob:none", "--no-tags", "origin", selected["commit"]])
-    run(["git", "-C", str(source), "checkout", "--detach", selected["commit"]])
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", CGO_ENABLED="0")
+    privacy_env = dict(env, GIT_INDEX_FILE=str(root / "build-inputs.index"))
+    run(["git", "add", "--force", "."], source, privacy_env)
     web, server = source / "web", source / "server"
     progress.step("npm_install")
     run(["npm", "ci", "--no-audit", "--no-fund"], web, env)
     progress.step("web_build")
-    run(["npm", "run", "build:development"], web, env)
+    run(["npm", "run", "build:development"], web, privacy_env)
     shutil.copytree(web / "dist", server / "internal/hub/webdist", dirs_exist_ok=True)
     progress.step("runtime_packages")
     run(["go", "run", "./internal/webasset/precompress", "internal/hub/webdist"], server, env)
@@ -490,9 +589,12 @@ def build(request, progress=None):
         raise ValueError("unsupported Hub platform")
     dist = run(["go", "tool", "dist", "list"], server, env, output=True)
     available = {p.replace("/", "-") for p in dist.splitlines() if re.fullmatch(r"[a-z0-9]+/[a-z0-9]+", p)}
+    managers = set(request.get("manager_platforms", ())) | {request["platform"]}
     targets = []
-    for platform in sorted((set(request["platforms"]) | {request["platform"]}) & available):
-        programs = ["personad", "persona-node", "persona-manager"]
+    for platform in sorted((set(request["platforms"]) | managers) & available):
+        programs = ["personad", "persona-node"]
+        if platform in managers:
+            programs.append("persona-manager")
         if platform == request["platform"]:
             programs.append("persona-hub")
         targets.extend((program, platform) for program in programs)
@@ -512,11 +614,21 @@ def build(request, progress=None):
             # unbuilt optional program stays absent from the published manifest.
             print(f"development build: {program} unavailable for {platform}", flush=True)
             continue
+        if sys.platform == "darwin" and goos == "darwin":
+            runtime = Path(request["runtime"])
+            hub = Path(request["installed_hub_binary"])
+            installed = hub if program == "personad" else hub.parent / program
+            if not installed.is_file():
+                packaged = hub.parent / "nodes" / binary.name
+                if packaged.is_file():
+                    installed = packaged
+            run([sys.executable, str(root / "macsign.py"), "binary", str(binary), str(installed),
+                 str(runtime), program, "--fallback", str(hub)])
         archive = artifacts / (binary.name + ".gz")
-        with binary.open("rb") as src, gzip.open(archive, "wb") as dst:
-            shutil.copyfileobj(src, dst)
+        with binary.open("rb") as src:
+            native = compress_program(src, archive)
         entry = {"name": archive.name, "size": archive.stat().st_size,
-                 "sha256": digest(archive), "binary_sha256": digest(binary)}
+                 "sha256": digest(archive), "binary_sha256": native}
         if program == "personad":
             manifest["files"][platform] = entry
         elif program == "persona-node":
@@ -526,9 +638,12 @@ def build(request, progress=None):
     if targets:
         progress.update(force=True, item_done=len(targets), item_label="")
     progress.step("manifest")
+    candidate = root / binary_name("personad", request["platform"])
+    declaration = json.loads(run([str(candidate), "hub", "preflight", "--export"], root, {}, output=True, timeout=10))
+    for field in ("protocol", "min_client_protocol", "min_app_build", "hub_preflight"):
+        manifest[field] = declaration[field]
     write_json(artifacts / "manifest.json", manifest)
-    ancestors = run(["git", "rev-list", f"--max-count={HISTORY_LIMIT}", selected["commit"]], source, output=True).splitlines()
-    return {"ancestors": ancestors, "artifacts": str(artifacts)}
+    return artifacts
 
 
 def native_digest(path):
@@ -563,9 +678,11 @@ def read_manifest(path, *, directory=None):
     keys = {"owner", "id", "commit", "from_version", "from_commit", "from_build", "from_updated_at",
             "created_at", "platform", "roots", "databases", "programs", "nodes", "files"}
     policy_keys = {"backup_policy_version", "backup_scope"}
-    if (not isinstance(m, dict) or set(m) not in (keys, keys | policy_keys) or
+    if (not isinstance(m, dict) or set(m) - {"hub_preflight"} not in (keys, keys | policy_keys) or
             m["owner"] != OWNER or m["id"] != path.name):
         raise ValueError("invalid snapshot recovery schema")
+    if "hub_preflight" in m and not isinstance(m["hub_preflight"], dict):
+        raise ValueError("invalid snapshot Hub preflight declaration")
     if "backup_policy_version" in m:
         validate_backup_scope(m["backup_policy_version"], m["backup_scope"])
     for key in ("commit", "from_commit"):
@@ -868,7 +985,10 @@ def prepare_backup(request, progress=None):
                 raise ValueError("staged native program checksum mismatch")
             progress.update(item_done=i)
         progress.emit(force=True)
-        return {"artifacts": str(artifacts)}
+        result = {"artifacts": str(artifacts)}
+        if "hub_preflight" in m:
+            result["hub_preflight"] = m["hub_preflight"]
+        return result
 
 
 class HistoryScope(NamedTuple):
@@ -932,7 +1052,7 @@ def inventory(request, *, inspect=False):
             if not manager.get("moved_to_own_database", {}).get("at"):
                 database = None  # Its live tables are still in the Hub database.
             elif manager.get("database_name"):
-                # Match provisionOwn: a named database on the effective Hub
+                # Match owndb.ProvisionOwn: a named database on the effective Hub
                 # server takes precedence over a previously saved URL.
                 url = urlsplit(hub_database)
                 database = urlunsplit(url._replace(path="/" + manager["database_name"]))
@@ -1496,7 +1616,7 @@ def archive_history(scope, excluded, target, progress):
     by_name = {}
     links = {}
     root_paths = {f"root-{i}": str(root).rstrip("/") + "/" for i, root in enumerate(scope.roots)}
-    with tarfile.open(target, "w:gz", dereference=False, copybufsize=1024 * 1024) as archive:
+    with tarfile.open(target, "w:gz", compresslevel=zlib.Z_BEST_SPEED, dereference=False, copybufsize=1024 * 1024) as archive:
         for path, name, _ in history_entries(scope, excluded, declared):
             info = archive.gettarinfo(str(path), name)
             if info is None:
@@ -1508,9 +1628,23 @@ def archive_history(scope, excluded, target, progress):
                 root = name.split("/")[0]
                 prefix = root_paths[root]
                 if info.linkname.startswith("/"):
-                    if not info.linkname.startswith(prefix):
+                    # The root prefix comes from the resolved runtime (inventory() resolves
+                    # the request runtime), while an absolute link's text may still spell an
+                    # unresolved prefix whose parent path is a symlink (macOS /var -> /private/var,
+                    # or a TMPDIR reached through a link). Resolve the target before the
+                    # containment check so a link that stays inside the root after normalization
+                    # is accepted through such a prefix. The archive keeps its canonical-spelling
+                    # invariant: a traversal cancelled by ".." in the link text is rejected even
+                    # when normalization would land inside the root (see symlink_target).
+                    if ".." in PurePosixPath(info.linkname).parts:
+                        raise BackupValidationError("archive_link", f"{name!r}: absolute symlink target uses a non-canonical '..' spelling")
+                    root_path = Path(prefix.rstrip("/"))
+                    try:
+                        target_path = Path(info.linkname).resolve(strict=False)
+                        target_relative = target_path.relative_to(root_path)
+                    except (ValueError, OSError, RuntimeError):
                         raise BackupValidationError("archive_link", f"{name!r}: absolute symlink target is outside its history root")
-                    relative = archive_path(info.linkname[len(prefix):], name)
+                    relative = archive_path(target_relative.as_posix(), name)
                     info.linkname = posixpath.relpath(f"{root}/{relative}", posixpath.dirname(name))
                 if scope.web_target is not None and path == scope.runtime / "web":
                     # The active bundle can be reached through a release alias
@@ -1646,12 +1780,7 @@ def archive_programs(sources, temporary, manifest):
         else:
             if compare_host:
                 source.seek(0)
-            with gzip.open(artifact, "wb") as dst:
-                checksum = hashlib.sha256()
-                for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                    checksum.update(chunk)
-                    dst.write(chunk)
-                native = checksum.hexdigest()
+            native = compress_program(source, artifact)
             manifest["files"][artifact.name] = digest(artifact)
         if program_stamp(source) != stamp:
             raise ValueError("installed program changed during backup")
@@ -1680,6 +1809,8 @@ def snapshot(request, progress=None):
                     "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "platform": request.get("platform", ""),
                     "roots": [str(p) for p in scope.roots], "databases": len(databases), "programs": {}, "nodes": {}, "files": {},
                     "backup_policy_version": BACKUP_POLICY_VERSION, "backup_scope": declared_backup_scope()}
+        if request.get("from_hub_preflight"):
+            manifest["hub_preflight"] = request["from_hub_preflight"]
         with tempfile.TemporaryDirectory(prefix=".incomplete-", dir=store) as staging, contextlib.ExitStack() as handles:
             temporary = Path(staging) / ident
             temporary.mkdir(mode=0o700)
@@ -1755,7 +1886,8 @@ def snapshot(request, progress=None):
                         coordination.unlink()
                         sync_dir(store)
                     if cancelled and snapshot_error is None:
-                        raise InterruptedError()
+                        raise Cancelled()
+            lower_priority()
             progress.step("archive_programs")
             archive_programs(sources, temporary, manifest)
             handles.close()

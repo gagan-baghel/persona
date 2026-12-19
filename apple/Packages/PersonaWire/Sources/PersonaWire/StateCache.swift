@@ -24,6 +24,14 @@ public nonisolated enum StateCache {
         }
     }
 
+    /// Removes an entry after earlier `saveIfChanged` writes and before any later ones.
+    public static func removeInWriteOrder(_ name: String, in folder: URL? = nil) {
+        CacheWrites.enqueue {
+            guard let url = url(name, in: folder) else { return }
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     /// Removes every entry whose name starts with `prefix`, before returning (a save made after it stays).
     public static func removeAll(prefix: String) {
         guard let dir = url(prefix)?.deletingLastPathComponent(), let leaf = url(prefix)?.deletingPathExtension().lastPathComponent,

@@ -1,7 +1,6 @@
 package ai
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,42 +11,65 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // chatCompletions sends an ordinary system message, which is supported by local servers as well as hosted APIs.
 func (c *Client) chatCompletions(ctx context.Context, hc *http.Client, key string, r Request) (Reply, bool, error) {
-	turns := make([]Message, 0, len(r.Messages)+1)
+	reply, _, answered, err := c.chatCompletionsWithBreakdown(ctx, hc, key, r)
+	return reply, answered, err
+}
+
+func (c *Client) chatCompletionsWithBreakdown(ctx context.Context, hc *http.Client, key string, r Request) (Reply, outputBreakdown, bool, error) {
+	turns := make([]any, 0, len(r.Messages)+1)
 	if r.System != "" {
 		turns = append(turns, Message{Role: "system", Content: r.System})
 	}
-	turns = append(turns, r.Messages...)
+	for i, m := range r.Messages {
+		parts := r.turnParts(i)
+		if !partsHaveImages(parts) {
+			turns = append(turns, m)
+			continue
+		}
+		turns = append(turns, map[string]any{"role": m.Role, "content": encodeChatCompletionsContent(m, parts)})
+	}
 	// OpenAI-contract servers stream the final usage chunk only when asked for it.
 	body := map[string]any{"model": c.cfg.Model, "messages": turns, "stream": true, "stream_options": map[string]any{"include_usage": true}}
 	if r.MaxTokens > 0 {
 		body["max_tokens"] = r.MaxTokens
 	}
-	effort := effortForRequest(c.cfg.ReasoningEffort, r)
-	ApplyReasoningEffort(body, "chat", c.cfg.Model, effort)
+	effort := ConnectionReasoningEffort(c.cfg.BaseURL, "chat", c.cfg.Model, effortForRequest(c.cfg.ReasoningEffort, r))
+	if c.cfg.ModelNoEffort {
+		effort = ""
+	}
 	droppedEffort := OmitChatEffort(c.cfg.BaseURL, key, c.cfg.Model, c.cfg.ViaMachine, effort)
-	if droppedEffort {
-		delete(body, "reasoning_effort")
+	var effective string
+	if !droppedEffort {
+		effective = encodeReasoningEffort(body, "chat", c.cfg.Model, effort)
+	}
+	if temp, ok := validTemperatureInRange(r.Temperature, 0.0, 2.0); ok && (effective == "" || ChatNoThinking(effective)) && !(droppedEffort && effort != "") {
+		body["temperature"] = temp
+	}
+	if r.Schema.set() {
+		body["response_format"] = r.Schema.chatFormat()
 	}
 	// Each rejected field is changed at most once, so independent compatibility retries stay bounded.
-	renamedTokens, droppedStreamOptions := false, false
+	renamedTokens, droppedStreamOptions, unstructured := false, false, false
 	for {
 		encoded, _ := json.Marshal(body)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiEndpoint(c.cfg.BaseURL, "chat/completions"), bytes.NewReader(encoded))
 		if err != nil {
-			return Reply{}, false, err
+			return Reply{}, outputBreakdown{}, false, err
 		}
 		c.setCustomHeaders(req)
 		req.Header.Set("content-type", "application/json")
 		req.Header.Set("accept", "text/event-stream")
 		req.Header.Set("authorization", "Bearer "+key)
 		c.setGatewayHeaders(ctx, req, r)
+		r.reportEffort(effective)
 		resp, err := hc.Do(req)
 		if err != nil {
-			return Reply{}, false, fmt.Errorf("ai: %w", err)
+			return Reply{}, outputBreakdown{}, false, fmt.Errorf("ai: %w", err)
 		}
 		if resp.StatusCode != http.StatusOK {
 			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
@@ -55,7 +77,7 @@ func (c *Client) chatCompletions(ctx context.Context, hc *http.Client, key strin
 			// Recognized machine codes always win over compatibility wording: a limit or a model/context/endpoint
 			// failure must never trigger a modified request, even when its message names a rejected field.
 			if HasRecognizedErrorCode(raw) {
-				return Reply{}, false, c.newHTTPError(resp, raw, key)
+				return Reply{}, outputBreakdown{}, false, c.newHTTPError(resp, raw, key)
 			}
 			// Some models reject max_tokens and explicitly ask for the newer name, and strict compatible servers
 			// reject stream_options or reasoning_effort. Each such response leads to a modified request, not a replay
@@ -66,7 +88,9 @@ func (c *Client) chatCompletions(ctx context.Context, hc *http.Client, key strin
 			if !droppedEffort && effort != "" && resp.StatusCode == http.StatusBadRequest && (fieldRejected || offValueRejected) {
 				RememberChatEffortRejection(c.cfg.BaseURL, key, c.cfg.Model, c.cfg.ViaMachine, offValueRejected)
 				droppedEffort = true
+				effective = ""
 				delete(body, "reasoning_effort")
+				delete(body, "temperature")
 				logf("ai: chat/completions: gateway rejected reasoning_effort; retrying once without it")
 				continue
 			}
@@ -81,12 +105,20 @@ func (c *Client) chatCompletions(ctx context.Context, hc *http.Client, key strin
 				delete(body, "stream_options")
 				continue
 			}
-			return Reply{}, false, c.newHTTPError(resp, raw, key)
+			if !unstructured && body["response_format"] != nil &&
+				(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && rejectsSchema(raw) {
+				unstructured = true
+				delete(body, "response_format")
+				logf("ai: chat/completions: the upstream refused response_format (structured output); asking once more without it")
+				continue
+			}
+			return Reply{}, outputBreakdown{}, false, c.newHTTPError(resp, raw, key)
 		}
-		reply, err := readCompletions(resp.Body)
+		reply, bd, err := readCompletionsWithBreakdown(resp.Body, r.OnText)
+		reply.Unstructured = unstructured
 		resp.Body.Close()
 		var limit *streamLimit
-		return reply, !errors.As(err, &limit), err
+		return reply, bd, !errors.As(err, &limit), err
 	}
 }
 
@@ -120,7 +152,7 @@ type chatEffortCache struct {
 var processChatEffortCache chatEffortCache
 
 func chatEffortCacheKey(baseURL, key, model, viaMachine string) string {
-	return gateKeyFor("chat", baseURL, key) + "\x00" + viaMachine + "\x00" + model
+	return gateKeyFor("chat", baseURL, key) + "\x00" + viaMachine + "\x00" + normalizeGateModel(model)
 }
 
 // omitChatEffort says whether this connection/model already rejected the requested form of effort recently.
@@ -380,19 +412,22 @@ func ChatRejectsStreamOptions(raw []byte) bool {
 }
 
 // readCompletions consumes SSE events, including usage-only events after the finish reason.
-func readCompletions(body io.Reader) (Reply, error) {
+func readCompletions(body io.Reader) (Reply, error) { return readCompletionsTo(body, nil) }
+
+// readCompletionsTo is readCompletions that tells onText (Request.OnText) each piece of content as it is read.
+func readCompletionsTo(body io.Reader, onText func(string)) (Reply, error) {
+	reply, _, err := readCompletionsWithBreakdown(body, onText)
+	return reply, err
+}
+
+func readCompletionsWithBreakdown(body io.Reader, onText func(string)) (Reply, outputBreakdown, error) {
 	var reply Reply
+	var bd outputBreakdown
 	var text strings.Builder
-	var data []string
 	finished, done := false, false
 	refusal := "" // the RefusalError reason once the model declines: refusal, or content_filter
-	consume := func() error {
-		if len(data) == 0 {
-			return nil
-		}
-		payload := strings.Join(data, "\n")
-		data = data[:0]
-		if payload == "[DONE]" {
+	consume := func(payload string) error {
+		if strings.TrimSpace(payload) == "[DONE]" {
 			done = true
 			return nil
 		}
@@ -403,17 +438,23 @@ func readCompletions(body io.Reader) (Reply, error) {
 			Choices []struct {
 				Index int `json:"index"`
 				Delta struct {
-					Content string `json:"content"`
-					Refusal string `json:"refusal"`
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
+					Reasoning        string `json:"reasoning"`
+					Refusal          string `json:"refusal"`
 				} `json:"delta"`
 				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
 			Usage *struct {
 				PromptTokens     int `json:"prompt_tokens"`
 				CompletionTokens int `json:"completion_tokens"`
+				ReasoningTokens  int `json:"reasoning_tokens"`
 				PromptDetails    struct {
 					CachedTokens int `json:"cached_tokens"`
 				} `json:"prompt_tokens_details"`
+				CompletionDetails struct {
+					ReasoningTokens int `json:"reasoning_tokens"`
+				} `json:"completion_tokens_details"`
 			} `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
@@ -431,12 +472,22 @@ func readCompletions(body io.Reader) (Reply, error) {
 		if u := chunk.Usage; u != nil {
 			cached := max(0, min(u.PromptTokens, u.PromptDetails.CachedTokens))
 			reply.Usage = Usage{InputTokens: u.PromptTokens - cached, OutputTokens: u.CompletionTokens, CacheReadInputTokens: cached}
+			if rt := u.CompletionDetails.ReasoningTokens; rt > 0 {
+				bd.reportedThinking = rt
+			} else if u.ReasoningTokens > 0 {
+				bd.reportedThinking = u.ReasoningTokens
+			}
 		}
 		for _, choice := range chunk.Choices {
 			if choice.Index != 0 {
 				continue
 			}
 			text.WriteString(choice.Delta.Content)
+			bd.answerRunes += utf8.RuneCountInString(choice.Delta.Content)
+			bd.thinkingRunes += utf8.RuneCountInString(choice.Delta.ReasoningContent) + utf8.RuneCountInString(choice.Delta.Reasoning)
+			if onText != nil && choice.Delta.Content != "" {
+				onText(choice.Delta.Content)
+			}
 			if choice.FinishReason == "content_filter" {
 				refusal = "content_filter"
 			} else if choice.Delta.Refusal != "" && refusal == "" {
@@ -449,38 +500,59 @@ func readCompletions(body io.Reader) (Reply, error) {
 		}
 		return nil
 	}
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 64<<10), 4<<20)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			if err := consume(); err != nil {
-				return Reply{}, err
-			}
-			if done {
-				break
-			}
-		} else if value, ok := strings.CutPrefix(line, "data:"); ok {
-			data = append(data, strings.TrimPrefix(value, " "))
+	var eventErr error
+	if err := SSEEvents(body, func(payload string) bool {
+		if err := consume(payload); err != nil {
+			eventErr = err
+			return true
 		}
-	}
-	if err := scanner.Err(); err != nil {
+		return done
+	}); err != nil {
 		// reply already carries any usage/model chunks read before the cut: keep them for the usage hook rather than
 		// reporting the failed call as zero tokens. Its Text is still empty (assembled only after the scan).
-		return reply, fmt.Errorf("ai: read stream: %w", err)
+		return reply, bd, fmt.Errorf("ai: read stream: %w", err)
 	}
-	if err := consume(); err != nil {
-		return Reply{}, err
+	if eventErr != nil {
+		return Reply{}, bd, eventErr
 	}
 	if !done && !finished {
-		return Reply{}, fmt.Errorf("ai: stream ended without a completed reply: %w", io.ErrUnexpectedEOF)
+		return Reply{}, bd, fmt.Errorf("ai: stream ended without a completed reply: %w", io.ErrUnexpectedEOF)
 	}
 	if refusal != "" {
-		return reply, &RefusalError{StopReason: refusal}
+		return reply, bd, &RefusalError{StopReason: refusal}
 	}
 	reply.Text = text.String()
 	if strings.TrimSpace(reply.Text) == "" && !reply.Truncated {
-		return Reply{}, errors.New("ai: stream ended without a reply")
+		return Reply{}, bd, errors.New("ai: stream ended without a reply")
 	}
-	return reply, nil
+	return reply, bd, nil
+}
+
+// encodeChatCompletionsContent encodes one turn for OpenAI Chat Completions (and compatible gateways such as
+// OpenRouter, OpenCode Go OpenAI, and Gemini OpenAI-compat endpoints): plain string when text-only, or an array of
+// text and image_url data-URI blocks when inline images are present.
+func encodeChatCompletionsContent(m Message, parts []ContentPart) any {
+	if !partsHaveImages(parts) {
+		return m.Content
+	}
+	blocks := make([]any, 0, len(parts))
+	for _, part := range parts {
+		if part.isImage {
+			if part.imageBase64 == "" {
+				continue
+			}
+			blocks = append(blocks, map[string]any{
+				"type": "image_url",
+				"image_url": map[string]any{
+					"url": "data:" + part.mime + ";base64," + part.imageBase64,
+				},
+			})
+			continue
+		}
+		if part.text == "" {
+			continue
+		}
+		blocks = append(blocks, map[string]any{"type": "text", "text": part.text})
+	}
+	return blocks
 }

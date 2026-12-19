@@ -1,0 +1,1 @@
+{"manifest_version": 1, "id": "example-docs", "name": "Example Docs", "version": "1.0.0", "engines": {"extension_protocol": 1}, "contributes": {"skills": [{"id": "example-docs", "dir": "skills/example-docs", "programs": {"docs": {"darwin-arm64": "bin/docs-darwin-arm64", "linux-amd64": "bin/docs-linux-amd64", "windows-amd64": "bin/docs-windows-amd64.exe"}}}]}}

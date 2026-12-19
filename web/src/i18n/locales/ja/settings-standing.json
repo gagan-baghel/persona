@@ -1,7 +1,7 @@
 {
   "title": "継続的な承認",
   "description": "特定のコンピュータ、ディレクトリ、または外部メッセージの範囲に与えた許可です。上からメッセージの許可を追加するか、メインの会話で Persona に依頼してください。",
-  "footer": "取り消すと、今後のタスクや承認には適用されません。すでに実行した作業や送信した指示には影響しません。操作を元に戻せるかどうかにかかわらず、すべての承認をここで取り消せます。",
+  "footer": "ここでいつでも承認を取り消すと、今後は使われなくなります。送信済みのメッセージやマージ済みのコードなど、実行済みの操作は元に戻せないことがあります。",
   "refresh": "更新",
   "machine": "コンピュータ",
   "directory": "リポジトリ / ディレクトリ",
@@ -35,5 +35,14 @@
   "action_delete": "データを削除",
   "action_spend": "支払い",
   "condition_ci_green": "すべてのチェックに合格",
-  "condition_no_conflicts": "マージの競合なし"
+  "condition_no_conflicts": "マージの競合なし",
+  "delegation_session": "Agent セッション",
+  "delegation_task": "タスク",
+  "delegation_topic": "トピック",
+  "delegation_recipients": "宛先",
+  "delegation_expires": "有効期限",
+  "delegation_groups": "グループメッセージを許可",
+  "delegation_everyone": "全員へのメンションを許可",
+  "delegation_description": "メインチャットで許可した連絡範囲です。ここで取り消すと、以後は使用されません。",
+  "delegation_empty": "このタスクまたは Agent に一致する連絡の許可はありません。"
 }

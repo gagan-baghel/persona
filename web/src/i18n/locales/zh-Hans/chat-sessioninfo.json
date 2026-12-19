@@ -1,6 +1,5 @@
 {
   "group_run": "运行",
-  "model": "模型",
   "launcher": "启动器",
   "effort": "思考强度",
   "version": "版本",
@@ -37,5 +36,8 @@
   "always_empty": "暂无已保存的权限。",
   "always_unknown": "未命名权限",
   "always_revoke": "撤销",
-  "always_retry": "重试"
+  "always_retry": "重试",
+  "picked_model": "选的模型",
+  "answered_by": "实际回答的模型",
+  "context_window": "上下文窗口"
 }

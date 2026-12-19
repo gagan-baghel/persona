@@ -9,10 +9,9 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -69,29 +68,7 @@ var errBadFolder = i18n.ErrEnglish("inbox-errors.bad_folder")
 // empty / "." / ".." segments dropped, each segment clipped, at most folderMaxDepth levels and folderMaxBytes in all.
 // "" is no folder. Case is kept: the user's names stay as typed.
 func normalizeFolder(s string) string {
-	var segs []string
-	size := 0
-	for _, seg := range strings.Split(strings.ReplaceAll(s, "\\", "/"), "/") {
-		seg = strings.Map(func(r rune) rune {
-			if unicode.IsControl(r) {
-				return ' '
-			}
-			return r
-		}, seg)
-		seg = strings.Join(strings.Fields(seg), " ")
-		if seg == "" || seg == "." || seg == ".." {
-			continue
-		}
-		if utf8.RuneCountInString(seg) > folderMaxSegment {
-			seg = strings.TrimSpace(string([]rune(seg)[:folderMaxSegment]))
-		}
-		if len(segs) == folderMaxDepth || size+len(seg)+len(segs) > folderMaxBytes {
-			break
-		}
-		segs = append(segs, seg)
-		size += len(seg)
-	}
-	return strings.Join(segs, "/")
+	return assistantwire.NormalizeInboxFolder(s)
 }
 
 // loadInboxFolders reads the folder settings; false when the database could not be read.
@@ -145,21 +122,21 @@ func (s *Service) setFolderConfig(ctx context.Context, enabled *bool, rules *str
 // folders are the folders the items of the list's window are filed in (open, or done within inboxKeepDone, though the
 // list carries only the newest of those; connectors' only when all), most used first.
 func (b *inboxBook) folders(all bool) []InboxFolder {
-	return b.folderAggregate(all, nil, false)
+	return b.folderAggregate(all, nil, nil, false)
 }
 
 // foldersWithVisibility aggregates only items authorized for an AI prompt or tool response. Filtering item rows after
 // aggregation would still disclose an excluded item's folder path and its contribution to folder counts.
 func (b *inboxBook) foldersWithVisibility(all bool, visibility *assistantwire.InboxVisibilityConfig) []InboxFolder {
-	return b.folderAggregate(all, visibility, true)
+	return b.folderAggregate(all, visibility, nil, true)
 }
 
-func (b *inboxBook) folderAggregate(all bool, visibility *assistantwire.InboxVisibilityConfig, filter bool) []InboxFolder {
+func (b *inboxBook) folderAggregate(all bool, visibility *assistantwire.InboxVisibilityConfig, allowed map[string]bool, filter bool) []InboxFolder {
 	cutoff := time.Now().Add(-inboxKeepDone)
 	by := map[string]*InboxFolder{}
 	for _, it := range b.items {
 		if it.Folder == "" || it.DoneAt != nil && it.DoneAt.Before(cutoff) || !all && it.Connector != nil ||
-			filter && inboxVisibilityWithMembersExcludedLocked(b, it, visibility) {
+			filter && !inboxVisibilityAllowedLocked(b, it, visibility, allowed) {
 			continue
 		}
 		f := by[it.Folder]
@@ -536,44 +513,27 @@ func countItems(n int) string {
 	return fmt.Sprintf("%d items", n)
 }
 
-// folderState is GET /api/v1/inbox/folders' answer.
-func (s *Service) folderState(all bool) map[string]any {
-	b := &s.inbox
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return map[string]any{"enabled": b.folderCfg.Enabled, "rules": b.folderCfg.Rules, "folders": b.folders(all)}
-}
-
 func (s *Service) inboxFolderRoutes() {
+	state := func(all bool, visCfg *assistantwire.InboxVisibilityConfig, allowed map[string]bool, ext bool) map[string]any {
+		b := &s.inbox
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return map[string]any{"enabled": b.folderCfg.Enabled, "rules": b.folderCfg.Rules, "folders": b.folderAggregate(all, visCfg, allowed, ext)}
+	}
 	s.handle("GET /api/v1/inbox/folders", func(w http.ResponseWriter, r *http.Request) {
-		if !s.inboxUp(w, r) {
-			return
-		}
-		apierr.WriteJSON(w, s.folderState(r.URL.Query().Get("sources") == "all"))
+		inboxcontext.ServeInboxFolders(inboxVisGate(s), w, r, state)
 	})
 	// {"enabled"?, "rules"?}: what is given changes.
 	s.handle("PUT /api/v1/inbox/folders", func(w http.ResponseWriter, r *http.Request) {
-		if !s.inboxUp(w, r) {
-			return
-		}
-		var in struct {
-			Enabled *bool   `json:"enabled"`
-			Rules   *string `json:"rules"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		}
-		if _, err := s.setFolderConfig(r.Context(), in.Enabled, in.Rules); err != nil {
-			apierr.Write(w, http.StatusInternalServerError, err)
-			return
-		}
-		apierr.WriteJSON(w, s.folderState(r.URL.Query().Get("sources") == "all"))
+		inboxcontext.ServeInboxFoldersPut(inboxVisGate(s), w, r, func(ctx context.Context, enabled *bool, rules *string) error {
+			_, err := s.setFolderConfig(ctx, enabled, rules)
+			return err
+		}, state)
 	})
 	// {"folder": "a/b"} files the item there by hand, {"folder": ""} in no folder (the model leaves it alone too),
 	// {"folder": null} hands it back to the model.
 	s.handle("PUT /api/v1/inbox/{id}/folder", func(w http.ResponseWriter, r *http.Request) {
-		if !s.inboxUp(w, r) {
+		if !inboxItemUp(s, w, r) {
 			return
 		}
 		var in struct {

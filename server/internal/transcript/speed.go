@@ -35,6 +35,9 @@ func CodexServiceTier(raw json.RawMessage) string {
 	}
 }
 
+// SpeedMarkers are the byte substrings SessionSpeed looks for in a transcript line.
+var SpeedMarkers = [][]byte{[]byte(`"service_tier"`), []byte("Fast mode "), []byte(`"speed"`)}
+
 // SessionSpeed reads only runtime records. In particular, assistant text quoting a confirmation is not evidence.
 func SessionSpeed(line []byte) SpeedObservation {
 	if bytes.Contains(line, []byte(`"service_tier"`)) {

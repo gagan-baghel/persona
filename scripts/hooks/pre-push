@@ -15,6 +15,9 @@ set -u
 root="$(git rev-parse --show-toplevel)"
 adapter_inputs=(sdk/ts/src server/internal/extension/denohost/adapter.ts server/internal/extension/denohost/adapter.mjs
   scripts/gen/deno_adapter.sh)
+antigravity_inputs=(integrations/antigravity/src integrations/antigravity/lib integrations/antigravity/scripts/build.mjs
+  integrations/antigravity/tsconfig.json integrations/antigravity/package.json integrations/antigravity/package-lock.json
+  integrations/antigravity/.build-manifest.json)
 zero="0000000000000000000000000000000000000000"
 refused=""
 shots=""
@@ -43,11 +46,17 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     refused="$refused $remote_ref"
     continue
   fi
-  python3 "$root/scripts/privacy_check.py" --range "$from..$local_sha" </dev/null >&2 || refused="$refused $remote_ref"
-  if base="$(git merge-base "$from" "$local_sha" 2>/dev/null)" &&
-    [ -n "$(git diff --name-only "$base" "$local_sha" -- "${adapter_inputs[@]}")" ]; then
-    "$root/scripts/hooks/check-deno-adapter.sh" "$local_sha" </dev/null || refused="$refused $remote_ref"
+  ref_failed=""
+  python3 "$root/scripts/privacy_check.py" --range "$from..$local_sha" </dev/null >&2 || ref_failed=1
+  if base="$(git merge-base "$from" "$local_sha" 2>/dev/null)"; then
+    if [ -n "$(git diff --name-only "$base" "$local_sha" -- "${adapter_inputs[@]}")" ]; then
+      "$root/scripts/hooks/check-deno-adapter.sh" "$local_sha" </dev/null || ref_failed=1
+    fi
+    if [ -n "$(git diff --name-only "$base" "$local_sha" -- "${antigravity_inputs[@]}")" ]; then
+      "$root/scripts/hooks/check-antigravity-build.sh" "$local_sha" "$base" </dev/null || ref_failed=1
+    fi
   fi
+  [ -n "$ref_failed" ] && refused="$refused $remote_ref"
 done
 [ -z "$refused$shots" ] && exit 0
 [ -n "$refused" ] &&

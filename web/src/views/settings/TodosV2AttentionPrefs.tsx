@@ -1,8 +1,9 @@
-// Progressive-disclosure attention & display preferences sub-panel inside the todos_v2 Labs card (#16111).
-// Renders only when todos_v2 === true; writes immediately via PUT /api/v1/assistant and refreshes to-dos.
+// Manager-backed task attention & display preferences panel (#16111, #27236).
+// Writes immediately via PUT /api/v1/assistant and refreshes to-dos.
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { errorText } from "../../lib/api";
+import { ApiError, errorText } from "../../lib/api";
+import { sameManager, shownManager } from "../../lib/manager-choice";
 import {
   getTodosV2State,
   isValidTodosV2QuietHours,
@@ -14,8 +15,8 @@ import {
   TODOS_V2_CAN_WAIT_SLA_OPTIONS,
   TODOS_V2_DIGEST_WINDOW_OPTIONS,
   TODOS_V2_PENDING_REVIEW_SLA_OPTIONS,
-} from "../../lib/labs-todos-v2";
-import { sameManager, shownManager } from "../../lib/manager-choice";
+  type ResolvedTodosV2AttentionPrefs,
+} from "../../lib/settings/task-attention";
 import { useStore } from "../../lib/store";
 import type {
   TodosV2AttentionPrefs as TodosV2AttentionPrefsPatch,
@@ -24,9 +25,9 @@ import type {
   TodosV2DigestWindowMinutes,
   TodosV2PendingReviewSLAHours,
 } from "../../lib/types";
-import { Button, Spinner } from "../../ui/atoms";
+import { Button, cx, Spinner } from "../../ui/atoms";
 import { Segmented } from "../assistant/parts";
-import { Switch } from "./SettingsParts";
+import { settingsFieldClass, Switch } from "./SettingsParts";
 
 function autoSeenLabel(v: TodosV2AutoSeen): string {
   switch (v) {
@@ -57,7 +58,25 @@ function digestWindowLabel(m: TodosV2DigestWindowMinutes): string {
     : t("settings-labs.todos_v2_minutes", { minutes: m });
 }
 
-export function TodosV2AttentionPrefs({ manager }: { manager: string }) {
+export interface TodosV2AttentionPrefsProps {
+  manager: string;
+  /** Authoritative resolved preferences loaded by the host (e.g. merged with `/attention-prefs`). */
+  prefsOverride?: ResolvedTodosV2AttentionPrefs;
+  /** Optional custom saver for `todos_v2_digest_window_minutes` (routes to `/api/v1/modules/task-workspace/attention-prefs`). */
+  onSaveDigestWindow?: (minutes: TodosV2DigestWindowMinutes) => Promise<void>;
+  /** Notifies the host when any preference saves so it can keep its snapshot in sync. */
+  onPrefsSaved?: (patch: TodosV2AttentionPrefsPatch) => void;
+  /** Render without the nested Labs inset box/heading when hosted inside a Settings Group. */
+  standalone?: boolean;
+}
+
+export function TodosV2AttentionPrefs({
+  manager,
+  prefsOverride,
+  onSaveDigestWindow,
+  onPrefsSaved,
+  standalone = false,
+}: TodosV2AttentionPrefsProps) {
   const snapshot = useSyncExternalStore(
     subscribeTodosV2State,
     () => getTodosV2State(manager),
@@ -65,8 +84,10 @@ export function TodosV2AttentionPrefs({ manager }: { manager: string }) {
   );
   const storeAssistant = useStore((s) => s.assistant);
   const fallbackMatches = storeAssistant !== null && sameManager(storeAssistant.manager ?? shownManager(), manager);
-  const enabled = snapshot ? snapshot.enabled : fallbackMatches && storeAssistant.todos_v2 === true;
-  const prefs = snapshot ? snapshot.prefs : resolveTodosV2AttentionPrefs(fallbackMatches ? storeAssistant : null);
+  const [localPatch, setLocalPatch] = useState<TodosV2AttentionPrefsPatch>({});
+  const basePrefs = prefsOverride
+    ?? (snapshot ? snapshot.prefs : resolveTodosV2AttentionPrefs(fallbackMatches ? storeAssistant : null));
+  const prefs: ResolvedTodosV2AttentionPrefs = { ...basePrefs, ...localPatch };
 
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -77,6 +98,8 @@ export function TodosV2AttentionPrefs({ manager }: { manager: string }) {
   const [quietValidationError, setQuietValidationError] = useState<string | null>(null);
   const activeManager = useRef(manager);
   const mounted = useRef(true);
+  const savingRef = useRef(false);
+  const saveTokenRef = useRef(0);
 
   useEffect(() => {
     mounted.current = true;
@@ -87,11 +110,18 @@ export function TodosV2AttentionPrefs({ manager }: { manager: string }) {
 
   useEffect(() => {
     activeManager.current = manager;
+    saveTokenRef.current += 1;
+    savingRef.current = false;
+    setLocalPatch({});
     setSaving(false);
     setSaved(false);
     setError(null);
     setQuietValidationError(null);
   }, [manager]);
+
+  useEffect(() => {
+    setLocalPatch({});
+  }, [prefsOverride]);
 
   useEffect(() => {
     const parsed = parseTodosV2QuietHours(prefs.todos_v2_quiet_hours);
@@ -107,46 +137,64 @@ export function TodosV2AttentionPrefs({ manager }: { manager: string }) {
   const digestWindowHintId = useId();
   const foldHintId = useId();
 
-  if (!enabled) return null;
-
   const commit = async (patch: TodosV2AttentionPrefsPatch) => {
-    if (saving) return;
+    if (savingRef.current) return;
+    savingRef.current = true;
+    const token = ++saveTokenRef.current;
     const target = manager;
     setSaving(true);
     setSaved(false);
     setError(null);
     try {
-      await saveTodosV2AttentionPrefs(target, patch);
-      if (!mounted.current || activeManager.current !== target) return;
+      if (onSaveDigestWindow && patch.todos_v2_digest_window_minutes !== undefined) {
+        await onSaveDigestWindow(patch.todos_v2_digest_window_minutes);
+      } else {
+        await saveTodosV2AttentionPrefs(target, patch);
+      }
+      if (!mounted.current || activeManager.current !== target || saveTokenRef.current !== token) return;
+      setLocalPatch((prev) => ({ ...prev, ...patch }));
+      onPrefsSaved?.(patch);
       setSaved(true);
     } catch (e) {
-      if (!mounted.current || activeManager.current !== target) return;
+      if (!mounted.current || activeManager.current !== target || saveTokenRef.current !== token) return;
+      if (!prefsOverride && e instanceof ApiError && e.status === 409) {
+        setLocalPatch({});
+      }
       setError(errorText(e));
     } finally {
-      if (mounted.current && activeManager.current === target) {
-        setSaving(false);
+      if (saveTokenRef.current === token) {
+        savingRef.current = false;
+        if (mounted.current && activeManager.current === target) {
+          setSaving(false);
+        }
       }
     }
   };
 
   return (
-    <div data-todos-v2-attention-prefs="" className="bg-inset px-4 py-3">
-      <div className="mb-1 flex items-center justify-between gap-2">
-        <h3 className="text-label font-medium text-ink-2">
-          {t("settings-labs.todos_v2_prefs_title")}
-        </h3>
-        <span aria-live="polite" className={saving || saved ? "flex items-center gap-1.5 text-submeta leading-snug" : "sr-only"}>
-          {saving && (
-            <>
-              <Spinner />
-              <span className="text-ink-3">{t("settings-configuration.saving")}</span>
-            </>
+    <div data-todos-v2-attention-prefs="" className={standalone ? "px-4 py-3" : "bg-inset px-4 py-3"}>
+      {(!standalone || saving || saved) && (
+        <div className="mb-1 flex items-center justify-between gap-2">
+          {!standalone ? (
+            <h3 className="text-label font-medium text-ink-2">
+              {t("settings-labs.todos_v2_prefs_title")}
+            </h3>
+          ) : (
+            <span />
           )}
-          {saved && !saving && (
-            <span className="text-green">{t("settings-configuration.saved")}</span>
-          )}
-        </span>
-      </div>
+          <span aria-live="polite" className={saving || saved ? "flex items-center gap-1.5 text-submeta leading-snug" : "sr-only"}>
+            {saving && (
+              <>
+                <Spinner />
+                <span className="text-ink-3">{t("settings-configuration.saving")}</span>
+              </>
+            )}
+            {saved && !saving && (
+              <span className="text-green">{t("settings-configuration.saved")}</span>
+            )}
+          </span>
+        </div>
+      )}
 
       {error && (
         <p role="alert" className="mb-2 text-submeta leading-snug text-red">
@@ -260,7 +308,7 @@ export function TodosV2AttentionPrefs({ manager }: { manager: string }) {
                 setQuietStart(e.target.value);
                 setQuietValidationError(null);
               }}
-              className="h-7 rounded-control border border-line bg-surface px-2 text-submeta text-ink tabular-nums focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50"
+              className={cx(settingsFieldClass, "tabular-nums")}
             />
             <span className="text-submeta text-ink-3" aria-hidden>–</span>
             <input
@@ -274,7 +322,7 @@ export function TodosV2AttentionPrefs({ manager }: { manager: string }) {
                 setQuietEnd(e.target.value);
                 setQuietValidationError(null);
               }}
-              className="h-7 rounded-control border border-line bg-surface px-2 text-submeta text-ink tabular-nums focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50"
+              className={cx(settingsFieldClass, "tabular-nums")}
             />
             <Button
               tone="secondary"

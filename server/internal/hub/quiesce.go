@@ -4,8 +4,10 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -22,10 +24,11 @@ import (
 
 // writeQuiescer counts request and background writes and stops them.
 type writeQuiescer struct {
-	mu       sync.Mutex
-	paused   bool
-	inflight int
-	idle     chan struct{} // closed and cleared when inflight reaches 0
+	switching atomic.Bool
+	mu        sync.Mutex
+	paused    bool
+	inflight  int
+	idle      chan struct{} // closed and cleared when inflight reaches 0
 	// testOnPauseDefer, when non-nil in tests, runs inside beginOrDefer after
 	// observing paused==true and before onPaused while holding mu.
 	testOnPauseDefer func()
@@ -92,6 +95,13 @@ func (q *writeQuiescer) end() {
 	q.mu.Unlock()
 }
 
+func (h *Hub) pauseForSwitch(ctx context.Context) error {
+	h.mu.Lock()
+	h.quiesce.switching.Store(true)
+	h.mu.Unlock()
+	return h.quiesce.pause(ctx)
+}
+
 // pause stops admitting writes and waits for the ones under way. A write that
 // began before keeps its turn; nothing new starts.
 func (q *writeQuiescer) pause(ctx context.Context) error {
@@ -115,6 +125,7 @@ func (q *writeQuiescer) pause(ctx context.Context) error {
 func (q *writeQuiescer) resume() {
 	q.mu.Lock()
 	q.paused = false
+	q.switching.Store(false)
 	q.mu.Unlock()
 }
 
@@ -138,6 +149,10 @@ func (h *Hub) quiesceGate(next http.Handler) http.Handler {
 			return
 		}
 		if !h.quiesce.begin() {
+			if r.Method == http.MethodPost && r.URL.Path == "/api/v1/managers/"+assistantwire.AssistantID+"/restart" && h.cfg.Assistant.StartsBuiltin() {
+				writeManagerRestartPaused(w)
+				return
+			}
 			writeErr(w, http.StatusServiceUnavailable, i18n.Err("hub-selfupdate.err_quiesced"))
 			return
 		}
@@ -198,17 +213,24 @@ func (g *assistantGate) unregister() (paused bool) {
 }
 
 // restartIfRunning signals the running child assistant process to stop gracefully so
-// superviseAssistant restarts it. Returns false when paused or not running (#18578 PR-3).
+// superviseAssistant restarts it. Returns false when paused or not running (#18578).
 func (g *assistantGate) restartIfRunning() bool {
-	g.mu.Lock()
-	cancel := g.cancel
-	canRestart := g.running && !g.paused && cancel != nil
-	g.mu.Unlock()
-	if !canRestart {
+	cancel, _ := g.restartTarget()
+	if cancel == nil {
 		return false
 	}
 	cancel()
 	return true
+}
+
+// restartTarget captures the current child so a delayed stop can never reach its replacement.
+func (g *assistantGate) restartTarget() (context.CancelFunc, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.paused {
+		return nil, true
+	}
+	return g.cancel, false
 }
 
 // pause stops the running child and keeps it stopped until resume.

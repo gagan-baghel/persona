@@ -68,7 +68,7 @@ func TestExtensionModelCallNeedsItsScopeAndIsAttributed(t *testing.T) {
 	var mu sync.Mutex
 	var asked []string
 	var got []json.RawMessage
-	const reply = `{"text":"ok","future":{"detail":true},"model":"m","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2,"requests":1,"future_tokens":3}}`
+	const reply = `{"text":"ok","future":{"detail":true},"candidate":"m","effort":"high","attempts":[{"model":"first","effort":"off","code":"model_failed","message":"empty","seconds":1,"usage":{"input_tokens":0,"output_tokens":0,"requests":0}}],"model":"m","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2,"requests":1,"cache_read_input_tokens":4,"cache_creation_input_tokens":5,"future_tokens":3}}`
 	h.opts.Assistant = func(_ context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -76,7 +76,7 @@ func TestExtensionModelCallNeedsItsScopeAndIsAttributed(t *testing.T) {
 		got = append(got, params)
 		return json.RawMessage(reply), nil
 	}
-	params := `{"messages":[{"role":"user","content":"hi"}],"extension":"someone-else"}`
+	params := `{"messages":[{"role":"user","content":"hi"}],"cache_system":true,"candidates":[{"model":"first","effort":"off"},{"model":"m","effort":"high"}],"extension":"someone-else"}`
 	for _, spec := range []struct {
 		name string
 		call func(context.Context, string, json.RawMessage) (any, error)
@@ -122,5 +122,48 @@ func TestExtensionModelCallNeedsItsScopeAndIsAttributed(t *testing.T) {
 	}
 	if _, err := granted.Handle(context.Background(), assistantwire.MethodModelComplete, json.RawMessage(params)); !errors.As(err, &re) || re.Code != extension.CodePermissionDenied {
 		t.Fatalf("switched off: %v", err)
+	}
+}
+
+// TestModelCompleteTemperatureIsOpaquelyForwarded covers the extmgr leg of the
+// optional temperature field: extmgr does not interpret model params, so the
+// temperature value must survive verbatim in the assistant envelope. The
+// assistant decodes it and maps it to ai.Request.Temperature (tested in
+// internal/assistant/models).
+func TestModelCompleteTemperatureIsOpaquelyForwarded(t *testing.T) {
+	h := newTestManager(t)
+	granted := kbExtensionSpec(t, h, "temp-models", extension.Permissions{Hub: []string{extension.ScopeModels}})
+
+	var got []json.RawMessage
+	h.opts.Assistant = func(_ context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
+		if method == assistantwire.MethodExtensionIdentity {
+			return json.RawMessage(`{"supported":true}`), nil
+		}
+		got = append(got, params)
+		return json.RawMessage(`{"text":"ok","model":"m","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1,"requests":1}}`), nil
+	}
+
+	params := `{"messages":[{"role":"user","content":"hi"}],"temperature":0.42}`
+	if _, err := granted.Handle(context.Background(), assistantwire.MethodModelComplete, json.RawMessage(params)); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("expected one assistant call, got %d", len(got))
+	}
+	var env assistantwire.ExtensionComplete
+	if err := json.Unmarshal(got[0], &env); err != nil {
+		t.Fatal(err)
+	}
+	if string(env.Params) != params {
+		t.Fatalf("temperature param was not forwarded verbatim: %s", env.Params)
+	}
+	var decoded struct {
+		Temperature *float64 `json:"temperature"`
+	}
+	if err := json.Unmarshal(env.Params, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Temperature == nil || *decoded.Temperature != 0.42 {
+		t.Fatalf("temperature = %v, want 0.42", decoded.Temperature)
 	}
 }

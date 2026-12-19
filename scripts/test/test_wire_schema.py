@@ -93,6 +93,8 @@ def todo_views():
         yield "TodoAskAnswer", f"{where}.input.answer", c["input"]["answer"]
         if "answered" in c["expected"]:
             yield "TodoAskAnswered", f"{where}.expected.answered", c["expected"]["answered"]
+    # What the owner's close replies say the task's Agent still runs (#25811), sampled with the Core Task contracts.
+    yield from task_contracts("todo-view")
 
 
 def item_detail(expected):
@@ -120,11 +122,23 @@ def counts_views():
             yield "CountsView", f"{where}.when.view", c["when"]["view"]
 
 
+def conversation_trays():
+    """(definition, sample) of every tray spec/fixtures/entries expects (#25810), and of every whole tray in
+    entries/tray/views.json."""
+    for name in ("entries/cases.json", "entries/tray/cases.json"):
+        for c in cases(name):
+            yield "ConversationTrayEntries", f"{name} {c['name']}.expected.tray", c["expected"]["tray"]
+    for c in cases("entries/tray/views.json"):
+        yield "ConversationTray", f"entries/tray/views.json {c['name']}.view", c["view"]
+
+
 def inbox_sources():
-    """(definition, sample) of every stored-source fact whose visibility rule inbox-sources pins (#17399)."""
+    """Stored-source facts and source filter options."""
     for where, c in domain_cases("inbox-sources"):
         if stored := c["input"].get("stored_sources"):
             yield "InboxStoredSources", f"{where}.input.stored_sources", stored
+        for option in c["input"].get("source_options", []):
+            yield "InboxSourceChoice", f"{where}.input.source_options", option
 
 
 def inbox_offers():
@@ -139,6 +153,12 @@ def inbox_offers():
             yield "InboxItemOffers", f"{where}.expected.offers", e["offers"]
             for key, offered in e["offers"].items():
                 yield "InboxOffered", f"{where}.expected.offers.{key}", offered
+
+
+def card_actions():
+    """(definition, sample) of every card the shared card-actions table expects (#24104)."""
+    for where, c in domain_cases("card-actions"):
+        yield "PendingCard", f"{where}.expected", c["expected"]
 
 
 def wire_ids():
@@ -170,6 +190,8 @@ def todo_boards():
     """Current manager and hub responses. The future-enum input is tested by consumers."""
     for where, c in domain_cases("todo-board"):
         expected = c["expected"]
+        if att := expected.get("owner_attestation"):
+            yield "TodoOwnerAttestation", f"{where}.owner_attestation", att
         if "list" not in expected:
             continue
         replies = {"merged": expected["list"], **c["input"].get("managers", {})}
@@ -204,10 +226,19 @@ def todo_external_runs():
 
 
 def task_contracts(schema):
-    """Flat task lists, waiting reasons and external run observations for Core Task (#19908)."""
+    """Flat task lists, waiting reasons and external run observations for Core Task (#19908), and what its owner-close
+    replies say still runs (todo-view's TodoStillRunning, #25811)."""
     for where, c in domain_cases("task-contracts"):
         if c["schema"] == schema:
             yield c["expected"]["definition"], where, c["expected"]["value"]
+
+
+def capabilities_catalogs():
+    """Catalog and detail samples for the assistant's Capabilities API."""
+    for where, c in domain_cases("capabilities-catalog"):
+        for key, name in (("catalog", "CapabilityCatalog"), ("detail", "CapabilityDetail")):
+            if key in c["expected"]:
+                yield name, f"{where}.expected.{key}", c["expected"][key]
 
 
 def integrations_projections():
@@ -225,16 +256,48 @@ def machine_handoffs():
         yield "MachineHandoffJob", f"{where}.expected.job", c["expected"]["job"]
 
 
+def model_inheritance():
+    fixture = json.loads((FIXTURES / "model-inheritance/catalogs.json").read_text())
+    catalog = fixture["inheritance"]
+    yield "ModelInheritanceCatalog", "catalog", {
+        key: catalog[key] for key in ("layout_version", "overrides_revision", "counts")
+    }
+    for row in catalog["purposes"]:
+        yield "ModelPurposeInheritance", row["id"], row["inheritance"]
+    yield "ModelPurposeInheritance", "purpose detail", fixture["detail"]["purpose"]["inheritance"]
+    commands = json.loads((FIXTURES / "model-inheritance/commands.json").read_text())
+    for definition, samples in commands.items():
+        for i, sample in enumerate(samples):
+            yield definition, f"commands.json {definition}[{i}]", sample
+
+
+def model_switch_all():
+    commands = json.loads((FIXTURES / "model-switch-all/commands.json").read_text())
+    for definition, samples in commands.items():
+        for i, sample in enumerate(samples):
+            yield definition, f"model-switch-all/commands.json {definition}[{i}]", sample
+
+
 def plan_starts():
     """(definition, sample) of every open-plan start presentation plan-start expects (#17853)."""
     for where, c in domain_cases("plan-start"):
         yield "PlanStartView", f"{where}.expected.start", c["expected"]["start"]
+        if "covered_by" in c["expected"]:
+            yield "PlanTaskCoveredBy", f"{where}.expected.covered_by", c["expected"]["covered_by"]
 
 
 def prompt_caches():
     """(definition, sample) of every session's prompt cache prompt-cache replays (#18249)."""
     for where, c in domain_cases("prompt-cache"):
         yield "PromptCache", f"{where}.input.prompt_cache", c["input"]["prompt_cache"]
+
+
+def plan_snapshots():
+    """(definition, sample) of every plan plan-snapshot expects a plan call's result to carry (#29553)."""
+    for where, c in domain_cases("plan-snapshot"):
+        for i, plan in enumerate(c["expected"]["plan_snapshots"]):
+            if plan is not None:
+                yield "PlanSnapshot", f"{where}.expected.plan_snapshots[{i}]", plan
 
 
 def weekly_reviews():
@@ -255,17 +318,149 @@ def urgent_call_values():
         yield c["expected"]["definition"], f"{where}.expected.value", c["expected"]["value"]
 
 
-SAMPLES = {"agent-view.schema.json": agent_views, "collab.schema.json": collab_values, "counts.schema.json": counts_views, "ids.schema.json": wire_ids,
+def device_pref_frames():
+    for where, case in domain_cases("device-prefs"):
+        yield case["expected"]["definition"], f"{where}.expected.value", case["expected"]["value"]
+
+
+def live_calls_values():
+    """(definition, sample) of every value of the calls going on now (#21320)."""
+    for where, c in domain_cases("live-calls"):
+        yield c["expected"]["definition"], f"{where}.expected.value", c["expected"]["value"]
+
+
+def lark_meeting_join_values():
+    """(definition, sample) of every value of joining a Feishu meeting the owner picks."""
+    for where, c in domain_cases("lark-meeting-join"):
+        yield c["expected"]["definition"], f"{where}.expected.value", c["expected"]["value"]
+
+
+def meetings_values():
+    """(definition, sample) of every value of the meetings the assistant joins and books, at any provider."""
+    for where, c in domain_cases("meetings"):
+        yield c["expected"]["definition"], f"{where}.expected.value", c["expected"]["value"]
+
+
+def map_tiles():
+    """(definition, sample) of every answer GET /api/v1/map-tiles gives for a manager.json map-tiles pins (#20774)."""
+    for c in cases("map-tiles/descriptors.json"):
+        yield "MapTiles", f"map-tiles/descriptors.json {c['name']}.expected.map_tiles", c["expected"]["map_tiles"]
+
+
+def extension_schedules():
+    """(definition, sample) of every owner-facing schedule view extension-schedules/views.json pins (#13402)."""
+    for c in cases("extension-schedules/views.json"):
+        yield ("ExtensionScheduleView",
+               f"extension-schedules/views.json {c['name']}.expected.view", c["expected"]["view"])
+
+
+def extension_notifications():
+    """(definition, sample) of the ExtensionAlertCategories list extension-notifications/categories.json pins (#13402)."""
+    for c in cases("extension-notifications/categories.json"):
+        categories = c["expected"]["categories"]
+        yield ("ExtensionAlertCategories",
+               f"extension-notifications/categories.json {c['name']}.expected.categories", categories)
+
+
+def speech_setups():
+    """(definition, sample) of the SpeechSetup answers speech-setup/setup.json pins (#23457)."""
+    for c in cases("speech-setup/setup.json"):
+        yield "SpeechSetup", f"speech-setup/setup.json {c['name']}.expected.setup", c["expected"]["setup"]
+
+
+def session_clear_support():
+    for where, c in domain_cases("session-clear-support"):
+        yield "SessionClearSupport", f"{where}.expected", c["expected"]
+
+
+def hub_upgrade_statuses():
+    for where, c in domain_cases("hub-upgrade"):
+        if "http" in c:
+            yield "HubUpgradeStatus", where, c["http"]["upgrade"]
+        elif status := c["event"]["update"].get("upgrade"):
+            if "affected_clients" in status:
+                raise AssertionError(f"{where}: device details must not enter hub_update")
+            yield "HubUpgradeStatus", where, status
+
+
+def agent_engine_switch():
+    for where, case in domain_cases("agent-engine-switch"):
+        yield case["expected"]["definition"], where, case["expected"]["value"]
+
+
+def criterion_evidence():
+    for where, c in domain_cases("criterion-evidence"):
+        yield c["expected"]["definition"], f"{where}.expected.value", c["expected"]["value"]
+
+
+def card_links():
+    for where, c in domain_cases("card-links"):
+        yield c["expected"]["definition"], f"{where}.expected.value", c["expected"]["value"]
+
+
+def memory_dream_statuses():
+    for where, case in domain_cases("memory-dream"):
+        yield "MemoryDreamStatus", where, case["expected"]
+
+
+def memory_quality_values():
+    for where, case in domain_cases("memory-quality"):
+        yield case["expected"]["definition"], f"{where}.expected.value", case["expected"]["value"]
+
+
+def memory_dream_proposals():
+    for where, case in domain_cases("memory-dream-proposals"):
+        yield case["expected"]["definition"], f"{where}.expected.value", case["expected"]["value"]
+
+
+def voice_lint_values():
+    for where, case in domain_cases("voice-lint"):
+        yield case["expected"]["definition"], f"{where}.expected.value", case["expected"]["value"]
+
+
+def ui_placements():
+    for c in cases("ui-placements/wire.json"):
+        for side, members in (
+            ("input", {"layout": "UIPlacementLayout", "recommendation": "UIPlacementRecommendation", "patch": "UIPlacementPatch"}),
+            ("expected", {"receipt": "UIPlacementReceipt", "invalidation": "UIPlacementInvalidation", "rejection": "UIPlacementRejection"}),
+        ):
+            for key, definition in members.items():
+                yield definition, f"{c['name']}.{side}.{key}", c[side][key]
+    for case in cases("ui-placements/entry-presentation.json"):
+        yield "UIPlacementRecommendation", f"{case['name']}.input.recommendation", case["input"]["recommendation"]
+        yield "UIPlacementPatch", f"{case['name']}.input.patch", case["input"]["patch"]
+
+
+SAMPLES = {"agent-engine-switch.schema.json": agent_engine_switch,
+           "capabilities-catalog.schema.json": capabilities_catalogs,
+           "card-actions.schema.json": card_actions,
+           "card-links.schema.json": card_links,
+           "criterion-evidence.schema.json": criterion_evidence,
+           "device-prefs.schema.json": device_pref_frames,
+           "extension-notifications.schema.json": extension_notifications,
+           "extension-schedules.schema.json": extension_schedules,
+           "agent-view.schema.json": agent_views, "collab.schema.json": collab_values, "conversation-tray.schema.json": conversation_trays,
+           "counts.schema.json": counts_views, "ids.schema.json": wire_ids,
+           "hub-upgrade.schema.json": hub_upgrade_statuses,
            "inbox-offers.schema.json": inbox_offers, "inbox-sources.schema.json": inbox_sources,
-           "integrations-projection.schema.json": integrations_projections,
-           "machine-handoff.schema.json": machine_handoffs, "plan-start.schema.json": plan_starts, "prompt-cache.schema.json": prompt_caches,
-           "recents.schema.json": recent_setups, "urgent-call.schema.json": urgent_call_values,
+           "integrations-projection.schema.json": integrations_projections, "live-calls.schema.json": live_calls_values,
+           "lark-meeting-join.schema.json": lark_meeting_join_values,
+           "machine-handoff.schema.json": machine_handoffs, "meetings.schema.json": meetings_values, "map-tiles.schema.json": map_tiles, "memory-dream.schema.json": memory_dream_statuses, "memory-dream-proposals.schema.json": memory_dream_proposals, "plan-start.schema.json": plan_starts, "prompt-cache.schema.json": prompt_caches,
+           "memory-quality.schema.json": memory_quality_values,
+           "model-inheritance.schema.json": model_inheritance,
+           "model-switch-all.schema.json": model_switch_all,
+           "recents.schema.json": recent_setups, "session-clear-support.schema.json": session_clear_support,
+           "speech-setup.schema.json": speech_setups,
+           "urgent-call.schema.json": urgent_call_values,
            "task-core.schema.json": functools.partial(task_contracts, "task-core"),
            "task-external-run.schema.json": functools.partial(task_contracts, "task-external-run"),
            "task-wait.schema.json": functools.partial(task_contracts, "task-wait"),
+           "plan-snapshot.schema.json": plan_snapshots,
            "todo-board.schema.json": todo_boards,
            "todo-external-run.schema.json": todo_external_runs,
            "todo-view.schema.json": todo_views, "todo-wait.schema.json": todo_waits,
+           "ui-placements.schema.json": ui_placements,
+           "voice-lint.schema.json": voice_lint_values,
            "weekly-review.schema.json": weekly_reviews}
 
 
@@ -336,23 +531,25 @@ LANGUAGES = {  # language: (suffixes, a declaration of one of NAMES)
     "rust": ((".rs",), r"^[ \t]*(?:#\[[^\]\n]*\]\s*)*(?:pub(?:\([^)\n]*\))?\s+)?(?:struct|enum|type|trait|union)"
                        r"\s+(NAMES)\b"),
 }
+LANGUAGE_BY_SUFFIX = {suffix: language for language, (suffixes, _) in LANGUAGES.items() for suffix in suffixes}
+GO_TYPE_GROUP = re.compile(r"([ \t]*)type\s*\(\s*(?://.*)?$")
 
 
-def declared(language, text, names):
-    """The names among names that text declares a type of, in language."""
-    alt = "|".join(map(re.escape, sorted(names)))
-    found = [m.group(1) for m in re.finditer(LANGUAGES[language][1].replace("NAMES", alt), text, re.M)]
-    if language == "go":
-        group = None  # the indentation of the type ( … ) group we are in: its specs are one tab deeper, fields deeper
-        for line in text.splitlines():
-            if group is None:
-                m = re.match(r"([ \t]*)type\s*\(\s*(?://.*)?$", line)
-                group = m.group(1) if m else None
-            elif line.startswith(group + ")"):
-                group = None
-            elif m := re.match(re.escape(group) + r"\t(" + alt + r")\b", line):
-                found.append(m.group(1))
-    return found
+def declared(text, declaration, go_spec):
+    """The guarded names declared by this source file."""
+    for match in declaration.finditer(text):
+        yield match.group(1)
+    if go_spec is None:
+        return
+    group = None  # indentation of the current type group. Its specs are one tab deeper, its fields deeper still.
+    for line in text.splitlines():
+        if group is None:
+            if match := GO_TYPE_GROUP.match(line):
+                group = match.group(1)
+        elif line.startswith(group + ")"):
+            group = None
+        elif line.startswith(group) and (match := go_spec.match(line, len(group))):
+            yield match.group(1)
 
 
 # core's opaque agentref (server/internal/agentref) declares MachineID, SessionID and InteractionID on purpose: they are
@@ -364,26 +561,8 @@ def declared(language, text, names):
 OPAQUE_COUNTERPARTS = (
     ("go", "/internal/agentref/", {"MachineID", "SessionID", "InteractionID"}),
     ("go", "/internal/assistant/conversationtopics/", {"ConversationID", "MachineID", "TodoID"}),
+    ("go", "/internal/assistant/custody/", {"ConversationID"}),
 )
-
-
-def hand_copies(schemas, read, tracked):
-    """(file, name) of every declaration of a wire name outside the generated files. schemas: the wire schemas by file
-    name; tracked: the repository's files; read(rel) their text."""
-    generated = {rel for doc in schemas.values() for rel in doc["x-out"].values()}
-    out = []
-    for doc in schemas.values():
-        names = list(doc["$defs"]) + doc.get("x-reserved", [])
-        for language in sorted(set(doc["x-out"]) | set(doc.get("x-guard", []))):
-            suffixes = LANGUAGES[language][0]
-            for rel in tracked:
-                # Fixtures under a testdata directory are inputs to other checks, not code a client builds: the domain
-                # rules plant named ID types there on purpose (archguard's contract-bare-id cases).
-                if rel in generated or not rel.endswith(suffixes) or "/testdata/" in "/" + rel:
-                    continue
-                exempt = set().union(*[n for lang, part, n in OPAQUE_COUNTERPARTS if lang == language and part in "/" + rel])
-                out += [(rel, name) for name in declared(language, read(rel), names) if name not in exempt]
-    return sorted(set(out))
 
 
 # ---- hand-written decoders ----
@@ -395,22 +574,51 @@ KEY_LANGUAGES = {"swift", "kotlin", "arkts"}
 TEST_SOURCE = re.compile(r"(?:^|/)(?:src/[A-Za-z]*[Tt]est[A-Za-z]*|[^/]*Tests)/")  # src/test, src/androidTest, XTests
 
 
-def hand_decoders(schemas, read, tracked):
-    """(file, key) of every quoted x-guard-keys literal outside the generated files and the tests. Arguments as
-    hand_copies'."""
+def scan_handwritten(schemas, read, tracked):
+    """Return sorted (file, name) declarations and (file, key) decoder literals prohibited by the wire schemas."""
     generated = {rel for doc in schemas.values() for rel in doc["x-out"].values()}
-    out = []
+    names_by_language, keys_by_language = {}, {}
     for doc in schemas.values():
-        languages = (set(doc["x-out"]) | set(doc.get("x-guard", []))) & KEY_LANGUAGES
-        if not doc.get("x-guard-keys") or not languages:
+        languages = set(doc["x-out"]) | set(doc.get("x-guard", []))
+        for language in languages:
+            names = names_by_language.setdefault(language, set())
+            names.update(doc["$defs"])
+            names.update(doc.get("x-reserved", []))
+        if not doc.get("x-guard-keys"):
             continue
-        suffixes = tuple(s for language in sorted(languages) for s in LANGUAGES[language][0])
+        # Keep each schema's non-overlapping quoted matches independent.
         quoted = re.compile(r"""(["'])(""" + "|".join(map(re.escape, sorted(doc["x-guard-keys"]))) + r")\1")
-        for rel in tracked:
-            if rel in generated or not rel.endswith(suffixes) or TEST_SOURCE.search(rel):
-                continue
-            out += [(rel, m.group(2)) for m in quoted.finditer(read(rel))]
-    return sorted(set(out))
+        for language in languages & KEY_LANGUAGES:
+            keys_by_language.setdefault(language, []).append(quoted)
+
+    declarations = {}
+    go_spec = None
+    for language, names in names_by_language.items():
+        alt = "|".join(map(re.escape, sorted(names)))
+        declarations[language] = re.compile(LANGUAGES[language][1].replace("NAMES", alt), re.M)
+        if language == "go":
+            go_spec = re.compile(r"\t(" + alt + r")\b")
+
+    copies, decoders = set(), set()
+    for rel in tracked:
+        _, dot, suffix = rel.rpartition(".")
+        language = LANGUAGE_BY_SUFFIX.get(dot + suffix)
+        if rel in generated or language not in declarations:
+            continue
+        # Other guards plant declarations in testdata fixtures. Decoder guards have their own test-source exclusions.
+        path = "/" + rel
+        check_declarations = "/testdata/" not in path
+        quoted = keys_by_language.get(language, ()) if not TEST_SOURCE.search(rel) else ()
+        if not check_declarations and not quoted:
+            continue
+        text = read(rel)
+        if check_declarations:
+            exempt = set().union(*(names for lang, part, names in OPAQUE_COUNTERPARTS if lang == language and part in path))
+            names = declared(text, declarations[language], go_spec if language == "go" else None)
+            copies.update((rel, name) for name in names if name not in exempt)
+        for pattern in quoted:
+            decoders.update((rel, match.group(2)) for match in pattern.finditer(text))
+    return sorted(copies), sorted(decoders)
 
 
 def schema_words(doc):
@@ -464,6 +672,33 @@ class WireSchema(unittest.TestCase):
         for fname, doc in docs.items():
             self.assertEqual(sorted(set(doc["$defs"]) - reached[fname]), [], f"{fname}: definitions no sample reaches")
 
+    def test_ui_placement_scope_ids(self):
+        scope = wire_schemas()["ui-placements.schema.json"]["$defs"]["UIPlacementScope"]
+        self.assertEqual(scope["x-id"], "UIPlacementScope")
+        self.assertNotIn("enum", scope)
+        for case in cases("ui-placements/scope-ids.json"):
+            raw = case["input"]
+            with self.subTest(scope=raw):
+                self.assertEqual(re.fullmatch(scope["pattern"], raw) is not None, case["valid"])
+
+    def test_ui_placement_entry_presentation(self):
+        docs = wire_schemas()
+        name = "ui-placements.schema.json"
+        defs = docs[name]["$defs"]
+        validator = ext.Validator(docs)
+        sample = cases("ui-placements/entry-presentation.json")[0]["input"]
+        choice = sample["recommendation"]["entry_choices"][0]
+        for key in ("scope", "region_id", "id"):
+            with self.subTest(missing=key):
+                incomplete = {field: value for field, value in choice.items() if field != key}
+                self.assertTrue(validator.errors(defs["UIPlacementEntryChoices"], incomplete, name))
+        for tag, field in (("set_slot", "slot"), ("set_entry_variant", "variant")):
+            with self.subTest(op=tag):
+                operation = {"op": tag, "target": {key: choice[key] for key in ("scope", "region_id", "id")}}
+                self.assertTrue(validator.errors(defs["UIPlacementOp"], operation, name))
+                self.assertTrue(validator.errors(defs["UIPlacementOp"], operation | {field: ""}, name))
+                self.assertEqual(validator.errors(defs["UIPlacementOp"], operation | {field: "future-mode"}, name), [])
+
     def test_places_carry_the_list_counts(self):
         for where, c in domain_cases("todo-counts"):
             self.assertEqual(c["expected"]["places"]["counts"], c["expected"]["counts"], where)
@@ -478,14 +713,13 @@ class WireSchema(unittest.TestCase):
                                  check=True).stdout.split("\0")
         tracked = [rel for rel in tracked if rel and (ROOT / rel).is_file()]
 
-        @functools.cache
         def read(rel):
             return (ROOT / rel).read_text(errors="ignore")
 
-        schemas = wire_schemas()
-        for rel, name in hand_copies(schemas, read, tracked):
+        copies, decoders = scan_handwritten(wire_schemas(), read, tracked)
+        for rel, name in copies:
             self.fail(f"{rel} declares {name}, which schema/wire generates or reserves")
-        for rel, key in hand_decoders(schemas, read, tracked):
+        for rel, key in decoders:
             self.fail(f"{rel} reads {key!r} by hand: use the type schema/wire generates for it")
 
     def test_hand_decoder_guard_reads_quoted_keys(self):
@@ -508,7 +742,8 @@ class WireSchema(unittest.TestCase):
             "harmony/entry/src/main/ets/Words.ets": "const s = 'the default_at field'\n",
             "web/src/row.ts": 'const order = ["next_change_at", "since"]\n',  # a.schema.json's TypeScript is not scanned
         }
-        self.assertEqual(hand_decoders(schemas, files.__getitem__, sorted(files)), [
+        _, decoders = scan_handwritten(schemas, files.__getitem__, sorted(files))
+        self.assertEqual(decoders, [
             ("android/app/src/main/Row.kt", "finished_seen"), ("apple/Row.swift", "next_change_at"),
             ("harmony/entry/src/main/ets/Todo.ets", "default_at"),
         ])
@@ -541,7 +776,8 @@ class WireSchema(unittest.TestCase):
             "web/a.ts": "export interface Thing {}\n",  # generated
             "web/notes.md": "struct Widget\n",
         }
-        self.assertEqual(hand_copies(schemas, files.__getitem__, sorted(files)), [
+        copies, _ = scan_handwritten(schemas, files.__getitem__, sorted(files))
+        self.assertEqual(copies, [
             ("android/Widget.kt", "Widget"), ("apple/Thing.swift", "Thing"), ("core/src/widget.rs", "Widget"),
             ("harmony/Widget.ets", "Widget"), ("server/group.go", "Later"), ("server/local.go", "Widget"),
             ("web/generic.ts", "Thing"), ("web/thing.ts", "Thing"),
@@ -553,8 +789,8 @@ class WireSchema(unittest.TestCase):
             "server/internal/archguard/testdata/domainrules/planted/internal/assistantwire/wire.go": "type InteractionID string\n",
             "server/internal/assistantwire/wire.go": "type InteractionID string\n",
         }
-        self.assertEqual(hand_copies(schemas, files.__getitem__, sorted(files)),
-                         [("server/internal/assistantwire/wire.go", "InteractionID")])
+        copies, _ = scan_handwritten(schemas, files.__getitem__, sorted(files))
+        self.assertEqual(copies, [("server/internal/assistantwire/wire.go", "InteractionID")])
 
     def test_agentref_exemption_is_narrow(self):
         schemas = {"ids.schema.json": {"x-out": {"go": "server/internal/wireids/ids_gen.go"}, "$defs": {"SessionID": {}, "TodoID": {}}}}
@@ -563,7 +799,8 @@ class WireSchema(unittest.TestCase):
             "server/internal/other/ref.go": "type SessionID string\n",
             "server/internal/agentref/other.go": "type TodoID string\n",  # not a name the exemption covers
         }
-        self.assertEqual(hand_copies(schemas, files.__getitem__, sorted(files)), [
+        copies, _ = scan_handwritten(schemas, files.__getitem__, sorted(files))
+        self.assertEqual(copies, [
             ("server/internal/agentref/other.go", "TodoID"), ("server/internal/other/ref.go", "SessionID")])
 
     def test_conversationtopics_exemption_is_narrow(self):
@@ -581,7 +818,8 @@ class WireSchema(unittest.TestCase):
             # A name the exemption does not list stays flagged even inside the package.
             "server/internal/assistant/conversationtopics/other.go": "type SessionID string\n",
         }
-        self.assertEqual(hand_copies(schemas, files.__getitem__, sorted(files)), [
+        copies, _ = scan_handwritten(schemas, files.__getitem__, sorted(files))
+        self.assertEqual(copies, [
             ("server/internal/assistant/conversationtopics/other.go", "SessionID"),
             ("server/internal/assistant/other/values.go", "ConversationID")])
 

@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import persona.core.designsystem.*
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -255,6 +256,7 @@ private fun SettingsContent(
         } else page = when {
             page == "mail-add" -> "mail"
             page in setOf("sent", "connectors/sent", "phone", "mail", "feishu", "feishu-bot") || page.startsWith("connector/") -> "connectors"
+            page.startsWith("capability/") -> "integrations"
             else -> "settings"
         }
     }
@@ -489,6 +491,11 @@ private fun SettingsPageContent(
     var channelList by channelListState
     var hubUpdateStatus by hubUpdateStatusState
     val connectorsService = mine.connectors.takeUnless { services.demo }
+    val externalSourcesApi = rememberExternalSourcesApi(mine)
+    val openExternalSources: (() -> Unit)? = if (!services.demo && externalSourcesApi != null) {
+        { parents = parents + page; page = "external-sources" }
+    } else null
+    val openTodo: ((String) -> Unit)? = onNavigate?.let { nav -> { id -> nav(persona.core.navigation.TodoDetailRoute(id)) } }
     val hubUpdates = services.hubUpdates.takeUnless { services.demo }
     fun checkUpdate() { scope.launch { updateController.check(manual = true) } }
     fun open(destination: SettingsPage) = openPage(destination)
@@ -536,6 +543,13 @@ private fun SettingsPageContent(
                         connectorManager = dest.manager
                         page = "connector/${dest.connectorId}"
                     }
+                    is IntegrationDestination.Capability -> onNavigate?.invoke(
+                        persona.core.navigation.CapabilityDetailRoute(dest.kind, dest.id, dest.manager),
+                    ) ?: run {
+                        parents = parents + page
+                        connectorManager = dest.manager
+                        page = "capability/${dest.kind}/${dest.id}"
+                    }
                     is IntegrationDestination.Page ->
                         if (dest.page == SettingsPage.PhoneData && onNavigate == null && onPhoneData != null) onPhoneData()
                         else open(dest.page)
@@ -543,8 +557,24 @@ private fun SettingsPageContent(
             },
             onNavigate = onNavigate,
             onOpenPage = ::open,
+            onOpenExternalSources = openExternalSources,
         )
-        "connectors" -> JListPage(title = stringResource(R.string.settings_section_connectors), onBack = back, content = connectorItems)
+        "external-sources" -> ExternalSourcesSettingsEntry(services, externalSourcesApi, assistant.id, back, openTodo, onNavigate)
+        "connectors" -> JListPage(title = stringResource(R.string.settings_section_connectors), onBack = back) {
+            connectorItems()
+            if (openExternalSources != null) {
+                item("connectors-external-sources") {
+                    JGroupItem(GroupPosition.Single, Modifier.padding(top = Tokens.Space.s)) {
+                        JRow(
+                            title = stringResource(R.string.settings_ext_src_section),
+                            leadingIcon = PhIcons.LinkSimple,
+                            subtitle = stringResource(R.string.settings_ext_src_subtitle),
+                            onClick = openExternalSources,
+                        )
+                    }
+                }
+            }
+        }
         "pair" -> PairingScreen(services.pairing, services.sessions, onReady = back,
             onDiagnostics = { pairingDiagnostics = true }, diagnostics = services.diagnostics, onBack = back,
             footer = { onDemo?.let { Action(stringResource(R.string.settings_try_demo), onClick = it) }; deviceFeedback() },
@@ -577,13 +607,19 @@ private fun SettingsPageContent(
             ?: ModelConfigurationPage(services.models.takeUnless { services.demo }, back,
                 onPurpose = { id, owner -> onNavigate?.invoke(persona.core.navigation.ModelPurposeRoute(id, owner)) ?: run { purposeManager = owner; purpose = id } },
                 providers = services.providers.takeUnless { services.demo }, onProviders = { open(SettingsPage.Providers) }, machines = machines,
-                execution = services.execution.takeUnless { services.demo })
+                execution = services.execution.takeUnless { services.demo }, assistant = services.assistant,
+                assistantManagement = services.assistantManagement.takeUnless { services.demo }, events = services.connection.events)
         "plugins" -> extension?.let { id -> ExtensionPage(services.extensions.takeUnless { services.demo }, id, onBack = { extension = null },
                 manager = extensionManager,
                 machines = services.sessions.machines,
                 launchers = services.providers.takeUnless { services.demo }?.let { p -> { p.launchers() } },
                 onUpgrade = onNavigate?.let { navigate -> { market, ext -> navigate(persona.core.navigation.ExtensionCatalogRoute(market, ext, manager = extensionManager)) } },
-                trust = services.extensionTrust.takeUnless { services.demo }) }
+                trust = services.extensionTrust.takeUnless { services.demo },
+                models = services.models.takeUnless { services.demo },
+                launcherModels = services.agentCreation.takeUnless { services.demo }?.let { creation ->
+                    { machineId, launcher -> creation.launcherModels(machineId, launcher) }
+                },
+                onModel = onNavigate?.let { navigate -> { id, owner -> navigate(persona.core.navigation.ModelPurposeRoute(id, owner)) } }) }
             ?: ExtensionsPage(mine.extensions.takeUnless { services.demo }, back,
                 onExtension = { id, manager -> onNavigate?.invoke(persona.core.navigation.ExtensionRoute(id, manager = manager)) ?: run { extension = id; extensionManager = manager } },
                 onMarket = onNavigate?.let { navigate -> { navigate(persona.core.navigation.ExtensionMarketRoute) } },
@@ -592,14 +628,24 @@ private fun SettingsPageContent(
                         selected = { place -> detailKey == persona.core.navigation.ExtensionUiRoute(place.extension, place.id, place.title.ifBlank { place.id }) },
                         onOpen = { place -> onNavigate(persona.core.navigation.ExtensionUiRoute(place.extension, place.id, place.title.ifBlank { place.id })) })
                 })
-        "channels" -> channel?.let { id -> ChannelPage(channelService, id, onBack = { channel = null }, onOpen = onNavigate, larkBot = larkBot) }
+        "channels" -> channel?.let { id -> ChannelPage(channelService, id, onBack = { channel = null }, onOpen = onNavigate, larkBot = larkBot, externalSources = externalSourcesApi, onOpenTodo = openTodo) }
             ?: ChannelsPage(channelService, back,
                 onChannel = { id -> onNavigate?.invoke(persona.core.navigation.ChannelRoute(id)) ?: run { channel = id } },
                 // Installed for the current assistant, whose channels these are.
                 onMarketExtension = onNavigate?.let { navigate -> { market, id -> navigate(persona.core.navigation.ExtensionCatalogRoute(market, id, manager = owner)) } })
         "ready", "notify", "notification-background" -> {
-            val preferences = NotificationPreferences(deviceController, paired && services.deviceSettings != null,
-                desktops, onDesktops = { open(SettingsPage.Desktops) })
+            val preferences = NotificationPreferences(
+                controller = deviceController,
+                available = paired && services.deviceSettings != null,
+                desktops = desktops,
+                onDesktops = { open(SettingsPage.Desktops) },
+                pushGrading = rememberPushGradingApi(services),
+                assistantManagement = mine.assistantManagement.takeUnless { services.demo },
+                assistant = assistant,
+                assistantRepository = services.assistant,
+                onNavigate = onNavigate,
+                extensions = mine.extensions.takeUnless { services.demo },
+            )
             ReadinessScreen(services.sessions, services.diagnostics,
                 backgroundOnly = true, titleOverride = stringResource(R.string.settings_notification_background_title),
                 readiness = null, onNavigate = onNavigate,
@@ -610,18 +656,27 @@ private fun SettingsPageContent(
                     deviceFeedback()
                 })
         }
-        "agent-settings" -> JListPage(title = stringResource(R.string.settings_home_agents), onBack = back) {
-            val entries = listOf(SettingsPage.ClaudeCode to R.string.settings_row_claude, SettingsPage.Codex to R.string.settings_row_codex,
-                SettingsPage.Agy to R.string.settings_row_agy, SettingsPage.Triage to R.string.settings_triage_title)
-            itemsIndexed(entries) { index, (destination, title) -> JGroupItem(GroupPosition.of(index, entries.size)) {
-                JRow(stringResource(title), onClick = { open(destination) })
-            } }
-            val displaySettings = services.agentsDisplay.takeUnless { services.demo }
-            if (displaySettings != null) item("herdr-tab-name") {
-                AgentHerdrTabNameSetting(displaySettings)
-            }
-            if (displaySettings != null) item("hide-agent-introduced-unread") {
-                AgentQuietIntroducedUnreadSetting(displaySettings)
+        "agent-settings" -> {
+            val styleStore = LocalAppStyleStore.current
+            val homeTerminalAvailable by (services.homeTerminalAvailable
+                ?: remember { kotlinx.coroutines.flow.flowOf(true) }).collectAsState(initial = services.homeTerminalAvailable == null)
+            JListPage(title = stringResource(R.string.settings_home_agents), onBack = back) {
+                val entries = listOf(SettingsPage.ClaudeCode to R.string.settings_row_claude, SettingsPage.Codex to R.string.settings_row_codex,
+                    SettingsPage.Agy to R.string.settings_row_agy, SettingsPage.Triage to R.string.settings_triage_title)
+                itemsIndexed(entries) { index, (destination, title) -> JGroupItem(GroupPosition.of(index, entries.size)) {
+                    JRow(stringResource(title), onClick = { open(destination) })
+                } }
+                val displaySettings = services.agentsDisplay.takeUnless { services.demo }
+                if (displaySettings != null) item("herdr-tab-name") {
+                    AgentHerdrTabNameSetting(displaySettings)
+                }
+                if (displaySettings != null) item("hide-agent-introduced-unread") {
+                    AgentQuietIntroducedUnreadSetting(displaySettings)
+                }
+                if (styleStore != null && !services.demo && homeTerminalAvailable) item("put-in-terminal") {
+                    PutInTerminalSetting(styleStore)
+                }
+                services.readSettings?.takeUnless { services.demo }?.let { preferences -> item("manual-read") { ManualReadSection(preferences) } }
             }
         }
         "desktops" -> DesktopsPage(deviceController, services.desktops.takeUnless { services.demo }, paired && services.deviceSettings != null, back)
@@ -674,7 +729,22 @@ private fun SettingsPageContent(
         "sent", "connectors/sent" -> SentAsYouPage(mine.sent.takeUnless { services.demo }, back,
             // A chat opens by its ids in the hub's group, as every other page's link to one does.
             onChat = onNavigate?.let { navigate -> { machine, session -> navigate(persona.core.navigation.ChatRoute(machine, session)) } })
-        "hub-update" -> HubUpdatePage(hubUpdates, machines, back, online = connection == ConnectionState.Online, onMachine = onNavigate)
+        "hub-update" -> HubUpdatePage(
+            updates = hubUpdates,
+            machines = machines,
+            onBack = back,
+            online = connection == ConnectionState.Online,
+            onMachine = onNavigate,
+            hubOps = rememberHubOpsApi(services),
+            hubIdentity = services.hubIdentity ?: services.hubAddress,
+            readSettings = services.readSettings.takeUnless { services.demo },
+        )
+        "sharing-links" -> SharingSiteSettingsPage(
+            api = services.sharingSite.takeUnless { services.demo },
+            onBack = back,
+            online = connection == ConnectionState.Online,
+            hubIdentity = services.hubIdentity ?: services.hubAddress,
+        )
         "hubs" -> tunnelPage?.takeIf { services.tunnels != null }?.let { opened ->
             if (opened.startsWith("access:")) HubAccessPage(services.tunnels!!, opened.substringAfter(':'), onBack = { tunnelPage = null })
             else HubTunnelPage(services.tunnels!!, opened.substringAfter(':'),
@@ -690,10 +760,23 @@ private fun SettingsPageContent(
         "general" -> GeneralSettingsPage(services, translationValue, updateValue, detailKey, ::open, back, deviceFeedback)
         "advanced" -> AdvancedSettingsPage(services, detailKey, ::open, back, deviceFeedback)
         "labs" -> LabsPage(services, assistant, connection, onBack = back, footer = deviceFeedback)
-        "style" -> JListPage(title = stringResource(R.string.settings_style_title), onBack = back) {
-            item { AppearanceSettings(agentsDisplay = services.agentsDisplay) }
-            item { deviceFeedback() }
+        "style" -> {
+            val layoutAvailable = services.hasInterfaceLayout()
+            JListPage(title = stringResource(R.string.settings_style_title), onBack = back) {
+                if (layoutAvailable) item("interface-layout") {
+                    JGroupItem(GroupPosition.Single, Modifier.padding(bottom = Tokens.Space.l)) {
+                        JRow(stringResource(R.string.settings_layout_title), subtitle = stringResource(R.string.settings_layout_detail),
+                            leadingIcon = PersonaIcons.options, titleLines = 2, subtitleLines = Int.MAX_VALUE,
+                            onClick = { open(SettingsPage.InterfaceLayout) })
+                    }
+                }
+                item { AppearanceSettings(agentsDisplay = services.agentsDisplay) }
+                item { deviceFeedback() }
+            }
         }
+        "interface-layout" -> InterfaceLayoutSettingsPage(services.uiPlacements,
+            assistant.roster.assistantDisplayName(assistant.id, LocalPersonaName.current),
+            services.sidebarNavigation, services.sidebarOrganizerPages, onBack = back, onSidebar = { open(SettingsPage.SidebarPages) })
         "sidebar-pages" -> SidebarPagesSettingsPage(services.sidebarNavigation, services.sidebarOrganizerPages, onBack = back)
         "language" -> LanguagePage(onBack = back, footer = deviceFeedback)
         "persona" -> JListPage(title = stringResource(R.string.settings_avatar_title), onBack = back) {
@@ -749,18 +832,33 @@ private fun SettingsPageContent(
         // The hub's mail module is off (#15995): a link or a saved page lands on one line, and no mail route is asked.
         "mail", "mail-add" -> if (mailAccess == MailAccess.StoredOnly) ModuleOffPage(stringResource(R.string.settings_src_mail_title),
             stringResource(R.string.settings_mail_module_off), back)
-            else if (page == "mail") MailAccountsPage(connectorsService, onBack = back, onAdd = { page = "mail-add" })
+            else if (page == "mail") MailAccountsPage(connectorsService, onBack = back, onAdd = { page = "mail-add" }, externalSources = externalSourcesApi, onOpenTodo = openTodo)
             else AddMailAccountPage(connectorsService, onBack = { page = "mail" }, onAdded = { page = "mail" })
         "feishu-bot" -> FeishuBotPage(mine.feishuBot.takeUnless { services.demo }, back, larkBot)
         "feishu" -> FeishuConnectorPage(connectorsService, onBack = back, onAgentModel = {
             // The model of the current assistant's agent there, as the page's connector is that one's.
             onNavigate?.invoke(persona.core.navigation.ModelPurposeRoute("lark.agent", owner)) ?: run { purposeManager = owner; purpose = "lark.agent"; page = "models" }
-        })
+        }, externalSources = externalSourcesApi, onOpenTodo = openTodo)
         // "Messages" has its own page, as on iOS: "Hand to Persona", its steps on the Mac, "Conversations" (MessagesConnector.kt).
         else -> if (page == "connector/imessage") {
             MessagesConnectorPage(connectorsService, onBack = back)
         } else if (page.startsWith("connector/")) {
-            HubConnectorPage(connectorsService, connectorId = page.removePrefix("connector/"), onBack = back, manager = connectorManager)
+            HubConnectorPage(connectorsService, connectorId = page.removePrefix("connector/"), onBack = back, manager = connectorManager, externalSources = externalSourcesApi, onOpenTodo = openTodo)
+        } else if (page.startsWith("capability/")) {
+            val rest = page.removePrefix("capability/")
+            val capKind = rest.substringBefore('/')
+            val capId = rest.substringAfter('/', "")
+            CapabilityDetailPage(
+                capabilitiesApi = services.capabilitiesCatalog.takeUnless { services.demo },
+                modulesApi = services.assistantModules.takeUnless { services.demo },
+                managersApi = services.managers.takeUnless { services.demo },
+                managerId = connectorManager?.takeIf(String::isNotBlank) ?: assistant.id,
+                kind = capKind,
+                id = capId,
+                onBack = back,
+                onNavigate = onNavigate,
+                onOpenPage = ::open,
+            )
         } else SettingsHomePage(
             services, searchQuery, { searchQuery = it }, extensionsAvailable, inboxSources, extensionSummary, channelsAvailable, channelList,
             knowledgeSelectionAvailable, connection, translationValue, hubUpdateStatus,
@@ -1061,7 +1159,7 @@ private fun AssistantOfflinePage(page: String, assistant: persona.core.contracts
         SettingsPage.Sent -> R.string.settings_sent_title
         SettingsPage.KnowledgeSelection -> R.string.settings_knowledge_selection_title
         SettingsPage.StandingAuthorizations -> R.string.settings_standing_title
-        else -> R.string.settings_section_connectors
+        else -> if (page == "external-sources") R.string.settings_ext_src_section else R.string.settings_section_connectors
     }
     JListPage(title = stringResource(title), onBack = onBack) { item("offline") { JAssistantOffline(assistant) } }
 }

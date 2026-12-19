@@ -1,193 +1,61 @@
 package node
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/json"
-	"os"
 	"slices"
-	"strconv"
-	"strings"
 
-	"github.com/nwverse/persona/server/internal/lazyre"
+	agytext "github.com/nwverse/persona/server/internal/agentexec/agy/agyfulltext"
 )
 
-// Keep at most two decoded exports between reads, with a size limit per entry.
-const agyFullCacheFileLimit = 128 << 20
-
-type agyFullExport struct {
-	file  os.FileInfo
-	hash  [32]byte
-	steps []agyStep
-}
-
-var (
-	agyTruncation     = lazyre.New(`\n<truncated (\d+) bytes>\n`)
-	agyTailTruncation = lazyre.New(`\n<truncated (\d+) bytes>$`)
-)
-
-func (s *agyStep) truncatedText(field string) *string {
+func agyTruncatedText(s *agyStep, field string) (string, bool) {
 	switch field {
 	case "content":
-		return &s.Content
+		return s.Content(), true
 	case "thinking":
-		return &s.Thinking
+		return s.Thinking(), true
 	case "error":
-		return &s.Error
+		return s.Error(), true
 	default:
-		return nil
+		return "", false
+	}
+}
+
+// setAgyTruncatedText writes one of the text fields that can hold restored full output.
+func setAgyTruncatedText(s *agyStep, field, value string) {
+	switch field {
+	case "content":
+		s.SetContent(value)
+	case "thinking":
+		s.SetThinking(value)
+	case "error":
+		s.SetError(value)
 	}
 }
 
 func agyNeedsFullText(step agyStep) bool {
-	switch step.Type {
-	case "PLANNER_RESPONSE", "GENERIC", "ERROR_MESSAGE", "CHECKPOINT":
+	switch step.Type() {
+	case "USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "ERROR_MESSAGE", "CHECKPOINT":
 	default:
 		return false
 	}
-	for _, field := range step.TruncatedFields {
-		if field == "tool_calls" && len(step.ToolCalls) > 0 {
+	for _, field := range step.TruncatedFields() {
+		if field == "tool_calls" && len(step.ToolCalls()) > 0 {
 			return true
 		}
-		if text := step.truncatedText(field); text != nil && (agyTruncation.MatchString(*text) || agyTailTruncation.MatchString(*text)) {
-			return true
-		}
-	}
-	return false
-}
-
-func agyMatchingFullText(preview, full string) bool {
-	for _, m := range agyTruncation.FindAllStringSubmatchIndex(preview, -1) {
-		omitted, err := strconv.Atoi(preview[m[2]:m[3]])
-		prefix, suffix := preview[:m[0]], preview[m[1]:]
-		if err == nil && omitted > 0 && len(full)-len(prefix)-len(suffix) == omitted &&
-			strings.HasPrefix(full, prefix) && strings.HasSuffix(full, suffix) {
+		if text, ok := agyTruncatedText(&step, field); ok && (agytext.HasTruncation(text) || agytext.HasTailTruncation(text)) {
 			return true
 		}
 	}
 	return false
 }
 
-func agyMatchingTailTruncation(preview, full string) bool {
-	m := agyTailTruncation.FindStringSubmatchIndex(preview)
-	if m == nil {
-		return false
-	}
-	omitted, err := strconv.Atoi(preview[m[2]:m[3]])
-	prefix := preview[:m[0]]
-	return err == nil && omitted > 0 && len(full)-len(prefix) == omitted && strings.HasPrefix(full, prefix)
-}
-
-func agyMarshalArg(v any) (string, bool) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return "", false
-	}
-	return strings.TrimSuffix(buf.String(), "\n"), true
-}
-
-func agyMatchingFullArg(compactVal, fullVal any) bool {
-	if compactStr, ok := compactVal.(string); ok {
-		if fullStr, ok := fullVal.(string); ok {
-			if compactStr == fullStr || agyMatchingFullText(compactStr, fullStr) || agyMatchingTailTruncation(compactStr, fullStr) {
-				return true
-			}
-		}
-		if fullJSON, ok := agyMarshalArg(fullVal); ok {
-			if compactStr == fullJSON || agyMatchingFullText(compactStr, fullJSON) || agyMatchingTailTruncation(compactStr, fullJSON) {
-				return true
-			}
-		}
-		return false
-	}
-	compactJSON, ok1 := agyMarshalArg(compactVal)
-	fullJSON, ok2 := agyMarshalArg(fullVal)
-	return ok1 && ok2 && compactJSON == fullJSON
-}
-
-func agyDecodeToolArgs(raw json.RawMessage) (map[string]any, bool) {
-	var args map[string]any
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	if dec.Decode(&args) != nil || args == nil {
-		return nil, false
-	}
-	return args, true
-}
-
-func agyMatchingFullToolCalls(compact, full []*agyToolCall) bool {
-	if len(compact) == 0 || len(compact) != len(full) {
-		return false
-	}
-	for i := range compact {
-		c, f := compact[i], full[i]
-		if c == nil || f == nil {
-			if c != f {
-				return false
-			}
-			continue
-		}
-		if c.Name != f.Name {
-			return false
-		}
-		cArgs, cOK := agyDecodeToolArgs(c.Args)
-		fArgs, fOK := agyDecodeToolArgs(f.Args)
-		if !cOK || !fOK {
-			if !bytes.Equal(bytes.TrimSpace(c.Args), bytes.TrimSpace(f.Args)) {
-				return false
-			}
-			continue
-		}
-		if len(cArgs) != len(fArgs) {
-			return false
-		}
-		for k, cv := range cArgs {
-			fv, ok := fArgs[k]
-			if !ok || !agyMatchingFullArg(cv, fv) {
-				return false
-			}
+func agyTextCalls(calls []*agyToolCall) []agytext.ToolCall {
+	out := make([]agytext.ToolCall, len(calls))
+	for i, c := range calls {
+		if c != nil {
+			out[i] = agytext.NewToolCall(c.Name(), c.Args())
 		}
 	}
-	return true
-}
-
-func (n *Node) agyFullSteps(root *os.Root, key, conversation string, file os.FileInfo, unsettled bool) ([]agyStep, error) {
-	var cached agyFullExport
-	n.mu.Lock()
-	if n.agyFullCache != nil {
-		cached, _ = n.agyFullCache.get(key)
-	}
-	n.mu.Unlock()
-	sameSnapshot := sameAgyFile(file, cached.file)
-	if sameSnapshot && !unsettled {
-		return cached.steps, nil
-	}
-	raw, err := agyReadFile(root, agyFullTranscriptPath)
-	if err != nil {
-		return nil, err
-	}
-	// Rapid same-size rewrites can share a timestamp. Check recent bytes before
-	// reusing a parse, and ignore incomplete records at the writer's tail.
-	fileSize := len(raw)
-	raw = raw[:bytes.LastIndexByte(raw, '\n')+1]
-	if sameSnapshot && sha256.Sum256(raw) == cached.hash {
-		return cached.steps, nil
-	}
-	steps, rev := parseAgySteps(raw, conversation)
-	if fileSize <= agyFullCacheFileLimit {
-		latest, err := root.Lstat(agyFullTranscriptPath)
-		if err == nil && sameAgyFile(file, latest) {
-			n.mu.Lock()
-			if n.agyFullCache == nil {
-				n.agyFullCache = newLRU[string, agyFullExport](2)
-			}
-			n.agyFullCache.put(key, agyFullExport{file: latest, hash: rev.hash, steps: steps})
-			n.mu.Unlock()
-		}
-	}
-	return steps, nil
+	return out
 }
 
 // The compact export owns the sequence, identities, and branch. The full export
@@ -200,40 +68,41 @@ func restoreAgyFullText(steps, full []agyStep, memos []agyStepMemo) bool {
 		if !agyNeedsFullText(*step) {
 			continue
 		}
-		for j < len(full) && full[j].seq < step.seq {
+		for j < len(full) && full[j].Seq() < step.Seq() {
 			j++
 		}
 		if j == len(full) {
 			break
 		}
 		record := &full[j]
-		if step.seq != record.seq || step.CreatedAt == "" || step.CreatedAt != record.CreatedAt ||
-			step.Type != record.Type || step.Source != record.Source || step.Status != record.Status {
+		if step.Seq() != record.Seq() || step.CreatedAt() == "" || step.CreatedAt() != record.CreatedAt() || step.Type() != record.Type() ||
+			step.Source() != record.Source() || step.Status() != record.Status() || (step.ClientMsgID() != "" && record.ClientMsgID() != "" && step.ClientMsgID() != record.ClientMsgID()) {
 			continue
 		}
-		count := len(step.TruncatedFields)
-		step.TruncatedFields = slices.DeleteFunc(step.TruncatedFields, func(field string) bool {
-			if slices.Contains(record.TruncatedFields, field) {
+		count := len(step.TruncatedFields())
+		step.SetTruncatedFields(slices.DeleteFunc(step.TruncatedFields(), func(field string) bool {
+			if slices.Contains(record.TruncatedFields(), field) {
 				return false
 			}
 			if field == "tool_calls" {
-				if !agyMatchingFullToolCalls(step.ToolCalls, record.ToolCalls) {
+				if !agytext.MatchingFullToolCalls(agyTextCalls(step.ToolCalls()), agyTextCalls(record.ToolCalls())) {
 					return false
 				}
-				step.ToolCalls = slices.Clone(record.ToolCalls)
+				step.SetToolCalls(slices.Clone(record.ToolCalls()))
 				return true
 			}
-			preview, text := step.truncatedText(field), record.truncatedText(field)
-			if preview == nil || !(agyMatchingFullText(*preview, *text) || agyMatchingTailTruncation(*preview, *text)) {
+			preview, previewOK := agyTruncatedText(step, field)
+			full, fullOK := agyTruncatedText(record, field)
+			if !previewOK || !fullOK || !(agytext.MatchingFullText(preview, full) || agytext.MatchingTailTruncation(preview, full)) {
 				return false
 			}
-			*preview = *text
+			setAgyTruncatedText(step, field, full)
 			return true
-		})
-		if len(step.TruncatedFields) < count {
+		}))
+		if len(step.TruncatedFields()) < count {
 			restored = true
-			step.rendered = step.renderedHash()
-			memos[i].rendered = step.rendered
+			step.SetRendered(step.RenderedHash())
+			memos[i].SetRendered(step.Rendered())
 		}
 	}
 	return restored

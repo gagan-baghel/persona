@@ -35,6 +35,8 @@ const (
 	// An assistant that does not know it answers "unknown method", so an older one never treats the payload
 	// as one of the owner's messages.
 	MethodFeishuHandoff = "feishu.handoff"
+	// MethodFeishuMenu: FeishuMenu → {}: the owner pressed an entry of the bot's menu (its event key).
+	MethodFeishuMenu = "feishu.menu"
 
 	// EventInteractionAnnounced: InteractionAnnounced, one way: a new card (not a quiet task's).
 	EventInteractionAnnounced = "interaction.announced"
@@ -79,6 +81,10 @@ const (
 	// The manager and node both use this distinct method, so an older peer cannot
 	// silently ignore the guard. The hub claims the client_msg_id before forwarding.
 	DeviceAssistantAnswerAgain = "assistant.answer_again"
+	// DeviceAssistantResumeTurn is the manager-only, fence-checked cold resume of an owner turn.
+	DeviceAssistantResumeTurn = "assistant.turn_resume"
+	// DeviceAssistantResumeCheck is the node's pre-write fence check back to the manager.
+	DeviceAssistantResumeCheck = "assistant.turn_resume_check"
 	CodeAnswerAgainChanged     = "assistant_answer_again_changed"
 
 	// AppFeishu is the Feishu bot's transport (the open platform, as the paired owner's bot).
@@ -150,6 +156,9 @@ const (
 	// FeishuSave: {message_id, key, kind, name, machine_id} → {path}: a file (or a large image) of a message saved on
 	// a machine (its temp directory, like the apps' uploads), at most 50 MB.
 	FeishuSave = "feishu.save"
+	// FeishuUploadImage: {data, name?} → {image_key}: uploads a PNG/JPEG/WebP/GIF image (<= 5 MiB) to Feishu's
+	// message image store so a Card JSON 2.0 img component can reference it.
+	FeishuUploadImage = "feishu.upload_image"
 	// FeishuUserName: {open_id} → {name}: a user's name (the Chinese for "someone" when it can't be read; the owner's falls back to hub.json's).
 	FeishuUserName = "feishu.user_name"
 	// FeishuConfigure: {enabled?, features?: {id: on}} → {}: the bot switched, its feature switches changed (only
@@ -211,6 +220,17 @@ type ChannelReceive struct {
 	Action string `json:"action,omitempty"`
 }
 
+type ChannelChatID string
+
+// ChannelAnchor identifies a delivered plugin-channel request in a conversation.
+type ChannelAnchor struct {
+	Contribution string         `json:"contribution"`
+	ReplyTo      string         `json:"reply_to"`
+	ChatID       ChannelChatID  `json:"chat_id,omitempty"`
+	TopicID      ChannelTopicID `json:"topic_id,omitempty"`
+	Sequence     int64          `json:"sequence"`
+}
+
 type ChannelStartID string
 
 type ChannelStartRequest struct {
@@ -244,6 +264,7 @@ type ChannelStartPayload struct {
 	Origin                  string                   `json:"origin,omitempty"`
 	OriginKnown             bool                     `json:"origin_known,omitempty"`
 	IsMain                  bool                     `json:"is_main,omitempty"`
+	IsLeader                bool                     `json:"is_leader,omitempty"`
 	MainCompactWindow       int                      `json:"main_compact_window,omitempty"`
 	FollowsSetting          bool                     `json:"follows_setting,omitempty"`
 	Public                  bool                     `json:"public,omitempty"`
@@ -381,6 +402,16 @@ type FeishuAction struct {
 	VerifiedOwnerButton bool `json:"verified_owner_button,omitempty"`
 }
 
+// FeishuEventID is a Lark open-platform event id (header.event_id), shared across redeliveries of the same event.
+type FeishuEventID string
+
+// FeishuMenu is MethodFeishuMenu's params: the event key of the menu entry the owner pressed, and the event's id (the
+// same for a press Feishu delivers again, so it is answered once).
+type FeishuMenu struct {
+	Key     string        `json:"key"`
+	EventID FeishuEventID `json:"event_id,omitempty"`
+}
+
 // ClarificationProof is the bound question returned when a one-time proof is
 // consumed at the hub's final transport boundary. The opaque token itself is
 // never a caller, submission, approval, or reusable owner capability.
@@ -465,6 +496,9 @@ type FeishuFeatures struct {
 	// the Feishu bot DM (coalesced into a digest card). Off by default: pushes still deliver notify_user, reminders,
 	// failed/blocked/needs-reply agent cards, and scheduled mirrors without flooding the chat with routine completions.
 	AgentDone bool `json:"agent_done"`
+	// Meetings: allow the Feishu bot to accept meeting invitations from the paired owner and hand them to the
+	// meeting service. Off by default, and for settings saved before it.
+	Meetings bool `json:"meetings"`
 }
 
 // FeishuStatus is feishu.status's answer.
@@ -537,10 +571,15 @@ type InteractionEnded struct {
 }
 
 // SessionItems is session.items's params.
+// For EventInlineViewPage, History, SettledCount, and HasNewer carry page-level turn-boundary context
+// computed by the hub from the full unfiltered node page before extracting candidate assistant cards.
 type SessionItems struct {
-	MachineID string       `json:"machine_id"`
-	SessionID string       `json:"session_id"`
-	Items     []proto.Item `json:"items"`
+	MachineID    string       `json:"machine_id"`
+	SessionID    string       `json:"session_id"`
+	Items        []proto.Item `json:"items"`
+	History      string       `json:"history,omitempty"`
+	SettledCount int          `json:"settled_count,omitempty"`
+	HasNewer     bool         `json:"has_newer,omitempty"`
 }
 
 // SessionDelta is session.delta's params: the text the conversation is writing now.

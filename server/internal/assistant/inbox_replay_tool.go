@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"io"
 	"sort"
-	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
@@ -95,11 +95,7 @@ func (s *Service) inboxReplayItems(chatID string, messageIDs []string) (string, 
 		if it.Source != "larkcli" || it.Connector == nil {
 			continue
 		}
-		thread := it.Connector.Thread
-		if thread != base && !strings.HasPrefix(thread, base+":thread:") && !strings.HasPrefix(thread, base+":handoff:") {
-			continue
-		}
-		if _, ok := wanted[it.Last]; !ok {
+		if _, ok := wanted[inboxview.LarkReplayMessage(base, it.Connector.Thread, it.Last)]; !ok {
 			continue
 		}
 		listed := it.listed()

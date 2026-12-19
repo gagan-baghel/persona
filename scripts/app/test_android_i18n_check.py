@@ -318,6 +318,13 @@ class I18nCheckTest(unittest.TestCase):
         self.assertEqual({'feature/demo/src/main/kotlin/A.kt': 2}, count(self.root))
         self.assertEqual([7], [line for line, _ in english_hits_by_file(self.root)['feature/demo/src/main/kotlin/A.kt']])
 
+    def test_escaped_char_literals_and_raw_strings_do_not_hide_ui_english(self):
+        self.assertEqual([1, 2, 3], self.english_lines(
+            'val clean = raw.replace(\'\\\'\', \'"\'); Text("Needs translation")',
+            'val quoted = """hello """"; Text("After trailing quotes")',
+            'val templated = """prefix ${/* """ */ x}"""; Text("After raw template")',
+        ))
+
     def test_xml_count_skips_multiline_comments_and_nontranslatable_resources(self):
         write(self.module, 'src/main/res/values/strings.xml', '\n'.join([
             '<resources>',

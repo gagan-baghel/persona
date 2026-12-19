@@ -34,6 +34,16 @@ INVALID = {
     "boolean default": {"id": "briefing", "api": 1, "origin": "builtin", "default": False},
 }
 
+CATALOG_INVALID = {
+    "invalid category": {"categories": ["Custom/category"]},
+    "repeated category": {"categories": ["my-category", "my-category"]},
+    "invalid tier": {"tier": "standard"},
+    "target without id": {"host_target": {"kind": "service"}},
+    "invalid target kind": {"host_target": {"kind": "builtin_module", "id": "sample"}},
+    "extension claims target": {"origin": "extension", "host_target": {"kind": "extension", "id": "sample"}},
+    "non-boolean hot reload": {"hot_reload": "false"},
+}
+
 
 class ModuleSchemaTest(unittest.TestCase):
     def setUp(self):
@@ -54,11 +64,21 @@ class ModuleSchemaTest(unittest.TestCase):
                 manifest = json.loads((d / "module.json").read_text())
                 self.assertEqual(self.errors(manifest), [])
                 self.assertEqual(manifest["id"], d.name)
+                self.assertTrue(manifest["categories"], "built-in modules need a primary catalog category")
+                self.assertIn(manifest["tier"], ("featured", "advanced"))
 
     def test_invalid_manifests_are_refused(self):
         for name, value in INVALID.items():
             with self.subTest(case=name):
                 self.assertNotEqual(self.errors(value), [], f"{name} was accepted")
+
+    def test_catalog_metadata_is_additive_and_accepts_custom_slugs(self):
+        base = {"id": "sample", "api": 1, "origin": "builtin"}
+        self.assertEqual(self.errors(base), [])
+        self.assertEqual(self.errors({**base, "categories": ["my-category", "voice_media"]}), [])
+        for name, fields in CATALOG_INVALID.items():
+            with self.subTest(case=name):
+                self.assertNotEqual(self.errors({**base, **fields}), [])
 
     def test_go_info_has_the_schema_fields(self):
         info = INFO.read_text()

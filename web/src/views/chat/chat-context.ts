@@ -5,15 +5,18 @@
 import { createContext, useContext } from "react";
 import type { ChildPlace } from "../../lib/child-cards";
 import type { ExternalOrigin } from "../../lib/conversation-origins";
+import { sameManager } from "../../lib/manager-choice";
 import { emptyTaskIndex, type TaskIndex } from "../../lib/tasks";
-import type { Subagent } from "../../lib/types";
-import { NO_WORKFLOW_CALLS, type WorkflowCalls } from "../../lib/workflows";
+import type { AssistantInfo, Subagent } from "../../lib/types";
+import { NO_WORKFLOW_CALLS, type WorkflowCalls } from "../../lib/workflow-reads";
 import type { WorkLineStyle } from "../../lib/work-groups";
 
 /** The chat displaying an approval, including embedded chats. A standalone request has no host chat. */
 export const ApprovalHostChat = createContext<{ mid: string; sid: string } | null>(null);
 
 export interface ChatContextValue {
+  /** A bounded preview while loading the transcript window. Avoid opening interactive cards twice. */
+  preparingWindow?: boolean;
   tasks: TaskIndex;
   /** The session's subagents, by the tool_use_id of the call that launched them. */
   subagents: Subagent[];
@@ -27,6 +30,9 @@ export interface ChatContextValue {
   workflowCalls?: WorkflowCalls;
   /** Conversation identity; both styles share the collapsed work-line default (#2602). */
   lineStyle?: WorkLineStyle;
+  collaborationRoles?: boolean;
+  /** The Assistant whose role settings apply to this conversation. */
+  manager?: string;
   /** What runs the chat's subagents, as its agent is called ("Claude Code", "Codex", a Paseo provider's label, #8142);
    *  unset: Claude Code. */
   harness?: string;
@@ -39,12 +45,6 @@ export interface ChatContextValue {
   /** The child sessions drawn as cards in this chat (#5120, lib/child-cards.ts), by the exchange each sits in. The same
    *  map while none moved: a child's own updates redraw only its card. */
   children?: ReadonlyMap<string, ChildPlace[]>;
-  /** A long chat mounts its finished off-screen exchanges near the viewport instead of all at once. Live exchanges and
-   *  the final two never get ChatView's `offscreen` watcher, so their immediate rendering path is unchanged. */
-  windowHistory?: boolean;
-  /** A deferred body just replaced its estimated placeholder. ChatView compensates it now and advances its observer
-   *  baseline; the old height was read before that commit. */
-  windowDrawn?: (section: HTMLElement, was: number) => void;
   /** The chat is drawn inside another page's panel (the Team panel's worker, ChatView `embedded`): what would open in
    *  the side panel opens in place instead, since that panel is the one it is drawn in (a workflow card, #5421). */
   embedded?: boolean;
@@ -58,4 +58,8 @@ export const LiveClockContext = createContext<((delta: 1 | -1) => void) | null>(
 
 export function useChatContext() {
   return useContext(ChatContext);
+}
+
+export function collaborationRolesEnabled(assistant: AssistantInfo | null, manager: string | undefined): boolean {
+  return assistant?.collaboration_roles === true && sameManager(assistant.manager, manager);
 }

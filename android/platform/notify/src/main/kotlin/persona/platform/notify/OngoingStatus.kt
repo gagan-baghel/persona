@@ -10,7 +10,7 @@ import persona.core.domain.answer.AnswerEntry
 import persona.core.domain.answer.ApprovalAction
 import persona.core.domain.answer.ApprovalPolicy
 import persona.core.domain.answer.Authentication
-import persona.core.domain.answer.needsFieldValues
+import persona.core.domain.answer.blocksQuickAllow
 import persona.core.domain.fleet.FleetSummary
 import persona.core.domain.fleet.FleetText
 import kotlinx.coroutines.delay
@@ -76,10 +76,10 @@ internal data class OngoingStatus(
             val actionable = FleetSummary.firstActionable(fleet)
             val action = actionable?.let { item ->
                 val card = pending.firstOrNull { it.id == item.interaction }
-                OngoingAction.of(item.kind, item.interaction.orEmpty(), FleetSummary.key(item),
+                if (card?.isSupervisorHeld == true) null else OngoingAction.of(item.kind, item.interaction.orEmpty(), FleetSummary.key(item),
                     // A fleet row can arrive before its card. Until the card is known, open the app rather than guessing
-                    // that this is an ordinary permission; a secret hand-off must never gain a quick Allow.
-                    needsFieldValues = card?.needsFieldValues ?: true,
+                    // that this is an ordinary permission; a secret hand-off or sender-choice card must never gain a quick Allow.
+                    needsFieldValues = card?.blocksQuickAllow ?: true,
                     secretHandoff = card?.isSecretHandoff ?: (item.kind == "permission"), createdAt = card?.createdAt)
             }
             // With buttons, the body is the request they settle (like iOS), not an older question above it.

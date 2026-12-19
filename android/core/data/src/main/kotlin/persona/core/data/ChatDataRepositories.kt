@@ -1,13 +1,13 @@
 package persona.core.data
 
 import android.content.Context
-import androidx.room.Room
 import persona.core.contracts.HubScope
 import persona.core.contracts.Item
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.ChatTransport
 import persona.core.contracts.api.HubConnection
+import persona.core.contracts.api.HubPreferences
 import persona.core.contracts.api.HubPreferencesTransport
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
@@ -92,6 +92,8 @@ class ChatDataRepositories private constructor(
         }
     }
     val interactions = HubInteractionCenter(transport, connection, scope, snapshots, sessions.sessions)
+    /** Pairing-scoped settlement tracker for recorded to-do answers (`todo_send_state`, #25289 / #25446). */
+    val todoSendReceipts = TodoSendStateRepository(connection, scope)
     /** [sessions] as the pages show them: an agent whose card was just answered here is at work (#4525). */
     val shownSessions: StateFlow<List<Session>> = agentViewedSessions(answeredSessions(sessions.sessions, interactions),
         interactions.pending, preferences?.preferences?.map { it.mutes } ?: flowOf(persona.core.contracts.api.HubPreferenceSet()))
@@ -99,11 +101,9 @@ class ChatDataRepositories private constructor(
     /** [sessions] with [shownSessions] as its list, for the pages that take a repository (the Persona tab). */
     val shownRepository = sessions.showing(shownSessions)
     val chats = HubChatRepository(transport, connection, items, sessions, scope,
-        foreground, seen = preferences?.let { repository -> { key ->
-            // Keep the same local read snapshot used by the Agents list, not only the hub transport's receipt.
-            repository.markSeen(key, sessions.sessions.value.firstOrNull { it.key == key }
-                ?.let { "${it.updatedAt.orEmpty()}|${it.rev ?: ""}" }.orEmpty())
-        } }, transcript = transcript,
+        foreground, seen = preferences?.let { repository ->
+            chatScrollSeen(repository) { key -> sessions.sessions.value.firstOrNull { it.key == key } }
+        }, transcript = transcript,
         awaitingTranscript = awaitingTranscript, releaseAfterMillis = CLOSED_CHAT_RELEASE_MILLIS, continuityFactory = continuityFactory)
 
     suspend fun close(discard: Boolean = false) = withContext(NonCancellable + Dispatchers.IO) {
@@ -121,8 +121,16 @@ class ChatDataRepositories private constructor(
 
         private fun openLegacyCache(context: Context, scope: HubScope): ItemsDatabase {
             val directory = legacyDirectory(context, scope).apply { mkdirs() }
-            return Room.databaseBuilder(context.applicationContext, ItemsDatabase::class.java,
-                File(directory, "items.db").absolutePath).addMigrations(ItemsDatabase.MIGRATION_1_2, ItemsDatabase.MIGRATION_3_4, ItemsDatabase.MIGRATION_4_5, ItemsDatabase.MIGRATION_5_6, ItemsDatabase.MIGRATION_6_7).build()
+            return openItemsDatabase(context.applicationContext, File(directory, "items.db"))
         }
     }
+}
+
+/**
+ * The chat page's scroll read receipt (the newest reply settled on screen): a look, not the user's Mark as read, so it
+ * goes through [HubPreferences.markLooked] and Manual mark as read keeps the chat Unread (#7356). It keeps the same local
+ * read snapshot the Agents list uses, not only the hub transport's receipt.
+ */
+internal fun chatScrollSeen(preferences: HubPreferences, session: (SessionKey) -> Session?): suspend (SessionKey) -> Unit = { key ->
+    preferences.markLooked(key, session(key)?.let { "${it.updatedAt.orEmpty()}|${it.rev ?: ""}" }.orEmpty())
 }

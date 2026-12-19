@@ -29,9 +29,7 @@
   "collapse_description": "説明を折りたたむ",
   "expand_description": "説明を展開",
   "message_card": "メッセージカード",
-  "message_details": "詳細",
   "author": "作成者：{name}",
-  "original_message": "元のメッセージを表示",
   "read_unsupported": "収集済みの内容を表示しています。このソースには会話ページがありません。",
   "read_unavailable": "会話にアクセスできません。設定でソースの接続と権限を確認してください。",
   "read_rate_limited": "ソースがリクエストを制限しているため、最新の会話を読み込めませんでした。",
@@ -41,5 +39,8 @@
   "reply_unknown": "返信先メッセージのプレビューを表示できません",
   "unknown_sender": "不明な送信者",
   "message_unavailable": "メッセージを表示できません",
-  "no_collected_content": "収集済みの内容はありません。"
+  "no_collected_content": "収集済みの内容はありません。",
+  "image_failed": "画像を表示できません",
+  "retry_image": "画像を再読み込み",
+  "image_loading": "画像を読み込み中…"
 }

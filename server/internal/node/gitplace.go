@@ -18,15 +18,21 @@ type gitPlace struct{ root, worktree, branch string }
 // so is the root a host named: a host that writes it through a link would have its main checkout a linked worktree
 // of itself (physicalDirs). The assistant's own conversations are not in a project.
 func fillGitPlace(s *proto.Session) {
+	fillGitPlaceFrom(s, (*gitPlaceCache).lookup)
+}
+
+// fillGitPlaceFrom is fillGitPlace reading the caches through get: lookup (refresh in the background) or peek (only
+// what is already cached, no new read; personal_folders.go).
+func fillGitPlaceFrom(s *proto.Session, get func(*gitPlaceCache, string) gitPlace) {
 	if s.Cwd == "" || s.Assistant {
 		return
 	}
 	if filepath.IsAbs(s.RepoRoot) {
-		if real := physicalDirs.lookup(s.RepoRoot).root; real != "" {
+		if real := get(physicalDirs, s.RepoRoot).root; real != "" {
 			s.RepoRoot = real
 		}
 	}
-	p := gitPlaces.lookup(s.Cwd)
+	p := get(gitPlaces, s.Cwd)
 	if p.worktree == "" {
 		return
 	}
@@ -39,6 +45,49 @@ func fillGitPlace(s *proto.Session) {
 	if s.Branch == "" {
 		s.Branch = p.branch
 	}
+}
+
+// fillCurrentGitPlace records where the agent works NOW (#26986), separately from fillGitPlace's start placement: a
+// session whose agent ran `cd` into a linked worktree must show that worktree's branch on the composer line and open
+// the Git panel there, while RepoRoot/Worktree/Branch and Cwd keep the #2368 start anchor the sidebar groups by.
+// currentCwd is already the best observed current directory (transcript's latest cwd, then the pane/agent foreground
+// cwd); empty or equal to the start cwd means there is nothing new to say, so no sparse hierarchy is allocated. The
+// git lookup goes through the same bounded, cached read fillGitPlace uses.
+func fillCurrentGitPlace(s *proto.Session, currentCwd string) {
+	if s == nil || s.Assistant || currentCwd == "" || !filepath.IsAbs(currentCwd) {
+		return
+	}
+	cwd := filepath.Clean(currentCwd)
+	startCwd := filepath.Clean(s.Cwd)
+	if cwd == startCwd || samePhysicalDir(cwd, startCwd) {
+		return
+	}
+	p := gitPlaces.lookup(cwd)
+	if p.worktree == "" {
+		return
+	}
+	// A separate clone/repository is not a linked worktree of the start repo: its git root differs from the start
+	// RepoRoot, and publishing it as current_worktree would make clients label it a worktree under the start project.
+	// Cross-repository navigation is out of scope for the linked-worktree fix, so leave the start place in that case.
+	if s.RepoRoot != "" && p.root != s.RepoRoot {
+		return
+	}
+	// Only a move to a different git working tree (the reported `cd` into a linked worktree) needs new wire fields:
+	// an ordinary cd into a subfolder of the same tree leaves branch/worktree correct and must not allocate a sparse
+	// hierarchy or grow every row's payload. Compare physical roots, as fillGitPlace stores them.
+	if p.worktree == s.Worktree && p.branch == s.Branch {
+		return
+	}
+	s.SetCurrentGitPlace(realPath(cwd), p.worktree, p.branch)
+}
+
+// samePhysicalDir reports whether two absolute paths name the same directory after symlink resolution, best effort. The
+// cheap lexical equality is checked by the caller first; this catches macOS /var vs /private/var spellings. The name
+// is distinct from the samePath helper in the Windows herdrlive tagged tests so `go test -tags herdrlive` links.
+func samePhysicalDir(a, b string) bool {
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && ra == rb
 }
 
 // readGitPlace finds the .git nearest above cwd and reads it the way git does, without running git (this runs for every

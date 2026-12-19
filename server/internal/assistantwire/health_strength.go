@@ -30,6 +30,7 @@ type StrengthExercise struct {
 	Equipment  string     `json:"equipment"`
 	WeightRule string     `json:"weight_rule"`
 	Setting    string     `json:"setting"`
+	CatalogKey string     `json:"catalog_key,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
 	DeletedAt  *time.Time `json:"deleted_at,omitempty"`

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_directions_max_visible">侧栏方向数量</string>
+    <string name="settings_directions_max_visible_hint">设置侧栏「方向」默认最多显示的条数，超出部分折叠收起；选「不限」则全部展示。仅保存在当前设备。</string>
+    <string name="settings_directions_unlimited">不限</string>
+</resources>

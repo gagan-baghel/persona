@@ -5,5 +5,8 @@
   "trigger_auto": "自动",
   "trigger_idle": "空闲时",
   "compacted_above": "以上内容已压缩",
-  "tokens_before": "压缩前 {tokens} token"
+  "tokens_before": "压缩前 {tokens} token",
+  "note_compacted": "上下文已压缩",
+  "note_continued": "已从压缩的上下文继续",
+  "note_command": "压缩上下文"
 }

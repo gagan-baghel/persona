@@ -1,11 +1,15 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
 	"context"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -13,8 +17,8 @@ import (
 // A card's push spares the phone (LinkCovered) only once the manager's Persona Link desktop confirmed it handed the
 // card's notification to Notification Center, and the manager waits for that only for a card its summary is to ring
 // for (the card that stands for its agent, notifying, among the listed items). These tests have the manager look at the
-// fleet by hand (as liveLoop does) and play the desktop's app (appRings), so what each summary holds and which cards
-// the app confirms is the test's to say; they check every card's push.
+// fleet by hand (as the live loop does) and play the desktop's app (appRings), so what each summary holds and which
+// cards the app confirms is the test's to say; they check every card's push.
 
 // coverFlow is a manager with n blocked agents on "mac" (s01…), one Persona Link desktop, and an assistant that decides
 // on questions when told (decided).
@@ -53,10 +57,10 @@ func newCoverFlow(t *testing.T, n int, delegate bool) *coverFlow {
 	return cf
 }
 
-// look is one of liveLoop's looks: the summary of the fleet as it is now, handed to the devices.
+// look is one of the live loop's looks: the summary of the fleet as it is now, handed to the devices.
 func (cf *coverFlow) look() {
-	agents, ixs, told := cf.s.fleetInputs()
-	cf.d.SetAttention(linkAttention(cf.s.lang(context.Background()), agents, ixs, told))
+	agents, ixs, told := cf.s.fleetLive().FleetInputs()
+	cf.d.SetAttention(fleetlive.LinkAttention(cf.s.lang(context.Background()), agents, ixs, told))
 }
 
 // raise has a hook raise ix (it waits for an answer until the test ends) and waits until the card is pending.
@@ -71,10 +75,10 @@ func (cf *coverFlow) raise(t *testing.T, ix proto.Interaction) {
 // appRings is the desktop's app given the last summary: it hands the notification of every card listed as notifying to
 // Notification Center and confirms it (a card in More, or one no summary lists, it has nothing to show of).
 func (cf *coverFlow) appRings() {
-	all := cf.d.handedAttention()
+	all := handedAttention(cf.d)
 	for _, it := range all[len(all)-1].Items {
 		if it.Notify && it.InteractionID != "" {
-			cf.d.confirm(it.InteractionID)
+			confirmCards(cf.d, it.InteractionID)
 		}
 	}
 }
@@ -82,7 +86,7 @@ func (cf *coverFlow) appRings() {
 // told waits until n cards are the user's (tell rang them).
 func (cf *coverFlow) told(t *testing.T, n int) {
 	t.Helper()
-	waitUntil(t, func() bool { _, _, told := cf.s.fleetInputs(); return len(told) >= n })
+	waitUntil(t, func() bool { _, _, told := cf.s.fleetLive().FleetInputs(); return len(told) >= n })
 }
 
 func permissionCard(id, session string, at time.Time) proto.Interaction {
@@ -127,28 +131,30 @@ func (cf *coverFlow) pushes(t *testing.T, n int) map[string]Notification {
 // 21 agents' cards come within one look: the summary lists the newest 20, the oldest in More. The 20 are left to
 // Persona Link; the oldest, which no summary rang for, still goes to the phone.
 func TestLinkCoverWhenCardsComeTogether(t *testing.T) {
-	cf := newCoverFlow(t, 21, false)
-	cf.look() // the desktop's baseline: nothing yet
-	base := time.Now()
-	for i := 1; i <= 21; i++ { // each told before the next comes: p01 stands among the first 20 when it is told
-		cf.raise(t, permissionCard(fmt.Sprintf("p%02d", i), fmt.Sprintf("s%02d", i), base.Add(time.Duration(i)*time.Second)))
-		cf.told(t, i)
-	}
-	cf.look() // one summary for all 21
-	cf.appRings()
-	start := time.Now()
-	got := cf.pushes(t, 21)
-	if time.Since(start) < linkRangWait/2 {
-		t.Fatal("p01's push did not wait for Persona Link: it was not among the first 20 when told, which tests nothing")
-	}
-	if got["p01"].LinkCovered {
-		t.Fatal("p01 is in More: Persona Link rang nothing for it, yet the phone was spared")
-	}
-	for i := 2; i <= 21; i++ {
-		if id := fmt.Sprintf("p%02d", i); !got[id].LinkCovered {
-			t.Fatalf("%s: rung for by Persona Link, yet pushed to the phone too", id)
+	synctest.Test(t, func(t *testing.T) {
+		cf := newCoverFlow(t, 21, false)
+		cf.look() // the desktop's baseline: nothing yet
+		base := time.Now()
+		for i := 1; i <= 21; i++ { // each told before the next comes: p01 stands among the first 20 when it is told
+			cf.raise(t, permissionCard(fmt.Sprintf("p%02d", i), fmt.Sprintf("s%02d", i), base.Add(time.Duration(i)*time.Second)))
+			cf.told(t, i)
 		}
-	}
+		cf.look() // one summary for all 21
+		cf.appRings()
+		start := time.Now()
+		got := cf.pushes(t, 21)
+		if time.Since(start) < linkRangWait/2 {
+			t.Fatal("p01's push did not wait for Persona Link: it was not among the first 20 when told, which tests nothing")
+		}
+		if got["p01"].LinkCovered {
+			t.Fatal("p01 is in More: Persona Link rang nothing for it, yet the phone was spared")
+		}
+		for i := 2; i <= 21; i++ {
+			if id := fmt.Sprintf("p%02d", i); !got[id].LinkCovered {
+				t.Fatalf("%s: rung for by Persona Link, yet pushed to the phone too", id)
+			}
+		}
+	})
 }
 
 // The oldest agent's question waits on the assistant while 20 newer agents' cards are rung for; handed to the user
@@ -222,14 +228,16 @@ func TestLinkCoverWithoutADesktop(t *testing.T) {
 // A card the summary rings for, but whose notification the app never confirms (it dropped it before handing it over,
 // Notification Center refused it, the link went): after the wait it goes to the phone.
 func TestLinkCoverWithoutAConfirmation(t *testing.T) {
-	cf := newCoverFlow(t, 1, false)
-	cf.look()
-	start := time.Now()
-	cf.raise(t, permissionCard("a1", "s01", time.Now()))
-	cf.told(t, 1)
-	cf.look() // the app gets it, but confirms nothing
-	got := cf.pushes(t, 1)
-	if got["a1"].LinkCovered || time.Since(start) < linkRangWait/2 {
-		t.Fatal("an unconfirmed card spared the phone, or did not wait for the confirmation")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		cf := newCoverFlow(t, 1, false)
+		cf.look()
+		start := time.Now()
+		cf.raise(t, permissionCard("a1", "s01", time.Now()))
+		cf.told(t, 1)
+		cf.look() // the app gets it, but confirms nothing
+		got := cf.pushes(t, 1)
+		if got["a1"].LinkCovered || time.Since(start) < linkRangWait/2 {
+			t.Fatal("an unconfirmed card spared the phone, or did not wait for the confirmation")
+		}
+	})
 }

@@ -1,9 +1,10 @@
+//go:build !assistant_shard || assistant_repo_pr
+
 package assistant
 
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/githubdiag"
 )
 
 func TestGitHubReadFailureDiagnostics(t *testing.T) {
@@ -55,18 +58,6 @@ func TestGitHubReadFailureDiagnostics(t *testing.T) {
 	}
 }
 
-func TestGitHubRetryAfterIsRetained(t *testing.T) {
-	resp := &http.Response{
-		StatusCode: 429,
-		Header:     http.Header{"Retry-After": []string{"120"}, "X-Github-Request-Id": []string{"request-456"}},
-		Body:       io.NopCloser(strings.NewReader(`{"message":"secondary rate limit"}`)),
-	}
-	err := githubResponseError(resp)
-	if !strings.Contains(err.Error(), "Retry-After=120") || !strings.Contains(err.Error(), "X-GitHub-Request-Id=request-456") {
-		t.Fatalf("missing retry metadata: %v", err)
-	}
-}
-
 func TestGitHubPauseRetainsCauseAndResume(t *testing.T) {
 	s, _, _, _, forge := deployService(t)
 	forge.err = fmt.Errorf("network unavailable")
@@ -83,8 +74,8 @@ func TestGitHubPauseRetainsCauseAndResume(t *testing.T) {
 
 func TestGitHubRateLimitPauseReportsOriginalResponse(t *testing.T) {
 	s, _, _, _, forge := deployService(t)
-	forge.err = &githubReadError{status: 403, kind: "rate_limit",
-		detail: "message=API rate limit exceeded; X-RateLimit-Limit=60; X-RateLimit-Remaining=0; X-RateLimit-Resource=core; X-GitHub-Request-Id=request-pause"}
+	forge.err = githubdiag.NewReadError(403, "rate_limit",
+		"message=API rate limit exceeded; X-RateLimit-Limit=60; X-RateLimit-Remaining=0; X-RateLimit-Resource=core; X-GitHub-Request-Id=request-pause")
 	first := s.compareGitHub(context.Background(), "o/r", 9, oldHub)
 	paused := s.compareGitHub(context.Background(), "o/r", 10, oldHub)
 	if first.State != deployUnknown || paused.State != deployUnknown || forge.calls != 1 {
@@ -105,7 +96,7 @@ func TestGitHubRateLimitPauseReportsOriginalResponse(t *testing.T) {
 
 func TestGitHubPermissionDoesNotPauseOtherPRs(t *testing.T) {
 	s, _, _, _, forge := deployService(t)
-	forge.err = &githubReadError{status: 403, kind: "permission", detail: "message=forbidden"}
+	forge.err = githubdiag.NewReadError(403, "permission", "message=forbidden")
 	s.compareGitHub(context.Background(), "o/r", 9, oldHub)
 	s.compareGitHub(context.Background(), "o/r", 10, oldHub)
 	if forge.calls != 2 || !s.deploy.githubDown.IsZero() {

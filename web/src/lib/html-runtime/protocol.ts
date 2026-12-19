@@ -1,6 +1,7 @@
-// The messages between the page and an html card's worker (#4215). The worker runs the card's code in QuickJS and
+// The messages between the page and an html card's worker (#4215, #22675). The worker runs the code in QuickJS and
 // sends what it drew as operations; the page trusts none of it: every operation goes through the allowlist in
 // sanitize.ts, every bridge call through judge (lib/assistant-html.ts) and a native confirmation.
+import type { RuntimeProfile } from "./limits";
 
 /** The guest's fixed nodes: the document's html, head and body elements. */
 export const HTML_ID = 1;
@@ -15,12 +16,32 @@ export interface CardInfo {
   /** The app's language (Intl), and whether it is dark (prefers-color-scheme inside the card). */
   lang: string;
   dark: boolean;
+  /** Optional runtime profile ("card" default; "extension_web" for Tier 1 extension Web bundles). */
+  profile?: RuntimeProfile;
+  /** Optional bridge mode ("card" is the default for Assistant cards). */
+  bridge?: "card" | "none" | "extension_action";
+}
+
+export interface BundleResources {
+  scripts?: Record<string, string>;
+  styles?: Record<string, string>;
+}
+
+export interface WorkerBundleResources extends BundleResources {
+  json?: Record<string, string>;
+  imports?: Record<string, string[]>;
+}
+
+export type ActionPayload = Record<string, string>;
+export interface ActionResult {
+  toast?: string;
+  state?: string;
 }
 
 export type ToWorker =
-  | { type: "start"; module: WebAssembly.Module; html: string; info: CardInfo }
-  | { type: "event"; event: GuestEvent }
-  | { type: "settle"; id: number; ok: boolean }
+  | { type: "start"; module: WebAssembly.Module; html: string; info: CardInfo; profile?: RuntimeProfile; resources?: WorkerBundleResources }
+  | { type: "event"; event: GuestEvent; gesture?: number }
+  | { type: "settle"; id: number; ok: boolean; result?: string }
   | { type: "resize"; width: number; height: number }
   | { type: "ping"; n: number };
 
@@ -31,20 +52,26 @@ export type FromWorker =
   | { type: "ops"; ops: string }
   | { type: "bitmap"; id: number; bitmap: ImageBitmap }
   | { type: "bridge"; id: number; kind: "reply" | "open"; value: string }
+  | { type: "action"; id: number; gesture: number; action: string; payload: string }
   | { type: "error"; message: string }
   | { type: "ready" }
   | { type: "stop"; reason: StopReason; detail?: string }
   | { type: "pong"; n: number };
 
-/** An event the page saw on the card's frame, for the guest's node `target`, with the control's state after it. */
+/** An event the page saw on the card's frame, for the guest's node `target`, with safe control/interaction state (no layout readback). */
 export interface GuestEvent {
   type: string;
   target: number;
+  relatedTarget?: number;
+  pointerType?: "mouse" | "pen" | "touch";
   value?: string;
   checked?: boolean;
   open?: boolean;
   selectedIndex?: number;
   key?: string;
+  code?: string;
+  repeat?: boolean;
+  button?: number;
   shiftKey?: boolean;
   ctrlKey?: boolean;
   altKey?: boolean;

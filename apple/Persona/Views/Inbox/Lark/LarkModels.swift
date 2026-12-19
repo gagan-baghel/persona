@@ -127,12 +127,6 @@ nonisolated struct LarkFlaggedMessage: Codable, Identifiable, Hashable, Sendable
     }
 }
 
-nonisolated struct LarkLabel: Codable, Identifiable, Hashable, Sendable {
-    var id: String
-    var name: String
-    var count: Int?
-}
-
 /// One element of a message as the Lark gateway projects it (`MessagePart`): text runs, mentions, links, images,
 /// emoji, files, media, code and cards. `metadata` stays raw JSON: cards carry their whole element tree there.
 nonisolated struct LarkPart: Codable, Hashable, Sendable {
@@ -299,20 +293,6 @@ extension APIClient {
         var conversations: [LarkConversation]
         var messages: [LarkFlaggedMessage]
     }
-    struct LarkChatLabels: Decodable {
-        var labelIDs: [String]
-        var labels: [LarkLabel]
-        enum CodingKeys: String, CodingKey { case labels; case labelIDs = "label_ids" }
-    }
-    /// What to change on a chat: Done, Pin, Flag, Mute, labels. Nil fields stay as they are.
-    struct LarkSettings: Encodable {
-        var done: Bool?
-        var pinned: Bool?
-        var flagged: Bool?
-        var muted: Bool?
-        var labelIDs: [String]?
-        enum CodingKeys: String, CodingKey { case done, pinned, flagged, muted; case labelIDs = "label_ids" }
-    }
     struct LarkReadReport: Encodable {
         var position: String
         var badgeCount: Int?
@@ -358,23 +338,7 @@ extension APIClient {
         if let source = messagingSource { return try await messagingConversations(source, cursor: nil, pinned: true).conversations }
         return try await get("/api/v1/lark/pinned", as: LarkConversations.self).conversations
     }
-    func larkLabels() async throws -> [LarkLabel] {
-        struct R: Decodable { var labels: [LarkLabel] }
-        return try await get("/api/v1/lark/labels", as: R.self).labels
-    }
-    func larkUnreadCount() async throws -> Int {
-        struct R: Decodable { var count: Int }
-        return try await get("/api/v1/lark/unread-count", as: R.self).count
-    }
     func larkFlags() async throws -> LarkFlags { try await get("/api/v1/lark/flags") }
-    func larkChatLabels(_ id: String) async throws -> LarkChatLabels { try await get("/api/v1/lark/conversations/\(id)/labels") }
-    func larkUpdate(_ id: String, _ settings: LarkSettings) async throws {
-        try await post("/api/v1/lark/conversations/\(id)/settings", body: settings)
-    }
-    struct LarkUnread: Encodable { var unread: Bool }
-    func larkSetUnread(_ id: String, unread: Bool) async throws {
-        try await post("/api/v1/lark/conversations/\(id)/unread", body: LarkUnread(unread: unread))
-    }
     /// A page of a chat: the latest (no cursor), older than `before`, newer than `after`, or around `around`;
     /// a topic group's threads with `topic`.
     /// Decoded off the main thread: an open chat asks again on every change in it, and a page of cards takes a few ms.

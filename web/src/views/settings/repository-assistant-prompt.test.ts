@@ -8,18 +8,24 @@ const details = { url, name: "", aliases: "", purpose: "", task_workflow: "" } a
 afterEach(async () => { await initI18n("zh-Hans"); });
 
 it.each([
-  { lang: "en", binding: "prepare to bind this repository", source: "ask which host I want to connect", host: "Host: code.example.test" },
+  { lang: "en", binding: "prepare to bind this repository", source: "ask which host and computer I want to connect", host: "Host: code.example.test" },
   // i18n-ignore: localized prompt fixtures
-  { lang: "zh-Hans", binding: "协助绑定此仓库", source: "请先询问我要接入哪个主机", host: "主机：code.example.test" },
+  { lang: "zh-Hans", binding: "协助绑定此仓库", source: "请先询问我要接入哪个主机以及在哪台电脑上配置", host: "主机：code.example.test" },
   // i18n-ignore: localized prompt fixtures
-  { lang: "ja", binding: "このリポジトリのバインドを準備", source: "接続したいホストを私に確認", host: "ホスト：code.example.test" },
-])("onboards in $lang without naming CLI tools or a specific platform", async ({ lang, binding, source, host }) => {
+  { lang: "ja", binding: "このリポジトリのバインドを準備", source: "接続したいホストと設定するコンピュータを私に確認", host: "ホスト：code.example.test" },
+])("onboards a Node Repository Adapter in $lang without extension guidance, CLI tools, or a specific platform", async ({ lang, binding, source, host }) => {
   await initI18n(lang);
   const bound = repositoryAssistantPrompt(details);
   const generic = repositoryAssistantPrompt();
   for (const prompt of [bound, generic]) {
-    expect(prompt).toContain("repository_providers");
-    expect(prompt).toContain("docs/extensions/repository-providers.md");
+    expect(prompt).toContain("Node Repository Adapter");
+    expect(prompt).toContain("~/.persona/repo-adapters.json");
+    expect(prompt).toContain("PERSONA_REPO_ADAPTER_CONFIG");
+    expect(prompt).toContain("docs/operations/node-repository-adapters.md");
+    expect(prompt).not.toContain("repository_providers");
+    expect(prompt).not.toContain("docs/extensions/repository-providers.md");
+    // i18n-ignore: negative check against legacy extension onboarding wording
+    expect(prompt).not.toMatch(/extension|扩展|拡張機能/i);
     expect(prompt).not.toMatch(/\b(?:git|gh|glab|curl|wget|ssh|GitHub|GitLab)\b/i);
   }
   expect(bound).toContain(binding);

@@ -191,6 +191,18 @@ nonisolated struct VoicePlayout<Piece> {
         return heldFrames >= leadFrames ? release() : []
     }
 
+    /// A pause `pause` long inside a timed voice's reply (#29298: the avatar's Opus sends nothing for silence) before the
+    /// piece after it, as that piece comes with `left` to play (`VoicePlayerClock.left`): the silence to schedule first.
+    /// While the lead gathers, all of it, held with the rest (`held`: add it as a piece); otherwise only what of it is
+    /// still ahead of the player (`VoicePlayerClock.pauseAhead`), counted with the reply's audio, so a voice that pauses,
+    /// however long, is neither taken for one that comes slow nor a stall.
+    mutating func pause(_ pause: TimeInterval, left: TimeInterval?, at now: TimeInterval) -> (silence: TimeInterval, held: Bool) {
+        guard pause > 0 else { return (0, false) }
+        if isHolding { return (pause, true) }
+        arrived(pause, at: now, left: nil)
+        return (VoicePlayerClock.pauseAhead(pause, left: left), false)
+    }
+
     /// What is held, to play now (`due` came); nothing is held afterwards.
     mutating func release() -> [Piece] {
         defer {
@@ -330,9 +342,26 @@ nonisolated struct VoiceReply: Equatable, Sendable {
 /// off its render position as it renders, not an output latency later from its completions. The player's timeline starts
 /// at zero when it starts playing and goes on through silence; a buffer scheduled while it has nothing left plays as soon
 /// as it can. Every buffer counts, the app's own cues too: the voice plays behind them.
+///
+/// The avatar's voice (#29298) comes with presentation times: where each such buffer starts on the player's timeline is
+/// kept beside its time (`marks`), so the moment being heard reads back as a time on the avatar's timeline
+/// (`playhead`), the clock its pictures are shown by.
 nonisolated struct VoicePlayerClock: Equatable, Sendable {
     /// The end of what was scheduled, in seconds on the player's timeline (nil: nothing since it started).
     private(set) var end: TimeInterval?
+    /// The timed buffers still to play or playing, in order: where each starts on the player's timeline, how long it is
+    /// and its presentation time.
+    private(set) var marks: [Mark] = []
+
+    nonisolated struct Mark: Equatable, Sendable {
+        var start: TimeInterval
+        var seconds: TimeInterval
+        var stamp: VoiceMediaStamp
+    }
+
+    /// How long a mark is kept after it played out: the output latency is subtracted from the render position, which
+    /// may reach back that far.
+    static let keepPlayed: TimeInterval = 1
 
     /// What is left to play with the player rendered up to `rendered` (seconds on its timeline; nil: not yet): negative
     /// once it played everything out, as long ago as that; nil when nothing was scheduled since it started.
@@ -341,13 +370,34 @@ nonisolated struct VoicePlayerClock: Equatable, Sendable {
         return end - (rendered ?? 0)
     }
 
-    /// A buffer `seconds` long went onto the player, rendered up to `rendered`: it plays after what is left.
-    mutating func scheduled(_ seconds: TimeInterval, rendered: TimeInterval?) {
-        end = max(end ?? 0, rendered ?? 0) + seconds
+    /// A buffer `seconds` long went onto the player, rendered up to `rendered`: it plays after what is left. `stamp`:
+    /// where it starts on the avatar's timeline.
+    mutating func scheduled(_ seconds: TimeInterval, rendered: TimeInterval?, stamp: VoiceMediaStamp? = nil) {
+        let start = max(end ?? 0, rendered ?? 0)
+        end = start + seconds
+        if let rendered { marks.removeAll { $0.start + $0.seconds < rendered - Self.keepPlayed } }
+        if let stamp { marks.append(Mark(start: start, seconds: seconds, stamp: stamp)) }
+    }
+
+    /// The moment heard at `heard` seconds on the player's timeline (its render position less the output latency), as a
+    /// time on the avatar's timeline: inside a timed buffer, or nil (before the first, between replies, after the last).
+    func playhead(heard: TimeInterval) -> VoiceMediaStamp? {
+        guard let mark = marks.last(where: { $0.start <= heard }), heard < mark.start + mark.seconds else { return nil }
+        return mark.stamp.advanced(by: heard - mark.start)
+    }
+
+    /// What of a pause `pause` long in a timed voice (#29298: the avatar's Opus sends nothing for silence) is still
+    /// ahead of the player as the piece after it comes with `left` to play (`left(rendered:)`: negative once it played
+    /// everything out, as long ago as that). The part it already spent silent passed in real time; scheduled again it
+    /// would make the piece, and every one after it in the reply, that much late. Nothing before anything played.
+    static func pauseAhead(_ pause: TimeInterval, left: TimeInterval?) -> TimeInterval {
+        guard pause > 0, let left else { return 0 }
+        return max(0, pause + min(0, left))
     }
 
     /// The player stopped (`clear`, a new player): its timeline starts again at zero.
     mutating func restart() {
         end = nil
+        marks = []
     }
 }

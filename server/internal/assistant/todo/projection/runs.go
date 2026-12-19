@@ -2,6 +2,7 @@ package projection
 
 import (
 	"cmp"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,8 +22,8 @@ const (
 	usageLimitGrace            = 10 * time.Minute // a usage limit still holds this long past its reset
 	retryGrace                 = 5 * time.Minute  // a scheduled retry still counts this long past its wake_at (the hub's wakeGrace)
 	prFreshFor                 = 15 * time.Minute // PR facts count this long after they were checked
-	pendingReviewEscalateAfter = 24 * time.Hour   // todos_v2: pending_review stays in working this long, then surfaces to needs_you
-	canWaitEscalateAfter       = 48 * time.Hour   // todos_v2: non-critical can_wait decisions age into active needs_you after this long
+	pendingReviewEscalateAfter = 24 * time.Hour   // pending_review stays in working this long, then surfaces to needs_you
+	canWaitEscalateAfter       = 48 * time.Hour   // non-critical can_wait decisions age into active needs_you after this long
 	stoppedFollowupAfter       = time.Hour        // unfinished stops need follow-up only after a full hour
 )
 
@@ -48,11 +49,12 @@ const (
 // pending card it asks by (asksBefore; nil: none the hub holds). s and card point into the facts: a session is 1.5 KB,
 // and every read of the list makes a run of each active link.
 type run struct {
-	link  Agent
-	s     *proto.Session
-	found bool
-	kind  runKind
-	card  *proto.Interaction
+	link     Agent
+	s        *proto.Session
+	found    bool
+	orphaned bool
+	kind     runKind
+	card     *proto.Interaction
 }
 
 // noSession is the session of a run the hub does not list: the zero session, never written.
@@ -78,7 +80,7 @@ func (r run) since() time.Time {
 	return r.s.UpdatedAt
 }
 
-func (r run) reportStatus() string {
+func (r run) reportStatus() proto.CloseoutStatus {
 	if r.s.Work != nil && r.s.Work.Closeout != nil {
 		switch status := r.s.Work.Closeout.Status; status {
 		case proto.CloseoutDone, proto.CloseoutNotDone, proto.CloseoutBlocked:
@@ -133,12 +135,13 @@ func linkedParkCard(f *Facts, a Agent) *proto.Interaction {
 // its session. A released, archived or deleted worker with the park's exact pending card remains for that request.
 func activeRuns(f *Facts, now time.Time) []run {
 	var out []run
+	orphaned := f.OrphanReason == "closed" || f.OrphanReason == "error"
 	for _, a := range f.Agents {
 		linked := linkedParkCard(f, a)
 		if (a.ReleasedAt != nil || a.DismissedAt != nil || a.StartError != "") && linked == nil {
 			continue // a run whose start failed counts as stopped
 		}
-		r := run{link: a, s: &noSession}
+		r := run{link: a, s: &noSession, orphaned: orphaned}
 		for i := range f.Sessions {
 			if s := &f.Sessions[i]; s.MachineID == a.MachineID && s.SessionID == a.SessionID {
 				r.s, r.found = s, true
@@ -193,11 +196,23 @@ func activeRuns(f *Facts, now time.Time) []run {
 			// Every pending card on this run (direct or folded) went to its supervising conversation (or Persona
 			// decides whether to answer it): Persona's work until that conversation passes it up, not the owner's.
 			r.kind = runPersona
-		} else if r.card == nil && r.kind == runAsks && r.s.Work != nil && r.s.Work.InteractionID == parkInteractionID(f, a) {
+		} else if r.card == nil && r.kind == runAsks && r.s.Work != nil && string(r.s.Work.InteractionID) == parkInteractionID(f, a) {
 			// The exact linked card is gone; this is its stale session state, not a new owner question.
 			r.kind = runIdle
 		}
 		out = append(out, r)
+	}
+	if id := parkEvidenceInteractionID(f); id != "" && !slices.ContainsFunc(out, func(r run) bool {
+		return r.card != nil && r.card.ID == id
+	}) {
+		for i := range f.Interactions {
+			card := &f.Interactions[i]
+			if card.ID == id && !card.Delegating {
+				out = append(out, run{link: Agent{MachineID: card.MachineID, SessionID: card.SessionID, Title: f.Title},
+					s: &proto.Session{StateSince: card.CreatedAt, Asks: f.Supervision.Parked.Reason}, kind: runAsks, card: card})
+				break
+			}
+		}
 	}
 	return out
 }
@@ -216,7 +231,7 @@ func asksBefore(c, d *proto.Interaction) bool {
 }
 
 func externalRunActive(f *Facts) bool {
-	return f.TodosV2 && f.ExternalRun != nil &&
+	return f.ExternalRun != nil &&
 		(f.ExternalRun.Status == assistantwire.TodoExternalRunStatusRunning || f.ExternalRun.Status == assistantwire.TodoExternalRunStatusWaiting)
 }
 
@@ -225,10 +240,29 @@ func (r *reading) externalRunWorkLine(p *placement) {
 	p.Line, p.Since = line(assistantwire.TodoLineKeyWorking, "run", run.Source, "text", cmp.Or(run.Summary, string(run.Status))), utc(run.UpdatedAt)
 }
 
+// externalRunWaits: the bound external run waits on the owner (a choice or permission card in the outside runner).
+func externalRunWaits(f *Facts) bool {
+	return f.ExternalRun != nil && f.ExternalRun.Status == assistantwire.TodoExternalRunStatusWaiting
+}
+
+// externalRunAsk files a waiting external run under Needs you as the asking Agent: reason and line agent_asks, with
+// the runner's summary (else its status) as what it asks. The ask itself lives in the outside runner, so no OwnerAsk.
+func (r *reading) externalRunAsk(p *placement) {
+	run := r.f.ExternalRun
+	p.Reason = assistantwire.TodoReasonAgentAsks
+	p.Line = line(assistantwire.TodoLineKeyAgentAsks, assistantwire.TodoLineArgRun, run.Source,
+		assistantwire.TodoLineArgText, cmp.Or(run.Summary, string(run.Status)))
+	p.Since = utc(run.UpdatedAt)
+}
+
+// externalRunEndLine: a failed or cancelled external run's line names the run and, when the runner gave one, why
+// (its summary, e.g. a usage limit or an offline computer) as reason.
 func (r *reading) externalRunEndLine(p *placement) {
-	if run := r.f.ExternalRun; r.f.TodosV2 && run != nil &&
+	if run := r.f.ExternalRun; run != nil &&
 		(run.Status == assistantwire.TodoExternalRunStatusFailed || run.Status == assistantwire.TodoExternalRunStatusCancelled) {
-		p.Line, p.Since = line(assistantwire.TodoLineKeyFinished, "run", run.Source), utc(run.UpdatedAt)
+		p.Line = line(assistantwire.TodoLineKeyFinished, assistantwire.TodoLineArgRun, run.Source,
+			assistantwire.TodoLineArgReason, run.Summary)
+		p.Since = utc(run.UpdatedAt)
 	}
 }
 
@@ -245,13 +279,13 @@ func runReading(r run, now time.Time) runKind {
 		return runAsks
 	case s.Starting:
 		return runStarting
-	case st == proto.StateWorking && s.Assistant:
+	case st == proto.StateWorking && s.Assistant && !s.BackgroundWorking:
 		return runPersona
 	case st == proto.StateWorking && !s.BackgroundWorking:
 		return runRunning
-	case runningBackground(s):
+	case runningBackground(s) && (!r.orphaned || st == proto.StateWorking || s.Status == proto.StatusWorking):
 		return runBackground
-	case s.Work != nil && s.Work.Phase == proto.WorkWorking:
+	case !r.orphaned && s.Work != nil && s.Work.Phase == proto.WorkWorking:
 		return runRunning
 	case usageLimited(s, now):
 		return runLimited
@@ -281,7 +315,7 @@ func runReading(r run, now time.Time) runKind {
 
 // A generic blocked/external hint is not execution. Keep actual background and child work distinct from it.
 func runningBackground(s proto.Session) bool {
-	if s.BackgroundWorking || len(s.Background) > 0 || s.Children().Working > 0 {
+	if s.BackgroundWorking || s.BlockingBackgroundCount() > 0 || s.Children().Working > 0 {
 		return true
 	}
 	for _, a := range s.Subagents {
@@ -329,8 +363,9 @@ func usageLimitReset(s proto.Session) *time.Time {
 	if s.TurnErrorResetsAt != nil {
 		return s.TurnErrorResetsAt
 	}
-	if s.Work != nil {
-		return s.Work.ResetsAt
+	if s.Work != nil && !s.Work.ResetsAt.IsZero() {
+		reset := s.Work.ResetsAt
+		return &reset
 	}
 	return nil
 }
@@ -371,7 +406,7 @@ func waitsOn(s proto.Session) string {
 	switch on := blockedOn(s); {
 	case on == proto.WaitAgent:
 		return on
-	case on == proto.WaitExternal && !wakesItself(s) && s.Work.ResetsAt == nil:
+	case on == proto.WaitExternal && !wakesItself(s) && s.Work.ResetsAt.IsZero():
 		return on
 	}
 	return ""
@@ -389,7 +424,7 @@ func wakesItself(s proto.Session) bool {
 // drops it from the list (retryGrace). The session keeps its turn_error meanwhile, but the hub writes no Interrupted
 // receipt until its retries run out, and neither does the view.
 func retrying(s proto.Session, now time.Time) bool {
-	return blockedOn(s) == proto.WaitTransient && s.Work.WakeAt != nil && now.Before(s.Work.WakeAt.Add(retryGrace))
+	return blockedOn(s) == proto.WaitTransient && !s.Work.WakeAt.IsZero() && now.Before(s.Work.WakeAt.Add(retryGrace))
 }
 
 // waitsByItself: something brings it back without the owner and with nothing named to wait for: background work
@@ -484,7 +519,7 @@ func lastActivity(f *Facts, now time.Time) time.Time {
 	if f.Ask != nil {
 		last = later(last, &f.Ask.AskedAt)
 	}
-	if f.TodosV2 && f.ExternalRun != nil {
+	if f.ExternalRun != nil {
 		last = later(last, &f.ExternalRun.UpdatedAt)
 	}
 	last = later(last, f.RestoredAt)
@@ -545,7 +580,7 @@ func pendingReviewSince(f *Facts) time.Time {
 	return f.Supervision.UpdatedAt
 }
 
-// pendingReviewSLADuration returns the effective pending_review quiet window under todos_v2=true.
+// pendingReviewSLADuration returns the effective pending_review quiet window.
 // ok is false when quiet sinking is disabled (surfaces immediately to needs_you).
 func pendingReviewSLADuration(f *Facts) (time.Duration, bool) {
 	if f.PendingReviewSLADisabled {
@@ -557,7 +592,7 @@ func pendingReviewSLADuration(f *Facts) (time.Duration, bool) {
 	return pendingReviewEscalateAfter, true
 }
 
-// canWaitSLADuration returns the effective can_wait auto-escalation window under todos_v2=true.
+// canWaitSLADuration returns the effective can_wait auto-escalation window.
 // ok is false when auto-escalation is disabled (can_wait never ages into active needs_you).
 func canWaitSLADuration(f *Facts) (time.Duration, bool) {
 	if f.CanWaitSLADisabled {
@@ -624,4 +659,22 @@ func dueEnd(f *Facts) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return day.AddDate(0, 0, 1), true
+}
+
+// DueMoments is when f falls due (at: dueEnd, its due_at or the midnight that ends its due day) and the midnight in
+// f's zone that starts the day at falls in for the owner (day: a due day's own start); allDay says f is due on a day
+// rather than at a moment. ok is false without a due. The board's due buckets read it (assistant/todo/duegroups).
+func DueMoments(f *Facts) (at, day time.Time, allDay, ok bool) {
+	if at, ok = dueEnd(f); !ok {
+		return time.Time{}, time.Time{}, false, false
+	}
+	if f.DueAt == nil {
+		return at, at.AddDate(0, 0, -1), true, true
+	}
+	loc := f.Loc
+	if loc == nil {
+		loc = time.UTC
+	}
+	y, m, d := at.In(loc).Date()
+	return at, time.Date(y, m, d, 0, 0, 0, 0, loc), false, true
 }

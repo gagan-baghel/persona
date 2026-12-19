@@ -51,7 +51,10 @@ function setField(label: string, value: string, index = 0) {
   const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
   act(() => { set.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); });
 }
+/** The raw JSON is a fold that mounts its editor when it opens: reading the editor opens it first. */
 function rawEditor() {
+  const header = host.querySelector<HTMLButtonElement>("[data-testid=resources-advanced] > button[aria-expanded]");
+  if (header?.getAttribute("aria-expanded") === "false") act(() => header.click());
   const input = host.querySelector("[data-testid=resources-raw-json]");
   if (!(input instanceof HTMLTextAreaElement)) throw new Error("Missing raw JSON editor");
   return input;
@@ -61,10 +64,10 @@ function setRaw(value: string) {
   const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
   act(() => { set.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); });
 }
+const rawHeader = () => host.querySelector<HTMLButtonElement>("[data-testid=resources-advanced] > button[aria-expanded]")!;
 function openRaw() {
-  const details = host.querySelector("details[data-testid=resources-advanced]") as HTMLDetailsElement;
-  act(() => details.querySelector("summary")!.click());
-  expect(details.open).toBe(true);
+  act(() => rawHeader().click());
+  expect(rawHeader().getAttribute("aria-expanded")).toBe("true");
 }
 it("retains stale tickets and shows duplicate and joined results", () => {
   act(() => root.render(<ResourceCard resource={resource} now={Date.parse("2026-11-22T10:01:00Z")} />));
@@ -79,7 +82,7 @@ it("loads the registry and keeps configuration behind an explicit action", async
   expect(host.textContent).toContain("No shared runners are registered.");
   expect(host.querySelector("textarea")).toBeNull();
   act(() => (host.querySelector("button") as HTMLButtonElement).click());
-  expect(host.querySelector("textarea")?.value).toBe("[]");
+  expect(rawEditor().value).toBe("[]");
 });
 it.each(["en", "zh-Hans", "ja"])("renders the unknown state in %s", async (language) => {
   await initI18n(language);
@@ -114,7 +117,7 @@ it("shows structured fields by default with raw JSON collapsed", async () => {
   expect(field("Port (optional)").value).toBe("2222");
   expect(field("Project name").value).toBe("website");
   expect(field("Git URL").value).toBe("https://git.example.com/website.git");
-  expect((host.querySelector("details[data-testid=resources-advanced]") as HTMLDetailsElement).open).toBe(false);
+  expect(rawHeader().getAttribute("aria-expanded")).toBe("false");
   expect(rawEditor().value).toContain('"future_option"');
 });
 

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -86,13 +88,6 @@ func postAnswer(t *testing.T, s *Service, id, role, body string) (int, map[strin
 	var out map[string]any
 	_ = json.Unmarshal(res.Body, &out)
 	return res.Status, out
-}
-
-// startsSoFar is how many times session.start reached the computers.
-func startsSoFar(f *fakeHub) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.starts)
 }
 
 // The owner's "n": the node is asked to type it into the kept tab, with the question the plan task listed; the same
@@ -203,8 +198,8 @@ func TestTaskStartAnswerIsFullRoleOnly(t *testing.T) {
 			t.Errorf("%s: %d %v", in, status, body)
 		}
 	}
-	if got := asked(); len(got) != 0 || startsSoFar(f) != 1 || onlyTodo(s).StartError == "" {
-		t.Fatalf("asked %v, %d starts, to-do %+v", got, startsSoFar(f), onlyTodo(s))
+	if got := asked(); len(got) != 0 || startCount(f) != 1 || onlyTodo(s).StartError == "" {
+		t.Fatalf("asked %v, %d starts, to-do %+v", got, startCount(f), onlyTodo(s))
 	}
 }
 
@@ -235,8 +230,8 @@ func TestTaskStartAnswerRefusals(t *testing.T) {
 			if status != http.StatusConflict || body["code"] != tc.code || tc.words != "" && body["error"] != tc.words {
 				t.Fatalf("%d %v", status, body)
 			}
-			if got := asked(); len(got) != 0 || startsSoFar(f) != 1 || onlyTodo(s).StartError == "" || onlyTodo(s).DoneAt == nil {
-				t.Fatalf("asked %v, %d starts, to-do %+v", got, startsSoFar(f), onlyTodo(s))
+			if got := asked(); len(got) != 0 || startCount(f) != 1 || onlyTodo(s).StartError == "" || onlyTodo(s).DoneAt == nil {
+				t.Fatalf("asked %v, %d starts, to-do %+v", got, startCount(f), onlyTodo(s))
 			}
 		})
 	}
@@ -271,8 +266,8 @@ func TestTaskStartAnswerPassesTheNodesRefusalOn(t *testing.T) {
 			if code == "start_tab_gone" && body["error"] != "That terminal tab isn't waiting any more: it was closed after a few minutes, or an agent runs there now. Nothing was typed; start the agent again." {
 				t.Errorf("words %v", body)
 			}
-			if got := asked(); len(got) != 1 || startsSoFar(f) != 1 || onlyTodo(s).StartError == "" {
-				t.Fatalf("asked %v, %d starts, to-do %+v", got, startsSoFar(f), onlyTodo(s))
+			if got := asked(); len(got) != 1 || startCount(f) != 1 || onlyTodo(s).StartError == "" {
+				t.Fatalf("asked %v, %d starts, to-do %+v", got, startCount(f), onlyTodo(s))
 			}
 			// it can be retried as before
 			if _, err := s.retryTask(context.Background(), todo.ID); err != nil {
@@ -294,11 +289,11 @@ func TestTaskStartAnswerNeedsANewerNode(t *testing.T) {
 		body["error"] != "Update Persona on box to answer its terminal’s question from here. Nothing was typed." {
 		t.Fatalf("%d %v", status, body)
 	}
-	if startsSoFar(f) != 1 || onlyTodo(s).StartError == "" {
-		t.Fatalf("%d starts, to-do %+v", startsSoFar(f), onlyTodo(s))
+	if startCount(f) != 1 || onlyTodo(s).StartError == "" {
+		t.Fatalf("%d starts, to-do %+v", startCount(f), onlyTodo(s))
 	}
 
-	old := &Service{devs: oldNodeDevs{}}
+	old := withKnowledge(&Service{devs: oldNodeDevs{}})
 	pt := PlanTask{ErrorCode: proto.CodeShellWaiting, ErrorArgs: map[string]string{"line": omzLine, "choices": "y,n,enter"}}
 	var refused answerRefused
 	if _, err := old.answerKeptTab(context.Background(), Device{ID: "box", Name: "box"}, pt, "w1:p2", "n"); !errors.As(err, &refused) ||

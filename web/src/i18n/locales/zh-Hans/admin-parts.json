@@ -3,5 +3,22 @@
   "cancel": "取消",
   "loading": "加载中",
   "load_failed": "无法加载数据",
-  "retry": "重试"
+  "retry": "重试",
+  "assistant_scope_title": "助手",
+  "assistant_scope_label": "选择助手",
+  "assistant_default": "默认",
+  "assistant_offline_tag": "离线",
+  "assistant_non_default_notice": "当前正在管理非默认助手「{name}」（{detail}）。",
+  "assistant_non_default_unlisted": "当前正在管理助手「{id}」。",
+  "assistant_switch_default": "切回默认助手",
+  "assistant_switch_default_named": "切回默认（{name}）",
+  "assistant_switch_named": "切换到「{name}」",
+  "assistant_offline_title": "该助手当前离线",
+  "assistant_offline_title_named": "「{name}」当前离线",
+  "assistant_offline_detail": "该助手断开连接期间无法查看或修改其配置。请待其重新上线后重试，或在上方切换到其他助手。",
+  "assistant_last_seen": "上次在线：{when}",
+  "assistant_unknown_title": "找不到助手「{id}」",
+  "assistant_unknown_detail": "这台 Persona 服务器上没有登记此 ID 的助手。为避免误改，页面不会自动回退到默认助手。",
+  "assistant_invalid_title": "地址中的助手参数无效",
+  "assistant_invalid_detail": "地址中的 assistant 参数为空、重复或格式无效。为避免误改，页面不会自动回退到默认助手，请在上方选择或切回默认助手。"
 }

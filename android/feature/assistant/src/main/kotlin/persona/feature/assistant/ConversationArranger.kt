@@ -98,6 +98,17 @@ internal class ConversationArranger(
     suspend fun moveUp(id: String, activityIds: List<String>) = move(id, -1, activityIds)
     suspend fun moveDown(id: String, activityIds: List<String>) = move(id, 1, activityIds)
 
+    /** Moves [id] directly to [neighborId]'s position in the current order (used by grouped Arrange up/down controls). */
+    suspend fun moveToNeighbor(id: String, neighborId: String, activityIds: List<String>) {
+        val state = mutable.value
+        if (!state.arranging || state.drag != null) return
+        val order = shownOrder(activityIds)
+        val from = order.indexOf(id)
+        val to = order.indexOf(neighborId)
+        if (from < 0 || to < 0 || from == to) return
+        commit(order.moved(from, to), activityIds)
+    }
+
     private suspend fun move(id: String, by: Int, activityIds: List<String>) {
         val state = mutable.value
         if (!state.arranging || state.drag != null) return

@@ -4,6 +4,44 @@ import QuartzCore
 import SwiftUI
 import UIKit
 
+nonisolated enum ChatBaseline {
+    static let lifecycle = UserDefaults.standard.bool(forKey: "composerBaseline")
+    static let enabled = lifecycle || UserDefaults.standard.bool(forKey: "showFrameProbe")
+    private static let counts = OSAllocatedUnfairLock(initialState: [String: Int]())
+    private static let log = OSLog(subsystem: "Persona.Performance", category: "ChatBaseline")
+
+    static func count(_ name: StaticString) {
+        guard enabled else { return }
+        #if PERF_SIGNPOST
+        os_signpost(.event, log: log, name: name)
+        #endif
+        #if DEBUG
+        counts.withLock { $0["\(name)", default: 0] += 1 }
+        #endif
+    }
+
+    static func snapshot() -> [String: Int] { counts.withLock { $0 } }
+
+    struct Interval {
+        let id: OSSignpostID
+        let start: CFTimeInterval
+    }
+
+    static func begin(_ name: StaticString) -> Interval? {
+        guard enabled else { return nil }
+        let interval = Interval(id: OSSignpostID(log: log), start: CACurrentMediaTime())
+        os_signpost(.begin, log: log, name: name, signpostID: interval.id)
+        return interval
+    }
+
+    static func end(_ name: StaticString, _ interval: Interval?) {
+        guard let interval else { return }
+        let microseconds = (CACurrentMediaTime() - interval.start) * 1_000_000
+        os_signpost(.end, log: log, name: name, signpostID: interval.id)
+        os_log(.default, log: log, "%{public}@ %.0f us", "\(name)" as NSString, microseconds)
+    }
+}
+
 nonisolated enum PerfTrace {
     private static let log = OSLog(subsystem: "Persona.Performance", category: .pointsOfInterest)
 

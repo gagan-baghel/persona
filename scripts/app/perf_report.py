@@ -584,7 +584,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("root", type=pathlib.Path)
     parser.add_argument("--output-dir", type=pathlib.Path, help="fresh output location; existing report.json is never overwritten")
-    parser.add_argument("--compare", type=pathlib.Path)
+    parser.add_argument("--compare", type=pathlib.Path, help="baseline results directory with a matching test")
     parser.add_argument("--iterations", "--expected-iterations", type=positive_integer)
     parser.add_argument("--metadata", type=pathlib.Path, help='JSON object containing expected_iterations (measured runs)')
     parser.add_argument("--final-acceptance", action="store_true", help="also fail on untrusted or unverifiable sample provenance")
@@ -606,6 +606,8 @@ def main(argv=None):
             raise ValueError("report.json already exists; use a fresh --output-dir")
         before = None
         if args.compare:
+            if not args.compare.is_dir():
+                raise ValueError("--compare must name an existing results directory")
             path = args.compare / "report.json"
             baseline = json.loads(path.read_text()) if path.exists() else collect(args.compare, expected)
             if not isinstance(baseline, dict):
@@ -614,6 +616,8 @@ def main(argv=None):
             if not isinstance(before, dict):
                 raise ValueError("comparison tests must be a JSON object")
         report = collect(args.root, expected)
+        if before is not None and report["tests"].keys().isdisjoint(before):
+            raise ValueError("comparison baseline has no test IDs in common with current results")
         report["expected_iterations_source"] = ("cli" if args.iterations is not None else "metadata" if args.metadata else
                                                 "env:PERF_ITERATIONS" if expected is not None else "sample_metadata_or_unknown")
         report["mode"] = "final_acceptance_integrity" if args.final_acceptance else "diagnostic"

@@ -139,6 +139,7 @@ export function ShellQuestionCardView({ question, busyChoice, error, onPick, cla
         </Button>
       ))}
       details={question.screen ? <ErrorDetailsText text={question.screen} /> : undefined}
+      detailsKind="raw"
     />
   );
 }

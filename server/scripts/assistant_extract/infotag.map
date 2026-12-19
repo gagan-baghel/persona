@@ -1,0 +1,66 @@
+# The information tagging's mappings (internal/assistant/infotag, #7891): a conversation's information categories
+# (its track's floor and what was tagged since, which only the user takes away), the tagging of each turn after it
+# ends and of a text on its way out by the info.tag use, with the answers kept and the failures capped (infotagcap) and
+# the wait a send settles (infotagwait). Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set info_tag.go \
+#     -field zzinfotag -to internal/assistant/infotag \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/infotag.map rewrite
+# It runs without -tests: the root's tests are edited by hand (below), so no test-only name is exported.
+# Then the hand edits, which the move's commit lists:
+# - service.go, start.go, track_kinds.go and memory_assemble_entry.go come back from the commit before the move (git
+#   checkout) and keep the root's names, which infotag_wire.go keeps: normalCategories, the root's own, and the
+#   forwarders infoCategoryStore, infoCategoryStoreTimeout and infoTagTurnSettled. The answers and the waits stay the
+#   Service's fields (infoTags, infoTagWaiting), which the Host hands over (Answers, Waiting), so the Service gains no
+#   field and service.go is not edited.
+# - The root declares a Store (aliases_platform.go), so the component's store interface is CategoryStore.
+# - The generated zzinfotag_wire.go becomes infotag_wire.go: infoTagOf(s), a function that makes the component at each
+#   use because it holds no state (the Service gains no method), the adapter infoTagHost over platform.Base and
+#   platform.SessionLookup (for DecoratedSession), the three forwarders above and two more with callers
+#   in production, categoryStateIn and infoTagFocus, which the #19908 track tests call too.
+# - normalCategories stays the root's (tracks_api.go, outbound_privacy.go and the trust's free functions call it); the
+#   component normalizes on the list its Host's Categories hands over (the root's infoCategories and its version).
+#   TrackFocus is the two values of trackEntryOf the tagging reads; turnread.Last takes the Host.
+# - spaceOf, from the root's health.go, is copied into infotag/shared.go.
+# - conversationCategories (no caller in production), the tagInfoWith wrapper (its call is infotagcap.TagInfoWith on
+#   the Host's categories) and infoTaggedByAgent (no use in production) go; info_use.go's infoNoneTagged becomes
+#   infotag.NoneTagged, and the body of its infoTagTurnStart becomes TurnStart, so infoTagTurnStart is a one-line
+#   forwarder that stays in info_use.go for service.go's turnEnded. infoTagResolved and infoTagCacheMax are tagResolved
+#   and cacheMax.
+# - The root's modelUnconfigured and modelPaused (inbox_hub.go) become what they wrap, ai.IsNotConfigured and
+#   errors.As on *ai.PausedError, so no root helper is copied for them.
+# - The turn's budget is the component's knob, and the root's tests reach it and tagConversation through the two hooks
+#   of infotag/hooks.go (TurnTagTimeout, TagConversation).
+# - Docs: infotag/host.go (the package doc, the layer, the Host's docs, Component and New), and the paths in
+#   docs/assistant/health.md and docs/assistant/prompts.md.
+# - The tests: the free ones call infoTagOf(s) and the component's names; testkit_cards_views_test.go keeps the root's
+#   spellings (infoTaggedByModel, infoNoneTagged, infoTagTurnText, infoTagTurnTimeout, tagConversation) for the files
+#   the move does not edit (the #19908 track tests, memory_assemble_test.go of an open PR). The failure text and the
+#   turn's budget of a minute are checked in infotag/host_test.go, on the platform's fake, instead.
+#
+# What stays in the root, and why: the tagging's tests that run it through a whole Service (the fake hub's sessions and
+# transcripts, the models, the track registry, the sends that settle a wait). The debt: the six forwarders (the five
+# in infotag_wire.go and info_use.go's infoTagTurnStart) and the kit, until service.go, memory_assemble_entry.go and
+# the track tests call the component themselves; the comments that still name info_tag.go (service.go, fake_test.go,
+# models/models.go, and modules/recording/fakehub_test.go, which copies fake_test.go's); visual_evidence.go's
+# infoTagTurnText and views/host.go's infoTagFailure. The header of the manager migration
+# 20261128153656_assistant_info_categories_check.sql names info_tag.go, tagConversation and keepTurnTags too; it stays
+# as it is, because an applied migration is not edited.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host infoTags Answers
+host infoTagWaiting Waiting
+host trackEntryOf TrackFocus
+
+# What the rest of the package uses of the set, under the component's names.
+export categoryStateIn CategoryStateIn
+export conversationCategoryState CategoryState
+export infoCategoryStore CategoryStore
+export infoCategoryStoreTimeout StoreTimeout
+export infoTag Tag
+export infoTagFailure Failure
+export infoTagFocus Focus
+export infoTagLatest Latest
+export infoTagTurnSettled TurnSettled
+export infoTagTurnText TurnText
+export infoTaggedByModel ByModel
+export infoTaggedByUser ByUser

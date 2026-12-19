@@ -1,0 +1,37 @@
+# Built-in GitLab's mappings (internal/assistant/gitlabhost, #7891): the code host that reads a task's merge request on
+# gitlab.com and on the self-hosted instances manager.json names, with that instance's token_file (#11584), and the
+# reader of manager.json's repository sections that the root's repository check uses too. After the preparation
+# commit (readRepositoryConfig and gitlabHostFor take manager.json's path, and gitlabHost asks a func for the test
+# reader at each review instead of holding the Service) the set uses no Service member, so it moves as a leaf with no
+# Host, no component and no Service field. Replay it from server/ on the commit before the move, after that commit:
+#   go run ./scripts/assistant_extract -export-members -set code_host_gitlab.go -field zzgitlabhost \
+#     -to internal/assistant/gitlabhost -map scripts/assistant_extract/gitlabhost.map rewrite
+# It runs without -tests: the root's code_host_gitlab_test.go stays in the root (its two tests drive the Service's
+# review gate and status sweep with s.gitlabReview, and TestAcceptedReadsGitLabMergeRequests is selected by
+# scripts/ci/server.sh's "Accept"), so no test-only name is exported by the tool.
+# The rewrite moves the file (a git rename), exports what the root calls and points code_host.go's and
+# repositories.go's calls at the package. Then the hand edits:
+# - Delete the gitlabhost/host.go and zzgitlabhost_wire.go it writes (a leaf has neither).
+# - supervise_review_delivery.go (#19908's) and pr_followup.go come back from the commit before the move (git
+#   checkout): they keep reading errGitLabTokenUnreadable, which becomes a forwarder of gitlabhost.ErrTokenUnreadable
+#   in code_host.go's var block. code_host.go's import goes into its one import block.
+# - gitlabhost/code_host_gitlab.go: the file's comment becomes the package doc, with the layer (application: it reads
+#   files); doc comments on the exported names. The records manager.json is read into stay unexported, so the package
+#   exports no record: ReadConfig and the Checker method, which the rewrite exports for checkRepository, go back to
+#   readRepositoryConfig and checker, and a new RepositoryChecker(path) returns the repository checker of the
+#   manager.json at path. repositories.go's checkRepository calls it.
+# - The comments that named code_host_gitlab.go name the package: code_host.go's (rewrapped onto one line) and
+#   service.go's gitlabReview line.
+# - gitlabhost/code_host_gitlab_test.go is new: RepositoryChecker, For's choice of host, the token read at each
+#   review, the reader asked at each review, and the refusals.
+#
+# What stays in the root, and why: the Service field gitlabReview (four root test files set it, one of them #19908's);
+# codeHostFor passes gitlabhost.For a func that reads it when a review runs, as the old gitlabHost did. The debt:
+# errGitLabTokenUnreadable, until supervise_review_delivery.go (#19908's) and pr_followup.go name the package.
+
+# The names the root reads built-in GitLab by (ReadConfig and Checker go back by hand, above).
+export repositoryManagerConfig.checker Checker
+export errGitLabTokenUnreadable ErrTokenUnreadable
+export readRepositoryConfig ReadConfig
+export gitlabReviewFunc ReviewFunc
+export gitlabHostFor For

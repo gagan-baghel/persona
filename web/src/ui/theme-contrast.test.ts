@@ -2,7 +2,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("../styles.css?raw", () => ({ default: "" }));
-import { contrast, extensionThemeTokens, meetContrast, MIN_ROLE_CONTRAST, MIN_TEXT_CONTRAST } from "./extension-theme";
+import { extensionThemeTokens } from "./apply-extension-theme";
+import { contrast, meetContrast, MIN_ROLE_CONTRAST, MIN_TEXT_CONTRAST } from "./extension-theme";
 import { ACCENT_PRESETS, accentTokens, PRESET_COLORS } from "./look";
 import { COLORS } from "../lib/extension-ui-v6";
 import { BUILTIN_PAGE_COLORS } from "../lib/sidebar-icons";
@@ -15,8 +16,9 @@ import { TONES } from "./tone";
 const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
 // The minutes' summary card's own tokens load with the Knowledge page (#6563).
 const minutesCss = readFileSync(new URL("../modules/recording/minutes-overview.css", import.meta.url), "utf8");
+const markdownLinksCss = readFileSync(new URL("./markdown-links.css", import.meta.url), "utf8");
 const BACKGROUNDS = ["page", "canvas", "surface", "inset", "hover", "hover-2", "field"];
-const TEXT = ["ink", "ink-2", "ink-3", "accent-ink", "attention", "green", "orange", "red", "ai", "source-desktop"];
+const TEXT = ["ink", "ink-2", "ink-3", "accent-ink", "attention", "status-needs-ink", "green", "orange", "red", "ai", "source-desktop"];
 
 // A color laid over another (#rrggbbaa over #rrggbb), and `color-mix(in srgb, a (1 - p), b p)`, as the browser paints them.
 const channels = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
@@ -39,6 +41,22 @@ function tokens(scheme: "light" | "dark"): Record<string, string> {
   return Object.fromEntries([...block.matchAll(/--([\w-]+):\s*(#[0-9a-f]{3,8})\s*;/gi)].map((m) => [m[1], m[2]]));
 }
 
+it("marks quotes with a square accent rule on the page background", () => {
+  const quote = /\.prose-j blockquote\s*\{([^}]+)\}/.exec(css)![1];
+  expect(quote).toContain("border-left: 3px solid var(--accent)");
+  expect(quote).not.toMatch(/border-radius|background/);
+});
+
+it("scopes stronger dividers, code and table borders and tree thumbs to dark surfaces", () => {
+  expect(css).toMatch(/\.dark \[data-sidebar-column\]\s*\{[^}]*border-right-color: var\(--line-strong\)/);
+  expect(css).toMatch(/\.dark \[data-app-shell\][^{]*> main\s*\{[^}]*border-left-color: var\(--line-strong\)/);
+  expect(css).toContain("--tree-thumb: color-mix(in srgb, var(--ink-3) 78%, var(--canvas))");
+  expect(css).toMatch(/:where\(\.dark\) \.prose-j :is\(pre, \.code-block\)\s*\{[^}]*border: 1px solid var\(--line-strong\)/);
+  expect(css).toMatch(/:where\(\.dark\) \.prose-j table\s*\{[^}]*border: 1px solid var\(--line-strong\)/);
+  expect(css).toMatch(/:where\(\.dark\) \.prose-j th\s*\{[^}]*background: var\(--hover\);[^}]*color: var\(--ink\);/);
+  expect(css).toMatch(/\.code-block > pre\s*\{[^}]*border: 0;/);
+});
+
 describe("default palette contrast", () => {
   for (const scheme of ["light", "dark"] as const) {
     const t = tokens(scheme);
@@ -50,6 +68,22 @@ describe("default palette contrast", () => {
         return ratio < 4.5 ? `--${fg} on --${bg}: ${ratio.toFixed(2)}` : "";
       })).filter(Boolean);
       expect(short).toEqual([]);
+    });
+    it(`${scheme}: file links stay readable on the user's accent bubble`, () => {
+      const bubble = [...css.matchAll(/--user-bubble:\s*(#[0-9a-f]{6})/gi)][scheme === "light" ? 0 : 1][1];
+      const choices = [
+        { ink: t["accent-ink"], bubble },
+        ...ACCENT_PRESETS.map((preset) => {
+          const { accent, bubble: presetBubble } = PRESET_COLORS[preset];
+          const tokens = accentTokens(accent, presetBubble)[scheme];
+          const tint = mix(t.surface, tokens["--accent"], scheme === "light" ? 0.14 : 0.24);
+          return { ink: tokens["--accent-ink"], bubble: presetBubble?.[scheme] ?? tint };
+        }),
+      ];
+      expect(css).toContain(".bg-user-bubble a.path-link { color: color-mix(in srgb, var(--accent-ink) 75%, var(--ink)); }");
+      for (const choice of choices) {
+        expect(contrast(mix(choice.ink, t.ink, 0.25), choice.bubble), `${choice.ink} on ${choice.bubble}`).toBeGreaterThanOrEqual(4.5);
+      }
     });
     it(`${scheme}: semantic tints are pale while error and selection fills stay neutral`, () => {
       const expected = scheme === "light"
@@ -190,6 +224,25 @@ describe("default palette contrast", () => {
     it(`${scheme}: --ink-3 stays a step quieter than --ink-2`, () => {
       expect(contrast(t["ink-3"], t.surface)).toBeLessThan(contrast(t["ink-2"], t.surface));
     });
+    it(`${scheme}: WorkGroup 3-step hierarchy keeps final answer > nested step summary (--work-step-ink) > narration (--ink-3) at WCAG AA`, () => {
+      expect(css).toContain("--work-step-ink: color-mix(in srgb, var(--ink) 74%, var(--ink-2));");
+      expect(css).toContain("[data-work-detail] [data-answer] .prose-j { color: var(--ink-3); }");
+      expect(css).toContain("[data-work-detail] [data-answer] .prose-j code { color: var(--ink-2); }");
+      expect(css).toContain("[data-work-detail] [data-work-group]:not(:first-child) { margin-top: 0.375rem; }");
+      const workStepInk = mix(t.ink, t["ink-2"], 0.26);
+      for (const bg of BACKGROUNDS) {
+        expect(contrast(workStepInk, t[bg]), `--work-step-ink on --${bg}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+      }
+      for (const bg of ["page", "surface"] as const) {
+        const finalC = contrast(t.ink, t[bg]);
+        const stepC = contrast(workStepInk, t[bg]);
+        const codeC = contrast(t["ink-2"], t[bg]);
+        const narrationC = contrast(t["ink-3"], t[bg]);
+        expect(finalC, `final > step on --${bg}`).toBeGreaterThan(stepC);
+        expect(stepC, `step > narration code on --${bg}`).toBeGreaterThan(codeC);
+        expect(codeC, `narration code > narration on --${bg}`).toBeGreaterThan(narrationC);
+      }
+    });
     it(`${scheme}: shell/sidebar --canvas sits deeper than main card --page and elevated --surface (#14696)`, () => {
       // Lower luminance than --page in both schemes: darker neutral shell in light, deeper charcoal backdrop in dark.
       const lum = (hex: string) => {
@@ -204,7 +257,23 @@ describe("default palette contrast", () => {
   }
 });
 
+// How far a pending comment's fill stands from the page (luminance contrast), in every tone and theme color (#28581).
+// Chosen thresholds, not derived ones: the worst cases measure 1.18 (light) and 1.98 (dark), so there is little room.
+// A different fill is designed together with its text color (styles.css, --comment-pending).
+const PENDING_APART = { light: 1.15, dark: 1.9 };
+
 // Tones (#19395, src/ui/tone.ts): five neutral palettes for each scheme, each held to the default palette's floors.
+it("keeps the softer default control blue distinct on tinted surfaces and the dark check readable", () => {
+  const { light, dark, tones } = pageTokens(css);
+  expect(light.accent).toBe("#0285ff");
+  for (const tone of ["paper", "warm", "forest", "lavender"]) {
+    const palette = tones.light[tone];
+    expect(palette.accent).toBe("#356da3");
+    for (const bg of BACKGROUNDS) expect(contrast(palette.accent, palette[bg]), tone + bg).toBeGreaterThanOrEqual(4);
+  }
+  expect(contrast(dark.accent, light.ink)).toBeGreaterThanOrEqual(6.5);
+});
+
 const VARIANTS = (["light", "dark"] as const).flatMap((scheme) => TONES.map((tone) => [scheme, tone] as const));
 describe.each(VARIANTS)("%s %s tone contrast", (scheme, tone) => {
   const all = pageTokens(css);
@@ -213,6 +282,130 @@ describe.each(VARIANTS)("%s %s tone contrast", (scheme, tone) => {
   const t: Record<string, string> = { "neutral-bubble": neutralBubble, ...all[scheme], ...overrides };
   // A light tooltip stays the dark default one, so it is checked only against its own text.
   const backgrounds = [...BACKGROUNDS, "stripe-bg", "accent-tint", "red-tint", "neutral-bubble", ...(scheme === "dark" ? ["tooltip-bg"] : [])];
+
+  it("keeps sidebar marks and disclosure arrows at 3:1 and small foregrounds at AA", () => {
+    const status = css.split(`[data-terminal-scheme="${scheme}"],`).map((block) => block.split("}")[0]).find((block) => block.includes("--status-idle:"));
+    const light = scheme === "light";
+    const idle = light ? mix(t.canvas, t["ink-3"], 0.78) : t["ink-3"];
+    expect(status).toContain(light ? "--status-idle: color-mix(in srgb, var(--ink-3) 78%, var(--canvas))" : "--status-idle: var(--ink-3)");
+    const unread = light ? "#218653" : t.green;
+    const arc = light ? "#bf600e" : t.orange;
+    expect(status).toContain(`--status-unread: ${light ? unread : "var(--green)"};`);
+    expect(status).toContain(`--status-arc: ${light ? arc : "var(--status-working)"};`);
+    for (const [role, color] of Object.entries({ idle, unread, arc, chevron: mix(t.canvas, t["ink-3"], 0.8) })) {
+      expect(contrast(color, t.canvas), role).toBeGreaterThanOrEqual(3);
+    }
+    expect(contrast(t["ink-2"], t.field), "count").toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+    expect(contrast(t["accent-ink"], t.inset), "file disclosure").toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+  });
+
+  if (scheme === "dark") {
+    it("separates the sidebar and keeps the tree thumb visible on the canvas", () => {
+      expect(contrast(t["line-strong"], t.page)).toBeGreaterThan(contrast(t.line, t.page));
+      expect(contrast(mix(t["ink-3"], t.canvas, 0.22), t.canvas)).toBeGreaterThanOrEqual(3);
+    });
+  }
+
+  it("keeps selected quote text legible and distinct from the quote background", () => {
+    const selection = (/\.prose-j :is\(blockquote, blockquote \*\)::selection\s*\{([^}]+)\}/.exec(css)
+      ?? /::selection\s*\{([^}]+)\}/.exec(css))![1];
+    const fill = /background(?:-color)?:\s*var\(--([\w-]+)\)/.exec(selection)![1];
+    const ink = /(?:^|;)\s*color:\s*var\(--([\w-]+)\)/.exec(selection)?.[1] ?? "ink-2";
+    const accents: Record<string, string>[] = [t, ...ACCENT_PRESETS.map((preset) => {
+      const roles = accentTokens(PRESET_COLORS[preset].accent, undefined, { [scheme]: tone })[scheme];
+      return { ...t, accent: roles["--accent"], "accent-ink": roles["--accent-ink"] };
+    })];
+    for (const colors of accents) {
+      expect(contrast(colors[fill], t.page), "selection against the quote").toBeGreaterThanOrEqual(MIN_ROLE_CONTRAST);
+      expect(contrast(colors[ink], colors[fill]), "selected text against the selection").toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+    }
+  });
+
+  it("keeps words readable when selected, pending a comment, commented or flashing, alone and under the live selection, and sets pending words apart from the page", () => {
+    // Highlights paint over the words and the selection over them; a layer without a text color shows the one below it
+    // (CSS Pseudo-Elements 4, highlight painting), so the selection on a pending comment shows the comment's text color.
+    const rule = (selector: string) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const body = new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]+)\\}`).exec(css)?.[1];
+      expect(body, selector).toBeTruthy();
+      return { fill: /background(?:-color)?:\s*([^;]+)/.exec(body!)![1].trim(), ink: /(?:^|;)\s*color:\s*var\(--([\w-]+)\)/.exec(body!)?.[1] };
+    };
+    // Selecting words where they can be commented on is the pending comment; a quote keeps its own selection colors,
+    // and the pending comment follows them there.
+    const transcript = (pseudo: string) => (pseudo === "::selection" ? `:is([data-chat-scroll], [data-pinned-message-body]) ${pseudo}` : pseudo);
+    const quoted = (pseudo: string) => `.prose-j :is(blockquote, blockquote *)${pseudo}`;
+    const contexts = [
+      // Outside the chat the page-wide selection applies over every text color (links and status colors included).
+      { name: "page", fill: "page", words: TEXT, own: (pseudo: string) => pseudo },
+      { name: "reply", fill: "page", words: ["ink"], own: transcript },
+      ...(["hover", "hover-2"] as const).map((fill) => ({ name: `linked code on --${fill}`, words: ["ink"], fill, own: transcript })),
+      { name: "quote", fill: "page", words: ["ink-2"], own: (pseudo: string) => (css.includes(`${quoted(pseudo)} {`) ? quoted(pseudo) : pseudo) },
+    ];
+    const states = [
+      { name: "pending", pseudo: "::highlight(persona-comment-draft)", underSelection: true },
+      { name: "commented", pseudo: "::highlight(persona-comment)", underSelection: true },
+      // A jump clears a selection lying on the words it flashes (lib/comment-highlights.ts clearSelectionOver).
+      { name: "flashing", pseudo: "::highlight(persona-comment-flash)", underSelection: false },
+    ];
+    const accents: Record<string, string>[] = [t, ...ACCENT_PRESETS.map((preset) => {
+      const roles = accentTokens(PRESET_COLORS[preset].accent, undefined, { [scheme]: tone })[scheme];
+      const tint = /^color-mix\(in srgb, (#[0-9a-f]{6}) (\d+)%, var\(--surface\)\)$/i.exec(roles["--accent-tint"]);
+      expect(tint, roles["--accent-tint"]).toBeTruthy();
+      return { ...t, accent: roles["--accent"], "accent-ink": roles["--accent-ink"], "accent-tint": mix(t.surface, tint![1], Number(tint![2]) / 100) };
+    })];
+    // A token this stylesheet defines for the scheme in a later one-line block (`:root { --x: … }`, `.dark { --x: … }`).
+    const defined = (name: string) => {
+      const block = scheme === "dark" ? /(?:^|\n)\.dark \{ --NAME: ([^;]+); \}/ : /(?:^|\n):root \{ --NAME: ([^;]+); \}/;
+      return new RegExp(block.source.replace("NAME", name)).exec(css)?.[1];
+    };
+    const resolve = (colors: Record<string, string>, value: string, below: string): string => {
+      const share = /^color-mix\(in srgb, var\(--([\w-]+)\) (\d+)%, (transparent|var\(--[\w-]+\))\)$/.exec(value);
+      if (share) return mix(share[3] === "transparent" ? below : resolve(colors, share[3], below), resolve(colors, `var(--${share[1]})`, below), Number(share[2]) / 100);
+      const token = /^var\(--([\w-]+)\)$/.exec(value);
+      expect(token, value).toBeTruthy();
+      const own = defined(token![1]);
+      return own ? resolve(colors, own, below) : colors[token![1]];
+    };
+    const paint = (colors: Record<string, string>, below: { fill: string; ink: string }, layer: { fill: string; ink?: string }) => {
+      const fill = resolve(colors, layer.fill, below.fill);
+      expect(fill, layer.fill).toMatch(/^#[0-9a-f]{6}$/i);
+      return { fill, ink: layer.ink ? colors[layer.ink] : below.ink };
+    };
+    for (const colors of accents) {
+      for (const context of contexts) for (const role of context.words) {
+        const words = { fill: t[context.fill], ink: colors[role] };
+        const selection = rule(context.own("::selection"));
+        const painted = [{ state: "selected", ...paint(colors, words, selection) }];
+        for (const state of states) {
+          const lit = paint(colors, words, rule(context.own(state.pseudo)));
+          painted.push({ state: state.name, ...lit });
+          if (state.underSelection) painted.push({ state: `${state.name}, selected`, ...paint(colors, lit, selection) });
+        }
+        for (const { state, fill, ink } of painted) {
+          expect(contrast(ink, fill), `${context.name}: --${role} ${state} (accent ${colors.accent})`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+        }
+      }
+      // The words a comment is for stand apart from the page around them at a glance, on a phone too (#28581): the
+      // light fill once nearly matched a gray page (1.03:1), the dark one read as faint (1.24:1).
+      const pending = paint(colors, { fill: t.page, ink: t.ink }, rule("::highlight(persona-comment-draft)")).fill;
+      expect(contrast(pending, t.page), `pending fill against the page (accent ${colors.accent})`).toBeGreaterThanOrEqual(PENDING_APART[scheme]);
+      // The page-wide selection takes the same fill in light themes (#28659); dark ones keep --accent-tint.
+      if (scheme === "light") {
+        const selected = paint(colors, { fill: t.page, ink: t.ink }, rule("::selection")).fill;
+        expect(contrast(selected, t.page), `page-wide selection against the page (accent ${colors.accent})`).toBeGreaterThanOrEqual(PENDING_APART.light);
+      }
+    }
+  });
+
+  it("keeps linked code readable on the tone's fills at rest and on hover or focus", () => {
+    // Code ink and the two fills all use neutral tokens, independent of the selected accent.
+    expect(markdownLinksCss).toContain("color: var(--ink);");
+    expect(t.hover).not.toBe(t["hover-2"]);
+    for (const fill of ["hover", "hover-2"]) {
+      expect(markdownLinksCss).toContain(`background-color: var(--${fill});`);
+      expect(contrast(t.ink, t[fill]), `code on --${fill}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+    }
+  });
 
   it("defines the neutral palette and keeps every text role at 4.5:1 on each neutral fill", () => {
     if (tone !== "default") {
@@ -230,6 +423,12 @@ describe.each(VARIANTS)("%s %s tone contrast", (scheme, tone) => {
     expect(t["red-tint"]).toBe(t.inset);
     expect(t["accent-tint"]).toBe(t["hover-2"]);
     expect(contrast(t["ink-2"], t.surface)).toBeGreaterThan(contrast(t["ink-3"], t.surface));
+    const workStepInk = mix(t.ink, t["ink-2"], 0.26);
+    for (const bg of backgrounds) {
+      expect(contrast(workStepInk, t[bg]), `--work-step-ink on --${bg}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+    }
+    expect(contrast(t.ink, t.page)).toBeGreaterThan(contrast(workStepInk, t.page));
+    expect(contrast(workStepInk, t.page)).toBeGreaterThan(contrast(t["ink-3"], t.page));
   });
 
   it("keeps the shell deeper than the main card and the card below raised surfaces", () => {
@@ -243,6 +442,35 @@ describe.each(VARIANTS)("%s %s tone contrast", (scheme, tone) => {
   it("keeps semantic text readable on its own composited tint", () => {
     for (const role of ["green", "orange", "ai"]) {
       expect(contrast(t[role], over(t[`${role}-tint`], t.surface)), `--${role} on --${role}-tint`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+    }
+  });
+
+  it("keeps ANSI, syntax highlight, thinking and diff foregrounds at AA on every neutral fill", () => {
+    const schemeBlock = (needle: string) =>
+      css.split(`[data-terminal-scheme="${scheme}"],`).map((block) => block.split("}")[0]).find((block) => block.includes(needle)) ?? "";
+    const termBlock = schemeBlock("--term-magenta:");
+    const traceBlock = schemeBlock("--thinking-ink:");
+    const hexOf = (block: string, name: string) => new RegExp(`--${name}:\\s*(#[0-9a-f]{6})\\b`, "i").exec(block)?.[1] ?? "";
+    const termMagenta = hexOf(termBlock, "term-magenta");
+    const termCyan = hexOf(termBlock, "term-cyan");
+    const diffAdd = hexOf(traceBlock, "diff-add-fg");
+    const diffDel = hexOf(traceBlock, "diff-del-fg");
+    expect(traceBlock).toContain("--thinking-ink: var(--ink-3);");
+    expect(traceBlock).toContain("--tool-ink: var(--ink-2);");
+    expect(traceBlock).toContain("--tool-hover: var(--hover);");
+    for (const bg of backgrounds) {
+      expect(contrast(termMagenta, t[bg]), `--term-magenta on --${bg}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+      expect(contrast(termCyan, t[bg]), `--term-cyan on --${bg}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+      expect(contrast(diffAdd, t[bg]), `--diff-add-fg on --${bg}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+      expect(contrast(diffDel, t[bg]), `--diff-del-fg on --${bg}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+      // Chromatic ANSI dim mixes 72% foreground with 28% --ink-3 so dimmed output stays >= 4.5:1.
+      for (const fg of [t.red, t.green, t.orange, t["accent-ink"], termMagenta, termCyan]) {
+        expect(contrast(mix(fg, t["ink-3"], 0.28), t[bg]), `dim ${fg} on --${bg}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+      }
+    }
+    if (scheme === "dark") {
+      expect(contrast(t.ink, t.hover), "dark table header ink on --hover").toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+      expect(contrast(t.hover, t.page), "dark table header separates from --page").toBeGreaterThan(contrast(t.inset, t.page));
     }
   });
 

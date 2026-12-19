@@ -7,10 +7,36 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { api, enc } from "./api";
 import { onHubEvent } from "./store";
 
-export type PathKind = "file" | "dir" | "denied" | "missing";
+export type PathKind = "file" | "dir" | "denied" | "missing" | "device" | "other";
 export type PathStat = { kind: PathKind; size?: number };
 
-const LIFETIME: Record<PathKind | "none", number> = { file: 30 * 60e3, dir: 30 * 60e3, denied: 30 * 60e3, missing: 2 * 60e3, none: 60e3 };
+/** Device namespaces are not files the panel can open: `/dev/vda1` is a block device, and turning it into a chip
+ *  labelled with its basename ("vda1") rewrites the text and opens nothing useful (UX review D8). Newer nodes report
+ *  kind "device"; the prefix guard also covers an older node that still classifies a device as "file" during a
+ *  rolling upgrade, and Windows device paths (`\\.\PhysicalDrive0`). */
+export function isDeviceNamespacePath(path: string): boolean {
+  return path === "/dev" || path.startsWith("/dev/") || /^\\\\[.?]\\/.test(path);
+}
+
+/** `/dev/shm` is the tmpfs shared-memory mount: ordinary files there (e.g. `/dev/shm/out.log`) are real
+ *  files even though the path is under `/dev`. Device nodes are reported as kind "device" and rejected by
+ *  `isLinkable` before this fallback; the prefix guard stays for device namespaces such as `/dev/vda1`
+ *  misreported as `file` by an older node (review round 2, finding 4). */
+export function isDevShmPath(path: string): boolean {
+  return path === "/dev/shm" || path.startsWith("/dev/shm/");
+}
+
+/** The link gate the message renderers use: a path the machine reports as a file, folder or kept-from-owner folder,
+ *  and not a device node misreported as a file by an older node. Directories under `/dev` (e.g. `/dev`, `/dev/shm`)
+ *  and regular files under the `/dev/shm` tmpfs stay linkable; the prefix fallback applies to the rest of `/dev`. */
+export function canLinkPath(path: string, stat: PathStat | undefined): boolean {
+  if (!isLinkable(stat)) return false;
+  if (stat?.kind === "dir") return true;
+  if (isDevShmPath(path)) return true;
+  return !isDeviceNamespacePath(path);
+}
+
+const LIFETIME: Record<PathKind | "none", number> = { file: 30 * 60e3, dir: 30 * 60e3, denied: 30 * 60e3, device: 30 * 60e3, other: 30 * 60e3, missing: 2 * 60e3, none: 60e3 };
 const BATCH = 200; // the node answers at most this many at a time (maxStatPaths)
 const WAIT = 60; // ms: rows that show together are asked about together
 const CAP = 5000; // answers kept; past it, expired ones are dropped, then the oldest
@@ -126,7 +152,7 @@ function subscribe(l: () => void) {
 
 /**
  * The linkable ones of `paths` on mid (relative ones in cwd), asking about them; re-renders when answers come.
- * Returns a stable string key too (the linkable paths joined), for memoizing what is drawn from them.
+ * Returns a stable string key too (the linkable paths and kinds), for memoizing what is drawn from them.
  */
 export function usePathLinks(mid: string | undefined, cwd: string | undefined, paths: string[]): { linkable: (path: string) => boolean; key: string; stat: (path: string) => PathStat | undefined } {
   const v = useSyncExternalStore(subscribe, () => version, () => version);
@@ -136,8 +162,8 @@ export function usePathLinks(mid: string | undefined, cwd: string | undefined, p
   }, [mid, cwd, joined, v]);
   return useMemo(() => {
     const stat = (p: string) => (mid ? pathStat(mid, cwd ?? "", p) : undefined);
-    const yes = new Set(joined ? joined.split("\n").filter((p) => isLinkable(stat(p))) : []);
-    return { linkable: (p: string) => yes.has(p), key: [...yes].join("\n"), stat };
+    const yes = new Set(joined ? joined.split("\n").filter((p) => canLinkPath(p, stat(p))) : []);
+    return { linkable: (p: string) => yes.has(p), key: [...yes].map((p) => `${stat(p)?.kind}:${p}`).join("\n"), stat };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mid, cwd, joined, v]); // v: answers came
 }

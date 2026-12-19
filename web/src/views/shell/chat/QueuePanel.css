@@ -1,0 +1,19 @@
+/* Leave room for the action's shadow and 44 px touch-hit area even in a clipped card or compact disclosure. */
+[data-queue-relayed-group] > :has(> [data-queue-deliver-now]) {
+  padding-inline-end: calc(var(--spacing) * 2);
+}
+
+@media (pointer: coarse) {
+  [data-queue-relayed-group] > :has(> [data-queue-deliver-now]) {
+    min-height: calc(var(--spacing) * 11);
+  }
+
+  /* In the full card, leave room for the existing 44 px touch-hit outsets between rows and actions. */
+  [data-composer-top="collapsible"] :is([data-queue-row], [data-queue-relayed-summary], [data-queue-fold]) {
+    min-height: calc(var(--spacing) * 11);
+  }
+
+  [data-composer-top="collapsible"] :is([data-queue-actions], [data-queue-actions] > div) {
+    column-gap: calc(var(--spacing) * 5);
+  }
+}

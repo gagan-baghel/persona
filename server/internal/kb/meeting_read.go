@@ -98,3 +98,35 @@ func metaWithMeeting(raw []byte, m *Meeting) []byte {
 	}
 	return out
 }
+
+func meetingNoDigits(s string) string {
+	var b []byte
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			b = append(b, s[i])
+		}
+	}
+	return string(b)
+}
+
+// RecordingMeetingNoMatch compares recording id's server-internal capture meeting number against want (digits only).
+// It reports whether the stored capture number matches want, or conflicts with a different stored capture number,
+// without exposing the stored meeting number to callers.
+func (s *Store) RecordingMeetingNoMatch(id, want string) (matched, conflict bool) {
+	want = meetingNoDigits(want)
+	if want == "" {
+		return false, false
+	}
+	m, err := s.readMeeting(id)
+	if err != nil || m == nil || m.Capture == nil {
+		return false, false
+	}
+	got := meetingNoDigits(m.Capture.MeetingNo)
+	if got == "" {
+		return false, false
+	}
+	if got == want {
+		return true, false
+	}
+	return false, true
+}

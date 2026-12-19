@@ -13,6 +13,7 @@ import {
   MAX_PANEL_HISTORY,
   openPanel,
   popPanel,
+  takeVideoPlayback,
   togglePanel,
   usePanelCanGoBack,
   type Panel,
@@ -68,6 +69,20 @@ describe("side panel navigation stack", () => {
     closePanel();
     aside.remove();
     outsideBtn.remove();
+  });
+
+  it("keeps playback tied to a single file click and discards it when navigating away", () => {
+    const movie = { kind: "file", mid: "m", path: "/w/movie.mp4" } as const;
+    openPanel(movie, { playVideo: true });
+    expect(takeVideoPlayback(movie, "other", movie.path)).toBe(false);
+    expect(takeVideoPlayback(movie, movie.mid, "/w/other.mp4")).toBe(false);
+    expect(takeVideoPlayback({ ...movie }, movie.mid, movie.path)).toBe(false);
+    openPanel(taskA, { push: true });
+    expect(popPanel()).toBe(true);
+    expect(takeVideoPlayback(movie, movie.mid, movie.path)).toBe(false);
+    openPanel(movie, { playVideo: true });
+    expect(takeVideoPlayback(movie, movie.mid, movie.path)).toBe(true);
+    expect(takeVideoPlayback(movie, movie.mid, movie.path)).toBe(false);
   });
 
   it("pushes previous panel when opened by a click inside [data-side-panel], even without moving focus", () => {
@@ -381,5 +396,21 @@ describe("side panel navigation stack", () => {
     togglePanel({ kind: "usage" });
     expect(getPanel()).toEqual({ kind: "usage" });
     expect(getPanelHistory()).toEqual([]);
+  });
+
+  it("toggles a message reading panel by id and switches when another message id is requested (#25420)", () => {
+    const msgA: Panel = { kind: "message", mid: "m1", sid: "s1", id: "a1#0", text: "First" };
+    const msgB: Panel = { kind: "message", mid: "m1", sid: "s1", id: "a2#0", text: "Second" };
+
+    togglePanel(msgA);
+    expect(getPanel()).toEqual(msgA);
+
+    // Toggling a different message in the same conversation switches in place instead of closing.
+    togglePanel(msgB);
+    expect(getPanel()).toEqual(msgB);
+
+    // Toggling the same message id again closes the panel.
+    togglePanel(msgB);
+    expect(getPanel()).toBeNull();
   });
 });

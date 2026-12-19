@@ -11,8 +11,22 @@
 # UNIVERSAL=1 builds for Apple silicon and Intel together. `verify-screen` and `verify-input` check that Persona Screen
 # and Persona Input build to the same bits from two clean copies at different paths (no bundle id needed).
 set -euo pipefail
+MAC_LINK_ARGS=("$@")
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
+_CLEANUP_DIRS=()
+_cleanup_dirs() {
+  local d
+  for d in ${_CLEANUP_DIRS[@]+"${_CLEANUP_DIRS[@]}"}; do
+    [ -n "$d" ] && rm -rf "$d"
+  done
+}
+_register_cleanup() {
+  _CLEANUP_DIRS+=("$1")
+  trap _cleanup_dirs EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
 link_id() {
   ID=${PERSONA_LINK_BUNDLE_ID:-$(python3 scripts/persona_config.py get mac.link_bundle_id 2>/dev/null || true)}
   if [ -z "$ID" ]; then
@@ -53,11 +67,12 @@ sources_key() {
 }
 # swift_build_helper <package dir> <scratch dir> <product> <archs…>: builds it and prints its executable's path.
 swift_build_helper() {
-  local pkg=$1 scratch=$2 product=$3 flags=()
+  local pkg=$1 scratch=$2 product=$3 bin_dir flags=()
   shift 3
   for a in "$@"; do flags+=(--arch "$a"); done
-  xcrun swift build -c release --package-path "$pkg" --scratch-path "$scratch" --product "$product" "${flags[@]}" >&2
-  echo "$(xcrun swift build -c release --package-path "$pkg" --scratch-path "$scratch" --product "$product" "${flags[@]}" --show-bin-path)/$product"
+  xcrun swift build -c release --package-path "$pkg" --scratch-path "$scratch" --product "$product" "${flags[@]}" >&2 || return 1
+  bin_dir=$(xcrun swift build -c release --package-path "$pkg" --scratch-path "$scratch" --product "$product" "${flags[@]}" --show-bin-path) || return 1
+  echo "$bin_dir/$product"
 }
 # cached_helper <cache> <key> <package dir> <product> <archs…>: prints the kept executable, building it first if the key
 # is new.
@@ -66,13 +81,16 @@ cached_helper() {
   shift 4
   dir="$cache/$key"
   if [ ! -x "$dir/$product" ]; then
-    scratch=$(mktemp -d "${TMPDIR:-/tmp}/$product.XXXXXX")
-    bin=$(swift_build_helper "$pkg" "$scratch" "$product" "$@")
-    mkdir -p "$cache"
-    rm -rf "$dir.part"
-    mkdir "$dir.part"
-    cp "$bin" "$dir.part/$product"
-    mv "$dir.part" "$dir"
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/$product.XXXXXX") || return 1
+    if ! bin=$(swift_build_helper "$pkg" "$scratch" "$product" "$@"); then
+      rm -rf "$scratch"
+      return 1
+    fi
+    if ! { mkdir -p "$cache" && rm -rf "$dir.part" && mkdir "$dir.part" &&
+           cp "$bin" "$dir.part/$product" && rm -rf "$dir" && mv "$dir.part" "$dir"; }; then
+      rm -rf "$dir.part" "$scratch"
+      return 1
+    fi
     rm -rf "$scratch"
   fi
   echo "$dir/$product"
@@ -83,7 +101,32 @@ input_binary() { cached_helper "$INPUT_CACHE" "$(sources_key "$*" "${INPUT_SOURC
 # ad hoc, without one.
 signing_identity() {
   local id=${PERSONA_LINK_SIGNING_IDENTITY:-$(python3 scripts/persona_config.py get mac.link_signing_identity 2>/dev/null || true)}
-  echo "${id:--}"
+  if [ -z "$id" ] && [ "${1:-}" = install ]; then
+    python3 server/internal/update/macsign.py identity "/Applications/Persona Link.app" "${PERSONA_HOME:-$HOME/.persona}"
+  else
+    echo "${id:--}"
+  fi
+}
+# local_sign <codesign arguments…>: codesign for this Mac's own build, its message as it is. A certificate's key is in the
+# login keychain, which only the Mac's graphical login session reaches: from SSH, or a terminal started outside that
+# session, codesign fails with errSecInternalComponent even with the keychain unlocked (#29818), so then it says where to
+# run the same command. The failure stays a failure.
+local_sign() {
+  local said rc=0
+  said=$(codesign "$@" 2>&1) || rc=$?
+  [ -z "$said" ] || printf '%s\n' "$said" >&2
+  if [ "$rc" -ne 0 ] && [[ "$said" == *errSecInternalComponent* ]]; then
+    {
+      echo "mac-link.sh: codesign could not use the signing key: this session cannot reach the login keychain."
+      echo "Unlocking the keychain does not help: SSH sessions, and terminals started outside the Mac's graphical login"
+      echo "session, never reach it. Run the same command in Terminal.app on the Mac's own screen (the graphical login"
+      echo "session), or from a session of the Persona node on this Mac (docs/operations/persona-link-install.md):"
+      printf '  cd %q && ./scripts/app/mac-link.sh' "$ROOT"
+      [ ${#MAC_LINK_ARGS[@]} -eq 0 ] || printf ' %q' "${MAC_LINK_ARGS[@]}"
+      echo
+    } >&2
+  fi
+  return "$rc"
 }
 # helper_bundle <bundle> <executable> <product> <Info.plist template> <placeholder> <bundle id> <identity>
 helper_bundle() {
@@ -96,7 +139,7 @@ helper_bundle() {
     codesign "${sign_args[@]}" "$1"
   else
     # No timestamp: the signature is for this Mac's permissions, not a distribution, and a local build needs no network.
-    codesign --force --sign "$7" --timestamp=none "$1"
+    local_sign --force --sign "$7" --timestamp=none "$1"
   fi
 }
 screen_bundle() { helper_bundle "$1" "$2" PersonaScreen "$PKG/PersonaScreen-Info.plist" __SCREEN_BUNDLE_ID__ "$3" "${4:--}"; }
@@ -110,6 +153,7 @@ verify_helper() {
     input) name="Persona Input"; product=PersonaInput; pkg=apple/PersonaLink/Input; sources=("${INPUT_SOURCES[@]}") ;;
   esac
   work=$(mktemp -d "${TMPDIR:-/tmp}/$product-verify.XXXXXX")
+  _register_cleanup "$work"
   arch=$(uname -m)
   for copy in first "second copy"; do
     local root="$work/$copy/repo" path bin
@@ -277,7 +321,7 @@ build() {
     nodes+=("$OUT/persona-node-$a")
   done
   local identity screen="$APP/Contents/Helpers/Persona Screen.app" input="$APP/Contents/Helpers/Persona Input.app"
-  identity=$(signing_identity)
+  identity=$(signing_identity "${1:-}")
   if [ "${PERSONA_LINK_RELEASE_SIGNING:-0}" = 1 ] && { [ -z "$identity" ] || [ "$identity" = "-" ]; }; then
     echo "Persona Link release signing requires PERSONA_LINK_SIGNING_IDENTITY" >&2
     exit 2
@@ -287,8 +331,11 @@ build() {
   mkdir -p "$APP/Contents/Helpers"
   lipo -create "${helpers[@]}" -output "$APP/Contents/Helpers/persona-link"
   lipo -create "${nodes[@]}" -output "$APP/Contents/Helpers/persona-node"
-  screen_bundle "$screen" "$(screen_binary "${archs[@]}")" "$ID.screen" "$identity"
-  input_bundle "$input" "$(input_binary "${archs[@]}")" "$ID.input" "$identity"
+  local screen_bin input_bin
+  screen_bin=$(screen_binary "${archs[@]}")
+  input_bin=$(input_binary "${archs[@]}")
+  screen_bundle "$screen" "$screen_bin" "$ID.screen" "$identity"
+  input_bundle "$input" "$input_bin" "$ID.input" "$identity"
   mkdir -p "$APP/Contents/Library/LaunchAgents"
   for plist in com.persona.node.agent.plist com.persona.link.agent.plist; do
     sed "s/__BUNDLE_ID__/$ID/g" "$APP_PKG/LaunchAgents/$plist" > "$APP/Contents/Library/LaunchAgents/$plist"
@@ -296,11 +343,11 @@ build() {
   if [ "${PERSONA_LINK_RELEASE_SIGNING:-0}" = 1 ]; then
     sign_release_bundle "$identity" "$screen" "$input"
   else
-    # Ad-hoc signatures keep local development self-contained; production signing is a separate authorized step.
-    codesign --force --sign - --identifier "$ID.helper" "$APP/Contents/Helpers/persona-link"
-    codesign --force --sign - --identifier "$ID.persona-node" "$APP/Contents/Helpers/persona-node"
+    # The app and both service programs carry the same local identity as the permission-bearing helpers.
+    local_sign --force --sign "$identity" --timestamp=none --identifier "$ID.helper" "$APP/Contents/Helpers/persona-link"
+    local_sign --force --sign "$identity" --timestamp=none --identifier "$ID.persona-node" "$APP/Contents/Helpers/persona-node"
     # The App last, sealing the helpers as they are (no --deep: Persona Screen's and Persona Input's own signatures stay).
-    codesign --force --sign - --identifier "$ID" "$APP"
+    local_sign --force --sign "$identity" --timestamp=none --identifier "$ID" "$APP"
   fi
   codesign --verify --strict "$APP/Contents/Helpers/persona-link" "$APP/Contents/Helpers/persona-node" "$screen" "$input" "$APP"
   echo "built $APP ($ID, persona-link $version)"
@@ -327,7 +374,7 @@ release_bundle() {
   out_dir="$(cd "$out_dir" && pwd)"
   local work key_file dmg_stage zip_name zip_path dmg_path notarize_zip
   work=$(mktemp -d "${TMPDIR:-/tmp}/persona-link-release.XXXXXX")
-  trap 'rm -rf "${work:-}"' RETURN
+  _register_cleanup "$work"
 
   if [ -n "${APPLE_API_KEY_PATH:-}" ]; then
     key_file="$APPLE_API_KEY_PATH"
@@ -384,6 +431,7 @@ release_bundle() {
 install_bridge() {
   local out
   out=$(mktemp -d)
+  _register_cleanup "$out"
   local plat
   plat="darwin/$(uname -m | sed 's/x86_64/amd64/')"
   local said
@@ -405,10 +453,9 @@ case "${1:-build}" in
     [ -n "${2:-}" ] || { echo "usage: $0 release <out-dir>" >&2; exit 2; }
     release_bundle "$2" ;;
   install)
-    build
+    build install
+    python3 scripts/app/install_mac_link.py "$APP" "/Applications/Persona Link.app"
     pkill -x PersonaLink 2>/dev/null && sleep 1 || true
-    rm -rf "/Applications/Persona Link.app"
-    ditto "$APP" "/Applications/Persona Link.app"
     # The helpers have stable paths for the node's Persona Screen lookup. launchd owns the connector and its login
     # startup; the menu bar App only shows and pairs it, and starts at login when its menu says so.
     "/Applications/Persona Link.app/Contents/Helpers/persona-link" install --node-bin "/Applications/Persona Link.app/Contents/Helpers/persona-node"

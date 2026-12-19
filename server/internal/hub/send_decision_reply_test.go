@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -23,13 +24,16 @@ func TestAgentSendTellsManagerTheOwnerSpoke(t *testing.T) {
 		text     string
 		source   string
 		terminal bool
+		sender   assistantwire.UserSpokeSender
 	}{
-		{"owner app", &principal{ID: "device-1", Role: roleFull}, "B", assistantwire.OwnerInputApp, false},
-		{"owner terminal", &principal{ID: "device-2", Role: roleFull}, "B", assistantwire.OwnerInputTerminal, true},
-		{"hub token", &principal{Role: roleFull}, "", "", false},
-		{"extension", &principal{ID: "extension-1", Role: roleExtension, Extension: "helper"}, "", "", false},
-		{"link", &principal{ID: "link-1", Role: roleLink, Machine: "box"}, "", "", false},
-		{"no credential", nil, "", "", false},
+		{"owner app", &principal{ID: "device-1", Role: roleFull}, "B", assistantwire.OwnerInputApp, false, assistantwire.UserSpokeSenderPerson},
+		// Any full device opens the Agent-message route, so its send names the route, never the owner (#22055).
+		{"agent-message route", &principal{ID: "device-2", Role: roleFull}, "B", assistantwire.InputAgentMessage, true, assistantwire.UserSpokeSenderOther},
+		{"hub token", &principal{Role: roleFull}, "", "", false, assistantwire.UserSpokeSenderOther},
+		{"extension", &principal{ID: "extension-1", Role: roleExtension, Extension: "helper", Scopes: []string{extwire.ScopeAgentsControl}}, "", "", false, assistantwire.UserSpokeSenderOther},
+		{"scoped token", &principal{ID: "scoped-1", Role: roleScoped, Scopes: []string{extwire.ScopeAgentsControl}}, "", "", false, assistantwire.UserSpokeSenderOther},
+		{"link", &principal{ID: "link-1", Role: roleLink, Machine: "box"}, "", "", false, assistantwire.UserSpokeSenderOther},
+		{"no credential", nil, "", "", false, assistantwire.UserSpokeSenderOther},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newTestHub(t)
@@ -71,21 +75,26 @@ func TestAgentSendTellsManagerTheOwnerSpoke(t *testing.T) {
 			manager.mu.Unlock()
 			rec := httptest.NewRecorder()
 			body := `{"text":"B","human":true,"client_msg_id":"decision-reply-1"}`
+			path := sendPath
 			if tc.terminal {
 				body = `{"text":"B","hold_when_away":false,"client_msg_id":"terminal-reply-1"}`
+				path = "/api/v1/sessions/box/s1/agent-messages"
 			}
-			r := httptest.NewRequest(http.MethodPost, sendPath, strings.NewReader(body))
+			r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 			if tc.who != nil {
 				r = r.WithContext(context.WithValue(r.Context(), principalKey{}, *tc.who))
 			}
-			if tc.terminal {
-				r = r.WithContext(context.WithValue(r.Context(), terminalAgentSendKey{}, true))
-			}
+			r.SetPathValue("mid", "box")
 			r.SetPathValue("sid", "s1")
+			var send http.HandlerFunc = func(w http.ResponseWriter, r *http.Request) { h.sendMessage(w, r, m) }
+			if tc.terminal {
+				r.Header.Set("X-Persona-Op-Id", "12345678-90ab-4cde-8fab-1234567890ab")
+				send = h.withTerminalAgentTarget(send)
+			}
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				h.sendMessage(rec, r, m)
+				send(rec, r)
 			}()
 			timer := time.NewTimer(2 * time.Second)
 			defer timer.Stop()
@@ -99,6 +108,9 @@ func TestAgentSendTellsManagerTheOwnerSpoke(t *testing.T) {
 				}
 				if got.Source != tc.source || got.At.IsZero() {
 					t.Fatalf("owner provenance for %s: %+v, want source %q", tc.name, got, tc.source)
+				}
+				if got.Sender != tc.sender {
+					t.Fatalf("%s: want explicit sender %q, got %+v", tc.name, tc.sender, got)
 				}
 				// The spoke names the send with its text (#13041), as the send's session.assistant_sent does.
 				want := ""

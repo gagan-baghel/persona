@@ -28,6 +28,7 @@ export function ResizeHandle(props: {
   const { edge, value, min, max, onCommit, onReset } = props;
   // the drag's width, for aria-valuenow while the owner may not render (it can draw the drag without React)
   const [live, setLive] = useState<number | null>(null);
+  const [dragging, setDragging] = useState(false);
   // the window's listeners read the bounds and callbacks of the latest render, not the one the drag started in
   const latest = useRef(props);
   latest.current = props;
@@ -55,6 +56,7 @@ export function ResizeHandle(props: {
     }
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
+    setDragging(true);
     const move = (ev: PointerEvent) => {
       if (ev.pointerId !== id) return;
       const next = clamp(from + wider * (ev.clientX - x));
@@ -71,6 +73,7 @@ export function ResizeHandle(props: {
       release.current = null;
       document.body.style.removeProperty("cursor");
       document.body.style.removeProperty("user-select");
+      setDragging(false);
       setLive(null);
       if (ev && w !== from) latest.current.onCommit(w);
     };
@@ -103,9 +106,22 @@ export function ResizeHandle(props: {
       }}
       onPointerDown={start}
       onDoubleClick={onReset}
-      className={cx("group absolute inset-y-0 z-10 flex w-2 cursor-col-resize items-center justify-center touch-none", edge === "right" ? "-right-1" : "-left-1", props.className)}
+      data-dragging={dragging ? "" : undefined}
+      className={cx(
+        "group absolute inset-y-0 z-10 flex w-2 cursor-col-resize items-stretch justify-center touch-none select-none focus:outline-none focus-visible:outline-none",
+        edge === "right" ? "-right-1" : "-left-1",
+        props.className,
+      )}
     >
-      <span aria-hidden className="pointer-events-none h-8 w-0.5 rounded-full bg-line-strong opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100" />
+      <span
+        aria-hidden
+        className={cx(
+          "pointer-events-none my-[calc(var(--panel-gap,6px)+var(--radius-card,12px))] w-0.5 rounded-full transition-[opacity,background-color] duration-150",
+          dragging
+            ? "bg-accent/60 opacity-100"
+            : "bg-line-strong opacity-0 group-hover:opacity-100 group-focus-visible:bg-accent/60 group-focus-visible:opacity-100",
+        )}
+      />
     </div>
   );
 }

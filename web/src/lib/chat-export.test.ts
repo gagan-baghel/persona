@@ -77,12 +77,61 @@ describe("the pieces", () => {
     expect(toolSummary({ tool_input: { url: "x".repeat(200) } })).toBe(`tool: ${"x".repeat(79)}…`);
   });
 
+  it("clips summary text before escaping HTML entities so entities are never split in half", () => {
+    const cmd = `echo ${"a".repeat(73)}&& ls`;
+    expect(toolSummary({ tool_name: "Bash", tool_input: { command: cmd } })).toBe(`Bash: echo ${"a".repeat(73)}&amp;…`);
+    const tagCmd = `${"x".repeat(78)}<tag>`;
+    expect(toolSummary({ tool_name: "Bash", tool_input: { command: tagCmd } })).toBe(`Bash: ${"x".repeat(78)}&lt;…`);
+  });
+
+  it("omits empty user text and injected items without emitting dangling headings or splitting replies", () => {
+    const items: Item[] = [
+      { id: "a1", seq: 1, role: "assistant", kind: "text", ts: "2026-11-14T10:01:00Z", text: "First part" },
+      { id: "u1", seq: 2, role: "user", kind: "text", ts: "2026-11-14T10:02:00Z", text: "   " },
+      {
+        id: "u2",
+        seq: 3,
+        role: "user",
+        kind: "text",
+        ts: "2026-11-14T10:03:00Z",
+        text: "ignored",
+        injected: { kind: "task_notice", state: "done", line: "  ", detail: "" },
+      },
+      { id: "a2", seq: 4, role: "assistant", kind: "text", ts: "2026-11-14T10:04:00Z", text: "Second part" },
+    ];
+    const md = transcriptMarkdown(items, fixture.meta, { work: false, words, time: utc });
+    expect(md).not.toContain("## You");
+    expect(md).not.toContain("## Persona");
+    expect(md.match(/^## Claude Code/gm)).toHaveLength(1);
+    expect(md).toContain("First part\n\nSecond part");
+  });
+
+  it("exports the original quote and skips both recovery headers and bodies", () => {
+    const quote = '<persona-context kind="context" title="Trip notes" url="">Confirmed dates</persona-context>';
+    const text = [
+      '<persona-context kind="compaction-recovery" title="Compaction recovery" checkpoint="cp-1">[state | project] Private state</persona-context>',
+      '<persona-context kind="context" title="Compaction recovery" checkpoint="cp-2">[rule | source] Private rule</persona-context>',
+      quote,
+      "What should I book?",
+    ].join("\n");
+    const md = transcriptMarkdown([{ id: "u1", seq: 1, role: "user", kind: "text", text }], fixture.meta, { work: false, words, time: utc });
+    expect(md).toContain(`${quote}\nWhat should I book?`);
+    expect(md).not.toMatch(/Compaction recovery|Private state|Private rule/);
+  });
+
   it("names the file after the title and the day, without what file systems refuse", () => {
     const day = new Date(2026, 10, 14, 9);
     expect(exportFileName("Fix: login / logout?", day)).toBe("Fix login logout 2026-11-14.md");
     expect(exportFileName("  ", day)).toBe("conversation 2026-11-14.md");
     expect(exportFileName("..hidden", day)).toBe("hidden 2026-11-14.md");
     expect(exportFileName("长".repeat(100), day)).toBe(`${"长".repeat(80)} 2026-11-14.md`);
+  });
+
+  it("strips alternating leading dots and spaces in exportFileName", () => {
+    const day = new Date(2026, 10, 14, 9);
+    expect(exportFileName(". / .", day)).toBe("conversation 2026-11-14.md");
+    expect(exportFileName(".. .notes", day)).toBe("notes 2026-11-14.md");
+    expect(exportFileName(`..   ${"a".repeat(80)}`, day)).toBe(`${"a".repeat(80)} 2026-11-14.md`);
   });
 });
 
@@ -278,5 +327,65 @@ describe("content keeps its internal newlines", () => {
     expect(withWork.match(/^## You/gm)).toHaveLength(1);
     expect(withWork).toContain("**Result**\n\n```\nCaptured\n```\n\n_[Image]_\n\n</details>");
     expect(withWork).toContain("<details>\n<summary>Result</summary>\n\n**Result**\n\n_[Image]_\n\n</details>");
+  });
+
+  it("handles texts with many backtick runs in fenced() without overflowing the call stack", () => {
+    const many = "`a".repeat(150_000) + "````";
+    const out = fenced(many, "txt");
+    expect(out.startsWith("`````txt\n")).toBe(true);
+    expect(out.endsWith("\n`````")).toBe(true);
+  });
+
+  it("pages past large item batches in readConversation without spreading into Math.min", async () => {
+    const count = 150_000;
+    const firstItems: Item[] = Array.from({ length: count }, (_, idx) => ({
+      id: `i${idx + 2}`,
+      seq: idx + 2,
+      role: "assistant",
+      kind: "text",
+      text: "ok",
+    }));
+    const oldestItem: Item = { id: "i1", seq: 1, role: "user", kind: "text", text: "first" };
+    let calls = 0;
+    const page = async (q: string): Promise<ItemsPage> => {
+      calls++;
+      if (calls === 1) return { items: firstItems, has_more: true };
+      expect(q).toContain("before_seq=2");
+      return { items: [oldestItem], has_more: false };
+    };
+    const got = await readConversation({ work: false, page, full: async () => oldestItem, maxItems: count + 10 });
+    expect(got.partial).toBe(false);
+    expect(got.items).toHaveLength(count + 1);
+    expect(got.items[0]).toEqual(oldestItem);
+  });
+
+  it.each(["resolve", "reject"] as const)(
+    "throws ExportStopped('cancelled') when stopped while the final full() request %ss",
+    async (outcome) => {
+      let stopped = false;
+      const page = async (): Promise<ItemsPage> => ({
+        items: [{ id: "a", seq: 1, role: "assistant", kind: "text", text: "cut", full_size: 100 }],
+        has_more: false,
+      });
+      const full = async (): Promise<Item> => {
+        stopped = true;
+        if (outcome === "reject") throw new Error("aborted");
+        return { id: "a", seq: 1, role: "assistant", kind: "text", text: "whole" };
+      };
+      await expect(readConversation({ work: false, page, full, stopped: () => stopped })).rejects.toEqual(
+        new ExportStopped("cancelled"),
+      );
+    },
+  );
+
+  it("extracts the basename for Windows and trailing-separator visualization paths", () => {
+    const items: Item[] = [
+      { id: "v1", seq: 1, role: "assistant", kind: "visualization", visualization: { path: "C:\\reports\\chart.html" } },
+      { id: "v2", seq: 2, role: "assistant", kind: "visualization", visualization: { path: "/tmp/plots/summary.svg/" } },
+    ];
+    const md = transcriptMarkdown(items, fixture.meta, { work: false, words, time: utc });
+    expect(md).toContain("_[Visualization: chart.html]_");
+    expect(md).toContain("_[Visualization: summary.svg]_");
+    expect(md).not.toContain("C:\\reports\\");
   });
 });

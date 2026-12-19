@@ -257,7 +257,7 @@ export function subagentTitle(a: Subagent): string {
 // ── a subagent call in the chat (its card, cindy's AgentTaskCard) ──
 
 /** What an Agent / Task call returned when it only started the subagent in the background. */
-const LAUNCH_RECEIPT = /^\s*(?:Async agent launched|This is an internal ID for your use)/;
+const LAUNCH_RECEIPT = /^\s*(?:Async agent launched|This is an internal ID for your use|Created the following subagent:|Subagent started:|Subagent conversationId:)/;
 /** The "agentId: …" line Claude Code appends to a subagent's report. */
 const AGENT_ID_LINE = /^\s*agentId:.*$/gm;
 

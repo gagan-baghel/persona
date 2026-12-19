@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "cold_node_assistant_reply_with_seq",
+      "description": "A starred assistant reply carrying additive seq maps to its enclosing turn on a cold non-persisted node session.",
+      "input": {
+        "inputs": [
+          { "id": "u1#0", "seq": 1 },
+          { "id": "u2#0", "seq": 5 },
+          { "id": "u3#0", "seq": 10 }
+        ],
+        "stars": [
+          {
+            "id": "sm_cold_reply",
+            "machine_id": "node-a",
+            "session_id": "agent-cold",
+            "item_id": "a2#0",
+            "conversation": "agent",
+            "seq": 7
+          }
+        ]
+      },
+      "expected": {
+        "inputs": [
+          { "id": "u1#0", "seq": 1 },
+          { "id": "u2#0", "seq": 5, "marks": ["starred"] },
+          { "id": "u3#0", "seq": 10 }
+        ]
+      }
+    },
+    {
+      "name": "cold_node_positional_reply_requires_fingerprint",
+      "description": "Positional items on a cold non-persisted node session map via seq only when carrying a 32-hex source_fingerprint.",
+      "input": {
+        "inputs": [
+          { "id": "line1#0", "seq": 1 },
+          { "id": "line5#0", "seq": 5 }
+        ],
+        "stars": [
+          {
+            "id": "sm_pos_no_fp",
+            "machine_id": "node-a",
+            "session_id": "agent-codex",
+            "item_id": "line2#0",
+            "conversation": "agent",
+            "seq": 2
+          },
+          {
+            "id": "sm_pos_verified",
+            "machine_id": "node-a",
+            "session_id": "agent-codex",
+            "item_id": "line6#0",
+            "conversation": "agent",
+            "source_fingerprint": "0123456789abcdef0123456789abcdef",
+            "seq": 6
+          }
+        ]
+      },
+      "expected": {
+        "inputs": [
+          { "id": "line1#0", "seq": 1 },
+          { "id": "line5#0", "seq": 5, "marks": ["starred"] }
+        ]
+      }
+    },
+    {
+      "name": "legacy_client_without_seq_and_boundary_seqs",
+      "description": "Stars before the first turn seq or unsequenced cold assistant replies are safely ignored, while exact-turn and last-turn seqs match.",
+      "input": {
+        "inputs": [
+          { "id": "u1#0", "seq": 4 },
+          { "id": "u2#0", "seq": 10 }
+        ],
+        "stars": [
+          {
+            "id": "sm_before_first",
+            "machine_id": "node-a",
+            "session_id": "agent-boundary",
+            "item_id": "a0#0",
+            "conversation": "agent",
+            "seq": 2
+          },
+          {
+            "id": "sm_legacy_reply",
+            "machine_id": "node-a",
+            "session_id": "agent-boundary",
+            "item_id": "a1#0",
+            "conversation": "agent"
+          },
+          {
+            "id": "sm_tail_reply",
+            "machine_id": "node-a",
+            "session_id": "agent-boundary",
+            "item_id": "a2#0",
+            "conversation": "agent",
+            "seq": 14
+          }
+        ]
+      },
+      "expected": {
+        "inputs": [
+          { "id": "u1#0", "seq": 4 },
+          { "id": "u2#0", "seq": 10, "marks": ["starred"] }
+        ]
+      }
+    }
+  ]
+}

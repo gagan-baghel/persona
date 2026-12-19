@@ -145,7 +145,7 @@ enum PhoneToolError: LocalizedError {
 
     /// Where the user turns a source on. iOS shows its prompt only once, so a source refused before can only be
     /// allowed in the iOS Settings app.
-    nonisolated static let grantHint = "请在 iPhone 的 Persona › 设置 › 连接器 › 这台 iPhone 里打开；以前拒绝过的，到 iOS 设置 › Persona 里允许。" // i18n-ignore
+    nonisolated static let grantHint = "请在 iPhone 的 Persona › 设置 › 设备与 Persona 服务器 › 这台 iPhone 里打开；以前拒绝过的，到 iOS 设置 › Persona 里允许。" // i18n-ignore
 
     var errorDescription: String? {
         switch self {

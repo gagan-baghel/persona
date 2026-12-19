@@ -318,7 +318,7 @@ func (s *Service) topicFollowupDigestEntry(ctx context.Context, g superviseSigna
 		return prompts.SuperviseEntry{}, false, err != nil
 	}
 	return prompts.SuperviseEntry{
-		ID: t.ID, Title: t.Title, Kind: g.Kind, Detail: g.Detail, Link: todoLink(web, t.ID), Quiet: t.Quiet,
+		ID: t.ID, Title: t.Title, Kind: g.Kind, Audience: t.Audience, Detail: g.Detail, Link: todoLink(web, t.ID), Quiet: t.Quiet,
 	}, true, false
 }
 
@@ -372,18 +372,5 @@ func (s *Service) topicFollowupsTold(ctx context.Context, list []superviseSignal
 			s.logf("task %s: keep linked-topic supervisor receipt: %v", t.ID, err)
 			s.restoreDigest([]superviseSignal{g}, time.Time{}, time.Time{})
 		}
-	}
-}
-
-// Leader delivery records the same source fingerprint as the conversation digest.
-func (s *Service) ackTopicFollowupDedup(ctx context.Context, signals []superviseSignal) {
-	var followups []superviseSignal
-	for _, g := range signals {
-		if g.Kind == sigTopicFollowup {
-			followups = append(followups, g)
-		}
-	}
-	if len(followups) > 0 {
-		s.ackSupervisionDedupLocked(ctx, followups)
 	}
 }

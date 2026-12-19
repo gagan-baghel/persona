@@ -27,9 +27,7 @@ func TestHerdrViewOpenedByAnAbsorbedIDFollowsItsMachine(t *testing.T) {
 	if m := awaitTold(t, a, 1)[0]; m["type"] != "herdr_end" || m["id"] != "v1" {
 		t.Fatalf("told %v", m)
 	}
-	if views(h) != 0 {
-		t.Fatal("an ended view stays registered")
-	}
+	requireThat(t, views(h) == 0, "an ended view stays registered")
 
 	say(h, a, map[string]any{"type": "herdr_open", "machine_id": "alias", "id": "v2", "cols": 80, "rows": 24})
 	fn.await(t, 2)
@@ -38,7 +36,5 @@ func TestHerdrViewOpenedByAnAbsorbedIDFollowsItsMachine(t *testing.T) {
 	if m := awaitTold(t, a, 1)[0]; m["type"] != "herdr_end" || m["id"] != "v2" || m["code"] != "offline" {
 		t.Fatalf("told %v", m)
 	}
-	if views(h) != 0 {
-		t.Fatal("a view stays on an offline machine")
-	}
+	requireThat(t, views(h) == 0, "a view stays on an offline machine")
 }

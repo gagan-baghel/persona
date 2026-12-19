@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-i18n="popupTitle">Persona</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="header">
+        <div class="brand">
+          <img class="brand-icon" src="icons/icon-48.png" alt="" width="24" height="24" />
+          <h1 class="title" data-i18n="popupTitle">Persona</h1>
+        </div>
+        <span id="connected-badge" class="badge" hidden data-i18n="popupConnectedBadge">Connected</span>
+      </header>
+
+      <!-- Disconnected: Server URL entry -->
+      <section id="view-setup" class="card" hidden>
+        <p class="subtitle" data-i18n="popupSubtitle">
+          Send highlighted webpage quotes and comments to your main conversation.
+        </p>
+        <form id="connect-form" class="stack">
+          <label class="field-label" for="hub-url-input" data-i18n="popupServerLabel">Persona address</label>
+          <input
+            id="hub-url-input"
+            class="text-input"
+            type="url"
+            autocomplete="url"
+            spellcheck="false"
+            required
+          />
+          <div id="setup-error" class="alert-error" role="alert" hidden></div>
+          <button id="web-auth-setup-btn" class="btn btn-primary" type="button" data-i18n="popupWebAuthButton">
+            Authorize in Persona Web
+          </button>
+          <button id="connect-btn" class="btn btn-secondary" type="submit" data-i18n="popupConnectButton">
+            Connect with QR code
+          </button>
+        </form>
+      </section>
+
+      <!-- QR Sign-in handshake -->
+      <section id="view-qr" class="card" hidden>
+        <h2 class="section-title" data-i18n="popupQrTitle">Scan with Persona on your phone</h2>
+        <div id="qr-stage" class="qr-stage">
+          <div id="qr-box" class="qr-box" hidden></div>
+          <form id="confirm-form" class="confirm-form" hidden>
+            <label class="field-label center" for="confirm-number" data-i18n="popupQrNumberLabel">
+              Enter the 2-digit number shown in Persona Web or on your phone
+            </label>
+            <input
+              id="confirm-number"
+              class="number-input"
+              type="text"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              maxlength="2"
+              placeholder="00"
+            />
+            <button id="confirm-btn" class="btn btn-primary" type="submit" disabled data-i18n="popupQrConfirm">
+              Confirm
+            </button>
+          </form>
+        </div>
+        <p id="qr-status" class="hint center" role="status"></p>
+        <div id="qr-error" class="alert-error" role="alert" hidden></div>
+        <button id="qr-web-auth-btn" class="btn btn-secondary btn-full" type="button" data-i18n="popupWebAuthButton">
+          Authorize in Persona Web
+        </button>
+        <div class="row-actions">
+          <button id="qr-back-btn" class="btn btn-secondary" type="button" data-i18n="popupQrCancel">Back</button>
+          <button id="qr-refresh-btn" class="btn btn-secondary" type="button" data-i18n="popupQrRefresh">New code</button>
+        </div>
+      </section>
+
+      <!-- Connected view -->
+      <section id="view-connected" class="card stack" hidden>
+        <div class="hub-summary">
+          <div id="hub-name" class="hub-name"></div>
+          <div id="hub-url-display" class="hub-url"></div>
+        </div>
+
+        <form id="comment-selection-form" class="stack">
+          <div id="annotation-destination"></div>
+          <input type="submit" class="btn btn-primary" data-i18n="popupCommentSelection" />
+          <div id="comment-selection-error" class="alert-error" role="alert" hidden></div>
+        </form>
+
+        <button id="pick-element-btn" hidden class="pick-element-cta" type="button">
+          <span class="pick-element-icon persona-crosshair" aria-hidden="true"></span>
+          <span class="pick-element-copy">
+            <span class="pick-element-title" data-i18n="popupPickElementCta">Select an element on this page</span>
+            <span class="pick-element-hint" data-i18n="popupPickElementCtaHint">Point to an element or drag over an area to add a note.</span>
+          </span>
+        </button>
+        <div id="pick-element-status" class="pick-element-status" role="status" hidden>
+          <span id="pick-element-status-text" class="pick-element-status-text"></span>
+          <button id="pick-element-retry" class="pick-element-retry" type="button" hidden data-i18n="popupPickElementReloadRetry">Reload page &amp; retry</button>
+        </div>
+
+        <div id="signout-confirm" class="confirm-box" hidden>
+          <p id="signout-message" class="confirm-text"></p>
+          <div class="row-actions">
+            <button id="signout-cancel-btn" class="btn btn-secondary" type="button" data-i18n="popupSignOutCancel">
+              Cancel
+            </button>
+            <button id="signout-yes-btn" class="btn btn-danger" type="button" data-i18n="popupSignOutYes">
+              Sign out
+            </button>
+          </div>
+        </div>
+
+        <div id="connected-actions" class="row-actions">
+          <button id="open-persona-btn" class="btn btn-secondary" type="button" data-i18n="popupOpenPersona">
+            Open Persona
+          </button>
+          <button id="signout-btn" class="btn btn-secondary" type="button" data-i18n="popupSignOut">
+            Sign out
+          </button>
+        </div>
+
+        <details id="page-tools">
+          <summary class="toggle-title" data-i18n="popupPageTools"></summary>
+          <div class="stack">
+            <label class="toggle-row" for="toggle-selection-btn">
+              <span class="toggle-copy">
+                <span class="toggle-title" data-i18n="popupToggleSelectionButton">Show button when selecting text</span>
+                <span class="toggle-hint" data-i18n="popupToggleSelectionHint">
+                  Show Ask Persona next to selected text. Leave off to use the popup instead.
+                </span>
+              </span>
+              <input id="toggle-selection-btn" class="toggle-input" type="checkbox" />
+            </label>
+
+            <label class="toggle-row" for="toggle-context-menus">
+              <span class="toggle-copy">
+                <span class="toggle-title" data-i18n="popupToggleContextMenus"></span>
+                <span class="toggle-hint" data-i18n="popupToggleContextMenusHint"></span>
+              </span>
+              <input id="toggle-context-menus" class="toggle-input" type="checkbox" />
+            </label>
+
+            <label class="toggle-row" for="toggle-annotate-btn">
+              <span class="toggle-copy">
+                <span class="toggle-title" data-i18n="popupToggleAnnotate">Element picker &amp; annotation</span>
+                <span class="toggle-hint" data-i18n="popupToggleAnnotateHint">Enable the picker here and in comments. Turn off to exit the picker and hide it.</span>
+              </span>
+              <input id="toggle-annotate-btn" class="toggle-input" type="checkbox" />
+            </label>
+
+            <label class="toggle-row" for="toggle-inpage-hotkeys">
+              <span class="toggle-copy">
+                <span class="toggle-title" data-i18n="popupShortcutsTitle">Keyboard shortcuts</span>
+                <span class="toggle-hint" data-i18n="popupInPageHotkeysHint"></span>
+              </span>
+              <input id="toggle-inpage-hotkeys" class="toggle-input" type="checkbox" />
+            </label>
+
+            <div class="shortcuts-card">
+              <div class="shortcut-line" hidden>
+                <span class="shortcut-name" data-i18n="commandTogglePersona">Toggle the selection button</span>
+                <kbd id="shortcut-toggle-keys" class="shortcut-keys"></kbd>
+              </div>
+              <div class="shortcut-line" hidden>
+                <span class="shortcut-name" data-i18n="commandAnnotatePage">Pick or annotate an element</span>
+                <kbd id="shortcut-annotate-keys" class="shortcut-keys"></kbd>
+              </div>
+              <p class="shortcuts-hint" hidden data-i18n="popupShortcutHint"></p>
+              <button id="shortcuts-settings-btn" class="shortcuts-edit-btn" type="button" data-i18n="popupShortcutsEdit">
+                Change shortcuts
+              </button>
+            </div>
+
+            <div class="url-rules">
+              <label class="field-label" for="url-rules-mode" data-i18n="popupUrlRulesModeLabel">Where page tools work</label>
+              <select id="url-rules-mode" class="text-input url-rules-select">
+                <option value="blacklist" data-i18n="popupUrlRulesModeBlacklist">Everywhere except blocked sites</option>
+                <option value="whitelist" data-i18n="popupUrlRulesModeWhitelist">Only on allowed sites</option>
+              </select>
+              <label class="field-label url-rules-text-label" for="url-rules-list" data-i18n="popupUrlRulesListLabel">
+                One domain or wildcard rule per line
+              </label>
+              <textarea
+                id="url-rules-list"
+                class="text-input url-rules-textarea"
+                rows="4"
+                spellcheck="false"
+                dir="ltr"
+                placeholder="*.example.com/*&#10;news.site.org/article/*"
+              ></textarea>
+              <p class="hint url-rules-hint" data-i18n="popupUrlRulesHint">
+                Examples: example.com, *.example.com/*, https://news.site.org/article/*. Your connected Persona address is always blocked because Persona Web already shows selection comments there.
+              </p>
+              <button id="url-rule-current-site" class="btn btn-secondary btn-full" type="button" data-i18n="urlRulesDisableCurrentSite">
+                Turn off on current site
+              </button>
+              <div class="url-rules-chips-head">
+                <span class="field-label" data-i18n="urlRulesCurrentRules">Saved site rules</span>
+              </div>
+              <ul id="url-rules-chips" class="url-rules-chips"></ul>
+              <p id="url-rules-empty" class="hint url-rules-empty" data-i18n="urlRulesEmpty">No site rules yet.</p>
+              <p id="url-rules-saved" class="url-rules-saved" role="status" hidden data-i18n="popupUrlRulesSaved">Saved</p>
+            </div>
+          </div>
+        </details>
+      </section>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

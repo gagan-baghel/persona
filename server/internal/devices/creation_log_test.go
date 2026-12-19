@@ -8,10 +8,13 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 type creationLogStore struct {
@@ -27,7 +30,7 @@ func (s creationLogStore) NodeSessions(context.Context, string) (map[string]db.N
 }
 
 func TestShareCreationLogManagerPersistence(t *testing.T) {
-	for _, mode := range []string{"receipt", "no_receipt", "failed", "no_store", "invalid"} {
+	for _, mode := range []string{"receipt", "partial_receipt", "no_receipt", "failed", "no_store", "invalid"} {
 		t.Run(mode, func(t *testing.T) {
 			var logs []string
 			d := New(Options{Logf: func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }})
@@ -39,18 +42,36 @@ func TestShareCreationLogManagerPersistence(t *testing.T) {
 				d.opts.Store = s
 			}
 			p := map[string]any{"session_id": "synthetic-persistence", "state": map[string]any{"creation_id": "private-creation", "incarnation": "private-incarnation", "cwd": "/private/workspace"}}
-			if mode == "no_receipt" {
-				p["state"] = map[string]any{}
+			switch mode {
+			case "no_receipt":
+				p["state"] = map[string]any{"cwd": "/private/workspace"}
+			case "partial_receipt":
+				p["state"] = map[string]any{"creation_id": "private-creation", "cwd": "/private/workspace"}
 			}
 			raw, _ := json.Marshal(p)
 			if mode == "invalid" {
 				raw = json.RawMessage(`not-json-private-content`)
 			}
 			(&Machine{d: d, cfg: MachineConfig{ID: "private-machine"}}).onEvent("state.put", raw)
-			want := map[string]string{"receipt": "committed_with_receipt", "no_receipt": "committed_without_receipt", "failed": "store_error", "no_store": "store_unavailable", "invalid": "invalid_state"}[mode]
 			joined := strings.Join(logs, "\n")
+			if mode == "no_receipt" {
+				if len(logs) != 0 {
+					t.Fatalf("non-creation state.put emitted unexpected share_creation logs: %v", logs)
+				}
+				return
+			}
+			want := map[string]string{
+				"receipt":         "committed_with_receipt",
+				"partial_receipt": "committed_without_receipt",
+				"failed":          "store_error",
+				"no_store":        "store_unavailable",
+				"invalid":         "invalid_state",
+			}[mode]
 			if !strings.Contains(joined, `"result":"`+want+`"`) {
-				t.Fatal("missing durable-write outcome")
+				t.Fatalf("missing durable-write outcome %q in logs: %q", want, joined)
+			}
+			if mode == "partial_receipt" && !strings.Contains(joined, `"result":"received_without_receipt"`) {
+				t.Fatalf("missing partial-receipt receive log: %q", joined)
 			}
 			if strings.Contains(joined, "private-") || strings.Contains(joined, "/private/") {
 				t.Fatal("private diagnostic data")
@@ -59,6 +80,34 @@ func TestShareCreationLogManagerPersistence(t *testing.T) {
 				t.Fatal("failed write claimed committed")
 			}
 		})
+	}
+}
+
+func TestShareCreationLogAsyncStateWriterSuppressesNonCreationRefresh(t *testing.T) {
+	var logs []string
+	w, cancel := newTestWriter(t, func(context.Context, string, string, db.NodeSession) error { return nil })
+	w.logf = func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
+	go w.run()
+
+	w.enqueue("synthetic-refresh", db.NodeSession{Cwd: "/workspace"})
+	w.enqueue("synthetic-created", db.NodeSession{Cwd: "/workspace", CreationID: "c1", Incarnation: "i1"})
+	w.enqueue("synthetic-partial", db.NodeSession{Cwd: "/workspace", CreationID: "c2"})
+	if !w.flushed(t.Context()) {
+		t.Fatal("writer did not flush")
+	}
+	cancel()
+	if !w.waitDone(2 * time.Second) {
+		t.Fatal("writer did not stop")
+	}
+	joined := strings.Join(logs, "\n")
+	if strings.Contains(joined, "synthetic-refresh") {
+		t.Fatalf("non-creation refresh emitted share_creation log: %q", joined)
+	}
+	if !strings.Contains(joined, `"session_id":"synthetic-created"`) || !strings.Contains(joined, `"result":"committed_with_receipt"`) {
+		t.Fatalf("missing committed_with_receipt log: %q", joined)
+	}
+	if !strings.Contains(joined, `"session_id":"synthetic-partial"`) || !strings.Contains(joined, `"result":"committed_without_receipt"`) {
+		t.Fatalf("missing committed_without_receipt log: %q", joined)
 	}
 }
 
@@ -75,6 +124,21 @@ func TestShareCreationLogSystemStartDoesNotExpectReceipt(t *testing.T) {
 	d.observeCreationCall(p, prepared, out, result, nil)
 	if len(logs) != 2 || !strings.Contains(logs[0], `"result":"caller_not_device"`) || !strings.Contains(logs[1], `"result":"receipt_not_requested"`) {
 		t.Fatalf("system start logs = %v", logs)
+	}
+}
+
+func TestShareCreationLogNodeReplyFailureReason(t *testing.T) {
+	var logs []string
+	d := New(Options{Logf: func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }})
+	p := devicewire.NodeCall{MachineID: "synthetic-machine", Method: "session.start", Caller: &devicewire.Caller{Kind: "system"}}
+	err := &rpc.Error{Code: proto.CodeAgyPoolFull, Message: "secret-token-must-not-leak"}
+	d.observeCreationCall(p, json.RawMessage(`{}`), nil, "caller_not_device", err)
+	joined := strings.Join(logs, "\n")
+	if !strings.Contains(joined, `"step":"node_reply"`) || !strings.Contains(joined, `"result":"start_failed"`) || !strings.Contains(joined, `"reason":"agy_pool_full"`) {
+		t.Fatalf("logs = %q, want node_reply start_failed reason=agy_pool_full", joined)
+	}
+	if strings.Contains(joined, "secret-token-must-not-leak") {
+		t.Fatalf("raw error text leaked into logs: %q", joined)
 	}
 }
 

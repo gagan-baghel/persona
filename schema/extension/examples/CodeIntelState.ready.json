@@ -1,0 +1,1 @@
+{"available": true, "extension": "code-nav", "contribution": "lsp", "name": "Code navigation (LSP)", "capabilities": ["definition", "references", "hover", "symbols"], "languages": [{"lang": "go", "status": "ok", "binary": "gopls"}], "roots": ["/home/me/src"]}

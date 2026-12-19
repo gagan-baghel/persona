@@ -5,10 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -16,7 +15,7 @@ import (
 // Persona (internal/devices herdrsessions.go). Same get / add / remove flow as agents.hidden_dirs and
 // agents.blocked_claude_dirs: every change waits for user approval and offers rollback.
 
-const blockedHerdrSessionsKey = "agents.blocked_herdr_sessions"
+const blockedHerdrSessionsKey = settings.BlockedHerdrSessionsKey
 
 // HerdrSessions is where each computer's named herdr sessions and blocked list are kept (internal/devices.Devices).
 type HerdrSessions interface {
@@ -26,18 +25,9 @@ type HerdrSessions interface {
 
 func (s *Service) blockedHerdrSessionsSetting() ownSetting {
 	return ownSetting{
-		Setting: Setting{
-			Key:     blockedHerdrSessionsKey,
-			Title:   i18n.T(i18n.Default, "assistant-herdr_sessions.title"),
-			Actions: []string{"get", "add", "remove"},
-			About: "per machine, named herdr sessions (`herdr --session <name>`) kept out of Persona: " +
-				"their panes, workspaces, hooks, permission cards, live processes and remembered transcripts do not appear in Persona, " +
-				"while herdr itself keeps running. The default server and persona-* sessions are never configurable here. " +
-				"get lists each machine's blocked sessions and detected named sessions",
-			Value: `add: {"machine": machine id, "session": named herdr session, e.g. "agent"}; remove: "<machine id>:<session>"`,
-		},
-		get:    s.getBlockedHerdrSessions,
-		change: s.changeBlockedHerdrSessions,
+		Setting: settings.BlockedHerdrSessionsEntry(),
+		get:     s.getBlockedHerdrSessions,
+		change:  s.changeBlockedHerdrSessions,
 	}
 }
 
@@ -46,23 +36,12 @@ func (s *Service) getBlockedHerdrSessions(ctx context.Context) (string, error) {
 		return "No machines.", nil
 	}
 	var b strings.Builder
-	for _, m := range s.fleetMachines() {
+	for _, m := range s.strictFleetMachines() {
 		st, err := s.herdrSessions.HerdrSessions(ctx, m.ID)
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(&b, "%s (%s): blocked %s\n", m.ID, m.Name, orNone(strings.Join(st.Blocked, ", ")))
-		for _, hs := range st.Sessions {
-			state := "listed"
-			if hs.Blocked {
-				state = "blocked"
-			}
-			run := "stopped"
-			if hs.Running {
-				run = "running"
-			}
-			fmt.Fprintf(&b, "  - %s (%s, %s)\n", hs.Name, run, state)
-		}
+		b.WriteString(settings.FormatBlockedHerdrMachine(m.ID, m.Name, st))
 	}
 	if b.Len() == 0 {
 		return "No machines.", nil
@@ -74,28 +53,9 @@ func (s *Service) changeBlockedHerdrSessions(ctx context.Context, action string,
 	if s.herdrSessions == nil {
 		return nil, errors.New("blocked herdr sessions are kept with the computers, and this manager carries none")
 	}
-	var machine, rawSession string
-	switch action {
-	case "add":
-		var a struct {
-			Machine string `json:"machine"`
-			Session string `json:"session"`
-		}
-		if err := json.Unmarshal(v, &a); err != nil {
-			return nil, errors.New(`value must be {"machine", "session"}`)
-		}
-		machine, rawSession = a.Machine, a.Session
-	case "remove":
-		var id string
-		if err := json.Unmarshal(v, &id); err != nil {
-			return nil, errors.New(`remove takes "<machine id>:<session>"`)
-		}
-		var ok bool
-		if machine, rawSession, ok = strings.Cut(id, ":"); !ok {
-			return nil, fmt.Errorf(`remove takes "<machine id>:<session>", got %q`, id)
-		}
-	default:
-		return nil, fmt.Errorf("unsupported action %q", action)
+	machine, rawSession, err := settings.ParseBlockedHerdrInput(action, v)
+	if err != nil {
+		return nil, err
 	}
 	m, ok := s.fleetMachine(strings.TrimSpace(machine))
 	if !ok {
@@ -109,50 +69,33 @@ func (s *Service) changeBlockedHerdrSessions(ctx context.Context, action string,
 	if err != nil {
 		return nil, err
 	}
-	listed := slices.Contains(st.Blocked, session)
-	name := m.Name
-	if name == "" {
-		name = m.ID
+	plan, err := settings.PlanBlockedHerdrChange(action, m.ID, m.Name, session, st.Blocked)
+	if err != nil || plan == nil {
+		return nil, err
 	}
-	args := i18n.Args{"machine": name, "session": session}
-	switch action {
-	case "add":
-		if listed {
-			return &ownChange{summary: session + " is already blocked on " + m.ID + "."}, nil
-		}
-		return &ownChange{
-			summary:  "Block named herdr session " + session + " on " + m.ID,
-			cardText: func(l i18n.Lang) string { return i18n.T(l, "assistant-herdr_sessions.block", args) },
-			apply: func(ctx context.Context) (string, error) {
-				_, err := s.herdrSessions.EditBlockedHerdrSessions(ctx, m.ID, func(now []string) ([]string, error) {
-					if slices.Contains(now, session) {
-						return now, nil
-					}
-					return append(now, session), nil
-				})
-				if err != nil {
+	if plan.Noop() != "" {
+		return &ownChange{summary: plan.Noop()}, nil
+	}
+	ch := &ownChange{
+		summary:  plan.Summary(),
+		cardText: plan.CardText,
+		apply: func(ctx context.Context) (string, error) {
+			if _, err := s.herdrSessions.EditBlockedHerdrSessions(ctx, m.ID, plan.Edit); err != nil {
+				return "", err
+			}
+			return plan.Applied(), nil
+		},
+	}
+	if s.confirmedFleetMachine(ctx, m.ID) {
+		ch.reversible = &reversibleSetting{
+			before: plan.Before(), after: plan.After(), restoreArgs: plan.RestoreArgs(),
+			customSave: func(ctx context.Context) (string, error) {
+				if _, err := s.herdrSessions.EditBlockedHerdrSessions(ctx, m.ID, plan.CheckedEdit); err != nil {
 					return "", err
 				}
-				return "Blocked named herdr session " + session + " on " + m.ID + ". Use remove with \"" + m.ID + ":" + session + "\" to undo.", nil
+				return plan.Applied(), nil
 			},
-		}, nil
-	case "remove":
-		if !listed {
-			return nil, fmt.Errorf("%s is not blocked on %s (get lists the blocked sessions)", session, m.ID)
 		}
-		return &ownChange{
-			summary:  "Unblock named herdr session " + session + " on " + m.ID,
-			cardText: func(l i18n.Lang) string { return i18n.T(l, "assistant-herdr_sessions.unblock", args) },
-			apply: func(ctx context.Context) (string, error) {
-				_, err := s.herdrSessions.EditBlockedHerdrSessions(ctx, m.ID, func(now []string) ([]string, error) {
-					return slices.DeleteFunc(now, func(x string) bool { return x == session }), nil
-				})
-				if err != nil {
-					return "", err
-				}
-				return "Unblocked named herdr session " + session + " on " + m.ID + ".", nil
-			},
-		}, nil
 	}
-	return nil, nil
+	return ch, nil
 }

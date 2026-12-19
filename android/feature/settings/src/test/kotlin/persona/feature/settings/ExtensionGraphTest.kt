@@ -8,6 +8,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
@@ -25,6 +26,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.width
@@ -44,6 +46,8 @@ import persona.core.contracts.generated.ExtensionBadge
 import persona.core.contracts.generated.ExtensionGraphDirection
 import persona.core.contracts.generated.ExtensionGraphEdge
 import persona.core.contracts.generated.ExtensionGraphNode
+import persona.core.contracts.generated.ExtensionGraphStep
+import persona.core.contracts.generated.ExtensionGraphStepEdge
 import persona.core.contracts.generated.ExtensionPush
 import persona.core.designsystem.GraphTokens
 import persona.core.designsystem.PersonaTheme
@@ -389,9 +393,76 @@ class ExtensionGraphTest {
         rule.onAllNodesWithTag("graph-fold-root").assertCountEquals(0)
     }
 
+    @Test fun walkthroughShowsEdgeLabelsAndHighlightsOnlyTheCurrentStep() {
+        val designEdge = "From Plan to Design, Proposed"
+        val buildEdge = "From Plan to Build, Approved"
+        val inStep = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "In this step")
+        mount(item.copy(
+            edges = listOf(
+                ExtensionGraphEdge("root", "design", label = "Proposed", tone = "caution"),
+                ExtensionGraphEdge("root", "build", label = "Approved", tone = "positive"),
+            ),
+            steps = listOf(
+                ExtensionGraphStep("Plan the design", "Review the proposal.", listOf("design"), listOf(ExtensionGraphStepEdge("root", "design"))),
+                ExtensionGraphStep("Start the build", nodes = listOf("build"), edges = listOf(ExtensionGraphStepEdge("root", "build"))),
+            ),
+        ), compact = true, allowFullScreen = false)
+
+        rule.onNodeWithTag("graph-preview").assertHasNoClickAction()
+        rule.onNodeWithContentDescription(designEdge).assertIsDisplayed()
+        rule.onNodeWithContentDescription(buildEdge).assertIsDisplayed()
+        rule.onNodeWithTag("graph-step-prev").assertIsNotEnabled()
+        rule.onNodeWithTag("graph-step-reset").assertIsNotEnabled()
+        rule.onNodeWithTag("graph-step-next").performClick()
+        rule.onNodeWithText("Step 1 of 2").assertIsDisplayed()
+        rule.onNodeWithText("Plan the design").assertIsDisplayed()
+        rule.onNodeWithText("Review the proposal.").assertIsDisplayed()
+        rule.onNodeWithTag("graph-node-design").assert(inStep)
+        rule.onNodeWithContentDescription(designEdge).assert(inStep)
+        rule.onNodeWithContentDescription(buildEdge).assert(!inStep)
+
+        rule.onNodeWithTag("graph-step-next").performClick().assertIsNotEnabled()
+        rule.onNodeWithText("Start the build").assertIsDisplayed()
+        rule.onNodeWithTag("graph-node-design").assert(!inStep)
+        rule.onNodeWithTag("graph-node-build").assert(inStep)
+        rule.onNodeWithContentDescription(buildEdge).assert(inStep)
+        rule.onNodeWithTag("graph-step-prev").performClick()
+        rule.onNodeWithText("Plan the design").assertIsDisplayed()
+
+        rule.onNodeWithTag("graph-step-reset").performClick().assertIsNotEnabled()
+        rule.onNodeWithText("Overview").assertIsDisplayed()
+        rule.onNodeWithTag("graph-node-design").assert(!inStep)
+        rule.onNodeWithContentDescription(designEdge).assert(!inStep)
+    }
+
+    @Test fun edgeOnlyStepRevealsFoldedAncestorsAndResetRestoresThem() {
+        val graph = item.copy(
+            nodes = item.nodes.orEmpty().map { it.copy(action = null, group = null) },
+            edges = listOf(
+                ExtensionGraphEdge("root", "design"),
+                ExtensionGraphEdge("design", "build", label = "Approved"),
+                ExtensionGraphEdge("build", "missing"),
+            ),
+            folded = listOf("root", "design"),
+            selected = null,
+            steps = listOf(ExtensionGraphStep("Start the build", edges = listOf(ExtensionGraphStepEdge("design", "build")))),
+        )
+        mount(graph, compact = true, allowFullScreen = false)
+
+        rule.onNodeWithTag("graph-node-build").assertDoesNotExist()
+        rule.onNodeWithTag("graph-step-next").performClick()
+        rule.onNodeWithTag("graph-node-build").assertIsDisplayed()
+        rule.onNodeWithContentDescription("From Design to Build, Approved").assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "In this step"),
+        )
+        rule.onNodeWithTag("graph-step-reset").performClick()
+        rule.onNodeWithTag("graph-node-build").assertDoesNotExist()
+    }
+
     private fun mount(
         graph: ExtensionViewItem,
         compact: Boolean = false,
+        allowFullScreen: Boolean = true,
         press: (ExtensionViewItem, persona.core.contracts.api.ExtensionViewAction) -> Unit = { _, _ -> },
     ) {
         rule.setContent {
@@ -400,7 +471,7 @@ class ExtensionGraphTest {
                     graph, ExtensionViewState(), ExtensionViewHandle(
                         press = press, edit = { _, _ -> }, choose = {}, open = {},
                     ),
-                    Modifier.width(400.dp).testTag("fixture"), compact = compact,
+                    Modifier.width(400.dp).testTag("fixture"), compact = compact, allowFullScreen = allowFullScreen,
                 )
             }
         }

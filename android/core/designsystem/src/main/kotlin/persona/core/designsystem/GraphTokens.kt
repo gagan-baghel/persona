@@ -23,6 +23,8 @@ object GraphTokens {
     val selectedWidth = Tokens.Space.Standard.xxs
     val edgeWidth = Tokens.Size.line
     val edgeBend = Tokens.Space.Standard.xxl
+    val edgeLabelWidth = Tokens.Size.box120
+    val edgeLabelHeight = Tokens.Size.slimBar
     val foldVisual = Tokens.Size.icon
     val foldIcon = Tokens.Size.markS
     val stateDot = Tokens.Space.Standard.s
@@ -40,4 +42,7 @@ object GraphIcons {
     val fullScreen: PhIcon get() = PhIcons.ArrowsOutSimple
     val foldRight: PhIcon get() = PhIcons.CaretRight
     val foldDown: PhIcon get() = PhIcons.CaretDown
+    val previousStep: PhIcon get() = PhIcons.CaretLeft
+    val nextStep: PhIcon get() = PhIcons.CaretRight
+    val resetSteps: PhIcon get() = PhIcons.ArrowCounterClockwise
 }

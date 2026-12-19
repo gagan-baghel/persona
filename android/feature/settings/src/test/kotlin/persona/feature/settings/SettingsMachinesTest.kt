@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.Resources
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.File
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import persona.core.contracts.DetectedEngine
@@ -18,8 +19,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
 import persona.core.contracts.JsonCodec
 import org.junit.Assert.*
 import org.junit.Test
@@ -356,6 +360,28 @@ class ModelConfigurationStateTest {
     private val triage = ModelPurpose("inbox.triage", "分拣与摘要", "收件箱", kind = "api", effective = ModelBinding("api.fast"), status = "供应商离线")
     private val catalog = ModelCatalog(listOf(agent, chat, triage, ModelPurpose("misc", "其他用途")), providers)
 
+    @Test fun modelInheritanceFixturesPreserveLegacyGrouping() {
+        val fixture = Json.parseToJsonElement(
+            File(System.getProperty("persona.repo.root"), "spec/fixtures/model-inheritance/catalogs.json").readText()
+        ).jsonObject
+        val legacy = JsonCodec.decodeFromJsonElement<ModelCatalog>(fixture.getValue("legacy"))
+        val optedIn = JsonCodec.decodeFromJsonElement<ModelCatalog>(fixture.getValue("inheritance"))
+        fun grouped(catalog: ModelCatalog) = modelPurposeGroups(res, catalog.purposes, catalog.providers, "")
+            .map { (group, purposes) -> group to purposes.map { it.id } }
+        val expected = listOf(
+            "Default models" to listOf("assistant", "agent.new", "kb", "inbox.triage", "agent.delegate", "translate"),
+            "Agents" to listOf("inbox.agent", "lark.agent", "larkx.guest", "review.code", "review.plan"),
+            "Main chat" to listOf("assistant.supervise", "meeting.room", "assistant.main"),
+            "Processing" to listOf("meeting.minutes"),
+            "Extensions" to listOf("extension.stored-example"),
+        )
+        assertEquals(expected, grouped(legacy))
+        assertEquals(expected, grouped(optedIn.copy(purposes = optedIn.purposes.take(legacy.purposes.size))))
+        val rows = legacy.purposes.associateBy { it.id }
+        assertTrue(agentsOverride(rows.getValue("inbox.agent")))
+        assertTrue(larkFollowsConversationDefaults(rows.getValue("lark.agent")))
+    }
+
     @Test fun groupsKeepTheHubsOrderAndSearchNamesGroupsIdsAndModels() {
         assertEquals(listOf("对话与 Agent", "收件箱", "其他"), modelPurposeGroups(res, catalog.purposes, providers, "").map { it.first })
         assertEquals(listOf("inbox.triage"), modelPurposeGroups(res, catalog.purposes, providers, "分拣").flatMap { it.second }.map { it.id })
@@ -370,28 +396,40 @@ class ModelConfigurationStateTest {
         assertEquals("未配置", purposeSubtitle(res, ModelPurpose("misc"), catalog))
     }
 
-    // The uses of Agents the hub lets the user set apart: Lark /agent and the AI twin.
-    private val agentsOverrides = listOf("lark.agent", "inbox.agent")
+    private data class OverrideFixture(
+        val id: String,
+        val parent: String,
+        val followLabel: String,
+        val showsMessagesEffort: Boolean,
+    )
 
-    @Test fun agentsOverrideModeIncludesPartialOverrides() {
-        for (id in agentsOverrides) {
-            val child = agent.copy(id = id, parent = "agent.new", inheritedFrom = "Agents")
-            assertEquals("跟随 Agents", agentsOverrideMode(res, child))
-            assertTrue(purposeSubtitle(res, child.copy(status = "offline"), catalog).contains("跟随 Agents"))
+    private val overrides = listOf(
+        OverrideFixture("lark.agent", "assistant", "跟随对话默认值", showsMessagesEffort = false),
+        OverrideFixture("inbox.agent", "agent.new", "跟随 Agents", showsMessagesEffort = true),
+    )
+
+    @Test fun overrideModeIncludesPartialOverrides() {
+        for ((id, parent, followLabel, showsMessagesEffort) in overrides) {
+            val child = agent.copy(id = id, parent = parent, inheritedFrom = parent)
+            assertEquals(followLabel, agentsOverrideMode(res, child))
+            assertTrue(purposeSubtitle(res, child.copy(status = "offline"), catalog).contains(followLabel))
             for (override in listOf(ModelBinding("launcher.old"), ModelBinding(model = "custom"), ModelBinding(effort = "high"))) {
                 assertEquals("单独设置", agentsOverrideMode(res, child.copy(override = override)))
             }
-            assertTrue(showsEffort(child, providers[2]))
-            // An older hub leaves it without fields: read-only, following Agents as any other use.
+            assertTrue(showsEffort(child, providers[0]))
+            assertEquals(showsMessagesEffort, showsEffort(child, providers[2]))
+            // Catalog entries without their own fields do not show the override mode.
             assertNull(agentsOverrideMode(res, child.copy(fields = emptyList())))
         }
+        val olderLark = agent.copy(id = "lark.agent", parent = "agent.new", inheritedFrom = "agent.new", fields = emptyList())
+        assertNull(agentsOverrideMode(res, olderLark))
         assertNull(agentsOverrideMode(res, agent))
         assertNull(agentsOverrideMode(res, triage.copy(id = "inbox.judge", parent = "inbox.triage", fields = listOf("provider", "model"))))
     }
 
-    @Test fun agentsOverrideEditorSavesOwnRevisionAndRestoresFollowing() = runBlocking {
-        for (purposeId in agentsOverrides) {
-            var saved = agent.copy(id = purposeId, parent = "agent.new", revision = 0)
+    @Test fun overrideEditorSavesOwnRevisionAndRestoresFollowing() = runBlocking {
+        for ((purposeId, parent, followLabel) in overrides) {
+            var saved = agent.copy(id = purposeId, parent = parent, revision = 0)
             val ids = mutableListOf<String>()
             val revisions = mutableListOf<Long>()
             val api = object : ModelConfiguration {
@@ -415,7 +453,7 @@ class ModelConfigurationStateTest {
             assertNotNull(model.save())
             assertEquals("单独设置", agentsOverrideMode(res, requireNotNull(model.state.value.purpose)))
             assertNotNull(model.save(restore = true))
-            assertEquals("跟随 Agents", agentsOverrideMode(res, requireNotNull(model.state.value.purpose)))
+            assertEquals(followLabel, agentsOverrideMode(res, requireNotNull(model.state.value.purpose)))
             assertEquals(listOf(purposeId), ids)
             assertEquals(listOf(0L, 1L), revisions)
         }

@@ -4,27 +4,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/workspace"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-// Unexported adapters for todos_v2 projection unification (#16432):
-//   - map projection.Views output (assistantwire.TodoSummary) to legacy todoTriage / open membership
-//     so direction_tree, leader_reports, and tasks_snapshot share one source of truth when todos_v2=true;
-//   - compute read-only direct-child rollup summaries for parent goals without ever auto-closing parents.
-
-// projectionViewCountsAsOpen reports whether a projected view is open (matching projection.Counts.Open
-// and assistantwire.TodoBoardProjection.Counts.OpenTotal: neither done nor someday).
 func projectionViewCountsAsOpen(v assistantwire.TodoSummary) bool {
-	return !projectionViewIsClosed(v) && v.Section != assistantwire.TodoListSectionSomeday
+	return workspace.ViewCountsAsOpen(v)
 }
 
 func projectionViewIsClosed(v assistantwire.TodoSummary) bool {
-	return v.Phase == assistantwire.TodoPhaseDone || v.Section == assistantwire.TodoListSectionDone
+	return workspace.ViewIsClosed(v)
 }
 
-// projectionViewNeedsYou is the immediate, non-quiet attention counted by projection.Counts.
 func projectionViewNeedsYou(v assistantwire.TodoSummary, quiet bool) bool {
-	return v.Section == assistantwire.TodoListSectionNeedsYou && !quiet
+	return workspace.ViewNeedsYou(v, quiet)
 }
 
 // todoCarriedByParent mirrors the section count membership of projection.Counts. The caller supplies
@@ -34,7 +27,7 @@ func todoCarriedByParent(t Todo, parentUnclosed bool) bool {
 }
 
 // todoTriageFromProjectionView maps a projection TodoSummary into todoTriage so server consumers
-// (direction_tree, leader_reports, tasks_snapshot) follow todo/projection under todos_v2=true.
+// (direction_tree, leader_reports, tasks_snapshot) follow todo/projection.
 func todoTriageFromProjectionView(t listedTodo, v assistantwire.TodoSummary, look triageLookup) todoTriage {
 	last := triageLastActivity(t, look, time.Time{}, true)
 	if last.IsZero() && !v.Since.IsZero() {
@@ -89,7 +82,11 @@ func todoTriageFromProjectionView(t listedTodo, v assistantwire.TodoSummary, loo
 			if v.Line.HasKey(assistantwire.TodoLineKeyAccepted) {
 				return at(triageDone, ruleAccepted)
 			}
-			return at(triageDone, ruleSeen)
+			if !v.Inactive.IsZero() {
+				return at(triageShelved, ruleStale)
+			}
+			// a finished turn the owner has seen, still open: Check and close, never Done (#19378)
+			return at(triageCheck, ruleSeen)
 		}
 		if !v.Inactive.IsZero() {
 			return at(triageShelved, ruleStale)
@@ -99,8 +96,7 @@ func todoTriageFromProjectionView(t listedTodo, v assistantwire.TodoSummary, loo
 }
 
 // populateTodoChildSummaries computes read-only direct-child rollups from already-projected views
-// and attaches ChildSummary only to parents with at least one direct child. Callers must invoke
-// this only when todos_v2 is enabled.
+// and attaches ChildSummary only to parents with at least one direct child.
 func populateTodoChildSummaries(list []listedTodo, views []assistantwire.TodoSummary) {
 	if len(list) == 0 || len(views) == 0 {
 		return
@@ -154,6 +150,9 @@ func populateTodoParentTitles(list []listedTodo) {
 		row := &list[i]
 		if parentID := strings.TrimSpace(row.PartOf); parentID != "" && parentID != row.ID {
 			row.ParentTitle = strings.TrimSpace(titles[parentID])
+		}
+		if coverID := strings.TrimSpace(row.CoveredBy); coverID != "" && coverID != row.ID {
+			row.CoveredByTitle = strings.TrimSpace(titles[coverID])
 		}
 	}
 }

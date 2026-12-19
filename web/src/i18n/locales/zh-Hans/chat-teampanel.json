@@ -1,11 +1,11 @@
 {
   "strip_label": "子 Agent",
-  "summary": "共 {count} 个子 Agent · {running} 个运行中",
+  "summary": "共 {count} 个子 Agent · {running} 个进行中",
   "waiting": "等待子 Agent",
   "scroll_left": "滚动至更早的子 Agent",
   "scroll_right": "滚动至更多子 Agent",
   "no_sides": "暂无分支会话",
-  "sides_scroll_left": "滚动至更早的分支会话",
-  "sides_scroll_right": "滚动至更多分支会话",
-  "side_sessions": "分支会话"
+  "read_only": "默认只读",
+  "read_only_hint": "与主对话使用相同权限和工具。默认只查只答；你明确要求后可执行操作。派出的任务统一由主对话督办。",
+  "sent_to_parent": "已放进输入框，确认后再发送。"
 }

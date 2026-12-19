@@ -1,0 +1,11 @@
+# Meta glasses with an https callback (docs/apple/meta-glasses.md "Callback URL"): a Wearables Developer Center release
+# channel calls the app back through a Universal Link, so the app signs Associated Domains for that host. Merged into
+# project.yml only when config.json app.meta_wearables.enabled is true and callback_url is https
+# (PERSONA_META_UNIVERSAL_LINK=YES, set by scripts/persona_config.py env); the host comes from Config.xcconfig.
+# Signed into the generated opt-in copy, like meta-wearables.yml; nothing tracked is rewritten.
+targets:
+  Persona:
+    entitlements:
+      path: PersonaOptIn.entitlements
+      properties:
+        com.apple.developer.associated-domains: ["applinks:$(PERSONA_META_LINK_HOST)"]

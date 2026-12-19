@@ -23,10 +23,12 @@ const hub = vi.hoisted(() => ({
 
 vi.mock("../../lib/api", async (orig) => {
   const real = await orig<typeof import("../../lib/api")>();
+  const { mockUrlSignResponse } = await import("../../test/url-sign-fixture");
   return {
     ...real,
-    getToken: () => "",
+    getToken: () => "tok",
     api: vi.fn(async (path: string, init?: { method?: string; json?: { id: string } }) => {
+      if (path === "/auth/url-sign") return mockUrlSignResponse(init);
       if (path === "/looks") return { looks: hub.looks, current: hub.current };
       if (path === "/looks/current" && init?.method === "PUT") {
         hub.current = { id: init.json!.id, effective: init.json!.id };

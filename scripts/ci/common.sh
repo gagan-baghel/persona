@@ -6,6 +6,11 @@ CI_IMPLEMENTATION_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 if [ -n "${PERSONA_CI_SOURCE_ROOT:-}" ]; then
   case "$PERSONA_CI_SOURCE_ROOT" in
     /*) CI_ROOT="$PERSONA_CI_SOURCE_ROOT" ;;
+    # Windows' own absolute spelling (C:\... or C:/...), which the Python CI code sets and
+    # accepts (#33079), entered as Git Bash's /c/... form. Without cygpath it is refused as before.
+    [A-Za-z]:[\\/]*)
+      if command -v cygpath >/dev/null; then CI_ROOT="$(cygpath -u "$PERSONA_CI_SOURCE_ROOT")"
+      else printf 'ci: FAIL PERSONA_CI_SOURCE_ROOT must be absolute\n' >&2; exit 2; fi ;;
     *) printf 'ci: FAIL PERSONA_CI_SOURCE_ROOT must be absolute\n' >&2; exit 2 ;;
   esac
 else

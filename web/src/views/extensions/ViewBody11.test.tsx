@@ -30,7 +30,10 @@ beforeEach(async () => {
   const gradient = { addColorStop: vi.fn() };
   const context = new Proxy({}, {
     get: (target, key) => {
-      if (key === "createLinearGradient" || key === "createRadialGradient") return () => gradient;
+      if (key === "createLinearGradient" || key === "createRadialGradient") return (...args: number[]) => {
+        if (args.some((value) => !Number.isFinite(value))) throw new DOMException("non-finite", "NotSupportedError");
+        return gradient;
+      };
       if (!(key in target)) (target as Record<PropertyKey, unknown>)[key] = vi.fn();
       return (target as Record<PropertyKey, unknown>)[key];
     },
@@ -148,5 +151,48 @@ describe("UI 11 SceneCanvas", () => {
     await act(async () => { await vi.dynamicImportSettled(); });
     await flush();
     expect(host.querySelector("[data-scene-canvas]")).not.toBeNull();
+  });
+
+  it("preserves dynamic $expr entries in scene pin Action.values when pressed", async () => {
+    const dynamic = { $expr: ["fmt", "zone-{0}", ["get", "zone"]] };
+    const raw = {
+      sections: [{
+        items: [{
+          type: "scene",
+          alt: "Interactive room",
+          shapes: [{ kind: "box", center: [0, 0], size: [2, 2], bottom: 0, top: 1 }],
+          pins: [{ id: "lamp", at: [0, 0], label: "Lamp", action: { id: "toggle", values: { zone: dynamic, mode: "fast" } } }],
+        }],
+      }],
+    };
+    const parsed = readView(raw).sections[0].items[0];
+    const press = vi.fn();
+    render(parsed, press);
+    await flush();
+    await click(host.querySelector("[data-scene-pin='lamp']")!);
+    expect(press).toHaveBeenCalledWith(expect.objectContaining({
+      id: "toggle",
+      values: { zone: dynamic, mode: "fast" },
+    }));
+  });
+
+  it("degrades malformed geometry in place while the rest of the card survives", async () => {
+    const raw = JSON.parse(`{"sections":[{"items":[
+      {"type":"scene","alt":"Broken scene","shapes":[
+        {"kind":"prism","points":[],"bottom":0,"top":1,"material":"metal"},
+        {"kind":"box","center":[0,0],"size":[1,1],"bottom":0,"top":1e400}
+      ],"pins":[{"id":"bad","at":[1e400,0],"label":"Bad","light":{"on":true}}],
+      "labels":[{"text":"Bad label","at":[0,1e400]}]},
+      {"type":"text","text":"Chat survives"}
+    ]}]}`);
+    const view = readView(raw);
+    expect(view.sections[0].items).toHaveLength(2);
+    await act(async () => { root.render(<ViewSections view={view} {...INERT} />); });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await flush();
+    expect(host.querySelector("[data-scene-fallback]")?.textContent).toBe("Broken scene");
+    expect(host.textContent).toContain("Chat survives");
+    expect(host.querySelector("[data-extension-view-error]")).toBeNull();
+    expect(host.innerHTML).not.toMatch(/NaN|Infinity/);
   });
 });

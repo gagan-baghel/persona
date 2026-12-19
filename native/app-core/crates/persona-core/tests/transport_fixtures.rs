@@ -326,6 +326,7 @@ fn batch(event: &Map<String, Value>, backlog: bool) -> Batch {
         history: text(event, "history"),
         from_seq: number(event, "from_seq"),
         to_seq: number(event, "to_seq"),
+        committed_to_seq: number(event, "committed_to_seq"),
         backlog,
         has_more: boolean(event, "has_more"),
         more_after: flag(event, "more_after"),

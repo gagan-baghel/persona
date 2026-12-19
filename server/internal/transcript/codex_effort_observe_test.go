@@ -53,4 +53,15 @@ func TestCodexThreadSettingsApplied(t *testing.T) {
 	if observed.Model != "gpt-other" || observed.Effort != "max" {
 		t.Fatalf("observed %q / %q", observed.Model, observed.Effort)
 	}
+	if parsed.CodexModelSwitchAt.Format("15:04:05") != "15:18:42" || !observed.CodexModelSwitchAt.Equal(parsed.CodexModelSwitchAt) {
+		t.Fatalf("model switch at %v (parsed), %v (observed)", parsed.CodexModelSwitchAt, observed.CodexModelSwitchAt)
+	}
+	observed.ObserveNamingMetadata([]byte(`{"timestamp":"2026-11-21T15:19:00Z","type":"turn_context","payload":{"model":"gpt-other"}}`))
+	if !observed.CodexModelSwitchAt.Equal(parsed.CodexModelSwitchAt) {
+		t.Fatal("the next turn lost the confirmed switch")
+	}
+	observed.ObserveNamingMetadata([]byte(`{"timestamp":"2026-11-21T15:20:00Z","type":"turn_context","payload":{"model":"gpt-new"}}`))
+	if !observed.CodexModelSwitchAt.IsZero() {
+		t.Fatal("a turn alone cannot establish a pick")
+	}
 }

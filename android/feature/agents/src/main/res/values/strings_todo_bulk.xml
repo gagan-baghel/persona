@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Todo bulk multi-select bar (aligned with Web TodoBulkBar / TodoBulkParts) -->
+    <string name="agents_todo_bulk_select">Select</string>
+    <string name="agents_todo_bulk_bar">Selected to-dos</string>
+    <string name="agents_todo_bulk_progress">Working %1$d/%2$d…</string>
+    <string name="agents_todo_bulk_complete">Complete</string>
+    <string name="agents_todo_bulk_due">Due date</string>
+    <string name="agents_todo_bulk_due_today">Today</string>
+    <string name="agents_todo_bulk_due_tomorrow">Tomorrow</string>
+    <string name="agents_todo_bulk_due_next_week">Next week</string>
+    <string name="agents_todo_bulk_due_pick">Pick a date…</string>
+    <string name="agents_todo_bulk_due_none">No due date</string>
+    <string name="agents_todo_bulk_priority">Priority</string>
+    <string name="agents_todo_bulk_exit">Done</string>
+    <string name="agents_todo_bulk_select_all">Select all</string>
+    <string name="agents_todo_bulk_deselect_all">Deselect all</string>
+    <string name="agents_todo_bulk_section_action">%1$s: %2$s</string>
+    <string name="agents_todo_bulk_concern">Open it to report the concern</string>
+    <string name="agents_todo_bulk_action_failed">Couldn\'t update: %1$s</string>
+    <plurals name="agents_todo_bulk_selected">
+        <item quantity="one">%1$d selected</item>
+        <item quantity="other">%1$d selected</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_failed">
+        <item quantity="one">%1$d failed</item>
+        <item quantity="other">%1$d failed</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_completed">
+        <item quantity="one">%1$d to-do completed</item>
+        <item quantity="other">%1$d to-dos completed</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_deleted">
+        <item quantity="one">%1$d to-do deleted</item>
+        <item quantity="other">%1$d to-dos deleted</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_due_saved">
+        <item quantity="one">Updated due date for %1$d to-do</item>
+        <item quantity="other">Updated due date for %1$d to-dos</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_priority_saved">
+        <item quantity="one">Updated priority for %1$d to-do</item>
+        <item quantity="other">Updated priority for %1$d to-dos</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_delete_title">
+        <item quantity="one">Delete %1$d to-do?</item>
+        <item quantity="other">Delete %1$d to-dos?</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_delete_body">
+        <item quantity="one">It can\'t be restored. Linked agents aren\'t affected.</item>
+        <item quantity="other">They can\'t be restored. Linked agents aren\'t affected.</item>
+    </plurals>
+
+    <!-- Batch Decision Queue (aligned with Web DecisionQueuePanel + mobile focus flow) -->
+    <string name="agents_decision_queue_open">Batch decide (%1$d)</string>
+    <string name="agents_decision_queue_title">Decision queue</string>
+    <string name="agents_decision_queue_mode_focus">Focus</string>
+    <string name="agents_decision_queue_mode_batch">Batch</string>
+    <string name="agents_decision_queue_progress">%1$d / %2$d</string>
+    <string name="agents_decision_queue_hint">Pick an option per item, or check multiple items to send one shared reply. Nothing is pre-selected.</string>
+    <string name="agents_decision_queue_focus_hint">Pick an option or write a note, then decide to move to the next item. Nothing is pre-selected.</string>
+    <string name="agents_decision_queue_select_item">Select “%1$s” for batch reply</string>
+    <string name="agents_decision_queue_recommended">Recommended</string>
+    <string name="agents_decision_queue_leads_to"> — %1$s</string>
+    <string name="agents_decision_queue_item_submitted">Submitted</string>
+    <string name="agents_decision_queue_item_failed">Couldn\'t submit this decision</string>
+    <string name="agents_decision_queue_stale_conflict">This decision changed or was already answered</string>
+    <string name="agents_decision_queue_refresh">Refresh</string>
+    <string name="agents_decision_queue_irreversible">Irreversible</string>
+    <string name="agents_decision_queue_visible_to_others">Visible to others</string>
+    <string name="agents_decision_queue_confirm_banner">%1$d irreversible or externally visible decision(s) included — review the highlighted items and confirm to submit.</string>
+    <string name="agents_decision_queue_confirm_single">This decision is irreversible or visible to others. Review your choice and tap again to confirm.</string>
+    <string name="agents_decision_queue_confirm_submit">Confirm submit (%1$d)</string>
+    <string name="agents_decision_queue_confirm_decide">Confirm decision</string>
+    <string name="agents_decision_queue_decide_next">Decide &amp; next</string>
+    <string name="agents_decision_queue_decide_last">Decide &amp; finish</string>
+    <string name="agents_decision_queue_skip">Skip</string>
+    <string name="agents_decision_queue_previous">Previous</string>
+    <string name="agents_decision_queue_next">Next</string>
+    <string name="agents_decision_queue_note_label">Reply or note</string>
+    <string name="agents_decision_queue_note_placeholder">Type a custom answer instead of picking an option…</string>
+    <string name="agents_decision_queue_shared_preview">Will send shared reply: %1$s</string>
+    <string name="agents_decision_queue_clear_choice">Clear reply</string>
+    <string name="agents_decision_queue_shared_label">Shared reply for %1$d checked (sent on submit)</string>
+    <string name="agents_decision_queue_shared_placeholder">Type one reply for checked items, then tap Submit…</string>
+    <string name="agents_decision_queue_ready_count">Ready %1$d / %2$d</string>
+    <string name="agents_decision_queue_submit">Submit %1$d</string>
+    <string name="agents_decision_queue_all_ok">Submitted %1$d decisions</string>
+    <string name="agents_decision_queue_partial">%1$d submitted · %2$d failed — review the remaining items below</string>
+    <string name="agents_decision_queue_empty_title">All decisions handled</string>
+    <string name="agents_decision_queue_empty_desc">No pending decisions left in this queue.</string>
+    <string name="agents_decision_queue_empty_done_desc">Submitted %1$d decision(s) in this session.</string>
+    <string name="agents_decision_queue_done">Done</string>
+    <string name="agents_decision_queue_close">Close</string>
+    <string name="agents_decision_queue_open_todo">Open %1$s</string>
+    <string name="agents_decision_queue_open_link">Open link</string>
+    <string name="agents_decision_queue_cause_shared_blocker">Shared blocker</string>
+    <string name="agents_decision_queue_cause_same_pr">Same PR</string>
+    <string name="agents_decision_queue_group_other">Other decisions</string>
+    <string name="agents_decision_queue_select_group">Select all decisions in “%1$s”</string>
+    <string name="agents_decision_queue_clear_selection">Clear selection</string>
+</resources>

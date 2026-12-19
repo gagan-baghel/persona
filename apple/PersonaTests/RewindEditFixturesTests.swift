@@ -12,7 +12,7 @@ struct RewindEditFixturesTests {
         .deletingLastPathComponent()
         .deletingLastPathComponent()
 
-    // MARK: - Shared Contract Fixture: eligibility.json (28 cases)
+    // MARK: - Shared Contract Fixture: eligibility.json overlaid with assistant-offline/eligibility.json (36 cases)
 
     private struct EligibilityFixture: Decodable {
         var version: Int
@@ -26,13 +26,24 @@ struct RewindEditFixturesTests {
         }
     }
 
-    @Test func replaysAll28EligibilityFixtureCases() throws {
-        let url = Self.repo.appending(path: "spec/fixtures/rewind-edit/eligibility.json")
-        let data = try Data(contentsOf: url)
-        let fixture = try JSON.decoder.decode(EligibilityFixture.self, from: data)
-        #expect(fixture.cases.count == 28)
+    private func loadEligibilityFixture(_ path: String) throws -> EligibilityFixture {
+        let data = try Data(contentsOf: Self.repo.appending(path: path))
+        return try JSON.decoder.decode(EligibilityFixture.self, from: data)
+    }
 
-        for testCase in fixture.cases {
+    /// `eligibility.json` with each case of `assistant-offline/eligibility.json` replacing the case of the same name and
+    /// the rest appended (#22457, spec/fixtures/rewind-edit/README.md), as the web and the hub replay it.
+    @Test func replaysEligibilityFixtureWithAssistantOfflineOverlay() throws {
+        let base = try loadEligibilityFixture("spec/fixtures/rewind-edit/eligibility.json")
+        let overlay = try loadEligibilityFixture("spec/fixtures/rewind-edit/assistant-offline/eligibility.json")
+        #expect(base.version == 1 && overlay.version == 1)
+        #expect(base.cases.count == 28)
+        let replacements = Dictionary(overlay.cases.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let baseNames = Set(base.cases.map(\.name))
+        let merged = base.cases.map { replacements[$0.name] ?? $0 } + overlay.cases.filter { !baseNames.contains($0.name) }
+        #expect(merged.count == 36)
+
+        for testCase in merged {
             let actual = RewindEditEligibility.evaluate(testCase.input)
             #expect(actual == testCase.expected, "eligibility fixture '\(testCase.name)' failed: \(testCase.description)")
         }
@@ -183,6 +194,102 @@ struct RewindEditFixturesTests {
         let retiredMsg = Rewind.failure(APIError(status: 409, message: "retired", fields: ["code": "retired_segment"]))
         #expect(!compactMsg.isEmpty && compactMsg != "compact")
         #expect(!retiredMsg.isEmpty && retiredMsg != "retired")
+    }
+
+    // MARK: - Idle Assistant conversations (#22457)
+
+    /// A session row as the hub lists it; `extra` adds fields after `state`.
+    private func liveSession(assistant: Bool, state: String, _ extra: String = "") throws -> Session {
+        try decodeSession(#"""
+        {
+          "machine_id": "hub",
+          "session_id": "conv-main",
+          "assistant": \#(assistant),
+          "status": "\#(state)",
+          "state": "\#(state)"\#(extra),
+          "capabilities": { "read": true, "send": true, "rewind": true, "rewind_code": false, "edit_in_place": true }
+        }
+        """#)
+    }
+
+    private func liveEligibility(_ session: Session, localSending: Bool = false, localQueued: Bool = false) -> RewindEditEligibility {
+        let items = [
+            Item(id: "u1#0", seq: 1, role: "user", kind: .text, text: "Draft a reply"),
+            Item(id: "a1#0", seq: 2, role: "assistant", kind: .text, text: "Here is a draft"),
+        ]
+        return RewindEditEligibility.evaluate(session: session, item: items[0], items: items,
+                                              localSending: localSending, localQueued: localQueued)
+    }
+
+    @Test func idleAssistantConversationAtRestAllowsEditAndRewind() throws {
+        // Headless assistant conversations release their process when idle and are listed offline (not running).
+        let offline = liveEligibility(try liveSession(assistant: true, state: "offline"))
+        #expect(offline.blockReason == nil)
+        #expect(offline.canEditInPlace == true)
+        #expect(offline.canRewind == true)
+        #expect(offline.canRewindCode == false)
+        #expect(offline.confirmNotice == .assistantBaseline)
+        for state in ["idle", "unread", "done"] {
+            let eligibility = liveEligibility(try liveSession(assistant: true, state: state))
+            #expect(eligibility.canEditInPlace && eligibility.canRewind, "assistant \(state) should allow edit and rewind")
+        }
+        // A failed undelivered message is no longer on its way: only a waiting one holds the conversation.
+        let failed = liveEligibility(try liveSession(assistant: true, state: "offline",
+            #","undelivered":[{"id":"m1","text":"Hi","at":"2026-12-01T00:00:00Z","state":"failed"}]"#))
+        #expect(failed.canEditInPlace && failed.canRewind)
+    }
+
+    @Test func busyAssistantConversationStaysBlocked() throws {
+        let cases: [(String, RewindEditEligibility, RewindEditBlockReason)] = [
+            ("working", liveEligibility(try liveSession(assistant: true, state: "working")), .working),
+            ("starting", liveEligibility(try liveSession(assistant: true, state: "offline", #","starting":true"#)), .working),
+            ("compacting", liveEligibility(try liveSession(assistant: true, state: "offline", #","compaction":{"state":"running"}"#)), .working),
+            ("sending here", liveEligibility(try liveSession(assistant: true, state: "offline"), localSending: true), .working),
+            ("needs you", liveEligibility(try liveSession(assistant: true, state: "needs_you")), .needsYou),
+            ("pending interaction", liveEligibility(try liveSession(assistant: true, state: "offline", #","pending_interactions":1"#)), .needsYou),
+            ("switching", liveEligibility(try liveSession(assistant: true, state: "offline", #","switching":true"#)), .switching),
+            ("queued", liveEligibility(try liveSession(assistant: true, state: "offline", #","queued":["next"]"#)), .queued),
+            ("pending input", liveEligibility(try liveSession(assistant: true, state: "offline", #","pending_input":true"#)), .queued),
+            ("waiting undelivered", liveEligibility(try liveSession(assistant: true, state: "offline",
+                #","undelivered":[{"id":"m1","text":"Hi","at":"2026-12-01T00:00:00Z","state":"waiting"}]"#)), .queued),
+            ("waiting here", liveEligibility(try liveSession(assistant: true, state: "offline"), localQueued: true), .queued),
+        ]
+        for (name, eligibility, reason) in cases {
+            #expect(eligibility.blockReason == reason, "assistant \(name): \(String(describing: eligibility.blockReason))")
+            #expect(eligibility.canEditInPlace == false && eligibility.canRewind == false, "assistant \(name) must stay blocked")
+            #expect(eligibility.actionLabel == .edit, "assistant \(name) keeps a dimmed Edit")
+        }
+        // Relayed messages from other conversations are not the user's queue.
+        let relayed = liveEligibility(try liveSession(assistant: true, state: "offline", #","queued":["relayed"],"queued_relayed":1"#))
+        #expect(relayed.blockReason == nil)
+    }
+
+    @Test func agentSessionOfflineOrStartingStillBlocksAsNotRunning() throws {
+        let offline = liveEligibility(try liveSession(assistant: false, state: "offline"))
+        #expect(offline.blockReason == .offline)
+        #expect(offline.canEditInPlace == false && offline.canRewind == false)
+        let starting = liveEligibility(try liveSession(assistant: false, state: "idle", #","starting":true"#))
+        #expect(starting.blockReason == .offline)
+        let idle = liveEligibility(try liveSession(assistant: false, state: "idle"))
+        #expect(idle.blockReason == nil && idle.canEditInPlace && idle.canRewind)
+    }
+
+    @Test func messageBarOffersEnabledEditAndRewindOnIdleAssistantConversation() throws {
+        let session = try liveSession(assistant: true, state: "offline")
+        let items = [Item(id: "u1#0", seq: 1, role: "user", kind: .text, text: "Draft a reply")]
+        let menu = MessageMenu()
+        menu.rewind = { _, _, _ in }
+        menu.rewindOffer = { Rewind.offer(session) }
+        menu.rewindBlock = { Rewind.block(session) }
+        menu.editEligibility = { id in
+            guard let it = items.first(where: { $0.id == id }) else { return nil }
+            return RewindEditEligibility.evaluate(session: session, item: it, items: items)
+        }
+        let edit = try #require(MessageActionBar.editAction(id: "u1#0", isUser: true, menu: menu, pending: false))
+        #expect(edit.title == String(localized: "Edit [Message Menu 051836]"))
+        #expect(edit.dimmed == false)
+        #expect(MessageActionBar.rewinds(id: "u1#0", isUser: true, menu: menu) == true)
+        #expect(menu.editEligibility("u1#0")?.canRewind == true)
     }
 
     @Test func messageActionBarUsesHonestEditLabelsAndHidesMutationsInHistory() throws {
@@ -529,7 +636,8 @@ struct RewindEditFixturesTests {
             }
             """#.utf8)
         }
-        hub.on("GET", "/api/v1/sessions/hub/conv-1/items/u2_v1#0/full", json: #"""
+        // The item id as `APIClient.fullItem` puts it in the path, percent-encoded (#21178): `#` would start a fragment.
+        hub.on("GET", "/api/v1/sessions/hub/conv-1/items/u2_v1%230/full", json: #"""
         {
           "id": "u2_v1#0",
           "seq": 3,
@@ -573,6 +681,7 @@ struct RewindEditFixturesTests {
         let sel = BranchSelection(groupID: "bg_1", branchID: "node:br_1")
 
         // First fetch fails -> records error.
+        controller.useBranchSession(key)
         let firstOK = await controller.loadBranch(sel, key: key, model: model)
         #expect(firstOK == false)
         controller.selectedBranch = sel
@@ -580,7 +689,7 @@ struct RewindEditFixturesTests {
         // Retry succeeds -> populates read-only projection.
         let secondOK = await controller.loadBranch(sel, key: key, model: model)
         #expect(secondOK == true)
-        let proj = controller.projection(activeItems: store.itemsWithBranchGroups, activeFeed: [], tailBranches: [], conversationID: "conv-1")
+        let proj = controller.projection(activeItems: store.itemsWithBranchGroups, activeFeed: [], tailBranches: [], key: key)
         #expect(proj.viewingHistory == true)
         #expect(proj.composerReadOnly == true)
         #expect(proj.visibleItemIDs == ["u1#0", "a1#0", "u2_v1#0", "a2_v1#0"])

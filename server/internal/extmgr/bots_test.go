@@ -122,12 +122,26 @@ type fakeOpenAPI struct {
 	read  map[string]any // message id -> what GET /messages/:id answers (its items)
 	// rejectInteractive, when set, is the business code returned for interactive message sends (card rejection).
 	rejectInteractive int
-	rejectReply       int              // business code for /reply, e.g. 230011 parent withdrawn
-	readCode          map[string]int   // message id -> business code GET /messages/:id answers instead of its items
-	readFail          map[string]int   // message id -> how many more GETs answer HTTP 500 (the client reads again)
-	botInfoFail       bool             // GET /bot/v3/info answers a business error
-	beforeBotInfo     func(app string) // optional response barrier, called outside mu with the asking app (token t-<app>)
-	pins              []map[string]any // what GET /pins answers (its items)
+	rejectReply       int                                  // business code for /reply, e.g. 230011 parent withdrawn
+	readCode          map[string]int                       // message id -> business code GET /messages/:id answers instead of its items
+	readFail          map[string]int                       // message id -> how many more GETs answer HTTP 500 (the client reads again)
+	botInfoFail       bool                                 // GET /bot/v3/info answers a business error
+	beforeBotInfo     func(app string)                     // optional response barrier, called outside mu with the asking app (token t-<app>)
+	beforeRead        func(ctx context.Context, id string) // optional hook before GET /messages/:id responds
+	pins              []map[string]any                     // what GET /pins answers (its items)
+	chatModes         map[string]string                    // chat id -> chat_mode GET /chats/:id answers; others are not faked (404)
+	// extra, when set, answers the calls it takes (true) before the routes below: more of the platform for one test.
+	extra func(w http.ResponseWriter, r *http.Request, body []byte) bool
+}
+
+// chatMode makes GET /open-apis/im/v1/chats/:chat answer chat_mode (with "thread" messages for a topic chat).
+func (f *fakeOpenAPI) chatMode(chat, mode string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.chatModes == nil {
+		f.chatModes = map[string]string{}
+	}
+	f.chatModes[chat] = mode
 }
 
 func newFakeOpenAPI(t *testing.T) *fakeOpenAPI {
@@ -147,6 +161,12 @@ func newFakeOpenAPI(t *testing.T) *fakeOpenAPI {
 		beforeBotInfo := f.beforeBotInfo
 		f.mu.Unlock()
 		p := r.URL.Path
+		f.mu.Lock()
+		extra := f.extra
+		f.mu.Unlock()
+		if extra != nil && extra(w, r, body) {
+			return
+		}
 		if p == "/open-apis/bot/v3/info" && beforeBotInfo != nil {
 			beforeBotInfo(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer t-"))
 		}
@@ -179,6 +199,19 @@ func newFakeOpenAPI(t *testing.T) *fakeOpenAPI {
 			reply(map[string]any{"code": 0})
 		case r.Method == "DELETE" && strings.HasPrefix(p, "/open-apis/im/v1/messages/") && !strings.Contains(p, "/reactions/"):
 			reply(map[string]any{"code": 0})
+		case r.Method == "GET" && strings.HasPrefix(p, "/open-apis/im/v1/chats/") && !strings.Contains(strings.TrimPrefix(p, "/open-apis/im/v1/chats/"), "/"):
+			f.mu.Lock()
+			mode, ok := f.chatModes[strings.TrimPrefix(p, "/open-apis/im/v1/chats/")]
+			f.mu.Unlock()
+			if !ok {
+				reply(map[string]any{"code": 404, "msg": "not faked: " + p})
+				return
+			}
+			msgType := "chat"
+			if mode == "topic" {
+				msgType = "thread"
+			}
+			reply(map[string]any{"code": 0, "data": map[string]any{"chat_mode": mode, "group_message_type": msgType}})
 		case r.Method == "GET" && strings.HasPrefix(p, "/open-apis/im/v1/messages/"):
 			id := strings.TrimPrefix(p, "/open-apis/im/v1/messages/")
 			f.mu.Lock()
@@ -187,7 +220,14 @@ func newFakeOpenAPI(t *testing.T) *fakeOpenAPI {
 			if flaky {
 				f.readFail[id]--
 			}
+			beforeRead := f.beforeRead
 			f.mu.Unlock()
+			if beforeRead != nil {
+				beforeRead(r.Context(), id)
+				if r.Context().Err() != nil {
+					return
+				}
+			}
 			if flaky {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
@@ -586,27 +626,40 @@ func TestBotFindingDropProofRequiresVerifiedOwnerPress(t *testing.T) {
 	w.pair(t)
 	w.a.on(assistantwire.MethodFeishuAction, func(json.RawMessage) (any, error) { return nil, nil })
 	for _, tc := range []struct {
-		name, action, app, operator, chat string
-		official, forwarded, verified     bool
+		name, action, askedAt, option, msgID, app, operator, chat string
+		official, forwarded, verified                             bool
 	}{
-		{"owner button", "accept", "cli_test", "ou_me", "oc_p2p", true, true, true},
-		{"unverified transport", "accept", "cli_test", "ou_me", "oc_p2p", false, true, false},
-		{"batch", "batch_decide", "cli_test", "ou_me", "oc_p2p", true, true, false},
-		{"missing app", "accept", "", "ou_me", "oc_p2p", true, true, false},
-		{"stranger", "accept", "cli_test", "ou_other", "oc_p2p", true, false, false},
-		{"wrong app", "accept", "cli_other", "ou_me", "oc_p2p", true, false, false},
-		{"wrong chat", "accept", "cli_test", "ou_me", "oc_other", true, false, false},
+		{"owner button", "accept", "", "", "om_fixture", "cli_test", "ou_me", "oc_p2p", true, true, true},
+		{"missing message id", "accept", "", "", "", "cli_test", "ou_me", "oc_p2p", true, true, false},
+		{"overflow option", "accept", "", "opt=run", "om_fixture", "cli_test", "ou_me", "oc_p2p", true, true, true},
+		{"overflow asked_at", "accept", "", "asked_at=2026-12-14T00:00:00Z", "om_fixture", "cli_test", "ou_me", "oc_p2p", true, true, false},
+		{"briefing shortcut", "accept", "2026-01-02T08:30:00Z", "", "om_fixture", "cli_test", "ou_me", "oc_p2p", true, true, false},
+		{"unverified transport", "accept", "", "", "om_fixture", "cli_test", "ou_me", "oc_p2p", false, true, false},
+		{"batch", "batch_decide", "", "", "om_fixture", "cli_test", "ou_me", "oc_p2p", true, true, false},
+		{"missing app", "accept", "", "", "om_fixture", "", "ou_me", "oc_p2p", true, true, false},
+		{"stranger", "accept", "", "", "om_fixture", "cli_test", "ou_other", "oc_p2p", true, false, false},
+		{"wrong app", "accept", "", "", "om_fixture", "cli_other", "ou_me", "oc_p2p", true, false, false},
+		{"wrong chat", "accept", "", "", "om_fixture", "cli_test", "ou_me", "oc_other", true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := w.ctx
 			if tc.official {
 				ctx = botcard.WithOfficialConnection(ctx)
 			}
+			val := map[string]any{"a": tc.action, "verified_owner_button": true}
+			if tc.askedAt != "" {
+				val["asked_at"] = tc.askedAt
+			}
+			act := map[string]any{"value": val}
+			if tc.option != "" {
+				val["_menu"] = "1"
+				act["option"] = tc.option
+			}
 			payload, err := json.Marshal(map[string]any{
 				"schema": "2.0", "header": map[string]string{"app_id": tc.app, "event_type": botcard.EventCardAction},
 				"event": map[string]any{"operator": map[string]string{"open_id": tc.operator},
-					"action":  map[string]any{"value": map[string]any{"a": tc.action, "verified_owner_button": true}},
-					"context": map[string]string{"open_chat_id": tc.chat, "open_message_id": "om_fixture"}},
+					"action":  act,
+					"context": map[string]string{"open_chat_id": tc.chat, "open_message_id": tc.msgID}},
 			})
 			if err != nil {
 				t.Fatal(err)

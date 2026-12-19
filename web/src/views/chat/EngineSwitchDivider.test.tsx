@@ -11,7 +11,7 @@ import type { Item } from "../../lib/types";
 const fullItem = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../lib/api")>()), fullItem }));
 
-const { EngineSwitchDivider } = await import("./EngineSwitchDivider");
+const { EngineSwitchDivider, engineSwitchLabel } = await import("./EngineSwitchDivider");
 const { SegmentView } = await import("./SegmentView");
 const { forgetExpanded } = await import("./expanded");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -114,5 +114,33 @@ describe("EngineSwitchDivider", () => {
     expect(html).not.toContain("persona-context");
     expect(html).not.toContain("The user asked for a login page."); // folded: the handoff is not drawn until opened
     expect(html).not.toContain("Handoff"); // no context chip titled with the block's title
+  });
+
+  it("labels a structured task handoff in the divider", () => {
+    const html = renderToStaticMarkup(<EngineSwitchDivider sw={{ ...sw(), handoffId: "handoff-1", todoId: "task-1" }} id="x" mid="m" sid="s" />);
+    expect(html).toContain(">交接<");
+  });
+
+  it("uses the original cross-engine divider and normal reply models when collaboration roles are off", () => {
+    const attrs = 'handoff_id="compact-1" todo_id="todo-1" from_tier="fast" to_tier="review" model="gpt-5.5"';
+    const lines = (from: string) => chatLines([
+      user(1, "Build a login page."), { ...said(2, "Done."), model: "gpt-5.4" },
+      user(3, `${block(`from="${from}" to="codex" ${attrs}`)}Now add the tests.`), said(4, "Added."),
+    ], { collaborationRoles: false });
+    const draw = (lines: ReturnType<typeof chatLines>) => lines.map((l) => l.kind === "segment"
+      ? renderToStaticMarkup(<SegmentView seg={l.seg} live={false} mid="m" sid="s" expandFold={async () => {}} />) : "").join("");
+
+    const crossEngine = draw(lines("claude"));
+    expect(crossEngine).toContain(`aria-label="${engineSwitchLabel(sw())}"`);
+    expect(crossEngine).toContain("已通过摘要继续");
+    expect(crossEngine).not.toContain("@review");
+    expect(crossEngine).not.toContain("data-model-change");
+    const sameEngineLines = lines("codex");
+    expect(sameEngineLines.findLast((l) => l.kind === "segment")).toMatchObject({
+      seg: { modelChange: { from: "gpt-5.4", to: "gpt-5.5" } },
+    });
+    const sameEngine = new DOMParser().parseFromString(draw(sameEngineLines), "text/html");
+    expect([...sameEngine.querySelectorAll("[data-reply-model] button")].map((el) => el.getAttribute("title"))).toEqual(["gpt-5.4", "gpt-5.5"]);
+    expect(sameEngine.querySelector("[data-engine-switch], [data-model-change]")).toBeNull();
   });
 });

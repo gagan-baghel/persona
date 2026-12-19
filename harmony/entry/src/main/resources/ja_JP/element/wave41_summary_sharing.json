@@ -1,0 +1,200 @@
+{
+  "string": [
+    {
+      "name": "summary_entry_title",
+      "value": "まとめ"
+    },
+    {
+      "name": "summary_entry_new",
+      "value": "新着あり"
+    },
+    {
+      "name": "summary_open_title",
+      "value": "「{title}」を開く"
+    },
+    {
+      "name": "summary_empty",
+      "value": "まとめはまだありません。"
+    },
+    {
+      "name": "share_transport_http_warning",
+      "value": "このハブへの接続は暗号化されていない HTTP を使用しています。HTTP 経由で共有内容を送信することを確認してください。"
+    },
+    {
+      "name": "share_claim_candidate_title",
+      "value": "共有するにはこの会話を帰属してください"
+    },
+    {
+      "name": "share_claim_candidate_body",
+      "value": "この会話はアシスタントが代わりに開始しました。自分のアカウントに帰属すると共有リンクを作成できます。"
+    },
+    {
+      "name": "share_claim_candidate_action",
+      "value": "会話を帰属"
+    },
+    {
+      "name": "share_claim_primary_hub_notice",
+      "value": "会話の帰属はメインハブでのみ利用できます。メインハブでこの会話を開いて帰属してください。"
+    },
+    {
+      "name": "share_claim_conflict_notice",
+      "value": "帰属処理中に会話が変更されました。もう一度お試しください。"
+    },
+    {
+      "name": "share_summary_heading",
+      "value": "共有の概要"
+    },
+    {
+      "name": "share_summary_range",
+      "value": "{start} – {end}"
+    },
+    {
+      "name": "share_summary_recent_heading",
+      "value": "最新のメッセージ"
+    },
+    {
+      "name": "share_privacy_notice_compact",
+      "value": "認証情報は自動で隠され、画像や添付ファイルは含まれません。"
+    },
+    {
+      "name": "share_privacy_notice_with_tools",
+      "value": "認証情報は自動で隠され、画像・添付ファイル・ツール出力は含まれません。"
+    },
+    {
+      "name": "share_open_at_heading",
+      "value": "最初に表示する位置"
+    },
+    {
+      "name": "share_open_at_start",
+      "value": "会話の最初から"
+    },
+    {
+      "name": "share_open_at_latest",
+      "value": "最新のメッセージから"
+    },
+    {
+      "name": "share_open_at_hint",
+      "value": "共有リンクを開いたときに最初に表示する位置を選びます。"
+    },
+    {
+      "name": "share_preview_sheet_title",
+      "value": "共有プレビュー"
+    },
+    {
+      "name": "share_preview_load_older",
+      "value": "古いメッセージを読み込む"
+    },
+    {
+      "name": "share_preview_loading_older",
+      "value": "古いメッセージを読み込み中…"
+    },
+    {
+      "name": "share_preview_empty",
+      "value": "プレビューできるメッセージがありません。"
+    },
+    {
+      "name": "share_created_recoverable_notice",
+      "value": "このリンクは今すぐコピーでき、期限切れまたは失効するまで「既存のリンク」からいつでも再コピーできます。"
+    },
+    {
+      "name": "share_get_copyable_link",
+      "value": "コピー用リンクを取得"
+    },
+    {
+      "name": "share_getting_copyable_link",
+      "value": "コピー用リンクを取得中…"
+    },
+    {
+      "name": "share_legacy_recovery_notice",
+      "value": "リンク再取得への対応前に作成されました。コピー用リンクを取得しても、元のリンクは期限切れまたは失効まで引き続き使えます。"
+    },
+    {
+      "name": "share_copyable_link_ready_notice",
+      "value": "コピー用リンクを用意しました。元のリンクも期限切れまたは失効まで引き続き使えます。"
+    },
+    {
+      "name": "share_action_share",
+      "value": "共有"
+    },
+    {
+      "name": "share_omissions_intro",
+      "value": "以下の記録は共有リンクに含まれません："
+    },
+    {
+      "name": "share_omit_unsupported_content",
+      "value": "未対応の記録形式（検索カードや子タスクのイベントなど）"
+    },
+    {
+      "name": "share_omit_count_item",
+      "value": "{label}（{count}）"
+    },
+    {
+      "name": "share_edit_heading",
+      "value": "共有リンクを編集"
+    },
+    {
+      "name": "share_save_action",
+      "value": "変更を保存"
+    },
+    {
+      "name": "share_saving_action",
+      "value": "保存中…"
+    },
+    {
+      "name": "share_saved_toast",
+      "value": "共有リンクを更新しました。"
+    },
+    {
+      "name": "share_remove_selected_action",
+      "value": "選択した{count}件を削除"
+    },
+    {
+      "name": "share_sealed_messages_heading",
+      "value": "公開済みメッセージ（{count}）"
+    },
+    {
+      "name": "share_load_more_messages",
+      "value": "さらに読み込む"
+    },
+    {
+      "name": "share_replace_mode_hint",
+      "value": "含めるメッセージを変更すると現在のセットが置き換わります。"
+    },
+    {
+      "name": "share_replace_selection_action",
+      "value": "選択を置き換え…"
+    },
+    {
+      "name": "share_paused_cleared_notice",
+      "value": "/clear により会話がクリアされたため、今後の共有を一時停止しました。保存済みの履歴は保持されます。「今後のメッセージを含める」をオンにして保存すると再開します。"
+    },
+    {
+      "name": "share_paused_rewound_notice",
+      "value": "会話が編集・巻き戻しまたは変更されたため、今後の共有を一時停止しました。保存済みの履歴は保持されます。「今後のメッセージを含める」をオンにして保存すると再開します。"
+    },
+    {
+      "name": "share_paused_other_notice",
+      "value": "元の記録が変わったか、上限に達しました。保存済みの履歴は保持します。「今後のメッセージを含める」をオンにして保存すると再開します。"
+    },
+    {
+      "name": "share_stale_refresh_notice",
+      "value": "共有が別の場所で変更されたか、スナップショットが期限切れです。更新してやり直してください。"
+    },
+    {
+      "name": "share_role_you",
+      "value": "あなた"
+    },
+    {
+      "name": "share_role_assistant",
+      "value": "アシスタント"
+    },
+    {
+      "name": "share_role_system",
+      "value": "システム"
+    },
+    {
+      "name": "share_existing_links_heading",
+      "value": "既存のリンク"
+    }
+  ]
+}

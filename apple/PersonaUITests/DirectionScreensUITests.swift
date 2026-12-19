@@ -290,8 +290,8 @@ final class DirectionScreensUITests: XCTestCase {
         app.collectionViews.firstMatch.swipeUp(velocity: .slow)
         sleep(1)
         XCTAssertEqual(app.buttons.matching(identifier: "direction-page-filed").count >= 5, true)
-        // All nine shown: the button says Show First 5, and a row says where it stands in words.
-        XCTAssertEqual(more.label, word("Show First 5", "只显示前 5 个", "最初の5件だけ表示"), "Show All 9 did not open all nine")
+        // All nine shown: the button says Show Less (the shared fold, #23900), and a row says where it stands in words.
+        XCTAssertEqual(more.label, word("Show Less", "收起", "閉じる"), "Show All 9 did not open all nine")
         XCTAssertTrue(filedRow(saying: word("Not known yet", "还不知道", "まだ不明")).exists, "no standing in words:\n\(app.debugDescription)")
         shot("standings")
         app.collectionViews.firstMatch.swipeUp(velocity: .slow)
@@ -420,7 +420,7 @@ final class DirectionScreensUITests: XCTestCase {
         let lead = chat("Persona 产品")
         XCTAssertTrue(lead.waitForExistence(timeout: 10))
         lead.press(forDuration: 1.2)
-        let unpin = app.buttons.matching(NSPredicate(format: "label IN %@", ["Unpin", "取消常驻", "常駐をやめる"])).firstMatch
+        let unpin = app.buttons.matching(NSPredicate(format: "label IN %@", ["End Direction…", "结束方向…", "方向を終了…"])).firstMatch
         XCTAssertTrue(unpin.waitForExistence(timeout: 5), "no Unpin:\n\(app.debugDescription)")
         // A lead conversation files nowhere (`offers` with the model's leaders): its open menu has no Move To….
         XCTAssertFalse(app.buttons["move-to"].exists, "Move To… on a lead conversation")

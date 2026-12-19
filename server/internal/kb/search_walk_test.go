@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // searchByWalk is Search as it was before it took the data dir's files from Find's walk: filepath.WalkDir over the
@@ -234,9 +236,8 @@ func TestSearchMatchesTheWalk(t *testing.T) {
 // The same on the benchmark archive: a hundred chats with a day file each for the same dates, where how the days of one
 // date are ordered depends on the sort.
 func TestSearchMatchesTheWalkOnTheArchive(t *testing.T) {
-	if testing.Short() {
-		t.Skip("builds the ~37k-file benchmark archive")
-	}
+	testkit.Slow(t, "searches a whole archive both ways (about 6 s)")
+	testkit.Slow(t, "builds the ~37k-file benchmark archive")
 	e := &Engine{Store: benchStore(t)}
 	compareSearch(t, "archive", e, []string{"周报 draft", "build"}, []int{1, 40, 500})
 }

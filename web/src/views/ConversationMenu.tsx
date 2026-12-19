@@ -7,7 +7,7 @@ import { api, enc, errorText, sessionPath } from "../lib/api";
 import { COMPACT_REQUESTED_EVENT, compactBody, compactPath } from "../lib/compaction";
 import { sessionTitle } from "../lib/format";
 import { clearMainContext } from "../lib/main-clear";
-import { refreshAssistant } from "../lib/store";
+import { refreshAssistant, setConversationArchived } from "../lib/store";
 import type { Session } from "../lib/types";
 import { copyText, toast, type MenuItem, type ToastAction } from "../ui/atoms";
 import { t } from "../i18n";
@@ -21,12 +21,21 @@ export interface ConversationMenuDeps {
   refresh: () => Promise<unknown>;
   /** Makes the conversation a direction leader or ends it, on the hub for every device. */
   lead: (s: Session, on: boolean) => Promise<unknown>;
+  /** Pins or unpins an ordinary conversation on the hub for every device (#31269). */
+  pin?: (s: Session, on: boolean) => Promise<unknown>;
+  /** Atomically ends a real direction and pins the conversation (#31269). */
+  endAndPin?: (s: Session) => Promise<unknown>;
   /** Compacts the conversation's context on the hub. */
   compact?: (s: Session) => Promise<unknown>;
   /** Clears the main conversation's context in place on the hub. */
   clearMain?: (s: Session) => Promise<unknown>;
   copy: (text: string) => unknown;
   notify: (text: string, tone: "ok" | "error", action?: ToastAction) => void;
+  /** The user's Mark as read (#7356); the store's when not given. */
+  markRead?: (s: Session) => void;
+  /** Optimistically marks the live session row archived/restored so the sidebar
+   *  drops it before the WS sessions push arrives (#26006). */
+  setArchived?: (s: Session, archived: boolean) => void;
 }
 
 export const conversationMenuDeps: ConversationMenuDeps = {
@@ -45,6 +54,7 @@ export const conversationMenuDeps: ConversationMenuDeps = {
   clearMain: (s) => clearMainContext(s.session_id),
   copy: copyText,
   notify: (...args) => toast(...args),
+  setArchived: (s, archived) => setConversationArchived(s.machine_id, s.session_id, archived),
 };
 
 const reread = (deps: ConversationMenuDeps) => void deps.refresh().catch(() => {});
@@ -52,6 +62,7 @@ const reread = (deps: ConversationMenuDeps) => void deps.refresh().catch(() => {
 async function undoArchive(s: Session, title: string, deps: ConversationMenuDeps) {
   try {
     await deps.unarchive(s);
+    deps.setArchived?.(s, false);
     deps.notify(t("conversation-menu.unarchived", { title }), "ok");
   } catch (e) {
     deps.notify(t("conversation-menu.undo_failed", { error: errorText(e) }), "error");
@@ -62,13 +73,19 @@ async function undoArchive(s: Session, title: string, deps: ConversationMenuDeps
 /** Archive is the same reversible action in a sidebar row and the open conversation's title menu (#6565). */
 export function conversationArchiveItem(s: Session, deps: ConversationMenuDeps = conversationMenuDeps): MenuItem {
   const title = sessionTitle(s);
-  return {
+  return (
+    // rendered through projected sidebar-conversation-menu and chat-header placements
+    {
     key: "archive",
     label: t("conversation-menu.archive"),
     icon: "archive",
     onSelect: async () => {
       try {
         await deps.archive(s);
+        // Mark the live row immediately: refreshAssistant() drops the archived
+        // conversation from the assistant snapshot, but the WS sessions list can
+        // lag and would otherwise re-inject the stale row into Recent (#26006).
+        deps.setArchived?.(s, true);
         // Undo puts it back as it was (an open conversation stays open: its page reads the machine's sessions)
         deps.notify(t("conversation-menu.archived", { title }), "ok", { label: t("conversation-menu.undo"), run: () => void undoArchive(s, title, deps) });
       } catch (e) {
@@ -76,15 +93,23 @@ export function conversationArchiveItem(s: Session, deps: ConversationMenuDeps =
       }
       reread(deps);
     },
-  };
+  });
 }
 
 export interface ConversationMenuOptions {
   main: boolean;
   leader?: boolean;
+  pinned?: boolean;
+  canPin?: boolean;
+  canConvertToPin?: boolean;
+  /** True when the Hub advertises `conversation_pins_orthogonal` (unified Pin + Direction… menu, #32533). */
+  orthogonalPins?: boolean;
   builtIn?: boolean;
   canDelete?: boolean;
   onDelete?: () => void;
+  onMoveToDirection?: () => void;
+  /** Opens the unified 3-state Direction assignment dialog in orthogonal mode (#32533). */
+  onManageDirection?: () => void;
   canCompact?: boolean;
   canClearMain?: boolean;
   canNewMain?: boolean;
@@ -104,7 +129,9 @@ export function assistantContextItems(
   const clearMainAction = deps.clearMain ?? conversationMenuDeps.clearMain!;
   return [
     ...(o.canCompact
-      ? [{
+      ? [
+          // projected through core/navigation.conversation-compact in sidebar menu
+          {
           key: "compact",
           label: compacting ? t("assistant-assistantchat.compacting") : t("assistant-assistantchat.compact"),
           icon: "layers" as const,
@@ -119,7 +146,9 @@ export function assistantContextItems(
         }]
       : []),
     ...(o.canClearMain
-      ? [{
+      ? [
+          // projected through core/navigation.conversation-clear in sidebar menu
+          {
           key: "clear",
           label: t("assistant-assistantchat.clear"),
           icon: "retry" as const,
@@ -128,10 +157,12 @@ export function assistantContextItems(
         }]
       : []),
     ...(o.canNewMain && o.onNewMain
-      ? [{
+      ? [
+          // projected through core/navigation.conversation-new-main in sidebar menu
+          {
           key: "newmain",
           label: t("assistant-assistantchat.new_main_ellipsis"),
-          icon: "compose" as const,
+          icon: "repeat" as const,
           keepOpen: keepMenuOpen,
           disabled: Boolean(o.clearingMain),
           onSelect: o.onNewMain,

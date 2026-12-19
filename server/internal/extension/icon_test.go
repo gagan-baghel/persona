@@ -306,7 +306,7 @@ func TestBundledIconSourceAndCatalogProjection(t *testing.T) {
 	if err != nil || m.Icon != IconPath {
 		t.Fatal("source icon", err)
 	}
-	packed, err := PackagedManifest(data)
+	packed, err := PackagedManifest(data, false)
 	if err != nil {
 		t.Fatal(err)
 	}

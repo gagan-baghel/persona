@@ -57,8 +57,8 @@ describe("page top bars (#16462)", () => {
   it("reads the pages' bars, so a pattern that finds none cannot pass for one that keeps the rule", () => {
     const read = new Set(bars.map((bar) => bar.file));
     for (const page of [
-      "features/todos/TodoViewHeader.tsx", "views/inbox/Inbox.tsx", "views/assistant/Routines.tsx", "views/knowledge/KBList.tsx", "views/Home.tsx",
-      "views/Machines.tsx", "views/StarredMessages.tsx", "views/WorkspaceBoard.tsx", "views/Settings.tsx",
+      "views/TodosLinkPages.tsx", "views/inbox/Inbox.tsx", "views/assistant/Routines.tsx", "views/knowledge/KBList.tsx", "views/Home.tsx",
+      "views/Machines.tsx", "views/StarredMessages.tsx", "views/WorkspaceBoard.tsx",
     ]) {
       expect(read).toContain(page);
     }

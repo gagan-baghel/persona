@@ -44,3 +44,15 @@ func CheckTriageRules(m *Manifest) error {
 	return fmt.Errorf("%s 的连接器 %s 用收件箱，设置里却没有 %s（分拣规则，字符串）：用收件箱的扩展要带上用户自己的分拣规则，装不上",
 		m.ID, inbox[0], TriageRulesField)
 }
+
+// checkTriageRules is the Registry's install/upgrade gate: the generic CheckTriageRules rule unless the composition
+// root exempts this manifest as a built-in inbox connector's verified official hand-off successor
+// (Registry.TriageRulesExempt). source and verifiedOfficial are what the registry established about where the
+// package came from: a manifest carrying a built-in hand-off id and shape is not by itself proof of admission, so
+// the hook can keep a dev directory, upload, remote plugin or private market on the generic gate.
+func (r *Registry) checkTriageRules(m *Manifest, source Source, verifiedOfficial bool) error {
+	if r != nil && r.TriageRulesExempt != nil && r.TriageRulesExempt(m, source, verifiedOfficial) {
+		return nil
+	}
+	return CheckTriageRules(m)
+}

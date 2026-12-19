@@ -12,6 +12,8 @@ HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "asc_cli.py"
 sys.path.insert(0, str(HERE))
 import asc_cli  # noqa: E402
+sys.path.insert(0, str(HERE.parent / "test"))
+import fake_exe  # noqa: E402
 
 # Prints what asc would have received, so no test runs the real CLI or reaches App Store Connect.
 FAKE_ASC = """#!/usr/bin/env python3
@@ -30,9 +32,7 @@ class AscCliTests(unittest.TestCase):
         self.key.write_text("placeholder, not a key\n")
         self.key.chmod(0o600)
         self.config = self.tmp / "config.json"
-        self.fake = self.tmp / "asc"
-        self.fake.write_text(FAKE_ASC)
-        self.fake.chmod(0o755)
+        self.fake = fake_exe.write(self.tmp / "asc", FAKE_ASC)
         self.out = self.tmp / "out.json"
 
     def env(self, **extra):

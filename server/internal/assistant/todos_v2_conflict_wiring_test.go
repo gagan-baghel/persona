@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -5,36 +7,6 @@ import (
 	"testing"
 	"time"
 )
-
-func TestTodosV2ConflictOffBypass(t *testing.T) {
-	s, _ := transferEnv(t)
-	setTodosV2Enabled(t, s, false)
-
-	// With Labs off, dispatch two same-repo tasks with overlapping write prefixes and changed files.
-	out1, bad := dispatchToolFrom(t, s, "lead0001", "task_plan", dispatchTaskArgs("Off task A", map[string]any{
-		"cwd":            "/code/app",
-		"write_prefixes": []string{"server/internal/assistant"},
-		"changed_files":  []string{"server/internal/assistant/tasks_plan.go"},
-	}))
-	if bad {
-		t.Fatalf("first task_plan failed: %s", out1)
-	}
-	waitFor(t, "first dispatch", func() bool { return s.taskStarting.Load() == 0 })
-
-	out2, bad := dispatchToolFrom(t, s, "lead0001", "task_plan", dispatchTaskArgs("Off task B", map[string]any{
-		"cwd":            "/code/app",
-		"write_prefixes": []string{"server/internal/assistant/todo"},
-		"changed_files":  []string{"server/internal/assistant/tasks_plan.go"},
-	}))
-	if bad {
-		t.Fatalf("second task_plan failed: %s", out2)
-	}
-	waitFor(t, "second dispatch", func() bool { return s.taskStarting.Load() == 0 })
-
-	if strings.Contains(out1, "Write-scope conflicts") || strings.Contains(out2, "Write-scope conflicts") {
-		t.Fatalf("todos_v2=false must 100%% bypass conflict advisories:\nout1=%s\nout2=%s", out1, out2)
-	}
-}
 
 func TestTodosV2ConflictSameRepoStaticOverlap(t *testing.T) {
 	s, _ := transferEnv(t)
@@ -172,42 +144,6 @@ func TestTodosV2ConflictDeclaredFileIntersectionAdvisory(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected runtime ActionSerialize advisory containing %q, got:\n%s", want, out)
 		}
-	}
-}
-
-func TestTodosV2ConflictRollbackToOff(t *testing.T) {
-	s, _ := transferEnv(t)
-
-	// 1. With todos_v2=true, static overlap emits conflict advisory.
-	_ = dispatchNewTodo(t, s, "lead0001", dispatchTaskArgs("Rollback base task", map[string]any{
-		"cwd":            "/code/app",
-		"write_prefixes": []string{"server/internal/assistant"},
-	}))
-	outOn, bad := dispatchToolFrom(t, s, "lead0001", "task_plan", dispatchTaskArgs("Rollback overlapping ON", map[string]any{
-		"cwd":            "/code/app",
-		"write_prefixes": []string{"server/internal/assistant"},
-	}))
-	if bad {
-		t.Fatalf("task_plan with todos_v2=true failed: %s", outOn)
-	}
-	waitFor(t, "rollback on dispatch", func() bool { return s.taskStarting.Load() == 0 })
-	if !strings.Contains(outOn, "Write-scope conflicts (same repository):") {
-		t.Fatalf("expected conflict advisory while todos_v2=true, got:\n%s", outOn)
-	}
-
-	// 2. Toggle todos_v2 back to false: immediate lossless rollback, zero conflict detection.
-	setTodosV2ForTest(t, s, false, true)
-
-	outOff, bad := dispatchToolFrom(t, s, "lead0001", "task_plan", dispatchTaskArgs("Rollback overlapping OFF", map[string]any{
-		"cwd":            "/code/app",
-		"write_prefixes": []string{"server/internal/assistant"},
-	}))
-	if bad {
-		t.Fatalf("task_plan after rollback failed: %s", outOff)
-	}
-	waitFor(t, "rollback off dispatch", func() bool { return s.taskStarting.Load() == 0 })
-	if strings.Contains(outOff, "Write-scope conflicts") {
-		t.Fatalf("expected zero conflict advisory after rolling back to todos_v2=false, got:\n%s", outOff)
 	}
 }
 

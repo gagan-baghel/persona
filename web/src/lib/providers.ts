@@ -7,7 +7,7 @@ import { hostOf as urlHost } from "./hubs";
 import { displayNameProblem, launcherNameProblem, testableKey } from "./launcher-presets";
 import type { ScopeView } from "./provider-scope";
 import { TIER_SLOTS, type TierSource } from "./provider-tiers";
-import { EFFORTS } from "./session-actions";
+import { EFFORT_IDS } from "./session-actions";
 import { formatList, t } from "../i18n";
 
 export type ProviderAPI = "messages" | "responses" | "chat";
@@ -20,22 +20,27 @@ export type AuthMethod = "bearer" | "api_key";
 export const AUTH_AUTO_FEATURE = "launcher_auth_auto";
 
 /** Claude Code's thinking levels (proto.EffortLevels), in order. */
-export const EFFORT_LEVELS = EFFORTS.map((e) => e.id);
+export const EFFORT_LEVELS = EFFORT_IDS;
 
 /** proto.ProviderModel. */
 export interface ProviderModel extends ReportedMeta {
+  /** Owner reported by the gateway, for display only. */
+  owned_by?: string;
   id: string;
   name?: string;
   context_window?: number;
   efforts?: string[];
   default_effort?: string;
+  /** proto.ProviderModel.Manual: the row was typed by hand in the wizard rather than reported by a discovery.
+   *  Persisted with the model list so reconciliation keeps it across save/reopen (#22753). */
+  manual?: boolean;
 }
 
 /** What a gateway reported of a model that the form does not show (#8778): its output limit, every thinking level in
  *  its own words when some fall outside `efforts`, that it takes none, and whether it takes images and tools. Carried
  *  through the form and saved as it came, `no_effort` always named so the hub clears what is left out (an app that
  *  names none of these keeps what is stored, #8796); the hub keeps `all_efforts` and `no_effort` only while they agree
- *  with the levels saved (assistant/models_discover_meta.go settleSavedEfforts), so levels changed by hand need
+ *  with the levels saved (assistant/models/models_discover_meta.go SettleSavedEfforts), so levels changed by hand need
  *  nothing here. */
 export interface ReportedMeta {
   max_output_tokens?: number;
@@ -43,6 +48,14 @@ export interface ReportedMeta {
   no_effort?: boolean;
   image_input?: boolean;
   tool_calls?: boolean;
+}
+
+export interface ProviderModelSync {
+  state: "syncing" | "ready" | "failed";
+  /** The last complete, nonempty catalog from the gateway, even after a failed refresh. */
+  synced_at?: string;
+  /** Models still selected in current settings and absent from that catalog. */
+  unlisted_models?: string[];
 }
 
 const META_KEYS = ["max_output_tokens", "all_efforts", "no_effort", "image_input", "tool_calls"] as const;
@@ -76,6 +89,9 @@ export interface ProviderView extends ScopeView {
   key_reference?: SecretReference;
   auth?: AuthMethod;
   models?: ProviderModel[];
+  /** Full gateway catalog for the settings browser; models is the durable checked selection. */
+  catalog_models?: ProviderModel[];
+  model_sync?: ProviderModelSync;
   opus_model?: string;
   sonnet_model?: string;
   haiku_model?: string;
@@ -106,6 +122,9 @@ export interface FormModel {
   default_effort: string;
   checked: boolean;
   meta: ReportedMeta;
+  /** Added by hand through the typed-ID row rather than from a gateway discovery; reconciliation keeps it (#22753).
+   *  Serialized as ProviderModel.manual and restored by formFromView, so the protection survives save/reopen. */
+  manual?: boolean;
 }
 
 export interface ProviderForm {
@@ -203,7 +222,11 @@ export function newForm(): ProviderForm {
 const numText = (n?: number) => (n ? String(n) : "");
 
 export function formModel(m: ProviderModel, checked = true): FormModel {
-  return { id: m.id, name: m.name ?? "", context_window: numText(m.context_window), efforts: [...(m.efforts ?? [])], default_effort: m.default_effort ?? "", checked, meta: metaOf(m) };
+  return {
+    id: m.id, name: m.name ?? "", context_window: numText(m.context_window), efforts: [...(m.efforts ?? [])], default_effort: m.default_effort ?? "", checked, meta: metaOf(m),
+    // Only a persisted hand-typed marker is carried; discovered rows and older records stay without the key.
+    ...(m.manual === true ? { manual: true } : {}),
+  };
 }
 
 
@@ -226,10 +249,28 @@ export const chosenAuth = (f: ProviderForm): "" | AuthMethod => (f.auth === "aut
 export const asksAuth = (f: Pick<ProviderForm, "kind" | "agent" | "api">): boolean =>
   f.kind === "api" ? f.api === "messages" : f.agent !== "codex" && f.agent !== "agy";
 
-/** The form an existing provider opens with: its models checked, the default among them even when not listed. */
+/** The form an existing provider opens with: the full gateway catalog as rows, each checked only when it is in
+ *  the durable selection (v.models); the default among them even when not listed. Older servers send no
+ *  catalog_models, so models doubles as the row universe and keeps the previous all-checked behavior. */
 export function formFromView(v: ProviderView): ProviderForm {
-  const models = (v.models ?? []).map((m) => formModel(m));
-  if (v.model && !models.some((m) => m.id === v.model)) models.unshift(formModel({ id: v.model }));
+  const selectedIds = new Set((v.models ?? []).map((m) => m.id));
+  if (v.model) selectedIds.add(v.model);
+  const universe = v.catalog_models && v.catalog_models.length > 0 ? v.catalog_models : (v.models ?? []);
+  const models: ProviderForm["models"] = [];
+  const seen = new Set<string>();
+  for (const m of universe) {
+    if (!m.id || seen.has(m.id)) continue;
+    seen.add(m.id);
+    models.push(formModel(m, selectedIds.has(m.id)));
+  }
+  // Keep selected rows the catalog omitted (hand-entered / "not listed by gateway") as checked.
+  for (const m of v.models ?? []) {
+    if (m.id && !seen.has(m.id)) {
+      seen.add(m.id);
+      models.push(formModel(m, true));
+    }
+  }
+  if (v.model && !models.some((m) => m.id === v.model)) models.unshift(formModel({ id: v.model }, true));
   return {
     ...newForm(),
     kind: v.kind ?? "launcher",
@@ -268,9 +309,27 @@ export function formFromView(v: ProviderView): ProviderForm {
 /** Up to this many discovered models come checked when there were none yet; a longer list is picked by hand. */
 export const AUTO_CHECK = 8;
 
+/** Options for reconciling a re-discovery with the rows already in the form. */
+export interface MergeDiscoveredOptions {
+  /** Model ids the provider is bound to (default and purpose slots): kept even when the gateway no longer reports them. */
+  keepIds?: string[];
+  /** Reconcile/prune rows absent from the report (default true). Pass false for a partial or failed discovery that
+   *  returns the models accumulated before an error, so the unreported rows are not silently dropped (#22753). */
+  prune?: boolean;
+}
+
 /** Discovered models merged in: new ones added unchecked (all checked when nothing was there and the list is short),
- *  what was typed kept; what the gateway reports now replaces what a row had of it, nothing included. */
-export function mergeDiscovered(models: FormModel[], found: ProviderModel[], chat = false): FormModel[] {
+ *  what was typed kept; what the gateway reports now replaces what a row had of it. On a complete, non-empty
+ *  re-discovery the catalog is reconciled: rows of the discovered catalog that the gateway no longer reports are
+ *  pruned (#22753), while hand-typed rows (`manual`) and the active bindings in `keepIds` survive. An empty report,
+ *  or a partial report flagged with `prune: false`, keeps every row: a failed or partial discovery must not wipe the
+ *  last known catalog. */
+export function mergeDiscovered(
+  models: FormModel[],
+  found: ProviderModel[],
+  chat = false,
+  opts: MergeDiscoveredOptions = {},
+): FormModel[] {
   const out = [...models];
   const first = models.length === 0 && found.length <= AUTO_CHECK;
   for (const m of found) {
@@ -285,7 +344,10 @@ export function mergeDiscovered(models: FormModel[], found: ProviderModel[], cha
       out[i] = { ...out[i], meta: metaOf(m) };
     }
   }
-  return out;
+  if (found.length === 0 || opts.prune === false) return out;
+  const reported = new Set(found.map((m) => m.id));
+  const keep = new Set(opts.keepIds ?? []);
+  return out.filter((m) => reported.has(m.id) || m.manual === true || keep.has(m.id));
 }
 
 /** A model typed by hand, filled in from the hub's catalog (POST /api/v1/launchers/catalog, #4975): only what is still
@@ -507,6 +569,8 @@ function modelsOf(f: ProviderForm): ProviderModel[] {
       if (int(m.context_window)) out.context_window = int(m.context_window);
       if (m.efforts.length) out.efforts = [...m.efforts];
       if (m.default_effort) out.default_effort = m.default_effort;
+      // The provenance marker rides the model list to the hub and back (proto.ProviderModel.Manual).
+      if (m.manual === true) out.manual = true;
       return { ...out, ...metaOf(m.meta), no_effort: !!m.meta.no_effort };
     });
 }
@@ -560,7 +624,9 @@ export function providerBody(f: ProviderForm, old: ProviderView | null, clearLeg
     display_name: f.display_name.trim(),
     kind: f.kind,
     ...(f.kind !== "api" && f.agent && f.agent !== "claude" ? { agent: f.agent } : {}),
-    api: api ? f.api : "messages",
+    // Engine launchers do not show the protocol picker, so map the runtime to
+    // its wire protocol here: Codex speaks Responses; the others use Messages.
+    api: api ? f.api : f.agent === "codex" ? "responses" : "messages",
     base_url: f.base_url.trim(),
     model: f.model.trim(),
     small_model: api ? "" : f.small_model.trim(),

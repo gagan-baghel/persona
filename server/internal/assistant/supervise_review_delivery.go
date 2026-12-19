@@ -6,54 +6,38 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
-	"strconv"
-	"strings"
-	"time"
-
+	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
 )
-
-// A supervisor's accepted closes a task. Draft and ready completion use the task's acceptance criteria.
-// Landed and verified completion select the merged and live gates respectively. An inherited or omitted
-// completion mode uses assistant.delivery_gate (defaults to merged).
-//
-//   - off: close strictly on done_when with no delivery gate.
-//   - merged (default): tasks with linked PR(s) (t.PRURL, review link, or repository pull_request links) or linked
-//     issue(s) (repository issue links) stay open until every PR is merged and every linked issue is closed, unless
-//     outcome is "cannot".
-//   - live (legacy done_needs_delivery=true): in addition to merged + linked issue closure, a GitHub PR must also be
-//     contained in the running hub (the deploy check, deploy_check.go), or at least merged where the running hub cannot
-//     be checked against.
-//
-// A review request or issue on another host is read by the code host claiming that host (code_host.go): refused while
-// readably open/unmerged, accepted once merged/closed. A host no code host reads, or one that cannot answer now, never
-// holds the task: note says its delivery was not checked, for the supervisor's reply.
 
 var ciIssueURL = lazyre.New(`https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([1-9][0-9]*)\b`)
 
 func (s *Service) deliveryGateForMode(ctx context.Context, mode assistantwire.CompletionMode) string {
-	switch mode {
-	case assistantwire.CompletionModeDraft, assistantwire.CompletionModeReady:
-		return deliveryGateOff
-	case assistantwire.CompletionModeLanded:
-		return deliveryGateMerged
-	case assistantwire.CompletionModeVerified:
-		return deliveryGateLive
-	default:
-		return s.deliveryGate(ctx)
-	}
+	return taskapp.EffectiveDeliveryGate(s.deliveryGate(ctx), mode)
 }
 
 // reviewDelivery identifies the delivery inputs used outside the closure transaction.
 type reviewDelivery struct {
-	RepoRevision   *int64                       `json:"repo_revision,omitempty"`
-	Stage          *db.TodoReviewStage          `json:"stage,omitempty"`
-	CompletionMode assistantwire.CompletionMode `json:"completion_mode,omitempty"`
+	Gate             string                              `json:"gate,omitempty"`
+	RepoRevision     *int64                              `json:"repo_revision,omitempty"`
+	Stage            *db.TodoReviewStage                 `json:"stage,omitempty"`
+	CompletionMode   assistantwire.CompletionMode        `json:"completion_mode,omitempty"`
+	DeliverySnapshot bool                                `json:"delivery_snapshot,omitempty"`
+	DeliveryPRs      []string                            `json:"delivery_prs,omitempty"`
+	DeliveryIssues   []string                            `json:"delivery_issues,omitempty"`
+	PRHeads          map[string]string                   `json:"pr_heads,omitempty"`
+	OwnerAttestation *assistantwire.TodoOwnerAttestation `json:"owner_attestation,omitempty"`
+	uncheckedPRs     []string                            // observations, stored in TaskReview.DeliveryVerification
 }
 
 func (p *reviewDelivery) guard(g db.TodoReviewGuard) db.TodoReviewGuard {
@@ -63,7 +47,11 @@ func (p *reviewDelivery) guard(g db.TodoReviewGuard) db.TodoReviewGuard {
 	return g
 }
 
-func (p *reviewDelivery) checkCompletion(row db.TaskBriefRow) error {
+func (p *reviewDelivery) checkCompletion(row db.TaskBriefRow, raw json.RawMessage) error {
+	var settings Settings
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		return err
+	}
 	var brief taskBrief
 	if len(row.Brief) > 0 {
 		if err := json.Unmarshal(row.Brief, &brief.rec); err != nil {
@@ -73,206 +61,242 @@ func (p *reviewDelivery) checkCompletion(row db.TaskBriefRow) error {
 			return err
 		}
 	}
-	if brief.contract().CompletionMode != p.CompletionMode {
+	mode := brief.contract().CompletionMode
+	if mode != p.CompletionMode || !taskapp.DeliveryGateCovers(p.Gate, taskapp.EffectiveDeliveryGate(deliveryGateOf(settings), mode)) {
 		return db.ErrTodoDeliveryChanged
 	}
 	return nil
 }
 
-// acceptedDeliveryError checks the delivery gate and returns the evidence the closure must still observe.
-func (s *Service) acceptedDeliveryError(ctx context.Context, t Todo, link, outcome string) (note string, proof *reviewDelivery, err error) {
-	if outcome == outcomeCannot || t.DoneAt != nil {
-		return "", nil, nil
-	}
-	brief, _ := s.committedBriefOfTodo(t.ID)
-	proof = &reviewDelivery{CompletionMode: brief.CompletionModeNow}
-	gate := s.deliveryGateForMode(ctx, brief.CompletionModeNow)
-	if gate == deliveryGateOff {
-		return "", proof, nil
-	}
-	pr := t.PRURL
-	explicitLinkPR := ciPRURL.MatchString(link) || otherReviewLink(link)
-	if explicitLinkPR {
-		pr = link
-	}
-	repoPRs, repoIssues, referencePRs, repoRevision, err := s.todoLinkedDeliveryRefs(ctx, t.ID, pr)
-	if err != nil {
-		return "", nil, err
-	}
-	// Older tasks can recover a missing delivery binding from a verified legacy artifact.
-	stageFallback := !explicitLinkPR && len(repoIssues) == 0 && !slices.ContainsFunc(repoPRs, func(link repository.TaskLink) bool {
-		return link.Provenance == repository.LinkProvenanceExplicit || !stageMirrorsLink(t.PRURL, t.PRs, link)
+func observedDeliveryPRHeads(t Todo, prs []string) map[string]string {
+	return taskapp.ObservedDeliveryPRHeads(prs, normalizePRKey, func(pr string) string {
+		f, _ := todoObservedPRState(t, pr)
+		return f.HeadOID
 	})
-	legacyRecovery := stageFallback && !t.hasStructuredDelivery(brief)
-	if legacyRecovery {
-		replacement, noPR, err := s.reportedTaskPR(ctx, t, pr)
-		if err != nil {
-			s.logf("task %s: delivery artifact recovery skipped: %v", t.ID, err)
-		} else if noPR || replacement != "" && replacement != pr {
-			if err := s.forgetTaskPR(ctx, t.ID, pr, replacement); err != nil {
-				return "", nil, err
-			}
-			current, ok := s.todoNow(t.ID)
-			if !ok {
-				return "", nil, fmt.Errorf("task %s no longer exists", t.ID)
-			}
-			if current.PRURL != replacement {
-				return "", nil, fmt.Errorf("task %s: its delivery record changed during verification; retry the review", t.ID)
-			}
-			t, pr = current, current.PRURL
-			// Recovery can import a delivery binding or remove a stale reference.
-			repoPRs, repoIssues, referencePRs, repoRevision, err = s.todoLinkedDeliveryRefs(ctx, t.ID, pr)
-			if err != nil {
-				return "", nil, err
-			}
-		}
-	}
-
-	prs := make([]string, 0, 1+len(repoPRs))
-	seenPR := map[string]bool{}
-	addPR := func(u string) {
-		u = strings.TrimSpace(u)
-		if u == "" {
-			return
-		}
-		key := u
-		if ciPRURL.MatchString(u) {
-			key = triageNormalizePRURL(u)
-		}
-		if seenPR[key] {
-			return
-		}
-		seenPR[key] = true
-		prs = append(prs, u)
-	}
-	if stageFallback && !referencePRs[normalizePRKey(pr)] {
-		addPR(pr) // the recovered stage PR first, so a disproved PR's leftover mirror cannot answer for it
-	}
-	for _, link := range repoPRs {
-		addPR(link.CanonicalURL)
-	}
-	if explicitLinkPR && !referencePRs[normalizePRKey(pr)] {
-		addPR(pr)
-	}
-
-	var notes []string
-	allowLegacyCleanup := legacyRecovery
-	for _, curPR := range prs {
-		allowNonPRCleanup := allowLegacyCleanup && curPR == t.PRURL
-		var n string
-		if ciPRURL.MatchString(curPR) {
-			var refreshed *Todo
-			n, refreshed, err = s.checkGitHubPRDelivery(ctx, t, curPR, gate, allowNonPRCleanup)
-			if refreshed != nil {
-				return s.acceptedDeliveryError(ctx, *refreshed, "", outcome)
-			}
-		} else {
-			n, err = s.otherHostDelivery(ctx, t, curPR, gate)
-		}
-		if err != nil {
-			return "", nil, err
-		}
-		if n != "" {
-			notes = append(notes, n)
-		}
-	}
-
-	for _, issueURL := range repoIssues {
-		n, err := s.checkIssueDelivery(ctx, t, issueURL, gate)
-		if err != nil {
-			return "", nil, err
-		}
-		if n != "" {
-			notes = append(notes, n)
-		}
-	}
-
-	if s.todoDB() == nil {
-		if current, _ := s.committedBriefOfTodo(t.ID); current.CompletionModeNow != brief.CompletionModeNow {
-			return "", nil, fmt.Errorf("task %s changed its completion mode during delivery verification. Read its current brief and retry the review", t.ID)
-		}
-	}
-	proof.RepoRevision = repoRevision
-	proof.Stage = &db.TodoReviewStage{PR: t.PRURL, PRs: slices.Clone(t.PRs)}
-	return strings.Join(notes, ""), proof, nil
 }
 
-// checkGitHubPRDelivery checks one GitHub PR against gate ("merged" or "live").
-func (s *Service) checkGitHubPRDelivery(ctx context.Context, t Todo, pr, gate string, allowNonPRCleanup bool) (note string, refreshed *Todo, err error) {
-	m := ciPRURL.FindStringSubmatch(pr)
-	if m == nil {
-		return "", nil, nil
+func (s *Service) deliveryProof(ctx context.Context, t Todo, mode assistantwire.CompletionMode, revision *int64, prs, issues []string) (*reviewDelivery, error) {
+	profile, ok := s.prefs.profile.Reload(ctx, s.store, withProfileDigest, s.logf)
+	if !ok {
+		return nil, errors.New("delivery settings could not be read; retry the review")
 	}
-	number, _ := strconv.Atoi(m[2])
-	if gate == deliveryGateMerged {
-		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		merged, _, err := s.forge().PRMerge(cctx, m[1], number)
-		cancel()
+	return &reviewDelivery{
+		Gate:             taskapp.EffectiveDeliveryGate(deliveryGateOf(profile.Value()), mode),
+		CompletionMode:   mode,
+		RepoRevision:     revision,
+		Stage:            &db.TodoReviewStage{PR: t.PRURL, PRs: slices.Clone(t.PRs)},
+		DeliverySnapshot: true,
+		DeliveryPRs:      taskapp.DeliverySnapshotKeys(prs, normalizePRKey),
+		DeliveryIssues:   taskapp.DeliverySnapshotKeys(issues, strings.ToLower),
+		PRHeads:          observedDeliveryPRHeads(t, prs),
+	}, nil
+}
+
+func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery, error) {
+	brief, _ := s.committedBriefOfTodo(t.ID)
+	mode := brief.CompletionModeNow
+	links, issues, excluded, revision, err := s.todoLinkedDeliveryRefs(ctx, t.ID, t.PRURL)
+	if err != nil {
+		return nil, err
+	}
+	prs := deliveryPRURLs(t, links, excluded)
+	proof, err := s.deliveryProof(ctx, t, mode, revision, prs, issues)
+	if err != nil {
+		return nil, err
+	}
+	gate := proof.Gate
+	if gate == deliveryGateOff && !taskapp.RequiresDeliveryPR(mode) {
+		return proof, nil
+	}
+	readonly, err := s.readonlyStage(ctx, t.ID)
+	if err != nil {
+		return nil, err
+	}
+	// Read-only tasks without declared work/completion modes keep legacy PR-reference cleanup:
+	// #33204 requires report_to_supervisor(kind=done, findings=[]) before acceptance, which stamps
+	// Phase and makes hasTaskRuntime() true even on legacy research tasks.
+	legacy := (!t.hasStructuredDelivery(brief) || (readonly && !brief.workModeDeclared() && !brief.CompletionModeNow.Valid() && t.WaitState == nil)) &&
+		len(issues) == 0 && !slices.ContainsFunc(links, func(link repository.TaskLink) bool {
+		return !stageMirrorsLink(t.PRURL, t.PRs, link)
+	})
+	if legacy {
+		replacement, noPR, err := s.reportedTaskPR(ctx, t, t.PRURL)
 		if err != nil {
-			if errors.Is(err, errGitHubUnconfigured) {
-				s.logf("task %s: delivery %s not checked: GitHub is not connected (%v)", t.ID, pr, err)
-				recordFollowupWatchHint(ctx, pr, repository.PRFollowupWatchHostNotConnected, repository.PRFollowupReasonHostNotConnected)
-				return i18n.T(s.lang(ctx), "assistant-reports.delivery_host_not_connected", i18n.Args{"pr": pr, "host": "github.com"}), nil, nil
+			s.logf("task %s: delivery artifact recovery skipped: %v", t.ID, err)
+		} else if (noPR && t.PRURL != "" && !excluded[normalizePRKey(t.PRURL)]) ||
+			(replacement != "" && replacement != t.PRURL && !excluded[normalizePRKey(replacement)]) {
+			if err := s.forgetTaskPR(ctx, t.ID, t.PRURL, replacement); err != nil {
+				return nil, err
 			}
-			if allowNonPRCleanup {
-				if refreshed, err := s.tryForgetNonPR(ctx, t, pr, m[1], number); refreshed != nil || err != nil {
-					return "", refreshed, err
+			current, ok := s.todoNow(t.ID)
+			if !ok || current.PRURL != replacement {
+				return nil, db.ErrTodoDeliveryChanged
+			}
+			return s.qualifyDelivery(ctx, current)
+		}
+	}
+	if taskapp.RequiresDeliveryPR(mode) && len(prs) == 0 {
+		return nil, fmt.Errorf("task %s requires a delivery PR for %s; bind the actual delivery and retry task_review", t.ID, mode)
+	}
+	for _, pr := range prs {
+		if err := s.verifyDeliveryPR(ctx, t.ID, pr, gate, mode); err != nil {
+			if err == errReviewUnsupported {
+				proof.uncheckedPRs = append(proof.uncheckedPRs, pr)
+				recordFollowupWatchHint(ctx, pr, repository.PRFollowupWatchHostNotConnected, repository.PRFollowupReasonUnsupportedHost)
+				continue
+			}
+			if state := taskapp.NotLiveState(err); state == deployUnverified {
+				if att := s.liftingAttestation(t, proof); att != nil && taskapp.LiftableUnverified(mode, state, true, true) {
+					proof.OwnerAttestation = att
+					continue
 				}
 			}
-			s.logf("task %s: delivery status temporarily unverifiable: %v", t.ID, err)
-			return "", nil, fmt.Errorf("%s", i18n.T(s.lang(ctx), "assistant-reports.delivery_verification_unavailable",
-				i18n.Args{"task": t.ID, "pr": pr, "reason": fmt.Sprint(err)}))
+			if legacy && pr == t.PRURL {
+				if current, cleanupErr := s.tryForgetNonPR(ctx, t, err); cleanupErr != nil {
+					return nil, cleanupErr
+				} else if current != nil {
+					return s.qualifyDelivery(ctx, *current)
+				}
+			}
+			return nil, s.closedFollowupHint(ctx, t.ID, pr, err)
 		}
-		if !merged {
-			return "", nil, notMergedError(s, t, pr)
-		}
-		return "", nil, nil
 	}
+	if gate != deliveryGateOff {
+		for _, issue := range issues {
+			state, err := s.deliveryIssueState(ctx, issue)
+			if err != nil || state == "" {
+				return nil, s.deliveryUnavailable(ctx, t.ID, issue, cmp.Or(err, errors.New("unknown issue state")))
+			}
+			if !strings.EqualFold(state, "closed") {
+				return nil, taskapp.IssueOpenError(t.ID, issue, state)
+			}
+		}
+	}
+	if err := s.checkLocalDelivery(ctx, t.ID, proof); err != nil {
+		return nil, err
+	}
+	return proof, nil
+}
 
-	r := s.checkDeployed(ctx, pr)
-	if r.State == deployUnverified {
-		// Nothing to check it against: it is at least merged.
-		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		status, err := githubHost{forge: s.forge()}.ReviewStatus(cctx, pr)
-		cancel()
-		switch {
-		case err != nil:
-			r = deployResult{State: deployUnknown, Err: err}
-		case !status.Merged():
-			r = deployResult{State: deployUnmerged}
-		default:
-			return "", nil, nil
+type deliveryLookupError struct {
+	error
+	cause error
+	owner error
+}
+
+func (err *deliveryLookupError) Unwrap() error { return err.cause }
+
+func (s *Service) deliveryUnavailable(ctx context.Context, id, url string, cause error) error {
+	var reason string
+	if errors.Is(cause, errGitHubUnconfigured) || errors.Is(cause, errGitLabTokenUnreadable) || repository.IsHostNotConnectedError(cause) {
+		reason = repository.PRFollowupReasonHostNotConnected
+	} else if errors.Is(cause, errReviewUnsupported) {
+		reason = repository.PRFollowupReasonUnsupportedHost
+	}
+	lang := s.lang(ctx)
+	args := i18n.Args{"task": id, "pr": url, "reason": cause.Error()}
+	if reason != "" {
+		recordFollowupWatchHint(ctx, url, repository.PRFollowupWatchHostNotConnected, reason)
+		args["guidance"] = i18n.Localize(errAcceptDeliveryHost, lang)
+		return &deliveryLookupError{errors.New(i18n.T(lang, "assistant-reports.delivery_host_unavailable", args)), cause, errAcceptDeliveryHost}
+	}
+	return &deliveryLookupError{errors.New(i18n.T(lang, "assistant-reports.delivery_verification_unavailable", args)), cause, errAcceptDeliveryQuery}
+}
+
+func (s *Service) verifyDeliveryPR(ctx context.Context, id, pr, gate string, mode assistantwire.CompletionMode) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if match := ciPRURL.FindStringSubmatch(pr); match != nil && gate != deliveryGateOff {
+		if gate == deliveryGateLive {
+			result := s.checkPRDeployment(ctx, pr, true)
+			if result.Err != nil {
+				return s.deliveryUnavailable(ctx, id, pr, result.Err)
+			}
+			if result.NotMerged {
+				return taskapp.NotLiveError(id, pr, deployUnmerged, nil)
+			}
+			if result.State == deployIn {
+				if result.Merge == "" {
+					return s.deliveryUnavailable(ctx, id, pr, errors.New("the deployment receipt has no confirmed upstream merge"))
+				}
+				return nil
+			}
+			if result.State != deployUnverified {
+				return taskapp.NotLiveError(id, pr, result.State, nil)
+			}
+			if result.Merge != "" {
+				return taskapp.CheckPRWithoutDeploymentTarget(id, pr, gate, mode, true)
+			}
+		}
+		number, _ := strconv.Atoi(match[2])
+		merged, _, err := s.forge().PRMerge(ctx, match[1], number)
+		if err != nil {
+			return s.deliveryUnavailable(ctx, id, pr, err)
+		}
+		return taskapp.CheckPRWithoutDeploymentTarget(id, pr, gate, mode, merged)
+	}
+	ctx = s.withTaskRepoMachine(ctx, id)
+	if !ciPRURL.MatchString(pr) {
+		wait, stop := providerCall(withProviderBudget(ctx))
+		s.awaitProviders(wait)
+		waitErr := wait.Err()
+		stop()
+		if waitErr != nil && !s.providersListed() {
+			return s.deliveryUnavailable(ctx, id, pr, waitErr)
 		}
 	}
-	if r.Err != nil && !errors.Is(r.Err, errGitHubUnconfigured) && allowNonPRCleanup {
-		if refreshed, err := s.tryForgetNonPR(ctx, t, pr, m[1], number); refreshed != nil || err != nil {
-			return "", refreshed, err
+	host, _ := s.codeHostFor(ctx, pr)
+	if host == nil {
+		if err := ctx.Err(); err != nil {
+			return s.deliveryUnavailable(ctx, id, pr, err)
 		}
+		return errReviewUnsupported
 	}
-	if !r.held() {
-		return "", nil, nil
+	status, err := host.ReviewStatus(ctx, pr)
+	if errors.Is(err, errReviewUnsupported) && !ciPRURL.MatchString(pr) {
+		return errReviewUnsupported
 	}
-	if r.State == deployUnknown || r.State == deployNotIn && r.Err != nil {
-		s.logf("task %s: delivery status temporarily unverifiable: %v", t.ID, r.Err)
-		return "", nil, fmt.Errorf("%s", i18n.T(s.lang(ctx), "assistant-reports.delivery_verification_unavailable",
-			i18n.Args{"task": t.ID, "pr": pr, "reason": fmt.Sprint(r.Err)}))
+	if err != nil {
+		return s.deliveryUnavailable(ctx, id, pr, err)
 	}
-	return "", nil, notLiveError(s, t, pr, r)
+	return taskapp.CheckReviewPR(id, pr, gate, mode, status)
+}
+
+// withUncheckedPRs records the acceptance-time observation even when the optional
+// closeout report is absent or describes a different result.
+func (p *reviewDelivery) withUncheckedPRs(report *assistantwire.DeliveryVerification, now time.Time) *assistantwire.DeliveryVerification {
+	if p == nil {
+		return report
+	}
+	return deliveryverify.WithUncheckedPRs(report, p.uncheckedPRs, normalizePRKey, now)
+}
+
+func acceptedDeliveryNotice(lang i18n.Lang, t Todo) string {
+	if review := triageLatestReview(t.Supervision); review != nil && review.Verdict == reviewAccepted {
+		return deliveryverify.UncheckedNotice(lang, review.DeliveryVerification)
+	}
+	return ""
 }
 
 // tryForgetNonPR checks whether a failing PR lookup on pr was actually a non-PR (e.g. an issue number saved as a PR);
 // when confirmed, it drops the false PR record and returns the refreshed task for a new delivery check.
-func (s *Service) tryForgetNonPR(ctx context.Context, t Todo, pr, repo string, number int) (*Todo, error) {
+func (s *Service) tryForgetNonPR(ctx context.Context, t Todo, cause error) (*Todo, error) {
+	pr := t.PRURL
+	match := ciPRURL.FindStringSubmatch(pr)
+	var unavailable *deliveryLookupError
+	if match == nil || !errors.As(cause, &unavailable) || unavailable.owner == errAcceptDeliveryHost {
+		return nil, nil
+	}
+	number, _ := strconv.Atoi(match[2])
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	isPR, err := s.forge().IsPR(cctx, repo, number)
+	isPR, err := s.forge().IsPR(cctx, match[1], number)
 	cancel()
 	if err != nil || isPR {
 		return nil, nil
 	}
 	for _, previous := range t.PRs {
 		if previous != pr {
-			return nil, fmt.Errorf("task %s: earlier PR references have no delivery ownership evidence; "+
-				"report this task's explicit delivery artifact or completed non-PR closeout before accepting", t.ID)
+			return nil, taskapp.EarlierPRReferenceError(t.ID)
 		}
 	}
 	if err := s.forgetTaskPR(ctx, t.ID, pr, ""); err != nil {
@@ -289,200 +313,86 @@ func (s *Service) tryForgetNonPR(ctx context.Context, t Todo, pr, repo string, n
 	return &current, nil
 }
 
-// checkIssueDelivery verifies that a linked repository issue is closed before closing the task.
-func (s *Service) checkIssueDelivery(ctx context.Context, t Todo, issueURL, gate string) (string, error) {
-	if m := ciIssueURL.FindStringSubmatch(issueURL); m != nil {
-		f, ok := s.forge().(issueStateForge)
+func (s *Service) deliveryIssueState(ctx context.Context, url string) (string, error) {
+	if match := ciIssueURL.FindStringSubmatch(url); match != nil {
+		forge, ok := s.forge().(issueStateForge)
 		if !ok {
-			return "", nil
+			return "", errors.New("issue verification is unavailable")
 		}
-		number, _ := strconv.Atoi(m[2])
-		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		state, err := f.IssueState(cctx, m[1], number)
-		cancel()
-		if err != nil {
-			if gate == deliveryGateMerged && errors.Is(err, errGitHubUnconfigured) {
-				s.logf("task %s: linked issue %s not checked: GitHub is not connected (%v)", t.ID, issueURL, err)
-				return i18n.T(s.lang(ctx), "assistant-reports.delivery_host_not_connected", i18n.Args{"pr": issueURL, "host": "github.com"}), nil
-			}
-			s.logf("task %s: linked issue %s temporarily unverifiable: %v", t.ID, issueURL, err)
-			return "", fmt.Errorf("%s", i18n.T(s.lang(ctx), "assistant-reports.delivery_verification_unavailable",
-				i18n.Args{"task": t.ID, "pr": issueURL, "reason": fmt.Sprint(err)}))
-		}
-		if state != "closed" {
-			return "", issueOpenError(s, t, issueURL, state)
-		}
-		return "", nil
+		number, _ := strconv.Atoi(match[2])
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		return forge.IssueState(ctx, match[1], number)
 	}
-	return s.otherHostIssueDelivery(ctx, t, issueURL)
-}
-
-// otherHostIssueDelivery checks a linked issue on a non-GitHub provider host, matching otherHostDelivery's graceful
-// convention: an unreadable or disconnected host never holds the task.
-func (s *Service) otherHostIssueDelivery(ctx context.Context, t Todo, issueURL string) (string, error) {
-	host, ok := repository.RemoteHost(issueURL)
+	host, ok := repository.RemoteHost(url)
 	if !ok || s.repoExt == nil || slices.Contains(repository.BuiltinHosts, host) {
-		return "", nil
+		return "", errReviewUnsupported
 	}
-	wait, cancel := providerCall(withProviderBudget(ctx))
-	s.awaitProviders(wait)
-	cancel()
+	ctx, cancel := providerCall(withProviderBudget(ctx))
+	defer cancel()
+	s.awaitProviders(ctx)
 	info, ok := s.repoExt.RepositoryProviderForHost(host)
-	if !ok {
-		return "", nil
+	if !ok || info.State != repository.ProviderAvailable {
+		return "", &repository.ProviderError{Code: "no_provider", Provider: host}
 	}
-	lang := s.lang(ctx)
-	if info.State != repository.ProviderAvailable {
-		err := &repository.ProviderError{Code: "provider_off", Provider: info.Name}
-		s.logf("task %s: issue %s not checked on %s: %v", t.ID, issueURL, info.Name, err)
-		return i18n.T(lang, "assistant-reports.delivery_host_unchecked", i18n.Args{"pr": issueURL, "host": host, "reason": err.Error()}), nil
-	}
-	call, cancel := providerCall(withProviderBudget(ctx))
-	d, err := s.repoExt.RepositoryDescribe(call, info.ID, issueURL)
-	cancel()
-	if err != nil {
-		s.logf("task %s: issue %s not checked on %s: %v", t.ID, issueURL, info.Name, err)
-		return i18n.T(lang, "assistant-reports.delivery_host_unchecked", i18n.Args{"pr": issueURL, "host": host, "reason": err.Error()}), nil
-	}
-	if d.State == "" || strings.EqualFold(d.State, "closed") {
-		return "", nil
-	}
-	return "", issueOpenError(s, t, issueURL, d.State)
+	description, err := s.repoExt.RepositoryDescribe(ctx, info.ID, url)
+	return description.State, err
 }
 
 // todoLinkedDeliveryRefs reads saved delivery PRs with their provenance and delivery issue URLs (#14050).
 // referencePRs carries normalized keys so legacy stage tracking cannot re-add a reference PR to the gate.
 func (s *Service) todoLinkedDeliveryRefs(ctx context.Context, id, pr string) (prs []repository.TaskLink, issues []string, referencePRs map[string]bool, revision *int64, err error) {
-	if _, ok := s.store().(todoRepositoryStore); !ok {
+	store, ok := s.store().(todoRepositoryStore)
+	if !ok {
 		return nil, nil, nil, nil, nil
 	}
-	set, err := s.savedTodoRepositories(ctx, id)
+	set, err := store.TodoRepositories(ctx, id)
+	if err == nil {
+		referencePRs, err = s.prExclusions(ctx, id, set.Repositories)
+	}
 	if err != nil {
 		s.logf("task %s: linked repository delivery status temporarily unverifiable: %v", id, err)
 		return nil, nil, nil, nil, fmt.Errorf("%s", i18n.T(s.lang(ctx), "assistant-reports.delivery_verification_unavailable",
 			i18n.Args{"task": id, "pr": cmp.Or(pr, id), "reason": fmt.Sprint(err)}))
 	}
-	referencePRs = map[string]bool{}
-	seenIssue := map[string]bool{}
-	for _, row := range set.Repositories {
-		for _, l := range row.Links {
-			u := strings.TrimSpace(l.CanonicalURL)
-			if u == "" {
-				continue
-			}
-			switch l.Kind {
-			case "pull_request":
-				role, _ := repository.NormalizeLinkRole(l.Role)
-				if role == repository.LinkRoleReference {
-					referencePRs[normalizePRKey(u)] = true
-				} else if role == repository.LinkRoleDelivery {
-					prs = append(prs, l)
-				}
-			case "issue":
-				// A reference issue is related work, never this task's delivery: only a delivery (or role-less) issue
-				// has to be closed (#14050).
-				if role, _ := repository.NormalizeLinkRole(l.Role); role == repository.LinkRoleReference {
-					continue
-				}
-				key := strings.ToLower(u)
-				if !seenIssue[key] {
-					seenIssue[key] = true
-					issues = append(issues, u)
-				}
-			}
-		}
-	}
+	prs, issues, _ = repository.LinkedDeliveryRefs(set.Repositories, normalizePRKey)
 	return prs, issues, referencePRs, &set.Revision, nil
 }
 
-// notMergedError refuses accepting t under delivery_gate=merged while its PR is not merged yet.
-func notMergedError(s *Service, t Todo, pr string) error {
-	s.logf("task %s: accepted refused (merged gate): %s: unmerged", t.ID, pr)
-	return fmt.Errorf("task %s is not accepted: %s is not merged yet, and this task's delivery gate "+
-		"keeps PR/Issue tasks open until the PR is merged and linked issues are closed. Keep it open: park it with "+
-		"waiting_on external_event (evidence.kind=external_event, url=%s, pr_event=terminal) or waiting_on someone_else "+
-		"(evidence.kind=merge_review) until merge, send what is missing to its agent (rework / agent_send), or cancel it "+
-		"if the work is dropped. If nothing could be delivered at all, accept it with outcome cannot", t.ID, pr, pr)
+// supervisedLinkEditContext marks a supervised task's edit owner-checked and
+// attaches narrow release keys when live reads confirm a closed redundant link
+// beside a merged delivery sibling. Any read gap fails closed.
+func (s *Service) supervisedLinkEditContext(ctx context.Context, id string) context.Context {
+	ctx = repositorystore.WithSupervisedLinkEdit(ctx)
+	if keys := s.releaseKeys(ctx, id); len(keys) > 0 {
+		ctx = repositorystore.WithDeliveryReleaseKeys(ctx, keys)
+	}
+	return ctx
 }
 
-// issueOpenError refuses accepting t while a linked issue is still open.
-func issueOpenError(s *Service, t Todo, issueURL, state string) error {
-	st := cmp.Or(strings.TrimSpace(state), "open")
-	s.logf("task %s: accepted refused (delivery gate): %s: %s", t.ID, issueURL, st)
-	return fmt.Errorf("task %s is not accepted: linked issue %s is still %s, and the delivery gate keeps PR/Issue "+
-		"tasks open until linked issues are closed. Keep it open: park it with waiting_on external_event or someone_else "+
-		"until the PR merges and closes the issue (or close the issue once verified), send what is missing to its agent "+
-		"(rework / agent_send), or cancel it if the work is dropped. If nothing could be delivered at all, accept it with "+
-		"outcome cannot. If the work is delivered and only the issue was left open (a follow-up PR merged without closing "+
-		"it, or it is broader than this task), ask its maintainer to close it, or set that issue link's role to reference "+
-		"with todo_repository_links_set and accept again: a reference issue is not checked", t.ID, issueURL, st)
+// deliveryReleaseKeyStore builds live-host release keys for a supervised edit.
+type deliveryReleaseKeyStore interface {
+	DeliveryReleaseKeys(context.Context, string, func(context.Context, string) (repository.ReviewStatus, error)) (map[string]bool, error)
 }
 
-// notLiveError refuses accepting t while its PR pr is held as r says.
-func notLiveError(s *Service, t Todo, pr string, r deployResult) error {
-	why := map[string]string{
-		deployUnmerged: "the PR is not merged",
-		deployOut:      "the PR is merged but the running hub does not contain it yet",
-		deployNotIn:    "the running hub's deployed commits do not name the PR",
-		deployUnknown:  "whether the PR is merged and live could not be checked",
-	}[r.State]
-	if r.Err != nil {
-		why += " (" + r.Err.Error() + ")"
+func (s *Service) releaseKeys(ctx context.Context, id string) map[string]bool {
+	st, ok := s.store().(deliveryReleaseKeyStore)
+	if !ok {
+		return nil
 	}
-	s.logf("task %s: accepted refused: %s: %s", t.ID, pr, cmp.Or(r.State, "held"))
-	return fmt.Errorf("task %s is not accepted: %s is not live: %s. This task's delivery gate requires a live result. "+
-		"Keep it open: send what is missing to its agent (rework, or agent_send to merge and "+
-		"deploy), park it with waiting_on external_event until the merge or deploy, or cancel it if the work is dropped. "+
-		"If nothing could be delivered at all, accept it with outcome cannot", t.ID, pr, why)
+	keys, _ := st.DeliveryReleaseKeys(ctx, id, s.deliveryReleaseStatus)
+	return keys
 }
 
-// otherReviewLink: link is exactly a review request on a host other than GitHub (prLink's merge request form).
-func otherReviewLink(link string) bool {
-	return link != "" && !ciPRURL.MatchString(link) && prLink.FindString(link) == link
+// closedFollowupHint appends the self-service demotion hint only for a live-confirmed redundant PR.
+func (s *Service) closedFollowupHint(ctx context.Context, id, pr string, cause error) error {
+	if !s.releaseKeys(ctx, id)[repository.CanonicalPR(pr)] {
+		return cause
+	}
+	return fmt.Errorf("%v\n%s", cause, taskapp.SupersededClosedPRGuidance(id, pr))
 }
 
-// otherHostDelivery holds t while its review request pr, not a GitHub pull request, is readably not merged by the code
-// host of its host; a host none reads, or one that cannot answer now, only gets the reply's note. A pr that is no
-// review request at all (none recorded) holds nothing, as before.
-func (s *Service) otherHostDelivery(ctx context.Context, t Todo, pr, gate string) (string, error) {
-	if !otherReviewLink(pr) {
-		return "", nil
-	}
-	wait, cancel := providerCall(withProviderBudget(ctx))
-	s.awaitProviders(wait)
-	cancel()
-	h, host := s.codeHostFor(pr)
-	lang := s.lang(ctx)
-	if h == nil {
-		s.logf("task %s: delivery %s not checked: no code host reads %s", t.ID, pr, host)
-		if s.repoExt == nil || s.providersListed() {
-			recordFollowupWatchHint(ctx, pr, repository.PRFollowupWatchHostNotConnected, repository.PRFollowupReasonUnsupportedHost)
-		}
-		return i18n.T(lang, "assistant-reports.delivery_host_not_connected", i18n.Args{"pr": pr, "host": host}), nil
-	}
-	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	status, err := h.ReviewStatus(cctx, pr)
-	cancel()
-	switch {
-	case errors.Is(err, errReviewUnsupported):
-		s.logf("task %s: delivery %s not checked: %s cannot read its state", t.ID, pr, h.Name())
-		recordFollowupWatchHint(ctx, pr, repository.PRFollowupWatchHostNotConnected, repository.PRFollowupReasonUnsupportedHost)
-		return i18n.T(lang, "assistant-reports.delivery_host_not_connected", i18n.Args{"pr": pr, "host": host}), nil
-	case err != nil:
-		var pe *repository.ProviderError
-		var ce *repository.CheckError
-		if errors.Is(err, errGitLabTokenUnreadable) ||
-			(errors.As(err, &ce) && ce.Code == "authentication") ||
-			(errors.As(err, &pe) && (pe.Code == "no_provider" || pe.Code == "provider_off" || pe.Code == "not_signed_in")) {
-			recordFollowupWatchHint(ctx, pr, repository.PRFollowupWatchHostNotConnected, repository.PRFollowupReasonHostNotConnected)
-		}
-		s.logf("task %s: delivery %s not checked on %s: %v", t.ID, pr, h.Name(), err)
-		return i18n.T(lang, "assistant-reports.delivery_host_unchecked", i18n.Args{"pr": pr, "host": host, "reason": err.Error()}), nil
-	case status.Merged():
-		return "", nil
-	}
-	if gate == deliveryGateMerged {
-		return "", notMergedError(s, t, pr)
-	}
-	return "", notLiveError(s, t, pr, deployResult{State: deployUnmerged})
+// deliveryReleaseStatus reads one delivery link's state for the release rule.
+func (s *Service) deliveryReleaseStatus(ctx context.Context, url string) (repository.ReviewStatus, error) {
+	return deliveryverify.ReleaseStatus(ctx, url, s.deliveryIssueState, s.codeHostFor)
 }

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_models
+
 package assistant
 
 import (
@@ -7,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -17,11 +20,11 @@ func (h *spawnHarness) openConversation(args string) proto.ToolResult {
 func TestConversationNewTier(t *testing.T) {
 	h := newSpawnHarness(t)
 	h.f.launcherList = []proto.Launcher{{Name: "claude"}, {Name: "cx", Agent: "codex"}, {Name: "terminal", Source: "paseo"}}
-	codex := ModelTier{Launcher: "cx", Model: "test-codex", Effort: "high", Speed: "fast", PermissionMode: proto.ModePlan}
-	putTierProfiles(t, h.s, "performance", map[string]ModelTier{"review": {Launcher: "claude"}}, map[string]ModelTier{"review": codex, "terminal": {Launcher: "terminal"}, "gone": {Launcher: "uninstalled"}})
+	codex := models.ModelTier{Launcher: "cx", Model: "test-codex", Effort: "high", Speed: "fast", PermissionMode: proto.ModePlan}
+	putTierProfiles(t, h.s, "performance", map[string]models.ModelTier{"review": {Launcher: "claude"}}, map[string]models.ModelTier{"review": codex, "terminal": {Launcher: "terminal"}, "gone": {Launcher: "uninstalled"}})
 	ctx := context.Background()
-	fit, refusal := h.s.mainChatFit(ctx, "server", "terminal")
-	if fit != mainChatRefused {
+	fit, refusal := h.s.models().MainChatFit(ctx, "server", "terminal")
+	if fit != models.MainChatRefused {
 		t.Fatal("terminal fixture must be unavailable for assistant conversations")
 	}
 	for _, tc := range []struct{ tier, reason string }{{"unknown", "unknown"}, {"terminal", refusal.Error()}, {"gone", "uninstalled"}} {
@@ -31,7 +34,7 @@ func TestConversationNewTier(t *testing.T) {
 		}
 	}
 	r := h.openConversation(`{"text":"Review this","tier":" review "}`)
-	if r.IsError || !strings.Contains(r.Content[0].Text, "cx · test-codex · high") {
+	if r.IsError || !strings.Contains(r.Content[0].Text, "cx · test-codex · high · fast") || strings.Count(r.Content[0].Text, "fast") != 1 {
 		t.Fatalf("start: %+v", r)
 	}
 	match := startedConvRe.FindStringSubmatch(r.Content[0].Text)
@@ -39,12 +42,12 @@ func TestConversationNewTier(t *testing.T) {
 		t.Fatalf("missing session ID in %q", r.Content[0].Text)
 	}
 	sent := h.f.lastSend(t)
-	if sent["launcher"] != codex.Launcher || sent["model"] != codex.Model || sent["effort"] != codex.Effort || sent["permission_mode"] == proto.ModePlan || sent["service_tier"] != nil {
+	if sent["launcher"] != codex.Launcher || sent["model"] != codex.Model || sent["effort"] != codex.Effort || sent["permission_mode"] == proto.ModePlan || sent["service_tier"] != "priority" {
 		t.Fatalf("first turn: %+v", sent)
 	}
 	// A new manager reads the pick from storage.
 	reloaded := newSpawnHarnessOn(t, h.s.store())
-	pick, ok := reloaded.s.modelPickOf(ctx, "server", match[1])
+	pick, ok := reloaded.s.models().ModelPickOf(ctx, "server", match[1])
 	if !ok || pick.Launcher != codex.Launcher || pick.Model != codex.Model || pick.Effort != codex.Effort {
 		t.Fatalf("saved pick: %+v, found %v", pick, ok)
 	}
@@ -78,6 +81,7 @@ func TestConversationNewPinAfterFirstTurn(t *testing.T) {
 			if len(h.s.pendingQuestions()) != 0 || !slices.Equal(h.s.settings(ctx).Leaders, []string{existing}) {
 				t.Fatal("pin changed before the first turn ended")
 			}
+			h.s.titleSet("server", id, "Example direction", titleByUser)
 			h.f.setSessions("server", h.parent, proto.Session{MachineID: "server", SessionID: id, Assistant: true, Status: proto.StatusDone})
 			h.s.spawnPinAfterTurn(ctx, "other", id) // a turn on another computer cannot consume this request
 			h.s.TurnEnded(ctx, SessionRef{MachineID: "server", SessionID: id})
@@ -88,8 +92,17 @@ func TestConversationNewPinAfterFirstTurn(t *testing.T) {
 				return
 			}
 			card, ok := awaitCard(h.s)
-			if !ok || card.ToolName != "persona_settings" || card.Kind != proto.IxPermission || card.SessionID != existing || !strings.Contains(card.Summary, id) || !strings.Contains(card.Summary, existing) {
+			if !ok || card.ToolName != "persona_settings" || card.Kind != proto.IxPermission || card.SessionID != existing ||
+				!strings.Contains(card.Summary, "Example direction") || strings.Contains(card.Summary, id) ||
+				strings.Contains(card.Summary, existing) {
 				t.Fatalf("leaders card: %+v", card)
+			}
+			var input struct {
+				Details struct{ Before, After []string }
+			}
+			if err := json.Unmarshal(card.ToolInput, &input); err != nil ||
+				!slices.Equal(input.Details.Before, []string{existing}) || !slices.Equal(input.Details.After, []string{existing, id}) {
+				t.Fatalf("leaders card lost its exact before and after: %s (%v)", card.ToolInput, err)
 			}
 			if !slices.Equal(h.s.settings(ctx).Leaders, []string{existing}) {
 				t.Fatal("pin changed while approval pending")

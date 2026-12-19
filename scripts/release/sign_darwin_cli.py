@@ -6,6 +6,7 @@ its private key, identity, or any notarization credential. Fixed identifiers
 keep macOS privacy grants across updates; hashes are generated afterward.
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -19,8 +20,13 @@ PROGRAMS = ("personad", "persona-node", "persona-link", "persona-hub", "persona-
 NAME = re.compile(r"^(personad|persona-node|persona-link|persona-hub|persona-manager)-darwin-(?:amd64|arm64)$")
 
 
-def run(args, secret=False):
-    result = subprocess.run(args, capture_output=True, text=True)
+def run(args, secret=False, timeout=600):
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        if secret:
+            raise RuntimeError("the signing command timed out (its certificate or private-key output is not logged)") from None
+        raise RuntimeError(f"{args[0]} timed out after {exc.timeout}s") from None
     if result.returncode:
         detail = result.stdout + result.stderr
         if secret:
@@ -30,10 +36,19 @@ def run(args, secret=False):
 
 
 def sign_one(path, identity, verify=True):
+    identity = (identity or "").strip() if isinstance(identity, str) else ""
+    if not identity or identity.startswith("-") or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in identity):
+        raise RuntimeError("signing identity must be a non-empty Developer ID name or SHA-1")
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError(f"{path.name}: binary must be a regular non-symlink file")
     identifier = "com.nwverse." + path.name.rsplit("-darwin-", 1)[0]
     signing = ["codesign", "--force", "--sign", identity, "--identifier", identifier,
                "--timestamp", "--options", "runtime"]
-    if keychain := os.environ.get("PERSONA_SIGNING_KEYCHAIN"):
+    keychain = os.environ.get("PERSONA_SIGNING_KEYCHAIN", "").strip()
+    if keychain:
+        if keychain.startswith("-") or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in keychain):
+            raise RuntimeError("invalid PERSONA_SIGNING_KEYCHAIN path")
         signing += ["--keychain", keychain]
     run(signing + [str(path)], secret=True)
     if verify:
@@ -45,6 +60,30 @@ def sign_one(path, identity, verify=True):
             raise RuntimeError(f"{path.name}: unexpected designated requirement")
 
 
+NOTARY_STATUS = re.compile(r"^[A-Za-z ]{1,32}$")
+NOTARY_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def verify_notary_output(output, issuer=""):
+    text = (output or "").lstrip()
+    if not text.startswith("{"):
+        raise RuntimeError("Apple notarization did not return a valid JSON status")
+    try:
+        payload, _ = json.JSONDecoder().raw_decode(text)
+    except json.JSONDecodeError:
+        raise RuntimeError("Apple notarization did not return a valid JSON status") from None
+    if not isinstance(payload, dict):
+        raise RuntimeError("Apple notarization did not return a valid JSON status")
+    status = payload.get("status")
+    if status == "Accepted":
+        return
+    safe_status = status if isinstance(status, str) and NOTARY_STATUS.fullmatch(status) else "unknown"
+    submission_id = payload.get("id")
+    if isinstance(submission_id, str) and NOTARY_ID.fullmatch(submission_id) and submission_id != issuer:
+        raise RuntimeError(f"Apple notarization was not accepted (status={safe_status}, id={submission_id})")
+    raise RuntimeError(f"Apple notarization was not accepted (status={safe_status})")
+
+
 def notarize_files(files, key_id, issuer, key_text="", key_path=None):
     if not files:
         raise RuntimeError("no darwin command-line binaries to notarize")
@@ -53,6 +92,13 @@ def notarize_files(files, key_id, issuer, key_text="", key_path=None):
     key_text = (key_text or "").strip()
     if not key_id or not issuer or (not key_text and key_path is None):
         raise RuntimeError("notarization requires APPLE_API_KEY_ID, APPLE_API_ISSUER, and APPLE_API_KEY or --api-key-path")
+    for label, token in (("APPLE_API_KEY_ID", key_id), ("APPLE_API_ISSUER", issuer)):
+        if token.startswith("-") or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in token):
+            raise RuntimeError(f"invalid {label}")
+    if not key_text:
+        key_path = Path(key_path)
+        if str(key_path).startswith("-") or key_path.is_symlink() or not key_path.is_file():
+            raise RuntimeError("--api-key-path must be an existing regular non-symlink file")
 
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -76,7 +122,7 @@ def notarize_files(files, key_id, issuer, key_text="", key_path=None):
             submit_key = temp_key
 
         try:
-            run(
+            output = run(
                 [
                     "xcrun",
                     "notarytool",
@@ -88,10 +134,13 @@ def notarize_files(files, key_id, issuer, key_text="", key_path=None):
                     key_id,
                     "--issuer",
                     issuer,
+                    "--output-format",
+                    "json",
                     "--wait",
                 ],
                 secret=True,
             )
+            verify_notary_output(output, issuer=issuer)
         finally:
             if temp_key is not None and temp_key.exists():
                 temp_key.unlink()
@@ -106,7 +155,13 @@ def main():
     args = parser.parse_args()
     if not args.directory.is_dir() or args.directory.is_symlink():
         raise RuntimeError("release binary directory must be a real directory")
-    files = sorted(path for path in args.directory.iterdir() if path.is_file() and not path.is_symlink() and NAME.fullmatch(path.name))
+    files = []
+    for path in sorted(args.directory.iterdir()):
+        if not NAME.fullmatch(path.name):
+            continue
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError(f"{path.name}: release binary must be a regular non-symlink file")
+        files.append(path)
     if not files:
         raise RuntimeError("no darwin command-line binaries to sign")
     for path in files:

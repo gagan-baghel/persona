@@ -49,6 +49,49 @@ func TestCallErrClientCanceledRequestIs499(t *testing.T) {
 	}
 }
 
+func testGETReadCancellation(t *testing.T, h *Hub, path string, failureStatus int, failureLog string) {
+	t.Helper()
+	logs := capturedLog(h)
+	handler := h.routes()
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{"client canceled", statusClientClosedRequest},
+		{"downstream canceled", failureStatus},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs.Reset()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.status == statusClientClosedRequest {
+				cancel()
+			}
+			r := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+			r.RemoteAddr = "127.0.0.1:12345"
+			r.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != tc.status {
+				t.Fatalf("status = %d, want %d; body = %q, log = %q", w.Code, tc.status, w.Body.String(), logs.String())
+			}
+			line := logs.String()
+			if want := fmt.Sprintf(" GET %s -> %d (", path, tc.status); !strings.Contains(line, want) {
+				t.Fatalf("log = %q, want a request line containing %q", line, want)
+			}
+			if tc.status == statusClientClosedRequest {
+				if w.Body.Len() != 0 || strings.Count(line, "\n") != 1 || !strings.HasSuffix(line, ")\n") {
+					t.Fatalf("want an empty response and only the 499 request line; body = %q, log = %q", w.Body.String(), line)
+				}
+				return
+			}
+			if body := errorResponse(t, w); body["code"] != "internal" || !strings.Contains(line, failureLog) {
+				t.Fatalf("want the internal error and its log; body = %v, log = %q", body, line)
+			}
+		})
+	}
+}
+
 func TestCallErrRefusedSend(t *testing.T) {
 	w := httptest.NewRecorder()
 	callErr(w, httptest.NewRequest(http.MethodGet, "/", nil), fmt.Errorf("send: %w", &rpc.Error{Code: "input_draft", Message: "输入框里有字",

@@ -209,7 +209,7 @@ class AgentsDisplaySettingsUiTest {
             rule.runOnIdle { style = otherStyle; dark = false }
             rule.waitForIdle()
             assertTrue(rule.onAllNodesWithText("Needs approval").fetchSemanticsNodes().isNotEmpty())
-            rule.onNodeWithContentDescription("List settings").performClick()
+            rule.reselectAgentsTab()
             rule.waitForIdle()
             assertEquals(1, rule.onAllNodesWithText("Sort: Fixed order").fetchSemanticsNodes().size)
             rule.onNodeWithText("Sort: Status first").performClick()

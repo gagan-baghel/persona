@@ -8,7 +8,10 @@
   "source_supervision": "督办巡检",
   "source_extension": "扩展",
   "source_scheduled_task": "由定时任务发送",
-  "show_more": "显示更多",
   "source_other": "来源",
-  "open_task": "{line}，打开任务"
+  "side_request": "另一件事",
+  "side_explain": "Persona 另外转来的事，不算在 Agent 手上的任务里。Agent 会先单独回答它，再继续原来的任务。",
+  "side_sent_note": "发给 Agent 的原文",
+  "open_task": "{line}，打开任务",
+  "open_source_conversation": "打开来源对话：{name}"
 }

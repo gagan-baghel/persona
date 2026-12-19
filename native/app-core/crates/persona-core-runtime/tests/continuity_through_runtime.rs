@@ -50,6 +50,7 @@ fn batch(event: &Map<String, Value>) -> WireBatch {
         history: text(event, "history"),
         from_seq: number(event, "from_seq"),
         to_seq: number(event, "to_seq"),
+        committed_to_seq: number(event, "committed_to_seq"),
         backlog: flag(event, "backlog"),
         has_more: boolean(event, "has_more"),
         more_after: flag(event, "more_after"),
@@ -145,6 +146,7 @@ fn continuity_fixtures_through_runtime() {
                         items_json: items_json(event),
                         history: text(event, "history"),
                         to_seq: number(event, "to_seq"),
+                        committed_to_seq: number(event, "committed_to_seq"),
                         has_more: boolean(event, "has_more").unwrap(),
                     }),
                     "http_older" => Some(ChatEvent::Older {

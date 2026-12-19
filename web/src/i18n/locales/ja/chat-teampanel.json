@@ -5,7 +5,7 @@
   "scroll_left": "前の Worker へスクロール",
   "scroll_right": "次の Worker へスクロール",
   "no_sides": "子セッションはありません",
-  "sides_scroll_left": "前の子セッションへスクロール",
-  "sides_scroll_right": "ほかの子セッションへスクロール",
-  "side_sessions": "子セッション"
+  "read_only": "既定では読み取りのみ",
+  "read_only_hint": "元の会話と同じ権限とツールを使用します。既定では調査と回答を行い、明示的な依頼があれば操作します。依頼したタスクは元の会話が管理します。",
+  "sent_to_parent": "入力欄に追加しました。準備ができたら送信してください。"
 }

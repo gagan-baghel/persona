@@ -29,7 +29,12 @@ func TestFakeSSHProxyParent(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		panic(err)
 	}
-	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
+	// Written aside and renamed into place: os.WriteFile creates the file before it writes, and the test's poll could
+	// read it empty in between (#28361).
+	if err := os.WriteFile(pidFile+".tmp", []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
+		panic(err)
+	}
+	if err := os.Rename(pidFile+".tmp", pidFile); err != nil {
 		panic(err)
 	}
 	if os.Getenv(fakeSSHParentExitEnv) == "1" {

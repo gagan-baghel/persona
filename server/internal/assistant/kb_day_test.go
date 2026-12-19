@@ -152,7 +152,7 @@ func TestDaySegmentsRefusalOrder(t *testing.T) {
 	d.f.mu.Lock()
 	d.f.hello.KB = &KBSettings{Off: true}
 	d.f.mu.Unlock()
-	wantCode(t, d.do("POST", segmentsPath(dayRec), "", strings.Repeat(" ", maxSegmentsBody+1), http.StatusServiceUnavailable), "kb_disabled")
+	wantCode(t, d.doInProcess("POST", segmentsPath(dayRec), strings.Repeat(" ", maxSegmentsBody+1), http.StatusServiceUnavailable), "kb_disabled")
 }
 
 // Past its limits an append stores nothing and says 413 day_full with the count; a PUT over them is 413 day_full too.
@@ -338,6 +338,7 @@ func TestDayRecapPushAtTheRecapTime(t *testing.T) {
 func TestEveningFactsSayTodaysDayRecording(t *testing.T) {
 	needsBriefingModule(t)
 	d := newDayFixture(t)
+	d.s.backgroundComponents.briefing = d.s.newBriefing(testBriefing) // as withSettings does: this Service has no extension manager
 	ctx := context.Background()
 	if f := d.s.briefFactsAt(ctx, time.Now(), "evening"); f.Day != nil {
 		t.Fatalf("a day without a day recording: %+v", f.Day)

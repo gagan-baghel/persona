@@ -1,0 +1,197 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "extension-schedules.schema.json",
+  "title": "Extension schedules",
+  "description": "The owner-facing view of an extension's scheduled jobs (#13402; the scheduled-jobs extension point is documented in docs/extensions/extensions.md). The extension manager builds one ExtensionScheduleView per item of the extension's full manifest, including items switched off, for GET /api/v1/extensions/{id}/-; the server words the rule and the status in the request language, and clients only draw the typed fields. This schema pins the wire shapes and fixtures; producing the values is a later slice.",
+  "x-out": {
+    "go": "server/internal/extwire/extension_schedules_gen.go",
+    "ts": "web/src/lib/extension-schedules-wire.ts",
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/ExtensionSchedulesWire.swift",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/ExtensionSchedulesWire.kt"
+  },
+  "x-guard": ["arkts", "rust"],
+  "$defs": {
+    "ExtensionScheduleID": {
+      "type": "string",
+      "x-id": "ExtensionScheduleID",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "The scheduled job's id, the extension manifest contribution id (`contributes.schedules[].id`, the same `^[a-z0-9][a-z0-9_-]{0,31}$` slug the manifest validates). It is stable for the job and scoped to its extension."
+    },
+    "ExtensionScheduleRunID": {
+      "type": "string",
+      "x-id": "ExtensionScheduleRunID",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "The opaque occurrence id the manager gives one scheduled run (for example `20261204T070000Z-3fa9c1`). It is stable across a durable job's retries of the same occurrence and is compared case-sensitively."
+    },
+    "ExtensionScheduleErrorCode": {
+      "type": "string",
+      "x-text": "ExtensionScheduleErrorCode",
+      "maxLength": 64,
+      "description": "The extension program's error code for a failed run, the only part of a JSON-RPC error the manager keeps (error messages may contain private text). It is free text the extension chooses, matching `^[a-z0-9_.-]{1,64}$`; an unrecognised code is stored as `error`."
+    },
+    "ExtensionScheduleRuleKind": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["interval", "cron"],
+      "description": "How the job's occurrences are triggered: `interval` runs every `every_minutes` minutes (at least the manifest floor of 5), and `cron` runs on the five-field `cron` expression in the owner's time zone. Closed: a client decodes a newer value as unknown and shows the rule text the server sent."
+    },
+    "ExtensionScheduleState": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["on", "off", "held"],
+      "description": "The owner-facing state of the job, computed by the server: `on` when the extension is listed and enabled, the contribution switch is on and the rule parses; `off` when the extension or the job is switched off (the row is paused and kept); `held` when the job is enabled and on but not runnable now, for example the extension needs setup or this hub is a mesh member. Clients never compute the state."
+    },
+    "ExtensionScheduleRunStatus": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["ok", "failed", "interrupted", "skipped", "running"],
+      "description": "The newest occurrence's outcome: `ok` the program finished without error; `failed` the program returned a typed RPC error with a kept `error_code`; `interrupted` the run lost its lease, timed out or was replaced (a durable job may retry the same run id); a lease-loss crash is written as a closed record carrying `started` but omitting `finished` and `duration_ms`, since the real end is unknown; `skipped` the occurrence was not run, with a `skip_reason`; `running` an open occurrence has a live lease (the view shows its `attempt`). Closed: a client decodes a newer value as unknown and uses the localized `status_text`."
+    },
+    "ExtensionScheduleSkipReason": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["missed", "unavailable"],
+      "description": "Why an occurrence was skipped: `missed` a cron occurrence was more than 30 minutes late and collapsed without running; `unavailable` the extension's program was not running when the occurrence was due (`ErrNotRunning`). A durable job retries an `unavailable` skip."
+    },
+    "ExtensionScheduleRule": {
+      "type": "object",
+      "description": "The job's trigger rule as typed data. Exactly one of `every_minutes` and `cron` is present, matching the manifest contribution; `rule_text` on the view carries the server's words for it.",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ExtensionScheduleRuleKind",
+          "description": "The trigger kind."
+        },
+        "every_minutes": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 10080,
+          "description": "For `kind` `interval`: the fixed gap between occurrences in minutes (manifest range 5 to 10080, i.e. at most one week)."
+        },
+        "cron": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "For `kind` `cron`: the five-field cron expression (or a supported shorthand) read in the owner's time zone, at least 5 minutes between runs."
+        }
+      }
+    },
+    "ExtensionScheduleRun": {
+      "type": "object",
+      "description": "One occurrence of a scheduled job: the open run with a live lease, or the newest closed record from the job's history (at most 20, newest first). The stored record carries no localized words; the owner view fills `status_text` in the request language. A closed `interrupted` record for a run whose lease expired (a crash) keeps its stamped `started` and `start_delay_ms` but omits `finished` and `duration_ms`: the process died without a finish, so the real end instant and execution duration are unknowable and the discovery clock is not the run's finish.",
+      "required": ["run", "due", "status", "attempt"],
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/ExtensionScheduleRunID",
+          "description": "The occurrence id; the same value across a durable job's retries."
+        },
+        "due": {
+          "type": "string",
+          "format": "date-time",
+          "description": "The occurrence's scheduled due time as RFC 3339 UTC. Late interval occurrences keep their original due time; missed cron occurrences are recorded against it."
+        },
+        "started": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the manager stamped the run as started. It is present for every attempt that reached dispatch, including a closed `interrupted` crash record whose lease expired: the stamped start is the only known instant of that attempt. It is absent for an occurrence skipped before dispatch (`skipped` with `missed` or `unavailable`)."
+        },
+        "finished": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the run reached a known close with a known end instant (an `ok` or `failed` record, or an `interrupted` outcome classified from a returned error, timeout, drop or replacement). Absent while `status` is `running`. It is also absent on a closed `interrupted` crash record discovered after the lease expired: the run died with the process and no finish was written, so the real end instant is unknowable and the manager must not substitute the discovery clock."
+        },
+        "status": {
+          "$ref": "#/$defs/ExtensionScheduleRunStatus",
+          "description": "The occurrence's current outcome."
+        },
+        "status_text": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "The localized status words the server writes for the request language (for example Done, Failed, Interrupted, Skipped, Running); clients draw these instead of mapping the enum themselves."
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3,
+          "description": "Which attempt of this occurrence this record is, 1 to 3; a durable interrupted or unavailable run retries with the same `run` and the next attempt number."
+        },
+        "error_code": {
+          "$ref": "#/$defs/ExtensionScheduleErrorCode",
+          "description": "The kept RPC error code when `status` is `failed`; absent otherwise."
+        },
+        "skip_reason": {
+          "$ref": "#/$defs/ExtensionScheduleSkipReason",
+          "description": "Why the occurrence was skipped when `status` is `skipped`; absent otherwise."
+        },
+        "start_delay_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "x-go-pointer": true,
+          "x-go-type": "int64",
+          "description": "Start delay in milliseconds: `started - due`, the queueing and scheduling latency separate from execution time; absent when the run never started. An explicit 0 is a real measured delay and stays on the wire (the Go field is a pointer so zero is not omitted). Every client reads it as a 64-bit integer: a late interval occurrence is dispatched with its original due time however late, so this value can exceed the 32-bit millisecond range (2,147,483,647 ms, about 24.9 days)."
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "x-go-pointer": true,
+          "description": "Execution duration in milliseconds: `finished - started`. Present only when both `started` and a known `finished` are present; an explicit 0 is a valid instant finish and stays on the wire (the Go field is a pointer so zero is not omitted). Absent while the run is still running, when it never started, or on a crash `interrupted` record whose finish is unknown, so the manager never sends the length of the whole outage. A known run is bounded by the lease and the schedule call timeout and stays within the generated integer widths; the Android model reads this field as a nullable 32-bit `Int`, which is why an unbounded fabricated outage duration must never be produced."
+        }
+      }
+    },
+    "ExtensionScheduleView": {
+      "type": "object",
+      "description": "One row of the owner-facing Automatic runs section on an extension's page (#13402, design section 8): the translated title, the typed rule with its server-worded `rule_text`, the server-computed state, the next due time while on with its server-worded `next_text` in the owner's zone and language, and the newest run. The section lists every manifest job, including switched-off ones; the per-job switch is the existing contribution switch elsewhere on the page.",
+      "required": ["id", "title", "rule", "rule_text", "state"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ExtensionScheduleID",
+          "description": "The job's contribution id, unique within the extension."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "The job's translated plain-text title from the extension's l10n (`schedules.<id>`), 1 to 80 characters."
+        },
+        "rule": {
+          "$ref": "#/$defs/ExtensionScheduleRule",
+          "description": "The typed trigger rule."
+        },
+        "rule_text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "The rule words in the request language, written by the server: minutes divisible by 1440 read as days, by 60 as hours, otherwise minutes (for example `Every 30 minutes`); a cron rule uses the cron text, or `On a custom schedule` when it has none. Clients show this verbatim and never format the rule themselves."
+        },
+        "durable": {
+          "type": "boolean",
+          "description": "Whether the job is durable: an interrupted or unavailable occurrence is retried with the same run id up to attempt 3. Absent means the manifest did not set the flag (non-durable)."
+        },
+        "state": {
+          "$ref": "#/$defs/ExtensionScheduleState",
+          "description": "The server-computed owner-facing state."
+        },
+        "next_run": {
+          "type": "string",
+          "format": "date-time",
+          "description": "The next due time as RFC 3339 UTC while the job is `on`; absent when the job is off or held and the schedule is paused."
+        },
+        "next_text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "The next run as one owner-facing phrase written by the server in the request language and in the owner's time zone — the same zone the scheduler reads the cron rule in (the manager's configured owner zone, falling back to the machine zone), and the same language as `rule_text`. It carries a short unambiguous zone label (the UTC offset, for example `GMT+8` or `GMT-5`), so a reader on a device in another zone is never misled; for example `Next: Mon, Dec 7, 07:00 GMT+8`, worded the same way in Chinese and Japanese. Present exactly when `next_run` is present (state `on` with a due pointer); absent for `off`, `held` and paused rows and when the store has no row. Clients show this verbatim and never derive the owner's zone; `next_run` stays unchanged as the RFC 3339 UTC instant for older clients and for the older-hub fallback."
+        },
+        "last_run": {
+          "$ref": "#/$defs/ExtensionScheduleRun",
+          "description": "The newest run record, or absent when the job has never run (for example an interval job armed before its first occurrence)."
+        }
+      }
+    }
+  }
+}

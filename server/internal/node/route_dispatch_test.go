@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/screen"
 )
 
 func TestSessionRouteLeasesCapabilityAnnounced(t *testing.T) {
@@ -168,6 +171,136 @@ func TestRouteDispatchRuntimeAndAppServerSwitch(t *testing.T) {
 	if gotRTSends != 1 || f1.count("turn/start") != 1 {
 		t.Fatalf("after app-server-routed send: rt=%d as=%d, want (1, 1)", gotRTSends, f1.count("turn/start"))
 	}
+}
+
+func TestCodexTerminalControlsWithAppServerLease(t *testing.T) {
+	const pane, tab, workspace, cwd = "w1:p1", "w1:t1", "w1", "/work/repo"
+	n, h, home := herdrNode(t)
+	n.codices = newCodexRegistry()
+	n.codices.scan = func() []codexProcess { return nil }
+	fixtureCodexIndex(n.codices)
+	n.configureCodex(proto.CodexConfig{})
+	now := time.Now()
+	writeRollout(t, home, remoteRaw, cwd, now, now, event("task_complete"))
+	remote, _ := connectRemoteFixture(t, n, n.codexHome(), "shared-app", remoteRaw)
+	h.reply("session.snapshot", snapshot(nil, nil, []any{agentOf("codex", remoteRaw, proto.StatusBlocked, pane, tab, workspace, cwd, "repo")}, nil))
+	h.setScreen(pane, cxUpdate0169)
+	app := proto.SessionRouteRef{Kind: proto.SessionRouteAppServer, ID: "shared-app"}
+	term := proto.SessionRouteRef{Kind: proto.SessionRouteTerminal, ID: "herdr:" + pane}
+	row := listed(t, n)[remoteRaw]
+	for _, want := range []proto.SessionRouteRef{app, term} {
+		if !slices.ContainsFunc(row.Routes(), func(r proto.SessionRoute) bool { return r.Ref() == want && r.Live }) {
+			t.Fatalf("missing live route %+v in %+v", want, row.Routes())
+		}
+	}
+	if row.Status != proto.StatusBlocked || row.Capabilities == nil || !row.Capabilities.Terminal {
+		t.Fatalf("pane row should advertise a blocked terminal: status=%q capabilities=%+v", row.Status, row.Capabilities)
+	}
+
+	read, err := request(t, n, "session.screen", map[string]any{"session_id": remoteRaw, "lines": screen.DialogLines})
+	rev, _ := read["dialog_rev"].(string)
+	if err != nil || rev == "" || read["text"] != cxUpdate0169 {
+		t.Fatalf("read update dialog: %+v, %v", read, err)
+	}
+	answer := func(t *testing.T, route proto.SessionRouteRef, epoch string) error {
+		t.Helper()
+		params := map[string]any{"session_id": remoteRaw, "rev": rev, "option": "2"}
+		if route.Valid() {
+			params["route"], params["route_epoch"] = route, epoch
+		}
+		_, err := request(t, n, "session.keys", params)
+		return err
+	}
+	checkSkip := func(t *testing.T, route proto.SessionRouteRef, epoch string) {
+		t.Helper()
+		h.reset()
+		if err := answer(t, route, epoch); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.trace("pane.send_keys"); !slices.Equal(got, []string{sendKeys(pane, "2")}) {
+			t.Fatalf("Skip should go once to the pane that showed it: %v", got)
+		}
+	}
+	t.Run("unleased terminal answer", func(t *testing.T) {
+		checkSkip(t, proto.SessionRouteRef{}, "")
+	})
+	t.Run("app-server lease still sends chat to app-server", func(t *testing.T) {
+		h.reset()
+		_, err := request(t, n, "session.send", map[string]any{
+			"session_id": remoteRaw, "text": "Check the build", "route": app, "route_epoch": "manager:1",
+		})
+		if err != nil || remote.count("turn/start") != 1 || len(h.trace("pane.send_keys", "pane.send_text")) != 0 {
+			t.Fatalf("chat did not stay on app-server: %v, starts=%d, pane calls=%v", err, remote.count("turn/start"), h.trace())
+		}
+	})
+	t.Run("app-server lease answers the screen", func(t *testing.T) {
+		checkSkip(t, app, "manager:1")
+	})
+	t.Run("an answer cannot select an option on a changed screen", func(t *testing.T) {
+		h.setScreen(pane, strings.Replace(cxUpdate0169, "Skip until next version", "Remind me tomorrow", 1))
+		defer h.setScreen(pane, cxUpdate0169)
+		h.reset()
+		if err := answer(t, app, "manager:1"); refusalCode(err) != screen.PromptChanged {
+			t.Fatalf("changed screen: %v", err)
+		}
+		if got := h.trace("pane.send_keys"); len(got) != 0 {
+			t.Fatalf("a stale answer sent keys: %v", got)
+		}
+	})
+	t.Run("lease changes while the same dialog is open", func(t *testing.T) {
+		n.execution().Routes().Advance(remoteRaw, term, "manager:2")
+		h.reset()
+		assertStaleRouteNone(t, answer(t, app, "manager:1"))
+		if got := h.trace("pane.send_keys"); len(got) != 0 {
+			t.Fatalf("a stale lease sent keys: %v", got)
+		}
+		checkSkip(t, term, "manager:2")
+	})
+	t.Run("close cannot fall through to a different pane", func(t *testing.T) {
+		h.reset()
+		_, err := request(t, n, "session.close", map[string]any{
+			"session_id": remoteRaw, "force": true,
+			"route": proto.SessionRouteRef{Kind: proto.SessionRouteTerminal, ID: "herdr:missing"},
+		})
+		if refusalCode(err) != codeRouteUnavailable || len(h.trace("pane.send_keys", "tab.close")) != 0 {
+			t.Fatalf("close accepted a missing pane: %v, calls=%v", err, h.trace())
+		}
+	})
+	t.Run("app-server lease closes the blocked pane", func(t *testing.T) {
+		h.reset()
+		_, err := request(t, n, "session.close", map[string]any{
+			"session_id": remoteRaw, "force": true, "route": app, "route_epoch": "manager:3",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := h.trace("pane.send_keys"); !slices.Equal(got, []string{sendKeys(pane, "ctrl+c"), sendKeys(pane, "ctrl+c")}) {
+			t.Fatalf("closing should cancel only the original pane: %v", got)
+		}
+		if got := h.trace("tab.close"); len(got) != 1 || !strings.Contains(got[0], tab) {
+			t.Fatalf("original tab was not closed: %v", got)
+		}
+	})
+	t.Run("app-server-only thread stays read-only for terminal controls", func(t *testing.T) {
+		h.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+		row := listed(t, n)[remoteRaw]
+		if row.SourceKind != "codex_app_server" || row.Capabilities == nil || row.Capabilities.Terminal {
+			t.Fatalf("app-server-only row should lack a terminal: source=%q capabilities=%+v", row.SourceKind, row.Capabilities)
+		}
+		h.reset()
+		for _, method := range []string{"session.screen", "session.keys", "session.close"} {
+			payload := map[string]any{"session_id": remoteRaw}
+			if method != "session.screen" {
+				payload["route"], payload["route_epoch"] = app, "manager:4"
+			}
+			if _, err := request(t, n, method, payload); refusalCode(err) != "codex_read_only" {
+				t.Errorf("%s after the pane left: %v", method, err)
+			}
+		}
+		if got := h.trace("pane.send_keys", "pane.send_text", "tab.close"); len(got) != 0 {
+			t.Fatalf("app-server-only thread touched a pane: %v", got)
+		}
+	})
 }
 
 func TestSessionRouteFencingCapabilityAnnounced(t *testing.T) {
@@ -392,7 +525,7 @@ func TestNodeReportsExternalTurnOnCodexAppServer(t *testing.T) {
 
 func TestNodeRouteEpochFencingOnResumeWakeAndAlias(t *testing.T) {
 	n, _, _, _ := setNode(t)
-	n.noteRouteEpochPrefix("mgrA")
+	n.execution().Routes().NotePrefix("mgrA")
 
 	canonical := "canon-fence-1"
 	alias := "alias-fence-1"
@@ -404,7 +537,7 @@ func TestNodeRouteEpochFencingOnResumeWakeAndAlias(t *testing.T) {
 	n.mu.Unlock()
 
 	routeA := proto.SessionRouteRef{Kind: proto.SessionRouteAppServer, ID: "inst-a"}
-	n.advanceRouteFence(canonical, routeA, "mgrA:5")
+	n.execution().Routes().Advance(canonical, routeA, "mgrA:5")
 
 	for _, tc := range []struct {
 		name   string
@@ -420,6 +553,11 @@ func TestNodeRouteEpochFencingOnResumeWakeAndAlias(t *testing.T) {
 			name:   "stale session.a2a.wake",
 			method: "session.a2a.wake",
 			params: map[string]any{"session_id": canonical, "text": "hi", "route": routeA, "route_epoch": "mgrA:4"},
+		},
+		{
+			name:   "stale aliased A2A send before idle or interrupt checks",
+			method: "session.a2a.send",
+			params: map[string]any{"session_id": alias, "a2a_interrupt": true, "route": routeA, "route_epoch": "mgrA:4"},
 		},
 		{
 			name:   "stale aliased session.send",
@@ -480,5 +618,30 @@ func TestRouteDispatchContestedTerminalHosts(t *testing.T) {
 	}
 	if len(h1.sentText()) != 0 || len(h2.sentText()) != 1 {
 		t.Fatalf("unavailable terminal route sent text: (%d, %d)", len(h1.sentText()), len(h2.sentText()))
+	}
+}
+
+func TestRouteEpochCompatibilityAcrossVersions(t *testing.T) {
+	if got := cleanRuntimeRouteParams(json.RawMessage("null"), "old-s"); string(got) != "null" {
+		t.Fatalf("null parameters became %s", got)
+	}
+	n := new(Node)
+	route := proto.SessionRouteRef{Kind: proto.SessionRouteAppServer, ID: "local"}
+	n.execution().Routes().Advance("s", route, "mgr:2")
+	for _, raw := range []string{`{"session_id":"s"}`, `{"session_id":"s","route_epoch":""}`, `{"session_id":"s","route_epoch":"mgr:2"}`} {
+		if _, err := n.admitSession(t.Context(), "s", json.RawMessage(raw)); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{`{"route_epoch":"mgr:1"}`, `{"route_epoch":7}`} {
+		var e *rpc.Error
+		if _, err := n.admitSession(t.Context(), "s", json.RawMessage(raw)); !errors.As(err, &e) || e.Code != "stale_route" {
+			t.Fatalf("%s: %v", raw, err)
+		}
+	}
+	// Unknown arguments must survive the manager-to-runtime translation byte for byte in value.
+	out := cleanRuntimeRouteParams(json.RawMessage(`{"session_id":"s","route_epoch":"mgr:2","route":{},"counter":9007199254740993}`), "old-s")
+	if string(out) != `{"counter":9007199254740993,"session_id":"old-s"}` {
+		t.Fatalf("legacy runtime received %s", out)
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -43,10 +45,12 @@ var orphanOfflineAfter = 10 * time.Minute
 // that started over (an ssh node whose link dropped) lists its agents again only once it has found them.
 var orphanReconnectWait = 2 * time.Minute
 
-// TodoOrphan says an open to-do has nobody working on it: why, and since when the manager has seen it so.
+// TodoOrphan says an open to-do has nobody working on it: why, and since when as stored (its Agents' last activity, a
+// queue's start; zero and left out when nothing says, #24266); observed is when this manager first saw it (memory).
 type TodoOrphan struct {
-	Reason string    `json:"reason"`
-	Since  time.Time `json:"since"`
+	Reason   string    `json:"reason"`
+	Since    time.Time `json:"since,omitzero"`
+	observed time.Time
 	// What the supervisor's signal needs: the stretch of state it is about (key), the agent it names and its error.
 	key              string
 	machine, session string
@@ -67,72 +71,27 @@ type orphanAgent struct {
 // foreground Agent disappears. A live pane or an unsupported status is not
 // evidence that the Agent stopped.
 func orphanSessionClosed(c proto.Session) bool {
-	return sessionClosed(c) || c.PaneID == "" && !c.Starting &&
+	return archiveread.SessionClosed(c) || c.PaneID == "" && !c.Starting &&
 		(c.Status == proto.StatusInterrupted || c.Status == proto.StatusOffline) &&
 		c.Capabilities != nil && c.Capabilities.Read && c.Capabilities.Terminal && !c.Capabilities.Send
 }
 
-// agentGone says why a is not working and will not by itself ("": it works, or something pending brings it back).
 func agentGone(a orphanAgent, now time.Time) string {
-	if !a.reachable {
-		return orphanOffline
-	}
-	if !a.connected.IsZero() && now.Sub(a.connected) < orphanReconnectWait {
-		return "" // its node connected again a moment ago: it may not list the agent as it is yet
-	}
-	if !a.listed {
-		return orphanClosed // its computer no longer lists it: nothing runs it
-	}
-	c := a.c
-	switch {
-	case c.Assistant || c.Starting:
-		return ""
-	case !orphanSessionClosed(c):
-		return "" // in a host (stopped or working, the task's other states say which), or working
-	case c.State == proto.StateNeedsYou || c.PendingInteractions > 0 || len(c.Queued) > 0:
-		return "" // a card waits for the user, or input waits to go in
-	case wakePending(c) || usageLimitWaiting(c, now):
-		return "" // the manager wakes or continues it
-	case c.TurnError != "" && !proto.SilentTurnKind(c.TurnErrorKind):
-		return orphanError // not the hub's word on a turn with no output, which no error ended (silent_turns.go)
-	}
-	return orphanClosed
+	return taskapp.EvaluateAgentGone(a.reachable, a.listed, a.connected, orphanReconnectWait, a.c, orphanSessionClosed(a.c), archiveread.WakePending(a.c), now)
 }
 
-// taskOrphan says whether open to-do t, with its active agents as found, has nobody working on it, and why: the
-// error when an agent ended on one, else the computer being away when one's is, else closed.
 func taskOrphan(t Todo, agents []orphanAgent, now time.Time) (TodoOrphan, bool) {
-	if t.DoneAt != nil || len(agents) == 0 {
+	if t.DoneAt != nil || len(agents) == 0 || orphanWaitsOnDecision(t) {
 		return TodoOrphan{}, false
 	}
-	if orphanWaitsOnDecision(t) {
-		return TodoOrphan{}, false // a parked or timed-out task waits on purpose: nobody is meant to work on it
+	reason, key, machine, session, detail, since, ok := taskapp.EvaluateTaskOrphan(len(agents), func(i int) (string, string, bool, proto.Session, string) {
+		a := agents[i]
+		return a.machine, a.session, a.listed, a.c, agentGone(a, now)
+	})
+	if !ok {
+		return TodoOrphan{}, false
 	}
-	rank := map[string]int{orphanError: 3, orphanOffline: 2, orphanClosed: 1}
-	var o TodoOrphan
-	var ids []string
-	var moved time.Time
-	for _, a := range agents {
-		why := agentGone(a, now)
-		if why == "" {
-			return TodoOrphan{}, false
-		}
-		ids = append(ids, a.machine+"/"+a.session)
-		if a.listed && a.c.UpdatedAt.After(moved) {
-			moved = a.c.UpdatedAt
-		}
-		if rank[why] > rank[o.Reason] {
-			o.Reason, o.machine, o.session, o.detail = why, a.machine, a.session, ""
-			if why == orphanError {
-				o.detail = clip(oneLine(a.c.TurnError), 160)
-			}
-		}
-	}
-	// One stretch: the same agents, none of which moved since. Why they are gone may change within it (a closed
-	// agent's computer going to sleep), which is not news to the supervisor.
-	slices.Sort(ids)
-	o.key = "orphaned:" + strings.Join(ids, ",") + "@" + moved.UTC().Format(time.RFC3339)
-	return o, true
+	return TodoOrphan{Reason: reason, Since: since, key: key, machine: machine, session: session, detail: detail}, true
 }
 
 const (
@@ -359,28 +318,24 @@ func (s *Service) orphanWatch(ctx context.Context, now time.Time) {
 			since = now
 		}
 		seen[id] = since
-		prev, was := b.now[id]
-		if o.Reason == orphanOffline && !was && now.Sub(since) < orphanOfflineAfter {
+		if _, was := b.now[id]; o.Reason == orphanOffline && !was && now.Sub(since) < orphanOfflineAfter {
 			continue // its computer may be back in a moment
 		}
-		if o.Since.IsZero() {
-			o.Since = since.UTC()
-			if was && prev.Reason != orphanQueued {
-				o.Since = prev.Since
-			}
-		}
+		o.observed = since.UTC()
 		next[id] = o
 	}
 	changed := len(next) != len(b.now)
 	for id, o := range next {
-		if prev, ok := b.now[id]; !ok || prev.Reason != o.Reason || o.Reason == orphanQueued && o.key != prev.key {
+		if prev, ok := b.now[id]; !ok || prev.Reason != o.Reason || !prev.Since.Equal(o.Since) || o.Reason == orphanQueued && o.key != prev.key {
 			changed = true
 		}
 	}
 	b.now, b.seen, b.progress = next, seen, progress
-	b.mu.Unlock()
 	if changed {
 		s.trevision.changed()
+	}
+	b.mu.Unlock()
+	if changed {
 		s.todosPushSoon()
 		s.boardChanged()
 	}

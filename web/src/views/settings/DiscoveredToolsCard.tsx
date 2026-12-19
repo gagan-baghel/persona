@@ -22,6 +22,17 @@ function sourceKindLabel(kind: DiscoveredSourceKind): string {
   }
 }
 
+function isCoreAutoEnabledTool(tool: DiscoveredToolView): boolean {
+  const launcher = tool.launcher.trim();
+  const agent = (tool.agent ?? "").trim();
+  const source = tool.source.trim();
+  return (
+    launcher === "cursor" &&
+    (agent === "" || agent === "cursor") &&
+    (source === "" || source === "builtin" || source === "zshrc" || source === "path")
+  );
+}
+
 export function DiscoveredToolsCard() {
   const [view, setView] = useState<DiscoveredToolsResponse | null>(null);
   const [error, setError] = useState("");
@@ -82,7 +93,9 @@ export function DiscoveredToolsCard() {
     }
   };
 
-  const machinesWithTools = (view?.machines ?? []).filter((m) => m.tools.length > 0);
+  const machinesWithTools = (view?.machines ?? [])
+    .map((m) => ({ ...m, tools: m.tools.filter((tool) => !isCoreAutoEnabledTool(tool)) }))
+    .filter((m) => m.tools.length > 0);
 
   return (
     <Group title={t("execution.discovered_title")} footer={t("execution.discovered_footer")} anchor="discovered-tools">

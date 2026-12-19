@@ -1,0 +1,163 @@
+<resources>
+    <!-- 設定 › スキル：常駐コンテキスト予算、ツール読込モード、固定設定、管理対象 MCP (#28440) -->
+    <string name="assistant_cap_budget_title">常駐コンテキスト予算</string>
+    <string name="assistant_cap_budget_pct">%1$d%%</string>
+    <string name="assistant_cap_budget_caption">推奨される常駐スキーマ予算</string>
+    <string name="assistant_cap_budget_weighted">加重起動バイト数</string>
+    <string name="assistant_cap_budget_over">推奨予算を超過しています。使用頻度の低いツールはオンデマンド読込をご検討ください。</string>
+    <string name="assistant_cap_totals_calls">合計 %1$d 回（直接 %2$d · オンデマンド %3$d）</string>
+    <string name="assistant_cap_budget_projection_title">ランタイム別予算</string>
+    <string name="assistant_cap_budget_live">アクティブなクライアントが申告した予算です。</string>
+    <string name="assistant_cap_budget_reference">新規接続の参考予算です。</string>
+    <string name="assistant_cap_budget_client_antigravity">Antigravity</string>
+    <string name="assistant_cap_budget_client_claude_code">Claude Code</string>
+    <string name="assistant_cap_budget_client_codex">Codex</string>
+    <string name="assistant_cap_budget_client_unknown">その他のランタイム</string>
+    <string name="assistant_cap_budget_profile">%1$s · 起動時 %2$s · 起動上限 %3$s · 検索上限 %4$s</string>
+    <string name="assistant_cap_budget_projected_spare">検索用の空き見込み：%1$s</string>
+    <string name="assistant_cap_budget_last_advertised">最新通知：使用 %1$s · 残り %2$s · 昇格 %3$d 件</string>
+
+    <string name="assistant_cap_aggregate_badge">全シーン</string>
+    <string name="assistant_cap_aggregate_title">すべてのシーン合計</string>
+    <string name="assistant_cap_aggregate_caption">全会話からの読み取り専用集計</string>
+    <string name="assistant_cap_aggregate_stats">%1$d 回 · 直接 %2$d · オンデマンド %3$d · エラー %4$s · 平均 %5$s</string>
+    <string name="assistant_cap_aggregate_hint">全シーン概要は読み取り専用です。予算の確認や固定・表示設定の変更は個別のシーンを選択してください。</string>
+    <string name="assistant_cap_aggregate_edit_main">メインチャットを編集</string>
+
+    <string name="assistant_cap_surface_title">アシスタントのツールを絞る</string>
+    <string name="assistant_cap_surface_hint">よく使うツールを優先読込し、高度なツールは必要に応じて検索します。</string>
+    <string name="assistant_cap_surface_scope_main">メインチャットに適用されます。</string>
+    <string name="assistant_cap_surface_scope_directions">メインチャットとディレクション会話に適用されます。</string>
+    <string name="assistant_cap_surface_active">%1$sが有効です。</string>
+    <string name="assistant_cap_surface_compact">ツールを絞った読み込み</string>
+    <string name="assistant_cap_surface_legacy">標準のツール読み込み</string>
+    <string name="assistant_cap_surface_paused">全ツール読込がオンのため、コンパクト読込は一時停止中です。</string>
+    <string name="assistant_cap_surface_file">サーバー設定ファイルで管理されています。</string>
+    <string name="assistant_cap_surface_confirm_title">ツールの読込モードを変更しますか？</string>
+    <string name="assistant_cap_surface_confirm_action">変更</string>
+    <string name="assistant_cap_surface_confirm_compact">よく使うツールから開始し、高度なツールは必要に応じて検索します。</string>
+    <string name="assistant_cap_surface_confirm_legacy">標準のツール読込モードに戻します。</string>
+    <string name="assistant_cap_surface_conflict">他の場所で設定が変更されました。最新の設定を再読み込みしました。</string>
+    <string name="assistant_cap_surface_save_failed">ツール読込モードを変更できませんでした。再試行してください。</string>
+
+    <string name="assistant_cap_window_7d">7日間</string>
+    <string name="assistant_cap_window_30d">30日間</string>
+    <string name="assistant_cap_scene_main">メイン</string>
+    <string name="assistant_cap_scene_leader">リーダー</string>
+    <string name="assistant_cap_scene_ordinary">通常チャット</string>
+    <string name="assistant_cap_scene_space">スペース</string>
+    <string name="assistant_cap_scene_all">全シーン</string>
+
+    <string name="assistant_cap_reset_defaults">既定に戻す</string>
+    <string name="assistant_cap_reset_defaults_count">既定に戻す（%1$d）</string>
+    <string name="assistant_cap_reset_title">すべての固定設定をリセットしますか？</string>
+    <string name="assistant_cap_reset_text">すべてのシーンにおける手動の固定・折りたたみ設定を解除し、既定の読込ポリシーに戻します。</string>
+    <string name="assistant_cap_reset_confirm">すべてリセット</string>
+    <string name="assistant_cap_reset_done">既定の読込ポリシーに戻しました。</string>
+
+    <string name="assistant_cap_tab_tools">Persona ツール</string>
+    <string name="assistant_cap_tab_mcp">外部 MCP</string>
+    <string name="assistant_cap_tools_search_placeholder">ツールを絞り込む</string>
+    <string name="assistant_cap_tools_empty">該当するツールがありません。</string>
+    <string name="assistant_cap_tools_unsupported">この Persona サーバーは利用統計と常駐管理に未対応です。サーバーを更新すると利用できます。</string>
+    <string name="assistant_cap_tools_load_failed">利用状況を読み込めませんでした。再試行してください。</string>
+    <string name="assistant_cap_forbidden">フルアクセス権限のあるデバイスでのみ管理できます。</string>
+
+    <string name="assistant_cap_source_persona">Persona</string>
+    <string name="assistant_cap_source_extension">拡張機能</string>
+    <string name="assistant_cap_source_phone">端末</string>
+    <string name="assistant_cap_source_external_mcp">MCP</string>
+    <string name="assistant_cap_source_skill">スキル</string>
+    <string name="assistant_cap_source_cli">CLI</string>
+    <string name="assistant_cap_source_unknown">その他</string>
+
+    <string name="assistant_cap_state_eager">常駐</string>
+    <string name="assistant_cap_state_folded">折りたたみ</string>
+    <string name="assistant_cap_state_excluded">シーン除外</string>
+    <string name="assistant_cap_state_aggregate">全シーン</string>
+    <string name="assistant_cap_state_unknown">その他</string>
+
+    <string name="assistant_cap_recommend_pin">常駐を推奨</string>
+    <string name="assistant_cap_recommend_fold">折りたたみを推奨</string>
+    <string name="assistant_cap_disabled_badge">無効</string>
+    <string name="assistant_cap_sensitive_locked_hint">高機密ツールのためオンデマンド読込に固定されており、常駐できません。</string>
+    <string name="assistant_cap_metric_calls">%1$d 回（直接 %2$d · オンデマンド %3$d）</string>
+    <string name="assistant_cap_metric_rates">折りたたみ率 %1$s · エラー率 %2$s · %3$s</string>
+    <string name="assistant_cap_metric_calls_short">%1$d 回</string>
+    <string name="assistant_cap_metric_error_rate">エラー率 %1$s</string>
+    <string name="assistant_cap_tool_enabled_label">このシーンで有効</string>
+    <string name="assistant_cap_pin_default">既定</string>
+    <string name="assistant_cap_pin_pinned">常駐</string>
+    <string name="assistant_cap_pin_folded">折りたたみ</string>
+    <string name="assistant_cap_detail_default_policy">既定ポリシー：%1$s</string>
+    <string name="assistant_cap_detail_avg_duration">平均所要時間：%1$s</string>
+    <string name="assistant_cap_reason_default">この会話の既定ポリシーに従います。</string>
+    <string name="assistant_cap_reason_required">会話の開始時に常駐が必要です。</string>
+    <string name="assistant_cap_reason_pinned">手動設定により常駐読込されます。</string>
+    <string name="assistant_cap_reason_folded">手動設定によりオンデマンド読込されます。</string>
+    <string name="assistant_cap_reason_budget">起動予算内に収めるためオンデマンド読込されます。</string>
+    <string name="assistant_cap_reason_locked">安全ポリシーにより制限されています。</string>
+    <string name="assistant_cap_reason_visibility">ロールの表示設定で無効化されています。</string>
+
+    <string name="assistant_cap_mcp_add">MCP サーバーを追加</string>
+    <string name="assistant_cap_mcp_search_placeholder">MCP サーバーを絞り込む</string>
+    <string name="assistant_cap_mcp_empty">管理対象の MCP サーバーはまだありません。</string>
+    <string name="assistant_cap_mcp_unsupported">この Persona サーバーは管理対象 MCP サーバー機能に未対応です。サーバーを更新すると利用できます。</string>
+    <string name="assistant_cap_mcp_load_failed">MCP サーバーを読み込めませんでした。再試行してください。</string>
+    <string name="assistant_cap_mcp_extensions_unavailable">拡張 MCP カタログは現在利用できませんが、カスタムサーバーは編集できます。</string>
+    <string name="assistant_cap_mcp_source_custom">カスタム</string>
+    <string name="assistant_cap_mcp_source_extension">拡張機能</string>
+    <string name="assistant_cap_mcp_source_extension_id">拡張 · %1$s</string>
+    <string name="assistant_cap_mcp_transport_stdio">Stdio</string>
+    <string name="assistant_cap_mcp_transport_http">HTTP</string>
+    <string name="assistant_cap_mcp_transport_unknown">その他</string>
+    <string name="assistant_cap_mcp_secrets_saved">シークレット保存済</string>
+    <string name="assistant_cap_mcp_extension_readonly_note">拡張機能により管理されており、読込モードのみ変更可能です。</string>
+    <string name="assistant_cap_mcp_enabled_label">有効</string>
+    <string name="assistant_cap_mcp_edit">編集</string>
+    <string name="assistant_cap_mcp_delete">削除</string>
+    <string name="assistant_cap_mcp_delete_title">MCP サーバー「%1$s」を削除しますか？</string>
+    <string name="assistant_cap_mcp_delete_text">このサーバー設定と保存済みシークレットがアシスタントから削除されます。</string>
+    <string name="assistant_cap_mcp_delete_confirm">削除</string>
+
+    <string name="assistant_cap_mcp_dialog_add">カスタム MCP サーバーを追加</string>
+    <string name="assistant_cap_mcp_dialog_edit">%1$s を編集</string>
+    <string name="assistant_cap_mcp_create">作成</string>
+    <string name="assistant_cap_mcp_save">保存</string>
+    <string name="assistant_cap_mcp_field_name">サーバー名</string>
+    <string name="assistant_cap_mcp_name_placeholder">my-mcp-server</string>
+    <string name="assistant_cap_mcp_field_transport">トランスポート</string>
+    <string name="assistant_cap_mcp_field_command">コマンド</string>
+    <string name="assistant_cap_mcp_command_placeholder">npx</string>
+    <string name="assistant_cap_mcp_field_args">引数（1行につき1つ）</string>
+    <string name="assistant_cap_mcp_args_placeholder">-y\n@modelcontextprotocol/server-filesystem</string>
+    <string name="assistant_cap_mcp_args_keep_placeholder">空欄で既存の引数を維持</string>
+    <string name="assistant_cap_mcp_field_url">サーバー URL</string>
+    <string name="assistant_cap_mcp_url_placeholder">https://mcp.example.com/sse</string>
+    <string name="assistant_cap_mcp_keep_current">現在：%1$s（空欄で維持）</string>
+    <string name="assistant_cap_mcp_http_hint">認証情報を含まない http:// または https:// URL を指定してください。HTTP では stdio コマンドや環境変数は使用しません。</string>
+    <string name="assistant_cap_mcp_field_env">環境変数とシークレット</string>
+    <string name="assistant_cap_mcp_env_add">変数を追加</string>
+    <string name="assistant_cap_mcp_env_hint">保存済みシークレットは表示されません。空欄で現在の値を維持し、新しい値で上書き、または削除指定で保存時にキーを削除します。</string>
+    <string name="assistant_cap_mcp_env_leave_blank">保存済 — 空欄で維持</string>
+    <string name="assistant_cap_mcp_env_will_delete">保存時に削除されます</string>
+    <string name="assistant_cap_mcp_env_keep">維持</string>
+    <string name="assistant_cap_mcp_env_key_label">環境変数名</string>
+    <string name="assistant_cap_mcp_env_key_placeholder">API_TOKEN</string>
+    <string name="assistant_cap_mcp_env_value_label">値またはシークレット</string>
+    <string name="assistant_cap_mcp_field_pin">読込モード</string>
+
+    <string name="assistant_cap_mcp_err_name">有効なサーバー名を入力してください（英数字・ドット・ハイフン可、__ や Persona 予約名は不可）。</string>
+    <string name="assistant_cap_mcp_err_command">stdio トランスポートではコマンドが必須です。</string>
+    <string name="assistant_cap_mcp_err_url">認証情報を含まない有効な http:// または https:// URL を入力してください。</string>
+    <string name="assistant_cap_mcp_err_env_key">無効な環境変数名です：%1$s</string>
+    <string name="assistant_cap_mcp_save_failed">MCP サーバーを保存できませんでした。入力内容を確認して再試行してください。</string>
+
+    <string name="assistant_cap_local_skills_header">インストール済みスキル</string>
+    <string name="assistant_cap_bytes_b">%1$d B</string>
+    <string name="assistant_cap_bytes_kb">%1$.1f KB</string>
+    <string name="assistant_cap_bytes_mb">%1$.1f MB</string>
+    <string name="assistant_cap_duration_none">—</string>
+    <string name="assistant_cap_duration_ms">%1$d ms</string>
+    <string name="assistant_cap_duration_s">%1$.1f s</string>
+</resources>

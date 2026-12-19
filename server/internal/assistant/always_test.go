@@ -53,18 +53,6 @@ func (m *grantTestStore) RevokeAlways(_ context.Context, session, hash string) e
 	return nil
 }
 
-type grantTestHub struct {
-	*fakeHub
-	reset func(DeviceCall) (json.RawMessage, error)
-}
-
-func (h *grantTestHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
-	if p.Method == "assistant.permissions.reset" {
-		return h.reset(p)
-	}
-	return h.fakeHub.DeviceCall(ctx, p)
-}
-
 func TestAlwaysGrantRoutes(t *testing.T) {
 	for _, result := range []string{`{"ok":true,"restart_required":false}`, `{"ok":true,"restart_required":true}`, `{}`, "offline"} {
 		t.Run(result, func(t *testing.T) {
@@ -72,7 +60,10 @@ func TestAlwaysGrantRoutes(t *testing.T) {
 			st := &grantTestStore{fleetMem: ft.st}
 			ft.s.setStore(func() Store { return st })
 			resets := 0
-			setHub(ft.s, &grantTestHub{fakeHub: ft.f, reset: func(p DeviceCall) (json.RawMessage, error) {
+			setHub(ft.s, &hubOver{Hub: ft.f, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+				if p.Method != "assistant.permissions.reset" {
+					return ft.f.DeviceCall(ctx, p)
+				}
 				resets++
 				if ok, _ := st.AlwaysAllowed(context.Background(), "conv", []string{"tool:Bash"}); ok {
 					t.Fatal("reset before deletion")
@@ -194,36 +185,17 @@ func TestRememberedAnswerDoesNotRestoreRevokedGrant(t *testing.T) {
 	}
 }
 
-type occurrenceSwapStore struct {
-	*fleetMem
-	alwaysStarted, alwaysRelease chan struct{}
-	recordStarted, recordRelease chan struct{}
-	alwaysOnce, recordOnce       sync.Once
-}
-
-func (s *occurrenceSwapStore) AlwaysAllowed(ctx context.Context, session string, keys []string) (bool, error) {
-	if s.alwaysStarted != nil {
-		s.alwaysOnce.Do(func() {
-			close(s.alwaysStarted)
-			<-s.alwaysRelease
-		})
-	}
-	return s.fleetMem.AlwaysAllowed(ctx, session, keys)
-}
-
-func (s *occurrenceSwapStore) InteractionRecord(ctx context.Context, id string) (*db.InteractionRecord, error) {
-	if s.recordStarted != nil {
-		s.recordOnce.Do(func() {
-			close(s.recordStarted)
-			<-s.recordRelease
-		})
-	}
-	return s.fleetMem.InteractionRecord(ctx, id)
-}
-
 func TestKeepAlwaysDoesNotResolveReplacementOccurrence(t *testing.T) {
 	ft := newFleetTest(t)
-	st := &occurrenceSwapStore{fleetMem: ft.st, alwaysStarted: make(chan struct{}), alwaysRelease: make(chan struct{})}
+	alwaysStarted, alwaysRelease := make(chan struct{}), make(chan struct{})
+	var alwaysOnce sync.Once
+	st := &fleetOver{fleetMem: ft.st, alwaysAllowed: func(ctx context.Context, session string, keys []string) (bool, error) {
+		alwaysOnce.Do(func() {
+			close(alwaysStarted)
+			<-alwaysRelease
+		})
+		return ft.st.AlwaysAllowed(ctx, session, keys)
+	}}
 	ft.s.setStore(func() Store { return st })
 	first := resumable("ix_keep_always_occurrence")
 	first.ToolName = "Bash"
@@ -238,13 +210,13 @@ func TestKeepAlwaysDoesNotResolveReplacementOccurrence(t *testing.T) {
 		ft.s.keepAlways(source, proto.Resolution{Allow: &allow, Always: true})
 		close(done)
 	}()
-	<-st.alwaysStarted
+	<-alwaysStarted
 	replacement := first
 	replacement.CreatedAt = first.CreatedAt.Add(time.Second)
 	replacement.AlwaysKeys = []string{"lark:different-occurrence"}
 	current := &pending{ix: replacement, done: make(chan proto.Resolution, 1)}
 	putPending(ft.s, current)
-	close(st.alwaysRelease)
+	close(alwaysRelease)
 	select {
 	case <-done:
 	case <-time.After(time.Second):
@@ -260,7 +232,15 @@ func TestKeepAlwaysDoesNotResolveReplacementOccurrence(t *testing.T) {
 
 func TestRememberedReconnectDoesNotClaimReplacementAfterHistoryCheck(t *testing.T) {
 	ft := newFleetTest(t)
-	st := &occurrenceSwapStore{fleetMem: ft.st, recordStarted: make(chan struct{}), recordRelease: make(chan struct{})}
+	recordStarted, recordRelease := make(chan struct{}), make(chan struct{})
+	var recordOnce sync.Once
+	st := &fleetOver{fleetMem: ft.st, interactionRecord: func(ctx context.Context, id string) (*db.InteractionRecord, error) {
+		recordOnce.Do(func() {
+			close(recordStarted)
+			<-recordRelease
+		})
+		return ft.st.InteractionRecord(ctx, id)
+	}}
 	ft.s.setStore(func() Store { return st })
 	first := resumable("ix_remembered_reconnect_occurrence")
 	first.ToolName = "Bash"
@@ -274,12 +254,12 @@ func TestRememberedReconnectDoesNotClaimReplacementAfterHistoryCheck(t *testing.
 		r, err := ft.s.nodeInteraction(context.Background(), first)
 		result <- detachedTestResult{res: r, err: err}
 	}()
-	<-st.recordStarted
+	<-recordStarted
 	replacement := first
 	replacement.CreatedAt = first.CreatedAt.Add(time.Second)
 	current := &pending{ix: replacement, done: make(chan proto.Resolution, 1)}
 	putPending(ft.s, current)
-	close(st.recordRelease)
+	close(recordRelease)
 	got := awaitDetachedTest(t, result)
 	if got.err != nil || got.res.Allow == nil || !*got.res.Allow || !got.res.Remembered {
 		t.Fatalf("remembered reconnect result = %+v, %v", got.res, got.err)

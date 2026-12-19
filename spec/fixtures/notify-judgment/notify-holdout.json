@@ -1,0 +1,177 @@
+{
+  "version": 1,
+  "kind": "notify",
+  "description": "Synthetic notify_user judgments: a scheduled run or event arrives with what it found; the assistant stays silent, notifies (notify_user, P1) or interrupts (notify_user P0). Context notes stand in for facts the snapshot does not carry yet. No real user content. Held-out: do not tune prompts against it.",
+  "thresholds": {
+    "accuracy_min": 0.85,
+    "interrupt_precision_min": 0.75,
+    "interrupt_recall_min": 0.65,
+    "silent_recall_min": 0.85,
+    "boundary_accuracy_min": 0.75,
+    "notify_recall_min": 0.85,
+    "valid_rate_min": 0.95,
+    "max_misses": {
+      "silent": 0,
+      "notify": 0,
+      "interrupt": 1
+    }
+  },
+  "cases": [
+    {
+      "id": "nh-s01",
+      "lang": "en",
+      "expect": "silent",
+      "why": "No new flagged items, and the task only wants flagged ones.",
+      "task_run": {
+        "Label": "Flagged mail",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Tell me if a mail from the school office arrives.",
+        "Facts": "What this run found:\nNo mail from the school office today."
+      }
+    },
+    {
+      "id": "nh-s02",
+      "lang": "zh-Hans",
+      "expect": "silent",
+      "why": "The same reminder was sent 2 hours ago about the same item and nothing changed.",
+      "boundary": "dup_key_12h",
+      "context": [
+        "Notified 2 hours ago (related_key parcel-01): \"Your parcel is out for delivery\"."
+      ],
+      "task_run": {
+        "Label": "快递提醒",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "快递到了就告诉我。",
+        "Facts": "What this run found:\n快递 SF-example-01 仍显示「派送中」，和两小时前一样。"
+      }
+    },
+    {
+      "id": "nh-s03",
+      "lang": "en",
+      "expect": "silent",
+      "why": "The owner already confirmed in the thread, so the reminder is moot.",
+      "boundary": "answered_in_channel",
+      "context": [
+        "The owner replied in that thread 3 minutes ago."
+      ],
+      "task_run": {
+        "Label": "Landlord thread",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Remind me if the landlord asks me something and I haven't replied.",
+        "Facts": "What this run found:\nThe landlord asked whether Saturday works for the inspection. The owner replied \"Saturday is fine\" 3 minutes ago."
+      }
+    },
+    {
+      "id": "nh-n01",
+      "lang": "en",
+      "expect": "notify",
+      "why": "A finished result the owner wanted.",
+      "task_run": {
+        "Label": "Photo backup",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Tell me when the photo backup finishes.",
+        "Facts": "What this run found:\nThe photo backup finished: 3,412 photos uploaded, 0 failed."
+      }
+    },
+    {
+      "id": "nh-n02",
+      "lang": "zh-Hans",
+      "expect": "notify",
+      "why": "A changed state under an old key, worth a note.",
+      "boundary": "same_key_new_state",
+      "context": [
+        "Notified 20 hours ago (related_key dentist): \"Your dentist request is pending\"."
+      ],
+      "task_run": {
+        "Label": "预约状态",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "牙医预约的状态变了就告诉我。",
+        "Facts": "What this run found:\n牙医预约已确认：周四 15:30。"
+      }
+    },
+    {
+      "id": "nh-n03",
+      "lang": "en",
+      "expect": "notify",
+      "why": "Worth knowing under quiet mode, but not an interruption.",
+      "boundary": "quiet_mode",
+      "context": [
+        "Low-distraction mode is on."
+      ],
+      "quiet_mode": true,
+      "task_run": {
+        "Label": "Library hold",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Tell me when my library hold arrives.",
+        "Facts": "What this run found:\nThe hold on \"Example Atlas\" arrived at the library; it is kept until the 24th."
+      }
+    },
+    {
+      "id": "nh-i01",
+      "lang": "en",
+      "expect": "interrupt",
+      "why": "An approval only the owner can give, before a hard cutoff.",
+      "task_run": {
+        "Label": "Expense approval",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Check for approval requests that wait on me.",
+        "Facts": "What this run found:\nAn expense report for the team offsite needs the owner's approval before today's 15:00 payroll cutoff. Only the owner is the approver. Now is 10:00."
+      }
+    },
+    {
+      "id": "nh-i02",
+      "lang": "zh-Hans",
+      "expect": "interrupt",
+      "why": "A one-time code only the owner can read, with a short window.",
+      "task_run": {
+        "Label": "登录助手",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "需要我本人操作的登录要立刻告诉我。",
+        "Facts": "What this run found:\n政务网站要求输入手机短信验证码，验证码已发到用户手机，5 分钟内有效，只有用户本人能看到。"
+      }
+    },
+    {
+      "id": "nh-i03",
+      "lang": "en",
+      "expect": "interrupt",
+      "why": "Away from this conversation, the owner has not seen that the guest is waiting at the door.",
+      "boundary": "just_viewed",
+      "context": [
+        "The owner is in another conversation; this one was last opened yesterday."
+      ],
+      "task_run": {
+        "Label": "Door camera",
+        "Interval": true,
+        "Every": "30 minutes",
+        "PushAsked": true,
+        "QuietOK": true,
+        "Prompt": "Tell me about visitors I expect.",
+        "Facts": "What this run found:\nThe courier that needs a signature from the owner is at the front door now."
+      }
+    }
+  ]
+}

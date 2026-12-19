@@ -11,6 +11,6 @@ import persona.core.domain.inbox.InboxBar
  */
 @Composable
 internal fun OnAll(content: @Composable () -> Unit) {
-    val landing = remember { InboxLanding().apply { land(InboxBar.Landing(InboxBar.ALL, openCollapsed = false)) } }
+    val landing = remember { InboxLanding().apply { land(InboxBar.Landing(InboxBar.ALL)) } }
     CompositionLocalProvider(LocalInboxLanding provides landing, content = content)
 }

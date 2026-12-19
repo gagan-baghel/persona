@@ -28,7 +28,7 @@ cleanup() {
     docker run --rm --user 0 --entrypoint sh \
       --mount "type=bind,src=$fixture,dst=/fixture" "$image" -c 'rm -rf /fixture/data /fixture/postgres' || true
   fi
-  rm -f "$fixture/.env" "$fixture/compose.yaml" "$fixture/extension-seccomp.json"
+  rm -f "$fixture/.env" "$fixture/compose.yaml" "$fixture/extension-seccomp.json" "$fixture/switch.sh"
   rmdir "$fixture" 2>/dev/null || true
   printf 'Hub image smoke finished (exit %s)\n' "$status"
 }
@@ -40,6 +40,8 @@ if [ "${CI_IMAGE_PREBUILT:-0}" != 1 ]; then
 fi
 cp deploy/docker/compose.yaml "$fixture/compose.yaml"
 cp deploy/docker/extension-seccomp.json "$fixture/extension-seccomp.json"
+cp deploy/docker/switch.sh "$fixture/switch.sh"
+chmod 755 "$fixture/switch.sh"
 read -r port tls_port < <(python3 - <<'PY'
 import socket
 sockets = [socket.socket(), socket.socket()]

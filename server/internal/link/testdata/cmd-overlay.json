@@ -1,0 +1,5 @@
+{
+  "Replace": {
+    "cmd/persona-link/link_history_test.go": "internal/link/testdata/cmd_history_test.go"
+  }
+}

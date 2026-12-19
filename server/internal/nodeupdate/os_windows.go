@@ -23,12 +23,29 @@ const exeSuffix = ".exe"
 // retiredPrefix names a program file replaceFile moved aside: removeRetired deletes it once nothing runs from it.
 const retiredPrefix = ".node-update-retired-"
 
+// exitProcess is overridden in unit tests to verify the Windows restart exit code without ending the test binary.
+var exitProcess = os.Exit
+
 // Restart asks the supervisor to start the installed program again: Windows has no exec, so this process exits with
 // nodeproto.RestartExitCode, which persona-link's supervisor takes as "start it again now". Only a node run with
 // --supervised gets here (New refuses updates otherwise). Like an exec it never returns: deferred cleanup is skipped.
 func Restart(string) error {
-	os.Exit(nodeproto.RestartExitCode)
+	exitProcess(nodeproto.RestartExitCode)
 	return nil
+}
+
+// SpawnRestart runs the Windows Spawn stage of hot handover: it executes prepare (for example, writing the
+// restart mark, persisting the runtime pipe endpoint, and closing local listeners cleanly) and fails closed
+// without exiting if prepare returns an error. Once prepare succeeds, it exits with nodeproto.RestartExitCode
+// (75) so persona-link's supervisor starts the replacement executable immediately instead of waiting the
+// non-75 restart delay.
+func SpawnRestart(exe string, prepare func() error) error {
+	if prepare != nil {
+		if err := prepare(); err != nil {
+			return err
+		}
+	}
+	return Restart(exe)
 }
 
 // replaceFile puts src at dst. Windows refuses to replace a file a process runs from, or one anybody holds open
@@ -186,7 +203,7 @@ func createdAt(pid int, start string) (time.Time, bool) {
 	}
 	defer windows.CloseHandle(h)
 	var created, exited, kernel, user windows.Filetime
-	if windows.GetProcessTimes(h, &created, &exited, &kernel, &user) != nil || osproc.Identify(pid).Start != start {
+	if windows.GetProcessTimes(h, &created, &exited, &kernel, &user) != nil || !osproc.Identify(pid).Matches(osproc.ProcIdentity{Start: start}) {
 		return time.Time{}, false
 	}
 	return time.Unix(0, created.Nanoseconds()), true

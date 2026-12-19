@@ -79,21 +79,22 @@ final class OnboardingFirstScreenUITests: XCTestCase {
         XCTAssertTrue(app.buttons["pair.choosePhoto"].waitForExistence(timeout: 10))
     }
 
-    /// Just paired with a hub in MOCK_READINESS=<scenario>: the checklist comes up in place of the app.
+    /// Just paired with a hub in MOCK_READINESS=<scenario>: incomplete setups show the checklist.
     @MainActor func testTheChecklistAfterPairing() throws {
         guard let hub = ProcessInfo.processInfo.environment["PERSONA_MOCK_HUB"] else { throw XCTSkip("needs PERSONA_MOCK_HUB") }
         let app = XCUIApplication()
         let link = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
-        app.launchArguments = ["-openWelcome", "YES", "-openPairLink", link]
+        app.launchArguments = ["-openWelcome", "YES", "-openPairLink", link, "-tab", "assistant"]
         app.launchPinned()
         let list = app.descendants(matching: .any)["onboarding-checklist"].firstMatch
+        if scenario == "full" || scenario == "demo" {
+            XCTAssertTrue(app.buttons["assistant-new"].firstMatch.waitForExistence(timeout: 25), "no Assistant after pairing")
+            XCTAssertFalse(list.waitForExistence(timeout: 10), "a configured hub showed the checklist")
+            return
+        }
         XCTAssertTrue(list.waitForExistence(timeout: 25), "no checklist after pairing:\n\(app.debugDescription)")
         sleep(2)
         shot(app, "checklist-\(scenario)")
-        guard scenario != "full" else {
-            XCTAssertTrue(app.buttons["checklist.done"].exists, "a ready hub's checklist has no 开始使用")
-            return
-        }
         // Later: the app, and Settings says how many steps are left.
         app.buttons["checklist.later"].tap()
         XCTAssertFalse(list.waitForExistence(timeout: 3) && list.isHittable, "the checklist stayed after 以后再说")

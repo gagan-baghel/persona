@@ -23,6 +23,46 @@ type UsageBucket struct {
 	Requests   int    `json:"req,omitempty"` // model replies
 }
 
+// UsageReportBucket is a live report only. Historical scans, the metrics
+// cache and durable storage all use UsageBucket without session identities.
+type UsageReportBucket struct {
+	UsageBucket
+	// Sessions partitions the same counters by local session ID for managers advertising
+	// usage.features.sessions. The empty key means the record had no session. Never persisted.
+	Sessions map[string]UsageCounts `json:"sessions,omitempty"`
+}
+
+// UsageCounts is a disjoint part of a UsageBucket, including the request count.
+type UsageCounts struct {
+	Input      int64 `json:"in"`
+	CacheWrite int64 `json:"cache_write"`
+	CacheRead  int64 `json:"cache_read"`
+	Output     int64 `json:"out"`
+	Requests   int   `json:"req"`
+}
+
+// Add updates the parent and its optional partition together, after deduplication.
+func (b *UsageReportBucket) Add(session string, split bool, delta UsageCounts) {
+	b.Input += delta.Input
+	b.CacheWrite += delta.CacheWrite
+	b.CacheRead += delta.CacheRead
+	b.Output += delta.Output
+	b.Requests += delta.Requests
+	if !split {
+		return
+	}
+	if b.Sessions == nil {
+		b.Sessions = make(map[string]UsageCounts)
+	}
+	c := b.Sessions[session]
+	c.Input += delta.Input
+	c.CacheWrite += delta.CacheWrite
+	c.CacheRead += delta.CacheRead
+	c.Output += delta.Output
+	c.Requests += delta.Requests
+	b.Sessions[session] = c
+}
+
 // The UsageBucket.Dir tokens: where no directory stands. A directory is absolute or starts with "~", so a token never
 // names one.
 const (

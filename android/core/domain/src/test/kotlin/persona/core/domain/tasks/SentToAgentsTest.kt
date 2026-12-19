@@ -18,7 +18,7 @@ class SentToAgentsTest {
     private fun shown(feed: List<FeedItem>, now: Instant = t0) = SentToAgents.shown(feed, now, ZoneOffset.UTC).map { it.id }
 
     private fun item(id: String, kind: String, ref: String, afterMillis: Long, conversation: String = "c1", body: JsonElement? = null) =
-        FeedItem(id, conversation, t0.plusMillis(afterMillis).toString(), kind, ref, body)
+        FeedItem(id, conversation, t0.plusMillis(afterMillis).toString(), kind, ref, body = body)
 
     private fun persona(id: String, ref: String, afterMillis: Long, conversation: String = "c1", text: String = "x", interrupted: Boolean? = null) =
         item(id, "routed", ref, afterMillis, conversation, buildJsonObject {

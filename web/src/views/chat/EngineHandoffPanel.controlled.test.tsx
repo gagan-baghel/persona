@@ -78,6 +78,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  vi.unstubAllGlobals();
 });
 
 describe("EngineHandoffPanel with controlled props", () => {
@@ -675,4 +676,118 @@ describe("EngineHandoffPanel default compatibility", () => {
     expect(fullButton()).toBeNull();
     expect(mocks.fullItem).not.toHaveBeenCalled();
   });
+});
+
+it("shows the handoff route and saved budget before disclosing execution metadata", async () => {
+  const fetchMock = vi.fn(async () => Response.json({ handoffs: [{
+    id: "handoff-example", summary: HANDOFF, source_tier: "fast", target_tier: "review",
+    source_model: "source-model-snapshot", target_model: "destination-model-snapshot",
+    budget: { limit_tokens: 16000, kept_tokens: 10000, omitted_items: 12 },
+    source_ranges: [{ machine_id: "computer", session_id: "earlier", from_seq: 9, to_seq: 23, omitted: true }],
+  }] }));
+  vi.stubGlobal("fetch", fetchMock);
+  await mount({ sw: { ...makeSwitch(), handoffId: "handoff-example", todoId: "task-example" } });
+  await flush();
+
+  expect(host.textContent).toContain("交接单");
+  const route = host.querySelector("[data-handoff-route]");
+  expect(Array.from(route?.querySelectorAll("dd") ?? [], (endpoint) => endpoint.textContent)).toEqual(["@fast", "@review"]);
+  expect(host.querySelector('[role="meter"]')?.getAttribute("aria-valuemax")).toBe("16000");
+  expect(host.textContent).toContain(t("chat-engine.handoff_range", { from: 9, to: 23 }));
+  expect(host.textContent).not.toContain("source-model-snapshot");
+  expect(host.textContent).not.toContain("destination-model-snapshot");
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+
+  const details = Array.from(host.querySelectorAll("button")).find((button) => button.textContent === t("chat-engine.handoff_execution"))!;
+  expect(details.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => details.click());
+  expect(details.getAttribute("aria-expanded")).toBe("true");
+  expect(host.textContent).toContain("source-model-snapshot");
+  expect(host.textContent).toContain("destination-model-snapshot");
+  expect(preText()).toBe(HANDOFF);
+});
+
+it("loads the handoff computer's eligible launchers independently of the role catalog", async () => {
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url.includes("/task-example/handoffs")) {
+      return Response.json({ handoffs: [{ id: "handoff-example", summary: HANDOFF, target_machine: "task-computer" }] });
+    }
+    if (url.endsWith("/machines/task-computer/launchers?purpose=agent.new")) {
+      return Response.json({ launchers: [{ name: "primary" }, { name: "alternate", display_name: "Alternate runtime" }] });
+    }
+    if (url.endsWith("/model-roles")) {
+      return Response.json({ roles: { daily: { display_name: "Everyday helper", launcher: "primary" } } });
+    }
+    return new Response(null, { status: 404 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  await mount({ sw: { ...makeSwitch(), handoffId: "handoff-example", todoId: "task-example" }, mid: "view-computer" });
+  const urls = () => fetchMock.mock.calls.map(([url]) => url);
+  const choice = (key: "handoff_choose_engine" | "handoff_choose_role") =>
+    Array.from(host.querySelectorAll("button")).find((button) => button.textContent === t(`chat-engine.${key}`))!;
+  const openChoice = async (key: Parameters<typeof choice>[0], expectedPath: string) => {
+    await act(async () => choice(key).click());
+    await vi.waitFor(() => expect(urls()).toEqual(expect.arrayContaining([expect.stringContaining(expectedPath)])));
+    expect(choice(key).getAttribute("aria-pressed")).toBe("true");
+  };
+  const options = () => Array.from(host.querySelectorAll("select option")).slice(1).map((option) => option.textContent);
+  expect(urls()[0]).toContain("/tasks/task-example/handoffs");
+  await openChoice("handoff_choose_engine", "/machines/task-computer/launchers?purpose=agent.new");
+  expect(options()).toContain("Alternate runtime");
+  expect(urls().some((url) => url.includes("/model-roles"))).toBe(false);
+  await openChoice("handoff_choose_role", "/model-roles");
+  expect(choice("handoff_choose_engine").getAttribute("aria-pressed")).toBe("false");
+  expect(options()).toEqual(["@Everyday helper"]);
+  expect(urls().filter((url) => url.includes("/machines/"))).toEqual([expect.stringContaining("/machines/task-computer/launchers?purpose=agent.new")]);
+});
+
+it.each([
+  {
+    choice: "handoff_choose_role", target: "review", preview: "rerun_preview", confirm: "rerun_confirm", status: "rerun_requested",
+    summary: "Check the accessibility of the login page.", input: { tier: "review", rerun: true },
+  },
+  {
+    choice: "handoff_choose_engine", target: "alternate", preview: "handoff_preview", confirm: "handoff_confirm", status: "handoff_requested",
+    summary: "The login page is ready for another accessibility pass.", input: { launcher: "alternate", machine: "task-computer" },
+  },
+])("previews and confirms $choice with the same operation ID", async ({ choice, target, preview, confirm, status, summary, input }) => {
+  const actions: Record<string, unknown>[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (!init?.method || init.method === "GET") {
+      if (url.includes("/task-example/handoffs")) {
+        return Response.json({ handoffs: [{ id: "handoff-example", summary: HANDOFF, target_machine: "task-computer" }] });
+      }
+    }
+    if (url.endsWith("/model-roles")) {
+      return Response.json({ roles: { review: { display_name: "Review", launcher: "primary" } } });
+    }
+    if (url.endsWith("/machines/task-computer/launchers?purpose=agent.new")) {
+      return Response.json({ launchers: [{ name: "alternate", display_name: "Alternate runtime" }] });
+    }
+    if ((url.endsWith("/todos/task-example/handoff") || url.endsWith("/tasks/task-example/handoffs")) && init?.method === "POST") {
+      actions.push(JSON.parse(String(init.body)));
+      return Response.json({ handoff: { summary } });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  await mount({ sw: { ...makeSwitch(), handoffId: "handoff-example", todoId: "task-example" }, mid: "view-computer" });
+  const actionPanel = host.querySelector<HTMLElement>("[data-handoff-actions]")!;
+  const button = (key: string) => Array.from(actionPanel.querySelectorAll("button")).find((node) => node.textContent === t(`chat-engine.${key}`))!;
+  await act(async () => button(choice).click());
+  await act(async () => { await vi.dynamicImportSettled(); });
+  await flush();
+  const select = actionPanel.querySelector("select")!;
+  await act(async () => {
+    select.value = target;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => button(preview).click());
+  await flush();
+  const operationID = actions[0]?.operation_id;
+  expect(actions).toEqual([{ operation_id: expect.any(String), ...input, preview: true }]);
+  expect(actionPanel.querySelector("pre")?.textContent).toBe(summary);
+  await act(async () => button(confirm).click());
+  await flush();
+  expect(actions).toEqual([{ operation_id: operationID, ...input, preview: true }, { operation_id: operationID, ...input }]);
+  expect(panel()?.querySelector('[role="status"]')?.textContent).toBe(t(`chat-engine.${status}`));
 });

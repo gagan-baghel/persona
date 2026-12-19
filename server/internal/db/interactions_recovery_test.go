@@ -74,3 +74,36 @@ func TestInteractionStartupKeepsNewAndReclaimedCards(t *testing.T) {
 		t.Fatalf("owner's answer = %q, %+v, %v", status, r, err)
 	}
 }
+
+func TestSkippedCodexQuestionFollowsCallOccurrenceAcrossCardIDs(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	at := time.Date(2026, 11, 9, 10, 0, 0, 123, time.UTC)
+	ix := proto.Interaction{
+		ID: "cxq_original", MachineID: "computer", SessionID: "session", ToolUseID: "call_example",
+		Agent: "codex", Kind: proto.IxQuestion, ToolName: "request_user_input_async", CreatedAt: at,
+	}
+	check := func(ix proto.Interaction, want bool) {
+		t.Helper()
+		if got, err := d.SkippedCodexQuestion(ctx, ix); err != nil || got != want {
+			t.Fatalf("skip lookup for %+v = %t, %v, want %t", ix, got, err, want)
+		}
+	}
+	if err := d.InsertInteraction(ctx, ix); err != nil {
+		t.Fatal(err)
+	}
+	check(ix, false)
+	if matched, _, err := d.FinishInteractionOccurrence(ctx, ix, "cancelled", &proto.Resolution{Cancel: true}); err != nil || !matched {
+		t.Fatalf("finish skip matched=%t, err=%v", matched, err)
+	}
+	remaining := ix
+	remaining.ID = "cxq_remaining"
+	check(remaining, true)
+	remaining.CreatedAt = at.Add(time.Nanosecond)
+	check(remaining, false)
+	remaining.CreatedAt, remaining.MachineID = at, "other-computer"
+	check(remaining, false)
+	remaining.MachineID, remaining.SessionID = ix.MachineID, "other-session"
+	check(remaining, false)
+	remaining.SessionID, remaining.ToolUseID = ix.SessionID, "other-call"
+	check(remaining, false)
+}

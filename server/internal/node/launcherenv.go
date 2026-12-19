@@ -12,6 +12,8 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -129,19 +131,9 @@ func addNoProxy(ours string, lookup func(string) string) (upper, lower string) {
 }
 
 // mergeNoProxy is two bypass lists as one, each host once (the first's order first); "*" in either is all of them.
+// The canonical rule lives in node/netdiag so the proxy core and the launcher env builder share one implementation.
 func mergeNoProxy(a, b string) string {
-	var out []string
-	seen := map[string]bool{}
-	for _, h := range strings.FieldsFunc(a+","+b, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
-		if h == "*" {
-			return "*"
-		}
-		if k := strings.ToLower(h); !seen[k] {
-			seen[k] = true
-			out = append(out, h)
-		}
-	}
-	return strings.Join(out, ",")
+	return netdiag.MergeNoProxy(a, b)
 }
 
 // otherSpelling is k's other spelling when k is one of proxyNames in either case, none otherwise.
@@ -274,10 +266,7 @@ var processModelVars = []string{"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL
 	"ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
 	"CLAUDE_CODE_SUBAGENT_MODEL", "ANTHROPIC_CUSTOM_MODEL_OPTION"}
 
-// claudeTierAliases: names Claude Code resolves to one of its tiers (whose model processModelVars already name), and
-// tierAliasVars the variable each tier alias passed as --model runs.
-var claudeTierAliases = []string{"opus", "sonnet", "haiku", "fable", "best", "opusplan", "default", "inherit"}
-
+// tierAliasVars maps each tier alias passed as --model to the variable that names the model it runs.
 var tierAliasVars = map[string]string{"opus": "ANTHROPIC_DEFAULT_OPUS_MODEL", "sonnet": "ANTHROPIC_DEFAULT_SONNET_MODEL",
 	"haiku": "ANTHROPIC_DEFAULT_HAIKU_MODEL", "fable": "ANTHROPIC_DEFAULT_FABLE_MODEL",
 	"best": "ANTHROPIC_DEFAULT_OPUS_MODEL"} // best runs what opus does (Claude Code 2.1.321)
@@ -290,18 +279,21 @@ func claudeKnows(m string) bool { return claudeIDRe.MatchString(m) }
 
 var claudeIDRe = lazyre.New(`(?i)claude-(?:(?:opus|sonnet|haiku|fable|mythos|instant)-[0-9]|[0-9])`)
 
-// isTierAlias: m is a name Claude Code resolves to a model of its own (claudeTierAliases), "[1m]" or not.
-func isTierAlias(m string) bool {
-	return slices.Contains(claudeTierAliases, strings.ToLower(strings.TrimSuffix(m, oneMillionSuffix)))
-}
+// isTierAlias reports a name Claude Code resolves to one of its own tiers, with or without the "[1m]" marker. The
+// pure rule is assistantrecovery.IsTierAlias; the root alias keeps existing call sites.
+var isTierAlias = assistantrecovery.IsTierAlias
 
 // resolveTier is m with a tier alias (opus, sonnet, haiku, fable) replaced by the model its tier variable names (get),
 // when that is no alias itself; otherwise m. An alias asked for with [1m] keeps it (withMarker), as Claude Code
-// resolves one.
+// resolves one, unless disableSuffix opts out for a bare-ID gateway (resolveTierFor).
 func resolveTier(m string, get func(string) string) string {
+	return resolveTierFor(m, get, false)
+}
+
+func resolveTierFor(m string, get func(string) string, disableSuffix bool) string {
 	if k, ok := tierAliasVars[strings.ToLower(strings.TrimSuffix(m, oneMillionSuffix))]; ok {
 		if v := get(k); v != "" && !isTierAlias(v) {
-			return withMarker(m, v)
+			return withMarkerFor(m, v, disableSuffix)
 		}
 	}
 	return m
@@ -309,9 +301,14 @@ func resolveTier(m string, get func(string) string) string {
 
 // withMarker is model, the one a tier alias asked for (alias) stands for, with alias's [1m] when it has none: Claude
 // Code runs `opus[1m]` as its Opus tier's model with the 1M window, whatever window that model is declared with, and
-// a mapped --model without it would run in 200K (#10365).
+// a mapped --model without it would run in 200K (#10365). When disableSuffix is set for a bare-ID relay, Persona never
+// appends the marker from the alias; an explicit marker already written on model itself is preserved.
 func withMarker(alias, model string) string {
-	if strings.HasSuffix(alias, oneMillionSuffix) && model != "" && !strings.HasSuffix(model, oneMillionSuffix) {
+	return withMarkerFor(alias, model, false)
+}
+
+func withMarkerFor(alias, model string, disableSuffix bool) string {
+	if !disableSuffix && strings.HasSuffix(alias, oneMillionSuffix) && model != "" && !strings.HasSuffix(model, oneMillionSuffix) {
 		return model + oneMillionSuffix
 	}
 	return model
@@ -371,15 +368,15 @@ func configuredClaudeRoute(l proto.ManagedLauncher, key string, gateway bool) st
 // providerAliasModel is m for provider l behind a gateway (#10365): a model ID as it is; a tier alias (opus, sonnet…),
 // which Claude Code would send to the gateway as the model's name once its tier variable holds no ID, is the
 // provider's model for that tier, else its default model, else "" (none: the variables stay unset), with the alias's
-// [1m] (withMarker). A field that holds an alias itself counts as empty; default and inherit are the provider's default
-// model.
+// [1m] unless l disables the marker (withMarkerFor). A field that holds an alias itself counts as empty; default and
+// inherit are the provider's default model.
 func providerAliasModel(l proto.ManagedLauncher, m string) string {
 	if !isTierAlias(m) {
 		return m
 	}
 	for _, f := range append(tierAliasFields(l, m), l.Model) {
 		if f != "" && !isTierAlias(f) {
-			return withMarker(m, f)
+			return withMarkerFor(m, f, l.DisableOneMillionSuffix)
 		}
 	}
 	return ""
@@ -394,13 +391,13 @@ var tierModelVars = []string{"ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_
 // alias (#10365): the alias's model through the tier variables, else what providerEnv worked out (ours), else unset.
 // Claude Code 2.1.291 sends a tier variable's value as the model's name (ANTHROPIC_DEFAULT_OPUS_MODEL=opus asks the
 // gateway for "opus", which answers 404).
-func withoutTierAliases(env, ours map[string]string) {
+func withoutTierAliases(env, ours map[string]string, disableSuffix bool) {
 	for _, k := range tierModelVars {
 		v, ok := env[k]
 		if !ok || !isTierAlias(v) {
 			continue
 		}
-		switch r := resolveTier(v, func(t string) string { return env[t] }); {
+		switch r := resolveTierFor(v, func(t string) string { return env[t] }, disableSuffix); {
 		case !isTierAlias(r):
 			env[k] = r
 		case ours[k] != "" && !isTierAlias(ours[k]):
@@ -412,15 +409,15 @@ func withoutTierAliases(env, ours map[string]string) {
 }
 
 // providerModelArg is the --model a claude start of provider l passes for model (#10365): model as it is, but behind a
-// gateway a tier alias is the model the provider's environment gives that tier (resolveTier; opusplan the Opus tier's,
-// as providerEnv reads it), or "" (no --model: the provider's default) when it gives none, default and inherit
+// gateway a tier alias is the model the provider's environment gives that tier (resolveTierFor; opusplan the Opus
+// tier's, as providerEnv reads it), or "" (no --model: the provider's default) when it gives none, default and inherit
 // included. Anthropic's own API keeps the alias: Claude Code resolves it to a model that API serves.
 func providerModelArg(l proto.ManagedLauncher, model string) string {
 	if !isTierAlias(model) || l.AgentType() != "claude" || anthropicEndpoint(managedBaseURL(l)) {
 		return model
 	}
 	env := providerEnv(l, "", "", false)
-	if r := resolveTier(planTier(model), func(k string) string { return env[k] }); !isTierAlias(r) {
+	if r := resolveTierFor(planTier(model), func(k string) string { return env[k] }, l.DisableOneMillionSuffix); !isTierAlias(r) {
 		return r
 	}
 	return ""
@@ -606,10 +603,14 @@ func unpinnedOutput(env map[string]string) map[string]string {
 
 // sessionModel is the model a claude `personad launch` starts runs: the last --model of the caller's arguments, else
 // of the launcher's own, else the environment's ANTHROPIC_MODEL (the provider's, its own env included); a tier alias
-// (--model opus) is that tier's model (resolveTier).
+// (--model opus) is that tier's model (resolveTierFor).
 func sessionModel(args, launcherArgs, env []string) string {
+	return sessionModelFor(args, launcherArgs, env, false)
+}
+
+func sessionModelFor(args, launcherArgs, env []string, disableSuffix bool) string {
 	m := cmp.Or(modelArg(args), modelArg(launcherArgs), envValue(env, "ANTHROPIC_MODEL"))
-	return resolveTier(m, func(k string) string { return envValue(env, k) })
+	return resolveTierFor(m, func(k string) string { return envValue(env, k) }, disableSuffix)
 }
 
 // sessionOutput is launcher.env's env and clear list with the reply limit for the model the session runs (session):
@@ -685,14 +686,9 @@ func tierModel(l proto.ManagedLauncher, m string) string {
 const refusalFallbackModels = "claude-opus-4-8 claude-opus-5 claude-sonnet-5"
 
 // declaredModelID is a model ID as the fallback check compares it: trimmed, lower case and without a trailing context
-// marker such as "[1m]" (Claude Code drops it before it calls the gateway).
-func declaredModelID(id string) string {
-	id = strings.ToLower(strings.TrimSpace(id))
-	if i := strings.LastIndexByte(id, '['); i >= 0 && strings.HasSuffix(id, "]") {
-		id = strings.TrimSpace(id[:i])
-	}
-	return id
-}
+// marker such as "[1m]" (Claude Code drops it before it calls the gateway). The pure rule is
+// assistantrecovery.DeclaredModelID; the root alias keeps existing call sites.
+var declaredModelID = assistantrecovery.DeclaredModelID
 
 // lacksRefusalFallback: l declares the models its gateway serves (Models, blank IDs aside) and at least one of
 // refusalFallbackModels is not among them. A launcher that declares none is not known to lack any.
@@ -841,7 +837,7 @@ func providerEnv(l proto.ManagedLauncher, model, effort string, mainConversation
 		env[kv[0]] = kv[1]
 	}
 	if gateway {
-		withoutTierAliases(env, ours)
+		withoutTierAliases(env, ours, l.DisableOneMillionSuffix)
 		for _, key := range tierModelVars {
 			if key != "ANTHROPIC_MODEL" && key != "ANTHROPIC_SMALL_FAST_MODEL" && env[key] == "" && ours[key] != "" {
 				env[key] = ours[key]

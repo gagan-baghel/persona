@@ -1,0 +1,17 @@
+{
+  "string": [
+    { "name": "core_tasks_search_empty_title", "value": "「{query}」は見つかりません" },
+    { "name": "core_tasks_search_empty_hub_body", "value": "「{filter}」のすべてのタスクのタイトルとメモを検索しました。" },
+    { "name": "core_tasks_search_empty_loaded_body", "value": "「{filter}」で読み込み済みのタスクのタイトルだけを検索しました（{count} 件）。" },
+    { "name": "core_tasks_search_loaded_only", "value": "読み込み済みのタスクのタイトルだけを検索しました（{count} 件）。" },
+    { "name": "core_tasks_search_clear", "value": "検索をクリア" },
+    { "name": "labs_sidebar_derived_nav_area", "value": "サイドバー" },
+    { "name": "labs_sidebar_derived_nav_title", "value": "3 タブ構成のサイドバーと派生タスクナビゲーション" },
+    { "name": "labs_sidebar_derived_nav_hint", "value": "サイドバーを「チャット」「タスク」「ローカル」タブに切り替え、行ごとの派生ポップオーバー、上下流セッションのクイックバー、ToDo の派生元リンクを表示します。" },
+    { "name": "labs_sidebar_derived_nav_activation", "value": "サイドバー、タスク詳細、開いている会話にすぐ反映されます。" },
+    { "name": "labs_sidebar_derived_nav_rollback", "value": "オフにすると標準のサイドバーとナビゲーションにすぐ戻ります。会話や ToDo、セッションは変更されません。" },
+    { "name": "labs_scope_this_device", "value": "この端末のみ。" },
+    { "name": "assistant_task_workspace_moved_hint", "value": "方向メモとタスク通知は「タスクワークスペース」で管理されています。" },
+    { "name": "assistant_task_workspace_enable_hint", "value": "ラボでタスクワークスペースを有効にすると、方向メモ、メッセージからのタスク自動作成、タスク通知をまとめて管理できます。" }
+  ]
+}

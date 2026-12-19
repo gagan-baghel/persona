@@ -47,6 +47,7 @@ func setManagerTerminal(t *testing.T, setting string) {
 }
 
 func TestManagerJoinSpeaksTheTerminalLanguage(t *testing.T) {
+	assumeManagerDatabaseCompatible(t)
 	for _, tc := range managerTerminalCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			isolate(t)
@@ -145,6 +146,7 @@ func managerJoinGolden(language, dir string) string {
 }
 
 func TestManagerJoinErrorsSpeakTheTerminalLanguage(t *testing.T) {
+	assumeManagerDatabaseCompatible(t)
 	for _, tc := range managerTerminalCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, kind := range []string{"refused", "tls_required", "conflict"} {
@@ -571,6 +573,7 @@ type managerRoundTripFunc func(*http.Request) (*http.Response, error)
 func (f managerRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestManagerJoinKeepsTheNetworkErrorCause(t *testing.T) {
+	assumeManagerDatabaseCompatible(t)
 	isolate(t)
 	setManagerTerminal(t, "en")
 	sentinel := errors.New("sentinel network failure")

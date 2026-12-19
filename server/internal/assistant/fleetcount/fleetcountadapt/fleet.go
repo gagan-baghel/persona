@@ -211,7 +211,7 @@ func Card(ix *proto.Interaction, told bool, at int) outcome.Of[fleetcount.Card, 
 		return outcome.Then(asker(ix), func(by opt.Option[agentref.Ref]) outcome.Of[fleetcount.Card, fleetcount.Fail] {
 			standing := fleetcount.CardStandingStands()
 			switch {
-			case ix.MirrorOf != "":
+			case ix.MirrorOf != "" || !ix.NeedsAnswer():
 				standing = fleetcount.CardStandingDisplayCopy()
 			case ix.Kind == proto.IxElicitation:
 				standing = fleetcount.CardStandingForm()

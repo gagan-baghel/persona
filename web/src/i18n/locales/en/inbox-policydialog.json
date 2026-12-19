@@ -1,9 +1,11 @@
 {
   "title": "Rule for {name}",
-  "intro": "{what}. The hub applies it in code to what comes in from here, after the AI sorts it; a mute still wins.",
+  "intro": "{what}. The Persona server applies it in code to what comes in from here, after the AI sorts it; a mute still wins.",
   "tier": "Where it goes",
   "twin": "AI twin",
-  "twin_note": "AI twin first hands these to the AI twin even when they are not Needs you, before the others. Never keeps them yours. The AI twin must be on.",
+  "twin_note": "To use these rules, turn on AI twin for this assistant in Settings › Assistant preferences.",
+  "auto_agent": "Auto-start Agent",
+  "auto_agent_note": "Choose whether Agent proposals from here auto-start. “Never AI twin” and safety rules always take precedence.",
   "save": "Save",
   "cancel": "Cancel",
   "remove": "Remove",

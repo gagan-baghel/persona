@@ -6,6 +6,7 @@
 // sidebar keeps its own order.
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { api } from "./api";
+import { afterFirstMessages } from "./first-screen-gate";
 import { getState, onHubEvent, useStore } from "./store";
 
 export const SESSIONS_SPACE_ORDER_FEATURE = "sessions_space_order";
@@ -43,19 +44,25 @@ function schedule(now = false) {
   timer = setTimeout(() => void read(), now ? 0 : 1500);
 }
 
-let offEvents: (() => void)[] = [];
+let stop: () => void;
 function start() {
-  offEvents = [
-    onHubEvent("sessions_list", (msg) => schedule((msg as { space_order?: boolean } | undefined)?.space_order === true)),
-    onHubEvent("sessions_delta", () => schedule()),
-    onHubEvent("hello", () => schedule(true)),
-  ];
-  schedule(true);
-}
-function stop() {
-  offEvents.forEach((off) => off());
-  offEvents = [];
-  clearTimeout(timer);
+  let dead = false;
+  let offEvents: (() => void)[] = [];
+  // The initial read already covers any hints that came in while the transcript was loading.
+  void afterFirstMessages().then(() => {
+    if (dead) return;
+    offEvents = [
+      onHubEvent("sessions_list", (msg) => schedule((msg as { space_order?: boolean } | undefined)?.space_order === true)),
+      onHubEvent("sessions_delta", () => schedule()),
+      onHubEvent("hello", () => schedule(true)),
+    ];
+    schedule(true);
+  });
+  return () => {
+    dead = true;
+    offEvents.forEach((off) => off());
+    clearTimeout(timer);
+  };
 }
 
 function subscribe(l: () => void) {
@@ -70,7 +77,7 @@ export function useSpaceOrder(on: boolean): ReadonlyMap<string, number> | null {
   const active = on && has;
   useEffect(() => {
     if (!active) return;
-    if (users++ === 0) start();
+    if (users++ === 0) stop = start();
     return () => { if (--users === 0) stop(); };
   }, [active]);
   const list = useSyncExternalStore(subscribe, () => order, () => null);

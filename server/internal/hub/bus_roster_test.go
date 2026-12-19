@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,8 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// fullSendBuffer is a manager whose connection takes no more writes (a sleeping laptop with its TCP send buffer full):
-// a write returns only once hangUp is closed.
+// fullSendBuffer stops accepting writes until the test releases it.
 type fullSendBuffer struct{ hangUp chan struct{} }
 
 func (w fullSendBuffer) Write([]byte) (int, error) {
@@ -24,8 +24,7 @@ func (w fullSendBuffer) Write([]byte) (int, error) {
 	return 0, errors.New("connection closed")
 }
 
-// rosterLog is a manager that keeps the managers events it got. With a gate, a write first says it started (started)
-// and then returns only once the gate is closed: a slow connection the test lets through when it chooses.
+// rosterLog can hold a manager's first write while recording later snapshots.
 type rosterLog struct {
 	gate    chan struct{}
 	started chan struct{}
@@ -81,8 +80,7 @@ func rosterIdle(c *busConn) bool {
 	return !c.roster.sending
 }
 
-// A manager whose connection stopped taking writes holds up neither the roster for the others nor the caller: the
-// handshake of a manager that just connected (busAccept) and the teardown of one that left (busEnded) run it.
+// A stalled manager must not delay another manager's roster.
 func TestRosterReachesTheOthersPastAStalledManager(t *testing.T) {
 	h := newTestHub(t)
 	h.bus.idents = &memIdents{}
@@ -99,20 +97,12 @@ func TestRosterReachesTheOthersPastAStalledManager(t *testing.T) {
 		h.busRosterChanged(context.Background(), nil)
 		close(done)
 	}()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("busRosterChanged waited on a manager whose connection takes no writes")
-	}
+	receiveWithin(t, done, time.Second, "busRosterChanged waited on a manager whose connection takes no writes")
 	eventually(t, 2*time.Second, "the healthy manager's roster sender ended", func() bool { return rosterIdle(hc) })
-	if n := len(healthy.got()); n != 1 {
-		t.Fatalf("the healthy manager got %d managers events, want 1", n)
-	}
+	requireEqual(t, len(healthy.got()), 1, "the healthy manager got")
 }
 
-// Roster changes made while a slow manager's first list is still being written do not wait for it. Once that write
-// returns, the manager gets the newest list only, never an older one after a newer one. Each change here adds an
-// identity, so a newer list is a longer one.
+// Coalesce overlapping changes without sending a stale roster.
 func TestRosterChangesReachASlowManagerInOrder(t *testing.T) {
 	h := newTestHub(t)
 	idents := &memIdents{}
@@ -154,5 +144,123 @@ func TestRosterChangesReachASlowManagerInOrder(t *testing.T) {
 	// The first list, then the newest: the ones in between were replaced while the first was being written.
 	if got, want := strings.Join(sizes, ","), fmt.Sprintf("1,%d", changes); got != want {
 		t.Fatalf("the slow manager got lists of sizes %s, want %s", got, want)
+	}
+}
+
+type rosterErrIdents struct {
+	*memIdents
+	mu  sync.Mutex
+	err error
+}
+
+func (f *rosterErrIdents) BusIdentities(ctx context.Context) ([]db.BusIdentity, error) {
+	f.mu.Lock()
+	err := f.err
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return f.memIdents.BusIdentities(ctx)
+}
+
+func (f *rosterErrIdents) setErr(err error) {
+	f.mu.Lock()
+	f.err = err
+	f.mu.Unlock()
+}
+
+func TestRosterChangedSkipsBroadcastOnIdentityStoreError(t *testing.T) {
+	h := newTestHub(t)
+	store := &rosterErrIdents{memIdents: &memIdents{}}
+	h.bus.idents = store
+	ctx := context.Background()
+
+	for _, id := range []string{"m-1", "m-2"} {
+		if err := store.SaveBusIdentity(ctx, db.BusIdentity{ID: id, Role: bus.RoleManager}, "tok-"+id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	healthy := &rosterLog{}
+	hc := rosterConn(h, "m-1", healthy)
+
+	slow := &rosterLog{gate: make(chan struct{}), started: make(chan struct{}, 1)}
+	var open sync.Once
+	letThrough := func() { open.Do(func() { close(slow.gate) }) }
+	t.Cleanup(letThrough)
+	sc := rosterConn(h, "m-2", slow)
+
+	// Initial valid broadcast populates healthy and holds slow on its first write.
+	h.busRosterChanged(ctx, nil)
+	<-slow.started
+	eventually(t, 2*time.Second, "healthy manager received initial roster", func() bool { return rosterIdle(hc) })
+	if got := healthy.got(); len(got) != 1 || len(got[0]) != 2 {
+		t.Fatalf("initial healthy roster = %v, want 1 list of 2 managers", got)
+	}
+
+	// Queue a newer valid roster (3 managers) while slow is still blocked on write #1.
+	if err := store.SaveBusIdentity(ctx, db.BusIdentity{ID: "m-3", Role: bus.RoleManager}, "tok-m-3"); err != nil {
+		t.Fatal(err)
+	}
+	h.busRosterChanged(ctx, nil)
+	eventually(t, 2*time.Second, "healthy manager received updated roster", func() bool { return rosterIdle(hc) })
+
+	// A transient DB error must neither broadcast an empty roster to healthy nor clobber slow's queued valid roster.
+	store.setErr(errors.New("transient db timeout"))
+	h.busRosterChanged(ctx, nil)
+
+	letThrough()
+	eventually(t, 2*time.Second, "slow manager finished sending", func() bool { return rosterIdle(sc) })
+	eventually(t, 2*time.Second, "healthy manager idle", func() bool { return rosterIdle(hc) })
+
+	if got := healthy.got(); len(got) != 2 || len(got[0]) != 2 || len(got[1]) != 3 {
+		t.Fatalf("healthy rosters after transient error = %v, want sizes [2, 3] with no empty broadcast", got)
+	}
+	if got := slow.got(); len(got) != 2 || len(got[0]) != 2 || len(got[1]) != 3 {
+		t.Fatalf("slow rosters after transient error = %v, want sizes [2, 3] (queued valid roster preserved)", got)
+	}
+
+	// Recovery after the DB error clears resumes publishing fresh rosters.
+	store.setErr(nil)
+	if err := store.SaveBusIdentity(ctx, db.BusIdentity{ID: "m-4", Role: bus.RoleManager}, "tok-m-4"); err != nil {
+		t.Fatal(err)
+	}
+	h.busRosterChanged(ctx, nil)
+	eventually(t, 2*time.Second, "healthy manager received recovered roster", func() bool { return rosterIdle(hc) })
+	if got := healthy.got(); len(got) != 3 || len(got[2]) != 4 {
+		t.Fatalf("healthy rosters after recovery = %v, want 3rd list of 4 managers", got)
+	}
+}
+
+type failingRosterWriter struct {
+	gate    chan struct{}
+	started chan struct{}
+	writes  atomic.Int32
+}
+
+func (w *failingRosterWriter) Write([]byte) (int, error) {
+	if w.writes.Add(1) == 1 {
+		close(w.started)
+		<-w.gate
+	}
+	return 0, errors.New("broken pipe")
+}
+
+func TestRosterSenderStopsAfterWriteFailure(t *testing.T) {
+	h := newTestHub(t)
+	w := &failingRosterWriter{
+		gate:    make(chan struct{}),
+		started: make(chan struct{}),
+	}
+	c := rosterConn(h, "m-broken", w)
+
+	c.sendRoster(1, []busManagerBrief{{ID: "m-1"}})
+	<-w.started
+	c.sendRoster(2, []busManagerBrief{{ID: "m-1"}, {ID: "m-2"}})
+	close(w.gate)
+
+	eventually(t, 2*time.Second, "roster sender exited after write failure", func() bool { return rosterIdle(c) })
+	if got := w.writes.Load(); got != 1 {
+		t.Fatalf("rosterSender attempted %d writes after connection write failure, want 1", got)
 	}
 }

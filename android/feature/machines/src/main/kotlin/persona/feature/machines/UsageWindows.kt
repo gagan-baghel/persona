@@ -3,6 +3,7 @@ package persona.feature.machines
 import persona.core.contracts.api.UsageAccount
 import persona.core.contracts.api.UsageWindow
 import persona.core.contracts.parseTime
+import persona.core.domain.usage.usageAccountDisplay
 import persona.core.domain.usage.windowMinutes
 import java.time.Instant
 import kotlin.math.ceil
@@ -75,11 +76,8 @@ internal fun fullest(a: UsageAccount): Double {
 internal fun orderedAccounts(accounts: List<UsageAccount>): List<UsageAccount> =
     accounts.sortedWith(compareBy<UsageAccount> { it.stale }.thenByDescending(::fullest))
 
-/** The plan to write beside the name, unless the name already says it ("Codex Pro" and plan "pro"). */
-internal fun planNote(a: UsageAccount): String {
-    val plan = a.plan?.trim().orEmpty()
-    return if (plan.isNotEmpty() && !a.name.lowercase().contains(plan.lowercase())) plan else ""
-}
+/** The plan to write beside the name, unless the primary title already includes it ("Codex Pro" and plan "pro"). */
+internal fun planNote(a: UsageAccount): String = usageAccountDisplay(a).planNote
 
 /**
  * What the gateway could not do (docs/server/usage-windows.md): a key it turned away says where to fix it, since that is not a network

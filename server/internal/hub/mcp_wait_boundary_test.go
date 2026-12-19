@@ -23,6 +23,11 @@ type mcpWaitTestDevices struct{ assistant.Devices }
 
 func (mcpWaitTestDevices) Canonical(id string) string  { return id }
 func (mcpWaitTestDevices) List() []devicestate.Summary { return nil }
+
+// Summary: no machine, as List has none. Background calls (fleetMachine) ask it; the nil Devices inside panicked (#23050).
+func (mcpWaitTestDevices) Summary(string) (devicestate.Summary, bool) {
+	return devicestate.Summary{}, false
+}
 func (mcpWaitTestDevices) Notify(devicewire.NodeEvent) {}
 func (mcpWaitTestDevices) Session(machine, session string) (proto.Session, bool) {
 	return proto.Session{MachineID: machine, SessionID: session, Assistant: true}, true

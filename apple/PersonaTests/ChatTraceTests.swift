@@ -49,4 +49,13 @@ struct ChatTraceTests {
         #expect(trace.lines(a).isEmpty)
         #expect(trace.text(SessionKey(machineID: "m", sessionID: "e")).hasPrefix("Persona 对话诊断"))
     }
+
+    /// DEBUG and UI test builds (#25684): the hub link's state and why a history read failed, by code, not by message.
+    @Test func theLinkAndAFailedReadAreSaidByStateAndCode() {
+        #expect(ChatTrace.linkState(.connected) == "connected")
+        #expect(ChatTrace.linkState(.failed("Connection lost")) == "failed(Connection lost)")
+        #expect(ChatTrace.failure(URLError(.networkConnectionLost)) == "NSURLErrorDomain -1005")
+        #expect(ChatTrace.failure(URLError(.cancelled)) == "NSURLErrorDomain -999 cancelled")
+        #expect(ChatTrace.failure(APIError(status: 503, message: secret)) == "hub status=503 code=-")
+    }
 }

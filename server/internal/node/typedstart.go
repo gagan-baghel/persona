@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -83,8 +84,7 @@ func startLine(path, anchor string, shells ...string) string {
 }
 
 // startLineChoice is the line typed for cmd: cmd itself when the pane cannot use a start file, the POSIX source line
-// for a shell that can, or PowerShell's line that has Git Bash source it on Windows. useStartFile comes from
-// typesStartFile; bash is needed only for the PowerShell choice.
+// for a shell that can, or a native PowerShell script invocation on Windows.
 func startLineChoice(cmd, path, anchor, bash string, useStartFile bool, shells ...string) string {
 	if !useStartFile {
 		return cmd
@@ -98,32 +98,49 @@ func startLineChoice(cmd, path, anchor, bash string, useStartFile bool, shells .
 // writeStartScript writes the start file for cmd in dir (0600; dir made 0700 when missing) and returns its path.
 // prelude runs before cmd (startPrelude; "" for none).
 func writeStartScript(dir, cmd, prelude string) (string, error) {
+	path, _, err := writeStartScriptContent(dir, cmd, prelude)
+	return path, err
+}
+
+// writeStartScriptContent is writeStartScript that also returns the exact bytes written, so a failed start can
+// preserve the script after its first line and done() delete it (#21297).
+func writeStartScriptContent(dir, cmd, prelude string, shells ...string) (string, []byte, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	f, err := os.CreateTemp(dir, startScriptPrefix+"*.sh")
+	ext := ".sh"
+	if powerShellPane(shells...) {
+		ext = ".ps1"
+	}
+	f, err := os.CreateTemp(dir, startScriptPrefix+"*"+ext)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	_, err = f.WriteString(startScript(f.Name(), cmd, prelude))
+	path := f.Name()
+	content := []byte(startScript(path, cmd, prelude))
+	if powerShellPane(shells...) {
+		content = []byte(powerShellStartScript(path, cmd, prelude))
+	}
+	_, err = f.Write(content)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		_ = os.Remove(f.Name())
-		return "", err
+		return "", nil, err
 	}
-	return f.Name(), nil
+	return path, content, nil
 }
 
-// runAgentCommand types cmd, built with agentCommand for shells, into the new pane created (typeStart). done removes
-// the start file if the shell has not read it yet; call it once the start is over.
-func (n *Node) runAgentCommand(ctx context.Context, launch host.Launcher, created *host.Created, ws, anchor, cmd string, shells ...string) (done func(), err error) {
+// runAgentCommand types cmd, built with agentCommand for shells, into the new pane created (typeStart). The returned
+// typedStart's done removes the start file if the shell has not read it yet; call done once the start is over. The
+// typedStart itself stays available after done for preserving its script as failure evidence (#21297).
+func (n *Node) runAgentCommand(ctx context.Context, launch host.Launcher, created *host.Created, ws, anchor, cmd string, shells ...string) (*typedStart, error) {
 	t, err := n.typeStart(ctx, launch, created, ws, anchor, cmd, shells...)
 	if err != nil {
-		return func() {}, err
+		return t, err
 	}
-	return t.done, nil
+	return t, nil
 }
 
 // typedStart is a start's line typed into its new pane (typeStart): the line, and the start file it sources ("" when
@@ -133,6 +150,9 @@ type typedStart struct {
 	created *host.Created
 	line    string
 	path    string
+	// script is the exact agent-start-*.sh content written at path, retained so a failed start can preserve it after
+	// the shell's first line and done() delete the file (#21297).
+	script []byte
 }
 
 // done removes the start file, if the shell has not read it yet.
@@ -142,9 +162,27 @@ func (t *typedStart) done() {
 	}
 }
 
+// preserveScript returns the script content, reading a still-on-disk file when the in-memory copy is absent.
+func (t *typedStart) preserveScript() (name string, content []byte) {
+	if t == nil || t.path == "" {
+		return "", nil
+	}
+	name = t.path
+	if len(t.script) > 0 {
+		return name, t.script
+	}
+	if b, err := os.ReadFile(t.path); err == nil {
+		return name, b
+	}
+	return name, nil
+}
+
 // again types the same line once more, for a shell that did not take it (startLineRejected): its start file is still
 // there, so nothing of it ran. A file the shell has read (and removed) is not typed again.
 func (t *typedStart) again(ctx context.Context) error {
+	if herdrCoreProgramIn(ctx) != nil {
+		return errors.New("a native terminal start cannot be replayed")
+	}
 	if t.path != "" {
 		if _, err := os.Stat(t.path); err != nil {
 			return fmt.Errorf("the start file is gone (the shell ran it): %w", err)
@@ -157,7 +195,7 @@ func (t *typedStart) again(ctx context.Context) error {
 }
 
 // typeStart types cmd, built with agentCommand for shells, into the new pane created: through a start file in the
-// node's directory, for a herdr, herdr-core or Orca pane whose shells source one (takesAssign), with anchor on the typed
+// node's directory, for a pane whose shell can source it (typesStartFile), with anchor on the typed
 // line (startLine); else as it is. When the pane does not take it, the tab is closed (closeNewTab) and
 // pane_send_failed comes back as terminalNotReady.
 func (n *Node) typeStart(ctx context.Context, launch host.Launcher, created *host.Created, ws, anchor, cmd string, shells ...string) (*typedStart, error) {
@@ -167,15 +205,20 @@ func (n *Node) typeStart(ctx context.Context, launch host.Launcher, created *hos
 // typeStartMode is typeStart with closeOnError controlling only its own failure cleanup. Work agents keep the terminal
 // on every error because launch.Run cannot prove an accepted command did not run; other starts retain closeNewTab.
 func (n *Node) typeStartMode(ctx context.Context, launch host.Launcher, created *host.Created, ws, anchor, cmd string, closeOnError bool, shells ...string) (*typedStart, error) {
+	if herdrCoreProgramIn(ctx) != nil {
+		// terminal.run already started PowerShell with its private script; no typed input.
+		p := herdrCoreProgramIn(ctx)
+		return &typedStart{launch: launch, created: created, path: p.StartFile(), script: p.Script()}, nil
+	}
 	if err := windowsPaneShellError(shells...); err != nil {
 		if closeOnError {
 			n.closeNewTab(ctx, launch, created, ws)
 		}
 		return nil, err
 	}
-	backend := backendLaunchFrom(ctx)
+	backend := localws.LaunchFrom(ctx)
 	if backend != nil {
-		cmd = cdThen(backend.executor.journal.Plan.RootPath, cmd, shells...)
+		cmd = cdThen(backend.Root(), cmd, shells...)
 	}
 	useStartFile := n.typesStartFile(launch, shells...)
 	t := &typedStart{launch: launch, created: created, line: cmd}
@@ -193,7 +236,7 @@ func (n *Node) typeStartMode(ctx context.Context, launch host.Launcher, created 
 	if useStartFile {
 		// The Agent's own systemd scope, where the computer has one to give (agentscope.go, #18675).
 		prelude := startPrelude(launch, shells...) + agentScopeLines(agentScopeUnit(anchor, strconv.FormatInt(time.Now().UnixNano(), 36)), shells...)
-		path, err := writeStartScript(n.dir, cmd, prelude)
+		path, content, err := writeStartScriptContent(n.dir, cmd, prelude, shells...)
 		if err != nil {
 			if closeOnError {
 				n.closeNewTab(ctx, launch, created, ws)
@@ -201,10 +244,11 @@ func (n *Node) typeStartMode(ctx context.Context, launch host.Launcher, created 
 			return nil, err
 		}
 		t.path = path
+		t.script = content
 	}
 	t.line = startLineChoice(cmd, t.path, anchor, bash, useStartFile, shells...)
 	if backend != nil {
-		if err := backend.beforeDispatch(anchor); err != nil {
+		if err := backend.BeforeDispatch(anchor); err != nil {
 			t.done()
 			if closeOnError {
 				n.closeNewTab(ctx, launch, created, ws)
@@ -215,7 +259,7 @@ func (n *Node) typeStartMode(ctx context.Context, launch host.Launcher, created 
 	if err := launch.Run(ctx, created.Pane, t.line); err != nil {
 		t.done()
 		if closeOnError {
-			n.closeNewTab(ctx, launch, created, ws)
+			n.closeFailedStartTab(ctx, launch, created, ws, anchor)
 			return nil, startRunError(err)
 		}
 		return t, startRunError(err)
@@ -223,10 +267,10 @@ func (n *Node) typeStartMode(ctx context.Context, launch host.Launcher, created 
 	return t, nil
 }
 
-// typesStartFile: runAgentCommand types `. <file>` into a POSIX pane, or a PowerShell line that has Git Bash read
-// the file on Windows, rather than typing the command itself.
+// typesStartFile keeps full commands in native script files and types a short invocation.
 func (n *Node) typesStartFile(launch host.Launcher, shells ...string) bool {
-	return n.dir != "" && (powerShellPane(shells...) || startsFromFile(launch) && takesAssign(shells...))
+	return n.dir != "" && (powerShellPane(shells...) ||
+		startsFromFile(launch) && takesAssign(shells...))
 }
 
 // startsFromFile: the launcher's panes get a start file (herdr, herdr-core, Orca) rather than the command typed out.
@@ -251,16 +295,16 @@ func startRunError(err error) error {
 
 // closeNewTab closes the tab a start made (newTab) once the start has failed: left open it is an empty shell, and a
 // retry opens another. A pane the user picked ("Run Agent Here") stays.
-func (n *Node) closeNewTab(ctx context.Context, launch host.Launcher, created *host.Created, ws string) {
+func (n *Node) closeNewTab(ctx context.Context, launch host.Launcher, created *host.Created, ws string) bool {
 	org, ok := launch.(host.Organizer)
 	if !ok || adoptedPane(ctx) != nil {
-		return
+		return false
 	}
 	space := created.SpaceID
 	if space == "" {
 		space = ws
 	}
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	_ = org.Close(cctx, created.Pane, space, created.SlotID)
-	cancel()
+	defer cancel()
+	return org.Close(cctx, created.Pane, space, created.SlotID) == nil
 }

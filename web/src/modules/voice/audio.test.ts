@@ -105,6 +105,7 @@ class FakeContext {
   closed = false;
   sampleRate: number;
   currentTime = 0;
+  outputLatency = 0;
   destination = new FakeNode("destination");
   made: FakeNode[] = [];
   sources: FakeBufferSource[] = [];
@@ -187,8 +188,8 @@ describe("BrowserVoiceAudio", () => {
     audio.setInputRate(24000);
     expect(nodes[0].port.sent).toContainEqual({ type: "rate", rate: 24000 });
     // posted before the worklet heard of the new rate, then after
-    nodes[0].port.onmessage!({ data: { pcm: new Int16Array(320).buffer, rate: 16000, level: 0.2 } });
-    nodes[0].port.onmessage!({ data: { pcm: new Int16Array(480).buffer, rate: 24000, level: 0.2 } });
+    nodes[0].port.onmessage!({ data: { pcm: new Int16Array(320).buffer, rate: 16000, level: 0.2, rms: 0 } });
+    nodes[0].port.onmessage!({ data: { pcm: new Int16Array(480).buffer, rate: 24000, level: 0.2, rms: 0 } });
     expect(frames.map(([f, r]) => [f.length, r])).toEqual([[320, 16000], [480, 24000]]);
   });
 
@@ -197,11 +198,11 @@ describe("BrowserVoiceAudio", () => {
     const started = audio.start(opts());
     answer(fakeStream().stream);
     await started;
-    nodes[0].port.onmessage!({ data: { pcm: new Int16Array(320).buffer, rate: 16000, level: 0.5 } });
+    nodes[0].port.onmessage!({ data: { pcm: new Int16Array(320).buffer, rate: 16000, level: 0.5, rms: 0 } });
     expect(audio.levels().input).toBe(0.5);
     audio.setMuted(true);
     expect(nodes[0].port.sent).toContainEqual({ type: "mute", on: true });
-    nodes[0].port.onmessage!({ data: { pcm: new Int16Array(320).buffer, rate: 16000, level: 0.5 } });
+    nodes[0].port.onmessage!({ data: { pcm: new Int16Array(320).buffer, rate: 16000, level: 0.5, rms: 0 } });
     expect(audio.levels().input).toBe(0);
   });
 
@@ -244,7 +245,7 @@ describe("BrowserVoiceAudio", () => {
       answer(fakeStream().stream);
       await started;
       const capture = contexts[0];
-      const frame = () => nodes[0].port.onmessage!({ data: { pcm: new Int16Array(320).buffer, rate: 16000, level: 0 } });
+      const frame = () => nodes[0].port.onmessage!({ data: { pcm: new Int16Array(320).buffer, rate: 16000, level: 0, rms: 0 } });
       // five seconds at 50 frames a second: quiet
       frame();
       for (let i = 0; i < 250; i++) {
@@ -476,5 +477,151 @@ describe("BrowserVoiceAudio reply playback", () => {
     expect(player.sources).toHaveLength(5);
     audio.play(pcmChunk(20, 24000, 5000), 24000);
     expect(player.sources).toHaveLength(10);
+  });
+
+  it("tracks avatar timeline stamps across the reply cushion, subtracts outputLatency, and resets playhead on clear", async () => {
+    const { audio, player } = await startedAudio();
+    (player as unknown as { outputLatency: number }).outputLatency = 0.02;
+    audio.reply(true);
+    // 5 x 20 ms = 100 ms cushion of stamped Float32 audio at 48 kHz (960 samples each)
+    for (let i = 0; i < 5; i++) {
+      audio.playFloat(new Float32Array(960).fill(0.1), 48000, { gen: 2, ptsUs: 1_000_000 + i * 20_000 });
+    }
+    expect(player.sources).toHaveLength(5);
+    // First buffer starts at t = 0.05 s (LEAD_S). With outputLatency 0.02 s:
+    // at currentTime = 0.06, heard = 0.04 (< 0.05) -> null.
+    player.currentTime = 0.06;
+    expect(audio.playhead()).toBeNull();
+    // at currentTime = 0.08, heard = 0.06 (10 ms into chunk 0) -> 1_010_000 µs.
+    player.currentTime = 0.08;
+    expect(audio.playhead()).toEqual({ gen: 2, ptsUs: 1_010_000 });
+    // at currentTime = 0.13, heard = 0.11 (start of chunk 3, pts 1_060_000) -> 1_060_000 µs.
+    player.currentTime = 0.13;
+    expect(audio.playhead()).toEqual({ gen: 2, ptsUs: 1_060_000 });
+    // at currentTime = 0.14, heard = 0.12 (10 ms into chunk 3) -> 1_070_000 µs.
+    player.currentTime = 0.14;
+    expect(audio.playhead()).toEqual({ gen: 2, ptsUs: 1_070_000 });
+    // clear drops marks immediately.
+    audio.clear();
+    expect(audio.playhead()).toBeNull();
+  });
+
+  it("keeps reply-cushion latency steady across 500 ms DTX pauses and preserves short in-buffer pauses", async () => {
+    const { AvatarOpusDecoder } = await import("./avatar-opus");
+    const { audio, player } = await startedAudio();
+    // Emulate Chrome's libopus AudioDecoder timestamp counter (base + decoded frames with occasional -1 us rounding,
+    // ignoring DTX gaps) so FIFO matching is exercised alongside BrowserVoiceAudio's reply-anchored DTX scheduling.
+    const dec = new AvatarOpusDecoder((s, r, st) => audio.playFloat(s, r, st), (output) => {
+      let st = "unconfigured";
+      let baseTs: number | null = null;
+      let decodedFrames = 0;
+      let count = 0;
+      return {
+        get state() {
+          return st;
+        },
+        configure() {
+          st = "configured";
+        },
+        decode(c) {
+          if (baseTs === null) baseTs = c.timestamp;
+          const rawTs = baseTs + Math.floor((decodedFrames * 1_000_000) / 48000);
+          const timestamp = count % 25 === 1 ? rawTs - 1 : rawTs;
+          decodedFrames += 960;
+          count++;
+          output({
+            format: "f32",
+            sampleRate: 48000,
+            numberOfFrames: 960,
+            numberOfChannels: 1,
+            timestamp,
+            copyTo(dst) {
+              (dst as Float32Array).fill(0.2);
+            },
+            close() {},
+          });
+        },
+        reset() {
+          st = "unconfigured";
+          baseTs = null;
+          decodedFrames = 0;
+          count = 0;
+        },
+        close() {
+          st = "closed";
+        },
+      };
+    });
+
+    audio.reply(true);
+    const send = (ptsMs: number, atMs = ptsMs) => {
+      player.currentTime = atMs / 1000;
+      dec.decode({ stamp: { gen: 1, ptsUs: ptsMs * 1000 }, data: new Uint8Array([1]) });
+    };
+    const playerTimeOf = (ptsUs: number, fromS: number) => {
+      const keep = player.currentTime;
+      for (let ms = Math.round(fromS * 1000); ms < 10_000; ms++) {
+        player.currentTime = ms / 1000;
+        const h = audio.playhead();
+        if (h && h.ptsUs >= ptsUs) {
+          player.currentTime = keep;
+          return ms;
+        }
+      }
+      player.currentTime = keep;
+      return -1;
+    };
+
+    // Four speech segments separated by 500 ms DTX pauses arriving in real time: latency stays pegged at the 130 ms reply cushion.
+    const segments: [number, number][] = [[0, 500], [1000, 1500], [2000, 2500], [3000, 3500]];
+    const latencies: number[] = [];
+    for (const [a, b] of segments) {
+      for (let t = a; t < b; t += 20) send(t);
+      latencies.push(playerTimeOf(a * 1000, a / 1000) - a);
+    }
+    expect(latencies[0]).toBe(130);
+    for (const l of latencies) expect(Math.abs(l - 130)).toBeLessThanOrEqual(1);
+    expect(player.sources[25]!.startedAt).toBeCloseTo(1.13, 6);
+    expect(player.sources[50]!.startedAt).toBeCloseTo(2.13, 6);
+    expect(player.sources[75]!.startedAt).toBeCloseTo(3.13, 6);
+
+    // Short 60 ms DTX pause while buffered audio is still playing preserves the 60 ms silence on the reply timeline.
+    for (let t = 3560; t < 3660; t += 20) send(t);
+    expect(Math.abs(playerTimeOf(3_560_000, 3.56) - 3560 - 130)).toBeLessThanOrEqual(1);
+    expect(player.sources[100]!.startedAt).toBeCloseTo(3.69, 6);
+
+    // If network jitter pushes a post-pause burst 220 ms late (target < now + LEAD_S), it cleanly re-buffers a fresh
+    // cushion (raising latency from 130 ms to 350 ms for that burst)...
+    for (let i = 0; i < 10; i++) send(4200 + i * 20, 4420 + i * 20);
+    expect(Math.abs(playerTimeOf(4_200_000, 4.42) - 4200 - 350)).toBeLessThanOrEqual(1);
+
+    // ...and the next on-time segment after a 500 ms DTX pause recovers back to the 130 ms reply cushion instead of
+    // staying stuck at 350 ms for the rest of the reply.
+    for (let i = 0; i < 10; i++) send(4900 + i * 20, 4900 + i * 20);
+    expect(Math.abs(playerTimeOf(4_900_000, 4.9) - 4900 - 130)).toBeLessThanOrEqual(1);
+
+    dec.close();
+  });
+
+  it("retains enough avatar playhead marks for reported outputLatency up to 2 s", () => {
+    for (const lat of [0, 0.45, 0.95, 1.2, 1.5, 1.9]) {
+      const player = new FakeContext();
+      player.outputLatency = lat;
+      const audio = new BrowserVoiceAudio(24000, { capture: new FakeContext(), player } as never);
+      audio.reply(true);
+      let hits = 0;
+      let samples = 0;
+      for (let t = 0; t < 4000; t += 20) {
+        player.currentTime = t / 1000;
+        vi.advanceTimersByTime(20);
+        audio.playFloat(new Float32Array(960).fill(0.2) as Float32Array<ArrayBuffer>, 48000, { gen: 1, ptsUs: t * 1000 });
+        if (t >= 2500) {
+          samples++;
+          if (audio.playhead() !== null) hits++;
+        }
+      }
+      expect(hits, `outputLatency=${lat}s`).toBe(samples);
+      audio.stop();
+    }
   });
 });

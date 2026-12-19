@@ -63,6 +63,38 @@
     {
       "name": "brief_row_handle_failed",
       "value": "标记失败，请重试。"
+    },
+    {
+      "name": "brief_row_recheck_returned",
+      "value": "已退回主管复核：{reason}"
+    },
+    {
+      "name": "brief_row_recheck_reason_repository",
+      "value": "交付关联信息有变化"
+    },
+    {
+      "name": "brief_row_recheck_reason_links",
+      "value": "交付链接有变化"
+    },
+    {
+      "name": "brief_row_recheck_reason_completion",
+      "value": "完成要求有变化"
+    },
+    {
+      "name": "brief_row_recheck_reason_delivery",
+      "value": "交付内容有变化"
+    },
+    {
+      "name": "brief_row_recheck_loading",
+      "value": "正在获取主管复核状态…"
+    },
+    {
+      "name": "brief_row_recheck_queued",
+      "value": "复核请求已进入主管通知队列。主管复核后可再次通过。"
+    },
+    {
+      "name": "brief_row_recheck_retrying",
+      "value": "复核请求正在等待发送，会自动重试。主管复核后可再次通过。"
     }
   ]
 }

@@ -19,12 +19,13 @@ const KEY = "persona.sidebar-icons";
  * belongs to Agents and is not one of the pages (SidebarParts.tsx useNavPages). A feature module's page names its own
  * (core/module-host.ts ModuleNavItem.color; the health module's is pink).
  */
-export const BUILTIN_PAGE_COLORS: Record<Exclude<(typeof NAV_PAGES)[number], "terminal" | "starred">, UIColor> = {
+export const BUILTIN_PAGE_COLORS: Record<Exclude<(typeof NAV_PAGES)[number], "terminal" | "starred" | "review-center" | "published">, UIColor> = {
   home: "amber",
   inbox: "orange",
   messages: "green",
   "workspace-board": "yellow",
   todos: "blue",
+  tasks: "pink",
   routines: "purple",
   kb: "indigo",
   machines: "teal",

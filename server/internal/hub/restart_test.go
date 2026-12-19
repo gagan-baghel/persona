@@ -279,7 +279,7 @@ func TestRestartIsPlanned(t *testing.T) {
 	dial := func(ctx context.Context, query string) (*websocket.Conn, map[string]any) {
 		for {
 			conn, _, err := websocket.Dial(ctx, "ws://"+addr+"/api/v1/ws"+query, &websocket.DialOptions{
-				HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
+				HTTPHeader: http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}},
 			})
 			if err == nil {
 				_, b, err := conn.Read(ctx)

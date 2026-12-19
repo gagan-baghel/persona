@@ -5,12 +5,15 @@
 //   <directory>/calls.jsonl   every request an acp process receives, with its pid
 //   <directory>/models-hold   while it exists, `agy models` does not answer; each run adds a line to discoveries
 //   <directory>/native.json   the steps the native service returns; native-hold holds its answers, native.jsonl logs them
+//   <directory>/log-files     each acp process's pid and --log-file path, one line each
 //   <directory>/overlaps      an acp process that starts while an earlier one is still running says so here
 // With slowExit in the account it started with, an acp process takes 500 ms to exit once told to.
 // With an id in the account it started with, an acp process replies "OK (<id>)"; with quota "exhausted" it answers every
-// prompt with agy's streamed quota error line instead, as agy acp does for an account out of quota (#17860).
+// prompt with agy's streamed quota error line instead, as agy acp does for an account out of quota (#17860); with quota
+// "verify" it answers with agy's streamed Verification Required line.
 // `agy models` reads the account each time. An acp process reads it once when it starts, refuses models it did not
 // have then (and the IDs in `rejects`) as unknown, and stays signed out from the first request that finds the CLI so.
+// With omitAvailableModels in its start account, session/new and session/resume return only currentModelId.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -58,6 +61,7 @@ const service = createServer(async (req, res) => {
 await new Promise((resolve) => service.listen(0, '127.0.0.1', resolve))
 const logFile = process.argv[process.argv.indexOf('--log-file') + 1]
 writeFileSync(logFile, `Language server listening on random port at ${service.address().port} for HTTP\n`)
+appendFileSync(join(directory, 'log-files'), `${process.pid}\t${logFile}\n`)
 
 const started = account()
 const models = started.models || []
@@ -93,27 +97,47 @@ input.on('line', (line) => {
   if (signedOut) return fail(id, 'Please sign in')
   switch (method) {
     case 'session/new':
-    case 'session/resume':
-      return answer(id, { sessionId: params.sessionId || randomUUID(), models: { availableModels: models, currentModelId: models[0]?.modelId } })
+    case 'session/resume': {
+      const holdFile = method === 'session/new' ? 'hold-new' : 'hold-setup'
+      const finish = () => answer(id, {
+        sessionId: params.sessionId || randomUUID(),
+        models: started.omitAvailableModels
+          ? { currentModelId: models[0]?.modelId }
+          : { availableModels: models, currentModelId: models[0]?.modelId },
+      })
+      if (!existsSync(join(directory, holdFile))) return finish()
+      released(holdFile).then(finish)
+      return
+    }
     case 'session/set_model':
       if (!models.some((model) => model.modelId === params.modelId) || started.rejects?.includes(params.modelId)) {
         return send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown model ID: ${params.modelId}` } })
       }
       return answer(id, {})
-    case 'session/set_mode':
+    case 'session/set_mode': {
+      if (!existsSync(join(directory, 'hold-setup'))) return answer(id, {})
+      released('hold-setup').then(() => answer(id, {}))
+      return
+    }
     case 'session/set_config_option':
       return answer(id, {})
     case 'session/prompt': {
+      if (existsSync(join(directory, 'transient-401'))) {
+        return fail(id, '401 UNAUTHENTICATED: missing required authentication credentials')
+      }
       const text = started.quota === 'exhausted'
         ? '⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 118h.'
+        : started.quota === 'verify' ? '⚠ Verification Required'
         : started.id ? `OK (${started.id})` : 'OK'
       const end = () => {
         send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } })
         answer(id, { stopReason: 'end_turn' })
       }
-      if (!existsSync(join(directory, 'hold'))) return end()
+      const holdFiles = [join(directory, 'hold'), ...(started.id ? [join(directory, `hold-${started.id}`)] : [])]
+      const held = () => holdFiles.some((file) => existsSync(file))
+      if (!held()) return end()
       const wait = setInterval(() => {
-        if (existsSync(join(directory, 'hold'))) return
+        if (held()) return
         clearInterval(wait)
         end()
       }, 20)

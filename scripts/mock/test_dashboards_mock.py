@@ -29,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import mock_domains  # noqa: E402
+import mock_process  # noqa: E402
 
 RUN, READING, TRIP, GROCERY = "pg_3f9a1c0d5e7b2a41", "pg_8c2e4b6d1a0f9e37", "pg_5d7f1e3a9c4b2086", "pg_b1a4c7e2d9f03658"
 WATCH_NUMBER = "pg_1a2b3c4d5e6f7081"
@@ -302,7 +303,9 @@ class WatchModeTests(Domain):
         self.assertEqual(run_view["sections"][0]["key"], "streak")
         self.assertIsNone(_footer_item(run_view, "persona.refresh"))
         self.assertIsNone(_footer_item(run_view, "persona.alert"))
-        self.assertIsNone(_footer_item(run_view, "persona.overview"))
+        overview_row = _footer_item(run_view, "persona.overview")
+        self.assertIsNotNone(overview_row)
+        self.assertIs(overview_row["control"]["on"], False)
 
         # Check every watch page title in en, zh-Hans and ja against phase 1's reserved-name rules.
         reserved = []
@@ -434,7 +437,7 @@ class WatchModeTests(Domain):
         trend_card = self.view(gid_trend)["view"]
         self.assertEqual(trend_card, {"title": "Morning weight", "sections": [draws["trend_normal"]["section"]]})
 
-        # Pages not on Overview, non-watch pages, and read-only devices are refused.
+        # Pages not on Overview, including a non-watch page not pinned there, and read-only devices are refused.
         self.assertEqual(self.call("POST", PAGE + gid_status, {})[0], 404)
         self.assertEqual(self.call("POST", PAGE + "g_" + RUN[3:], {})[0], 404)
         self.assertEqual(self.call("POST", PAGE + gid_num, {}, role="readonly")[0], 403)
@@ -462,10 +465,14 @@ class WatchModeTests(Domain):
         self.assertEqual(len(self.ok("GET", "/api/v1/extensions/-/ui?placement=overview_card&pages_overview=1")["ui"]), 3)
 
         # Removing a page on Overview drops its Overview card; restoring brings it back.
+        self.events.clear()
         self.view(WATCH_NUMBER, {"action": "persona.remove"})
+        self.assertIn(gid_num, [m.get("id") for m in self.events if m["type"] == "extension_ui"])
         self.assertNotIn(gid_num, [u["id"] for u in self.ok("GET", "/api/v1/extensions/-/ui?placement=overview_card&pages_overview=1")["ui"]])
         self.assertEqual(self.call("POST", PAGE + gid_num, {})[0], 404)
+        self.events.clear()
         self.view("index", {"action": "persona.restore:" + WATCH_NUMBER})
+        self.assertIn(gid_num, [m.get("id") for m in self.events if m["type"] == "extension_ui"])
         self.assertIn(gid_num, [u["id"] for u in self.ok("GET", "/api/v1/extensions/-/ui?placement=overview_card&pages_overview=1")["ui"]])
 
     def test_footer_actions_lines_and_events(self):
@@ -538,12 +545,13 @@ class WatchModeTests(Domain):
             {"type": "extension_ui", "extension": "-pages", "id": "index", "invalidate": True},
         ])
 
-        # Non-routine Morning run also supports Pause/Resume, and refuses persona.refresh / persona.alert / persona.overview.
+        # Non-routine Morning run also supports Pause/Resume, refuses refresh/alert, and validates Overview switch values.
         run_paused = self.view(RUN, {"action": "persona.pause"})
         self.assertEqual(_footer_item(run_paused["view"], "persona.paused")["text"], "Updates paused")
         self.view(RUN, {"action": "persona.resume"})
-        for bad_act in ("persona.refresh", "persona.alert", "persona.overview"):
+        for bad_act in ("persona.refresh", "persona.alert"):
             self.assertEqual(self.call("POST", PAGE + RUN, {"action": bad_act})[0], 404)
+        self.assertEqual(self.call("POST", PAGE + RUN, {"action": "persona.overview"})[0], 400)
 
         # Alert me switch row: rule in words, values on=true/false, invalid value 400.
         expected_rules = {
@@ -595,6 +603,7 @@ class WatchModeTests(Domain):
             {"type": "assistant_pages"},
             {"type": "extension_ui", "extension": "-pages", "id": "index", "invalidate": True},
             {"type": "extension_ui", "extension": "-pages", "id": WATCH_NUMBER, "invalidate": True},
+            {"type": "extension_ui", "extension": "-pages", "id": "g_" + WATCH_NUMBER[3:], "invalidate": True},
         ])
         self.assertEqual([u["id"] for u in self.ok("GET", "/api/v1/extensions/-/ui?placement=overview_card&pages_overview=1")["ui"]],
                          ["g_" + WATCH_TREND[3:]])
@@ -603,8 +612,37 @@ class WatchModeTests(Domain):
         on = self.view(WATCH_NUMBER, {"action": "persona.overview", "values": {"overview": "true"}, "context": {"platform": "desktop"}})
         self.assertEqual(on["toast"], "Added to Overview")
         self.assertIs(_footer_item(on["view"], "persona.overview")["control"]["on"], True)
-        self.assertEqual(self.types(), ["assistant_pages", "extension_ui", "extension_ui"])
+        self.assertEqual(self.types(), ["assistant_pages", "extension_ui", "extension_ui", "extension_ui"])
         self.assertEqual(self.call("POST", PAGE + WATCH_NUMBER, {"action": "persona.overview", "values": {"overview": "bad"}})[0], 400)
+
+    def test_non_watch_overview_is_owner_opt_in_compact_and_read_only(self):
+        gid = "g_" + RUN[3:]
+        self.assertEqual(self.call("POST", PAGE + gid, {})[0], 404)
+        on = self.view(RUN, {"action": "persona.overview", "values": {"overview": "true"}, "context": {"platform": "web"}})
+        self.assertEqual(on["toast"], "Added to Overview")
+        self.assertIs(_footer_item(on["view"], "persona.overview")["control"]["on"], True)
+        self.assertIn(gid, [u["id"] for u in self.ok("GET", "/api/v1/extensions/-/ui?placement=overview_card&pages_overview=1")["ui"]])
+        self.assertIn(gid, [m.get("id") for m in self.events if m["type"] == "extension_ui"])
+
+        card = self.view(gid)["view"]
+        self.assertEqual(card["title"], "Morning run")
+        self.assertEqual(card["fallback"], "Morning run")
+        self.assertLessEqual(len(card["sections"]), 2)
+        self.assertLessEqual(sum(len(s["items"]) for s in card["sections"]), 12)
+        self.assertNotIn('"action"', json.dumps(card))
+        self.assertNotIn("Done today", json.dumps(card))
+        updated = next(i for s in card["sections"] for i in s["items"] if i.get("key") == "persona.updated")
+        self.assertRegex(updated["text"], r"^Updated today \d{1,2}:\d{2}$")
+        self.view(RUN, {"action": "persona.rename", "values": {"title": "Renamed run"}})
+        renamed = self.view(gid)["view"]
+        self.assertEqual(renamed["title"], "Renamed run")
+        self.assertEqual(renamed["fallback"], "Morning run")
+
+        off = self.view(RUN, {"action": "persona.overview", "values": {"overview": "false"}, "context": {"platform": "desktop"}})
+        self.assertEqual(off["toast"], "Removed from Overview")
+        self.assertNotIn(gid, [u["id"] for u in self.ok("GET", "/api/v1/extensions/-/ui?placement=overview_card&pages_overview=1")["ui"]])
+        self.assertEqual(self.call("POST", PAGE + gid, {})[0], 404)
+        self.assertEqual(self.view(RUN)["view"]["title"], "Renamed run")
 
     def test_zh_hans_and_ja_served_without_english_leftovers(self):
         draws = json.loads(FIXTURE.read_text(encoding="utf-8"))["draws"]
@@ -740,12 +778,7 @@ class RunningMockTests(unittest.TestCase):
 
     @classmethod
     def stop(cls):
-        cls.process.terminate()
-        try:
-            cls.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            cls.process.kill()
-            cls.process.wait(timeout=5)
+        mock_process.stop(cls.process)
         cls.log.close()
 
     def get(self, path, method="GET", body=None):

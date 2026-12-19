@@ -93,7 +93,8 @@ struct KnowledgeView: View {
                         tagChoices
                         Button { showMap = true } label: { Label("Knowledge Map", systemImage: Theme.Icon.knowledgeMap) }
                             .accessibilityIdentifier("kb.map")
-                    } label: { ThemedIcon(Theme.Icon.moreMenu) }
+                    } label: { ToolbarIcon(Theme.Icon.more) }
+                    .tint(.primary)
                         .accessibilityLabel("More")
                 }
             } else {
@@ -138,6 +139,12 @@ struct KnowledgeView: View {
                 let e = KBEntry(kind: String(ref[..<slash]), id: id, name: id, relevance: 0)
                 debugEntry = e
             }
+            #if os(iOS)
+            if let artifactMode = UserDefaults.standard.string(forKey: "showArtifactSample"), artifactMode.hasPrefix("readonly") {
+                let id = RecordingSamples.artifactReadOnlyMeeting.uuidString.lowercased()
+                debugEntry = KBEntry(kind: KBKind.recordings.rawValue, id: id, name: "Q3 Launch Readiness Review", relevance: 0)
+            }
+            #endif
         }
         #endif
     }
@@ -171,8 +178,7 @@ struct KnowledgeView: View {
                             Text("Not a Project").foregroundStyle(.secondary)
                             Text("\(ignored.count)").foregroundStyle(.tertiary).monospacedDigit()
                             Spacer()
-                            ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.captionStrong).foregroundStyle(.tertiary)
-                                .rotationEffect(.degrees(showIgnored ? 90 : 0))
+                            DisclosureChevron(open: showIgnored).font(Theme.Font.captionStrong).foregroundStyle(Theme.accent)
                         }
                         .contentShape(.rect)
                     }
@@ -202,8 +208,7 @@ struct KnowledgeView: View {
                             Text(ranked.isEmpty ? String(localized: "All") : String(localized: "Not Yet Organized")).foregroundStyle(.secondary).lineLimit(1)
                             Text("\(rest.count)").foregroundStyle(.tertiary).monospacedDigit()
                             Spacer()
-                            ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.captionStrong).foregroundStyle(.tertiary)
-                                .rotationEffect(.degrees(showIgnored || ranked.isEmpty ? 90 : 0))
+                            DisclosureChevron(open: showIgnored || ranked.isEmpty).font(Theme.Font.captionStrong).foregroundStyle(Theme.accent)
                         }
                         .contentShape(.rect)
                     }
@@ -383,7 +388,8 @@ struct KnowledgeView: View {
     @ToolbarContentBuilder private var legacyToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) { tagMenu }
         ToolbarItem(placement: .topBarTrailing) {
-            Button { showMap = true } label: { ThemedIcon(Theme.Icon.knowledgeMap) }
+            Button { showMap = true } label: { ToolbarIcon(Theme.Icon.knowledgeMap) }
+                .tint(.primary)
                 .accessibilityLabel("Knowledge Map")
                 .accessibilityIdentifier("kb.map")
         }
@@ -604,7 +610,7 @@ struct KBRow: View {
                     Text(entry.name).font(Theme.Font.heading).lineLimit(2)
                     Spacer(minLength: 4)
                     if let d = entry.updated, d.realDate != nil {
-                        Text(Fmt.relative(d)).font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
+                        Text(WhenText.text(of: d)).font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
                     }
                 }
                 if let line = entry.oneLine, !line.isEmpty {
@@ -771,6 +777,22 @@ struct KnowledgeDetailView: View {
     @State private var detail: KBDetailResponse?
     /// A chat's Inbox items as the page draws them (#15356), worked out once per read.
     @State private var chatInbox: KBChatInbox.Page?
+    /// Precomputed read-only recording minutes and transcript sentences (`kind == "recordings"`, P4).
+    @State private var recordingSummary: RecordingMinutesCards.Summary?
+    @State private var recordingSentences: [RecordingSentence] = []
+    @State private var litSentence: Int?
+    #if os(iOS)
+    @State private var safariTarget: ArtifactSafariTarget?
+    @State private var viewingArtifact: RecordingArtifact?
+    @State private var viewingPhoto: MeetingPhotoItem?
+    @State private var litArtifact: Int?
+    @State private var artifactWatchOwner = UUID()
+    @State private var watchedRecording: UUID?
+    /// The meeting whose Persona role this page follows (`HubMeetingAttendance`, #28480).
+    @State private var watchedAttendance: UUID?
+    @Environment(\.scenePhase) private var scenePhase
+    #endif
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var error: String?
     @State private var allMatches = false
     @State private var allMoments = false
@@ -816,6 +838,12 @@ struct KnowledgeDetailView: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            listBody(proxy: proxy)
+        }
+    }
+
+    private func listBody(proxy: ScrollViewProxy) -> some View {
         List {
             if !Self.debugLower {
                 Section { header }
@@ -829,6 +857,9 @@ struct KnowledgeDetailView: View {
                 if d.kind == KBKind.recordings.rawValue, d.paused?.isModuleOff == true {
                     Section { RecordingPausedNote() }
                 }
+                if let recMeta = d.recordingMeta {
+                    KBRecordingMetaSection(meta: recMeta, recording: recordingUUID)
+                }
                 // A recording that stands for an imported meeting too (#8872): its notes in the app, opened in this one.
                 if let imported = d.importedMeeting {
                     Section {
@@ -837,6 +868,30 @@ struct KnowledgeDetailView: View {
                         }
                     }
                 }
+                #if os(iOS)
+                if d.kind == KBKind.recordings.rawValue, let recID = recordingUUID {
+                    if let recordingSummary {
+                        RecordingMinutesReadOnlySummary(
+                            recording: recID,
+                            entryTitle: shown.name,
+                            summary: recordingSummary,
+                            trimmed: d.recordingMeta?.isTrimmed == true,
+                            show: { jumpToSentence($0, proxy: proxy) },
+                            onJumpArtifact: { jumpToArtifact($0, proxy: proxy) },
+                            onOpenArtifactURL: openArtifactURL
+                        )
+                    }
+                    RecordingPhotosListSection(recording: recID, api: recordingMediaAPI) { viewingPhoto = $0 }
+                    RecordingArtifactsListSection(
+                        recording: recID,
+                        highlightedArtifact: litArtifact,
+                        trimmed: d.recordingMeta?.isTrimmed == true,
+                        api: recordingMediaAPI,
+                        onOpenURL: openArtifactURL
+                    ) { viewingArtifact = $0 }
+                    KBRecordingTranscriptSection(sentences: recordingSentences, lit: litSentence)
+                }
+                #endif
                 if !Self.debugLower, let agents = detail?.agents, !agents.isEmpty {
                     Section {
                         ForEach(agents) { s in
@@ -857,9 +912,9 @@ struct KnowledgeDetailView: View {
                     KBTopicPointsSections(detail: d) { p in
                         openPoint = KBOpenPoint(point: p, links: d.links ?? [], crumbs: [shown.name] + (p.path ?? []))
                     }
-                } else if let sum = d.summary, case let profile = Self.profile(sum, oneLine: shown.oneLine), !profile.isEmpty {
+                } else if !showsStructuredRecordingMinutes(d), let sum = d.summary, case let profile = Self.profile(sum, oneLine: shown.oneLine), !profile.isEmpty {
                     Section("Profile") {
-                        Markdown(Links.markdown(MathMarkdown.rewrite(profile))).markdownTheme(.persona).readingContent().textSelection(.enabled)
+                        Markdown(SingleTildeEscape.apply(Links.markdown(MathMarkdown.rewrite(profile)))).markdownTheme(.persona).readingContent().textSelection(.enabled)
                             .textLookupSurface("knowledge")
                             .padding(.vertical, Theme.Space.sm)
                     }
@@ -872,7 +927,7 @@ struct KnowledgeDetailView: View {
                 }
                 if let recent = d.recent, !recent.isEmpty {
                     Section {
-                        DisclosureGroup(isExpanded: $showRecent) {
+                        DisclosureSection(isExpanded: $showRecent) {
                             // A row an Inbox item holds opens that item (#15356).
                             KBRecentText(text: recent, pieces: opensInbox ? chatInbox?.pieces : nil, open: openInboxItem)
                         } label: {
@@ -946,6 +1001,25 @@ struct KnowledgeDetailView: View {
         }
         .task { await load() }
         .environment(\.knowledgeSettingsAPI, capturedAPI)
+        #if os(iOS)
+        .environment(\.recordingMediaAPI, recordingMediaAPI)
+        .sheet(item: $safariTarget) { target in ArtifactSafariSheet(url: target.url) }
+        .fullScreenCover(item: $viewingArtifact) { artifact in
+            if let recID = recordingUUID {
+                MeetingArtifactViewer(recording: recID, artifact: artifact, api: recordingMediaAPI)
+            }
+        }
+        .fullScreenCover(item: $viewingPhoto) { item in
+            if let recID = recordingUUID {
+                MeetingPhotoViewer(recording: recID, item: item, api: recordingMediaAPI)
+            }
+        }
+        .onDisappear { stopWatchingRecording() }
+        // Back in front: a switch made meanwhile on the web page or the Feishu card shows (the socket's hello does too).
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, let id = watchedAttendance { Task { await HubMeetingAttendance.shared.refresh(id) } }
+        }
+        #endif
         .refreshable { await load() }
     }
 
@@ -1029,9 +1103,11 @@ struct KnowledgeDetailView: View {
                     .accessibilityIdentifier("kb.moment")
             }
             if moments.count > Self.linksShown {
+                // Show All N / Show Less (3.10.1 `.all`, #23900).
                 Button { withAnimation(Theme.Motion.standard) { allMoments.toggle() } } label: {
-                    Text(allMoments ? String(localized: "Collapse") : String(localized: "All \(moments.count) [Knowledge View 7c7192]")).font(Theme.Font.secondaryMedium).lineLimit(1)
+                    DisclosureLabel(kind: .all(moments.count), open: allMoments)
                 }
+                .accessibilityValue(allMoments ? String(localized: "Expanded") : String(localized: "Collapsed [Readiness Card ee6046]"))
             }
         } header: { sectionHeader(String(localized: "Related \(KBMoments.feedName(moments))"), moments.count) }
     }
@@ -1092,8 +1168,9 @@ struct KnowledgeDetailView: View {
             }
             if matches.count > Self.matchesShown {
                 Button { withAnimation(Theme.Motion.standard) { allMatches.toggle() } } label: {
-                    Text(allMatches ? String(localized: "Collapse") : String(localized: "Show All \(matches.count) Matches")).font(Theme.Font.secondaryMedium).lineLimit(1)
+                    DisclosureLabel(kind: .all(matches.count), open: allMatches)
                 }
+                .accessibilityValue(allMatches ? String(localized: "Expanded") : String(localized: "Collapsed [Readiness Card ee6046]"))
             }
         } header: {
             HStack(spacing: Theme.Space.sm) {
@@ -1119,8 +1196,9 @@ struct KnowledgeDetailView: View {
             }
             if lines.count > Self.logShown {
                 Button { withAnimation(Theme.Motion.standard) { allLog.toggle() } } label: {
-                    Text(allLog ? String(localized: "Collapse") : String(localized: "Show All \(lines.count) Entries")).font(Theme.Font.secondaryMedium).lineLimit(1)
+                    DisclosureLabel(kind: .all(lines.count), open: allLog)
                 }
+                .accessibilityValue(allLog ? String(localized: "Expanded") : String(localized: "Collapsed [Readiness Card ee6046]"))
                 .listRowSeparator(.hidden)
             }
         } header: { sectionHeader(String(localized: "Timeline [Knowledge View f1241a]"), lines.count) }
@@ -1146,8 +1224,9 @@ struct KnowledgeDetailView: View {
                                 if open { openKinds.remove(k.rawValue) } else { openKinds.insert(k.rawValue) }
                             }
                         } label: {
-                            Text(open ? String(localized: "Collapse") : String(localized: "All \(group.count) [Knowledge View 1f585d]")).font(Theme.Font.secondaryMedium).lineLimit(1)
+                            DisclosureLabel(kind: .all(group.count), open: open)
                         }
+                        .accessibilityValue(open ? String(localized: "Expanded") : String(localized: "Collapsed [Readiness Card ee6046]"))
                     }
                 } header: { sectionHeader(String(localized: "Linked \(k.title)"), group.count) }
             }
@@ -1363,9 +1442,99 @@ struct KnowledgeDetailView: View {
         let name = Self.shown(entry, detail: response).name
         removedLinks = KBRemovedLink.rows(in: response.detail, name: name)
         chatInbox = KBChatInbox.Page(response)
+        if response.detail.kind == KBKind.recordings.rawValue {
+            let sentences = response.detail.recordingSentences
+            recordingSentences = sentences
+            recordingSummary = response.detail.minutes.map { RecordingMinutesCards.summary($0, sentences: sentences) }
+        } else {
+            recordingSentences = []
+            recordingSummary = nil
+        }
         detail = response
         error = nil
+        #if os(iOS)
+        startWatchingAttendance(response.detail)
+        #endif
     }
+
+    private var recordingUUID: UUID? {
+        guard entry.kind == KBKind.recordings.rawValue else { return nil }
+        return UUID(uuidString: entry.id)
+    }
+
+    /// Full-credential hub API for recording artifact and photo routes on this recording detail (omits
+    /// `X-Persona-Manager` while preserving the recording detail's exact hub config and credentials).
+    private var recordingMediaAPI: APIClient? {
+        capturedAPI?.manager(nil)
+    }
+
+    private func showsStructuredRecordingMinutes(_ detail: KBDetail) -> Bool {
+        #if os(iOS)
+        return detail.kind == KBKind.recordings.rawValue && recordingUUID != nil && recordingSummary != nil
+        #else
+        return false
+        #endif
+    }
+
+    #if os(iOS)
+    private func startWatchingRecording() {
+        guard let recID = recordingUUID else { return }
+        let mediaAPI = recordingMediaAPI
+        if watchedRecording != recID {
+            stopWatchingRecording()
+            watchedRecording = recID
+        }
+        MeetingArtifacts.shared.watch(recID, by: artifactWatchOwner, api: mediaAPI)
+        Task { _ = await MeetingPhotos.shared.refresh(recID, api: mediaAPI) }
+    }
+
+    private func stopWatchingRecording() {
+        if let recID = watchedAttendance {
+            watchedAttendance = nil
+            HubMeetingAttendance.shared.unwatch(recID, by: artifactWatchOwner)
+        }
+        guard let recID = watchedRecording else { return }
+        watchedRecording = nil
+        MeetingArtifacts.shared.unwatch(recID, by: artifactWatchOwner)
+    }
+
+    /// A meeting's Persona role is followed once its detail says it is one (Persona attends it, or it is a meeting),
+    /// unless the hub's recording module is off (#15214), which takes `GET …/live` with it.
+    private func startWatchingAttendance(_ detail: KBDetail) {
+        guard let recID = recordingUUID, watchedAttendance != recID, let meta = detail.recordingMeta,
+              meta.isMeeting || meta.attendance != nil, detail.paused?.isModuleOff != true else { return }
+        watchedAttendance = recID
+        HubMeetingAttendance.shared.watch(recID, by: artifactWatchOwner, api: recordingMediaAPI)
+    }
+
+    private func openArtifactURL(_ url: URL) {
+        if let target = ArtifactSafariTarget(url: url) { safariTarget = target }
+    }
+
+    private func jumpToArtifact(_ n: Int, proxy: ScrollViewProxy) {
+        withAnimation(reduceMotion ? nil : Theme.Motion.layout) {
+            proxy.scrollTo(RecordingArtifactAnchor.id(n), anchor: .center)
+        }
+        litArtifact = n
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            if litArtifact == n { withAnimation(Theme.Motion.standard) { litArtifact = nil } }
+        }
+    }
+
+    private func jumpToSentence(_ seconds: Double, proxy: ScrollViewProxy) {
+        guard let index = RecordingMinutes.sentenceIndex(at: seconds, in: recordingSentences) else { return }
+        let ids = RecordingDetailView.stableIDs(recordingSentences)
+        withAnimation(reduceMotion ? nil : Theme.Motion.layout) {
+            proxy.scrollTo(ids[index], anchor: .center)
+        }
+        litSentence = index
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            if litSentence == index { withAnimation(Theme.Motion.standard) { litSentence = nil } }
+        }
+    }
+    #endif
 
     /// Whether this phone opens Inbox items: not while the hub's navigation hides the Inbox page, where a link to one
     /// goes back to the start (`returnToStartIfHidden`).
@@ -1386,7 +1555,16 @@ struct KnowledgeDetailView: View {
 
     private func load() async {
         if capturedAPI == nil { capturedAPI = inheritedAPI ?? model.api?.currentAssistantSettings() }
+        #if DEBUG && os(iOS)
+        if let sample = RecordingSamples.readOnlyDetailIfAsked(entry: entry) {
+            showDetail(sample)
+            return
+        }
+        #endif
         guard let api = capturedAPI, changingLink == nil else { return }
+        #if os(iOS)
+        startWatchingRecording()
+        #endif
         let revision = relationshipRevision
         do {
             let response = try await api.kbDetail(entry.kind, id: entry.id, query: query)
@@ -1422,7 +1600,7 @@ struct KBMomentRow: View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
             HStack(spacing: Theme.Space.sm) {
                 Text(moment.author).font(Theme.Font.labelStrong).lineLimit(1)
-                if let at = moment.at { Text(Fmt.relative(at)).font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1) }
+                if let at = moment.at { Text(WhenText.text(of: at)).font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1) }
                 Spacer(minLength: 0)
                 if moment.comments > 0 {
                     HStack(spacing: Theme.Space.xxs) {
@@ -1486,7 +1664,7 @@ struct KBMomentView: View {
         do {
             let post = try await api.kbMoment(ref.id)
             if let f = post.post?.feed, !f.isEmpty { feed = f }
-            chunks = MarkdownChunks.split(Links.markdown(KBMomentView.dropTitle(post.markdown)), lines: 40)
+            chunks = MarkdownChunks.split(SingleTildeEscape.apply(Links.markdown(KBMomentView.dropTitle(post.markdown))), lines: 40)
             error = nil
         } catch {
             if let shown = error.shown { self.error = shown }

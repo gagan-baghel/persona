@@ -241,8 +241,11 @@ func Execute(state *State, scope Scope, method string, params json.RawMessage, n
 			items := make([]Item, 0, len(in.Operations))
 			for _, op := range in.Operations {
 				if op.Kind == "enqueue" || op.Kind == "ack" {
-					if !scope.Granted.Queues || op.Revision != nil {
+					if !scope.Granted.Queues {
 						return nil, ErrDenied
+					}
+					if op.Revision != nil {
+						return nil, ErrInvalid
 					}
 					var id string
 					if op.Kind == "enqueue" {
@@ -265,7 +268,7 @@ func Execute(state *State, scope Scope, method string, params json.RawMessage, n
 						if job.State != "leased" || job.Run != scope.Run || op.Lease == "" || job.Lease != op.Lease || job.LeaseUntil <= now.UnixMilli() {
 							return nil, ErrStale
 						}
-						job.State = "completed"
+						job.State, job.Lease, job.Run, job.LeaseUntil = "completed", "", "", 0
 						id = job.ID
 					}
 					items = append(items, Item{Key: op.Key, JobID: id})

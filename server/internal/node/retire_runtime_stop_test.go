@@ -110,28 +110,42 @@ func TestSessionStopExternalRuntimeSessions(t *testing.T) {
 	})
 
 	t.Run("auto_companion_pending_until_listed_then_absent_reports_not_running", func(t *testing.T) {
-		const sid = "opencode-ses_after_reboot"
-		n, _, _ := herdrNode(t)
-		n.autoCompanions = true
-		n.runtimes = newRuntimeRegistry()
+		for _, tc := range []struct {
+			rtID  string
+			agent string
+			name  string
+			sid   string
+		}{
+			{opencodeRuntimeID, opencodeAgent, "OpenCode", "opencode-ses_after_reboot"},
+			{kiroRuntimeID, "kiro", "Kiro", "kiro-0f1e2d3c-after-reboot"},
+		} {
+			t.Run(tc.rtID, func(t *testing.T) {
+				n, _, _ := herdrNode(t)
+				n.autoCompanions = true
+				n.runtimes = newRuntimeRegistry()
+				if !n.isManagedRuntimeLauncher(tc.rtID) {
+					t.Fatalf("isManagedRuntimeLauncher(%q) = false with built-in companions on", tc.rtID)
+				}
 
-		// Before opencode companion connects, fail closed with runtime_away.
-		_, err := request(t, n, "session.stop", map[string]any{"session_id": sid})
-		if code, _ := refusalOf(t, err); code != "runtime_away" {
-			t.Fatalf("unconnected autoCompanion got code=%q err=%v, want runtime_away", code, err)
-		}
+				// Before the built-in companion connects, fail closed with runtime_away.
+				_, err := request(t, n, "session.stop", map[string]any{"session_id": tc.sid})
+				if code, _ := refusalOf(t, err); code != "runtime_away" {
+					t.Fatalf("unconnected autoCompanion got code=%q err=%v, want runtime_away", code, err)
+				}
 
-		// Once opencode connects and pushes its initial list without sid, stop reports not running.
-		compSide, nodeSide := net.Pipe()
-		t.Cleanup(func() { _ = compSide.Close(); _ = nodeSide.Close() })
-		conn := n.runtimes.add(rpc.New("node", nodeSide))
-		conn.ready = true
-		conn.hello = runtimeHello{Runtime: opencodeRuntimeID, Agent: opencodeAgent, Name: "OpenCode"}
-		n.runtimes.setSessions(conn, nil)
+				// Once it connects and pushes its initial list without sid, stop reports not running.
+				compSide, nodeSide := net.Pipe()
+				t.Cleanup(func() { _ = compSide.Close(); _ = nodeSide.Close() })
+				conn := n.runtimes.add(rpc.New("node", nodeSide))
+				conn.ready = true
+				conn.hello = runtimeHello{Runtime: tc.rtID, Agent: tc.agent, Name: tc.name}
+				n.runtimes.setSessions(conn, nil)
 
-		res, err := request(t, n, "session.stop", map[string]any{"session_id": sid})
-		if err != nil || res["stopped"] != false {
-			t.Fatalf("absent opencode session after initial list = %v, %v; want stopped=false, err=nil", res, err)
+				res, err := request(t, n, "session.stop", map[string]any{"session_id": tc.sid})
+				if err != nil || res["stopped"] != false {
+					t.Fatalf("absent %s session after initial list = %v, %v; want stopped=false, err=nil", tc.rtID, res, err)
+				}
+			})
 		}
 	})
 

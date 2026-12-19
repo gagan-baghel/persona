@@ -145,7 +145,7 @@ describe("the workflow board with many cards and Agents", () => {
     setAgents(rows);
     expect(inLane("需要你", "c0")).toBe(true);
     expect(inLane("待验收", "c0")).toBe(false);
-    expect(inLane("工作中", "c1")).toBe(true);
+    expect(inLane("进行中", "c1")).toBe(true);
     expect(lane("待验收")?.querySelectorAll("article[data-card-id]").length ?? 0).toBe(0);
     expect(lane("空闲")?.querySelectorAll("article[data-card-id]").length).toBe(CARDS - 2);
     expect(host.textContent).toContain("打开会话");
@@ -205,7 +205,7 @@ describe("the workflow board with many cards and Agents", () => {
     expect(workInLane("待验收", "todo:accepted")).toBe(false);
     expect(workInLane("待验收", "todo:closed")).toBe(false);
     expect(laneBadge("需要你")).toBe("3");
-    expect(laneBadge("工作中")).toBe("2");
+    expect(laneBadge("进行中")).toBe("2");
     expect(laneBadge("待办")).toBe("1");
 
     rows[0] = { ...rows[0], state: "unread" };
@@ -243,6 +243,26 @@ describe("the workflow board with many cards and Agents", () => {
 
     openWork("todo:accepted-closed");
     expect(location.pathname + location.search).toBe("/todos?id=accepted-closed");
+  });
+
+  it("finds a projected to-do in auto view by the end of its full notes", async () => {
+    localStorage.setItem("persona.workspace-board.view", "auto");
+    const row = workTodo("release", { notes_preview: "Read the build output" });
+    const full = { ...row, notes: "Read the build output\n\nRemember the installer regression." };
+    const fullRead = "/api/v1/todos?closed_limit=50";
+    const fetch = vi.fn(async (url: string) => Response.json(url === fullRead
+      ? { todos: [full] } : answers[new URL(url, "http://hub").pathname] ?? {}));
+    answers["/api/v1/todos"] = { todos: [row] };
+    vi.stubGlobal("fetch", fetch);
+    await act(refresh);
+    act(() => root.render(<WorkspaceBoard />));
+    await flush();
+    expect(fetch.mock.calls.filter(([url]) => url === fullRead)).toHaveLength(0);
+    expect(host.querySelector('article[data-work-id="todo:release"]')).not.toBeNull();
+    type("installer regression");
+    await flush();
+    expect(fetch.mock.calls.filter(([url]) => url === fullRead)).toHaveLength(1);
+    expect(host.querySelector('article[data-work-id="todo:release"]')).not.toBeNull();
   });
 
   it("keeps only to-dos with an active Agent on the selected computer in the auto view", async () => {
@@ -288,4 +308,17 @@ describe("the workflow board with many cards and Agents", () => {
     expect(parent).not.toBeNull();
     expect(parent!.disabled).toBe(true);
   });
+  it("asks for bounded fresh inventory when the user clicks refresh", async () => {
+    await act(() => refresh());
+    act(() => root.render(<WorkspaceBoard />));
+    await flush();
+    const fetch = vi.mocked(globalThis.fetch);
+    fetch.mockClear();
+    const button = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("workspaceboard.refresh")}"]`)!;
+    expect(button).not.toBeNull();
+    await act(async () => button.click());
+    await flush();
+    expect(fetch.mock.calls.some(([url]) => new URL(String(url), "http://x").searchParams.get("fresh") === "1")).toBe(true);
+  });
+
 });

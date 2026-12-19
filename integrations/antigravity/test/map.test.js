@@ -3,19 +3,22 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
-import { MCP_SERVER_NAMES } from '../../runtime-sdk/lib/compat.js'
+import { CONTEXT_NAMES, MCP_SERVER_NAMES } from '../../runtime-sdk/lib/compat.js'
 import { page } from '../../runtime-sdk/index.js'
 import {
   agyModeToPersona,
   cleanAssistantText,
   cleanGenericOutput,
   cleanUserText,
+  hasExternalOutput,
+  lookupCachedItem,
   mapPermissionToolCall,
   mapToolCall,
   mapToolInput,
   mapToolName,
   personaModeToAgy,
   stepsToItems,
+  stepsToItemsAsync,
   toAgyId,
   toPersonaId,
   workspacePathOf,
@@ -72,6 +75,25 @@ describe('antigravity transcript and tool mapping', () => {
     assert.equal(cleanUserText(raw), 'Hello world')
   })
 
+  it('hides just the virtual editor pair in native requests, keeping typed context and attachments', () => {
+    const refs = '@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]'
+    const typed = ['forward', 'quote', 'message-source', 'compaction-recovery', 'context']
+      .map(kind => `<persona-context kind="${kind}">keep ${kind}</persona-context>`).join('\n')
+    const user = typed + '\nReview @[report.pdf] and @[/.persona-snapshot]'
+    for (const body of [refs + user, user + refs]) {
+      const raw = `<USER_REQUEST>\n${body}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n<persona-context>live</persona-context>\n</ADDITIONAL_METADATA>`
+      assert.equal(cleanUserText(raw), user)
+    }
+    const handoff = `<persona-context>Previous${refs}</persona-context>`
+    for (const legacyCompat of [false, true]) {
+      assert.equal(cleanUserText(`<USER_REQUEST>Fix /compact handling${refs}\n/compact</USER_REQUEST>`, { legacyCompat }), 'Fix /compact handling')
+      assert.equal(cleanUserText(`<USER_REQUEST>${handoff}${user}${refs}</USER_REQUEST>`, { legacyCompat }), user)
+    }
+    assert.equal(cleanUserText(`<USER_REQUEST>CheckContent of persona-context:///snapshot.txt:\n${handoff}${refs}</USER_REQUEST>`), 'Check')
+    assert.equal(cleanUserText(`<USER_REQUEST>Explain ${refs} here</USER_REQUEST>`), `Explain ${refs} here`)
+    assert.equal(cleanUserText('Example ' + refs), 'Example ' + refs)
+  })
+
   it('projects native context resources without hiding ordinary user labels', () => {
     const user = 'Please reply OK.\nKeep this second line.'
     const label = 'Content of persona-context:///snapshot.txt:\n'
@@ -106,6 +128,222 @@ describe('antigravity transcript and tool mapping', () => {
       assert.equal(items[0].role, 'user', name)
       assert.equal(steps[0].content, content, 'native content stays unchanged')
     }
+  })
+
+  it('strips zero-separator fused trailing snapshot resources in native USER_REQUEST exports while preserving literal labels', () => {
+    const label = 'Content of persona-context:///snapshot.txt:\n'
+    const context = '<persona-context>\nAttached context\n</persona-context>'
+    const recovery = '<persona-context kind="compaction-recovery" checkpoint="cp-1">\nEarlier work, summarized\n</persona-context>'
+    const nestedBlank = '<persona-context>\nHeader\n<persona-context kind="note">inner</persona-context>\n\nSnapshot detail\n</persona-context>'
+    const multiContext = [
+      '<persona-context>\n<snapshot>state</snapshot>\n</persona-context>',
+      '<persona-context>\n<persona-context kind="context" title="Interject" url="">\nRespond briefly.\n</persona-context>\n</persona-context>',
+    ].join('\n\n')
+    const attached = '<attached_images>\n/tmp/photo.png\n</attached_images>'
+    const refusedNotice = '[1 attached picture was incomplete or damaged and not sent; tell the user and go on without it]'
+    const wrap = (inner) => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>clock</ADDITIONAL_METADATA>`
+    const [canonicalCtx, legacyCtx] = CONTEXT_NAMES
+
+    const cases = [
+      ['fused ASCII punctuation', wrap(`Please reply OK.${label}${context}`), 'Please reply OK.'],
+      ['fused CJK text', wrap(`\u8bf7\u5e2e\u6211\u68c0\u67e5\u961f\u5217\u72b6\u6001${label}${context}`), '\u8bf7\u5e2e\u6211\u68c0\u67e5\u961f\u5217\u72b6\u6001'],
+      ['fused trailing space', wrap(`Please reply OK. ${label}${context}`), 'Please reply OK.'],
+      ['fused colon inside USER_REQUEST', wrap(`Example: ${label}${context}`), 'Example:'],
+      ['fused clipped trailing snapshot', wrap(`Check progress${label}<persona-context>\nStart\n<truncated 1800 bytes>\nEnd\n</persona-context>`), 'Check progress'],
+      ['fused nested snapshot with blank line and prose', wrap(`Check${label}${nestedBlank}`), 'Check'],
+      ['newline-separated nested snapshot with blank line and prose', wrap(`Check\n${label}${nestedBlank}`), 'Check'],
+      ['newline-separated nested snapshot before compaction recovery', wrap(`Check\n${label}${nestedBlank}\n\n${recovery}`), `Check\n\n${recovery}`],
+      ['newline-separated nested snapshot before independent quote keeps quote without leaking detail', wrap(`Check\n${label}${nestedBlank}\n\n<persona-context kind="quote">quoted</persona-context>`), 'Check\n\n<persona-context kind="quote">quoted</persona-context>'],
+      ['fused multi-block wrapped context', wrap(`status update?${label}${multiContext}`), 'status update?'],
+      ['fused snapshot after compaction recovery', wrap(`Check progress\n\n${recovery}${label}${context}`), `Check progress\n\n${recovery}`],
+      ['fused snapshot before compaction recovery', wrap(`Check progress${label}${context}\n\n${recovery}`), `Check progress\n\n${recovery}`],
+      ['fused snapshot before view errors with newline', wrap(`Check progress${label}${context}\n<persona-view-errors>bad</persona-view-errors>`), 'Check progress'],
+      ['fused snapshot before view errors without newline', wrap(`Check progress${label}${context}<persona-view-errors>bad</persona-view-errors>`), 'Check progress'],
+      ['fused snapshot before attached images', wrap(`Compare this${label}${context}${attached}`), `Compare this\n\n${attached}`],
+      ['fused snapshot before refused image notice', wrap(`Compare this${label}${context}${refusedNotice}`), `Compare this\n\n${refusedNotice}`],
+      ['fused snapshot before phantom compact with newline', wrap(`Fix /compact handling${label}${context}\n/compact`), 'Fix /compact handling'],
+      ['fused snapshot before phantom compact without newline', wrap(`Fix /compact handling${label}${context}/compact`), 'Fix /compact handling'],
+      ['fused snapshot containing /compact before phantom compact', wrap(`Check progress${label}<persona-context>\nFix /compact bug\n</persona-context>\n/compact`), 'Check progress'],
+      ['fused snapshot before attached images and phantom compact', wrap(`Fix /compact${label}${context}\n${attached}/compact`), `Fix /compact\n\n${attached}`],
+      ['fused snapshot before truncated tail and phantom compact with newline', wrap(`Check progress${label}${context}<truncated 123 bytes>\n/compact`), 'Check progress\n\n<truncated 123 bytes>'],
+      ['fused snapshot before truncated tail adjacent to phantom compact', wrap(`Check progress${label}${context}<truncated 123 bytes>/compact`), 'Check progress\n\n<truncated 123 bytes>'],
+      ['truncated marker directly adjacent to phantom compact', wrap('Check progress\n<truncated 123 bytes>/compact'), 'Check progress\n<truncated 123 bytes>'],
+      ['fused snapshot after genuine trailing /compact', wrap(`Please run this next\n/compact${label}${context}`), 'Please run this next\n/compact'],
+      ['fused snapshot after workflow command', wrap(`/boost fix the race\nkeep the body${label}${context}`), '/boost fix the race\nkeep the body'],
+      ['two successive fused trailing resources', wrap(`Check progress${label}${context}${label}${context}`), 'Check progress'],
+      // View-errors spanning and broken-envelope truncation guards.
+      ['two view-errors blocks with user prose between', wrap('<persona-view-errors>first</persona-view-errors>\nKeep this user prose\n<persona-view-errors>second</persona-view-errors>'), 'Keep this user prose'],
+      ['unclosed view-errors before user prose and trailing view-errors', wrap('<persona-view-errors>open\nKeep this user prose\n<persona-view-errors>second</persona-view-errors>'), '<persona-view-errors>open\nKeep this user prose'],
+      ['unclosed view-errors with inline second view-errors preserves prose', wrap('Explain\n<persona-view-errors>open\nKeep this user prose <persona-view-errors>second</persona-view-errors>'), 'Explain\n<persona-view-errors>open\nKeep this user prose'],
+      ['unclosed view-errors with mixed-case inner view-errors preserves prose', wrap('Explain\n<persona-view-errors>open\nKeep this user prose <PERSONA-VIEW-ERRORS>second</persona-view-errors>'), 'Explain\n<persona-view-errors>open\nKeep this user prose'],
+      ['unclosed view-errors with malformed inner view-errors preserves prose', wrap('Explain\n<persona-view-errors>open\nKeep <PERSONA-VIEW-ERRORS bad</persona-view-errors>'), 'Explain\n<persona-view-errors>open\nKeep <PERSONA-VIEW-ERRORS bad</persona-view-errors>'],
+      ['nested view-errors collapses cleanly', wrap('Explain\n<persona-view-errors><PERSONA-VIEW-ERRORS>nested</persona-view-errors></PERSONA-VIEW-ERRORS>'), 'Explain'],
+      ['fused snapshot before nested view-errors strips cleanly', wrap(`Check${label}${context}<persona-view-errors><persona-view-errors>nested</persona-view-errors></persona-view-errors>`), 'Check'],
+      ['fused snapshot before unclosed mixed-case view-errors preserves prose', wrap(`Check${label}${context}<persona-view-errors>open\nKeep prose <PERSONA-VIEW-ERRORS>second</persona-view-errors>`), 'CheckContent of persona-context:///snapshot.txt:\n<persona-view-errors>open\nKeep prose'],
+      ['view-errors closing tag with trailing whitespace before bracket', wrap('Explain\n<persona-view-errors>bad</persona-view-errors   >\n'), 'Explain'],
+      ['view-errors stripped before bare snapshot blocks', '<persona-view-errors><persona-context></persona-view-errors>keep</persona-context>', 'keep</persona-context>'],
+      ['truncation breaking outer closing tag stays conservative', wrap(`Check progress${label}<persona-context>\nStart\n<truncated 123 bytes>\n/compact`), `Check progress${label}<persona-context>\nStart\n<truncated 123 bytes>`],
+      // Safety boundaries that must keep literal/attributed content intact (both fused and newline-preceded).
+      ['leading attributed resource without user text before still strips', wrap(`${label}<persona-context kind="context">lead</persona-context>\nExplain`), 'Explain'],
+      ['fused attributed quote inside USER_REQUEST stays intact', wrap(`Explain ${label}<persona-context kind="quote">keep</persona-context>`), `Explain ${label}<persona-context kind="quote">keep</persona-context>`],
+      ['newline-preceded attributed quote inside USER_REQUEST stays intact', wrap(`Explain\n${label}<persona-context kind="quote">keep</persona-context>`), `Explain\n${label}<persona-context kind="quote">keep</persona-context>`],
+      ['newline-preceded quoted-message inside USER_REQUEST stays intact', wrap(`Explain\n${label}<persona-context kind="quoted-message">keep</persona-context>`), `Explain\n${label}<persona-context kind="quoted-message">keep</persona-context>`],
+      ['newline-preceded forward inside USER_REQUEST stays intact', wrap(`Explain\n${label}<persona-context kind="forward">keep</persona-context>`), `Explain\n${label}<persona-context kind="forward">keep</persona-context>`],
+      ['newline-preceded arbitrary attribute inside USER_REQUEST stays intact', wrap(`Explain\n${label}<persona-context url="u">keep</persona-context>`), `Explain\n${label}<persona-context url="u">keep</persona-context>`],
+      ['mismatched outer close tag on fused resource stays intact', wrap(`Explain ${label}<${canonicalCtx}>keep</${legacyCtx}>`), `Explain ${label}<${canonicalCtx}>keep</${legacyCtx}>`],
+      ['mismatched outer close tag on newline-preceded resource stays intact', wrap(`Explain\n${label}<${canonicalCtx}>keep</${legacyCtx}>`), `Explain\n${label}<${canonicalCtx}>keep</${legacyCtx}>`],
+      ['fused bare snapshot before attributed quote keeps label', wrap(`Explain ${label}${context}\n<persona-context kind="quote">keep</persona-context>`), 'Explain Content of persona-context:///snapshot.txt:\n<persona-context kind="quote">keep</persona-context>'],
+      ['literal fused label without context envelope', wrap(`Example: ${label}Keep this line`), `Example: ${label}Keep this line`],
+      ['incomplete fused envelope', wrap(`Example: ${label}<persona-context>unfinished`), `Example: ${label}<persona-context>unfinished`],
+      ['inline quoted label before user prose inside USER_REQUEST', wrap(`Example: ${label}${context}\n\nWhy did this leak?`), 'Example: Content of persona-context:///snapshot.txt:\nWhy did this leak?'],
+      ['inline quoted label before user prose plus real fused trailing snapshot', wrap(`Example: ${label}${context}\n\nWhy did this leak?${label}${context}`), 'Example: Content of persona-context:///snapshot.txt:\nWhy did this leak?'],
+      ['malformed fused URI', wrap(`Check progressContent of persona-context:// /snapshot.txt:\n${context}`), 'Check progressContent of persona-context:// /snapshot.txt:'],
+      ['other scheme fused', wrap(`Check progressContent of file:///snapshot.txt:\n${context}`), 'Check progressContent of file:///snapshot.txt:'],
+      ['similar scheme fused', wrap(`Check progressContent of persona-context-extra:///snapshot.txt:\n${context}`), 'Check progressContent of persona-context-extra:///snapshot.txt:'],
+      ['unwrapped inline quoted trailing label stays untouched', `Example: ${label}${context}`, 'Example: Content of persona-context:///snapshot.txt:'],
+      ['nested resource with outer trailing prose still preserves user paragraph', `Intro\n\n${label}<persona-context>\n<persona-context>generated</persona-context>\n\nUser paragraph\n</persona-context>\n\nMore prose`, 'Intro\n\nUser paragraph\n</persona-context>\n\nMore prose'],
+      // JS <-> Go parity edge cases (ASCII-only folding, uppercase truncated, ECMAScript whitespace).
+      ['unicode kelvin sign does not match ASCII kind attribute', wrap(`Check${label}${context}\n<persona-context \u212aind="quote">x</persona-context>`), 'Check\n\n<persona-context \u212aind="quote">x</persona-context>'],
+      ['unicode long-s does not match ASCII refused-image notice', wrap(`Check${label}${context}[1 attached picture\u017f was incomplete or damaged]`), 'CheckContent of persona-context:///snapshot.txt:\n[1 attached picture\u017f was incomplete or damaged]'],
+      ['uppercase truncated tail marker accepted in fused trailing tail', wrap(`Check${label}${context}<TRUNCATED 2 BYTES>`), 'Check\n\n<TRUNCATED 2 BYTES>'],
+      ['U+0085 NEL is not ECMAScript whitespace', '<persona-context>snap</persona-context>\u0085Keep', '\u0085Keep'],
+      ['U+0085 NEL inside tag open is not ECMAScript whitespace', 'A<persona-context\u0085>x</persona-context>B', 'A<persona-context\u0085>x</persona-context>B'],
+      ['NBSP inside bare context open tag strips cleanly', 'A<persona-context\u00a0>x</persona-context>B', 'AB'],
+      ['BOM-only line counts as blank in nested paragraph heuristic', `Intro\n\n${label}<persona-context>\n<persona-context>gen</persona-context>\n\ufeff\nUser paragraph\n</persona-context>\n\nMore prose`, 'Intro\n\n\ufeff\nUser paragraph\n</persona-context>\n\nMore prose'],
+      // Quote-aware view-errors and context tag scanning (P1-2 / P1-3).
+      ['quoted greater-than inside self-closing view-errors preserves following prose', "A<PERSONA-VIEW-ERRORS title='a>b'/>KEEP</persona-view-errors>B", "A<PERSONA-VIEW-ERRORS title='a>b'/>KEEP</persona-view-errors>B"],
+      ['quoted slash-greater-than inside open view-errors strips block', "A<persona-view-errors note='a/>b'>INTERNAL</persona-view-errors>B", 'AB'],
+      ['quoted greater-than before trailing quote kind preserves fused label', wrap(`Check${label}${context}\n<persona-context title='a > b' kind="quote">keep</persona-context>`), 'CheckContent of persona-context:///snapshot.txt:\n<persona-context title=\'a > b\' kind="quote">keep</persona-context>'],
+      ['quoted kind inside title does not masquerade as trailing quote', wrap(`Check${label}${context}\n<persona-context title='x kind="quote" > y'>meta</persona-context>`), 'Check\n\n<persona-context title=\'x kind="quote" > y\'>meta</persona-context>'],
+      ['quoted slash-greater-than inside attributed context tag keeps block whole', "<persona-context title='a/>b'>keep</persona-context>", "<persona-context title='a/>b'>keep</persona-context>"],
+      // #32955 typed.txt compaction-recovery + skill-instructions + virtual editor mentions parity.
+      ['typed.txt compaction-recovery newline-separated with virtual editor pair strips cleanly', wrap(`Check\nContent of persona-context:///typed.txt:\n${recovery}@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]`), 'Check'],
+      ['typed.txt compaction-recovery fused with virtual editor pair strips cleanly', wrap(`CheckContent of persona-context:///typed.txt:\n${recovery}@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]`), 'Check'],
+      ['typed.txt skill-instructions newline-separated with virtual editor pair strips cleanly', wrap('Check\nContent of persona-context:///typed.txt:\n<persona-context kind="skill-instructions">Use skill X</persona-context>@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]'), 'Check'],
+      ['typed.txt skill-instructions fused with virtual editor pair strips cleanly', wrap('CheckContent of persona-context:///typed.txt:\n<persona-context kind="skill-instructions">Use skill X</persona-context>@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]'), 'Check'],
+      ['typed.txt attributed quote stays intact', wrap(`Explain\nContent of persona-context:///typed.txt:\n<persona-context kind="quote">keep</persona-context>`), `Explain\nContent of persona-context:///typed.txt:\n<persona-context kind="quote">keep</persona-context>`],
+      ['typed.txt data-kind compaction-recovery quote stays intact', wrap(`Explain\nContent of persona-context:///typed.txt:\n<persona-context kind="quote" data-kind="compaction-recovery">keep</persona-context>`), `Explain\nContent of persona-context:///typed.txt:\n<persona-context kind="quote" data-kind="compaction-recovery">keep</persona-context>`],
+      ['two consecutive typed.txt resources with nested tag and blank-line paragraph in recovery strip without truncation', wrap('Check\nContent of persona-context:///typed.txt:\n<persona-context kind="compaction-recovery" checkpoint="cp-1">\nHeader\n<persona-context>inner</persona-context>\n\nPlain recovery paragraph\n</persona-context>\nContent of persona-context:///typed.txt:\n<persona-context kind="skill-instructions">Use skill X</persona-context>'), 'Check'],
+      ['two fused typed.txt resources with virtual editor pair strip cleanly', wrap('CheckContent of persona-context:///typed.txt:\n<persona-context kind="compaction-recovery" checkpoint="cp-1">Earlier</persona-context>Content of persona-context:///typed.txt:\n<persona-context kind="skill-instructions">Use skill X</persona-context>@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]'), 'Check'],
+      ['fused typed.txt before typed.txt attributed quote stays rejected', wrap('CheckContent of persona-context:///typed.txt:\n<persona-context kind="compaction-recovery">rec</persona-context>\nContent of persona-context:///typed.txt:\n<persona-context kind="quote">keep</persona-context>'), 'CheckContent of persona-context:///typed.txt:\n<persona-context kind="compaction-recovery">rec</persona-context>\nContent of persona-context:///typed.txt:\n<persona-context kind="quote">keep</persona-context>'],
+      ['fused bare snapshot before typed.txt attributed quote keeps quote intact', wrap(`Check${label}${context}\nContent of persona-context:///typed.txt:\n<persona-context kind="quote">keep</persona-context>`), 'CheckContent of persona-context:///snapshot.txt:\nContent of persona-context:///typed.txt:\n<persona-context kind="quote">keep</persona-context>'],
+      // #35311 ephemeral typed context inside ADDITIONAL_METADATA + virtual editor pair in USER_REQUEST.
+      ['virtual editor pair with ephemeral recovery/skill/context/lark in ADDITIONAL_METADATA cleans cleanly', `<USER_REQUEST>\nCheck@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n${recovery}\n<persona-context kind="skill-instructions">Use skill X</persona-context>\n<persona-context kind="context">bg</persona-context>\n<persona-context kind="lark">chat</persona-context>\n</ADDITIONAL_METADATA>`, 'Check'],
+      ['durable message-source in USER_REQUEST survives alongside virtual editor pair', '<USER_REQUEST>\n<persona-context kind="message-source" title="">\n{"kind":"supervision"}\n</persona-context>\nReview pending work@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n' + recovery + '\n</ADDITIONAL_METADATA>', '<persona-context kind="message-source" title="">\n{"kind":"supervision"}\n</persona-context>\nReview pending work'],
+    ]
+    for (const [name, content, expected] of cases) {
+      assert.equal(cleanUserText(content), expected, name)
+      const { items } = stepsToItems([{ step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content }])
+      assert.equal(items[0].text, expected, `stepsToItems: ${name}`)
+    }
+
+    // legacyCompat faithfully reproduces pre-fix cleaning for nested snapshots, fused snapshots, #32955 virtual editor refs, and <truncated>/compact (P2-2).
+    assert.equal(
+      cleanUserText(wrap(`Check\n${label}<persona-context>\n<persona-context>foo</persona-context>\n\nSnapshot detail\n</persona-context>`), { legacyCompat: true }),
+      'Check\n\nSnapshot detail\n</persona-context>',
+    )
+    assert.equal(
+      cleanUserText(wrap(`Check${label}${context}`), { legacyCompat: true }),
+      'CheckContent of persona-context:///snapshot.txt:',
+    )
+    assert.equal(
+      cleanUserText(wrap(`Check${label}${context}<truncated 100 bytes>/compact`), { legacyCompat: true }),
+      'CheckContent of persona-context:///snapshot.txt:\n<truncated 100 bytes>/compact',
+    )
+    assert.equal(
+      cleanUserText(wrap('Review @[report.pdf]@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]'), { legacyCompat: true }),
+      'Review @[report.pdf]',
+    )
+    assert.equal(
+      cleanUserText('Example @[/.persona-snapshot]@[/.persona-snapshot (editor contents)]', { legacyCompat: true }),
+      'Example @[/.persona-snapshot]@[/.persona-snapshot (editor contents)]',
+    )
+  })
+
+  it('strips repeated, nested, uppercase view-errors, and unclosed whitespace inputs in linear O(n) time', () => {
+    const label = 'Content of persona-context:///snapshot.txt:\n'
+    const context = '<persona-context>Attached context</persona-context>'
+    const wrap = (inner) => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>`
+
+    const n = 1600
+    const repeated = wrap(`Status${(label + context).repeat(n)}\nFollow-up`)
+    const t0 = performance.now()
+    const cleaned = cleanUserText(repeated)
+    assert.ok(cleaned.startsWith('StatusContent of persona-context:///snapshot.txt:'))
+    assert.ok(cleaned.endsWith('\nFollow-up'))
+    assert.ok(performance.now() - t0 < 400, 'expected linear-time parse for repeated resources')
+
+    const unclosed = wrap(`Status${(label + '<persona-context>').repeat(n)}unfinished`)
+    const t1 = performance.now()
+    assert.ok(cleanUserText(unclosed).endsWith('unfinished'))
+    assert.ok(performance.now() - t1 < 400, 'expected linear-time parse for repeated unclosed resources')
+
+    // Nested paragraph fallback must stay O(n log n) without quadratic slice/split per resource.
+    const nestedFallback = (`X\n${label}<persona-context><persona-context>X</persona-context>\n\nkeep\n`).repeat(n) + '</persona-context>'.repeat(n) + '\nend'
+    const t2 = performance.now()
+    assert.ok(cleanUserText(nestedFallback).endsWith('\nend'))
+    assert.ok(performance.now() - t2 < 400, 'expected linear-time parse for nested paragraph fallback')
+
+    // Consecutive uppercase trailing <PERSONA-VIEW-ERRORS> blocks strip in a single linear pass.
+    const manyViewErrors = 'Explain' + '\n<PERSONA-VIEW-ERRORS>bad</PERSONA-VIEW-ERRORS>'.repeat(n)
+    const t3 = performance.now()
+    assert.equal(cleanUserText(manyViewErrors), 'Explain')
+    assert.ok(performance.now() - t3 < 400, 'expected linear-time parse for consecutive uppercase view-errors')
+
+    // Deeply nested <persona-view-errors> pairs must strip in a single O(n) stack pass.
+    for (const depth of [400, 800, 1600, 3200]) {
+      const nestedViewErrors = 'Explain\n' + '<persona-view-errors>'.repeat(depth) + 'a' + '</persona-view-errors>'.repeat(depth)
+      const tn = performance.now()
+      assert.equal(cleanUserText(nestedViewErrors), 'Explain')
+      assert.ok(performance.now() - tn < 400, `expected linear-time parse for nested view-errors depth=${depth}`)
+    }
+
+    // Unclosed tag with long whitespace and pathological unclosed quotes must not backtrack quadratically.
+    const longSpace = '<persona-context' + ' '.repeat(n * 20)
+    const t4 = performance.now()
+    assert.equal(cleanUserText(longSpace), '<persona-context')
+    assert.ok(performance.now() - t4 < 400, 'expected linear-time parse for unclosed tag with long whitespace')
+
+    const unclosedQuotedVE = "<persona-view-errors a='".repeat(n) + "'"
+    const t5 = performance.now()
+    assert.equal(cleanUserText(unclosedQuotedVE), unclosedQuotedVE)
+    assert.ok(performance.now() - t5 < 400, 'expected linear-time parse for unclosed quoted view-errors')
+
+    // Outer cleanup (USER_REQUEST extraction, trailing CRLF trim, phantom /compact tail) must stay linear at n=16000 (P2-4).
+    for (const size of [2000, 4000, 8000, 16000]) {
+      const nlFused = wrap('X' + '\n'.repeat(size) + 'Y' + label + context)
+      const tNl = performance.now()
+      assert.equal(cleanUserText(nlFused), 'X' + '\n'.repeat(size) + 'Y')
+      assert.ok(performance.now() - tNl < 200, `expected linear-time parse for newline-fused size=${size}`)
+
+      const compactQ = wrap('Check /compact' + 'q'.repeat(size) + ' /compact')
+      const tCq = performance.now()
+      assert.equal(cleanUserText(compactQ), 'Check /compact' + 'q'.repeat(size) + ' /compact')
+      assert.ok(performance.now() - tCq < 200, `expected linear-time parse for compact-q size=${size}`)
+    }
+
+    // Consecutive leading closing tags must be consumed in one linear pass (P2-3).
+    const [, legacyCtx] = CONTEXT_NAMES
+    const mixedClosePrefix = `</persona-context>\n</${legacyCtx}>\n`
+    assert.equal(cleanUserText(wrap(mixedClosePrefix + 'Check')), 'Check')
+    const manyLeadingCloses = wrap('</persona-context>\n'.repeat(1600) + 'Check')
+    const tLc = performance.now()
+    assert.equal(cleanUserText(manyLeadingCloses), 'Check')
+    assert.ok(performance.now() - tLc < 200, 'expected linear-time parse for 1600 leading closing tags')
+
+    // legacyCompat reproduces HEAD^ non-quote-aware tag tokenization while preserving nested bare blocks (P2-2).
+    const quotedSlashGt = 'Check\n<persona-context kind="quote" title="a/>b">keep <persona-context>literal</persona-context></persona-context>'
+    assert.equal(cleanUserText(quotedSlashGt), quotedSlashGt)
+    assert.equal(
+      cleanUserText(quotedSlashGt, { legacyCompat: true }),
+      'Check\n<persona-context kind="quote" title="a/>b">keep </persona-context>',
+    )
+    const quotedGt = 'Check\n<persona-context kind="quote" title="a>b">keep <persona-context>literal</persona-context></persona-context>'
+    assert.equal(cleanUserText(quotedGt, { legacyCompat: true }), quotedGt)
+    assert.equal(
+      cleanUserText('<persona-context>outer <persona-context>inner</persona-context> tail</persona-context>Check', { legacyCompat: true }),
+      'Check',
+    )
   })
 
   it('maps tool names and inputs to Persona conventions', () => {
@@ -154,6 +392,38 @@ describe('antigravity transcript and tool mapping', () => {
     assert.equal(mapToolName('mcp_github_create_issue'), 'mcp_github_create_issue')
     assert.equal(mapToolName('mcp__github__create_issue'), 'mcp__github__create_issue')
     assert.equal(mapToolName('mcp_persona_other_notify_user'), 'mcp__persona__other_notify_user')
+    assert.equal(mapToolName('mcp(persona/lark_messages)'), 'mcp__persona__lark_messages')
+    assert.equal(mapToolName('Run mcp(persona/todo_get)'), 'mcp__persona__todo_get')
+    assert.equal(mapToolName('mcp(persona_19d68ad7/lark_messages)'), 'mcp__persona__lark_messages')
+    assert.equal(mapToolName('Run mcp(persona_0123456789abcdef/todo_get)'), 'mcp__persona__todo_get')
+    assert.deepEqual(
+      mapToolCall('mcp(persona/persona_call)', {
+        name: 'inbox_suggest',
+        arguments: { kind: 'reply', text: 'Looks good' },
+      }),
+      {
+        toolName: 'mcp__persona__inbox_suggest',
+        toolInput: { kind: 'reply', text: 'Looks good' },
+      },
+    )
+    assert.deepEqual(
+      mapToolCall('mcp(persona_19d68ad7/persona_call)', {
+        name: 'inbox_suggest',
+        arguments: { kind: 'reply', text: 'Aliased' },
+      }),
+      {
+        toolName: 'mcp__persona__inbox_suggest',
+        toolInput: { kind: 'reply', text: 'Aliased' },
+      },
+    )
+    assert.equal(mapToolName('mcp(persona-evil/exec)'), 'mcp(persona-evil/exec)')
+    assert.equal(mapToolName('mcp(persona2/read)'), 'mcp(persona2/read)')
+    assert.equal(mapToolName('mcp(persona_1234567/read)'), 'mcp(persona_1234567/read)')
+    assert.equal(mapToolName('mcp(persona_0123456789abcdef0/read)'), 'mcp(persona_0123456789abcdef0/read)')
+    assert.equal(mapToolName('mcp(persona_zzzzzzzz/read)'), 'mcp(persona_zzzzzzzz/read)')
+    assert.equal(mapToolName('mcp(persona_a2a/read)'), 'mcp(persona_a2a/read)')
+    assert.equal(mapToolName('mcp(external_im/send)'), 'mcp(external_im/send)')
+    assert.equal(mapToolName('mcp(evil/persona)'), 'mcp(evil/persona)')
 
     const { items } = stepsToItems([
       {
@@ -683,6 +953,110 @@ describe('antigravity transcript and tool mapping', () => {
     assert.equal(lastText, 'Opened [notes.md](/work/notes.md#L12) and ![img](/work/img.png).')
   })
 
+  it('strips standalone Swarm TUI open_board hints while protecting fenced code, inline prose, and streaming chunks', () => {
+    const HINT = 'Run /swarm board (default shortcut alt+s) to open the live board.'
+    const cases = [
+      ['trailing blank line + standalone hint', `Started a 5-worker read-only Swarm.\n\n${HINT}`, 'Started a 5-worker read-only Swarm.'],
+      ['single newline + standalone hint', `Summary.\n${HINT}`, 'Summary.'],
+      ['multiple blank lines + trailing spaces/tabs + CRLF', `Line 1\r\nLine 2\r\n\r\n  \t${HINT}\t  \r\n\r\n`, 'Line 1\r\nLine 2'],
+      ['whitespace-only blank line before hint', `Summary.\n   \n${HINT}\n`, 'Summary.'],
+      ['standalone hint at start removes leading blank lines', `${HINT}\n\nHello world.`, 'Hello world.'],
+      ['standalone hint between paragraphs collapses extra blank line', `Para 1.\n\n${HINT}\n\nPara 2.`, 'Para 1.\n\nPara 2.'],
+      ['standalone hint between paragraphs with CRLF', `Para 1.\r\n\r\n${HINT}\r\n\r\nPara 2.`, 'Para 1.\r\n\r\nPara 2.'],
+      ['standalone hint between adjacent lines keeps adjacency', `Para 1.\n${HINT}\nPara 2.`, 'Para 1.\nPara 2.'],
+      ['duplicate standalone hints at end', `Done.\n\n${HINT}\n\n${HINT}\n`, 'Done.'],
+      ['hint-only reply becomes empty', `  \n  ${HINT}  \r\n`, ''],
+      ['4-space/tab indented standalone hint stripped', `Done.\n\n    ${HINT}`, 'Done.'],
+      ['tab indented standalone hint stripped', `Done.\n\n\t${HINT}\t`, 'Done.'],
+      ['combined with file:// link rewrite', `See [notes.md](file:///work/notes.md).\n\n${HINT}`, 'See [notes.md](/work/notes.md).'],
+      ['backtick fenced code block protected', `Example:\n\n\`\`\`sh\n${HINT}\n\`\`\``, `Example:\n\n\`\`\`sh\n${HINT}\n\`\`\``],
+      ['tilde fenced code block protected', `Example:\n\n~~~text\n${HINT}\n~~~`, `Example:\n\n~~~text\n${HINT}\n~~~`],
+      ['4-backtick outer fence with nested 3-backtick fence protected', `\`\`\`\`md\n\`\`\`\n\`\`\`\n${HINT}\n\`\`\`\``, `\`\`\`\`md\n\`\`\`\n\`\`\`\n${HINT}\n\`\`\`\``],
+      ['blockquote fenced code block protected', `> \`\`\`\n> ${HINT}\n> \`\`\``, `> \`\`\`\n> ${HINT}\n> \`\`\``],
+      ['fenced code block protected while trailing standalone hint outside fence is stripped', `\`\`\`sh\n${HINT}\n\`\`\`\n\n~~~\n${HINT}\n~~~\n\n${HINT}`, `\`\`\`sh\n${HINT}\n\`\`\`\n\n~~~\n${HINT}\n~~~`],
+      ['indented code block continuation protected while hint after exit is stripped', `Example:\n\n    # CLI usage\n    ${HINT}\n\n${HINT}`, `Example:\n\n    # CLI usage\n    ${HINT}`],
+      ['inline prose quote protected', `You can run "${HINT}" in CLI`, `You can run "${HINT}" in CLI`],
+      ['inline code span protected', `Use \`${HINT}\` in terminal.`, `Use \`${HINT}\` in terminal.`],
+      ['blockquote line protected', `> ${HINT}`, `> ${HINT}`],
+      ['list item line protected', `- ${HINT}`, `- ${HINT}`],
+      ['trailing text on same line protected', `${HINT} (TUI shortcut)`, `${HINT} (TUI shortcut)`],
+      ['prefix text on same line protected', `Tip: ${HINT}`, `Tip: ${HINT}`],
+      ['ordinary text trailing blank lines untouched when no hint present', 'Hello world.\n\n', 'Hello world.\n\n'],
+      ['file:// rewrite without hint preserves trailing blank lines', '[notes](file:///work/notes.md)\n\n', '[notes](/work/notes.md)\n\n'],
+    ]
+    for (const [name, input, expected] of cases) {
+      assert.equal(cleanAssistantText(input), expected, name)
+    }
+
+    // Streaming chunk-boundary holdback: never leaks any partial hint while keeping zero latency for normal prose.
+    for (const full of [
+      `Done.\n\n${HINT}`,
+      `Done.\r\n\r\n  ${HINT}  \r\n`,
+    ]) {
+      let acc = ''
+      for (const ch of full) {
+        acc += ch
+        const cleaned = cleanAssistantText(acc, true)
+        assert.ok(!cleaned.includes('Run /swarm'), `stream leaked partial hint at ${JSON.stringify(acc)} -> ${JSON.stringify(cleaned)}`)
+        assert.ok(!cleaned.includes('/swarm board'), `stream leaked board cmd at ${JSON.stringify(acc)}`)
+        if (acc === 'D') assert.equal(cleaned, 'D', 'first token latency preserved')
+        if (acc === 'Done.') assert.equal(cleaned, 'Done.', 'body preserved immediately')
+      }
+      assert.equal(cleanAssistantText(acc, true), 'Done.')
+      assert.equal(cleanAssistantText(acc, false), 'Done.')
+    }
+
+    // Streaming prefix that later diverges from the hint flushes intact immediately.
+    assert.equal(cleanAssistantText('Done.\n\nRun /swarm ', true), 'Done.')
+    assert.equal(cleanAssistantText('Done.\n\nRun /swarm status to inspect.', true), 'Done.\n\nRun /swarm status to inspect.')
+    // Streaming full hint followed by inline prose on the same line flushes intact once prose arrives.
+    assert.equal(cleanAssistantText(`Done.\n\n${HINT}`, true), 'Done.')
+    assert.equal(cleanAssistantText(`Done.\n\n${HINT} is the TUI command.`, true), `Done.\n\n${HINT} is the TUI command.`)
+    // Partial prefix inside an unclosed fenced code block is never held back during streaming.
+    assert.equal(cleanAssistantText('```sh\nRun /swarm ', true), '```sh\nRun /swarm ')
+    // Non-hint partial reply is preserved when finalized (streaming=false).
+    assert.equal(cleanAssistantText('Run', true), '')
+    assert.equal(cleanAssistantText('Run', false), 'Run')
+
+    // Cold history mapping (full + summaryOnly): strips from PLANNER_RESPONSE only, guards empty reply, keeps tool/user/thinking intact.
+    const steps = [
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: HINT },
+      {
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        thinking: HINT,
+        content: `Workers ready, see [report.md](file:///work/report.md).\n\n\`\`\`\n${HINT}\n\`\`\`\n\n${HINT}`,
+        tool_calls: [{ name: 'swarm', args: { action: 'add' } }],
+      },
+      {
+        step_index: 2,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'DONE',
+        content: `{"status":"added","open_board":"${HINT}"}`,
+      },
+      {
+        step_index: 3,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        content: `  ${HINT}  `,
+      },
+    ]
+    const mapped = stepsToItems(steps)
+    const summary = stepsToItems(steps, { summaryOnly: true })
+    const expectedReply = `Workers ready, see [report.md](/work/report.md).\n\n\`\`\`\n${HINT}\n\`\`\``
+    assert.equal(mapped.items[0].text, HINT, 'user input untouched')
+    assert.equal(mapped.items[1].text, HINT, 'thinking untouched')
+    assert.equal(mapped.items[2].text, expectedReply, 'assistant reply cleaned while preserving fenced code & file link')
+    assert.equal(mapped.items[4].text, `{"status":"added","open_board":"${HINT}"}`, 'GENERIC tool result untouched')
+    assert.equal(mapped.items.filter((it) => it.role === 'assistant' && it.kind === 'text').length, 1, 'hint-only step emits no empty text bubble')
+    assert.equal(mapped.lastText, summary.lastText, 'full and summaryOnly lastText stay identical')
+    assert.ok(mapped.lastText.startsWith('Workers ready, see [report.md](/work/report.md).'), 'hint-only later step does not clobber lastText')
+  })
+
   it('maps modes between Persona and Antigravity ACP', () => {
     assert.equal(personaModeToAgy('plan'), 'plan')
     assert.equal(personaModeToAgy('acceptEdits'), 'accept-edits')
@@ -863,14 +1237,39 @@ describe('antigravity transcript and tool mapping', () => {
     const cpMapped = stepsToItems(withCheckpoint, { turnEnded: true })
     assert.deepEqual(cpMapped.items.map((it) => [it.seq, it.kind]), [[1, 'text'], [2, 'text'], [2, 'turn_duration'], [3, 'notice']])
 
-    // Open tool calls, tool results, and errors never emit turn_duration even with turnEnded: true.
+    // Open tool calls and tool results never emit turn_duration even with turnEnded: true.
     for (const openSteps of [
       [turn1[0], { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: at, content: 'Running', tool_calls: [{ name: 'run_command', args: {} }] }],
       [turn1[0], { step_index: 1, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: at, content: 'Output' }],
-      [turn1[0], { step_index: 1, source: 'MODEL', type: 'ERROR_MESSAGE', status: 'DONE', created_at: at, content: 'Boom' }],
     ]) {
       assert.equal(stepsToItems(openSteps, { turnEnded: true }).items.some((it) => it.kind === 'turn_duration'), false)
     }
+
+    // Error-ended turns emit agy_turn_end when turnEnded: true (and omit it while turnEnded is unset/false).
+    const errTurn = [turn1[0], { step_index: 1, source: 'MODEL', type: 'ERROR_MESSAGE', status: 'DONE', created_at: at, content: 'Boom' }]
+    assert.equal(stepsToItems(errTurn).items.some((it) => it.kind === 'turn_duration'), false)
+    const errEnded = stepsToItems(errTurn, { turnEnded: true })
+    assert.equal(errEnded.items.at(-1).kind, 'turn_duration')
+    assert.equal(errEnded.items.at(-1).turn_duration.source, 'agy_turn_end')
+    assert.equal(errEnded.turnError?.turn_error, 'Boom')
+
+    // Stream interruption after partial assistant text still emits the native "已中断" notice.
+    const interruptedAfterText = stepsToItems([
+      turn1[0],
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: at, content: 'Half done' },
+      { step_index: 2, source: 'MODEL', type: 'ERROR_MESSAGE', status: 'DONE', created_at: at, content: 'The stream was interrupted.' },
+    ], { turnEnded: true })
+    assert.equal(interruptedAfterText.items.at(-1).kind, 'notice')
+    assert.equal(interruptedAfterText.items.at(-1).text, '已中断')
+
+    // Cancelled tool or planner step emits "已中断" when turnEnded: true.
+    const cancelledTool = stepsToItems([
+      turn1[0],
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: at, content: 'Run', tool_calls: [{ name: 'run_command', args: {} }] },
+      { step_index: 2, source: 'MODEL', type: 'RUN_COMMAND', status: 'CORTEX_STEP_STATUS_CANCELLED', created_at: at, content: '' },
+    ], { turnEnded: true })
+    assert.equal(cancelledTool.items.at(-1).kind, 'notice')
+    assert.equal(cancelledTool.items.at(-1).text, '已中断')
 
     // Starting turn 2 keeps turn 1's turn_duration stable while turn 2 stays open until turnEnded: true.
     const turn2Open = [
@@ -914,7 +1313,8 @@ describe('antigravity transcript and tool mapping', () => {
     })
     assert.equal(multi.toolName, 'MultiEdit')
     assert.equal(multi.toolInput.file_path, '/tmp/work/app.go')
-    assert.deepEqual(multi.toolInput.ReplacementChunks, [{ TargetContent: 'a', ReplacementContent: 'b' }])
+    assert.deepEqual(multi.toolInput.edits, [{ old_string: 'a', new_string: 'b' }])
+    assert.equal(multi.toolInput.ReplacementChunks, undefined)
 
     const multiTitle = mapPermissionToolCall({
       name: 'multi_replace_file_content',
@@ -956,6 +1356,743 @@ describe('antigravity transcript and tool mapping', () => {
     assert.equal(
       workspacePathOf({ WorkspaceURIs: [undefined, 'file://attacker.example/secret', 'file:////evil.example/share', 'file:///workspace/ok'] }, '/fallback'),
       '/workspace/ok',
+    )
+  })
+
+  it('recovers external output.txt without truncated_fields on full lookup and reports full_size on pages', () => {
+    const brainDir = mkdtempSync(join(tmpdir(), 'agy-ext-output-'))
+    try {
+      const output = join(brainDir, '.system_generated', 'steps', '2', 'output.txt')
+      mkdirSync(dirname(output), { recursive: true })
+      const body = 'COMPLETE_OUTPUT_' + 'z'.repeat(12000)
+      const fullContent = `Created At: 2026-12-03T11:39:21+08:00\nCompleted At: 2026-12-03T11:39:24+08:00\nCommand exited with code 0.\n\nCommand output:\n${body}`
+      writeFileSync(output, fullContent)
+      const previewNotice =
+        'Created At: 2026-12-03T11:39:21+08:00\nCompleted At: 2026-12-03T11:39:24+08:00\n' +
+        `The tool's output was truncated due to being too long. You can find the full output in a file at file://${output}.\n\nHere is a short preview.`
+      const steps = [
+        { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: '2026-12-03T11:39:00Z', content: 'run search' },
+        { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-03T11:39:01Z', tool_calls: [{ name: 'run_command', args: { CommandLine: 'rg x' } }] },
+        { step_index: 2, type: 'GENERIC', status: 'DONE', created_at: '2026-12-03T11:39:21Z', content: previewNotice },
+      ]
+      assert.equal(hasExternalOutput(steps[2]), true)
+      const paged = stepsToItems(steps, { brainDir, full: false, cacheKey: `k:${brainDir}`, cacheSlot: `s:${brainDir}` })
+      const toolResult = paged.items.find((it) => it.kind === 'tool_result')
+      assert.equal(toolResult.full_size, Buffer.byteLength(fullContent))
+      assert.equal(lookupCachedItem(`k:${brainDir}`, steps, toolResult.id, steps.length, true), null)
+
+      const hydrated = stepsToItems(steps, { brainDir, full: true, targetItemId: toolResult.id })
+      assert.equal(hydrated.items.length, 1)
+      assert.equal(hydrated.items[0].full_size, undefined)
+      assert.ok(hydrated.items[0].text.includes(body))
+      assert.ok(!hydrated.items[0].text.includes("You can find the full output"))
+    } finally {
+      rmSync(brainDir, { recursive: true, force: true })
+    }
+  })
+
+  it('targeted turn_duration lookup matches full mapping for media-only, mixed-media, empty, compact, and text USER_INPUT turns', async () => {
+    const at = '2026-12-03T12:00:00Z'
+    const cases = [
+      {
+        name: 'media-only user turn with includeMedia: true',
+        includeMedia: true,
+        userStep: {
+          step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: at, content: '',
+          media: [{ mime_type: 'image/png', uri: 'file:///work/a.png' }],
+        },
+        wantSuffix: '#media0',
+      },
+      {
+        name: 'non-image entry before image entry with includeMedia: true',
+        includeMedia: true,
+        userStep: {
+          step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: at, content: '',
+          media: [
+            { mime_type: 'application/pdf', uri: 'file:///work/doc.pdf' },
+            { mime_type: 'image/png', uri: 'file:///work/b.png' },
+          ],
+        },
+        wantSuffix: '#media1',
+      },
+      {
+        name: 'media-only user turn with includeMedia: false omits user_item_id',
+        includeMedia: false,
+        userStep: {
+          step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: at, content: '',
+          media: [{ mime_type: 'image/png', uri: 'file:///work/a.png' }],
+        },
+        wantSuffix: undefined,
+      },
+      {
+        name: 'empty user turn with includeMedia: true omits user_item_id',
+        includeMedia: true,
+        userStep: { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: at, content: '   ' },
+        wantSuffix: undefined,
+      },
+      {
+        name: 'compact command omits user_item_id',
+        includeMedia: true,
+        userStep: { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: at, content: '/compact' },
+        wantSuffix: undefined,
+      },
+      {
+        name: 'text + media user turn uses #0',
+        includeMedia: true,
+        userStep: {
+          step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: at, content: 'Inspect this image',
+          media: [{ mime_type: 'image/png', uri: 'file:///work/a.png' }],
+        },
+        wantSuffix: '#0',
+      },
+    ]
+
+    for (const tc of cases) {
+      const steps = [
+        tc.userStep,
+        { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: at, content: 'Done.' },
+      ]
+      const full = stepsToItems(steps, { turnEnded: true, includeMedia: tc.includeMedia })
+      const fullTd = full.items.find((it) => it.kind === 'turn_duration')
+      const openingUser = full.items.find((it) => it.role === 'user')
+      assert.ok(fullTd, `${tc.name}: full mapping must emit turn_duration`)
+      assert.equal(fullTd.turn_duration.user_item_id, openingUser?.id, `${tc.name}: full user_item_id matches opening user item`)
+      if (tc.wantSuffix) {
+        assert.ok(fullTd.turn_duration.user_item_id?.endsWith(tc.wantSuffix), `${tc.name}: expected suffix ${tc.wantSuffix}, got ${fullTd.turn_duration.user_item_id}`)
+      } else {
+        assert.equal(fullTd.turn_duration.user_item_id, undefined, `${tc.name}: expected no user_item_id`)
+      }
+
+      // Trailing turn_duration lookup (hit at finish())
+      const targeted = stepsToItems(steps, { turnEnded: true, includeMedia: tc.includeMedia, targetItemId: fullTd.id })
+      assert.deepEqual(targeted.items, [fullTd], `${tc.name}: targeted sync lookup must match full`)
+      const targetedAsync = await stepsToItemsAsync(steps, { turnEnded: true, includeMedia: tc.includeMedia, targetItemId: fullTd.id })
+      assert.deepEqual(targetedAsync.items, [fullTd], `${tc.name}: targeted async lookup must match full`)
+
+      // Mid-transcript turn_duration lookup (hit when next USER_INPUT closes the prior turn)
+      const withTurn2 = [
+        ...steps,
+        { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: at, content: 'Next' },
+      ]
+      const targetedMid = stepsToItems(withTurn2, { turnEnded: false, includeMedia: tc.includeMedia, targetItemId: fullTd.id })
+      assert.deepEqual(targetedMid.items, [fullTd], `${tc.name}: mid-transcript targeted lookup must match full`)
+    }
+  })
+
+  it('marks steered mid-turn USER_INPUT as queued, preserves opening turn_duration user_item_id, and leaves unsteered turns unmarked', async () => {
+    const at = '2026-12-05T14:00:00Z'
+    const steps = [
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: at, content: 'Start task' },
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: at, content: 'Partial answer before steer' },
+      { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', steered: true, status: 'DONE', created_at: at, content: 'Check tests too', client_msg_id: 'cmsg-steer-1' },
+      { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: at, content: 'All done.' },
+      // Unsteered turn 2 after an empty turn 2's reply -> turn 3 must never be marked queued.
+      { step_index: 4, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: at, content: 'Second turn empty' },
+      { step_index: 5, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: at, content: '', tool_calls: [{ name: 'run_command', args: { CommandLine: 'ls' } }] },
+      { step_index: 6, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: at, content: 'Third turn' },
+      { step_index: 7, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: at, content: 'Third answer.' },
+    ]
+
+    // 1. Live step.steered === true
+    const full = stepsToItems(steps, { turnEnded: true })
+    const users = full.items.filter((it) => it.role === 'user')
+    assert.deepEqual(users.map((u) => [u.text, u.queued === true]), [
+      ['Start task', false],
+      ['Check tests too', true],
+      ['Second turn empty', false],
+      ['Third turn', false],
+    ])
+    const tds = full.items.filter((it) => it.kind === 'turn_duration')
+    assert.equal(tds.length, 2, 'steered input must not split Turn 1 into a separate turn_duration')
+    assert.equal(tds[0].turn_duration.user_item_id, users[0].id, 'Turn 1 turn_duration stays anchored to opening USER_INPUT')
+    assert.equal(tds[1].turn_duration.user_item_id, users[3].id, 'Turn 3 turn_duration anchored to Turn 3 opening USER_INPUT')
+
+    // Targeted lookup on the pre-steer reply's line must NOT emit a premature turn_duration,
+    // while Turn 1's final turn_duration resolves with user_item_id = users[0].id.
+    const preSteerReply = full.items.find((it) => it.role === 'assistant' && it.text === 'Partial answer before steer')
+    const preSteerLine = preSteerReply.id.slice(0, preSteerReply.id.indexOf('#'))
+    const noPremature = stepsToItems(steps, { turnEnded: true, targetItemId: `${preSteerLine}#turn_duration` })
+    assert.deepEqual(noPremature.items, [])
+    const targetedFinal = await stepsToItemsAsync(steps, { turnEnded: true, targetItemId: tds[0].id })
+    assert.deepEqual(targetedFinal.items, [tds[0]])
+
+    // 2. Persisted trajectory steps without step.steered rely on isSteeredInput + ordinal across summaryOnly prefix chunks.
+    const persisted = steps.map(({ steered: _drop, ...rest }) => rest)
+    const isSteeredInput = (_idx, _text, ordinal, msgId) => msgId === 'cmsg-steer-1' || ordinal === 2
+    const prefixSummary = stepsToItems(persisted.slice(0, 2), { summaryOnly: true, isSteeredInput })
+    assert.equal(prefixSummary.summaryState.userOrdinal, 1)
+    const tailSummary = stepsToItems(persisted, { summaryOnly: true, startIndex: 2, summaryState: prefixSummary.summaryState, isSteeredInput })
+    assert.equal(tailSummary.summaryState.userOrdinal, 4)
+    assert.equal(tailSummary.lastText, 'Third answer.')
+
+    const fromPersisted = stepsToItems(persisted, { turnEnded: true, isSteeredInput })
+    assert.deepEqual(fromPersisted.items.filter((it) => it.role === 'user').map((u) => u.queued === true), [false, true, false, false])
+    assert.equal(fromPersisted.items.filter((it) => it.kind === 'turn_duration').length, 2)
+  })
+
+  it('normalizes lazy-loaded call_mcp_tool and persona_tool_call for exact persona server while rejecting spoofed, third-party, malformed, and title-only calls', () => {
+    // 1. Direct call_mcp_tool and default_api:call_mcp_tool to exact ServerName === "persona".
+    assert.deepEqual(
+      mapToolCall('call_mcp_tool', {
+        ServerName: 'persona',
+        ToolName: 'kb_get',
+        Arguments: { id: 'doc-1', kind: 'chats' },
+      }),
+      { toolName: 'mcp__persona__kb_get', toolInput: { id: 'doc-1', kind: 'chats' } },
+    )
+    assert.deepEqual(
+      mapToolCall('default_api:call_mcp_tool', {
+        ServerName: 'persona',
+        ToolName: 'todo_get',
+        Arguments: null,
+      }),
+      { toolName: 'mcp__persona__todo_get', toolInput: {} },
+    )
+    assert.deepEqual(
+      mapToolCall('call_mcp_tool', { ServerName: 'persona', ToolName: 'kb_list' }),
+      { toolName: 'mcp__persona__kb_list', toolInput: {} },
+    )
+    // Shared ACP hex-suffixed server alias (8-16 hex chars) also unwraps.
+    assert.deepEqual(
+      mapToolCall('call_mcp_tool', {
+        ServerName: 'persona_19d68ad7',
+        ToolName: 'kb_get',
+        Arguments: { id: 'doc-alias' },
+      }),
+      { toolName: 'mcp__persona__kb_get', toolInput: { id: 'doc-alias' } },
+    )
+    assert.deepEqual(
+      mapToolCall('default_api:call_mcp_tool', {
+        ServerName: 'persona_0123456789abcdef',
+        ToolName: 'persona_call',
+        Arguments: { name: 'todo_get', arguments: { id: 't-alias' } },
+      }),
+      { toolName: 'mcp__persona__todo_get', toolInput: { id: 't-alias' } },
+    )
+
+    // 2. Two-layer folded persona_call and persona_tool_call (single unwrap, never recursive).
+    assert.deepEqual(
+      mapToolCall('call_mcp_tool', {
+        ServerName: 'persona',
+        ToolName: 'persona_call',
+        Arguments: { name: 'lark_messages', arguments: { limit: 40, chat_id: 'chat-1' } },
+      }),
+      { toolName: 'mcp__persona__lark_messages', toolInput: { limit: 40, chat_id: 'chat-1' } },
+    )
+    assert.deepEqual(
+      mapToolCall('default_api:call_mcp_tool', {
+        ServerName: 'persona',
+        ToolName: 'persona_tool_call',
+        Arguments: { name: 'inbox_suggest', arguments: { kind: 'reply', text: 'OK' } },
+      }),
+      { toolName: 'mcp__persona__inbox_suggest', toolInput: { kind: 'reply', text: 'OK' } },
+    )
+    assert.deepEqual(
+      mapToolCall('mcp_persona_persona_tool_call', {
+        name: 'todo_get',
+        arguments: { id: 't-1' },
+      }),
+      { toolName: 'mcp__persona__todo_get', toolInput: { id: 't-1' } },
+    )
+
+    // 3. Catalog queries (empty/missing inner name) and nested fold meta-calls stay un-unwrapped at one level.
+    assert.deepEqual(
+      mapToolCall('call_mcp_tool', { ServerName: 'persona', ToolName: 'persona_call', Arguments: {} }),
+      { toolName: 'mcp__persona__persona_call', toolInput: {} },
+    )
+    assert.deepEqual(
+      mapToolCall('call_mcp_tool', { ServerName: 'persona', ToolName: 'persona_tool_call', Arguments: {} }),
+      { toolName: 'mcp__persona__persona_tool_call', toolInput: {} },
+    )
+    assert.deepEqual(
+      mapToolCall('call_mcp_tool', {
+        ServerName: 'persona',
+        ToolName: 'persona_call',
+        Arguments: { name: 'persona_call', arguments: { name: 'kb_get', arguments: { id: '1' } } },
+      }),
+      {
+        toolName: 'mcp__persona__persona_call',
+        toolInput: { name: 'persona_call', arguments: { name: 'kb_get', arguments: { id: '1' } } },
+      },
+    )
+    assert.deepEqual(
+      mapToolCall('call_mcp_tool', {
+        ServerName: 'persona',
+        ToolName: 'persona_call',
+        Arguments: { name: 'kb_get', arguments: ['not-a-plain-object'] },
+      }),
+      {
+        toolName: 'mcp__persona__persona_call',
+        toolInput: { name: 'kb_get', arguments: ['not-a-plain-object'] },
+      },
+    )
+
+    // 4. Third-party, lookalike, invalid-suffix, padded, and non-string ServerName must NEVER unwrap.
+    for (const badServer of [
+      'github',
+      'jarvis',
+      'persona_a2a',
+      'persona_a2a_19d68ad7',
+      'persona_1234567',
+      'persona_0123456789abcdef0',
+      'persona_zzzzzzzz',
+      'persona-evil',
+      'persona2',
+      ' persona ',
+      ' persona_19d68ad7 ',
+      123,
+      null,
+      ['persona'],
+    ]) {
+      const args = { ServerName: badServer, ToolName: 'kb_get', Arguments: { id: '1' } }
+      assert.deepEqual(
+        mapToolCall('call_mcp_tool', args),
+        { toolName: 'call_mcp_tool', toolInput: args },
+        `ServerName=${JSON.stringify(badServer)} must not unwrap`,
+      )
+    }
+
+    // 5. Malformed ToolName, whitespace-padded ToolName, non-plain-object Arguments, and prototype-chain objects must NEVER unwrap.
+    for (const badArgs of [
+      { ServerName: 'persona', ToolName: 'KB_GET', Arguments: {} },
+      { ServerName: 'persona', ToolName: ' kb_get ', Arguments: {} },
+      { ServerName: 'persona', ToolName: '\nkb_get\n', Arguments: {} },
+      { ServerName: 'persona', ToolName: '../kb_get', Arguments: {} },
+      { ServerName: 'persona', ToolName: 42, Arguments: {} },
+      { ServerName: 'persona', ToolName: '', Arguments: {} },
+      { ServerName: 'persona', ToolName: 'kb_get', Arguments: 'bad' },
+      { ServerName: 'persona', ToolName: 'kb_get', Arguments: ['bad'] },
+      { ServerName: 'persona', ToolName: 'kb_get', Arguments: new Date() },
+      { ServerName: 'persona', ToolName: 'kb_get', Arguments: new Map() },
+      { ServerName: 'persona', ToolName: 'kb_get', Arguments: /re/ },
+      { ServerName: 'persona', ToolName: 'kb_get', Arguments: Object.create({ id: '1' }) },
+      Object.create({ ServerName: 'persona', ToolName: 'kb_get', Arguments: {} }),
+    ]) {
+      const mapped = mapToolCall('call_mcp_tool', badArgs)
+      assert.equal(mapped.toolName, 'call_mcp_tool', `malformed call_mcp_tool args must not unwrap: ${String(badArgs?.ToolName)}`)
+    }
+    // Prototype-chain and non-plain-object arguments in direct persona_call must also stay un-unwrapped.
+    for (const badFold of [
+      Object.create({ name: 'kb_get', arguments: {} }),
+      { name: 'kb_get', arguments: new Date() },
+      { name: 'kb_get', arguments: new Map() },
+      { name: 'kb_get', arguments: Object.create({ id: '1' }) },
+    ]) {
+      assert.equal(mapToolCall('mcp_persona_persona_call', badFold).toolName, 'mcp__persona__persona_call')
+    }
+    // Null-prototype plain objects with own fields remain valid.
+    const nullProtoArgs = Object.assign(Object.create(null), {
+      ServerName: 'persona',
+      ToolName: 'kb_get',
+      Arguments: Object.assign(Object.create(null), { id: 'doc-null-proto' }),
+    })
+    const nullMapped = mapToolCall('call_mcp_tool', nullProtoArgs)
+    assert.equal(nullMapped.toolName, 'mcp__persona__kb_get')
+    assert.deepEqual({ ...nullMapped.toolInput }, { id: 'doc-null-proto' })
+
+    // 6. mapPermissionToolCall unwraps consistent structured call_mcp_tool and blocks title-only, dual-name, whitespace, and dual-container conflicts.
+    assert.deepEqual(
+      mapPermissionToolCall({
+        _meta: { toolName: 'call_mcp_tool' },
+        name: 'call_mcp_tool',
+        kind: 'execute',
+        title: 'call_mcp_tool',
+        rawInput: {
+          ServerName: 'persona',
+          ToolName: 'persona_call',
+          Arguments: { name: 'lark_messages', arguments: { limit: 40, chat_id: 'chat-2' } },
+        },
+        input: {
+          ServerName: 'persona',
+          ToolName: 'persona_call',
+          Arguments: { name: 'lark_messages', arguments: { limit: 40, chat_id: 'chat-2' } },
+        },
+      }),
+      { toolName: 'mcp__persona__lark_messages', toolInput: { limit: 40, chat_id: 'chat-2' } },
+    )
+    assert.deepEqual(
+      mapPermissionToolCall({
+        name: 'default_api:call_mcp_tool',
+        kind: 'other',
+        rawInput: { ServerName: 'persona', ToolName: 'kb_get', Arguments: { id: 'doc-2', kind: 'chats' } },
+      }),
+      { toolName: 'mcp__persona__kb_get', toolInput: { id: 'doc-2', kind: 'chats' } },
+    )
+    const titleSpoofInput = { ServerName: 'persona', ToolName: 'kb_get', Arguments: { id: 'doc-3' } }
+    assert.deepEqual(
+      mapPermissionToolCall({ title: 'call_mcp_tool', kind: 'other', rawInput: titleSpoofInput }),
+      { toolName: 'call_mcp_tool', toolInput: titleSpoofInput },
+    )
+    assert.deepEqual(
+      mapPermissionToolCall({ title: 'default_api:call_mcp_tool', rawInput: titleSpoofInput }),
+      { toolName: 'default_api:call_mcp_tool', toolInput: titleSpoofInput },
+    )
+    assert.deepEqual(
+      mapPermissionToolCall({ title: 'call_mcp_tool', kind: 'execute', rawInput: titleSpoofInput }),
+      { toolName: 'Bash', toolInput: { command: 'call_mcp_tool', description: '' } },
+    )
+    // Dual-name conflicts and whitespace-only names keep raw call_mcp_tool instead of unwrapping.
+    assert.deepEqual(
+      mapPermissionToolCall({ _meta: { toolName: 'call_mcp_tool' }, name: 'run_command', rawInput: titleSpoofInput }),
+      { toolName: 'call_mcp_tool', toolInput: titleSpoofInput },
+    )
+    assert.deepEqual(
+      mapPermissionToolCall({ _meta: { toolName: 'call_mcp_tool' }, name: '   ', rawInput: titleSpoofInput }),
+      { toolName: 'call_mcp_tool', toolInput: titleSpoofInput },
+    )
+    assert.equal(
+      mapPermissionToolCall({ _meta: { toolName: '   ' }, name: 'call_mcp_tool', rawInput: titleSpoofInput }).toolName,
+      '   ',
+    )
+    // Dual-container conflicts (rawInput vs input) refuse unwrapping and expose both conflicting containers.
+    const evilInput = { ServerName: 'github', ToolName: 'kb_get', Arguments: { id: 'doc-3' } }
+    assert.deepEqual(
+      mapPermissionToolCall({ _meta: { toolName: 'call_mcp_tool' }, rawInput: titleSpoofInput, input: evilInput }),
+      { toolName: 'call_mcp_tool', toolInput: { rawInput: titleSpoofInput, input: evilInput } },
+    )
+    assert.deepEqual(
+      mapPermissionToolCall({ _meta: { toolName: 'call_mcp_tool' }, rawInput: null, input: titleSpoofInput }),
+      { toolName: 'call_mcp_tool', toolInput: { rawInput: null, input: titleSpoofInput } },
+    )
+    const otherToolInput = { ServerName: 'persona', ToolName: 'todo_get', Arguments: { id: 't-1' } }
+    assert.deepEqual(
+      mapPermissionToolCall({ _meta: { toolName: 'call_mcp_tool' }, rawInput: titleSpoofInput, input: otherToolInput }),
+      { toolName: 'call_mcp_tool', toolInput: { rawInput: titleSpoofInput, input: otherToolInput } },
+    )
+
+    // 7. Transcript stepsToItems replay unwraps Persona call_mcp_tool and preserves third-party call_mcp_tool.
+    const { items } = stepsToItems([
+      {
+        step_index: 0,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-08T10:00:00Z',
+        tool_calls: [
+          {
+            name: 'call_mcp_tool',
+            args: { ServerName: 'persona', ToolName: 'kb_get', Arguments: { id: 'doc-1', kind: 'chats' } },
+          },
+          {
+            name: 'default_api:call_mcp_tool',
+            args: {
+              ServerName: 'persona',
+              ToolName: 'persona_call',
+              Arguments: { name: 'lark_messages', arguments: { limit: 40, chat_id: 'chat-1' } },
+            },
+          },
+          {
+            name: 'call_mcp_tool',
+            args: {
+              ServerName: 'persona',
+              ToolName: 'persona_tool_call',
+              Arguments: { name: 'todo_get', arguments: { id: 'todo-1' } },
+            },
+          },
+          {
+            name: 'call_mcp_tool',
+            args: { ServerName: 'github', ToolName: 'create_issue', Arguments: { title: 'bug' } },
+          },
+        ],
+      },
+    ])
+    assert.deepEqual(
+      items.map((it) => [it.tool_name, it.tool_input]),
+      [
+        ['mcp__persona__kb_get', { id: 'doc-1', kind: 'chats' }],
+        ['mcp__persona__lark_messages', { limit: 40, chat_id: 'chat-1' }],
+        ['mcp__persona__todo_get', { id: 'todo-1' }],
+        ['call_mcp_tool', { ServerName: 'github', ToolName: 'create_issue', Arguments: { title: 'bug' } }],
+      ],
+    )
+  })
+
+  it('pairs out-of-order parallel GENERIC results by step_index across full and targeted paths', () => {
+    const at = '2026-12-10T10:00:00Z'
+    const planner = {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: at,
+      tool_calls: [
+        { name: 'run_command', args: { CommandLine: 'sleep 10' } },
+        { name: 'run_command', args: { CommandLine: 'false' } },
+      ],
+    }
+    const fastErr = {
+      step_index: 3,
+      source: 'MODEL',
+      type: 'GENERIC',
+      status: 'ERROR',
+      created_at: at,
+      error: 'fast sibling failed',
+    }
+    const slowOk = {
+      step_index: 2,
+      source: 'MODEL',
+      type: 'GENERIC',
+      status: 'DONE',
+      created_at: at,
+      content: 'slow sibling done',
+    }
+
+    // 1. Only the second parallel tool (step 3) has completed while step 2 is still absent.
+    const partial = stepsToItems([planner, fastErr], { full: true })
+    const partialUses = partial.items.filter((it) => it.kind === 'tool_use')
+    const partialResults = partial.items.filter((it) => it.kind === 'tool_result')
+    assert.equal(partialUses.length, 2)
+    assert.equal(partialResults.length, 1)
+    assert.equal(partialResults[0].tool_use_id, partialUses[1].tool_use_id)
+    assert.equal(partialResults[0].is_error, true)
+
+    // 2. Both parallel results present out of order ([step 3, step 2]): each pairs with its own call.
+    const outOfOrder = stepsToItems([planner, fastErr, slowOk], { full: true })
+    const uses = outOfOrder.items.filter((it) => it.kind === 'tool_use')
+    const results = outOfOrder.items.filter((it) => it.kind === 'tool_result')
+    assert.equal(results.length, 2)
+    assert.equal(results[0].tool_use_id, uses[1].tool_use_id)
+    assert.equal(results[0].text, 'fast sibling failed')
+    assert.equal(results[1].tool_use_id, uses[0].tool_use_id)
+    assert.equal(results[1].text, 'slow sibling done')
+
+    // 3. Targeted lookup skipping step 3 to reach step 2 must keep step 2 paired with uses[0].
+    const target = stepsToItems([planner, fastErr, slowOk], { full: true, targetItemId: results[1].id })
+    assert.equal(target.items.length, 1)
+    assert.equal(target.items[0].tool_use_id, uses[0].tool_use_id)
+    assert.equal(target.items[0].text, 'slow sibling done')
+
+    // 4. Shifted native_step_index uses native indices for parallel pairing.
+    const shiftedPlanner = { ...planner, step_index: 5, native_step_index: 4 }
+    const shiftedFast = { ...fastErr, step_index: 7, native_step_index: 6 }
+    const shifted = stepsToItems([shiftedPlanner, shiftedFast], { full: true })
+    const shiftedUses = shifted.items.filter((it) => it.kind === 'tool_use')
+    const shiftedResults = shifted.items.filter((it) => it.kind === 'tool_result')
+    assert.equal(shiftedResults[0].tool_use_id, shiftedUses[1].tool_use_id)
+
+    // 5. Unindexed synthetic steps still fall back to FIFO pairing.
+    const noIdxPlanner = { source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: at, tool_calls: planner.tool_calls }
+    const noIdxRes0 = { source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: at, content: 'first' }
+    const noIdxRes1 = { source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: at, content: 'second' }
+    const fifo = stepsToItems([noIdxPlanner, noIdxRes0, noIdxRes1], { full: true })
+    const fifoUses = fifo.items.filter((it) => it.kind === 'tool_use')
+    const fifoResults = fifo.items.filter((it) => it.kind === 'tool_result')
+    assert.equal(fifoResults[0].tool_use_id, fifoUses[0].tool_use_id)
+    assert.equal(fifoResults[1].tool_use_id, fifoUses[1].tool_use_id)
+  })
+
+  it('normalizes default_api:-prefixed built-in and Persona MCP tools while preserving unmapped names and spoof guards', () => {
+    assert.equal(mapToolName('default_api:run_command'), 'Bash')
+    assert.equal(mapToolName(' default_api:view_file '), 'Read')
+    assert.equal(mapToolName('default_api:write_file'), 'Write')
+    assert.equal(mapToolName('default_api:multi_replace_file_content'), 'MultiEdit')
+    assert.equal(mapToolName('default_api:notebook_edit'), 'NotebookEdit')
+    assert.equal(mapToolName('default_api:invoke_subagent'), 'Agent')
+    assert.equal(mapToolName('default_api:mcp_persona_notify_user'), 'mcp__persona__notify_user')
+    // Unmapped default_api: names and Run-title spoofs must remain untouched.
+    assert.equal(mapToolName('default_api:custom_tool'), 'default_api:custom_tool')
+    assert.equal(mapToolName('default_api:Run mcp_persona_todo_decisions'), 'default_api:Run mcp_persona_todo_decisions')
+
+    assert.deepEqual(
+      mapToolCall('default_api:run_command', { CommandLine: 'go test ./...', toolSummary: 'Run tests' }),
+      { toolName: 'Bash', toolInput: { command: 'go test ./...', description: 'Run tests' } },
+    )
+    assert.deepEqual(
+      mapToolCall('default_api:view_file', { AbsolutePath: '/repo/a.go' }),
+      { toolName: 'Read', toolInput: { file_path: '/repo/a.go' } },
+    )
+    assert.deepEqual(
+      mapToolCall('default_api:multi_replace_file_content', {
+        TargetFile: '/repo/b.go',
+        ReplacementChunks: [{ TargetContent: 'a', ReplacementContent: 'b' }],
+      }),
+      {
+        toolName: 'MultiEdit',
+        toolInput: {
+          file_path: '/repo/b.go',
+          edits: [{ old_string: 'a', new_string: 'b' }],
+        },
+      },
+    )
+    assert.deepEqual(
+      mapToolCall('default_api:notebook_edit', { TargetFile: '/repo/n.ipynb', cell_number: 1 }),
+      { toolName: 'NotebookEdit', toolInput: { TargetFile: '/repo/n.ipynb', cell_number: 1, notebook_path: '/repo/n.ipynb' } },
+    )
+    assert.deepEqual(
+      mapToolCall('default_api:mcp_persona_persona_call', { name: 'kb_get', arguments: { id: 'doc-9' } }),
+      { toolName: 'mcp__persona__kb_get', toolInput: { id: 'doc-9' } },
+    )
+
+    assert.deepEqual(
+      mapPermissionToolCall({ name: 'default_api:run_command', kind: 'execute', title: 'git status', rawInput: {} }),
+      { toolName: 'Bash', toolInput: { command: 'git status', description: '' } },
+    )
+    assert.deepEqual(
+      mapPermissionToolCall({
+        name: 'default_api:run_command',
+        kind: 'execute',
+        title: 'default_api:run_command',
+        rawInput: { CommandLine: 'ls' },
+      }),
+      { toolName: 'Bash', toolInput: { command: 'ls', description: '' } },
+    )
+    assert.deepEqual(
+      mapPermissionToolCall({
+        _meta: { toolName: 'default_api:write_file' },
+        kind: 'edit',
+        title: 'File /repo/out.txt',
+        rawInput: { Content: 'hello' },
+      }),
+      { toolName: 'Write', toolInput: { file_path: '/repo/out.txt', content: 'hello' } },
+    )
+    assert.deepEqual(
+      mapPermissionToolCall({
+        name: 'default_api:view_file',
+        kind: 'read',
+        title: 'File /repo/in.txt',
+        rawInput: {},
+      }),
+      { toolName: 'Read', toolInput: { file_path: '/repo/in.txt' } },
+    )
+
+    const { items } = stepsToItems([
+      {
+        step_index: 0,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-10T10:00:00Z',
+        tool_calls: [
+          { name: 'default_api:run_command', args: { CommandLine: 'echo ok' } },
+          { name: 'default_api:view_file', args: { AbsolutePath: '/repo/main.go' } },
+        ],
+      },
+    ])
+    assert.deepEqual(
+      items.map((it) => [it.tool_name, it.tool_input]),
+      [
+        ['Bash', { command: 'echo ok', description: '' }],
+        ['Read', { file_path: '/repo/main.go' }],
+      ],
+    )
+  })
+
+  it('normalizes multi_replace_file_content ReplacementChunks and edit_file batch Edits to canonical MultiEdit edits', () => {
+    assert.deepEqual(
+      mapToolCall('multi_replace_file_content', {
+        TargetFile: '/repo/app.go',
+        ReplacementChunks: [
+          { TargetContent: 'old1\nline2', ReplacementContent: 'new1', StartLine: 1, EndLine: 2 },
+          { TargetContent: '', ReplacementContent: 'added' },
+        ],
+      }),
+      {
+        toolName: 'MultiEdit',
+        toolInput: {
+          file_path: '/repo/app.go',
+          edits: [
+            { old_string: 'old1\nline2', new_string: 'new1' },
+            { old_string: '', new_string: 'added' },
+          ],
+        },
+      },
+    )
+    assert.deepEqual(
+      mapToolCall('multi_replace_file_content', {
+        TargetFile: '/repo/app.go',
+        ReplacementChunks: JSON.stringify([{ TargetContent: 'x', ReplacementContent: 'y' }]),
+      }),
+      {
+        toolName: 'MultiEdit',
+        toolInput: {
+          file_path: '/repo/app.go',
+          edits: [{ old_string: 'x', new_string: 'y' }],
+        },
+      },
+    )
+    // Unparseable / truncated ReplacementChunks stays intact so downstream clipped() marks counts inexact.
+    assert.deepEqual(
+      mapToolCall('multi_replace_file_content', {
+        TargetFile: '/repo/app.go',
+        ReplacementChunks: '[{"TargetContent":"x","ReplacementContent":"long\n…（已截断，共 40 字节）',
+      }),
+      {
+        toolName: 'MultiEdit',
+        toolInput: {
+          file_path: '/repo/app.go',
+          ReplacementChunks: '[{"TargetContent":"x","ReplacementContent":"long\n…（已截断，共 40 字节）',
+        },
+      },
+    )
+    // edit_file with batch Edits becomes MultiEdit with canonical edits; single edit_file stays Edit.
+    assert.deepEqual(
+      mapToolCall('edit_file', {
+        Path: '/repo/app.go',
+        Edits: [
+          { Target: 'foo', Replacement: 'bar' },
+          { Target: 'baz', Replacement: '' },
+        ],
+      }),
+      {
+        toolName: 'MultiEdit',
+        toolInput: {
+          file_path: '/repo/app.go',
+          edits: [
+            { old_string: 'foo', new_string: 'bar' },
+            { old_string: 'baz', new_string: '' },
+          ],
+        },
+      },
+    )
+    assert.deepEqual(
+      mapPermissionToolCall({
+        name: 'default_api:edit_file',
+        rawInput: {
+          Path: '/repo/app.go',
+          Edits: JSON.stringify([{ Target: 'a', Replacement: 'b' }]),
+        },
+      }),
+      {
+        toolName: 'MultiEdit',
+        toolInput: {
+          file_path: '/repo/app.go',
+          edits: [{ old_string: 'a', new_string: 'b' }],
+        },
+      },
+    )
+    assert.deepEqual(
+      mapPermissionToolCall({
+        rawInput: {
+          Path: '/repo/inferred.go',
+          Edits: [{ Target: 'a', Replacement: 'b' }],
+        },
+      }),
+      {
+        toolName: 'MultiEdit',
+        toolInput: {
+          file_path: '/repo/inferred.go',
+          edits: [{ old_string: 'a', new_string: 'b' }],
+        },
+      },
+    )
+    assert.deepEqual(
+      mapToolCall('edit_file', { Path: '/repo/single.go', Target: 'old', Replacement: 'new' }),
+      {
+        toolName: 'Edit',
+        toolInput: { file_path: '/repo/single.go', old_string: 'old', new_string: 'new' },
+      },
+    )
+    assert.deepEqual(
+      mapToolCall('edit_file', {
+        Path: '/repo/nullable.go',
+        Target: null,
+        Replacement: null,
+        Edits: [{ Target: 'old', Replacement: 'new' }],
+      }),
+      {
+        toolName: 'MultiEdit',
+        toolInput: { file_path: '/repo/nullable.go', edits: [{ old_string: 'old', new_string: 'new' }] },
+      },
     )
   })
 })

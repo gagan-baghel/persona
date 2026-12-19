@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "personal_todos_delegate", "value": "Persona に任せる" },
+    { "name": "personal_todos_move_active", "value": "未完了に戻す" },
+    { "name": "personal_todos_move_someday", "value": "あとでやる" },
+    { "name": "personal_todos_restore", "value": "復元" }
+  ]
+}

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urgent-call.schema.json",
   "title": "Urgent-call bus wire values",
-  "description": "The identifier and closed failure reason used by the server-internal call.ring manager-to-hub bus call. Their JSON strings remain compatible with existing peers.",
+  "description": "The identifiers and closed values used by the server-internal call.ring manager-to-hub bus call. Their JSON strings remain compatible with existing peers.",
   "x-out": {
     "go": "server/internal/assistantwire/urgent_call_gen.go"
   },
@@ -13,12 +13,21 @@
       "description": "An urgent call, as the manager names it. Opaque: never parsed."
     },
     "CallRingFailureReason": {
-      "description": "Why call.ring rang no phone: no_phone means none is registered for calls; refused means every push was refused or failed.",
+      "description": "Why call.ring rang no device: no_phone means none can ring (no phone registered for calls, and no computer that rings when the computers ring too); refused means every push was refused or failed.",
       "type": "string",
       "x-enum": "closed",
       "enum": [
         "no_phone",
         "refused"
+      ]
+    },
+    "UrgentCallKind": {
+      "description": "What a call is about: urgent, a matter that can't wait (absent means it, as from a manager before #19127); review, the weekly review meeting the owner booked, which the phone presents page by page. The phone gets it in the ring, so it names the call before it reads anything.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "urgent",
+        "review"
       ]
     }
   }

@@ -78,7 +78,7 @@ class CountsViewRepository(
 
     override fun syncRoster(roster: ManagerRoster?, features: Set<String>) {
         if (roster == null) return
-        val changed = synchronized(stateLock) {
+        synchronized(stateLock) {
             val current = mutableViews.value
             val beforeKeys = current[hubKey]?.keys.orEmpty()
             val next = reconcileCountsViewsWithRoster(current, hubKey, features, roster)
@@ -86,27 +86,23 @@ class CountsViewRepository(
             for (removed in beforeKeys - afterKeys) {
                 touchedManagers += hubKey to removed
             }
-            if (next === current || next == current) false
-            else {
+            if (next != current) {
                 mutableViews.value = next
-                true
+                schedulePersistLocked()
             }
         }
-        if (changed) schedulePersist()
     }
 
     override fun clearHub(hub: String) {
-        val changed = synchronized(stateLock) {
+        synchronized(stateLock) {
             clearedHubs += hub
             val current = mutableViews.value
             val next = reduceCountsViews(current, CountsViewEvent.SignedOut(hub))
-            if (next === current || next == current) false
-            else {
+            if (next != current) {
                 mutableViews.value = next
-                true
+                schedulePersistLocked()
             }
         }
-        if (changed) schedulePersist()
     }
 
     private fun handleHello(hello: Hello) {
@@ -130,7 +126,7 @@ class CountsViewRepository(
     }
 
     private fun applyEvent(event: CountsViewEvent) {
-        val changed = synchronized(stateLock) {
+        synchronized(stateLock) {
             when (event) {
                 is CountsViewEvent.SignedOut,
                 is CountsViewEvent.Unsupported,
@@ -148,13 +144,11 @@ class CountsViewRepository(
             }
             val current = mutableViews.value
             val next = reduceCountsViews(current, event)
-            if (next === current || next == current) false
-            else {
+            if (next != current) {
                 mutableViews.value = next
-                true
+                schedulePersistLocked()
             }
         }
-        if (changed) schedulePersist()
     }
 
     private suspend fun restoreFromDisk() {
@@ -175,7 +169,11 @@ class CountsViewRepository(
         }
     }
 
-    private fun schedulePersist() {
+    /**
+     * Must run under [stateLock], in the same critical section that publishes the new views, so anyone who observed the
+     * change and then calls [awaitPersisted] (which takes the same lock) always finds the job that persists it.
+     */
+    private fun schedulePersistLocked() {
         val store = snapshots ?: return
         lastPersistJob = scope.launch {
             persistLock.withLock {
@@ -193,7 +191,7 @@ class CountsViewRepository(
     }
 
     internal suspend fun awaitPersisted() {
-        lastPersistJob?.join()
+        synchronized(stateLock) { lastPersistJob }?.join()
     }
 
     internal companion object {

@@ -1,0 +1,12 @@
+{
+  "width": 760,
+  "height": 600,
+  "libraries": {
+    "hub.get": {"value": {"tasks": [{"id": "r1", "title": "Morning brief", "prompt": "Summarise my day", "repeat": "daily", "time": "08:00"}]}, "delayMs": 2},
+    "app.openWeb": null
+  },
+  "scenarios": {
+    "loaded": {"actions": [{"handle": "appear"}, {"advance": 20}]},
+    "dark": {"theme": "dark", "actions": [{"handle": "appear"}, {"advance": 20}]}
+  }
+}

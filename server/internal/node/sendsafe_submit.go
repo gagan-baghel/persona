@@ -271,7 +271,7 @@ func (n *Node) afterPrompt(ctx context.Context, id, pane, text string, typedAt t
 			}
 			return false, uncertain(err)
 		}
-		n.typing.typed(pane, text)
+		n.execution().Input().Typed(pane, text)
 	}
 }
 

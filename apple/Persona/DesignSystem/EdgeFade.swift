@@ -2,11 +2,14 @@ import SwiftUI
 
 extension View {
     /// On a horizontal `ScrollView`: each end fades out over `Theme.Size.fadeEdge` only while there is more to scroll to
-    /// that way, so a cut-off chip reads as "more", and a row that fits is drawn as it is.
-    func edgeFade() -> some View { modifier(EdgeFade()) }
+    /// that way, so a cut-off chip reads as "more", and a row that fits is drawn as it is. `clear`: the outermost points
+    /// of a fading end drawn not at all, so a chip cut there has faded out before the edge and no sliver of it shows
+    /// against what sits next to the row (the Inbox's section bar, #21821).
+    func edgeFade(clear: CGFloat = 0) -> some View { modifier(EdgeFade(clear: clear)) }
 }
 
 private struct EdgeFade: ViewModifier {
+    var clear: CGFloat = 0
     @State private var more = Edges()
 
     private struct Edges: Equatable {
@@ -35,10 +38,13 @@ private struct EdgeFade: ViewModifier {
             }
     }
 
-    /// Opaque, fading over the fade's width at a side with more to scroll to; never more than a quarter of a narrow row.
+    /// Opaque, fading over the fade's width at a side with more to scroll to (its outer `clear` points not drawn); never
+    /// more than a quarter of a narrow row.
     private var stops: [Gradient.Stop] {
         let f = more.width > 0 ? min(Theme.Size.fadeEdge / more.width, 0.25) : 0
-        return [.init(color: .black.opacity(more.leading ? 0 : 1), location: 0), .init(color: .black, location: f),
-                .init(color: .black, location: 1 - f), .init(color: .black.opacity(more.trailing ? 0 : 1), location: 1)]
+        let c = more.width > 0 ? min(clear / more.width, f) : 0
+        let lead = Color.black.opacity(more.leading ? 0 : 1), trail = Color.black.opacity(more.trailing ? 0 : 1)
+        return [.init(color: lead, location: 0), .init(color: lead, location: c), .init(color: .black, location: f),
+                .init(color: .black, location: 1 - f), .init(color: trail, location: 1 - c), .init(color: trail, location: 1)]
     }
 }

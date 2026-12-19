@@ -1,4 +1,26 @@
 {
   "handoff_title": "引き継ぎ内容——切り替え時に新しいエンジンへ送信されたコンテキスト要約（チャット履歴には含まれず、ここでのみ表示）",
-  "earlier_failed": "この会話の以前の部分を読み込めませんでした：{error}"
+  "earlier_failed": "この会話の以前の部分を読み込めませんでした：{error}",
+  "handoff_summary": "引き継ぎ",
+  "handoff_from": "引き継ぎ元",
+  "handoff_to": "引き継ぎ先",
+  "handoff_execution": "実行の詳細",
+  "handoff_budget_label": "コンテキスト上限",
+  "handoff_budget": "{limit} トークンのうち {kept} を保持",
+  "handoff_omitted": "会話履歴 {count} 件を省略",
+  "handoff_ranges": "省略した会話範囲",
+  "handoff_range": "会話履歴 {from}–{to}",
+  "handoff_range_more": "この範囲をさらに読み込む",
+  "handoff_choose_role": "別のロールでタスクを再実行",
+  "handoff_choose_engine": "エンジンを切り替える",
+  "handoff_select_target": "引き継ぎ先を選択",
+  "handoff_unavailable": "引き継ぎを読み込めません",
+  "handoff_preview": "引き継ぎをプレビュー",
+  "handoff_confirm": "作業を続ける",
+  "handoff_requested": "引き継ぎをリクエストしました",
+  "rerun_select_role": "ロールを選択",
+  "rerun_unavailable": "再実行できません",
+  "rerun_preview": "元の依頼をプレビュー",
+  "rerun_confirm": "再実行を確認",
+  "rerun_requested": "再実行をリクエストしました"
 }

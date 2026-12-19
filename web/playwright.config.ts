@@ -44,6 +44,10 @@ function resolveBrowserUse(): PlaywrightTestConfig["use"] {
   return { launchOptions: { args: ["--no-sandbox"] } };
 }
 
+const browserUse = resolveBrowserUse();
+const webglTests = "**/terminal-webgl*.spec.ts";
+const allowSoftwareWebgl = process.platform === "linux" || Boolean(process.env.CI);
+
 export default defineConfig({
   testDir: resolve(webDir, "e2e/ui"),
   testMatch: "**/*.spec.ts",
@@ -54,6 +58,8 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   workers: process.env.CI ? 2 : undefined,
   outputDir: resolve(webDir, "test-results/ui-artifacts"),
+  // Stops the run at once with "Missing fonts" when Chromium draws no text (e2e/ui/fonts-check.ts).
+  globalSetup: resolve(webDir, "e2e/ui/fonts-check.ts"),
   reporter: process.env.CI
     ? [["list"], ["html", { open: "never", outputFolder: resolve(webDir, "test-results/ui-report") }]]
     : [["list"]],
@@ -66,10 +72,26 @@ export default defineConfig({
     serviceWorkers: "block",
     trace: "on-first-retry",
     screenshot: "only-on-failure",
-    ...resolveBrowserUse(),
+    ...browserUse,
   },
+  projects: [
+    { name: "ui", testIgnore: webglTests },
+    {
+      name: "webgl",
+      testMatch: webglTests,
+      workers: 2,
+      use: {
+        launchOptions: {
+          ...browserUse?.launchOptions,
+          // Chromium's headless Linux runners can lack a GPU. Permit software WebGL for these tests.
+          args: [...(browserUse?.launchOptions?.args ?? []), ...(allowSoftwareWebgl ? ["--enable-unsafe-swiftshader"] : [])],
+        },
+      },
+    },
+  ],
   webServer: {
-    command: `npx --no -- vite preview --host 127.0.0.1 --port ${port} --strictPort`,
+    // Each invocation has its own strict port, so it can safely run alongside another preview of this build.
+    command: `npx --no -- vite preview --host 127.0.0.1 --port ${port} --strictPort --bypass-lock`,
     cwd: webDir,
     url: `${baseURL}/`,
     reuseExistingServer: false,

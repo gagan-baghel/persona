@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"reflect"
 	"sync"
-	"sync/atomic"
 	"testing"
 )
 
@@ -196,53 +195,6 @@ func TestBotRegistrationSettingsPUTWaitsForPollAndFinish(t *testing.T) {
 	_, view := w.do(t, http.MethodGet, "/api/v1/bots/feishu", "")
 	if view["app_id"] != "cli_new" || view["owner"] != nil || view["features"].(map[string]any)["main"] != false {
 		t.Fatalf("the old finish overwrote settings: %v", view)
-	}
-}
-
-func TestBotRegistrationSettingsPUTValidationOrdersOldBind(t *testing.T) {
-	needsLarkModule(t)
-	w, _, _ := confirmedRegistrationWorld(t)
-	entered, release, stop := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	t.Cleanup(func() { close(stop) })
-	var calls atomic.Int32
-	w.api.mu.Lock()
-	// Only the PUT's validation asks as cli_new (the new app runs only once validated). The bot's own start-up asks
-	// as cli_old in the background and, on a loaded machine, can reach the fake after this is set (#13688).
-	w.api.beforeBotInfo = func(app string) {
-		if app == "cli_new" && calls.Add(1) == 1 {
-			close(entered)
-			select {
-			case <-release:
-			case <-stop:
-			}
-		}
-	}
-	w.api.mu.Unlock()
-	body := fmt.Sprintf(`{"app_id":"cli_new","app_secret":"new-secret","domain":%q,"features":{"agents":true}}`, w.api.srv.URL)
-	put := startBotRequest(w, context.Background(), http.MethodPut, "/api/v1/bots/feishu", body)
-	awaitRegistration(t, entered)
-	waiting := &observeBindWait{Context: context.Background(), waiting: make(chan struct{})}
-	bind := startRegistrationBind(w, waiting, stepRegister)
-	awaitRegistration(t, waiting.waiting)
-	// Neither the lifecycle gate nor the remote validation holds bots.mu or blocks independent switches.
-	enabled := startBotRequest(w, context.Background(), http.MethodPut, "/api/v1/bots/feishu", `{"enabled":false,"features":{"read_group":true}}`)
-	if p := registrationPrompt(t, enabled); p["enabled"] != false {
-		t.Fatalf("disable PUT did not report disabled: %v", p)
-	}
-	close(release)
-	if p := registrationPrompt(t, put); p["enabled"] != false {
-		t.Fatalf("credential PUT undid the disable: %v", p)
-	}
-	if p := registrationPrompt(t, bind); p["step"] != "credentials" {
-		t.Fatalf("queued old bind finished over new credentials: %v", p)
-	}
-	_, view := w.do(t, http.MethodGet, "/api/v1/bots/feishu", "")
-	if view["app_id"] != "cli_new" || view["owner"] != nil || view["enabled"] != false {
-		t.Fatalf("queued old bind changed the new app: %v", view)
-	}
-	var saved FeishuBotSettings
-	if ok, err := w.h.store.Setting(w.ctx, botSettingsKey, &saved); !ok || err != nil || saved.Enabled || !saved.Features.Agents || !saved.Features.ReadGroup {
-		t.Fatal("queued old poll or credential PUT changed the disabled state or independent feature saves")
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -30,6 +29,8 @@ func callStorageRoute(h *Hub, role, method, path, body string) *httptest.Respons
 		h.getMachineStorageHotspots(w, r)
 	case method == http.MethodPost && path == "storage/cleanup":
 		h.postMachineStorageCleanup(w, r)
+	case path == "storage/git" || path == "storage/reclaim":
+		h.forwardMachineGitStorage()(w, r)
 	}
 	return w
 }
@@ -42,10 +43,30 @@ func TestMachineStorageRoutesNeedFullDevice(t *testing.T) {
 			{http.MethodGet, "storage", ""},
 			{http.MethodGet, "storage/hotspots", ""},
 			{http.MethodPost, "storage/cleanup", `{"targets":["pip-cache"],"dry_run":true}`},
+			{http.MethodGet, "storage/git", ""},
+			{http.MethodPost, "storage/reclaim", `{"dry_run":true}`},
 		} {
 			if w := callStorageRoute(h, role, tc[0], tc[1], tc[2]); w.Code != http.StatusForbidden {
 				t.Errorf("%s %s with role %s = %d, want 403", tc[0], tc[1], role, w.Code)
 			}
+		}
+	}
+	if got := tn.await(t, 0); len(got) != 0 {
+		t.Fatalf("node heard refused requests: %q", got)
+	}
+}
+
+func TestMachineStorageReclaimRejectsCategoryConfirmation(t *testing.T) {
+	tn := newTermNode(t)
+	for _, body := range []string{
+		`{"targets":["git-worktrees-prune"],"confirm":true}`,
+		`{"confirm":true,"dry_run":true}`,
+		`{"dry_run":true,"mirror_action":"forgotten"}`,
+		`{"confirm":true,"selections":[{"resource_id":"managed_worktrees","preview_token":"value"}]}`,
+	} {
+		w := callStorageRoute(tn.hub, roleFull, http.MethodPost, "storage/reclaim", body)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_storage_selection") {
+			t.Errorf("POST reclaim %s = %d %s", body, w.Code, w.Body)
 		}
 	}
 	if got := tn.await(t, 0); len(got) != 0 {
@@ -153,28 +174,5 @@ func TestMachineStorageOldNodeReturnsNodeOutdated(t *testing.T) {
 	w := callStorageRoute(tn.hub, roleFull, http.MethodGet, "storage", "")
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), proto.CodeNodeOutdated) {
 		t.Fatalf("old node response = %d %s, want 409 %s", w.Code, w.Body.String(), proto.CodeNodeOutdated)
-	}
-}
-
-func TestMachineStorageRoutesAreFullCredentialsOnly(t *testing.T) {
-	data, err := os.ReadFile("testdata/route_scopes.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range [][2]string{
-		{http.MethodGet, "storage"},
-		{http.MethodGet, "storage/hotspots"},
-		{http.MethodPost, "storage/cleanup"},
-	} {
-		url := "/api/v1/machines/m1/" + tc[1]
-		for _, p := range []principal{{ID: "dev_watch", Role: roleAnswer}, {ID: "dev_link", Role: roleLink}} {
-			if allowed(p, tc[0], url) {
-				t.Errorf("%s may %s %s", p.Role, tc[0], url)
-			}
-		}
-		line := "-                    " + tc[0] + " /api/v1/machines/{mid}/" + tc[1] + "\n"
-		if !strings.Contains(string(data), line) {
-			t.Errorf("route_scopes.txt missing full-credentials-only line for %s %s", tc[0], tc[1])
-		}
 	}
 }

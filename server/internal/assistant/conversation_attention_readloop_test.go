@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -6,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/convattention"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -16,7 +19,7 @@ func attentionFleet(t *testing.T) *fleetTest {
 	ft.d.add("server", "server")
 	ft.f.sessions["server"] = nil
 	ft.f.hello.Assistant.MachineID = "server"
-	// In the first settings: without the hub's profile the inventory reads the route once (mainConversationRoute).
+	// In the first settings: without the hub's profile the inventory reads the route once (convattention's MainRoute).
 	ft.f.settings = &Settings{Timezone: "Asia/Shanghai", Main: "conv1", MachineID: "server"}
 	withSettings(t, ft.f, ft.s)
 	ft.f.known["conv1"] = true
@@ -82,7 +85,7 @@ func TestMainConversationAttentionLeavesTheNodeReadLoop(t *testing.T) {
 
 	free()
 	waitFor(t, "the silent round to be classified and the row published again as idle", func() bool {
-		entry, ok := ft.s.conversationAttentionCached("server", "conv1", 11)
+		entry, ok := ft.s.conversationAttention().CachedVerdict("server", "conv1", 11)
 		return ok && entry.Silent && listedRow(ft.lastList("server"), "conv1").State == proto.StateIdle
 	})
 }
@@ -119,13 +122,13 @@ func TestMainConversationAttentionClassifiesEachRevision(t *testing.T) {
 		ft.f.setItems(items...)
 		ft.sessions("server", mainRow(rev))
 	}
-	verdict := func(rev int64) (conversationAttentionEntry, bool) {
-		return ft.s.conversationAttentionCached("server", "conv1", rev)
+	verdict := func(rev int64) (convattention.VerdictEntry, bool) {
+		return ft.s.conversationAttention().CachedVerdict("server", "conv1", rev)
 	}
 	ended := func(what string) { // whatever run the last list started has returned
 		waitFor(t, what, func() bool {
 			for _, stack := range goroutineStacks() {
-				if strings.Contains(stack, "(*Service).runConversationAttention(") {
+				if strings.Contains(stack, "convattention.(*Component).runConversationAttention(") {
 					return false
 				}
 			}
@@ -147,20 +150,20 @@ func TestMainConversationAttentionClassifiesEachRevision(t *testing.T) {
 		return ok && !e.Silent && e.HasVisible
 	})
 	ended("revision 2's run to end")
-	if n := attentionTestReads(ft.f); n != 2 {
+	if n := itemReads(ft.f); n != 2 {
 		t.Fatalf("%d session.items reads for two revisions, want one each", n)
 	}
 
 	// The same revision again: its verdict is cached.
 	list(2, history(silent(t0, true), visible(t0.Add(10*time.Minute))))
 	ended("a run for revision 2 again to end")
-	if n := attentionTestReads(ft.f); n != 2 {
+	if n := itemReads(ft.f); n != 2 {
 		t.Fatalf("revision 2 was read again although its verdict is cached: %d reads", n)
 	}
 
 	// The latest round has no end record yet: nothing to cache.
 	list(3, history(silent(t0, true), visible(t0.Add(10*time.Minute)), silent(t0.Add(20*time.Minute), false)))
-	waitFor(t, "revision 3's first read", func() bool { return attentionTestReads(ft.f) == 3 })
+	waitFor(t, "revision 3's first read", func() bool { return itemReads(ft.f) == 3 })
 	ended("revision 3's first run to end")
 	if e, ok := verdict(3); ok {
 		t.Fatalf("an open round was cached as revision 3's verdict: %+v", e)
@@ -171,37 +174,8 @@ func TestMainConversationAttentionClassifiesEachRevision(t *testing.T) {
 		e, ok := verdict(3)
 		return ok && e.Silent && e.HasVisible
 	})
-	if n := attentionTestReads(ft.f); n != 4 {
+	if n := itemReads(ft.f); n != 4 {
 		t.Fatalf("%d session.items reads, want 4: one for each revision and one more for the open round", n)
-	}
-}
-
-// The bookkeeping that keeps the scan off the read loop: at most one run per conversation, for the newest revision
-// asked for; a run that has ended lets the next revision start one; a revision whose verdict is cached starts nothing.
-// The run looks the verdict up before it reads, so no read or published row tells the last case apart: it is checked
-// here (#16214 review).
-func TestAttentionScansStartEachRevisionOnce(t *testing.T) {
-	var a attentionScans
-	key := conversationAttentionCacheKey("server", "conv1")
-	rev := func(r int64) attentionScan { return attentionScan{machine: "server", session: "conv1", rev: r} }
-	if !a.want(key, rev(1)) {
-		t.Fatal("the first revision started no run")
-	}
-	if a.want(key, rev(2)) {
-		t.Fatal("a second run started while one ran")
-	}
-	if got, ok := a.take(key); !ok || got.rev != 2 {
-		t.Fatalf("take = %+v, %v; want the newest revision asked for, 2", got, ok)
-	}
-	a.settle(key, 2)
-	if got, ok := a.take(key); ok {
-		t.Fatalf("take = %+v after the newest revision was taken; want none, and the run's end", got)
-	}
-	if a.want(key, rev(2)) {
-		t.Fatal("a revision whose verdict is cached started a run")
-	}
-	if !a.want(key, rev(3)) {
-		t.Fatal("a new revision started no run after the last run ended")
 	}
 }
 
@@ -216,8 +190,9 @@ func listedRow(list []proto.Session, session string) proto.Session {
 }
 
 // While compaction is running, the node may keep a silent compaction row disguised as StatusDone / StatusIdle while
-// /compact and CHECKPOINT steps advance Rev. Both refreshMainConversationAttention and decorateMainConversationAttention
-// must skip scanning until CompactionRunning clears, then resume normal classification once compaction settles.
+// /compact and CHECKPOINT steps advance Rev. The scan a list starts (convattention's Refresh) must skip it until
+// CompactionRunning clears, then resume normal classification once compaction settles. The row decoration's own check
+// is convattention's TestMainConversationAttentionDecorationSkipsWhileCompactionRunning.
 func TestMainConversationAttentionSkipsWhileCompactionRunning(t *testing.T) {
 	ft := attentionFleet(t)
 	at := time.Date(2026, 11, 26, 6, 16, 4, 0, time.UTC)
@@ -232,34 +207,24 @@ func TestMainConversationAttentionSkipsWhileCompactionRunning(t *testing.T) {
 
 	ft.sessions("server", compacting(11, proto.StatusDone))
 	ft.sessions("server", compacting(12, proto.StatusIdle))
-	if got := attentionTestReads(ft.f); got != 0 {
-		t.Fatalf("refreshMainConversationAttention made %d session.items RPCs while CompactionRunning, want 0", got)
+	if got := itemReads(ft.f); got != 0 {
+		t.Fatalf("the list's attention scan (Refresh) made %d session.items RPCs while CompactionRunning, want 0", got)
 	}
-	if _, cached := ft.s.conversationAttentionCached("server", "conv1", 11); cached {
+	if _, cached := ft.s.conversationAttention().CachedVerdict("server", "conv1", 11); cached {
 		t.Fatal("compacting revision 11 was unexpectedly classified")
 	}
-	if _, cached := ft.s.conversationAttentionCached("server", "conv1", 12); cached {
+	if _, cached := ft.s.conversationAttention().CachedVerdict("server", "conv1", 12); cached {
 		t.Fatal("compacting revision 12 was unexpectedly classified")
-	}
-
-	row := compacting(12, proto.StatusDone)
-	row.State = proto.StateUnread
-	ft.s.decorateMainConversationAttention(&row, ft.s.settings(t.Context()))
-	if got := attentionTestReads(ft.f); got != 0 {
-		t.Fatalf("decorateMainConversationAttention made %d session.items RPCs while CompactionRunning, want 0", got)
-	}
-	if row.State != proto.StateUnread {
-		t.Fatalf("decorateMainConversationAttention altered state while CompactionRunning: %q", row.State)
 	}
 
 	settled := mainRow(12)
 	settled.Compaction = &proto.Compaction{State: proto.CompactionDone}
 	ft.sessions("server", settled)
 	waitFor(t, "settled revision 12 classified once compaction finishes", func() bool {
-		e, ok := ft.s.conversationAttentionCached("server", "conv1", 12)
+		e, ok := ft.s.conversationAttention().CachedVerdict("server", "conv1", 12)
 		return ok && e.Silent && listedRow(ft.lastList("server"), "conv1").State == proto.StateIdle
 	})
-	if got := attentionTestReads(ft.f); got != 1 {
+	if got := itemReads(ft.f); got != 1 {
 		t.Fatalf("after compaction settled, got %d session.items RPCs, want 1", got)
 	}
 }

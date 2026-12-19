@@ -1,4 +1,6 @@
 {
+  "filter_tags": "按标签筛选",
+  "all_tags": "全部",
   "every_30_min": "每 30 分钟",
   "blank": "空白",
   "sidebar": "侧边栏",

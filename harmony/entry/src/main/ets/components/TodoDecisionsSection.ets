@@ -28,13 +28,18 @@ import { toastCenter } from '../models/ToastCenter';
 import { Haptics } from '../platform/Haptics';
 import { HttpFailure } from '../platform/HubTransport';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
+import { CardLinksView } from './CardLinksView';
+import type { CardDeliverableLink } from '../core/CardLinks';
 
 @ComponentV2
 export struct TodoDecisionsSection {
   @Require @Param model: ClientModel;
   @Require @Param todo: TodoWorkspaceItem;
   @Param editable: boolean = true;
+  @Param titleKey: string = 'todo_decisions_title';
+  @Param preloaded: TodoDecision[] | undefined = undefined;
   @Event onChanged: () => void = () => {};
+  @Event onLink: (address: string) => void = (_address: string) => {};
 
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Local private all: TodoDecision[] | undefined = undefined;
@@ -137,16 +142,20 @@ export struct TodoDecisionsSection {
     }
   }
 
+  @Computed private get sourceList(): TodoDecision[] {
+    return this.all ?? this.preloaded ?? [];
+  }
+
   @Computed private get currentList(): TodoDecision[] {
-    return currentTodoDecisions(this.all ?? []);
+    return currentTodoDecisions(this.sourceList);
   }
 
   @Computed private get revisedCount(): number {
-    return Math.max(0, (this.all?.length ?? 0) - this.currentList.length);
+    return Math.max(0, this.sourceList.length - this.currentList.length);
   }
 
   @Computed private get listed(): TodoDecision[] {
-    return listedTodoDecisions(this.all ?? [], this.showAll);
+    return listedTodoDecisions(this.sourceList, this.showAll);
   }
 
   @Computed private get shown(): TodoDecision[] {
@@ -278,72 +287,110 @@ export struct TodoDecisionsSection {
     }
   }
 
-  @Builder decisionRow(d: TodoDecision) {
-    Column({ space: Tokens.spaceXs }) {
-      Row({ space: Tokens.spaceS }) {
-        Text(d.question)
-          .fontSize(Tokens.typeBody)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeBody))
+  @Builder decisionActions(d: TodoDecision) {
+    if (isDecisionCurrent(d) && this.editable) {
+      Row({ space: Tokens.spaceXs }) {
+        Button(tr('todo_decision_revise'), { type: ButtonType.Normal })
+          .buttonStyle(ButtonStyleMode.TEXTUAL)
+          .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
           .fontWeight(FontWeight.Medium)
-          .fontColor(isDecisionCurrent(d) ? Colors.ink : Colors.tertiary)
-          .decoration({ type: isDecisionCurrent(d) ? TextDecorationType.None : TextDecorationType.LineThrough })
-          .layoutWeight(1)
+          .fontColor(Colors.link)
+          .constraintSize({ minWidth: 28, minHeight: 28 })
+          .padding({ left: Tokens.spaceS, right: Tokens.spaceS, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
+          .responseRegion(ButtonStyles.touchRegion(28))
+          .backgroundColor(Color.Transparent)
+          .onClick(() => this.openAddSheet(d))
+          .id('todo.decision.revise.' + d.id)
 
-        if (isDecisionCurrent(d) && this.editable) {
-          Row({ space: Tokens.spaceXs }) {
-            Button(tr('todo_decision_revise'), { type: ButtonType.Normal })
-              .buttonStyle(ButtonStyleMode.TEXTUAL)
-              .fontSize(Tokens.typeCaption)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Colors.link)
-              .constraintSize({ minWidth: Tokens.controlBar, minHeight: Tokens.controlBar })
-              .padding({ left: Tokens.spaceS, right: Tokens.spaceS })
-              .backgroundColor(Color.Transparent)
-              .onClick(() => this.openAddSheet(d))
-              .id('todo.decision.revise.' + d.id)
-
-            if (supersedeCandidatesFor(d, this.all ?? []).length > 0 || !!d.supersedesId) {
-              Button({ type: ButtonType.Normal }) {
-                Row({ space: 3 }) {
-                  Circle().width(3.5).height(3.5).fill(Colors.secondary)
-                  Circle().width(3.5).height(3.5).fill(Colors.secondary)
-                  Circle().width(3.5).height(3.5).fill(Colors.secondary)
-                }
-              }
-              .buttonStyle(ButtonStyleMode.TEXTUAL)
-              .width(Tokens.controlBar)
-              .height(Tokens.controlBar)
-              .padding(0)
-              .backgroundColor(Color.Transparent)
-              .accessibilityText(tr('more'))
-              .bindMenu(this.decisionMenu(d))
-              .id('todo.decision.more.' + d.id)
+        if (supersedeCandidatesFor(d, this.all ?? []).length > 0 || !!d.supersedesId) {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 3 }) {
+              Circle().width(3.5).height(3.5).fill(Colors.secondary)
+              Circle().width(3.5).height(3.5).fill(Colors.secondary)
+              Circle().width(3.5).height(3.5).fill(Colors.secondary)
             }
           }
-          .alignItems(VerticalAlign.Center)
+          .buttonStyle(ButtonStyleMode.TEXTUAL)
+          .width(28)
+          .height(28)
+          .padding(0)
+          .responseRegion(ButtonStyles.touchRegion(28))
+          .backgroundColor(Color.Transparent)
+          .accessibilityText(tr('more'))
+          .bindMenu(this.decisionMenu(d))
+          .id('todo.decision.more.' + d.id)
         }
       }
-      .width('100%')
-      .alignItems(VerticalAlign.Top)
+      .alignItems(VerticalAlign.Center)
+    }
+  }
+
+  @Builder decisionRow(d: TodoDecision) {
+    Column({ space: Tokens.spaceXs }) {
+      if (this.env.fontScale >= 1.3) {
+        Text(d.question)
+          .fontSize(Tokens.typeSize('cardTitle', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('cardTitle'))
+          .maxFontScale(Tokens.typeMaxScale('cardTitle'))
+          .lineHeight(Tokens.typeLineHeightVp('cardTitle', this.env.fontScale, this.env.isCompactSlab))
+          .fontWeight(600)
+          .fontColor(isDecisionCurrent(d) ? Colors.ink : Colors.tertiary)
+          .decoration({ type: isDecisionCurrent(d) ? TextDecorationType.None : TextDecorationType.LineThrough })
+          .width('100%')
+        this.decisionActions(d)
+      } else {
+        Row({ space: Tokens.spaceS }) {
+          Text(d.question)
+            .fontSize(Tokens.typeSize('cardTitle', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('cardTitle'))
+            .maxFontScale(Tokens.typeMaxScale('cardTitle'))
+            .lineHeight(Tokens.typeLineHeightVp('cardTitle', this.env.fontScale, this.env.isCompactSlab))
+            .fontWeight(600)
+            .fontColor(isDecisionCurrent(d) ? Colors.ink : Colors.tertiary)
+            .decoration({ type: isDecisionCurrent(d) ? TextDecorationType.None : TextDecorationType.LineThrough })
+            .layoutWeight(1)
+          this.decisionActions(d)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+      }
 
       Text(tr('todo_decision_chose') + ' ' + d.choice)
-        .fontSize(Tokens.typeSecondary)
-        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+        .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('bodyUi'))
+        .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+        .lineHeight(Tokens.typeLineHeightVp('bodyUi', this.env.fontScale, this.env.isCompactSlab))
         .fontColor(isDecisionCurrent(d) ? Colors.ink : Colors.tertiary)
         .decoration({ type: isDecisionCurrent(d) ? TextDecorationType.None : TextDecorationType.LineThrough })
 
       if (d.reason) {
         Text(tr('todo_decision_reason_prefix') + ' ' + d.reason)
-          .fontSize(Tokens.typeCaption)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+          .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
+          .lineHeight(Tokens.typeLineHeightVp('secondary', this.env.fontScale, this.env.isCompactSlab))
           .fontColor(isDecisionCurrent(d) ? Colors.secondary : Colors.tertiary)
           .decoration({ type: isDecisionCurrent(d) ? TextDecorationType.None : TextDecorationType.LineThrough })
       }
 
+      if (d.links.length > 0) {
+        CardLinksView({
+          links: d.links,
+          todoId: d.todoId || this.todo.id,
+          idPrefix: 'todo.decision.link.' + d.id,
+          compact: true,
+          onLink: (address: string) => this.onLink(address)
+        })
+      }
+
       Text(this.decisionMeta(d))
-        .fontSize(Tokens.typeLabel)
-        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+        .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('caption'))
+        .maxFontScale(Tokens.typeMaxScale('caption'))
+        .lineHeight(Tokens.typeLineHeightVp('caption', this.env.fontScale, this.env.isCompactSlab))
+        .fontFeature(Tokens.tabularNumerals)
         .fontColor(Colors.secondary)
         .maxLines(2)
     }
@@ -373,8 +420,9 @@ export struct TodoDecisionsSection {
         Column({ space: Tokens.spaceL }) {
           if (this.revisingTarget) {
             Text(tr('todo_decision_revise_note').replace('{choice}', this.revisingTarget!.choice))
-              .fontSize(Tokens.typeSecondary)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+              .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('secondary'))
+              .maxFontScale(Tokens.typeMaxScale('secondary'))
               .fontColor(Colors.secondary)
               .width('100%')
               .padding(Tokens.spaceM)
@@ -385,7 +433,9 @@ export struct TodoDecisionsSection {
           Column({ space: Tokens.spaceXs }) {
             PersonaSectionLabel({ text: tr('todo_decision_question_label') })
             TextInput({ text: this.questionDraft, placeholder: tr('todo_decision_question_placeholder') })
-              .fontSize(Tokens.typeBody)
+              .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('bodyUi'))
+              .maxFontScale(Tokens.typeMaxScale('bodyUi'))
               .fontColor(Colors.ink)
               .backgroundColor(Colors.surface)
               .borderRadius(Tokens.radiusControl)
@@ -400,7 +450,9 @@ export struct TodoDecisionsSection {
           Column({ space: Tokens.spaceXs }) {
             PersonaSectionLabel({ text: tr('todo_decision_choice_label') })
             TextInput({ text: this.choiceDraft, placeholder: tr('todo_decision_choice_placeholder') })
-              .fontSize(Tokens.typeBody)
+              .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('bodyUi'))
+              .maxFontScale(Tokens.typeMaxScale('bodyUi'))
               .fontColor(Colors.ink)
               .backgroundColor(Colors.surface)
               .borderRadius(Tokens.radiusControl)
@@ -415,11 +467,13 @@ export struct TodoDecisionsSection {
           Column({ space: Tokens.spaceXs }) {
             PersonaSectionLabel({ text: tr('todo_decision_reason_label') })
             TextArea({ text: this.reasonDraft, placeholder: tr('todo_decision_reason_placeholder') })
-              .fontSize(Tokens.typeBody)
+              .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('bodyUi'))
+              .maxFontScale(Tokens.typeMaxScale('bodyUi'))
               .fontColor(Colors.ink)
               .backgroundColor(Colors.surface)
               .borderRadius(Tokens.radiusControl)
-              .height(108)
+              .constraintSize({ minHeight: 108 })
               .padding(Tokens.spaceM)
               .enabled(!this.saving)
               .onChange((val: string) => { this.reasonDraft = val; })
@@ -429,7 +483,9 @@ export struct TodoDecisionsSection {
 
           if (this.saveError) {
             Text(this.saveError)
-              .fontSize(Tokens.typeSecondary)
+              .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('secondary'))
+              .maxFontScale(Tokens.typeMaxScale('secondary'))
               .fontColor(Colors.danger)
               .width('100%')
           }
@@ -439,8 +495,10 @@ export struct TodoDecisionsSection {
             .constraintSize({ minHeight: Tokens.controlBar })
             .backgroundColor(Colors.action)
             .fontColor(Colors.onAction)
-            .fontSize(Tokens.typeBody)
-            .fontWeight(FontWeight.Medium)
+            .fontSize(Tokens.typeSize('buttonPrimary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('buttonPrimary'))
+            .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
+            .fontWeight(600)
             .enabled(!this.saving && !!this.questionDraft.trim() && !!this.choiceDraft.trim())
             .onClick(() => {
               this.submitDecision().catch(() => undefined);
@@ -461,25 +519,36 @@ export struct TodoDecisionsSection {
   }
 
   build() {
-    if (!this.unsupported) {
+    if (!this.unsupported || (this.preloaded && this.preloaded.length > 0)) {
       Column({ space: Tokens.spaceS }) {
         Row({ space: Tokens.spaceXs }) {
-          Text(tr('todo_decisions_title') + ' · ' + String(this.currentList.length))
-            .fontSize(Tokens.typeSectionHeader)
-            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSectionHeader))
+          Text(tr(this.titleKey) + ' · ' + String(this.currentList.length))
+            .fontSize(Tokens.typeSize('sectionHeader', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('sectionHeader'))
+            .maxFontScale(Tokens.typeMaxScale('sectionHeader'))
+            .fontFeature(Tokens.tabularNumerals)
             .fontWeight(600)
             .fontColor(Colors.secondary)
             .layoutWeight(1)
 
           if (this.editable) {
-            Button(tr('add'), { type: ButtonType.Normal })
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: Tokens.spaceXs }) {
+                SymbolGlyph(Symbols.plus)
+                  .fontSize('13vp')
+                  .fontColor([Colors.link])
+                Text(tr('add'))
+                  .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontWeight(600)
+                  .fontColor(Colors.link)
+              }
+            }
               .buttonStyle(ButtonStyleMode.TEXTUAL)
-              .fontSize(Tokens.typeCaption)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Colors.link)
-              .constraintSize({ minWidth: Tokens.controlBar, minHeight: Tokens.controlBar })
+              .constraintSize({ minWidth: Tokens.controlBar, minHeight: Tokens.controlCompact })
               .padding({ left: Tokens.spaceS, right: Tokens.spaceS })
+              .responseRegion(ButtonStyles.barTouchRegion(Tokens.controlCompact))
               .backgroundColor(Color.Transparent)
               .onClick(() => this.openAddSheet(undefined))
               .id('todo.decisions.add')
@@ -492,9 +561,10 @@ export struct TodoDecisionsSection {
                 .fontColor([Colors.link])
             }
             .buttonStyle(ButtonStyleMode.TEXTUAL)
-            .width(Tokens.controlBar)
-            .height(Tokens.controlBar)
+            .width(Tokens.controlCompact)
+            .height(Tokens.controlCompact)
             .padding(0)
+            .responseRegion(ButtonStyles.touchRegion(Tokens.controlCompact))
             .backgroundColor(Color.Transparent)
             .accessibilityText(tr(this.folded ? 'expand_all' : 'collapse_all'))
             .onClick(() => {
@@ -512,13 +582,16 @@ export struct TodoDecisionsSection {
         if (this.loadError && this.all === undefined) {
           Row({ space: Tokens.spaceM }) {
             Text(tr(this.loadError))
-              .fontSize(Tokens.typeSecondary)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+              .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('secondary'))
+              .maxFontScale(Tokens.typeMaxScale('secondary'))
               .fontColor(Colors.secondary)
               .layoutWeight(1)
             Button(tr('retry'), { type: ButtonType.Normal })
               .buttonStyle(ButtonStyleMode.TEXTUAL)
-              .fontSize(Tokens.typeCaption)
+              .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
               .fontColor(Colors.link)
               .constraintSize({ minWidth: Tokens.controlBar, minHeight: Tokens.controlBar })
               .onClick(() => { this.load().catch(() => undefined); })
@@ -527,25 +600,27 @@ export struct TodoDecisionsSection {
           .width('100%')
           .padding(Tokens.spaceM)
           .backgroundColor(Colors.surface)
-          .borderRadius(Tokens.radiusCard)
+          .borderRadius(PhoneStyle.cardRadius)
         } else if (this.all === undefined || this.loading && this.all === undefined) {
           Row({ space: Tokens.spaceS }) {
             LoadingProgress().width(20).height(20)
             Text(tr('todo_decisions_loading'))
-              .fontSize(Tokens.typeSecondary)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+              .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('secondary'))
+              .maxFontScale(Tokens.typeMaxScale('secondary'))
               .fontColor(Colors.secondary)
           }
           .width('100%')
           .padding(Tokens.spaceM)
           .backgroundColor(Colors.surface)
-          .borderRadius(Tokens.radiusCard)
+          .borderRadius(PhoneStyle.cardRadius)
         } else if (!this.folded) {
           Column({ space: Tokens.spaceXs }) {
             if (this.shown.length === 0) {
               Text(tr('todo_decisions_empty'))
-                .fontSize(Tokens.typeSecondary)
-                .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+                .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('secondary'))
+                .maxFontScale(Tokens.typeMaxScale('secondary'))
                 .fontColor(Colors.secondary)
                 .width('100%')
                 .id('todo.decisions.empty')
@@ -555,20 +630,23 @@ export struct TodoDecisionsSection {
                 if (idx < this.shown.length - 1) {
                   Divider().strokeWidth(Tokens.divider).color(Colors.divider)
                 }
-              }, (d: TodoDecision) => d.id + ':' + d.supersededBy + ':' + d.supersedesId)
+              }, (d: TodoDecision) => d.id + ':' + d.supersededBy + ':' + d.supersedesId + ':' + d.links.map((l: CardDeliverableLink) => l.url + '|' + l.label + '|' + (l.knownKind || l.unknownKind)).join(','))
 
               if (this.hasMore) {
-                Button(
-                  this.display === 'first'
-                    ? tr('todo_decisions_show_all').replace('{count}', String(this.listed.length))
-                    : tr('todo_decisions_show_first').replace('{count}', String(TODO_DECISIONS_FIRST_COUNT)),
-                  { type: ButtonType.Normal }
-                )
+                Button({ type: ButtonType.Normal }) {
+                  Text(
+                    this.display === 'first'
+                      ? tr('todo_decisions_show_all').replace('{count}', String(this.listed.length))
+                      : tr('todo_decisions_show_first').replace('{count}', String(TODO_DECISIONS_FIRST_COUNT))
+                  )
+                    .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('secondary'))
+                    .maxFontScale(Tokens.typeMaxScale('secondary'))
+                    .fontFeature(Tokens.tabularNumerals)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Colors.link)
+                }
                   .buttonStyle(ButtonStyleMode.TEXTUAL)
-                  .fontSize(Tokens.typeSecondary)
-                  .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Colors.link)
                   .constraintSize({ minHeight: Tokens.controlBar })
                   .padding({ left: 0, right: Tokens.spaceM })
                   .backgroundColor(Color.Transparent)
@@ -582,17 +660,20 @@ export struct TodoDecisionsSection {
               }
 
               if (this.revisedCount > 0) {
-                Button(
-                  this.showAll
-                    ? tr('todo_decisions_current_only')
-                    : tr('todo_decisions_full_history').replace('{count}', String(this.revisedCount)),
-                  { type: ButtonType.Normal }
-                )
+                Button({ type: ButtonType.Normal }) {
+                  Text(
+                    this.showAll
+                      ? tr('todo_decisions_current_only')
+                      : tr('todo_decisions_full_history').replace('{count}', String(this.revisedCount))
+                  )
+                    .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('secondary'))
+                    .maxFontScale(Tokens.typeMaxScale('secondary'))
+                    .fontFeature(Tokens.tabularNumerals)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Colors.link)
+                }
                   .buttonStyle(ButtonStyleMode.TEXTUAL)
-                  .fontSize(Tokens.typeSecondary)
-                  .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Colors.link)
                   .constraintSize({ minHeight: Tokens.controlBar })
                   .padding({ left: 0, right: Tokens.spaceM })
                   .backgroundColor(Color.Transparent)
@@ -610,8 +691,8 @@ export struct TodoDecisionsSection {
           .alignItems(HorizontalAlign.Start)
           .padding(Tokens.spaceL)
           .backgroundColor(Colors.surface)
-          .borderRadius(Tokens.radiusCard)
-          .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: Tokens.radiusCard })
+          .borderRadius(PhoneStyle.cardRadius)
+          .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: PhoneStyle.cardRadius })
           .shadow(PhoneStyle.cardElevation(this.env.dark))
         }
       }

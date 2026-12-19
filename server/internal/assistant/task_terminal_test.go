@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -16,64 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-func dispatchTerminalTask(t *testing.T, optIn, receipt bool) (*Service, *fakeHub, Todo) {
-	t.Helper()
-	return dispatchTerminalTaskOn(t, nil, optIn, receipt)
-}
-
-func dispatchTerminalTaskOn(t *testing.T, store Store, optIn, receipt bool) (*Service, *fakeHub, Todo) {
-	t.Helper()
-	s, f := newQuietServiceOn(t, store)
-	f.answerNode(DeviceSessionStart, func(machine string, raw json.RawMessage) (any, error) {
-		var in struct {
-			Token string `json:"task_terminal_token"`
-		}
-		if err := json.Unmarshal(raw, &in); err != nil {
-			return nil, err
-		}
-		row := proto.Session{SessionID: "task-worker", MachineID: machine, Status: proto.StatusIdle,
-			PaneID: "pane", TabID: "tab", WorkspaceID: "workspace", Agent: "claude", StartedByPersona: true}
-		f.sessions[machine] = []proto.Session{row}
-		out := map[string]any{"session": row}
-		if in.Token != "" && receipt {
-			out["task_terminal"] = devicewire.TaskTerminal{
-				Token: in.Token, SessionID: row.SessionID, PaneID: row.PaneID, TabID: row.TabID,
-				WorkspaceID: row.WorkspaceID, PID: 123, Process: "fixture",
-			}
-		}
-		return out, nil
-	})
-	const args = `{"tasks":[{"title":"Finish a synthetic task","prompt":"Write a task receipt","machine":"box","cwd":"/work",
-		"close_tab_on_accept":true,"terminal_cleanup":"closed","terminal_target":{"machine":"claimed"}}]}`
-	res, err := s.toolTaskPlan(t.Context(), "conv1", json.RawMessage(args))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The plan this call made, by its id: on Postgres, task_plans is not emptied between tests, so conv1 also has the
-	// plans earlier tests made there (feed_plans_test.go).
-	p, err := s.loadPlan(t.Context(), planID(t, res))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.Tasks[0].CloseTabOnAccept || p.Tasks[0].TerminalCleanup != "" || p.Tasks[0].TerminalTarget.Machine != "" {
-		t.Fatal("tool arguments supplied owner consent or a terminal receipt")
-	}
-	body := `{}`
-	if optIn {
-		body = `{"tasks":[{"close_tab_on_accept":true}]}`
-	}
-	if r := request(s, "POST", "/api/v1/task-plans/"+p.ID+"/start", body); r.Code != http.StatusOK {
-		t.Fatalf("owner Start: %d %s", r.Code, r.Body)
-	}
-	waitFor(t, "task Agent linked", func() bool { return len(onlyTodo(s).Agents) == 1 })
-	task := onlyTodo(s)
-	pt, _, err := s.taskTerminalPlan(t.Context(), task)
-	if err != nil || pt.CloseTabOnAccept != optIn || (pt.TerminalTarget.Machine != "") != (optIn && receipt) {
-		t.Fatalf("saved consent and receipt = %+v, %v", pt, err)
-	}
-	return s, f, task
-}
 
 func TestTaskTerminalReviewOnlyAfterAcceptance(t *testing.T) {
 	for _, scenario := range []struct {

@@ -16,12 +16,13 @@ import (
 func TestGroupMessagesAddressedMessages(t *testing.T) {
 	auth := adapter.AuthStatus{OpenID: "ou_example_owner", AppID: "cli_example_bot", BotOpenID: "ou_example_persona_bot", UserName: "Example Owner"}
 	tests := []struct {
-		name      string
-		message   adapter.Message
-		wantKind  string
-		wantTier  connectorwire.Tier
-		wantMent  bool
-		wantGroup bool
+		name         string
+		message      adapter.Message
+		wantKind     string
+		wantTier     connectorwire.Tier
+		wantRuleTier connectorwire.Tier
+		wantMent     bool
+		wantGroup    bool
 	}{
 		{
 			name: "owner exact app mention is handoff",
@@ -30,10 +31,12 @@ func TestGroupMessagesAddressedMessages(t *testing.T) {
 			wantKind: "bot_handoff", wantTier: connectorwire.TierFYI, wantGroup: true,
 		},
 		{
-			name: "peer exact bot mention is actionable",
+			// A plain @ of the bot is not a rule-certain assignment: the model sorts it first (ruleTier.go's
+			// Extra.RuleTier fallback), unlike a card that assigns the owner by role.
+			name: "peer exact bot mention is sorted by the model",
 			message: addressedMessage("om_peer_request", "ou_example_peer", "Example Peer", `"Can you help?"`, "",
 				[]adapter.Mention{{ID: "cli_example_bot", Name: "Example Bot"}}),
-			wantKind: "mention", wantTier: connectorwire.TierAction, wantMent: true, wantGroup: true,
+			wantKind: "mention", wantRuleTier: connectorwire.TierAction, wantMent: true, wantGroup: true,
 		},
 		{
 			name: "owner exact bot open ID is handoff",
@@ -42,10 +45,10 @@ func TestGroupMessagesAddressedMessages(t *testing.T) {
 			wantKind: "bot_handoff", wantTier: connectorwire.TierFYI, wantGroup: true,
 		},
 		{
-			name: "peer exact bot open ID is actionable",
+			name: "peer exact bot open ID is sorted by the model",
 			message: addressedMessage("om_peer_open_id_request", "ou_example_peer", "Example Peer", `"Can you help?"`, "",
 				[]adapter.Mention{{ID: "ou_example_persona_bot"}}),
-			wantKind: "mention", wantTier: connectorwire.TierAction, wantMent: true, wantGroup: true,
+			wantKind: "mention", wantRuleTier: connectorwire.TierAction, wantMent: true, wantGroup: true,
 		},
 		{
 			name: "interactive owner role is actionable",
@@ -120,8 +123,12 @@ func TestGroupMessagesAddressedMessages(t *testing.T) {
 				t.Fatalf("group classification = addressed:%v mentioned:%v handoff:%v", group.addressed, group.mentioned, group.handoff)
 			}
 			thing := c.thingForGroup(context.Background(), group, auth)
-			if thing.Kind != tt.wantKind || thing.Tier != tt.wantTier {
-				t.Fatalf("thing kind/tier = %q/%q, want %q/%q", thing.Kind, thing.Tier, tt.wantKind, tt.wantTier)
+			var ruleTier connectorwire.Tier
+			if thing.Extra != nil {
+				ruleTier = connectorwire.Tier(thing.Extra.RuleTier)
+			}
+			if thing.Kind != tt.wantKind || thing.Tier != tt.wantTier || ruleTier != tt.wantRuleTier {
+				t.Fatalf("thing kind/tier/rule_tier = %q/%q/%q, want %q/%q/%q", thing.Kind, thing.Tier, ruleTier, tt.wantKind, tt.wantTier, tt.wantRuleTier)
 			}
 			if tt.wantKind == "bot_handoff" {
 				if thing.Done != "" {

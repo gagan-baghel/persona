@@ -3,12 +3,154 @@ package node
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/dialogwire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/screen"
 )
+
+func TestOSC7501GatesClaudeDialogPolling(t *testing.T) {
+	n, hc := hcSession(t)
+	const pane = "herdr-core:t1"
+	permission := screenFixture(t, "claude-2.1.316-danger-rm-120.txt")
+	hc.setScreen("t1", permission)
+	setStatus := func(state, kind string) {
+		t.Helper()
+		terminal := hcTerminal("t1", "claude-code", state, 4242, "claude", hcCwd, "", "", "")
+		if state == "" {
+			terminal["status"] = nil
+		} else {
+			terminal["status"].(map[string]any)["kind"] = kind
+		}
+		hc.setTerminals(terminal)
+		if err := n.refreshHosts(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := func() proto.Session {
+		return byID(n.sessionList(t.Context(), false))[sidA]
+	}
+	waitRead := func() {
+		t.Helper()
+		eventually(t, "dialog read finished", func() bool {
+			n.dialogs.mu.Lock()
+			defer n.dialogs.mu.Unlock()
+			p := n.dialogs.m[pane]
+			return p != nil && !p.reading
+		})
+	}
+	age := func(d time.Duration) {
+		t.Helper()
+		n.dialogs.mu.Lock()
+		defer n.dialogs.mu.Unlock()
+		p := n.dialogs.m[pane]
+		if p == nil || p.reading {
+			t.Fatalf("no resting probe to age: %+v", p)
+		}
+		p.at = time.Now().Add(-d)
+	}
+
+	setStatus("working", "")
+	if s := row(); s.Status != proto.StatusWorking {
+		t.Fatalf("working row = %+v", s)
+	}
+	setStatus("idle", "")
+	row()
+	age(paneDialogEvery)
+	if s := row(); s.Status != proto.StatusIdle || len(hc.trace("terminal.read")) != 0 {
+		t.Fatalf("idle row = %+v, reads = %v", s, hc.trace("terminal.read"))
+	}
+	for _, tc := range []struct{ kind, text, question string }{
+		{"permission", permission, "Do you want to proceed?"},
+		{"question", screenFixture(t, "claude-2.1.316-questions-single-100.txt"), "示例一：先发哪个环境？"}, // i18n-ignore
+	} {
+		hc.setScreen("t1", tc.text)
+		setStatus("blocked", tc.kind)
+		if s := row(); s.Status != proto.StatusBlocked {
+			t.Fatalf("%s row = %+v", tc.kind, s)
+		}
+		waitRead()
+		if s := row(); s.AttentionReason != tc.question || len(hc.trace("terminal.read")) != 1 {
+			t.Fatalf("%s: reason %q, reads = %v", tc.kind, s.AttentionReason, hc.trace("terminal.read"))
+		}
+		text, _, err := n.screen(t.Context(), sidA, screen.DialogLines, "visible", false)
+		dialog := screen.ParseDialog(text)
+		if err != nil || dialog == nil || dialog.Question != tc.question || len(dialog.Options) < 2 {
+			t.Fatalf("%s options: %+v, %v", tc.kind, dialog, err)
+		}
+		hc.reset()
+	}
+
+	// A resting reporter may still have an unreported terminal-only notice.
+	const notice = "We're changing auto mode to no longer charge for classifier requests in Claude Code."
+	hc.setScreen("t1", screenFixture(t, "claude-2.1.309-auto-mode-notice-120.txt"))
+	setStatus("done", "")
+	if s := row(); s.AttentionReason != "" {
+		t.Fatalf("old question leaked into resting row: %+v", s)
+	}
+	age(oscRestingDialogEvery)
+	row()
+	waitRead()
+	if s := row(); s.Status != proto.StatusBlocked || s.AttentionReason != notice {
+		t.Fatalf("terminal-only notice: %+v", s)
+	}
+
+	// An invalid or cleared report restores the ordinary cadence.
+	for _, state := range []string{"future", ""} {
+		setStatus("idle", "")
+		row()
+		setStatus(state, "")
+		row()
+		hc.reset()
+		age(paneDialogEvery)
+		row()
+		waitRead()
+		if s := row(); s.AttentionReason != notice || len(hc.trace("terminal.read")) != 1 {
+			t.Fatalf("fallback (%q): reason %q, reads = %v", state, s.AttentionReason, hc.trace("terminal.read"))
+		}
+	}
+}
+
+func TestOSC7501DiscardsReadFromPreviousBlock(t *testing.T) {
+	n, hc := hcSession(t)
+	const pane = "herdr-core:t1"
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
+	old := screenFixture(t, "claude-2.1.316-danger-rm-120.txt")
+	hc.handle("terminal.read", func(map[string]any) any {
+		close(started)
+		<-release
+		return map[string]string{"text": old}
+	})
+	a := host.Agent{Agent: "claude", PaneID: pane, OSC7501: &dialogwire.OSC7501Status{
+		State: dialogwire.OSC7501Blocked, Kind: dialogwire.OSC7501Permission, Authoritative: true,
+	}}
+	n.claudeDialogOn(sidA, a, false)
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("blocked report did not start a read")
+	}
+	n.dialogs.mu.Lock()
+	p := n.dialogs.m[pane]
+	n.dialogs.mu.Unlock()
+	a.OSC7501 = &dialogwire.OSC7501Status{State: dialogwire.OSC7501Idle, Authoritative: true}
+	n.claudeDialogOn(sidA, a, true)
+	unblock()
+	eventually(t, "previous read finished", func() bool {
+		n.dialogs.mu.Lock()
+		defer n.dialogs.mu.Unlock()
+		return !p.reading
+	})
+	if head := n.claudeDialogOn(sidA, a, true); head != "" {
+		t.Fatalf("old block supplied a dialog after idle: %q", head)
+	}
+}
 
 // #2553: Claude Code 2.1.309's auto mode notice held three terminals while herdr called the agents done, so they
 // were listed as "Unread". A resting Claude whose screen shows a dialog is now blocked, the dialog's first line its

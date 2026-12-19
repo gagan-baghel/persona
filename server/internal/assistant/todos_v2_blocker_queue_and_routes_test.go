@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -6,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,7 +20,8 @@ import (
 // memBlockerStore (todoBlockerStore) so sweepAdmissionQueue and blocker persistence work in memory.
 type memBlockerQueueStore struct {
 	*profileTaskStore
-	b *memBlockerStore
+	b      *memBlockerStore
+	sweeps atomic.Int32 // TaskPlansQueued calls
 }
 
 func newMemBlockerQueueStore() *memBlockerQueueStore {
@@ -31,6 +35,7 @@ func newMemBlockerQueueStore() *memBlockerQueueStore {
 }
 
 func (m *memBlockerQueueStore) TaskPlansQueued(_ context.Context, _ time.Time) ([]db.TaskPlanRow, error) {
+	m.sweeps.Add(1)
 	m.planMu.Lock()
 	defer m.planMu.Unlock()
 	out := make([]db.TaskPlanRow, 0, len(m.plans))
@@ -154,32 +159,11 @@ func createAndStartBlockedPlan(t *testing.T, s *Service, st *memBlockerQueueStor
 	return plan
 }
 
-func waitForCondition(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
-	t.Helper()
-	if cond() {
-		return
-	}
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-deadline.C:
-			t.Fatalf("timed out waiting for %s", desc)
-		case <-ticker.C:
-			if cond() {
-				return
-			}
-		}
-	}
-}
-
 func doBlockerHTTP(s *Service, method, path, role, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set(assistantwire.RoleHeader, role)
 	w := httptest.NewRecorder()
-	s.mux.ServeHTTP(w, req)
+	s.moduleRuntime.ServeHTTP(w, req)
 	return w
 }
 
@@ -267,7 +251,7 @@ func TestTodosV2BlockerQueueAutoStartsOnManualBlockerCancel(t *testing.T) {
 	})
 }
 
-func TestTodosV2BlockerQueueBypassWhenFlagOff(t *testing.T) {
+func TestTodosV2BlockerQueueWithSavedOptOut(t *testing.T) {
 	s, f, st := newBlockerQueueTestEnv(t, false)
 	ctx := context.Background()
 	const prURL = "https://github.com/example/repo/pull/303"
@@ -276,15 +260,9 @@ func TestTodosV2BlockerQueueBypassWhenFlagOff(t *testing.T) {
 	if len(started.Tasks) != 1 {
 		t.Fatalf("expected 1 task, got %+v", started.Tasks)
 	}
-	if started.Tasks[0].Queue != nil {
-		t.Fatalf("todos_v2=false must not queue blocked_by_pr task, got %+v", started.Tasks[0].Queue)
-	}
-	waitForCondition(t, 3*time.Second, "agent to start immediately when todos_v2=false", func() bool {
-		return len(f.started()) == 1 && s.taskStarting.Load() == 0
-	})
 	rows, err := st.ListActiveTodoBlockers(ctx)
-	if err != nil || len(rows) != 0 {
-		t.Fatalf("todos_v2=false must persist 0 blockers, got %+v err=%v", rows, err)
+	if err != nil || len(rows) != 1 || started.Tasks[0].Queue == nil || len(f.started()) != 0 {
+		t.Fatalf("saved opt-out bypassed a blocker: rows=%+v starts=%v err=%v", rows, f.started(), err)
 	}
 }
 
@@ -347,23 +325,13 @@ func TestTodosV2BlockersHTTPRoutes(t *testing.T) {
 	s.todos.todos[doneTodo.ID].DoneAt = &doneAt
 	s.todos.mu.Unlock()
 
-	// 1. Flag off -> 409 Conflict for both POST and DELETE; read-only -> 403 Forbidden.
+	// Read-only clients receive 403 for writes.
 	if w := doBlockerHTTP(s, http.MethodPost, "/api/v1/todos/"+openTodo.ID+"/blockers", "answer", `{"kind":"external_pr","target_ref":"https://github.com/example/repo/pull/1"}`); w.Code != http.StatusForbidden {
 		t.Fatalf("POST read-only: got %d want 403 body=%s", w.Code, w.Body.String())
 	}
 	if w := doBlockerHTTP(s, http.MethodDelete, "/api/v1/todos/"+openTodo.ID+"/blockers/blk_1", "answer", ""); w.Code != http.StatusForbidden {
 		t.Fatalf("DELETE read-only: got %d want 403 body=%s", w.Code, w.Body.String())
 	}
-	if w := doBlockerHTTP(s, http.MethodPost, "/api/v1/todos/"+openTodo.ID+"/blockers", "full", `{"kind":"external_pr","target_ref":"https://github.com/example/repo/pull/1"}`); w.Code != http.StatusConflict {
-		t.Fatalf("POST flag off: got %d want 409 body=%s", w.Code, w.Body.String())
-	}
-	if w := doBlockerHTTP(s, http.MethodDelete, "/api/v1/todos/"+openTodo.ID+"/blockers/blk_1", "full", ""); w.Code != http.StatusConflict {
-		t.Fatalf("DELETE flag off: got %d want 409 body=%s", w.Code, w.Body.String())
-	}
-
-	// Enable todos_v2.
-	setBlockersTodosV2Flag(t, s, true, false)
-
 	// 2. POST validation and error codes: 404 (missing todo), 409 (closed todo), 400 (bad JSON / kind / URL).
 	if w := doBlockerHTTP(s, http.MethodPost, "/api/v1/todos/no-such-todo/blockers", "full", `{"kind":"external_pr","target_ref":"https://github.com/example/repo/pull/1"}`); w.Code != http.StatusNotFound {
 		t.Fatalf("POST missing todo: got %d want 404 body=%s", w.Code, w.Body.String())

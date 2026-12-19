@@ -76,3 +76,30 @@ type Stamp struct{ time.Time }
 		})
 	}
 }
+
+func TestMaskCrossPackageBooleanLocalCalls(t *testing.T) {
+	imp := newModuleImporter(serverRoot(t))
+	for _, tc := range []struct {
+		name, source string
+		matches      int
+	}{
+		{"imported bool method masked", `package p
+import "github.com/nwverse/persona/server/internal/orcart"
+func f(t orcart.Terminal) bool { return t.Local() }
+`, 0},
+		{"imported bool method does not hide time.Local", `package p
+import (
+	"time"
+	"github.com/nwverse/persona/server/internal/orcart"
+)
+func f(t orcart.Terminal) bool { _ = time.Now().Local(); _ = time.Local; return t.Local() }
+`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			masked := maskBooleanLocalCallsWithImporter([]byte(tc.source), imp)
+			if got := len(localZone.FindAll(masked, -1)); got != tc.matches {
+				t.Fatalf("matches=%d want=%d:\n%s", got, tc.matches, masked)
+			}
+		})
+	}
+}

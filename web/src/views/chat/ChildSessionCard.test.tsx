@@ -11,7 +11,7 @@ vi.hoisted(() => {
 });
 import { setToken } from "../../lib/api";
 import { childCardKey } from "../../lib/child-cards";
-import { closePanel, getPanel } from "../../lib/panel";
+import { closePanel, getPanel, ReadOnlyFileContext } from "../../lib/panel";
 import { emptyTaskIndex } from "../../lib/tasks";
 import { reset, upsertSession } from "../../lib/store";
 import type { Item, Session } from "../../lib/types";
@@ -229,5 +229,22 @@ describe("ChildSessionCard: opened in place", () => {
     act(() => btn!.click());
     expect(getPanel()).toEqual({ kind: "subagent", mid: "box", sid: "remote-kid", parentMid: "mac", parentSid: "p", from: "card" });
     closePanel();
+  });
+
+  it("hides View full in the read-only archive, where no writer chat panel exists", async () => {
+    upsertSession(kid());
+    act(() =>
+      root.render(
+        <ReadOnlyFileContext.Provider value={true}>
+          <ChatContext.Provider value={ctx()}>
+            <ChildSessionCard mid="m" sid="kid" scope="t:" />
+          </ChatContext.Provider>
+        </ReadOnlyFileContext.Provider>,
+      ),
+    );
+    act(() => head().click());
+    await flush();
+    expect(host.querySelector("[data-subagent-details]")).not.toBeNull();
+    expect(host.querySelector("[data-subagent-view-full]")).toBeNull();
   });
 });

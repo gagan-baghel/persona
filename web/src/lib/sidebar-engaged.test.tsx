@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, createElement, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { useHeldOrder, useSidebarEngaged } from "./sidebar-engaged";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { noteSidebarWalk, useHeldOrder, useSidebarEngaged, WALK_HOLD_MS } from "./sidebar-engaged";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement, root: Root;
@@ -32,6 +32,26 @@ describe("useSidebarEngaged", () => {
     expect(out.current).toBe(true);
     act(() => host.querySelector<HTMLButtonElement>("#in")!.blur());
     expect(out.current).toBe(false);
+  });
+});
+
+describe("a keyboard walk through the rows", () => {
+  it("holds the sidebar still for a moment after each step, as the pointer does (the user, 2026-12-11)", () => {
+    vi.useFakeTimers();
+    try {
+      const out = { current: false };
+      act(() => root.render(createElement(Engaged, { out })));
+      act(() => noteSidebarWalk());
+      expect(out.current).toBe(true);
+      act(() => { vi.advanceTimersByTime(WALK_HOLD_MS - 100); });
+      act(() => noteSidebarWalk()); // another step keeps it held
+      act(() => { vi.advanceTimersByTime(WALK_HOLD_MS - 100); });
+      expect(out.current).toBe(true);
+      act(() => { vi.advanceTimersByTime(200); });
+      expect(out.current).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

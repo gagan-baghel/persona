@@ -5,5 +5,8 @@
   "trigger_auto": "自動",
   "trigger_idle": "アイドル時",
   "compacted_above": "ここまでの内容を圧縮しました",
-  "tokens_before": "圧縮前 {tokens}トークン"
+  "tokens_before": "圧縮前 {tokens}トークン",
+  "note_compacted": "コンテキストを圧縮しました",
+  "note_continued": "圧縮されたコンテキストから再開しました",
+  "note_command": "コンテキストを圧縮"
 }

@@ -102,7 +102,7 @@ class OngoingStatusTest {
         val fleet = FleetState("working", working = 1, items = listOf(working), workingSince = 1_700.0)
         val status = OngoingStatus.from(ConnectionState.Online, fleet, details = true)
         assertEquals("1 个在工作", status.title)
-        assertEquals("排查 /orders 接口变慢 · 工作中", status.text)
+        assertEquals("排查 /orders 接口变慢 · 进行中", status.text)
         assertEquals(1_700_000L, status.workingSince)
         assertEquals("⚙1", status.criticalText)
         assertNull(status.action)

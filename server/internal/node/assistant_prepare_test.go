@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
 func prepareAssistantForTest(t *testing.T, n *Node, dir string, connectors []string, clis map[string]string) string {
@@ -101,7 +102,7 @@ func TestAssistantPreparePerDirectory(t *testing.T) {
 func TestAssistantPrepareSymlinkDirectory(t *testing.T) {
 	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
 	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
-	n, _ := testNode(t)
+	n, _ := testNodeBeforePrepareHome(t)
 	n.dir, n.bin, n.logger = filepath.Join(n.home, "state"), "/opt/example/personad", log.New(io.Discard, "", 0)
 	if err := os.MkdirAll(n.dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -159,6 +160,78 @@ func TestAssistantPrepareScopesSkillConsumers(t *testing.T) {
 			t.Fatalf("skills.list for %q: %v", cwd, skills)
 		}
 	}
+}
+
+func TestAssistantSettingsSkillDefaultCapability(t *testing.T) {
+	node, _ := testNode(t)
+	info := node.info(t.Context())
+	const capability = "assistant_settings_skill_default"
+	if !slices.Contains(info.Capabilities, capability) || slices.Contains(nodeproto.Required, capability) {
+		t.Fatalf("node.info must advertise %q as optional", capability)
+	}
+}
+
+func TestAssistantPrepareSettingsSkill(t *testing.T) {
+	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
+	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
+	n, _ := testNode(t)
+	n.dir, n.bin, n.logger = t.TempDir(), "/opt/example/personad", log.New(io.Discard, "", 0)
+	const mainDir, otherDir = ".persona/assistant", ".persona/managers/other/assistant"
+	main := prepareAssistantForTest(t, n, mainDir, nil, nil)
+	other := prepareAssistantForTest(t, n, otherDir, nil, nil)
+	prepareMain := func(flag any) {
+		t.Helper()
+		params, err := json.Marshal(map[string]any{"dir": mainDir, "claude_md": "# Example", "settings_v2": flag})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := n.handle(t.Context(), "assistant.prepare", params); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(cwd string, want bool) {
+		t.Helper()
+		out, err := n.handle(t.Context(), "skills.list", mustJSON(map[string]any{"cwd": cwd}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		skills := out.(map[string]any)["skills"].([]assistantskills.Skill)
+		listed := slices.ContainsFunc(skills, func(skill assistantskills.Skill) bool {
+			return skill.Name == "persona-settings" && skill.Source == "builtin"
+		})
+		if listed != want {
+			t.Fatalf("skills.list for %s: built-in persona-settings listed=%t, want %t", cwd, listed, want)
+		}
+		for _, root := range []string{".claude", ".agents"} {
+			at := filepath.Join(cwd, root, "skills", "persona-settings")
+			if !want {
+				if _, err := os.Lstat(at); !os.IsNotExist(err) {
+					t.Fatalf("disabled guide remains at %s: %v", at, err)
+				}
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(at, "references", "preferences.md")); err != nil {
+				t.Fatalf("settings guide is missing at %s: %v", at, err)
+			}
+		}
+	}
+	check(main, true)
+	enabled := &assistantProc{agent: "claude", cwd: main, instructions: instructionsDigest(main)}
+	prepareMain(false)
+	check(main, false)
+	check(other, true)
+	if !enabled.instructionsStale() {
+		t.Fatal("disabling the guide did not invalidate the warm process")
+	}
+	disabled := &assistantProc{agent: "claude", cwd: main, instructions: instructionsDigest(main)}
+	prepareMain(true)
+	check(main, true)
+	if !disabled.instructionsStale() || enabled.instructionsStale() {
+		t.Fatal("explicit true must restore the same instructions as an omitted flag")
+	}
+	prepareMain(false)
+	prepareMain(nil)
+	check(main, true)
 }
 
 func TestSkillsListPreparedDirectoryFallback(t *testing.T) {
@@ -399,8 +472,8 @@ func TestWorkGuideSurvivesNodeRestart(t *testing.T) {
 		}
 		cwd := out.(map[string]any)["cwd"].(string)
 		n.assistantPrepared = nil
-		args, _ := n.codexAssistantArgs("test", n.dir, cwd)
-		if slices.Contains(args, "features.mcp_tool_list_changed=true") != (guide != "") {
+		args := n.codexAssistantArgs("test", false)
+		if index := slices.Index(args, "mcp_tool_list_changed"); index < 1 || args[index-1] != "--enable" {
 			t.Fatal("wrong Codex discovery mode", args)
 		}
 		_, release, _ := n.assistantLarkEnvNamed(cwd, "resumed")
@@ -410,6 +483,42 @@ func TestWorkGuideSurvivesNodeRestart(t *testing.T) {
 			_, err := os.Stat(filepath.Join(dir, "persona-work", "references", "record.md"))
 			if guide != "" && err != nil || guide == "" && !os.IsNotExist(err) {
 				t.Fatalf("guide=%q resumed %s: %v", guide, runtime, err)
+			}
+		}
+	}
+}
+
+func TestWorkGuidePrepareAppliesFeatureChanges(t *testing.T) {
+	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
+	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
+	n, _ := testNode(t)
+	n.dir, n.bin, n.logger = t.TempDir(), "/opt/example/personad", log.New(io.Discard, "", 0)
+	params := map[string]any{"dir": ".persona/assistant", "claude_md": "full", "work_guide_md": "compact"}
+	for _, announce := range []bool{true, false} {
+		if announce {
+			params["work_guide_features"] = map[string]bool{"tasks_kernel": true, "personal_todos": true, "task_workspace": true}
+		} else {
+			delete(params, "work_guide_features") // prepare from an older manager
+		}
+		out, err := n.handle(t.Context(), "assistant.prepare", mustJSON(params))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cwd := out.(map[string]any)["cwd"].(string)
+		n.assistantPrepared = nil
+		n.assistantRuntimeSkills(cwd)
+		for _, runtime := range []string{".claude", ".agents"} {
+			dir := filepath.Join(cwd, runtime, "skills", "persona-work", "references")
+			for file, tools := range map[string][]string{"record.md": {"personal_todo_create"}, "progress.md": {"task_gates", "workspace_task_trace"}} {
+				body, err := os.ReadFile(filepath.Join(dir, file))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, tool := range tools {
+					if strings.Contains(string(body), tool) != announce {
+						t.Errorf("%s/%s presence of %s did not match the manager's announcement (%t)", runtime, file, tool, announce)
+					}
+				}
 			}
 		}
 	}

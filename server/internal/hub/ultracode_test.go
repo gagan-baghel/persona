@@ -12,9 +12,102 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionlist"
 )
+
+func TestSessionModesHonorsRowCapability(t *testing.T) {
+	unsupported, supported := false, true
+	noModes := &proto.SessionCapabilities{Modes: &unsupported}
+	noModel := &proto.SessionCapabilities{Modes: &unsupported, Model: &unsupported}
+	withModel := &proto.SessionCapabilities{Modes: &unsupported, Model: &supported}
+	for _, tc := range []struct {
+		name, body           string
+		caps                 *proto.SessionCapabilities
+		efforts              []string
+		missingRow, oldNode  bool
+		wantMethod, wantCode string
+	}{
+		{name: "model supported", caps: withModel, body: `{"model":"opus"}`, wantMethod: "session.modes"},
+		{name: "empty permission with supported model", caps: withModel, body: `{"permission_mode":"","model":"opus"}`, wantMethod: "session.modes"},
+		{name: "empty permission only", caps: noModes, body: `{"permission_mode":""}`, wantMethod: "session.modes"},
+		{name: "effort via model support", caps: withModel, body: `{"effort":"high"}`, wantMethod: "session.modes"},
+		{name: "permission list leaves value validation to node",
+			caps: &proto.SessionCapabilities{Modes: &unsupported, PermissionModes: proto.PermissionModeSetOf(proto.ModeDefault)},
+			body: `{"permission_mode":"bypassPermissions"}`, wantMethod: "session.modes"},
+		{name: "permission unsupported", caps: noModes, body: `{"permission_mode":"bypassPermissions"}`, wantCode: proto.CodeModesUnsupported},
+		{name: "effort unsupported with unknown model support", caps: noModes, body: `{"effort":"high"}`, wantCode: proto.CodeModesUnsupported},
+		{name: "effort unsupported with model disabled", caps: noModel, body: `{"effort":"high"}`, wantCode: proto.CodeModesUnsupported},
+		{name: "effort supported by advertised levels", caps: noModel, efforts: []string{"high"}, body: `{"effort":"high"}`, wantMethod: "session.modes"},
+		{name: "model disabled with modes enabled", caps: &proto.SessionCapabilities{Modes: &supported, Model: &unsupported},
+			body: `{"model":"opus"}`, wantCode: proto.CodeModesUnsupported},
+		{name: "some fields supported", caps: withModel, body: `{"permission_mode":"bypassPermissions","model":"opus"}`, wantMethod: "session.modes"},
+		{name: "all fields unsupported", caps: noModel, body: `{"permission_mode":"bypassPermissions","model":"opus","effort":"high"}`, wantCode: proto.CodeModesUnsupported},
+		{name: "no mode fields", caps: noModel, body: `{"from":"runtime-profile"}`, wantMethod: "session.modes"},
+		{name: "launcher bypasses row check", caps: noModes, body: `{"launcher":"runtime-profile","permission_mode":"bypassPermissions"}`, wantMethod: "session.modes"},
+		{name: "launcher requires node support", caps: noModes, oldNode: true,
+			body: `{"launcher":"runtime-profile","permission_mode":"bypassPermissions"}`, wantCode: proto.CodeNodeOutdated},
+		{name: "modes enabled", caps: &proto.SessionCapabilities{Modes: &supported}, body: `{"permission_mode":"bypassPermissions","effort":"high"}`, wantMethod: "session.modes"},
+		{name: "legacy row without modes", caps: &proto.SessionCapabilities{Model: &unsupported}, body: `{"model":"opus"}`, wantMethod: "session.modes"},
+		{name: "missing capabilities", body: `{"effort":"high"}`, wantMethod: "session.modes"},
+		{name: "missing row", missingRow: true, body: `{"effort":"high"}`, wantMethod: "session.modes"},
+		{name: "speed only", caps: noModes, body: `{"service_tier":"priority"}`, wantMethod: "session.speed"},
+		{name: "ultracode only", caps: noModes, body: `{"ultracode":true}`, wantMethod: "session.ultracode"},
+		{name: "combined request", caps: noModes, body: `{"effort":"high","ultracode":true}`, wantCode: proto.CodeModesUnsupported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHub(t)
+			var calls []string
+			var gotParams map[string]any
+			const id = "runtime-session-1"
+			modelsNode(t, h, MachineConfig{ID: "box"}, func(method string, p map[string]any) (any, error) {
+				calls = append(calls, method)
+				gotParams = p
+				return map[string]any{"ok": true}, nil
+			})
+			m := h.machineByID("box")
+			nodeCaps := []string{nodeproto.Sessions}
+			if !tc.oldNode {
+				nodeCaps = append(nodeCaps, nodeproto.LauncherSwitch)
+			}
+			m.mu.Lock()
+			m.info = proto.NodeInfo{Version: "test", Protocol: 1, Capabilities: nodeCaps}
+			m.mu.Unlock()
+			if !tc.missingRow {
+				setSessions(m, proto.Session{SessionID: id, Launcher: "runtime-profile", Capabilities: tc.caps, Efforts: tc.efforts})
+			}
+			w := modelsRequest(h, http.MethodPost, "/api/v1/sessions/box/"+id+"/modes", tc.body)
+			if tc.wantCode != "" {
+				var out struct {
+					Code      string `json:"code"`
+					Delivered string `json:"delivered"`
+				}
+				wantDelivered := ""
+				if tc.wantCode == proto.CodeModesUnsupported {
+					wantDelivered = "none"
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusConflict ||
+					out.Code != tc.wantCode || out.Delivered != wantDelivered || len(calls) != 0 {
+					t.Fatalf("response = %d %s, node calls = %v, want 409 %s with delivered %q and no calls", w.Code, w.Body, calls, tc.wantCode, wantDelivered)
+				}
+				return
+			}
+			if w.Code != http.StatusOK || len(calls) != 1 || calls[0] != tc.wantMethod {
+				t.Fatalf("response = %d %s, node calls = %v, want 200 and %s", w.Code, w.Body, calls, tc.wantMethod)
+			}
+			var wantParams map[string]any
+			if err := json.Unmarshal([]byte(tc.body), &wantParams); err != nil {
+				t.Fatal(err)
+			}
+			wantParams["session_id"] = id
+			if !reflect.DeepEqual(gotParams, wantParams) {
+				t.Fatalf("node params = %v, want %v", gotParams, wantParams)
+			}
+		})
+	}
+}
 
 func TestSessionModesSplitsUltracode(t *testing.T) {
 	for _, tt := range []struct {
@@ -49,6 +142,60 @@ func TestSessionModesSplitsUltracode(t *testing.T) {
 				t.Fatalf("last response was dropped: %s", w.Body)
 			}
 		})
+	}
+}
+
+func TestSessionModesModelQueueForwarding(t *testing.T) {
+	for _, tc := range []struct {
+		name, request, response string
+		oldNode                 bool
+	}{
+		{"pick", `{"model":"opus","effort":"high","queue":true}`, `{"queued":true}`, false},
+		{"cancel", `{"cancel_queued_model":true}`, `{"applied":true}`, false},
+		{"old node", `{"model":"opus","queue":true}`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHub(t)
+			var want map[string]any
+			if err := json.Unmarshal([]byte(tc.request), &want); err != nil {
+				t.Fatal(err)
+			}
+			want["session_id"] = "s1"
+			var got map[string]any
+			var method string
+			modelsNode(t, h, MachineConfig{ID: "box"}, func(name string, params map[string]any) (any, error) {
+				method, got = name, params
+				return json.RawMessage(tc.response), nil
+			})
+			m := h.machineByID("box")
+			m.mu.Lock()
+			m.info.Protocol = 1
+			if !tc.oldNode {
+				m.info.Capabilities = []string{nodeproto.ModelQueue}
+			}
+			m.mu.Unlock()
+			w := modelsRequest(h, http.MethodPost, "/api/v1/sessions/box/s1/modes", tc.request)
+			if tc.oldNode {
+				if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), proto.CodeNodeOutdated) || method != "" {
+					t.Fatalf("old node got %d %s, forwarded %q", w.Code, w.Body, method)
+				}
+				return
+			}
+			if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != tc.response ||
+				method != "session.modes" || !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %d %s, forwarded %s %v, expected %v", w.Code, w.Body, method, got, want)
+			}
+		})
+	}
+}
+
+func TestSessionModelQueueInSummary(t *testing.T) {
+	s := proto.Session{Capabilities: &proto.SessionCapabilities{ModelQueue: true}}
+	s.SetPendingChanges(nil, &proto.QueuedModel{Model: "opus"})
+	raw, err := json.Marshal(sessionlist.RuntimeSummary(s))
+	if err != nil || !strings.Contains(string(raw), `"model_queue":true`) ||
+		!strings.Contains(string(raw), `"pending_model":{"model":"opus"`) {
+		t.Fatalf("session summary = %s, %v", raw, err)
 	}
 }
 
@@ -190,10 +337,7 @@ func TestSessionModesPartialUltracodeRefusalPreservesUnknownReceipt(t *testing.T
 			})
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/box/s1/modes", strings.NewReader(`{"model":"opus","ultracode":true}`))
 			req.RemoteAddr = "127.0.0.1:12345"
-			req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Accept-Language", "en")
-			req.Header.Set("X-Persona-Op-Id", tc.opID)
+			req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}, "Accept-Language": {"en"}, "X-Persona-Op-Id": {tc.opID}}
 			w := httptest.NewRecorder()
 			h.routes().ServeHTTP(w, req)
 			var out map[string]any
@@ -229,10 +373,7 @@ func TestSessionModesPartialUltracodeRefusalPreservesUnknownReceipt(t *testing.T
 		})
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/box/s1/modes", strings.NewReader(`{"model":"opus","ultracode":true}`))
 		req.RemoteAddr = "127.0.0.1:12345"
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept-Language", "en")
-		req.Header.Set("X-Persona-Op-Id", opID)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}, "Accept-Language": {"en"}, "X-Persona-Op-Id": {opID}}
 		w := httptest.NewRecorder()
 		h.routes().ServeHTTP(w, req)
 		var out map[string]any
@@ -266,10 +407,7 @@ func TestSessionModesPartialUltracodeRefusalPreservesUnknownReceipt(t *testing.T
 		})
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/box/s1/modes", strings.NewReader(`{"model":"opus","ultracode":true}`))
 		req.RemoteAddr = "127.0.0.1:12345"
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept-Language", "en")
-		req.Header.Set("X-Persona-Op-Id", opID)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}, "Accept-Language": {"en"}, "X-Persona-Op-Id": {opID}}
 		w := httptest.NewRecorder()
 		h.routes().ServeHTTP(w, req)
 		var out map[string]any
@@ -312,10 +450,7 @@ func TestSessionModesPartialUltracodeRefusalPreservesUnknownReceipt(t *testing.T
 			})
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/box/s1/modes", strings.NewReader(tc.body))
 			req.RemoteAddr = "127.0.0.1:12345"
-			req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Accept-Language", "en")
-			req.Header.Set("X-Persona-Op-Id", tc.opID)
+			req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}, "Accept-Language": {"en"}, "X-Persona-Op-Id": {tc.opID}}
 			w := httptest.NewRecorder()
 			h.routes().ServeHTTP(w, req)
 			var out map[string]any
@@ -351,10 +486,7 @@ func TestSessionModesPartialUltracodeRefusalPreservesUnknownReceipt(t *testing.T
 		send := func(lang string) (int, map[string]any) {
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/box/s1/modes", strings.NewReader(`{"effort":"high"}`))
 			req.RemoteAddr = "127.0.0.1:12345"
-			req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Accept-Language", lang)
-			req.Header.Set("X-Persona-Op-Id", opID)
+			req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}, "Accept-Language": {lang}, "X-Persona-Op-Id": {opID}}
 			w := httptest.NewRecorder()
 			h.routes().ServeHTTP(w, req)
 			var out map[string]any

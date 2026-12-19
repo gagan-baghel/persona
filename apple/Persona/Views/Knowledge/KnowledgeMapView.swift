@@ -115,8 +115,10 @@ struct KnowledgeMapView: View {
             }
             if row.folds {
                 Button { toggle(n) } label: {
-                    ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.captionStrong).foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(isOpen ? 90 : 0))
+                    // A row that also opens a page (a topic, a project) folds with the in-place ⌄ / ⌃, never a second ›;
+                    // a subtopic or a group only folds, so it keeps the fold's › / ⌄ (3.10.1).
+                    DisclosureChevron(open: isOpen, style: n.open != nil ? .besideNavigation : .standard)
+                        .font(Theme.Font.captionStrong).foregroundStyle(.secondary)
                         .tapTargetFrame()
                 }
                 .buttonStyle(.plain)

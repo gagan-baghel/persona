@@ -147,7 +147,7 @@ func TestALineNotReadYetKeepsTheProcess(t *testing.T) {
 		t.Fatal("the turn Claude Code started is not under way")
 	}
 	n.mu.Lock()
-	current := n.procs[queueTestID] == p
+	current := n.processes.Session(queueTestID) == p
 	n.mu.Unlock()
 	if !current {
 		t.Fatal("the process was let go")
@@ -182,7 +182,7 @@ func TestARetiringRoundProcessWaitsForAQueueEdit(t *testing.T) {
 	}()
 	<-paused
 	looked := make(chan struct{}) // the retiring look comes now
-	if unlock, free := n.assistantLife.tryLock(queueTestID); free {
+	if unlock, free := n.assistantExec().Life().TryTake(queueTestID); free {
 		unlock()
 		n.roundSettled(p)
 		close(looked)
@@ -203,7 +203,7 @@ func TestARetiringRoundProcessWaitsForAQueueEdit(t *testing.T) {
 	}
 	<-looked
 	n.mu.Lock()
-	current := n.procs[queueTestID] == p
+	current := n.processes.Session(queueTestID) == p
 	n.mu.Unlock()
 	if !current {
 		t.Fatal("the round's process was let go in the middle of the queue edit")
@@ -212,4 +212,148 @@ func TestARetiringRoundProcessWaitsForAQueueEdit(t *testing.T) {
 	if len(again) != 2 || again[0].text != "b" || again[1].text != "a" {
 		t.Fatalf("written again %+v, want b then a", again)
 	}
+}
+
+type closeProbeStdin struct {
+	onClose func()
+}
+
+func (s *closeProbeStdin) Write(p []byte) (int, error) { return len(p), nil }
+func (s *closeProbeStdin) Close() error {
+	if s.onClose != nil {
+		s.onClose()
+	}
+	return nil
+}
+
+// stopSettled must release p.mu before calling p.stop() (avoiding self-deadlock when p.stop() invokes p.inShellInit()
+// on an unstarted Claude process), refuse to stop processes with pending controls, active recoveries, or in-flight
+// hooks, and clear Codex akeys + cached task observations via takeAssistantLocked.
+func TestStopSettledReleasesLockGuardsActiveAndCleansCodexKey(t *testing.T) {
+	t.Run("p.mu unlocked before p.stop and inShellInit", func(t *testing.T) {
+		n := assistantNode(t)
+		const sid = "55555555-5555-4555-8555-555555555555"
+		p := &assistantProc{
+			id:     sid,
+			agent:  "claude",
+			cmd:    &exec.Cmd{},
+			ready:  make(chan struct{}), // unstarted: inShellInit() acquires p.mu
+			exited: make(chan struct{}),
+			born:   time.Now().Add(-time.Minute),
+		}
+		quietNow(p)
+		muHeldDuringStop := false
+		inShellInitCalled := false
+		p.stdin = &closeProbeStdin{onClose: func() {
+			if !p.mu.TryLock() {
+				muHeldDuringStop = true
+				return
+			}
+			p.mu.Unlock()
+			inShellInitCalled = p.inShellInit()
+		}}
+		n.mu.Lock()
+		n.processes.Register(sid, "", p)
+		n.mu.Unlock()
+
+		if !stoppedNow(n, p) {
+			t.Fatal("settled process was not stopped")
+		}
+		if muHeldDuringStop {
+			t.Fatal("p.mu was still held when p.stop() ran (self-deadlocks p.inShellInit)")
+		}
+		if !inShellInitCalled {
+			t.Fatal("expected p.inShellInit() to observe unstarted shell state without deadlocking")
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		set  func(n *Node, p *assistantProc) func()
+	}{
+		{name: "pending control", set: func(_ *Node, p *assistantProc) func() {
+			p.controls = map[string]chan assistantControlResponse{"req-1": make(chan assistantControlResponse, 1)}
+			return func() {}
+		}},
+		{name: "active recovery", set: func(n *Node, p *assistantProc) func() {
+			n.mu.Lock()
+			n.recoveryReg().Replace(map[string]*assistantTurnRecovery{p.id: {proc: p}})
+			n.mu.Unlock()
+			return func() {}
+		}},
+		{name: "active hook flight", set: func(n *Node, p *assistantProc) func() {
+			return n.hookFlights.enter(p.id)
+		}},
+	} {
+		t.Run("keeps process with "+tc.name, func(t *testing.T) {
+			n := assistantNode(t)
+			const sid = "66666666-6666-4666-8666-666666666666"
+			closed := false
+			p := &assistantProc{
+				id:     sid,
+				agent:  "claude",
+				cmd:    &exec.Cmd{},
+				stdin:  &closeProbeStdin{onClose: func() { closed = true }},
+				exited: make(chan struct{}),
+				born:   time.Now().Add(-time.Minute),
+			}
+			quietNow(p)
+			n.mu.Lock()
+			n.processes.Register(sid, "", p)
+			n.mu.Unlock()
+			cleanup := tc.set(n, p)
+			defer cleanup()
+
+			if stoppedNow(n, p) {
+				t.Fatalf("stopSettled stopped process during %s", tc.name)
+			}
+			if closed {
+				t.Fatalf("stdin closed during %s", tc.name)
+			}
+			n.mu.Lock()
+			kept := n.processes.Session(sid) == p
+			n.mu.Unlock()
+			if !kept {
+				t.Fatalf("process removed from the process directory during %s", tc.name)
+			}
+		})
+	}
+
+	t.Run("clears Codex akeys and invalidates observed tasks", func(t *testing.T) {
+		n := assistantNode(t)
+
+		const sid = "77777777-7777-4777-8777-777777777777"
+		p := &assistantProc{
+			id:            sid,
+			agent:         "codex",
+			cmd:           &exec.Cmd{},
+			stdin:         &closeProbeStdin{},
+			exited:        make(chan struct{}),
+			born:          time.Now().Add(-time.Minute),
+			tasksObserved: true,
+		}
+		p.cx = &codexConn{p: p, key: "codex-settled-key"}
+		quietNow(p)
+		n.mu.Lock()
+		n.processes.Register(sid, "", p)
+		n.processes.Register("", "codex-settled-key", p)
+		n.mu.Unlock()
+
+		if !stoppedNow(n, p) {
+			t.Fatal("settled Codex process was not stopped")
+		}
+		n.mu.Lock()
+		procLeft := n.processes.Session(sid)
+		keyLeft := n.processes.Provisional("codex-settled-key")
+		n.mu.Unlock()
+		if procLeft != nil || keyLeft != nil {
+			t.Fatalf("stale entries left after stopSettled: proc=%v key=%v", procLeft != nil, keyLeft != nil)
+		}
+		p.mu.Lock()
+		observed := p.tasksObserved
+		p.mu.Unlock()
+		if observed {
+			t.Fatal("tasksObserved was not invalidated on settled Codex stop")
+		}
+	})
 }

@@ -8,6 +8,7 @@ import { machineWithHub } from "../../lib/mesh";
 import { composing } from "../../lib/send-history";
 import { t } from "../../i18n";
 import { Button, Loading } from "../../ui/atoms";
+import { DisclosureSection } from "../../ui/DisclosureSection";
 import { Group, Row, RowFailed, SettingsHint, settingsInputClass } from "./SettingsParts";
 
 export interface HerdrNamedSession { name: string; running: boolean; blocked: boolean }
@@ -30,8 +31,13 @@ function sessionHint(s: HerdrNamedSession): string {
   return t(s.running ? "herdr-sessions.running_visible" : "herdr-sessions.stopped_visible");
 }
 
-function normalizeState(v: HerdrSessionsState): HerdrSessionsState {
-  return { sessions: v.sessions ?? [], blocked: v.blocked ?? [], live: !!v.live };
+function normalizeState(v: unknown): HerdrSessionsState {
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new TypeError("invalid response");
+  const obj = v as Partial<HerdrSessionsState>;
+  if ((obj.sessions != null && !Array.isArray(obj.sessions)) || (obj.blocked != null && !Array.isArray(obj.blocked))) {
+    throw new TypeError("invalid response");
+  }
+  return { sessions: obj.sessions ?? [], blocked: obj.blocked ?? [], live: !!obj.live };
 }
 
 export function HerdrSessions() {
@@ -49,17 +55,25 @@ export function HerdrSessions() {
   const view = useRef(0);
 
   useEffect(() => {
-    if (!machine) return;
-    let dead = false;
+    setInput("");
+  }, [machine]);
+
+  useEffect(() => {
     view.current++;
     saving.current = false;
     setBusy(false);
     setState(null);
     setError("");
+    if (!machine) return;
+    let dead = false;
     api<HerdrSessionsState>(getEndpoint)
       .then((v) => { if (!dead) setState(normalizeState(v)); })
       .catch((e) => { if (!dead) setError(errorText(e)); });
-    return () => { dead = true; };
+    return () => {
+      dead = true;
+      view.current++;
+      saving.current = false;
+    };
   }, [getEndpoint, machine, reload]);
 
   const save = async (blocked: string[]) => {
@@ -95,9 +109,12 @@ export function HerdrSessions() {
 
   const typed = state ? herdrSessionNameError(input, state.blocked) : "";
   const add = async () => {
-    const name = input.trim();
+    const submitted = input;
+    const name = submitted.trim();
     if (!state || !name || typed || saving.current) return;
-    if (await save([...state.blocked, name])) setInput("");
+    if (await save([...state.blocked, name])) {
+      setInput((cur) => (cur === submitted ? "" : cur));
+    }
   };
 
   if (!machines.length) return null;
@@ -105,8 +122,8 @@ export function HerdrSessions() {
   const looseBlocked = (state?.blocked ?? []).filter((name) => !detectedNames.has(name));
 
   return (
-    <details id="settings-herdr-sessions" className="scroll-mt-4">
-      <summary className="touch-hit cursor-pointer px-1 py-2 text-meta font-medium text-ink">{t("herdr-sessions.title")}</summary>
+    <DisclosureSection id="settings-herdr-sessions" className="scroll-mt-4"
+      headerClassName="touch-hit flex w-full min-w-0 items-center gap-2 px-1 py-2 text-meta font-medium text-ink" header={t("herdr-sessions.title")}>
       <Group footer={t("herdr-sessions.footer")}>
         <Row label={t("herdr-sessions.machine")}>
           <select aria-label={t("herdr-sessions.machine")} value={machine} onChange={(e) => setMid(e.target.value)} disabled={busy} className={settingsInputClass}>
@@ -152,6 +169,6 @@ export function HerdrSessions() {
           </Row>
         </>}
       </Group>
-    </details>
+    </DisclosureSection>
   );
 }

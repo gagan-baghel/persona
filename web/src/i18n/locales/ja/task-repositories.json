@@ -50,14 +50,5 @@
   "unavailable": "利用不可",
   "provider_unavailable": "{provider}は利用できません。既存のリンクは開けますが、新しいリンクの追加には{provider}が必要です。",
   "link_pending": "保存時に確認",
-  "another_source": "別のソース",
-  "role_target": "対象リポジトリ",
-  "role_reference": "参照リポジトリ",
-  "role_target_hint": "納品ゲート対象",
-  "role_reference_hint": "参照のみ・完了をブロックしない",
-  "link_role_reference": "参照のみ",
-  "quick_paste_aria": "PR または Issue リンクを貼り付け",
-  "quick_paste_placeholder": "PR または Issue の URL を貼り付けて関連付け…",
-  "quick_paste_submit": "関連付け",
-  "quick_paste_invalid": "保存済みリポジトリの Issue または PR の URL を入力してください。"
+  "another_source": "別のソース"
 }

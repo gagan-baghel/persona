@@ -2,6 +2,7 @@ package archguard
 
 import (
 	"bytes"
+	"encoding/json"
 	"flag"
 	"os"
 	"os/exec"
@@ -30,9 +31,9 @@ const domainBaselineMoves = "DOMAIN_LAYERS_MOVES"
 // checked, the declared domain packages follow their layer's rules and carry the rules_test.go hook, and the code
 // that predates the rules stays within testdata/domain_layers' shrink-only counts and frozen imports. With a base
 // (CI_BASE_SHA, which check-fast's diff mode sets to its merge base), a count may not rise above its count at the
-// merge base either, code that moved carries its counts, and the lists take no line the merge base's lack that no
-// move carried. It prints the packages it checked per layer and the files it parsed in full, which is its budget,
-// and fails when it inspected nothing.
+// merge base either, code that moved carries its counts (the records a move exported, less those it unexported,
+// included), and the lists take no line the merge base's lack that no move carried. It prints the packages it checked
+// per layer and the files it parsed in full, which is its budget, and fails when it inspected nothing.
 func TestDomainLayers(t *testing.T) {
 	listDir, err := filepath.Abs("testdata")
 	if err != nil {
@@ -53,28 +54,30 @@ func TestDomainLayers(t *testing.T) {
 	}
 	mergeBase := domainMergeBase(t)
 	var moves []domainrules.Move
+	var base *domainrules.Base
 	if mergeBase != "" {
 		moves = domainMoves(t, mergeBase)
+		base = domainBase(t, lists, mergeBase, moves)
 	}
 	if os.Getenv(domainBaselineMoves) != "" {
 		if mergeBase == "" {
 			t.Fatalf("%s carries the lists along the moves since a merge base: set CI_BASE_SHA too", domainBaselineMoves)
 		}
-		lists = carryDomainLists(t, lists, findings, counts, pkgs, moves)
+		carry := base
+		if carry == nil { // a merge base without the lists: the moves alone, and nothing they exported
+			carry = &domainrules.Base{Moves: moves}
+		}
+		lists = carryDomainLists(t, lists, findings, counts, pkgs, carry)
 	}
 	if os.Getenv(domainBaselineUpdate) != "" {
 		lists = lowerDomainBaseline(t, lists, domainrules.Measured(findings, counts))
-	}
-	var base *domainrules.Base
-	if mergeBase != "" {
-		base = domainBase(t, lists, mergeBase, moves)
 	}
 	v := domainrules.Judge(findings, counts, pkgs, lists, base, "")
 	for _, n := range v.Notices {
 		t.Log("notice: " + n)
 	}
 	for _, f := range v.Failures {
-		t.Error(f)
+		t.Error(guardDiagnostic(t.Name(), f, "Restore the layer boundary and remove new allowances"))
 	}
 }
 
@@ -122,10 +125,10 @@ func lowerDomainBaseline(t *testing.T, lists domainrules.Lists, m domainrules.Me
 	return lists
 }
 
-// carryDomainLists writes the lists with the lines of the packages moves moved carried along (domainrules.Carried),
-// and returns the lists as they read then.
+// carryDomainLists writes the lists with the lines of the packages base's moves moved carried along
+// (domainrules.Carried), and returns the lists as they read then.
 func carryDomainLists(t *testing.T, lists domainrules.Lists, findings []domainrules.Finding, counts []domainrules.Count,
-	pkgs []*domainrules.Pkg, moves []domainrules.Move) domainrules.Lists {
+	pkgs []*domainrules.Pkg, base *domainrules.Base) domainrules.Lists {
 	t.Helper()
 	var old [3]string
 	for i, path := range domainListPaths {
@@ -135,8 +138,11 @@ func carryDomainLists(t *testing.T, lists domainrules.Lists, findings []domainru
 		}
 		old[i] = string(b)
 	}
-	got := domainrules.Carried(domainrules.ListTexts{Undeclared: old[0], Edges: old[1], Baseline: old[2]}, lists,
-		findings, counts, pkgs, moves)
+	got, err := domainrules.Carried(domainrules.ListTexts{Undeclared: old[0], Edges: old[1], Baseline: old[2]}, lists,
+		findings, counts, pkgs, base)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i, text := range []string{got.Undeclared, got.Edges, got.Baseline} {
 		if text == old[i] {
 			continue
@@ -144,7 +150,7 @@ func carryDomainLists(t *testing.T, lists domainrules.Lists, findings []domainru
 		if err := os.WriteFile(domainListPaths[i], []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("carried %s along %d moved files", domainListPaths[i], len(moves))
+		t.Logf("carried %s along %d moved files", domainListPaths[i], len(base.Moves))
 	}
 	listDir, err := filepath.Abs("testdata")
 	if err != nil {
@@ -188,25 +194,38 @@ func domainMergeBase(t *testing.T) string {
 // staged or not; a file not yet added is no rename), as package moves.
 func domainMoves(t *testing.T, mergeBase string) []domainrules.Move {
 	t.Helper()
+	return domainrules.Moves(domainRenames(domainGit(t, "diff", "--name-status", "--find-renames", "-l0", "-z", mergeBase,
+		"--", ".")))
+}
+
+// domainRenames is the renames under server/ in git diff --name-status -z output, [old, new] under server/: with -z
+// git writes every path as it is, where it would quote one with a byte outside ASCII, so the moves read here are the
+// ones scripts/ci/changed_ratchets.py reads.
+func domainRenames(out string) [][2]string {
 	var renames [][2]string
-	for _, line := range strings.Split(domainGit(t, "diff", "--name-status", "--find-renames", "-l0", mergeBase, "--", "."), "\n") {
-		f := strings.Split(line, "\t")
-		if len(f) != 3 || !strings.HasPrefix(f[0], "R") {
+	fields := strings.Split(out, "\x00")
+	for at := 0; at < len(fields) && fields[at] != ""; {
+		status := fields[at]
+		if status[0] != 'R' && status[0] != 'C' {
+			at += 2
 			continue
 		}
-		from, ok1 := strings.CutPrefix(f[1], "server/")
-		to, ok2 := strings.CutPrefix(f[2], "server/")
-		if ok1 && ok2 {
-			renames = append(renames, [2]string{from, to})
+		if at+2 < len(fields) && status[0] == 'R' {
+			from, ok1 := strings.CutPrefix(fields[at+1], "server/")
+			to, ok2 := strings.CutPrefix(fields[at+2], "server/")
+			if ok1 && ok2 {
+				renames = append(renames, [2]string{from, to})
+			}
 		}
+		at += 3
 	}
-	return domainrules.Moves(renames)
+	return renames
 }
 
 // domainBase is what TestDomainLayers holds the tree to at mergeBase besides the lists: its counts, read from the tree
 // as it is with every .go file under server/ the change touched since then (committed or not, untracked included) put
-// back as it was there; its lists; and the moves. It is nil when the merge base has no lists yet: the change that adds
-// them is held to its own.
+// back as it was there; its lists; the moves; and the struct types the moved files declared there. It is nil when the
+// merge base has no lists yet: the change that adds them is held to its own.
 func domainBase(t *testing.T, lists domainrules.Lists, mergeBase string, moves []domainrules.Move) *domainrules.Base {
 	t.Helper()
 	var texts [3]string
@@ -219,8 +238,8 @@ func domainBase(t *testing.T, lists domainrules.Lists, mergeBase string, moves [
 		texts[i] = string(text)
 	}
 	changed, gone := map[string]string{}, map[string]bool{}
-	touched := strings.Fields(domainGit(t, "diff", "--name-only", "--no-renames", mergeBase, "--", "."))
-	untracked := strings.Fields(domainGit(t, "ls-files", "--others", "--exclude-standard", "--full-name", "--", "."))
+	touched := domainPaths(domainGit(t, "diff", "--name-only", "--no-renames", "-z", mergeBase, "--", "."))
+	untracked := domainPaths(domainGit(t, "ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", "."))
 	var tracked []string
 	for _, path := range append(touched, untracked...) {
 		rel, ok := strings.CutPrefix(path, "server/")
@@ -247,15 +266,33 @@ func domainBase(t *testing.T, lists domainrules.Lists, mergeBase string, moves [
 		t.Fatal(err)
 	}
 	findings, counts, _ := domainRun(t, pkgs, lists)
+	structs, err := domainrules.MovedStructs(pkgs, moves)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return &domainrules.Base{
 		Measure: domainrules.Measured(findings, counts),
 		Lists:   domainrules.ParseLists("", texts[0], texts[1], texts[2]),
 		Moves:   moves,
+		Structs: structs,
 	}
 }
 
+// domainPaths is the paths in git's -z output of names: with -z git writes every path as it is, where it would quote
+// one with a tab, quote or byte outside ASCII, and no space splits one, so no .go file the change touched is missed.
+func domainPaths(out string) []string {
+	var paths []string
+	for _, p := range strings.Split(out, "\x00") {
+		if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths
+}
+
 // gitBlobs is the text of each path (from the repository's root) at revision, read in one git cat-file --batch, so a
-// change of many files costs one process; a path the revision does not have has no entry.
+// change of many files costs one process; a path the revision does not have has no entry. A path with a newline, which
+// the batch cannot ask for, fails the test.
 func gitBlobs(t *testing.T, revision string, paths []string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -264,6 +301,9 @@ func gitBlobs(t *testing.T, revision string, paths []string) map[string]string {
 	}
 	var in strings.Builder
 	for _, p := range paths {
+		if strings.Contains(p, "\n") {
+			t.Fatalf("git cat-file --batch at %s cannot read %q, a path with a newline: rename it", revision, p)
+		}
 		in.WriteString(revision + ":" + p + "\n")
 	}
 	cmd := exec.Command("git", "-C", serverDir, "cat-file", "--batch")
@@ -384,4 +424,102 @@ func TestDomainLayerNames(t *testing.T) {
 		}
 		write("self.counts", lines)
 	}
+}
+
+// domainCarry is for scripts/ci/changed_ratchets.py, which holds a merge's domain baseline with this trusted copy of
+// the rules, never the change's own (scripts/hooks/merge-pr.sh runs it from its clone). Given a directory,
+// TestDomainCarry reads base/ and merged/ under it, each a tree of the server's files as Load reads them (the .go files
+// of the packages a change moved files between, at the base and as the merge leaves them) with its
+// internal/archguard/testdata/domain_layers/baseline.txt, and renames (git's renames since the merge base,
+// "<old>\t<new>" per line, paths under server/). It writes carry.txt, a JSON object per line for each group of
+// packages the moves connect (domainrules.GroupCarry): {"packages": [...], "rise": n, "exported": [...], "paid":
+// [...], "unexported": [...], "count": n, "held": n, "new": [...]}, every list present. The group's
+// app-exported-record lines may rise by rise over the base's, and its count in the merged tree may not pass held, as
+// TestDomainLayers holds them. It checks nothing, and fails when a tree's baseline has problems (Judge fails those on
+// their own); without the flag it is skipped.
+var domainCarry = flag.String("domain-carry", "",
+	"write what the moves described in this directory carry in the record counts (scripts/ci/changed_ratchets.py)")
+
+func TestDomainCarry(t *testing.T) {
+	if *domainCarry == "" {
+		t.Skip("only with -domain-carry (scripts/ci/changed_ratchets.py)")
+	}
+	listDir, err := filepath.Abs("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lists, err := domainrules.ReadLists(listDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeDomainCarry(*domainCarry, lists); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeDomainCarry is TestDomainCarry on dir; lists are the trusted lists, whose contracts decide which packages
+// count records. A tree is measured by its counts alone: the record names and counts the carry reads come from them.
+// The index takes the bare IDs as domainRun's does, though only the rules (Run), not the counts, read them.
+func writeDomainCarry(dir string, lists domainrules.Lists) error {
+	text, err := os.ReadFile(filepath.Join(dir, "renames"))
+	if err != nil {
+		return err
+	}
+	var renames [][2]string
+	for _, line := range strings.Split(string(text), "\n") {
+		if from, to, ok := strings.Cut(line, "\t"); ok {
+			renames = append(renames, [2]string{from, to})
+		}
+	}
+	moves := domainrules.Moves(renames)
+	read := func(side string) ([]*domainrules.Pkg, domainrules.Measure, domainrules.Lists, error) {
+		root := filepath.Join(dir, side)
+		baseline, err := os.ReadFile(filepath.Join(root, "internal", "archguard", domainListPaths[2]))
+		if err != nil {
+			return nil, domainrules.Measure{}, domainrules.Lists{}, err
+		}
+		pkgs, err := domainrules.Load(root, serverModule)
+		if err != nil {
+			return nil, domainrules.Measure{}, domainrules.Lists{}, err
+		}
+		idx := domainrules.NewIndex(serverModule, pkgs, lists.Contracts).WithBareIDs(lists.BareIDs)
+		counts, err := domainrules.Ratchets(pkgs, idx)
+		return pkgs, domainrules.Measured(nil, counts), domainrules.ParseLists("", "", "", string(baseline)), err
+	}
+	thenPkgs, then, thenLists, err := read("base")
+	if err != nil {
+		return err
+	}
+	nowPkgs, now, nowLists, err := read("merged")
+	if err != nil {
+		return err
+	}
+	structs, err := domainrules.MovedStructs(thenPkgs, moves)
+	if err != nil {
+		return err
+	}
+	base := &domainrules.Base{Measure: then, Lists: thenLists, Moves: moves, Structs: structs}
+	carries, err := base.Carries(now, nowPkgs, nowLists)
+	if err != nil {
+		return err
+	}
+	list := func(l []string) []string { return append([]string{}, l...) } // [] where nil would be null
+	var out bytes.Buffer
+	for _, c := range carries {
+		line, err := json.Marshal(struct {
+			Packages   []string `json:"packages"`
+			Rise       int      `json:"rise"`
+			Exported   []string `json:"exported"`
+			Paid       []string `json:"paid"`
+			Unexported []string `json:"unexported"`
+			Count      int      `json:"count"`
+			Held       int      `json:"held"`
+			New        []string `json:"new"`
+		}{list(c.Packages), c.Rise, list(c.Exported), list(c.Paid), list(c.Unexported), c.Count, c.Held, list(c.New)})
+		if err != nil {
+			return err
+		}
+		out.Write(append(line, '\n'))
+	}
+	return os.WriteFile(filepath.Join(dir, "carry.txt"), out.Bytes(), 0o644)
 }

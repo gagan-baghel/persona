@@ -1,9 +1,11 @@
 import SwiftUI
 import VisionKit
 
-// Settings › Devices › Scan Browser Sign-in Code (#10293): one sheet that scans the web sign-in page's code, then asks
-// whether that browser may sign in, then shows the number to type there, then says how it ended. Every step leaves by
-// the ✕ at the top leading corner; until the number is typed, leaving declines the request (the browser is told).
+// The browser sign-in scanner (#10293), titled "Scan to sign in on the web" since #26595: one sheet that scans the
+// web sign-in page's code, then asks whether that browser may sign in, then shows the number to type there, then
+// says how it ended. It is presented by the Settings-root shortcut and by the Devices page's same-named entry. Every
+// step leaves by the ✕ at the top leading corner; until the number is typed, leaving declines the request (the
+// browser is told).
 
 struct BrowserLoginSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -60,7 +62,7 @@ struct BrowserLoginSheet: View {
             }
         }
         .themedPage()
-        .navigationTitle("Scan Browser Sign-in Code")
+        .navigationTitle("Scan to sign in on the web")
         .task { canScan = DataScannerViewController.isSupported && DataScannerViewController.isAvailable }
     }
 

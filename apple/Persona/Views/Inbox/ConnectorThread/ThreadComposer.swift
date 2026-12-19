@@ -1,3 +1,4 @@
+import BeautifulUI
 import SwiftUI
 
 /// The box at the bottom of a connector's conversation page (Telegram's chat, GitHub's thread): what is answered over
@@ -24,7 +25,7 @@ struct ThreadComposer: View {
                         .padding(.trailing, Theme.Space.xs)
                         .padding(.top, Theme.Space.s)
                 }
-                TextField(placeholder, text: $text, selection: $selection, axis: .vertical)
+                TextField(placeholder, text: $text, selection: $selection.fitting($text), axis: .vertical)
                     .lineLimit(1...5)
                     .focused(focused)
                     .disabled(sending)

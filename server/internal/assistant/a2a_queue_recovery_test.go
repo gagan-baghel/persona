@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -156,34 +158,81 @@ func TestA2AQueuedDeliveryTimesOutWhileRecipientRemainsBusy(t *testing.T) {
 	}
 }
 
-func TestA2AQueuedResultStillWaitsForOfflineSender(t *testing.T) {
-	s, h, st, cfg, parent, child := a2aFixture(t)
-	task, err := s.a2aStart(t.Context(), st, cfg, parent, child, "request", "", "Work.", true, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	task = a2aProcessOne(t, s, st, cfg, task.ID)
-	task, err = s.a2aMutate(t.Context(), st, cfg, a2aSessionCaller(child), task.ID, func(task *a2aTask) (bool, error) {
-		return a2aReport(task, child, "done", a2aComplete, "Result must survive the sender being away.")
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	i := len(task.Events) - 1
-	task.Events[i].At = time.Now().Add(-time.Hour)
-	task.Events[i].WaitingSince = task.Events[i].At
-	if err := s.a2aSave(t.Context(), st, task); err != nil {
-		t.Fatal(err)
-	}
-	setStatus(h.fakeHub, parent.Ref.Machine, parent.Ref.Session, proto.StatusOffline)
-	task = a2aProcessOne(t, s, st, cfg, task.ID)
-	if task.Events[i].Delivery != a2aQueued || len(h.sentCalls()) != 1 {
-		t.Fatalf("inbound timeout discarded a queued result: %+v", task)
-	}
-	setStatus(h.fakeHub, parent.Ref.Machine, parent.Ref.Session, proto.StatusDone)
-	task = a2aProcessOne(t, s, st, cfg, task.ID)
-	if task.Events[i].Delivery != a2aDelivered || len(h.sentCalls()) != 2 {
-		t.Fatalf("old queued result did not reach the recovered sender: %+v", task)
+func TestA2AQueuedResultSenderPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		unlisted, aged bool
+	}{{"offline", false, false}, {"unlisted_fresh_and_recovers", true, false}, {"unlisted_aged", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, h, st, cfg, parent, child := a2aFixture(t)
+			ctx := t.Context()
+			task, err := s.a2aStart(ctx, st, cfg, parent, child, "request", "", "Work.", true, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			task = a2aProcessOne(t, s, st, cfg, task.ID)
+			task, err = s.a2aMutate(ctx, st, cfg, a2aSessionCaller(child), task.ID, func(task *a2aTask) (bool, error) {
+				return a2aReport(task, child, "done", a2aComplete, "Result must survive sender absence.")
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := len(task.Events) - 1
+			task.Events[i].At = time.Now().Add(-time.Hour)
+			if tc.aged {
+				task.Events[i].WaitingSince = time.Now().Add(-a2aConfirmFor - time.Minute)
+			}
+			if err := s.a2aSave(ctx, st, task); err != nil {
+				t.Fatal(err)
+			}
+			var parentRow proto.Session
+			h.mu.Lock()
+			rows := h.sessions[parent.Ref.Machine]
+			kept := rows[:0]
+			for _, row := range rows {
+				if row.SessionID == parent.Ref.Session {
+					parentRow = row
+				} else {
+					kept = append(kept, row)
+				}
+			}
+			if tc.unlisted {
+				h.sessions[parent.Ref.Machine] = kept
+			}
+			h.mu.Unlock()
+			if !tc.unlisted {
+				setStatus(h.fakeHub, parent.Ref.Machine, parent.Ref.Session, proto.StatusOffline)
+			}
+			task = a2aProcessOne(t, s, st, cfg, task.ID)
+			want := a2aQueued
+			if tc.aged {
+				want = a2aExpired
+			}
+			if task.Events[i].Delivery != want {
+				t.Fatalf("delivery=%q want %q: %+v", task.Events[i].Delivery, want, task)
+			}
+			if tc.aged {
+				return
+			}
+			if tc.unlisted && task.Events[i].WaitingSince.IsZero() {
+				t.Fatal("missing presence did not start grace")
+			}
+			if tc.unlisted {
+				parentRow.Status, parentRow.State = proto.StatusDone, proto.StateIdle
+				h.mu.Lock()
+				h.sessions[parent.Ref.Machine] = append(h.sessions[parent.Ref.Machine], parentRow)
+				h.mu.Unlock()
+			} else {
+				setStatus(h.fakeHub, parent.Ref.Machine, parent.Ref.Session, proto.StatusDone)
+			}
+			task = a2aProcessOne(t, s, st, cfg, task.ID)
+			if tc.unlisted {
+				task = a2aProcessOne(t, s, st, cfg, task.ID)
+			} // first pass clears the saved clock, next delivers
+			if task.Events[i].Delivery != a2aDelivered || !task.Events[i].WaitingSince.IsZero() {
+				t.Fatalf("recovered sender did not receive result with clear clock: %+v", task.Events[i])
+			}
+		})
 	}
 }
 

@@ -1,0 +1,260 @@
+{
+  "routes": {
+    "agent-archives": {
+      "status": "web"
+    },
+    "agent-list": {
+      "status": "native",
+      "screen": "agent-list"
+    },
+    "agents": {
+      "status": "web",
+      "note": "Agent profiles."
+    },
+    "artifact-sign-in": {
+      "status": "none",
+      "note": "A browser sign-in hop on the way to a published page (its owner session), never opened in the app."
+    },
+    "authorize-browser": {
+      "status": "none",
+      "note": "Authorises a browser; the Mac app pairs with its own link."
+    },
+    "compare": {
+      "status": "web"
+    },
+    "extension": {
+      "status": "web",
+      "note": "Extension UIs are web content."
+    },
+    "ext-terminal": {
+      "status": "web",
+      "note": "Extension interactive terminal page opened on the web after owner confirmation."
+    },
+    "file-open": {
+      "status": "web",
+      "note": "A tokenless hub file link (/file?…, #27877): the browser signs it with its own credential, so the Mac's token never goes into the address."
+    },
+    "history": {
+      "status": "web"
+    },
+    "home": {
+      "status": "hybrid",
+      "screen": "home",
+      "note": "Needs-you cards (permission, plan, question) are native; screen and elicitation cards open on the web."
+    },
+    "inbox": {
+      "status": "hybrid",
+      "screen": "inbox",
+      "note": "Pending entries and Done are native; history and replies open on the web."
+    },
+    "kb": {
+      "status": "hybrid",
+      "screen": "kb",
+      "note": "Lists and search are native; entry pages open on the web."
+    },
+    "lark-oauth": {
+      "status": "none",
+      "note": "A browser sign-in callback, never opened in the app."
+    },
+    "machine": {
+      "status": "hybrid",
+      "screen": "machine",
+      "note": "About and sessions are native; screen sharing opens on the web."
+    },
+    "machines": {
+      "status": "native",
+      "screen": "machines"
+    },
+    "messages": {
+      "status": "web"
+    },
+    "module": {
+      "status": "web",
+      "note": "Web modules open at their web route; see modules."
+    },
+    "not-found": {
+      "status": "none",
+      "note": "No page."
+    },
+    "persona": {
+      "status": "hybrid",
+      "screen": "persona",
+      "note": "Assistant chats, their transcript (the session's text items) and composer are native; attachments, voice, tool views and the hub feed open on the web."
+    },
+    "persona-new": {
+      "status": "web",
+      "note": "New chat starts in the web composer until the native composer can create a conversation."
+    },
+    "profile": {
+      "status": "web",
+      "note": "Assistant profile."
+    },
+    "published": {
+      "status": "web",
+      "note": "Published pages: no Mac screen; listing, previewing and confirming drafts open on the web."
+    },
+    "report": {
+      "status": "web",
+      "note": "A task's Markdown report opened from a decision or acceptance card; no Mac screen."
+    },
+    "request": {
+      "status": "web",
+      "note": "Request detail."
+    },
+    "review-center": {
+      "status": "web",
+      "note": "Review Center: shared snapshots and their reviewers' comments; no Mac screen."
+    },
+    "routines": {
+      "status": "hybrid",
+      "screen": "routines",
+      "note": "The list is native; editing opens on the web."
+    },
+    "session": {
+      "status": "hybrid",
+      "screen": "session",
+      "note": "Info, items, composer and permission cards are native; tool views and history open on the web."
+    },
+    "settings": {
+      "status": "hybrid",
+      "screen": "settings",
+      "note": "This Mac's settings and sign-out are native; hub settings open on the web."
+    },
+    "shell": {
+      "status": "web",
+      "note": "The Terminal page: a computer's interactive shells."
+    },
+    "space": {
+      "status": "web"
+    },
+    "split": {
+      "status": "web",
+      "note": "Split Stage: several live sessions side by side."
+    },
+    "starred": {
+      "status": "native",
+      "screen": "starred"
+    },
+    "subscriptions": {
+      "status": "web"
+    },
+    "tab": {
+      "status": "web",
+      "note": "Workspace tabs."
+    },
+    "tasks": {
+      "status": "web"
+    },
+    "terminal": {
+      "status": "hybrid",
+      "screen": "terminal",
+      "note": "A live text snapshot with a message box; the interactive terminal opens on the web."
+    },
+    "todos": {
+      "status": "hybrid",
+      "screen": "todos",
+      "note": "List, add and complete are native; calendar, decisions and asks open on the web."
+    },
+    "track": {
+      "status": "web"
+    },
+    "track-new": {
+      "status": "web"
+    },
+    "workspace-board": {
+      "status": "web"
+    }
+  },
+  "modules": {
+    "execution-pools": {
+      "status": "web"
+    },
+    "health": {
+      "status": "web"
+    },
+    "lark": {
+      "status": "web"
+    },
+    "mail": {
+      "status": "web"
+    },
+    "office": {
+      "status": "web"
+    },
+    "personal-todos": {
+      "status": "web"
+    },
+    "recording": {
+      "status": "web"
+    },
+    "screen-share": {
+      "status": "web",
+      "note": "VNC screen sharing runs in the web client."
+    },
+    "task-workspace": {
+      "status": "web"
+    },
+    "voice": {
+      "status": "web"
+    },
+    "weekly-review": {
+      "status": "web"
+    }
+  },
+  "mac": {
+    "setup": {
+      "status": "native",
+      "screen": "setup",
+      "note": "Pairing with a persona://pair link and a pinned certificate."
+    },
+    "sidebar": {
+      "status": "native",
+      "screen": "sidebar"
+    },
+    "island": {
+      "status": "native",
+      "screen": "island",
+      "note": "A notch panel with the two most urgent counts; rows open sessions."
+    },
+    "menu-bar": {
+      "status": "native",
+      "note": "NSStatusItem with the Needs-you count and waiting sessions."
+    },
+    "notifications": {
+      "status": "native",
+      "note": "Cards that need you notify once; permission cards have Allow and Deny."
+    },
+    "launch-at-login": {
+      "status": "native",
+      "note": "SMAppService."
+    },
+    "deep-links": {
+      "status": "native",
+      "note": "persona://open and persona://pair."
+    },
+    "keyboard-shortcuts": {
+      "status": "native",
+      "note": "One table (Shortcuts.all), checked for clashes."
+    },
+    "dock-badge": {
+      "status": "native"
+    },
+    "close-to-menu-bar": {
+      "status": "native"
+    },
+    "dictation": {
+      "status": "native",
+      "screen": "dictation",
+      "note": "Mac only: hold a key in any app, speak, release; on-device Apple speech, pasted through Accessibility or copied, password fields skipped."
+    }
+  },
+  "client_features_deferred": [
+    "extension_operations",
+    "extension_auth",
+    "extension_ui_stream_v1",
+    "persona_contracts_v1",
+    "persona_card_ring",
+    "closeout.markdown.v1",
+    "urgent_call_ring"
+  ]
+}

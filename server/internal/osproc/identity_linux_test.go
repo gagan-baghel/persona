@@ -84,7 +84,7 @@ func TestIdentifyFromStat(t *testing.T) {
 		start   string
 		known   bool
 	}{
-		{name: "live", fields: live, start: "ticks:123", known: true},
+		{name: "live", fields: live, start: "linux:123", known: true},
 		{name: "zombie", fields: []string{"Z"}, known: true},
 		{name: "dead", fields: []string{"X"}, known: true},
 		{name: "empty"},
@@ -111,5 +111,27 @@ func TestIdentifyFromStat(t *testing.T) {
 		if id, known := IdentifyKnown(pid); id != (ProcIdentity{}) || !known {
 			t.Fatalf("invalid pid %d: %+v, known = %v", pid, id, known)
 		}
+	}
+}
+
+func TestLegacyLinuxTicksIdentityMatchesLiveProcess(t *testing.T) {
+	pid := os.Getpid()
+	cur := Identify(pid)
+	ticks, ok := strings.CutPrefix(cur.Start, "linux:")
+	if !ok || ticks == "" {
+		t.Fatalf("Identify(%d) = %q, want linux:<ticks>", pid, cur.Start)
+	}
+	legacy := ProcIdentity{Start: "ticks:" + ticks}
+	if !legacy.StillIs(pid) {
+		t.Fatalf("legacy identity %q did not match live pid %d (%q)", legacy.Start, pid, cur.Start)
+	}
+	if !legacy.Matches(cur) || !cur.Matches(legacy) {
+		t.Fatalf("legacy %q did not match canonical %q", legacy.Start, cur.Start)
+	}
+	if (ProcIdentity{Start: "ticks:" + ticks + "0"}).StillIs(pid) {
+		t.Fatal("mismatched legacy ticks identity matched live pid")
+	}
+	if (ProcIdentity{Start: "ticks:invalid"}).StillIs(pid) {
+		t.Fatal("malformed legacy ticks identity matched live pid")
 	}
 }

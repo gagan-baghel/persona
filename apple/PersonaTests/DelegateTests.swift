@@ -122,7 +122,7 @@ struct DelegateTests {
         #expect(Delegated.reanswerError(APIError(status: 400, message: "x")) == "先选一个答案")
         #expect(Delegated.reanswerError(APIError(status: 502, message: "node unreachable")) == "新答案没能发给 Agent：node unreachable")
         #expect(Delegated.reanswerError(APIError(status: 503, message: "x", fields: ["code": "assistant_offline"])) == "助手不在线，稍后再试")
-        #expect(Delegated.reanswerError(APIError(status: 404, message: "404 page not found")) == "这个 hub 还不支持改答，先更新 hub")
+        #expect(Delegated.reanswerError(APIError(status: 404, message: "404 page not found")) == "这台 Persona 服务器还不支持改答，先更新 Persona 服务器")
         #expect(Delegated.reanswerError(APIError(status: 404, message: "gone", fields: ["code": "not_found"])) == "没能改答：gone")
         #expect(Delegated.reanswerError(APIError(status: 500, message: "boom")) == "没能改答：boom")
     }

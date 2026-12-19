@@ -12,7 +12,7 @@ func TestHubSessionMethodsWire(t *testing.T) {
 	const at = "2026-11-27T00:00:00Z"
 	checkMethodWire[assistantwire.FleetAskParams, proto.Resolution](t, assistantwire.FleetAskMethod, "fleet.ask",
 		`{"interaction":{"id":"ask","machine_id":"box","session_id":"conversation","kind":"permission",`+
-			`"created_at":"`+at+`","expires_at":"2026-11-27T00:15:00Z"}}`, `{"allow":true}`)
+			`"created_at":"`+at+`","expires_at":"2026-11-27T00:15:00Z","card":{"card_class":"approve","actions":[{"key":"hand_back"}]}}}`, `{"allow":true}`)
 
 	// Use the session codec for the contents that the original reply wrapped in "session".
 	session, err := json.Marshal(proto.Session{

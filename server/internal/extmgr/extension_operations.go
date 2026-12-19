@@ -106,6 +106,7 @@ type OpMachines struct {
 type extensionOps struct {
 	mu   sync.Mutex
 	byID map[string]*extOp
+	wg   sync.WaitGroup
 }
 
 // extOp is an operation and what the hub needs to go on with it; its fields are guarded by extensionOps.mu.

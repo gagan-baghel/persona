@@ -1,0 +1,146 @@
+{
+  "ModelSwitchSources": [
+    {
+      "balanced": true,
+      "background_opt_in": true,
+      "sources": [
+        {
+          "provider": "launcher.claude",
+          "name": "Claude Code",
+          "group": "launcher",
+          "agent": "claude",
+          "machines": ["server"],
+          "health": "ok",
+          "quota_left_percent": 62,
+          "default_model": "claude-default",
+          "models": [
+            {"id": "claude-default", "name": "Default", "efforts": ["low", "medium", "high", "xhigh"], "default_effort": "high"},
+            {"id": "claude-small", "efforts": ["low", "medium"]}
+          ]
+        },
+        {
+          "provider": "launcher.channel",
+          "name": "Managed channel",
+          "group": "managed",
+          "agent": "claude",
+          "health": "limited",
+          "health_note": "Quota is low.",
+          "models": [{"id": "channel-model"}]
+        },
+        {
+          "provider": "fixture-api",
+          "name": "Fixture API",
+          "group": "api",
+          "health": "unknown",
+          "models": []
+        }
+      ]
+    }
+  ],
+  "ModelSwitchAllRequest": [
+    {"provider": "launcher.claude", "dry_run": true, "expected_revision": "catalog-before"},
+    {
+      "provider": "launcher.claude",
+      "model": "claude-default",
+      "effort": "high",
+      "include_background": true,
+      "include_overrides": true,
+      "include_tiers": true,
+      "tiers_mode": "keep_balanced",
+      "follow_defaults": true,
+      "clear_routine_overrides": true,
+      "dry_run": false,
+      "expected_revision": "catalog-before"
+    },
+    {
+      "provider": "launcher.claude",
+      "sources": [
+        {"provider": "launcher.claude", "model": "claude-default"},
+        {"provider": "launcher.codex", "model": "codex-model", "effort": "high"}
+      ],
+      "include_tiers": true,
+      "dry_run": true,
+      "expected_revision": "catalog-before"
+    }
+  ],
+  "ModelSwitchAllResult": [
+    {
+      "dry_run": false,
+      "applied": true,
+      "revision": "catalog-after",
+      "target": {"provider": "launcher.claude", "provider_name": "Claude Code", "model": "claude-default"},
+      "sources": [
+        {"provider": "launcher.claude", "provider_name": "Claude Code", "model": "claude-default"},
+        {"provider": "launcher.codex", "provider_name": "Codex", "model": "codex-model"}
+      ],
+      "active_profile_id": "daily",
+      "active_profile_name": "Daily",
+      "will_create_profile": false,
+      "created_profile": true,
+      "changes": [
+        {
+          "kind": "default",
+          "id": "assistant",
+          "name": "Persona chat default",
+          "before": {"provider": "fixture-api", "provider_name": "Fixture API", "model": "api-model"},
+          "after": {"provider": "launcher.claude", "provider_name": "Claude Code", "model": "claude-default"}
+        },
+        {
+          "kind": "preset",
+          "id": "core",
+          "name": "core",
+          "before": {"provider": "launcher.codex", "provider_name": "Codex", "model": "codex-model", "effort": "xhigh"},
+          "after": {"provider": "launcher.claude", "provider_name": "Claude Code", "model": "claude-default", "effort": "xhigh"},
+          "after_candidates": [
+            {"provider": "launcher.claude", "provider_name": "Claude Code", "model": "claude-default", "effort": "xhigh"},
+            {"provider": "launcher.codex", "provider_name": "Codex", "model": "codex-model", "effort": "xhigh"}
+          ],
+          "balanced": true
+        }
+      ],
+      "skipped": [
+        {"kind": "default", "id": "kb", "name": "Lightweight background processing default", "code": "background_kept", "reason": "Kept unchanged by default: frequent background processing calls can trigger rate limits or risk controls on sign-in subscription launchers. Turn on \"Also switch background processing models\" to include it."},
+        {"kind": "preset", "id": "economy", "name": "economy", "code": "balanced_kept", "reason": "A balanced preset is kept as it is."},
+        {"kind": "conversation", "id": "session-2", "name": "Release notes", "code": "keeps_its_agent", "reason": "Runs another kind of agent and keeps it."}
+      ],
+      "conversations": [
+        {
+          "session_id": "session-1",
+          "machine_id": "server",
+          "title": "Main conversation",
+          "current": {"provider": "launcher.claude", "model": "claude-small"},
+          "role": "main",
+          "source": "app",
+          "picked_at": "2026-12-01T08:00:00Z"
+        }
+      ],
+      "undo_receipt": "opaque-receipt"
+    }
+  ],
+  "ModelConversationPicks": [
+    {
+      "conversations": [
+        {
+          "session_id": "session-2",
+          "machine_id": "server",
+          "title": "Release notes",
+          "current": {"provider": "launcher.codex", "model": "codex-model"},
+          "role": "other",
+          "other_engine": true
+        }
+      ],
+      "routines": [
+        {"task_id": "morning", "title": "Morning summary", "current": {"model": "claude-small"}}
+      ]
+    }
+  ],
+  "ModelDirectionPins": [
+    {"pins": [{"direction_id": "s-lead", "provider": "launcher.claude", "model": "claude-default", "effort": "high", "updated_at": "2026-12-12T04:00:00Z"}],
+     "leads": [{"direction_id": "s-lead", "title": "Release lead", "pinned": true}, {"direction_id": "s-lead-2", "title": "Docs lead"}]},
+    {"pins": []}
+  ],
+  "ModelDirectionPinRequest": [
+    {"provider": "launcher.codex", "model": "codex-default", "effort": "medium"},
+    {"provider": "launcher.claude"}
+  ]
+}

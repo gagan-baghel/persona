@@ -52,7 +52,7 @@ func TestAgyBackfillResumePreservesPermissionMode(t *testing.T) {
 		{"acceptEdits", "acceptEdits", " --mode accept-edits"},
 		{"auto", "auto", " --mode auto"},
 		{"default", proto.ModeDefault, ""},
-		{"plan_no_escalation", "plan", ""},
+		{"plan_no_escalation", "plan", " --mode plan"},
 		{"legacy_empty_no_escalation", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -149,10 +149,10 @@ func TestAgyPaneConversationMirrorsPermissionModeToCompanion(t *testing.T) {
 	)
 	n, f, home := herdrNode(t)
 	n.logger = log.New(io.Discard, "", 0)
-	n.runtimeSock = filepath.Join(filepath.Dir(f.sock), "runtime.sock")
+	path := filepath.Join(filepath.Dir(f.sock), "runtime.sock")
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	if _, err := n.listenRuntimeSocket(ctx); err != nil {
+	if _, err := listenNodeTestRuntime(ctx, n, path); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{convBypass, convLegacy, convUser} {

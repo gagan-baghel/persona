@@ -48,7 +48,7 @@ func TestRestoreModelHonorsTheNodeRecoveryMarker(t *testing.T) {
 	c := &closeStub{}
 	p := &assistantProc{id: id, agent: "claude", launcher: "claude", stdin: c,
 		cmd: &exec.Cmd{}, exited: make(chan struct{}), model: modelExecution{Model: "fallback-model"}}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 
 	out, err := n.restoreModel(context.Background(), id)
 	if err != nil {
@@ -86,7 +86,7 @@ func TestRestoreModelHonorsLauncherDefaultRecovery(t *testing.T) {
 	n.unavailable = map[string]time.Time{unavailableKey("claude", "primary-model"): time.Now().Add(time.Hour)}
 	p := &assistantProc{id: id, agent: "claude", launcher: "claude", stdin: &closeStub{},
 		cmd: &exec.Cmd{}, exited: make(chan struct{}), model: modelExecution{Model: "fallback-model"}}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	out, err := n.restoreModel(context.Background(), id)
 	if err != nil {
 		t.Fatalf("restore refused a valid launcher default: %v", err)
@@ -114,7 +114,7 @@ func TestSuccessfulTurnClearsAnExhaustedMarker(t *testing.T) {
 	n, _ := recoveryTestNode(t, id, true, false)
 	n.putModelRecovery(id, &proto.ModelRecovery{From: "primary-model", Reason: proto.ModelRecoveryReasonQuota, ChainExhausted: true})
 	p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "primary-model"}}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	n.clearAssistantRecovery(p, true)
 	// clearAssistantRecovery does not touch an exhausted marker (there was no switch); the result handler does.
 	if r := n.modelRecovery(id); r == nil || !r.ChainExhausted {

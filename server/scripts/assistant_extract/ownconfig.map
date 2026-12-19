@@ -1,0 +1,61 @@
+# manager.json's reader's mappings (internal/assistant/ownconfig, #7891): the sections of the manager's manager.json
+# that the hub's hello used to carry (owner, placement, the Agents business's limits, the knowledge base, the models,
+# the inbox's models and machine, the hook timeout, the project review), read and checked, and laid over the hello
+# section by section. The set uses no Service member, so it moves as a leaf with no Host, no component and no Service
+# field. Replay it from server/ on the commit before the move, after the preparation commit (projectReviewConfig, its
+# validate and projectReviewRef move from project_review.go into ownconfig.go):
+#   go run ./scripts/assistant_extract -export-members -set ownconfig.go -to internal/assistant/ownconfig \
+#     -map scripts/assistant_extract/ownconfig.map rewrite
+# It runs without -tests: ownconfig_test.go is split by hand (below), so no test-only name is exported.
+# Then the hand edits, which the move's commit lists:
+# - Delete the ownconfig/host.go and ownconfig_wire.go it writes (a leaf has neither).
+# - Every file outside the set but project_review.go comes back from the commit before the move (git checkout): the
+#   root keeps its names in managerjson_wire.go. readOwnConfig and readCommandGatePolicy are one-line forwarders that
+#   hand the package the root's maxSupervisionBatchMinutes (supervise_batch.go, #19908's: not edited, not copied), so
+#   the range error reads as it did. ownConfig is an alias of ownconfig.Config, so bus.go's field and the JSON decoded
+#   into one (bus.go, kb_history_tools_test.go) are as they were; the twelve calls of its over call Over instead:
+#   bus.go's two (the legacy sections and manager.json's; live #27764's only bus.go hunk is far from them) and
+#   conversation_branches_test.go, kb_test.go, kb_history_tools_test.go, knowledge_folders_test.go,
+#   schedule_execution_wait_test.go, testkit_schedule_test.go and ownconfig_test.go. ownConfig is not a root struct
+#   that embeds ownconfig.Config with a one-line over: TestDomainLayers carries a record a move exports only while no
+#   struct type of the root's name stays behind, so Config would read as a new record.
+#   (The wire file's name does not start with "ownconfig": movedClusters' row keeps that prefix out of the root.)
+# - project_review.go: projectReviewConfig becomes an alias of ownconfig.ProjectReviewConfig (exported under the
+#   root's name, so the carry pairs the two), and the projectReview struct embeds it under the same field name, so
+#   bus.go's and project_review_test.go's literals compile unchanged; its five uses of projectReviewRef call
+#   ownconfig.IsProjectReviewRef. The rewrite exports the pattern as ProjectReviewRef; by hand it goes back to the
+#   unexported projectReviewRef behind that function, so no importer can swap it and loosen the check, and the
+#   package's TestIsProjectReviewRef pins what it accepts. validate stays unexported: Read is its only caller.
+# - Read and ReadCommandGatePolicy take the bound as their parameter maxSupervisionBatchMinutes (the ident line below
+#   leaves the name free); ReadCommandGatePolicy passes it on to Read.
+# - ownconfig/ownconfig.go: the package doc and the layer (application: it reads a file, and it imports commandgate
+#   and segmentrotate, which are application); doc comments on the exported names.
+# - The tests: TestOwnConfigOverTheHello, TestOwnConfigKBProjectsExistingOnly and TestOwnConfigSupervisionBatchRange,
+#   which need no root code, move into ownconfig/ownconfig_test.go and read with the root's bound (1440), and so does
+#   project_review_test.go's TestProjectReviewRejectsInvalidConfig, with a section of its own in place of the root's
+#   reviewConfig(). The other five tests of ownconfig_test.go drive BusHub, setHello, moveConfig or New, and stay;
+#   TestOwnConfigReadsWithTheSupervisionBatchBound joins them and pins that the forwarders pass the root's bound.
+# - The comments that named the root's ownconfig.go name the package
+#   (assistantwire/wire.go, hub/assistant_link.go, hub/settings_fleet_autonomy.go, hub/assistant_bus_test.go,
+#   autofresh_wire.go, kb_test.go, bus.go's ConfigFile and speakerTurnsImport lines and main.go's readOwnConfig line;
+#   the live PRs on bus.go and main.go edit other hunks) or the wire file (gate_refresh.go).
+#
+# What stays in the root, and why: managerjson_wire.go (the forwarders and the alias); bus.go, which reads manager.json
+# as the manager starts and on each hello (setHello) and keeps the sections that last read; the five tests that go
+# through BusHub or the Service. The debt: the forwarders readOwnConfig and readCommandGatePolicy and the aliases
+# ownConfig and projectReviewConfig, until their callers (main.go, service.go and bus.go have live PRs;
+# north_star_weekly.go, autofresh_wire.go, gate_refresh.go and the root tests) name the package themselves; the
+# comments that still name ownconfig.go, by the file's name, which is still the package's: knowledge/kb.go's package
+# doc and Settings line and schedule/internal_autonomy.go's header (a comment-only edit would add those packages to
+# CI's selection), and autofresh.map and schedule.map, which record those moves as they were replayed.
+
+# The root's bound of supervision_batch_minutes (supervise_batch.go) is a parameter of Read and ReadCommandGatePolicy.
+ident maxSupervisionBatchMinutes maxSupervisionBatchMinutes
+
+# The names the rest of the package reads manager.json by.
+export ownConfig Config
+export ownConfig.over Over
+export readOwnConfig Read
+export readCommandGatePolicy ReadCommandGatePolicy
+export projectReviewConfig ProjectReviewConfig
+export projectReviewRef ProjectReviewRef

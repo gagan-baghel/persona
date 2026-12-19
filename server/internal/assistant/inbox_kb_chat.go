@@ -6,6 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/kb"
 )
@@ -17,7 +20,7 @@ import (
 // fromKBChat says whether it came from chat c. It reads only it and the sources' word (kbChatOf takes srcMu, after b.mu
 // when the caller holds that).
 func (b *inboxBook) fromKBChat(it *InboxItem, c *kb.Chat) bool {
-	if x := it.Connector; x != nil && x.Thread != "" && x.Thread == c.SourceID && it.Source == kbChatConnector(c) {
+	if x := it.Connector; x != nil && x.Thread != "" && x.Thread == c.SourceID && it.Source == knowledge.ChatConnector(c) {
 		return true
 	}
 	return b.kbChatOf(it) == c.ID
@@ -26,7 +29,7 @@ func (b *inboxBook) fromKBChat(it *InboxItem, c *kb.Chat) bool {
 // inboxOfKBChat is chat c's items as the Inbox lists them (sources=all: open, and the done ones the list still has),
 // open first, each group newest first, at most kbChatInboxMost, each with what it received (said). nil when the Inbox
 // has none of c's, or cannot be read.
-func (s *Service) inboxOfKBChat(ctx context.Context, c *kb.Chat) []*kbChatInboxItem {
+func (s *Service) inboxOfKBChat(ctx context.Context, c *kb.Chat) []knowledge.ChatInboxItem {
 	if s.inboxReady(ctx) != nil {
 		return nil
 	}
@@ -34,8 +37,9 @@ func (s *Service) inboxOfKBChat(ctx context.Context, c *kb.Chat) []*kbChatInboxI
 	b.mu.Lock()
 	cutoff := time.Now().Add(-inboxKeepDone)
 	cut := b.listedDoneCut(cutoff, true)
-	byID := map[string]*kbChatInboxItem{}
-	var out []*kbChatInboxItem
+	byID := map[string]*assistantwire.KBChatInboxItem{}
+	said := map[string][]knowledge.InboxSaid{}
+	var out []*assistantwire.KBChatInboxItem
 	for _, it := range b.items {
 		shown := it
 		if it.MergedInto != "" { // its survivor shows, as a link naming it opens that one
@@ -52,61 +56,71 @@ func (s *Service) inboxOfKBChat(ctx context.Context, c *kb.Chat) []*kbChatInboxI
 		}
 		x := byID[shown.ID]
 		if x == nil {
-			x = &kbChatInboxItem{ID: shown.ID, Title: shown.Title, Tier: shown.Tier, Status: shown.status(), Summary: shown.Summary,
+			x = &assistantwire.KBChatInboxItem{ID: assistantwire.KBChatInboxItemID(shown.ID), Title: shown.Title, Tier: shown.Tier,
+				Status: assistantwire.KBChatInboxStatus(shown.status()), Summary: shown.Summary,
 				Preview: clip(oneLine(shown.Preview), chainMessageText), UpdatedAt: shown.UpdatedAt,
 				DoneAt: doneAtOf(shown)}
 			byID[shown.ID] = x
 			out = append(out, x)
 		}
-		x.said = append(x.said, inboxSaidOf(it)...)
+		said[shown.ID] = append(said[shown.ID], inboxSaidOf(it)...)
 	}
 	b.mu.Unlock()
 	if len(out) == 0 {
 		return nil
 	}
-	slices.SortFunc(out, func(x, y *kbChatInboxItem) int {
-		if (x.DoneAt == nil) != (y.DoneAt == nil) {
-			if x.DoneAt == nil {
+	slices.SortFunc(out, func(x, y *assistantwire.KBChatInboxItem) int {
+		if x.DoneAt.IsZero() != y.DoneAt.IsZero() {
+			if x.DoneAt.IsZero() {
 				return -1
 			}
 			return 1
 		}
-		return inboxListOrder(x.UpdatedAt, x.ID, y.UpdatedAt, y.ID)
+		return inboxview.CompareListRows(x.UpdatedAt, string(x.ID), y.UpdatedAt, string(y.ID))
 	})
-	return out[:min(len(out), kbChatInboxMost)]
+	out = out[:min(len(out), knowledge.ChatInboxMost)]
+	list := make([]knowledge.ChatInboxItem, len(out))
+	for i, x := range out {
+		list[i] = knowledge.NewChatInboxItem(*x, said[string(x.ID)])
+	}
+	return list
 }
 
-// doneAtOf is a copy of it's done time for a view of it (nil while it is open), so the view never shares the item's.
-// Under b.mu.
-func doneAtOf(it *InboxItem) *time.Time {
+// doneAtOf is it's done time for a view of it (zero while it is open). Under b.mu.
+func doneAtOf(it *InboxItem) time.Time {
 	if it.DoneAt == nil {
-		return nil
+		return time.Time{}
 	}
-	at := *it.DoneAt
-	return &at
+	return *it.DoneAt
 }
 
 // inboxSaidOf is what it received, by its chain's received entries. Under b.mu.
-func inboxSaidOf(it *InboxItem) []inboxSaid {
-	var out []inboxSaid
+func inboxSaidOf(it *InboxItem) []knowledge.InboxSaid {
+	var out []knowledge.InboxSaid
 	from := it.StartedAt
 	for _, e := range it.Chain {
 		if e.Kind != ChainReceived {
 			continue
 		}
 		for _, m := range e.Messages {
-			x := inboxSaid{sender: m.Sender, text: m.Text, from: from, to: e.At}
-			if x.sender == "" {
-				x.sender = e.Sender
+			sender, at, to := m.Sender, from, e.At
+			if sender == "" {
+				sender = e.Sender
 			}
 			if m.At != nil {
-				x.from, x.to = *m.At, *m.At
+				at, to = *m.At, *m.At
 			}
-			out = append(out, x)
+			out = append(out, knowledge.NewInboxSaid(sender, m.Text, at, to))
 		}
 		from = e.At
 	}
 	return out
+}
+
+// inboxKBChat is the knowledge base chat an item came from, and the path of its page (deeplink.KnowledgeEntry).
+type inboxKBChat struct {
+	ID   string `json:"id"`
+	Path string `json:"path"`
 }
 
 // itemKBChat is the knowledge base chat it came from, when the knowledge base has one: the chat its connector
@@ -131,7 +145,7 @@ func (s *Service) itemKBChat(ctx context.Context, it *InboxItem) *inboxKBChat {
 	if len(ids) == 0 {
 		return nil
 	}
-	e, _ := s.kbGet(ctx)
+	e, _ := s.knowledge.Get(ctx)
 	if e == nil {
 		return nil
 	}

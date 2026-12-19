@@ -71,6 +71,25 @@ final class ChatTrace {
             + (backlog ? " backlog" : "") + " gap=\(gap) covered=\(covered) resets=\(resets)"
     }
 
+    #if DEBUG
+    /// A socket's state for the trace: the failure's words are the system's or the app's own, never a message's.
+    static func linkState(_ state: LiveConnection.State) -> String {
+        switch state {
+        case .idle: "idle"
+        case .connecting: "connecting"
+        case .connected: "connected"
+        case .failed(let why): "failed(\(why))"
+        }
+    }
+
+    /// Why a history read failed, for the trace: the error's domain and code, and the hub's status and code if it answered.
+    static func failure(_ error: Error) -> String {
+        if let api = error as? APIError { return "hub status=\(api.status) code=\(api.code ?? "-")" }
+        let ns = error as NSError
+        return "\(ns.domain) \(ns.code)" + (error.isCancellation ? " cancelled" : "")
+    }
+    #endif
+
     /// The end of the chat as drawn: its last lines, newest last, with what the view had then.
     static func screen(_ lines: [ChatLine], live: Int, streaming: Bool, running: Bool, frozen: Bool, withheld: Int) -> String {
         "lines \(lines.count) …" + lines.suffix(5).map { " " + code($0) }.joined()
@@ -82,6 +101,7 @@ final class ChatTrace {
         switch line.content {
         case .supervision(_, let trace, let live, let source): "\(source == nil ? "supervision" : "background")(\(trace.count)\(live ? ",live" : ""))"
         case .supervisionInput(let item): "supervision-input\(item.seq)"
+        case .collaboration(let activity): "collaboration\(activity.call.use.seq)"
         case .row(let r):
             switch r {
             case .user(let i): "u\(i.seq)"
@@ -111,13 +131,10 @@ final class ChatTrace {
         case .toolViews(_, let views): "toolViews\(views.count)"
         case .modeChange(_, let c): "mode:\(c.kind)"
         case .modelChange: "model"
-        }
-    }
-
-    private static func seqOf(_ row: ChatRow) -> String {
-        switch row {
-        case .user(let i), .assistant(let i), .thinking(let i), .notice(let i), .image(let i), .recap(let i): "\(i.seq)"
-        case .tools: "tools"
+        #if canImport(PersonaAgentSwitch)
+        case .engineSwitch: "engine-switch"
+        case .engineHistoryNotice: "engine-history"
+        #endif
         }
     }
 

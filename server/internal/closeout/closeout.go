@@ -34,36 +34,30 @@ next: <optional on done: one short reply naming the proposed action in the owner
 
 // Parse reads the last closeout block in an agent's reply. ok is false when there is none or its status is not one
 // of done, not_done and blocked: a block that does not say where the work stands is no closeout.
-func Parse(reply string) (c proto.Closeout, artifacts []proto.WorkArtifact, ok bool) {
+func Parse(reply string) (proto.Closeout, []proto.WorkArtifact, bool) {
+	return parse(reply, 120)
+}
+
+// ParseForWait retains the bounded waiting declaration for scheduling. Parse keeps
+// its shorter display projection; a clipped display cannot authorize a subscription.
+func ParseForWait(reply string) (proto.Closeout, []proto.WorkArtifact, bool) {
+	return parse(reply, 600)
+}
+
+func parse(reply string, waitingLimit int) (c proto.Closeout, artifacts []proto.WorkArtifact, ok bool) {
 	if report, ok := textfmt.FinalWorkReport(reply); ok {
-		c.Status, c.Merged, c.Deployed = report.Status, yesNo(report.Merged), yesNo(report.Deployed)
-		return readFields(c, report.Body)
+		c.Status, c.Merged, c.Deployed = proto.CloseoutStatus(report.Status), yesNo(report.Merged), yesNo(report.Deployed)
+		return readFields(c, report.Body, waitingLimit)
 	}
 	blocks := closeoutBlocks(reply)
 	if len(blocks) == 0 {
 		return c, nil, false
 	}
 	m := blocks[len(blocks)-1]
-	for _, a := range attrRe.FindAllStringSubmatch(m.attrs, -1) {
-		v := strings.ToLower(strings.TrimSpace(a[2]))
-		switch a[1] {
-		case "status":
-			c.Status = strings.ReplaceAll(v, "-", "_")
-		case "merged":
-			c.Merged = yesNo(v)
-		case "deployed":
-			c.Deployed = yesNo(v)
-		}
-	}
-	switch c.Status {
-	case proto.CloseoutDone, proto.CloseoutNotDone, proto.CloseoutBlocked:
-	default:
-		return proto.Closeout{}, nil, false
-	}
-	return readFields(c, m.body)
+	return readFields(m.header, m.body, waitingLimit)
 }
 
-func readFields(c proto.Closeout, body string) (proto.Closeout, []proto.WorkArtifact, bool) {
+func readFields(c proto.Closeout, body string, waitingLimit int) (proto.Closeout, []proto.WorkArtifact, bool) {
 	var artifacts []proto.WorkArtifact
 	var seenNext, afterNext bool
 	for line := range strings.Lines(body) {
@@ -98,7 +92,7 @@ func readFields(c proto.Closeout, body string) (proto.Closeout, []proto.WorkArti
 			kind, ref, _ := strings.Cut(val, " ")
 			kind, ref = strings.ToLower(strings.TrimSuffix(kind, ":")), strings.TrimSpace(ref)
 			if len(artifacts) < 5 && ref != "" && isKind(kind) {
-				artifacts = append(artifacts, proto.WorkArtifact{Kind: kind, Ref: clip(ref, 300)})
+				artifacts = append(artifacts, proto.WorkArtifact{Kind: proto.WorkArtifactKind(kind), Ref: clip(ref, 300)})
 			}
 		case "delivery":
 			val = strings.ToLower(val)
@@ -120,7 +114,7 @@ func readFields(c proto.Closeout, body string) (proto.Closeout, []proto.WorkArti
 			}
 		case "waiting":
 			if !nothing(val) {
-				c.Waiting = clip(val, 120)
+				c.Waiting = clip(val, waitingLimit)
 			}
 		default:
 			if followsNext { // a colon in free-form continuation text does not start a report field
@@ -158,28 +152,55 @@ type byteSpan struct {
 }
 
 type closeoutBlock struct {
-	start, end  int
-	attrs, body string
+	start, end int
+	header     proto.Closeout
+	body       string
 }
 
 func closeoutBlocks(reply string) []closeoutBlock {
-	const (
-		openTag  = "<closeout"
-		closeTag = "</closeout>"
-	)
+	const openTag = "<closeout"
 	if !strings.Contains(reply, openTag) {
 		return nil
 	}
 	spans := codeSpans(reply)
 	var out []closeoutBlock
 	for pos := 0; pos < len(reply); {
-		rel := strings.Index(reply[pos:], openTag)
-		if rel < 0 {
+		openStart, openEnd, header, ok := findValidOpen(reply, spans, pos, len(reply))
+		if !ok {
 			break
 		}
-		openStart := pos + rel
+		closeStart, closeEnd, ok := findCloseTag(reply, spans, openEnd)
+		if !ok {
+			break
+		}
+		for {
+			nextStart, nextEnd, nextHeader, hasNext := findValidOpen(reply, spans, openEnd, closeStart)
+			if !hasNext {
+				break
+			}
+			openStart, openEnd, header = nextStart, nextEnd, nextHeader
+		}
+		out = append(out, closeoutBlock{
+			start:  openStart,
+			end:    closeEnd,
+			header: header,
+			body:   reply[openEnd:closeStart],
+		})
+		pos = closeEnd
+	}
+	return out
+}
+
+func findValidOpen(reply string, spans []byteSpan, from, limit int) (openStart, openEnd int, header proto.Closeout, ok bool) {
+	const openTag = "<closeout"
+	for pos := from; pos < limit; {
+		rel := strings.Index(reply[pos:limit], openTag)
+		if rel < 0 {
+			return 0, 0, proto.Closeout{}, false
+		}
+		openStart = pos + rel
 		afterName := openStart + len(openTag)
-		if afterName < len(reply) && isWordByte(reply[afterName]) {
+		if afterName >= limit || !isTagSpace(reply[afterName]) {
 			pos = afterName
 			continue
 		}
@@ -187,47 +208,80 @@ func closeoutBlocks(reply string) []closeoutBlock {
 			pos = afterName
 			continue
 		}
-		gtRel := strings.IndexByte(reply[afterName:], '>')
+		gtRel := strings.IndexByte(reply[afterName:limit], '>')
 		if gtRel < 0 {
-			break
+			return 0, 0, proto.Closeout{}, false
 		}
-		openEnd := afterName + gtRel + 1
+		openEnd = afterName + gtRel + 1
+		attrs := reply[afterName : openEnd-1]
+		if lt := strings.IndexByte(attrs, '<'); lt >= 0 {
+			pos = afterName + lt
+			continue
+		}
 		if overlapsCode(spans, openStart, openEnd) {
 			pos = afterName
 			continue
 		}
-		searchPos := openEnd
-		matched := false
-		for searchPos < len(reply) {
-			closeRel := strings.Index(reply[searchPos:], closeTag)
-			if closeRel < 0 {
-				return out
-			}
-			closeStart := searchPos + closeRel
-			closeEnd := closeStart + len(closeTag)
-			if overlapsCode(spans, closeStart, closeEnd) {
-				searchPos = closeEnd
-				continue
-			}
-			out = append(out, closeoutBlock{
-				start: openStart,
-				end:   closeEnd,
-				attrs: reply[afterName : openEnd-1],
-				body:  reply[openEnd:closeStart],
-			})
-			pos = closeEnd
-			matched = true
-			break
+		header, ok = parseCloseoutAttrs(attrs)
+		if !ok {
+			pos = openEnd
+			continue
 		}
-		if !matched {
-			return out
-		}
+		return openStart, openEnd, header, true
 	}
-	return out
+	return 0, 0, proto.Closeout{}, false
 }
 
-func isWordByte(b byte) bool {
-	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
+func findCloseTag(reply string, spans []byteSpan, from int) (closeStart, closeEnd int, ok bool) {
+	const closeTag = "</closeout>"
+	for pos := from; pos < len(reply); {
+		rel := strings.Index(reply[pos:], closeTag)
+		if rel < 0 {
+			return 0, 0, false
+		}
+		closeStart = pos + rel
+		closeEnd = closeStart + len(closeTag)
+		if overlapsCode(spans, closeStart, closeEnd) {
+			pos = closeEnd
+			continue
+		}
+		return closeStart, closeEnd, true
+	}
+	return 0, 0, false
+}
+
+func parseCloseoutAttrs(attrs string) (proto.Closeout, bool) {
+	var c proto.Closeout
+	pos := 0
+	for _, idx := range attrRe.FindAllStringSubmatchIndex(attrs, -1) {
+		if strings.TrimSpace(attrs[pos:idx[0]]) != "" {
+			return proto.Closeout{}, false
+		}
+		name := attrs[idx[2]:idx[3]]
+		v := strings.ToLower(strings.TrimSpace(attrs[idx[4]:idx[5]]))
+		switch name {
+		case "status":
+			c.Status = proto.CloseoutStatus(strings.ReplaceAll(v, "-", "_"))
+		case "merged":
+			c.Merged = yesNo(v)
+		case "deployed":
+			c.Deployed = yesNo(v)
+		}
+		pos = idx[1]
+	}
+	if strings.TrimSpace(attrs[pos:]) != "" {
+		return proto.Closeout{}, false
+	}
+	switch c.Status {
+	case proto.CloseoutDone, proto.CloseoutNotDone, proto.CloseoutBlocked:
+		return c, true
+	default:
+		return proto.Closeout{}, false
+	}
+}
+
+func isTagSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
 func overlapsCode(spans []byteSpan, start, end int) bool {

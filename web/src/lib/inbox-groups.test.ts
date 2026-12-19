@@ -2,14 +2,56 @@
 // The inbox's groups (#2059): the time boundaries (local calendar days; just now only in Done; the last week by day,
 // then 7+ days and 1+ month), the source order (the chips'), one group means none.
 import { describe, expect, it } from "vitest";
+import { t } from "../i18n";
 import type { InboxItem } from "./inbox";
-import { dayGroupCounts, doneGroups, groupBySource, openAtFirst, sectionGroups, sortTimeKeys, sourceKey, timeKey, timeRange } from "./inbox-groups";
+import { channelKey, chatStacks, dayGroupCounts, doneGroups, groupByChannel, groupBySource, openAtFirst, sectionGroups, sortTimeKeys, sourceKey, timeKey, timeRange } from "./inbox-groups";
 
 // Mon 9 Nov 2026, 15:00 local
 const now = new Date(2026, 10, 9, 15, 0).getTime();
 const at = (days: number, hours = 0, minutes = 0) => new Date(2026, 10, 9 - days, 15 - hours, -minutes).toISOString();
 const item = (id: string, patch: Partial<InboxItem> = {}): InboxItem => ({
   id, source: "lark", kind: "dm", account: "feishu", account_name: "Lark", title: id, preview: "", count: 1, updated_at: at(0), ...patch,
+});
+
+describe("chatStacks", () => {
+  it("keeps the input order and requires the same source, account, manager and Lark feed", () => {
+    const lark = { feed_id: "same-chat", is_group: true };
+    const newest = item("new", { title: "Operations", lark });
+    const older = item("old", { title: "Ops", lark: { ...lark, account_id: 1 }, updated_at: at(2) });
+    const stacks = chatStacks([
+      newest,
+      item("same-name", { title: newest.title, lark: { ...lark, feed_id: "other-chat" } }),
+      item("other-manager", { manager: "other", lark }),
+      item("other-source", { source: "other", lark }),
+      item("other-account", { account: "other", lark }),
+      item("other-lark-account", { lark: { ...lark, account_id: 2 } }),
+      older,
+    ]);
+    expect([...stacks.keys()]).toEqual([newest, older]);
+    expect(stacks.get(newest)?.items).toEqual([newest, older]);
+    expect(stacks.get(older)).toBe(stacks.get(newest));
+  });
+
+  it("uses the Lark CLI chat, a declared chat channel or a chat tag while leaving unrelated notifications separate", () => {
+    const cli = item("cli", { source: "larkcli", external_path: [{ provider: "lark", container: { kind: "chat", id: "oc_chat" } }] });
+    const oldCLI = item("cli-old", { source: "larkcli", connector: { thread: "larkcli:chat:oc_chat:thread:topic:handoff:message" } });
+    const otherCLI = item("cli-other", { source: "larkcli", connector: { thread: "larkcli:chat:oc_other:thread:topic" } });
+    const connector = (id: string, kind: "group" | "webhook") =>
+      item(id, { source: "example", connector: { thread: "same-thread", channel: { id: "same-channel", kind } } });
+    const group1 = connector("group1", "group");
+    const group2 = connector("group2", "group");
+    const notice1 = connector("webhook1", "webhook");
+    const notice2 = connector("webhook2", "webhook");
+    const tagged = (id: string) => item(id, { source: "imessage", mutes: [{ tag: "chat", value: "chat1", name: "Family" }] });
+    const tagged1 = tagged("tagged1");
+    const tagged2 = tagged("tagged2");
+    const mail = (id: string) => item(id, { source: "mail", kind: "mail", title: "Same subject" });
+    const stacks = chatStacks([cli, oldCLI, otherCLI, group1, group2, notice1, notice2, tagged1, tagged2, mail("mail1"), mail("mail2")]);
+    expect([...stacks.keys()]).toEqual([cli, oldCLI, group1, group2, tagged1, tagged2]);
+    expect(stacks.get(cli)?.items).toEqual([cli, oldCLI]);
+    expect(stacks.get(group2)?.items).toEqual([group1, group2]);
+    expect(stacks.get(tagged1)?.items).toEqual([tagged1, tagged2]);
+  });
 });
 
 describe("timeKey", () => {
@@ -76,6 +118,74 @@ describe("groups", () => {
   });
 });
 
+// docs/assistant/inbox.md "Channels and scopes" (#21259): a channel is its item's source and the connector's channel id.
+describe("By channel", () => {
+  type Channel = NonNullable<NonNullable<InboxItem["connector"]>["channel"]>;
+  const names: Record<string, string> = { examplechat: "Example chat", otherchat: "Other chat" };
+  const chat = (id: string, source: string, channel?: Channel, patch: Partial<InboxItem> = {}) =>
+    item(id, { source, account: source, account_name: names[source] ?? source, connector: { thread: id, ...(channel && { channel }) }, ...patch });
+  const order = ["lark", "c:examplechat", "c:otherchat"];
+  const mailName = (a: string) => a;
+  const release: Channel = { id: "oc_release", kind: "group", name: "Release room" };
+  const rows = (groups: { key: string; title: string; items: InboxItem[] }[]) => groups.map((g) => [g.key, g.title, g.items.map((it) => it.id)]);
+
+  it("a group per channel, titled by its name (its id without one); items without one stay in their source's group", () => {
+    const list = [
+      chat("e1", "examplechat", release),
+      chat("e2", "examplechat", { id: "hook_ci", kind: "webhook" }),
+      chat("e3", "examplechat", release),
+      chat("e4", "examplechat"),
+      chat("e5", "examplechat", { id: "dm_lucy", kind: "direct", name: "Lucy" }),
+    ];
+    // inside a source, by newest item (the list is newest first)
+    expect(rows(groupByChannel(list, order, mailName))).toEqual([
+      ["ch:examplechat:oc_release", "Release room", ["e1", "e3"]],
+      ["ch:examplechat:hook_ci", "hook_ci", ["e2"]],
+      ["c:examplechat", "Example chat", ["e4"]],
+      ["ch:examplechat:dm_lucy", "Lucy", ["e5"]],
+    ]);
+    expect(channelKey(list[0])).toBe("ch:examplechat:oc_release");
+    expect(channelKey(list[3])).toBeUndefined();
+    // both halves encoded, so neither can run into the other
+    expect(channelKey(chat("x", "a:b", { id: "c:d/e", kind: "group" }))).toBe("ch:a%3Ab:c%3Ad%2Fe");
+  });
+
+  it("keeps By source's order of sources, two connectors' channels of one id apart, and names the source when titles meet", () => {
+    const list = [
+      chat("o1", "otherchat", release),
+      chat("e1", "examplechat", release),
+      item("l1"),
+      chat("e2", "examplechat", { id: "oc_design", kind: "group", name: "Design" }),
+      chat("u1", "unlisted", { id: "room", kind: "topic", name: "Room" }),
+    ];
+    expect(rows(groupByChannel(list, order, mailName))).toEqual([
+      ["lark", t("lib-inbox-groups.group_lark"), ["l1"]],
+      ["ch:examplechat:oc_release", "Release room · Example chat", ["e1"]],
+      ["ch:examplechat:oc_design", "Design", ["e2"]],
+      ["ch:otherchat:oc_release", "Release room · Other chat", ["o1"]],
+      // a source the chips don't name comes after them, as By source puts it
+      ["ch:unlisted:room", "Room", ["u1"]],
+    ]);
+  });
+
+  it("is By source exactly while no item has a channel, and sectionGroups draws it", () => {
+    const list = [
+      item("g1", { source: "github", account: "github", account_name: "GitHub", connector: { thread: "t" } }),
+      item("x1", { source: "moments", account: "x", account_name: "Moments" }),
+      item("m1", { source: "mail", account: "acc1" }),
+      item("l1"),
+      item("y1", { source: "other", account: "y", account_name: "Other" }),
+      item("x2", { source: "moments", account: "x", account_name: "Moments" }),
+    ];
+    const chips = ["lark", "mail:acc1", "c:github"];
+    expect(groupByChannel(list, chips, mailName)).toEqual(groupBySource(list, chips, mailName));
+    expect(sectionGroups([chat("e1", "examplechat", release), chat("e2", "examplechat", { id: "oc_design", kind: "group" })], "channel", now, order, mailName).map((g) => g.key))
+      .toEqual(["ch:examplechat:oc_release", "ch:examplechat:oc_design"]);
+    // one channel: one group, so no titles
+    expect(sectionGroups([chat("e1", "examplechat", release), chat("e3", "examplechat", release)], "channel", now, order, mailName)).toEqual([]);
+  });
+});
+
 describe("Done's groups from the hub's day counts (#2969)", () => {
   it("a group's range holds exactly its own moments: its start and its last moment are in it, its end is not", () => {
     for (const key of ["yesterday", "d:2026-11-07", "d:2026-11-03", "week"]) {
@@ -100,7 +210,7 @@ describe("Done's groups from the hub's day counts (#2969)", () => {
 
 describe("lark-cli is Lark in the list", () => {
   it("groups lark-cli's items with Lark's and keeps them out of the connector chips", async () => {
-    const { matches } = await import("./inbox");
+    const { matches } = await import("./inbox-list");
     const { connectorSources } = await import("./inbox-page");
     const cli = { id: "larkcli:1", source: "larkcli", account: "larkcli", account_name: "飞书 · 我的消息", connector: { thread: "t" }, kind: "dm", title: "示例" } as unknown as InboxItem;
     const gh = { id: "github:1", source: "github", account: "github", account_name: "GitHub", connector: { thread: "g" }, kind: "author", title: "PR" } as unknown as InboxItem;

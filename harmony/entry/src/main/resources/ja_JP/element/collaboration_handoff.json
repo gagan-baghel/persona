@@ -1,0 +1,116 @@
+{
+  "string": [
+    {
+      "name": "collab_handoff_summary",
+      "value": "引き継ぎ"
+    },
+    {
+      "name": "collab_handoff_label",
+      "value": "引き継ぎ"
+    },
+    {
+      "name": "collab_transcript_collaborator",
+      "value": "協力エージェント"
+    },
+    {
+      "name": "collab_transcript_speed_fast",
+      "value": "高速"
+    },
+    {
+      "name": "collab_transcript_speed_standard",
+      "value": "標準"
+    },
+    {
+      "name": "collab_transcript_open_agent",
+      "value": "エージェントの会話を開く"
+    },
+    {
+      "name": "collab_handoff_unavailable",
+      "value": "引き継ぎの詳細を表示できません。"
+    },
+    {
+      "name": "collab_handoff_unknown",
+      "value": "引き継ぎが届いたか確認できませんでした。"
+    },
+    {
+      "name": "collab_handoff_pending",
+      "value": "引き継ぎ待ち"
+    },
+    {
+      "name": "collab_handoff_accepted",
+      "value": "引き継ぎ済み"
+    },
+    {
+      "name": "collab_handoff_rejected",
+      "value": "引き継ぎに失敗しました"
+    },
+    {
+      "name": "collab_handoff_check",
+      "value": "引き継ぎ状況を確認"
+    },
+    {
+      "name": "collab_handoff_rerun_confirm",
+      "value": "再実行する"
+    },
+    {
+      "name": "collab_handoff_switch_confirm",
+      "value": "エンジンを切り替える"
+    },
+    {
+      "name": "collab_handoff_preview",
+      "value": "引き継ぎをプレビュー"
+    },
+    {
+      "name": "collab_handoff_rerun",
+      "value": "ロールを選んで再実行"
+    },
+    {
+      "name": "collab_handoff_switch",
+      "value": "エンジンを切り替え"
+    },
+    {
+      "name": "collab_handoff_pick_role",
+      "value": "ロールを選ぶ"
+    },
+    {
+      "name": "collab_handoff_pick_engine",
+      "value": "エンジンを選ぶ"
+    },
+    {
+      "name": "collab_handoff_no_targets",
+      "value": "選択できる候補がありません"
+    },
+    {
+      "name": "collab_handoff_delivered_at",
+      "value": "引き継ぎ日時 {time}"
+    },
+    {
+      "name": "collab_handoff_from",
+      "value": "引き継ぎ元 {value}"
+    },
+    {
+      "name": "collab_handoff_to",
+      "value": "引き継ぎ先 {value}"
+    },
+    {
+      "name": "collab_handoff_ranges",
+      "value": "参照元の記録範囲"
+    },
+    {
+      "name": "collab_handoff_range",
+      "value": "項目 {from}〜{to}"
+    },
+    {
+      "name": "collab_handoff_omitted_range",
+      "value": "省略した項目 {from}〜{to}"
+    },
+    {
+      "name": "collab_handoff_shortened_range",
+      "value": "短縮した項目 {from}〜{to}"
+    },
+    {
+      "name": "collab_handoff_budget",
+      "value": "{limit} トークン中 {kept} 使用 · {reserved} 予約 · {omitted} 項目省略"
+    }
+  ]
+}

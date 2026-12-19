@@ -1,0 +1,22 @@
+{
+  "read": "正在读文件",
+  "edit": "正在改文件",
+  "write": "正在写文件",
+  "source": "正在查源码",
+  "command": "正在运行命令",
+  "github": "正在查 GitHub",
+  "github_update": "正在更新 GitHub",
+  "git": "正在查代码记录",
+  "git_update": "正在操作 Git",
+  "test": "正在跑测试",
+  "mail": "正在查邮件",
+  "mail_send": "正在发邮件",
+  "lark": "正在查飞书",
+  "lark_send": "正在发飞书消息",
+  "phone": "正在使用手机",
+  "web_search": "正在搜索网页",
+  "web_read": "正在读网页",
+  "agent": "正在协调任务",
+  "target": "{action} · {target}",
+  "completed": "已完成 {count} 步"
+}

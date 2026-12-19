@@ -8,12 +8,15 @@ import XCTest
 /// and dark; and the switch in Settings › Appearance & Display. TEST_RUNNER_PERSONA_SHOTS=<dir> keeps
 /// `screenshot-banner-<assistant|agent>-<on|off>-<light|dark>.png` and `screenshot-banner-settings-<light|dark>.png`,
 /// and `testLooks` (only then) the banner at the default and the largest bar text size with a long name too (#10172).
-///   PORT=18793 python3 scripts/mock/mock_hub.py &
+/// `MOCK_WORKFLOWS=1` gives an Agent chat a workflow section for `testAgentChatKeepsItsWorkflowSection` (the rest pass either way).
+///   PORT=18793 MOCK_WORKFLOWS=1 python3 scripts/mock/mock_hub.py &
 ///   TEST_RUNNER_PERSONA_MOCK_HUB=http://127.0.0.1:18793 xcodebuild test … -only-testing:PersonaUITests/ScreenshotBannerUITests
 final class ScreenshotBannerUITests: XCTestCase {
     private var hub = ""
     private static let main = "server/b2e4d6f8-0000-4000-8000-000000000001"
     private static let agent = "macbook/a1f3c2d4-0000-4000-8000-000000000002"
+    /// The widget agent: with the mock's `MOCK_WORKFLOWS=1` its header has a running workflow's section.
+    private static let workflowAgent = "macbook/a1f3c2d4-0000-4000-8000-000000000001"
 
     override func setUpWithError() throws {
         guard let h = ProcessInfo.processInfo.environment["PERSONA_MOCK_HUB"] else {
@@ -40,6 +43,64 @@ final class ScreenshotBannerUITests: XCTestCase {
             XCTAssertGreaterThan(off.spread, 40, "\(scheme): with the switch off the screenshot has the header's ⋯")
             XCTAssertGreaterThan(on.changed(from: off), Self.gone, "\(scheme): with it on the screenshot has the banner where ⋯ is")
         }
+    }
+
+    /// An Agent chat whose open header shows a background workflow's section (#21246): only the header's bar goes into
+    /// the capture layer, so a system screenshot has the banner where the bar is and the workflow section under it as
+    /// the screen has it. Before, the whole open header did: the screenshot showed a blank block as tall as the header,
+    /// the banner in its middle, and no workflow. Folded, the slim bar's banner. Needs the mock's `MOCK_WORKFLOWS=1`
+    /// (the widget agent's running workflow-audit run); skips without it. It follows the simulator's look (the app's own
+    /// Light / Dark switches its icon, and the system's alert would cover the section): `xcrun simctl ui <udid>
+    /// appearance light|dark` before the run, TEST_RUNNER_PERSONA_LOOKS naming it. TEST_RUNNER_PERSONA_SHOTS keeps
+    /// `screenshot-banner-workflow-<open|folded>-<look>.png`.
+    @MainActor func testAgentChatKeepsItsWorkflowSection() throws {
+        let look = ProcessInfo.processInfo.environment["PERSONA_LOOKS"] ?? "system"
+        let app = launch(["-ui.scheme", "system", "-openSession", Self.workflowAgent, "-holdChromeOpen", "YES"], banner: true)
+        XCTAssertTrue(app.descendants(matching: .any)["chat.more"].firstMatch.waitForExistence(timeout: 30), "no header")
+        let section = app.descendants(matching: .any)["workflow.section"].firstMatch
+        guard section.waitForExistence(timeout: 15) else {
+            app.terminate()
+            throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_WORKFLOWS=1")
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        let box = section.frame
+        let shot = Self.screenshot(of: app)
+        save(shot, "screenshot-banner-workflow-open-\(look)")
+        app.terminate()
+        // The section as on screen: its run's name, not the banner's blank backdrop.
+        XCTAssertGreaterThan(try Self.crop(shot, box.insetBy(dx: 4, dy: 4)).spread, 40, "the workflow section is blank in the screenshot")
+        let inSection = try Self.text(in: shot, box).map(\.text)
+        XCTAssertTrue(inSection.contains { $0.contains("widget-audit") }, "no workflow in the screenshot: \(inSection)")
+        XCTAssertFalse(inSection.contains { $0.contains(Self.repository) }, "the banner is over the workflow section")
+        // The banner above it, where the bar is.
+        let above = try Self.text(in: shot, CGRect(x: 0, y: 0, width: 10_000, height: box.minY)).map(\.text)
+        XCTAssertTrue(above.contains { $0.contains(Self.repository) }, "no banner above the workflow section: \(above)")
+
+        // Folded by itself after its idle seconds: the slim bar's banner, the section gone with the open header.
+        let folded = launch(["-ui.scheme", "system", "-openSession", Self.workflowAgent, "-holdChromeOpen", "NO"], banner: true)
+        defer { folded.terminate() }
+        let slim = folded.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "显示标题和标签")).firstMatch
+        XCTAssertTrue(slim.waitForExistence(timeout: 30), "the header did not fold")
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        XCTAssertFalse(folded.descendants(matching: .any)["workflow.section"].firstMatch.exists, "the folded header keeps its section")
+        let slimShot = Self.screenshot(of: folded)
+        save(slimShot, "screenshot-banner-workflow-folded-\(look)")
+        let bar = try Self.text(in: slimShot, CGRect(x: 0, y: 0, width: 10_000, height: slim.frame.maxY + 4)).map(\.text)
+        XCTAssertTrue(bar.contains { $0.contains(Self.repository) }, "no banner on the folded bar: \(bar)")
+
+        // Opened again from the slim bar (its bar built anew): the section is back in the screenshot, the banner above it.
+        slim.tap()
+        let again = folded.descendants(matching: .any)["workflow.section"].firstMatch
+        XCTAssertTrue(again.waitForExistence(timeout: 10), "the header did not open again")
+        // Quickly: it folds by itself again 3 s after opening.
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        let box2 = again.frame
+        let reopened = Self.screenshot(of: folded)
+        save(reopened, "screenshot-banner-workflow-reopened-\(look)")
+        let inSection2 = try Self.text(in: reopened, box2).map(\.text)
+        XCTAssertTrue(inSection2.contains { $0.contains("widget-audit") }, "no workflow in the screenshot once reopened: \(inSection2)")
+        let above2 = try Self.text(in: reopened, CGRect(x: 0, y: 0, width: 10_000, height: box2.minY)).map(\.text)
+        XCTAssertTrue(above2.contains { $0.contains(Self.repository) }, "no banner above the section once reopened: \(above2)")
     }
 
     /// The iPad's bar (`classicBar`: the face over the name in the middle, New Chat beside the sidebar): on screen and
@@ -136,14 +197,14 @@ final class ScreenshotBannerUITests: XCTestCase {
         return (request.results ?? []).compactMap { o in o.topCandidates(1).first.map { ($0.string, o.boundingBox) } }
     }
 
-    /// Settings › Advanced › Appearance & Display has the switch (on: the UI tests pass it, a fresh install's default is
+    /// Settings › Appearance & Navigation has the switch (on: the UI tests pass it, a fresh install's default is
     /// `ScreenshotBannerPrefs.enabledByDefault`, ScreenshotBannerTests).
     @MainActor func testTheSwitch() throws {
         for scheme in ["light", "dark"] {
             let app = launch(["-ui.scheme", scheme, "-tab", "settings", "-app.tab", "settings"], banner: true)
             defer { app.terminate() }
-            XCTAssertTrue(app.openSettingsAdvancedPage(), "no Settings › Advanced")
-            let appearance = app.settingsAdvancedRow("settings-appearance")
+            let appearance = app.settingsEntry("settings-appearance")
+            XCTAssertTrue(appearance.exists, "no Appearance & Navigation on the Settings home")
             appearance.tap()
             let toggle = app.switches["settings-screenshot-banner"].firstMatch
             XCTAssertTrue(app.descendants(matching: .any)["settings-style"].firstMatch.waitForExistence(timeout: 15), "no Appearance & Display")

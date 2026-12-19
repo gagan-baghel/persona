@@ -14,6 +14,10 @@ on:
         description: 'Optional diff base for lanes=auto; defaults to origin/main'
         type: string
         default: ''
+      server_tests:
+        description: 'Also run the server test shards; off, the server lane runs its compile checks and the core-only install only'
+        type: boolean
+        default: false
 permissions:
   actions: read
   contents: read
@@ -83,6 +87,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.server == 'true'
     uses: ./.github/workflows/server-test.yml
+    with:
+      tests: ${{ inputs.server_tests }}
   web:
     needs: changes
     if: needs.changes.outputs.web == 'true'

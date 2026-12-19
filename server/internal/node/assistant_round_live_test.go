@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -257,7 +258,7 @@ func (l *roundLive) transcriptOf(id string) string {
 func TestAssistantRoundLive(t *testing.T) {
 	l := roundLiveSetup(t)
 	id := newUUID()
-	tools := roundBuiltinTools
+	tools := claudeShellBuiltins(runtime.GOOS, roundBuiltinTools)
 	if v := os.Getenv("ROUNDLIVE_TOOLS"); v != "" {
 		tools = v
 	}
@@ -299,7 +300,7 @@ func TestAssistantRoundLive(t *testing.T) {
 		}
 		t.Logf("round %d: the model was asked %v after the start; tools %v", n, took.Round(time.Millisecond), ask.tools)
 		for _, tool := range ask.tools {
-			if !slices.Contains(strings.Split(roundBuiltinTools, ","), tool) {
+			if !slices.Contains(strings.Split(claudeShellBuiltins(runtime.GOOS, roundBuiltinTools), ","), tool) {
 				t.Errorf("round %d lists %q", n, tool)
 			}
 		}

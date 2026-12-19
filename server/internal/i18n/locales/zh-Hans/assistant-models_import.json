@@ -1,6 +1,6 @@
 {
   "err_offline": "这台机器离线，连上后再导入",
-  "outdated": "这台机器上的 personad 太旧，不能读取 ~/.zshrc，需要更新 node",
+  "outdated": "这台电脑上的 Persona 太旧，不能读取 ~/.zshrc，需要更新",
   "err_nothing_named": "没有可导入的 {name}",
   "err_machine_required": "需要 machine",
   "err_machine_providers_required": "需要 machine 和 providers",

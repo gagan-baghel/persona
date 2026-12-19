@@ -94,16 +94,16 @@ async function geometry(page) {
     const rect = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; };
     const content = sc.querySelector("[data-chat-content]");
     const sidebar = document.querySelector("[data-sidebar-column]");
-    return { chat: rect(sc), rail: rect(nav), content: rect(content), sidebar: rect(sidebar), overflow: document.documentElement.scrollWidth - innerWidth };
+    return { chat: rect(sc), rail: rect(nav), content: rect(content), sidebar: rect(sidebar), scrollbar: sc.offsetWidth - sc.clientWidth, overflow: document.documentElement.scrollWidth - innerWidth };
   }, [CHAT, RAIL]);
 }
-async function leftGutter(page) {
+async function rightGutter(page) {
   const box = await geometry(page);
   assert.ok(box, "The body scroller and rail exist");
   assert.ok(box.rail.width > 0 && box.rail.height > 0, "The rail has a real hit strip");
-  assert.ok(box.rail.left > box.chat.left && box.rail.left > box.sidebar.right, "The rail starts inside the chat pane after the app sidebar");
-  assert.ok(box.content.left - box.rail.right >= 12, "The rail fits clear of the centered transcript");
-  assert.ok(box.rail.left - box.chat.left <= 16, "The rail follows the left edge of the pane");
+  assert.ok(box.rail.left > box.sidebar.right && box.rail.right <= box.chat.right - box.scrollbar, "The rail sits inside the chat pane, clear of its scrollbar");
+  assert.ok(box.rail.left - box.content.right >= 12, "The rail fits clear of the centered transcript");
+  assert.ok(box.chat.right - box.scrollbar - box.rail.right <= 16, "The rail follows the right edge of the pane");
   assert.ok(box.overflow <= 1, "The page does not overflow horizontally");
   return box;
 }
@@ -185,7 +185,7 @@ async function previewStyle(page, index) {
   assert.equal(style.titleWhitespace, "nowrap");
   assert.equal(style.lines, "3");
   const box = await page.locator(PREVIEW).boundingBox(), mark = await tick(page, index).boundingBox();
-  assert.ok(Math.abs(box.x - (mark.x + mark.width)) <= 1, "The card's hover bridge starts at the right edge of the tick");
+  assert.ok(Math.abs(box.x + box.width - mark.x) <= 1, "The card opens leftward and its hover bridge ends at the left edge of the tick");
   assert.ok(Math.abs(box.y + box.height / 2 - mark.y - mark.height / 2) < 2, "The card aligns vertically with its input");
   const profile = await page.locator(`${RAIL} [data-nav-mark]`).evaluateAll((marks) => marks.map((mark) => ({ width: parseFloat(mark.style.width), opacity: parseFloat(mark.style.opacity) })));
   assert.ok(profile[index - 1].width > profile[index - 2].width && profile[index - 2].width > profile[index - 3].width, "Marks shorten smoothly away from hover");
@@ -231,7 +231,7 @@ async function armExitProbe(page) {
 async function bodyWheel(page, delta) {
   const box = await page.locator(CHAT).boundingBox();
   assert.ok(box, "The chat is visible");
-  await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.5);
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.5); // the transcript, away from the right-hand rail
   const before = await page.locator(CHAT).evaluate((el) => el.scrollTop);
   await page.mouse.wheel(0, delta);
   await page.waitForFunction(([chat, top]) => Math.abs((document.querySelector(chat)?.scrollTop ?? top) - top) > 5, [CHAT, before]);
@@ -373,7 +373,8 @@ async function open(browser, name, theme, viewport, count, reducedMotion = "no-p
 }
 async function standard(browser, theme, size) {
   const name = `${size}-${theme}`;
-  const { context, page, run } = await open(browser, name, theme, size === "wide" ? WIDE : NARROW, size === "wide" ? INPUTS : INPUTS - 1);
+  // The narrow run has as many inputs as the wide one: a phone-width pane hides the rail however long the chat (#26432).
+  const { context, page, run } = await open(browser, name, theme, size === "wide" ? WIDE : NARROW, INPUTS);
   try {
     if (size === "narrow") {
       await check(`${name}: the narrow conversation scrolls without a rail or extra padding`, async () => {
@@ -395,8 +396,8 @@ async function standard(browser, theme, size) {
       });
       return;
     }
-    await check(`${name}: the rail is visible by default in the left gutter`, async () => {
-      const box = await leftGutter(page);
+    await check(`${name}: the rail is visible by default in the right gutter`, async () => {
+      const box = await rightGutter(page);
       assert.equal(await page.locator(RAIL).evaluate((el) => getComputedStyle(el).opacity), "1");
       assert.equal(await page.locator(PREVIEW).count(), 0);
       await screenshot(page, run, "rest");
@@ -405,7 +406,7 @@ async function standard(browser, theme, size) {
     await check(`${name}: body scrolling updates the current input`, async () => {
       await bodyWheel(page, -420);
       await settleScroll(page);
-      const box = await leftGutter(page);
+      const box = await rightGutter(page);
       assert.equal(await page.locator(`${RAIL} button[data-tick]`).count(), INPUTS, "Every loaded user input has a mark");
       // Independent geometry oracle for the current input; do not infer it from aria-current itself.
       const expected = await page.locator(CHAT).evaluate((sc) => {
@@ -421,13 +422,14 @@ async function standard(browser, theme, size) {
       return { box, currentInput: expected + 1, idle };
     });
     await check(`${name}: hover previews a user input and a short answer`, async () => {
-      const left = (await tick(page, 3).locator("[data-nav-mark]").boundingBox()).x;
+      const markRight = async () => { const b = await tick(page, 3).locator("[data-nav-mark]").boundingBox(); return b.x + b.width; };
+      const right = await markRight();
       await tick(page, 3).hover();
       await preview(page, 3);
       await page.waitForTimeout(2200);
       assert.ok(await page.locator(RAIL).evaluate((el) => Number(getComputedStyle(el).opacity) > 0.95), "Hover keeps the navigation visible");
       const style = await previewStyle(page, 3);
-      assert.equal((await tick(page, 3).locator("[data-nav-mark]").boundingBox()).x, left, "The tick's left edge stays fixed as it expands rightward");
+      assert.ok(Math.abs(await markRight() - right) < 0.01, "The tick's right edge stays fixed as it expands leftward, toward the transcript");
       const profile = await page.locator(`${RAIL} button[data-tick]`).evaluateAll((buttons) => buttons.map((button) => {
         const mark = button.querySelector("[data-nav-mark]");
         return { index: Number(button.dataset.tick), current: button.getAttribute("aria-current") === "true", width: mark.getBoundingClientRect().width };
@@ -456,7 +458,7 @@ async function standard(browser, theme, size) {
       await screenshot(page, run, "hover-card");
       await armExitProbe(page);
       const chat = await page.locator(CHAT).boundingBox();
-      await page.mouse.move(chat.x + chat.width * 0.7, chat.y + chat.height / 2);
+      await page.mouse.move(chat.x + chat.width * 0.3, chat.y + chat.height / 2); // outside the leftward card
       await page.waitForFunction((selector) => !document.querySelector(selector), PREVIEW, { timeout: 350, polling: "raf" });
       const sample = await page.evaluate(() => { window.__navExitCleanup(); return window.__navExitSample; });
       const elapsedMs = sample.hiddenAt - sample.leftAt;
@@ -576,7 +578,7 @@ async function many(browser, theme) {
       });
       await tick(page, 0).click();
       await landed(page, 0);
-      await leftGutter(page);
+      await rightGutter(page);
       await healthy(page, run);
       return { reachedInputs: reached.length, maxRenderedMarks, earliestAccessibleAfterTraversingAll: true };
     });

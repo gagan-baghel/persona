@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The sidebar's Expand all, from the Agents title row's button or the keyboard shortcut, opens every group of a list
+// The sidebar's Expand all, from the Agents title row's ⋯ or the keyboard shortcut, opens every group of a list
 // folded under its title (docs/web/web.md, DESIGN_SYSTEM.md 3.4), though a folded block holds none of its groups
 // (#7440): they take the fold-all they missed when the block opens.
 import { act } from "react";
@@ -14,7 +14,7 @@ import { setSidebarCollapsed } from "../lib/layout";
 import { setAllFolded } from "../lib/sidebar-api";
 import { refresh, reset } from "../lib/store";
 import type { Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -56,7 +56,7 @@ afterEach(() => {
 });
 
 describe("Expand all on a list folded under the Agents title", () => {
-  for (const how of ["the title row's button", "the keyboard shortcut"] as const) {
+  for (const how of ["the title row's ⋯", "the keyboard shortcut"] as const) {
     it(`opens every group in it, from ${how}`, async () => {
       act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
       await flush();
@@ -72,8 +72,13 @@ describe("Expand all on a list folded under the Agents title", () => {
       await act(async () => { await new Promise((r) => setTimeout(r, 600)); });
       await flush();
       expect(groupHeads()).toHaveLength(0);
-      if (how === "the title row's button") act(() => host.querySelector<HTMLButtonElement>("[data-sidebar-agents-controls] [data-testid=agents-fold-all]")!.click());
-      else {
+      if (how === "the title row's ⋯") {
+        // Expand all is a row of the ⋯ (2026-12-02)
+        act(() => host.querySelector<HTMLButtonElement>("[data-sidebar-agents-controls] [data-testid=agents-list-menu]")!.click());
+        await flush();
+        const row = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitem"]')].find((r) => r.textContent === "全部展开" || r.textContent === "Expand all")!;
+        act(() => row.click());
+      } else {
         act(() => setAllFolded(false));
         act(() => agentsTitle().click());
       }

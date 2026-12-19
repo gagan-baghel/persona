@@ -24,6 +24,7 @@
   "version_prev": "前のバージョン",
   "version_next": "次のバージョン",
   "history_banner": "履歴バージョンを表示中（{current}/{total}）· 読み取り専用",
+  "history_banner_uncounted": "履歴バージョンを表示中 · 読み取り専用",
   "history_loading": "履歴バージョンを読み込み中…",
   "history_load_failed": "履歴バージョンを読み込めませんでした：{error}",
   "history_retry": "再試行",

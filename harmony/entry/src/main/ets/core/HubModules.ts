@@ -1,5 +1,7 @@
 /** Pure headless Hub module flags, hidden page visibility, and LiveView push-route rules aligned with iOS. */
 
+import { sharedSidebarPageKey } from './SidebarNavigation.ts';
+
 export const HUB_MODULES_MARKER: string = 'modules';
 export const HUB_MODULE_PREFIX: string = 'module.';
 export const MAIL_MODULE_FEATURE: string = 'module.mail';
@@ -45,9 +47,7 @@ export function isHubModuleAllowed(
 
 function normalizeHiddenPageId(raw: string): string {
   const normalized = raw.trim().toLowerCase();
-  if (!normalized) return '';
-  if (normalized === 'todo') return 'todos';
-  return normalized;
+  return normalized === 'todo' ? 'todos' : sharedSidebarPageKey(normalized);
 }
 
 function collectHiddenPageIds(list: Object | undefined, out: Set<string>): void {

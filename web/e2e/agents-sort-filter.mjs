@@ -172,21 +172,32 @@ try {
       if (width < 500) await page.getByRole("button", { name: "Sidebar", exact: true }).click();
       await page.locator("aside").first().waitFor();
       await page.locator("[data-paged-sessions='runtime']").first().waitFor({ timeout: 20_000 });
-      const button = page.locator('aside [data-testid="agent-filter-button"]').first();
+      // the Filter is a row of the Agents title row's ⋯ (2026-12-02), which opens the Filter's menu at the ⋯
+      const button = page.locator('aside [data-testid="agents-list-menu"]').first();
       await button.waitFor();
-      check(await button.count() === 1, `${tag}: compact Filter trigger is available with show_filter off`);
+      const openFilter = async () => {
+        await button.click();
+        await page.locator('[role="menu"] [role="menuitem"]', { hasText: /^Filter/ }).first().click();
+        await page.locator('[role="menu"] [role^="menuitem"]', { hasText: "Search in" }).first().waitFor({ timeout: 5_000 });
+      };
+      check(await page.locator('aside [data-testid="agent-filter-button"]').count() === 0, `${tag}: no Filter button of its own beside the ⋯`);
       check(await page.locator('aside [data-testid="agent-filter-chips"]').count() === 0, `${tag}: no chips or plan bar before filtering`);
       const classes = await button.getAttribute("class");
-      check(classes.includes("h-5") && classes.includes("min-w-5"), `${tag}: the compact trigger keeps its existing dimensions`);
+      check(classes.includes("size-7") && classes.includes("text-ink-3") && (await button.innerText()).trim() === "", `${tag}: the ⋯ keeps its size, unlit and uncounted before filtering`);
       const native = await page.evaluate(() => ({ fetch: String(window.fetch), websocket: String(window.WebSocket) }));
       check(native.fetch.includes("[native code]") && native.websocket.includes("[native code]"), `${tag}: browser fetch and WebSocket are native`);
       check(sockets.length > 0 && socketConnections > 0, `${tag}: the app opened a real loopback WebSocket`, sockets.join(" | "));
       await shot("sidebar-compact-default");
 
+      // by keyboard: Enter opens the ⋯, whose first row is Filter; Enter on it opens the Filter's menu
       await button.focus();
       await page.keyboard.press("Enter");
+      await page.locator('[role="menu"] [role="menuitem"]', { hasText: /^Filter/ }).first().waitFor({ timeout: 5_000 });
+      check(((await page.locator('[role="menu"] [role="menuitem"]').first().innerText()) ?? "").trim() === "Filter", `${tag}: Filter is the ⋯'s first row`);
+      await page.keyboard.press("Home");
+      await page.keyboard.press("Enter");
       let menu = page.locator('[role="menu"]').first();
-      await menu.waitFor({ timeout: 5_000 });
+      await menu.locator('[role^="menuitem"]', { hasText: "Search in" }).first().waitFor({ timeout: 5_000 });
       const items = (await menu.locator('[role^="menuitem"]').evaluateAll((els) => els.map((el) => el.textContent ?? ""))).map((s) => s.replace(/\s+/g, " ").trim());
       const wanted = ["Search in", "Pinned", "Agent tool", "Project", "Model", "Machine", "Chat list"];
       check(wanted.every((w) => items.some((i) => i.includes(w))), `${tag}: root Filter menu offers the core controls`, items.join(" / "));
@@ -208,7 +219,7 @@ try {
       await page.locator("[data-paged-sessions='runtime']").first().waitFor({ timeout: 20_000 });
 
       // A computer choice must immediately change the real HTTP read while its legacy display flag remains false.
-      await button.click();
+      await openFilter();
       menu = page.locator('[role="menu"]').first();
       await menu.locator('[role^="menuitem"]', { hasText: "Machine" }).first().click();
       const option = page.locator('[role="menu"] [role^="menuitem"]').nth(2);
@@ -220,11 +231,12 @@ try {
       check(requests.some((u) => u.includes("machine_id=")), `${tag}: the computer choice immediately reaches the hub`, requests.filter((u) => u.includes("machine_id=")).at(-1) ?? "");
       check((await page.locator('aside [data-testid="agent-filter-chips"]').textContent()).includes(optionName), `${tag}: the active filter chip is visible (${optionName})`);
       check(await page.locator("[data-paged-sessions='runtime']").count() > 0, `${tag}: a hub-supported filter keeps the paged list`);
+      check((await button.innerText()).trim() === "1" && (await button.getAttribute("class")).includes("text-accent"), `${tag}: the ⋯ is lit with the filters' count`);
       check(display.show_filter === false && !apiWrites.some((w) => w.path === "/agents/display-settings"), `${tag}: filtering never turns on or writes show_filter`);
       await shot("sidebar-filter-active");
 
       // A filter the paged hub cannot express still falls back to the complete list; Reset restores the paged list.
-      await button.click();
+      await openFilter();
       menu = page.locator('[role="menu"]').first();
       await menu.locator('[role^="menuitem"]', { hasText: "Pinned" }).first().click();
       await page.locator("[data-paged-sessions='runtime']").waitFor({ state: "detached" });
@@ -235,7 +247,7 @@ try {
       await page.locator('aside [data-testid="scoped-filter-reset"]').first().click();
       await page.locator('aside [data-testid="agent-filter-chips"]').waitFor({ state: "detached" });
       await page.locator("[data-paged-sessions='runtime']").first().waitFor({ timeout: 20_000 });
-      check(await button.count() === 1, `${tag}: Reset keeps the compact Filter trigger`);
+      check(await button.count() === 1 && (await button.innerText()).trim() === "", `${tag}: Reset keeps the ⋯, uncounted again`);
       const grouping = await page.evaluate(() => localStorage.getItem("persona.agentGrouping"));
       check(grouping === "machine", `${tag}: filtering leaves the chosen grouping unchanged`, String(grouping));
       check(errors.length === 0, `${tag}: zero console.error and pageerror`, errors.join(" | "));

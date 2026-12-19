@@ -1,0 +1,31 @@
+name: CI with server tests
+
+# Once a day, a full CI run with the server test shards (ci.yml's server_tests; the routine dispatch leaves them off).
+# Release selection takes only a run that passed every named job, the server test shards among them, as green
+# (scripts/operations/select_green_commit.py, #28097): this is the run a scheduled release can be cut from. 01:15 UTC
+# leaves it time to finish before the 04:00 UTC stable selection. lanes=all keeps it out of the routine dispatch's
+# concurrency group (lanes=auto), which would otherwise cancel it.
+on:
+  schedule:
+    - cron: '15 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: ci-server-tests-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    name: Dispatch CI with the server tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch ci.yml on main with server_tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: gh workflow run ci.yml --repo "$REPOSITORY" --ref main -f full=true -f lanes=all -f server_tests=true

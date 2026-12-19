@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { resolveArkTSImport } from './support/arkts-import.mjs';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 
 const stubs = new Map([
@@ -37,11 +38,12 @@ registerHooks({
     if (specifier === '../platform/LocalStore') return { url: 'craft-stub:local-store', shortCircuit: true };
     if (specifier === './MutationStore') return { url: 'craft-stub:mutation-store', shortCircuit: true };
     if (specifier === '@kit.ArkTS') return { url: 'craft-stub:arkts', shortCircuit: true };
+    if (specifier === '../core/DemoRichMediaFixtures') return { url: new URL('../core/DemoRichMediaFixtures.ts', context.parentURL).href, shortCircuit: true };
     if (specifier === './ClientModel' && context.parentURL?.endsWith('/TodoWorkspace.ets')) {
       return { url: 'craft-stub:client', shortCircuit: true };
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
-      return { url: new URL(specifier.endsWith('.ets') ? specifier : specifier + '.ets', context.parentURL).href, shortCircuit: true };
+      return resolveArkTSImport(specifier, context.parentURL);
     }
     return next(specifier, context);
   },
@@ -73,7 +75,9 @@ test('extractComposerQueue aligns with Hub queued_relayed, capabilities.queue_se
       ownCount: 0,
       relayedCount: 0,
       preview: '',
-      steersQueue: false
+      steersQueue: false,
+      editableQueue: true,
+      reordersQueue: false
     });
   }
 
@@ -269,14 +273,16 @@ test('ComposerTopStrip, Conversation, MarkdownText, WorkStepsCard, and localized
   assert.ok(conversation.includes('extractComposerQueue'));
   assert.ok(conversation.includes('this.model.conversations'));
   assert.ok(conversation.includes('this.model.sessions'));
+  const convBundle = conversation + '\n' + read('components/ConversationControllers.ets');
   assert.ok(conversation.includes('queueSendNowTarget'));
-  assert.ok(conversation.includes('/queue/send-now'));
-  assert.ok(conversation.includes('owner.reportError(error as Error)'));
-  assert.ok(conversation.includes('toastCenter.error(tr('));
+  assert.ok(convBundle.includes('/queue/send-now'));
+  assert.ok(convBundle.includes('owner.reportError(error as Error)'));
+  assert.ok(convBundle.includes('toastCenter.error(tr('));
 
-  // MarkdownText: sync pasteboard + disposed guard + wrappedCodeKeys cleanup/pruning
+  // MarkdownText: async pasteboard + disposed guard + wrappedCodeKeys cleanup/pruning
   assert.ok(markdown.includes('wrappedCodeKeys'));
-  assert.ok(markdown.includes('setDataSync('));
+  assert.ok(markdown.includes('setData('));
+  assert.ok(!markdown.includes('setDataSync('));
   assert.ok(markdown.includes('this.disposed'));
   assert.ok(markdown.includes('this.wrappedCodeKeys = []'));
   assert.ok(markdown.includes("tr(this.isCodeWrapped(blockKey) ? 'code_unwrap_lines' : 'code_wrap_lines')"));
@@ -304,5 +310,231 @@ test('ComposerTopStrip, Conversation, MarkdownText, WorkStepsCard, and localized
     for (const key of requiredKeys) {
       assert.ok(names.has(key), `${locale} missing string key: ${key}`);
     }
+  }
+});
+
+const quiet = '来自「Design」（不唤醒）：Pick up the draft';
+const later = '来自「Review」（稍后唤醒）：Check the table';
+const normal = '来自「Calendar」：After this turn';
+
+test('only trailing kept rows carry timing, even with the same text in an owner message', () => {
+  const q = extractComposerQueue({queued: [later, quiet, later, normal, 'A notice'], queued_relayed: 4});
+  assert.equal(q.ownCount, 1);
+  assert.equal(q.items[0].text, later);
+  assert.deepEqual(q.items.map(item => item.noWake), [false, true, true, false, false]);
+  assert.equal(q.items[1].sender, 'Design');
+  assert.equal(q.items[2].sender, 'Review');
+  assert.equal(q.items[2].text, 'Check the table');
+  assert.equal(q.items[2].deferred, true);
+  const nested = extractComposerQueue({queued: ['来自「Team」：' + later, '来自「  」（稍后唤醒）：Empty'], queued_relayed: 2});
+  assert.equal(nested.items[0].text, later);
+  assert.equal(nested.items.some(i => i.noWake), false);
+  const skipped = extractComposerQueue({queued: [quiet, ' '], queued_relayed: 1});
+  assert.equal(skipped.items[0].relayed, false);
+});
+
+async function relayFixture() {
+  const { RelayDelivery, composerQueueRow, relayDeliveryKey } = await import('../entry/src/main/ets/models/RelayDelivery.ets');
+  const { HubRepository } = await import('../entry/src/main/ets/models/HubRepository.ets');
+  const { ResourceRow } = await import('../entry/src/main/ets/models/Wire.ets');
+  const calls = [], notes = [];
+  const data = {session_id: 'room + 1', machine_id: 'desk', manager: 'west', assistant: true};
+  const selected = ResourceRow.from(data, 'conversation');
+  const row = ResourceRow.from({...data, queued: ['Owner', quiet, later, normal], queued_relayed: 3}, 'session');
+  const transport = {requestWithResponse: async (...args) => { calls.push(args); return state.reply(); }};
+  const repo = new HubRepository({managerId: 'west'}, undefined, () => {}, 'west', transport);
+  const model = {
+    selected, sessions: [row], conversations: [selected], connected: true, viewerRole: 'full', demo: false,
+    profile: {manager: 'west', id: 'one'}, generation: 1, repo: () => repo, canCompose: () => true,
+    hasCompactionInFlight: () => false, target: () => model.selected.id, connectionGeneration: () => model.generation,
+    scope: () => model.profile.id + model.profile.manager, refresh: async () => { state.refreshes++; }
+  };
+  const delivery = new RelayDelivery();
+  const state = {
+    model, row, selected, calls, notes, delivery, refreshes: 0, visible: true,
+    reply: () => ({status: 200, body: '{"queued_count":2}'}),
+    source: () => composerQueueRow(model),
+    key: () => relayDeliveryKey(model),
+    tap: (key = state.key()) => delivery.deliver(model, key, () => state.visible, (message, count) => notes.push([message, count]))
+  };
+  return state;
+}
+
+test('Assistant reads the session projection and promotes only the kept relays once, with an empty POST', async () => {
+  const f = await relayFixture();
+  const before = f.row.raw;
+  assert.equal(f.source(), f.row);
+  assert.ok(f.key());
+  const first = f.tap();
+  assert.equal(f.delivery.busy(f.key()), true);
+  await Promise.all([first, f.tap()]);
+  assert.deepEqual(f.calls, [['/api/v1/assistant/conversations/room%20%2B%201/relays/deliver', 'POST']]);
+  assert.deepEqual(f.notes, [['queued', 2]]);
+  assert.equal(f.row.raw, before);
+  assert.equal(f.delivery.busy(f.key()), false);
+  f.row.raw = JSON.stringify({assistant:true, queued: [quiet, normal], queued_relayed: 1});
+  assert.equal(f.key(), '');
+  assert.equal(f.source(), f.row);
+  await f.tap();
+  assert.equal(f.calls.length, 1);
+});
+
+test('owner-only relay delivery rechecks the live role, destination, session and compaction before posting', async () => {
+  for (const block of [
+    f => f.model.viewerRole = 'answer_only', f => f.model.viewerRole = 'read_only',
+    f => f.model.connected = false, f => f.model.demo = true, f => f.model.canCompose = () => false,
+    f => f.model.hasCompactionInFlight = () => true, f => f.selected.manager = 'east',
+    f => f.row.group = 'another', f => f.model.profile.manager = 'other', f => f.model.sessions = [],
+    f => f.selected.raw = JSON.stringify({compaction: {state: 'running'}}),
+    ...[{guest:true},{guest_kind:'shared'},{archived:true},{deleted:true},{read_only:true},{readonly:true},
+      {capabilities:{send:false}},{compaction:{state:'running'}},{pane_id:'pane'},{assistant:false}].map(
+      patch => f => f.row.raw = JSON.stringify({...f.row.data(), ...patch}))
+  ]) {
+    const f = await relayFixture(), key = f.key();
+    block(f);
+    assert.equal(f.key(), '', String(block));
+    await f.tap(key);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('a deferred relay alone or an explicitly quiet relay can be released, while notices and owner text cannot', async () => {
+  const f = await relayFixture();
+  f.model.selected = f.row;
+  for (const [queued, queued_relayed, eligible] of [
+    [[quiet], 1, true], [[later], 1, true], [[{text:'Note', relayed:true, no_wake:true}], 1, true],
+    [[normal], 1, false], [[quiet], 0, false], [['Reminder'], 1, false], [[], 0, false]
+  ]) {
+    f.row.raw = JSON.stringify({assistant:true, queued, queued_relayed});
+    assert.equal(Boolean(f.key()), eligible);
+  }
+});
+
+test('a denied, busy, unavailable or uncertain relay delivery can be retried explicitly without replay', async () => {
+  for (const reply of [
+    () => { throw Object.assign(new Error(), {status:403}); },
+    () => { throw Object.assign(new Error(), {status:409}); },
+    () => { throw Object.assign(new Error(), {status:404}); },
+    () => { throw new Error('offline'); },
+    () => ({status:202, body:'{"state":"pending"}'}),
+    ...[undefined, null, '2', -1, 1.5, false, Number.MAX_SAFE_INTEGER + 1].map(queued_count =>
+      () => ({status:200,body: JSON.stringify({queued_count})}))
+  ]) {
+    const f = await relayFixture(), before = f.row.raw;
+    f.reply = reply;
+    await f.tap();
+    assert.equal(f.notes.length, 1);
+    assert.ok(['failed', 'unknown', 'denied'].includes(f.notes[0][0]));
+    assert.equal(f.row.raw, before);
+    assert.equal(f.calls.length, 1);
+    f.reply = () => ({status:200, body:'{"queued_count":0}'});
+    await f.tap();
+    assert.equal(f.calls.length, 2);
+    assert.equal(f.notes[1][0], 'empty');
+  }
+});
+
+test('a late relay reply cannot show feedback or refresh another chat, owner or generation', async () => {
+  for (const change of [
+    f => f.model.generation++, f => f.model.profile.manager = 'east', f => f.model.profile.id = 'another',
+    f => f.selected.id = 'other', f => f.selected.session = 'other', f => f.model.viewerRole = 'read_only',
+    f => f.visible = false, f => f.delivery.invalidate()
+  ]) {
+    const f = await relayFixture();
+    let finish;
+    f.reply = () => new Promise(resolve => { finish = resolve; });
+    const task = f.tap();
+    assert.equal(f.calls.length, 1);
+    change(f);
+    finish({status:200, body:'{"queued_count":1}'});
+    await task;
+    assert.deepEqual(f.notes, []);
+    assert.equal(f.refreshes, 0);
+  }
+});
+
+test('mixed queues preserve the draft and keep delivery separate from Send now, including same-text timing updates', () => {
+  const strip = read('components/ComposerTopStrip.ets');
+  const conversation = read('components/Conversation.ets');
+  const relay = read('models/RelayDelivery.ets');
+  assert.match(strip, /if \(this\.relayKey\) \{\s+this\.relayAction\(\)/);
+  assert.match(strip, /this\.onDeliverRelays\(this\.relayKey\)/);
+  assert.match(strip, /item\.text, item\.relayed, item\.sender, item\.noWake, item\.deferred/);
+  assert.match(strip, /enabled\(!this\.busy && !this\.delivering\)/);
+  const timing = strip.slice(strip.indexOf("Text(tr(item.deferred"), strip.indexOf('if (canMutateQueueIndex'));
+  assert.match(timing, /relay_arrives_later/);
+  assert.doesNotMatch(timing, /maxLines|TextOverflow/, 'keep both delivery conditions visible at large text sizes');
+  assert.match(strip, /accessibilityText\(tr\(this\.delivering/);
+  assert.match(conversation, /owner === this\.model && this\.sendCurrent\(\) && !this\.viewingHistory/);
+  assert.doesNotMatch(relay, /updateDraft|\/queue|sendQueuedNow|setInterval/);
+  const action = conversation.slice(conversation.indexOf('onDeliverRelays:'), conversation.indexOf('onSendNow:', conversation.indexOf('onDeliverRelays:')));
+  assert.match(action, /this\.relayDelivery\.deliver/);
+  assert.doesNotMatch(action, /updateDraft|sendQueuedNow|mutateQueued/);
+  const expected = ['arrives_later','deliver','deliver_label','delivering','denied','empty','failed','queued','unknown','waiting']
+    .map(key => 'relay_' + key);
+  for (const locale of ['base', 'en_US', 'zh_CN', 'ja_JP']) {
+    const file = new URL('../entry/src/main/resources/' + locale + '/element/relay_delivery.json', import.meta.url);
+    const entries = JSON.parse(readFileSync(file, 'utf8')).string;
+    assert.deepEqual(entries.map(row => row.name).sort(), expected);
+    for (const {name, value} of entries) {
+      assert.ok(value.trim() && (strip + action).includes("'" + name + "'"), name);
+      assert.equal(value.includes('{count}'), ['relay_queued','relay_waiting'].includes(name));
+    }
+  }
+});
+
+test('a second composer cannot post to the same repository while its relay request is outstanding', async () => {
+  const f = await relayFixture();
+  let finish;
+  f.reply = () => new Promise(resolve => { finish = resolve; });
+  const first = f.tap();
+  await assert.rejects(f.model.repo().deliverKeptRelays(f.row.session));
+  assert.equal(f.calls.length, 1);
+  finish({status:200, body:'{"queued_count":2}'});
+  await first;
+  assert.equal(f.refreshes, 1);
+  assert.equal(f.notes[0][0], 'queued');
+});
+
+test('changing chats retires captured relay taps, including the same name on a different computer', async () => {
+  const f = await relayFixture();
+  const original = f.key();
+  f.row.machine = f.selected.machine = 'second';
+  assert.ok(f.key() && f.key() !== original);
+  await f.tap(original);
+  assert.deepEqual(f.calls, []);
+  f.selected.raw = JSON.stringify({...f.selected.data(), archived:true});
+  assert.equal(f.key(), '');
+  await assert.rejects(f.model.repo().deliverKeptRelays('..'));
+  assert.deepEqual(f.calls, []);
+});
+
+test('returning to the same chat retires the earlier receipt but a roster refresh keeps it', async () => {
+  for (const switched of [false, true]) {
+    const f = await relayFixture();
+    let finish;
+    f.reply = () => new Promise(resolve => { finish = resolve; });
+    const task = f.tap();
+    if (switched) {
+      f.model.selected = new f.selected.constructor('second', 'Other', 'conversation');
+      f.delivery.rebind(f.model, true);
+    }
+    f.model.selected = f.selected.copy();
+    f.delivery.rebind(f.model, true);
+    finish({status:200, body:'{"queued_count":1}'});
+    await task;
+    assert.deepEqual(f.notes, switched ? [] : [['queued', 1]]);
+  }
+});
+
+test('the delivery button stays on one line and the waiting count stays with its label at large sizes', () => {
+  const strip = read('components/ComposerTopStrip.ets');
+  const action = strip.slice(strip.indexOf('@Builder relayAction'), strip.indexOf('  build()'));
+  assert.match(action, /\.maxLines\(1\)/);
+  assert.doesNotMatch(action, /\.(?:width|height)\(\d/);
+  for (const locale of ['base', 'en_US', 'zh_CN', 'ja_JP']) {
+    const file = new URL('../entry/src/main/resources/' + locale + '/element/relay_delivery.json', import.meta.url);
+    const copy = JSON.parse(readFileSync(file, 'utf8')).string.find(row => row.name === 'relay_waiting');
+    assert.ok(!copy.value.endsWith('{count}'));
   }
 });

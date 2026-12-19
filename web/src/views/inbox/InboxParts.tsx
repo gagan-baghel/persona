@@ -1,8 +1,10 @@
 // Small pieces the inbox pages share: avatars (chat, mail, document, Moments) with their source mark, tags, counts,
 // the AI twin's draft card, a document row's status menu, a chat list's hold on its newest message, and the few glyphs
 // the shared icon set does not have.
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
-import { agentDraft, isDone, isLark, itemKey, kindLabel, movingKey, setDocStatus, useDroppedChanges, useInbox, useUnsentReply, withToken, type DocChange, type DocRow, type DocStatus, type InboxItem } from "../../lib/inbox";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { agentDraft, isDone, isLark, itemKey, movingKey, setDocStatus, useDroppedChanges, useInbox, useUnsentReply, withToken, type DocChange, type DocRow, type DocStatus, type InboxItem } from "../../lib/inbox";
+import { kindLabel } from "../../lib/inbox-list";
+import { useSignedURL } from "../../lib/url-sign";
 import { docChangeKey, docChangeLine, keptChanges, KIND_FILTERS, labelIsUrgent } from "../../lib/inbox-page";
 import { connectorBrand } from "../../lib/connectors";
 import { larkAvatarSrc } from "../../lib/lark-summary";
@@ -14,29 +16,29 @@ import { AssistantAvatar } from "../../ui/AssistantAvatar";
 import { BrandMark } from "../../ui/BrandMark";
 import { Icon, type IconName } from "../../ui/icons";
 import { useClamped } from "../../ui/use-clamped";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { PHONE, useMedia } from "../../lib/viewport";
 import { useItemReadOnly } from "./item-write-gate";
+import { INBOX_DETAIL_STATUS, projectInboxDetailToolbar } from "./inbox-detail-toolbar-placements";
 import larkMark from "./lark.svg";
 
-// ── glyphs not in ui/icons (Beautiful UI grammar: 24 grid, round caps, currentColor) ──
+// ── the inbox's own glyph names, each an icon of the library (ui/icon-library) ──
 
 const GLYPHS = {
-  sheet: <g><rect x="3" y="3" width="18" height="18" rx="2.5" /><path d="M3 9h18M3 15h18M9 3v18" /></g>,
-  base: <g><rect x="3" y="3" width="7.5" height="7.5" rx="1.8" /><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8" /><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8" /><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8" /></g>,
-  doc: <g><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6M8 13h8M8 17h5" /></g>,
-  moments: <g><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="3.2" /><path d="M12 3v5.8M20.2 15.6l-5.4-2.4M3.8 15.6l5.4-2.4" /></g>,
-  hand: <g><path d="M18 11V6a2 2 0 0 0-4 0v5M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8" /><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-6-2.3l-3.6-3.6a2 2 0 0 1 2.8-2.8L7 15" /></g>,
-  question: <g><path d="M21 12a8 8 0 0 1-11.6 7.1L3 21l1.9-6.4A8 8 0 1 1 21 12z" /><path d="M9.6 9.6a2.4 2.4 0 0 1 4.7.8c0 1.6-2.3 2-2.3 3.4M12 16.3h.01" /></g>,
-  undo: <g><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></g>,
-  reply: <g><path d="M9 17 4 12l5-5" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></g>,
-};
+  sheet: "sheet",
+  base: "layout-grid",
+  doc: "file-text",
+  moments: "aperture",
+  hand: "hand",
+  question: "message-circle-question",
+  undo: "undo-2",
+  reply: "reply",
+} as const satisfies Record<string, IconName>;
 export type GlyphName = keyof typeof GLYPHS;
 
-export function Glyph({ name, size = 15, stroke = 1.9, className, style }: { name: GlyphName; size?: number; stroke?: number; className?: string; style?: CSSProperties }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className} style={style}>
-      {GLYPHS[name]}
-    </svg>
-  );
+/** `stroke` is kept so callers type-check; the library sets the stroke from the size. */
+export function Glyph({ name, size = 15, className, style }: { name: GlyphName; size?: number; stroke?: number; className?: string; style?: CSSProperties }) {
+  return <Icon name={GLYPHS[name]} size={size} className={className} style={style} />;
 }
 
 /** ✦ before an AI line (the summary, the AI twin's note); `ai`: in the AI's own color, as a list row's summary marks
@@ -63,7 +65,8 @@ const MONO: CSSProperties[] = [
   { color: "var(--ink-2)", background: "var(--field)" },
 ];
 
-/** A square avatar's corners: 10px at the 36–44px of a detail or a card, 7px at a list row's 28px (R1, 2026-12). */
+/** A tile's corners (a document's, a Moments post's; not an avatar's, which is round): 10px at the 36–44px of a detail
+ *  or a card, 7px at a list row's 28px (R1, 2026-12). */
 const squareRadius = (size: number) => (size <= 28 ? "rounded-[7px]" : "rounded-[10px]");
 
 function hash(s: string) {
@@ -72,24 +75,26 @@ function hash(s: string) {
   return Math.abs(h);
 }
 
-type MonogramProps = { name: string; size?: number; square?: boolean; neutral?: boolean; src?: string; avatarURL?: string; manager?: string };
+type MonogramProps = { name: string; size?: number; neutral?: boolean; src?: string; avatarURL?: string; manager?: string };
 
 function avatarPixels(size: number): number {
   return Math.ceil(size * (globalThis.devicePixelRatio || 1));
 }
 
 /** `manager`: whose item the picture is of (a list row's; inside an item's view, ItemManager tells), so its URL names
- *  that manager (docs/assistant/managers.md "Clients"). */
-export function Monogram({ name, size = 40, square, neutral, src, avatarURL, manager }: MonogramProps) {
+ *  that manager (docs/assistant/managers.md "Clients"). Round, a person's and a group's alike (the owner, 2026-12-03: a
+ *  group's square picture read as a tile, not a face). */
+export function Monogram({ name, size = 40, neutral, src, avatarURL, manager }: MonogramProps) {
   const owner = useItemManager();
   // Feishu paths already name their account; the requested size belongs to the same query.
   const picture = avatarURL?.startsWith("/api/v1/avatars/")
     ? `${avatarURL}${avatarURL.includes("?") ? "&" : "?"}size=${avatarPixels(size)}`
     : src;
   const path = picture && withManager(picture, manager ?? owner);
+  const signedSrc = useSignedURL(path ? withToken(path) : undefined);
   const [failed, setFailed] = useState<string>();
-  const shape = square ? squareRadius(size) : "rounded-full";
-  if (path && failed !== path) return <img src={withToken(path)} alt="" width={size} height={size} onError={() => setFailed(path)} className={cx("shrink-0 object-cover shadow-hairline", shape)} style={{ width: size, height: size }} />;
+  const shape = "rounded-full";
+  if (path && signedSrc && failed !== path) return <img src={signedSrc} alt="" width={size} height={size} onError={() => setFailed(path)} className={cx("shrink-0 object-cover shadow-hairline", shape)} style={{ width: size, height: size }} />;
   const first = [...name.trim()][0] ?? "?";
   return (
     <span aria-hidden className={cx("flex shrink-0 items-center justify-center font-semibold", shape)} style={{ width: size, height: size, fontSize: Math.round(size * 0.4), ...(neutral ? MONO[3] : MONO[hash(name) % MONO.length]) }}>
@@ -136,7 +141,7 @@ export function ItemAvatar({ it, size = 40 }: { it: InboxItem; size?: number }) 
       </span>
     );
   } else if (isLark(it)) {
-    face = <LarkAvatar name={it.title} size={size} square={it.lark?.is_group} avatarURL={it.avatar_url} avatar={it.avatar} account={it.lark?.ol_account ?? it.lark?.account_id} manager={it.manager} />;
+    face = <LarkAvatar name={it.title} size={size} avatarURL={it.avatar_url} avatar={it.avatar} account={it.lark?.ol_account ?? it.lark?.account_id} manager={it.manager} />;
   } else {
     // A connector's thread picture (the other person, a group's own) from the hub's avatars route, asked at the pixels
     // drawn (the route rounds up to the sizes it draws; the browser keeps it, `immutable`); the initial without one or
@@ -208,6 +213,7 @@ export function MessageBar({ className, children }: { className: string; childre
   return (
     <div className={cx("absolute z-10 hidden items-center gap-0.5 rounded-[6px] border border-line bg-surface/95 px-1 py-0.5 shadow-hairline backdrop-blur-sm group-hover/msg:flex [@media(hover:none)]:flex", !open && "[@media(hover:none)]:px-0", className)}>
       <div className={cx("contents", !open && "[@media(hover:none)]:hidden")} onClick={() => setOpen(false)}>{children}</div>
+      {/* toggles the touch message hover bar */}
       <button type="button" aria-label={t("chat-messageactions.more")} title={t("chat-messageactions.more")} aria-expanded={open} onClick={() => setOpen(!open)} className="touch-hit hidden size-5 items-center justify-center rounded text-ink-3 [@media(hover:none)]:flex">
         <Icon name="more" size={12} />
       </button>
@@ -239,21 +245,22 @@ export function useFollowEnd(scroller: RefObject<HTMLElement | null>, follows: (
  *  widening the list's scroller (#3262). */
 export function Chip({ on, onClick, children, title }: { on: boolean; onClick: () => void; children: ReactNode; title?: string }) {
   return (
+    // generic toggle chip primitive used inside projected filter bars
     <button
       type="button"
       title={title}
       aria-pressed={on}
       onClick={onClick}
-      className={cx("h-7 min-w-0 max-w-full overflow-hidden text-ellipsis rounded-control px-2.5 text-[12px] whitespace-nowrap transition-colors duration-150", on ? "bg-ink font-medium text-surface" : "bg-surface text-ink-2 shadow-btn hover:bg-hover hover:text-ink")}
+      className={cx("h-7 min-w-0 max-w-full overflow-hidden text-ellipsis rounded-control px-2.5 text-label whitespace-nowrap transition-colors duration-150", on ? "bg-ink font-medium text-surface" : "bg-surface text-ink-2 shadow-btn hover:bg-hover hover:text-ink")}
     >
       {children}
     </button>
   );
 }
 
-export function Count({ n, accent }: { n: number; accent?: boolean }) {
+export function Count({ n }: { n: number }) {
   return (
-    <span className={cx("inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1.5 text-[10.5px] font-semibold tabular-nums", accent ? "bg-accent text-white" : "bg-field text-ink-2")}>
+    <span className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1.5 text-[10.5px] font-semibold tabular-nums bg-field text-ink-2">
       {n > 99 ? "99+" : n}
     </span>
   );
@@ -281,13 +288,14 @@ export function DraftCard({ it, onEdit, onSend }: { it: InboxItem; onEdit: () =>
   const edited = (kept !== undefined && kept.trim() !== draft.trim()) || dropped.length > 0;
   return (
     <div className="rounded-[10px] bg-inset p-3 shadow-hairline">
-      <p className="flex items-center text-[11.5px] font-medium text-accent-ink">
+      <p className="flex items-center text-submeta font-medium text-accent-ink">
         <Spark />
         {t("inbox-inboxparts.draft_title")}
         {edited && <span data-draft-edited className="ml-1.5 font-normal whitespace-nowrap text-ink-3">{t("inbox-inboxparts.draft_edited")}</span>}
       </p>
-      <p ref={textRef} className={cx("mt-1.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-ink", !open && "line-clamp-4")} data-draft-text>{text}</p>
+      <p ref={textRef} className={cx("mt-1.5 text-tree-row leading-relaxed whitespace-pre-wrap text-ink", !open && "line-clamp-4")} data-draft-text>{text}</p>
       {long && (
+        // expands or collapses the draft reply preview
         <button
           type="button"
           onClick={(e) => {
@@ -296,20 +304,23 @@ export function DraftCard({ it, onEdit, onSend }: { it: InboxItem; onEdit: () =>
             setOpen((o) => !o);
           }}
           aria-expanded={open}
-          className="-ml-1 mt-0.5 rounded-[6px] px-1 text-[12px] font-medium whitespace-nowrap text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink-2"
+          className="-ml-1 mt-0.5 rounded-[6px] px-1 text-label font-medium whitespace-nowrap text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink-2"
         >
           {open ? t("inbox-inboxparts.draft_collapse") : t("inbox-inboxparts.draft_expand")}
         </button>
       )}
       {changes.map((c) => (
-        <p key={docChangeKey(c)} className="mt-1 flex items-center gap-1.5 truncate text-[11.5px] text-ink-2">
+        <p key={docChangeKey(c)} className="mt-1 flex items-center gap-1.5 truncate text-submeta text-ink-2">
           <Icon name="chevronRight" size={11} stroke={2.4} className="shrink-0 text-ink-3" />
           <span className="truncate">{docChangeLine(c, it.doc)}</span>
         </p>
       ))}
-      <div className="mt-2.5 flex justify-end gap-2">
+      <div className="mt-2.5 flex justify-end gap-2" data-ui-protected="true">
+        {/* opens the draft reply editor before sending */}
         <Button tone="secondary" onClick={onEdit}>{t("inbox-inboxparts.edit")}</Button>
-        {!readOnly && <Button tone="accent" icon="send" busy={sending} disabled={!text.trim() && !changes.length} onClick={() => { if (!readOnly) onSend(text.trim(), changes); }} title={t("inbox-inboxparts.send_draft")}>{t("inbox-inboxparts.send")}</Button>}
+        {!readOnly &&
+          // host-protected draft reply send path (core/inbox.reply-delivery)
+          <Button tone="accent" icon="send" busy={sending} disabled={!text.trim() && !changes.length} onClick={() => { if (!readOnly) onSend(text.trim(), changes); }} title={t("inbox-inboxparts.send_draft")}>{t("inbox-inboxparts.send")}</Button>}
       </div>
     </div>
   );
@@ -318,7 +329,7 @@ export function DraftCard({ it, onEdit, onSend }: { it: InboxItem; onEdit: () =>
 export function AgentWorking({ it }: { it: InboxItem }) {
   const queued = it.agent?.state === "queued";
   return (
-    <p className="flex min-w-0 items-center gap-2 text-[11.5px] text-ink-2">
+    <p className="flex min-w-0 items-center gap-2 text-submeta text-ink-2">
       <Spinner size={11} />
       <span className="truncate">{queued ? t("inbox-inboxparts.agent_queued") : it.agent?.task ? t("inbox-inboxparts.agent_working_task", { task: it.agent.task }) : t("inbox-inboxparts.agent_working")}</span>
     </p>
@@ -333,14 +344,23 @@ function optionColor(status: DocStatus, value: string): string | undefined {
 
 /** A status column's value as a capsule; picking another value writes it into the document. */
 export function StatusMenu({ it, row, status, showName }: { it: InboxItem; row: DocRow; status: DocStatus; showName?: boolean }) {
+  const publicPlacements = usePublicUIPlacements();
+  const phone = useMedia(PHONE);
+  const detailPlacement = useMemo(
+    () => projectInboxDetailToolbar(publicPlacements, phone ? "compact" : "regular"),
+    [publicPlacements, phone],
+  );
   const menu = useMenu();
   const moving = useInbox((s) => s.moving.includes(movingKey(it, row, status)));
+  if (!detailPlacement.showDetailStatus) return null;
   const color = optionColor(status, status.value);
   const value = status.value || t("inbox-inboxparts.status_unset");
   return (
     <>
+      {/* renders projected core/inbox.detail-status control */}
       <button
         type="button"
+        data-ui-placement={INBOX_DETAIL_STATUS}
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -348,7 +368,7 @@ export function StatusMenu({ it, row, status, showName }: { it: InboxItem; row: 
         }}
         disabled={moving || isDone(it)}
         aria-label={t("inbox-inboxparts.status_change", { name: status.name, value })}
-        className="inline-flex h-6 max-w-full shrink-0 items-center gap-1.5 rounded-full px-2 text-[11.5px] font-medium whitespace-nowrap text-ink transition-[filter] enabled:hover:brightness-95 disabled:opacity-60 dark:enabled:hover:brightness-110"
+        className="inline-flex h-6 max-w-full shrink-0 items-center gap-1.5 rounded-full px-2 text-submeta font-medium whitespace-nowrap text-ink transition-[filter] enabled:hover:brightness-95 disabled:opacity-60 dark:enabled:hover:brightness-110"
         style={{ background: color ? tint(color, 30) : "var(--field)" }}
       >
         {moving ? <Spinner size={9} /> : <span className="size-1.5 shrink-0 rounded-full" style={{ background: color ? `color-mix(in srgb, ${color} 75%, var(--ink))` : "var(--ink-3)" }} />}
@@ -356,6 +376,7 @@ export function StatusMenu({ it, row, status, showName }: { it: InboxItem; row: 
         <Icon name="chevron" size={11} stroke={2.4} className="shrink-0 text-ink-3" />
       </button>
       {menu.anchor && (
+        // status value choices for projected core/inbox.detail-status
         <Menu
           anchor={menu.anchor}
           onClose={menu.close}

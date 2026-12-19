@@ -983,3 +983,570 @@ test('concurrent cross-channel rewind on a running turn fails rewind_busy withou
     assert.equal(rowOf(branched), undefined, 'rolled-back fork must not remain listed in runtime.sessions')
   })
 })
+
+test('fork maps dense trajectory indices and forkSeeds accurately after rewind + continue', async (t) => {
+  const at = '2026-01-01T00:00:00Z'
+  const nativeStep = (step) => ({
+    type: `CORTEX_STEP_TYPE_${step.type}`,
+    metadata: { source: step.type === 'USER_INPUT' ? 'CORTEX_STEP_SOURCE_USER_EXPLICIT' : 'MODEL', createdAt: step.created_at },
+    ...(step.type === 'USER_INPUT' ? { userInput: { items: [{ text: step.content }] } } : {}),
+    ...(step.type === 'PLANNER_RESPONSE' ? { plannerResponse: { response: step.content } } : {}),
+  })
+  const baseSteps = [
+    { step_index: 0, type: 'USER_INPUT', content: 'Turn 1 prompt' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', content: 'Turn 1 answer' },
+    { step_index: 2, type: 'USER_INPUT', content: 'Old turn 2 prompt' },
+    { step_index: 3, type: 'PLANNER_RESPONSE', content: 'Old turn 2 answer' },
+    { step_index: 4, type: 'USER_INPUT', content: 'Old turn 3 prompt' },
+    { step_index: 5, type: 'PLANNER_RESPONSE', content: 'Old turn 3 answer' },
+  ].map((s) => ({ ...s, status: 'DONE', created_at: at }))
+
+  const postRewindSteps = [
+    { step_index: 6, type: 'USER_INPUT', content: 'New turn 2 prompt' },
+    { step_index: 7, type: 'PLANNER_RESPONSE', content: 'New turn 2 answer' },
+    { step_index: 8, type: 'USER_INPUT', content: 'New turn 3 prompt' },
+    { step_index: 9, type: 'PLANNER_RESPONSE', content: 'New turn 3 answer' },
+    { step_index: 10, type: 'USER_INPUT', content: 'New turn 4 prompt' },
+    { step_index: 11, type: 'PLANNER_RESPONSE', content: 'New turn 4 answer' },
+    { step_index: 12, type: 'USER_INPUT', content: 'New turn 5 prompt' },
+    { step_index: 13, type: 'PLANNER_RESPONSE', content: 'New turn 5 answer' },
+  ].map((s) => ({ ...s, status: 'DONE', created_at: at }))
+
+  const setupRewoundAndContinued = async (t, branchId) => {
+    const { node, home, config, fork, items, calls } = await fixture(t, {
+      sourceRecords: baseSteps,
+      delayForkExport: true,
+    })
+    const trajPath = join(home, 'trajectory.json')
+    const writeNative = (keptSteps, patch = {}) => {
+      const cur = JSON.parse(readFileSync(trajPath, 'utf8'))
+      writeFileSync(trajPath, JSON.stringify({
+        ...cur,
+        forkId: branchId,
+        delayForkExport: true,
+        ...patch,
+        trajectory: { cascadeId: source, steps: keptSteps.map(nativeStep) },
+      }))
+    }
+    writeNative(baseSteps)
+
+    // Rewind to before "Old turn 2 prompt" (keeps dense steps 0..1; installs nativeCuts skip=[2]).
+    await node.peer.call('session.rewind', {
+      session_id: sessionId,
+      restore: 'conversation',
+      prompt: 'Old turn 2 prompt',
+      occurrence: 1,
+      prompts_after: 1,
+    })
+
+    // Append post-rewind turns to append-only JSONL (step_index 6..13) and update native trajectory (dense 0..9).
+    const transcriptPath = join(config, 'brain', source, '.system_generated/logs/transcript_full.jsonl')
+    const allRaw = [...baseSteps, ...postRewindSteps]
+    writeFileSync(transcriptPath, allRaw.map((s) => JSON.stringify(s)).join('\n') + '\n')
+    const denseKept = [...baseSteps.slice(0, 2), ...postRewindSteps]
+    writeNative(denseKept)
+    const db = new DatabaseSync(join(config, 'conversation_summaries.db'))
+    db.prepare('UPDATE conversation_summaries SET step_count = ?, last_modified_time = ? WHERE conversation_id = ?')
+      .run(denseKept.length, new Date(Date.now() + 5000).toISOString(), source)
+    db.close()
+
+    // Trigger cut reconciliation so nativeCuts skip=[2, 6] is active and post-rewind items appear.
+    await until('post-rewind items reconciled', async () => {
+      const list = await items()
+      return list.some((it) => it.text === 'New turn 5 answer')
+    })
+    return { fork, items, calls }
+  }
+
+  await t.test('fork at post-rewind middle reply uses dense trajectory index and preserves post-rewind forkSeeds', async (t) => {
+    const b1 = 'bbbbbbbb-1111-4ccc-8ddd-eeeeeeeeeeee'
+    const { fork, items, calls } = await setupRewoundAndContinued(t, b1)
+    const target = (await items()).find((it) => it.text === 'New turn 2 answer')
+    assert.ok(target, 'New turn 2 answer should be visible')
+
+    const res = await fork(target.id)
+    assert.equal(res.session_id, `agy-${b1}`)
+    // Dense index of "New turn 2 answer" (step_index 7) is 3, NOT 7!
+    const forkCall = calls().findLast((c) => c.method === 'ForkConversation')
+    assert.equal(forkCall?.params.forkAtStepIndex, 3)
+
+    // forkSeeds must preserve post-rewind turn 2 (step_index 6..7), densify step_index to 0..3, and stop before turn 3.
+    const seededItems = await items(`agy-${b1}`)
+    const seededTexts = seededItems.filter((it) => it.kind === 'text').map((it) => it.text)
+    assert.deepEqual(seededTexts, ['Turn 1 prompt', 'Turn 1 answer', 'New turn 2 prompt', 'New turn 2 answer'])
+    assert.deepEqual(seededItems.filter((it) => it.kind === 'text').map((it) => it.seq), [1, 2, 3, 4])
+  })
+
+  await t.test('fork at post-rewind final reply does not fail fork_mismatch when step_index exceeds dense length', async (t) => {
+    const b2 = 'bbbbbbbb-2222-4ccc-8ddd-eeeeeeeeeeee'
+    const { fork, items, calls } = await setupRewoundAndContinued(t, b2)
+    const target = (await items()).find((it) => it.text === 'New turn 5 answer')
+    assert.ok(target, 'New turn 5 answer should be visible')
+
+    const res = await fork(target.id)
+    assert.equal(res.session_id, `agy-${b2}`)
+    const forkCall = calls().findLast((c) => c.method === 'ForkConversation')
+    assert.equal(forkCall?.params.forkAtStepIndex, 9)
+
+    const seededTexts = (await items(`agy-${b2}`)).filter((it) => it.kind === 'text').map((it) => it.text)
+    assert.equal(seededTexts.at(-1), 'New turn 5 answer')
+    assert.equal(seededTexts.length, 10)
+  })
+
+  await t.test('whole-conversation fork after rewind + continue preserves all post-rewind turns in forkSeeds', async (t) => {
+    const b3 = 'bbbbbbbb-3333-4ccc-8ddd-eeeeeeeeeeee'
+    const { fork, items, calls } = await setupRewoundAndContinued(t, b3)
+
+    const res = await fork('')
+    assert.equal(res.session_id, `agy-${b3}`)
+    const forkCall = calls().findLast((c) => c.method === 'ForkConversation')
+    assert.equal(forkCall?.params.forkAtStepIndex, -1)
+
+    const seededTexts = (await items(`agy-${b3}`)).filter((it) => it.kind === 'text').map((it) => it.text)
+    assert.equal(seededTexts.at(-1), 'New turn 5 answer')
+    assert.equal(seededTexts.length, 10)
+  })
+
+  await t.test('immediate fork after rewind + session.send reconciles odd cut while pending without hanging', async (t) => {
+    const b4 = 'bbbbbbbb-4444-4ccc-8ddd-eeeeeeeeeeee'
+    const { node, home, config, fork, items, calls, runtime } = await fixture(t, {
+      sourceRecords: baseSteps,
+      delayForkExport: true,
+    })
+    const trajPath = join(home, 'trajectory.json')
+    const writeNative = (keptSteps, patch = {}) => {
+      const cur = JSON.parse(readFileSync(trajPath, 'utf8'))
+      writeFileSync(trajPath, JSON.stringify({
+        ...cur,
+        forkId: b4,
+        delayForkExport: true,
+        ...patch,
+        trajectory: { cascadeId: source, steps: keptSteps.map(nativeStep) },
+      }))
+    }
+    writeNative(baseSteps)
+
+    // Rewind to before "Old turn 2 prompt" -> installs odd nativeCuts skip=[2].
+    await node.peer.call('session.rewind', {
+      session_id: sessionId,
+      restore: 'conversation',
+      prompt: 'Old turn 2 prompt',
+      occurrence: 1,
+      prompts_after: 1,
+    })
+
+    // Send a new turn without updating conversation_summaries.db (simulating summary_behind so background cut
+    // reconciliation never fires) and export the new steps at sparse indices 6..7.
+    writeNative(baseSteps.slice(0, 2), { promptReply: 'Immediate post-rewind answer' })
+    await node.peer.call('session.send', { session_id: sessionId, text: 'Immediate post-rewind prompt' })
+    await until('post-rewind send finished', () => runtime.idle())
+
+    const newTurn = [
+      { step_index: 6, type: 'USER_INPUT', content: 'Immediate post-rewind prompt', status: 'DONE', created_at: at },
+      { step_index: 7, type: 'PLANNER_RESPONSE', content: 'Immediate post-rewind answer', status: 'DONE', created_at: at },
+    ]
+    const transcriptPath = join(config, 'brain', source, '.system_generated/logs/transcript_full.jsonl')
+    writeFileSync(transcriptPath, [...baseSteps, ...newTurn].map((s) => JSON.stringify(s)).join('\n') + '\n')
+    writeNative([...baseSteps.slice(0, 2), ...newTurn])
+
+    // Immediate fork must reconcile the odd cut against GetCascadeTrajectory, unblock pendingReplaced, and succeed.
+    const res = await fork('')
+    assert.equal(res.session_id, `agy-${b4}`)
+    const forkCall = calls().findLast((c) => c.method === 'ForkConversation')
+    assert.equal(forkCall?.params.forkAtStepIndex, -1)
+    const seeded = await items(`agy-${b4}`)
+    assert.deepEqual(
+      seeded.filter((it) => it.kind === 'text').map((it) => it.text),
+      ['Turn 1 prompt', 'Turn 1 answer', 'Immediate post-rewind prompt', 'Immediate post-rewind answer'],
+    )
+    assert.deepEqual(seeded.filter((it) => it.kind === 'text').map((it) => it.seq), [1, 2, 3, 4])
+  })
+
+  await t.test('fork after rewind + continue handles unexported native step gap and truncated reply', async (t) => {
+    const b5 = 'bbbbbbbb-5555-4ccc-8ddd-eeeeeeeeeeee'
+    const { node, home, config, fork, items, calls } = await fixture(t, {
+      sourceRecords: baseSteps,
+      delayForkExport: true,
+    })
+    const trajPath = join(home, 'trajectory.json')
+    const writeNativeSteps = (steps) => {
+      const cur = JSON.parse(readFileSync(trajPath, 'utf8'))
+      writeFileSync(trajPath, JSON.stringify({
+        ...cur,
+        forkId: b5,
+        delayForkExport: true,
+        trajectory: { cascadeId: source, steps },
+      }))
+    }
+    writeNativeSteps(baseSteps.map(nativeStep))
+
+    await node.peer.call('session.rewind', {
+      session_id: sessionId,
+      restore: 'conversation',
+      prompt: 'Old turn 2 prompt',
+      occurrence: 1,
+      prompts_after: 1,
+    })
+
+    // First reconcile an even cut skip=[2, 6] cleanly, then test unexported native step 7 (gap between 6 and 8)
+    // and truncated reply content on step 8.
+    const exportedGapSteps = [
+      { step_index: 6, type: 'USER_INPUT', content: 'Gap turn 2 prompt', status: 'DONE', created_at: at },
+      { step_index: 8, type: 'PLANNER_RESPONSE', content: 'Gap turn 2 answer <truncated>', truncated_fields: ['content'], status: 'DONE', created_at: at },
+      { step_index: 9, type: 'USER_INPUT', content: 'Gap turn 3 prompt', status: 'DONE', created_at: at },
+      { step_index: 10, type: 'PLANNER_RESPONSE', content: 'Gap turn 3 answer', status: 'DONE', created_at: at },
+    ]
+    const cleanPreGap = [
+      { step_index: 6, type: 'USER_INPUT', content: 'Gap turn 2 prompt', status: 'DONE', created_at: at },
+      { step_index: 7, type: 'GENERIC', content: 'Internal step', status: 'DONE', created_at: at },
+      { step_index: 8, type: 'PLANNER_RESPONSE', content: 'Gap turn 2 answer full', status: 'DONE', created_at: at },
+      { step_index: 9, type: 'USER_INPUT', content: 'Gap turn 3 prompt', status: 'DONE', created_at: at },
+      { step_index: 10, type: 'PLANNER_RESPONSE', content: 'Gap turn 3 answer', status: 'DONE', created_at: at },
+    ]
+    const transcriptPath = join(config, 'brain', source, '.system_generated/logs/transcript_full.jsonl')
+    writeFileSync(transcriptPath, [...baseSteps, ...cleanPreGap].map((s) => JSON.stringify(s)).join('\n') + '\n')
+    const nativeWithInternal = [...baseSteps.slice(0, 2), ...cleanPreGap].map(nativeStep)
+    writeNativeSteps(nativeWithInternal)
+    const db = new DatabaseSync(join(config, 'conversation_summaries.db'))
+    db.prepare('UPDATE conversation_summaries SET step_count = ?, last_modified_time = ? WHERE conversation_id = ?')
+      .run(nativeWithInternal.length, new Date(Date.now() + 6000).toISOString(), source)
+    db.close()
+    await until('gap cut reconciled', async () => (await items()).some((it) => it.text === 'Gap turn 3 answer'))
+
+    // Now write the JSONL omitting internal step 7 and truncating step 8 (matching real Antigravity export behavior).
+    writeFileSync(transcriptPath, [...baseSteps, ...exportedGapSteps].map((s) => JSON.stringify(s)).join('\n') + '\n')
+    const reply2 = (await items()).find((it) => it.text?.startsWith('Gap turn 2 answer'))
+    assert.ok(reply2)
+
+    const res = await fork(reply2.id)
+    assert.equal(res.session_id, `agy-${b5}`)
+    // Sparse step_index 8 with skip=[2, 6] maps to dense index 4 (NOT view.findIndex = 3).
+    const forkCall = calls().findLast((c) => c.method === 'ForkConversation')
+    assert.equal(forkCall?.params.forkAtStepIndex, 4)
+
+    // forkSeeds must NOT leak Turn 3 prompt (step_index 9).
+    const seededTexts = (await items(`agy-${b5}`)).filter((it) => it.kind === 'text').map((it) => it.text)
+    assert.deepEqual(seededTexts, ['Turn 1 prompt', 'Turn 1 answer', 'Gap turn 2 prompt', 'Gap turn 2 answer <truncated>'])
+  })
+
+  await t.test('unhydrated empty GetCascadeTrajectory during fork does not blank source session with :cut:0', async (t) => {
+    const { node, home, config, fork, items } = await fixture(t, { sourceRecords: baseSteps, delayForkExport: true })
+    const trajPath = join(home, 'trajectory.json')
+    const writeNativeSteps = (steps, extra = {}) => {
+      const cur = JSON.parse(readFileSync(trajPath, 'utf8'))
+      writeFileSync(trajPath, JSON.stringify({ ...cur, ...extra, trajectory: { cascadeId: source, steps } }))
+    }
+    writeNativeSteps(baseSteps.map(nativeStep))
+
+    await node.peer.call('session.rewind', {
+      session_id: sessionId,
+      restore: 'conversation',
+      prompt: 'Old turn 2 prompt',
+      occurrence: 1,
+      prompts_after: 1,
+    })
+
+    // Native reports unhydrated empty steps while summary DB still knows step_count === 2.
+    writeNativeSteps([])
+    const db = new DatabaseSync(join(config, 'conversation_summaries.db'))
+    db.prepare('UPDATE conversation_summaries SET step_count = ?, last_modified_time = ? WHERE conversation_id = ?')
+      .run(2, new Date(Date.now() + 8000).toISOString(), source)
+    db.close()
+
+    const reply1 = (await items()).find((it) => it.text === 'Turn 1 answer')
+    assert.ok(reply1)
+    await assert.rejects(fork(reply1.id), (err) => err?.code === 'fork_mismatch')
+
+    // Source session must still display Turn 1 (NOT wiped to empty :cut:0).
+    const textsAfter = (await items()).filter((it) => it.kind === 'text').map((it) => it.text)
+    assert.deepEqual(textsAfter, ['Turn 1 prompt', 'Turn 1 answer'])
+
+    // Also guard when the summary DB row is missing altogether (nativeNow === undefined, no error thrown).
+    const db2 = new DatabaseSync(join(config, 'conversation_summaries.db'))
+    db2.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?').run(source)
+    db2.close()
+    await assert.rejects(fork(reply1.id), (err) => err?.code === 'fork_mismatch')
+    assert.deepEqual(
+      (await items()).filter((it) => it.kind === 'text').map((it) => it.text),
+      ['Turn 1 prompt', 'Turn 1 answer'],
+    )
+  })
+
+  await t.test('delayed export during pending wait loop refreshes snapshot and keeps new turn on both source and fork', async (t) => {
+    const b6 = '66666666-7777-4888-8999-aaaaaaaaaaaa'
+    const { node, runtime, home, config, fork, items } = await fixture(t, { sourceRecords: baseSteps, pending: true, delayForkExport: true })
+    const trajPath = join(home, 'trajectory.json')
+    const transcriptPath = join(config, 'brain', source, '.system_generated/logs/transcript_full.jsonl')
+    const writeNativeSteps = (steps, extra = {}) => {
+      const cur = JSON.parse(readFileSync(trajPath, 'utf8'))
+      writeFileSync(trajPath, JSON.stringify({ ...cur, ...extra, trajectory: { cascadeId: source, steps } }))
+    }
+    writeNativeSteps(baseSteps.map(nativeStep), { forkId: b6 })
+
+    // Rewind to step 2, then reconcile an even cut [2, 6] with 4 active native steps.
+    await node.peer.call('session.rewind', {
+      session_id: sessionId,
+      restore: 'conversation',
+      prompt: 'Old turn 2 prompt',
+      occurrence: 1,
+      prompts_after: 1,
+    })
+    const contSteps = [
+      { step_index: 6, type: 'USER_INPUT', content: 'Cont turn 2 prompt', status: 'DONE', created_at: at },
+      { step_index: 7, type: 'PLANNER_RESPONSE', content: 'Cont turn 2 answer', status: 'DONE', created_at: at },
+    ]
+    writeFileSync(transcriptPath, [...baseSteps, ...contSteps].map((s) => JSON.stringify(s)).join('\n') + '\n')
+    const active4 = [...baseSteps.slice(0, 2), ...contSteps]
+    writeNativeSteps(active4.map(nativeStep), { forkId: b6 })
+    const db = new DatabaseSync(join(config, 'conversation_summaries.db'))
+    db.prepare('UPDATE conversation_summaries SET step_count = ?, last_modified_time = ? WHERE conversation_id = ?')
+      .run(active4.length, new Date(Date.now() + 9000).toISOString(), source)
+    db.close()
+    await until('even cut [2,6] reconciled', async () => (await items()).some((it) => it.text === 'Cont turn 2 answer'))
+
+    // Send a new turn and wait for it to finish cleanly before forking while its export is delayed.
+    await node.peer.call('session.send', { session_id: sessionId, text: 'Delayed turn 3' })
+    await until('delayed turn 3 finished', () => runtime.idle())
+    const delayedSteps = [
+      { step_index: 8, type: 'USER_INPUT', content: 'Delayed turn 3', status: 'DONE', created_at: at },
+      { step_index: 9, type: 'PLANNER_RESPONSE', content: 'Latest answer', status: 'DONE', created_at: at },
+    ]
+    let timer
+    try {
+      timer = setTimeout(() => {
+        writeNativeSteps([...active4, ...delayedSteps].map(nativeStep), { forkId: b6 })
+        writeFileSync(transcriptPath, [...baseSteps, ...contSteps, ...delayedSteps].map((s) => JSON.stringify(s)).join('\n') + '\n')
+      }, 70)
+      const res = await fork('')
+      assert.equal(res.session_id, `agy-${b6}`)
+    } finally {
+      clearTimeout(timer)
+    }
+    const want = ['Turn 1 prompt', 'Turn 1 answer', 'Cont turn 2 prompt', 'Cont turn 2 answer', 'Delayed turn 3', 'Latest answer']
+    assert.deepEqual((await items(`agy-${b6}`)).filter((it) => it.kind === 'text').map((it) => it.text), want)
+    assert.deepEqual((await items()).filter((it) => it.kind === 'text').map((it) => it.text), want)
+  })
+
+  await t.test('odd cut does not resurrect rewound steps when same prompt is retried at a later timestamp before export', async (t) => {
+    const b8 = '88888888-9999-4aaa-8bbb-cccccccccccc'
+    const later = '2026-06-01T10:05:00.000Z'
+    const stepsWithTrunc = [
+      ...baseSteps.slice(0, 4),
+      { step_index: 4, type: 'USER_INPUT', content: 'Retry me', status: 'DONE', created_at: at },
+      { step_index: 5, type: 'PLANNER_RESPONSE', content: 'Old truncated answer', truncated_fields: ['content'], status: 'DONE', created_at: at },
+    ]
+    const { node, home, fork, items } = await fixture(t, { sourceRecords: stepsWithTrunc, delayForkExport: true })
+    const trajPath = join(home, 'trajectory.json')
+    const writeNativeSteps = (steps, extra = {}) => {
+      const cur = JSON.parse(readFileSync(trajPath, 'utf8'))
+      writeFileSync(trajPath, JSON.stringify({ ...cur, ...extra, trajectory: { cascadeId: source, steps } }))
+    }
+    writeNativeSteps(stepsWithTrunc.map(nativeStep), { forkId: b8 })
+
+    // Rewind to before step 2 -> odd cut skip=[2], limit=2.
+    await node.peer.call('session.rewind', {
+      session_id: sessionId,
+      restore: 'conversation',
+      prompt: 'Old turn 2 prompt',
+      occurrence: 1,
+      prompts_after: 1,
+    })
+
+    // User retries the exact same prompt "Retry me" at a later timestamp, before JSONL flushes steps 6..7.
+    const retriedNative = [
+      ...stepsWithTrunc.slice(0, 2),
+      { step_index: 2, type: 'USER_INPUT', content: 'Retry me', status: 'DONE', created_at: later },
+      { step_index: 3, type: 'PLANNER_RESPONSE', content: 'Brand new answer', status: 'DONE', created_at: later },
+    ]
+    writeNativeSteps(retriedNative.map(nativeStep), { forkId: b8 })
+
+    const reply1 = (await items()).find((it) => it.text === 'Turn 1 answer')
+    assert.ok(reply1)
+    // Must reject with fork_mismatch instead of matching old rewound steps 4..5 by content/truncation alone.
+    await assert.rejects(fork(reply1.id), (err) => err?.code === 'fork_mismatch')
+    // Source session must NOT resurrect rewound steps 4..5.
+    assert.deepEqual(
+      (await items()).filter((it) => it.kind === 'text').map((it) => it.text),
+      ['Turn 1 prompt', 'Turn 1 answer'],
+    )
+  })
+
+  await t.test('odd cut directly reconciles post-rewind turn with unexported internal step and truncated reply', async (t) => {
+    const b7 = '77777777-8888-4999-8aaa-bbbbbbbbbbbb'
+    const { node, home, config, fork, items } = await fixture(t, { sourceRecords: baseSteps, delayForkExport: true })
+    const trajPath = join(home, 'trajectory.json')
+    const transcriptPath = join(config, 'brain', source, '.system_generated/logs/transcript_full.jsonl')
+    const writeNativeSteps = (steps, extra = {}) => {
+      const cur = JSON.parse(readFileSync(trajPath, 'utf8'))
+      writeFileSync(trajPath, JSON.stringify({ ...cur, ...extra, trajectory: { cascadeId: source, steps } }))
+    }
+    writeNativeSteps(baseSteps.map(nativeStep), { forkId: b7 })
+
+    await node.peer.call('session.rewind', {
+      session_id: sessionId,
+      restore: 'conversation',
+      prompt: 'Old turn 2 prompt',
+      occurrence: 1,
+      prompts_after: 1,
+    })
+
+    // Directly append an internal-gap + truncated-content post-rewind turn while skip=[2] is still odd.
+    const postExport = [
+      { step_index: 6, type: 'USER_INPUT', content: 'Odd gap prompt', status: 'DONE', created_at: at },
+      { step_index: 8, type: 'PLANNER_RESPONSE', content: 'Odd gap answer <truncated>', truncated_fields: ['content'], status: 'DONE', created_at: at },
+    ]
+    const postNative = [
+      { step_index: 6, type: 'USER_INPUT', content: 'Odd gap prompt', status: 'DONE', created_at: at },
+      { step_index: 7, type: 'GENERIC', content: 'Internal unexported step', status: 'DONE', created_at: at },
+      { step_index: 8, type: 'PLANNER_RESPONSE', content: 'Odd gap answer full text', status: 'DONE', created_at: at },
+    ]
+    writeFileSync(transcriptPath, [...baseSteps, ...postExport].map((s) => JSON.stringify(s)).join('\n') + '\n')
+    writeNativeSteps([...baseSteps.slice(0, 2), ...postNative].map(nativeStep), { forkId: b7 })
+
+    const res = await fork('')
+    assert.equal(res.session_id, `agy-${b7}`)
+    const seededTexts = (await items(`agy-${b7}`)).filter((it) => it.kind === 'text').map((it) => it.text)
+    assert.deepEqual(seededTexts, ['Turn 1 prompt', 'Turn 1 answer', 'Odd gap prompt', 'Odd gap answer <truncated>'])
+  })
+})
+
+test('session.close, session.modes, and session.interrupt refuse while a native rewind or fork is in flight', async (t) => {
+  const at = '2026-01-01T00:00:00Z'
+  const nativeStep = (step) => ({
+    type: `CORTEX_STEP_TYPE_${step.type}`,
+    metadata: { source: step.type === 'USER_INPUT' ? 'CORTEX_STEP_SOURCE_USER_EXPLICIT' : 'MODEL', createdAt: step.created_at },
+    ...(step.type === 'USER_INPUT' ? { userInput: { items: [{ text: step.content }] } } : {}),
+    ...(step.type === 'PLANNER_RESPONSE' ? { plannerResponse: { response: step.content } } : {}),
+  })
+  const simple = [
+    { step_index: 0, type: 'USER_INPUT', content: 'First question', status: 'DONE', created_at: at },
+    { step_index: 1, type: 'PLANNER_RESPONSE', content: 'First answer', status: 'DONE', created_at: at },
+    { step_index: 2, type: 'USER_INPUT', content: 'Second question', status: 'DONE', created_at: at },
+    { step_index: 3, type: 'PLANNER_RESPONSE', content: 'Second answer', status: 'DONE', created_at: at },
+  ]
+  const { node, home, calls } = await fixture(t, { sourceRecords: simple })
+  const trajPath = join(home, 'trajectory.json')
+  const cur = JSON.parse(readFileSync(trajPath, 'utf8'))
+  writeFileSync(trajPath, JSON.stringify({
+    ...cur,
+    holdRevert: true,
+    trajectory: { cascadeId: source, steps: simple.map(nativeStep) },
+  }))
+
+  const pendingRewind = node.peer.call('session.rewind', {
+    session_id: sessionId,
+    restore: 'conversation',
+    prompt: 'Second question',
+    occurrence: 1,
+    prompts_after: 0,
+  })
+  try {
+    await until('native rewind started', () => calls().some((c) => c.method === 'RevertToCascadeStep'))
+    await assert.rejects(
+      node.peer.call('session.modes', { session_id: sessionId, permission_mode: 'plan' }),
+      /busy/,
+    )
+    await assert.rejects(
+      node.peer.call('session.close', { session_id: sessionId }),
+      (err) => err?.code === 'busy',
+    )
+    await assert.rejects(
+      node.peer.call('session.interrupt', { session_id: sessionId }),
+      (err) => err?.code === 'busy',
+    )
+  } finally {
+    writeFileSync(join(home, 'release-revert'), '')
+    await pendingRewind
+  }
+
+  const cur2 = JSON.parse(readFileSync(trajPath, 'utf8'))
+  writeFileSync(trajPath, JSON.stringify({ ...cur2, holdFork: true, holdRevert: false }))
+  const pendingFork = node.peer.call('session.fork', { session_id: sessionId, at_item_id: '' })
+  try {
+    await until('native fork started', () => calls().some((c) => c.method === 'ForkConversation'))
+    await assert.rejects(
+      node.peer.call('session.interrupt', { session_id: sessionId }),
+      (err) => err?.code === 'busy',
+    )
+  } finally {
+    writeFileSync(join(home, 'release-fork'), '')
+    await pendingFork
+  }
+})
+
+test('fork preserves persisted explicit session models across companion restarts', async (t) => {
+  const catalogModels = [
+    { modelId: 'gemini-future-medium', name: 'Gemini Future (medium)' },
+    { modelId: 'gemini-future-xhigh', name: 'Gemini Future (xhigh)' },
+    { modelId: 'gemini-future-low', name: 'Gemini Future (low)' },
+  ]
+  const withMediumTranscript = records.map((step) =>
+    step.type === 'PLANNER_RESPONSE' ? { ...step, model: 'Gemini Future (medium)' } : step)
+
+  await t.test('cold fork after restart inherits parent persisted session model over older transcript model', async (t) => {
+    const { node, config, fork, calls, restart, rowOf } = await fixture(t, {
+      models: catalogModels,
+      resumeDefaults: { model: 'gemini-future-medium', mode: 'default' },
+      sourceRecords: withMediumTranscript,
+    })
+    await node.peer.call('launchers.models', {})
+    await node.peer.call('session.modes', { session_id: sessionId, model: 'gemini-future-xhigh' })
+    assert.equal(readFileSync(join(config, 'brain', source, '.persona-model'), 'utf8').trim(), 'gemini-future-xhigh')
+
+    await restart()
+    await node.peer.call('launchers.models', {})
+
+    const result = await fork()
+    assert.equal(result.session.model, 'gemini-future-xhigh')
+    assert.equal(result.session.effort, 'xhigh')
+    assert.equal(readFileSync(join(config, 'brain', branch, '.persona-model'), 'utf8').trim(), 'gemini-future-xhigh')
+
+    await node.peer.call('session.send', { session_id: branched, text: 'Continue cold persisted model' })
+    await until('prompt reached', () => calls().some((call) => call.method === 'session/prompt' && call.params?.sessionId === branch))
+    const setModels = calls().filter((call) => call.method === 'session/set_model' && call.params?.sessionId === branch).map((call) => call.params.modelId)
+    assert.deepEqual(setModels, ['gemini-future-xhigh'])
+    await until('row keeps persisted parent model', () => rowOf(branched)?.model === 'gemini-future-xhigh' && rowOf(branched)?.effort === 'xhigh')
+  })
+
+  await t.test('explicit fork model override survives companion restart before turn 1', async (t) => {
+    const { node, config, fork, calls, restart, rowOf } = await fixture(t, {
+      models: catalogModels,
+      resumeDefaults: { model: 'gemini-future-medium', mode: 'default' },
+      sourceRecords: withMediumTranscript,
+    })
+    await node.peer.call('launchers.models', {})
+    const result = await fork('', sessionId, { model: 'gemini-future-low' })
+    assert.equal(result.session.model, 'gemini-future-low')
+    assert.equal(readFileSync(join(config, 'brain', branch, '.persona-model'), 'utf8').trim(), 'gemini-future-low')
+
+    await restart()
+    await node.peer.call('launchers.models', {})
+
+    await node.peer.call('session.send', { session_id: branched, text: 'Run fork override after restart' })
+    await until('prompt reached', () => calls().some((call) => call.method === 'session/prompt' && call.params?.sessionId === branch))
+    const setModels = calls().filter((call) => call.method === 'session/set_model' && call.params?.sessionId === branch).map((call) => call.params.modelId)
+    assert.deepEqual(setModels, ['gemini-future-low'])
+    await until('row keeps fork override after restart', () => rowOf(branched)?.model === 'gemini-future-low' && rowOf(branched)?.effort === 'low')
+  })
+
+  await t.test('rejected implicit inherited model clears persisted .persona-model on branch', async (t) => {
+    const { node, config, fork, calls, snapshot } = await fixture(t, {
+      models: catalogModels,
+      resumeDefaults: { model: 'gemini-future-medium', mode: 'default' },
+    })
+    await node.peer.call('launchers.models', {})
+    writeFileSync(join(config, 'settings.json'), JSON.stringify({ model: 'gemini-future-low', agentMode: 'default' }))
+    await node.peer.call('session.modes', { session_id: sessionId, model: 'gemini-future-xhigh' })
+    await fork()
+    assert.equal(readFileSync(join(config, 'brain', branch, '.persona-model'), 'utf8').trim(), 'gemini-future-xhigh')
+
+    snapshot({
+      models: catalogModels.filter((m) => m.modelId !== 'gemini-future-xhigh'),
+      rejectModels: ['gemini-future-xhigh'],
+    })
+
+    await node.peer.call('session.send', { session_id: branched, text: 'Recover retired persisted model' })
+    await until('fallback prompt reached', () => calls().some((call) => call.method === 'session/prompt' && call.params?.sessionId === branch))
+    assert.equal(readFileSync(join(config, 'brain', branch, '.persona-model'), 'utf8').trim(), '')
+  })
+})

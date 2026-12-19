@@ -6,10 +6,15 @@ import android.util.LruCache
 import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import persona.core.contracts.api.SessionFiles
+import persona.core.contracts.api.InlineFileBudget
+import persona.core.contracts.api.InlineFileTooLarge
 import persona.core.contracts.api.hubCodedFailure
 import persona.core.designsystem.decodePicture
+import persona.core.designsystem.readImageBytes
 import java.io.File
 import java.security.MessageDigest
 import java.util.Base64
@@ -78,7 +83,7 @@ internal class LocalMarkdownImages(
         val key = "$hubScope\u0000$machineId\u0000$effectiveCwd\u0000$resolved"
         if (!forceRefresh) {
             bytesCache.get(key)?.let { return it }
-            readDiskCache(key)?.let { disk ->
+            withContext(Dispatchers.IO) { readDiskCache(key) }?.let { disk ->
                 bytesCache.put(key, disk)
                 return disk
             }
@@ -89,11 +94,11 @@ internal class LocalMarkdownImages(
         return fetched
     }
 
-    suspend fun thumbnail(rawPath: String, size: Int, attempt: Int): Bitmap {
+    suspend fun thumbnail(rawPath: String, size: Int, attempt: Int): Bitmap = thumbnailSlots.withPermit {
         val key = cacheKey(rawPath)
         val thumbKey = "$key\u0000$size"
         if (attempt == 0) {
-            thumbnailCache.get(thumbKey)?.let { return it }
+            thumbnailCache.get(thumbKey)?.let { return@withPermit it }
         }
         val raw = bytes(rawPath, forceRefresh = attempt > 0)
         val bitmap = withContext(Dispatchers.Default) {
@@ -106,7 +111,7 @@ internal class LocalMarkdownImages(
             }
         }
         thumbnailCache.put(thumbKey, bitmap)
-        return bitmap
+        bitmap
     }
 
     private suspend fun fetchBytes(resolved: String, key: String): ByteArray {
@@ -116,9 +121,10 @@ internal class LocalMarkdownImages(
         else File.createTempFile("persona-local-img-", ".tmp")
         try {
             return try {
-                files.download(machineId, effectiveCwd, resolved, temp)
-                val loaded = temp.readBytes()
-                check(loaded.isNotEmpty()) { "empty image" }
+                files.download(machineId, effectiveCwd, resolved, temp) { downloaded, total ->
+                    if (maxOf(downloaded, total) > MAX_IMAGE_BYTES) throw LocalImageDecodeException()
+                }
+                val loaded = temp.readImageBytes(MAX_IMAGE_BYTES) ?: throw LocalImageDecodeException()
                 if (target != null) {
                     if (!temp.renameTo(target)) target.writeBytes(loaded)
                     target.setLastModified(System.currentTimeMillis())
@@ -126,12 +132,18 @@ internal class LocalMarkdownImages(
                 }
                 loaded
             } catch (_: UnsupportedOperationException) {
-                val file = files.file(machineId, effectiveCwd, resolved)
+                val file = try {
+                    files.boundedFile(machineId, effectiveCwd, resolved, InlineFileBudget.MarkdownImage, preview = false)
+                } catch (failure: InlineFileTooLarge) {
+                    throw LocalImageDecodeException(failure)
+                }
                 val data = file.data
-                if (file.isDir || file.truncated || data.isNullOrEmpty() || !file.mime.orEmpty().startsWith("image/")) {
+                if (file.isDir || file.truncated || data.isNullOrEmpty() || !file.mime.orEmpty().startsWith("image/") ||
+                    data.length > InlineFileBudget.MarkdownImage.maxEncodedChars) {
                     throw LocalImageDecodeException()
                 }
                 val decoded = withContext(Dispatchers.Default) { Base64.getMimeDecoder().decode(data) }
+                if (decoded.size > MAX_IMAGE_BYTES) throw LocalImageDecodeException()
                 if (target != null && decoded.isNotEmpty()) {
                     val _ = runCatching {
                         target.writeBytes(decoded)
@@ -152,7 +164,7 @@ internal class LocalMarkdownImages(
         if (!file.isFile || file.length() <= 0L) return null
         return runCatching {
             file.setLastModified(System.currentTimeMillis())
-            file.readBytes()
+            file.readImageBytes(MAX_IMAGE_BYTES)
         }.getOrNull()
     }
 
@@ -176,6 +188,8 @@ internal class LocalMarkdownImages(
         private const val MAX_DISK_FILES = 32
         private const val MAX_THUMBNAIL_BYTES = 16 * 1024 * 1024
         private const val MAX_RAW_BYTES = 8 * 1024 * 1024
+        private val MAX_IMAGE_BYTES = InlineFileBudget.MarkdownImage.maxBytes
+        private val thumbnailSlots = Semaphore(2)
 
         private val thumbnailCache = object : LruCache<String, Bitmap>(MAX_THUMBNAIL_BYTES) {
             override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)

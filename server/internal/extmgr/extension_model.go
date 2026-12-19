@@ -131,6 +131,7 @@ func (h *Manager) writeSwitchError(w http.ResponseWriter, r *http.Request, swErr
 }
 
 type extensionSwitchExpectation struct {
+	revision    string
 	enabled     bool
 	packMembers []string
 	packOff     []string
@@ -244,7 +245,7 @@ func (h *Manager) switchExtensionCore(ctx context.Context, id string, on, cascad
 	}
 	isPack := cur.Full != nil && cur.Full.IsPack()
 	if expected != nil {
-		if cur.Record.Enabled != expected.enabled {
+		if cur.Record.Enabled != expected.enabled || expected.revision != "" && (isPack || switchRevision(cur) != expected.revision) {
 			return nil, &extensionSwitchError{status: http.StatusConflict, code: "stale", err: approval.ErrStale}
 		}
 		if !on {
@@ -265,8 +266,11 @@ func (h *Manager) switchExtensionCore(ctx context.Context, id string, on, cascad
 			}
 		}
 	}
+	if code, err := cur.ReadOnlyError(); err != nil {
+		return nil, &extensionSwitchError{status: http.StatusConflict, code: code, err: err, changeErr: true}
+	}
 	if !isPack {
-		if cur.ReadOnly() || cur.Record.Source == extension.SourceDev {
+		if cur.Record.Source == extension.SourceDev {
 			if err := h.setByUser(ctx, id, on, actor); err != nil {
 				return nil, &extensionSwitchError{status: http.StatusConflict, code: "read_only", err: err, changeErr: true}
 			}
@@ -287,6 +291,9 @@ func (h *Manager) switchExtensionCore(ctx context.Context, id string, on, cascad
 		}
 		if cur.Full != nil && len(cur.Full.Items("text_lookup")) > 0 {
 			h.textLookupChanged()
+		}
+		if cur.Full != nil && len(cur.Full.Items(codeIntelPoint)) > 0 {
+			h.codeIntelChanged()
 		}
 		return nil, nil
 	}

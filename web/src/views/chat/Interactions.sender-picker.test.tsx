@@ -17,7 +17,9 @@ const apiState = vi.hoisted(() => ({
   calls: [] as { path: string; body: Record<string, unknown> }[],
   gate: null as null | (() => Promise<void>),
 }));
-vi.mock("../../lib/ops", () => ({
+// the rest of lib/ops stays real: pages that loadPages() loads read its constants as they load
+vi.mock("../../lib/ops", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/ops")>(),
   apiOp: vi.fn(async (path: string, init: { json: Record<string, unknown> }) => {
     apiState.calls.push({ path, body: init.json });
     if (apiState.gate) await apiState.gate();
@@ -535,5 +537,61 @@ describe("PermissionCard in-card sender picker", () => {
     act(() => root.render(<Harness ix={{ ...senderOnlyIx, sender_options: [disabledBotOption, userOption] }} selected="larkcli:bot" />));
     await flush();
     expect(latest.choice).toBeNull();
+  });
+
+  it("renders larkcli plain-text mention hint alongside user-identity warning without obscuring it and preserves edited mentions", async () => {
+    setConfirmationEnabled(true);
+    const larkCLIUserWithHint = {
+      key: "larkcli:user",
+      label: "Me (lark-cli)",
+      detail: "Group: Release Sync",
+      connector: "larkcli",
+      identity: "user" as const,
+      chat_scope: "owner_dm" as const,
+      hint: "Sent as plain text via lark-cli (no real mention): @Alice Chen.",
+    };
+    const larkUser = {
+      key: "lark:acct:1:user",
+      label: "Me (Alice)",
+      detail: "Group: Release Sync",
+      connector: "lark",
+      identity: "user" as const,
+      chat_scope: "owner_dm" as const,
+    };
+    const ix = baseCard({
+      summary: "Send this message?\nPlain-text @ (no real mention): @Alice Chen\nMessage text:\n@Alice Chen please review",
+      editable_text: "@Alice Chen please review",
+      sender_options: [larkCLIUserWithHint, larkUser],
+      default_sender: "larkcli:user",
+    });
+
+    act(() => root.render(<InteractionCard ix={ix} />));
+    await flush();
+
+    // Hint is shown prominently in [data-sender-hint] AND does not obscure either owner_dm scope cue or the ApprovalImpactLine warning.
+    const hintEl = host.querySelector("[data-sender-hint]");
+    expect(hintEl?.textContent).toBe(larkCLIUserWithHint.hint);
+    expect(radioByKey("larkcli:user").querySelector('[data-sender-scope="owner_dm"]')?.textContent)
+      .toBe(t("chat-interactions.outbound_scope_owner_dm"));
+    expect(host.querySelector('p[role="status"]')?.textContent).toContain(t("approval-impact.send"));
+    expect(host.textContent).toContain("Plain-text @ (no real mention): @Alice Chen");
+
+    // Open the progressive-disclosure editor, edit the body while keeping @Alice Chen, and confirm Allow.
+    act(() => button(t("chat-interactions.edit_text"))!.click());
+    await flush();
+    const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
+    expect(editor).not.toBeNull();
+    setValue(editor, "请@Alice Chen今天确认一下");
+    await flush();
+
+    act(() => button(t("chat-interactions.allow"))!.click());
+    act(() => button(t("approval-impact.confirm"))!.click());
+    await flush();
+    expect(calls).toEqual([
+      {
+        path: `/interactions/${ix.id}/resolve`,
+        body: { allow: true, edited_text: "请@Alice Chen今天确认一下", selected_sender: "larkcli:user" },
+      },
+    ]);
   });
 });

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -17,9 +19,12 @@ import (
 	"testing/synctest"
 	"time"
 
-	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
+	"github.com/nwverse/persona/server/internal/assistant/screencard"
+	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/dialogwire"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -28,106 +33,6 @@ import (
 
 // The cards the manager makes itself: a TUI dialog read off the screen (fleet_ix_screen.go), the Codex cards a node
 // lists (fleet_ix_codex.go), a plan answered in the terminal (fleet_ix_terminal.go). Moved from the hub's tests with them.
-
-// Screens with a dialog the manager can read (screen.ParseDialog). Raw node UI
-// questions run before Assistant setup; permission fixtures explicitly require the owner.
-const (
-	pickModel    = "  Pick a model\n\n› 1. gpt-6\n  2. gpt-6-mini\n\n  Press enter to confirm or esc to go back\n"
-	pickEffort   = "  Pick a reasoning level\n\n› 1. low\n  2. high\n\n  Press enter to confirm or esc to go back\n"
-	dialogScreen = "────────────────────\n Do you want to proceed?\n ❯ 1. Yes\n   2. Type something.\n   3. No\n"
-)
-
-// cardNode is a node that shows a screen (session.screen) and takes Codex answers (codex.answer). Like a current
-// node it says the revision of the dialog on the screen it gives (dialog_rev), unless dialogRev says otherwise: ""
-// is a node from before #5538 that says none, anything else the revision a node of another build parses.
-type cardNode struct {
-	mu        sync.Mutex
-	answers   []map[string]any
-	err       error
-	screen    string
-	dialogRev *string
-	keysErr   error // what session.keys answers
-}
-
-func (c *cardNode) setScreen(s string) {
-	c.mu.Lock()
-	c.screen = s
-	c.mu.Unlock()
-}
-
-// newCardFleet is a manager whose machine "mac" has a cardNode.
-func newCardFleet(t *testing.T, store bool) (*fleetTest, *cardNode) {
-	t.Helper()
-	ft := newFleetTestNoStore(t)
-	if store {
-		ft = newFleetTest(t)
-	}
-	setSettings(t, ft.s, func(v *Settings) { v.Main = "" }) // raw node UI protocol, before Assistant setup
-	c := &cardNode{}
-	ft.d.mu.Lock()
-	ft.d.machines["mac"].call = func(method string, params json.RawMessage) (any, error) {
-		var p map[string]any
-		_ = json.Unmarshal(params, &p)
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		switch method {
-		case "session.screen":
-			if c.screen == "node-error" {
-				return nil, errNode
-			}
-			res := map[string]any{"text": c.screen}
-			if c.dialogRev != nil {
-				if *c.dialogRev != "" {
-					res["dialog_rev"] = *c.dialogRev
-				}
-			} else if d := screen.ParseDialog(c.screen); d != nil && p["lines"] == float64(screen.DialogLines) {
-				res["dialog_rev"] = d.Rev
-			}
-			return res, nil
-		case "session.keys":
-			if c.keysErr != nil {
-				return nil, c.keysErr
-			}
-		case "codex.answer":
-			c.answers = append(c.answers, p)
-			if c.err != nil {
-				return nil, c.err
-			}
-			return map[string]any{"ok": true}, nil
-		}
-		return map[string]any{}, nil
-	}
-	ft.d.mu.Unlock()
-	return ft, c
-}
-
-func pendingIDs(s *Service) map[string]string {
-	out := map[string]string{}
-	for _, ix := range s.pendingInteractions() {
-		out[ix.ID] = ix.Kind
-	}
-	return out
-}
-
-// waitCards waits up to d for n interactions and says how long it took.
-func waitCards(s *Service, n int, d time.Duration) (map[string]string, time.Duration) {
-	start := time.Now()
-	for len(pendingIDs(s)) < n && time.Since(start) < d {
-		time.Sleep(10 * time.Millisecond)
-	}
-	return pendingIDs(s), time.Since(start)
-}
-
-func blockSession(ft *fleetTest, sess proto.Session) {
-	sess.Status = proto.StatusBlocked
-	ft.d.setSessions("mac", []proto.Session{sess})
-	ft.s.syncScreenInteractions("mac", []proto.Session{sess})
-}
-
-func listCodex(s *Service, ixs ...proto.Interaction) {
-	b, _ := json.Marshal(map[string]any{"interactions": ixs})
-	s.syncCodexInteractions("mac", b)
-}
 
 // endedCards records the cards the channels are told are over, for a test to ask about.
 func endedCards(s *Service) func(id string) bool {
@@ -162,21 +67,26 @@ func TestScreenCardWaitsOnlyForHooks(t *testing.T) {
 		{"started by Persona", proto.Session{SessionID: "s1", Agent: "claude", StartedByPersona: true}, false, 1400 * time.Millisecond, 3 * time.Second},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			ft, n := newCardFleet(t, false)
-			n.setScreen(pickModel)
-			if c.event {
-				ft.event("mac", "hook.event", map[string]any{"session_id": "s1", "event": "UserPromptSubmit"})
-			}
-			blockSession(ft, c.s)
-			got, took := waitCards(ft.s, 1, 5*time.Second)
-			if len(got) != 1 || took < c.min || took > c.max {
-				t.Fatalf("%v after %v, want one card in [%v, %v]", got, took, c.min, c.max)
-			}
+			synctest.Test(t, func(t *testing.T) { // the head start passes on the bubble's clock
+				productionWait(t, &screenCardHookWait)
+				ft, n := bubbleCardFleet(t)
+				n.setScreen(pickModel)
+				if c.event {
+					ft.event("mac", "hook.event", map[string]any{"session_id": "s1", "event": "UserPromptSubmit"})
+				}
+				blockSession(ft, c.s)
+				got, took := waitCards(ft.s, 1, 5*time.Second)
+				if len(got) != 1 || took < c.min || took > c.max {
+					t.Fatalf("%v after %v, want one card in [%v, %v]", got, took, c.min, c.max)
+				}
+			})
 		})
 	}
 }
 
 func TestScreenCardWait(t *testing.T) {
+	productionWait(t, &screenCardCodexWait)
+	productionWait(t, &screenCardHookWait)
 	claude, codex := proto.Session{Agent: "claude"}, proto.Session{Agent: "codex"}
 	if screenCardWait(claude, false) != 0 || screenCardWait(claude, true) != 1500*time.Millisecond ||
 		screenCardWait(codex, false) != 3*time.Second {
@@ -204,7 +114,7 @@ func TestScreenCardAfterHookExpires(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				ft, node := newCardFleet(t, false)
+				ft, node := bubbleCardFleet(t)
 				if tc.reviewer {
 					setSettings(t, ft.s, func(v *Settings) { v.Main, v.MachineID, v.MainMachineID = "conv1", "mac", "mac" })
 				}
@@ -254,53 +164,45 @@ func TestScreenCardAfterHookExpires(t *testing.T) {
 // After a screen card's answer the agent asks again while herdr keeps it blocked: no status change comes, so the
 // manager looks at the screen again and the new dialog gets its card. The answered dialog still on screen gets none.
 func TestScreenCardAfterAnAnswerWhileStillBlocked(t *testing.T) {
-	old, oldFor := screenRecheck, screenRecheckFor
-	screenRecheck, screenRecheckFor = 50*time.Millisecond, 400*time.Millisecond
-	t.Cleanup(func() { screenRecheck, screenRecheckFor = old, oldFor })
-	ft, n := newCardFleet(t, false)
-	s := ft.s
-	n.setScreen(pickModel)
-	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	got, _ := waitCards(s, 1, 2*time.Second)
-	var first string
-	for id := range got {
-		first = id
-	}
-	if first == "" {
-		t.Fatal("no card")
-	}
-	if err := s.resolve(first, proto.Resolution{Option: "1"}); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(600 * time.Millisecond)
-	if got := pendingIDs(s); len(got) != 0 {
-		t.Fatalf("a card again for the answered dialog: %v", got)
-	}
-	n.setScreen(pickEffort)
-	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	got, took := waitCards(s, 1, 2*time.Second)
-	second := ""
-	for id := range got {
-		second = id
-	}
-	if second == "" || second == first || took > time.Second {
-		t.Fatalf("next dialog: %v after %v", got, took)
-	}
-	if err := s.resolve(second, proto.Resolution{Option: "2"}); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(80 * time.Millisecond)
-	n.setScreen("  ⏺ Thinking…\n")
-	time.Sleep(80 * time.Millisecond)
-	n.setScreen(pickModel)
-	got, took = waitCards(s, 1, 2*time.Second)
-	if len(got) != 1 || got[first] == "" || took > 300*time.Millisecond {
-		t.Fatalf("after the second answer, with no status change: %v after %v", got, took)
-	}
-	// The keys went to the node with the card's revision.
-	if keys := ft.d.callsTo("mac", "session.keys"); len(keys) != 2 || !strings.Contains(string(keys[0]), `"rev"`) {
-		t.Fatalf("session.keys %s", keys)
-	}
+	synctest.Test(t, func(t *testing.T) { // the looks again and the waits pass on the bubble's clock
+		ft, n := bubbleCardFleet(t)
+		s := ft.s
+		n.setScreen(pickModel)
+		blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+		first := onlyCard(t, s)
+		if err := s.resolve(first, proto.Resolution{Option: "1"}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(screenRecheckFor + 500*time.Millisecond) // sleep-ok: on the bubble's clock, past the looks again
+		if got := pendingIDs(s); len(got) != 0 {
+			t.Fatalf("a card again for the answered dialog: %v", got)
+		}
+		n.setScreen(pickEffort)
+		blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+		got, took := waitCards(s, 1, 2*time.Second)
+		second := ""
+		for id := range got {
+			second = id
+		}
+		if second == "" || second == first || took > time.Second {
+			t.Fatalf("next dialog: %v after %v", got, took)
+		}
+		if err := s.resolve(second, proto.Resolution{Option: "2"}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(300 * time.Millisecond) // sleep-ok: on the bubble's clock, between two looks again (250 ms apart)
+		n.setScreen("  ⏺ Thinking…\n")
+		time.Sleep(300 * time.Millisecond) // sleep-ok: on the bubble's clock, between two looks again (250 ms apart)
+		n.setScreen(pickModel)
+		got, took = waitCards(s, 1, 2*time.Second)
+		if len(got) != 1 || got[first] == "" || took > 300*time.Millisecond {
+			t.Fatalf("after the second answer, with no status change: %v after %v", got, took)
+		}
+		// The keys went to the node with the card's revision.
+		if keys := ft.d.callsTo("mac", "session.keys"); len(keys) != 2 || !strings.Contains(string(keys[0]), `"rev"`) {
+			t.Fatalf("session.keys %s", keys)
+		}
+	})
 }
 
 // Blocked a moment before the dialog is drawn: the card made then has no dialog. Once the dialog shows, its card
@@ -316,13 +218,7 @@ func TestScreenCardUpgradesWhenTheDialogShows(t *testing.T) {
 		t.Fatalf("the card before the dialog: %v", got)
 	}
 	n.setScreen(pickModel)
-	start := time.Now()
-	for time.Since(start) < 2*time.Second {
-		if ids := pendingIDs(s); len(ids) == 1 && ids["scr_mac_s1"] == "" {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitReplaced(s, "scr_mac_s1", 2*time.Second)
 	list := s.pendingInteractions()
 	if len(list) != 1 || list[0].ID == "scr_mac_s1" || list[0].Dialog == nil || len(list[0].Dialog.Options) != 2 {
 		t.Fatalf("after the dialog showed: %+v", list)
@@ -410,11 +306,7 @@ func TestScreenCardUpgradeTimingIsPerService(t *testing.T) {
 	}
 	n.setScreen(pickModel)
 	// upgradeScreenCard ends the card without a dialog, then makes the dialog's: wait for that one, not for a gap.
-	for start := time.Now(); time.Since(start) < 2*time.Second; time.Sleep(10 * time.Millisecond) {
-		if ids := pendingIDs(s); len(ids) == 1 && ids["scr_mac_s1"] == "" {
-			break
-		}
-	}
+	waitReplaced(s, "scr_mac_s1", 2*time.Second)
 	if list := s.pendingInteractions(); len(list) != 1 || list[0].ID == "scr_mac_s1" || list[0].Dialog == nil {
 		t.Fatalf("after the dialog showed: %+v", list)
 	}
@@ -432,11 +324,11 @@ func waitReplaced(s *Service, oldID string, d time.Duration) (string, bool) {
 	return "", false
 }
 
-// noDialogPlaceholder blocks a session whose screen has no dialog yet, with the upgrade loop's timing set per
-// Service before the card is made (#4665): the loop reads its timing as it starts.
+// noDialogPlaceholder blocks a session whose screen has no dialog yet, in a synctest bubble, with the upgrade loop's
+// timing set per Service before the card is made (#4665): the loop reads its timing as it starts.
 func noDialogPlaceholder(t *testing.T, screenText string, poll, window time.Duration) (*fleetTest, *cardNode) {
 	t.Helper()
-	ft, n := newCardFleet(t, false)
+	ft, n := bubbleCardFleet(t)
 	ft.s.fleet.upgradeEvery, ft.s.fleet.upgradeFor = poll, window
 	n.setScreen(screenText)
 	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
@@ -446,30 +338,26 @@ func noDialogPlaceholder(t *testing.T, screenText string, poll, window time.Dura
 
 // A card made while its dialog is not drawn yet goes to the apps but does not ring (#4450: it used to ring twice).
 func TestScreenCardWithoutDialogShowsWithoutAPush(t *testing.T) {
-	ft, n := noDialogPlaceholder(t, "  ✢ Percolating… (running PreToolUse hooks… 1/2 · 3s)\n", 20*time.Millisecond, 600*time.Millisecond)
-	told := ""
-	for _, params := range ft.toldOf(assistantwire.EventFleetInteraction) {
-		told += string(params)
-	}
-	if !strings.Contains(told, `"id":"scr_mac_s1"`) {
-		t.Fatal("the placeholder was not put on the apps")
-	}
-	// Persona Link's summary lists it, but notifies only the real card, which the phone is pushed for.
-	summary := func() link.Attention {
-		agents, ixs, told := ft.s.fleetInputs()
-		return linkAttention("en", agents, ixs, told)
-	}
-	if a := summary(); len(a.Items) != 1 || a.Items[0].InteractionID != "scr_mac_s1" || a.Items[0].Notify {
-		t.Fatalf("summary with the placeholder %+v", a)
-	}
-	n.setScreen(pickModel)
-	realID, ok := waitReplaced(ft.s, "scr_mac_s1", 2*time.Second)
-	if !ok {
-		t.Fatal("no real card")
-	}
-	waitUntil(t, func() bool {
-		a := summary()
-		return len(a.Items) == 1 && a.Items[0].InteractionID == realID && a.Items[0].Notify
+	synctest.Test(t, func(t *testing.T) { // the waits pass on the bubble's clock
+		ft, n := noDialogPlaceholder(t, "  ✢ Percolating… (running PreToolUse hooks… 1/2 · 3s)\n", 20*time.Millisecond, 600*time.Millisecond)
+		ft.waitShown("scr_mac_s1", 2*time.Second)
+		// Persona Link's summary lists it, but notifies only the real card, which the phone is pushed for.
+		summary := func() link.Attention {
+			agents, ixs, told := ft.s.fleetLive().FleetInputs()
+			return fleetlive.LinkAttention("en", agents, ixs, told)
+		}
+		if a := summary(); len(a.Items) != 1 || a.Items[0].InteractionID != "scr_mac_s1" || a.Items[0].Notify {
+			t.Fatalf("summary with the placeholder %+v", a)
+		}
+		n.setScreen(pickModel)
+		realID, ok := waitReplaced(ft.s, "scr_mac_s1", 2*time.Second)
+		if !ok {
+			t.Fatal("no real card")
+		}
+		waitUntil(t, func() bool {
+			a := summary()
+			return len(a.Items) == 1 && a.Items[0].InteractionID == realID && a.Items[0].Notify
+		})
 	})
 }
 
@@ -486,34 +374,38 @@ func TestScreenCardDialogRingsOnceForTheRealCard(t *testing.T) {
 		{"on the poll crossing the window's end", 400 * time.Millisecond, 600 * time.Millisecond, 450 * time.Millisecond, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			ft, n := noDialogPlaceholder(t, "  ✢ Percolating…\n", c.poll, c.window)
-			if c.failFor > 0 {
-				n.setScreen("node-error") // a screen read the node cannot serve
-			}
-			time.Sleep(c.at)
-			n.setScreen(pickModel)
-			realID, ok := waitReplaced(ft.s, "scr_mac_s1", 2*time.Second)
-			if !ok {
-				t.Fatalf("the dialog's card did not replace the placeholder: %v", pendingIDs(ft.s))
-			}
-			if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, 2*time.Second); len(pushes) != 1 ||
-				pushes[0].Interaction == nil || pushes[0].Interaction.ID != realID {
-				t.Fatalf("want one push for %s, got %+v", realID, pushes)
-			}
+			synctest.Test(t, func(t *testing.T) { // the timing as written, on the bubble's clock
+				ft, n := noDialogPlaceholder(t, "  ✢ Percolating…\n", c.poll, c.window)
+				if c.failFor > 0 {
+					n.setScreen("node-error") // a screen read the node cannot serve
+				}
+				time.Sleep(c.at) // sleep-ok: on the bubble's clock, where the dialog shows
+				n.setScreen(pickModel)
+				realID, ok := waitReplaced(ft.s, "scr_mac_s1", 2*time.Second)
+				if !ok {
+					t.Fatalf("the dialog's card did not replace the placeholder: %v", pendingIDs(ft.s))
+				}
+				if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, 2*time.Second); len(pushes) != 1 ||
+					pushes[0].Interaction == nil || pushes[0].Interaction.ID != realID {
+					t.Fatalf("want one push for %s, got %+v", realID, pushes)
+				}
+			})
 		})
 	}
 }
 
 // Window's end, still blocked and unreadable: the card already on the apps is announced once, not before or again.
 func TestScreenCardUnreadableAnnouncedOnceAfterTheWindow(t *testing.T) {
-	ft, _ := noDialogPlaceholder(t, "  Waiting for something\n", 20*time.Millisecond, 600*time.Millisecond)
-	if early := ft.pushesOf(assistantwire.NotifyInput, 1, 300*time.Millisecond); len(early) != 0 {
-		t.Fatalf("rang before the window ended: %d pushes", len(early))
-	}
-	pushes := ft.pushesOf(assistantwire.NotifyInput, 1, 2*time.Second)
-	if len(pushes) != 1 || pushes[0].Interaction == nil || pushes[0].Interaction.ID != "scr_mac_s1" {
-		t.Fatalf("want one late push for the placeholder, got %+v", pushes)
-	}
+	synctest.Test(t, func(t *testing.T) { // the window passes on the bubble's clock
+		ft, _ := noDialogPlaceholder(t, "  Waiting for something\n", 20*time.Millisecond, 600*time.Millisecond)
+		if early := ft.pushesOf(assistantwire.NotifyInput, 1, 300*time.Millisecond); len(early) != 0 {
+			t.Fatalf("rang before the window ended: %d pushes", len(early))
+		}
+		pushes := ft.pushesOf(assistantwire.NotifyInput, 1, 2*time.Second)
+		if len(pushes) != 1 || pushes[0].Interaction == nil || pushes[0].Interaction.ID != "scr_mac_s1" {
+			t.Fatalf("want one late push for the placeholder, got %+v", pushes)
+		}
+	})
 }
 
 // The dialog answered on the computer: the agent moves on and its screen card goes, cancelled in the history too.
@@ -522,14 +414,7 @@ func TestScreenCardGoneWhenTheAgentMovesOnIsRecorded(t *testing.T) {
 	s := ft.s
 	n.setScreen(pickModel)
 	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	got, _ := waitCards(s, 1, 2*time.Second)
-	var id string
-	for k := range got {
-		id = k
-	}
-	if id == "" {
-		t.Fatal("no card")
-	}
+	id := onlyCard(t, s)
 	ft.sessions("mac", proto.Session{SessionID: "s1", Agent: "claude", Status: proto.StatusWorking})
 	if len(pendingIDs(s)) != 0 {
 		t.Fatalf("card still pending: %v", pendingIDs(s))
@@ -542,30 +427,27 @@ func TestScreenCardGoneWhenTheAgentMovesOnIsRecorded(t *testing.T) {
 // The node's connection drops and comes back while the agent still waits on the same dialog: its card comes back on
 // the apps without ringing the phone a second time (#4252).
 func TestScreenCardBackAfterTheNodeReconnectsIsQuiet(t *testing.T) {
-	ft, n := newCardFleet(t, false)
-	s := ft.s
-	n.setScreen(pickModel)
-	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	got, _ := waitCards(s, 1, 2*time.Second)
-	if len(got) != 1 {
-		t.Fatalf("cards %v", got)
-	}
-	if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, time.Second); len(pushes) != 1 {
-		t.Fatalf("first: pushed %d times", len(pushes))
-	}
-	s.NodeDetached("mac") // the session still shows blocked while its node reconnects
-	back, _ := waitCards(s, 1, 2*time.Second)
-	if len(back) != 1 {
-		t.Fatalf("the card did not come back: %v", back)
-	}
-	for id := range got {
-		if back[id] == "" {
-			t.Fatalf("another card came back: %v, had %v", back, got)
+	synctest.Test(t, func(t *testing.T) { // the wait passes on the bubble's clock, once all else in it is idle
+		ft, n := bubbleCardFleet(t)
+		s := ft.s
+		n.setScreen(pickModel)
+		blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+		id := onlyCard(t, s)
+		if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, time.Second); len(pushes) != 1 {
+			t.Fatalf("first: pushed %d times", len(pushes))
 		}
-	}
-	if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, 300*time.Millisecond); len(pushes) != 1 {
-		t.Fatalf("the card that came back was pushed again: %d pushes", len(pushes))
-	}
+		s.NodeDetached("mac") // the session still shows blocked while its node reconnects
+		back, _ := waitCards(s, 1, 2*time.Second)
+		if len(back) != 1 {
+			t.Fatalf("the card did not come back: %v", back)
+		}
+		if back[id] == "" {
+			t.Fatalf("another card came back: %v, had %s", back, id)
+		}
+		if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, 300*time.Millisecond); len(pushes) != 1 {
+			t.Fatalf("the card that came back was pushed again: %d pushes", len(pushes))
+		}
+	})
 }
 
 // The agent moved on while its node was away and later asks the same dialog again: that is a new question, pushed.
@@ -595,82 +477,80 @@ func TestScreenCardAskedAgainAfterTheNodeWasAwayIsPushed(t *testing.T) {
 // Right after the reconnect the screen is read before the dialog is drawn again: that card, and the one made once the
 // dialog shows, are the card that was pushed already (#4252).
 func TestScreenCardBackHalfDrawnAfterTheNodeReconnectsIsQuiet(t *testing.T) {
-	ft, n := newCardFleet(t, false)
-	s := ft.s
-	shortScreenUpgrade(s)
-	n.setScreen(pickModel)
-	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	got, _ := waitCards(s, 1, 2*time.Second)
-	if len(got) != 1 {
-		t.Fatalf("cards %v", got)
-	}
-	n.setScreen("  ✢ Percolating…\n")
-	s.NodeDetached("mac")
-	if back, _ := waitCards(s, 1, 2*time.Second); len(back) != 1 || back["scr_mac_s1"] == "" {
-		t.Fatalf("the card before the dialog: %v", back)
-	}
-	// Persona Link: the card read before the dialog matched only by its session (an older card's mark matches so too):
-	// not the user's; the dialog's card back by its own id is, as it rang before the detach.
-	summarized := func() link.AttentionItem {
-		agents, ixs, told := s.fleetInputs()
-		a := linkAttention("en", agents, ixs, told)
-		if len(a.Items) != 1 {
-			t.Fatalf("summary %+v", a)
+	synctest.Test(t, func(t *testing.T) { // the looks and the wait pass on the bubble's clock
+		ft, n := bubbleCardFleet(t)
+		s := ft.s
+		shortScreenUpgrade(s)
+		n.setScreen(pickModel)
+		blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+		first := onlyCard(t, s)
+		n.setScreen("  ✢ Percolating…\n")
+		s.NodeDetached("mac")
+		if back, _ := waitCards(s, 1, 2*time.Second); len(back) != 1 || back["scr_mac_s1"] == "" {
+			t.Fatalf("the card before the dialog: %v", back)
 		}
-		return a.Items[0]
-	}
-	if it := summarized(); it.InteractionID != "scr_mac_s1" || it.Notify {
-		t.Fatalf("the card before the dialog in the summary %+v", it)
-	}
-	n.setScreen(pickModel)
-	var first string
-	for id := range got {
-		first = id
-	}
-	// upgradeScreenCard ends the card without a dialog, then makes the dialog's: wait for that one, not for a gap.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && pendingIDs(s)[first] == "" {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if ids := pendingIDs(s); len(ids) != 1 || ids[first] == "" {
-		t.Fatalf("the dialog's card did not come back: %v, had %v", ids, got)
-	}
-	if it := summarized(); it.InteractionID != first || !it.Notify {
-		t.Fatalf("the dialog's card back in the summary %+v", it)
-	}
-	if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, 300*time.Millisecond); len(pushes) != 1 {
-		t.Fatalf("pushed %d times", len(pushes))
-	}
+		// Persona Link: the card read before the dialog matched only by its session (an older card's mark matches so too):
+		// not the user's; the dialog's card back by its own id is, as it rang before the detach.
+		summarized := func() link.AttentionItem {
+			agents, ixs, told := s.fleetLive().FleetInputs()
+			a := fleetlive.LinkAttention("en", agents, ixs, told)
+			if len(a.Items) != 1 {
+				t.Fatalf("summary %+v", a)
+			}
+			return a.Items[0]
+		}
+		if it := summarized(); it.InteractionID != "scr_mac_s1" || it.Notify {
+			t.Fatalf("the card before the dialog in the summary %+v", it)
+		}
+		n.setScreen(pickModel)
+		// upgradeScreenCard ends the card without a dialog, then makes the dialog's: wait for that one, not for a gap.
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && pendingIDs(s)[first] == "" {
+			time.Sleep(10 * time.Millisecond) // sleep-ok: on the bubble's clock, a poll interval
+		}
+		if ids := pendingIDs(s); len(ids) != 1 || ids[first] == "" {
+			t.Fatalf("the dialog's card did not come back: %v, had %s", ids, first)
+		}
+		if it := summarized(); it.InteractionID != first || !it.Notify {
+			t.Fatalf("the dialog's card back in the summary %+v", it)
+		}
+		if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, 300*time.Millisecond); len(pushes) != 1 {
+			t.Fatalf("pushed %d times", len(pushes))
+		}
+	})
 }
 
 // A half-drawn reconnect-back card that stays unreadable past the window rang before the detach: no late ring (#4450/#4252).
 func TestScreenCardBackHalfDrawnUnreadableStaysQuiet(t *testing.T) {
-	ft, n := newCardFleet(t, false)
-	s := ft.s
-	s.fleet.upgradeEvery, s.fleet.upgradeFor = 20*time.Millisecond, 600*time.Millisecond
-	n.setScreen(pickModel)
-	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, time.Second); len(pushes) != 1 {
-		t.Fatalf("first: pushed %d times", len(pushes))
-	}
-	n.setScreen("  Waiting for something\n")
-	s.NodeDetached("mac")
-	if back, _ := waitCards(s, 1, 2*time.Second); len(back) != 1 || back["scr_mac_s1"] == "" {
-		t.Fatalf("the placeholder did not come back: %v", back)
-	}
-	if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, time.Second); len(pushes) != 1 {
-		t.Fatalf("the back placeholder rang past the window: %d pushes", len(pushes))
-	}
-	// Join the expired quiet loop: equal call counts 100ms apart (20ms polls) are past its last read.
-	calls := len(ft.d.callsTo("mac", "session.screen"))
-	time.Sleep(100 * time.Millisecond)
-	if got := len(ft.d.callsTo("mac", "session.screen")); got != calls {
-		t.Fatalf("the look-again loop kept polling: %d then %d", calls, got)
-	}
+	synctest.Test(t, func(t *testing.T) { // the window and the waits pass on the bubble's clock
+		ft, n := bubbleCardFleet(t)
+		s := ft.s
+		s.fleet.upgradeEvery, s.fleet.upgradeFor = 20*time.Millisecond, 600*time.Millisecond
+		n.setScreen(pickModel)
+		blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+		if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, time.Second); len(pushes) != 1 {
+			t.Fatalf("first: pushed %d times", len(pushes))
+		}
+		n.setScreen("  Waiting for something\n")
+		s.NodeDetached("mac")
+		if back, _ := waitCards(s, 1, 2*time.Second); len(back) != 1 || back["scr_mac_s1"] == "" {
+			t.Fatalf("the placeholder did not come back: %v", back)
+		}
+		if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, time.Second); len(pushes) != 1 {
+			t.Fatalf("the back placeholder rang past the window: %d pushes", len(pushes))
+		}
+		// Join the expired quiet loop: equal call counts 100ms apart (20ms polls) are past its last read.
+		calls := len(ft.d.callsTo("mac", "session.screen"))
+		time.Sleep(100 * time.Millisecond) // sleep-ok: on the bubble's clock, five of the loop's polls
+		if got := len(ft.d.callsTo("mac", "session.screen")); got != calls {
+			t.Fatalf("the look-again loop kept polling: %d then %d", calls, got)
+		}
+	})
 }
 
 // placeholderBack: a card made with no dialog to read (#4450) whose node detaches inside its look-again window and is
 // back within resumeGrace; the card read then is the same id (an exact-id mark, not the session's). Nothing has rung.
+// Its callers run in a synctest bubble: the window and the waits pass on the bubble's clock.
 func placeholderBack(t *testing.T) (*fleetTest, *cardNode) {
 	t.Helper()
 	ft, n := noDialogPlaceholder(t, "  ✢ Percolating…\n", 20*time.Millisecond, 600*time.Millisecond)
@@ -697,53 +577,57 @@ func placeholderBack(t *testing.T) (*fleetTest, *cardNode) {
 // A placeholder that never rang, detached inside its window and back, still unreadable when the window ends: it rings
 // once, as it would have without the detach (#4979).
 func TestScreenCardPlaceholderBackRingsAtTheWindowsEnd(t *testing.T) {
-	ft, _ := placeholderBack(t)
-	if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, 2*time.Second); len(pushes) != 1 {
-		t.Fatalf("the back placeholder never rang: %d pushes", len(pushes))
-	}
-	if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, 300*time.Millisecond); len(pushes) != 1 {
-		t.Fatalf("pushed %d times", len(pushes))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ft, _ := placeholderBack(t)
+		if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, 2*time.Second); len(pushes) != 1 {
+			t.Fatalf("the back placeholder never rang: %d pushes", len(pushes))
+		}
+		if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, 300*time.Millisecond); len(pushes) != 1 {
+			t.Fatalf("pushed %d times", len(pushes))
+		}
+	})
 }
 
 // The same, but the real dialog shows after the reconnect: its card replaces the placeholder and rings once (#4979).
 func TestScreenCardPlaceholderBackThenTheDialogRings(t *testing.T) {
-	ft, n := placeholderBack(t)
-	s := ft.s
-	n.setScreen(pickModel)
-	if id, ok := waitReplaced(s, "scr_mac_s1", 2*time.Second); !ok || id == "" {
-		t.Fatalf("the dialog's card did not replace the placeholder: %v", pendingIDs(s))
-	}
-	if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, time.Second); len(pushes) != 1 {
-		t.Fatalf("the dialog's card never rang: %d pushes", len(pushes))
-	}
-	if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, 800*time.Millisecond); len(pushes) != 1 {
-		t.Fatalf("pushed %d times", len(pushes))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ft, n := placeholderBack(t)
+		s := ft.s
+		n.setScreen(pickModel)
+		if id, ok := waitReplaced(s, "scr_mac_s1", 2*time.Second); !ok || id == "" {
+			t.Fatalf("the dialog's card did not replace the placeholder: %v", pendingIDs(s))
+		}
+		if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, time.Second); len(pushes) != 1 {
+			t.Fatalf("the dialog's card never rang: %d pushes", len(pushes))
+		}
+		if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, 800*time.Millisecond); len(pushes) != 1 {
+			t.Fatalf("pushed %d times", len(pushes))
+		}
+	})
 }
 
 // A placeholder that rang at its window's end, detached and back within resumeGrace: the card read again is the one
 // that rang, and its window's end is quiet (#4252/#4979).
 func TestScreenCardPlaceholderThatRangBackStaysQuiet(t *testing.T) {
-	ft, _ := noDialogPlaceholder(t, "  ✢ Percolating…\n", 20*time.Millisecond, 300*time.Millisecond)
-	s := ft.s
-	if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, 2*time.Second); len(pushes) != 1 {
-		t.Fatalf("the placeholder did not ring at its window's end: %d pushes", len(pushes))
-	}
-	s.NodeDetached("mac")
-	if back, _ := waitCards(s, 1, 2*time.Second); len(back) != 1 || back["scr_mac_s1"] == "" {
-		t.Fatalf("the placeholder did not come back: %v", back)
-	}
-	if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, time.Second); len(pushes) != 1 {
-		t.Fatalf("the back placeholder rang again: %d pushes", len(pushes))
-	}
+	synctest.Test(t, func(t *testing.T) { // the windows and the wait pass on the bubble's clock
+		ft, _ := noDialogPlaceholder(t, "  ✢ Percolating…\n", 20*time.Millisecond, 300*time.Millisecond)
+		s := ft.s
+		if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, 2*time.Second); len(pushes) != 1 {
+			t.Fatalf("the placeholder did not ring at its window's end: %d pushes", len(pushes))
+		}
+		s.NodeDetached("mac")
+		if back, _ := waitCards(s, 1, 2*time.Second); len(back) != 1 || back["scr_mac_s1"] == "" {
+			t.Fatalf("the placeholder did not come back: %v", back)
+		}
+		if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, time.Second); len(pushes) != 1 {
+			t.Fatalf("the back placeholder rang again: %d pushes", len(pushes))
+		}
+	})
 }
 
 // Away longer than resumeGrace: the dialog read once the node is back is pushed again.
 func TestScreenCardBackAfterTheGraceIsPushed(t *testing.T) {
-	old := resumeGrace
-	resumeGrace = 50 * time.Millisecond
-	t.Cleanup(func() { resumeGrace = old })
+	shorten(t, &resumeGrace, 50*time.Millisecond)
 	ft, n := newCardFleet(t, false)
 	s := ft.s
 	n.setScreen(pickModel)
@@ -766,58 +650,209 @@ func TestScreenCardBackAfterTheGraceIsPushed(t *testing.T) {
 // A runtime's session (docs/integrations/runtimes.md) has no terminal: blocked there, no screen is read; a session with a terminal
 // still gets its card.
 func TestNoScreenCardWithoutATerminal(t *testing.T) {
-	ft, n := newCardFleet(t, false)
-	n.setScreen(pickModel)
-	runtime := proto.Session{SessionID: "session-dsh", Status: proto.StatusBlocked, Agent: "dsh", SourceKind: proto.SourceRuntime,
-		Capabilities: &proto.SessionCapabilities{Read: true, Send: true, Approve: true}}
-	ft.d.setSessions("mac", []proto.Session{runtime})
-	ft.s.syncScreenInteractions("mac", []proto.Session{runtime})
-	time.Sleep(500 * time.Millisecond)
-	if got := pendingIDs(ft.s); len(got) != 0 {
-		t.Fatalf("a screen card for a session without a terminal: %v", got)
-	}
-	terminal := proto.Session{SessionID: "s1", Status: proto.StatusBlocked}
-	ft.d.setSessions("mac", []proto.Session{runtime, terminal})
-	ft.s.syncScreenInteractions("mac", []proto.Session{runtime, terminal})
-	got, _ := waitCards(ft.s, 1, 5*time.Second)
-	if len(got) != 1 || got["scr_mac_s1_"+screen.ParseDialog(pickModel).Rev] != proto.IxScreen {
-		t.Fatalf("want one screen card, for the terminal session: %v", got)
+	synctest.Test(t, func(t *testing.T) { // the wait passes on the bubble's clock, once all else in it is idle
+		ft, n := bubbleCardFleet(t)
+		n.setScreen(pickModel)
+		runtime := proto.Session{SessionID: "session-dsh", Status: proto.StatusBlocked, Agent: "dsh", SourceKind: proto.SourceRuntime,
+			Capabilities: &proto.SessionCapabilities{Read: true, Send: true, Approve: true}}
+		appServer := proto.Session{SessionID: "session-codex", Status: proto.StatusBlocked, Agent: "codex", SourceKind: "codex_app_server",
+			Capabilities: &proto.SessionCapabilities{Read: true, Send: true, Approve: true}}
+		ft.d.setSessions("mac", []proto.Session{runtime, appServer})
+		ft.s.syncScreenInteractions("mac", []proto.Session{runtime, appServer})
+		time.Sleep(500 * time.Millisecond) // sleep-ok: on the bubble's clock, past the screen card's head start
+		if got := pendingIDs(ft.s); len(got) != 0 {
+			t.Fatalf("a screen card for a session without a terminal: %v", got)
+		}
+		terminal := proto.Session{SessionID: "s1", Status: proto.StatusBlocked}
+		ft.d.setSessions("mac", []proto.Session{runtime, appServer, terminal})
+		ft.s.syncScreenInteractions("mac", []proto.Session{runtime, appServer, terminal})
+		got, _ := waitCards(ft.s, 1, 5*time.Second)
+		if len(got) != 1 || got["scr_mac_s1_"+screen.ParseDialog(pickModel).Rev] != proto.IxScreen {
+			t.Fatalf("want one screen card, for the terminal session: %v", got)
+		}
+	})
+}
+
+func TestCodexNativeApprovalOwnsItsScreen(t *testing.T) {
+	for _, source := range []string{"root", "child"} {
+		t.Run(source, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ft, node := bubbleCardFleet(t)
+				s := ft.s
+				text, err := os.ReadFile("../screen/testdata/codex-0.163.0-exec-approval-120.txt")
+				if err != nil {
+					t.Fatal(err)
+				}
+				node.setScreen(string(text))
+				root := proto.Session{SessionID: "root", Agent: "codex", PaneID: "pane", Status: proto.StatusBlocked}
+				child := proto.Session{SessionID: "child", Agent: "codex", ParentSessionID: root.SessionID, Status: proto.StatusBlocked,
+					SourceKind: "codex_app_server"}
+				rows := []proto.Session{root, child}
+				ft.d.setSessions("mac", rows)
+				s.createScreenInteraction("mac", root)
+				screenID := onlyCard(t, s)
+				ix := proto.Interaction{ID: "codex-example", MachineID: "mac", SessionID: source, Agent: "codex",
+					Kind: proto.IxPermission, ToolName: "Bash", Summary: screen.NativeCodexApproval(string(text)).Command,
+					ExpiresAt: time.Now().Add(time.Minute)}
+				ready, done := make(chan struct{}), make(chan proto.Resolution, 1)
+				go func() {
+					r, err := s.waitInteractionReady(t.Context(), ix, nil, ready)
+					if err != nil {
+						t.Error(err)
+					}
+					done <- r
+				}()
+				<-ready
+				s.createScreenInteraction("mac", root)
+				if got := onlyCard(t, s); got != ix.ID {
+					t.Fatalf("want only native approval, got %s (screen %s)", got, screenID)
+				}
+				yes := true
+				if err := s.resolve(ix.ID, proto.Resolution{Allow: &yes}); err != nil {
+					t.Fatal(err)
+				}
+				if r := <-done; r.Allow == nil || !*r.Allow {
+					t.Fatalf("native approval returned %+v", r)
+				}
+				if source == "child" {
+					// A capture by an older node may already have left a screen card.
+					s.createScreenInteraction("mac", root)
+					onlyCard(t, s)
+					rows[1].Status = proto.StatusDone
+					ft.d.setSessions("mac", rows)
+				}
+				node.mu.Lock()
+				node.owned = true
+				node.mu.Unlock()
+				s.syncScreenInteractions("mac", rows)
+				elapse(2 * screenCardCodexWait)
+				if got := pendingIDs(s); len(got) != 0 {
+					t.Fatalf("settled approval replayed while the pane was still blocked: %v", got)
+				}
+				node.mu.Lock()
+				node.owned = false
+				node.screen = dialogScreen
+				node.mu.Unlock()
+				s.syncScreenInteractions("mac", rows)
+				elapse(2 * screenCardCodexWait)
+				if err := s.resolve(onlyCard(t, s), proto.Resolution{Option: "1"}); err != nil {
+					t.Fatalf("independent terminal dialog could not be answered: %v", err)
+				}
+				elapse(screenRecheckFor + screenRecheck)
+			})
+		})
 	}
 }
 
-// #5538: the card carries the revision the node will check the answer against. A node says its own (dialog_rev), so
-// a hub and a node of different builds that parse the screen differently still agree; a node from before that says
-// none and checks the old formula, which the card then carries.
-func TestScreenCardTakesTheNodesRevision(t *testing.T) {
-	d := screen.ParseDialog(pickModel)
-	for _, c := range []struct {
-		name, nodeSays, want string
-	}{
-		{"another build", "0123456789ab", "0123456789ab"},
-		{"same build", d.Rev, d.Rev},
-		{"before #5538", "", d.LegacyRev},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			ft, n := newCardFleet(t, false)
-			n.setScreen(pickModel)
-			n.mu.Lock()
-			n.dialogRev = &c.nodeSays
-			n.mu.Unlock()
-			blockSession(ft, proto.Session{SessionID: "s1"})
-			got, _ := waitCards(ft.s, 1, 5*time.Second)
-			if len(got) != 1 || got["scr_mac_s1_"+c.want] != proto.IxScreen {
-				t.Fatalf("want the card scr_mac_s1_%s: %v", c.want, got)
-			}
-			for _, ix := range ft.s.pendingInteractions() {
-				if ix.Dialog == nil || ix.Dialog.Rev != c.want {
-					t.Fatalf("dialog %+v", ix.Dialog)
-				}
-				if p, err := screenAnswer("s1", ix.Dialog, proto.Resolution{Option: "2"}); err != nil || p["rev"] != c.want {
-					t.Fatalf("answer %v %v", p, err)
-				}
-			}
-		})
+// A pane-less desktop/IDE Claude that is blocked for an ordinary reason (an end-of-turn question, no held message)
+// must not get an empty screen placeholder from the #25972 probe: createScreenInteraction reads the screen, finds no
+// held payload and returns without a card. The session row itself still carries its normal attention/capabilities.
+func TestPaneLessBlockedClaudeWithoutHeldPayloadMakesNoCard(t *testing.T) {
+	ft, n := newCardFleet(t, false)
+	n.setScreen("") // empty/offline read, no held map
+	sess := proto.Session{
+		SessionID: "desk-2", Title: "Desktop Claude", Agent: "claude",
+		SourceKind:   proto.SourceClaudeDesktop,
+		Status:       proto.StatusBlocked,
+		Capabilities: &proto.SessionCapabilities{Read: true, Send: true},
 	}
+	blockSession(ft, sess)
+	// The probe runs as a goroutine; wait long enough for it to have completed its (immediate) read and card path.
+	time.Sleep(300 * time.Millisecond)
+	if cards := pendingIDs(ft.s); len(cards) != 0 {
+		t.Fatalf("pane-less blocked Claude without a held payload got a placeholder card: %v", cards)
+	}
+	if reads := ft.d.callsTo("mac", "session.screen"); len(reads) != 1 {
+		t.Fatalf("expected exactly one held-probe screen read, got %d", len(reads))
+	}
+}
+
+// A message a pane-less Claude (the desktop app / an IDE extension, #25972) holds is projected from the node's
+// transcript-backed session.screen fallback as the same read-only held card: sender, full text and cause, no
+// Deliver/Deny options. Its only action is Dismiss (hand back to the computer), which presses no keys and suppresses
+// the card on the next sync while the session stays blocked.
+func TestReadOnlyHeldCardForPaneLessClaude(t *testing.T) {
+	ft, n := newCardFleet(t, true)
+	rev := "ro0123456789abcdef"
+	n.dialogRev = &rev
+	n.setScreen("") // no readable pane: the node's read is empty/offline
+	n.held = map[string]any{
+		"cause":        "no_mode",
+		"from":         "Release lead",
+		"from_runtime": "Antigravity",
+		"from_session": "agy-lead",
+		"text":         "Pause the migration and wait for my backup confirmation.",
+	}
+	sess := proto.Session{
+		SessionID: "desk-1", Title: "Desktop Claude", Agent: "claude",
+		SourceKind:   proto.SourceClaudeDesktop,
+		Status:       proto.StatusBlocked,
+		Capabilities: &proto.SessionCapabilities{Read: true, Send: true}, // no Terminal: no pane screen/keys
+	}
+	blockSession(ft, sess)
+	got, _ := waitCards(ft.s, 1, 5*time.Second)
+	id := "scr_mac_desk-1_" + rev
+	if len(got) != 1 || got[id] != proto.IxScreen {
+		t.Fatalf("cards %v, want one read-only held card %s", got, id)
+	}
+	ixs := ft.s.pendingInteractions()
+	ix := ixs[0]
+	if ix.Dialog == nil || ix.Dialog.Held == nil {
+		t.Fatalf("card has no held dialog: %+v", ix)
+	}
+	d := ix.Dialog
+	if d.Rev != rev || d.Held.From != "Release lead" || d.Held.FromRuntime != "Antigravity" ||
+		d.Held.FromSession != "agy-lead" || d.Held.Text != "Pause the migration and wait for my backup confirmation." ||
+		d.Held.Cause != dialogwire.HeldNoMode || d.Held.Deliver != "" || d.Held.Deny != "" || len(d.Options) != 0 {
+		t.Fatalf("read-only held dialog wrong: %+v", d)
+	}
+	// Dismiss is the card's only action: it is a hand-back, so no session.keys call is made.
+	if err := ft.s.resolve(id, proto.Resolution{Dismiss: true}); err != nil {
+		t.Fatalf("dismiss: %v", err)
+	}
+	if keys := ft.d.callsTo("mac", "session.keys"); len(keys) != 0 {
+		t.Fatalf("read-only dismiss must press no keys, got %d calls", len(keys))
+	}
+	if cards := pendingIDs(ft.s); len(cards) != 0 {
+		t.Fatalf("dismissed card still pending: %v", cards)
+	}
+	// The session stays blocked (the owner has not answered on the computer): the hand-back mark suppresses the same
+	// occurrence when the next sync's probe runs instead of recreating the card.
+	ft.s.syncScreenInteractions("mac", []proto.Session{sess})
+	waitFor(t, "the handed-back read-only card stays suppressed", func() bool {
+		return len(pendingIDs(ft.s)) == 0
+	})
+	// Give a wrongly-recreated async card a moment to appear, then assert once more.
+	time.Sleep(50 * time.Millisecond)
+	if cards := pendingIDs(ft.s); len(cards) != 0 {
+		t.Fatalf("handed-back read-only card recreated: %v", cards)
+	}
+	// Once the session moves on (the owner delivered or denied on the computer), the blocked set no longer covers it
+	// and the sync cleanup withdraws any card and clears stale hand-back bookkeeping.
+	working := sess
+	working.Status = proto.StatusWorking
+	ft.d.setSessions("mac", []proto.Session{working})
+	ft.s.syncScreenInteractions("mac", []proto.Session{working})
+}
+
+// A message an outside Claude holds (#25941) is a card naming its sender with all of it, and only its two choices;
+// declining it presses Deny and tells the conversation that sent it, once, as Persona's notice.
+func TestHeldMessageCardDeclineTellsTheSender(t *testing.T) {
+	ft, n := newCardFleet(t, true)
+	raw, _ := os.ReadFile("../screen/testdata/claude-2.1.337-held-message-120.txt")
+	n.setScreen(string(raw))
+	n.held = map[string]any{"from": "Release lead", "from_runtime": "Antigravity", "from_session": "agy-lead", "text": "Pause the migration"}
+	blockSession(ft, proto.Session{SessionID: "s1", Title: "Order service"})
+	waitCards(ft.s, 1, 5*time.Second)
+	ixs := ft.s.pendingInteractions()
+	if len(ixs) != 1 || ixs[0].Dialog == nil || ixs[0].Dialog.Held == nil || ixs[0].Dialog.Held.From != "Release lead" ||
+		ixs[0].Dialog.Detail != "Pause the migration" || len(ixs[0].Dialog.Options) != 2 {
+		t.Fatalf("card %+v", ixs)
+	}
+	if err := ft.s.resolve(ixs[0].ID, proto.Resolution{Option: ixs[0].Dialog.Held.Deny}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the sender told", func() bool { q, _ := ft.s.queuedRelays(); return len(q["agy-lead"]) == 1 })
 }
 
 // #5538: the node refuses an answer because it reads another dialog than the card's (prompt_changed). The card made
@@ -844,6 +879,70 @@ func TestScreenCardRebuiltAfterPromptChanged(t *testing.T) {
 	}
 	if got, _ := waitCards(ft.s, 1, 5*time.Second); len(got) != 1 || got["scr_mac_s1_"+second] != proto.IxScreen {
 		t.Fatalf("after prompt_changed: %v", got)
+	}
+}
+
+func TestCodexScreenCardDoesNotReopenAfterReadOnly(t *testing.T) {
+	shorten(t, &screenAnsweredQuiet, 0)
+	shorten(t, &screenCardCodexWait, 0) // the head start is not what is checked: each look here is called directly
+	ft, n := newCardFleet(t, true)
+	s := ft.s
+	n.setScreen("  Update available\n\n› 1. Update now\n  2. Skip\n  3. Skip until next version\n\n  enter continue · esc skip\n")
+	n.keysErr = &rpc.Error{Code: "codex_read_only", Data: json.RawMessage(`{"delivered":"none"}`)}
+	row := proto.Session{
+		SessionID: "s1", Agent: "codex", Status: proto.StatusBlocked, PaneID: "w1:p1",
+		Capabilities: &proto.SessionCapabilities{Read: true, Send: true, Terminal: true},
+	}
+	ft.d.setSessions("mac", []proto.Session{row})
+	s.createScreenInteraction("mac", row)
+	id := onlyCard(t, s)
+	ended := endedCards(s)
+	keysStarted := make(chan struct{})
+	waitForReply, reply := context.WithCancel(t.Context())
+	defer reply()
+	ft.d.mu.Lock()
+	call := ft.d.machines["mac"].call
+	ft.d.machines["mac"].call = func(method string, params json.RawMessage) (any, error) {
+		if method == "session.keys" {
+			close(keysStarted)
+			<-waitForReply.Done()
+		}
+		return call(method, params)
+	}
+	ft.d.mu.Unlock()
+	answer := make(chan error, 1)
+	go func() { answer <- s.resolve(id, proto.Resolution{Option: "2"}) }()
+	select {
+	case <-keysStarted:
+	case err := <-answer:
+		t.Fatalf("answer did not reach session.keys: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("no session.keys call")
+	}
+	s.createScreenInteraction("mac", row)
+	if got := pendingIDs(s); len(got) != 0 {
+		t.Errorf("the dialog reopened while the answer was in flight: %v", got)
+	}
+	reply()
+	var refused *rpc.Error
+	if err := <-answer; !errors.As(err, &refused) || refused.Code != "codex_read_only" {
+		t.Fatalf("the caller should see the node's refusal: %v", err)
+	}
+	if !ended(id) || len(pendingIDs(s)) != 0 {
+		t.Fatalf("the failed card was not withdrawn: %v", pendingIDs(s))
+	}
+	status, _, err := ft.st.InteractionOutcome(t.Context(), id)
+	if err != nil || status != "failed" {
+		t.Fatalf("history should record delivery failure: status=%q, error=%v", status, err)
+	}
+	s.createScreenInteraction("mac", row) // same blocked pane and dialog on the next snapshot
+	if got := pendingIDs(s); len(got) != 0 {
+		t.Fatalf("the permanently refused dialog reopened: %v", got)
+	}
+	n.setScreen(pickModel)
+	s.createScreenInteraction("mac", row)
+	if next := onlyCard(t, s); next == id {
+		t.Fatalf("the next dialog reused the refused card %q", id)
 	}
 }
 
@@ -885,28 +984,6 @@ func TestScreenCardForASafetyCheckWithACountdown(t *testing.T) {
 		if now := pendingIDs(ft.s); len(now) != 1 || now[ix.ID] == "" {
 			t.Fatalf("%s: cards %v, want only %s", later, now, ix.ID)
 		}
-	}
-}
-
-func TestScreenAnswer(t *testing.T) {
-	d := screen.ParseDialog(dialogScreen)
-	p, err := screenAnswer("s1", d, proto.Resolution{Option: "3"})
-	if err != nil || p["rev"] != d.Rev || p["option"] != "3" || !slices.Equal(p["keys"].([]string), []string{"3"}) {
-		t.Fatalf("%v %v", p, err)
-	}
-	p, _ = screenAnswer("s1", d, proto.Resolution{Option: "2", Text: "use the staging db"})
-	if !slices.Equal(p["pre_keys"].([]string), []string{"2"}) || !slices.Equal(p["keys"].([]string), []string{"enter"}) || p["text"] != "use the staging db" {
-		t.Fatalf("type something: %v", p)
-	}
-	p, _ = screenAnswer("s1", d, proto.Resolution{Keys: []string{"1"}})
-	if p["rev"] != d.Rev || p["option"] != nil || !slices.Equal(p["keys"].([]string), []string{"1"}) {
-		t.Fatalf("legacy: %v", p)
-	}
-	if _, err := screenAnswer("s1", d, proto.Resolution{Option: "9"}); err == nil {
-		t.Fatal("no such option")
-	}
-	if p, _ := screenAnswer("s1", nil, proto.Resolution{Keys: []string{"esc"}}); p["rev"] != nil {
-		t.Fatalf("%v", p)
 	}
 }
 
@@ -1108,39 +1185,37 @@ func TestCodexCardsRelistedQuietly(t *testing.T) {
 // An async question is not on the terminal's keyboard: no screen card for the bare input box, one for a real dialog,
 // and an existing screen card stays when the question's card comes.
 func TestCodexAsyncQuestionLeavesTheTerminalCard(t *testing.T) {
-	ft, n := newCardFleet(t, false)
-	s := ft.s
-	q := proto.Interaction{ID: "cxq_1", SessionID: "s1", Kind: proto.IxQuestion, Agent: "codex", ToolName: "request_user_input_async",
-		ExpiresAt: time.Now().Add(time.Hour)}
-	listCodex(s, q)
-	blocked := []proto.Session{{SessionID: "s1", Status: proto.StatusBlocked}}
-	ft.d.setSessions("mac", blocked)
-	s.syncScreenInteractions("mac", blocked)
-	time.Sleep(500 * time.Millisecond)
-	if got := pendingIDs(s); len(got) != 1 {
-		t.Fatalf("a screen card beside the async question for a bare box: %v", got)
-	}
-	n.setScreen(pickModel)
-	s.syncScreenInteractions("mac", blocked)
-	deadline := time.Now().Add(5 * time.Second)
-	for len(pendingIDs(s)) < 2 && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
-	}
-	got := pendingIDs(s)
-	screens := 0
-	for _, kind := range got {
-		if kind == proto.IxScreen {
-			screens++
+	synctest.Test(t, func(t *testing.T) { // the wait passes on the bubble's clock, once all else in it is idle
+		ft, n := bubbleCardFleet(t)
+		s := ft.s
+		q := proto.Interaction{ID: "cxq_1", SessionID: "s1", Kind: proto.IxQuestion, Agent: "codex", ToolName: "request_user_input_async",
+			ExpiresAt: time.Now().Add(time.Hour)}
+		listCodex(s, q)
+		blocked := []proto.Session{{SessionID: "s1", Status: proto.StatusBlocked}}
+		ft.d.setSessions("mac", blocked)
+		s.syncScreenInteractions("mac", blocked)
+		time.Sleep(500 * time.Millisecond) // sleep-ok: on the bubble's clock, past the screen card's head start
+		if got := pendingIDs(s); len(got) != 1 {
+			t.Fatalf("a screen card beside the async question for a bare box: %v", got)
 		}
-	}
-	if screens != 1 || got["cxq_1"] == "" {
-		t.Fatalf("a dialog on screen beside the async question: %v", got)
-	}
-	listCodex(s, q, proto.Interaction{ID: "cxq_2", SessionID: "s1", Kind: proto.IxQuestion, Agent: "codex",
-		ToolName: "request_user_input_async", ExpiresAt: time.Now().Add(time.Hour)})
-	if got := pendingIDs(s); len(got) != 3 {
-		t.Fatalf("the screen card went: %v", got)
-	}
+		n.setScreen(pickModel)
+		s.syncScreenInteractions("mac", blocked)
+		got, _ := waitCards(s, 2, 5*time.Second)
+		screens := 0
+		for _, kind := range got {
+			if kind == proto.IxScreen {
+				screens++
+			}
+		}
+		if screens != 1 || got["cxq_1"] == "" {
+			t.Fatalf("a dialog on screen beside the async question: %v", got)
+		}
+		listCodex(s, q, proto.Interaction{ID: "cxq_2", SessionID: "s1", Kind: proto.IxQuestion, Agent: "codex",
+			ToolName: "request_user_input_async", ExpiresAt: time.Now().Add(time.Hour)})
+		if got := pendingIDs(s); len(got) != 3 {
+			t.Fatalf("the screen card went: %v", got)
+		}
+	})
 }
 
 // ---- plans answered in the terminal ----
@@ -1152,85 +1227,6 @@ func planItems(at time.Time) []proto.Item {
 		{ID: "result#0", Seq: 11, TS: at.Add(time.Second), Role: "user", Kind: proto.KindToolResult,
 			ToolUseID: "plan-call", Text: "The plan was answered in the terminal."},
 	}
-}
-
-func TestPlanCallFinishedRequiresTheMatchingToolResult(t *testing.T) {
-	at := time.Now()
-	ix := proto.Interaction{CreatedAt: at}
-	valid := planItems(at)
-	for _, tc := range []struct {
-		name  string
-		items []proto.Item
-		id    string
-		want  bool
-	}{
-		{"id omitted by PermissionRequest", valid, "", true},
-		{"exact tool id", valid, "plan-call", true},
-		{"wrong tool id", valid, "other-call", false},
-		{"still waiting, even if working", valid[:1], "", false},
-		{"model says approved, not a result", []proto.Item{valid[0], {Role: "assistant", Kind: proto.KindText, Text: "User approved."}}, "", false},
-		{"human says approved, not a result", []proto.Item{valid[0], {Role: "user", Kind: proto.KindText, Text: "Approved."}}, "", false},
-		{"another tool finished", []proto.Item{valid[0], {Role: "user", Kind: proto.KindToolResult, ToolUseID: "bash", TS: at.Add(time.Second)}}, "", false},
-		{"old plan", planItems(at.Add(-time.Minute)), "", false},
-		{"plan created later", planItems(at.Add(time.Minute)), "", false},
-		{"two candidate calls", append(append([]proto.Item{}, valid...), proto.Item{Role: "assistant", Kind: proto.KindToolUse,
-			ToolName: "ExitPlanMode", ToolUseID: "other-plan", TS: at.Add(-2 * time.Millisecond)}), "", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ix.ToolUseID = tc.id
-			if got := planCallFinished(ix, tc.items); got != tc.want {
-				t.Fatalf("finished = %v, want %v", got, tc.want)
-			}
-		})
-	}
-	for _, mutate := range []func([]proto.Item){
-		func(x []proto.Item) { x[0].TS = time.Time{} },
-		func(x []proto.Item) { x[1].TS = time.Time{} },
-		func(x []proto.Item) { x[1].TS = at.Add(-time.Second) },
-		func(x []proto.Item) { x[1].Role = "assistant" },
-	} {
-		x := planItems(at)
-		mutate(x)
-		if planCallFinished(proto.Interaction{CreatedAt: at}, x) {
-			t.Fatal("missing or earlier completion cannot answer a pending plan")
-		}
-	}
-	valid[1].IsError = true
-	if !planCallFinished(proto.Interaction{CreatedAt: at}, valid) {
-		t.Fatal("an ended, rejected call must not leave an approval card")
-	}
-}
-
-// planFleet is a manager whose machine's node reads its transcript pages with read.
-func planFleet(t *testing.T, store bool, read func(int) ([]proto.Item, bool, error)) *fleetTest {
-	t.Helper()
-	ft := newFleetTestNoStore(t)
-	if store {
-		ft = newFleetTest(t)
-	}
-	ft.d.mu.Lock()
-	ft.d.machines["mac"].call = func(method string, params json.RawMessage) (any, error) {
-		if method != "session.items" {
-			return nil, fmt.Errorf("unexpected %s", method)
-		}
-		var p struct {
-			Before int `json:"before_seq"`
-		}
-		_ = json.Unmarshal(params, &p)
-		items, more, err := read(p.Before)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"items": items, "has_more": more}, nil
-	}
-	ft.d.mu.Unlock()
-	return ft
-}
-
-func putPending(s *Service, p *pending) {
-	s.fleet.mu.Lock()
-	s.ixMapLocked()[p.ix.ID] = p
-	s.fleet.mu.Unlock()
 }
 
 func TestTerminalDismissalHistoryNamesTerminal(t *testing.T) {
@@ -1360,7 +1356,7 @@ func TestTerminalPermissionResultClearsTheCard(t *testing.T) {
 func TestPermissionCallIsNeverGuessed(t *testing.T) {
 	at := time.Now()
 	// A plan's call and result right before and after the card: a plan without an id takes them, a permission does not.
-	if planCallFinished(proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", CreatedAt: at}, planItems(at)) {
+	if turnread.PlanCallFinished(proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", CreatedAt: at}, planItems(at)) {
 		t.Fatal("a permission card without its tool call's id was ended by another call's result")
 	}
 	withExactInput := &pending{ix: proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash",
@@ -1380,113 +1376,12 @@ func TestPermissionCallIsNeverGuessed(t *testing.T) {
 	}
 }
 
-func TestNonFinalApprovalResultsNeverFinishPermissionCall(t *testing.T) {
-	at := time.Now()
-	input := json.RawMessage(`{"command":"printf example"}`)
-	for _, msg := range []string{
-		"PreToolUse:Bash hook error: " + approvalops.WaitingText + " The command was not executed.",
-		"PreToolUse:Bash hook error: " + approvalops.ClarifyingText,
-	} {
-		items := []proto.Item{
-			{ID: "call#0", Seq: 10, TS: at.Add(-time.Millisecond), Role: "assistant", Kind: proto.KindToolUse,
-				ToolName: "Bash", ToolUseID: "bash-call", ToolInput: input},
-			{ID: "result#0", Seq: 11, TS: at.Add(time.Second), Role: "user", Kind: proto.KindToolResult,
-				ToolUseID: "bash-call", IsError: true, Text: msg},
-			{ID: "text#0", Seq: 12, TS: at.Add(2 * time.Second), Role: "assistant", Kind: proto.KindText,
-				Text: "Please confirm the pending card."},
-		}
-		if planCallFinished(proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", ToolUseID: "bash-call", ToolInput: input, CreatedAt: at}, items) {
-			t.Fatalf("non-final result finished call with ToolUseID: %q", msg)
-		}
-		if planCallFinished(proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", ToolInput: input, CreatedAt: at}, items) {
-			t.Fatalf("non-final result finished call matched by ToolInput: %q", msg)
-		}
-		// checkPlanInteraction concatenates pages newest first: newer-page assistant text must not win before the older
-		// page's non-final WaitingText / ClarifyingText result is inspected (#12918).
-		newestFirst := []proto.Item{
-			items[2],
-			items[0],
-			items[1],
-		}
-		if planCallFinished(proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", ToolInput: input, CreatedAt: at}, newestFirst) {
-			t.Fatalf("newest-page-first assistant text bypassed older non-final result: %q", msg)
-		}
-	}
-	// Genuine terminal command output that merely quotes WaitingText (for example grep over approval.go) still reconciles.
-	grepItems := []proto.Item{
-		{ID: "call#0", Seq: 10, TS: at.Add(-time.Millisecond), Role: "assistant", Kind: proto.KindToolUse,
-			ToolName: "Bash", ToolUseID: "bash-call", ToolInput: input},
-		{ID: "result#0", Seq: 11, TS: at.Add(time.Second), Role: "user", Kind: proto.KindToolResult,
-			ToolUseID: "bash-call", Text: `server/internal/approval/approval.go:51:const WaitingText = "` + approvalops.WaitingText + `"`},
-	}
-	if !planCallFinished(proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", ToolUseID: "bash-call", ToolInput: input, CreatedAt: at}, grepItems) {
-		t.Fatal("ordinary stdout quoting WaitingText was misclassified as a non-final hook release")
-	}
-}
-
 func terminalPermissionItems(at time.Time, input json.RawMessage) []proto.Item {
 	return []proto.Item{
 		{ID: "call#0", Seq: 10, TS: at.Add(-time.Millisecond), Role: "assistant", Kind: proto.KindToolUse,
 			ToolName: "Bash", ToolUseID: "bash-call", ToolInput: input},
 		{ID: "result#0", Seq: 11, TS: at.Add(2 * time.Minute), Role: "user", Kind: proto.KindToolResult,
 			ToolUseID: "bash-call", IsError: true, Text: "Permission for this command was denied by a built-in Claude Code safety check, not by the user."},
-	}
-}
-
-func TestTerminalPermissionWithoutIDMatchesExactCall(t *testing.T) {
-	at := time.Now()
-	input := json.RawMessage(`{"command":"rm -f /tmp/persona-stale-permission-test/*","description":"Remove synthetic test output"}`)
-	ix := proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", ToolInput: input, CreatedAt: at}
-	for _, tc := range []struct {
-		name  string
-		input json.RawMessage
-		items func() []proto.Item
-		want  bool
-	}{
-		{"built-in denial", input, func() []proto.Item { return terminalPermissionItems(at, input) }, true},
-		{"equivalent JSON", json.RawMessage(`{ "description": "Remove synthetic test output", "command": "rm -f /tmp/persona-stale-permission-test/*" }`),
-			func() []proto.Item { return terminalPermissionItems(at, input) }, true},
-		{"still waiting", input, func() []proto.Item { return terminalPermissionItems(at, input)[:1] }, false},
-		{"different input", input, func() []proto.Item {
-			return terminalPermissionItems(at, json.RawMessage(`{"command":"rm -f /tmp/another-test-directory/*"}`))
-		}, false},
-		{"two candidate calls", input, func() []proto.Item {
-			items := terminalPermissionItems(at, input)
-			return append(items, proto.Item{ID: "call#1", Seq: 9, TS: at.Add(-2 * time.Millisecond), Role: "assistant", Kind: proto.KindToolUse,
-				ToolName: "Bash", ToolUseID: "other-bash-call", ToolInput: input})
-		}, false},
-		{"old call", input, func() []proto.Item {
-			return terminalPermissionItems(at.Add(-time.Minute), input)
-		}, false},
-		{"different tool", input, func() []proto.Item {
-			items := terminalPermissionItems(at, input)
-			items[0].ToolName = "Write"
-			return items
-		}, false},
-		{"unrelated activity without the call", input, func() []proto.Item {
-			return []proto.Item{{ID: "text#0", Seq: 12, TS: at.Add(time.Second), Role: "assistant", Kind: proto.KindText, Text: "Continuing."}}
-		}, false},
-		{"unrelated parallel result", input, func() []proto.Item {
-			items := terminalPermissionItems(at, input)[:1]
-			return append(items, proto.Item{ID: "result#1", Seq: 11, TS: at.Add(time.Minute), Role: "user", Kind: proto.KindToolResult, ToolUseID: "other-call"})
-		}, false},
-		{"activity in the calling message", input, func() []proto.Item {
-			items := terminalPermissionItems(at, input)[:1]
-			return append(items, proto.Item{ID: "text#0", Seq: 11, TS: at.Add(-time.Millisecond), Role: "assistant", Kind: proto.KindText, Text: "Same message."})
-		}, false},
-		{"missing call timestamp", input, func() []proto.Item {
-			items := terminalPermissionItems(at, input)
-			items[0].TS = time.Time{}
-			return items
-		}, false},
-		{"missing input", nil, func() []proto.Item { return terminalPermissionItems(at, input) }, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ix.ToolInput = tc.input
-			if got := planCallFinished(ix, tc.items()); got != tc.want {
-				t.Fatalf("finished = %v, want %v", got, tc.want)
-			}
-		})
 	}
 }
 
@@ -1535,7 +1430,7 @@ func TestPermissionContinuedPastCallClearsCard(t *testing.T) {
 			input := json.RawMessage(`{"command":"rm -f /tmp/persona-stale-permission-test/*"}`)
 			later.TS = at.Add(2 * time.Minute)
 			items := append(terminalPermissionItems(at, input)[:1], later)
-			if !planCallFinished(proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", ToolInput: input, CreatedAt: at}, items) {
+			if !turnread.PlanCallFinished(proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", ToolInput: input, CreatedAt: at}, items) {
 				t.Fatal("later session activity did not finish the obsolete permission call")
 			}
 			ft := planFleet(t, false, func(int) ([]proto.Item, bool, error) { return items, false, nil })
@@ -1682,6 +1577,7 @@ func TestScreenCardIgnoresANumberedAnswer(t *testing.T) {
 `
 	ft, n := newCardFleet(t, false)
 	s := ft.s
+	shortScreenUpgrade(s) // the placeholder's look-again loop joined below polls every 50 ms
 	n.setScreen(noticeUnderNumberedAnswer)
 	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
 	got, _ := waitCards(s, 1, 2*time.Second)
@@ -1700,50 +1596,47 @@ func TestScreenCardIgnoresANumberedAnswer(t *testing.T) {
 // The same Codex question asked again rings the phone again (#3766): after it was handed back to the computer, and
 // after it was answered at the computer and asked again a while later. A reconnect's relisting stays quiet.
 func TestCodexCardAskedAgainIsAnnounced(t *testing.T) {
-	old := codexAskedAgain
-	codexAskedAgain = 50 * time.Millisecond
-	t.Cleanup(func() { codexAskedAgain = old })
-	ft, _ := newCardFleet(t, false)
-	s := ft.s
-	a := proto.Interaction{ID: "cxa_1", SessionID: "s2", Kind: proto.IxPermission, OutwardWrite: true, Agent: "codex", Summary: "send project update",
-		ExpiresAt: time.Now().Add(time.Hour)}
-	listCodex(s, a)
-	if got := ft.pushesOf(assistantwire.NotifyInput, 1, time.Second); len(got) != 1 {
-		t.Fatalf("first: pushed %d times", len(got))
-	}
+	synctest.Test(t, func(t *testing.T) { // the waits (codexAskedAgain as in the product) pass on the bubble's clock
+		ft, _ := bubbleCardFleet(t)
+		s := ft.s
+		a := proto.Interaction{ID: "cxa_1", SessionID: "s2", Kind: proto.IxPermission, OutwardWrite: true, Agent: "codex", Summary: "send project update",
+			ExpiresAt: time.Now().Add(time.Hour)}
+		listCodex(s, a)
+		if got := ft.pushesOf(assistantwire.NotifyInput, 1, time.Second); len(got) != 1 {
+			t.Fatalf("first: pushed %d times", len(got))
+		}
 
-	// Handed back to the computer, then asked again: a push.
-	if err := s.resolve("cxa_1", proto.Resolution{Dismiss: true}); err != nil {
-		t.Fatal(err)
-	}
-	listCodex(s)
-	listCodex(s, a)
-	if got := ft.pushesOf(assistantwire.NotifyInput, 2, time.Second); len(got) != 2 {
-		t.Fatalf("after the hand-back: pushed %d times", len(got))
-	}
+		// Handed back to the computer, then asked again: a push.
+		if err := s.resolve("cxa_1", proto.Resolution{Dismiss: true}); err != nil {
+			t.Fatal(err)
+		}
+		listCodex(s)
+		listCodex(s, a)
+		if got := ft.pushesOf(assistantwire.NotifyInput, 2, time.Second); len(got) != 2 {
+			t.Fatalf("after the hand-back: pushed %d times", len(got))
+		}
 
-	// Gone from the list for a moment (a failed read, a reconnect): listed again quietly.
-	listCodex(s)
-	listCodex(s, a)
-	if got := ft.pushesOf(assistantwire.NotifyInput, 3, 200*time.Millisecond); len(got) != 2 {
-		t.Fatalf("a quick relisting pushed: %d", len(got))
-	}
+		// Gone from the list for a moment (a failed read, a reconnect): listed again quietly.
+		listCodex(s)
+		listCodex(s, a)
+		if got := ft.pushesOf(assistantwire.NotifyInput, 3, 200*time.Millisecond); len(got) != 2 {
+			t.Fatalf("a quick relisting pushed: %d", len(got))
+		}
 
-	// Answered at the computer, asked again a while later: a push.
-	listCodex(s)
-	time.Sleep(2 * codexAskedAgain)
-	listCodex(s, a)
-	if got := ft.pushesOf(assistantwire.NotifyInput, 3, time.Second); len(got) != 3 {
-		t.Fatalf("asked again later: pushed %d times", len(got))
-	}
+		// Answered at the computer, asked again a while later: a push.
+		listCodex(s)
+		time.Sleep(2 * codexAskedAgain) // sleep-ok: on the bubble's clock, past codexAskedAgain
+		listCodex(s, a)
+		if got := ft.pushesOf(assistantwire.NotifyInput, 3, time.Second); len(got) != 3 {
+			t.Fatalf("asked again later: pushed %d times", len(got))
+		}
+	})
 }
 
 // A Codex approval answered from the phone and asked again later rings again (#4105); listed again at once (the
 // screen lagging the answer) it stays quiet.
 func TestCodexCardAnsweredOnThePhoneAskedAgainIsAnnounced(t *testing.T) {
-	old := codexAskedAgain
-	codexAskedAgain = 50 * time.Millisecond
-	t.Cleanup(func() { codexAskedAgain = old })
+	shorten(t, &codexAskedAgain, 50*time.Millisecond)
 	ft, _ := newCardFleet(t, false)
 	s := ft.s
 	a := proto.Interaction{ID: "cxa_1", SessionID: "s2", Kind: proto.IxPermission, OutwardWrite: true, Agent: "codex", Summary: "send project update",
@@ -1768,28 +1661,30 @@ func TestCodexCardAnsweredOnThePhoneAskedAgainIsAnnounced(t *testing.T) {
 // it saw the dialog leave the screen. A question card answered and listed again at once (its rollout lagging the
 // answer) stays quiet for codexAskedAgain.
 func TestCodexApprovalAskedAgainAtOnceIsAnnounced(t *testing.T) {
-	ft, _ := newCardFleet(t, false)
-	s := ft.s
-	a := proto.Interaction{ID: "cxa_1", SessionID: "s2", Kind: proto.IxPermission, OutwardWrite: true, Agent: "codex", Summary: "send project update",
-		ExpiresAt: time.Now().Add(time.Hour)}
-	q := proto.Interaction{ID: "cxq_1", SessionID: "s3", Kind: proto.IxQuestion, Agent: "codex", ExpiresAt: time.Now().Add(time.Hour),
-		Questions: []proto.Question{{Question: "Which?", Options: []proto.QuestionOption{{Label: "A"}}}}}
-	yes := true
-	listCodex(s, a, q)
-	if got := ft.pushesOf(assistantwire.NotifyInput, 2, time.Second); len(got) != 2 {
-		t.Fatalf("first: pushed %d times", len(got))
-	}
-	if err := s.resolve("cxa_1", proto.Resolution{Allow: &yes}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.resolve("cxq_1", proto.Resolution{Answers: map[string]string{"Which?": "A"}}); err != nil {
-		t.Fatal(err)
-	}
-	listCodex(s, a, q) // within a second: the approval asked again, the question's rollout lagging
-	got := ft.pushesOf(assistantwire.NotifyInput, 4, 300*time.Millisecond)
-	if len(got) != 3 {
-		t.Fatalf("pushed %d times, want the approval again and not the question", len(got))
-	}
+	synctest.Test(t, func(t *testing.T) { // the wait passes on the bubble's clock, once all else in it is idle
+		ft, _ := bubbleCardFleet(t)
+		s := ft.s
+		a := proto.Interaction{ID: "cxa_1", SessionID: "s2", Kind: proto.IxPermission, OutwardWrite: true, Agent: "codex", Summary: "send project update",
+			ExpiresAt: time.Now().Add(time.Hour)}
+		q := proto.Interaction{ID: "cxq_1", SessionID: "s3", Kind: proto.IxQuestion, Agent: "codex", ExpiresAt: time.Now().Add(time.Hour),
+			Questions: []proto.Question{{Question: "Which?", Options: []proto.QuestionOption{{Label: "A"}}}}}
+		yes := true
+		listCodex(s, a, q)
+		if got := ft.pushesOf(assistantwire.NotifyInput, 2, time.Second); len(got) != 2 {
+			t.Fatalf("first: pushed %d times", len(got))
+		}
+		if err := s.resolve("cxa_1", proto.Resolution{Allow: &yes}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.resolve("cxq_1", proto.Resolution{Answers: map[string]string{"Which?": "A"}}); err != nil {
+			t.Fatal(err)
+		}
+		listCodex(s, a, q) // within a second: the approval asked again, the question's rollout lagging
+		got := ft.pushesOf(assistantwire.NotifyInput, 4, 300*time.Millisecond)
+		if len(got) != 3 {
+			t.Fatalf("pushed %d times, want the approval again and not the question", len(got))
+		}
+	})
 }
 
 // codexEnded is pruned on its own, also for an id codexAnnounced no longer holds.
@@ -1809,21 +1704,21 @@ func TestCodexEndedPrunedOnItsOwn(t *testing.T) {
 	}
 }
 
-// shortScreenUpgrade has s's screen cards made without a dialog look again every 50 ms for a second
-// (upgradeScreenCard). Call it before s gets a session list: each loop reads it as it starts.
-func shortScreenUpgrade(s *Service) {
-	s.fleet.upgradeEvery, s.fleet.upgradeFor = 50*time.Millisecond, time.Second
-}
-
-// shortScreenQuiet makes screenAnsweredQuiet short for a test, and waits its look after the quiet time out before the
-// test ends, so it does not run into the next one.
-func shortScreenQuiet(t *testing.T, d time.Duration) {
-	old := screenAnsweredQuiet
-	screenAnsweredQuiet = d
+// bubbleCardFleet is newCardFleet(t, false) for a test in a synctest bubble, on the product's timing. A bubble's
+// goroutines must end with its test, a failed one's too (else synctest aborts the whole test binary): when it ends, the
+// looks after an answer (recheckScreen, the quiet time's) and at a card without a dialog (upgradeScreenCard) run out on
+// the bubble's clock, then the fleet queue (inOrder) ends.
+func bubbleCardFleet(t *testing.T) (*fleetTest, *cardNode) {
+	ft, n := newCardFleet(t, false)
 	t.Cleanup(func() {
-		time.Sleep(d + 200*time.Millisecond)
-		screenAnsweredQuiet = old
+		time.Sleep(screenAnsweredQuiet + screenRecheckFor) // sleep-ok: on the bubble's clock: a retry and the looks again run out
+		ft.s.fleet.upgrades.Wait()
+		synctest.Wait()
+		q := &ft.s.fleet.q
+		q.once.Do(func() { q.ch = make(chan func()) }) // never started: none may start now
+		close(q.ch)
 	})
+	return ft, n
 }
 
 // onlyCard is the one pending card's id.
@@ -1848,31 +1743,32 @@ func TestScreenCardJustAnsweredIsNotAskedAgain(t *testing.T) {
 		{"no dialog read", "  Waiting for something\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			shortScreenQuiet(t, time.Second)
-			ft, n := newCardFleet(t, false)
-			s := ft.s
-			if c.screen != pickModel {
-				s.fleet.upgradeEvery, s.fleet.upgradeFor = 20*time.Millisecond, 600*time.Millisecond
-			}
-			n.setScreen(c.screen)
-			blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-			id := onlyCard(t, s)
-			if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, time.Second); len(pushes) != 1 {
-				t.Fatalf("first: pushed %d times", len(pushes))
-			}
-			if err := s.resolve(id, proto.Resolution{Keys: []string{"enter"}, Option: map[bool]string{true: "1"}[c.screen == pickModel]}); err != nil {
-				t.Fatal(err)
-			}
-			time.Sleep(400 * time.Millisecond)                                // past the first looks again (recheckScreen)
-			blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"}) // still blocked, the same screen
-			if got, _ := waitCards(s, 1, 300*time.Millisecond); len(got) != 0 {
-				t.Fatalf("the answered dialog got a card again: %v", got)
-			}
-			if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, 100*time.Millisecond); len(pushes) != 1 {
-				t.Fatalf("the answered dialog was pushed again: %d pushes", len(pushes))
-			}
-			n.setScreen("  ⏺ Thinking…\n") // the answer took
-			ft.sessions("mac", proto.Session{SessionID: "s1", Agent: "claude", Status: proto.StatusWorking})
+			synctest.Test(t, func(t *testing.T) { // the windows, the quiet time and the waits pass on the bubble's clock
+				ft, n := bubbleCardFleet(t)
+				s := ft.s
+				if c.screen != pickModel {
+					s.fleet.upgradeEvery, s.fleet.upgradeFor = 20*time.Millisecond, 600*time.Millisecond
+				}
+				n.setScreen(c.screen)
+				blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+				id := onlyCard(t, s)
+				if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, time.Second); len(pushes) != 1 {
+					t.Fatalf("first: pushed %d times", len(pushes))
+				}
+				if err := s.resolve(id, proto.Resolution{Keys: []string{"enter"}, Option: map[bool]string{true: "1"}[c.screen == pickModel]}); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(400 * time.Millisecond)                                // sleep-ok: on the bubble's clock, past the first looks again (recheckScreen)
+				blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"}) // still blocked, the same screen
+				if got, _ := waitCards(s, 1, 300*time.Millisecond); len(got) != 0 {
+					t.Fatalf("the answered dialog got a card again: %v", got)
+				}
+				if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, 100*time.Millisecond); len(pushes) != 1 {
+					t.Fatalf("the answered dialog was pushed again: %d pushes", len(pushes))
+				}
+				n.setScreen("  ⏺ Thinking…\n") // the answer took
+				ft.sessions("mac", proto.Session{SessionID: "s1", Agent: "claude", Status: proto.StatusWorking})
+			})
 		})
 	}
 }
@@ -1881,186 +1777,202 @@ func TestScreenCardJustAnsweredIsNotAskedAgain(t *testing.T) {
 // the node keeps listing the agent blocked. The same dialog gets no new card and no second push, however long it
 // stays; once the agent moves on, the next dialog is asked as usual (#4867).
 func TestScreenCardHandedBackIsNotAskedAgain(t *testing.T) {
-	shortScreenQuiet(t, 200*time.Millisecond)
-	ft, n := newCardFleet(t, false)
-	s := ft.s
-	n.setScreen(pickModel)
-	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	id := onlyCard(t, s)
-	if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, time.Second); len(pushes) != 1 {
-		t.Fatalf("first: pushed %d times", len(pushes))
-	}
-	if err := s.resolve(id, proto.Resolution{Dismiss: true}); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 { // still blocked on the same dialog, past the answered quiet time too
-		time.Sleep(300 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) { // the quiet time and the waits pass on the bubble's clock
+		ft, n := bubbleCardFleet(t)
+		s := ft.s
+		n.setScreen(pickModel)
 		blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-		if got, _ := waitCards(s, 1, 300*time.Millisecond); len(got) != 0 {
-			t.Fatalf("the dialog handed back got a card again: %v", got)
+		id := onlyCard(t, s)
+		if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, time.Second); len(pushes) != 1 {
+			t.Fatalf("first: pushed %d times", len(pushes))
 		}
-	}
-	if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, 100*time.Millisecond); len(pushes) != 1 {
-		t.Fatalf("the dialog handed back was pushed again: %d pushes", len(pushes))
-	}
-	n.setScreen("  ⏺ Thinking…\n") // handled at the computer: the agent works again
-	ft.sessions("mac", proto.Session{SessionID: "s1", Agent: "claude", Status: proto.StatusWorking})
-	n.setScreen(pickModel) // and later asks the same thing: a new question
-	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	if got := onlyCard(t, s); got != id {
-		t.Fatalf("the next ask is card %q, want %q", got, id)
-	}
+		if err := s.resolve(id, proto.Resolution{Dismiss: true}); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 { // still blocked on the same dialog, past the answered quiet time too
+			time.Sleep(screenAnsweredQuiet + 100*time.Millisecond) // sleep-ok: on the bubble's clock, past the quiet time
+			blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+			if got, _ := waitCards(s, 1, 300*time.Millisecond); len(got) != 0 {
+				t.Fatalf("the dialog handed back got a card again: %v", got)
+			}
+		}
+		if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, 100*time.Millisecond); len(pushes) != 1 {
+			t.Fatalf("the dialog handed back was pushed again: %d pushes", len(pushes))
+		}
+		n.setScreen("  ⏺ Thinking…\n") // handled at the computer: the agent works again
+		ft.sessions("mac", proto.Session{SessionID: "s1", Agent: "claude", Status: proto.StatusWorking})
+		n.setScreen(pickModel) // and later asks the same thing: a new question
+		blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+		if got := onlyCard(t, s); got != id {
+			t.Fatalf("the next ask is card %q, want %q", got, id)
+		}
+	})
 }
 
 // A card handed back before its dialog could be read is that dialog once it is drawn; a dialog handed back and then
 // a screen with something else on it (no dialog read) is another question, asked (#4867).
 func TestScreenCardHandedBackHalfDrawn(t *testing.T) {
 	t.Run("handed back before the dialog was drawn", func(t *testing.T) {
-		shortScreenQuiet(t, 200*time.Millisecond)
-		ft, n := newCardFleet(t, false)
-		s := ft.s
-		n.setScreen("  Waiting for something\n")
-		blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-		if err := s.resolve(onlyCard(t, s), proto.Resolution{Dismiss: true}); err != nil {
-			t.Fatal(err)
-		}
-		n.setScreen(pickModel)
-		for range 2 {
+		synctest.Test(t, func(t *testing.T) { // the waits pass on the bubble's clock
+			ft, n := bubbleCardFleet(t)
+			s := ft.s
+			n.setScreen("  Waiting for something\n")
 			blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-			if got, _ := waitCards(s, 1, 400*time.Millisecond); len(got) != 0 {
-				t.Fatalf("the dialog handed back half drawn got a card: %v", got)
+			if err := s.resolve(onlyCard(t, s), proto.Resolution{Dismiss: true}); err != nil {
+				t.Fatal(err)
 			}
-		}
+			n.setScreen(pickModel)
+			for range 2 {
+				blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+				if got, _ := waitCards(s, 1, 2*screenAnsweredQuiet); len(got) != 0 {
+					t.Fatalf("the dialog handed back half drawn got a card: %v", got)
+				}
+			}
+		})
 	})
 	t.Run("something else after the dialog handed back", func(t *testing.T) {
-		shortScreenQuiet(t, 200*time.Millisecond)
-		ft, n := newCardFleet(t, false)
-		s := ft.s
-		n.setScreen(pickModel)
-		blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-		first := onlyCard(t, s)
-		if err := s.resolve(first, proto.Resolution{Dismiss: true}); err != nil {
-			t.Fatal(err)
-		}
-		n.setScreen("  Waiting for something\n")
-		blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-		if got := onlyCard(t, s); got == first {
-			t.Fatalf("the next question is the card handed back: %q", got)
-		}
+		synctest.Test(t, func(t *testing.T) { // the waits pass on the bubble's clock
+			ft, n := bubbleCardFleet(t)
+			s := ft.s
+			n.setScreen(pickModel)
+			blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+			first := onlyCard(t, s)
+			if err := s.resolve(first, proto.Resolution{Dismiss: true}); err != nil {
+				t.Fatal(err)
+			}
+			n.setScreen("  Waiting for something\n")
+			blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+			if got := onlyCard(t, s); got == first {
+				t.Fatalf("the next question is the card handed back: %q", got)
+			}
+		})
 	})
 }
 
 // The answer did not take: the same dialog still there once the quiet time is over is asked again, once.
 func TestScreenCardAnswerThatDidNotTakeIsAskedAgain(t *testing.T) {
-	shortScreenQuiet(t, 600*time.Millisecond)
-	ft, n := newCardFleet(t, false)
-	s := ft.s
-	n.setScreen(pickModel)
-	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	id := onlyCard(t, s)
-	if err := s.resolve(id, proto.Resolution{Option: "1"}); err != nil {
-		t.Fatal(err)
-	}
-	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	if got, _ := waitCards(s, 1, 200*time.Millisecond); len(got) != 0 {
-		t.Fatalf("a card before the quiet time is over: %v", got)
-	}
-	if got, _ := waitCards(s, 1, 2*time.Second); got[id] == "" {
-		t.Fatalf("the dialog still on screen got no card: %v", got)
-	}
-	if pushes := ft.pushesOf(assistantwire.NotifyInput, 3, 300*time.Millisecond); len(pushes) != 2 {
-		t.Fatalf("pushed %d times, want 2", len(pushes))
-	}
+	synctest.Test(t, func(t *testing.T) { // the quiet time and the waits pass on the bubble's clock
+		ft, n := bubbleCardFleet(t)
+		s := ft.s
+		n.setScreen(pickModel)
+		blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+		id := onlyCard(t, s)
+		if err := s.resolve(id, proto.Resolution{Option: "1"}); err != nil {
+			t.Fatal(err)
+		}
+		blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+		if got, _ := waitCards(s, 1, screenAnsweredQuiet/3); len(got) != 0 {
+			t.Fatalf("a card before the quiet time is over: %v", got)
+		}
+		if got, _ := waitCards(s, 1, screenAnsweredQuiet+time.Second); got[id] == "" {
+			t.Fatalf("the dialog still on screen got no card: %v", got)
+		}
+		if pushes := ft.pushesOf(assistantwire.NotifyInput, 3, 300*time.Millisecond); len(pushes) != 2 {
+			t.Fatalf("pushed %d times, want 2", len(pushes))
+		}
+	})
 }
 
 // The agent worked between two prompts that read the same: the second one is a new question, asked at once.
 func TestScreenCardSameDialogAfterWorkingIsAsked(t *testing.T) {
-	shortScreenQuiet(t, time.Second)
-	ft, n := newCardFleet(t, false)
-	s := ft.s
-	n.setScreen(pickModel)
-	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	id := onlyCard(t, s)
-	if err := s.resolve(id, proto.Resolution{Option: "1"}); err != nil {
-		t.Fatal(err)
-	}
-	ft.sessions("mac", proto.Session{SessionID: "s1", Agent: "claude", Status: proto.StatusWorking})
-	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	if got, took := waitCards(s, 1, 2*time.Second); got[id] == "" || took > 500*time.Millisecond {
-		t.Fatalf("the prompt asked again: %v after %v", got, took)
-	}
-	if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, time.Second); len(pushes) != 2 {
-		t.Fatalf("pushed %d times, want 2", len(pushes))
-	}
+	synctest.Test(t, func(t *testing.T) { // the looks again pass on the bubble's clock
+		ft, n := bubbleCardFleet(t)
+		s := ft.s
+		n.setScreen(pickModel)
+		blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+		id := onlyCard(t, s)
+		if err := s.resolve(id, proto.Resolution{Option: "1"}); err != nil {
+			t.Fatal(err)
+		}
+		ft.sessions("mac", proto.Session{SessionID: "s1", Agent: "claude", Status: proto.StatusWorking})
+		blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+		if got, took := waitCards(s, 1, 2*time.Second); got[id] == "" || took > 500*time.Millisecond {
+			t.Fatalf("the prompt asked again: %v after %v", got, took)
+		}
+		if pushes := ft.pushesOf(assistantwire.NotifyInput, 2, time.Second); len(pushes) != 2 {
+			t.Fatalf("pushed %d times, want 2", len(pushes))
+		}
+	})
 }
 
 // An answer the node refuses with prompt_changed ends the card too: the same approval asked again later rings.
 func TestCodexCardPromptChangedAskedAgainIsAnnounced(t *testing.T) {
-	old := codexAskedAgain
-	codexAskedAgain = 50 * time.Millisecond
-	t.Cleanup(func() { codexAskedAgain = old })
-	ft, n := newCardFleet(t, false)
-	s := ft.s
-	a := proto.Interaction{ID: "cxa_1", SessionID: "s2", Kind: proto.IxPermission, OutwardWrite: true, Agent: "codex", Summary: "send project update",
-		ExpiresAt: time.Now().Add(time.Hour)}
-	listCodex(s, a)
-	if got := ft.pushesOf(assistantwire.NotifyInput, 1, time.Second); len(got) != 1 {
-		t.Fatalf("first: pushed %d times", len(got))
-	}
-	n.mu.Lock()
-	n.err = &rpc.Error{Code: screen.PromptChanged, Message: "gone"}
-	n.mu.Unlock()
-	yes := true
-	_ = s.resolve("cxa_1", proto.Resolution{Allow: &yes})
-	if len(pendingIDs(s)) != 0 {
-		t.Fatalf("still pending after prompt_changed: %v", pendingIDs(s))
-	}
-	n.mu.Lock()
-	n.err = nil
-	n.mu.Unlock()
-	listCodex(s, a) // listed again at once (the screen lagging): quiet
-	if got := ft.pushesOf(assistantwire.NotifyInput, 2, 200*time.Millisecond); len(got) != 1 {
-		t.Fatalf("listed again at once after prompt_changed: pushed %d times", len(got))
-	}
-	n.mu.Lock()
-	n.err = &rpc.Error{Code: screen.PromptChanged, Message: "gone"}
-	n.mu.Unlock()
-	_ = s.resolve("cxa_1", proto.Resolution{Allow: &yes})
-	n.mu.Lock()
-	n.err = nil
-	n.mu.Unlock()
-	listCodex(s)
-	time.Sleep(2 * codexAskedAgain)
-	listCodex(s, a)
-	if got := ft.pushesOf(assistantwire.NotifyInput, 2, time.Second); len(got) != 2 {
-		t.Fatalf("asked again after prompt_changed: pushed %d times", len(got))
-	}
+	synctest.Test(t, func(t *testing.T) { // the waits (codexAskedAgain as in the product) pass on the bubble's clock
+		ft, n := bubbleCardFleet(t)
+		s := ft.s
+		a := proto.Interaction{ID: "cxa_1", SessionID: "s2", Kind: proto.IxPermission, OutwardWrite: true, Agent: "codex", Summary: "send project update",
+			ExpiresAt: time.Now().Add(time.Hour)}
+		listCodex(s, a)
+		if got := ft.pushesOf(assistantwire.NotifyInput, 1, time.Second); len(got) != 1 {
+			t.Fatalf("first: pushed %d times", len(got))
+		}
+		n.mu.Lock()
+		n.err = &rpc.Error{Code: screen.PromptChanged, Message: "gone"}
+		n.mu.Unlock()
+		yes := true
+		_ = s.resolve("cxa_1", proto.Resolution{Allow: &yes})
+		if len(pendingIDs(s)) != 0 {
+			t.Fatalf("still pending after prompt_changed: %v", pendingIDs(s))
+		}
+		n.mu.Lock()
+		n.err = nil
+		n.mu.Unlock()
+		listCodex(s, a) // listed again at once (the screen lagging): quiet
+		if got := ft.pushesOf(assistantwire.NotifyInput, 2, 200*time.Millisecond); len(got) != 1 {
+			t.Fatalf("listed again at once after prompt_changed: pushed %d times", len(got))
+		}
+		n.mu.Lock()
+		n.err = &rpc.Error{Code: screen.PromptChanged, Message: "gone"}
+		n.mu.Unlock()
+		_ = s.resolve("cxa_1", proto.Resolution{Allow: &yes})
+		n.mu.Lock()
+		n.err = nil
+		n.mu.Unlock()
+		listCodex(s)
+		time.Sleep(2 * codexAskedAgain) // sleep-ok: on the bubble's clock, past codexAskedAgain
+		listCodex(s, a)
+		if got := ft.pushesOf(assistantwire.NotifyInput, 2, time.Second); len(got) != 2 {
+			t.Fatalf("asked again after prompt_changed: pushed %d times", len(got))
+		}
+	})
 }
 
 // Claude Code's Bypass Permissions confirmation on a fresh pane (blank rows under it down to the bottom) is a card
 // with its two choices, answered with the keys that pick each, and nothing is pressed until the user picks one.
 // Before, no dialog was read off that screen, so the card offered nothing to choose.
 func TestScreenCardOffersTheBypassConfirmationsChoices(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "screen", "testdata", "claude-2.1.322-bypass-confirm-160.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ft, n := newCardFleet(t, false)
-	n.setScreen(string(b))
-	blockSession(ft, proto.Session{SessionID: "s1"})
-	if got, _ := waitCards(ft.s, 1, 5*time.Second); len(got) != 1 {
-		t.Fatalf("cards %v", got)
-	}
-	ix := ft.s.pendingInteractions()[0]
-	if ix.Kind != proto.IxScreen || ix.Dialog == nil || len(ix.Dialog.Options) != 2 ||
-		ix.Dialog.Options[0].Label != "No, exit" || ix.Dialog.Options[1].Label != "Yes, I accept" {
-		t.Fatalf("card %+v dialog %+v", ix, ix.Dialog)
-	}
-	p, err := screenAnswer("s1", ix.Dialog, proto.Resolution{Option: ix.Dialog.Options[1].Key})
-	if err != nil || !slices.Equal(p["keys"].([]string), []string{"down", "enter"}) {
-		t.Fatalf("answer %v %v", p, err)
-	}
-	if !strings.HasPrefix(ix.ID, "scr_mac_s1_") || ix.Dialog.Rev == "" {
-		t.Errorf("id %s rev %q", ix.ID, ix.Dialog.Rev)
+	for _, tc := range []struct {
+		file, agent  string
+		labels, keys []string
+	}{
+		{"claude-2.1.322-bypass-confirm-160.txt", "claude", []string{"No, exit", "Yes, I accept"}, []string{"down", "enter"}},
+		{"codex-0.175-rate-limit-picker.txt", "codex", []string{"Switch to example-mini", "Keep current model", "Keep current model (never show again)"}, []string{"2"}},
+	} {
+		b, err := os.ReadFile(filepath.Join("..", "screen", "testdata", tc.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ft, n := newCardFleet(t, false)
+		n.setScreen(string(b))
+		blockSession(ft, proto.Session{SessionID: "s1", Agent: tc.agent})
+		if got, _ := waitCards(ft.s, 1, 5*time.Second); len(got) != 1 {
+			t.Fatalf("cards %v", got)
+		}
+		ix := ft.s.pendingInteractions()[0]
+		if ix.Kind != proto.IxScreen || ix.Dialog == nil || len(ix.Dialog.Options) != len(tc.labels) {
+			t.Fatalf("card %+v", ix)
+		}
+		for i, label := range tc.labels {
+			if ix.Dialog.Options[i].Label != label {
+				t.Fatalf("option %+v", ix.Dialog.Options[i])
+			}
+		}
+		p, err := screencard.Answer("s1", ix.Dialog, proto.Resolution{Option: ix.Dialog.Options[1].Key})
+		if err != nil || !slices.Equal(p["keys"].([]string), tc.keys) {
+			t.Fatalf("answer %v %v", p, err)
+		}
+		if !strings.HasPrefix(ix.ID, "scr_mac_s1_") || ix.Dialog.Rev == "" || ix.DecisionClass != proto.DecisionInPerson {
+			t.Errorf("card %+v", ix)
+		}
 	}
 }

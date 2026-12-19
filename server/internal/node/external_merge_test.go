@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -196,7 +195,8 @@ func TestExternalMergeRPCRejectsUnsupportedRuntimeBeforeFallback(t *testing.T) {
 			t.Run(method+"/"+runtime, func(t *testing.T) {
 				f, launcher, execution, _ := externalAssistantFixture(t, false)
 				id := execution.External.SessionID
-				f.n.state.put(id, sessionState{Launcher: launcher, Cwd: identity.AssistantDir(f.n.home), IsMain: true})
+				// Since #22244 session.send resumes only a conversation in a directory the node owns.
+				f.n.state.put(id, sessionState{Launcher: launcher, Cwd: ownAssistantDir(t, f.n), IsMain: true})
 				execution.Runtime = runtime
 				params := externalMergeParams(launcher, execution, "must not be delivered")
 				delete(params, "launcher") // infer the external launcher from the conversation before runtime normalization
@@ -431,7 +431,7 @@ func TestExternalMergeCatalogRevisionKeepsActualProcess(t *testing.T) {
 	p := externalMergeStart(t, f, launcher, cwd, execution)
 	state, _ := f.n.state.get(id)
 	keeper := newAssistantKeeper()
-	f.n.keeper = keeper
+	f.n.keeperState = keeper
 	f.n.handOverAssistants()
 	f.n.external.Close()
 	t.Cleanup(keeper.stopAll)
@@ -441,7 +441,7 @@ func TestExternalMergeCatalogRevisionKeepsActualProcess(t *testing.T) {
 	update(binding.Revision)
 
 	next := codexTestNode(t)
-	next.home, next.dir, next.bin, next.keeper = f.n.home, f.n.dir, f.n.bin, keeper
+	next.home, next.dir, next.bin, next.keeperState = f.n.home, f.n.dir, f.n.bin, keeper
 	next.state.put(id, state)
 	g := &cliFixture{n: next, fh: withFakeHub(t, next), dir: f.dir}
 	externalMergeModelReply(g, launcher, execution)

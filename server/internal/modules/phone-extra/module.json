@@ -4,5 +4,9 @@
   "api": 1,
   "origin": "builtin",
   "title": "iPhone control",
+  "categories": ["devices_infra"],
+  "tier": "featured",
+  "host_target": {"kind": "extension", "id": "iphone"},
+  "hot_reload": false,
   "feature": "module.phone-extra"
 }

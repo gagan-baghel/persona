@@ -20,31 +20,6 @@ private nonisolated struct MainThreadSample: Sendable {
     let failure: String?
 }
 
-private nonisolated struct MainThreadFrame {
-    var next: UInt64 = 0
-    var returnAddress: UInt64 = 0
-}
-
-private nonisolated func perfStripPointer(_ value: UInt64) -> UInt64 {
-    #if arch(arm64)
-    // MACH_VM_ADDRESS_MASK: remove pointer-authentication bits while preserving every valid user address bit.
-    return value & 0x00007FFFFFFFFFFF
-    #else
-    return value
-    #endif
-}
-
-private nonisolated func perfReadFrame(_ address: UInt64) -> MainThreadFrame? {
-    var frame = MainThreadFrame()
-    var out = vm_size_t()
-    let result = withUnsafeMutablePointer(to: &frame) {
-        vm_read_overwrite(mach_task_self_, vm_address_t(address), vm_size_t(MemoryLayout<MainThreadFrame>.size),
-                          vm_address_t(UInt(bitPattern: $0)), &out)
-    }
-    guard result == KERN_SUCCESS, Int(out) == MemoryLayout<MainThreadFrame>.size else { return nil }
-    return frame
-}
-
 /// Reports main-thread blocks in DEBUG and PERF_SIGNPOST builds. A background thread pings the main run loop; after the
 /// threshold it suspends the main Mach thread, copies its registers and frame-pointer chain, resumes it, and only then
 /// symbolicates the addresses. No unwinder, allocator or symbol-lookup code runs inside a signal handler.
@@ -195,7 +170,7 @@ nonisolated final class MainThreadWatchdog: @unchecked Sendable {
             return MainThreadSample(addresses: [], failure: "thread_suspend failed (\(suspended))")
         }
         // Nothing in this suspended region allocates: the buffer belongs to the worker and all Mach reads write into it.
-        let captured = captureMainThread(main, buffer: buffer, capacity: capacity)
+        let captured = MainThreadStack.capture(main, buffer: buffer, capacity: capacity)
         _ = thread_resume(main)
         let addresses = Array(UnsafeBufferPointer(start: buffer, count: captured.count))
         let failure: String?
@@ -205,64 +180,6 @@ nonisolated final class MainThreadWatchdog: @unchecked Sendable {
             failure = addresses.isEmpty ? "main-thread backtrace unavailable" : nil
         }
         return MainThreadSample(addresses: addresses, failure: failure)
-    }
-
-    private func captureMainThread(_ main: thread_act_t, buffer: UnsafeMutablePointer<UInt64>, capacity: Int)
-        -> (count: Int, result: kern_return_t) {
-        var pc: UInt64 = 0
-        var lr: UInt64 = 0
-        var fp: UInt64 = 0
-        #if arch(arm64)
-        var state = arm_thread_state64_t()
-        var count = mach_msg_type_number_t(MemoryLayout<arm_thread_state64_t>.size / MemoryLayout<natural_t>.size)
-        let result = withUnsafeMutablePointer(to: &state) {
-            $0.withMemoryRebound(to: natural_t.self, capacity: Int(count)) {
-                thread_get_state(main, ARM_THREAD_STATE64, $0, &count)
-            }
-        }
-        if result == KERN_SUCCESS {
-            pc = perfStripPointer(UInt64(state.__pc))
-            lr = perfStripPointer(UInt64(state.__lr))
-            fp = perfStripPointer(UInt64(state.__fp))
-        }
-        #elseif arch(x86_64)
-        var state = x86_thread_state64_t()
-        var count = mach_msg_type_number_t(MemoryLayout<x86_thread_state64_t>.size / MemoryLayout<natural_t>.size)
-        let result = withUnsafeMutablePointer(to: &state) {
-            $0.withMemoryRebound(to: natural_t.self, capacity: Int(count)) {
-                thread_get_state(main, x86_THREAD_STATE64, $0, &count)
-            }
-        }
-        if result == KERN_SUCCESS {
-            pc = UInt64(state.__rip)
-            fp = UInt64(state.__rbp)
-        }
-        #else
-        let result = KERN_FAILURE
-        #endif
-        guard result == KERN_SUCCESS else { return (0, result) }
-
-        var frames = 0
-        if pc != 0, frames < capacity {
-            buffer[frames] = pc
-            frames += 1
-        }
-        if lr != 0, lr != pc, frames < capacity {
-            buffer[frames] = lr
-            frames += 1
-        }
-        for _ in 0..<64 {
-            guard frames < capacity, fp != 0, fp & 0x7 == 0, let frame = perfReadFrame(fp) else { break }
-            let returnAddress = perfStripPointer(frame.returnAddress)
-            if returnAddress != 0 {
-                buffer[frames] = returnAddress
-                frames += 1
-            }
-            let next = perfStripPointer(frame.next)
-            guard next > fp, next - fp < 16 * 1024 * 1024 else { break }
-            fp = next
-        }
-        return (frames, result)
     }
 
     private func symbolicate(_ addresses: [UInt64]) -> [String] {

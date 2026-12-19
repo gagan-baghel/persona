@@ -24,7 +24,7 @@ vi.mock("../../lib/api", async (orig) => ({
   },
 }));
 
-import { resetInboxForTests } from "../../lib/inbox";
+import { reloadInbox, resetInboxForTests } from "../../lib/inbox";
 import { resetMailForTests } from "../../lib/mail";
 import { refresh, reset } from "../../lib/store";
 import { InboxList } from "./InboxList";
@@ -169,5 +169,33 @@ describe("收件箱列表行（R1）", () => {
     // the row over it hides its own hairline beside a filled row
     expect(rowOf("at").className).toContain("[&:has(+[data-filled])]:after:hidden");
     expect(rowOf("at").hasAttribute("data-filled")).toBe(false);
+  });
+
+  it("draws matching open items as one standard row with a separate item count", async () => {
+    localStorage.setItem("inbox.grouping", "time");
+    await show();
+    const single = rowOf("plain");
+    const singleMarkup = single.outerHTML;
+    const group = { feed_id: "demo-chat", is_group: true };
+    hub.items.push(
+      lark("chat-newest", { lark: group, title: "Choose a kite color", count: 4 }),
+      lark("chat-earlier", { lark: group, updated_at: "2026-04-28T23:59:00Z" }),
+      lark("chat-fyi", { lark: group, tier: "fyi" }),
+      lark("chat-noise", { lark: group, tier: "noise" }),
+    );
+    await act(() => reloadInbox());
+    const flat = rowOf("chat-newest");
+    const link = flat.querySelector(":scope > a")!;
+    expect(flat.closest("section")?.dataset.section).toBe("action");
+    expect(flat.className).toBe(single.className);
+    expect(link.getAttribute("href")).toBe("/inbox/chat-newest");
+    expect(link.textContent?.match(/Choose a kite color/g)).toHaveLength(1);
+    expect(link.querySelector("[data-chat-open-count]")?.getAttribute("aria-label")).toBe("2 条未处理事项");
+    expect(link.querySelector("[data-row-count]")?.getAttribute("title")).toBe("4 条消息");
+    expect(flat.querySelector("[data-item]")).toBeNull();
+    expect(rowOf("chat-earlier")).toBeNull();
+    expect(rowOf("chat-fyi").querySelector("[data-chat-open-count]")).toBeNull();
+    expect(rowOf("plain")).toBe(single);
+    expect(single.outerHTML).toBe(singleMarkup);
   });
 });

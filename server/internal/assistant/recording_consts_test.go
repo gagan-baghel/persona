@@ -110,6 +110,3 @@ func meetingSessionID(recording, part string) string {
 	sum[6], sum[8] = sum[6]&0x0f|0x40, sum[8]&0x3f|0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }
-
-// askMsgID is the client_msg_id the module gives attempt k of ask id in a meeting's room.
-func askMsgID(id string, k int) string { return fmt.Sprintf("ask-%s-%d", id, k) }

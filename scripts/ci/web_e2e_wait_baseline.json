@@ -1,0 +1,22 @@
+{
+ "networkidle": {
+  "scripts/test/admin_assistant_e2e.py": 1,
+  "scripts/test/web_chat_trace_e2e.py": 1,
+  "scripts/test/web_child_sessions_e2e.py": 1,
+  "scripts/test/web_task_jump_e2e.py": 1,
+  "scripts/test/web_team_e2e.py": 4,
+  "scripts/test/web_workflow_cards_e2e.py": 3,
+  "scripts/test/web_workflows_e2e.py": 1,
+  "web/e2e/dashboards-watch.mjs": 2,
+  "web/e2e/dashboards.mjs": 1,
+  "web/e2e/keyboard-overlays.mjs": 2,
+  "web/e2e/overview-cards.mjs": 1,
+  "web/e2e/overview-sections.mjs": 1,
+  "web/e2e/parked-wait-info.mjs": 1,
+  "web/e2e/parked-watch.mjs": 1,
+  "web/e2e/sidebar-groups.mjs": 4,
+  "web/e2e/sidebar-heading-spacing.mjs": 1,
+  "web/e2e/sidebar-icon-colors.mjs": 1,
+  "web/e2e/start-page.mjs": 2
+ }
+}

@@ -75,7 +75,7 @@ func cardProgress(c botCard, kind nudgeKind) nudgeProgress {
 	if kind == deadlineNudge {
 		return c.DeadlineNudge
 	}
-	return nudgeProgress{NudgedAt: c.NudgedAt, SkippedAt: c.SkippedAt, Tries: c.Tries, TriedAt: c.TriedAt}
+	return nudgeProgress{NudgedAt: c.NudgedAt, SkippedAt: c.SkippedAt, Tries: c.Tries, TriedAt: c.TriedAt, MessageID: c.NudgeMessageID}
 }
 
 func setCardProgress(c *botCard, kind nudgeKind, p nudgeProgress) {
@@ -83,7 +83,7 @@ func setCardProgress(c *botCard, kind nudgeKind, p nudgeProgress) {
 		c.DeadlineNudge = p
 		return
 	}
-	c.NudgedAt, c.SkippedAt, c.Tries, c.TriedAt = p.NudgedAt, p.SkippedAt, p.Tries, p.TriedAt
+	c.NudgedAt, c.SkippedAt, c.Tries, c.TriedAt, c.NudgeMessageID = p.NudgedAt, p.SkippedAt, p.Tries, p.TriedAt, p.MessageID
 }
 
 func deadlineNudgeDue(c botCard, now time.Time) bool {
@@ -246,8 +246,26 @@ func (s core) nudgeCard(ctx context.Context, id, owner string, kind nudgeKind) {
 	setCardProgress(&c, kind, p)
 	s.keepBotCardLocked(id, &c) // marked before it is sent: a restart in between loses a nudge, never doubles one
 	b.mu.Unlock()
-	err := s.botNudge(ctx, c, ix, owner, kind)
+	mid, err := s.botNudge(ctx, c, ix, owner, kind)
 	if err == nil {
+		if mid != "" {
+			ended := s.interactionEnded(ix)
+			kept := false
+			b.mu.Lock()
+			if cur, still := b.cards[id]; still && cur.MessageID == c.MessageID && !ended {
+				p := cardProgress(cur, kind)
+				p.MessageID = assistantwire.ChatMessageID(mid)
+				setCardProgress(&cur, kind, p)
+				s.keepBotCardLocked(id, &cur)
+				kept = true
+			}
+			b.mu.Unlock()
+			if !kept {
+				// The interaction ended while the nudge card was in flight: close the newly posted card immediately
+				// so it never stays dangling with active buttons.
+				s.botCardDone(ctx, mid, ix, i18n.T(s.botLang(ctx), "assistant-feishu_cards.handled"))
+			}
+		}
 		s.boardChanged() // its line on the waiting-for-you board says it was nudged
 		return
 	}
@@ -269,16 +287,28 @@ func (s core) nudgeCard(ctx context.Context, id, owner string, kind nudgeKind) {
 }
 
 // botNudge replies under c with the nudge: in a topic group in the topic, @-mentioning the owner, which is what makes
-// it reach them there; in the owner's private chat a plain reply, which notifies by itself.
-func (s core) botNudge(ctx context.Context, c botCard, ix proto.Interaction, owner string, kind nudgeKind) error {
+// it reach them there; in the owner's private chat a plain reply, which notifies by itself. For outbound-write
+// permission approvals, it sends an actionable reminder card carrying safe recipient/preview context, a direct open
+// link, and inline Allow/Deny buttons tied to the same interaction_id (returning the posted card message ID so both
+// cards settle together).
+func (s core) botNudge(ctx context.Context, c botCard, ix proto.Interaction, owner string, kind nudgeKind) (string, error) {
 	text := s.nudgeText(ctx, ix)
 	to := feishuTarget{NoDetour: true} // under the card or nowhere: a card that was withdrawn is not nudged
 	if c.ChatID != "" {
 		to.ChatID, to.InThread = c.ChatID, true
+	}
+	if isOutboundPermissionNudge(ix) {
+		l := s.botLang(ctx)
+		v := s.h.AskView(ctx, ix)
+		sensitive := s.h.AskSensitive(ctx, ix)
+		card := permissionNudgeCard(l, ix, v, owner, c.ChatID != "", sensitive, text)
+		return s.botPostTo(ctx, to, c.MessageID, card, text, nudgeKey(ix.ID, kind))
+	}
+	if c.ChatID != "" {
 		text = feishuMention(owner) + " " + text
 	}
 	p := targetParams(to, map[string]any{"reply_to": c.MessageID, "text": text, "uuid": nudgeKey(ix.ID, kind)})
-	return s.appCall(ctx, FeishuText, p, nil)
+	return "", s.appCall(ctx, FeishuText, p, nil)
 }
 
 // feishuMention is a text message's @ of the user with open id (Feishu's text syntax, which the name inside the tag
@@ -299,15 +329,53 @@ func nudgeKey(id string, kind nudgeKind) string {
 	return "nudge-" + hex.EncodeToString(sum[:12])
 }
 
-// nudgeText is the one line: what the card asks, in the user's language. A permission's is the tool only, never the
-// command or the path it would run on.
+// maxNudgeRunes is the one-line limit of a nudge, including its task/session context.
+const (
+	maxNudgeRunes   = 140
+	nudgeWhereRunes = 32
+)
+
+// fitNudgeLine keeps a nudge on one line and within maxNudgeRunes. clip's ellipsis is one rune, so cutting at one
+// less than the limit leaves room for it. Text already inside the limit is returned unchanged.
+func fitNudgeLine(s string) string {
+	s = oneLine(s)
+	if len([]rune(s)) <= maxNudgeRunes {
+		return s
+	}
+	return clip(s, maxNudgeRunes-1)
+}
+
+// nudgeText is the one line: what the card asks, in the user's language, and which task or session waits when the core
+// knows one. Non-outbound permissions name the tool only, never the command or path it would run on; outbound-write
+// permissions may also carry non-sensitive recipient/chat and short preview context.
 func (s core) nudgeText(ctx context.Context, ix proto.Interaction) string {
 	l := s.botLang(ctx)
+	v := s.h.AskView(ctx, ix)
+	where := askWhere(v, nudgeWhereRunes)
 	what := ""
 	switch ix.Kind {
 	case proto.IxPermission:
 		if ix.ToolName != "" {
-			return i18n.T(l, "assistant-feishu_cards.nudge_permission", i18n.Args{"tool": s.h.IxToolName(ix)})
+			tool := strings.TrimSpace(v.Tool)
+			if tool == "" {
+				tool = s.h.IxToolName(ix)
+			}
+			if isOutboundPermissionNudge(ix) && !s.h.AskSensitive(ctx, ix) {
+				target, preview := outboundNudgeContext(ix)
+				if detail := outboundNudgeDetail(target, preview); detail != "" {
+					if where != "" {
+						return fitNudgeLine(i18n.T(l, "assistant-feishu_cards.nudge_permission_detail_with_where",
+							i18n.Args{"where": where, "tool": tool, "detail": detail}))
+					}
+					return fitNudgeLine(i18n.T(l, "assistant-feishu_cards.nudge_permission_detail",
+						i18n.Args{"tool": tool, "detail": detail}))
+				}
+			}
+			if where != "" {
+				return fitNudgeLine(i18n.T(l, "assistant-feishu_cards.nudge_permission_with_where",
+					i18n.Args{"where": where, "tool": tool}))
+			}
+			return fitNudgeLine(i18n.T(l, "assistant-feishu_cards.nudge_permission", i18n.Args{"tool": tool}))
 		}
 	case proto.IxQuestion:
 		what = firstQuestion(ix)
@@ -322,9 +390,16 @@ func (s core) nudgeText(ctx context.Context, ix proto.Interaction) string {
 	}
 	what = clip(oneLine(firstLine(what)), 100)
 	if what == "" {
-		return i18n.T(l, "assistant-feishu_cards.nudge_bare")
+		if where != "" {
+			return fitNudgeLine(i18n.T(l, "assistant-feishu_cards.nudge_bare_with_where", i18n.Args{"where": where}))
+		}
+		return fitNudgeLine(i18n.T(l, "assistant-feishu_cards.nudge_bare"))
 	}
-	return i18n.T(l, "assistant-feishu_cards.nudge", i18n.Args{"what": what})
+	if where != "" {
+		return fitNudgeLine(i18n.T(l, "assistant-feishu_cards.nudge_with_where",
+			i18n.Args{"where": where, "what": what}))
+	}
+	return fitNudgeLine(i18n.T(l, "assistant-feishu_cards.nudge", i18n.Args{"what": what}))
 }
 
 // cardNudged: the card asking interaction id was nudged under (the waiting-for-you board marks its row).

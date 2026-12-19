@@ -103,7 +103,7 @@ func (s *claudeStandIn) turnCount() int {
 // them (each user record whose content is plain text, Claude Code's own notes left out), in order.
 func (o *orcaIso) typedMessages(t *testing.T) []string {
 	t.Helper()
-	paths, _ := filepath.Glob(filepath.Join(o.home, ".claude", "projects", "*", "*.jsonl"))
+	paths, _ := filepath.Glob(filepath.Join(o.Home, ".claude", "projects", "*", "*.jsonl"))
 	var out []string
 	for _, p := range paths {
 		b, err := os.ReadFile(p)
@@ -154,10 +154,10 @@ func startIsoClaude(t *testing.T, suggestion string) *isoClaude {
 	key := "sk-ant-api03-standin-" + strings.Repeat("0", 40)
 	cfg := map[string]any{"hasCompletedOnboarding": true, "theme": "dark", "numStartups": 3,
 		"customApiKeyResponses": map[string]any{"approved": []string{key[len(key)-20:]}, "rejected": []string{}},
-		"projects":              map[string]any{o.repo: map[string]any{"hasTrustDialogAccepted": true, "hasCompletedProjectOnboarding": true}}}
+		"projects":              map[string]any{o.Repo: map[string]any{"hasTrustDialogAccepted": true, "hasCompletedProjectOnboarding": true}}}
 	b, _ := json.Marshal(cfg)
-	bin := filepath.Join(o.root, "bin")
-	for _, err := range []error{os.WriteFile(filepath.Join(o.home, ".claude.json"), b, 0o600), os.MkdirAll(bin, 0o700),
+	bin := filepath.Join(o.Root, "bin")
+	for _, err := range []error{os.WriteFile(filepath.Join(o.Home, ".claude.json"), b, 0o600), os.MkdirAll(bin, 0o700),
 		os.Symlink(claude, filepath.Join(bin, "claude"))} {
 		if err != nil {
 			t.Fatal(err)
@@ -165,7 +165,7 @@ func startIsoClaude(t *testing.T, suggestion string) *isoClaude {
 	}
 	env := []string{"ANTHROPIC_BASE_URL=" + api.URL, "ANTHROPIC_API_KEY=" + key, "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=1",
 		"DISABLE_AUTOUPDATER=1", "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"}
-	created, err := o.h.CreateSlotEnv(ctx, o.space, o.repo, "iso-claude", env)
+	created, err := o.h.CreateSlotEnv(ctx, o.Space, o.Repo, "iso-claude", env)
 	if err != nil {
 		t.Fatalf("open a terminal: %v", err)
 	}

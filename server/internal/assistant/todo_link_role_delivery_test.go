@@ -1,10 +1,12 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,45 +22,6 @@ const (
 	ownDeliveryPR = "https://github.com/o/r/pull/21"
 	foreignPR     = "https://github.com/o/r/pull/6206"
 )
-
-// linkRoleTask is a supervised, merge-criterion task on a real Postgres store with the merged delivery gate.
-func linkRoleTask(t *testing.T) (*Service, Todo, *fakeForge) {
-	t.Helper()
-	st := repositorystore.New(todoTestDB(t))
-	s, _, todo := newSupervisedServiceOn(t, st)
-	setDeliveryGate(t, s, deliveryGateMerged)
-	forge := &fakeForge{} // nothing is merged or owned by default
-	s.deploy.forge = forge
-	s.deploy.hubBuild = func(context.Context) (string, string, error) { return "dev", "", nil }
-	s.deploy.listPaths = []string{}
-	return s, todo, forge
-}
-
-func linkRoles(t *testing.T, s *Service, todoID string) map[string]string {
-	t.Helper()
-	set, err := s.savedTodoRepositories(context.Background(), todoID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]string{}
-	for _, row := range set.Repositories {
-		for _, l := range row.Links {
-			role := l.Role
-			if role == "" {
-				role = repository.LinkRoleDelivery
-			}
-			got[l.CanonicalURL] = role
-		}
-	}
-	return got
-}
-
-func setTestTodoLinkRole(t *testing.T, s *Service, todoID, u, role string) {
-	t.Helper()
-	if _, err := s.store().(*repositorystore.Store).SetTodoRepositoryLinkRole(t.Context(), todoID, u, role); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func TestAcceptanceRejectsRepositoryLinksChangedDuringVerification(t *testing.T) {
 	for _, edit := range []string{"add delivery", "promote reference"} {
@@ -107,7 +70,7 @@ func TestAcceptanceRejectsRepositoryLinksChangedDuringVerification(t *testing.T)
 }
 
 func TestAcceptanceRejectsPersistedDeliveryChangesDuringVerification(t *testing.T) {
-	for _, change := range []string{"legacy stage", "completion mode"} {
+	for _, change := range []string{"legacy stage", "completion mode", "floor", "floor before user check"} {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
 			s, todo, forge := linkRoleTask(t)
@@ -121,7 +84,10 @@ func TestAcceptanceRejectsPersistedDeliveryChangesDuringVerification(t *testing.
 			var changed bool
 			s.deploy.forge = scopeChangeForge{forge, func() {
 				var err error
-				if change == "legacy stage" {
+				if strings.HasPrefix(change, "floor") {
+					err = st.PutSetting(ctx, settingsKey, Settings{DeliveryGate: new(deliveryGateLive)})
+					changed = err == nil
+				} else if change == "legacy stage" {
 					err = st.PutSetting(ctx, reportStagesKey, map[string]todoStage{todo.ID: {PR: foreignPR, PRs: []string{ownDeliveryPR}}})
 					changed = err == nil
 				} else {
@@ -134,8 +100,15 @@ func TestAcceptanceRejectsPersistedDeliveryChangesDuringVerification(t *testing.
 					t.Fatal(err)
 				}
 			}}
-			if _, err := acceptReview(s, todo.ID, nil); !changed || !errors.Is(err, db.ErrTodoDeliveryChanged) {
+			if _, err := acceptReview(s, todo.ID, map[string]any{"user_check": change == "floor before user check"}); !changed || !errors.Is(err, db.ErrTodoDeliveryChanged) {
 				t.Fatalf("review used stale %s: changed=%t, error=%v", change, changed, err)
+			}
+			if change == "legacy stage" {
+				// The review's delivery evidence is not kept over the stage book the closure checks (#18538).
+				var stages map[string]todoStage
+				if _, err := st.Setting(ctx, reportStagesKey, &stages); err != nil || stages[todo.ID].PR != foreignPR {
+					t.Fatalf("the review wrote over the changed legacy stage: %+v, %v", stages[todo.ID], err)
+				}
 			}
 			if row, err := st.GetTodo(ctx, todo.ID); err != nil || row.DoneAt != nil {
 				t.Fatalf("stale verification closed the task: %+v, %v", row, err)
@@ -154,13 +127,13 @@ func TestUserCheckPassRejectsChangedDeliveryLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	verify := func() {
+	verify := func(key string) {
 		t.Helper()
-		if _, err := acceptReview(s, todo.ID, map[string]any{"user_check": true}); err != nil {
+		if _, err := acceptReview(s, todo.ID, map[string]any{"user_check": true, "delivery_review_key": key}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	verify()
+	verify("")
 	setTestTodoLinkRole(t, s, todo.ID, foreignPR, repository.LinkRoleDelivery)
 	if result, err := s.acceptTry(ctx, todo.ID, ""); result.taken || !errors.Is(err, db.ErrTodoRepositoryRevision) {
 		t.Fatalf("owner Pass used stale delivery evidence: %+v, %v", result, err)
@@ -168,7 +141,7 @@ func TestUserCheckPassRejectsChangedDeliveryLinks(t *testing.T) {
 	if row, err := st.GetTodo(ctx, todo.ID); err != nil || row.DoneAt != nil {
 		t.Fatalf("stale evidence closed the task: %+v, %v", row, err)
 	}
-	verify()
+	verify(pendingDeliveryRecheck(todoNow(s, todo.ID).Supervision).Key)
 	if result, err := s.acceptTry(ctx, todo.ID, ""); err != nil || !result.taken {
 		t.Fatalf("owner Pass after a fresh review: %+v, %v", result, err)
 	}
@@ -212,8 +185,19 @@ func TestReferenceReportPRDoesNotBlockThroughStage(t *testing.T) {
 	if got := todoNow(s, todo.ID).PRURL; got != foreignPR {
 		t.Fatalf("legacy stage PR = %q, want %q", got, foreignPR)
 	}
-	if _, err := acceptReview(s, todo.ID, nil); err != nil {
+	if _, err := s.qualifyDelivery(ctx, todoNow(s, todo.ID)); err != nil {
 		t.Fatalf("a reference PR tracked by the stage blocked acceptance: %v", err)
+	}
+	st := s.store().(*repositorystore.Store)
+	set, err := st.TodoRepositories(ctx, todo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetTodoRepositoryLinks(ctx, todo.ID, set.Repositories[0].RepoID, repository.LinksInput{ExpectedRevision: &set.Revision, Links: []repository.LinkInput{}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := acceptReview(s, todo.ID, nil); err != nil {
+		t.Fatalf("a removed PR re-entered through the old stage: %v", err)
 	}
 	if todoNow(s, todo.ID).DoneAt == nil {
 		t.Fatal("task stayed open although its only reported PR was a reference")
@@ -290,70 +274,6 @@ func TestBoundDeliveryEqualToStagePR(t *testing.T) {
 			}
 			if got := linkRoles(t, s, todo.ID)[ownDeliveryPR]; got != repository.LinkRoleDelivery {
 				t.Fatalf("bound PR has role %q, want delivery", got)
-			}
-		})
-	}
-}
-
-// stageMirrorLink saves the default-role link a stage PR carried before #18206: setTaskStage no longer writes it,
-// but rows saved earlier and a verified report of the same PR still do.
-func stageMirrorLink(t *testing.T, s *Service, todoID, pr string) {
-	t.Helper()
-	if err := s.importTodoRepositoryLinks(t.Context(), todoID, []string{pr}, repositorystore.VerifiedReportSource); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestDeliveryBindingAfterStageMirror(t *testing.T) {
-	s, todo, _ := linkRoleTask(t)
-	ctx := t.Context()
-	s.setTaskStage(ctx, todo.ID, "review", ownDeliveryPR)
-	stageMirrorLink(t, s, todo.ID, ownDeliveryPR)
-	args := fmt.Appendf(nil, `{"id":%q,"urls":[%q]}`, todo.ID, ownDeliveryPR)
-	if _, err := s.toolTodoRepositoryLinksAdd(ctx, "", "", "todo_repository_links_add", args); err != nil {
-		t.Fatal(err)
-	}
-	s.setTaskStage(ctx, todo.ID, "merge", ownDeliveryPR)
-	s.hub.(*fakeHub).setItems(proto.Item{Role: "assistant", Kind: proto.KindText, Text: researchNoPRCloseout})
-	if _, err := acceptReview(s, todo.ID, nil); err == nil || !strings.Contains(err.Error(), "not merged yet") {
-		t.Fatalf("binding a mirrored PR did not hold acceptance: %v", err)
-	}
-	if got := linkRoles(t, s, todo.ID)[ownDeliveryPR]; got != repository.LinkRoleDelivery {
-		t.Fatalf("later stage report lost the bound PR: role=%q", got)
-	}
-}
-
-func TestStageMirrorDeliveryFallback(t *testing.T) {
-	const relatedIssue = "https://github.com/o/r/issues/4"
-	for _, name := range []string{"recorded mirror", "historical link"} {
-		t.Run(name, func(t *testing.T) {
-			s, todo, _ := linkRoleTask(t)
-			ctx := t.Context()
-			s.setTaskStage(ctx, todo.ID, "review", ownDeliveryPR)
-			stageMirrorLink(t, s, todo.ID, ownDeliveryPR)
-			st := s.store().(*repositorystore.Store)
-			if name == "historical link" {
-				var revision int64
-				if err := st.QueryRow(ctx, `UPDATE todo_repository_sets
-					SET repositories = repositories #- '{0,links,0,provenance}'
-					WHERE todo_id = $1 RETURNING revision`, todo.ID).Scan(&revision); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if _, _, err := st.ImportTodoRepositoryLinkDetails(ctx, todo.ID, []repository.LinkInput{
-				{URL: relatedIssue, Role: repository.LinkRoleReference},
-			}, "explicit"); err != nil {
-				t.Fatal(err)
-			}
-			s.hub.(*fakeHub).setItems(proto.Item{Role: "assistant", Kind: proto.KindText, Text: researchNoPRCloseout})
-			if _, err := acceptReview(s, todo.ID, nil); err != nil {
-				t.Fatalf("a stage mirror blocked non-PR closeout: %v", err)
-			}
-			if got := todoNow(s, todo.ID); got.DoneAt == nil || got.PRURL != "" {
-				t.Fatalf("non-PR closeout left stage delivery: done=%v PR=%q", got.DoneAt, got.PRURL)
-			}
-			if roles := linkRoles(t, s, todo.ID); len(roles) != 1 || roles[relatedIssue] != repository.LinkRoleReference {
-				t.Fatalf("non-PR closeout should leave only the reference issue: %v", roles)
 			}
 		})
 	}
@@ -451,6 +371,77 @@ func TestLinkRoleEditRoundTrip(t *testing.T) {
 	setTestTodoLinkRole(t, s, todo.ID, foreignPR, repository.LinkRoleDelivery)
 	if got := linkRoles(t, s, todo.ID)[foreignPR]; got != repository.LinkRoleDelivery {
 		t.Fatalf("role edit did not persist: %q", got)
+	}
+}
+
+type releaseStateForge struct {
+	*fakeForge
+	states map[string]string
+}
+
+func (f releaseStateForge) PRStatus(_ context.Context, repo string, number int) (TodoPRStatus, error) {
+	return TodoPRStatus{State: f.states[repo+"#"+strconv.Itoa(number)]}, nil
+}
+
+func (f releaseStateForge) PRMerge(_ context.Context, repo string, number int) (bool, string, error) {
+	return f.states[repo+"#"+strconv.Itoa(number)] == "merged", mergeSHA, nil
+}
+
+// A closed unmerged redundant follow-up PR is demotable through the real link
+// tool only with a live merged sibling; the demoted task then closes. Open
+// targets and tasks without a merged sibling stay locked down (#34570/#34764).
+func TestSupervisedClosedFollowupPRReleaseEndToEnd(t *testing.T) {
+	const deadPR = "https://github.com/o/r/pull/34764"
+	for _, tc := range []struct {
+		name       string
+		deadState  string
+		mainState  string
+		wantDemote bool
+		wantClose  bool
+	}{
+		{name: "closed with merged main closes", deadState: "closed", mainState: "merged", wantDemote: true, wantClose: true},
+		{name: "open followup stays protected", deadState: "open", mainState: "merged"},
+		{name: "closed without merged sibling stays protected", deadState: "closed", mainState: "open"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, todo, forge := linkRoleTask(t)
+			ctx := t.Context()
+			states := map[string]string{"o/r#21": tc.mainState, "o/r#34764": tc.deadState}
+			s.deploy.forge = releaseStateForge{fakeForge: forge, states: states}
+			forge.merged = true
+			if _, _, err := s.store().(*repositorystore.Store).ImportTodoRepositoryLinkDetails(ctx, todo.ID, []repository.LinkInput{
+				{URL: ownDeliveryPR, Role: repository.LinkRoleDelivery},
+				{URL: deadPR, Role: repository.LinkRoleDelivery},
+			}, "explicit"); err != nil {
+				t.Fatal(err)
+			}
+			args, _ := json.Marshal(map[string]any{"id": todo.ID, "links": []map[string]any{{"url": deadPR, "role": "reference"}}})
+			_, err := s.toolTodoRepositoryLinksAdd(ctx, "", "", "todo_repository_links_add", args)
+			if tc.wantDemote {
+				if err != nil {
+					t.Fatalf("proof-backed demotion refused: %v", err)
+				}
+				if got := linkRoles(t, s, todo.ID)[deadPR]; got != repository.LinkRoleReference {
+					t.Fatalf("dead PR role = %q, want reference", got)
+				}
+				if _, err := acceptReview(s, todo.ID, nil); err != nil {
+					t.Fatalf("task should close after demotion: %v", err)
+				}
+				if todoNow(s, todo.ID).DoneAt == nil {
+					t.Fatal("task stayed open after the redundant link was demoted")
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "only the owner can remove or reclassify") {
+				t.Fatalf("unsafe demotion: %v", err)
+			}
+			if got := linkRoles(t, s, todo.ID)[deadPR]; got != repository.LinkRoleDelivery {
+				t.Fatalf("protected PR role changed to %q", got)
+			}
+			if _, err := acceptReview(s, todo.ID, nil); err == nil {
+				t.Fatal("a protected delivery PR must keep the gate closed")
+			}
+		})
 	}
 }
 

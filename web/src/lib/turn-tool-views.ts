@@ -2,6 +2,7 @@
 // folded history and ToolResult.tool_views on expanded/live steps, deduplicated in turn order and capped per
 // turn. Model runtimes never receive these views (docs/SUPER_RULES.md, rule 2).
 import { readView, type UIView } from "./extension-ui";
+import { readPersonaToolCall } from "./persona-tool-call";
 import { toolDisplayName, type Step } from "./turns";
 import { MAX_TURN_TOOL_VIEWS } from "./turn-tool-view-estimate";
 import type { FoldToolView } from "./types";
@@ -78,7 +79,7 @@ export function turnToolViews(steps: readonly Step[], mid = "", sid = ""): TurnT
     if (step.kind === "tool") {
       const res = step.result;
       if (!res || !Array.isArray(res.tool_views) || !res.tool_views.length) continue;
-      const rawTool = step.use.tool_name || res.tool_name;
+      const rawTool = readPersonaToolCall(step.use).name || res.tool_name;
       for (let i = 0; i < res.tool_views.length && out.length < MAX_TURN_TOOL_VIEWS; i++) {
         pushEntry(toolKeys(res.id, res.tool_use_id ?? step.use.tool_use_id, step.id, i), res.tool_views[i], rawTool);
       }

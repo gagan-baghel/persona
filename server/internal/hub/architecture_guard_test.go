@@ -145,6 +145,7 @@ func relayedHubRoutes() []string {
 		assistantwire.Routes, assistantwire.InboxRoutes, assistantwire.SocketRoutes,
 		devicewire.Routes, devicewire.ShareRoutes, devicewire.MetricsRoutes,
 		devicewire.TransferRoutes, devicewire.UsageRoutes, devicewire.AdminUsageRoutes,
+		devicewire.ContentSearchRoutes,
 		extwire.Routes)
 }
 
@@ -193,8 +194,8 @@ func noteRangedRoutes(file string, f *ast.File, relayed []string, own map[string
 func rangeHint(file, what string) string {
 	return fmt.Sprintf("%s registers a route by ranging over %s, which is not a relayed wire table "+
 		"(assistantwire.Routes / InboxRoutes / SocketRoutes, devicewire.Routes / ShareRoutes / MetricsRoutes / "+
-		"TransferRoutes / UsageRoutes / AdminUsageRoutes, extwire.Routes). Range one of those, or register the route "+
-		"with a string literal; %s", file, what, guardDoc)
+		"TransferRoutes / UsageRoutes / AdminUsageRoutes / ContentSearchRoutes, extwire.Routes). Range one of those, "+
+		"or register the route with a string literal; %s", file, what, guardDoc)
 }
 
 func rangeNames(rng *ast.RangeStmt) map[string]bool {
@@ -266,6 +267,7 @@ func relayedRangeSelector(e ast.Expr) bool {
 	case "assistantwire.Routes", "assistantwire.InboxRoutes", "assistantwire.SocketRoutes",
 		"devicewire.Routes", "devicewire.ShareRoutes", "devicewire.MetricsRoutes",
 		"devicewire.TransferRoutes", "devicewire.UsageRoutes", "devicewire.AdminUsageRoutes",
+		"devicewire.ContentSearchRoutes",
 		"extwire.Routes":
 		return true
 	default:
@@ -325,22 +327,23 @@ func parseHubSnippet(t *testing.T, src string) *ast.File {
 // Extension scopes decide authorization; they are not a table of routes for the scoped-device matcher to register.
 // Keep this coupling pinned separately so making the general guard more permissive cannot hide it.
 func TestScopedDeviceRouteMatcherDoesNotRangeOverExtensionScopes(t *testing.T) {
-	const file = "scoped_tokens.go"
-	f := hubSources(t)[file]
-	if f == nil {
-		t.Fatalf("%s is missing", file)
-	}
-	ast.Inspect(f, func(n ast.Node) bool {
-		rng, ok := n.(*ast.RangeStmt)
-		if !ok || !bodyRegistersRangeIdent(rng.Body, rangeNames(rng)) {
+	for _, file := range []string{"scoped_tokens.go", "httpauth/scopes.go"} {
+		source, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(source, func(node ast.Node) bool {
+			rng, ok := node.(*ast.RangeStmt)
+			if !ok || !bodyRegistersRangeIdent(rng.Body, rangeNames(rng)) {
+				return true
+			}
+			if sel, ok := rng.X.(*ast.SelectorExpr); ok && selectorString(sel) == "extwire.RouteScopes" {
+				t.Errorf("%s registers scoped-device route patterns by ranging over extwire.RouteScopes; "+
+					"extension scopes are authorization metadata, not a relayed wire table; %s", file, guardDoc)
+			}
 			return true
-		}
-		if sel, ok := rng.X.(*ast.SelectorExpr); ok && selectorString(sel) == "extwire.RouteScopes" {
-			t.Errorf("%s registers scoped-device route patterns by ranging over extwire.RouteScopes; "+
-				"extension scopes are authorization metadata, not a relayed wire table; %s", file, guardDoc)
-		}
-		return true
-	})
+		})
+	}
 }
 
 func TestRangeOverAnUnknownIdentifierFailsTheGuard(t *testing.T) {

@@ -44,11 +44,7 @@ func (g *gate) release(n int) {
 
 func (g *gate) waitWrite(t *testing.T) {
 	t.Helper()
-	select {
-	case <-g.wrote:
-	case <-time.After(5 * time.Second):
-		t.Fatal("no write")
-	}
+	receiveWithin(t, g.wrote, 5*time.Second, "no write")
 }
 
 // heads is the frames in b, by header, and their payloads.
@@ -58,9 +54,7 @@ func heads(t *testing.T, b []byte) ([]frameHead, [][]byte) {
 	var ps [][]byte
 	for len(b) > 0 {
 		h, err := parseHead(b)
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireOK(t, err)
 		hs = append(hs, h)
 		ps = append(ps, b[frameHeader:frameHeader+h.size])
 		b = b[frameHeader+h.size:]
@@ -77,13 +71,9 @@ func queue(t *testing.T, lw *laneWriter, lane Lane, line string) *outLine {
 	return l
 }
 
-// While a write is under way, lines queue; the next write takes control first, then interactive, events and bulk,
-// and a line longer than a frame gives way to the others after each of its frames.
 func TestLaneWriterPriority(t *testing.T) {
 	g := newGate()
-	closed := make(chan struct{})
-	defer close(closed)
-	lw := newLaneWriter(g, closed, func(error) {}, nil)
+	lw := testWriter(t, g)
 	lw.start()
 	first := queue(t, lw, LaneEvents, `{"event":"first"}`)
 	g.waitWrite(t)                                             // the writer holds "first" in its write now
@@ -92,9 +82,7 @@ func TestLaneWriterPriority(t *testing.T) {
 	in := queue(t, lw, LaneInteractive, `{"id":"h1","method":"m"}`)
 	ctl := queue(t, lw, LaneControl, `{"id":"h2","method":"ping"}`)
 	g.release(1)
-	if err := <-first.done; err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, <-first.done)
 	g.waitWrite(t)
 	g.mu.Lock()
 	hs, ps := heads(t, g.writes[1])
@@ -107,29 +95,21 @@ func TestLaneWriterPriority(t *testing.T) {
 	// write has room for.
 	bulkFrame := fmt.Sprintf("bulk:%d", windowInit/4)
 	want := []string{"control:27", "interactive:24", "events:13", bulkFrame, bulkFrame, fmt.Sprintf("bulk:%d", 20000-windowInit/2)}
-	if fmt.Sprint(order) != fmt.Sprint(want) {
-		t.Fatalf("write 2: %v, want %v", order, want)
-	}
+	require(t, fmt.Sprint(order) == fmt.Sprint(want), "write 2: %v, want %v", order, want)
 	g.release(100)
 	for _, l := range []*outLine{ctl, in, ev, bulk} {
 		select {
 		case err := <-l.done:
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireOK(t, err)
 		case <-time.After(5 * time.Second):
 			t.Fatalf("%s line not written", l.lane)
 		}
 	}
 }
 
-// Long lines of one lane go one after the other, as on the one writer: taking turns, each would end only when all end.
-// A short line queued behind them goes between the frames of the one going out.
 func TestLaneWriterLongLinesInTurn(t *testing.T) {
 	g := newGate()
-	closed := make(chan struct{})
-	defer close(closed)
-	lw := newLaneWriter(g, closed, func(error) {}, nil)
+	lw := testWriter(t, g)
 	block := queue(t, lw, LaneEvents, `{"event":"block"}`)
 	lw.start()
 	g.waitWrite(t)
@@ -141,9 +121,7 @@ func TestLaneWriterLongLinesInTurn(t *testing.T) {
 	short := queue(t, lw, LaneEvents, `{"event":"short"}`)
 	g.release(100)
 	for _, l := range []*outLine{a, b, short} {
-		if err := <-l.done; err != nil {
-			t.Fatal(err)
-		}
+		requireOK(t, <-l.done)
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -158,9 +136,7 @@ func TestLaneWriterLongLinesInTurn(t *testing.T) {
 			seen = append(seen, c)
 		}
 	}
-	if got := string(seen); got != "asaabbb" {
-		t.Fatalf("frames in order %q, want asaabbb", got)
-	}
+	requireEqual(t, string(seen), "asaabbb")
 }
 
 // buffered is a transport that takes everything at once, as a large socket buffer would: only the window keeps the
@@ -182,8 +158,6 @@ func (b *buffered) Len() int {
 	return b.b.Len()
 }
 
-// A peer that stops reading holds the writer of interactive and bulk lines back once the window is full; what it
-// acknowledges lets more go; control and events go on meanwhile.
 func TestLaneWriterCreditWindow(t *testing.T) {
 	for _, lane := range []Lane{LaneInteractive, LaneBulk} {
 		t.Run(lane.String(), func(t *testing.T) { testCreditWindow(t, lane) })
@@ -192,9 +166,7 @@ func TestLaneWriterCreditWindow(t *testing.T) {
 
 func testCreditWindow(t *testing.T, lane Lane) {
 	var sink buffered
-	closed := make(chan struct{})
-	defer close(closed)
-	lw := newLaneWriter(&sink, closed, func(error) {}, nil)
+	lw := testWriter(t, &sink)
 	lw.start()
 	line := &outLine{b: bytes.Repeat([]byte("z"), 1<<20), lane: lane, credit: true, queued: time.Now(), done: make(chan error, 1)}
 	if _, err := lw.enqueue(line); err != nil {
@@ -214,11 +186,7 @@ func testCreditWindow(t *testing.T, lane Lane) {
 	if max := windowInit + 4*frameHeader; n > max {
 		t.Fatalf("%d bytes written to a peer that read none, window %d", n, windowInit)
 	}
-	select {
-	case <-line.done:
-		t.Fatal("the transfer finished without acknowledgements")
-	default:
-	}
+	require(t, !ready(line.done), "the transfer finished without acknowledgements")
 	// Control and events still go while the others wait for credit.
 	for _, l := range []*outLine{queue(t, lw, LaneControl, `{"id":"h1","method":"ping"}`), queue(t, lw, LaneEvents, `{"event":"e"}`)} {
 		select {
@@ -230,51 +198,35 @@ func testCreditWindow(t *testing.T, lane Lane) {
 	lw.mu.Lock()
 	sent := lw.seq
 	lw.mu.Unlock()
-	if err := lw.acked(sent, clockMS(time.Now())); err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, lw.acked(sent, clockMS(time.Now())))
 	if m := stalled(); m <= n {
 		t.Fatalf("an acknowledgement let nothing more go (%d, then %d)", n, m)
 	}
-	if err := lw.acked(sent+1000, clockMS(time.Now())); !errors.Is(err, ErrFrame) {
-		t.Fatalf("an acknowledgement of frames never sent: %v", err)
-	}
+	requireErrorIs(t, lw.acked(sent+1000, clockMS(time.Now())), ErrFrame)
 }
 
 // A line not started yet can be withdrawn; one begun is written to its end.
 func TestLaneWriterWithdraw(t *testing.T) {
 	g := newGate()
-	closed := make(chan struct{})
-	defer close(closed)
-	lw := newLaneWriter(g, closed, func(error) {}, nil)
+	lw := testWriter(t, g)
 	lw.start()
 	busy := queue(t, lw, LaneEvents, strings.Repeat("x", 2*framePayloadMax)) // a lane that waits for no credit
 	g.waitWrite(t)
 	waiting := queue(t, lw, LaneBulk, `{"event":"stream.data"}`)
-	if !lw.withdraw(waiting) {
-		t.Fatal("a line nothing of which went out was not withdrawn")
-	}
-	if lw.withdraw(busy) {
-		t.Fatal("a line begun was withdrawn")
-	}
+	require(t, lw.withdraw(waiting), "a line nothing of which went out was not withdrawn")
+	require(t, !lw.withdraw(busy), "a line begun was withdrawn")
 	g.release(100)
-	if err := <-busy.done; err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, <-busy.done)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for _, w := range g.writes {
-		if bytes.Contains(w, []byte("stream.data")) {
-			t.Fatal("the withdrawn line went out")
-		}
+		require(t, !bytes.Contains(w, []byte("stream.data")), "the withdrawn line went out")
 	}
 }
 
 // laneConn is two peers on a pipe, manager ("h") and node ("n").
 type laneConn struct {
-	h, n         *Peer
-	hConn, nConn net.Conn
-	served       sync.WaitGroup
+	h, n *Peer
 }
 
 var testControl, testBulk = []string{"ping", "stream.ack"}, []string{"file.chunk", "stream.data"}
@@ -288,7 +240,7 @@ func newLaneConn(t *testing.T, hLanes, nLanes bool, nHandler Handler) *laneConn 
 func newLaneConnWith(t *testing.T, hLanes, nLanes bool, nHandler Handler, setup func(n *Peer)) *laneConn {
 	t.Helper()
 	hc, nc := net.Pipe()
-	c := &laneConn{h: New("h", hc), n: New("n", nc), hConn: hc, nConn: nc}
+	c := &laneConn{h: New("h", hc), n: New("n", nc)}
 	if hLanes {
 		c.h.EnableLanes(testControl, testBulk)
 	}
@@ -302,14 +254,7 @@ func newLaneConnWith(t *testing.T, hLanes, nLanes bool, nHandler Handler, setup 
 	c.h.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		return map[string]string{"from": "h", "method": method}, nil
 	}
-	c.served.Add(2)
-	go func() { defer c.served.Done(); _ = c.h.Serve(context.Background(), hc) }()
-	go func() { defer c.served.Done(); _ = c.n.Serve(context.Background(), nc) }()
-	t.Cleanup(func() {
-		hc.Close()
-		nc.Close()
-		c.served.Wait()
-	})
+	serveDuplex(t, c.h, hc, c.n, nc)
 	return c
 }
 
@@ -325,19 +270,23 @@ func call(t *testing.T, p *Peer, method string, params any) map[string]any {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var out map[string]any
-	if err := p.Call(ctx, method, params, &out); err != nil {
-		t.Fatalf("%s: %v", method, err)
-	}
+	requireOK(t, p.Call(ctx, method, params, &out))
 	return out
 }
 
 func TestLanesNegotiation(t *testing.T) {
 	ctx := context.Background()
+	t.Run("an offer requires a request ID", func(t *testing.T) {
+		p := New("n", io.Discard)
+		p.EnableLanes(nil, nil)
+		handled := false
+		p.OnRequest = func(context.Context, string, json.RawMessage) (any, error) { handled = true; return nil, nil }
+		p.handle(ctx, message{Method: lanesMethod, Params: Marshaled(`{"versions":[1]}`)})
+		require(t, handled && !p.Framed(), "ID-less message bypassed the legacy handler")
+	})
 	t.Run("both ends new: both directions framed", func(t *testing.T) {
 		c := newLaneConn(t, true, true, echo)
-		if err := c.h.UpgradeLanes(ctx); err != nil {
-			t.Fatal(err)
-		}
+		requireOK(t, c.h.UpgradeLanes(ctx))
 		eventually(t, func() bool { return c.h.Framed() && c.n.Framed() })
 		if got := call(t, c.h, "file.chunk", map[string]any{"data": strings.Repeat("d", 200_000)}); got["method"] != "file.chunk" {
 			t.Fatalf("%v", got)
@@ -345,18 +294,14 @@ func TestLanesNegotiation(t *testing.T) {
 		if got := call(t, c.n, "state.load", nil); got["from"] != "h" {
 			t.Fatalf("%v", got)
 		}
-		if err := c.h.UpgradeLanes(ctx); err == nil {
-			t.Fatal("upgraded twice")
-		}
+		require(t, c.h.UpgradeLanes(ctx) != nil, "upgraded twice")
 	})
 	t.Run("new manager, old node: refused, lines go on", func(t *testing.T) {
 		c := newLaneConn(t, true, false, echo)
 		if err := c.h.UpgradeLanes(ctx); err == nil || !strings.Contains(err.Error(), "unknown method") {
 			t.Fatalf("%v", err)
 		}
-		if c.h.Framed() || c.n.Framed() {
-			t.Fatal("framed after a refusal")
-		}
+		require(t, !c.h.Framed() && !c.n.Framed(), "framed after a refusal")
 		call(t, c.h, "file.chunk", map[string]any{"data": "x"})
 		call(t, c.n, "state.load", nil)
 	})
@@ -368,7 +313,7 @@ func TestLanesNegotiation(t *testing.T) {
 		n.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 			return map[string]bool{"ok": true}, nil
 		}
-		go func() { _ = n.Serve(ctx, nc) }()
+		go n.Serve(ctx, nc)
 		if _, err := hc.Write([]byte(`{"id":"h1","method":"ping","params":{}}` + "\n")); err != nil {
 			t.Fatal(err)
 		}
@@ -396,15 +341,11 @@ func eventually(t *testing.T, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for !ok() {
-		if time.Now().After(deadline) {
-			t.Fatal("not in time")
-		}
+		require(t, !time.Now().After(deadline), "not in time")
 		time.Sleep(time.Millisecond) // sleep-ok: the polling interval of a wait for a condition, not a fixed wait
 	}
 }
 
-// Calls and events going both ways while the connection switches all arrive, once each, and each sender's events in
-// the order it sent them.
 func TestLanesUpgradeWithTrafficInFlight(t *testing.T) {
 	for round := 0; round < 20; round++ {
 		var got sync.Map // "side/goroutine" → the last index seen
@@ -429,8 +370,8 @@ func TestLanesUpgradeWithTrafficInFlight(t *testing.T) {
 		}
 		h.OnEvent, n.OnEvent = onEvent("h"), onEvent("n")
 		h.OnRequest, n.OnRequest = echo, echo
-		go func() { _ = h.Serve(context.Background(), hc) }()
-		go func() { _ = n.Serve(context.Background(), nc) }()
+		go h.Serve(context.Background(), hc)
+		go n.Serve(context.Background(), nc)
 		var wg sync.WaitGroup
 		const per = 30
 		for g := 0; g < 4; g++ {
@@ -454,9 +395,7 @@ func TestLanesUpgradeWithTrafficInFlight(t *testing.T) {
 				}()
 			}
 		}
-		if err := h.UpgradeLanes(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		requireOK(t, h.UpgradeLanes(context.Background()))
 		wg.Wait()
 		if v := bad.Load(); v != nil {
 			t.Fatalf("round %d: %v", round, v)
@@ -469,9 +408,7 @@ func TestLanesUpgradeWithTrafficInFlight(t *testing.T) {
 				}
 			}
 		}
-		if !h.Framed() || !n.Framed() {
-			t.Fatal("not framed")
-		}
+		require(t, h.Framed() && n.Framed(), "not framed")
 		hc.Close()
 		nc.Close()
 	}
@@ -491,12 +428,8 @@ func TestLanesShortCallPassesBulk(t *testing.T) {
 		}
 		return map[string]bool{"ok": true}, nil
 	}
-	go func() { _ = h.Serve(context.Background(), a) }()
-	go func() { _ = n.Serve(context.Background(), b) }()
-	defer func() { a.Close(); b.Close() }()
-	if err := h.UpgradeLanes(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	serveDuplex(t, h, a, n, b)
+	requireOK(t, h.UpgradeLanes(context.Background()))
 	chunk := make(chan error, 1)
 	go func() {
 		var out map[string]string
@@ -504,11 +437,8 @@ func TestLanesShortCallPassesBulk(t *testing.T) {
 	}()
 	eventually(t, func() bool { return n.LaneStats().Lanes[LaneBulk].SentFrames > 0 }) // the answer is under way
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	if err := h.Call(ctx, "ping", map[string]any{}, nil); err != nil {
-		t.Fatalf("ping behind a bulk answer: %v after %s", err, time.Since(start))
-	}
+	ctx := testTimeout(t, 4*time.Second)
+	requireOK(t, h.Call(ctx, "ping", map[string]any{}, nil))
 	if took := time.Since(start); took > 2*time.Second {
 		t.Fatalf("ping took %s behind a bulk answer", took)
 	}
@@ -517,9 +447,7 @@ func TestLanesShortCallPassesBulk(t *testing.T) {
 		t.Fatalf("the bulk answer finished first (%v): the test proves nothing", err)
 	default:
 	}
-	if err := <-chunk; err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, <-chunk)
 }
 
 // LineFilter rewrites what goes out and LineWritten sees what was meant, framed or not.
@@ -536,9 +464,7 @@ func TestLanesLineHooks(t *testing.T) {
 			}
 		})
 		if framed {
-			if err := c.h.UpgradeLanes(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			requireOK(t, c.h.UpgradeLanes(context.Background()))
 		}
 		got := call(t, c.h, "file.chunk", map[string]string{"v": "a secret"})
 		if s := fmt.Sprint(got["params"]); !strings.Contains(s, "a ******") {
@@ -573,7 +499,7 @@ func TestLanesWriteErrorsAsLines(t *testing.T) {
 	errc := make(chan error, 1)
 	go func() { errc <- n.Notify("stream.data", map[string]int{}) }()
 	go func() {
-		_, err := n.writeContextObserved(ctx, message{Event: "e2"}, route{lane: LaneEvents})
+		_, err := n.writeMessage(ctx, message{Event: "e2"}, route{lane: LaneEvents})
 		errc <- err
 	}()
 	eventually(t, func() bool { // both queued behind the long line
@@ -588,9 +514,7 @@ func TestLanesWriteErrorsAsLines(t *testing.T) {
 		t.Fatalf("cancelled before it went out: %v", err)
 	}
 	g.release(1000)
-	if err := <-errc; err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, <-errc)
 }
 
 func TestLaneTable(t *testing.T) {
@@ -609,9 +533,7 @@ func TestLaneTable(t *testing.T) {
 		{laneTable(nil).event("rpc.cancel"), LaneControl},
 		{newLaneTable([]string{"x"}, []string{"x"}).method("x"), LaneControl},
 	} {
-		if c.got != c.want {
-			t.Errorf("%s, want %s", c.got, c.want)
-		}
+		checkEqual(t, c.got, c.want)
 	}
 }
 
@@ -626,9 +548,11 @@ func TestLanesPingActivityInTheMiddleOfALine(t *testing.T) {
 	p.mu.Lock()
 	p.lanesAsked = true // as if it had answered the other side's rpc.lanes
 	p.mu.Unlock()
-	done := make(chan struct{})
-	go func() { _ = p.Serve(context.Background(), pr); close(done) }()
-	defer func() { pw.Close(); <-done }()
+	done := async(func() error { return p.Serve(context.Background(), pr) })
+	defer func() {
+		pw.Close()
+		requireErrorIs(t, receiveWithin(t, done, time.Second, "framed reader did not exit"), io.EOF)
+	}()
 	if _, err := pw.Write(marker); err != nil {
 		t.Fatal(err)
 	}
@@ -641,22 +565,16 @@ func TestLanesPingActivityInTheMiddleOfALine(t *testing.T) {
 	if _, err := pw.Write(ack[:]); err != nil {
 		t.Fatal(err)
 	}
-	if !p.PingActivity().IsZero() {
-		t.Fatal("the first frame of a line counted")
-	}
+	require(t, p.PingActivity().IsZero(), "the first frame of a line counted")
 	if _, err := pw.Write(wire[frameHeader+framePayloadMax : 2*(frameHeader+framePayloadMax)]); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, func() bool { return !p.PingActivity().IsZero() })
 }
 
-// A long request waiting for credit does not hold a long answer of its lane behind it: answers never wait on credit,
-// through another line neither.
 func TestLaneWriterAnswerPassesARequestWaitingForCredit(t *testing.T) {
 	var sink buffered // takes everything; nothing is ever acknowledged
-	closed := make(chan struct{})
-	defer close(closed)
-	lw := newLaneWriter(&sink, closed, func(error) {}, nil)
+	lw := testWriter(t, &sink)
 	lw.start()
 	request := queue(t, lw, LaneInteractive, strings.Repeat("q", 4*framePayloadMax)) // credit, as a request's
 	eventually(t, func() bool {
@@ -668,23 +586,10 @@ func TestLaneWriterAnswerPassesARequestWaitingForCredit(t *testing.T) {
 	if _, err := lw.enqueue(answer); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-answer.done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("a long answer waited behind a request held back by the window")
-	}
-	select {
-	case <-request.done:
-		t.Fatal("the request went out without credit")
-	default:
-	}
+	requireOK(t, receiveWithin(t, answer.done, 5*time.Second, "a long answer waited behind a request held back by the window"))
+	require(t, !ready(request.done), "the request went out without credit")
 }
 
-// Once the link's rate is known and small, fillLocked bounds the credited frames packed into one write to frameSize so
-// a slow WebSocket transport does not glue several small bulk frames back into one 32 KiB message ahead of pings (#13761).
 func TestLaneWriterBatchRespectsSlowFrameSize(t *testing.T) {
 	lw := newLaneWriter(io.Discard, make(chan struct{}), func(error) {}, nil)
 	lw.win.cwnd = 64 << 10
@@ -693,10 +598,10 @@ func TestLaneWriterBatchRespectsSlowFrameSize(t *testing.T) {
 	queue(t, lw, LaneBulk, strings.Repeat("b", 32<<10))
 	batch, _ := lw.fillLocked(nil, nil, time.Now())
 	hs, ps := heads(t, batch)
-	if len(hs) != 2 || hs[0].lane != LaneControl || hs[1].lane != LaneBulk {
-		t.Fatalf("got frames %+v, want [control, one bulk frame]", hs)
-	}
+	require(t, len(hs) == 2 && hs[0].lane == LaneControl && hs[1].lane == LaneBulk, "got frames %+v, want [control, one bulk frame]", hs)
 	if got, want := len(ps[1]), lw.win.frameSize(); got != want {
 		t.Fatalf("bulk frame payload = %d, want %d", got, want)
 	}
 }
+
+func (lw *laneWriter) start() { go lw.run() }

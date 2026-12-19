@@ -82,6 +82,13 @@ export function useDeferredMenu(ready: () => boolean) {
         menu.open(e);
       }
     },
+    /** Opens it at an element of the caller's choosing: another menu's button, once that menu has closed. */
+    openAt: (el: HTMLElement | null) => {
+      if (menu.anchor) close();
+      if (!el) return;
+      armDismissal(el);
+      menu.openAt(el);
+    },
     beforeBackClose: () => {
       backClose.current?.();
       backClose.current = undefined;

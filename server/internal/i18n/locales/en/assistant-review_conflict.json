@@ -1,0 +1,14 @@
+{
+  "label": "Merge conflicts",
+  "sender": "Review status monitor",
+  "reason": "An owned open review linked to an open task has merge conflicts.",
+  "body": "Review has merge conflicts: {url}\nHead: {head}\nObserved base tip: {base}",
+  "deploy_title": "Local deployment skipped PR #{number}",
+  "deploy_sender": "Local deployment",
+  "deploy_main": "Conflicts with main",
+  "deploy_batch": "Conflicts with an earlier change in the batch",
+  "deploy_dependency": "A pull request this change depends on was skipped",
+  "deploy_build": "The combined build failed",
+  "deploy_body": "{url}\nHead: {head}\nReason: {reason}\nFiles: {files}\nConfirmed blocking PRs: {blockers}\nBatch: {batch}\nLog: {log}",
+  "deploy_wake": "Local deployment skipped the commit you were waiting for. Verify the reason, then use a regular merge on your own branch to resolve any conflicts before waiting for the new commit.\n\n{evidence}"
+}

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -14,7 +16,7 @@ import (
 // addMergedGroupMember adds a hidden member whose survivor is the open event in groupHub. Like a row merged by hand,
 // the member has not been filed, so its DoneAt is nil even though open is false.
 func addMergedGroupMember(h *inboxHub) *InboxItem {
-	survivor := h.inbox.items["lark:F1:1051"]
+	survivor := h.Service.inbox.items["lark:F1:1051"]
 	now := time.Now()
 	member := &InboxItem{
 		ID: "lark:F1:1040", Source: "lark", Kind: KindGroup, Title: "Merged member", Summary: "Hidden member summary",
@@ -24,7 +26,7 @@ func addMergedGroupMember(h *inboxHub) *InboxItem {
 		Lark: &InboxLark{AccountID: 1, FeedID: "F1", IsGroup: true, StartPosition: "1040"}, MergedInto: survivor.ID,
 	}
 	survivor.MergedFrom = append(survivor.MergedFrom, InboxMergeRef{ID: member.ID, Source: member.Source, Title: member.Title})
-	h.inbox.items[member.ID] = member
+	h.Service.inbox.items[member.ID] = member
 	return member
 }
 
@@ -53,7 +55,7 @@ func TestInboxGroupSkipsMergedMember(t *testing.T) {
 			h.collectInbox(context.Background(), roundPoll)
 			h.waitGrouping()
 
-			for _, event := range h.groupEvents("lark", "chat:F1", "") {
+			for _, event := range h.Service.groupEvents("lark", "chat:F1", "") {
 				if event.ID == member.ID {
 					t.Fatalf("merged member is a candidate: %+v", event)
 				}
@@ -97,13 +99,13 @@ func TestInboxGroupPutEventDoesNotReopenMergedMember(t *testing.T) {
 	g := &groupLark{placed: map[string]bool{}}
 	h, _ := groupHub(t, g, nil)
 	member := addMergedGroupMember(h)
-	survivor := h.inbox.items["lark:F1:1051"]
+	survivor := h.Service.inbox.items["lark:F1:1051"]
 	survivor.done(time.Now().Add(-time.Minute), "user")
 	batch := groupBatch()
 	batch.Group.New = []string{"m1060"}
 	plan := &groupPlan{events: []plannedEvent{{existing: member.ID, messages: []string{"m1060"}}}}
 
-	h.writeGroup(context.Background(), sourceOf(g), *batch, plan)
+	h.Service.writeGroup(context.Background(), sourceOf(g), *batch, plan)
 
 	if len(g.appends) != 1 || g.appends[0].Event != member.ID {
 		t.Fatalf("appends %+v, want the forced member append", g.appends)
@@ -122,18 +124,18 @@ func TestInboxFiledAtSkipsMergedMember(t *testing.T) {
 	h, _ := admitHub(t, nil)
 	h.collectInbox(context.Background(), roundPoll)
 	doneAt := time.Now().Add(-time.Hour)
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	for _, item := range []*InboxItem{
 		{ID: "survivor"},
 		{ID: "member", MergedInto: "survivor"},
 		{ID: "done", DoneAt: &doneAt},
 		{ID: "open"},
 	} {
-		h.inbox.items[item.ID] = item
+		h.Service.inbox.items[item.ID] = item
 	}
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 
-	got := h.inboxFiledAt(context.Background(), []string{"member", "done", "open", "missing"})
+	got := h.Service.inboxFiledAt(context.Background(), []string{"member", "done", "open", "missing"})
 	if len(got) != 1 || !got["done"].Equal(doneAt) {
 		t.Fatalf("filed times %v, want only done at %v", got, doneAt)
 	}

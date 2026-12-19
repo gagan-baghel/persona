@@ -9,6 +9,10 @@ data class PairingRequest(
     val fp: String? = null,
     val tls: Int? = null,
     val alt: List<String> = emptyList(),
+    /** Online mesh member HTTPS URLs (`via=`) that forward pairing to [hub]. */
+    val via: List<String> = emptyList(),
+    /** Per-member SPKI pins (`via_fp=`) aligned 1:1 with [via]; empty slots mark reverse-proxied public hostnames. */
+    val viaFp: List<String> = emptyList(),
     /** A Cloudflare Access service token entered before pairing: the pairing's own requests already carry it. */
     val access: HubAccess? = null,
     val deviceId: String? = null,
@@ -46,7 +50,8 @@ interface PairingService {
     /** Implementations must report actual stages and verify identity before exchanging credentials. */
     suspend fun pair(request: PairingRequest, progress: (PairingProgress) -> Unit) {
         // Legacy adapters cannot safely process pinned pairing metadata.
-        if (request.hub != null || request.fp != null || request.tls != null || request.alt.isNotEmpty()) {
+        if (request.hub != null || request.fp != null || request.tls != null || request.alt.isNotEmpty() ||
+            request.via.isNotEmpty() || request.viaFp.isNotEmpty()) {
             throw PairingException(PairingFailure.Incompatible)
         }
         progress(PairingProgress(PairingStage.ExchangeCredentials))

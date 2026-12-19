@@ -21,7 +21,7 @@
   "failed": "{name} 没能完成这个操作",
   "bad_answer": "{name} 返回了 Persona 无法使用的结果",
   "deadline": "{name} 响应太慢，请重试",
-  "no_database": "关联云服务器需要中枢的数据库",
+  "no_database": "关联云服务器需要 Persona 服务器的数据库",
   "store_failed": "无法读取或保存云服务器的关联",
   "recovery_gone": "这台服务器已经不存在了",
   "recovery_start_timeout": "服务器没有按时启动",

@@ -153,6 +153,7 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 		wantStop       bool
 		wantEvent      bool
 		wantReasonPart string
+		wantLogPart    string
 		setupPlan      func(t *testing.T, ctx context.Context, cancel context.CancelFunc, p *residentHandoverPlan, hangBarrier chan struct{})
 	}{
 		{
@@ -183,12 +184,13 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 			name:           "prepare-exec-fails",
 			wantEvent:      true,
 			wantReasonPart: "prepare exec boom",
+			wantLogPart:    "resident reload: cannot retain the attach listener; keeping the current node: prepare exec boom",
 			setupPlan: func(_ *testing.T, _ context.Context, _ context.CancelFunc, p *residentHandoverPlan, _ chan struct{}) {
 				p.preflight = func(context.Context, *log.Logger, string, string) (*nodeupdate.Check, error) {
 					return &nodeupdate.Check{Version: "next", OS: runtime.GOOS, Arch: runtime.GOARCH, ResidentHandover: true}, nil
 				}
 				p.prepare = func(context.Context) error { return nil }
-				p.prepareExec = func(bool) (*node.ResidentFiles, error) {
+				p.prepareExec = func(nodeupdate.Check) (*node.ResidentFiles, error) {
 					return nil, errors.New("prepare exec boom")
 				}
 			},
@@ -238,7 +240,7 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 			exe := filepath.Join(binDir, "persona-node")
 			copyFixtureExe(t, oldBin, exe)
 
-			transport, err := node.OpenResidentTransport()
+			transport, err := node.OpenResidentTransport(t.Context(), node.DefaultLocalConfig())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -248,8 +250,9 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 			defer cancel()
 
 			reload := &node.ResidentReload{}
+			var logMu sync.Mutex
 			var logs strings.Builder
-			logger := log.New(&logs, "", 0)
+			logger := log.New(&syncLogWriter{mu: &logMu, b: &logs}, "", 0)
 			reload.SetLogger(logger)
 
 			restartTriggered := make(chan string, 1)
@@ -272,7 +275,7 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 						n.SetResidentReload(reload)
 					}
 					return n, err
-				}, nil, nil, transport)
+				}, nil, node.NewRuntimeHost("old", node.DefaultLocalConfig().DataDir, node.RuntimeSocketPath()), transport)
 			}()
 			t.Cleanup(func() {
 				cancel()
@@ -321,8 +324,9 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 				_ = peer.Serve(ctx, c)
 			}()
 
-			// Handshake ensures AttachWithTransport has attached the Node and registered this peer on reload.
-			callCtx, callCancel := context.WithTimeout(ctx, 2*time.Second)
+			// Handshake ensures AttachWithTransport has attached the Node and registered this peer on reload. The node
+			// answers once it is built, which a busy CI runner took over 2 s for; the bound only stops a hang.
+			callCtx, callCancel := context.WithTimeout(ctx, 15*time.Second)
 			var info proto.NodeInfo
 			if err := peer.Call(callCtx, "node.info", nil, &info); err != nil {
 				callCancel()
@@ -352,7 +356,7 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 			}
 			tc.setupPlan(t, ctx, cancel, &plan, hangBarrier)
 
-			files, proceed, stop := plan.run(ctx, "update", id)
+			files, proceed, stop, _ := plan.run(ctx, "update", id)
 			if files != nil || proceed || stop != tc.wantStop {
 				t.Fatalf("plan.run = (files=%v, proceed=%v, stop=%v), want (nil, false, %v)", files, proceed, stop, tc.wantStop)
 			}
@@ -370,6 +374,14 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 			}
 			waitWatchExited(t, watchPID)
 
+			if tc.wantLogPart != "" {
+				logMu.Lock()
+				gotLogs := logs.String()
+				logMu.Unlock()
+				if !strings.Contains(gotLogs, tc.wantLogPart) {
+					t.Fatalf("logs = %q, want substring %q", gotLogs, tc.wantLogPart)
+				}
+			}
 			if tc.wantEvent {
 				select {
 				case got := <-failures:
@@ -389,7 +401,7 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 				}
 				p2 := rpc.New("manager2", c2)
 				go func() { _ = p2.Serve(ctx, c2) }()
-				checkCtx, checkCancel := context.WithTimeout(ctx, 2*time.Second)
+				checkCtx, checkCancel := context.WithTimeout(ctx, 15*time.Second)
 				var info2 proto.NodeInfo
 				if err := p2.Call(checkCtx, "node.info", nil, &info2); err != nil {
 					checkCancel()
@@ -406,4 +418,177 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUnmanagedResidentManualReloadPreflightAndHandover(t *testing.T) {
+	oldBin, _ := handoverFixtures(t)
+	shortResidentHome(t)
+	t.Setenv("INVOCATION_ID", "")
+	t.Setenv("XPC_SERVICE_NAME", "")
+
+	binDir, err := os.MkdirTemp("/tmp", "nc-unmanaged-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(binDir) })
+	binDir, err = filepath.EvalSymlinks(binDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(binDir, "persona-node")
+	copyFixtureExe(t, oldBin, exe)
+	link := filepath.Join(binDir, "persona-node-link")
+	if err := os.Symlink(exe, link); err != nil {
+		t.Fatal(err)
+	}
+
+	transport, err := node.OpenResidentTransport(t.Context(), node.DefaultLocalConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer transport.Close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	reload := &node.ResidentReload{}
+	var logs strings.Builder
+	logger := log.New(&logs, "", 0)
+	reload.SetLogger(logger)
+
+	m := nodeupdate.NewForTest("old", link, func(string) {}, nodeupdate.Options{})
+	defer m.Close()
+	if got := m.Executable(); got != exe {
+		t.Fatalf("Executable() = %q, want resolved %q", got, exe)
+	}
+	if ok, reason := m.Capability(); ok || reason == "" {
+		t.Fatalf("Capability() = (%v, %q), want (false, non-empty)", ok, reason)
+	}
+
+	attachDone := make(chan error, 1)
+	go func() {
+		attachDone <- node.AttachWithTransport(ctx, func() (*node.Node, error) {
+			n, err := node.New("old")
+			if err == nil {
+				n.Program = nodeproto.ProgramPersonaNode
+				n.SetUpdater(m)
+				n.SetResidentReload(reload)
+			}
+			return n, err
+		}, nil, node.NewRuntimeHost("old", node.DefaultLocalConfig().DataDir, node.RuntimeSocketPath()), transport)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-attachDone
+	})
+
+	c, err := net.Dial("unix", node.AttachSocketPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	peer := rpc.New("manager", c)
+	restarting := make(chan struct{}, 1)
+	peer.OnEvent = func(event string, _ json.RawMessage) {
+		if event == nodeproto.EventRestarting {
+			select {
+			case restarting <- struct{}{}:
+			default:
+			}
+		}
+	}
+	peer.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method == "state.load" {
+			return map[string]any{"restart_ready": true}, nil
+		}
+		return map[string]any{}, nil
+	}
+	go func() { _ = peer.Serve(ctx, c) }()
+
+	callCtx, callCancel := context.WithTimeout(ctx, 15*time.Second)
+	var info proto.NodeInfo
+	if err := peer.Call(callCtx, "node.info", nil, &info); err != nil {
+		callCancel()
+		t.Fatalf("node.info: %v", err)
+	}
+	callCancel()
+	if info.NodeUpdate || info.NodeUpdateReason == "" {
+		t.Fatalf("node.info advertised remote update on unmanaged resident: %+v", info)
+	}
+
+	replaceExe := func(script string) {
+		t.Helper()
+		tmp := exe + ".next"
+		if err := os.WriteFile(tmp, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, exe); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Preflight failure on manual SIGHUP reload must leave the current resident serving without dropping peers.
+	replaceExe("#!/bin/sh\nexit 23\n")
+	plan := residentHandoverPlan{
+		updater:   m,
+		reload:    reload,
+		transport: transport,
+		logger:    logger,
+		program:   info.Program,
+	}
+	files, handover, stop := plan.attempt(ctx, "deployment", "")
+	if files != nil || handover || stop {
+		t.Fatalf("failed preflight attempt = (files=%v, handover=%v, stop=%v), want (nil, false, false)", files, handover, stop)
+	}
+	if !strings.Contains(logs.String(), "resident reload: replacement did not pass preflight; keeping the current node") {
+		t.Fatalf("missing preflight failure log: %q", logs.String())
+	}
+	checkCtx, checkCancel := context.WithTimeout(ctx, 15*time.Second)
+	var stillServing proto.NodeInfo
+	if err := peer.Call(checkCtx, "node.info", nil, &stillServing); err != nil {
+		checkCancel()
+		t.Fatalf("existing peer lost connection after failed preflight: %v", err)
+	}
+	checkCancel()
+
+	// Valid replacement passes preflight and proceeds to handover.
+	validCheck, err := json.Marshal(nodeupdate.Check{
+		Version:          "next",
+		OS:               runtime.GOOS,
+		Arch:             runtime.GOARCH,
+		Program:          nodeproto.ProgramPersonaNode,
+		ResidentHandover: true,
+		SocketHandover:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaceExe("#!/bin/sh\nprintf '%s\\n' '" + string(validCheck) + "'\n")
+	files, handover, stop = plan.attempt(ctx, "deployment", "")
+	if !handover || stop {
+		t.Fatalf("valid replacement attempt = (files=%v, handover=%v, stop=%v), want handover=true, stop=false; logs=%q", files, handover, stop, logs.String())
+	}
+	if node.ResidentHandoverSupported && files == nil {
+		t.Fatal("valid replacement did not prepare retained descriptors for handover")
+	}
+	if files != nil {
+		files.Close()
+	}
+	select {
+	case <-restarting:
+	case <-time.After(2 * time.Second):
+		t.Fatal("connected peer did not receive node.restarting during handover")
+	}
+}
+
+type syncLogWriter struct {
+	mu *sync.Mutex
+	b  *strings.Builder
+}
+
+func (w *syncLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
 }

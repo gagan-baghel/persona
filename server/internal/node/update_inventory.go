@@ -218,10 +218,10 @@ func (n *Node) collectUpdateInventory(ctx context.Context, target nodeclient.Upd
 func (n *Node) updateAssistantSet() ([]*assistantProc, string) {
 	set := map[*assistantProc]bool{}
 	n.mu.Lock()
-	for _, p := range n.procs {
+	for _, p := range n.processes.Active() {
 		set[p] = true
 	}
-	for _, p := range n.akeys {
+	for _, p := range n.processes.Keys() {
 		set[p] = true
 	}
 	if n.spare != nil {
@@ -275,14 +275,16 @@ func (n *Node) updateSourceCoverage(ctx context.Context, processes []*assistantP
 	}
 	// The built-in Orca bridge's sessions are Orca's chats: Orca's own update read covers them (it refuses any,
 	// hostorca_update.go), so neither its connection nor the chats it once listed is a runtime of its own here.
+	// Update-only external agy connections never register, own no sessions, and can only call runtime.package.
 	orcaBridge, orcaRead := n.runtimeHost.orcaBridgeInstance(), n.orcaUpdateRead()
 	n.runtimes.mu.Lock()
 	runtimes := 0
 	for _, c := range n.runtimes.conns {
 		c.mu.Lock()
 		bridge := orcaRead && orcaBridge != "" && c.ready && c.hello.Runtime == orcaRuntimeID && c.hello.Instance == orcaBridge
+		updateOnly := !c.ready && c.updateOnly
 		c.mu.Unlock()
-		if !bridge {
+		if !bridge && !updateOnly {
 			runtimes++
 		}
 	}

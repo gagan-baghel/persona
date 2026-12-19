@@ -47,7 +47,6 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import persona.core.contracts.api.*
 import persona.core.domain.engines.Engines
-import persona.feature.chat.ChatLinkHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -524,6 +523,8 @@ fun PairingScreen(
         confirm = stringResource(R.string.settings_pairing_got_it) to { info = false }, dismiss = null)
 }
 
+val LocalPairingLinkHost = staticCompositionLocalOf<(@Composable (@Composable () -> Unit) -> Unit)?> { null }
+
 /**
  * The root pairing page sits outside the shell, so no link host exists for the welcome page's guide link; this one gives it
  * the app's usual link card (full screen, dragged to 0.6 it stops blocking, further down it closes). Pages inside the shell
@@ -533,7 +534,8 @@ fun PairingScreen(
  */
 @Composable
 private fun PairingLinkHost(hosted: Boolean, content: @Composable () -> Unit) {
-    if (hosted) ChatLinkHost { content() } else content()
+    val host = LocalPairingLinkHost.current
+    if (hosted && host != null) host(content) else content()
 }
 
 @Composable

@@ -4,9 +4,9 @@ import (
 	"context"
 	"net"
 	"net/url"
-	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -70,20 +70,6 @@ func bindingByGitOrigin(doc repositoryDocument, origin string) (RepositoryBindin
 	return RepositoryBinding{}, false
 }
 
-// automaticWorkspaceRepository reports whether a saved row can supply a workspace without an explicit repo selection.
-func automaticWorkspaceRepository(row repository.TaskRepository) bool {
-	if row.CatalogState == "unlisted" || strings.HasPrefix(row.RepoID, "linked_") {
-		return false
-	}
-	if row.BindingOrigin != repository.RepositoryBindingUnknown {
-		return row.BindingOrigin == repository.RepositoryBindingExplicit
-	}
-	// Older catalog-matched imports have no origin marker. A default row containing only reference links is treated
-	// as context. A configured ref or alias identifies workspace intent, and explicit binding records it on save.
-	return row.DirectoryAlias != "" || row.RequestedRef.Kind != "default" || len(row.Links) == 0 ||
-		slices.ContainsFunc(row.Links, func(link repository.TaskLink) bool { return link.Role != repository.LinkRoleReference })
-}
-
 // inferredSharedBranchContainerRepos returns the bound repository IDs when a writable task omits workspace policy,
 // targets a multi-repository to-do (2+ bound repos), and the bound repositories opt into shared_branch without an
 // explicit isolated override. Cooperates with #13143 container workspace dispatch.
@@ -99,10 +85,10 @@ func (s *Service) inferredSharedBranchContainerRepos(ctx context.Context, t Plan
 	if _, ok := st.(todoRepositoryStore); !ok {
 		return nil
 	}
-	if _, ok := st.(workspaceNamingStore); !ok {
+	if _, ok := st.(managedworkspace.PlanStore); !ok {
 		return nil
 	}
-	if _, ok := st.(taskWorkspaceStore); !ok {
+	if _, ok := st.(managedworkspace.OperationStore); !ok {
 		return nil
 	}
 	todoID := firstNonEmpty(t.TodoID, t.ReuseTodo)
@@ -119,7 +105,7 @@ func (s *Service) inferredSharedBranchContainerRepos(ctx context.Context, t Plan
 	hasShared := false
 	ids := make([]string, 0, len(set.Repositories))
 	for _, row := range set.Repositories {
-		if !automaticWorkspaceRepository(row) {
+		if !managedworkspace.AutomaticRepository(row) {
 			continue
 		}
 		ids = append(ids, row.RepoID)
@@ -182,7 +168,7 @@ func (s *Service) singleTaskRepoBinding(ctx context.Context, doc repositoryDocum
 	var chosen *repository.TaskRepository
 	for i := range set.Repositories {
 		row := &set.Repositories[i]
-		if !automaticWorkspaceRepository(*row) {
+		if !managedworkspace.AutomaticRepository(*row) {
 			continue
 		}
 		if chosen != nil {

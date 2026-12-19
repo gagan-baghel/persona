@@ -73,17 +73,21 @@ type Holder struct {
 func (h Holder) Owner() string { return h.Machine + "/" + h.Session }
 
 type Lease struct {
-	External       bool      `json:"external,omitempty"`
-	ID             string    `json:"id"`
-	Resource       string    `json:"resource"`
-	State          string    `json:"state"`
-	Key            string    `json:"dedupe_key"`
-	Holder         Holder    `json:"holder"`
-	Joiners        []string  `json:"joiners,omitempty"`
-	Token          int64     `json:"token"`
-	Seq            int64     `json:"seq"`
-	Priority       int       `json:"priority"`
-	CreatedAt      time.Time `json:"created_at"`
+	External  bool      `json:"external,omitempty"`
+	ID        string    `json:"id"`
+	Resource  string    `json:"resource"`
+	State     string    `json:"state"`
+	Key       string    `json:"dedupe_key"`
+	Holder    Holder    `json:"holder"`
+	Joiners   []string  `json:"joiners,omitempty"`
+	Token     int64     `json:"token"`
+	Seq       int64     `json:"seq"`
+	Priority  int       `json:"priority"`
+	CreatedAt time.Time `json:"created_at"`
+	// A lane reservation is still queued until its owner claims it. WaitUntil then
+	// bounds the reservation, and the lease has no grant token.
+	ReservedAt     time.Time `json:"reserved_at,omitzero"`
+	ProcessStart   string    `json:"process_start,omitempty"`
 	GrantedAt      time.Time `json:"granted_at,omitempty"`
 	HeartbeatUntil time.Time `json:"heartbeat_until,omitempty"`
 	HoldUntil      time.Time `json:"hold_until,omitempty"`

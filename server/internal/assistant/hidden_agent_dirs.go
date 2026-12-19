@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -115,17 +115,7 @@ func (s *Service) directorySessionSupervised(machine, sid string) bool {
 // hiddenDirSetting is persona_settings agents.hidden_dirs, the same get / add / remove as
 // agents.blocked_claude_dirs beside it; add also switches an existing rule on or off.
 func (s *Service) hiddenDirSetting() ownSetting {
-	return ownSetting{Setting: Setting{Key: hiddenAgentDirsKey, Title: i18n.T(i18n.Default, "assistant-hidden_dirs.title"), Actions: []string{"get", "add", "remove"},
-		About: "per machine, folders whose Agent sessions (every runtime) Persona blocks or hides. block (the default for a new rule): " +
-			"the computer collects nothing of them, so no app, list, count, notification, Inbox item or your view has them, and their " +
-			"permission / question requests are left to the agent's own interface. hide: they stay collected but are left out of Agents and your view " +
-			"(agents_list, snapshots, tasks, notifications); active supervised tasks stay visible. A rule switched off keeps its place and does nothing. " +
-			"get lists each machine's rules, their action, and how many of its listed sessions each matches now (a blocking rule's are 0 " +
-			"once that computer's node keeps them out; an older node's are only hidden)",
-		Value: `add: {"machine": machine id, "pattern": a path or glob starting with / or ~/ (~ is that machine's home), or a folder name glob ` +
-			`starting with *, e.g. "~/.automation/workspaces/*", "action": "block" (default for a new rule) or "hide" (an existing rule keeps ` +
-			`its action unless given), "enabled": true (default) or false to switch an existing rule off}; remove: "<machine id>:<pattern>"`},
-		get: s.getHiddenAgentDirs, change: s.changeHiddenAgentDirs}
+	return ownSetting{Setting: settings.HiddenAgentDirsEntry(), get: s.getHiddenAgentDirs, change: s.changeHiddenAgentDirs}
 }
 
 func (s *Service) getHiddenAgentDirs(ctx context.Context) (string, error) {
@@ -133,7 +123,7 @@ func (s *Service) getHiddenAgentDirs(ctx context.Context) (string, error) {
 		return "No machines.", nil
 	}
 	var b strings.Builder
-	for _, m := range s.fleetMachines() {
+	for _, m := range s.strictFleetMachines() {
 		rules, home, err := s.agentDirs.HiddenAgentDirs(ctx, m.ID)
 		if err != nil {
 			return "", err
@@ -176,100 +166,50 @@ func (s *Service) changeHiddenAgentDirs(ctx context.Context, action string, v js
 	if s.agentDirs == nil {
 		return nil, errors.New("hidden Agent folders are kept with the computers, and this manager carries none")
 	}
-	var machine, pattern, ruleAction string // ruleAction: "" leaves an existing rule's, a new one blocks
-	enabled := true
-	switch action {
-	case "add":
-		var a struct {
-			Machine string `json:"machine"`
-			Pattern string `json:"pattern"`
-			Enabled *bool  `json:"enabled"`
-			Action  string `json:"action"`
-		}
-		if err := json.Unmarshal(v, &a); err != nil {
-			return nil, errors.New(`value must be {"machine", "pattern", "action"?, "enabled"?}`)
-		}
-		machine, pattern, ruleAction = a.Machine, a.Pattern, strings.TrimSpace(a.Action)
-		if ruleAction != "" && ruleAction != proto.AgentDirBlock && ruleAction != proto.AgentDirHide {
-			return nil, fmt.Errorf(`action must be %q or %q, not %q`, proto.AgentDirBlock, proto.AgentDirHide, a.Action)
-		}
-		if a.Enabled != nil {
-			enabled = *a.Enabled
-		}
-	case "remove":
-		var id string
-		if err := json.Unmarshal(v, &id); err != nil {
-			return nil, errors.New(`remove takes "<machine id>:<pattern>"`)
-		}
-		var ok bool
-		if machine, pattern, ok = strings.Cut(id, ":"); !ok {
-			return nil, fmt.Errorf(`remove takes "<machine id>:<pattern>", got %q`, id)
-		}
+	in, err := settings.ParseHiddenAgentDirInput(action, v)
+	if err != nil {
+		return nil, err
 	}
-	m, ok := s.fleetMachine(strings.TrimSpace(machine))
+	m, ok := s.fleetMachine(strings.TrimSpace(in.Machine()))
 	if !ok {
-		return nil, fmt.Errorf("no machine %q", machine)
+		return nil, fmt.Errorf("no machine %q", in.Machine())
 	}
-	p, ok := proto.CleanDirPattern(pattern)
+	p, ok := proto.CleanDirPattern(in.Pattern())
 	if !ok || !proto.ValidDirPattern(p) {
-		return nil, fmt.Errorf("bad pattern %q: a path or glob starting with / or ~/, or a folder name glob starting with *", pattern)
+		return nil, fmt.Errorf("bad pattern %q: a path or glob starting with / or ~/ (on Windows also a drive or share: C:\\…, \\\\server\\share\\…), or a folder name glob starting with *", in.Pattern())
 	}
 	rules, _, err := s.agentDirs.HiddenAgentDirs(ctx, m.ID)
 	if err != nil {
 		return nil, err
 	}
-	at := slices.IndexFunc(rules, func(r proto.HiddenAgentDir) bool { return r.Pattern == p })
-	name := m.Name
-	if name == "" {
-		name = m.ID
+	plan, err := settings.PlanHiddenAgentDirChange(action, m.ID, m.Name, p, in, rules)
+	if err != nil {
+		return nil, err
 	}
-	args := i18n.Args{"machine": name, "path": p}
-	var key string
-	var edit func([]proto.HiddenAgentDir) ([]proto.HiddenAgentDir, error)
-	want := ruleAction
-	switch {
-	case want != "":
-	case at >= 0:
-		want = rules[at].Action
-	default:
-		want = proto.AgentDirBlock
+	if plan.Noop() != "" {
+		return &ownChange{summary: plan.Noop()}, nil
 	}
-	switch {
-	case action == "remove" && at < 0:
-		return nil, fmt.Errorf("%s is not an Agent folder rule on %s (get lists the rules)", p, m.ID)
-	case action == "remove":
-		key = "remove"
-		edit = func(now []proto.HiddenAgentDir) ([]proto.HiddenAgentDir, error) {
-			return slices.DeleteFunc(now, func(r proto.HiddenAgentDir) bool { return r.Pattern == p }), nil
-		}
-	case at >= 0 && rules[at].Enabled == enabled && rules[at].Action == want:
-		return &ownChange{summary: fmt.Sprintf("%s is already an Agent folder rule on %s: %s, %s.", p, m.ID, want, map[bool]string{true: "on", false: "off"}[enabled])}, nil
-	default:
-		switch {
-		case !enabled && at < 0:
-			key = "add_off"
-		case at < 0:
-			key = want // "block" or "hide"
-		case rules[at].Action != want:
-			key = "to_" + want // the action switched, the rule on or off as asked
-		default:
-			key = map[bool]string{true: "switch_on", false: "switch_off"}[enabled]
-		}
-		edit = func(now []proto.HiddenAgentDir) ([]proto.HiddenAgentDir, error) {
-			if i := slices.IndexFunc(now, func(r proto.HiddenAgentDir) bool { return r.Pattern == p }); i >= 0 {
-				now[i].Enabled, now[i].Action = enabled, want
-				return now, nil
-			}
-			return append(now, proto.HiddenAgentDir{Pattern: p, Enabled: enabled, Action: want}), nil
-		}
-	}
-	return &ownChange{summary: "Agent folder rule " + p + " on " + m.ID + ": " + key,
-		cardText: func(l i18n.Lang) string { return i18n.T(l, "assistant-hidden_dirs."+key, args) },
+	ch := &ownChange{
+		summary:  plan.Summary(),
+		cardText: plan.CardText,
 		apply: func(ctx context.Context) (string, error) {
 			// The edit is made on the rules as they are then, so a change made meanwhile is kept.
-			if _, err := s.agentDirs.EditHiddenAgentDirs(ctx, m.ID, edit); err != nil {
+			if _, err := s.agentDirs.EditHiddenAgentDirs(ctx, m.ID, plan.Edit); err != nil {
 				return "", err
 			}
-			return "Done (" + key + " " + p + " on " + m.ID + "). The same action with the opposite switch, or remove, undoes it.", nil
-		}}, nil
+			return plan.Applied(), nil
+		},
+	}
+	if s.confirmedFleetMachine(ctx, m.ID) {
+		ch.reversible = &reversibleSetting{
+			before: plan.Before(), after: plan.After(), restoreArgs: plan.RestoreArgs(),
+			customSave: func(ctx context.Context) (string, error) {
+				if _, err := s.agentDirs.EditHiddenAgentDirs(ctx, m.ID, plan.CheckedEdit); err != nil {
+					return "", err
+				}
+				return plan.Applied(), nil
+			},
+		}
+	}
+	return ch, nil
 }

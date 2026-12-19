@@ -3,13 +3,25 @@
 // VoiceConversation.swift, with everything the browser does behind `VoiceDeps`, so the tests drive it with a fake socket,
 // fake audio and a clock they move by hand.
 import { mergeCaption, historyOf, type VoiceCaption } from "./captions";
+import { AvatarOpusDecoder, type AvatarOpusDecoding } from "./avatar-opus";
+import type { AvatarPosterFetch, AvatarPosterState } from "./avatar-poster";
+import type { AvatarPicture, AvatarVideoDecoding } from "./avatar-video";
+import {
+  AVATAR_FEATURE, AVATAR_IDLE_GENERATION, AVATAR_OFFER, parseAvatarAudioFrame,
+  type AvatarMediaStamp, type VoiceAvatarState,
+} from "./avatar-wire";
+import { VoiceAvatarController, type AvatarSocketLike, type AvatarSurfaceKind } from "./avatar";
+import type { AvatarDisplayMode, AvatarVideoSize } from "./avatar-layout";
 import { Uplink } from "./uplink";
+import { LocalBargeIn } from "./barge-in";
 import { INTERRUPT_FRAME, parseFrame, resendFrame, startFrame, textFrame } from "./frames";
 import {
   DEFAULT_INPUT_RATE, DEFAULT_OUTPUT_RATE, runOpen, SPEECH_GATE_FEATURE,
   type VoiceFailure, type VoiceFrame, type VoiceLine, type VoiceLink, type VoiceReady, type VoiceRun, type VoiceStart, type VoiceTargetInfo,
 } from "./wire";
+import { ownedSub } from "../../lib/manager-choice";
 import type { Session } from "../../lib/types";
+import type { OutboundCallContextPacket } from "../../lib/voice-request";
 import type { VoiceCue } from "./cues";
 
 export type VoiceLiveState = "listening" | "hearing" | "speaking";
@@ -88,17 +100,42 @@ export interface VoiceSnapshot {
   model?: string;
   voice?: string;
   mustTapToInterrupt: boolean;
+  /** Whether the active connection negotiated the live talking-head avatar (`ready.features` includes `"avatar"`). */
+  avatarNegotiated: boolean;
+  /** Latest avatar session state from `ready.avatar` / `avatar` frames. */
+  avatarState: VoiceAvatarState;
+  /** True only while live decoded video frames are showing; false falls back to the orb. */
+  avatarShowing: boolean;
+  /** Whether the video may show: any display mode but Voice only. */
+  avatarEnabled: boolean;
+  /** The display mode chosen on this device; null: the window's default (avatar-layout.ts). */
+  avatarMode: AvatarDisplayMode | null;
+  /** The picture's size said ahead (`ready.avatar.video` / `avatar.video`), and the decoded frame's. */
+  avatarVideoSize: AvatarVideoSize | null;
+  avatarFrameSize: AvatarVideoSize | null;
+  /** The avatar's poster (docs/assistant/voice.md 5.13 "Poster"): where it is and its decoded URL while ready. */
+  avatarPosterState: AvatarPosterState;
+  avatarPoster: string | null;
+  avatarPosterBackdrop: string | null;
+  /** The avatar's flat backdrop colour (the video's edge, else the poster's), behind the picture in its tile. */
+  avatarBackdrop: string | null;
 }
 
 /** The microphone and the speaker of a call (audio.ts in a browser, a fake in the tests). */
 export interface VoiceAudio {
   /** Opens the microphone (the browser asks for permission) and starts sending frames at `inputRate`. Rejects with
    *  VoiceAudioError. */
-  start(o: { inputRate: number; muted: boolean; onFrame: (frame: Int16Array, rate: number) => void; onEvent: (e: VoiceAudioEvent) => void }): Promise<void>;
+  start(o: { inputRate: number; muted: boolean; onFrame: (frame: Int16Array, rate: number, rms?: number) => void; onEvent: (e: VoiceAudioEvent) => void }): Promise<void>;
   setInputRate(rate: number): void;
   setMuted(on: boolean): void;
   /** PCM16 little-endian at `rate`, after what is already queued, with no gap. */
   play(pcm: ArrayBuffer, rate: number): void;
+  /** Optional: mono Float32 PCM (used by decoded Opus packets with their avatar timeline stamp). */
+  playFloat?(samples: Float32Array<ArrayBuffer>, rate: number, stamp?: AvatarMediaStamp): void;
+  /** Optional: current heard position on the avatar's timeline, or null when no avatar audio plays. */
+  playhead?(): AvatarMediaStamp | null;
+  /** Optional: current audio output latency in seconds (0 when unavailable). */
+  outputLatency?(): number;
   /** Optional: marks a protocol-2 reply's start or end so playback buffers a small cushion and drains on end. */
   reply?(open: boolean): void;
   /** Drops everything queued and playing. */
@@ -154,6 +191,29 @@ export interface VoiceDeps {
   now(): number;
   setTimer(fn: () => void, ms: number): unknown;
   clearTimer(id: unknown): void;
+  /** Optional: checks whether this browser can decode both H.264 Annex-B and Opus via WebCodecs. */
+  probeAvatar?(): Promise<boolean>;
+  /** Optional: builds the `/avatar/ws?call=<token>` socket URL. */
+  avatarSocketURL?(token: string): string | null;
+  /** Optional: opens the avatar video socket (signed in the browser, fake in tests). */
+  openAvatarSocket?(url: string): AvatarSocketLike;
+  /** Optional: custom Opus decoder factory (tests). */
+  makeOpusDecoder?(onAudio: (samples: Float32Array<ArrayBuffer>, rate: number, stamp: AvatarMediaStamp) => void): AvatarOpusDecoding;
+  /** Optional: custom H.264 video decoder factory (tests). */
+  makeVideoDecoder?(onFrame: (stamp: AvatarMediaStamp, picture: AvatarPicture) => void): AvatarVideoDecoding;
+  /** Optional: monotonic clock for avatar frame scheduling and clear/stall timers (defaults to `deps.now`). */
+  avatarNow?(): number;
+  /** Optional: reduced-motion check override (tests). */
+  reducedMotion?(): boolean;
+  /** Optional: the avatar's display mode kept on the device, overridden (tests). */
+  readAvatarMode?(): AvatarDisplayMode | null;
+  writeAvatarMode?(mode: AvatarDisplayMode): void;
+  /** Optional: numeric-only avatar log sink (tests). */
+  avatarLog?(line: string): void;
+  /** Optional: fetches the avatar's poster through the hub (docs/assistant/voice.md 5.13 "Poster"); without it, none. */
+  fetchAvatarPoster?(): Promise<AvatarPosterFetch | null>;
+  /** Optional: decodes a poster into a displayable URL and its edge colour (tests stub it). */
+  decodeAvatarPoster?(blob: Blob): Promise<{ url: string; backdrop: string | null; release(): void }>;
 }
 
 /** 1, 4 and 10 seconds before each of the three reconnects (docs/assistant/voice.md 1.2 M). */
@@ -164,6 +224,8 @@ export const READY_TIMEOUT = 15_000;
 export const HEARING_QUIET = 2000;
 export const IDLE_LIMIT = 600_000;
 export const IDLE_CHECK = 30_000;
+/** Longest the PCM of a reply cut here is dropped while the extension's `clear` has not come (#33179). */
+export const PCM_CUT_MAX_MS = 2000;
 const RUN_LIMIT = 20;
 
 /** When a call that nothing happens in ends by itself (docs/assistant/voice.md 6.5). */
@@ -178,13 +240,18 @@ export class VoiceConversation {
   readonly mid: string;
   readonly sid: string;
   readonly extensionID: string;
+  readonly manager?: string;
   private snap: VoiceSnapshot = {
     phase: { kind: "connecting" }, link: "live", captions: [], runs: [], askingID: null, features: [], notice: null, tools: [],
     muted: false, dismissed: [], resendable: [], mustTapToInterrupt: false,
+    avatarNegotiated: false, avatarState: "starting", avatarShowing: false, avatarEnabled: true, avatarMode: null, avatarVideoSize: null, avatarFrameSize: null,
+    avatarPosterState: "none", avatarPoster: null, avatarPosterBackdrop: null, avatarBackdrop: null,
   };
   private listeners = new Set<() => void>();
   private readonly deps: VoiceDeps;
   private readonly recent: VoiceLine[];
+  private readonly callID?: string;
+  private readonly contextPacket?: OutboundCallContextPacket;
   private uplink = new Uplink();
   private audio: VoiceAudio | null = null;
   private socket: VoiceSocket | null = null;
@@ -192,28 +259,68 @@ export class VoiceConversation {
   private generation = 0;
   private attempt = 0;
   private ready = false;
+  /** Whether the browser supports both H.264 Annex-B and Opus via WebCodecs, so `start.avatar` is sent. */
+  private avatarOffered = false;
+  /** Whether the active connection's `ready.features` includes `"avatar"` (typed binary frames on `/ws`). */
+  private avatarNegotiated = false;
+  private opus: AvatarOpusDecoding | null = null;
+  private readonly avatar: VoiceAvatarController;
   /** Some connection of this start said `ready`: the extension is there, so a 404 after that is passing. */
   private everReady = false;
   /** The connection that last reported each run: only that one knows it (see `canResend`). */
   private runSeen = new Map<string, number>();
   private playing = false;
+  /** Local barge-in (barge-in.ts): the user talking over the voice cuts it off here at once. */
+  private readonly barge = new LocalBargeIn();
+  /** The voice's PCM generation (#33179): bumped by a cut made here (Interrupt, local barge-in), so the PCM of the cut
+   *  reply still on its way is dropped; `pcmAccepted` catches up with it once the extension's `clear` (its answer to the
+   *  interrupt, after the last of that reply) or a new reply comes, or after PCM_CUT_MAX_MS whatever happens. */
+  private pcmGen = 0;
+  private pcmAccepted = 0;
   private hearing = false;
   private hearingTick = 0;
   private resolved = false;
+  private started = false;
+  private voiceChosen = false;
   private format: { inputRate: number; outputRate: number };
   private lastActivity: number;
   /** Bumped by every start and end: an await that comes back after it does nothing. */
   private epoch = 0;
   private timers = new Map<string, unknown>();
 
-  constructor(o: { mid: string; sid: string; extensionID: string; recent?: VoiceLine[]; deps: VoiceDeps }) {
+  constructor(o: { mid: string; sid: string; extensionID: string; manager?: string; recent?: VoiceLine[]; callID?: string; contextPacket?: OutboundCallContextPacket; deps: VoiceDeps }) {
     this.mid = o.mid;
+    this.callID = o.callID;
+    this.contextPacket = o.contextPacket;
     this.sid = o.sid;
     this.extensionID = o.extensionID;
+    this.manager = o.manager;
     this.recent = o.recent ?? [];
     this.deps = o.deps;
-    this.format = formats.get(o.extensionID) ?? { inputRate: DEFAULT_INPUT_RATE, outputRate: DEFAULT_OUTPUT_RATE };
+    this.format = formats.get(ownedSub(o.extensionID, o.manager)) ?? { inputRate: DEFAULT_INPUT_RATE, outputRate: DEFAULT_OUTPUT_RATE };
     this.lastActivity = o.deps.now();
+    this.avatar = new VoiceAvatarController({
+      avatarSocketURL: (token) => this.deps.avatarSocketURL?.(token) ?? null,
+      openAvatarSocket: (url) => (this.deps.openAvatarSocket ? this.deps.openAvatarSocket(url) : (this.deps.openSocket(url) as unknown as AvatarSocketLike)),
+      sendControl: (text) => {
+        if (this.ready && this.socket && this.socket.readyState === 1) this.socket.send(text);
+      },
+      playhead: () => this.audio?.playhead?.() ?? null,
+      outputLatency: () => this.audio?.outputLatency?.() ?? 0,
+      makeVideoDecoder: this.deps.makeVideoDecoder,
+      now: () => (this.deps.avatarNow ? this.deps.avatarNow() : this.deps.now()),
+      setTimer: (fn, ms) => this.deps.setTimer(fn, ms),
+      clearTimer: (id) => this.deps.clearTimer(id),
+      reducedMotion: this.deps.reducedMotion,
+      readMode: this.deps.readAvatarMode,
+      writeMode: this.deps.writeAvatarMode,
+      log: this.deps.avatarLog,
+      onChange: () => this.syncAvatarSnapshot(),
+      fetchPoster: this.deps.fetchAvatarPoster,
+      posterCacheKey: ownedSub(o.extensionID, o.manager),
+      decodePoster: this.deps.decodeAvatarPoster,
+    });
+    this.snap = { ...this.snap, ...this.avatar.getSnapshot() };
   }
 
   // ── what the page reads ──
@@ -247,6 +354,8 @@ export class VoiceConversation {
    *  Settles once the socket is being opened, or the call ended. */
   async begin(): Promise<void> {
     const epoch = ++this.epoch;
+    this.generation++;
+    this.started = false;
     this.attempt = 0;
     this.ready = false;
     this.everReady = false;
@@ -258,8 +367,10 @@ export class VoiceConversation {
       await audio.start({
         inputRate: this.format.inputRate,
         muted: this.snap.muted,
-        onFrame: (frame, rate) => {
-          if (epoch === this.epoch) uplink.push(frame, rate);
+        onFrame: (frame, rate, rms) => {
+          if (epoch !== this.epoch) return;
+          uplink.push(frame, rate);
+          if (rms !== undefined && rate > 0) this.listenForBargeIn(rms, (frame.length / rate) * 1000);
         },
         onEvent: (e) => this.audioEvent(e, epoch),
       });
@@ -274,9 +385,13 @@ export class VoiceConversation {
       const pick = await this.deps.resolveModel();
       if (!this.current(epoch)) return;
       if (!pick.ok) return this.end({ kind: "modelUnavailable", why: pick.why });
-      this.set({ model: pick.model, voice: this.deps.voice() });
+      this.set({ model: pick.model, ...(this.voiceChosen ? {} : { voice: this.deps.voice() }) });
       this.resolved = true;
     }
+    // Run the bounded codec probe after mic permission and model resolution so the timeout never races a prompt.
+    this.avatarOffered = this.deps.probeAvatar ? await this.deps.probeAvatar().catch(() => false) : false;
+    if (!this.current(epoch)) return;
+    this.started = true;
     this.watchIdle(epoch);
     this.connect();
   }
@@ -291,16 +406,21 @@ export class VoiceConversation {
   end(reason: VoiceEnd): void {
     if (this.over) return;
     this.epoch++;
+    this.generation++;
+    this.started = false;
     for (const id of this.timers.values()) this.deps.clearTimer(id);
     this.timers.clear();
     this.closeSocket();
     this.uplink.hold();
+    this.closeOpusDecoder();
+    this.avatar.onEnded();
+    this.avatarNegotiated = false;
     this.audio?.stop();
     this.audio = null;
     this.ready = false;
     this.playing = false;
     this.hearing = false;
-    this.set({ phase: { kind: "ended", end: reason }, tools: [], askingID: null, link: "live", mustTapToInterrupt: false });
+    this.set({ phase: { kind: "ended", end: reason }, tools: [], askingID: null, link: "live", mustTapToInterrupt: false, ...this.avatar.getSnapshot() });
   }
 
   // ── what the page does ──
@@ -318,8 +438,62 @@ export class VoiceConversation {
   interruptSpeech(): void {
     if (!this.ready || !this.socket) return;
     this.socket.send(INTERRUPT_FRAME);
+    this.opus?.reset();
     this.audio?.clear();
+    this.avatar.onClear(undefined);
+    this.barge.reset();
+    // what of the cut reply is still on its way is not played (pcmGen)
+    this.pcmGen++;
+    this.after(PCM_CUT_MAX_MS, "pcm-cut", () => this.acceptPCM());
     this.lastActivity = this.deps.now();
+  }
+
+  /** A frame of the microphone at level `rms`, `ms` long: the user talking over the voice for long enough, while it
+   *  plays and the microphone cancels echo, interrupts it here at once (barge-in.ts), as the Interrupt button does. */
+  private listenForBargeIn(rms: number, ms: number): void {
+    const armed = this.ready && this.playing && !this.snap.muted && this.audio?.cancelsEcho === true;
+    if (this.barge.push(rms, ms, armed)) this.interruptSpeech();
+  }
+
+  /** The cut reply's PCM is over: what comes now is played. */
+  private acceptPCM(): void {
+    this.cancel("pcm-cut");
+    this.pcmAccepted = this.pcmGen;
+  }
+
+  /** The page could not show the avatar's poster at `url`: the call's own avatar instead. */
+  avatarPosterBroken(url: string): void {
+    this.avatar.posterBroken(url);
+  }
+
+  /** The avatar's display mode, kept on the device: Full screen, Side by side, or Voice only (no video). */
+  setAvatarMode(mode: AvatarDisplayMode): void {
+    this.avatar.setMode(mode);
+  }
+
+  /** Reports whether the main avatar panel or PiP window is visible and attaches its canvas. */
+  setAvatarSurface(kind: AvatarSurfaceKind, visible: boolean, canvas: HTMLCanvasElement | null, win: Window | null = null): void {
+    this.avatar.setSurface(kind, visible, canvas, win);
+  }
+
+  /** Re-evaluates reduced-motion preference on the avatar view. */
+  refreshAvatarVisibility(): void {
+    this.avatar.refreshVisibility();
+  }
+
+  /** Advances the avatar frame scheduler by one tick (primarily for deterministic tests). */
+  tickAvatar(): void {
+    this.avatar.tick();
+  }
+
+  /** Number of decoded video frames currently buffered (tests). */
+  get avatarPendingFrames(): number {
+    return this.avatar.pendingFrames;
+  }
+
+  /** Whether `/avatar/ws` is currently open (tests). */
+  get avatarSocketOpen(): boolean {
+    return this.avatar.socketOpen;
   }
 
   setMuted(on: boolean): void {
@@ -360,6 +534,7 @@ export class VoiceConversation {
 
   /** Another voice: a new connection that picks the call up where it was. */
   changeVoice(voice: string | undefined): void {
+    this.voiceChosen = true;
     if (voice === this.snap.voice) return;
     this.set({ voice });
     this.reopen();
@@ -377,6 +552,8 @@ export class VoiceConversation {
       model: this.snap.model, voice: this.snap.voice, target: { machine_id: this.mid, session_id: this.sid }, recent: this.recent,
       history: historyOf(this.snap.captions), resume: this.snap.runs.filter((r) => runOpen(r.state)), echoCancellation: this.audio?.cancelsEcho,
       speechGate: true,
+      ...(this.avatarOffered ? { avatar: AVATAR_OFFER } : {}),
+      ...(this.callID ? { mode: "call" as const, callID: this.callID, ...(this.contextPacket ? { contextPacket: this.contextPacket } : {}) } : {}),
     };
   }
 
@@ -385,6 +562,7 @@ export class VoiceConversation {
   private connect(): void {
     const url = this.deps.socketURL();
     if (!url) return this.end({ kind: "signedOut" });
+    this.closeSocket();
     const generation = ++this.generation;
     this.ready = false;
     // A new connection is a new conversation with the extension, which reports again what still holds.
@@ -413,11 +591,14 @@ export class VoiceConversation {
 
   /** A new connection now, not counted as a reconnect (another voice). */
   private reopen(): void {
-    if (this.over || !this.audio) return;
+    if (this.over || !this.started) return;
     this.cancel("ready");
     this.cancel("retry");
     this.closeSocket();
     this.ready = false;
+    this.avatarNegotiated = false;
+    this.opus?.reset();
+    this.avatar.onDisconnected();
     this.uplink.hold();
     this.dropSpeech();
     this.attempt = 0;
@@ -443,7 +624,24 @@ export class VoiceConversation {
       const frame = parseFrame(data);
       if (frame) this.handle(frame);
     } else if (data instanceof ArrayBuffer && this.ready) {
-      this.audio?.play(data, this.format.outputRate);
+      // PCM of a reply cut here (interruptSpeech) still on its way is dropped; the avatar's Opus has its own gen
+      const cut = this.pcmAccepted !== this.pcmGen;
+      if (!this.avatarNegotiated) {
+        if (cut) return;
+        this.audio?.play(data, this.format.outputRate);
+        return;
+      }
+      const parsed = parseAvatarAudioFrame(data);
+      if (parsed.kind === "pcm") {
+        if (cut) return;
+        this.avatar.onVoiceAsPCM();
+        this.audio?.play(parsed.pcm, this.format.outputRate);
+      } else if (parsed.kind === "opus") {
+        const { stamp } = parsed.packet;
+        if (stamp.gen !== AVATAR_IDLE_GENERATION && stamp.gen <= this.avatar.cut) return;
+        this.avatar.onVoiceArrived(stamp);
+        this.ensureOpusDecoder().decode(parsed.packet);
+      }
     }
   }
 
@@ -453,6 +651,9 @@ export class VoiceConversation {
     if (generation !== this.generation || this.over) return;
     this.cancel("ready");
     this.ready = false;
+    this.avatarNegotiated = false;
+    this.opus?.reset();
+    this.avatar.onDisconnected();
     this.uplink.hold();
     this.dropSpeech();
     this.set({ tools: [], mustTapToInterrupt: false });
@@ -479,6 +680,8 @@ export class VoiceConversation {
   /** What the voice of a connection that went away still had to say is stale. */
   private dropSpeech(): void {
     this.audio?.clear();
+    this.barge.reset();
+    this.acceptPCM();
     this.playing = false;
     this.hearing = false;
   }
@@ -488,7 +691,11 @@ export class VoiceConversation {
       case "ready":
         return this.becomeReady(frame.ready);
       case "clear":
+        this.opus?.reset();
         this.audio?.clear();
+        this.avatar.onClear(frame.gen);
+        this.barge.reset();
+        this.acceptPCM(); // what comes after the extension's clear is not the reply that was cut
         return;
       case "transcript":
         return this.caption(frame.transcript);
@@ -512,7 +719,14 @@ export class VoiceConversation {
         this.set({ link: frame.state });
         return;
       case "reply":
-        if (this.ready) this.audio?.reply?.(frame.state === "start");
+        if (frame.state === "start") this.acceptPCM(); // a new reply: not the one cut here
+        if (this.ready) {
+          this.audio?.reply?.(frame.state === "start");
+          if (frame.state === "end") this.avatar.onReplyEnded(this.playing);
+        }
+        return;
+      case "avatar":
+        this.avatar.onStatus(frame.avatar);
         return;
       case "error":
         if (frame.failure.fatal) this.end({ kind: "failed", code: frame.failure.code, message: frame.failure.message });
@@ -531,16 +745,20 @@ export class VoiceConversation {
     this.cancel("ready");
     if (r.inputRate !== this.format.inputRate) this.audio?.setInputRate(r.inputRate);
     this.format = { inputRate: r.inputRate, outputRate: r.outputRate };
-    formats.set(this.extensionID, this.format);
+    formats.set(ownedSub(this.extensionID, this.manager), this.format);
     this.ready = true;
     this.everReady = true;
     this.attempt = 0;
+    this.avatarNegotiated = r.features.includes(AVATAR_FEATURE);
+    this.opus?.reset();
     this.uplink.open(r.inputRate, (bytes) => {
       if (sock.readyState === 1) sock.send(bytes);
     });
     this.lastActivity = this.deps.now();
+    this.avatar.onReady(r);
     this.set({ features: r.features, target: r.target ?? this.snap.target,
-      mustTapToInterrupt: r.streamingTTS === true && this.audio?.cancelsEcho === false });
+      mustTapToInterrupt: r.streamingTTS === true && this.audio?.cancelsEcho === false,
+      ...this.avatar.getSnapshot() });
     this.refreshPhase();
   }
 
@@ -556,6 +774,8 @@ export class VoiceConversation {
           this.hearing = false;
           this.refreshPhase();
         });
+      } else {
+        this.cancel("hearing");
       }
     }
     if (captions !== this.snap.captions) this.set({ captions });
@@ -597,6 +817,7 @@ export class VoiceConversation {
     switch (e.kind) {
       case "playing":
         this.playing = e.on;
+        this.avatar.onAudioPlaying(e.on);
         if (e.on) this.lastActivity = this.deps.now();
         this.refreshPhase();
         return;
@@ -642,6 +863,34 @@ export class VoiceConversation {
 
   private current(epoch: number): boolean {
     return epoch === this.epoch && !this.over;
+  }
+
+  private ensureOpusDecoder(): AvatarOpusDecoding {
+    if (this.opus) return this.opus;
+    const onAudio = (samples: Float32Array<ArrayBuffer>, rate: number, stamp: AvatarMediaStamp) => {
+      if (this.over || !this.ready || !this.avatarNegotiated) return;
+      if (stamp.gen !== AVATAR_IDLE_GENERATION && stamp.gen <= this.avatar.cut) return;
+      this.audio?.playFloat?.(samples, rate, stamp);
+    };
+    this.opus = this.deps.makeOpusDecoder
+      ? this.deps.makeOpusDecoder(onAudio)
+      : new AvatarOpusDecoder(onAudio, undefined, this.deps.avatarLog);
+    return this.opus;
+  }
+
+  private closeOpusDecoder(): void {
+    const dec = this.opus;
+    this.opus = null;
+    if (!dec) return;
+    try {
+      dec.close();
+    } catch {
+      // already closed
+    }
+  }
+
+  private syncAvatarSnapshot(): void {
+    this.set(this.avatar.getSnapshot());
   }
 
   private set(patch: Partial<VoiceSnapshot>): void {

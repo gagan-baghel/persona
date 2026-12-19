@@ -186,7 +186,7 @@ class InboxGroupsShotsTest {
 
     @Test fun needsYouBySourceTheAgentsFirst() {
         show(inbox())
-        for (title in listOf("Agent 在等你", "飞书", "邮件 · me@example.com", "邮件 · work@example.com", "GitHub")) assertHeader(title)
+        for (title in listOf("需要你的 Agent", "飞书", "邮件 · me@example.com", "邮件 · work@example.com", "GitHub")) assertHeader(title)
         shots("inbox-by-source")
     }
 
@@ -199,7 +199,7 @@ class InboxGroupsShotsTest {
         rule.onNodeWithText("按时间").performClick()
         rule.waitForIdle()
         assertEquals("time", inbox.prefs.value.grouping)
-        for (title in listOf("Agent 在等你", "昨天")) assertHeader(title)
+        for (title in listOf("需要你的 Agent", "昨天")) assertHeader(title)
         shots("inbox-by-time")
     }
 
@@ -212,14 +212,14 @@ class InboxGroupsShotsTest {
         // Boundaries that hold at any hour: 10 minutes ago is just now, a day ago yesterday, 9 days 7+ days.
         for (title in listOf("刚刚处理", "昨天", "7 天前")) assertHeader(title)
         rule.onAllNodesWithText("报销已到账").assertCountEquals(0) // "昨天" starts folded
-        rule.onNode(androidx.compose.ui.test.hasScrollToIndexAction()).performScrollToNode(hasText("加载更早的"))
-        rule.onNodeWithText("加载更早的").performClick()
+        rule.onNode(androidx.compose.ui.test.hasScrollToIndexAction()).performScrollToNode(hasText("加载更早消息"))
+        rule.onNodeWithText("加载更早消息").performClick()
         rule.waitForIdle()
         assertEquals(InboxDoneCursor(ago(days(9)), "lark:h2"), inbox.historyAsked.last())
         assertHeader("1 个月前")
-        rule.onNode(androidx.compose.ui.test.hasScrollToIndexAction()).performScrollToNode(hasText("跳到"))
+        rule.onNode(androidx.compose.ui.test.hasScrollToIndexAction()).performScrollToNode(hasText("跳转至"))
         shots("inbox-done")
-        rule.onNodeWithText("跳到").performClick()
+        rule.onNodeWithText("跳转至").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("7 天前 · 1").assertIsDisplayed()
         shots("inbox-jump", listOf(AppStyle.Glass), sheet = true)
@@ -250,13 +250,13 @@ class InboxGroupsShotsTest {
         openDone()
         assertEquals(emptyList<InboxDoneCursor?>(), inbox.historyAsked)
         for (title in listOf("刚刚处理", "昨天", "7 天前", "1 个月前")) assertHeader(title)
-        rule.onAllNodesWithText("加载更早的").assertCountEquals(0)
+        rule.onAllNodesWithText("加载更早消息").assertCountEquals(0)
         // Done's own count is all of it, as its groups add up (3 in the list, 5 and 30 older): its title (the bar's Done has none, #9053).
         assertTrue("Done's title counts 38", rule.onAllNodes(hasText("38"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
         rule.onNode(androidx.compose.ui.test.hasScrollToIndexAction()).performScrollToNode(hasText("1 个月前"))
         shots("inbox-done-counted")
-        rule.onNode(androidx.compose.ui.test.hasScrollToIndexAction()).performScrollToNode(hasText("跳到"))
-        rule.onNodeWithText("跳到").performClick()
+        rule.onNode(androidx.compose.ui.test.hasScrollToIndexAction()).performScrollToNode(hasText("跳转至"))
+        rule.onNodeWithText("跳转至").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("7 天前 · 5").assertIsDisplayed()
         rule.onNodeWithText("1 个月前 · 30").assertIsDisplayed()
@@ -266,13 +266,13 @@ class InboxGroupsShotsTest {
         // Its own first page: before the group's end, no id; then its Show older from the hub's cursor.
         assertEquals(listOf<InboxDoneCursor?>(InboxDoneCursor(monthEnd.toString(), null)), inbox.historyAsked)
         rule.onNodeWithText("去年的年度总结").assertExists()
-        rule.onNode(androidx.compose.ui.test.hasScrollToIndexAction()).performScrollToNode(hasText("加载更早的"))
+        rule.onNode(androidx.compose.ui.test.hasScrollToIndexAction()).performScrollToNode(hasText("加载更早消息"))
         shots("inbox-done-counted-group")
-        rule.onNodeWithText("加载更早的").performClick()
+        rule.onNodeWithText("加载更早消息").performClick()
         rule.waitForIdle()
         assertEquals(next, inbox.historyAsked.last())
         // That page was its last: the group stops offering more.
-        rule.onAllNodesWithText("加载更早的").assertCountEquals(0)
+        rule.onAllNodesWithText("加载更早消息").assertCountEquals(0)
     }
 
     @Test fun aLongPressSelectsAndGroupTicksPickWholeGroups() {
@@ -282,7 +282,7 @@ class InboxGroupsShotsTest {
         rule.waitForIdle()
         rule.onNodeWithText("已选 1 项").assertExists()
         rule.onNodeWithText("周五发版前要确认的三件事").performClick()
-        rule.onNodeWithContentDescription("选中「邮件 · work@example.com」整组").performClick()
+        rule.onNodeWithContentDescription("全选「邮件 · work@example.com」分组").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("已选 4 项").assertExists()
         rule.onNodeWithText("已选 2", useUnmergedTree = true).assertExists() // the work account's group says what it has picked

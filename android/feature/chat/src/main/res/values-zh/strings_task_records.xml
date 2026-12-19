@@ -2,10 +2,10 @@
 <resources>
     <string name="chat_exchange_header">%1$s → %2$s</string>
     <string name="chat_exchange_me">我</string>
-    <string name="chat_exchange_interrupted">已打断</string>
-    <string name="chat_report_question">问 Persona：%1$s</string>
-    <string name="chat_report_blocked">卡住了：%1$s</string>
-    <string name="chat_report_done">说做完了：%1$s</string>
+    <string name="chat_exchange_interrupted">已中断</string>
+    <string name="chat_report_question">向 Persona 提问：%1$s</string>
+    <string name="chat_report_blocked">遇到阻塞：%1$s</string>
+    <string name="chat_report_done">回报已完成：%1$s</string>
     <string name="chat_report_step_of">第 %1$d/%2$d 步 · %3$s</string>
     <string name="chat_report_step">第 %1$d 步 · %2$s</string>
     <string name="chat_supervision_record">已在后台处理</string>

@@ -14,7 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 )
 
-// References saved in Settings (docs/extensions/secret-providers.md, "Launcher keys" and "Extension secrets"): a
+// References saved in Settings (docs/extensions/secret-providers.md, "Launcher keys" and "References in an extension's secrets"): a
 // launcher's key is opened every time a computer pulls it and every time the manager calls the provider's service
 // itself, and an extension's secret every time its program starts (a restart, an upgrade, a new setting). Saving the
 // reference in Settings is the owner's standing approval for that launcher or extension, so the value its provider
@@ -259,7 +259,7 @@ func (h *Manager) saveKept(ctx context.Context) {
 // kept of it, else what its provider gives now, kept from then on. Saving the reference in Settings approved it
 // (approved by "settings"). Errors are *SecretError.
 func (h *Manager) LauncherSecret(ctx context.Context, reference, launcher, machine string) (string, error) {
-	if h.extensions == nil {
+	if !h.startedNow() || h.extensions == nil {
 		return h.ResolveSecret(ctx, reference, wire.SecretPurpose{}, "settings") // says no provider is on
 	}
 	return h.keptSecret(ctx, keptKey{reference: reference, kind: "launcher", id: launcher, machine: machine})
@@ -290,7 +290,7 @@ func (h *Manager) keptSecret(ctx context.Context, key keptKey) (string, error) {
 // was rotated), and keeps what it gives. The provider's not_found or refused drops what was kept of the reference;
 // any other failure leaves it, and is returned. Errors are *SecretError.
 func (h *Manager) RefreshLauncherSecret(ctx context.Context, reference, launcher, machine string) error {
-	if h.extensions == nil {
+	if !h.startedNow() || h.extensions == nil {
 		_, err := h.ResolveSecret(ctx, reference, wire.SecretPurpose{}, "settings")
 		return err
 	}
@@ -327,7 +327,7 @@ func (h *Manager) ForgetLauncherSecrets(launcher string) {
 // RetainLauncherSecrets keeps the launcher keys keep says are still the launchers' (launcher, machine, reference) and
 // drops the others: a launcher removed, a key that is another reference now, or no reference.
 func (h *Manager) RetainLauncherSecrets(ctx context.Context, keep func(launcher, machine, reference string) bool) {
-	if h.extensions == nil {
+	if !h.startedNow() || h.extensions == nil {
 		return
 	}
 	h.loadKept(ctx)

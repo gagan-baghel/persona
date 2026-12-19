@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -7,66 +9,13 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The leaders' records and leader.changed (directions.go, #3484): each change is told once, a restart or a replay of
 // the same state tells nothing, a leader that leaves assistant.leaders is ended. All ids are placeholders.
-
-// directionEnv is the assistant on a hub that takes the extensions' events, over a store that outlives it (restart).
-func directionEnv(t *testing.T, st *memStore) *todoEventEnv {
-	t.Helper()
-	e := newTodoEventEnv(t, st)
-	if err := e.s.ensureTodosLoaded(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	return e
-}
-
-func (e *todoEventEnv) title(id, title string) {
-	b := &e.s.titles
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !e.s.titlesLocked(context.Background()) {
-		e.t.Fatal("titles not readable")
-	}
-	b.m[id] = &convTitle{MachineID: "m", Title: title, By: titleByUser, Started: time.Now()}
-}
-
-func (e *todoEventEnv) leaders(ids ...string) {
-	setSettings(e.t, e.s, func(v *Settings) { v.Leaders = ids })
-	ctx := context.Background()
-	machine := e.s.settings(ctx).MachineID
-	var rows []db.ConversationSpace
-	for _, id := range ids {
-		if id != "" {
-			rows = append(rows, db.ConversationSpace{MachineID: machine, SessionID: id})
-		}
-	}
-	e.s.noteConversationSpaces(ctx, rows)
-}
-
-// syncLeaders compares the leaders now and returns the leader.changed events it told.
-func (e *todoEventEnv) syncLeaders() []assistantwire.LeaderChangedEvent {
-	e.t.Helper()
-	e.s.directionsSync(context.Background())
-	var out []assistantwire.LeaderChangedEvent
-	for _, ev := range e.told() {
-		if ev.name != assistantwire.EventLeaderChanged {
-			continue
-		}
-		var c assistantwire.LeaderChangedEvent
-		if err := json.Unmarshal(ev.raw, &c); err != nil {
-			e.t.Fatal(err)
-		}
-		out = append(out, c)
-	}
-	return out
-}
 
 func TestLeaderChangedIsToldOncePerChange(t *testing.T) {
 	st := &memStore{}

@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_approval_action_sentence">%1$s.</string>
+    <string name="chat_approval_action_list_separator">, </string>
+    <string name="chat_approval_action_list_and"> and </string>
+    <string name="chat_approval_action_local_read">Local inspection</string>
+    <string name="chat_approval_action_local_change">Local change</string>
+
+    <string name="chat_approval_action_read_files">Inspect local files</string>
+    <string name="chat_approval_action_edit_files">Change files</string>
+    <string name="chat_approval_action_write_files">Write files or folders</string>
+    <string name="chat_approval_action_delete_files">Delete files or folders</string>
+    <string name="chat_approval_action_move_files">Move or rename files</string>
+    <string name="chat_approval_action_file_access">Change file access or ownership</string>
+    <string name="chat_approval_action_run_tests">Run tests or checks</string>
+    <string name="chat_approval_action_elevated_command">Run a command with administrator privileges</string>
+    <string name="chat_approval_action_display_text">Display text</string>
+    <string name="chat_approval_action_change_directory">Change the working folder</string>
+    <string name="chat_approval_action_remote_command">Connect to another computer to run a command or transfer files</string>
+    <string name="chat_approval_action_remote_read">Fetch data from a remote service</string>
+    <string name="chat_approval_action_remote_request">Send a request that may upload data or change a remote service</string>
+    <string name="chat_approval_action_remote_change">Change data in a remote service</string>
+    <string name="chat_approval_action_download">Download data into a local file</string>
+    <string name="chat_approval_action_git_reset">Reset Git changes or branch history</string>
+    <string name="chat_approval_action_git_rebase">Rewrite Git commit history</string>
+    <string name="chat_approval_action_git_checkout">Switch Git branches or restore files</string>
+    <string name="chat_approval_action_git_read">Inspect Git changes or history</string>
+    <string name="chat_approval_action_git_edit">Change the local Git repository</string>
+    <string name="chat_approval_action_git_pull">Fetch and integrate Git changes</string>
+    <string name="chat_approval_action_push">Push Git changes to a remote repository</string>
+    <string name="chat_approval_action_publish">Publish a package, image or release</string>
+    <string name="chat_approval_action_deploy">Deploy or change a running service</string>
+    <string name="chat_approval_action_send">Send or post a message</string>
+    <string name="chat_approval_action_external">Make a change in another service</string>
+    <string name="chat_approval_action_money">Make a transaction involving money</string>
+    <string name="chat_approval_action_in_person">Take an in-person action</string>
+    <string name="chat_approval_action_irreversible">Make a change that may be permanent</string>
+    <string name="chat_approval_action_settings">Change settings</string>
+    <string name="chat_approval_action_create_todo">Create a to-do</string>
+    <string name="chat_approval_action_edit_todo">Update a to-do</string>
+    <string name="chat_approval_action_delete_todo">Delete a to-do</string>
+    <string name="chat_approval_action_calendar">Change a calendar event</string>
+    <string name="chat_approval_action_calendar_delete">Delete a calendar event</string>
+    <string name="chat_approval_action_reminder">Change a reminder</string>
+    <string name="chat_approval_action_move_mail">Move email to another folder</string>
+    <string name="chat_approval_action_transfer">Transfer files between computers</string>
+    <string name="chat_approval_action_unknown">Run an operation whose effects need review</string>
+
+    <string name="chat_approval_impact_push">This pushes code to a shared repository. People with access can see it.</string>
+    <string name="chat_approval_impact_publish">This publishes changes that can affect other people.</string>
+    <string name="chat_approval_impact_deploy">This changes a shared environment and may affect people using it.</string>
+    <string name="chat_approval_impact_remote_read">This reads information from a shared deployment environment.</string>
+    <string name="chat_approval_impact_send">This sends a message or posts a reply on your behalf.</string>
+    <string name="chat_approval_impact_external">This affects other people or changes an external system on your behalf.</string>
+    <string name="chat_approval_impact_money">This change may affect what you pay.</string>
+    <string name="chat_approval_impact_irreversible">You may not be able to undo this change.</string>
+    <string name="chat_approval_impact_in_person">This change requires your direct approval.</string>
+    <string name="chat_approval_impact_unknown">Persona can\'t automatically determine what this action will affect. Check the request, including any command or arguments, before deciding.</string>
+    <string name="chat_approval_impact_confirm">Confirm approval</string>
+    <string name="chat_approval_impact_confirm_always">Confirm always allow</string>
+    <string name="chat_approval_impact_cancel">Cancel</string>
+</resources>

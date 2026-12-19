@@ -58,6 +58,20 @@ export function joinedFilePath(parent:string,name:string):string {
   return parent+(parent.includes('\\') && !parent.includes('/') ? '\\' : '/')+name;
 }
 
+export function isWithinFolderPath(directory: string, candidate: string): boolean {
+  const cleanDir = directory.replace(/[\\/]+$/, '');
+  const cleanCandidate = candidate.replace(/[\\/]+$/, '');
+  if (!cleanDir || !cleanCandidate) return false;
+  const sep = cleanDir.includes('\\') && !cleanDir.includes('/') ? '\\' : '/';
+  return cleanCandidate === cleanDir || cleanCandidate.startsWith(cleanDir + sep) || cleanCandidate.startsWith(cleanDir + '/');
+}
+
+export function duplicateTargetName(name: string, attempt: number = 2): string {
+  const trimmed = name.trim() || 'file';
+  const dot = trimmed.lastIndexOf('.');
+  return dot > 0 ? `${trimmed.slice(0, dot)} ${attempt}${trimmed.slice(dot)}` : `${trimmed} ${attempt}`;
+}
+
 export class FileFindHit {
   relative:string;
   directory:boolean;

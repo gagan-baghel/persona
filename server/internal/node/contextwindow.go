@@ -2,6 +2,7 @@ package node
 
 import (
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -33,7 +34,7 @@ func contextWindowOf(model string, recorded, used int) int {
 		return claudeWindow
 	}
 	id = id[strings.LastIndexByte(id, '/')+1:]
-	if base := trimAgyEffortSuffix(id); base != "" {
+	if base, _, ok := proto.SplitModelEffortSuffix(id); ok {
 		id = base
 	}
 	// agy 1.5.15 reports the active models' capacities in ACP usage_update.size. Older Gemini text
@@ -206,7 +207,9 @@ func setContext(s *proto.Session, m quickMeta) {
 		// once the complete scan proves that no custom/AI title exists.
 		s.TitleSource = proto.ParseTitleSource(m.titleSource)
 	}
+	s.SetContextSampleTime(m.contextAt)
 	if m.contextTokens <= 0 {
+		s.SetContextSampleTime(time.Time{})
 		s.SetContextBreakdown(nil)
 		s.SetPromptCache(nil)
 		return
@@ -362,7 +365,7 @@ func (n *Node) sessionAutoCompactThreshold(id, explicitLauncher string, window i
 	}
 	if id != "" {
 		n.mu.Lock()
-		p := n.procs[id]
+		p := n.processes.Session(id)
 		n.mu.Unlock()
 		if p != nil {
 			p.mu.Lock()
@@ -463,12 +466,12 @@ func (n *Node) setRuntimeSessionContext(s *proto.Session, m quickMeta) {
 
 // applyLauncherContextWindow fills ContextWindow on a decorated non-Codex row (such as a cached offline Claude row)
 // whose transcript reported tokens without a recorded window before Launcher or the launcher catalog was available.
-func (n *Node) applyLauncherContextWindow(s *proto.Session) {
+func (n *Node) applyLauncherContextWindow(s *proto.Session, pass *codexListPass) {
 	if n == nil || s == nil || s.ContextTokens == 0 || s.Launcher == "" || s.Agent == "codex" || s.ModelFallback != nil {
 		return
 	}
 	if s.Agent == agyAgent {
-		n.resolveAgyContextWindow(s)
+		n.resolveAgyContextWindowIn(s, pass)
 		return
 	}
 	if s.ContextWindow != 0 && s.ContextWindow != claudeWindow {

@@ -1,6 +1,11 @@
 {
   "photo": "Photo {n}, open to view",
+  "more_one": "{count} more photo, open to view",
+  "more_other": "{count} more photos, open to view",
   "files_more_one": "{count} more file",
   "files_more_other": "{count} more files",
-  "files_less": "Show less"
+  "files_less": "Show less",
+  "files_count_one": "{count} file",
+  "files_count_other": "{count} files",
+  "picture_open": "View {name}"
 }

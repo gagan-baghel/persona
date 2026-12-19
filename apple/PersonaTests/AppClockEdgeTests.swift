@@ -72,7 +72,7 @@ final class AppClockEdgeTests: XCTestCase {
 
     /// The list's times and the row's state sentence take the pinned clock unless a caller names its own: the showcase's
     /// rows are from the day before the fixture's `now_clock` or that same day, and none is months old.
-    func testTheInboxDefaultsFollowThePinnedClock() throws {
+    @MainActor func testTheInboxDefaultsFollowThePinnedClock() throws {
         defaults.set("2026-01-01T12:00:00Z", forKey: key)
         let updated = try XCTUnwrap(JSON.parseDate("2026-01-01T11:21:00Z"))
         let yesterday = try XCTUnwrap(JSON.parseDate("2025-12-31T09:00:00Z"))
@@ -81,7 +81,7 @@ final class AppClockEdgeTests: XCTestCase {
 
         XCTAssertEqual(LarkTime.tier(of: updated, calendar: utc), .today)
         XCTAssertEqual(LarkTime.tier(of: yesterday, calendar: utc), .yesterday)
-        XCTAssertEqual(LarkTime.short(yesterday, calendar: utc), String(localized: "Yesterday"))
+        XCTAssertEqual(WhenText.text(updated, calendar: utc), WhenText.text(updated, now: pinned, calendar: utc))
         // An explicit moment still wins, as the pure tests pass one.
         XCTAssertEqual(LarkTime.tier(of: updated, now: pinned.addingTimeInterval(-10 * 86_400), calendar: utc), .older)
 

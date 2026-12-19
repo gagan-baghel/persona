@@ -1,8 +1,9 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -10,7 +11,6 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -33,24 +33,6 @@ func startShortPrepared(t *testing.T, ft *fleetTest, id string, window time.Dura
 	}()
 	ft.waitPending(1)
 	return done
-}
-
-// toldCard is the last card told to the hub (fleet.interaction) under id.
-func toldCard(ft *fleetTest, id string) (proto.Interaction, int) {
-	ft.f.mu.Lock()
-	defer ft.f.mu.Unlock()
-	var last proto.Interaction
-	n := 0
-	for _, e := range ft.f.told {
-		if e.event != assistantwire.EventFleetInteraction {
-			continue
-		}
-		var p assistantwire.FleetInteraction
-		if json.Unmarshal(e.params, &p) == nil && p.Interaction.ID == id {
-			last, n = p.Interaction, n+1
-		}
-	}
-	return last, n
 }
 
 // An approval card nobody answered within its decision window stays on the apps instead of disappearing: the owner

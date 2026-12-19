@@ -21,7 +21,7 @@ import (
 	"text/template/parse"
 )
 
-//go:embed agents assistant bot channel inbox kb tools shared mcp voice todo meeting subscriptions
+//go:embed agents assistant bot channel inbox kb tools shared mcp voice todo meeting subscriptions tone
 var files embed.FS
 
 // templates is every template parsed so far, in one text/template set so {{template}} finds the ones it includes.
@@ -120,8 +120,16 @@ var funcs = template.FuncMap{
 	"hasPrefix": strings.HasPrefix,
 	// ctx is text for inside a context block, unable to close it (ContextBody).
 	"ctx": ContextBody,
+	// quote is untrusted one-line text as a JSON string with no '<', '>' or line break left in it (QuoteUntrusted).
+	"quote": QuoteUntrusted,
 	// output is an agent's words for inside an <agent_output> block, unable to open or close one (AgentOutput).
 	"output": AgentOutput,
+	// handoffText is caller-supplied contract text for inside a <todo-handoff> block, unable to open or close it.
+	"handoffText": func(s string) string {
+		return strings.NewReplacer("<", "‹", ">", "›").Replace(s)
+	},
+	// styleSample makes an untrusted owner style sample safe inside an isolated delimiter block (StyleSampleBody).
+	"styleSample": func(tag, s string) string { return StyleSampleBody(s, tag) },
 	// indent puts by before every line and ends with one newline.
 	"indent": func(by, s string) string {
 		lines := strings.Split(strings.TrimRight(s, "\n"), "\n")

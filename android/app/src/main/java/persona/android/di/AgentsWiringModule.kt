@@ -106,6 +106,19 @@ private fun groupAgentsState(stack: GroupStack, assistant: AssistantConversation
             api().startCodexContinuation(key, info, operationId, todoId)
         override suspend fun codexContinuationOperation(key: SessionKey, operationId: String) =
             api().codexContinuationOperation(key, operationId)
+        override suspend fun fullDeviceAccess(machineId: String) = try {
+            api().fullDeviceAccess(machineId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        override suspend fun previewSpaceClose(machineId: String, request: SpaceClosePreviewRequest) =
+            api().previewSpaceClose(machineId, request)
+        override suspend fun confirmSpaceClose(machineId: String, token: String) =
+            api().confirmSpaceClose(machineId, token)
+        override suspend fun undoSpaceClose(machineId: String, undoToken: String) =
+            api().undoSpaceClose(machineId, undoToken)
     }
     // Notifications are posted with merged ids; the plain key a closed session reports is put back into them.
     val bindings = AgentsOperationsBindings(PersistentAgentOperations(operations, data.operations, HubChatTransport(connection)), assistant) { key ->
@@ -123,14 +136,17 @@ private fun groupAgentsState(stack: GroupStack, assistant: AssistantConversation
                 available = { supported }, isCurrent = { current() && connection.route.value == route })
         }
         override suspend fun list() = archiveApi().list()
+        override suspend fun list(machineId: String?) = archiveApi().list(machineId)
         override suspend fun archive(key: SessionKey) = archiveApi().archive(key)
         override suspend fun restore(key: SessionKey) = archiveApi().restore(key)
     }
+    val agentShares = ChatWiringModule.agentShares(connection, ::current)
     fun build(route: persona.core.hub.HubRoute?) = AgentsWiringState(data.scope.path, bindings,
         creation = route?.let {
             HttpAgentCreationService(data.scope.path, it.endpoint.url, connection.token,
                 connection.http.client, isCurrent = { current() && connection.route.value == route })
-        }, drafts = drafts, mainSender = data.messages, creationPreferences = data.listPreferences, archives = archives)
+        }, drafts = drafts, mainSender = data.messages, creationPreferences = data.listPreferences, archives = archives,
+        agentShares = agentShares)
         .inGroup(names, data.coroutineScope)
     return combine(connection.route, connection.serverFeatures) { route, _ -> build(route) }.stateIn(data.coroutineScope, SharingStarted.Eagerly, build(connection.route.value))
 }

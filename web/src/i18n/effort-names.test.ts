@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { initI18n, t } from ".";
+import { initI18n, t } from "./";
 import { optionText } from "../lib/agent-settings";
-import { CODEX_EFFORTS, EFFORTS, effortTitle } from "../lib/session-actions";
+import { codexEfforts, efforts, effortTitle } from "../lib/session-actions";
 
 const tiers = ["Minimal", "Low", "Medium", "High", "XHigh", "Max", "Ultra"];
 const langs = ["en", "zh-Hans", "ja"] as const;
@@ -9,8 +9,8 @@ const langs = ["en", "zh-Hans", "ja"] as const;
 describe("reasoning effort names", () => {
   it.each(langs)("uses canonical names across the catalog and settings in %s", async (lang) => {
     await initI18n(lang);
-    expect(EFFORTS.map((level) => level.title)).toEqual(tiers.slice(1, -1));
-    expect(CODEX_EFFORTS.map((level) => level.title)).toEqual(tiers);
+    expect(efforts().map((level) => level.title)).toEqual(tiers.slice(1, -1));
+    expect(codexEfforts().map((level) => level.title)).toEqual(tiers);
     for (const title of tiers) {
       const id = title.toLowerCase();
       expect(t(`lib-session-actions.effort_${id}`)).toBe(title);
@@ -22,7 +22,7 @@ describe("reasoning effort names", () => {
   });
 
   it("keeps an explanation in each language for every tier", async () => {
-    for (const [prefix, levels] of [["effort", EFFORTS], ["codex_effort", CODEX_EFFORTS]] as const) {
+    for (const [prefix, levels] of [["effort", efforts()], ["codex_effort", codexEfforts()]] as const) {
       const details = [];
       for (const lang of langs) {
         await initI18n(lang);

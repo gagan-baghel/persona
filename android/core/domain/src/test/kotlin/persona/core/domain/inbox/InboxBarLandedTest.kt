@@ -4,22 +4,27 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * Where a landing leaves the bar (#9053, docs/assistant/inbox.md "Section bar"): a list that already shows the item,
- * on All or on the item's own choice, does not move; any other choice moves to the item's, keeping what a search set aside.
+ * A landing keeps the item's own choice. All stays when it shows the item. A move keeps the choice a search set aside.
  */
 class InboxBarLandedTest {
-    private val done = InboxBar.Landing(InboxBar.DONE, false)
-    private val collapsed = InboxBar.Landing(InboxBar.ALL, true)
+    private val done = InboxBar.Landing(InboxBar.DONE)
+    private val collapsed = InboxBar.Landing(InboxBar.NOISE)
 
     @Test fun aListShowingTheItemStays() {
-        assertEquals(InboxBar.State(InboxBar.ALL), InboxBar.landed(InboxBar.State(InboxBar.ALL), done))
-        assertEquals(InboxBar.State(InboxBar.DONE), InboxBar.landed(InboxBar.State(InboxBar.DONE), done))
-        assertEquals(InboxBar.State(InboxBar.ALL, InboxBar.FYI), InboxBar.landed(InboxBar.State(InboxBar.ALL, InboxBar.FYI), collapsed))
+        val all = InboxBar.State(InboxBar.ALL, InboxBar.FYI)
+        val onDone = InboxBar.State(InboxBar.DONE)
+        val onCollapsed = InboxBar.State(InboxBar.NOISE)
+        assertEquals(all, InboxBar.landed(all, done, collapsedOpenOnAll = false))
+        assertEquals(onDone, InboxBar.landed(onDone, done, collapsedOpenOnAll = false))
+        assertEquals(all, InboxBar.landed(all, collapsed, collapsedOpenOnAll = true))
+        assertEquals(onCollapsed, InboxBar.landed(onCollapsed, collapsed, collapsedOpenOnAll = false))
     }
 
     @Test fun anotherChoiceMovesToTheItems() {
-        assertEquals(InboxBar.State(InboxBar.DONE), InboxBar.landed(InboxBar.State(InboxBar.FYI), done))
-        assertEquals(InboxBar.State(InboxBar.ALL), InboxBar.landed(InboxBar.State(InboxBar.ACTION), collapsed))
-        assertEquals(InboxBar.State(InboxBar.DONE, InboxBar.ACTION), InboxBar.landed(InboxBar.State(InboxBar.FYI, InboxBar.ACTION), done))
+        val onFyi = InboxBar.State(InboxBar.FYI, InboxBar.ACTION)
+        val all = InboxBar.State(InboxBar.ALL, InboxBar.FYI)
+        assertEquals(InboxBar.State(InboxBar.DONE, InboxBar.ACTION), InboxBar.landed(onFyi, done, collapsedOpenOnAll = false))
+        assertEquals(InboxBar.State(InboxBar.NOISE, InboxBar.ACTION), InboxBar.landed(onFyi, collapsed, collapsedOpenOnAll = false))
+        assertEquals(InboxBar.State(InboxBar.NOISE, InboxBar.FYI), InboxBar.landed(all, collapsed, collapsedOpenOnAll = false))
     }
 }

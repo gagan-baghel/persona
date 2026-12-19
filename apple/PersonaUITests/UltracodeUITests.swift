@@ -83,39 +83,90 @@ final class UltracodeUITests: XCTestCase {
                                   XCUIElement.ElementType.menuItem.rawValue)).firstMatch
     }
 
-    /// The menu's switch.
-    @MainActor private func switchInMenu() -> XCUIElement { see(menuSwitch, "the ultracode switch in the menu") }
+    /// An upward-opening model menu starts at its lower rows. Drag its own list down until the switch and any
+    /// requested text are in view. A short press lets UIKit scroll the list without entering slide-to-select.
+    @MainActor private func switchInMenu(showing text: String? = nil) -> XCUIElement {
+        let anchors = NSPredicate(format: "identifier IN %@ OR label BEGINSWITH %@ OR label BEGINSWITH %@ OR label == %@",
+                                  ["sessionModes.otherModel", "ultracode.switch"], "其他模型", "ultracode", "思考强度")
+        let menu = see(app.collectionViews.containing(anchors).firstMatch, "the model menu", timeout: 5)
+        let toggle = menuSwitch
+        let extra = text.map { menu.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", $0)).firstMatch }
+        let screen = app.frame
+        var reachedTop = false
+        for attempt in 0...5 {
+            guard menu.exists else { break }
+            let viewport = menu.frame.intersection(screen)
+            let visible = viewport.insetBy(dx: -1, dy: -1)
+            if toggle.exists, toggle.isHittable, visible.contains(toggle.frame),
+               (text.map { toggle.label.contains($0) } ?? true) ||
+               extra.map({ $0.exists && !$0.frame.isEmpty && visible.contains($0.frame) }) == true {
+                return toggle
+            }
+            guard !reachedTop, attempt < 5, !viewport.isEmpty else { break }
+
+            // Stay between visible controls so the drag cannot end on the page behind the menu.
+            let rows = (menu.buttons.allElementsBoundByIndex + menu.menuItems.allElementsBoundByIndex + menu.switches.allElementsBoundByIndex)
+                .filter { $0.isHittable && viewport.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+            guard let top = rows.min(by: { $0.frame.midY < $1.frame.midY }),
+                  let bottom = rows.max(by: { $0.frame.midY < $1.frame.midY }),
+                  bottom.frame.midY - top.frame.midY >= 20 else { break }
+            let topLabel = top.label
+            let topY = top.frame.midY
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let start = origin.withOffset(CGVector(dx: viewport.midX - screen.minX, dy: topY - screen.minY))
+            let end = start.withOffset(CGVector(dx: 0, dy: bottom.frame.midY - topY))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.25)
+            reachedTop = top.exists && top.label == topLabel && abs(top.frame.midY - topY) < 1
+        }
+        let target = text.map { "the ultracode switch and ‘\($0)’" } ?? "the ultracode switch"
+        XCTFail("The model menu did not reveal \(target) after scrolling toward its top:\n\(app.debugDescription)")
+        return toggle
+    }
 
     private var composerField: XCUIElement {
         app.textViews["shell-composer-field"].firstMatch.exists ? app.textViews["shell-composer-field"].firstMatch
             : app.textFields["shell-composer-field"].firstMatch
     }
 
-    /// The shell composer opened with a short draft and the keyboard put away (a menu over the keyboard has room for
-    /// only part of its items, and shows the rest on a drag that a test can't do without picking one), and its model
-    /// button. `clearDraft()` takes the draft back out.
+    /// A short draft keeps the model button visible after the composer's own control dismisses the keyboard.
     @MainActor private func modesButton() -> XCUIElement {
-        see(composerField, "the composer", timeout: 20)
-        for _ in 0..<3 where !app.keyboards.firstMatch.exists {
-            composerField.tap()
-            _ = app.keyboards.firstMatch.waitForExistence(timeout: 4)
-        }
-        // A draft an earlier run left (drafts are kept) goes first.
-        composerField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12) + "ok")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
-        _ = app.keyboards.firstMatch.waitForNonExistence(timeout: 5)
-        return see(app.buttons["shell-composer-modes"], "the model button")
+        let field = see(composerField, "the composer", timeout: 20)
+        eraseDraft(in: field)
+        field.typeText("ok")
+        see(app.buttons["shell-composer-dismiss-keyboard"].firstMatch, "the composer's Hide Keyboard button").tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5),
+                      "The composer's Hide Keyboard button left the keyboard visible before opening the model menu")
+        return see(app.buttons["shell-composer-modes"].firstMatch, "the model button")
     }
 
-    /// Takes the draft `modesButton()` typed back out, so the Agents list marks no row as a draft.
-    @MainActor private func clearDraft() {
-        guard composerField.waitForExistence(timeout: 5) else { return }
-        for _ in 0..<3 where !app.keyboards.firstMatch.exists {
-            composerField.tap()
-            _ = app.keyboards.firstMatch.waitForExistence(timeout: 4)
+    /// Focus the composer and erase its current text from the trailing edge. A restored long draft can place the
+    /// caret before its end, so recheck the remaining text and try again from the trailing edge.
+    @MainActor private func eraseDraft(in field: XCUIElement) {
+        let keyboard = app.keyboards.firstMatch
+        for _ in 0..<3 where !keyboard.exists {
+            field.tap()
+            _ = keyboard.waitForExistence(timeout: 4)
         }
-        composerField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12))
-        sleep(2) // drafts are saved a moment later: not cut off by the app going away
+        XCTAssertTrue(keyboard.exists, "The composer did not open the keyboard for draft editing")
+        for _ in 0..<3 {
+            let draft = draftText(in: field)
+            guard !draft.isEmpty else { return }
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: draft.count))
+        }
+        XCTAssertTrue(draftText(in: field).isEmpty, "The composer still has draft text after deleting from its trailing edge")
+    }
+
+    /// XCTest may report the placeholder as the value of an empty text field.
+    private func draftText(in field: XCUIElement) -> String {
+        let value = field.value as? String ?? ""
+        return value == field.placeholderValue ? "" : value
+    }
+
+    /// Remove the draft entered for the model menu and allow the debounced save to finish before the app exits.
+    @MainActor private func clearDraft() {
+        eraseDraft(in: see(composerField, "the composer for draft cleanup", timeout: 5))
+        sleep(2) // AppModel writes drafts after a one-second debounce.
     }
 
     /// Closes an open menu without picking anything.
@@ -148,10 +199,9 @@ final class UltracodeUITests: XCTestCase {
         XCTAssertTrue(any("ultracode.mark").exists || button.value != nil, "no mark on the model button")
         shot("chip-on")
         button.tap()
-        let toggle = switchInMenu()
+        let toggle = switchInMenu(showing: "Claude 额度")
         XCTAssertTrue(toggle.label.contains("每个任务都编排多 Agent workflow") || labelled("每个任务都编排多 Agent workflow").exists,
                       "what it does: \(toggle.label)")
-        XCTAssertTrue(labelled("Claude 额度").exists, "the Claude quota over it: \(toggle.label)")
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Claude 额度")).firstMatch.exists,
                        "the quota drawn as a (disabled) item")
         shot("menu-on")
@@ -179,8 +229,7 @@ final class UltracodeUITests: XCTestCase {
     @MainActor func testAQueuedChangeSaysItWaits() throws {
         launch(["-openSession", tests])
         modesButton().tap()
-        let toggle = switchInMenu()
-        XCTAssertTrue(toggle.label.contains("有一次切换在排队") || labelled("有一次切换在排队").exists, "the queue's line: \(toggle.label)")
+        _ = switchInMenu(showing: "有一次切换在排队")
         shot("menu-queued")
         closeMenu()
         clearDraft()
@@ -190,9 +239,7 @@ final class UltracodeUITests: XCTestCase {
     @MainActor func testTheNodesReasonAndARefusal() throws {
         launch(["-openSession", release])
         modesButton().tap()
-        let toggle = switchInMenu()
-        XCTAssertTrue(toggle.label.contains("请升级到 Claude Code 2.1.284") || labelled("请升级到 Claude Code 2.1.284").exists,
-                      "the node's reason as the line: \(toggle.label)")
+        let toggle = switchInMenu(showing: "请升级到 Claude Code 2.1.284")
         shot("menu-reason")
         toggle.tap()
         see(labelled("ultracode 没有切换成"), "the refusal, said")
@@ -238,24 +285,40 @@ final class UltracodeUITests: XCTestCase {
 
     // MARK: Lists and New Agent
 
-    /// The Agents list: the mark beside a working row's title, none on the offline one the node still remembers on.
+    /// The debug manager selection opens Assistant first. Go to Agents after launching with the chosen list scope.
+    @MainActor private func launchAgents(for manager: String) {
+        launch(["-app.tab", "assistant", "-tab", "assistant", "-openAssistantManager", manager,
+                "-openAgentsFresh", "YES", "-dev.grouping", "recent", "-dev.folded", ""])
+        see(app.buttons["shell-agents"].firstMatch, "the Agents tab", timeout: 20).tap()
+        let all = see(app.buttons["agents.filter.all"].firstMatch, "the All filter", timeout: 20)
+        if !all.isSelected { all.tap() }
+        see(app.buttons.matching(identifier: "agents.row").firstMatch, "the Agents list for \(manager)", timeout: 20)
+    }
+
+    /// Find a row in the All list, which builds rows lazily below the Needs You cards.
+    @MainActor private func agentRow(titled title: String) -> XCUIElement {
+        let row = app.buttons.matching(identifier: "agents.row")
+            .matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+        app.bringAboveTabBar(row)
+        XCTAssertTrue(row.isHittable, "The Agents row ‘\(title)’ is outside the visible list")
+        return row
+    }
+
+    /// The Agents list marks the working row and leaves the off and offline rows unmarked.
     @MainActor func testTheListMarksRowsThatHaveItOn() throws {
-        launch(["-app.tab", "chats", "-tab", "dev", "-openAgentsFresh", "YES", "-dev.grouping", "recent", "-dev.folded", ""])
-        // Working only: the cards that need you fill the first screen.
-        see(app.buttons["agents.filter.working"], "the Working filter", timeout: 30).tap()
-        let rows = app.buttons.matching(identifier: "agents.row")
-        see(rows.firstMatch, "the Agents list")
-        let widgetRow = rows.matching(NSPredicate(format: "label CONTAINS %@", "给天气 App 加主屏幕小组件")).firstMatch
-        see(widgetRow, "the widget row")
+        // The mock's Work assistant owns both MacBook rows. All also includes the offline one.
+        launchAgents(for: "m-3fa21c")
+        let widgetRow = agentRow(titled: "给天气 App 加主屏幕小组件")
         XCTAssertTrue(widgetRow.label.contains("ultracode 开"), "no mark on the row: \(widgetRow.label)")
-        let blogRow = rows.matching(NSPredicate(format: "label CONTAINS %@", "博客迁移到 Astro")).firstMatch
-        if blogRow.exists { XCTAssertFalse(blogRow.label.contains("ultracode"), "a mark while it is off: \(blogRow.label)") }
         shot("list")
-        // Every terminal agent: the offline one the node still remembers on has no mark.
-        app.buttons["agents.filter.terminal"].tap()
-        let recipe = rows.matching(NSPredicate(format: "label CONTAINS %@", "菜谱网站加搜索")).firstMatch
-        for _ in 0..<4 where !recipe.exists { app.swipeUp() }
-        if recipe.exists { XCTAssertFalse(recipe.label.contains("ultracode"), "a mark on an offline row: \(recipe.label)") }
+        let recipe = agentRow(titled: "菜谱网站加搜索")
+        XCTAssertFalse(recipe.label.contains("ultracode"), "a mark on an offline row: \(recipe.label)")
+
+        // The default assistant owns the Studio row, whose switch is off in the same fixture.
+        app.terminate()
+        launchAgents(for: "assistant")
+        let blogRow = agentRow(titled: "博客迁移到 Astro")
+        XCTAssertFalse(blogRow.label.contains("ultracode"), "a mark while it is off: \(blogRow.label)")
     }
 
     /// New Agent: off each time, sent only when turned on; grayed with why where Claude Code is too old.

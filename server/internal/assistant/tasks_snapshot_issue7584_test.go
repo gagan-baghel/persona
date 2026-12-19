@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -7,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func TestLiveContextSnapshotIncludesOpenTodoRoster(t *testing.T) {
@@ -32,8 +36,8 @@ func TestLiveContextSnapshotIncludesOpenTodoRoster(t *testing.T) {
 		t.Fatal("takeSnapshot exceeded 10 seconds")
 	}
 	got := s.contextSnapshot(ctx, "", false, nil)
-	if !strings.Contains(got, "开放待办：共 3 件（完整列表用 todo_list）") {
-		t.Fatalf("live context snapshot lacks open count and retrieval hint:\n%s", got)
+	if !strings.Contains(got, "开放任务：共 3 件（完整列表用 task_list）") {
+		t.Fatalf("live context snapshot lacks open count and retrieval hint (Task Kernel's, on by default since #25291):\n%s", got)
 	}
 	for _, id := range ids {
 		if !strings.Contains(got, id+"「live fixture "+id+"」") {
@@ -80,7 +84,7 @@ func TestSnapshotOpenTodoRosterIncludesOldAdoptedPersonalAndParked(t *testing.T)
 			t.Errorf("rendered open-work roster lacks %s:\n%s", id, text)
 		}
 	}
-	if !strings.Contains(text, "开放待办：共 39 件（完整列表用 todo_list）") {
+	if !strings.Contains(text, "开放任务：共 39 件（完整列表用 task_list）") {
 		t.Errorf("open count missing:\n%s", text)
 	}
 }
@@ -115,7 +119,7 @@ func TestSnapshotTaskDetailsKeepOldAndOriginlessOpenTodos(t *testing.T) {
 	}
 }
 
-func TestSnapshotOpenTodoRosterCapsHugeListsWithTodoListHint(t *testing.T) {
+func TestSnapshotOpenTodoRosterCapsHugeListsWithTaskListHint(t *testing.T) {
 	s := newStorelessService(t, newFakeHub().withMachine())
 	ctx := context.Background()
 	for i := 0; i < snapshotOpenTodoLimit+7; i++ {
@@ -130,7 +134,7 @@ func TestSnapshotOpenTodoRosterCapsHugeListsWithTodoListHint(t *testing.T) {
 	if rows = snap.OpenTodos; total != snapshotOpenTodoLimit+7 || len(rows) != snapshotOpenTodoLimit {
 		t.Fatalf("rows/count = %d/%d", len(rows), total)
 	}
-	if !strings.Contains(text, "开放待办：共 107 件（完整列表用 todo_list）") || !strings.Contains(text, "其余用 todo_list 查") {
+	if !strings.Contains(text, "开放任务：共 107 件（完整列表用 task_list）") || !strings.Contains(text, "其余用 task_list 查") {
 		t.Fatalf("large roster lacks total or todo_list entrance:\n%s", text)
 	}
 	if runes(text) > snapshotBudget {
@@ -148,6 +152,7 @@ func TestSnapshotTaskDetailsPrioritizeOpenTodosAndKeepTwelveDetailLimit(t *testi
 			t.Fatal(err)
 		}
 		s.todos.mu.Lock()
+		s.todos.todos[id].Kind = db.KindConcern // a tracked task uses a detail slot beyond the unstarted preview
 		s.todos.todos[id].CreatedAt = now.Add(-time.Duration(i) * time.Hour)
 		s.todos.todos[id].UpdatedAt = now.Add(-30 * 24 * time.Hour)
 		s.todos.mu.Unlock()
@@ -181,7 +186,7 @@ func TestFitSnapshotKeepsOpenTodoRosterWhenTaskDetailsAreOmitted(t *testing.T) {
 	s := bigSnapshot(fitNow)
 	s.OpenTodos, s.OpenTodosTotal, s.OpenTodosLoaded = rows, len(rows), true
 	got := fitSnapshot(s)
-	if !strings.Contains(got, "开放待办：共 26 件（完整列表用 todo_list）") {
+	if !strings.Contains(got, "开放任务：共 26 件（完整列表用 task_list）") {
 		t.Fatalf("open count disappeared:\n%s", got)
 	}
 	for _, row := range rows {
@@ -220,7 +225,7 @@ func TestFitSnapshotCompactsOpenRosterBeforeOmittingTaskDetails(t *testing.T) {
 }
 
 // A question to-do stays out of the roster and the task list only while the snapshot's own question line shows it.
-// Once its ask record is pruned (askTodoKeep, askTodoMax) it is an ordinary to-do: listed and counted like any other,
+// Once its ask record is pruned (askround.Keep, askround.Max) it is an ordinary to-do: listed and counted like any other,
 // not lost from both.
 func TestSnapshotListsAQuestionTodoOnceItsAskRecordIsPruned(t *testing.T) {
 	s := newStorelessService(t, newFakeHub().withMachine())
@@ -231,11 +236,11 @@ func TestSnapshotListsAQuestionTodoOnceItsAskRecordIsPruned(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.keepAskTodo(ctx, askTodo{TodoID: live, Questions: []string{"Which one?"}, AskedAt: time.Now()}); err != nil {
+	if err := s.keepAskTodo(ctx, askTodo{TodoID: wireids.TodoID(live), Questions: []string{"Which one?"}, AskedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	// Asked longer ago than askTodoKeep: saving the records drops it at once, as pruning would.
-	if err := s.keepAskTodo(ctx, askTodo{TodoID: pruned, Questions: []string{"Old one?"}, AskedAt: time.Now().Add(-askTodoKeep - time.Hour)}); err != nil {
+	if err := s.keepAskTodo(ctx, askTodo{TodoID: wireids.TodoID(pruned), Questions: []string{"Old one?"}, AskedAt: time.Now().Add(-askTodoKeep - time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := s.askTodoOf(ctx, pruned); ok {
@@ -262,10 +267,8 @@ func TestSnapshotListsAQuestionTodoOnceItsAskRecordIsPruned(t *testing.T) {
 	}
 }
 
-// A failed start is stored done with its start error, but the app's To-dos count it open while it waits on the owner
-// (triageCountsAsOpen) in the legacy view: the snapshot's open count and roster do the same and mark it, so one failing to start no
-// longer takes one off the count and puts it back when it is taken up again (#10365). One older than the triage keeps
-// it waiting, one whose row's work finished in a related to-do (superseded), and a cancelled one stay out.
+// The snapshot counts recoverable failed starts as open, including older failures. Cancelled and superseded
+// starts stay out of the roster.
 func TestSnapshotCountsAFailedStartOpenAsTheAppDoes(t *testing.T) {
 	s := newStorelessService(t, newFakeHub().withMachine())
 	setTodosV2Enabled(t, s, false)
@@ -295,11 +298,11 @@ func TestSnapshotCountsAFailedStartOpenAsTheAppDoes(t *testing.T) {
 	s.todos.mu.Unlock()
 
 	rows, total := s.snapshotOpenTodos(ctx, "")
-	if total != 2 || len(rows) != 2 {
-		t.Fatalf("open count = %d (%v), want todo_open and todo_failed", total, rows)
+	if total != 3 || len(rows) != 3 {
+		t.Fatalf("open count = %d (%v), want the two recoverable starts and the open task", total, rows)
 	}
 	text := fitSnapshot(prompts.Snapshot{Now: now, Zone: "UTC", OpenTodos: rows, OpenTodosTotal: total, OpenTodosLoaded: true})
-	if !strings.Contains(text, "开放待办：共 2 件") || !strings.Contains(text, "todo_failed「fixture todo_failed」（没开起来）") ||
+	if !strings.Contains(text, "开放任务：共 3 件") || !strings.Contains(text, "todo_failed「fixture todo_failed」（没开起来）") ||
 		!strings.Contains(text, "todo_open「fixture todo_open」") || strings.Contains(text, "todo_open「fixture todo_open」（没开起来）") {
 		t.Fatalf("roster:\n%s", text)
 	}

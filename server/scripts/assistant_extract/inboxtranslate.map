@@ -1,0 +1,46 @@
+# The inbox translation component's mappings (internal/assistant/inboxtranslate, #7891): the manager's translation
+# of short texts, of a mail by reference and of a reply block by block as it is written. Replay it from server/ on the
+# commit before the move, after the two preparation commits (put the inbox's side of translation in the root's
+# inboxtranslate_wire.go, with the translation cache on the Service and a mail folder's generation behind a method;
+# give the busy-wait test a file of its own):
+#   go run ./scripts/assistant_extract -tests -export-members -trim translate \
+#     -set inbox_translate.go,inbox_translate_segments_adapter.go,inbox_translate_stream.go,inbox_translate_wait_test.go \
+#     -state replyTranslations,translations -field zzinboxtranslate -to internal/assistant/inboxtranslate \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/inboxtranslate.map rewrite
+# Then the hand edits, which the move's commit lists: s.zzinboxtranslate.X becomes s.inboxtranslate().X
+# (inboxtranslate_wire.go makes the component on first use, and its Host adapter), the component's field moves from
+# the Service onto the inbox's book (inbox_book.go, where the cache was: service.go names nothing of the inbox,
+# archguard's inbox_kernel_test.go), the Host embeds platform.Routes,
+# inboxtranslate/host.go (the package doc, the layer and the Host), inboxtranslate/shared.go (the copy below),
+# inboxtranslate/hooks.go (the root test that empties the cache, and the two waits the root's stream tests shorten,
+# translatePollHold and translateIdle, which stay unexported behind ReplyTranslationWaits), the cache's type staying
+# unexported, and the moved test on the platform's fake.
+#
+# What stays in the root, and why: the inbox's side, which reads and writes the inbox's book under its lock — the
+# background pass that translates new mail into its item (translateInbox), the translation an item keeps of a mail
+# (storedMailTranslation, which the component asks for through its Host), a mail folder's generation (mailGeneration,
+# the same) and the item's translation type (InboxTranslation). It moves with the inbox.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host inboxModelJSON ModelJSON
+host inboxMailBody MailBody
+host mailGeneration MailGeneration
+host storedMailTranslation StoredMailTranslation
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# The reply's language (start.go forwards answerlang.Of).
+ident answerLanguage answerlang.Of github.com/nwverse/persona/server/internal/assistant/answerlang
+
+# The model's held connection (inbox_hub.go), copied into inboxtranslate/shared.go, which names the root file it copies.
+ident modelPaused modelPaused
+
+# The limits' exported names: how long a text may be.
+export translateText ShortTextMax
+export translateMessageText MessageTextMax
+
+# The reply translation's records, which the root's stream tests decode: named for the reply, so the root keeps the
+# plain words Event and Poll.
+export translateEvent ReplyEvent
+export translatePoll ReplyPoll

@@ -1,3 +1,4 @@
+import PersonaModuleAPI
 import SwiftUI
 import UIKit
 import WebKit
@@ -241,6 +242,7 @@ struct PreviewPage: View {
     @Environment(AppModel.self) private var model
     var url: URL
     var key: SessionKey
+    private var webLayout: SecondaryLayout<WebPreviewPlacement> { SecondaryLayout(model.link(key.group)) }
     @Binding var title: String
     var forwardedLabel: String? = nil
     var modeState: PreviewCardModeState
@@ -471,6 +473,11 @@ struct PreviewPage: View {
         HStack(spacing: Theme.Space.xs) {
             moveButtons
             address
+            if webLayout.choice(.copyLink) == .pinned {
+                barButton(Theme.Icon.link, String(localized: "Copy Link"), id: "preview-copy-link", enabled: true, run: copyAddress)
+            } else if webLayout.choice(.copyLink) == .more {
+                LayoutMore { copyAddressButton }
+            }
             pageButtons
         }
         .font(Theme.Font.title)
@@ -556,17 +563,23 @@ struct PreviewPage: View {
         .accessibilityValue((machinePort.map { ":\($0)" } ?? "") + path)
         .accessibilityIdentifier("preview-address")
         .contextMenu {
-            Button {
-                let copyText: String
-                if isStreaming, let stream = streamModel, !stream.pageURL.isEmpty {
-                    copyText = stream.pageURL
-                } else {
-                    copyText = PreviewLogic.machinePage((nav.url ?? url).absoluteString, machinePort: machinePort)
-                }
-                UIPasteboard.general.string = copyText
-                Haptics.success()
-            } label: { Label("Copy Link", systemImage: Theme.Icon.link) }
+            if webLayout.choice(.copyLink) == nil { copyAddressButton }
         }
+    }
+
+    private var copyAddressButton: some View {
+        Button(action: copyAddress) { Label("Copy Link", systemImage: Theme.Icon.link) }
+    }
+
+    private func copyAddress() {
+        let copyText: String
+        if isStreaming, let stream = streamModel, !stream.pageURL.isEmpty {
+            copyText = stream.pageURL
+        } else {
+            copyText = PreviewLogic.machinePage((nav.url ?? url).absoluteString, machinePort: machinePort)
+        }
+        UIPasteboard.general.string = copyText
+        Haptics.success()
     }
 
     private func shoot(whole: Bool) {

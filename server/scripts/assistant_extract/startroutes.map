@@ -1,0 +1,44 @@
+# The two start routes the New Agent form and an Agent's start read moved into the models component
+# (internal/assistant/models, #7891): GET /api/v1/assistant/worker-presets (start_preset_routes.go: the Agent presets a
+# computer can start, machinePresets, which the root's agent_presets.go reads too, and the workerPreset row) and
+# GET /api/v1/machines/{mid}/launchers/{name}/start-options (session_start_options.go: a launcher's start options,
+# asked of the machine's node with the hub-configured launcher's vouching). Both read only the models (the launchers,
+# their tiers, health and hub-configured launchers) and the Host's MachineByName, Handle and Call, which the models'
+# Host already has, so the files join them; models.map is the component's first move (#23574). Replay it from server/
+# on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set start_preset_routes.go,session_start_options.go \
+#     -field zzstartroutes -to internal/assistant/models \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/startroutes.map rewrite
+# It runs without -tests: the root's tests of the two files are ported into the component's tests by hand (below), so
+# no test-only name is exported. The component exists, so its host.go is left as it is. The set has no Service field
+# of its own, so the codemod adds none and writes a zzstartroutes_wire.go adapter, which the hand edits drop. Then the
+# hand edits, which the move's commit lists:
+# - models/start_preset_routes.go and models/session_start_options.go: the set's models.X lose their qualifier (the
+#   package is models now) and the self-import goes; c.host.Models().X is the component's own c.X. The receiver of
+#   the set's functions is the component (c). workerPreset's runs (agent_presets.go) moves with its type as
+#   WorkerPreset.Runs, since Go takes no method on another package's type; it reads only ModelTier.Runs.
+#   MachinePresets' comment names PickerTiers and the root's presetsOn, and WorkSessionStartRoutes gets a comment.
+# - The generated zzstartroutes_wire.go goes (models_wire.go's modelsHost already answers every Host method the set
+#   uses), and the codemod's s.zzstartroutes.X becomes s.models().X: in service.go (StartPresetRoutes and
+#   WorkSessionStartRoutes, at the two lines that registered the routes) and in agent_presets.go (MachinePresets).
+#   agent_presets.go also loses runs, calls p.Runs(), and its presetsOn comment names the models' MachinePresets.
+# - agents_start_test.go (the root's, which the run without -tests leaves out): s.machinePresets becomes
+#   s.models().MachinePresets.
+# - The root's start_preset_routes_test.go and session_start_options_test.go move into the component (git mv) and run
+#   on serviceHost: they lose their shard build tags and the models. qualifiers, the component is s itself
+#   (s.models().X is s.X, s.store() is s.host.Store()), workerPreset is WorkerPreset, ConfiguredLauncher is
+#   assistantwire's, and the root's fixtures become their copies: defaultsHub, saveTiers and guestService are
+#   models/host_sr_test.go's defaultsHubSR (on launcherFitHubM7), saveTiersSR and guestServiceSR, and serve is the
+#   component's request. models/service_host_test.go's serviceHost takes the root fake hub's devicesFull and
+#   devicesOther, which devices.list answers as complete and others, and its newComponentOn registers both routes as
+#   the root's New does.
+#
+# What stays in the root, and why: agent_presets.go (presetsOn, writePresets, a2aComputers), which the root's
+# dispatch_read and a2a_sessions call with the root's Device list; it reads the presets through the component's
+# MachinePresets and holds the WorkerPreset rows it is given.
+
+# What the rest of the package uses of the set, under the component's names.
+export startPresetRoutes StartPresetRoutes
+export workSessionStartRoutes WorkSessionStartRoutes
+export machinePresets MachinePresets
+export workerPreset WorkerPreset

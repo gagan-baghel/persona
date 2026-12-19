@@ -1,0 +1,6 @@
+test "copy hands the starred text to the app" {
+    handle("appear")
+    advance(20)
+    tap("copy-st1")
+    expectCall("app.copy", args: ["Remember the gate code 4321"])
+}

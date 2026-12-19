@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -23,7 +25,7 @@ func TestInboxMutedChain(t *testing.T) {
 			for _, path := range []string{"applyMutes", "sortBatch", "putEvent", "read"} {
 				t.Run(path, func(t *testing.T) {
 					h := newInboxHub(t)
-					b := &h.inbox
+					b := &h.Service.inbox
 					b.lang = func() i18n.Lang { return locale.lang }
 					now := time.Now().UTC()
 					mute := InboxMute{Source: "example", Tag: connector.TagRepo, Value: "example/repository", Name: "Repository"}
@@ -51,7 +53,7 @@ func TestInboxMutedChain(t *testing.T) {
 							t.Fatalf("muted admission: kept=%d todo=%d", len(kept), len(todo))
 						}
 					case "putEvent":
-						it = h.putEvent(assistantwire.InboxSource{ID: mute.Source}, "thread",
+						it = h.Service.putEvent(assistantwire.InboxSource{ID: mute.Source}, "thread",
 							plannedEvent{messages: []string{"message"}, title: "Example", tier: TierAction},
 							connector.InboxThing{ID: it.ID, Last: it.Last, At: now, Tags: tags}, true)
 						if it == nil {

@@ -3,12 +3,14 @@ package lark
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/botcard"
 )
 
 func TestAgentDoneState(t *testing.T) {
@@ -34,12 +36,74 @@ func TestAgentDoneState(t *testing.T) {
 	}
 }
 
+func TestPostPushReportsOnlyBoundPermanentRecipientFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		bound bool
+		code  int
+	}{
+		{name: "inactive", err: &botcard.APIError{Op: "send", Code: 311176}, bound: true, code: 311176},
+		{name: "owner DM unreachable is not external evidence", err: errors.New("upstream code=230006"), bound: true},
+		{name: "owner DM refusal is not external evidence", err: &botcard.APIError{Op: "send", Code: 230013}, bound: true},
+		{name: "rate limited", err: &botcard.APIError{Op: "send", Code: 429}, bound: true},
+		{name: "server failure", err: &botcard.APIError{Op: "send", Code: 503}, bound: true},
+		{name: "timeout", err: errors.New("context deadline exceeded"), bound: true},
+		{name: "chat refusal is not recipient", err: &botcard.APIError{Op: "send", Code: 230002}, bound: true},
+		{name: "unbound permanent failure", err: &botcard.APIError{Op: "send", Code: 311176}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHub()
+			f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
+				return FeishuStatus{Ready: true, Owner: "ou_owner", PairedAt: time.Unix(100, 0),
+					Features: FeishuFeatures{Pushes: true}}, nil
+			})
+			f.answerApp(AppFeishu, FeishuPost, func(json.RawMessage) (any, error) { return nil, tc.err })
+			s := newTestService(t, f)
+			var reminder *todoReminderSend
+			if tc.bound {
+				reminder = &todoReminderSend{todo: "todo_bound", private: true}
+			}
+			_ = s.chat().postPush(context.Background(), assistantwire.SessionRef{MachineID: "server", SessionID: "s1"},
+				"Reminder", "Please review", "key", assistantwire.LarkPushCopy{}, reminder)
+			if len(s.recipientInvalid) != 0 && tc.code == 0 {
+				t.Fatalf("unexpected recipient report: %+v", s.recipientInvalid)
+			}
+			if tc.code != 0 && (len(s.recipientInvalid) != 1 || s.recipientInvalid[0].todo != "todo_bound" || s.recipientInvalid[0].code != tc.code) {
+				t.Fatalf("recipient reports = %+v, want todo_bound/%d", s.recipientInvalid, tc.code)
+			}
+		})
+	}
+}
+
 // Layering between high-priority pushes and routine AgentDone cards:
 //   - With Pushes=true and AgentDone=false (default / legacy config): ordinary normal completions
 //     stay off the Feishu bot DM, while failed, blocked, needs-reply AgentDone cards and explicit
 //     PushKeyed (notify_user) pushes still deliver immediately.
 //   - With Pushes=false and AgentDone=true: nothing posts (master pushes gate stays authoritative).
 //   - Turning AgentDone off while a digest flush timer is pending cancels the trailing summary post.
+func TestTodoReminderPermanentRecipientFailureDoesNotRetry(t *testing.T) {
+	f := newFakeHub()
+	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
+		return FeishuStatus{Ready: true, Owner: "ou_owner", PairedAt: time.Unix(100, 0),
+			Features: FeishuFeatures{Pushes: true}}, nil
+	})
+	f.answerApp(AppFeishu, FeishuPost, func(json.RawMessage) (any, error) {
+		return nil, &botcard.APIError{Op: "send", Code: 311176, Msg: "recipient inactive"}
+	})
+	s := newTestService(t, f)
+	s.layer.TodoReminder(assistantwire.SessionRef{MachineID: "server", SessionID: "s1"}, assistantwire.LarkReminder{
+		Todo: "todo_bound", Schedule: assistantwire.LarkReminderAt(time.Now()), Current: func() bool { return true },
+		Copy: func(context.Context) (string, string, bool) { return "Reminder", "Please review", true },
+	})
+	if posts := len(f.appParams(AppFeishu, FeishuPost)); posts != 1 {
+		t.Fatalf("permanent recipient failure made %d send attempts, want 1", posts)
+	}
+	if len(s.recipientInvalid) != 1 || s.recipientInvalid[0].code != 311176 {
+		t.Fatalf("recipient reports = %+v", s.recipientInvalid)
+	}
+}
+
 func TestAgentDoneLayering(t *testing.T) {
 	setup := func(t *testing.T, features *FeishuFeatures, now *time.Time) (*Service, *fakeHub) {
 		t.Helper()

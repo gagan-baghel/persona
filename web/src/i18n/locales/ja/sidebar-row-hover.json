@@ -8,5 +8,8 @@
   "tab": "タブ",
   "todo": "ToDo",
   "tool": "ツール",
-  "workspace": "作業フォルダ"
+  "workspace": "作業フォルダ",
+  "background_work": "バックグラウンドの進捗",
+  "task_count_one": "{count} 件のタスク",
+  "task_count_other": "{count} 件のタスク"
 }

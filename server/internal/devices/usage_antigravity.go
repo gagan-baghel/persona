@@ -26,7 +26,11 @@ func antigravityAccountIdentity(a proto.UsageAccount) string {
 	if canonicalUsageProvider(a.Provider) != antigravityUsageProvider {
 		return ""
 	}
-	head, _, _ := strings.Cut(a.Name, "·")
+	name := cmp.Or(a.AccountLabel, a.Name)
+	if a.AccountLabel == "" && a.Name == a.Plan {
+		return ""
+	}
+	head, _, _ := strings.Cut(name, "·")
 	head = strings.ToLower(strings.TrimSpace(head))
 	if head == "" || head == antigravityUsageProvider || head == "agy" {
 		return ""
@@ -51,6 +55,56 @@ func sameAntigravityAccountIdentity(a, b proto.UsageAccount) bool {
 	return id != "" && id == antigravityAccountIdentity(b)
 }
 
+// isIdentifiedAntigravitySample reports whether a is a local Antigravity sample carrying a verified
+// account key. External gateway rows (Sources or Ref set) remain separate for per-window display reconciliation.
+func isIdentifiedAntigravitySample(a proto.UsageAccount) bool {
+	return canonicalUsageProvider(a.Provider) == antigravityUsageProvider &&
+		a.Local && a.CodexAccountKey != "" && len(a.Sources) == 0 && a.Ref == ""
+}
+
+// isFailedEmptyAntigravitySample reports an error reading with no live windows so it cannot displace
+// an older healthy windowed reading for the same account.
+func isFailedEmptyAntigravitySample(a proto.UsageAccount) bool {
+	return a.Problem != "" && len(a.Windows) == 0
+}
+
+// antigravitySampleBefore orders Antigravity samples within one merged account deterministically:
+// non-failed-empty readings first, then newest SampledAt, verified account key, explicit signed-in identity,
+// known plan, window count, and source tie-breakers so merged readings never depend on machine map order.
+func antigravitySampleBefore(a, b proto.UsageAccount) bool {
+	if failA, failB := isFailedEmptyAntigravitySample(a), isFailedEmptyAntigravitySample(b); failA != failB {
+		return !failA
+	}
+	if !a.SampledAt.Equal(b.SampledAt) {
+		return a.SampledAt.After(b.SampledAt)
+	}
+	if hasA, hasB := a.CodexAccountKey != "", b.CodexAccountKey != ""; hasA != hasB {
+		return hasA
+	}
+	if hasA, hasB := antigravityAccountIdentity(a) != "", antigravityAccountIdentity(b) != ""; hasA != hasB {
+		return hasA
+	}
+	if hasA, hasB := a.Plan != "", b.Plan != ""; hasA != hasB {
+		return hasA
+	}
+	if len(a.Windows) != len(b.Windows) {
+		return len(a.Windows) > len(b.Windows)
+	}
+	if a.Origin != b.Origin {
+		return a.Origin < b.Origin
+	}
+	if a.Provider != b.Provider {
+		return a.Provider < b.Provider
+	}
+	if a.Name != b.Name {
+		return a.Name < b.Name
+	}
+	if a.Plan != b.Plan {
+		return a.Plan < b.Plan
+	}
+	return slices.Compare(a.Machines, b.Machines) < 0
+}
+
 // sameProviderAccountConflict reports whether two samples of the same provider carry distinct explicit account
 // identities (distinct cryptographic node AccountKeys, distinct emails a local collector reported, or distinct
 // signed-in Antigravity emails/names of the same kind). An unnamed/generic sample never conflicts here so rolling
@@ -71,42 +125,6 @@ func sameProviderAccountConflict(a, b proto.UsageAccount) bool {
 	return kindA == kindB
 }
 
-// The companion sends model groups in one account. An external source can send the same groups as separate
-// accounts whose plan windows have no Model field.
-func antigravityQuotaScope(a proto.UsageAccount, w proto.UsageWindow) string {
-	if w.Model != "" {
-		return antigravityModelScope(w.Model)
-	}
-	_, suffix, _ := strings.Cut(a.Name, "·")
-	// The merged list numbers same-name accounts before the display response is assembled.
-	suffix = strings.TrimSpace(suffix)
-	if i := strings.LastIndexByte(suffix, ' '); i >= 0 {
-		if n, err := strconv.Atoi(suffix[i+1:]); err == nil && n > 1 {
-			suffix = suffix[:i]
-		}
-	}
-	for _, name := range []string{w.Group, suffix} {
-		if scope := antigravityModelScope(name); scope == "gemini" || scope == "claude/gpt" {
-			return scope
-		}
-	}
-	return ""
-}
-
-func antigravityModelScope(name string) string {
-	name = strings.ToLower(strings.TrimSpace(name))
-	if left, right, ok := strings.Cut(name, "/"); ok && strings.TrimSpace(left) == "claude" && strings.TrimSpace(right) == "gpt" {
-		return "claude/gpt"
-	}
-	switch name {
-	case "gemini models":
-		return "gemini"
-	case "claude and gpt models", "claude gpt", "claude_gpt":
-		return "claude/gpt"
-	}
-	return name
-}
-
 type antigravityQuotaKey struct {
 	scope   string
 	minutes int
@@ -117,7 +135,7 @@ func antigravityWindowKey(a proto.UsageAccount, w proto.UsageWindow, now time.Ti
 	if w.ResetsAt == nil || !w.ResetsAt.After(now) {
 		return antigravityQuotaKey{}, false
 	}
-	return antigravityQuotaKey{antigravityQuotaScope(a, w), w.WindowMinutes, w.ResetsAt.Unix()}, true
+	return antigravityQuotaKey{a.AntigravityQuotaScope(w), w.WindowMinutes, w.ResetsAt.Unix()}, true
 }
 
 type usageReading struct {
@@ -165,7 +183,7 @@ func antigravityPairs(accounts []proto.UsageAccount, now time.Time) antigravityP
 	}
 	local, external := antigravityPeers{}, antigravityPeers{}
 	for i, a := range accounts {
-		if a.Provider != antigravityUsageProvider || !a.Local || len(a.Sources) != 0 {
+		if a.Provider != antigravityUsageProvider || !a.Local || len(a.Sources) != 0 || isLocalFileUsage(a) {
 			continue
 		}
 		for _, w := range a.Windows {
@@ -200,14 +218,14 @@ func antigravityFoldTargets(accounts []proto.UsageAccount, now time.Time) map[an
 		local, remote := accounts[group.account], accounts[peer]
 		slots := map[int][]int{}
 		for j, w := range remote.Windows {
-			if antigravityQuotaScope(remote, w) == group.scope {
+			if remote.AntigravityQuotaScope(w) == group.scope {
 				slots[w.WindowMinutes] = append(slots[w.WindowMinutes], j)
 			}
 		}
 		foldSiblings := group.scope != ""
 		idle := map[int]int{} // local window index -> external index (-1 for a missing slot)
 		for i, w := range local.Windows {
-			if antigravityQuotaScope(local, w) != group.scope {
+			if local.AntigravityQuotaScope(w) != group.scope {
 				continue
 			}
 			slot := slots[w.WindowMinutes]
@@ -276,6 +294,10 @@ func reconcileAntigravityUsage(accounts []proto.UsageAccount, now time.Time) []p
 				remote.Windows = slices.Clone(remote.Windows)
 			}
 			remote.Machines = uniqueSorted(slices.Concat(remote.Machines, a.Machines))
+			remote.MachineIDs = uniqueSortedMachineIDs(slices.Concat(remote.MachineIDs, a.MachineIDs))
+			if len(a.LocalReadings) > 0 {
+				remote.LocalReadings = append(slices.Clone(remote.LocalReadings), a.LocalReadings...)
+			}
 			if to.window < 0 {
 				remote.Windows = append(remote.Windows, w)
 			} else if reading.preferredTo(usageAccountReading(accounts[to.account], now)) {

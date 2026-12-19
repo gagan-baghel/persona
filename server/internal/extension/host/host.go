@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -65,6 +66,7 @@ var (
 	CrashWindow           = 15 * time.Minute       // sliding window for repeated OOM / crash circuit breaker
 	OOMBreakerThreshold   = 3                      // SIGKILL / suspected OOM exits in CrashWindow before pausing auto-restart
 	CrashBreakerThreshold = 6                      // rapid non-OOM crashes (< RanAWhile) in CrashWindow before pausing auto-restart
+	BusyExpiry            = 30 * time.Minute       // a host.busy report holds for this long unless the program reports again
 )
 
 // ErrNotRunning is a call to a plugin that is not running and is not started by calls.
@@ -132,7 +134,13 @@ type Spec struct {
 	OnEvent rpc.EventHandler
 	// OnUp is called each time it becomes ready.
 	OnUp func()
-	Logf func(string, ...any)
+	// OnPaused is called once each time auto-restart pauses (the crash or suspected-OOM breaker), with the health that
+	// paused it; only a manual restart starts it again, and a later pause calls this again. It runs on the
+	// supervising goroutine: return quickly.
+	OnPaused func(RestartHealth)
+
+	Logf          func(string, ...any)
+	PrivateOutput bool
 	// Observe, when set, is told what the host sees of the plugin (docs/extensions/extensions.md "Runtime status"): every call, every
 	// run, every line of its log and of the host's own about it.
 	Observe Observer
@@ -180,6 +188,24 @@ func (s *Spec) callTimeout() time.Duration {
 	return DefaultCall
 }
 
+// callTimeoutKey carries a per-call timeout override through the context to Proc.call. It lets a method whose
+// contract allows longer than the protocol default (the extension mcp_tools read call, two minutes) raise the cap
+// for that one call without changing Spec.CallTimeout for every other call to the same program.
+type callTimeoutKey struct{}
+
+// WithCallTimeout returns ctx carrying d as the per-call Proc.Call timeout. A non-positive d leaves ctx unchanged.
+func WithCallTimeout(ctx context.Context, d time.Duration) context.Context {
+	if d <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, callTimeoutKey{}, d)
+}
+
+func callTimeoutFromContext(ctx context.Context) (time.Duration, bool) {
+	d, ok := ctx.Value(callTimeoutKey{}).(time.Duration)
+	return d, ok && d > 0
+}
+
 func (s *Spec) attached() bool { return s.Attached && s.Command == "" }
 
 // Link is how an attached plugin is connected.
@@ -201,9 +227,10 @@ func (r refused) Unwrap() error { return r.error }
 
 // session is one run's protocol connection.
 type session struct {
-	run    string // host-minted identity of callbacks from this exact process attempt
-	peer   *rpc.Peer
-	result extension.InitializeResult
+	lifetime context.Context
+	run      string // host-minted identity of callbacks from this exact process attempt
+	peer     *rpc.Peer
+	result   extension.InitializeResult
 }
 
 // RestartHealth summarizes recent crash / SIGKILL / suspected OOM supervision state for a managed process.
@@ -244,6 +271,10 @@ type Proc struct {
 	holds      int
 	openHTTP   int
 	calls      int // in flight
+	// busy is the session count the current run last reported through host.busy (extension.EventBusy); it holds
+	// until busyUntil (BusyExpiry after that report) and is cleared when the run ends.
+	busy       int64
+	busyUntil  time.Time
 	lastUse    time.Time
 	strikes    int
 	kill       func() // ends the current run (a restart); nil between runs
@@ -313,6 +344,19 @@ func (p *Proc) OwnsInvocation(ctx context.Context) bool {
 	return run != "" && ctx.Err() == nil && p.ready && p.sess != nil && p.sess.run == run
 }
 
+// BindRun cancels host work when this exact initialized process exits,
+// including a restart of the same installation.
+func (p *Proc) BindRun(ctx context.Context) (context.Context, context.CancelFunc, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.ready || p.sess == nil || p.sess.lifetime.Err() != nil {
+		return nil, nil, false
+	}
+	work, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(p.sess.lifetime, cancel)
+	return work, func() { stop(); cancel() }, true
+}
+
 // Generation identifies the active initialized process run, never a source claim.
 func (p *Proc) Generation() uint64 {
 	p.mu.Lock()
@@ -343,15 +387,18 @@ func (p *Proc) RestartHealth() RestartHealth {
 // Restart resets any crash/OOM backoff or circuit-breaker pause and starts a fresh run immediately when wanted.
 func (p *Proc) Restart() {
 	p.mu.Lock()
-	p.restarting = true
+	kill := p.kill
+	if kill != nil {
+		p.restarting = true
+	} else {
+		select {
+		case p.resetCh <- struct{}{}:
+		default:
+		}
+	}
 	p.health.paused = false
 	p.health.nextRetryAt = time.Time{}
-	kill := p.kill
 	p.mu.Unlock()
-	select {
-	case p.resetCh <- struct{}{}:
-	default:
-	}
 	if kill != nil {
 		kill()
 	}
@@ -418,15 +465,54 @@ func (p *Proc) touch() {
 // wantedLocked says whether something needs it running now.
 func (p *Proc) wantedLocked() bool {
 	lazy := (p.spec.OnCall || p.spec.OnHTTP) && !p.lastUse.IsZero() && time.Since(p.lastUse) < p.spec.idle()
-	return p.spec.Startup || p.holds > 0 || p.openHTTP > 0 || lazy
+	return p.spec.Startup || p.holds > 0 || p.openHTTP > 0 || lazy || p.busyLocked() > 0
 }
 
-// Idle says whether nothing is using it now: no call in flight, no HTTP request or WebSocket open (a connector's hold
-// does not count: it holds the plugin for as long as it is on).
+// Idle says whether nothing is using it now: no call in flight, no HTTP request or WebSocket open, and no sessions it
+// reported through host.busy (a connector's hold does not count: it holds the plugin for as long as it is on).
 func (p *Proc) Idle() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.calls == 0 && p.openHTTP == 0
+	return p.calls == 0 && p.openHTTP == 0 && p.busyLocked() == 0
+}
+
+// Busy is how many sessions the current run says it serves (host.busy): 0 when it reported none, never reported, its
+// last report is BusyExpiry old, or no run is going.
+func (p *Proc) Busy() int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.busyLocked()
+}
+
+func (p *Proc) busyLocked() int64 {
+	if p.busy <= 0 || !time.Now().Before(p.busyUntil) {
+		return 0
+	}
+	return p.busy
+}
+
+// busyParams is host.busy's params (extension.EventBusy): how many sessions the program serves now (0: none).
+type busyParams struct {
+	Sessions *int64 `json:"sessions"`
+}
+
+// reportBusy takes a host.busy from the run of runCtx: the latest count replaces the one before. A report from a run
+// that already ended is dropped (the end cleared the count), and one without a count of zero or more is logged and
+// dropped, keeping the count before it.
+func (p *Proc) reportBusy(runCtx context.Context, params json.RawMessage) {
+	var b busyParams
+	if err := json.Unmarshal(params, &b); err != nil || b.Sessions == nil || *b.Sessions < 0 {
+		p.note("%s ignored: sessions must be a whole number of zero or more", extension.EventBusy)
+		return
+	}
+	p.mu.Lock()
+	if runCtx.Err() != nil {
+		p.mu.Unlock()
+		return
+	}
+	p.busy, p.busyUntil = *b.Sessions, time.Now().Add(BusyExpiry)
+	p.mu.Unlock()
+	p.poke() // none left: a lazily started one may stop
 }
 
 // Hold keeps it running until release is called (a switched-on connector holds its plugin).
@@ -558,12 +644,16 @@ func (p *Proc) call(ctx context.Context, method string, params, out any) error {
 			return p.notRunningErr()
 		}
 	}
-	cctx, cancel := context.WithTimeout(ctx, p.spec.callTimeout())
+	timeout := p.spec.callTimeout()
+	if d, ok := callTimeoutFromContext(ctx); ok {
+		timeout = d // a per-call override (e.g. the two-minute mcp_tools read bound) wins over the spec/default cap
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	err := s.peer.Call(cctx, method, params, out)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 		p.strike(method + " timed out")
-		return newCallTimeout(p.spec.Name, method, p.spec.callTimeout())
+		return newCallTimeout(p.spec.Name, method, timeout)
 	}
 	if err == nil {
 		p.mu.Lock()
@@ -588,7 +678,7 @@ func (p *Proc) Notify(event string, params any) error {
 func (p *Proc) strike(why string) {
 	p.mu.Lock()
 	kill := p.kill
-	if kill == nil {
+	if kill == nil || p.sess == nil {
 		p.mu.Unlock()
 		return
 	}
@@ -716,7 +806,7 @@ func (p *Proc) loop(ctx context.Context) {
 			return
 		}
 		start := time.Now()
-		wasUp, err := p.runOnce(ctx)
+		wasUp, err := p.runOnce(ctx, resetBackoff)
 		if (!wasUp || p.spec.attached()) && p.spec.Release != nil {
 			p.spec.Release()
 		}
@@ -739,6 +829,7 @@ func (p *Proc) loop(ctx context.Context) {
 		}
 		var again time.Duration
 		paused := false
+		var pausedHealth RestartHealth // what paused it, as OnPaused hears it
 		if p.spec.attached() {
 			if time.Since(start) >= RanAWhile {
 				wait = RestartFirst
@@ -770,14 +861,15 @@ func (p *Proc) loop(ctx context.Context) {
 						"signal": ce.Signal,
 						"window": CrashWindow.String(),
 					})
-					p.setHealth(RestartHealth{
+					pausedHealth = RestartHealth{
 						paused:         true,
 						killedBySignal: ce.Signal,
 						suspectedOOM:   true,
 						oomKills:       kills,
 						recentCrashes:  len(rapidExits),
 						lastExitAt:     now,
-					})
+					}
+					p.setHealth(pausedHealth)
 					p.set(StateError, pauseErr.Error())
 					p.run(RunExit, fmt.Sprintf("killed_by_signal=%s suspected_oom=true: %s", ce.Signal, pauseErr.Error()))
 					p.note("killed_by_signal=%s suspected_oom=true (%d/%d in %s): auto-restart paused; manual restart required", ce.Signal, kills, OOMBreakerThreshold, CrashWindow)
@@ -812,13 +904,14 @@ func (p *Proc) loop(ctx context.Context) {
 						"count":  len(rapidExits),
 						"window": CrashWindow.String(),
 					})
-					p.setHealth(RestartHealth{
+					pausedHealth = RestartHealth{
 						paused:         true,
 						killedBySignal: sig,
 						oomKills:       len(oomExits),
 						recentCrashes:  len(rapidExits),
 						lastExitAt:     now,
-					})
+					}
+					p.setHealth(pausedHealth)
 					p.set(StateError, pauseErr.Error())
 					p.run(RunExit, pauseErr.Error())
 					p.note("%v (auto-restart paused after %d crashes in %s; manual restart required)", err, len(rapidExits), CrashWindow)
@@ -843,6 +936,9 @@ func (p *Proc) loop(ctx context.Context) {
 			}
 		}
 		if paused {
+			if p.spec.OnPaused != nil {
+				p.spec.OnPaused(pausedHealth)
+			}
 			select {
 			case <-ctx.Done():
 				p.set(StateStopped, "")
@@ -940,10 +1036,33 @@ func (p *Proc) waitWanted(ctx context.Context) bool {
 }
 
 // child is a run's program, or a remote plugin's connection.
+// sentStdin is an RPC program's stdin that remembers whether the hub wrote anything on it. A program built on the Go
+// SDK takes a stdin closed with nothing sent on it for a hub that speaks no protocol to it (rpc: none) and serves on
+// until SIGTERM (sdk/go/ext Main), so end signals one stopped before initialize at once instead of after StopGrace.
+type sentStdin struct {
+	*os.File
+	wrote atomic.Bool
+}
+
+func (s *sentStdin) Write(b []byte) (int, error) {
+	if len(b) > 0 {
+		s.wrote.Store(true)
+	}
+	return s.File.Write(b)
+}
+
+// nothingSent reports whether ch's stdin, an RPC program's, was closed with nothing ever written on it.
+func nothingSent(ch *child) bool {
+	s, ok := ch.stdin.(*sentStdin)
+	return ok && !s.wrote.Load()
+}
+
 type child struct {
-	cmd   *exec.Cmd
-	stdin io.Closer
-	conn  net.Conn
+	cmd    *exec.Cmd
+	stdin  io.Closer
+	stdout io.Closer
+	served chan struct{}
+	conn   net.Conn
 	// exited is closed once the program has ended, with why in waitErr (never, for a plugin elsewhere). Closed, not
 	// sent on: the run and then end both wait for it, and a value taken by the first left end waiting forever (#2277).
 	exited  chan struct{}
@@ -952,7 +1071,7 @@ type child struct {
 
 // runOnce runs the plugin once: nil when it was stopped because nothing needed it, the reason otherwise.
 // wasUp reports whether the run became ready before teardown cleared readiness.
-func (p *Proc) runOnce(ctx context.Context) (wasUp bool, _ error) {
+func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error) {
 	// An attached plugin keeps the state its last try left (offline): each try is not a start of its own.
 	switch st, _ := p.Status(); {
 	case !p.spec.attached():
@@ -963,23 +1082,69 @@ func (p *Proc) runOnce(ctx context.Context) (wasUp bool, _ error) {
 		p.setLocked(StateStarting, "")
 		p.mu.Unlock()
 	}
+	runCtx, stopRun := context.WithCancel(context.WithValue(ctx, invocationRunKey{}, rand.Text()))
+	killed := make(chan struct{})
+	var killOnce sync.Once
+	var ch *child
+	var s *session
+	p.mu.Lock()
+	p.kill = func() {
+		killOnce.Do(func() {
+			stopRun()
+			close(killed)
+		})
+	}
+	p.restarting = false
+	hadReset := false
+	select {
+	case <-p.resetCh:
+		hadReset = true
+	default:
+	}
+	p.mu.Unlock()
+	if hadReset && onReset != nil {
+		onReset()
+	}
+	defer func() {
+		// Fence host callbacks and clear readiness/session before waiting for
+		// child/peer cleanup so callers during slow teardown cannot observe a
+		// dying run as ready or dial its closing peer.
+		stopRun()
+		p.mu.Lock()
+		wasUp = wasUp || p.ready
+		changed := p.sess != nil || p.ready
+		p.sess, p.ready, p.kill, p.strikes = nil, false, nil, 0
+		p.busy, p.busyUntil = 0, time.Time{} // what this run served ended with it
+		if changed {
+			close(p.change)
+			p.change = make(chan struct{})
+		}
+		p.mu.Unlock()
+		if ch != nil {
+			var peer *rpc.Peer
+			if s != nil {
+				peer = s.peer
+			}
+			p.end(ch, peer)
+		}
+	}()
 	if p.spec.Check != nil {
-		if err := p.spec.Check(ctx); err != nil {
+		if err := p.spec.Check(runCtx); err != nil {
 			return false, err
 		}
 	}
-	ch, out, err := p.spawn(ctx)
+	var out io.Reader
+	var err error
+	ch, out, err = p.spawn(runCtx)
 	if err != nil {
 		return false, err
 	}
 	if !p.spec.attached() { // an attached one's run starts when it comes online (up)
 		p.run(RunStart, "")
 	}
-	runCtx, stopRun := context.WithCancel(context.WithValue(ctx, invocationRunKey{}, rand.Text()))
-	defer stopRun()
-	var s *session
 	if p.spec.RPC {
 		peer := rpc.New("h", writerOf(ch))
+		peer.Cancels = cancelableMethods(false)
 		peer.Limits = p.spec.RPCBounds
 		if p.spec.Handle != nil {
 			peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
@@ -993,12 +1158,33 @@ func (p *Proc) runOnce(ctx context.Context) (wasUp bool, _ error) {
 				return p.spec.Handle(call, method, params)
 			}
 		}
-		peer.OnEvent = p.spec.OnEvent
-		go func() { _ = peer.Serve(context.Background(), out) }()
-		s = &session{peer: peer, run: InvocationRun(runCtx)}
+		peer.OnEvent = func(event string, params json.RawMessage) {
+			if event == extension.EventBusy { // the host's own: the hub's side never sees it
+				p.reportBusy(runCtx, params)
+				return
+			}
+			if p.spec.OnEvent != nil {
+				p.spec.OnEvent(event, params)
+			}
+		}
+		if stdout := ch.stdout; stdout != nil {
+			served := make(chan struct{})
+			ch.served = served
+			go func() {
+				defer func() {
+					_ = stdout.Close()
+					close(served)
+				}()
+				_ = peer.Serve(context.Background(), out)
+			}()
+		} else {
+			go func() { _ = peer.Serve(context.Background(), out) }()
+		}
+		s = &session{peer: peer, run: InvocationRun(runCtx), lifetime: runCtx}
 		if err := p.initialize(runCtx, s); err != nil {
+			wasCanceled := runCtx.Err() != nil
 			stopRun()
-			if ch.cmd != nil && !errors.As(err, new(refused)) {
+			if ch.cmd != nil && !wasCanceled && !errors.As(err, new(refused)) {
 				if exitErr := p.waitChildExitBriefly(ctx, ch); exitErr != nil {
 					var ce *childExitError
 					if errors.As(exitErr, &ce) {
@@ -1006,38 +1192,18 @@ func (p *Proc) runOnce(ctx context.Context) (wasUp bool, _ error) {
 					}
 				}
 			}
-			p.end(ch, peer)
 			return false, err
 		}
 	}
-	killed := make(chan struct{})
-	var once sync.Once
 	p.mu.Lock()
+	if runCtx.Err() != nil {
+		p.mu.Unlock()
+		return false, runCtx.Err()
+	}
 	p.generation++
 	p.sess = s
 	p.strikes = 0
-	p.kill = func() { once.Do(func() { close(killed) }) }
 	p.mu.Unlock()
-	defer func() {
-		// Fence host callbacks and clear readiness/session before waiting for
-		// child/peer cleanup so callers during slow teardown cannot observe a
-		// dying run as ready or dial its closing peer.
-		stopRun()
-		p.mu.Lock()
-		wasUp = p.ready
-		changed := p.sess != nil || p.ready
-		p.sess, p.ready, p.kill, p.strikes = nil, false, nil, 0
-		if changed {
-			close(p.change)
-			p.change = make(chan struct{})
-		}
-		p.mu.Unlock()
-		var peer *rpc.Peer
-		if s != nil {
-			peer = s.peer
-		}
-		p.end(ch, peer)
-	}()
 	if p.spec.RPC {
 		p.up()
 	}
@@ -1078,17 +1244,33 @@ func (p *Proc) runOnce(ctx context.Context) (wasUp bool, _ error) {
 		case <-p.kick:
 			p.mu.Lock()
 			wanted := p.wantedLocked()
-			p.mu.Unlock()
 			if !wanted {
-				return false, nil
+				ready := p.ready
+				if p.sess != nil || p.ready {
+					p.sess, p.ready, p.kill, p.strikes = nil, false, nil, 0
+					p.busy, p.busyUntil = 0, time.Time{}
+					close(p.change)
+					p.change = make(chan struct{})
+				}
+				p.mu.Unlock()
+				return ready, nil
 			}
+			p.mu.Unlock()
 		case <-health.C:
 			p.mu.Lock()
 			wanted := p.wantedLocked()
-			p.mu.Unlock()
 			if !wanted {
-				return false, nil
+				ready := p.ready
+				if p.sess != nil || p.ready {
+					p.sess, p.ready, p.kill, p.strikes = nil, false, nil, 0
+					p.busy, p.busyUntil = 0, time.Time{}
+					close(p.change)
+					p.change = make(chan struct{})
+				}
+				p.mu.Unlock()
+				return ready, nil
 			}
+			p.mu.Unlock()
 			if !p.spec.HTTP {
 				continue
 			}
@@ -1222,6 +1404,9 @@ func (p *Proc) initialize(ctx context.Context, s *session) error {
 	defer cancel()
 	var res extension.InitializeResult
 	if err := s.peer.Call(ictx, extension.MInitialize, params, &res); err != nil {
+		if p.spec.PrivateOutput {
+			return ErrNotRunning
+		}
 		var re *rpc.Error
 		if errors.As(err, &re) && re.Code == extension.CodeWrongProtocol {
 			return refused{i18n.Err("extension-status.wrong_protocol", i18n.Args{"err": re.Message})}
@@ -1251,10 +1436,25 @@ func (p *Proc) initialize(ctx context.Context, s *session) error {
 	}
 	s.result = res
 	if res.UIPageCancellation == 1 {
-		// Negotiate before readiness; older installed SDKs never receive rpc.cancel.
-		s.peer.Cancels = map[string]bool{"ui.page.mount": true, "ui.page.event": true, "ui.page.resume": true}
+		s.peer.Cancels = cancelableMethods(true)
 	}
 	return nil
+}
+
+// Keep archive reads enabled when a program also negotiates page cancellation.
+// A timed-out archive mutation may already have taken effect.
+func cancelableMethods(pages bool) map[string]bool {
+	methods := map[string]bool{
+		"connector.archive.changes": true,
+		"connector.archive.history": true,
+		"connector.archive.media":   true,
+	}
+	if pages {
+		methods["ui.page.mount"] = true
+		methods["ui.page.event"] = true
+		methods["ui.page.resume"] = true
+	}
+	return methods
 }
 
 // sameProgram asks an attached plugin which program it is (manifest) before initialize hands it anything: one that
@@ -1350,37 +1550,53 @@ func (p *Proc) spawn(ctx context.Context) (*child, io.Reader, error) {
 	cmd.Env = identity.Environment(base, env...)
 	cmd.SysProcAttr = osproc.GroupAttr() // so stopping it takes its children too
 	ch := &child{cmd: cmd, exited: make(chan struct{})}
-	// The log pipe is ours, not cmd.StderrPipe: Wait closes those once the program exits, dropping whatever is
-	// still in them, which is usually why it died. Ours is read to EOF, which comes when the program and its
-	// children have all closed their end.
+	// The log and RPC pipes are ours, not cmd.StderrPipe/StdinPipe/StdoutPipe: Wait closes those once the program
+	// exits, dropping whatever is still buffered in them (crash logs, final RPC replies/events, or initialize
+	// refusals) and racing with active readers/writers. Ours stay open until read to EOF or closed by end().
 	logs, logsW, err := os.Pipe()
 	if err != nil {
 		return nil, nil, err
 	}
 	cmd.Stderr = logsW
 	var out io.Reader
+	var inR, inW, outR, outW *os.File
 	if p.spec.RPC {
-		stdin, err := cmd.StdinPipe()
+		inR, inW, err = os.Pipe()
 		if err != nil {
 			logs.Close()
 			logsW.Close()
 			return nil, nil, err
 		}
-		stdout, err := cmd.StdoutPipe()
+		outR, outW, err = os.Pipe()
 		if err != nil {
 			logs.Close()
 			logsW.Close()
-			stdin.Close()
+			inR.Close()
+			inW.Close()
 			return nil, nil, err
 		}
-		ch.stdin, out = stdin, stdout
+		cmd.Stdin = inR
+		cmd.Stdout = outW
+		ch.stdin, ch.stdout, out = &sentStdin{File: inW}, outR, outR
 	} else {
 		cmd.Stdout = logsW
 	}
 	err = cmd.Start()
 	logsW.Close() // the program holds its own copy now; with ours open the reader never sees EOF
+	if inR != nil {
+		inR.Close()
+	}
+	if outW != nil {
+		outW.Close()
+	}
 	if err != nil {
 		logs.Close()
+		if inW != nil {
+			inW.Close()
+		}
+		if outR != nil {
+			outR.Close()
+		}
 		return nil, nil, i18n.Err("extension-status.program_start", i18n.Args{"name": p.spec.Name, "err": err.Error()})
 	}
 	started = true
@@ -1411,36 +1627,90 @@ func writerOf(ch *child) io.Writer {
 }
 
 // end stops a run: closes stdin (a program exits when the hub goes away), then SIGTERM, then SIGKILL, to its whole
-// process group. A program that does not speak the protocol gets SIGTERM right away.
+// process group. A program that does not speak the protocol, or that was sent nothing yet, gets SIGTERM right away.
 func (p *Proc) end(ch *child, peer *rpc.Peer) {
-	if peer != nil {
-		peer.Close(rpc.ErrClosed)
-	}
 	if ch.conn != nil {
+		if peer != nil {
+			peer.Close(rpc.ErrClosed)
+		}
 		_ = ch.conn.Close()
 	}
 	if ch.cmd == nil || ch.cmd.Process == nil {
+		if peer != nil {
+			peer.Close(rpc.ErrClosed)
+		}
 		return // a plugin elsewhere owns its socket
 	}
 	if p.spec.HTTP && p.spec.Socket != "" {
 		defer p.removeSocket() // once the program is gone: a killed one leaves its socket file behind
 	}
 	pid := ch.cmd.Process.Pid
+	exited := false
+	select {
+	case <-ch.exited:
+		exited = true
+	default:
+	}
+	if exited {
+		if ch.stdin != nil {
+			_ = ch.stdin.Close()
+		}
+		_ = osproc.StopGroup(pid, false) // its children, if it left any
+		p.drainStdout(ch, peer)
+		return
+	}
+	if peer != nil {
+		peer.Close(rpc.ErrClosed)
+	}
 	if ch.stdin != nil {
 		_ = ch.stdin.Close()
-		select {
-		case <-ch.exited:
-			_ = osproc.StopGroup(pid, false) // its children, if it left any
-			return
-		case <-time.After(StopGrace):
+		// Stopped before anything was sent (before initialize): to the program that close is no stop, so SIGTERM now.
+		if !nothingSent(ch) {
+			timer := time.NewTimer(StopGrace)
+			select {
+			case <-ch.exited:
+				timer.Stop()
+				_ = osproc.StopGroup(pid, false) // its children, if it left any
+				p.drainStdout(ch, peer)
+				return
+			case <-timer.C:
+			}
 		}
 	}
 	_ = osproc.StopGroup(pid, false)
+	timer := time.NewTimer(StopGrace)
 	select {
 	case <-ch.exited:
-	case <-time.After(StopGrace):
+		timer.Stop()
+	case <-timer.C:
 		_ = osproc.StopGroup(pid, true)
 		<-ch.exited
+	}
+	p.drainStdout(ch, peer)
+}
+
+// drainStdout lets peer.Serve finish reading any replies or events already buffered in the exited child's stdout pipe
+// before closing the peer or forcing the read end shut if a descendant kept the write end open.
+func (p *Proc) drainStdout(ch *child, peer *rpc.Peer) {
+	if ch.served != nil {
+		timer := time.NewTimer(StopGrace)
+		defer timer.Stop()
+		select {
+		case <-ch.served:
+		case <-timer.C:
+			if ch.stdout != nil {
+				_ = ch.stdout.Close()
+			}
+			if peer != nil {
+				peer.Close(rpc.ErrClosed)
+			}
+			<-ch.served
+		}
+	} else if ch.stdout != nil {
+		_ = ch.stdout.Close()
+	}
+	if peer != nil {
+		peer.Close(rpc.ErrClosed)
 	}
 }
 
@@ -1486,6 +1756,9 @@ func (p *Proc) logLines(r io.ReadCloser) {
 
 // logLine passes on one line of the program's log; dropped means some of it was not kept.
 func (p *Proc) logLine(raw []byte, dropped bool) {
+	if p.spec.PrivateOutput {
+		return
+	}
 	line := strings.TrimSpace(string(raw))
 	if line == "" {
 		return

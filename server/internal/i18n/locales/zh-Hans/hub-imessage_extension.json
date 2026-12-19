@@ -1,4 +1,8 @@
 {
+  "manifest_description": "读你一台 Mac 上「信息」App 的短信和 iMessage（只读，不发送），交给收件箱、知识库和助手。读哪台 Mac 在这里选；「交给 Persona」和删除已存的数据可在本页的收件箱与连接器设置中管理。",
+  "manifest_name": "信息（iMessage）",
   "one_mac": "只能读一台 Mac，先关掉「{name}」",
-  "no_mac": "没有设置「信息」：在 设置 › 扩展 › 信息 选一台 Mac"
+  "no_mac": "没有设置「信息」：在 设置 › 扩展 › 信息 选一台 Mac",
+  "cfg_machines_title": "读哪台 Mac",
+  "cfg_machines_description": "打开的那台 Mac 上的「信息」由 Persona 服务器只读读取（只能开一台：同一个 Apple ID 的 Mac 里是同一份）。开关即时生效。请先在该 Mac 上为 personad 开启「完全磁盘访问权限」，详细步骤见本页或对应连接器的状态说明。"
 }

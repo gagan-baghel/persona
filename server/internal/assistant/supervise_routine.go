@@ -1,6 +1,10 @@
 package assistant
 
-import "time"
+import (
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/ownerwait"
+)
 
 // Use the same two-minute window as the conversation relay. OwnerWork only records
 // verified direct input and names the node as well as the session.
@@ -36,18 +40,17 @@ func routineSupervisionSuppressed(t Todo, g superviseSignal, now time.Time) bool
 		key, _, waiting := ownerPresentTodoWait(t)
 		return waiting && g.Key == key && recentOwnerInput(t, now)
 	case sigIdle:
-		if g.Handoff || ownerWaitSignal(t, g) {
+		if g.Handoff || ownerWaitSignal(t, g) || t.DoneAt == nil && g.supervisorFollowUp() {
 			return false // deliver the decision or handoff itself
 		}
-	case sigOrphaned, sigEstimateDue, sigOverdue, sigStalled, sigNoProgress, sigUnjudged, sigInterrupted, sigOutageRecovery:
+	case sigOrphaned, sigEstimateDue, sigOverdue, sigStalled, sigForegroundStalled, sigNoProgress, sigUnjudged, sigInterrupted, sigOutageRecovery:
 	default:
 		return false
 	}
 	if t.DoneAt != nil {
 		return true
 	}
-	switch triageReviewState(t) {
-	case reviewUserCheck, reviewParked, reviewNeedsUser:
+	if ownerwait.SuppressesRoutineSignal(triageReviewState(t), g.Kind == sigStalled) {
 		return true
 	}
 	return t.Supervision != nil && t.Supervision.Waits != nil || recentOwnerInput(t, now)
@@ -55,5 +58,11 @@ func routineSupervisionSuppressed(t Todo, g superviseSignal, now time.Time) bool
 
 func (s *Service) routineSignalSuppressed(g superviseSignal, now time.Time) bool {
 	t, ok := s.todoNow(g.Todo)
-	return ok && routineSupervisionSuppressed(t, g, now)
+	return ok && (routineSupervisionSuppressed(t, g, now) || s.ownerCardSuppressesIdle(t, g))
+}
+
+func (s *Service) ownerCardSuppressesIdle(t Todo, g superviseSignal) bool {
+	return g.Kind == sigIdle && !g.Handoff && !g.supervisorFollowUp() &&
+		t.Supervision != nil && (ownerWaitSignal(t, g) || t.Supervision.state(t) == reviewNeedsUser) &&
+		s.ownerCardAlreadyPending(t)
 }

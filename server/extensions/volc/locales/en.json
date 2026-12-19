@@ -1,0 +1,53 @@
+{
+  "name": "Volcengine Speech",
+  "description": "Transcribe meetings on the Persona server and read answers aloud when Persona takes part in a meeting, with your Volcengine (Doubao Speech) account. Paste an API Key and turn on Use for Meeting Transcription.",
+  "configuration": {
+    "read_answers": {
+      "title": "Read Answers Aloud",
+      "description": "When Persona takes part in a meeting, its answers are read in the voice below. When this is off, or on an error, the phone's own voice reads them."
+    },
+    "voice": {
+      "title": "Voice",
+      "choices": {
+        "zh_female_vv_uranus_bigtts": "Vivi (female, multilingual)",
+        "zh_female_xiaohe_uranus_bigtts": "Xiaohe (female)",
+        "zh_male_m191_uranus_bigtts": "Yunzhou (male)",
+        "zh_male_taocheng_uranus_bigtts": "Xiaotian (male)",
+        "zh_female_qingxinnvsheng_uranus_bigtts": "Qingxin (female)",
+        "zh_female_shuangkuaisisi_uranus_bigtts": "Sisi (female)"
+      }
+    },
+    "advanced": {
+      "title": "Advanced",
+      "properties": {
+        "asr_model": {
+          "title": "Recognition Model",
+          "description": "The model must be turned on in the Doubao Speech console.",
+          "choices": {
+            "volc.seedasr.sauc.duration": "Doubao 2.0, billed by the hour (default)",
+            "volc.seedasr.sauc.concurrent": "Doubao 2.0, billed by concurrency",
+            "volc.bigasr.sauc.duration": "1.0, billed by the hour",
+            "volc.bigasr.sauc.concurrent": "1.0, billed by concurrency"
+          }
+        },
+        "voice_id": {
+          "title": "Other Voice ID",
+          "description": "A voice ID copied from the voice library (音色库) in the Doubao Speech console; used instead of the voice above."
+        },
+        "app_id": {
+          "title": "App ID (Old Console)",
+          "description": "Only with an App ID and Access Token from the old console: then the API Key field above holds the Access Token."
+        }
+      }
+    }
+  },
+  "secrets": {
+    "key": {
+      "title": "API Key",
+      "description": "Copy it from API Key管理 (API Keys) in the Doubao Speech console. Saving tests recognition and synthesis once."
+    }
+  },
+  "ui": {
+    "status": "Connection and Test"
+  }
+}

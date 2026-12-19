@@ -78,12 +78,32 @@ type healthIntakeMutation struct {
 	Zone  string                         `json:"zone"`
 }
 
+// intakeDayStart returns the first instant of calendar date (year, month, day) in loc.
+// When DST springs forward at 00:00 (e.g. America/Havana, America/Santiago), Go normalizes
+// the nonexistent midnight back to 23:00 of the previous day; ZoneBounds resolves the
+// transition instant that begins the target date.
+func intakeDayStart(year int, month time.Month, day int, loc *time.Location) time.Time {
+	cal := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	y, m, d := cal.Date()
+	t := time.Date(y, m, d, 0, 0, 0, 0, loc)
+	if t.Year() != y || t.Month() != m || t.Day() != d {
+		_, end := t.ZoneBounds()
+		if !end.IsZero() {
+			return end.In(loc)
+		}
+	}
+	return t
+}
+
+func intakeDayRange(now time.Time, loc *time.Location, days int) (time.Time, time.Time) {
+	y, m, d := now.In(loc).Date()
+	return intakeDayStart(y, m, d+1-days, loc), intakeDayStart(y, m, d+1, loc)
+}
+
 // sumHealthIntake includes empty dates and today's entries. Tenths avoid accumulating floating
-// point error from the database's numeric(7,1) measurements. AddDate keeps DST days intact.
+// point error from the database's numeric(7,1) measurements.
 func sumHealthIntake(rows []assistantwire.HealthIntakeRow, settings healthIntakeSettings, now time.Time, loc *time.Location, days int) healthIntakeView {
-	now = now.In(loc)
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
-	first := today.AddDate(0, 0, 1-days)
+	y, m, d := now.In(loc).Date()
 	v := healthIntakeView{
 		Water:   healthIntakeKind{Goal: settings.Water.Goal, Entries: []assistantwire.HealthIntakeRow{}},
 		Protein: healthIntakeKind{Goal: settings.Protein.Goal, Entries: []assistantwire.HealthIntakeRow{}},
@@ -92,7 +112,7 @@ func sumHealthIntake(rows []assistantwire.HealthIntakeRow, settings healthIntake
 	byDate := map[string]int{}
 	water, protein := make([]int64, days), make([]int64, days)
 	for i := range v.Days {
-		date := first.AddDate(0, 0, i).Format(time.DateOnly)
+		date := time.Date(y, m, d+1-days+i, 0, 0, 0, 0, time.UTC).Format(time.DateOnly)
 		v.Days[i].Date, byDate[date] = date, i
 	}
 	for _, r := range rows {
@@ -122,9 +142,8 @@ func sumHealthIntake(rows []assistantwire.HealthIntakeRow, settings healthIntake
 
 func (s *Service) healthIntakeView(ctx context.Context, st healthIntakeStore, settings healthIntakeSettings, days int) (healthIntakeView, error) {
 	loc, now := s.healthIntakeLocation(ctx), time.Now()
-	local := now.In(loc)
-	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
-	rows, err := st.HealthIntakeRange(ctx, today.AddDate(0, 0, 1-days), today.AddDate(0, 0, 1))
+	from, to := intakeDayRange(now, loc, days)
+	rows, err := st.HealthIntakeRange(ctx, from, to)
 	if err != nil {
 		return healthIntakeView{}, err
 	}
@@ -134,8 +153,13 @@ func (s *Service) healthIntakeView(ctx context.Context, st healthIntakeStore, se
 // intakeAccess keeps the watch's exception narrow even when called directly on the manager.
 // Extension, read-only and scoped credentials never read or write Health intake.
 func intakeAccess(w http.ResponseWriter, r *http.Request, watch bool) bool {
-	if fullRole(r) || watch && r.Header.Get(assistantwire.RoleHeader) == "answer" {
+	if fullRole(r) {
 		return true
+	}
+	if watch {
+		if role, ok := singleRole(r); ok && role == "answer" {
+			return true
+		}
 	}
 	apierr.Write(w, http.StatusForbidden, i18n.Err("assistant-health_intake.forbidden"))
 	return false
@@ -173,7 +197,7 @@ func (s *Service) intakeRoutes(handle func(string, http.HandlerFunc)) {
 	handle("POST /api/v1/assistant/health/intake", s.postHealthIntake)
 	handle("DELETE /api/v1/assistant/health/intake/{id}", s.undoHealthIntake)
 	handle("GET /api/v1/assistant/health/intake/changes", s.healthIntakeChanges)
-	handle("POST /api/v1/assistant/health/intake/ui", s.healthIntakeUI)
+	handle(assistantwire.RouteHealthIntakeUI, s.healthIntakeUI)
 	handle("POST /api/v1/assistant/health/intake/import", s.importHealthWater)
 	handle("POST /api/v1/assistant/health/water/reminder", s.waterReminderAction)
 }

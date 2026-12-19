@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
-// A decision held for the briefing (#5803): the to-do's ask says `for_briefing`, and its ask line (a To-dos row, a task's card, the task panel's
-// banner), its page and its decision card in Needs you say it comes with the next briefing, with what that means in one line. Nothing is
-// drawn for an ask without the field (an older hub, a decision that was pushed).
+// An ask with `for_briefing: true` is marked on the task panel's ask line and explained on its decision card in Needs you.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +11,6 @@ import { initI18n } from "../../i18n";
 import { reset } from "../../lib/store";
 import type { Todo, TodoAsk } from "../../lib/todos";
 import { TodoAskLine } from "../TodoAsk";
-import { HeldForBriefing } from "../Todos";
 import { TaskDecision } from "./TaskDecision";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -51,10 +48,10 @@ afterEach(async () => {
   await initI18n("zh-Hans");
 });
 
-describe("on the to-do's ask line (a To-dos row, a task's card, the task panel's banner) and page", () => {
+describe("on the task panel's ask line", () => {
   it("only a to-do whose ask says for_briefing: true carries it", async () => {
     for (const ask of [decision, { ...decision, for_briefing: false }, { ...decision, for_briefing: "yes" as unknown as boolean }, undefined, { ...held, asked_at: "" }]) {
-      await render(<><TodoAskLine todo={todo(ask)} /><HeldForBriefing todo={todo(ask)} /></>);
+      await render(<TodoAskLine todo={todo(ask)} />);
       expect(marks()).toHaveLength(0);
     }
   });
@@ -69,13 +66,6 @@ describe("on the to-do's ask line (a To-dos row, a task's card, the task panel's
     const lineEl = host.querySelector<HTMLElement>('[data-testid="todo-ask"]')!;
     expect(lineEl.contains(marks()[0])).toBe(true);
     expect(marks()[0].previousElementSibling!.textContent).toContain("Keep it");
-  });
-
-  it("the page writes the definition out", async () => {
-    await render(<HeldForBriefing todo={todo(held)} />);
-    expect(marks()).toHaveLength(1);
-    expect(marks()[0].dataset.forBriefing).toBe("caption");
-    expect(marks()[0].textContent).toBe(`With the next briefing · ${HINT}`);
   });
 });
 

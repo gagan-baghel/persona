@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // linkHome moves w onto a home reached through a link (as a container's /home/me is the host's /data/home/me): the
@@ -114,7 +115,7 @@ func TestPortableWorktreeLinksNoopWithoutLinkedHome(t *testing.T) {
 	dest := filepath.Join(w.home, "trees", "plain")
 	runPullGit(t, w.repo, "worktree", "add", "-b", "plain", "--", dest)
 	forward, back := gitLinks(t, dest)
-	w.n.portableWorktreeLinks(dest)
+	w.n.localWorkspace().PortableWorktreeLinks(dest)
 	if f, b := gitLinks(t, dest); f != forward || b != back {
 		t.Fatalf("links changed on a plain home: %q %q, were %q %q", f, b, forward, back)
 	}
@@ -142,7 +143,7 @@ func TestPortableWorktreeLinksLeavesRelativeLinks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(admin, "gitdir"), []byte(relBack+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	w.n.portableWorktreeLinks(dest)
+	w.n.localWorkspace().PortableWorktreeLinks(dest)
 	if f, b := gitLinks(t, dest); f != relForward || b != relBack {
 		t.Fatalf("relative links changed: %q %q", f, b)
 	}
@@ -157,7 +158,7 @@ func TestPortableWorktreeLinksIgnoresPathsOutsideHome(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "outside-tree")
 	runPullGit(t, outside, "worktree", "add", "-b", "outside", "--", dest)
 	forward, back := gitLinks(t, dest)
-	w.n.portableWorktreeLinks(dest)
+	w.n.localWorkspace().PortableWorktreeLinks(dest)
 	if f, b := gitLinks(t, dest); f != forward || b != back {
 		t.Fatalf("links outside the home changed: %q %q, were %q %q", f, b, forward, back)
 	}
@@ -321,13 +322,13 @@ func TestWorkspaceResolveTerminalMakesWorktreeLinksPortable(t *testing.T) {
 func TestPortableWorktreeLinksLeavesWindowsAlone(t *testing.T) {
 	w := worktreeNode(t)
 	real := linkHome(t, &w)
-	old := worktreeLinksGOOS
-	worktreeLinksGOOS = "windows"
-	t.Cleanup(func() { worktreeLinksGOOS = old })
+	old := localws.WorktreeLinksGOOS
+	localws.WorktreeLinksGOOS = "windows"
+	t.Cleanup(func() { localws.WorktreeLinksGOOS = old })
 	dest := filepath.Join(real, "trees", "win")
 	runPullGit(t, filepath.Join(real, "proj"), "worktree", "add", "-b", "win", "--", dest)
 	forward, back := gitLinks(t, dest)
-	w.n.portableWorktreeLinks(dest)
+	w.n.localWorkspace().PortableWorktreeLinks(dest)
 	if f, b := gitLinks(t, dest); f != forward || b != back {
 		t.Fatalf("links rewritten on Windows: %q %q, were %q %q", f, b, forward, back)
 	}

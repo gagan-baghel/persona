@@ -136,7 +136,7 @@ func TestRegistryRoutesAddresses(t *testing.T) {
 	if _, err := (Registry{}).Parse(ctx, "https://code.acme.test/team/app", acmeID); !errors.As(err, &pe) || pe.Code != "no_provider" {
 		t.Fatalf("no extensions: %v", err)
 	}
-	if ps := (Registry{Extensions: f}).Providers(); len(ps) != 3 || ps[0].ID != GitHub || ps[1].ID != GitLab || ps[2].ID != acmeID {
+	if ps := (Registry{Extensions: f}).Providers(ctx); len(ps) != 3 || ps[0].ID != GitHub || ps[1].ID != GitLab || ps[2].ID != acmeID {
 		t.Fatalf("providers: %+v", ps)
 	}
 }

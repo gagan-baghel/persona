@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "schedule.schema.json",
+  "title": "Scheduled job runs",
+  "description": "The extension manager asks a schedule contribution to run one occurrence of its job (#13402). The program does bounded work within the host's call timeout; the run id is the occurrence's identity and is stable across a durable job's attempts, so the program can make its effect idempotent.",
+  "x-side": "plugin",
+  "x-methods": {
+    "schedule.run": {"from": "hub", "params": "ScheduleRunParams", "result": "ScheduleRunResult"}
+  },
+  "$defs": {
+    "ScheduleRunParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/ScheduleContributionID"},
+        "run": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The occurrence's opaque identity, for example 20261204T070000Z-3fa9c1. A durable job's retry repeats the same run id with a higher attempt."},
+        "due": {"type": "string", "format": "date-time", "description": "The occurrence's due time as RFC 3339."},
+        "attempt": {"type": "integer", "minimum": 1, "maximum": 3, "description": "1 for the first dispatch; a durable retry uses 2 or 3."},
+        "language": {"type": "string", "enum": ["en", "zh-Hans", "ja"], "description": "The owner's language for any words the run produces."},
+        "time_zone": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The owner's IANA time zone, for example Asia/Shanghai."}
+      },
+      "required": ["contribution", "run", "due", "attempt", "language", "time_zone"]
+    },
+    "ScheduleRunResult": {
+      "description": "Reserved for later additive fields. A successful run returns an empty object; a failed run returns a JSON-RPC error with a code instead.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  }
+}

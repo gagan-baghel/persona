@@ -24,9 +24,10 @@ type turns struct {
 	mu sync.Mutex
 	// kitDown: CardKit would not make a progress card (stream.go); until then they are sent as messages.
 	kitDown time.Time
-	// workers are the agent messages' workers, the chat's messages being handled (message.go) and the agents and
-	// start forms a card's press starts (card_actions.go), still running (Layer.Wait).
-	workers sync.WaitGroup
+	// workers are the agent messages' workers, the chat's messages being handled (message.go), the workbench
+	// callbacks (workbench.go, companions.go) and the agents and start forms a card's press starts
+	// (card_actions.go), still running (Layer.Wait).
+	workers workerGroup
 	// posts are the to-do topic lines waiting to be said (thread_posts.go).
 	posts threadPoster
 	// book is the chat's state (chat_state.go).
@@ -49,18 +50,67 @@ type turns struct {
 	// double-clicks or Feishu 3s retries do not overwrite the redrawn success card (card_actions.go).
 	batchInFlight map[string]bool
 	batchDone     map[string]time.Time
+	// cardInFlight deduplicates concurrent slow card presses (e.g., accept by todo/message ID,
+	// stop by message ID) while an earlier press is still running in the background (card_actions.go).
+	cardInFlight map[string]bool
+	// secondOpinionInFlight tracks in-flight second_opinion workers per (kind, targetID) so a slow
+	// review never triggers concurrent duplicate LLM calls or double quota consumption (second_opinion_card.go).
+	secondOpinionInFlight map[string]bool
+	busGate               botcard.InboundBusGate
 }
 
-// wait waits for the workers, or ctx.
-func (t *turns) wait(ctx context.Context) error {
-	done := make(chan struct{})
-	go func() { t.workers.Wait(); close(done) }()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+// workerGroup counts in-flight background workers so Layer.Wait can drain them with a context deadline
+// without sync.WaitGroup's concurrent Add(0->1)/Wait panic or a leaked waiter goroutine.
+type workerGroup struct {
+	mu    sync.Mutex
+	count int
+	idle  chan struct{}
+}
+
+func (g *workerGroup) Add(delta int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.count += delta
+	if g.count < 0 {
+		panic("lark: negative workerGroup counter")
 	}
+	if g.count == 0 && g.idle != nil {
+		close(g.idle)
+		g.idle = nil
+	}
+}
+
+func (g *workerGroup) Done() { g.Add(-1) }
+
+func (g *workerGroup) wait(ctx context.Context) error {
+	for {
+		g.mu.Lock()
+		if g.count == 0 {
+			g.mu.Unlock()
+			return nil
+		}
+		if g.idle == nil {
+			g.idle = make(chan struct{})
+		}
+		ch := g.idle
+		g.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// wait waits for the workers (and, once the run context has ended, any standing workbench loop), or ctx.
+func (t *turns) wait(ctx context.Context) error {
+	if err := t.workers.wait(ctx); err != nil {
+		return err
+	}
+	if rctx := t.h.RunCtx(); rctx != nil && rctx.Err() != nil {
+		return t.wb.loops.wait(ctx)
+	}
+	return nil
 }
 
 func newTurns(h Host) *turns {
@@ -78,8 +128,34 @@ type core struct {
 	t *turns
 }
 
-func (s core) logf(format string, args ...any)       { s.h.Logf(format, args...) }
-func (s core) runCtx() context.Context               { return s.h.RunCtx() }
+func (s core) logf(format string, args ...any) { s.h.Logf(format, args...) }
+func (s core) runCtx() context.Context         { return s.h.RunCtx() }
+
+func (s core) runBaseCtx() context.Context {
+	if ctx := s.runCtx(); ctx != nil {
+		return ctx
+	}
+	return context.Background()
+}
+
+// goWorker runs fn in a background goroutine tracked by Layer.Wait, deriving its deadline context from
+// the run context. It skips starting work once the run context has ended.
+func (s core) goWorker(timeout time.Duration, fn func(context.Context)) {
+	base := s.runBaseCtx()
+	if base.Err() != nil {
+		return
+	}
+	s.t.workers.Add(1)
+	go func() {
+		defer s.t.workers.Done()
+		if base.Err() != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(base, timeout)
+		defer cancel()
+		fn(ctx)
+	}()
+}
 func (s core) botLang(ctx context.Context) i18n.Lang { return s.h.Lang(ctx) }
 func (s core) chansNow() time.Time                   { return s.h.Now() }
 
@@ -92,7 +168,27 @@ func (s core) appCall(ctx context.Context, method string, params, out any) error
 }
 
 func (s core) botPostTo(ctx context.Context, to feishuTarget, replyTo string, card *botcard.Card, fallback, key string) (string, error) {
-	return s.h.Post(ctx, to, replyTo, card, fallback, key)
+	mid, err := s.h.Post(ctx, to, replyTo, card, fallback, key)
+	if err == nil || !botcard.SensitiveContentRejected(err) {
+		return mid, err
+	}
+	// Feishu 230028 content audit / EMAIL_ADDRESS: the same body is refused on every retry and
+	// its rich-text/plain fallbacks carry the same text, so re-sending them cannot help. Send the
+	// fixed content-free sensitive fallback card with the App deep link instead (card_design.go).
+	lang := s.botLang(ctx)
+	safeCard, safeFallback := sensitiveFallbackCard(lang, s.sensitiveAppLink(ctx))
+	safeKey := key
+	if safeKey != "" {
+		safeKey = safeKey + ":sensitive"
+	}
+	smid, serr := s.h.Post(ctx, to, replyTo, safeCard, safeFallback, safeKey)
+	if serr != nil {
+		s.logf("bots: sensitive-content fallback failed (code=%d: %v); original rejection: %v",
+			botcard.ErrorCode(serr), serr, err)
+		return mid, err
+	}
+	s.logf("bots: card refused by content audit (code=%d); sent sensitive-content fallback", botcard.ErrorCode(err))
+	return smid, nil
 }
 
 func (s core) botPostContent(ctx context.Context, to feishuTarget, replyTo, content, fallback, key string) (string, error) {

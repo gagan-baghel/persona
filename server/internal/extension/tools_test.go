@@ -99,6 +99,13 @@ func toolFixtures(t *testing.T) (*fakeDownloads, map[string]any, map[string]any)
 	return f, nodeSpec, npmSpec
 }
 
+// noToolSandbox: extensions on this hub do not run in a Linux sandbox, whatever the machine running the test has.
+func noToolSandbox(t *testing.T) {
+	old := toolSandbox
+	t.Cleanup(func() { toolSandbox = old })
+	toolSandbox = func() string { return "" }
+}
+
 func noMachineTools(t *testing.T) {
 	old := LookTool
 	t.Cleanup(func() { LookTool = old })
@@ -175,7 +182,12 @@ func TestToolsInstallOnPATH(t *testing.T) {
 	}
 }
 
+// TestToolsReuseMachineCopy: where extensions do not run in a Linux sandbox (macOS, whose sandbox hides only the home
+// directory, or a hub without working bubblewrap), a machine copy outside the home directory is reused. In a Linux
+// sandbox the copy below (in a temporary directory, which the sandbox replaces with an empty one) would not run, so
+// there it is not reused (TestToolsReuseNeedsTheSandbox, #31218).
 func TestToolsReuseMachineCopy(t *testing.T) {
+	noToolSandbox(t)
 	f, nodeSpec, _ := toolFixtures(t)
 	f.install(t)
 	t.Setenv("HOME", filepath.Join(t.TempDir(), "home")) // the copy below is not in it

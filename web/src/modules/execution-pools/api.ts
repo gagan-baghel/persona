@@ -2,7 +2,7 @@
 // reads and saves the pools the owner saved with optimistic revision checking, manages pure topology zones,
 // and resolves pool targets (including per-machine directory translation).
 import { api, enc } from "../../lib/api";
-import type { CombinationLevel, CombinationVerdict, ExecutionSpec } from "../../lib/execution";
+import { clearExecutionCatalogCache, type ChannelModel, type CombinationLevel, type CombinationVerdict, type ExecutionSpec } from "../../lib/execution";
 
 export type ExecutionPoolKind = "node" | "api";
 export type ExecutionPoolMemberMode = "auto_matching" | "explicit";
@@ -120,7 +120,8 @@ export interface ExecutionTopologyView {
   project_routes: ProjectRoute[];
 }
 
-export const executionPools = () => api<ExecutionPoolCatalogView>("/execution/pools");
+export const executionPools = (opts?: { dedupe?: boolean }) =>
+  api<ExecutionPoolCatalogView>("/execution/pools", opts?.dedupe === false ? { dedupe: false } : undefined);
 
 export const saveExecutionPool = (pool: ExecutionPoolConfig, revision?: number) =>
   api<{ ok: boolean; pool: ExecutionPoolConfig; revision: number }>(`/execution/pools/${enc(pool.id)}`, {
@@ -146,6 +147,44 @@ export const resolveExecutionPool = (req: ExecutionPoolResolveRequest) =>
   });
 
 export const executionTopology = () => api<ExecutionTopologyView>("/execution/topology");
+
+export interface NativeMachineModelGroup {
+  machine_id: string;
+  machine_name?: string;
+  launcher?: string;
+  source?: string;
+  models: ChannelModel[];
+  gateway_models?: ChannelModel[];
+}
+
+export interface RefreshExecutionChannelModelsResult {
+  ok?: boolean;
+  channel?: string;
+  models?: ChannelModel[];
+  gateway_models?: ChannelModel[];
+  machines?: string[];
+  by_machine?: Record<string, ChannelModel[]>;
+  machine_groups?: NativeMachineModelGroup[];
+  code?: string;
+  reason?: string;
+}
+
+export const refreshExecutionChannelModels = (
+  name: string,
+  opts?: { machines?: string[]; refresh?: boolean; signal?: AbortSignal },
+) => {
+  clearExecutionCatalogCache();
+  const machines = opts?.machines?.map((m) => m.trim()).filter(Boolean);
+  return api<RefreshExecutionChannelModelsResult>(`/execution/channels/${enc(name)}/refresh-models`, {
+    method: "POST",
+    signal: opts?.signal,
+    timeout: 75_000,
+    json: {
+      ...(machines?.length ? { machines } : {}),
+      ...(opts?.refresh !== undefined ? { refresh: opts.refresh } : {}),
+    },
+  });
+};
 
 export const saveExecutionTopology = (
   payload: { zones: TopologyZone[]; project_routes?: ProjectRoute[] },

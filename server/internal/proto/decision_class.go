@@ -86,10 +86,13 @@ func SettingDecisionClass(key, action string, hasFields bool) DecisionClass {
 		return DecisionIrreversible
 	}
 	switch key {
+	case "assistant.delivery_gate", "assistant.done_needs_delivery":
+		return DecisionInPerson
 	case "assistant.recording_audio_days",
 		"assistant.recording_text_days",
 		"assistant.recording_days",
 		"assistant.minutes_days",
+		"modules",
 		"assistant.modules":
 		return DecisionIrreversible
 	case "mail.accounts":
@@ -99,9 +102,12 @@ func SettingDecisionClass(key, action string, hasFields bool) DecisionClass {
 		return DecisionInPerson
 	}
 
-	// 3: outward identity and reply-relay behavior.
+	// 3: outward identity, voice gate, and reply-relay behavior.
 	switch key {
 	case "assistant.outbound_identity",
+		"assistant.outbound_voice_gate",
+		"assistant.outbound_compose_mode",
+		"assistant.outbound_doc_brief_mode",
 		"assistant.chat_reply_relay",
 		"assistant.chat_reply_relay_muted_chats":
 		return DecisionOutward
@@ -111,9 +117,8 @@ func SettingDecisionClass(key, action string, hasFields bool) DecisionClass {
 	switch {
 	case key == "assistant.launcher",
 		key == "assistant.limit_fallbacks",
-		key == "assistant.machine_fallbacks",
-		key == "assistant.machine_fallback_minutes",
 		key == "assistant.meeting_transcription_default",
+		key == "execution.discovered_opt_in",
 		strings.HasPrefix(key, "model_profiles."),
 		strings.HasPrefix(key, "model_config."),
 		strings.HasPrefix(key, "models."):
@@ -127,26 +132,32 @@ func SettingDecisionClass(key, action string, hasFields bool) DecisionClass {
 		strings.HasPrefix(key, "inbox.rules."),
 		key == "inbox.agent_rules",
 		key == "notifications.low_distraction",
+		key == "urgent_call.rules",
 		key == "assistant.urgent_call_rules",
 		key == "assistant.main_tasks_quiet",
 		key == "assistant.approval_mirror_main",
+		key == "appearance.ui_placements",
 		key == "assistant.main_background_folded",
 		key == "assistant.fold_routine_relay_replies",
 		key == "assistant.recent_task_chats",
 		key == "assistant.briefing_waits",
 		key == "assistant.interject_background",
+		strings.HasPrefix(key, "assistant.todos_v2_"),
 		strings.HasPrefix(key, "assistant.todos_v2."),
 		key == "assistant.kb_topics",
 		key == "assistant.meeting_attendance_default",
 		key == "assistant.task_workspace_preference",
+		key == "agents.hidden_dirs",
 		key == "assistant.hidden_dirs",
+		key == "agents.blocked_herdr_sessions",
 		key == "assistant.blocked_herdr_sessions",
 		key == "agents.blocked_claude_dirs",
+		key == "agents.blocked_codex_dirs",
 		strings.HasPrefix(key, "extension."):
 		return DecisionOwnerKnows
 	}
 
-	// 1: goals, direction prompts, delivery quality bar, autonomy/trust rules, and supervision policy.
+	// 1: goals, direction prompts, autonomy/trust rules, and supervision policy.
 	return DecisionDirection
 }
 

@@ -1,5 +1,12 @@
 {
-  "outdated_file": "personad on this machine is too old to download the full file. Redeploy it",
-  "outdated_thumbnail": "personad on this machine is too old for thumbnails. Redeploy it",
-  "outdated_convert": "personad on this machine is too old to convert documents. Redeploy it"
+  "outdated_file": "Persona on this computer is too old to download the full file. Redeploy it",
+  "outdated_thumbnail": "Persona on this computer is too old for thumbnails. Redeploy it",
+  "outdated_convert": "Persona on this computer is too old to convert documents. Redeploy it",
+  "outdated_archive": "Persona on this computer is too old to preview archive contents. Redeploy it",
+  "archive_unsupported": "This archive format is not supported for preview.",
+  "archive_encrypted": "This archive is password-protected and cannot be previewed.",
+  "archive_corrupt": "This archive appears to be damaged or unreadable.",
+  "archive_too_large": "This archive or file exceeds the preview size limit. Download the archive instead.",
+  "archive_symlink": "Symbolic links inside archives cannot be opened.",
+  "archive_invalid_entry": "This item inside the archive cannot be opened."
 }

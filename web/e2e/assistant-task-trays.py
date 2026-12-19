@@ -7,7 +7,7 @@ Finished (#10922: what finished in the last 24 hours, seen or not, the unseen on
 their capsule size and selected state, stable live task rows, every open task that does not wait on the user in In
 progress (a stopped one too, saying why it is not done, #3180) with inactive ones folded and finished ones excluded from open counts, a task's agents never listed by
 themselves, an Agent opened by hand in the entry its state says, the plan waiting for Start, decisions and draft sends in
-Needs you; and the main conversation's open tasks across both entries equal to the To-dos page's "Not done" (#3331).
+Needs you, and the Core Tasks Active count after acceptance (#3331).
 """
 import argparse
 import copy
@@ -20,6 +20,13 @@ from playwright.sync_api import expect, sync_playwright
 
 AT = "2026-11-10T08:00:00Z"
 MAIN = "demo-main"
+MANAGER = "assistant"
+ACTIVE_TASKS_AFTER_ACCEPTANCE = {
+    "demo-task-1": "working",
+    "demo-task-2": "idle",
+    "demo-task-4": "waiting",
+    "demo-elsewhere": "idle",
+}
 MACHINE = {"id": "demo", "name": "Computer A", "online": True, "os": "linux"}
 TITLES = ["Assistant layout · web", "Extension migration", "Release verification", "Assistant layout · mobile", "Diet card"]
 PLAN = {"id": "demo-plan", "conversation": MAIN, "created_at": AT, "state": "started", "tasks": [{"title": title, "prompt": "Run synthetic checks", "machine": "demo", "cwd": "/demo/project", "todo_id": f"demo-task-{i}"} for i, title in enumerate(TITLES)]}
@@ -28,8 +35,7 @@ SESSIONS = [{"machine_id": "demo", "session_id": MAIN, "title": "Persona", "stat
 TODOS = [{"id": f"demo-task-{i}", "title": title, "origin": MAIN, "plan_id": PLAN["id"], "created_at": AT, "updated_at": AT, "agents": [{"machine_id": "demo", "session_id": f"worker-{i}", "linked_at": AT}], "pr_url": f"https://github.com/example/demo/pull/{2801 + i}", "supervision": {"supervisor": MAIN, "state": "accepted" if i == 3 else "needs_user" if i == 2 else "", "progress": {"kind": "blocked" if i == 2 else "progress", "step": i + 1, "steps": 5, "text": "Waiting for a decision" if i == 2 else "Run the demo checks", "at": AT}}, **({"done_at": AT} if i == 3 else {})} for i, title in enumerate(TITLES)]
 # #10922: the accepted task was opened already (seen_at after it finished): Finished still lists it, as Accepted, not new.
 TODOS[3]["seen_at"] = "2026-11-10T08:05:00Z"
-# #3331: a task with no move for 48 hours and nothing running is shelved (folded, not counted, as on the To-dos page); the
-# main conversation watches every to-do, one another conversation handed out too.
+# The tray folds the task with no activity for 48 hours. The main conversation also watches a task from another chat.
 STALE = "2026-11-07T08:00:00Z"
 TODOS += [{"id": "demo-stale", "title": "Old investigation", "origin": MAIN, "created_at": STALE, "updated_at": STALE},
           {"id": "demo-elsewhere", "title": "Task from another chat", "origin": "demo-other", "created_at": AT, "updated_at": AT}]
@@ -41,7 +47,11 @@ TODOS[4]["check"] = {"verdict": "waiting", "reason": "Waiting for CI to finish",
 ITEMS = [{"id": "demo-user", "seq": 1, "role": "user", "kind": "text", "text": "Simplify the conversation and dispatch the work.", "ts": AT}, {"id": "demo-answer", "seq": 2, "role": "assistant", "kind": "text", "text": "I split the work into separate tasks. What needs you is in Needs you; each running task has one live row in In progress.", "ts": AT}]
 FEED = [{"id": "demo-plan-event", "conversation": MAIN, "at": AT, "kind": "plan", "ref": PLAN["id"]}] + [{"id": f"demo-task-event-{i}", "conversation": MAIN, "at": AT, "kind": "task", "ref": f"demo-task-{i}"} for i in range(len(TITLES))] + [{"id": "demo-review-event", "conversation": MAIN, "at": AT, "kind": "review", "ref": "demo-task-3", "body": {"verdict": "accepted", "note": "Synthetic acceptance result"}}, {"id": "demo-report-event", "conversation": MAIN, "at": AT, "kind": "report", "ref": "demo-task-0", "body": {"kind": "progress", "text": "Synthetic progress report"}}, {"id": "demo-receipt", "conversation": MAIN, "at": AT, "kind": "receipt", "ref": "demo-task-3", "body": {"state": "done", "title": TITLES[3], "summary": "Synthetic completion receipt"}}, {"id": "demo-draft", "conversation": MAIN, "at": AT, "kind": "message", "ref": "demo-draft-ref", "body": {"sender": "Demo sender", "chat": "Demo group", "text": "When are the checks ready?", "draft": "The demo checks are ready for review."}}]
 CARD_METADATA = [{"id": f"plan:demo-plan:{i}", "plan_id": PLAN["id"], "index": i, "todo_id": f"demo-task-{i}", "at": AT, "updated_at": AT, "state": "working"} for i in range(len(TITLES))]
-ASK = {"id": "demo-permission", "machine_id": "demo", "session_id": "worker-2", "kind": "permission", "agent": "claude", "tool_name": "Bash", "tool_input": {"command": "npm test", "description": "Run the synthetic checks"}, "created_at": AT}
+ASK = {
+    "id": "demo-permission", "machine_id": "demo", "session_id": "worker-2", "kind": "permission", "agent": "claude",
+    "tool_name": "Bash", "tool_input": {"command": "npm test", "description": "Run the synthetic checks"},
+    "delegate": {"reason": "The owner needs to approve this test run", "recommend": "Allow"}, "created_at": AT,
+}
 MANUAL_ASK = {"id": "demo-manual-question", "machine_id": "demo", "session_id": "manual-ask", "kind": "question", "agent": "claude", "created_at": AT, "questions": [{"question": "Remove the old build cache?", "options": [{"label": "Remove it"}, {"label": "Keep it"}]}]}
 
 
@@ -78,6 +88,13 @@ def run(args):
                             data = {"items": FEED, "plans": {PLAN["id"]: PLAN, OPEN_PLAN["id"]: OPEN_PLAN}, "task_cards": CARD_METADATA}
                         elif path == "/todos":
                             data = {"todos": todos}
+                        elif path == "/tasks":
+                            tasks = [
+                                {**{key: todo[key] for key in ("id", "title", "updated_at")},
+                                 "manager": MANAGER, "phase": ACTIVE_TASKS_AFTER_ACCEPTANCE[todo["id"]]}
+                                for todo in todos if todo["id"] in ACTIVE_TASKS_AFTER_ACCEPTANCE
+                            ]
+                            data = {"tasks": tasks, "counts": {"open": len(tasks), "closed": 2, "needs_you": 0}}
                         elif path.endswith("/items"):
                             data = {"items": ITEMS, "has_more": False}
                         elif re.fullmatch(r"/sessions/demo/[^/]+", path):
@@ -96,8 +113,13 @@ def run(args):
                         elif route.request.method == "POST" and "message" in path:
                             writes.append((path, json.loads(route.request.post_data or "{}")))
                             data = {"ok": True}
-                        elif path in ("/extensions", "/managers"):
-                            data = {"extensions": [], "managers": []}
+                        elif path == "/extensions":
+                            data = {"extensions": []}
+                        elif path == "/managers":
+                            data = {"default": MANAGER, "managers": [
+                                {"id": MANAGER, "name": "Assistant", "online": True,
+                                 "tasks_contracts_v1": True, "module_features": ["modules"]},
+                            ]}
                         route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
 
                     def socket(ws):
@@ -143,9 +165,10 @@ def run(args):
                     running_entry = bar.locator('[data-tray-entry="running"]')
                     finished_entry = bar.locator('[data-tray-entry="finished"]')
                     expect(needs_entry).to_have_text("Needs you4")
-                    expect(running_entry).to_have_text("In progress5")
-                    # #10922: the accepted task, finished ten minutes ago, is Finished's; its number is not open work
-                    expect(finished_entry).to_have_text("Finished1")
+                    # This fixture has no server tray projection, so Progress has a label and no count.
+                    expect(running_entry).to_have_text("Progress")
+                    # Finished stays available for the seen completion. Its badge counts only unseen completions.
+                    expect(finished_entry).to_have_text("Finished")
                     boxes = entries.evaluate_all("""es => es.map(e => { const box = e.getBoundingClientRect(); const style = getComputedStyle(e);
                         return { h: box.height, w: box.width, top: box.top, radius: parseFloat(style.borderTopLeftRadius), font: style.fontSize,
                                  capsule: 2 * parseFloat(getComputedStyle(document.documentElement).fontSize) }; })""")
@@ -161,20 +184,21 @@ def run(args):
                     print(f"  entry heights {[b['h'] for b in boxes]} px, fully round, font {boxes[0]['font']}", flush=True)
                     capture("collapsed")
                     # keyboard: the entry takes focus and Enter toggles its tray, as a click does
+                    section = bar.locator('[data-assistant-tray="needs"]')
                     needs_entry.focus()
                     expect(needs_entry).to_be_focused()
                     page.keyboard.press("Enter")
                     expect(needs_entry).to_have_attribute("aria-expanded", "true")
-                    expect(bar.locator("section")).to_have_count(1)
+                    expect(section).to_be_visible()
                     page.keyboard.press("Enter")
                     expect(needs_entry).to_have_attribute("aria-expanded", "false")
-                    expect(bar.locator("section")).to_have_count(0)
+                    expect(section).to_have_count(0)
                     needs_entry.blur()
                     # #3700, #5096: a hand-off card for each of the plan's tasks, each opening its own Agent (handoff-cards.py), not this tray
                     expect(page.locator("[data-handoff-cards] [data-handoff-card]")).to_have_count(len(TITLES))
                     running_entry.click()
                     expect(running_entry).to_have_attribute("aria-expanded", "true")
-                    expect(running_entry).to_have_class(re.compile(r"\bbg-ink\b"))
+                    expect(running_entry).to_have_class(re.compile(r"\bbg-surface\b"))
                     assert running_entry.evaluate("e => e.getBoundingClientRect().height") == boxes[1]["h"]
                     expect(bar.locator("[data-task-slot]")).to_have_count(4)
                     # The asking task and the plan waiting for Start are Needs you's; the finished one is Finished's (#10922).
@@ -215,8 +239,8 @@ def run(args):
                     # Acceptance moves the row to Finished without counting it as open work (#10922): new there, as
                     # Just finished, above the accepted task opened before (the same moment: by id), which reads Accepted.
                     expect(row).to_have_count(0)
-                    expect(running_entry).to_have_text("In progress4")
-                    expect(finished_entry).to_have_text("Finished2")
+                    expect(running_entry).to_have_text("Progress")
+                    expect(finished_entry).to_have_text("Finished1")
                     expect(bar.locator("[data-progress-closed]")).to_have_count(0)
                     capture("accepted-live")
                     finished_entry.click()
@@ -237,12 +261,11 @@ def run(args):
                     expect(seen.locator("[data-task-status]")).to_have_text("Accepted")
                     capture("finished")
                     running_entry.click()
-                    bar.locator("[data-progress-shelved]").click()
+                    bar.locator("[data-progress-shelved] button").click()
                     expect(bar.locator('[data-task-slot="task:demo-stale"]')).to_have_count(1)
                     capture("shelved-unfolded")
                     needs_entry.click()
                     expect(needs_entry).to_have_attribute("aria-expanded", "true")
-                    section = bar.locator("section")
                     # the rows with something to answer are folded to a line until opened (#5569)
                     folded = section.locator('button[data-needs-row][aria-expanded="false"]')
                     while folded.count():
@@ -276,27 +299,19 @@ def run(args):
                     page.wait_for_timeout(150)
                     assert any(path.endswith("/accept") and body.get("asked_at") == AT for path, body in writes), writes
                     assert not any("message" in path for path, _ in writes), writes
-                    # the To-dos page's header counts every open task: In progress' tasks plus the one in Needs you
-                    running_tasks = bar.locator('[data-tray-entry="running"]')
-                    running_tasks.click()
-                    task_rows = bar.locator('[data-task-slot][data-counts-open="true"]').count()
-                    # #3331: the badge counts a to-do row only while the To-dos page counts it open (data-counts-open);
-                    # rows that the page shelves or closes stay visible but add no number.
-                    chip_open_running = bar.locator('section [data-counts-open="true"]').count()
-                    needs_entry.click()
-                    needs_tasks = bar.locator('section [data-needs-row^="task:"], section [data-brief-row="accept"]').count()
-                    chip_open_needs = bar.locator('section [data-counts-open="true"]').count()
-                    chip_open = chip_open_running + chip_open_needs
-                    page.goto(args.url.rstrip("/") + "/todos")
-                    header = page.get_by_text(re.compile(r"^\d+ open · ")).first
-                    # a phone-wide page hides the line (max-sm:hidden); it is there all the same
-                    expect(header).to_be_attached()
-                    open_count = int(re.match(r"(\d+) open", header.text_content()).group(1))
-                    assert open_count == chip_open, (open_count, chip_open, header.text_content())
-                    assert open_count == task_rows + needs_tasks == 4, (open_count, task_rows, needs_tasks, header.text_content())
-                    print(f"  chip open markers {chip_open} ({chip_open_running} in progress + {chip_open_needs} needs you) = To-dos page \"{header.text_content()}\"", flush=True)
+                    # Acceptance clears the decision. The tray's open rows match the Core Tasks Active count.
+                    expect(section.locator('[data-needs-row^="task:"], [data-brief-row="accept"]')).to_have_count(0)
+                    running_entry.click()
+                    active_count = len(ACTIVE_TASKS_AFTER_ACCEPTANCE)
+                    expect(bar.locator('[data-assistant-tray="running"] [data-task-slot][data-counts-open="true"]')).to_have_count(active_count)
+                    page.goto(args.url.rstrip("/") + "/tasks")
+                    expect(page.get_by_role("radio", name=re.compile(rf"^Active\s*{active_count}$"))).to_be_visible()
+                    rows = page.get_by_test_id("tasks-flat-list").locator("[data-task-row]")
+                    expect(rows).to_have_count(active_count)
+                    assert set(rows.evaluate_all("rows => rows.map(row => row.dataset.taskRow)")) == set(ACTIVE_TASKS_AFTER_ACCEPTANCE)
+                    print(f"  {active_count} tray open markers match the Core Tasks Active rows", flush=True)
                     page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
-                    page.screenshot(path=str(shots / f"{width}-{theme}-todos.png"))
+                    page.screenshot(path=str(shots / f"{width}-{theme}-tasks.png"))
                     # Main groups merge waits with explicit holds in Parked; retain the PR row and the separate review tray.
                     review = {"id": "demo-supervisor-review", "title": "Review with stopped Agent", "origin": MAIN, "created_at": AT, "updated_at": AT,
                               "agents": [{"machine_id": "demo", "session_id": "review-stopped", "linked_at": AT}],
@@ -324,15 +339,18 @@ def run(args):
                     expect(review_row.locator("[data-task-status]")).to_have_text("Supervisor reviewing")
                     expect(review_row.locator('[data-task-mark="stopped"]')).to_have_count(0)
                     capture("supervisor-review")
-                    expect(bar.locator('[data-tray-entry="parked"]')).to_contain_text("Parked")
+                    expect(bar.locator('[data-tray-entry="parked"]')).to_contain_text("Waiting")
                     expect(bar.locator('[data-tray-entry="pr"]')).to_have_count(0)
                     bar.locator('[data-tray-entry="parked"]').click()
                     merge_row = bar.locator('[data-pr-waiting-row="demo-waiting-merge"]')
-                    expect(merge_row.locator("a")).to_have_attribute("href", pr)
+                    merge_row.locator("[data-wait-toggle]").click()
+                    expect(merge_row.get_by_role("link")).to_have_attribute("href", pr)
                     for blocker in ("Changes requested", "Checks pending", "Conflicts"):
                         expect(merge_row).to_contain_text(blocker)
                     expect(bar.locator("[data-parked-task-row]")).to_have_count(2)
-                    expect(bar.locator('[data-parked-task-row="demo-parked"]')).to_contain_text("Waiting on a reviewer")
+                    parked_row = bar.locator('[data-parked-task-row="demo-parked"]')
+                    parked_row.locator("[data-wait-toggle]").click()
+                    expect(parked_row.locator("[data-wait-reason]")).to_have_text("Waiting on a reviewer")
                     capture("waiting-merge")
                     bar.locator('[data-tray-entry="running"]').click()
                     rework_row = bar.locator('[data-task-slot="task:demo-rework-stopped"]')

@@ -1,7 +1,10 @@
 package persona.feature.agents
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
@@ -111,5 +114,35 @@ class SpaceEntriesGroupsTest {
         rule.waitForIdle()
         assertNotEquals(R.string.agents_notice_offline, model.notice.value?.id)
         assertEquals(listOf("close"), calls)
+    }
+
+    @Test fun opensNamedSpaceDeepLinkWhenSpaceIdDiffersFromSpaceName() {
+        val named = Session(
+            machineId = "mac~g0a1b2c3d",
+            sessionId = "sess-1",
+            state = "working",
+            paneId = "pane-1",
+            spaceId = "space-a",
+            spaceName = "Project Alpha",
+            title = "Alpha worker",
+        )
+        val namedDeps = object : AgentsDependencies by dependencies {
+            private val repo = object : SessionsRepository {
+                override val sessions = MutableStateFlow(listOf(named))
+                override val machines = MutableStateFlow(listOf(Machine(named.machineId, online = true)))
+                override suspend fun refresh() = Unit
+            }
+            override fun sessions() = repo
+        }
+        val navigator = object : Navigator {
+            override fun navigate(key: NavKey) = Unit
+            override fun back() = Unit
+            override fun selectTab(tab: AppTab) = Unit
+        }
+        val provider = entryProvider<NavKey> { spaceEntries(navigator, namedDeps) }
+        rule.setContent { provider(SpaceRoute("mac~g0a1b2c3d/Project Alpha", "Project Alpha")).Content() }
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("Alpha worker").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Project Alpha").assertIsDisplayed()
+        rule.onNodeWithText("Alpha worker").assertIsDisplayed()
     }
 }

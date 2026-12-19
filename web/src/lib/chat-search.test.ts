@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import fixture from "../../../spec/fixtures/chat-search/cases.json";
-import { fetchFoldsForSearch, foldHolding, lineOfItem, loadEarlierForSearch, nodeItemIds, SEARCH_PAGES, untilStill, type SearchLoadState } from "./chat-search";
-import { assistantCardText, groupHits, searchChat, searchFields, SEARCH_LIMIT, snippetParts } from "./chat-search-match";
+import { lineOfItem, loadEarlierForSearch, nodeItemIds, untilStill } from "./chat-search";
+import { fetchFoldsForSearch, foldHolding, SEARCH_PAGES, type SearchLoadState } from "./chat-search-history";
+import { assistantCardText } from "./assistant-blocks";
+import { groupHits, searchChat, searchFields, SEARCH_LIMIT, snippetParts } from "./chat-search-match";
 import { chatLines } from "./turns";
 import type { Item } from "./types";
 
@@ -121,6 +123,77 @@ describe("searchChat", () => {
     const text = `${"x".repeat(44)}😀needle`;
     const [hit] = searchChat([item("x#0", 1, "text", { text })], "needle").hits;
     expect(hit.snippet).toContain("😀");
+  });
+
+  it("highlights multiline and CRLF queries in collapsed single-line snippets", () => {
+    const [lfHit] = searchChat([item("lf#0", 1, "text", { text: "line 1\nline 2\nline 3" })], "line 1\nline 2").hits;
+    expect(lfHit).toBeDefined();
+    expect(lfHit.snippet).toBe("line 1 line 2 line 3");
+    expect(lfHit.ranges).toEqual([[0, 13]]);
+    expect(snippetParts(lfHit)).toEqual([["line 1 line 2", true], [" line 3", false]]);
+
+    const [crlfQueryHit] = searchChat([item("crlf-q#0", 1, "text", { text: "alpha\nbeta\ngamma" })], "alpha\r\nbeta").hits;
+    expect(crlfQueryHit).toBeDefined();
+    expect(crlfQueryHit.snippet).toBe("alpha beta gamma");
+    expect(crlfQueryHit.ranges).toEqual([[0, 10]]);
+    expect(snippetParts(crlfQueryHit)).toEqual([["alpha beta", true], [" gamma", false]]);
+
+    const [crlfTextHit] = searchChat([item("crlf-t#0", 1, "text", { text: "alpha\r\nbeta\r\ngamma" })], "alpha\nbeta").hits;
+    expect(crlfTextHit).toBeDefined();
+    expect(crlfTextHit.snippet).toBe("alpha beta gamma");
+    expect(crlfTextHit.ranges).toEqual([[0, 10]]);
+
+    const [spacedHit] = searchChat([item("sp#0", 1, "text", { text: "prefix\nalpha  \n  beta\nsuffix" })], "alpha  \n  beta").hits;
+    expect(spacedHit).toBeDefined();
+    expect(spacedHit.snippet).toBe("prefix alpha beta suffix");
+    expect(spacedHit.ranges).toEqual([[7, 17]]);
+  });
+
+  it("keeps multi-codepoint grapheme clusters whole at snippet boundaries", () => {
+    const leadSkin = `z👍🏽${"x".repeat(43)}needle`;
+    const [skinHit] = searchChat([item("g1#0", 1, "text", { text: leadSkin })], "needle").hits;
+    expect(skinHit.snippet).toBe(`…👍🏽${"x".repeat(43)}needle`);
+
+    const tailZwj = `needle${"y".repeat(108)}👩‍💻z`;
+    const [zwjHit] = searchChat([item("g2#0", 1, "text", { text: tailZwj })], "needle").hits;
+    expect(zwjHit.snippet).toBe(`needle${"y".repeat(108)}👩‍💻…`);
+
+    const leadFlags = `🇺🇸🇯🇵${"x".repeat(43)}needle`;
+    const [flagHit] = searchChat([item("g3#0", 1, "text", { text: leadFlags })], "needle").hits;
+    expect(flagHit.snippet).toBe(`…🇯🇵${"x".repeat(43)}needle`);
+
+    const leadMark = `ze\u0301${"x".repeat(44)}needle`;
+    const [markHit] = searchChat([item("g4#0", 1, "text", { text: leadMark })], "needle").hits;
+    expect(markHit.snippet).toBe(`…e\u0301${"x".repeat(44)}needle`);
+
+    const leadAtZero = `👍🏽${"x".repeat(43)}needle`;
+    const [zeroHit] = searchChat([item("g5#0", 1, "text", { text: leadAtZero })], "needle").hits;
+    expect(zeroHit.snippet).toBe(leadAtZero);
+
+    const tailAtEnd = `needle${"y".repeat(108)}👩‍💻`;
+    const [endHit] = searchChat([item("g6#0", 1, "text", { text: tailAtEnd })], "needle").hits;
+    expect(endHit.snippet).toBe(tailAtEnd);
+  });
+
+  it("sorts and clamps unsorted, overlapping, and out-of-bounds ranges in snippetParts", () => {
+    expect(snippetParts({ itemId: "x#0", category: "text", snippet: "short", ranges: [[2, 99], [1, 3]] })).toEqual([
+      ["s", false],
+      ["ho", true],
+      ["rt", true],
+    ]);
+
+    expect(
+      snippetParts({
+        itemId: "x#1",
+        category: "text",
+        snippet: "short",
+        ranges: [[-5, 1], [4, 2], [2, 2], [1, 4], [2, 3], [99, 120]],
+      }),
+    ).toEqual([
+      ["s", true],
+      ["hor", true],
+      ["t", false],
+    ]);
   });
 
   it("matches case-insensitively and keeps exact UTF-16 ranges when case folding changes string length", () => {

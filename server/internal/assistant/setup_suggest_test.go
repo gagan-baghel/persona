@@ -9,6 +9,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/availability"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -36,13 +38,13 @@ func boxScope(string) (string, string, bool) { return "box", "/code/app", true }
 
 func TestSetupCountRetiredLeaderRecommendation(t *testing.T) {
 	round := func(daysAgo float64, source string, main bool, seconds any) db.WorkEvent {
-		return setupEvent(roundEvent, daysAgo, map[string]any{"source": source, "main": main, "seconds": seconds})
+		return setupEvent(availability.RoundEvent, daysAgo, map[string]any{"source": source, "main": main, "seconds": seconds})
 	}
 	got := setupCounted(setupEvidence{events: []db.WorkEvent{
 		round(1, proto.SourceSupervision, true, 120.0),
-		round(2, proto.SourceSupervision, true, 60), // as recorded, before the store's JSON
-		round(2, roundOwner, true, 500.0),           // the owner's own round
-		round(2, proto.SourceFollowup, true, 500.0), // a scheduled round: no leader takes it
+		round(2, proto.SourceSupervision, true, 60),    // as recorded, before the store's JSON
+		round(2, availability.RoundOwner, true, 500.0), // the owner's own round
+		round(2, proto.SourceFollowup, true, 500.0),    // a scheduled round: no leader takes it
 		round(3, proto.SourceSupervision, false, 90.0),
 		round(8, proto.SourceSupervision, true, 90.0), // before the window
 	}})
@@ -83,7 +85,7 @@ func TestSetupCountDelegateIsRecommendationsTheOwnerTook(t *testing.T) {
 
 func TestSetupCountTriageReadsTheHandResumesASwitchWouldHaveMade(t *testing.T) {
 	resumed := func(daysAgo float64, by, hand string) db.WorkEvent {
-		detail := map[string]any{"by": by, "on": proto.WaitExternal, "phase": proto.WorkBlocked}
+		detail := map[string]any{"by": by, "on": proto.WaitExternal, "phase": string(proto.WorkBlocked)}
 		if hand != "" {
 			detail["hand"] = hand
 		}
@@ -382,7 +384,7 @@ func TestSetupBlockLeavesOutWhatIsOn(t *testing.T) {
 		at := now.Add(-time.Duration(i+1) * time.Hour)
 		ev.events = append(ev.events,
 			db.WorkEvent{At: at, Kind: reviewReworkEvent, Detail: map[string]any{"todo": "t", "judged_done": true}},
-			db.WorkEvent{At: at, Kind: "resumed", Detail: map[string]any{"by": "user", "on": proto.WaitExternal, "phase": proto.WorkBlocked, "hand": handWake}})
+			db.WorkEvent{At: at, Kind: "resumed", Detail: map[string]any{"by": "user", "on": proto.WaitExternal, "phase": string(proto.WorkBlocked), "hand": handWake}})
 	}
 	loc := s.location(ctx)
 
@@ -429,31 +431,29 @@ func TestSetupBlockSwitchesNothingOn(t *testing.T) {
 	}
 	for i := range 4 {
 		ev.events = append(ev.events, db.WorkEvent{At: now.Add(-time.Duration(i+1) * time.Hour), Kind: "resumed",
-			Detail: map[string]any{"by": "user", "on": proto.WaitExternal, "phase": proto.WorkBlocked, "hand": handAutoContinue}})
+			Detail: map[string]any{"by": "user", "on": proto.WaitExternal, "phase": string(proto.WorkBlocked), "hand": handAutoContinue}})
 	}
 	store := s.store().(ruleStore)
 	snapshot := func() map[string]string {
-		store.mu.Lock()
-		defer store.mu.Unlock()
 		out := map[string]string{}
-		for k, v := range store.vals {
+		for k, v := range store.RawPrefix("") {
 			if k != setupKey {
 				out[k] = string(v)
 			}
 		}
 		return out
 	}
-	before, puts := snapshot(), store.putCount()
+	before, puts := snapshot(), store.Puts()
 
 	b := s.setupFor(ctx, now, s.location(ctx), i18n.En, testWeb)
 	if got := setupIDs(b); !slices.Equal(got, []string{setupDelegate, setupAutoContinue}) {
 		t.Fatalf("block: %v", got)
 	}
-	if after := store.putCount(); after != puts {
+	if after := store.Puts(); after != puts {
 		t.Fatalf("computing the block wrote %d settings", after-puts)
 	}
 	s.setupTold(b, now)
-	if after := store.putCount(); after != puts+1 {
+	if after := store.Puts(); after != puts+1 {
 		t.Fatalf("telling the block wrote %d settings, want its own book only", after-puts)
 	}
 	after := snapshot()
@@ -612,9 +612,9 @@ func TestSetupLinesDescribeCurrentSupervisorOwnership(t *testing.T) {
 		lang                  i18n.Lang
 		leaders, reviewSample string
 	}{
-		{i18n.En, "supervises the tasks it plans or starts", "not closed automatically"},
+		{i18n.En, "supervises the tasks it starts", "not closed automatically"},
 		{i18n.ZhHans, "督办自己派出的任务", "不会自动关闭"},
-		{i18n.Ja, "自分で計画・開始したタスク", "自動ではクローズされず"},
+		{i18n.Ja, "自分が開始したタスク", "自動ではクローズされず"},
 	} {
 		leaders := setupWord(tc.lang, "", setupLeaders, setupNumber{}).Text
 		sample := setupWord(tc.lang, "", setupSample, setupNumber{}).Text
@@ -668,42 +668,6 @@ func TestSetupBlockIsOnTheCardTheItemAndTheFacts(t *testing.T) {
 	}
 }
 
-// The block is told when the run's turn ends normally, whether or not a finished push follows (the owner has the
-// conversation open, it is muted, the task pushes only what its runs send); the push itself marks nothing, and a run
-// that failed leaves the block for its retry or the next briefing.
-func TestSetupBlockIsMarkedWhenTheRunEndsNotWhenItIsPushed(t *testing.T) {
-	needsBriefingModule(t)
-	// The bubble's fixed clock keeps the next briefing in the same ISO week without expiring the run.
-	synctest.Test(t, func(t *testing.T) {
-		ctx := context.Background()
-		s, ev := newRuleService(t)
-		now := time.Now()
-		setupDelegateEvidence(ev, now, 3)
-		b := s.setupFor(ctx, now, s.location(ctx), i18n.En, testWeb)
-		if len(setupIDs(b)) != 1 {
-			t.Fatalf("block: %+v", b)
-		}
-		s.briefSetSessionRun("sess1", &briefRun{Facts: &briefFacts{At: now, Lang: string(i18n.En), Loc: s.location(ctx), Setup: toBriefSetup(b)}})
-		if s.briefPush("sess1", i18n.En, true) == "" {
-			t.Fatal("no push text")
-		}
-		if book := setupBookOf(t, s); book.Week != "" {
-			t.Fatalf("marked by the push: %+v", book)
-		}
-		s.briefReached("other") // a conversation on no run
-		if book := setupBookOf(t, s); book.Week != "" {
-			t.Fatalf("marked by another conversation's turn: %+v", book)
-		}
-		s.briefReached("sess1")
-		if book := setupBookOf(t, s); book.Week != b.Week || book.Shown[setupDelegate].IsZero() {
-			t.Fatalf("not marked when the run ended: %+v", book)
-		}
-		if again := s.setupFor(ctx, now.Add(time.Hour), s.location(ctx), i18n.En, testWeb); again != nil {
-			t.Fatalf("the next briefing of the week carries a block: %+v", again)
-		}
-	})
-}
-
 // The watcher of a scheduled run tells the block when the run's turn ends normally with no push at all, and not when
 // the turn ends in an error.
 func TestScheduledRunEndTellsTheSetupBlock(t *testing.T) {
@@ -713,32 +677,37 @@ func TestScheduledRunEndTellsTheSetupBlock(t *testing.T) {
 			f := newFakeHub().withMachine()
 			st := ruleStore{&memStore{}}
 			s := New(Options{Hub: f, Logf: testLogf(t), Store: func() Store { return st }})
-			s.turnPoll, s.runRetry = time.Second, time.Hour
-			task := Task{ID: "morning", Title: "Morning", Prompt: "Brief me", Repeat: repeatDaily, Time: "08:00", Enabled: true,
+			s.schedule().SetTurnPoll(time.Second)
+			s.runRetry = time.Hour
+			task := schedule.Task{ID: "morning", Title: "Morning", Prompt: "Brief me", Repeat: schedule.RepeatDaily, Time: "08:00", Enabled: true,
 				MachineID: "server", Facts: true}
 			setTasks(s, task)
 			block := &setupBlock{Week: "2026-W46", Suggestions: []setupSuggestion{{ID: setupDelegate, Count: 4, Text: "line"}}}
 			s.briefSetSessionRun("s1", &briefRun{Facts: &briefFacts{At: time.Now(), Lang: string(i18n.En), Loc: time.UTC, Setup: toBriefSetup(block)}})
-			f.items = []proto.Item{{ID: "ask", Role: "user", Kind: proto.KindText, Text: "⏰ Brief me"}}
+			f.items = []proto.Item{{ID: "ask", Role: "user", Kind: proto.KindText,
+				Text: schedule.TaskPrompt(task, time.Now(), time.Now(), time.UTC, false, false, true)}}
 			f.setSessions("server", proto.Session{SessionID: "s1", Status: proto.StatusWorking, State: proto.StateWorking, Assistant: true})
-			run := ScheduleRun{RefID: task.ID, Status: runOK, SessionID: "s1", Retried: true}
-			run.ID = s.recordRun(run)
+			run := schedule.ScheduleRun{RefID: task.ID, Status: schedule.RunOK, SessionID: "s1", Retried: true}
+			run.ID = s.schedule().RecordRun(run)
 			done := make(chan struct{})
 			go func() {
-				s.watchScheduledRun(run, task, Device{ID: "server", Name: "Example computer"})
+				s.schedule().WatchScheduledRun(run, task, Device{ID: "server", Name: "Example computer"})
 				close(done)
 			}()
 			synctest.Wait()
-			<-time.After(2 * s.turnPoll)
+			<-time.After(2 * s.schedule().TurnPoll())
 			ended := proto.Session{SessionID: "s1", Status: proto.StatusDone, State: proto.StateIdle, Assistant: true, UpdatedAt: time.Now()}
 			f.items = append(f.items, proto.Item{ID: "answer", Role: "assistant", Kind: proto.KindText, Text: "Good morning"})
+			if !failed {
+				f.items = append(f.items, turnDurationItem())
+			}
 			if failed {
 				ended.TurnError = "API Error: 401 invalid API key"
 			}
 			f.setSessions("server", ended)
 			select {
 			case <-done:
-			case <-time.After(20 * s.turnPoll):
+			case <-time.After(20 * s.schedule().TurnPoll()):
 				t.Fatal("the watch did not end")
 			}
 			synctest.Wait()

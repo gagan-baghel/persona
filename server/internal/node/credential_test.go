@@ -3,12 +3,12 @@ package node
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // fakeGh puts a gh on the PATH that answers --version as the GitHub CLI and otherwise runs script.
@@ -21,14 +21,10 @@ func fakeGh(t *testing.T, script string) {
 // ghVersionLine makes a fake gh say it is the GitHub CLI.
 const ghVersionLine = `[ "$1" = --version ] && { echo "gh version 2.0.0 (test)"; exit 0; }` + "\n"
 
-// writeGh writes a gh running script into dir.
+// writeGh writes a gh running script into dir and returns the path that starts it (gh.exe on Windows).
 func writeGh(t *testing.T, dir, script string) string {
 	t.Helper()
-	p := filepath.Join(dir, "gh")
-	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return p
+	return fakeexe.Write(t, filepath.Join(dir, "gh"), "#!/bin/sh\n"+script)
 }
 
 func TestGhToken(t *testing.T) {

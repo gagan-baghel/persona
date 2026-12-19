@@ -1,0 +1,22 @@
+<resources>
+    <string name="inbox_collab_chat_empty">メッセージはまだありません</string>
+    <string name="inbox_collab_chat_member">メンバー</string>
+    <string name="inbox_collab_chat_you">あなた</string>
+    <string name="inbox_collab_chat_unconfirmed">この議論に対するエージェントの返信は表示されていません。再試行する前に実行状況を確認してください。</string>
+    <string name="inbox_collab_chat_system">システム</string>
+    <string name="inbox_collab_chat_late">引き継ぎ後の返信</string>
+    <string name="inbox_collab_chat_relay">転送用の下書き</string>
+    <string name="inbox_collab_chat_other">その他のメッセージ</string>
+    <string name="inbox_collab_chat_summary">議長のまとめ</string>
+    <string name="inbox_collab_chat_handoff">引き継ぎ</string>
+    <string name="inbox_collab_chat_placeholder">グループにメッセージ</string>
+    <string name="inbox_collab_chat_hint">メンションしないと、エージェントは応答しません。</string>
+    <string name="inbox_collab_chat_mention">メンバーをメンション</string>
+    <string name="inbox_collab_chat_more">その他のメッセージ操作</string>
+    <string name="inbox_collab_chat_handle">\@%1$s</string>
+    <plurals name="inbox_collab_chat_selected">
+        <item quantity="other">選択中のメンバーは%1$d人です</item>
+    </plurals>
+    <string name="inbox_collab_chat_remove">%1$s へのメンションを削除</string>
+    <string name="inbox_collab_chat_done">完了</string>
+</resources>

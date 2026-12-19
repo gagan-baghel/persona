@@ -1,8 +1,10 @@
 {
   "invalid_id": "id: 小写字母、数字、. _ -，以字母或数字开头，最多 63 个字符",
-  "ssh_unsupported": "不再添加 ssh 电脑：在那台电脑上装 node 服务，选「电脑来连」或「hub 来连」；hub.json 里已有的 ssh 电脑照常能用",
+  "ssh_unsupported": "此处无法添加 Tailcat 电脑。若要使用 Persona Link，请选择「电脑主动连接」或「服务器主动连接」。",
   "exists": "已经有这个 id 的电脑",
   "invalid_name": "名字最多 40 个字，不能换行",
   "keeps_machines": "这个助手自己的列表里还有电脑。删除它之前，先把这些电脑移给别的助手",
-  "default_machine": "这是 hub 自带的默认电脑，每次启动都会回来。要删掉它，在 hub.json 里写 \"machines\": [] 然后重启 hub"
+  "devices_owner": "请先在 Persona 服务器配置中为未分配的电脑指定其他管理器，再移除此管理器",
+  "ui_placements_owner": "这个助手保存着你的共享布局设置，无法移除",
+  "default_machine": "这是 Persona 服务器自带的默认电脑，每次启动都会回来。要删掉它，在 hub.json 里写 \"machines\": [] 然后重启 Persona 服务器"
 }

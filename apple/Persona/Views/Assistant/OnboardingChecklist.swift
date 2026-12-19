@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The checklist after pairing (docs/assistant/onboarding.md 4.5「配对之后：一张清单」, #4195): four rows read from the main
+/// The checklist after pairing (docs/assistant/onboarding.md 4.5「After pairing: one checklist」): four rows read from the main
 /// conversation's readiness — computer, Claude Code, model, try a message — each with its state and the button of its
 /// step. It never blocks: Later puts it off (the hub remembers, `dismissed`), and Settings says how many steps are left.
 @MainActor @Observable
@@ -148,9 +148,12 @@ struct OnboardingChecklistView: View {
     }
 
     private func close(dismissing: Bool) {
-        if dismissing { Task { await store.dismiss(api: model.api) } }
-        withAnimation(Theme.Motion.standard) { model.checklistPending = false }
-        if fromSettings { dismiss() }
+        if fromSettings {
+            dismiss()
+        } else {
+            if dismissing { Task { await store.dismiss(api: model.api) } }
+            withAnimation(Theme.Motion.standard) { model.checklistPending = false }
+        }
     }
 
     private func run(_ action: String, row: OnboardingChecklistModel.Row) {

@@ -66,6 +66,12 @@ struct MeetingPage: View {
     @State private var mapFull = false
     /// The imported meeting's notes open in this app (#8872, CLAUDE.md「Links open inside the app」).
     @State private var link: LinkTarget?
+    /// Validated `http`/`https` link from a shared meeting artifact or minutes reference, opened in `SFSafariViewController`.
+    @State private var safariTarget: ArtifactSafariTarget?
+    /// Artifact row highlighted after jumping from an inline minutes citation.
+    @State private var litArtifact: Int?
+    /// Pending artifact scroll target while switching to the Shared material tab.
+    @State private var pendingArtifactJump: Int?
     /// Hand to Agent (#8852): its sheet (with the failed hand-off tried again, from the row's Retry), and the try made
     /// here, shown before the minutes are read again.
     @State private var handing: MeetingHandoffAsk?
@@ -138,6 +144,8 @@ struct MeetingPage: View {
         liveLayout(entry)
             .safeAreaInset(edge: .bottom, spacing: Theme.Space.flush) {
                 VStack(spacing: Theme.Space.flush) {
+                    // The hub's reminder (#22603): above the bar, beside the End it asks about (#22604).
+                    MeetingGuardReminderBanner(id: entry.id)
                     if showsStopSpeaking { stopSpeaking }
                     MeetingPageBar(entry: entry, mode: .live, paused: paused, offers: offers, justMe: $justMe, focus: $writing)
                 }
@@ -571,15 +579,23 @@ struct MeetingPage: View {
                     .padding(.vertical, Theme.Space.s)
                 }
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Theme.Space.l) {
-                        afterOverview(entry, parts: parts, part: part)
-                        afterPartContent(entry, part)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: Theme.Space.l) {
+                            afterOverview(entry, parts: parts, part: part, proxy: proxy)
+                            afterPartContent(entry, part, proxy: proxy)
+                        }
+                        .padding(.horizontal, Theme.Space.page)
+                        .padding(.vertical, Theme.Space.s)
                     }
-                    .padding(.horizontal, Theme.Space.page)
-                    .padding(.vertical, Theme.Space.s)
+                    .scrollDismissesKeyboard(.interactively)
+                    .task(id: "\(part.rawValue)|\(pendingArtifactJump ?? 0)") {
+                        guard part == .materials, let n = pendingArtifactJump else { return }
+                        pendingArtifactJump = nil
+                        try? await Task.sleep(for: .milliseconds(50))
+                        scrollToArtifact(n, proxy: proxy)
+                    }
                 }
-                .scrollDismissesKeyboard(.interactively)
             }
         }
         .animation(reduceMotion ? nil : Theme.Motion.state, value: writing)
@@ -603,6 +619,9 @@ struct MeetingPage: View {
         .sheet(item: $link) { t in
             if let key = model.assistantMain ?? model.assistantCurrent { LinkSheet(target: t, key: key) }
         }
+        .sheet(item: $safariTarget) { target in
+            ArtifactSafariSheet(url: target.url)
+        }
         .sheet(item: $handing) { ask in
             MeetingHandoffSheet(recording: id, transcriptOffered: !minutes.trimmed, again: ask.again) { handed = $0 }
         }
@@ -625,6 +644,11 @@ struct MeetingPage: View {
         // sheet, and opened over Recordings by the minutes push, Open is the way to the minutes.
         .modifier(OpensRecording(id: id, enabled: true, opening: $opening))
         .tabActiveTask(id: "\(entry.revision)|\(minutes.round)|\(entry.transcribedAll)") { await followMinutes() }
+        .tabActiveTask(id: id) {
+            async let artifacts = MeetingArtifacts.shared.refresh(id)
+            async let photos = MeetingPhotos.shared.refresh(id)
+            _ = await (artifacts, photos)
+        }
         .onChange(of: minutes.state) { old, new in
             // Only minutes that come while the page waits for them are news: a past meeting's, there as it opens, are not.
             guard case .ready = new, [RecordingMinutesModel.State.writing, .waitingForSync, .waitingForText].contains(old) else { return }
@@ -632,21 +656,24 @@ struct MeetingPage: View {
         }
     }
 
-    /// The parts a meeting shows under its summary: Photos where the room took them, Conversation where the room or a
-    /// follow-up has one (the composer writes to it).
+    /// The parts a meeting shows under its summary: Photos where the room took them, Shared material where shared docs
+    /// or chat media exist, Conversation where the room or a follow-up has one (the composer writes to it).
     private func afterParts(_ entry: RecordingEntry) -> [MeetingAfterPart] {
-        MeetingAfterPart.shown(photos: entry.roomMeeting && entry.attendance?.photos == true,
-                               conversation: talks || entry.roomMeeting || conversation.followupKey(id) != nil)
+        let hasPhotos = (entry.roomMeeting && entry.attendance?.photos == true) || !MeetingPhotos.shared.album(id).items.isEmpty
+        let hasMaterials = !MeetingArtifacts.shared.shelf(id).items.isEmpty
+        return MeetingAfterPart.shown(photos: hasPhotos, materials: hasMaterials,
+                                      conversation: talks || entry.roomMeeting || conversation.followupKey(id) != nil)
     }
 
     /// The top of the screen: why it ended badly (when it did), the facts, the summary, the to-dos, the map, the parts.
-    @ViewBuilder private func afterOverview(_ entry: RecordingEntry, parts: [MeetingAfterPart], part: MeetingAfterPart) -> some View {
+    @ViewBuilder private func afterOverview(_ entry: RecordingEntry, parts: [MeetingAfterPart], part: MeetingAfterPart,
+                                            proxy: ScrollViewProxy? = nil) -> some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
             if let captureError {
                 NoticeBanner(text: captureError, tone: .danger)
                     .accessibilityIdentifier("meeting-capture-error")
             }
-            MeetingAfterHeader(entry: entry)
+            MeetingAfterHeader(entry: entry, device: minutes.device)
             // Its latest hand-off to an Agent (#8852): where it went, or why it didn't.
             if let h = MeetingHandoff.newer(handed, minutes.handoff) {
                 MeetingHandoffRow(handoff: h, mayRetry: offers.handOff && handoffMaterial(entry), open: { openHandedAgent(h) }) {
@@ -661,11 +688,14 @@ struct MeetingPage: View {
                 .font(Theme.Font.secondaryMedium)
             }
             if minutes.ready != nil || minutesShown {
-                MeetingSummaryCard(summary: minutes.ready.flatMap(MeetingAfterSummary.make)) { minutesLine }
+                MeetingSummaryCard(summary: minutes.ready.flatMap(MeetingAfterSummary.make)) { minutesLine() }
             }
             if let cards = minutesCards, let actions = cards.cards.first(where: { $0.kind == .actions }) {
                 MinutesCard(card: actions, recording: id, offered: cards.offered && minutes.offersWrites, addable: cards.addable, asking: minutes.asking,
-                            add: { ids in addTodos(ids, entry: entry) }, show: { _ in afterPart = .transcript })
+                            add: { ids in addTodos(ids, entry: entry) }, show: { _ in afterPart = .transcript },
+                            references: cards.referencesByNumber,
+                            onJumpArtifact: { jumpToArtifact($0, currentPart: part, proxy: proxy) },
+                            onOpenArtifactURL: openArtifactURL)
                     .environment(\.minutesBoxed, true)
             }
             let topics = MeetingAfterMap.topics(minutes: minutes.ready, live: conversation.meeting(id).topics)
@@ -677,19 +707,20 @@ struct MeetingPage: View {
     }
 
     /// The part picked under the summary (Conversation is the thread, laid out by `afterPage`).
-    @ViewBuilder private func afterPartContent(_ entry: RecordingEntry, _ part: MeetingAfterPart) -> some View {
+    @ViewBuilder private func afterPartContent(_ entry: RecordingEntry, _ part: MeetingAfterPart, proxy: ScrollViewProxy) -> some View {
         switch part {
         case .minutes:
             if let cards = minutesCards {
                 VStack(alignment: .leading, spacing: Theme.Space.m) {
-                    RecordingMinutesSummary(entry: entry, model: minutes, synced: sync.status(entry) == .synced, summary: cards) { _ in
-                        afterPart = .transcript
-                    }
+                    RecordingMinutesSummary(entry: entry, model: minutes, synced: sync.status(entry) == .synced, summary: cards,
+                                            show: { _ in afterPart = .transcript },
+                                            onJumpArtifact: { jumpToArtifact($0, currentPart: part, proxy: proxy) },
+                                            onOpenArtifactURL: openArtifactURL)
                 }
                 .environment(\.minutesBoxed, true)
             } else {
                 Group {
-                    if minutesShown { minutesLine } else { Text("No minutes for this recording.").foregroundStyle(.secondary) }
+                    if minutesShown { minutesLine() } else { Text("No minutes for this recording.").foregroundStyle(.secondary) }
                 }
                 .font(Theme.Font.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -703,8 +734,34 @@ struct MeetingPage: View {
             .accessibilityIdentifier("meeting-after-transcript")
         case .photos:
             MeetingAfterPhotos(recording: id)
+        case .materials:
+            MeetingAfterMaterials(recording: id, highlightedArtifact: litArtifact, trimmed: minutes.trimmed, onOpenURL: openArtifactURL)
         case .conversation:
             thread(entry)
+        }
+    }
+
+    private func openArtifactURL(_ url: URL) {
+        if let target = ArtifactSafariTarget(url: url) { safariTarget = target }
+    }
+
+    private func jumpToArtifact(_ n: Int, currentPart: MeetingAfterPart, proxy: ScrollViewProxy?) {
+        if currentPart == .materials, let proxy {
+            scrollToArtifact(n, proxy: proxy)
+        } else {
+            pendingArtifactJump = n
+            afterPart = .materials
+        }
+    }
+
+    private func scrollToArtifact(_ n: Int, proxy: ScrollViewProxy) {
+        withAnimation(reduceMotion ? nil : Theme.Motion.layout) {
+            proxy.scrollTo(RecordingArtifactAnchor.id(n), anchor: .center)
+        }
+        litArtifact = n
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            if litArtifact == n { withAnimation(Theme.Motion.standard) { litArtifact = nil } }
         }
     }
 
@@ -808,7 +865,7 @@ struct MeetingPage: View {
         HStack(spacing: Theme.Space.m) {
             Group {
                 if minutesShown {
-                    minutesLine
+                    minutesLine(compact: true)
                 } else {
                     Text(Self.span(entry)).font(Theme.Font.secondaryMedium).foregroundStyle(.secondary)
                 }
@@ -859,7 +916,7 @@ struct MeetingPage: View {
 
     /// Where the minutes are, in the wrap-up's words: a spinner while they are written (or while the hub checks the
     /// whole recording first, with how far it is: #13461), a check once ready.
-    @ViewBuilder private var minutesLine: some View {
+    @ViewBuilder private func minutesLine(compact: Bool = false) -> some View {
         if minutesAsked {
             Group {
                 switch minutes.state {
@@ -875,7 +932,15 @@ struct MeetingPage: View {
                 case .waitingForSync:
                     Label { Text("Waiting for the hub") } icon: { ThemedIcon(Theme.Icon.time).foregroundStyle(.secondary) }
                 case .failed:
-                    Label { Text("The minutes couldn't be written.") } icon: { ThemedIcon(Theme.Icon.errorFilled).foregroundStyle(Theme.danger) }
+                    Label {
+                        if compact {
+                            Text("The minutes couldn't be written.")
+                        } else {
+                            Text(minutes.failureText)
+                        }
+                    } icon: {
+                        ThemedIcon(Theme.Icon.errorFilled).foregroundStyle(Theme.danger)
+                    }
                 case .paused:
                     // The hub's recording module is off (#15214): a calm line, nothing to tap.
                     Label { Text("Minutes paused") } icon: { ThemedIcon(Theme.Icon.pause).foregroundStyle(.secondary) }

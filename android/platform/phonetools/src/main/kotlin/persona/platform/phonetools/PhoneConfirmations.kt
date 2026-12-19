@@ -58,6 +58,8 @@ class PhoneConfirmations(context: Context) : AutoCloseable {
     val pending = _pending.asStateFlow()
 
     @Volatile private var foreground = false
+    /** Whether cards show as the in-app dialog (true) or as a notification (false). */
+    internal val showsInApp: Boolean get() = foreground
 
     suspend fun confirm(text: PhoneConfirmationText): PhoneConfirmation {
         val summary = text(context.resources)

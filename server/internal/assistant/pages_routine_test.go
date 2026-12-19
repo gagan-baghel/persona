@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_cards_views
+
 package assistant
 
 import (
@@ -7,15 +9,17 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -52,30 +56,30 @@ func postCardActionValues(t *testing.T, s *Service, conversation, card, action s
 	return w.Code, out
 }
 
-func findTaskByPage(t *testing.T, s *Service, pageID string) (Task, bool) {
+func findTaskByPage(t *testing.T, s *Service, pageID string) (schedule.Task, bool) {
 	t.Helper()
-	sc, err := s.lockedSchedule(context.Background())
+	sc, err := s.schedule().LockedSchedule(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sc.mu.Unlock()
-	for _, task := range sc.tasks {
+	defer sc.Mu.Unlock()
+	for _, task := range sc.Tasks {
 		if task.PageID == pageID {
 			return task, true
 		}
 	}
-	return Task{}, false
+	return schedule.Task{}, false
 }
 
 func countTasksByPage(t *testing.T, s *Service, pageID string) int {
 	t.Helper()
-	sc, err := s.lockedSchedule(context.Background())
+	sc, err := s.schedule().LockedSchedule(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sc.mu.Unlock()
+	defer sc.Mu.Unlock()
 	n := 0
-	for _, task := range sc.tasks {
+	for _, task := range sc.Tasks {
 		if task.PageID == pageID {
 			n++
 		}
@@ -113,7 +117,7 @@ func sectionItemByKey(v *wire.View, key string) (wire.Component, bool) {
 // routine -> deleting routine in Scheduled tasks unbinds page -> rebinding on kept page grants from conversation ->
 // owner Delete now & 30-day purge leave no routine.
 func TestPageWatchDraftPreviewKeepAndRoutineLifecycle(t *testing.T) {
-	s, _, database := pagesToolService(t)
+	s, hub, database := pagesToolService(t)
 	ctx := context.Background()
 
 	watch := map[string]any{
@@ -152,14 +156,14 @@ func TestPageWatchDraftPreviewKeepAndRoutineLifecycle(t *testing.T) {
 		t.Fatalf("shows item: %+v ok=%v", shows, ok)
 	}
 	alertSwitch, ok := sectionItemByKey(preview, "persona.offer.alert")
-	if !ok || alertSwitch.Type != wire.ComponentField || alertSwitch.Kind != wire.FieldKindToggle || alertSwitch.Name != pageOfferFieldAlert || alertSwitch.Value != "false" || !strings.Contains(alertSwitch.Label, "100 USD") {
+	if !ok || alertSwitch.Type != wire.ComponentField || alertSwitch.Kind != wire.FieldKindToggle || alertSwitch.Name != views.PageOfferFieldAlert || alertSwitch.Value != "false" || !strings.Contains(alertSwitch.Label, "100 USD") {
 		t.Fatalf("alert switch: %+v ok=%v", alertSwitch, ok)
 	}
 	ovSwitch, ok := sectionItemByKey(preview, "persona.offer.overview")
-	if !ok || ovSwitch.Type != wire.ComponentField || ovSwitch.Kind != wire.FieldKindToggle || ovSwitch.Name != pageOfferFieldOverview || ovSwitch.Value != "false" || ovSwitch.Label != "Show on Overview" {
+	if !ok || ovSwitch.Type != wire.ComponentField || ovSwitch.Kind != wire.FieldKindToggle || ovSwitch.Name != views.PageOfferFieldOverview || ovSwitch.Value != "false" || ovSwitch.Label != "Show on Overview" {
 		t.Fatalf("overview switch: %+v ok=%v", ovSwitch, ok)
 	}
-	for _, btnKey := range []string{pageOfferKeep, pageOfferKeepPin, pageOfferNotNow} {
+	for _, btnKey := range []string{views.PageOfferKeep, views.PageOfferKeepPin, views.PageOfferNotNow} {
 		btn, ok := sectionItemByKey(preview, btnKey)
 		if !ok || btn.Action == nil || !btn.Action.Submit {
 			t.Fatalf("button %s must have submit=true: %+v", btnKey, btn)
@@ -184,7 +188,7 @@ func TestPageWatchDraftPreviewKeepAndRoutineLifecycle(t *testing.T) {
 	if !found {
 		t.Fatal("routine not stored")
 	}
-	if rt.Enabled || rt.Push != pushAsked || rt.Inbox != inboxOff || rt.Report || rt.TodoID != "" || rt.SessionID != "" {
+	if rt.Enabled || rt.Push != schedule.PushAsked || rt.Inbox != schedule.InboxOff || rt.Report || rt.TodoID != "" || rt.SessionID != "" {
 		t.Fatalf("draft routine invariants violated: %+v", rt)
 	}
 	// Preview redrawn with weekday frequency.
@@ -212,7 +216,7 @@ func TestPageWatchDraftPreviewKeepAndRoutineLifecycle(t *testing.T) {
 		t.Fatalf("edit draft routine: %v", err)
 	}
 	rt, _ = findTaskByPage(t, s, pageID)
-	if rt.Enabled || rt.Repeat != repeatCron || rt.Cron != "@hourly" {
+	if rt.Enabled || rt.Repeat != schedule.RepeatCron || rt.Cron != "@hourly" {
 		t.Fatalf("edited draft routine should remain held with @hourly: %+v", rt)
 	}
 	preview = readPreviewCard(t, database, "conv-1", p.OfferView)
@@ -230,9 +234,9 @@ func TestPageWatchDraftPreviewKeepAndRoutineLifecycle(t *testing.T) {
 	}
 
 	// Owner taps Keep with alert=true and on_overview=true.
-	code, _ := postCardActionValues(t, s, "conv-1", p.OfferView, pageOfferKeep, map[string]string{
-		pageOfferFieldAlert:    "true",
-		pageOfferFieldOverview: "true",
+	code, _ := postCardActionValues(t, s, "conv-1", p.OfferView, views.PageOfferKeep, map[string]string{
+		views.PageOfferFieldAlert:    "true",
+		views.PageOfferFieldOverview: "true",
 	})
 	if code != http.StatusOK {
 		t.Fatalf("Keep returned HTTP %d", code)
@@ -270,7 +274,7 @@ func TestPageWatchDraftPreviewKeepAndRoutineLifecycle(t *testing.T) {
 	if _, _, err := database.RestoreAssistantPage(ctx, pageID, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	s.pageRoutineRestored(ctx, pageID, rt.ID)
+	s.pageRoutine().Restored(ctx, pageID, rt.ID)
 	rt, _ = findTaskByPage(t, s, pageID)
 	if !rt.Enabled {
 		t.Fatal("routine should be back on after restore")
@@ -295,11 +299,13 @@ func TestPageWatchDraftPreviewKeepAndRoutineLifecycle(t *testing.T) {
 	}
 
 	// Binding a new routine on a kept page grants data right from that conversation and enables immediately.
+	attestScheduleOwnerTurn(t, s, hub.Hub.(*fakeHub), "server", "conv-1", "每天定时帮我新建或修改这个周期任务")
 	if _, err := callToolText(s, "server", "conv-1", "schedule_routine", map[string]any{
-		"page_id": pageID,
-		"title":   "Cloud Spend Daily",
-		"prompt":  "Check spend daily.",
-		"time":    "08:00",
+		"page_id":        pageID,
+		"title":          "Cloud Spend Daily",
+		"prompt":         "Check spend daily.",
+		"time":           "08:00",
+		"user_requested": true,
 	}); err != nil {
 		t.Fatalf("bind routine on kept page: %v", err)
 	}
@@ -316,12 +322,12 @@ func TestPageWatchDraftPreviewKeepAndRoutineLifecycle(t *testing.T) {
 	if _, _, err := database.RemoveAssistantPage(ctx, pageID, db.AssistantPageRemovedByOwner, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	s.pageRoutineRemoved(ctx, pageID, rt2.ID)
+	s.pageRoutine().Removed(ctx, pageID, rt2.ID)
 	deleted, rid, err := database.DeleteAssistantPageWithRoutine(ctx, pageID)
 	if err != nil || !deleted || rid != rt2.ID {
 		t.Fatalf("DeleteAssistantPageWithRoutine: deleted=%v rid=%q err=%v", deleted, rid, err)
 	}
-	s.pageRoutineDeleted(ctx, pageID, rid)
+	s.pageRoutine().Deleted(ctx, pageID, rid)
 	if _, found := findTaskByPage(t, s, pageID); found {
 		t.Fatal("routine should be deleted after owner Delete now")
 	}
@@ -338,8 +344,8 @@ func TestPageWatchDraftPreviewKeepAndRoutineLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	rtPurge, _ := findTaskByPage(t, s, page2)
-	code, _ = postCardActionValues(t, s, "conv-1", p2.OfferView, pageOfferKeep, map[string]string{
-		pageOfferFieldAlert: "false", pageOfferFieldOverview: "false",
+	code, _ = postCardActionValues(t, s, "conv-1", p2.OfferView, views.PageOfferKeep, map[string]string{
+		views.PageOfferFieldAlert: "false", views.PageOfferFieldOverview: "false",
 	})
 	if code != http.StatusOK {
 		t.Fatalf("Keep page2: %d", code)
@@ -353,7 +359,7 @@ func TestPageWatchDraftPreviewKeepAndRoutineLifecycle(t *testing.T) {
 		t.Fatalf("purge: n=%d routines=%v err=%v", nPurged, purgedRoutines, err)
 	}
 	for _, r := range purgedRoutines {
-		s.pageRoutineDeleted(ctx, "", r)
+		s.pageRoutine().Deleted(ctx, "", r)
 	}
 	if _, found := findTaskByPage(t, s, page2); found {
 		t.Fatal("routine should be deleted after purge")
@@ -387,8 +393,8 @@ func TestPageWatchDraftDiscardAndOrphanCleanup(t *testing.T) {
 
 	// 1. Not now deletes the held routine.
 	id1, offer1, _ := makeDraftWithRoutine("Draft Not Now")
-	code, _ := postCardActionValues(t, s, "conv-1", offer1, pageOfferNotNow, map[string]string{
-		pageOfferFieldOverview: "false",
+	code, _ := postCardActionValues(t, s, "conv-1", offer1, views.PageOfferNotNow, map[string]string{
+		views.PageOfferFieldOverview: "false",
 	})
 	if code != http.StatusOK {
 		t.Fatalf("Not now HTTP %d", code)
@@ -403,7 +409,7 @@ func TestPageWatchDraftDiscardAndOrphanCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.expirePageOffers(ctx, expired)
+	s.viewsComp().ExpirePageOffers(ctx, expired)
 	if _, found := findTaskByPage(t, s, id2); found {
 		t.Fatal("draft expiry left routine behind")
 	}
@@ -420,35 +426,54 @@ func TestPageWatchDraftDiscardAndOrphanCleanup(t *testing.T) {
 	// 4. Start-up orphan cleanup removes routines whose page no longer exists, keeping live ones.
 	liveID, _, liveRT := makeDraftWithRoutine("Live Draft")
 	orphanPageID := db.NewAssistantPageID()
-	sc, err := s.lockedSchedule(ctx)
+	sc, err := s.schedule().LockedSchedule(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sc.tasks = append(sc.tasks, Task{
-		ID: "rt_orphan1", Title: "Orphan", Prompt: "Check.", Repeat: repeatDaily, Time: "09:00",
-		Push: pushAsked, PageID: orphanPageID, Enabled: true,
+	sc.Tasks = append(sc.Tasks, schedule.Task{
+		ID: "rt_orphan1", Title: "Orphan", Prompt: "Check.", Repeat: schedule.RepeatDaily, Time: "09:00",
+		Push: schedule.PushAsked, PageID: orphanPageID, Enabled: true,
 	})
-	if err := s.saveLocked(sc, sc.tasks); err != nil {
-		sc.mu.Unlock()
+	if err := s.schedule().SaveLocked(sc, sc.Tasks); err != nil {
+		sc.Mu.Unlock()
 		t.Fatal(err)
 	}
-	sc.mu.Unlock()
+	sc.Mu.Unlock()
 
-	s.cleanOrphanPageRoutines(ctx)
+	s.pageRoutine().CleanOrphans(ctx)
 	if _, found := findTaskByPage(t, s, orphanPageID); found {
-		t.Fatal("cleanOrphanPageRoutines did not delete orphan routine")
+		t.Fatal("CleanOrphans did not delete orphan routine")
 	}
 	if rt, found := findTaskByPage(t, s, liveID); !found || rt.ID != liveRT {
-		t.Fatalf("cleanOrphanPageRoutines removed live routine: found=%v rt=%+v", found, rt)
+		t.Fatalf("CleanOrphans removed live routine: found=%v rt=%+v", found, rt)
 	}
 }
 
 // Data-only grant on routine runs: listed page narrowed to get/patch (non-deferred) and no notify_user;
 // every call re-checks binding, grant, kept/unpaused status, latest run conversation, and 2-hour window.
+func checkPagePatchSchema(t *testing.T, raw json.RawMessage) {
+	t.Helper()
+	var schema struct {
+		AdditionalProperties *bool                     `json:"additionalProperties"`
+		Properties           map[string]map[string]any `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil || schema.AdditionalProperties == nil || *schema.AdditionalProperties {
+		t.Fatalf("expected closed schema: %s (%v)", raw, err)
+	}
+	for name, want := range map[string]map[string]any{
+		"expected_version": {"type": "integer", "minimum": float64(1), "maximum": float64(9007199254740990)},
+		"idempotency_key":  {"type": "string", "minLength": float64(1), "maxLength": float64(128), "pattern": `\S`},
+	} {
+		if !reflect.DeepEqual(schema.Properties[name], want) {
+			t.Fatalf("%s: got %v, want %v", name, schema.Properties[name], want)
+		}
+	}
+}
+
 func TestPageRoutineDataGrantAndRefusals(t *testing.T) {
 	s, hub, database := pagesToolService(t)
 	ctx := context.Background()
-	hub.fakeHub.setSessions("server",
+	hub.Hub.(*fakeHub).setSessions("server",
 		proto.Session{SessionID: "main-1", Assistant: true},
 		proto.Session{SessionID: "conv-1", Assistant: true},
 		proto.Session{SessionID: "conv-2", Assistant: true},
@@ -470,7 +495,7 @@ func TestPageRoutineDataGrantAndRefusals(t *testing.T) {
 	p, _ := database.AssistantPage(ctx, pageID)
 	// Also create a second kept page to test cross-page refusal.
 	otherID, otherOffer := createPage(t, s, database, "conv-1", "Other Page")
-	if code, _ := postCardAction(t, s, "conv-1", otherOffer, pageOfferKeep); code != http.StatusOK {
+	if code, _ := postCardAction(t, s, "conv-1", otherOffer, views.PageOfferKeep); code != http.StatusOK {
 		t.Fatalf("keep other page: %d", code)
 	}
 
@@ -480,29 +505,29 @@ func TestPageRoutineDataGrantAndRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt, _ := findTaskByPage(t, s, pageID)
-	if code, _ := postCardActionValues(t, s, "conv-1", p.OfferView, pageOfferKeep, map[string]string{
-		pageOfferFieldAlert: "false", pageOfferFieldOverview: "false",
+	if code, _ := postCardActionValues(t, s, "conv-1", p.OfferView, views.PageOfferKeep, map[string]string{
+		views.PageOfferFieldAlert: "false", views.PageOfferFieldOverview: "false",
 	}); code != http.StatusOK {
 		t.Fatalf("keep watch page: %d", code)
 	}
 
 	// Record an active run of rt in rt-run-1 started 5 minutes ago, plus a non-page routine in plain-rt.
 	runStart := time.Now().Add(-5 * time.Minute).UTC()
-	sc, err := s.lockedSchedule(ctx)
+	sc, err := s.schedule().LockedSchedule(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	idx := sc.indexLocked(rt.ID)
-	sc.tasks[idx].RunMachineID = "server"
-	sc.tasks[idx].RunSessionID = "rt-run-1"
-	sc.tasks[idx].LastSessionID = "rt-run-1"
-	sc.tasks[idx].LastRun = runStart
-	sc.tasks = append(sc.tasks, Task{ID: "rt_plain", Title: "Plain", Prompt: "Hi", Repeat: repeatDaily, Time: "09:00", RunMachineID: "server", RunSessionID: "plain-rt"})
-	sc.runs = append(sc.runs, ScheduleRun{
+	idx := sc.IndexLocked(rt.ID)
+	sc.Tasks[idx].RunMachineID = "server"
+	sc.Tasks[idx].RunSessionID = "rt-run-1"
+	sc.Tasks[idx].LastSessionID = "rt-run-1"
+	sc.Tasks[idx].LastRun = runStart
+	sc.Tasks = append(sc.Tasks, schedule.Task{ID: "rt_plain", Title: "Plain", Prompt: "Hi", Repeat: schedule.RepeatDaily, Time: "09:00", RunMachineID: "server", RunSessionID: "plain-rt"})
+	sc.Runs = append(sc.Runs, schedule.ScheduleRun{
 		ID: "run_1", Kind: "routine", RefID: rt.ID, Title: rt.Title,
-		Due: runStart, At: runStart, Status: runOK, MachineID: "server", SessionID: "rt-run-1", Conversation: "new",
+		Due: runStart, At: runStart, Status: schedule.RunOK, MachineID: "server", SessionID: "rt-run-1", Conversation: "new",
 	})
-	sc.mu.Unlock()
+	sc.Mu.Unlock()
 	s.originSet(ctx, "server", "rt-run-1", OriginTask, rt.ID, "")
 
 	// Tool listing for rt-run-1: has narrowed page (get/patch only), no notify_user, no inbox_post, page not deferred.
@@ -515,7 +540,7 @@ func TestPageRoutineDataGrantAndRefusals(t *testing.T) {
 		if tools[i].Name == "inbox_post" {
 			t.Fatal("inbox_post must not be listed to a page-bound routine run")
 		}
-		if tools[i].Name == pageToolName {
+		if tools[i].Name == views.PageToolName {
 			pageTool = &tools[i]
 		}
 	}
@@ -528,6 +553,8 @@ func TestPageRoutineDataGrantAndRefusals(t *testing.T) {
 	if strings.Contains(string(pageTool.InputSchema), `"create"`) || !strings.Contains(string(pageTool.InputSchema), `"patch"`) {
 		t.Fatalf("routine page schema should allow only get/patch: %s", pageTool.InputSchema)
 	}
+	checkPagePatchSchema(t, pageTool.InputSchema)
+	checkPagePatchSchema(t, prompts.Tool(views.PageToolName, "en").InputSchema)
 	// Direct call to notify_user / inbox_post refused.
 	if _, err := callToolText(s, "server", "rt-run-1", "notify_user", map[string]any{"title": "hi", "body": "alert"}); err == nil {
 		t.Fatal("notify_user should be refused for page routine run")
@@ -544,22 +571,33 @@ func TestPageRoutineDataGrantAndRefusals(t *testing.T) {
 	if got["routine_id"] != rt.ID || got["watch"] == nil {
 		t.Fatalf("routine page get missing watch/routine_id: %v", got)
 	}
-	patched, err := callPage(s, "server", "rt-run-1", map[string]any{
-		"action":     "patch",
-		"id":         pageID,
-		"reading":    map[string]any{"status": "ok", "text": "All systems nominal"},
-		"alert_text": "Check service dashboard",
-		"note":       "Hourly check",
+	patchArgs := map[string]any{
+		"action":           "patch",
+		"id":               pageID,
+		"expected_version": got["version"],
+		"idempotency_key":  "routine-reading",
+		"reading":          map[string]any{"status": "ok", "text": "All systems nominal"},
+		"alert_text":       "Check service dashboard",
+		"note":             "Hourly check",
 		"items": []map[string]any{
 			{"type": "metric", "key": "streak", "label": "Uptime", "value": "99.9%"},
 			{"type": "text", "key": "h1", "text": "Updated detail line"},
 		},
-	})
+	}
+	patched, err := callPage(s, "server", "rt-run-1", patchArgs)
 	if err != nil {
 		t.Fatalf("routine page patch: %v", err)
 	}
 	if patched["reading"] != true || patched["patched"] != float64(2) {
 		t.Fatalf("unexpected patch output: %v", patched)
+	}
+	replayed, err := callPage(s, "server", "rt-run-1", patchArgs)
+	if err != nil || !reflect.DeepEqual(replayed, patched) || patched["version"] != got["version"].(float64)+1 {
+		t.Fatalf("routine retry: %v %v %v", patched, replayed, err)
+	}
+	patchArgs["idempotency_key"] = "another-reading"
+	if _, err := callPage(s, "server", "rt-run-1", patchArgs); err == nil || !strings.Contains(err.Error(), "version_conflict") {
+		t.Fatalf("stale routine patch: %v", err)
 	}
 	readings, err := database.AssistantPageReadings(ctx, pageID, 5)
 	if err != nil || len(readings) != 1 || readings[0].ByKind != db.AssistantPageByRoutine || readings[0].AlertText != "Check service dashboard" {
@@ -572,6 +610,7 @@ func TestPageRoutineDataGrantAndRefusals(t *testing.T) {
 	if rList, ok := got2["readings"].([]any); !ok || len(rList) != 1 {
 		t.Fatalf("page get should include latest readings: %v", got2["readings"])
 	}
+	checkPagePatchItemsPresence(t, s, database, "rt-run-1", pageID, map[string]any{"status": "ok"})
 
 	// Routine run: other page refused; create/update/list/remove refused.
 	if _, err := callPage(s, "server", "rt-run-1", map[string]any{"action": "get", "id": otherID}); err == nil || !strings.Contains(err.Error(), "forbidden") {
@@ -596,15 +635,15 @@ func TestPageRoutineDataGrantAndRefusals(t *testing.T) {
 
 	// Newer run starts in rt-run-2: old run rt-run-1 is now refused (not_current_run), rt-run-2 works.
 	run2Start := time.Now().Add(-1 * time.Minute).UTC()
-	sc, _ = s.lockedSchedule(ctx)
-	sc.tasks[idx].RunSessionID = "rt-run-2"
-	sc.tasks[idx].LastSessionID = "rt-run-2"
-	sc.tasks[idx].LastRun = run2Start
-	sc.runs = append(sc.runs, ScheduleRun{
+	sc, _ = s.schedule().LockedSchedule(ctx)
+	sc.Tasks[idx].RunSessionID = "rt-run-2"
+	sc.Tasks[idx].LastSessionID = "rt-run-2"
+	sc.Tasks[idx].LastRun = run2Start
+	sc.Runs = append(sc.Runs, schedule.ScheduleRun{
 		ID: "run_2", Kind: "routine", RefID: rt.ID, Title: rt.Title,
-		Due: run2Start, At: run2Start, Status: runOK, MachineID: "server", SessionID: "rt-run-2", Conversation: "new",
+		Due: run2Start, At: run2Start, Status: schedule.RunOK, MachineID: "server", SessionID: "rt-run-2", Conversation: "new",
 	})
-	sc.mu.Unlock()
+	sc.Mu.Unlock()
 	s.originSet(ctx, "server", "rt-run-2", OriginTask, rt.ID, "")
 
 	if _, err := callPage(s, "server", "rt-run-1", map[string]any{"action": "patch", "id": pageID, "reading": map[string]any{"status": "ok"}}); err == nil || !strings.Contains(err.Error(), "not_current_run") {
@@ -618,10 +657,10 @@ func TestPageRoutineDataGrantAndRefusals(t *testing.T) {
 	}
 
 	// After 2 hours: rt-run-2 is refused (not_current_run).
-	sc, _ = s.lockedSchedule(ctx)
-	sc.runs[len(sc.runs)-1].At = time.Now().Add(-2*time.Hour - time.Minute).UTC()
-	sc.tasks[idx].LastRun = sc.runs[len(sc.runs)-1].At
-	sc.mu.Unlock()
+	sc, _ = s.schedule().LockedSchedule(ctx)
+	sc.Runs[len(sc.Runs)-1].At = time.Now().Add(-2*time.Hour - time.Minute).UTC()
+	sc.Tasks[idx].LastRun = sc.Runs[len(sc.Runs)-1].At
+	sc.Mu.Unlock()
 	if _, err := callPage(s, "server", "rt-run-2", map[string]any{"action": "patch", "id": pageID, "reading": map[string]any{"status": "ok"}}); err == nil || !strings.Contains(err.Error(), "not_current_run") {
 		t.Fatalf("expired run window should fail with not_current_run, got: %v", err)
 	}
@@ -630,10 +669,10 @@ func TestPageRoutineDataGrantAndRefusals(t *testing.T) {
 	}
 
 	// Restore run window, then check paused, revoked grant, removed, unbound.
-	sc, _ = s.lockedSchedule(ctx)
-	sc.runs[len(sc.runs)-1].At = time.Now().Add(-time.Minute).UTC()
-	sc.tasks[idx].LastRun = sc.runs[len(sc.runs)-1].At
-	sc.mu.Unlock()
+	sc, _ = s.schedule().LockedSchedule(ctx)
+	sc.Runs[len(sc.Runs)-1].At = time.Now().Add(-time.Minute).UTC()
+	sc.Tasks[idx].LastRun = sc.Runs[len(sc.Runs)-1].At
+	sc.Mu.Unlock()
 
 	if _, _, err := database.PauseAssistantPage(ctx, pageID, true, time.Now()); err != nil {
 		t.Fatal(err)
@@ -645,9 +684,7 @@ func TestPageRoutineDataGrantAndRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := database.RevokeAssistantPageData(ctx, pageID, db.AssistantPageGrantRoutine, rt.ID); err != nil {
-		t.Fatal(err)
-	}
+	mustPage(t, s, pageID, wire.UIRequest{Action: pageItem(mustPage(t, s, pageID, wire.UIRequest{Action: "persona.slots"}).View, "persona.revoke").Action.ID})
 	if _, err := callPage(s, "server", "rt-run-2", map[string]any{"action": "patch", "id": pageID, "reading": map[string]any{"status": "ok"}}); err == nil || !strings.Contains(err.Error(), "no_grant") {
 		t.Fatalf("revoked grant should fail with no_grant, got: %v", err)
 	}
@@ -662,6 +699,185 @@ func TestPageRoutineDataGrantAndRefusals(t *testing.T) {
 	}
 	if _, err := callPage(s, "server", "rt-run-2", map[string]any{"action": "patch", "id": pageID, "reading": map[string]any{"status": "ok"}}); err == nil || !strings.Contains(err.Error(), "removed") {
 		t.Fatalf("removed page should fail with removed, got: %v", err)
+	}
+}
+
+// The root's adapter hands the component a session's recorded origin, machine and ref in that order: a task's own
+// conversation known only to the origin book is the task's on its machine and on no other.
+func TestOriginTaskRefReadsTheOriginBook(t *testing.T) {
+	s, ctx := newTestService(t, newFakeHub().withMachine()), t.Context()
+	s.originSet(ctx, "server", "o-run", OriginTask, "rt_x", "")
+	s.originSet(ctx, "server", "o-chat", OriginUser, "", "")
+	for _, tc := range []struct{ machine, session, ref string }{
+		{"server", "o-run", "rt_x"}, {"laptop", "o-run", ""}, {"server", "o-chat", ""}, {"server", "o-none", ""},
+	} {
+		if ref, ok := s.originTaskRef(ctx, tc.machine, tc.session); ref != tc.ref || ok != (tc.ref != "") {
+			t.Errorf("originTaskRef(%q, %q) = %q, %v; want %q", tc.machine, tc.session, ref, ok, tc.ref)
+		}
+	}
+}
+
+func TestPagePatchItemsPresence(t *testing.T) {
+	service, _, database := pagesToolService(t)
+	page := keptWatchPage(t, database, "Counter", "heart", `{"display":"number","question":"Count"}`, runPageView, false, false, time.Now())
+	checkPagePatchItemsPresence(t, service, database, "main-1", page.ID, map[string]any{"value": 1})
+}
+
+func checkPagePatchItemsPresence(t *testing.T, service *Service, database *db.DB, session, id string, reading map[string]any) {
+	t.Helper()
+	ctx := context.Background()
+	snapshot := func() (*db.AssistantPageRow, []db.AssistantPageReadingRow) {
+		page, err := database.AssistantPage(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := database.AssistantPageReadings(ctx, id, 30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page, rows
+	}
+	before, original := snapshot()
+	for _, field := range []string{"items", "reading", "alert_text", "note"} {
+		args := map[string]any{"action": "patch", "id": id, "reading": reading}
+		if field == "reading" {
+			args["items"] = []map[string]any{{"type": "metric", "key": "streak", "label": "Count", "value": "10"}}
+		}
+		args[field] = nil
+		for range 2 {
+			if _, err := callPage(service, "server", session, args); err == nil || !strings.Contains(err.Error(), field) {
+				t.Errorf("%s accepted null %s or returned the wrong error: %v", session, field, err)
+			}
+		}
+	}
+	args := map[string]any{"action": "patch", "id": id, "items": []any{}}
+	if _, err := callPage(service, "server", session, args); err == nil || !strings.Contains(err.Error(), "at least one") {
+		t.Fatalf("empty patch: %v", err)
+	}
+	unchanged, rows := snapshot()
+	if !reflect.DeepEqual(before, unchanged) || !reflect.DeepEqual(original, rows) {
+		t.Fatal("invalid patch changed page or readings")
+	}
+	args["reading"] = reading
+	result, err := callPage(service, "server", session, args)
+	if err != nil || result["version"] != float64(before.Version+1) || result["reading"] != true || result["patched"] != nil {
+		t.Fatalf("reading with empty items: %v %v", result, err)
+	}
+	after, rows := snapshot()
+	if after.Version != before.Version+1 || !reflect.DeepEqual(before.View, after.View) || len(rows) != len(original)+1 {
+		t.Fatalf("empty items: version %d, readings %d", after.Version, len(rows))
+	}
+}
+
+func TestPagePatchRejectsExplicitInvalidOptions(t *testing.T) {
+	service, _, database := pagesToolService(t)
+	ctx := context.Background()
+	page := keptWatchPage(t, database, "Counter", "heart", `{"display":"number","question":"Count"}`, runPageView, false, false, time.Now())
+	before, err := database.AssistantPage(ctx, page.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for field, values := range map[string][]any{
+		"idempotency_key":  {nil, "", "   ", "\t\n", "\u3000", strings.Repeat("\u754c", 129), 1, false},
+		"expected_version": {nil, "", "1", false, 0, -1, 1.5, 9007199254740991},
+	} {
+		for _, value := range values {
+			args := map[string]any{"action": "patch", "id": page.ID, "reading": map[string]any{"value": 1}, field: value}
+			for range 2 {
+				if _, err := callPage(service, "server", "main-1", args); err == nil || !strings.Contains(err.Error(), field) {
+					t.Errorf("%s=%v: expected rejection, got %v", field, value, err)
+				}
+			}
+		}
+	}
+	after, err := database.AssistantPage(ctx, page.ID)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("invalid patch changed the page: %v", err)
+	}
+	readings, err := database.AssistantPageReadings(ctx, page.ID, 30)
+	if err != nil || len(readings) != 0 {
+		t.Fatalf("unexpected readings: %v %v", readings, err)
+	}
+}
+
+func TestPagePatchLegacyReadingHistory(t *testing.T) {
+	service, _, database := pagesToolService(t)
+	ctx := context.Background()
+	page := keptWatchPage(t, database, "Counter", "heart", `{"display":"number","question":"Count"}`, runPageView, false, false, time.Now())
+	history := func() []db.AssistantPageVersionRow {
+		rows, err := database.AssistantPageVersions(ctx, page.ID)
+		if err != nil || len(rows) == 0 {
+			t.Fatalf("history: %v %v", rows, err)
+		}
+		return rows
+	}
+	before := history()
+	appendValue := func(value int) error {
+		out, err := callPage(service, "server", "main-1", map[string]any{
+			"action": "patch", "id": page.ID, "reading": map[string]any{"value": value},
+		})
+		if err != nil || out["version"] != float64(page.Version) || out["reading"] != true {
+			return fmt.Errorf("reading %d: %v %v", value, out, err)
+		}
+		return nil
+	}
+	for value := range 20 {
+		if err := appendValue(value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	results := make(chan error, 8)
+	for value := range 8 {
+		go func() { results <- appendValue(20 + value) }()
+	}
+	for range 8 {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	rows, err := database.AssistantPageReadings(ctx, page.ID, 30)
+	if err != nil || len(rows) != 28 || !reflect.DeepEqual(before, history()) {
+		t.Fatalf("lost readings or changed history: %d readings, %v", len(rows), err)
+	}
+}
+
+func TestPagePatchVersionAndRetry(t *testing.T) {
+	service, _, database := pagesToolService(t)
+	page := keptPage(t, database, "Metrics", "conv-1", time.Now(), false)
+	args := map[string]any{
+		"action": "patch", "id": page.ID, "expected_version": page.Version, "idempotency_key": "first",
+		"items": []map[string]any{{"key": "streak", "type": "metric", "label": "Count", "value": "42"}},
+	}
+	first := mustCallPage(t, service, "conv-1", args)
+	replacement := strings.ReplaceAll(runPageView, "streak", "distance")
+	changed, err := database.UpdateAssistantPage(context.Background(), db.AssistantPageUpdate{
+		ID: page.ID, Expected: page.Version + 1, At: time.Now(), View: json.RawMessage(replacement),
+		By: db.AssistantPageWriter{Kind: db.AssistantPageByAgent},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args["expected_version"] = json.RawMessage(fmt.Sprintf("%d.0", page.Version))
+	args["items"] = json.RawMessage(`[{"value":"42","type":"metric","label":"Count","key":"streak"}]`)
+	replay := mustCallPage(t, service, "conv-1", args)
+	if first["version"] != float64(page.Version+1) || first["patched"] != float64(1) || !reflect.DeepEqual(first, replay) {
+		t.Fatalf("patch responses %v %v", first, replay)
+	}
+	args["note"] = "different"
+	if _, err := callPage(service, "server", "conv-1", args); err == nil || !strings.Contains(err.Error(), "idempotency_key") {
+		t.Fatalf("changed request: %v", err)
+	}
+	args["idempotency_key"] = "second"
+	if _, err := callPage(service, "server", "conv-1", args); err == nil || !strings.Contains(err.Error(), "version_conflict") {
+		t.Fatalf("stale patch: %v", err)
+	}
+	delete(args, "expected_version")
+	if _, err := callPage(service, "server", "conv-1", args); err == nil || !strings.Contains(err.Error(), "unknown key") {
+		t.Fatalf("new patch: %v", err)
+	}
+	current, err := database.AssistantPage(context.Background(), page.ID)
+	if err != nil || current.Version != changed.Version || !strings.Contains(string(current.View), "distance") {
+		t.Fatalf("replay modified the page: %v %v", current, err)
 	}
 }
 
@@ -690,8 +906,8 @@ func TestPagePatchValidationAndWatchUpdate(t *testing.T) {
 	}
 
 	// Keep with alert on.
-	if code, _ := postCardActionValues(t, s, "conv-1", p.OfferView, pageOfferKeep, map[string]string{
-		pageOfferFieldAlert: "true", pageOfferFieldOverview: "false",
+	if code, _ := postCardActionValues(t, s, "conv-1", p.OfferView, views.PageOfferKeep, map[string]string{
+		views.PageOfferFieldAlert: "true", views.PageOfferFieldOverview: "false",
 	}); code != http.StatusOK {
 		t.Fatalf("keep failed: %d", code)
 	}
@@ -872,18 +1088,18 @@ func TestPageRoutineRateLimitAndNoPush(t *testing.T) {
 	}
 
 	// Skipped without push while draft.
-	pushesBefore := len(hub.fakeHub.pushed())
+	pushesBefore := len(hub.Hub.(*fakeHub).pushed())
 	rt, _ = findTaskByPage(t, s, pageID)
-	if _, err := s.runTask(rt, time.Now(), time.Now(), false, false); err == nil {
+	if _, err := s.schedule().RunTask(rt, time.Now(), time.Now(), false, false); err == nil {
 		t.Fatal("runTask on draft should skip")
 	}
-	if len(hub.fakeHub.pushed()) != pushesBefore {
+	if len(hub.Hub.(*fakeHub).pushed()) != pushesBefore {
 		t.Fatal("draft skip must not push")
 	}
 
 	// Keep page, then pause -> skipped without push.
-	if code, _ := postCardActionValues(t, s, "conv-1", p.OfferView, pageOfferKeep, map[string]string{
-		pageOfferFieldOverview: "false",
+	if code, _ := postCardActionValues(t, s, "conv-1", p.OfferView, views.PageOfferKeep, map[string]string{
+		views.PageOfferFieldOverview: "false",
 	}); code != http.StatusOK {
 		t.Fatalf("keep: %d", code)
 	}
@@ -891,26 +1107,29 @@ func TestPageRoutineRateLimitAndNoPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt, _ = findTaskByPage(t, s, pageID)
-	if _, err := s.runTask(rt, time.Now(), time.Now(), false, false); err == nil {
+	if _, err := s.schedule().RunTask(rt, time.Now(), time.Now(), false, false); err == nil {
 		t.Fatal("runTask on paused page should skip")
 	}
-	if len(hub.fakeHub.pushed()) != pushesBefore {
+	if len(hub.Hub.(*fakeHub).pushed()) != pushesBefore {
 		t.Fatal("paused skip must not push")
 	}
 
-	// Unpause, check preparePageRoutineRun renders header and taskPrompt omits notify_user line.
+	// Unpause, check PrepareRun renders header and taskPrompt omits notify_user line.
 	if _, _, err := database.PauseAssistantPage(ctx, pageID, false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	header, skipErr := s.preparePageRoutineRun(ctx, rt)
+	header, skipErr := s.pageRoutine().PrepareRun(ctx, rt)
 	if skipErr != nil {
-		t.Fatalf("preparePageRoutineRun on active page: %v", skipErr)
+		t.Fatalf("PrepareRun on active page: %v", skipErr)
 	}
-	if !strings.Contains(header, pageID) || !strings.Contains(header, "Queue Depth") || !strings.Contains(header, "Queue depth") || !strings.Contains(header, `{"value":`) {
+	expectedHeader := prompts.RenderPageRoutineRun(prompts.PageRoutineRun{
+		PageID: pageID, Title: "Queue Depth", Question: "Queue depth", Display: "number",
+	})
+	if header != expectedHeader || !strings.Contains(header, pageID) || !strings.Contains(header, "Queue Depth") || !strings.Contains(header, "Queue depth") || !strings.Contains(header, `{"value":`) {
 		t.Fatalf("unexpected run header: %s", header)
 	}
-	rt.pageHeader = header
-	fullPrompt := taskPrompt(rt, time.Now(), time.Now(), time.UTC, false, true, false)
+	rt.PageHeader = header
+	fullPrompt := schedule.TaskPrompt(rt, time.Now(), time.Now(), time.UTC, false, true, false)
 	if strings.Contains(fullPrompt, "notify_user") {
 		t.Fatalf("page routine taskPrompt must not instruct notify_user: %s", fullPrompt)
 	}
@@ -919,110 +1138,29 @@ func TestPageRoutineRateLimitAndNoPush(t *testing.T) {
 	if _, _, err := database.RemoveAssistantPage(ctx, pageID, db.AssistantPageRemovedByOwner, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.runTask(rt, time.Now(), time.Now(), false, false); err == nil {
+	if _, err := s.schedule().RunTask(rt, time.Now(), time.Now(), false, false); err == nil {
 		t.Fatal("runTask on removed page should skip")
 	}
-	if len(hub.fakeHub.pushed()) != pushesBefore {
+	if len(hub.Hub.(*fakeHub).pushed()) != pushesBefore {
 		t.Fatal("removed skip must not push")
 	}
 
 	// Failure paths: notifyScheduleFailed, tellWaitingSkip, pushStreak, streakToldLocked never push for page routines.
-	s.notifyScheduleFailed(ctx, rt, ScheduleRun{ID: "run_f1", RefID: rt.ID}, &Device{ID: "server", Name: "Server"}, "upstream 500")
-	s.tellWaitingSkip(ctx, rt, Device{ID: "server", Name: "Server"})
-	if s.pushStreak(rt, 3, ScheduleRun{ID: "run_f3", RefID: rt.ID, Error: "upstream 500"}) {
+	s.schedule().NotifyScheduleFailed(ctx, rt, schedule.ScheduleRun{ID: "run_f1", RefID: rt.ID}, &Device{ID: "server", Name: "Server"}, "upstream 500")
+	s.schedule().TellWaitingSkip(ctx, rt, Device{ID: "server", Name: "Server"})
+	if s.schedule().PushStreak(rt, 3, schedule.ScheduleRun{ID: "run_f3", RefID: rt.ID, Error: "upstream 500"}) {
 		t.Fatal("pushStreak should return false for page routine")
 	}
-	sc, _ := s.lockedSchedule(ctx)
+	sc, _ := s.schedule().LockedSchedule(ctx)
 	for i := range 3 {
-		sc.runs = append(sc.runs, ScheduleRun{ID: fmt.Sprintf("fail_%d", i), RefID: rt.ID, Status: runFailed, Error: "err", At: time.Now()})
+		sc.Runs = append(sc.Runs, schedule.ScheduleRun{ID: fmt.Sprintf("fail_%d", i), RefID: rt.ID, Status: schedule.RunFailed, Error: "err", At: time.Now()})
 	}
-	_, _, tell := streakToldLocked(sc, len(sc.runs)-1, false)
-	sc.mu.Unlock()
+	_, _, tell := schedule.StreakToldLocked(sc, len(sc.Runs)-1, false)
+	sc.Mu.Unlock()
 	if tell {
 		t.Fatal("streakToldLocked must not trigger for page routine")
 	}
-	if len(hub.fakeHub.pushed()) != pushesBefore {
-		t.Fatalf("page routine failures pushed %d notifications", len(hub.fakeHub.pushed())-pushesBefore)
-	}
-}
-
-// Prompt goldens for assistant/page_routine_run.md in all three languages (en, zh-Hans, ja).
-func TestGoldenPageRoutineRun(t *testing.T) {
-	samples := []struct {
-		name string
-		data prompts.PageRoutineRun
-	}{
-		{
-			name: "number",
-			data: prompts.PageRoutineRun{
-				PageID: "pg_0123456789abcdef", Title: "Cloud Spend",
-				Question: "Monthly cloud spend", Display: "number", Unit: "USD", HasView: true,
-			},
-		},
-		{
-			name: "status",
-			data: prompts.PageRoutineRun{
-				PageID: "pg_0123456789abcdef", Title: "CI Status",
-				Question: "Is main green?", Display: "status",
-			},
-		},
-		{
-			name: "table",
-			data: prompts.PageRoutineRun{
-				PageID: "pg_0123456789abcdef", Title: "Open PRs",
-				Question: "PRs waiting for review", Display: "table", Columns: []string{"PR", "Author", "Age"},
-			},
-		},
-		{
-			name: "view_only",
-			data: prompts.PageRoutineRun{
-				PageID: "pg_0123456789abcdef", Title: "Sprint Board", HasView: true,
-			},
-		},
-	}
-	for _, lang := range []string{"en", "zh-Hans", "ja"} {
-		var b strings.Builder
-		for i, s := range samples {
-			if i > 0 {
-				b.WriteString("\n---\n")
-			}
-			d := s.data
-			d.Language = lang
-			fmt.Fprintf(&b, "[%s]\n%s", s.name, prompts.RenderPageRoutineRun(d))
-		}
-		golden(t, "page_routine_run."+lang, b.String())
-	}
-}
-
-// Preview watch schedule & display wording in all three languages.
-func TestPageWatchPreviewLocalization(t *testing.T) {
-	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-		w := &wire.PageWatch{
-			Question: "Open issues",
-			Display:  wire.PageWatchTable,
-			Columns:  []string{"ID", "Title"},
-			Alert:    &wire.PageWatchAlert{When: wire.PageWatchAlertRows, Rows: 3},
-		}
-		task := &Task{Repeat: repeatDaily, Time: "09:00", Weekdays: []int{1, 3, 5}}
-		v := pagePreviewWatch(nil, w, task, "Issues", "Track incoming issues.", lang)
-		if _, err := wire.ParseAssistantView(pageJSON(v)); err != nil {
-			t.Fatalf("%s preview invalid: %v", lang, err)
-		}
-		// Interval wording
-		if got := pageWatchScheduleText(&Task{Repeat: repeatInterval, EveryMinutes: 120}, lang); got == "" || strings.Contains(got, "assistant-page-routine.") {
-			t.Fatalf("%s interval text: %q", lang, got)
-		}
-		if got := pageWatchScheduleText(&Task{Repeat: repeatInterval, EveryMinutes: 90}, lang); got == "" || strings.Contains(got, "assistant-page-routine.") {
-			t.Fatalf("%s 90m text: %q", lang, got)
-		}
-		// Status & below alerts
-		wStatus := &wire.PageWatch{Question: "Up?", Display: wire.PageWatchStatus, Alert: &wire.PageWatchAlert{When: wire.PageWatchAlertStatus, Status: wire.PageWatchStatusProblem}}
-		if got := pageWatchAlertLabel(wStatus, lang); got == "" || strings.Contains(got, "assistant-page-routine.") {
-			t.Fatalf("%s status alert: %q", lang, got)
-		}
-		wTrend := &wire.PageWatch{Question: "Temp", Display: wire.PageWatchTrend, Unit: "C", Alert: &wire.PageWatchAlert{When: wire.PageWatchAlertBelow, Number: 10}}
-		if got := pageWatchAlertLabel(wTrend, lang); got == "" || strings.Contains(got, "assistant-page-routine.") {
-			t.Fatalf("%s below alert: %q", lang, got)
-		}
+	if len(hub.Hub.(*fakeHub).pushed()) != pushesBefore {
+		t.Fatalf("page routine failures pushed %d notifications", len(hub.Hub.(*fakeHub).pushed())-pushesBefore)
 	}
 }

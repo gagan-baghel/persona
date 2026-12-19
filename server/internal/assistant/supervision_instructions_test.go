@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -10,28 +12,27 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 func TestGoldenSupervisionInstructions(t *testing.T) {
 	golden(t, "supervision_instructions", prompts.RenderSupervisionInstructions())
 }
 
-// A bullet must start on its own line. A dropped newline ("...rule.- `next`: ...") renders two rules as one bullet,
-// and the size ratchet/golden do not catch it because they are regenerated from the glued text (#12648 review).
-func TestSupervisionInstructionsBulletsAreSeparateLines(t *testing.T) {
-	raw, err := os.ReadFile("../prompts/assistant/supervision_instructions.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		if strings.Contains(line, ".- ") {
-			t.Fatalf("two bullets are glued on one line (missing newline): %q", line)
-		}
+func TestSupervisionPolicyUsesTaskKernelWithSavedOptOut(t *testing.T) {
+	const kernelRule = "Use bare `task_review(verdict=\"accepted\")` after absorbing `audience: autonomous` research or review findings, or independently verifying merged engineering PRs (including Web/UI). " +
+		"Use `needs_user` for owner decisions. Use `user_check: true` only for results the owner must read or confirm (`audience: human` reports, design evaluations, requested personal review) or active-work close confirmation."
+	role := supervisionrole.RoleMain()
+	legacyProfile := Settings{TasksKernel: labsPreference{state: labsOff}}
+	if got := legacyProfile.supervisionPolicyFor(role); !strings.Contains(got, kernelRule) || supervisionPolicy(role) != got {
+		t.Error("the Task Kernel user_check rule must apply to a saved opt-out")
 	}
 }
 
@@ -74,9 +75,7 @@ func TestSupervisionInstructionsDispatchIsolation(t *testing.T) {
 			}
 			for _, method := range []string{DeviceAssistantSend, DeviceSessionSend} {
 				p := map[string]any{"session_id": tc.id, "text": "New task facts", "supervision_instructions": "caller policy"}
-				if err := s.call(ctx, tc.machine, method, p, nil); err != nil {
-					t.Fatal(err)
-				}
+				requireSupervisionOK(t, s.call(ctx, tc.machine, method, p, nil))
 				f.mu.Lock()
 				sends := f.sends
 				if method == DeviceSessionSend {
@@ -87,27 +86,17 @@ func TestSupervisionInstructionsDispatchIsolation(t *testing.T) {
 				if got != want {
 					t.Fatalf("%s policy: got %d bytes, want %d", method, len(got.(string)), len(want))
 				}
-				if tc.id == "conv1" && tc.machine == "server" && p["is_main"] != true {
-					t.Fatalf("%s lost the main conversation's execution identity", method)
-				}
+				failSupervisionIf(t, tc.id == "conv1" && tc.machine == "server" && p["is_main"] != true, "%s lost the main conversation's execution identity", method)
 			}
 			resolved, err := s.SendParams(ctx, SendParams{MachineID: tc.machine, SessionID: tc.id, Params: map[string]any{"supervision_instructions": "untrusted"}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if resolved["supervision_instructions"] != want {
-				t.Fatal("app/node model resolution disagrees with manager dispatch")
-			}
+			requireSupervisionOK(t, err)
+			failSupervisionIf(t, resolved["supervision_instructions"] != want, "app/node model resolution disagrees with manager dispatch")
 		})
 	}
 	policy := mustSupervisionRole(t, supervisionrole.RoleMain())
 	setSettings(t, s, func(v *Settings) { v.MainSupervisesOwnTasks = &yes })
-	if mustSupervisionInstructions(t, s, ctx, "server", "conv1") != policy {
-		t.Fatal("self-supervising main lacks policy")
-	}
-	if mustSupervisionInstructions(t, s, ctx, "box", "conv1") != "" {
-		t.Fatal("main identity leaked to another machine")
-	}
+	failSupervisionIf(t, mustSupervisionInstructions(t, s, ctx, "server", "conv1") != policy, "self-supervising main lacks policy")
+	failSupervisionIf(t, mustSupervisionInstructions(t, s, ctx, "box", "conv1") != "", "main identity leaked to another machine")
 	s.todos.mu.Lock()
 	s.todos.todos[todo.ID].Supervision.Supervisor = "lead1"
 	s.todos.mu.Unlock()
@@ -118,25 +107,19 @@ func TestSupervisionInstructionsDispatchIsolation(t *testing.T) {
 	s.todos.mu.Lock()
 	s.todos.todos[todo.ID].Supervision.Supervisor = "side"
 	s.todos.mu.Unlock()
-	if mustSupervisionInstructions(t, s, ctx, "server", "lead1") != "" {
-		t.Fatal("former direction without tasks retained policy")
-	}
+	failSupervisionIf(t, mustSupervisionInstructions(t, s, ctx, "server", "lead1") != "", "former direction without tasks retained policy")
 	now := time.Now()
 	s.todos.mu.Lock()
 	s.todos.todos[todo.ID].DoneAt = &now
 	s.todos.mu.Unlock()
-	if mustSupervisionInstructions(t, s, ctx, "server", "side") != "" {
-		t.Fatal("side chat retained policy after its last task closed")
-	}
+	failSupervisionIf(t, mustSupervisionInstructions(t, s, ctx, "server", "side") != "", "side chat retained policy after its last task closed")
 }
 
 func TestSupervisionRoleKeyIsJSONSafeAndUnambiguous(t *testing.T) {
 	if key := supervisionRoleKey("server", "conv1"); strings.ContainsRune(key, '\x00') {
 		t.Fatalf("PostgreSQL jsonb rejects this object key: %q", key)
 	}
-	if supervisionRoleKey("a", "bc") == supervisionRoleKey("ab", "c") {
-		t.Fatal("machine and conversation ids have an ambiguous concatenation")
-	}
+	failSupervisionIf(t, supervisionRoleKey("a", "bc") == supervisionRoleKey("ab", "c"), "machine and conversation ids have an ambiguous concatenation")
 }
 
 func TestSupervisionRoleRefusedIdleSendRestoresLegacyBaseline(t *testing.T) {
@@ -207,7 +190,7 @@ func TestSupervisionInstructionsFirstStartAndWarm(t *testing.T) {
 	}{
 		{"main", "", true, true},
 		{"side", "", false, false},
-		{"purpose alone is not authority", purposeSupervise, false, false},
+		{"purpose alone is not authority", models.PurposeSupervise, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := s.startOn(ctx, "server", StartParams{Text: "Hello", Purpose: tc.purpose}, tc.main); err != nil {
@@ -216,9 +199,7 @@ func TestSupervisionInstructionsFirstStartAndWarm(t *testing.T) {
 			f.mu.Lock()
 			got := f.sends[len(f.sends)-1]["supervision_instructions"]
 			f.mu.Unlock()
-			if (got == policy) != tc.want || !tc.want && got != "" {
-				t.Fatal("first start has the wrong policy")
-			}
+			failSupervisionIf(t, (got == policy) != tc.want || !tc.want && got != "", "first start has the wrong policy")
 		})
 	}
 	// This existing main conversation has not accepted a compact baseline. A policy-only lookup therefore retains the
@@ -248,31 +229,21 @@ func TestSupervisionInstructionsFirstStartAndWarm(t *testing.T) {
 			continue
 		}
 		var p map[string]any
-		if err := json.Unmarshal(call.Params, &p); err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, json.Unmarshal(call.Params, &p))
 		found = true
-		if p["supervision_instructions"] != policy || p["is_main"] != true {
-			t.Fatal("main warm did not use its startup role")
-		}
+		failSupervisionIf(t, p["supervision_instructions"] != policy || p["is_main"] != true, "main warm did not use its startup role")
 	}
-	if !found {
-		t.Fatal("no warm dispatch")
-	}
+	failSupervisionIf(t, !found, "no warm dispatch")
 }
 
 func TestSupervisionBackgroundStartUsesBackgroundPolicy(t *testing.T) {
 	s, f := newQuietService(t)
 	s.noBackground = false
 	_, err := s.startBackground(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.sends) == 0 {
-		t.Fatal("background first start was not dispatched")
-	}
+	failSupervisionIf(t, len(f.sends) == 0 || f.sends[len(f.sends)-1]["follows_setting"] != true, "background first start was not dispatched as a supervisor (follows_setting)")
 	send := f.sends[len(f.sends)-1]
 	if send["session_id"] != "" && send["session_id"] != nil {
 		t.Fatalf("first start unexpectedly resumed %v", send["session_id"])
@@ -286,9 +257,7 @@ func TestSupervisionStartupBaselineCoversFirstWorkingTurn(t *testing.T) {
 	s, f := newQuietService(t)
 	s.noBackground = false
 	id, err := s.startBackground(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	f.setSessions("server", proto.Session{SessionID: id, Assistant: true, Status: proto.StatusWorking})
 	if got := ownerPolicy(t, s, id); got != mustSupervisionRole(t, supervisionrole.RoleBackground()) {
 		t.Fatal("a follow-up during the first turn lost the compact policy the node accepted at startup")
@@ -330,18 +299,12 @@ func TestRelayAcknowledgementAndSilentSupervisionInstructions(t *testing.T) {
 			}
 
 			relay := relayMsg{From: "sender", FromTitle: "Example conversation", Tool: "conversation_send", Text: "The report is ready for reference."}
-			if err := s.deliverRelay(ctx, "server", id, relay); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, s.deliverRelay(ctx, "server", id, relay))
 			send := f.sends[len(f.sends)-1]
-			if send[holdPushesParam] == true || !strings.Contains(send["text"].(string), relayHeader) {
-				t.Fatal("conversation relay lost its legacy header or was dispatched as supervision")
-			}
+			failSupervisionIf(t, send[holdPushesParam] == true || !strings.Contains(send["text"].(string), relayHeader), "conversation relay lost its legacy header or was dispatched as supervision")
 
 			event := relayMsg{Tool: superviseTool, Text: "Synthetic supervision event."}
-			if err := s.deliverRelay(ctx, "server", id, event); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, s.deliverRelay(ctx, "server", id, event))
 			send = f.sends[len(f.sends)-1]
 			if send[holdPushesParam] != true || strings.Contains(send["text"].(string), relayHeader) ||
 				!strings.Contains(send["supervision_instructions"].(string), silent) {
@@ -349,71 +312,6 @@ func TestRelayAcknowledgementAndSilentSupervisionInstructions(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestSupervisionEventsContainFactsNotPolicy(t *testing.T) {
-	policy := prompts.RenderSupervisionInstructions()
-	for _, name := range []string{"overdue", "estimate_due", "parked_due", "park_decided", "inbox", "ask", "escalated", "leader_stuck", "recheck", "undecidable", "owner_cannot_answer", "decide", "all_stopped", "pr_conflict"} {
-		t.Run(name, func(t *testing.T) {
-			p := prompts.Supervise{Leader: true, Side: true, Background: true, Escalated: true, BackgroundEscalated: true,
-				LeaderStuck: true, Overdue: true, ParkedDue: true, ParkDecided: true, Asked: true, AskMinutes: 5, PushGrading: true, Decisions: true, Inbox: true,
-				Entries: []prompts.SuperviseEntry{{ID: "todo_example", Title: "Example task", Kind: name, Last: "Task evidence"}}}
-			text := prompts.RenderSupervise(p)
-			for _, banned := range []string{"怎么处理", "task_review", "agent_send", "ask_escalate", "interaction_answer", "supervision_finish", "task_scope", "验收以它", "按任务本身", "Check each participant's stated wait", "Waiting on another stopped participant"} {
-				if strings.Contains(text, banned) {
-					t.Fatalf("event contains handling policy %q", banned)
-				}
-			}
-			if !strings.Contains(text, "todo_example") || !strings.Contains(text, "Task evidence") || !strings.Contains(text, "signal="+name) {
-				t.Fatal("event lost its task, signal or Agent facts")
-			}
-			if prompts.RenderSupervisionInstructions() != policy {
-				t.Fatal("policy bytes vary with task/event/role data")
-			}
-		})
-	}
-	for _, background := range []bool{false, true} {
-		common := prompts.RenderAssistantClaudeMD(prompts.AssistantClaudeMD{BackgroundSupervisor: background})
-		if common != prompts.RenderAssistantClaudeMD(prompts.AssistantClaudeMD{}) {
-			t.Fatal("supervisor-mode changes rewrote the directory shared by ordinary chats")
-		}
-		for _, banned := range []string{"## Task supervision", "visibility: \"silent\"", "cost_of_waiting", "user_check", "独立评审"} {
-			if strings.Contains(common, banned) {
-				t.Fatalf("shared instructions contain detailed policy %q", banned)
-			}
-		}
-	}
-	for _, role := range []prompts.AssistantContext{
-		{Leader: true, Owner: "Example user", LeaderName: "Example direction"},
-		{Background: true, Owner: "Example user"},
-	} {
-		text := prompts.RenderAssistantContext(role)
-		for _, banned := range []string{"task_review", "agent_send", "leader_progress", "supervision_finish", "todo_create"} {
-			if strings.Contains(text, banned) {
-				t.Fatalf("role facts repeated handling policy %q", banned)
-			}
-		}
-	}
-	// #5732 has no background startup prompt: an existing legacy conversation only finishes its old work.
-}
-
-// mustSupervisionRole is the compact policy a conversation of role runs on.
-func mustSupervisionRole(t *testing.T, role supervisionrole.Role) string {
-	t.Helper()
-	text := supervisionPolicy(role)
-	if text == "" {
-		t.Fatal("empty supervision policy")
-	}
-	return text
-}
-
-func mustSupervisionInstructions(t *testing.T, s *Service, ctx context.Context, machine, id string) string {
-	t.Helper()
-	text, err := s.supervisionInstructions(ctx, machine, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return text
 }
 
 type supervisionUnavailableStore struct {
@@ -437,14 +335,10 @@ func TestSupervisionInstructionsUnknownOwnershipDoesNotDemote(t *testing.T) {
 	before := len(f.sends)
 	f.mu.Unlock()
 	err := s.call(context.Background(), "server", DeviceAssistantSend, p, nil)
-	if err == nil || !strings.Contains(err.Error(), "task ownership unavailable") {
-		t.Fatalf("unknown ownership dispatched without supervisor policy: %v", err)
-	}
+	failSupervisionIf(t, err == nil || !strings.Contains(err.Error(), "task ownership unavailable"), "unknown ownership dispatched without supervisor policy: %v", err)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.sends) != before {
-		t.Fatal("an ownership lookup failure reached the node")
-	}
+	failSupervisionIf(t, len(f.sends) != before, "an ownership lookup failure reached the node")
 }
 
 func TestSupervisionInstructionsGuestsNeverBecomeSupervisors(t *testing.T) {
@@ -456,83 +350,43 @@ func TestSupervisionInstructionsGuestsNeverBecomeSupervisors(t *testing.T) {
 	var result struct {
 		Session proto.Session `json:"session"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, json.Unmarshal(w.Body.Bytes(), &result))
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{result.Session.SessionID} })
 	p := map[string]any{"session_id": result.Session.SessionID, "text": "Read again", "supervision_instructions": "untrusted caller policy"}
-	if err := s.call(context.Background(), result.Session.MachineID, DeviceAssistantSend, p, nil); err != nil {
-		t.Fatal(err)
-	}
-	if p["supervision_instructions"] != "" {
-		t.Fatal("guest inherited supervision instructions")
-	}
+	requireSupervisionOK(t, s.call(context.Background(), result.Session.MachineID, DeviceAssistantSend, p, nil))
+	failSupervisionIf(t, p["supervision_instructions"] != "", "guest inherited supervision instructions")
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, send := range f.sends {
-		if send["supervision_instructions"] != "" {
-			t.Fatal("guest first start or resumed dispatch received supervisor policy")
-		}
+		failSupervisionIf(t, send["supervision_instructions"] != "", "guest first start or resumed dispatch received supervisor policy")
 	}
 }
 
 func TestSupervisionPolicySizeBudget(t *testing.T) {
 	raw, err := os.ReadFile(promptSizeBaseline)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	var baseline map[string]int
-	if err := json.Unmarshal(raw, &baseline); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, json.Unmarshal(raw, &baseline))
 	pieces := promptSizePieces(t)
-	if pieces["supervision_instructions"] != len(prompts.RenderSupervisionInstructions()) {
-		t.Fatal("the new static fragment is not covered by the size ratchet")
-	}
-	verdict := decidePromptSizeUpdate(baseline, pieces)
-	t.Logf("instruction budget: %d -> %d bytes including the static fragment", verdict.baselineTotal, verdict.currentTotal)
-	if !verdict.accept {
-		t.Fatal("moving the policy raised the total instruction budget")
-	}
+	failSupervisionIf(t, pieces["supervision_instructions"] != len(prompts.RenderSupervisionInstructions()), "the new static fragment is not covered by the size ratchet")
+	verdict := testkit.DecidePromptSizeUpdate(baseline, pieces)
+	t.Logf("instruction budget: %d -> %d bytes including the static fragment", verdict.BaselineTotal, verdict.CurrentTotal)
+	failSupervisionIf(t, !verdict.Accept, "moving the policy raised the total instruction budget")
 }
 
 func TestSupervisionPolicyFiltersSignalsByRole(t *testing.T) {
-	mainPolicy := supervisionPolicy(supervisionrole.RoleMain())
-	leaderPolicy := supervisionPolicy(supervisionrole.RoleLeader())
-	bgPolicy := supervisionPolicy(supervisionrole.RoleBackground())
-	sidePolicy := supervisionPolicy(supervisionrole.RoleSide())
-
-	if !strings.Contains(mainPolicy, "- `escalated`:") {
-		t.Error("main policy missing - `escalated`:")
-	}
-	for name, policy := range map[string]string{"leader": leaderPolicy, "background": bgPolicy, "side": sidePolicy} {
-		if strings.Contains(policy, "- `escalated`:") {
-			t.Errorf("%s policy leaked main-only signal - `escalated`:", name)
-		}
-	}
-	for name, policy := range map[string]string{"main": mainPolicy, "leader": leaderPolicy} {
-		if !strings.Contains(policy, "- `leader_stuck`:") {
-			t.Errorf("%s policy missing - `leader_stuck`:", name)
-		}
-	}
-	for name, policy := range map[string]string{"background": bgPolicy, "side": sidePolicy} {
-		if strings.Contains(policy, "- `leader_stuck`:") {
-			t.Errorf("%s policy leaked main/leader signal - `leader_stuck`:", name)
-		}
-	}
-	for _, sig := range []string{"- `failed`:", "- `started`:"} {
-		if strings.Contains(bgPolicy, sig) {
-			t.Errorf("background policy leaked start-remedy signal %s", sig)
-		}
-		for name, policy := range map[string]string{"main": mainPolicy, "leader": leaderPolicy, "side": sidePolicy} {
-			if !strings.Contains(policy, sig) {
-				t.Errorf("%s policy missing start-remedy signal %s", name, sig)
+	for name, role := range map[string]supervisionrole.Role{
+		"main": supervisionrole.RoleMain(), "leader": supervisionrole.RoleLeader(),
+		"background": supervisionrole.RoleBackground(), "side": supervisionrole.RoleSide(),
+	} {
+		policy := supervisionPolicy(role)
+		for signal, want := range map[string]bool{
+			"escalated": name == "main", "leader_stuck": name == "main" || name == "leader",
+			"failed": name != "background", "started": name != "background", "decide": true,
+		} {
+			if strings.Contains(policy, "- `"+signal+"`:") != want {
+				t.Errorf("%s policy: want %s present = %t", name, signal, want)
 			}
-		}
-	}
-	for name, policy := range map[string]string{"main": mainPolicy, "leader": leaderPolicy, "background": bgPolicy, "side": sidePolicy} {
-		if !strings.Contains(policy, "- `decide`:") {
-			t.Errorf("%s policy missing shared signal decide", name)
 		}
 	}
 }
@@ -546,10 +400,227 @@ func TestLeaderStuckTargetHasItsPolicy(t *testing.T) {
 	s.todos.mu.Unlock()
 	cfg := s.settings(context.Background())
 	to := s.digestTo(context.Background(), cfg, superviseSignal{Todo: todo.ID, Kind: sigLeaderStuck})
-	if to != "lead1" {
-		t.Fatalf("digestTo(leader_stuck) = %q, want lead1", to)
+	if to != cfg.Main || !strings.Contains(supervisionPolicy(supervisionrole.RoleMain()), "- `leader_stuck`:") {
+		t.Fatalf("leader_stuck must reach main with a matching policy, got %q", to)
 	}
-	if !strings.Contains(supervisionPolicy(supervisionrole.RoleLeader()), "- `leader_stuck`:") {
-		t.Fatalf("leader_stuck goes to %q (a leader), whose policy has no leader_stuck rule", to)
+}
+
+// A tone card rides style_instructions only into conversations whose words the owner reads or that write as the owner;
+// supervision, guests and the other assistant conversations get "" (clearing a card kept from before, as for a demoted
+// direction chat), Agents and unknown conversations never get the key, and nothing else in a send, the supervision
+// policy, the shared CLAUDE.md or a task's start changes. The card a send or the live snapshot carries is the one the
+// conversation then writes with (Spoken, #28985).
+func TestStyleInstructionsNeverInjected(t *testing.T) {
+	s, f, _ := newSupervisedService(t)
+	ctx := context.Background()
+	setSettings(t, s, func(v *Settings) {
+		v.Leaders = []string{"lead1"}
+		v.BackgroundSupervisor, v.BackgroundSupervisorMachineID = "background", "server"
+	})
+	rows := map[string]string{"conv1": "owner", "lead1": "owner", "side": "owner", "aside": "owner", "routine": "owner",
+		"twin": "cleared", "larkagent": "outward", "ext": "outward", "background": "cleared", "taskworker": "cleared",
+		"guest": "cleared", "spawned": "cleared", "worker": "", "gone": "", "noorigin": "cleared"}
+	origins := map[string][3]string{"side": {OriginUser}, "aside": {OriginAside, "conv1"}, "routine": {OriginTask, "t1"},
+		"twin": {OriginInbox, "item1"}, "larkagent": {OriginLarkAgent, "", "example-lark"}, "ext": {OriginExtension, "", "notes"},
+		"background": {OriginTask}, "taskworker": {OriginTask}, "guest": {OriginChannel, "feishu"}, "spawned": {OriginSpawned}}
+	fd := newFleetDevs() // with devices the manager reads its nodes' lists, an assistant conversation by its directory
+	fd.add("server", "server")
+	nodes := &styleNodes{fleetDevs: fd}
+	s.devs = nodes
+	m, _ := s.fleetMachine("server")
+	var list []proto.Session
+	for id := range rows {
+		if o, cwd := origins[id], m.assistantCwd(); id != "gone" {
+			if id == "worker" {
+				cwd = "/code/app"
+			}
+			list = append(list, proto.Session{SessionID: id, Cwd: cwd, Assistant: id != "worker", Origin: o[0], OriginRef: o[1], OpenedBy: o[2]})
+		}
+	}
+	fd.setSessions("server", list)
+	addScheduledTask(t, s, schedule.Task{ID: "t1", Title: "Briefing", Prompt: "brief", Repeat: schedule.RepeatInterval,
+		EveryMinutes: 30, Enabled: true, RunMachineID: "server", RunSessionID: "routine"})
+	requireSupervisionOK(t, s.guestSet(ctx, "server", "guest", []string{"lark_agent_reply"}))
+	send := func(id string) map[string]any {
+		p := map[string]any{"session_id": id, "text": "hello", "style_instructions": "caller text"}
+		requireSupervisionOK(t, s.call(ctx, "server", DeviceAssistantSend, p, nil))
+		return p // as it left: the manager fills it in place
+	}
+	listed := func(id string) bool { _, ok := s.session(ctx, "server", id); return ok }
+	here := "/home/me/.persona/assistant"
+	plainMD := s.claudeMD(ctx, here, false)
+	before := map[string]any{}
+	for id := range rows {
+		if devices := s.devices(ctx); len(devices) != 2 || devices[0].ID != "box" || devices[1].ID != "server" {
+			t.Fatalf("fake hub device order: %+v", devices)
+		}
+		got := send(id)
+		if _, ok := got["style_instructions"]; ok {
+			t.Fatalf("%s: style_instructions sent with no card stored", id)
+		}
+		before[id] = got["supervision_instructions"]
+	}
+	storeToneSentinels(s)
+	for id, want := range rows {
+		got := send(id)
+		style, ok := got["style_instructions"].(string)
+		switch {
+		case want == "" && ok:
+			t.Errorf("%s: never-injected conversation got style_instructions", id)
+		case want == "owner" && (!strings.Contains(style, ownerSentinel) || strings.Contains(style, outwardSentinel)):
+			t.Errorf("%s: owner-facing conversation got %q (listed: %v)", id, style, listed(id))
+		case want == "cleared" && (!ok || style != ""): // the AI twin with no override: its first message's chain decides
+			t.Errorf("%s: want an empty style_instructions, got %q (%v)", id, style, ok)
+		case want == "outward" && (!strings.Contains(style, outwardSentinel) || strings.Contains(style, ownerSentinel)):
+			t.Errorf("%s: outward conversation got %q (listed: %v)", id, style, listed(id))
+		}
+		if card := s.tonecards().Spoken(id); (card == proto.ToneCardRef{ID: "tc_00000000000000b1", Version: 1}) != (want == "owner") ||
+			(card == proto.ToneCardRef{ID: "tc_00000000000000b2", Version: 1}) != (want == "outward") || (want != "owner" && want != "outward" && card != proto.ToneCardRef{}) {
+			t.Errorf("%s: the card it writes with (#28985) is %+v", id, card) // the slot's card: what a send it writes records
+		}
+		if got["supervision_instructions"] != before[id] {
+			t.Errorf("%s: supervision_instructions changed with a card bound", id)
+		}
+		if text, _ := got["text"].(string); strings.Contains(text, "TONE-SENTINEL") {
+			t.Errorf("%s: the card leaked into the message text", id)
+		}
+	}
+	failSupervisionIf(t, s.claudeMD(ctx, here, false) != plainMD, "the shared CLAUDE.md changed with a card stored")
+	setSettings(t, s, func(v *Settings) { v.Leaders = nil }) // demoted, with no origin noted: its card is cleared
+	if style, ok := send("lead1")["style_instructions"].(string); !ok || style != "" {
+		t.Fatalf("a demoted direction chat kept its card: %q (%v)", style, ok)
+	}
+	s.tonecards().Spoke("conv1", proto.ToneCardRef{}) // the live snapshot alone notes the card it writes with too
+	if text := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "conv1"}).Text; !strings.Contains(text, ownerSentinel) || s.tonecards().Spoken("conv1") != (proto.ToneCardRef{ID: "tc_00000000000000b1", Version: 1}) {
+		t.Fatal("the main chat's live context lacks its card (H4 bridge)")
+	}
+	for _, id := range []string{"background", "twin"} {
+		if text := s.Context(ctx, ContextParams{MachineID: "server", SessionID: id}).Text; strings.Contains(text, "TONE-SENTINEL") {
+			t.Fatalf("%s: a card reached a context the owner does not read", id)
+		}
+	}
+	raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{"title": "Fix the build", "prompt": "fix it", "machine": "box",
+		"cwd": "/code/app", "readonly": true, "why": "repo", "done_when": []string{"CI green"}, "expect_minutes": 30}}})
+	if _, err := s.toolTaskPlan(ctx, "conv1", raw); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the second start", func() bool { return len(startsOf(f)) >= 2 })
+	if b, _ := json.Marshal(startsOf(f)); strings.Contains(string(b), "TONE-SENTINEL") {
+		t.Fatal("a task's start carried the card")
+	}
+	nodes.old.Store(true)
+	if _, ok := send("conv1")["style_instructions"]; ok {
+		t.Fatal("a node that cannot take style_instructions got it")
+	}
+}
+
+// Briefs, relays and Agent-to-Agent messages stay plain with cards bound (docs/assistant/tone-cards.md "Never a
+// surface"): a supervision event's text, the background supervisor's send, agent_start, dispatch_start, agent_send and
+// an A2A message that wakes the main chat. The main chat's own system layer may carry its card; its messages never do.
+func TestStyleInstructionsNeverInBriefsRelaysOrA2A(t *testing.T) {
+	leaked := func(v any) bool { b, _ := json.Marshal(v); return strings.Contains(string(b), "TONE-SENTINEL") }
+	s, f, _ := newSupervisedService(t)
+	ctx := context.Background()
+	on := true
+	setSettings(t, s, func(v *Settings) { v.BackgroundSupervisor, v.BackgroundSupervisorMachineID = "background", "server" })
+	f.mu.Lock()
+	f.hello.Agents.Dispatch.Enabled, f.known["background"] = &on, true
+	f.sessions["mac"] = []proto.Session{{SessionID: "caller-0001", Title: "fix the build", Status: proto.StatusWorking, Cwd: "/code/app"}}
+	f.mu.Unlock()
+	fd := styleFleet(s, "server", proto.Session{SessionID: "conv1"}, proto.Session{SessionID: "background", Origin: OriginTask})
+	lastSend := func(id string) (last map[string]any) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, p := range f.sends {
+			if p["session_id"] == id {
+				last = p
+			}
+		}
+		return last
+	}
+	// 1. A supervision event to the main chat and to the background supervisor.
+	for _, to := range []string{"conv1", "background"} {
+		requireSupervisionOK(t, s.deliverRelay(ctx, "server", to, relayMsg{Tool: superviseTool, Text: "Synthetic supervision " + to, At: time.Now().UTC()}))
+		p := lastSend(to)
+		text, _ := p["text"].(string)
+		if !strings.Contains(text, "Synthetic supervision "+to) || strings.Contains(text, "TONE-SENTINEL") {
+			t.Errorf("%s: the supervision event's text %q", to, text)
+		}
+		style, _ := p["style_instructions"].(string)
+		if to == "background" && style != "" {
+			t.Errorf("the background supervisor's send carried style_instructions %q", style)
+		}
+		if to == "conv1" && !strings.Contains(style, ownerSentinel) { // the control: the card is live for the main chat
+			t.Errorf("the main chat's system layer lacks its card: %q", style)
+		}
+	}
+	// 2-4. agent_start from the main chat, dispatch_start from an Agent, agent_send to an Agent.
+	mcp := func(machine, session, tool, args string, assistant bool) {
+		if res := s.mcpCall(ctx, machine, session, tool, json.RawMessage(args), assistant); res.IsError {
+			t.Fatalf("%s: %s", tool, resultText(res))
+		}
+	}
+	mcp("server", "conv1", "agent_start", `{"machine":"box","cwd":"/code/app","prompt":"Inspect the build"}`, true)
+	mcp("mac", "caller-0001", "dispatch_start", `{"machine":"box","cwd":"/code/app","prompt":"run the Linux tests"}`, false)
+	fd.add("box", "box") // after the starts: from here box's list is its node's
+	fd.setSessions("box", []proto.Session{{SessionID: "agent-0001", Status: proto.StatusIdle, Cwd: "/code/app"}})
+	mcp("server", "conv1", "agent_send", `{"machine":"box","session_id":"agent-0001","text":"Please also add a test."}`, true)
+	starts := startsOf(f)
+	var prompts []string
+	for _, p := range starts {
+		prompt, _ := p["prompt"].(string)
+		prompts = append(prompts, prompt)
+	}
+	if joined := strings.Join(prompts, "\n"); !strings.Contains(joined, "Inspect the build") || !strings.Contains(joined, "run the Linux tests") {
+		t.Fatalf("the starts are not agent_start's and dispatch_start's: %q", prompts)
+	}
+	if leaked(starts) {
+		t.Error("a start's params (prompt, task_instructions or any key) carried a card")
+	}
+	if sent := sendsTo(f, "box", "agent-0001"); len(sent) == 0 || !strings.Contains(sent[len(sent)-1], "Please also add a test.") || leaked(sent) {
+		t.Errorf("agent_send's text: %q", sent)
+	}
+	// 5. An Agent's A2A message wakes the idle main chat: its text stays plain, its system layer keeps the owner card.
+	s2, h, st, cfg, caller, target := a2aAssistantWakeFixture(t)
+	fd = styleFleet(s2, target.Machine, proto.Session{SessionID: target.Session, Status: proto.StatusOffline, Agent: "claude"})
+	fd.add(caller.Ref.Machine, caller.Ref.Machine)
+	fd.setSessions(caller.Ref.Machine, []proto.Session{{SessionID: caller.Ref.Session, Status: proto.StatusWorking, Agent: "codex"}})
+	raw, _ := json.Marshal(map[string]any{"machine_id": target.Machine, "session_id": target.Session, "message_id": "wake-1", "text": "Please summarize the build status."})
+	res := s2.a2aTool(ctx, caller.Ref, "a2a_send", raw)
+	var view a2aTaskView
+	if res.IsError || json.Unmarshal([]byte(resultText(res)), &view) != nil {
+		t.Fatalf("a2a_send: %s", resultText(res))
+	}
+	processMemA2A(t, s2, st, cfg, view.ID)
+	waitFor(t, "the A2A message to the main chat", func() bool { return len(h.sentCalls()) == 1 })
+	var p struct {
+		Text  string  `json:"text"`
+		Style *string `json:"style_instructions"`
+	}
+	if call := h.sentCalls()[0]; json.Unmarshal(call.Params, &p) != nil || !strings.Contains(p.Text, "Please summarize the build status.") || strings.Contains(p.Text, "TONE-SENTINEL") {
+		t.Errorf("the A2A message's text: %q", p.Text)
+	}
+	if p.Style == nil || !strings.Contains(*p.Style, ownerSentinel) || strings.Contains(*p.Style, outwardSentinel) {
+		t.Errorf("the woken main chat's system layer lacks its owner card (the control) or took the outward one: %v", p.Style)
+	}
+}
+
+func TestGuidedSlimPreparesMainPolicyWithoutChangingAuthority(t *testing.T) {
+	s, f := newQuietService(t)
+	full := mustSupervisionRole(t, supervisionrole.RoleMain())
+	for _, slim := range []bool{false, true, false} {
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy, v.PromptRuntimeSlim = orchestrationGuided, &slim })
+		if _, err := s.prepare(t.Context(), "server"); err != nil {
+			t.Fatal(err)
+		}
+		params := f.prepared[len(f.prepared)-1]
+		ref, ok := params["supervision_reference"].(string)
+		if ok != slim || slim && ref != full || params["prompt_profile"] != nil {
+			t.Fatalf("guided slim %v: reference %d bytes, profile %v", slim, len(ref), params["prompt_profile"])
+		}
+		requireSupervisionOK(t, s.call(t.Context(), "server", DeviceAssistantSend, map[string]any{"session_id": "conv1", "text": "status check"}, nil))
+		if got, _ := f.lastSend(t)["supervision_instructions"].(string); got != full || strings.Contains(got, prompts.SupervisionReferenceFile) {
+			t.Fatalf("guided policy got %d bytes, want full %d", len(got), len(full))
+		}
 	}
 }

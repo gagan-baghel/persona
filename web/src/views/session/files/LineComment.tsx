@@ -7,7 +7,7 @@ import { lineRange } from "../../../lib/comments";
 import { Icon } from "../../../ui/icons";
 import type { CommentBarAnchor, CommentBarBounds } from "../../chat/CommentBar";
 import { CommentBarOverlay, preloadCommentBar } from "../../chat/CommentBarOverlay";
-import { NumberDot } from "../../chat/CommentCard";
+import { NumberDot } from "../../chat/CommentNumber";
 import { t } from "../../../i18n";
 
 export interface LinePick {
@@ -195,13 +195,13 @@ export function GutterNumber({ n, at = n, pick, marked, enabled, className, styl
         pick.down(at, e);
       }}
       onPointerEnter={(e) => pick.enter(at, e)}
-      className={`${className ?? ""} relative flex cursor-pointer items-center justify-end`}
+      className={`${className ?? ""} relative flex cursor-pointer items-start justify-end`}
       style={style}
       data-gutter={n}
       data-gutter-at={at}
     >
-      <span className="[@media(hover:hover)]:group-hover/row:invisible">{marked ? <NumberDot n={marked} /> : n}</span>
-      <span aria-hidden className="absolute inset-y-0 right-1.5 hidden items-center text-accent-ink [@media(hover:hover)]:group-hover/row:flex">
+      <span className="inline-flex h-5 items-center [@media(hover:hover)]:group-hover/row:invisible">{marked ? <NumberDot n={marked} /> : n}</span>
+      <span aria-hidden className="absolute top-0 right-1.5 hidden h-5 items-center text-accent-ink [@media(hover:hover)]:group-hover/row:flex">
         <Icon name="plus" size={13} stroke={2.4} />
       </span>
     </button>

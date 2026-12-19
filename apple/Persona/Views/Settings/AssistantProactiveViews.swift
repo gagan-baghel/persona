@@ -130,17 +130,61 @@ enum AssistantScheduleText {
         return parts.isEmpty ? nil : (parts.joined(separator: " · "), r.permissionMode == "bypassPermissions")
     }
 
-    /// The last run in a few words, nil when it never ran: "Last Today 09:00 · Succeeded".
-    static func lastRun(_ r: APIClient.ScheduledTask) -> (text: String, failed: Bool)? {
-        guard let at = r.lastRun else { return nil }
-        let word = switch r.lastStatus {
-        case "failed": String(localized: "Failed")
-        case "skipped": String(localized: "Skipped")
-        case "ok": String(localized: "Ran")
-        default: String(localized: "Ran")
+    /// Resolved summary of a scheduled task's latest run, combining `run_states` with `last_phase` / `last_phase_at`.
+    struct LastRunSummary: Equatable, Sendable {
+        var at: Date
+        var phase: ScheduledRunPhase
+        var text: String
+        var error: String?
+        var chatTarget: APIClient.ScheduleRun.ChatTarget?
+        var quiet: Bool = false
+        var ownerSkipped: Bool = false
+
+        var failed: Bool { phase.isDefiniteFailure }
+    }
+
+    /// The last run in a few words, nil when it never ran: "Last Today 09:00 · Completed", "Last Today 09:00 · Received", etc.
+    static func lastRun(
+        _ r: APIClient.ScheduledTask,
+        latestRun: APIClient.ScheduleRun? = nil,
+        fallbackMachine: String? = nil,
+        now: Date = .now
+    ) -> LastRunSummary? {
+        if let run = latestRun, r.effectiveLastRunAt == nil || run.at >= r.effectiveLastRunAt! {
+            let phase = run.resolvedPhase
+            let word = AssistantRunText.statusWord(run)
+            let when = moment(run.at, now: now)
+            return LastRunSummary(
+                at: run.at,
+                phase: phase,
+                text: String(localized: "Last \(when) · \(word)"),
+                error: run.error,
+                chatTarget: run.chatTarget(fallbackMachine: fallbackMachine),
+                quiet: run.quiet == true,
+                ownerSkipped: run.ownerSkipped == true
+            )
         }
-        let when = moment(at)
-        return (String(localized: "Last \(when) · \(word)"), r.lastStatus == "failed")
+        guard let at = r.effectiveLastRunAt else { return nil }
+        let phase = r.resolvedLastPhase
+        let word = AssistantRunText.statusWord(phase)
+        let when = moment(at, now: now)
+        let execTarget: APIClient.ScheduleRun.ChatTarget? = {
+            guard let sid = r.lastSessionID?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty else { return nil }
+            let preferredMachine = sid == r.sessionID ? r.machineID : r.runMachineID
+            let resolvedMachine = [preferredMachine, fallbackMachine]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            guard let resolvedMachine else { return nil }
+            return APIClient.ScheduleRun.ChatTarget(key: SessionKey(machineID: resolvedMachine, sessionID: sid), isSource: false)
+        }()
+        let target = execTarget ?? (phase.isUnresolved ? r.originConversation.map { .init(key: $0, isSource: true) } : nil)
+        return LastRunSummary(
+            at: at,
+            phase: phase,
+            text: String(localized: "Last \(when) · \(word)"),
+            error: r.lastError,
+            chatTarget: target
+        )
     }
 
     /// An SF Symbol for a task, from its title.
@@ -231,6 +275,15 @@ struct AssistantRoutinesView: View {
                     Text("One-Time Follow-ups")
                 }
             }
+            // What Persona watches for the owner (#21594), next to what it does on a schedule, as on the web.
+            Section {
+                NavigationLink { AssistantWatchesView() } label: {
+                    Label(String(localized: "Watching for You"), systemImage: Theme.Icon.watching).lineLimit(1)
+                }
+                .accessibilityIdentifier("routines-watches")
+            } footer: {
+                Text("See what Persona is watching for you in mail, chats and updates, and pause or turn it off.")
+            }
             if !lastRuns.isEmpty {
                 Section {
                     ForEach(lastRuns.prefix(3)) { r in AssistantRunRow(run: r) }
@@ -268,10 +321,10 @@ struct AssistantRoutinesView: View {
             }
         }
         .navigationDestination(item: $editing) { t in
-            AssistantTaskEditor(task: t, save: page.save, delete: page.delete)
+            AssistantTaskEditor(task: t, save: page.save, delete: page.delete, apiProvider: { page.scopedAPI })
         }
         .sheet(item: $creating) { t in
-            NavigationStack { AssistantTaskEditor(task: t, save: page.save, delete: page.delete) }
+            NavigationStack { AssistantTaskEditor(task: t, save: page.save, delete: page.delete, apiProvider: { page.scopedAPI }) }
         }
         .task { await load() }
         .refreshable { await page.load() }
@@ -286,7 +339,7 @@ struct AssistantRoutinesView: View {
 
     private func row(_ t: APIClient.ScheduledTask) -> some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
-            AssistantTaskRow(task: t, open: { editing = t }) { on in
+            AssistantTaskRow(task: t, latestRun: page.latestRun(for: t.id), open: { editing = t }) { on in
                 var changed = t
                 changed.enabled = on
                 Haptics.tap()
@@ -306,10 +359,18 @@ struct AssistantRoutinesView: View {
     }
 
     /// The conversations the task's runs went into, under its row (#2838): they are kept here, not in the sidebar's
-    /// Recent. A tap opens one.
+    /// Recent. While an outcome is unresolved, also keeps an execution or explicitly labeled source chat openable.
     @ViewBuilder private func chats(_ t: APIClient.ScheduledTask) -> some View {
-        let chats = AssistantTaskChats.chats(of: t, runs: page.lastRuns, machineID: model.assistantConfig?.machineID ?? model.hubMachineID)
-        if !chats.isEmpty {
+        let fallbackMachine = model.assistantConfig?.machineID ?? model.hubMachineID
+        let chats = AssistantTaskChats.chats(of: t, runs: page.lastRuns, machineID: fallbackMachine)
+        let unresolvedTarget: APIClient.ScheduleRun.ChatTarget? = {
+            guard let last = AssistantScheduleText.lastRun(t, latestRun: page.latestRun(for: t.id), fallbackMachine: fallbackMachine),
+                  last.phase.isUnresolved,
+                  let target = last.chatTarget,
+                  !chats.contains(where: { $0.key == target.key }) else { return nil }
+            return target
+        }()
+        if !chats.isEmpty || unresolvedTarget != nil {
             FlowLayoutRow(spacing: Theme.Space.xs) {
                 ForEach(Array(chats.enumerated()), id: \.element.key) { i, c in
                     let label = AssistantTaskChats.label(c, index: i)
@@ -322,6 +383,20 @@ struct AssistantRoutinesView: View {
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Open the \(label) chat of “\(AssistantScheduleText.title(t))”")
                     .accessibilityIdentifier("task-chat-\(t.id)-\(i)")
+                }
+                if let unresolvedTarget {
+                    let chipLabel = unresolvedTarget.isSource
+                        ? String(localized: "Original chat [Schedule Phase]")
+                        : String(localized: "Run chat [Schedule Phase]")
+                    Button {
+                        Haptics.tap()
+                        model.openAssistantConversation(model.inHub(unresolvedTarget.key))
+                    } label: {
+                        Chip(text: chipLabel, symbol: Theme.Icon.conversation, look: .tint(Theme.accent))
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Open the \(chipLabel) chat of “\(AssistantScheduleText.title(t))”")
+                    .accessibilityIdentifier("task-chat-unresolved-\(t.id)")
                 }
             }
             .padding(.leading, AppStyle.current.usesBeautifulUI ? Theme.Space.l : Theme.Size.wellM + Theme.Space.m)
@@ -348,6 +423,7 @@ struct AssistantRoutinesView: View {
 /// default, and an on/off switch. Tapping opens the editor.
 struct AssistantTaskRow: View {
     var task: APIClient.ScheduledTask
+    var latestRun: APIClient.ScheduleRun? = nil
     var open: () -> Void
     var toggle: (Bool) -> Void
 
@@ -363,7 +439,7 @@ struct AssistantTaskRow: View {
         let with = AssistantScheduleText.runsWith(t)
         let next = t.enabled ? (t.nextRun ?? t.at) : nil
         let notes = [t.enabled ? next.map { let m = AssistantScheduleText.moment($0); return String(localized: "Next \(m) [Session Panes 0881ca]") } : String(localized: "Off [Git Hub Thread Models 6744b4]"),
-                     with?.text, AssistantScheduleText.lastRun(t)?.text,
+                     with?.text, AssistantScheduleText.lastRun(t, latestRun: latestRun)?.text,
                      t.createdBy == "assistant" && t.repeats != .once ? String(localized: "By Persona") : nil].compactMap { $0 }
         return TaskRow(TaskItem(id: t.id, title: AssistantScheduleText.title(t),
                                 subtitle: AssistantScheduleText.ruleLine(t),
@@ -441,12 +517,18 @@ struct AssistantTaskRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                if let last = AssistantScheduleText.lastRun(t) {
-                    Label(last.text, systemImage: last.failed ? Theme.Icon.errorFilled : Theme.Icon.done)
-                        .labelStyle(AssistantCompactLabel())
-                        .font(Theme.Font.label)
-                        .foregroundStyle(last.failed ? Theme.danger : Color.secondary)
-                        .lineLimit(1)
+                if let last = AssistantScheduleText.lastRun(t, latestRun: latestRun) {
+                    let (symbol, tint) = AssistantRunText.symbol(last.phase)
+                    Label {
+                        Text(last.text)
+                            .foregroundStyle(AssistantRunText.detailColor(last.phase))
+                    } icon: {
+                        ThemedIcon(symbol)
+                            .foregroundStyle(tint)
+                    }
+                    .labelStyle(AssistantCompactLabel())
+                    .font(Theme.Font.label)
+                    .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -470,25 +552,27 @@ struct AssistantRoutineTemplate: Identifiable {
     var symbol: String
     var id: String { routine.title }
 
-    static let blank = APIClient.ScheduledTask(title: "", prompt: "", time: "09:00", weekdays: AssistantScheduleText.workdays)
+    /// A blank recurring task: every weekday at 09:00, pushing only when it alerts (matching web `blankTask`).
+    static let blank = APIClient.ScheduledTask(title: "", prompt: "", time: "09:00", weekdays: AssistantScheduleText.workdays,
+                                               push: APIClient.ScheduledTask.pushAsked)
 
     static let all: [AssistantRoutineTemplate] = [
         .init(routine: .init(title: String(localized: "Meeting Prep"),
                              prompt: "看看今天飞书日历和 iPhone 日历里的会。对每个需要准备的会，用 schedule_followup 在会前 10 分钟" + // i18n-ignore: prompt for the assistant (docs/protocol/i18n.md: prompts stay Chinese)
                              "安排一次会前准备：相关文档、上次的会议纪要、还没定的事、我该说的要点。今天没有要准备的会就简单说一声。", // i18n-ignore
-                             time: "08:45", weekdays: AssistantScheduleText.workdays), symbol: Theme.Icon.meeting),
+                             time: "08:45", weekdays: AssistantScheduleText.workdays, push: APIClient.ScheduledTask.pushAsked), symbol: Theme.Icon.meeting),
         .init(routine: .init(title: String(localized: "Weekly Report"),
                              prompt: "帮我起草这周的周报：从飞书日历、会议纪要、文档和消息里整理这周做了什么、进展和结果、" + // i18n-ignore
                              "遇到的问题、下周计划；各台电脑上的 Agent 这周完成的主要改动也算进去。先给我草稿，问我要不要改，不要直接发出去。", // i18n-ignore
-                             time: "17:00", weekdays: [5]), symbol: Theme.Icon.document),
+                             time: "17:00", weekdays: [5], push: APIClient.ScheduledTask.pushAsked), symbol: Theme.Icon.document),
         .init(routine: .init(title: String(localized: "Agent Check-in"),
                              prompt: "看看各台电脑上的 Agent：哪些在等我、哪些卡住或报错了、哪些跑完了没人看。" + // i18n-ignore
                              "有要我处理的就列出来（一行一个，说清楚在哪台电脑、等什么）；都正常就回一句「都正常」。", // i18n-ignore
-                             repeats: .interval, everyMinutes: 30), symbol: "binoculars"),
+                             repeats: .interval, everyMinutes: 30, push: APIClient.ScheduledTask.pushAsked), symbol: "binoculars"),
         .init(routine: .init(title: String(localized: "End-of-Day Review"),
                              prompt: "下班前盘点：今天还有哪些消息没回、答应别人的事还没做、各台电脑上还在跑或在等我的 Agent，" + // i18n-ignore
                              "明天上午有哪些会要准备。按紧急程度列出来，最后问我哪些要设提醒。", // i18n-ignore
-                             time: "18:30", weekdays: AssistantScheduleText.workdays), symbol: Theme.Icon.todo),
+                             time: "18:30", weekdays: AssistantScheduleText.workdays, push: APIClient.ScheduledTask.pushAsked), symbol: Theme.Icon.todo),
     ]
 }
 
@@ -497,11 +581,61 @@ struct AssistantRoutineTemplate: Identifiable {
 /// Settings); a new one comes up as a sheet with Cancel / Add, so trying a template and backing out doesn't create
 /// anything.
 struct AssistantTaskEditor: View {
+    /// Pure editor state for repeat/push default transitions and save preparation.
+    struct EditorState {
+        var draft: APIClient.ScheduledTask
+        /// What the hub has; nil until a new task is first saved.
+        var saved: APIClient.ScheduledTask?
+        let creating: Bool
+        var pushTouched = false
+
+        init(task: APIClient.ScheduledTask) {
+            draft = task
+            saved = task.id.isEmpty ? nil : task
+            creating = task.id.isEmpty
+        }
+
+        /// Switching to Once picks a time an hour from now; to Interval, half an hour.
+        /// While creating a new task, switching between one-off and recurring updates the untouched push default.
+        mutating func setRepeat(_ r: APIClient.ScheduledTask.Repeat, now: Date = .now, calendar: Calendar = .current) {
+            draft.repeats = r
+            if r == .once, (draft.at ?? .distantPast) < now {
+                let hour = calendar.dateInterval(of: .hour, for: now.addingTimeInterval(3600))?.start ?? now
+                draft.at = hour
+            }
+            if r == .interval, draft.everyMinutes < 5 { draft.everyMinutes = 30 }
+            if r == .cron, draft.cron.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                draft.cron = "0 9 * * 1-5"
+            }
+            if creating && saved == nil && !pushTouched {
+                let defaultPush = APIClient.ScheduledTask.defaultNewTaskPush(for: r)
+                draft.push = defaultPush
+                if defaultPush == APIClient.ScheduledTask.pushAsked { draft.sessionID = nil }
+            }
+        }
+
+        /// Explicitly choosing Push When Done sticks across repeat switches; Only Its Alerts clears Continue in Original Chat.
+        mutating func setPush(_ new: String) {
+            pushTouched = true
+            draft.push = new
+            if new == APIClient.ScheduledTask.pushAsked { draft.sessionID = nil }
+        }
+
+        /// Normalizes the draft for POST or PUT; PUT includes `push` only when changed from `saved`.
+        func taskForSave() -> APIClient.ScheduledTask {
+            var t = draft
+            t.title = t.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if Set(t.weekdays).count == 7 { t.weekdays = [] }
+            t.weekdays.sort()
+            if t.repeats != .cron { t.cron = "" }
+            t.includesPush = saved == nil || (t.push ?? "") != (saved?.push ?? "")
+            return t
+        }
+    }
+
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var draft: APIClient.ScheduledTask
-    /// What the hub has; nil until a new task is first saved.
-    @State private var saved: APIClient.ScheduledTask?
+    @State private var editor: EditorState
     @State private var running = false
     @State private var resetting = false
     @State private var confirmDelete = false
@@ -510,6 +644,9 @@ struct AssistantTaskEditor: View {
     @State private var runs: [APIClient.ScheduleRun] = []
     /// The kind whose Remove under Starts Without Asking is on its way (#8045).
     @State private var ungranting: String?
+    #if os(iOS) && canImport(PersonaNavigationSchedules)
+    @State private var cronEditor = CronScheduleEditorModel()
+    #endif
     /// Presented as the "new task" sheet: nothing is saved unless Add (or Run Now) is tapped.
     private let creating: Bool
     /// The task as the sheet opened: Cancel asks first once it differs (Mac).
@@ -518,25 +655,49 @@ struct AssistantTaskEditor: View {
     private let conversation: String?
     var save: (APIClient.ScheduledTask) async -> APIClient.ScheduledTask?
     var delete: (APIClient.ScheduledTask) async -> Void
+    private let apiProvider: () -> APIClient?
 
     init(task: APIClient.ScheduledTask, save: @escaping (APIClient.ScheduledTask) async -> APIClient.ScheduledTask?,
-         delete: @escaping (APIClient.ScheduledTask) async -> Void) {
-        _draft = State(initialValue: task)
-        _saved = State(initialValue: task.id.isEmpty ? nil : task)
+         delete: @escaping (APIClient.ScheduledTask) async -> Void,
+         apiProvider: @escaping () -> APIClient? = { nil }) {
+        _editor = State(initialValue: EditorState(task: task))
         creating = task.id.isEmpty
         opened = task
         conversation = task.sessionID
         self.save = save
         self.delete = delete
+        self.apiProvider = apiProvider
     }
+
+    private var draft: APIClient.ScheduledTask { editor.draft }
+    private var saved: APIClient.ScheduledTask? { editor.saved }
+    private var scopedAPI: APIClient? { apiProvider() ?? model.api }
 
     private var isValid: Bool {
         let titled = draft.repeats == .once || !draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return titled && !draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasPrompt = !draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        #if os(iOS) && canImport(PersonaNavigationSchedules)
+        let cronOK = cronEditor.canSave(isCronRepeat: draft.repeats == .cron, canAuthor: canAuthorCron, currentAPI: scopedAPI)
+        return titled && hasPrompt && cronOK
+        #else
+        return titled && hasPrompt
+        #endif
     }
     private var changed: Bool { saved.map { !Self.same($0, draft) } ?? true }
-    /// Push When Done shows when the hub takes it (task_push), or the task already has it.
-    private var showsPush: Bool { model.hubFeatures.contains(APIClient.ScheduledTask.pushFeature) || opened.pushesOnlyAsked }
+    /// Push When Done shows when the hub takes it (task_push), or an existing task already has it.
+    static func showsPush(hubFeatures: Set<String>, task: APIClient.ScheduledTask) -> Bool {
+        hubFeatures.contains(APIClient.ScheduledTask.pushFeature) || (!task.id.isEmpty && task.pushesOnlyAsked)
+    }
+    /// Cron repeat mode shows when the hub advertises `task_cron`, or when an existing task already uses Cron.
+    static func offersCron(hubFeatures: Set<String>, task: APIClient.ScheduledTask) -> Bool {
+        hubFeatures.contains(APIClient.ScheduledTask.cronFeature) || (task.repeats == .cron && !task.cron.isEmpty)
+    }
+    /// Interactive Cron authoring and `/api/v1/assistant/tasks/cron` previews require `task_cron` on the hub.
+    static func canAuthorCron(hubFeatures: Set<String>) -> Bool {
+        hubFeatures.contains(APIClient.ScheduledTask.cronFeature)
+    }
+    private var canAuthorCron: Bool { Self.canAuthorCron(hubFeatures: model.hubFeatures) }
+    private var showsPush: Bool { Self.showsPush(hubFeatures: model.hubFeatures, task: opened) }
     /// When Done, Put It in the Inbox shows when the hub takes it (task_inbox), or the task already has a setting.
     private var showsInbox: Bool { model.hubFeatures.contains(APIClient.ScheduledTask.inboxFeature) || !(opened.inbox ?? "").isEmpty }
     private var machineID: String { model.assistantConfig?.machineID ?? model.hubMachineID }
@@ -548,12 +709,12 @@ struct AssistantTaskEditor: View {
     private func form(_ proxy: ScrollViewProxy) -> some View {
         Form {
             Section {
-                TextField(draft.repeats == .once ? String(localized: "Title (optional)") : String(localized: "Title, e.g. “Morning briefing”"), text: $draft.title)
-                Toggle("On [Assistant Proactive Views 8da97d]", isOn: $draft.enabled)
+                TextField(draft.repeats == .once ? String(localized: "Title (optional)") : String(localized: "Title, e.g. “Morning briefing”"), text: $editor.draft.title)
+                Toggle("On [Assistant Proactive Views 8da97d]", isOn: $editor.draft.enabled)
             }
             whenSection
             Section {
-                TextField(String(localized: "What should Persona do?"), text: $draft.prompt, axis: .vertical)
+                TextField(String(localized: "What should Persona do?"), text: $editor.draft.prompt, axis: .vertical)
                     .lineLimit(8...)
             } header: {
                 Text("Prompt")
@@ -565,34 +726,7 @@ struct AssistantTaskEditor: View {
             if showsPush { pushSection }
             if showsInbox { inboxSection }
             conversationSection
-            Section {
-                Button { Task { await runNow() } } label: {
-                    HStack {
-                        Label("Run Now", systemImage: Theme.Icon.run).lineLimit(1)
-                        Spacer()
-                        if running { ProgressView() }
-                    }
-                }
-                .disabled(running || !isValid)
-                // The task's own conversation has its own row above.
-                if let last = saved?.lastSessionID, !last.isEmpty, last != saved?.runSessionID {
-                    Button { open(SessionKey(machineID: machineID, sessionID: last)) } label: {
-                        HStack {
-                            Label("View Last Result", systemImage: Theme.Icon.conversation).lineLimit(1)
-                            Spacer()
-                            if let at = saved?.lastRun {
-                                Text(Fmt.relative(at)).font(Theme.Font.body).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                        }
-                    }
-                }
-            } footer: {
-                if saved?.lastStatus == "failed", let err = saved?.lastError {
-                    Text("The last run didn't start: \(err)").foregroundStyle(Theme.danger)
-                } else {
-                    Text("Running now doesn't change its schedule. See the result in the chat when it's done.")
-                }
-            }
+            runSection
             if !runs.isEmpty {
                 Section {
                     ForEach(runs.prefix(5)) { r in AssistantRunRow(run: r, showTitle: false) }
@@ -633,25 +767,96 @@ struct AssistantTaskEditor: View {
             Text("It won't run again. Chats from earlier runs stay.")
         }
         .alert("Allow Everything?", isPresented: $confirmBypass) {
-            Button("Allow Everything", role: .destructive) { draft.permissionMode = "bypassPermissions" }
+            Button("Allow Everything", role: .destructive) { editor.draft.permissionMode = "bypassPermissions" }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("When this task runs, it won't ask before running any command, changing any file or using any tool, and no one can stop it midway. Use it only for prompts you trust and whose mistakes you can live with.")
         }
-        .onDisappear { if !creating { Task { await persist(leaving: true) } } }
+        .onDisappear {
+            #if os(iOS) && canImport(PersonaNavigationSchedules)
+            cronEditor.cancel()
+            #endif
+            if !creating { Task { await persist(leaving: true) } }
+        }
         .task(id: saved?.id) {
-            guard let id = saved?.id, !id.isEmpty, let api = model.api else { return }
+            guard let id = saved?.id, !id.isEmpty, let api = scopedAPI else { return }
             runs = (try? await api.scheduleRuns(ref: id)) ?? []
         }
+        #if os(iOS) && canImport(PersonaNavigationSchedules)
+        .task(id: "\(draft.repeats.rawValue)|\(canAuthorCron)|\(model.assistantSwitches)") {
+            guard draft.repeats == .cron else { return }
+            cronEditor.configure(
+                initialExpression: draft.cron,
+                savedExpression: saved?.cron ?? "",
+                isCreating: creating,
+                canAuthor: canAuthorCron,
+                api: scopedAPI
+            )
+        }
+        #endif
         #if DEBUG
         .onAppear {
             if UserDefaults.standard.string(forKey: "openAssistantPage") == "bypassTask" { confirmBypass = true }
             if StartGrantSample.on, saved != nil, saved?.startGrant == nil {
-                saved?.startGrant = APIClient.StartGrant(keys: StartGrantSample.kinds)
+                editor.saved?.startGrant = APIClient.StartGrant(keys: StartGrantSample.kinds)
                 Task { try? await Task.sleep(for: .milliseconds(600)); proxy.scrollTo(Self.startGrantID, anchor: .center) }
             }
         }
         #endif
+    }
+
+    /// Run Now plus the latest run's honest phase and direct execution/source chat link (no automatic resend on uncertain outcomes).
+    @ViewBuilder private var runSection: some View {
+        let last = saved.flatMap { AssistantScheduleText.lastRun($0, latestRun: runs.first, fallbackMachine: machineID) }
+        let lastTarget: APIClient.ScheduleRun.ChatTarget? = last?.chatTarget.flatMap { target in
+            (target.isSource || last?.phase.isUnresolved == true || target.key != saved?.ownConversation) ? target : nil
+        }
+        Section {
+            Button { Task { await runNow() } } label: {
+                HStack {
+                    Label("Run Now", systemImage: Theme.Icon.run).lineLimit(1)
+                    Spacer()
+                    if running { ProgressView() }
+                }
+            }
+            .disabled(running || !isValid)
+            if let last, let target = lastTarget {
+                let (symbol, tint) = AssistantRunText.symbol(last.phase)
+                let title: String = if target.isSource {
+                    String(localized: "Open Original Chat [Schedule Phase]")
+                } else if last.phase.isUnresolved {
+                    String(localized: "Open Run Chat [Schedule Phase]")
+                } else {
+                    String(localized: "View Last Result")
+                }
+                Button { open(target.key) } label: {
+                    HStack(spacing: Theme.Space.m) {
+                        ThemedIcon(symbol).font(Theme.Font.heading).foregroundStyle(tint)
+                        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                            Text(title).foregroundStyle(Color.primary).lineLimit(1)
+                            Text("\(AssistantRunText.statusWord(last.phase, quiet: last.quiet, ownerSkipped: last.ownerSkipped)) · \(WhenText.text(of: last.at))")
+                                .font(Theme.Font.caption)
+                                .foregroundStyle(AssistantRunText.detailColor(last.phase))
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: Theme.Space.xs)
+                        ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.captionStrong).foregroundStyle(.tertiary)
+                    }
+                }
+                .accessibilityIdentifier("task.lastRunChat")
+            }
+        } footer: {
+            if let last, last.phase.isDefiniteFailure, let err = last.error, !err.isEmpty {
+                Text("The last run didn't start: \(err)").foregroundStyle(Theme.danger)
+            } else if let last, last.phase.isUncertain {
+                Text("The last run's outcome hasn't been confirmed yet. Open its chat to check progress — Persona won't resend it automatically. [Schedule Phase]")
+                    .foregroundStyle(Theme.cautionText)
+            } else if let last, last.phase == .accepted || last.phase == .running {
+                Text("The latest run is still in progress. Open its chat to follow along. [Schedule Phase]")
+            } else {
+                Text("Running now doesn't change its schedule. See the result in the chat when it's done.")
+            }
+        }
     }
 
     /// Starts without asking (#8045): the kinds of task this task's own runs start without the plan card, each with Remove.
@@ -695,7 +900,7 @@ struct AssistantTaskEditor: View {
         do {
             let t = try await api.revokeStartGrant(task: id, kind: kind)
             // only the grant: what is being edited stays as it is
-            withAnimation(Theme.Motion.standard) { saved?.startGrant = t.startGrant }
+            withAnimation(Theme.Motion.standard) { editor.saved?.startGrant = t.startGrant }
             Haptics.success()
         } catch {
             model.show(error)
@@ -708,7 +913,7 @@ struct AssistantTaskEditor: View {
         Section {
             // A task that pushes only what it sends runs in its own conversation (the hub clears session_id too).
             if conversation != nil && !draft.pushesOnlyAsked {
-                Toggle("Continue in Original Chat", isOn: Binding(get: { draft.sessionID != nil }, set: { draft.sessionID = $0 ? conversation : nil }))
+                Toggle("Continue in Original Chat", isOn: Binding(get: { draft.sessionID != nil }, set: { editor.draft.sessionID = $0 ? conversation : nil }))
             }
             if draft.sessionID == nil {
                 if let own = saved?.ownConversation {
@@ -766,7 +971,7 @@ struct AssistantTaskEditor: View {
                             [(value: "", label: String(localized: "Don’t")),
                              (value: APIClient.ScheduledTask.inboxWorthy, label: String(localized: "Worth a Look")),
                              (value: APIClient.ScheduledTask.inboxEvery, label: String(localized: "Every Time"))],
-                            selection: Binding { draft.inbox ?? "" } set: { new in withAnimation(Theme.Motion.standard) { draft.inbox = new } })
+                            selection: Binding { draft.inbox ?? "" } set: { new in withAnimation(Theme.Motion.standard) { editor.draft.inbox = new } })
                 .accessibilityIdentifier("task-inbox")
         } header: {
             Text("When Done, Put It in the Inbox")
@@ -783,13 +988,12 @@ struct AssistantTaskEditor: View {
         }
     }
 
-    /// Only Its Alerts leaves Continue in Original Chat: such a task runs in its own conversation. Every Run is sent as "" (the default),
-    /// so a task switched back is saved as such; one never switched sends nothing.
+    /// Only Its Alerts leaves Continue in Original Chat: such a task runs in its own conversation. Once the user picks a
+    /// push option on a new task, switching Repeat keeps their choice instead of flipping back to the repeat kind's default.
     private var push: Binding<String> {
         Binding { draft.push ?? "" } set: { new in
             withAnimation(Theme.Motion.standard) {
-                draft.push = new
-                if new == APIClient.ScheduledTask.pushAsked { draft.sessionID = nil }
+                editor.setPush(new)
             }
         }
     }
@@ -800,8 +1004,8 @@ struct AssistantTaskEditor: View {
         defer { resetting = false }
         do {
             let t = try await api.freshTaskConversation(id)
-            saved?.runMachineID = t.runMachineID
-            saved?.runSessionID = t.runSessionID
+            editor.saved?.runMachineID = t.runMachineID
+            editor.saved?.runSessionID = t.runSessionID
             Haptics.success()
             model.toast = Toast(String(localized: "The next run will start a new chat"), style: .success)
         } catch {
@@ -827,13 +1031,22 @@ struct AssistantTaskEditor: View {
                 DatePicker("Time", selection: at, in: Date.now..., displayedComponents: [.date, .hourAndMinute])
             case .daily:
                 DatePicker("Time", selection: time, displayedComponents: .hourAndMinute)
-                AssistantWeekdayPicker(days: $draft.weekdays)
+                AssistantWeekdayPicker(days: $editor.draft.weekdays)
                     .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
             case .interval:
-                Picker("Interval [Assistant Proactive Views 4f5df7]", selection: $draft.everyMinutes) {
+                Picker("Interval [Assistant Proactive Views 4f5df7]", selection: $editor.draft.everyMinutes) {
                     ForEach(intervals, id: \.self) { m in Text(AssistantScheduleText.every(m)).tag(m) }
                 }
             case .cron:
+                #if os(iOS) && canImport(PersonaNavigationSchedules)
+                CronScheduleEditorView(
+                    cron: $editor.draft.cron,
+                    model: cronEditor,
+                    canAuthor: canAuthorCron,
+                    savedCronText: draft.cron == saved?.cron ? draft.cronText : nil,
+                    apiProvider: { scopedAPI }
+                )
+                #else
                 // Shown, not edited here: the web editor checks an expression as it is typed (docs/assistant/assistant.md "Scheduled tasks").
                 LabeledContent("Cron Expression") {
                     Text(verbatim: draft.cron).font(Theme.Font.code).textSelection(.enabled)
@@ -841,6 +1054,7 @@ struct AssistantTaskEditor: View {
                 if let text = draft.cronText {
                     Text(text).font(Theme.Font.secondary).foregroundStyle(.secondary)
                 }
+                #endif
             }
         } header: {
             Text("When")
@@ -852,7 +1066,12 @@ struct AssistantTaskEditor: View {
                 case .once: Text("Runs once at the set time, then leaves the list (it stays in the run history).")
                 case .daily: Text("\(AssistantScheduleText.repeats(draft.weekdays)) at \(draft.time), in your phone's time zone.")
                 case .interval: Text("Runs \(AssistantScheduleText.every(draft.everyMinutes)), counting from when it's saved.")
-                case .cron: Text("Runs when its cron expression matches, in your time zone. To change the expression, edit it in Persona on the web or ask Persona.")
+                case .cron:
+                    if canAuthorCron {
+                        Text("Runs when its Cron schedule matches, in your hub's time zone.")
+                    } else {
+                        Text("Runs when its cron expression matches, in your time zone. To change the expression, edit it in Persona on the web or ask Persona.")
+                    }
                 }
             }
         }
@@ -898,12 +1117,12 @@ struct AssistantTaskEditor: View {
         }
     }
 
-    /// The rules the editor offers; Cron only for a task that is one (its expression is edited on the web).
+    /// The rules the editor offers; Cron appears when the hub supports `task_cron` or an existing task already uses Cron.
     private var repeatOptions: [(value: APIClient.ScheduledTask.Repeat, label: String)] {
         var options: [(value: APIClient.ScheduledTask.Repeat, label: String)] = [
             (.once, String(localized: "Once")), (.daily, String(localized: "Every Day")), (.interval, String(localized: "Interval [Assistant Proactive Views 100107]")),
         ]
-        if opened.repeats == .cron, !opened.cron.isEmpty { options.append((.cron, String(localized: "Cron"))) }
+        if Self.offersCron(hubFeatures: model.hubFeatures, task: opened) { options.append((.cron, String(localized: "Cron"))) }
         return options
     }
 
@@ -919,7 +1138,7 @@ struct AssistantTaskEditor: View {
             if new == "bypassPermissions" && draft.permissionMode != new {
                 confirmBypass = true
             } else {
-                draft.permissionMode = new.isEmpty ? nil : new
+                editor.draft.permissionMode = new.isEmpty ? nil : new
             }
         }
     }
@@ -928,18 +1147,24 @@ struct AssistantTaskEditor: View {
     private var repeats: Binding<APIClient.ScheduledTask.Repeat> {
         Binding { draft.repeats } set: { r in
             withAnimation(Theme.Motion.standard) {
-                draft.repeats = r
-                if r == .once, (draft.at ?? .distantPast) < .now {
-                    let hour = Calendar.current.dateInterval(of: .hour, for: .now.addingTimeInterval(3600))?.start ?? .now
-                    draft.at = hour
-                }
-                if r == .interval, draft.everyMinutes < 5 { draft.everyMinutes = 30 }
+                editor.setRepeat(r)
             }
+            #if os(iOS) && canImport(PersonaNavigationSchedules)
+            if r == .cron {
+                cronEditor.configure(
+                    initialExpression: editor.draft.cron,
+                    savedExpression: saved?.cron ?? "",
+                    isCreating: creating,
+                    canAuthor: canAuthorCron,
+                    api: scopedAPI
+                )
+            }
+            #endif
         }
     }
 
     private var at: Binding<Date> {
-        Binding { draft.at ?? .now.addingTimeInterval(3600) } set: { draft.at = $0 }
+        Binding { draft.at ?? .now.addingTimeInterval(3600) } set: { editor.draft.at = $0 }
     }
 
     /// The DatePicker edits "HH:MM" through a date today.
@@ -949,7 +1174,7 @@ struct AssistantTaskEditor: View {
             return Calendar.current.date(bySettingHour: parts.first ?? 9, minute: parts.count > 1 ? parts[1] : 0, second: 0, of: .now) ?? .now
         } set: { d in
             let c = Calendar.current.dateComponents([.hour, .minute], from: d)
-            draft.time = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+            editor.draft.time = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
         }
     }
 
@@ -970,17 +1195,22 @@ struct AssistantTaskEditor: View {
         guard !deleted, changed else { return saved }
         guard isValid else {
             if leaving {
-                model.toast = Toast(draft.repeats == .once ? String(localized: "A prompt is required; your changes weren't saved") : String(localized: "A title and prompt are required; your changes weren't saved"), style: .error)
+                let message: String
+                if draft.repeats == .cron {
+                    message = String(localized: "Check the Cron schedule before leaving; your changes weren't saved")
+                } else if draft.repeats == .once {
+                    message = String(localized: "A prompt is required; your changes weren't saved")
+                } else {
+                    message = String(localized: "A title and prompt are required; your changes weren't saved")
+                }
+                model.toast = Toast(message, style: .error)
             }
             return nil
         }
-        var t = draft
-        t.title = t.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if Set(t.weekdays).count == 7 { t.weekdays = [] }
-        t.weekdays.sort()
+        let t = editor.taskForSave()
         guard let s = await save(t) else { return nil }
-        saved = s
-        if !leaving { draft.id = s.id }
+        editor.saved = s
+        if !leaving { editor.draft.id = s.id }
         return s
     }
 
@@ -1085,7 +1315,7 @@ struct AssistantMemoryEntry: Identifiable, Hashable {
     let body: String
     var id: String { file.name }
 
-    static let index = "MEMORY.md"
+    nonisolated static let index = "MEMORY.md"
     static let categories = ["", "user", "feedback", "project", "reference"]
 
     init(_ file: APIClient.MemoryFile, title: String? = nil, hook: String? = nil) {
@@ -1169,12 +1399,13 @@ struct AssistantMemoryView: View {
     @Environment(AppModel.self) private var model
     @State private var page: AssistantMemoryModel
     @State private var dreaming = MemoryDreamingModel()
+    @State private var dreamHistory = MemoryDreamHistoryModel()
     /// The health space's memory (Health › Health Memory, docs/assistant/health.md) instead of the assistant's.
     private var health: Bool { page.space == Session.healthSpace }
     private var showDreaming: Bool { !health && dreaming.value != nil }
 
     /// The current hub and assistant together: either one can move a still-open memory view to another settings scope.
-    private struct DreamingScope: Equatable {
+    private nonisolated struct DreamingScope: Hashable, Sendable {
         var hub: String?
         var assistant: Int
     }
@@ -1189,15 +1420,21 @@ struct AssistantMemoryView: View {
                 Section {
                     Toggle(isOn: Binding(
                         get: { dreaming.value ?? false },
-                        set: { on in Task { await dreaming.set(on) } }
+                        set: { on in Task {
+                            await dreaming.set(on)
+                            if !dreamHistory.unavailable { await dreamHistory.load() }
+                        } }
                     )) {
                         Label("Consolidate Preferences Into Memory", systemImage: Theme.Icon.memory)
                     }
                     .disabled(dreaming.saving)
                     .accessibilityIdentifier("assistant-memory-dreaming")
                 } footer: {
-                    Text("Off by default. Runs at most once a day using your Information processing model, looking only at recent messages you wrote in the main chat (never Health, other chats, or tool output). You can edit or delete the resulting note here anytime.")
+                    Text("Off by default. Persona reviews what you wrote in your main chat and how you edited messages before sending them. You can review and undo recent changes here.")
                 }
+            }
+            if showDreaming {
+                MemoryDreamHistorySection(history: dreamHistory, refreshMemory: page.load)
             }
             if !page.entries.isEmpty {
                 Section {
@@ -1260,8 +1497,15 @@ struct AssistantMemoryView: View {
         }
         .navigationDestination(item: $debugOpen) { AssistantMemoryDetail(initial: $0, page: page) }
         .task { await load() }
-        .refreshable { await load() }
+        .refreshable {
+            await load()
+            if !health { await dreamHistory.load() }
+        }
+        .tabActiveTask(id: DreamingScope(hub: model.hub?.group, assistant: model.assistantSwitches)) {
+            if !health { await dreamHistory.observe() }
+        }
         .onChange(of: DreamingScope(hub: model.hub?.group, assistant: model.assistantSwitches)) {
+            dreamHistory.reset()
             Task {
                 if health {
                     await page.restart()
@@ -1342,7 +1586,7 @@ struct AssistantMemoryDetail: View {
                     HStack(spacing: Theme.Space.s) {
                         AssistantMemoryTag(title: AssistantMemoryEntry.categoryTitle(entry.type ?? ""), color: entry.typeColor)
                         if let at = entry.file.updatedAt {
-                            Text("Updated \(Fmt.relative(at))").font(Theme.Font.label).foregroundStyle(.secondary)
+                            Text("Updated \(WhenText.text(of: at))").font(Theme.Font.label).foregroundStyle(.secondary)
                         }
                     }
                     if let description = entry.description {
@@ -1473,6 +1717,7 @@ struct AssistantNotesView: View {
     @Environment(AppModel.self) private var model
     @State private var text = ""
     @State private var original: String?
+    @State private var notesAPI: APIClient?
     @State private var saving = false
     @FocusState private var focused: Bool
 
@@ -1500,28 +1745,36 @@ struct AssistantNotesView: View {
             }
         }
         .task {
-            guard original == nil else { return }
+            guard original == nil, let api = model.api?.currentAssistantSettings() else { return }
             if model.assistantConfig == nil { await model.refreshAssistant() }
+            guard !Task.isCancelled, api.sameSettingsScope(as: model.api) else { return }
             text = model.assistantConfig?.notes ?? ""
             original = text
+            notesAPI = api
         }
         .onDisappear { if changed { Task { await save() } } }
     }
 
     private func save() async {
-        guard let api = model.api, changed else { return }
+        guard let api = notesAPI, api.sameSettingsScope(as: model.api), changed, !saving else { return }
         saving = true
         defer { saving = false }
         let value = text
         do {
+            #if os(iOS)
+            let saved = try await api.setAssistant(notes: value)
+            await AssistantAboutMeRevision.record(saved.notes ?? value, group: api.group, assistant: api.managerID)
+            #else
             _ = try await api.setAssistant(notes: value)
+            #endif
+            guard api.sameSettingsScope(as: model.api) else { return }
             original = value
             focused = false
             await model.refreshAssistant()
             Haptics.success()
             model.toast = Toast(String(localized: "Saved; applies to new chats"), style: .success)
         } catch {
-            model.show(error)
+            if api.sameSettingsScope(as: model.api) { model.show(error) }
         }
     }
 }

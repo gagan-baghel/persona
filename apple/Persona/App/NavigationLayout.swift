@@ -16,15 +16,22 @@ import SwiftUI
 /// once. The Mac (frozen) and Apple Vision Pro keep their own navigation and never show the choice.
 enum NavigationLayout: String, CaseIterable, Identifiable {
     case sidebar, separate
+    /// `tabs`, the Tab Bar layout (#24480): the places along the foot of a phone (Assistant, Agents, the pages pinned
+    /// to the bar, More; the owner's order since 2026-12-08), each root's top bar only its round buttons, and the drawer the assistant's chats alone.
+    /// Compact width only; at regular width it is Merged, as nothing picked is.
+    case tabs
 
     /// The UserDefaults key; `-app.navigation sidebar` at launch picks the sidebar, `-app.navigation ""` nothing (UI
     /// tests, screenshots).
     static let key = "app.navigation"
 
-    /// The layout in effect: the one picked (`key`'s raw value), else Merged at regular width and Separate at compact
-    /// width (#4206: the owner's delegate picked "Merged where wide", 2026-11-14).
+    /// The layout in effect: the one picked (`key`'s raw value), else Merged at regular width and the Tab Bar at
+    /// compact width (#24480, the owner; Separate was the compact default until then, #4206). The Tab Bar is a phone's
+    /// layout: picked, it is still Merged where the sidebar stands beside the page.
     static func effective(picked: String, regular: Bool) -> NavigationLayout {
-        NavigationLayout(rawValue: picked) ?? (regular ? .sidebar : .separate)
+        let picked = NavigationLayout(rawValue: picked)
+        if regular { return picked == .separate ? .separate : .sidebar }
+        return picked ?? .tabs
     }
 
     var id: String { rawValue }
@@ -34,6 +41,7 @@ enum NavigationLayout: String, CaseIterable, Identifiable {
         switch self {
         case .separate: String(localized: "Separate [Navigation Layout]")
         case .sidebar: String(localized: "Merged [Navigation Layout]")
+        case .tabs: String(localized: "navigation.layout.tabs", defaultValue: "Tab Bar", comment: "Settings › Appearance › Sidebar: the phone's places along the foot")
         }
     }
 
@@ -44,6 +52,8 @@ enum NavigationLayout: String, CaseIterable, Identifiable {
             String(localized: "Assistant and Agents each have a page. On iPhone you switch at the top, on iPhone Duo with a tab bar down the side or along the bottom, and on iPad with the Persona and Agents tabs.")
         case .sidebar:
             String(localized: "The main chat, pages, Persona chats and Agents are all in one sidebar, as in the web app. On iPhone it slides in from the left; on iPad it stays on the left.")
+        case .tabs:
+            String(localized: "navigation.layout.tabs.summary", defaultValue: "Assistant, Agents and More along the bottom of the phone, with the pages you pin beside them. Your chats are in the drawer. iPad keeps its sidebar.", comment: "Settings › Appearance › Sidebar: what the Tab Bar layout does")
         }
     }
 

@@ -30,9 +30,9 @@ vi.mock("../../lib/store", async (orig) => {
     onHubEvent: () => () => {},
   };
 });
-vi.mock("../../views/chat/ChatView", () => ({ ChatView: () => null }));
+vi.mock("../../views/shell/chat/ChatView", () => ({ ChatView: () => null }));
 
-import { Health } from "./Health";
+import { HealthWorkspace as Health } from "./HealthWorkspace";
 import { closePanel, getPanel, type Panel } from "../../lib/panel";
 import { t } from "../../i18n";
 
@@ -67,6 +67,9 @@ describe("the Health home's reports card", () => {
   it("reads the reports on the health space's machine, not on the shown assistant's", async () => {
     act(() => root.render(<Health fresh onToggleSidebar={() => {}} />));
     await flush();
+    const disclosure = [...host.querySelectorAll<HTMLButtonElement>("button[aria-controls]")].find((b) => b.textContent === t("health.reports"))!;
+    await act(async () => disclosure.click());
+    await flush();
     expect(reportReads()).toEqual(["/machines/mac-a/health/reports"]);
     expect(card()?.textContent).toContain(t("health.reports_empty"));
   });
@@ -76,6 +79,9 @@ describe("the Health home's reports card", () => {
     hub.shown = null;
     act(() => root.render(<Health fresh onToggleSidebar={() => {}} />));
     await flush();
+    const disclosure = [...host.querySelectorAll<HTMLButtonElement>("button[aria-controls]")].find((b) => b.textContent === t("health.reports"))!;
+    await act(async () => disclosure.click());
+    await flush();
     expect(reportReads()).toEqual([]);
     expect(card()?.querySelector("[role=status]")).toBeNull();
     expect(card()?.textContent).toContain(t("health.reports_load_failed", { error: "health list down" }));
@@ -84,6 +90,9 @@ describe("the Health home's reports card", () => {
   it("keeps enabled Health report file links opening normal writable file panels", async () => {
     hub.reports = [{ name: "annual", title: "Annual checkup", record_path: "/reports/annual.md", size: 1200, modified_at: "2026-11-20T08:00:00Z" }];
     act(() => root.render(<Health fresh onToggleSidebar={() => {}} />));
+    await flush();
+    const disclosure = [...host.querySelectorAll<HTMLButtonElement>("button[aria-controls]")].find((b) => b.textContent === t("health.reports"))!;
+    await act(async () => disclosure.click());
     await flush();
     const row = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Annual checkup"))!;
     await act(async () => row.click());

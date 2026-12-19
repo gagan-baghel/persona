@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -58,12 +59,13 @@ func marketDisplayMetadata(raw json.RawMessage) *Manifest {
 		return nil
 	}
 	var fields struct {
-		ID          string `json:"id"`
-		Name        string `json:"name"`
-		Version     string `json:"version"`
-		Description string `json:"description"`
-		Publisher   string `json:"publisher"`
-		Homepage    string `json:"homepage"`
+		ID          string          `json:"id"`
+		Name        string          `json:"name"`
+		Version     string          `json:"version"`
+		Description string          `json:"description"`
+		Publisher   string          `json:"publisher"`
+		Homepage    string          `json:"homepage"`
+		Clients     json.RawMessage `json:"clients"`
 		Engines     struct {
 			Persona string `json:"persona"`
 		} `json:"engines"`
@@ -75,10 +77,14 @@ func marketDisplayMetadata(raw json.RawMessage) *Manifest {
 	if len(homepage) > StringMost || !isHTTPS(homepage) {
 		homepage = ""
 	}
+	var clients clientPlatforms
+	if len(fields.Clients) != 0 && (json.Unmarshal(fields.Clients, &clients) != nil || clients.check(wire.Platforms) != nil) {
+		clients = nil
+	}
 	return &Manifest{
 		ID: fields.ID, Name: fields.Name, Version: fields.Version,
 		Description: clip(fields.Description, StringMost), Publisher: clip(fields.Publisher, StringMost),
-		Homepage: homepage, Engines: Engines{Persona: fields.Engines.Persona},
+		Homepage: homepage, Clients: clients, Engines: Engines{Persona: fields.Engines.Persona},
 	}
 }
 

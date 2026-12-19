@@ -1,0 +1,76 @@
+{
+  "string": [
+    {
+      "name": "live_view_recording_title",
+      "value": "Recording"
+    },
+    {
+      "name": "live_view_recording_paused",
+      "value": "Recording paused"
+    },
+    {
+      "name": "live_view_recording_uploading",
+      "value": "Uploading recording"
+    },
+    {
+      "name": "live_view_recording_default_topic",
+      "value": "Voice memo"
+    },
+    {
+      "name": "live_view_recording_capsule_rec",
+      "value": "REC"
+    },
+    {
+      "name": "live_view_recording_capsule_paused",
+      "value": "Paused"
+    },
+    {
+      "name": "live_view_recording_capsule_upload",
+      "value": "Upload"
+    },
+    {
+      "name": "live_view_card_needs_badge",
+      "value": "Needs you"
+    },
+    {
+      "name": "live_view_card_working_badge",
+      "value": "Working"
+    },
+    {
+      "name": "live_view_card_unread_badge",
+      "value": "Unread"
+    },
+    {
+      "name": "live_view_card_recording_badge",
+      "value": "Live"
+    },
+    {
+      "name": "push_remote_notification_title",
+      "value": "Persona"
+    },
+    {
+      "name": "push_remote_notification_body",
+      "value": "Open Persona for the latest update."
+    },
+    {
+      "name": "background_task_recording_title",
+      "value": "Persona recording in background"
+    },
+    {
+      "name": "background_task_voice_title",
+      "value": "Persona voice call active"
+    },
+    {
+      "name": "background_task_transfer_title",
+      "value": "Persona syncing in background"
+    },
+    {
+      "name": "live_view_card_ability_desc",
+      "value": "Persona Live View custom expansion card"
+    },
+    {
+      "name": "remote_notification_ability_desc",
+      "value": "Persona remote push notification handler"
+    }
+  ]
+}

@@ -3,6 +3,12 @@
   "$id": "protocol.schema.json",
   "title": "Extension process protocol",
   "description": "The process protocol (version 1) between the hub and an extension's program: one JSON object a line on stdin / stdout (or a unix socket), keys in snake_case. Also what the apps send the hub to draw a slot.",
+  "x-methods": {
+    "ui.query": {"from": "hub", "params": "UIQueryParams", "result": "UIQueryResult"},
+    "lark_tokens.tenant": {"from": "hub", "params": "LarkTenantTokenParams", "result": "LarkTenantTokenResult"},
+    "lark_tokens.user": {"from": "hub", "params": "LarkUserTokenParams", "result": "LarkUserTokenResult"},
+    "lark_tokens.endpoint": {"from": "hub", "params": "LarkEndpointParams", "result": "LarkEndpointResult"}
+  },
   "$defs": {
     "Frame": {
       "description": "One line: a request {id, method, params}, an answer {id, result} or {id, error}, or an event {event, params}.",
@@ -47,23 +53,23 @@
       "required": ["state"]
     },
     "AuthPromptKind": {
-      "description": "What an auth.step prompt shows: device_code, qr, or loopback_oauth. Absent (or empty in Go) means fields to fill.",
+      "description": "What an auth.step prompt shows: device_code, qr, loopback_oauth, or fixed-path oauth2. Absent (or empty in Go) means fields to fill.",
       "type": "string",
-      "enum": ["device_code", "qr", "loopback_oauth"],
+      "enum": ["device_code", "qr", "loopback_oauth", "oauth2"],
       "x-enum": "closed"
     },
     "AuthPromptState": {
-      "description": "Opaque CSRF state returned on a loopback_oauth prompt and echoed back on the loopback callback.",
+      "description": "Opaque CSRF state returned on a browser OAuth prompt and echoed back on the callback.",
       "type": "string",
       "x-text": "AuthPromptState"
     },
     "AuthStepParams": {
-      "description": "auth.step: step \"\" starts over; values are the fields of the step before; callback_url is an optional loopback HTTP callback URL offered by a client that supports loopback_oauth.",
+      "description": "auth.step: step \"\" starts over; values are the fields of the step before; callback_url is an optional host-provided fixed OAuth redirect URI or an explicit client loopback callback.",
       "type": "object",
       "properties": {
         "step": {"type": "string"},
         "values": {"type": "object", "additionalProperties": {"type": "string"}},
-        "callback_url": {"type": "string", "maxLength": 2048, "description": "Optional loopback HTTP callback URL (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or http://[::1]:<port>/...) for loopback_oauth."}
+        "callback_url": {"type": "string", "maxLength": 2048, "description": "Optional host-provided HTTPS or local loopback fixed OAuth redirect URI, or an explicit loopback HTTP callback for loopback_oauth."}
       },
       "required": ["step"]
     },
@@ -78,14 +84,14 @@
       "required": ["name", "label"]
     },
     "AuthPrompt": {
-      "description": "auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on callback), or done. For device_code and qr the app asks the same step again (no values) every interval seconds.",
+      "description": "auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on callback), or done. For device_code, qr and oauth2 the app asks the same step again (no values) every interval seconds.",
       "type": "object",
       "properties": {
         "step": {"type": "string"},
         "fields": {"type": "array", "items": {"$ref": "#/$defs/AuthField"}},
-        "kind": {"$ref": "#/$defs/AuthPromptKind", "description": "Absent or empty: fields to fill; device_code; qr; loopback_oauth."},
+        "kind": {"$ref": "#/$defs/AuthPromptKind", "description": "Absent or empty: fields to fill; device_code; qr; loopback_oauth; oauth2."},
         "url": {"type": "string"},
-        "state": {"type": "string", "x-text": "AuthPromptState", "maxLength": 512, "description": "Opaque state for loopback_oauth, echoed on the loopback callback and verified before submitting the authorization code."},
+        "state": {"type": "string", "x-text": "AuthPromptState", "maxLength": 512, "description": "Opaque state for loopback_oauth or oauth2, echoed on the callback and verified before submitting the authorization code."},
         "user_code": {"type": "string"},
         "interval": {"type": "integer"},
         "hint": {"type": "string"},
@@ -115,7 +121,7 @@
       "required": ["ok"]
     },
     "HubRole": {"type": "string", "enum": ["center", "member"]},
-    "HubCapability": {"type": "string", "enum": ["inbox_group", "inbox_group_state", "tool_images", "tool_views"]},
+    "HubCapability": {"type": "string", "enum": ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system"]},
     "InitializeParams": {
       "description": "What the hub sends first. The extension is under extension; hubs before the rename (#1844) send it as plugin, newer hubs send both.",
       "type": "object",
@@ -179,6 +185,20 @@
       },
       "required": ["protocol", "id", "version"]
     },
+    "ViewerDeviceID": {
+      "type": "string",
+      "x-id": "ViewerDeviceID",
+      "description": "The authenticated viewing device's credential id (dev_<12hex>) when known; omitted for non-device or unidentified callers."
+    },
+    "WebBundleValue": {
+      "description": "One JSON value whose shape belongs to the extension's named query or action.",
+      "x-untagged": true,
+      "x-json-value": true,
+      "oneOf": [
+        {"type": "null"}, {"type": "boolean"}, {"type": "number"}, {"type": "string"},
+        {"type": "array", "items": {}}, {"type": "object", "additionalProperties": {}}
+      ]
+    },
     "UIParams": {
       "description": "ui.render's and ui.action's parameters: what to draw, where, for whom.",
       "type": "object",
@@ -187,18 +207,79 @@
         "state": {"type": "string"},
         "action": {"type": "string"},
         "values": {"type": "object", "additionalProperties": {"type": "string"}},
+        "params": {"$ref": "#/$defs/WebBundleValue", "description": "Structured Web page action input, independent of the legacy string values."},
         "owner_ui_token": {"type": "string", "description": "ui.action only, to an extension granted assistant.entries.write: a one-use token, good for 30 seconds, that lets the write this action makes (assistant.entries.write / withdraw) be stored as the owner's own."},
         "placement": {"$ref": "view.schema.json#/$defs/Placement"},
         "size": {"$ref": "view.schema.json#/$defs/Size"},
         "ui_version": {"type": "integer"},
+        "conversation_presentations": {
+          "description": "Recognized host presentations for scoped conversation intents, independent of ui_version. If absent, keep the existing workflow.",
+          "type": "array", "uniqueItems": true, "items": {"$ref": "workspace.schema.json#/$defs/WorkspacePresentation"}
+        },
         "tz": {"type": "string"},
         "locale": {"type": "string"},
         "platform": {"$ref": "view.schema.json#/$defs/Platform"},
+        "viewer_device_id": {"$ref": "#/$defs/ViewerDeviceID"},
         "machine": {"$ref": "#/$defs/UIMachine"},
         "launcher": {"$ref": "#/$defs/UILauncher"},
-        "item": {"$ref": "#/$defs/UIInboxItem"}
+        "item": {"$ref": "#/$defs/UIInboxItem"},
+        "files": {"type": "array", "items": {"$ref": "#/$defs/UIFile"}, "description": "ui.action only, for an action with upload: the files the user picked, in the order picked."}
       },
       "required": ["contribution", "state", "placement", "size", "ui_version"]
+    },
+    "UIFile": {
+      "description": "A file the user uploaded for an action (docs \"Files from the user\"): its name as the user's file was called (no directories), its size in bytes, and where it is now, inside the extension's own data directory. The hub deletes it when ui.action returns: move or copy it to keep it.",
+      "type": "object",
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": 255},
+        "size": {"type": "integer", "minimum": 0},
+        "path": {"type": "string", "minLength": 1}
+      },
+      "required": ["name", "size", "path"]
+    },
+    "ProtectedCopy": {
+      "description": "A privileged Web bundle action's host-only clipboard result. Value is limited to 4096 UTF-8 bytes. Label and toast must be public.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value"],
+      "properties": {
+        "value": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "clear_after_seconds": {"type": "integer", "minimum": 5, "maximum": 300},
+        "label": {"type": "string"},
+        "toast": {"type": "string"}
+      }
+    },
+    "UIBundleActionResult": {
+      "description": "A custom page's ui.action reply. Only toast, view.state and optional JSON data reach the page.",
+      "type": "object",
+      "properties": {
+        "toast": {"type": "string"},
+        "view": {"$ref": "view.schema.json#/$defs/View"},
+        "data": {"$ref": "#/$defs/WebBundleValue"},
+        "protected_copy": {"$ref": "#/$defs/ProtectedCopy"}
+      }
+    },
+    "UIQueryParams": {
+      "description": "A read-only ui.query from an authorized custom page. May run on load or after ui.invalidate, without a user gesture.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {"type": "string"},
+        "query": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
+        "params": {"$ref": "#/$defs/WebBundleValue"},
+        "placement": {"$ref": "view.schema.json#/$defs/Placement"},
+        "size": {"$ref": "view.schema.json#/$defs/Size"},
+        "ui_version": {"type": "integer"},
+        "platform": {"$ref": "view.schema.json#/$defs/Platform"},
+        "viewer_device_id": {"$ref": "#/$defs/ViewerDeviceID"},
+        "locale": {"type": "string"}
+      },
+      "required": ["contribution", "query", "placement", "size", "ui_version"]
+    },
+    "UIQueryResult": {
+      "type": "object",
+      "properties": {"data": {"$ref": "#/$defs/WebBundleValue"}},
+      "required": ["data"]
     },
     "UIImageParams": {
       "description": "ui.image's parameters (UI version 6): the hub asks the extension for a picture it drew as a ref, for the ui contribution that drew it. width is the pixel width the app wants (320, 640, 1280 or 2048; 0 when it says nothing); the extension may ignore it.",
@@ -283,6 +364,10 @@
         "locale": {"type": "string"},
         "platform": {"$ref": "view.schema.json#/$defs/Platform"},
         "ui_version": {"type": "integer"},
+        "conversation_presentations": {
+          "description": "Explicit opt-in to scoped conversations. The host ignores unknown presentation names. No known value means unsupported.",
+          "type": "array", "maxItems": 16, "items": {"type": "string", "maxLength": 64}
+        },
         "unsupported": {
           "type": "array",
           "maxItems": 32,
@@ -434,6 +519,19 @@
         "view": {"$ref": "view.schema.json#/$defs/View"}
       }
     },
+    "NotifyOccurrenceKey": {"type": "string", "x-id": "NotifyOccurrenceKey", "pattern": "^[a-zA-Z0-9._:+-]{1,192}$", "description": "One durable acceptance per installation and key. Independent of notification replacement IDs."},
+    "NotifyDestination": {
+      "description": "A review identified by its ISO week, never an application URL or path. N-1 projection retires with #30273.",
+      "type": "object", "additionalProperties": false, "required": ["review"],
+      "properties": {"review": {"type": "string", "pattern": "^[0-9]{4}-W(0[1-9]|[1-4][0-9]|5[0-3])$"}}
+    },
+    "NotifyResult": {
+      "description": "Delivery selection for one notification. A duplicate was already accepted; its physical delivery is not known.",
+      "type": "object", "required": ["sent"],
+      "properties": {
+        "sent": {"type": "boolean"}, "held": {"type": "boolean"}, "reason": {"type": "string"}, "duplicate": {"type": "boolean"}
+      }
+    },
     "NotifyAction": {
       "description": "A button on an extension's notification (POST /api/v1/notify actions, at most 3). A tap runs ui.action on the notification's ui with this id; input asks for a line of text first (values.text).",
       "type": "object",
@@ -464,9 +562,22 @@
         "file": {"type": "string", "maxLength": 256},
         "line": {"type": "integer", "minimum": 0},
         "column": {"type": "integer", "minimum": 0},
-        "in_app": {"type": "boolean", "description": "Persona's own code, not a library's or the system's."}
+        "in_app": {"type": "boolean", "description": "Persona's own code, not a library's or the system's."},
+        "address": {"type": "string", "pattern": "^0x[0-9a-f]{1,16}$", "description": "A native frame's instruction address, lowercase hexadecimal: with the report's images, a backend that has the debug symbols symbolicates it."}
       },
       "required": []
+    },
+    "ErrorImage": {
+      "description": "A binary image a native stack ran through: which build of it (its UUID, by which debug symbols such as a dSYM are found) and where it was loaded.",
+      "type": "object",
+      "properties": {
+        "name": {"type": "string", "maxLength": 256, "description": "The image's file name, never a path."},
+        "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "description": "The image's build UUID (Mach-O LC_UUID), lowercase."},
+        "address": {"type": "string", "pattern": "^0x[0-9a-f]{1,16}$", "description": "Where the image was loaded, lowercase hexadecimal."},
+        "size": {"type": "integer", "minimum": 0, "description": "The image's size in bytes, when known."},
+        "arch": {"type": "string", "maxLength": 16, "description": "The CPU architecture, such as arm64e."}
+      },
+      "required": ["uuid", "address"]
     },
     "ErrorException": {
       "description": "One exception of a report; frames innermost last (the order Sentry uses).",
@@ -509,6 +620,7 @@
         "breadcrumbs": {"type": "array", "maxItems": 30, "items": {"$ref": "#/$defs/ErrorBreadcrumb"}},
         "tags": {"type": "object", "maxProperties": 16, "additionalProperties": {"type": "string", "maxLength": 64}},
         "previous_launch": {"type": "boolean", "description": "It happened in an earlier run of the app and is sent now."},
+        "images": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/ErrorImage"}, "description": "The binary images the frames' addresses fall in, for symbolication."},
         "fingerprint": {"type": "string", "description": "Set by the manager: reports with the same one are the same problem."},
         "count": {"type": "integer", "minimum": 1, "description": "Set by the manager: how many of this fingerprint it folded into this one (1 or more)."},
         "received_at": {"type": "string", "description": "Set by the manager, RFC 3339."}
@@ -623,10 +735,10 @@
       "required": ["saved"]
     },
     "SecretPurpose": {
-      "description": "What a secret value is resolved for: kind extension (an extension's secret, id its id), launcher (a launcher's or model provider's key, id its name, machine the computer it goes to) or agent_run (handed to one Agent run after the user approved it on the phone, id the variable's name, machine and session the Agent's).",
+      "description": "What a secret value is resolved for: kind extension (an extension's secret, id its id), launcher (a launcher's or model provider's key, id its name, machine the computer it goes to), agent_run (handed to one Agent run after the user approved it on the phone, id the variable's name, machine and session the Agent's) or fill (filled into a page in the browser after the user approved it on the phone, id the site's host, machine the computer).",
       "type": "object",
       "properties": {
-        "kind": {"type": "string", "enum": ["extension", "launcher", "agent_run"]},
+        "kind": {"type": "string", "enum": ["extension", "launcher", "agent_run", "fill"]},
         "id": {"type": "string", "maxLength": 200},
         "machine": {"type": "string", "maxLength": 200},
         "session": {"type": "string", "maxLength": 200}
@@ -643,13 +755,21 @@
       "required": ["contribution", "reference"]
     },
     "SecretsDescribeResult": {
-      "description": "What secrets.describe answers: words for people (the item and field), never a value.",
+      "description": "What secrets.describe answers: words for people (the item and field), never a value. A provider whose items keep websites says them too, with the field's kind: a fill in the browser goes only to a page on one of the item's websites, and only into a field that fits its kind.",
       "type": "object",
       "properties": {
         "title": {"type": "string", "minLength": 1, "maxLength": 200},
-        "detail": {"type": "string", "maxLength": 200}
+        "detail": {"type": "string", "maxLength": 200},
+        "websites": {"type": "array", "maxItems": 50, "description": "The item's websites, scheme, host and path only (never a user name, password, query or fragment); none for an item without any.", "items": {"type": "string", "maxLength": 2048}},
+        "kind": {"$ref": "#/$defs/SecretFieldKind"}
       },
       "required": ["title"]
+    },
+    "SecretFieldKind": {
+      "description": "A referenced field's kind, which fields a browser fill may put its value into: concealed (a password: a password field only), otp (a one-time password's secret: the current code goes in, never the secret) or text (anything else).",
+      "type": "string",
+      "enum": ["concealed", "otp", "text"],
+      "x-enum": "closed"
     },
     "SecretsResolveParams": {
       "description": "secrets.resolve's parameters: the reference and what it is resolved for. Only the manager calls it.",
@@ -669,6 +789,101 @@
         "value": {"type": "string", "minLength": 1, "maxLength": 16384}
       },
       "required": ["value"]
+    },
+    "LarkAppID": {
+      "type": "string",
+      "x-id": "LarkAppID",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "A Feishu / Lark app's id on its open platform (its client id)."
+    },
+    "LarkTokenType": {
+      "description": "The kind of token the platform's token endpoint answered: Bearer.",
+      "type": "string",
+      "enum": ["Bearer"],
+      "x-enum": "closed"
+    },
+    "LarkTenantTokenParams": {
+      "description": "lark_tokens.tenant's parameters: the app whose tenant access token the hub needs now (it keeps the answer until expires_in runs out, then asks again). Only the manager calls it. domain is the open platform's base URL the hub calls with the token: https://open.feishu.cn, https://open.larksuite.com or a private deployment's.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "app_id": {"$ref": "#/$defs/LarkAppID"},
+        "domain": {"type": "string", "minLength": 1, "maxLength": 2048}
+      },
+      "required": ["contribution", "app_id", "domain"]
+    },
+    "LarkTenantTokenResult": {
+      "description": "What lark_tokens.tenant answers: a tenant access token and its lifetime in seconds. Errors: rate_limited (data.retry_after), refused, unavailable.",
+      "type": "object",
+      "properties": {
+        "access_token": {"type": "string", "minLength": 1, "maxLength": 16384},
+        "expires_in": {"type": "integer", "minimum": 1}
+      },
+      "required": ["access_token", "expires_in"]
+    },
+    "LarkUserGrantType": {
+      "description": "What a lark_tokens.user call trades: an authorization code the authorization page redirected with, or a refresh token.",
+      "type": "string",
+      "enum": ["authorization_code", "refresh_token"],
+      "x-enum": "closed"
+    },
+    "LarkUserTokenParams": {
+      "description": "lark_tokens.user's parameters: trade an authorization code (with the redirect_uri and PKCE code_verifier the hub used) or a refresh token for the user's access token. The platform rotates refresh tokens, so the hub calls it once per code or refresh token and never retries. Only the manager calls it.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "app_id": {"$ref": "#/$defs/LarkAppID"},
+        "domain": {"type": "string", "minLength": 1, "maxLength": 2048},
+        "grant_type": {"$ref": "#/$defs/LarkUserGrantType"},
+        "code": {"type": "string", "maxLength": 4096, "description": "authorization_code only."},
+        "redirect_uri": {"type": "string", "maxLength": 2048, "description": "authorization_code only: the redirect URL the authorization page was opened with."},
+        "code_verifier": {"type": "string", "maxLength": 256, "description": "authorization_code only, when the page was opened with PKCE."},
+        "refresh_token": {"type": "string", "maxLength": 16384, "description": "refresh_token only."}
+      },
+      "required": ["contribution", "app_id", "domain", "grant_type"]
+    },
+    "LarkUserTokenResult": {
+      "description": "What lark_tokens.user answers: the user's token as the platform's token endpoint answers it. A refresh_token absent keeps the old one; refresh_token_expires_in absent or 0 is unknown. Errors: invalid_grant (the code or refresh token is no longer valid: the user authorizes again), rate_limited (data.retry_after), refused, unavailable.",
+      "type": "object",
+      "properties": {
+        "access_token": {"type": "string", "minLength": 1, "maxLength": 16384},
+        "expires_in": {"type": "integer", "minimum": 1},
+        "refresh_token": {"type": "string", "maxLength": 16384},
+        "refresh_token_expires_in": {"type": "integer", "minimum": 0},
+        "scope": {"type": "string", "maxLength": 8192, "description": "The granted scopes, space-separated."},
+        "token_type": {"$ref": "#/$defs/LarkTokenType"}
+      },
+      "required": ["access_token", "expires_in"]
+    },
+    "LarkEndpointParams": {
+      "description": "lark_tokens.endpoint's parameters: the app whose event long connection the hub opens now (at start and on every reconnect). Only the manager calls it.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "app_id": {"$ref": "#/$defs/LarkAppID"},
+        "domain": {"type": "string", "minLength": 1, "maxLength": 2048}
+      },
+      "required": ["contribution", "app_id", "domain"]
+    },
+    "LarkEndpointResult": {
+      "description": "What lark_tokens.endpoint answers: the long connection's address (wss://) as the platform's endpoint call gives it, and the client settings that came with it. Errors: rate_limited (data.retry_after), refused, unavailable.",
+      "type": "object",
+      "properties": {
+        "url": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "client_config": {"$ref": "#/$defs/LarkEndpointClientConfig"}
+      },
+      "required": ["url"]
+    },
+    "LarkEndpointClientConfig": {
+      "description": "The long connection's client settings the platform hands out with its address, in seconds (counts for reconnect_count); 0 or absent: the hub's own.",
+      "type": "object",
+      "properties": {
+        "reconnect_count": {"type": "integer"},
+        "reconnect_interval": {"type": "integer", "minimum": 0},
+        "reconnect_nonce": {"type": "integer", "minimum": 0},
+        "ping_interval": {"type": "integer", "minimum": 0}
+      }
     },
     "SecretStoreField": {
       "type": "object",
@@ -836,7 +1051,8 @@
         "extension": {"type": "string"},
         "ui": {"type": "string"},
         "state": {"type": "string"},
-        "actions": {"type": "array", "maxItems": 3, "items": {"$ref": "#/$defs/NotifyAction"}}
+        "actions": {"type": "array", "maxItems": 3, "items": {"$ref": "#/$defs/NotifyAction"}},
+        "category": {"$ref": "manifest.schema.json#/$defs/NotificationCategoryID", "description": "The extension's notification category id (one of its manifest notification_categories), when the alert named one (#13402). Older hubs omit it and older apps ignore it. Declared after actions so the generated positional constructors keep the historical (extension, ui, state, actions) parameter order."}
       },
       "required": ["extension"]
     }

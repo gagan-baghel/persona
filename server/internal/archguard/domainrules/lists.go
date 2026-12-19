@@ -189,7 +189,7 @@ func (e BaselineEntry) Allowance() bool { return e.Name != "" }
 // seam declared later starts at zero, so a baseline line for one is no way around its rules; a legacy core that moves
 // is renamed here in the change that moves it, and it joins no other.
 var legacyCores = map[string]bool{
-	"internal/assistant/chatsearch":    true,
+	"internal/chatsearch":              true,
 	"internal/assistant/todo/timeline": true,
 	"internal/conversationlog":         true,
 	"internal/sessionhistory":          true,

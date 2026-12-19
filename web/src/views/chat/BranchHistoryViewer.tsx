@@ -93,14 +93,17 @@ export function HistoryBranchBanner({
               </button>
             )}
           </span>
-        ) : banner ? (
+        ) : (
           <>
+            {/* An older hub, or a branch no longer in a version group, sends no count: still say what is on screen. */}
             <span className="font-medium text-ink">
-              {t("chat-rewind-edit.history_banner", { current: banner.version_index, total: banner.total })}
+              {banner
+                ? t("chat-rewind-edit.history_banner", { current: banner.version_index, total: banner.total })
+                : t("chat-rewind-edit.history_banner_uncounted")}
             </span>
             {partial && <span className="text-xs text-ink-3">{t("chat-rewind-edit.history_partial")}</span>}
           </>
-        ) : null}
+        )}
       </div>
       <Button tone="secondary" size="sm" onClick={onReturn} testId="return-current" className="touch-hit shrink-0 whitespace-nowrap">
         {banner

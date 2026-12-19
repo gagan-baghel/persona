@@ -94,3 +94,24 @@ func TestOrdinarySkillsRequireCapableNodeButPlainChatDoesNot(t *testing.T) {
 		}
 	}
 }
+
+// A text or skill_owner that is not a string is refused before the node is asked, under any case of its key, as it
+// was before #24053; a null one is no value, as encoding/json has it.
+func TestSessionSkillsRefusesNonStringFields(t *testing.T) {
+	d := newTestDevices(t)
+	for _, params := range []string{
+		`{"session_id":"s1","text":5}`,
+		`{"session_id":"s1","Text":5}`,
+		`{"session_id":"s1","TEXT":{"a":1}}`,
+		`{"session_id":"s1","text":"hi","skill_owner":5}`,
+	} {
+		if out, err := d.prepareSessionSkills(json.RawMessage(params)); err == nil {
+			t.Fatalf("prepareSessionSkills(%s) = %s, want refused", params, out)
+		}
+	}
+	for _, params := range []string{`{"session_id":"s1","text":null}`, `{"session_id":"s1","text":"hi","skill_owner":null}`} {
+		if _, err := d.prepareSessionSkills(json.RawMessage(params)); err != nil {
+			t.Fatalf("prepareSessionSkills(%s): %v", params, err)
+		}
+	}
+}

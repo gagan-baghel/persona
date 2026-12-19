@@ -151,7 +151,9 @@ With Milk Frog chosen on the phone (`WatchSync.push(persona:)`), the watch's lis
 
 **Where the art lives.** Like the rest of Milk Frog, `pet/` sits in the built-in package and the App bundle has none of it. The watch fetches it directly with the existing `GET /api/v1/personas/nwverse/{file…}`: first `pet/pet.json`, then every file named there, by SHA-256, shown only once all of them are here. Its answer-only token may read exactly `pet/<file>.json|.png` of this package (`answerReads`, #4869); before that the hub refused it with 403, so the frog never showed on a real hub although the mock hub served it. A hub without `pet/` answers 404 and the watch shows no frog. A tier's rev and `bytes` cover only that tier's files, so phones never download `pet/`.
 
-`scripts/assets/make_watch_pet.py` builds `pet/` from the finished frames, which stay out of the repo. Each clip is an animated PNG of 288 px at 10 to 12 fps; the whole of `pet/` is about 8 MB of personad. Keeping the frog's body fixed from frame to frame is what keeps these small and free of flicker, so new clips should warp or composite a still rather than regenerate frames.
+`scripts/assets/make_watch_pet.py SOURCE` uses Pillow to build `pet/` from the finished frames, which stay outside the repo. Each clip is a 288 px animated PNG at 10 to 12 fps. It uses one shared palette and stores the changes between frames while keeping the hold frames. The 128 px faces are indexed PNGs. Together with the manifest, the art adds about 619 KB to `personad` before release compression.
+
+For a migration, pass `--from-pet` with a separate copy of the original unquantized pack. This preserves the source delays, loop counts and pixel density. Use the same Pillow and zlib versions for byte-identical builds. New clips should warp or composite a still to keep stationary areas steady.
 
 ## Tiered avatars (Milk Frog)
 
@@ -255,7 +257,7 @@ The built-in Mochi drawing doesn't use bitmaps; `AssistantAvatar` draws the same
 Items the pack doesn't provide use the current interface style's own colors. With any other theme color selected, only the avatar's `primary` is still used (the avatar's glow).
 Android (#3048) reads `accent`, `bubble`, `bubble_text` (**Settings › Interface Style › Theme Color › Match Avatar**, `ThemeColors.persona`); accent is likewise pushed toward black / white until it clears the floor, and the bubble is adjusted when text on it falls below 4.5:1; `primary` isn't read yet.
 
-The web (#2980) reads only `accent`: when **Settings › General › Appearance › Theme Color** is set to **Match Avatar**, it replaces the accent token group, and bubbles use a pale tint derived from it (web bubbles use dark text), see `docs/web/web.md` ("Theme color and text size").
+The web (#2980) reads only `accent`: when **Settings › Appearance › Theme color** is set to **Match Avatar**, it replaces the accent token group, and bubbles use a pale tint derived from it (web bubbles use dark text), see `docs/web/web.md` ("Theme color and text size").
 
 | persona.json | token | Where it's used |
 | --- | --- | --- |

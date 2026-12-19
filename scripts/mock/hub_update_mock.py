@@ -52,7 +52,7 @@ def hub_update_state():
         elif HUB_UPDATE_MODE in ("docker", "docker-pinned"):
             pinned = HUB_UPDATE_MODE == "docker-pinned"
             HUB_UPDATE.update(version="0.3.0", build=0, channel="docker", can_update=False, auto=False,
-                              why_not="Docker 里的 hub 由新镜像更新（docker compose pull && docker compose up -d）",
+                              why_not="Docker 里的 Persona 服务器由新镜像更新（docker compose pull && docker compose up -d）",
                               image={"name": "ghcr.io/owner/persona", "tag": "0.3.0" if pinned else "latest", "pinned": pinned})
             HUB_UPDATE["latest"] = {"version": "0.3.1", "build": 0, "newer": True, "bad": False}
     return HUB_UPDATE
@@ -98,7 +98,7 @@ def hub_update_write(h, req):
             if "auto" in body: s.update(auto=bool(body["auto"]), auto_notice=False)
             if body.get("auto_notice_seen"): s["auto_notice"] = False
         elif p == "/api/v1/hub/update" and h.command == "POST":
-            if not s["can_update"]: return h.send_json({"error": "这个 hub 不能自己更新：" + s.get("why_not", "")}, 409)
+            if not s["can_update"]: return h.send_json({"error": "这台 Persona 服务器不能自己更新：" + s.get("why_not", "")}, 409)
             s.update(state="restarting" if body.get("now") else "waiting_idle")
         return h.send_json(s)
     return False

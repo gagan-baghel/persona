@@ -3,8 +3,6 @@ package assistant
 import (
 	"context"
 	"errors"
-	"fmt"
-	"net/url"
 	"runtime"
 	"slices"
 	"strconv"
@@ -13,14 +11,13 @@ import (
 	"time"
 	"weak"
 
+	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/task/gates"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-const (
-	maxBlockedByPRURLs            = 20
-	externalPRBlockerFetchTimeout = 5 * time.Second
-)
+const externalPRBlockerFetchTimeout = 5 * time.Second
 
 // todoBlockerStore is the narrow persistence seam for persistent todos_v2 blockers (#15731).
 // Production *db.DB satisfies it directly without widening the core Store interface.
@@ -50,7 +47,9 @@ type todoBlockerReconcileSummary struct {
 	Evaluated        int
 	ResolvedIDs      []string
 	UnblockedTodoIDs []string
-	SharedGroups     []todoBlockerSharedGroup
+	SharedGroups     []gates.SharedGroup
+	resolvedTodoIDs  []string
+	failedDependents map[string]bool
 }
 
 type todoBlockerHooks struct {
@@ -111,18 +110,19 @@ func (s *Service) setTodoBlockerPRFetcher(fn func(ctx context.Context, targetRef
 
 func newTodoBlockerID() string { return "blk_" + randomHex(16) }
 
-// AddTodoBlocker binds an explicit observable prerequisite when todos_v2 is enabled.
+// AddTodoBlocker binds an explicit observable prerequisite.
 func (s *Service) AddTodoBlocker(ctx context.Context, todoID, kind, targetRef, conditionJSON string) (*db.TodoBlockerRow, error) {
-	if !s.settings(ctx).todosV2On() {
-		return nil, nil
-	}
+	return s.bindTodoBlocker(ctx, todoID, kind, targetRef, conditionJSON)
+}
+
+func (s *Service) bindTodoBlocker(ctx context.Context, todoID, kind, targetRef, conditionJSON string) (*db.TodoBlockerRow, error) {
 	todoID, targetRef = strings.TrimSpace(todoID), strings.TrimSpace(targetRef)
 	if todoID == "" || targetRef == "" {
 		return nil, topologyBadRequestError{errors.New("todo_id and target_ref are required")}
 	}
 	switch kind {
 	case "external_pr", topology.PRMerged:
-		refs, err := parseBlockedByPRURLs([]string{targetRef})
+		refs, err := gates.ParseBlockedByPRs([]string{targetRef})
 		if err != nil {
 			return nil, topologyBadRequestError{err}
 		}
@@ -155,35 +155,6 @@ func (s *Service) AddTodoBlocker(ctx context.Context, todoID, kind, targetRef, c
 		bound, err = st.Bind(ctx, row)
 	}
 	return bound, err
-}
-
-// parseBlockedByPRURLs validates and deduplicates external PR URLs for blocked_by_pr inputs (#16099).
-func parseBlockedByPRURLs(raw []string) ([]string, error) {
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	if len(raw) > maxBlockedByPRURLs {
-		return nil, fmt.Errorf("blocked_by_pr accepts at most %d URLs", maxBlockedByPRURLs)
-	}
-	seen := make(map[string]struct{}, len(raw))
-	out := make([]string, 0, len(raw))
-	for _, item := range raw {
-		norm := normalizeTodoBlockerPRRef(item)
-		if norm == "" {
-			return nil, errors.New("blocked_by_pr contains an empty URL")
-		}
-		u, err := url.Parse(norm)
-		if err != nil || !strings.EqualFold(u.Scheme, "https") || strings.TrimSpace(u.Host) == "" {
-			return nil, fmt.Errorf("blocked_by_pr URL %q must be a valid https:// URL", item)
-		}
-		key := strings.ToLower(norm)
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, norm)
-	}
-	return out, nil
 }
 
 type todoBlockerBindings []string
@@ -229,30 +200,13 @@ func blockerPRFact(ref string, status TodoPRStatus) todoBlockerPRFact {
 // reconcileTodoBlockersForPR runs targeted blocker reconciliation using an already-observed PR status
 // from pr_status.go, avoiding a redundant forge round-trip on the event-driven fast path (#16099).
 func (s *Service) reconcileTodoBlockersForPR(ctx context.Context, status TodoPRStatus) (todoBlockerReconcileSummary, error) {
-	norm := normalizeTodoBlockerPRRef(status.URL)
+	norm := gates.NormalizePRRef(status.URL)
 	if norm == "" {
 		return todoBlockerReconcileSummary{}, nil
 	}
 	now := time.Now()
 	s.blockerReconcile.prs.record(norm, blockerPRFact(norm, status), true, now, now)
 	return s.reconcilePersistedTodoBlockers(ctx, norm)
-}
-
-// sharedActiveTodoBlockerGroups returns active blockers aggregated by shared target_ref (count >= 2)
-// when todos_v2 is enabled, or nil when todos_v2 is disabled.
-func (s *Service) sharedActiveTodoBlockerGroups(ctx context.Context) ([]todoBlockerSharedGroup, error) {
-	if s == nil || !s.settings(ctx).todosV2On() {
-		return nil, nil
-	}
-	st := s.todoBlockerDB()
-	if st == nil {
-		return nil, nil
-	}
-	rows, err := st.ListActiveTodoBlockers(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return sharedActiveTodoBlockers(rows), nil
 }
 
 func loadActiveBlockerRows(ctx context.Context, st todoBlockerStore, targetRef string) ([]db.TodoBlockerRow, error) {
@@ -289,8 +243,11 @@ func (s *Service) reconcilePersistedTodoBlockers(ctx context.Context, targetRef 
 		return todoBlockerReconcileSummary{}, nil
 	}
 	s.blockerReconcile.mu.Lock()
-	summary, wakes, err := s.observeBlockerRows(ctx, st, normalizeTodoBlockerPRRef(targetRef))
+	summary, wakes, err := s.observeBlockerRows(ctx, st, gates.NormalizePRRef(targetRef))
 	s.blockerReconcile.mu.Unlock()
+	for _, todoID := range summary.resolvedTodoIDs {
+		s.refreshTodoFreshness(ctx, todoID)
+	}
 	changed := len(summary.ResolvedIDs) > 0
 	if changed {
 		s.todosChanged(ctx)
@@ -341,14 +298,15 @@ func (s *Service) observeBlockerRows(ctx context.Context, st todoBlockerStore, t
 			continue
 		}
 		summary.ResolvedIDs = append(summary.ResolvedIDs, row.ID)
-		if laterBlockerResolution(*row, lastByTodo[row.TodoID]) {
+		if gates.LaterResolution(*row, lastByTodo[row.TodoID]) {
 			lastByTodo[row.TodoID] = *row
 		}
 	}
-	summary.SharedGroups = sharedActiveTodoBlockers(remaining)
+	summary.SharedGroups = gates.SharedBlockers(remaining)
+	summary.failedDependents = s.failedTodoDependents(remaining)
 	var wakes []todoBlockerWake
 	for _, last := range lastByTodo {
-		ready, err := s.blockerUnblockStillHolds(ctx, superviseSignal{Todo: last.TodoID, Key: blockerResolutionKey(last)})
+		ready, err := s.blockerUnblockStillHolds(ctx, superviseSignal{Todo: last.TodoID, Key: topology.ResolutionKey(last)})
 		writeErr = errors.Join(writeErr, err)
 		if ready {
 			summary.UnblockedTodoIDs = append(summary.UnblockedTodoIDs, last.TodoID)
@@ -357,6 +315,7 @@ func (s *Service) observeBlockerRows(ctx context.Context, st todoBlockerStore, t
 	}
 	slices.Sort(summary.ResolvedIDs)
 	slices.Sort(summary.UnblockedTodoIDs)
+	summary.resolvedTodoIDs = topology.ResolvedTodoIDs(lastByTodo)
 	slices.SortFunc(wakes, func(a, b todoBlockerWake) int { return strings.Compare(a.last.TodoID, b.last.TodoID) })
 	return summary, wakes, writeErr
 }
@@ -376,7 +335,7 @@ func (s *Service) blockerObservation(ctx context.Context, edge db.TodoBlockerRow
 				ready = s.requestPrerequisiteAccepted(ctx, dep, downstream.PartOf)
 			} else {
 				var err error
-				_, ready, err = s.prerequisiteSatisfied(ctx, dep, downstream.RequireAcceptedAfter, s.settings(ctx).todosV2On())
+				_, ready, err = s.prerequisiteSatisfied(ctx, dep, downstream.RequireAcceptedAfter, true)
 				if err != nil {
 					return time.Time{}, nil, err
 				}
@@ -432,7 +391,7 @@ func (s *Service) collectUpstreamPRURLs(ctx context.Context, todoID string, extr
 		if u == "" {
 			return
 		}
-		key := strings.ToLower(normalizeTodoBlockerPRRef(u))
+		key := strings.ToLower(gates.NormalizePRRef(u))
 		if key == "" {
 			return
 		}
@@ -498,22 +457,6 @@ func (s *Service) collectUpstreamPRURLs(ctx context.Context, todoID string, extr
 	return out
 }
 
-func laterBlockerResolution(row, previous db.TodoBlockerRow) bool {
-	return row.ResolvedAt != nil && (previous.ResolvedAt == nil || row.ResolvedAt.After(*previous.ResolvedAt) ||
-		row.ResolvedAt.Equal(*previous.ResolvedAt) && row.ID > previous.ID)
-}
-
-func blockerResolutionKey(row db.TodoBlockerRow) string {
-	if row.ResolvedAt == nil {
-		return ""
-	}
-	key := row.ID + "@" + row.ResolvedAt.UTC().Format(time.RFC3339Nano)
-	if row.EdgeEpoch > 1 {
-		key += fmt.Sprintf("/%d", row.EdgeEpoch)
-	}
-	return key
-}
-
 func (s *Service) emitTodoBlockerWake(ctx context.Context, wake todoBlockerWake) {
 	if _, err := s.queueTodoBlockerWake(ctx, wake); err != nil {
 		s.logf("todo %s: queue blocker wake: %v", wake.last.TodoID, err)
@@ -551,7 +494,7 @@ func (s *Service) queueTodoBlockerWake(ctx context.Context, wake todoBlockerWake
 	if todo.DoneAt != nil || todo.Cancelled() {
 		return true, nil
 	}
-	unblocked := superviseSignal{Todo: todo.ID, Kind: sigBlockersUnblocked, Key: blockerResolutionKey(last)}
+	unblocked := superviseSignal{Todo: todo.ID, Kind: sigBlockersUnblocked, Key: topology.ResolutionKey(last)}
 	ready, err := s.blockerUnblockStillHolds(ctx, unblocked)
 	if !ready || err != nil {
 		return err == nil, err // an obsolete or intermediate transition owes no wake
@@ -602,18 +545,18 @@ func (s *Service) blockerUnblockStillHolds(ctx context.Context, g superviseSigna
 	}
 	var latest db.TodoBlockerRow
 	for _, row := range rows {
-		if laterBlockerResolution(row, latest) {
+		if gates.LaterResolution(row, latest) {
 			latest = row
 		}
 	}
-	if g.Key == "" || g.Key != blockerResolutionKey(latest) {
+	if g.Key == "" || g.Key != topology.ResolutionKey(latest) {
 		return false, nil
 	}
 	task, err := s.readinessPlan(ctx, todo)
 	if err != nil {
 		return false, err
 	}
-	readiness, err := s.evaluateTodoReadiness(ctx, todo, task, rows, s.settings(ctx).todosV2On())
+	readiness, err := s.evaluateTodoReadiness(ctx, todo, task, rows)
 	return err == nil && readiness.ready(), err
 }
 
@@ -678,7 +621,7 @@ func parseGitHubPRBlockerRef(targetRef string) (repo string, number int, ok bool
 // using the configured GitHub forge or supported code host, bounded by a short timeout so a
 // single network failure never stalls blocker reconciliation.
 func (s *Service) fetchExternalPRBlockerFact(ctx context.Context, targetRef string) (todoBlockerPRFact, bool) {
-	targetRef = normalizeTodoBlockerPRRef(targetRef)
+	targetRef = gates.NormalizePRRef(targetRef)
 	if targetRef == "" {
 		return todoBlockerPRFact{}, false
 	}
@@ -705,8 +648,8 @@ func (s *Service) fetchExternalPRBlockerFact(ctx context.Context, targetRef stri
 		return observed(st)
 	}
 
-	if otherReviewLink(targetRef) {
-		other, _ := s.codeHostFor(targetRef)
+	if repository.OtherReviewLink(targetRef) {
+		other, _ := s.codeHostFor(fetchCtx, targetRef)
 		if other == nil {
 			return todoBlockerPRFact{}, false
 		}

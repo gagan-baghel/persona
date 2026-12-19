@@ -1,6 +1,6 @@
 // Search hits, deep links and forwarded originals share the final seek after any paging or fold expansion.
 import { t } from "../../i18n";
-import { fetchFoldsForSearch, untilStill } from "../../lib/chat-search";
+import { fetchFoldsForSearch, untilStill } from "../../lib/chat-search-history";
 import { ApiError, fullItem, READ_TIMEOUT_MS } from "../../lib/api";
 import { rangeInMessage, textOf, turnCommentReply } from "../../lib/comment-marks";
 import type { TextAnchor } from "../../lib/comments";
@@ -35,9 +35,11 @@ export interface MessageView {
   transcript: () => Transcript;
   lineFor: (id: string) => string | undefined;
   beginSeek: () => HTMLElement | null;
+  endSeek?: () => void;
   land: (row: HTMLElement, scroller: HTMLElement) => void;
   /** Opens a read-only archived branch when an item was moved off the active branch (#18238). */
   openBranch?: (ref: BranchRef) => Promise<boolean>;
+  openEarlierItem?: (item: Item, current: () => boolean) => Promise<boolean>;
 }
 
 async function seekItem(view: MessageView, itemId: string, current: () => boolean, quiet = false, proof?: LandingProof) {
@@ -60,8 +62,12 @@ async function seekItem(view: MessageView, itemId: string, current: () => boolea
   });
   finishReveal();
   if (!current() || result === "cancelled") return;
-  if (proof && (result === "missing" || !sourceMatches() || !result.value.matches(proof.selector))) return proof.unavailable();
+  if (proof && (result === "missing" || !sourceMatches() || !result.value.matches(proof.selector))) {
+    view.endSeek?.();
+    return proof.unavailable();
+  }
   if (result === "missing") {
+    view.endSeek?.();
     if (!quiet) toast(t("chat-chatview.search_not_found"));
     return;
   }
@@ -76,7 +82,10 @@ export async function landSearchHit(item: string, fold: Item | undefined, view: 
       await view.transcript().expandFold(fold);
       await nextFrame();
     } catch {
-      if (current()) toast(t("chat-chatview.search_not_found"));
+      if (current()) {
+        view.endSeek?.();
+        toast(t("chat-chatview.search_not_found"));
+      }
       return;
     }
   }
@@ -170,7 +179,11 @@ export async function landComment(options: Landing, anchor: TextAnchor | undefin
   const resolved = anchor ? undefined : await findCommentReply(options, quote).catch(() => undefined);
   if (!options.current()) return;
   const target = anchor ?? (resolved ? { item: resolved.id, start: 0, end: 0, exact: quote } : undefined);
-  if (!target) return void toast(t("chat-chatview.search_not_found"));
+  if (!target) {
+    options.view.endSeek?.();
+    toast(t("chat-chatview.search_not_found"));
+    return;
+  }
   const view = { ...options.view, land: (message: HTMLElement, scroller: HTMLElement) => {
     landCommentPassage(message, scroller, target, land, light, (range) => {
       if (!anchor && typeof Highlight === "undefined") light(message);
@@ -202,9 +215,15 @@ export async function landMessage({ target, mid, sid, view, fromLink, current, l
     try {
       verified = await fullItem(mid, sid, item);
       if (!current()) return;
-      if (verified.id !== item || verified.source_fingerprint !== saved.fingerprint) return proof?.unavailable();
+      if (verified.id !== item || verified.source_fingerprint !== saved.fingerprint) {
+        view.endSeek?.();
+        return proof?.unavailable();
+      }
     } catch (error) {
-      if (current()) toast(t(error instanceof ApiError && error.status === 404 ? "starred.source_unavailable" : "starred.source_failed"));
+      if (current()) {
+        view.endSeek?.();
+        toast(t(error instanceof ApiError && error.status === 404 ? "starred.source_unavailable" : "starred.source_failed"));
+      }
       return;
     }
   }
@@ -226,6 +245,11 @@ export async function landMessage({ target, mid, sid, view, fromLink, current, l
     // A folded reply is not on screen. Open the fold (or archived historical branch) that holds the original.
     const whole = verified ?? await fullItem(mid, sid, item);
     if (!current()) return;
+    if (await view.openEarlierItem?.(whole, current)) {
+      if (current()) open();
+      return;
+    }
+    if (!current()) return;
     if (whole.branch_ref && view.openBranch) {
       const opened = await view.openBranch(whole.branch_ref);
       if (!current()) return;
@@ -237,6 +261,7 @@ export async function landMessage({ target, mid, sid, view, fromLink, current, l
     }
     const fold = transcript().items.find((f) => insideFold(whole, f));
     if (!fold) {
+      view.endSeek?.();
       if (fromLink) toast(t("chat-land-message.message_further_up"));
       return;
     }
@@ -244,10 +269,15 @@ export async function landMessage({ target, mid, sid, view, fromLink, current, l
     await transcript().expandFold(fold);
     open();
   } catch (error) {
-    if (!fromLink || !current()) return;
+    if (!current()) return;
     const unavailable = error instanceof ApiError && error.status === 404;
+    if (unavailable && !saved && missing) {
+      if (fromLink) missing();
+      return;
+    }
+    view.endSeek?.();
+    if (!fromLink) return;
     if (saved) toast(t(unavailable ? "starred.source_unavailable" : "starred.source_failed"));
-    else if (unavailable && missing) missing();
     else if (unavailable) toast(t("chat-chatview.search_not_found"));
   }
 }

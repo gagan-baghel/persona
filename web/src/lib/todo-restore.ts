@@ -1,8 +1,13 @@
 // Shelved to-dos brought back by hand (#3156, docs/assistant/todo-status-sop.md "Shelving"): the moment of the restore
-// counts as activity, so the to-do leaves Shelved and goes back only after another 48 hours without a move. The hub
-// keeps nothing about it: a restore is this browser's (localStorage), and nothing of the to-do changes or is deleted.
+// counts as activity, so the to-do leaves Shelved and goes back only after another 48 hours without a move. A hub that
+// keeps restores (feature `todo_view`, PUT /api/v1/todos/{id}/restored) is told, so the manager's tray and every device
+// read it as the to-do's restored_at (#25810 D4); this browser keeps it too (localStorage), at once and for a hub
+// without it. Nothing of the to-do changes or is deleted.
 
 import { useCallback, useSyncExternalStore } from "react";
+import { api, enc } from "./api";
+import { stampedHeaders } from "./manager-choice";
+import { getState, hubHas } from "./store";
 import { SHELVE_AFTER_MS } from "./todo-triage";
 
 const KEY = "persona.todos.restored";
@@ -34,6 +39,34 @@ export function restoreTodo(id: string, now = Date.now()): void {
     // storage full or off: the restore holds for this page only
   }
   for (const l of listeners) l();
+  tellHub(id);
+}
+
+/** The hub keeps restores (PUT /api/v1/todos/{id}/restored, #10226). */
+const RESTORE_FEATURE = "todo_view";
+/** The restores told to the hub, by to-do id: when (ms). */
+const told = new Map<string, number>();
+
+/** Tells the hub of the restore, once per restore; a hub or manager without the route answers 404, and the restore
+ *  stays this browser's. */
+function tellHub(id: string): void {
+  const { features, todos } = getState();
+  const at = read().get(id);
+  if (at === undefined || told.get(id) === at || !hubHas(features, RESTORE_FEATURE)) return;
+  told.set(id, at);
+  const manager = todos.find((todo) => todo.id === id)?.manager;
+  void api(`/todos/${enc(id)}/restored`, { method: "PUT", headers: stampedHeaders(manager) }).catch(() => told.delete(id));
+}
+
+/** Tells the hub of the restores this browser kept before it did (once each, #25810 D4): those of open to-dos the hub
+ *  has no later restore of. The hub's moment for them is now, which keeps them out of Shelved a little longer. */
+export function tellHubOfKeptRestores(): void {
+  const { todos } = getState();
+  for (const [id, at] of read()) {
+    const todo = todos.find((t) => t.id === id);
+    const hubAt = todo?.restored_at ? Date.parse(todo.restored_at) : 0;
+    if (todo && !todo.done_at && !(hubAt >= at)) tellHub(id);
+  }
 }
 
 function subscribe(l: () => void): () => void {

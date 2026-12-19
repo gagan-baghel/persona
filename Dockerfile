@@ -19,12 +19,20 @@ ENV GOFLAGS=${GOFLAGS} \
     GOMAXPROCS=${GOMAXPROCS} \
     GOMEMLIMIT=${GOMEMLIMIT}
 
-FROM --platform=$BUILDPLATFORM node:22-alpine AS web
+FROM --platform=$BUILDPLATFORM node:24-alpine AS web
+# The web toolchain must match web/.nvmrc (Node 24; the cli-web-release build
+# runs v24.22.x). Node 22's heap/GC behavior OOMs the December web bundle even
+# with NODE_OPTIONS=--max-old-space-size=4096: the v0.10.1 tag smoke run
+# 47635689352 and an exact-tag local reproduction both died at the ~4 GB heap
+# ceiling (exit 134, Mark-Compact 4033/4130 MB). An A/B with only this base
+# changed to node:24-alpine completes all three web builds (4646 modules,
+# vite built in 2m13s) with the same heap arg (#24258).
 # The browser's OPAQUE implementation is built from the same Go sources as the hub.
 COPY --from=go-toolchain /usr/local/go/ /usr/local/go/
 ENV PATH="/usr/local/go/bin:${PATH}"
-# Optional, empty by default (Node treats an empty value as unset), e.g. --build-arg NODE_OPTIONS=--max-old-space-size=2048
-# --build-arg UV_THREADPOOL_SIZE=2.
+# Optional, empty by default (Node treats an empty value as unset), e.g. --build-arg UV_THREADPOOL_SIZE=2. A
+# --max-old-space-size in NODE_OPTIONS replaces the web steps' 8192 MB cap (web/scripts/heap.mjs); the web type check
+# needs more than 4 GB of heap since December 2026 (docs/web/web.md, "Type-check and build memory").
 ARG NODE_OPTIONS=
 ARG UV_THREADPOOL_SIZE=
 ENV NODE_OPTIONS=${NODE_OPTIONS} \
@@ -40,7 +48,10 @@ RUN if grep -E '"resolved": "' package-lock.json | grep -v '"file:vendor/' | gre
     fi \
  && npm ci --no-audit --no-fund
 COPY web/ ./
+# The Web build packages its matching extension for Settings.
+COPY browser-extension/ /src/browser-extension/
 COPY server/go.mod server/go.sum /src/server/
+COPY server/extensions/ /src/server/extensions/
 COPY sdk/go/ /src/sdk/go/
 COPY server/internal/passwordpake/ /src/server/internal/passwordpake/
 COPY server/cmd/password-wasm/ /src/server/cmd/password-wasm/
@@ -75,6 +86,8 @@ WORKDIR /src/server
 # The extension SDK's wire types (sdk/go): server/go.mod replaces the module with ../sdk/go.
 COPY sdk/go/ /src/sdk/go/
 COPY server/go.mod server/go.sum ./
+# The local replacements in server/go.mod must be present when Go resolves the module graph.
+COPY server/extensions/ /src/server/extensions/
 RUN go mod download
 COPY server/ ./
 COPY --from=web /src/web/dist/ internal/hub/webdist/
@@ -86,6 +99,7 @@ RUN go run ./internal/webasset/precompress internal/hub/webdist
 COPY integrations/antigravity/ /src/integrations/antigravity/
 COPY integrations/claude-code-plugin/ /src/integrations/claude-code-plugin/
 COPY integrations/dsh/ /src/integrations/dsh/
+COPY integrations/kiro/ /src/integrations/kiro/
 COPY integrations/opencode/ /src/integrations/opencode/
 COPY integrations/paseo/ /src/integrations/paseo/
 COPY integrations/pi/ /src/integrations/pi/
@@ -95,17 +109,24 @@ RUN go generate ./internal/runtimepkg
 # hub runs it, and it is the node build of that platform too; other platforms' builds and persona-node (the device's
 # own program) come from the release (node_packages in hub.json can point elsewhere), or an air-gapped hub's owner puts
 # them in the data volume's bin/nodes (docs/operations/docker.md "Node builds"). Without one, nothing could be fetched: every
-# platform in NODE_PLATFORMS is built in, as before (it must include linux/<the image's architecture>, which the hub
-# itself runs; the PR smoke build passes linux/amd64 only).
+# platform in NODE_PLATFORMS is built in (both personad and persona-node with its .version sidecar), as before (it must
+# include linux/<the image's architecture>, which the hub itself runs; the PR smoke build passes linux/amd64 only).
 ARG TARGETARCH
 ARG NODE_PLATFORMS="linux/amd64 linux/arm64 darwin/arm64 darwin/amd64"
 # Every program is built with server/build-tags.txt, as the release is: it leaves out the tailscale.com features
 # persona never uses (server/internal/buildtags).
 RUN if [ -n "$UPDATE_URL" ]; then plats="linux/$TARGETARCH"; else plats="$NODE_PLATFORMS"; fi; \
     for t in $plats; do \
-      CGO_ENABLED=0 GOOS=${t%/*} GOARCH=${t#*/} go build -tags "$(cat build-tags.txt)" -trimpath \
+      os=${t%/*}; arch=${t#*/}; ext=""; [ "$os" = windows ] && ext=".exe"; \
+      CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -tags "$(cat build-tags.txt)" -trimpath \
         -ldflags "-s -w -X main.version=$VERSION -X main.channel=docker -X main.image=$IMAGE -X main.updateURL=$UPDATE_URL" \
-        -o /out/nodes/personad-${t%/*}-${t#*/} ./cmd/personad || exit 1; \
+        -o "/out/nodes/personad-${os}-${arch}${ext}" ./cmd/personad || exit 1; \
+      if [ -z "$UPDATE_URL" ]; then \
+        CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -tags "$(cat build-tags.txt)" -trimpath \
+          -ldflags "-s -w -X main.version=$VERSION -X main.channel=docker" \
+          -o "/out/nodes/persona-node-${os}-${arch}${ext}" ./cmd/persona-node || exit 1; \
+        printf '%s\n' "$VERSION" > "/out/nodes/persona-node-${os}-${arch}${ext}.version"; \
+      fi; \
     done
 # The hub's and the manager's own programs (docs/server/server.md "Programs"), the same build as personad.
 RUN for p in persona-hub persona-manager; do \
@@ -126,7 +147,11 @@ COPY --from=build /out/nodes/ /opt/persona/nodes/
 RUN ln -s /opt/persona/nodes/personad-linux-$TARGETARCH /opt/persona/personad && /opt/persona/personad version
 # Next to the binary personad runs as (the link resolves into nodes/), where the hub looks for it.
 COPY --from=build /out/persona-hub /out/persona-manager /opt/persona/nodes/
-RUN for p in persona-hub persona-manager; do [ "$(/opt/persona/nodes/$p version -v)" = "$(/opt/persona/personad version -v)" ] || exit 1; done
+RUN for p in persona-hub persona-manager; do [ "$(/opt/persona/nodes/$p version -v)" = "$(/opt/persona/personad version -v)" ] || exit 1; done \
+ && if [ -f "/opt/persona/nodes/persona-node-linux-$TARGETARCH" ]; then \
+      [ "$(/opt/persona/nodes/persona-node-linux-$TARGETARCH version -v)" = "$(/opt/persona/personad version -v)" ] || exit 1; \
+      [ "$(cat "/opt/persona/nodes/persona-node-linux-$TARGETARCH.version")" = "$(/opt/persona/personad version)" ] || exit 1; \
+    fi
 COPY deploy/docker/personad.sh /usr/local/bin/personad
 COPY deploy/docker/entrypoint.sh /usr/local/bin/persona-entrypoint
 # Command and artifact aliases share the exact binaries; never create another state store.

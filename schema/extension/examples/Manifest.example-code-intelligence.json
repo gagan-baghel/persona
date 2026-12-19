@@ -1,0 +1,11 @@
+{
+  "manifest_version": 1,
+  "id": "example-code-nav",
+  "name": "Example Code Navigation",
+  "version": "1.0.0",
+  "description": "Jumps to where a name is defined and lists where it is used in the file viewer, with each computer's language servers.",
+  "engines": {"persona": ">=202612020000", "extension_protocol": 1},
+  "runtime": {"command": {"linux-amd64": "bin/example-code-nav-linux-amd64", "darwin-arm64": "bin/example-code-nav-darwin-arm64"}},
+  "contributes": {"code_intelligence": [{"id": "lsp", "name": "Code navigation (LSP)",
+    "capabilities": ["definition", "implementation", "references", "hover", "symbols"], "languages": ["go", "typescript", "python"]}]}
+}

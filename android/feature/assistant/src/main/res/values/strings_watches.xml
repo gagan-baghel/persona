@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Watching for you (#22694, #21594) -->
+    <string name="assistant_watches_title">Watching for you</string>
+    <string name="assistant_watches_settings_hint">See what Persona is watching for you, pause, or turn it off</string>
+    <string name="assistant_watches_proactive_note">See what Persona is watching for you in mail, chats and updates, and pause or turn it off.</string>
+    <string name="assistant_watches_footer">Persona watches incoming mail, chats, and updates automatically and notifies you or follows up when something matches.</string>
+    <string name="assistant_watches_loading">Loading watches…</string>
+    <string name="assistant_watches_empty_title">Nothing being watched</string>
+    <string name="assistant_watches_empty_body">Ask Persona in chat — for example, “tell me when Alice emails me” or “let me know if someone mentions billing in this group” — and it will show up here.</string>
+    <string name="assistant_watches_forbidden_title">Needs full access</string>
+    <string name="assistant_watches_forbidden_body">Only a device with full access can see and change what Persona is watching for you.</string>
+    <string name="assistant_watches_unsupported_title">Not on this Persona server yet</string>
+    <string name="assistant_watches_unsupported_body">Update Persona on the server computer to see and manage what it\'s watching for you here.</string>
+    <string name="assistant_watches_load_failed_title">Couldn\'t load what Persona is watching</string>
+    <string name="assistant_watches_refresh_failed">Didn\'t refresh: %1$s</string>
+    <string name="assistant_watches_retry">Retry</string>
+    <string name="assistant_watches_unconnected_title">Not connected to a Persona server yet</string>
+    <string name="assistant_watches_unconnected_body">Once you connect to a Persona server, you can see and manage what Persona is watching for you here.</string>
+
+    <plurals name="assistant_watches_active_count">
+        <item quantity="one">%1$d active</item>
+        <item quantity="other">%1$d active</item>
+    </plurals>
+    <plurals name="assistant_watches_paused_count">
+        <item quantity="one">%1$d paused</item>
+        <item quantity="other">%1$d paused</item>
+    </plurals>
+    <plurals name="assistant_watches_match_count">
+        <item quantity="one">%1$d match</item>
+        <item quantity="other">%1$d matches</item>
+    </plurals>
+
+    <string name="assistant_watches_status_active">Watching</string>
+    <string name="assistant_watches_status_paused">Paused</string>
+    <string name="assistant_watches_status_completed">Triggered</string>
+    <string name="assistant_watches_action_notify">Notify me directly</string>
+    <string name="assistant_watches_action_wake">Ask Persona to read and follow up</string>
+    <string name="assistant_watches_lifecycle_standing">Always on until turned off</string>
+    <string name="assistant_watches_lifecycle_once">Once</string>
+    <string name="assistant_watches_last_matched">Last matched %1$s</string>
+    <string name="assistant_watches_never_matched">Not matched yet</string>
+
+    <string name="assistant_watches_pause">Pause</string>
+    <string name="assistant_watches_resume">Resume</string>
+    <string name="assistant_watches_watch_again">Watch again</string>
+    <string name="assistant_watches_pause_label">Pause “%1$s”</string>
+    <string name="assistant_watches_resume_label">Resume “%1$s”</string>
+    <string name="assistant_watches_watch_again_label">Watch “%1$s” again</string>
+    <string name="assistant_watches_delete_label">Delete “%1$s”</string>
+    <string name="assistant_watches_delete_ellipsis">Delete…</string>
+    <string name="assistant_watches_delete_title">Stop watching?</string>
+    <string name="assistant_watches_delete_body">Persona will stop watching “%1$s” right away. You can ask Persona in chat to watch it again anytime.</string>
+    <string name="assistant_watches_delete_confirm">Delete</string>
+    <string name="assistant_watches_cancel">Cancel</string>
+
+    <string name="assistant_watches_paused_toast">Paused “%1$s”</string>
+    <string name="assistant_watches_resumed_toast">Resumed “%1$s”</string>
+    <string name="assistant_watches_deleted_toast">Removed “%1$s”</string>
+    <string name="assistant_watches_delete_failed">Couldn\'t delete “%1$s”. Persona is still watching it.</string>
+    <string name="assistant_watches_already_completed">This one-time watch has already triggered.</string>
+
+    <string name="assistant_watches_match_from">From %1$s</string>
+    <string name="assistant_watches_match_keywords">Keywords: %1$s</string>
+    <string name="assistant_watches_match_mentions">Mentions %1$s</string>
+    <string name="assistant_watches_match_any">Any new update</string>
+    <string name="assistant_watches_list_separator">, </string>
+    <string name="assistant_watches_source_mail">Mail</string>
+    <string name="assistant_watches_source_lark">Lark</string>
+    <string name="assistant_watches_source_github">GitHub</string>
+    <string name="assistant_watches_source_subscription">Subscription</string>
+</resources>

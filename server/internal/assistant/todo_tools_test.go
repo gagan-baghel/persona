@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -9,27 +11,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// todoTool runs one of the todo tools from conversation conv1.
-func (e *todoEnv) tool(name string, args map[string]any) (string, error) {
-	e.t.Helper()
-	return runJSON(e.t, e.s, "conv1", name, args)
-}
-
-// todoByID is the todo as the apps read it now.
-func (e *todoEnv) todo(id string) (Todo, bool) {
-	e.t.Helper()
-	var res struct{ Todos []Todo }
-	_ = json.Unmarshal(e.must("GET", "/api/v1/todos", "").Body.Bytes(), &res)
-	for _, t := range res.Todos {
-		if t.ID == id {
-			return t, true
-		}
-	}
-	return Todo{}, false
-}
 
 // idIn is the first todo id in a tool's answer.
 func idIn(t *testing.T, res string) string {
@@ -39,6 +23,84 @@ func idIn(t *testing.T, res string) string {
 		t.Fatalf("no todo id in %q", res)
 	}
 	return strings.Fields(res[i:])[0]
+}
+
+func TestUndispatchedExternalWaitRegistration(t *testing.T) {
+	todoStores(t, func(t *testing.T, e *todoEnv, database *db.DB) {
+		ctx := context.Background()
+		setSettings(t, e.s, func(v *Settings) { v.Main = "conv1" })
+		res, err := e.tool("todo_create", map[string]any{"title": "Verify release", "waiting_kind": "external", "waiting_on": "release verification"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := idIn(t, res)
+		current := todoNow(e.s, id)
+		park := current.Supervision.parking()
+		if park == nil || !park.Until.Equal(current.UpdatedAt.Add(defaultAgentWait)) || current.Supervision.Supervisor != "conv1" {
+			t.Fatalf("unbounded or misrouted wait: %+v", current.Supervision)
+		}
+		if _, due := parkedDueSignal(current, park.Until.Add(-time.Second)); due {
+			t.Fatal("premature wake")
+		}
+		g, due := parkedDueSignal(current, park.Until)
+		if !due || e.s.digestTo(ctx, e.s.settings(ctx), g) != "conv1" {
+			t.Fatalf("missing wake: %+v", g)
+		}
+		if entry, ok := e.s.digestEntry(ctx, g, ""); !ok || entry.Parked == nil || entry.Parked.Reason != current.WaitingOn {
+			t.Fatalf("missing waiting reason in supervisor wake: %+v", entry)
+		}
+		if _, err := e.tool("todo_update", map[string]any{"id": id, "waiting_on": current.WaitingOn}); err != nil {
+			t.Fatal(err)
+		}
+		if next := todoNow(e.s, id).Supervision.parking(); next == nil || !next.Until.Equal(park.Until) || !next.At.Equal(park.At) {
+			t.Fatalf("retry moved deadline: %+v", next)
+		}
+		explicit := time.Now().UTC().Add(3 * time.Hour).Truncate(time.Second)
+		if _, err := e.tool("todo_update", map[string]any{"id": id, "due": explicit.Format(time.RFC3339)}); err != nil {
+			t.Fatal(err)
+		}
+		if next := todoNow(e.s, id).Supervision.parking(); next == nil || !next.Until.Equal(explicit) {
+			t.Fatalf("explicit deadline lost: %+v", next)
+		}
+		if _, err := e.tool("todo_update", map[string]any{"id": id, "waiting_kind": ""}); err != nil {
+			t.Fatal(err)
+		}
+		if next := todoNow(e.s, id); next.Supervision.parking() != nil || next.WaitingOn != "" {
+			t.Fatalf("uncleared wait: %+v", next)
+		}
+		if _, ok := e.s.digestEntry(ctx, g, ""); ok {
+			t.Fatal("stale wake survived edit")
+		}
+	})
+}
+
+func TestUndispatchedWaitDependencyAndScopedSnapshot(t *testing.T) {
+	s, f := newTodoReadyService(t, &memStore{})
+	ctx := context.Background()
+	f.setHello(func(h *Hello) { h.Assistant.CompleteAgentlessTodos = true })
+	pre := createRequestAndPiece(t, s, "conv1", "Release verification", "", "", nil)
+	res, err := runJSON(t, s, "conv1", "todo_create", map[string]any{"title": "Check dependent", "waiting_kind": "external", "waiting_on": "release result", "after": []string{pre.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := idIn(t, res)
+	if cur := todoNow(s, id); cur.Supervision.parking() != nil {
+		t.Fatal("dependency got a redundant timer")
+	}
+	if _, ready := s.todoAfterReadyState(ctx, todoNow(s, id)); ready {
+		t.Fatal("premature dependency wake")
+	}
+	if _, err := runJSON(t, s, "conv1", "todo_complete", map[string]any{"id": pre.ID}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "dependent wake", func() bool { return len(sendsToConversation(f, "conv1")) > 0 })
+	snap := scopeSnapshot(prompts.Snapshot{Tasks: s.snapshotTasks(ctx, "")}, "conv1")
+	for _, row := range snap.Tasks {
+		if row.ID == id && !row.Unstarted && strings.Contains(row.Last, "release result") {
+			return
+		}
+	}
+	t.Fatalf("waiting dependency missing from scoped snapshot: %+v", snap.Tasks)
 }
 
 // The assistant's todo tools on the user's own to-dos: created with a due day, reminder and priority, not twice;

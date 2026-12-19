@@ -9,7 +9,7 @@ import (
 )
 
 // MethodHealthDeep queries the manager's deep health diagnostics over the bus using its
-// control pool (:ctl), so it still answers even when :fg is saturated (#18578 PR-3).
+// control pool (:ctl), so it still answers even when :fg is saturated (#18578).
 const MethodHealthDeep = "assistant.health_deep"
 
 // HealthDeepMethod is the typed bus descriptor for MethodHealthDeep.
@@ -80,6 +80,15 @@ type IdleInTxView struct {
 	Query       string  `json:"query,omitempty"`
 }
 
+// LockWaitView describes one backend currently waiting for a Postgres lock.
+type LockWaitView struct {
+	PID         int32   `json:"pid"`
+	Application string  `json:"application"`
+	AgeSeconds  float64 `json:"age_seconds"`
+	WaitEvent   string  `json:"wait_event"`
+	Query       string  `json:"query,omitempty"`
+}
+
 // HealthDeepReport is returned by assistant.health_deep and embedded in GET /api/v1/health/deep.
 type HealthDeepReport struct {
 	OK          bool            `json:"ok"`
@@ -92,6 +101,9 @@ type HealthDeepReport struct {
 	AgedIdleInTxRows              []IdleInTxView `json:"aged_idle_in_tx_rows,omitempty"`
 	DBPoolReentrantAcquireTotal   int64          `json:"db_pool_reentrant_acquire_total"`
 	DBPoolSaturatedTotal          int64          `json:"db_pool_saturated_total"`
+	DBLockWaiting                 int            `json:"db_lock_waiting"`
+	DBLockWaitRows                []LockWaitView `json:"db_lock_wait_rows,omitempty"`
+	DBLockNotAvailableTotal       int64          `json:"db_lock_not_available_total"`
 	ExtensionLeaseRenewAgeSeconds float64        `json:"extension_lease_renew_age_seconds"`
 	Timestamp                     time.Time      `json:"timestamp"`
 }

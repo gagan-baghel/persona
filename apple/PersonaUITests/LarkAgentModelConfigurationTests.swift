@@ -61,6 +61,19 @@ final class LarkAgentModelConfigurationTests: XCTestCase {
         choice.tapCenter()
     }
 
+    /// The provider picker sits in the editor's Advanced section, folded until it is opened (#5354,
+    /// ModelsSettingsHierarchyTests); afterwards a launcher's model list above it is scrolled back into view. Only while
+    /// that row is there: an API provider has none, and swiping down at the top of the sheet would pull the sheet away.
+    @MainActor private func chooseProvider(_ app: XCUIApplication, _ option: String) {
+        let advanced = app.descendants(matching: .any)["model-config-advanced"].firstMatch
+        XCTAssertTrue(advanced.waitForExistence(timeout: 10))
+        for _ in 0..<4 where !advanced.isHittable { app.swipeUp() }
+        advanced.tapCenter()
+        choose(app, picker: "model-config-provider", option: option)
+        let models = app.buttons["model-config-model-list"]
+        for _ in 0..<4 where models.exists && !models.isHittable { app.swipeDown() }
+    }
+
     @MainActor private func saveAndWait(_ app: XCUIApplication, status: String) {
         let save = app.buttons["model-config-save"]
         XCTAssertTrue(save.isEnabled)
@@ -83,9 +96,10 @@ final class LarkAgentModelConfigurationTests: XCTestCase {
         XCTAssertTrue(link.waitForExistence(timeout: 10))
         link.tapCenter()
         XCTAssertTrue(app.navigationBars["飞书 /agent"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["跟随 Agents"].firstMatch.exists)
+        // Lark /agent follows Conversation defaults (#25947), not Agents.
+        XCTAssertTrue(app.staticTexts["跟随对话默认值"].firstMatch.exists)
 
-        choose(app, picker: "model-config-provider", option: "示例启动器")
+        chooseProvider(app, "示例启动器")
         let models = app.buttons["model-config-model-list"]
         XCTAssertTrue(models.waitForExistence(timeout: 10))
         models.tapCenter()
@@ -108,7 +122,7 @@ final class LarkAgentModelConfigurationTests: XCTestCase {
         for _ in 0..<3 where !restore.isHittable { app.swipeUp() }
         XCTAssertTrue(restore.isEnabled)
         restore.tapCenter()
-        saveAndWait(app, status: "跟随 Agents")
+        saveAndWait(app, status: "跟随对话默认值")
         app.swipeDown()
         result = try await json("/api/v1/model-config/purposes/lark.agent")
         purpose = result["purpose"] as! [String: Any]
@@ -116,8 +130,8 @@ final class LarkAgentModelConfigurationTests: XCTestCase {
         let effective = purpose["effective"] as! [String: Any]
         XCTAssertTrue(binding.isEmpty)
         XCTAssertEqual(purpose["revision"] as? Int, 2)
-        XCTAssertEqual(effective["model"] as? String, "agents-default")
-        XCTAssertEqual(effective["effort"] as? String, "medium")
+        XCTAssertEqual(effective["model"] as? String, "chat-default")
+        XCTAssertEqual(effective["effort"] as? String, "low")
         try shot(app, "\(scheme)-following")
 
         let audit = try await json("/mock/lark-agent")
@@ -126,9 +140,10 @@ final class LarkAgentModelConfigurationTests: XCTestCase {
         XCTAssertEqual(writes[0]["revision"] as? Int, 0)
         XCTAssertEqual(writes[1]["revision"] as? Int, 1)
         XCTAssertTrue(writes[1]["provider"] is NSNull && writes[1]["model"] is NSNull && writes[1]["effort"] is NSNull)
+        // Conversation defaults, which it follows, are never written.
         let parent = audit["parent"] as! [String: Any]
-        XCTAssertEqual(parent["revision"] as? Int, 11)
-        XCTAssertEqual((parent["override"] as! [String: Any])["model"] as? String, "agents-default")
+        XCTAssertEqual(parent["revision"] as? Int, 3)
+        XCTAssertEqual((parent["override"] as! [String: Any])["model"] as? String, "chat-default")
         print("LARK_UI_READBACK \(scheme): save revision=\(writes[0]["revision"]!) provider=\(writes[0]["provider"]!) model=\(writes[0]["model"]!) effort=\(writes[0]["effort"]!); reset request_revision=\(writes[1]["revision"]!) result_revision=\(purpose["revision"]!) override_fields=\(binding.count) effective_model=\(effective["model"]!) parent_revision=\(parent["revision"]!); provider/model/effort=null verified")
         app.terminate()
     }
@@ -157,7 +172,7 @@ final class LarkAgentModelConfigurationTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["AI 分身执行"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["跟随 Agents"].firstMatch.exists)
 
-        choose(app, picker: "model-config-provider", option: "示例启动器")
+        chooseProvider(app, "示例启动器")
         let models = app.buttons["model-config-model-list"]
         XCTAssertTrue(models.waitForExistence(timeout: 10))
         models.tapCenter()
@@ -259,11 +274,14 @@ final class LarkAgentModelConfigurationTests: XCTestCase {
     @MainActor func testModelCatalogOpensTheIndependentPurposeAndMessagesEffort() async throws {
         _ = try await json("/mock/lark-agent/reset", method: "POST")
         let app = launch(scheme: "light", entry: ["-openModelConfiguration", "YES"])
+        XCTAssertTrue(app.descendants(matching: .any)["model-purpose-assistant"].waitForExistence(timeout: 10))
+        // The last of the uses, below the fold: scroll until it is on screen.
         let row = app.buttons["model-purpose-lark.agent"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeUp() }
+        XCTAssertTrue(row.exists)
         row.tapCenter()
         XCTAssertTrue(app.navigationBars["飞书 /agent"].waitForExistence(timeout: 10))
-        choose(app, picker: "model-config-provider", option: "示例 Messages API")
+        chooseProvider(app, "示例 Messages API")
         XCTAssertTrue(app.descendants(matching: .any)["model-config-effort"].exists)
         app.terminate()
     }

@@ -145,7 +145,7 @@ export function EffortSlider({ stops, value, recommended, unsetLabel, onChange, 
             data-effort-bubble
             className={cx(
               "pointer-events-none absolute bottom-[calc(100%-2px)] left-1/2 flex items-center gap-1.5 rounded-[7px] bg-tooltip-bg px-2.5 py-1 text-[11px] whitespace-nowrap text-tooltip-fg opacity-0 transition-opacity duration-100",
-              "group-hover/effort:opacity-100 group-has-[:focus-visible]/effort:opacity-100",
+              "group-hover/effort:opacity-100 group-has-[:focus-visible]/effort:opacity-100 [@media(hover:none)]:opacity-100",
               dragging && "opacity-100",
             )}
             style={{ transform: `translateX(-${percent}%)`, transition: `opacity 100ms${live ? "" : `, transform ${MOVE}`}` }}
@@ -156,7 +156,7 @@ export function EffortSlider({ stops, value, recommended, unsetLabel, onChange, 
           </div>
         </div>
       </div>
-      <div aria-hidden className={cx("pointer-events-none absolute inset-x-1 -bottom-0.5 flex justify-between text-[10px] text-ink-3 transition-opacity duration-150", dragging ? "opacity-100" : "opacity-0")}>
+      <div aria-hidden className={cx("pointer-events-none absolute inset-x-1 -bottom-0.5 flex justify-between text-[10px] text-ink-3 transition-opacity duration-150", dragging ? "opacity-100" : "opacity-0 [@media(hover:none)]:opacity-100")}>
         <span>{t("ui-modelpanel.faster")}</span>
         <span>{t("ui-modelpanel.smarter")}</span>
       </div>

@@ -56,25 +56,7 @@ final class RunningChatTests: XCTestCase {
     }
 
     /// The share of the content area (between the top bar and the composer) that is not background: 0 is blank.
-    private func ink() -> Double {
-        guard let cg = XCUIScreen.main.screenshot().image.cgImage else { return -1 }
-        let w = 90, h = 180 // enough to see text, cheap to count
-        var px = [UInt8](repeating: 0, count: w * h * 4)
-        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return -1 }
-        ctx.interpolationQuality = .medium
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
-        // Rows from the top: CGContext's first row is the image's top. The band leaves out the top bar and the composer.
-        var lum: [Double] = []
-        for y in Int(Double(h) * 0.18)..<Int(Double(h) * 0.80) {
-            for x in 0..<w {
-                let i = (y * w + x) * 4
-                lum.append((0.299 * Double(px[i]) + 0.587 * Double(px[i + 1]) + 0.114 * Double(px[i + 2])) / 255)
-            }
-        }
-        let background = lum.sorted()[lum.count / 2]
-        return Double(lum.filter { abs($0 - background) > 0.12 }.count) / Double(lum.count)
-    }
+    private func ink() -> Double { ContentInk.now }
 
     /// The follow state and the list's place in a sample, for a jump's message.
     private static func state(_ r: Rows) -> String {
@@ -174,7 +156,7 @@ final class RunningChatTests: XCTestCase {
                 shot.lifetime = .keepAlways
                 add(shot)
             }
-            if k >= 0, k < 0.004, t >= settle { blank.append(t) }
+            if k >= 0, k < ContentInk.blank, t >= settle { blank.append(t) }
             if let r = app.probe("chat-rows", as: Rows.self, page: "assistant") ?? app.probe("chat-rows", as: Rows.self) {
                 if r.visible == 0 {
                     jumps.append(String(format: "%.1f s: no line on screen (%d lines, offset %d of content %d, frozen %d) ",

@@ -22,6 +22,11 @@ enum TerminalPrefs {
     /// "phone": the phone drives the terminal at its own size while the tab is open; "mirror": it shows the pane at the
     /// computer's size and folds long rows.
     static let size = "terminalSize"
+    static let nativeVT = "terminalNativeVT"
+
+    static func nativeVTRequested(stored: Bool, arguments: [String] = ProcessInfo.processInfo.arguments) -> Bool {
+        stored || arguments.contains("--terminal-vt-native")
+    }
     static let defaultFontSize = 15.0 // as Moshi reads: about 46 columns on a 6.9-inch phone
     static let defaultShortcuts = ["git status", "git diff --stat", "ls -la", "/compact", "/status"]
     static let allKeys: [(id: String, label: String)] = [("esc", "esc"), ("tab", "tab"), ("ctrlc", "⌃C"), ("shortcuts", String(localized: "Quick Commands [Terminal Keys 6f3d83]")),

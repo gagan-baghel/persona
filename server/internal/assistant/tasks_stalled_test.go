@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -10,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -300,15 +301,38 @@ func TestTaskStalledTimeoutNotifiesSupervisorOnce(t *testing.T) {
 	}
 }
 
-func TestTaskStalledTimeoutRendered(t *testing.T) {
-	e := prompts.SuperviseEntry{ID: "todo_1", Title: "Fix the stall", Kind: sigTimedOut}
-	if got := prompts.RenderSupervise(prompts.Supervise{Entries: []prompts.SuperviseEntry{e}}); !strings.Contains(got, "Agent 已停止") ||
-		!strings.Contains(got, "原会话和工作区保留") {
-		t.Fatalf("supervise:\n%s", got)
+func TestForegroundStallAlertsOnceWithoutAgentControl(t *testing.T) {
+	s, f, todo, agent, base := stalledTaskFixture(t, 0)
+	ctx, now := context.Background(), base.Add(10*time.Minute)
+	agent.ForegroundStalledSince = proto.UnixTime32Of(base)
+	f.setSessions(agent.MachineID, agent)
+	alerts := func() int {
+		return len(slices.DeleteFunc(f.notices(), func(n string) bool { return !strings.Contains(n, "signal=foreground_stalled") }))
 	}
-	if got := prompts.RenderWorkerSupervise([]prompts.SuperviseEntry{e}); !strings.Contains(got, "the Agent was stopped") ||
-		!strings.Contains(got, "session and workspace are retained") {
-		t.Fatalf("worker supervise:\n%s", got)
+	s.superviseWatch(ctx, now)
+	waitFor(t, "the foreground stall alert", func() bool { return alerts() == 1 })
+	s.superviseWatch(ctx, now.Add(time.Minute))
+	if seen := supervisionOf(s, f, todo.ID); slices.Contains(seen.pending, sigForegroundStalled) || alerts() != 1 {
+		t.Fatalf("the same quiet stretch alerted again: %+v", seen)
+	}
+	signals := watchSignals(todo, []proto.Session{agent}, now)
+	if len(signals) != 1 || signals[0].Kind != sigForegroundStalled {
+		t.Fatalf("unexpected foreground stall signals: %+v", signals)
+	}
+	agent.ForegroundStalledSince = 0
+	f.setSessions(agent.MachineID, agent)
+	if _, ok := s.digestEntry(ctx, signals[0], ""); ok {
+		t.Fatal("a queued alert survived recovery")
+	}
+	if calls := retireCalls(f); len(calls) != 0 {
+		t.Fatalf("the alert tried to stop or close an Agent: %v", calls)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, call := range f.calls {
+		if strings.Contains(call.Method, "interrupt") || strings.Contains(call.Method, "send_keys") {
+			t.Fatalf("the alert tried to control a terminal: %s", call.Method)
+		}
 	}
 }
 
@@ -737,7 +761,7 @@ func TestTaskStalledHandledStoreReadFailureFailsSafe(t *testing.T) {
 	store := &memStore{}
 	s, f, todo, _, base := stalledTaskFixtureOn(t, store, 0)
 	ctx := context.Background()
-	store.failKey(supervisionStallsHandledKey, errors.New("synthetic store read failure"))
+	store.FailKey(supervisionStallsHandledKey, errors.New("synthetic store read failure"))
 	s.superviseWatch(ctx, base)
 	s.superviseWatch(ctx, base.Add(time.Hour))
 	if calls := retireCalls(f); len(calls) != 0 {

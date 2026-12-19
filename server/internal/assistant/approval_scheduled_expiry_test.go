@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -8,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -44,11 +47,11 @@ func TestScheduleBookDetachedApprovalExpiresAtInitialWindow(t *testing.T) {
 		shortDetachedTimers(t)
 		ft := newFleetTest(t)
 		preparedTestConversation(ft)
-		sc := ft.s.loadSchedule(context.Background())
-		sc.mu.Lock()
-		sc.tasks = append(sc.tasks, Task{ID: "task_scheduled", Title: "rounds", Prompt: "p", Repeat: repeatInterval,
+		sc := ft.s.schedule().LoadSchedule(context.Background())
+		sc.Mu.Lock()
+		sc.Tasks = append(sc.Tasks, schedule.Task{ID: "task_scheduled", Title: "rounds", Prompt: "p", Repeat: schedule.RepeatInterval,
 			EveryMinutes: 30, Enabled: true, RunMachineID: "mac", RunSessionID: "s1"})
-		sc.mu.Unlock()
+		sc.Mu.Unlock()
 		done := startDetachedTest(t, ft, detachedTestCard("ix_schedule_book_initial_expiry"))
 		elapse(30 * time.Millisecond)
 

@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../i18n";
 import {
   anyBlocked, channelLabel, channelOptions, choosePick, cleanSpec, conversationLastGood, deleteExecutionChannel, effortOptions,
-  executionCatalog, modelOptions, narrowSpec, pickEfforts, pickModels, pickOfSpec, recommendedPicks, reportBlocked,
-  restoreConversationLastGood, rollbackExecutionChannels, saveExecutionChannel, validateExecution, writableChannel,
+  executionCatalog, modelOptions, narrowSpec, passthroughModelProviders, pickEfforts, pickModels, pickOfSpec,
+  recommendedPicks, reportBlocked, restoreConversationLastGood, rollbackExecutionChannels,
+  saveExecutionChannel, validateExecution, writableChannel,
   type CombinationVerdict, type ExecutionCatalog,
 } from "./execution";
 
@@ -169,5 +170,88 @@ describe("a form that holds a blocked combination", () => {
     reportBlocked("form", "b", false);
     expect(anyBlocked("form")).toBe(false);
     expect(anyBlocked("other")).toBe(false);
+  });
+});
+
+describe("cross-protocol edge filtering and compatibility bridge tagging", () => {
+  const relayCatalog: ExecutionCatalog = {
+    runtimes: [
+      { runtime: "claude", protocols: ["anthropic_messages"], managed: true },
+      { runtime: "codex", protocols: ["openai_responses"], managed: true },
+      { runtime: "agy", protocols: ["gemini_native"], managed: true },
+    ],
+    channels: [
+      {
+        name: "relaygate",
+        display_name: "RelayGate",
+        kind: "managed",
+        runtimes: ["claude", "codex", "agy"],
+        endpoints: ["anthropic_messages", "openai_responses", "gemini_native"],
+        model_policy: { mode: "passthrough" },
+        models: [
+          { canonical: "claude-opus-5-5", name: "Claude Opus 5.5", family: "claude", edges: [{ protocol: "anthropic_messages", tier: "native" }] },
+          {
+            canonical: "claude-sonnet-5-5",
+            name: "Claude Sonnet 5.5",
+            family: "claude",
+            edges: [
+              { protocol: "anthropic_messages", tier: "native" },
+              { protocol: "openai_responses", tier: "bridged_experimental" },
+            ],
+          },
+          { canonical: "gpt-6.2-sol", name: "GPT-6.2 Sol", family: "gpt", edges: [{ protocol: "openai_responses", tier: "native" }] },
+          {
+            canonical: "gemini-4-neon",
+            name: "Gemini 4 Neon",
+            family: "gemini",
+            edges: [
+              { protocol: "gemini_native", tier: "native" },
+              { protocol: "anthropic_messages", tier: "bridged_stable" },
+            ],
+          },
+          { canonical: "gemini-4-argon", name: "Gemini 4 Argon", family: "gemini", edges: [{ protocol: "gemini_native", tier: "native" }] },
+        ],
+      },
+    ],
+    machines: [{ machine: "workstation", online: true, known: true, runtimes: ["claude", "codex", "agy"], channels: ["relaygate"] }],
+  };
+
+  it("filters incompatible models from passthroughModelProviders and tags bridged ones from declared edges", () => {
+    const providers = passthroughModelProviders(relayCatalog, "workstation");
+    const claude = providers.find((p) => p.runtime === "claude")!;
+    const codex = providers.find((p) => p.runtime === "codex")!;
+    const agy = providers.find((p) => p.runtime === "agy")!;
+
+    expect(claude.models?.map((m) => [m.id, m.edgeTier])).toEqual([
+      ["claude-opus-5-5", undefined],
+      ["claude-sonnet-5-5", undefined],
+      ["gemini-4-neon", "bridged_stable"],
+    ]);
+    expect(codex.models?.map((m) => [m.id, m.edgeTier])).toEqual([
+      ["claude-sonnet-5-5", "bridged_experimental"],
+      ["gpt-6.2-sol", undefined],
+    ]);
+    expect(agy.models?.map((m) => [m.id, m.edgeTier])).toEqual([
+      ["gemini-4-neon", undefined],
+      ["gemini-4-argon", undefined],
+    ]);
+  });
+
+  it("prefers hub-authoritative catalog.verdicts over raw channel edges when verdicts are present", () => {
+    const catalogWithVerdicts: ExecutionCatalog = {
+      ...relayCatalog,
+      verdicts: [
+        verdict({ runtime: "claude", channel: "relaygate", model: "claude-opus-5-5" }, { level: "allowed", tier: "native" }),
+        verdict({ runtime: "claude", channel: "relaygate", model: "claude-sonnet-5-5" }, { level: "blocked", recommended: false }),
+        verdict({ runtime: "claude", channel: "relaygate", model: "gpt-6.2-sol" }, { level: "blocked", recommended: false }),
+        verdict({ runtime: "claude", channel: "relaygate", model: "gemini-4-neon" }, { level: "notice", tier: "bridged_experimental", recommended: false }),
+        verdict({ runtime: "claude", channel: "relaygate", model: "gemini-4-argon" }, { level: "blocked", recommended: false }),
+      ],
+    };
+    const claude = passthroughModelProviders(catalogWithVerdicts, "workstation").find((p) => p.runtime === "claude")!;
+    expect(claude.models?.map((m) => [m.id, m.edgeTier])).toEqual([
+      ["claude-opus-5-5", undefined],
+      ["gemini-4-neon", "bridged_experimental"],
+    ]);
   });
 });

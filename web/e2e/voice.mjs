@@ -259,7 +259,7 @@ try {
       await page.waitForFunction((dark) => document.documentElement.classList.contains("dark") === dark, theme === "dark");
       const entry = page.locator('[data-testid="composer-voice"][data-voice-mode="start"]');
       await entry.waitFor();
-      assert.equal(await entry.getAttribute("aria-label"), L.voice_chat);
+      assert.equal(await entry.getAttribute("aria-label"), L.call);
       await shot("entry");
       // with words in the box, send takes its place back and voice steps aside as a plain icon
       const box = page.locator("textarea").first();

@@ -37,7 +37,11 @@ final class ExternalConversationsTests: XCTestCase {
         XCTAssertTrue(menu.exists, "no sidebar button:\n\(app.debugDescription)")
         sleep(1)
         menu.tapCenter()
-        XCTAssertTrue(all.waitForExistence(timeout: 10), "no 全部对话 row:\n\(app.debugDescription)")
+        // All Chats ends the drawer's list, below the screen once the places and Recent fill it, and a list makes only
+        // the rows on screen (#26184): scroll down to it, as a person would.
+        _ = app.descendants(matching: .any)["sidebar-recent-fold"].waitForExistence(timeout: 10)
+        for _ in 0..<8 where !(all.exists && all.isHittable) { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(all.waitForExistence(timeout: 2), "no 全部对话 row:\n\(app.debugDescription)")
         return all
     }
 

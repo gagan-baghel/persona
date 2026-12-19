@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -49,6 +49,90 @@ function proxied(t, tools, { proxy = PROXY, proxyArgs = [] } = {}) {
 }
 
 describe('MCP proxy (#7333)', { timeout: 15_000 }, () => {
+  it('adds native AGY eager pins only to the negotiated catalog', async (t) => {
+    const inputSchema = { type: 'object', properties: {} }
+    const tools = [
+      { name: 'agent_read', description: 'Read an Agent', inputSchema, _meta: { 'anthropic/alwaysLoad': true, fixture: 1 } },
+      { name: 'task_plan', description: 'Plan several tasks', inputSchema },
+      { name: 'persona_tool_call', description: 'Invoke a deferred tool', inputSchema },
+    ]
+    const legacy = await proxied(t, tools).call('tools/list', {})
+    assert.deepEqual(legacy.result.tools, tools)
+    const meta = { 'persona/toolBudgetApplied': true }
+    const negotiated = await proxied(t, { tools, _meta: meta }).call('tools/list', {})
+    assert.deepEqual(negotiated.result, {
+      _meta: meta,
+      tools: tools.map((tool) => ({ ...tool, _meta: { ...tool._meta, 'antigravity/alwaysLoad': true } })),
+    })
+  })
+
+  it('keeps the newer catalog and its call routing when a concurrent older list arrives late', async (t) => {
+    const inputSchema = { type: 'object', properties: {} }
+    const plan = { name: 'task_plan', description: 'Plan several tasks', inputSchema }
+    const envelope = { name: 'persona_call', description: 'Invoke a deferred tool', inputSchema }
+    const { call } = proxied(t, [plan, envelope])
+    const stale = call('tools/list', { hold: true, fixtureList: { tools: [plan] } })
+    const fresh = await call('tools/list', { fixtureList: {
+      _meta: { 'persona/toolBudgetApplied': true }, tools: [plan],
+    } })
+    const args = { name: 'task_plan', arguments: {} }
+    await call('tools/call', { name: 'persona_call', arguments: args }) // release the older list
+    const late = await stale
+    assert.notEqual(late.id, fresh.id)
+    assert.deepEqual(late.result, fresh.result)
+    const routed = await call('tools/call', { name: 'persona_call', arguments: args })
+    assert.deepEqual(JSON.parse(routed.result.content[0].text), { name: 'persona_call', args })
+  })
+
+  it('retires a cached proxy without writing its exit into the replacement receipt', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-receipt-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const receipt = join(dir, 'receipt')
+    writeFileSync(receipt, '')
+    const { call, proc } = proxied(t, null, { proxyArgs: ['--receipt', receipt] })
+    await call('tools/list', {})
+    assert.equal(readFileSync(receipt, 'utf8'), proc.pid + '\n')
+    const exited = once(proc, 'exit')
+    rmSync(receipt)
+    writeFileSync(receipt, 'replacement\n')
+    await exited
+    assert.equal(readFileSync(receipt, 'utf8'), 'replacement\n')
+  })
+
+  it('exits at once when its receipt is already gone, so agy starts a fresh proxy on the next preload (#34063)', async (t) => {
+    // agy starts the proxy for a resume the companion already gave up on (its 30 s ACP timeout) and whose receipt it
+    // removed. A proxy left running without a receipt is reused by agy for every later resume of the session and never
+    // confirms one, so each of them failed with discovery_unconfirmed.
+    const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-receipt-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const receipt = join(dir, 'receipt')
+    const { proc } = proxied(t, null, { proxyArgs: ['--receipt', receipt] })
+    const [code] = await Promise.race([
+      once(proc, 'exit'),
+      new Promise((resolve) => setTimeout(() => resolve(['still running']), 3_000).unref()),
+    ])
+    assert.equal(code, 1)
+    assert.equal(existsSync(receipt), false, 'the proxy never creates the receipt the companion owns')
+  })
+
+  it('keeps a fresh empty catalog and its receipt when an older compact reply arrives late', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-receipt-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const receipt = join(dir, 'receipt')
+    writeFileSync(receipt, '')
+    const plan = { name: 'task_plan', description: 'Plan several tasks', inputSchema: { type: 'object' } }
+    const catalog = { _meta: { 'persona/toolBudgetApplied': true }, tools: [plan] }
+    const { call, proc } = proxied(t, catalog, { proxyArgs: ['--receipt', receipt] })
+
+    await call('tools/list', {})
+    const stale = call('tools/list', { hold: true })
+    const empty = await call('tools/list', { fixtureList: { tools: [] } })
+    await call('tools/call', { name: plan.name, arguments: {} })
+    assert.deepEqual(empty.result, { tools: [] })
+    assert.deepEqual((await stale).result, empty.result)
+    assert.deepEqual(readFileSync(receipt, 'utf8').trim().split('\n'), [String(proc.pid), 'empty_catalog'])
+  })
+
   it('adds persona_call to the server\'s tools', async (t) => {
     const big = { name: 'kb_search', description: 'Search the knowledge base. '.repeat(20), inputSchema: { type: 'object', properties: {} } }
     const { call } = proxied(t, [big, { name: 'agents_list', description: 'List the Agents', inputSchema: { type: 'object', properties: {} } }])
@@ -121,6 +205,50 @@ describe('MCP proxy (#7333)', { timeout: 15_000 }, () => {
     assert.match(unknown.error.message, /unknown tool nope/)
   })
 
+  it('keeps an oversized catalog within 8 KB and can find a deferred tool by query', async (t) => {
+    const neighbors = Array.from({ length: 300 }, (_, i) => ({
+      name: `extension_tool_${i}`,
+      description: 'Look up an item.',
+      inputSchema: { type: 'object', properties: {} },
+    }))
+    const tool = { name: 'mail_search', description: 'Search mail', inputSchema: {
+      type: 'object', required: ['query'], properties: { query: { type: 'string' } },
+    } }
+    const { call } = proxied(t, [...neighbors, tool])
+    await call('tools/list', {})
+    const catalog = (await call('tools/call', { name: 'persona_call', arguments: {} })).result.content[0].text
+    const bytes = Buffer.byteLength(catalog)
+    assert.ok(bytes <= 8000, `${bytes} bytes`)
+    t.diagnostic(`301-tool catalog: ${bytes} bytes`)
+    assert.match(catalog, /extension: extension_tool_0/)
+    assert.match(catalog, /Use query/)
+    const result = await call('tools/call', { name: 'persona_call', arguments: { query: 'MAIL_SEARCH' } })
+    const text = result.result.content[0].text
+    assert.ok(text.includes(`- mail_search: Search mail Arguments: ${JSON.stringify(tool.inputSchema)}`), text)
+    assert.doesNotMatch(text, /extension_tool_/)
+  })
+
+  it('adds a schema signature to deferred tool errors and leaves direct calls alone', async (t) => {
+    const { call } = proxied(t, [{
+      name: 'agent_send', inputSchema: {
+        type: 'object', required: ['machine', 'session_id', 'text'],
+        properties: { machine: { type: 'string' }, session_id: { type: 'string' }, text: { type: 'string' }, resume: { type: 'boolean' } },
+      },
+    }])
+    await call('tools/list', {})
+    const missing = await call('tools/call', { name: 'persona_call', arguments: { name: 'agent_send', arguments: {} } })
+    assert.equal(missing.result.isError, true)
+    assert.equal(missing.result.content[0].text, 'text is empty\nparams: machine*, session_id*, text*, resume')
+    const wrongType = await call('tools/call', { name: 'persona_call', arguments: { name: 'agent_send', arguments: [] } })
+    assert.equal(wrongType.error.code, -32602)
+    assert.equal(wrongType.error.message, 'arguments must be a JSON object\nparams: machine*, session_id*, text*, resume')
+    const direct = await call('tools/call', { name: 'agent_send', arguments: {} })
+    assert.equal(direct.result.content[0].text, 'text is empty')
+    const input = { text: 'Send a message' }
+    const success = await call('tools/call', { name: 'persona_call', arguments: { name: 'agent_send', arguments: input } })
+    assert.deepEqual(JSON.parse(success.result.content[0].text), { name: 'agent_send', args: input })
+  })
+
   it('runs as a self-contained entry after its source generation loses every other file', async (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-proxy-standalone-'))
     t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -181,12 +309,30 @@ describe('MCP declaration enums (#9944)', { timeout: 15_000 }, () => {
   const taskTool = { name: rendered.name, description: rendered.description, inputSchema: rendered.input_schema }
   const catalogTool = { name: 'tool_catalog', inputSchema: { type: 'object' } }
 
-  it('projects the real task_review schema without its boolean enum and keeps boolean call arguments', async (t) => {
+  // Mirror agyInputSchema in ../mcp-proxy.mjs: an `enum` survives only when it is a non-empty array of non-empty
+  // strings; every boolean/integer/mixed/empty enum is stripped before agy sees the declaration (#9944). The real
+  // task_review golden exercises both kinds (evidence.ready is [true]; evidence.watch.exit_code is [0, 1]).
+  const stripNonStringEnums = (node) => {
+    if (Array.isArray(node)) return node.map(stripNonStringEnums)
+    if (node === null || typeof node !== 'object') return node
+    const out = {}
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'enum' && !(Array.isArray(value) && value.length > 0 && value.every((v) => typeof v === 'string' && v.length > 0))) {
+        continue
+      }
+      out[key] = stripNonStringEnums(value)
+    }
+    return out
+  }
+
+  it('projects the real task_review schema without its boolean and integer enums and keeps boolean call arguments', async (t) => {
     assert.deepEqual(taskTool.inputSchema.properties.evidence.properties.ready.enum, [true])
+    assert.deepEqual(taskTool.inputSchema.properties.evidence.properties.watch.properties.exit_code.enum, [0, 1])
     const { call } = proxied(t, [taskTool])
     const listed = await call('tools/list', {})
-    const expected = structuredClone(taskTool)
-    delete expected.inputSchema.properties.evidence.properties.ready.enum
+    const expected = { ...taskTool, inputSchema: stripNonStringEnums(taskTool.inputSchema) }
+    assert.equal(expected.inputSchema.properties.evidence.properties.ready.enum, undefined)
+    assert.equal(expected.inputSchema.properties.evidence.properties.watch.properties.exit_code.enum, undefined)
     assert.deepEqual(listed.result.tools, [expected, listed.result.tools.at(-1)])
     assert.equal(listed.result.tools.at(-1).name, 'persona_call')
     for (const ready of [true, false]) {
@@ -303,6 +449,8 @@ describe('mcpServers', () => {
     const [server] = compat.mcpServers('/bin/personad', 'agy-dynamic', true)
     assert.equal(server.args[0], join(realpathSync(store), 'current', 'antigravity', 'mcp-proxy.mjs'))
     assert.ok(existsSync(server.args[0]))
+    const [verified] = compat.mcpServers('/bin/personad', 'agy-dynamic', true, undefined, false, true)
+    assert.equal(verified.args[0], join(realpathSync(store), v1.hash, 'antigravity', 'mcp-proxy.mjs'))
   })
 
   it('does not mistake a hash-named source checkout for a package store', async (t) => {
@@ -422,6 +570,56 @@ describe('MCP proxy assistant alwaysLoad filtering', { timeout: 15_000 }, () => 
     const via = await call('tools/call', { name: 'persona_call', arguments: { name: 'kb_get', arguments: {} } })
     assert.deepEqual(JSON.parse(via.result.content[0].text), { name: 'kb_get', args: {} })
   })
+
+  it('caps assistant alwaysLoad declarations to stay within agy eager budget and keeps command gates + core tools eager', async (t) => {
+    const goldenDir = fileURLToPath(new URL('../../../server/internal/hub/testdata/prompts/mcp_tools/assistant', import.meta.url))
+    const coreNames = new Set([
+      'agent_archive', 'agent_interrupt', 'agent_read', 'agent_send', 'agent_start', 'agent_supervise', 'agents_list',
+      'ask_user', 'cancel_followup', 'conversation_read', 'conversation_send', 'conversations_list', 'interaction_answer',
+      'kb_get', 'kb_list', 'kb_search', 'kb_update', 'list_followups', 'machines_list', 'model_profiles_list', 'notify_user',
+      'persona_settings', 'schedule_followup', 'schedule_routine', 'supervision_finish', 'task_plan', 'task_review',
+      'task_scope', 'todo_get', 'todo_list', 'todo_update',
+    ])
+    const catalog = readdirSync(goldenDir).filter((f) => f.endsWith('.golden')).sort().map((file) => {
+      const parsed = JSON.parse(readFileSync(join(goldenDir, file), 'utf8'))
+      return {
+        name: parsed.name,
+        description: parsed.description,
+        inputSchema: parsed.input_schema,
+        ...(coreNames.has(parsed.name) ? { _meta: { 'anthropic/alwaysLoad': true } } : {}),
+      }
+    })
+    catalog.push({
+      name: 'chat_api',
+      description: 'Run the `ex` helper of the chat skill: `args` are the words after `ex`, e.g. ["GET", "/me"], ["GET", "/conversations?scope=group&limit=100"], ["POST", "/conversations/FEED_ID/messages", "{\\"text\\":\\"hi\\"}"]. Reads run at once; writes other people see are confirmed on the phone first, and a refusal comes back as the result. Returns what ex prints.',
+      inputSchema: { type: 'object', required: ['args'], properties: { args: { type: 'array', items: { type: 'string' }, description: 'The words after ex: METHOD PATH [JSON body] and its flags, one per item' } } },
+      _meta: { 'anthropic/alwaysLoad': true },
+    })
+
+    const { call } = proxied(t, catalog)
+    const listed = await call('tools/list', {})
+    const declared = listed.result.tools
+    const names = declared.map((x) => x.name)
+    const weightedBytes = declared.reduce((sum, x) => sum + toolBytes(x) + 256, 0)
+    assert.ok(weightedBytes <= 16_000, `assistant declarations (${weightedBytes} B) must stay under 16 KB weighted budget`)
+    for (const eager of ['chat_api', 'ask_user', 'notify_user', 'agents_list', 'agent_read', 'todo_list', 'todo_get', 'kb_search', 'kb_get', 'conversations_list', 'persona_call']) {
+      assert.ok(names.includes(eager), `expected eager assistant tool ${eager}, got ${names}`)
+    }
+    const dispatch = declared.find((x) => x.name === 'persona_call')
+    assert.ok(declared.every((x) => x === dispatch || toolBytes(x) > toolBytes(dispatch)), 'persona_call stays strictly smallest')
+
+    // Bulky overflow tools (e.g., task_plan, task_review) stay discoverable and callable through persona_call.
+    assert.ok(!names.includes('task_review'), 'bulky task_review stays behind persona_call instead of overflowing eager budget')
+    const summary = (await call('tools/call', { name: 'persona_call', arguments: {} })).result.content[0].text
+    assert.ok(Buffer.byteLength(summary) <= 8000)
+    assert.match(summary, /\btask_review\b/)
+    assert.match(summary, /\btask_plan\b/)
+    const forwarded = await call('tools/call', {
+      name: 'persona_call',
+      arguments: { name: 'task_plan', arguments: { tasks: [] } },
+    })
+    assert.deepEqual(JSON.parse(forwarded.result.content[0].text), { name: 'task_plan', args: { tasks: [] } })
+  })
 })
 
 describe('MCP proxy --agent mode (#15822)', { timeout: 15_000 }, () => {
@@ -486,8 +684,8 @@ describe('MCP proxy --agent mode (#15822)', { timeout: 15_000 }, () => {
     const planCall = await call('tools/call', { name: 'task_plan', arguments: { tasks: [] } })
     assert.deepEqual(JSON.parse(planCall.result.content[0].text), { name: 'task_plan', args: { tasks: [] } })
     const summary = (await call('tools/call', { name: 'persona_call', arguments: {} })).result.content[0].text
-    assert.match(summary, /- mail_tool_4:/)
-    assert.match(summary, /- todo_repositories_get:/)
+    assert.match(summary, /\bmail_tool_4\b/)
+    assert.match(summary, /\btodo_repositories_get\b/)
     assert.doesNotMatch(summary, /- task_plan:/)
     const overflowCall = await call('tools/call', { name: 'persona_call', arguments: { name: 'mail_tool_4', arguments: { id: 'p1' } } })
     assert.deepEqual(JSON.parse(overflowCall.result.content[0].text), { name: 'mail_tool_4', args: { id: 'p1' } })
@@ -514,6 +712,27 @@ describe('MCP proxy --agent mode (#15822)', { timeout: 15_000 }, () => {
       assert.match(via.error.message, new RegExp(`unknown tool ${forbidden}`))
     }
   })
+
+  it('does not greedily backfill secondary phone/mail tools when agent core tools are present', async (t) => {
+    const workerCatalog = [...bulkSecondary, reportTool, smallCore, bigCore, spawnTool]
+    const { call } = proxied(t, workerCatalog, { proxyArgs: ['--agent'] })
+    const listed = await call('tools/list', {})
+    const declared = listed.result.tools
+    const names = declared.map((x) => x.name)
+    assert.deepEqual(names, ['report_to_supervisor', 'file_transfer', 'task_spawn', 'persona_call'])
+    const summary = (await call('tools/call', { name: 'persona_call', arguments: {} })).result.content[0].text
+    assert.match(summary, /\bphone_tool_0\b/)
+    assert.match(summary, /\bmail_tool_0\b/)
+    const via = await call('tools/call', { name: 'persona_call', arguments: { name: 'phone_tool_0', arguments: { id: 'p0' } } })
+    assert.deepEqual(JSON.parse(via.result.content[0].text), { name: 'phone_tool_0', args: { id: 'p0' } })
+  })
+
+  it('falls back to budgeting non-core tools in --agent mode when no core tools exist', async (t) => {
+    const { call } = proxied(t, bulkSecondary.slice(0, 3), { proxyArgs: ['--agent'] })
+    const listed = await call('tools/list', {})
+    const names = listed.result.tools.map((x) => x.name)
+    assert.deepEqual(names, ['phone_tool_0', 'phone_tool_1', 'phone_tool_2', 'persona_call'])
+  })
 })
 
 
@@ -529,14 +748,12 @@ describe('MCP proxy process cleanup', { timeout: 15_000 }, () => {
         process.exit(0);
       });
       setInterval(() => {}, 1000);
-      process.stdin.on('data', () => process.stdout.write(JSON.stringify({ result: 'response' }) + '\\n'));
       if (mode === 'close-input') {
-        process.stdin.once('close', () => {
-          fs.closeSync(0);
-          process.stdout.write(JSON.stringify({ result: { pid: process.pid } }) + '\\n');
-        });
-        process.stdin.destroy();
-      } else process.stdout.write(JSON.stringify({ result: { pid: process.pid } }) + '\\n');
+        fs.closeSync(0);
+      } else {
+        process.stdin.on('data', () => process.stdout.write(JSON.stringify({ result: 'response' }) + '\\n'));
+      }
+      process.stdout.write(JSON.stringify({ result: { pid: process.pid } }) + '\\n');
     `
     const proc = spawn(process.execPath, [PROXY, process.execPath, '-e', source, events, mode], { stdio: ['pipe', 'pipe', 'pipe'] })
     let childPid
@@ -600,5 +817,79 @@ describe('MCP proxy process cleanup', { timeout: 15_000 }, () => {
     await done
     assert.doesNotMatch(stderr(), /Unhandled 'error' event|throw er;/)
     assertGone(childPid)
+  })
+})
+
+describe('MCP proxy oversized tool-result head+tail guard (#26422)', { timeout: 15_000 }, () => {
+  it('preserves head, tail, middle errors, and byte/line metadata below 10 KB', async (t) => {
+    const tools = [
+      { name: 'kb_get', description: 'Read a KB entry. '.repeat(20), inputSchema: { type: 'object', properties: { raw_text: { type: 'string' } } } },
+      { name: 'persona_tools_search', description: 'Search tools', inputSchema: { type: 'object', properties: { raw_text: { type: 'string' } } } },
+    ]
+    const { call } = proxied(t, tools)
+    await call('tools/list', {})
+
+    const bigText = [
+      'Path: /data/projects/demo',
+      'meta.json: {"slug":"demo"}',
+      ...Array.from({ length: 240 }, (_, i) => `verbose middle entry ${i}: ${'中文日志'.repeat(12)}`),
+      'ERROR: deployment verification failed with exit code 2',
+      ...Array.from({ length: 240 }, (_, i) => `trailing verbose line ${i}: ${'payload '.repeat(8)}`),
+      'FINAL CONCLUSION: merged https://example.com/pull/26422 🚀',
+    ].join('\n')
+
+    const res = await call('tools/call', { name: 'kb_get', arguments: { raw_text: bigText } })
+    const out = res.result.content[0].text
+    assert.ok(Buffer.byteLength(out) <= 9600, `expected <= 9600 bytes, got ${Buffer.byteLength(out)}`)
+    assert.match(out, /Path: \/data\/projects\/demo/)
+    assert.match(out, /kb_get truncated by persona mcp-proxy: kept head\+tail/)
+    assert.match(out, /ERROR: deployment verification failed with exit code 2/)
+    assert.match(out, /FINAL CONCLUSION: merged https:\/\/example\.com\/pull\/26422 🚀/)
+
+    // Small outputs pass through untouched.
+    const small = await call('tools/call', { name: 'kb_get', arguments: { raw_text: 'compact reply' } })
+    assert.equal(small.result.content[0].text, 'compact reply')
+
+    // persona_tools_search JSON is exempt from text truncation.
+    const bigSearch = JSON.stringify({ tools: [{ name: 'x', description: 'y'.repeat(12000), inputSchema: {} }], more: 0 })
+    const searchRes = await call('tools/call', { name: 'persona_tools_search', arguments: { raw_text: bigSearch } })
+    assert.equal(searchRes.result.content[0].text, bigSearch)
+  })
+})
+
+describe('MCP proxy lowers a read budget above its result cap (#31561)', { timeout: 15_000 }, () => {
+  it('sends a max_bytes the guard would not cut again and says so before the result', async (t) => {
+    const inputSchema = { type: 'object', properties: { id: { type: 'string' }, max_bytes: { type: 'integer' } } }
+    const tools = [
+      { name: 'conversation_read', description: 'Read a conversation', inputSchema },
+      { name: 'todo_create', description: 'Add a to-do', inputSchema },
+      { name: 'persona_tool_call', description: 'Invoke a deferred tool', inputSchema: { type: 'object', properties: {} } },
+    ]
+    const { call } = proxied(t, tools)
+    await call('tools/list', {})
+    const note = '[max_bytes 35000 lowered to 9000: this runtime keeps at most 9600 bytes of a tool result.]\n'
+    const echoed = (res) => {
+      const text = res.result.content[0].text
+      assert.ok(text.startsWith(note), `the note is not first: ${text}`)
+      return JSON.parse(text.slice(note.length))
+    }
+
+    const direct = await call('tools/call', { name: 'conversation_read', arguments: { id: 'c1', max_bytes: 35000 } })
+    assert.deepEqual(echoed(direct), { name: 'conversation_read', args: { id: 'c1', max_bytes: 9000 } })
+
+    const folded = await call('tools/call', {
+      name: 'persona_tool_call',
+      arguments: { name: 'conversation_read', arguments: { id: 'c1', max_bytes: 35000, turns: 10 } },
+    })
+    assert.deepEqual(echoed(folded), {
+      name: 'persona_tool_call',
+      args: { name: 'conversation_read', arguments: { id: 'c1', max_bytes: 9000, turns: 10 } },
+    })
+
+    // A budget the guard keeps, and a max_bytes on a tool that does not size its own result, pass unchanged.
+    const within = await call('tools/call', { name: 'conversation_read', arguments: { id: 'c1', max_bytes: 9000 } })
+    assert.deepEqual(JSON.parse(within.result.content[0].text), { name: 'conversation_read', args: { id: 'c1', max_bytes: 9000 } })
+    const other = await call('tools/call', { name: 'todo_create', arguments: { id: 'c1', max_bytes: 35000 } })
+    assert.deepEqual(JSON.parse(other.result.content[0].text), { name: 'todo_create', args: { id: 'c1', max_bytes: 35000 } })
   })
 })

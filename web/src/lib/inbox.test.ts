@@ -1,16 +1,18 @@
 import { registerTestMailbox } from "../test/mailbox-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const hub = vi.hoisted(() => ({ listeners: new Map<string, (() => void)[]>() }));
+const hub = vi.hoisted(() => ({ listeners: new Map<string, ((message: Record<string, unknown>) => void)[]>() }));
 vi.mock("./store", () => ({
-  onHubEvent: (type: string, l: () => void) => {
+  onHubEvent: (type: string, l: (message: Record<string, unknown>) => void) => {
     hub.listeners.set(type, [...(hub.listeners.get(type) ?? []), l]);
     return () => {};
   },
 }));
 vi.mock("../ui/atoms", () => ({ toast: vi.fn() }));
 
-import { applyInboxDelta, badgeCount, bulkMessage, connectorReference, conversationRoute, fromLine, getInbox, interactionAsk, interactionMuted, interactionTitle, itemPath, kindLabel, mergeMessages, refreshInbox, reloadInbox, resetInboxForTests, sections, sendReply, setAllDone, setDocStatus, setDone, shortTime, triage, muteCovers, muteItem, unsentReplies, waitingAgents, withToken, type InboxFilter, type InboxItem, type InboxTriage, type LarkMessage } from "./inbox";
+import { applyInboxDelta, badgeCount, bulkMessage, connectorReference, conversationRoute, getInbox, interactionAsk, interactionAskLine, interactionMuted, interactionTitle, itemPath, loadOlderDone, loadRoutedItem, mergeMessages, moveToFolder, needFullInbox, needInboxPage, refreshInbox, reloadInbox, resetInboxForTests, sendReply, setAllDone, setDocStatus, setDone, shortTime, triage, muteCovers, muteItem, unsentReplies, withToken, type InboxFilter, type InboxItem, type InboxTriage, type LarkMessage } from "./inbox";
+import { kindLabel, sections, waitingAgents } from "./inbox-list";
+import { fromLine } from "./inbox-now";
 import { labelIsUrgent } from "./inbox-page";
 import { bulkScope, bulkScopeName, canDraft, cardText, connectorSources, contextXML, sourceLine, docChangeLine, emojiLabel, mailAccounts, openTitle, openURL, repeatsSummary, handOffMessage, momentText, nextLarkPosition, partRuns, replyLarkMessage, sendLarkMessage, triageBanner, TRIAGE_REASONS, TRIAGE_SETTINGS, listInboxMutes, muteLine, muteShortName, muteTitle, unmuteInbox } from "./inbox-page";
 import { lineSummary, markdownBody, markdownInSummary, withoutMarks } from "./inbox-markdown";
@@ -176,6 +178,16 @@ describe("等你的 Agent", () => {
     expect(interactionAsk(ix("a", { kind: "permission", tool_name: "Bash", tool_input: { command: "swift test" } }))).toBe("swift test");
   });
 
+  it("says what a card asks in one line, a command exactly as the card shows it", () => {
+    const command = "find ~/project -maxdepth 3 -not -path '*/.*' | sort | head -100;\n  du -sh ~/project/* __init__.py";
+    // a tool approval asks with its command, a terminal prompt with the screen's text: neither is Markdown
+    expect(interactionAskLine(ix("a", { kind: "permission", tool_name: "Bash", summary: command }))).toBe("find ~/project -maxdepth 3 -not -path '*/.*' | sort | head -100; du -sh ~/project/* __init__.py");
+    expect(interactionAskLine(ix("a", { kind: "permission", tool_name: "Bash", tool_input: { command: "rm *.log **/*.tmp" } }))).toBe("rm *.log **/*.tmp");
+    expect(interactionAskLine(ix("a", { kind: "screen", dialog: { question: "Run `ls *.go`?" } as Interaction["dialog"] }))).toBe("Run `ls *.go`?");
+    // a question is the agent's Markdown: its marks go
+    expect(interactionAskLine(ix("a", { questions: [{ question: "Use **which**\n- framework?", options: [] }] }))).toBe("Use which framework?");
+  });
+
   it("names another agent's card by the name it carries, never the engine's id (#8142)", () => {
     // one of Paseo's providers runs under Paseo's own id; the card carries the provider's label
     expect(interactionTitle(ix("a", { agent: "paseo", agent_label: "Grok", kind: "permission" }))).toBe("Grok 等待你批准");
@@ -263,7 +275,7 @@ describe("连接器的条目", () => {
     const fetcher = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => JSON.stringify({ items: [review] }) });
     vi.stubGlobal("fetch", fetcher);
     await reloadInbox();
-    expect(fetcher.mock.calls[0][0]).toBe("/api/v1/inbox?sources=all&since=0");
+    expect(fetcher.mock.calls[0][0]).toBe("/api/v1/inbox?sources=all&folded=omit&since=0");
     expect(getInbox().items.map((x) => x.id)).toEqual([review.id]);
     vi.unstubAllGlobals();
   });
@@ -275,13 +287,13 @@ describe("小工具", () => {
     expect(itemPath("mail:acc/1:t 1:5")).toBe("/inbox/mail:acc%2F1:t%201:5");
   });
 
-  it("hub 的图片带上 token", () => {
-    expect(withToken("/api/v1/lark/media/k", "jd_x")).toBe("/api/v1/lark/media/k?token=jd_x");
-    expect(withToken("/api/v1/lark/media/k?size=48", "jd_x")).toBe("/api/v1/lark/media/k?size=48&token=jd_x");
+  it("keeps hub media URLs tokenless under any sub-path", () => {
+    expect(withToken("/api/v1/lark/media/k", "jd_x")).toBe("/api/v1/lark/media/k");
+    expect(withToken("/api/v1/lark/media/k?size=48", "jd_x")).toBe("/api/v1/lark/media/k?size=48");
     expect(withToken("https://example.com/a.png", "jd_x")).toBe("https://example.com/a.png");
     expect(withToken(undefined, "jd_x")).toBeUndefined();
     // under a reverse proxy's sub-path (docs/web/web.md "Subpaths")
-    expect(withToken("/api/v1/lark/media/k", "jd_x", "/persona")).toBe("/persona/api/v1/lark/media/k?token=jd_x");
+    expect(withToken("/api/v1/lark/media/k", "jd_x", "/persona")).toBe("/persona/api/v1/lark/media/k");
     expect(withToken("https://example.com/a.png", "jd_x", "/persona")).toBe("https://example.com/a.png");
   });
 
@@ -293,6 +305,8 @@ describe("小工具", () => {
     expect(shortTime(new Date(2026, 6, 1, 12, 0).toISOString(), now)).toBe("7月1日");
     expect(shortTime(new Date(2025, 0, 2, 12, 0).toISOString(), now)).toBe("2025-01-02");
     expect(shortTime("0001-01-01T00:00:00Z", now)).toBe("");
+    // the Apple reference date's zero a rewound logical conversation carries (#25251): no pseudo-date, as when() has none
+    expect(shortTime("2001-01-01T00:00:00Z", now)).toBe("");
     expect(shortTime(undefined, now)).toBe("");
   });
 });
@@ -338,34 +352,44 @@ describe("inbox deltas (#9175)", () => {
   const asked = (i: number) => {
     const [url, init] = fetcher.mock.calls[i];
     const q = new URL(url, "http://hub.example").searchParams;
-    return { path: new URL(url, "http://hub.example").pathname, since: q.get("since"), tag: new Headers(init?.headers).get("If-None-Match") };
+    return { path: new URL(url, "http://hub.example").pathname, folded: q.get("folded"), since: q.get("since"), tag: new Headers(init?.headers).get("If-None-Match") };
   };
   const a = item("lark:a:1", { manager: "m1", updated_at: at(10) });
   const b = item("lark:b:1", { manager: "m1", updated_at: at(20) });
   const c = item("lark:c:1", { manager: "m2", updated_at: at(5) });
+  const folded = { ...bot, status: "noise", now: "folded" } satisfies InboxItem;
+  function browserTab() {
+    const tab = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    vi.stubGlobal("document", tab);
+    return (state: "visible" | "hidden") => {
+      tab.visibilityState = state;
+      tab.dispatchEvent(new Event("visibilitychange"));
+    };
+  }
 
   beforeEach(() => {
     resetInboxForTests();
+    hub.listeners.clear();
     vi.stubGlobal("localStorage", { getItem: () => "jd_test" });
     fetcher = vi.fn();
     vi.stubGlobal("fetch", fetcher);
   });
   afterEach(() => {
     vi.unstubAllGlobals();
-    vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it("asks for the whole list with since=0, then only what changed since its cursor", async () => {
     fetcher.mockResolvedValueOnce(ok({ items: [a, b, c], cursor: "m1.one" }));
     await reloadInbox();
-    expect(asked(0)).toEqual({ path: "/api/v1/inbox", since: "0", tag: 'W/"i1-"' });
+    expect(asked(0)).toEqual({ path: "/api/v1/inbox", folded: "omit", since: "0", tag: 'W/"i1-"' });
     expect(ids(getInbox().items)).toEqual([a.id, b.id, c.id]);
     const triage: InboxTriage = { state: "ok", waiting: 0 };
     const changed = { ...b, title: "changed", updated_at: at(1) };
     const fresh = item("lark:d:1", { manager: "m2", updated_at: at(1) });
     fetcher.mockResolvedValueOnce(ok({ items: [changed, fresh], removed: [{ id: a.id, manager: "m1" }], cursor: "m1.two", delta: true, triage }));
     await reloadInbox();
-    expect(asked(1).since).toBe("m1.one");
+    expect(asked(1)).toMatchObject({ folded: "omit", since: "m1.one" });
     // a left, b changed and moved to the top of its manager's items, d joined m2's, newest first
     expect(ids(getInbox().items)).toEqual([b.id, fresh.id, c.id]);
     expect(getInbox().items[0].title).toBe("changed");
@@ -374,8 +398,383 @@ describe("inbox deltas (#9175)", () => {
     const before = getInbox().items;
     fetcher.mockResolvedValueOnce(ok({ items: [], removed: [], cursor: "m1.two", delta: true }));
     await reloadInbox();
-    expect(asked(2).since).toBe("m1.two");
+    expect(asked(2)).toMatchObject({ folded: "omit", since: "m1.two" });
     expect(getInbox().items).toBe(before);
+  });
+
+  it("switches to a fresh full list once and follows its cursor on pushes and reconnects", async () => {
+    fetcher.mockResolvedValueOnce(ok({ items: [a], cursor: "attention" }, 'W/"i1-attention"'));
+    await reloadInbox();
+    let finish: (v: unknown) => void = () => {};
+    fetcher.mockReturnValueOnce(new Promise((r) => (finish = r)));
+    const held = getInbox().items;
+    needFullInbox();
+    expect(asked(1)).toEqual({ path: "/api/v1/inbox", folded: null, since: "0", tag: 'W/"i1-"' });
+    expect(getInbox().items).toBe(held);
+    finish(ok({ items: [a, folded], cursor: "full" }, 'W/"i1-full"'));
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    expect(getInbox().items).toEqual([a, folded]);
+    needFullInbox();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    fetcher.mockResolvedValueOnce(ok({ items: [], delta: true, cursor: "full.next" }));
+    hub.listeners.get("inbox")?.forEach((listen) => listen({}));
+    expect(asked(2)).toMatchObject({ folded: null, since: "full", tag: 'W/"i1-full"' });
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    hub.listeners.get("hello")?.forEach((listen) => listen({ resumed: true }));
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    fetcher.mockResolvedValueOnce(ok({ items: [], delta: true, cursor: "full.next" }));
+    hub.listeners.get("hello")?.forEach((listen) => listen({}));
+    expect(asked(3)).toMatchObject({ folded: null, since: "full.next" });
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+  });
+
+  it("holds hidden Inbox pushes and reconnects for a single delta on return", async () => {
+    const visibility = browserTab();
+    vi.useFakeTimers();
+    try {
+      fetcher.mockResolvedValueOnce(ok({ items: [a, b, c], cursor: "base" }, 'W/"i1-base"'))
+        .mockResolvedValue(ok({ items: [{ ...a, title: "changed" }], removed: [c], delta: true, cursor: "next" }));
+      needFullInbox();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetcher).toHaveBeenCalledTimes(1); // No idle polling.
+      visibility("hidden");
+      for (let i = 0; i < 24; i++) {
+        hub.listeners.get("inbox")?.forEach((listen) => listen({}));
+        await vi.advanceTimersByTimeAsync(2_500);
+      }
+      hub.listeners.get("hello")?.forEach((listen) => listen({}));
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(getInbox().items).toEqual([a, b, c]);
+      visibility("visible");
+      expect(asked(1)).toMatchObject({ since: "base", tag: 'W/"i1-base"' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getInbox().items).toEqual([{ ...a, title: "changed" }, b]);
+      visibility("hidden");
+      hub.listeners.get("hello")?.forEach((listen) => listen({ resumed: true }));
+      visibility("visible");
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      hub.listeners.get("inbox")?.forEach((listen) => listen({}));
+      expect(asked(2).since).toBe("next"); // Foreground hints still read immediately.
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets an explicit read cover pending hidden changes and forgets them on reset", async () => {
+    const visibility = browserTab();
+    fetcher.mockResolvedValueOnce(ok({ items: [a], cursor: "base" }))
+      .mockResolvedValueOnce(ok({ items: [b], cursor: "fresh" }));
+    needFullInbox();
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    visibility("hidden");
+    hub.listeners.get("inbox")?.forEach((listen) => listen({}));
+    await reloadInbox();
+    expect(getInbox().items).toEqual([b]);
+    visibility("visible");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    visibility("hidden");
+    hub.listeners.get("hello")?.forEach((listen) => listen({}));
+    resetInboxForTests();
+    visibility("visible");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("catches up after the read already in flight at a hidden reconnect fails", async () => {
+    const visibility = browserTab();
+    let fail!: (reason: Error) => void;
+    fetcher.mockResolvedValueOnce(ok({ items: [a], cursor: "base" }))
+      .mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }))
+      .mockResolvedValueOnce(ok({ items: [b], cursor: "replacement" }));
+    needFullInbox();
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    const pending = reloadInbox();
+    visibility("hidden");
+    hub.listeners.get("hello")?.forEach((listen) => listen({}));
+    visibility("visible");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    fail(new Error("connection lost"));
+    await pending;
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(asked(2).since).toBe("base");
+    expect(getInbox()).toMatchObject({ items: [b], loading: false, error: "" });
+  });
+
+  it("rechecks visibility before following a push queued during a visible read", async () => {
+    const visibility = browserTab();
+    let finish!: (v: unknown) => void;
+    fetcher.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce(ok({ items: [b], cursor: "replacement" }));
+    needFullInbox();
+    hub.listeners.get("inbox")?.forEach((listen) => listen({}));
+    visibility("hidden");
+    finish(ok({ items: [a], cursor: "base" }));
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    visibility("visible");
+    expect(asked(1).since).toBe("base");
+    await vi.waitFor(() => expect(getInbox().items).toEqual([b]));
+  });
+
+  it("keeps a hidden hint if the explicit read meant to cover it fails", async () => {
+    const visibility = browserTab();
+    fetcher.mockResolvedValueOnce(ok({ items: [a], cursor: "base" }))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(ok({ items: [b], cursor: "replacement" }));
+    needFullInbox();
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    visibility("hidden");
+    hub.listeners.get("inbox")?.forEach((listen) => listen({}));
+    await reloadInbox();
+    expect(getInbox().error).toBeTruthy();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    visibility("visible");
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(asked(2).since).toBe("base");
+    await vi.waitFor(() => expect(getInbox()).toMatchObject({ items: [b], error: "" }));
+  });
+
+  it.each(["success", "failure"])("discards an in-flight attention %s when the full list is requested", async (outcome) => {
+    fetcher.mockResolvedValueOnce(ok({ items: [a], cursor: "attention" }));
+    await reloadInbox();
+    let finishAttention: (v: unknown) => void = () => {};
+    let finishFull: (v: unknown) => void = () => {};
+    fetcher.mockReturnValueOnce(new Promise((r) => (finishAttention = r)))
+      .mockReturnValueOnce(new Promise((r) => (finishFull = r)));
+    const read = reloadInbox();
+    needFullInbox();
+    finishAttention(outcome === "success"
+      ? ok({ items: [b], cursor: "stale" }, 'W/"i1-stale"')
+      : { ok: false, status: 503, text: async () => JSON.stringify({ error: "offline" }) });
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+    expect(asked(2)).toMatchObject({ folded: null, since: "0", tag: 'W/"i1-"' });
+    expect(getInbox().items).toEqual([a]);
+    finishFull(ok({ items: [b, folded], cursor: "full" }));
+    await read;
+    expect(getInbox().items).toEqual([b, folded]);
+  });
+
+  it("starts the full page before a superseded attention request returns", async () => {
+    let finish!: (response: unknown) => void;
+    fetcher.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce(ok({ items: [a, folded], cursor: "all" }));
+    const read = reloadInbox();
+    needInboxPage();
+    await read;
+    expect(fetcher.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(fetcher.mock.calls[1][0]).toBe("/api/v1/inbox?sources=all&since=0&first=50");
+    finish(ok({ items: [b], cursor: "late" }));
+    await Promise.resolve();
+    expect(getInbox()).toMatchObject({ items: [a, folded], fullPending: false, loading: false, error: "" });
+  });
+
+  it("fills from the exact first-page cursor, including changes and removals since the preview", async () => {
+    let fill!: (response: unknown) => void;
+    fetcher.mockResolvedValueOnce(ok({ items: [a, b], partial: true, cursor: "preview" }, 'W/"preview"'))
+      .mockReturnValueOnce(new Promise((resolve) => { fill = resolve; }))
+      .mockResolvedValueOnce(ok({ delta: true, items: [], cursor: "next" }));
+    needInboxPage();
+    needInboxPage();
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    expect(fetcher.mock.calls[1][0]).toBe("/api/v1/inbox?sources=all&since=preview");
+    expect(asked(1).tag).toBe('W/"i1-"');
+    expect(getInbox()).toMatchObject({ items: [a, b], loaded: true, fullPending: true, loading: true });
+    const changed = { ...a, title: "Updated" };
+    fill(ok({ items: [changed, c], removed: [b], delta: true, cursor: "complete" }));
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    expect(getInbox()).toMatchObject({ items: [changed, c], fullPending: false });
+    await reloadInbox();
+    expect(asked(2).since).toBe("complete");
+  });
+
+  it("keeps the preview and holds bulk actions on fill failure until a successful retry", async () => {
+    fetcher.mockResolvedValueOnce(ok({ items: [a], partial: true, cursor: "preview" }))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(ok({ items: [b], cursor: "complete" }));
+    needInboxPage();
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    expect(getInbox()).toMatchObject({ items: [a], fullPending: true });
+    expect(getInbox().error).toBeTruthy();
+    await reloadInbox();
+    expect(asked(2).since).toBe("preview");
+    expect(getInbox()).toMatchObject({ items: [b], fullPending: false, error: "" });
+  });
+
+  it("never loops on a preview without a cursor or applies a preview validator to the full list", async () => {
+    fetcher.mockResolvedValueOnce(ok({ items: [a], partial: true }, 'W/"preview"'))
+      .mockResolvedValueOnce(ok({ items: [a, b] }));
+    needInboxPage();
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[1][0]).not.toContain("first=");
+    expect(asked(1).tag).toBe('W/"i1-"');
+    expect(getInbox()).toMatchObject({ items: [a, b], fullPending: false });
+  });
+
+  it("tries a fresh cursor for the full shape after attention fell back to ETags", async () => {
+    fetcher.mockResolvedValueOnce(ok({ items: [a] }, 'W/"i1-attention"'));
+    await reloadInbox();
+    fetcher.mockResolvedValueOnce(ok({ items: [a, folded], cursor: "full" }));
+    needFullInbox();
+    expect(asked(1)).toMatchObject({ folded: null, since: "0", tag: 'W/"i1-"' });
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+  });
+
+  it("loads an open folded reference once by id outside the list", async () => {
+    fetcher.mockResolvedValueOnce(ok({ items: [a], cursor: "attention" }));
+    await reloadInbox();
+    fetcher.mockResolvedValueOnce(ok(folded));
+    const read = loadRoutedItem(folded.id, "m1");
+    expect(loadRoutedItem(folded.id, "m1")).toBe(read);
+    await read;
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(asked(1).path).toBe(`/api/v1/inbox/${folded.id}`);
+    expect(new Headers(fetcher.mock.calls[1][1].headers).get("X-Persona-Manager")).toBe("m1");
+    expect(getInbox().history).toEqual([{ ...folded, manager: "m1" }]);
+    expect(getInbox().items).toEqual([a]);
+  });
+
+  it("retries a failed routed read without accepting a different manager's copy", async () => {
+    fetcher.mockRejectedValueOnce(new Error("offline"));
+    await loadRoutedItem(folded.id, "m1");
+    fetcher.mockResolvedValueOnce(ok({ ...folded, manager: "m2" }));
+    await loadRoutedItem(folded.id, "m1");
+    expect(getInbox().history).toEqual([]);
+    fetcher.mockResolvedValueOnce(ok(folded));
+    await loadRoutedItem(folded.id, "m1");
+    expect(getInbox().history).toEqual([{ ...folded, manager: "m1" }]);
+  });
+
+  it("replaces a routed open snapshot if it later arrives in Done history", async () => {
+    fetcher.mockResolvedValueOnce(ok(folded));
+    const read = loadRoutedItem(folded.id, "assistant");
+    expect(loadRoutedItem(folded.id, undefined)).toBe(read);
+    await read;
+    const done = { ...folded, done_at: at(30) };
+    fetcher.mockResolvedValueOnce(ok({ items: [done] }));
+    await loadOlderDone([undefined]);
+    expect(getInbox().history).toEqual([done]);
+  });
+
+  describe("actions on routed folded items", () => {
+    const fail = () => ({ ok: false, status: 503, text: async () => JSON.stringify({ error: "offline" }) });
+    const hold = () => {
+      let finish: (response: unknown) => void = () => {};
+      fetcher.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+      return finish;
+    };
+    const snapshot = () => getInbox().history[0];
+    const read = async (item = folded, manager?: string) => {
+      fetcher.mockResolvedValueOnce(ok(item));
+      await loadRoutedItem(item.id, manager);
+      expect(getInbox().items).toEqual([]);
+      return snapshot();
+    };
+    const request = (path: string, method: string, body: unknown, manager?: string) => {
+      expect(asked(1).path).toBe(`/api/v1/inbox/${path}`);
+      const [, init] = fetcher.mock.calls[1];
+      expect(init.method).toBe(method);
+      expect(JSON.parse(init.body)).toEqual(body);
+      if (manager) expect(new Headers(init.headers).get("X-Persona-Manager")).toBe(manager);
+    };
+
+    it.each([true, false])("marks a history-only item Done and reconciles success=%s", async (success) => {
+      const routed = await read(folded, "m1");
+      const finish = hold();
+      const pending = setDone(routed, true);
+      request(`${routed.id}/done`, "POST", { done: true }, "m1");
+      expect(snapshot()).toMatchObject({ done_by: "user", done_at: expect.any(String) });
+      const done = { ...folded, done_at: at(0), done_by: "user", version: "v2" };
+      finish(success ? ok(done) : fail());
+      expect(await pending).toBe(success);
+      expect(snapshot()).toEqual(success ? { ...done, manager: "m1" } : routed);
+    });
+
+    it("keeps the optimistic mark when the full list arrives with a stamped default copy", async () => {
+      const routed = await read();
+      const finish = hold();
+      const pending = setDone(routed, true);
+      const listed = { ...folded, manager: "assistant", title: "Newer list title" };
+      fetcher.mockResolvedValueOnce(ok({ items: [listed], cursor: "full" }));
+      needFullInbox();
+      await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+      expect(asked(2).folded).toBeNull();
+      expect(getInbox().items[0]).toMatchObject({ ...listed, done_by: "user" });
+      finish(fail());
+      expect(await pending).toBe(false);
+      expect(getInbox().items[0]).toEqual(listed);
+      expect(snapshot()).toEqual(routed);
+    });
+
+    it("moves a history-only Done item back and asks for the list", async () => {
+      const routed = await read({ ...folded, done_at: at(10), done_by: "user" });
+      const finish = hold();
+      const pending = setDone(routed, false);
+      request(`${routed.id}/done`, "POST", { done: false });
+      expect(snapshot()).toMatchObject({ done_by: null, done_at: null });
+      fetcher.mockResolvedValueOnce(ok({ items: [folded] }));
+      finish(ok(folded));
+      expect(await pending).toBe(true);
+      await vi.waitFor(() => expect(getInbox().items).toEqual([folded]));
+      expect(snapshot()).toEqual(folded);
+    });
+
+    it.each([true, false])("moves a history-only item to a folder and reconciles success=%s", async (success) => {
+      const routed = await read({ ...folded, folder: "Before" }, "m1");
+      const finish = hold();
+      const pending = moveToFolder(routed, "Saved");
+      request(`${routed.id}/folder`, "PUT", { folder: "Saved" }, "m1");
+      expect(snapshot()).toMatchObject({ folder: "Saved", folder_by: "user" });
+      const moved = { ...routed, folder: "Saved", folder_by: "user", version: "v2" };
+      finish(success ? ok(moved) : fail());
+      expect(await pending).toBe(success);
+      expect(snapshot()).toEqual(success ? moved : routed);
+    });
+
+    it("rolls back a failed mute of a history-only item", async () => {
+      const sender = { tag: "sender", value: "u1", name: "Example sender" };
+      const routed = await read({ ...folded, mutes: [sender] });
+      const finish = hold();
+      const pending = muteItem(routed, sender);
+      request("mutes", "POST", { item_id: routed.id, tag: "sender" });
+      expect(snapshot()).toMatchObject({ done_by: "read", reason: "已静音：Example sender" });
+      finish(fail());
+      await pending;
+      expect(snapshot()).toEqual(routed);
+    });
+
+    it("restores the prior reply mark and draft after a failed send from history", async () => {
+      const routed = await read({ ...folded, done_at: at(10), done_by: "user" });
+      const finish = hold();
+      const pending = sendReply(folded, "On it");
+      request(`${routed.id}/reply`, "POST", { text: "On it" });
+      expect(snapshot().done_by).toBe("replied");
+      finish(fail());
+      expect(await pending).toBe(false);
+      expect(snapshot()).toEqual(routed);
+      expect(unsentReplies.get(routed.id)).toBe("On it");
+    });
+
+    it("rolls back a failed document status change on a history-only item", async () => {
+      const routed = await read({ ...doc, status: "noise", now: "folded" });
+      const row = routed.doc!.rows![0], status = row.status![0];
+      const finish = hold();
+      const pending = setDocStatus(routed, row, status, "已完成");
+      request(`${routed.id}/doc/status`, "POST", { ref: row.ref, field: status.field, value: "已完成" });
+      expect(snapshot().doc?.rows?.[0].status?.[0].value).toBe("已完成");
+      finish(fail());
+      await pending;
+      expect(snapshot()).toEqual(routed);
+    });
+  });
+
+  it("accepts folded rows from an older hub in the attention shape", async () => {
+    fetcher.mockResolvedValueOnce(ok({ items: [a, folded], cursor: "attention" }));
+    await reloadInbox();
+    expect(asked(0).folded).toBe("omit");
+    expect(getInbox().items).toEqual([a, folded]);
+    expect(badgeCount(getInbox().items)).toBe(1);
   });
 
   it("replaces the list when the hub could not follow the cursor", async () => {
@@ -404,37 +803,73 @@ describe("inbox deltas (#9175)", () => {
     expect(await marked).toBe(true);
   });
 
-  it("without a cursor asks with the validator, and tries deltas again ten minutes later", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-11-16T10:00:00Z"));
-    // a hub or manager without deltas: the whole list, its tag, no cursor
-    fetcher.mockResolvedValueOnce(ok({ items: [a, b] }, 'W/"i1-aa"'));
+  it("recovers deltas after an incomplete reconnect response", async () => {
+    const start = Date.parse("2026-11-16T10:00:00Z");
+    // Keep the response timestamp fixed while waitFor polls for the read to settle.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    fetcher.mockResolvedValueOnce(ok({ items: [a, b], cursor: "m1.before" }));
+    needFullInbox();
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    fetcher.mockResolvedValueOnce(ok({ items: [a] }));
+    hub.listeners.get("hello")?.forEach((listen) => listen({}));
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(asked(1).since).toBe("m1.before");
+    expect(getInbox().items).toEqual([a]);
+
+    clock.mockReturnValue(start + 4_000);
+    fetcher.mockResolvedValueOnce(ok({ items: [a, b] }, 'W/"i1-ready"'));
+    await reloadInbox();
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(asked(2).since).toBeNull();
+
+    clock.mockReturnValue(start + 5_000);
+    fetcher.mockResolvedValueOnce(ok({ items: [a, b], cursor: "m1.after" }));
+    hub.listeners.get("inbox")?.forEach((listen) => listen({}));
+    await vi.waitFor(() => expect(getInbox().loading).toBe(false));
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(asked(3)).toMatchObject({ folded: null, since: "0", tag: 'W/"i1-ready"' });
+
+    fetcher.mockResolvedValueOnce(ok({ items: [c], removed: [{ id: a.id, manager: a.manager }], cursor: "m1.next", delta: true }));
+    await reloadInbox();
+    expect(asked(4).since).toBe("m1.after");
+    expect(getInbox().items).toEqual([b, c]);
+  });
+
+  it("backs off cursor probes while a legacy hub answers with a validator", async () => {
+    let now = Date.parse("2026-11-16T10:00:00Z");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const tag = 'W/"i1-aa"';
+    fetcher.mockResolvedValueOnce(ok({ items: [a, b] }, tag)).mockResolvedValue(notModified);
     await reloadInbox();
     expect(asked(0).since).toBe("0");
-    fetcher.mockResolvedValueOnce(notModified);
-    await reloadInbox();
-    expect(asked(1)).toEqual({ path: "/api/v1/inbox", since: null, tag: 'W/"i1-aa"' });
-    expect(ids(getInbox().items)).toEqual([a.id, b.id]);
-    vi.setSystemTime(new Date("2026-11-16T10:10:01Z"));
-    fetcher.mockResolvedValueOnce(ok({ items: [b], cursor: "m1.one" }));
-    await reloadInbox();
-    expect(asked(2)).toEqual({ path: "/api/v1/inbox", since: "0", tag: 'W/"i1-aa"' });
-    expect(ids(getInbox().items)).toEqual([b.id]);
-    fetcher.mockResolvedValueOnce(ok({ items: [], removed: [], cursor: "m1.one", delta: true }));
-    await reloadInbox();
-    expect(asked(3).since).toBe("m1.one");
+
+    for (const delay of [5_000, 10_000, 20_000, 40_000, 60_000, 60_000]) {
+      clock.mockReturnValue(now + delay - 1);
+      await reloadInbox();
+      expect(asked(fetcher.mock.calls.length - 1)).toMatchObject({ since: null, tag });
+
+      now += delay;
+      clock.mockReturnValue(now);
+      await reloadInbox();
+      expect(asked(fetcher.mock.calls.length - 1)).toMatchObject({ since: "0", tag });
+    }
+    expect(getInbox().items).toEqual([a, b]);
   });
 
   it("keeps the cursor and the list it names over a refresh", async () => {
     fetcher.mockResolvedValueOnce(ok({ items: [a, b], cursor: "m1.one" }));
     await reloadInbox();
-    fetcher.mockResolvedValueOnce(ok({ items: [a, b, c] }));
+    fetcher.mockResolvedValueOnce(ok({ items: [a, b, c, folded] }));
     await refreshInbox();
-    expect(ids(getInbox().items)).toEqual([a.id, b.id, c.id]);
+    expect(asked(1)).toMatchObject({ path: "/api/v1/inbox/refresh", folded: null, since: null });
+    expect(ids(getInbox().items)).toEqual([a.id, b.id, c.id, folded.id]);
     // the delta is from the list the cursor names, the refresh's new item in it
     fetcher.mockResolvedValueOnce(ok({ items: [c], removed: [], cursor: "m1.two", delta: true }));
     await reloadInbox();
-    expect(asked(2).since).toBe("m1.one");
+    expect(asked(2)).toMatchObject({ folded: "omit", since: "m1.one" });
     expect(ids(getInbox().items)).toEqual([a.id, b.id, c.id]);
   });
 
@@ -960,6 +1395,39 @@ describe("列表状态", () => {
     expect(new Headers(fetcher.mock.calls[0][1].headers).get("X-Persona-Manager")).toBeNull();
   });
 
+  it("thousands at once (#31188): batches of 1000, one after another; a failed one keeps its items; Undo brings back the rest", async () => {
+    const many = Array.from({ length: 2500 }, (_, i) => item(`lark:many:${i}`, { tier: "fyi", version: `v${i}` }));
+    fetcher.mockReset().mockResolvedValueOnce(ok({ items: many }));
+    await reloadInbox();
+    let inFlight = 0;
+    // An older hub's answer: 413 over 1000; the second batch fails as if the hub were away.
+    fetcher.mockImplementation(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as { action: string; items: { id: string }[] };
+      if (body.items.length > 1000) return fail(413, "too many items in one request");
+      if (inFlight++) throw new Error("batches overlapped");
+      await Promise.resolve();
+      inFlight--;
+      if (body.action === "done" && body.items[0].id === "lark:many:1000") return fail(503, "assistant offline");
+      const filed = (id: string) => ({ ...many.find((x) => x.id === id)!, ...(body.action === "done" ? { done_at: at(0), done_by: "user" } : {}) });
+      return ok({ changed: body.items.map((x) => filed(x.id)), unchanged: [], skipped: [] });
+    });
+    await setAllDone(getInbox().items, true);
+    const sizes = () => fetcher.mock.calls.slice(1).map(([, init]) => JSON.parse(init.body).items.length);
+    expect(sizes()).toEqual([1000, 1000, 500]);
+    expect(getInbox().items.filter((x) => x.done_at).length).toBe(1500);
+    expect(getInbox().items.slice(1000, 2000).every((x) => !x.done_at)).toBe(true);
+    const [message, tone, action] = vi.mocked(toast).mock.lastCall!;
+    expect([message, tone]).toEqual([expect.stringMatching(/^已将 1500 项标为已处理；另有 1000 项未能修改：.*HTTP 503: assistant offline/), "error"]);
+
+    fetcher.mockClear();
+    vi.mocked(toast).mockClear();
+    action!.run();
+    await vi.waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(fetcher.mock.calls.map(([, init]) => [JSON.parse(init.body).action, JSON.parse(init.body).items.length])).toEqual([["reopen", 1000], ["reopen", 500]]);
+    expect(vi.mocked(toast).mock.lastCall).toEqual(["已移回 1500 项", "ok", undefined]);
+    expect(getInbox().items.every((x) => !x.done_at)).toBe(true);
+  });
+
   it("an answer about one item keeps its manager's stamp", async () => {
     fetcher.mockReset().mockResolvedValueOnce(ok({ items: [{ ...doc, manager: "m-1" }] }));
     await reloadInbox();
@@ -1173,5 +1641,23 @@ describe("an assistant row's Markdown (#9041)", () => {
     const lark = item("lark:f1:1", { summary: "10:00 - 11:00 **review** moved" });
     expect(markdownBody(lark)).toBeUndefined();
     expect(lineSummary(lark)).toBe("10:00 - 11:00 **review** moved");
+  });
+});
+
+describe("interactionAsk for web_publish confirmation cards (D16)", () => {
+  it("returns short summary instead of verbose markdown fallback text", () => {
+    expect(interactionAsk({
+      id: "art_1",
+      kind: "question",
+      machine_id: "hub",
+      session_id: "conv_1",
+      tool_name: "web_publish",
+      summary: "Review and publish: Release Notes",
+      tool_input: { title: "Release Notes" },
+      questions: [{
+        header: "Publish page",
+        question: "**Release Notes**\n\n- Files: 1 (228 B)\n- Network: Standard\n- Default expiry: 7 days",
+      }],
+    })).toBe("Review and publish: Release Notes");
   });
 });

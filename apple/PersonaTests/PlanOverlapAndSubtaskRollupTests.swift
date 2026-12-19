@@ -395,4 +395,134 @@ struct PlanOverlapAndSubtaskRollupTests {
         #expect(!TodoDetailView.handToAgentProminent(canRetry: false, hasActiveSubtasks: true))
         #expect(!TodoDetailView.handToAgentProminent(canRetry: true, hasActiveSubtasks: false))
     }
+
+    @Test func stoppedTaskMakesDoneTheOnlyPrimaryAction() {
+        for state in [TaskState.followup, .unread] {
+            #expect(TodoDetailView.completionProminent(open: true, state: state, canRetry: false, hasActiveSubtasks: false))
+            #expect(!TodoDetailView.handToAgentProminent(canRetry: false, hasActiveSubtasks: false, completionProminent: true))
+        }
+        #expect(!TodoDetailView.completionProminent(open: false, state: .followup, canRetry: false, hasActiveSubtasks: false))
+        #expect(!TodoDetailView.completionProminent(open: true, state: .working, canRetry: false, hasActiveSubtasks: false))
+        #expect(!TodoDetailView.completionProminent(open: true, state: .followup, canRetry: true, hasActiveSubtasks: false))
+        #expect(!TodoDetailView.completionProminent(open: true, state: .followup, canRetry: false, hasActiveSubtasks: true))
+    }
+
+    // MARK: - Settled plan coverage & superseded failed starts (#21809)
+
+    @Test func settledPlanCardExcludesSkippedCoveredAndSupersededFromFailuresAndCounts() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let workingTodo = TodoItem(id: "t_work", title: "Run migration", createdAt: now, updatedAt: now)
+        let supersededFailed = TodoItem(
+            id: "t_sup",
+            title: "Fix login timeout",
+            createdAt: now.addingTimeInterval(-120),
+            updatedAt: now.addingTimeInterval(-120),
+            planID: "plan_batch",
+            startError: "computer offline"
+        )
+        let activeReplacement = TodoItem(
+            id: "t_cover",
+            title: "Fix login timeout",
+            createdAt: now.addingTimeInterval(-60),
+            updatedAt: now.addingTimeInterval(-60)
+        )
+        let realFailed = TodoItem(
+            id: "t_real_fail",
+            title: "Audit firewall rules",
+            createdAt: now.addingTimeInterval(-120),
+            updatedAt: now.addingTimeInterval(-120),
+            planID: "plan_batch",
+            startError: "launcher missing"
+        )
+
+        let plan = TaskPlan(
+            id: "plan_batch",
+            conversation: "conv_1",
+            tasks: [
+                PlanTask(title: "Run migration", prompt: "Run", machine: "box", cwd: "/code", todoID: "t_work"),
+                PlanTask(
+                    title: "Sync docs",
+                    prompt: "Sync",
+                    machine: "box",
+                    cwd: "/code",
+                    error: "stale overlap error",
+                    skipped: true,
+                    coveredBy: PlanTaskCoveredBy(todoId: TodoID("t_docs"), todoTitle: "Update API docs", todoUrl: "/todos/t_docs", auto: true)
+                ),
+                PlanTask(title: "Fix login timeout", prompt: "Fix", machine: "box", cwd: "/code", todoID: "t_sup", error: "computer offline"),
+                PlanTask(title: "Audit firewall rules", prompt: "Audit", machine: "box", cwd: "/code", todoID: "t_real_fail", error: "launcher missing"),
+            ],
+            state: .started
+        )
+
+        let summary = PlanCard.settledSummary(
+            plan: plan,
+            todos: [workingTodo, supersededFailed, activeReplacement, realFailed],
+            views: [:],
+            now: now
+        )
+        #expect(summary.dispatchedCount == 3, "pre-skipped/covered task must not inflate dispatched count")
+        #expect(summary.failed.map(\.title) == ["Audit firewall rules"], "only genuine uncovered failures stay red")
+        #expect(summary.covered.count == 2)
+        #expect(summary.covered[0].taskTitle == "Sync docs")
+        #expect(summary.covered[0].todoID == "t_docs")
+        #expect(summary.covered[0].todoTitle == "Update API docs")
+        #expect(summary.covered[1].taskTitle == "Fix login timeout")
+        #expect(summary.covered[1].todoID == "t_cover")
+        #expect(summary.covered[1].todoTitle == "Fix login timeout")
+
+        // All-covered multi-task plan uses a calm covered header instead of "Started 0 tasks".
+        let allCoveredPlan = TaskPlan(
+            id: "plan_all_covered",
+            conversation: "conv_1",
+            tasks: [
+                PlanTask(title: "Task A", prompt: "A", machine: "box", cwd: "/code", skipped: true,
+                         coveredBy: PlanTaskCoveredBy(todoId: TodoID("t_a"), todoTitle: "Existing A")),
+                PlanTask(title: "Task B", prompt: "B", machine: "box", cwd: "/code", skipped: true),
+            ],
+            state: .started
+        )
+        let allCovered = PlanCard.settledSummary(plan: allCoveredPlan, todos: [], views: [:], now: now)
+        #expect(allCovered.dispatchedCount == 0)
+        #expect(allCovered.failed.isEmpty)
+        #expect(allCovered.covered.count == 2)
+        #expect(allCovered.headerText == String(localized: "\(2) covered [Plan Card]"))
+    }
+
+    @Test func tasksStoreMarksSupersededFailedStartDoneAndOpensCoveringTodo() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let failed = TodoItem(
+            id: "f_sup",
+            title: "Ship telemetry patch",
+            createdAt: now.addingTimeInterval(-120),
+            updatedAt: now.addingTimeInterval(-120),
+            startError: "computer offline"
+        )
+        let replacement = TodoItem(
+            id: "a_cover",
+            title: "Ship telemetry patch",
+            createdAt: now.addingTimeInterval(-60),
+            updatedAt: now.addingTimeInterval(-60)
+        )
+        let genuineFail = TodoItem(
+            id: "f_real",
+            title: "Rotate secrets",
+            createdAt: now.addingTimeInterval(-120),
+            updatedAt: now.addingTimeInterval(-120),
+            startError: "no launcher"
+        )
+
+        var openedTodos: [String] = []
+        let todoStore = makeTodoStore(todos: [failed, replacement, genuineFail])
+        let store = TasksStore(todoStore: todoStore, toast: { _ in }, openTodo: { openedTodos.append($0) })
+
+        #expect(store.state(failed) == .done)
+        #expect(store.state(genuineFail) == .failed)
+        let info = store.supersededInfo(for: failed, now: now)
+        #expect(info?.todoID == "a_cover")
+        #expect(info?.todoTitle == "Ship telemetry patch")
+
+        store.openCoveringTodo(id: info?.todoID)
+        #expect(openedTodos == ["a_cover"])
+    }
 }

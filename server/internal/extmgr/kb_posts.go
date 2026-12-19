@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
 // A connector's program writes a feed's public posts into the knowledge base's post archive and reads which posts'
@@ -57,6 +58,36 @@ func (k kbPosts) PutPosts(ctx context.Context, posts []connector.PostPut) ([]str
 	}
 	out, err := callKBPosts(ctx, k, assistantwire.KBPostsPutMethod, assistantwire.KBPosts{Posts: posts})
 	return out.Statuses, err
+}
+
+// callKBItemsPut passes a connector's pushed item batch to the knowledge base under the same gates as the posts
+// path; the connector is server-bound (the program cannot name another source). The read lock is held for the call
+// so connector deletion drains an admitted item put exactly as it drains a post put.
+func callKBItemsPut(ctx context.Context, k kbPosts, p assistantwire.KBItemsPutParams) (assistantwire.KBItemsPutResult, error) {
+	k.h.kbPostsMu.RLock()
+	defer k.h.kbPostsMu.RUnlock()
+	var zero assistantwire.KBItemsPutResult
+	if k.h.kbReadOnly() {
+		return zero, kb.ErrReadOnly
+	}
+	if k.h.kbOff() {
+		return zero, errKBOff
+	}
+	if k.h.connectors != nil && (!k.h.connectors.Enabled(k.id) || !k.h.connectors.Feeds(k.id, connector.FeedArchive)) {
+		return zero, errArchiveOff
+	}
+	p.Connector = k.id
+	return buswire.Call(ctx, k.h.kbCaller(), assistantwire.KBItemsPutMethod, p)
+}
+
+// PutItems implements connector.KnowledgeBase.PutItems: the push twin of the items.list pull, with the same
+// per-call cap and the same "Add to knowledge base" feed gate.
+func (k kbPosts) PutItems(ctx context.Context, items []kbwire.Item) (connector.PutItemsResult, error) {
+	if len(items) > connector.ItemsPerPut {
+		return connector.PutItemsResult{}, errors.New("too many items in one call")
+	}
+	out, err := callKBItemsPut(ctx, k, assistantwire.KBItemsPutParams{Items: items})
+	return connector.PutItemsResult{Written: out.Written, Updated: out.Updated, Skipped: out.Skipped}, err
 }
 
 func (k kbPosts) PutComments(ctx context.Context, id string, count int, comments []connector.PostComment) error {

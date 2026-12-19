@@ -1,9 +1,9 @@
 {
-  "cant_reach_hub": "无法连接 hub",
+  "cant_reach_hub": "无法连接 Persona 服务器",
   "page_error": "页面出现错误：{detail}",
-  "hub_no_response": "hub 长时间未响应，可能正在重启或网络连接中断，请稍后重试。",
-  "not_found": "未找到相关内容，或当前版本不支持此功能。请刷新页面，或检查 hub 及电脑端是否需要更新。（{detail}）",
-  "server_error": "服务出现异常，请稍后重试。若持续失败，请检查 hub 是否正常运行。（{detail}）",
+  "hub_no_response": "Persona 服务器长时间未响应，可能正在重启或网络连接中断，请稍后重试。",
+  "not_found": "未找到相关内容，或当前版本不支持此功能。请刷新页面，或检查 Persona 服务器及电脑端是否需要更新。（{detail}）",
+  "server_error": "服务出现异常，请稍后重试。若持续失败，请检查 Persona 服务器是否正常运行。（{detail}）",
   "hub_unavailable": "服务未能完成此次请求，请稍后重试。（{detail}）",
   "knowledge_disabled": "此助手已关闭知识库。请在助手配置中启用后使用。",
   "knowledge_unavailable": "知识库尚未就绪，请稍后重试。",

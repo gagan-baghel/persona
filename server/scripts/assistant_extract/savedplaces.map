@@ -1,0 +1,48 @@
+# The saved places' mappings (internal/assistant/savedplaces, #7891, #1598): the places the user names (home, the
+# office) with their coordinates and reminder radius, kept in the manager's settings ("assistant.places"), the routes
+# under /api/v1/assistant/places that the app adds, changes and deletes them with, and the list_places and save_place
+# tools. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -set places.go -field zzsavedplaces -to internal/assistant/savedplaces \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/savedplaces.map rewrite
+# It runs without -tests: the root's tests are edited by hand (below), so no test-only name is exported.
+# Then the hand edits, which the move's commit lists:
+# - service.go and tools.go (open PRs) come back from the commit before the move (git checkout) and keep the root's
+#   names: the Service's placeBook keeps its name and its type, the root's alias placeBook of savedplaces.Book (the
+#   type renamed so, with its doc); placeRoutes, toolListPlaces and toolSavePlace are one-line forwarders to the
+#   component's Routes, ListTool and SaveTool. So the Service gains no field and service.go is not edited.
+# - The component holds no state of its own: New takes the Service's placeBook beside the Host (the Component's book;
+#   the codemod's placeBook field goes), and the root makes it on each use (s.savedPlaces()). The generated
+#   zzsavedplaces_wire.go becomes savedplaces_wire.go: the alias, the forwarders, s.savedPlaces() and the adapter
+#   savedplacesHost over platform.Base and platform.Routes, which holds no *Service, since the places take nothing
+#   else from the rest of the assistant.
+# - savedplaces/host.go (the package doc, the layer, the Host, which embeds platform.Routes beside platform.Base for
+#   Handle, Component and New); the docs of Book and Routes; hooks.go, for the root's tests: MaxPlacesForTest, the
+#   bound on the places the limit test fills up to before save_place refuses one more, and BookForTest, the book a use
+#   changes them under, which TestSavedPlacesTakeTheServicesBook holds to the Service's placeBook.
+# - The tests: TestPlaceRoutes, and the routes' halves of TestPlacesNeedADatabase and TestPlacesAreLimited, need no
+#   root code and move into savedplaces/places_test.go, on platformtest's fake base behind an http.ServeMux (their
+#   literals as they were), with TestChangesHoldTheBook, which holds each change of a component made on each use to
+#   the book it was handed. The root's places_test.go keeps placeDo (the routes' request helper many root tests use),
+#   TestPlaceTools and the tools' halves of the other two, which run the tools through tools.go's dispatch; it names
+#   the two hooks, and reads the listed places into a listedPlace of its own.
+# - In a commit of its own after the move: Place becomes place, since no code outside the component names it, so the
+#   component exports no record and the root's app-exported-record count loses Place (domain_layers/baseline.txt).
+# - In a commit of its own after the move: tools.go's list_places case names savedplaces_wire.go, not places.go.
+#
+# What stays in the root, and why: savedplaces_wire.go; the root's tests that run the tools through the whole Service
+# and hold its book to each use (places_test.go); the routes' rows in assistantwire's Routes literal; the tools' rows in
+# tools.go's toolNames and dispatch, and list_places in inbox_policy.go's read-only tools. The debt: the forwarders,
+# until service.go and tools.go call s.savedPlaces() themselves, the comment on service.go's placeBook field that still
+# names places.go (open PRs add a field on the line below it), and scripts/mock/mock_hub.py's save_place docstring
+# (left so that a server PR does not take in the desktop lane).
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# Root objects: shared packages.
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+
+# The exported names of what the rest of the package uses.
+export placeRoutes Routes
+export toolListPlaces ListTool
+export toolSavePlace SaveTool

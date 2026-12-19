@@ -4,8 +4,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setToken } from "../../lib/api";
 import type { ThreadMessage, ThreadPage } from "../../lib/connectors";
 import type { InboxItem } from "../../lib/inbox";
+import { resetSignedURLCache } from "../../lib/url-sign";
+import { mockUrlSignFetch } from "../../test/url-sign-fixture";
 
 const calls = vi.hoisted(() => ({ load: [] as (string | undefined)[], reply: [] as unknown[], managers: [] as (string | undefined)[] }));
 const pages = vi.hoisted(() => ({ newest: null as unknown, older: null as unknown }));
@@ -49,6 +52,9 @@ const flush = async () => {
 const buttons = () => [...host.querySelectorAll<HTMLButtonElement>("button")];
 
 beforeEach(() => {
+  resetSignedURLCache();
+  setToken("tok-test");
+  vi.stubGlobal("fetch", mockUrlSignFetch());
   calls.load = [];
   calls.reply = [];
   calls.managers = [];
@@ -62,6 +68,8 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  resetSignedURLCache();
+  vi.unstubAllGlobals();
 });
 
 describe("连接器会话页", () => {
@@ -214,9 +222,31 @@ describe("连接器会话页", () => {
     const picture = host.querySelector<HTMLButtonElement>("button[data-thread-picture]")!;
     expect(picture.getAttribute("aria-label")).toBe("查看图片");
     act(() => picture.click());
+    await flush();
     const viewer = document.querySelector<HTMLElement>('[aria-label="图片"]');
     expect(viewer).not.toBeNull();
     expect(viewer!.querySelector("img")?.getAttribute("src")).toContain("img-1");
+    expect(viewer!.querySelector("img")?.getAttribute("src")).toContain("sig=v1.test");
+    expect(viewer!.querySelector("img")?.getAttribute("src")).not.toContain("token=");
+  });
+
+  it("fits a non-Lark screenshot without dimensions from its loaded size", async () => {
+    pages.newest = {
+      chat: { id: "g", name: "Sample group", kind: "group" },
+      messages: [msg("1", { text: "", media: [{ kind: "image", ref: "sample-shot" }] })],
+    } satisfies ThreadPage;
+    act(() => root.render(<ConnectorBody item={item} />));
+    await flush();
+    const picture = host.querySelector<HTMLButtonElement>("button[data-thread-picture]")!;
+    const image = picture.querySelector("img")!;
+    Object.defineProperties(image, {
+      naturalWidth: { value: 1200 },
+      naturalHeight: { value: 400 },
+    });
+    act(() => image.dispatchEvent(new Event("load")));
+
+    expect(picture.style.aspectRatio).toBe("3");
+    expect(image.classList.contains("object-contain")).toBe(true);
   });
 
   describe("when its box changes size", () => {

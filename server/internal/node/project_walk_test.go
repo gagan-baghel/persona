@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -171,7 +172,7 @@ func TestWalkProjectsMatchesGlob(t *testing.T) {
 	write(filepath.Join(proj, ".hidden.jsonl"))
 	write(filepath.Join(proj, ".jsonl"))
 	write(filepath.Join(proj, "notes.txt"))
-	write(filepath.Join(proj, "x[1]*?.jsonl"))
+	write(filepath.Join(proj, map[bool]string{false: "x[1]*?.jsonl", true: "x[1].jsonl"}[runtime.GOOS == "windows"])) // Windows refuses * and ? in a name (#33029)
 	write(filepath.Join(proj, "0e000000-0000-4000-8000-000000000001", "subagents", "agent-b.jsonl"))
 	write(filepath.Join(proj, "0e000000-0000-4000-8000-000000000001", "subagents", "agent-a.jsonl"))
 	write(filepath.Join(proj, "0e000000-0000-4000-8000-000000000001", "subagents", "agent-a.meta.json"))
@@ -218,8 +219,7 @@ func TestWalkProjectsMatchesGlob(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 
 	requireWalkMatchesGlob(t, root)
-	mains, subs, flows := walkProjects(root)
-	if len(mains) < 10 || len(subs) < 6 || len(flows) != 4 {
+	if mains, subs, flows := walkProjects(root); len(mains) < 10 || len(subs) < 6 || len(flows) != 4 {
 		t.Fatalf("the fixture lists too little to compare: %q %q %q", mains, subs, flows)
 	}
 	if m, s, f := walkProjects(filepath.Join(root, "missing")); m != nil || s != nil || f != nil {

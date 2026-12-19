@@ -14,7 +14,7 @@ import { resetDirectionTree, type DirectionTree } from "../lib/direction-tree";
 import { resetManagerChoice } from "../lib/manager-choice";
 import { connect, flushPushes, getState, refresh, reset } from "../lib/store";
 import type { Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { resolveSidebarDirections, sidebarConversations, SidebarDirectionsSection } from "./SidebarDirections";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -260,6 +260,13 @@ describe("Controlled SidebarDirectionsSection and pure sidebar direction helpers
     expect(merged[0]).toBe(c1);
   });
 
+  it("leaves out a Persona conversation's side chats, listed or pushed: they are in their parent's panel only", () => {
+    const c1 = conversation("dir-1", "Direction 1", "2026-11-25T09:00:00Z");
+    const listedAside = conversation("aside-1", "Side question", "2026-11-25T10:00:00Z", { origin: "aside", folded_as: "side", folded_under: "dir-1" });
+    const pushedAside = conversation("aside-2", "Another", "2026-11-25T11:00:00Z", { origin: "aside", folded_as: "side", folded_under: "dir-1" });
+    expect(sidebarConversations([c1, listedAside], [pushedAside], "assistant").map((c) => c.session_id)).toEqual(["dir-1"]);
+  });
+
   it("renders all 9 controlled directions in SidebarDirectionsSection with zero network fetches", async () => {
     const fetcher = vi.fn(() => Promise.reject(new Error("controlled mode must not fetch")));
     vi.stubGlobal("fetch", fetcher);
@@ -311,8 +318,8 @@ describe("Controlled SidebarDirectionsSection and pure sidebar direction helpers
 
     // Expanding a direction reveals its controlled task and agent without calling global stores or fetch.
     const toggle = host.querySelector<HTMLButtonElement>('[data-direction="dir-1"] button[aria-expanded]')!;
-    act(() => toggle.click());
-    await act(async () => { await Promise.resolve(); });
+    await act(async () => { toggle.click(); });
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(host.querySelector('a[href="/todos?id=todo-1"]')?.textContent).toContain("Synthetic task");
     expect(fetcher).not.toHaveBeenCalled();
   });

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -8,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -95,21 +98,21 @@ func TestRoutineContributionWithoutBriefing(t *testing.T) {
 	ext := &routineProviderFixture{entries: []modapi.RoutineContribution{fixtureRoutineContribution()}}
 	s.SetExtensions(ext)
 	at := time.Date(2026, 11, 27, 22, 0, 0, 0, time.UTC)
-	ordinary := Task{ID: "ordinary", Prompt: "Private prompt"}
-	s.prepareRoutineFacts(ctx, &ordinary, at)
-	if len(ext.days) != 0 || ordinary.factsText != "" {
+	ordinary := schedule.Task{ID: "ordinary", Prompt: "Private prompt"}
+	s.prepareRoutineFacts(ctx, &ordinary, at, nil)
+	if len(ext.days) != 0 || ordinary.FactsText != "" {
 		t.Fatal("provider invoked for a routine without facts or report")
 	}
 
-	task := Task{ID: "daily", Title: "Daily report", Report: true}
-	s.prepareRoutineFacts(ctx, &task, at)
+	task := schedule.Task{ID: "daily", Title: "Daily report", Report: true}
+	s.prepareRoutineFacts(ctx, &task, at, nil)
 	if !reflect.DeepEqual(ext.days, []string{"2026-11-28"}) || !reflect.DeepEqual(ext.languages, []string{"en"}) {
 		t.Fatalf("provider inputs: dates=%v languages=%v", ext.days, ext.languages)
 	}
-	if !strings.Contains(task.factsText, "Rain after noon.") || !strings.Contains(task.factsText, "15 degrees") {
-		t.Fatalf("report input: %s", task.factsText)
+	if !strings.Contains(task.FactsText, "Rain after noon.") || !strings.Contains(task.FactsText, "15 degrees") {
+		t.Fatalf("report input: %s", task.FactsText)
 	}
-	run := ScheduleRun{RefID: task.ID, SessionID: "report-chat", Due: at}
+	run := schedule.ScheduleRun{RefID: task.ID, SessionID: "report-chat", Due: at}
 	s.writeRoutineContributionNotice(run, task)
 	restarted := makeService()
 	run.Retried = true

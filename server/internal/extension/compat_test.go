@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // Protocol compatibility still covers the manifest file name, engines.plugin_protocol,
@@ -50,6 +52,32 @@ func TestManifestFileNames(t *testing.T) {
 	}
 	if root, err := packageRoot(filepath.Dir(dir)); err != nil || root != dir {
 		t.Fatalf("the only top-level directory: %q %v", root, err)
+	}
+}
+
+func TestInitializeModelCandidateEffortCapability(t *testing.T) {
+	for _, tc := range []struct {
+		capabilities []string
+		supported    bool
+	}{
+		{nil, false},
+		{[]string{HubToolImages}, false},
+		{HubCapabilities(), true},
+	} {
+		raw, err := json.Marshal(InitializeParams{Protocol: 1, Hub: HubInfo{Capabilities: tc.capabilities}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sdk wire.InitializeParams
+		if err := json.Unmarshal(raw, &sdk); err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(sdk.Hub.Capabilities, wire.HubCapabilityModelCacheSystem) != tc.supported {
+			t.Fatalf("unexpected system cache support in %s", raw)
+		}
+		if slices.Contains(sdk.Hub.Capabilities, wire.HubCapabilityModelCandidateEffort) != tc.supported {
+			t.Fatalf("unexpected candidate effort support in %s", raw)
+		}
 	}
 }
 

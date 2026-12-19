@@ -7,6 +7,12 @@ The desktop app and Persona Link are separate products and install independently
 
 The privileged setup page is packaged locally and has a separate preload from the hub-loaded page. Link commands use a fixed CLI/argv vocabulary, with pairing input on stdin. No page can read `link.json`, execute an arbitrary process or send an arbitrary WebSocket message.
 
+## Menu shortcuts
+
+In **Local Settings → Desktop**, choose whether to show **Call Persona** and **Start Meeting** in the tray when available. On Mac you can also enable **Locate Current Conversation in Sidebar** in View and the file menu for chat links and videos. These shortcuts start off on each computer, including after an upgrade. The Mac notch island keeps its own choice in **Settings → Notifications**.
+
+Register optional menu shortcuts in `src/entry-preferences.ts`. Each key is a separate local preference and appears in Desktop options on supported platforms. Keep Open, Quit, update actions and controls for ongoing calls and recordings independent of these choices.
+
 ## Development
 
 ```sh

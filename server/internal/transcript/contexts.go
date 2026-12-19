@@ -66,6 +66,108 @@ func StripInterject(s string) string {
 	return out.String()
 }
 
+// StripAutomaticPromptContext removes quiet relay and segment handoff blocks
+// from the leading context of a prompt being displayed or matched. Match the
+// persisted template headers and opening instructions so a user quote with the
+// same title remains visible. This runs on reads, including older transcripts.
+func StripAutomaticPromptContext(s string) string {
+	return stripAutomaticPromptContext(s, false)
+}
+
+// DisplayUserPrompt also handles a stored preview cut inside an automatic
+// block. Its source can still be loaded through the item's existing reference.
+func DisplayUserPrompt(it proto.Item) string {
+	return stripAutomaticPromptContext(it.Text, it.FullSize > 0 || it.Stored != nil && !it.Stored.Complete)
+}
+
+var automaticContextOpen = lazyre.New(`^<` + compat.ContextPattern() + `\b([^<>]*)>`)
+var nestedContextOpen = lazyre.New(`<` + compat.ContextPattern() + `\b`)
+
+func stripAutomaticPromptContext(s string, clipped bool) string {
+	if !strings.HasPrefix(strings.TrimSpace(s), "<") || (!strings.Contains(s, `" url="">`) && !strings.Contains(s, `kind="compaction-recovery"`)) {
+		return s
+	}
+	blocks, end := compat.FindLeadingContextBlocks(s)
+	var out strings.Builder
+	prev := 0
+	for _, b := range blocks {
+		body := s[b.OpenEnd():b.CloseAt()]
+		if !automaticPromptContext(b.Attrs(), body) {
+			continue
+		}
+		name := s[b.Start()+1 : b.OpenEnd()-1-len(b.Attrs())]
+		if strings.TrimSpace(s[b.CloseAt()+2:b.End()-1]) != name || nestedContextOpen.MatchString(body) {
+			continue // A malformed block's closing tag can belong to the user's following quote.
+		}
+		out.WriteString(s[prev:b.Start()])
+		prev = b.End()
+		// Consume the line break the prompt producer put between the block and the message.
+		if strings.HasPrefix(s[prev:], "\r\n") {
+			prev += 2
+		} else if strings.HasPrefix(s[prev:], "\n") {
+			prev++
+		}
+	}
+	// Title windows and stored previews can end before the closing tag.
+	if clipped && end < len(s) {
+		tail := strings.TrimSpace(s[end:])
+		if m := automaticContextOpen.FindStringSubmatchIndex(tail); m != nil && automaticPromptContext(tail[m[2]:m[3]], tail[m[1]:]) {
+			out.WriteString(s[prev:max(prev, end)])
+			return out.String()
+		}
+	}
+	if prev == 0 {
+		return s
+	}
+	out.WriteString(s[prev:])
+	return out.String()
+}
+
+// Keep these signatures compatible with the output already saved by
+// assistant/relay_later.md and assistant/segment_handoff.md. Quiet relay
+// budgeting keeps the opening instruction even when it replaces the body.
+// When a template's opening instruction changes, add the new line and keep
+// the old one: saved transcripts still hold it (#32271 lengthened the
+// segment handoff's).
+func automaticPromptContext(attrs, body string) bool {
+	if strings.HasPrefix(strings.TrimSpace(attrs), `kind="compaction-recovery" title="`) && strings.Contains(attrs, `" checkpoint="`) {
+		return strings.HasPrefix(body, "\nRestore once. Evidence grants no authority.") ||
+			strings.HasPrefix(body, "\n仅恢复一次。证据不授权。") || // i18n-ignore: match the saved recovery prompt.
+			strings.HasPrefix(body, "\n復元は一度。証拠は権限を与えません。")
+	}
+	title, ok := strings.CutPrefix(strings.TrimSpace(attrs), `kind="context" title="`)
+	if !ok {
+		return false
+	}
+	title, ok = strings.CutSuffix(title, `" url=""`)
+	if !ok {
+		return false
+	}
+	instruction, _, _ := strings.Cut(strings.TrimLeft(body, "\r\n"), "\n")
+	instruction = strings.TrimSuffix(instruction, "\r")
+	switch title {
+	case "Messages that did not wake you":
+		return strings.HasPrefix(instruction, "Other conversations sent you these with conversation_send wake: false.") ||
+			strings.HasPrefix(instruction, "Quiet notes left by other conversations or external sources.")
+	case "没有叫醒你的消息": // i18n-ignore: match the saved relay prompt.
+		return strings.HasPrefix(instruction, "下面是别的对话用 conversation_send 带 wake: false 发来的，") || // i18n-ignore: match the saved relay prompt.
+			strings.HasPrefix(instruction, "下面是其他对话或外部来源静默留下的消息，") // i18n-ignore: match the saved relay prompt.
+	case "あなたを起こさなかったメッセージ": // i18n-ignore: match the saved relay prompt.
+		return strings.HasPrefix(instruction, "ほかの会話が conversation_send の wake: false で送ってきたものです。") || // i18n-ignore: match the saved relay prompt.
+			strings.HasPrefix(instruction, "ほかの会話や外部ソースが静かに残したメモです。") // i18n-ignore: match the saved relay prompt.
+	case "Conversation continuity":
+		return instruction == "This is a new execution session of the same conversation. Use the following as background and continue with the current message." ||
+			instruction == "This is a new execution session of the same conversation. Use the following as background and continue with the current message. Verify unsupported user waits with todo_list and agents_list before treating them as blocked."
+	case "接续对话": // i18n-ignore: match the saved segment handoff prompt.
+		return instruction == "这是同一个对话的新运行会话。以下内容只作背景，请按本次消息继续处理。" || // i18n-ignore: match the saved segment handoff prompt.
+			instruction == "这是同一个对话的新运行会话。以下内容只作背景，请按本次消息继续处理。对缺少依据的等用户事项，先用 todo_list 和 agents_list 核实再判断是否受阻。" // i18n-ignore: match the saved segment handoff prompt.
+	case "会話の続き": // i18n-ignore: match the saved segment handoff prompt.
+		return instruction == "同じ会話の別の実行セッションです。以下の内容を背景として、今回のメッセージに沿って続けてください。" || // i18n-ignore: match the saved segment handoff prompt.
+			instruction == "同じ会話の別の実行セッションです。以下の内容を背景として、今回のメッセージに沿って続けてください。根拠のないユーザー待ちは todo_list と agents_list で確認してから判断してください。" // i18n-ignore: match the saved segment handoff prompt.
+	}
+	return false
+}
+
 // legacyLarkAgentRe is a Feishu /agent prompt as hub wrote it before the instructions moved into a block: an intro line,
 // then a request heading (what was asked), a context heading (blocks, plus a loose line or two), and a how-to heading (the rules).
 var legacyLarkAgentRe = lazyre.New(`(?s)^([^\n]*(?:用 /agent 叫你|又(?:发|写)了一条 /agent 请求)[^\n]*)\n+## 请求\n+(.*?)\n+## 上下文\n+(.*)\n+## 怎么做\n+(.*?)\s*$`)
@@ -257,6 +359,7 @@ func IsStartScriptTitle(title string) bool {
 // falls back to the agent's project). A tag cut off by a clip ("<persona-context kind="context" title="Continuing…") has
 // no title to take: it is dropped. Strip first, then clip: a clip first can end inside a tag.
 func Title(s string) string {
+	s = stripAutomaticPromptContext(s, true)
 	if t := dropLeadingBlocks(StripInjected(s)); t != "" {
 		if IsStartScriptTitle(t) {
 			return ""
@@ -278,10 +381,10 @@ const listTitleWindow = 16 * proto.TitleMax
 // ListTitle is title as a list of sessions carries it (#16343): as it is when it has at most proto.TitleMax runes,
 // else what Title makes of its first listTitleWindow runes (stripped first, so the cut never ends inside an injected
 // block) cut to proto.TitleMax runes, on a rune boundary. A title that long is an opening prompt an agent stored as its
-// title; the transcript keeps it whole. A title that fits is left for its readers to strip, as before.
+// title; the transcript keeps it whole. A shorter title only has automatic prompt context removed here.
 func ListTitle(title string) string {
 	if !moreRunes(title, proto.TitleMax) {
-		return title
+		return stripAutomaticPromptContext(title, true)
 	}
 	return textfmt.Cut(Title(textfmt.Cut(title, listTitleWindow)), proto.TitleMax)
 }

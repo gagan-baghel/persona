@@ -104,7 +104,7 @@ def run(args):
                         bar = page.locator("[data-assistant-actionbar]")
                         expect(bar).to_be_visible()
                         bar.locator('[data-tray-entry="running"]').click()
-                        expect(bar.locator('[data-tray-entry="running"]')).to_have_text("进行中5")
+                        expect(bar.locator('[data-tray-entry="running"]')).to_have_text("进度5")
                         bg = bar.locator('[data-task-slot="task:background-0"]')
                         wf = bar.locator('[data-task-slot="task:background-1"]')
                         child = bar.locator('[data-task-slot="task:background-2"]')

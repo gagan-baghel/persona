@@ -43,10 +43,30 @@ func TestExtensionLooksReported(t *testing.T) {
 	master := h.cfg.Token
 	dir := exampleLooksDir(t)
 	_ = os.WriteFile(filepath.Join(dir, "secret.txt"), []byte("not a look's"), 0o644)
-	svg, _ := os.ReadFile(filepath.Join(dir, "looks", "aurora", "avatar.svg"))
-	_ = os.WriteFile(filepath.Join(dir, "looks", "aurora", "avatar.svg"),
-		[]byte(strings.Replace(string(svg), "<title>", `<script>alert(1)</script><title>`, 1)), 0o644)
+	name := filepath.Join("looks", "aurora", "avatar.svg")
+	source := filepath.Join(dir, name)
+	svg, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scripted := []byte(strings.Replace(string(svg), "<title>", `<script>void 0</script><title>`, 1))
+	if err := os.WriteFile(source, scripted, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out := call(t, mux, "POST", "/api/v1/extensions/-/preview", master, `{"source": "dir:`+dir+`"}`)
+	msg, _ := out["error"].(string)
+	if code != 400 || !strings.Contains(msg, "avatar.svg") {
+		t.Fatalf("scripted avatar was accepted: %d %v", code, out)
+	}
+	if err := os.WriteFile(source, svg, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	installForTest(t, h, dir)
+	// An already installed package can still contain older or locally changed artwork.
+	installed := h.extensions.reg.Snapshot("example-looks")
+	if err := os.WriteFile(filepath.Join(installed.Dir, name), scripted, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	looks := map[string]map[string][]byte{}
 	for _, lp := range h.report().Looks {
 		if lp.Extension != "example-looks" || lp.ExtensionName == "" || lp.Version == "" {

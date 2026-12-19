@@ -38,7 +38,7 @@ async function run(theme) {
     page.on("pageerror", error => results.errors.push(error.message));
     await page.goto(new URL(session, web).href);
     await page.locator("[data-chat-scroll] button").filter({ hasText: "Worked for" }).first().click();
-    await page.locator("[data-action-row=Edit] > button").first().click();
+    await page.locator("[data-action-row=Edit] [data-open-changes]").first().click();
     await page.locator("[data-change-call]").first().waitFor();
     for (let n = 1; n <= 12; n++) await mock("/mock/say", { user: `Many files ${n}`, edit: `/Users/me/code/weather/Many/File${n}.swift` });
     await page.locator('[data-change-scope="session"]').click();

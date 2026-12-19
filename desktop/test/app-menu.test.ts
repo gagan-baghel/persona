@@ -1,3 +1,4 @@
+import { EntryPreferences } from "../src/entry-preferences.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
@@ -126,7 +127,7 @@ const DEFAULT_ROLE_LABELS = defaultRoleLabels(BASELINE);
  * English baseline stands in for that default in this structural comparison.
  */
 function dump(template: readonly MenuItemConstructorOptions[]): MenuDump[] {
-  return template.map(item => {
+  return template.filter(item => item.visible !== false).map(item => {
     const role = item.role?.toLowerCase() ?? null;
     return {
       label: item.label ?? (role ? DEFAULT_ROLE_LABELS.get(role) : undefined) ?? item.type ?? "",
@@ -161,13 +162,20 @@ function assertRoleLabels(template: readonly MenuItemConstructorOptions[], label
   visit(template);
 }
 
-function expectedMenu(labels: AppMenuLabels): MenuDump[] {
+function expectedMenu(labels: AppMenuLabels, locate?: string): MenuDump[] {
   const expected = structuredClone(BASELINE);
   const applicationItems = expected[0]?.submenu;
   assert.ok(applicationItems);
   applicationItems[0]!.label = labels.app_menu_about;
   applicationItems[4]!.label = labels.app_menu_hide;
   applicationItems[8]!.label = labels.tray_quit;
+  if (!locate) return expected;
+  const viewItems = expected.find((item) => item.role === "viewmenu")?.submenu;
+  assert.ok(viewItems);
+  viewItems.push(
+    { label: "separator", role: null, type: "separator" },
+    { label: locate, role: null, type: "normal" },
+  );
   return expected;
 }
 
@@ -184,14 +192,30 @@ function labelChanges(before: MenuDump[], after: MenuDump[], path = ""): string[
   });
 }
 
-test("the macOS menu preserves every default item and changes only About, Hide and Quit in every language", async () => {
+test("the macOS menu preserves every default role and localizes Locate without an accelerator", async (t) => {
   for (const locale of ["en", "zh-Hans", "ja"] as const) {
     const strings = await loadStrings(locales, locale);
-    const template = appMenuTemplate("darwin", "persona-desktop", strings);
+    const locateLabel = strings.view_locate_in_sidebar;
+    assert.ok(locateLabel);
+    const locateInSidebar = t.mock.fn();
+    const entries = new EntryPreferences("darwin", { update: async () => {} });
+    const render = () => appMenuTemplate("darwin", "persona-desktop", strings, entries, { locateInSidebar });
+    assert.deepEqual(dump(render()!), expectedMenu(LABELS[locale]));
+    await entries.setShortcut("locateInSidebar", true);
+    const template = render();
     assert.ok(template, `${locale}: macOS must receive an explicit application menu`);
     assertRoleLabels(template, LABELS[locale]);
     const actual = dump(template);
-    assert.deepEqual(actual, expectedMenu(LABELS[locale]), locale);
+    assert.deepEqual(actual, expectedMenu(LABELS[locale], locateLabel), locale);
+    const viewItems = template.find((item) => item.role === "viewMenu")?.submenu;
+    assert.ok(Array.isArray(viewItems));
+    const locate = viewItems.at(-1);
+    assert.ok(locate?.click);
+    assert.equal(locate.accelerator, undefined);
+    (locate.click as () => void)();
+    assert.equal(locateInSidebar.mock.callCount(), 1);
+    await entries.setShortcut("locateInSidebar", false);
+    assert.deepEqual(dump(render()!), expectedMenu(LABELS[locale]));
     if (locale === "en") {
       assert.deepEqual(labelChanges(BASELINE, actual), [
         "0.submenu.0.label",
@@ -204,19 +228,26 @@ test("the macOS menu preserves every default item and changes only About, Hide a
 
 test("an application menu template exists on macOS only", async () => {
   const strings = await loadStrings(locales, "en");
-  assert.equal(appMenuTemplate("win32", "persona-desktop", strings), null);
-  assert.equal(appMenuTemplate("linux", "persona-desktop", strings), null);
-  assert.ok(appMenuTemplate("darwin", "persona-desktop", strings));
+  for (const platform of ["win32", "linux", "darwin"] as const) {
+    const entries = new EntryPreferences(platform, { update: async () => {} }, { locateInSidebar: true });
+    const menu = appMenuTemplate(platform, "persona-desktop", strings, entries, { locateInSidebar() {} });
+    assert.equal(Boolean(menu), platform === "darwin");
+  }
 });
 
-test("all locale files have the same keys, translate About and Hide, and reuse the tray Quit label", async () => {
+test("all locale files have the same keys and include their own Locate label", async () => {
   const read = async (locale: Locale) => JSON.parse(await readFile(join(locales, `${locale}.json`), "utf8")) as Record<string, string>;
   const english = await read("en");
+  const locateLabels = new Set<string>();
   const englishKeys = Object.keys(english).sort();
   for (const locale of ["en", "zh-Hans", "ja"] as const) {
     const strings = await read(locale);
     assert.deepEqual(Object.keys(strings).sort(), englishKeys, locale);
     for (const key of NEW_STRING_KEYS) assert.equal(strings[key], LABELS[locale][key], `${locale}:${key}`);
     assert.equal(strings.tray_quit, LABELS[locale].tray_quit, `${locale}:tray_quit`);
+    assert.ok(strings.view_locate_in_sidebar);
+    locateLabels.add(strings.view_locate_in_sidebar);
   }
+  assert.equal(locateLabels.size, 3);
+  assert.equal(english.view_locate_in_sidebar, "Locate Current Conversation in Sidebar");
 });

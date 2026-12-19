@@ -15,7 +15,7 @@ registerHooks({
   resolve(spec, ctx, next) {
     if (spec === 'libpersona_core_ohos.so') return { url: 'agent-intro-core:', shortCircuit: true };
     if (ctx.parentURL?.endsWith('/AgentWorkspace.ets') && spec === './Wire') return { url: new URL('./Wire.ets', ctx.parentURL).href, shortCircuit: true };
-    if (ctx.parentURL?.includes('/entry/src/main/ets/')) { const u = new URL(spec, ctx.parentURL); u.pathname += ['/Wire', '/AgentActivityGroups', '/AgentRepositoryPlace', '/MachineDashboard', '/InteractionDecision', '/AgentViews', '/AgentViewWire'].some((n) => u.pathname.endsWith(n)) ? '.ets' : /\.[a-z]+$/i.test(u.pathname) ? '' : '.ts'; return { url: u.href, shortCircuit: true }; }
+    if (ctx.parentURL?.includes('/entry/src/main/ets/')) { const u = new URL(spec, ctx.parentURL); u.pathname += ['/SessionRelations', '/Wire', '/AgentActivityGroups', '/AgentRepositoryPlace', '/MachineDashboard', '/InteractionDecision', '/AgentViews', '/AgentViewWire', '/VoiceLintWire'].some((n) => u.pathname.endsWith(n)) ? '.ets' : /\.[a-z]+$/i.test(u.pathname) ? '' : '.ts'; return { url: u.href, shortCircuit: true }; }
     return next(spec, ctx);
   },
   load(url, ctx, next) {
@@ -24,6 +24,9 @@ registerHooks({
     return next(url, ctx);
   },
 });
+const { AgentViewCore } = await import('../entry/src/main/ets/models/AgentViews.ets');
+const { hostAgentViews } = await import('./agent-view-core.mjs');
+AgentViewCore.fallback = hostAgentViews;
 const { AgentWorkspace } = await import('../entry/src/main/ets/models/AgentWorkspace.ets');
 const { ResourceRow } = await import('../entry/src/main/ets/models/Wire.ets');
 const row = (id, state, extra = {}) => ResourceRow.from({ session_id: id, machine_id: 'm1', manager: 'work', title: id, cwd: '/repo', repo_root: '/repo', pane_id: 'herdr:' + id, worktree: '/repo', branch: 'main', status: state === 'unread' ? 'done' : state, state, updated_at: '2026-12-01T10:00:00Z', ...extra }, 'session');

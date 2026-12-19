@@ -9,6 +9,7 @@ import time
 import unittest
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import mock_process
 
 PURPOSE = "/api/v1/model-config/purposes/assistant.supervise"
 
@@ -33,12 +34,7 @@ def start(env):
 
 
 def stop(process, log):
-    process.terminate()
-    try:
-        process.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=5)
+    mock_process.stop(process)
     log.close()
 
 

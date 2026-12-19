@@ -19,16 +19,18 @@ export function briefRow(raw: unknown): BriefRow | undefined {
     const v = text(r[key]);
     if (v) row[key] = v;
   }
+  if (r.handled === true) row.handled = true;
   if (r.nudged === true) row.nudged = true;
   const outcome = text(r.outcome);
   if (outcome) row.outcome = outcome;
+  if (Array.isArray(r.links)) row.links = r.links.filter((v): v is { label: string; url: string } => Boolean(v) && typeof v === "object" && typeof v.label === "string" && typeof v.url === "string");
   return row;
 }
 
 /** The accept row of a to-do's open ask, as its Needs you card draws it. Built field by field, never from the ask
  *  itself: `ask.from` is an object (where the task came from), `BriefRow.from` is the name of who asked. */
 export function askRow(todo: Pick<Todo, "id" | "title">, ask: TodoAsk, now = Date.now()): BriefRow {
-  return { id: todo.id, title: todo.title, waited_s: Math.max(0, (now - Date.parse(ask.asked_at)) / 1000), outcome: ask.outcome, verdict: ask.verdict, detail: ask.summary, evidence_link: ask.link, recommend: ask.recommend, asked_at: ask.asked_at };
+  return { id: todo.id, title: todo.title, waited_s: Math.max(0, (now - Date.parse(ask.asked_at)) / 1000), outcome: ask.outcome, verdict: ask.verdict, detail: ask.summary, evidence_link: ask.link, links: ask.links, recommend: ask.recommend, asked_at: ask.asked_at };
 }
 
 function readContribution(value: unknown): BriefContribution | undefined {

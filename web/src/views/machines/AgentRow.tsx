@@ -1,7 +1,7 @@
 // An agent's row in a list of a machine's or a space's agents: its state, title, tab and latest line; opens its chat.
 import { t } from "../../i18n";
-import { sessionPreview, sessionTitle, activityOf, stateOf } from "../../lib/format";
-import { agentMeta, loudState } from "../../lib/machine-detail";
+import { sessionPreview, sessionTitle, activityOf, stateOf, tabLabel } from "../../lib/format";
+import { agentKindLabel, loudState } from "../../lib/machine-detail";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { href, onLinkClick } from "../../lib/router";
 import type { Session } from "../../lib/types";
@@ -14,7 +14,12 @@ export function AgentRow({ s }: { s: Session }) {
   const st = activityOf(s);
   const phase = stateOf(s);
   const to = { name: "session" as const, mid: s.machine_id, sid: s.session_id };
-  const meta = agentMeta(s);
+  // One name (UX review G15): the title is the unified name the rename syncs the engine tab and CLI session to.
+  // The mono meta keeps the tab index ("#2") or a tab name only when it is a different identity, plus the runtime
+  // kind, so a synced name is not drawn twice as bold plus mono grey (the computer page showed both names).
+  const title = sessionTitle(s);
+  const tab = tabLabel(s);
+  const meta = [tab && tab !== title ? tab : "", agentKindLabel(s)].filter(Boolean).join(" · ");
   // Markdown on one line, without its marks (#10939)
   const preview = plainMarkdown(sessionPreview(s));
   return (
@@ -25,11 +30,11 @@ export function AgentRow({ s }: { s: Session }) {
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-baseline gap-2">
-            <span className="truncate text-[13px] font-medium text-ink">{sessionTitle(s)}</span>
+            <span className="truncate text-meta font-medium text-ink">{title}</span>
             {meta && <span className="hidden shrink-0 font-mono text-[11px] text-ink-3 sm:inline">{meta}</span>}
           </span>
           {(preview || meta) && (
-            <span className="mt-0.5 block truncate text-[12px] text-ink-3">
+            <span className="mt-0.5 block truncate text-label text-ink-3">
               {meta && <span className="font-mono text-[11px] sm:hidden">{meta}{preview ? " · " : ""}</span>}
               {preview}
             </span>

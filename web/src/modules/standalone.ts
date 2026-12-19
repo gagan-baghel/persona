@@ -16,6 +16,8 @@ import { MODULES_FEATURE } from "../core/module-flags";
 import { addCatalogs } from "../i18n";
 import { getToken } from "../lib/api";
 import { BASE, stripBase } from "../lib/base";
+import { NO_CURSOR, wsQuery } from "../lib/reconnect";
+import { wsAuthProtocols } from "../lib/ws-auth";
 import { screenShare } from "./screen-share/module";
 
 export const STANDALONE_MODULES: readonly ModuleDescriptor[] = [screenShare];
@@ -40,7 +42,7 @@ export function helloFeatures(token: string, ms = HELLO_WAIT_MS): Promise<string
     };
     const timer = setTimeout(() => finish(null), ms);
     try {
-      sock = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${BASE}/api/v1/ws?token=${encodeURIComponent(token)}`);
+      sock = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${BASE}/api/v1/ws?${wsQuery(NO_CURSOR)}`, wsAuthProtocols(token));
     } catch {
       return finish(null);
     }

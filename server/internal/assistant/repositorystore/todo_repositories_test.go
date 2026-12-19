@@ -14,6 +14,45 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
+func TestSupervisedDeliveryEditsPreserveCommittedLinks(t *testing.T) {
+	store := open(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	const task = "supervised"
+	const pr = "https://github.com/example/web/pull/7"
+	if err := store.CreateTodo(ctx, db.TodoRow{ID: task, Title: "Deliver the fix", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	before, _, err := store.ImportTodoRepositoryLinkDetails(ctx, task, []repository.LinkInput{{URL: pr, Role: repository.LinkRoleDelivery}}, "explicit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := WithSupervisedLinkEdit(ctx)
+	repoID := before.Repositories[0].RepoID
+	reference := []repository.LinkInput{{URL: pr, Role: repository.LinkRoleReference}}
+	if _, _, err := store.ImportTodoRepositoryLinkDetails(model, task, reference, "explicit"); err == nil {
+		t.Fatal("add demoted the PR")
+	}
+	clear := repository.LinksInput{ExpectedRevision: &before.Revision, Links: []repository.LinkInput{}}
+	if _, err := store.SetTodoRepositoryLinks(model, task, repoID, clear); err == nil {
+		t.Fatal("link replacement removed the PR")
+	}
+	if _, err := store.SetTodoRepositories(model, task, repository.SetInput{ExpectedRevision: &before.Revision, ExpectedCatalogRevision: new(int64), Repositories: []repository.TaskInput{}}); err == nil {
+		t.Fatal("repository replacement removed the PR")
+	}
+	if current, err := store.TodoRepositories(ctx, task); err != nil || current.Revision != before.Revision {
+		t.Fatalf("rejected edit advanced the revision: %+v, %v", current, err)
+	}
+	edited, changed, err := store.ImportTodoRepositoryLinkDetails(model, task, []repository.LinkInput{{URL: pr, Title: "Updated title"}}, "explicit")
+	if err != nil || !changed {
+		t.Fatalf("ordinary edit: %v, %v", changed, err)
+	}
+	clear.ExpectedRevision = &edited.Revision
+	if _, err := store.SetTodoRepositoryLinks(ctx, task, repoID, clear); err != nil {
+		t.Fatalf("owner removal: %v", err)
+	}
+}
+
 func TestTodoRepositoriesAtomicRestartAndLegacyEdits(t *testing.T) {
 	d := open(t)
 	ctx := context.Background()

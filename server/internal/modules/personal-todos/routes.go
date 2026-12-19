@@ -8,13 +8,27 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
 )
 
 type service struct {
 	port modapi.PersonalTodoPort
 	logf func(string, ...any)
+	// now is the clock the list's due buckets read; nil is the machine's.
+	now func() time.Time
+}
+
+func (s service) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 type createItemRequest struct {
@@ -29,11 +43,33 @@ type itemResponse struct {
 
 type listResponse struct {
 	Items []modapi.PersonalTodo `json:"items"`
+	// Due is the active items by when they are due (dueGroups), on the list route; the assistant's tool reads no due.
+	Due *dueBoard `json:"due,omitempty"`
+}
+
+// fullRole reports whether the request carries either no caller role header (in-process callers) or a single
+// trimmed "full" role value across canonical and non-canonical header keys.
+func fullRole(r *http.Request) bool {
+	var total int
+	var value string
+	for k, vals := range r.Header {
+		if !strings.EqualFold(k, assistantwire.RoleHeader) {
+			continue
+		}
+		total += len(vals)
+		if total > 1 {
+			return false
+		}
+		if len(vals) == 1 {
+			value = vals[0]
+		}
+	}
+	return total == 0 || strings.TrimSpace(value) == "full"
 }
 
 func (s service) ownerRoute(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !modapi.FullDeviceRequest(r) {
+		if !fullRole(r) {
 			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 			return
 		}
@@ -51,6 +87,8 @@ func (s service) list(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	due := dueGroups(result.Items, s.clock(), s.port.Location(r.Context()))
+	result.Due = &due
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -99,6 +137,36 @@ func (s service) edit(w http.ResponseWriter, r *http.Request) {
 func (s service) delegate(w http.ResponseWriter, r *http.Request) {
 	result, err := s.port.Delegate(r.Context(), itemID(r))
 	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s service) handoffOffers(w http.ResponseWriter, r *http.Request) {
+	ctx := i18n.With(r.Context(), i18n.FromRequest(r))
+	result, err := s.port.HandoffOffers(ctx, itemID(r), r.URL.Query().Get("handoff_conversations") == "all")
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s service) handoff(w http.ResponseWriter, r *http.Request) {
+	var in modapi.PersonalTodoHandoffRequest
+	if err := decodeBody(w, r, &in); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(i18n.With(r.Context(), i18n.FromRequest(r)), 110*time.Second)
+	defer cancel()
+	result, err := s.port.Handoff(ctx, itemID(r), in)
+	if err != nil {
+		if errors.Is(err, modapi.ErrPersonalTodoDelivery) {
+			apierr.Call(w, err)
+			return
+		}
 		s.fail(w, err)
 		return
 	}

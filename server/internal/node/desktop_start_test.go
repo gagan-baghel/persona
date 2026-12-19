@@ -28,7 +28,10 @@ func TestDesktopStartsRefuseScopedNode(t *testing.T) {
 		t.Fatal("scoped node offered Codex App")
 	}
 	params := runtimeStartParams{Cwd: filepath.Join(t.TempDir(), "must-not-exist"), Prompt: "hello"}
-	for _, start := range []func(context.Context, runtimeStartParams, string) (*proto.Session, error){n.newDesktopSession, n.newCodexAppChat} {
+	desktop := func(ctx context.Context, p runtimeStartParams, _ string) (*proto.Session, error) {
+		return n.newDesktopSession(ctx, p)
+	}
+	for _, start := range []func(context.Context, runtimeStartParams, string) (*proto.Session, error){desktop, n.newCodexAppChat} {
 		_, err := start(context.Background(), params, "")
 		var re *rpc.Error
 		if !errors.As(err, &re) || re.Code != "desktop_scope_unavailable" || deliveredOf(re) != deliveredNone {
@@ -211,7 +214,7 @@ func TestBlankDesktopCreationRetriesImportWithoutCreatingAnotherSession(t *testi
 	app.noImport = false
 	app.mu.Unlock()
 	s, err := startDesktop(t, n, map[string]any{"cwd": dir, "launcher": claudeDesktopLauncher, "resume_session_id": id})
-	if err != nil || s.SessionID != id || len(app.seeded()) != 1 || readClaudeDesktopIndex(home).about[id].local == "" {
+	if err != nil || s.SessionID != id || len(app.seeded()) != 1 || readClaudeDesktopIndex(home).About[id].Local == "" {
 		t.Fatalf("same-session import recovery failed: %+v, %v, seeds=%v", s, err, app.seeded())
 	}
 	if len(app.opened()) != 2 || app.inbox(id) != nil {

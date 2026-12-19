@@ -1,7 +1,7 @@
 {
   "forbidden": "只有完整权限的已配对设备才能加载回答里的图片。",
   "bad_url": "这张图片的地址无法加载：只支持 http 和 https 地址。",
-  "address_not_allowed": "这张图片的地址不在公网上，hub 不会去取。",
+  "address_not_allowed": "这张图片的地址不在公网上，Persona 服务器不会去取。",
   "too_large": "这张图片太大，无法加载。",
   "unsupported_type": "这个地址不是 JPEG、PNG、GIF、WebP、HEIC 或 AVIF 图片。",
   "bad_image": "这张图片读不出来。",

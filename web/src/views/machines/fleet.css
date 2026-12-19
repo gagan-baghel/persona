@@ -1,0 +1,57 @@
+/* The Resources page's load overview (FleetOverview.tsx): the computers side by side and their last hour on the left,
+   the hub's placement suggestions down the right; stacked when narrow. In the Machines page's lazy chunk. */
+.fl-grid { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-bottom: 12px; }
+@container (min-width: 900px) {
+  .fl-grid { grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); grid-template-areas: "rows suggest" "chart suggest"; align-items: start; }
+  .fl-rows { grid-area: rows; }
+  .fl-chart { grid-area: chart; }
+  .fl-suggest { grid-area: suggest; align-self: stretch; }
+}
+.fl-card { min-width: 0; padding: 12px 16px; border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); }
+.fl-card > h3 { margin-bottom: 8px; font-size: var(--text-label); font-weight: 500; color: var(--ink-3); }
+
+/* the rows: name · CPU · memory · load per core · working Agents, every column's edges lined up */
+.fl-table { display: grid; grid-template-columns: minmax(96px, 1.2fr) minmax(90px, 1fr) minmax(90px, 1fr) 64px 56px; column-gap: 14px; }
+.fl-head, .fl-row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; }
+.fl-head { padding: 0 8px 4px; font-size: var(--text-submeta); color: var(--ink-3); }
+.fl-row { margin: 0 -8px; padding: 7px 8px; border-radius: var(--radius-control); text-align: left; font-size: var(--text-meta); color: var(--ink); }
+.fl-row:hover { background: var(--hover); }
+.fl-row[data-offline] { color: var(--ink-3); }
+.fl-name { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 500; }
+.fl-name > i, .fl-pick-name > i { flex: none; width: 8px; height: 8px; border-radius: 999px; }
+.fl-meter { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.fl-bar { flex: 1; height: 6px; min-width: 24px; overflow: hidden; border-radius: 999px; background: var(--field); }
+.fl-bar > i { display: block; height: 100%; border-radius: 999px; }
+.fl-value { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fl-meter > .fl-value { width: 3.2em; text-align: right; }
+.fl-num { text-align: right; font-variant-numeric: tabular-nums; }
+.fl-offline { grid-column: 2 / -1; font-size: var(--text-label); }
+
+/* the suggestions: the first place large, the others under it, the ones to avoid with why */
+.fl-label { margin-bottom: 4px; font-size: var(--text-submeta); font-weight: 500; color: var(--ink-3); }
+.fl-first { padding: 10px 12px; border-radius: var(--radius-control); background: color-mix(in srgb, var(--green) 10%, transparent); }
+.fl-first > p, .fl-pick > p { margin-top: 2px; font-size: var(--text-label); color: var(--ink-2); }
+.fl-pick-name { display: inline-flex; align-items: center; gap: 7px; font-size: var(--text-meta); font-weight: 600; color: var(--ink); border-radius: 4px; }
+.fl-pick-name:hover { text-decoration: underline; text-underline-offset: 3px; }
+.fl-pick-big { font-size: var(--text-card-title); }
+.fl-group { margin-top: 14px; }
+.fl-pick + .fl-pick { margin-top: 10px; }
+.fl-pick-not ul { margin-top: 2px; padding-left: 15px; list-style: disc; font-size: var(--text-label); color: var(--orange); }
+.fl-none { font-size: var(--text-label); color: var(--ink-3); }
+
+/* a narrow card (a phone): each computer on two lines, its name with load per core and working Agents, then CPU and
+   memory side by side; the column labels move into the cells */
+.fl-cell-label { display: none; }
+.fl-meta { display: contents; }
+@container (max-width: 560px) {
+  .fl-table { display: block; }
+  .fl-head { display: none; }
+  .fl-row { display: grid; width: calc(100% + 16px); grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "name meta" "cpu mem"; gap: 6px 14px; padding: 9px 8px; }
+  .fl-row > .fl-name { grid-area: name; }
+  .fl-row > .fl-cpu { grid-area: cpu; }
+  .fl-row > .fl-mem { grid-area: mem; }
+  .fl-row > .fl-meta { grid-area: meta; display: flex; justify-content: flex-end; align-items: baseline; gap: 12px; white-space: nowrap; }
+  .fl-row > .fl-offline { grid-area: meta; text-align: right; }
+  .fl-cell-label { display: inline; margin-right: 4px; font-size: var(--text-submeta); color: var(--ink-3); white-space: nowrap; }
+  .fl-meter > .fl-value { width: auto; }
+}

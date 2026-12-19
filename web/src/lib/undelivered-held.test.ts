@@ -155,6 +155,13 @@ describe("Retry and Delete", () => {
     expect(getSession("m 1", "s/1")?.undelivered).toEqual([]);
   });
 
+  it("clears the expired reason as soon as a resend is accepted", async () => {
+    const expired = held("old", { computer: undefined, state: "failed", reason: "receipt_expired", error: "Unconfirmed" });
+    applyCompleteSessions([agent({ assistant: true, undelivered: [expired] })]);
+    await retryUndelivered("m1", "s1", expired);
+    expect(getSession("m1", "s1")?.undelivered).toEqual([{ ...expired, state: "waiting", reason: "queued", error: undefined }]);
+  });
+
   it("go to the assistant's routes for a Persona chat's kept message, as before", async () => {
     applyCompleteSessions([agent({ assistant: true, undelivered: [held("a1", { computer: undefined, state: "failed" })] })]);
     await retryUndelivered("m1", "s1", { id: "a1" });

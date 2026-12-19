@@ -270,6 +270,68 @@ class PlanTests(unittest.TestCase):
         ])
 
 
+class TimeoutFollowUpTests(unittest.TestCase):
+    """#26111: a timeout panic ends a partition's process; its tests that never ran run again in a fresh one."""
+    PART = ["go", "test", "-count=1", "-run", "^(TestA|TestB|TestC|TestD)$", "./internal/assistant"]
+
+    def test_json_after_the_per_test_limit_runs_the_tests_that_left_no_result_but_not_the_hung_one(self):
+        out = "\n".join([
+            '{"Action":"run","Package":"p","Test":"TestA"}',
+            '{"Action":"pass","Package":"p","Test":"TestA","Elapsed":0.1}',
+            '{"Action":"run","Package":"p","Test":"TestB"}',
+            '{"Action":"output","Package":"p","Test":"TestB","Output":"panic: test timed out: TestB ran for longer '
+            'than the 5m0s one test may take (testkit.LimitEachTest)\\n"}',
+            '{"Action":"fail","Package":"p","Elapsed":300}'])
+        self.assertEqual(gtp.unfinished(self.PART, out), ["TestC", "TestD"])
+
+    def test_verbose_text_after_gos_own_timeout_reads_the_running_tests(self):
+        out = ("=== RUN   TestA\n--- PASS: TestA (0.10s)\n=== RUN   TestB\npanic: test timed out after 20m0s\n"
+               "\trunning tests:\n\t\tTestB (20m0s)\n\ngoroutine 1 [running]:\nFAIL\tp\t1200.0s\n")
+        self.assertEqual(gtp.unfinished(self.PART, out), ["TestC", "TestD"])
+
+    def test_without_v_every_test_that_did_not_fail_runs_again(self):
+        out = ("--- FAIL: TestA (0.10s)\n    a_test.go:9: boom\npanic: test timed out: TestC ran for longer than the "
+               "5m0s one test may take (testkit.LimitEachTest)\nFAIL\tp\t300.0s\n")
+        self.assertEqual(gtp.unfinished(self.PART, out), ["TestB", "TestD"])
+
+    def test_no_panic_or_another_command_needs_nothing(self):
+        self.assertIsNone(gtp.unfinished(self.PART, "--- FAIL: TestA (0.10s)\nFAIL\tp\t1.0s\n"))
+        self.assertIsNone(gtp.unfinished(["go", "test", "-count=1", "./internal/hub"], "panic: test timed out: TestX"))
+        self.assertIsNone(gtp.unfinished(["go", "test", "-run", "^(TestA)$", "./internal/kb"], "panic: test timed out"))
+
+    def test_a_cut_partition_runs_once_more_with_only_its_unrun_tests_and_stays_failed(self):
+        calls = []
+
+        def run_once(commands):
+            calls.append(commands)
+            if len(calls) == 1:
+                return 2, ["--- PASS: TestA (0.10s)\npanic: test timed out: TestB ran for longer than the 5m0s one "
+                           "test may take (testkit.LimitEachTest)\n", "ok\tother\t1.0s\n"]
+            return 0, ["--- PASS: TestC (0.10s)\n--- PASS: TestD (0.10s)\nok\tp\t0.2s\n"]
+
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            status = gtp.run([self.PART, ["go", "test", "-count=1", "./internal/hub"]], run_once=run_once)
+        self.assertNotEqual(status, 0, "the hung test is still a failure")
+        self.assertEqual(calls[1], [self.PART[:4] + ["^(TestC|TestD)$", "./internal/assistant"]])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("running their 2 test(s) that never ran", out.getvalue())
+
+    def test_follow_ups_stop_after_their_rounds(self):
+        calls = []
+        names = ["TestA", "TestB", "TestC", "TestD", "TestE", "TestF"]
+
+        def run_once(commands):
+            calls.append(commands)
+            left = gtp.partition_tests(commands[0])
+            return 2, ["panic: test timed out: %s ran for longer than the 5m0s one test may take\n" % left[0]]
+
+        part = ["go", "test", "-run", "^(%s)$" % "|".join(names), "./internal/assistant"]
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertNotEqual(gtp.run([part], run_once=run_once), 0)
+        self.assertEqual(len(calls), 1 + gtp.FOLLOW_UPS)
+        self.assertEqual(gtp.partition_tests(calls[-1][0]), names[gtp.FOLLOW_UPS:])
+
+
 class SubtreePlanTests(unittest.TestCase):
     """A ./<dir>/... argument that covers a partitioned package, as check-fast's Go checks pass it (#12765)."""
 

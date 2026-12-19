@@ -1,0 +1,15 @@
+{
+  "string": [
+    { "name": "chat_tray_verify", "value": "確認待ち" },
+    { "name": "chat_tray_parked", "value": "待機中" },
+    { "name": "chat_tray_review", "value": "Persona が確認中" },
+    { "name": "chat_tray_empty_verify", "value": "確認待ちのタスクはありません" },
+    { "name": "chat_tray_empty_parked", "value": "待機中のタスクはありません" },
+    { "name": "chat_tray_empty_review", "value": "Persona の確認待ちはありません" },
+    { "name": "sidebar_enter_fullscreen", "value": "全画面表示" },
+    { "name": "sidebar_exit_fullscreen", "value": "全画面表示を終了" },
+    { "name": "progress_sorting_fallback", "value": "整理中…" },
+    { "name": "progress_sort_button", "value": "整理" },
+    { "name": "progress_undo_action", "value": "元に戻す" }
+  ]
+}

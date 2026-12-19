@@ -103,7 +103,7 @@ vi.mock("./session/FilesPanel", () => ({
 }));
 
 import { closePanel as rawClosePanel, openPanel, useSidePanelBack } from "../lib/panel";
-import { SidePanel, SidePanelView, type SidePanelRenderActions, type SidePanelViewProps } from "./SidePanel";
+import { SidePanel, SidePanelView, type SidePanelRenderActions, type SidePanelViewProps } from "./shell/overlays/SidePanel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -177,7 +177,7 @@ afterEach(() => {
 });
 
 describe("SidePanelView (pure presentational)", () => {
-  it("renders null when closed, exposes SidePanelBackContext when canGoBack is true, and closes on Escape", () => {
+  it("renders null when closed, exposes the header's Back action when canGoBack is true, and closes on Escape", () => {
     const onClose = vi.fn();
     const onBack = vi.fn();
     act(() => root.render(

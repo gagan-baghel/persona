@@ -15,9 +15,18 @@ process becomes that command.
 
 Only this process writes the output: the other packages' lines as they come, each partition's whole when it ends, so
 lines never mix and `FAIL <package>` / `--- FAIL` read as in a serial run. The exit status is non-zero when any fails.
+
+A test that hangs ends its partition's process with a panic (internal/assistant's testkit.LimitEachTest, or Go's own
+-timeout), and every test queued after it in that process never runs and leaves no line (#26111: 900 to 3,400 of
+internal/assistant's 12,000 tests a round on the test machine, 12-06 to 12-08). So a partition whose output has a
+timeout panic runs again, in a fresh process, with only its tests that left no result, less those the panic named,
+which stay the failures (the exit status stays non-zero); up to FOLLOW_UPS rounds while some are left. Without -v or
+-json a passing test prints nothing, so there every test of the partition that did not fail runs again.
 """
+import json
 import os
 import posixpath
+import re
 import subprocess
 import sys
 import tempfile
@@ -270,8 +279,90 @@ def describe(command):
     return "%d package(s)" % sum(map(is_package, command))
 
 
-def run(commands):
-    """Run the commands at once; the first streams, the others print whole when they end. The worst exit status."""
+FOLLOW_UPS = 3
+TIMEOUT_PANIC = "panic: test timed out"
+_HUNG = re.compile(r"panic: test timed out: ((?:Test|Example|Fuzz)\w*)")  # testkit.LimitEachTest
+_RUNNING = re.compile(r"^\s+((?:Test|Example|Fuzz)\w*) \(")  # under Go's "running tests:" after a -timeout panic
+_RESULT = re.compile(r"^--- (?:PASS|FAIL|SKIP): ((?:Test|Example|Fuzz)\w*) \(")  # a top-level test's end, -v or a fail
+
+
+def partition_tests(command):
+    """A partition command's test names (its exact -run list), or None for any other command."""
+    if "-run" not in command:
+        return None
+    i = command.index("-run")
+    if i + 2 >= len(command) or command[i + 2] not in go_partitions.PACKAGES:  # plan writes -run <pattern> <package>
+        return None
+    pattern = command[i + 1]
+    if not (pattern.startswith("^(") and pattern.endswith(")$")):
+        return None
+    return pattern[2:-2].split("|")
+
+
+def unfinished(command, output):
+    """After a timeout panic in a partition's output, its tests that left no result, less the ones the panic named;
+    None when the command is not a partition or no timeout panic happened."""
+    names = partition_tests(command)
+    if names is None or TIMEOUT_PANIC not in output:
+        return None
+    done, hung, running = set(), set(_HUNG.findall(output)), False
+    for line in output.splitlines():
+        if line.startswith("{"):  # -json
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            test = event.get("Test", "")
+            if test and "/" not in test and event.get("Action") in ("pass", "fail", "skip"):
+                done.add(test)
+            text = event.get("Output", "")
+            hung.update(_HUNG.findall(text))
+            if "running tests:" in text:
+                running = True
+            elif running and _RUNNING.match(text):
+                hung.add(_RUNNING.match(text).group(1))
+            continue
+        match = _RESULT.match(line)
+        if match:
+            done.add(match.group(1))
+        if "running tests:" in line:
+            running = True
+        elif running and _RUNNING.match(line):
+            hung.add(_RUNNING.match(line).group(1))
+    return [name for name in names if name not in done and name not in hung]
+
+
+def with_tests(command, names):
+    """The partition command with -run narrowed to names."""
+    i = command.index("-run")
+    return command[:i + 1] + ["^(%s)$" % "|".join(names)] + command[i + 2:]
+
+
+def run(commands, run_once=None):
+    """Run the commands (run_once), then, up to FOLLOW_UPS rounds, each partition a timeout panic cut short again with
+    its tests that never ran. The worst exit status."""
+    run_once = run_once or run_commands
+    status, outputs = run_once(commands)
+    for _ in range(FOLLOW_UPS):
+        again = []
+        for command, output in zip(commands, outputs):
+            left = unfinished(command, output)
+            if left:
+                again.append(with_tests(command, left))
+        if not again:
+            break
+        sys.stdout.write("go_test_partitioned: a timeout panic ended %d partition(s) early; running their %d test(s) "
+                         "that never ran in fresh processes\n" % (len(again), sum(len(partition_tests(c)) for c in again)))
+        sys.stdout.flush()
+        more, outputs = run_once(again)
+        status = max([status, more], key=lambda value: value != 0)
+        commands = again
+    return status
+
+
+def run_commands(commands):
+    """Run the commands at once; the first streams, the others print whole when they end. The worst exit status, and
+    each command's output (to find the tests a timeout panic kept from running)."""
     lock = threading.Lock()
 
     def emit(text):
@@ -287,18 +378,24 @@ def run(commands):
         out = tempfile.TemporaryFile(mode="w+", errors="replace")
         rest.append((command, subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, text=True), out))
 
+    texts = {}
+
     def finish(command, process, out):
         status = process.wait()
         out.seek(0)
-        emit("== go test: %s, exit %d\n%s" % (describe(command), status, out.read()))
+        text = out.read()
+        texts[id(command)] = text
+        emit("== go test: %s, exit %d\n%s" % (describe(command), status, text))
         out.close()
 
     threads = [threading.Thread(target=finish, args=item) for item in rest]
     for thread in threads:
         thread.start()
+    streamed = []
     try:
         with first.stdout:
             for line in first.stdout:
+                streamed.append(line)
                 emit(line)
         statuses = [first.wait()]
         for thread in threads:
@@ -308,7 +405,8 @@ def run(commands):
             process.terminate()
         raise
     statuses += [process.returncode for _, process, _ in rest]
-    return max(statuses, key=lambda status: status != 0)
+    outputs = ["".join(streamed)] + [texts.get(id(command), "") for command, _, _ in rest]
+    return max(statuses, key=lambda status: status != 0), outputs
 
 
 def go_list(patterns):

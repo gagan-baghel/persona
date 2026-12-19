@@ -173,3 +173,24 @@ func TestLegacyManifestOmitsSetupMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestManifestZeroConfig(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		manifest Manifest
+		want     bool
+	}{
+		{"none", Manifest{}, true},
+		{"optional secret", Manifest{Secrets: []SecretSpec{{Name: "key"}}}, true},
+		{"required secret", Manifest{Secrets: []SecretSpec{{Name: "key", Required: true}}}, false},
+		{"sign in", Manifest{Auth: &AuthSpec{Title: "Sign in"}}, false},
+		{"required setting", Manifest{Configuration: json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}`)}, false},
+		{"defaulted setting", Manifest{Configuration: json.RawMessage(`{"type":"object","properties":{"city":{"type":"string","default":"Example"}},"required":["city"]}`)}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := test.manifest.ZeroConfig(); got != test.want {
+				t.Fatalf("zero config = %v, want %v", got, test.want)
+			}
+		})
+	}
+}

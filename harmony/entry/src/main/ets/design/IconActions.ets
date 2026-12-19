@@ -12,6 +12,8 @@ export class IconActions {
     if (key === 'inbox_send_attachment') return $r('sys.symbol.doc_text_badge_arrow_up');
     if (key === 'reply') return $r('sys.symbol.arrowshape_turn_up_left');
     if (key === 'handoff') return $r('sys.symbol.arrowshape_turn_up_right');
+    if (key === 'extension_ui_table_sort_ascending') return $r('sys.symbol.arrow_up');
+    if (key === 'extension_ui_table_sort_descending') return $r('sys.symbol.arrow_down');
     if (["health_archive"].includes(key)) return $r('sys.symbol.archivebox');
     if (["retry", "refresh", "retry_cleanup", "extension_ui_retry_action", "assistant_view_retry_original", "knowledge_recording_retry_upload", "check_status", "admin_hub_check", "admin_launcher_check", "admin_health_check", "assistant_detail_refresh", "assistant_detail_retry", "computer_screen_refresh", "file_transfer_check_status"].includes(key)) return $r('sys.symbol.arrow_clockwise');
     if (["load_more", "more", "inbox_older", "work_summary", "latest"].includes(key)) return $r('sys.symbol.arrow_down');

@@ -3,6 +3,108 @@ package persona.core.domain.lines
 import persona.core.contracts.CoreText.Key
 import persona.core.contracts.CoreText
 
+/** Stable turn-error wire codes recovered by "Compact and send again" (#13045, #24951). */
+const val IMAGE_LIMIT_CODE = "images_too_large"
+const val CONTEXT_TOO_LONG_CODE = "context_too_long"
+
+private val imageLimitMarkers = listOf(
+    "request too large",
+    "request_too_large",
+    "could not be processed and was removed",
+    "many-image requests",
+)
+
+private val contextTooLongPhraseRe = Regex(
+    """(?:prompt|input|request|message) is too long|context_length_exceeded|maximum (?:context|prompt) length|context.{0,20}(?:length|window).{0,40}(?:exceed|too)|(?:prompt|input|request|message).{0,20}exceeds?.{0,40}context.{0,20}(?:length|window)""",
+)
+
+private val contextLengthExceedsMaxRe = Regex(
+    """(?:prompt|input|request|message)[^a-z0-9\n]{0,30}?length[^0-9\n]{0,20}?\d[\d,]*[^a-z\n]{0,30}?exceeds?[^a-z\n]{0,30}?max(?:imum)?[^a-z\n]{0,12}?(?:length|tokens?)[^0-9\n]{0,12}?\d[\d,]*""",
+)
+
+private val outputTokenLimitRe = Regex(
+    """max_tokens|max-completion-tokens|maximum output|max output|output token|output length|completion token""",
+)
+
+private val outputBudgetParamRe = Regex(
+    """(?:max[-_]?completion[-_]?tokens?|max[-_]?tokens?)[^.\n]{0,160}?(?:too\s+(?:large|big|high|long)|invalid|illegal|not\s+valid|out\s+of\s+range|must\s+be\s+(?:<=?|at\s+most|no\s+more\s+than)|exceeds?\s+(?:the\s+)?(?:maximum|max|allowed|permitted|limit|ceiling|supported)|greater\s+than\s+(?:the\s+)?(?:maximum|max|allowed|permitted|limit|ceiling|supported)|above\s+(?:the\s+)?(?:model'?s\s+)?(?:maximum|max|allowed|permitted|limit|ceiling|supported)|is\s+(?:too\s+)?(?:large|big|high|long|invalid|illegal))""",
+    RegexOption.IGNORE_CASE,
+)
+
+private val outputCompletionSplitRe = Regex(
+    """\(\s*\d[\d,]*\s+in\s+the\s+(?:messages?|input)[^()]{0,80}?\d[\d,]*\s+in\s+the\s+completion\s*\)""",
+    RegexOption.IGNORE_CASE,
+)
+
+private val contextMaxLengthCeilingRe = Regex(
+    """maximum\s+context\s+length\s+(?:is|of)\s+([0-9][0-9,]*)\s+tokens?""",
+    RegexOption.IGNORE_CASE,
+)
+
+private val outputCompletionSplitCountsRe = Regex(
+    """\(\s*([0-9][0-9,]*)\s+in\s+the\s+(?:messages?|input)[^()]{0,80}?([0-9][0-9,]*)\s+in\s+the\s+completion\s*\)""",
+    RegexOption.IGNORE_CASE,
+)
+
+private val bareContextTooLongLineRe = Regex(
+    """^prompt is too long(?:\s*·\s*automatic compaction failed(?:(?::\s*| - |\s*\()\S[^\r\n]*)?)?\.?$""",
+    RegexOption.IGNORE_CASE,
+)
+
+private fun parseNonNegativeCount(raw: String): Long? =
+    raw.replace(",", "").toLongOrNull()?.takeIf { it >= 0L }
+
+private fun splitInputExceedsCeiling(text: String): Boolean {
+    val ceiling = contextMaxLengthCeilingRe.find(text) ?: return false
+    val split = outputCompletionSplitCountsRe.find(text) ?: return false
+    val max = parseNonNegativeCount(ceiling.groupValues[1]) ?: return false
+    val messages = parseNonNegativeCount(split.groupValues[1]) ?: return false
+    return messages > max
+}
+
+/** Whether the failed turn's text describes an image-limit failure (#13045). */
+fun imageLimitError(text: String?): Boolean {
+    val lower = text.orEmpty().lowercase()
+    return imageLimitMarkers.any { it in lower }
+}
+
+/** Whether the refusal targets the output budget rather than an input context overflow (parity with web & server). */
+fun outputBudgetRejection(text: String?): Boolean {
+    val lower = text.orEmpty().lowercase()
+    if (outputBudgetParamRe.containsMatchIn(lower)) return true
+    if (!outputCompletionSplitRe.containsMatchIn(lower)) return false
+    return !splitInputExceedsCeiling(lower)
+}
+
+/** Whether [text] is Claude Code's canonical bare "Prompt is too long" whole-line marker (#24951). */
+fun isBareContextTooLongLine(text: String?): Boolean =
+    bareContextTooLongLineRe.matches(text.orEmpty().trim())
+
+/** Whether the failed turn's text or wire code describes a context-too-long failure (#24951). */
+fun contextTooLongError(text: String?): Boolean {
+    val lower = text.orEmpty().lowercase().trim()
+    if (lower.isEmpty()) return false
+    if (CONTEXT_TOO_LONG_CODE in lower) return true
+    if (outputBudgetRejection(lower)) return false
+    if (contextTooLongPhraseRe.containsMatchIn(lower)) return true
+    return contextLengthExceedsMaxRe.containsMatchIn(lower) && !outputTokenLimitRe.containsMatchIn(lower)
+}
+
+/** The compact-and-resend error kind named by the line's parsed code or session's `turn_error_code`, if either names one. */
+fun compactResendKind(lineCode: String?, sessionCode: String?): String? = when {
+    lineCode == CONTEXT_TOO_LONG_CODE || sessionCode == CONTEXT_TOO_LONG_CODE -> CONTEXT_TOO_LONG_CODE
+    lineCode == IMAGE_LIMIT_CODE || sessionCode == IMAGE_LIMIT_CODE -> IMAGE_LIMIT_CODE
+    else -> null
+}
+
+/** Whether the line's parsed code or session's `turn_error_code` is an image-limit failure (#13045). */
+fun isImageLimitError(lineCode: String?, sessionCode: String?): Boolean =
+    lineCode == IMAGE_LIMIT_CODE || sessionCode == IMAGE_LIMIT_CODE
+
+/** Whether the line's parsed code or session's `turn_error_code` is recovered by "Compact and send again". */
+fun isCompactResendError(lineCode: String?, sessionCode: String?): Boolean =
+    compactResendKind(lineCode, sessionCode) != null
+
 /**
  * A model API error in a chat (iOS `APIErrorInfo`), read from the text Claude Code writes when it gives up
  * ("API Error: 502 …", an answer) or from the hub's notice for a retry (its Chinese "API error: Overloaded (retrying)"): why, in
@@ -22,6 +124,8 @@ data class ApiErrorInfo(
     val raw: String,
     /** An older hub has no `turn_error_code`; the same raw 400 recognition as the web keeps its tool-search remedy. */
     val toolSearchUnsupported: Boolean = false,
+    /** Structured failure code derived from the raw error text (e.g. `images_too_large`, `context_too_long`). */
+    val code: String? = null,
 ) {
     /** Two errors are "the same" for folding when these match. */
     val signature: String get() = "${status ?: 0}|${reason.key}"
@@ -49,6 +153,8 @@ data class ApiErrorInfo(
             val body = when {
                 trimmed.startsWith("API Error:") -> trimmed.removePrefix("API Error:")
                 trimmed.startsWith("API 错误：") -> trimmed.removePrefix("API 错误：") // i18n-ignore: the hub's retry notice it reads
+                trimmed.startsWith("Request too large") -> trimmed
+                isBareContextTooLongLine(trimmed) -> trimmed
                 unrecoverable(trimmed) && trimmed.lowercase().startsWith("this conversation was compacted natively by ") -> trimmed
                 // Claude Code leads with a sentence for some: "Failed to authenticate. API Error: 401 …".
                 else -> lead.find(trimmed)?.let { trimmed.substring(it.range.last + 1) } ?: return null
@@ -58,14 +164,22 @@ data class ApiErrorInfo(
             val (reason, transient) = explain(lower, status)
             val toolSearchUnsupported = (badRequestPattern.containsMatchIn(lower) || "not representable" in lower) &&
                 toolSearchMarkers.any { it in lower }
+            val code = when {
+                toolSearchUnsupported -> "tool_search_unsupported"
+                imageLimitError(lower) -> IMAGE_LIMIT_CODE
+                contextTooLongError(lower) -> CONTEXT_TOO_LONG_CODE
+                else -> null
+            }
             return ApiErrorInfo(status, reason, transient,
                 requestPattern.find(body)?.groupValues?.get(1), sessionPattern.find(body)?.groupValues?.get(1), trimmed,
-                toolSearchUnsupported)
+                toolSearchUnsupported, code)
         }
 
         /** What went wrong, as a person would say it, and whether it is likely to pass (the iOS wording). */
         private fun explain(s: String, status: Int?): Pair<CoreText, Boolean?> = when {
             unrecoverable(s) -> CoreText.of(Key.ApiConversationInvalid) to false
+            imageLimitError(s) -> CoreText.of(Key.ApiImagesTooLarge) to false
+            contextTooLongError(s) -> CoreText.of(Key.ApiContextTooLong) to false
             "no available gpu" in s -> CoreText.of(Key.ApiNoGpu) to true
             "overloaded" in s || status == 529 -> CoreText.of(Key.ApiOverloaded) to true
             status == 401 || status == 403 || "authentication" in s || "/login" in s || "login expire" in s ->
@@ -82,10 +196,13 @@ data class ApiErrorInfo(
 
 private val retryWords = setOf("继续", "重试", "再试一次", "continue", "retry", "go on") // i18n-ignore: what a user types to retry
 
+/** Whether [text] is a bare retry prompt ("Continue", "Retry", etc.) that folds between identical errors. */
+fun isRetryText(text: String?): Boolean = text.orEmpty().trim().lowercase() in retryWords
+
 /** A bare "continue" between two of the same error: the user retrying, folded into the error's count. */
 internal fun isRetry(line: ChatLine): Boolean {
     val row = (line as? ChatLine.Row)?.row ?: return false
-    return row.type == "user" && row.item?.text.orEmpty().trim().lowercase() in retryWords
+    return row.type == "user" && isRetryText(row.item?.text)
 }
 
 /**

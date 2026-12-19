@@ -27,6 +27,7 @@ import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.domain.lines.isLiveStatus
+import persona.core.domain.waitsAsCodex
 
 internal data class StartingNote(val text: String, val failed: Boolean, val coded: Boolean = false)
 
@@ -134,7 +135,7 @@ internal fun chatAgentName(session: Session?): String = session?.agentLabel?.tak
 
 /** An Agent chat's empty composer names its agent (iOS `Composer` placeholder): "Message Claude", "Message Codex". */
 internal fun agentPlaceholder(res: Resources, session: Session?): String =
-    if (session?.awaitingFirstMessage == true) res.getString(R.string.chat_codex_first_message)
+    if (session?.waitsAsCodex == true) res.getString(R.string.chat_codex_first_message)
     else res.getString(R.string.chat_placeholder_agent, chatAgentName(session))
 
 /** A message on its way to the agent: sending, or sent and not in the transcript yet (iOS `ChatAwaitingTurn.onItsWay`). */

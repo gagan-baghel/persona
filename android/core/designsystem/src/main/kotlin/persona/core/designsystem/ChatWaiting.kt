@@ -71,26 +71,38 @@ fun DayLine(date: LocalDate, modifier: Modifier = Modifier) {
 /**
  * A line saying what the agent is about to do before anything of it shows (iOS `TypingIndicator`): "Claude is getting
  * ready…" under your message while its turn has not begun. Three dots pulse one after another, then the words; still when
- * motion is reduced.
+ * motion is reduced. A loading indicator or capsule chosen in Settings › Appearance (#32656) draws it as [TurnLoadingLine].
  */
 @Composable
 fun TypingLine(text: String, modifier: Modifier = Modifier) {
+    val loading = currentTurnLoadingStyle()
+    if (!loading.isDefault) {
+        TurnLoadingLine(text, loading, modifier, working = false)
+        return
+    }
+    val palette = PersonaTheme.palette
+    Row(modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
+        TypingDots()
+        Text(text, style = PersonaTheme.type.callout, color = palette.ink2)
+    }
+}
+
+/** [TypingLine]'s three dots, pulsing one after another (still when motion is reduced); a picture for screen readers. */
+@Composable
+internal fun TypingDots() {
     val palette = PersonaTheme.palette
     val dot = if (PersonaTheme.style == AppStyle.Brief) palette.ink else palette.accent
     val phase: State<Float> = if (PersonaTheme.reduceMotion) remember { mutableFloatStateOf(0f) }
         else rememberInfiniteTransition(label = "typing").animateFloat(0f, (2 * PI).toFloat(),
             infiniteRepeatable(tween(TypingWaveMillis, easing = LinearEasing)), label = "typing-wave")
-    Row(modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
-        Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-            repeat(3) { i ->
-                // Read in the layer, so the wave redraws the dots and recomposes nothing.
-                Box(Modifier.size(Tokens.Size.dotS)
-                    .graphicsLayer { alpha = 0.35f + 0.65f * max(0f, sin(phase.value + i * TypingDotLag)) }
-                    .clip(CircleShape).background(dot))
-            }
+    Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+        repeat(3) { i ->
+            // Read in the layer, so the wave redraws the dots and recomposes nothing.
+            Box(Modifier.size(Tokens.Size.dotS)
+                .graphicsLayer { alpha = 0.35f + 0.65f * max(0f, sin(phase.value + i * TypingDotLag)) }
+                .clip(CircleShape).background(dot))
         }
-        Text(text, style = PersonaTheme.type.callout, color = palette.ink2)
     }
 }
 

@@ -20,6 +20,7 @@ vi.mock("../../lib/api", async (orig) => ({
   ...(await orig<typeof import("../../lib/api")>()),
   api: (path: string) => {
     calls.push(path);
+    if (path === "/managers" && currentRoster()) return Promise.resolve(currentRoster());
     if (path === "/mail/accounts") return Promise.resolve({ accounts: mailAccounts });
     if (path.startsWith("/inbox/done/days") && doneDays) return Promise.resolve({ days: doneDays });
     return path.startsWith("/inbox") && fail ? Promise.reject(new TypeError("Failed to fetch")) : Promise.resolve({ items: inboxItems });
@@ -35,8 +36,11 @@ vi.mock("../../lib/store", async (orig) => {
 });
 
 import { InboxList } from "./InboxList";
-import { resetInboxForTests } from "../../lib/inbox";
+import { itemKey, needFullInbox, resetInboxForTests, type InboxItem } from "../../lib/inbox";
+import { chooseManager } from "../../lib/manager-choice";
+import { currentRoster, setRoster } from "../../lib/managers";
 import { resetMailForTests } from "../../lib/mail";
+import { publishInboxWorkRoster } from "../../test/inbox-work-fixture";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -63,6 +67,41 @@ afterEach(() => {
 });
 
 registerTestMailbox();
+
+it("applies the assistant's module gate to row actions, row menus and the selection bar", async () => {
+  fail = false;
+  const work: InboxItem = { id: "example:work", manager: "work", source: "example", kind: "dm", account: "example",
+    account_name: "Example", title: "Work reminder", preview: "", count: 1, tier: "action" };
+  const home = { ...work, id: "example:home", manager: "assistant", title: "Home reminder" };
+  inboxItems = [work, home];
+  publishInboxWorkRoster();
+  const todoButton = (element: ParentNode) => [...element.querySelectorAll("button")].some((b) =>
+    b.textContent?.trim() === "加入待办" || b.getAttribute("aria-label") === "加入待办");
+
+  try {
+    for (const [item, offered] of [[work, false], [home, true]] as const) {
+      act(() => {
+        chooseManager(item.manager === "assistant" ? null : item.manager!);
+        root.render(<InboxList key={item.id} />);
+      });
+      await flush();
+      const row = host.querySelector(`[data-item="${item.id}"]`)!;
+      expect(row.querySelector("[data-row-action=todo]") !== null).toBe(offered);
+      act(() => row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+      const menu = document.querySelector('[role="menu"]')!;
+      expect(menu.textContent).toContain("已处理");
+      expect(menu.textContent?.includes("加入待办")).toBe(offered);
+      act(() => root.render(<InboxList key={`pick:${item.id}`} picked={new Set([itemKey(item)])} />));
+      const bar = host.querySelector("[data-pick-bar]")!;
+      expect(todoButton(bar)).toBe(offered);
+    }
+  } finally {
+    act(() => {
+      chooseManager(null);
+      setRoster(null);
+    });
+  }
+});
 
 describe("收件箱：列表不会横向滚动", () => {
   // overflow-y alone made the list scroll sideways whenever something inside was wider than the 380px column, cutting
@@ -106,7 +145,7 @@ describe("收件箱：首次加载失败", () => {
     await flush();
     const failed = host.querySelector("[data-inbox-failed]");
     expect(failed?.textContent).toContain("无法加载收件箱");
-    expect(failed?.textContent).toContain("无法连接 hub");
+    expect(failed?.textContent).toContain("无法连接 Persona 服务器");
     expect(host.textContent).not.toContain("已全部处理完毕");
     expect(host.querySelector("p.text-red")).toBeNull(); // the reason is in the empty state, not a red line over it
 
@@ -142,7 +181,7 @@ describe("收件箱：首次加载失败", () => {
     try {
       act(() => root.render(<InboxList />));
       await flush();
-      expect(host.querySelector("p.text-red")?.textContent).toContain("无法连接 hub");
+      expect(host.querySelector("p.text-red")?.textContent).toContain("无法连接 Persona 服务器");
       expect(host.querySelector("[data-inbox-failed]")).toBeNull();
       expect(host.textContent).toContain("改登录页");
       expect(host.textContent).not.toContain("已全部处理完毕");
@@ -176,6 +215,47 @@ describe("收件箱：首屏一次画好", () => {
       fakeStore.waiting = false;
       fakeStore.storeLoaded = true;
     }
+  });
+
+  it("lets the reader open an item before sessions arrive without enabling cleanup or reporting totals", async () => {
+    fail = false;
+    inboxItems = [
+      { id: "early", source: "lark", kind: "dm", account: "feishu", account_name: "Lark", title: "Check the plan", preview: "", count: 1, updated_at: new Date().toISOString(), tier: "action", version: "v1" },
+    ];
+    fakeStore.storeLoaded = false;
+    try {
+      act(() => root.render(<InboxList />));
+      await flush();
+      expect(host.querySelector('[data-item="early"] > a')).not.toBeNull();
+      expect(host.querySelector<HTMLButtonElement>("[data-clean-all]")!.disabled).toBe(true);
+      expect(host.querySelector("[data-section]")).toBeNull();
+      fakeStore.storeLoaded = true;
+      act(() => root.render(<InboxList />));
+      await flush();
+      expect(host.querySelectorAll('[data-item="early"]')).toHaveLength(1);
+      expect(host.querySelector<HTMLButtonElement>("[data-clean-all]")!.disabled).toBe(false);
+    } finally {
+      fakeStore.storeLoaded = true;
+    }
+  });
+
+  it("hides an existing selection if a full-list upgrade fails, until the retry completes", async () => {
+    fail = false;
+    inboxItems = [
+      { id: "early", source: "lark", kind: "dm", account: "feishu", account_name: "Lark", title: "Check the plan", preview: "", count: 1, tier: "action" },
+    ];
+    act(() => root.render(<InboxList picked={new Set(["early"])} />));
+    await flush();
+    expect(host.querySelector("[data-pick-bar]")).not.toBeNull();
+    fail = true;
+    await act(async () => needFullInbox());
+    await flush();
+    expect(host.querySelector("[data-pick-bar], [data-picked]")).toBeNull();
+    expect(host.querySelector<HTMLButtonElement>("[data-clean-all]")!.disabled).toBe(true);
+    fail = false;
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-inbox-read-failed] button")!.click());
+    await flush();
+    expect(host.querySelector("[data-pick-bar]")).not.toBeNull();
   });
 
   it("renders sticky group headers with bg-page/95 rather than translucent bg-canvas/95 under Frosted Glass", async () => {

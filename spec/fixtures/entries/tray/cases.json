@@ -1,0 +1,1088 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "steps_fold_under_their_parent",
+      "description": "A working step and its queued sub-step fold under their parent: one group, one count. A hand-opened Agent is a group of its own. A personal to-do nobody started is listed and not counted.",
+      "source": [
+        "web/src/lib/assistant-entries.ts assistantEntries",
+        "web/src/lib/parked-task-roots.ts trayTaskRoots",
+        "issue #25122",
+        "issue #25810"
+      ],
+      "derived": true,
+      "input": {
+        "conversation": "main-chat",
+        "main": "main-chat",
+        "now": "2026-12-03T09:00:00Z",
+        "todos": [
+          {
+            "id": "t-trip",
+            "title": "Plan the trip",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "item_type": "personal",
+            "agents": []
+          },
+          {
+            "id": "t-hotel",
+            "title": "Book the hotel",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-trip",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-hotel",
+                "linked_at": "2026-12-03T08:00:00Z"
+              }
+            ]
+          },
+          {
+            "id": "t-dinner",
+            "title": "Reserve dinner",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-hotel",
+            "after": [
+              "t-hotel"
+            ],
+            "agents": []
+          },
+          {
+            "id": "t-plants",
+            "title": "Water the plants",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "item_type": "personal",
+            "agents": []
+          }
+        ],
+        "sessions": [
+          {
+            "machine_id": "mac",
+            "session_id": "w-hotel",
+            "title": "w-hotel",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "state_since": "2026-12-03T08:00:00Z"
+          },
+          {
+            "machine_id": "mac",
+            "session_id": "m-free",
+            "title": "m-free",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "state_since": "2026-12-03T08:00:00Z"
+          }
+        ],
+        "interactions": [],
+        "plans": {},
+        "feed": []
+      },
+      "expected": {
+        "tray": {
+          "running": {
+            "n": 2,
+            "rows": [
+              {
+                "key": "task:t-hotel",
+                "root": "task:t-trip"
+              },
+              {
+                "key": "task:t-trip"
+              },
+              {
+                "key": "task:t-dinner",
+                "root": "task:t-trip"
+              },
+              {
+                "key": "task:t-plants",
+                "uncounted": true
+              },
+              {
+                "key": "agent:mac/m-free"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "working_steps_without_a_visible_parent_are_their_own_groups",
+      "description": "A working step whose parent is missing, closed, parked or waiting for the owner's decision has no parent row in In progress, so each is its own group.",
+      "source": [
+        "web/src/lib/assistant-entries.ts assistantEntries",
+        "web/src/lib/parked-task-roots.ts trayTaskRoots",
+        "issue #25122",
+        "issue #25810"
+      ],
+      "derived": true,
+      "input": {
+        "conversation": "main-chat",
+        "main": "main-chat",
+        "now": "2026-12-03T09:00:00Z",
+        "todos": [
+          {
+            "id": "t-closed",
+            "title": "Closed parent",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "done_at": "2026-12-03T08:00:00Z",
+            "agents": []
+          },
+          {
+            "id": "t-held",
+            "title": "Held parent",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "supervision": {
+              "state": "parked",
+              "supervisor": "main-chat",
+              "parked": {
+                "reason": "Vendor reply",
+                "waiting_on": "someone_else",
+                "until": "2026-12-03T09:00:00Z",
+                "count": 1
+              }
+            },
+            "agents": []
+          },
+          {
+            "id": "t-decide",
+            "title": "Parent waiting for a decision",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "ask": {
+              "verdict": "Pick a time",
+              "outcome": "decide",
+              "asked_at": "2026-12-03T08:00:00Z"
+            },
+            "agents": []
+          },
+          {
+            "id": "t-orphan",
+            "title": "Step of a missing task",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-missing",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-orphan",
+                "linked_at": "2026-12-03T08:00:00Z"
+              }
+            ]
+          },
+          {
+            "id": "t-after-closed",
+            "title": "Step of a closed task",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-closed",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-after-closed",
+                "linked_at": "2026-12-03T08:00:00Z"
+              }
+            ]
+          },
+          {
+            "id": "t-under-held",
+            "title": "Step of a held task",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-held",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-under-held",
+                "linked_at": "2026-12-03T08:00:00Z"
+              }
+            ]
+          },
+          {
+            "id": "t-under-decide",
+            "title": "Step of a task waiting for a decision",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-decide",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-under-decide",
+                "linked_at": "2026-12-03T08:00:00Z"
+              }
+            ]
+          }
+        ],
+        "sessions": [
+          {
+            "machine_id": "mac",
+            "session_id": "w-orphan",
+            "title": "w-orphan",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "state_since": "2026-12-03T08:00:00Z"
+          },
+          {
+            "machine_id": "mac",
+            "session_id": "w-after-closed",
+            "title": "w-after-closed",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "state_since": "2026-12-03T08:00:00Z"
+          },
+          {
+            "machine_id": "mac",
+            "session_id": "w-under-held",
+            "title": "w-under-held",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "state_since": "2026-12-03T08:00:00Z"
+          },
+          {
+            "machine_id": "mac",
+            "session_id": "w-under-decide",
+            "title": "w-under-decide",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "state_since": "2026-12-03T08:00:00Z"
+          }
+        ],
+        "interactions": [],
+        "plans": {},
+        "feed": []
+      },
+      "expected": {
+        "tray": {
+          "running": {
+            "n": 4,
+            "rows": [
+              {
+                "key": "task:t-after-closed"
+              },
+              {
+                "key": "task:t-orphan"
+              },
+              {
+                "key": "task:t-under-decide"
+              },
+              {
+                "key": "task:t-under-held"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-held"
+              }
+            ]
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-closed",
+                "fresh": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "steps_fold_through_a_closed_step_to_the_root",
+      "description": "Working steps under a closed step fold through it to the open task above: one group.",
+      "source": [
+        "web/src/lib/assistant-entries.ts assistantEntries",
+        "web/src/lib/parked-task-roots.ts trayTaskRoots",
+        "issue #25122",
+        "issue #25810"
+      ],
+      "derived": true,
+      "input": {
+        "conversation": "main-chat",
+        "main": "main-chat",
+        "now": "2026-12-03T09:00:00Z",
+        "todos": [
+          {
+            "id": "t-move",
+            "title": "Move flats",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "item_type": "personal",
+            "agents": []
+          },
+          {
+            "id": "t-pack",
+            "title": "Pack",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-move",
+            "done_at": "2026-12-03T08:00:00Z",
+            "agents": []
+          },
+          {
+            "id": "t-boxes",
+            "title": "Buy boxes",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-pack",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-boxes",
+                "linked_at": "2026-12-03T08:00:00Z"
+              }
+            ]
+          },
+          {
+            "id": "t-van",
+            "title": "Book a van",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-pack",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-van",
+                "linked_at": "2026-12-03T08:00:00Z"
+              }
+            ]
+          }
+        ],
+        "sessions": [
+          {
+            "machine_id": "mac",
+            "session_id": "w-boxes",
+            "title": "w-boxes",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "state_since": "2026-12-03T08:00:00Z"
+          },
+          {
+            "machine_id": "mac",
+            "session_id": "w-van",
+            "title": "w-van",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "state_since": "2026-12-03T08:00:00Z"
+          }
+        ],
+        "interactions": [],
+        "plans": {},
+        "feed": []
+      },
+      "expected": {
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-boxes",
+                "root": "task:t-move"
+              },
+              {
+                "key": "task:t-van",
+                "root": "task:t-move"
+              },
+              {
+                "key": "task:t-move",
+                "uncounted": true
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-pack",
+                "fresh": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a_part_of_cycle_lists_each_member",
+      "description": "Two tasks that name each other as parent are each their own group; a step under one of them joins the first member it reaches.",
+      "source": [
+        "web/src/lib/assistant-entries.ts assistantEntries",
+        "web/src/lib/parked-task-roots.ts trayTaskRoots",
+        "issue #25122",
+        "issue #25810"
+      ],
+      "derived": true,
+      "input": {
+        "conversation": "main-chat",
+        "main": "main-chat",
+        "now": "2026-12-03T09:00:00Z",
+        "todos": [
+          {
+            "id": "t-a",
+            "title": "Draft the talk",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-b",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-a",
+                "linked_at": "2026-12-03T08:00:00Z"
+              }
+            ]
+          },
+          {
+            "id": "t-b",
+            "title": "Make the slides",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-a",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-b",
+                "linked_at": "2026-12-03T08:00:00Z"
+              }
+            ]
+          },
+          {
+            "id": "t-c",
+            "title": "Find a photo",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-a",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-c",
+                "linked_at": "2026-12-03T08:00:00Z"
+              }
+            ]
+          }
+        ],
+        "sessions": [
+          {
+            "machine_id": "mac",
+            "session_id": "w-a",
+            "title": "w-a",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "state_since": "2026-12-03T08:00:00Z"
+          },
+          {
+            "machine_id": "mac",
+            "session_id": "w-b",
+            "title": "w-b",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "state_since": "2026-12-03T08:00:00Z"
+          },
+          {
+            "machine_id": "mac",
+            "session_id": "w-c",
+            "title": "w-c",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "state_since": "2026-12-03T08:00:00Z"
+          }
+        ],
+        "interactions": [],
+        "plans": {},
+        "feed": []
+      },
+      "expected": {
+        "tray": {
+          "running": {
+            "n": 2,
+            "rows": [
+              {
+                "key": "task:t-a"
+              },
+              {
+                "key": "task:t-b"
+              },
+              {
+                "key": "task:t-c",
+                "root": "task:t-a"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "a_working_step_under_a_stale_parent",
+      "description": "A parent with no activity for 48 hours and a working step: the step's group is the parent's.",
+      "source": [
+        "web/src/lib/assistant-entries.ts assistantEntries",
+        "web/src/lib/parked-task-roots.ts trayTaskRoots",
+        "issue #25122",
+        "issue #25810"
+      ],
+      "derived": true,
+      "input": {
+        "conversation": "main-chat",
+        "main": "main-chat",
+        "now": "2026-12-03T09:00:00Z",
+        "todos": [
+          {
+            "id": "t-old",
+            "title": "Old exploration",
+            "origin": "main-chat",
+            "created_at": "2026-11-25T08:00:00Z",
+            "updated_at": "2026-11-25T08:00:00Z",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-old",
+                "linked_at": "2026-11-25T08:00:00Z"
+              }
+            ]
+          },
+          {
+            "id": "t-new",
+            "title": "New lead",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-old",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-new",
+                "linked_at": "2026-12-03T08:00:00Z"
+              }
+            ]
+          }
+        ],
+        "sessions": [
+          {
+            "machine_id": "mac",
+            "session_id": "w-old",
+            "title": "w-old",
+            "cwd": "/home/user/project",
+            "state": "idle",
+            "status": "idle",
+            "updated_at": "2026-11-25T08:00:00Z",
+            "state_since": "2026-11-25T08:00:00Z"
+          },
+          {
+            "machine_id": "mac",
+            "session_id": "w-new",
+            "title": "w-new",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "state_since": "2026-12-03T08:00:00Z"
+          }
+        ],
+        "interactions": [],
+        "plans": {},
+        "feed": []
+      },
+      "expected": {
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-new",
+                "root": "task:t-old"
+              }
+            ],
+            "shelved": [
+              {
+                "key": "task:t-old"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "idle_steps_wait_with_their_parked_parent",
+      "description": "Idle steps of a task that waits on something outside wait with it in Parked: one group there, nothing in In progress.",
+      "source": [
+        "web/src/lib/assistant-entries.ts assistantEntries",
+        "web/src/lib/parked-task-roots.ts trayTaskRoots",
+        "issue #25122",
+        "issue #25810"
+      ],
+      "derived": true,
+      "input": {
+        "conversation": "main-chat",
+        "main": "main-chat",
+        "now": "2026-12-03T09:00:00Z",
+        "todos": [
+          {
+            "id": "t-partner",
+            "title": "Ship the partner integration",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "wait": {
+              "kind": "external_event",
+              "waiting_on": "the partner's API keys",
+              "since": "2026-12-03T08:00:00Z"
+            },
+            "agents": []
+          },
+          {
+            "id": "t-client",
+            "title": "Wire the client",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-partner",
+            "agents": []
+          },
+          {
+            "id": "t-docs",
+            "title": "Write the docs",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-partner",
+            "after": [
+              "t-client"
+            ],
+            "agents": []
+          }
+        ],
+        "sessions": [],
+        "interactions": [],
+        "plans": {},
+        "feed": []
+      },
+      "expected": {
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-partner"
+              },
+              {
+                "key": "task:t-docs",
+                "root": "task:t-partner"
+              },
+              {
+                "key": "task:t-client",
+                "root": "task:t-partner"
+              }
+            ]
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "a_step_stays_in_progress_while_a_step_below_it_works",
+      "description": "Under a parked task, a step with a working sub-step stays In progress with it (one group); its idle sibling waits in Parked with the parent.",
+      "source": [
+        "web/src/lib/assistant-entries.ts assistantEntries",
+        "web/src/lib/parked-task-roots.ts trayTaskRoots",
+        "issue #25122",
+        "issue #25810"
+      ],
+      "derived": true,
+      "input": {
+        "conversation": "main-chat",
+        "main": "main-chat",
+        "now": "2026-12-03T09:00:00Z",
+        "todos": [
+          {
+            "id": "t-partner",
+            "title": "Ship the partner integration",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "wait": {
+              "kind": "external_event",
+              "waiting_on": "the partner's API keys",
+              "since": "2026-12-03T08:00:00Z"
+            },
+            "agents": []
+          },
+          {
+            "id": "t-client",
+            "title": "Wire the client",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-partner",
+            "agents": []
+          },
+          {
+            "id": "t-docs",
+            "title": "Write the docs",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-partner",
+            "after": [
+              "t-client"
+            ],
+            "agents": []
+          },
+          {
+            "id": "t-shots",
+            "title": "Screenshots for the docs",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-docs",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-shots",
+                "linked_at": "2026-12-03T08:00:00Z"
+              }
+            ]
+          }
+        ],
+        "sessions": [
+          {
+            "machine_id": "mac",
+            "session_id": "w-shots",
+            "title": "w-shots",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "state_since": "2026-12-03T08:00:00Z"
+          }
+        ],
+        "interactions": [],
+        "plans": {},
+        "feed": []
+      },
+      "expected": {
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-docs"
+              },
+              {
+                "key": "task:t-shots",
+                "root": "task:t-docs"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-partner"
+              },
+              {
+                "key": "task:t-client",
+                "root": "task:t-partner"
+              }
+            ]
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "another_conversation_groups_only_its_own_tasks",
+      "description": "In a conversation other than the main one, a task it handed out whose parent came from elsewhere is a top-level row; its own sub-step folds under it.",
+      "source": [
+        "web/src/lib/assistant-entries.ts assistantEntries",
+        "web/src/lib/parked-task-roots.ts trayTaskRoots",
+        "issue #25122",
+        "issue #25810"
+      ],
+      "derived": true,
+      "input": {
+        "conversation": "budget-chat",
+        "main": "main-chat",
+        "now": "2026-12-03T09:00:00Z",
+        "todos": [
+          {
+            "id": "t-plan",
+            "title": "Plan the quarter",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "agents": []
+          },
+          {
+            "id": "t-budget",
+            "title": "Draft the budget",
+            "origin": "budget-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-plan",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-budget",
+                "linked_at": "2026-12-03T08:00:00Z"
+              }
+            ]
+          },
+          {
+            "id": "t-sheet",
+            "title": "Fill in the sheet",
+            "origin": "budget-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "part_of": "t-budget",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-sheet",
+                "linked_at": "2026-12-03T08:00:00Z"
+              }
+            ]
+          }
+        ],
+        "sessions": [
+          {
+            "machine_id": "mac",
+            "session_id": "w-budget",
+            "title": "w-budget",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "state_since": "2026-12-03T08:00:00Z"
+          },
+          {
+            "machine_id": "mac",
+            "session_id": "w-sheet",
+            "title": "w-sheet",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "state_since": "2026-12-03T08:00:00Z"
+          }
+        ],
+        "interactions": [],
+        "plans": {},
+        "feed": []
+      },
+      "expected": {
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-budget"
+              },
+              {
+                "key": "task:t-sheet",
+                "root": "task:t-budget"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "a_group_with_nothing_started_does_not_count",
+      "description": "A personal to-do and its step, neither started: both listed, the group not counted.",
+      "source": [
+        "web/src/lib/assistant-entries.ts assistantEntries",
+        "web/src/lib/parked-task-roots.ts trayTaskRoots",
+        "issue #25122",
+        "issue #25810"
+      ],
+      "derived": true,
+      "input": {
+        "conversation": "main-chat",
+        "main": "main-chat",
+        "now": "2026-12-03T09:00:00Z",
+        "todos": [
+          {
+            "id": "t-garden",
+            "title": "Tidy the garden",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "item_type": "personal",
+            "agents": []
+          },
+          {
+            "id": "t-seeds",
+            "title": "Buy seeds",
+            "origin": "main-chat",
+            "created_at": "2026-12-03T08:00:00Z",
+            "updated_at": "2026-12-03T08:00:00Z",
+            "item_type": "personal",
+            "part_of": "t-garden",
+            "agents": []
+          }
+        ],
+        "sessions": [],
+        "interactions": [],
+        "plans": {},
+        "feed": []
+      },
+      "expected": {
+        "tray": {
+          "running": {
+            "n": 0,
+            "rows": [
+              {
+                "key": "task:t-garden",
+                "uncounted": true
+              },
+              {
+                "key": "task:t-seeds",
+                "root": "task:t-garden",
+                "uncounted": true
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
+      }
+    }
+  ]
+}

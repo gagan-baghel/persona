@@ -19,7 +19,7 @@
   "load_failed": "アーカイブ済みセッションを読み込めませんでした",
   "retry": "再試行",
   "unsupported_title": "アーカイブは使えません",
-  "unsupported_body": "セッションをアーカイブするには、ハブとアシスタントを更新してください。",
+  "unsupported_body": "セッションをアーカイブするには、Persona サーバーとアシスタントを更新してください。",
   "client_web": "Web",
   "client_ios": "iOSアプリ",
   "client_macos": "Macアプリ",

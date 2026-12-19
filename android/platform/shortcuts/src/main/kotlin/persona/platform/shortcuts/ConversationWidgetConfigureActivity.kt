@@ -82,13 +82,14 @@ internal data class ConversationWidgetOption(
     }
 }
 
-/** Grouped conversation picker sections: Main chat (pinned) -> Standing directions -> Other conversations. */
+/** Grouped conversation picker sections: Main chat -> Directions -> Pinned -> Other conversations. */
 internal data class ConversationWidgetPickerSections(
     val main: ConversationWidgetOption?,
     val leaders: List<ConversationWidgetOption>,
+    val pinned: List<ConversationWidgetOption> = emptyList(),
     val others: List<ConversationWidgetOption>,
 ) {
-    val isEmpty: Boolean get() = main == null && leaders.isEmpty() && others.isEmpty()
+    val isEmpty: Boolean get() = main == null && leaders.isEmpty() && pinned.isEmpty() && others.isEmpty()
 }
 
 /** Pure projection & search filter for [ConversationWidgetConfigureActivity]. */
@@ -170,13 +171,43 @@ internal object ConversationWidgetPickerModel {
             )
         }
 
+        val backgroundId = assistant.backgroundSupervisor?.takeIf(String::isNotBlank)
+        val eligibleAssistant = assistant.conversations
+            .distinctBy { it.key }
+            .filter { conv ->
+                !conv.deleted && !conv.archived && !conv.isSpace &&
+                    conv.key !in seenKeys && conv.sessionId != backgroundId
+            }
+            .map { liveByKey[it.key] ?: it }
+            .filter { !it.deleted && !it.archived && !it.isSpace }
+        val pinnedOptions = mutableListOf<ConversationWidgetOption>()
+        val seenPinIds = HashSet<String>()
+        for (rawPin in assistant.conversationPins) {
+            val pin = rawPin.normalized() ?: continue
+            if (pin.conversationId == backgroundId || !seenPinIds.add(pin.conversationId)) continue
+            val matched = eligibleAssistant.firstOrNull {
+                it.sessionId == pin.conversationId && pin.machineId.isNotEmpty() && it.machineId == pin.machineId
+            } ?: eligibleAssistant.firstOrNull { it.sessionId == pin.conversationId } ?: continue
+            if (!seenKeys.add(matched.key)) continue
+            val title = matched.displayTitle.takeIf(String::isNotBlank) ?: directionFallbackTitle
+            val subtitle = MainChatText.sanitize(matched.lastText, maxChars = SUBTITLE_MAX_CHARS)
+                .takeIf(String::isNotBlank)
+            pinnedOptions += ConversationWidgetOption(
+                kind = ConversationWidgetKind.Assistant,
+                sessionKey = matched.key,
+                title = title,
+                subtitle = subtitle,
+                selected = !currentIsMain && currentBinding?.sessionKey == matched.key,
+            )
+        }
+
         val otherCandidates = LinkedHashMap<SessionKey, Session>()
         for (conv in assistant.conversations) {
-            if (conv.archived || conv.isSpace || conv.key in seenKeys) continue
+            if (conv.deleted || conv.archived || conv.isSpace || conv.key in seenKeys) continue
             otherCandidates[conv.key] = liveByKey[conv.key] ?: conv
         }
         for (session in sessions) {
-            if (session.archived || session.isSpace || session.key in seenKeys) continue
+            if (session.deleted || session.archived || session.isSpace || session.key in seenKeys) continue
             if (session.sessionId.contains("@")) continue
             if (session.key !in otherCandidates) {
                 otherCandidates[session.key] = session
@@ -206,12 +237,14 @@ internal object ConversationWidgetPickerModel {
             return ConversationWidgetPickerSections(
                 main = mainOption,
                 leaders = leaderOptions,
+                pinned = pinnedOptions,
                 others = otherOptions,
             )
         }
         return ConversationWidgetPickerSections(
             main = mainOption.takeIf { matches(it, trimmedQuery) },
             leaders = leaderOptions.filter { matches(it, trimmedQuery) },
+            pinned = pinnedOptions.filter { matches(it, trimmedQuery) },
             others = otherOptions.filter { matches(it, trimmedQuery) },
         )
     }
@@ -451,6 +484,18 @@ internal fun ConversationWidgetConfigureScreen(
                     items(
                         items = sections.leaders,
                         key = { "leader_${it.sessionKey?.machineId}_${it.sessionKey?.sessionId}" },
+                    ) { option ->
+                        PickerOptionRow(option = option, onClick = { onSelect(option) })
+                    }
+                }
+                if (sections.pinned.isNotEmpty()) {
+                    item(key = "section_pinned") {
+                        Spacer(Modifier.height(Tokens.Space.Standard.xs))
+                        JSectionHeader(title = stringResource(R.string.shortcuts_widget_configure_section_pinned))
+                    }
+                    items(
+                        items = sections.pinned,
+                        key = { "pinned_${it.sessionKey?.machineId}_${it.sessionKey?.sessionId}" },
                     ) { option ->
                         PickerOptionRow(option = option, onClick = { onSelect(option) })
                     }

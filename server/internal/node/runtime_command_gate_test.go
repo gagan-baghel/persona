@@ -18,6 +18,116 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+func TestAgyAssistantCommandGateUsesModeAtPermissionRequest(t *testing.T) {
+	n, hub := runtimeNode(t)
+	assistantHub(hub)
+	cwd := prepareRuntimeAssistantEnvironment(t, n, false)
+	const sid = "agy-11111111-2222-4333-8444-555555555555"
+	hello := agyCompanionHello()
+	hello["caps"].(map[string]any)["assistant_environment"] = true
+	host := dialRuntime(t, n, hello)
+	host.mu.Lock()
+	host.answer = func(method string, raw json.RawMessage) (any, error) {
+		switch method {
+		case "session.start":
+			return map[string]any{"session": proto.Session{
+				SessionID: sid, Cwd: cwd, Status: proto.StatusIdle, PermissionMode: "acceptEdits",
+			}}, nil
+		case "session.modes":
+			var p runtimeCallParams
+			if err := json.Unmarshal(raw, &p); err != nil {
+				return nil, err
+			}
+			return map[string]string{"permission_mode": p.PermissionMode}, nil
+		}
+		return map[string]bool{"ok": true}, nil
+	}
+	host.mu.Unlock()
+	if _, err := nodeCall(t, n, "assistant.send", map[string]any{
+		"launcher": agyAgent, "cwd": cwd, "text": "first turn", "permission_mode": "acceptEdits",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	publishMode := func(mode string) {
+		t.Helper()
+		if err := host.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{
+			{SessionID: sid, Cwd: cwd, Status: proto.StatusIdle, PermissionMode: mode},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "runtime row mode "+mode, func() bool {
+			row, _, ok := n.runtimes.rowOf(sid)
+			return ok && row.PermissionMode == mode
+		})
+	}
+	setMode := func(mode string) {
+		t.Helper()
+		if _, err := nodeCall(t, n, "session.modes", map[string]string{"session_id": sid, "permission_mode": mode}); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := n.modesOf(sid); got != mode {
+			t.Fatalf("node mode = %q, want %q", got, mode)
+		}
+	}
+	ask := func(t *testing.T, mode, command string, wantCards int) {
+		t.Helper()
+		hub.mu.Lock()
+		hub.asked = nil
+		hub.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		ix := map[string]any{
+			"kind": proto.IxPermission, "session_id": sid, "tool_name": "Bash", "tool_use_id": t.Name(),
+			"tool_input": map[string]string{"command": command},
+		}
+		if mode != "" {
+			ix["permission_mode"] = mode
+		}
+		var res proto.Resolution
+		if err := host.peer.Call(ctx, "interaction.create", map[string]any{"interaction": ix}, &res); err != nil {
+			t.Fatal(err)
+		}
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		if len(hub.asked) != wantCards {
+			t.Fatalf("got %d cards, want %d (resolution %+v)", len(hub.asked), wantCards, res)
+		}
+		if wantCards == 0 && (res.Allow == nil || !*res.Allow || res.Always) {
+			t.Fatalf("resolution = %+v, want allow once", res)
+		}
+	}
+	const screenshot = `chromium --headless --screenshot=/tmp/example.png file:///tmp/example.html`
+	publishMode("acceptEdits")
+	setMode(proto.ModeBypass)
+	t.Run("switch acknowledged before inventory refresh", func(t *testing.T) { ask(t, proto.ModeBypass, screenshot, 0) })
+	t.Run("older companion still needs matching inventory", func(t *testing.T) { ask(t, "", screenshot, 1) })
+	publishMode(proto.ModeBypass)
+	t.Run("node restart reloads the saved mode", func(t *testing.T) {
+		n.mu.Lock()
+		delete(n.modes, sid)
+		n.mu.Unlock()
+		ask(t, proto.ModeBypass, screenshot, 0)
+	})
+	// Full access means no approval cards (#25228).
+	t.Run("unresolved executable runs in Full access", func(t *testing.T) {
+		ask(t, proto.ModeBypass, `CHROME=$(find /opt -name chromium | head -n 1); "$CHROME" --headless --screenshot=/tmp/example.png`, 0)
+	})
+	t.Run("outbound owner send still confirms in Full access", func(t *testing.T) {
+		ask(t, proto.ModeBypass, `ex POST /conversations/example/messages '{"text":"hello"}'`, 1)
+	})
+	t.Run("request reports a stricter mode than stale inventory", func(t *testing.T) { ask(t, proto.ModePlan, screenshot, 1) })
+	setMode(proto.ModeDefault)
+	t.Run("stale request and inventory cannot override restrictive node mode", func(t *testing.T) {
+		ask(t, proto.ModeBypass, screenshot, 1)
+	})
+	setMode(proto.ModeBypass)
+	n.state.update(sid, func(st *sessionState) bool {
+		st.Guest = []string{"ask_user"}
+		return true
+	})
+	t.Run("guest never inherits bypass", func(t *testing.T) { ask(t, proto.ModeBypass, screenshot, 1) })
+}
+
 func TestRuntimeHelloAdvertisesAssistantCommandGate(t *testing.T) {
 	t.Run("local assistant_environment runtime gets assistant_command_gate", func(t *testing.T) {
 		n, _ := runtimeNode(t)
@@ -69,7 +179,7 @@ func TestRuntimeHelloAdvertisesAssistantCommandGate(t *testing.T) {
 		})
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
-		go n.runtimeHost.serveConn(ctx, serverConn, "remote-daemon")
+		go n.runtimeHost.serveConn(ctx, serverConn, "remote-daemon", "")
 
 		peer := rpc.New("t", clientConn)
 		go func() { _ = peer.Serve(ctx, clientConn) }()
@@ -104,11 +214,13 @@ func TestRuntimeAssistantBashRoutesThroughLarkGateAndGrantsProxy(t *testing.T) {
 	assistantHub(hub)
 	cwd := prepareRuntimeAssistantEnvironment(t, n, true)
 	n.mu.Lock()
-	n.larkCfg.Gates[0].Env["EXAMPLE_BASE"] = api.URL
-	n.larkCfg.Gates[0].Rules = []proto.LarkRule{
-		{Method: "GET", Path: "/**", Action: "allow"},
-		{Method: "DELETE", Path: "/forbidden", Action: "deny"},
-	}
+	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Env["EXAMPLE_BASE"] = api.URL })
+	n.editPolicy(func(c *proto.AssistantLark) {
+		c.Gates[0].Rules = []proto.LarkRule{
+			{Method: "GET", Path: "/**", Action: "allow"},
+			{Method: "DELETE", Path: "/forbidden", Action: "deny"},
+		}
+	})
 	n.mu.Unlock()
 
 	hello := assistantRuntimeHello()
@@ -218,8 +330,8 @@ func TestRuntimeAssistantBashRoutesThroughLarkGateAndGrantsProxy(t *testing.T) {
 		if card.Cwd != cwd {
 			t.Fatalf("card.Cwd = %q, want %q", card.Cwd, cwd)
 		}
-		if !slices.Contains(card.AlwaysKeys, "lark:POST /conversations/*/messages") {
-			t.Fatalf("card.AlwaysKeys = %v, want lark route key", card.AlwaysKeys)
+		if len(card.AlwaysKeys) != 0 || len(card.FamilyKeys) != 0 {
+			t.Fatalf("owner send card must offer no Always/Family key, got always=%v family=%v", card.AlwaysKeys, card.FamilyKeys)
 		}
 
 		// The one-use grant lets this exact request through once, then blocks replay.
@@ -272,7 +384,7 @@ func TestRuntimeAssistantBashRoutesThroughLarkGateAndGrantsProxy(t *testing.T) {
 		}
 	})
 
-	t.Run("bypassPermissions auto-allows non-gated commands but still gates outbound writes and fails closed on empty command", func(t *testing.T) {
+	t.Run("bypassPermissions auto-allows non-gated commands, confirms owner sends, and fails closed on empty command", func(t *testing.T) {
 		n.noteModes(sid, proto.ModeBypass, "")
 		t.Cleanup(func() { n.noteModes(sid, proto.ModeDefault, "") })
 
@@ -288,7 +400,8 @@ func TestRuntimeAssistantBashRoutesThroughLarkGateAndGrantsProxy(t *testing.T) {
 			t.Fatalf("bypass non-gated command raised card: %+v", asked)
 		}
 
-		// Outbound send still asks even in bypassPermissions and grants the proxy token on approval.
+		// An owner-identity outbound send is the #28424 red line: Full access still raises one confirmation card,
+		// and approving it mints the one-use proxy grant (#25228's non-send auto-approve does not cover sends).
 		resetAsked()
 		allow := true
 		hub.mu.Lock()
@@ -299,13 +412,13 @@ func TestRuntimeAssistantBashRoutesThroughLarkGateAndGrantsProxy(t *testing.T) {
 			t.Fatal(err)
 		}
 		if res.Allow == nil || !*res.Allow {
-			t.Fatalf("bypass send resolution = %+v, want allow=true", res)
+			t.Fatalf("approved bypass send resolution = %+v, want allow=true", res)
 		}
-		if asked := askedSnapshot(); len(asked) != 1 || asked[0].ToolName != "示例" || !asked[0].OutwardWrite {
-			t.Fatalf("bypass send cards = %+v, want 1 示例 OutwardWrite card", asked)
+		if asked := askedSnapshot(); len(asked) != 1 {
+			t.Fatalf("bypass owner send cards = %d, want exactly one confirmation", len(asked))
 		}
 		if code, _ := send(t, "POST", base+"/api/v1/conversations/c1/messages", `{"text":"bypass-confirmed"}`); code != http.StatusOK {
-			t.Fatalf("bypass-approved write = %d, want 200", code)
+			t.Fatalf("confirmed write = %d, want 200", code)
 		}
 
 		// Empty and truncated Bash commands fail closed to the phone instead of bypassing uninspected.
@@ -536,6 +649,7 @@ func TestRuntimeAssistantBashRoutesThroughLarkGateAndGrantsProxy(t *testing.T) {
 		hello2["caps"].(map[string]any)["assistant_environment"] = true
 		host2 := dialRuntime(t, n2, hello2)
 		sid2 := startedAssistant(t, n2, host2)
+		n2.noteModes(sid2, proto.ModeDefault, "") // the card is the point: Full access would let the write through (#25228)
 		_ = cwd2
 
 		askedCh := make(chan struct{})
@@ -794,17 +908,20 @@ func TestRuntimeAssistantLarkEditRewritesViaGateProxy(t *testing.T) {
 		hub.mu.Unlock()
 
 		n.mu.Lock()
-		n.larkCfg.Gates[0].Env["EXAMPLE_BASE"] = api.URL
-		n.larkCfg.Gates[0].Rules = []proto.LarkRule{
-			{Method: "GET", Path: "/**", Action: "allow"},
-			{Method: "POST", Path: "/conversations/*/messages", Body: map[string]any{"text": "blocked"}, Action: "deny"},
-		}
+		n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Env["EXAMPLE_BASE"] = api.URL })
+		n.editPolicy(func(c *proto.AssistantLark) {
+			c.Gates[0].Rules = []proto.LarkRule{
+				{Method: "GET", Path: "/**", Action: "allow"},
+				{Method: "POST", Path: "/conversations/*/messages", Body: map[string]any{"text": "blocked"}, Action: "deny"},
+			}
+		})
 		n.mu.Unlock()
 
 		hello := assistantRuntimeHello()
 		hello["caps"].(map[string]any)["assistant_environment"] = true
 		host := dialRuntime(t, n, hello)
 		sid := startedAssistant(t, n, host)
+		n.noteModes(sid, proto.ModeDefault, "") // the card is the point: Full access would let the write through (#25228)
 		base := runtimeAssistantEnvironment(t, host.got("session.start")[0])["EXAMPLE_BASE"]
 		if err := host.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{
 			{SessionID: sid, Title: "Main Assistant", Cwd: cwd, Status: proto.StatusIdle},
@@ -1010,11 +1127,11 @@ func TestRuntimeAssistantLarkEditRewritesViaGateProxy(t *testing.T) {
 			other := proxiedGate(api.URL)
 			other.Command = "othercmd"
 			n.mu.Lock()
-			moved := n.larkCfg.Gates[0]
+			moved := n.policyConfig().Gates[0]
 			moved.Rules = append([]proto.LarkRule{
 				{Method: http.MethodPost, Path: "/conversations/*/messages", Body: map[string]any{"text": "hot-denied"}, Action: "deny"},
 			}, moved.Rules...)
-			n.larkCfg.Gates = []proto.CommandGate{other, moved}
+			n.editPolicy(func(c *proto.AssistantLark) { c.Gates = []proto.CommandGate{other, moved} })
 			n.mu.Unlock()
 			allow := true
 			return proto.Resolution{Allow: &allow, EditedText: "hot-denied"}
@@ -1028,7 +1145,7 @@ func TestRuntimeAssistantLarkEditRewritesViaGateProxy(t *testing.T) {
 			t.Fatalf("hot-reloaded deny edit leaked original grant: %d", code)
 		}
 		n.mu.Lock()
-		n.larkCfg.Gates = []proto.CommandGate{n.larkCfg.Gates[1]}
+		n.editPolicy(func(c *proto.AssistantLark) { c.Gates = []proto.CommandGate{c.Gates[1]} })
 		n.mu.Unlock()
 
 		// Detached approval retry carrying ApprovalID + EditedText skips the unedited grant and rewrites cleanly.
@@ -1158,14 +1275,13 @@ func TestRuntimeAssistantLarkEditRewritesViaGateProxy(t *testing.T) {
 		g.Env = map[string]string{"RELAY_SOCKET": "/run/fake.sock"}
 		cfg := proto.AssistantLark{Gates: []proto.CommandGate{g}}
 		relayGates(&cfg)
-		n.mu.Lock()
-		n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
-		n.mu.Unlock()
+		n.setPolicy(cfg, time.Now().Add(time.Hour))
 
 		hello := assistantRuntimeHello()
 		hello["caps"].(map[string]any)["assistant_environment"] = true
 		host := dialRuntime(t, n, hello)
 		sid := startedAssistant(t, n, host)
+		n.noteModes(sid, proto.ModeDefault, "") // the card is the point: Full access would let the write through (#25228)
 		base := runtimeAssistantEnvironment(t, host.got("session.start")[0])["RELAY_BASE"]
 		if err := host.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{
 			{SessionID: sid, Title: "Main Assistant", Cwd: cwd, Status: proto.StatusIdle},
@@ -1231,16 +1347,19 @@ func TestRuntimeAssistantLarkPendingAndDenyPropagation(t *testing.T) {
 	assistantHub(hub)
 	cwd := prepareRuntimeAssistantEnvironment(t, n, true)
 	n.mu.Lock()
-	n.larkCfg.Gates[0].Env["EXAMPLE_BASE"] = api.URL
-	n.larkCfg.Gates[0].Rules = []proto.LarkRule{
-		{Method: "DELETE", Path: "/forbidden", Action: "deny"},
-	}
+	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Env["EXAMPLE_BASE"] = api.URL })
+	n.editPolicy(func(c *proto.AssistantLark) {
+		c.Gates[0].Rules = []proto.LarkRule{
+			{Method: "DELETE", Path: "/forbidden", Action: "deny"},
+		}
+	})
 	n.mu.Unlock()
 
 	hello := assistantRuntimeHello()
 	hello["caps"].(map[string]any)["assistant_environment"] = true
 	host := dialRuntime(t, n, hello)
 	sid := startedAssistant(t, n, host)
+	n.noteModes(sid, proto.ModeDefault, "") // the card is the point: Full access would let the write through (#25228)
 	if err := host.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{
 		{SessionID: sid, Title: "Main Assistant", Cwd: cwd, Status: proto.StatusIdle},
 	}}); err != nil {

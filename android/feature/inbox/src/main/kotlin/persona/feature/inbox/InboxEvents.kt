@@ -12,6 +12,7 @@ import persona.core.designsystem.LocalizedFormats
 import persona.core.designsystem.Status
 import persona.core.designsystem.icons.PhIcon
 import persona.core.designsystem.icons.PhIcons
+import persona.core.domain.inbox.isInboxItemDone
 import persona.core.navigation.ChatRoute
 import persona.core.navigation.RouteSource
 import java.time.Instant
@@ -19,7 +20,7 @@ import java.time.ZoneId
 import java.util.Locale
 import persona.core.inbox.*
 
-// Inbox phase 1 (docs/assistant/inbox.md"Events, handling chains, and suggestions", docs/android/android.md"Inbox: events, suggestions, and handling chains"): the pure parts of
+// Inbox phase 1 (docs/assistant/inbox.md"Events and handling chain", docs/android/android.md"Inbox: events, suggestions and handling chain"): the pure parts of
 // how an event reads in the list and on its page. Older items have no event sections; chat and mail still open the detail
 // so their originals stay unmounted until an explicit source action.
 
@@ -79,7 +80,7 @@ internal fun inboxProcessingSession(record: InboxRecord): SessionKey? {
 
 internal fun eventMark(record: InboxRecord): EventMark? {
     val item = record.item
-    if (item.isDone) return null
+    if (item.isDone || isInboxItemDone(item.doneAt, record.event.now)) return null
     val event = record.event
     event.suggestion?.let { return EventMark.Suggests(suggestionKindLabel(it), firstLine(it.text)) }
     if (item.isWorking) return EventMark.Working(handlingWord(event.handling) ?: R.string.inbox_handling_looking)

@@ -1,5 +1,6 @@
 {
   "verb_edit": "編集",
+  "open_side": "サイドパネルで表示",
   "verb_create": "作成",
   "verb_run": "実行",
   "verb_read": "読み取り",
@@ -36,8 +37,12 @@
   "verb_read_mcp_resource": "MCPリソースを読む",
   "verb_skill": "スキルを使用",
   "status_running": "実行中",
+  "status_awaiting_approval": "承認待ち",
   "status_error": "エラー",
   "status_done": "完了",
+  "verb_denied": "拒否",
   "no_content": "内容がありません",
-  "diff_skipped_other": "{count} 行省略"
+  "diff_skipped_other": "{count} 行省略",
+  "borrow_chip": "今回のみ · {space}",
+  "borrow_note": "「{space}」スペースをこの回答だけ一時的に読み取り専用で借りています。メモリ・ナレッジベース・検索には保存しません。"
 }

@@ -57,7 +57,7 @@ func TestStoppedCodexNativeArchiveAndGuardedResume(t *testing.T) {
 	file := got()
 	args := strings.Join(file.Argv, " ")
 	if file.Prompt != "Continue the assigned task" || !strings.Contains(args, "resume "+startThread) ||
-		!strings.Contains(args, "--sandbox read-only") || !strings.Contains(args, "--model gpt-7") {
+		!strings.Contains(args, strings.Join(codexCapabilitySpecFor(codexCapReadOnly).cliReadOnlyArgs(), " ")) || !strings.Contains(args, "--model gpt-7") {
 		t.Fatalf("resume lost identity, prompt or launch constraints: %+v", file)
 	}
 }
@@ -135,7 +135,7 @@ func TestArchivedCodexResumeRestoresBeforeOpeningTerminal(t *testing.T) {
 			file := got()
 			args := strings.Join(file.Argv, " ")
 			if file.Prompt != "Continue the assigned task" || !strings.Contains(args, "resume "+startThread) ||
-				!strings.Contains(args, "--sandbox read-only") || !strings.Contains(args, "--model gpt-7") ||
+				!strings.Contains(args, strings.Join(codexCapabilitySpecFor(codexCapReadOnly).cliReadOnlyArgs(), " ")) || !strings.Contains(args, "--model gpt-7") ||
 				strings.Contains(args, "--dangerously-bypass") {
 				t.Fatalf("resume lost its prompt, identity or original constraints: %+v", file)
 			}
@@ -235,5 +235,58 @@ func TestArchivedCodexResumeChecksHoldersBeforeUnarchive(t *testing.T) {
 	}
 	if len(f.trace("tab.create", "pane.send_input")) != 0 {
 		t.Fatal("started a second writer")
+	}
+}
+
+func TestArchivedCodexResumableWithStaleCachedPath(t *testing.T) {
+	withCodexLaunchers(t, map[string][]string{"cx": {"codex"}})
+	n, f, cwd := codexHistoryNode(t)
+	provenanceHerdr(n)
+	listSessions(t, n) // caches the pre-archive sessions/... path in n.codices
+	home := canonicalCodexHome(n.codexHome(), n.home)
+	moveCodexRollout(t, home, startThread, true)
+	if !n.codexResumable(t.Context(), startThread) {
+		t.Fatal("codexResumable returned false after rollout moved to archived_sessions")
+	}
+	command := stubCodexArchiveCommand(t)
+	f.reset()
+	resumeFile(f, cwd)
+	if _, err := request(t, n, "session.start", map[string]any{
+		"resume_session_id": startThread, "launcher": "cx",
+	}); err != nil {
+		t.Fatalf("resuming archived session with stale cached path failed: %v", err)
+	}
+	command.mu.Lock()
+	runs := command.runs
+	command.mu.Unlock()
+	if len(runs) != 1 || runs[0][2] != "unarchive" || archiveIn(t, home, startThread) {
+		t.Fatalf("expected unarchive before resume, runs=%v archived=%v", runs, archiveIn(t, home, startThread))
+	}
+}
+
+func TestCodexResumePaneFailureReturnsCodexResumeRefusal(t *testing.T) {
+	withCodexLaunchers(t, map[string][]string{"cx": {"codex"}})
+	n, f, cwd := codexHistoryNode(t)
+	provenanceHerdr(n)
+	listSessions(t, n)
+	n.state.put(startThread, sessionState{Launcher: "cx", Cwd: cwd})
+	f.reset()
+	f.reply("workspace.list", map[string]any{"workspaces": []any{map[string]any{"workspace_id": "w1", "label": "proj"}}})
+	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+	f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": "w1:p2"}})
+	f.after(func(c herdrCall) {
+		if c.Method == "pane.send_input" && strings.Contains(str(c.Params["text"]), "codex-start") {
+			f.setScreen("w1:p2", "Error: Failed to resume session from rollout.jsonl: thread/resume failed\n$ ")
+		}
+	})
+	began := time.Now()
+	_, err := request(t, n, "session.start", map[string]any{
+		"resume_session_id": startThread, "launcher": "cx",
+	})
+	if code, _ := refusalOf(t, err); code != codexResumeRefused {
+		t.Fatalf("want codex_resume refusal, got %v", err)
+	}
+	if time.Since(began) > 5*time.Second {
+		t.Fatalf("resume failure waited too long: %s", time.Since(began))
 	}
 }

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -5,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,17 +16,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Read the public payload rather than implementation-only fields, so the same regressions compile on the base.
+// Read the public payload through the real ask wire type, so the same regressions compile on the base and new
+// wire fields (ask_conversation, #1617) are asserted without a parallel anonymous shape.
 type expiredQuestionView struct {
 	Todo
-	Ask *struct {
-		Outcome   string           `json:"outcome"`
-		Question  string           `json:"question"`
-		AskedAt   time.Time        `json:"asked_at"`
-		Questions []proto.Question `json:"questions"`
-		Recommend string           `json:"recommend"`
-		Options   []DecisionOption `json:"options"`
-	} `json:"ask"`
+	Ask *todoAsk `json:"ask"`
 }
 
 func expiredQuestionPayload(e *askTodoEnv, id string) expiredQuestionView {
@@ -62,8 +59,14 @@ func TestExpiredQuestionNeedsYouAndOriginalChoiceReturnsOnce(t *testing.T) {
 	if view.Ask == nil || view.Ask.Outcome != outcomeDecide || view.Ask.Question != ix.Questions[0].Question {
 		t.Fatalf("expired owner question must have an answerable ask, not Not started: %+v", view)
 	}
-	if view.Origin != "" || len(view.Agents) != 0 || view.Supervision != nil {
-		t.Fatalf("a question must not become an Agent task: %+v", view.Todo)
+	if view.Origin != "" || len(view.Agents) != 0 || view.Supervision != nil || view.Ask.AskConversation != "c1x1x1" {
+		t.Fatalf("a question stays no-origin and names its asking conversation (#1617): %+v ask=%+v", view.Todo, view.Ask)
+	}
+	if b := e.doAs(roleExtension, "GET", "/api/v1/todos", "").Body.String(); strings.Contains(b, "ask_conversation") {
+		t.Fatal("extension list must not receive the owner session hint")
+	}
+	if b := e.doAs(roleExtension, "GET", "/api/v1/todos/"+todo.ID, "").Body.String(); strings.Contains(b, "ask_conversation") {
+		t.Fatal("extension detail must not receive the owner session hint")
 	}
 	if len(view.Ask.Questions) != 1 || len(view.Ask.Questions[0].Options) != 2 ||
 		view.Ask.Questions[0].Options[1].Label != "Wait" || view.Ask.Questions[0].Options[1].Description != "until the review is in" {
@@ -151,7 +154,7 @@ func TestExpiredQuestionRejectsStaleInvalidAndReadOnlyAnswers(t *testing.T) {
 	}{
 		{"stale", ix.CreatedAt.Add(time.Second), map[string]any{"option": "Wait"}, http.StatusConflict},
 		{"unknown option", ix.CreatedAt, map[string]any{"option": "Invented choice"}, http.StatusBadRequest},
-		{"missing answer", ix.CreatedAt, map[string]any{}, http.StatusBadRequest},
+		{"missing answer", ix.CreatedAt, map[string]any{"answers": map[string]string{}}, http.StatusBadRequest},
 		{"wrong question", ix.CreatedAt, map[string]any{"answers": map[string]string{"Other question": "Wait"}}, http.StatusBadRequest},
 		{"mixed forms", ix.CreatedAt, map[string]any{"option": "Wait", "answers": map[string]string{ix.Questions[0].Question: "Wait"}}, http.StatusBadRequest},
 	} {
@@ -181,8 +184,8 @@ func TestExpiredQuestionRejectsStaleInvalidAndReadOnlyAnswers(t *testing.T) {
 func TestExpiredQuestionSeveralAndMultipleSelectionStayWhole(t *testing.T) {
 	database := todoTestDB(t)
 	e := newAskTodoEnv(t, database)
-	args := `{"why_owner":"priority","questions":[{"question":"Which work?","options":[{"label":"Docs"},{"label":"Tests"}]},` +
-		`{"question":"Which clients?","multiSelect":true,"options":[{"label":"Web"},{"label":"Phone"}]}]}`
+	args := `{"prior_decision":"none","new_context":"new case","why_owner":"priority","questions":[{"recommend":"Docs","question":"Which work?","options":[{"label":"Docs"},{"label":"Tests"}]},` +
+		`{"recommend":"Web","question":"Which clients?","multiSelect":true,"options":[{"label":"Web"},{"label":"Phone"}]}]}`
 	ix, _ := expireRecorded(e, database, args)
 	todo := e.onlyAskTodo()
 	view := expiredQuestionPayload(e, todo.ID)
@@ -477,13 +480,13 @@ func TestExpiredQuestionAskCarriesItsDeadline(t *testing.T) {
 				e.s.sweepDecisionDeadlines(time.Now().Add(48 * time.Hour)) // reminded, still waiting
 			case "reversible whose default failed":
 				// handled (DueAt) and reserved for its default, as askTodoDue leaves it; then the default could not be sent
-				e.s.askTodos.mu.Lock()
-				for i := range e.s.askTodos.list {
-					if e.s.askTodos.list[i].TodoID == todo.ID {
-						e.s.askTodos.list[i].DueAt, e.s.askTodos.list[i].ByDefault = time.Now().UTC(), true
+				e.s.askTodos.Lock()
+				for i := range e.s.askTodos.List() {
+					if string(e.s.askTodos.List()[i].TodoID) == todo.ID {
+						e.s.askTodos.List()[i].DueAt, e.s.askTodos.List()[i].ByDefault = time.Now().UTC(), true
 					}
 				}
-				e.s.askTodos.mu.Unlock()
+				e.s.askTodos.Unlock()
 				before := e.s.trevision.writes.Load()
 				e.s.askDefaultFailed(context.Background(), todo.ID)
 				if e.s.trevision.writes.Load() == before {
@@ -506,4 +509,68 @@ func TestExpiredQuestionAskCarriesItsDeadline(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExpiredQuestionAsksRouteAnswersOptionTextLaterAndRejectsInvalid(t *testing.T) {
+	answerViaAsksRoute := func(e *askTodoEnv, id string, askedAt time.Time, body string) int {
+		t.Helper()
+		askID := url.PathEscape("todo:decision@" + askedAt.UTC().Format(time.RFC3339Nano))
+		return e.do("POST", "/api/v1/todos/"+id+"/asks/"+askID+"/answer", body).Code
+	}
+
+	t.Run("option_and_guards", func(t *testing.T) {
+		database := todoTestDB(t)
+		e := newAskTodoEnv(t, database)
+		e.expire()
+		todo := e.onlyAskTodo()
+		view := expiredQuestionPayload(e, todo.ID)
+
+		if code := answerViaAsksRoute(e, todo.ID, view.Ask.AskedAt.Add(time.Second), `{"option":"Wait"}`); code != http.StatusConflict {
+			t.Fatalf("stale round via asks route: HTTP %d, want 409", code)
+		}
+		if code := answerViaAsksRoute(e, todo.ID, view.Ask.AskedAt, `{"outcome":"decline"}`); code != http.StatusConflict {
+			t.Fatalf("decline via asks route: HTTP %d, want 409", code)
+		}
+		if code := answerViaAsksRoute(e, todo.ID, view.Ask.AskedAt, `{"response":"decide_yourself"}`); code != http.StatusBadRequest {
+			t.Fatalf("supervisor response via asks route: HTTP %d, want 400", code)
+		}
+		if code := answerViaAsksRoute(e, todo.ID, view.Ask.AskedAt, `{}`); code != http.StatusBadRequest {
+			t.Fatalf("empty body via asks route: HTTP %d, want 400", code)
+		}
+		if code := answerViaAsksRoute(e, todo.ID, view.Ask.AskedAt, `{"outcome":"later"}`); code != http.StatusOK {
+			t.Fatalf("later via asks route: HTTP %d, want 200", code)
+		}
+		if code := answerViaAsksRoute(e, todo.ID, view.Ask.AskedAt, `{"option":"Wait"}`); code != http.StatusOK {
+			t.Fatalf("option via asks route: HTTP %d, want 200", code)
+		}
+		waitFor(t, "todo closes", func() bool { return e.get(todo.ID).DoneAt != nil })
+		waitFor(t, "answer delivered", func() bool { return len(e.told("c1x1x1")) == 1 })
+		if code := answerViaAsksRoute(e, todo.ID, view.Ask.AskedAt, `{"option":"Wait"}`); code != http.StatusConflict {
+			t.Fatalf("replay via asks route: HTTP %d, want 409", code)
+		}
+		if len(e.told("c1x1x1")) != 1 {
+			t.Fatalf("replayed option delivered twice: %q", e.told("c1x1x1"))
+		}
+	})
+
+	t.Run("custom_text", func(t *testing.T) {
+		database := todoTestDB(t)
+		e := newAskTodoEnv(t, database)
+		e.expire()
+		todo := e.onlyAskTodo()
+		view := expiredQuestionPayload(e, todo.ID)
+
+		if code := answerViaAsksRoute(e, todo.ID, view.Ask.AskedAt, `{"text":"Custom answer after switch"}`); code != http.StatusOK {
+			t.Fatalf("custom text via asks route: HTTP %d, want 200", code)
+		}
+		waitFor(t, "custom text closes todo", func() bool { return e.get(todo.ID).DoneAt != nil })
+		waitFor(t, "custom text delivered", func() bool { return len(e.told("c1x1x1")) == 1 })
+		if msgs := e.told("c1x1x1"); !strings.Contains(msgs[0], "Custom answer after switch") {
+			t.Fatalf("delivered message = %q, want custom text", msgs[0])
+		}
+		rows, err := database.ListTodoDecisions(context.Background(), todo.ID, true)
+		if err != nil || len(rows) != 1 || rows[0].Choice != "Custom answer after switch" {
+			t.Fatalf("manual decisions = %+v, %v", rows, err)
+		}
+	})
 }

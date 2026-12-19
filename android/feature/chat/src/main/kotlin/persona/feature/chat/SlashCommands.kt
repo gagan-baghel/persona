@@ -66,6 +66,10 @@ internal data class SlashCommand(val title: String, val word: String, val detail
         }
         fun loopCommand(resources: Resources) = resources.getString(R.string.chat_slash_loop_detail).let { SlashCommand(it, LOOP, it, LOOP_TEXT) }
 
+        /** What follows `/` when [draft] is a single slash token with no spaces or newlines; null otherwise. */
+        fun slashQuery(draft: String): String? =
+            if (draft.startsWith("/") && draft.none { it == ' ' || it == '\n' }) draft.drop(1) else null
+
         /**
          * What the "/" list offers for [draft]: everything for a bare "/", else the words starting with it (any case).
          * [model] and [loop] add Claude Code's /model and /loop, [clear] its /clear, for a session that takes them;

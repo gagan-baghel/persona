@@ -216,6 +216,58 @@ func TestImportRejectsArchiveHazards(t *testing.T) {
 	}
 }
 
+func TestImportRejectsReservedStampPaths(t *testing.T) {
+	cases := []struct {
+		name    string
+		entries []zipEntry
+	}{
+		{
+			name:    "lowercase_stamp_file",
+			entries: []zipEntry{{"SKILL.md", importManifest, 0}, {".persona-plugin", "ext d1", 0}},
+		},
+		{
+			name:    "uppercase_plugin_stamp_file",
+			entries: []zipEntry{{"SKILL.md", importManifest, 0}, {".PERSONA-PLUGIN", "ext d1", 0}},
+		},
+		{
+			name:    "mixed_case_managed_stamp_file",
+			entries: []zipEntry{{"SKILL.md", importManifest, 0}, {".Persona-Managed", "1", 0}},
+		},
+		{
+			name:    "uppercase_legacy_stamp_file",
+			entries: []zipEntry{{"SKILL.md", importManifest, 0}, {".PERSONA-SKILLS", "1", 0}},
+		},
+		{
+			name:    "unicode_case_fold_stamp_file",
+			entries: []zipEntry{{"SKILL.md", importManifest, 0}, {".per\u017fona-plugin", "ext d1", 0}},
+		},
+		{
+			name:    "implicit_reserved_directory",
+			entries: []zipEntry{{"SKILL.md", importManifest, 0}, {".persona-plugin/notes.txt", "x", 0}},
+		},
+		{
+			name:    "wrapped_implicit_reserved_directory",
+			entries: []zipEntry{{"package/SKILL.md", importManifest, 0}, {"package/.persona-managed/notes.txt", "x", 0}},
+		},
+		{
+			name:    "nested_mixed_case_implicit_reserved_directory",
+			entries: []zipEntry{{"SKILL.md", importManifest, 0}, {"sub/.Persona-Builtin/notes.txt", "x", 0}},
+		},
+		{
+			name:    "reserved_wrapper_directory",
+			entries: []zipEntry{{".persona-wrapper/SKILL.md", importManifest, 0}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			i, target := importFixture(t)
+			_, err := i.Import(context.Background(), target, ImportRequest{Op: "preview", Archive: skillZIP(t, tc.entries...)})
+			importErrorCode(t, err, "skill_zip_path")
+			assertNoImportStaging(t)
+		})
+	}
+}
+
 func TestImportLimitsAndCancellation(t *testing.T) {
 	i, target := importFixture(t)
 	packages := [][]byte{

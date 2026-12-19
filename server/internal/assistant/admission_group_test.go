@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -8,53 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// The launcher group the tests configure: the tasks' launcher "work" and a second member "work-2" share one budget of
-// two running tasks; "free" is a launcher outside every group.
-var testPool = LauncherGroup{Name: "pool", Launchers: []string{"work", "work-2"}, Cap: 2}
-
-// withLauncherGroups pins an admission setting carrying groups (the cache stands in for the stored setting).
-func withLauncherGroups(s *Service, groups ...LauncherGroup) {
-	on := true
-	s.admission.mu.Lock()
-	s.admission.cached = &AdmissionSettings{Enabled: &on, LauncherGroups: groups}
-	s.admission.at = time.Now()
-	s.admission.mu.Unlock()
-}
-
-// fleetRow is one session row of a node's list: its launcher and whether it is working a turn.
-type fleetRow struct {
-	id, launcher string
-	working      bool
-}
-
-// admissionFleet replaces machine's fleet snapshot with rows, as a node's session list would.
-func admissionFleet(s *Service, machine string, rows ...fleetRow) {
-	list := make([]proto.Session, 0, len(rows))
-	for _, r := range rows {
-		status := proto.StatusIdle
-		if r.working {
-			status = proto.StatusWorking
-		}
-		list = append(list, proto.Session{SessionID: r.id, Status: status, Launcher: r.launcher})
-	}
-	s.fleetKeepPrevious(machine, list)
-}
-
-// runningTask puts an open task of direction with one linked agent into the todo book.
-func runningTask(t *testing.T, s *Service, id, direction, machine, session string) {
-	t.Helper()
-	if err := s.ensureTodosLoaded(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	s.todos.mu.Lock()
-	s.todos.todos[id] = admissionDirTask(id, direction, machine, session, nil)
-	s.todos.mu.Unlock()
-}
 
 // The group counts running tasks on its launchers on every computer, whatever their direction: tasks on another
 // launcher, idle agents and parked tasks do not count, and a task counts once however many working agents it links.
@@ -182,23 +141,6 @@ func TestAdmissionLauncherGroupRefusesAgentStart(t *testing.T) {
 	}
 }
 
-// fullPoolQueued queues a task of launcher "work" behind a one-slot group held by a task on the idle computer.
-func fullPoolQueued(t *testing.T, s *Service, d *resourceDevs) *TaskPlan {
-	t.Helper()
-	healthyIdle(d)
-	busyHealthy(d)
-	one := testPool
-	one.Cap = 1
-	withLauncherGroups(s, one)
-	runningTask(t, s, "holder", "dir-9", "idle", "sh")
-	admissionFleet(s, "idle", fleetRow{"sh", "work-2", true})
-	p, _ := queuedStart(t, s, "busy")
-	if q := p.Tasks[0].Queue; q == nil || q.Key != admissionGroupFullKey {
-		t.Fatalf("precondition: the task waits on the group: %+v", q)
-	}
-	return p
-}
-
 // pastBounds makes task 0's queue record overdue and past every queue bound.
 func pastBounds(t *testing.T, s *Service, planID string, ago time.Duration) {
 	t.Helper()
@@ -319,7 +261,7 @@ func TestAdmissionWithoutLauncherGroupsIsUnchanged(t *testing.T) {
 	}
 	admissionFleet(s, "idle", fleetRow{"sa", "work", true}, fleetRow{"sb", "work", true}, fleetRow{"sc", "work", true},
 		fleetRow{"sd", "work", true}, fleetRow{"se", "work", true}, fleetRow{"sf", "work", true})
-	if _, ok := s.admissionSettings(context.Background()).launcherGroup("work"); ok {
+	if _, ok := models.LauncherGroupOf(s.admissionSettings(context.Background()).LauncherGroups, "work"); ok {
 		t.Fatal("no group may resolve without the setting")
 	}
 	release, err := s.admitTaskStart(context.Background(), admissionPlanTask("busy", machineFixed))
@@ -331,33 +273,5 @@ func TestAdmissionWithoutLauncherGroupsIsUnchanged(t *testing.T) {
 		if n != 0 {
 			t.Fatalf("no group claim may be taken without groups: %q holds %d", name, n)
 		}
-	}
-}
-
-// The setting refuses groups that could not be applied as written.
-func TestAdmissionLauncherGroupValidation(t *testing.T) {
-	ok := AdmissionSettings{LauncherGroups: []LauncherGroup{testPool, {Name: "other", Launchers: []string{"free"}, Cap: 1}}}
-	if err := ok.validate(); err != nil {
-		t.Fatalf("valid groups refused: %v", err)
-	}
-	for name, groups := range map[string][]LauncherGroup{
-		"no name":         {{Launchers: []string{"work"}, Cap: 1}},
-		"no launcher":     {{Name: "pool", Cap: 1}},
-		"empty launcher":  {{Name: "pool", Launchers: []string{" "}, Cap: 1}},
-		"zero cap":        {{Name: "pool", Launchers: []string{"work"}}},
-		"negative cap":    {{Name: "pool", Launchers: []string{"work"}, Cap: -1}},
-		"duplicate name":  {{Name: "pool", Launchers: []string{"a"}, Cap: 1}, {Name: "pool", Launchers: []string{"b"}, Cap: 1}},
-		"launcher in two": {{Name: "one", Launchers: []string{"work"}, Cap: 1}, {Name: "two", Launchers: []string{"work"}, Cap: 1}},
-	} {
-		if err := (AdmissionSettings{LauncherGroups: groups}).validate(); err == nil {
-			t.Errorf("%s: want a refusal", name)
-		}
-	}
-	var decoded AdmissionSettings
-	if err := json.Unmarshal([]byte(`{"launcher_groups":[{"name":"pool","launchers":["work","work-2"],"cap":2}]}`), &decoded); err != nil {
-		t.Fatal(err)
-	}
-	if g, found := decoded.launcherGroup("work-2"); !found || g.Name != "pool" || g.Cap != 2 {
-		t.Fatalf("the documented JSON must resolve: %+v %v", g, found)
 	}
 }

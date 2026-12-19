@@ -12,6 +12,7 @@ export interface DirectionCounts {
   readonly needs_you: number;
   readonly stuck: number;
   readonly review: number;
+  readonly user_check: number;
   readonly planned: number;
   readonly done: number;
 }
@@ -56,6 +57,7 @@ export interface DirectionFiledSession {
   readonly source: string;
   readonly at: string;
   readonly state: string;
+  readonly assistant: boolean;
 }
 
 export interface DirectionNode {
@@ -73,7 +75,11 @@ export interface DirectionNode {
 
 export interface DirectionTreeData {
   readonly directions: DirectionNode[];
+  readonly conversations: DirectionNode[];
 }
+
+export type DirectionTreeStatus = 'idle' | 'loading' | 'ready' | 'unsupported' | 'error';
+export type DirectionHome = 'main' | 'pinned' | 'conversation';
 
 export interface DirectionDetailRead {
   readonly id: string;
@@ -114,8 +120,9 @@ function bool(rec: Record<string, Object>, key: string, fallback: boolean = fals
   return typeof v === 'boolean' ? v : fallback;
 }
 
-export function directionTreePath(): string {
-  return '/api/v1/assistant/directions/tree';
+export function directionTreePath(conversationHomes: boolean = false): string {
+  const path = '/api/v1/assistant/directions/tree';
+  return conversationHomes ? path + '?conversation_homes=1' : path;
 }
 
 export function directionDetailPath(id: string): string {
@@ -134,6 +141,7 @@ function parseCounts(raw: Object | undefined): DirectionCounts {
     needs_you: num(rec, 'needs_you'),
     stuck: num(rec, 'stuck'),
     review: num(rec, 'review'),
+    user_check: num(rec, 'user_check'),
     planned: num(rec, 'planned'),
     done: num(rec, 'done')
   };
@@ -191,13 +199,18 @@ export function parseFiledSession(raw: Object | undefined): DirectionFiledSessio
     title: str(rec, 'title'),
     source: str(rec, 'source'),
     at: str(rec, 'at'),
-    state: str(rec, 'state')
+    state: str(rec, 'state'),
+    assistant: bool(rec, 'assistant')
   };
 }
 
-export function parseDirectionTreeResponse(raw: Record<string, Object>): DirectionTreeData {
-  const rows = Array.isArray(raw['directions']) ? (raw['directions'] as Object[]) : [];
-  const directions: DirectionNode[] = [];
+export function emptyDirectionTree(): DirectionTreeData {
+  return { directions: [], conversations: [] };
+}
+
+function parseDirectionNodes(raw: Object | undefined): DirectionNode[] {
+  const rows = Array.isArray(raw) ? raw as Object[] : [];
+  const nodes: DirectionNode[] = [];
   for (const item of rows) {
     const rec = asRecord(item);
     const id = str(rec, 'id');
@@ -217,7 +230,7 @@ export function parseDirectionTreeResponse(raw: Record<string, Object>): Directi
       const parsedSession = parseFiledSession(sessionItem);
       if (parsedSession) sessions.push(parsedSession);
     }
-    directions.push({
+    nodes.push({
       id,
       name: str(rec, 'name'),
       secretary,
@@ -230,7 +243,36 @@ export function parseDirectionTreeResponse(raw: Record<string, Object>): Directi
       sessions
     });
   }
-  return { directions };
+  return nodes;
+}
+
+export function parseDirectionTreeResponse(raw: Record<string, Object>): DirectionTreeData {
+  const directions = parseDirectionNodes(raw['directions']);
+  const claimedIds = new Set<string>(directions.map((node: DirectionNode) => node.id));
+  const conversations = parseDirectionNodes(raw['conversations']).filter((node: DirectionNode) => {
+    if (node.secretary || node.external || claimedIds.has(node.id)) return false;
+    claimedIds.add(node.id);
+    return true;
+  });
+  return { directions, conversations };
+}
+
+export function directionNodeForHome(tree: DirectionTreeData, home: DirectionHome, id: string = ''): DirectionNode | undefined {
+  if (home === 'main') {
+    return tree.directions.find((node: DirectionNode) => node.secretary && (!id || id === node.id));
+  }
+  if (home === 'pinned') {
+    return tree.directions.find((node: DirectionNode) => !node.secretary && !node.external && node.id === id);
+  }
+  return tree.conversations.find((node: DirectionNode) => node.id === id);
+}
+
+export function directionHasChildren(node: DirectionNode | undefined): boolean {
+  return node !== undefined && (node.tasks.length > 0 || node.sessions.length > 0);
+}
+
+export function directionAttentionCount(node: DirectionNode): number {
+  return node.counts.needs_you;
 }
 
 export function parseDirectionDetailResponse(raw: Record<string, Object>): DirectionDetailRead {
@@ -275,6 +317,30 @@ export function flattenTaskAgents(task: DirectionTaskNode, openedIds?: readonly 
   };
   walk(task.agents, 0);
   return out;
+}
+
+export function directionTaskAgents(task: DirectionTaskNode, placed: Set<string> = new Set<string>()): DirectionAgentLine[] {
+  const out: DirectionAgentLine[] = [];
+  const walk = (nodes: readonly DirectionAgentNode[], depth: number): void => {
+    for (const node of nodes) {
+      const at = node.session_id.indexOf('@');
+      if (at > 0 && at < node.session_id.length - 1) continue;
+      const key = JSON.stringify([node.machine_id, node.session_id]);
+      if (placed.has(key)) {
+        walk(node.children, depth);
+        continue;
+      }
+      placed.add(key);
+      out.push({ node, depth, hasChildren: node.children.length > 0 });
+      walk(node.children, depth + 1);
+    }
+  };
+  walk(task.agents, 0);
+  return out;
+}
+
+export function directionTaskSingleAgent(lines: readonly DirectionAgentLine[]): DirectionAgentNode | undefined {
+  return lines.length === 1 ? lines[0].node : undefined;
 }
 
 function filedSessionOrderRank(state: string): number {

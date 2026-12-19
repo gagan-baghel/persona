@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "personal_todos_delegate", "value": "交给 Persona" },
+    { "name": "personal_todos_move_active", "value": "移回待办" },
+    { "name": "personal_todos_move_someday", "value": "以后再说" },
+    { "name": "personal_todos_restore", "value": "恢复" }
+  ]
+}

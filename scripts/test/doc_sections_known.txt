@@ -1,55 +1,12 @@
 # Quoted section names test_doc_sections.py lets stand for now: source<TAB>doc as written<TAB>name.
 # Lines other open work was editing when the names were fixed, and names inside UI strings, which change with the copy.
 # Fix a name, then delete its line; the test fails on a line that no longer misses.
-apple/Persona/App/AppModel.swift	docs/operations/hub-update.md	App 里
-apple/Persona/App/AppModel.swift	docs/operations/hub-update.md	兼容
-apple/Persona/Persona/Persona.swift	docs/apple/persona.md	App 图标
-apple/Persona/Views/Chat/ChatView.swift	docs/assistant/unified-entry.md	指向谁
 apple/Persona/Views/Mail/MailOutlookViews.swift	docs/extensions/mail.md	Outlook Connection
-apple/Persona/Views/Settings/AppearanceSettingsView.swift	docs/apple/ios.md	设计语言
-apple/Persona/Views/Settings/ExtensionsModel.swift	docs/extensions/extensions.md	自动升级
-apple/Persona/Views/Settings/SettingsView.swift	docs/assistant/agent-work.md	开关
-apple/Persona/Views/Shell/ShellPager.swift	docs/apple/ios.md	只在前台做的事
-apple/PersonaUITests/ExtensionMarketTests.swift	docs/extensions/extensions.md	自动升级
-apple/Shared/APIClient.swift	docs/protocol/protocol.md	发消息
-apple/Shared/APIClient.swift	docs/protocol/protocol.md	操作回执
-docs/apple/ios.md	docs/integrations/codex.md	Effort
-docs/apple/phone-tools.md	docs/android/android.md	App shell and direct page navigation,
-docs/apple/recording.md	protocol.md	Recording synchronization
-docs/extensions/connectors.md	docs/assistant/inbox.md	Who owns what
-docs/extensions/extensions.md	docs/protocol/protocol.md	Personal Agents
-docs/integrations/codex.md	docs/operations/testing.md	Codex integration testing
-docs/operations/admin.md	extensions.md	Admin console: extensions
-docs/operations/admin.md	mesh.md	One computer, multiple routes
-docs/operations/docker.md	docs/operations/hub-update.md	Taking skills out of the binary
-docs/operations/release.md	docs/operations/hub-update.md	Preventing rollback
-docs/operations/release.md	docs/operations/link.md	Installing the node service
-docs/operations/testing.md	docs/protocol/protocol.md	Item continuity
-docs/operations/testing.md	docs/protocol/protocol.md	Sending video
-docs/protocol/protocol.md	computer-use.md	Approving per app
-docs/protocol/protocol.md	docs/apple/ios.md	Reasoning effort and permission mode
-docs/protocol/protocol.md	docs/assistant/todos.md	Record the conclusion when done
-docs/protocol/protocol.md	docs/extensions/extensions.md	Programs that run on computers
-docs/protocol/protocol.md	docs/extensions/extensions.md	Shared Inbox rules
-docs/protocol/protocol.md	docs/integrations/codex.md	Creating from the phone
-docs/protocol/protocol.md	docs/operations/hub-update.md	No going backwards
-docs/protocol/protocol.md	docs/operations/runtime-cli.md	Connecting to a real device via the hub
-docs/protocol/protocol.md	docs/server/machines.md	Self-check
-docs/protocol/protocol.md	engines.md	When herdr isn't running
-docs/protocol/protocol.md	launcher-health.md	Endpoints for the board
-docs/web/web.md	docs/assistant/inbox.md	Mute
-docs/web/web.md	docs/protocol/protocol.md	Messages Persona injects
 server/internal/assistant/inbox_connectors.go	docs/plans/plan-connectors.md	1 · 5. Inbox
 server/internal/extension/registry.go	docs/extensions/extensions.md	Contribution switches
 server/internal/extmgr/extension_routes.go	docs/extensions/extensions.md	Contribution switches
 server/internal/extmgr/extension_routes.go	docs/extensions/extensions.md	Programs that run on computers
-server/internal/modules/mail/microsoft.go	docs/extensions/mail.md	Outlook 接入方式
 server/internal/proto/proto.go	docs/assistant/assistant.md	Push when done
 server/internal/proto/proto.go	docs/protocol/protocol.md	Origin of assistant conversations
 server/internal/proto/usagewindows.go	docs/server/usage-windows.md	Account pool gateways
 server/internal/update/manifest.go	docs/operations/hub-update.md	Release manifest and signature
-server/internal/update/onebuild_test.go	docs/operations/hub-update.md	Taking the skill out of the binary
-web/src/lib/extensions.ts	docs/extensions/extensions.md	Automatic upgrades
-web/src/lib/terminal-mode.ts	docs/integrations/terminal.md	The full herdr view
-web/src/lib/turns.ts	docs/protocol/protocol.md	Sending video
-web/src/views/inbox/LarkEditHistory.tsx	docs/extensions/lark-migration.md	Message display

@@ -1,3 +1,20 @@
 {
-  "agent_status_repository": "リポジトリを開く"
+  "agent_status_repository": "リポジトリを開く",
+  "customize_status_line": "ステータスバーをカスタマイズ",
+  "status_line_title": "ステータスバー",
+  "reset_defaults": "リセット",
+  "item_workspace": "ワークスペース",
+  "item_context": "コンテキスト",
+  "item_speed": "速度",
+  "item_runtime": "ランタイム",
+  "item_quota": "クォータ",
+  "move_up": "{item}を上に移動",
+  "move_down": "{item}を下に移動",
+  "speed_stream": "{rate} tok/s",
+  "speed_stream_title": "出力速度: {rate} tok/s",
+  "speed_turn": "約 {rate} tok/s 平均",
+  "speed_turn_title": "ターン平均速度: {rate} tok/s（最初のトークン待機とツール時間を含む）",
+  "speed_no_data": "データなし",
+  "quota_details": "使用量とクォータの詳細",
+  "all_hidden_hint": "ステータスバー項目は非表示"
 }

@@ -1,0 +1,3 @@
+{
+  "dialog_pending": "The wait ended ({outcome}), but the wake for Agent {agent} is pending behind a terminal dialog. {detail} Let the user make the model and reminder choice; do not send another wake. Persona will retry the original message ID after the dialog clears and settle only on confirmed delivery."
+}

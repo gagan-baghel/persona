@@ -65,7 +65,7 @@ function tryDirect() {
 `
 
 // nodeForSandbox is a node binary of a version whose fetch and WebSocket honor NODE_USE_ENV_PROXY (24.0 and later),
-// and the directory to bind for it when it lives outside the system directories; skips the test otherwise.
+// and the directory to bind for it when it lives outside the system directories the sandbox binds; skips the test otherwise.
 func nodeForSandbox(t *testing.T) (bin, tools string) {
 	t.Helper()
 	path, err := exec.LookPath("node")
@@ -86,7 +86,7 @@ func nodeForSandbox(t *testing.T) (bin, tools string) {
 		t.Skip("node " + version + " is older than 24: its fetch has no NODE_USE_ENV_PROXY")
 	}
 	prefix := filepath.Dir(filepath.Dir(real)) // <prefix>/bin/node
-	for _, d := range systemDirs {
+	for _, d := range sandboxSystemDirs() {
 		if prefix == d || strings.HasPrefix(prefix, d+"/") {
 			return real, ""
 		}

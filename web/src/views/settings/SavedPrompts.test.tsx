@@ -50,7 +50,7 @@ vi.mock("../../lib/api", async (original) => {
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
 import { api } from "../../lib/api";
 import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
-import { resetSavedPrompts } from "../../lib/saved-prompts";
+import { reloadSavedPrompts, resetSavedPrompts } from "../../lib/saved-prompts";
 import { toast } from "../../ui/atoms";
 import { SavedPrompts } from "./SavedPrompts";
 
@@ -231,4 +231,89 @@ it("keeps the selected assistant's settings rows when an earlier assistant's rea
   await flush();
   expect(rows()).toEqual(["beta"]);
   expect(hub.calls.filter((c) => c.method === "GET")).toHaveLength(reads);
+});
+
+it("guards SavedPromptDialog save against synchronous double-submit and post-unmount settlement", async () => {
+  hub.prompts = [{ id: "sp1", name: "existing", text: "Existing." }];
+  await open();
+  await click(byTestId("saved-prompt-add"));
+  type(byTestId("saved-prompt-name"), "quick");
+  type(byTestId("saved-prompt-text"), "Quick body");
+
+  let finishPost!: (value: unknown) => void;
+  let postCount = 0;
+  const orig = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation(async (path, init) => {
+    if ((init?.method ?? "GET") === "POST") {
+      postCount++;
+      return new Promise((resolve) => { finishPost = resolve; });
+    }
+    return orig(path, init);
+  });
+
+  try {
+    const saveBtn = byTestId("saved-prompt-save")!;
+    act(() => {
+      saveBtn.click();
+      saveBtn.click();
+    });
+    expect(postCount).toBe(1);
+
+    // Unmounting while POST is in flight must suppress post-unmount toast/onClose.
+    vi.mocked(toast).mockClear();
+    act(() => root.unmount());
+    finishPost({ prompt: { id: "sp2", name: "quick", text: "Quick body" } });
+    await flush();
+    expect(vi.mocked(toast)).not.toHaveBeenCalled();
+  } finally {
+    vi.mocked(api).mockImplementation(orig);
+  }
+});
+
+it("guards row actions against double-submit, resets open edit/delete UI on manager switch, and offers Retry on background refresh error", async () => {
+  hub.prompts = [{ id: "sp1", name: "review", text: "Review." }, { id: "sp2", name: "notes", text: "Notes." }];
+  await open();
+
+  // 1. Synchronous double-click on Move Down sends only one PUT /order.
+  let finishOrder!: (value: unknown) => void;
+  let orderCount = 0;
+  const orig = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation(async (path, init) => {
+    if (path.endsWith("/order") && init?.method === "PUT") {
+      orderCount++;
+      return new Promise((resolve) => { finishOrder = resolve; });
+    }
+    return orig(path, init);
+  });
+  try {
+    const downBtn = button(t("settings-savedprompts.move_down", { name: "review" }));
+    act(() => {
+      downBtn.click();
+      downBtn.click();
+    });
+    expect(orderCount).toBe(1);
+    finishOrder({ prompts: [hub.prompts[1], hub.prompts[0]] });
+    await flush();
+  } finally {
+    vi.mocked(api).mockImplementation(orig);
+  }
+
+  // 2. Switching manager while Edit dialog is open closes it so Assistant A's prompt cannot be saved into Assistant B.
+  await click(button(`${t("settings-savedprompts.edit")} /review`));
+  expect(document.querySelector("[role=dialog]")).toBeTruthy();
+  hub.prompts = [{ id: "sp9", name: "other", text: "Other assistant." }];
+  act(() => chooseManager("m-other"));
+  await flush();
+  expect(document.querySelector("[role=dialog]")).toBeNull();
+
+  // 3. Background reload failure while cached rows are visible renders a Retry action that clears the error.
+  vi.mocked(api).mockImplementationOnce(async () => { throw new Error("refresh failed boom"); });
+  await act(async () => { await reloadSavedPrompts(); });
+  await flush();
+  expect(host.textContent).toContain("refresh failed boom");
+  expect(rows()).toEqual(["other"]);
+  const retryBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === t("settings-savedprompts.retry"));
+  expect(retryBtn).toBeTruthy();
+  await click(retryBtn);
+  expect(host.textContent).not.toContain("refresh failed boom");
 });

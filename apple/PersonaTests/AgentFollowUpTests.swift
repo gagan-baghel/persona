@@ -11,7 +11,7 @@ struct AgentFollowUpTests {
     {"machine_id":"box","launcher":"claude","cwd":"/a","conversations":[],"manager":"assistant",
      "default_permission_mode":"default",
      "start_requested_tasks":true,"task_workspace_preference":"prefer-existing","orchestration_policy":"guided","main_supervises_own_tasks":false,
-     "agent_tasks":false,"close_ended_terminals":false,"idle_close_hours":12,"archive_closed_days":3,
+     "agent_tasks":false,"close_ended_terminals":false,"herdr_terminal_reclaim":true,"idle_close_hours":12,"archive_closed_days":3,
      "agent_auto_naming":true,"agent_auto_naming_max":1,"agent_auto_naming_interval_hours":0}
     """#
     private static let old = #"{"machine_id":"box","launcher":"claude","cwd":"/a","conversations":[]}"#
@@ -49,6 +49,7 @@ struct AgentFollowUpTests {
         let s = try #require(page.state)
         #expect(s.startRequestedTasks == true && s.taskWorkspacePreference == "prefer-existing" && s.agentTasks == false)
         #expect(s.closeEndedTerminals == false, "close-on-end is off by default (#10355)")
+        #expect(s.herdrTerminalReclaim == true)
         #expect(s.idleCloseHours == 12 && s.archiveClosedDays == 3 && s.agentAutoNaming == true && s.agentAutoNamingMax == 1)
         #expect(s.agentAutoNamingIntervalHours == 0 && s.manager == "assistant" && page.namesShown)
         #expect(Self.wire(s)["default_permission_mode"] as? String == "default", "the shared new-conversation default must survive decoding")
@@ -73,9 +74,18 @@ struct AgentFollowUpTests {
         let cases: [(AgentFollowUpModel.Change, String, Any)] = [
             (.startRequested(false), "start_requested_tasks", false), (.defaultPermission("bypassPermissions"), "default_permission_mode", "bypassPermissions"),
             (.workspace("prefer-new"), "task_workspace_preference", "prefer-new"),
-            (.orchestrationPolicy("model_led"), "orchestration_policy", "model_led"),
-            (.mainSupervises(true), "main_supervises_own_tasks", true), (.agentTasks(true), "agent_tasks", true),
+            (.orchestrationPolicy("guided"), "orchestration_policy", "guided"),
+            (.promptSlim(.runtime, true), "prompt_runtime_slim", true),
+            (.promptSlim(.contextDedup, true), "prompt_context_dedup", true),
+            (.promptSlim(.worker, false), "prompt_worker_slim", false),
+            (.mainSupervises(true), "main_supervises_own_tasks", true), (.agentTasks(true), "agent_tasks", true), (.waitUntil(true), "wait_until", true),
+            (.digestEnabled(true), "supervision_digest_enabled", true),
+            (.digestBatch(15), "supervision_batch_minutes", 15),
+            (.digestTodoInterval(7), "supervision_todo_interval_minutes", 7),
+            (.digestDedupWindow(9), "supervision_dedup_window_minutes", 9),
             (.closeEndedTerminals(true), "close_ended_terminals", true),
+            (.herdrTerminalReclaim(false), "herdr_terminal_reclaim", false),
+            (.herdrTerminalGrace(15), "herdr_terminal_grace_minutes", 15),
             (.idleHours(0), "idle_close_hours", 0), (.archiveDays(30), "archive_closed_days", 30),
             (.naming(false), "agent_auto_naming", false), (.namingMax(1000), "agent_auto_naming_max", 1000),
             (.namingInterval(24), "agent_auto_naming_interval_hours", 24),
@@ -134,18 +144,249 @@ struct AgentFollowUpTests {
         let seen = Seen()
         let page = page(hub, seen: seen)
         await page.load()
-        await page.set(.orchestrationPolicy("model_led"))
+        await page.set(.orchestrationPolicy("autonomous", confirmAutonomous: true))
         #expect(page.state?.orchestrationPolicy == "guided")
         #expect(seen.toasts.map(\.style) == [.error] && seen.saved.isEmpty)
         #expect(page.saving.isEmpty)
 
         hub.on("PUT", "/api/v1/assistant", json: Self.state
             .replacingOccurrences(of: #""manager":"assistant""#, with: #""manager":"other""#)
-            .replacingOccurrences(of: #""orchestration_policy":"guided""#, with: #""orchestration_policy":"model_led""#))
-        await page.set(.orchestrationPolicy("model_led"))
+            .replacingOccurrences(of: #""orchestration_policy":"guided""#, with: #""orchestration_policy":"autonomous""#))
+        await page.set(.orchestrationPolicy("autonomous", confirmAutonomous: true))
         #expect(page.state?.orchestrationPolicy == "guided")
         #expect(seen.toasts.count == 2 && seen.saved.isEmpty)
         #expect(page.saving.isEmpty)
+    }
+
+    /// Full Autonomy (#26391): the second of two tiers (#29028); only the owner's confirmation sends `confirm_autonomous: true`.
+    @Test func fullAutonomyIsTheSecondChoiceAndOnlyItsConfirmedWriteCarriesTheConfirmation() throws {
+        #expect(AgentFollowUpText.orchestrationPolicies == ["guided", "autonomous"], "model_led is retired and never offered")
+        #expect(AgentFollowUpText.orchestrationPolicyLabel("autonomous") != "autonomous", "a word, not the wire value")
+        func sent(_ change: AgentFollowUpModel.Change) throws -> [String: Any] {
+            Self.object(try JSONEncoder().encode(change.body))
+        }
+        let up = try sent(.orchestrationPolicy("autonomous", confirmAutonomous: true))
+        #expect(up.count == 2 && up["orchestration_policy"] as? String == "autonomous" && up["confirm_autonomous"] as? Bool == true)
+        for down in ["guided"] {
+            let b = try sent(.orchestrationPolicy(down))
+            #expect(b.count == 1 && b["orchestration_policy"] as? String == down, "\(down): \(b)")
+            // A confirmation is never attached to another tier, even if asked.
+            let asked = try sent(.orchestrationPolicy(down, confirmAutonomous: true))
+            #expect(asked.count == 1 && asked["confirm_autonomous"] == nil, "\(down): \(asked)")
+        }
+        let unconfirmed = try sent(.orchestrationPolicy("autonomous"))
+        #expect(unconfirmed.count == 1 && unconfirmed["confirm_autonomous"] == nil, "unconfirmed: the hub refuses it")
+    }
+
+    /// A page on the guided state whose PUT answers with Full Autonomy turned on.
+    private func autonomousPage(_ hub: FakeHub, seen: Seen = Seen()) async -> AgentFollowUpModel {
+        hub.on("GET", "/api/v1/assistant", json: Self.state)
+        hub.on("PUT", "/api/v1/assistant", json: Self.state.replacingOccurrences(of: #""orchestration_policy":"guided""#,
+                                                                                   with: #""orchestration_policy":"autonomous""#))
+        let page = page(hub, seen: seen)
+        await page.load()
+        return page
+    }
+
+    /// The one write the confirmation sends: Full Autonomy with `confirm_autonomous: true`, naming the assistant.
+    private func expectOneConfirmedWrite(_ hub: FakeHub, _ page: AgentFollowUpModel, _ seen: Seen,
+                                         sourceLocation: SourceLocation = #_sourceLocation) {
+        let puts = hub.sent("PUT", "/api/v1/assistant")
+        let b = Self.object(puts.first?.body)
+        #expect(puts.count == 1 && b.count == 2, sourceLocation: sourceLocation)
+        #expect(b["orchestration_policy"] as? String == "autonomous" && b["confirm_autonomous"] as? Bool == true, sourceLocation: sourceLocation)
+        #expect(puts.first?.headers[APIClient.managerHeader] == "assistant", sourceLocation: sourceLocation)
+        #expect(page.state?.orchestrationPolicy == "autonomous" && !page.autonomousConfirmShown && page.autonomousConfirmation == nil,
+                sourceLocation: sourceLocation)
+        #expect(seen.saved.count == 1 && seen.toasts.isEmpty, sourceLocation: sourceLocation)
+    }
+
+    /// Choosing Full Autonomy asks first: Cancel sends nothing, and its confirmation cannot be used afterwards.
+    @Test func choosingFullAutonomyAsksBeforeAnyWriteAndCancelSendsNothing() async throws {
+        let hub = FakeHub()
+        let page = await autonomousPage(hub)
+
+        await page.chooseOrchestrationPolicy("autonomous")
+        let asked = try #require(page.autonomousConfirmation)
+        #expect(page.autonomousConfirmShown)
+        #expect(hub.sent("PUT", "/api/v1/assistant").isEmpty && page.state?.orchestrationPolicy == "guided")
+        // SwiftUI closes the alert, then Cancel's action runs.
+        page.autonomousConfirmClosed()
+        page.cancelAutonomous()
+        #expect(!page.autonomousConfirmShown && page.autonomousConfirmation == nil)
+        await page.confirmAutonomous(asked)
+        #expect(hub.sent("PUT", "/api/v1/assistant").isEmpty && page.state?.orchestrationPolicy == "guided", "cancelled: nothing sent")
+    }
+
+    /// SwiftUI writes `isPresented = false` before the button's action, whose task then runs: the confirmation it
+    /// captured still sends the one write (#26456: the dismissal used to cancel it, so nothing was ever sent).
+    @Test func confirmingAfterTheAlertClosedSendsTheConfirmedWrite() async throws {
+        let hub = FakeHub()
+        let seen = Seen()
+        let page = await autonomousPage(hub, seen: seen)
+
+        await page.chooseOrchestrationPolicy("autonomous")
+        let asked = try #require(page.autonomousConfirmation)
+        page.autonomousConfirmClosed()
+        #expect(!page.autonomousConfirmShown && page.autonomousConfirmation == asked, "closing answers nothing")
+        #expect(hub.sent("PUT", "/api/v1/assistant").isEmpty)
+        await page.confirmAutonomous(asked)
+        expectOneConfirmedWrite(hub, page, seen)
+
+        // The same confirmation again, or a late dismissal, sends nothing more.
+        await page.confirmAutonomous(asked)
+        page.autonomousConfirmClosed()
+        #expect(hub.sent("PUT", "/api/v1/assistant").count == 1, "a confirmation is used once")
+    }
+
+    /// The other order, the button's task before the dismissal, sends the same single write.
+    @Test func confirmingBeforeTheAlertClosedSendsTheConfirmedWriteOnce() async throws {
+        let hub = FakeHub()
+        let seen = Seen()
+        let page = await autonomousPage(hub, seen: seen)
+
+        await page.chooseOrchestrationPolicy("autonomous")
+        let asked = try #require(page.autonomousConfirmation)
+        await page.confirmAutonomous(asked)
+        page.autonomousConfirmClosed()
+        expectOneConfirmedWrite(hub, page, seen)
+        await page.confirmAutonomous(asked)
+        #expect(hub.sent("PUT", "/api/v1/assistant").count == 1, "a confirmation is used once")
+    }
+
+    /// Only the confirmation the alert was shown with counts: a made-up one, or one from an earlier alert, sends nothing.
+    @Test func aForgedOrEarlierConfirmationSendsNothing() async throws {
+        let hub = FakeHub()
+        let seen = Seen()
+        let page = await autonomousPage(hub, seen: seen)
+
+        await page.confirmAutonomous(AgentFollowUpModel.AutonomousConfirmation())
+        #expect(hub.sent("PUT", "/api/v1/assistant").isEmpty, "nothing was asked")
+
+        await page.chooseOrchestrationPolicy("autonomous")
+        let first = try #require(page.autonomousConfirmation)
+        page.autonomousConfirmClosed()
+        // The alert went without an answer; asking again replaces the first confirmation.
+        await page.chooseOrchestrationPolicy("autonomous")
+        let second = try #require(page.autonomousConfirmation)
+        #expect(first != second && page.autonomousConfirmShown)
+        await page.confirmAutonomous(first)
+        await page.confirmAutonomous(AgentFollowUpModel.AutonomousConfirmation())
+        #expect(hub.sent("PUT", "/api/v1/assistant").isEmpty && page.autonomousConfirmation == second)
+        await page.confirmAutonomous(second)
+        page.autonomousConfirmClosed()
+        expectOneConfirmedWrite(hub, page, seen)
+    }
+
+    /// A confirmation left by an alert that closed without an answer is dropped by a reload or another choice.
+    @Test func aReloadOrAnotherChoiceDropsALeftoverConfirmation() async throws {
+        let hub = FakeHub()
+        let page = await autonomousPage(hub)
+        await page.chooseOrchestrationPolicy("autonomous")
+        let left = try #require(page.autonomousConfirmation)
+        page.autonomousConfirmClosed()
+        await page.load()
+        #expect(page.autonomousConfirmation == nil)
+        await page.confirmAutonomous(left)
+        #expect(hub.sent("PUT", "/api/v1/assistant").isEmpty, "reloaded: nothing sent")
+
+        // From an older hub still on Model-led (shown as Guided), Guided saves at once and drops the leftover confirmation.
+        let modelLed = Self.state.replacingOccurrences(of: #""orchestration_policy":"guided""#, with: #""orchestration_policy":"model_led""#)
+        let other = FakeHub()
+        other.on("GET", "/api/v1/assistant", json: modelLed)
+        other.on("PUT", "/api/v1/assistant", json: Self.state)
+        let switching = self.page(other)
+        await switching.load()
+        await switching.chooseOrchestrationPolicy("autonomous")
+        let stale = try #require(switching.autonomousConfirmation)
+        switching.autonomousConfirmClosed()
+        await switching.chooseOrchestrationPolicy("guided")
+        #expect(switching.autonomousConfirmation == nil && switching.state?.orchestrationPolicy == "guided")
+        await switching.confirmAutonomous(stale)
+        let puts = other.sent("PUT", "/api/v1/assistant")
+        #expect(puts.count == 1 && Self.object(puts.first?.body)["confirm_autonomous"] == nil, "only the Guided write")
+    }
+
+    /// Stepping down from Full Autonomy is one tap: no confirmation, no `confirm_autonomous`.
+    @Test func steppingDownFromFullAutonomySavesAtOnce() async throws {
+        let autonomous = Self.state.replacingOccurrences(of: #""orchestration_policy":"guided""#, with: #""orchestration_policy":"autonomous""#)
+        for target in ["guided"] {
+            let hub = FakeHub()
+            hub.on("GET", "/api/v1/assistant", json: autonomous)
+            hub.on("PUT", "/api/v1/assistant", json: autonomous.replacingOccurrences(of: #""orchestration_policy":"autonomous""#,
+                                                                                     with: #""orchestration_policy":"\#(target)""#))
+            let seen = Seen()
+            let page = page(hub, seen: seen)
+            await page.load()
+            await page.chooseOrchestrationPolicy(target)
+            let b = Self.object(hub.sent("PUT", "/api/v1/assistant").first?.body)
+            #expect(hub.sent("PUT", "/api/v1/assistant").count == 1 && b.count == 1 && b["orchestration_policy"] as? String == target, "\(target)")
+            #expect(!page.autonomousConfirmShown && page.autonomousConfirmation == nil, "\(target)")
+            #expect(page.state?.orchestrationPolicy == target && seen.toasts.isEmpty, "\(target)")
+        }
+    }
+
+    /// Two tiers (#29028): an older hub's `model_led` is shown as Guided; the notice and the switches decode; choosing
+    /// Guided there writes `guided`; the model_led bundle route is never asked for.
+    @Test func anOlderHubsModelLedShowsAsGuidedAndTheRetiredNoticeDecodes() async throws {
+        #expect(AgentFollowUpText.displayedPolicy("model_led") == "guided")
+        #expect(AgentFollowUpText.displayedPolicy("guided") == "guided" && AgentFollowUpText.displayedPolicy("autonomous") == "autonomous")
+        #expect(AgentFollowUpText.displayedPolicy("custom_future") == "custom_future")
+
+        let migrated = try JSON.decoder.decode(APIClient.AssistantState.self, from: Data(Self.state
+            .replacingOccurrences(of: #""orchestration_policy":"guided""#,
+                                  with: #""orchestration_policy":"guided","orchestration_policy_notice":"model_led_retired""#).utf8))
+        #expect(migrated.orchestrationPolicyNotice == AgentFollowUpText.modelLedRetiredNotice)
+        #expect(Self.wire(migrated)["orchestration_policy_notice"] as? String == "model_led_retired")
+        let plain = try JSON.decoder.decode(APIClient.AssistantState.self, from: Data(Self.state.utf8))
+        #expect(plain.orchestrationPolicyNotice == nil && plain.promptRuntimeSlim == nil, "an older hub sends neither")
+
+        let modelLed = Self.state.replacingOccurrences(of: #""orchestration_policy":"guided""#, with: #""orchestration_policy":"model_led""#)
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/assistant", json: modelLed)
+        hub.on("PUT", "/api/v1/assistant", json: Self.state)
+        let seen = Seen()
+        let page = page(hub, seen: seen)
+        await page.load()
+        await page.chooseOrchestrationPolicy("model_led")
+        #expect(hub.sent("PUT", "/api/v1/assistant").isEmpty, "model_led is never written")
+        await page.chooseOrchestrationPolicy("guided")
+        let b = Self.object(hub.sent("PUT", "/api/v1/assistant").first?.body)
+        #expect(b.count == 1 && b["orchestration_policy"] as? String == "guided")
+        #expect(page.state?.orchestrationPolicy == "guided" && seen.toasts.isEmpty)
+        #expect(hub.sent("GET", "/api/v1/assistant/settings/model-led-bundle").isEmpty)
+    }
+
+    /// The prompt-slimming switches (#29028): read-only when on under Full Autonomy; a saved false an older hub lets win
+    /// there stays editable; a tier change takes the effective values the hub answers with.
+    @Test func promptSlimSwitchesLockOnlyWhenOnUnderFullAutonomy() async throws {
+        func state(_ policy: String, runtime: Bool, dedup: Bool, worker: Bool) throws -> APIClient.AssistantState {
+            try JSON.decoder.decode(APIClient.AssistantState.self, from: Data(Self.state.replacingOccurrences(
+                of: #""orchestration_policy":"guided""#,
+                with: #""orchestration_policy":"\#(policy)","prompt_runtime_slim":\#(runtime),"prompt_context_dedup":\#(dedup),"prompt_worker_slim":\#(worker)"#).utf8))
+        }
+        let guided = try state("guided", runtime: true, dedup: false, worker: true)
+        #expect(AgentFollowUpText.PromptSlim.allCases.map { $0.locked(in: guided) } == [false, false, false])
+        #expect(AgentFollowUpText.PromptSlim.allCases.map { $0.value(in: guided) } == [true, false, true])
+        let autonomous = try state("autonomous", runtime: true, dedup: true, worker: true)
+        #expect(AgentFollowUpText.PromptSlim.allCases.map { $0.locked(in: autonomous) } == [true, true, true])
+        let olderHub = try state("autonomous", runtime: true, dedup: false, worker: true)
+        #expect(AgentFollowUpText.PromptSlim.allCases.map { $0.locked(in: olderHub) } == [true, false, true])
+        let modelLed = try state("model_led", runtime: true, dedup: true, worker: true)
+        #expect(AgentFollowUpText.PromptSlim.allCases.map { $0.locked(in: modelLed) } == [false, false, false])
+
+        let onAutonomous = Self.state.replacingOccurrences(of: #""orchestration_policy":"guided""#,
+            with: #""orchestration_policy":"autonomous","prompt_runtime_slim":true,"prompt_context_dedup":true,"prompt_worker_slim":true"#)
+        let backToGuided = Self.state.replacingOccurrences(of: #""orchestration_policy":"guided""#,
+            with: #""orchestration_policy":"guided","prompt_runtime_slim":false,"prompt_context_dedup":true,"prompt_worker_slim":false"#)
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/assistant", json: onAutonomous)
+        hub.on("PUT", "/api/v1/assistant", json: backToGuided)
+        let page = page(hub)
+        await page.load()
+        await page.chooseOrchestrationPolicy("guided")
+        let s = try #require(page.state)
+        #expect(s.orchestrationPolicy == "guided" && s.promptRuntimeSlim == false && s.promptContextDedup == true && s.promptWorkerSlim == false)
     }
 
     @Test func orchestrationPolicyPreservesUnknownFutureValueAndHidesWhenBlank() throws {

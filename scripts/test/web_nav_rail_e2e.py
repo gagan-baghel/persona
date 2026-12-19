@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """End-to-end check of the question navigation rail (#1739): a wide chat with several of your questions draws a slim
-tick rail in its left margin (one tick per question); hovering a tick previews the question and the start of its
+tick rail in its right margin (one tick per question); hovering a tick previews the question and the start of its
 answer, clicking jumps to that turn (the question lands near the top, its tick becomes the current one), Tab reaches
 the ticks with a visible focus state, and the rail dims after a moment of quiet. A narrow screen and a short chat
 draw nothing: with --base (the same page served from origin/main) those two states must be pixel-identical.

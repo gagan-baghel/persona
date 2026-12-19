@@ -365,6 +365,80 @@ final class TodosV1AnswersTests: XCTestCase {
         }
     }
 
+    /// With `PERSONA_TODOS_DELIVERY=1`, the tray's decision as a recorded answer stands (#25289, #25490, #25534), saved
+    /// for review in each scheme: on its way, then delivered (the mock's `delivery=pending`); refused and kept, with Send
+    /// again (`refused`); blocked as the list says it, and its ⋯ with Don't handle (`blocked`).
+    @MainActor func testDeliveryFrames() throws {
+        guard env["PERSONA_TODOS_DELIVERY"] == "1", let hub = env["PERSONA_TODOS_HUB"], let dir = env["PERSONA_SHOTS"] else {
+            throw XCTSkip("PERSONA_TODOS_DELIVERY=1 with PERSONA_TODOS_HUB and PERSONA_SHOTS")
+        }
+        let base = try XCTUnwrap(URL(string: hub))
+        defer { _ = try? mock(base, "GET", "mock/reset") }
+        let style = env["PERSONA_TODOS_STYLES"] ?? UITestStyle.name
+        for scheme in (env["PERSONA_TODOS_SCHEME"] ?? "light").split(separator: ",").map(String.init) {
+            for scene in ["refused", "blocked", "pending"] {
+                _ = try? mock(base, "GET", "mock/reset")
+                // a query, not a path: `appending(path:)` would escape its `?`
+                _ = try Data(contentsOf: try XCTUnwrap(URL(string: hub + "/mock/todo-view?delivery=" + scene)))
+                app?.terminate()
+                app = XCUIApplication()
+                let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
+                app.launchArguments = ["-pairURL", pair, "-tab", "assistant", "-ui.style", style, "-ui.scheme", scheme,
+                                       "-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-showTodosV1", "YES"]
+                app.launchPinned()
+                app.openActionTray("needs-you", timeout: 60)
+                let name = "iphone-tray~\(scene)-\(style)-\(scheme)"
+                if scene == "blocked" {
+                    let kept = element("decision.kept.t01")
+                    if !kept.waitForExistence(timeout: 10) { app.expandTrayRows(timeout: 3) }
+                    XCTAssertTrue(kept.waitForExistence(timeout: 20), "no blocked round:\n\(app.debugDescription)")
+                    XCTAssertFalse(element("decision.option.0").exists, "a blocked round offers no options")
+                    sleep(2)
+                    save(dir, name)
+                    element("decision.more.t01").tap()
+                    sleep(1)
+                    save(dir, name + "~menu")
+                    continue
+                }
+                let option = element("decision.option.1")
+                if !option.waitForExistence(timeout: 10) { app.expandTrayRows(timeout: 3) }
+                XCTAssertTrue(option.waitForExistence(timeout: 20), "no decision in the tray:\n\(app.debugDescription)")
+                option.tap()
+                if scene == "pending" {
+                    // The round leaves the list once the hub has it recorded: the toast says it is on its way, then
+                    // (the mock settles it 6 s later) that it reached the Agent. Sent once its Undo window (8 s) ends.
+                    if env["PERSONA_TODOS_DELIVERY_PROBE"] == "1" {
+                        sleep(11)
+                        save(dir, name + "~probe11")
+                        sleep(5)
+                        save(dir, name + "~probe16")
+                    }
+                    let onItsWay = app.descendants(matching: .any).matching(identifier: "toast")
+                        .matching(NSPredicate(format: "label CONTAINS %@", "Delivering")).firstMatch
+                    XCTAssertTrue(onItsWay.waitForExistence(timeout: 25), "not on its way:\n\(app.debugDescription)")
+                    save(dir, name)
+                    let reached = app.descendants(matching: .any).matching(identifier: "toast")
+                        .matching(NSPredicate(format: "label CONTAINS %@", "reached the Agent")).firstMatch
+                    XCTAssertTrue(reached.waitForExistence(timeout: 15), "not settled:\n\(app.debugDescription)")
+                    save(dir, name + "~delivered")
+                } else {
+                    if env["PERSONA_TODOS_DELIVERY_PROBE"] == "1" {
+                        sleep(12)
+                        save(dir, name + "~probe12")
+                        try? app.debugDescription.write(toFile: dir + "/" + name + "~probe12.txt", atomically: true, encoding: .utf8)
+                    }
+                    // the list read after the answer folds the tray's rows again: opened while waiting
+                    let kept = element("decision.kept.t01")
+                    for _ in 0..<8 where !kept.waitForExistence(timeout: 3) { app.expandTrayRows(timeout: 2) }
+                    XCTAssertTrue(kept.exists, "not kept:\n\(app.debugDescription)")
+                    XCTAssertTrue(element("decision.send-again.t01").exists, "no Send again")
+                    sleep(1)
+                    save(dir, name)
+                }
+            }
+        }
+    }
+
     /// The screen as `name`.png in `dir`.
     @MainActor private func save(_ dir: String, _ name: String) {
         let png = XCUIScreen.main.screenshot().pngRepresentation

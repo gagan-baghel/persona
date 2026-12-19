@@ -73,10 +73,10 @@ func TestLaunchAgentReportSpeaksEveryLanguage(t *testing.T) {
 		detail, fix string
 		hint        string
 	}{
-		{name: "English", lang: i18n.En, detail: "The resident-node LaunchAgent has no ProcessType", fix: "this fix left it unchanged", hint: "Run personad node doctor --fix in a terminal on this Mac"},
-		{name: "Chinese", lang: i18n.ZhHans, detail: "常驻 node 的 LaunchAgent 没写 ProcessType", fix: "这次修复没动它", hint: launchdFixHintInside},
-		{name: "Japanese", lang: i18n.Ja, detail: "常駐ノードのLaunchAgentにProcessTypeがありません", fix: "今回の修復では変更していません", hint: "このMacのターミナルでpersonad node doctor --fixを実行してください"},
-		{name: "unknown resolved to English", lang: i18n.Resolve("de"), detail: "The resident-node LaunchAgent has no ProcessType", fix: "this fix left it unchanged", hint: "Run personad node doctor --fix in a terminal on this Mac"},
+		{name: "English", lang: i18n.En, detail: "The LaunchAgent for Persona's background service has no ProcessType", fix: "this fix left it unchanged", hint: "Run personad node doctor --fix in a terminal on this Mac"},
+		{name: "Chinese", lang: i18n.ZhHans, detail: "Persona 后台服务的 LaunchAgent 没写 ProcessType", fix: "这次修复没动它", hint: launchdFixHintInside},
+		{name: "Japanese", lang: i18n.Ja, detail: "Persona のバックグラウンドサービスのLaunchAgentにProcessTypeがありません", fix: "今回の修復では変更していません", hint: "このMacのターミナルでpersonad node doctor --fixを実行してください"},
+		{name: "unknown resolved to English", lang: i18n.Resolve("de"), detail: "The LaunchAgent for Persona's background service has no ProcessType", fix: "this fix left it unchanged", hint: "Run personad node doctor --fix in a terminal on this Mac"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := checkLaunchAgent(launchAgent{exists: true}, DoctorOptions{Lang: tc.lang, LaunchAgent: "/persona-test/agent.plist", InsideNode: true, Fix: true})

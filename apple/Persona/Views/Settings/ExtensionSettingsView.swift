@@ -60,8 +60,13 @@ struct ExtensionSettingsView<Configuration: View, AdvancedInformation: View>: Vi
             updates
             // Review's download, checks and install, right under the button that started it (#3692).
             if let op = lifecycle.operation {
-                ExtensionOperationSection(operation: op, name: detail.plugin.name) {
-                    Task { if await lifecycle.retry() { await page.load() } }
+                ExtensionOperationSection(
+                    operation: op,
+                    name: detail.plugin.name,
+                    partial: lifecycle.partialLines(for: op, memberNames: page.memberNames),
+                    keepData: lifecycle.operationKeepData
+                ) {
+                    Task { if await lifecycle.retry(), !lifecycle.uninstalled { await page.load() } }
                 } review: {
                     Task {
                         do { try await lifecycle.review(op) } catch { AppModel.shared.toast = Toast(error.localizedDescription, style: .error) }
@@ -227,10 +232,11 @@ struct ExtensionSettingsView<Configuration: View, AdvancedInformation: View>: Vi
 
     private var danger: some View {
         Section {
-            Button(role: .destructive) {} label: {
+            Button(role: .destructive) { lifecycle.confirmUninstall = true } label: {
                 Label { Text("Uninstall").lineLimit(1) } icon: { ThemedIcon(Theme.Icon.delete) }
             }
             .themedButton()
+            .tint(Theme.danger)
             .disabled(busy || !policy.canUninstall)
             .accessibilityIdentifier("extension-uninstall")
         } header: {
@@ -251,6 +257,20 @@ struct ExtensionSettingsPageWork: ViewModifier {
     let page: ExtensionModel
     let lifecycle: ExtensionSettingsLifecycle
     @Binding var roster: ManagerRoster?
+    @Environment(\.dismiss) private var dismiss
+    @State private var didFinishUninstall = false
+
+    private func finishUninstall() {
+        guard !didFinishUninstall else { return }
+        if lifecycle.removalNotice != nil {
+            Haptics.attention()
+            return
+        }
+        didFinishUninstall = true
+        Haptics.success()
+        AppModel.shared.toast = Toast(lifecycle.removalMessage, style: .success)
+        dismiss()
+    }
 
     func body(content: Content) -> some View {
         content
@@ -265,7 +285,53 @@ struct ExtensionSettingsPageWork: ViewModifier {
             .task { await lifecycle.loadOperations() }
             // One started earlier (the page left and opened again) went through while this page is up: read it again.
             .onChange(of: lifecycle.operationState) { old, new in
-                if old == .running, new == .succeeded { Task { await page.load() } }
+                if old == .running, new == .succeeded {
+                    if lifecycle.uninstalled {
+                        finishUninstall()
+                    } else {
+                        Task { await page.load() }
+                    }
+                }
+            }
+            .accessibleConfirmationDialog("Turn Off Dependent Extensions and Uninstall?", isPresented: Binding(
+                get: { lifecycle.uninstallConfirmation != nil },
+                set: { if !$0 { lifecycle.uninstallConfirmation = nil } }
+            ), titleVisibility: .visible, hasCancel: true) {
+                Button(role: .destructive) {
+                    Task {
+                        if await lifecycle.uninstall(keepData: lifecycle.removingKeepData, cascade: true, members: lifecycle.removingMembers) {
+                            finishUninstall()
+                        }
+                    }
+                } label: { Text("Turn Off Dependents and Uninstall").lineLimit(1) }
+                .accessibilityIdentifier("extension-uninstall-cascade")
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(lifecycle.uninstallConfirmation?.message ?? "")
+            }
+            .sheet(isPresented: Binding(get: { lifecycle.confirmUninstall }, set: { lifecycle.confirmUninstall = $0 })) {
+                if let detail = page.detail {
+                    ExtensionUninstallSheet(
+                        name: detail.plugin.name,
+                        version: detail.plugin.version,
+                        isPack: lifecycle.isPack,
+                        memberNames: lifecycle.members.map { page.memberNames[$0.id] ?? $0.id },
+                        confirmID: "extension-uninstall-confirm",
+                        membersConfirmID: "extension-uninstall-members"
+                    ) { keepData, members in
+                        Task {
+                            if await lifecycle.uninstall(keepData: keepData, members: members) {
+                                finishUninstall()
+                            }
+                        }
+                    }
+                }
+            }
+            .sheet(item: Binding(get: { lifecycle.removalNotice }, set: { if $0 == nil { lifecycle.acknowledgeRemoval() } })) { notice in
+                ExtensionRemovalNoticeSheet(notice: notice) {
+                    lifecycle.acknowledgeRemoval()
+                    if lifecycle.uninstalled { dismiss() }
+                }
             }
             // Closed without Update: the operation waiting on this preview is canceled.
             .sheet(isPresented: Binding(get: { lifecycle.preview != nil }, set: { if !$0 { lifecycle.dismissPreview() } })) {

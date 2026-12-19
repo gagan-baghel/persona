@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/voicelint"
 )
 
 const (
@@ -39,13 +40,6 @@ var (
 	// user-supplied text so untrusted markup can never smuggle <at user_id="all">
 	// into lark-cli or leak raw XML to external plugins.
 	messagingRawAtTagRe = lazyre.New(`(?i)<\s*/?\s*at(?:\s|/|>|$)`)
-
-	messagingFenceOpenRe  = lazyre.New("^\\s*```")
-	messagingFenceCloseRe = lazyre.New("^\\s*```\\s*$")
-
-	// messagingNonFencedSkipRe skips inline code spans, Markdown HTTP(S) links,
-	// and bare HTTP(S) URLs so @Name mentions are matched strictly in prose.
-	messagingNonFencedSkipRe = lazyre.New("`[^`\\r\\n]+`|\\[[^\\]\\r\\n]+\\]\\((?i:https?)://[^\\s<>()]+\\)|(?i:https?)://[^\\s<>()]+")
 )
 
 type messagingSendersResponse struct {
@@ -279,7 +273,8 @@ func (h *Manager) serveMessagingSenders(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ownerIdentity := h.messagingOwnerOutboundIdentity(r.Context())
-	res, err := h.outboundPrepare(r.Context(), assistantwire.InboxOutboundPrepareParams{
+	lang := i18n.OfWriter(w)
+	res, err := h.outboundPrepare(i18n.With(r.Context(), lang), assistantwire.InboxOutboundPrepareParams{
 		Channel:         source,
 		Target:          convID,
 		DefaultIdentity: connectorwire.OutboundIdentity(ownerIdentity),
@@ -291,7 +286,7 @@ func (h *Manager) serveMessagingSenders(w http.ResponseWriter, r *http.Request) 
 		writeErrCode(w, http.StatusBadRequest, "bad_request", err)
 		return
 	}
-	enforceMessagingCrossChannelThreadGuard(res.Options, source, replyInThread, i18n.OfWriter(w))
+	enforceMessagingCrossChannelThreadGuard(res.Options, source, replyInThread, lang)
 	writeJSON(w, messagingSendersResponse{
 		Options:       toMessagingProtoSenderOptions(res.Options),
 		DefaultSender: chooseMessagingDefaultSender(res.Options, source, account, ownerIdentity),
@@ -351,7 +346,7 @@ func sanitizeMessagingMentions(raw []connectorwire.OutboundMention) ([]validated
 
 func hasUnsafeMessagingMentionName(s string) bool {
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x2028 || r == 0x2029 || isUnsafeOutboundBidi(r) || unicode.Is(unicode.Cf, r) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x2028 || r == 0x2029 || unicode.Is(unicode.Cf, r) {
 			return true
 		}
 	}
@@ -380,15 +375,34 @@ func isMessagingEmailLocalChar(b byte) bool {
 		b == '.' || b == '_' || b == '%' || b == '+' || b == '-'
 }
 
+func isMessagingCJK(r rune) bool {
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
+}
+
+func isMessagingMentionLeadingBoundary(text string, atIdx int) bool {
+	if atIdx <= 0 {
+		return true
+	}
+	last := text[atIdx-1]
+	if last < utf8.RuneSelf {
+		return !isMessagingEmailLocalChar(last)
+	}
+	r, _ := utf8.DecodeLastRuneInString(text[:atIdx])
+	if isMessagingCJK(r) {
+		return true
+	}
+	return !(unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r))
+}
+
 func isMessagingMentionBoundary(rest string) bool {
 	if rest == "" {
 		return true
 	}
 	r, _ := utf8.DecodeRuneInString(rest)
-	if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
+	if isMessagingCJK(r) {
 		return true
 	}
-	return !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-')
+	return !(unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) || r == '_' || r == '-')
 }
 
 type messagingRawLine struct {
@@ -423,29 +437,283 @@ type messagingSpan struct {
 	end   int
 }
 
+func parseMessagingFenceOpen(line string) (fenceChar byte, fenceLen int, ok bool) {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	if i >= len(line) || (line[i] != '`' && line[i] != '~') {
+		return 0, 0, false
+	}
+	ch := line[i]
+	start := i
+	for i < len(line) && line[i] == ch {
+		i++
+	}
+	n := i - start
+	if n < 3 {
+		return 0, 0, false
+	}
+	if ch == '`' && strings.IndexByte(line[i:], '`') >= 0 {
+		return 0, 0, false
+	}
+	return ch, n, true
+}
+
+func isMessagingFenceClose(line string, fenceChar byte, fenceLen int) bool {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	start := i
+	for i < len(line) && line[i] == fenceChar {
+		i++
+	}
+	if i-start < fenceLen {
+		return false
+	}
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	return i == len(line)
+}
+
+func matchMessagingHTTPSchemeLen(s string, idx int) int {
+	rem := len(s) - idx
+	if rem >= 8 &&
+		(s[idx] == 'h' || s[idx] == 'H') &&
+		(s[idx+1] == 't' || s[idx+1] == 'T') &&
+		(s[idx+2] == 't' || s[idx+2] == 'T') &&
+		(s[idx+3] == 'p' || s[idx+3] == 'P') &&
+		(s[idx+4] == 's' || s[idx+4] == 'S') &&
+		s[idx+5] == ':' && s[idx+6] == '/' && s[idx+7] == '/' {
+		return 8
+	}
+	if rem >= 7 &&
+		(s[idx] == 'h' || s[idx] == 'H') &&
+		(s[idx+1] == 't' || s[idx+1] == 'T') &&
+		(s[idx+2] == 't' || s[idx+2] == 'T') &&
+		(s[idx+3] == 'p' || s[idx+3] == 'P') &&
+		s[idx+4] == ':' && s[idx+5] == '/' && s[idx+6] == '/' {
+		return 7
+	}
+	return 0
+}
+
+func isMessagingASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+func indexMessagingCaseFoldCloseAt(s string, from int) int {
+	for i := from; i+5 <= len(s); i++ {
+		if s[i] == '<' && s[i+1] == '/' &&
+			(s[i+2] == 'a' || s[i+2] == 'A') &&
+			(s[i+3] == 't' || s[i+3] == 'T') &&
+			s[i+4] == '>' {
+			return i
+		}
+	}
+	return -1
+}
+
+func scanNonFencedMessagingSpans(text string, chunkStart, chunkEnd int, dst []messagingSpan) []messagingSpan {
+	if chunkEnd <= chunkStart {
+		return dst
+	}
+	chunk := text[chunkStart:chunkEnd]
+	noBacktickClose := map[int]int{}
+	noGtFrom := -1
+	noAtCloseFrom := -1
+
+	for i := 0; i < len(chunk); {
+		switch chunk[i] {
+		case '`':
+			ticks := 1
+			for i+ticks < len(chunk) && chunk[i+ticks] == '`' {
+				ticks++
+			}
+			if endLine, failed := noBacktickClose[ticks]; failed && i < endLine {
+				i += ticks
+				continue
+			}
+			k := i + ticks
+			found := -1
+			for k < len(chunk) && chunk[k] != '\r' && chunk[k] != '\n' {
+				if chunk[k] == '`' {
+					runLen := 1
+					for k+runLen < len(chunk) && chunk[k+runLen] == '`' {
+						runLen++
+					}
+					if runLen == ticks && k > i+ticks {
+						found = k + runLen
+						break
+					}
+					k += runLen
+					continue
+				}
+				k++
+			}
+			if found > 0 {
+				dst = append(dst, messagingSpan{start: chunkStart + i, end: chunkStart + found})
+				i = found
+				continue
+			}
+			noBacktickClose[ticks] = k
+			i += ticks
+
+		case '[':
+			depth := 1
+			k := i + 1
+			for k < len(chunk) && chunk[k] != '\r' && chunk[k] != '\n' {
+				if chunk[k] == '[' {
+					if depth == 1 {
+						depth = 2
+					} else {
+						depth = -1
+						break
+					}
+				} else if chunk[k] == ']' {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+				k++
+			}
+			if depth == 0 && k > i+1 && k+1 < len(chunk) && chunk[k+1] == '(' {
+				urlStart := k + 2
+				if schemeLen := matchMessagingHTTPSchemeLen(chunk, urlStart); schemeLen > 0 {
+					schemeEnd := urlStart + schemeLen
+					u := schemeEnd
+					parenDepth := 0
+					linkEnd := -1
+					for u < len(chunk) {
+						b := chunk[u]
+						if b <= 0x20 || b == 0x7f || b == '<' || b == '>' {
+							break
+						}
+						if b == '(' {
+							if parenDepth == 0 {
+								parenDepth = 1
+							} else {
+								break
+							}
+						} else if b == ')' {
+							if parenDepth == 1 {
+								parenDepth = 0
+							} else {
+								if u > schemeEnd {
+									linkEnd = u + 1
+								}
+								break
+							}
+						}
+						u++
+					}
+					if linkEnd > 0 {
+						dst = append(dst, messagingSpan{start: chunkStart + i, end: chunkStart + linkEnd})
+						i = linkEnd
+						continue
+					}
+				}
+			}
+			i++
+
+		case 'h', 'H':
+			if schemeLen := matchMessagingHTTPSchemeLen(chunk, i); schemeLen > 0 {
+				schemeEnd := i + schemeLen
+				u := schemeEnd
+				parenDepth := 0
+				openParen := -1
+				for u < len(chunk) {
+					b := chunk[u]
+					if b <= 0x20 || b >= 0x7f || b == '<' || b == '>' || b == '"' || b == '\'' || b == ',' || b == ';' || b == '!' {
+						break
+					}
+					if b == '(' {
+						if parenDepth == 0 {
+							parenDepth = 1
+							openParen = u
+						} else {
+							break
+						}
+					} else if b == ')' {
+						if parenDepth == 1 {
+							parenDepth = 0
+							openParen = -1
+						} else {
+							break
+						}
+					}
+					u++
+				}
+				if parenDepth > 0 && openParen >= schemeEnd {
+					u = openParen
+				}
+				for u > schemeEnd && (chunk[u-1] == '.' || chunk[u-1] == '?' || chunk[u-1] == ':') {
+					u--
+				}
+				if u > schemeEnd {
+					dst = append(dst, messagingSpan{start: chunkStart + i, end: chunkStart + u})
+					i = u
+					continue
+				}
+			}
+			i++
+
+		case '<':
+			if i+3 < len(chunk) &&
+				(chunk[i+1] == 'a' || chunk[i+1] == 'A') &&
+				(chunk[i+2] == 't' || chunk[i+2] == 'T') &&
+				(chunk[i+3] == '>' || isMessagingASCIIWhitespace(chunk[i+3])) {
+				openEnd := -1
+				if noGtFrom < 0 || i+3 < noGtFrom {
+					if rel := strings.IndexByte(chunk[i+3:], '>'); rel >= 0 {
+						openEnd = i + 3 + rel
+					} else {
+						noGtFrom = i + 3
+					}
+				}
+				if openEnd >= 0 {
+					closeIdx := -1
+					if noAtCloseFrom < 0 || openEnd+1 < noAtCloseFrom {
+						closeIdx = indexMessagingCaseFoldCloseAt(chunk, openEnd+1)
+						if closeIdx < 0 {
+							noAtCloseFrom = openEnd + 1
+						}
+					}
+					if closeIdx >= 0 {
+						end := closeIdx + 5
+						dst = append(dst, messagingSpan{start: chunkStart + i, end: chunkStart + end})
+						i = end
+						continue
+					}
+				}
+			}
+			i++
+
+		default:
+			i++
+		}
+	}
+	return dst
+}
+
 func findMessagingProtectedSpans(text string) []messagingSpan {
 	if text == "" {
 		return nil
 	}
 	lines := splitMessagingLines(text)
 	var spans []messagingSpan
-	scanNonFenced := func(chunkStart, chunkEnd int) {
-		if chunkEnd <= chunkStart {
-			return
-		}
-		for _, loc := range messagingNonFencedSkipRe.FindAllStringIndex(text[chunkStart:chunkEnd], -1) {
-			spans = append(spans, messagingSpan{start: chunkStart + loc[0], end: chunkStart + loc[1]})
-		}
-	}
 	chunkStart := 0
 	for i := 0; i < len(lines); {
-		if messagingFenceOpenRe.MatchString(lines[i].body) {
+		if fenceChar, fenceLen, ok := parseMessagingFenceOpen(lines[i].body); ok {
 			j := i + 1
-			for j < len(lines) && !messagingFenceCloseRe.MatchString(lines[j].body) {
+			for j < len(lines) && !isMessagingFenceClose(lines[j].body, fenceChar, fenceLen) {
 				j++
 			}
 			if j < len(lines) {
-				scanNonFenced(chunkStart, lines[i].start)
+				spans = scanNonFencedMessagingSpans(text, chunkStart, lines[i].start, spans)
 				spans = append(spans, messagingSpan{start: lines[i].start, end: lines[j].end})
 				chunkStart = lines[j].end
 				i = j + 1
@@ -454,7 +722,7 @@ func findMessagingProtectedSpans(text string) []messagingSpan {
 		}
 		i++
 	}
-	scanNonFenced(chunkStart, len(text))
+	spans = scanNonFencedMessagingSpans(text, chunkStart, len(text), spans)
 	return spans
 }
 
@@ -481,7 +749,7 @@ func scanMessagingProseMentions(text string, mentions []validatedMessagingMentio
 
 	scanChunk := func(chunkStart, chunkEnd int) {
 		for i := chunkStart; i < chunkEnd; {
-			if text[i] == '@' && (i == 0 || !isMessagingEmailLocalChar(text[i-1])) {
+			if text[i] == '@' && isMessagingMentionLeadingBoundary(text, i) {
 				rest := text[i+1 : chunkEnd]
 				hit := false
 				for _, c := range candidates {
@@ -495,6 +763,10 @@ func scanMessagingProseMentions(text string, mentions []validatedMessagingMentio
 								}
 							} else {
 								b.WriteString(text[i : i+1+len(c.name)])
+								if _, dup := seen[c.ref]; !dup {
+									seen[c.ref] = struct{}{}
+									matched = append(matched, connectorwire.OutboundMention{Ref: c.ref, Name: c.name})
+								}
 							}
 						} else {
 							b.WriteString(text[i : i+1+len(c.name)])
@@ -737,24 +1009,38 @@ func (h *Manager) serveMessagingOutbound(w http.ResponseWriter, r *http.Request)
 		"connector": chosen.Connector,
 	}
 	through := map[string]string{
-		"kind":            "user_direct",
-		"surface":         "composer",
-		"selected_sender": string(chosen.Key),
-		"outcome":         "pending",
+		"kind":              "user_direct",
+		"surface":           "composer",
+		"selected_sender":   string(chosen.Key),
+		"outcome":           "pending",
+		"outbound_event_id": newSentEventID(),
 	}
 	origin := map[string]string{
 		"device_id": p.ID,
 	}
-	ledgerID, err := st.RecordSentAsUser(r.Context(), db.SentAsUser{
+	auditText := cutRunes(cleanText(sendText), connector.SentTextMost)
+	sentRow := db.SentAsUser{
 		At:         sentLedgerNow(),
 		Connector:  chosen.Connector,
 		Action:     "message_send",
-		Text:       cutRunes(cleanText(sendText), connector.SentTextMost),
+		Text:       auditText,
 		Summary:    cutRunes(oneLine(cleanText(sendText)), sentSummaryMost),
 		Target:     marshal(targetMeta),
 		Origin:     marshal(origin),
 		LetThrough: marshal(through),
-	})
+		OriginKind: connectorwire.SentOriginDesktop,
+		Authored:   proto.SentAuthoredOwner, // typed in the composer by the owner (#28305)
+	}
+	if strings.TrimSpace(auditText) != "" {
+		sentRow.Lang = voicelint.DetectLanguage(auditText)
+	}
+	if chosen.Identity == connectorwire.OutboundIdentityUser &&
+		chosen.ChatScope != connectorwire.OutboundChatScopeBotDM &&
+		!strings.EqualFold(chosen.OptionKey, string(connectorwire.OutboundIdentityBot)) &&
+		!strings.HasPrefix(strings.ToLower(chosen.OptionKey), "bot:") {
+		sentRow.PipelineVersion = connectorwire.SentVoicePipelineVersion
+	}
+	ledgerID, err := st.RecordSentAsUser(r.Context(), sentRow)
 	if err != nil {
 		relCtx, relCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 		_ = st.SettleSend(relCtx, claimKey, "")

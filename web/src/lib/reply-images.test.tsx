@@ -44,9 +44,9 @@ describe("addresses", () => {
     for (const src of ["", "/api/v1/x", "//img.example.com/a.jpg", "data:image/png;base64,AA", "shot.png", "file:///a.png"]) expect(isWebImage(src)).toBe(false);
   });
 
-  it("go to the hub escaped, plus signs and all", () => {
+  it("go to the hub escaped, plus signs and all, without embedding a token", () => {
     expect(remoteImageURL("https://img.test/a+b.jpg?x=1&y=2#f", 768, "t k")).toBe(
-      "/api/v1/remote-image?url=https%3A%2F%2Fimg.test%2Fa%2Bb.jpg%3Fx%3D1%26y%3D2%23f&size=768&token=t%20k",
+      "/api/v1/remote-image?url=https%3A%2F%2Fimg.test%2Fa%2Bb.jpg%3Fx%3D1%26y%3D2%23f&size=768",
     );
   });
 

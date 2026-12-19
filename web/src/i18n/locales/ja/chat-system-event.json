@@ -1,0 +1,10 @@
+{
+  "untitled": "システムイベントの要約",
+  "source": "送信元：{source}",
+  "stored_on_hub": "ここには要約のみ表示されます。全文は Persona サーバーに保存されています。",
+  "open_link": "元のリンクを開く",
+  "status_relayed": "転送済み",
+  "status_fyi": "参考通知",
+  "status_forwarded": "転送",
+  "status_update": "更新"
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/visiblewrite"
 )
 
 // Proxy replies (docs/extensions/bots.md "Proxy replies handed off from a group"). A teammate's question handed to the
@@ -166,6 +168,7 @@ func (l *Layer) HandoffToolCall(ctx context.Context, handoff, name string, args 
 			s.handoffFail(r.ID, "failed")
 			return proto.TextResult("the reply could not be posted; end your turn", true)
 		}
+		s.observeBotGroupReply("handoff", text)
 		s.handoffSetState(r.ID, handoffStatePosted, "")
 		return proto.TextResult("posted", false)
 	}
@@ -174,6 +177,7 @@ func (l *Layer) HandoffToolCall(ctx context.Context, handoff, name string, args 
 		s.handoffFail(r.ID, "failed")
 		return proto.TextResult("the reply could not be held for confirmation; end your turn", true)
 	}
+	s.observeBotGroupReply("handoff", text)
 	return proto.TextResult("held until the owner confirms; end your turn now, do not call again", false)
 }
 
@@ -288,6 +292,32 @@ func handoffFirst(values ...string) string {
 }
 
 func handoffOneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+var larkOpaqueHandlePrefixes = []string{"oc_", "ou_", "om_"}
+
+// observeBotGroupReply runs Layer 1 observation-only visible-write checks on raw model text before
+// header/footer wrapping and logs strictly anonymous observation counts when findings exist.
+func (s core) observeBotGroupReply(surface, rawText string) {
+	policy, ok := visiblewrite.LookupBuiltin(botGroupReplyTool)
+	if !ok {
+		return
+	}
+	res := visiblewrite.PrepareVisibleWrite(
+		policy,
+		visiblewrite.WithDeltaText(rawText),
+		visiblewrite.WithHandlePrefixes(larkOpaqueHandlePrefixes),
+	)
+	if !res.HasFindings() {
+		return
+	}
+	obs := res.Observations()
+	codes := make([]string, 0, len(obs))
+	for _, o := range obs {
+		codes = append(codes, fmt.Sprintf("%s:%d", o.Code, o.Count))
+	}
+	s.logf("lark: visiblewrite surface=%s tool=%s observations=%s internal_key_leaks=%d",
+		surface, botGroupReplyTool, strings.Join(codes, ","), res.InternalKeyLeakCount())
+}
 
 // ---- the book ----
 

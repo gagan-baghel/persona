@@ -9,48 +9,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/availability"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The weekly block's line for a lower tier of the background supervisor's model (setup_suggest_tier.go). All models,
-// launchers and ids are placeholders.
+// The weekly block's line for a lower tier of the background supervisor's model, through the whole Service (the
+// availability component's tests read the tier ladder and the count). All models, launchers and ids are placeholders.
 
 // tierLadder is a provider with three tier models; its own default is the largest of them.
 func tierLadder() proto.ManagedLauncher {
 	return proto.ManagedLauncher{Name: "gw", BaseURL: "https://models.example", Model: "big-model",
 		HaikuModel: "small-model", SonnetModel: "mid-model", OpusModel: "big-model"}
-}
-
-func TestTierBelowNeedsATierThatIsNotTheSmallest(t *testing.T) {
-	for name, c := range map[string]struct {
-		l       proto.ManagedLauncher
-		current string
-		want    string
-	}{
-		"three tiers, on the largest":               {tierLadder(), "big-model", "mid-model"},
-		"the 1M marker aside":                       {proto.ManagedLauncher{HaikuModel: "small-model", SonnetModel: "mid-model[1m]", OpusModel: "big-model"}, "big-model", "mid-model"},
-		"four tiers, on the top":                    {proto.ManagedLauncher{HaikuModel: "small-model", SonnetModel: "mid-model", OpusModel: "big-model", FableModel: "top-model"}, "top-model", "big-model"},
-		"a tier the launcher does not name":         {proto.ManagedLauncher{HaikuModel: "small-model", SonnetModel: "mid-model", FableModel: "top-model"}, "top-model", "mid-model"},
-		"the light tier as the web's form keeps it": {proto.ManagedLauncher{SmallModel: "small-model", SonnetModel: "mid-model", OpusModel: "big-model"}, "big-model", "mid-model"},
-		"the Haiku tier over the small model":       {proto.ManagedLauncher{HaikuModel: "mid-model", SmallModel: "small-model", SonnetModel: "mid-model", OpusModel: "big-model"}, "big-model", ""},
-		"on the light tier the form keeps":          {proto.ManagedLauncher{SmallModel: "small-model", SonnetModel: "mid-model", OpusModel: "big-model"}, "small-model", ""},
-		"on the middle: below is the smallest":      {tierLadder(), "mid-model", ""},
-		"on the smallest":                           {tierLadder(), "small-model", ""},
-		"two tiers only":                            {proto.ManagedLauncher{SonnetModel: "mid-model", OpusModel: "big-model"}, "big-model", ""},
-		"two tiers under one model":                 {proto.ManagedLauncher{HaikuModel: "mid-model", SonnetModel: "mid-model", OpusModel: "big-model"}, "big-model", ""},
-		"the model fills two slots":                 {proto.ManagedLauncher{HaikuModel: "small-model", SonnetModel: "big-model", OpusModel: "big-model"}, "big-model", ""},
-		"the model fills the slots over a third":    {proto.ManagedLauncher{HaikuModel: "small-model", SonnetModel: "mid-model", OpusModel: "big-model", FableModel: "big-model"}, "big-model", "mid-model"},
-		"a model that is no tier model":             {tierLadder(), "other-model", ""},
-		"no tier models":                            {proto.ManagedLauncher{Model: "big-model"}, "big-model", ""},
-		"no model known":                            {tierLadder(), "", ""},
-	} {
-		got, ok := tierBelow(c.l, c.current)
-		if got != c.want || ok != (c.want != "") {
-			t.Errorf("%s: %q %v, want %q", name, got, ok, c.want)
-		}
-	}
 }
 
 // tierReviews are n acceptances of the background supervisor's on model, one every hour up to firstAgo before now, the
@@ -60,7 +32,7 @@ func tierReviews(now time.Time, prefix, role, model string, n, reopened int, fir
 	for i := n - 1; i >= 0; i-- {
 		at := now.Add(-firstAgo - time.Duration(i)*time.Hour)
 		todo := fmt.Sprintf("%s%d", prefix, i)
-		out = append(out, db.WorkEvent{At: at, Kind: taskReviewedEvent, Detail: map[string]any{"todo": todo, "verdict": reviewAccepted,
+		out = append(out, db.WorkEvent{At: at, Kind: availability.TaskReviewedEvent, Detail: map[string]any{"todo": todo, "verdict": reviewAccepted,
 			"conversation": "bg", "role": role, "model": model, "effort": "medium"}})
 		if i < reopened {
 			out = append(out, db.WorkEvent{At: at.Add(30 * time.Minute), Kind: todoReopenedEvent, Detail: map[string]any{"todo": todo}})
@@ -76,37 +48,6 @@ func tierEvents(lists ...[]db.WorkEvent) []db.WorkEvent {
 	return out
 }
 
-// The share is reopened over the settled acceptances, never over all that were accepted, and only the background
-// supervisor's own reviews on the model in question are read.
-func TestSetupTierCountIsReopenedOverSettled(t *testing.T) {
-	since := setupNow.Add(-setupLookback)
-	settled := 2 * supervisionReopenWithin
-	events := tierEvents(
-		tierReviews(setupNow, "s", supervisorBackground, "big-model", 20, 2, settled),
-		tierReviews(setupNow, "f", supervisorBackground, "big-model", 23, 0, time.Hour), // accepted within the last day: not settled
-		tierReviews(setupNow, "m", supervisorMain, "big-model", 40, 0, settled),         // the main conversation's own reviews
-		tierReviews(setupNow, "l", supervisorLeader, "big-model", 40, 0, settled),
-		tierReviews(setupNow, "o", supervisorBackground, "mid-model", 40, 0, settled), // on another model
-		tierReviews(setupNow, "x", supervisorBackground, "big-model", 5, 0, 40*24*time.Hour),
-		[]db.WorkEvent{{At: setupNow.Add(-settled), Kind: taskReviewedEvent, Detail: map[string]any{"todo": "r", "verdict": reviewRework,
-			"role": supervisorBackground, "model": "big-model"}}},
-	)
-	c := setupTierCount(events, "big-model", since, setupNow)
-	if c.n != 20 || c.reopened != 2 || c.model != "big-model" {
-		t.Fatalf("count: %+v", c)
-	}
-	c.lower = "mid-model"
-	// 2 of 20 settled is 10 percent; over the 43 accepted it would be under 5 and pass.
-	if (setupState{}).suggests(setupSupervisorTier, c) {
-		t.Fatal("judged over the accepted, not the settled")
-	}
-	// A model written with its 1M marker is the same model.
-	marked := tierReviews(setupNow, "s", supervisorBackground, "big-model[1m]", 3, 1, settled)
-	if c := setupTierCount(marked, "big-model", since, setupNow); c.n != 3 || c.reopened != 1 {
-		t.Fatalf("1M marker: %+v", c)
-	}
-}
-
 func TestSetupTierThresholds(t *testing.T) {
 	for name, c := range map[string]struct {
 		n, reopened int
@@ -115,7 +56,7 @@ func TestSetupTierThresholds(t *testing.T) {
 	}{
 		"enough, none reopened":       {setupTierMin, 0, "mid-model", true},
 		"enough, one in twenty":       {setupTierMin, 1, "mid-model", true},
-		"enough, two in twenty":       {setupTierMin, 2, "mid-model", false},
+		"enough, two in twenty":       {setupTierMin, 2, "mid-model", false}, // availability's TestSetupTierCountIsReopenedOverSettled
 		"two in forty":                {40, 2, "mid-model", true},
 		"three in forty":              {40, 3, "mid-model", false},
 		"one short of enough":         {setupTierMin - 1, 0, "mid-model", false},
@@ -134,7 +75,7 @@ func newTierService(t *testing.T, l proto.ManagedLauncher) (*Service, *fakeRuleE
 	t.Helper()
 	s, ev := newRuleService(t)
 	s.noBackground = false
-	if err := s.putSetting(context.Background(), launchersManagedKey, []storedLauncher{{ManagedLauncher: l}}); err != nil {
+	if err := s.models().PutSetting(context.Background(), models.LaunchersManagedKey, []models.StoredLauncher{{ManagedLauncher: l}}); err != nil {
 		t.Fatal(err)
 	}
 	setSettings(t, s, func(v *Settings) {
@@ -145,7 +86,7 @@ func newTierService(t *testing.T, l proto.ManagedLauncher) (*Service, *fakeRuleE
 }
 
 func tierHeld(ev *fakeRuleEvidence, now time.Time, model string, n, reopened int) {
-	ev.events = tierEvents(ev.events, tierReviews(now, fmt.Sprintf("t%d_", now.Unix()), supervisorBackground, model, n, reopened, 2*supervisionReopenWithin))
+	ev.events = tierEvents(ev.events, tierReviews(now, fmt.Sprintf("t%d_", now.Unix()), availability.SupervisorBackground, model, n, reopened, 2*availability.SupervisionReopenWithin))
 }
 
 func TestSetupBlockSuggestsALowerTierWhenTheReviewsHeld(t *testing.T) {
@@ -169,7 +110,7 @@ func TestSetupBlockSuggestsALowerTierWhenTheReviewsHeld(t *testing.T) {
 		t.Fatalf("the reviews held: %v", got)
 	}
 	sg := b.Suggestions[0]
-	if sg.Count != setupTierMin || sg.Setting != purposeSupervise || sg.Link != testWeb+"/settings?tab=models&purpose=assistant.supervise" {
+	if sg.Count != setupTierMin || sg.Setting != models.PurposeSupervise || sg.Link != testWeb+"/settings?tab=models&purpose=assistant.supervise" {
 		t.Fatalf("suggestion: %+v", sg)
 	}
 	for _, want := range []string{"20 acceptances", "reopened among them: 1", "big-model", "mid-model", "Cost and risk:", "Model settings"} {
@@ -183,7 +124,7 @@ func TestSetupBlockSuggestsALowerTierWhenTheReviewsHeld(t *testing.T) {
 
 	// The supervisor's own binding, once it has one, is what is judged: on the middle tier the tier below is the
 	// smallest, and nothing is suggested whatever its reviews.
-	if r := modelRequest(s, "PATCH", purposeSupervise, `{"revision":0,"model":"mid-model"}`); r.Code != 200 {
+	if r := modelRequest(s, "PATCH", models.PurposeSupervise, `{"revision":0,"model":"mid-model"}`); r.Code != 200 {
 		t.Fatalf("saving the binding: %d %s", r.Code, r.Body.String())
 	}
 	tierHeld(ev, now.Add(-time.Minute), "mid-model", 2*setupTierMin, 0)
@@ -238,9 +179,14 @@ func TestSetupBlockSuggestsNoTierWithoutTheBackgroundSupervisor(t *testing.T) {
 	if got := setupIDs(s.setupFor(ctx, now, loc, i18n.En, testWeb)); len(got) != 0 {
 		t.Fatalf("none made: %v", got)
 	}
+	// The main conversation named as the background supervisor: it is no background supervisor (setupTier).
+	setSettings(t, s, func(v *Settings) { v.BackgroundSupervisor = v.Main })
+	if got := setupIDs(s.setupFor(ctx, now, loc, i18n.En, testWeb)); len(got) != 0 {
+		t.Fatalf("main as the background supervisor: %v", got)
+	}
 	// There, but the reviews were the main conversation's.
 	setSettings(t, s, func(v *Settings) { v.BackgroundSupervisor = "bg" })
-	ev.events = tierReviews(now, "m", supervisorMain, "big-model", 2*setupTierMin, 0, 2*supervisionReopenWithin)
+	ev.events = tierReviews(now, "m", availability.SupervisorMain, "big-model", 2*setupTierMin, 0, 2*availability.SupervisionReopenWithin)
 	if got := setupIDs(s.setupFor(ctx, now, loc, i18n.En, testWeb)); len(got) != 0 {
 		t.Fatalf("reviewed by the main conversation: %v", got)
 	}
@@ -256,18 +202,16 @@ func TestSetupTierOnceAMonthAndNothingSwitched(t *testing.T) {
 
 	store := s.store().(ruleStore)
 	snapshot := func() map[string]string {
-		store.mu.Lock()
-		defer store.mu.Unlock()
 		out := map[string]string{}
-		for k, v := range store.vals {
+		for k, v := range store.RawPrefix("") {
 			if k != setupKey {
 				out[k] = string(v)
 			}
 		}
 		return out
 	}
-	before, puts := snapshot(), store.putCount()
-	bound, err := s.resolveModel(ctx, purposeSupervise)
+	before, puts := snapshot(), store.Puts()
+	bound, err := s.models().ResolveModel(ctx, models.PurposeSupervise)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,11 +220,11 @@ func TestSetupTierOnceAMonthAndNothingSwitched(t *testing.T) {
 	if got := setupIDs(b); !slices.Equal(got, []string{setupSupervisorTier}) {
 		t.Fatalf("first briefing of the week: %v", got)
 	}
-	if after := store.putCount(); after != puts {
+	if after := store.Puts(); after != puts {
 		t.Fatalf("computing the line wrote %d settings", after-puts)
 	}
 	s.setupTold(b, monday)
-	if after := store.putCount(); after != puts+1 {
+	if after := store.Puts(); after != puts+1 {
 		t.Fatalf("telling the line wrote %d settings, want the block's own book only", after-puts)
 	}
 	after := snapshot()
@@ -292,7 +236,7 @@ func TestSetupTierOnceAMonthAndNothingSwitched(t *testing.T) {
 			t.Fatalf("setting %s changed: %s → %s", k, v, after[k])
 		}
 	}
-	if now, err := s.resolveModel(ctx, purposeSupervise); err != nil || now != bound {
+	if now, err := s.models().ResolveModel(ctx, models.PurposeSupervise); err != nil || now != bound {
 		t.Fatalf("the supervisor's binding changed: %+v → %+v (%v)", bound, now, err)
 	}
 	if book := setupBookOf(t, s); !book.Shown[setupSupervisorTier].Equal(monday.UTC()) {
@@ -325,7 +269,7 @@ func TestSetupTierLineIsLocalized(t *testing.T) {
 				t.Errorf("%s: no %q in %q", l, want, sg.Text)
 			}
 		}
-		if strings.Contains(sg.Text, "{") || strings.Contains(sg.Text, purposeSupervise) {
+		if strings.Contains(sg.Text, "{") || strings.Contains(sg.Text, models.PurposeSupervise) {
 			t.Errorf("%s: %q", l, sg.Text)
 		}
 	}
@@ -352,8 +296,5 @@ func TestSetupTierReadsTheFormsLightTierAndNamesModelsAsTheProviderDoes(t *testi
 	}
 	if strings.Contains(sg.Text, "big-model") || strings.Contains(sg.Text, "mid-model") {
 		t.Errorf("a named model is called by its id: %q", sg.Text)
-	}
-	if got := tierModelName(l, "small-model"); got != "small-model" {
-		t.Errorf("a model with no name: %q", got)
 	}
 }

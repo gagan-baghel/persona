@@ -1,6 +1,6 @@
 {
   "pick_machine": "コンピューターを 1 台以上選んでください",
-  "summary_none": "ハブのみ",
+  "summary_none": "Persona サーバーのみ",
   "summary_selected_none": "コンピューター未選択",
   "summary_all": "すべてのコンピューター",
   "summary_push": "各コンピューターに保存",

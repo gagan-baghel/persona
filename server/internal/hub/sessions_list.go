@@ -1,10 +1,8 @@
 package hub
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,13 +10,11 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionlist"
-	"github.com/nwverse/persona/server/internal/sessionorigin"
 )
 
 const (
@@ -87,6 +83,8 @@ const (
 	// featureSessionsAgentIntroduced: a paged GET /api/v1/sessions takes agent_introduced=0|1 and counts
 	// agent_introduced_unread (#19545). An older hub ignores the key.
 	featureSessionsAgentIntroduced = "sessions_agent_introduced"
+	// Independent list filter and count, without changing agent_introduced (#34961).
+	featureSessionsBackgroundUnread = "sessions_background_unread"
 )
 
 // sessionsManagerFeatures are the list features the managers make, each while every manager that carries Agents (the
@@ -196,7 +194,7 @@ func (h *Hub) indexStampedLocked(mid string, list []proto.Session, stamp bool, m
 		}
 		seen[sid] = true
 		rows = append(rows, i)
-		ids = append(ids, runtimeListID(mid, sid))
+		ids = append(ids, sessionlist.ListID(mid, sid))
 	}
 	var items []sessionlist.Item
 	if reuse {
@@ -259,7 +257,7 @@ func (h *Hub) indexStampedLocked(mid string, list []proto.Session, stamp bool, m
 		if localKids != nil {
 			local = localKids[list[i].SessionID]
 		}
-		items[k] = indexedRow(mid, ids[k], &list[i], stamp, manager, root, rootMachine, local, full[list[i].SessionID], items[k])
+		items[k] = sessionlist.IndexedRow(mid, ids[k], &list[i], stamp, manager, root, rootMachine, local, full[list[i].SessionID], items[k])
 	}
 	// The machine's manager goes with its batch (?manager=<id>, sessionsManager): the one a kept list is stamped with,
 	// else the one its rows came stamped with (stamped: every row of a machine carries its manager).
@@ -355,426 +353,6 @@ func (h *Hub) reindexCrossDependentsLocked(parentMid string) {
 	}
 }
 
-// indexedRow is row's item in the paged index (row stamped with manager when stamp), folded under (rootMachine, root)
-// ("" for none; empty rootMachine means mid, sessionlist.Fold.Root / RootMachine), raw its encoding and indexed what
-// the index holds under id (the zero Item for none). When indexed's Full is raw with the same pane_source, its Summary
-// is what row's is too: the summary is cut from the fields raw encodes. Both are then kept, and the item is unchanged
-// for Replace, rather than marshalled again. The scalars are always read from row.
-func indexedRow(mid, id string, row *proto.Session, stamp bool, manager, root, rootMachine string, localKids proto.SessionChildren, raw json.RawMessage, indexed sessionlist.Item) sessionlist.Item {
-	project := row.RepoRoot
-	if project == "" {
-		project = row.WorkspaceCwd
-	}
-	if project == "" {
-		project = row.Cwd
-	}
-	group := row.SpaceID
-	if group == "" {
-		group = row.WorkspaceID
-	}
-	pane := sessionorigin.Of(*row)
-	// the open to-do it is on: the manager sets row.Todo for an active link only (a done one is completed_todo)
-	todo := ""
-	if row.Todo != nil {
-		todo = row.Todo.ID
-	}
-	item := sessionlist.Item{
-		ID: id, Machine: mid, Project: project, Group: group, PaneSource: pane, HiddenByDirectory: row.HiddenByDirectory(),
-		State: row.State, BackgroundWaiting: row.BackgroundWaiting, JustFinished: row.Work != nil && row.Work.JustFinished,
-		Source: row.SourceKind, Provider: row.Agent, UpdatedAt: row.UpdatedAt,
-		Fold: indexedFold(mid, row, root, rootMachine, todo, localKids, indexed.Fold), Private: spaceSession(row), Assistant: row.Assistant,
-		Subagent: row.IsSubagent || row.IsCodexSubagent(), AgentIntroduced: row.IsAgentIntroduced(),
-	}
-	// What q finds a row by: the fields the apps' own searches read, the branch too (#4770).
-	text := [...]string{row.Title, row.Cwd, row.RepoRoot, row.Branch, row.SpaceName, row.SlotName, row.AgentName, row.LastText}
-	if was, ok := indexed.Full.(json.RawMessage); ok && sameIndexedFull(was, raw, pane) {
-		item.Summary, item.Full = indexed.Summary, indexed.Full
-		if item.SearchText = indexed.SearchText; !joinedBy(item.SearchText, text[:], '\n') {
-			item.SearchText = strings.Join(text[:], "\n")
-		}
-		return item
-	}
-	cut := runtimeSummary(*row)
-	if stamp {
-		cut.Manager = manager // what runtimeSummary copies from a stamped row; nothing else of it reads the manager
-	}
-	summary, _ := json.Marshal(cut)
-	item.Summary = json.RawMessage(summary)
-	// Reuse the exact legacy encoding, including compatibility keys.
-	item.Full = runtimeListFields(raw, struct {
-		PaneSource string `json:"pane_source"`
-	}{pane})
-	item.SearchText = strings.Join(text[:], "\n")
-	return item
-}
-
-// indexedFold is machine mid's row's optional sessionlist.Fold: its fold under (rootMachine, root) and open to-do, nil
-// when it has neither and shows its own state and background wait (a row without children or a to-do), else was when
-// that is the same metadata, else a new one. A side session folded under root is searched as root's row (SearchAs,
-// #7944). Folds are shared between copies of an item and never written in place.
-func foldedStateWith(s *proto.Session, c proto.SessionChildren) string {
-	switch {
-	case s.State == proto.StateNeedsYou || c.NeedsYou > 0:
-		return proto.StateNeedsYou
-	case c.Working > 0 && s.State != proto.StateUnread && !(s.State == proto.StateIdle && s.AwaitsReply):
-		return proto.StateWorking
-	case c.SidesUnread > 0 && s.State != proto.StateWorking:
-		return proto.StateUnread
-	}
-	return s.State
-}
-
-func indexedFold(mid string, row *proto.Session, root, rootMachine, todo string, localKids proto.SessionChildren, was *sessionlist.Fold) *sessionlist.Fold {
-	if root == "" {
-		rootMachine = ""
-	}
-	kids := row.Children()
-	fold := sessionlist.Fold{Root: root, RootMachine: rootMachine, State: row.FoldedState(), Todo: todo, BackgroundWaiting: row.BackgroundWaiting && kids.Working == 0 && kids.NeedsYou == 0}
-	if kids.Total > 0 && localKids.Total < kids.Total {
-		// Parent rolls up at least one cross-machine child. Legacy roots=1 clients (without
-		// cross_machine_hierarchy=1) keep cross-machine children listed separately, so compute
-		// the parent's same-machine-only folded state to avoid double-counting needs_you/working.
-		fold.HasLegacyFold = true
-		fold.LegacyState = foldedStateWith(row, localKids)
-		fold.LegacyBackgroundWaiting = row.BackgroundWaiting && localKids.Working == 0 && localKids.NeedsYou == 0
-	}
-	if root == "" && (row.IsSubagent || row.IsCodexSubagent()) {
-		directParent := row.ParentSessionID
-		if directParent == "" {
-			directParent = row.AskingParentSessionID()
-		}
-		if directParent == "" && row.RootSessionID != "" && row.RootSessionID != row.SessionID {
-			directParent = row.RootSessionID
-		}
-		if directParent != "" {
-			fold.DirectParent = directParent
-			if pm := row.ParentMachineID(); pm != "" && pm != mid {
-				fold.DirectParentMachine = pm
-			}
-		}
-	}
-	if root != "" && rootMachine == "" && row.FoldedAs() == proto.FoldedAsSide {
-		fold.SearchAs, fold.SearchSession = runtimeListID(mid, root), row.SessionID
-	}
-	switch {
-	case fold == sessionlist.Fold{State: row.State, BackgroundWaiting: row.BackgroundWaiting}:
-		return nil
-	case was != nil && *was == fold:
-		return was
-	}
-	kept := fold // only a new fold goes to the heap: &fold would put every row's there
-	return &kept
-}
-
-// paneSourceKey is what runtimeListFields puts between a row's fields and its pane_source value.
-const paneSourceKey = `,"pane_source":"`
-
-// sameIndexedFull reports whether indexed is runtimeListFields(raw, pane_source) byte for byte, without building it.
-// A pane source JSON would escape is never taken as the same.
-func sameIndexedFull(indexed, raw []byte, pane string) bool {
-	head := raw[:len(raw)-1]
-	if len(indexed) != len(head)+len(paneSourceKey)+len(pane)+2 || !plainJSONString(pane) {
-		return false
-	}
-	tail := indexed[len(head):]
-	return string(tail[len(paneSourceKey):len(tail)-2]) == pane && string(tail[len(tail)-2:]) == `"}` &&
-		string(tail[:len(paneSourceKey)]) == paneSourceKey && bytes.Equal(indexed[:len(head)], head)
-}
-
-// plainJSONString: json.Marshal writes s between quotes as it is (printable ASCII that is not escaped).
-func plainJSONString(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if c := s[i]; c < 0x20 || c > 0x7e || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
-			return false
-		}
-	}
-	return true
-}
-
-// joinedBy reports whether s is strings.Join(parts, string(sep)), without joining them.
-func joinedBy(s string, parts []string, sep byte) bool {
-	for i, p := range parts {
-		if i > 0 {
-			if s == "" || s[0] != sep {
-				return false
-			}
-			s = s[1:]
-		}
-		if !strings.HasPrefix(s, p) {
-			return false
-		}
-		s = s[len(p):]
-	}
-	return s == ""
-}
-
-// The JSON tuple is unambiguous even if a runtime id contains slashes. Clients
-// form the same key from machine_id/session_id when applying delta removals.
-func runtimeListID(mid, sid string) string {
-	if plainJSONString(mid) && plainJSONString(sid) {
-		return `["` + mid + `","` + sid + `"]` // json.Marshal's bytes, in one allocation rather than four
-	}
-	b, _ := json.Marshal([2]string{mid, sid})
-	return string(b)
-}
-
-// startErrorRow is how much of s's start_error a row keeps: a coded refusal's whole sentence (the manager's, in the user's
-// language, its remedy last: #1642), else a summary's.
-func startErrorRow(s proto.Session) int {
-	if s.StartErrorCode != "" {
-		return proto.CodedStartErrorMax
-	}
-	return 180
-}
-
-func rowText(s string, max int) string {
-	// A whole-list answer cuts every long row (http.go writeSessionLists): a rune copy of each whole text was most of
-	// what that answer allocated, so cut without one whenever the bytes cannot hold more than max runes.
-	if len(s) <= max || utf8.RuneCountInString(s) <= max {
-		return s
-	}
-	count := 0
-	for i := range s {
-		if count == max {
-			return s[:i]
-		}
-		count++
-	}
-	return s
-}
-
-func planNeedsListCut(p *proto.PlanInfo) bool {
-	if p == nil {
-		return false
-	}
-	if len(p.Current) > 180 && utf8.RuneCountInString(p.Current) > 180 {
-		return true
-	}
-	if len(p.Items) > proto.PlanItemsMax {
-		return true
-	}
-	for _, it := range p.Items {
-		if !it.Status.Valid() {
-			return true
-		}
-		t := it.Text
-		if t == "" || strings.ContainsAny(t, "\r\n") || t != strings.TrimSpace(t) ||
-			(len(t) > proto.PlanCurrentMaxRunes && utf8.RuneCountInString(t) > proto.PlanCurrentMaxRunes) {
-			return true
-		}
-	}
-	return false
-}
-
-// legacyListCut bounds a whole-list answer's row in place (http.go writeSessionLists): the legacy keys only, none of
-// the summary's additions (pane_source, the counts scalars), but bounded like one — the long texts cut and the task
-// arrays (subagents, background, workflows, queued, ports) left out, what the chat routes serve. s's pointer fields
-// stay untouched: only scalars and slices change, and writeSessionLists encodes through a scratch copy.
-func legacyListCut(s *proto.Session) {
-	s.Title = rowText(s.Title, proto.TitleMax)
-	s.LastText = rowText(s.LastText, 180)
-	s.Activity = rowText(s.Activity, 120)
-	s.StartError = rowText(s.StartError, startErrorRow(*s))
-	s.ReadOnlyReason = rowText(s.ReadOnlyReason, 180)
-	s.TurnError = rowText(s.TurnError, 180)
-	s.Suggestion = rowText(s.Suggestion, 180)
-	if s.Work != nil {
-		s.Work.Line = rowText(s.Work.Line, 180)
-		s.Work.Wait = rowText(s.Work.Wait, 180)
-		s.Work.Then = rowText(s.Work.Then, 180)
-		if s.Work.Closeout != nil {
-			s.Work.Closeout.Waiting = rowText(s.Work.Closeout.Waiting, 180)
-			s.Work.Closeout.Missing = rowText(s.Work.Closeout.Missing, 180)
-		}
-	}
-	if s.Todo != nil {
-		s.Todo.Title = rowText(s.Todo.Title, 256)
-	}
-	if planNeedsListCut(s.Plan) {
-		cp := *s.Plan
-		cp.Current = rowText(cp.Current, 180)
-		cp.Items = proto.SanitizePlanSteps(s.Plan.Items)
-		s.Plan = &cp
-	}
-	if s.Goal != nil {
-		s.Goal.Objective = rowText(s.Goal.Objective, 180)
-		s.Goal.Reason = rowText(s.Goal.Reason, 180)
-	}
-	if s.Loop != nil {
-		s.Loop.Prompt = ""
-		s.Loop.Reason = rowText(s.Loop.Reason, 120)
-	}
-	s.Queued = nil
-	s.Background = nil
-	s.SetBackgroundEnded(nil)
-	s.Subagents = nil
-	s.Workflows = nil
-	s.Ports = nil
-}
-
-// runtimeSummary deliberately excludes transcript/task arrays and chat-only
-// configuration. The normal info/items routes remain the source for chat detail.
-type runtimeRowSummary struct {
-	proto.Session
-	PaneSource       string `json:"pane_source"`
-	Waiting          bool   `json:"waiting"`
-	BackgroundCount  int    `json:"background_count,omitempty"`
-	RunningSubagents int    `json:"running_subagents,omitempty"`
-	RunningWorkflows int    `json:"running_workflows,omitempty"`
-	// Independent count: background_count is the legacy raw count and can include workflows.
-	BackgroundTasksCount int             `json:"background_tasks_count"`
-	WorkflowProgress     *proto.Workflow `json:"workflow_progress,omitempty"`
-}
-
-// runtimeListFields joins two encoded objects. Embedding proto.Session in a
-// wrapper directly would promote its compatibility MarshalJSON and hide all
-// sibling fields. Both objects here are produced by our own JSON encoders.
-func runtimeListFields(session json.RawMessage, fields any) json.RawMessage {
-	extra, _ := json.Marshal(fields)
-	out := make([]byte, 0, len(session)+len(extra))
-	out = append(out, session[:len(session)-1]...)
-	out = append(out, ',')
-	out = append(out, extra[1:]...)
-	return out
-}
-
-func (s runtimeRowSummary) MarshalJSON() ([]byte, error) {
-	raw, err := json.Marshal(s.Session)
-	if err != nil {
-		return nil, err
-	}
-	return runtimeListFields(raw, struct {
-		PaneSource           string          `json:"pane_source"`
-		Waiting              bool            `json:"waiting"`
-		BackgroundCount      int             `json:"background_count,omitempty"`
-		RunningSubagents     int             `json:"running_subagents,omitempty"`
-		RunningWorkflows     int             `json:"running_workflows,omitempty"`
-		BackgroundTasksCount int             `json:"background_tasks_count"`
-		WorkflowProgress     *proto.Workflow `json:"workflow_progress,omitempty"`
-	}{s.PaneSource, s.Waiting, s.BackgroundCount, s.RunningSubagents, s.RunningWorkflows, s.BackgroundTasksCount, s.WorkflowProgress}), nil
-}
-
-// MarshalJSONTo shadows the promoted (*proto.Session).MarshalJSONTo, which encoding/json prefers for an addressable
-// summary (a pointer, a slice element) and which would drop the fields beside the session.
-func (s *runtimeRowSummary) MarshalJSONTo(enc *jsontext.Encoder) error {
-	b, err := s.MarshalJSON()
-	if err != nil {
-		return err
-	}
-	return enc.WriteValue(b)
-}
-
-func runtimeSummary(s proto.Session) runtimeRowSummary {
-	out := proto.Session{
-		Manager: s.Manager, MachineID: s.MachineID, SessionID: s.SessionID,
-		Title: rowText(s.Title, proto.TitleMax), Cwd: s.Cwd, WorkspaceCwd: s.WorkspaceCwd, RepoRoot: s.RepoRoot, Worktree: s.Worktree, Branch: s.Branch,
-		Status: s.Status, State: s.State, UpdatedAt: s.UpdatedAt, StateSince: s.StateSince, SeenAt: s.SeenAt,
-		LastText: rowText(s.LastText, 180), Activity: rowText(s.Activity, 120), ActivityAt: s.ActivityAt,
-		AwaitsReply: s.AwaitsReply, BackgroundWorking: s.BackgroundWorking, BackgroundWaiting: s.BackgroundWaiting, BackgroundStalledSince: s.BackgroundStalledSince,
-		Agent: s.Agent, AgentLabel: s.AgentLabel, AgentName: s.AgentName, AgentSurface: s.AgentSurface,
-		SourceKind: s.SourceKind, SourceThreadID: s.SourceThreadID, SourceInstanceID: s.SourceInstanceID,
-		ParentThreadID: s.ParentThreadID, ParentSessionID: s.ParentSessionID, RootSessionID: s.RootSessionID, IsSubagent: s.IsSubagent,
-		Capabilities: s.Capabilities, Attached: s.Attached, CanFork: s.CanFork, BypassPending: s.BypassPending, AutoDegraded: s.AutoDegraded,
-		SpaceKind: s.SpaceKind, SpaceID: s.SpaceID, SpaceName: s.SpaceName, SpaceIndex: s.SpaceIndex,
-		ParentSpaceID: s.ParentSpaceID, SlotID: s.SlotID, SlotName: s.SlotName, SlotIndex: s.SlotIndex, PaneIndex: s.PaneIndex,
-		WorkspaceID: s.WorkspaceID, TabID: s.TabID, PaneID: s.PaneID,
-		Assistant: s.Assistant, Archived: s.Archived, ArchiveChangedAt: s.ArchiveChangedAt, Space: s.Space, ModelPick: s.ModelPick,
-		Starting: s.Starting, StartError: rowText(s.StartError, startErrorRow(s)), StartedByPersona: s.StartedByPersona,
-		StartErrorCode: s.StartErrorCode, StartErrorArgs: s.StartErrorArgs,
-		ReadOnlyReason: rowText(s.ReadOnlyReason, 180), Origin: s.Origin, OriginRef: s.OriginRef, OpenedBy: s.OpenedBy,
-		TurnError: rowText(s.TurnError, 180), TurnErrorKind: s.TurnErrorKind, TurnErrorCode: s.TurnErrorCode,
-		TurnErrorResetsAt: s.TurnErrorResetsAt, TurnErrorResumes: s.TurnErrorResumes,
-		PendingInteractions: s.PendingInteractions, Rev: s.Rev, Quiet: s.Quiet,
-		Model: s.Model, RequestedModel: s.RequestedModel, Effort: s.Effort, PendingEffort: s.PendingEffort, EffortChangeFailed: s.EffortChangeFailed,
-		ContextTokens: s.ContextTokens, ContextWindow: s.ContextWindow,
-		ContextRestartRecommended: s.ContextRestartRecommended,
-		Hierarchy:                 s.Hierarchy, // folded_under, children, started_at: the child cards and the parent's state (#5120)
-	}
-	out.SetBackgroundEnded(nil)
-	if s.Work != nil {
-		out.Work = &proto.WorkState{Phase: s.Work.Phase, On: s.Work.On, Line: rowText(s.Work.Line, 180),
-			Wait: rowText(s.Work.Wait, 180), Then: rowText(s.Work.Then, 180), WakeAt: s.Work.WakeAt, ResetsAt: s.Work.ResetsAt,
-			Attempts: s.Work.Attempts, Max: s.Work.Max, Deferred: s.Work.Deferred, JustFinished: s.Work.JustFinished, Agent: s.Work.Agent}
-		if c := s.Work.Closeout; c != nil { // the row's part of it: where it stands, not the account of what it did
-			out.Work.Closeout = &proto.Closeout{Status: c.Status, Merged: c.Merged, Deployed: c.Deployed,
-				Waiting: rowText(c.Waiting, 180), Missing: rowText(c.Missing, 180), Checked: c.Checked}
-		}
-	}
-	if s.Todo != nil {
-		out.Todo = &proto.TodoRef{ID: s.Todo.ID, Title: rowText(s.Todo.Title, 256)}
-	}
-	if done := s.CompletedTodo(); done != nil {
-		out.SetCompletedTodo(&proto.TodoRef{ID: done.ID, Title: rowText(done.Title, 256)})
-	}
-	if s.Plan != nil {
-		cp := *s.Plan
-		cp.Current = rowText(cp.Current, 180)
-		cp.Items = proto.SanitizePlanSteps(s.Plan.Items)
-		out.Plan = &cp
-	}
-	if s.Goal != nil {
-		cp := *s.Goal
-		cp.Objective = rowText(cp.Objective, 180)
-		cp.Reason = rowText(cp.Reason, 180)
-		out.Goal = &cp
-	}
-	if s.Loop != nil {
-		cp := *s.Loop
-		cp.Prompt = ""
-		cp.Reason = rowText(cp.Reason, 120)
-		out.Loop = &cp
-	}
-	out.Host = s.Host
-	row := runtimeRowSummary{Session: out, PaneSource: sessionorigin.Of(s), BackgroundCount: len(s.Background)}
-	for _, sub := range s.Subagents {
-		if sub.Running {
-			row.RunningSubagents++
-		}
-	}
-	for _, task := range s.Background {
-		if task.Kind != proto.BackgroundTaskKindWorkflow && task.Kind != proto.BackgroundTaskKindAgent {
-			row.BackgroundTasksCount++
-		}
-	}
-	for _, flow := range s.Workflows {
-		if flow.Running {
-			row.RunningWorkflows++
-			if row.WorkflowProgress == nil {
-				// A single bounded projection, newest running run first: no agent, phase or tool arrays.
-				row.WorkflowProgress = &proto.Workflow{
-					TaskID: flow.TaskID, Name: rowText(flow.Name, 256), Summary: rowText(flow.Summary, 180),
-					Status: flow.Status, Running: true, Phase: proto.WorkflowPhase(rowText(flow.Phase.String(), 120)),
-					PhaseIndex: flow.PhaseIndex, PhaseCount: flow.PhaseCount,
-					AgentsStarted: flow.AgentsStarted, AgentsDone: flow.AgentsDone, AgentsRunning: flow.AgentsRunning,
-					StartedAt: flow.StartedAt,
-				}
-				if row.WorkflowProgress.PhaseCount == 0 {
-					row.WorkflowProgress.PhaseCount = len(flow.Phases)
-				}
-			}
-		}
-	}
-	// Legacy runtimes can report only a background entry for a workflow or subagent.
-	if len(s.Workflows) == 0 {
-		for _, task := range s.Background {
-			if task.Kind == proto.BackgroundTaskKindWorkflow {
-				row.RunningWorkflows++
-			}
-		}
-	}
-	if len(s.Subagents) == 0 {
-		for _, task := range s.Background {
-			if task.Kind == proto.BackgroundTaskKindAgent {
-				row.RunningSubagents++
-			}
-		}
-	}
-	row.Waiting = s.Loop != nil || row.BackgroundCount > 0 || row.RunningSubagents > 0 || row.RunningWorkflows > 0 ||
-		(s.Work != nil && s.Work.Phase == "blocked" && s.Work.On != "user" &&
-			(s.Work.WakeAt != nil || (s.Work.On == "external" && s.Work.Wait == "" && s.Work.Agent == nil)))
-	return row
-}
-
 // sessionsManager is the manager GET /api/v1/sessions is asked for with ?manager=<id> (featureSessionsManager): only
 // the sessions on that manager's computers are listed and counted. "" when the request has no such key: every
 // manager's, as before. Only the query names it here, not the X-Persona-Manager header an app may send with every
@@ -813,6 +391,12 @@ func (h *Hub) pagedSessions(w http.ResponseWriter, r *http.Request, manager stri
 		sessionListErr(w, err)
 		return
 	}
+	// Paged Agents clients use agents_only, a folded summary, or a complete
+	// list with space order. Keep ordinary inventory and explicit background
+	// queries canonical. Bind this choice to the cursor and the count cache.
+	opts.ProjectUnread = !restrictedAgentData(r) && opts.Search == "" && opts.Under == "" &&
+		opts.BackgroundUnread == "" && !r.URL.Query().Has("session_id") &&
+		(opts.AgentsOnly || opts.Roots && opts.Summary || withSpaceOrder)
 	opts.Manager = manager
 	opts.NoPrivate = h.spacesHidden(r) // external Agent clients cannot see a space's conversations, but the user's own extension (#13246)
 	if values, lookup := r.URL.Query()["session_id"]; lookup {
@@ -820,7 +404,7 @@ func (h *Hub) pagedSessions(w http.ResponseWriter, r *http.Request, manager stri
 			sessionListErr(w, errors.New("exact session lookup requires one nonempty session_id and machine_id, without since or cursor"))
 			return
 		}
-		opts.ID = runtimeListID(opts.Machine, values[0])
+		opts.ID = sessionlist.ListID(opts.Machine, values[0])
 		// Match the legacy machine-specific ownership check before initializing
 		// the index; missing/foreign machines must not weaken token boundaries.
 		if em := extensionManager(r); em != "" && h.machineOwner(opts.Machine) != em {
@@ -917,7 +501,7 @@ func (h *Hub) pagedSessions(w http.ResponseWriter, r *http.Request, manager stri
 		}
 	}
 	if limited {
-		if page, err = ownPage(index, opts, own, page); err != nil {
+		if page, err = sessionlist.OwnPage(index, opts, own, page); err != nil {
 			sessionListErr(w, err)
 			return
 		}
@@ -960,12 +544,6 @@ func (h *Hub) extensionMachines(r *http.Request) (own []string, limited bool) {
 	return own, limited
 }
 
-// supervisorHeldCard: a card its task's supervisor holds (assistant/ask_route.go routeAsk): marked delegating and no
-// question (only a question is ever delegated to the assistant's own decision, which stays counted).
-func supervisorHeldCard(ix proto.Interaction) bool {
-	return ix.Delegating && ix.Kind != proto.IxQuestion
-}
-
 // heldNeedsIDs are the list ids of the sessions whose pending cards are all held: held, only P1/P2 cards for push
 // grading (no supervisor's among them counted either way); supervised, only cards their supervisor holds.
 // When crossMachine is false (legacy client without cross_machine_hierarchy=1), cross-machine folded children stay
@@ -1000,7 +578,7 @@ func (h *Hub) heldNeedsIDs(crossMachine bool) (held, supervised []string) {
 		k := [2]string{homeMachine, home}
 		st := byHome[k]
 		switch {
-		case supervisorHeldCard(ix):
+		case sessionlist.SupervisorHeldCard(ix):
 			st.supervisor = true
 		case ix.Delegating:
 			st.other = true
@@ -1014,9 +592,9 @@ func (h *Hub) heldNeedsIDs(crossMachine bool) (held, supervised []string) {
 	for k, st := range byHome {
 		switch {
 		case st.supervisor && !st.other:
-			supervised = append(supervised, runtimeListID(k[0], k[1]))
+			supervised = append(supervised, sessionlist.ListID(k[0], k[1]))
 		case st.hasHeld && !st.hasP0:
-			held = append(held, runtimeListID(k[0], k[1]))
+			held = append(held, sessionlist.ListID(k[0], k[1]))
 		}
 	}
 	return held, supervised
@@ -1028,7 +606,7 @@ func (h *Hub) countsWithHeld(index *sessionlist.Index, opts sessionlist.Options,
 		err    error
 	)
 	if limited {
-		counts, err = ownCounts(index, opts, own)
+		counts, err = sessionlist.OwnCounts(index, opts, own)
 	} else {
 		counts, err = index.Counts(opts)
 	}
@@ -1068,60 +646,6 @@ func (h *Hub) countsWithHeld(index *sessionlist.Index, opts sessionlist.Options,
 		return sessionlist.Counts{}, err
 	}
 	return counts, nil
-}
-
-// ownCounts are the counts of opts over the machines own only (each machine's, added up).
-func ownCounts(index *sessionlist.Index, opts sessionlist.Options, own []string) (sessionlist.Counts, error) {
-	out := sessionlist.Counts{Machine: map[string]int{}, Project: map[string]int{}, Group: map[string]int{}, State: map[string]int{}}
-	if opts.Roots {
-		out.ActiveAgentsByMachine = make(map[string]int)
-	}
-	for _, mid := range own {
-		o := opts
-		if o.Under != "" && o.UnderMachine == "" && o.CrossMachineHierarchy {
-			o.UnderMachine = o.Machine
-		}
-		o.Machine, o.Cursor = mid, "" // current membership (a cursor's frozen view is of every machine)
-		c, err := index.Counts(o)
-		if err != nil {
-			return sessionlist.Counts{}, err
-		}
-		out.Total += c.Total
-		out.Revision = c.Revision
-		for dst, src := range map[*map[string]int]map[string]int{&out.Machine: c.Machine, &out.ActiveAgentsByMachine: c.ActiveAgentsByMachine, &out.Project: c.Project, &out.Group: c.Group, &out.State: c.State} {
-			for k, n := range src {
-				(*dst)[k] += n
-			}
-		}
-	}
-	return out, nil
-}
-
-// ownPage is page without the sessions and removals of machines not in own; its total is own's.
-func ownPage(index *sessionlist.Index, opts sessionlist.Options, own []string, page sessionlist.Page) (sessionlist.Page, error) {
-	keep := func(mid string) bool { return slices.Contains(own, mid) }
-	page.Sessions = slices.DeleteFunc(page.Sessions, func(v any) bool {
-		raw, _ := json.Marshal(v)
-		var s struct {
-			MachineID string `json:"machine_id"`
-		}
-		return json.Unmarshal(raw, &s) != nil || !keep(s.MachineID)
-	})
-	page.Remove = slices.DeleteFunc(page.Remove, func(id string) bool {
-		var k [2]string
-		return json.Unmarshal([]byte(id), &k) != nil || !keep(k[0])
-	})
-	underMachine := opts.UnderMachine
-	if opts.Under != "" && underMachine == "" && opts.CrossMachineHierarchy {
-		underMachine = opts.Machine
-	}
-	counts, err := ownCounts(index, sessionlist.Options{Since: opts.Since, State: opts.State, Project: opts.Project, Group: opts.Group,
-		Source: opts.Source, Provider: opts.Provider, Q: opts.Q, Manager: opts.Manager, Roots: opts.Roots, CrossMachineHierarchy: opts.CrossMachineHierarchy, Under: opts.Under, UnderMachine: underMachine, NoPrivate: opts.NoPrivate, AgentsOnly: opts.AgentsOnly, Places: opts.Places, Spaces: opts.Spaces}, own)
-	if err != nil {
-		return sessionlist.Page{}, err
-	}
-	page.Total = counts.Total
-	return page, nil
 }
 
 // pruneSessionListMachines scans only machine ids, never session rows. Called

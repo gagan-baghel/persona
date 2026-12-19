@@ -14,7 +14,7 @@
   "stopped": "已停止",
   "stopped_retry": "该运行在启动前已停止，点击「重试」可立即启动。",
   "stopped_gone": "页面在启动前已刷新，任务内容已不再保留。请通过「新建 Agent」重新发起。",
-  "uncertain": "hub 无法确认此次运行是否已启动，请打开后查看并决定下一步操作。",
+  "uncertain": "Persona 服务器无法确认此次运行是否已启动，请打开后查看并决定下一步操作。",
   "changes_one": "{count} 个文件 · +{added} −{deleted}",
   "changes_other": "{count} 个文件 · +{added} −{deleted}",
   "no_changes": "暂无改动",

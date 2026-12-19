@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "speech-setup.schema.json",
+  "title": "Speech setup",
+  "description": "Whether the hub can do the speech that meetings and calls need, and, when it cannot, the speech service the hub recommends with its short setup steps (#23457; docs/extensions/volcengine-speech.md \"Recommending it\"). The manager answers GET /api/v1/extensions/-/speech-setup with SpeechSetup, its words in the request language; POST /api/v1/extensions/-/speech-setup/meetings with {key?} does what the offer's button says (turns the extension on, checks and saves the key, uses it for meetings) and answers SpeechSetup again. The web and the iPhone show the offer where meetings and calls are turned on; they never decide readiness, pick a provider or change its settings themselves.",
+  "x-out": {
+    "go": "server/internal/extwire/speech_setup_gen.go",
+    "ts": "web/src/lib/speech-setup-wire.ts",
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/SpeechSetupWire.swift"
+  },
+  "x-guard": [
+    "kotlin",
+    "arkts",
+    "rust"
+  ],
+  "$defs": {
+    "SpeechSetupStep": {
+      "type": "object",
+      "description": "One step of a setup offer, in the order the owner does them.",
+      "required": [
+        "title"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "What the step does, a few words (\"Copy the API key\")."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "How, in one sentence, naming the provider's console labels as the console shows them."
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "An https page of the provider's console that opens in the browser, when the step happens there."
+        },
+        "link_label": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "The link's words, given with url."
+        }
+      }
+    },
+    "SpeechSetupOffer": {
+      "type": "object",
+      "description": "The speech service the hub recommends for a capability it cannot do yet: an extension on this manager, what it is called, the steps, and the one button that finishes the setup in Persona (POST /api/v1/extensions/-/speech-setup/<capability>).",
+      "required": [
+        "extension",
+        "name",
+        "title",
+        "summary",
+        "steps",
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "extension": {
+          "type": "string",
+          "x-id": "ExtensionID",
+          "description": "The recommended extension's id, for a link to its settings."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "The extension's name in the request language."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "The offer's heading (\"Transcribe meetings with Volcengine\")."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Why, in one or two sentences."
+        },
+        "steps": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "$ref": "#/$defs/SpeechSetupStep"
+          },
+          "description": "The steps, in order; empty when the button alone finishes the setup."
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30,
+          "description": "The button's words (\"Add API Key\"). The button posts to the capability's setup route, with the key when asks_key."
+        },
+        "asks_key": {
+          "type": "boolean",
+          "description": "The button asks for the provider's key first (a secure field titled key_title) and sends it with the post; without it the button posts at once."
+        },
+        "key_title": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "The key field's title (\"Volcengine API Key\"), given with asks_key."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "What the button turns on and where the audio goes, shown with the button; the owner can turn it off again in the extension's settings."
+        }
+      }
+    },
+    "SpeechSetupNeed": {
+      "type": "object",
+      "description": "One capability: whether the hub can do it now and, when it cannot, what the hub recommends.",
+      "required": [
+        "ready"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "ready": {
+          "type": "boolean",
+          "description": "The hub can do it now. Meetings: meeting_transcription_ready. Calls: a voice extension runs with an upstream."
+        },
+        "offer": {
+          "$ref": "#/$defs/SpeechSetupOffer",
+          "description": "Present only when not ready and setting up the recommended service would make it ready. Absent when ready, when the chosen service is set up but failing (the existing problem words say why), and when the hub has nothing to recommend."
+        }
+      }
+    },
+    "SpeechSetup": {
+      "type": "object",
+      "description": "The answer of GET /api/v1/extensions/-/speech-setup (full credentials only).",
+      "required": [
+        "meetings",
+        "calls"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "meetings": {
+          "$ref": "#/$defs/SpeechSetupNeed",
+          "description": "Meetings transcribed on the hub."
+        },
+        "calls": {
+          "$ref": "#/$defs/SpeechSetupNeed",
+          "description": "Realtime voice calls and voice chats."
+        }
+      }
+    }
+  }
+}

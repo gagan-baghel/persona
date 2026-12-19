@@ -1,4 +1,5 @@
 import MarkdownUI
+import PersonaKit
 import SwiftUI
 #if os(iOS)
 import UIKit
@@ -73,7 +74,7 @@ enum LookupSource {
         guard case .markdown(let content) = self else { return [] }
         let markdown = content.renderMarkdown()
         guard markdown.contains("[") || markdown.contains("`") || markdown.contains("<") || markdown.contains("](") else { return [] }
-        guard let parsed = try? AttributedString(markdown: markdown, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)),
+        guard let parsed = try? AttributedString(markdown: SingleTildeEscape.apply(markdown), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)),
               String(parsed.characters).utf16.count == plain.utf16.count else { return nil }
         var out: [NSRange] = []
         for run in parsed.runs where run.link != nil || run.inlinePresentationIntent?.contains(.code) == true {

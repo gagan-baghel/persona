@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/pelletier/go-toml/v2"
 )
 
 // taskInstructionFile keeps stable framework rules outside shell command lines and user messages.
@@ -67,34 +68,31 @@ func (n *Node) taskClaudeChannel(ctx context.Context, launcher string) bool {
 	return forwarded
 }
 
-// Avoid replacing configured developer instructions, custom profiles, wrappers, remote
-// daemons or project config. The conservative fallback preserves all their existing policy.
-func (n *Node) taskCodexChannel(ctx context.Context, launcher, cwd string, argv []string) bool {
+// taskCodexChannel reserves the dedicated channel for plain Codex starts whose configuration
+// can be inspected without replacing an existing instruction policy.
+func (n *Node) taskCodexChannel(ctx context.Context, launcher, cwd string, argv, pane []string) bool {
 	if launcher != "codex" || len(argv) != 1 || argv[0] != "codex" {
 		return false
 	}
-	probe, err := n.launcherProbe(ctx, launcher)
-	if err != nil {
-		if probe.File == "" {
-			return false
-		}
-		if _, headErr := scriptHead(probe.File); headErr == nil || headErr.Error() != "not a script" {
-			return false
-		}
-	}
-	for _, env := range []map[string]string{probe.Env, probe.Shell} {
-		if home := env["CODEX_HOME"]; home != "" && filepath.Clean(home) != filepath.Clean(n.codexHome()) {
-			return false
-		}
-		if env["CODEX_CONFIG_DIR"] != "" {
-			return false
-		}
-	}
-	if _, err := os.Stat(filepath.Join(n.codexHome(), "config.toml")); !os.IsNotExist(err) {
+	// The generic launcher probe stubs codex and can hide a same-name function.
+	exe, home, configDir := n.codexStartCLI(ctx, argv, pane, nil, cwd)
+	if exe == "" || !filepath.IsAbs(home) || filepath.Clean(home) != filepath.Clean(n.codexHome()) || configDir != "" {
 		return false
 	}
-	for dir := cwd; ; dir = filepath.Dir(dir) {
-		if _, err := os.Stat(filepath.Join(dir, ".codex", "config.toml")); !os.IsNotExist(err) {
+	if !codexConfigAllowsTaskInstructions(filepath.Join(home, "config.toml")) {
+		return false
+	}
+	// Codex walks the ancestors of its physical working directory.
+	resolved, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return false
+	}
+	return codexProjectAllowsTaskInstructions(cwd) && (resolved == cwd || codexProjectAllowsTaskInstructions(resolved))
+}
+
+func codexProjectAllowsTaskInstructions(dir string) bool {
+	for ; ; dir = filepath.Dir(dir) {
+		if !codexConfigAllowsTaskInstructions(filepath.Join(dir, ".codex", "config.toml")) {
 			return false
 		}
 		if filepath.Dir(dir) == dir {
@@ -102,6 +100,41 @@ func (n *Node) taskCodexChannel(ctx context.Context, launcher, cwd string, argv 
 		}
 	}
 	return true
+}
+
+// codexConfigAllowsTaskInstructions allows a missing file or a readable TOML file without instruction overrides.
+func codexConfigAllowsTaskInstructions(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	if !info.Mode().IsRegular() {
+		return false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var config map[string]any
+	if err := toml.Unmarshal(raw, &config); err != nil || codexConfigHasInstructions(config) {
+		return false
+	}
+	profiles, _ := config["profiles"].(map[string]any)
+	for _, value := range profiles {
+		if profile, ok := value.(map[string]any); ok && codexConfigHasInstructions(profile) {
+			return false
+		}
+	}
+	return true
+}
+
+func codexConfigHasInstructions(config map[string]any) bool {
+	for _, key := range [...]string{"developer_instructions", "instructions", "model_instructions_file", "experimental_instructions_file"} {
+		if _, exists := config[key]; exists {
+			return true
+		}
+	}
+	return false
 }
 
 func codexTaskArgs(argv []string, instructions string) []string {
@@ -128,11 +161,14 @@ func codexKeptTaskInstructions(st sessionState) string {
 	}
 	return ""
 }
-func codexTaskFlags(text string) string {
+
+// codexTaskFlags is a Codex resume's -c for its kept task instructions, quoting with q (resumeArgv's: dquote for the
+// eval line, shellQuote for a PowerShell pane's Git Bash handoff).
+func codexTaskFlags(text string, q func(string) string) string {
 	if text == "" {
 		return ""
 	}
-	return " -c " + dquote(codexTaskConfig(text))
+	return " -c " + q(codexTaskConfig(text))
 }
 
 // Herdr refuses an apostrophe even inside quoted argv; TOML's Unicode escape preserves it.

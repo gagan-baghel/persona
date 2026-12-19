@@ -14,10 +14,25 @@ type codexSaveEntry struct {
 	mu      sync.Mutex // serializes PutSetting writes for this machine
 	pending bool
 	cfg     proto.CodexConfig
+	home    string
 	gen     uint64
 }
 
 func codexInventoryKey(machine string) string { return "codex_inventory/" + machine }
+
+func (h *Hub) codexSaveEntryOf(mid string) *codexSaveEntry {
+	h.codexPendingMu.Lock()
+	defer h.codexPendingMu.Unlock()
+	if h.codexPending == nil {
+		h.codexPending = map[string]*codexSaveEntry{}
+	}
+	e := h.codexPending[mid]
+	if e == nil {
+		e = &codexSaveEntry{}
+		h.codexPending[mid] = e
+	}
+	return e
+}
 
 func (m *Machine) codexConfig(ctx context.Context) proto.CodexConfig {
 	var cfg proto.CodexConfig
@@ -40,7 +55,7 @@ func (m *Machine) codexConfig(ctx context.Context) proto.CodexConfig {
 			cfg.Servers = append(cfg.Servers, s)
 		}
 	}
-	return cfg
+	return pruneCodexConfigForBlocked(cfg, m.nodeHome(), m.blockedCodexDirs(ctx))
 }
 
 // codexInventoryHanded: the node's current connection, as its manager reports it, is the one the hub handed the kept
@@ -63,16 +78,11 @@ func (m *Machine) rememberCodexInventory(raw json.RawMessage) {
 		return
 	}
 	h := m.hub
+	e := h.codexSaveEntryOf(m.cfg.ID)
+	home := m.nodeHome()
 	h.codexPendingMu.Lock()
-	if h.codexPending == nil {
-		h.codexPending = map[string]*codexSaveEntry{}
-	}
-	e := h.codexPending[m.cfg.ID]
-	if e == nil {
-		e = &codexSaveEntry{}
-		h.codexPending[m.cfg.ID] = e
-	}
 	e.cfg = cfg
+	e.home = home
 	e.pending = true
 	e.gen++
 	h.codexPendingMu.Unlock()
@@ -92,6 +102,7 @@ func (h *Hub) flushCodexInventory(mid string, e *codexSaveEntry) {
 			return
 		}
 		cfg := e.cfg
+		home := e.home
 		gen := e.gen
 		e.pending = false
 		h.codexPendingMu.Unlock()
@@ -105,6 +116,19 @@ func (h *Hub) flushCodexInventory(mid string, e *codexSaveEntry) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		var blocked []string
+		if _, err := h.store.Setting(ctx, codexDirsBlockedKey(mid), &blocked); err != nil {
+			h.logf("[%s] remember Codex inventory: read blocked dirs: %v", mid, err)
+			cancel()
+			h.quiesce.end()
+			continue
+		}
+		if home == "" {
+			if m := h.localMachine(mid); m != nil {
+				home = m.nodeHome()
+			}
+		}
+		cfg = pruneCodexConfigForBlocked(cfg, home, proto.CleanCodexDirPatterns(blocked))
 		// Updates come from this authenticated node, not public endpoint URLs. The node never reports credentials.
 		if err := h.store.PutSetting(ctx, codexInventoryKey(mid), cfg); err != nil {
 			h.logf("[%s] remember Codex inventory: %v", mid, err)

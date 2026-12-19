@@ -43,6 +43,49 @@ struct QuoteTests {
         #expect(ContextRef.quotes(agent) == nil)
         #expect(ContextRef.quotes([]) == nil)
     }
+
+    @Test func aDirectionAndItsLinkedAgentBothRideWithTheMessage() throws {
+        let url = "persona://session/example-hub/review-agent"
+        let direction = ContextRef(kind: "context", title: "Release Review", url: url,
+                                   text: "Direction: Release Review\nLast said: The preview is ready.",
+                                   extra: ["direction_id": "release", "session_id": "review-agent", "machine_id": "example-hub"])
+        let agent = ContextRef(kind: "context", title: "Review Agent", url: url, text: "Review the preview.")
+        let picks = try #require(ContextRef.addingMention(direction, to: [agent]))
+        #expect(ContextRef.addingMention(agent, to: [direction])?.count == 2)
+        #expect(ContextRef.addingMention(direction, to: picks) == nil)
+        var legacy = direction
+        legacy.url = "\(LegacyNames.urlScheme)://session/example-hub/review-agent"
+        #expect(ContextRef.addingMention(legacy, to: picks) == nil)
+        var alsoLinked = direction
+        alsoLinked.extra?["direction_id"] = "design"
+        #expect(ContextRef.addingMention(alsoLinked, to: picks)?.count == 3)
+        let message = ContextRef.message(picks, body: "Please review the attached image.")
+        #expect(message.hasPrefix("<persona-context kind=\"context\""))
+        let parsed = ContextRef.parse(message)
+        #expect(parsed.rest == "Please review the attached image.")
+        #expect(parsed.refs.map(\.title) == ["Review Agent", "Release Review"])
+        #expect(parsed.refs.last?.extra == direction.extra)
+        #expect(ContextRef.quotes(parsed.refs)?.count == 2)
+    }
+
+    @Test func aWebDirectionMentionKeepsItsProseAndContextInHistory() throws {
+        let wire = #"""
+        <persona-context kind="context" title="Release Review" url="persona://session/example-hub/lead" direction_id="lead" session_id="lead" machine_id="example-hub" conversation_id="lead" manager="assistant">
+        Direction: Release Review
+        </persona-context>
+
+        Ask Release Review.
+
+        <!-- persona-inline-v1 [[15,14,"[\"context\",[\"lead\",\"persona://session/example\u002dhub/lead\"]]"]] -->
+        """#
+        let parsed = ContextRef.parse(wire)
+        let reference = try #require(parsed.refs.first)
+        #expect(parsed.rest == "Ask Release Review.")
+        #expect(reference.title == "Release Review")
+        #expect(reference.extra?["direction_id"] == "lead")
+        #expect(reference.extra?["manager"] == "assistant")
+        #expect(ContextRef.quotes(parsed.refs)?.count == 1)
+    }
 }
 
 /// Select Text › Quote (#4549): only the words picked go in the tag, which still leads back to the message and says it

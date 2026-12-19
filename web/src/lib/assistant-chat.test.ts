@@ -63,14 +63,14 @@ describe("the assistant's launchers", () => {
     expect(pickedLauncher(NEW_CONVERSATION)).toBe("claude-fast");
   });
 
-  it("shortens a model to its last part and makes GPT variants readable", () => {
-    expect(shortModel("vendor/model-x")).toBe("model-x");
+  it("names a model for people: its last part, readable (#26534)", () => {
+    expect(shortModel("vendor/model-x")).toBe("Model X");
     expect(shortModel("vendor/gpt-6.1-sol")).toBe("GPT-6.1 Sol");
     expect(shortModel("gpt-6.1")).toBe("GPT-6.1");
     expect(shortModel("gpt-4o-mini")).toBe("GPT-4o Mini");
-    expect(shortModel("claude-opus-5-5")).toBe("claude-opus-5-5");
-    expect(shortModel("unknown-name")).toBe("unknown-name");
-    expect(shortModel("gpt-")).toBe("gpt-");
+    expect(shortModel("claude-opus-5-5")).toBe("Opus 5.5");
+    expect(shortModel("unknown-name")).toBe("Unknown Name");
+    expect(shortModel("gpt-")).toBe("GPT");
     expect(shortModel("")).toBe("");
     expect(shortModel(undefined)).toBe("");
     expect(shortModel("默认")).toBe(""); // i18n-ignore: legacy wire value, never displayed

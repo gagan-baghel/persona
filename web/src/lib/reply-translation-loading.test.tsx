@@ -12,10 +12,10 @@ vi.mock("./api", async (original) => ({
   ...await original<typeof import("./api")>(),
   api: loading.request,
 }));
-vi.mock("./translate", async (original) => {
+vi.mock("./reply-translation-stream", async (original) => {
   loading.started();
   await loading.ready;
-  return original<typeof import("./translate")>();
+  return original<typeof import("./reply-translation-stream")>();
 });
 
 import { initI18n } from "../i18n";
@@ -64,10 +64,12 @@ it("loads requests only on intent and makes no model request after unmount durin
     await act(async () => {
       views[1].host.querySelector("button")!.click();
       await vi.dynamicImportSettled();
+      // The module's first evaluation can finish after the imports settle (it was also flaky before #20453).
+      await vi.waitFor(() => expect(loading.request).toHaveBeenCalled());
     });
     expect(loading.request).toHaveBeenCalledExactlyOnceWith("/translate/message", {
       method: "POST",
-      json: { text: "Current reply", target: "en" },
+      json: { text: "Current reply", target: "en", stream: true },
       headers: { "X-Persona-Manager": "selected-assistant" },
     });
     expect(views[1].host.querySelector("button")!.textContent).toBe("Show original");

@@ -26,6 +26,9 @@ struct AppIconBadgeTests {
     /// unread on none.
     @Test func itCountsWhatTheTabsCount() throws {
         let model = AppModel(stateFolder: FileManager.default.temporaryDirectory.appending(path: "icon-badge-" + UUID().uuidString))
+        model.linkHooksForTests = (transport: try #require(FakeHub().client.transport), socket: { SyncSocket() })
+        model.connectOnly(.demo)
+        model.countsHello(HubHello(), group: "")
         let sessions = try [session("b", state: "needs_you"), session("c", state: "needs_you"), session("d", state: "unread"),
                             session("main", state: "needs_you", assistant: true)]
         model.applySessions(Dictionary(grouping: sessions, by: \.machineRef))

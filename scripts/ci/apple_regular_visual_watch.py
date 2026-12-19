@@ -177,16 +177,19 @@ def sample_processes(udid, destination, index, runner=watch.subprocess.run, owne
     return observation
 
 
+_SERVICE_HEADER = re.compile(r"[A-Za-z0-9_.-]+")
+_SERVICE_FIELD = re.compile(r"\s*(state|pid|runs|last exit code)\s*=\s*([A-Za-z0-9_.:-]+)\s*", re.I)
+
+
 def launch_system_lines(text, bundle):
     kept = []
     selected = False
     for line in text.splitlines():
-        if re.fullmatch(r"[A-Za-z0-9_.-]+", line):
+        if _SERVICE_HEADER.fullmatch(line):
             selected = line == bundle
             if selected:
                 kept.append(bundle + "\n")
-        elif selected and (match := re.fullmatch(
-                r"\s*(state|pid|runs|last exit code)\s*=\s*([A-Za-z0-9_.:-]+)\s*", line, re.I)):
+        elif selected and (match := _SERVICE_FIELD.fullmatch(line)):
             kept.append(f"{match.group(1).lower()} = {match.group(2)}\n")
     return kept
 
@@ -207,26 +210,43 @@ def launch_system_projection(raw, bundle):
 def launch_system(udid, destination, bundle=launch.BUNDLE):
     """Filter while reading; even a silent or noisy launchctl cannot outlive its bound."""
     path = destination / "launch-system-after-60s.txt"
+    command_path = path.with_suffix(path.suffix + ".command")
     status = path.with_suffix(path.suffix + ".status.txt")
     launch.publish(status, "incomplete\n")
     process = None
     try:
-        with path.with_suffix(path.suffix + ".command").open("wb") as output:
+        with command_path.open("wb") as output:
             process = subprocess.Popen(
                 ["xcrun", "simctl", "spawn", udid, "launchctl", "print", "system"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             deadline = watch.time.monotonic() + 10
+            raw_bytes = 0
             kept = 0
+            selected = False
             partial = bytearray()
 
-            def export(raw):
-                nonlocal kept
-                for line in launch_system_lines(raw, bundle):
-                    piece = line.encode()
-                    if kept + len(piece) > watch.MAX_SAMPLE_BYTES:
-                        raise launch.OutputLimitError("launch system output exceeded byte limit")
-                    output.write(piece)
-                    kept += len(piece)
+            def filter_line(raw_line):
+                nonlocal kept, selected
+                try:
+                    line = raw_line.decode("utf-8")
+                except UnicodeDecodeError:
+                    # An unindented non-UTF-8 line could start another service block; fail closed.
+                    if raw_line and raw_line[:1] not in (b" ", b"\t"):
+                        selected = False
+                    return
+                if _SERVICE_HEADER.fullmatch(line):
+                    selected = line == bundle
+                    if not selected:
+                        return
+                    piece = (bundle + "\n").encode()
+                elif selected and (match := _SERVICE_FIELD.fullmatch(line)):
+                    piece = f"{match.group(1).lower()} = {match.group(2)}\n".encode()
+                else:
+                    return
+                if kept + len(piece) > watch.MAX_SAMPLE_BYTES:
+                    raise launch.OutputLimitError("launch system output exceeded byte limit")
+                output.write(piece)
+                kept += len(piece)
 
             with selectors.DefaultSelector() as selector:
                 selector.register(process.stdout, selectors.EVENT_READ)
@@ -239,15 +259,28 @@ def launch_system(udid, destination, bundle=launch.BUNDLE):
                         if not chunk:
                             selector.unregister(key.fileobj)
                             continue
+                        raw_bytes += len(chunk)
+                        if raw_bytes > launch.RAW_LOG_BYTES:
+                            raise launch.OutputLimitError("raw launch system output exceeded byte limit")
                         partial.extend(chunk)
+                        while True:
+                            newline = partial.find(b"\n")
+                            if newline < 0:
+                                break
+                            if newline > watch.MAX_SAMPLE_BYTES:
+                                raise launch.OutputLimitError("single launch system line exceeded byte limit")
+                            raw_line = bytes(partial[:newline]).rstrip(b"\r")
+                            del partial[:newline + 1]
+                            filter_line(raw_line)
                         if len(partial) > watch.MAX_SAMPLE_BYTES:
-                            raise launch.OutputLimitError("launch system output exceeded byte limit")
+                            raise launch.OutputLimitError("single launch system line exceeded byte limit")
             if process.wait(timeout=max(0, deadline - watch.time.monotonic())):
                 raise subprocess.CalledProcessError(process.returncode, process.args)
-            export(partial.decode())
-        if not path.with_suffix(path.suffix + ".command").stat().st_size:
+            if partial:
+                filter_line(bytes(partial).rstrip(b"\r"))
+        if not kept:
             raise launch.OutputLimitError("no matching bounded launch service state")
-        path.with_suffix(path.suffix + ".command").replace(path)
+        command_path.replace(path)
         launch.publish(status, "0\n")
         return 0
     except subprocess.TimeoutExpired:
@@ -267,6 +300,10 @@ def launch_system(udid, destination, bundle=launch.BUNDLE):
                 process.kill()
                 process.wait()
             process.stdout.close()
+        try:
+            command_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def observe(udid, bundle, destination, seconds=VISUAL_SECONDS, scope_root=None,

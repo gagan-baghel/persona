@@ -3,6 +3,7 @@ package node
 import (
 	"encoding/json"
 	"math"
+	"path/filepath"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -60,6 +61,32 @@ func parseClaudeRateLimitEvent(line []byte, now time.Time) (proto.UsageAccount, 
 	return proto.UsageAccount{Provider: "claude", Name: "Claude", Windows: wins, SampledAt: now.UTC()}, true
 }
 
+// claudeStreamLocalPlan resolves the non-secret .claude.json plan metadata for a stream conversation's launcher and
+// config directory choice strictly to a single execution profile (never falling back across distinct profiles).
+func (n *Node) claudeStreamLocalPlan(launcher, configDir string) claudeLocalPlan {
+	if n.sessionScope != nil {
+		return readClaudeLocalPlan(claudeGlobalConfigPath(n.home, n.sessionScope.claude))
+	}
+	if configDir == "default" {
+		return readClaudeLocalPlan(claudeGlobalConfigPath(n.home, ""))
+	}
+	if configDir != "" {
+		expanded := proto.ExpandHome(configDir, n.home)
+		if !filepath.IsAbs(expanded) {
+			return claudeLocalPlan{}
+		}
+		return readClaudeLocalPlan(claudeGlobalConfigPath(n.home, expanded))
+	}
+	if launcher == "" {
+		return claudeLocalPlan{}
+	}
+	profileDir := n.assistantConfigDir(launcher, "")
+	if !filepath.IsAbs(profileDir) {
+		return claudeLocalPlan{}
+	}
+	return readClaudeLocalPlan(claudeGlobalConfigPath(n.home, profileDir))
+}
+
 // claudeStreamUsage keeps a rate_limit_event line as its launcher's usage source, the way a local runtime's
 // usage.windows report is kept (runtimeUsageWindows): nothing while collection is off, the newest sample wins, and the
 // next polls keep it like any quiet source.
@@ -68,6 +95,8 @@ func (n *Node) claudeStreamUsage(launcher, configDir string, line []byte, now ti
 	if !ok {
 		return
 	}
+	local := n.claudeStreamLocalPlan(launcher, configDir)
+	applyClaudeLocalPlan(&a, local)
 	source := claudeStreamUsageKey(launcher, configDir)
 	n.restoreUsageWindows(now)
 	st := &n.usageWin
@@ -77,7 +106,7 @@ func (n *Node) claudeStreamUsage(launcher, configDir string, line []byte, now ti
 		return
 	}
 	accounts := st.copyAccounts()
-	accounts[source] = proto.UsageNodeAccount{UsageAccount: a}
+	accounts[source] = proto.UsageNodeAccount{UsageAccount: a, AccountKey: local.accountKey, SourceKey: source}
 	st.setAccounts(accounts, now)
 	st.mu.Unlock()
 	n.persistUsageWindows()

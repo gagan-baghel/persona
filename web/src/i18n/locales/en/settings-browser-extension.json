@@ -1,0 +1,17 @@
+{
+  "title": "Browser extension",
+  "hint": "Highlight and comment on web pages without leaving the page.",
+  "download": "Download ZIP",
+  "download_failed": "The extension ZIP is unavailable. Try again or update your Persona server.",
+  "setup": "Setup guide",
+  "step_extract": "Download the ZIP above and extract it to a folder you can keep.",
+  "step_install": "Open {page} in Chrome. Turn on Developer mode, choose Load unpacked, and select the extracted folder.",
+  "step_connect": "Open Persona from your browser toolbar, paste this Persona address, and follow the sign-in steps.",
+  "copy_chrome_page": "Copy Chrome page address",
+  "copy_hub_address": "Copy Persona address",
+  "paired": "Paired extensions",
+  "paired_status": "Paired",
+  "revoke_effect": "The extension will disconnect and need to pair again.",
+  "none": "No browser extensions paired yet.",
+  "names_only": "This list matches device names only; it does not verify extensions. Manage any other connections in the rest of Devices."
+}

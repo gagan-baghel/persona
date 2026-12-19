@@ -1,0 +1,96 @@
+{
+  "string": [
+    {
+      "name": "web_publish_new_version",
+      "value": "Upload new version"
+    },
+    {
+      "name": "web_publish_same_link",
+      "value": "Publishing replaces the page at its current link."
+    },
+    {
+      "name": "web_publish_review_version",
+      "value": "Review new version"
+    },
+    {
+      "name": "web_publish_publish_version",
+      "value": "Publish new version"
+    },
+    {
+      "name": "web_publish_updated",
+      "value": "New version published at the same link."
+    },
+    {
+      "name": "web_publish_life_keep",
+      "value": "Keep current"
+    },
+    {
+      "name": "web_publish_keep_detail",
+      "value": "Expiry stays the same ({expiry})."
+    },
+    {
+      "name": "web_publish_change_detail",
+      "value": "Expiry will change from {expiry} to {duration}."
+    },
+    {
+      "name": "web_publish_not_active",
+      "value": "This page is offline or has expired. Republish it before uploading or restoring a version."
+    },
+    {
+      "name": "web_publish_file",
+      "value": "HTML or ZIP file"
+    },
+    {
+      "name": "web_publish_paste",
+      "value": "Paste HTML"
+    },
+    {
+      "name": "web_publish_html_hint",
+      "value": "Paste the HTML for this page"
+    },
+    {
+      "name": "web_publish_review_html",
+      "value": "Review draft"
+    },
+    {
+      "name": "web_publish_open_preview",
+      "value": "Open full preview"
+    },
+    {
+      "name": "web_publish_preview_failed",
+      "value": "Preview unavailable. You can still publish this draft."
+    },
+    {
+      "name": "web_publish_version_owner",
+      "value": "Published by owner"
+    },
+    {
+      "name": "web_publish_version_restored",
+      "value": "Restored from history"
+    },
+    {
+      "name": "web_publish_current",
+      "value": "Current"
+    },
+    {
+      "name": "web_publish_restore_title",
+      "value": "Restore version {version}?"
+    },
+    {
+      "name": "web_publish_restore_detail",
+      "value": "This creates a new version of “{name}” at the same link."
+    },
+    {
+      "name": "web_publish_too_large",
+      "value": "This page is too large. Try a smaller file or paste less HTML."
+    },
+    {
+      "name": "web_publish_unconfirmed",
+      "value": "Could not verify the page update. Check published pages and drafts before trying again."
+    },
+    {
+      "name": "web_publish_file_meta",
+      "value": "{count} file · {size}"
+    }
+  ]
+}

@@ -1,12 +1,70 @@
 // @vitest-environment jsdom
 import { Blob as NodeBlob } from "node:buffer";
-import { describe, expect, it } from "vitest";
-import { inlineSiblings, type ReadFile } from "./html-inline";
+import { describe, expect, it, vi } from "vitest";
+import { INLINE_LIMITS, inlineSiblings, type ReadFile } from "./html-inline";
 
 // jsdom's Blob has no text(), which the inliner reads style sheets with: Node's Blob stands in for it.
 const files = (entries: Record<string, string>): ReadFile => async (path) => (path in entries ? (new NodeBlob([entries[path]]) as unknown as Blob) : null);
 
 describe("a previewed page's style sheets beside it", () => {
+  it("overlaps up to four independent media reads and shares a repeated image", async () => {
+    let active = 0;
+    let peak = 0;
+    const read = vi.fn(async () => {
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      active--;
+      return new Blob(["image"], { type: "image/png" });
+    });
+    const page = [1, 2, 3, 1, 4, 5, 6].map(id => `<img src="${id}.png">`).join("");
+    const result = await inlineSiblings(page, "/site/index.html", read);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(read).toHaveBeenCalledTimes(6);
+    expect(result.html.match(/data:image\/png/g)).toHaveLength(7);
+  });
+  it("aborts a pending image conversion when its preview closes", async () => {
+    const closed = new AbortController();
+    const abort = vi.spyOn(FileReader.prototype, "abort");
+    const convert = FileReader.prototype.readAsDataURL;
+    const start = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (this: FileReader, blob) {
+      convert.call(this, blob);
+      closed.abort();
+    });
+    try {
+      const read = vi.fn(async () => new Blob(["a"], { type: "image/png" }));
+      const result = inlineSiblings('<img src="logo.png">', "/site/index.html", read, closed.signal);
+      await expect(result).rejects.toMatchObject({ name: "AbortError" });
+      expect(abort).toHaveBeenCalledTimes(1);
+    } finally { start.mockRestore(); abort.mockRestore(); }
+  });
+
+  it("charges the encoded size of every CSS background using a shared image", async () => {
+    const original = INLINE_LIMITS.totalBytes;
+    try {
+      INLINE_LIMITS.totalBytes = "data:image/png;base64,YQ==".length;
+      const read = vi.fn(async () => new Blob(["a"], { type: "image/png" }));
+      const css = ".a{background:url(a.png)}.b{background:url(a.png)}";
+      const result = await inlineSiblings(`<style>${css}</style>`, "/site/index.html", read);
+      expect(result.html).toContain('.a{background:url("data:image/png;base64,YQ==")}.b{background:url(a.png)}');
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(result.missing).toBe(1);
+    } finally { INLINE_LIMITS.totalBytes = original; }
+  });
+
+  it("charges repeated placements and passes the remaining page budget to each read", async () => {
+    const original = INLINE_LIMITS.totalBytes;
+    try {
+      INLINE_LIMITS.totalBytes = 8;
+      const read = vi.fn(files({ "/site/a.js": "aaaa", "/site/b.js": "bb" }));
+      const page = ["a", "b", "a"].map(name => `<script src="${name}.js"></script>`).join("");
+      const result = await inlineSiblings(page, "/site/index.html", read);
+      expect(result.html.match(/aaaa/g)).toHaveLength(1);
+      expect(read.mock.calls).toEqual([["/site/a.js", 8], ["/site/b.js", 4]]);
+      expect(result.missing).toBe(1);
+    } finally { INLINE_LIMITS.totalBytes = original; }
+  });
+
   it("keeps the media a linked style sheet is limited to", async () => {
     const read = files({ "/site/print.css": "body{display:none}", "/site/wide.css": "main{width:80%}", "/site/all.css": "p{margin:0}" });
     const page = `<html><head>

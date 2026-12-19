@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -30,12 +32,6 @@ func storedEvents(st *workMemStore) []db.WorkEvent {
 	st.wmu.Lock()
 	defer st.wmu.Unlock()
 	return append([]db.WorkEvent(nil), st.events...)
-}
-
-func testEvents(s *Service) []db.WorkEvent {
-	s.work.mu.Lock()
-	defer s.work.mu.Unlock()
-	return append([]db.WorkEvent(nil), s.work.testEvents...)
 }
 
 // eventsOf are the details of events of kind, by to-do.
@@ -178,7 +174,7 @@ func TestWorkStatsCountReworkAfterJudgedDone(t *testing.T) {
 	if _, err := s.runTool(ctx, "server", "conv1", "task_review", raw); err == nil || !strings.Contains(err.Error(), "why_owner") {
 		t.Fatalf("a rework past the last round with no decision: %v", err)
 	}
-	if res := reviewTask(t, s, todo.ID, map[string]any{"verdict": "rework", "note": "还是不对", "why_owner": "priority",
+	if res := reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "rework", "note": "还是不对", "why_owner": "priority",
 		"reason": "返工了 2 轮还没做完，接下来怎么办", "recommend": "再返工一轮", "cost_of_waiting": "PR 一直开着",
 		"options": []map[string]string{{"label": "再返工一轮", "leads_to": "再等大约半小时"}, {"label": "就这样收下", "leads_to": "缺深色截图，直接合并"}},
 	}); !strings.Contains(res, "sent back 2 times") {

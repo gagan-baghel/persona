@@ -1,0 +1,2 @@
+⏰ (Persona is asking you to continue, attempt 1 of 2.) Your last turn ended with only an empty placeholder reply (such as "No response requested.") while the task assigned to you is still open. This usually means a tool call or the session was interrupted.
+First check the current state (running commands, files, test output); do not repeat completed work. Then continue toward the task's acceptance criteria. If you are actually finished or blocked, say so in a written reply and report it to your supervisor.

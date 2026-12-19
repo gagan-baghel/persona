@@ -13,9 +13,28 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/bgmatch"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
+
+const (
+	bgMetaRefusal uint8 = 1 << iota
+	bgMetaNaming
+	bgMetaSpeed
+	bgMetaModelSet
+)
+
+// bgMatch is built lazily so short-lived CLI invocations (personad hook) pay zero startup cost.
+var bgMatch = sync.OnceValue(func() *bgmatch.Matcher {
+	return bgmatch.New(slices.Concat(bgMarkers, transcript.GoalMarkers, transcript.UltracodeMarkers, transcript.PlanMarkers))
+})
+
+// bgMetaMatch groups refusal, naming, speed and model-switch markers into one byte-class table so scanBackground
+// scans non-matching lines once instead of running 13 separate bytes.Contains passes.
+var bgMetaMatch = sync.OnceValue(func() *bgmatch.Matcher {
+	return bgmatch.NewGroups(transcript.ModelRefusalMarkers, transcript.NamingMarkers, transcript.SpeedMarkers, transcript.ClaudeModelSetMarkers)
+})
 
 // bgScan follows one transcript for background tasks. The quick meta only reads the tail, which in a long turn full
 // of screenshots (base64 lines of a megabyte) holds just the last few items; this reads the whole file once and then
@@ -56,6 +75,9 @@ func (n *Node) backgroundTasks(path string) (tasks []proto.BackgroundTask, loop 
 	n.mu.Unlock()
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
+	if sc.pending {
+		return nil, nil, nil, true
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) { // deleted: the scan would stay for the node's whole uptime
@@ -74,12 +96,10 @@ func (n *Node) backgroundTasks(path string) (tasks []proto.BackgroundTask, loop 
 	if st.Size() < sc.off { // rewritten
 		sc.off, sc.meta, sc.seen = 0, transcript.Meta{}, bgSeen{}
 	}
-	if sc.pending {
-		return nil, nil, nil, true
-	}
 	if st.Size()-sc.off > bgSyncLimit {
-		sc.pending = true
-		go n.scanBackgroundLater(path, sc, st.Size())
+		startOff, startMeta, startSeen := sc.off, sc.meta, sc.seen
+		sc.off, sc.meta, sc.pending = 0, transcript.Meta{}, true
+		go n.scanBackgroundLater(path, sc, startOff, startMeta, startSeen)
 		return nil, nil, nil, true
 	}
 	scanBackground(f, &sc.off, &sc.meta, st.Size())
@@ -108,11 +128,15 @@ func activeLoop(l *proto.LoopInfo, now time.Time) *proto.LoopInfo {
 	return &c
 }
 
+func (n *Node) backgroundScan(path string) *bgScan {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.bgScans[path]
+}
+
 // bgWorkflows is the workflow runs the last backgroundTasks scan of path found, and their script files.
 func (n *Node) bgWorkflows(path string) ([]proto.Workflow, map[string]string) {
-	n.mu.Lock()
-	sc := n.bgScans[path]
-	n.mu.Unlock()
+	sc := n.backgroundScan(path)
 	if sc == nil {
 		return nil, nil
 	}
@@ -126,9 +150,7 @@ func (n *Node) bgWorkflows(path string) ([]proto.Workflow, map[string]string) {
 
 // bgEnded returns retained shell / Monitor outcomes from the last backgroundTasks scan, oldest first.
 func (n *Node) bgEnded(path string) []proto.BackgroundTask {
-	n.mu.Lock()
-	sc := n.bgScans[path]
-	n.mu.Unlock()
+	sc := n.backgroundScan(path)
 	if sc == nil {
 		return nil
 	}
@@ -152,9 +174,7 @@ func recentBackgroundEnded(tasks []proto.BackgroundTask) []proto.BackgroundTask 
 
 // bgPlan is the plan the last backgroundTasks scan of path found (transcript.Meta.Plan), nil while a big first read runs.
 func (n *Node) bgPlan(path string) *proto.PlanInfo {
-	n.mu.Lock()
-	sc := n.bgScans[path]
-	n.mu.Unlock()
+	sc := n.backgroundScan(path)
 	if sc == nil {
 		return nil
 	}
@@ -179,67 +199,63 @@ func scanBackground(f *os.File, off *int64, m *transcript.Meta, size int64) {
 		r.Reset(nil) // drop the file; what m keeps of a line is a copy (below)
 		bgReaders.Put(r)
 	}()
-	at, long := *off, false
-	var refusalLine []byte
-	match := bgMatch()
+	var lines bgmatch.Lines
+	match, metaMatch := bgMatch(), bgMetaMatch()
 	for {
-		line, err := r.ReadSlice('\n')
-		at += int64(len(line))
-		if err == bufio.ErrBufferFull {
-			// While a fallback is active, a large reply can switch back and a large prompt can end a turn-scoped
-			// fallback. Keep those rows and compaction boundaries whole; request blobs only repeat history.
-			if !long && (m.ModelFallback != nil || bytes.Contains(line, []byte("model_refusal_")) ||
-				bytes.Contains(line, []byte(`"type":"assistant"`)) || bytes.Contains(line, []byte(`"type":"compacted"`)) ||
-				bytes.Contains(line, []byte(`"compact_boundary"`))) &&
-				!bytes.Contains(line, []byte(`"type":"api-request-blob"`)) {
-				refusalLine = append(refusalLine[:0], line...)
-			} else if refusalLine != nil {
-				refusalLine = append(refusalLine, line...)
-			}
-			long = true
-			continue
-		}
+		line, n, err := lines.Read(r)
 		if err != nil {
 			return
 		}
-		// api-request blobs repeat everything; skip them
-		// The static markers (bgMarkers and transcript's goal, ultracode and plan ones) in one pass over the line (bgmatch.go).
-		// Plan and Stop result lines do not name the tool: they hold the call's id.
-		if !long && len(line) <= 64<<10 && (match.match(line) || containsAny(line, m.PlanPending()) || containsAny(line, m.BackgroundPending())) {
-			// A copy: m outlives this scan, and the parser keeps the line it was given (the tree's raw record, #8407),
-			// which here would be the pooled buffer, holding another transcript's lines by the next look (#8440).
-			transcript.ParseLine(0, bytes.Clone(bytes.TrimSuffix(line, []byte("\n"))), m)
-		} else if !long {
-			m.ObserveModelFallback(bytes.TrimSuffix(line, []byte("\n")))
-		} else if refusalLine != nil {
-			refusalLine = append(refusalLine, line...)
-			m.ObserveModelFallback(bytes.TrimSuffix(refusalLine, []byte("\n")))
+		*off += n
+		if line == nil {
+			continue
 		}
-		if !long {
+		// Split rows only need the notification marker and the existing fallback and naming observers.
+		mask := bgMetaRefusal | bgMetaNaming
+		hit, pending := false, false
+		if len(line) > r.Size() {
+			hit = bytes.Contains(line, bgmatch.NotificationMarker)
+		} else {
+			mask, hit = metaMatch.Mask(line), match.Match(line)
+			// Plan and Stop result lines name only the pending call's id.
+			pending = containsAny(line, m.PlanPending()) || containsAny(line, m.BackgroundPending())
+		}
+		raw := bytes.TrimSuffix(line, []byte("\n"))
+		if bgmatch.ParseEligible(line, hit, pending) {
+			// The parser retains raw records beyond the lifetime of both reusable buffers (#8440).
+			transcript.ParseLine(0, bytes.Clone(raw), m)
+		} else if m.ModelFallback != nil || mask&bgMetaRefusal != 0 {
+			m.ObserveModelFallback(raw)
+		}
+		if mask&bgMetaNaming != 0 {
 			m.ObserveNamingMetadata(line)
-			m.ObserveSpeed(line)
-		} else if refusalLine != nil {
-			m.ObserveNamingMetadata(refusalLine)
 		}
-		refusalLine = nil
-		long = false
-		*off = at
+		if mask&bgMetaSpeed != 0 {
+			m.ObserveSpeed(line)
+		}
+		if mask&bgMetaModelSet != 0 {
+			m.ObserveClaudeModelSet(line)
+		}
 	}
 }
 
-// scanBackgroundLater does a big first read off the list's path, then hands the result to the next caller.
-func (n *Node) scanBackgroundLater(path string, sc *bgScan, size int64) {
+// scanBackgroundLater does a big read off the list's path, resuming from off when the file identity still holds.
+func (n *Node) scanBackgroundLater(path string, sc *bgScan, off int64, m transcript.Meta, seen bgSeen) {
 	bgSlot <- struct{}{}
 	defer func() { <-bgSlot }()
-	var off int64
-	var m transcript.Meta
-	var seen bgSeen
 	if f, err := os.Open(path); err == nil {
-		scanBackground(f, &off, &m, size)
 		if st, err := f.Stat(); err == nil {
+			if off > 0 && !seen.matches(f, st, off) {
+				off, m, seen = 0, transcript.Meta{}, bgSeen{}
+			}
+			scanBackground(f, &off, &m, st.Size())
 			seen.note(f, st, off)
+		} else {
+			off, m, seen = 0, transcript.Meta{}, bgSeen{}
 		}
 		f.Close()
+	} else {
+		off, m, seen = 0, transcript.Meta{}, bgSeen{}
 	}
 	sc.mu.Lock()
 	seen.carried = sc.seen.carried // handed to the next connection's Node meanwhile: checked on its first use there

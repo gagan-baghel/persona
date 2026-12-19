@@ -51,7 +51,7 @@ func resolve(cl *call, scr *Screen, st Step) (resolved, error) {
 				return nil, nil, fmt.Errorf("element [%d] is no longer on screen", t.N)
 			}
 			return placed(e)
-		case t.Label != "":
+		case strings.TrimSpace(t.Label) != "":
 			found := scr.byLabel(t.Label, t.Role)
 			switch len(found) {
 			case 0:
@@ -95,9 +95,13 @@ func placed(e Numbered) (*Numbered, *Point, error) {
 func (s *Screen) byLabel(label, role string) []Numbered {
 	norm := func(v string) string { return strings.Join(strings.Fields(strings.ToLower(v)), " ") }
 	want := norm(label)
+	if want == "" {
+		return nil
+	}
+	wantRole := roleWords(role)
 	var exact, partial []Numbered
 	for _, e := range s.Elements {
-		if role != "" && e.Role != role {
+		if wantRole != "" && roleWords(e.Role) != wantRole {
 			continue
 		}
 		switch l := norm(e.Label); {
@@ -229,15 +233,19 @@ func (c *Controller) step(ctx context.Context, cl *call, i int, st Step, resume 
 		}
 	}
 
+	rules := c.ruleSet()
+	needScreen := needsScreen(st) ||
+		(st.Action == ActLaunch || st.Action == ActTerminate) && len(rules.SelfNames) > 0 && !listed(rules.SelfApps, st.App)
 	var scr *Screen
 	var tg resolved
-	if needsScreen(st) && !cl.noTree {
+	if needScreen && !cl.noTree {
 		var err error
 		if scr, err = c.current(ctx, cl, deadline); code(err) == CodeUnsupported {
 			cl.noTree = true
 		} else if err != nil {
 			return fail(DeliveryNotSent, "not attempted: the screen could not be read first: "+err.Error())
 		}
+		rules = c.ruleSet()
 	}
 	switch {
 	case cl.noTree && (st.Target.named() || st.To.named()):
@@ -261,7 +269,7 @@ func (c *Controller) step(ctx context.Context, cl *call, i int, st Step, resume 
 	if sized == nil {
 		sized = &Screen{Size: cl.info.Size}
 	}
-	v := c.ruleSet().Check(st, touchOf(st, tg, sized), scr)
+	v := rules.Check(st, touchOf(st, tg, sized), scr)
 	if v.Refused != "" {
 		return fail(DeliveryNotSent, "refused: "+v.Refused)
 	}

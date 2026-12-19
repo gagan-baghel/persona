@@ -13,6 +13,6 @@
   "value_not_choice": "不是它的选项",
   "value_too_long": "太长",
   "use_widget": "小组件用 /api/v1/extensions/{id}/-/widget/{ui} 画",
-  "widget_unsupported": "扩展画的小组件这个 hub 画不了：{err}",
-  "result_unsupported": "扩展回的结果这个 hub 画不了：{err}"
+  "widget_unsupported": "扩展画的小组件这台 Persona 服务器画不了：{err}",
+  "result_unsupported": "扩展回的结果这台 Persona 服务器画不了：{err}"
 }

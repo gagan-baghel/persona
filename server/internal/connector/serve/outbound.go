@@ -19,6 +19,7 @@ const (
 	outboundSourceAccountMaxBytes  = 128
 	outboundRequestKeyMaxBytes     = 200
 	outboundOptionKeyMaxBytes      = 128
+	outboundReplyPreviewMaxRunes   = 200
 	outboundTextMaxRunes           = 16384
 	outboundMentionsMaxItems       = 100
 )
@@ -28,7 +29,7 @@ func cleanOutboundToken(raw string, maxBytes int, allowSpace bool) (string, bool
 	if val == "" {
 		return "", true
 	}
-	if len(val) > maxBytes || !utf8.ValidString(val) {
+	if len(val) > maxBytes || !utf8.ValidString(val) || strings.HasPrefix(val, "-") {
 		return "", false
 	}
 	for _, r := range val {
@@ -43,12 +44,13 @@ func cleanOutboundToken(raw string, maxBytes int, allowSpace bool) (string, bool
 }
 
 // CleanOutboundCanonicalTarget trims and validates a canonical conversation
-// target token, rejecting oversized values, invalid UTF-8, control/whitespace/
-// Unicode Cf format characters, path separators, dot-dot traversal, and URL
-// query/fragment/percent delimiters. Returns "" when empty or unsafe.
+// target token, rejecting oversized values, leading '-', invalid UTF-8,
+// control/whitespace/Unicode Cf format characters, path separators, dot-dot
+// traversal, and URL query/fragment/percent delimiters. Returns "" when empty
+// or unsafe.
 func CleanOutboundCanonicalTarget(raw string) string {
 	val, ok := cleanOutboundToken(raw, outboundTargetMaxBytes, false)
-	if !ok || val == "" || val == "." || strings.Contains(val, "..") {
+	if !ok || val == "" || val == "." || strings.Contains(val, "..") || strings.HasPrefix(val, "-") {
 		return ""
 	}
 	for i := 0; i < len(val); i++ {
@@ -94,14 +96,82 @@ func SanitizeOutboundPrepareParams(p *OutboundPrepareParams) error {
 }
 
 // SanitizeOutboundPrepareResult normalizes outbound.prepare responses on the
-// serve/proc wire boundary, dropping payloads on unsupported channels and
-// stripping invalid or unsafe canonical_target values.
+// serve/proc wire boundary, dropping payloads on unsupported channels,
+// stripping invalid or unsafe canonical_target values, and cleaning
+// reply_preview into a bounded single-line display string.
 func SanitizeOutboundPrepareResult(res OutboundPrepareResult) OutboundPrepareResult {
 	if !res.Supported {
 		return OutboundPrepareResult{Supported: false}
 	}
 	res.CanonicalTarget = CleanOutboundCanonicalTarget(res.CanonicalTarget)
+	res.ReplyPreview = cleanOutboundReplyPreview(res.ReplyPreview, outboundReplyPreviewMaxRunes)
 	return res
+}
+
+func cleanOutboundReplyPreview(raw string, maxRunes int) string {
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); {
+		if raw[i] == 0x1b {
+			i++
+			if i >= len(raw) {
+				break
+			}
+			switch raw[i] {
+			case '[':
+				i++
+				for i < len(raw) && raw[i] >= 0x30 && raw[i] <= 0x3f {
+					i++
+				}
+				for i < len(raw) && raw[i] >= 0x20 && raw[i] <= 0x2f {
+					i++
+				}
+				if i < len(raw) && raw[i] >= 0x40 && raw[i] <= 0x7e {
+					i++
+				}
+			case ']':
+				i++
+				for i < len(raw) {
+					if raw[i] == 0x07 {
+						i++
+						break
+					}
+					if raw[i] == 0x1b && i+1 < len(raw) && raw[i+1] == '\\' {
+						i += 2
+						break
+					}
+					i++
+				}
+			default:
+				if raw[i] >= 0x40 && raw[i] <= 0x5f {
+					i++
+				}
+			}
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(raw[i:])
+		i += size
+		if r == utf8.RuneError && size == 1 {
+			continue
+		}
+		if r == '\r' || r == '\n' || r == '\t' || r == 0x2028 || r == 0x2029 {
+			b.WriteByte(' ')
+			continue
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	clean := strings.Join(strings.Fields(b.String()), " ")
+	runes := []rune(clean)
+	if maxRunes > 0 && len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "…"
+	}
+	return clean
 }
 
 // SanitizeOutboundSendParams trims and validates outbound.send fields on the

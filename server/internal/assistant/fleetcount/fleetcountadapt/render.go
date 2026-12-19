@@ -70,10 +70,15 @@ func (r *liveRows) row(s *seat, ix *proto.Interaction) {
 // needItem is the item of an agent that waits for the owner, by the card that stands for it.
 func needItem(l i18n.Lang, s *seat, ix *proto.Interaction, title func(*proto.Session) string) assistantwire.FleetItem {
 	sess := s.session
-	item := assistantwire.FleetItem{ID: sess.MachineID + "/" + sess.SessionID, Title: fleetview.AgentTitle(title(sess), fleetview.TitleMax),
-		Place: fleetview.AgentPlace(s.machine, sess, fleetview.PlaceMax), Kind: proto.IxScreen, Detail: i18n.T(l, "hub-liveactivity.screen")}
+	item := assistantwire.FleetItem{
+		ID:     assistantwire.FleetItemID(sess.MachineID + "/" + sess.SessionID),
+		Title:  fleetview.AgentTitle(title(sess), fleetview.TitleMax),
+		Place:  fleetview.AgentPlace(s.machine, sess, fleetview.PlaceMax),
+		Kind:   proto.IxScreen,
+		Detail: i18n.T(l, "hub-liveactivity.screen"),
+	}
 	if ix != nil {
-		item.Kind, item.Detail = ix.Kind, textfmt.Clip(textfmt.OneLine(fleetview.InteractionDetail(l, *ix)), fleetview.DetailMax)
+		item.Kind, item.Detail = assistantwire.FleetItemKind(ix.Kind), textfmt.Clip(textfmt.OneLine(fleetview.InteractionDetail(l, *ix)), fleetview.DetailMax)
 		if ix.Private { // a Just me turn's card: the Live Activity shows it without its text
 			item.Detail = i18n.T(l, "push.private_card")
 		}

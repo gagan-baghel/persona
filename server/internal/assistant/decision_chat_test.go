@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -38,7 +40,7 @@ func TestDecisionChatAnswerSettlesOnlyItsOriginalRound(t *testing.T) {
 		return w
 	}
 	sent := len(sentToAgent(f))
-	if _, err := s.routeDecisionAnswer(context.Background(), "other-conversation", todo.ID, asked.Format(timeKeyLayout), "Wrong task."); err == nil {
+	if _, _, err := s.routeDecisionAnswer(context.Background(), "other-conversation", todo.ID, asked.Format(timeKeyLayout), "Wrong task."); err == nil {
 		t.Fatal("a different conversation answered this task's decision")
 	}
 	if w := reply(asked.Add(-time.Second).Format(timeKeyLayout)); w.Code != http.StatusConflict {
@@ -105,15 +107,16 @@ func TestDecisionChatFailedDeliveryKeepsTheCard(t *testing.T) {
 	f.mu.Lock()
 	f.failSend = errors.New("test delivery refused")
 	f.mu.Unlock()
-	_, err := s.routeDecisionAnswer(context.Background(), "conv1", todo.ID, askOf(s, todo.ID).AskedAt.Format(timeKeyLayout), "Use the alternative.")
-	if err == nil {
-		t.Fatal("failed delivery was reported as answered")
+	item, _, err := s.routeDecisionAnswer(context.Background(), "conv1", todo.ID, askOf(s, todo.ID).AskedAt.Format(timeKeyLayout), "Use the alternative.")
+	if err != nil || item.ID != "" {
+		t.Fatalf("recorded pending answer returned item=%+v err=%v", item, err)
 	}
 	rows, err := database.ListTodoDecisions(context.Background(), todo.ID, false)
-	if err != nil || len(rows) != 0 || listedAsk(t, s, todo.ID) == nil ||
-		todoNow(s, todo.ID).Supervision.State != reviewNeedsUser {
-		t.Fatalf("failed delivery settled the decision: %+v, %v", rows, err)
+	if err != nil || len(rows) != 1 || listedAsk(t, s, todo.ID) != nil ||
+		todoNow(s, todo.ID).Supervision.State == reviewNeedsUser {
+		t.Fatalf("recorded answer did not settle the round: %+v, %v", rows, err)
 	}
+	before.Undone = true // the completed answer clears the temporary dismissal, persisted with the round
 	assertAnswerDismissal(t, s, database, todo.ID, before)
 }
 
@@ -151,7 +154,7 @@ func TestDecisionChatEndedAskKeepsDismissal(t *testing.T) {
 				s.todos.mu.Unlock()
 			}
 			sent := len(sentToAgent(f))
-			_, err := s.routeDecisionAnswer(context.Background(), "conv1", todo.ID, asked.Format(timeKeyLayout), "Use the alternative.")
+			_, _, err := s.routeDecisionAnswer(context.Background(), "conv1", todo.ID, asked.Format(timeKeyLayout), "Use the alternative.")
 			if err == nil || err.Error() != i18n.Err("assistant-feishu_cards.already_handled").Error() {
 				t.Fatalf("ended ask: %v", err)
 			}
@@ -187,7 +190,7 @@ func TestDecisionChatCheckedRoutingKeepsDismissal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(listHooked(t.Context()), 5*time.Second)
 	defer cancel()
 	sent := len(sentToAgent(f))
-	if _, err := s.routeDecisionAnswer(ctx, "conv1", todo.ID, asked.Format(timeKeyLayout), "Use the alternative."); !errors.Is(err, db.ErrTodoCompleted) {
+	if _, _, err := s.routeDecisionAnswer(ctx, "conv1", todo.ID, asked.Format(timeKeyLayout), "Use the alternative."); !errors.Is(err, db.ErrTodoCompleted) {
 		t.Fatalf("checked routing: %v", err)
 	}
 	assertAnswerDismissal(t, s, database, todo.ID, before)

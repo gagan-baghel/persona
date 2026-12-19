@@ -2,10 +2,16 @@ package db
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
 )
 
@@ -73,6 +79,92 @@ func TestLarkSyncCommitIsAtomic(t *testing.T) {
 	}
 	if cur, _ := d.LarkSyncCursors(ctx, "b1"); len(cur) != 0 {
 		t.Fatalf("deleted cursors: %v", cur)
+	}
+}
+
+// Lark content with U+0000 in it (a message's text, a document's body or title) is what jsonb refuses with SQLSTATE
+// 22P05, which used to fail the whole run's commit and leave its cursors where they were, so every retry failed on the
+// same content. It is stored without the NULs, the cursors move, and the next run's commit moves them on. Malformed
+// UTF-8 and lone surrogates never get this far: encoding/json writes them as U+FFFD.
+func TestLarkSyncCommitStoresContentWithNUL(t *testing.T) {
+	d, ctx := openSyncTables(t), context.Background()
+	// The payloads as the run builds them (larksync's outboxRows): JSON of a chat batch and of a knowledge item.
+	chatPayload := func(id, text string) larksyncwire.OutboxPayload {
+		t.Helper()
+		raw, err := json.Marshal(connectorwire.ChatBatch{Chat: kbwire.SourceChat{ID: "oc_1", Name: "team\x00chat", Kind: "group"},
+			Messages: []kbwire.SourceMessage{{ID: id, SenderID: "ou_1", SenderName: "A\x00", Type: "TEXT", Text: text}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	chat := chatPayload("om_1", "before\x00after")
+	doc := larksyncwire.KeyDoc + "dox1"
+	item, err := json.Marshal(kbwire.Item{Kind: "docs", Source: larksyncwire.ConnectorID, ID: "dox1", Title: "plan\x00",
+		CanonicalKey: doc, Revision: 1, BodyHash: "h1", Content: "# plan\n\x00line one\x00"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pgErr *pgconn.PgError
+	for _, raw := range [][]byte{chat, item} {
+		if _, err := d.pool.Exec(ctx, `SELECT $1::jsonb`, raw); !errors.As(err, &pgErr) || pgErr.Code != "22P05" {
+			t.Fatalf("PostgreSQL took %s as jsonb (%v): the test no longer reproduces SQLSTATE 22P05", raw, err)
+		}
+	}
+
+	if err := d.CommitLarkSyncRun(ctx, "b1", map[string]string{"im:oc_1": "100", "drive": "10"},
+		[]larksyncwire.IndexRecord{{Key: doc, Kind: "doc", Revision: 1, BodyHash: "h1",
+			Sources: []larksyncwire.SourceRef{larkRef("b1", "drive\x00")}}},
+		[]LarkSyncOutbox{{Kind: LarkSyncChat, CanonicalKey: "chat:oc_1", Payload: chat}, {Kind: LarkSyncDoc, CanonicalKey: doc, Payload: item}}); err != nil {
+		t.Fatalf("commit with NULs in the content: %v", err)
+	}
+	if cur, err := d.LarkSyncCursors(ctx, "b1"); err != nil || len(cur) != 2 || cur["im:oc_1"] != "100" || cur["drive"] != "10" {
+		t.Fatalf("cursors: %v %v", cur, err)
+	}
+	chats, err := d.LarkSyncOutboxAfter(ctx, LarkSyncChat, 0, 10)
+	if err != nil || len(chats) != 1 {
+		t.Fatalf("chat rows: %+v %v", chats, err)
+	}
+	var batch connectorwire.ChatBatch
+	if err := json.Unmarshal(chats[0].Payload, &batch); err != nil {
+		t.Fatal(err)
+	}
+	if batch.Chat.Name != "teamchat" || len(batch.Messages) != 1 || batch.Messages[0].Text != "beforeafter" || batch.Messages[0].SenderName != "A" {
+		t.Fatalf("chat batch: %+v", batch)
+	}
+	docs, err := d.LarkSyncOutboxAfter(ctx, LarkSyncDoc, 0, 10)
+	if err != nil || len(docs) != 1 {
+		t.Fatalf("doc rows: %+v %v", docs, err)
+	}
+	var got kbwire.Item
+	if err := json.Unmarshal(docs[0].Payload, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "plan" || got.Content != "# plan\nline one" || got.CanonicalKey != doc || got.Revision != 1 {
+		t.Fatalf("document: %+v", got)
+	}
+	if idx, err := d.LarkSyncIndex(ctx, []string{doc}); err != nil || len(idx[doc].Sources) != 1 || idx[doc].Sources[0].Entry != "drive" {
+		t.Fatalf("index: %+v %v", idx, err)
+	}
+
+	// The next run goes on from there, a NUL again among malformed UTF-8 and a lone surrogate (as WTF-8 bytes).
+	if err := d.CommitLarkSyncRun(ctx, "b1", map[string]string{"im:oc_1": "200"}, nil,
+		[]LarkSyncOutbox{{Kind: LarkSyncChat, CanonicalKey: "chat:oc_1", Payload: chatPayload("om_2", "x\x00 bad \xff byte, lone \xed\xa0\x80")}}); err != nil {
+		t.Fatalf("next commit: %v", err)
+	}
+	if cur, err := d.LarkSyncCursors(ctx, "b1"); err != nil || cur["im:oc_1"] != "200" || cur["drive"] != "10" {
+		t.Fatalf("cursors after the next run: %v %v", cur, err)
+	}
+	chats, err = d.LarkSyncOutboxAfter(ctx, LarkSyncChat, chats[0].Seq, 10)
+	if err != nil || len(chats) != 1 {
+		t.Fatalf("next chat rows: %+v %v", chats, err)
+	}
+	batch = connectorwire.ChatBatch{}
+	if err := json.Unmarshal(chats[0].Payload, &batch); err != nil {
+		t.Fatal(err)
+	}
+	if want := "x bad � byte, lone ���"; len(batch.Messages) != 1 || batch.Messages[0].Text != want {
+		t.Fatalf("next chat batch: %+v, want text %q", batch, want)
 	}
 }
 

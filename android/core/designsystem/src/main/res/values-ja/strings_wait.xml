@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="designsystem_wait_summary_person_reply">%1$s の返信待ち</string>
+    <string name="designsystem_wait_summary_merge_review">%1$s のレビュー・マージ待ち</string>
+    <string name="designsystem_wait_summary_pr_merge">%1$s のマージ待ち</string>
+    <string name="designsystem_wait_summary_external_event">%1$s 待ち</string>
+    <string name="designsystem_wait_summary_date">%1$s に自動確認</string>
+    <string name="designsystem_wait_summary_date_time">%1$s に自動確認</string>
+    <string name="designsystem_wait_summary_todo_handoff">%1$s の完了待ち</string>
+    <string name="designsystem_wait_summary_agent">エージェント %1$s 待ち</string>
+    <string name="designsystem_wait_summary_usage_limit">利用上限 · %1$s</string>
+
+    <string name="designsystem_wait_kind_person_reply">相手の返信待ち</string>
+    <string name="designsystem_wait_kind_merge_review">レビュー・マージ待ち</string>
+    <string name="designsystem_wait_kind_pr_merge">PR のマージ待ち</string>
+    <string name="designsystem_wait_kind_external_event">外部の進展待ち</string>
+    <string name="designsystem_wait_kind_date">予定日時に自動確認</string>
+    <string name="designsystem_wait_kind_todo_handoff">結果待ち</string>
+    <string name="designsystem_wait_kind_agent">他のエージェント待ち</string>
+    <string name="designsystem_wait_kind_usage_limit">利用上限に達しました</string>
+    <string name="designsystem_wait_kind_parked">外部の進展待ち</string>
+    <string name="designsystem_wait_kind_watch">変化を待っています</string>
+    <string name="designsystem_wait_kind_unknown">外部の進展待ち</string>
+
+    <string name="designsystem_wait_blocker_review_required">レビュー待ち</string>
+    <string name="designsystem_wait_blocker_changes_requested">変更を依頼済み</string>
+    <string name="designsystem_wait_blocker_checks_pending">チェック実行中</string>
+    <string name="designsystem_wait_blocker_checks_failing">チェック失敗</string>
+    <string name="designsystem_wait_blocker_conflicts">マージ競合</string>
+</resources>

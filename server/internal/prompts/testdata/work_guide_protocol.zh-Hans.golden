@@ -1,0 +1,1 @@
+persona-work 已加载：查状态直接用快照/读工具（禁用 agent_send 问状态）；派活用 task_plan、跟进用 agent_send、验收用 task_review；仅需细则时再读子参考。

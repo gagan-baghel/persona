@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hubCount, hubLabel, machineWithHub, routeText } from "./mesh";
+import { executionMachineId, hubCount, hubLabel, isSwitchedMachine, machineWithHub, routeText } from "./mesh";
 import type { Machine } from "./types";
 
 const m = (id: string, hub?: [string, string], route?: Machine["route"]): Machine => ({
@@ -26,11 +26,25 @@ describe("mesh labels", () => {
     expect(hubCount(two)).toBe(2);
     expect(hubLabel(two[1], two)).toBe("公司");
     expect(machineWithHub("b", two)).toBe("公司 · B");
-    expect(routeText(two[1], two)).toBe("经互联 hub · 1 跳 · 24 ms");
+    expect(routeText(two[1], two)).toBe("经互联的 Persona 服务器 · 1 跳 · 24 ms");
   });
 
   it("fall back to the hub id when a hub has no name", () => {
     const two = [m("a", ["h1", ""]), m("b", ["h2", "公司"])];
     expect(hubLabel(two[0], two)).toBe("h1");
+  });
+
+  it("resolves active execution machine while distinguishing cross-machine switches", () => {
+    expect(executionMachineId({ machine_id: "mac-a" })).toBe("mac-a");
+    expect(isSwitchedMachine({ machine_id: "mac-a" })).toBe(false);
+    expect(executionMachineId({ machine_id: "mac-a", execution_machine_id: "mac-a" })).toBe("mac-a");
+    expect(isSwitchedMachine({ machine_id: "mac-a", execution_machine_id: "mac-a" })).toBe(false);
+    expect(executionMachineId({ machine_id: "mac-a", execution_machine_id: "mac-b" })).toBe("mac-b");
+    expect(isSwitchedMachine({ machine_id: "mac-a", execution_machine_id: "mac-b" })).toBe(true);
+    // Migrated chats running on the assistant's current home computer are not flagged as switched away.
+    expect(isSwitchedMachine({ machine_id: "retired-hub", execution_machine_id: "new-hub" }, "new-hub")).toBe(false);
+    expect(isSwitchedMachine({ machine_id: "retired-hub", execution_machine_id: "mac-b" }, "new-hub")).toBe(true);
+    expect(executionMachineId(undefined)).toBe("");
+    expect(isSwitchedMachine(null)).toBe(false);
   });
 });

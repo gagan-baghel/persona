@@ -26,8 +26,14 @@ const media = vi.hoisted(() => {
   g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
   // jsdom has no CSS namespace
   g.CSS ??= { escape: (s: string) => s.replace(/["\\]/g, "\\$&") };
-  // the card is inside a folded summary, never drawn: the pill shows without any report
-  g.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
+  // the plan's chip in the running header is scrolled out of the chat's view: the pill shows
+  g.IntersectionObserver = class {
+    constructor(private cb: IntersectionObserverCallback) {}
+    observe(target: Element) { this.cb([{ target, isIntersecting: false } as unknown as IntersectionObserverEntry], this as unknown as IntersectionObserver); }
+    unobserve() {}
+    disconnect() {}
+    takeRecords() { return []; }
+  };
   return {
     set(q: string, matches: boolean) {
       const e = entry(q);
@@ -42,7 +48,7 @@ vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
 vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/panel")>(), usePanel: () => null }));
 vi.mock("../../lib/router", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/router")>(), useRoute: () => ({ name: "session", mid: "m", sid: "s" }) }));
 
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { reset, upsertSession } = await import("../../lib/store");
 const { SHORT } = await import("../../lib/viewport");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -93,7 +99,7 @@ afterEach(() => {
 });
 
 describe("the plan's pill in the dock (#5156)", () => {
-  it("keeps a pinned flyout when Jump to bottom comes beside it and when the phone turns", async () => {
+  it("keeps a pinned flyout when Jump to bottom comes and when the phone turns", async () => {
     act(() => root.render(<ChatView mid="m" sid="s" onToggleSidebar={() => {}} />));
     await flush();
     const before = pill();
@@ -101,13 +107,15 @@ describe("the plan's pill in the dock (#5156)", () => {
     await act(async () => before!.click());
     expect(flyout()?.dataset.planFlyout).toBe("pinned");
 
-    // the reader scrolls up: "Jump to bottom" goes beside the pill
+    // the reader scrolls up: "Jump to bottom" shows, floating over the chat, not on the run's status bar's row with the
+    // pill (#24239)
     const sc = host.querySelector<HTMLElement>("[data-chat-scroll]")!;
     Object.defineProperty(sc, "scrollHeight", { configurable: true, value: 3000 });
     Object.defineProperty(sc, "clientHeight", { configurable: true, value: 500 });
     await act(async () => sc.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })));
     await flush();
-    expect(host.querySelector("[data-plan-pills] [data-jump-pill]")).not.toBeNull();
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+    expect(host.querySelector("[data-chat-dock] [data-jump-pill]")).toBeNull();
     expect(pill()).toBe(before);
     expect(flyout()?.dataset.planFlyout).toBe("pinned");
 

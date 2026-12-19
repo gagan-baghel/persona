@@ -1,0 +1,116 @@
+{
+  "string": [
+    {
+      "name": "annotate",
+      "value": "标注"
+    },
+    {
+      "name": "image_editor_title",
+      "value": "编辑图片"
+    },
+    {
+      "name": "image_editor_redo",
+      "value": "重做"
+    },
+    {
+      "name": "image_editor_share",
+      "value": "分享"
+    },
+    {
+      "name": "image_editor_tool_box",
+      "value": "方框"
+    },
+    {
+      "name": "image_editor_tool_arrow",
+      "value": "箭头"
+    },
+    {
+      "name": "image_editor_tool_pen",
+      "value": "画笔"
+    },
+    {
+      "name": "image_editor_tool_text",
+      "value": "文字"
+    },
+    {
+      "name": "image_editor_tool_crop",
+      "value": "裁剪"
+    },
+    {
+      "name": "image_editor_rotate",
+      "value": "旋转"
+    },
+    {
+      "name": "image_editor_aspect",
+      "value": "宽高比"
+    },
+    {
+      "name": "image_editor_reset",
+      "value": "还原"
+    },
+    {
+      "name": "image_editor_shape_free",
+      "value": "自由"
+    },
+    {
+      "name": "image_editor_shape_original",
+      "value": "原始比例"
+    },
+    {
+      "name": "image_editor_shape_square",
+      "value": "正方形"
+    },
+    {
+      "name": "image_editor_text_placeholder",
+      "value": "输入文字…"
+    },
+    {
+      "name": "image_editor_text_apply",
+      "value": "添加"
+    },
+    {
+      "name": "image_editor_ink_0",
+      "value": "红色"
+    },
+    {
+      "name": "image_editor_ink_1",
+      "value": "黄色"
+    },
+    {
+      "name": "image_editor_ink_2",
+      "value": "绿色"
+    },
+    {
+      "name": "image_editor_ink_3",
+      "value": "蓝色"
+    },
+    {
+      "name": "image_editor_ink_4",
+      "value": "白色"
+    },
+    {
+      "name": "image_editor_ink_5",
+      "value": "黑色"
+    },
+    {
+      "name": "image_editor_width_0",
+      "value": "细"
+    },
+    {
+      "name": "image_editor_width_1",
+      "value": "中"
+    },
+    {
+      "name": "image_editor_width_2",
+      "value": "粗"
+    },
+    {
+      "name": "image_editor_demo_entry",
+      "value": "标注示例图片"
+    },
+    {
+      "name": "image_editor_export_failed",
+      "value": "无法导出图片"
+    }
+  ]
+}

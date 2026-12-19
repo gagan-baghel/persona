@@ -3,14 +3,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { closePalette, openPalette, registerContextCommands, setPaletteQuery } from "../lib/palette";
 import { registerShortcut } from "../lib/shortcuts";
-import { Palette } from "./Palette";
+import { Palette } from "./shell/overlays/Palette";
 import { placeWords } from "./palette/PlaceWords";
 import { initI18n } from "../i18n";
 import { getState } from "../lib/store";
 import type { Session } from "../lib/types";
 import { placeHits } from "../lib/palette";
-import { ShortcutHelp } from "./ShortcutHelp";
+import { ShortcutHelp } from "./shell/overlays/ShortcutHelp";
 import { ShortcutSettings } from "./settings/ShortcutSettings";
+import { iconNodes } from "../ui/icon-library/Icon";
 
 // the modules read the colour scheme and this browser's settings when they load
 vi.hoisted(() => {
@@ -146,6 +147,21 @@ describe("a page's words", () => {
       await initI18n("zh-Hans");
     }
   });
+  it("find the Meetings page for starting one, in either language (the iPhone's Start Meeting)", async () => {
+    const places = [
+      { key: "meetings", title: t("sidebar.nav_meetings"), icon: "users" as const, to: { name: "home" } as const, words: placeWords("meetings") },
+      { key: "kb", title: t("sidebar.nav_kb"), icon: "list" as const, to: { name: "home" } as const, words: placeWords("kb") },
+    ];
+    expect(placeHits(places, "开始会议").map((h) => h.key)).toEqual(["p:meetings"]);
+    expect(placeHits(places, "会议")[0]?.key).toBe("p:meetings");
+    await initI18n("en");
+    try {
+      expect(placeHits(places, "start meeting").map((h) => h.key)).toEqual(["p:meetings"]);
+      expect(placeHits(places, "minutes").map((h) => h.key)).toEqual(["p:meetings"]);
+    } finally {
+      await initI18n("zh-Hans");
+    }
+  });
 });
 
 // A Persona chat's line under its title said "Persona · ~/.persona/assistant", the same folder for every chat and an
@@ -158,7 +174,7 @@ describe("a Persona chat in the search", () => {
       const html = render("");
       expect(html).toContain(t("sidebar.main_chat"));
       expect(html).not.toContain(">Assistant name</span>");
-      expect(html).toContain('M3 10.5 12 3l9 7.5');
+      expect(html).toContain(iconNodes("house")?.[0]?.[1].d); // the home symbol
       expect(render(t("sidebar.main_chat"))).toContain(t("sidebar.main_chat"));
     } finally { Object.assign(getState(), { assistant: kept }); }
   });

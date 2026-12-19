@@ -3,6 +3,7 @@
 package managerupdate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -68,6 +69,37 @@ fi
 	}
 }
 
+func TestDevelopmentManagerDoesNotBlacklistBeforeRunningATrial(t *testing.T) {
+	for _, name := range []string{"controlled preflight", "process start"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			image := stageFixtureManager(t, dir, "b", "exit 23\n")
+			diagnostic := "permission denied"
+			if name == "controlled preflight" {
+				image.FromGeneration = 1
+				diagnostic = "requires the active Manager database identity"
+			} else if err := os.Chmod(image.binary(dir), 0600); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			var log bytes.Buffer
+			err := RunDevelopment(t.Context(), dir, update.Build{Version: "stable", Number: 1}, &log, func(context.Context) error {
+				calls++
+				if calls == 1 {
+					return image
+				}
+				return nil
+			})
+			if err != nil || calls != 2 || !strings.Contains(log.String(), diagnostic) {
+				t.Fatalf("previous Manager should resume after environment failure: calls %d, err %v, log %q", calls, err, log.String())
+			}
+			if tried, err := DevelopmentTried(dir, image.Target); tried || err != nil {
+				t.Fatalf("an image that never ran a trial was blacklisted: tried=%t err=%v", tried, err)
+			}
+		})
+	}
+}
+
 func TestDevelopmentManagerPromotesOnlyReadyImageAndRecoversDamage(t *testing.T) {
 	dir := t.TempDir()
 	build := update.Build{Version: "stable", Number: 1}
@@ -124,8 +156,8 @@ if [ -p "$4/gate" ]; then read -r reply < "$4/gate"; fi
 	if err := RunDevelopment(t.Context(), dir, build, io.Discard, func(context.Context) error { restored = true; return nil }); err != nil || !restored {
 		t.Fatal("original launcher did not recover", err)
 	}
-	if tried, err := DevelopmentTried(dir, good.Target); err != nil || !tried {
-		t.Fatal("damaged image can repeat", err)
+	if tried, err := DevelopmentTried(dir, good.Target); err != nil || tried {
+		t.Fatal("a freshly verified copy of the damaged image should be eligible for retry", err)
 	}
 }
 

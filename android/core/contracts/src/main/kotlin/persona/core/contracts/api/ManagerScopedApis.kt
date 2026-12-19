@@ -48,6 +48,7 @@ private class ManagerKnowledgeSelection(
     override suspend fun <T> withPinnedConnection(block: suspend KnowledgeSelection.() -> T): T =
         withContext(owner) { upstream.withPinnedConnection(block) }
     override suspend fun candidates(source: String) = withContext(owner) { upstream.candidates(source) }
+    override suspend fun sources() = withContext(owner) { upstream.sources() }
     override suspend fun documents() = withContext(owner) { upstream.documents() }
     override suspend fun document(id: String) = withContext(owner) { upstream.document(id) }
 }
@@ -64,6 +65,9 @@ private class ManagerChannels(private val source: ChannelManagement, private val
 private class ManagerFeishuBot(private val source: FeishuBotSettings, private val owner: RequestManager) : FeishuBotSettings {
     override suspend fun status() = withContext(owner) { source.status() }
     override suspend fun update(update: FeishuBotUpdate) = withContext(owner) { source.update(update) }
+    override suspend fun setTokenSource(provider: String, appId: String?, domain: String?) =
+        withContext(owner) { source.setTokenSource(provider, appId, domain) }
+    override suspend fun testTokenSource() = withContext(owner) { source.testTokenSource() }
     // Asked of the source only when a page reads it: a scoped API is made without calling the one it scopes.
     override val sync: LarkSyncSettings? get() = source.sync?.let { ManagerLarkSync(it, owner) }
 }
@@ -93,6 +97,9 @@ private class ManagerStandingAuthorizations(
     override fun pinned(): StandingAuthorizationsSource = ManagerStandingAuthorizations(source.pinned(), owner)
     override suspend fun list() = withContext(owner) { source.list() }
     override suspend fun revoke(id: String) = withContext(owner) { source.revoke(id) }
+    override suspend fun outboundMessages() = withContext(owner) { source.outboundMessages() }
+    override suspend fun setAgentCommunication(enabled: Boolean) = withContext(owner) { source.setAgentCommunication(enabled) }
+    override suspend fun outboundApprovalStatus(approvalId: String) = withContext(owner) { source.outboundApprovalStatus(approvalId) }
 }
 
 private class ManagerSent(private val source: HubSent, private val owner: RequestManager) : HubSent {

@@ -23,13 +23,15 @@
   "words_history": "all chats",
   "words_home": "start page summary",
   "words_inbox": "email messages",
+  "words_inbox_history": "notifications alerts reminders",
   "words_health": "status",
   "words_messages": "group chats",
   "words_board": "workflow",
   "words_todos": "to-do",
   "words_routines": "scheduled tasks",
   "words_kb": "knowledge base meetings",
-  "words_machines": "computers",
+  "words_meetings": "start a meeting record minutes",
+  "words_machines": "computers machines tokens usage quotas",
   "words_terminal": "command line",
   "words_settings": "options",
   "group_sessions": "Chats",
@@ -38,6 +40,8 @@
   "archived": "Archived",
   "previous_chat": "Go back to the previous conversation",
   "place_terminals": "Browse tabs",
+  "open_terminal_on": "Open terminal on {computer}",
+  "place_inbox_history": "Inbox › History",
   "filter_agents_list": "Filter the Agents list by “{query}”",
   "agent_conditions": "Agent conditions",
   "cond_state": "Status",
@@ -48,5 +52,6 @@
   "saved_searches": "Saved searches",
   "save_search": "Save search",
   "saved_searches_failed": "Could not load search tools.",
-  "saved_searches_retry": "Retry"
+  "saved_searches_retry": "Retry",
+  "open_split_stage": "Open split stage"
 }

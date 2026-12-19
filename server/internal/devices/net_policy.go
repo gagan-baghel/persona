@@ -184,7 +184,7 @@ func (m *Machine) onNetDial(ctx context.Context, params json.RawMessage) (any, e
 	}
 
 	// 3. Target computer lookup and policy.
-	to := d.machineByID(targetID)
+	to := d.netTargetByID(targetID)
 	if to == nil {
 		return refuse(nodeproto.NetCodeUnknownMachine, fmt.Sprintf("No computer named %q is known to this manager.", targetID))
 	}
@@ -361,4 +361,26 @@ func (m *Machine) onNetList(ctx context.Context, _ json.RawMessage) (any, error)
 		return cmp.Compare(a.ID, b.ID)
 	})
 	return out, nil
+}
+
+// netTargetByID finds a tunnel's target computer. The CLI lower-cases the id it is given (parseNetMachineArg) while
+// machine ids taken from host names can be upper case (#30064), so after an exact match it takes the one computer
+// whose id matches ignoring case; two such computers are ambiguous and match neither.
+func (d *Devices) netTargetByID(id string) *Machine {
+	if m := d.machineByID(id); m != nil {
+		return m
+	}
+	var found *Machine
+	for _, m := range d.fleetAll() {
+		if !strings.EqualFold(m.cfg.ID, id) {
+			continue
+		}
+		if found != nil && found.cfg.ID != m.cfg.ID {
+			return nil
+		}
+		if found == nil {
+			found = d.machineByID(m.cfg.ID)
+		}
+	}
+	return found
 }

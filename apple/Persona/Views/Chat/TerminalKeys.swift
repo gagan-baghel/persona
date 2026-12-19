@@ -161,6 +161,7 @@ struct TerminalKeyBar: View {
                         Haptics.tap()
                         paste()
                     }
+                    .tint(.primary)
                     .menuStyle(.button)
                     .buttonStyle(.plain)
                     .menuIndicator(.hidden)

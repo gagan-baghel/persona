@@ -128,6 +128,7 @@ struct AssistantBadgesTests {
         let model = AppModel(stateFolder: FileManager.default.temporaryDirectory.appending(path: "assistant-badges-" + UUID().uuidString))
         model.linkHooksForTests = (transport: try #require(hub.client.transport), socket: { SyncSocket() })
         model.connectOnly(.demo)
+        model.countsHello(HubHello(), group: "")
         model.managerRosters[""] = roster
         return model
     }

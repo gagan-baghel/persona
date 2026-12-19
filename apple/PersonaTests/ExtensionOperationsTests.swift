@@ -64,7 +64,7 @@ struct ExtensionOperationsTests {
         let nodes = try JSON.decoder.decode(ExtensionOperationStep.self, from: Data(#"{"id":"nodes","state":"running","machines":{"done":1,"total":2}}"#.utf8))
         #expect(ExtensionOperationText.detail(nodes) == "1 / 2 台电脑")
         let cached = try JSON.decoder.decode(ExtensionOperationStep.self, from: Data(#"{"id":"download","state":"done","cached":true}"#.utf8))
-        #expect(ExtensionOperationText.detail(cached) == "用了 hub 上缓存的包")
+        #expect(ExtensionOperationText.detail(cached) == "用了 Persona 服务器上缓存的包")
     }
 
     @Test func anotherManagersOperationIsKeptApart() throws {

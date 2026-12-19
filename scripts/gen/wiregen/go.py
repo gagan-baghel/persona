@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 
-from .model import Call, Def, Field, SchemaError, TypeRef, flat_fields, reserved_keys
+from .model import Call, Def, Field, SchemaError, TypeRef, flat_fields, legacy_type_ref, reserved_keys
 from .names import camel, comment, go_field, named, plural, sentence
 
 
@@ -43,6 +43,8 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
         if d.external and d.external not in (packages or {}):
             raise SchemaError(f"{d.name} of {d.external}: no Go package to import it from")
     uses_time = any(f.type.kind == "time" for d in defs.values() for f in d.fields)
+    required_tristates = {f.type.ref for d in defs.values() for f in d.fields
+                          if f.required and f.nullable and f.type.kind == "bool" and f.type.ref}
     out: list[str] = []
 
     def gtype(t: TypeRef, optional: bool, pointer: bool) -> str:
@@ -56,7 +58,7 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
         if k == "number":
             return "*float64" if pointer else "float64"
         if k == "bool":
-            if t.ref:  # x-tristate: absent, true and false as one value
+            if t.ref:  # x-tristate: true, false and a default as one value
                 return t.ref
             return "*bool" if pointer else "bool"
         if k == "time":
@@ -75,19 +77,28 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
             qualified = f"{packages[d.external][1]}.{t.ref}"
         if d.kind in ("enum", "id", "text"):
             return ("*" if pointer else "") + qualified
-        if d.kind == "opaque":
+        if d.kind == "opaque" or (d.kind == "any" and any(member.kind == "null" for member in d.json_types)):
             return t.ref
         return ("*" if optional else "") + qualified
 
+    def eff_type(f: Field) -> TypeRef:
+        return legacy_type_ref(f.legacy_type) if f.legacy_type else f.type
+
+    def go_name(f: Field) -> str:
+        return f.go_field_name or f.go_name or go_field(f.name)
+
     def field_line(f: Field, force_optional: bool = False) -> list[str]:
         optional = force_optional or not f.required
-        typ = gtype(f.type, optional, f.pointer)
+        ft = eff_type(f)
+        typ = gtype(ft, optional, f.pointer or (f.required and f.nullable))
+        if f.go_field_name:
+            return comment("\t// ", f.doc) + [f'\t{go_name(f)} {typ} `json:"-"`']
         tag = f.name
         if optional:
             # x-go-pointer on a list: an empty one means something (replaces), only a nil one is left out.
-            tag += ",omitzero" if f.type.kind == "time" or f.type.kind == "array" and f.pointer or \
-                f.type.kind == "bool" and f.type.ref else ",omitempty"
-        return comment("\t// ", f.doc) + [f"\t{go_field(f.name)} {typ} `json:\"{tag}\"`"]
+            tag += ",omitzero" if ft.kind == "time" or ft.kind == "array" and f.pointer or \
+                ft.kind == "bool" and ft.ref else ",omitempty"
+        return comment("\t// ", f.doc) + [f"\t{go_name(f)} {typ} `json:\"{tag}\"`"]
 
     # Preserve required native union fields only when reached from an explicitly preserving stream object.
     # Ancestor wrappers override native children, never the legacy public models' encoders.
@@ -104,7 +115,7 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
         reachable.add(name)
         d = defs[name]
         for f in flat_fields(defs, d) if d.kind == "union" else d.fields:
-            for ref in refs(f.type):
+            for ref in refs(eff_type(f)):
                 visit(ref)
 
     for d in defs.values():
@@ -113,7 +124,7 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
     wrapped = {name for name in reachable if defs[name].kind == "union" and not defs[name].preserve_required}
     while True:
         ancestors = {name for name in reachable if not defs[name].preserve_required
-                     and any(ref in wrapped for f in defs[name].fields for ref in refs(f.type))}
+                     and any(ref in wrapped for f in defs[name].fields for ref in refs(eff_type(f)))}
         if ancestors <= wrapped:
             break
         wrapped |= ancestors
@@ -159,17 +170,17 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
                 lines.append("\tcase " + ", ".join(json.dumps(tag) for tag in tags) + ":")
             # Shadow only required or recursively wrapped fields. Embedding preserves optional/extraneous
             # fields and their legacy omitempty tags, and avoids marshaling any nested payload twice.
-            selected = [f for f in fields if f.name in required or any(ref in wrapped for ref in refs(f.type))]
+            selected = [f for f in fields if not f.go_field_name and (f.name in required or any(ref in wrapped for ref in refs(eff_type(f))))]
             lines += ["\t\treturn json.Marshal(struct {", "\t\t\tplain"]
             for f in selected:
                 optional = d.kind == "union" or not f.required
-                typ = wire_type(f.type, optional, f.pointer)
+                typ = wire_type(eff_type(f), optional, f.pointer)
                 tag = f.name + ("" if f.name in required else ",omitempty")
-                lines.append(f'\t\t\t{go_field(f.name)} {typ} `json:"{tag}"`')
+                lines.append(f'\t\t\t{go_name(f)} {typ} `json:"{tag}"`')
             lines += ["\t\t}{", "\t\t\tplain: plain(v),"]
             for f in selected:
-                value = converted(f.type, "v." + go_field(f.name), d.kind == "union" or not f.required, f.pointer)
-                lines.append(f"\t\t\t{go_field(f.name)}: {value},")
+                value = converted(eff_type(f), "v." + go_name(f), d.kind == "union" or not f.required, f.pointer)
+                lines.append(f"\t\t\t{go_name(f)}: {value},")
             lines.append("\t\t})")
         if d.kind == "union":
             lines += ["\tdefault:", "\t\treturn json.Marshal(plain(v))", "\t}"]
@@ -181,6 +192,204 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
                 "// decodes a value it does not know (the value keeps it, and Valid reports false). nil: nothing is",
                 "// called. Set it once, before decoding starts.",
                 f"var {hook} func(enum, raw string)", ""]
+
+    uses_expr_bindings = any(
+        f.legacy_type in ("string", "number", "map:string")
+        for d in defs.values()
+        if not d.union and not d.external and d.kind in ("struct", "union")
+        for f in (flat_fields(defs, d) if d.kind == "union" else d.fields)
+    )
+    if uses_expr_bindings:
+        out += [
+            "// ExprBindings maps JSON field or entry names to their raw $expr binding objects (UI version 14).",
+            "type ExprBindings map[string]json.RawMessage",
+            "",
+        ]
+    uses_extra_json = any(
+        d.kind == "struct" and d.extra and not d.union and not d.external
+        for d in defs.values()
+    )
+    if uses_extra_json:
+        out += [
+            "// ExtraJSON holds additional JSON properties preserved at an object's top level on the wire.",
+            "type ExtraJSON map[string]json.RawMessage",
+            "",
+        ]
+
+    def bindable_codec(d: Def, fields: list[Field]) -> tuple[list[str], list[str]]:
+        """Struct fields and custom JSON codec for legacy-compatible Bindable* fields and colliding union fields."""
+        scalar_keys = [f.name for f in fields if f.legacy_type in ("string", "number")]
+        map_fields = [f for f in fields if f.legacy_type == "map:string"]
+        dispatched: list[tuple[str, Field]] = []
+        if d.kind == "union":
+            for v in d.variants:
+                vd = defs[v]
+                for f in vd.fields:
+                    if f.go_field_name:
+                        dispatched.append((vd.tag, f))
+        if not scalar_keys and not map_fields and not dispatched:
+            return [], []
+        extra_fields: list[str] = []
+        if scalar_keys:
+            extra_fields += [
+                "\t// Bindings holds $expr bindings decoded from Bindable* fields (UI version 14).",
+                '\tBindings ExprBindings `json:"-"`',
+            ]
+        if map_fields:
+            extra_fields += [
+                "\t// ValueBindings holds $expr bindings decoded from map entries (UI version 14).",
+                '\tValueBindings ExprBindings `json:"-"`',
+            ]
+        methods = [
+            f"func (v *{d.name}) UnmarshalJSON(data []byte) error {{",
+            "\tif string(bytes.TrimSpace(data)) == \"null\" {",
+            "\t\treturn nil",
+            "\t}",
+            "\tvar raw map[string]json.RawMessage",
+            "\tif err := json.Unmarshal(data, &raw); err != nil {",
+            "\t\treturn err",
+            "\t}",
+        ]
+        if dispatched:
+            methods += [
+                f"\tvar discVal string",
+                f"\tif b, ok := raw[{json.dumps(d.discriminator)}]; ok {{",
+                "\t\t_ = json.Unmarshal(b, &discVal)",
+                "\t}",
+            ]
+            for tag, f in dispatched:
+                ft = eff_type(f)
+                typ = gtype(ft, True, f.pointer)
+                methods += [
+                    f"\tvar disp{f.go_field_name} {typ}",
+                    f"\tif discVal == {json.dumps(tag)} {{",
+                    f"\t\tif b, ok := raw[{json.dumps(f.name)}]; ok {{",
+                    f"\t\t\tif err := json.Unmarshal(b, &disp{f.go_field_name}); err != nil {{ return err }}",
+                    f"\t\t\tdelete(raw, {json.dumps(f.name)})",
+                    "\t\t}",
+                    "\t}",
+                ]
+        if scalar_keys:
+            key_list = ", ".join(json.dumps(k) for k in scalar_keys)
+            methods += [
+                "\tvar bindings map[string]json.RawMessage",
+                f"\tfor _, k := range []string{{{key_list}}} {{",
+                "\t\tif b, ok := raw[k]; ok {",
+                "\t\t\ttrimmed := bytes.TrimSpace(b)",
+                "\t\t\tif len(trimmed) > 0 && trimmed[0] == '{' {",
+                "\t\t\t\tif bindings == nil { bindings = map[string]json.RawMessage{} }",
+                "\t\t\t\tbindings[k] = append(json.RawMessage(nil), trimmed...)",
+                "\t\t\t\tdelete(raw, k)",
+                "\t\t\t}",
+                "\t\t}",
+                "\t}",
+            ]
+        if map_fields:
+            methods.append("\tvar valueBindings map[string]json.RawMessage")
+            for mf in map_fields:
+                methods += [
+                    f"\tif b, ok := raw[{json.dumps(mf.name)}]; ok {{",
+                    "\t\tvar entries map[string]json.RawMessage",
+                    "\t\tif err := json.Unmarshal(b, &entries); err == nil && entries != nil {",
+                    "\t\t\tplainEntries := map[string]json.RawMessage{}",
+                    "\t\t\tfor ek, ev := range entries {",
+                    "\t\t\t\ttrimmed := bytes.TrimSpace(ev)",
+                    "\t\t\t\tif len(trimmed) > 0 && trimmed[0] == '{' {",
+                    "\t\t\t\t\tif valueBindings == nil { valueBindings = map[string]json.RawMessage{} }",
+                    "\t\t\t\t\tvalueBindings[ek] = append(json.RawMessage(nil), trimmed...)",
+                    "\t\t\t\t} else {",
+                    "\t\t\t\t\tplainEntries[ek] = ev",
+                    "\t\t\t\t}",
+                    "\t\t\t}",
+                    "\t\t\tif len(plainEntries) == 0 {",
+                    f"\t\t\t\tdelete(raw, {json.dumps(mf.name)})",
+                    "\t\t\t} else if mb, err := json.Marshal(plainEntries); err == nil {",
+                    f"\t\t\t\traw[{json.dumps(mf.name)}] = mb",
+                    "\t\t\t}",
+                    "\t\t}",
+                    "\t}",
+                ]
+        methods += [
+            "\trebuilt, err := json.Marshal(raw)",
+            "\tif err != nil { return err }",
+            f"\ttype plain {d.name}",
+            "\tvar out plain",
+            "\tif err := json.Unmarshal(rebuilt, &out); err != nil { return err }",
+        ]
+        if scalar_keys:
+            methods.append("\tout.Bindings = bindings")
+        if map_fields:
+            methods.append("\tout.ValueBindings = valueBindings")
+        for _, f in dispatched:
+            methods.append(f"\tout.{f.go_field_name} = disp{f.go_field_name}")
+        methods += [
+            f"\t*v = {d.name}(out)",
+            "\treturn nil",
+            "}",
+            "",
+            f"func (v {d.name}) MarshalJSON() ([]byte, error) {{",
+            f"\ttype plain {d.name}",
+        ]
+        fast_checks = []
+        if scalar_keys:
+            fast_checks.append("len(v.Bindings) == 0")
+        if map_fields:
+            fast_checks.append("len(v.ValueBindings) == 0")
+        for tag, _ in dispatched:
+            fast_checks.append(f"v.{go_field(d.discriminator)} != {json.dumps(tag)}")
+        methods += [
+            f"\tif {' && '.join(fast_checks)} {{",
+            "\t\treturn json.Marshal(plain(v))",
+            "\t}",
+            "\tdata, err := json.Marshal(plain(v))",
+            "\tif err != nil { return nil, err }",
+            "\tvar fields map[string]json.RawMessage",
+            "\tif err := json.Unmarshal(data, &fields); err != nil { return nil, err }",
+            "\tif fields == nil { fields = map[string]json.RawMessage{} }",
+        ]
+        if scalar_keys:
+            methods += [
+                "\tfor k, val := range v.Bindings {",
+                "\t\tfields[k] = val",
+                "\t}",
+            ]
+        if map_fields:
+            for mf in map_fields:
+                methods += [
+                    "\tif len(v.ValueBindings) > 0 {",
+                    "\t\tmerged := map[string]json.RawMessage{}",
+                    f"\t\tif b, ok := fields[{json.dumps(mf.name)}]; ok {{",
+                    "\t\t\t_ = json.Unmarshal(b, &merged)",
+                    "\t\t}",
+                    "\t\tfor k, val := range v.ValueBindings {",
+                    "\t\t\tmerged[k] = val",
+                    "\t\t}",
+                    "\t\tmb, err := json.Marshal(merged)",
+                    "\t\tif err != nil { return nil, err }",
+                    f"\t\tfields[{json.dumps(mf.name)}] = mb",
+                    "\t}",
+                ]
+        for tag, f in dispatched:
+            ft = eff_type(f)
+            if ft.kind in ("int", "int64"):
+                cond = f"v.{f.go_field_name} != 0"
+            elif ft.kind == "array":
+                cond = f"len(v.{f.go_field_name}) > 0"
+            else:
+                cond = f"v.{f.go_field_name} != nil"
+            methods += [
+                f"\tif v.{go_field(d.discriminator)} == {json.dumps(tag)} && {cond} {{",
+                f"\t\tmb, err := json.Marshal(v.{f.go_field_name})",
+                "\t\tif err != nil { return nil, err }",
+                f"\t\tfields[{json.dumps(f.name)}] = mb",
+                "\t}",
+            ]
+        methods += [
+            "\treturn json.Marshal(fields)",
+            "}",
+            "",
+        ]
+        return extra_fields, methods
 
     for d in defs.values():
         if d.union or d.external:
@@ -197,7 +406,7 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
             out += comment("// ", "It is free text, not a closed set of values.")
             out += [f"type {d.name} string", ""]
         elif d.kind == "tristate":
-            out += tristate(d)
+            out += tristate(d, d.name in required_tristates)
         elif d.kind == "opaque":
             out += comment("// ", named(d.name, d.doc) or f"{d.name} is JSON.")
             out += comment("// ", f"It stays opaque: {sentence(d.reason)}")
@@ -225,9 +434,11 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
                 fields = fields[len(defs[d.embedded].fields):]
             for f in fields:
                 out += field_line(f)
+            bind_fields, bind_methods = bindable_codec(d, fields)
+            out += bind_fields
             if d.extra:
                 out += ["\t// Extra keys stay at this object's level on the wire; they cannot replace declared fields.",
-                        '\tAdditionalProperties map[string]json.RawMessage `json:"-"`']
+                        '\tAdditionalProperties ExtraJSON `json:"-"`']
             out += ["}", ""]
             if d.extra:
                 keys = ", ".join(json.dumps(k) for k in reserved_keys(defs, d))
@@ -251,7 +462,9 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
                 if keys:
                     out += ["\t\tswitch key {", f"\t\tcase {keys}:", "\t\t\tcontinue", "\t\t}"]
                 out += ["\t\tfields[key] = value", "\t}", "\treturn json.Marshal(fields)", "}", ""]
-            elif d.preserve_required and any(ref in wrapped for f in d.fields for ref in refs(f.type)):
+            elif bind_methods:
+                out += bind_methods
+            elif d.preserve_required and any(ref in wrapped for f in d.fields for ref in refs(eff_type(f))):
                 out += marshaler(d, d.name)
         elif d.kind == "union":
             disc = d.discriminator
@@ -260,8 +473,11 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
             tag_type = d.name + go_field(disc) if d.closed else "string"  # x-enum "closed": a named tag type
             out.append(f"type {d.name} struct {{")
             out.append(f"\t{go_field(disc)} {tag_type} `json:\"{disc}\"`")
-            for f in flat_fields(defs, d):
+            ufields = flat_fields(defs, d)
+            for f in ufields:
                 out += field_line(f, force_optional=True)
+            ubind_fields, ubind_methods = bindable_codec(d, ufields)
+            out += ubind_fields
             out += ["}", ""]
             if d.closed:
                 out += comment("// ", f"{tag_type} is which variant a {d.name} is. A {disc} this side does not know "
@@ -280,7 +496,9 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
                 out += [f"// Valid reports whether v is one of {d.name}{plural(go_field(disc))}.",
                         f"func (v {tag_type}) Valid() bool {{", "\tswitch v {", f"\tcase {consts}:", "\t\treturn true",
                         "\t}", "\treturn false", "}", ""]
-            if d.preserve_required:
+            if ubind_methods:
+                out += ubind_methods
+            elif d.preserve_required:
                 out += marshaler(d, d.name)
             if any(defs[v].since for v in d.variants):
                 out += [f"// {d.name}Since is the UI version that brought each {disc}.",
@@ -298,9 +516,10 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
         out += ["}", ""]
     out += go_calls(calls or [])
     # Go refuses an unused import, and gofmt does not take one out: name encoding/json only when the code uses it.
+    uses_bytes = any(re.search(r"\bbytes\.", line) for line in out if not line.lstrip().startswith("//"))
     uses_json = any(re.search(r"\bjson\.", line) for line in out if not line.lstrip().startswith("//"))
     uses_errors = any(re.search(r"\berrors\.", line) for line in out if not line.lstrip().startswith("//"))
-    imports = [f'\t"{p}"' for p, used in (("encoding/json", uses_json), ("errors", uses_errors), ("time", uses_time))
+    imports = [f'\t"{p}"' for p, used in (("bytes", uses_bytes), ("encoding/json", uses_json), ("errors", uses_errors), ("time", uses_time))
                if used]
     shared = sorted({packages[d.external][0] for d in defs.values() if d.external and packages[d.external][0]})
     if shared:
@@ -311,13 +530,15 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
     return "\n".join(head + out)
 
 
-def tristate(d: Def) -> list[str]:
-    """x-tristate: an optional boolean whose absence means something of its own, as one closed value. A field of it
-    is tagged omitzero, so the default stays absent on the wire; null reads as absent too, as a *bool did."""
+def tristate(d: Def, required_nullable: bool) -> list[str]:
+    """x-tristate: one closed value for true, false and a default. Optional fields omit the default;
+    required nullable fields write it as null."""
     n = d.name
+    default = "null when the field is required" if required_nullable else "absent from the JSON"
+    meaning = "no boolean value" if required_nullable else "absent"
     out = comment("// ", named(n, d.doc) or f"{n} is an optional boolean.")
-    out += comment("// ", f"It has three values: {n}Default (absent from the JSON), {n}True and {n}False.")
-    out += [f"type {n} uint8", "", "const (", f"\t// {n}Default: absent.", f"\t{n}Default {n} = iota",
+    out += comment("// ", f"It has three values: {n}Default ({default}), {n}True and {n}False.")
+    out += [f"type {n} uint8", "", "const (", f"\t// {n}Default: {meaning}.", f"\t{n}Default {n} = iota",
             f"\t// {n}True: true.", f"\t{n}True", f"\t// {n}False: false.", f"\t{n}False", ")", "",
             f"// IsZero reports {n}Default, which omitzero leaves out of the JSON.",
             f"func (v {n}) IsZero() bool {{ return v == {n}Default }}", "",
@@ -330,7 +551,8 @@ def tristate(d: Def) -> list[str]:
             '\t\treturn []byte("null"), nil', f"\tcase {n}True:", '\t\treturn []byte("true"), nil',
             f"\tcase {n}False:", '\t\treturn []byte("false"), nil', "\t}",
             f'\treturn nil, errors.New("{n}: not one of its three values")', "}", "",
-            "// UnmarshalJSON reads true or false, and null as absent; anything else fails.",
+            "// UnmarshalJSON reads true or false, and null as the default; anything else fails." if required_nullable
+            else "// UnmarshalJSON reads true or false, and null as absent; anything else fails.",
             f"func (v *{n}) UnmarshalJSON(data []byte) error {{", '\tif string(data) == "null" {',
             f"\t\t*v = {n}Default", "\t\treturn nil", "\t}", "\tvar b bool",
             "\tif err := json.Unmarshal(data, &b); err != nil {", "\t\treturn err", "\t}",
@@ -364,7 +586,8 @@ def gofmt(src: str) -> str:
     exe = shutil.which("gofmt")
     if not exe:
         raise SchemaError("gofmt is not on PATH: the Go output is gofmt's")
-    r = subprocess.run([exe], input=src, capture_output=True, text=True)
+    # Bytes both ways: a text pipe would hand gofmt CRLF on Windows and decode in the locale's code page.
+    r = subprocess.run([exe], input=src.encode("utf-8"), capture_output=True)
     if r.returncode != 0:
-        raise SchemaError("gofmt: " + r.stderr.strip())
-    return r.stdout
+        raise SchemaError("gofmt: " + r.stderr.decode("utf-8", "replace").strip())
+    return r.stdout.decode("utf-8")

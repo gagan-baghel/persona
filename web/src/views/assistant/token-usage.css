@@ -1,0 +1,92 @@
+/* Token usage on the Resources page (TokenUsagePage.tsx, TokenCalendar.tsx in `page`): in their own chunk, never on
+   the first screen. Sizes are the named roles (styles.css @theme). */
+
+/* a section's title row; on the wide layout as tall as By project's range picker, so cards side by side start level */
+.tu-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; padding: 0 4px; }
+@container (min-width: 820px) { .tu-head { min-height: 32px; } }
+
+/* the breakdown card (TokenProjects.tsx UsageBreakdown): the list on the left, the range's kinds and hours on the right;
+   stacked when narrow */
+.tu-break { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+@container (min-width: 900px) {
+  .tu-break { grid-template-columns: minmax(0, 7fr) minmax(320px, 5fr); gap: 0 28px; }
+  .tu-break-side { padding-left: 24px; border-left: 1px solid var(--line); }
+}
+.tu-break-main, .tu-break-side { min-width: 0; }
+.tu-break-main > * + *, .tu-break-side > * + * { margin-top: 22px; }
+.tu-sub { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.tu-sub > h3 { font-size: var(--text-label); font-weight: 500; color: var(--ink-3); }
+.tu-row-static:hover { background: none; }
+
+.tu-grid { border-radius: 4px; outline: none; }
+.tu-grid:focus-visible, .tc-grid:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.tc-grid { border-radius: 3px; }
+
+/* the calendar on the page: the totals over the squares, the picked day in depth beside them on a wide card (from
+   1160 px a year of 12 px squares still fits beside the panel) and under them on a narrower one */
+.tc-page { container-type: inline-size; }
+.tc-layout { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 16px; }
+.tc-main { min-width: 0; }
+.tc-top { display: flex; align-items: flex-start; gap: 24px; margin-bottom: 10px; }
+.tc-stats { display: flex; gap: 28px; flex: none; }
+.tc-stat-label { font-size: var(--text-label); color: var(--ink-3); white-space: nowrap; }
+.tc-stat-value { margin-top: 1px; font-size: var(--text-card-title); font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tc-tip { position: absolute; z-index: 2; transform: translate(-50%, -100%); display: flex; align-items: baseline; gap: 6px; padding: 4px 8px; border-radius: var(--radius-control); border: 1px solid var(--tooltip-border); background: var(--tooltip-bg); color: var(--tooltip-fg); box-shadow: var(--shadow-overlay); font-size: var(--text-label); white-space: nowrap; font-variant-numeric: tabular-nums; pointer-events: none; }
+.tc-tip[data-align="start"] { transform: translate(-12px, -100%); }
+.tc-tip[data-align="end"] { transform: translate(calc(-100% + 12px), -100%); }
+.tc-tip > b { font-weight: 600; }
+
+/* under the squares: the day's sum on the left, its hours and parts beside it; beside the squares: all in one column */
+.tc-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px 32px; min-width: 0; padding-top: 14px; border-top: 1px solid var(--line); font-size: var(--text-label); color: var(--ink-2); }
+.tc-panel-parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px 32px; align-content: start; }
+@container (min-width: 600px) { .tc-panel { grid-template-columns: minmax(200px, 260px) minmax(0, 1fr); } }
+@container (min-width: 1160px) {
+  .tc-layout { grid-template-columns: minmax(0, 1fr) 300px; column-gap: 28px; }
+  .tc-panel { grid-template-columns: minmax(0, 1fr); align-content: start; padding: 0 0 0 24px; border-top: 0; border-left: 1px solid var(--line); }
+  .tc-panel-parts { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+}
+.tc-panel .tc-day-name { font-size: var(--text-label); color: var(--ink-2); }
+.tc-panel-total { margin-top: 2px; font-size: 1.5rem; line-height: 1.15; font-weight: 650; letter-spacing: -0.02em; color: var(--ink); font-variant-numeric: tabular-nums; }
+.tc-panel-meta { min-height: 1.3em; margin-top: 2px; font-size: var(--text-submeta); color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.tc-panel-kinds { margin-top: 10px; }
+.tc-kinds-bar { display: flex; height: 6px; overflow: hidden; border-radius: 999px; background: var(--inset); }
+.tc-kinds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 14px; margin-top: 8px; font-size: var(--text-submeta); color: var(--ink-3); }
+.tc-kinds > span { display: flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; }
+.tc-kinds i { flex: none; width: 7px; height: 7px; border-radius: 999px; }
+.tc-kinds b { margin-left: auto; font-weight: 500; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.tc-panel-parts h3 { margin-bottom: 6px; font-size: var(--text-submeta); font-weight: 500; color: var(--ink-3); }
+.tc-panel-line { min-height: 1.3em; margin-bottom: 4px; font-size: var(--text-submeta); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.tc-hours { display: flex; align-items: flex-end; gap: 2px; height: 44px; }
+.tc-hour { flex: 1; min-width: 0; border-radius: 2px 2px 1px 1px; background: var(--accent); }
+.tc-hour-none { height: 2px; background: var(--field); }
+.tc-hours-axis { position: relative; height: 14px; margin-top: 3px; font-size: var(--text-submeta); color: var(--ink-3); }
+.tc-hours-axis > span { position: absolute; white-space: nowrap; }
+/* the day by computer and by model: two rings side by side, each with its legend under it */
+.tc-donuts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
+.tc-donut { min-width: 0; }
+.tc-donut-ring { position: relative; width: 84px; height: 84px; margin: 2px 0 8px; }
+.tc-donut-ring > svg { display: block; width: 100%; height: 100%; transform: rotate(0deg); }
+.tc-donut-ring circle { transition: opacity 120ms ease, stroke-width 120ms ease; }
+.tc-donut-centre { position: absolute; inset: 0; display: grid; place-items: center; font-size: var(--text-label); font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; pointer-events: none; }
+.tc-donut-legend { display: flex; flex-direction: column; gap: 3px; }
+.tc-donut-row { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--text-submeta); color: var(--ink-2); transition: opacity 120ms ease; }
+.tc-donut-row[data-dim] { opacity: 0.45; }
+.tc-donut-row > i { flex: none; width: 7px; height: 7px; border-radius: 2px; }
+.tc-donut-row > b { margin-left: auto; padding-left: 6px; font-weight: 500; color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tc-donut h3 { margin-bottom: 4px; }
+.tc-panel-wait > span { display: block; height: 10px; margin-top: 10px; border-radius: 4px; background: var(--field); }
+.tc-panel-failed { font-size: var(--text-submeta); color: var(--ink-3); }
+.tc-panel-failed > button { font-weight: 500; color: var(--accent-ink); }
+
+/* By project / By model rows (TokenProjects.tsx): a button across the card, lit under the pointer a little past the
+   text's edges */
+.tu-row { width: calc(100% + 16px); margin-inline: -8px; padding-inline: 8px; border-radius: var(--radius-control); }
+.tu-row:hover { background: var(--hover); }
+
+/* a project in its dialog (TokenProjects.tsx ProjectDialog / ProjectDetail): the parts flat on the dialog's surface,
+   a hairline between them, the computers / Agents / models / launchers two across on a wide dialog */
+.tu-dhead { padding-bottom: 4px; }
+.tu-dsec { min-width: 0; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.tu-dsec > h2 { margin-bottom: 8px; font-size: var(--text-label); font-weight: 500; color: var(--ink-3); }
+.tu-dgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
+.tu-dcount { flex: none; margin-left: 4px; font-size: var(--text-label); font-weight: 400; color: var(--ink-3); font-variant-numeric: tabular-nums; }

@@ -239,14 +239,12 @@ func TestIMessageSettingReadFailureFailsClosedAndRecovers(t *testing.T) {
 			h := newTestManager(t)
 			h.store = store
 			h.connectors = connector.NewRegistry(nil)
-			if err := h.addIMessage(imessagewire.Config{Machine: "example"}); err != nil {
-				t.Fatal(err)
-			}
-			if h.imessage().AI() || !h.imessageAIPending.Load() {
+			startTestMessages(t, h, "example", false)
+			if h.imessageSurface().AI() || !h.imessageAIPending.Load() {
 				t.Fatal("unreadable saved choice enabled iMessage")
 			}
 			_ = h.kbArchives(ctx)
-			if h.imessage().AI() || !h.imessageAIPending.Load() {
+			if h.imessageSurface().AI() || !h.imessageAIPending.Load() {
 				t.Fatal("a failed retry enabled iMessage")
 			}
 			store.fail.Store(false)
@@ -255,7 +253,7 @@ func TestIMessageSettingReadFailureFailsClosedAndRecovers(t *testing.T) {
 			} else {
 				_ = h.kbArchives(ctx)
 			}
-			if h.imessage().AI() != saved || h.imessageAIPending.Load() {
+			if h.imessageSurface().AI() != saved || h.imessageAIPending.Load() {
 				t.Fatalf("did not restore saved choice %t", saved)
 			}
 			_, err := h.imessageArchive.snapshot(ctx)
@@ -277,9 +275,7 @@ func TestIMessageSettingRefreshRecoversSavedChoice(t *testing.T) {
 	h := newTestManager(t)
 	h.store = store
 	h.connectors = connector.NewRegistry(nil)
-	if err := h.addIMessage(imessagewire.Config{Machine: "example"}); err != nil {
-		t.Fatal(err)
-	}
+	startTestMessages(t, h, "example", false)
 	store.fail.Store(false)
 	code, out := call(t, h.routes(), "GET", "/api/v1/imessage", h.cfg.Token, "")
 	if code != 200 || out["ai"] != true || h.imessageAIPending.Load() {
@@ -443,6 +439,109 @@ func TestIMessageArchiveFenceDeadlineWhileReservationStoreIsBusy(t *testing.T) {
 	}
 }
 
+func TestIMessageArchiveFenceReplaceDuringReservation(t *testing.T) {
+	ctx := t.Context()
+	store := &blockingArchiveFenceStore{memStore: newMemStore(), entered: make(chan struct{}), release: make(chan struct{})}
+	var fence imessageArchiveFence
+	fence.init(true, store)
+	generation, err := fence.snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := randomHex(16)
+	begun := make(chan error, 1)
+	go func() { begun <- fence.begin(ctx, generation, token) }()
+	select {
+	case <-store.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reservation never reached the store")
+	}
+	fence.revoke()
+	fence.init(true, store)
+	close(store.release)
+	if err := <-begun; !errors.Is(err, errIMessageArchiveRetired) {
+		t.Fatalf("replacement admitted a blocked reservation: %v", err)
+	}
+	current, err := fence.snapshot(ctx)
+	if err != nil || current == generation {
+		t.Fatalf("replacement generation: %v", err)
+	}
+	if err := fence.abort(ctx, generation, token); err != nil || !fence.current(current) || len(fence.active) != 0 {
+		t.Fatalf("old abort affected the replacement: %v", err)
+	}
+}
+
+func TestIMessageArchiveRejectsInFlightCursorAfterSwitch(t *testing.T) {
+	needsIMessageModule(t)
+	manager, _ := imessageMarketHub(t)
+	checkIMessageInFlightCursor(t, manager)
+}
+
+func TestIMessageInFlightSwitchPostgres(t *testing.T) {
+	needsIMessageModule(t)
+	manager := newTestManager(t)
+	store := isolatedExtensionStore(t)
+	manager.store, manager.opts.Store = store, store
+	startTestExtensions(t, manager)
+	checkIMessageInFlightCursor(t, manager)
+}
+
+func checkIMessageInFlightCursor(t *testing.T, manager *Manager) {
+	t.Helper()
+	started, release := make(chan struct{}), make(chan struct{})
+	imessageNode(t, manager, func(method string, raw json.RawMessage) (any, error) {
+		if method != imessagewire.MethodChanges {
+			return imessageConnectorAnswer(method, raw)
+		}
+		close(started)
+		select {
+		case <-release:
+			return json.RawMessage(`{"next":"18"}`), nil
+		case <-t.Context().Done():
+			return nil, context.Canceled
+		}
+	})
+	setUpBuiltinIMessageRow(t, manager, []string{"mac"}, true)
+	waitConnectorOK(t, manager, imessagewire.ID)
+	result := make(chan error, 1)
+	go func() {
+		raw, _, err := manager.AppCall(t.Context(), assistantwire.AppCall{AppID: assistantwire.AppConnectors, Method: assistantwire.ConnectorsChanges,
+			Params: json.RawMessage(`{"id":"imessage","cursor":"17","fence_version":1}`)})
+		if len(raw) != 0 {
+			t.Errorf("retired reader returned a cursor: %s", raw)
+		}
+		result <- err
+	}()
+	select {
+	case <-started:
+	case err := <-result:
+		t.Fatalf("read failed before the switch: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("read never reached the selected Mac")
+	}
+	generation, err := manager.imessageArchive.snapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := mustIMessageMachinesJSON(t, "other")
+	switched := make(chan error, 1)
+	go func() { switched <- manager.extensions.reg.SetConfig(t.Context(), imessagewire.ID, config, "test") }()
+	waitLong(t, "reader retirement", func() bool { return !manager.imessageArchive.current(generation) })
+	select {
+	case err := <-switched:
+		close(release)
+		t.Fatalf("switched before the outstanding read returned: %v", err)
+	default:
+	}
+	close(release)
+	if err := <-switched; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, errIMessageArchiveRetired) {
+		t.Fatalf("old cursor was not fenced: %v", err)
+	}
+}
+
 func TestIMessageArchiveFenceDoesNotDiscardCorruptReservations(t *testing.T) {
 	needsIMessageModule(t)
 	store := newMemStore()
@@ -464,9 +563,7 @@ func TestIMessageArchivePendingResponseIsLocalized(t *testing.T) {
 	store.settings[imessageArchiveReservationsKey] = json.RawMessage(`{"version":1,"tokens":["bad"]}`)
 	h.store = store
 	h.connectors = connector.NewRegistry(nil)
-	if err := h.addIMessage(imessagewire.Config{Machine: "example"}); err != nil {
-		t.Fatal(err)
-	}
+	startTestMessages(t, h, "example", false)
 	mux := h.routes()
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		code, out := computerLocaleRequest(t, mux, "PUT", "/api/v1/imessage/settings", `{"ai":false}`, h.cfg.Token, lang)
@@ -481,12 +578,111 @@ func TestIMessageLegacyArchiveCallerFailsClosed(t *testing.T) {
 	h := newTestManager(t)
 	h.store = newMemStore()
 	h.connectors = connector.NewRegistry(nil)
-	if err := h.addIMessage(imessagewire.Config{Machine: "example"}); err != nil {
-		t.Fatal(err)
-	}
+	startTestMessages(t, h, "example", false)
 	_, handled, err := h.kbSourcesCall(context.Background(), assistantwire.AppCall{AppID: assistantwire.AppConnectors,
 		Method: assistantwire.ConnectorsChanges, Params: json.RawMessage(`{"id":"imessage","cursor":""}`)})
 	if !handled || err == nil || !strings.Contains(err.Error(), "fencing") {
 		t.Fatalf("legacy caller: handled=%v error=%v", handled, err)
+	}
+}
+
+// An admitted KB write may still own the cursor. Retirement must close admission
+// immediately and keep the successor out until the writer settles.
+func switchWithIMessageCommit(t *testing.T, h *Manager, generation, token string, change func() error) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- change() }()
+	waitLong(t, "archive retirement", func() bool { return !h.imessageArchive.current(generation) })
+	if _, err := h.imessageArchive.snapshot(t.Context()); !errors.Is(err, errIMessageArchiveRetired) {
+		t.Error("successor admitted before the old commit settled")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("transition completed before the old commit settled: %v", err)
+	default:
+	}
+	if err := archiveReservation(t, h, assistantwire.ConnectorsArchiveEnd, generation, token); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("transition did not finish after the writer settled")
+	}
+}
+
+func TestIMessageArchiveMacPostgresRestart(t *testing.T) {
+	ctx := t.Context()
+	store := isolatedExtensionStore(t)
+	var first, restarted imessageArchiveFence
+	first.init(true, store)
+	if err := first.bindLegacyMac(ctx, store, "original"); err != nil {
+		t.Fatal(err)
+	}
+	generation, err := first.snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := randomHex(16)
+	if err := first.begin(ctx, generation, token); err != nil {
+		t.Fatal(err)
+	}
+
+	if cursor, _, err := first.cursor(ctx, generation, "original", "17"); err != nil || cursor != "17" {
+		t.Fatalf("independent same-generation read blocked: %q, %v", cursor, err)
+	}
+
+	// The selection changed before the first page was checkpointed. A
+	// restarted manager must recover both the binding and the pending write.
+	restarted.init(true, store)
+	if err := restarted.bindLegacyMac(ctx, store, "other"); err != nil {
+		t.Fatal(err)
+	}
+	next, err := restarted.snapshot(ctx)
+	if err != nil || next == generation {
+		t.Fatalf("restart generation: %q, %v", next, err)
+	}
+	if _, _, err := restarted.cursor(ctx, next, "other", "17"); !errors.Is(err, errIMessageArchiveRetired) {
+		t.Fatalf("read before previous commit settled: %v", err)
+	}
+	if err := restarted.begin(ctx, next, randomHex(16)); !errors.Is(err, errIMessageArchiveRetired) {
+		t.Fatalf("commit before previous writer drained: %v", err)
+	}
+	if err := restarted.end(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	cursor, positions, err := restarted.cursor(ctx, next, "other", "17")
+	if err != nil || cursor != "" || positions["original"] != "17" {
+		t.Fatalf("foreign cursor after restart: %q, %v, %v", cursor, positions, err)
+	}
+}
+
+func TestIMessageBuiltinSwitchDrainsArchive(t *testing.T) {
+	needsIMessageModule(t)
+	ctx := t.Context()
+	h, _ := imessageCutoverHub(t, "")
+	setUpBuiltinIMessageRow(t, h, []string{"mac"}, true)
+	generation, err := h.imessageArchive.snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := randomHex(16)
+	if err := archiveReservation(t, h, assistantwire.ConnectorsArchiveBegin, generation, token); err != nil {
+		t.Fatal(err)
+	}
+	switchWithIMessageCommit(t, h, generation, token, func() error {
+		return h.setConnectorEnabled(ctx, imessagewire.ID, false)
+	})
+	if h.connectors.Enabled(imessagewire.ID) {
+		t.Fatal("retirement undid the owner's switch")
+	}
+	if err := h.setConnectorEnabled(ctx, imessagewire.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := archiveReservation(t, h, assistantwire.ConnectorsArchiveBegin, generation, randomHex(16)); !errors.Is(err, errIMessageArchiveRetired) {
+		t.Fatalf("reactivation admitted a previous writer: %v", err)
 	}
 }

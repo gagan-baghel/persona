@@ -2,7 +2,7 @@
   "add": "添加图片或文件",
   "add_hint": "选择、粘贴或拖入图片和文件，每次最多 4 个",
   "too_many_other": "每次最多添加 4 个附件，其余 {count} 个未添加。",
-  "quote_unsupported": "请先更新 hub 上的飞书扩展，即可在引用消息时发送图片和文件。",
+  "quote_unsupported": "请先更新 Persona 服务器上的飞书扩展，即可在引用消息时发送图片和文件。",
   "drop": "松开即可添加附件",
   "message": "飞书消息",
   "attachments_native_only": "附件仅支持使用当前默认账号发送。请移除附件或切换回默认账号后再发送。"

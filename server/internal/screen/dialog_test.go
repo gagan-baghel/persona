@@ -1,6 +1,7 @@
 package screen
 
 import (
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -400,6 +401,270 @@ func TestDeadlineRows(t *testing.T) {
 		text, n := deadlineRows(c.rows)
 		if n != c.n || n > 0 && (deadlineSeconds(text) != c.in || deadlineAction(text) != c.act || strings.HasPrefix(text, "⚠")) {
 			t.Errorf("%q: %d rows %q (%d s, %s), want %d rows, %d s, %s", c.rows, n, text, deadlineSeconds(text), deadlineAction(text), c.n, c.in, c.act)
+		}
+	}
+}
+
+// withoutCountdown is a screen with Claude Code's countdown rows taken out (the same prompt outside auto mode).
+func withoutCountdown(t *testing.T, text string) string {
+	t.Helper()
+	var kept []string
+	for _, row := range strings.Split(text, "\n") {
+		if !strings.Contains(row, "will automatically") && strings.TrimSpace(row) != "up an unattended session" {
+			kept = append(kept, row)
+		}
+	}
+	if out := strings.Join(kept, "\n"); out != text {
+		return out
+	}
+	t.Fatal("no countdown to take out")
+	return ""
+}
+
+// Claude Code 2.1.337's safety check on a command taller than the dialog read (real screens, the command a
+// placeholder): the read starts inside the command's box, under the prompt's title and the box's opening rule; on a
+// 24-row pane at 80 columns a notice follows the box and the countdown wraps. The box's closing rule was taken for an
+// opening one, so the command's rows in view were read as the warning, which is not in Rev, and every row under the
+// rule as a command row: the countdown's seconds moved Rev and every answer was refused, while another command ending
+// in the same rows' place had the same Rev without a countdown (#23309).
+func TestParseCutCommandPrompt(t *testing.T) {
+	const warning = "Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal. Read the command, and don't go ahead if you can't tell what it does."
+	const notice = "This shell -c script runs rm and could not be checked"
+	deadline := regexp.MustCompile(`^Claude Code will automatically block this request in \d:\d\d, to avoid holding up an unattended session$`)
+	for _, c := range []struct {
+		name, later, warning, notice string
+		in, laterIn                  int
+	}{
+		{"claude-2.1.337-danger-cut-127.txt", "claude-2.1.337-danger-cut-later-127.txt", warning, "", 118, 77},
+		{"claude-2.1.337-danger-cut-80.txt", "claude-2.1.337-danger-cut-later-80.txt", "", notice, 120, 107},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			text := fixture(t, c.name)
+			d, later := ParseDialog(text), ParseDialog(fixture(t, c.later))
+			if d == nil || later == nil {
+				t.Fatal("no dialog")
+			}
+			if d.Question != "Do you want to proceed?" || d.Warning != c.warning || d.Command != "" || !d.CommandCut || d.DeadlineAction != DeadlineDeny ||
+				d.DeadlineIn != c.in || later.DeadlineIn != c.laterIn || !deadline.MatchString(d.Deadline) {
+				t.Fatalf("question %q\nwarning %q\ncommand %q\ndeadline %q (%s, %d s; later %d s)", d.Question, d.Warning, d.Command,
+					d.Deadline, d.DeadlineAction, d.DeadlineIn, later.DeadlineIn)
+			}
+			// What is asked: the command's rows in view (and a notice under its box), never the countdown. No Command:
+			// without the prompt's title the box may be another one (a diff), and only its end is in view.
+			if !strings.Contains(d.Detail, "mkdir -p ./out && node snap.mjs") || !strings.Contains(d.Detail, "echo done") ||
+				strings.Contains(d.Detail, "unattended") || !strings.Contains(d.Detail, c.notice) {
+				t.Fatalf("detail %q", d.Detail)
+			}
+			if len(d.Options) != 2 || d.Options[0].Label != "Yes" || d.Options[1].Label != "No" || !slices.Equal(d.Options[0].Keys, []string{"1"}) {
+				t.Fatalf("options %+v", d.Options)
+			}
+			if later.Rev != d.Rev {
+				t.Errorf("the clock moved the revision: %s → %s", d.Rev, later.Rev)
+			}
+			noClock := withoutCountdown(t, text)
+			if nd := ParseDialog(noClock); nd == nil || nd.Rev != d.Rev || nd.Deadline != "" {
+				t.Errorf("without the countdown: %+v", nd)
+			}
+			// Still refused, with the countdown and without it: another command row in view (the first, a middle, the
+			// last), another question, another option, one more option.
+			for _, screen := range []string{text, noClock} {
+				base := ParseDialog(screen).Rev
+				for what, other := range map[string]string{
+					"the first command row": strings.Replace(screen, strings.SplitN(screen, "\n", 2)[0], " │ echo another", 1),
+					"a command row":         strings.Replace(screen, `"SNAP: "`, `"SHOT: "`, 1),
+					"the last command row":  strings.Replace(screen, " │ echo done", " │ echo finished", 1),
+					"the question":          strings.Replace(screen, "Do you want to proceed?", "Do you want to run it?", 1),
+					"an option":             strings.Replace(screen, "   2. No", "   2. No, and tell Claude what to do differently", 1),
+					"one more option":       strings.Replace(screen, "   2. No", "   2. Yes, and don't ask again\n   3. No", 1),
+				} {
+					if o := ParseDialog(other); other == screen || o == nil || o.Rev == base {
+						t.Errorf("%s changed, same revision %s (countdown shown: %v)", what, base, screen == text)
+					}
+				}
+			}
+		})
+	}
+}
+
+// #23309's prompt on a pane tall enough to show it whole (68 rows, the prompt 62): its command's first 18 rows are in
+// view, above the bottom 40 rows a dialog used to be read from. DialogRead reads it from its top rule, a whole prompt:
+// its command from the first row, all of it in Rev, so a command that starts otherwise is refused (#23323). Its bottom
+// 40 rows alone are what a card made from the old read holds: the cut prompt of TestParseCutCommandPrompt, whose
+// revision is another one, so neither read's card is ever taken for the other's. A pane that does not show the
+// prompt's top rule, or shows the conversation between it and the bottom rows, keeps the bottom rows.
+func TestDialogReadTakesATallPromptWhole(t *testing.T) {
+	pane := fixture(t, "claude-2.1.337-danger-tall-120.txt")
+	rows := strings.Split(strings.TrimSuffix(pane, "\n"), "\n")
+	bottom := strings.Join(rows[len(rows)-DialogLines:], "\n") + "\n"
+	read, whole := DialogRead(pane)
+	if !whole || !strings.HasPrefix(read, strings.Repeat("─", 120)+"\n Bash command\n") || !strings.HasSuffix(pane, read) {
+		t.Fatalf("read from %q", strings.SplitN(read, "\n", 2)[0])
+	}
+	d := ParseDialog(read)
+	if d == nil {
+		t.Fatal("no dialog")
+	}
+	if d.CommandCut || !strings.HasPrefix(d.Command, "cd ./site && python3 - <<'EOF'") || !strings.HasSuffix(d.Command, "echo done") ||
+		d.Description != "Rebuild the page and snap one PNG per section" || d.Question != "Do you want to proceed?" ||
+		d.DeadlineAction != DeadlineDeny || d.DeadlineIn != 118 || len(d.Options) != 2 || d.Options[1].Label != "No" {
+		t.Fatalf("cut %v\ncommand %q\ndescription %q\nquestion %q\ndeadline %q (%s, %d s)\noptions %+v", d.CommandCut, d.Command,
+			d.Description, d.Question, d.Deadline, d.DeadlineAction, d.DeadlineIn, d.Options)
+	}
+	if all := read + d.Detail; strings.Contains(all, "one screenshot per section") || strings.Contains(all, "+35 lines") {
+		t.Fatalf("the conversation above the prompt read as part of it:\n%s", all)
+	}
+	for what, other := range map[string]string{
+		"the first command row":                  strings.Replace(pane, " │ cd ./site && python3 - <<'EOF'", " │ cd ./other && python3 - <<'EOF'", 1),
+		"a command row above the bottom 40":      strings.Replace(pane, "--bar-height: 44px", "--bar-height: 0px", 1),
+		"a command row in the bottom 40":         strings.Replace(pane, `"SNAP: "`, `"SHOT: "`, 1),
+		"the description":                        strings.Replace(pane, " Rebuild the page and snap one PNG per section\n╌", " Rebuild the page\n╌", 1),
+		"one more command row above the bottom":  strings.Replace(pane, " │ import json\n", " │ import json\n │ import os\n", 1),
+		"one command row fewer above the bottom": strings.Replace(pane, " │ import json\n", "", 1),
+	} {
+		if r, whole := DialogRead(other); other == pane || !whole || ParseDialog(r) == nil || ParseDialog(r).Rev == d.Rev {
+			t.Errorf("%s changed, same revision %s (read whole: %v)", what, d.Rev, whole)
+		}
+	}
+	if r, _ := DialogRead(strings.Replace(pane, " in 1:58,", " in 1:17,", 1)); ParseDialog(r) == nil || ParseDialog(r).Rev != d.Rev {
+		t.Errorf("the clock moved the revision: %+v", ParseDialog(r))
+	}
+	if old := ParseDialog(bottom); old == nil || !old.CommandCut || old.Rev == d.Rev {
+		t.Errorf("the bottom %d rows alone: %+v", DialogLines, old)
+	}
+	// The pane cuts the prompt (its top rows are above the pane), or shows the conversation between its rule and the
+	// bottom rows: the bottom rows, as before.
+	for what, other := range map[string]string{
+		"the prompt's top above the pane": strings.Join(rows[12:], "\n") + "\n",
+		"the conversation in between":     strings.Replace(pane, " │ data = json.loads", "⏺ data = json.loads", 1),
+	} {
+		if got, whole := DialogRead(other); whole || !strings.HasSuffix(other, got) || strings.Count(got, "\n") != DialogLines {
+			t.Errorf("%s: read %d rows from %q", what, strings.Count(got, "\n"), strings.SplitN(got, "\n", 2)[0])
+		}
+	}
+	// A pane of the bottom rows or fewer is read as it is.
+	for _, short := range []string{bottom, fixture(t, "claude-2.1.322-danger-shell-120.txt")} {
+		if got, whole := DialogRead(short); whole || got != short {
+			t.Errorf("a pane of %d rows read as %q", strings.Count(short, "\n"), got)
+		}
+	}
+}
+
+// DialogRead keeps the bottom DialogLines rows of every other pane: every fixture with a dialog, alone and under more
+// conversation (a numbered list, a drawn table), reads as its bottom rows read, the same revisions and fields, so no
+// row of the conversation is taken for part of a dialog that rows above the old read would let in: one with no rule
+// over it (a rewind list, a model picker, a Codex approval) or one cut at the top. The tall prompt is the one that
+// reads otherwise (TestDialogReadTakesATallPromptWhole).
+func TestDialogReadKeepsTheBottomRowsOfEveryOtherDialog(t *testing.T) {
+	answer := "⏺ I read the build script and the two tests that use its output.\n\n" +
+		"  The build writes everything under ./dist, and both tests read ./dist/index.html:\n\n" +
+		"  1. scripts/build.sh runs the bundler and copies the static files.\n" +
+		"  2. tests/page.test.ts opens ./dist/index.html in a headless browser.\n" +
+		"  3. tests/size.test.ts checks the size of each first-screen chunk.\n\n" +
+		"⏺ Read(scripts/build.sh)\n  ⎿  Read 42 lines\n\n" +
+		"⏺ Bash(npm run build)\n  ⎿  > site@1.0.0 build\n     > vite build\n     ✓ 212 modules transformed.\n" +
+		"     … +9 lines (ctrl+o to expand)\n\n"
+	table := "⏺ The first-screen chunks:\n\n" +
+		"  ┌──────────────┬────────┐\n  │ chunk        │ bytes  │\n  ├──────────────┼────────┤\n" +
+		"  │ index.js     │ 41,220 │\n  ├──────────────┼────────┤\n  │ vendor.js    │ 88,104 │\n" +
+		"  └──────────────┴────────┘\n" + strings.Repeat("  ──────────────────────────\n", 2) + "\n"
+	conversations := map[string]string{"nothing": "", "an answer with a list": strings.Repeat(answer, 3),
+		"a table": answer + table, "a table right above": answer + answer + table}
+	files, err := filepath.Glob(filepath.Join("testdata", "*.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := 0
+	for _, f := range files {
+		name := filepath.Base(f)
+		if name == "claude-2.1.337-danger-tall-120.txt" {
+			continue
+		}
+		for what, above := range conversations {
+			pane := above + fixture(t, name)
+			rows := strings.Split(strings.TrimSuffix(pane, "\n"), "\n")
+			bottom := strings.Join(rows[max(0, len(rows)-DialogLines):], "\n") + "\n"
+			d := ParseDialog(bottom)
+			if d == nil {
+				continue
+			}
+			if what == "nothing" {
+				read++
+			}
+			r, whole := DialogRead(pane)
+			o := ParseDialog(r)
+			if whole || o == nil || o.Rev != d.Rev || o.LegacyRev != d.LegacyRev || o.Question != d.Question || o.Header != d.Header ||
+				o.Detail != d.Detail || o.Command != d.Command || o.Description != d.Description || o.Warning != d.Warning ||
+				o.Deadline != d.Deadline || o.CommandCut != d.CommandCut || o.Multi != d.Multi || o.Cursor != d.Cursor ||
+				!slices.EqualFunc(o.Options, d.Options, func(a, b Option) bool {
+					return a.Key == b.Key && a.Label == b.Label && a.Detail == b.Detail && a.Kind == b.Kind
+				}) {
+				t.Errorf("%s under %s reads otherwise:\nbottom rows %+v\nread %+v", name, what, d, o)
+			}
+		}
+	}
+	if read < 40 {
+		t.Fatalf("only %d fixtures show a dialog", read)
+	}
+}
+
+// What moves on a dialog's screen by itself never moves Rev, and each of these is left out by a rule of its own:
+//   - Claude Code's countdown read as the countdown (Deadline): not in what is asked (TestParseDangerousCommandPrompt,
+//     TestParseShellSafetyCheck, TestParseCutCommandPrompt);
+//   - its clock, wherever else a row of it is read (a layout describe does not know): stoppedClocks;
+//   - Claude Code's status row above the dialog (its spinner glyph and elapsed time): above the dialog's top rule, not
+//     read as part of it.
+//
+// Only those: the rest of every row is compared as before, so another command, question or option is still refused.
+func TestRevIgnoresWhatMovesByItself(t *testing.T) {
+	// A cut box whose command rows have no │ (2.1.316 drew none): its closing rule is not told from an opening one, and
+	// the countdown is read as a command row. Its clock alone is left out.
+	unmarked := func(text string) string { return strings.ReplaceAll(text, "\n │ ", "\n   ") }
+	text := strings.TrimPrefix(unmarked("\n"+fixture(t, "claude-2.1.337-danger-cut-127.txt")), "\n")
+	d, later := ParseDialog(text), ParseDialog(strings.TrimPrefix(unmarked("\n"+fixture(t, "claude-2.1.337-danger-cut-later-127.txt")), "\n"))
+	if d == nil || later == nil || d.Deadline != "" || d.CommandCut || !strings.Contains(d.Detail, "will automatically block") {
+		t.Fatalf("the countdown read as a command row: %+v", d)
+	}
+	if later.Rev != d.Rev {
+		t.Errorf("the clock in a command row moved the revision: %s → %s", d.Rev, later.Rev)
+	}
+	for what, other := range map[string]string{
+		"a command row":           strings.Replace(text, `"SNAP: "`, `"SHOT: "`, 1),
+		"the countdown's words":   strings.Replace(text, "to avoid holding up", "to avoid keeping", 1),
+		"what the countdown does": strings.Replace(text, "automatically block", "automatically allow", 1),
+	} {
+		if o := ParseDialog(other); other == text || o == nil || o.Rev == d.Rev {
+			t.Errorf("%s changed, same revision", what)
+		}
+	}
+
+	// Claude Code's status row above a whole prompt: another spinner glyph, another elapsed time.
+	whole := fixture(t, "claude-2.1.322-danger-shell-120.txt")
+	rule := strings.Index(whole, "\n────")
+	base := ParseDialog(whole).Rev
+	for _, status := range []string{"✻ Cogitating… (12s · esc to interrupt)", "✶ Cogitating… (1m 13s · ↓ 2.1k tokens · esc to interrupt)"} {
+		if d := ParseDialog(whole[:rule] + "\n" + status + "\n" + whole[rule:]); d == nil || d.Rev != base {
+			t.Errorf("status %q moved the revision: %+v", status, d)
+		}
+	}
+}
+
+// stoppedClocks leaves out the clock of a countdown in what a dialog asks (white space squashed out), and nothing else.
+func TestStoppedClocks(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"⚠ClaudeCodewillautomaticallyblockthisrequestin1:58,toavoidholdingupanunattendedsession",
+			"⚠ClaudeCodewillautomaticallyblockthisrequestin-:--,toavoidholdingupanunattendedsession"},
+		{"Bashcommand\nwillautomaticallydenythisrequestin0:05.\nDoyouwanttoproceed?", "Bashcommand\nwillautomaticallydenythisrequestin-:--.\nDoyouwanttoproceed?"},
+		{"WillAutomaticallyApproveThisIn10:00", "WillAutomaticallyApproveThisIn-:--"},
+		{"willautomaticallyallowin1:00willautomaticallyacceptin2:00willautomaticallyrejectin3:00",
+			"willautomaticallyallowin-:--willautomaticallyacceptin-:--willautomaticallyrejectin-:--"},
+		// Not a countdown's clock: compared as it is.
+		{"sleep12:30;echodone", "sleep12:30;echodone"},
+		{"willautomaticallyremovein1:00", "willautomaticallyremovein1:00"},
+		{"willautomaticallyblock;cd./example&&makeeverything;runin12:30", "willautomaticallyblock;cd./example&&makeeverything;runin12:30"},
+		{"willautomaticallyblockthisrequestinabout1:58", "willautomaticallyblockthisrequestinabout1:58"},
+	} {
+		if got := stoppedClocks(c.in); got != c.want {
+			t.Errorf("%q: %q, want %q", c.in, got, c.want)
 		}
 	}
 }

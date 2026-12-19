@@ -1,8 +1,8 @@
 # Android 手机工具
 
-本模块对应 `docs/archive/redesign/android.md` 5.12、`parity.md` 第 21 节和设置中的「手机数据」。提供通讯录搜索、日历查询与新建、当前位置、照片元数据与缩放取图、剪贴板、设备信息、本地通知、健康数据汇总（Health Connect）、运动记录列表与详情（Health Connect）及 Persona 当前通知列表，共 23 个工具。
+本模块对应 `docs/archive/redesign/android.md` 5.12、`parity.md` 第 21 节和设置中的「手机数据」。提供通讯录搜索、日历查询与新建、当前位置、地点搜索与附近搜索、在地图 App 里打开路线、照片元数据与缩放取图、剪贴板、设备信息、本地通知、健康数据汇总（Health Connect）、运动记录列表与详情（Health Connect）、拨号、在短信 App 里填好短信、交给时钟 App 设闹钟和计时器、播放和控制正在用的音乐 App、打开 Spotify / YouTube 搜索及 Persona 当前通知列表，共 33 个工具。
 
-Android 没有统一的系统提醒事项接口，故不注册 `phone_reminders_*`。健康数据通过 Health Connect 提供每天的汇总（`phone_health_summary`，安卓 14 起系统自带；写入健康数据 `phone_health_write_sample` 为 iOS 独有）。不申请通知监听权限，不读取其他 App 的通知。`phone_notifications_list` 是 Android 新增工具，只返回本应用当前显示的通知，不包含操作确认通知。
+Android 没有统一的系统提醒事项接口，故不注册 `phone_reminders_*`。健康数据通过 Health Connect 提供每天的汇总（`phone_health_summary`，安卓 14 起系统自带；写入健康数据 `phone_health_write_sample` 为 iOS 独有）。手机工具不读取其他 App 的通知：通知使用权只用于远程屏幕操控的验证码（默认不记录），以及让「音乐」看到其他 App 的媒体会话（见下文 Music tools）。`phone_notifications_list` 是 Android 新增工具，只返回本应用当前显示的通知，不包含操作确认通知。
 
 `phone_workouts_recent` 和 `phone_workout_detail` 读 Health Connect 的运动记录（`ExerciseSessionRecord`），距离、消耗、爬升和心率取自每段运动的时间窗口内的汇总；分段（每公里用时，扣除暂停）和每分钟心率只在详情里给出，算法与 iOS `WorkoutSplits` 一致，并有单测。需要 `READ_EXERCISE` 和 `READ_ELEVATION_GAINED`，它们与健康汇总的权限一起在「设置 › 手机数据 › 健康」里申请；未授权时工具报权限错误，不返回空列表。运动来源的名字用系统 App 名称，取不到时用包名。Dietary metrics use `NutritionRecord` totals per local day: `dietary_energy` in kcal and `protein`, `carbs`, and `fat` in g. `resting_energy` uses `BasalMetabolicRateRecord.BASAL_CALORIES_TOTAL` in kcal. Today's totals end at the query time. The new read permissions are `READ_NUTRITION` and `READ_BASAL_METABOLIC_RATE`; existing users can grant them under Settings › Phone data › Health.
 
@@ -14,7 +14,7 @@ hub 把各台手机同名的工具合并成一份定义（`server/internal/hub/h
 
 - 参数照 iOS 读：数字超出范围夹到范围内，不是数字的当没传、用默认值；多余参数忽略；字符串去掉首尾空白，空的当没传（剪贴板写入除外，空字符串就是清空）。必填项由各工具自己检查，缺了回「参数错误 / Invalid argument: title is required」这样的句子。
 - 返回结构和 iOS 一样：通讯录 `{query, count, results:[{id, name, nickname, company, job_title, phones[{label, number}], emails[{label, email}], birthday}]}`（没结果带英文 `note`，空查询按通讯录自己的顺序取前几个）；日程 `{start, end, count, truncated, events:[{id, title, start, end, all_day, calendar, location, notes 前 300 字, attendees[{name, role, status, is_current_user}]}]}`，`query` 同时查标题、地点和备注；照片 `{count, access: full|limited, assets:[{id, created, type, width, height, favorite, subtypes:["screenshot"], duration_seconds}]}`（没结果带 `note`，不传 `days` 不限时间）；取图是一段文字（`id, created, width, height, returned_width, returned_height, bytes`）加一个 `{"type":"image","data":…,"mime_type":"image/jpeg"}`；设备信息、剪贴板、通知、定位的键名也照 iOS（Android 用 `android_version` / `sdk` 代替 `ios_version`，定位多带 `provider` 和坐标系说明）。空字段不输出。时间一律是带偏移、到秒的 ISO 8601；只给日期或不带偏移的时间按手机时区读。
-- 和 iOS 不同、有意保留的：剪贴板和定位只在 App 在前台时声明和执行（Android 后台读不到剪贴板）；视频取图返回预览帧（iOS 报错）；没有可写日历时建一个本地的 Persona 日历（iOS 报错）。
+- Deliberate differences from iOS: the clipboard and location tools run only while Persona is on screen, in the app or in the digital assistant overlay (Android cannot read the clipboard in the background); like iOS they stay registered in the background and a call there is refused with "open Persona, then retry" (#26114). Video frames return a preview frame (iOS fails); with no writable calendar a local Persona calendar is created (iOS fails).
 - Only Deny (or dismissing the dialog) returns the iOS sentence `The user declined on the phone.` (#1875). `PhoneConfirmations.confirm` says how a confirmation ended (`PhoneConfirmation`): a confirmation that couldn't be shown (in the background with notifications off), one withdrawn when the tools close and one whose notification was swiped away (ended at once, #3861) each get their own result, never the decline. Other failures are bilingual as on iOS, with the settings path "Persona › Settings › Connectors › This phone".
 - `register_phone` 的 `device_name` 是「厂商 型号」；调用里 `args` 缺省或为 null 当成空对象。
 
@@ -52,12 +52,48 @@ App 已依赖 `:platform:phonetools`；`AppServices` 按配对及同一 device_i
 
 ## Calling tool (English, 2026-11-21)
 
-`phone_call_start` has the exact exported iOS description, parameters and required fields. Its Calls source is off by default, needs no Android permission and is offered only in the foreground. Every execution needs one existing confirmation; denial, a disabled source or a background phone starts no intent.
+`phone_call_start` has the exact exported iOS description, parameters and required fields. Its Calls source is off by default, needs no Android permission and runs only in the foreground (it stays registered in the background and refuses there, #26114). Every execution needs one existing confirmation; denial, a disabled source or a background phone starts no intent.
 
 - Android accepts `kind: phone` (the default) with the same number validation and normalization as iOS. Blank, alphabetic, short and multiple-number input fails before confirmation. `facetime` and `facetime_audio` fail cleanly as unsupported, including email addresses.
 - After Allow, the tool starts `ACTION_DIAL` with a normalized `tel:` URI and `FLAG_ACTIVITY_NEW_TASK`. It never uses `ACTION_CALL` or requests `CALL_PHONE`. The result is `handed_to_android`, not a claim that the call connected.
 - A narrow `ACTION_DIAL` package-visibility declaration lets the tool detect a missing dialer. Missing handlers and launch failures return a definite "no call was started" error rather than the uncertain-write fallback.
 - Robolectric `CallToolTest` covers schema use, confirmation, foreground rejection, validation, both handoff failures and permission absence. `PhoneToolsShotsTest` captures the Calls switch and confirmation in en / zh-Hans / ja, light / dark and large text. A physical dialer and Android device were not tested.
+
+## Maps tools (English, 2026-12-15)
+
+`phone_location_search`, `phone_maps_search_nearby` and `phone_maps_navigate` (#4050, `MapsTool.kt`) have the exact exported iOS descriptions and schemas. They use the Location switch and permission and ask nothing first, as on iOS.
+
+- **Searches** use the phone's `Geocoder` (the listener API from Android 13, the blocking one on IO before; 10 second limit). Place search returns iOS's `{count, places[{name, address, latitude, longitude}]}`, nearest to the last known fix first when there is one. Nearby search asks in the square around the given point, or around a current fix (`LocationTool.fix`, which needs Persona on screen), keeps places within 1.5 × the radius, nearest first, and returns iOS's keys without `category` (the geocoder has none), with `source: Android Geocoder`. A geocoder finds places by name or address, so a kind of place often finds nothing; the error says so instead of returning a guess. No geocoder (no Google Play services) fails as unavailable.
+- **Navigation** needs Persona on screen. It opens Google Maps' documented directions link with the transport mode when Google Maps is installed (the route preview: Google Maps starts guidance only when the user taps Start), else a `geo:` link with the name as the pin's label in whatever app opens it (`mode_applied: false`). Package visibility is declared for just those two (`AndroidManifest.xml`). No maps app, or a failed launch, returns a definite "nothing was opened" error.
+- `MapsToolTest` (Robolectric) covers the geocoder seams, sorting and radius filter, foreground and refusal paths, both handoffs, the missing app and bad arguments.
+
+## Messages tool (English, 2026-12-15)
+
+`phone_messages_compose` (#4050, `MessagesTool.kt`) has the exact exported iOS description, parameters and required fields. Its Messages source is off by default, needs no Android permission and runs only while Persona is on screen (it stays registered in the background and refuses there, #26114).
+
+- Arguments are checked as iOS's `MessagesTool.Draft` checks them: `recipients` must be a list of 1–20 non-blank entries, each with an `@` or at least three digits; `body` must not be blank and is passed as written. An email address (an iMessage recipient) fails as unsupported: Android's messages apps text phone numbers.
+- The tool starts `ACTION_SENDTO` with `smsto:` (each recipient as given, encoded, separated by `;`), the text in the `sms_body` extra and `FLAG_ACTIVITY_NEW_TASK`. A narrow `SENDTO smsto:` package-visibility declaration lets it report a missing messages app; a missing app or a failed launch returns a definite "nothing was sent".
+- No Persona card, as on iOS: the messages app is the user's decision. The hub lists the tool in `phoneConfirmedTools` so it waits for the user; Android answers as soon as the app is open. The result is `handed_to_android`, never `sent`, because another app's composer cannot report whether the user tapped Send. No `SEND_SMS`, `READ_SMS` or `RECEIVE_SMS`.
+- `MessagesToolTest` (Robolectric) covers validation, the intent, the email and missing-app refusals, the switch and foreground. `PhoneToolsShotsTest` captures the Messages row in en / zh-Hans / ja, light / dark and large text.
+
+## Alarms and timers (English, 2026-12-15)
+
+`phone_alarm_create`, `phone_timer_start` and `phone_alarm_cancel` (#4050, `AlarmsTool.kt`) have the exact exported iOS descriptions, parameters and required fields. Their Alarms and timers source is off by default and needs only `SET_ALARM`, a normal permission granted at install (no prompt). They run only while Persona is on screen (registered in the background and refused there, #26114), and each one asks on Persona's card first, as on iOS (`confirmedWriteNames`; the hub's `autonomous` flag skips the card).
+
+- After Allow the clock app gets `AlarmClock.ACTION_SET_ALARM` (hour, minutes, `EXTRA_DAYS` as `Calendar` days, `EXTRA_MESSAGE`), `ACTION_SET_TIMER` (`EXTRA_LENGTH`, 1–86400 s as on iOS) or `ACTION_DISMISS_ALARM`, with `EXTRA_SKIP_UI` on the first two because the card was the confirmation. A narrow package-visibility entry for each action lets a missing clock app fail with a definite "nothing was set" / "nothing was turned off".
+- Arguments are read as iOS's `AlarmsTool.AlarmRequest` and `timerSeconds` read them. The clock app sets an alarm by time of day only, so an ISO 8601 moment is set only when it is the next time the clock shows it (within 24 hours); a later one is refused before the card, with the time the clock would ring instead.
+- Android lets apps hand alarms over but not read them back, so `phone_alarms_list`, `phone_alarm_pause` and `phone_alarm_resume` stay iOS only (the exporter leaves them out) and results say `handed_to_android` instead of iOS's state. An alarm's id is its time of day (`android-alarm-07:30`). `phone_alarm_cancel` dismisses by that time (`ALARM_SEARCH_MODE_TIME` with `EXTRA_IS_PM`): a one-time alarm is then off, a repeating one skips only its next ring (`deletes_alarm: false`), and the clock app asks when several alarms share the time. A timer has no id and returns `cancellable: false`: apps cannot pause, resume or cancel another app's running timer. Any other id (an iPhone's, say) is refused before the card.
+- `AlarmsToolTest` (Robolectric) covers the intents and their extras, iOS's argument checks, the one-moment rule, ids, the switch, foreground, autonomy and a missing or failing clock app; `PhoneToolsShotsTest` captures the new row and the three cards in en / zh-Hans / ja, light / dark and large text. Not tried on a device: which clock apps honour `EXTRA_SKIP_UI`, and how each one dismisses an alarm more than 24 hours away (AOSP's DeskClock declines to).
+
+## Music tools (English, 2026-12-15)
+
+`phone_media_play`, `phone_media_control` and `phone_media_open` (#4050, `MediaTool.kt`) have the exported iOS descriptions, parameters and required fields; `phone_media_control` leaves out iOS's last sentence ("Only Apple Music's player: other apps cannot be controlled"), which is false on Android and listed in `PhoneToolCatalogTest`. Their Music source is off by default. None asks on Persona's card, as on iOS (the hub's `phoneConfirmedTools` does not list them). `phone_music_create_playlist` and `phone_music_snapshot` stay iOS only (the exporter leaves them out): Android has no shared API for a music app's library or playlists.
+
+- Android has no system music player, so play and control go to the app that holds the active media session, from `MediaSessionManager.getActiveSessions`: the one playing (or loading), else the one Android lists first, which played last. Android lists other apps' sessions only to an allowed notification listener, so the two tools need notification access; the component named is `control/PhoneControlNotificationListener`, the one remote screen control already declares, so one switch in Android's notification access page covers both (its label now says "music and verification codes"). Nothing here reads a notification. Without access only `phone_media_open` is announced; the row's Allow opens Android's page for Persona's listener (`ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS`). Both run in the background too.
+- `phone_media_control` sends play / pause / skip to next / skip to previous through the session's transport controls, refusing before anything is sent when the session does not list that action, then reads the session for up to 2 s until it reports the change. The result has iOS's `action`, `playback`, `title` and `subtitle` (the artist), plus `app`, `package` and `confirmed`; `confirmed: false` comes with a note, never a claim that it changed. `status` with no session answers `stopped`; a command with no session changes nothing and says so. Playback words are iOS's (`playing`, `paused`, `stopped`, `seeking`) plus Android's `loading` and `error`.
+- `phone_media_play` calls `playFromSearch` on the app with an active session whose actions include `ACTION_PLAY_FROM_SEARCH` (the playing one first), with the kind as `MediaStore.EXTRA_MEDIA_FOCUS` (song, album or playlist entry type), and reads for up to 5 s until a new track plays. The app picks the match, so the result names the app and carries `confirmed`; there is no Apple Music subscription to check. With no such session it plays nothing and says to open the music app once, or to use `phone_media_open`: Android can only ask a running music app to play a search.
+- `phone_media_open` builds iOS's links (`open.spotify.com/search/…`, `youtube.com/results?search_query=…`, the query percent-encoded except ASCII letters, digits and `-._~`) and opens them with `ACTION_VIEW` while Persona is on screen; the app opens them when it handles them, otherwise the browser. The result is iOS's (`opened`, `query`, `playing: false`, the same note).
+- `MediaToolTest` (Robolectric) covers target choice, commands, confirmation and its timeouts, unsupported actions, search and focus, the links, refusals, the switch, notification access and the background; `PhoneToolsShotsTest` captures the new row in en / zh-Hans / ja, light / dark and large text. Not tried on a device: which music apps take play-from-search, and whether each one honours commands sent while Persona is in the background.
 
 ## Calendar and contact write tools (English, 2026-11-15)
 
@@ -73,3 +109,62 @@ Four confirmed write tools match iOS word for word: `phone_calendar_update_event
 - **Tests (written, not run in the lane).** `CalendarWriteToolsTest` and `ContactsWriteToolsTest` use fake providers; `PhoneToolRegistryTest` covers the preparation and arrival order (slow first, fast later and the reverse), preparation timeout, cancellation while preparing and while queued for a turn, a card that fails to queue, concurrency, same call-id, failure and uncertain paths; `CalendarContactSummaryShotsTest` renders the cards in three languages, light / dark and the largest font. Fake providers prove generated operations only.
 - **Real provider test.** `src/androidTest/.../CalendarContactsProviderTest.kt` runs on an emulator or a dedicated test phone, not a phone in daily use (`cd android && ./gradlew :platform:phonetools:connectedDebugAndroidTest`; it builds and runs; with a private adb server, install the `assembleDebugAndroidTest` APK and run `am instrument -w -e class …CalendarContactsProviderTest persona.platform.phonetools.test/androidx.test.runner.AndroidJUnitRunner`, as the Gradle test engine does not follow `ANDROID_ADB_SERVER_PORT`). It builds a throwaway local-account calendar (`CALLER_IS_SYNCADAPTER`) and placeholder contacts and removes only those afterwards; its projection check also reads, and ignores, real events in a small time window through the existing event query. First check: the Instances `RRULE` / `RDATE` projection of the existing `phone_calendar_events` query. Then one occurrence and this-and-future changes and deletes (COUNT, UNTIL, all-day, daylight saving), attendees and reminders copied once, a change made before a cut surviving a this-and-future change (with its attendee and reminder rows), a series in another zone than the phone's with EXDATE / RDATE seeded in the provider's `ZONE;dates`, the iCalendar `TZID=` and the UTC forms (the stored text is read back first and the tool's output is compared with that stored shape; a form the provider refuses is skipped, not passed), all-day length across clock changes, expected counts, a stale card, and contact create / add / replace / rename read-back. It ran on an API 35 Google APIs emulator only (22 tests pass; the `TZID=` date-list form is stored but not expanded by the provider, so those checks are skipped). Measured there: an exception of a series without a `_sync_id` is not applied to its instances, so the tools refuse it; the provider copies attendees and reminders onto an exception itself and rejects an exception DTEND; a shortened series is re-expanded only when DTSTART is written with the new rule. A phone maker's Calendar provider can differ and was not tried.
 - **Needs a real device.** Whether the system Calendar accepts exception inserts through `CONTENT_EXCEPTION_URI`, the split series and its attendee / reminder rows; COUNT / UNTIL / EXDATE / RDATE, all-day and DST series; account sync after an edit; contacts with several raw contacts; the card on a real lock screen. OEM behaviour is unverified; see `scripts/app/android_adaptive_scenes/calendar-contacts-write.json` for the checklist.
+
+## Remote screen control (`phone_control`)
+
+Settings › Connectors › This phone › Remote control lets extensions on the Persona server see this phone's screen and
+tap or type while a task runs. It is off by default and needs the app's accessibility service
+(`control/PhoneControlAccessibilityService`), which does nothing while the switch is off.
+
+- `control/PhoneControlRuntime` registers the `phone_control` channel on the device relay transport
+  (`persona.core.contracts.api.DeviceRelayTransport`) once the switch is on and the hub is connected. The registration
+  meta carries readiness, permissions, the safety policy and device state; it is sent again when one of them changes,
+  after every reconnect, and retried with a 250 / 500 / 1000 ms backoff when the socket refuses it. Turning the switch
+  off unregisters the channel and ends any running task.
+- Each relay call runs with the hub's deadline (`timeout` past it) and a relay cancel ends it (`cancelled`). Ops are
+  `device_state`, `observe`, `action`, `session` and `otp_consume`; `control/PhoneControlExecutor` runs them on the
+  default display only (foreground mode).
+- `tap` with a ref clicks a native element through accessibility (`ACTION_CLICK` on it or its nearest clickable
+  ancestor). An element of a web page (under an `android.webkit.WebView` node: Chrome, app WebViews) gets a tap gesture
+  at the center of its visible part instead: Chrome reports `ACTION_CLICK` on page content as done without the page
+  seeing any event (`tapRoute` in `control/AndroidScreenController`).
+- A running task holds a keep-alive lease: the app keeps the hub connection's foreground service while it runs. When the
+  hub goes away the task is paused at once, and ended on the phone if the hub stays away for 40 s.
+- While a task runs, `control/TaskStatusOverlay` shows a small capsule at the right edge (a window of the accessibility
+  service, so it needs no extra permission and is never part of the screen the task reads): status and step, and when
+  opened the latest summary with Pause / Resume, Take over and Stop. It opens by itself when the task needs the person
+  (`waiting_on_phone`), offering Hand back and Stop, can be dragged up and down, and fades out after the task ends. It is
+  hidden for each screenshot and lets dispatched gestures through. Android can remove the window without telling the app
+  (a UI automation client connecting unbinds and reconnects the accessibility service); while the task runs, the capsule
+  is attached again when the service reconnects or unbinds, or the window list stops showing it. A `waiting_on_phone`
+  request is also posted as a notification with Take over and Stop (`control/PhoneControlNotifications`).
+- Handover: a `waiting_on_phone` request opens the capsule with Take over and Stop (`handover_phase`
+  `pending_attention`). Taking over hands the phone to the person in place (`inline`): the capsule offers Hand back,
+  Full screen and Stop, and nothing else moves. Only hardware and system limits (a locked screen, a fingerprint or face
+  prompt, a protected screen; `HandoverRules`, matching the extension) or the hub's `requires_foreground` /
+  `handover_hint` go straight to `fullscreen`, where Persona's assistant overlay (the digital assistant sheet and its
+  ACTION_ASSIST activity) hides in place through `AssistOverlayHandoverBus`, keeping its conversation and draft, until
+  the person hands back, stops, or the task ends or is reset.
+- `session` carries `status`, `step`, `summary`, `waiting_for`, `app`, `requires_foreground`, `handover_hint`; a call with only `task_id` reads the person's
+  choices without changing anything, and `clear_flags` resets them. They come back as `overlay_control` (`paused`,
+  `takeover_requested`, `stop_requested`, `resumed_from_phone`, `user_cancelled`, `handover_phase`), and an `action` is refused while the
+  task is paused (`paused_on_phone`), taken over (gated, `manual_takeover`) or stopped (`cancelled_on_phone`). After a
+  stop only a terminal `status` (`done`, `failed`, `cancelled`) is taken; other updates, `clear_flags` included, are
+  ignored, so the capsule and the notification stay stopped and `stop_requested` stays set until the hub ends the task.
+- Safety gates (`control/SafetyGatePolicy`) stop before payments and transfers (switchable, on by default), and always
+  before biometric prompts and puzzle or slider checks. A gated action is not performed: the call returns it as gated,
+  and the extension waits for the person to finish that step on the phone (until its own timeout).
+- Verification codes (`control/PhoneControlNotificationListener`): once the person grants notification access, the
+  listener keeps recent notifications in memory (at most 64, never on disk, Persona's own skipped) while Remote screen
+  control and "Verification codes from notifications" (on by default) are both on; turning either off clears them.
+  `fill_verification_code` types a code into a field on the phone without returning it. Like `input_text`, it writes
+  only into the field its `ref` names (or an editable field inside it): when that element cannot take text, the action
+  fails and the code stays unconsumed for a retry, never typed into another field such as a browser's address bar;
+  only a call without a `ref` uses the focused field, then the first editable one. `read_verification_code` and
+  `otp_consume` hand one code to the caller, once. `observe` only reports that a code is available (`otp_meta`, with
+  the code masked in its preview), and masks a code already handed out where it shows on screen again, in the
+  screenshot too: covered over the bounds of the elements that show it (`screenshot_redacted`), or the screenshot is
+  left out (`screenshot_omitted_reason` `verification_code_on_screen`) when the code cannot be located there or
+  covering fails. Nothing logs the notification text or a code. With verification codes off, these actions return as
+  gated (`login_verification`) and the task waits for the person.
+- Not here yet: a virtual display (tasks run on the screen in front of the person).

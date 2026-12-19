@@ -8,7 +8,7 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 const reported = vi.hoisted(() => vi.fn());
-vi.mock("../../lib/error-reports", () => ({ reportBoundary: reported }));
+vi.mock("../../lib/error-hook", () => ({ reportBoundary: reported }));
 import { DelegatedCardFrame } from "./Interactions";
 import { lazyPage, type LazyPageComponent } from "../../lib/lazy-page";
 import { t } from "../../i18n";

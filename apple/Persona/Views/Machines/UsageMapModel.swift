@@ -468,12 +468,6 @@ import SwiftUI
         hovered = id
     }
 
-    /// The cloud box a local one links to, and back: the pair lit by a hover.
-    func partners(of id: String) -> Set<String> {
-        if let local = scene.links[id] { return [local] }
-        return Set(scene.links.filter { $0.value == id }.map(\.key))
-    }
-
     /// "Name · 41 GB · 17% · Changed 3 months ago · why an action is not offered", for the detail line and VoiceOver.
     func detail(_ box: TreemapBox) -> String {
         box.detail.isEmpty ? UsageMapSceneBuilder.detail(box, base: box.side == .local ? localFocus?.bytes ?? 0 : cloudFocus?.bytes ?? 0, now: deps.now()) : box.detail
@@ -581,8 +575,6 @@ import SwiftUI
         hovered = c.node.id
         rebuild()
     }
-
-    func isSuggested(_ id: String) -> Bool { suggestions.contains { $0.id == id } }
 
     // MARK: The free-up goal
 

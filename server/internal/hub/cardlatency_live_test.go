@@ -84,7 +84,7 @@ func TestLiveCardLatency(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() { cancel(); _ = h2nW.Close(); _ = n2hW.Close() })
 	go func() { _ = peer.Serve(ctx, n2hR) }()
-	go func() { _ = n.Serve(ctx, h2nR, n2hW) }()
+	go func() { _ = node.ServeStandalone(ctx, n, node.DefaultLocalConfig(), h2nR, n2hW) }()
 	m.mu.Lock()
 	m.peer, m.online = peer, true
 	m.mu.Unlock()

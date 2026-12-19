@@ -53,7 +53,7 @@ func TestViewedImages(t *testing.T) {
 	result("b", false, pngOf(t, 16, 10))
 	call("c", "Read", map[string]any{"file_path": "/work/shot.png"}) // the same file again
 	result("c", false, pngOf(t, 4, 3))
-	call("d", "Read", map[string]any{"file_path": "/work/big.JPG"}) // its picture was too big to keep, or Codex's view_image
+	call("d", "view_image", map[string]any{"path": "/work/big.JPG"}) // Codex supplied a file path only
 	result("d", false)
 	call("e", "Read", map[string]any{"file_path": "/work/main.go"})
 	result("e", false)
@@ -65,6 +65,8 @@ func TestViewedImages(t *testing.T) {
 	result("h", false, pngOf(t, 16, 10))
 	call("i", "mcp__other__snap", map[string]any{})
 	result("i", false, pngOf(t, 2, 2), pngOf(t, 3, 2))
+	call("k", "functions.view_image", map[string]any{"path": "/work/codex.png"})
+	result("k", false, pngOf(t, 5, 4))
 	call("j", "Read", map[string]any{"file_path": "/work/later.png"}) // still reading
 
 	got := FoldWork(page)
@@ -79,10 +81,11 @@ func TestViewedImages(t *testing.T) {
 	want := []string{
 		"a l3#1 read Read /work/shot.png  4x3 true",
 		"b l5#1 screenshot mcp__persona__computer_state  m1 16x10 true",
-		"d  read Read /work/big.JPG  0x0 false",
+		"d  read view_image /work/big.JPG  0x0 false",
 		"g l15#1 browser mcp__persona__browser_look  m2 8x5 true",
 		"i l19#1 mcp mcp__other__snap   2x2 true",
 		"i l19#2 mcp mcp__other__snap   3x2 true",
+		"k l21#1 read functions.view_image /work/codex.png  5x4 true",
 	}
 	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("got\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))

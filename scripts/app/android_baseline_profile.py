@@ -139,7 +139,9 @@ class Mapping:
             if stripped.startswith('#'):
                 if group is not None and 'residualsignature' in stripped:
                     try:
-                        group['signature'] = json.loads(stripped[1:])['signature']
+                        meta = json.loads(stripped[1:])
+                        if isinstance(meta, dict) and isinstance(meta.get('signature'), str):
+                            group['signature'] = meta['signature']
                     except ValueError:
                         pass
                 continue
@@ -158,17 +160,15 @@ class Mapping:
             else:
                 cls, name = current[0], qualified
             group['frames'].append((cls, name, method_descriptor(params, ret), (params, ret)))
-            if start is None:
-                group = None
-        # R8 writes a changed signature once, under a method's first range; its other ranges have the same outer
+        # R8 writes a changed signature once on one of a method's ranges; its other ranges have the same outer
         # frame and residual name.
         seen = {}
         for group in entries:
-            key = (group['cls'], group['frames'][-1][:3], group['key'][2])
             if group['signature']:
-                seen[key] = group['signature']
-            else:
-                group['signature'] = seen.get(key)
+                seen[(group['cls'], group['frames'][-1][:3], group['key'][2])] = group['signature']
+        for group in entries:
+            if not group['signature']:
+                group['signature'] = seen.get((group['cls'], group['frames'][-1][:3], group['key'][2]))
             self.methods.setdefault((group['cls'][1], group['key'][2]), []).append(group)
 
     def residual_type(self, name):

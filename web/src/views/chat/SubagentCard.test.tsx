@@ -9,7 +9,7 @@ vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
 });
 import { emptyTaskIndex } from "../../lib/tasks";
-import { closePanel, getPanel } from "../../lib/panel";
+import { closePanel, getPanel, ReadOnlyFileContext } from "../../lib/panel";
 import type { Item, Subagent, TaskNote } from "../../lib/types";
 import type { AgentStatus, ToolStep } from "../../lib/work-groups";
 import { ChatContext, type ChatContextValue } from "./chat-context";
@@ -46,9 +46,10 @@ describe("SubagentCard: the two lines", () => {
     const h = html(call(input), "running");
     expect(h).toContain('data-subagent-card="running"');
     expect(h).toContain(">子 Agent<");
-    expect(h).toContain(">Checkout regression<");
+    expect(h).toContain(">正在协调任务<");
+    expect(h).not.toContain("Checkout regression");
     expect(h).toContain('data-task-status="running"');
-    expect(h).toContain("运行中");
+    expect(h).toContain("进行中");
     expect(h).toContain(">Claude Code<");
     expect(h).toMatch(/data-task-model[^>]*>Haiku 4\.5</);
     expect(h).toContain(">23.5K tokens<");
@@ -84,9 +85,9 @@ describe("SubagentCard: the two lines", () => {
     expect(html(call(input), "running", { lineStyle: "assistant" })).not.toContain("Claude Code");
   });
 
-  it("titles from the description, else the subagent's, else the prompt, else Subagent task; at most 96 characters", () => {
-    expect(html(call({ prompt: "x".repeat(200) }), "running", { subagents: [] })).toContain(`>${"x".repeat(95)}…<`);
-    expect(html(call({}), "running", { subagents: [] })).toContain(">子 Agent 任务<");
+  it("keeps the compact title fallbacks for completed calls", () => {
+    expect(html(call({ prompt: "x".repeat(200) }), "completed", { subagents: [] })).toContain(`>${"x".repeat(95)}…<`);
+    expect(html(call({}), "completed", { subagents: [] })).toContain(">子 Agent 任务<");
     expect(compactText("  a\n\n b  ", 10)).toBe("a b");
     // never half of a character
     expect(compactText("😀😀😀", 2)).toBe("😀…");
@@ -159,5 +160,19 @@ describe("SubagentCard: opened in place", () => {
     act(() => btn!.click());
     expect(getPanel()).toEqual({ kind: "subagent", mid: "m", sid: "s@sa1", parentMid: "m", parentSid: "s", call: "c-a1", from: "card" });
     closePanel();
+  });
+
+  it("hides View full in the read-only archive, where no writer chat panel exists", () => {
+    act(() =>
+      root.render(
+        <ReadOnlyFileContext.Provider value={true}>
+          <ChatContext.Provider value={ctx()}>
+            <SubagentCard step={call(input)} status="running" mid="m" sid="s" scope="t:" />
+          </ChatContext.Provider>
+        </ReadOnlyFileContext.Provider>,
+      ),
+    );
+    act(() => head().click());
+    expect(host.querySelector("[data-subagent-view-full]")).toBeNull();
   });
 });

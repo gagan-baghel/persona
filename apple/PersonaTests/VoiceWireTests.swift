@@ -119,7 +119,7 @@ struct VoiceWireTests {
         #expect(VoiceFrame.parse(#"{"type":"transcript","id":"u2","role":"user","text":"它到哪了？","before":""}"#)
             == .transcript(VoiceTranscript(id: "u2", role: "user", text: "它到哪了？", final: false)))
         #expect(VoiceFrame.parse(#"{"type":"tool","id":"t1","label":"查知识库","done":true}"#) == .tool(id: "t1", label: "查知识库", done: true))
-        #expect(VoiceFrame.parse(#"{"type":"clear"}"#) == .clear)
+        #expect(VoiceFrame.parse(#"{"type":"clear"}"#) == .clear())
     }
 
     /// #14933: the extension's reply edges (feature `reply`, #14932); a state this app does not know is kept, not dropped.
@@ -195,9 +195,28 @@ struct VoiceWireTests {
     @Test func socketAddressFollowsTheHubSchemeAndPathPrefix() {
         var plain = APIClient(config: ServerConfig(url: URL(string: "http://hub.example.com:8080")!, token: "t0"))
         plain.extensionsAPI = true
+        plain.clientMetadata = RequestClientMetadata(platform: .iOS, surface: .app, version: "1.4+55")
         #expect(VoiceEndpoint.url(plain, extensionID: "voice").absoluteString == "ws://hub.example.com:8080/api/v1/extensions/voice/ws")
         let request = VoiceEndpoint.request(plain, extensionID: "voice")
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer t0")
+        #expect(request.value(forHTTPHeaderField: RequestClientMetadata.headerName) == "ios-app/1.4+55")
+        #expect(request.value(forHTTPHeaderField: RequestClientMetadata.clientProtocolHeader) == "2")
+        #expect(request.value(forHTTPHeaderField: RequestClientMetadata.minHubProtocolHeader) == "1")
+        #expect(request.value(forHTTPHeaderField: RequestClientMetadata.appBuildHeader) == "55")
+
+        let avatarReq = VoiceAvatarEndpoint.request(plain, extensionID: "voice", token: "call-tok")
+        #expect(avatarReq.value(forHTTPHeaderField: "Authorization") == "Bearer t0")
+        #expect(avatarReq.value(forHTTPHeaderField: RequestClientMetadata.headerName) == "ios-app/1.4+55")
+        #expect(avatarReq.value(forHTTPHeaderField: RequestClientMetadata.clientProtocolHeader) == "2")
+        #expect(avatarReq.value(forHTTPHeaderField: RequestClientMetadata.minHubProtocolHeader) == "1")
+        #expect(avatarReq.value(forHTTPHeaderField: RequestClientMetadata.appBuildHeader) == "55")
+
+        let dictationReq = HubDictationEndpoint.request(plain)
+        #expect(dictationReq.value(forHTTPHeaderField: "Authorization") == "Bearer t0")
+        #expect(dictationReq.value(forHTTPHeaderField: RequestClientMetadata.headerName) == "ios-app/1.4+55")
+        #expect(dictationReq.value(forHTTPHeaderField: RequestClientMetadata.clientProtocolHeader) == "2")
+        #expect(dictationReq.value(forHTTPHeaderField: RequestClientMetadata.minHubProtocolHeader) == "1")
+        #expect(dictationReq.value(forHTTPHeaderField: RequestClientMetadata.appBuildHeader) == "55")
 
         var secure = APIClient(config: ServerConfig(url: URL(string: "https://hub.example.com/persona/")!, token: "t1"))
         secure.extensionsAPI = true

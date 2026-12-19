@@ -2,8 +2,10 @@ package persona.core.domain.navigation
 
 import persona.core.contracts.api.SIDEBAR_GROUPS_MAX
 import persona.core.contracts.api.SIDEBAR_GROUP_TITLE_MAX
+import persona.core.contracts.api.SIDEBAR_PAGES_MAX
 import persona.core.contracts.api.SidebarPageGroup
 import persona.core.contracts.api.SidebarPrefs
+import persona.core.contracts.api.canonicalSidebarPageKey
 import persona.core.contracts.api.clampSidebarTitleCodePoints
 import persona.core.contracts.api.isExtensionSidebarPage
 import persona.core.contracts.api.isValidSidebarGroupId
@@ -61,6 +63,7 @@ fun <T> inSidebarList(
     prefs: SidebarPrefs,
     keyOf: (T) -> String,
     groupOf: (T) -> SidebarPageGroup?,
+    topOf: (T) -> Boolean = { false },
 ): Set<String> {
     val validGroupIds = sidebarPageGroups(pages, prefs, groupOf).mapTo(LinkedHashSet()) { it.id }
     val shown = prefs.shown.toSet()
@@ -77,7 +80,7 @@ fun <T> inSidebarList(
     for (page in pages) {
         val key = keyOf(page)
         if (key in hidden) continue
-        if (key in shown || placed(key) || key in SIDEBAR_TOP_PAGES) {
+        if (key in shown || placed(key) || key in SIDEBAR_TOP_PAGES || topOf(page)) {
             out.add(key)
         } else {
             val declaredGroupId = groupOf(page)?.id
@@ -99,6 +102,14 @@ fun <T> inSidebarList(
 fun inSidebarList(keys: List<String>, prefs: SidebarPrefs): Set<String> =
     inSidebarList(keys, prefs, keyOf = { it }, groupOf = { null })
 
+/** Reordering saves every key. Only an explicit main list, More or group choice enables Published pages. */
+fun SidebarPrefs.needsSidebarOptIn(key: String): Boolean =
+    key == "published" && key !in shown && key !in hidden && key !in assign
+
+fun SidebarPrefs.sidebarOmissions(sidebarOmitted: List<String>): List<String> =
+    if (needsSidebarOptIn("published") && "published" !in sidebarOmitted) sidebarOmitted + "published"
+    else sidebarOmitted
+
 /** Split of pages into the main sidebar list and what waits under More, both in user order. */
 data class ArrangedSidebarPages<T>(
     val shown: List<T>,
@@ -110,6 +121,8 @@ fun <T> arrangeSidebarPages(
     prefs: SidebarPrefs,
     keyOf: (T) -> String,
     groupOf: (T) -> SidebarPageGroup? = { null },
+    topOf: (T) -> Boolean = { false },
+    sidebarOmitted: List<String> = emptyList(),
 ): ArrangedSidebarPages<T> {
     val byKey = LinkedHashMap<String, T>(pages.size)
     val defaultKeys = ArrayList<String>(pages.size)
@@ -118,11 +131,14 @@ fun <T> arrangeSidebarPages(
         if (byKey.putIfAbsent(key, page) == null) defaultKeys.add(key)
     }
     val orderedPages = orderedSidebarPages(defaultKeys, prefs.order).mapNotNull { byKey[it] }
-    val listed = inSidebarList(orderedPages, prefs, keyOf, groupOf)
+    val listed = inSidebarList(orderedPages, prefs, keyOf, groupOf, topOf)
+    val omitted = prefs.sidebarOmissions(sidebarOmitted).mapTo(mutableSetOf(), ::canonicalSidebarPageKey)
     val shown = ArrayList<T>(orderedPages.size)
     val more = ArrayList<T>()
     for (page in orderedPages) {
-        if (keyOf(page) in listed) shown.add(page) else more.add(page)
+        val key = keyOf(page)
+        if (key != SIDEBAR_SETTINGS_PAGE && canonicalSidebarPageKey(key) in omitted) continue
+        if (key in listed) shown.add(page) else more.add(page)
     }
     return ArrangedSidebarPages(shown = shown, more = more)
 }
@@ -197,8 +213,10 @@ fun <T> arrangeSidebarSections(
     prefs: SidebarPrefs,
     keyOf: (T) -> String,
     groupOf: (T) -> SidebarPageGroup?,
+    topOf: (T) -> Boolean = { false },
+    sidebarOmitted: List<String> = emptyList(),
 ): ArrangedSidebarSections<T> {
-    val arranged = arrangeSidebarPages(pages, prefs, keyOf, groupOf)
+    val arranged = arrangeSidebarPages(pages, prefs, keyOf, groupOf, topOf, sidebarOmitted)
     val groups = sidebarPageGroups(pages, prefs, groupOf)
     val validIds = groups.mapTo(LinkedHashSet()) { it.id }
     val buckets = LinkedHashMap<String, MutableList<T>>(groups.size).apply {
@@ -238,8 +256,25 @@ fun SidebarPrefs.withSidebarPageShown(key: String, shown: Boolean): SidebarPrefs
 fun SidebarPrefs.withTurnedOnSidebarPage(key: String): SidebarPrefs =
     if (key in shown || key in hidden || key in assign) this else withSidebarPageShown(key, true)
 
-/** Writes the full page order list. */
-fun SidebarPrefs.withSidebarPageOrder(keys: List<String>): SidebarPrefs = copy(order = keys.toList())
+/** Writes the available pages in their new order while keeping saved slots for unavailable pages. */
+fun SidebarPrefs.withSidebarPageOrder(keys: List<String>): SidebarPrefs {
+    val available = keys.distinct()
+    val availableKeys = available.toSet()
+    val reordered = available.iterator()
+    var remainingUnavailableSlots = SIDEBAR_PAGES_MAX - available.size
+    val nextOrder = buildList {
+        for (key in order) {
+            if (key in availableKeys) {
+                add(reordered.next())
+            } else if (remainingUnavailableSlots > 0) {
+                add(key)
+                remainingUnavailableSlots--
+            }
+        }
+        addAll(reordered.asSequence())
+    }
+    return copy(order = nextOrder)
+}
 
 /** Moves [key] by [delta] (-1 up, +1 down) within [keys]. */
 fun SidebarPrefs.withSidebarPageMoved(keys: List<String>, key: String, delta: Int): SidebarPrefs {
@@ -300,7 +335,7 @@ fun SidebarPrefs.withSidebarGroupRenamed(
     val trimmed = clampSidebarTitleCodePoints(title.trim(), SIDEBAR_GROUP_TITLE_MAX)
     if (groupId.startsWith("u:") && trimmed.isEmpty()) return this
     val updated = listedGroups(currentGroupIds).map { g ->
-        if (g.id == groupId) SidebarPageGroup(groupId, trimmed.takeIf { it.isNotEmpty() }) else g
+        if (g.id == groupId) g.copy(title = trimmed.takeIf { it.isNotEmpty() }) else g
     }
     return copy(groups = updated)
 }

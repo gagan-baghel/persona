@@ -1,9 +1,9 @@
 // What sits under the chat on a phone (#1996): the composer, and above it the cards waiting on you, the running status,
 // the queue. Without a limit, two or three cards (or a keyboard) pushed the conversation away and the composer off the
 // screen. The heights follow the visible viewport (`--kb-h`, lib/viewport.ts), so they shrink with the keyboard.
-import { interactionAsk, interactionTitle } from "../../lib/inbox";
+import { interactionAskLine, interactionTitle } from "../../lib/inbox";
 import type { AgentState, Interaction } from "../../lib/types";
-import type { Segment } from "../../lib/turns";
+import type { Segment, Step } from "../../lib/turns";
 
 /** A share of the visible height, capped at `cap` px, as a CSS length. */
 export function visibleShare(share: number, cap?: number): string {
@@ -15,10 +15,29 @@ export function visibleShare(share: number, cap?: number): string {
 export const DOCK_MAX = visibleShare(0.55);
 /** Answer can give the existing command field room above its sticky footer. The composer keeps its place below it. */
 export const COMMAND_DOCK_MAX = visibleShare(0.72);
+/** On a wide (desktop) screen while an open waiting card is shown above the composer: enough room for multi-option
+ *  questions and expanded approval commands without squeezing the card into a slit, while keeping recent chat above. */
+export const DESKTOP_CARD_DOCK_MAX = visibleShare(0.78);
 /** The composer's text box: 240px, less when little is visible, so the send button stays on screen. */
 export const INPUT_MAX = visibleShare(0.35, 240);
-/** A plan card's plan (it scrolls inside). */
-export const PLAN_MAX = visibleShare(0.4);
+/** What waits above the composer's text box (#29430: attachments, references, pasted text): 280px, less when little is
+ *  visible, then it scrolls, so the words being typed keep their room. */
+export const STAGED_MAX = visibleShare(0.4, 280);
+
+/** Maximum height of `[data-chat-dock]`: `COMMAND_DOCK_MAX` when a compact dock reveals an existing command input,
+ *  `DESKTOP_CARD_DOCK_MAX` on wide screens while an open waiting card is shown above the composer, else `DOCK_MAX`. */
+export function dockMaxHeight({
+  compact,
+  commandInSlot,
+  waitingCardOpen,
+}: {
+  compact: boolean;
+  commandInSlot: boolean;
+  waitingCardOpen: boolean;
+}): string {
+  if (compact) return commandInSlot ? COMMAND_DOCK_MAX : DOCK_MAX;
+  return waitingCardOpen ? DESKTOP_CARD_DOCK_MAX : DOCK_MAX;
+}
 
 /** The answered line's list, opened (card-stack.ts): it scrolls inside past a third of what is visible. */
 export const ANSWERED_LIST_MAX = visibleShare(0.3, 220);
@@ -50,9 +69,10 @@ export function cardFold(count: number, { narrow, keyboard, open, short = false 
   return { full: 1, summary: null };
 }
 
-/** A card in one line (the folded cards' line): what it asks, as the inbox says it, else what it waits for. */
+/** A card in one line of plain text (the folded cards' line): what it asks (interactionAskLine: a command as it is), else
+ *  what it waits for. */
 export function cardLine(ix: Interaction): string {
-  return interactionAsk(ix) || interactionTitle(ix);
+  return interactionAskLine(ix) || interactionTitle(ix);
 }
 
 export interface NextWaiting {
@@ -83,6 +103,11 @@ export const RETRY_IDLE_GRACE_MS = 2_000;
  * at work (#3654): the transcript has the message before the node's next sessions push says working, and in between the
  * chat showed nothing. True for AWAIT_MS after the message; never while offline or waiting on you.
  */
+/** Background task notices (e.g., task completions or server-restart stops) are not assistant output. */
+export function isTaskNoticeStep(step: Step): boolean {
+  return step.kind === "notice" && Boolean(step.item?.task);
+}
+
 export function awaitingTurn(
   last: Pick<Segment, "user" | "steps" | "answer"> | undefined,
   state: AgentState,
@@ -92,8 +117,10 @@ export function awaitingTurn(
   settled = false,
 ): boolean {
   if (!last?.user || last.answer || settled) return false;
-  // Opening a completed exchange must not revive it. An unanswered tool/thought can precede the hub's working state.
-  if (last.steps.length && !last.steps.some(s => s.kind === "thinking" || (s.kind === "tool" && !s.result))) return false;
+  // Opening a completed exchange must not revive it. Background task notices are not assistant work,
+  // and an unanswered tool/thought can precede the hub's working state.
+  const assistantSteps = last.steps.filter((s) => !isTaskNoticeStep(s));
+  if (assistantSteps.length && !assistantSteps.some(s => s.kind === "thinking" || (s.kind === "tool" && !s.result))) return false;
   if (state !== "idle" && state !== "unread" && state !== "unknown") return false;
   const at = last.user.ts ? Date.parse(last.user.ts) : NaN;
   if (Number.isNaN(at) || now - at >= AWAIT_MS) return false;

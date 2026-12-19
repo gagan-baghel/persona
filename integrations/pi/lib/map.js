@@ -70,11 +70,17 @@ function dropUndefined(o) {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined))
 }
 
-const ts = (ms) => new Date(typeof ms === 'number' ? ms : Date.parse(ms) || Date.now()).toISOString()
+const ts = (ms) => {
+  const n = typeof ms === 'number' ? ms : Date.parse(ms)
+  return new Date(Number.isFinite(n) && Math.abs(n) <= 8.64e15 ? n : Date.now()).toISOString()
+}
+
+const blocks = (c) => (typeof c === 'string' ? [{ type: 'text', text: c }] : Array.isArray(c) ? c : [])
 
 function textOf(content) {
   if (typeof content === 'string') return content
-  return (content ?? []).filter((b) => b?.type === 'text').map((b) => b.text).join('\n')
+  if (!Array.isArray(content)) return ''
+  return content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n')
 }
 
 /**
@@ -102,17 +108,16 @@ export function entryItems(entry, seq) {
   const m = entry.message ?? {}
   switch (m.role) {
     case 'user': {
-      const content = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : m.content ?? []
-      for (const b of content) {
-        if (b?.type === 'text' && b.text) add({ role: 'user', kind: 'text', text: b.text })
+      for (const b of blocks(m.content)) {
+        if (b?.type === 'text' && typeof b.text === 'string' && b.text) add({ role: 'user', kind: 'text', text: b.text })
         else if (b?.type === 'image') add({ role: 'user', kind: 'image', image: placeholder(b.mimeType) })
       }
       break
     }
     case 'assistant': {
-      for (const b of m.content ?? []) {
-        if (b?.type === 'thinking' && b.thinking && !b.redacted) add({ role: 'assistant', kind: 'thinking', text: b.thinking })
-        else if (b?.type === 'text' && b.text) add({ role: 'assistant', kind: 'text', text: b.text })
+      for (const b of blocks(m.content)) {
+        if (b?.type === 'thinking' && typeof b.thinking === 'string' && b.thinking && !b.redacted) add({ role: 'assistant', kind: 'thinking', text: b.thinking })
+        else if (b?.type === 'text' && typeof b.text === 'string' && b.text) add({ role: 'assistant', kind: 'text', text: b.text })
         else if (b?.type === 'toolCall') {
           add({ role: 'assistant', kind: 'tool_use', tool_name: callName(b.name, b.arguments), tool_use_id: b.id, tool_input: toolInput(b.name, b.arguments) })
         }
@@ -155,8 +160,8 @@ export function imageOf(entry, index) {
   const m = entry?.message
   if (m?.role === 'user') {
     let i = 0
-    for (const b of typeof m.content === 'string' ? [] : m.content ?? []) {
-      if (!((b?.type === 'text' && b.text) || b?.type === 'image')) continue // no item for it
+    for (const b of Array.isArray(m.content) ? m.content : []) {
+      if (!((b?.type === 'text' && typeof b.text === 'string' && b.text) || b?.type === 'image')) continue // no item for it
       if (i++ === index) return b.type === 'image' ? b : undefined
     }
   }

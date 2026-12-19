@@ -9,7 +9,7 @@ connection, the mapping, the findings, the layout document and the cautions. Cod
 
 herdr-core (command `hc`) is the terminal runtime behind the Herdr desktop app. It has the same author as herdr, but is a rewrite and incompatible: different socket, `terminal.*` methods,
 and environment variables. It is therefore a separate host, kind `herdr-core`, storing panes as `herdr-core:<address>` (such as `herdr-core:t7`).
-Checked against herdr-core 0.1.16 source and `hc schema`; starting and renaming (#2532) against 0.1.19's `hc schema` and the app's own terminals.
+Checked against herdr-core 0.1.16 source and `hc schema`; starting and renaming (#2532) against 0.1.19. Passive live/color viewing (#22329) is checked against 0.1.22 schema, tagged source and an owned Windows instance.
 
 ### One engine per machine
 
@@ -47,8 +47,7 @@ isolating the four issues in "Why not combine by default":
   adding only the emitting host to that round's due list; hosts without events retain their own slow-snapshot cadence (10 seconds). herdr-core events no longer trigger herdr snapshots.
 - **Online state is per-host**: Agent cache is `map[hostKind][]Agent`; a host returning `not_running` clears only its own group.
 - **TRAE CLI does not slow the other host**: `hostHasTraex(kind)` counts its sessions only in the given host's panes and decides whether that host needs a snapshot every second.
-- **Default host is herdr**: create / continue / rename use herdr; pane actions still route by PaneRef kind. herdr-core pane restrictions (no color, no text-only typing,
-  no live terminal) are exactly the same as when herdr-core alone is selected.
+- **Default host is herdr**: create / continue / rename use herdr; pane actions still route by PaneRef kind. herdr-core capabilities and restrictions are the same as when herdr-core alone is selected.
 - Orca was not part of herdr-both (no event stream, one-second polling, the heaviest model). Since #2576 it sits in a host set beside any other
   host, kept apart by the same per-host refresh, events and online state ([engines.md](engines.md), "Host sets").
 
@@ -73,41 +72,99 @@ isolating the four issues in "Why not combine by default":
 | List panes | `terminal.list`: local terminals only (address has no `/`) with `state: live` | ✅ |
 | Agent type | `status.app` (program's own OSC 7501 value, unchanged): `claude-code` → claude, `codex` → codex, others are not Agents (left to internal-variant detection). If no status yet, check foreground `argv[0]` for `claude` / `codex`. Foreground shell, classic herdr, or no foreground process is not an Agent: herdr-core retains an exited Agent's last status until the terminal's own program ends | ✅ |
 | State | `status.state`: working / blocked / done / idle unchanged; `error` and claude without status → unknown (error says an error occurred, not what it is doing now) | ✅ |
+| Dialog detection | Carry the OSC 7501 kind and optional message with the host report. A report attributable to the foreground Claude Code or Codex gates periodic dialog reads. Read a blocked Claude pane immediately, then retry if the dialog has yet to draw. Resting Claude reporters get a 30-second check for dialogs and rewinds that emit no status. Missing or unusable reports keep the original polling cadence | ✅ |
 | Map pane to session | Foreground `foreground.pid` is claude's own pid; read `sessions/<pid>.json`; herdr-core reports no session ID | ✅ |
 | Spaces / slots | Herdr-created terminals have labels `herdr.space`, `herdr.tab` (space/tab IDs in layout document `doc.get {name:"herdr-app"}`), and `where` (space / tab display name). Use document names, then `where`, then directory basename / index; indices follow document order. Non-Herdr terminals (`hc run`) group by directory into space `dir:<directory>`, with empty slot | ✅ |
-| Read screen | `terminal.read {terminal, lines:0}`: plain text only, soft wraps already joined, current screen only. History reads make herdr-core send wheel events to full-screen programs and withhold user keys, so `recent` also returns only the current screen, without scrolling back | ✅ Plain text, no history |
+| Read screen | `terminal.read {terminal, lines:0}`: plain text only, soft wraps already joined, current screen only. History reads make herdr-core send wheel events to full-screen programs and withhold user keys, so `recent` also returns only the current screen, without scrolling back | ✅ Plain text; colored current screen through passive attach, no history |
 | Send message | First `terminal.get` verifies an Agent remains (reject after exit so the shell cannot execute the message as a command), then `terminal.send {terminal, text}`: paste then Enter (bracketed paste if enabled), waiting for 3 seconds without computer typing. Rejection delivers no input: `blocked` → `dialog_open`; `status_mismatch` / `unavailable` / `finished` / `not_found` → `not_delivered` (all `delivered:none`, safe to resend) | ✅ |
 | Special keys | `terminal.keys`: names match Persona (`enter`, `esc`, `shift+tab`, `ctrl+u`, `up`, etc.), forwarded unchanged | ✅ |
 | Type without Enter | Not possible; see below. "Text + Enter" and `/effort` use `terminal.send`; other text input (including dialog options requiring keys to open an input field first) rejects before any keys (`cannot_type`, Chinese explanation) | Partial |
 | Recognize hook pane | All terminal processes have `HC_TERMINAL_ID` (the address); without `HERDR_PANE_ID`, `personad hook` reports `herdr-core:<address>` | ✅ |
 | Push changes | One `events.subscribe` connection covers all terminals; any change (except size, keep, and other-machine changes) immediately requests a snapshot | ✅ |
-| Live terminal | Not implemented; see below. hub falls back to screen reads | ❌ |
+| Live terminal | Passive `terminal.attach` with size notifications; server-side VT emulation produces complete mobile grid frames. Older cores fall back to screen reads | ✅ (#22329) |
 | Close | Like herdr, send ctrl+c twice, then `terminal.kill` (hangup → terminate → force kill, returning terminal state after at most about 3 seconds). Herdr App also closes panes with only `terminal.kill`; when the terminal ends as `killed`, the app removes the pane (or tab if last), without `terminal.rm`. We likewise only kill, retaining the ended record. Ended or absent (`not_found`) counts as closed; still `live` after kill is an error | ✅ |
 | Rename | Space and tab names live in Herdr App's layout document: `RenameSpace` / `RenameSlot` set `name` there (see "Layout document"). A directory group (`dir:`) has no name to change (`unsupported`). Session titles (`/rename`) work normally | ✅ (#2532) |
 | Create | `Launcher` (#2532): `terminal.run` with no argv (the machine's shell, as the app opens one), `keep`, `no_parent`, the app's terminal identity (`TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=ghostty`) and labels (`herdr.space`, `herdr.tab`, `where`, `herdr.seen: 0`), then a tab added to the layout document; the launcher goes in through the start file, as on herdr (`terminal.send` pastes into the same canonical tty). `Run` refuses unless a shell is in front. `NameAgent` does nothing (a terminal's name is set only as it starts) | ✅ |
-| Takeover | No `Controller` (see "Live terminal" below) | ❌ |
+| Takeover | No `Controller` (see "Live terminal" above) | ❌ |
 
 ### Findings
 
 - **Are addresses reused?** No. Addresses use an ever-increasing counter (`t1`…`t9`, `t10`, `t1b`, etc.), never recycled when terminals are deleted, persisted in the state directory across restarts.
   Only clearing the state directory (or detecting a cloned disk) restarts from `t1`. Pane IDs therefore use the address directly, without `created_ms`: clearing state is a rare manual operation,
   and session recognition checks `sessions/<pid>.json` first, using old bindings only when process identification fails.
-- **Can it read colors?** No. `terminal.read` is plain text; only the first `terminal.attach` frame has color. The host declares `host.PlainScreen`:
-  colored reads return `unsupported`; when the app requests color, node sends plain text instead (line endings converted to `\r\n`). Claude pre-send checks only dialogs
-  (`screen.Choosing`), not drafts, since draft text cannot be distinguished from gray hints without color. herdr's path remains unchanged (it does not declare `PlainScreen`).
-  Extra Enter (`ensureSubmitted`) and suggested replies (`suggestion.go`) are skipped without color, and unnecessary: `terminal.send` adds Enter itself.
-- **Can it paste without Enter?** No. `terminal.send` always adds Enter; `terminal.keys` accepts key names only (single letters/digits and some punctuation, not arbitrary text).
-  Raw input exists only in the framed `terminal.attach` stream, and attach without `observe` resizes the terminal to our dimensions. `SendText` therefore returns `unsupported`,
-  and the host declares `host.TextTyper` with `CanTypeText: false`. node sends "text + Enter" and `/effort` as one `terminal.send`; other key requests requiring text
-  reject before any keys (including free-form dialog options, which previously opened the input first and failed when typing, leaving a half-open field).
-- **What format is the stream?** `terminal.attach {observe:true}` first sends a complete redraw (`0x18` followed by VT sequences), then raw program PTY output, not delta frames;
-  it redraws only when backlog exceeds 4 MB. node's current frames are a subset of herdr's grid redraws, and the app's custom VT subset may not handle arbitrary raw program output,
-  so phase 1 has no `Streamer`; hub falls back to screen reads.
+- **Can it read colors?** Yes through passive attach (#22329); `terminal.read` remains plain text on 0.1.22.
+  The node emulates the first complete paint and returns SGR/text rows. Both reads and live observation use
+  `observe:true`, `history:0`, and `resize_notifications:true`; they never send input, focus or resize to the core.
+  The node learns framed attach and resize support from one hello on the event connection. Capability checks read
+  that result from memory. A disconnect clears it and the next connection checks again. Older cores and hosts still
+  connecting use the plain-text fallback. The plain read uses `terminal.read {lines:0}` and never scrolls the program.
+- **Can it paste without Enter?** No safe standalone operation exists on 0.1.22. `terminal.send` always submits;
+  `terminal.keys` accepts named keys, not arbitrary Unicode text. An owned Windows test confirms observer DATA is
+  ignored. An active attach accepts raw text without Enter, but changes the grid (200 × 120 to 47 × 11 in the fixture)
+  and becomes an active viewer. Matching its initial size cannot prevent races with a desktop resize or restore its
+  input ownership semantics. `CanTypeText:false` and pre-key `cannot_type` refusal remain. Herdr needs a guarded
+  paste-without-submit RPC that preserves viewer size/focus and the quiet-input policy.
+  Tracked upstream: [herdr-core #215](https://github.com/herdrdev/herdr-core/issues/215); dialog input also needs an
+  explicit mode that permits the targeted blocked dialog, rather than the ordinary message-send refusal.
+- **What format is the stream?** The 9-byte little-endian header is channel:u32, kind:u8, length:u32 (16 MiB maximum).
+  Channel zero carries JSON-RPC; DATA/CREDIT/CLOSE/RESIZE are kinds 0/1/2/3. Observation acknowledges consumed DATA
+  bytes with CREDIT and handles ordered core-to-observer RESIZE. A complete paint is followed by arbitrary PTY output.
+  `server/internal/herdrcore/observe_screen.go` uses `github.com/charmbracelet/x/vt` to handle scrolling, alternate
+  screens and split sequences on the node, then emits only complete redraws in the existing client subset. Terminal
+  query replies are drained locally and never sent to the program. Existing node frame coalescing bounds slow viewers.
+  Initial paint completion uses the Win32-mode CSI appended after the grid by 0.1.22's `viewers.rs::paint_state`,
+  including across DATA chunks; an absent marker times out instead of returning a partial colored screen.
+  Cancellation/disconnect closes the attach; the existing terminal watcher reconnects. No Controller is advertised.
+  Evidence: `TestObservedScreenNormalizesPTY`, `TestObserveFramedCreditsResizeAndClose`,
+  `TestHerdrCorePhoneStreamAndColor`, and opt-in `TestHerdrCoreLivePhoneObserve` (`-tags hclive`, `HC_BIN` set).
+  Source: [0.1.22 wire](https://github.com/herdrdev/herdr-core/blob/v0.1.22/crates/herdr-core/src/wire.rs),
+  [viewer semantics](https://github.com/herdrdev/herdr-core/blob/v0.1.22/crates/herdr-core/src/viewers.rs), and
+  [VT emulator](https://github.com/charmbracelet/x/tree/main/vt).
 - **Can keep terminals close?** Yes, but ctrl+c alone is insufficient. Herdr App Agent terminals run `sh -ic '"$@"; exec "$0" -i' sh <agent>` with `keep`:
   the shell continues after Agent exit and the terminal remains `live`. `keep` starts a replacement shell only if a program is "lost" (killed by signal, holder gone, etc.); normal exit with an exit code and
   `terminal.kill` are final (herdr-core `terminals.rs` tests `keep_preserves_losses…`, `terminal.keep` documentation). Always follow two ctrl+c sends
   with `terminal.kill`. Tested on an owned instance: after ctrl+c terminal stayed `live` with a foreground shell; after kill it was `finished`,
   with no revival after the keep grace period (`TestHerdrCoreLiveCloseKeep`).
+
+### Windows program starts (#22310)
+
+On Windows, Claude/Codex starts and resumes prepare their launch before creating a terminal
+(`node/hostherdrcore_program_windows.go`, `control.go`, `codex_start.go`, `retire.go`). The Create row above describes
+the unchanged Unix path. Windows `terminal.run` receives explicit `argv`, `cwd`, `env`, and `no_parent`, retaining
+layout placement and conflict cleanup. There is no shell settling, start script or command paste. Only Persona's
+generated launcher line is unquoted, without executing shell expansions.
+
+Cold Codex lookup and Claude's plugin-version check also use on-disk discovery. PowerShell functions are not probed
+as POSIX aliases. Managed provider source headers remain verified; an unverified profile endpoint receives no inferred
+source header. Windows menu navigation followed by Enter waits for the selection redraw between keys, because native
+Claude can discard an Enter batched with the movement.
+
+- Claude starts its native executable with the existing settings, MCP config, plugins, model, permissions and
+  session/resume arguments. Its first prompt still follows readiness and transcript verification (`firstprompt.go`).
+- Codex starts `personad codex-start <private file>` directly. The existing helper claims the file and passes the
+  first message as one native argument, preserving source/provider handling and the Windows command-line limit.
+  Discovery includes the usual Windows CLI locations. Managed providers retain `personad launch`, its node RPC,
+  provider environment and sandbox handling. Secret-ticket launches also use native arguments.
+- The core supplies `HC_TERMINAL_ID`. Persona overlays `PERSONA_HOME`, `PERSONA_AGENT`, terminal identity, profile and
+  guard variables, and blanks inherited assistant-only variables. Hooks/MCP still name the node binary and directory.
+- Shell-dependent launchers use PowerShell 7 on PATH or in its standard installation, then system Windows PowerShell.
+  Literal arguments travel through `-EncodedCommand`; the selected PowerShell loads its own profile. Bash rc functions
+  must move to that profile or become managed launchers. There is no Git Bash fallback.
+- Native terminals use `keep: false`: exit, process loss and Close finish the terminal without a replacement shell.
+  Resume opens a fresh terminal with the saved launcher/session. Exited panes reject messages. Reusing a shell pane
+  (Run Agent Here / a failed start's kept pane) is refused before launch; select a new tab. Generic `Run` retains its
+  shell guard. Close stays `terminal.kill`, leaving the finished record for the app.
+
+Colored current-screen reads and passive live view are available when the core advertises observer support on the
+event connection (checked against 0.1.22, #22329); older cores, and the window after a disconnect before the next connection
+re-negotiates, fall back to plain `terminal.read` screen reads. Phone takeover / a `Controller` and arbitrary text
+without Enter remain unsupported: `CanTypeText` is false, `terminal.send` always submits, and the passive observer
+never sends input, focus or resize. An active attach could take raw text but changes the viewer's grid and ownership,
+which is why it is not used (see "Can it paste without Enter?").
+
+Focused Windows tests: `go test ./internal/node -run '^TestHerdrCoreNative' -count=1 -v`. Real-agent checks are opt-in:
+set `PERSONA_TEST_HERDR_NATIVE=1`, `HC_BIN` to hc and `PERSONA_TEST_BIN` to the candidate personad. The test uses an
+owned session with isolated HC/XDG paths, exercises both installed CLIs and stops only that session.
 
 ### Layout document
 
@@ -140,4 +197,6 @@ have no folder.
   affecting only herdr-core-selected machines); pane IDs omit core identity, so clearing state restarts addresses at `t1` (process-first recognition limits impact).
 - `terminal.list` also lists other machines connected to this core (addresses contain `/`); they have their own node, so skip them here.
 - Live checks use only owned instances: point `HC_SOCKET`, `HC_SESSION`, `XDG_STATE_HOME`, and `XDG_CONFIG_HOME` under `/tmp`, then `hc server stop` afterward.
+  `TestHerdrCoreLivePhoneObserve` also uses a unique session, a named pipe on Windows, isolated XDG state/config,
+  and an owned fixture process; its active-attach comparison changes only that fixture.
   On the default instance, use read-only calls only (`terminal.list`, `terminal.get`, `doc.get`); terminal-ending actions such as close are tested only on owned instances. See `server/internal/node/hostherdrcore_live_test.go` (`-tags hclive`).

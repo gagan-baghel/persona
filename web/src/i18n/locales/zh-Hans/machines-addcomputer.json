@@ -16,7 +16,7 @@
   "done": "完成",
   "retry": "重试",
   "linux_step_install": "在那台电脑上打开终端，粘贴以下命令并按回车键。它将自动安装 Persona 后台服务并建立连接。",
-  "linux_step_pair": "当前 hub 未配置安装脚本地址。请先在那台电脑上安装 persona-link，再在终端中粘贴以下命令并按回车键。",
+  "linux_step_pair": "当前 Persona 服务器未配置安装脚本地址。请先在那台电脑上安装 persona-link，再在终端中粘贴以下命令并按回车键。",
   "linux_install_link": "安装说明",
   "linux_step_done": "终端显示已配对后，此页面将自动进入下一步。",
   "windows_step_get": "请在那台电脑上将 Persona 的两个程序（下方命令中的两个 .exe 文件）放在同一个文件夹中。目前暂未提供安装包，需要自行编译；系统托盘程序仍在开发中。",

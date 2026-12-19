@@ -189,9 +189,8 @@ struct TodoUpcomingCalendar: View {
                              state: { item in
                                  TodoUpcomingLayout.calendarState(TodoStore.shared.views[item.id], fallback: item.isDone ? .done : .notStarted)
                              }, add: add, tick: { item in
-                                 // the list's own tick and Undo; one someone works on opens, where Done asks first
-                                 let key = TodosListLayout.key(manager: item.manager, id: item.id)
-                                 if model.tick(of: key) == .askFirst { open(item.id) } else { model.tapTick(key) }
+                                 // the list's own tick and Undo
+                                 model.tapTick(TodosListLayout.key(manager: item.manager, id: item.id))
                              })
         }
     }

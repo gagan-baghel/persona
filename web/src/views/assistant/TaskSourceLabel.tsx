@@ -8,7 +8,7 @@ import { navigate } from "../../lib/router";
 import { useStore } from "../../lib/store";
 import { findTaskSource, shortSourceName, taskSourceId, type TaskSource } from "../../lib/task-source";
 import type { Todo } from "../../lib/todos";
-import { cx } from "../../ui/atoms";
+import { cx, pillClass } from "../../ui/atoms";
 
 /** How the source conversation is called: the main chat's and the background supervisor's own names, a direction's name,
  *  else the conversation's title; "Another conversation" when the page knows nothing of it (the Needs you groups' word). */
@@ -58,7 +58,9 @@ export function TaskSourceLabel({ todo, conversation, className }: { todo: Todo;
   // only a conversation's own name is cut; "Another conversation" is the page's word and stays whole
   const label = t("assistant-tasks.source_from", { name: source.kind ? shortSourceName(name) : name });
   const full = t("assistant-tasks.source_from", { name });
-  const cls = cx("max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-line px-1.5 text-xs", source.archived ? "text-ink-3" : "text-ink-2", className);
+  // the shared pill, drawn on the label itself: it is a link, so it cannot be a span inside one (#24888). Its display
+  // comes from SOURCE_INLINE / SOURCE_NARROW, which decide whether the row has the width for it beside the title.
+  const cls = cx(pillClass({ tone: "outline" }), "max-w-full", source.archived ? "text-ink-3" : "text-ink-2", className);
   if (!canOpen(source)) return <span data-task-source={source.id} title={full} className={cls}>{label}</span>;
   const open = (e: React.SyntheticEvent) => {
     e.preventDefault();
@@ -75,6 +77,25 @@ export function TaskSourceLabel({ todo, conversation, className }: { todo: Todo;
     <span data-task-source={source.id} role="link" tabIndex={0} title={full} aria-label={full} onClick={open}
       onKeyDown={(e) => e.key === "Enter" && open(e)} className={cx(cls, "cursor-pointer hover:bg-hover-2")}>
       {label}
+    </span>
+  );
+}
+
+/** Where a task came from, for the To verify drawer's picker rows and header (#32441): the "from <conversation>"
+ *  label when another conversation opened or supervises it (#18618), else the direction's name when the task belongs
+ *  to another direction (#19550); nothing for this conversation's own task. The Needs you rows draw the same two
+ *  forms, so the drawer says where its task came from as the list does. */
+export function TaskProvenance({ todo, conversation }: { todo: Todo; conversation: string }) {
+  const directionNames = useCachedDirectionNames();
+  if (taskSourceId(todo, conversation)) return <TaskSourceLabel todo={todo} conversation={conversation} className="inline-flex" />;
+  const directionId = todo.effective_direction_id?.trim() || todo.direction_id?.trim()
+    || (todo.supervision?.state === "needs_user" ? todo.supervision.supervisor?.trim() : "") || "";
+  if (!directionId || directionId === conversation) return null;
+  const label = todo.effective_direction_name?.trim() || directionNames.get(directionId)?.trim();
+  if (!label) return null;
+  return (
+    <span data-needs-direction={directionId} title={label} className={cx(pillClass({ tone: "outline" }), "inline-flex max-w-full text-ink-2")}>
+      {shortSourceName(label)}
     </span>
   );
 }

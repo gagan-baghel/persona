@@ -224,9 +224,18 @@ impl Session {
 
     /// A hub-local `machine/session`, or iOS's `group|machine/session`. An unqualified id belongs only to its own hub.
     pub fn matches_preference(&self, id: &str) -> bool {
-        let eq = |s: &str| s.strip_prefix(self.machine_id.as_str()).and_then(|r| r.strip_prefix('/')) == Some(self.session_id.as_str());
+        let eq = |s: &str| {
+            s.strip_prefix(self.machine_id.as_str())
+                .and_then(|r| r.strip_prefix('/'))
+                == Some(self.session_id.as_str())
+        };
         if let Some((owner, rest)) = id.split_once('|') {
-            return owner == self.manager.as_deref().unwrap_or_else(|| self.app_hub_group.as_deref().unwrap_or("")) && eq(rest);
+            return owner
+                == self
+                    .manager
+                    .as_deref()
+                    .unwrap_or_else(|| self.app_hub_group.as_deref().unwrap_or(""))
+                && eq(rest);
         }
         eq(id)
     }

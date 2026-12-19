@@ -1,3 +1,10 @@
-{"name": "速记",
- "description": "示例：不改 Persona Core 就给它加一个功能，包括一个速记页面、一个给应用用的接口和一个 hub 功能标记。",
- "ui": {"quicknotes": "速记"}}
+{
+  "name": "速记",
+  "description": "示例：不改 Persona Core 就给它加一个功能，包括一个速记页面、一个给应用用的接口和一个 hub 功能标记。",
+  "ui": {"quicknotes": "速记"},
+  "mcp_tools": {
+    "quicknotes_find": {
+      "description": "找出文字里包含所有给定词语的速记（不分大小写），最多 20 条，最新的在前。"
+    }
+  }
+}

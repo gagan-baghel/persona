@@ -30,6 +30,26 @@ class HttpTasksApiTodoViewTest {
     }
 
     @Test
+    fun todoWriteSeqCrossesFullReadAndRevision304() = runBlocking {
+        MockWebServer().use { server ->
+            val api = apiFor(server, setOf("todo_revision"))
+            server.enqueue(
+                MockResponse().setResponseCode(200)
+                    .setHeader("ETag", "\"t1\"")
+                    .setHeader("X-Persona-Todos-Revision", "r1")
+                    .setHeader("X-Persona-Todo-Write-Seq", "41")
+                    .setBody("""{"todos":[]}"""),
+            )
+            assertEquals(41L, api.todoList().todoWriteSeq)
+            server.enqueue(
+                MockResponse().setResponseCode(304)
+                    .setHeader("X-Persona-Todo-Write-Seq", "42"),
+            )
+            assertEquals(42L, api.todoList().todoWriteSeq)
+        }
+    }
+
+    @Test
     fun streamingTodosDecodesTodoViewAndUnknownEnumsAndLegacyNulls() = runBlocking {
         MockWebServer().use { server ->
             val api = apiFor(server, setOf(TODO_VIEW_FEATURE))

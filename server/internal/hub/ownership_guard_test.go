@@ -118,8 +118,7 @@ func answerWho(id string) func(string, json.RawMessage) (any, error) {
 func guardPost(t *testing.T, h *Hub, srv *httptest.Server, path, body string) (int, map[string]any) {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-	req.Header.Set("Content-Type", "application/json")
+	req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -186,7 +185,7 @@ func TestASessionOnAnotherManagersMachineCannotBecomeItsOwn(t *testing.T) {
 	eventually(t, 5*time.Second, "ma", func() bool { m := h.localMachine("ma"); return m != nil && m.isOnline() })
 	for _, params := range []string{`{"resume_session_id":"s3","cwd":"/"}`, `{"async":true,"session_id":"s3","cwd":"/"}`, `{"cwd":"/","prompt":"hi"}`} {
 		if err := b.call(t, assistantwire.MethodDevice, assistantwire.DeviceCall{Device: "ma", Method: assistantwire.DeviceSessionStart,
-			Params: json.RawMessage(params)}, nil); rpcCode(err) != devicewire.CodeNoDevice {
+			Params: json.RawMessage(params)}, nil); rpcCode(err) != devicewire.CodeNoDevice || rpcReason(err) != devicewire.RefusalOtherManager {
 			t.Fatalf("session.start %s: %v", params, err)
 		}
 	}
@@ -341,7 +340,8 @@ func TestAReportCannotTakeAnotherManagersMachine(t *testing.T) {
 		}
 	}
 	// What only a machine's manager may do for it is refused to another.
-	if err := b.call(t, devicewire.MethodRequest, devicewire.NodeCall{MachineID: "ma", Method: "x"}, nil); rpcCode(err) != devicewire.CodeNoDevice {
+	if err := b.call(t, devicewire.MethodRequest, devicewire.NodeCall{MachineID: "ma", Method: "x"}, nil); rpcCode(err) != devicewire.CodeNoDevice ||
+		rpcReason(err) != devicewire.RefusalOtherManager {
 		t.Fatalf("devices.request: %v", err)
 	}
 	if err := b.call(t, devicewire.MethodConnected, devicewire.Connected{MachineID: "ma"}, nil); rpcCode(err) != devicewire.CodeNoDevice {
@@ -855,5 +855,36 @@ func TestByTodoRoutesToItsManager(t *testing.T) {
 	h.forgetTodoOwner("t1")
 	if h.todoOwner("t1") != "" {
 		t.Fatal("todo t1 owner should be forgotten")
+	}
+}
+
+// rpcReason is the "reason" in a coded refusal's data: devicewire.RefusalOtherManager for a machine another manager
+// owns, so that manager can wait for the machine to change hands.
+func rpcReason(err error) string {
+	var coded *rpc.Error
+	var data struct {
+		Reason string `json:"reason"`
+	}
+	if errors.As(err, &coded) && len(coded.Data) > 0 {
+		_ = json.Unmarshal(coded.Data, &data)
+	}
+	return data.Reason
+}
+
+// Only a machine whose owner the hub has on record is refused as another manager's machine: one it merely assumes is
+// the carrier's (no entry, keeper or connection) is refused without the reason, so the caller keeps its ordinary retry.
+func TestOtherManagersMachineReasonNeedsARecord(t *testing.T) {
+	h := newTestHub(t)
+	if r := rpcReason(h.otherManagersMachine("never-seen", "x")); r != "" {
+		t.Fatalf("a machine the hub has no record of was refused with reason %q", r)
+	}
+	h.devices.mu.Lock()
+	if h.devices.kept == nil {
+		h.devices.kept = map[string]string{}
+	}
+	h.devices.kept["kept-one"] = "manager-b"
+	h.devices.mu.Unlock()
+	if r := rpcReason(h.otherManagersMachine("kept-one", "x")); r != devicewire.RefusalOtherManager {
+		t.Fatalf("a kept machine was refused with reason %q, want %q", r, devicewire.RefusalOtherManager)
 	}
 }

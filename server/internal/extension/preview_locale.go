@@ -20,9 +20,12 @@ func (pv *Preview) In(l i18n.Lang) *Preview {
 		out.Manifest = &m
 	}
 	if pv.Manifest != nil {
-		out.Permissions = ExplainWith(l, pv.Manifest, pv.config)
+		// Regenerate the consent lines in l with the package's l10n so extension-authored titles (the schedules
+		// job titles) translate too. This is a presentation copy only: pv.Manifest, pv.previous and pv.Digest are
+		// shared and never rewritten, so switching languages cannot change what gets installed.
+		out.Permissions = ExplainWithTranslations(l, pv.Manifest, pv.config, pv.l10n)
 		if pv.previous != nil {
-			out.AddedPermissions = AddedWith(l, pv.previous, pv.Manifest, pv.config)
+			out.AddedPermissions = AddedWithTranslations(l, pv.previous, pv.Manifest, pv.config, pv.l10n)
 		}
 	}
 	if pv.RenameFrom != "" && pv.Manifest != nil {

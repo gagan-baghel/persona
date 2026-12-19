@@ -192,6 +192,8 @@ private val ConnectionState.detailsTitle: Int
         ConnectionState.NeedsLocalNetworkPermission -> R.string.designsystem_connection_local_network
         ConnectionState.CertificateMismatch -> R.string.designsystem_connection_certificate
         ConnectionState.Revoked -> R.string.designsystem_connection_revoked
+        ConnectionState.AppTooOld -> R.string.designsystem_connection_app_too_old
+        ConnectionState.HubTooOld -> R.string.designsystem_connection_hub_too_old
     }
 
 @get:StringRes
@@ -204,6 +206,8 @@ private val ConnectionState.explanation: Int
         ConnectionState.NeedsLocalNetworkPermission -> R.string.designsystem_connection_local_network_text
         ConnectionState.CertificateMismatch -> R.string.designsystem_connection_certificate_text
         ConnectionState.Revoked -> R.string.designsystem_connection_revoked_text
+        ConnectionState.AppTooOld -> R.string.designsystem_connection_app_too_old_text
+        ConnectionState.HubTooOld -> R.string.designsystem_connection_hub_too_old_text
     }
 
 /**

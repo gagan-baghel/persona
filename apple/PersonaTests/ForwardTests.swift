@@ -1,4 +1,5 @@
 import Foundation
+import PersonaModuleAPI
 import Testing
 @testable import Persona
 import PersonaWire
@@ -6,6 +7,35 @@ import PersonaWire
 /// Forwarding a message (#3807, docs/protocol/protocol.md "Forwarded messages"): the block as spec/fixtures/forward
 /// writes and reads it, what of a message it carries, where it may go, and the targets remembered.
 struct ForwardTests {
+    @MainActor @Test func messageShortcutsRequireDeviceChoicesAndRemainEligible() {
+        let menu = MessageMenu()
+        menu.forward = { _ in }
+        let bar = MessageBarInfo(id: "answer", text: "Example reply", isUser: false, pending: false)
+        let region = MessageFooterPlacement.region
+        let copy = MessageFooterPlacement.copy.id
+        let forward = MessageFooterPlacement.forward.id
+        let accepted = UIPlacementBucket(scope: UIPlacementScope("global"), regionId: region.id, entries: [
+            UIPlacementEntry(id: copy, binding: .init(hosts: ["ios"]), visibility: .pinned),
+            UIPlacementEntry(id: forward, binding: .init(hosts: ["ios"]), visibility: .more)
+        ])
+        var layout = UIPlacementLayout(baseline: [accepted])
+        let recommendation = UIPlacementRecommendation(baseline: [accepted])
+        let initial = UIPlacementProjection(layout: layout, recommendation: recommendation, scope: .iPhone, region: region)
+        #expect(MessageActionBar.actions(for: bar, menu: menu, placement: initial, pinned: true).isEmpty)
+        #expect(MessageActionBar.actions(for: bar, menu: menu, placement: initial).contains { $0.placement == .copy })
+
+        layout.overrides = [UIPlacementBucket(scope: UIPlacementScope("ios:compact"), regionId: region.id, entries: [
+            UIPlacementEntry(id: copy, visibility: .pinned), UIPlacementEntry(id: forward, visibility: .hidden)
+        ])]
+        let phone = UIPlacementProjection(layout: layout, recommendation: recommendation, scope: .iPhone, region: region)
+        let tablet = UIPlacementProjection(layout: layout, recommendation: recommendation, scope: .iPad, region: region)
+        #expect(MessageActionBar.actions(for: bar, menu: menu, placement: phone, pinned: true).map(\.placement) == [.copy])
+        let more = MessageActionBar.actions(for: bar, menu: menu, placement: phone).map(\.placement)
+        #expect(!more.contains(.copy) && !more.contains(.forward))
+        #expect(more.contains(.shareImage))
+        #expect(MessageActionBar.actions(for: bar, menu: menu, placement: tablet, pinned: true).isEmpty)
+    }
+
     private static let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
     private struct Fixtures: Decodable {
@@ -147,6 +177,35 @@ struct ForwardTests {
         #expect(cut != long && !cut.hasSuffix("x"))
     }
 
+    @MainActor @Test func aForwardKeepsPickedContextAndDropsRecovery() async throws {
+        let quote = ContextRef(kind: "context", title: "Trip notes", url: "", text: "Confirmed dates")
+        let raw = """
+            <persona-context kind="compaction-recovery">
+            New recovery record
+            <attached_images>
+            /tmp/recovery.png
+            </attached_images>
+            </persona-context>
+            <persona-context kind="context" title="Compaction recovery" checkpoint="cp-1">Old recovery record</persona-context>
+            \(quote.xml)
+
+            What should I book?
+            """
+        let item = Item(id: "u1", seq: 1, ts: nil, role: "user", kind: .text, text: raw)
+        let bar = try #require(ChatRow.user(item).pickBar)
+        #expect(bar.pickLabel == "What should I book?")
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let model = AppModel(stateFolder: folder, readHubRegistry: { .registry(HubRegistry()) })
+        let draft = ChatView.forwardDraft(bar, key: Self.key, model: model, menu: MessageMenu())
+        let expected = "> \(quote.quoteHeading)\n> Confirmed dates\n\nWhat should I book?"
+        #expect(draft.pieces.flatMap(\.images).isEmpty)
+        #expect(draft.share?.text == expected)
+        #expect(draft.previews.map(\.text) == [expected])
+        let sent = try await draft.complete()
+        #expect(sent.refs.map(\.text) == [expected])
+    }
+
     @Test func theCardAndTheRouteNameTheComputers() {
         let now = Date(timeIntervalSince1970: 1_762_827_840)
         let ref = ForwardMessage.ref("x", from: Self.source(time: now.addingTimeInterval(-60)))
@@ -199,46 +258,58 @@ struct ForwardTests {
     private static let here = SessionKey(group: "", machineID: "macbook", sessionID: "here")
     private static let main = SessionKey(group: "", machineID: "server", sessionID: "main")
 
-    private static func sections(recents: [String] = [], query: String = "") -> [ForwardTargets.Section] {
-        let keys = recents.compactMap { id in all.first { $0.sessionID == id }?.key }
-        return ForwardTargets.sections(all, from: here, recents: keys, main: main, machines: machines, query: query) { $0.id != "nas" }
+    private static func at(_ id: String) -> Session { all.first { $0.sessionID == id } ?? session("gone", id, updated: 0) }
+
+    /// The lists as Forward To makes them (#28723): Persona's sections (`persona`: id → its chats) and the rest past
+    /// Recent, the Agents list's sections (`agents`), for `query`.
+    private static func sections(persona: [(String, [String])] = [], rest: [String] = [], agents: [(String, [String])] = [],
+                                 query: String = "", sessions: [Session] = all) -> [ForwardTargets.Section] {
+        let at = { (id: String) in sessions.first { $0.sessionID == id } ?? session("gone", id, updated: 0) }
+        return ForwardTargets.sections(sessions, from: here, main: main,
+                                persona: persona.map { .init(id: $0.0, title: $0.0, sessions: $0.1.map(at)) }, rest: rest.map(at),
+                                agents: agents.map { .init(id: $0.0, title: $0.0, sessions: $0.1.map(at)) },
+                                machines: machines, query: query, online: { $0.id != "nas" },
+                                ordered: { $0.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) } })
+    }
+    private static func ids(_ s: [ForwardTargets.Section]) -> [String] { s.flatMap(\.sessions).map(\.sessionID) }
+
+    @Test func theListIsPersonasThenTheAgentsListsInTheirOrderUnderTheirHeadings() {
+        let s = Self.sections(persona: [("Recent", ["notes", "main", "health"])], agents: [("Pinned", ["photos"]), ("MacBook Pro", ["tests", "here", "ended", "away"])])
+        // Not this chat, the main chat (its own row), Health, an ended Agent or an offline computer's.
+        #expect(s.map { $0.title } == ["Recent", "Pinned", "MacBook Pro"])
+        #expect(Self.ids(s) == ["notes", "photos", "tests"])
     }
 
-    @Test func theListIsRecentThenEachComputersLiveAgents() {
-        let s = Self.sections()
-        #expect(s.map(\.title) == ["MacBook Pro", "Mac Studio"])
-        // Not this chat, not an ended Agent, not a computer that is offline, no Persona conversation (Persona has its row).
-        #expect(s.flatMap(\.sessions).map(\.sessionID) == ["tests", "photos"])
-        let r = Self.sections(recents: ["photos", "health", "here", "gone"])
-        #expect(r.first?.kind == .recent && r.first?.sessions.map(\.sessionID) == ["photos"])
-        #expect(r.dropFirst().flatMap(\.sessions).map(\.sessionID) == ["tests"], "a recent one is listed once")
+    @Test func whatTheListsLeaveOutFollowsByComputerThenPersonasRestLast() {
+        let more = Self.all + [Self.session("studio", "later", state: "working", updated: 250), Self.session("server", "older", updated: 10, #","assistant":true"#)]
+        let s = Self.sections(persona: [("Recent", ["notes"])], rest: ["older"], agents: [("Pinned", ["photos"])], sessions: more)
+        #expect(s.map { $0.title } == ["Recent", "Pinned", "MacBook Pro", "Mac Studio", String(localized: "Other Persona Chats")])
+        #expect(Self.ids(s) == ["notes", "photos", "tests", "later", "older"])
+        // none listed by the Agents list (it was never read): every Agent by computer, in the list's order
+        #expect(Self.sections().map { $0.title } == ["MacBook Pro", "Mac Studio", String(localized: "Other Persona Chats")])
     }
 
-    @Test func searchFindsEndedAgentsAndPersonasConversations() {
-        let byMachine = Self.sections(query: "mac studio").flatMap(\.sessions).map(\.sessionID)
-        #expect(byMachine == ["ended", "photos"], "latest first, the ended one too: the send resumes it")
-        #expect(Self.sections(query: "notes").flatMap(\.sessions).map(\.sessionID) == ["notes"])
-        #expect(Self.sections(query: "codex weather").flatMap(\.sessions).map(\.sessionID) == ["tests"])
+    @Test func aChatIsListedOnceWhereTheListsHaveItFirst() {
+        let s = Self.sections(agents: [("Pinned", ["tests"]), ("MacBook Pro", ["tests", "photos"])], sessions: Self.all + [Self.at("tests")])
+        #expect(Array(Self.ids(s).prefix(2)) == ["tests", "photos"])
+        #expect(Self.ids(s).filter { $0 == "tests" }.count == 1)
+    }
+
+    @Test func searchOnlyLeavesOutAndFindsEndedAgentsInTheirPlace() {
+        let agents = [("Mac Studio", ["ended", "photos"])]
+        #expect(Self.ids(Self.sections(agents: agents)) == ["photos", "tests", "notes"])
+        #expect(Self.ids(Self.sections(agents: agents, query: "mac studio")) == ["ended", "photos"], "in the list's order, the ended one too")
+        #expect(Self.ids(Self.sections(query: "notes")) == ["notes"])
+        #expect(Self.ids(Self.sections(query: "codex weather")) == ["tests"])
         #expect(Self.sections(query: "health").isEmpty && Self.sections(query: "main").isEmpty && Self.sections(query: "away").isEmpty)
     }
 
-    @Test @MainActor func recentTargetsAreRememberedPerHub() throws {
+    @Test @MainActor func whatAnEarlierVersionKeptGoesWithItsHub() throws {
         let defaults = try #require(UserDefaults(suiteName: "ForwardTests-\(UUID().uuidString)"))
-        let work = ForwardMemory(group: "work", defaults: defaults)
-        let a = SessionKey(group: "work", machineID: "m", sessionID: "a")
-        let b = SessionKey(group: "work", machineID: "m", sessionID: "b")
-        work.remember(.session(a))
-        work.remember(.persona)
-        work.remember(.session(b))
-        work.remember(.session(a))
-        work.remember(.newAgent) // not a place to go back to
-        #expect(work.targets == [.session(a), .session(b), .persona])
-        #expect(work.sessions == [a, b])
-        #expect(ForwardMemory(group: "home", defaults: defaults).targets.isEmpty)
-        for i in 0..<20 { work.remember(.session(SessionKey(group: "work", machineID: "m", sessionID: "s\(i)"))) }
-        #expect(work.targets.count == ForwardMemory.limit)
+        let key = PinsStore.name(ForwardMemory.base, "work")
+        defaults.set(["session:m/a", "persona"], forKey: key)
         ForwardMemory.forget(group: "work", defaults: defaults)
-        #expect(work.targets.isEmpty)
+        #expect(defaults.stringArray(forKey: key) == nil)
     }
 
     @Test @MainActor func forwardTakesSharesPlaceInTheBar() {
@@ -250,5 +321,45 @@ struct ForwardTests {
         // Same number of actions: the bar is as wide as before.
         #expect(MessageActionBar.count(id: "u1", isUser: true, menu: menu) == 5)
         #expect(MessageActionBar.count(id: "a1", isUser: false, menu: menu) == 4)
+    }
+
+    @Test func ordinaryPinnedChatsAppearAfterDirectionsAndBeforeRecentWithoutDuplication() {
+        let extra = Self.all + [
+            Self.session("server", "dir-1", updated: 350, #","assistant":true"#),
+            Self.session("server", "pin-1", updated: 150, #","assistant":true"#),
+        ]
+        let s = Self.sections(
+            persona: [("Directions", ["dir-1"]), ("Pinned", ["pin-1"]), ("Recent", ["notes", "pin-1"])],
+            agents: [("MacBook Pro", ["tests"])],
+            sessions: extra
+        )
+        #expect(s.map(\.title) == ["Directions", "Pinned", "Recent", "MacBook Pro", "Mac Studio"])
+        #expect(Self.ids(s) == ["dir-1", "pin-1", "notes", "tests", "photos"])
+        #expect(Self.ids(s).filter { $0 == "pin-1" }.count == 1)
+
+        // Empty Pinned section is omitted.
+        let withoutPins = Self.sections(
+            persona: [("Directions", ["dir-1"]), ("Pinned", []), ("Recent", ["notes"])],
+            sessions: extra
+        )
+        #expect(withoutPins.map(\.title) == ["Directions", "Recent", "MacBook Pro", "Mac Studio", String(localized: "Other Persona Chats")])
+    }
+
+    @Test func orthogonalForwardConsolidatesDirectionsIntoPinnedAndRecentWithoutDuplication() {
+        let extra = Self.all + [
+            Self.session("server", "dir-pin", updated: 350, #","assistant":true"#),
+            Self.session("server", "pin-1", updated: 250, #","assistant":true"#),
+            Self.session("server", "dir-unpinned", updated: 200, #","assistant":true"#),
+        ]
+        // Orthogonal mode omits the standalone Directions section; pinned direction & ordinary pin sit in Pinned,
+        // and unpinned direction flows into Recent.
+        let s = Self.sections(
+            persona: [("Pinned", ["dir-pin", "pin-1"]), ("Recent", ["notes", "dir-unpinned", "dir-pin"])],
+            agents: [("MacBook Pro", ["tests"])],
+            sessions: extra
+        )
+        #expect(s.map(\.title) == ["Pinned", "Recent", "MacBook Pro", "Mac Studio"])
+        #expect(Self.ids(s) == ["dir-pin", "pin-1", "notes", "dir-unpinned", "tests", "photos"])
+        #expect(Self.ids(s).filter { $0 == "dir-pin" }.count == 1)
     }
 }

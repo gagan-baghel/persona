@@ -1,0 +1,116 @@
+{
+  "string": [
+    {
+      "name": "annotate",
+      "value": "Annotate"
+    },
+    {
+      "name": "image_editor_title",
+      "value": "Edit Image"
+    },
+    {
+      "name": "image_editor_redo",
+      "value": "Redo"
+    },
+    {
+      "name": "image_editor_share",
+      "value": "Share"
+    },
+    {
+      "name": "image_editor_tool_box",
+      "value": "Box"
+    },
+    {
+      "name": "image_editor_tool_arrow",
+      "value": "Arrow"
+    },
+    {
+      "name": "image_editor_tool_pen",
+      "value": "Pen"
+    },
+    {
+      "name": "image_editor_tool_text",
+      "value": "Text"
+    },
+    {
+      "name": "image_editor_tool_crop",
+      "value": "Crop"
+    },
+    {
+      "name": "image_editor_rotate",
+      "value": "Rotate"
+    },
+    {
+      "name": "image_editor_aspect",
+      "value": "Aspect Ratio"
+    },
+    {
+      "name": "image_editor_reset",
+      "value": "Reset"
+    },
+    {
+      "name": "image_editor_shape_free",
+      "value": "Freeform"
+    },
+    {
+      "name": "image_editor_shape_original",
+      "value": "Original"
+    },
+    {
+      "name": "image_editor_shape_square",
+      "value": "Square"
+    },
+    {
+      "name": "image_editor_text_placeholder",
+      "value": "Add text…"
+    },
+    {
+      "name": "image_editor_text_apply",
+      "value": "Add"
+    },
+    {
+      "name": "image_editor_ink_0",
+      "value": "Red"
+    },
+    {
+      "name": "image_editor_ink_1",
+      "value": "Yellow"
+    },
+    {
+      "name": "image_editor_ink_2",
+      "value": "Green"
+    },
+    {
+      "name": "image_editor_ink_3",
+      "value": "Blue"
+    },
+    {
+      "name": "image_editor_ink_4",
+      "value": "White"
+    },
+    {
+      "name": "image_editor_ink_5",
+      "value": "Black"
+    },
+    {
+      "name": "image_editor_width_0",
+      "value": "Thin"
+    },
+    {
+      "name": "image_editor_width_1",
+      "value": "Medium"
+    },
+    {
+      "name": "image_editor_width_2",
+      "value": "Thick"
+    },
+    {
+      "name": "image_editor_demo_entry",
+      "value": "Annotate Sample"
+    },
+    {
+      "name": "image_editor_export_failed",
+      "value": "Couldn't export image"
+    }
+  ]
+}

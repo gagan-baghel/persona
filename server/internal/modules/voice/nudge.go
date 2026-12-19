@@ -76,6 +76,10 @@ func (c *conversation) modelActed(now time.Time) {
 // the model began one after they stopped, or was still speaking then (it spoke on over them: a backchannel, or what it
 // said is the answer). A typed line is owed as it is sent (owedTyped), whatever the model was doing.
 func (c *conversation) userLineDone(at time.Time) {
+	if c.meeting != nil && c.meeting.continuous {
+		// In a continuous meeting call, room speech never obligates Persona to answer.
+		return
+	}
 	if at.IsZero() || latest(c.modelAt, c.pace.playEnd).After(at) {
 		return
 	}
@@ -113,6 +117,8 @@ func (c *conversation) nudgeDue(now time.Time) bool {
 	case c.gate.echoes || c.askCur != "" || len(c.queue) > 0:
 		return false
 	case c.tts != nil && c.tts.Active():
+		return false
+	case !o.result && c.meeting != nil && c.meeting.continuous:
 		return false
 	case !o.result && c.worked():
 		return false

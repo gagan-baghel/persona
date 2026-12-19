@@ -1,9 +1,9 @@
 {
   "spec_placeholder": "https://…、github:owner/repo、git:…",
-  "spec_hint": "書き方は3通りです：httpsアドレス（サイト上のディレクトリならその中のpersona-extensions.json、またはインデックスファイルそのもの）、github:owner/repo[@ブランチ]（GitHub API経由で読み込み。プライベートリポジトリはtokenを入力）、git:<アドレス>[#ブランチ]（git@host:path.git、ssh://…、https://…。git@の場合は先頭のgit:を省略できます。ハブのマシン自身のSSH認証情報を使うため、tokenは不要です）。アドレスはそのままハブに渡され、読み込めないときはハブが理由を表示します。",
+  "spec_hint": "書き方は3通りです：httpsアドレス（サイト上のディレクトリならその中のpersona-extensions.json、またはインデックスファイルそのもの）、github:owner/repo[@ブランチ]（GitHub API経由で読み込み。プライベートリポジトリはtokenを入力）、git:<アドレス>[#ブランチ]（git@host:path.git、ssh://…、https://…。git@の場合は先頭のgit:を省略できます。Persona サーバーを動かしているコンピューター自身のSSH認証情報を使うため、tokenは不要です）。アドレスはそのまま Persona サーバーに渡され、読み込めないときはその理由が表示されます。",
   "installed_version": "{version}インストール済み",
   "upgrade_to": "{version}に更新可能",
-  "builtin": "ハブに内蔵",
+  "builtin": "Persona サーバーに内蔵",
   "in_hub_json": "manager.jsonで設定",
   "cant_install": "インストール不可",
   "not_installed": "未インストール",

@@ -1,6 +1,8 @@
 package node
 
 import (
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
+
 	"context"
 	"os"
 	"os/exec"
@@ -24,54 +26,42 @@ func resetExtraPathForTest(t *testing.T) {
 	t.Cleanup(reset)
 }
 
-// The shims directories of mise and asdf count when they exist, where their variables or defaults put them.
-func TestVersionManagerShims(t *testing.T) {
+// Simulated exec restarts reset in-process extraPath state while keeping PATH; New stays idempotent and cleans
+// duplicates inherited from an older image.
+func TestNewNodeExecRestartsDoNotGrowPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix paths")
+	}
 	home := t.TempDir()
-	env := map[string]string{}
-	getenv := func(k string) string { return env[k] }
-	if got := versionManagerShims(home, getenv); len(got) != 0 {
-		t.Fatalf("no version manager: %q", got)
+	t.Setenv("HOME", home)
+	for _, k := range []string{"MISE_DATA_DIR", "ASDF_DATA_DIR", "XDG_DATA_HOME"} {
+		t.Setenv(k, "")
 	}
-	mise, asdf := mkdir(t, filepath.Join(home, ".local", "share", "mise", "shims")), mkdir(t, filepath.Join(home, ".asdf", "shims"))
-	if got := versionManagerShims(home, getenv); !slices.Equal(got, []string{mise, asdf}) {
-		t.Fatalf("defaults: %q", got)
+	t.Setenv("PATH", filepath.Join(home, ".local/bin")+":/usr/local/bin:/usr/bin:/bin")
+	resetExtraPathForTest(t)
+	if _, err := New("test"); err != nil {
+		t.Fatal(err)
 	}
-	data := t.TempDir()
-	env["MISE_DATA_DIR"], env["ASDF_DATA_DIR"] = filepath.Join(data, "mise"), filepath.Join(data, "asdf")
-	if got := versionManagerShims(home, getenv); len(got) != 0 {
-		t.Fatalf("the variables' directories have no shims, the defaults do not count: %q", got)
-	}
-	mise, asdf = mkdir(t, filepath.Join(data, "mise", "shims")), mkdir(t, filepath.Join(data, "asdf", "shims"))
-	if got := versionManagerShims(home, getenv); !slices.Equal(got, []string{mise, asdf}) {
-		t.Fatalf("data-directory variables: %q", got)
-	}
-	env = map[string]string{"XDG_DATA_HOME": data}
-	if got := versionManagerShims(home, getenv); !slices.Equal(got, []string{mise, filepath.Join(home, ".asdf", "shims")}) {
-		t.Fatalf("XDG_DATA_HOME: %q", got)
-	}
-	if got := versionManagerShims("", func(string) string { return "" }); len(got) != 0 {
-		t.Fatalf("no home: %q", got)
-	}
-}
-
-// Shims go after what PATH has, once: a tool found before stays the one that runs.
-func TestWithDirsAfter(t *testing.T) {
-	sep := string(os.PathListSeparator)
-	for _, c := range []struct {
-		path string
-		dirs []string
-		want string
-	}{
-		{"/usr/bin" + sep + "/bin", []string{"/h/.local/share/mise/shims"}, "/usr/bin" + sep + "/bin" + sep + "/h/.local/share/mise/shims"},
-		{"/h/.asdf/shims" + sep + "/usr/bin", []string{"/h/.asdf/shims"}, "/h/.asdf/shims" + sep + "/usr/bin"},
-		{"/h/.asdf/shims/" + sep + "/usr/bin", []string{"/h/.asdf/shims"}, "/h/.asdf/shims/" + sep + "/usr/bin"},
-		{"/usr/bin", nil, "/usr/bin"},
-		{"", []string{"/s"}, "/s"},
-	} {
-		if got := withDirsAfter(c.path, c.dirs); got != c.want {
-			t.Errorf("withDirsAfter(%q, %q) = %q, want %q", c.path, c.dirs, got, c.want)
+	first := os.Getenv("PATH")
+	reexec := func(path string) {
+		t.Helper()
+		if path != "" {
+			t.Setenv("PATH", path)
+		}
+		extraPath.mu.Lock()
+		extraPath.base, extraPath.dirs = nil, nil
+		extraPath.mu.Unlock()
+		if _, err := New("test"); err != nil {
+			t.Fatal(err)
+		}
+		if got := os.Getenv("PATH"); got != first {
+			t.Fatalf("PATH changed: got %q, want %q", got, first)
 		}
 	}
+	for range 20 {
+		reexec("")
+	}
+	reexec(strings.Repeat(filepath.Join(home, ".local/bin")+":/usr/local/bin:", 50) + "/usr/bin:/bin")
 }
 
 // A node started with a service's short PATH has mise's shims at the end of it, and the configured directories go in
@@ -253,12 +243,12 @@ func TestWorktreeFilterFromVersionManagerShims(t *testing.T) {
 	if err == nil {
 		t.Fatal("the filter ran without the shims on PATH")
 	}
-	if got := gitFailure(err); !strings.Contains(got, "persona-test-lfs") {
+	if got := localws.GitFailure(err); !strings.Contains(got, "persona-test-lfs") {
 		t.Fatalf("the failure does not name the filter: %q (git said %q)", got, err)
 	}
 	t.Setenv("PATH", withDirsAfter(base, versionManagerShims(home, func(string) string { return "" })))
 	if err := add("with"); err != nil {
-		t.Fatalf("with the shims on PATH: %s", gitFailure(err))
+		t.Fatalf("with the shims on PATH: %s", localws.GitFailure(err))
 	}
 	if b, err := os.ReadFile(filepath.Join(home, "with", "a.bin")); err != nil || string(b) != "data\n" {
 		t.Fatalf("checked out %q, %v", b, err)

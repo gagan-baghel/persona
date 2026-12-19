@@ -9,5 +9,18 @@
   "original": "元のメッセージ：{text}",
   "mentions": "メンション：{mentions}",
   "outgoing": "本文：\n{text}",
-  "refresh_unavailable": "最新の拡張機能の権限を読み込めないため、この操作をブロックしました。しばらくしてから再試行してください。"
+  "download_local": "Lark の添付ファイルをこのコンピュータにダウンロードします。",
+  "script_write": "このスクリプトには書き込み操作が含まれます。",
+  "script_unknown": "このスクリプトには承認が必要なツールが含まれます。Persona は書き込みが行われるか判断できません。",
+  "command_unknown": "このコマンドが書き込みを行うか、Persona は判断できません。",
+  "refresh_unavailable": "最新の拡張機能の権限を読み込めないため、この操作をブロックしました。しばらくしてから再試行してください。",
+  "readonly_required": "Persona はこのコマンドが読み取り専用か確認できませんでした。",
+  "readonly_unavailable": "ノードの Lark CLI 設定を確認してください。",
+  "readonly_offline": "実行されませんでした。最新版の personad が動作しているか確認するか、別の端末で本来の lark-cli を実行してください。",
+  "readonly_hint": "読み取り専用コマンドは直接実行できます。書き込みやダウンロードには Persona 管理下のセッションで承認を求めるか、管理者に書き込み可能なタスクを依頼するか、別の端末で本来の lark-cli を実行してください。",
+  "runtime_denied": "この Lark 操作は拒否されました。",
+  "shell_env_unavailable": "アシスタントのコマンドを設定できなかったため、セッションを停止しました。",
+  "custom_rule_denied": "このコマンドは設定済みのコマンドゲート規則によりブロックされました。",
+  "custom_rule_confirm": "このコマンドは設定済みのコマンドゲート規則により承認が必要です。",
+  "custom_rule_allowed": "設定済みのコマンドゲート規則により許可されました。"
 }

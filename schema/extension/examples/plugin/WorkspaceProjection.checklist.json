@@ -1,0 +1,10 @@
+{
+  "scope": "checklist",
+  "object_ref": "obj_7f2a",
+  "context_ref": "ctx_91bd",
+  "revision": 18,
+  "provenance": "reference",
+  "entries": [{"entry_id": "entry_03", "source": "Packing list", "text": "Pack supplies"}],
+  "attached": ["Packing list"],
+  "not_attached": ["Personal notes"]
+}

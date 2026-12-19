@@ -1,11 +1,13 @@
 package hub
 
 import (
+	"cmp"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/compat"
 	"math/rand/v2"
+	"strconv"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -13,11 +15,13 @@ import (
 // clientMeta is what a client says about itself in client_hello. A zero value is a legacy iOS client.
 // All access is protected by client.mu; identity here never replaces the authenticated device or role.
 type clientMeta struct {
-	DeviceID string          `json:"device_id"`
-	Instance string          `json:"instance"`
-	Platform string          `json:"platform"`
-	Version  string          `json:"version"`
-	Build    json.RawMessage `json:"build"`
+	DeviceID       string          `json:"device_id"`
+	Instance       string          `json:"instance"`
+	Platform       string          `json:"platform"`
+	Version        string          `json:"version"`
+	Build          json.RawMessage `json:"build"`
+	ClientProtocol int             `json:"client_protocol"`
+	MinHubProtocol int             `json:"min_hub_protocol"`
 	// Locale: the interface language the client shows (zh-Hans / en / ja, docs/protocol/i18n.md); kept when a later hello omits it.
 	Locale string `json:"locale"`
 	OS     struct {
@@ -29,6 +33,25 @@ type clientMeta struct {
 	heartbeat heartbeatConfig
 	updates   chan heartbeatConfig
 	done      <-chan struct{}
+}
+
+func (meta *clientMeta) fillVersion(previous clientMeta) {
+	meta.Platform = cmp.Or(meta.Platform, previous.Platform)
+	meta.Version = cmp.Or(meta.Version, previous.Version)
+	meta.ClientProtocol = cmp.Or(meta.ClientProtocol, previous.ClientProtocol)
+	meta.MinHubProtocol = cmp.Or(meta.MinHubProtocol, previous.MinHubProtocol)
+	if len(meta.Build) == 0 && !strings.Contains(meta.Version, "+") {
+		meta.Build = previous.Build
+	}
+}
+
+func (client requestClient) socketMeta(done <-chan struct{}) clientMeta {
+	meta := clientMeta{Platform: client.Platform, Version: client.Version, ClientProtocol: client.ClientProtocol,
+		MinHubProtocol: client.MinHubProtocol, updates: make(chan heartbeatConfig, 1), done: done}
+	if client.Build > 0 {
+		meta.Build = json.RawMessage(strconv.Itoa(client.Build))
+	}
+	return meta
 }
 
 type heartbeatConfig struct {
@@ -81,6 +104,7 @@ func (h *Hub) onClientHello(c *client, data []byte) {
 	wasLiveTools := c.wants(proto.FeatureSessionLiveTools)
 	wasCounts := c.wants(proto.FeatureCountsView)
 	wasLang := c.lang()
+	h.mu.Lock()
 	c.mu.Lock()
 	hb := c.meta.heartbeat
 	if hb.Interval == 0 {
@@ -103,13 +127,15 @@ func (h *Hub) onClientHello(c *client, data []byte) {
 		msg.features[f] = true
 	}
 	msg.heartbeat, msg.updates, msg.done = hb, c.meta.updates, c.meta.done
+	msg.fillVersion(c.meta)
 	if !i18n.Valid(i18n.Lang(msg.Locale)) {
 		msg.Locale = c.meta.Locale
 	}
 	c.canonicalContracts.Store(msg.features[compat.Feature])
 	c.meta = msg.clientMeta
-	updates, done := c.meta.updates, c.meta.done
 	c.mu.Unlock()
+	ring := h.rememberNotify(c, msg.features)
+	h.mu.Unlock()
 	if osName := strings.TrimSpace(msg.OS.Name); osName != "" && c.device != "" && !strings.HasPrefix(c.device, "pair_") {
 		h.mu.Lock()
 		if h.clientOS == nil {
@@ -120,7 +146,7 @@ func (h *Hub) onClientHello(c *client, data []byte) {
 	}
 	if c.role != roleReadOnly {
 		// Last, after the cards it can now answer: the notify events kept while it had no ws_notify socket (notifyring.go).
-		defer h.replayNotifyRing(c)
+		defer h.replayNotifyRing(c, ring, msg.features)
 		go h.fleetClientsChanged() // its features (elicitation) count now (fleet_link.go)
 		h.noteClientApp(c)         // its version, for the assistant (client_apps.go)
 		if c.role == roleFull && c.hub != nil {
@@ -148,18 +174,28 @@ func (h *Hub) onClientHello(c *client, data []byte) {
 	if !wasCounts && c.wants(proto.FeatureCountsView) {
 		defer h.sendCountsViews(c) // the views kept so far; the new ones follow (counts_view.go)
 	}
-	if updates == nil {
-		c.helloAck(hb)
-		return
-	}
-	select {
-	case updates <- hb:
-	case <-done:
-	}
+	c.helloAck(hb)
 }
 
 func (c *client) helloAck(hb heartbeatConfig) {
-	c.sendJSON(map[string]any{"type": "client_hello_ack", "heartbeat": hb})
+	c.mu.Lock()
+	updates, done := c.meta.updates, c.meta.done
+	c.mu.Unlock()
+	if updates == nil {
+		c.sendJSON(heartbeatAck{Heartbeat: hb, Type: "client_hello_ack"})
+		return
+	}
+	// Only the app reader negotiates. Reserve the ack's place among ordinary
+	// frames so the writer applies these settings at that point.
+	select {
+	case updates <- hb:
+	case <-done:
+		return
+	}
+	select {
+	case c.out <- heartbeatMarker[:]:
+	case <-done:
+	}
 }
 
 // onAppPing echoes a string id, including an empty string, without interpreting it.

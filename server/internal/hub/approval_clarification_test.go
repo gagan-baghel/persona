@@ -2,7 +2,9 @@ package hub
 
 import (
 	"context"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -17,13 +19,47 @@ func TestClarificationProofIsBoundAndOneShot(t *testing.T) {
 	if _, ok := h.clarificationProofs.take(token, "another-manager"); ok {
 		t.Fatal("another manager consumed the proof")
 	}
-	token = h.clarificationProofs.issue("assistant", question)
+	// A rejected wrong-manager attempt must not evict the owning manager's valid proof.
 	proof, err := h.takeClarificationProof(context.Background(), "assistant", token)
 	if err != nil || proof != question {
-		t.Fatalf("take proof = %+v, %v", proof, err)
+		t.Fatalf("take proof after wrong-manager attempt = %+v, %v", proof, err)
 	}
 	if _, err := h.takeClarificationProof(context.Background(), "assistant", token); err == nil {
 		t.Fatal("a consumed proof was accepted again")
+	}
+
+	// Concurrent wrong-manager probes must never race with or destroy the owning manager's one-shot claim.
+	raceToken := h.clarificationProofs.issue("assistant", question)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, ok := h.clarificationProofs.take(raceToken, "another-manager"); ok {
+				t.Errorf("wrong manager consumed proof concurrently")
+			}
+		}()
+	}
+	wg.Wait()
+	if got, ok := h.clarificationProofs.take(raceToken, "assistant"); !ok || got != question {
+		t.Fatalf("owning manager take after concurrent wrong-manager probes = (%+v, %v), want (%+v, true)", got, ok, question)
+	}
+
+	// Expired entries are evicted on take.
+	expToken := h.clarificationProofs.issue("assistant", question)
+	h.clarificationProofs.mu.Lock()
+	entry := h.clarificationProofs.entries[expToken]
+	entry.expires = time.Now().Add(-time.Minute)
+	h.clarificationProofs.entries[expToken] = entry
+	h.clarificationProofs.mu.Unlock()
+	if _, ok := h.clarificationProofs.take(expToken, "assistant"); ok {
+		t.Fatal("expired proof was accepted")
+	}
+	h.clarificationProofs.mu.Lock()
+	_, stillPresent := h.clarificationProofs.entries[expToken]
+	h.clarificationProofs.mu.Unlock()
+	if stillPresent {
+		t.Fatal("expired proof was not evicted on take")
 	}
 
 	protected := prompts.ProtectUserMessage(question.Text)

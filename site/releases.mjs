@@ -14,7 +14,7 @@ export const DOWNLOAD_ORIGIN = `https://github.com/${REPOSITORY}/releases/downlo
 export const FRESH_MS = 10 * 60 * 1000;
 const KEEP_SECONDS = 30 * 24 * 3600;
 const FETCH_TIMEOUT_MS = 8000;
-const CACHE_KEY = "https://persona-site.cache/releases/data.json?v=2";
+const CACHE_KEY = "https://persona-site.cache/releases/data.json?v=3";
 
 const TAG = /^v(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:-([0-9A-Za-z][0-9A-Za-z.-]{0,40}))?$/;
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
@@ -51,12 +51,17 @@ export function compareTags(a, b) {
 // ---------- files ----------
 
 const OS = { darwin: "macos", linux: "linux", windows: "windows" };
+// electron-builder names the Windows desktop installer Persona-${version}-${os}-${arch}.exe with its own os and arch
+// words (desktop/electron-builder.yml, artifactName): "win" and "x64" / "arm64".
+const WIN_ARCH = { x64: "amd64", arm64: "arm64" };
 const COMPONENTS = ["personad", "persona-hub", "persona-manager", "persona-node", "persona-link"];
 const CHECKSUMS = new Set(["SHA256SUMS", "latest.json", "android.json", "BUILD.json", "ARTIFACTS.md", "VERSION"]);
 
 // classifyAsset says what a release file is, from its name alone:
 //   app        Persona-<v>-android.apk / -harmony.hap    { platform: "android" | "harmony" }
 //   computer   Persona-<v>-<os>-<arch>.tar.gz / .zip       { platform: "macos" | "linux" | "windows", arch }
+//              Persona-<v>-win-<x64|arm64>.exe              { platform: "windows", arch } (the desktop installer;
+//              its .exe.blockmap and windows-desktop-release.json stay "other")
 //   web        Persona-<v>-web.tar.gz                      { platform: "web" }
 //   component  <component>-<os>-<arch>[.exe].gz / .zip     { component, platform, arch }
 //   checksum   SHA256SUMS, latest.json, android.json …
@@ -70,6 +75,9 @@ export function classifyAsset(name, version) {
   if (name === `Persona-${version}-web.tar.gz`) return { kind: "web", platform: "web" };
   if ((m = new RegExp(`^Persona-${v}-(darwin|linux|windows)-(amd64|arm64)\\.(tar\\.gz|zip)$`).exec(name))) {
     return { kind: "computer", platform: OS[m[1]], arch: m[2] };
+  }
+  if ((m = new RegExp(`^Persona-${v}-win-(x64|arm64)\\.exe$`).exec(name))) {
+    return { kind: "computer", platform: "windows", arch: WIN_ARCH[m[1]] };
   }
   if ((m = /^([a-z-]+)-(darwin|linux|windows)-(amd64|arm64)(?:\.exe)?\.(gz|zip)$/.exec(name)) && COMPONENTS.includes(m[1])) {
     return { kind: "component", component: m[1], platform: OS[m[2]], arch: m[3] };
@@ -200,7 +208,9 @@ async function cached(cache) {
   if (!cache) return null;
   try {
     const hit = await cache.match(CACHE_KEY);
-    return hit ? await hit.json() : null;
+    if (!hit) return null;
+    const data = await hit.json();
+    return Array.isArray(data?.releases) && Number.isFinite(Date.parse(data.fetched_at)) ? data : null;
   } catch {
     return null;
   }
@@ -211,7 +221,10 @@ async function upstream() {
     headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "persona-site" },
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
-  if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
+  if (!res.ok) {
+    await res.body?.cancel?.().catch(() => {});
+    throw new Error(`GitHub answered ${res.status}`);
+  }
   return slimReleases(await res.json());
 }
 

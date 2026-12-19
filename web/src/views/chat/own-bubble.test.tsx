@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { isOwnMessage, segments } from "../../lib/turns";
 import type { Item } from "../../lib/types";
 import { SegmentView } from "./SegmentView";
@@ -20,7 +20,7 @@ const cases: [string, Item, boolean][] = [
   ["another conversation's (conversation_send)", u(1, relay), false],
   ["a task notice", u(1, notice), false],
   ["a scheduled run (⏰)", u(1, followup), false],
-  ["one the hub marks injected", u(1, "x", { injected: { kind: "system", state: "lost_tasks", line: "node 重启过" } }), false],
+  ["one the hub marks injected", u(1, "x", { injected: { kind: "system", state: "lost_tasks", line: "助手所在电脑上的 Persona 重启过" } }), false],
 ];
 
 const render = (it: Item) => {
@@ -29,6 +29,13 @@ const render = (it: Item) => {
 };
 
 describe("the user's own bubble", () => {
+  // SegmentView loads SourceMessage lazily (#29142), and a static render only shows its placeholder: render a relayed
+  // message once and wait for that import, so the renders below get the source block itself.
+  beforeAll(async () => {
+    render(u(1, relay));
+    await vi.dynamicImportSettled();
+  });
+
   it.each(cases)("%s", (_, item, own) => {
     expect(isOwnMessage(segments([item])[0].user!)).toBe(own);
     const html = render(item);

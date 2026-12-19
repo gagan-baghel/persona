@@ -1,7 +1,7 @@
 {
   "delete_confirm": "Delete chat",
   "delete_title": "Delete “{title}”?",
-  "delete_body": "This permanently removes this chat and its messages from Persona. You cannot undo this. Linked tasks, Agents, saved knowledge and transcript files on the computer are kept.",
+  "delete_body": "Permanently deletes this chat and its messages. This can't be undone. Linked tasks, Agents, saved knowledge, and local transcript files are kept.",
   "dashboards_loading": "Counting dashboards…",
   "dashboards_unavailable": "The dashboard count is unavailable. Saved dashboards from this chat will move to Recently removed. Drafts cannot be recovered.",
   "dashboards_removed": "Dashboards to be removed (including drafts): {count}. Saved dashboards move to Recently removed.",

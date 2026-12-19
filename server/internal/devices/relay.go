@@ -82,7 +82,7 @@ func wsPipe(conn *websocket.Conn) *nodePipe {
 func (d *Devices) serveNodeForCenter(conn *websocket.Conn, mid string) {
 	m := d.cfgMachine(mid)
 	if m == nil {
-		_ = conn.Close(websocket.StatusPolicyViolation, fmt.Sprintf("这台 hub 的 hub.json 里没有 %q", mid))
+		_ = conn.Close(websocket.StatusPolicyViolation, fmt.Sprintf("这台 Persona 服务器的 hub.json 里没有 %q", mid))
 		return
 	}
 	octx, ocancel := context.WithCancel(context.Background())

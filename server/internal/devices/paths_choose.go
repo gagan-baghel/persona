@@ -1,12 +1,14 @@
 package devices
 
 import (
+	"cmp"
+	"maps"
+	"math"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 )
 
-// pathState is what is known of a path now: whether it can be tried, its round trip (ms, 0 unknown).
 type pathState struct {
 	avail     bool
 	rtt       int
@@ -14,189 +16,135 @@ type pathState struct {
 	err       string
 }
 
-func (d *Devices) pathState(p *nodePath) pathState {
-	f := &d.fleet
-	f.mu.Lock()
+func clampRTT(ms int64) int                        { return int(min(max(ms, 0), math.MaxInt)) }
+func (d *Devices) pathState(p *nodePath) pathState { return d.pathStateWithCfg(d.config(), p) }
+func (f *fleet) healthLocked(key string) *pathHealth {
+	if f.init(); f.health[key] == nil {
+		f.health[key] = &pathHealth{}
+	}
+	return f.health[key]
+}
+func (d *Devices) pathStateWithCfg(cfg devicewire.Config, p *nodePath) pathState {
+	d.fleet.mu.Lock()
 	var hl pathHealth
-	if x := f.health[p.key]; x != nil {
+	if x := d.fleet.health[p.key]; x != nil {
 		hl = *x
 	}
-	f.mu.Unlock()
-	st := pathState{failUntil: hl.failUntil, err: hl.err, rtt: hl.rtt}
-	switch p.via {
-	case viaHub:
+	d.fleet.mu.Unlock()
+	st := pathState{failUntil: hl.failUntil, err: hl.err, rtt: clampRTT(int64(hl.rtt))}
+	if p.via == viaHub {
 		var hub devicewire.MeshHub
-		if mesh := d.config().Mesh; mesh != nil {
-			hub = mesh.Hubs[p.hub]
+		if cfg.Mesh != nil {
+			hub = cfg.Mesh.Hubs[p.hub]
 		}
 		st.avail = hub.Reachable && p.rec.Avail
 		if !hub.Reachable {
-			st.err = "「" + d.hubNameOf(p.hub) + "」现在连不上"
+			st.err = "「" + hubNameCfg(cfg, p.hub) + "」现在连不上"
+		} else if hub.RTTMS >= 0 && p.rec.RTTMS > 0 {
+			st.rtt = hub.RTTMS + min(p.rec.RTTMS, math.MaxInt-hub.RTTMS)
 		}
-		if hub.Reachable && hub.RTTMS >= 0 && p.rec.RTTMS > 0 {
-			st.rtt = hub.RTTMS + p.rec.RTTMS
-		}
-	default:
-		avail, rtt := p.src.reachableHere()
-		st.avail = avail
-		if rtt > 0 {
-			st.rtt = rtt
-		}
-		if !avail {
-			if why := p.src.unavailableWhy(); why != "" {
-				st.err = why // what keeps it from being tried says more than how the last try ended
-			}
-		}
+		return st
+	}
+	avail, rtt := p.src.reachableHere()
+	st.avail = avail
+	if rtt > 0 {
+		st.rtt = clampRTT(int64(rtt))
+	}
+	if !avail {
+		st.err = cmp.Or(p.src.unavailableWhy(), st.err)
 	}
 	return st
 }
-
-// pathBefore orders two available paths: class, then a known round trip before an unknown one, then the smaller.
 func pathBefore(a *nodePath, as pathState, b *nodePath, bs pathState) bool {
 	if a.class() != b.class() {
 		return a.class() < b.class()
 	}
-	if (as.rtt > 0) != (bs.rtt > 0) {
-		return as.rtt > 0
-	}
-	return as.rtt < bs.rtt
+	return as.rtt > 0 && (bs.rtt <= 0 || as.rtt < bs.rtt)
 }
-
-// clearlyBetter: q is worth leaving p for — a better kind of path, or the same kind with a clearly smaller round trip.
 func clearlyBetter(q *nodePath, qs pathState, p *nodePath, ps pathState) bool {
 	if q.class() != p.class() {
 		return q.class() < p.class()
 	}
-	return qs.rtt > 0 && ps.rtt > 0 && qs.rtt*10 < ps.rtt*7 && ps.rtt-qs.rtt >= 5
+	// ceil(70% of the current RTT), without overflowing a large measurement.
+	cutoff := ps.rtt/10*7 + (ps.rtt%10*7+9)/10
+	return qs.rtt > 0 && qs.rtt < cutoff && ps.rtt-qs.rtt >= 5
 }
-
-// choosePath is the path a machine should connect through now; nil and how long to wait when none can be tried.
 func (d *Devices) choosePath(m *Machine) (*nodePath, time.Duration) {
+	cfg, now, ps := d.config(), time.Now(), d.pathsOf(m)
 	var best *nodePath
 	var bestSt pathState
-	wait := time.Duration(0)
-	now := time.Now()
-	for _, p := range d.pathsOf(m) {
-		st := d.pathState(p)
-		if !st.avail {
-			continue
-		}
-		if now.Before(st.failUntil) {
-			if d := st.failUntil.Sub(now); wait == 0 || d < wait {
-				wait = d
+	var wait time.Duration
+	for _, p := range ps {
+		if st := d.pathStateWithCfg(cfg, p); !st.avail {
+		} else if now.Before(st.failUntil) {
+			if rem := st.failUntil.Sub(now); wait == 0 || rem < wait {
+				wait = rem
 			}
-			continue
-		}
-		if best == nil || pathBefore(p, st, best, bestSt) {
+		} else if best == nil || pathBefore(p, st, best, bestSt) {
 			best, bestSt = p, st
 		}
 	}
 	return best, wait
 }
-
-// betterPath is a path clearly better than the one in use that has stayed so for mesh.path_switch_seconds (since
-// tracks when each became better); nil for none.
-func (d *Devices) betterPath(m *Machine, cur *nodePath, since map[string]time.Time) *nodePath {
-	curSt := d.pathState(cur)
-	now := time.Now()
+func (d *Devices) betterPathIn(ps []*nodePath, cur *nodePath, since map[string]time.Time) *nodePath {
+	if len(ps) <= 1 && len(since) == 0 {
+		return nil
+	}
+	cfg, now := d.config(), time.Now()
+	curSt, switchWait := d.pathStateWithCfg(cfg, cur), 30*time.Second
+	if cfg.Mesh != nil && cfg.Mesh.PathSwitchMS > 0 {
+		switchWait = time.Duration(cfg.Mesh.PathSwitchMS) * time.Millisecond
+	}
 	var pick *nodePath
 	var pickSt pathState
-	seen := map[string]bool{}
-	for _, p := range d.pathsOf(m) {
+	var seen map[string]bool
+	for _, p := range ps {
 		if p.key == cur.key {
 			continue
 		}
-		st := d.pathState(p)
-		if !st.avail || now.Before(st.failUntil) || !clearlyBetter(p, st, cur, curSt) {
-			continue
-		}
-		seen[p.key] = true
-		if since[p.key].IsZero() {
-			since[p.key] = now
-		}
-		if now.Sub(since[p.key]) < d.pathSwitch() {
-			continue
-		}
-		if pick == nil || pathBefore(p, st, pick, pickSt) {
-			pick, pickSt = p, st
-		}
-	}
-	for k := range since {
-		if !seen[k] {
-			delete(since, k)
+		if st := d.pathStateWithCfg(cfg, p); !st.avail || now.Before(st.failUntil) || !clearlyBetter(p, st, cur, curSt) {
+			delete(since, p.key)
+		} else {
+			if since[p.key].IsZero() {
+				since[p.key] = now
+			}
+			if seen == nil {
+				seen = make(map[string]bool, len(ps))
+			}
+			seen[p.key] = true
+			if now.Sub(since[p.key]) >= switchWait && (pick == nil || pathBefore(p, st, pick, pickSt)) {
+				pick, pickSt = p, st
+			}
 		}
 	}
+	maps.DeleteFunc(since, func(k string, _ time.Time) bool { return !seen[k] })
 	return pick
 }
 
-// pathEnded records how a connection through p went: a path that held for a while is fine again at once; one that
-// failed waits, longer each time in a row (2 s doubling to a minute).
+// pathRetry is the unit of a path's backoff after a connection on it ends unplanned: 2, 4, … 64 units, at most a
+// minute. A variable for tests, as deployPoll is: they cause reconnects and would wait out each backoff.
+var pathRetry = time.Second
+
 func (d *Devices) pathEnded(p *nodePath, online bool, err error, held time.Duration, planned bool) {
-	f := &d.fleet
-	f.mu.Lock()
-	f.init()
-	hl := f.health[p.key]
-	if hl == nil {
-		hl = &pathHealth{}
-		f.health[p.key] = hl
-	}
-	switch {
-	case planned:
+	d.fleet.mu.Lock()
+	hl := d.fleet.healthLocked(p.key)
+	hl.gen++
+	if planned {
 		hl.fails, hl.failUntil, hl.err = 0, time.Time{}, ""
-	case online && held > time.Minute:
-		hl.fails = 0
-		hl.failUntil = time.Now().Add(2 * time.Second)
-	default:
+	} else if online && held > time.Minute {
+		hl.fails, hl.failUntil = 0, time.Now().Add(2*time.Second)
+	} else {
 		hl.fails = min(hl.fails+1, 6)
-		hl.failUntil = time.Now().Add(min(time.Second<<hl.fails, time.Minute))
+		hl.failUntil = time.Now().Add(min(pathRetry<<hl.fails, time.Minute))
 	}
 	if err != nil && !planned {
 		hl.err = err.Error()
 	}
-	f.mu.Unlock()
+	d.fleet.mu.Unlock()
 }
-
-// pathConnected records that p reached the node.
 func (d *Devices) pathConnected(p *nodePath) {
-	f := &d.fleet
-	f.mu.Lock()
-	f.init()
-	hl := f.health[p.key]
-	if hl == nil {
-		hl = &pathHealth{}
-		f.health[p.key] = hl
-	}
-	hl.okAt, hl.err = time.Now(), ""
-	f.mu.Unlock()
-}
-
-// pathRTT records the node's round trip through p (the path in use, measureNodes).
-func (d *Devices) pathRTT(p *nodePath, rtt int) {
-	f := &d.fleet
-	f.mu.Lock()
-	f.init()
-	hl := f.health[p.key]
-	if hl == nil {
-		hl = &pathHealth{}
-		f.health[p.key] = hl
-	}
-	if hl.rtt == 0 || abs(rtt-hl.rtt) > max(2, hl.rtt/5) { // noise does not count as a change
-		hl.rtt = rtt
-	}
-	f.mu.Unlock()
-}
-
-// pathSwitch is how long a better path must stay better before the switch (mesh.path_switch_seconds).
-func (d *Devices) pathSwitch() time.Duration {
-	if mesh := d.config().Mesh; mesh != nil && mesh.PathSwitchMS > 0 {
-		return time.Duration(mesh.PathSwitchMS) * time.Millisecond
-	}
-	return 30 * time.Second
-}
-
-func abs(n int) int {
-	if n < 0 {
-		return -n
-	}
-	return n
+	d.fleet.mu.Lock()
+	h := d.fleet.healthLocked(p.key)
+	h.gen, h.err = h.gen+1, ""
+	d.fleet.mu.Unlock()
 }

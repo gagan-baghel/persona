@@ -1,7 +1,9 @@
-// The chat's left-gutter user-input navigator. Only this small component updates while scrolling.
-// cached content offsets are rebuilt on transcript/layout changes, never once per tick on a scroll frame.
+// The chat's gutter user-input navigator (right gutter by default, beside the user's messages, or mirrored to the left).
+// Only this small component updates while scrolling; cached content offsets are rebuilt on transcript/layout changes,
+// never once per tick on a scroll frame.
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { activeNavRailOffset, navRailMark, NAV_RAIL_MIN_HEIGHT, planNavRailTicks, withInputPreview, type NavRailTick } from "../../lib/nav-rail";
+import type { NavRailSide } from "../../lib/nav-rail-side";
 import {
   buildNavRailSlots,
   computeSlotOverflow,
@@ -23,6 +25,7 @@ import { Icon } from "../../ui/icons";
 import { t } from "../../i18n";
 import type { QuestionMark, QuestionState } from "../../lib/question-states";
 import { HighlightMarkPills, HighlightShapeGlyph, highlightMarkLabel, highlightOriginLabel } from "./TimelineHighlightsShape";
+import type { TurnStarControl } from "./timeline-star";
 import "./nav-rail.css";
 
 interface PreviewSelection { id: string; origin: "pointer" | "keyboard" | "drag" }
@@ -50,10 +53,9 @@ const FILTER_OPTIONS: { id: HighlightFilter; labelKey: string; mark?: HighlightM
   { id: "all", labelKey: "filter_all" },
   { id: "important", labelKey: "filter_important" },
   { id: "needs_you", labelKey: "filter_needs_you", mark: "needs_you" },
-  { id: "error", labelKey: "filter_error", mark: "error" },
   { id: "starred", labelKey: "filter_starred", mark: "starred" },
   { id: "decision", labelKey: "filter_decision", mark: "decision" },
-  { id: "delivered", labelKey: "filter_delivered", mark: "delivered" },
+  { id: "conclusion", labelKey: "filter_conclusion", mark: "conclusion" },
 ];
 
 const stateWord = (state: QuestionState) => t(`chat-navrail.state_${state}`);
@@ -84,7 +86,7 @@ function highlightSummaryWords(tick: NavRailTick): string {
   const origin = highlightOriginLabel(tick.origin);
   if (origin) parts.push(origin);
   for (const mark of normalizeHighlightMarks(tick.marks)) {
-    parts.push(highlightMarkLabel(mark, tick.changedFiles));
+    parts.push(highlightMarkLabel(mark));
   }
   return parts.join(", ");
 }
@@ -146,7 +148,7 @@ function isTailOnlyMutation(
   return true;
 }
 
-export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, reset, marks, highlights = false }: {
+export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, reset, marks, highlights = false, turnStar, side = "right" }: {
   ticks: NavRailTick[];
   total?: number;
   scroller: HTMLDivElement | null;
@@ -159,13 +161,18 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
   marks?: ReadonlyMap<string, QuestionMark>;
   /** Experimental Labs timeline highlights (#18813, #18867). When false, renders pixel-identically to the baseline rail. */
   highlights?: boolean;
+  /** Optional one-click Star / Unstar resolver for the preview card when timeline_highlights is enabled (#19893). */
+  turnStar?: (tick: NavRailTick, nextTickSeq?: number) => TurnStarControl | undefined;
+  /** Which gutter holds the rail (#22806). Defaults to "right", preserving PR #21154. */
+  side?: NavRailSide;
 }) {
+  const isLeft = side === "left";
   const finePointer = useFinePointer();
   /** A touch screen's rail: with question states or when timeline highlights is enabled. */
   const touch = !finePointer && (Boolean(marks) || highlights);
   const enabled = finePointer || touch;
   const markOf = (tick: NavRailTick | undefined) => (tick ? marks?.get(tick.lineId ?? tick.retainedLineId ?? tick.id) : undefined);
-  const [layout, setLayout] = useState<{ height: number; width: number; compact: boolean } | null>(null);
+  const [layout, setLayout] = useState<{ height: number; width: number; scrollbar: number } | null>(null);
   const [trackTop, setTrackTop] = useState(0);
   const [active, setActive] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
@@ -238,12 +245,14 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
       }
       const content = lineParent(scroller);
       const availableHeight = scroller.clientHeight - M.padding * 2;
-      // The centered column's outer margin is the available gutter. clientWidth excludes the right scrollbar.
+      // The centered column's outer margin is the available gutter, the same on either side. clientWidth excludes the
+      // right scrollbar, which the rail sits clear of (0 for an overlay scrollbar). The rail shows only where that
+      // margin holds its clearance, hit strip and gap to the text; a narrower pane hides it rather than narrowing the
+      // transcript (#26432).
       const width = scroller.clientWidth;
+      const scrollbar = Math.max(0, scroller.offsetWidth - width);
       const gutter = (width - content.clientWidth) / 2;
-      const wide = gutter >= M.edgeGap + M.width + M.contentGap;
-      const compact = !wide && width >= M.compactMinWidth && width <= M.compactMaxWidth && list.current.length >= M.compactMinTicks;
-      if ((!wide && !compact) || availableHeight < NAV_RAIL_MIN_HEIGHT) {
+      if (gutter < M.edgeGap + M.width + M.contentGap || availableHeight < NAV_RAIL_MIN_HEIGHT) {
         offsets.current = [];
         lastTick.current = null;
         trackedIds.current = EMPTY_TRACKED;
@@ -252,7 +261,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
         resetInteraction();
         return;
       }
-      setLayout((old) => old?.height === availableHeight && old.width === width && old.compact === compact ? old : { height: availableHeight, width, compact });
+      setLayout((old) => old?.height === availableHeight && old.width === width && old.scrollbar === scrollbar ? old : { height: availableHeight, width, scrollbar });
       const rows = new Map<string, { line: HTMLElement; row: HTMLElement }>();
       for (const el of content.children) {
         const child = el.firstElementChild;
@@ -420,9 +429,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
   }, [highlights, filter, ticks]);
 
   const height = layout?.height ?? 0;
-  const compact = layout?.compact;
-  const showControls = highlights && !compact;
-  const trackBudget = showControls ? Math.max(NAV_RAIL_MIN_HEIGHT, height - 64) : height;
+  const trackBudget = highlights ? Math.max(NAV_RAIL_MIN_HEIGHT, height - 64) : height;
   const slotResult = useMemo(() => {
     if (!highlights) {
       return {
@@ -442,8 +449,9 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
   const shownSlots = displaySlots.slice(plan.start, plan.start + plan.count);
   const railHeight = height + M.padding * 2;
   const trackY = (railHeight - plan.viewport) / 2;
-  const edge = compact ? M.compactEdge : M.edgeGap;
-  const previewWidth = Math.min(M.previewWidth + M.previewGap, (layout?.width ?? 0) - edge - M.width - M.previewGap);
+  // A classic scrollbar's width is added to the right edge's clearance; no native scrollbar sits on the left.
+  const scrollbar = layout?.scrollbar ?? 0;
+  const previewWidth = Math.min(M.previewWidth + M.previewGap, (layout?.width ?? 0) - M.edgeGap - M.width - M.previewGap);
   const previewIndex = indexOf(preview?.id);
   const previewY = (previewIndex + 0.5) * plan.pitch - trackTop;
   const previewSlot = previewIndex >= 0 && previewY >= 0 && previewY <= plan.viewport ? displaySlots[previewIndex] : undefined;
@@ -452,6 +460,8 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
   const requestAt = previewBase ? positions.get(previewBase.id) ?? -1 : -1;
   const previewRead = previewAt?.(requestAt);
   const previewTick = previewBase && withInputPreview(previewBase, previewRead?.excerpt);
+  const previewNextSeq = requestAt >= 0 && requestAt + 1 < ticks.length ? ticks[requestAt + 1].seq : undefined;
+  const previewStar = highlights && previewTick && turnStar ? turnStar(previewTick, previewNextSeq) : undefined;
   const currentIndex = indexOf(pending ?? active);
   const focusedIndex = previewSlot ? previewIndex : indexOf(pending);
   const focusTarget = previewSlot?.id ?? (shownSlots.some((slot) => slot.id === active) ? active : shownSlots.at(-1)?.id);
@@ -509,16 +519,6 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
   useLayoutEffect(() => {
     if (preview?.origin === "keyboard") revealSelection.current(previewIndex);
   }, [preview, previewIndex, plan.viewport, plan.pitch]);
-
-  useLayoutEffect(() => {
-    if (!compact || !scroller) return;
-    scroller.setAttribute("data-nav-compact", "");
-    scroller.style.setProperty("--nav-compact-inset", `${M.compactEdge + M.width + M.previewGap}px`);
-    return () => {
-      scroller.removeAttribute("data-nav-compact");
-      scroller.style.removeProperty("--nav-compact-inset");
-    };
-  }, [compact, scroller]);
 
   const requestPreview = useRef(onPreview);
   requestPreview.current = onPreview;
@@ -601,14 +601,14 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
       aria-description={t(highlights ? "chat-navrail.keys_highlights" : "chat-navrail.keys")}
       aria-describedby={previewSlot ? previewId : undefined}
       data-nav-rail
+      data-nav-side={side}
       data-nav-highlights={highlights ? "true" : undefined}
       data-nav-total={total ?? ticks.length}
       data-nav-source={total === undefined ? "loaded" : "server"}
       tabIndex={0}
       data-nav-touch={touch || undefined}
-      data-nav-compact={compact || undefined}
       className="group/nav pointer-events-none absolute inset-y-0 z-10 flex flex-col justify-center focus-visible:outline-none"
-      style={{ left: edge, width: M.width }}
+      style={isLeft ? { left: M.edgeGap, width: M.width } : { right: M.edgeGap + scrollbar, width: M.width }}
       onMouseEnter={() => { if (!touch) hovered.current = true; }}
       onMouseLeave={() => {
         hovered.current = false;
@@ -617,7 +617,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
       onFocus={(e) => {
         if (selected.current || drag.current) return;
         const targetEl = e.target as HTMLElement;
-        if (targetEl.closest("[data-nav-controls], [data-nav-filter-popover], [data-nav-lod-toggle], [data-nav-overflow]")) return;
+        if (targetEl.closest("[data-nav-controls], [data-nav-filter-popover], [data-nav-lod-toggle], [data-nav-overflow], [data-nav-preview-star], [data-nav-bucket-expand]")) return;
         const button = targetEl.closest<HTMLElement>("[data-tick]");
         const id = (button && displaySlots[Number(button.dataset.tick)]?.id) || active || displaySlots.at(-1)?.id;
         if (id) pick(id, "keyboard");
@@ -642,7 +642,13 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
           setFilterOpen(false);
           return;
         }
-        if ((e.target as HTMLElement).closest("[data-nav-controls], [data-nav-filter-popover], [data-nav-lod-toggle], [data-nav-overflow]")) {
+        if ((e.target as HTMLElement).closest("[data-nav-controls], [data-nav-filter-popover], [data-nav-lod-toggle], [data-nav-overflow], [data-nav-preview-star], [data-nav-bucket-expand]")) {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            stopDrag();
+            dismissPreview();
+          }
           return;
         }
         const old = indexOf(preview?.id ?? active);
@@ -671,17 +677,22 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
       }}
     >
       {pending && (
-        <span role="status" data-nav-loading className="pointer-events-none absolute left-full top-0 whitespace-nowrap rounded-nav-preview border border-line bg-surface px-2 py-1 text-sm text-ink shadow-nav-preview">
+        <span
+          role="status"
+          data-nav-loading
+          className={cx("pointer-events-none absolute top-0 whitespace-nowrap rounded-nav-preview border border-line bg-surface px-2 py-1 text-sm text-ink shadow-nav-preview", isLeft ? "left-full" : "right-full")}
+        >
           {t("chat-navrail.loading_target")}
         </span>
       )}
       <span className="sr-only" aria-live="polite" aria-atomic="true">
         {announcement}
+        {announcement && previewTick?.pin ? ` ${t("chat-navrail.pinned_anchor")}: ${previewTick.pin.excerpt}` : ""}
         {announcement && previewMark ? ` ${stateWord(previewMark.state)}` : ""}
         {announcement && previewHighlightWords ? ` ${previewHighlightWords}` : ""}
       </span>
 
-      {showControls && (
+      {highlights && (
         <div
           data-nav-controls
           data-open={filterOpen || filter !== "all" ? "true" : undefined}
@@ -843,7 +854,10 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
           onPointerMove={(e) => {
             if (drag.current?.pointer !== e.pointerId) return;
             drag.current.y = e.clientY;
-            if (highlights && touch && (e.clientX < drag.current.left - 36 || e.clientX > drag.current.right + 72)) {
+            const outsideTrack = isLeft
+              ? e.clientX < drag.current.left - 36 || e.clientX > drag.current.right + 72
+              : e.clientX < drag.current.left - 72 || e.clientX > drag.current.right + 36;
+            if (highlights && touch && outsideTrack) {
               if (!drag.current.cancelled) {
                 drag.current.cancelled = true;
                 dismissPreview();
@@ -885,8 +899,8 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
                     tabIndex={-1}
                     aria-label={t("chat-navrail.bucket_range", { start: slot.startOrdinal, end: slot.endOrdinal, count: slot.count })}
                     aria-describedby={slot.id === previewSlot?.id ? previewId : undefined}
-                    className={cx("nav-hl-bucket-btn relative flex w-full items-center", slot.id === focusTarget && "rounded-control group-focus-visible/nav:outline group-focus-visible/nav:-outline-offset-1 group-focus-visible/nav:outline-accent")}
-                    style={{ height: plan.pitch, paddingLeft: M.tickInset + 3 }}
+                    className={cx("nav-hl-bucket-btn relative flex w-full items-center", !isLeft && "flex-row-reverse", slot.id === focusTarget && "rounded-control group-focus-visible/nav:outline group-focus-visible/nav:-outline-offset-1 group-focus-visible/nav:outline-accent")}
+                    style={isLeft ? { height: plan.pitch, paddingLeft: M.tickInset + 3 } : { height: plan.pitch, paddingRight: M.tickInset + 3 }}
                     onMouseEnter={() => { if (!touch && !drag.current) pick(slot.id); }}
                     onClick={(e) => {
                       if (suppressClick.current && e.detail > 0) { suppressClick.current = false; return; }
@@ -904,25 +918,29 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
               const isPreview = i === focusedIndex;
               const emphasized = isCurrent || tick.id === pending;
               const q = markOf(tick);
+              const isPinned = Boolean(tick.pin);
               const baseLabel = t("chat-navrail.jump", { index: tick.ordinal ?? i + 1, preview: accessibleLabelOf(tick) || tick.answerExcerpt || "" });
               const qLabel = q ? t(q.follows ? "chat-navrail.jump_follow_state" : "chat-navrail.jump_state", { label: baseLabel, state: stateWord(q.state) }) : baseLabel;
+              const pinLabel = tick.pin ? `${qLabel}. ${t("chat-navrail.pinned_anchor")}: ${tick.pin.excerpt}` : qLabel;
 
               if (!highlights) {
                 const mark = navRailMark(i, displaySlots.length, currentIndex < 0 ? null : currentIndex, focusedIndex < 0 ? null : focusedIndex);
                 const stateTone = q && !emphasized && !isPreview ? STATE_TICK[q.state] : "";
+                const tickWidth = q?.follows ? mark.width * M.followWidth : mark.width;
                 return (
                   <button
                     key={tick.id}
                     type="button"
                     data-tick={i}
                     tabIndex={-1}
-                    aria-label={qLabel}
+                    aria-label={pinLabel}
                     data-question-state={q?.state}
                     data-question-follow={q?.follows ? "" : undefined}
+                    data-nav-pinned={isPinned ? "true" : undefined}
                     aria-current={isCurrent ? "true" : undefined}
                     aria-describedby={tick.id === previewTick?.id ? previewId : undefined}
-                    className={cx("relative flex w-full items-center", tick.id === focusTarget && "rounded-control group-focus-visible/nav:outline group-focus-visible/nav:-outline-offset-1 group-focus-visible/nav:outline-accent")}
-                    style={{ height: plan.pitch, paddingLeft: M.tickInset }}
+                    className={cx("relative flex w-full items-center", !isLeft && "flex-row-reverse", tick.id === focusTarget && "rounded-control group-focus-visible/nav:outline group-focus-visible/nav:-outline-offset-1 group-focus-visible/nav:outline-accent")}
+                    style={isLeft ? { height: plan.pitch, paddingLeft: M.tickInset } : { height: plan.pitch, paddingRight: M.tickInset }}
                     onMouseEnter={() => { if (!touch && !drag.current) pick(tick.id); }}
                     onClick={(e) => {
                       if (suppressClick.current && e.detail > 0) { suppressClick.current = false; return; }
@@ -932,15 +950,23 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
                     <span
                       aria-hidden
                       data-nav-mark={mark.state}
-                      className={cx("shrink-0 rounded-full transition-[width,height,background-color,opacity] duration-150 motion-reduce:transition-none", stateTone || (emphasized ? "bg-ink" : isPreview ? "bg-ink-2" : "bg-ink-3"))}
+                      className={cx(
+                        "shrink-0 rounded-full transition-[width,height,background-color,opacity] duration-150 motion-reduce:transition-none",
+                        isPinned ? "bg-accent" : (stateTone || (emphasized ? "bg-ink" : isPreview ? "bg-ink-2" : "bg-ink-3")),
+                      )}
                       style={{
-                        // a follow-up's tick is shorter, under the question it follows
-                        width: q?.follows ? mark.width * M.followWidth : mark.width,
-                        height: mark.height,
-                        opacity: emphasized || isPreview ? 1 : q?.state === "pending" ? mark.opacity * M.pendingOpacity : q?.state === "running" || q?.state === "unread" ? Math.max(mark.opacity, M.stateOpacity) : mark.opacity,
+                        // a follow-up's tick is shorter, under the question it follows; pinned ticks stay clearly legible
+                        width: isPinned ? Math.max(tickWidth, 14) : tickWidth,
+                        height: isPinned ? Math.max(mark.height, 2) : mark.height,
+                        opacity: isPinned || emphasized || isPreview ? 1 : q?.state === "pending" ? mark.opacity * M.pendingOpacity : q?.state === "running" || q?.state === "unread" ? Math.max(mark.opacity, M.stateOpacity) : mark.opacity,
                       }}
                     />
-                    {q?.state === "unread" && <span aria-hidden data-question-dot className="absolute left-0 top-1/2 -translate-y-1/2 rounded-full bg-red" style={{ width: M.dotSize, height: M.dotSize }} />}
+                    {isPinned && (
+                      <span aria-hidden data-nav-pin-mark className="nav-pin-edge-mark">
+                        <Icon name="pin" size={7} stroke={2.2} className="fill-current" />
+                      </span>
+                    )}
+                    {!isPinned && q?.state === "unread" && <span aria-hidden data-question-dot className={cx("absolute top-1/2 -translate-y-1/2 rounded-full bg-red", isLeft ? "left-0" : "right-0")} style={{ width: M.dotSize, height: M.dotSize }} />}
                   </button>
                 );
               }
@@ -948,14 +974,18 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
               const geom = navRailHighlightGeometry(i, displaySlots.length, currentIndex < 0 ? null : currentIndex, focusedIndex < 0 ? null : focusedIndex, tick, Boolean(q?.follows));
               const spec = geom.primary ? HIGHLIGHT_TIER_STYLE[geom.primary] : null;
               const hlWords = highlightSummaryWords(tick);
-              const ariaLabel = hlWords ? `${qLabel}. ${hlWords}` : qLabel;
-              const stateTone = !spec && q && !emphasized && !isPreview ? STATE_TICK[q.state] : "";
+              const ariaLabel = hlWords ? `${pinLabel}. ${hlWords}` : pinLabel;
+              const stateTone = !spec && !isPinned && q && !emphasized && !isPreview ? STATE_TICK[q.state] : "";
               const barTone = spec
                 ? `nav-hl-tone-${spec.tone}`
-                : stateTone || (emphasized ? "bg-ink" : isPreview ? "bg-ink-2" : "bg-ink-3");
-              const barOpacity = !spec && !emphasized && !isPreview
+                : isPinned
+                  ? "nav-hl-tone-accent"
+                  : stateTone || (emphasized ? "bg-ink" : isPreview ? "bg-ink-2" : "bg-ink-3");
+              const barWidth = !spec && isPinned ? Math.max(geom.width, 14) : geom.width;
+              const barHeight = !spec && isPinned ? Math.max(geom.height, 2) : geom.height;
+              const barOpacity = !spec && !isPinned && !emphasized && !isPreview
                 ? q?.state === "pending" ? geom.opacity * M.pendingOpacity : q?.state === "running" || q?.state === "unread" ? Math.max(geom.opacity, M.stateOpacity) : geom.opacity
-                : geom.opacity;
+                : isPinned ? 1 : geom.opacity;
               return (
                 <button
                   key={tick.id}
@@ -965,12 +995,13 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
                   aria-label={ariaLabel}
                   data-question-state={q?.state}
                   data-question-follow={q?.follows ? "" : undefined}
+                  data-nav-pinned={isPinned ? "true" : undefined}
                   data-highlight-primary={geom.primary ?? undefined}
                   data-highlight-origin={tick.origin ?? undefined}
                   aria-current={isCurrent ? "true" : undefined}
                   aria-describedby={tick.id === previewTick?.id ? previewId : undefined}
-                  className={cx("relative flex w-full items-center", tick.id === focusTarget && "rounded-control group-focus-visible/nav:outline group-focus-visible/nav:-outline-offset-1 group-focus-visible/nav:outline-accent")}
-                  style={{ height: plan.pitch, paddingLeft: M.tickInset + 3 }}
+                  className={cx("relative flex w-full items-center", !isLeft && "flex-row-reverse", tick.id === focusTarget && "rounded-control group-focus-visible/nav:outline group-focus-visible/nav:-outline-offset-1 group-focus-visible/nav:outline-accent")}
+                  style={isLeft ? { height: plan.pitch, paddingLeft: M.tickInset + 3 } : { height: plan.pitch, paddingRight: M.tickInset + 3 }}
                   onMouseEnter={() => { if (!touch && !drag.current) pick(tick.id); }}
                   onClick={(e) => {
                     if (suppressClick.current && e.detail > 0) { suppressClick.current = false; return; }
@@ -978,28 +1009,33 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
                   }}
                 >
                   {geom.showActiveBar && <span aria-hidden data-nav-active-bar className="nav-hl-active-bar" />}
-                  {spec && (
+                  {spec ? (
                     <span
                       aria-hidden
                       data-nav-shape={spec.shape}
-                      className={cx("nav-hl-shape", geom.primary === "decision" ? "nav-hl-shape-decision" : `nav-hl-shape-${spec.tone}`)}
+                      className={cx("nav-hl-shape", `nav-hl-shape-${spec.tone}`)}
                     >
                       <HighlightShapeGlyph shape={spec.shape} size={5} />
+                    </span>
+                  ) : isPinned && (
+                    <span aria-hidden data-nav-pin-mark className="nav-hl-shape nav-hl-shape-accent">
+                      <Icon name="pin" size={6} stroke={2.2} className="fill-current" />
                     </span>
                   )}
                   <span
                     aria-hidden
                     data-nav-mark={geom.state}
                     data-nav-dashed={geom.dashed ? "true" : undefined}
-                    className={cx("nav-hl-bar", barTone, geom.dashed && "nav-hl-bar-dashed", spec?.pulse && "nav-hl-pulse")}
+                    className={cx("nav-hl-bar", barTone, geom.dashed && "nav-hl-bar-dashed")}
                     style={{
-                      width: geom.width,
-                      height: geom.height,
+                      width: barWidth,
+                      height: barHeight,
                       opacity: barOpacity,
                     }}
                   />
+                  {spec && isPinned && <span aria-hidden data-nav-pin-overlay className="nav-pin-overlay-dot" />}
                   {geom.starOverlay && <span aria-hidden data-nav-star-overlay className="nav-hl-star-dot" />}
-                  {!spec && q?.state === "unread" && <span aria-hidden data-question-dot className="absolute left-0 top-1/2 -translate-y-1/2 rounded-full bg-red" style={{ width: M.dotSize, height: M.dotSize }} />}
+                  {!spec && !isPinned && q?.state === "unread" && <span aria-hidden data-question-dot className={cx("absolute top-1/2 -translate-y-1/2 rounded-full bg-red", isLeft ? "left-0" : "right-0")} style={{ width: M.dotSize, height: M.dotSize }} />}
                 </button>
               );
             })}
@@ -1027,7 +1063,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
         </button>
       )}
 
-      {showControls && slotResult.compressible && filter === "all" && (
+      {highlights && slotResult.compressible && filter === "all" && (
         <button
           type="button"
           data-nav-lod-toggle
@@ -1050,13 +1086,29 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
           data-nav-preview
           data-nav-rail-preview
           className="pointer-events-auto absolute z-20"
-          // Padding connects the card's hit box to the rail without a timer or an unhoverable gap.
-          style={{ left: M.width, width: previewWidth, paddingLeft: M.previewGap }}
+          // The card opens toward the transcript; padding connects its hit box to the rail without a timer or an
+          // unhoverable gap.
+          style={isLeft ? { left: M.width, width: previewWidth, paddingLeft: M.previewGap } : { right: M.width, width: previewWidth, paddingRight: M.previewGap }}
         >
           <div data-nav-preview-surface className="overflow-hidden rounded-nav-preview border border-line bg-surface shadow-nav-preview" style={{ maxHeight: railHeight, padding: M.previewPadding }}>
             {highlights && previewTick.origin && (
               <div data-nav-preview-origin className="nav-hl-origin">
                 <span>{highlightOriginLabel(previewTick.origin) ?? previewTick.origin}</span>
+              </div>
+            )}
+            {previewTick.pin && (
+              <div data-nav-preview-pin className="nav-preview-pin">
+                <span data-nav-preview-pin-badge className="nav-preview-pin-badge">
+                  <Icon name="pin" size={11} className="shrink-0 fill-current" />
+                  <span>
+                    {previewTick.pin.count > 1
+                      ? t("chat-navrail.pinned_anchor_count", { count: previewTick.pin.count })
+                      : t("chat-navrail.pinned_anchor")}
+                  </span>
+                </span>
+                <p data-nav-preview-pin-excerpt className="nav-preview-pin-excerpt">
+                  {previewTick.pin.excerpt}
+                </p>
               </div>
             )}
             {isCommentOnly ? (
@@ -1067,6 +1119,24 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
                     <span>{t("chat-navrail.comment_count", { count: previewComments.length })}</span>
                   </span>
                   {previewMark && <p data-nav-preview-state className="max-w-1/2 shrink-0 truncate text-xs text-ink-3">{previewMark.follows ? t("chat-navrail.follow_state", { state: stateWord(previewMark.state) }) : stateWord(previewMark.state)}</p>}
+                  {previewStar && (
+                    <button
+                      type="button"
+                      data-nav-preview-star
+                      aria-pressed={previewStar.starred}
+                      aria-busy={previewStar.pending || undefined}
+                      aria-label={t(previewStar.starred ? "chat-navrail.unstar_turn" : "chat-navrail.star_turn")}
+                      title={t(previewStar.starred ? "chat-navrail.unstar_turn" : "chat-navrail.star_turn")}
+                      disabled={previewStar.pending || previewStar.disabled}
+                      className="nav-hl-star-btn ml-auto"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        previewStar.toggle();
+                      }}
+                    >
+                      <Icon name="star" size={13} className={previewStar.starred ? "fill-current" : undefined} />
+                    </button>
+                  )}
                 </div>
                 {previewComments.length === 1 ? (
                   <p data-nav-preview-title className="nav-preview-comment-primary">{previewComments[0]}</p>
@@ -1088,10 +1158,28 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
               </>
             ) : (
               <>
-                {(previewTitle || previewMark) && (
-                  <div className="flex items-baseline gap-2">
+                {(previewTitle || previewMark || previewStar) && (
+                  <div className="flex items-center gap-2">
                     {previewTitle && <p data-nav-preview-title className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">{previewTitle}</p>}
                     {previewMark && <p data-nav-preview-state className="max-w-1/2 shrink-0 truncate text-xs text-ink-3">{previewMark.follows ? t("chat-navrail.follow_state", { state: stateWord(previewMark.state) }) : stateWord(previewMark.state)}</p>}
+                    {previewStar && (
+                      <button
+                        type="button"
+                        data-nav-preview-star
+                        aria-pressed={previewStar.starred}
+                        aria-busy={previewStar.pending || undefined}
+                        aria-label={t(previewStar.starred ? "chat-navrail.unstar_turn" : "chat-navrail.star_turn")}
+                        title={t(previewStar.starred ? "chat-navrail.unstar_turn" : "chat-navrail.star_turn")}
+                        disabled={previewStar.pending || previewStar.disabled}
+                        className={cx("nav-hl-star-btn shrink-0", !previewTitle && !previewMark && "ml-auto")}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          previewStar.toggle();
+                        }}
+                      >
+                        <Icon name="star" size={13} className={previewStar.starred ? "fill-current" : undefined} />
+                      </button>
+                    )}
                   </div>
                 )}
                 {hasPreviewComments && (
@@ -1121,7 +1209,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
                 )}
               </>
             )}
-            {highlights && <HighlightMarkPills marks={previewTick.marks} changedFiles={previewTick.changedFiles} max={3} />}
+            {highlights && <HighlightMarkPills marks={previewTick.marks} max={3} />}
             {previewTick.answerExcerpt && <p data-nav-preview-excerpt className={cx("line-clamp-3 break-words text-sm leading-relaxed text-ink-2", Boolean(previewTitle || hasPreviewComments || previewMark || (highlights && previewTick.marks?.length)) && "mt-2")}>{previewTick.answerExcerpt}</p>}
             {previewRead?.loading && <p data-nav-preview-loading role="status" className="mt-2 text-sm text-ink-3">{t("chat-navrail.loading_preview")}</p>}
           </div>
@@ -1136,7 +1224,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
           data-nav-rail-preview
           data-nav-bucket-preview
           className="pointer-events-auto absolute z-20"
-          style={{ left: M.width, width: previewWidth, paddingLeft: M.previewGap }}
+          style={isLeft ? { left: M.width, width: previewWidth, paddingLeft: M.previewGap } : { right: M.width, width: previewWidth, paddingRight: M.previewGap }}
         >
           <div data-nav-preview-surface className="overflow-hidden rounded-nav-preview border border-line bg-surface shadow-nav-preview" style={{ maxHeight: railHeight, padding: M.previewPadding }}>
             <p data-nav-preview-title className="text-sm font-semibold text-ink">

@@ -8,6 +8,8 @@ import (
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionhistory"
+	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
 
 type traexHistoryRevisionCache struct {
@@ -99,15 +101,19 @@ func (n *Node) traexRefreshHistory(id string) {
 
 // Keep a conversation readable and listed after its terminal exits, as for rollout-backed agents.
 func (n *Node) traexSessions(seen map[string]bool) []proto.Session {
+	return n.traexSessionsIn(seen, nil)
+}
+
+func (n *Node) traexSessionsIn(seen map[string]bool, pass *codexListPass) []proto.Session {
 	var out []proto.Session
 	for id, t := range n.traexThreads() {
 		if seen[id] || !traexConversation(t) {
 			continue
 		}
-		s := proto.Session{SessionID: id, Agent: traexAgent, Title: t.Title, Cwd: t.Cwd, Model: t.Model,
+		s := proto.Session{SessionID: id, Agent: traexAgent, Title: t.Title, Cwd: t.Cwd, Model: t.Model, Effort: t.Effort,
 			Status: proto.StatusOffline, UpdatedAt: t.updated(), CodexRoute: codexRouteTerminal}
-		if p := n.traexPath(id); p != "" {
-			if st, err := os.Stat(p); err == nil {
+		if p := n.traexPathIn(id, pass); p != "" {
+			if st, err := pass.stat(p); err == nil {
 				m := n.meta(p, st)
 				s.LastText, s.Rev = snippet(m.lastText), st.Size()
 				if !m.activity.IsZero() && (s.UpdatedAt.IsZero() || m.activity.After(s.UpdatedAt)) {
@@ -116,10 +122,87 @@ func (n *Node) traexSessions(seen map[string]bool) []proto.Session {
 				m.turnErr.set(&s)
 			}
 		}
-		n.decorate(&s)
+		n.decorateIn(&s, pass)
 		out = append(out, s)
 	}
 	// The final list's stable time sort must not inherit random map order for ties.
 	sort.Slice(out, func(i, j int) bool { return out[i].SessionID < out[j].SessionID })
 	return out
+}
+
+// traexHistory lists every TRAE CLI conversation thread updated in the window, whatever its age or count: the
+// uncapped sessions.history counterpart of traexSessions (the live list reads the paginated state-DB snapshot). The
+// paginated thread read has no age or row limit; the history scan additionally asks for archived threads so archived
+// TRAE conversations stay reachable. A database read that fails (no sqlite CLI, older schema) falls back to the
+// cached unarchived snapshot the live list uses.
+func (n *Node) traexHistory(q historywire.Query, ownedOnly bool) []sessionhistory.Item[historywire.Row] {
+	home := n.traexHome()
+	threads := n.traexHistoryThreads(home)
+	archived := n.traexArchivedSet(home)
+	keep := n.keptSessions()
+	var out []sessionhistory.Item[historywire.Row]
+	for id, t := range threads {
+		if !traexConversation(t) {
+			continue // subagent histories never become independent terminal conversations
+		}
+		updated := t.updated()
+		var lastText string
+		var rev int64
+		if p := n.traexPath(id); p != "" {
+			if st, err := os.Stat(p); err == nil {
+				m := n.meta(p, st)
+				lastText = snippet(m.lastText)
+				rev = st.Size()
+				if !m.activity.IsZero() && (updated.IsZero() || m.activity.After(updated)) {
+					updated = m.activity.UTC()
+				}
+			}
+		}
+		if updated.IsZero() || !q.In(updated) {
+			continue
+		}
+		if ownedOnly && !n.state.ownsLaunch(id) {
+			continue
+		}
+		if !n.sessionScopeAllows(t.Cwd) || n.restBlocked(id, t.Cwd, keep) {
+			continue
+		}
+		s := proto.Session{
+			SessionID: id, Agent: traexAgent, Title: t.Title, Cwd: t.Cwd, Model: t.Model, Effort: t.Effort,
+			Status: proto.StatusOffline, UpdatedAt: updated, Rev: rev, LastText: lastText,
+			CodexRoute: codexRouteTerminal, Archived: archived[id],
+			SourceKind: "traex_history", SourceThreadID: id,
+			Capabilities: &proto.SessionCapabilities{Read: true},
+		}
+		n.decorate(&s)
+		var r historywire.Row
+		r.Session = s
+		r.Source = historySourceTraex
+		r.ActiveAt = updated
+		out = append(out, n.historyItem(r))
+	}
+	return sessionhistory.Sorted(out)
+}
+
+// traexHistoryThreads returns the paginated TRAE threads including archived ones for the history scan.
+func (n *Node) traexHistoryThreads(home string) map[string]codexAppThread {
+	if db := codexAppDBPath(home); db != "" {
+		if rows, err := readCodexThreads(context.Background(), db, "history_mode = 'paginated'"); err == nil {
+			for id, row := range rows {
+				row.Paginated = true
+				rows[id] = row
+			}
+			return rows
+		}
+	}
+	return n.traexThreads()
+}
+
+// traexArchivedSet reports the archived thread ids in the TRAE state database; nil when the database cannot be read.
+func (n *Node) traexArchivedSet(home string) map[string]bool {
+	db := codexAppDBPath(home)
+	if db == "" {
+		return nil
+	}
+	return readCodexArchivedIDs(context.Background(), db)
 }

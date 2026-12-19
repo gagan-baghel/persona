@@ -9,7 +9,8 @@ import org.junit.Test
 class VoiceProtocolTest {
     @Test fun parsesTheExtensionsFrames() {
         assertEquals(VoiceEvent.Ready(16000, 24000), VoiceEvent.parse("""{"type":"ready","input_rate":16000,"output_rate":24000,"voice":null}"""))
-        assertEquals(VoiceEvent.Clear, VoiceEvent.parse("""{"type":"clear"}"""))
+        assertEquals(VoiceEvent.Clear(), VoiceEvent.parse("""{"type":"clear"}"""))
+        assertEquals(VoiceEvent.Clear(gen = 4L), VoiceEvent.parse("""{"type":"clear","gen":4}"""))
         assertEquals(VoiceEvent.Transcript("u1", true, "你好", false), VoiceEvent.parse("""{"type":"transcript","id":"u1","role":"user","text":"你好","final":false}"""))
         assertEquals(VoiceEvent.Tool("t1", "查知识库", false), VoiceEvent.parse("""{"type":"tool","id":"t1","label":"查知识库","done":false}"""))
         assertEquals(VoiceEvent.Tool("t1", null, true), VoiceEvent.parse("""{"type":"tool","id":"t1","done":true}"""))
@@ -89,5 +90,57 @@ class VoiceProtocolTest {
     @Test fun theModelConfigurationIsTheExtensionsPurpose() {
         // The host opens Settings › Model configuration at this purpose (docs/assistant/model-config.md: extensions are plugin.<id>).
         assertEquals("plugin.voice", voicePurposeId("voice"))
+    }
+
+    @Test fun protocol2StartReadyAvatarAndReplyFrames() {
+        val p2Start = startFrame(
+            voice = "calm",
+            model = "live-1",
+            protocol = 2,
+            target = VoiceTarget("hub", "main-1"),
+            avatar = VoiceAvatarOffer(),
+        )
+        assertEquals(
+            """{"type":"start","protocol":2,"target":{"machine_id":"hub","session_id":"main-1"},"avatar":{"video":["h264"],"audio":["opus"]},"model":"live-1","voice":"calm"}""",
+            p2Start,
+        )
+        assertEquals("""{"type":"avatar_view","on":true}""", avatarViewFrame(true))
+        assertEquals("""{"type":"avatar_view","on":false}""", avatarViewFrame(false))
+
+        val ready = VoiceEvent.parse(
+            """{"type":"ready","protocol":2,"features":["target","avatar","reply"],"input_rate":16000,"output_rate":24000,""" +
+                """"avatar":{"state":"starting","token":"0123456789abcdef0123456789abcdef","poster":"abcdef0123456789","video":{"width":448,"height":768}}}""",
+        ) as VoiceEvent.Ready
+        assertEquals(2, ready.protocol)
+        assertEquals(setOf("target", "avatar", "reply"), ready.features)
+        assertEquals(
+            VoiceAvatarReady(
+                state = VoiceAvatarState.Starting,
+                token = "0123456789abcdef0123456789abcdef",
+                poster = "abcdef0123456789",
+                video = VoiceAvatarVideoSize(448, 768),
+            ),
+            ready.avatar,
+        )
+
+        val live = VoiceEvent.parse(
+            """{"type":"avatar","state":"live","poster":"1111222233334444","video":{"width":512,"height":512}}""",
+        ) as VoiceEvent.Avatar
+        assertEquals(VoiceAvatarState.Live, live.status.state)
+        assertEquals("1111222233334444", live.status.poster)
+        assertEquals(VoiceAvatarVideoSize(512, 512), live.status.video)
+
+        val off = VoiceEvent.parse("""{"type":"avatar","state":"off","reason":"lost"}""") as VoiceEvent.Avatar
+        assertEquals(VoiceAvatarState.Off, off.status.state)
+        assertEquals("lost", off.status.reason)
+        assertNull(off.status.poster)
+
+        assertEquals(VoiceEvent.Reply(started = true), VoiceEvent.parse("""{"type":"reply","state":"start"}"""))
+        assertEquals(VoiceEvent.Reply(started = false), VoiceEvent.parse("""{"type":"reply","state":"end"}"""))
+
+        // Late user caption with `before` places itself before the named assistant line.
+        var lines = listOf(Line("a1", false, "Sure", false))
+        lines = lines.with(VoiceEvent.Transcript("u1", true, "First option", true, before = "a1"))
+        assertEquals(listOf("u1", "a1"), lines.map { it.id })
     }
 }

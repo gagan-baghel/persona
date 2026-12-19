@@ -14,10 +14,10 @@
   "closeout_yes": "自述：是",
   "closeout_no": "自述：否",
   "closeout_not_said": "未提及",
-  "closeout_confirmed": "hub 已核实",
-  "closeout_unchecked": "hub 未核实",
-  "closeout_found_merged_yes": "hub 核实已合并",
-  "closeout_found_merged_no": "hub 核实未合并",
-  "closeout_found_deployed_yes": "hub 核实已部署",
-  "closeout_found_deployed_no": "hub 核实未部署"
+  "closeout_confirmed": "Persona 服务器已核实",
+  "closeout_unchecked": "Persona 服务器未核实",
+  "closeout_found_merged_yes": "Persona 服务器核实已合并",
+  "closeout_found_merged_no": "Persona 服务器核实未合并",
+  "closeout_found_deployed_yes": "Persona 服务器核实已部署",
+  "closeout_found_deployed_no": "Persona 服务器核实未部署"
 }

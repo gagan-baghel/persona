@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -13,6 +15,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/assistant/channelroute"
+	"github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/db"
@@ -24,7 +28,7 @@ func TestPluginChannelRecoversCommittedAdmission(t *testing.T) {
 	firstStore := openChannelDB(t, dsn)
 	before, _, _ := admissionChannelService(t, true, firstStore)
 	accepted, err := before.admitChannelMessage(t.Context(), "examplechat", channel.Message{
-		ID: "queued", Thread: "topic", Text: "Recover this message.",
+		ID: "queued", Thread: "topic", Text: "Recover this message.", DefaultTags: []string{"recovered"}, MachineID: "worker",
 	}, "")
 	if err != nil || accepted == nil {
 		t.Fatalf("admission failed: %v", err)
@@ -33,11 +37,76 @@ func TestPluginChannelRecoversCommittedAdmission(t *testing.T) {
 
 	store := openChannelDB(t, dsn)
 	after, f, node := admissionChannelService(t, true, store)
+	f.setSessions("worker")
 	close(node.release)
 	after.channelsReconnected(t.Context())
 	waitAdmissionDrained(t, after)
-	if row := channelReceipt(t, store, accepted.seq); row.State != assistantwire.ChannelDelivered || f.sent() != 1 || boundThread(after, "topic") == "" {
+	if row := channelReceipt(t, store, accepted.seq); row.State != assistantwire.ChannelDelivered || f.sent() != 1 ||
+		boundThread(after, "topic") == "" || len(f.sessions["worker"]) != 1 {
 		t.Fatalf("recovered receipt state %q, sent %d", row.State, f.sent())
+	}
+	requireChannelTags(t, after, boundThread(after, "topic"), "recovered")
+}
+
+func TestPluginChannelReplyRecoversLatestAnchorPostgres(t *testing.T) {
+	dsn := newMigratedDatabase(t, db.ManagerSet)
+	store := openChannelDB(t, dsn)
+	before, _, node := admissionChannelService(t, true, store)
+	close(node.release)
+	first := channel.Message{ID: "first", ChatID: "group", TopicID: "first", Thread: "topic", Text: "Start."}
+	receiveDBAdmission(t, before, first)
+	waitAdmissionDrained(t, before)
+	session := boundThread(before, first.Thread)
+	latest := channel.Message{ID: "second", ChatID: first.ChatID, TopicID: first.ID, Thread: first.Thread, Text: "Continue."}
+	receiveDBAdmission(t, before, latest)
+	waitAdmissionDrained(t, before)
+	for _, group := range []string{"group-a", "group-b"} {
+		receiveDBAdmission(t, before, channel.Message{ID: "request-" + group, ChatID: group, ChatKind: channel.ChatKindGroup, Text: "Start."})
+	}
+	waitAdmissionDrained(t, before)
+	store.Close()
+
+	store = openChannelDB(t, dsn)
+	after, hub, _ := admissionChannelService(t, true, store)
+	registerAssistantSession(hub, session)
+	after.channelsReconnected(t.Context())
+	var state channelsState
+	if _, err := store.Setting(t.Context(), channelsStateKey, &state); err != nil {
+		t.Fatal(err)
+	}
+	anchor, found := state.ChannelAnchor.Lookup("server", session)
+	if !found || anchor.Contribution != "examplechat" || anchor.ReplyTo != latest.ID || string(anchor.TopicID) != first.ID || string(anchor.ChatID) != first.ChatID {
+		t.Fatalf("recovered channel anchor: %+v", anchor)
+	}
+	sent := map[string]channel.SendParams{}
+	hub.answerApp(AppChannels, ChannelsSend, func(raw json.RawMessage) (any, error) {
+		var reply channel.SendParams
+		if err := json.Unmarshal(raw, &reply); err != nil {
+			return nil, err
+		}
+		sent[reply.Text] = reply
+		return struct{}{}, nil
+	})
+	result := after.mcpCall(t.Context(), "server", session, channelroute.ReplyTool, json.RawMessage(`{"text":"Result after restart"}`), true)
+	if reply := sent["Result after restart"]; result.IsError || reply.ReplyTo != latest.ID || reply.Ref == "" {
+		t.Fatalf("reply after restart: %+v, send: %+v", result, sent)
+	}
+	if result := after.mcpCall(t.Context(), "server", "m1", channelroute.ReplyTool, json.RawMessage(`{"text":"Ambiguous"}`), true); !result.IsError || len(sent) != 1 {
+		t.Fatalf("unscoped reply escaped after restart: %+v, send: %+v", result, sent)
+	}
+	var calls sync.WaitGroup
+	for _, message := range []string{"request-group-a", "request-group-b"} {
+		calls.Go(func() {
+			args, _ := json.Marshal(map[string]string{"text": message, "anchor": channelroute.AnchorID("examplechat", message), "ref": "final"})
+			if result := after.mcpCall(t.Context(), "server", "m1", channelroute.ReplyTool, args, true); result.IsError {
+				t.Errorf("reply for %s after restart: %+v", message, result)
+			}
+		})
+	}
+	calls.Wait()
+	firstGroup, secondGroup := sent["request-group-a"], sent["request-group-b"]
+	if firstGroup.ReplyTo != "request-group-a" || secondGroup.ReplyTo != "request-group-b" || firstGroup.Ref == secondGroup.Ref {
+		t.Fatalf("cross-chat replies after restart: %+v", sent)
 	}
 }
 
@@ -75,7 +144,6 @@ func TestPluginChannelCrashReplaysTopicInOrder(t *testing.T) {
 
 	after, f, node := admissionChannelService(t, true, store)
 	close(node.release)
-	setIntegrationsV2(t, after, true)
 	var notes []string
 	var notesMu sync.Mutex
 	f.answerApp(AppChannels, ChannelsSend, func(raw json.RawMessage) (any, error) {
@@ -162,10 +230,8 @@ func TestPluginChannelAdmissionCrashHelper(t *testing.T) {
 		return
 	}
 	s, _, node := admissionChannelService(t, true, openChannelDB(t, dsn))
-	setIntegrationsV2(t, s, false)
 	receiveDBAdmission(t, s, channel.Message{ID: "first", Thread: testLegacyThreadKey, Text: "First request."})
 	waitChannelTestSignal(t, node.entered)
-	setIntegrationsV2(t, s, true)
 	m := testDualThreadMessage()
 	m.ID, m.Text = "bridge", "Bridge request."
 	receiveDBAdmission(t, s, m)
@@ -221,12 +287,12 @@ func TestPluginChannelReplaysDeliveryCheckpoint(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			dsn := newMigratedDatabase(t, db.ManagerSet)
 			store := openChannelDB(t, dsn)
-			blocked := &blockedChannelSettlement{Store: store, channelAdmissionStore: store, reached: make(chan int64, 1)}
+			blocked := &blockedChannelSettlement{channelAdmissionStore: store, reached: make(chan int64, 1)}
 			f, node := newThreadAdmissionHub(true)
 			close(node.release)
 			hub := &channelReceiptTestHub{threadAdmissionHub: node, results: make(map[string]json.RawMessage)}
 			service := func(st Store) *Service {
-				return withSettings(t, f, New(Options{Hub: hub, Store: func() Store { return st }, Logf: testLogf(t)}))
+				return withSettings(t, f, New(Options{Hub: &hubOver{Hub: f, deviceCall: hub.deviceCall}, Store: func() Store { return st }, Logf: testLogf(t)}))
 			}
 			registerAssistantSession(f, "prior")
 			if err := store.PutSetting(t.Context(), channelsKey, map[string]channelPrefs{
@@ -269,6 +335,12 @@ func TestPluginChannelReplaysDeliveryCheckpoint(t *testing.T) {
 			if runs := after.channelRuns("examplechat"); len(runs) != 1 || runs[0].SessionID != want || runs[0].ReplyTo != m.ID {
 				t.Fatalf("recovered run: %+v", runs)
 			}
+			after.chans.mu.Lock()
+			anchor, found := after.chans.st.ChannelAnchor.Lookup("server", want)
+			after.chans.mu.Unlock()
+			if !found || anchor.ReplyTo != m.ID || anchor.TopicID != "" {
+				t.Fatalf("recovered checkpoint anchor: %+v", anchor)
+			}
 			receiveDBAdmission(t, after, m)
 			waitAdmissionDrained(t, after)
 			f.mu.Lock()
@@ -285,14 +357,13 @@ func TestPluginChannelReplaysDeliveryCheckpoint(t *testing.T) {
 }
 
 type blockedChannelSettlement struct {
-	Store
 	channelAdmissionStore
 	reached chan int64
 }
 
-func (s *blockedChannelSettlement) UpdateChannelAdmission(ctx context.Context, row db.ChannelAdmission, settings map[string]any) (bool, error) {
+func (s *blockedChannelSettlement) UpdateChannelAdmission(ctx context.Context, row db.ChannelAdmission, settings map[string]any, expected map[string]int64) (bool, error) {
 	if row.State != assistantwire.ChannelDelivered {
-		return s.channelAdmissionStore.UpdateChannelAdmission(ctx, row, settings)
+		return s.channelAdmissionStore.UpdateChannelAdmission(ctx, row, settings, expected)
 	}
 	s.reached <- row.Seq
 	<-ctx.Done()
@@ -302,13 +373,13 @@ func (s *blockedChannelSettlement) UpdateChannelAdmission(ctx context.Context, r
 // The node/hub survive an assistant restart and return the authoritative
 // response only when the same execution identity is reused.
 type channelReceiptTestHub struct {
-	*threadAdmissionHub
-	mu      sync.Mutex
-	results map[string]json.RawMessage
-	replays int
+	threadAdmissionHub *threadAdmissionHub
+	mu                 sync.Mutex
+	results            map[string]json.RawMessage
+	replays            int
 }
 
-func (h *channelReceiptTestHub) DeviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+func (h *channelReceiptTestHub) deviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
 	var key string
 	switch call.Method {
 	case assistantwire.DeviceChannelStart:
@@ -325,7 +396,7 @@ func (h *channelReceiptTestHub) DeviceCall(ctx context.Context, call DeviceCall)
 		key = p.ID
 	}
 	if key == "" {
-		return h.threadAdmissionHub.DeviceCall(ctx, call)
+		return h.threadAdmissionHub.deviceCall(ctx, call)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -334,41 +405,11 @@ func (h *channelReceiptTestHub) DeviceCall(ctx context.Context, call DeviceCall)
 		h.replays++
 		return raw, nil
 	}
-	raw, err := h.threadAdmissionHub.DeviceCall(ctx, call)
+	raw, err := h.threadAdmissionHub.deviceCall(ctx, call)
 	if err == nil {
 		h.results[key] = raw
 	}
 	return raw, err
-}
-
-func openChannelDB(t *testing.T, dsn string) *db.DB {
-	t.Helper()
-	store, err := db.Open(t.Context(), dsn, db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(store.Close)
-	return store
-}
-
-func receiveDBAdmission(t *testing.T, service *Service, m channel.Message) {
-	t.Helper()
-	raw, err := json.Marshal(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := service.ChannelReceive(t.Context(), ChannelReceive{Channel: "examplechat", Message: raw, Action: "original-owner-action"}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func channelReceipt(t *testing.T, store channelAdmissionStore, seq int64) db.ChannelAdmission {
-	t.Helper()
-	row, err := store.ChannelAdmission(t.Context(), seq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return row
 }
 
 func waitChannelTestSignal(t *testing.T, signal <-chan struct{}) {
@@ -377,5 +418,146 @@ func waitChannelTestSignal(t *testing.T, signal <-chan struct{}) {
 	case <-signal:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the channel worker did not reach its checkpoint")
+	}
+}
+
+// Keep only the adapter for private delivery and cache state in the manager test binary.
+func channelManagerForGroups(t *testing.T, gate *grouptest.AdmissionGate, aliases bool) grouptest.ChannelManager {
+	t.Helper()
+	s, f, node := admissionChannelService(t, true, gate)
+	if aliases {
+		s.devs = grouptest.Inventory("server", "m1").Fleet("server", "old-server")
+	}
+	t.Cleanup(func() { _ = s.forgetChannelTurns("examplechat") })
+	admit := func(id, thread string, tags ...string) grouptest.PendingTurn {
+		t.Helper()
+		a, err := s.admitChannelMessage(t.Context(), "examplechat", channel.Message{ID: id, Thread: thread, Text: "Request " + id, DefaultTags: tags}, "")
+		if err != nil || a == nil {
+			t.Fatalf("admit %q: %v", id, err)
+		}
+		d := &channelDelivery{store: a.store, sequence: a.seq, key: a.reservation.key}
+		return grouptest.PendingTurn{Sequence: a.seq, Settle: func() error { return s.deliverChannelAdmission(t.Context(), d) }, Dispatch: func() {
+			d.row = channelReceipt(t, gate, d.sequence)
+			run, err := s.executeChannelAdmission(t.Context(), s.storedThreadBindingForTest("examplechat", thread), d)
+			if err != nil || run == nil || run.MachineID != "server" || run.SessionID != "s1" || node.starts.Load() != 1 {
+				t.Fatalf("first turn did not reach the node once: run=%+v err=%v starts=%d", run, err, node.starts.Load())
+			}
+			d.result = &channelDeliveryResult{state: assistantwire.ChannelDelivered, run: run}
+		}}
+	}
+	return grouptest.ChannelManager{
+		Handler: s, Admit: admit, Release: node.release, Entered: node.entered, Starts: &node.starts, Cached: s.tags.Cached, Changed: errChannelAdmissionChanged,
+		Configure: func(groups []assistantwire.ConversationGroup) {
+			setSettings(t, s, func(p *Settings) {
+				p.ConversationGroups = slices.Clone(groups)
+				p.ConversationTagFilters = []string{"old"}
+			})
+		},
+		ProfileLocked: func() bool {
+			if !s.prefs.change.TryLock() {
+				return true
+			}
+			s.prefs.change.Unlock()
+			return false
+		},
+		RetryCause: func(err error) error {
+			var retry channelDeliveryRetry
+			if errors.As(err, &retry) {
+				return retry.error
+			}
+			return nil
+		},
+		Deletion: func(machine, id string) any {
+			return deletedConversation{Machine: machine, ID: id, At: time.Now().UTC()}
+		},
+		CheckCheckpoint: func(before, after, payload string) {
+			var oldCP, newCP channelDeliveryCheckpoint
+			var p channelAdmissionPayload
+			if json.Unmarshal([]byte(before), &oldCP) != nil || json.Unmarshal([]byte(after), &newCP) != nil || json.Unmarshal([]byte(payload), &p) != nil || oldCP.Turn == nil || newCP.Turn == nil || oldCP.Turn.Start == nil || newCP.Turn.Start == nil {
+				t.Fatal("missing or unreadable first-turn checkpoint")
+			}
+			if !slices.Equal(p.Message.DefaultTags, []string{"new", "ordinary", "other"}) || !slices.Equal(newCP.Turn.Start.DefaultTags, p.Message.DefaultTags) || oldCP.Turn.Start.ID != newCP.Turn.Start.ID || oldCP.Turn.Start.ID == "" {
+				t.Fatal("rename did not fence both old-format inputs and preserve execution identity")
+			}
+		},
+		SeedThread: func() {
+			registerAssistantSession(f, "s1")
+			if !s.seedThreadBinding("examplechat", "topic", "server", "s1") {
+				t.Fatal("could not seed the bound conversation")
+			}
+			if err := admit("older", "topic").Settle(); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, func() bool { _, live := s.channelRunByID("examplechat_older"); return live != nil })
+		},
+		CheckRuns: func(fold bool, checkOwner func(*channel.Run)) {
+			if runs := s.channelRuns("examplechat"); len(runs) != 1 {
+				t.Fatalf("retry left %d reply owners in memory, want one", len(runs))
+			} else {
+				checkOwner(&runs[0])
+			}
+			if got := boundThread(s, "topic"); got != "s1" {
+				t.Errorf("in-memory binding = %q, want s1", got)
+			}
+			if fold {
+				waitUntil(t, func() bool {
+					s.chans.mu.Lock()
+					defer s.chans.mu.Unlock()
+					return s.chans.live["examplechat_older"] == nil
+				})
+			}
+			waitUntil(t, func() bool {
+				_, live := s.channelRunByID("examplechat_lost")
+				return live != nil
+			})
+
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			var ids []string
+			for _, call := range f.sentOnce {
+				id, _ := call["client_msg_id"].(string)
+				ids = append(ids, id)
+			}
+			if fold && (node.starts.Load() != 0 || !slices.Equal(ids, []string{"examplechat-older", "examplechat-lost"})) || !fold && (node.starts.Load() != 1 || len(ids) != 0) {
+				t.Fatalf("duplicate or missing node dispatch: starts=%d continuation IDs=%v", node.starts.Load(), ids)
+			}
+		},
+	}
+}
+func TestChannelDefaultsPostgresRename(t *testing.T) {
+	grouptest.CheckDefaultsRename(t, channelManagerForGroups)
+}
+func TestChannelSettlementPostgresLostCommitAndRead(t *testing.T) {
+	grouptest.CheckLostSettlement(t, channelManagerForGroups)
+}
+func TestChannelDefaultsPostgresDeletionWins(t *testing.T) {
+	grouptest.CheckDeletionWins(t, channelManagerForGroups)
+}
+
+func TestChannelSettlementPostgresFirstInsertRolledBack(t *testing.T) {
+	store := openChannelDB(t, newMigratedDatabase(t, db.ManagerSet))
+	s, _, _ := admissionChannelService(t, true, store)
+	c := &s.chans
+	c.mu.Lock()
+	// A lost COMMIT on the very first insert can leave no row. Missing state
+	// after an existing revision, on the other hand, cannot prove rollback.
+	c.settlement = &channelSettlementFence{before: 1}
+	c.stLoaded = false
+	blocked := !s.recoverChannelSettlementLocked(t.Context()) && c.settlement != nil && !c.stLoaded
+	c.settlement = &channelSettlementFence{before: 0}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	onError := !s.recoverChannelSettlementLocked(cancelled) && c.settlement != nil && !c.stLoaded
+	s.loadChannelStateLocked(t.Context())
+	recovered := c.stLoaded && c.settlement == nil && len(c.st.Runs) == 0 && len(c.st.ChannelAnchor) == 0
+	c.mu.Unlock()
+	if !blocked || !onError || !recovered {
+		t.Fatalf("missing prior row blocked=%t, failed read blocked=%t, first rollback recovered=%t", blocked, onError, recovered)
+	}
+	next, err := s.admitChannelMessage(t.Context(), "examplechat", channel.Message{
+		ID: "after-rollback", Thread: "topic", Text: "Next message", MachineID: "worker",
+	}, "")
+	if err != nil || next == nil {
+		t.Fatalf("next admission after rollback: %v", err)
 	}
 }

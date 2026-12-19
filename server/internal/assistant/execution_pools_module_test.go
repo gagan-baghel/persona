@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -23,11 +25,6 @@ func needsPoolsModule(t testing.TB) {
 	}
 }
 
-// withOptIn is the switched-off list ReadModuleSwitch returns for disabled on a switch that enables nothing.
-func withOptIn(disabled ...string) []string {
-	return append(slices.Clone(disabled), modapi.OptInModules()...)
-}
-
 // The execution pools module is opt-in: a new hub runs without it, the enabled list turns it on, and a disabled
 // list never turns an opt-in module on (#18707).
 func TestExecutionPoolsModuleIsOptIn(t *testing.T) {
@@ -40,10 +37,10 @@ func TestExecutionPoolsModuleIsOptIn(t *testing.T) {
 	if got := ReadModuleSwitch(ctx, nil, t.Logf); !slices.Equal(got, want) {
 		t.Fatalf("no store switched off %v, want %v", got, want)
 	}
-	if err := st.PutSetting(ctx, modulesKey, ModuleSwitch{Disabled: []string{"briefing"}, Enabled: []string{execpoolhost.ModuleID}}); err != nil {
+	if err := st.PutSetting(ctx, modulesKey, ModuleSwitch{Disabled: []string{"glasses"}, Enabled: []string{execpoolhost.ModuleID}}); err != nil {
 		t.Fatal(err)
 	}
-	want = slices.DeleteFunc(withOptIn("briefing"), func(id string) bool { return id == execpoolhost.ModuleID })
+	want = slices.DeleteFunc(withOptIn("glasses"), func(id string) bool { return id == execpoolhost.ModuleID })
 	if got := ReadModuleSwitch(ctx, st, t.Logf); !slices.Equal(got, want) {
 		t.Fatalf("enabled pools switched off %v, want %v", got, want)
 	}
@@ -72,8 +69,8 @@ func TestSavedPoolsKeepExecutionPoolsOn(t *testing.T) {
 	ctx := context.Background()
 	st := &memStore{}
 	otherOptIn := slices.DeleteFunc(withOptIn(), func(id string) bool { return id == execpoolhost.ModuleID })
-	want := append([]string{"briefing"}, otherOptIn...)
-	if err := st.PutSetting(ctx, modulesKey, ModuleSwitch{Disabled: []string{"briefing"}}); err != nil {
+	want := append([]string{"glasses"}, otherOptIn...)
+	if err := st.PutSetting(ctx, modulesKey, ModuleSwitch{Disabled: []string{"glasses"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.PutSetting(ctx, execpoolhost.PoolsSettingKey, []map[string]any{{"id": "dev"}}); err != nil {
@@ -86,7 +83,7 @@ func TestSavedPoolsKeepExecutionPoolsOn(t *testing.T) {
 	if _, err := st.Setting(ctx, modulesKey, &sw); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(sw.Enabled, []string{execpoolhost.ModuleID}) || !slices.Equal(sw.Disabled, []string{"briefing"}) {
+	if !slices.Equal(sw.Enabled, []string{execpoolhost.ModuleID}) || !slices.Equal(sw.Disabled, []string{"glasses"}) {
 		t.Fatalf("stored switch = %+v", sw)
 	}
 	if err := st.PutSetting(ctx, execpoolhost.PoolsSettingKey, []map[string]any{}); err != nil {
@@ -98,7 +95,7 @@ func TestSavedPoolsKeepExecutionPoolsOn(t *testing.T) {
 
 	// A pools row that cannot be read may hold pools: the module stays on for this start, and nothing is written.
 	unread := &memStore{}
-	unread.failKey(execpoolhost.PoolsSettingKey, errors.New("database hiccup"))
+	unread.FailKey(execpoolhost.PoolsSettingKey, errors.New("database hiccup"))
 	if got := ReadModuleSwitch(ctx, unread, t.Logf); !slices.Equal(got, otherOptIn) {
 		t.Fatalf("unreadable pools row switched off %v, want %v", got, otherOptIn)
 	}
@@ -175,7 +172,7 @@ func TestExecutionPoolsOffWithoutTheModule(t *testing.T) {
 	}); err != nil || res == nil {
 		t.Errorf("bus release while off = (%v, %v)", res, err)
 	}
-	if lim := s.withPoolLimit(ctx, admissionLimits{directionCap: 4}, "dev", "claude"); lim.grouped {
+	if lim := s.withPoolLimit(ctx, admissionLimits{DirectionCap: 4}, "dev", "claude"); len(lim.Groups) != 0 {
 		t.Errorf("withPoolLimit grouped while off: %+v", lim)
 	}
 	caps := []string{assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks, assistantwire.CapabilityExecutionPoolReserve}

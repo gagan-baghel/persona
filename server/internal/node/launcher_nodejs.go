@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	machineprobe "github.com/nwverse/persona/server/internal/machineops/probe"
 )
 
 func nvmVersionsDirs(home string) []string {
@@ -65,7 +67,7 @@ func fnmNodePaths(home string) []string {
 		slices.SortFunc(paths, func(a, b string) int {
 			va, _, _ := strings.Cut(strings.TrimPrefix(a, prefix), string(filepath.Separator))
 			vb, _, _ := strings.Cut(strings.TrimPrefix(b, prefix), string(filepath.Separator))
-			return compareVersionNames(vb, va)
+			return machineprobe.CompareVersionNames(vb, va)
 		})
 		for _, p := range paths {
 			if !seen[p] {

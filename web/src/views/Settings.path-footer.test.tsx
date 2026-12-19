@@ -2,7 +2,7 @@
 // PATH wrappers and external runtime launchers keep their existing Model providers Group, rows and launch checks (#10141).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.hoisted(() => {
   window.matchMedia = ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
@@ -37,7 +37,11 @@ vi.mock("../lib/api", async (original) => ({
 import { t } from "../i18n";
 import { resetManagerChoice } from "../lib/manager-choice";
 import { resetRoster } from "../lib/managers";
-import { Settings } from "./Settings";
+import { loadPages } from "../lib/lazy-page";
+import { SettingsV2Shell as Settings } from "./settings-v2/SettingsV2Shell";
+
+// Each Settings category is a chunk of its own (settings-v2/category-pages.ts): load them first so a render draws the page.
+beforeAll(() => loadPages());
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement;

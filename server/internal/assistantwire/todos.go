@@ -9,12 +9,24 @@ import (
 
 // ---- the todos (the assistant's, docs/assistant/todos.md) ----
 
+const (
+	RouteTodoReconcileConfirm  = "POST /api/v1/todos/{id}/reconcile/confirm"
+	RouteTodoReconcileDismiss  = "POST /api/v1/todos/{id}/reconcile/dismiss"
+	RouteTodoConditionRead     = "GET /api/v1/todos/{id}/condition"
+	RouteTodoConditionWrite    = "PUT /api/v1/todos/{id}/condition"
+	RouteTodoConditionEvaluate = "POST /api/v1/todos/{id}/condition/evaluate"
+
+	TodoFieldsNotes       = "notes"
+	CodeInvalidTodoFields = "invalid_todo_fields"
+)
+
 // todoRoutes are the to-dos' relayed routes listed since the central Routes literal (bus.go) closed; the hub relays
 // them like Routes.
 var todoRoutes = []string{
 	"GET /api/v1/todos/revision",                           // the pushed read's cheap validator (todo_revision.go, #13804)
 	"POST /api/v1/todos/reorganize",                        // batch reorganization without interrupting running Agents (todo_reorganize.go, #14704)
 	"POST /api/v1/todos/decisions/batch",                   // batch decision submission for Decision Queue (todo_decisions_batch.go, #15698)
+	"POST /api/v1/todos/accept-verifications",              // Accept all in the main conversation's To verify tray (todo_accept_verifications.go, #21863)
 	"GET /api/v1/todos/decisions/groups",                   // same-cause pending decision grouping under todos_v2 (todo_decisions_batch.go, #16433)
 	"POST /api/v1/todos/{id}/blockers",                     // add a prerequisite under todos_v2
 	"POST /api/v1/todos/{id}/blockers/{blockerId}/satisfy", // confirm a manual wait under todos_v2
@@ -26,6 +38,11 @@ var todoRoutes = []string{
 	"PUT /api/v1/todos/{id}/external-run",                  // link or update a generic external workflow run under todos_v2 (todo_external_run.go, #16160)
 	"DELETE /api/v1/todos/{id}/external-run",               // unlink the external run without deleting the to-do (todo_external_run.go, #16160)
 	"POST /api/v1/todos/{id}/send-result",                  // release the task's reporting wait
+	RouteTodoConditionRead,
+	RouteTodoConditionWrite,
+	RouteTodoConditionEvaluate,
+	RouteTodoReconcileConfirm, // owner confirms one evidence-bound close proposal
+	RouteTodoReconcileDismiss, // owner dismisses one evidence fingerprint idempotently
 }
 
 func init() { Routes = append(Routes, todoRoutes...) }
@@ -34,9 +51,10 @@ func init() { Routes = append(Routes, todoRoutes...) }
 // quiet (#1731: no pushes, badges or Live
 // Activity; those of quiet tasks open or done in the last week). Small, whole every time.
 type TodoReport struct {
-	Links     []TodoLink   `json:"links"`
-	Completed []TodoLink   `json:"completed,omitempty"` // display-only ownership; never active work or supervision
-	Quiet     []SessionRef `json:"quiet,omitempty"`
+	Links     []TodoLink                 `json:"links"`
+	Completed []TodoLink                 `json:"completed,omitempty"` // display-only ownership; never active work or supervision
+	Quiet     []SessionRef               `json:"quiet,omitempty"`
+	Origins   map[string]proto.WorkState `json:"origins,omitempty"` // origin conversation -> unified todo counts (#29846)
 }
 
 // TodoLink is one session association: active in Links, display-only history in Completed.

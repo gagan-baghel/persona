@@ -104,3 +104,64 @@ func TestParsePaneHerdrCore(t *testing.T) {
 		t.Errorf("a herdr-core pane without that host went to %v, %+v", h, ref)
 	}
 }
+
+func TestRegistrySliceIsolationNilSetAndSessionIDPaths(t *testing.T) {
+	t.Run("all_returns_defensive_copy_isolated_from_caller_mutation", func(t *testing.T) {
+		r := NewRegistry(stub{Herdr}, stub{Orca})
+		got := r.All()
+		got[0] = stub{Tmux}
+		if r.Get(Herdr) == nil || r.Get(Tmux) != nil {
+			t.Fatalf("caller mutation of All() corrupted registry: %v", r.All())
+		}
+	})
+
+	t.Run("set_tolerates_nil_registry_and_ignores_empty_kind_hosts", func(t *testing.T) {
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Fatalf("nil *Registry.Set panicked: %v", p)
+				}
+			}()
+			var nilReg *Registry
+			nilReg.Set(stub{Herdr})
+		}()
+
+		r := NewRegistry(stub{""}, stub{Herdr})
+		if len(r.All()) != 1 || r.All()[0].Kind() != Herdr {
+			t.Fatalf("Registry accepted empty-kind host: %v", r.All())
+		}
+	})
+
+	t.Run("session_id_handles_cross_platform_paths_dots_and_mark_nil_kind", func(t *testing.T) {
+		cases := []struct {
+			path string
+			want string
+		}{
+			{`/tmp/sessions/20261201_ses-unix.jsonl`, "ses-unix"},
+			{`C:\work\sessions\20261201_ses-win.jsonl`, "ses-win"},
+			{`C:\work\sessions\ses-plain.jsonl`, "ses-plain"},
+			{`\`, ""},
+			{`/`, ""},
+			{`...`, ""},
+			{`..`, ""},
+			{`.jsonl`, ""},
+			{`20261201_.jsonl`, ""},
+		}
+		for _, tc := range cases {
+			a := Agent{AgentSession: &AgentSession{Kind: "path", Value: tc.path}}
+			if got := a.SessionID(); got != tc.want {
+				t.Errorf("SessionID(%q) = %q, want %q", tc.path, got, tc.want)
+			}
+		}
+
+		base := errors.New("boom")
+		wrapped := Mark(base, nil)
+		if u, ok := wrapped.(interface{ Unwrap() []error }); ok {
+			for _, elem := range u.Unwrap() {
+				if elem == nil {
+					t.Fatalf("Mark(base, nil) wrapped a nil error in Unwrap(): %v", u.Unwrap())
+				}
+			}
+		}
+	})
+}

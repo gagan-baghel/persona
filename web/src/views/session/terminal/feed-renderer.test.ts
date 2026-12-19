@@ -1,8 +1,5 @@
 // @vitest-environment jsdom
-// Settings › Labs › Terminal renderer in a Single pane terminal (feed.ts, lib/labs.ts): a view reads the choice once when
-// it is made, so a change in Labs leaves open terminals (and what is typed into them) alone and applies to the next one;
-// WebGL failing in a view falls back to the DOM renderer in that view, repaints it, keeps input flowing and sets Labs back
-// to Standard, saying so (and saying when that couldn't be saved).
+// Single pane snapshots the Labs choice when opened and keeps its input and settings through renderer changes.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const hub = vi.hoisted(() => ({
@@ -14,8 +11,10 @@ const hub = vi.hoisted(() => ({
 }));
 
 vi.mock("../../../lib/store", () => ({
+  onAppSocket: () => () => {},
   getState: () => ({ features: ["terminal_stream", "terminal_control"], conn: hub.conn, machines: hub.machines }),
   isOpen: () => hub.open,
+  appSocketReady: () => hub.open,
   send: (msg: Record<string, unknown>) => {
     if (hub.open) hub.sent.push(msg); // the real store drops what it cannot send
   },
@@ -27,7 +26,7 @@ vi.mock("../../../lib/store", () => ({
   },
 }));
 
-const typed = vi.hoisted(() => ({ onData: null as ((d: string) => void) | null, refreshed: [] as [number, number][] }));
+const typed = vi.hoisted(() => ({ onData: null as ((d: string) => void) | null }));
 
 vi.mock("./xterm", () => {
   const disposable = { dispose() {} };
@@ -42,9 +41,6 @@ vi.mock("./xterm", () => {
     }
     loadAddon(addon: { activate?: (t: unknown) => void }) {
       addon.activate?.(this);
-    }
-    refresh(start: number, end: number) {
-      typed.refreshed.push([start, end]);
     }
     open(host: HTMLElement) {
       this.element = host;
@@ -93,42 +89,24 @@ vi.mock("./xterm", () => {
 
 vi.mock("./cjk", () => ({ cjkFontStack: () => Promise.resolve(null), terminalFontReady: () => Promise.resolve() }));
 
-const gl = vi.hoisted(() => ({
-  made: [] as { lose: () => void; disposed: boolean }[],
-  fail: false as false | "import" | "activate",
+const renderers = vi.hoisted(() => [] as {
+  update: (state: TerminalRendererState) => void;
+  dispose: () => void;
+}[]);
+
+vi.mock("./webgl-manager", () => ({
+  TerminalWebgl: class {
+    dispose = vi.fn();
+    constructor(_term: unknown, _host: HTMLElement, readonly update: (state: TerminalRendererState) => void) {
+      renderers.push(this);
+      update({ renderer: "webgl", rendererFellBack: false });
+    }
+  },
 }));
-
-vi.mock("@xterm/addon-webgl", () => {
-  if (gl.fail === "import") throw new Error("no chunk");
-  class WebglAddon {
-    disposed = false;
-    private loss: (() => void) | null = null;
-    constructor() {
-      gl.made.push(this as unknown as { lose: () => void; disposed: boolean });
-    }
-    activate() {
-      if (gl.fail === "activate") throw new Error("WebGL2 not supported");
-    }
-    onContextLoss(cb: () => void) {
-      this.loss = cb;
-      return { dispose() {} };
-    }
-    lose() {
-      this.loss?.();
-    }
-    dispose() {
-      this.disposed = true;
-    }
-  }
-  return { WebglAddon };
-});
-
-const toasts = vi.hoisted(() => [] as string[]);
-vi.mock("../../../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../../../ui/atoms")>()), toast: (text: string) => toasts.push(text) }));
 
 import { TerminalFeed } from "./feed";
 import { readTerminalRenderer, writeTerminalRenderer } from "../../../lib/labs";
-import { t } from "../../../i18n";
+import type { TerminalRendererState } from "./webgl-manager";
 
 const KEY = "persona.terminal.webgl";
 
@@ -137,19 +115,12 @@ function emit(type: string, msg: Record<string, unknown>) {
 }
 
 const inputs = () => hub.sent.filter((m) => m.type === "terminal_input" && "text" in m);
-/** Lets the addon's dynamic import and its loading finish. */
-const settle = async () => {
-  for (let i = 0; i < 5; i++) await Promise.resolve();
-  await vi.dynamicImportSettled();
-};
-
 describe("the terminal renderer chosen in Labs", () => {
   const feeds: TerminalFeed[] = [];
   async function open(sid = "s1") {
     const feed = new TerminalFeed("m1", sid);
     feeds.push(feed);
     await feed.mount(document.createElement("div"), document.createElement("div"));
-    await settle();
     return feed;
   }
 
@@ -160,10 +131,7 @@ describe("the terminal renderer chosen in Labs", () => {
     hub.machines = [];
     hub.listeners.clear();
     typed.onData = null;
-    typed.refreshed = [];
-    gl.made = [];
-    gl.fail = false;
-    toasts.length = 0;
+    renderers.length = 0;
     localStorage.clear();
     globalThis.ResizeObserver ??= class {
       observe() {}
@@ -177,88 +145,58 @@ describe("the terminal renderer chosen in Labs", () => {
     localStorage.clear();
   });
 
-  it("draws with the standard renderer by default and loads no WebGL", async () => {
+  it("draws with WebGL by default without writing the preference", async () => {
+    const feed = await open();
+    expect(feed.snapshot()).toMatchObject({ rendererChosen: "webgl", renderer: "webgl", rendererFellBack: false });
+    expect(renderers).toHaveLength(1);
+    expect(localStorage.getItem(KEY)).toBeNull();
+  });
+
+  it("uses Standard without allocating WebGL when explicitly chosen", async () => {
+    localStorage.setItem(KEY, "0");
     const feed = await open();
     expect(feed.snapshot()).toMatchObject({ rendererChosen: "standard", renderer: "standard", rendererFellBack: false });
-    expect(gl.made).toHaveLength(0);
+    expect(renderers).toHaveLength(0);
   });
 
-  it("uses WebGL in a terminal opened with the old Terminal settings switch saved", async () => {
-    localStorage.setItem(KEY, "1");
-    const feed = await open();
-    expect(gl.made).toHaveLength(1);
-    expect(feed.snapshot()).toMatchObject({ rendererChosen: "webgl", renderer: "webgl", rendererFellBack: false });
-  });
-
-  it("leaves an open terminal as it is when Labs changes, and the next terminal opened follows Labs", async () => {
+  it("applies a Labs change to the next terminal and keeps input flowing in the open one", async () => {
+    localStorage.setItem(KEY, "0");
     const first = await open("s1");
     emit("terminal_control", { machine_id: "m1", session_id: "s1", state: "active" });
     typed.onData!("echo hi");
     expect(writeTerminalRenderer("webgl").ok).toBe(true);
-    await settle();
     expect(first.snapshot()).toMatchObject({ rendererChosen: "standard", renderer: "standard" });
-    expect(gl.made).toHaveLength(0);
+    expect(renderers).toHaveLength(0);
     typed.onData!("\r");
-    expect(inputs().map((m) => m.text)).toEqual(["echo hi", "\r"]); // nothing typed was dropped or replayed
+    expect(inputs().map((m) => m.text)).toEqual(["echo hi", "\r"]);
 
     const second = await open("s2");
     expect(second.snapshot()).toMatchObject({ rendererChosen: "webgl", renderer: "webgl" });
-    expect(gl.made).toHaveLength(1);
-
+    expect(renderers).toHaveLength(1);
     expect(writeTerminalRenderer("standard").ok).toBe(true);
-    await settle();
-    expect(second.snapshot().renderer).toBe("webgl"); // still WebGL until it is opened again
-    expect(gl.made[0].disposed).toBe(false);
+    expect(second.snapshot().renderer).toBe("webgl");
   });
 
-  it("falls back in that view when the GPU context is lost: disposes, repaints, keeps input, sets Labs back to Standard", async () => {
+  it("keeps its input and saved WebGL preference when this instance falls back", async () => {
     localStorage.setItem(KEY, "1");
     const feed = await open();
+    const renderer = renderers[0];
     emit("terminal_control", { machine_id: "m1", session_id: "s1", state: "active" });
-    gl.made[0].lose();
-    expect(gl.made[0].disposed).toBe(true);
-    expect(typed.refreshed).toEqual([[0, 29]]); // the whole fitted grid (30 rows) repaints
+
+    renderer.update({ renderer: "standard", rendererFellBack: false });
+    expect(feed.snapshot()).toMatchObject({ renderer: "standard", rendererFellBack: false });
+    typed.onData!("during recovery");
+    renderer.update({ renderer: "standard", rendererFellBack: true });
     expect(feed.snapshot()).toMatchObject({ rendererChosen: "webgl", renderer: "standard", rendererFellBack: true });
-    expect(readTerminalRenderer()).toEqual({ value: "standard", source: "default", raw: null });
-    expect(toasts).toEqual([t("session-terminal-feed.webgl_lost")]);
+    expect(readTerminalRenderer()).toEqual({ value: "webgl", source: "saved", raw: "1" });
     typed.onData!("still typing");
-    expect(inputs().map((m) => m.text)).toEqual(["still typing"]);
-
-    gl.made[0].lose(); // a second loss event says nothing more
-    expect(toasts).toHaveLength(1);
+    expect(inputs().map((m) => m.text)).toEqual(["during recovery", "still typing"]);
+    expect((await open("s2")).snapshot().renderer).toBe("webgl");
   });
 
-  it("falls back when the browser can't start WebGL, disposing the half-made addon", async () => {
-    localStorage.setItem(KEY, "1");
-    gl.fail = "activate";
+  it("disposes the WebGL manager when the pane closes", async () => {
     const feed = await open();
-    expect(gl.made).toHaveLength(1);
-    expect(gl.made[0].disposed).toBe(true);
-    expect(feed.snapshot()).toMatchObject({ renderer: "standard", rendererFellBack: true });
-    expect(localStorage.getItem(KEY)).toBeNull();
-    expect(toasts).toEqual([t("session-terminal-feed.webgl_unavailable")]);
-  });
-
-  it("still falls back, and says Standard wasn't saved, when the browser won't keep the change", async () => {
-    localStorage.setItem(KEY, "1");
-    const feed = await open();
-    const remove = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
-      throw new DOMException("denied", "SecurityError");
-    });
-    gl.made[0].lose();
-    remove.mockRestore();
-    expect(feed.snapshot()).toMatchObject({ renderer: "standard", rendererFellBack: true });
-    expect(localStorage.getItem(KEY)).toBe("1");
-    expect(toasts).toEqual([t("session-terminal-feed.webgl_lost_unsaved")]);
-  });
-
-  it("an open terminal that fell back stays on Standard, even if Labs goes back to WebGL", async () => {
-    localStorage.setItem(KEY, "1");
-    const feed = await open();
-    gl.made[0].lose();
-    writeTerminalRenderer("webgl");
-    await settle();
-    expect(feed.snapshot()).toMatchObject({ renderer: "standard", rendererFellBack: true });
-    expect(gl.made).toHaveLength(1);
+    feed.dispose();
+    expect(renderers[0].dispose).toHaveBeenCalledOnce();
   });
 });

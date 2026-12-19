@@ -56,6 +56,111 @@ struct ExtensionSettingsCheckTests {
         #expect(ExtensionModel.refusal(APIError(status: 500, message: "boom")) == nil)
     }
 
+    /// The realtime voice extension as the hub serves it (extmgr/voice_extension.go): its Key and TTS Key, each
+    /// only said to be set or not.
+    private static func voice(set: Set<String> = [], config: String = "{}", needs: [String] = [], readOnly: Bool = false) -> String {
+        #"{"id":"voice","name":"实时语音","kind":"voice","status":"needs_setup","source":"builtin","enabled":true,"# + // i18n-ignore: hub output
+            #""needs_setup":\#(needs.isEmpty ? "null" : "[\"" + needs.joined(separator: "\",\"") + "\"]"),"read_only":\#(readOnly),"# +
+            #""form":{"fields":[{"name":"url","type":"string","title":"服务地址"},{"name":"tts_url","type":"string","title":"TTS 服务地址"}]},"# + // i18n-ignore: hub output
+            #""config":\#(config),"secrets":[{"name":"key","title":"API Key","set":\#(set.contains("key"))},"# +
+            #"{"name":"tts_key","title":"TTS API Key","set":\#(set.contains("tts_key"))}],"permissions":[]}"#
+    }
+
+    /// A key the hub won't take before its address (400 `needs_url`): its words come back for the key's sheet, which
+    /// keeps the typed key, and the page shows no error behind it; once the address is saved the same key goes
+    /// through. Before, the sheet's Save did nothing and the words were only on the page under the sheet.
+    @Test func aKeyBeforeItsAddressComesBackWithTheHubsWords() async {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/plugins/voice/-/", json: Self.voice())
+        var addresses: Set<String> = []
+        var keys: Set<String> = []
+        let words = ["key": "先填服务地址，再设置 Key：Key 只发给这个地址", // i18n-ignore: hub output
+                     "tts_key": "先填 TTS 服务地址，再设置 TTS Key：Key 只发给这个地址"] // i18n-ignore: hub output
+        for (name, field) in [("key", "url"), ("tts_key", "tts_url")] {
+            hub.on("PUT", "/api/v1/plugins/voice/-/secrets/\(name)") { _ in
+                guard addresses.contains(field) else {
+                    throw APIError(status: 400, message: words[name]!, fields: ["code": "needs_url", "error": words[name]!])
+                }
+                keys.insert(name)
+                return Data(Self.voice(set: keys).utf8)
+            }
+        }
+        let page = ExtensionModel(id: "voice", deps: .init(api: { hub.client }))
+        await page.load()
+        #expect(page.detail?.secrets.map(\.name) == ["key", "tts_key"])
+        #expect(page.detail?.secrets.map(ExtensionText.secretState) == ["未设置", "未设置"])
+
+        for (name, field) in [("key", "url"), ("tts_key", "tts_url")] {
+            let typed = "sk-voice-\(name)-1234"
+            let refused = await page.setSecret(name, value: typed)
+            #expect(refused == .refused(words[name]!))
+            #expect(page.error == nil, "the words are the sheet's, not the page's under it")
+            if case .refused(let w) = refused { #expect(!w.contains(typed), "the value is never in a message") }
+            #expect(await page.setSecretReference(name, reference: "op://vault/voice/\(name)") == .refused(words[name]!))
+
+            addresses.insert(field)
+            #expect(await page.setSecret(name, value: typed) == .saved)
+            #expect(page.error == nil)
+            #expect(page.detail?.secrets.first { $0.name == name }?.set == true)
+        }
+        #expect(page.detail?.secrets.map(ExtensionText.secretState) == ["已设置", "已设置"])
+    }
+
+    /// The "Still needs" line of the built-in voice extension (#28972): the hub's words name its address and Key, and
+    /// no secret is marked required, so it goes by what the extension says it lacks (`/info` `setup`), never by a
+    /// title: the address field first while both are missing, then the Key's sheet.
+    @Test func theStillNeedsLineGoesByWhatTheExtensionLacks() throws {
+        func target(set: Set<String> = [], config: String = "{}", needs: [String] = ["实时语音服务的地址和 Key"], // i18n-ignore: hub output
+                    readOnly: Bool = false, setup: [String]) throws -> ExtensionSetupTarget? {
+            let d = try JSON.decoder.decode(HubExtensionDetail.self, from: Data(Self.voice(set: set, config: config, needs: needs, readOnly: readOnly).utf8))
+            return ExtensionText.setupTarget(d, setup: setup)
+        }
+        let url = #"{"url":"wss://voice.example.com/v1/live"}"#
+        #expect(try target(setup: ["url_and_key"]) == .field("url"))
+        #expect(try target(setup: ["url"]) == .field("url"))
+        #expect(try target(config: url, setup: ["key"]) == .secret(ExtensionSecret(name: "key", title: "API Key", set: false)))
+        // what the extension said before the address was saved: what is still empty wins
+        #expect(try target(config: url, setup: ["url_and_key"]) == .secret(ExtensionSecret(name: "key", title: "API Key", set: false)))
+        #expect(try target(config: #"{"url":"  "}"#, setup: ["url_and_key"]) == .field("url"))
+        // the hub's words alone name no secret by its title here, and none is required: the line stays text
+        #expect(try target(setup: []) == nil)
+        #expect(try target(setup: ["something_new"]) == nil)
+        // nothing needed, or settings that are manager.json's: no target
+        #expect(try target(needs: [], setup: ["url_and_key"]) == nil)
+        #expect(try target(readOnly: true, setup: ["url_and_key"]) == nil)
+        // a code naming only what is set: nothing to open from it
+        #expect(try target(set: ["key"], config: url, setup: ["key"]) == nil)
+    }
+
+    /// Without the extension's own word, a required secret or a required field without a value is what the line opens.
+    @Test func theStillNeedsLineOpensWhatIsRequired() throws {
+        let detail = #"{"id":"x","name":"X","kind":"connectors","status":"needs_setup","enabled":true,"needs_setup":["…"],"# +
+            #""form":{"fields":[{"name":"region","type":"string","required":true},{"name":"host","type":"string","required":true}]},"# +
+            #""config":{"region":"eu"},"secrets":[{"name":"token","title":"Token","set":%@}],"permissions":[]}"#
+        func target(_ token: String) throws -> ExtensionSetupTarget? {
+            let d = try JSON.decoder.decode(HubExtensionDetail.self, from: Data(detail.replacingOccurrences(of: "%@", with: token).utf8))
+            return ExtensionText.setupTarget(d)
+        }
+        #expect(try target(#"false,"required":true"#) == .secret(ExtensionSecret(name: "token", title: "Token", required: true, set: false)))
+        #expect(try target("true") == .field("host"))
+    }
+
+    /// Which answers a secret's sheet shows: the extensions' refusals and the hub's own word on the secret; anything
+    /// else, and these codes for a settings save, stay where they were.
+    @Test func whichAnswersASecretsSheetShows() {
+        func error(_ code: String?, _ words: String = "先填服务地址") -> APIError { // i18n-ignore: hub output
+            APIError(status: 400, message: words, fields: code.map { ["code": $0] } ?? [:])
+        }
+        for code in ["needs_url", "invalid_secret", "check_failed", "check_rate_limited", "settings_moved"] {
+            #expect(ExtensionModel.secretRefusal(error(code)) == "先填服务地址", "\(code)") // i18n-ignore: hub output
+        }
+        #expect(ExtensionModel.secretRefusal(error("needs_url", " ")) == "扩展没有接受这次修改")
+        #expect(ExtensionModel.refusal(error("needs_url")) == nil, "a settings save keeps its own errors")
+        #expect(ExtensionModel.secretRefusal(error("invalid_config")) == nil)
+        #expect(ExtensionModel.secretRefusal(error(nil)) == nil)
+        #expect(ExtensionModel.secretRefusal(APIError(status: 502, message: "hub 出错了")) == nil)
+    }
+
     /// Any other failure is the page's error, as before.
     @Test func anotherFailureIsThePagesError() async {
         let hub = FakeHub()

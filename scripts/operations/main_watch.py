@@ -19,7 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from main_watch_verify import diagnostic, failures, verify
 from pr_watch_common import (SHA, WatchError, atomic_json, bounded, checked,
-                             gh_json, repository, run, verification_env)
+                             gh_json, repository, run, temporary_verification_env)
 from pr_watch_repair import (privacy_scanner_environment, repair_command,
                              repair_repository_copy, repair_worker_argv)
 
@@ -100,6 +100,33 @@ def allowed_repair_path(path, added):
 
 def now():
     return time.time()
+
+
+def _parse_utc(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed
+
+
+def _comment_rest_id(item):
+    for key in ("id", "databaseId"):
+        value = item.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return str(value)
+        if isinstance(value, str) and value.isdigit():
+            return value
+    url = item.get("url")
+    if isinstance(url, str):
+        match = re.search(r"#issuecomment-([1-9][0-9]*)\Z", url)
+        if match:
+            return match.group(1)
+    return None
 
 
 def timestamp(value=None):
@@ -371,7 +398,8 @@ class MainWatch:
             raise
 
     def verify(self, worktree):
-        return verify(str(worktree), self.config["verify"], verification_env())
+        with temporary_verification_env() as env:
+            return verify(str(worktree), self.config["verify"], env)
 
     def repair_verifier(self, head):
         """Pin the trusted verification scripts outside any worker checkout."""
@@ -446,26 +474,41 @@ class MainWatch:
         """Read after writing: the earliest still-valid claim wins."""
         detailed = gh_json(["issue", "view", str(number), "--repo", self.config["repository"],
                             "--json", "comments"], timeout=90)
-        own_prefix = "Agent: yes (" + self.config["machine_id"] + " / " + branch + ")"
+        machine_prefix = "Agent: yes (" + self.config["machine_id"] + " / "
+        own_prefix = machine_prefix + branch + ")"
         own = [item for item in detailed.get("comments", []) if own_prefix in item.get("body", "")]
         if not own:
             return True
         mine = min(item.get("createdAt", "") for item in own)
+        mine_time = _parse_utc(mine)
         comments = detailed.get("comments", [])
         active = {}
         for item in sorted(comments, key=lambda comment: comment.get("createdAt", "")):
             body = item.get("body", "")
             author = item.get("author", {}).get("login") if isinstance(item.get("author"), dict) else None
-            if body.startswith(("Claim:", "Take over:")) and own_prefix not in body:
-                active[author] = item
+            if body.startswith(("Claim:", "Take over:")) and machine_prefix not in body:
+                created = item.get("createdAt", "")
+                active[author] = {"claimed": created, "renewed": created}
             elif body.startswith("Abandon:") and author in active:
                 active.pop(author, None)
-        if any(item.get("createdAt", "") <= mine for item in active.values()):
+            elif body.startswith("Progress:") and author in active:
+                active[author]["renewed"] = item.get("createdAt", "")
+
+        def active_before_mine(entry):
+            if entry["claimed"] > mine:
+                return False
+            renewed_time = _parse_utc(entry["renewed"])
+            if mine_time is None or renewed_time is None:
+                return True
+            return renewed_time > mine_time - timedelta(hours=24)
+
+        if any(active_before_mine(entry) for entry in active.values()):
             if not self.dry_run and self.config["publish"]:
                 for item in own:
-                    if isinstance(item.get("id"), (int, str)) and str(item["id"]).isdigit():
+                    comment_id = _comment_rest_id(item)
+                    if comment_id is not None:
                         run(["gh", "api", "--method", "DELETE", "repos/%s/issues/comments/%s" %
-                             (self.config["repository"], str(item["id"]))], timeout=90)
+                             (self.config["repository"], comment_id)], timeout=90)
             return True
         return False
 
@@ -668,7 +711,8 @@ class MainWatch:
                   "next_attempt_at": float(record.get("next_attempt_at", 0)),
                   "issue": record.get("issue"), "repair_head": record.get("repair_head"),
                   "base_head": record.get("base_head"), "repair_branch": record.get("repair_branch"),
-                  "verified_checks": record.get("verified_checks")}
+                  "verified_checks": record.get("verified_checks"),
+                  "abandoned": bool(record.get("abandoned"))}
         # Persist evidence before attempting GitHub or a model. An interrupted
         # repair is retryable, never a false pass or an unbounded model loop.
         self.state.data["failures"][digest] = result

@@ -87,6 +87,8 @@ export class ScreenVideoLink {
   private held = new Set<string>();
   private stream: ScreenVideoStream | null = null;
   private opened: { want: Want; ready: Ready } | null = null;
+  private closed = false;
+  private streamGen = 0;
   private wait: number;
   private shownSince: number | null = null;
   private retry: ReturnType<typeof setTimeout> | null = null;
@@ -102,7 +104,7 @@ export class ScreenVideoLink {
 
   /** What the page wants shown as video; null: VNC (chosen, or several displays shown at once). */
   want(w: Want | null): void {
-    if (sameWant(w, this.wanted)) return;
+    if (this.closed || sameWant(w, this.wanted)) return;
     this.wanted = w;
     if (!w) {
       this.say(null);
@@ -114,7 +116,7 @@ export class ScreenVideoLink {
 
   /** The signed-in RFB connection (its pair), or null: a new connection tries video at once. */
   rfb(r: Ready | null): void {
-    if (r?.pair === this.ready?.pair) return;
+    if (this.closed || r?.pair === this.ready?.pair) return;
     this.ready = r;
     this.stopRetry();
     this.reconsider();
@@ -122,6 +124,7 @@ export class ScreenVideoLink {
 
   /** Video stops while any reason holds it (the page in the background) and comes back with nothing said. */
   hold(reason: string, on: boolean): void {
+    if (this.closed) return;
     const was = this.held.size === 0;
     if (on) this.held.add(reason);
     else this.held.delete(reason);
@@ -154,19 +157,29 @@ export class ScreenVideoLink {
 
   /** Ends everything (the page went away). */
   close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.wanted = null;
+    this.ready = null;
     this.stopRetry();
     this.stop();
   }
 
   private reconsider() {
+    if (this.closed) return;
     const should = this.wanted && this.ready && this.held.size === 0 && this.retry === null && !this.decoderFailed ? { want: this.wanted, ready: this.ready } : null;
     if (this.opened && should && sameWant(this.opened.want, should.want) && this.opened.ready.pair === should.ready.pair) return;
     if (this.stream) this.stop();
-    if (should) this.open(should);
+    if (should && !this.closed) this.open(should);
   }
 
   private open(target: { want: Want; ready: Ready }) {
+    if (this.closed) return;
     const t = this.opts.open(target.ready);
+    if (this.closed) {
+      t?.close();
+      return;
+    }
     if (!t) return this.ended("closed");
     this.opened = target;
     this.rect = target.want.rect;
@@ -178,13 +191,19 @@ export class ScreenVideoLink {
     const tiers = tt
       ? new ScreenVideoTiers({ bias: tt.bias, budget: tt.budget, maxSize: this.opts.maxSize, link: null, remembered: settled.get(`${tt.key}/relay`) ?? null })
       : null;
-    this.stream = new ScreenVideoStream(
+    const gen = ++this.streamGen;
+    let endedSync = false;
+    const stream = new ScreenVideoStream(
       t,
       { type: "start", ...(target.want.display === null ? {} : { display: target.want.display }), max_size: this.opts.maxSize, fps: this.opts.fps, max_kbps: this.opts.maxKbps, codecs: this.opts.codecs },
       (e) => {
+        if (this.closed || gen !== this.streamGen) {
+          if (e.type === "picture") e.picture.close();
+          return;
+        }
         switch (e.type) {
           case "picture":
-            return this.picture(e.picture, e.decodeMs);
+            return this.picture(e.picture, e.decodeMs, gen);
           case "hello":
             return this.hello(e.hello);
           case "paused":
@@ -196,6 +215,7 @@ export class ScreenVideoLink {
           case "encoding":
             return this.encoding(e.encoding);
           case "ended":
+            endedSync = true;
             return this.ended(e.why);
           default:
             return; // resumed: the next picture shows video again
@@ -203,17 +223,25 @@ export class ScreenVideoLink {
       },
       { makeDecoder: this.opts.makeDecoder, now: this.opts.now, tiers },
     );
+    if (this.closed || endedSync || gen !== this.streamGen) {
+      stream.close();
+      return;
+    }
+    this.stream = stream;
   }
 
   /** Closes the stream from this side, with no fallback said. */
   private stop() {
-    this.stream?.close();
+    this.streamGen++;
+    const prev = this.stream;
     this.stream = null;
     this.opened = null;
+    prev?.close();
     this.show(false);
   }
 
   private hello(h: Hello) {
+    if (this.closed || !this.opened) return;
     this.codec = h.codec === "h264" ? "H.264" : "HEVC";
     this.size = { width: h.width, height: h.height };
     if (h.features?.includes("tiers")) this.tiers = true;
@@ -237,14 +265,15 @@ export class ScreenVideoLink {
     this.onChange();
   }
 
-  private picture(p: Picture, decodeMs: number) {
-    if (!this.stream) return p.close();
+  private picture(p: Picture, decodeMs: number, gen: number) {
+    if (this.closed || !this.stream || gen !== this.streamGen) return p.close();
     this.tally.picture(decodeMs, this.now());
     this.publish();
     if (!this.showing) {
       this.say(null); // video is back: the line goes
       this.show(true);
     }
+    if (this.closed || !this.stream || gen !== this.streamGen) return p.close();
     this.onPicture(p);
   }
 
@@ -268,10 +297,11 @@ export class ScreenVideoLink {
   }
 
   private ended(why: Ending) {
+    this.streamGen++;
     this.stream = null;
     this.opened = null;
     this.show(false);
-    if (!this.wanted || !this.ready) return;
+    if (this.closed || !this.wanted || !this.ready) return;
     this.say(why === "busy" ? "busy" : "lost"); // busy: tried again as a lost stream is, and video comes once one leaves
     if (why === "undecodable" && !this.everShown) {
       this.decoderFailed = true; // no picture ever decoded here: not tried again on this page

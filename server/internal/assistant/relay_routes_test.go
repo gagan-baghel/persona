@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -7,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 )
 
 // #10099: the relay limits keep loops and spread in check without cutting off the main conversation's dispatching.
@@ -240,10 +244,10 @@ func TestFollowupRunIntoItsConversationStartsANewChain(t *testing.T) {
 	}
 	h.s.relays.st.Hops["parent-1"] = relayHop{Hop: relayMaxHops, At: time.Now().UTC(), From: "lead-1"}
 	h.s.relays.mu.Unlock()
-	task := Task{ID: "fu_1", Title: "check on the leaders", Prompt: "check", Repeat: repeatOnce, Enabled: true,
+	task := schedule.Task{ID: "fu_1", Title: "check on the leaders", Prompt: "check", Repeat: schedule.RepeatOnce, Enabled: true,
 		MachineID: "server", SessionID: "parent-1", At: time.Now()}
 	setTasks(h.s, task)
-	sess, err := h.s.runTask(task, time.Now(), time.Now(), false, false)
+	sess, err := h.s.schedule().RunTask(task, time.Now(), time.Now(), false, false)
 	if err != nil || sess.SessionID != "parent-1" {
 		t.Fatalf("follow-up run: %+v %v", sess, err)
 	}

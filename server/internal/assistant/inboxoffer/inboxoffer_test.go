@@ -65,6 +65,7 @@ func (n *names) VisitConfirm()                   { n.add("confirm") }
 func (n *names) VisitEdit()                      { n.add("edit") }
 func (n *names) VisitReject()                    { n.add("reject") }
 func (n *names) VisitInstruct()                  { n.add("instruct") }
+func (n *names) VisitLater()                     { n.add("later") }
 
 func TestEveryClosedSetTellsEachValue(t *testing.T) {
 	var n names
@@ -188,8 +189,8 @@ func TestDraftNeedsAnOpenAnswerableItemWithoutASuggestedReplyOrAGuard(t *testing
 }
 
 func TestACardsButtonsFollowItsKindAndHand(t *testing.T) {
-	withEdit := []string{"confirm", "edit", "reject", "instruct"}
-	without := []string{"confirm", "reject", "instruct"}
+	withEdit := []string{"confirm", "edit", "reject", "instruct", "later"}
+	without := []string{"confirm", "reject", "instruct", "later"}
 	for _, c := range []struct {
 		name string
 		kind inboxoffer.Kind
@@ -271,5 +272,29 @@ func TestPickNamesTheThreeAgentsThatTakeItAndChangedLast(t *testing.T) {
 	targets.Accept(&none)
 	if len(none.named)+len(none.more) != 0 {
 		t.Errorf("no candidates named %v and counted %v", none.named, none.more)
+	}
+}
+
+func TestPickConversationsNamesTheThreeNewestReachableConversations(t *testing.T) {
+	old := instant.At(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	newer := instant.At(time.Date(2026, 1, 2, 3, 5, 5, 0, time.UTC))
+	live, conversation := inboxoffer.ReachLive(), inboxoffer.StandingConversation()
+	list := []inboxoffer.Candidate{
+		inboxoffer.NewCandidate(inboxoffertest.Slot(0), live, conversation, old),
+		inboxoffer.NewCandidate(inboxoffertest.Slot(1), live, conversation, newer),
+		inboxoffer.NewCandidate(inboxoffertest.Slot(2), live, inboxoffer.StandingAgent(), newer),
+		inboxoffer.NewCandidate(inboxoffertest.Slot(3), live, conversation, newer),
+		inboxoffer.NewCandidate(inboxoffertest.Slot(4), live, inboxoffer.StandingArchived(), newer),
+		inboxoffer.NewCandidate(inboxoffertest.Slot(5), inboxoffer.ReachOffline(), conversation, newer),
+		inboxoffer.NewCandidate(inboxoffertest.Slot(6), live, inboxoffer.StandingReadOnly(), newer),
+		inboxoffer.NewCandidate(inboxoffertest.Slot(7), live, conversation, newer),
+	}
+	var p picked
+	inboxoffer.PickConversations(inboxoffer.NewCandidates(list)).Accept(&p)
+	if want := slots(1, 3, 7); !slices.Equal(p.named, want) {
+		t.Errorf("named %v, want %v", p.named, want)
+	}
+	if want := slots(0); !slices.Equal(p.more, want) {
+		t.Errorf("more %v, want %v", p.more, want)
 	}
 }

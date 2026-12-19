@@ -1,0 +1,164 @@
+{
+  "string": [
+    {
+      "name": "penkit_tool_eraser",
+      "value": "橡皮擦"
+    },
+    {
+      "name": "penkit_smart_shapes",
+      "value": "智能图形"
+    },
+    {
+      "name": "penkit_palm_rejection",
+      "value": "仅手写笔"
+    },
+    {
+      "name": "penkit_stylus_active",
+      "value": "手写笔"
+    },
+    {
+      "name": "penkit_shape_snapped_line",
+      "value": "已识别为直线"
+    },
+    {
+      "name": "penkit_shape_snapped_rect",
+      "value": "已识别为矩形"
+    },
+    {
+      "name": "penkit_shape_snapped_ellipse",
+      "value": "已识别为圆形"
+    },
+    {
+      "name": "penkit_shape_snapped_arrow",
+      "value": "已识别为箭头"
+    },
+    {
+      "name": "penkit_switched_eraser",
+      "value": "已切换至橡皮擦"
+    },
+    {
+      "name": "penkit_switched_pen",
+      "value": "已切换至画笔"
+    },
+    {
+      "name": "penkit_palm_ignored",
+      "value": "已防误触"
+    },
+    {
+      "name": "widget_todos_display_name",
+      "value": "Persona 待办"
+    },
+    {
+      "name": "widget_todos_description",
+      "value": "在桌面直接勾选紧急与今日待办事项。"
+    },
+    {
+      "name": "widget_todos_title",
+      "value": "待办事项"
+    },
+    {
+      "name": "widget_todos_empty",
+      "value": "暂无待办事项"
+    },
+    {
+      "name": "widget_todos_pending_sync",
+      "value": "同步中"
+    },
+    {
+      "name": "widget_todos_toggle_a11y",
+      "value": "切换待办完成状态"
+    },
+    {
+      "name": "widget_todos_urgent_badge",
+      "value": "紧急"
+    },
+    {
+      "name": "widget_todos_today_badge",
+      "value": "今天"
+    },
+    {
+      "name": "widget_agents_display_name",
+      "value": "智能体动态"
+    },
+    {
+      "name": "widget_agents_description",
+      "value": "实时查看待处理、运行中与空闲智能体，一键进入对话。"
+    },
+    {
+      "name": "widget_agents_title",
+      "value": "智能体动态"
+    },
+    {
+      "name": "widget_agents_idle",
+      "value": "空闲"
+    },
+    {
+      "name": "widget_agents_no_active",
+      "value": "暂无活跃智能体"
+    },
+    {
+      "name": "widget_usage_display_name",
+      "value": "用量与电脑"
+    },
+    {
+      "name": "widget_usage_description",
+      "value": "一目了然查看今日 Token 用量与在线电脑数量。"
+    },
+    {
+      "name": "widget_usage_title",
+      "value": "用量与电脑"
+    },
+    {
+      "name": "widget_usage_computers",
+      "value": "在线电脑"
+    },
+    {
+      "name": "widget_usage_no_computers",
+      "value": "暂无在线电脑"
+    },
+    {
+      "name": "widget_quick_record_display_name",
+      "value": "快捷录制"
+    },
+    {
+      "name": "widget_quick_record_description",
+      "value": "一键启动会议录音、语音听写或 Persona 对话。"
+    },
+    {
+      "name": "widget_quick_record_title",
+      "value": "快捷入口"
+    },
+    {
+      "name": "widget_quick_record_meeting",
+      "value": "录音"
+    },
+    {
+      "name": "widget_quick_record_dictate",
+      "value": "听写"
+    },
+    {
+      "name": "widget_quick_record_chat",
+      "value": "对话"
+    },
+    {
+      "name": "work_scheduler_ability_desc",
+      "value": "在后台定期刷新桌面卡片快照并标记待对账写入。"
+    },
+    {
+      "name": "shortcut_home_new_chat",
+      "value": "新建对话"
+    },
+    {
+      "name": "shortcut_home_open_todos",
+      "value": "待办事项"
+    },
+    {
+      "name": "shortcut_home_recent_1",
+      "value": "最近对话"
+    },
+    {
+      "name": "shortcut_home_recent_2",
+      "value": "上一次对话"
+    }
+  ]
+}

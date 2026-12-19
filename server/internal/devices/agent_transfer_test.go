@@ -457,3 +457,98 @@ func TestAgentTransferAllowsLegacyWorkTrust(t *testing.T) {
 		t.Fatalf("audit %+v", rows)
 	}
 }
+
+func TestAgentTransferRefusesCredentialDirectoriesAndPaths(t *testing.T) {
+	data := []byte("secret-payload")
+	cases := []struct {
+		name      string
+		kind      string
+		packName  string
+		packPath  string
+		packSrc   string
+		reqPath   string
+		wantClean bool
+	}{
+		{
+			name:     "file_in_secret_dir",
+			kind:     proto.FilePackFile,
+			packName: "config",
+			packPath: "/home/me/.kube/config",
+			packSrc:  "~/.kube/config",
+			reqPath:  "~/.kube/config",
+		},
+		{
+			name:     "windows_file_in_secret_dir",
+			kind:     proto.FilePackFile,
+			packName: "config",
+			packPath: `C:\Users\me\.aws\config`,
+			packSrc:  `C:\Users\me\.aws\config`,
+			reqPath:  `C:\Users\me\.aws\config`,
+		},
+		{
+			name:     "symlink_to_secret_dir_file",
+			kind:     proto.FilePackFile,
+			packName: "kcfg",
+			packPath: "/home/me/.ssh/config",
+			packSrc:  "~/proj/kcfg",
+			reqPath:  "~/proj/kcfg",
+		},
+		{
+			name:      "secret_dir_pack",
+			kind:      proto.FilePackDir,
+			packName:  ".ssh",
+			packPath:  "/tmp/persona-transfers/p-1/out.zip",
+			packSrc:   "~/.ssh",
+			reqPath:   "~/.ssh",
+			wantClean: true,
+		},
+		{
+			name:      "subdir_of_secret_dir_pack",
+			kind:      proto.FilePackDir,
+			packName:  "sso",
+			packPath:  "/tmp/persona-transfers/p-1/sso.zip",
+			packSrc:   "~/proj/.aws/sso",
+			reqPath:   "~/proj/.aws/sso",
+			wantClean: true,
+		},
+		{
+			name:     "requested_secret_path_masked_by_pack",
+			kind:     proto.FilePackFile,
+			packName: "data.txt",
+			packPath: "/tmp/data.txt",
+			packSrc:  "~/tmp/data.txt",
+			reqPath:  "~/.env",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src, dst := newAgentSource(tc.kind, tc.packName, data), &agentTarget{}
+			src.pack.Name = tc.packName
+			src.pack.Path = tc.packPath
+			src.pack.Source = tc.packSrc
+			d, st, _, _, _ := agentTransferDevices(t, src, dst)
+			_, err := d.AgentTransfer(context.Background(), AgentTransfer{
+				From: "a",
+				To:   "b",
+				Path: tc.reqPath,
+				Dest: "~/in/",
+			})
+			if err == nil || transferCode(err) != proto.CodeTransferSecret {
+				t.Fatalf("err = %v (code %q), want code %q", err, transferCode(err), proto.CodeTransferSecret)
+			}
+			begins, _, ended, _ := dst.state()
+			if len(begins) != 0 || ended {
+				t.Fatalf("target received upload for refused credential: begins=%d ended=%v", len(begins), ended)
+			}
+			if tc.wantClean {
+				if done := src.packsDone(); len(done) != 1 || done[0] != tc.packPath {
+					t.Fatalf("temp archive cleanup = %v, want [%s]", done, tc.packPath)
+				}
+			}
+			rows := st.audit()
+			if len(rows) != 1 || rows[0].State != proto.TransferFailed || rows[0].Code != proto.CodeTransferSecret {
+				t.Fatalf("audit = %+v", rows)
+			}
+		})
+	}
+}

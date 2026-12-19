@@ -171,7 +171,7 @@ func TestConnectorSwitchRestartSurvivesRequestCancel(t *testing.T) {
 	h := newTestManager(t)
 	h.store = newExtensionStore()
 	h.connectors = connector.NewRegistry(nil)
-	h.extensions = newExtensionsWith(h.cfg.dir, nil, h.logf, h.modules())
+	h.extensions = newExtensionsWith(h.cfg.dir, nil, h.logf, h)
 	h.extensions.sandboxes.noDefault = true
 	mgrCtx, stopMgr := context.WithCancel(context.Background())
 	t.Cleanup(func() {
@@ -394,4 +394,27 @@ func TestExtensionRuntimeContextFallbackAndExplicitDisable(t *testing.T) {
 			return cur != nil && cur.proc == nil && cur.status == extensionDisabled
 		})
 	})
+}
+
+// The program a restart starts is told whether its connector is on only once the connector is registered with its
+// saved switches, never in between: registration puts it off first (#17810).
+func TestConnectorOnForProgramWaitsOutRegistration(t *testing.T) {
+	h := newTestManager(t)
+	h.connectors = connector.NewRegistry(nil)
+	ch := h.connectorChange("examplelive")
+	ch.registering.Lock() // addExtensionConnector: registered off, its saved switches not applied yet
+	h.connectors.StartOff("examplelive")
+	got := make(chan bool, 1)
+	go func() { got <- h.connectorOnForProgram("examplelive") }()
+	select {
+	case on := <-got:
+		t.Fatalf("answered %v in the middle of the registration", on)
+	case <-time.After(100 * time.Millisecond):
+	}
+	ch.registering.Unlock()
+	select {
+	case <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waiting after the registration ended")
+	}
 }

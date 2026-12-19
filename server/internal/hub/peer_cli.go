@@ -14,10 +14,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/clitext"
+	"github.com/nwverse/persona/server/internal/hub/peercount"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/managerconf"
 )
@@ -119,14 +121,14 @@ func PeerCommand(ctx context.Context, args []string, stdin io.Reader, out io.Wri
 		// line per hub.
 		for _, p := range res.Peers {
 			role := p.Role
-			switch p.Role {
-			case "center":
+			if p.Role == "center" {
 				role = i18n.T(l, "hub-cli.role_center")
-			case "member":
+			} else if p.Role == "member" {
 				role = i18n.T(l, "hub-cli.role_member")
 			}
 			fmt.Fprintln(out, i18n.T(l, "hub-cli.peer_line", i18n.Args{"id": clitext.Inert(p.HubID), "name": clitext.Inert(p.Name),
-				"role": clitext.Inert(role), "state": peerStateText(l, p), "count": p.Machines}))
+				"role": clitext.Inert(role), "state": peerStateText(l, p),
+				"machines": peercount.FormatMachines(l, p.Machines, p.MachinesRelayed, p.MachinesDirect)}))
 		}
 		for _, d := range res.Discovered {
 			fmt.Fprintln(out, i18n.T(l, "hub-cli.discovered", i18n.Args{"id": clitext.Inert(d.HubID), "name": clitext.Inert(d.Name),
@@ -318,6 +320,9 @@ func (c *Config) adminCall(ctx context.Context, method, path string, body, out a
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err() // stopped (Ctrl-C)
+		}
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			return &cliError{text: i18n.T(l, "hub-cli.hub_unreachable"), err: errHubNotRunning}
 		}
 		if callCtx.Err() != nil {
 			return fmt.Errorf("the hub at %s did not answer within %s: it may be stuck, or another program is listening on hub.json's port", req.URL.Host, adminCallLimit)

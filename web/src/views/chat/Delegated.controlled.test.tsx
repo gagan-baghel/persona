@@ -11,7 +11,8 @@ const mocks = vi.hoisted(() => ({
   useStore: vi.fn(), getSession: vi.fn(), dropDelegated: vi.fn(), noteReanswer: vi.fn(),
   loadDelegated: vi.fn(), reanswer: vi.fn(), toast: vi.fn(),
 }));
-vi.mock("../../lib/store", () => ({ useStore: mocks.useStore, getSession: mocks.getSession, dropDelegated: mocks.dropDelegated, noteReanswer: mocks.noteReanswer }));
+// onHubEvent: lib/links.ts (an option's addresses, card-links.tsx) listens for the hub's addresses as it loads
+vi.mock("../../lib/store", () => ({ useStore: mocks.useStore, getSession: mocks.getSession, dropDelegated: mocks.dropDelegated, noteReanswer: mocks.noteReanswer, onHubEvent: () => () => {} }));
 vi.mock("../../lib/delegate", async (orig) => ({ ...await orig<typeof import("../../lib/delegate")>(), loadDelegated: mocks.loadDelegated, reanswer: mocks.reanswer }));
 vi.mock("../../ui/atoms", async (orig) => ({ ...await orig<typeof import("../../ui/atoms")>(), toast: mocks.toast }));
 vi.mock("../../ui/icons", () => ({ Icon: ({ name }: { name: string }) => <span data-icon={name} /> }));

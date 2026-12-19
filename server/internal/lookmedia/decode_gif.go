@@ -25,7 +25,22 @@ func decodeGIF(raw []byte) (*Animation, error) {
 		return nil, ErrAnimationTooLong
 	}
 
-	g, err := gif.DecodeAll(bytes.NewReader(raw))
+	src := raw
+	if binary.LittleEndian.Uint16(raw[6:8]) == 0 || binary.LittleEndian.Uint16(raw[8:10]) == 0 {
+		if w > 0xFFFF || h > 0xFFFF {
+			return nil, ErrNotImage
+		}
+		patched := bytes.Clone(raw)
+		if binary.LittleEndian.Uint16(patched[6:8]) == 0 {
+			binary.LittleEndian.PutUint16(patched[6:8], uint16(w))
+		}
+		if binary.LittleEndian.Uint16(patched[8:10]) == 0 {
+			binary.LittleEndian.PutUint16(patched[8:10], uint16(h))
+		}
+		src = patched
+	}
+
+	g, err := gif.DecodeAll(bytes.NewReader(src))
 	if err != nil || len(g.Image) == 0 {
 		return nil, ErrNotImage
 	}
@@ -105,6 +120,7 @@ func prescanGIF(raw []byte) (w, h, nFrames, totalDelayMS int, err error) {
 	}
 	w = int(binary.LittleEndian.Uint16(raw[6:8]))
 	h = int(binary.LittleEndian.Uint16(raw[8:10]))
+	zeroW, zeroH := w == 0, h == 0
 	packed := raw[10]
 	pos := 13
 	if packed&0x80 != 0 {
@@ -116,6 +132,7 @@ func prescanGIF(raw []byte) (w, h, nFrames, totalDelayMS int, err error) {
 	}
 	pendingDelay := 0
 	haveGCE := false
+	var framePixels int64
 	for pos < len(raw) {
 		switch raw[pos] {
 		case 0x3B: // Trailer
@@ -139,11 +156,28 @@ func prescanGIF(raw []byte) (w, h, nFrames, totalDelayMS int, err error) {
 			if pos+10 > len(raw) {
 				return 0, 0, 0, 0, ErrNotImage
 			}
+			left := int(binary.LittleEndian.Uint16(raw[pos+1 : pos+3]))
+			top := int(binary.LittleEndian.Uint16(raw[pos+3 : pos+5]))
+			fw := int(binary.LittleEndian.Uint16(raw[pos+5 : pos+7]))
+			fh := int(binary.LittleEndian.Uint16(raw[pos+7 : pos+9]))
+			if fw <= 0 || fh <= 0 {
+				return 0, 0, 0, 0, ErrNotImage
+			}
+			if zeroW {
+				w = max(w, left+fw)
+			}
+			if zeroH {
+				h = max(h, top+fh)
+			}
+			if int64(fw)*int64(fh) > MaxCanvasPixels {
+				return w, h, nFrames, totalDelayMS, ErrTooManyPixels
+			}
 			nFrames++
 			if nFrames > MaxSourceFrames {
 				return w, h, nFrames, totalDelayMS, ErrTooManyFrames
 			}
-			if int64(nFrames)*int64(w)*int64(h) > MaxSourcePixels {
+			framePixels += max(int64(w)*int64(h), int64(fw)*int64(fh))
+			if framePixels > MaxSourcePixels {
 				return w, h, nFrames, totalDelayMS, ErrTooManyFrames
 			}
 			d := DefaultFrameDelay

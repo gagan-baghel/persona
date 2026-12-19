@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {registerHooks, stripTypeScriptTypes} from 'node:module';
 import test from 'node:test';
+import {resolveArkTSImport} from './support/arkts-import.mjs';
 
 registerHooks({
   resolve(name,ctx,next) {
     if (ctx.parentURL?.endsWith('.ets') && ['../platform/HubTransport','./HubRepository','./ClientModel'].includes(name))
       return {url:'group-test:'+name,shortCircuit:true};
-    if (ctx.parentURL?.endsWith('.ets') && name.startsWith('.')) return {url:new URL(name+'.ets',ctx.parentURL).href,shortCircuit:true};
+    if (ctx.parentURL?.endsWith('.ets') && name.startsWith('.')) return resolveArkTSImport(name,ctx.parentURL);
     return next(name,ctx);
   },
   load(url,ctx,next) {

@@ -159,11 +159,13 @@ struct UsageProjectsSection: View {
             .accessibilityElement(children: .combine)
             let shown = expanded.contains(g) ? list : Array(list.prefix(Self.first))
             ForEach(shown) { p in row(p, top: top) }
-            if list.count > shown.count {
-                Button(String(localized: "Show \(list.count - shown.count) More", comment: "Token usage by project: shows the group's other projects")) {
-                    expanded.insert(g)
+            if list.count > Self.first {
+                // Show All N / Show Less, N the group's projects (3.10.1 `.all`, #23900).
+                DisclosureButton(kind: .all(list.count), open: expanded.contains(g), identifier: "token.projects.more") {
+                    withAnimation(Theme.Motion.standard) {
+                        if expanded.contains(g) { expanded.remove(g) } else { expanded.insert(g) }
+                    }
                 }
-                .font(Theme.Font.secondary).lineLimit(1)
                 .padding(.leading, Theme.Space.l + Theme.Space.s)
             }
         }

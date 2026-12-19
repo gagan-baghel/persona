@@ -1,3 +1,4 @@
+import PersonaModuleAPI
 import SwiftUI
 
 // Review an Agent's changes (#151, docs/web/review.md「Web: the Review panel」, the approved iOS plan): every changed file's
@@ -41,6 +42,7 @@ struct ReviewPage: View {
 
     /// The chat takes no messages: the review is read-only.
     private var canSend: Bool { model.session(review.key)?.canSend ?? true }
+    private var layout: SecondaryLayout<FileWorkspacePlacement> { SecondaryLayout(model.link(review.key.group)) }
 
     var body: some View {
         NavigationStack {
@@ -58,6 +60,14 @@ struct ReviewPage: View {
                 .toolbar {
                     SheetClose(id: "review.close") { dismiss() }
                     ToolbarItem(placement: .principal) { title }
+                    if layout.choice(.diffScope) == .more || layout.choice(.reviewCommit) == .more {
+                        ToolbarItem(placement: .primaryAction) {
+                            LayoutMore {
+                                if layout.choice(.diffScope) == .more { scopePicker }
+                                if layout.choice(.reviewCommit) == .more { chooseCommit }
+                            }
+                        }
+                    }
                 }
                 .safeAreaInset(edge: .bottom) { bottomBar }
                 .task(id: review.phase) {
@@ -93,6 +103,7 @@ struct ReviewPage: View {
         .fsLive(group: review.key.group, machineID: review.key.machineID, cwd: review.cwd, paths: [], git: true) { change in
             if change.git, review.review != nil { review.stale = true }
         }
+        .sheet(isPresented: $pickingCommit) { commitPicker }
         .sheet(isPresented: $finishing) { finishSheet }
         .accessibleConfirmationDialog(Text("Delete the review's \(review.drafts.count) comments?"), isPresented: $confirmDiscard, titleVisibility: .visible) {
             Button(role: .destructive) {
@@ -135,20 +146,29 @@ struct ReviewPage: View {
 
     private var scopeBar: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
-            Picker(selection: segment) {
-                Text("Uncommitted").tag(Segment.uncommitted)
-                Text("Branch [Review]").tag(Segment.branch)
-                Text("Since a Commit").tag(Segment.since)
-            } label: { Text("What to Review") }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("review.scope")
+            if layout.shows(.diffScope) { scopePicker.pickerStyle(.segmented) }
+            if layout.shows(.reviewCommit), !layout.shows(.diffScope) || layout.choice(.reviewCommit) == .pinned {
+                chooseCommit.themedButton()
+            }
             if let line = against {
                 Text(line).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(2)
             }
         }
         .padding(.horizontal, Theme.Space.page)
         .padding(.vertical, Theme.Space.m)
-        .sheet(isPresented: $pickingCommit) { commitPicker }
+    }
+
+    private var scopePicker: some View {
+        Picker(selection: segment) {
+            Text("Uncommitted").tag(Segment.uncommitted)
+            Text("Branch [Review]").tag(Segment.branch)
+            if layout.choice(.reviewCommit) == nil { Text("Since a Commit").tag(Segment.since) }
+        } label: { Text("What to Review") }
+            .accessibilityIdentifier("review.scope")
+    }
+
+    private var chooseCommit: some View {
+        Button { pickingCommit = true } label: { Label("Pick a Commit", systemImage: Theme.Icon.gitBranch) }
     }
 
     /// What the files on disk are compared with.

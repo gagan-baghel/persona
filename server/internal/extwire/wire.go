@@ -3,7 +3,9 @@
 // registry with its secrets, the programs, the connectors and their credentials, mail, the Feishu and WeChat bots —
 // and answers their routes; the hub relays the apps' requests to it as they are and keeps the last of what the
 // manager reports for the apps (features, the extensions' parts of the API). Both import this package, neither
-// imports the other.
+// imports the other. The hub's program links everything this package imports, so it imports only contracts the hub
+// may link (depguard.Shared): a type built on a manager-only contract (collabwire, say) belongs in that contract or in
+// extmgr, not here (cmd/persona-hub TestPersonaHubDoesNotLinkTheManager).
 package extwire
 
 import (
@@ -15,13 +17,26 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+const webBundleConsumeCopyRoute = "POST " + webBundleRuntimePath + "/copy-refs/{ref}/consume"
+
 // Routes are the routes the manager answers (net/http patterns): the hub relays each request on them to the manager
 // over a relay stream (RelayKind), so a response streams (SSE, a WebSocket) as it did. The manager registers these
 // and no others (extmgr.TestRoutesAreTheWireOnes).
 var Routes = []string{
 	"/api/v1/extensions",
 	"/api/v1/extensions/",
+	"GET /api/v1/extensions/-/discover",
+	"GET " + webBundlePath,
+	"POST " + webBundlePath + "/authorize",
+	"POST " + webBundlePath + "/revoke",
+	"GET " + webBundleRuntimePath + "/payload",
+	"POST " + webBundleRuntimePath + "/actions/{action}",
+	webBundleConsumeCopyRoute,
+	"POST " + webBundleRuntimePath + "/queries/{query}",
 	"/api/v1/extensions/-/web-shells",
+	RouteThemeTokens,
+	RouteWebSurfaces,
+	RouteWebSurfacePayload,
 	"/api/v1/admin/extensions",
 	"/api/v1/admin/extensions/",
 	"/api/v1/plugins",
@@ -29,8 +44,32 @@ var Routes = []string{
 	"/api/v1/connectors",
 	"/api/v1/connectors/",
 	"/api/v1/bots/",
+	// The meeting the owner sends the Feishu meeting bot into (feature lark_meeting_join).
+	"POST /api/v1/meetings/lark/join",
+	"GET /api/v1/meetings/lark/join/{id}",
+	"GET /api/v1/meetings/lark/upcoming",
+	"POST /api/v1/meetings/lark/calendar-grant",
+	// The meetings the assistant joins and books, at any provider (feature meetings_join).
+	"GET /api/v1/meetings/upcoming",
+	"POST /api/v1/meetings/calendar-grant",
+	"POST /api/v1/meetings/join",
+	"GET /api/v1/meetings/joins/{id}",
+	"DELETE /api/v1/meetings/joins/{id}",
+	"GET /api/v1/meetings/bookings",
+	"POST /api/v1/meetings/bookings",
+	"DELETE /api/v1/meetings/bookings/{id}",
+	"POST /api/v1/meetings/bookings/{id}/skip",
+	"GET /api/v1/meetings/rules",
+	"PUT /api/v1/meetings/rules",
 	"/api/v1/channels/{id}/bind",
 	"/api/v1/mail/",
+	"GET /api/v1/settings/inbox-twin",
+	"PUT /api/v1/settings/inbox-twin",
+	"GET /api/v1/settings/collab",
+	"PUT /api/v1/settings/collab",
+	"GET /api/v1/settings/collab/lark",
+	"PUT /api/v1/settings/collab/lark",
+	"/api/v1/collab/",
 	"/api/v1/imessage",
 	"/api/v1/imessage/",
 	"/api/v1/agents",
@@ -55,15 +94,26 @@ var Routes = []string{
 	"/api/v1/machines/{mid}/iphone/",
 	"/api/v1/machines/{mid}/cloud",
 	"/api/v1/machines/{mid}/cloud/",
+	"/api/v1/machines/{mid}/code-intel",
+	"/api/v1/machines/{mid}/code-intel/",
 	"/api/v1/machines/{mid}/desktop", // a Linux desktop's VNC (#18142)
 	"/api/v1/iphone",
 	"/api/v1/iphone/",
 	"/api/v1/error-reports",
+	"/api/v1/telemetry/web", // the web app's own timings, while the manager sends telemetry (feature telemetry)
 	"/api/v1/subscriptions",
 	"/api/v1/subscriptions/",
 	"/api/v1/text-lookup",
 	"/api/v1/text-lookup/",
-	"/api/v1/avatars/", // AvatarsRoute
+	"/api/v1/avatars/",   // AvatarsRoute
+	"/api/v1/map-tiles",  // MapTilesRoute
+	"/api/v1/map-tiles/", // MapTileRoute
+	// A Feishu document for the native reader, read through the manager's lark-cli (feature lark_docs, #22873). A Lark
+	// gateway extension that takes the lark prefix answers it instead (migratablePrefixes).
+	"GET /api/v1/lark/raw/documents/read",
+	// The cross-extension read-only cursor (assistantwire.AggregateCursorPath): registered only while
+	// assistant.aggregate_cursor is on; an extension's token reads it with agents.read.
+	"GET /api/v1/assistant/extensions/aggregate-cursor",
 }
 
 // KeptRoutes are GET routes whose last answer the hub keeps and gives while the manager is away, so the apps keep
@@ -77,12 +127,15 @@ var KeptRoutes = []string{
 	"/api/v1/extensions/-/shortcuts",
 	"/api/v1/extensions/-/triage-templates",
 	"/api/v1/extensions/-/web-shells",
+	"/api/v1/extensions/-/notification-categories",
 }
 
 // Headers the hub sets on a relayed request: who asked, as its auth found it. Any the client sent are dropped.
 const (
 	HeaderHub            = "X-Persona-Hub"
-	HeaderClient         = "X-Persona-Client"          // sanitized client platform/version ("web/1", "ios-app/3.0+400", …)
+	HeaderClient         = "X-Persona-Client"      // sanitized client platform/version ("web/1", "ios-app/3.0+400", …)
+	HeaderUIPlatform     = "X-Persona-UI-Platform" // the platform in the hub's kept UI list key
+	HeaderUICapabilities = "X-Persona-UI-Capabilities"
 	HeaderDevice         = "X-Persona-Device"          // the device token's id ("" for the master token)
 	HeaderDeviceName     = "X-Persona-Device-Name"     // its name
 	HeaderRole           = wire.HeaderRole             // full | answer | extension | … (the Go SDK has it too)
@@ -94,6 +147,10 @@ const (
 	HeaderRemote         = "X-Persona-Remote"          // the caller's address
 	HeaderLoopbackOrigin = "X-Persona-Loopback-Origin" // loopback http://<host>:<port> origin, set only by the hub for local plaintext requests
 	HeaderLang           = wire.HeaderLang             // the language the hub would answer it in
+	// HeaderVoiceOriginDevice is sent by a voice extension on a live user-spoken delegation (POST .../messages or
+	// POST /api/v1/assistant/conversations) to name the paired user device on the active voice WebSocket. The hub
+	// strips it before relaying and accepts it only after verifying an active live voice /ws for that paired device.
+	HeaderVoiceOriginDevice = "X-Persona-Voice-Origin-Device"
 )
 
 // Hub → manager.
@@ -156,11 +213,12 @@ type Authorize struct {
 // Authorized is MethodAuthorize's answer. OK false with Extension set: a live token without the scope (Scope says
 // which); Extension "": no such token.
 type Authorized struct {
-	OK        bool     `json:"ok"`
-	Extension string   `json:"extension,omitempty"`
-	Name      string   `json:"name,omitempty"`
-	Scopes    []string `json:"scopes,omitempty"`
-	Scope     string   `json:"scope,omitempty"`
+	NotifyInstallation string   `json:"notify_installation,omitempty"`
+	OK                 bool     `json:"ok"`
+	Extension          string   `json:"extension,omitempty"`
+	Name               string   `json:"name,omitempty"`
+	Scopes             []string `json:"scopes,omitempty"`
+	Scope              string   `json:"scope,omitempty"`
 	// Owner is the token's Assistant's current trust verdict, if reported.
 	Owner OwnerVerdict `json:"owner,omitzero"`
 }
@@ -205,6 +263,25 @@ func (v *OwnerVerdict) UnmarshalJSON(data []byte) error {
 type Emit struct {
 	Event  string          `json:"event"`
 	Params json.RawMessage `json:"params"`
+}
+
+// WebTelemetry is POST /api/v1/telemetry/web's body: the web app's own timings, numbers only (internal/telemetry's
+// WebMeasure says which names and ranges it records).
+type WebTelemetry struct {
+	Measures []WebMeasure `json:"measures"`
+}
+
+// WebMeasure is one of them: "ttfb", "dom_ready", "load", "lcp", "inp" or "long_frame" in milliseconds, or "cls",
+// the cumulative layout shift in thousandths.
+type WebMeasure struct {
+	Name  string `json:"name"`
+	Value int64  `json:"value"`
+}
+
+// WebTelemetryReply is its answer: whether the manager sends telemetry, and how many of the measures it recorded.
+type WebTelemetryReply struct {
+	Enabled  bool `json:"enabled"`
+	Recorded int  `json:"recorded"`
 }
 
 // ErrorReports is EventErrorReports' params.
@@ -263,6 +340,26 @@ type Report struct {
 	// and its hello carries the modules marker: On adds module.<id> to the features, !On removes the built-in module's
 	// flag of the same id (the installed provider decides). An older manager sends none, and an older hub ignores them.
 	Modules []ModuleProvider `json:"modules,omitempty"`
+	// InboxAgentPrefixesDeclared: InboxAgentPrefixes lists the active trigger prefixes configured on this manager's
+	// Lark extension (empty falls back to "/agent"). InboxAgentPrefixesUnreadable means extension settings could not
+	// be loaded or parsed, so restricted inbox replies targeting this manager fail closed. Older managers omit
+	// InboxAgentPrefixesDeclared and fall back to "/agent" at the hub.
+	InboxAgentPrefixesDeclared   bool     `json:"inbox_agent_prefixes_declared,omitempty"`
+	InboxAgentPrefixes           []string `json:"inbox_agent_prefixes,omitempty"`
+	InboxAgentPrefixesUnreadable bool     `json:"inbox_agent_prefixes_unreadable,omitempty"`
+	// NotifyCategoriesDeclared: NotifyCategories lists every enabled extension's declared notification categories
+	// (contributes.notification_categories, #13402) with the owner's current contribution switch and the category's
+	// priority, titles in the manager's default language. The hub resolves POST /api/v1/notify's `category` against
+	// the report of the caller's manager: a switched-off category is muted, and the priority is the alert's default
+	// push level. An older manager omits both fields, so the hub checks categories neither and accepts them as today.
+	NotifyCategoriesDeclared bool                     `json:"notify_categories_declared,omitempty"`
+	NotifyCategories         []ExtensionAlertCategory `json:"notify_categories,omitempty"`
+	// VoiceExtensionsDeclared: VoiceExtensions lists every enabled extension on this manager whose kind is "voice"
+	// (built-in voice, hub.json voice, or installed voice package). The hub uses this list so only genuine voice
+	// extensions can track live voice WebSocket calls and attribute voice-delegated turns to the live paired device.
+	// Older managers omit VoiceExtensionsDeclared and fall back to matching only "voice".
+	VoiceExtensionsDeclared bool     `json:"voice_extensions_declared,omitempty"`
+	VoiceExtensions         []string `json:"voice_extensions,omitempty"`
 }
 
 // ModuleID is a module's id (module.<id> is its flag).
@@ -418,9 +515,21 @@ const (
 	// HubMachinesStatus: {extension, request} → wire.MachinesStatusResult: returns the current connection and
 	// confirmation status of a computer.
 	HubMachinesStatus = "machines.status"
+	// HubDeviceRelayDevices: {extension, request} → wire.DeviceRelayDevicesResult: lists online paired
+	// full-access devices advertising a named relay channel over /api/v1/ws.
+	HubDeviceRelayDevices = "device.relay.devices"
+	// HubDeviceRelayCall: {extension, request} → wire.DeviceRelayCallResult: relays an opaque JSON payload
+	// to one specific paired device on a named channel without cross-device fallback.
+	HubDeviceRelayCall = "device.relay.call"
+	// HubDeviceRelayCancel: {extension, request} → wire.DeviceRelayCancelResult: cancels an in-flight relay
+	// call owned by the calling extension.
+	HubDeviceRelayCancel = "device.relay.cancel"
 	// HubViewLinkMint: {ttl_seconds?} → {token, expires_at}: mints a short-lived read-only view link token
 	// (jv_...) for owner-only private channel links; cannot be exchanged for a permanent credential.
 	HubViewLinkMint = "auth.view_link"
+	// HubMachinesExec: {extension, request} → wire.MachinesExecResult: executes a confirmed command on an online,
+	// confirmed computer owned by the calling manager (#16741).
+	HubMachinesExec = "machines.exec"
 )
 
 // MethodAccept: {id} → {}: the hub holds a request for the manager (a relayed route): it dials the relay with the id.
@@ -440,3 +549,25 @@ type Accept struct {
 type LooksGone struct {
 	IDs []string `json:"ids"`
 }
+
+// MessagingEventType names a manager push about a messaging source (docs/extensions/extension-messaging.md).
+type MessagingEventType string
+
+// EventMessagingChanged tells the apps to read GET /api/v1/messaging again: a source's settings or conversations
+// changed.
+const EventMessagingChanged MessagingEventType = "messaging"
+
+// MessagingChangedEvent is the messaging push the manager broadcasts; on the wire
+// {"type":"messaging","source":...,"conversations":[...],"settings_changed"?}, the same shape an extension source
+// pushes.
+type MessagingChangedEvent struct {
+	Type            MessagingEventType `json:"type"`
+	Source          string             `json:"source"`
+	Conversations   []string           `json:"conversations"`
+	SettingsChanged bool               `json:"settings_changed,omitempty"`
+}
+
+// The collaboration routes' results (GET /api/v1/collab/groups and the rest) are collabwire's (GroupsResult,
+// MemberResult, RunResult, RelayResult), not this package's: the hub links everything extwire imports, and collabwire
+// is not a package the hub may link (cmd/persona-hub TestPersonaHubDoesNotLinkTheManager). Put a new collaboration
+// result in collabwire or extmgr.

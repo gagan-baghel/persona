@@ -1,4 +1,4 @@
 {
-  "owner_only": "開発中の拡張機能はハブのマシン上でのみ接続できます（personad extension dev）",
+  "owner_only": "開発中の拡張機能は Persona サーバーを動かしているコンピューター上でのみ接続できます（personad extension dev）",
   "not_found": "開発中の拡張機能 {id} はありません"
 }

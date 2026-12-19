@@ -61,6 +61,7 @@ func (s *Service) requestBlockers(ctx context.Context, task PlanTask) []string {
 	if st := s.todoBlockerDB(); st != nil {
 		rows, err := st.ListTodoBlockersByTodo(ctx, task.TodoID)
 		if err != nil {
+			rejectTodoListCache(ctx)
 			return []string{task.RequestGate}
 		}
 		return s.requestBlockersForRows(ctx, task, rows)
@@ -106,12 +107,8 @@ func (s *Service) requestBlockersForIDs(ctx context.Context, task PlanTask, ids 
 }
 
 func (s *Service) requestPrerequisiteAccepted(ctx context.Context, dep Todo, parent string) bool {
-	if dep.PartOf != parent || dep.DoneAt == nil || dep.Cancelled() || dep.StartError != "" ||
-		dep.DoneBy != db.DoneByReview || dep.Supervision.state(dep) != reviewAccepted || len(dep.Supervision.Reviews) == 0 {
-		return false
-	}
-	review := dep.Supervision.Reviews[len(dep.Supervision.Reviews)-1]
-	if review.Verdict != reviewAccepted {
+	review := triageLatestReview(dep.Supervision)
+	if dep.PartOf != parent || dep.Cancelled() || dep.StartError != "" || !todoPrerequisiteAccepted(dep) || review == nil || review.Verdict != reviewAccepted {
 		return false
 	}
 	if !review.UserCheck {
@@ -200,6 +197,7 @@ const (
 	queueOwnerStart
 	queueQuotaStart
 	queueDispatch
+	queueReconnectWait
 )
 
 func (s *Service) replaceTaskQueue(ctx context.Context, task PlanTask, next *TaskQueue, policy queueCASPolicy) bool {
@@ -216,7 +214,8 @@ func (s *Service) replaceTaskQueue(ctx context.Context, task PlanTask, next *Tas
 	current := &plan.Tasks[index]
 	expected, _ := json.Marshal(task.Queue)
 	actual, _ := json.Marshal(current.Queue)
-	if current.TodoID != task.TodoID || current.RequestGate != task.RequestGate || policy == queueOwnerStart && !current.OwnerStarted || string(expected) != string(actual) {
+	if current.TodoID != task.TodoID || current.RequestGate != task.RequestGate || policy == queueOwnerStart && !current.OwnerStarted ||
+		policy == queueReconnectWait && !sameStartSettlement(*current, task) || string(expected) != string(actual) {
 		return false
 	}
 	current.Queue = next
@@ -254,7 +253,17 @@ func (s *Service) replaceTaskQueue(ctx context.Context, task PlanTask, next *Tas
 	}); ok {
 		plan.UpdatedAt = time.Now().UTC()
 		replacement, _ := json.Marshal(next)
-		changed, err = store.CompareTaskQueue(ctx, plan.ID, index, task.TodoID, expected, replacement, decision, task.run, plan.UpdatedAt, gate)
+		run := task.run
+		if policy == queueReconnectWait && current.run == nil {
+			run = nil
+		}
+		if attemptStore, ok := st.(interface {
+			CompareTaskQueueAttempt(context.Context, string, int, string, json.RawMessage, json.RawMessage, json.RawMessage, *db.TodoRun, string, time.Time, *db.TodoDispatchGate) (bool, error)
+		}); policy == queueReconnectWait && ok {
+			changed, err = attemptStore.CompareTaskQueueAttempt(ctx, plan.ID, index, task.TodoID, expected, replacement, decision, run, task.startAttempt.KeyString(), plan.UpdatedAt, gate)
+		} else {
+			changed, err = store.CompareTaskQueue(ctx, plan.ID, index, task.TodoID, expected, replacement, decision, run, plan.UpdatedAt, gate)
+		}
 	} else {
 		if policy == queueQuotaStart {
 			ready, err := s.gatewayTaskReadyAt(ctx, task, task.Queue.Gateway.Since)

@@ -1,0 +1,4 @@
+{
+  "setting_change": "允许 Agent 按你确认的授权沟通：{enabled}。每份授权限定 Agent、收件人、话题、身份和截止时间。关闭后停止所有授权读取和发送。",
+  "scope": "Agent：{agent}；任务：{task}；收件人：{recipients}；话题：{topic}；身份：{identity}；任务结束或 {deadline} 到期，取先到者。允许群聊：{groups}；允许 @所有人：{everyone}。仅授权沟通，不含花钱、删除或审批。"
+}

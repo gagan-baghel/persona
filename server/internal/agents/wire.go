@@ -53,6 +53,9 @@ type AgentSession struct {
 	// The hub reads none of it, so it is kept as the source wrote it and fields added later pass through; the apps
 	// draw it as a charge. Optional: older sources leave it out.
 	Quota json.RawMessage `json:"quota,omitempty"`
+	// Model is the model the source last saw the conversation use, when it knows; shown in the conversation's
+	// settings. Optional: older sources leave it out.
+	Model string `json:"model,omitempty"`
 }
 
 // AgentBlock is one block of a message: text, tool-call {name,status,summary,input}, tool-result, or anything

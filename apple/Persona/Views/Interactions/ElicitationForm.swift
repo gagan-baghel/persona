@@ -1,3 +1,4 @@
+import PersonaKit
 import SwiftUI
 import PersonaWire
 
@@ -5,7 +6,8 @@ import PersonaWire
 /// web and Android). A form in the subset the app can draw: a row per field, Decline / Submit, and Cancel under them. A
 /// form outside it: Decline / Hand Back to Computer, so the terminal answers it. A link: who asks, where it goes and the
 /// whole URL, Open Link in the app's link card (as every link in a conversation), and Continue only once this card
-/// opened it. The panel's ⋯ › Handle in Terminal on Computer hands any of them back, as on every card.
+/// opened it. The panel's Hand Back to Computer under the body hands a form it can fill and a link back, where the hub
+/// offers it (`CardActions`, #24224).
 struct ElicitationForm: View {
     @Environment(AppModel.self) private var model
     /// The chat's link card; nil outside a chat, where this card opens its own (`link`).
@@ -28,6 +30,14 @@ struct ElicitationForm: View {
     private var schema: JSONValue? { request?.requestedSchema }
     private var isLink: Bool { request?.isURL == true }
     private var canFill: Bool { request?.isForm == true && Elicitation.supported(schema) }
+
+    /// A form this app can neither fill nor open: Hand Back to Computer takes Submit's place, and the card draws no
+    /// other (`InteractionPanel`, #24224).
+    static func handsBackInPlace(_ ix: Interaction) -> Bool {
+        guard ix.kind == .elicitation else { return false }
+        let r = ix.elicitation
+        return !(r?.isURL == true || (r?.isForm == true && Elicitation.supported(r?.requestedSchema)))
+    }
     private var fields: [Elicitation.Field] { Elicitation.fields(schema, order: request?.fieldOrder) }
     private var ready: Bool { Elicitation.resolution(interaction, .accept, values: values, opened: opened) != nil }
 
@@ -220,7 +230,7 @@ struct ElicitationForm: View {
                     .themedButton(prominent: true)
                     .disabled(!ready)
                     .accessibilityIdentifier(isLink ? "elicitation.continue" : "elicitation.submit")
-                } else if interaction.noHandBack != true {
+                } else if CardActions.agentCard(interaction, localOnly: false).handBack != nil {
                     Button { handBack() } label: {
                         Text("Hand Back to Computer").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
                     }
@@ -268,7 +278,7 @@ struct ElicitationForm: View {
 
     /// The message with its inline Markdown (bold, code, links), else as written.
     private static func inline(_ message: String) -> AttributedString {
-        (try? AttributedString(markdown: message, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+        (try? AttributedString(markdown: SingleTildeEscape.apply(message), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(message)
     }
 

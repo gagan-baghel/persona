@@ -85,6 +85,42 @@
             "normal",
             "high"
           ]
+        },
+        "material_receipts": {
+          "type": "array",
+          "maxItems": 50,
+          "description": "Register external sources. Supply a revision, digest, or verification time only when known from a read.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "url"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "maxLength": 2048,
+                "description": "The original HTTP(S) source URL."
+              },
+              "canonical_ref": {
+                "type": "string",
+                "maxLength": 2048,
+                "description": "The stable source reference, if different from the URL."
+              },
+              "read_revision": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "digest_id": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "verified_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
         }
       }
     }
@@ -124,6 +160,42 @@
             "normal",
             "high"
           ]
+        },
+        "material_receipts": {
+          "type": "array",
+          "maxItems": 50,
+          "description": "Register external sources. Supply a revision, digest, or verification time only when known from a read.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "url"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "maxLength": 2048,
+                "description": "The original HTTP(S) source URL."
+              },
+              "canonical_ref": {
+                "type": "string",
+                "maxLength": 2048,
+                "description": "The stable source reference, if different from the URL."
+              },
+              "read_revision": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "digest_id": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "verified_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
         }
       }
     }
@@ -163,13 +235,49 @@
             "normal",
             "high"
           ]
+        },
+        "material_receipts": {
+          "type": "array",
+          "maxItems": 50,
+          "description": "Register external sources. Supply a revision, digest, or verification time only when known from a read.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "url"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "maxLength": 2048,
+                "description": "The original HTTP(S) source URL."
+              },
+              "canonical_ref": {
+                "type": "string",
+                "maxLength": 2048,
+                "description": "The stable source reference, if different from the URL."
+              },
+              "read_revision": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "digest_id": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "verified_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
         }
       }
     }
   },
   "personal_todo_delegate/en": {
     "Name": "personal_todo_delegate",
-    "Description": "When asked to hand off a personal checklist item to AI, return the linked task ID and create the task if needed. Use the normal planning and approval flow to start work.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "Description": "When asked to hand off a personal checklist item to AI, return the linked task ID and create the task if needed. Carry material references and recorded revisions in the task link. Use the normal planning and approval flow to start work.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -186,7 +294,7 @@
   },
   "personal_todo_delegate/ja": {
     "Name": "personal_todo_delegate",
-    "Description": "依頼された個人のチェックリスト項目をAIタスクに関連付け、タスクIDを返します。既存のタスクは再利用し、実行は通常の計画と承認の手順で進めます。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "Description": "依頼された個人のチェックリスト項目をAIタスクに関連付け、タスクIDを返します。資料の参照と確認済みの版はタスクのリンクに引き継ぎます。既存のタスクは再利用し、実行は通常の計画と承認の手順で進めます。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -203,7 +311,7 @@
   },
   "personal_todo_delegate/zh-Hans": {
     "Name": "personal_todo_delegate",
-    "Description": "用户要求把个人待办交给 AI 时，返回关联的任务 ID，需要时创建任务。执行工作仍走原有计划和审批流程。",
+    "Description": "用户要求把个人待办交给 AI 时，返回关联的任务 ID，需要时创建任务。资料引用及已登记的版次会随任务链接传递。执行工作仍走原有计划和审批流程。",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -288,6 +396,42 @@
         "done": {
           "type": "boolean",
           "description": "True to complete, false to reopen."
+        },
+        "material_receipts": {
+          "type": "array",
+          "maxItems": 50,
+          "description": "Upsert whole source receipts by normalized URL. Other sources and completion stay unchanged.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "url"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "maxLength": 2048,
+                "description": "The original HTTP(S) source URL."
+              },
+              "canonical_ref": {
+                "type": "string",
+                "maxLength": 2048,
+                "description": "The stable source reference, if different from the URL."
+              },
+              "read_revision": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "digest_id": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "verified_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
         }
       }
     }
@@ -335,6 +479,42 @@
         "done": {
           "type": "boolean",
           "description": "True to complete, false to reopen."
+        },
+        "material_receipts": {
+          "type": "array",
+          "maxItems": 50,
+          "description": "Upsert whole source receipts by normalized URL. Other sources and completion stay unchanged.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "url"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "maxLength": 2048,
+                "description": "The original HTTP(S) source URL."
+              },
+              "canonical_ref": {
+                "type": "string",
+                "maxLength": 2048,
+                "description": "The stable source reference, if different from the URL."
+              },
+              "read_revision": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "digest_id": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "verified_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
         }
       }
     }
@@ -382,6 +562,42 @@
         "done": {
           "type": "boolean",
           "description": "True to complete, false to reopen."
+        },
+        "material_receipts": {
+          "type": "array",
+          "maxItems": 50,
+          "description": "Upsert whole source receipts by normalized URL. Other sources and completion stay unchanged.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "url"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "maxLength": 2048,
+                "description": "The original HTTP(S) source URL."
+              },
+              "canonical_ref": {
+                "type": "string",
+                "maxLength": 2048,
+                "description": "The stable source reference, if different from the URL."
+              },
+              "read_revision": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "digest_id": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "verified_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
         }
       }
     }

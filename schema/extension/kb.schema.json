@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "kb.schema.json",
   "title": "Knowledge base",
-  "description": "What an extension's program may ask of the knowledge base directly (docs/extensions/extensions.md \"Knowledge base RPC\"): kb.list, kb.recent, kb.get, kb.day, kb.search, kb.owner (permission kb.read), kb.update, kb.put_recording and kb.put_doc (kb.write), and the events event.kb.changed / event.kb.forgotten. An extension's kb.update is attributed to it: it may not touch what the user or another extension holds (conflict), and it holds the locked fields it writes (docs/assistant/knowledge.md \"Who holds a field\"). Params are strict: no contribution, and an unknown field is invalid_params. A connector hands the knowledge base its conversations, items and posts through the connector calls instead (connector.schema.json). Plugin-side: only the hub and the program speak it.",
+  "description": "What an extension's program may ask of the knowledge base directly (docs/extensions/extensions.md \"Knowledge base RPC\"): kb.list, kb.recent, kb.get, kb.day, kb.search, kb.owner (permission kb.read), kb.update, kb.put_recording and kb.put_doc (kb.write), the separately granted recording enhancement RPCs kb.put_speaker_turns, kb.read_recording_audio, kb.ack_recording_audio and kb.regenerate_recap, and the events event.kb.changed / event.kb.forgotten. An extension's kb.update is attributed to it: it may not touch what the user or another extension holds (conflict), and it holds the locked fields it writes (docs/assistant/knowledge.md \"Who holds a field\"). Params are strict: no contribution, and an unknown field is invalid_params. A connector hands the knowledge base its conversations, items and posts through the connector calls instead (connector.schema.json). Plugin-side: only the hub and the program speak it.",
   "x-side": "plugin",
   "x-methods": {
     "kb.list": {"from": "program", "params": "KBListParams", "result": "KBListResult"},
@@ -15,7 +15,11 @@
     "kb.import_checkpoint": {"from": "program", "params": "KBImportCheckpointParams", "result": "KBImportCheckpointResult"},
     "kb.sent_markers": {"from": "program", "params": "KBSentMarkersParams", "result": "KBSentMarkersResult"},
     "kb.put_recording": {"from": "program", "params": "KBPutRecordingParams", "result": "KBPutRecordingResult"},
-    "kb.put_doc": {"from": "program", "params": "KBPutDocParams", "result": "KBPutDocResult"}
+    "kb.put_doc": {"from": "program", "params": "KBPutDocParams", "result": "KBPutDocResult"},
+    "kb.put_speaker_turns": {"from": "program", "params": "KBPutSpeakerTurnsParams", "result": "KBPutSpeakerTurnsResult"},
+    "kb.ack_recording_audio": {"from": "program", "params": "KBAckRecordingAudioParams", "result": "KBAckRecordingAudioResult"},
+    "kb.read_recording_audio": {"from": "program", "params": "KBReadRecordingAudioParams", "result": "KBReadRecordingAudioResult"},
+    "kb.regenerate_recap": {"from": "program", "params": "KBRegenerateRecapParams", "result": "KBRegenerateRecapResult"}
   },
   "x-events": {
     "event.kb.changed": {"from": "hub", "params": "KBChangedEvent"},
@@ -52,7 +56,10 @@
       "properties": {
         "n": {"type": "integer", "minimum": 1, "maximum": 2147483647},
         "sent_by": {"type": "string", "enum": ["assistant"]},
-        "recalled_at": {"type": "string", "format": "date-time", "maxLength": 40}
+        "recalled_at": {"type": "string", "format": "date-time", "maxLength": 40},
+        "authored": {"type": "string", "enum": ["model", "model_edited"], "description": "Who wrote the marked line (#28305): model (it went out as the model wrote it) or model_edited (the owner changed the model's text before it went out)."},
+        "tone_card": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The tone card the marked line was written with, when its ledger row names one."},
+        "tone_card_version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "x-go-type": "int64", "description": "That tone card's version, when its ledger row knows it."}
       }
     },
     "KBSentMarkersResult": {
@@ -67,9 +74,9 @@
       "enum": ["projects", "chats", "people", "docs", "meetings", "events", "recordings", "topics"]
     },
     "KBErrorCode": {
-      "description": "error.code of a knowledge-base call besides permission_denied (data {scope}, the one missing): invalid_params, not_found, assistant_offline (the manager is away), kb_unavailable (not open yet), conflict (kb.update touches fields the user or another extension holds; data KBConflict, nothing was written). assistant_offline and kb_unavailable are worth trying again; conflict is for the user to decide. deleted: kb.put_recording of a recording the user deleted, which is not made again.",
+      "description": "error.code of a knowledge-base call besides permission_denied (data {scope}, the one missing): invalid_params, not_found, assistant_offline (the manager is away), kb_unavailable (not open yet), conflict (kb.update touches fields the user or another extension holds; data KBConflict, nothing was written). assistant_offline and kb_unavailable are worth trying again; conflict is for the user to decide. deleted: a recording the user deleted, which is not made again. Recording enhancement errors: audio_not_found (no stored audio), recording_unavailable (the recording module is off), unsupported_recording (the generic speaker layer does not accept this recording), run_reused (one speaker-import run id with another body), speakers_cleared (the owner cleared the roster), transcript_expired (only minutes remain), recording_incomplete (no usable transcript yet), recording_error (an unexpected storage failure; the message contains no host path).",
       "type": "string",
-      "enum": ["invalid_params", "not_found", "assistant_offline", "kb_unavailable", "conflict", "deleted"]
+      "enum": ["invalid_params", "not_found", "assistant_offline", "kb_unavailable", "conflict", "deleted", "audio_not_found", "recording_unavailable", "unsupported_recording", "run_reused", "speakers_cleared", "transcript_expired", "recording_incomplete", "recording_error"]
     },
     "KBConflict": {
       "description": "The data of a conflict error: field → who holds it (user, or ext:<extension id>); a linked entity's field is <kind>/<id>.<field>.",
@@ -116,6 +123,8 @@
       "additionalProperties": false,
       "properties": {
         "kind": {"$ref": "#/$defs/KBKind"},
+        "body_state": {"type": "array", "items": {"type": "string"}, "description": "Match any listed body state before pagination. An empty list allows all states."},
+        "include_untitled": {"type": "boolean"},
         "tag": {"type": "string"},
         "limit": {"type": "integer", "minimum": 0, "maximum": 200, "description": "0 is 30."},
         "offset": {"type": "integer", "minimum": 0},
@@ -144,6 +153,10 @@
         "relevance": {"type": "integer", "description": "0–100: how much it concerns the owner."},
         "tags": {"type": "array", "items": {"type": "string"}},
         "updated": {"type": "string", "format": "date-time"},
+        "body_state": {"type": "string", "enum": ["complete", "pending_sync", "truncated", "denied_permission", "restricted_l4", "unsupported_type", "no_minutes", "not_found", "too_large"]},
+        "body_bytes": {"type": "integer", "minimum": 0},
+        "body_fetched_at": {"type": "string", "format": "date-time"},
+        "body_source_updated_at": {"type": "string", "format": "date-time"},
         "modified_at": {"type": "string", "format": "date-time", "description": "When the entity was last modified on disk (for recordings: meta.updated, advancing when minutes or summary are rewritten; for controlled docs: last write time). Absent when unset or from an older hub."},
         "revision": {"type": "integer", "x-go-type": "int64", "description": "Entity revision counter when present (recordings and documents)."},
         "minutes_version": {"type": "integer", "description": "Recording minutes version counter; absent on non-recordings or recordings without minutes."},
@@ -219,6 +232,8 @@
         "recap": {"description": "An all-day recording's day recap, once written (docs/assistant/day-recap.md); kept as the hub sends them."},
         "speakers": {"$ref": "#/$defs/KBDetailSpeakers", "x-go-pointer": true, "description": "A hub-transcribed meeting's speaker list and timeline (docs/assistant/meeting-minutes.md \"Speakers (#17674)\"); absent when the meeting has no speaker timeline."},
         "points": {"type": "array", "items": {"$ref": "#/$defs/KBTopicPoint"}, "description": "A topic's knowledge points (docs/assistant/knowledge.md \"Topics\")."},
+        "fingerprint": {"type": "string", "description": "A topic's fingerprint for an organizing call's expected_fingerprint (docs/assistant/knowledge.md \"Organizing topics\")."},
+        "organizing": {"type": "array", "items": {"$ref": "#/$defs/KBTopicBatch"}, "description": "The pending, applying, stale and rejected organizing batches that name a topic, merge proposals among them."},
         "profiles": {"type": "object", "additionalProperties": {"$ref": "#/$defs/KBProfileRecord"}, "description": "A person's profiles by writer (\"user\", \"ext:<id>\"), as written; summary shows them too (docs/assistant/knowledge.md \"Person profiles\")."},
         "paused": {"type": "string", "description": "A recording's in-flight state that nothing can settle, as KBEntry.paused: module_off when the recording module is off. Derived when read, never stored."},
         "project_mode": {"type": "string", "description": "Reference-only for a project that stores pointers. Omitted means full."},
@@ -231,6 +246,12 @@
       "description": "Speaker separation state of a hub-transcribed meeting.",
       "type": "string",
       "enum": ["waiting", "ready", "failed", "cleared"],
+      "x-enum": "closed"
+    },
+    "KBMinutesState": {
+      "description": "The lifecycle of a recording's minutes or day recap: pending until the round writes it, ready once written, failed when the round gave up.",
+      "type": "string",
+      "enum": ["pending", "ready", "failed"],
       "x-enum": "closed"
     },
     "KBSpeakerID": {
@@ -293,6 +314,7 @@
       "properties": {
         "needs_review": {"type": "boolean"},
         "timeline_end": {"type": "integer", "x-go-type": "int64"},
+        "timeline_hash": {"type": "string", "description": "SHA-256 of the timeline prefix through timeline_end, when available."},
         "evidence": {"type": "array", "items": {"$ref": "#/$defs/KBProjectEvidenceRef"}},
         "fields": {"type": "object", "additionalProperties": {"$ref": "#/$defs/KBProjectFieldFreshness"}}
       },
@@ -381,6 +403,160 @@
       },
       "required": ["field", "reason"]
     },
+    "KBTopicPointID": {
+      "type": "string",
+      "x-id": "KBTopicPointID",
+      "description": "One knowledge point of a topic, as points.json names it (p12)."
+    },
+    "KBTopicBatchID": {
+      "type": "string",
+      "x-id": "KBTopicBatchID",
+      "description": "A batch of organizing edits."
+    },
+    "KBTopicMove": {
+      "description": "Points moved to a subtopic: one that exists, or a new one at that path.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ids": {"type": "array", "items": {"$ref": "#/$defs/KBTopicPointID"}, "minItems": 1},
+        "to": {"type": "array", "items": {"type": "string"}, "description": "The subtopic's path; empty is the topic itself."}
+      },
+      "required": ["ids"]
+    },
+    "KBTopicRename": {
+      "description": "A subtopic given a new name for its last level; what is under it moves along.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "name": {"type": "string"}
+      },
+      "required": ["path", "name"]
+    },
+    "KBTopicFold": {
+      "description": "A subtopic folded into the level above: its points and subtopics move up one level.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {"type": "array", "items": {"type": "string"}, "minItems": 1}
+      },
+      "required": ["path"]
+    },
+    "KBTopicGroup": {
+      "description": "A topic made to hold other topics: a name and one line, no points of its own. The call that makes it names its slug as the topic.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "description": "At most 40 characters, and no other topic's name, slug or alias."},
+        "note": {"type": "string", "description": "One line on what the group holds."}
+      },
+      "required": ["name"]
+    },
+    "KBTopicOpResult": {
+      "description": "What became of one organizing edit.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "topic": {"type": "string", "description": "The topic the edit is of."},
+        "op": {"$ref": "#/$defs/KBTopicOpKind"},
+        "index": {"type": "integer", "minimum": 0, "description": "Its place in its list (0 for new_group, parent and merge_into); for an undo, the call of the batch it undoes."},
+        "outcome": {"$ref": "#/$defs/KBTopicOpOutcome"},
+        "reason": {"$ref": "#/$defs/KBTopicOpReason"},
+        "detail": {"type": "string", "description": "What the reason is about: the ids not found, who holds the parent, the batch."}
+      },
+      "required": ["topic", "op", "index", "outcome"]
+    },
+    "KBTopicOpKind": {
+      "description": "The edit an outcome is about: its list, or in an undo's answer paths (the points a topic got back), new_group (a group taken away again) or topic (a topic gone or made again).",
+      "type": "string",
+      "enum": ["new_group", "parent", "move_points", "rename_path", "fold_path", "merge_into", "paths", "topic"],
+      "x-enum": "closed"
+    },
+    "KBTopicOpOutcome": {
+      "description": "What became of one organizing edit.",
+      "type": "string",
+      "enum": ["applied", "dropped", "pending", "proposed", "undone", "skipped"],
+      "x-enum": "closed"
+    },
+    "KBTopicOpReason": {
+      "description": "Why an organizing edit was dropped or skipped.",
+      "type": "string",
+      "enum": ["point_not_found", "path_not_found", "bad_path", "bad_name", "no_change", "parent_self", "parent_cycle",
+               "parent_not_found", "held", "too_many_points", "merge_self", "merge_not_found", "rejected", "stale", "changed",
+               "name_taken", "slug_taken", "too_many_topics", "not_empty"],
+      "x-enum": "closed"
+    },
+    "KBTopicHint": {
+      "description": "A soft limit a topic hits after an organizing call and did not before (the prompts' own thresholds).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {"$ref": "#/$defs/KBTopicHintCode"},
+        "topic": {"type": "string"},
+        "path": {"type": "array", "items": {"type": "string"}, "description": "The subtopic, for a subtopic's hint."},
+        "count": {"type": "integer", "minimum": 0}
+      },
+      "required": ["code", "topic", "count"]
+    },
+    "KBTopicHintCode": {
+      "description": "A soft limit of the organizing prompts.",
+      "type": "string",
+      "enum": ["many_points", "many_subtopics", "small_subtopic", "deep_subtopic", "many_topics", "deep_topic"],
+      "x-enum": "closed"
+    },
+    "KBTopicOrganizeResult": {
+      "description": "An organizing call's answer: every edit's outcome, the thresholds it left, its batch.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "batch": {"type": "string", "x-id": "KBTopicBatchID"},
+        "dry_run": {"type": "boolean"},
+        "stale": {"type": "boolean", "description": "The topic changed since expected_fingerprint (for a confirmation: a topic of the batch changed, or an edit would no longer apply): nothing was done; read the topic again."},
+        "ops": {"type": "array", "items": {"$ref": "#/$defs/KBTopicOpResult"}},
+        "hints": {"type": "array", "items": {"$ref": "#/$defs/KBTopicHint"}, "description": "Only the ones the call added."},
+        "fingerprint": {"type": "string", "description": "The topic's after the call, for a next call without reading it again; none on a stale answer."}
+      },
+      "required": ["ops"]
+    },
+    "KBTopicBatchEdit": {
+      "description": "One topic's part of an organizing batch.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "topic": {"type": "string"},
+        "tree_fingerprint": {"type": "string", "description": "The topic itself, its parent and who holds it, when the edits were checked: a confirmation needs it unchanged. Empty for a new group, which is no topic yet: a confirmation checks that its slug and name are free still."},
+        "points_fingerprint": {"type": "string", "description": "Its points' ids, paths, kinds and texts, for edits that move points: a confirmation needs them unchanged too."},
+        "parent_created": {"type": "string", "format": "date-time", "description": "When the topic parent names was made: a confirmation sets the parent only under that same topic."},
+        "new_group": {"$ref": "#/$defs/KBTopicGroup", "x-go-pointer": true, "description": "The topic is made as a group (a confirmation makes it before any parent is set); absent when not."},
+        "parent": {"type": "string", "x-go-pointer": true, "description": "The parent set, empty for the top level; absent when none."},
+        "move_points": {"type": "array", "items": {"$ref": "#/$defs/KBTopicMove"}},
+        "rename_path": {"type": "array", "items": {"$ref": "#/$defs/KBTopicRename"}},
+        "fold_path": {"type": "array", "items": {"$ref": "#/$defs/KBTopicFold"}},
+        "merge_into": {"type": "string", "description": "A whole-topic merge the user is asked about, never applied by a pass."}
+      },
+      "required": ["topic", "tree_fingerprint"]
+    },
+    "KBTopicBatch": {
+      "description": "A batch of organizing edits: who made it, when, why, where it stands, and the edits it holds.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "x-id": "KBTopicBatchID"},
+        "by": {"type": "string", "description": "persona (the built-in pipeline), ext:<extension id>, or user."},
+        "at": {"type": "string", "format": "date-time"},
+        "why": {"type": "string"},
+        "state": {"$ref": "#/$defs/KBTopicBatchState"},
+        "decided": {"type": "string", "format": "date-time", "description": "When it was applied, confirmed, rejected, made stale or undone."},
+        "edits": {"type": "array", "items": {"$ref": "#/$defs/KBTopicBatchEdit"}}
+      },
+      "required": ["id", "by", "at", "state", "edits"]
+    },
+    "KBTopicBatchState": {
+      "description": "Where an organizing batch stands.",
+      "type": "string",
+      "enum": ["applied", "applying", "pending", "rejected", "stale", "undone"],
+      "x-enum": "closed"
+    },
     "KBTopicPoint": {
       "description": "One knowledge point of a topic, under up to two levels of subtopics (path).",
       "type": "object",
@@ -460,9 +636,12 @@
       "properties": {
         "n": {"type": "integer", "description": "The message's first line in the day's file, from 1."},
         "text": {"type": "string"},
-        "sent_by": {"type": "string", "enum": ["assistant"], "description": "Present only for a unique match in the sent-as-user ledger, with sent.read."},
+        "sent_by": {"type": "string", "enum": ["assistant"], "description": "Present only for a unique match in the sent-as-user ledger of a message a model wrote and Persona sent from the owner's account, with sent.read. A line the owner typed through Persona is not marked."},
         "sent_ledger_id": {"type": "integer", "x-go-type": "int64", "description": "The matching ledger row."},
-        "recalled_at": {"type": "string", "format": "date-time", "x-go-pointer": true, "description": "When this matched send was recalled; the archive may still contain its text."}
+        "recalled_at": {"type": "string", "format": "date-time", "x-go-pointer": true, "description": "When this matched send was recalled; the archive may still contain its text."},
+        "authored": {"type": "string", "enum": ["model", "model_edited"], "description": "Who wrote a marked line (#28305): model (it went out as the model wrote it) or model_edited (the owner changed the model's text before it went out). For a ledger row written before the field existed it is derived from how the row was let through."},
+        "tone_card": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The tone card a marked line was written with, when its ledger row names one."},
+        "tone_card_version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "x-go-type": "int64", "description": "That tone card's version, when its ledger row knows it."}
       },
       "required": ["n", "text"]
     },
@@ -522,10 +701,24 @@
         "people": {"type": "array", "items": {"type": "string"}},
         "dirs": {"type": "array", "items": {"type": "string"}, "description": "A project's code directories, <machine>:<path>."},
         "projects": {"type": "array", "items": {"type": "string"}},
-        "merge_into": {"type": "string", "description": "Refused (conflict) when the user or another extension holds anything on the project folded away; no before."},
+        "merge_into": {"type": "string", "description": "Projects: refused (conflict) when the user or another extension holds anything on the project folded away; no before. Topics (an extension's, alone, with expected_fingerprint): only ever proposed, as a pending batch the user answers (docs/assistant/knowledge.md \"Organizing topics\")."},
         "profile": {"$ref": "#/$defs/KBPersonProfile", "x-go-pointer": true, "description": "People only: this extension's own profile of the person, replacing the one it wrote before (one with no items removes it). Nobody else's profile, nor pinned or note, is touched; before.profile is the one replaced. A profile breaking a rule is invalid_params and nothing is written."},
+        "communication_style": {"type": "string", "x-go-pointer": true, "description": "Chats and people only: concise, bounded note on how the owner communicates with this contact or conversation; an empty string clears it."},
         "evidence": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/KBEvidence"}, "description": "Kept as the provenance of the fields this write holds."},
-        "unlock": {"type": "array", "items": {"type": "string"}, "description": "Fields this extension holds, handed back to the built-in pipeline; unlocking pinned clears it."}
+        "unlock": {"type": "array", "items": {"type": "string"}, "description": "Fields this extension holds, handed back to the built-in pipeline; unlocking pinned clears it."},
+        "new_group": {"$ref": "#/$defs/KBTopicGroup", "x-go-pointer": true, "description": "Topics, organizing: make the topic id (its slug, which must be free) as a group: a name and one line, no points of its own, for other topics to sit under. It takes parent, why, dry_run, pending and batch, and no expected_fingerprint (there is no topic to read yet); in a pending batch, a later call's parent may name the group."},
+        "parent": {"type": "string", "x-go-pointer": true, "description": "Topics, organizing: the slug of the topic to sit under, empty for the top level. Needs expected_fingerprint; a topic changed since is stale and nothing is written."},
+        "move_points": {"type": "array", "items": {"$ref": "#/$defs/KBTopicMove"}, "maxItems": 60, "description": "Topics, organizing: points moved to a subtopic that exists or a new one."},
+        "rename_path": {"type": "array", "items": {"$ref": "#/$defs/KBTopicRename"}, "maxItems": 60, "description": "Topics, organizing: a subtopic given a new name."},
+        "fold_path": {"type": "array", "items": {"$ref": "#/$defs/KBTopicFold"}, "maxItems": 60, "description": "Topics, organizing: a subtopic folded into the level above."},
+        "why": {"type": "string", "description": "Topics, organizing: one line on why, kept with the batch."},
+        "expected_fingerprint": {"type": "string", "description": "Topics, organizing: the topic's fingerprint as kb.get showed it; the call is refused whole (stale, with no fingerprint: read the topic again) when the topic changed since."},
+        "dry_run": {"type": "boolean", "description": "Topics, organizing: check and answer, write nothing."},
+        "pending": {"type": "boolean", "description": "Topics, organizing: check and keep the edits in a pending batch for the user to confirm; nothing is written."},
+        "batch": {"type": "string", "x-id": "KBTopicBatchID", "description": "Topics, organizing: add this call's edits to a batch of the same writer that is still open."},
+        "confirm_batch": {"type": "string", "x-id": "KBTopicBatchID", "description": "Topics: the user's yes to a pending batch; kb.update cannot confirm."},
+        "reject_batch": {"type": "string", "x-id": "KBTopicBatchID", "description": "Topics: the user's no to a pending batch; kb.update cannot reject."},
+        "undo_batch": {"type": "string", "x-id": "KBTopicBatchID", "description": "Topics: put back what a batch of this extension applied."}
       },
       "required": ["kind", "id"]
     },
@@ -534,7 +727,8 @@
       "properties": {
         "id": {"type": "string"},
         "before": {"type": "object", "additionalProperties": {}, "description": "The previous value of each field written (null when unset; summary is the old text, profile this extension's own profile before), for the extension's own undo."},
-        "ignored": {"type": "array", "items": {"$ref": "#/$defs/KBIgnoredField"}, "description": "Fields the update carried that its kind does not use (a person's summary and log, for one), and links to make that the user removed: not applied, each with why."}
+        "ignored": {"type": "array", "items": {"$ref": "#/$defs/KBIgnoredField"}, "description": "Fields the update carried that its kind does not use (a person's summary and log, for one), and links to make that the user removed: not applied, each with why."},
+        "organize": {"$ref": "#/$defs/KBTopicOrganizeResult", "x-go-pointer": true, "description": "An organizing call on a topic: every edit's outcome, the new thresholds it left, and its batch."}
       },
       "required": ["id"]
     },
@@ -563,6 +757,115 @@
       "type": "string",
       "x-id": "KBRecordingMeetingID",
       "description": "A calendar item's or imported meeting's id in the knowledge base."
+    },
+    "KBRawSpeakerTurn": {
+      "description": "One engine-labelled speaking interval encoded as [start_seconds, end_seconds, cluster]. The hub validates the finite, nonnegative times and nonempty cluster, then assigns its own speaker ids; no names or biometric profiles are accepted.",
+      "x-opaque": "Heterogeneous JSON tuple [start, end, cluster]"
+    },
+    "KBSpeakerRole": {
+      "type": "string",
+      "enum": ["owner", "other", "unknown"],
+      "x-enum": "closed",
+      "description": "A generic role hint for one raw speaker cluster. The hub uses owner only for its existing owner-speaker mark and never stores a name, biometric profile or extension-specific profile."
+    },
+    "KBSpeakerRoleHint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role"],
+      "properties": {
+        "role": {"$ref": "#/$defs/KBSpeakerRole"},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1, "x-go-pointer": true, "description": "Optional finite confidence in the role, from 0 to 1."}
+      }
+    },
+    "KBPutSpeakerTurnsParams": {
+      "description": "kb.put_speaker_turns (permission kb.put_speaker_turns, granted by name only): import a generic raw speaker timeline into a day recording or a meeting accepted by the existing speaker layer. run identifies this attempt for idempotent retries: the same run and body change nothing, and the same run with another body returns run_reused. engine names the producing tool. covered optionally lists the analyzed spans in recording seconds. Only times and raw cluster labels are accepted; the hub never stores embeddings, biometric profiles, speaker names or extension-specific profile fields. A cleared roster, expired transcript, unsupported recording, deleted recording or read-only knowledge base is refused with a structured code.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "run", "engine", "turns"],
+      "properties": {
+        "id": {"$ref": "#/$defs/KBRecordingID"},
+        "run": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Stable id of this import attempt; a retry must repeat the exact body."},
+        "engine": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Name and optional version of the audio-analysis tool, stored as provenance only."},
+        "covered": {"type": "array", "maxItems": 20000, "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "description": "Analyzed [start, end] spans in recording seconds; omitted when unknown."},
+        "turns": {"type": "array", "maxItems": 20000, "items": {"$ref": "#/$defs/KBRawSpeakerTurn"}},
+        "speakers": {"type": "object", "maxProperties": 64, "additionalProperties": {"$ref": "#/$defs/KBSpeakerRoleHint"}, "description": "Optional role hints keyed by a cluster label appearing in turns. At most one cluster may be owner. The hints join the import idempotency digest. The hub applies owner to its existing owner-speaker mark only while the user has not manually edited speaker identity."}
+      }
+    },
+    "KBPutSpeakerTurnsResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "changed"],
+      "properties": {
+        "id": {"$ref": "#/$defs/KBRecordingID"},
+        "changed": {"type": "boolean", "description": "False for an exact idempotent retry that wrote nothing."}
+      }
+    },
+    "KBAckRecordingAudioParams": {
+      "description": "Permanently close and delete all staged audio for a day recording. Requires the named kb.ack_recording_audio grant. Echo the complete held snapshot from the last read after consuming it. If spans changed, read again before acknowledging.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "held"],
+      "properties": {
+        "id": {"$ref": "#/$defs/KBRecordingID"},
+        "held": {"type": "array", "minItems": 1, "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}}
+      }
+    },
+    "KBAckRecordingAudioResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": {"$ref": "#/$defs/KBRecordingID"}
+      }
+    },
+    "KBReadRecordingAudioParams": {
+      "description": "kb.read_recording_audio (permission kb.read_recording_audio, granted by name only): read the audio the hub holds for one recording. The id is a recording UUID; there is no path, chunk name or host file parameter. from_seconds is a recording-time offset (default 0), rounded to the nearest PCM sample. max_bytes is the even PCM byte budget (default 524288, maximum 4194304). A recording with no held audio returns audio_not_found; a gap at from_seconds returns zero bytes and the next held position rather than crossing the gap.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": {"$ref": "#/$defs/KBRecordingID"},
+        "from_seconds": {"type": "number", "minimum": 0, "maximum": 86400},
+        "max_bytes": {"type": "integer", "minimum": 2, "maximum": 4194304, "description": "Must be even: the audio is 16-bit mono samples."}
+      }
+    },
+    "KBReadRecordingAudioResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "format", "sample_rate", "channels", "from_seconds", "data", "bytes", "held"],
+      "properties": {
+        "id": {"$ref": "#/$defs/KBRecordingID"},
+        "format": {"type": "string", "description": "Always pcm_s16le: signed 16-bit little-endian PCM."},
+        "sample_rate": {"type": "integer", "description": "Always 16000."},
+        "channels": {"type": "integer", "description": "Always 1 (mono)."},
+        "from_seconds": {"type": "number", "description": "The sample-aligned position the bytes start at."},
+        "data": {"type": "string", "description": "Standard base64 of the contiguous PCM bytes; empty when the requested position is in a gap."},
+        "bytes": {"type": "integer", "description": "Number of decoded PCM bytes before base64 encoding."},
+        "held": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "description": "Every currently held audio span [start, end] in recording seconds."},
+        "next_from_seconds": {"type": "number", "x-go-pointer": true, "description": "The next position to request: the current position while more contiguous audio may remain, or the next held span after a gap. Absent when no held audio remains at or after this read."},
+        "audio_upload_complete": {"type": "boolean", "x-go-pointer": true, "description": "Present for an active day-audio staging window: whether the uploader marked the set complete. Absent for meetings and after the window closes or expires."},
+        "audio_sealed_at": {"type": "string", "description": "RFC 3339 time of the first completion mark; present only when audio_upload_complete is true."},
+        "audio_until": {"type": "string", "description": "RFC 3339 deadline of the active day-audio staging window; absent for meetings and after closure or expiry."}
+      }
+    },
+    "KBRegenerateRecapParams": {
+      "description": "kb.regenerate_recap (permission kb.regenerate_recap, granted by name only): ask the existing asynchronous minutes/day-recap round to regenerate this recording's text. A day recording's recap is regenerated; a supported meeting's minutes are. The call only marks the existing state due and wakes the round; it neither writes the recap directly nor waits for the model.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": {"$ref": "#/$defs/KBRecordingID"},
+        "silent": {"type": "boolean", "description": "When true, refreshing a day recap does not arm a new historical or next-day push. An already waiting normal evening push remains armed. Ignored for meeting minutes."}
+      }
+    },
+    "KBRegenerateRecapResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "state"],
+      "properties": {
+        "id": {"$ref": "#/$defs/KBRecordingID"},
+        "state": {"$ref": "#/$defs/KBMinutesState", "description": "Always pending: the existing round will write the result and notify clients."}
+      }
     },
     "KBPutRecordingParams": {
       "description": "kb.put_recording (kb.write): create or update the extension's own recording with its minutes and, optionally, its transcript (docs/extensions/extensions.md \"Writing recordings and minutes\"). It is the extension's: no other extension may write it, and no extension a recording the phone uploaded (permission_denied). The same params again change nothing; a recording the user deleted is not made again (deleted). A recording with minutes is kept past recording_days, its minutes until minutes_days.",
@@ -604,7 +907,8 @@
       "properties": {
         "text": {"type": "string"},
         "at": {"type": "number", "description": "Seconds from the recording's start."},
-        "photo": {"type": "integer"}
+        "photo": {"type": "integer"},
+        "artifact": {"type": "integer", "description": "The shared meeting material it cites: that material's n in the recording's artifacts."}
       },
       "required": ["text", "at"]
     },
@@ -615,6 +919,7 @@
         "text": {"type": "string"},
         "at": {"type": "number", "description": "Seconds from the recording's start."},
         "photo": {"type": "integer"},
+        "artifact": {"type": "integer", "description": "The shared meeting material it cites: that material's n in the recording's artifacts."},
         "who": {"type": "string"}
       },
       "required": ["text", "at"]
@@ -630,6 +935,7 @@
         "due_date": {"type": "string", "description": "YYYY-MM-DD, when by is one date."},
         "at": {"type": "number", "description": "Seconds from the recording's start."},
         "photo": {"type": "integer"},
+        "artifact": {"type": "integer", "description": "The shared meeting material it cites: that material's n in the recording's artifacts."},
         "todo_id": {"type": "string", "x-id": "KBTodoID", "description": "The hub's: the to-do made of it."}
       },
       "required": ["id", "what", "at"]

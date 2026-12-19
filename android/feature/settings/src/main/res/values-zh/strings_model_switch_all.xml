@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Switch all models (docs/assistant/model-config.md "Switch all models"). -->
+<resources>
+    <string name="settings_switch_all_open">一键切换模型…</string>
+    <string name="settings_switch_all_hint">一步把所有默认模型换成另一个模型来源。</string>
+    <string name="settings_switch_all_title">一键切换模型</string>
+    <string name="settings_switch_all_intro">只改默认值。除非你在下面另外选择，对话会保持当前使用的模型。先预览；10 分钟内可以撤销。</string>
+    <string name="settings_switch_all_group_launcher">你电脑上的 Agent</string>
+    <string name="settings_switch_all_group_managed">由 Persona 管理</string>
+    <string name="settings_switch_all_group_api">API 连接</string>
+    <string name="settings_switch_all_health_limited">受限</string>
+    <string name="settings_switch_all_health_down">不可用</string>
+    <string name="settings_switch_all_health_unknown">状态未知</string>
+    <string name="settings_switch_all_model">模型</string>
+    <string name="settings_switch_all_source_default">来源的默认模型</string>
+    <string name="settings_switch_all_effort">思考档位</string>
+    <string name="settings_switch_all_keep_effort">保持各自的档位</string>
+    <string name="settings_switch_all_options">另外</string>
+    <string name="settings_switch_all_include_background">同时切换后台处理模型</string>
+    <string name="settings_switch_all_include_background_hint">默认不切换：后台处理调用频率高，切到登录式订阅启动器容易触发风控或限流。</string>
+    <string name="settings_switch_all_legacy_background_warning">此旧版无法保持后台处理模型不变。应用后也会切换这些模型。</string>
+    <string name="settings_switch_all_legacy_background_confirm">我已了解，并同意同时切换后台处理模型。</string>
+    <string name="settings_switch_all_background_kept_badge">默认保留</string>
+    <string name="settings_switch_all_include_overrides">同时切换单独指定了模型的用途</string>
+    <string name="settings_switch_all_include_tiers">同时切换当前方案的 Agent 预设</string>
+    <string name="settings_switch_all_replace_balanced_tiers">也替换平衡池</string>
+    <string name="settings_switch_all_replace_balanced_tiers_hint">默认关闭，保留现有多模型平衡池；开启后会一并替换为所选单模型（10 分钟内可撤销）。</string>
+    <string name="settings_switch_all_replace_balanced_preview">已开启替换平衡池：当前方案中的平衡池预设也会被替换为所选单模型（10 分钟内可撤销恢复）。</string>
+    <string name="settings_switch_all_clear_routines">让自带模型的定时任务改为跟随默认</string>
+    <string name="settings_switch_all_follow">让所有当前对话跟随默认</string>
+    <string name="settings_switch_all_follow_hint">默认关闭。撤销不会把对话改回原来的模型。</string>
+    <string name="settings_switch_all_preview">预览</string>
+    <string name="settings_switch_all_apply">应用（%1$d）</string>
+    <string name="settings_switch_all_apply_idle">应用</string>
+    <string name="settings_switch_all_routine_follows">跟随默认 · %1$s</string>
+    <string name="settings_switch_all_nothing">无需更改：都已在使用这个模型。</string>
+    <string name="settings_switch_all_undo">撤销</string>
+    <string name="settings_switch_all_undone">已撤销切换。</string>
+    <string name="settings_switch_all_conflict">模型设置在载入后有变化，现已刷新，请重新预览。</string>
+    <string name="settings_switch_all_undo_expired">撤销这次切换的 10 分钟已过。</string>
+    <string name="settings_switch_all_undo_conflict">切换之后模型设置又有变化，无法按原样撤销，请在本页直接修改。</string>
+    <plurals name="settings_switch_all_done">
+        <item quantity="other">已切换 %1$d 项。</item>
+    </plurals>
+    <plurals name="settings_switch_all_changes">
+        <item quantity="other">将更改 %1$d 项</item>
+    </plurals>
+    <plurals name="settings_switch_all_conversations">
+        <item quantity="other">%1$d 个对话将跟随默认</item>
+    </plurals>
+    <plurals name="settings_switch_all_background_skipped">
+        <item quantity="other">默认保留后台处理（%1$d）</item>
+    </plurals>
+    <plurals name="settings_switch_all_skipped">
+        <item quantity="other">%1$d 项保持不变</item>
+    </plurals>
+    <string name="settings_switch_all_directions_title">方向主管固定模型</string>
+    <string name="settings_switch_all_directions_desc">固定后，主管对话和它启动的 Agent 都用这个模型，一键切换会自动跳过。</string>
+    <string name="settings_switch_all_directions_empty">当前还没有方向主管。</string>
+    <string name="settings_switch_all_direction_follows">跟随全局默认</string>
+    <string name="settings_switch_all_direction_pin">固定</string>
+    <string name="settings_switch_all_direction_edit">编辑</string>
+    <string name="settings_switch_all_direction_unpin">恢复跟随全局</string>
+    <string name="settings_switch_all_direction_save">保存</string>
+    <string name="settings_switch_all_direction_cancel">取消</string>
+    <string name="settings_switch_all_direction_source">固定到来源</string>
+    <string name="settings_switch_all_direction_launchers_only">方向主管只能固定到 Agent 启动器来源。</string>
+    <string name="settings_switch_all_direction_pin_saved">已将「%1$s」固定到 %2$s</string>
+    <string name="settings_switch_all_direction_pin_cleared">「%1$s」已恢复跟随全局默认</string>
+    <string name="settings_switch_all_pinned_badge">已固定，跳过</string>
+    <plurals name="settings_switch_all_pinned_directions">
+        <item quantity="other">已固定 %1$d 个方向</item>
+    </plurals>
+    <plurals name="settings_switch_all_pinned_conversations">
+        <item quantity="other">已固定 %1$d 个对话</item>
+    </plurals>
+    <string name="settings_switch_all_will_skip_both">将跳过 %1$d 个固定方向和 %2$d 个固定对话</string>
+    <plurals name="settings_switch_all_will_skip_directions">
+        <item quantity="other">将跳过 %1$d 个固定方向</item>
+    </plurals>
+    <plurals name="settings_switch_all_will_skip_conversations">
+        <item quantity="other">将跳过 %1$d 个固定对话</item>
+    </plurals>
+    <plurals name="settings_switch_all_pinned_skipped">
+        <item quantity="other">已固定，跳过（%1$d）</item>
+    </plurals>
+    <string name="settings_switch_all_quota_left">剩余 %1$d%%</string>
+    <string name="settings_switch_all_role_main">主对话</string>
+    <string name="settings_switch_all_role_supervisor">主管</string>
+    <string name="settings_switch_all_picked_at">%1$s设置的模型</string>
+    <string name="settings_switch_all_launcher_change">下一轮换启动器</string>
+    <string name="settings_switch_all_other_engine">下一条消息交接</string>
+    <string name="settings_switch_all_across_title">默认换成另一种 Agent 时也跟过去</string>
+    <string name="settings_switch_all_across_hint">默认换成另一种 Agent（比如 Claude Code 换成 Codex）时，主对话和跟随默认的主管会在下一条消息交接过去。关闭时它们留在原来的 Agent 上。</string>
+    <string name="settings_switch_all_across_needs_segments">需要打开对话分段，这台服务器上现在是关的。打开之前，对话会留在原来的 Agent 上。</string>
+    <string name="settings_switch_all_across_save_failed">没有保存：%1$s</string>
+    <string name="settings_switch_all_mode_single">单模型</string>
+    <string name="settings_switch_all_mode_balanced">平衡使用</string>
+    <string name="settings_switch_all_balanced_intro">勾选 2–3 个来源（至少 2 个 Agent 启动器或托管来源），组成跨家族、按剩余额度配速的平衡池。当前没有启用方案时会自动建一个，撤销时一并清掉。</string>
+    <string name="settings_switch_all_balanced_min_hint">请勾选 2–3 个来源，其中至少 2 个是启动器或托管来源。</string>
+    <string name="settings_switch_all_balanced_tiers_included">平衡使用模式下自动包含。</string>
+    <string name="settings_switch_all_balanced_pool_badge">平衡池</string>
+    <string name="settings_switch_all_will_create_profile">将自动创建并启用「%1$s」方案（撤销时一并清除）。</string>
+    <string name="settings_switch_all_pick_source_app">在对话里选的</string>
+    <string name="settings_switch_all_pick_source_start">开始时选的</string>
+    <string name="settings_switch_all_pick_source_tier">按档位开始的</string>
+    <string name="settings_switch_all_pick_source_switch">会话切换写入的</string>
+    <string name="settings_switch_all_pick_source_chat">聊天命令设置的</string>
+    <string name="settings_switch_all_pick_source_last_good">恢复到上次可用设置</string>
+</resources>

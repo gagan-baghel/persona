@@ -39,7 +39,7 @@ func TestArchivedExactLookupSearchAndInfoOverlay(t *testing.T) {
 	}
 	arch := proto.Session{
 		MachineID:        "box",
-		SessionID:        "arch-1",
+		SessionID:        "legacy.ses_offline_001",
 		Title:            "Quarterly release archived",
 		Cwd:              "/work/app",
 		Agent:            "codex",
@@ -47,7 +47,7 @@ func TestArchivedExactLookupSearchAndInfoOverlay(t *testing.T) {
 		State:            proto.StateOffline,
 		Archived:         true,
 		ArchiveChangedAt: &changedAt,
-		ReadOnlyReason:   "Task finished",
+		ReadOnlyReason:   "Runtime disconnected",
 		UpdatedAt:        changedAt.Add(-30 * time.Minute),
 	}
 	arch.SetArchiveSource(src)
@@ -67,13 +67,13 @@ func TestArchivedExactLookupSearchAndInfoOverlay(t *testing.T) {
 	m.setArchived(assistantwire.AssistantID, []proto.Session{arch, deletedArch})
 
 	// 1. Exact lookup without include_archived returns empty for archived session.
-	miss := runtimePage(t, h, "summary=0&limit=50&machine_id=box&session_id=arch-1")
+	miss := runtimePage(t, h, "summary=0&limit=50&machine_id=box&session_id=legacy.ses_offline_001")
 	if miss.Total != 0 || len(miss.Sessions) != 0 {
 		t.Fatalf("exact lookup without include_archived returned %+v", miss)
 	}
 
 	// 2. Exact lookup with include_archived=1 returns the archived session with archive_source.
-	hit := runtimePage(t, h, "summary=0&limit=50&machine_id=box&session_id=arch-1&include_archived=1")
+	hit := runtimePage(t, h, "summary=0&limit=50&machine_id=box&session_id=legacy.ses_offline_001&include_archived=1")
 	if hit.Total != 1 || len(hit.Sessions) != 1 || !hit.Sessions[0].Archived || !hit.Sessions[0].ArchiveSource().Equal(src) {
 		t.Fatalf("exact lookup with include_archived=1 = %+v", hit)
 	}
@@ -91,18 +91,18 @@ func TestArchivedExactLookupSearchAndInfoOverlay(t *testing.T) {
 		t.Fatalf("active-only search = %+v", activeOnly)
 	}
 	withArch := searchRuntime(t, h, qBase+"&include_archived=1")
-	if withArch.Total != 2 || withArch.Sessions[0].SessionID != "live-1" || withArch.Sessions[1].SessionID != "arch-1" || !withArch.Sessions[1].Archived {
+	if withArch.Total != 2 || withArch.Sessions[0].SessionID != "live-1" || withArch.Sessions[1].SessionID != "legacy.ses_offline_001" || !withArch.Sessions[1].Archived {
 		t.Fatalf("search with include_archived=1 = %+v", withArch)
 	}
 	onlyArch := searchRuntime(t, h, "search="+url.QueryEscape("is:archived Quarterly")+"&summary=1&roots=1&limit=40&include_archived=1")
-	if onlyArch.Total != 1 || onlyArch.Sessions[0].SessionID != "arch-1" {
+	if onlyArch.Total != 1 || onlyArch.Sessions[0].SessionID != "legacy.ses_offline_001" {
 		t.Fatalf("is:archived search = %+v", onlyArch)
 	}
 
 	// 5. GET /api/v1/sessions/{mid}/{sid}/info falls back to archived snapshot when machine is offline.
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/box/arch-1/info", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/box/legacy.ses_offline_001/info", nil)
 	req.SetPathValue("mid", "box")
-	req.SetPathValue("sid", "arch-1")
+	req.SetPathValue("sid", "legacy.ses_offline_001")
 	w := httptest.NewRecorder()
 	h.extensionReadable(h.withMachine(h.sessionInfo))(w, req)
 	if w.Code != http.StatusOK {
@@ -112,7 +112,7 @@ func TestArchivedExactLookupSearchAndInfoOverlay(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &offlineInfo); err != nil {
 		t.Fatal(err)
 	}
-	if !offlineInfo.Archived || offlineInfo.Title != arch.Title || !offlineInfo.ArchiveSource().Equal(src) {
+	if !offlineInfo.Archived || offlineInfo.Title != arch.Title || offlineInfo.ReadOnlyReason != arch.ReadOnlyReason || !offlineInfo.ArchiveSource().Equal(src) {
 		t.Fatalf("offline archived /info = %+v", offlineInfo)
 	}
 
@@ -124,7 +124,7 @@ func TestArchivedExactLookupSearchAndInfoOverlay(t *testing.T) {
 	nodeSide := rpc.New("n", n2hW)
 	nodeSide.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
 		if method == "session.info" {
-			return map[string]any{"session_id": "arch-1", "model": "gpt-5", "cwd": "/work/app"}, nil
+			return map[string]any{"session_id": "legacy.ses_offline_001", "model": "gpt-5", "cwd": "/work/app"}, nil
 		}
 		return nil, &rpc.Error{Code: "unknown_method", Message: method}
 	}
@@ -186,6 +186,8 @@ func TestRelayHTTPForwardsSanitizedClientHeader(t *testing.T) {
 	r.RemoteAddr = "127.0.0.1:12345"
 	r.Header.Set("Authorization", "Bearer master-token")
 	r.Header.Set(assistantwire.ClientHeader, "ios-app/3.0+400")
+	r.Header.Set("X-Persona-Client-Protocol", "2")
+	r.Header.Set("X-Persona-Min-Hub-Protocol", "1")
 	w := httptest.NewRecorder()
 	routes.ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
@@ -201,6 +203,8 @@ func TestRelayHTTPForwardsSanitizedClientHeader(t *testing.T) {
 	rBad.RemoteAddr = "127.0.0.1:12345"
 	rBad.Header.Set("Authorization", "Bearer master-token")
 	rBad.Header.Set(assistantwire.ClientHeader, "not valid / client")
+	rBad.Header.Set("X-Persona-Client-Protocol", "2")
+	rBad.Header.Set("X-Persona-Min-Hub-Protocol", "1")
 	wBad := httptest.NewRecorder()
 	routes.ServeHTTP(wBad, rBad)
 	if wBad.Code != http.StatusOK {

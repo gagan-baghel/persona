@@ -53,7 +53,7 @@ export function taskWait(todo: Todo, now: number, merges: readonly PRFacts[] = [
   if (!p && !merges.length) return undefined;
   const e = p?.evidence;
   const kinds: string[] = ["person_reply", "merge_review", "external_event", "date"];
-  const kind = e && kinds.includes(e.kind) ? e.kind : p ? "legacy" : "merge_review";
+  const kind = e?.kind === "watch" ? "external_event" : e && kinds.includes(e.kind) ? e.kind : p ? "legacy" : "merge_review";
   const contactKind = kind === "person_reply" || kind === "merge_review";
   const contact = contactKind ? sentWaitContact(e, now) : undefined;
   const deadline = p?.until ? Date.parse(p.until) : NaN;

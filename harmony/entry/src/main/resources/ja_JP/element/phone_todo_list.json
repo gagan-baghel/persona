@@ -99,6 +99,10 @@
     {
       "name": "phone_todo_review_ongoing",
       "value": "監督中"
+    },
+    {
+      "name": "phone_todo_review_recheck_waiting",
+      "value": "監督者の再確認待ち"
     }
   ]
 }

@@ -115,6 +115,8 @@ public struct ApprovalCardOptions: Sendable {
     public var allowsStartOver = true
     /// The send button shows a spinner and the card takes no input (the host is submitting).
     public var isSending = false
+    /// The host owns the delivery status. Keep the form and its answers instead of showing a sent receipt.
+    public var keepsQuestions = false
 
     public init() {}
 }
@@ -170,6 +172,29 @@ public struct ApprovalCard<Context: View>: View {
         onDismiss: (() -> Void)? = nil,
         @ViewBuilder context: @escaping (Int) -> Context
     ) {
+        self.init(questions: questions, startAt: startAt, answers: answers, submitted: submitted, skipLabel: skipLabel,
+                  continueLabel: continueLabel, sendLabel: sendLabel, customPlaceholder: customPlaceholder,
+                  sentMessage: sentMessage, options: options, onSkip: nil, onSubmit: onSubmit, onDismiss: onDismiss,
+                  context: context)
+    }
+
+    /// Whole-card Skip for a question with contextual content, with the explicit label used by the empty-context overload.
+    public init(
+        questions: [ApprovalQuestion],
+        startAt: Int = 0,
+        answers: ApprovalAnswers = ApprovalAnswers(),
+        submitted: Bool = false,
+        skipLabel: String? = "Skip",
+        continueLabel: String = "Continue",
+        sendLabel: String = "Send",
+        customPlaceholder: String = "Something else…",
+        sentMessage: String = "Answers sent",
+        options: Options = Options(),
+        onSkip: ((ApprovalAnswers) -> Void)?,
+        onSubmit: ((ApprovalAnswers) -> Void)? = nil,
+        onDismiss: (() -> Void)? = nil,
+        @ViewBuilder context: @escaping (Int) -> Context
+    ) {
         self.options = options
         self.context = context
         self.questions = questions
@@ -178,7 +203,7 @@ public struct ApprovalCard<Context: View>: View {
         self.sendLabel = sendLabel
         self.customPlaceholder = customPlaceholder
         self.sentMessage = sentMessage
-        self.onSkip = nil
+        self.onSkip = onSkip
         self.onSubmit = onSubmit
         self.onDismiss = onDismiss
         _index = State(initialValue: min(max(0, startAt), max(0, questions.count - 1)))
@@ -196,13 +221,16 @@ public struct ApprovalCard<Context: View>: View {
                     withAnimation(BUIMotion.popIn) { open = true }
                 }
                 .buttonStyle(.bui(.secondary, fontSize: 12.5))
-            } else if sent {
+            } else if sent && !options.keepsQuestions {
                 sentView
             } else {
                 card
             }
         }
         .frame(maxWidth: options.maxWidth ?? .infinity)
+        .onChange(of: options.keepsQuestions) { _, keepsQuestions in
+            if keepsQuestions { sent = false }
+        }
     }
 
     private var sentView: some View {
@@ -466,7 +494,7 @@ public struct ApprovalCard<Context: View>: View {
         if isLast {
             advanceTask?.cancel()
             customFocused = false
-            withAnimation(BUIMotion.popIn) { sent = true }
+            if !options.keepsQuestions { withAnimation(BUIMotion.popIn) { sent = true } }
             onSubmit?(answers)
         } else {
             go(to: index + 1)

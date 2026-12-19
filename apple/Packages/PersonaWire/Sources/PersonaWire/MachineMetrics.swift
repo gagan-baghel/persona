@@ -69,6 +69,100 @@ public nonisolated enum OSFamily: String, Sendable {
     }
 }
 
+/// What keeps a computer from running Agents now (#20496, docs/server/machines.md "Health problems"), in its latest
+/// sample: a disk nearly full (`used` and `limit` in bytes, like df), the user's processes or the node's open files near
+/// their limit (counts). A critical one refuses Agent starts there. Older nodes and hubs send none. Decoding never fails
+/// on one: a field of the wrong type reads as missing, a kind or severity this app does not know reads as `.unknown`,
+/// and `MetricAlert.of` skips those.
+public nonisolated struct MachineProblem: Codable, Hashable, Sendable {
+    /// What it is about, as the server's `proto.MachineProblemKind`; a kind a newer node names reads as `.unknown`.
+    public enum Kind: String, Codable, Sendable {
+        /// A disk Persona or the Agents write to is nearly full.
+        case disk
+        /// The user's processes near their limit.
+        case processes
+        /// The node's open files near its limit.
+        case openFiles = "open_files"
+        case unknown
+
+        public init(from decoder: Decoder) throws {
+            self = Kind(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+        }
+    }
+
+    /// How bad it is: a warning says so; a critical one also refuses Agent starts. A newer one reads as `.unknown`.
+    public enum Severity: String, Codable, Sendable {
+        case warning, critical, unknown
+
+        public init(from decoder: Decoder) throws {
+            self = Severity(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+        }
+    }
+
+    public var kind: Kind
+    public var severity: Severity
+    public var used: Int64
+    public var limit: Int64
+    /// A disk's mount point.
+    public var mount: String?
+    /// What of the computer's a disk holds, most important first: persona, workspace, home, temp, system.
+    public var holds: [String]?
+    /// processes: the program holding the most ended processes it never reaped, and how many (50 or more).
+    public var culprit: String?
+    public var culpritCount: Int?
+
+    public enum CodingKeys: String, CodingKey {
+        case kind, severity, used, limit, mount, holds, culprit
+        case culpritCount = "culprit_count"
+    }
+
+    public init(kind: Kind, severity: Severity, used: Int64, limit: Int64, mount: String? = nil, holds: [String]? = nil,
+                culprit: String? = nil, culpritCount: Int? = nil) {
+        self.kind = kind
+        self.severity = severity
+        self.used = used
+        self.limit = limit
+        self.mount = mount
+        self.holds = holds
+        self.culprit = culprit
+        self.culpritCount = culpritCount
+    }
+
+    public init(from decoder: Decoder) throws {
+        // Not an object at all: a problem of no kind, which nothing shows; its siblings and the sample still decode.
+        let c = try? decoder.container(keyedBy: CodingKeys.self)
+        func count(_ key: CodingKeys) -> Int64? {
+            if let v = try? c?.decodeIfPresent(Int64.self, forKey: key) { return v }
+            // A count written as a float ("2666.0") still counts; anything else does not.
+            if let v = try? c?.decodeIfPresent(Double.self, forKey: key), v.isFinite, abs(v) < 9.2e18 { return Int64(v) }
+            return nil
+        }
+        kind = (try? c?.decodeIfPresent(Kind.self, forKey: .kind)) ?? .unknown
+        severity = (try? c?.decodeIfPresent(Severity.self, forKey: .severity)) ?? .unknown
+        used = count(.used) ?? 0
+        limit = count(.limit) ?? 0
+        mount = try? c?.decodeIfPresent(String.self, forKey: .mount)
+        holds = try? c?.decodeIfPresent([String].self, forKey: .holds)
+        culprit = try? c?.decodeIfPresent(String.self, forKey: .culprit)
+        culpritCount = count(.culpritCount).map { Int(clamping: $0) }
+    }
+
+    /// The node's own word on how bad it is; nil for a severity this app does not know.
+    public var level: MetricLevel? {
+        switch severity {
+        case .critical: .critical
+        case .warning: .warning
+        case .unknown: nil
+        }
+    }
+
+    /// A disk's free bytes (its size less what is used, as df counts them).
+    public var free: Int64 { max(0, limit - used) }
+
+    /// How much of the limit is used, 0…1.
+    public var share: Double { limit > 0 ? min(1, max(0, Double(used) / Double(limit))) : 0 }
+}
+
 /// One reading (every 10 s). Nil: not measured.
 public nonisolated struct MetricSample: Codable, Hashable, Sendable {
     public var t: Int64
@@ -86,12 +180,15 @@ public nonisolated struct MetricSample: Codable, Hashable, Sendable {
     public var batteryPercent: Double?
     public var batteryCharging: Bool?
     public var tempC: Double?
+    /// What keeps the computer from running Agents now (#20496); nil from older nodes and hubs and when nothing does.
+    public var problems: [MachineProblem]?
 
     public enum CodingKeys: String, CodingKey {
         case t, cpu, cores, load
         case memUsed = "mem_used", memTotal = "mem_total", swapUsed = "swap_used", swapTotal = "swap_total"
         case netRx = "net_rx", netTx = "net_tx", diskUsed = "disk_used", diskTotal = "disk_total"
         case batteryPercent = "battery_percent", batteryCharging = "battery_charging", tempC = "temp_c"
+        case problems
     }
 
     public var date: Date { Date(timeIntervalSince1970: TimeInterval(t)) }
@@ -99,7 +196,7 @@ public nonisolated struct MetricSample: Codable, Hashable, Sendable {
     public var diskPercent: Double? { diskTotal > 0 ? 100 * Double(diskUsed) / Double(diskTotal) : nil }
     public var swapPercent: Double? { swapTotal > 0 ? 100 * Double(swapUsed) / Double(swapTotal) : nil }
 
-    public init(t: Int64, cpu: Double? = nil, cores: [Double]? = nil, load: Double? = nil, memUsed: Int64, memTotal: Int64, swapUsed: Int64, swapTotal: Int64, netRx: Double? = nil, netTx: Double? = nil, diskUsed: Int64, diskTotal: Int64, batteryPercent: Double? = nil, batteryCharging: Bool? = nil, tempC: Double? = nil) {
+    public init(t: Int64, cpu: Double? = nil, cores: [Double]? = nil, load: Double? = nil, memUsed: Int64, memTotal: Int64, swapUsed: Int64, swapTotal: Int64, netRx: Double? = nil, netTx: Double? = nil, diskUsed: Int64, diskTotal: Int64, batteryPercent: Double? = nil, batteryCharging: Bool? = nil, tempC: Double? = nil, problems: [MachineProblem]? = nil) {
         self.t = t
         self.cpu = cpu
         self.cores = cores
@@ -115,6 +212,7 @@ public nonisolated struct MetricSample: Codable, Hashable, Sendable {
         self.batteryPercent = batteryPercent
         self.batteryCharging = batteryCharging
         self.tempC = tempC
+        self.problems = problems
     }
 }
 
@@ -213,34 +311,90 @@ public nonisolated enum MetricLevel: Int, Comparable, Sendable {
 }
 
 /// What the dashboard calls out on a machine, worst first: CPU ≥ 75 / 90 %, memory ≥ 80 / 90 %, disk ≥ 80 / 90 %,
-/// load ≥ 1 / 2 per core (docs/server/machines.md「Alerts」).
+/// load ≥ 1 / 2 per core (docs/server/machines.md「Alerts」), and the node's machine problems with the node's severity
+/// ("Health problems", #20496): too many processes, too many open files, and a disk nearly full in place of the disk
+/// percentage.
 public nonisolated struct MetricAlert: Hashable, Sendable {
-    /// Which value is high: a disk alert opens the usage map (#14576).
-    public enum Kind: Sendable { case cpu, memory, disk, load, other }
+    /// Which value is high: a disk alert opens the usage map (#14576); processes and open files open their limit sheet.
+    public enum Kind: Sendable { case processes, openFiles, cpu, memory, disk, load, other }
 
     public var label: String
     public var level: MetricLevel
     public var kind: Kind
+    /// The node's machine problem behind it (#20496): its count or bytes against the limit, the program holding ended
+    /// processes, a disk's mount point. Nil for an alert read from the percentages.
+    public var problem: MachineProblem?
 
-    public init(label: String, level: MetricLevel, kind: Kind = .other) {
+    public init(label: String, level: MetricLevel, kind: Kind = .other, problem: MachineProblem? = nil) {
         self.label = label
         self.level = level
         self.kind = kind
+        self.problem = problem
+    }
+
+    /// The alert for a machine problem the node reported; nil for a kind or severity this app does not know, or a
+    /// problem without a limit.
+    public init?(problem p: MachineProblem) {
+        guard let level = p.level, p.limit > 0 else { return nil }
+        switch p.kind {
+        case .processes:
+            self.init(label: Self.title(.processes) + " · " + MetricFormat.ofLimit(p.used, p.limit), level: level, kind: .processes, problem: p)
+        case .openFiles:
+            self.init(label: Self.title(.openFiles) + " · " + MetricFormat.ofLimit(p.used, p.limit), level: level, kind: .openFiles, problem: p)
+        case .disk:
+            self.init(label: String(localized: "Disk almost full · \(MetricFormat.bytes(p.free)) free"), level: level, kind: .disk, problem: p)
+        case .unknown:
+            return nil
+        }
+    }
+
+    /// The alert's name alone: "Too many processes".
+    public static func title(_ kind: Kind) -> String {
+        switch kind {
+        case .processes: String(localized: "Too many processes")
+        case .openFiles: String(localized: "Too many open files")
+        case .cpu: String(localized: "High CPU")
+        case .memory: String(localized: "Low memory")
+        case .disk: String(localized: "Disk almost full")
+        case .load: String(localized: "High load")
+        case .other: ""
+        }
     }
 
     public static func of(_ s: MetricSample, cores: Int?) -> [MetricAlert] {
-        var out: [MetricAlert] = []
+        // The node's problems, the worst of each kind (higher severity, then less room left).
+        var problems: [Kind: MetricAlert] = [:]
+        for p in s.problems ?? [] {
+            guard let a = MetricAlert(problem: p) else { continue }
+            if let had = problems[a.kind], !Self.worse(a, than: had) { continue }
+            problems[a.kind] = a
+        }
+        var out: [MetricAlert] = [problems[.processes], problems[.openFiles]].compactMap { $0 }
         let cpu = MetricLevel.of(s.cpu, warn: 75, crit: 90)
-        if cpu > .normal { out.append(.init(label: String(localized: "High CPU"), level: cpu, kind: .cpu)) }
+        if cpu > .normal { out.append(.init(label: title(.cpu), level: cpu, kind: .cpu)) }
         let mem = MetricLevel.of(s.memPercent, warn: 80, crit: 90)
-        if mem > .normal { out.append(.init(label: String(localized: "Low memory"), level: mem, kind: .memory)) }
-        let disk = MetricLevel.of(s.diskPercent, warn: 80, crit: 90)
-        if disk > .normal { out.append(.init(label: String(localized: "Disk almost full"), level: disk, kind: .disk)) }
+        if mem > .normal { out.append(.init(label: title(.memory), level: mem, kind: .memory)) }
+        if let disk = problems[.disk] {
+            // The node's own floor, per disk: the percentage of every disk added together hides one full disk among
+            // large empty ones.
+            out.append(disk)
+        } else {
+            let disk = MetricLevel.of(s.diskPercent, warn: 80, crit: 90)
+            if disk > .normal { out.append(.init(label: title(.disk), level: disk, kind: .disk)) }
+        }
         if let perCore = MetricFormat.loadPerCore(s.load, cores: cores) {
             let l = MetricLevel.of(perCore, warn: 1, crit: 2)
-            if l > .normal { out.append(.init(label: String(localized: "High load"), level: l, kind: .load)) }
+            if l > .normal { out.append(.init(label: title(.load), level: l, kind: .load)) }
         }
-        return out.sorted { $0.level > $1.level }
+        // Worst first; the same level keeps the order above (processes and open files first: they stop Agents starting).
+        return out.indices.sorted { a, b in out[a].level != out[b].level ? out[a].level > out[b].level : a < b }.map { out[$0] }
+    }
+
+    /// Whether `a` is worse than `b`, two alerts of one kind: the higher level, then the less room left.
+    private static func worse(_ a: MetricAlert, than b: MetricAlert) -> Bool {
+        if a.level != b.level { return a.level > b.level }
+        guard let pa = a.problem, let pb = b.problem else { return false }
+        return pa.limit - pa.used < pb.limit - pb.used
     }
 }
 
@@ -280,6 +434,11 @@ public nonisolated enum MetricFormat {
 
     /// Load per core as every client writes it, one decimal: "1.4" (the web's `perCoreText`).
     public static func perCore(_ v: Double) -> String { String(format: "%.1f", v) }
+
+    /// A count against its limit: "2,666 of 2,666" (the web's `ofLimitLabel`).
+    public static func ofLimit(_ used: Int64, _ limit: Int64) -> String {
+        String(localized: "\(used.formatted()) of \(limit.formatted()) [Machine Limits]")
+    }
 
     /// "3 d 4 hr", "5 hr 12 min", "8 min".
     public static func uptime(since boot: Date, now: Date = .now) -> String {

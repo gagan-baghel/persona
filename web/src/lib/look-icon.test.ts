@@ -3,7 +3,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RETIRED_PERSONAS, type PersonaInfo } from "./persona";
 
 vi.mock("./attention-signals", () => ({ setFaviconBase: vi.fn() }));
-vi.mock("./api", () => ({ getToken: () => "" }));
+vi.mock("./api", async (orig) => {
+  const real = await orig<typeof import("./api")>();
+  const { mockUrlSignResponse } = await import("../test/url-sign-fixture");
+  return {
+    ...real,
+    getToken: () => "tok",
+    api: async (path: string, init?: { json?: unknown }) =>
+      path === "/auth/url-sign" ? mockUrlSignResponse(init) : {},
+  };
+});
 
 const KEY = "persona.look-icon";
 const cached = (id: string) => JSON.stringify({ key: `${id}@rev`, light: "data:image/png;base64,AA==", dark: "data:image/png;base64,AA==" });
@@ -58,11 +67,29 @@ describe("look icons after bundled look removal", () => {
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
     vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,AA==");
     setLookIcon(pack);
-    expect(images).toHaveLength(2);
+    await vi.waitFor(() => expect(images).toHaveLength(2));
     setLookIcon(null);
     images.forEach((img) => img.onload?.());
     await Promise.resolve();
     await Promise.resolve();
     expect(localStorage.getItem(KEY)).toBeNull();
+  });
+
+  it("does not overwrite a server-injected sign-in favicon with a stale cached look icon", async () => {
+    const { setFaviconBase } = await import("./attention-signals");
+    vi.mocked(setFaviconBase).mockClear();
+    localStorage.setItem("persona.persona", "nwverse");
+    localStorage.setItem(KEY, cached("nwverse"));
+    const script = document.createElement("script");
+    script.id = "persona-signin-identity";
+    script.type = "application/json";
+    script.textContent = JSON.stringify({ assistant_name: "Persona", look_id: "persona" });
+    document.head.append(script);
+    try {
+      await import("./look-icon");
+      expect(setFaviconBase).not.toHaveBeenCalled();
+    } finally {
+      script.remove();
+    }
   });
 });

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_folders_bar">フォルダ</string>
+    <string name="inbox_folders_all">すべてのフォルダ</string>
+    <string name="inbox_folders_unfiled">未分類</string>
+    <string name="inbox_folders_subfolders">サブフォルダ</string>
+    <string name="inbox_folders_badge_cd">フォルダ：%1$s</string>
+    <string name="inbox_folders_move_menu">フォルダに移動…</string>
+    <string name="inbox_folders_move_from">フォルダに移動（現在：%1$s）</string>
+    <string name="inbox_folders_move_title">フォルダに移動</string>
+    <string name="inbox_folders_move_confirm">移動</string>
+    <string name="inbox_folders_path_label">フォルダのパス</string>
+    <string name="inbox_folders_path_placeholder">例：work/alerts/engine</string>
+    <string name="inbox_folders_path_hint">階層は / で区切ります。手動で移動したものは AI が動かしません。</string>
+    <string name="inbox_folders_path_preview">分類先：%1$s</string>
+    <string name="inbox_folders_path_invalid">有効なフォルダのパスを入力してください。</string>
+    <string name="inbox_folders_suggestions">使用中のフォルダ</string>
+    <string name="inbox_folders_auto">AI に任せる</string>
+    <string name="inbox_folders_none">フォルダなし</string>
+    <string name="inbox_folders_quick_actions_hint">「フォルダなし」はすべてのフォルダから外し、AI による自動移動を止めます。「AI に任せる」は自動分類の対象に戻します。</string>
+    <string name="inbox_folders_moved">%1$s に移動しました</string>
+    <string name="inbox_folders_moved_none">フォルダから外しました</string>
+    <string name="inbox_folders_moved_auto">AI が分類します</string>
+    <string name="inbox_folders_move_failed">移動できませんでした。もう一度お試しください。</string>
+    <string name="inbox_folders_settings_menu">フォルダ…</string>
+    <string name="inbox_folders_settings_title">フォルダ</string>
+    <string name="inbox_folders_auto_title">自動で分類</string>
+    <string name="inbox_folders_auto_about">AI が新しい項目を work/alerts/engine のようなフォルダに入れます。既存のフォルダを優先して使います。</string>
+    <string name="inbox_folders_rules_label">分類ルール</string>
+    <string name="inbox_folders_rules_placeholder">例：ビルド通知は work/builds、レビューは projects/reviews</string>
+    <string name="inbox_folders_rules_hint">自由に書けます。AI 自身の判断より優先されます。</string>
+    <string name="inbox_folders_save">保存</string>
+    <string name="inbox_folders_saved">フォルダ設定を保存しました</string>
+    <string name="inbox_folders_load_failed">フォルダ設定を読み込めませんでした。</string>
+    <string name="inbox_folders_save_failed">フォルダ設定を保存できませんでした。</string>
+    <string name="inbox_folders_unsupported">この Persona サーバーはフォルダ機能にまだ対応していません。</string>
+</resources>

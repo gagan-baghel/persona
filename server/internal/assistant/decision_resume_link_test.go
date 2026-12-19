@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -7,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -233,8 +237,8 @@ func TestDecisionTerminalScheduleLeavesRefusalForSupervisor(t *testing.T) {
 	ag := todo.Agents[0]
 	refuseResumeForDecision(t, s, f, todo.Origin, stoppedWithCause(ag.SessionID, proto.StopUser))
 	now := time.Now().UTC()
-	task := Task{ID: "schedule-check", TodoID: todo.ID, TodoProgress: &scheduleTodoProgress{Since: now.Add(-2 * time.Hour)}}
-	s.escalateScheduledTodo(t.Context(), task, ScheduleRun{ID: "check-run", At: now}, ScheduleTodoAssessment{NoProgress: 2, Reason: "No new result"})
+	task := schedule.Task{ID: "schedule-check", TodoID: todo.ID, TodoProgress: &schedule.ScheduleTodoProgress{Since: now.Add(-2 * time.Hour)}}
+	s.schedule().EscalateScheduledTodo(t.Context(), task, schedule.ScheduleRun{ID: "check-run", At: now}, schedule.ScheduleTodoAssessment{NoProgress: 2, Reason: "No new result"})
 	if a := askOf(s, todo.ID); a == nil || a.Check != task.ID || a.ResumeTerminal != nil {
 		t.Fatalf("schedule's decision: %+v", a)
 	}
@@ -252,7 +256,7 @@ func TestDecisionTerminalEventForwardingCannotSupplyRefusal(t *testing.T) {
 			s, f, todo := newSupervisedService(t)
 			waitsForReview(t, s, f, todo.ID, "Choose how to proceed.")
 			ag := todo.Agents[0]
-			c := archiveRow(agentArchive{Session: archiveSnapshot(stoppedWithCause(ag.SessionID, proto.StopIdle)), Archived: true})
+			c := archiveread.Row(agentArchive{Session: archiveSnapshot(stoppedWithCause(ag.SessionID, proto.StopIdle)), Archived: true})
 			f.setSessions(ag.MachineID, c)
 			storeReads, wantReads := 0, 1
 			f.answerNode("session.info", func(string, json.RawMessage) (any, error) {
@@ -297,7 +301,7 @@ func TestDecisionTerminalRecoveryDuringArchiveLookup(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	waitsForReview(t, s, f, todo.ID, "Choose how to proceed.")
 	ag := todo.Agents[0]
-	c := archiveRow(agentArchive{Session: archiveSnapshot(stoppedWithCause(ag.SessionID, proto.StopIdle)), Archived: true})
+	c := archiveread.Row(agentArchive{Session: archiveSnapshot(stoppedWithCause(ag.SessionID, proto.StopIdle)), Archived: true})
 	f.answerNode("session.info", func(string, json.RawMessage) (any, error) {
 		// The node published the resumed session while its earlier archive lookup was still in flight.
 		s.todos.observeResumedSessions(DeviceSessions{MachineID: ag.MachineID, Sessions: []proto.Session{{SessionID: ag.SessionID, Status: proto.StatusDone}}})
@@ -367,7 +371,7 @@ func TestDecisionTerminalArchiveRetryTimeoutKeepsConfirmedRefusal(t *testing.T) 
 	s, f, todo := newSupervisedService(t)
 	waitsForReview(t, s, f, todo.ID, "Choose how to proceed.")
 	ag := todo.Agents[0]
-	c := archiveRow(agentArchive{Session: archiveSnapshot(stoppedWithCause(ag.SessionID, proto.StopIdle)), Archived: true})
+	c := archiveread.Row(agentArchive{Session: archiveSnapshot(stoppedWithCause(ag.SessionID, proto.StopIdle)), Archived: true})
 	f.answerNode("session.info", func(string, json.RawMessage) (any, error) { return map[string]any{"stop_cause": proto.StopUser}, nil })
 	refuseResumeForDecision(t, s, f, todo.Origin, c)
 	f.answerNode("session.info", func(string, json.RawMessage) (any, error) { return nil, context.DeadlineExceeded })

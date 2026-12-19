@@ -1,0 +1,11 @@
+test "the closed island shows the two most urgent counts" {
+    set(left: ["category": "needs_you", "count": 2, "symbol": "exclamationmark.circle.fill"], right: ["category": "working", "count": 3, "symbol": "circle.dotted"])
+    expect(element("left").text == "2")
+    expect(element("right").text == "3")
+}
+
+test "a row click asks the host to open its session" {
+    set(expanded: true, rows: [["machine_id": "laptop", "session_id": "s-1", "title": "Fix the build", "state": "needs_you"]])
+    tap("row-s-1")
+    expectEvent("open", args: ["laptop", "s-1"])
+}

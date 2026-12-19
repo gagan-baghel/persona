@@ -12,6 +12,8 @@ import { startConversation } from "../../lib/assistant-start";
 import { clock, safeWebURL } from "../../lib/format";
 import { isSameOriginBlobURL, MEDIA_CTRL_CHARS, safeApiPath } from "../../lib/safe-media-url";
 import { comparePosition, isDone, mergeMessages, withToken, type InboxItem, type LarkMessage, type LarkPage, type LarkPart } from "../../lib/inbox";
+import { fileOpenRoutePath, isHubApiURL, openHubFileInNewTab } from "../../lib/url-sign";
+import { SignedImg } from "../../ui/SignedImg";
 import { cardText, emojiLabel, partRuns } from "../../lib/inbox-page";
 import { LARK_ATTACHMENT_REPLY_FEATURE, LARK_ATTACHMENTS_FEATURE, routeAllowed, type LarkAttachment } from "../../lib/lark-attachments";
 import { larkPath, olAccount } from "../../lib/lark-accounts";
@@ -42,6 +44,9 @@ import { useOutboundSenderSelection } from "../chat/outbound-sender";
 import { MessageBar, LarkAvatar, useFollowEnd } from "./InboxParts";
 import { LarkEditHistoryDialog } from "./LarkEditHistory";
 import { LarkComposer, type LarkComposerHandle, type LarkReplyTarget } from "./LarkComposer";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { PHONE, useMedia } from "../../lib/viewport";
+import { INBOX_REPLY_QUOTE, projectInboxDetailToolbar } from "./inbox-detail-toolbar-placements";
 import { CardButtons, FilePart, ProfileDialog, ReactionPicker, Reactions, ReadMarkView, VideoPart, VoicePart } from "./LarkExtras";
 import { newClientID, useLarkOutbox, type LarkOutgoing } from "./LarkOutbox";
 import { LarkPinsDialog } from "./LarkPins";
@@ -173,7 +178,7 @@ function ThreadUnavailable() {
         <Icon name="chat" size={18} />
       </span>
       <p className="text-[13.5px] font-medium text-ink">{t("inbox-larkthread.unavailable_title")}</p>
-      <p className="max-w-[320px] text-[12.5px] text-ink-3">{t("inbox-larkthread.unavailable_detail")}</p>
+      <p className="max-w-[320px] text-tree-row text-ink-3">{t("inbox-larkthread.unavailable_detail")}</p>
     </div>
   );
 }
@@ -230,6 +235,12 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
   const support = useAttachmentSupport();
   const anchor = useRef<{ height: number; top: number; id?: string; offset?: number } | null>(null);
   const placed = useRef(false);
+  const publicPlacements = usePublicUIPlacements();
+  const phone = useMedia(PHONE);
+  const detailPlacement = useMemo(
+    () => projectInboxDetailToolbar(publicPlacements, phone ? "compact" : "regular"),
+    [publicPlacements, phone],
+  );
   const base = `/lark/conversations/${enc(feed)}/messages`;
   const topic = Boolean(chat.topic);
   const tracker = useRef<LarkReadTracker | null>(null);
@@ -635,10 +646,9 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
     if (askingNow.current) return;
     askingNow.current = true;
     setAsking(true);
-    // i18n-ignore: the request to the assistant is a prompt, written in one language (docs/protocol/i18n.md "Platform mechanisms")
-    const chatTitle = chat.title || "飞书会话"; // i18n-ignore
-    const where = ol ? `，在飞书账号 ${ol}：lark_messages 传 account=${ol}` : ""; // i18n-ignore: prompt
-    const prompt = `读取我飞书会话「${chatTitle}」（飞书网关 feedId ${feed}${where}）最近的消息，总结要点，列出需要我回复或处理的事，并给出建议的回复。`; // i18n-ignore: prompt
+    const chatTitle = chat.title || t("inbox-larkthread.summary_default_title");
+    const where = ol ? t("inbox-larkthread.summary_where", { account: ol }) : "";
+    const prompt = t("inbox-larkthread.summary_prompt", { title: chatTitle, feed, where });
     toast(t("inbox-larkthread.summarizing"), "ok");
     try {
       // the chat's manager's Persona (the item's; a direct chat opened from a profile in it is the same one's)
@@ -781,7 +791,7 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
 
   if (!page) {
     if (unavailable) return <ThreadUnavailable />;
-    return <div className="p-5">{error ? <p className="text-[12.5px] text-red">{error}</p> : <Loading label={t("inbox-larkthread.loading")} />}</div>;
+    return <div className="p-5">{error ? <p className="text-tree-row text-red">{error}</p> : <Loading label={t("inbox-larkthread.loading")} />}</div>;
   }
   const firstNew = newMessagesLineAt(page, unreadFrom ?? focus);
   const shown = viewing ? images.findIndex((i) => i.src === viewing) : -1;
@@ -807,7 +817,7 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
           {page.has_older && (
             <OlderHeader auto={autoOlder} loading={paging.current.loading} problem={paging.current.problem} onLoad={() => void loadOlder(true)} />
           )}
-          {!page.messages.length && <p className="py-10 text-center text-[12.5px] text-ink-3">{t("inbox-larkthread.empty")}</p>}
+          {!page.messages.length && <p className="py-10 text-center text-tree-row text-ink-3">{t("inbox-larkthread.empty")}</p>}
           {page.messages.map((m, i) => (
             <div key={m.id}>
               {m.id === firstNew && (
@@ -823,7 +833,7 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
                   account={ol}
                   replies={topicReplies}
                   onOpen={setOpenTopic}
-                  onReply={readOnly ? undefined : handleReply}
+                  onReply={readOnly || !detailPlacement.showReplyQuote ? undefined : handleReply}
                   onCopy={handleCopy}
                   onPin={!readOnly && onPinsOpen && !changingPin && !pinRecheck && canAddPin(m) ? setAdding : undefined}
                   flash={flash?.id === m.id ? flash.n : undefined}
@@ -855,7 +865,7 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
               <Button tone="quiet" busy={newerBusy} onClick={() => void loadNewer()}>{t("inbox-larkthread.newer")}</Button>
             </div>
           )}
-          {error && <p className="px-2 pt-2 text-[12px] text-red">{error}</p>}
+          {error && <p className="px-2 pt-2 text-label text-red">{error}</p>}
         </div>
       </div>
       {(upShown.unread || upShown.mention) && (
@@ -944,8 +954,8 @@ function LarkThreadBody({ chat, pinsOpen = false, onPinsOpen }: LarkThreadProps)
           </>
         )}
       >
-        <p className="text-[12.5px] leading-relaxed text-ink-2">{t("inbox-larkthread.pin_hint")}</p>
-        {adding && <p className="mt-2 line-clamp-3 rounded-[8px] bg-inset px-3 py-2 text-[12.5px] text-ink shadow-hairline">{adding.text || (adding.parts ?? []).map((p) => p.text ?? "").join("") || t("inbox-larkthread.message")}</p>}
+        <p className="text-tree-row leading-relaxed text-ink-2">{t("inbox-larkthread.pin_hint")}</p>
+        {adding && <p className="mt-2 line-clamp-3 rounded-[8px] bg-inset px-3 py-2 text-tree-row text-ink shadow-hairline">{adding.text || (adding.parts ?? []).map((p) => p.text ?? "").join("") || t("inbox-larkthread.message")}</p>}
       </Dialog>
     </div>
     </Today.Provider>
@@ -963,7 +973,7 @@ function JumpPill({ icon, busy, disabled, onClick, testId, children }: { icon: "
       onClick={onClick}
       disabled={disabled}
       data-testid={testId}
-      className="pointer-events-auto inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full bg-surface px-3 text-[12px] font-medium text-ink shadow-raised transition-transform duration-150 active:scale-[0.96]"
+      className="pointer-events-auto inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full bg-surface px-3 text-label font-medium text-ink shadow-raised transition-transform duration-150 active:scale-[0.96]"
       style={{ animation: "fade-up 180ms ease-out both" }}
     >
       {busy ? <Spinner size={12} /> : <Icon name={icon} size={13} />}
@@ -997,7 +1007,7 @@ function OlderHeader({ auto, loading, problem, onLoad }: { auto: boolean; loadin
   if (problem) {
     return (
       <div className="flex justify-center pb-2">
-        <button type="button" onClick={onLoad} className="truncate whitespace-nowrap px-2 py-1 text-[12px] font-medium text-accent-ink hover:underline">
+        <button type="button" onClick={onLoad} className="truncate whitespace-nowrap px-2 py-1 text-label font-medium text-accent-ink hover:underline">
           {olderProblemText(problem)}
         </button>
       </div>
@@ -1035,7 +1045,7 @@ function PinThreadDialog({ target, translateTo, onClose }: { target: ChatPinTarg
     <Dialog open onClose={onClose} title={t("inbox-larkthread.thread")} width={620}>
       <div ref={box} className="-mx-2 max-h-[60vh] overflow-y-auto">
         <Message m={root} nested translateTo={translateTo} flash={root.id === target.message.id ? 1 : undefined} />
-        <p className="mx-2 my-2 border-t border-line pt-2 text-[11.5px] font-medium text-ink-3">{t("inbox-larkthread.replies", { count: replies.length })}</p>
+        <p className="mx-2 my-2 border-t border-line pt-2 text-submeta font-medium text-ink-3">{t("inbox-larkthread.replies", { count: replies.length })}</p>
         {replies.map((m) => <Message key={m.id} m={m} nested translateTo={translateTo} flash={m.id === target.message.id ? 1 : undefined} />)}
       </div>
     </Dialog>
@@ -1256,7 +1266,7 @@ function TranslationLine({ m, target }: { m: LarkMessage; target: string }) {
   const tr = useTranslation(text, target, applies);
   if (!tr) return null;
   return (
-    <p className="mt-1 flex items-start gap-1.5 text-[12.5px] leading-relaxed text-ink-2" aria-label={t("inbox-larkthread.translation_label", { text: tr })}>
+    <p className="mt-1 flex items-start gap-1.5 text-tree-row leading-relaxed text-ink-2" aria-label={t("inbox-larkthread.translation_label", { text: tr })}>
       <Icon name="translate" size={12} className="mt-[3px] shrink-0 text-ink-3" />
       <span className="min-w-0 break-words whitespace-pre-wrap">{tr}</span>
     </p>
@@ -1271,11 +1281,11 @@ function QuoteLine({ m, display, className = "" }: { m: LarkMessage; display: La
   if (!q) return null;
   const src = safeImageURL(q.parts?.find((p) => p.kind === "image")?.url, manager);
   return (
-    <p className={`flex items-center gap-1.5 border-l-2 border-line-strong pl-2 text-[12px] text-ink-3 ${className}`}>
+    <p className={`flex items-center gap-1.5 border-l-2 border-line-strong pl-2 text-label text-ink-3 ${className}`}>
       <span className="min-w-0 flex-1 truncate">
         {q.sender_name ? t("inbox-larkthread.quoted_sender", { name: q.sender_name }) : ""}{quoteSummary(display, q)}
       </span>
-      {src && <img src={src} alt="" decoding="async" className="size-5 shrink-0 rounded-[6px] object-cover" />}
+      {src && <SignedImg src={src} alt="" decoding="async" className="size-5 shrink-0 rounded-[6px] object-cover" />}
     </p>
   );
 }
@@ -1287,7 +1297,7 @@ function MessageBody({ m, translateTo }: { m: LarkMessage; translateTo?: string 
   return (
     <>
       {m.reply_to && <QuoteLine m={m} display={display} className="mb-1" />}
-      {shown ? <Parts parts={m.parts?.length ? m.parts : [{ kind: "text", text: m.text ?? "" }]} /> : <p className="text-[13px] text-ink-3 italic">{t("inbox-larkthread.recalled")}</p>}
+      {shown ? <Parts parts={m.parts?.length ? m.parts : [{ kind: "text", text: m.text ?? "" }]} /> : <p className="text-meta text-ink-3 italic">{t("inbox-larkthread.recalled")}</p>}
       {shown && m.recalled && <p className="mt-0.5 text-[11px] text-ink-3">{t("inbox-larkthread.recalled_mark")}</p>}
       {translateTo && <TranslationLine m={m} target={translateTo} />}
     </>
@@ -1356,7 +1366,7 @@ const Message = memo(function Message({
   const display = useLarkDisplay(ol);
   const [history, setHistory] = useState(false);
   if (isSystem(m)) {
-    return <p data-pos={m.position} data-seen-pos={nested ? undefined : m.position} className="px-2 py-1.5 text-center text-[11.5px] text-ink-3">{m.recalled ? t("inbox-larkthread.recalled") : m.text || (m.parts ?? []).map((p) => p.text).join("")}</p>;
+    return <p data-pos={m.position} data-seen-pos={nested ? undefined : m.position} className="px-2 py-1.5 text-center text-submeta text-ink-3">{m.recalled ? t("inbox-larkthread.recalled") : m.text || (m.parts ?? []).map((p) => p.text).join("")}</p>;
   }
   const shown = showsBody(display, m);
   const edited = showsHistory(display, m) ? (
@@ -1410,7 +1420,7 @@ const Message = memo(function Message({
       <div className="min-w-0 flex-1">
         {!compact && (
           <p className="flex items-baseline gap-2">
-            <span className={cx("truncate text-[12.5px] font-medium", m.is_mine ? "text-accent-ink" : "text-ink")}>{name}</span>
+            <span className={cx("truncate text-tree-row font-medium", m.is_mine ? "text-accent-ink" : "text-ink")}>{name}</span>
             {m.sender_type === "bot" && <span className="shrink-0 rounded-[4px] bg-field px-1 text-[10px] text-ink-3">{t("inbox-larkthread.bot")}</span>}
             <span className="shrink-0 text-[11px] text-ink-3 tabular-nums">{clock(m.created_at)}</span>
             {m.edited && edited}
@@ -1442,7 +1452,7 @@ const Message = memo(function Message({
           </p>
         )}
         {m.reply_to && <QuoteLine m={m} display={display} className="mt-0.5" />}
-        {shown ? <Parts mid={m.id} parts={m.parts?.length ? m.parts : [{ kind: "text", text: m.text ?? "" }]} /> : <p className="text-[13px] text-ink-3 italic">{t("inbox-larkthread.recalled")}</p>}
+        {shown ? <Parts mid={m.id} parts={m.parts?.length ? m.parts : [{ kind: "text", text: m.text ?? "" }]} /> : <p className="text-meta text-ink-3 italic">{t("inbox-larkthread.recalled")}</p>}
         {((shown && m.recalled) || (compact && m.edited)) && (
           <p className="mt-0.5 flex items-center gap-2 text-[11px] text-ink-3">
             {shown && m.recalled && <span>{t("inbox-larkthread.recalled_mark")}</span>}
@@ -1454,7 +1464,7 @@ const Message = memo(function Message({
         <Reactions reactions={reactions} readOnly={readOnly} onToggle={onToggleReaction && !m.sending ? (key) => onToggleReaction(m, key) : undefined} />
 
         {replies > 0 && !nested && (
-          <button type="button" onClick={() => void openThread()} className="mt-1 flex items-center gap-1 text-[11.5px] font-medium whitespace-nowrap text-accent-ink hover:underline">
+          <button type="button" onClick={() => void openThread()} className="mt-1 flex items-center gap-1 text-submeta font-medium whitespace-nowrap text-accent-ink hover:underline">
             {opening ? <Spinner size={10} /> : <Icon name="chat" size={11} stroke={2.2} />}
             {thread ? t("inbox-larkthread.hide_replies") : t("inbox-larkthread.replies", { count: replies })}
           </button>
@@ -1470,6 +1480,7 @@ const Message = memo(function Message({
           {onReply && (
             <button
               type="button"
+              data-ui-placement={INBOX_REPLY_QUOTE}
               onClick={() => onReply(m)}
               className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-ink-2 hover:bg-surface-hover hover:text-ink"
               title={t("inbox-larkthread.reply")}
@@ -1587,7 +1598,7 @@ function ThreadPanel({ root, thread, setThread, translateTo, attachments, readOn
     <div className="mt-1 border-l-2 border-line pl-1">
       {thread.length
         ? thread.map((r) => <Message key={r.id} m={r} nested translateTo={translateTo} onRetry={readOnly ? undefined : outbox.retry} onCheck={outbox.check} onDiscard={readOnly ? undefined : outbox.discard} />)
-        : <p className="px-2 py-1 text-[11.5px] text-ink-3">{t("inbox-larkthread.replies_unavailable")}</p>}
+        : <p className="px-2 py-1 text-submeta text-ink-3">{t("inbox-larkthread.replies_unavailable")}</p>}
       {!readOnly && <LarkComposer
         compact
         attachments={attachments}
@@ -1664,10 +1675,14 @@ export function safeMediaURL(src?: string): string | undefined {
   return safeApiPath(trimmed) ?? safeWebURL(trimmed);
 }
 
-/** A picture of the hub's (a relative /api/ URL with the token) at full size in a tab of its own. */
+/** A picture of the hub's (via the tokenless /file handoff) or a safe http(s) URL at full size in a tab of its own. */
 export function openMedia(src: string) {
   const safe = safeMediaURL(src);
   if (!safe) return;
+  if (isHubApiURL(safe)) {
+    openHubFileInNewTab(safe);
+    return;
+  }
   window.open(safe, "_blank", "noopener,noreferrer");
 }
 
@@ -1696,15 +1711,16 @@ function safeURL(u?: string, manager?: string) {
 function LinkText({ url, children }: { url?: string; children: ReactNode }) {
   const manager = useItemManager();
   const safe = safeURL(url, manager);
-  const href = safe ? linkHref(safe) : undefined;
+  const hubFile = Boolean(safe && isHubApiURL(safe));
+  const href = safe ? (hubFile ? fileOpenRoutePath(safe) : linkHref(safe)) : undefined;
   if (!safe || !href) return <>{children}</>;
   return (
     <a
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      onClick={(e) => clickLink(e, safe, typeof children === "string" ? children : undefined, manager)}
-      onMouseEnter={() => prefetchLink(safe, manager)}
+      onClick={hubFile ? undefined : (e) => clickLink(e, safe, typeof children === "string" ? children : undefined, manager)}
+      onMouseEnter={hubFile ? undefined : () => prefetchLink(safe, manager)}
       className="text-accent-ink underline decoration-accent-ink/35 underline-offset-[3px] hover:decoration-accent-ink"
     >
       {children}
@@ -1775,29 +1791,29 @@ function Block({ p, mid }: { p: LarkPart; mid?: string }) {
       const src = p.url && isSameOriginBlobURL(p.url) ? p.url : safeImageURL(p.url, manager);
       return src ? (
         <button type="button" onClick={() => (tools ? tools.openImage(src) : openMedia(src))} aria-label={t("inbox-larkthread.open_image")} className="w-fit">
-          <img src={src} alt={t("inbox-larkthread.image")} decoding="async" style={pictureBox(meta)} className="max-h-64 max-w-[min(280px,100%)] rounded-[8px] object-contain shadow-hairline" />
+          <SignedImg src={src} alt={t("inbox-larkthread.image")} decoding="async" style={pictureBox(meta)} className="max-h-64 max-w-[min(280px,100%)] rounded-[8px] object-contain shadow-hairline" />
         </button>
       ) : <span className="text-ink-3">{t("inbox-larkthread.image_placeholder")}</span>;
     }
     case "emotion": {
       const src = safeImageURL(p.url, manager);
-      return src ? <img src={src} alt={p.text || t("inbox-larkthread.sticker")} decoding="async" className="size-20 object-contain" /> : <span>{emojiLabel(p.refId ?? "", p.text)}</span>;
+      return src ? <SignedImg src={src} alt={p.text || t("inbox-larkthread.sticker")} decoding="async" className="size-20 object-contain" /> : <span>{emojiLabel(p.refId ?? "", p.text)}</span>;
     }
     case "file":
       return <FilePart p={p} />;
     case "media":
       return isVoice(p) ? <VoicePart p={p} /> : <VideoPart p={p} />;
     case "code":
-      return <pre className="overflow-x-auto rounded-[8px] bg-inset px-3 py-2 font-mono text-[12px] leading-relaxed shadow-hairline">{p.text}</pre>;
+      return <pre className="overflow-x-auto rounded-[8px] bg-inset px-3 py-2 font-mono text-label leading-relaxed shadow-hairline">{p.text}</pre>;
     case "card": {
       // Cards the Lark gateway summarises itself (merge-forward, group / contact cards, meetings, votes…), by their variant.
       if (isSummaryCard(meta)) return <LarkSummaryCard meta={meta} fallbackTitle={p.text ?? ""} renderParts={(parts) => <Parts parts={parts} />} />;
       const c = cardText(meta);
       return (
         <div className="max-w-[460px] rounded-[10px] bg-surface px-3 py-2.5 shadow-card">
-          {c.title && <p className="text-[13px] font-semibold text-ink">{c.title}</p>}
-          {c.lines.map((l, i) => <p key={i} className="text-[12.5px] whitespace-pre-wrap text-ink-2">{l}</p>)}
-          {!c.title && !c.lines.length && <p className="text-[12.5px] text-ink-3">{p.text || t("inbox-larkthread.card_placeholder")}</p>}
+          {c.title && <p className="text-meta font-semibold text-ink">{c.title}</p>}
+          {c.lines.map((l, i) => <p key={i} className="text-tree-row whitespace-pre-wrap text-ink-2">{l}</p>)}
+          {!c.title && !c.lines.length && <p className="text-tree-row text-ink-3">{p.text || t("inbox-larkthread.card_placeholder")}</p>}
           <CardButtons buttons={cardButtons(meta).filter((b) => !readOnly || Boolean(b.url))} messageID={mid && !mid.startsWith("temp-") ? mid : undefined} account={ol} onDone={tools?.refresh} />
         </div>
       );

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -206,7 +208,7 @@ func TestMessageDraftDecisionValidation(t *testing.T) {
 		t.Fatalf("readonly: %d", w.Code)
 	}
 	// The exact card is still pending, not rewritten by an invalid request.
-	if got, err := h.feedItem(context.Background(), card.ID); err != nil || cardDismissalID(*got) != "" {
+	if got, err := h.Service.feedItem(context.Background(), card.ID); err != nil || cardDismissalID(*got) != "" {
 		t.Fatalf("invalid request mutated card: %+v %v", got, err)
 	}
 }

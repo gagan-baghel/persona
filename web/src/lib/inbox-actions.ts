@@ -103,16 +103,21 @@ interface TodoAnswer {
   undo?: { items: { id: string; todo_id: string }[] };
 }
 
-/** "Add to to-dos": one to-do per row, all with the same due choice, each titled like its row (`titles`: the title the user made of
+/** "Add to to-dos": one to-do per row, all with the same due choice and optional Personal To-dos section, each titled like its row (`titles`: the title the user made of
  * a row, by item key). The rows count as handled; the toast has Undo. Resolves to how many were added. */
-export async function addTodos(items: InboxItem[], due: DueChoice, titles: Record<string, string> = {}): Promise<number> {
+export async function addTodos(items: InboxItem[], due: DueChoice, titles: Record<string, string> = {}, section?: string): Promise<number> {
   let added = 0;
   const undo: { manager: string | undefined; items: { id: string; todo_id: string }[] }[] = [];
   let failure: unknown;
+  const trimmedSection = section?.trim();
   for (const [m, list] of byManager(items)) {
     const manager = m || undefined;
     try {
-      const body = { items: list.map((it) => ({ id: it.id, version: it.version, title: titles[itemKey(it)] || undefined })), ...dueBody(due) };
+      const body = {
+        items: list.map((it) => ({ id: it.id, version: it.version, title: titles[itemKey(it)] || undefined })),
+        ...dueBody(due),
+        ...(trimmedSection ? { section: trimmedSection } : {}),
+      };
       const r = await api<TodoAnswer>("/inbox/todo", { method: "POST", json: body, headers: itemHeaders(manager) });
       applyInboxChange(r.changed ?? [], [], manager);
       added += r.todos?.length ?? 0;

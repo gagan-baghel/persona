@@ -191,6 +191,9 @@ func TestExtensionRows(t *testing.T) {
 	r := extension.Record{ID: "example-notes", Source: extension.SourceInstalled, Origin: "dir:/tmp/notes", Version: "1.2.0",
 		Manifest: json.RawMessage(`{"id": "example-notes"}`), Granted: extension.Permissions{Network: []string{"notes.example.com"}},
 		GrantedDigest: "d1", Enabled: true, Config: json.RawMessage(`{"folders": ["a"]}`), InstalledAt: at, UpdatedAt: at}
+	if err := json.Unmarshal([]byte(`{"install_id":"fixture-install","pages":{"help":{"revision":"fixture-revision"}}}`), &r.WebBundleLineage); err != nil {
+		t.Fatal(err)
+	}
 	if err := d.PutExtension(ctx, r); err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +207,7 @@ func TestExtensionRows(t *testing.T) {
 	}
 	got := rows[0]
 	if got.Version != "1.3.0" || got.PreviousVersion != "1.2.0" || got.Enabled || got.Remote == nil || got.Remote.RPCSocket != "/tmp/r.sock" ||
-		got.Granted.Network[0] != "notes.example.com" || !got.InstalledAt.Equal(at) {
+		got.Granted.Network[0] != "notes.example.com" || !got.InstalledAt.Equal(at) || !reflect.DeepEqual(got.WebBundleLineage, r.WebBundleLineage) {
 		t.Fatalf("%+v", got)
 	}
 	var cfg map[string][]string

@@ -67,6 +67,21 @@ class DirectionTreeTest {
         assertFalse(agent("a1").isSubagent)
     }
 
+    @Test fun conversationHomeTasksAndTheirAgentsStayInTheHubGrouping() {
+        val withConversation = tree.copy(conversations = listOf(Direction("chat", "Travel", tasks = listOf(
+            DirectionTask("trip", "Find a hotel", agents = listOf(agent("travel-agent", agent("hotel-agent")))),
+        ), sessions = listOf(agent("filed")))))
+        val rows = withConversation.todoRows(mapOf("t3" to "t3", "trip" to "trip")) { false }
+        assertEquals(listOf("main" to listOf("t3"), "chat" to listOf("trip")), rows.map { (home, tasks) -> home.id to tasks })
+        assertTrue(withConversation.agentKeys().containsAll(listOf("travel-agent", "hotel-agent", "filed").map { SessionKey("m", it) }))
+
+        val agents = listOf(row("travel-agent"), row("hotel-agent"))
+        val list = buildAgentList(agents, settings = AgentListSettings(grouping = AgentGrouping.Direction), directions = withConversation)
+        assertEquals(CoreText.plain("Travel"), list.groups.single { it.id == DirectionGroupPrefix + "chat" }.title)
+        assertEquals(listOf("m/travel-agent"), list.groups.single { it.id == "${DirectionTaskPrefix}chat/trip" }.rows.map { it.id })
+        assertEquals(listOf("m/hotel-agent"), list.children["m/travel-agent"].orEmpty().map { it.id })
+    }
+
     @Test fun mappingMachinesReachesEveryAgentButNotTheIds() {
         val mapped = tree.mapMachines { "$it~g" }
         assertEquals(setOf("m~g"), mapped.directions.flatMap { d -> d.tasks.flatMap { t -> t.agents.flatMap { it.flatten() } } }.map { it.machineId }.toSet())

@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "meeting_bot_participant",
+      "value": "参加モード"
+    },
+    {
+      "name": "meeting_bot_participant_hint",
+      "value": "呼びかけや関連する質問に Persona が音声で回答します。"
+    },
+    {
+      "name": "meeting_bot_listener",
+      "value": "聴講モード"
+    },
+    {
+      "name": "meeting_bot_listener_hint",
+      "value": "Persona は記録のみを行い、会議中は発言しません。"
+    },
+    {
+      "name": "meeting_bot_speak",
+      "value": "Persona の音声回答を許可"
+    },
+    {
+      "name": "meeting_bot_switch_failed",
+      "value": "発言モードを変更できませんでした：{error}"
+    }
+  ]
+}

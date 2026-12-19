@@ -18,6 +18,7 @@ class SidebarIconColorsTest {
             "health" to JHue.Pink,
             "messages" to JHue.Green,
             "workspace-board" to JHue.Yellow,
+            "tasks" to JHue.Pink,
             "todos" to JHue.Blue,
             "routines" to JHue.Purple,
             "kb" to JHue.Indigo,
@@ -25,8 +26,9 @@ class SidebarIconColorsTest {
             "settings" to JHue.Gray,
         )
         assertEquals(expected, SidebarIconColors.builtinPageHues)
-        // Every built-in page gets a distinct hue, and red is reserved for extensions.
-        assertEquals(expected.size, SidebarIconColors.builtinPageHues.values.toSet().size)
+        // Like Web, each built-in page gets its own hue. Health is a module page and can share a hue.
+        val builtinHues = SidebarIconColors.builtinPageHues.filterKeys { it != "health" }.values
+        assertEquals(builtinHues.size, builtinHues.toSet().size)
         assertFalse(JHue.Red in SidebarIconColors.builtinPageHues.values)
         assertEquals(JHue.Red, JHue.of("red"))
 

@@ -1,0 +1,4 @@
+{
+  "key_helper_failed": "启动器的 apiKeyHelper 没有给出 Key",
+  "key_helper_timeout": "启动器的 apiKeyHelper 太久没有给出 Key"
+}

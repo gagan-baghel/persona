@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "approval_have_question",
+      "value": "質問する"
+    },
+    {
+      "name": "approval_question_send",
+      "value": "質問を送信"
+    },
+    {
+      "name": "approval_question_placeholder",
+      "value": "許可も拒否もせずに質問する…"
+    },
+    {
+      "name": "approval_question_pending_note",
+      "value": "アシスタントが回答する間も、承認は待機したままです。"
+    },
+    {
+      "name": "approval_question_sent",
+      "value": "質問を送信しました。元の承認は待機中です。"
+    },
+    {
+      "name": "approval_question_too_long",
+      "value": "質問は1,000文字以内にしてください。"
+    },
+    {
+      "name": "approval_question_failed",
+      "value": "届きませんでした：{error}"
+    }
+  ]
+}

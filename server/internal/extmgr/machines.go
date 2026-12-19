@@ -206,12 +206,16 @@ func (h *Manager) machinesNow() []*Machine {
 			m.peer = nil
 		}
 		m.mu.Unlock()
+		if !d.Online {
+			h.cancelIPhoneFollowup(d.ID)
+		}
 		order = append(order, m)
 		seen[d.ID] = true
 	}
 	for id := range h.byID {
 		if !seen[id] {
 			delete(h.byID, id)
+			h.cancelIPhoneFollowup(id)
 		}
 	}
 	h.machines = order

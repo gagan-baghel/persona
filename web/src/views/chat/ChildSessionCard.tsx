@@ -11,7 +11,7 @@ import { sessionAgent, agentName } from "../../lib/agent-kind";
 import { childCall, childCardKey } from "../../lib/child-cards";
 import { readChildDetail, type ChildDetail } from "../../lib/child-detail";
 import { stateOf } from "../../lib/format";
-import { openPanel, type Panel } from "../../lib/panel";
+import { openPanel, useReadOnlyFile, type Panel } from "../../lib/panel";
 import { effortTitle } from "../../lib/session-actions";
 import { getSession, useStore } from "../../lib/store";
 import { modelChipLabel } from "../../lib/tasks";
@@ -183,7 +183,6 @@ function ChildSessionCardView({ mid, sid, parentMid, parentSid, child, lineStyle
   ].filter(Boolean);
   return (
     <TaskCard
-      icon="agent"
       label={t("chat-subagentcard.subagent")}
       title={title}
       status={status}
@@ -236,6 +235,8 @@ function LoadedChildDetails(props: ChildDetailsProps) {
 
 function ChildDetailsView({ mid, child, parentMid, parentSid, detail, onOpenFull }: Omit<ChildDetailsProps, "detail"> & { detail: ChildDetail | null }) {
   const sid = child.session_id;
+  // The read-only archive has no panel to open the child's writer chat in: its "View full" stays hidden there.
+  const readOnly = useReadOnlyFile();
   const prompt = detail?.prompt ?? "";
   const tool = detail?.lastTool;
   const openFull = () => {
@@ -251,20 +252,22 @@ function ChildDetailsView({ mid, child, parentMid, parentSid, detail, onOpenFull
     else openPanel(target);
   };
   return (
-    <div className="mt-2 border-l-2 border-tool-rail pl-3 text-[13px] leading-5 text-ink-2" data-subagent-details data-child-details={detail ? "read" : "reading"}>
+    <div className="mt-1 mr-3.5 mb-2.5 ml-11 border-l-2 border-tool-rail pl-3 text-[13px] leading-5 text-ink-2" data-subagent-details data-child-details={detail ? "read" : "reading"}>
       {prompt && <p className="mb-1" data-subagent-prompt>{compactText(prompt, 260)}</p>}
       <SubagentResult item={detail?.result} fallback={child.last_text ?? ""} mid={mid} sid={sid} />
       {tool && <p className="text-[12px] leading-4 text-ink-3" data-subagent-last-tool>{t("chat-subagentcard.last_tool", { tool: childToolName(tool) })}</p>}
-      <div className="mt-1.5">
-        <button
-          type="button"
-          data-subagent-view-full
-          onClick={openFull}
-          className="whitespace-nowrap text-xs font-medium text-accent-ink hover:underline"
-        >
-          {t("chat-subagentcard.view_full")}
-        </button>
-      </div>
+      {!readOnly && (
+        <div className="mt-1.5">
+          <button
+            type="button"
+            data-subagent-view-full
+            onClick={openFull}
+            className="whitespace-nowrap text-xs font-medium text-accent-ink hover:underline"
+          >
+            {t("chat-subagentcard.view_full")}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

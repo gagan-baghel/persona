@@ -30,7 +30,7 @@ describe("capabilityRow", () => {
     expect(off.tools).toEqual({ state: "unavailable", text: "连接后显示" });
     expect(capabilityRow({ machine: mac(), machines: [] }).tools).toEqual({ state: "loading" });
     expect(capabilityRow({ machine: mac(), machines: [], tools: { state: "failed", failure: { kind: "node_outdated", text: "" } } }).tools).toEqual({ state: "unavailable", text: "更新这台电脑上的 Persona 后即可查看" });
-    expect(capabilityRow({ machine: mac(), machines: [], tools: { state: "failed", failure: { kind: "hub_outdated", text: "" } } }).tools).toEqual({ state: "unavailable", text: "更新 hub 后即可查看" });
+    expect(capabilityRow({ machine: mac(), machines: [], tools: { state: "failed", failure: { kind: "hub_outdated", text: "" } } }).tools).toEqual({ state: "unavailable", text: "更新 Persona 服务器后即可查看" });
     expect(capabilityRow({ machine: mac(), machines: [], launchers: null }).runtimes.state).toBe("unavailable");
   });
 

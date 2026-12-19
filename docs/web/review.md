@@ -4,7 +4,7 @@ Review what an agent changed inside its session, the way you review a pull reque
 agent as its next message (#151). The idea comes from Claude Desktop's in-session review: comments become the
 agent's next message. Only the interaction is borrowed, not the code.
 
-This page covers the node call, the hub route and the web panel. The iOS / Mac version is a follow-up (see the end).
+This page covers the node call, the hub route and the web panel. The iOS version is covered below; a native Mac version is still not built (see the end).
 
 ## Scopes
 
@@ -38,14 +38,21 @@ state it sees, so a restart does not lose that turn.
 This gate covers Persona's message and resume paths. Raw `terminal.input` (typing directly in a terminal) is not gated:
 the terminal stream cannot wait for Git without blocking every keystroke, so a turn started by typing there is outside
 this guarantee.
-The snapshot pack is published before its ref, with Git's `gc.pid` lock held across the move and ref write; a failed
-ref write removes the newly published pack.
+The snapshot pack is published before its ref, with Git's `gc.pid` lock held across the move and ref write
+(`checkpointrewind.CreateRef`). The ref write has its own 10-second deadline: the 2-second capture limit can stop a
+capture before the write starts, not during it. A ref write that reports a failure may still have written the ref (a
+git stopped after its transaction committed, or one that exited just as it was canceled), so the capture reads the ref
+back: if it holds the snapshot, the turn counts as captured; if it is absent or holds another commit, the newly
+published pack is removed; if it cannot be read, the pack stays for `git gc`. Earlier builds removed the pack on any
+failure and could leave a ref to a missing commit, which fails every `git fetch` and `git gc` in the repository
+(#32447). So the first successful capture in a repository after the node starts deletes the checkpoint refs, of any
+session, whose commit is missing (`checkpointrewind.DropBrokenOnce`, logged in the node log).
 
 A capture is skipped, with the reason in the node log, outside Git or over any of these pilot limits: 2 seconds,
 15,000 tracked files, 250 MiB of snapshot content, or 20 MiB of added or modified content. Repositories with more than
 50,000 tracked files are off by default. The newest 20 checkpoints per session are kept; old refs are pruned, and `git
-gc` keeps the rest reachable. A failed or timed-out capture leaves no ref and removes its temporary index. Restoring or
-undoing files is not part of this slice.
+gc` keeps the rest reachable. A failed or timed-out capture leaves no ref to a missing object and removes its temporary
+index. Restoring or undoing files is not part of this slice.
 
 ## Node: `git.review`
 
@@ -222,11 +229,14 @@ The comment block names its diff in the `Diff:` line (`lib/comments.ts` `DiffSco
 A sent or edited message reads it back (`parseDiffLabel`), and the comment card opens the Review panel at its line.
 
 Tests: `server/internal/node/checkpoint_test.go` (the private index and object directory, the read-only guarantee,
-limits, pruning and `git gc`); `web/src/lib/session-review.test.ts` (the items, a comment's rows, drafts and their
-storage, the message and reading it back); `scripts/test/web_review_e2e.py` against the mock hub's
+limits, pruning and `git gc`, the pack of a ref written by a stopped update-ref);
+`server/internal/node/checkpointrewind/publish_test.go` (reading the ref back after a failed write, the caller's
+cancellation, removing refs to missing commits); `web/src/lib/session-review.test.ts` (the items, a comment's rows,
+drafts and their storage, the message and reading it back); `scripts/test/web_review_e2e.py` against the mock hub's
 `MOCK_FILES=1 MOCK_REVIEW=1` (`scripts/mock/mock_review.py`).
 
-## iOS / Mac (follow-up)
+## Mac (follow-up)
 
-The same review on Apple (UI version 5's code review there is #3280): a panel over `git/review` and the same message
-format. Left to the msg-render lane; written up in #151.
+The iOS review page above is the shipped Apple version. A native Mac panel over `git/review` with the same message
+format is still not built: the former native Mac app was frozen (`docs/archive/apple/mac.md`), and the desktop app
+uses the web panel. The earlier Apple plan was written up in #151.

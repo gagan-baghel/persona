@@ -173,7 +173,10 @@ final class DispatchedTaskCardTests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "dispatch.task.todo_task_release").count, 1)
         let unstarted = app.descendants(matching: .any)["dispatch.unstarted"].firstMatch
         XCTAssertTrue(unstarted.exists)
-        XCTAssertTrue(unstarted.label.contains("未启动的计划任务") && unstarted.label.contains("Unavailable"), unstarted.label)
+        // A start that failed says so in plain words, the raw error ("Unavailable") staying in the task's details (#8348);
+        // with no details to open, the words are 「没开起来」 (#12057).
+        XCTAssertTrue(unstarted.label.contains("未启动的计划任务") && unstarted.label.contains("没开起来"), unstarted.label)
+        XCTAssertFalse(unstarted.label.contains("Unavailable"), "the raw error is on the card: \(unstarted.label)")
         XCTAssertFalse(app.buttons["dispatch.unstarted"].exists, "failed plan slot has an invented target")
         try shot(app, "many")
         first.tap()

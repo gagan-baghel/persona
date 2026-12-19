@@ -939,3 +939,48 @@ func TestResponseTapSSEIsolationAndLargeChunk(t *testing.T) {
 		}
 	})
 }
+
+func TestBoundedBufferOverflowAndMixedCaseEventStream(t *testing.T) {
+	t.Run("bounded_buffer_releases_on_overflow_and_ignores_trailing_writes", func(t *testing.T) {
+		var b boundedBuffer
+		chunk := make([]byte, 1<<20)
+		for range 31 {
+			if _, err := b.Write(chunk); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Exceed bodyMost (32 MiB), then write a small trailing slice that would otherwise fit under bodyMost.
+		_, _ = b.Write(make([]byte, (2<<20)+1))
+		_, _ = b.Write([]byte("trailing"))
+		if b.Len() != 0 {
+			t.Fatalf("boundedBuffer retained %d bytes after overflow, want 0", b.Len())
+		}
+		snap, over := b.snapshot()
+		if !over || len(snap) != 0 {
+			t.Fatalf("snapshot after overflow = (%d bytes, over=%v), want (0, true)", len(snap), over)
+		}
+	})
+
+	t.Run("mixed_case_event_stream_content_type_arms_keepalive", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.ReadAll(r.Body)
+			w.Header().Set("Content-Type", "Text/Event-Stream; charset=UTF-8")
+			_, _ = io.WriteString(w,
+				"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_mixed\",\"usage\":{\"cache_read_input_tokens\":777}}}\n\n"+
+					"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+		}))
+		t.Cleanup(srv.Close)
+
+		p, err := New("session-mixed-ct", srv.URL+"/provider", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(p.Close)
+
+		normal(t, p, warmBody, false)
+		p.Confirm("msg_mixed")
+		if lastAt(p).IsZero() {
+			t.Fatal("mixed-case Text/Event-Stream Content-Type failed to arm keepalive")
+		}
+	})
+}

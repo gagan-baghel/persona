@@ -87,25 +87,53 @@ func (d *DB) ChannelAdmission(ctx context.Context, seq int64) (ChannelAdmission,
 
 // UpdateChannelAdmission advances an accepted receipt and any resulting channel
 // state together. A stale worker cannot replace a result or a newer checkpoint.
-func (d *DB) UpdateChannelAdmission(ctx context.Context, r ChannelAdmission, settings map[string]any) (bool, error) {
-	keys, raws, err := encodeSettings(settings)
-	if err != nil {
-		return false, err
-	}
-	var changed bool
-	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+func (d *DB) UpdateChannelAdmission(ctx context.Context, r ChannelAdmission, values map[string]any, expected map[string]int64) (bool, error) {
+	_, saved, err := d.settingsRevisionTransaction(ctx, expected, values, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE plugin_channel_admissions
 			SET generation = $3, checkpoint = $4, state = $5, notice = $6, revision = revision + 1,
 			    payload = CASE WHEN $5 = 'accepted' THEN payload END
 			WHERE seq = $1 AND revision = $2 AND state = 'accepted'`,
 			r.Seq, r.Revision, r.Generation, r.Checkpoint, r.State, r.Notice)
-		if err != nil || tag.RowsAffected() != 1 {
+		if err == nil && tag.RowsAffected() != 1 {
+			return ErrSettingRevisionConflict
+		}
+		return err
+	}, nil)
+	return saved, err
+}
+
+// CompareSettingsWithPendingAdmissions edits accepted receipts and settings in one CAS. The assistant owns
+// both opaque byte formats; nil output leaves that part byte-for-byte unchanged. Reads never load more than
+// one message at a time. The rare group rename fences concurrent inserts too: an admission cannot become
+// visible between the pending scan and the rename commit. Every channel writer takes receipts before settings.
+func (d *DB) CompareSettingsWithPendingAdmissions(ctx context.Context, expected map[string]int64, values map[string]any, edit func([]byte, []byte) ([]byte, []byte, error)) (map[string]int64, bool, error) {
+	return d.settingsRevisionTransaction(ctx, expected, values, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `LOCK TABLE plugin_channel_admissions IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 			return err
 		}
-		changed = true
-		return putSettings(ctx, tx, d.settingsTable(), keys, raws)
-	})
-	return changed && err == nil, err
+		var seq int64
+		for {
+			var payload, checkpoint []byte
+			err := tx.QueryRow(ctx, `SELECT seq, payload, checkpoint FROM plugin_channel_admissions
+				WHERE state = 'accepted' AND seq > $1 ORDER BY seq LIMIT 1`, seq).Scan(&seq, &payload, &checkpoint)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			payload, checkpoint, err = edit(payload, checkpoint)
+			if err != nil {
+				return err
+			}
+			if payload != nil || checkpoint != nil {
+				if _, err := tx.Exec(ctx, `UPDATE plugin_channel_admissions SET payload = COALESCE($2, payload),
+					checkpoint = COALESCE($3, checkpoint), revision = revision + 1 WHERE seq = $1`, seq, payload, checkpoint); err != nil {
+					return err
+				}
+			}
+		}
+	}, nil)
 }
 
 // CancelChannelAdmissions fences inputs and notices for the old account before

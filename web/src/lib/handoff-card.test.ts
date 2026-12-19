@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { handoffCardBody, handoffCardState, wrapUpItems, wrapUpWait, type HandoffCardBody } from "./handoff-card";
+import { afterEach, describe, expect, it } from "vitest";
+import { conversationWrapUps, handoffCardBody, handoffCardState, wrapUpItems, wrapUpWait, type HandoffCardBody } from "./handoff-card";
 import type { FeedItem } from "./feed";
 import type { InboxItem } from "./inbox";
+import type { Scope } from "./current-assistant";
+import { resetManagerChoice, setRosterDefault } from "./manager-choice";
 
 // A hand-off conversation's write-back card (#5932): the item, not the card, says whether it can still be sent.
 const card: HandoffCardBody = { version: 2, kind: "reply", text: "周五上午给你", recap: "示例客户要报价", title: "示例客户", source: "lark" };
@@ -48,7 +50,7 @@ describe("a hand-off card's state", () => {
   });
 });
 
-describe("Wrap up chips", () => {
+describe("Wrap up items", () => {
   it("are the open items handed to this conversation, newest hand-off first, two at most", () => {
     const handed = (id: string, at: string, sid = "m1", done = false) =>
       item({ id, title: id, handoffs: [{ machine_id: "server", session_id: sid, at }], done_at: done ? at : undefined });
@@ -79,5 +81,141 @@ describe("Wrap up chips", () => {
     expect(wrapUpWait(item({ suggestion: { version: 3, kind: "conclusion", text: "x" } }))).toBe("confirm");
     expect(wrapUpWait(item({ suggestion: { version: 3, kind: "agent", text: "x" } }))).toBe("confirm");
     expect(wrapUpWait(item({ suggestion: undefined }))).toBeUndefined();
+  });
+});
+
+describe("the Wrap up entry's list (#24989)", () => {
+  const handed = (id: string, at: string, patch: Partial<InboxItem> = {}) =>
+    item({ id, title: id, handoffs: [{ machine_id: "server", session_id: "m1", at }], ...patch });
+  // one assistant: scoped() keeps every item, so these cases are about the lists, not the scope
+  const every: Scope = { several: false, id: "home", manager: null, has: () => true };
+
+  afterEach(resetManagerChoice);
+
+  it("adds a routed item only the history still holds, and counts an item in both lists once", () => {
+    const inList = handed("a", "2026-11-13T08:00:00Z");
+    const onlyHistory = handed("b", "2026-11-13T09:00:00Z");
+    const rows = conversationWrapUps([inList, { ...inList }], [{ ...inList }, onlyHistory], every, "m1");
+    expect(rows.map((x) => x.id)).toEqual(["b", "a"]);
+  });
+
+  it("leaves out a routed item that is already done, and anything handed to another conversation", () => {
+    const done = item({ id: "done", title: "done", handoffs: [{ machine_id: "server", session_id: "m1", at: "2026-11-13T10:00:00Z" }], done_at: "2026-11-13T10:00:00Z" });
+    const elsewhere = item({ id: "other", title: "other", handoffs: [{ machine_id: "server", session_id: "m2", at: "2026-11-13T10:00:00Z" }] });
+    expect(conversationWrapUps([], [done, elsewhere], every, "m1")).toEqual([]);
+  });
+
+  it("is what the capsule counts: the same list the tray draws", () => {
+    const rows = [handed("a", "2026-11-13T08:00:00Z"), handed("b", "2026-11-13T09:00:00Z")];
+    expect(conversationWrapUps(rows, [], every, "m1")).toEqual(wrapUpItems(rows, "m1"));
+  });
+
+  it("keeps equal ids from different managers distinct and applies the current scope", () => {
+    const first = handed("shared", "2026-11-13T08:00:00Z", { manager: "first" });
+    const second = handed("shared", "2026-11-13T09:00:00Z", { manager: "second" });
+    const scope = { ...every, several: true, id: "second", has: (manager?: string) => manager === "second" };
+
+    expect(conversationWrapUps([first], [second], every, "m1")).toEqual([second, first]);
+    expect(conversationWrapUps([first], [second], scope, "m1")).toEqual([second]);
+  });
+
+  it("treats omitted and empty managers as the current roster default", () => {
+    setRosterDefault("primary");
+    const unstamped = handed("shared", "2026-11-13T08:00:00Z");
+    const explicit = handed("shared", "2026-11-13T09:00:00Z", { manager: "primary" });
+    const empty = handed("shared", "2026-11-13T10:00:00Z", { manager: "" });
+
+    expect(conversationWrapUps([unstamped, explicit, empty], [], every, "m1")).toEqual([unstamped]);
+    expect(conversationWrapUps([explicit], [unstamped, empty], every, "m1")).toEqual([explicit]);
+  });
+
+  it("prefers the current item to a newer hand-off timestamp in history", () => {
+    const current = handed("shared", "2026-11-13T08:00:00Z", { title: "Current title" });
+    const stale = handed("shared", "2026-11-13T10:00:00Z", { title: "Old title" });
+    const routed = handed("routed", "2026-11-13T09:00:00Z");
+
+    expect(conversationWrapUps([current], [stale, routed], every, "m1")).toEqual([routed, current]);
+  });
+
+  it.each<[string, Partial<InboxItem>]>([
+    ["closed", { done_at: "2026-11-13T10:00:00Z" }],
+    ["no longer handed to the conversation", { handoffs: [{ machine_id: "server", session_id: "m2" }] }],
+    ["handled without a suggestion", { handling: { state: "done" }, suggestion: undefined }],
+  ])("keeps an older history entry hidden when its current item is %s", (_state, patch) => {
+    const stale = handed("shared", "2026-11-13T08:00:00Z");
+    expect(conversationWrapUps([{ ...stale, ...patch }], [stale], every, "m1")).toEqual([]);
+  });
+
+  it("uses the first scoped version even when a later duplicate could wrap up", () => {
+    const current = handed("shared", "2026-11-13T09:00:00Z");
+    const earlier = { ...current, handoffs: undefined };
+
+    expect(conversationWrapUps([earlier, current], [], every, "m1")).toEqual([]);
+    expect(conversationWrapUps([], [earlier, current], every, "m1")).toEqual([]);
+    expect(conversationWrapUps([], [{ ...earlier, done_at: "2026-11-13T10:00:00Z" }, current], every, "m1")).toEqual([current]);
+  });
+
+  it("scopes duplicates within a source before keeping the first version", () => {
+    setRosterDefault("primary");
+    const unstamped = handed("shared", "2026-11-13T08:00:00Z");
+    const explicit = handed("shared", "2026-11-13T09:00:00Z", { manager: "primary" });
+    const scope = { ...every, several: true, id: "primary", has: (manager?: string) => manager === "primary" };
+
+    expect(conversationWrapUps([unstamped, explicit], [], scope, "m1")).toEqual([explicit]);
+    expect(conversationWrapUps([unstamped], [explicit], scope, "m1")).toEqual([]);
+  });
+
+  it("keeps the two latest hand-offs across both sources and preserves list order on ties", () => {
+    const oldest = handed("oldest", "2026-11-13T07:00:00Z");
+    const first = handed("first", "2026-11-13T09:00:00Z");
+    const tied = handed("tied", "2026-11-13T09:00:00Z");
+    const newest = handed("newest", "2026-11-13T12:00:00Z");
+    const handedAgain = handed("again", "2026-11-13T11:00:00Z", {
+      handoffs: [
+        { machine_id: "server", session_id: "m1", at: "2026-11-13T11:00:00Z" },
+        { machine_id: "server", session_id: "m1", at: "2026-11-13T08:00:00Z" },
+        { machine_id: "server", session_id: "m2", at: "2026-11-13T13:00:00Z" },
+      ],
+    });
+
+    expect(conversationWrapUps([oldest, first, handedAgain], [tied, newest], every, "m1")).toEqual([newest, first]);
+  });
+
+  it("does linear work on 5,000 open items and scopes only matching identities", () => {
+    const current = handed("current", "2026-11-13T08:00:00Z");
+    const routed = handed("routed", "2026-11-13T09:00:00Z");
+    const unrelated = item({ handoffs: [{ machine_id: "server", session_id: "m2" }], suggestion: undefined });
+    const select = (size: number) => {
+      let idReads = 0;
+      let scopeChecks = 0;
+      const open = Array.from({ length: size }, (_, index) => {
+        const id = `other-${index}`;
+        return {
+          ...unrelated,
+          get id() {
+            idReads++;
+            return id;
+          },
+        };
+      });
+      const scope = {
+        ...every,
+        several: true,
+        has: () => {
+          scopeChecks++;
+          return true;
+        },
+      };
+      const rows = conversationWrapUps([...open, current], [...open, routed], scope, "m1");
+      return { rows, idReads, scopeChecks };
+    };
+
+    const small = select(2_500);
+    const large = select(5_000);
+    expect(large.rows).toEqual([routed, current]);
+    // Count work so runner speed and other processes cannot affect the result.
+    expect(large.idReads).toBeLessThanOrEqual(20_000);
+    expect(large.idReads).toBeLessThanOrEqual(2 * small.idReads);
+    expect(large.scopeChecks).toBe(2);
   });
 });

@@ -7,11 +7,11 @@ import { addContext, getContexts, newContext } from "../../lib/links";
 import { blankTask } from "../../lib/routines";
 import { splitSkillDraft } from "../../lib/skill-mentions";
 import { TaskPromptEditor } from "../assistant/TaskPromptEditor";
-import { Composer, type Outgoing } from "../chat/Composer";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
 
 vi.mock("./ContextChipList", () => { throw new Error("Failed to fetch dynamically imported module"); });
-vi.mock("../../lib/error-reports", async (load) => ({
-  ...(await load<typeof import("../../lib/error-reports")>()),
+vi.mock("../../lib/error-hook", async (load) => ({
+  ...(await load<typeof import("../../lib/error-hook")>()),
   reportBoundary: vi.fn(),
 }));
 vi.mock("../../lib/api", async (load) => ({

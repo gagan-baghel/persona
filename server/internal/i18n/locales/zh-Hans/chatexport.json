@@ -26,6 +26,7 @@
   "agent": "Agent",
   "persona": "Persona",
   "you": "你",
+  "withdrawn": "未发出：Claude 回复前已撤回",
   "image": "图片附件",
   "visualization": "可视化",
   "narration": "工作进展",
@@ -33,6 +34,6 @@
   "tool": "工具调用",
   "result": "工具结果",
   "tool_error": "工具错误",
-  "node_version": "Hub 或此会话的运行环境无法确认已读取最新记录。请更新 Hub 和节点，或使用能读取本地会话记录的运行环境。",
+  "node_version": "Persona 服务器或此会话的运行环境无法确认已读取最新记录。请更新 Persona 服务器和此会话所在电脑上的 Persona，或使用能读取本地会话记录的运行环境。",
   "clipped": "此工作步骤的剩余内容可在会话中查看。"
 }

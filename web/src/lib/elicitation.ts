@@ -5,6 +5,7 @@
 import { t } from "../i18n";
 import { mcpServerLabel } from "./turns";
 import type { Interaction } from "./types";
+import { drafts, type ElicitationDraft } from "./elicitation-drafts";
 
 type Schema = Record<string, unknown>;
 export type Values = Record<string, unknown>;
@@ -271,27 +272,11 @@ export function numberInputMode(f: Field): "numeric" | "decimal" | undefined {
   return f.type === "integer" ? "numeric" : "decimal";
 }
 
-/**
- * What a card has typed and opened so far, kept while it is pending (Android's RequestDraftJournal): a card that moves
- * on the page is drawn again and picks it up. Secrets are not kept; the store drops a draft when its interaction ends.
- */
-export interface ElicitationDraft {
-  values: Values;
-  opened?: string;
-}
+export { dropElicitationDraft, elicitationDraft, type ElicitationDraft } from "./elicitation-drafts";
 
-const drafts = new Map<string, ElicitationDraft>();
-
-export function elicitationDraft(id: string): ElicitationDraft | undefined {
-  return drafts.get(id);
-}
-
+/** Keeps what a card has typed and opened (lib/elicitation-drafts.ts), its secret fields left out. */
 export function saveElicitationDraft(id: string, schema: Schema | undefined, draft: ElicitationDraft) {
   const secret = new Set(fields(schema).filter((f) => f.secret).map((f) => f.key));
   const values = Object.fromEntries(Object.entries(draft.values).filter(([k]) => !secret.has(k)));
   drafts.set(id, { values, opened: draft.opened });
-}
-
-export function dropElicitationDraft(id: string) {
-  drafts.delete(id);
 }

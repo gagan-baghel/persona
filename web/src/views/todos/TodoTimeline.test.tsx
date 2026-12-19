@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TodoRound, TodoTimelineEntry } from "../../lib/todo-view-wire";
+import type { TodoRound, TodoRunRef, TodoTimelineEntry } from "../../lib/todo-view-wire";
 
 const apiMock = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/api", async (original) => ({
@@ -59,6 +59,61 @@ afterEach(async () => {
 });
 
 describe("TodoTimeline", () => {
+  it("separates run names, actions and notes in the task feed and keeps ordinary quotes intact", async () => {
+    const run = { machine_id: "studio", session_id: "s1" } as TodoRunRef;
+    const actor = { kind: "run" as const, run };
+    const entries = [
+      entry("1", "instruction", "> Comment 1 > Selected text: > > Original line > > Please do this"),
+      entry("2", "instruction", "> Comment 2\n> Selected text:\n> > Selected passage\n>\n> Use this"),
+      entry("3", "instruction", "> Just a quote"),
+      { ...entry("4", "run_started", undefined, { key: "run_started", args: { run: "Plan" } }), actor },
+      { ...entry("5", "report", "The migration keeps old and new clients compatible."), actor, question: "Which fields?" },
+    ];
+    apiMock.mockResolvedValueOnce({ rounds: [round("start", "start", entries)] });
+    await act(async () => root.render(<TodoTimeline todoId="todo-1" onProgress={vi.fn()} sessionTitle={() => "Plan"} />));
+    await flush();
+    expect(rows()[0].querySelector("strong")?.textContent).toBe("Plan");
+    expect(rows()[0].querySelector("p")?.textContent).toBe(entries[4].text);
+    expect(rows()[1].querySelector(".task-progress-head span:not([aria-hidden])")?.textContent).toBe(t("todo-timeline.action_run_started"));
+    expect(rows()[1].textContent?.match(/Plan/g)).toHaveLength(1);
+    expect(rows()[2].querySelector("p")?.textContent).toBe("> Just a quote");
+    expect(rows()[3].querySelector("blockquote")?.textContent).toBe("Selected passage");
+    expect(rows()[4].querySelector("p")?.textContent).toBe("Please do this");
+    expect(rows()[4].querySelector("blockquote")?.textContent).toBe("Original line");
+  });
+
+  it("attributes reports without run metadata only to a unique Agent and folds overflowing entries independently", async () => {
+    const agent = { machine_id: "studio", session_id: "s1", title: "Planner", linked_at: "2026-12-01T09:00:00Z" };
+    const report = { ...entry("2", "report", "A long report\n".repeat(20), { key: "report", args: { kind: "done" } }), actor: { kind: "run" as const } };
+    const request = entry("0", "instruction", "Plan the release");
+    apiMock.mockResolvedValueOnce({ rounds: [round("start", "start", [entry("1", "parked", "Waiting for feedback"), report], request)] });
+    const height = vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+      return this.textContent?.includes("A long report") ? 400 : 0;
+    });
+    const onProgress = vi.fn();
+    await act(async () => root.render(<TodoTimeline todoId="todo-1" onProgress={onProgress} agents={[agent]} />));
+    await flush();
+    height.mockRestore();
+    expect(rows()[0].textContent).toContain("Planner");
+    expect(rows()[0].textContent).toContain(t("todo-timeline.action_done"));
+    expect(rows()[1].textContent).toContain(t("todo-timeline.action_parked"));
+    expect(rows()[2].textContent).toContain(t("todo-timeline.action_original"));
+    expect(rows()[1].querySelector("button")).toBeNull();
+    const button = rows()[0].querySelector("button")!;
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    act(() => button.click());
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    act(() => button.click());
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    const other = { ...agent, session_id: "s2", title: "Writer" };
+    await act(async () => root.render(<TodoTimeline todoId="todo-1" onProgress={onProgress} agents={[agent, other]} />));
+    expect(rows()[0].querySelector("strong")?.textContent).toBe(t("todo-timeline.agent"));
+    apiMock.mockResolvedValueOnce({ rounds: [round("start", "start", [{ ...report, run: { session_id: "s2" } as TodoRunRef }])] });
+    await act(async () => root.render(<TodoTimeline todoId="todo-2" onProgress={onProgress} agents={[agent, other]} />));
+    await flush();
+    expect(rows()[0].querySelector("strong")?.textContent).toBe("Writer");
+  });
+
   it("draws owner work, decisions, cardless supervision, a busy-service pause and hand-offs from the real round shape", async () => {
     const rounds = [
       round("start", "start", [
@@ -249,9 +304,33 @@ describe("TodoTimeline", () => {
     apiMock.mockResolvedValueOnce({ rounds: [round("actors", "background", [hub, lead, future as TodoTimelineEntry])] });
 
     await draw();
-    expect(section()?.textContent).toContain("Hub");
+    expect(section()?.textContent).toContain("Persona server");
     expect(section()?.textContent).toContain("Lead");
     expect(rows()).toHaveLength(2);
+  });
+
+  it("names a run once on its own start line and never squeezes the text beside a long actor (#30201)", async () => {
+    const title = "A long release helper run title";
+    const run = { machine_id: "m1", session_id: "s1", title } as TodoRunRef;
+    const byRun = (e: TodoTimelineEntry) => ({ ...e, actor: { kind: "run" as const, run }, run });
+    const started = byRun(entry("1", "run_started", undefined, { key: "run_started" }));
+    const other = byRun(entry("2", "run_started", undefined, { key: "run_started", args: { run: "Another run" } }));
+    const summary = byRun(entry("3", "run", "Writing the summary"));
+    apiMock.mockResolvedValueOnce({ rounds: [round("runs", "start", [started, other, summary])] });
+
+    await draw();
+    const [first, second, third] = rows();
+    expect(first.querySelector("[data-testid=todo-timeline-actor]")).toBeNull();
+    expect(first.textContent).toContain(t("todo-timeline.run_started", { run: title }));
+    expect(second.querySelector("[data-testid=todo-timeline-actor]")?.textContent).toBe(title);
+    const actor = third.querySelector<HTMLElement>("[data-testid=todo-timeline-actor]")!;
+    expect(actor.textContent).toBe(title);
+    expect(actor.title).toBe(title);
+    // The layout itself is checked in screenshots; here, the classes that hold it: the actor may shrink and truncate,
+    // and the text keeps 12rem before it wraps onto its own line.
+    expect(actor.classList).toContain("truncate");
+    expect(actor.classList).not.toContain("shrink-0");
+    expect(actor.nextElementSibling?.classList).toContain("basis-48");
   });
 
   it("has a localized fallback for a closed entry without a line key", async () => {

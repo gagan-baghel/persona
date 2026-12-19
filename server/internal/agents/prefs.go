@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 )
@@ -86,6 +87,15 @@ func (s *prefsStore) get(ctx context.Context) (Prefs, error) {
 	return s.readLocked(ctx)
 }
 
+func clonePrefs(p Prefs) Prefs {
+	p.Pins = slices.Clone(p.Pins)
+	p.View.Providers = slices.Clone(p.View.Providers)
+	p.Sections = slices.Clone(p.Sections)
+	p.Assign = maps.Clone(p.Assign)
+	p.Hidden = maps.Clone(p.Hidden)
+	return p
+}
+
 func (s *prefsStore) readLocked(ctx context.Context) (Prefs, error) {
 	var p Prefs
 	if s.kv != nil {
@@ -93,8 +103,7 @@ func (s *prefsStore) readLocked(ctx context.Context) (Prefs, error) {
 			return p, err
 		}
 	} else if s.mem != nil {
-		p = *s.mem
-		p.Hidden = maps.Clone(p.Hidden)
+		p = clonePrefs(*s.mem)
 	}
 	p.normalize()
 	return p, nil
@@ -127,8 +136,7 @@ func (s *prefsStore) update(ctx context.Context, change func(*Prefs) error) (Pre
 			return p, err
 		}
 	} else {
-		c := p
-		c.Hidden = maps.Clone(p.Hidden)
+		c := clonePrefs(p)
 		s.mem = &c
 	}
 	return p, nil
@@ -142,7 +150,7 @@ func (s *Service) Prefs(ctx context.Context) (Prefs, error) { return s.prefs.get
 func (s *Service) PutPrefs(ctx context.Context, p Prefs) (Prefs, error) {
 	return s.prefs.update(ctx, func(cur *Prefs) error {
 		hidden := cur.Hidden
-		*cur = p
+		*cur = clonePrefs(p)
 		cur.Hidden = hidden
 		return nil
 	})

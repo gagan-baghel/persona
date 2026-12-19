@@ -15,13 +15,39 @@ from manager_artifacts import manager_manifest
 from node_artifacts import verify_binary
 
 
+NODE_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
+COMMIT_RE = re.compile(r'[0-9a-f]{40}')
+# Production builds are minted by hub_release.py as strftime('%Y%m%d%H%M'),
+# i.e. a 12-digit decimal string, and build_hub_release.validate_inputs enforces
+# isinstance(build, str) with this same pattern. Integer builds only appear in
+# unit fixtures/legacy receipts; manager_manifest normalizes both via str().
+BUILD_RE = re.compile(r'[0-9]{12}')
+
+
+def _valid_receipt_build(raw):
+    if isinstance(raw, bool):
+        return False
+    if isinstance(raw, int):
+        return 10**11 <= raw <= 10**12 - 1
+    return isinstance(raw, str) and bool(BUILD_RE.fullmatch(raw))
+
+
+def _valid_executable(raw):
+    if not isinstance(raw, str) or not raw or raw.endswith('/'):
+        return False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        return False
+    path = Path(raw)
+    return path.is_absolute() and bool(path.name) and '..' not in path.parts
+
+
 def validate_target(target):
     required = {'machine_id', 'manager_id', 'machine_uid', 'executable', 'os', 'arch'}
     if (not isinstance(target, dict) or set(target) != required
             or any(not isinstance(value, str) or not value for value in target.values())
-            or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', target['machine_id'])
+            or not NODE_ID_RE.fullmatch(target['machine_id'])
             or not re.fullmatch(r'[a-z][a-z0-9-]{0,31}', target['manager_id'])
-            or not Path(target['executable']).is_absolute()
+            or not _valid_executable(target['executable'])
             or f"{target['os']}-{target['arch']}" not in {'linux-amd64', 'darwin-arm64'}):
         raise ValueError('An explicit machine, manager, UID, executable and supported platform are required')
     return target
@@ -30,8 +56,9 @@ def validate_target(target):
 def validated_artifact(directory, commit):
     directory = Path(directory)
     receipt = json.loads((directory / 'worker-receipt.json').read_text())
-    if (receipt.get('sha') != commit or receipt.get('scope') != 'manager'
-            or receipt.get('result') != 'validated'):
+    if (not isinstance(receipt, dict) or receipt.get('sha') != commit
+            or receipt.get('scope') != 'manager' or receipt.get('result') != 'validated'
+            or not _valid_receipt_build(receipt.get('build'))):
         raise ValueError('An existing complete manager validation receipt is required; no rebuild is permitted')
     manifest = manager_manifest(directory, commit, receipt.get('build'))
     if manifest is None:
@@ -69,7 +96,13 @@ def run_pinned_node(args, cfg):
         raise ValueError('Node scope requires --commit, --node-id and --artifact-dir')
     if args.manager_id:
         raise ValueError('Node scope cannot select a manager publication')
-    target_config = cfg.get('node_targets', {}).get(args.node_id)
+    if not isinstance(args.commit, str) or not COMMIT_RE.fullmatch(args.commit):
+        raise ValueError('Node scope requires a full 40-character lowercase commit SHA')
+    if not isinstance(args.node_id, str) or not NODE_ID_RE.fullmatch(args.node_id):
+        raise ValueError('Invalid --node-id')
+    if not isinstance(cfg, dict) or not isinstance(cfg.get('node_targets'), dict):
+        raise ValueError('Node targets configuration must be a JSON object')
+    target_config = cfg['node_targets'].get(args.node_id)
     if not isinstance(target_config, dict) or set(target_config) != {'publisher_config'}:
         raise ValueError('Node target requires one explicit publisher_config')
     config = Path(target_config['publisher_config'])
@@ -77,7 +110,9 @@ def run_pinned_node(args, cfg):
         raise ValueError('Node publisher config must be an absolute regular file')
     raw_config = config.read_bytes()
     publisher = json.loads(raw_config)
-    target = validate_target(publisher['node_target'])
+    if not isinstance(publisher, dict):
+        raise ValueError('Node publisher config must be a JSON object')
+    target = validate_target(publisher.get('node_target'))
     if target['machine_id'] != args.node_id:
         raise ValueError('Node target identity differs from --node-id')
     checkout, state = Path(cfg['checkout']), Path(cfg['state_dir'])
@@ -101,6 +136,8 @@ def run_pinned_node(args, cfg):
         target_state.mkdir(parents=True, exist_ok=True)
         last = target_state / ('last-check.json' if args.validate_only else 'last.json')
         previous = json.loads(last.read_text()) if last.exists() else {}
+        if not isinstance(previous, dict):
+            raise ValueError('Previous node transaction receipt must be a JSON object')
         if (not args.validate_only and not getattr(args, 'retry', False)
                 and previous.get('source') == args.commit and previous.get('target_identity') == identity
                 and previous.get('phase') in ('pending', 'failure', 'applied', 'confirmed')):
@@ -124,7 +161,8 @@ def run_pinned_node(args, cfg):
             with (target_state / (run_id + '.log')).open('w') as log:
                 subprocess.run(command, cwd=checkout, check=True, stdout=log, stderr=subprocess.STDOUT)
             received = json.loads(receipt.read_text())
-            if (received.get('run_id') != run_id or received.get('source') != args.commit
+            if (not isinstance(received, dict) or received.get('run_id') != run_id
+                    or received.get('source') != args.commit
                     or received.get('target_identity') != identity
                     or received.get('phase') != ('checked' if args.validate_only else 'confirmed')):
                 raise ValueError('Node publisher has not confirmed this exact target')

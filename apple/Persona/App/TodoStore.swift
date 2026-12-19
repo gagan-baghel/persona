@@ -43,6 +43,9 @@ final class TodoStore {
     private(set) var views: [String: TodoSummary] = [:]
     /// The list's counts as the hub sent them; nil from a hub without them. Pages read `countsSource`.
     private(set) var counts: TodoCounts?
+    /// The board's due buckets as the last read had them (#19376, the list's By Due Date): nil from a hub that sends
+    /// none, and until the first read. Not kept across launches: the buckets move at midnight.
+    private(set) var due: TodoBoardDue?
     /// The places (`GET /api/v1/todos/places`), read with the list while V1 is on and the hub lists `todo_places`.
     private(set) var places: TodoPlaces?
     /// When the hub last answered a read of the list (kept with the views): the list says it while the hub is out of reach.
@@ -73,6 +76,14 @@ final class TodoStore {
     /// The hub-wide to-do revision the rows held are current at (#13804): from the list's own header, or a revision
     /// read made before the list read that landed. nil: not known, and the next push reads the list.
     @ObservationIgnored private(set) var revision: String?
+    /// The to-do write high-water mark of the last list answer; 0 from an older hub.
+    private(set) var syncedWriteSeq: UInt64 = 0
+    /// Unknown ids for which an explicit full refetch completed: the legacy-hub grace path may call them gone.
+    private(set) var legacyRefetchDone: Set<String> = []
+    /// Changes on every confirmation, including a second read whose set membership did not change.
+    private(set) var legacyRefetchVersion = 0
+    @ObservationIgnored private var missingFirstSeen: [String: Date] = [:]
+    @ObservationIgnored private var missingEnsures: [String: Task<Void, Never>] = [:]
     /// The revision a pushed read was told before it read the list, and how many reads had begun then: a read begun
     /// after that is at least as new, when its answer names none of its own.
     @ObservationIgnored private var revisionAsked: (tag: String, readsBefore: Int)?
@@ -350,14 +361,20 @@ final class TodoStore {
     var openTodos: [TodoItem] { scopedTodos.filter { !$0.isDone } }
     /// The To-dos badge (the drawer, the Mac's sidebar): the current assistant's open todos, quiet tasks left out (#1731,
     /// the main conversation tells about them). The list itself still has them.
-    var badgeCount: Int { scopedTodos.count(where: Self.countsForOwner) }
+    var badgeCount: Int {
+        let scoped = scopedTodos
+        let superseded = scoped.contains(where: \.failedToStart)
+            ? TodoTriageLogic.supersededFailedStarts(todos, now: .now, views: views)
+            : Set<String>()
+        return scoped.count { Self.countsForOwner($0, view: views[$0.id], superseded: superseded.contains($0.id)) }
+    }
 
     /// Whether an open to-do counts in the badge: one the owner made (no `origin`), or one a conversation handed out that
     /// waits on the owner (a decision, a check only they can do, a delivery for them to accept). A handed-out task nothing
     /// works on is its supervisor's to pick up, not the owner's, so it is not counted, as the web's `ownerNeeds` leaves
-    /// it out (docs/designs cards rule 2, #13702).
-    static func countsForOwner(_ todo: TodoItem) -> Bool {
-        guard !todo.isDone, !todo.quiet else { return false }
+    /// it out (docs/designs cards rule 2, #13702). Superseded failed starts are closed history and never count (#21809).
+    static func countsForOwner(_ todo: TodoItem, view: TodoSummary? = nil, superseded: Bool = false) -> Bool {
+        guard !todo.isDone, !todo.quiet, !superseded, view?.isSuperseded != true else { return false }
         if (todo.origin ?? "").isEmpty { return true }
         return todo.waitsForOwner || todo.reviewState == .userCheck || todo.delivery?.waitsForOwner == true
     }
@@ -371,11 +388,11 @@ final class TodoStore {
         (injected ?? AppModel.shared.api)?.manager(named(id))
     }
 
-    /// An answer about one to-do comes from its manager without a stamp: it keeps the one the list gave it.
+    /// A write reply can omit the manager stamp and classification carried by the list.
     private func stamped(_ answer: TodoItem, as manager: String?) -> TodoItem {
-        guard answer.manager == nil, let manager else { return answer }
         var answer = answer
-        answer.manager = manager
+        answer.manager = answer.manager ?? manager
+        if let previous = byID[answer.id] { answer.keepListClassification(from: previous) }
         return answer
     }
 
@@ -391,6 +408,12 @@ final class TodoStore {
         pushAPI = nil
         revision = nil
         revisionAsked = nil
+        syncedWriteSeq = 0
+        legacyRefetchDone = []
+        legacyRefetchVersion = 0
+        missingFirstSeen = [:]
+        for task in missingEnsures.values { task.cancel() }
+        missingEnsures = [:]
         activeReadRevision = nil
         loading = false
         changingSpaces = false
@@ -402,6 +425,7 @@ final class TodoStore {
         flushCache() // the previous hub's rows must not survive a switch or sign-out
         views = [:]
         counts = nil
+        due = nil
         places = nil
         placesListed = false
         placesRefused = nil
@@ -516,10 +540,50 @@ final class TodoStore {
         await reload(api: injected).value
     }
 
-    /// Manual refresh shares an eligible read, without starting a parallel GET or adding delay.
-    func refresh(api: APIClient? = nil) async {
-        let staleRead = activeReadRevision.map { $0 != mutationRevision } ?? false
+    /// Manual refresh shares an eligible read; `afterCurrent` starts another read when an older one is in flight.
+    func refresh(api: APIClient? = nil, afterCurrent: Bool = false) async {
+        let staleRead = afterCurrent || activeReadRevision.map { $0 != mutationRevision } ?? false
         await reads.refresh(afterCurrent: staleRead) { [self] in await fetch(api: api) }
+    }
+
+    /// How long since this unknown id was first asked for; zero when it has not been tracked.
+    func missingElapsed(_ id: String) -> TimeInterval {
+        missingFirstSeen[id].map { Date().timeIntervalSince($0) } ?? 0
+    }
+
+    /// A plan/feed named a to-do the held list lacks: bypass the pushed-read backoff and read now, coalesced per id.
+    /// Old hubs send no water mark, so a second explicit read after the grace window confirms the absence.
+    func ensureTodo(_ id: String, writeSeq: UInt64? = nil) {
+        guard !id.isEmpty, byID[id] == nil, missingEnsures[id] == nil else { return }
+        if missingFirstSeen[id] == nil { missingFirstSeen[id] = Date() }
+        missingEnsures[id] = Task { [self] in
+            defer { missingEnsures[id] = nil }
+            for attempt in 1...2 {
+                let readBefore = readAt
+                await refresh(afterCurrent: true)
+                guard readAt != readBefore, !Task.isCancelled, byID[id] == nil else { return }
+                // A request that began before this id was named may return an older water mark: take one fresh read.
+                if let required = writeSeq, required > 0, syncedWriteSeq > 0, syncedWriteSeq < required, attempt == 1 {
+                    continue
+                }
+                break
+            }
+            guard !Task.isCancelled, byID[id] == nil else { return }
+            legacyRefetchDone.insert(id)
+            legacyRefetchVersion &+= 1
+            guard writeSeq == nil || syncedWriteSeq == 0 else { return }
+            let waited = Date().timeIntervalSince(missingFirstSeen[id] ?? Date())
+            if waited < DispatchedTasks.todoLegacyGrace {
+                try? await Task.sleep(for: .seconds(DispatchedTasks.todoLegacyGrace - waited))
+                guard !Task.isCancelled, byID[id] == nil else { return }
+                let secondBefore = readAt
+                await refresh(afterCurrent: true)
+                if readAt != secondBefore, byID[id] == nil {
+                    legacyRefetchDone.insert(id)
+                    legacyRefetchVersion &+= 1
+                }
+            }
+        }
     }
 
     private func confirmWrite(api: APIClient) async {
@@ -558,14 +622,20 @@ final class TodoStore {
             // when neither (the next push reads the list).
             let asked = revisionAsked.flatMap { readNumber > $0.readsBefore ? $0.tag : nil }
             revision = answer.revision ?? asked
+            if let writeSeq = answer.writeSeq { syncedWriteSeq = writeSeq }
             if asked != nil { revisionAsked = nil }
             let list = page.list ?? []
+            for row in list {
+                missingFirstSeen.removeValue(forKey: row.id)
+                legacyRefetchDone.remove(row.id)
+            }
             isSupported = true
             spacesSupported = TodosLogic.supportsSpaces(list)
             let at = v1.now()
             readAt = at
             apply(list, recounting: false)
             applyView(page.views, page.counts)
+            if page.due != due { due = page.due }
             // When it was read is kept with the views, at least once a minute when nothing else changed: a relaunch while
             // offline says the time the hub last answered, not the last time a view changed.
             if readAtKept.map({ at.timeIntervalSince($0) >= 60 }) ?? true { persistView() }
@@ -584,6 +654,7 @@ final class TodoStore {
             // Older hub without todos: hide entrance without error
             isSupported = false
             spacesSupported = false
+            if due != nil { due = nil }
             error = nil
             viewsRead = true
         } catch {
@@ -630,8 +701,11 @@ final class TodoStore {
             return
         }
         guard !api.sameSettingsScope(as: placesRefused), listChanged || places == nil else { return }
+        // The task-workspace module route answers one manager's places; the legacy route is the hub's merged read.
+        // Use the module route only when the roster is read and there is one manager to ask (#34278).
+        let singleManager = managers.known() && managers.scope() == nil
         do {
-            let read = try await api.todoPlaces()
+            let read = try await api.todoPlaces(viaTaskWorkspaceModule: singleManager)
             guard generation == requested, !Task.isCancelled, read != places else { return }
             places = read
         } catch let error where TodoNotThere.matches(error) {
@@ -790,11 +864,17 @@ final class TodoStore {
         return created
     }
 
-    func update(id: String, title: String? = nil, notes: String? = nil, done: Bool? = nil, api injected: APIClient? = nil) async throws -> TodoItem {
+    /// `notice`: closing it says what its Agent still runs, as the hub answers (#25811, `StillRunningNotice`).
+    func update(id: String, title: String? = nil, notes: String? = nil, done: Bool? = nil, api injected: APIClient? = nil,
+                notice: Bool = true) async throws -> TodoItem {
         guard let api = client(for: id, injected) else { throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]")) }
         let targetGeneration = generation
         let owner = byID[id]?.manager
-        let res = try await stamped(api.updateTodo(id: id, title: title, notes: notes, done: done), as: owner)
+        let reply = try await api.updateTodoReply(id: id, title: title, notes: notes, done: done)
+        let res = stamped(reply.todo, as: owner)
+        if notice, done == true, let work = reply.stillRunning {
+            StillRunningNotice.show(work, title: res.title, todoID: id, passed: StillRunningContext.passing, group: AppModel.shared.hub?.group ?? "")
+        }
         guard generation == targetGeneration else { return res }
         mutationRevision += 1
         var updated = todos
@@ -1031,24 +1111,30 @@ final class TodoStore {
     /// `answered`: told as the hub answers, before the row is put in its place, with the new to-do's id and how many reads
     /// had begun: the outbox keeps it on disk as answered (never sent again), and lets it go once a later read lands.
     func write(_ write: TodoOutbox.Write, todo id: String, manager stamp: String?, opID: UUID,
-               answered: @MainActor (TodoOutbox.Answer) -> Void = { _ in }, api injected: APIClient? = nil) async throws -> String? {
+               answered: @MainActor (TodoOutbox.Answer) -> Void = { _ in }, api injected: APIClient? = nil) async throws -> TodoWritten {
         let owner = byID[id]?.manager ?? stamp
         guard let api = (injected ?? AppModel.shared.api)?.manager(managers.naming(owner)) else {
             throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]"))
         }
         let targetGeneration = generation
         var created: String?
+        var delivered: String?
         switch write {
         case .done(let done):
-            let res = try await stamped(api.setTodoDone(id: id, done: done, opID: opID), as: owner)
+            let reply = try await api.setTodoDoneReply(id: id, done: done, opID: opID)
+            let res = stamped(reply.todo, as: owner)
             answered(.init(read: readsBegun))
-            guard generation == targetGeneration else { return nil }
+            guard generation == targetGeneration else { return TodoWritten(delivered: delivered) }
             replace(res)
+            // closed while its Agent still runs something (#25811): say so, with View and Undo
+            if done, let work = reply.stillRunning {
+                StillRunningNotice.show(work, title: res.title, todoID: id, passed: false, group: AppModel.shared.hub?.group ?? "")
+            }
         case .someday(let on):
             let res = try await stamped(on ? api.setSomeday(id: id, until: nil, opID: opID) : api.clearSomeday(id: id, opID: opID),
                                         as: owner)
             answered(.init(read: readsBegun))
-            guard generation == targetGeneration else { return nil }
+            guard generation == targetGeneration else { return TodoWritten(delivered: delivered) }
             replace(res)
         case .delete:
             do {
@@ -1057,7 +1143,7 @@ final class TodoStore {
                 // Gone already (deleted on another device, or a repeat whose first answer was lost): what this one asked for.
             }
             answered(.init(read: readsBegun))
-            guard generation == targetGeneration else { return nil }
+            guard generation == targetGeneration else { return TodoWritten(delivered: delivered) }
             mutationRevision += 1
             apply(todos.filter { $0.id != id })
         case .create(let title, let notes, let dueAt, let dueDate, let project):
@@ -1065,16 +1151,16 @@ final class TodoStore {
                                                        opID: opID), as: stamp)
             // Before its row is put in: the one recount that follows sees the hub's row and no longer the drawn one.
             answered(.init(created: res.id, read: readsBegun))
-            guard generation == targetGeneration else { return res.id }
+            guard generation == targetGeneration else { return TodoWritten(created: res.id) }
             created = res.id
             replace(res)
         case .answer(let a):
-            try await answer(a, todo: id, opID: opID, api: api)
+            delivered = try await answer(a, todo: id, opID: opID, api: api)
             answered(.init(read: readsBegun))
-            guard generation == targetGeneration else { return nil }
+            guard generation == targetGeneration else { return TodoWritten(delivered: delivered) }
         }
         await confirmWrite(api: api)
-        return created
+        return TodoWritten(created: created, delivered: delivered)
     }
 
     /// An answer to one of to-do `id`'s own asks (#10465; proposal 3.7): through the asks route while the hub lists
@@ -1082,23 +1168,32 @@ final class TodoStore {
     /// older version answers the asks route 404 or 405 without the route's codes (`TodoAskRefusal.routeMissing`): today's
     /// routes then, which take no op id. A step's ask lifted onto its parent's row goes to the asks route on the parent,
     /// which names it, and to today's routes on the step itself. The view that shows it comes with the read after it.
-    private func answer(_ a: TodoOutbox.AskAnswer, todo id: String, opID: UUID, api: APIClient) async throws {
+    /// Returns the asks route's `delivered` (#25289): "pending" while the answer is recorded and on its way to the Agent,
+    /// "none" when the supervisor has it instead; nil from today's routes, which say neither.
+    @discardableResult
+    private func answer(_ a: TodoOutbox.AskAnswer, todo id: String, opID: UUID, api: APIClient) async throws -> String? {
         if v1.features().asks, !a.ask.isEmpty {
             do {
-                _ = try await api.answerAsk(todo: id, ask: a.ask, a.body, opID: opID)
-                return
+                // What a closed task's Agent still runs comes back from the routes that close it (PATCH done, the
+                // accept route), not from this one (#25811)
+                return try await api.answerAsk(todo: id, ask: a.ask, a.body, opID: opID).delivered
             } catch where TodoAskRefusal.routeMissing(error) {}
         }
         let target = a.step ?? id
         if a.kind == OwnerAskKind.retry {
             _ = try await api.retryTodo(target)
-            return
+            return nil
         }
         guard let round = a.round else {
             // No round to answer by (an ask from a newer manager the accept route cannot name): nothing went.
             throw APIError(status: 409, message: String(localized: "Already handled"), fields: ["code": TodoAskRefusal.stale])
         }
-        try await api.acceptTodo(target, askedAt: round, option: a.option, response: a.response)
+        let work = try await api.acceptTodo(target, askedAt: round, option: a.option, response: a.response)
+        // it passed it while its Agent still runs something (#25811): the hub says so only then
+        if let work {
+            StillRunningNotice.show(work, title: byID[target]?.title ?? "", todoID: target, passed: true, group: AppModel.shared.hub?.group ?? "")
+        }
+        return nil
     }
 
     /// A fixed answer from the Needs You tray ("You Decide", …) to to-do `id`'s decision asked at `round`, which is not
@@ -1116,6 +1211,31 @@ final class TodoStore {
             } catch where TodoAskRefusal.routeMissing(error) {}
         }
         try await api.acceptTodo(id, askedAt: round, response: response)
+    }
+
+    /// Where to-do `todo`'s decision asked at `round` takes an answer in the owner's own words (#24485): the decision
+    /// its view lists, else its routed conversation, else (while the hub lists `todo_asks`) the round's own ask; nil:
+    /// none, and Other… opens the to-do as before.
+    func replyTarget(todo: TodoItem, round: String) -> DecisionReplies.Target? {
+        DecisionReplies.target(viewAsk: askID(todo: todo.id, round: round), origin: todo.origin, round: round,
+                               asks: v1.features().asks)
+    }
+
+    /// A decision answered in the owner's own words (#24485): through the asks route with `text`, or the routed
+    /// conversation with its round, either with `opID`. True when it reached the Agent; false: recorded, and the
+    /// to-do's supervisor passes it on (`delivered: none`).
+    func answerInWords(todo id: String, round: String, _ target: DecisionReplies.Target, text: String, opID: UUID,
+                       api injected: APIClient? = nil) async throws -> Bool {
+        guard let api = (injected ?? AppModel.shared.api)?.manager(managers.naming(byID[id]?.manager)) else {
+            throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]"))
+        }
+        switch target {
+        case .ask(let ask):
+            return try await api.answerAsk(todo: id, ask: ask, TodoAskAnswer(text: text), opID: opID).delivered != "none"
+        case .conversation(let conversation):
+            _ = try await api.route(conversation: conversation, todoID: id, text: text, askedAt: round, opID: opID)
+            return true
+        }
     }
 
     /// `item` in its row's place, a new one first; a read already in flight cannot put the old one back.

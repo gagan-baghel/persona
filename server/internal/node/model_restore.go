@@ -159,22 +159,27 @@ func (h *hookFlights) active(id string) bool {
 }
 
 // stopIdleAssistant closes id's process only if it is still p and idle (no turn, background task, compaction,
-// control request waiting for its answer, or hook call in progress), checked and taken out of n.procs under n.mu
-// then p.mu (the reaper's order): a process a send started or made busy meanwhile stays.
+// queued or unacknowledged input, control request waiting for its answer, active turn recovery, or hook call in
+// progress), checked and taken out of the process directory under n.mu then p.mu (the reaper's order): a process a send started or
+// made busy meanwhile stays.
 func (n *Node) stopIdleAssistant(id string, p *assistantProc) bool {
+	if p != nil && p.agent == "claude" && n.hasRunningSubagent(id) {
+		return false
+	}
 	n.mu.Lock()
-	if n.procs[id] != p {
+	if n.processes.Session(id) != p || n.recoveryReg().Lookup(id) != nil {
 		n.mu.Unlock()
 		return false
 	}
 	p.mu.Lock()
-	idle := !p.busy && len(p.tasks) == 0 && !p.compacting && !p.manual && len(p.controls) == 0
+	idle := !p.workingLocked() && len(p.controls) == 0
 	p.mu.Unlock()
 	if !idle || n.hookFlights.active(id) {
 		n.mu.Unlock()
 		return false
 	}
-	delete(n.procs, id)
+	n.takeAssistantLocked(id)
+	n.retireAuthority(true, p, false)
 	n.mu.Unlock()
 	p.stop()
 	return true
@@ -219,7 +224,7 @@ func (n *Node) restoreModel(ctx context.Context, id string) (map[string]any, err
 	}
 	// In turn with assistantSend, assistantCompact and compactIdle (assistantLife). Not waited for: whoever holds it is
 	// working, and a wait could outlive the request (a cancelled one would still close the process after).
-	unlock, ok := n.assistantLife.tryLock(id)
+	unlock, ok := n.assistantExec().Life().TryTake(id)
 	if !ok {
 		return nil, errRestoreBusy()
 	}
@@ -250,8 +255,12 @@ func (n *Node) restoreModel(ctx context.Context, id string) (map[string]any, err
 		return nil, err
 	}
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
+	recovering := n.recoveryReg().Lookup(id) != nil
 	n.mu.Unlock()
+	if recovering || n.hookFlights.active(id) {
+		return nil, errRestoreBusy()
+	}
 	if p != nil && !n.stopIdleAssistant(id, p) {
 		return nil, errRestoreBusy()
 	}

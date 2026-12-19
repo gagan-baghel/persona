@@ -92,6 +92,37 @@ func TestToolsListAssistantToolsAreAlwaysLoaded(t *testing.T) {
 	}
 }
 
+func TestToolsListUnfoldedIsSortedAcrossRelists(t *testing.T) {
+	fakeNode(t, func(n int) ([]byte, error) {
+		if n == 1 {
+			return []byte(`{"tools":[{"name":"z"},{"name":"a"},{"name":"m"}]}`), nil
+		}
+		return []byte(`{"tools":[{"name":"m"},{"name":"a"},{"name":"z"}]}`), nil
+	})
+	var first []byte
+	for range 2 {
+		result, rerr := handle(t.Context(), "test", listRequest())
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		tools := result.(map[string]any)["tools"].([]map[string]any)
+		for i, want := range []string{"a", "m", "z"} {
+			if tools[i]["name"] != want {
+				t.Fatalf("tools[%d].name = %q, want %q", i, tools[i]["name"], want)
+			}
+		}
+		raw, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first == nil {
+			first = raw
+		} else if !bytes.Equal(first, raw) {
+			t.Fatalf("relist changed the advertised bytes: %s != %s", first, raw)
+		}
+	}
+}
+
 func TestToolsListAgentToolsHaveNoAlwaysLoadMarker(t *testing.T) {
 	t.Setenv("PERSONA_ASSISTANT", "0")
 	fakeNode(t, func(int) ([]byte, error) {

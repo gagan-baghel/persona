@@ -162,6 +162,22 @@ nonisolated struct TokenCalendarLayout: Equatable, Sendable {
         }
     }
 
+    /// Loads days, hours (including today's pace) and projects concurrently.
+    func loadAll(daysCount: Int = yearDays) async {
+        async let d: Void = loadDays(daysCount)
+        async let h: Void = loadHours()
+        async let p: Void = loadProjects()
+        _ = await (d, h, p)
+    }
+
+    /// Refreshes hourly usage (and today's pace) every minute while the page is in front (docs/apple/performance.md P9).
+    func pollHours(interval: Duration = .seconds(60)) async {
+        while !Task.isCancelled {
+            await loadHours()
+            try? await Task.sleep(for: interval)
+        }
+    }
+
     /// The projects; a failed read keeps what was there, and an older hub's 404 leaves none (the section is not shown).
     func loadProjects() async {
         guard let api = api() else { return }
@@ -359,7 +375,7 @@ struct TokenDayLine: View {
 
 /// The card's page: today, the last 7 and 30 days; by project (#16530, TokenProjects.swift; none from an older hub);
 /// the calendar with its key; the last 7 days by the hour; by computer, by agent (an older hub sends no agents: no
-/// section) and by kind.
+/// section) and by kind. Reused as the Token Usage section of the unified Resources page (#21802).
 struct TokenUsagePage: View {
     @State private var usage = TokenUsageModel()
     /// By project's range: the last 7 days, as the page's other sections; a project's page shares it.
@@ -369,61 +385,71 @@ struct TokenUsagePage: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Theme.Space.l) {
-                if let days = usage.days {
-                    totals(days)
-                    if let projects = usage.projects {
-                        UsageProjectsSection(projects: projects, range: $projectRange)
-                    }
-                    section(String(localized: "Each Day", comment: "Token usage page: the calendar's heading")) {
-                        VStack(alignment: .leading, spacing: Theme.Space.m) {
-                            // Today's and the 30 days' totals are the page's first row: here only a picked day's own.
-                            if pickedDay != nil { TokenDayLine(days: days, picked: pickedDay) }
-                            UsageCalendar(days: days.days, picked: $pickedDay)
-                            HeatLegend(low: String(localized: "Less [Heat Legend]", comment: "A heat grid's faintest squares"),
-                                       high: String(localized: "More [Heat Legend]", comment: "A heat grid's fullest squares"))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                        }
-                    }
-                }
-                if let hours = usage.hours {
-                    section(String(localized: "Last 7 Days by the Hour")) { UsageHourGrid(hours: hours, picked: $pickedHour) }
-                    section(String(localized: "By Computer · Last 7 Days")) { machines(hours) }
-                    if hours.agents.contains(where: { $0.tokens.total > 0 }) {
-                        section(String(localized: "By Agent · Last 7 Days", comment: "Token usage page: each coding agent's tokens over the last week")) {
-                            agents(hours)
-                        }
-                    }
-                    section(String(localized: "By Kind · Last 7 Days")) { kinds(hours.total) }
-                    Text("Input, output, cache write and cache read added up: the same count as Today on the Machines page.")
-                        .font(Theme.Font.label)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, Theme.Space.xs)
-                }
-                if usage.days == nil, usage.hours == nil {
-                    if usage.failed {
-                        Text("Can't reach the hub. This refreshes automatically once it's back.")
-                            .font(Theme.Font.secondary)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity)
-                    } else {
-                        ProgressView().frame(maxWidth: .infinity)
-                    }
-                }
-            }
-            .padding(.horizontal, Theme.Space.l)
-            .padding(.vertical, Theme.Space.m)
-            .frame(maxWidth: ChatView.readableWidth)
-            .frame(maxWidth: .infinity)
+            TokenUsageContent(usage: usage, projectRange: $projectRange, pickedDay: $pickedDay, pickedHour: $pickedHour)
+                .padding(.horizontal, Theme.Space.l)
+                .padding(.vertical, Theme.Space.m)
+                .frame(maxWidth: ChatView.readableWidth)
+                .frame(maxWidth: .infinity)
         }
         .themedGroupedPage()
         .navigationTitle(String(localized: "Token Usage"))
         .navigationBarTitleDisplayMode(.inline)
         .tabActiveTask {
-            async let d: Void = usage.loadDays(TokenUsageModel.yearDays)
-            async let h: Void = usage.loadHours()
-            async let p: Void = usage.loadProjects()
-            _ = await (d, h, p)
+            await usage.loadAll()
+        }
+    }
+}
+
+/// The shared Token Usage detail cards (totals, by project, each day, last 7 days by the hour, by computer, by agent,
+/// by kind), embedded inside the Resources page (#21802) and standalone `TokenUsagePage`.
+struct TokenUsageContent: View {
+    var usage: TokenUsageModel
+    @Binding var projectRange: Int
+    @Binding var pickedDay: String?
+    @Binding var pickedHour: HeatGrid.Cell?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.l) {
+            if let days = usage.days {
+                totals(days)
+                if let projects = usage.projects {
+                    UsageProjectsSection(projects: projects, range: $projectRange)
+                }
+                section(String(localized: "Each Day", comment: "Token usage page: the calendar's heading")) {
+                    VStack(alignment: .leading, spacing: Theme.Space.m) {
+                        // Today's and the 30 days' totals are the page's first row: here only a picked day's own.
+                        if pickedDay != nil { TokenDayLine(days: days, picked: pickedDay) }
+                        UsageCalendar(days: days.days, picked: $pickedDay)
+                        HeatLegend(low: String(localized: "Less [Heat Legend]", comment: "A heat grid's faintest squares"),
+                                   high: String(localized: "More [Heat Legend]", comment: "A heat grid's fullest squares"))
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+            }
+            if let hours = usage.hours {
+                section(String(localized: "Last 7 Days by the Hour")) { UsageHourGrid(hours: hours, picked: $pickedHour) }
+                section(String(localized: "By Computer · Last 7 Days")) { machines(hours) }
+                if hours.agents.contains(where: { $0.tokens.total > 0 }) {
+                    section(String(localized: "By Agent · Last 7 Days", comment: "Token usage page: each coding agent's tokens over the last week")) {
+                        agents(hours)
+                    }
+                }
+                section(String(localized: "By Kind · Last 7 Days")) { kinds(hours.total) }
+                Text("Input, output, cache write and cache read added up: the same count as Today on the Resources page.")
+                    .font(Theme.Font.label)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, Theme.Space.xs)
+            }
+            if usage.days == nil, usage.hours == nil {
+                if usage.failed {
+                    Text("Can't reach the hub. This refreshes automatically once it's back.")
+                        .font(Theme.Font.secondary)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                } else {
+                    ProgressView().frame(maxWidth: .infinity)
+                }
+            }
         }
     }
 
@@ -433,7 +459,7 @@ struct TokenUsagePage: View {
             stat(String(localized: "Last 7 Days"), days.last(7).total)
             stat(String(localized: "Last 30 Days"), days.last(30).total)
         }
-        .card(padding: 14)
+        .card()
     }
 
     private func stat(_ title: String, _ n: Int64) -> some View {
@@ -449,7 +475,7 @@ struct TokenUsagePage: View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             Text(title).font(Theme.Font.sectionHeader).foregroundStyle(.secondary).padding(.horizontal, Theme.Space.xs)
                 .accessibilityAddTraits(.isHeader)
-            content().card(padding: 14)
+            content().card()
         }
     }
 

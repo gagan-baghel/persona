@@ -1,16 +1,22 @@
 package persona.core.data
 
 import androidx.room.withTransaction
+import java.util.logging.Level
+import java.util.logging.Logger
 import persona.core.contracts.HubScope
 import persona.core.contracts.Item
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.SessionKey
 import persona.core.domain.ContinuityReducer
 import persona.core.domain.lines.chatTurns
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 
 class SessionItemsCache(
@@ -30,28 +36,66 @@ class SessionItemsCache(
     internal var scans = 0
         private set
 
-    override suspend fun retain(session: SessionKey) = database.withTransaction {
+    override suspend fun retain(session: SessionKey) {
         synchronized(active) { active[session] = (active[session] ?: 0) + 1 }
-        database.items().touch(scope.path, session.machineId, session.sessionId, System.currentTimeMillis())
+        try {
+            database.withTransaction {
+                database.items().touch(scope.path, session.machineId, session.sessionId, System.currentTimeMillis())
+            }
+        } catch (cancelled: CancellationException) {
+            decrementActive(session)
+            throw cancelled
+        } catch (failure: Throwable) {
+            if (!database.isOpen) return
+            logger.log(Level.WARNING, "Items cache retain failed; clearing session cache", failure)
+            withContext(NonCancellable) { clear(session) }
+        }
     }
 
     override suspend fun release(session: SessionKey) {
+        decrementActive(session)
         // A group's data can close while a page still watches one of its chats (the group merged into another or was
         // disconnected, docs/android/android.md "Multiple hubs"): the cache is gone with it, there is nothing left to release.
         if (!database.isOpen) return
         try {
             ledgerTransaction {
-                synchronized(active) {
-                    val count = (active[session] ?: 1) - 1
-                    if (count == 0) active.remove(session) else active[session] = count
-                }
                 trimIfNeeded()
             }
-        } catch (closed: IllegalStateException) {
-            if (database.isOpen) throw closed
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            ledger.clear()
+            if (!database.isOpen) return
+            logger.log(Level.WARNING, "Items cache release failed; clearing session cache", failure)
+            withContext(NonCancellable) { clear(session) }
             return
         }
         onRelease()
+    }
+
+    override suspend fun clear(session: SessionKey) {
+        try {
+            ledgerTransaction {
+                val dao = database.items()
+                dao.clear(scope.path, session.machineId, session.sessionId)
+                dao.clearCursor(scope.path, session.machineId, session.sessionId)
+                ledger.clear()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            ledger.clear()
+            if (database.isOpen) {
+                logger.log(Level.WARNING, "Items cache clear failed", failure)
+            }
+        }
+    }
+
+    private fun decrementActive(session: SessionKey) {
+        synchronized(active) {
+            val count = (active[session] ?: return) - 1
+            if (count <= 0) active.remove(session) else active[session] = count
+        }
     }
 
     /** The full scan: every cached session's bytes, evicting over budget; leaves [ledger] holding what stays. */
@@ -83,33 +127,101 @@ class SessionItemsCache(
         catch (failure: Throwable) { ledger.clear(); throw failure }
     }
 
-    fun observe(session: SessionKey) = database.items().observe(scope.path, session.machineId, session.sessionId).map { rows ->
-        rows.map { JsonCodec.decodeFromString<Item>(it.json) }
+    private data class DecodedRows(val items: List<Item>, val corruptIds: List<String>)
+
+    private fun decodeRows(rows: List<ItemRow>): DecodedRows {
+        val items = ArrayList<Item>(rows.size)
+        val corruptIds = mutableListOf<String>()
+        for (row in rows) {
+            try {
+                items += JsonCodec.decodeFromString<Item>(row.json)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                corruptIds += row.id
+            }
+        }
+        return DecodedRows(items, corruptIds)
     }
 
-    override suspend fun load(session: SessionKey): CachedChat = ledgerTransaction {
-        database.items().touch(scope.path, session.machineId, session.sessionId, System.currentTimeMillis())
-        trimIfNeeded()
-        val cursor = database.items().cursor(scope.path, session.machineId, session.sessionId)
-        CachedChat(observe(session).first(), cursor?.history, cursor?.covered ?: 0, cursor?.has_more)
+    private suspend fun pruneCorruptRows(session: SessionKey, ids: List<String>) {
+        try {
+            ledgerTransaction {
+                val dao = database.items()
+                ids.chunked(DELETE_CHUNK).forEach { chunk ->
+                    dao.delete(scope.path, session.machineId, session.sessionId, chunk)
+                }
+                dao.clearCursor(scope.path, session.machineId, session.sessionId)
+                ledger.clear()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            ledger.clear()
+            if (database.isOpen) {
+                logger.log(Level.WARNING, "Failed to remove corrupt cache rows", failure)
+            }
+        }
+    }
+
+    fun observe(session: SessionKey) = database.items().observe(scope.path, session.machineId, session.sessionId)
+        .map { rows ->
+            val decoded = decodeRows(rows)
+            if (decoded.corruptIds.isNotEmpty()) pruneCorruptRows(session, decoded.corruptIds)
+            decoded.items
+        }
+        .catch { failure ->
+            if (failure is CancellationException) throw failure
+            logger.log(Level.WARNING, "Items cache observe failed; clearing session cache", failure)
+            withContext(NonCancellable) { clear(session) }
+            emit(emptyList())
+        }
+
+    override suspend fun load(session: SessionKey): CachedChat = try {
+        ledgerTransaction {
+            val dao = database.items()
+            dao.touch(scope.path, session.machineId, session.sessionId, System.currentTimeMillis())
+            trimIfNeeded()
+            val cursor = dao.cursor(scope.path, session.machineId, session.sessionId)
+            val decoded = decodeRows(dao.observe(scope.path, session.machineId, session.sessionId).first())
+            if (decoded.corruptIds.isNotEmpty()) {
+                decoded.corruptIds.chunked(DELETE_CHUNK).forEach { chunk ->
+                    dao.delete(scope.path, session.machineId, session.sessionId, chunk)
+                }
+                dao.clearCursor(scope.path, session.machineId, session.sessionId)
+                ledger.clear()
+                CachedChat(decoded.items)
+            } else {
+                CachedChat(decoded.items, cursor?.history, cursor?.covered ?: 0, cursor?.has_more)
+                    .withoutDuplicateUserProjections()
+            }
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Throwable) {
+        logger.log(Level.WARNING, "Items cache load failed; clearing session cache", failure)
+        withContext(NonCancellable) { clear(session) }
+        CachedChat()
     }
 
     /** Pass the reducer's authoritative merged view, not an isolated incremental page. */
-    suspend fun save(session: SessionKey, reducer: ContinuityReducer) =
-        save(session, CachedChat(reducer.items, reducer.history, reducer.covered, reducer.hasMore))
+    suspend fun save(session: SessionKey, reducer: ContinuityReducer) = save(session,
+        committedSnapshot(reducer.items, reducer.history, reducer.covered, reducer.hasMore, reducer.committedToSeq))
 
     suspend fun save(session: SessionKey, items: List<Item>) = save(session, CachedChat(items))
 
     override suspend fun save(session: SessionKey, snapshot: CachedChat) {
         val ordered = snapshot.items.distinctBy { it.id }.sortedWith(compareBy<Item> { it.seq }.thenBy { part(it) })
-        val turns = chatTurns(ordered.map { it.lineItem() })
+        // One projection for both readers: a long chat is thousands of items, saved after every burst of pushes (#21189).
+        val lines = ordered.map { it.lineItem() }
+        val turns = chatTurns(lines)
         // The last two turns the user started: a turn a background task's wake opened has no message to start from,
         // and goes with the turn before it (iOS `ChatCache.tail` counts the user's questions the same way).
         val first = turns.filter { it.users.isNotEmpty() }.takeLast(2).firstOrNull()?.users?.firstOrNull()?.item
         var start = first?.let { item -> ordered.indexOfFirst { it.id == item.id }.coerceAtLeast(0) } ?: 0
         // A subagent can hand back after several user turns. Its reports cannot survive restart without the
         // launching call: keep that exchange too, including earlier reports, rather than orphaning the result.
-        val taskCalls = persona.core.domain.lines.TaskIndex.build(ordered.map { it.lineItem() }).calls
+        val taskCalls = persona.core.domain.lines.TaskIndex.build(lines).calls
         val launches = ordered.withIndex().filter { it.value.kind == "tool_use" }
             .mapNotNull { (index, item) -> item.toolUseId?.let { it to index } }.toMap()
         var exchange = 0
@@ -161,6 +273,7 @@ class SessionItemsCache(
     private companion object {
         /** Ids per [ItemsDao.delete]: with its three key variables, under SQLite's 999 before 3.32 (API 30). */
         const val DELETE_CHUNK = 900
+        val logger: Logger = Logger.getLogger(SessionItemsCache::class.java.name)
     }
 }
 

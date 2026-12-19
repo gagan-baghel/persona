@@ -52,17 +52,41 @@ const (
 	maxLauncherDisplayName = 64
 )
 
+func clipLauncherText(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}
+
+func cleanLauncherModels(in []proto.AgentModel) []proto.AgentModel {
+	clip := func(s string) string { return clipLauncherText(s, maxLauncherText) }
+	models := make([]proto.AgentModel, 0, min(len(in), maxLauncherModels))
+	for _, m := range in {
+		if len(models) == maxLauncherModels {
+			break
+		}
+		if m.ID = clip(m.ID); m.ID == "" {
+			continue
+		}
+		m.Name, m.Description, m.Resolved, m.DefaultEffort = clip(m.Name), clip(m.Description), clip(m.Resolved), clip(m.DefaultEffort)
+		efforts := m.Efforts[:0:0]
+		for _, e := range m.Efforts {
+			if e != "" && validModes("", e) == nil {
+				efforts = append(efforts, e)
+			}
+		}
+		m.Efforts = efforts
+		models = append(models, m)
+	}
+	return models
+}
+
 // cleanLaunchers keeps the launchers a runtime may offer: names a launcher may have (shellcmd.NameRe, the shell's
 // rule), each once, agents that are ids, text clipped, the lists bounded. Its permission modes are Persona's once read
 // (proto.PermissionModeSet).
 func cleanLaunchers(list []runtimeLauncher) []runtimeLauncher {
-	clipTo := func(s string, n int) string {
-		if r := []rune(strings.TrimSpace(s)); len(r) > n {
-			return string(r[:n])
-		}
-		return strings.TrimSpace(s)
-	}
-	clip := func(s string) string { return clipTo(s, maxLauncherText) }
 	out := make([]runtimeLauncher, 0, len(list))
 	seen := map[string]bool{}
 	for _, l := range list {
@@ -73,30 +97,12 @@ func cleanLaunchers(list []runtimeLauncher) []runtimeLauncher {
 			continue
 		}
 		seen[l.Name] = true
-		l.Model = clip(l.Model)
-		l.DisplayName = clipTo(l.DisplayName, maxLauncherDisplayName)
+		l.Model = clipLauncherText(l.Model, maxLauncherText)
+		l.DisplayName = clipLauncherText(l.DisplayName, maxLauncherDisplayName)
 		if !shellcmd.NameRe.MatchString(l.AssistantFor) { // a launcher's name, or none
 			l.AssistantFor = ""
 		}
-		models := make([]proto.AgentModel, 0, min(len(l.Models), maxLauncherModels))
-		for _, m := range l.Models {
-			if len(models) == maxLauncherModels {
-				break
-			}
-			if m.ID = clip(m.ID); m.ID == "" {
-				continue
-			}
-			m.Name, m.Description, m.Resolved, m.DefaultEffort = clip(m.Name), clip(m.Description), clip(m.Resolved), clip(m.DefaultEffort)
-			efforts := m.Efforts[:0:0]
-			for _, e := range m.Efforts {
-				if validModes("", e) == nil {
-					efforts = append(efforts, e)
-				}
-			}
-			m.Efforts = efforts
-			models = append(models, m)
-		}
-		l.Models = models
+		l.Models = cleanLauncherModels(l.Models)
 		out = append(out, l)
 	}
 	return out
@@ -111,13 +117,10 @@ func (h *runtimeConn) launcherList() []runtimeLauncher {
 		entry := runtimeLauncher{Name: h.hello.Launcher, Model: h.hello.LauncherModel}
 		for _, l := range h.hello.Launchers {
 			if l.Name == h.hello.Launcher {
-				if l.Model != "" && entry.Model == "" {
-					entry.Model = l.Model
+				entry = l
+				if h.hello.LauncherModel != "" {
+					entry.Model = h.hello.LauncherModel
 				}
-				entry.Agent = l.Agent
-				entry.Models = l.Models
-				entry.AutoAccept = l.AutoAccept
-				entry.DisplayName, entry.PermissionModes, entry.AssistantFor = l.DisplayName, l.PermissionModes, l.AssistantFor
 				break
 			}
 		}
@@ -148,10 +151,25 @@ func (h *runtimeConn) setLaunchers(list []runtimeLauncher) {
 	h.mu.Unlock()
 }
 
-// runtimeLauncherModels is launchers.models for a runtime's launcher: the models it said (none: an empty list, the
-// form offers no choice); false for a launcher no runtime runs (runtimeOf).
+// runtimeLauncherModels is launchers.models for a runtime's launcher: the models it said (none: an empty list); false
+// for a launcher no runtime runs it for.
 func (n *Node) runtimeLauncherModels(name string) (proto.LauncherModels, bool) {
-	return launcherModelsOf(n.runtimeOf(name), name)
+	return launcherModelsOf(n.modelCatalogRuntime(name), name)
+}
+
+// modelCatalogRuntime is the runtime that can answer for a live pi model catalog. It is deliberately separate from
+// runtimeOf: a terminal pi runtime supplies models but never owns the shell's session.start route.
+func (n *Node) modelCatalogRuntime(name string) *runtimeConn {
+	if h := n.runtimeOf(name); h != nil {
+		return h
+	}
+	if name != piAgent {
+		return nil
+	}
+	if _, managed := n.managedLauncher(name); managed {
+		return nil
+	}
+	return n.runtimes.piModelCatalog()
 }
 
 // agyRuntimeModels is the Antigravity companion's advertised catalog for settings.
@@ -180,6 +198,7 @@ func launcherModelsOf(h *runtimeConn, name string) (proto.LauncherModels, bool) 
 type runtimeStartParams struct {
 	Cwd, Prompt, Launcher         string
 	Model, PermissionMode, Effort string
+	PlanThen                      string // mode after approval for a Claude Desktop plan start
 	Orchestrator                  *proto.OrchestratorConfig
 	ClientMsgID                   string
 	Images                        []proto.Image
@@ -197,9 +216,10 @@ type runtimeStartParams struct {
 	// DeferMCP asks an Antigravity Companion to return its real session id before attaching MCP or sending the first
 	// prompt. The manager activates that starting row with an ordinary send after linking the task role. Older nodes and
 	// Companions ignore the field; only an answer that actually says Starting is activated again.
-	DeferMCP      bool `json:"defer_mcp"`
-	Shell         bool // Launcher is a login shell's launcher: the runtime picks its own of that name (no caps.same_kind)
-	OpenElsewhere bool // a running claude has Resume open: only a runtime running it may take it
+	DeferMCP        bool `json:"defer_mcp"`
+	EnforceReadonly bool `json:"enforce_readonly,omitempty"`
+	Shell           bool // Launcher is a login shell's launcher: the runtime picks its own of that name (no caps.same_kind)
+	OpenElsewhere   bool // a running claude has Resume open: only a runtime running it may take it
 }
 
 // engineRuntimes maps the engines that are a runtime to that runtime's id (engine.go).
@@ -281,19 +301,27 @@ func (n *Node) startOnEngineRuntime(ctx context.Context, p runtimeStartParams) (
 			p.AgentType = n.agentKindOf(p.Launcher, p.AgentType)
 		} else {
 			p.Shell = true
+			if h.id() == t3codeRuntimeID { // T3 Code's bridge picks its provider of that kind (t3codebridge_models.go)
+				p.AgentType = n.agentKindOf(p.Launcher, p.AgentType)
+			}
 		}
 	}
 	return n.runtimeStartOn(ctx, h, p)
 }
 
 // takeOverInRuntime has the engine runtime take a Claude session over (session.start with resume): it continues it
-// under the same id, its transcript the conversation. Refused when the runtime cannot (no caps.resume) or a running
-// claude has the session open elsewhere (a second writer of the transcript).
+// under the same id, its transcript the conversation. A runtime that cannot (no caps.resume) continues only a session
+// it runs as one of its own, under that one's id: its row names the transcript (T3 Code's thread,
+// t3codebridge_transcripts.go), and nothing is taken over. Refused otherwise, and when a running claude has the session
+// open elsewhere (a second writer of the transcript).
 func (n *Node) takeOverInRuntime(ctx context.Context, h *runtimeConn, p runtimeStartParams) (*proto.Session, error) {
 	h.mu.Lock()
 	resume := h.hello.Caps.Resume
 	h.mu.Unlock()
 	if !resume {
+		if s, ok := h.runsTranscript(p.Resume); ok {
+			return &s, nil
+		}
 		return nil, refusal(notRunning, fmt.Sprintf("%s 不能接着这台电脑上没在运行的会话，这次没有发送。", h.label()), nil)
 	}
 	// A running claude has it open: the runtime's own (an agent of its it does not list) is taken as it is; anyone
@@ -352,20 +380,48 @@ func (n *Node) watchTakenOver(h *runtimeConn, id string) {
 }
 
 // continueInRuntime is a message to a Claude session not running anywhere on a machine whose engine is a runtime: the
-// runtime takes the session over, and the message goes to it there (the caller keeps the echo, as for any send).
+// runtime takes the session over, and the message goes to it there (the caller keeps the echo, as for any send); to the
+// runtime's own session that runs it, when the runtime continues it under that one's id (takeOverInRuntime).
 func (n *Node) continueInRuntime(ctx context.Context, id, text string, images []proto.Image, clientMsgID string) error {
+	if err := n.awaitStateLoaded(ctx); err != nil {
+		return err
+	}
+	if isGuest, isRoom, _, _, _ := n.guestSessionInfo(id, ""); isGuest {
+		if isRoom {
+			return errRoomRecord
+		}
+		return errGuestAgent
+	}
 	h := n.engineRuntime(ctx)
 	if h == nil {
 		return n.engineRuntimeAway(ctx)
 	}
-	if _, err := n.takeOverInRuntime(ctx, h, runtimeStartParams{Resume: id}); err != nil {
+	s, err := n.takeOverInRuntime(ctx, h, runtimeStartParams{Resume: id})
+	if err != nil {
 		return err
+	}
+	to := id
+	if s != nil && s.SessionID != "" {
+		to = s.SessionID
 	}
 	cctx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
 	defer cancel()
-	err := h.peer.Call(cctx, "session.send", map[string]any{"session_id": id, "text": text, "images": images, "client_msg_id": clientMsgID}, nil)
-	if err != nil && !isRPCError(err) {
-		err = fmt.Errorf("%s: %w", h.label(), err)
+	sendParams := map[string]any{"session_id": to, "text": text, "client_msg_id": clientMsgID}
+	if len(images) > 0 {
+		sendParams["images"] = images
+	}
+	n.invalidateRuntimeReadFlights(to)
+	defer n.invalidateRuntimeReadFlights(to)
+	if id != "" && id != to {
+		n.invalidateRuntimeReadFlights(id)
+		defer n.invalidateRuntimeReadFlights(id)
+	}
+	err = h.peer.Call(cctx, "session.send", sendParams, nil)
+	if err != nil {
+		if !isRPCError(err) {
+			err = fmt.Errorf("%s: %w", h.label(), err)
+		}
+		n.logRuntimeSendErr(h, "session.send", to, err)
 	}
 	return err
 }
@@ -384,7 +440,7 @@ func (n *Node) liveRuntimeModels(ctx context.Context, h *runtimeConn, name, requ
 	}
 	params := map[string]any{"launcher": name, "refresh": refresh}
 	if h.agent() == agyAgent {
-		ch, err := n.agyChannelFor(ctx, cmp.Or(requestedLauncher, name))
+		ch, err := n.agyChannelForRuntime(ctx, h, cmp.Or(requestedLauncher, name))
 		if err != nil {
 			return proto.LauncherModels{}, err
 		}
@@ -399,8 +455,7 @@ func (n *Node) liveRuntimeModels(ctx context.Context, h *runtimeConn, name, requ
 		return proto.LauncherModels{}, err
 	}
 	// Apply the same bounds as runtime.launchers before exposing a native response.
-	clean := cleanLaunchers([]runtimeLauncher{{Name: name, Agent: fallback.Agent, Models: out.Models}})
-	out.Agent, out.Models = fallback.Agent, clean[0].Models
+	out.Agent, out.Models = fallback.Agent, cleanLauncherModels(out.Models)
 	out.SupportsStartModel = false // only the node's native omp start can advertise this.
 	if out.Models == nil {
 		out.Models = []proto.AgentModel{}
@@ -411,7 +466,7 @@ func (n *Node) liveRuntimeModels(ctx context.Context, h *runtimeConn, name, requ
 // runtimeLauncherCheck opts into the authenticated availability probe of runtime h, the one offering launcher name to
 // the start in question (runtimeOfIn). A refused probe never falls back to the login shell, whose credentials may be
 // different. Older runtimes keep the existing shell check.
-func (n *Node) runtimeLauncherCheck(ctx context.Context, h *runtimeConn, name, cwd, prompt, model string) (proto.LauncherCheck, bool) {
+func (n *Node) runtimeLauncherCheck(ctx context.Context, h *runtimeConn, name, cwd, prompt, model string, refreshQuota ...bool) (proto.LauncherCheck, bool) {
 	if h == nil {
 		return proto.LauncherCheck{}, false
 	}
@@ -426,11 +481,14 @@ func (n *Node) runtimeLauncherCheck(ctx context.Context, h *runtimeConn, name, c
 	start := time.Now()
 	var result proto.LauncherCheck
 	params := map[string]any{"launcher": name, "cwd": cwd, "prompt": prompt}
+	if len(refreshQuota) > 0 && refreshQuota[0] {
+		params["refresh_quota"] = true
+	}
 	if model != "" {
 		params["model"] = model
 	}
 	if h.agent() == agyAgent {
-		ch, err := n.agyChannelFor(ctx, name)
+		ch, err := n.agyChannelForRuntime(ctx, h, name)
 		if err != nil {
 			result = proto.LauncherCheck{Agent: agyAgent, Error: textfmt.LauncherErrorSummary(err.Error(), 400), Millis: int(time.Since(start).Milliseconds())}
 			return result, true

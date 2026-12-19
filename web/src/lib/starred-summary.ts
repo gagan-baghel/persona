@@ -67,6 +67,12 @@ export function useStarredCount(supported: boolean) {
   return useSyncExternalStore(subscribe, () => enabled ? count : null, () => undefined);
 }
 
+/** Side-effect-free read of already-loaded starred summary without starting a fetch. */
+export function useLoadedStarredCount(supported: boolean): number | null | undefined {
+  const enabled = useStarredSetting() && supported;
+  return useSyncExternalStore(subscribe, () => (enabled ? count : null), () => undefined);
+}
+
 export function useStarAccess() {
   const on = useStarredSetting();
   const access = useSyncExternalStore(subscribe, () => writable ? "write" : count != null ? "read" : null, () => null);

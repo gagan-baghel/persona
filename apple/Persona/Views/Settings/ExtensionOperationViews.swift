@@ -10,6 +10,10 @@ struct ExtensionOperationSection: View {
     var name: String
     /// A pack partly uninstalled (#4072): what that means and each group of members, said instead of the hub's sentence.
     var partial: [String]? = nil
+    /// The `keep_data` choice for an uninstall operation, when known, so progress wording matches keep vs delete.
+    var keepData: Bool? = nil
+    /// Present when an install failed on incompatible retained data and the owner can open the recovery sheet (#30916).
+    var resolveRetainedData: (() -> Void)? = nil
     var retry: () -> Void
     var review: () -> Void
     var dismiss: () -> Void
@@ -30,13 +34,13 @@ struct ExtensionOperationSection: View {
             if waiting { consent }
             if operation.steps.isEmpty {
                 if operation.isRunning {
-                    Text(ExtensionOperationText.waitingNote(operation.kind))
+                    Text(ExtensionOperationText.waitingNote(operation.kind, keepData: keepData))
                         .font(Theme.Font.label).foregroundStyle(.secondary)
                         .accessibilityIdentifier("extension-operation-waiting")
                 }
             } else {
                 ForEach(operation.shownSteps) {
-                    ExtensionOperationStepRow(step: $0, kind: operation.kind, current: $0.id == operation.current?.id)
+                    ExtensionOperationStepRow(step: $0, kind: operation.kind, keepData: keepData, current: $0.id == operation.current?.id)
                 }
             }
             if cancelable {
@@ -100,7 +104,7 @@ struct ExtensionOperationSection: View {
                     Text(line).font(Theme.Font.label).textSelection(.enabled)
                 }
             } else if let step = operation.failedStep {
-                Text("Stopped at “\(ExtensionOperationText.step(step.id, kind: operation.kind))”")
+                Text("Stopped at “\(ExtensionOperationText.step(step.id, kind: operation.kind, keepData: keepData))”")
                     .font(Theme.Font.labelStrong).foregroundStyle(Theme.danger)
             }
             if partial == nil, let e = operation.error, !e.isEmpty {
@@ -109,8 +113,13 @@ struct ExtensionOperationSection: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("extension-operation-error")
-        buttons(primary: String(localized: "Retry [Components b8784c]"), id: "extension-operation-retry", action: retry,
-                secondary: String(localized: "Close"), secondaryID: "extension-operation-dismiss")
+        if let resolveRetainedData {
+            buttons(primary: String(localized: "Resolve Retained Data"), id: "extension-operation-resolve-retained", action: resolveRetainedData,
+                    secondary: String(localized: "Close"), secondaryID: "extension-operation-dismiss")
+        } else {
+            buttons(primary: String(localized: "Retry [Components b8784c]"), id: "extension-operation-retry", action: retry,
+                    secondary: String(localized: "Close"), secondaryID: "extension-operation-dismiss")
+        }
     }
 
     @ViewBuilder private var consent: some View {
@@ -143,13 +152,14 @@ struct ExtensionOperationSection: View {
 private struct ExtensionOperationStepRow: View {
     var step: ExtensionOperationStep
     var kind: ExtensionOperation.Kind
+    var keepData: Bool? = nil
     var current: Bool
 
     var body: some View {
         HStack(alignment: .top, spacing: Theme.Space.m) {
             mark.scaledFrame(width: Theme.Size.markM, height: Theme.Size.markM)
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                Text(ExtensionOperationText.step(step.id, kind: kind))
+                Text(ExtensionOperationText.step(step.id, kind: kind, keepData: keepData))
                     .font(current ? Theme.Font.secondaryMedium : Theme.Font.secondary)
                     .foregroundStyle(step.state == .pending ? Color.secondary : Color.primary)
                     .lineLimit(1)
@@ -160,7 +170,7 @@ private struct ExtensionOperationStepRow: View {
                     }
                     .progressViewStyle(.linear)
                     .tint(Theme.accent)
-                    .accessibilityLabel(ExtensionOperationText.step(step.id, kind: kind))
+                    .accessibilityLabel(ExtensionOperationText.step(step.id, kind: kind, keepData: keepData))
                 }
                 if let d = ExtensionOperationText.detail(step) {
                     Text(d).font(Theme.Font.label).foregroundStyle(.secondary).monospacedDigit().lineLimit(2)

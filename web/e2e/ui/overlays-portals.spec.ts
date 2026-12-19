@@ -119,6 +119,7 @@ test.describe("Overlay & portal containment under Frosted Glass", () => {
     });
 
     const initialDraft = Array.from({ length: 10 }, (_, i) => `Draft line ${i + 1}`).join("\n");
+    await page.locator("[data-app-shell] > main [data-composer-collapsed-bar]").click();
     const mainInput = page.locator("[data-app-shell] > main textarea").first();
     await mainInput.fill(initialDraft);
 

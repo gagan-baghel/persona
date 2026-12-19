@@ -15,6 +15,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The standalone terminal (docs/integrations/terminal.md "Standalone terminal"): any pane of the terminal host can be opened as a terminal,
@@ -122,37 +124,34 @@ func (n *Node) listPanes(ctx context.Context) (proto.PanesResponse, error) {
 			c.Control = ct.CanControl()
 		}
 		_, c.NewTab = h.(host.Launcher)
-		c.Worktree = canWorktree(h)
+		c.Worktree = localws.CanWorktree(h)
 		c.Abilities = n.paneAbilities(h)
 		caps[h.Kind()] = c
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	sessionOf := map[string]string{} // pane -> its agent session
-	for id, a := range n.agents {
-		if a.PaneID == "" {
-			continue
-		}
-		if old, ok := sessionOf[a.PaneID]; !ok || id < old {
-			sessionOf[a.PaneID] = id // the same one every time when two claim a pane
-		}
-	}
+	sessionOf := n.paneSessionsLocked()
 	for _, h := range hs {
 		l, ok := n.layouts[h.Kind()]
 		if !ok {
 			continue
 		}
 		ph := caps[h.Kind()]
-		ph.Kind, ph.Workspaces, ph.Tabs, ph.Panes = h.Kind(), []proto.PaneSpace{}, []proto.PaneTab{}, []proto.PaneItem{}
+		ph.Kind, ph.Workspaces, ph.Tabs, ph.Panes = proto.PaneHostKind(h.Kind()), []proto.PaneSpace{}, []proto.PaneTab{}, []proto.PaneItem{}
+		home := homeSpaceIn(h, l) // the home space (panes_home.go), on the host that keeps it
 		for _, s := range l.spaces {
-			ph.Workspaces = append(ph.Workspaces, proto.PaneSpace{ID: s.ID, Label: s.Label, Number: s.Number, Cwd: s.Cwd, Branch: s.Branch})
+			space := proto.PaneSpace{ID: proto.PaneWorkspaceID(s.ID), Label: s.Label, Number: s.Number, Cwd: s.Cwd, Branch: s.Branch}
+			if s.ID == home {
+				space.Role = proto.PaneSpaceRoleHome
+			}
+			ph.Workspaces = append(ph.Workspaces, space)
 		}
 		sort.Slice(ph.Workspaces, func(i, j int) bool {
 			a, b := ph.Workspaces[i], ph.Workspaces[j]
 			return a.Number < b.Number || a.Number == b.Number && a.ID < b.ID
 		})
 		for _, t := range l.slots {
-			ph.Tabs = append(ph.Tabs, proto.PaneTab{ID: t.ID, WorkspaceID: t.SpaceID, Label: t.Label, Number: t.Number})
+			ph.Tabs = append(ph.Tabs, proto.PaneTab{ID: proto.PaneTabID(t.ID), WorkspaceID: proto.PaneWorkspaceID(t.SpaceID), Label: t.Label, Number: t.Number})
 		}
 		sort.Slice(ph.Tabs, func(i, j int) bool {
 			a, b := ph.Tabs[i], ph.Tabs[j]
@@ -162,9 +161,9 @@ func (n *Node) listPanes(ctx context.Context) (proto.PanesResponse, error) {
 			if p.PaneID == "" {
 				continue
 			}
-			item := proto.PaneItem{Pane: p.PaneID, Terminal: panePrefix + p.PaneID, TabID: p.TabID,
-				WorkspaceID: p.WorkspaceID, Agent: p.Agent, Status: p.AgentStatus, Title: p.Title, Cwd: p.Cwd,
-				SessionID: sessionOf[p.PaneID]}
+			item := proto.PaneItem{Pane: p.PaneID, Terminal: panePrefix + p.PaneID, TabID: proto.PaneTabID(p.TabID),
+				WorkspaceID: proto.PaneWorkspaceID(p.WorkspaceID), Agent: p.Agent, Status: proto.PaneItemStatus(p.AgentStatus),
+				Title: p.Title, Cwd: p.Cwd, SessionID: wireids.SessionID(sessionOf[p.PaneID])}
 			if id := n.personaTabLocked(p); validID(id) && p.Agent == "" && item.SessionID == "" {
 				item.AgentSession = id // the terminal a stopped agent left (stopped.go)
 			}
@@ -175,6 +174,27 @@ func (n *Node) listPanes(ctx context.Context) (proto.PanesResponse, error) {
 	return out, nil
 }
 
+// paneSessionsLocked maps each pane an agent session of the node runs in to that session (the lowest id when two
+// claim a pane, the same one every time). n.mu is held.
+func (n *Node) paneSessionsLocked() map[string]string {
+	sessionOf := map[string]string{}
+	for id, a := range n.agents {
+		if a.PaneID == "" {
+			continue
+		}
+		if old, ok := sessionOf[a.PaneID]; !ok || id < old {
+			sessionOf[a.PaneID] = id
+		}
+	}
+	return sessionOf
+}
+
+// plainShellLocked says whether p is a plain shell as panes.list lists it: no agent in it, no agent session of the
+// node's on it (sessionOf, paneSessionsLocked), and not the terminal a stopped agent left (agent_session). n.mu is held.
+func (n *Node) plainShellLocked(p host.Agent, sessionOf map[string]string) bool {
+	return p.Agent == "" && sessionOf[p.PaneID] == "" && !validID(n.personaTabLocked(p))
+}
+
 // paneAbilities is what the menu methods (panes_actions.go, rename.go) can do on h, from what h implements: the
 // clients gate their items on it, not on the host's name (#17053), so a host that gains Splitter or SlotCloser gets its
 // items without a client change. Split and close tab go through canSplit / canCloseTab: an older Orca without the call
@@ -182,7 +202,7 @@ func (n *Node) listPanes(ctx context.Context) (proto.PanesResponse, error) {
 func (n *Node) paneAbilities(h host.Host) *proto.PaneAbilities {
 	_, organizes := h.(host.Organizer)
 	return &proto.PaneAbilities{Rename: organizes, ClosePane: organizes, Split: canSplit(h), CloseTab: canCloseTab(h),
-		Git: drivesScreen(h), RunHere: n.runsHere(h)}
+		Git: drivesScreen(h), RunHere: n.runsHere(h), HomeSpace: keepsHomeSpace(h)}
 }
 
 // runsHere is what runAgentInPane asks of the host before it looks at the pane: a start goes through the default
@@ -216,16 +236,9 @@ func (n *Node) hasLayout() bool {
 // action calls this.
 func (n *Node) newShell(ctx context.Context, kind, ws, dir string) (proto.NewShellResult, error) {
 	kind = spaceHostKind(kind)
-	start := ""
-	if strings.TrimSpace(dir) != "" {
-		_, real, err := n.resolveDir(dir, "")
-		if err != nil {
-			return proto.NewShellResult{}, err
-		}
-		if st, err := os.Stat(real); err != nil || !st.IsDir() {
-			return proto.NewShellResult{}, fmt.Errorf("%s is not a folder", dir)
-		}
-		start = real
+	start, err := n.shellFolder(dir)
+	if err != nil {
+		return proto.NewShellResult{}, err
 	}
 	if start != "" && n.isRuntimeWorkspace(ws) {
 		// A runtime's workspace (a Paseo session's workspace_id) has no terminal: the shell opens in the terminal
@@ -270,6 +283,22 @@ func (n *Node) newShell(ctx context.Context, kind, ws, dir string) (proto.NewShe
 		return proto.NewShellResult{}, hostFailure(ctx, "terminal_open_failed", err)
 	}
 	return n.shellCreated(ctx, launch, created)
+}
+
+// shellFolder is the folder a new shell asked for starts in: dir resolved ("~" the home folder) with its links
+// followed, when the read guard lets the device see it and it is a folder; "" when dir is empty.
+func (n *Node) shellFolder(dir string) (string, error) {
+	if strings.TrimSpace(dir) == "" {
+		return "", nil
+	}
+	_, real, err := n.resolveDir(dir, "")
+	if err != nil {
+		return "", err
+	}
+	if st, err := os.Stat(real); err != nil || !st.IsDir() {
+		return "", fmt.Errorf("%s is not a folder", dir)
+	}
+	return real, nil
 }
 
 // shellOpener is a host that opens the user's own shell (New Terminal, Open Terminal Here) differently from a tab it
@@ -353,11 +382,11 @@ func (n *Node) launchSpaceHolding(ctx context.Context, dir string) (kind, ws str
 			continue
 		}
 		s, err := spaceHoldingDirectory(ctx, h, dir)
-		if err != nil || s.workspace == "" || s.cwd == home || s.cwd == string(filepath.Separator) {
+		if err != nil || s.Workspace == "" || s.Cwd == home || s.Cwd == string(filepath.Separator) {
 			continue
 		}
-		if len(s.cwd) > depth {
-			kind, ws, depth = h.Kind(), s.workspace, len(s.cwd)
+		if len(s.Cwd) > depth {
+			kind, ws, depth = h.Kind(), s.Workspace, len(s.Cwd)
 		}
 	}
 	return kind, ws
@@ -373,11 +402,12 @@ func (n *Node) shellCreated(ctx context.Context, launch host.Launcher, created *
 	}
 	pane := created.Pane.String()
 	_ = n.refreshHosts(ctx, launch.(host.Host))
-	return proto.NewShellResult{Pane: pane, Terminal: panePrefix + pane, TabID: created.SlotID}, nil
+	return proto.NewShellResult{Pane: pane, Terminal: panePrefix + pane, TabID: proto.PaneTabID(created.SlotID)}, nil
 }
 
 // firstLaunchSpace is a workspace of the first host (of kind, when given) that opens tabs, by its id's order; "" when
-// none (Open Terminal Here from a computer's page, which names no workspace).
+// none (Open Terminal Here from a computer's page, which names no workspace). Never the home space (panes_home.go):
+// that one holds the user's own shells, not a folder's.
 func (n *Node) firstLaunchSpace(kind string) string {
 	for _, h := range n.hosts.All() {
 		if _, ok := h.(host.Launcher); !ok || (kind != "" && h.Kind() != kind) {
@@ -385,8 +415,10 @@ func (n *Node) firstLaunchSpace(kind string) string {
 		}
 		n.mu.Lock()
 		ids := make([]string, 0, len(n.layouts[h.Kind()].spaces))
-		for id := range n.layouts[h.Kind()].spaces {
-			ids = append(ids, id)
+		for id, s := range n.layouts[h.Kind()].spaces {
+			if !homeSpaceCandidate(h, s) {
+				ids = append(ids, id)
+			}
 		}
 		n.mu.Unlock()
 		if len(ids) > 0 {
@@ -417,7 +449,7 @@ func (n *Node) paneForegrounds(ctx context.Context, out *proto.PanesResponse) {
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, 8)
 	for hi := range out.Hosts {
-		fg, ok := n.hosts.Get(out.Hosts[hi].Kind).(host.ForegroundNamer)
+		fg, ok := n.hosts.Get(string(out.Hosts[hi].Kind)).(host.ForegroundNamer)
 		if !ok {
 			continue
 		}

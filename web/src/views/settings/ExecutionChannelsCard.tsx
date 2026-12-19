@@ -11,14 +11,19 @@ import { ApiError, errorText } from "../../lib/api";
 import {
   channelLabel, deleteExecutionChannel, detachExecutionChannelExtension, executionChannels, executionHealth, isRevisionConflict, rollbackExecutionChannels,
   refreshExecutionChannelModels, saveExecutionChannel, syncExecutionChannelExtension,
-  type ChannelCatalogView, type ChannelConfig, type ChannelEndpoint, type ChannelRevision, type ModelPolicyMode,
+  type ChannelCatalogView, type ChannelConfig, type ChannelEndpoint, type ChannelRevision, type ExecutionCatalog, type ModelPolicyMode,
 } from "../../lib/execution";
-import { launcherFailing, launcherNotLoggedIn, type LauncherHealthRecord } from "../../lib/machine-alerts";
+import { launcherFailing, launcherHealthStale, launcherNotLoggedIn, type LauncherHealthRecord } from "../../lib/machine-alerts";
 import { ago } from "../../lib/format";
 import { useStore } from "../../lib/store";
 import { Button, Dialog, Loading, Pill, SECRET_INPUT, toast } from "../../ui/atoms";
 import { protocolLabel } from "./RuntimesCard";
-import { Group, SettingsHint } from "./SettingsParts";
+import { Disclosure, Group, SettingsHint } from "./SettingsParts";
+import { discoveryOutcome, hasDiscoveryRules, parsePatterns, patternsText, withDiscoveryRules } from "../../lib/channel-discovery";
+import { modelsChanged, runtimeFormProblem, runtimeForms, runtimeSettingsPatch, slotKey, type RuntimeForm } from "../../lib/channel-runtime";
+import { ChannelModelsSection, ClaudeCodeSection } from "./ChannelEditorSections";
+import { EFFORT_LEVELS } from "../../lib/providers";
+import { effortLabel } from "../../lib/routines";
 
 // ── opening one from elsewhere (a read-only launcher alias in Providers) ─────
 
@@ -91,8 +96,9 @@ function healthPillProps(r: LauncherHealthRecord): { tone: "green" | "red" | "or
   return { tone: "red", text: t("execution.health_failing"), title: r.error };
 }
 
-export function ExecutionChannelsCard() {
+export function ExecutionChannelsCard({ catalog }: { catalog?: ExecutionCatalog | null } = {}) {
   const machines = useStore((s) => s.machines);
+  const machinesLoaded = useStore((s) => s.loaded);
   const [view, setView] = useState<ChannelCatalogView | null>(null);
   const [health, setHealth] = useState<LauncherHealthRecord[]>([]);
   const [error, setError] = useState("");
@@ -178,8 +184,14 @@ export function ExecutionChannelsCard() {
     refreshLock.current = true;
     setBusy(true);
     try {
-      await refreshExecutionChannelModels(name, view?.revision);
-      toast(t("execution.models_refreshed"), "ok");
+      const res = await refreshExecutionChannelModels(name, view?.revision);
+      const r = res?.discovery;
+      if (r && discoveryOutcome(r) === "over") {
+        // Not a failure: the hub kept what fits. Say how many it left out and where to choose which.
+        toast(t("execution.models_refreshed_over_limit", { kept: r.kept, listed: r.listed, left: r.over_limit ?? 0, limit: r.limit }), "info");
+      } else if (r?.filtered) {
+        toast(t("execution.models_refreshed_filtered", { kept: r.kept, skipped: r.filtered }), "ok");
+      } else toast(t("execution.models_refreshed"), "ok");
       reload();
     } catch (e) { failed(e); }
     finally { refreshLock.current = false; setBusy(false); }
@@ -225,9 +237,27 @@ export function ExecutionChannelsCard() {
   };
 
   const machineName = (id: string) => machines.find((m) => m.id === id)?.name || id;
-  const healthByChannel = (ch: string) => health.filter((r) => (r.channel || r.launcher) === ch);
+  const filterPairedMachines = machinesLoaded || machines.length > 0;
+  const pairedMachineIds = new Set(machines.map((m) => m.id));
+  const readinessByMachine = new Map((catalog?.machines ?? []).map((m) => [m.machine, m]));
+  const visibleHealth = health.filter((r) => {
+    if (filterPairedMachines && !pairedMachineIds.has(r.machine)) return false;
+    if (launcherHealthStale(r)) return false;
+    if (r.channel_kind === "native" && r.channel && r.state !== "ok") {
+      const mr = readinessByMachine.get(r.machine);
+      if (mr && mr.online && mr.known) {
+        const nativeRuntime = r.channel.startsWith("native:") ? r.channel.slice("native:".length) : r.launcher;
+        const exposes = mr.channels
+          ? mr.channels.includes(r.channel)
+          : (mr.runtimes?.includes(nativeRuntime) ?? true);
+        if (!exposes) return false;
+      }
+    }
+    return true;
+  });
+  const healthByChannel = (ch: string) => visibleHealth.filter((r) => (r.channel || r.launcher) === ch);
   const nativeChannels = [...new Map(
-    health
+    visibleHealth
       .filter((r) => r.channel_kind === "native" && r.channel)
       .map((r) => [r.channel!, r.channel!]),
   ).keys()].sort();
@@ -309,6 +339,14 @@ export function ExecutionChannelsCard() {
                     </Button>
                   </div>
                 </div>
+              )}
+              {!isLiveExt && c.model_policy?.discover?.refresh === "hourly" && (
+                <p className="text-submeta text-ink-3">{t("execution.discovery_hourly")}</p>
+              )}
+              {discoveryOutcome(c.model_policy?.last_discovery) === "over" && (
+                <p data-testid={`channel-over-limit-${c.name}`} className="text-submeta text-ink-3">
+                  {t("execution.discovery_over_limit_note", { kept: c.model_policy?.last_discovery?.kept ?? 0, listed: c.model_policy?.last_discovery?.listed ?? 0, limit: c.model_policy?.last_discovery?.limit ?? 0 })}
+                </p>
               )}
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-submeta text-ink-3">{c.share === "selected" ? t("execution.scope_selected", { count: c.scope_machines?.length ?? 0 }) : c.share === "none" ? t("execution.scope_none") : t("execution.scope_all")}</span>
@@ -410,15 +448,39 @@ export function ChannelEditor({ channel, revision, onClose, onSaved, onConflict 
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [conflict, setConflict] = useState(false);
+  const discover0 = channel?.model_policy?.discover;
+  const refreshMode = draft.model_policy?.discover?.refresh || "manual";
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [includeText, setIncludeText] = useState(() => patternsText(discover0?.include));
+  const [excludeText, setExcludeText] = useState(() => patternsText(discover0?.exclude));
+  const [defaultEfforts, setDefaultEfforts] = useState<string[]>(() => discover0?.efforts ?? []);
+  const [defaultEffort, setDefaultEffort] = useState(() => discover0?.default_effort ?? "");
+  const rulesChanged = includeText !== patternsText(discover0?.include) || excludeText !== patternsText(discover0?.exclude) ||
+    defaultEfforts.join() !== (discover0?.efforts ?? []).join() || defaultEffort !== (discover0?.default_effort ?? "");
+  const toggleDefaultEffort = (e: string) => {
+    const next = defaultEfforts.includes(e) ? defaultEfforts.filter((x) => x !== e) : EFFORT_LEVELS.filter((x) => x === e || defaultEfforts.includes(x));
+    setDefaultEfforts(next);
+    if (!next.includes(defaultEffort)) setDefaultEffort("");
+  };
   const set = (patch: Partial<ChannelConfig>) => setDraft((d) => ({ ...d, ...patch }));
   const setEndpoint = (p: string, patch: Partial<ChannelEndpoint>) => set({ endpoints: draft.endpoints.map((e) => (e.protocol === p ? { ...e, ...patch } : e)) });
   const isNew = channel === null;
+  // Each runtime's launch settings as the hub listed them, and as edited: a save sends only what changed.
+  const [runtimes0] = useState<RuntimeForm[]>(() => runtimeForms(channel));
+  const [runtimes, setRuntimes] = useState<RuntimeForm[]>(runtimes0);
+  const claude = runtimes.find((r) => r.runtime === "claude");
+  // Shown only while Claude Code runs on the channel: the hub lists its slot, and the draft still serves Messages.
+  const claudeShown = !!claude && draft.endpoints.some((e) => e.protocol === "anthropic_messages");
+  const setRuntime = (next: RuntimeForm) => setRuntimes((list) => list.map((r) => (slotKey(r) === slotKey(next) ? next : r)));
+  const runtimeProblem = claude && claudeShown ? runtimeFormProblem(claude) : null;
 
   const check = (): string => {
     if (!NAME_RE.test(draft.name.trim())) return t("execution.err_name");
     if (!draft.base_url.trim()) return t("execution.err_base_url");
     if (draft.endpoints.length === 0) return t("execution.err_endpoints");
-    if (policyOf(draft) === "fixed" && (draft.models?.length ?? 0) === 0) return t("execution.err_fixed_needs_models");
+    if (policyOf(draft) === "fixed" && !draft.models?.length && refreshMode !== "save" && refreshMode !== "hourly") return t("execution.err_fixed_needs_models");
+    if (runtimeProblem === "window") return t("execution.err_runtime_window");
+    if (runtimeProblem === "args") return t("execution.err_runtime_args");
     return "";
   };
   const save = async () => {
@@ -428,7 +490,15 @@ export function ChannelEditor({ channel, revision, onClose, onSaved, onConflict 
     setBusy(true);
     setConflict(false);
     try {
-      await saveExecutionChannel({ ...draft, name: draft.name.trim() }, revision);
+      // The rules are sent only when changed, so a channel whose discovery no one configured saves as before.
+      const policy = rulesChanged && draft.model_policy
+        ? { ...draft.model_policy, discover: withDiscoveryRules(draft.model_policy.discover, { include: parsePatterns(includeText), exclude: parsePatterns(excludeText), efforts: defaultEfforts, default_effort: defaultEffort }) }
+        : draft.model_policy;
+      // The model list goes as edited (the hub keeps what it read for any field left as it was); a slot's runtime settings
+      // only when one of its fields changed, and only those fields, so an older hub or a field no one touched keeps its value.
+      const models = modelsChanged(channel?.models, draft.models ?? []) ? draft.models ?? [] : channel?.models;
+      const runtime_settings = runtimeSettingsPatch(runtimes0, runtimes);
+      await saveExecutionChannel({ ...draft, models, runtime_settings, model_policy: policy, name: draft.name.trim() }, revision);
       toast(t("execution.channel_saved", { channel: draft.name.trim() }), "ok");
       onSaved();
     } catch (e) {
@@ -510,7 +580,7 @@ export function ChannelEditor({ channel, revision, onClose, onSaved, onConflict 
             return (
               <div key={p} data-endpoint={p} className="flex flex-col gap-1.5">
                 <label className="flex items-center gap-1.5 text-meta text-ink">
-                  <input type="checkbox" data-testid={`channel-endpoint-${p}`} checked={!!e} disabled={busy} onChange={(ev) => toggleEndpoint(p, ev.target.checked)} />
+                  <input type="checkbox" className="accent-[var(--accent)]" data-testid={`channel-endpoint-${p}`} checked={!!e} disabled={busy} onChange={(ev) => toggleEndpoint(p, ev.target.checked)} />
                   {protocolLabel(p)}
                 </label>
                 {e && (
@@ -519,7 +589,7 @@ export function ChannelEditor({ channel, revision, onClose, onSaved, onConflict 
                       value={e.base_url ?? ""} disabled={busy} onChange={(ev) => setEndpoint(p, { base_url: ev.target.value })} spellCheck={false} inputMode="url" />
                     {API_PROTOCOLS.has(p) && (
                       <label className="flex items-center gap-1.5 whitespace-nowrap text-meta text-ink">
-                        <input type="checkbox" data-testid={`endpoint-api-${p}`} checked={!!e.api} disabled={busy} onChange={(ev) => setEndpoint(p, { api: ev.target.checked })} />
+                        <input type="checkbox" className="accent-[var(--accent)]" data-testid={`endpoint-api-${p}`} checked={!!e.api} disabled={busy} onChange={(ev) => setEndpoint(p, { api: ev.target.checked })} />
                         {t("execution.endpoint_api")}
                       </label>
                     )}
@@ -537,6 +607,60 @@ export function ChannelEditor({ channel, revision, onClose, onSaved, onConflict 
             <option value="fixed">{t("execution.model_policy_fixed")}</option>
           </select>
         </label>
+        <ChannelModelsSection models={draft.models ?? []} removed={channel?.removed_models ?? []} busy={busy}
+          onChange={(models) => set({ models })}
+          claudeDefault={claudeShown ? claude!.text.model : undefined}
+          onClaudeDefault={claudeShown ? (id) => setRuntime({ ...claude!, text: { ...claude!.text, model: id } }) : undefined} />
+        {claudeShown && <ClaudeCodeSection form={claude!} onChange={setRuntime} models={draft.models ?? []} busy={busy} problem={runtimeProblem} />}
+        <Disclosure title={t("execution.discovery_rules")} open={rulesOpen} onToggle={() => setRulesOpen((o) => !o)}
+          badge={refreshMode === "hourly" ? t("execution.discovery_hourly") : hasDiscoveryRules(discover0) ? t("execution.discovery_rules_set") : undefined}>
+          {draft.extension_source?.mode !== "live" && (
+            <label className="block">
+              {label("refresh", t("execution.discovery_refresh"))}
+              <select data-testid="channel-discovery-refresh" className={field} value={refreshMode} disabled={busy}
+                aria-labelledby={`${ids}-refresh`} aria-describedby={refreshMode === "hourly" ? `${ids}-refresh-note` : undefined}
+                onChange={(e) => set({ model_policy: { ...draft.model_policy, mode: policyOf(draft),
+                  discover: { path: "/v1/models", ...draft.model_policy?.discover, refresh: e.target.value } } })}>
+                <option value="manual">{t("execution.discovery_manual")}</option>
+                <option value="save">{t("execution.discovery_save")}</option>
+                <option value="hourly">{t("execution.discovery_hourly")}</option>
+              </select>
+              {refreshMode === "hourly" && <span id={`${ids}-refresh-note`} className="mt-1 block text-submeta text-ink-3">{t("execution.discovery_hourly_note")}</span>}
+            </label>
+          )}
+          <p className="text-submeta text-ink-3">{t("execution.discovery_rules_note")}</p>
+          <label className="block">
+            {label("include", t("execution.discovery_include"))}
+            <textarea data-testid="channel-discovery-include" rows={2} className={`${field} h-auto py-2 font-mono`} value={includeText} disabled={busy}
+              placeholder={t("execution.discovery_include_placeholder")} onChange={(e) => setIncludeText(e.target.value)} spellCheck={false} />
+          </label>
+          <label className="block">
+            {label("exclude", t("execution.discovery_exclude"))}
+            <textarea data-testid="channel-discovery-exclude" rows={2} className={`${field} h-auto py-2 font-mono`} value={excludeText} disabled={busy}
+              placeholder={t("execution.discovery_exclude_placeholder")} onChange={(e) => setExcludeText(e.target.value)} spellCheck={false} />
+          </label>
+          <fieldset className="flex flex-col gap-1.5">
+            <legend className="mb-1 text-label font-medium text-ink-2">{t("execution.discovery_default_efforts")}</legend>
+            <p className="text-submeta text-ink-3">{t("execution.discovery_default_efforts_note")}</p>
+            <div role="group" aria-label={t("execution.discovery_default_efforts")} className="flex flex-wrap gap-1">
+              {EFFORT_LEVELS.map((e) => (
+                <button key={e} type="button" data-testid={`channel-default-effort-${e}`} aria-pressed={defaultEfforts.includes(e)} disabled={busy} onClick={() => toggleDefaultEffort(e)}
+                  className={defaultEfforts.includes(e) ? "touch-hit h-6 whitespace-nowrap rounded-chip bg-accent-tint px-2 text-label font-medium text-accent" : "touch-hit h-6 whitespace-nowrap rounded-chip bg-inset px-2 text-label text-ink-3 shadow-hairline hover:text-ink-2"}>
+                  {effortLabel(e)}
+                </button>
+              ))}
+            </div>
+            {defaultEfforts.length > 0 && (
+              <label className="flex items-center gap-2 text-meta text-ink-2">
+                <span className="whitespace-nowrap">{t("execution.discovery_default_effort")}</span>
+                <select data-testid="channel-default-effort" className={field} value={defaultEffort} disabled={busy} onChange={(e) => setDefaultEffort(e.target.value)}>
+                  <option value="">{t("execution.automatic")}</option>
+                  {defaultEfforts.map((e) => <option key={e} value={e}>{effortLabel(e)}</option>)}
+                </select>
+              </label>
+            )}
+          </fieldset>
+        </Disclosure>
         <fieldset className="flex flex-col gap-1">
           <legend className="mb-1 text-label font-medium text-ink-2">{t("execution.channel_scope")}</legend>
           <select className={field} value={draft.share || "all"} disabled={busy} onChange={(e) => set({ share: e.target.value })}>
@@ -548,7 +672,7 @@ export function ChannelEditor({ channel, revision, onClose, onSaved, onConflict 
             <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1">
               {machines.map((m) => (
                 <label key={m.id} className="flex items-center gap-1.5 text-meta text-ink">
-                  <input type="checkbox" checked={(draft.scope_machines ?? []).includes(m.id)} disabled={busy} onChange={(e) => toggleMachine(m.id, e.target.checked)} />
+                  <input type="checkbox" className="accent-[var(--accent)]" checked={(draft.scope_machines ?? []).includes(m.id)} disabled={busy} onChange={(e) => toggleMachine(m.id, e.target.checked)} />
                   {m.name}
                 </label>
               ))}

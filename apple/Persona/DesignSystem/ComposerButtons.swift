@@ -91,39 +91,44 @@ extension Dictation {
 /// The mic's face: the composer's ink, or the accent and a pulse while it listens.
 struct ComposerMicFace: View {
     var listening: Bool
+    var idleSymbol = Theme.Icon.dictate
     @Environment(\.buiTheme) private var theme
 
     var body: some View {
-        ThemedIcon(listening ? Theme.Icon.dictating : Theme.Icon.dictate)
+        ThemedIcon(listening ? Theme.Icon.dictating : idleSymbol)
             .font(Theme.Font.heading)
             .fontWeight(.medium)
             .foregroundStyle(listening ? Theme.accent : ComposerInk.icon(theme))
             .symbolEffect(.pulse, isActive: listening)
-            .scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+            .tapTargetFrame()
             .contentShape(.circle)
     }
 }
 
-/// The composer's round button: a symbol in an ink circle, like ChatGPT's send (the style's accent tints nothing here).
+/// The composer's round button. The prominent action uses the theme's accent.
 struct ComposerRoundButton: View {
     var symbol: String
     var label: String
     var id: String
-    /// Shrinks while pressed (Telegram's send); the others keep the plain button's press.
+    /// Shrinks while pressed (Telegram's send) when Reduce Motion is off.
     var pressScales = false
+    var prominent = false
     /// The quieter grey circle with the ink's symbol (the dictation bar's cancel and stop), under the ink one.
     var muted = false
     /// Working on it: a spinner in the symbol's place.
     var busy = false
     var action: () -> Void
     @Environment(\.buiTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var symbolInk: Color {
+        if prominent { return .white }
         if muted { return AppStyle.current.usesBeautifulUI ? theme.colors.ink : Theme.Shell.ink }
         return AppStyle.current.usesBeautifulUI ? theme.colors.canvas : Theme.Shell.inkText
     }
 
     private var fill: Color {
+        if prominent { return Theme.accent }
         if muted { return AppStyle.current.usesBeautifulUI ? theme.colors.inset : Theme.Shell.roundMuted }
         return AppStyle.current.usesBeautifulUI ? theme.colors.ink : Theme.Shell.ink
     }
@@ -140,14 +145,14 @@ struct ComposerRoundButton: View {
                 .foregroundStyle(symbolInk)
                 .scaledFrame(width: Theme.Size.wellL, height: Theme.Size.wellL)
                 .background(fill, in: .circle)
-                .scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+                .tapTargetFrame()
                 .contentShape(.circle)
         }
-        .modifier(ComposerPress(scales: pressScales))
+        .modifier(ComposerPress(scales: pressScales && !reduceMotion))
         .accessibilityLabel(label)
         .accessibilityIdentifier(id)
         .shellScaled()
-        .transition(.scale.combined(with: .opacity))
+        .transition(reduceMotion ? .opacity.animation(Theme.Motion.composerSwapFade) : .scale.combined(with: .opacity))
     }
 }
 
@@ -165,15 +170,16 @@ struct ComposerVoiceButton: View {
     var round: Bool
     var id = "composer-voice"
     var label = String(localized: "Voice Chat")
+    var symbol = Theme.Icon.voiceChannel
     var action: () -> Void
     @Environment(\.buiTheme) private var theme
 
     var body: some View {
         if round {
-            ComposerRoundButton(symbol: Theme.Icon.voiceChannel, label: label, id: id, action: action)
+            ComposerRoundButton(symbol: symbol, label: label, id: id, action: action)
         } else {
             Button(action: action) {
-                ThemedIcon(Theme.Icon.voiceChannel)
+                ThemedIcon(symbol)
                     .font(Theme.Font.heading)
                     .fontWeight(.medium)
                     .foregroundStyle(ComposerInk.icon(theme))
@@ -237,7 +243,9 @@ private struct ComposerSwapGrowth: ViewModifier {
     }
 }
 
-/// The ink of the composer's icons: the text color, or in the BeautifulUI style its quieter second ink.
+/// The ink and surface of the composer: design-system tokens chosen for the active style.
 enum ComposerInk {
     static func icon(_ theme: BUITheme) -> Color { AppStyle.current.usesBeautifulUI ? theme.colors.ink2 : Color.primary }
+    static func surface(_ theme: BUITheme) -> Color { AppStyle.current.usesBeautifulUI ? theme.colors.surface : Theme.Shell.composer }
+    static func muted(_ theme: BUITheme) -> Color { AppStyle.current.usesBeautifulUI ? theme.colors.ink2 : Theme.Reply.secondaryInk }
 }

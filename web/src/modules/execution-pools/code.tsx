@@ -1,14 +1,14 @@
 // The execution-pools module's lazy code (module.ts `load`): Settings › Models › Pools, Computer groups under
 // Settings › Models › Computers, and the execution pool choice in New Agent.
 import type { ModuleCode, ModuleModelsPageProps } from "../../core/module-host";
-import { ExecutionPoolsCard } from "./ExecutionPoolsCard";
 import { NewAgentPoolChoice } from "./NewAgentPoolChoice";
+import { PoolsStudioView } from "./PoolsStudioView";
 import { TopologyZonesCard } from "./TopologyZonesCard";
 
 function PoolsModelsPage({ onMissing, onPage }: ModuleModelsPageProps) {
   return (
     <section id="settings-execution-pools" className="scroll-mt-4">
-      <ExecutionPoolsCard onMissing={onMissing} onConnections={() => onPage("connections")} />
+      <PoolsStudioView onMissing={onMissing} onConnections={() => onPage("connections")} />
     </section>
   );
 }

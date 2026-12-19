@@ -12,6 +12,7 @@ import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -85,6 +86,37 @@ class HttpKnowledgeSelectionTest {
             assertEquals("/api/v1/kb/selection/candidates", it.requestUrl?.encodedPath)
             assertEquals("source=connector%20%26%20id%2F%2B%23%3F", it.requestUrl?.encodedQuery)
             assertEquals(source, it.requestUrl?.queryParameter("source"))
+        }
+    }
+
+    @Test fun sourcesDecodeTheAdvertisementAndMap404ToNull() = withHub { server, api ->
+        server.enqueue(MockResponse().setBody("""{"available":true,"sources":[{"id":"chat"},{"id":"anchors","history_anchors":true}],"future":true}"""))
+        val sources = api.sources()
+        assertNotNull(sources)
+        assertTrue(sources!!.available)
+        assertEquals(listOf("chat", "anchors"), sources.sources.map { it.id })
+        assertFalse(sources.sources[0].historyAnchors)
+        assertTrue(sources.sources[1].historyAnchors)
+        server.takeRequest().let {
+            assertEquals("GET", it.method)
+            assertEquals("/api/v1/kb/selection/sources", it.path)
+        }
+
+        // An older hub has no advertisement route: 404 is "no list", not an unsupported selection.
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"no such route"}"""))
+        assertNull(api.sources())
+        server.takeRequest().let {
+            assertEquals("GET", it.method)
+            assertEquals("/api/v1/kb/selection/sources", it.path)
+        }
+
+        // Other failures propagate so the page can fall back to the capability check.
+        server.enqueue(MockResponse().setResponseCode(503).setBody("""{"code":"kb_disabled"}"""))
+        val failure = api.runCatching { api.sources() }.exceptionOrNull() as HubFailure
+        assertEquals(503, failure.status)
+        server.takeRequest().let {
+            assertEquals("GET", it.method)
+            assertEquals("/api/v1/kb/selection/sources", it.path)
         }
     }
 

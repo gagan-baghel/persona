@@ -74,6 +74,9 @@ type bindingView struct {
 	LastMessages  int       `json:"last_messages"`
 	LastDocs      int       `json:"last_docs"`
 	Running       bool      `json:"running"`
+	// UnreadableChats are the chats the sync passes over because the platform never hands out their messages (a group
+	// in restricted mode); they do not change Health.
+	UnreadableChats []unreadableChat `json:"unreadable_chats,omitempty"`
 }
 
 // bindingMissingScopes returns the canonical preferred scopes required by tier that b is known to lack:
@@ -129,7 +132,7 @@ func (s *Service) view(ctx context.Context) (syncView, error) {
 	if appID != "" {
 		v.Bots = append(v.Bots, botView{BotID: larksyncwire.PrimaryBot, AppID: appID, Domain: domain,
 			Role: larksyncwire.RoleChatAndSync, Tier: st.primaryTier(), Approval: st.prefs.PrimaryApproval, Primary: true,
-			HasSecret: secret != "", Registering: st.prefs.PrimaryRegistration != nil})
+			HasSecret: secret != "" || s.host.PrimaryTokens(ctx) != nil, Registering: st.prefs.PrimaryRegistration != nil})
 	}
 	for _, b := range st.bots {
 		v.Bots = append(v.Bots, botView{BotID: b.BotID, Label: b.Label, AppID: b.AppID, Domain: b.Domain,
@@ -162,7 +165,7 @@ func (s *Service) view(ctx context.Context) (syncView, error) {
 		bv := bindingView{Key: b.Key, BotID: b.BotID, AccountID: b.AccountID, Label: label, Tier: b.Tier,
 			Enabled: b.Enabled, Health: health, Error: b.LastError, GrantedScopes: b.GrantedScopes, AuthorizedAt: b.AuthorizedAt,
 			LastRunAt: b.LastRunAt, NextRunAt: b.NextRunAt, LastMessages: b.LastMessages, LastDocs: b.LastDocs,
-			Running: s.runtime(b.Key).running.Load()}
+			Running: s.runtime(b.Key).running.Load(), UnreadableChats: b.UnreadableChats}
 		if bv.Tier == "" {
 			bv.Tier = st.tierOf(b.BotID)
 		}
@@ -223,6 +226,8 @@ func writeSyncErr(w http.ResponseWriter, _ *http.Request, err error) {
 		code, slug = http.StatusNotFound, "not_found"
 	case errors.Is(err, errNoApp):
 		code, slug = http.StatusConflict, "no_app"
+	case errors.Is(err, errTokensFromExtension):
+		code, slug = http.StatusConflict, "tokens_from_extension"
 	case errors.Is(err, errRedirect):
 		code, slug = http.StatusBadRequest, "bad_redirect"
 	case errors.Is(err, errState), errors.Is(err, errExchange):
@@ -390,6 +395,10 @@ func (s *Service) Routes(api *http.ServeMux) {
 			writeSyncErr(w, r, err)
 			return
 		}
+		if app.Tokens != nil {
+			writeSyncErr(w, r, errTokensFromExtension)
+			return
+		}
 		region := brand(app.Domain)
 		p, err := s.beginRegistration(r.Context(), bot, tier, region, app.AppID)
 		if err != nil {
@@ -408,11 +417,13 @@ func (s *Service) Routes(api *http.ServeMux) {
 			return
 		}
 		var dropped []string
-		if _, err := s.change(r.Context(), func(st *syncState) error {
+		var cancels []context.CancelFunc
+		if _, err := s.changeAnd(r.Context(), func(st *syncState) error {
 			if st.bot(bot) == nil {
 				return errNoBot
 			}
 			st.bots = slices.DeleteFunc(st.bots, func(b syncBot) bool { return b.BotID == bot })
+			dropped = dropped[:0]
 			st.bindings = slices.DeleteFunc(st.bindings, func(b syncBinding) bool {
 				if b.BotID == bot && !b.pending() {
 					dropped = append(dropped, b.Key)
@@ -420,9 +431,14 @@ func (s *Service) Routes(api *http.ServeMux) {
 				return b.BotID == bot
 			})
 			return nil
+		}, func() {
+			cancels = s.markRevokedLocked(dropped...)
 		}); err != nil {
 			writeSyncErr(w, r, err)
 			return
+		}
+		for _, cancel := range cancels {
+			cancel()
 		}
 		s.forget(r.Context(), dropped...)
 		s.host.Audit(r.Context(), auditRevoke, map[string]any{"bot_id": bot})
@@ -521,15 +537,21 @@ func (s *Service) Routes(api *http.ServeMux) {
 			return
 		}
 		key := r.PathValue("key")
-		if _, err := s.change(r.Context(), func(st *syncState) error {
+		var cancels []context.CancelFunc
+		if _, err := s.changeAnd(r.Context(), func(st *syncState) error {
 			if b := st.binding(key); b == nil || b.pending() {
 				return errNoBinding
 			}
 			st.bindings = slices.DeleteFunc(st.bindings, func(b syncBinding) bool { return b.Key == key })
 			return nil
+		}, func() {
+			cancels = s.markRevokedLocked(key)
 		}); err != nil {
 			writeSyncErr(w, r, err)
 			return
+		}
+		for _, cancel := range cancels {
+			cancel()
 		}
 		s.forget(r.Context(), key)
 		s.host.Audit(r.Context(), auditRevoke, map[string]any{"binding": key})
@@ -562,17 +584,15 @@ func (s *Service) Routes(api *http.ServeMux) {
 	})
 }
 
-// forget drops what the sync kept for removed bindings: their cursors and runtimes. What they read stays
-// in the knowledge base.
+// forget drops what the sync kept for removed bindings: their pending cursor deletion and, once idle, their runtimes.
+// What they already read stays in the knowledge base.
 func (s *Service) forget(ctx context.Context, keys ...string) {
-	store := s.host.SyncStore()
 	for _, k := range keys {
-		if store != nil {
-			if err := store.DeleteLarkSyncCursors(context.WithoutCancel(ctx), k); err != nil {
-				s.host.Logf("lark sync: %s: drop cursors: %v", k, err)
-			}
-		}
-		s.dropRuntime(k)
+		rt := s.runtime(k)
+		rt.commitMu.Lock()
+		s.flushPendingCursorDelete(ctx, k, rt)
+		rt.commitMu.Unlock()
+		s.tryDropRuntime(k, rt)
 	}
 }
 

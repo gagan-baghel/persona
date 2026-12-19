@@ -5,7 +5,8 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
-import { DesktopIslandSignals, ISLAND_ROWS, islandState, setIslandOn } from "./desktop-island";
+import { DesktopIslandSignals, setIslandOn } from "./desktop-island";
+import { ISLAND_ROWS, islandState } from "./desktop-island-runtime";
 import type { DesktopIslandState } from "./desktop-types";
 import type { Interaction, Session } from "./types";
 
@@ -43,14 +44,14 @@ describe("islandState", () => {
       ["示例 n3", "needs_you", "需要你", "向你提问：先合哪个分支？"],
       ["示例 n2", "needs_you", "需要你", "等你确认发布"],
       ["示例 n1", "needs_you", "需要你", "向你提问：用哪个框架？"],
-      ["示例 w2", "working", "工作中", ""],
-      ["示例 w1", "working", "工作中", "在跑测试"],
+      ["示例 w2", "working", "进行中", ""],
+      ["示例 w1", "working", "进行中", "在跑测试"],
     ]);
     expect(state.rows.every((r) => r.route.startsWith("/") && !r.route.startsWith("//"))).toBe(true);
     expect(state.rows[0].route).toContain("n3");
     // the assistant's conversation that needs you is neither a row nor a count: the Agents list leaves it out
     expect([state.needsYou, state.working, state.unread]).toEqual([3, 2, 1]);
-    expect(state.summary).toBe("3 个需要你，2 个工作中，1 个完成未看");
+    expect(state.summary).toBe("3 个需要你，2 个进行中，1 个完成未看");
   });
 
   it("counts only the agents it can list: the assistant's conversation at work is neither", () => {
@@ -68,7 +69,7 @@ describe("islandState", () => {
       s("w1", { state: "working", updated_at: at(1) }),
     ], []);
     expect(state.rows.map((r) => [r.title, r.state, r.label, r.line])).toEqual([
-      ["示例 w1", "working", "工作中", ""],
+      ["示例 w1", "working", "进行中", ""],
       ["示例 u1", "unread", "完成未看", "已合并到 main"],
     ]);
     expect([state.needsYou, state.working, state.unread]).toEqual([0, 1, 1]);

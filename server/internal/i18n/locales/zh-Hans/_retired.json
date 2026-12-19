@@ -1,0 +1,272 @@
+{
+  "devices-deploy.no_binary": [
+    "hub 上没有 {os}/{arch} 的 node 程序，也没有可以下载的发布：在开发机上跑一次 scripts/deploy/deploy.sh，或者把 hub 这个版本的 {name} 放进它的 bin/nodes 目录，或者在 hub.json 里设置 node_packages（docs/operations/docker.md「Node builds」）"
+  ],
+  "devices-deploy.no_package": [
+    "最新的发布 {version} 里没有这个 hub 能驱动的 {os}/{arch} node 程序，hub 这个版本的也没有：先更新 hub，或者把它这个版本的 {name} 放进它的 bin/nodes 目录（docs/operations/docker.md「Node builds」）"
+  ],
+  "devices-deploy.no_release": [
+    "没有 hub 这个版本的 {os}/{arch} node 程序，它的 node 程序下载地址上也没有发布：把 hub 这个版本的 {name} 放进它的 bin/nodes 目录，或者在 hub.json 里设置 node_packages.url（docs/operations/docker.md「Node builds」）"
+  ],
+  "devices-deploy.package_unreachable": [
+    "连不上发布站，拿不到 {os}/{arch} 的 node 程序：{err}。检查 hub 的外网，或 hub.json 里的 node_packages.proxy，也可以把程序放进它的 bin/nodes 目录（docs/operations/docker.md「Node builds」）"
+  ],
+  "devices-deploy.package_bad": [
+    "从发布站下载的 {os}/{arch} node 程序没有通过校验，没有使用：{err}"
+  ],
+  "devices-deploy.package_moved": [
+    "下载 {os}/{arch} 的 node 程序期间发布了新版本 {version}，这次下载的没有使用。再试一次会从新版本取程序"
+  ],
+  "devices-deploy.wrapper": [
+    "这台电脑上的 {path} 是一个脚本（启动 personad 的包装脚本），不是 personad 本身，所以没有替换它：替换会丢掉脚本里的设置，比如 node 用哪个数据目录。请改为更新这个脚本运行的 personad"
+  ],
+  "devices-deploy.still_old": [
+    "装好了，但这台电脑上跑的还是 {version}：在那台电脑上重启一下 personad"
+  ],
+  "devices-deploy.not_restarted": [
+    "装好了，但这台电脑上运行的 node 进程没有替换（仍是 {version}）：在那台电脑上重启一下 personad"
+  ],
+  "devices-deploy.open_package_failed": [
+    "打开 node 更新包失败：{err}"
+  ],
+  "devices-deploy.prepare_failed": [
+    "准备 node 更新失败：{err}"
+  ],
+  "devices-deploy.bad_transaction": [
+    "node 返回了无效的更新事务"
+  ],
+  "devices-deploy.bad_offset": [
+    "node 返回了无效的更新传输位置"
+  ],
+  "devices-deploy.read_package_failed": [
+    "读取 node 更新包失败：{err}"
+  ],
+  "devices-deploy.transfer_failed": [
+    "传输 node 更新失败：{err}"
+  ],
+  "devices-deploy.wrong_offset": [
+    "node 确认的更新传输位置不正确"
+  ],
+  "devices-deploy.install_update_failed": [
+    "安装 node 更新失败：{err}"
+  ],
+  "devices-deploy.not_confirmed": [
+    "新 node 未在两分钟内重新上线并确认版本；本机恢复机制会在确认超时后回滚，请查看电脑状态后重试"
+  ],
+  "devices-deploy.not_confirmed_why": [
+    "新 node 未在两分钟内通过确认：{why}；本机恢复机制会在确认超时后回滚，请查看电脑状态后重试"
+  ],
+  "devices-deploy.not_confirmed_offline": [
+    "节点未重新连接"
+  ],
+  "devices-deploy.not_confirmed_version": [
+    "节点上报的版本仍是 {version}，不是目标版本 {target}"
+  ],
+  "devices-deploy.not_confirmed_version_empty": [
+    "节点未上报版本号（目标版本 {target}）"
+  ],
+  "devices-deploy.not_confirmed_instance_unchanged": [
+    "节点进程实例未更换"
+  ],
+  "devices-deploy.not_confirmed_instance_missing": [
+    "节点未上报新的进程实例"
+  ],
+  "devices-deploy.not_confirmed_same_connection": [
+    "节点仍停留在更新前的连接上，未重启"
+  ],
+  "devices-deploy.not_confirmed_capability_missing": [
+    "新节点缺少能力 {capability}"
+  ],
+  "devices-deploy.not_confirmed_runners_missing": [
+    "新节点未上报 runner 交接计数"
+  ],
+  "devices-deploy.not_confirmed_runners_dropped": [
+    "新节点上报的 runner 数量少于更新前（上报：{before}，更新前：{expected}）"
+  ],
+  "devices-deploy.drain_timeout": [
+    "node 等待空闲重启超时，仍未完成交接；请检查电脑上正在进行的任务后重试"
+  ],
+  "devices-deploy.hub_changed": [
+    "hub 版本已变化，之前的 node 更新任务已停止；请重新更新"
+  ],
+  "devices-deploy.rolled_back": [
+    "node 更新后仍运行旧版，可能已回滚；请检查电脑状态后手动重试"
+  ],
+  "devices-deploy.node_temporary": [
+    "当前连接使用临时 node，请先安装常驻 node 服务"
+  ],
+  "devices-deploy.node_unmanaged": [
+    "常驻 node 未由 launchd/systemd 管理，无法保证失败后恢复"
+  ],
+  "devices-deploy.node_windows_unsupervised": [
+    "这台电脑的 Persona Link 后台服务不会替 node 接收更新：在这台电脑上重跑一次 persona-link install"
+  ],
+  "devices-deploy.node_no_executable": [
+    "无法定位常驻 node 的实际执行文件"
+  ],
+  "devices-deploy.node_bad_executable": [
+    "常驻 node 的执行文件不可用"
+  ],
+  "devices-deploy.node_no_restart": [
+    "常驻 node 未提供进程重启入口"
+  ],
+  "devices-deploy.node_unwritable": [
+    "常驻 node 的执行文件目录不可写"
+  ],
+  "devices-deploy.node_mac_app_bundle": [
+    "常驻 node 位于 macOS .app 应用包内，不能原地替换单个二进制文件：请更新或重新安装完整的 Persona Link.app"
+  ],
+  "extension-identity.node_required": [
+    "更改扩展身份前，请更新这台电脑的节点。现有数据会保留。"
+  ],
+  "extension-identity.node_outdated": [
+    "更改扩展身份前，请更新 {machines} 上的节点。现有数据会保留。"
+  ],
+  "extension-status.attached_version": [
+    "独立运行的程序是 {current} 版，这个助手批准的是 {approved} 版。在 hub 机器上（personad extension upgrade {id} <它的 remote: 来源>）批准这个版本之前不会使用它"
+  ],
+  "hub-browser.note_outdated": [
+    "这台电脑上的 personad 太旧，还不会用 ego lite：重新部署它"
+  ],
+  "hub-computer.note_outdated": [
+    "这台电脑上的 personad 太旧，还不会操控电脑：重新部署它"
+  ],
+  "hub-iphone.note_outdated": [
+    "这台电脑上的 personad 太旧，还不会操控 iPhone：重新部署它"
+  ],
+  "hub-machine.deploy_upgrade_first": [
+    "请先在这台电脑上升级一次 node 服务，之后即可在这里远程更新"
+  ],
+  "devices-deploy.development_hold": [
+    "正在等待 Hub 确认更新。"
+  ],
+  "devices-deploy.development_tools": [
+    "Hub 没有适用于 {os}/{arch} 的程序包。请在独立助手所在电脑上安装 Git 和 Go 后重试。"
+  ],
+  "devices-deploy.other_edition": [
+    "这台电脑装的是 Persona 的 {edition} 版，hub 是 {hub} 版，所以 hub 没有可以发给它的 {os}/{arch} 程序。更新不会改变电脑上的版本类型：请在这台电脑上安装 {edition} 版的 {name}，或者把它放到 hub 的 bin/nodes 目录。"
+  ],
+  "devices-deploy.not_back": [
+    "装好了，但这台电脑 {wait}内没有重新连上 hub"
+  ],
+  "devices-deploy.not_back_why": [
+    "装好了，但这台电脑 {wait}内没有重新连上 hub：{why}"
+  ],
+  "devices-deploy.put_back_prev": [
+    "装好了，但这台电脑 {wait}内没有重新连上 hub，已换回之前的版本"
+  ],
+  "extension-market_git.git_missing": [
+    "hub 所在的机器上没有 git：git 市场（git:…、git@…、ssh://…）要用它，github: 和直接写索引地址的 https:// 市场不用"
+  ],
+  "extension-market_git.git_too_old": [
+    "hub 所在机器上的 git 是 {version}：带 token 的 git 市场要 git 2.31 或更新（这样 token 不会出现在命令行里），请升级那台机器上的 git"
+  ],
+  "extension-market_read.not_catalog_said": [
+    "这个地址返回的不是扩展市场，它回的是「{message}」。地址没错的话，可能是 hub 机器所在网络上的代理或登录页在替它回答。"
+  ],
+  "extension-market_read.newer_format": [
+    "这个市场的索引是第 {version} 版格式，要更新的 hub 才能读。先升级 hub 再试。"
+  ],
+  "extension-market_read.rate_limited": [
+    "市场在限制这台 hub 的请求（HTTP {status}）。{retry}"
+  ],
+  "extension-market_read.rate_limited_github": [
+    "GitHub 在限制这台 hub 的请求（HTTP {status}）。{retry}"
+  ],
+  "extension-market_read.rate_limited_github_add_token": [
+    "GitHub 在限制这台 hub 的请求（HTTP {status}）。{retry}填一个 GitHub token 额度更高，公开仓库也适用。"
+  ],
+  "extension-status.dev_engines": [
+    "开发构建的 hub 不检查 engines.persona（{required}）"
+  ],
+  "extension-status.unknown_point": [
+    "contributes.{name}：这台 hub 没有这个扩展点（需要新版 hub？），不会生效"
+  ],
+  "extension-status.legacy_full_token": [
+    "permissions.hub_api 是旧方式：会取得 hub 的完整 token，请在 permissions.hub 下只申请需要的权限"
+  ],
+  "extension-status.protocol_version": [
+    "协议版本是 {current}，hub 要 {required}"
+  ],
+  "extension-version.hub_too_old": [
+    "这个扩展需要更新版本的 hub，请先更新 hub（需要 {required}，现在是 {current}）"
+  ],
+  "extension-version.hub_incompatible": [
+    "这个扩展要 hub 的构建号 {required}，这台是 {current}"
+  ],
+  "hub-machine.deploy_local": [
+    "hub 所在的机器跟着 hub 一起更新"
+  ],
+  "link-errors.node_how_darwin": [
+    "菜单栏 App「Persona Link」里的「安装本机 node 服务」，或者 persona-link node install"
+  ],
+  "link-errors.pin_mismatch": [
+    "TLS 公钥指纹和配对时的不一样，不是那台 hub"
+  ],
+  "link-errors.proxy_connect_failed": [
+    "出站代理没有建立到 hub 的连接"
+  ],
+  "link-errors.proxy_rejected": [
+    "出站代理拒绝连接 hub（HTTP {status}）"
+  ],
+  "link-errors.proxy_only_none": [
+    "已设总是走代理，但没有可用于 hub 地址的出站代理"
+  ],
+  "link-errors.credential_refused": [
+    "hub 不认这台的凭据（可能撤销了）：重新配对"
+  ],
+  "link-errors.heartbeat_timeout": [
+    "hub 没有回应心跳：{error}"
+  ],
+  "link-errors.heartbeat_after_network_change": [
+    "网络变了以后 hub 没有回应：{error}"
+  ],
+  "link-errors.no_candidates": [
+    "没有 hub 的候选地址：重新配对，或用 persona-link address add 加一个"
+  ],
+  "link-errors.hub_restarted": [
+    "hub 重启了"
+  ],
+  "link-errors.hello_refused": [
+    "hub 不认这台的 hello（机器 id 和凭据对不上）"
+  ],
+  "link-errors.http_response": [
+    "hub 回了 {error}"
+  ],
+  "link-errors.pair_tls_required": [
+    "这台 hub 没开 TLS（hub.json 的 public.tls_listen），public_url 也不是 https 的反向代理地址：电脑链路只走 HTTPS"
+  ],
+  "link-errors.pair_no_addresses": [
+    "配对链接里没有 hub 的地址"
+  ],
+  "link-errors.pair_machine_required": [
+    "要填这台电脑在 hub 里的机器 id（hub.json 里 kind 为 link 的那台）"
+  ],
+  "link-errors.hub_rejected": [
+    "hub 拒绝了：{error}"
+  ],
+  "link-errors.hub_no_credential": [
+    "hub 没给出链路凭据：升级 hub"
+  ],
+  "link-errors.address_https_required": [
+    "{address} 不是 https 地址：链路只走 hub 的 TLS 端口"
+  ],
+  "link-errors.no_local_address": [
+    "找不到 hub 能连的本机地址（只有回环、隧道或临时地址）：用 --addr 指定，比如 --addr 这台的域名"
+  ],
+  "link-errors.mode_invalid": [
+    "模式只有 {active}（我去连 hub）和 {passive}（让 hub 来连）"
+  ],
+  "link-tray.ssh_error_target_unreachable": [
+    "经 SSH 连不上 {target} 上的 hub，请检查 hub 在不在运行、目标端口对不对。"
+  ],
+  "assistant-reports.verdict_take_to_agent": [
+    "用户选了推荐的做法：\n{option}\n\n照这个接着做。"
+  ],
+  "assistant-reports.verdict_default_to_agent": [
+    "截止前用户没有回复，按推荐的做法执行（可撤回，用户之后可能改主意）：\n{option}\n\n照这个接着做。"
+  ],
+  "assistant-reports.verdict_decided_to_agent": [
+    "用户的决定（从飞书回的）：\n{decision}\n\n照这个接着做。"
+  ]
+}

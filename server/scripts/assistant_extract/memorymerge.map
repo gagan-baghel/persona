@@ -1,0 +1,37 @@
+# The memory merge report's mappings (internal/assistant/memorymerge, #7891): every ten minutes the assistant's
+# computer is asked for the runs its node made of merging the other Claude profiles' copies into the assistant's one
+# memory (#9440), and a run the user has not been told about is written into memory-merge.md and told in one push.
+# Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set memory_merge.go -field zzmemorymerge \
+#     -to internal/assistant/memorymerge \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/memorymerge.map rewrite
+# It runs without -tests: the root's test file is ported by hand (below), so no test-only name is exported.
+# Then the hand edits, which the move's commit lists:
+# - service_run.go (an open PR) comes back from the commit before the move (git checkout) and keeps calling
+#   s.memoryMergeLoop(ctx), which memorymerge_wire.go forwards. The component holds no state, so the Service gains no
+#   field: the forwarder makes it on its Host and runs its loop.
+# - The generated zzmemorymerge_wire.go becomes memorymerge_wire.go: the forwarder and the adapter memoryMergeHost over
+#   platform.Base.
+# - The Host is narrowed to the component's own questions: MachineAndMain (the settings' MachineID and Main, so
+#   Settings stays out of the Host), SpaceCwd, and TellMerged in place of the codemod's Settings and of Push: the push
+#   stays in the root with its card source, withCard and cardMemoryMerge, where TestAllAssistantPushesTagCardSource
+#   reads it.
+# - The types memoryMergeRun, memoryMergeConflict and memoryMergeProgress keep their names (wire_types_baseline.json
+#   keys their fields by the type's name), and memoryMergeKey stays a string constant the store's Setting and
+#   PutSetting take directly, where the hub's settings-key guard reads it.
+# - memorymerge/host.go (the package doc, the layer, the Host's docs, Component and New); the doc comment of Loop.
+# - The comments that named memory_merge.go: card_layers.go's cardMemoryMerge names memorymerge_wire.go, where the
+#   push tags it, and docs/assistant/assistant.md names the component (the lists commit).
+# - The tests: memory_merge_test.go's two tests move into memorymerge/memory_merge_test.go on the platform's fake base
+#   (the node's merges and the report's write answered by HandleCalls) and a fake Host of their own that records the
+#   pushes; the root's mergeTestHub, which nothing else used, goes with them.
+#
+# What stays in the root, and why: memorymerge_wire.go (the forwarder service_run.go calls, the adapter, and the push
+# with its card source). The debt: service_run.go's comment that names memory_merge.go, until #29817 (a draft that
+# holds service_run.go) is in.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host spaceCwd SpaceCwd
+
+# The exported names of what the rest of the package uses.
+export memoryMergeLoop Loop

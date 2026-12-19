@@ -1,4 +1,4 @@
-{{template "kb/minutes_meeting" .}}{{if gt .Parts 1}}这是第 {{.Part}} / {{.Parts}} 段。
+{{template "kb/minutes_meeting" .}}{{if gt .Parts 1}}This is part {{.Part}} of {{.Parts}}.
 {{end}}
-转写：
+Transcript:
 {{.Transcript}}

@@ -13,6 +13,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 )
 
 func init() {
@@ -104,7 +106,7 @@ func (n *Node) prepareScratchWorkspace(ctx context.Context, req nodeproto.Scratc
 		if !st.IsDir() {
 			return nodeproto.ScratchWorkspaceResult{}, refusal("scratch_path_conflict", "scratch workspace path already exists and is not a directory", nil)
 		}
-		fileID, err := workspaceFileID(target)
+		fileID, err := localws.FileID(target)
 		if err != nil {
 			return nodeproto.ScratchWorkspaceResult{}, refusal("scratch_path_unsafe", fmt.Sprintf("cannot verify scratch directory identity: %v", err), nil)
 		}
@@ -152,7 +154,7 @@ func (n *Node) prepareScratchWorkspace(ctx context.Context, req nodeproto.Scratc
 		if err := os.Mkdir(target, 0o700); err != nil {
 			return nodeproto.ScratchWorkspaceResult{}, fmt.Errorf("create managed scratch directory: %w", err)
 		}
-		fileID, err := workspaceFileID(target)
+		fileID, err := localws.FileID(target)
 		if err != nil {
 			return nodeproto.ScratchWorkspaceResult{}, refusal("scratch_path_unsafe", fmt.Sprintf("cannot verify created scratch directory identity: %v", err), nil)
 		}
@@ -170,8 +172,13 @@ func (n *Node) prepareScratchWorkspace(ctx context.Context, req nodeproto.Scratc
 }
 
 func checkManagedScratchContainer(path, label string) error {
-	if err := workspaceNoLinks(path); err != nil {
-		return refusal("scratch_path_unsafe", fmt.Sprintf("%s contains a symbolic link or invalid path", label), nil)
+	return checkManagedContainer(path, label, "scratch_path_unsafe")
+}
+
+// checkManagedContainer is the shared directory-safety core for scratch and Space task workspaces.
+func checkManagedContainer(path, label, code string) error {
+	if err := managedworkspace.NoLinks(path); err != nil {
+		return refusal(code, fmt.Sprintf("%s contains a symbolic link or invalid path", label), nil)
 	}
 	st, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -181,7 +188,7 @@ func checkManagedScratchContainer(path, label string) error {
 		return fmt.Errorf("inspect %s: %w", label, err)
 	}
 	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-		return refusal("scratch_path_unsafe", fmt.Sprintf("%s is not a real directory", label), nil)
+		return refusal(code, fmt.Sprintf("%s is not a real directory", label), nil)
 	}
 	return nil
 }
@@ -222,7 +229,7 @@ func writeScratchReceipt(receiptPath, todoID, target, fileID string) error {
 	if st, err := os.Lstat(receiptPath); err == nil && (st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular()) {
 		return refusal("scratch_path_unsafe", "scratch ownership receipt is not a regular file", nil)
 	}
-	return workspaceWrite(receiptPath, scratchWorkspaceReceipt{
+	return localws.WriteReceipt(receiptPath, scratchWorkspaceReceipt{
 		SchemaVersion: 1,
 		TodoID:        todoID,
 		Path:          target,

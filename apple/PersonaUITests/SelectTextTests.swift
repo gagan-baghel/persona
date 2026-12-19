@@ -72,9 +72,10 @@ final class SelectTextTests: XCTestCase {
         sleep(3) // the list settles at the newest message; the header folds
         let title = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier IN %@", ["chat.title", "chat.compactTitle"])).firstMatch
+        let window = app.windows.firstMatch.frame
+        revealStart(of: text, under: title, in: window)
         topBar = title.exists ? title.frame : .null
         // Rows of the flipped chat list may report flipped frames: press by the centre in the window.
-        let window = app.windows.firstMatch.frame
         var f = text.frame
         if !window.contains(CGPoint(x: f.midX, y: f.midY)) { f.origin.y = window.height - f.maxY }
         // Where it shows: below the top bar (a tall message can start under it; a press there goes to the bar).
@@ -86,6 +87,27 @@ final class SelectTextTests: XCTestCase {
         XCTAssertTrue(app.buttons["复制"].exists, "复制 (the whole message) is gone")
         sleep(1)
         shot(name + "-bar")
+    }
+
+    /// A long reply can start under the top bar: the chat lands at the newest message's end, and since #20951 a reply
+    /// has its translation button under it, which put the long reply's first line under the bar. A press there went to
+    /// the bar's Back and left the chat (#21327). The chat is dragged down until that line is clear of the bar, as a
+    /// reader scrolls back to a reply's start; a message that starts below the bar is left where it is. As
+    /// `WorkLineUnderFoldUITests.reveal` drags (docs/lessons/ios.md): slowly and held at the end, since a plain drag
+    /// flings the upside-down list past it, and in the list's leading margin, since a drag that starts on a message's
+    /// words is often taken by it. The frame is read as XCUITest gives it: a line above the screen is above it.
+    @MainActor private func revealStart(of text: XCUIElement, under title: XCUIElement, in window: CGRect) {
+        let margin = 6 / max(window.width, 1)
+        for drags in 0...4 {
+            let clear = (title.exists ? title.frame.maxY : window.minY) + Self.inset * 2
+            guard text.frame.minY < clear else { return }
+            guard drags < 4 else { break }
+            app.coordinate(withNormalizedOffset: CGVector(dx: margin, dy: 0.35))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: margin, dy: 0.55)),
+                       withVelocity: .slow, thenHoldForDuration: 0.3)
+            sleep(1)
+        }
+        XCTFail("\(text.label.prefix(20)) stays under the top bar: \(text.frame), bar \(title.frame)")
     }
 
     /// Lifts the message and taps Select Text: all of its words are selected where they are; returns them.
@@ -110,6 +132,9 @@ final class SelectTextTests: XCTestCase {
         XCTAssertTrue(copy.waitForExistence(timeout: 3), "no edit menu after a double tap:\n\(app.debugDescription)")
         shot("selected")
         copy.tap()
+        // XCTest's wait polls after a second, which can miss the short confirmation after the edit menu closes.
+        XCTAssertTrue(app.descendants(matching: .any)["message-copy-toast"].firstMatch.exists,
+                      "The selection copy did not show its confirmation")
         sleep(1)
         XCTAssertEqual(pasted(), word)
         XCTAssertTrue(page.waitForNonExistence(timeout: 3), "拷贝 did not put the message back")

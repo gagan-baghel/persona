@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/localport"
+
 	"bufio"
 	"context"
 	"fmt"
@@ -70,7 +72,7 @@ func TestScanListenersFindsAChildsServer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			found, err := scanListeners(context.Background(), procs, map[string][]int{"w1:p1": {1 << 30, os.Getpid()}}, nil)
+			found, err := scanListeners(context.Background(), procs, map[string][]int{"w1:p1": {1 << 30, os.Getpid()}}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -82,7 +84,7 @@ func TestScanListenersFindsAChildsServer(t *testing.T) {
 			if ls[i].pid != cmd.Process.Pid || ls[i].cmd == "" {
 				t.Fatalf("listener = %+v, want pid %d", ls[i], cmd.Process.Pid)
 			}
-			if got := probePort(context.Background(), port, ls[i].addr); !got.http || got.title != "Child" {
+			if got := localport.Probe(context.Background(), port, ls[i].addr); !got.HTTP() || got.Title() != "Child" {
 				t.Fatalf("probe %+v", got)
 			}
 			// Another pane, rooted at a sibling of the helper (not its ancestor), does not get it.
@@ -95,7 +97,7 @@ func TestScanListenersFindsAChildsServer(t *testing.T) {
 			if procs, err = listProcs(context.Background()); err != nil { // the table again: it has the sibling now
 				t.Fatal(err)
 			}
-			other, err := scanListeners(context.Background(), procs, map[string][]int{"w2:p1": {1 << 30, sib.Process.Pid}}, nil)
+			other, err := scanListeners(context.Background(), procs, map[string][]int{"w2:p1": {1 << 30, sib.Process.Pid}}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

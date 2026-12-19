@@ -46,14 +46,16 @@ object AssistantTrayTokens {
 /** Drawn leading/trailing edge-fade strengths (0 = none, 1 = full) for [AssistantTrayBar], exposed to UI tests. */
 internal val AssistantTrayFade = SemanticsPropertyKey<AgentFilterFades>("AssistantTrayFade")
 
-/** An entry's mark: [Pending] waits on the user, [Progress] is work under way, [Finished] the tasks that finished in the
- *  last 24 hours (#10922), in the done green of a finished row's check; [Agents] is the old Agents entry's. */
-enum class AssistantTrayTone { Pending, Progress, Agents, Finished }
+/** An entry's mark: [Pending] waits on the user, [Progress] is work under way, [Parked] is an external wait or hold
+ *  outside active work, [Finished] the tasks that finished in the last 24 hours (#10922), in the done green of a
+ *  finished row's check; [Agents] is the old Agents entry's. */
+enum class AssistantTrayTone { Pending, Progress, Parked, Agents, Finished }
 
 @Composable
 fun assistantTrayColor(tone: AssistantTrayTone): Color = when (tone) {
     AssistantTrayTone.Pending -> PersonaTheme.palette.needsYou.dot
     AssistantTrayTone.Progress -> PersonaTheme.palette.working.dot
+    AssistantTrayTone.Parked -> PersonaTheme.palette.idle.dot
     AssistantTrayTone.Agents, AssistantTrayTone.Finished -> PersonaTheme.palette.positive
 }
 
@@ -114,13 +116,26 @@ fun AssistantTrayBar(
  * An empty Pending stays quiet and can still open its empty state.
  */
 @Composable
-fun AssistantTrayEntry(label: String, count: Int, tone: AssistantTrayTone, expanded: Boolean,
-    description: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+fun AssistantTrayEntry(
+    label: String,
+    count: Int,
+    tone: AssistantTrayTone,
+    expanded: Boolean,
+    description: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    hint: String? = null,
+) {
+    val accessibleState = listOfNotNull(
+        description.takeIf { it.isNotBlank() },
+        hint?.takeIf { it.isNotBlank() },
+    ).joinToString(". ")
     CompactTouchLayout {
         when (PersonaTheme.style) {
-            AppStyle.Glass -> GlassDockCapsule(label, count, tone, expanded, description, onClick, modifier, enabled)
-            AppStyle.Brief -> BriefTrayEntry(label, count, tone, expanded, description, onClick, modifier, enabled)
-            AppStyle.Board -> BoardTrayEntry(label, count, tone, expanded, description, onClick, modifier, enabled)
+            AppStyle.Glass -> GlassDockCapsule(label, count, tone, expanded, accessibleState, onClick, modifier, enabled)
+            AppStyle.Brief -> BriefTrayEntry(label, count, tone, expanded, accessibleState, onClick, modifier, enabled)
+            AppStyle.Board -> BoardTrayEntry(label, count, tone, expanded, accessibleState, onClick, modifier, enabled)
         }
     }
 }
@@ -130,15 +145,18 @@ private fun GlassDockCapsule(label: String, count: Int, tone: AssistantTrayTone,
     description: String, onClick: () -> Unit, modifier: Modifier, enabled: Boolean) {
     val palette = PersonaTheme.palette
     val waiting = tone == AssistantTrayTone.Pending && count > 0
+    val quietEmpty = count == 0 && !expanded
+    val baseChipFill = if (palette.dark) Tokens.Common.Dark.Fill.chip else Tokens.Common.Light.Fill.chip
     val fill = when {
         expanded -> palette.accent
         waiting -> palette.needsYou.tint
-        palette.dark -> Tokens.Common.Dark.Fill.chip
-        else -> Tokens.Common.Light.Fill.chip
+        quietEmpty -> baseChipFill.copy(alpha = baseChipFill.alpha * 0.55f)
+        else -> baseChipFill
     }
     val words = when {
         expanded -> palette.onAccent
         waiting -> palette.needsYou.text
+        quietEmpty -> palette.ink3
         else -> palette.ink2
     }
     val type = PersonaTheme.type.caption.copy(fontWeight = if (expanded || waiting) FontWeight.SemiBold else FontWeight.Medium)
@@ -168,7 +186,7 @@ private fun BriefTrayEntry(label: String, count: Int, tone: AssistantTrayTone, e
     description: String, onClick: () -> Unit, modifier: Modifier, enabled: Boolean) {
     val palette = PersonaTheme.palette
     val waiting = tone == AssistantTrayTone.Pending && count > 0
-    val quietEmpty = tone == AssistantTrayTone.Pending && count == 0
+    val quietEmpty = count == 0 && !expanded
     val fill = when {
         expanded -> palette.action
         waiting -> palette.needsYou.tint
@@ -222,11 +240,11 @@ private fun BoardTrayEntry(label: String, count: Int, tone: AssistantTrayTone, e
     val palette = PersonaTheme.palette
     val shape = RoundedCornerShape(PersonaTheme.shapes.chip)
     val waiting = tone == AssistantTrayTone.Pending && count > 0
-    val quietEmpty = tone == AssistantTrayTone.Pending && count == 0
+    val quietEmpty = count == 0 && !expanded
     val fill = when {
         expanded -> palette.accentSoft
         waiting -> palette.needsYou.tint
-        quietEmpty -> palette.sunken.copy(alpha = 0.6f)
+        quietEmpty -> palette.sunken.copy(alpha = palette.sunken.alpha * 0.6f)
         else -> palette.sunken
     }
     val borderSpec = when {

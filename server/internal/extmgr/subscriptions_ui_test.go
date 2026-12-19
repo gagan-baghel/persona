@@ -102,3 +102,28 @@ func TestSubscriptionPagesFitTheAppsVersion(t *testing.T) {
 		t.Errorf("version 4 gets the switch as a row it taps: %v", row)
 	}
 }
+
+func TestSubscriptionUIPrefersAcceptLanguageOverContextLocale(t *testing.T) {
+	h := newTestManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	h.startSubscriptions(ctx)
+	mux := http.NewServeMux()
+	h.subscriptionRoutes(mux)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/v1/subscriptions/-/ui", strings.NewReader(`{"context":{"ui_version":6,"locale":"zh-CN"}}`))
+	req.Header.Set("Accept-Language", "en")
+	mux.ServeHTTP(rec, req.WithContext(withPrincipal(req.Context(), principal{ID: "dev_phone", Role: roleFull})))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	view, _ := out["view"].(map[string]any)
+	if view == nil || view["title"] != "Inbox Sources" {
+		t.Fatalf("Accept-Language: en should win over context.locale zh-CN; got title=%v body=%s", view["title"], rec.Body.String())
+	}
+}

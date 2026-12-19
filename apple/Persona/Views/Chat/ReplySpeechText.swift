@@ -1,4 +1,5 @@
 import Foundation
+import PersonaKit
 
 /// The final reply body, prepared locally before either speech engine sees it (#11010).
 nonisolated enum ReplySpeechText {
@@ -7,7 +8,7 @@ nonisolated enum ReplySpeechText {
         markdown = replacing(privateKey, in: markdown)
         // A Markdown table can consume ordinary prose after its last row. End it at the last pipe, as spoken.go does.
         markdown = replacing(afterPipeRow, in: markdown, with: "$1\n\n")
-        guard let parsed = try? AttributedString(markdown: markdown) else { return "" }
+        guard let parsed = try? AttributedString(markdown: SingleTildeEscape.apply(markdown)) else { return "" }
 
         var prose = ""
         var block: Int?

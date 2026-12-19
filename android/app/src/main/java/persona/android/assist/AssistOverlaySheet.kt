@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Resources
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -28,6 +29,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,8 +51,10 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -104,6 +109,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -133,12 +142,34 @@ import persona.core.designsystem.SharedMotion
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcon
+import persona.core.designsystem.AssistantVisualSettings
+import persona.core.designsystem.InWindowLayerHost
+import persona.core.designsystem.InWindowLayers
+import persona.core.designsystem.LocalInWindowLayers
+import persona.core.designsystem.LocalAssistantCards
+import persona.core.designsystem.LocalAssistantVisualSettings
+import persona.core.designsystem.LocalViewBlocks
+import persona.core.domain.views.AssistantCardsHost
+import persona.core.domain.views.AssistantFences
 import persona.feature.chat.StreamingReplyMarkdown
+import persona.feature.settings.PersonaViewBlocks
 
-/** Wraps the Digital Assistant overlay in Persona's active theme, appearance, feedback, and safe link handler. */
+/** Persona's own link scheme (what a card's in-app targets are written as): a target inside the app, never the browser. */
+internal fun isAssistInAppScheme(scheme: String?): Boolean = scheme == "persona"
+
+/**
+ * Wraps the Digital Assistant overlay in Persona's active theme, appearance, feedback, and safe link handler, and gives
+ * its replies what the app gives the chat (Root.kt, ChatScreen.kt): the extensions' renderer for ```persona-view /
+ * ```persona-card blocks and live cards ([LocalViewBlocks]), the hub's visual answers preferences ([visualSettings]) and
+ * the conversation's cards host ([cardsHost]), through which a card's buttons, fields and replies answer. A card's
+ * in-app link (`persona://…`) opens the conversation in Persona ([onOpenInApp]); web links open outside.
+ */
 @Composable
 internal fun AssistOverlayEnvironment(
     onOpenExternalUri: (String) -> Unit,
+    cardsHost: AssistantCardsHost? = null,
+    visualSettings: AssistantVisualSettings = AssistantVisualSettings(),
+    onOpenInApp: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -147,6 +178,10 @@ internal fun AssistOverlayEnvironment(
     val face = app?.appearance?.face?.collectAsState()?.value
     val pack = app?.personas?.current?.collectAsState()?.value
     val openExternal by rememberUpdatedState(onOpenExternalUri)
+    val openInApp by rememberUpdatedState(onOpenInApp)
+    // The session's window has no activity token: a card's confirmation, choices or date picker draw in it as layers
+    // (a platform Dialog there throws BadTokenException and closes the overlay).
+    val layers = remember { InWindowLayers() }
     val failedMessage = stringResource(R.string.app_error_failed)
     val feedback = remember(context, failedMessage) {
         object : AppFeedback {
@@ -166,6 +201,8 @@ internal fun AssistOverlayEnvironment(
                 val scheme = parsed.scheme?.lowercase()
                 if ((scheme == "https" || scheme == "http") && !parsed.host.isNullOrBlank()) {
                     openExternal(uri)
+                } else if (isAssistInAppScheme(scheme)) {
+                    openInApp?.invoke()
                 }
             }
         }
@@ -181,8 +218,18 @@ internal fun AssistOverlayEnvironment(
             add(LocalPersonaName provides (pack?.manifest?.name ?: "Persona"))
             add(LocalAppFeedback provides feedback)
             add(LocalUriHandler provides uriHandler)
+            // A reply's ```persona-view / ```persona-card and the conversation's live cards, drawn as the chat draws them.
+            add(LocalViewBlocks provides PersonaViewBlocks.blocks)
+            add(LocalAssistantVisualSettings provides visualSettings)
+            add(LocalAssistantCards provides cardsHost)
+            add(LocalInWindowLayers provides layers)
         }
-        CompositionLocalProvider(*providers.toTypedArray(), content = content)
+        CompositionLocalProvider(*providers.toTypedArray()) {
+            Box(Modifier.fillMaxSize()) {
+                content()
+                InWindowLayerHost(layers)
+            }
+        }
     }
 }
 
@@ -218,6 +265,8 @@ internal fun AssistOverlaySheet(
     onSelectNewConversation: () -> Unit = {},
     onSelectDefaultModel: () -> Unit = {},
     onSelectModel: (DigitalAssistantModelChoice) -> Unit = {},
+    onSelectModelKeepOpen: (DigitalAssistantModelChoice) -> Unit = onSelectModel,
+    onSelectModelEffort: (DigitalAssistantModelChoice) -> Unit = onSelectModel,
     onRetryWithDefaultMain: () -> Unit = {},
     onSend: () -> Unit,
     onOpenInPersona: () -> Unit,
@@ -400,7 +449,13 @@ internal fun AssistOverlaySheet(
         val availableHeight = (maxHeight - bottomInsetDp - topInsetDp - floatingBottomLift - Tokens.Space.l)
             .coerceAtLeast(Tokens.Size.box150)
         val replyMaxHeight = (availableHeight * 0.56f).coerceAtLeast(Tokens.Size.box120)
-        val pickerMaxHeight = (availableHeight * if (ui.expanded) 0.40f else 0.48f).coerceAtLeast(Tokens.Size.box120)
+        val pickerMaxHeight = (
+            availableHeight * when {
+                ui.expanded -> 0.50f
+                imeOpen -> 0.74f
+                else -> 0.72f
+            }
+        ).coerceAtLeast(Tokens.Size.box150)
 
         // Full-viewport dimmed backdrop scrim; tapping dismisses cleanly without an X button.
         Box(
@@ -500,15 +555,29 @@ internal fun AssistOverlaySheet(
                             conversations = ui.availableConversations,
                             choice = ui.modelChoice,
                             catalog = ui.modelCatalog,
+                            effortSpecs = ui.modelEffortSpecs,
+                            recentModels = ui.recentModels,
                             hubStatus = ui.hubStatus,
+                            tonalFill = assistTonalFill(style),
                             shape = cardShape,
                             maxHeight = pickerMaxHeight,
+                            imeOpen = imeOpen,
                             onRefresh = onRefreshModels,
+                            onClose = { latestOnCloseModelPicker() },
                             onSelectMainConversation = onSelectMainConversation,
                             onSelectExistingConversation = onSelectExistingConversation,
                             onSelectNewConversation = onSelectNewConversation,
                             onSelectDefault = onSelectDefaultModel,
                             onSelectModel = onSelectModel,
+                            onSelectModelKeepOpen = onSelectModelKeepOpen,
+                            onSelectModelEffort = onSelectModelEffort,
+                            modifier = if (ui.expanded) {
+                                Modifier.fillMaxWidth()
+                            } else {
+                                Modifier
+                                    .weight(1f, fill = false)
+                                    .fillMaxWidth()
+                            },
                         )
                     }
 
@@ -1055,12 +1124,16 @@ private fun AssistComposerActionBar(
     onSend: () -> Unit,
 ) {
     val palette = PersonaTheme.palette
+    val resources = LocalResources.current
     val defaultShortLabel = stringResource(R.string.app_assist_model_default_short)
     val newChatLabel = stringResource(R.string.app_assist_conversation_new)
     val newChatShortLabel = stringResource(R.string.app_assist_conversation_new_short)
     val untitledChatLabel = stringResource(R.string.app_assist_conversation_untitled)
-    val modelCompactLabel = remember(ui.modelChoice) {
-        formatCompactAssistModelLabel(ui.modelChoice)
+    val modelCompactLabel = remember(ui.modelChoice, resources) {
+        formatCompactAssistModelLabel(
+            choice = ui.modelChoice,
+            effortLabel = { assistEffortLabel(resources, it) },
+        )
     }
     val hasCustomModel = !ui.modelChoice.isDefault && modelCompactLabel.isNotBlank()
     val targetIcon = when (ui.targetConversation) {
@@ -1921,41 +1994,113 @@ private fun AssistSingleLayerNoticeIsland(
     }
 }
 
+/** Localized label for a thinking effort level inside the overlay picker and bottom pill. */
+internal fun assistEffortLabel(resources: Resources, effort: String): String =
+    when (effort.trim().lowercase(Locale.ROOT)) {
+        "minimal" -> resources.getString(R.string.app_assist_effort_minimal)
+        "low" -> resources.getString(R.string.app_assist_effort_low)
+        "medium", "med" -> resources.getString(R.string.app_assist_effort_medium)
+        "high" -> resources.getString(R.string.app_assist_effort_high)
+        "xhigh", "very_high", "very-high" -> resources.getString(R.string.app_assist_effort_xhigh)
+        "max" -> resources.getString(R.string.app_assist_effort_max)
+        "ultra" -> resources.getString(R.string.app_assist_effort_ultra)
+        else -> effort.trim().replaceFirstChar { it.uppercaseChar() }
+    }
+
 @Composable
 private fun AssistModelPickerIsland(
     targetConversation: AssistTargetConversation,
     conversations: List<AssistConversationOption>,
     choice: DigitalAssistantModelChoice,
     catalog: DigitalAssistantModelCatalog,
+    effortSpecs: Map<AssistModelMetaKey, AssistModelEffortSpec>,
+    recentModels: List<DigitalAssistantModelChoice>,
     hubStatus: AssistHubStatus,
+    tonalFill: Color,
     shape: Shape,
     maxHeight: Dp,
+    imeOpen: Boolean,
     onRefresh: () -> Unit,
+    onClose: () -> Unit,
     onSelectMainConversation: () -> Unit,
     onSelectExistingConversation: (AssistConversationOption) -> Unit,
     onSelectNewConversation: () -> Unit,
     onSelectDefault: () -> Unit,
     onSelectModel: (DigitalAssistantModelChoice) -> Unit,
+    onSelectModelKeepOpen: (DigitalAssistantModelChoice) -> Unit,
+    onSelectModelEffort: (DigitalAssistantModelChoice) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
-    val style = PersonaTheme.style
+    val resources = LocalResources.current
     val selectedDescription = stringResource(R.string.app_assist_model_selected)
     val untitledChatLabel = stringResource(R.string.app_assist_conversation_untitled)
     val isMainTarget = targetConversation is AssistTargetConversation.Main
 
+    val pickerGroups = remember(catalog, effortSpecs) {
+        buildAssistPickerGroups(catalog, effortSpecs)
+    }
+    val allItems = remember(pickerGroups) {
+        pickerGroups.flatMap { it.items }
+    }
+    val totalSelectableModels = allItems.size
+    val showLauncherFilters = !catalog.loading && catalog.error == null && pickerGroups.size > 1
+    val showSearchBar = !catalog.loading && catalog.error == null && totalSelectableModels >= ASSIST_MODEL_SEARCH_THRESHOLD
+
+    var selectedLauncher by remember { mutableStateOf<String?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchFocused by remember { mutableStateOf(false) }
+
+    val activeLauncher = selectedLauncher?.takeIf { id -> pickerGroups.any { it.launcher == id } }
+    val filteredGroups = remember(pickerGroups, activeLauncher, searchQuery) {
+        filterAssistPickerGroups(pickerGroups, activeLauncher, searchQuery)
+    }
+    val recentEntries = remember(recentModels, pickerGroups) {
+        resolveRecentAssistPickerEntries(recentModels, pickerGroups)
+    }
+    val selectedItem = remember(choice, allItems) {
+        if (choice.isDefault) null else allItems.firstOrNull { it.matchesChoice(choice) }
+    }
+    val activeEffort = remember(selectedItem, choice) {
+        selectedItem?.activeEffortFor(choice)
+    }
+    val showEffortBar = !catalog.loading && selectedItem != null && selectedItem.supportsThinkingEffort
+    val isSearching = searchQuery.isNotBlank()
+    val showDefaultRow = activeLauncher == null && !isSearching
+    val showRecentSection = showDefaultRow && !catalog.loading && catalog.error == null && recentEntries.isNotEmpty()
+    val hideConversationStripForIme = imeOpen && searchFocused
+
+    val listState = rememberLazyListState()
+    LaunchedEffect(activeLauncher, searchQuery) {
+        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+            listState.scrollToItem(0)
+        }
+    }
+
+    fun handleModelRowClick(item: AssistPickerModelItem, desiredChoice: DigitalAssistantModelChoice) {
+        val alreadySelected = item.matchesChoice(choice) &&
+            (!item.supportsThinkingEffort || item.activeEffortFor(choice) == item.activeEffortFor(desiredChoice))
+        when {
+            alreadySelected -> onClose()
+            item.supportsThinkingEffort -> onSelectModelKeepOpen(desiredChoice)
+            else -> onSelectModel(desiredChoice)
+        }
+    }
+
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
             .heightIn(max = maxHeight)
             .assistSurfaceCard(shape = shape)
             .testTag("assist-model-picker")
-            .padding(vertical = Tokens.Space.s),
-        verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+            .padding(vertical = Tokens.Space.xs),
+        verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs),
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
+                .heightIn(min = Tokens.Size.wellXS + Tokens.Space.xs)
                 .padding(horizontal = Tokens.Space.m),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1973,116 +2118,135 @@ private fun AssistModelPickerIsland(
                     contentDescription = stringResource(R.string.app_refresh),
                     onClick = onRefresh,
                     tint = palette.ink2,
-                    modifier = Modifier.testTag("assist-model-refresh"),
+                    modifier = Modifier
+                        .size(Tokens.Size.wellXS + Tokens.Space.xs)
+                        .testTag("assist-model-refresh"),
                 )
             }
         }
-        JDivider()
 
-        // Compact horizontal target conversation selector (Main / New chat / recent non-archived chats).
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .testTag("assist-conversation-strip"),
-            verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
-        ) {
-            Text(
-                text = stringResource(R.string.app_assist_conversation_section_title),
-                style = type.micro.copy(fontWeight = FontWeight.SemiBold),
-                color = palette.ink3,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = Tokens.Space.m),
+        if (!hideConversationStripForIme) {
+            JDivider()
+            AssistConversationStrip(
+                targetConversation = targetConversation,
+                conversations = conversations,
+                untitledChatLabel = untitledChatLabel,
+                tonalFill = tonalFill,
+                onSelectMainConversation = onSelectMainConversation,
+                onSelectExistingConversation = onSelectExistingConversation,
+                onSelectNewConversation = onSelectNewConversation,
             )
-            LazyRow(
-                Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = Tokens.Space.m),
-                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
-            ) {
-                item(key = "assist-conv-main") {
-                    AssistConversationChip(
-                        label = stringResource(R.string.app_assist_conversation_main),
-                        icon = PersonaIcons.home,
-                        isSelected = isMainTarget,
-                        working = false,
-                        style = style,
-                        onClick = onSelectMainConversation,
-                        modifier = Modifier.testTag("assist-conversation-option-main"),
-                    )
-                }
-                item(key = "assist-conv-new") {
-                    AssistConversationChip(
-                        label = stringResource(R.string.app_assist_conversation_new),
-                        icon = PersonaIcons.newConversation,
-                        isSelected = targetConversation is AssistTargetConversation.NewChat,
-                        working = false,
-                        style = style,
-                        onClick = onSelectNewConversation,
-                        modifier = Modifier.testTag("assist-conversation-option-new"),
-                    )
-                }
-                items(
-                    items = conversations,
-                    key = { "assist-conv-${it.key.path}" },
-                ) { option ->
-                    val optionSelected = (targetConversation as? AssistTargetConversation.Existing)?.key == option.key
-                    AssistConversationChip(
-                        label = option.title.ifBlank { untitledChatLabel },
-                        icon = PersonaIcons.conversation,
-                        isSelected = optionSelected,
-                        working = option.working,
-                        style = style,
-                        onClick = { onSelectExistingConversation(option) },
-                        modifier = Modifier.testTag("assist-conversation-option-${option.key.sessionId}"),
-                    )
-                }
-            }
         }
 
         JDivider()
+
+        if (showLauncherFilters) {
+            AssistLauncherFilterStrip(
+                groups = pickerGroups,
+                selectedLauncher = activeLauncher,
+                tonalFill = tonalFill,
+                onSelectLauncher = { selectedLauncher = it },
+            )
+        }
+
+        if (showSearchBar) {
+            AssistModelSearchBar(
+                query = searchQuery,
+                focused = searchFocused,
+                tonalFill = tonalFill,
+                onQueryChange = { searchQuery = it },
+                onFocusChange = { searchFocused = it },
+                onCancel = { searchQuery = "" },
+            )
+        }
 
         LazyColumn(
-            Modifier
+            state = listState,
+            modifier = Modifier
                 .weight(1f, fill = false)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = Tokens.Space.s, vertical = Tokens.Space.xs),
-            verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs),
+                .fillMaxWidth()
+                .testTag("assist-model-list"),
+            contentPadding = PaddingValues(horizontal = Tokens.Space.s, vertical = Tokens.Space.xxs),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.flush),
         ) {
-            item(key = "assist-model-section-header") {
-                Text(
-                    text = stringResource(R.string.app_assist_model_section_title),
-                    style = type.micro.copy(fontWeight = FontWeight.SemiBold),
-                    color = palette.ink3,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(
-                        start = Tokens.Space.s,
-                        end = Tokens.Space.s,
-                        bottom = Tokens.Space.xxs,
-                    ),
-                )
+            if (!showLauncherFilters && !showSearchBar) {
+                item(key = "assist-model-section-header") {
+                    Text(
+                        text = stringResource(R.string.app_assist_model_section_title),
+                        style = type.micro.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.ink3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(
+                            start = Tokens.Space.s,
+                            end = Tokens.Space.s,
+                            bottom = Tokens.Space.xxs,
+                        ),
+                    )
+                }
             }
-            item(key = "assist-model-default") {
-                AssistModelPickerRow(
-                    title = stringResource(
-                        if (isMainTarget) {
-                            R.string.app_assist_model_default_title
-                        } else {
-                            R.string.app_assist_model_follow_default_title
-                        },
-                    ),
-                    subtitle = stringResource(
-                        if (isMainTarget) {
-                            R.string.app_assist_model_default_subtitle
-                        } else {
-                            R.string.app_assist_model_follow_default_subtitle
-                        },
-                    ),
-                    selected = choice.isDefault,
-                    selectedDescription = selectedDescription,
-                    onClick = onSelectDefault,
-                    modifier = Modifier.testTag("assist-model-option-default"),
-                )
+            if (showDefaultRow) {
+                item(key = "assist-model-default") {
+                    AssistModelPickerRow(
+                        title = stringResource(
+                            if (isMainTarget) {
+                                R.string.app_assist_model_default_title
+                            } else {
+                                R.string.app_assist_model_follow_default_title
+                            },
+                        ),
+                        subtitle = stringResource(
+                            if (isMainTarget) {
+                                R.string.app_assist_model_default_subtitle
+                            } else {
+                                R.string.app_assist_model_follow_default_subtitle
+                            },
+                        ),
+                        tag = null,
+                        secondaryTag = null,
+                        tonalFill = tonalFill,
+                        selected = choice.isDefault,
+                        selectedDescription = selectedDescription,
+                        onClick = onSelectDefault,
+                        modifier = Modifier.testTag("assist-model-option-default"),
+                    )
+                }
+            }
+            if (showRecentSection) {
+                item(key = "assist-model-recent-header") {
+                    Text(
+                        text = stringResource(R.string.app_assist_model_recent_section),
+                        style = type.micro.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.ink3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .padding(
+                                start = Tokens.Space.s,
+                                end = Tokens.Space.s,
+                                top = Tokens.Space.xs,
+                                bottom = Tokens.Space.xxs,
+                            )
+                            .testTag("assist-model-recent-section"),
+                    )
+                }
+                itemsIndexed(
+                    items = recentEntries,
+                    key = { _, entry -> "assist-model-recent-${entry.item.key}" },
+                ) { index, entry ->
+                    val effortTag = entry.effort?.let { assistEffortLabel(resources, it) }
+                    AssistModelPickerRow(
+                        title = entry.item.displayName,
+                        subtitle = null,
+                        tag = entry.item.providerTag ?: entry.item.launcherTitle,
+                        secondaryTag = effortTag,
+                        tonalFill = tonalFill,
+                        selected = entry.item.matchesChoice(choice),
+                        selectedDescription = selectedDescription,
+                        onClick = { handleModelRowClick(entry.item, entry.choice) },
+                        modifier = Modifier.testTag("assist-model-recent-$index"),
+                    )
+                }
             }
             when {
                 catalog.loading -> {
@@ -2115,7 +2279,7 @@ private fun AssistModelPickerIsland(
                     }
                 }
 
-                catalog.groups.isEmpty() -> {
+                pickerGroups.isEmpty() -> {
                     item(key = "assist-model-empty") {
                         Text(
                             text = stringResource(R.string.app_assist_model_empty),
@@ -2126,35 +2290,62 @@ private fun AssistModelPickerIsland(
                     }
                 }
 
+                filteredGroups.isEmpty() -> {
+                    item(key = "assist-model-search-empty") {
+                        Text(
+                            text = stringResource(R.string.app_assist_model_search_empty),
+                            style = type.caption,
+                            color = palette.ink3,
+                            modifier = Modifier
+                                .padding(horizontal = Tokens.Space.s, vertical = Tokens.Space.m)
+                                .testTag("assist-model-search-empty"),
+                        )
+                    }
+                }
+
                 else -> {
-                    catalog.groups.forEach { group ->
-                        item(key = "assist-model-group-${group.launcher}") {
-                            Text(
-                                text = group.title,
-                                style = type.micro.copy(fontWeight = FontWeight.SemiBold),
-                                color = palette.ink3,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(
-                                    start = Tokens.Space.s,
-                                    end = Tokens.Space.s,
-                                    top = Tokens.Space.s,
-                                    bottom = Tokens.Space.xxs,
-                                ),
-                            )
+                    val showGroupHeaders = activeLauncher == null || isSearching
+                    filteredGroups.forEach { group ->
+                        if (showGroupHeaders) {
+                            item(key = "assist-model-group-${group.launcher}") {
+                                Text(
+                                    text = group.title,
+                                    style = type.micro.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.ink3,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .padding(
+                                            start = Tokens.Space.s,
+                                            end = Tokens.Space.s,
+                                            top = Tokens.Space.xs,
+                                            bottom = Tokens.Space.xxs,
+                                        )
+                                        .testTag("assist-model-group-${group.launcher}"),
+                                )
+                            }
                         }
                         items(
-                            items = group.options,
-                            key = { "assist-model-opt-${it.pick.launcher}-${it.pick.model.orEmpty()}" },
-                        ) { option ->
+                            items = group.items,
+                            key = { "assist-model-opt-${it.key}" },
+                        ) { item ->
+                            val isSelected = item.matchesChoice(choice)
+                            val rowEffortTag = if (isSelected && item.supportsThinkingEffort) {
+                                activeEffort?.let { assistEffortLabel(resources, it) }
+                            } else {
+                                null
+                            }
                             AssistModelPickerRow(
-                                title = option.modelLabel.ifBlank { group.title },
-                                subtitle = option.description,
-                                selected = choice.pick == option.pick,
+                                title = item.displayName,
+                                subtitle = null,
+                                tag = item.providerTag,
+                                secondaryTag = rowEffortTag,
+                                tonalFill = tonalFill,
+                                selected = isSelected,
                                 selectedDescription = selectedDescription,
-                                onClick = { onSelectModel(option.toChoice()) },
+                                onClick = { handleModelRowClick(item, item.toDefaultChoice()) },
                                 modifier = Modifier.testTag(
-                                    "assist-model-option-${option.pick.launcher}-${option.pick.model.orEmpty()}",
+                                    "assist-model-option-${item.launcher}-${item.rawModelId}",
                                 ),
                             )
                         }
@@ -2162,29 +2353,323 @@ private fun AssistModelPickerIsland(
                 }
             }
         }
+
+        if (showEffortBar) {
+            val effortItem = requireNotNull(selectedItem)
+            JDivider()
+            AssistThinkingEffortBar(
+                item = effortItem,
+                activeEffort = activeEffort,
+                tonalFill = tonalFill,
+                onSelectEffort = { level ->
+                    effortItem.choiceForEffort(level)?.let(onSelectModelEffort)
+                },
+            )
+        }
     }
 }
 
 @Composable
-private fun AssistConversationChip(
+private fun AssistConversationStrip(
+    targetConversation: AssistTargetConversation,
+    conversations: List<AssistConversationOption>,
+    untitledChatLabel: String,
+    tonalFill: Color,
+    onSelectMainConversation: () -> Unit,
+    onSelectExistingConversation: (AssistConversationOption) -> Unit,
+    onSelectNewConversation: () -> Unit,
+) {
+    val palette = PersonaTheme.palette
+    val type = PersonaTheme.type
+    val isMainTarget = targetConversation is AssistTargetConversation.Main
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .testTag("assist-conversation-strip"),
+        verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs),
+    ) {
+        Text(
+            text = stringResource(R.string.app_assist_conversation_section_title),
+            style = type.micro.copy(fontWeight = FontWeight.SemiBold),
+            color = palette.ink3,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = Tokens.Space.m),
+        )
+        LazyRow(
+            Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = Tokens.Space.m),
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+        ) {
+            item(key = "assist-conv-main") {
+                AssistPickerChip(
+                    label = stringResource(R.string.app_assist_conversation_main),
+                    icon = PersonaIcons.home,
+                    isSelected = isMainTarget,
+                    working = false,
+                    compact = false,
+                    tonalFill = tonalFill,
+                    onClick = onSelectMainConversation,
+                    modifier = Modifier.testTag("assist-conversation-option-main"),
+                )
+            }
+            item(key = "assist-conv-new") {
+                AssistPickerChip(
+                    label = stringResource(R.string.app_assist_conversation_new),
+                    icon = PersonaIcons.newConversation,
+                    isSelected = targetConversation is AssistTargetConversation.NewChat,
+                    working = false,
+                    compact = false,
+                    tonalFill = tonalFill,
+                    onClick = onSelectNewConversation,
+                    modifier = Modifier.testTag("assist-conversation-option-new"),
+                )
+            }
+            items(
+                items = conversations,
+                key = { "assist-conv-${it.key.path}" },
+            ) { option ->
+                val optionSelected = (targetConversation as? AssistTargetConversation.Existing)?.key == option.key
+                AssistPickerChip(
+                    label = option.title.ifBlank { untitledChatLabel },
+                    icon = PersonaIcons.conversation,
+                    isSelected = optionSelected,
+                    working = option.working,
+                    compact = false,
+                    tonalFill = tonalFill,
+                    onClick = { onSelectExistingConversation(option) },
+                    modifier = Modifier.testTag("assist-conversation-option-${option.key.sessionId}"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistLauncherFilterStrip(
+    groups: List<AssistPickerLauncherGroup>,
+    selectedLauncher: String?,
+    tonalFill: Color,
+    onSelectLauncher: (String?) -> Unit,
+) {
+    val allLabel = stringResource(R.string.app_assist_model_filter_all)
+    LazyRow(
+        Modifier
+            .fillMaxWidth()
+            .testTag("assist-model-launcher-strip"),
+        contentPadding = PaddingValues(horizontal = Tokens.Space.m),
+        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+    ) {
+        item(key = "assist-launcher-all") {
+            AssistPickerChip(
+                label = allLabel,
+                icon = null,
+                isSelected = selectedLauncher == null,
+                working = false,
+                compact = true,
+                tonalFill = tonalFill,
+                onClick = { onSelectLauncher(null) },
+                modifier = Modifier.testTag("assist-model-launcher-all"),
+            )
+        }
+        items(
+            items = groups,
+            key = { "assist-launcher-${it.launcher}" },
+        ) { group ->
+            AssistPickerChip(
+                label = group.title,
+                icon = null,
+                isSelected = selectedLauncher == group.launcher,
+                working = false,
+                compact = true,
+                tonalFill = tonalFill,
+                onClick = { onSelectLauncher(group.launcher) },
+                modifier = Modifier.testTag("assist-model-launcher-${group.launcher}"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AssistModelSearchBar(
+    query: String,
+    focused: Boolean,
+    tonalFill: Color,
+    onQueryChange: (String) -> Unit,
+    onFocusChange: (Boolean) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val palette = PersonaTheme.palette
+    val type = PersonaTheme.type
+    val controlShape = PersonaTheme.shapes.controlShape
+    val focusManager = LocalFocusManager.current
+    val placeholder = stringResource(R.string.app_assist_model_search_placeholder)
+    val clearLabel = stringResource(R.string.app_assist_model_search_clear)
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Tokens.Space.m)
+            .heightIn(min = Tokens.Size.wellXS + Tokens.Space.s)
+            .clip(controlShape)
+            .background(tonalFill)
+            .then(
+                if (focused) {
+                    Modifier.border(Tokens.Size.hairline, palette.accent.copy(alpha = 0.55f), controlShape)
+                } else {
+                    Modifier
+                },
+            )
+            .testTag("assist-model-search")
+            .padding(horizontal = Tokens.Space.s, vertical = Tokens.Space.xxs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+    ) {
+        JIcon(
+            icon = PersonaIcons.search,
+            contentDescription = null,
+            size = Tokens.Size.markS,
+            tint = if (focused) palette.accent else palette.ink3,
+        )
+        Box(
+            Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (query.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    style = type.caption,
+                    color = palette.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = type.caption.copy(color = palette.ink),
+                cursorBrush = SolidColor(palette.accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { onFocusChange(it.isFocused) }
+                    .testTag("assist-model-search-input"),
+            )
+        }
+        if (query.isNotEmpty()) {
+            Box(
+                Modifier
+                    .size(Tokens.Size.wellXS)
+                    .clip(PersonaTheme.shapes.chipShape)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = clearLabel,
+                        onClick = onCancel,
+                    )
+                    .semantics { contentDescription = clearLabel }
+                    .testTag("assist-model-search-clear"),
+                contentAlignment = Alignment.Center,
+            ) {
+                JIcon(
+                    icon = PersonaIcons.clear,
+                    contentDescription = null,
+                    size = Tokens.Size.markS,
+                    tint = palette.ink3,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistThinkingEffortBar(
+    item: AssistPickerModelItem,
+    activeEffort: String?,
+    tonalFill: Color,
+    onSelectEffort: (String?) -> Unit,
+) {
+    val palette = PersonaTheme.palette
+    val type = PersonaTheme.type
+    val resources = LocalResources.current
+    val defaultLabel = stringResource(R.string.app_assist_effort_default)
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.xxs)
+            .testTag("assist-model-effort-strip"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+    ) {
+        Text(
+            text = stringResource(R.string.app_assist_effort_section_title),
+            style = type.micro.copy(fontWeight = FontWeight.SemiBold),
+            color = palette.ink3,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        LazyRow(
+            Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+        ) {
+            if (!item.foldedVariants) {
+                item(key = "assist-effort-default") {
+                    AssistPickerChip(
+                        label = defaultLabel,
+                        icon = null,
+                        isSelected = activeEffort == null,
+                        working = false,
+                        compact = true,
+                        tonalFill = tonalFill,
+                        onClick = { onSelectEffort(null) },
+                        modifier = Modifier.testTag("assist-effort-option-default"),
+                    )
+                }
+            }
+            items(
+                items = item.efforts,
+                key = { "assist-effort-$it" },
+            ) { level ->
+                AssistPickerChip(
+                    label = assistEffortLabel(resources, level),
+                    icon = null,
+                    isSelected = activeEffort == level,
+                    working = false,
+                    compact = true,
+                    tonalFill = tonalFill,
+                    onClick = { onSelectEffort(level) },
+                    modifier = Modifier.testTag("assist-effort-option-$level"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistPickerChip(
     label: String,
-    icon: PhIcon,
+    icon: PhIcon?,
     isSelected: Boolean,
     working: Boolean,
-    style: AppStyle,
+    compact: Boolean,
+    tonalFill: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
     val chipShape = PersonaTheme.shapes.chipShape
-    val fill = if (isSelected) palette.accentSoft else assistTonalFill(style)
+    val fill = if (isSelected) palette.accentSoft else tonalFill
     val contentTint = if (isSelected) palette.accent else palette.ink2
+    val minHeight = if (compact) Tokens.Size.wellXS + Tokens.Space.xs else Tokens.MinTouch.ios
 
     Row(
         modifier
-            .heightIn(min = Tokens.MinTouch.ios)
-            .widthIn(max = Tokens.Size.box150)
+            .heightIn(min = minHeight)
+            .then(if (compact) Modifier else Modifier.widthIn(max = Tokens.Size.box150))
             .clip(chipShape)
             .background(fill)
             .then(
@@ -2206,7 +2691,7 @@ private fun AssistConversationChip(
     ) {
         if (working) {
             JSpinner(Modifier.size(Tokens.Size.markS), color = contentTint)
-        } else {
+        } else if (icon != null) {
             JIcon(
                 icon = icon,
                 contentDescription = null,
@@ -2216,10 +2701,14 @@ private fun AssistConversationChip(
         }
         Text(
             text = label,
-            style = type.labelSmall.copy(
+            style = (if (compact) type.caption else type.labelSmall).copy(
                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
             ),
-            color = if (isSelected) palette.accent else palette.ink,
+            color = when {
+                isSelected -> palette.accent
+                compact -> palette.ink2
+                else -> palette.ink
+            },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -2230,6 +2719,9 @@ private fun AssistConversationChip(
 private fun AssistModelPickerRow(
     title: String,
     subtitle: String?,
+    tag: String?,
+    secondaryTag: String?,
+    tonalFill: Color,
     selected: Boolean,
     selectedDescription: String,
     onClick: () -> Unit,
@@ -2241,31 +2733,53 @@ private fun AssistModelPickerRow(
     Row(
         modifier
             .fillMaxWidth()
-            .heightIn(min = Tokens.MinTouch.ios)
+            .heightIn(min = Tokens.Size.wellXS + Tokens.Space.s)
             .clip(shapes.controlShape)
             .background(if (selected) palette.accentSoft else palette.surface.copy(alpha = 0f))
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.s),
+            .semantics { this.selected = selected }
+            .padding(horizontal = Tokens.Space.s, vertical = Tokens.Space.xxs),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
     ) {
         Column(
             Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.flush),
         ) {
-            Text(
-                text = title,
-                style = type.labelSmall.copy(
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                ),
-                color = if (selected) palette.accent else palette.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+            ) {
+                Text(
+                    text = title,
+                    style = type.labelSmall.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = if (selected) palette.accent else palette.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (!tag.isNullOrBlank()) {
+                    AssistInlineMetaTag(
+                        text = tag,
+                        background = tonalFill,
+                        contentColor = palette.ink3,
+                    )
+                }
+                if (!secondaryTag.isNullOrBlank()) {
+                    AssistInlineMetaTag(
+                        text = secondaryTag,
+                        background = if (selected) palette.accent.copy(alpha = 0.16f) else tonalFill,
+                        contentColor = if (selected) palette.accent else palette.ink2,
+                    )
+                }
+            }
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
-                    style = type.caption,
+                    style = type.micro,
                     color = palette.ink3,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -2280,6 +2794,30 @@ private fun AssistModelPickerRow(
                 tint = palette.accent,
             )
         }
+    }
+}
+
+@Composable
+private fun AssistInlineMetaTag(
+    text: String,
+    background: Color,
+    contentColor: Color,
+) {
+    Box(
+        Modifier
+            .widthIn(max = Tokens.Size.box120)
+            .clip(PersonaTheme.shapes.chipShape)
+            .background(background)
+            .padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.xxs),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = PersonaTheme.type.micro,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -2341,25 +2879,55 @@ private fun AssistStreamingTranscript(
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
     val listState = rememberLazyListState()
+    // Follows the transcript's end (the bottom edge of its last row, not the row's top: a long reply or a tall card
+    // stays readable to its end) until the user scrolls away; scrolling back to the end follows again.
     var followBottom by remember { mutableStateOf(true) }
+    // The user's own scroll: from a drag's start until the fling after it settles. Only it changes [followBottom]; the
+    // transcript's own scrolling and its growth while streaming never do.
+    var dragging by remember { mutableStateOf(false) }
+    var userScroll by remember { mutableStateOf(false) }
+    val tolerancePx = with(LocalDensity.current) { OverlayTranscriptBottomTolerance.roundToPx() }
 
     LaunchedEffect(listState) {
-        snapshotFlow {
-            val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            val total = info.totalItemsCount
-            total == 0 || lastVisible >= total - 2
-        }.collect { nearBottom ->
-            followBottom = nearBottom
+        listState.interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is DragInteraction.Start -> {
+                    dragging = true
+                    userScroll = true
+                }
+                is DragInteraction.Stop, is DragInteraction.Cancel -> dragging = false
+            }
         }
     }
-
-    val lastTurnTextLen = turns.lastOrNull()?.text?.length ?: 0
-    LaunchedEffect(turns.size, lastTurnTextLen, awaitingReply) {
-        if (followBottom && (turns.isNotEmpty() || awaitingReply)) {
-            val target = (turns.size + if (awaitingReply) 1 else 0) - 1
-            if (target >= 0) {
-                listState.scrollToItem(target)
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            Triple(userScroll, dragging || listState.isScrollInProgress, overlayTranscriptBottomOverflow(listState.layoutInfo))
+        }.collect { (user, scrolling, overflow) ->
+            if (!user) return@collect
+            followBottom = overflow != null && overflow <= tolerancePx
+            if (!scrolling) userScroll = false
+        }
+    }
+    // A message the user sends from here brings the transcript back to its end, as the chat does.
+    val lastUserTurnId = turns.lastOrNull { it.fromUser }?.id
+    LaunchedEffect(lastUserTurnId) {
+        if (lastUserTurnId != null) followBottom = true
+    }
+    // Pinned to the end while following: every layout that leaves the last row's bottom below the viewport (a new row,
+    // a streamed line, a card or Markdown that finished drawing) scrolls by exactly what is hidden, in the same frame,
+    // so nothing jumps and nothing stays cut off.
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            if (followBottom && !userScroll) overlayTranscriptBottomOverflow(listState.layoutInfo) else 0
+        }.collect { overflow ->
+            try {
+                when {
+                    overflow == null -> listState.scrollToItem(listState.layoutInfo.totalItemsCount - 1)
+                    overflow > 0 -> { val _ = listState.scrollBy(overflow.toFloat()) }
+                }
+            } catch (preempted: CancellationException) {
+                // The user's drag took the scroll over; keep following once they let go at the end.
+                currentCoroutineContext().ensureActive()
             }
         }
     }
@@ -2371,7 +2939,18 @@ private fun AssistStreamingTranscript(
         verticalArrangement = Arrangement.spacedBy(Tokens.Space.m),
     ) {
         items(turns, key = { it.id }) { turn ->
-            if (turn.isEventStrip) {
+            val liveCard = turn.viewRef
+            if (liveCard != null) {
+                // A live card the assistant showed (view_show / view_update): the hub's latest version, answering in place.
+                val blocks = LocalViewBlocks.current
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .testTag("assist-live-card-$liveCard"),
+                ) {
+                    blocks?.live?.invoke(liveCard)
+                }
+            } else if (turn.isEventStrip) {
                 AssistOverlayEventStrip(turn)
             } else if (turn.fromUser) {
                 Column(
@@ -2415,7 +2994,9 @@ private fun AssistStreamingTranscript(
                         }
                     }
                     val deliveryLabel = when (turn.delivery) {
-                        AssistTurnDelivery.Sending -> stringResource(R.string.app_assist_delivery_sending)
+                        // In flight: the "replying" row below already says so. A line that vanishes on the hub's
+                        // confirmation would shrink the card and jump that row.
+                        AssistTurnDelivery.Sending -> null
                         AssistTurnDelivery.Queued -> stringResource(R.string.app_assist_delivery_queued)
                         AssistTurnDelivery.Failed -> stringResource(R.string.app_assist_delivery_failed)
                         AssistTurnDelivery.Sent -> null
@@ -2436,6 +3017,9 @@ private fun AssistStreamingTranscript(
                         .padding(vertical = Tokens.Space.xxs),
                     verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
                 ) {
+                    // A reply's ```persona-view blocks under the hub's keys (`<item id>/<n>`), so registered cards answer.
+                    val canonicalId = turn.canonicalId
+                    val viewKeys = remember(canonicalId) { { n: Int -> AssistantFences.key(canonicalId, n) } }
                     StreamingReplyMarkdown(
                         text = turn.text,
                         id = turn.id,
@@ -2443,6 +3027,7 @@ private fun AssistStreamingTranscript(
                         bodyStyle = type.body,
                         color = palette.ink,
                         selectable = false,
+                        viewKeys = viewKeys,
                     )
                 }
             }
@@ -2468,6 +3053,38 @@ private fun AssistStreamingTranscript(
             }
         }
     }
+}
+
+/** How close to its end the user may leave the transcript and still have it follow new output. */
+internal val OverlayTranscriptBottomTolerance: Dp get() = Tokens.Space.xl
+
+/**
+ * How far the transcript's last row reaches below the visible end of its viewport, in pixels: 0 when it ends inside
+ * (or the list is empty), null when the last row is not laid out at all (scrolled away, or just added).
+ */
+internal fun overlayTranscriptBottomOverflow(info: LazyListLayoutInfo): Int? {
+    val last = info.visibleItemsInfo.lastOrNull() ?: return if (info.totalItemsCount == 0) 0 else null
+    return overlayTranscriptBottomOverflow(
+        lastVisibleIndex = last.index,
+        totalItems = info.totalItemsCount,
+        lastOffset = last.offset,
+        lastSize = last.size,
+        viewportEndOffset = info.viewportEndOffset,
+        afterContentPadding = info.afterContentPadding,
+    )
+}
+
+internal fun overlayTranscriptBottomOverflow(
+    lastVisibleIndex: Int,
+    totalItems: Int,
+    lastOffset: Int,
+    lastSize: Int,
+    viewportEndOffset: Int,
+    afterContentPadding: Int,
+): Int? {
+    if (totalItems == 0) return 0
+    if (lastVisibleIndex < totalItems - 1) return null
+    return (lastOffset + lastSize - (viewportEndOffset - afterContentPadding)).coerceAtLeast(0)
 }
 
 internal const val OVERLAY_DICTATION_FINISH_TIMEOUT_MS = 2_500L

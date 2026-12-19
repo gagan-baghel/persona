@@ -30,6 +30,15 @@ type MessagingMessagesRequest struct {
 	Topic          bool
 }
 
+// MessagingMembersRequest holds the path and query parameters for GET /api/v1/messaging/{source}/conversations/{id}/members.
+// Query is the optional mention search text ("q"); an empty Query asks for the whole member list.
+type MessagingMembersRequest struct {
+	Account        string
+	ConversationID string
+	Query          string
+	Limit          int
+}
+
 // MessagingError reports a structured messaging protocol error (docs/extensions/extension-messaging.md "4. Endpoints").
 // Code should be one of the protocol's documented error codes (not_signed_in, account_changed, input_required,
 // result_unknown, unsupported, rate_limited) or empty for a generic error.
@@ -98,6 +107,24 @@ type MessagingMediaProvider interface {
 	ServeMedia(w http.ResponseWriter, r *http.Request, account, key string)
 }
 
+// MessagingMembersProvider optionally lists a conversation's members for the mention picker (capability "mentions",
+// GET /conversations/{id}/members).
+type MessagingMembersProvider interface {
+	Members(ctx context.Context, req MessagingMembersRequest) (wire.MessagingMembers, error)
+}
+
+// MessagingProfileProvider optionally answers one person's profile (capability "profiles", GET /users/{id}).
+// conversation is the optional "conversation" query: the chat the profile was opened from, empty when there is none.
+type MessagingProfileProvider interface {
+	Profile(ctx context.Context, account, userID, conversation string) (wire.MessagingProfile, error)
+}
+
+// MessagingChatOpener optionally opens or creates the one-to-one conversation with a person (capability "profiles",
+// POST /users/{id}/chat).
+type MessagingChatOpener interface {
+	OpenChat(ctx context.Context, account, userID string) (wire.MessagingChatOpened, error)
+}
+
 // MessagingCapabilities derives the manifest capabilities advertised by provider based on the optional
 // interfaces it implements. A provider that does not implement MessagingSender advertises "read_only".
 func MessagingCapabilities(provider MessagingProvider) []string {
@@ -115,6 +142,14 @@ func MessagingCapabilities(provider MessagingProvider) []string {
 	}
 	if _, ok := provider.(MessagingPinnedProvider); ok {
 		caps = append(caps, wire.MessagingCapabilityPinned)
+	}
+	if _, ok := provider.(MessagingMembersProvider); ok {
+		caps = append(caps, wire.MessagingCapabilityMentions)
+	}
+	if _, ok := provider.(MessagingProfileProvider); ok {
+		caps = append(caps, wire.MessagingCapabilityProfiles)
+	} else if _, ok := provider.(MessagingChatOpener); ok {
+		caps = append(caps, wire.MessagingCapabilityProfiles)
 	}
 	return caps
 }
@@ -266,6 +301,56 @@ func MessagingHandler(sourceID string, provider MessagingProvider) http.Handler 
 				}
 				writeMessagingJSON(w, http.StatusOK, struct{}{})
 				return
+
+			case r.Method == http.MethodGet && action == "members":
+				mp, ok := provider.(MessagingMembersProvider)
+				if !ok {
+					writeMessagingError(w, http.StatusNotImplemented, "unsupported", "source does not support member lookup", nil)
+					return
+				}
+				q := r.URL.Query()
+				members, err := mp.Members(r.Context(), MessagingMembersRequest{
+					Account:        account,
+					ConversationID: convID,
+					Query:          q.Get("q"),
+					Limit:          parseMessagingLimit(q.Get("limit"), 30, 200),
+				})
+				if err == nil && members.Members == nil {
+					members.Members = []wire.MessagingPerson{}
+				}
+				writeMessagingResult(w, members, err)
+				return
+			}
+		}
+
+		// Person-scoped routes: users/{id} and users/{id}/chat.
+		if userID, action, ok := splitUserRoute(rest); ok {
+			switch {
+			case r.Method == http.MethodGet && action == "":
+				pp, ok := provider.(MessagingProfileProvider)
+				if !ok {
+					writeMessagingError(w, http.StatusNotImplemented, "unsupported", "source does not support user profiles", nil)
+					return
+				}
+				profile, err := pp.Profile(r.Context(), account, userID, r.URL.Query().Get("conversation"))
+				writeMessagingResult(w, profile, err)
+				return
+
+			case r.Method == http.MethodPost && action == "chat":
+				opener, ok := provider.(MessagingChatOpener)
+				if !ok {
+					writeMessagingError(w, http.StatusNotImplemented, "unsupported", "source does not support opening chats", nil)
+					return
+				}
+				// The protocol request body is an empty object; anything that does not decode as one is a bad request.
+				var body struct{}
+				if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+					writeMessagingError(w, http.StatusBadRequest, "", "invalid chat open body", nil)
+					return
+				}
+				opened, err := opener.OpenChat(r.Context(), account, userID)
+				writeMessagingResult(w, opened, err)
+				return
 			}
 		}
 
@@ -283,6 +368,31 @@ func splitConversationRoute(rest string) (id, action string, ok bool) {
 		return "", "", false
 	}
 	return unescaped, parts[2], true
+}
+
+// splitUserRoute splits "users/{id}" (action "") or "users/{id}/{action}" such as "users/{id}/chat" (action "chat"),
+// matching the hub protocol routes "users/*" and "users/*/chat". Like splitConversationRoute, the id stays one
+// escaped segment until it is unescaped here.
+func splitUserRoute(rest string) (id, action string, ok bool) {
+	parts := strings.Split(rest, "/")
+	if len(parts) < 2 || len(parts) > 3 || parts[0] != "users" || parts[1] == "" {
+		return "", "", false
+	}
+	unescaped, err := url.PathUnescape(parts[1])
+	if err != nil || unescaped == "" {
+		return "", "", false
+	}
+	switch len(parts) {
+	case 2:
+		return unescaped, "", true
+	case 3:
+		if parts[2] == "" {
+			return "", "", false
+		}
+		return unescaped, parts[2], true
+	default:
+		return "", "", false
+	}
 }
 
 func parseMessagingLimit(raw string, fallback, max int) int {

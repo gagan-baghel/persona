@@ -9,6 +9,14 @@ nonisolated struct PersonaActivityAttributes: ActivityAttributes {
     var kind = "fleet"
 }
 
+nonisolated extension FleetState {
+    /// Push-started and restored activities can arrive without local tailoring. A request ID alone
+    /// must not put buttons on an anonymous lock screen. The unlocked island has its own presentation.
+    func lockScreenAction(stale: Bool) -> Item? {
+        details && !stale ? firstActionable : nil
+    }
+}
+
 /// Deep links the activity opens: `persona://open?machine=<id>&session=<id>`.
 nonisolated enum FleetLink {
     static func url(_ item: FleetState.Item?) -> URL? {
@@ -31,7 +39,7 @@ nonisolated enum FleetLink {
     /// the one nameless line when names are hidden) opens its agent, as its View button does; rows or only counts, `whole`.
     /// Before #4318 the lock screen tapped as `whole`, which with several agents only opened the app.
     static func lockScreen(_ state: FleetState, stale: Bool) -> URL? {
-        if !stale, let act = state.firstActionable { return url(act) }
+        if let act = state.lockScreenAction(stale: stale) { return url(act) }
         if !state.details, let first = state.items.first, first.needsYou { return url(first) }
         return whole(state)
     }

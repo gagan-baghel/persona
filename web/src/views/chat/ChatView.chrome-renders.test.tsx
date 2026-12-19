@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Each item pushed to the open conversation renders ChatView again (its transcript changed). The header and the composer
 // around it did not change, so they stay put: counted through a leaf each one draws (the header's "Session info" dialog,
-// the composer's context chips, the composer's permission picker).
+// the composer's input field, the composer's permission picker).
 import { openAgentMore } from "../../test/agent-menu";
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -12,8 +12,10 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 
-const renders = vi.hoisted(() => ({ info: 0, chips: 0, modes: 0 }));
-const live = vi.hoisted(() => ({ listeners: new Set<{ items?: (e: ItemsEvent) => void }>() }));
+type SessionListener = Parameters<typeof import("../../lib/store").listenSession>[2];
+
+const renders = vi.hoisted(() => ({ info: 0, field: 0, modes: 0 }));
+const live = vi.hoisted(() => ({ listeners: new Set<SessionListener>() }));
 vi.mock("./SessionDialogs", async (load) => {
   const real = await load<typeof import("./SessionDialogs")>();
   const { createElement } = await import("react");
@@ -28,15 +30,17 @@ vi.mock("./PermissionPicker", async (load) => {
   const { createElement } = await import("react");
   return { ...real, PermissionPicker: (p: Parameters<typeof real.PermissionPicker>[0]) => (renders.modes++, createElement(real.PermissionPicker, p)) };
 });
-vi.mock("../link/ContextChips", async (load) => {
-  const real = await load<typeof import("../link/ContextChips")>();
+// The field is drawn on each of the composer's renders; the context chips counted here before are drawn only while
+// something is staged above the input (#29870).
+vi.mock("./ComposerField", async (load) => {
+  const real = await load<typeof import("./ComposerField")>();
   const { createElement } = await import("react");
-  return { ...real, ContextChips: (p: Parameters<typeof real.ContextChips>[0]) => (renders.chips++, createElement(real.ContextChips, p)) };
+  return { ...real, ComposerField: (p: Parameters<typeof real.ComposerField>[0]) => (renders.field++, createElement(real.ComposerField, p)) };
 });
 vi.mock("../../lib/store", async (load) => ({
   ...(await load<typeof import("../../lib/store")>()),
   // the socket is not there: the test pushes to the chat's listeners itself
-  listenSession: (_mid: string, _sid: string, l: { items?: (e: ItemsEvent) => void }) => {
+  listenSession: (_mid: string, _sid: string, l: SessionListener) => {
     live.listeners.add(l);
     return () => live.listeners.delete(l);
   },
@@ -57,7 +61,7 @@ vi.mock("./chat-actions", async (load) => {
 vi.mock("../../lib/panel", async (load) => ({ ...(await load<typeof import("../../lib/panel")>()), usePanel: () => null }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
 
-import { applyCompleteSessions, applyMachine, getSession, getState, refreshTodos, reset, type ItemsEvent } from "../../lib/store";
+import { applyCompleteSessions, applyMachine, getSession, getState, refreshTodos, reset } from "../../lib/store";
 import { runtimeAgents, SESSIONS_LOOKUP_FEATURE } from "../../lib/runtime-list";
 import { whenComposer } from "../../lib/links";
 import { closePanel, getPanel, openPanel } from "../../lib/panel";
@@ -67,12 +71,13 @@ import { ITEM_COALESCE_MS } from "../../lib/item-coalescer";
 import { withContexts } from "../../lib/context-xml";
 import { inlineBody } from "../../lib/inline-message";
 import { skillContext } from "../../lib/skill-mentions";
+import { openFirstScreenGateForRoute } from "../../lib/first-screen-gate";
 import { currentRoster, resetRoster, setRoster } from "../../lib/managers";
 import { resetManagerChoice } from "../../lib/manager-choice";
-import type { Item, Machine, Session } from "../../lib/types";
+import type { Interaction, Item, Machine, Session } from "../../lib/types";
 import type { Todo } from "../../lib/todos";
 import { t } from "../../i18n";
-import { ChatView } from "./ChatView";
+import { ChatView } from "../shell/chat/ChatView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -84,7 +89,7 @@ const push = (seq: number, x: Partial<Item> = {}) => act(async () => {
   // Measure the render after the normal transcript burst window has committed.
   await new Promise((resolve) => setTimeout(resolve, ITEM_COALESCE_MS));
 });
-const zero = () => Object.assign(renders, { info: 0, chips: 0, modes: 0 });
+const zero = () => Object.assign(renders, { info: 0, field: 0, modes: 0 });
 const updateNotice = () => host.querySelector<HTMLElement>("[data-assistant-update]");
 const waitForUpdateNotice = (label: string) => vi.waitFor(async () => {
   await act(async () => { await vi.dynamicImportSettled(); });
@@ -96,11 +101,11 @@ let root: Root;
 let opened = "";
 let fetcher: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
 // An agent's header loads its compare menu lazily (ChatView: import("../../lib/compare-runs")) and finished replies
-// load their bar lazily (MessageActions: import("./ReplyBar")), each drawing again when it arrives. Loaded here first,
+// load their bar lazily (MessageActions: import("../shell/chat/ReplyBar")), each drawing again when it arrives. Loaded here first,
 // neither arrives mid-test under a full parallel run and counts as a render caused by pushes or turn transitions.
 beforeAll(async () => {
   await import("../../lib/compare-runs");
-  await import("./ReplyBar");
+  await import("../shell/chat/ReplyBar");
 });
 
 beforeEach(() => {
@@ -141,7 +146,7 @@ async function open(view: React.ReactElement<{ assistant?: boolean }>, session =
   await act(async () => { await vi.dynamicImportSettled(); });
   expect(live.listeners.size).toBeGreaterThan(0);
   expect(renders.info).toBeGreaterThan(0);
-  expect(renders.chips).toBeGreaterThan(0);
+  expect(renders.field).toBeGreaterThan(0);
   expect(renders.modes).toBeGreaterThan(0);
   zero();
 }
@@ -159,7 +164,7 @@ it("shows and answers the linked task's current decision above the Agent compose
   const fallback = fetcher.getMockImplementation() as typeof fetch;
   fetcher.mockImplementation(async (url: string, init?: RequestInit) => {
     const path = new URL(String(url), location.origin).pathname; // the list read carries closed_limit (#16680)
-    if (path.endsWith("/todos/task1/accept") && init?.method === "POST") {
+    if ((path.endsWith("/tasks/task1/accept") || path.endsWith("/todos/task1/accept")) && init?.method === "POST") {
       todos = [{ ...task, ask: undefined }];
       return Response.json({});
     }
@@ -184,10 +189,140 @@ it("shows and answers the linked task's current decision above the Agent compose
   const alternate = [...card()!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Wait for verification");
   expect(alternate).toBeDefined();
   await act(async () => { alternate!.click(); });
-  const sends = posted("/todos/task1/accept");
+  const sends = posted("/tasks/task1/accept");
   expect(sends).toHaveLength(1);
   expect(JSON.parse((sends[0][1] as RequestInit).body as string)).toEqual({ asked_at: round, option: "Wait for verification" });
   await vi.waitFor(() => expect(card()).toBeNull());
+});
+
+it("offers no suggested reply while the linked task's decision waits above the composer (#23226)", async () => {
+  const round = "2026-11-24T09:00:00Z";
+  const task: Todo = {
+    id: "task1", title: "Release checks", created_at: round, updated_at: round,
+    agents: [{ machine_id: "mac", session_id: "s1", linked_at: round }],
+    ask: { outcome: "decide", asked_at: round, verdict: "Needs your decision", question: "How should the release proceed?",
+      recommend: "Try a staged rollout", options: [{ label: "Try a staged rollout", leads_to: "" }, { label: "Wait for verification", leads_to: "" }] },
+  };
+  let todos: Todo[] = [];
+  const fallback = fetcher.getMockImplementation() as typeof fetch;
+  fetcher.mockImplementation(async (url: string, init?: RequestInit) => {
+    const path = new URL(String(url), location.origin).pathname;
+    if ((path.endsWith("/tasks/task1/accept") || path.endsWith("/todos/task1/accept")) && init?.method === "POST") {
+      todos = [{ ...task, ask: undefined }];
+      return Response.json({});
+    }
+    return path.endsWith("/todos") ? Response.json({ todos }) : fallback(url, init);
+  });
+  const pill = () => host.querySelector('[data-testid="composer-suggestion"]');
+  const card = () => host.querySelector("[data-chat-dock-above] [data-decision-row]");
+  const reload = () => act(async () => { await refreshTodos(); });
+
+  await open(<ChatView mid="mac" sid="s1" inPage />, row({ todo: { id: task.id, title: task.title }, status: "idle", state: "idle", suggestion: "Try a staged rollout" }));
+  await reload();
+  await vi.waitFor(() => expect(pill()).not.toBeNull()); // no card: the suggestion is offered as before
+
+  todos = [task];
+  await reload();
+  await act(async () => { await import("../assistant/TaskDecision"); });
+  await vi.waitFor(() => expect(card()).not.toBeNull());
+  expect(pill()).toBeNull(); // the card is the one place to answer it
+  // over the composer it is a raised card, as the pending cards there, and the box says what to do (#23243)
+  expect(card()!.className).toContain("bg-surface");
+  expect(card()!.className).toContain("shadow-card");
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")!.placeholder).toBe(t("chat-chatview.card_waits_placeholder"));
+
+  const choice = [...card()!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Wait for verification");
+  await act(async () => { choice!.click(); });
+  await vi.waitFor(() => expect(card()).toBeNull());
+  await vi.waitFor(() => expect(pill()).not.toBeNull());
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")!.placeholder).not.toBe(t("chat-chatview.card_waits_placeholder"));
+});
+
+it("the composer says to answer a terminal question card, not that a message will be queued (#23314)", async () => {
+  const screenCard: Interaction = {
+    id: "scr_mac_s1_0001", machine_id: "mac", session_id: "s1", kind: "screen",
+    screen: " Bash command\n Do you want to proceed?\n ❯ 1. Yes\n   2. No",
+    dialog: {
+      question: "Do you want to proceed?", rev: "0001", command: "rm -rf ./dist",
+      options: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }],
+    },
+  } as Interaction;
+  // the Agent waits on its own terminal dialog, so its state is needs_you as well
+  Object.assign(getState(), { interactions: [screenCard] });
+  await open(<ChatView mid="mac" sid="s1" inPage />, row({ status: "needs_you", state: "needs_you" }));
+  await vi.waitFor(() => expect(host.querySelector("[data-pending-card]")).not.toBeNull());
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")!.placeholder).toBe(t("chat-chatview.card_waits_placeholder"));
+  // the queue line is what it said before (#23314): it stays for a busy Agent with no card waiting
+  expect(t("chat-chatview.queue_placeholder")).not.toBe(t("chat-chatview.card_waits_placeholder"));
+});
+
+it("keeps one card slot: the Agent's own card leads and a row opens the task's decision (#23417)", async () => {
+  const round = "2026-11-24T09:00:00Z";
+  const task: Todo = {
+    id: "task1", title: "Release checks", created_at: round, updated_at: round,
+    agents: [{ machine_id: "mac", session_id: "s1", linked_at: round }],
+    ask: { outcome: "decide", asked_at: round, verdict: "Needs your decision", question: "How should the release proceed?",
+      recommend: "Try a staged rollout", options: [{ label: "Try a staged rollout", leads_to: "" }, { label: "Wait for verification", leads_to: "" }] },
+  };
+  let todos: Todo[] = [task];
+  const fallback = fetcher.getMockImplementation() as typeof fetch;
+  fetcher.mockImplementation(async (url: string, init?: RequestInit) => {
+    const path = new URL(String(url), location.origin).pathname;
+    return path.endsWith("/todos") ? Response.json({ todos }) : fallback(url, init);
+  });
+  const ownCard: Interaction = {
+    id: "scr_mac_s1_own", machine_id: "mac", session_id: "s1", kind: "screen",
+    screen: " Do you want to proceed?\n ❯ 1. Yes\n   2. No",
+    dialog: { question: "Do you want to proceed?", rev: "own", options: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }] },
+  } as Interaction;
+  Object.assign(getState(), { interactions: [ownCard] });
+  const decision = () => host.querySelector("[data-chat-dock-above] [data-decision-row]");
+  const own = () => host.querySelector("[data-chat-dock-above] [data-pending-card]");
+  const swap = () => host.querySelector<HTMLButtonElement>("[data-chat-dock-above] [data-chat-cards-fold]");
+
+  await open(<ChatView mid="mac" sid="s1" inPage />, row({ todo: { id: task.id, title: task.title }, status: "needs_you", state: "needs_you" }));
+  await act(async () => { await refreshTodos(); await import("../assistant/TaskDecision"); });
+  // the Agent's own card leads, and the row says the decision is also waiting
+  await vi.waitFor(() => expect(own()).not.toBeNull());
+  expect(decision()).toBeNull();
+  await vi.waitFor(() => expect(swap()).not.toBeNull());
+  expect(swap()!.textContent).toContain(t("assistant-tasks.review_needs_user"));
+  expect(swap()!.textContent).toContain(task.ask!.question!);
+
+  // the row opens the decision in the same slot, and says what went back behind it
+  await act(async () => { swap()!.click(); });
+  await vi.waitFor(() => expect(decision()).not.toBeNull());
+  expect(own()).toBeNull();
+  expect(swap()!.textContent).toContain("Do you want to proceed?");
+});
+
+it("counts the cards behind the decision on the row that swaps them (#24301)", async () => {
+  const round = "2026-11-24T09:00:00Z";
+  const task: Todo = {
+    id: "task2", title: "Release checks", created_at: round, updated_at: round,
+    agents: [{ machine_id: "mac", session_id: "s1", linked_at: round }],
+    ask: { outcome: "decide", asked_at: round, verdict: "Needs your decision", question: "How should the release proceed?",
+      options: [{ label: "Try a staged rollout", leads_to: "" }, { label: "Wait for verification", leads_to: "" }] },
+  };
+  const fallback = fetcher.getMockImplementation() as typeof fetch;
+  fetcher.mockImplementation(async (url: string, init?: RequestInit) => {
+    const path = new URL(String(url), location.origin).pathname;
+    return path.endsWith("/todos") ? Response.json({ todos: [task] }) : fallback(url, init);
+  });
+  const card = (id: string, question: string) => ({
+    id, machine_id: "mac", session_id: "s1", kind: "screen", screen: ` ${question}\n ❯ 1. Yes\n   2. No`,
+    dialog: { question, rev: id, options: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }] },
+  }) as Interaction;
+  Object.assign(getState(), { interactions: [card("scr_mac_s1_a", "Do you want to proceed?"), card("scr_mac_s1_b", "Overwrite the file?")] });
+  const swap = () => host.querySelector<HTMLButtonElement>("[data-chat-dock-above] [data-chat-cards-fold]");
+  await open(<ChatView mid="mac" sid="s1" inPage />, row({ todo: { id: task.id, title: task.title }, status: "needs_you", state: "needs_you" }));
+  await act(async () => { await refreshTodos(); await import("../assistant/TaskDecision"); });
+  await vi.waitFor(() => expect(swap()).not.toBeNull());
+  expect(swap()!.textContent).toContain(t("chat-interactions.pending", { count: 1 }));
+  await act(async () => { swap()!.click(); });
+  await vi.waitFor(() => expect(swap()!.textContent).toContain("Overwrite the file?"));
+  // both cards went behind the decision, and the row says two, not one
+  expect(swap()!.textContent).toContain(t("chat-interactions.pending", { count: 2 }));
 });
 
 it("a completed task remains a labelled, clickable owner, not a prompt to link it again", async () => {
@@ -259,7 +394,7 @@ it("the ⋯ menu starts the Rename and Delete dialogs' chunk, so Rename… draws
   await settle();
   const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((i) => i.textContent?.includes(t("chat-chatview.rename")))!;
   act(() => item.click());
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(t("chat-sessiondialogs.session_name"));
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(t("chat-sessiondialogs.name"));
 });
 
 it("an agent's page: pushed items leave its header and composer alone, a session change still reaches them", async () => {
@@ -267,7 +402,7 @@ it("an agent's page: pushed items leave its header and composer alone, a session
   for (let seq = 1; seq <= 10; seq++) await push(seq);
   // Non-critical bursts share the transcript's coalescing window; the commits it makes still leave the chrome alone.
   await vi.waitFor(() => expect(host.textContent).toContain("row 10"));
-  expect(renders).toEqual({ info: 0, chips: 0, modes: 0 });
+  expect(renders).toEqual({ info: 0, field: 0, modes: 0 });
 
   act(() => applyCompleteSessions([row({ title: "Renamed" })]));
   await settle();
@@ -294,7 +429,7 @@ it("a pushed inline reference and its disclosure leave the header and composer a
   });
   act(() => token()!.click());
   expect(host.textContent).toContain("Look for edge cases.");
-  expect(renders).toEqual({ info: 0, chips: 0, modes: 0 });
+  expect(renders).toEqual({ info: 0, field: 0, modes: 0 });
 });
 
 // the first page: this many exchanges, a question and its reply each
@@ -376,14 +511,20 @@ it("a turn starting or ending leaves earlier engine stretches untouched while ke
   expect(await measure("s2", switched, earlierItems)).toEqual(baseline);
   const earlierSections = [...host.querySelectorAll<HTMLElement>('[data-engine-stretch="prev"] section[data-segment]')];
   expect(earlierSections).toHaveLength(2);
-  expect(earlierSections.every((s) => s.classList.contains("seg-cv"))).toBe(true);
+  // Earlier stretches ride the same bidirectional virtualizer: their sections are real mounted rows (no
+  // content-visibility fallback), each with a stable segment identity for the height cache and anchors.
+  expect(earlierSections.every((s) => !s.classList.contains("seg-cv"))).toBe(true);
+  expect(earlierSections.every((s) => Boolean(s.dataset.segmentIdentity))).toBe(true);
 });
 
-it("finished exchanges before the last two skip drawing while off screen, from a guessed height", async () => {
-  serve(5);
+it("finished exchanges are mounted as virtual rows with a stable estimate, without content-visibility", async () => {
+  // Past VIRTUAL_TRANSCRIPT_MIN_ROWS exchanges the on-demand virtualizer takes over (short chats draw in flow).
+  serve(30);
   await open(<ChatView mid="mac" sid="s1" inPage />, row({ status: "idle", state: "idle" }));
+  await vi.waitFor(() => expect(host.querySelector("[data-virtual-transcript]")).not.toBeNull());
   const sections = [...host.querySelectorAll<HTMLElement>("section[data-segment]")];
-  expect(sections.map((s) => s.classList.contains("seg-cv"))).toEqual([true, true, true, false, false]);
+  expect(sections.length).toBeGreaterThan(0);
+  expect(sections.every((s) => !s.classList.contains("seg-cv"))).toBe(true);
   expect(sections[0].style.getPropertyValue("--seg-est")).toMatch(/^[1-9]\d*px$/);
 });
 
@@ -392,12 +533,12 @@ it("the assistant: the header draws again only when what its face reads changes"
   for (let seq = 1; seq <= 10; seq++) await push(seq);
   // Non-critical bursts share the transcript's coalescing window; the commits it makes still leave the chrome alone.
   await vi.waitFor(() => expect(host.textContent).toContain("row 10"));
-  expect(renders).toEqual({ info: 0, chips: 0, modes: 0 });
+  expect(renders).toEqual({ info: 0, field: 0, modes: 0 });
 
   // a message of yours last: the face thinks again (lib/persona.ts personaState)
   await push(11, { role: "user" });
   expect(renders.info).toBe(1);
-  expect(renders.chips).toBe(0);
+  expect(renders.field).toBe(0);
 });
 
 it("follows the conversation owner's computer update and pending restart without drawing the chat chrome again", async () => {
@@ -418,7 +559,7 @@ it("follows the conversation owner's computer update and pending restart without
     setRoster(roster(false));
   });
   expect(updateNotice()).toBeNull();
-  expect(renders).toEqual({ info: 0, chips: 0, modes: 0 });
+  expect(renders).toEqual({ info: 0, field: 0, modes: 0 });
 
   for (const phase of ["waiting_idle", "transferring"] as const) {
     await update(phase);
@@ -444,7 +585,7 @@ it("follows the conversation owner's computer update and pending restart without
   expect(updateNotice()?.textContent).toContain(t("chat-assistantupdate.restart_when_idle"));
   act(() => setRoster(roster(false)));
   expect(updateNotice()).toBeNull();
-  expect(renders).toEqual({ info: 0, chips: 0, modes: 0 });
+  expect(renders).toEqual({ info: 0, field: 0, modes: 0 });
 });
 
 it("matches a legacy host by hostname and keeps the notice out of Agent sessions", async () => {
@@ -469,7 +610,7 @@ it("follows a conversation's own computer on a hub that predates the roster and 
   await waitForUpdateNotice(t("chat-assistantupdate.updating"));
   act(() => applyMachine({ ...node, deploying: false }));
   expect(updateNotice()).toBeNull();
-  expect(renders).toEqual({ info: 0, chips: 0, modes: 0 });
+  expect(renders).toEqual({ info: 0, field: 0, modes: 0 });
 });
 
 it("the main conversation's composer has the model pill, without an effort chip (#5032, #5033)", async () => {
@@ -478,6 +619,68 @@ it("the main conversation's composer has the model pill, without an effort chip 
   expect(host.querySelector("button[data-model-pill]")).not.toBeNull();
   expect(host.querySelector(`button[title="${t("chat-sessioninfo.effort")}"]`)).toBeNull(); // no effort chip
 });
+
+it.each(["already in the transcript", "only on the newest page", "pushed during the grace period"])(
+  "settles the main conversation without an empty delta when the saved answer is %s",
+  async (delivery) => {
+    const session = row({ assistant: true, agent: "agy", launcher: "agy" });
+    getState().assistant = { machine_id: "mac", launcher: "agy", main: "s1", conversations: [] };
+    await open(<ChatView mid="mac" sid="s1" assistant />, session);
+    const prompt = item(1, { role: "user", text: "Check the draft and give me a summary." });
+    const tool = item(2, { kind: "tool_use", tool_name: "Read", tool_use_id: "read-draft", text: undefined });
+    const result = item(3, { role: "user", kind: "tool_result", tool_use_id: "read-draft", text: "Draft read." });
+    const reply = item(4, { text: "The draft is ready. The checklist is complete." });
+    const sendItems = (rows: Item[], from: number) => live.listeners.forEach((l) => l.items?.({
+      machine_id: "mac", session_id: "s1", items: rows, from_seq: from, to_seq: rows.at(-1)!.seq,
+    }));
+    const saved = () => host.querySelector(`[data-answer="true"][data-items="${reply.id}"]`);
+    await act(async () => sendItems([prompt, tool, result], 0));
+    if (delivery === "already in the transcript") {
+      // A stale delta can replay after the saved answer, as when a watch is reattached.
+      await act(async () => sendItems([reply], 3));
+      await vi.waitFor(async () => {
+        await act(async () => { await vi.dynamicImportSettled(); });
+        expect(saved()?.textContent).toContain(reply.text);
+      });
+    }
+
+    const fallback = fetcher.getMockImplementation()!;
+    if (delivery === "only on the newest page") {
+      fetcher.mockImplementation((url, init) => String(url).includes("/items?")
+        ? Promise.resolve(Response.json({ items: [prompt, tool, result, reply], to_seq: 4 }))
+        : fallback(url, init));
+    }
+    const preview = () => host.querySelector('[data-answer="streaming"]');
+    const reads = () => fetcher.mock.calls.filter(([url]) => String(url).includes("/items?")).length;
+    const before = reads();
+    const streamed = delivery === "already in the transcript" ? "The draft is ready." : "Let me";
+    await act(async () => {
+      live.listeners.forEach((l) => l.delta?.(streamed));
+      await vi.dynamicImportSettled();
+    });
+    expect(preview()?.textContent).toContain(streamed);
+    expect(saved()).toBeNull();
+
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    await act(async () => applyCompleteSessions([{ ...session, state: "idle", status: "idle" }]));
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(preview()?.textContent).toContain(streamed);
+    expect(reads()).toBe(before);
+
+    if (delivery === "pushed during the grace period") {
+      await act(async () => sendItems([reply], 3));
+      expect(saved()?.textContent).toContain(reply.text);
+    }
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_500);
+      await vi.dynamicImportSettled();
+    });
+    expect(preview()).toBeNull();
+    expect(saved()?.textContent).toContain(reply.text);
+    expect(host.querySelector('[data-work-group="live"]')).toBeNull();
+    expect(reads() - before).toBe(delivery === "only on the newest page" ? 1 : 0);
+  },
+);
 
 it("a Persona conversation that is not the main one has the model pill too, as the hub keeps its pick (#9248)", async () => {
   getState().assistant = { machine_id: "mac", launcher: "claude", main: "other", conversations: [] };
@@ -586,36 +789,48 @@ it("/workflows opens the Background tasks panel at the latest run instead of goi
   act(() => openPanel(null));
 });
 
-it.each(["list", "lookup"])("does not interrupt from an open Agent header after the %s revokes permission", async (source) => {
+it("does not interrupt from an open Agent header after the list revokes permission", async () => {
   const shown = row({ capabilities: { read: true, send: true, interrupt: true }, updated_at: "2026-01-01T00:00:00.123000000Z" });
   const revoked = { ...shown, capabilities: { ...shown.capabilities, interrupt: false }, updated_at: "2026-01-01T00:00:00.123000001Z" };
-  let exact = shown;
   const page = (session: Session) => Response.json({ sessions: [session], revision: "2", has_more: false, total: 1, remove: [] });
   const fallback = fetcher.getMockImplementation()!;
   fetcher.mockImplementation((url: string, init?: RequestInit) => {
-    if (url.includes("/sessions?") && url.includes("session_id=s1")) return Promise.resolve(page(exact));
     if (url.includes("/sessions?agents_only=1")) return Promise.resolve(page({ ...revoked, waiting: false }));
     return fallback(url, init);
   });
-  if (source === "lookup") applyCompleteSessions([shown], [], { features: [SESSIONS_LOOKUP_FEATURE] });
   await open(<ChatView mid="mac" sid="s1" inPage />, shown);
   act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-chatview.more_actions")}"]`)!.click());
   const stop = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((r) => r.textContent?.includes(t("chat-chatview.interrupt")))!;
   expect(stop).toBeDefined();
-  if (source === "list") {
-    await act(async () => { await runtimeAgents.load(); });
-    expect(runtimeAgents.getSnapshot().rows[0].capabilities?.interrupt).toBe(false);
-  } else {
-    exact = revoked;
-  }
+  await act(async () => { await runtimeAgents.load(); });
+  expect(runtimeAgents.getSnapshot().rows[0].capabilities?.interrupt).toBe(false);
+  await act(async () => stop.click());
+  await settle();
+  expect(posted("/sessions/mac/s1/interrupt")).toHaveLength(0);
+});
+
+it("asks the hub to stop from an open Agent header after the lookup revoked permission, without re-reading the session", async () => {
+  const shown = row({ capabilities: { read: true, send: true, interrupt: true }, updated_at: "2026-01-01T00:00:00.123000000Z" });
+  const revoked = { ...shown, capabilities: { ...shown.capabilities, interrupt: false }, updated_at: "2026-01-01T00:00:00.123000001Z" };
+  const page = (session: Session) => Response.json({ sessions: [session], revision: "2", has_more: false, total: 1, remove: [] });
+  const fallback = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation((url: string, init?: RequestInit) => {
+    if (url.includes("/sessions?") && url.includes("session_id=s1")) return Promise.resolve(page(revoked));
+    return fallback(url, init);
+  });
+  applyCompleteSessions([shown], [], { features: [SESSIONS_LOOKUP_FEATURE] });
+  await open(<ChatView mid="mac" sid="s1" inPage />, shown);
+  act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-chatview.more_actions")}"]`)!.click());
+  const stop = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((r) => r.textContent?.includes(t("chat-chatview.interrupt")))!;
+  expect(stop).toBeDefined();
   expect(getSession("mac", "s1")?.capabilities?.interrupt).toBe(true);
   const reads = () => fetcher.mock.calls.filter(([url]) => String(url).includes("session_id=s1")).length;
   const before = reads();
   await act(async () => stop.click());
   await settle();
-  if (source === "lookup") await vi.waitFor(() => expect(reads()).toBe(before + 1), { timeout: 5_000 });
-  await settle();
-  expect(posted("/sessions/mac/s1/interrupt")).toHaveLength(0);
+  // The node/hub is authoritative about a revoked stop; the header does not spend a GET /sessions first.
+  expect(posted("/sessions/mac/s1/interrupt")).toHaveLength(1);
+  expect(reads()).toBe(before);
 });
 
 it("after the pushes, sending and stopping still go out", async () => {
@@ -688,18 +903,19 @@ it("shows the native Antigravity Swarm status in the session overview", async ()
     { name: "Review", state: "waiting" },
   ] };
   await act(() => vi.advanceTimersByTimeAsync(3000));
-  const roster = overview.querySelector<HTMLDetailsElement>("[data-swarm-roster]")!;
-  expect(roster.open).toBe(false);
-  expect(roster.querySelector("summary")?.textContent).toContain(t("chat-sessionoverview.swarm_workers", { count: 2 }));
-  act(() => roster.querySelector("summary")!.click());
-  expect(roster.open).toBe(true);
+  const roster = overview.querySelector<HTMLElement>("[data-swarm-roster]")!;
+  const header = roster.querySelector<HTMLButtonElement>(":scope > button[aria-expanded]")!;
+  expect(header.getAttribute("aria-expanded")).toBe("false");
+  expect(header.textContent).toContain(t("chat-sessionoverview.swarm_workers", { count: 2 }));
+  act(() => header.click());
+  expect(header.getAttribute("aria-expanded")).toBe("true");
   expect([...roster.querySelectorAll("li")].map((li) => li.textContent)).toEqual([
     "Build" + t("lib-state-labels.working"),
     "Review" + t("chat-sessionoverview.swarm_waiting"),
   ]);
   info = { swarm_workers: [{ name: "Review", state: "stopped" }] };
   await act(() => vi.advanceTimersByTimeAsync(3000));
-  expect(roster.open).toBe(true);
+  expect(header.getAttribute("aria-expanded")).toBe("true");
   expect(roster.querySelector("li")?.textContent).toContain(t("chat-sessionoverview.swarm_stopped"));
 });
 
@@ -781,6 +997,7 @@ it("keeps a list-origin detail in Cmd+B memory when the overview closes", async 
 });
 
 it("a stop the hub lost track of is not reported as done, and can be pressed again", async () => {
+  openFirstScreenGateForRoute({ name: "session", mid: "mac", sid: "s1" });
   await open(<ChatView mid="mac" sid="s1" inPage />);
   fetcher.mockImplementationOnce(() => Promise.resolve(new Response(JSON.stringify({ state: "unknown" }), { status: 202 })));
   await act(async () => {

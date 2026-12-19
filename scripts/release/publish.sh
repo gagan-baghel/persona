@@ -89,6 +89,53 @@ check_versioned() {
   done < <(node_archives "$dir")
 }
 same_as_served() { curl -fsSL "$PERSONA_PUBLISH_URL/$1" | cmp -s - "$2"; }
+# fetch_served_manifest <dest>: fetch dl/latest.json; only HTTP 404 means no release is served yet.
+fetch_served_manifest() {
+  local dest="$1" status
+  status="$(curl -sSL --retry 5 --retry-delay 3 --max-time 60 "$PERSONA_PUBLISH_URL/dl/latest.json" -o "$dest" -w '%{http_code}')" \
+    || { rm -f "$dest"; echo "could not fetch served dl/latest.json" >&2; return 1; }
+  case "$status" in
+    200)
+      [ -s "$dest" ] || { rm -f "$dest"; echo "served dl/latest.json was empty (HTTP 200)" >&2; return 1; }
+      return 0
+      ;;
+    404)
+      : > "$dest"
+      return 0
+      ;;
+    *)
+      rm -f "$dest"
+      echo "could not fetch served dl/latest.json (HTTP $status)" >&2
+      return 1
+      ;;
+  esac
+}
+# select_next_slot: print the inactive R2 slot (a or b); only HTTP 404 initializes slot a.
+select_next_slot() {
+  (
+    tmp="$(mktemp "${TMPDIR:-/tmp}/persona-slot.XXXXXX")"
+    trap 'rm -f "$tmp"' EXIT
+    status="$(curl -sSL --retry 5 --retry-delay 3 --max-time 60 "$PERSONA_PUBLISH_URL/dl/SLOT" -o "$tmp" -w '%{http_code}')" \
+      || { echo "could not fetch served dl/SLOT" >&2; exit 1; }
+    case "$status" in
+      200)
+        served_slot="$(tr -d '\r' < "$tmp")"
+        case "$served_slot" in
+          a) printf 'b\n' ;;
+          b) printf 'a\n' ;;
+          *) echo "unexpected served dl/SLOT: $served_slot" >&2; exit 1 ;;
+        esac
+        ;;
+      404)
+        printf 'a\n'
+        ;;
+      *)
+        echo "could not fetch served dl/SLOT (HTTP $status)" >&2
+        exit 1
+        ;;
+    esac
+  )
+}
 # relay_ok: the push relay the site runs (/relay/*, docs/operations/push-relay.md) answers its health check with ok and
 # apns both true. Its settings are secrets of the Worker, kept under the Worker's name: deployed under a new name, the
 # site answers 503 "push relay not configured" and no phone gets a push (#1263, docs/operations/site.md).
@@ -127,8 +174,9 @@ site_language_result() {
   return 1
 }
 
-# SITE_ONLY: no new build. The release served now (VERSION, SHA256SUMS, latest.json, SLOT and install.sh) is fetched
-# back and deployed again next to site/ as committed; its downloads stay where they are, in the bucket's served slot.
+# SITE_ONLY: no new build. The release served now (VERSION, SHA256SUMS, latest.json, SLOT and install.sh, plus
+# core-VERSION, core-SHA256SUMS and core-latest.json when the site serves the core edition) is fetched back and
+# deployed again next to site/ as committed; its downloads stay where they are, in the bucket's served slot.
 if [ -n "${SITE_ONLY:-}" ]; then
   if [ -z "${NO_DEPLOY:-}" ] && [ -n "$(git status --porcelain -- site)" ]; then
     echo "site/ has changes not committed: commit them first" >&2; exit 1
@@ -145,6 +193,25 @@ if [ -n "${SITE_ONLY:-}" ]; then
   while read -r _ name; do
     case "$name" in */*|""|.*) echo "unexpected name in the served SHA256SUMS: $name" >&2; exit 1 ;; esac
   done < "$OUT/dl/SHA256SUMS"
+  HAS_CORE=""
+  core_status="$(curl -sSL --retry 5 --retry-delay 3 --max-time 60 "$PERSONA_PUBLISH_URL/dl/core-latest.json" -o "$OUT/dl/core-latest.json" -w '%{http_code}')" \
+    || { echo "could not check served dl/core-latest.json" >&2; exit 1; }
+  case "$core_status" in
+    200)
+      HAS_CORE=1
+      for f in core-VERSION core-SHA256SUMS; do get "dl/$f" "$OUT/dl/$f"; done
+      while read -r _ name; do
+        case "$name" in */*|""|.*) echo "unexpected name in the served core-SHA256SUMS: $name" >&2; exit 1 ;; esac
+      done < "$OUT/dl/core-SHA256SUMS"
+      ;;
+    404)
+      rm -f "$OUT/dl/core-latest.json"
+      ;;
+    *)
+      echo "could not check served dl/core-latest.json (HTTP $core_status)" >&2
+      exit 1
+      ;;
+  esac
   VERSION="$(cat "$OUT/dl/VERSION")"
   cp -R site "$OUT/site"
   cp -R "$OUT/dl" "$OUT/site/public/dl"
@@ -157,6 +224,12 @@ if [ -n "${SITE_ONLY:-}" ]; then
   done
   settled "served install.sh" same_as_served install.sh "$OUT/install.sh" || exit 1
   settled "the served downloads" check_served "$OUT/dl/SHA256SUMS" "$SLOT" || exit 1
+  if [ -n "$HAS_CORE" ]; then
+    for f in core-VERSION core-SHA256SUMS core-latest.json; do
+      settled "served dl/$f" same_as_served "dl/$f" "$OUT/dl/$f" || exit 1
+    done
+    settled "the served core downloads" check_served "$OUT/dl/core-SHA256SUMS" "$SLOT" || exit 1
+  fi
   site_language_result || exit 1
   echo "site deployed with personad $VERSION unchanged: $PERSONA_PUBLISH_URL"
   exit 0
@@ -212,6 +285,9 @@ UPDATE_URL="${PERSONA_UPDATE_URL:-$PERSONA_PUBLISH_URL/dl}"
 LDFLAGS="-s -w -X main.version=$VERSION -X main.channel=release -X main.build=$BUILD -X main.commit=$STAMP -X main.updateURL=$UPDATE_URL"
 # The runtime packages personad carries (the DSH plugin's code, docs/integrations/runtimes.md "Auto-update"), from integrations/.
 (cd server && go generate ./internal/runtimepkg)
+# Their size budget is a release check, not part of every test run (TestDistBudget, docs/operations/release.md
+# "Publishing personad"): -v prints the measured size, and a release over the budget stops here.
+(cd server && go test -tags releasecheck -count=1 -run '^TestDistBudget$' -v ./internal/runtimepkg)
 # The tags are server/build-tags.txt (server/internal/buildtags). No persona file builds differently with any of them
 # (TestOneBuild). The public marker marks the binary for check_bundle_privacy.py, which then knows the dependency
 # constants it may skip. The ts_omit_ tags leave out the tailscale.com features persona never uses.
@@ -316,7 +392,7 @@ for p in persona-hub persona-manager; do
 done
 
 # Releases only move forward: a larger build number than the one served, and the served commit an ancestor of this one.
-curl -fsSL "$PERSONA_PUBLISH_URL/dl/latest.json" -o "$OUT/served.json" 2>/dev/null || : > "$OUT/served.json"
+fetch_served_manifest "$OUT/served.json"
 RETRY_SAME_BUILD=0
 if ! "$host_bin" release check-next "$OUT/served.json" --build "$BUILD" --commit "$COMMIT"; then
   # A retry of the exact same commit/build is allowed only after the served manifest verifies against these bytes.
@@ -366,9 +442,7 @@ rm -rf "$OUT/site"
 cp -R site "$OUT/site"
 mkdir -p "$OUT/site/public/dl"
 # The slot not served now (a when nothing is): the release before stays in the other one until the next release.
-served_slot="$(curl -fsSL "$PERSONA_PUBLISH_URL/dl/SLOT" 2>/dev/null || true)"
-SLOT=a
-[ "$served_slot" = a ] && SLOT=b
+SLOT="$(select_next_slot)"
 printf '%s\n' "$SLOT" > "$OUT/bin/SLOT"
 cp "$OUT/bin/SHA256SUMS" "$OUT/bin/VERSION" "$OUT/bin/latest.json" "$OUT/bin/SLOT" "$OUT/site/public/dl/"
 cp "$OUT/install.sh" "$OUT/site/public/install.sh"

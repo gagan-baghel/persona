@@ -186,7 +186,7 @@ func TestPluginWithoutAnUpstream(t *testing.T) {
 		t.Fatalf("health %d", code)
 	}
 	if code, info := get("/info"); code != http.StatusOK || info["protocol"] != float64(2) || info["setup"] != SetupKey || info["warnings"] != nil ||
-		fmt.Sprint(info["features"]) != "[target runs asks resume suspend speak speech_gate meeting hold dictation reply]" {
+		fmt.Sprint(info["features"]) != "[target runs asks resume suspend speak speech_gate meeting meeting_duplex hold dictation reply call]" {
 		t.Fatalf("info %d %v", code, info)
 	}
 	if code, models := get("/models"); code != http.StatusOK || models["models"] == nil || len(models["models"].([]any)) != 0 {
@@ -303,5 +303,97 @@ func TestGatewayProviderAndRealtimeDialect(t *testing.T) {
 	}
 	if evs := w.decode([]byte(`{"type":"session.created"}`)); len(evs) != 1 || evs[0].kind != evStarted {
 		t.Fatalf("realtime session.created: %+v", evs)
+	}
+}
+
+func TestProviderValidateSSHTarget(t *testing.T) {
+	validTargets := []string{
+		"",
+		"jump",
+		"bastion.example.com",
+		"relay_1.example.net",
+		"alice@host.example.com",
+		"alice@jump",
+		"192.0.2.10",
+		"alice@192.0.2.10",
+		"[::1]",
+		"alice@[::1]",
+		"::1",
+		"alice@::1",
+		"2001:db8::1",
+		"fe80::1%en0",
+		"alice@fe80::1%en0",
+		"alice@[fe80::1%en0]",
+	}
+	for _, target := range validTargets {
+		p := Provider{ID: "rt", URL: "wss://rt.example.com/v1/live", SSH: target}
+		if err := p.validate(); err != nil {
+			t.Errorf("Provider{SSH:%q}.validate() = %v, want nil", target, err)
+		}
+	}
+
+	invalidTargets := []string{
+		"-oProxyCommand=id",
+		"-o ProxyCommand=id",
+		"-v",
+		"-",
+		"--",
+		"-user@host.example.com",
+		"user@-oProxyCommand=id",
+		"user@-host",
+		"bad host",
+		"bad\thost",
+		"bad\nhost",
+		"bad\rhost",
+		"bad\x00host",
+		"bad\x1bhost",
+		"bad\x7fhost",
+		"host\u00a0",
+		"host\u200b",
+		"host\u202e",
+		"bad\xffhost",
+		"ssh://-oProxyCommand=id",
+		"ssh://host.example.com",
+		"user@",
+		"@host.example.com",
+		"a@b@host.example.com",
+		"[a-z]@host.example.com",
+		"{alice,-oProxyCommand=id}@host.example.com",
+		"{host,-e,sh}",
+		"#host",
+		"~root",
+		"=sh",
+		"!host",
+		"host;id",
+		"host`id`",
+		"host$(id)",
+		"host|id",
+		"host%h",
+		"user%r@host.example.com",
+		"[::1",
+		"::1]",
+		"[not-ipv6]",
+		"[127.0.0.1]",
+		"[]",
+		"fe80::1%-badzone",
+		"fe80::1%en0;id",
+	}
+	for _, target := range invalidTargets {
+		p := Provider{ID: "rt", URL: "wss://rt.example.com/v1/live", SSH: target}
+		if err := p.validate(); err == nil {
+			t.Errorf("Provider{SSH:%q}.validate() = nil, want error", target)
+		}
+	}
+
+	// Config loading via Merge also rejects an unsafe ssh target from hub.json.
+	if _, err := Merge(Sources{
+		HubJSON: json.RawMessage(`{"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live","ssh":"-oProxyCommand=id"}]}`),
+	}); err == nil || !strings.Contains(err.Error(), "provider rt") {
+		t.Fatalf("Merge with unsafe ssh target = %v, want provider rt error", err)
+	}
+	if cfg, err := Merge(Sources{
+		HubJSON: json.RawMessage(`{"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live","ssh":"alice@host.example.com"}]}`),
+	}); err != nil || len(cfg.Providers) != 1 || cfg.Providers[0].SSH != "alice@host.example.com" {
+		t.Fatalf("Merge with valid ssh target = (%+v, %v)", cfg, err)
 	}
 }

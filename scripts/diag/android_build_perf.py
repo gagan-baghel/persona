@@ -17,7 +17,7 @@ import argparse
 from functools import partial
 import json, os, re, statistics, time
 
-from android_perf_capture import adb_command, frame_counts, write_report
+from android_perf_capture import activity_started, adb_command, frame_counts, launch_activity, select_scenarios, write_report
 
 RUNS = int(os.environ.get("RUNS", "10"))
 SWIPE_MS = int(os.environ.get("SWIPE_MS", "180"))
@@ -77,8 +77,7 @@ def ordered(packages, i):
 
 def cold_start_ms(text):
     """TotalTime for a successful cold start. Older shells may omit status or launch state."""
-    status = re.search(r"^Status:[ \t]*(.*)$", text, re.MULTILINE)
-    if status and status.group(1).strip() != "ok":
+    if not activity_started(text):
         return None
     state = re.search(r"LaunchState: (\w+)", text)
     total = re.search(r"TotalTime: (\d+)", text)
@@ -92,7 +91,7 @@ def scenarios(chat, only):
     if chat:
         machine, session = chat.split("/", 1)
         found["chat"] = "persona://open?tab=agents&machine=%s&session=%s" % (machine, session)
-    return dict((name, link) for name, link in found.items() if not only or name in only)
+    return select_scenarios(found, only)
 
 
 def main():
@@ -111,8 +110,7 @@ def main():
             parser.error("build labels must be unique")
         labels.add(label)
         packages.append((label, package))
-    only = os.environ["ONLY"].split(",") if os.environ.get("ONLY") else None
-    links = scenarios(os.environ.get("CHAT"), only)
+    links = scenarios(os.environ.get("CHAT"), os.environ.get("ONLY"))
 
     adb = partial(adb_command, args.serial, timeout=90)
 
@@ -165,7 +163,7 @@ def main():
             for label, package in ordered(packages, i):
                 adb("shell", "am", "force-stop", package)
                 # quoted for the phone's shell, where & would end the command
-                adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", "'%s'" % link, "-p", package)
+                launch_activity(adb, "-a", "android.intent.action.VIEW", "-d", "'%s'" % link, "-p", package)
                 time.sleep(3.5)
                 adb("shell", "dumpsys", "gfxinfo", package, "reset")
                 for _ in range(2):

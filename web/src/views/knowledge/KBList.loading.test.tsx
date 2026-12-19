@@ -5,6 +5,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../i18n";
 import type { KBEntry, KBKind, KBList } from "../../lib/kb";
 import { lists, listKey, searches } from "./cache";
 import { ListPane } from "./KBList";
@@ -24,8 +25,9 @@ vi.mock("../../lib/api", async (orig) => ({
 let host: HTMLDivElement;
 let root: Root;
 const entry: KBEntry = { kind: "docs", id: "guide", name: "Example guide", relevance: 0 };
-const tablist = () => host.querySelector('[role="tablist"]');
-const selectedTab = () => host.querySelector('[role="tab"][aria-selected="true"]');
+// the kinds are links to their pages, the current one marked aria-current (#24539)
+const tablist = () => host.querySelector(`nav[aria-label="${t("knowledge-kblist.kinds")}"]`);
+const selectedTab = () => tablist()?.querySelector('a[aria-current="page"]') ?? null;
 const filter = () => host.querySelector('button[aria-label="按标签筛选"]');
 const input = () => host.querySelector<HTMLInputElement>('input[aria-label="搜索知识库"]')!;
 const render = (kind: KBKind = "docs", reloadKey = 0) => act(() => root.render(
@@ -102,9 +104,9 @@ describe("the knowledge list's first paint", () => {
     render();
     await fail(requests[0]);
     expect(tablist()).not.toBeNull();
-    expect(host.querySelector('[role="tab"][href="/kb/people"]')).not.toBeNull();
+    expect(tablist()?.querySelector('a[href="/kb/people"]')).not.toBeNull();
     expect(filter()).not.toBeNull();
-    expect(host.textContent).toContain("无法连接 hub");
+    expect(host.textContent).toContain("无法连接 Persona 服务器");
     expect(host.textContent).not.toContain("暂无文档");
 
     const retry = [...host.querySelectorAll("button")].find((b) => b.textContent === "重试")!;
@@ -115,7 +117,7 @@ describe("the knowledge list's first paint", () => {
     await answer(requests[1], { items: [entry], tags: [] });
     expect(selectedTab()?.textContent).toBe("文档");
     expect(host.textContent).toContain(entry.name);
-    expect(host.textContent).not.toContain("无法连接 hub");
+    expect(host.textContent).not.toContain("无法连接 Persona 服务器");
   });
 
   it("allows search before the list arrives and resumes loading when search is cleared", async () => {
@@ -140,7 +142,7 @@ describe("the knowledge list's first paint", () => {
 });
 
 describe("the kind chips", () => {
-  const chips = () => [...host.querySelectorAll('[role="tab"]')].map((a) => a.textContent);
+  const chips = () => [...(tablist()?.querySelectorAll('a') ?? [])].map((a) => a.textContent);
 
   it("read only their kind, whichever is selected, and stay while the next kind loads", async () => {
     render("docs");

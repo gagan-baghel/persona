@@ -502,13 +502,7 @@ struct IPhoneSetupView: View {
     }
 
     private func details(_ text: String) -> some View {
-        DisclosureGroup {
-            Text(text).font(Theme.Font.label).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            Text("Details").font(Theme.Font.secondary)
-        }
-        .accessibilityIdentifier("iphone-setup-details")
+        SetupStepDetails(text: text)
     }
 
     private var safety: some View {
@@ -624,5 +618,26 @@ struct IPhoneSetupEntry: View {
             Text("Through one of your computers, the assistant can see this iPhone’s screen, open apps, tap and type.")
         }
         .task(id: app.config) { await setup.load(computers: false) }
+    }
+}
+
+/// A step's Details (`docs/design/DESIGN_SYSTEM.md` 3.10.1 `.details`, #23900): what the step does, in plain words,
+/// folded under the shared fold's button.
+private struct SetupStepDetails: View {
+    var text: String
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            DisclosureButton(kind: .details, open: open, identifier: "iphone-setup-details") {
+                withAnimation(Theme.Motion.standard) { open.toggle() }
+            }
+            if open {
+                Text(text).font(Theme.Font.label).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

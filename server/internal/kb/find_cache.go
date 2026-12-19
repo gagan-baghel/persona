@@ -104,10 +104,14 @@ func newDirEnt(dir, rel, name string, isDir bool) dirEnt {
 	if isDir {
 		return d
 	}
-	// A file under messages/ is a day unless it is bookkeeping (searchable): a chat's messages/.zone names its zone.
-	d.day, d.moment = under(d.rel, "/messages/") && searchable(d.rel), under(d.rel, "/moments/posts/")
+	if strings.HasPrefix(name, ".") {
+		return d
+	}
+	// A file under messages/ is a day only when allowlisted by searchable (chats/<id>/messages/<day>.md).
+	d.day = under(d.rel, "/messages/") && searchable(d.rel)
+	d.moment = under(d.rel, "/moments/posts/")
 	md := strings.HasSuffix(name, ".md")
-	d.file = !d.day && (d.moment && md || name != "segments.json" && searchable(d.rel) && (md || strings.HasSuffix(name, ".json")))
+	d.file = !d.day && searchable(d.rel) && (md || strings.HasSuffix(name, ".json"))
 	if kind, id, ok := entryOf(d.rel); ok && shown(kind, d.rel) {
 		d.kind, d.id = kind, id
 	}
@@ -122,28 +126,47 @@ func under(rel, sub string) bool {
 // listDir returns a directory's entries sorted by name, and whether they were read now rather than kept; rel is the
 // directory's path relative to the data dir ("" for itself). Called with walkMu held.
 func (c *findCache) listDir(dir, rel string) ([]dirEnt, bool) {
+	l := c.probeDir(dir, rel)
+	return l.ents, c.keepDir(dir, l)
+}
+
+// probeDir reads the cache without mutating it so sibling directories
+// can be checked concurrently. The walk owner publishes after the batch.
+func (c *findCache) probeDir(dir, rel string) *dirListing {
 	fi, err := os.Stat(dir)
 	if err != nil {
-		return nil, true
+		return &dirListing{}
 	}
 	st := fileStat{path: dir, mod: fi.ModTime().UnixNano(), size: fi.Size()}
 	if l := c.dirs[dir]; l != nil && l.stat == st {
-		l.gen = c.walkGen
-		return l.ents, false
+		return l
 	}
 	des, err := os.ReadDir(dir)
 	ents := make([]dirEnt, len(des))
 	for i, d := range des {
 		ents[i] = newDirEnt(dir, rel, d.Name(), d.IsDir())
 	}
-	delete(c.dirs, dir)
+	l := &dirListing{ents: ents}
 	if err == nil && !settling(st) {
+		l.stat = st
+	}
+	return l
+}
+
+func (c *findCache) keepDir(dir string, l *dirListing) bool {
+	l.gen = c.walkGen
+	if c.dirs[dir] == l {
+		return false
+	}
+	if l.stat.path == "" {
+		delete(c.dirs, dir)
+	} else {
 		if c.dirs == nil {
 			c.dirs = map[string]*dirListing{}
 		}
-		c.dirs[dir] = &dirListing{stat: st, ents: ents, gen: c.walkGen}
+		c.dirs[dir] = l
 	}
-	return ents, true
+	return true
 }
 
 func (c *findCache) begin() uint64 {
@@ -165,7 +188,7 @@ func (e *Engine) searchText(p string, gen uint64, recording map[string]map[strin
 				return nil, fileStat{}, false
 			}
 			st := fileStat{path: p, size: int64(len(raw)), content: sha256.Sum256(raw)}
-			text := string(raw)
+			text := string(searchableReplayText(p, raw))
 			t := &findText{stat: st, raw: text, lower: fold(text)}
 			t.same = t.lower == t.raw
 			return t, st, true
@@ -197,7 +220,7 @@ func (c *findCache) text(p string, gen uint64) (*findText, fileStat, bool) {
 		return nil, st, false
 	}
 	st = read
-	s := string(raw)
+	s := string(searchableReplayText(p, raw))
 	t = &findText{stat: st, raw: s, lower: fold(s), gen: gen}
 	t.same = t.lower == t.raw
 	if !kept || settling(st) {

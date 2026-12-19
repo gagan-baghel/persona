@@ -197,7 +197,7 @@ describe("bulk board organization and undo", () => {
   it("pins real HTTP reads and writes to the board owner, independent of the selected Assistant", async () => {
     setRosterDefault("board-owner"); chooseManager("other-assistant");
     const fetcher = vi.fn(async (url: string, init?: RequestInit) => new Response(JSON.stringify(
-      url.endsWith("/workspaces") ? { workspaces: [] } : { ...initial(), revision: init?.method === "POST" ? 8 : 7 },
+      new URL(url, "http://fixture").pathname.endsWith("/workspaces") ? { workspaces: [] } : { ...initial(), revision: init?.method === "POST" ? 8 : 7 },
     ), { headers: { "Content-Type": "application/json" } }));
     vi.stubGlobal("fetch", fetcher);
     const model = new BoardModel(); await model.refresh();

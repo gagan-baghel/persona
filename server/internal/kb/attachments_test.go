@@ -26,7 +26,11 @@ func (s *identityAttachmentSource) Download(_ context.Context, ref, dst string) 
 func attachmentLinks(s *Store, id string) []string {
 	var out []string
 	for _, match := range regexp.MustCompile(`\]\((attachments/[^)\r\n]+)\)`).FindAllStringSubmatch(s.Since(id, time.Time{}, 1<<20), -1) {
-		out = append(out, filepath.Join(s.path(KindChat, id), match[1]))
+		if abs, ok := s.AttachmentPath(id, match[1]); ok {
+			out = append(out, abs)
+		} else {
+			out = append(out, filepath.Join(s.path(KindChat, id), match[1]))
+		}
 	}
 	return out
 }
@@ -215,8 +219,8 @@ func TestMissingMessageIDsKeepSeparateAttachments(t *testing.T) {
 		t.Fatalf("legacy append retry: %d, %v", n, err)
 	}
 	links := attachmentLinks(s, "example-thread")
-	if len(links) != 3 || strings.EqualFold(links[0], links[1]) || strings.EqualFold(links[0], links[2]) || strings.EqualFold(links[1], links[2]) {
-		t.Fatalf("missing IDs reused attachment paths: %v", links)
+	if len(links) != 3 || strings.EqualFold(links[0], links[1]) || links[0] != links[2] || strings.EqualFold(links[1], links[2]) {
+		t.Fatalf("missing IDs attachment paths = %v, want distinct blobs for distinct content and shared blob for identical content", links)
 	}
 	for i, want := range []string{"first.png", "second.png", "first.png"} {
 		assertAttachmentBytes(t, links[i], want)
@@ -228,8 +232,8 @@ func TestMissingMessageIDsKeepSeparateAttachments(t *testing.T) {
 		t.Fatalf("invented a missing message identity: %+v, %v", r, err)
 	}
 	assertArchiveCounts(t, s, "example-thread", 3, 3)
-	if n := s.Prune(time.Now().AddDate(0, 0, 2), 1, 1); n != 2 {
-		t.Fatalf("attachment/text retention removed %d directories or days, want 2", n)
+	if n := s.Prune(time.Now().AddDate(0, 0, 2), 1, 1); n != 3 {
+		t.Fatalf("attachment/text retention removed %d items (1 day + 2 pool blobs), want 3", n)
 	}
 	for _, p := range links {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {

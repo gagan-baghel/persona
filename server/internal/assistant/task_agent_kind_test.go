@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -7,7 +9,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -207,9 +208,10 @@ func TestTaskSpawnAgentKindComesFromChildStart(t *testing.T) {
 // supervisedAgentKindReview starts an independent reviewer whose node answer reports codex.
 func supervisedAgentKindReview(t *testing.T, st Store) (*Service, *fakeHub, Todo) {
 	t.Helper()
-	s, f, todo := newSupervisedServiceOn(t, st)
+	s, f, todo, _ := autoReviewTask(t, st)
 	f.mu.Lock()
 	f.hello.Agents.Review = assistantwire.ReviewConfig{Launcher: "codex-review", Model: "review-model"}
+	f.hello.Models.Launchers["box"] = append(f.hello.Models.Launchers["box"], ConfiguredLauncher{Launcher: proto.Launcher{Name: "codex-review", Agent: "codex"}, AgentType: "codex"})
 	f.startReply = func(params map[string]any, sess *proto.Session) *proto.StartInstead {
 		if params["launcher"] == "codex-review" {
 			sess.Agent = "codex"
@@ -217,9 +219,8 @@ func supervisedAgentKindReview(t *testing.T, st Store) (*Service, *fakeHub, Todo
 		return nil
 	}
 	f.mu.Unlock()
-	withReviewNode(f, &reviewNode{change: reviewChangeOf()})
-	agentTurn(s, f, proto.StatusWorking, "", 0)
-	agentTurn(s, f, proto.StatusDone, "修好了", 0)
+	reviewWorkerTurn(s, f, proto.StatusWorking, "")
+	reviewWorkerTurn(s, f, proto.StatusDone, "修好了")
 	waitFor(t, "the reviewer's todo link", func() bool {
 		run := autoReviewOf(s, todo.ID)
 		if run.SessionID == "" {
@@ -252,11 +253,7 @@ func TestAutoReviewAgentKindInMemory(t *testing.T) {
 
 // The same value reaches the persistent todo_agents row rather than only the manager's transient copy.
 func TestAutoReviewAgentKindPersisted(t *testing.T) {
-	database, err := db.Open(context.Background(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	s, _, todo := supervisedAgentKindReview(t, database)
 	run := autoReviewOf(s, todo.ID)
 	rows, err := database.ListAllTodoAgents(context.Background())

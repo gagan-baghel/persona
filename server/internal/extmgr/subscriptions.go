@@ -6,12 +6,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/subscriptions"
 )
@@ -221,7 +223,11 @@ type subscriptionConnectors struct{ h *Manager }
 // info is c as subscriptions see it: its own status only (a list of every connector's would ask each of them).
 func (sc subscriptionConnectors) info(ctx context.Context, c connector.Connector) subscriptions.ConnectorInfo {
 	r := sc.h.connectors
-	out := subscriptions.ConnectorInfo{ID: c.ID(), Conn: c, Status: connector.StatusOf(ctx, c).State, Enabled: r.Enabled(c.ID()),
+	status := connector.StatusOf(ctx, c)
+	refused := status.LoginRefused || status.State == connector.StateNotSignedIn && slices.ContainsFunc(status.SyncHealth, func(health connectorwire.SyncHealth) bool {
+		return health.State == connectorwire.SyncReconnect
+	})
+	out := subscriptions.ConnectorInfo{ID: c.ID(), Conn: c, Status: status.State, Enabled: r.Enabled(c.ID()), LoginRefused: refused,
 		Direct: subscriptions.Direct{
 			Inbox:   c.Manifest().Has(connector.CapInbox) && r.Feeds(c.ID(), connector.FeedInbox),
 			Archive: c.Manifest().Has(connector.CapArchive) && r.Feeds(c.ID(), connector.FeedArchive),

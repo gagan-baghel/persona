@@ -120,25 +120,39 @@ func (e *Engine) projectTreeUpdate(id string, u UserUpdate) (treeEdit, error) {
 	if u.Milestones != nil && u.Milestone != nil {
 		return out, &TreeError{Code: CodeMilestoneInvalid, Detail: "send milestones or milestone, not both"}
 	}
-	self := e.resolve(KindProject, id)
-	if self == "" {
-		self = Slug(cmp.Or(u.Name, id))
+	var self string
+	if target := u.projectTarget; target != nil {
+		self = target.Slug
+	} else {
+		self = e.resolve(KindProject, id)
+		if self == "" {
+			self = Slug(cmp.Or(u.Name, id))
+		}
 	}
 	if u.Parent != nil {
 		want := strings.TrimSpace(*u.Parent)
 		parent := ""
 		if want != "" {
-			p, ok := e.Store.Project(want)
-			if !ok {
-				p = e.FindProject(want)
-			}
-			if p == nil || !p.Live() || p.Status == "ignored" {
-				return out, &TreeError{Code: CodeParentNotFound, Detail: want}
+			p, err := e.projectTreeParent(want, u.projectTarget != nil)
+			if err != nil {
+				return out, err
 			}
 			if p.Slug == self {
 				return out, &TreeError{Code: CodeParentSelf}
 			}
-			parents := e.projectParents(e.Store.Projects())
+			var projects []*Project
+			if u.projectTarget != nil {
+				lookup, err := e.projectLookup(true)
+				if err != nil {
+					return out, err
+				}
+				for _, item := range lookup.projects {
+					projects = append(projects, item.p)
+				}
+			} else {
+				projects = e.Store.Projects()
+			}
+			parents := e.projectParents(projects)
 			for at, seen := p.Slug, map[string]bool{}; at != "" && !seen[at]; at = parents[at] {
 				seen[at] = true
 				if at == self {
@@ -150,11 +164,7 @@ func (e *Engine) projectTreeUpdate(id string, u UserUpdate) (treeEdit, error) {
 		out.parent = &parent
 	}
 	if u.Milestones != nil || u.Milestone != nil {
-		var have []Milestone
-		if p, ok := e.Store.Project(self); ok {
-			have = p.Milestones
-		}
-		next, err := editMilestones(have, u.Milestones, u.Milestone, time.Now())
+		next, err := e.projectMilestoneUpdate(self, u)
 		if err != nil {
 			return out, err
 		}
@@ -163,8 +173,54 @@ func (e *Engine) projectTreeUpdate(id string, u UserUpdate) (treeEdit, error) {
 	return out, nil
 }
 
+func (e *Engine) projectMilestoneUpdate(slug string, u UserUpdate) ([]Milestone, error) {
+	var have []Milestone
+	var allocatedID string
+	if target := u.projectTarget; target != nil {
+		project, found, err := e.Store.ProjectStrict(slug)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			have = project.Milestones
+		}
+		if removedID := target.RemovedMilestoneID; removedID != "" && milestoneIndex(have, removedID) < 0 {
+			return have, nil
+		}
+		allocatedID = target.MilestoneID
+	} else if project, found := e.Store.Project(slug); found {
+		have = project.Milestones
+	}
+	return editMilestones(have, u.Milestones, u.Milestone, allocatedID, time.Now())
+}
+
+func milestoneIndex(milestones []Milestone, id string) int {
+	return slices.IndexFunc(milestones, func(m Milestone) bool { return m.ID == id })
+}
+
+func (e *Engine) projectTreeParent(want string, canonical bool) (*Project, error) {
+	var parent *Project
+	var ok bool
+	if canonical {
+		var err error
+		parent, ok, err = e.Store.ProjectStrict(want)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		parent, ok = e.Store.Project(want)
+	}
+	if !ok && !canonical {
+		parent = e.FindProject(want)
+	}
+	if parent == nil || !parent.Live() || parent.Status == "ignored" {
+		return nil, &TreeError{Code: CodeParentNotFound, Detail: want}
+	}
+	return parent, nil
+}
+
 // editMilestones is have after a whole new list (replace) or one edit, each checked.
-func editMilestones(have []Milestone, replace *[]Milestone, one *MilestoneEdit, now time.Time) ([]Milestone, error) {
+func editMilestones(have []Milestone, replace *[]Milestone, one *MilestoneEdit, allocatedID string, now time.Time) ([]Milestone, error) {
 	newID := func(taken []Milestone, n int) string {
 		for i := n; ; i++ {
 			id := fmt.Sprintf("m%x", now.UnixNano()/1000+int64(i))
@@ -184,10 +240,11 @@ func editMilestones(have []Milestone, replace *[]Milestone, one *MilestoneEdit, 
 	} else {
 		out = slices.Clone(have)
 		at := -1
-		if one.ID != "" {
-			at = slices.IndexFunc(out, func(m Milestone) bool { return m.ID == one.ID })
-			if at < 0 {
-				return nil, &TreeError{Code: CodeMilestoneNotFound, Detail: one.ID}
+		id := cmp.Or(one.ID, allocatedID)
+		if id != "" {
+			at = milestoneIndex(out, id)
+			if at < 0 && one.ID != "" {
+				return nil, &TreeError{Code: CodeMilestoneNotFound, Detail: id}
 			}
 		}
 		switch {
@@ -196,7 +253,10 @@ func editMilestones(have []Milestone, replace *[]Milestone, one *MilestoneEdit, 
 		case one.Remove:
 			return nil, &TreeError{Code: CodeMilestoneInvalid, Detail: "remove needs the milestone's id"}
 		case at < 0:
-			m := Milestone{ID: newID(out, 0), State: MilestoneOpen}
+			if id == "" {
+				id = newID(out, 0)
+			}
+			m := Milestone{ID: id, State: MilestoneOpen}
 			if one.Title != nil {
 				m.Title = *one.Title
 			}
@@ -247,18 +307,20 @@ func (e *Engine) writeTree(slug string, t treeEdit) error {
 	if t.parent == nil && t.milestones == nil {
 		return nil
 	}
-	return e.Store.editProjectTree(slug, func(f *treeFields) bool {
-		if t.parent != nil {
-			f.Parent = *t.parent
-			f.LockedFields = addUnique(f.LockedFields, "parent")
-		}
-		if t.milestones != nil {
-			f.Milestones = *t.milestones
-			f.LockedFields = addUnique(f.LockedFields, "milestones")
-		}
-		slices.Sort(f.LockedFields)
-		return true
-	})
+	return e.Store.editProjectTree(slug, t.apply)
+}
+
+func (t treeEdit) apply(f *treeFields) bool {
+	if t.parent != nil {
+		f.Parent = *t.parent
+		f.LockedFields = addUnique(f.LockedFields, "parent")
+	}
+	if t.milestones != nil {
+		f.Milestones = *t.milestones
+		f.LockedFields = addUnique(f.LockedFields, "milestones")
+	}
+	slices.Sort(f.LockedFields)
+	return true
 }
 
 // treeFields are the parts of a project's meta.json a tree edit changes.

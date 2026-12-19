@@ -1,14 +1,16 @@
 #if os(iOS)
 import AVFoundation
 import BeautifulUI
+import PersonaModuleAPI
+import PersonaWire
 import Photos
 import SwiftUI
 import UIKit
 
 // The composer's 「+」 on the iPhone (docs/apple/ios.md, New shell, "Attach panel"): a system sheet that opens at half
 // height and drags to full (detents medium and large, the system's grabber), like the system's photo picker. Recent photos
-// in three equal square columns (the camera one cell like the others) under a header, and a bar at the sheet's foot
-// (Photos, Files, More) that the keyboard pushes up. Photos picked turn the bar into a caption (the draft) and Send.
+// in three equal square columns (the camera one cell like the others), with Files and Scan above them. The second tab
+// quotes a source in the draft. Picked photos turn the tab bar into the caption and Send.
 
 /// What was picked in the panel: the photos and videos (by `PHAsset.localIdentifier`) in the order picked, and those of
 /// them edited there, which go as edited.
@@ -30,22 +32,76 @@ enum AttachOutcome {
 
 /// The panel's tabs, in the bar's order.
 enum AttachTab: String, CaseIterable, Identifiable {
-    case photos, files, more
+    case media, context
     var id: String { rawValue }
+    var accessibilityID: String { "attach-tab-\(rawValue)" }
 
     var title: String {
         switch self {
-        case .photos: String(localized: "Photos")
-        case .files: String(localized: "Files")
-        case .more: String(localized: "More")
+        case .media: String(localized: "Photos & Files")
+        case .context: String(localized: "attachment.tab.context", defaultValue: "Context",
+                              comment: "Tab for adding a file mention, chat mention, note, to-do or Inbox item to the draft")
         }
     }
 
     var symbol: String {
         switch self {
-        case .photos: Theme.Icon.photos
-        case .files: Theme.Icon.file
-        case .more: Theme.Icon.more
+        case .media: Theme.Icon.photos
+        case .context: Theme.Icon.addContext
+        }
+    }
+}
+
+/// The panel's context card and the compact menu use the same sources and identifiers.
+enum AttachContextAction: Identifiable, Equatable {
+    case mention, mentionFile, mentionSession
+    case pick(ContextPickKind)
+
+    static func all(in placement: UIPlacementProjection?) -> [Self] {
+        mentions(in: placement, at: .more) + ContextPickKind.offered(in: placement).map(Self.pick)
+    }
+
+    static func mentions(in placement: UIPlacementProjection?, at visibility: UIPlacementVisibility) -> [Self] {
+        let file = placement?.deviceVisibility(of: ComposerActionPlacement.referenceFile.id)
+            ?? ComposerActionPlacement.referenceFile.nativeVisibility
+        let session = placement?.deviceVisibility(of: ComposerActionPlacement.referenceSession.id)
+            ?? ComposerActionPlacement.referenceSession.nativeVisibility
+        if visibility == .more, file == .more, session == .more { return [.mention] }
+        return (file == visibility ? [Self.mentionFile] : []) + (session == visibility ? [.mentionSession] : [])
+    }
+
+    var filter: MentionSource.Filter? {
+        switch self {
+        case .mentionFile: .files
+        case .mentionSession: .sessions
+        case .mention, .pick: nil
+        }
+    }
+
+    var id: String {
+        switch self {
+        case .mention: "composer-menu-mention"
+        case .mentionFile: "composer-menu-mention-file"
+        case .mentionSession: "composer-menu-mention-session"
+        case .pick(let kind): "attach-context-\(kind.rawValue)"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .mention: String(localized: "Mention a File or Session")
+        case .mentionFile: String(localized: "Mention a File")
+        case .mentionSession: String(localized: "Mention a Session")
+        case .pick(let kind): kind.menuTitle
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .mention: Theme.Icon.mention
+        case .mentionFile: Theme.Icon.file
+        case .mentionSession: Theme.Icon.conversation
+        case .pick(let kind): kind.symbol
         }
     }
 }
@@ -64,9 +120,6 @@ final class AttachPanel {
 
     /// What was picked, with the edits of those of them edited here.
     var picks: AttachPicks { AttachPicks(ids: picked, edited: edited.filter { picked.contains($0.key) }) }
-
-    /// A row of the composer's (the More tab) closes the sheet, then acts.
-    func close(then action: @escaping () -> Void) { leave(.then(picks, action)) }
 
     fileprivate func leave(_ outcome: AttachOutcome) {
         guard shown else { return }
@@ -270,47 +323,39 @@ private enum AttachWarmSlot {
 /// never reassigned on open or close (#6235).
 @MainActor
 @Observable
-private final class AttachSheetState<More: View> {
+private final class AttachSheetState {
     var caption = ""
     var photoRoom = ImageLimits.standard.perMessage
     var videoRoom = VideoAttachments.most
     var hasCamera = false
-    var showsMore = true
+    var placement: UIPlacementProjection? {
+        didSet {
+            contextActions = AttachContextAction.all(in: placement)
+            if contextActions.isEmpty { tab = .media }
+        }
+    }
+    private(set) var contextActions = AttachContextAction.all(in: nil)
     var initialWidth: CGFloat = Theme.Space.flush
     /// False on a cold opening's presentation frame so `UISheetPresentationController` animates in without laying out
     /// `LazyVGrid` in the same frame; `LiftFrames` skips one display-link tick to mount it on a later frame and keeps it
     /// ready across warm openings.
     var gridReady = false
-    var tab: AttachTab = .photos
+    var tab: AttachTab = .media
     var previewing: AttachPreview?
     /// Incremented after close only when the user scrolled away from the top, replacing the `ScrollView` identity so
     /// off-screen `LazyVGrid` cell state is freed and the next opening starts at the top (`P11`).
     var gridGeneration = 0
-    /// Observed only by `AttachMorePage` so composer status changes update the More tab while open without invalidating
-    /// the Photos grid. Written via pure assignment from `rawMoreRevision` so `updateUIView` never subscribes to it.
-    var moreRevision = 0
-
-    @ObservationIgnored private var rawMoreRevision = 0
     @ObservationIgnored private var rawGridGeneration = 0
     @ObservationIgnored private(set) var isGridReady = false
     @ObservationIgnored var camera: (() -> Void)?
+    @ObservationIgnored var scan: (() -> Void)?
     @ObservationIgnored var files: () -> Void = {}
     @ObservationIgnored var allPhotos: () -> Void = {}
-    @ObservationIgnored var more: () -> More
+    @ObservationIgnored var reference: (AttachContextAction) -> Void = { _ in }
     @ObservationIgnored var expand: () -> Void = {}
     @ObservationIgnored var setExternalCaption: (String) -> Void = { _ in }
     @ObservationIgnored var afterPreview: (() -> Void)?
     @ObservationIgnored var gridAwayFromTop = false
-
-    init(more: @escaping () -> More) {
-        self.more = more
-    }
-
-    /// Bumps `moreRevision` via setter-only assignment (no `_modify` read), safe to call inside `updateUIView`.
-    func bumpMoreRevision() {
-        rawMoreRevision &+= 1
-        moreRevision = rawMoreRevision
-    }
 
     func setGridReady(_ ready: Bool) {
         guard isGridReady != ready else { return }
@@ -330,11 +375,11 @@ private final class AttachSheetState<More: View> {
     }
 
     var needsResetAfterClose: Bool {
-        tab != .photos || previewing != nil || gridAwayFromTop
+        tab != .media || previewing != nil || gridAwayFromTop
     }
 
     func resetAfterClose() {
-        if tab != .photos { tab = .photos }
+        if tab != .media { tab = .media }
         if previewing != nil { previewing = nil }
         afterPreview = nil
         if gridAwayFromTop {
@@ -346,9 +391,9 @@ private final class AttachSheetState<More: View> {
 }
 
 /// The panel: the content of the composer's sheet (`AttachSheetHost`), which sets its detents.
-private struct AttachSheet<More: View>: View {
+private struct AttachSheet: View {
     let panel: AttachPanel
-    let state: AttachSheetState<More>
+    let state: AttachSheetState
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.buiTheme) private var theme
@@ -356,7 +401,6 @@ private struct AttachSheet<More: View>: View {
     @State private var width: CGFloat = 0
     @FocusState private var captionFocused: Bool
 
-    private var tabs: [AttachTab] { state.showsMore ? AttachTab.allCases : [.photos, .files] }
     private var picked: [String] { panel.picked }
     private var picks: AttachPicks { panel.picks }
     private var surface: Color { AppStyle.current.usesBeautifulUI ? theme.colors.surface : Theme.Shell.composer }
@@ -379,11 +423,11 @@ private struct AttachSheet<More: View>: View {
         )
         VStack(spacing: Theme.Space.flush) {
             header
-            page(width: layoutWidth)
+            page(width: layoutWidth).clipped()
+            // Reserve the measured footer height, including with the caption keyboard up. A list's scroll content
+            // otherwise extends behind the floating pill even when the pill is in a safe area inset.
+            bar(width: layoutWidth)
         }
-        // The bar sits on the sheet's safe area: over the home indicator, or over the keyboard while the caption is
-        // typed, so the field and what is typed stay in sight (#3704, #3004); the grid scrolls under it to its end.
-        .safeAreaInset(edge: .bottom, spacing: Theme.Space.flush) { bar(width: layoutWidth) }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(surface.ignoresSafeArea())
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { next in
@@ -415,8 +459,8 @@ private struct AttachSheet<More: View>: View {
         let id = asset.localIdentifier
         panel.edited[id] = edit.edits.isEmpty ? nil : edit
         if !panel.picked.contains(id) {
-            guard AttachGrid<More>.hasRoom(for: asset, picked: panel.picked, photoRoom: state.photoRoom, videoRoom: state.videoRoom) else {
-                AppModel.shared.toast = Toast(AttachGrid<More>.noRoom(for: asset), style: .error)
+            guard AttachGrid.hasRoom(for: asset, picked: panel.picked, photoRoom: state.photoRoom, videoRoom: state.videoRoom) else {
+                AppModel.shared.toast = Toast(AttachGrid.noRoom(for: asset), style: .error)
                 return
             }
             panel.picked.append(id)
@@ -428,7 +472,7 @@ private struct AttachSheet<More: View>: View {
     private var header: some View {
         let currentTab = state.tab
         return ZStack {
-            Text(currentTab == .photos ? String(localized: "Recents") : currentTab.title)
+            Text(currentTab == .media ? String(localized: "Recents") : currentTab.title)
                 .font(Theme.Font.heading)
                 .lineLimit(1)
                 .contentTransition(.opacity)
@@ -443,7 +487,7 @@ private struct AttachSheet<More: View>: View {
                 .accessibilityLabel("Close")
                 .accessibilityIdentifier("attach-close")
                 Spacer()
-                if currentTab == .photos {
+                if currentTab == .media {
                     Button { leave(.then(picks, state.allPhotos)) } label: {
                         Text("All Photos").font(Theme.Font.secondaryMedium).lineLimit(1)
                             .scaledFrame(minHeight: Theme.Size.tapTarget)
@@ -469,9 +513,18 @@ private struct AttachSheet<More: View>: View {
     @ViewBuilder private func page(width: CGFloat) -> some View {
         ZStack(alignment: .top) {
             switch state.tab {
-            case .photos: photos(width: width).transition(.asymmetric(insertion: .identity, removal: .opacity))
-            case .files: filesPage.transition(.asymmetric(insertion: .identity, removal: .opacity))
-            case .more: AttachMorePage(state: state).transition(.asymmetric(insertion: .identity, removal: .opacity))
+            case .media:
+                VStack(spacing: Theme.Space.flush) {
+                    mediaActions
+                    photos(width: width)
+                }
+                .transition(.asymmetric(insertion: .identity, removal: .opacity))
+            case .context:
+                AttachContextList(actions: state.contextActions) { action in
+                    let reference = state.reference
+                    leave(.then(picks) { reference(action) })
+                }
+                .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -489,23 +542,38 @@ private struct AttachSheet<More: View>: View {
             case .full, .limited:
                 AttachGrid(panel: panel, state: state, library: library,
                            edited: panel.edited.isEmpty ? [:] : panel.edited.mapValues(\.result), width: width,
-                           showsCamera: showsCameraCell, limited: library.access == .limited)
+                           showsCamera: showsCameraCell && ComposerActionPlacement.camera.shows(in: state.placement),
+                           limited: library.access == .limited)
             }
         }
     }
 
-    private var filesPage: some View {
-        List {
-            Section {
+    private var mediaActions: some View {
+        HStack(spacing: Theme.Space.m) {
+            if state.placement?.deviceVisibility(of: ComposerActionPlacement.attachLocal.id) == nil {
                 Button { leave(.then(picks, state.files)) } label: {
                     Label { Text("Browse Files").lineLimit(1) } icon: { ThemedIcon(Theme.Icon.file) }
+                        .scaledFrame(minHeight: Theme.Size.tapTarget)
                 }
+                .themedButton()
                 .accessibilityIdentifier("attach-browse-files")
-            } footer: {
-                Text("A file goes up to this conversation's computer, and its path into your message.")
+            }
+            Spacer(minLength: Theme.Space.flush)
+            if let scan = state.scan, ComposerActionPlacement.scanDocument.shows(in: state.placement) {
+                Button { leave(.then(picks, scan)) } label: {
+                    Label { Text("Scan Document").lineLimit(1) } icon: { ThemedIcon(Theme.Icon.scanDocument) }
+                        .scaledFrame(minHeight: Theme.Size.tapTarget)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("attach-scan-document")
             }
         }
-        .scrollContentBackground(.hidden)
+        .font(Theme.Font.secondaryMedium)
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.bottom, Theme.Space.s)
+        .dynamicTypeSize(...Theme.Shell.topBarLargestTypeSize)
     }
 
     // MARK: The bar
@@ -514,15 +582,18 @@ private struct AttachSheet<More: View>: View {
     @ViewBuilder private func bar(width: CGFloat) -> some View {
         ZStack(alignment: .bottom) {
             if picked.isEmpty {
-                // A fixed pill: its labels stop growing where the shell's top bars do.
-                AttachTabBar(tabs: tabs, selected: state.tab, width: AttachLayout.barWidth(tabs: tabs.count, width: width), pick: pick)
-                    .dynamicTypeSize(...Theme.Shell.topBarLargestTypeSize)
-                    .transition(.opacity)
+                if !state.contextActions.isEmpty {
+                    // A fixed pill: its labels stop growing where the shell's top bars do.
+                    AttachTabBar(selected: state.tab, width: AttachLayout.barWidth(width: width), pick: pick)
+                        .dynamicTypeSize(...Theme.Shell.topBarLargestTypeSize)
+                        .transition(.opacity)
+                }
             } else {
                 captionBar
                     .transition(.opacity)
             }
         }
+        .padding(.top, Theme.Space.xs)
         .padding(.bottom, Theme.Space.s)
         .frame(maxWidth: .infinity)
         .animation(reduceMotion ? nil : Theme.Motion.attachBarSwap, value: picked.isEmpty)
@@ -570,13 +641,32 @@ private struct AttachSheet<More: View>: View {
     }
 }
 
-private struct AttachMorePage<More: View>: View {
-    let state: AttachSheetState<More>
+private struct AttachContextList: View {
+    let actions: [AttachContextAction]
+    let pick: (AttachContextAction) -> Void
 
     var body: some View {
-        let _ = state.moreRevision
-        List { state.more() }
-            .scrollContentBackground(.hidden)
+        List {
+            Section {
+                ForEach(actions) { action in
+                    Button { pick(action) } label: {
+                        Label {
+                            Text(action.title).foregroundStyle(Color.primary).lineLimit(1)
+                        } icon: {
+                            ThemedIcon(action.symbol).foregroundStyle(Theme.accent)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier(action.id)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.top, Theme.Space.xs, for: .scrollContent)
+        .accessibilityIdentifier("attach-context-list")
     }
 }
 
@@ -589,15 +679,15 @@ private enum AttachDebug {
 
 /// The floating tab bar: a pill of tabs, a highlight sliding under the one shown.
 struct AttachTabBar: View {
-    var tabs: [AttachTab]
     var selected: AttachTab
     var width: CGFloat
     var pick: (AttachTab) -> Void
     @Namespace private var lens
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: Theme.Space.flush) {
-            ForEach(tabs) { tab in
+            ForEach(AttachTab.allCases) { tab in
                 Button { pick(tab) } label: {
                     VStack(spacing: Theme.Space.xxs) {
                         ThemedIcon(tab.symbol)
@@ -609,7 +699,12 @@ struct AttachTabBar: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background {
                         if tab == selected {
-                            Capsule().fill(Theme.Fill.chip).matchedGeometryEffect(id: "lens", in: lens)
+                            let highlight = Capsule().fill(Theme.Fill.chip)
+                            if reduceMotion {
+                                highlight
+                            } else {
+                                highlight.matchedGeometryEffect(id: "lens", in: lens)
+                            }
                         }
                     }
                     .contentShape(.rect)
@@ -617,20 +712,20 @@ struct AttachTabBar: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(tab == selected ? .isSelected : [])
-                .accessibilityIdentifier("attach-tab-\(tab.rawValue)")
+                .accessibilityIdentifier(tab.accessibilityID)
             }
         }
         .padding(Theme.Attach.barLensInset)
         .frame(width: width, height: Theme.Attach.barHeight)
         .modifier(ComposerSurface())
-        .animation(Theme.Motion.attachLens, value: selected)
+        .animation(reduceMotion ? nil : Theme.Motion.attachLens, value: selected)
     }
 }
 
 /// The grid of recent photos: three equal square columns, the camera first as one cell like the others.
-private struct AttachGrid<More: View>: View {
+private struct AttachGrid: View {
     let panel: AttachPanel
-    let state: AttachSheetState<More>
+    let state: AttachSheetState
     let library: AttachLibrary
     /// The pictures of the photos edited in the panel, drawn in their cells instead of the library's.
     var edited: [String: UIImage]
@@ -697,7 +792,7 @@ private struct AttachGrid<More: View>: View {
         )
     }
 
-    private static func toggle(_ asset: PHAsset, panel: AttachPanel, state: AttachSheetState<More>) {
+    private static func toggle(_ asset: PHAsset, panel: AttachPanel, state: AttachSheetState) {
         let id = asset.localIdentifier
         if let i = panel.picked.firstIndex(of: id) { panel.picked.remove(at: i); return }
         guard hasRoom(for: asset, picked: panel.picked, photoRoom: state.photoRoom, videoRoom: state.videoRoom) else {
@@ -979,44 +1074,46 @@ private struct AttachNoAccess: View {
 /// Puts the panel in a system sheet from the composer, and hands back what it gave once the sheet is down.
 /// Presented in a scene window of its own (`AttachSheetWindow`, above the shell and under `ScreenWindow` / `ToastWindow`)
 /// with a warm `UIHostingController` so opening or closing + does not dim or re-layout the conversation underneath (#6235).
-struct AttachSheetHost<More: View>: ViewModifier {
+struct AttachSheetHost: ViewModifier {
     let panel: AttachPanel
     @Binding var caption: String
     var photoRoom: Int
     var videoRoom: Int
     var camera: (() -> Void)?
+    var scan: (() -> Void)?
     var files: () -> Void
+    var placement: UIPlacementProjection?
     var allPhotos: () -> Void
-    var showsMore: Bool
-    @ViewBuilder var more: () -> More
+    var reference: (AttachContextAction) -> Void
     var finish: (AttachOutcome) -> Void
 
     func body(content: Content) -> some View {
         content.background {
             AttachSheetBridge(panel: panel, caption: $caption, photoRoom: photoRoom, videoRoom: videoRoom,
-                              camera: camera, files: files, allPhotos: allPhotos, showsMore: showsMore,
-                              more: more, finish: finish)
+                              camera: camera, scan: scan, files: files, placement: placement, allPhotos: allPhotos,
+                              reference: reference, finish: finish)
         }
     }
 }
 
 /// Reads `panel.shown` in a leaf view (`P5`) so opening or closing the sheet does not re-evaluate the chat page.
-private struct AttachSheetBridge<More: View>: View {
+private struct AttachSheetBridge: View {
     let panel: AttachPanel
     @Binding var caption: String
     var photoRoom: Int
     var videoRoom: Int
     var camera: (() -> Void)?
+    var scan: (() -> Void)?
     var files: () -> Void
+    var placement: UIPlacementProjection?
     var allPhotos: () -> Void
-    var showsMore: Bool
-    var more: () -> More
+    var reference: (AttachContextAction) -> Void
     var finish: (AttachOutcome) -> Void
 
     var body: some View {
         AttachSheetPresenter(shown: panel.shown, panel: panel, caption: $caption, photoRoom: photoRoom,
-                             videoRoom: videoRoom, camera: camera, files: files, allPhotos: allPhotos,
-                             showsMore: showsMore, more: more, finish: finish)
+                             videoRoom: videoRoom, camera: camera, scan: scan, files: files, placement: placement, allPhotos: allPhotos,
+                             reference: reference, finish: finish)
             .frame(width: Theme.Space.flush, height: Theme.Space.flush)
             .accessibilityHidden(true)
     }
@@ -1045,11 +1142,11 @@ private struct AttachRootInterruptWatcher: View {
 
 /// Sets the app's environment on the hosted sheet once, as `ToastWindowRoot` does for `ToastWindow`, without replacing
 /// the hosting controller's own `\.self` entries (#995, #1006).
-private struct AttachSheetRoot<More: View>: View {
+private struct AttachSheetRoot: View {
     @Environment(\.dynamicTypeSize) private var systemTypeSize
     let model: AppModel
     let panel: AttachPanel
-    let state: AttachSheetState<More>
+    let state: AttachSheetState
 
     var body: some View {
         let size = model.textSize.applied(to: systemTypeSize)
@@ -1081,20 +1178,21 @@ private final class AttachSheetWindow: UIWindow {
     }
 }
 
-private struct AttachSheetPresenter<More: View>: UIViewRepresentable {
+private struct AttachSheetPresenter: UIViewRepresentable {
     let shown: Bool
     let panel: AttachPanel
     @Binding var caption: String
     var photoRoom: Int
     var videoRoom: Int
     var camera: (() -> Void)?
+    var scan: (() -> Void)?
     var files: () -> Void
+    var placement: UIPlacementProjection?
     var allPhotos: () -> Void
-    var showsMore: Bool
-    var more: () -> More
+    var reference: (AttachContextAction) -> Void
     var finish: (AttachOutcome) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(more: more, finish: finish) }
+    func makeCoordinator() -> Coordinator { Coordinator(finish: finish) }
 
     func makeUIView(context: Context) -> AnchorView {
         let view = AnchorView()
@@ -1113,15 +1211,15 @@ private struct AttachSheetPresenter<More: View>: UIViewRepresentable {
         coordinator.finish = finish
         let state = coordinator.state
         state.camera = camera
+        state.scan = scan
         state.files = files
-        state.allPhotos = allPhotos
-        state.more = more
-        // Never read `@Observable` fields of `state` inside `updateUIView`: `PlatformViewChild.updateValue()` runs inside
-        // an observation tracking scope, so reading + writing a field (such as `&+= 1` via `_modify`) subscribes and
-        // immediately re-invalidates `AttachSheetPresenter` in an endless loop (#6235).
-        if shown || coordinator.isPresented {
-            state.bumpMoreRevision()
+        if coordinator.lastPlacement != placement {
+            coordinator.lastPlacement = placement
+            state.placement = placement
         }
+        state.allPhotos = allPhotos
+        state.reference = reference
+        // Never read observable sheet state here: subscribing to a value updated by this bridge creates a loop (#6235).
         state.setExternalCaption = { [weak coordinator] next in
             coordinator?.lastCaption = next
             if $caption.wrappedValue != next { $caption.wrappedValue = next }
@@ -1142,10 +1240,6 @@ private struct AttachSheetPresenter<More: View>: UIViewRepresentable {
         if coordinator.lastHasCamera != hasCamera {
             coordinator.lastHasCamera = hasCamera
             state.hasCamera = hasCamera
-        }
-        if coordinator.lastShowsMore != showsMore {
-            coordinator.lastShowsMore = showsMore
-            state.showsMore = showsMore
         }
         let styleKey = "\(AppStyle.current.rawValue)|\(context.environment.colorScheme)"
         if coordinator.lastSurfaceKey != styleKey || coordinator.lastSurface == nil {
@@ -1175,8 +1269,8 @@ private struct AttachSheetPresenter<More: View>: UIViewRepresentable {
         weak var previousKeyWindow: UIWindow?
         var sheetWindow: AttachSheetWindow?
         var rootController: UIViewController?
-        var sheetController: UIHostingController<AttachSheetRoot<More>>?
-        let state: AttachSheetState<More>
+        var sheetController: UIHostingController<AttachSheetRoot>?
+        let state = AttachSheetState()
         let frames = LiftFrames()
         var loadTask: Task<Void, Never>?
         var memoryObserver: NSObjectProtocol?
@@ -1185,7 +1279,7 @@ private struct AttachSheetPresenter<More: View>: UIViewRepresentable {
         var lastPhotoRoom: Int?
         var lastVideoRoom: Int?
         var lastHasCamera: Bool?
-        var lastShowsMore: Bool?
+        var lastPlacement: UIPlacementProjection?
         var lastInitialWidth: CGFloat = 0
         var lastSurfaceKey = ""
         var lastSurface: UIColor?
@@ -1196,8 +1290,7 @@ private struct AttachSheetPresenter<More: View>: UIViewRepresentable {
         var pendingOpen = false
         var evictAfterClose = false
 
-        init(more: @escaping () -> More, finish: @escaping (AttachOutcome) -> Void) {
-            self.state = AttachSheetState(more: more)
+        init(finish: @escaping (AttachOutcome) -> Void) {
             self.finish = finish
             super.init()
             self.state.expand = { [weak self] in self?.expandToLarge() }
@@ -1458,7 +1551,7 @@ private struct AttachSheetPresenter<More: View>: UIViewRepresentable {
             return w
         }
 
-        private func ensureSheetController(panel: AttachPanel) -> UIHostingController<AttachSheetRoot<More>> {
+        private func ensureSheetController(panel: AttachPanel) -> UIHostingController<AttachSheetRoot> {
             if let existing = sheetController, existing.rootView.panel === panel {
                 return existing
             }
@@ -1500,38 +1593,24 @@ private enum AttachTop {
     }
 }
 
-/// A row of what + offers besides photos and files (#3225): in the panel's More tab it closes the panel, then acts; in
-/// the menu (`AttachMenuItems`) it acts.
-struct AttachMoreRow: Identifiable {
+struct AttachMenuRow: Identifiable {
     let id: String
     let title: String
     let symbol: String
-    /// The "/" word a quick command's title ends with (「压缩上下文 /compact」): the menu draws it as the row's second
-    /// line, so the title stays on one.
-    var word: String? = nil
-    var destructive = false
-    var disabled = false
     let action: () -> Void
-
-    /// The title without its trailing `word`, and the word; nil when the title does not end with it.
-    var split: (title: String, word: String)? {
-        guard let word, title.hasSuffix(" " + word) else { return nil }
-        return (String(title.dropLast(word.count + 1)), word)
-    }
 }
 
-struct AttachMoreSection: Identifiable {
+struct AttachMenuSection: Identifiable {
     let id: String
     let title: String?
-    let rows: [AttachMoreRow]
-    /// The menu folds the section into a submenu with this icon and the section's title; the More tab keeps it a section.
+    let rows: [AttachMenuRow]
+    /// A title and symbol together turn the section into a submenu.
     var symbol: String? = nil
 }
 
-/// What + offers besides photos and files as menu items, in their order (the menu puts the first nearest the finger):
-/// the iPhone's touch and hold on + and the iPad's + menu, from the same list as the panel's More tab (#3225).
+/// The iPhone's touch and hold on + and the iPad's + menu (#3225).
 struct AttachMenuItems: View {
-    let sections: [AttachMoreSection]
+    let sections: [AttachMenuSection]
 
     var body: some View {
         ForEach(sections) { section in
@@ -1546,43 +1625,12 @@ struct AttachMenuItems: View {
         }
     }
 
-    private func rows(_ section: AttachMoreSection) -> some View {
+    private func rows(_ section: AttachMenuSection) -> some View {
         ForEach(section.rows) { row in
-            // A menu draws a second line only from a second Text right in the label (docs/lessons/ios.md, #1307).
-            if let split = row.split {
-                item(row) { Text(split.title); Text(split.word); Theme.Icon.image(row.symbol) }
-            } else {
-                item(row) { Label { Text(row.title).lineLimit(1) } icon: { Theme.Icon.image(row.symbol) } }
+            Button(action: row.action) {
+                Label { Text(row.title).lineLimit(1) } icon: { Theme.Icon.image(row.symbol) }
             }
-        }
-    }
-
-    /// The identifier right on the button, as the composer's menus had it; UI tests fall back on the title where UIKit's
-    /// menu drops it.
-    private func item(_ row: AttachMoreRow, @ViewBuilder label: () -> some View) -> some View {
-        Button(role: row.destructive ? .destructive : nil, action: row.action, label: label)
             .accessibilityIdentifier(row.id)
-            .disabled(row.disabled)
-    }
-}
-
-struct AttachMoreRows: View {
-    let panel: AttachPanel
-    let sections: [AttachMoreSection]
-
-    var body: some View {
-        ForEach(sections) { section in
-            Section {
-                ForEach(section.rows) { row in
-                    Button(role: row.destructive ? .destructive : nil) { panel.close(then: row.action) } label: {
-                        Label { Text(row.title).lineLimit(1) } icon: { ThemedIcon(row.symbol) }
-                    }
-                    .disabled(row.disabled)
-                    .accessibilityIdentifier(row.id)
-                }
-            } header: {
-                if let title = section.title { Text(title) }
-            }
         }
     }
 }
@@ -1598,6 +1646,10 @@ extension AttachPanel {
     /// What the iPhone's 「+」 does on a tap (`ShellComposerBar.openAttach`), in a conversation and a new one alike; nil on
     /// the iPad, whose + is the menu. The composer's keyboard goes down as the sheet comes up.
     func opener(focused: FocusState<Bool>.Binding) -> ((CGRect) -> Void)? {
+        opener(focused: Binding(get: { focused.wrappedValue }, set: { focused.wrappedValue = $0 }))
+    }
+
+    func opener(focused: Binding<Bool>) -> ((CGRect) -> Void)? {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
         return { _ in
             focused.wrappedValue = false
@@ -1606,47 +1658,79 @@ extension AttachPanel {
     }
 }
 
-extension AttachMoreSection {
-    /// The rows every composer's + offers besides photos and files, in their order (#3225, #3805): the camera, then
-    /// Mention. A row whose action is nil is not there (no camera). No Voice Chat or Call Persona rows (#9887 one
-    /// button): the composer's phone icon is the one voice entry.
-    /// `scan`: Scan Document (#3720), next to Take Photo. `meeting`: Persona's main conversation's Meeting Recording
-    /// (#3723), the sidebar's row by its words: with a recording under way it says so and opens it. `context`: Add as
-    /// Context › Knowledge Note… / To-do… / Inbox Item… (#3721), folded under Mention.
-    /// `modules`: the active modules' composer actions (`Modules.registry.composerActions`, Glasses Photo), after Scan
-    /// Document, each row `attach-<id>`; `open` presents one's sheet.
+/// The optional attachment and reference shortcuts reuse the composer's pickers.
+struct ComposerAttachmentShortcuts: View {
+    let placement: UIPlacementProjection?
+    let files: () -> Void
+    let mention: (AttachContextAction) -> Void
+
+    var body: some View {
+        let showsFiles = placement?.deviceVisibility(of: ComposerActionPlacement.attachLocal.id) == .pinned
+        let references = AttachContextAction.mentions(in: placement, at: .pinned)
+        if showsFiles || !references.isEmpty {
+            HStack(spacing: Theme.Space.xs) {
+                if showsFiles {
+                    shortcut("Files", symbol: Theme.Icon.file, id: "composer-pinned-files", action: files)
+                }
+                ForEach(references) { reference in
+                    shortcut(reference.title, symbol: reference.symbol, id: "pinned-" + reference.id) { mention(reference) }
+                }
+            }
+            .padding(.horizontal, Theme.Space.s)
+        }
+    }
+
+    private func shortcut(_ title: String, symbol: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { ThemedIcon(symbol).tapTargetFrame().contentShape(.rect) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityShowsLargeContentViewer { ThemedIcon(symbol); Text(title) }
+            .accessibilityIdentifier(id)
+    }
+}
+
+extension AttachMenuSection {
+    /// Camera, scanner and module actions when available, followed by mentions and the context pickers.
     static func common(camera: (() -> Void)?, scan: (() -> Void)? = nil,
                        modules: [ModuleComposerAction] = [], open: @escaping (ModuleComposerAction) -> Void = { _ in },
-                       meeting: (() -> Void)? = nil, mention: @escaping () -> Void,
-                       context: ((ContextPickKind) -> Void)? = nil) -> [AttachMoreSection] {
-        var capture: [AttachMoreRow] = []
-        if let camera { capture.append(AttachMoreRow(id: "composer-menu-camera", title: String(localized: "Take Photo [Chat View 6e3a10]"), symbol: Theme.Icon.camera, action: camera)) }
-        if let scan { capture.append(AttachMoreRow(id: "composer-menu-scan", title: String(localized: "Scan Document"), symbol: Theme.Icon.scanDocument, action: scan)) }
-        capture += modules.map { action in
-            AttachMoreRow(id: "attach-" + action.id, title: String(localized: action.title), symbol: action.symbol) { open(action) }
+                       placement: UIPlacementProjection? = nil,
+                       mention: @escaping (AttachContextAction) -> Void,
+                       context: ((ContextPickKind) -> Void)? = nil) -> [Self] {
+        var capture: [AttachMenuRow] = []
+        if let camera, ComposerActionPlacement.camera.shows(in: placement) {
+            capture.append(AttachMenuRow(id: "composer-menu-camera", title: String(localized: "Take Photo [Chat View 6e3a10]"),
+                                         symbol: Theme.Icon.camera, action: camera))
         }
-        if let meeting {
-            capture.append(AttachMoreRow(id: "composer-menu-meeting", title: MeetingWords.running ?? MeetingWords.start,
-                                         symbol: Theme.Icon.recording, action: meeting))
+        if let scan, ComposerActionPlacement.scanDocument.shows(in: placement) {
+            capture.append(AttachMenuRow(id: "composer-menu-scan", title: String(localized: "Scan Document"),
+                                         symbol: Theme.Icon.scanDocument, action: scan))
         }
-        var sections: [AttachMoreSection] = []
-        if !capture.isEmpty { sections.append(AttachMoreSection(id: "capture", title: nil, rows: capture)) }
-        sections.append(AttachMoreSection(id: "mention", title: nil, rows: [
-            AttachMoreRow(id: "composer-menu-mention", title: String(localized: "Mention a File or Session"), symbol: Theme.Icon.mention, action: mention),
-        ]))
-        if let context {
-            sections.append(AttachMoreSection(id: "context", title: String(localized: "Add as Context"), rows: ContextPickKind.allCases.map { kind in
-                AttachMoreRow(id: "attach-context-\(kind.rawValue)", title: kind.menuTitle, symbol: kind.symbol) { context(kind) }
+        capture += modules.compactMap { action in
+            guard ComposerActionPlacement.attachment(module: action.module, action: action.id)?.shows(in: placement) == true else { return nil }
+            return AttachMenuRow(id: "attach-" + action.id, title: String(localized: action.title), symbol: action.symbol) { open(action) }
+        }
+        var sections: [Self] = []
+        if !capture.isEmpty { sections.append(Self(id: "capture", title: nil, rows: capture)) }
+        let mentions = AttachContextAction.mentions(in: placement, at: .more).map { reference in
+            AttachMenuRow(id: reference.id, title: reference.title, symbol: reference.symbol) { mention(reference) }
+        }
+        if !mentions.isEmpty { sections.append(Self(id: "mention", title: nil, rows: mentions)) }
+        let kinds = ContextPickKind.offered(in: placement)
+        if let context, !kinds.isEmpty {
+            sections.append(Self(id: "context", title: String(localized: "Add as Context"), rows: kinds.map { kind in
+                let reference = AttachContextAction.pick(kind)
+                return AttachMenuRow(id: reference.id, title: reference.title, symbol: reference.symbol) { context(kind) }
             }, symbol: Theme.Icon.addContext))
         }
         return sections
     }
 
     /// The prompts the hub's extensions declare, folded into a submenu in the menu; nil when there are none.
-    static func prompts(_ prompts: [ExtensionTextTemplate], fill: @escaping (ExtensionTextTemplate) -> Void) -> AttachMoreSection? {
-        guard !prompts.isEmpty else { return nil }
-        return AttachMoreSection(id: "prompts", title: String(localized: "Extension Prompts"), rows: prompts.map { prompt in
-            AttachMoreRow(id: "extension-prompt-\(prompt.id)", title: prompt.title, symbol: Theme.Icon.insert) { fill(prompt) }
+    static func prompts(_ prompts: [ExtensionTextTemplate], placement: UIPlacementProjection?,
+                        fill: @escaping (ExtensionTextTemplate) -> Void) -> Self? {
+        guard !prompts.isEmpty, ComposerActionPlacement.extensionPrompts.shows(in: placement) else { return nil }
+        return Self(id: "prompts", title: String(localized: "Extension Prompts"), rows: prompts.map { prompt in
+            AttachMenuRow(id: "extension-prompt-\(prompt.id)", title: prompt.title, symbol: Theme.Icon.insert) { fill(prompt) }
         }, symbol: Theme.Icon.plugins)
     }
 }

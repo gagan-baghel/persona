@@ -29,11 +29,11 @@ final class DictationBarTests: XCTestCase {
         super.tearDown()
     }
 
-    @MainActor private func openMain(_ more: [String] = []) {
+    @MainActor private func openMain(_ more: [String] = [], heard: String? = nil) {
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
         app = XCUIApplication()
         app.launchArguments = ["-pairURL", pair, "-app.tab", "assistant", "-tab", "assistant", "-openAssistant", main,
-                               "-showDictationSample", words] + more
+                               "-showDictationSample", heard ?? words] + more
         app.launchPinned()
         XCTAssertTrue(mic.waitForExistence(timeout: 30), "no mic")
         clearDraft()
@@ -216,19 +216,34 @@ final class DictationBarTests: XCTestCase {
         XCTAssertEqual(try sent().count, before, "a hold sent the message")
     }
 
-    /// TEST_RUNNER_PERSONA_SHOTS=<dir> (TEST_RUNNER_PERSONA_SHOTS_APPEARANCE names them light / dark): the mic idle, tapped
+    /// TEST_RUNNER_PERSONA_SHOTS=<dir> (TEST_RUNNER_PERSONA_SHOTS_APPEARANCE names them light / dark): the mic idle, the
+    /// field focused (the open card, one mic in its row), tapped
     /// (the bar, ■ where the mic was), held, and held with the finger slid toward cancel (`-showDictationHold`).
     @MainActor func testShots() throws {
         guard ProcessInfo.processInfo.environment["PERSONA_SHOTS"] != nil else { throw XCTSkip("needs PERSONA_SHOTS") }
         openMain()
         shot("mic-idle")
+        field.tap()
+        let hide = app.buttons["shell-composer-dismiss-keyboard"].firstMatch
+        XCTAssertTrue(hide.waitForExistence(timeout: 5), "the field did not take the focus")
+        sleep(1)
+        shot("composer-focused")
+        hide.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "the keyboard stayed up")
+        // A long transcript, tapped and held: it never sits under the mic or gets clipped (#26755). A fresh composer
+        // for each, as a tap right after the keyboard went down could miss the mic on a busy simulator.
+        let long = "Remind me to book the train to the coast for Saturday morning, pick up the dry cleaning on the way "
+            + "home, and ask Sam whether the dinner on Sunday is still at seven"
+        app.terminate()
+        openMain(heard: long)
         dictate()
+        sleep(10) // one word every 350 ms
         shot("mic-tapped")
         bar("cancel").tap()
         XCTAssertTrue(closed(), "the bar did not close")
         for (name, left) in [("mic-held", "0"), ("mic-sliding", "110")] {
             app.terminate()
-            openMain(["-showDictationHold", left])
+            openMain(["-showDictationHold", left], heard: long)
             sleep(3)
             shot(name)
         }

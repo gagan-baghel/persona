@@ -12,15 +12,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import android.content.res.Resources
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import persona.core.contracts.CoreText
 import persona.core.contracts.Item
 import persona.core.contracts.ModelRefusal
 import persona.core.contracts.parseTime
@@ -41,11 +44,29 @@ import persona.core.designsystem.ReadingContent
 import persona.core.designsystem.rememberCopy
 import persona.core.designsystem.LocalizedFormats
 import persona.core.designsystem.Tokens
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 import persona.core.domain.lines.ApiErrorInfo
+import persona.core.domain.lines.CONTEXT_TOO_LONG_CODE
 import persona.core.domain.lines.ChatLine
+import persona.core.domain.lines.IMAGE_LIMIT_CODE
+import persona.core.domain.lines.compactResendKind
 import java.time.Instant
 import java.time.ZoneId
+
+internal const val COMPACT_AND_RESEND_BUTTON_TAG = "compact-and-resend"
+internal const val COMPACT_AND_RESEND_ERROR_TAG = "compact-and-resend-error"
+
+/** Recovery action state bound to the newest `images_too_large` or `context_too_long` failure line. */
+@Immutable
+internal data class CompactResendAction(
+    val lineId: String,
+    val kind: String,
+    val offered: Boolean,
+    val phase: CompactResendPhase = CompactResendPhase.Idle,
+    val errorMessage: String? = null,
+    val onTrigger: () -> Unit = {},
+)
 
 /**
  * A model API error as a card (D6, iOS `APIErrorCard`): the reason in words with its status, "Temporary" or "Needs action" and
@@ -62,18 +83,68 @@ internal fun ApiErrorLine(line: ChatLine.ApiError) {
     val copy = rememberCopy()
     val palette = PersonaTheme.palette
     val resources = LocalResources.current
-    val retry = actions?.takeIf { it.retryLineId == line.id }?.onRetry
+    val compactAction = actions?.compactResend?.takeIf { it.lineId == line.id }
+    val compactKind = compactAction?.kind ?: compactResendKind(info.code, null)
+    val isContextTooLong = compactKind == CONTEXT_TOO_LONG_CODE
+    val reasonText = when (compactKind) {
+        CONTEXT_TOO_LONG_CODE -> CoreText.of(CoreText.Key.ApiContextTooLong).text()
+        IMAGE_LIMIT_CODE -> CoreText.of(CoreText.Key.ApiImagesTooLarge).text()
+        else -> info.reason.text()
+    }
+    val retry = if (compactKind == null) actions?.takeIf { it.retryLineId == line.id }?.onRetry else null
     val retryButton: (@Composable () -> Unit)? = if (retry != null) ({ JButton(stringResource(R.string.chat_api_error_retry), retry, kind = JButtonKind.Secondary, size = JButtonSize.Medium, icon = PhIcons.ArrowClockwise) }) else null
-    val exhausted = actions?.exhausted?.takeIf { it.lineId == line.id }?.refusal
+    val exhausted = if (compactKind == null) actions?.exhausted?.takeIf { it.lineId == line.id }?.refusal else null
     val exhaustedLines = exhausted?.let { recoveryExhaustedLines(it, resources) }.orEmpty()
-    ErrorCard(
-        info.reason.text(), apiErrorTags(info, line.count, resources), open, { open = !open },
-        action = if (exhaustedLines.isEmpty()) retryButton else ({
+    val hasCompactContent = compactKind != null && (isContextTooLong || compactAction?.offered == true || !compactAction?.errorMessage.isNullOrBlank())
+    val cardAction: (@Composable () -> Unit)? = when {
+        hasCompactContent -> ({
+            Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+                if (isContextTooLong) {
+                    Text(
+                        stringResource(R.string.chat_api_error_context_too_long_hint),
+                        style = PersonaTheme.type.callout,
+                        color = palette.ink2,
+                    )
+                }
+                if (compactAction != null && compactAction.offered) {
+                    val busy = compactAction.phase != CompactResendPhase.Idle
+                    val busyLabel = stringResource(
+                        if (compactAction.phase == CompactResendPhase.Resending) R.string.chat_api_error_resending
+                        else R.string.chat_api_error_compacting,
+                    )
+                    JButton(
+                        text = stringResource(R.string.chat_api_error_compact_and_resend),
+                        onClick = compactAction.onTrigger,
+                        modifier = Modifier.testTag(COMPACT_AND_RESEND_BUTTON_TAG),
+                        kind = JButtonKind.Primary,
+                        size = JButtonSize.Medium,
+                        icon = PersonaIcons.compactContext,
+                        enabled = !busy,
+                        loading = busy,
+                        loadingText = busyLabel,
+                    )
+                }
+                compactAction?.errorMessage?.takeIf(String::isNotBlank)?.let { failure ->
+                    Text(
+                        failure,
+                        style = PersonaTheme.type.caption,
+                        color = palette.danger.text,
+                        modifier = Modifier.testTag(COMPACT_AND_RESEND_ERROR_TAG),
+                    )
+                }
+            }
+        })
+        exhaustedLines.isNotEmpty() -> ({
             Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
                 exhaustedLines.forEach { Text(it, style = PersonaTheme.type.callout, color = palette.ink2) }
                 retryButton?.invoke()
             }
-        }),
+        })
+        else -> retryButton
+    }
+    ErrorCard(
+        reasonText, apiErrorTags(info, line.count, resources), open, { open = !open },
+        action = cardAction,
     ) {
         exhausted?.recoveryTried?.takeIf(String::isNotBlank)?.let {
             Text(stringResource(R.string.chat_model_fallback_recovery_tried, it), style = PersonaTheme.type.caption, color = palette.ink2)
@@ -112,8 +183,9 @@ internal fun apiErrorTime(ts: String?, resources: Resources, zone: ZoneId = Zone
  * in reading order (oldest first).
  */
 internal fun retryLine(lines: List<ChatLine>, working: Boolean, canSend: Boolean, exhausted: Boolean = false,
-    turnFix: TurnErrorFix? = null): String? {
+    turnFix: TurnErrorFix? = null, sessionTurnErrorCode: String? = null): String? {
     val last = lines.lastOrNull() as? ChatLine.ApiError ?: return null
+    if (compactResendKind(last.info.code, sessionTurnErrorCode) != null) return null
     val retryable = exhausted || !last.info.needsAction || turnFix == TurnErrorFix.ToolSearchUnsupported
     return last.id.takeIf { canSend && !working && retryable }
 }

@@ -98,11 +98,11 @@ class InboxHistoryLinksTest {
         val collapsed = InboxRecord(InboxItem("note", kind = "dm", title = "A notice", tier = "noise"), feedId = "notices", source = "lark")
         val landing = persona.feature.inbox.InboxLanding()
         inboxDestinationWithLookup(InboxItemRoute("history"), emptyList(), true, InboxItemPages(), LookupInbox(done), found = landing::land)
-        assertEquals(persona.core.domain.inbox.InboxBar.Landing("done", false), landing.take())
+        assertEquals(persona.core.domain.inbox.InboxBar.Landing("done"), landing.take())
         inboxDestinationWithLookup(InboxItemRoute("note"), listOf(collapsed), true, InboxItemPages(), LookupInbox(null), found = landing::land)
-        assertEquals(persona.core.domain.inbox.InboxBar.Landing("all", true), landing.take())
+        assertEquals(persona.core.domain.inbox.InboxBar.Landing("noise"), landing.take())
         inboxDestinationWithLookup(LarkChatRoute("notices"), listOf(collapsed), true, InboxItemPages(), LookupInbox(null), found = landing::land)
-        assertEquals(persona.core.domain.inbox.InboxBar.Landing("all", true), landing.take())
+        assertEquals(persona.core.domain.inbox.InboxBar.Landing("noise"), landing.take())
         // Nothing found, nothing moves.
         inboxDestinationWithLookup(InboxItemRoute("gone"), emptyList(), true, InboxItemPages(), LookupInbox(null), found = landing::land)
         assertNull(landing.take())
@@ -122,7 +122,7 @@ class InboxHistoryLinksTest {
             persona.core.navigation.AppTab.Agents to listOf(persona.core.navigation.AgentsRoute, persona.core.navigation.InboxRoute, InboxItemRoute("history")),
         ), landings)
         assertNull(landings.getValue(persona.core.navigation.AppTab.Persona).pending)
-        assertEquals(persona.core.domain.inbox.InboxBar.Landing("done", false), landings.getValue(persona.core.navigation.AppTab.Agents).pending)
+        assertEquals(persona.core.domain.inbox.InboxBar.Landing("done"), landings.getValue(persona.core.navigation.AppTab.Agents).pending)
     }
 
     @Test fun loadingWaitsAndAChatLinkSkipsTheItemLookup() = runTest {
@@ -148,7 +148,7 @@ class InboxHistoryLinksTest {
             mapOf(AppTab.Persona to landing),
             personaHosts = listOf(conversation, inboxHost, todos),
         )
-        assertEquals(InboxBar.Landing("done", false), landing.pending)
+        assertEquals(InboxBar.Landing("done"), landing.pending)
         assertEquals(inboxHost, inboxHostStack(todos, listOf(conversation, inboxHost, todos)))
         assertEquals(conversation, inboxHostStack(conversation, listOf(conversation)))
         assertNull(inboxHostStack(listOf(AssistantRoute), listOf(listOf(AssistantRoute), todos)))
@@ -159,7 +159,7 @@ class InboxHistoryLinksTest {
             mapOf(AppTab.Persona to landing),
             personaHosts = listOf(listOf(AssistantRoute), listOf(InboxRoute)),
         )
-        assertEquals("entering stays until the composed list takes it", InboxBar.Landing("", false), landing.pending)
+        assertEquals("entering stays until the composed list takes it", InboxBar.Landing(""), landing.pending)
 
         settleLandings(
             mapOf(AppTab.Persona to listOf(AssistantRoute)),
@@ -173,7 +173,7 @@ class InboxHistoryLinksTest {
     @Test fun aSidebarReturnToTheInboxRootEntersAndAKeptItemLands() {
         val fyi = InboxRecord(InboxItem("note", kind = "dm", title = "Weekly note", tier = "fyi"), feedId = "room", source = "lark")
         val landing = InboxLanding()
-        val entered = InboxBar.Landing("", false)
+        val entered = InboxBar.Landing("")
         inboxSidebarPicked(SidebarPageRoots.Step(InboxRoute, emptyList(), SidebarPageRoots.Move.None), landing, null)
         assertEquals(entered, landing.pending)
         inboxSidebarPicked(SidebarPageRoots.Step(InboxRoute, emptyList(), SidebarPageRoots.Move.PopToRoot), landing, fyi)
@@ -182,11 +182,11 @@ class InboxHistoryLinksTest {
         assertEquals(entered, landing.pending)
         val kept = SidebarPageRoots.Step(InboxRoute, listOf(InboxEventRoute("note")), SidebarPageRoots.Move.SwitchRoot)
         inboxSidebarPicked(kept, landing, inboxRecordOnPath(kept.path, listOf(fyi), landing))
-        assertEquals(InboxBar.Landing("fyi", false), landing.pending)
+        assertEquals(InboxBar.Landing("fyi"), landing.pending)
         inboxSidebarPicked(SidebarPageRoots.Step(InboxRoute, emptyList(), SidebarPageRoots.Move.DrillDown), landing, fyi)
-        assertEquals(InboxBar.Landing("fyi", false), landing.pending)
+        assertEquals(InboxBar.Landing("fyi"), landing.pending)
         inboxSidebarPicked(SidebarPageRoots.Step(TodosRoute, emptyList(), SidebarPageRoots.Move.SwitchRoot), landing, fyi)
-        assertEquals(InboxBar.Landing("fyi", false), landing.pending)
+        assertEquals(InboxBar.Landing("fyi"), landing.pending)
         inboxSidebarPicked(
             SidebarPageRoots.Step(InboxRoute, listOf(InboxItemRoute("missing")), SidebarPageRoots.Move.SwitchRoot),
             landing,
@@ -219,7 +219,7 @@ class InboxHistoryLinksTest {
         val history = InboxRecord(InboxItem("old", kind = "dm", title = "Old note", tier = "fyi", doneAt = "2026-11-01T10:00:00Z"),
             feedId = "room", source = "lark")
         val landing = InboxLanding().apply { land(history) }
-        val entered = InboxBar.Landing("", false)
+        val entered = InboxBar.Landing("")
         assertEquals(fyi, inboxRecordOnPath(listOf(InboxItemUiRoute("note", "ext", "page")), listOf(fyi), landing))
         assertEquals(fyi, inboxRecordOnPath(listOf(InboxItemDetailRoute("note")), listOf(fyi), landing))
         assertEquals(fyi, inboxRecordOnPath(listOf(ConnectorThreadRoute("note")), listOf(fyi), landing))
@@ -234,7 +234,7 @@ class InboxHistoryLinksTest {
 
         val historyStep = SidebarPageRoots.Step(InboxRoute, listOf(InboxItemDetailRoute("old")), SidebarPageRoots.Move.SwitchRoot)
         inboxSidebarPicked(historyStep, landing, inboxRecordOnPath(historyStep.path, emptyList(), landing))
-        assertEquals(InboxBar.Landing("done", false), landing.pending)
+        assertEquals(InboxBar.Landing("done"), landing.pending)
 
         val chat = SidebarPageRoots.Step(
             InboxRoute,
@@ -261,6 +261,6 @@ class InboxHistoryLinksTest {
             mapOf(AppTab.Persona to landing),
             personaHosts = listOf(conversation, place),
         )
-        assertEquals(InboxBar.Landing("fyi", false), landing.pending)
+        assertEquals(InboxBar.Landing("fyi"), landing.pending)
     }
 }

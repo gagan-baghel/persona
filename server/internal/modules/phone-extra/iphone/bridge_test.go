@@ -8,9 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 // fakeBridgeScript speaks the bridge's command line (its wire contract, #3451) well enough for these tests.
@@ -721,4 +724,127 @@ func TestPairShowsDeveloperModeWhenItIsOff(t *testing.T) {
 	if rec, err := m.Pair(ctx, testUDID, nil); err != nil || rec.DeveloperMode == nil || *rec.DeveloperMode {
 		t.Fatalf("a bridge that can't show it: %+v, %v", rec, err)
 	}
+}
+
+func waitForPIDFile(t *testing.T, readyFile, pidFile string) int {
+	t.Helper()
+	waitFor(t, func() bool {
+		_, err := os.Stat(readyFile)
+		return err == nil
+	})
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read child pid: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 0 {
+		t.Fatalf("parse child pid %q: %v", raw, err)
+	}
+	t.Cleanup(func() { _ = osproc.Kill(pid) })
+	return pid
+}
+
+func waitForProcessDead(t *testing.T, pid int, within time.Duration) {
+	t.Helper()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.NewTimer(within)
+	defer deadline.Stop()
+	for osproc.Alive(pid) {
+		select {
+		case <-tick.C:
+		case <-deadline.C:
+			t.Fatalf("descendant process %d still alive after %s", pid, within)
+		}
+	}
+}
+
+func TestBridgeOneShotCancelStopsProcessGroupAndReturns(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script to spawn a child holding stdout/stderr")
+	}
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	readyFile := filepath.Join(dir, "ready")
+	script := filepath.Join(dir, BridgeName)
+	body := "#!/bin/sh\n" +
+		"sleep 30 &\n" +
+		"echo $! > \"$PID_FILE\"\n" +
+		": > \"$READY_FILE\"\n" +
+		"wait\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PID_FILE", pidFile)
+	t.Setenv("READY_FILE", readyFile)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := (Bridge{Path: script}).Version(ctx)
+		errCh <- err
+	}()
+
+	childPID := waitForPIDFile(t, readyFile, pidFile)
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Version err = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Bridge.oneShot hung after context cancellation while descendant held pipes open")
+	}
+	waitForProcessDead(t, childPID, 2*time.Second)
+}
+
+func TestProcLinkExitDoesNotHangWhenChildHoldsStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script to spawn a child holding stderr")
+	}
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	readyFile := filepath.Join(dir, "ready")
+	script := filepath.Join(dir, BridgeName)
+	body := "#!/bin/sh\n" +
+		"sleep 30 >/dev/null &\n" +
+		"echo $! > \"$PID_FILE\"\n" +
+		": > \"$READY_FILE\"\n" +
+		"echo '{\"event\":\"ready\",\"device\":{\"name\":\"Test Phone\"}}'\n" +
+		"IFS= read -r _\n" +
+		"echo '{\"event\":\"disconnected\",\"reason\":\"bye\"}'\n" +
+		"exit 0\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PID_FILE", pidFile)
+	t.Setenv("READY_FILE", readyFile)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	link, _, err := (Bridge{Path: script}).Serve(ctx, Record{UDID: testUDID}, filepath.Join(dir, "rec"), Endpoint{Host: "127.0.0.1"})
+	if err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	defer link.Close()
+
+	childPID := waitForPIDFile(t, readyFile, pidFile)
+	if err := link.Send(ctx, []byte(`{"id":"1","op":"drop"}`)); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		for range link.Lines() {
+		}
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(2500 * time.Millisecond):
+		t.Fatal("procLink.read hung in cmd.Wait after bridge exited while descendant held stderr open")
+	}
+	waitForProcessDead(t, childPID, 2*time.Second)
 }

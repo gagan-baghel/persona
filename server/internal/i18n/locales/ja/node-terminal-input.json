@@ -1,4 +1,5 @@
 {
   "unverified_after_paste": "テキストは貼り付けましたが、Agent の状態を確認できないため送信していません：{reason}",
-  "changed_after_paste": "貼り付け後に Agent が変わったかダイアログが開いたため、テキストは送信していません。"
+  "changed_after_paste": "貼り付け後に Agent が変わったかダイアログが開いたため、テキストは送信していません。",
+  "codex_paste_unseen": "メッセージを Codex の入力欄に貼り付けましたが、{seconds} 秒以内に全文が表示されなかったため Enter は押していません。もう一度送る前にコンピューターで確認してください。"
 }

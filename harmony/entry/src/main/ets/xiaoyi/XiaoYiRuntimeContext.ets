@@ -66,6 +66,9 @@ function fallbackErrorText(key: string): string {
     case 'xiaoyi_recording_module_off': return 'Meeting recording is off on this hub.';
     case 'xiaoyi_timeout': return 'The Hub is taking longer than expected. Open Persona to view progress.';
     case 'xiaoyi_rate_limited': return 'Too many items pushed recently. Try again later.';
+    case 'xy2_watch_not_found': return 'Could not find a matching watch rule.';
+    case 'xy2_watch_not_toggleable': return 'Completed watch rules cannot be paused or resumed.';
+    case 'xy2_watch_invalid_action': return 'Watch action must be pause, resume, or toggle.';
     default: return 'Unable to complete the request. Open Persona to check details.';
   }
 }

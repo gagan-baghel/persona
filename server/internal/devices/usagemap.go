@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // How long the manager waits on the node for each route.
@@ -73,7 +74,7 @@ func (d *Devices) getStorageUsage(w http.ResponseWriter, r *http.Request, m *Mac
 		d.writeUsageMapErr(w, m, "usage", err)
 		return
 	}
-	out.MachineID = m.cfg.ID
+	out.MachineID = wireids.MachineID(m.cfg.ID)
 	writeJSON(w, out)
 }
 
@@ -109,7 +110,7 @@ func (d *Devices) postStorageTrash(w http.ResponseWriter, r *http.Request, m *Ma
 		}
 		d.logf("[%s] usage map trash from the app: %d of %d items, %d bytes waiting in the trash", m.cfg.ID, trashed, len(in.Paths), out.PendingBytes)
 	}
-	out.MachineID = m.cfg.ID
+	out.MachineID = wireids.MachineID(m.cfg.ID)
 	writeJSON(w, out)
 }
 
@@ -133,7 +134,7 @@ func (d *Devices) postStorageUntrash(w http.ResponseWriter, r *http.Request, m *
 		return
 	}
 	d.logf("[%s] usage map undo from the app: %d items put back", m.cfg.ID, len(out.Restored))
-	out.MachineID = m.cfg.ID
+	out.MachineID = wireids.MachineID(m.cfg.ID)
 	writeJSON(w, out)
 }
 
@@ -167,7 +168,7 @@ func (d *Devices) postStoragePurge(w http.ResponseWriter, r *http.Request, m *Ma
 		}
 	}
 	d.logf("[%s] usage map purge from the app: %d of %d items deleted for good, %d bytes freed", m.cfg.ID, purged, len(in.TrashIDs), out.FreedBytes)
-	out.MachineID = m.cfg.ID
+	out.MachineID = wireids.MachineID(m.cfg.ID)
 	writeJSON(w, out)
 }
 
@@ -181,7 +182,7 @@ func readUsageMapBody(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 // usageMapList checks a request's paths or trash ids: 1 to proto.StoragePathsMost, none empty.
-func usageMapList(w http.ResponseWriter, list []string, empty string) bool {
+func usageMapList[S ~string](w http.ResponseWriter, list []S, empty string) bool {
 	switch {
 	case len(list) == 0:
 		writeErrCode(w, http.StatusBadRequest, codeBadRequest, i18n.Err(empty))
@@ -191,7 +192,7 @@ func usageMapList(w http.ResponseWriter, list []string, empty string) bool {
 		return false
 	}
 	for _, s := range list {
-		if strings.TrimSpace(s) == "" || len(s) > 4096 || strings.ContainsRune(s, 0) {
+		if strings.TrimSpace(string(s)) == "" || len(s) > 4096 || strings.ContainsRune(string(s), 0) {
 			writeErrCode(w, http.StatusBadRequest, codeBadRequest, i18n.Err("devices-usagemap.bad_path"))
 			return false
 		}

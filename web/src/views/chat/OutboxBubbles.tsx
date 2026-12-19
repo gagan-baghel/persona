@@ -3,13 +3,30 @@
 // computer's input box holds text it can clear), uncertain ones with their reason (waiting for approval on the computer, when
 // the computer said so) and a read-only "Check" if automatic reconciliation is inconclusive.
 import { useRef, useState } from "react";
-import { checkOutbox, discardOutbox, entryReason, heldOnComputer, outboxMessage, retryOutbox, type OutboxEntry } from "../../lib/outbox";
+import { findContextBlocks } from "../../lib/compatibility";
+import { contextBody } from "../../lib/context-body";
+import { checkOutbox, discardOutbox, entryReason, heldOnComputer, outboxMessage, retryOutbox, waitsForCompaction, type OutboxEntry } from "../../lib/outbox";
 import { navigate } from "../../lib/router";
+import { tagAttrs } from "../../lib/turns";
 import { toast } from "../../ui/atoms";
 import { UserBubble } from "./SegmentView";
 import { useChatActions } from "./chat-actions";
-import { matchesQueuedEntry } from "./queue-entries";
+import { matchesQueuedEntry } from "./queue-match";
 import { t } from "../../i18n";
+
+function matchesInboxHandoff(raw: string, entry: OutboxEntry): boolean {
+  if (!entry.inboxItemId) return false;
+  const payload = entry.text.trim();
+  const queued = raw.trim();
+  if (!payload || !queued.endsWith(payload)) return false;
+
+  // inbox/handoff.md prepends one context with the same write-back item argument in every language.
+  // Compare the entire submitted payload so two instructions with different source contexts stay distinct.
+  const prefix = queued.slice(0, queued.length - payload.length).trimEnd();
+  const [wrapper] = findContextBlocks(prefix);
+  return wrapper?.start === 0 && wrapper.end === prefix.length && tagAttrs(wrapper.attrs).kind === "context" && wrapper.body.includes("inbox_suggest")
+    && wrapper.body.includes(`item: "${contextBody(entry.inboxItemId)}"`);
+}
 
 /** Drops non-failed outbox entries already represented in Session.queued (1-to-1) so a queued follow-up never shows as
  *  both a QueuePanel row and a duplicate faded bubble in the chat stream (#14871). Failed entries always stay visible. */
@@ -18,7 +35,7 @@ export function dedupeQueuedOutbox(entries: OutboxEntry[], queued?: string[]): O
   const remaining = queued.slice();
   return entries.filter((entry) => {
     if (entry.state === "failed") return true;
-    const i = remaining.findIndex((raw) => matchesQueuedEntry(raw, { raw: entry.text, images: entry.images }));
+    const i = remaining.findIndex((raw) => matchesInboxHandoff(raw, entry) || matchesQueuedEntry(raw, { raw: entry.text, images: entry.images }));
     if (i === -1) return true;
     remaining.splice(i, 1);
     return false;
@@ -59,8 +76,8 @@ export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, hasC
         const target = e.dialogMachine && e.dialogSession
           ? { mid: e.dialogMachine, sid: e.dialogSession }
           : canUseCurrent ? { mid, sid } : undefined;
-        const dimmed = e.state === "failed" || (e.state === "sending" && !online);
-        const gutterState = e.state === "failed"
+        const dimmed = (e.state === "failed" && !waitsForCompaction(e)) || (e.state === "sending" && !online);
+        const gutterState = waitsForCompaction(e) ? "waiting" : e.state === "failed"
           ? (e.inDoubt ? "inDoubt" : "failed")
           : e.state === "sending"
             ? (online ? "sending" : "waiting")
@@ -70,7 +87,16 @@ export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, hasC
             <UserBubble msg={outboxMessage(e)} mid={mid} sid={sid} pending={e.state === "sending"} sendState={e.state}
               dimmed={dimmed} gutterState={gutterState}
               onDelete={e.state === "failed" ? () => deleteFailed(mid, sid, e.id) : undefined} />
-            {e.state === "failed" && (
+            {waitsForCompaction(e) && (
+              // refused only because the conversation was compacting: it goes again by itself when compaction ends (#25317)
+              <div role="status" data-waits-compaction="" className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 pl-[12%] text-submeta">
+                <span className="min-w-0 break-words text-ink-3">{t("chat-outboxbubbles.waiting_compaction")}</span>
+                <button type="button" onClick={() => deleteFailed(mid, sid, e.id)} className="whitespace-nowrap text-ink-3 hover:text-ink-2">
+                  {t("chat-outboxbubbles.delete")}
+                </button>
+              </div>
+            )}
+            {e.state === "failed" && !waitsForCompaction(e) && (
               // An uncertain one is no failure: its reason alone, in the caution color ("not sent: not sure it arrived"
               // contradicted itself); a definite one says it did not go, in red
               <div role={e.inDoubt ? "status" : "alert"} data-in-doubt={e.inDoubt ? (heldOnComputer(e) ? "held" : "unknown") : undefined} className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 pl-[12%] text-submeta">

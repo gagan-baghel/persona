@@ -1,0 +1,153 @@
+# The schedule component's mappings (internal/assistant/schedule, #23799): the scheduler, its tasks, runs and
+# delayed waits, the task's execution, delivery, grant, consent, quiet runs, streaks and failure notices, and the
+# linked to-do's assessment. Replay it from server/ on the commit before the move, after the four preparation commits
+# (keep Service.Run in a file of its own, out of the scheduler's file; the schedule's settings compare-and-swap in its
+# own file; put the schedule's boundary on one side before it moves; a dashboard routine's checks beside checkTask):
+#   go run ./scripts/assistant_extract -tests -export-members \
+#     -set schedule.go,schedule_briefing_preflight.go,schedule_cas.go,schedule_check.go,schedule_consent.go,schedule_cron.go,schedule_delivery.go,schedule_dispatch.go,schedule_execution.go,schedule_execution_dispatch.go,schedule_execution_model.go,schedule_execution_wait.go,schedule_failure_notices.go,schedule_grant.go,schedule_input.go,schedule_limit_retry.go,schedule_model.go,schedule_push.go,schedule_quiet.go,schedule_skip_next.go,schedule_space.go,schedule_state.go,schedule_streak.go,schedule_tier.go,schedule_todo.go,schedule_wake_on.go,delayed_waits.go \
+#     -state sched,quietRuns,delayedMu,delayedReceiptsRecovered,delayedRecoveryMu,delayedRestored,delayedRestoredDone,routineChecks,wakeOns,retryNow,failureNoticeNow,turnPoll \
+#     -field zzschedule -to internal/assistant/schedule \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/schedule.map rewrite
+# Then the hand edits, which the move's commit lists: s.zzschedule.X becomes s.schedule().X (schedule_wire.go makes
+# the component on first use), the Host methods for the c.host ident lines below, schedule/shared.go,
+# schedule/hooks.go (the state the root's tests seed, and the two clocks and the turn poll they set; the root's
+# tests' s.turnPoll becomes s.schedule().SetTurnPoll and TurnPoll), schedule_limit_retry.go and
+# schedule_todo.go keeping their receiver's name s (so git still sees the files moved), and the tests' fixes.
+# routine_contributions.go stays in the root: a run's facts are the briefing's, and the schedule asks for them through
+# its Host. The root's test files stay where they are (-tests only rewrites their references); the component's own
+# tests were moved by hand afterwards.
+# Then, by hand after the review: callDevice, the root's one device-call path, goes back to the root (schedule_wire.go)
+# and the component keeps only a task execution's compatibility wait (WaitTaskExecution, TaskExecutionRequest), so
+# its Host has no device-call methods (on a replay, keep callDevice out of schedule_execution_wait.go in the
+# preparation instead); mergeJSONObject and settingBatchRevisionCAS, which only the schedule used, move into
+# schedule/schedule_cas.go and leave the root. (silentRun and Task.promptRunID stay unexported: #23950 moved the root's
+# silent-run tests into scheduledrun, so nothing outside the component names them.)
+# Then, after the second review: nodeUpdateHandoffGraceOf, which only main.go and the root's test of the setting
+# call, goes back to the root (ownconfig.go; on a replay, take it out of schedule_execution_wait.go in the preparation
+# instead); turnPoll is the component's state (above); todo_source_answer.go calls schedulewatch.TaskEnded and
+# StartsBackground, and the schedule's one-line wrappers of them go; three root test files the move left with one
+# test each (schedule_space_test.go, schedule_push_toolonly_test.go, schedule_missed_test.go) are folded into
+# schedule_input_test.go, schedule_push_race_test.go and today_test.go. schedule_retry_test.go stays: its test has a
+# fixed sleep over the file's sleep baseline since #23950, which sleep_ratchet.py reports on main.
+# Then, on the replay onto the base whose adapters hold the Service in a field (#23973): the preparation commits were
+# rebased; the move was replayed by running the codemod as it was at the move (it wrote the adapter as
+# struct{ *Service }) on the new preparation head and merging the move's hand edits onto its output three-way (the
+# hand edits being the move commit minus that codemod's output on the old preparation head), with these hand edits for
+# #23950's scheduled-run settlement, which moved with the files that hold it: scheduledRunTurnHost, the turn
+# watcher's adapter, asks h.s.host for TurnErrorTransient (the codemod wrote c.host, the component's receiver, in a
+# method whose c is a session), and the Host's ActiveExternalWatchWake gives the watch of the root's wake mark
+# (externalWatchWakeMark stays the root's); the later commits were cherry-picked, and scheduleHost got the field form
+# in a commit of its own. The codemod now writes that form itself, so a replay with it needs no such commit.
+# Then, rebased onto the views move (#24050), whose files the schedule had reached as the root's: the views' files stay
+# as main has them and neither component imports the other. The root's page wrappers the schedule's Host calls
+# (routinePages, routinePage, pageStatusChanged, pageContentChanged, RedrawPageOffer, PageWriteError) call
+# s.viewsComp(), and the root's answers to the views' Host about routines (pageRoutineTimes, busyTaskRun,
+# routineConversation, RunTaskNow, WaitTurnEndTracked, LastTurnAPIError) call s.schedule(). On a replay, run the codemod
+# on a base that has the views component and make those edits by hand; the root's app-named-primitive line falls by one.
+#
+# What of the issue's first list (48 source files) stays in the root, and why. 26 of the list moved here (-set's 27th
+# file, schedule_cas.go, is the part of state_cas.go the preparation split off), and schedule_view_memo.go went with
+# the models (#23574). The 21 that stay are the root's side of the schedule's boundary, or a cluster of its own the
+# schedule reads or is read by, and moving it would widen the Host (assistant_extract report, with the -state above,
+# on this round's preparation head: the 27 files ask the root for 123 methods and 3 fields; with the 17 files of the
+# last five groups below, 44 files, 188 and 20; the groups' own numbers are the first round's).
+# - schedule_todo_evidence.go, schedule_direction_todos.go, schedule_ready.go, schedule_round_overlap.go: the root's
+#   side of the boundary the preparation drew, which the schedule asks through its Host: the linked to-do's own reads
+#   and its owner decision (validateScheduleTodo, scheduledTodoSnapshot, raiseScheduledTodo), a direction task's
+#   unassigned to-dos, a task's target, readiness and gate, and the note a round's overlap leaves; each reads the
+#   root's to-dos, fleet or sessions.
+# - availability.go, availability_supervision.go: the owner's wait and supervision-cost metrics over the work events;
+#   they name nothing of the schedule and the schedule nothing of them (+10 methods, +3 fields).
+# - health.go, health_deep.go, health_layer.go, health_tell.go, workouts.go: the health space, the pool telemetry
+#   report, the Health module's host, the health tells and the phone's workout reports; the schedule asks six of their
+#   methods through its Host (redactedNotice, spaceCwd, keepTrainingChat, trainingChat, keepWorkoutReceipt,
+#   workoutPromptNow). The health files would add 26 methods and 3 fields, and 80 more root files would name the
+#   component: health.go also has the spaces' rules the whole root uses (runSpace, spaceOf, confirmOutbound).
+# - late_answer.go: an expired card's late answer (the cards' and to-dos'), no schedule code.
+# - briefing.go, briefing_aged_decisions.go, briefing_waits.go, routine_contributions.go, later.go, today.go: what a
+#   routine with facts says (the facts runner, the directions' waits, aged decisions, the questions that can wait, the
+#   Today card), read from the root's to-dos, tasks, interactions and acceptance book; the schedule asks seven of their
+#   methods through its Host. The briefing's four files would add 25 methods and 3 fields, later.go 5 and 1 and a new
+#   exported record (LaterBook), today.go 12 and 1.
+# - north_star.go, north_star_cli.go, north_star_weekly.go: the read-only north-star readout over the interactions,
+#   the work events and the scheduled runs, with personad's north-star command (+10 methods, +1 field, 10 records).
+# The last five groups are for later moves of their own.
+#
+# Replaying on a newer main: redo the preparation commits there and run this map (do not rebase the move commit), then
+# check that `git diff -M --name-status <merge base>..HEAD` still shows every moved file as a rename (R), moving fewer
+# lines in a preparation commit where one falls under 50%, and run `python3 scripts/test/name_freezes.py moves` for the
+# domain baseline, as the models move did. Check the thinnest renames first; each holds records that count as new
+# once git no longer sees the file moved. schedule_todo.go has the least margin: R052, a rename up to -M52.8%
+# (ScheduleTodoAssessment, ScheduleTodoSnapshot, ScheduleTodoProgress). It was R050 (50.1%) before its eleven calls of
+# the Host's log, language, zone and store read by the Service's names again through the component's logf, lang,
+# location and store (host.go). Its similarity falls with every base line it loses, and the helpers the preparation
+# moved into it from schedule_todo_evidence.go hold it up (without them it is D and A even at 50%), so leave them
+# there and edit nothing else in it. #23950 rewrote schedule_dispatch.go and delayed_waits.go on main, which took them
+# from R054 in the first round to R052 (renames up to -M52.4% and -M52.8%; ScheduledRunDispatch, ScheduledRunWatch,
+# DelayedWait, DelayedWaitDoc). They keep their receiver's name s, as schedule_limit_retry.go and schedule_todo.go do,
+# and call the same four forwarders, which makes them R073 (up to -M73.3%) and R057 (up to -M57.7%).
+
+# The root's small helpers the schedule uses, copied into schedule/shared.go (each names the root file it copies).
+ident randomHex randomHex
+ident writeBodyErr writeBodyErr
+ident cloneViaJSON cloneViaJSON
+ident mergeMapDelta mergeMapDelta
+ident settingJSONEqual settingJSONEqual
+ident settingRevisionCAS settingRevisionCAS
+ident splitLastTurn splitLastTurn
+ident silentTurn silentTurn
+ident turnExchange turnExchange
+ident sameOptionalTime sameOptionalTime
+ident nodeOutdated nodeOutdated
+ident lastRunes lastRunes
+
+# The root's helpers only the schedule uses: they move into schedule/schedule_cas.go, and the root keeps no copy.
+ident mergeJSONObject mergeJSONObject
+ident settingBatchRevisionCAS settingBatchRevisionCAS
+
+# A helper a lower package has.
+ident dayStart feedwindow.DayStart github.com/nwverse/persona/server/internal/assistant/feedwindow
+
+# The root's turn, fleet, start, usage-limit, fanout and request-role rules the schedule asks through its Host.
+ident agentState c.host.AgentState
+ident fullRole c.host.FullRole
+ident answerLanguage c.host.AnswerLanguage
+ident decorateLimit c.host.DecorateLimit
+ident handoffLine c.host.HandoffLine
+ident limitContinueAt c.host.LimitContinueAt
+ident listScopeIncludes c.host.ListScopeIncludes
+ident logicalDeliveryState c.host.LogicalDeliveryState
+ident newGuestSessionID c.host.NewGuestSessionID
+ident nextFanoutSlot c.host.NextFanoutSlot
+ident nodeDelivered c.host.NodeDelivered
+ident pageWriteError c.host.PageWriteError
+ident profileRefused c.host.ProfileRefused
+ident providerRecoveryAt c.host.ProviderRecoveryAt
+ident runHold c.host.RunHold
+ident sameTurn c.host.SameTurn
+ident sendUnknown c.host.SendUnknown
+ident sessionTurnErrorCode c.host.SessionTurnErrorCode
+ident signedOut c.host.SignedOut
+ident silentTurnErrorIn c.host.SilentTurnErrorIn
+ident skillReferenceError c.host.SkillReferenceError
+ident stateWithBackground c.host.StateWithBackground
+ident turnErrorCode c.host.TurnErrorCode
+ident turnErrorTransient c.host.TurnErrorTransient
+ident unsupported c.host.Unsupported
+ident usageLimitReset c.host.UsageLimitReset
+ident withTaskViewMemo c.host.WithTaskViewMemo
+ident withoutContext c.host.WithoutContext
+
+# The root's constants the schedule shares with the rest of the assistant: one owner each, reached through the Host.
+ident maxSettingCASAttempts c.host.MaxSettingCASAttempts()
+ident meetingProfile c.host.MeetingProfile()
+ident settingCardWait c.host.SettingCardWait()
+ident titleTask c.host.TitleTask()
+ident handoffTurnMost c.host.HandoffTurnMost()
+ident errNotReady c.host.ErrNotReady()
+ident cardBriefFallback c.host.CardBriefFallback()
+ident cardScheduleFailed c.host.CardScheduleFailed()
+ident cardScheduleLimitRetry c.host.CardScheduleLimitRetry()
+ident cardScheduleRecovered c.host.CardScheduleRecovered()
+ident cardScheduleSkipped c.host.CardScheduleSkipped()
+ident cardScheduleStreak c.host.CardScheduleStreak()

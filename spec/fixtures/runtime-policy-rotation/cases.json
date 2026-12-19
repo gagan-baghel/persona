@@ -1,0 +1,14 @@
+{
+  "description": "When a rotating runtime (caps.supervision_policy_rotates) starts a new native session for an input, and when the node resends the full context with it. Both sides compare the text sent with this input (policy and style card joined by the node) with the text the conversation runs on. The node's runtimePolicyRotates and the OpenCode companion's rotationNeeded replay every case.",
+  "cases": [
+    { "name": "unchanged policy and card", "running": { "policy": "POLICY_A", "style": "CARD_A" }, "sending": { "policy": "POLICY_A", "style": "CARD_A" }, "running_text": "POLICY_A\n\nCARD_A", "sending_text": "POLICY_A\n\nCARD_A", "rotates": false },
+    { "name": "changed policy", "running": { "policy": "POLICY_A", "style": "" }, "sending": { "policy": "POLICY_B", "style": "" }, "running_text": "POLICY_A", "sending_text": "POLICY_B", "rotates": true },
+    { "name": "changed style card only", "running": { "policy": "POLICY_A", "style": "CARD_A" }, "sending": { "policy": "POLICY_A", "style": "CARD_B" }, "running_text": "POLICY_A\n\nCARD_A", "sending_text": "POLICY_A\n\nCARD_B", "rotates": true },
+    { "name": "card added", "running": { "policy": "POLICY_A", "style": "" }, "sending": { "policy": "POLICY_A", "style": "CARD_A" }, "running_text": "POLICY_A", "sending_text": "POLICY_A\n\nCARD_A", "rotates": true },
+    { "name": "demotion clears the policy", "running": { "policy": "POLICY_A", "style": "CARD_A" }, "sending": { "policy": "", "style": "" }, "running_text": "POLICY_A\n\nCARD_A", "sending_text": "", "rotates": true },
+    { "name": "promotion from no policy", "running": { "policy": "", "style": "" }, "sending": { "policy": "POLICY_A", "style": "" }, "running_text": "", "sending_text": "POLICY_A", "rotates": true },
+    { "name": "no policy before or after", "running": { "policy": "", "style": "" }, "sending": { "policy": "", "style": "" }, "running_text": "", "sending_text": "", "rotates": false },
+    { "name": "different parts, same joined text", "running": { "policy": "POLICY_A", "style": "" }, "sending": { "policy": "", "style": "POLICY_A" }, "running_text": "POLICY_A", "sending_text": "POLICY_A", "rotates": false },
+    { "name": "a trailing newline the join absorbs", "running": { "policy": "POLICY_A\n", "style": "CARD_A" }, "sending": { "policy": "POLICY_A", "style": "CARD_A" }, "running_text": "POLICY_A\n\nCARD_A", "sending_text": "POLICY_A\n\nCARD_A", "rotates": false }
+  ]
+}

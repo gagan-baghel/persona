@@ -174,4 +174,84 @@ private func record(day: String = "2027-01-15", zone: String = "Asia/Shanghai", 
         for _ in 0..<500 where audio() { try await Task.sleep(for: .milliseconds(2)) }
         #expect(!audio(), "past three days after its final recap: gone at once")
     }
+
+    @Test func audioUploadSoftGraceProtectsOnlyUnfinishedChunksAndNeverExceedsHardLimits() throws {
+        // Day ends at 2027-01-15T16:00:00Z; final recap written 1 hour later -> soft deadline = recap + 3d.
+        let end = try date("2027-01-15T16:00:00Z")
+        let recap = end.addingTimeInterval(3600)
+        let soft = recap.addingTimeInterval(3 * day)
+        let partID = UUID()
+
+        var uploadedChunk = chunk(0, at: 0, state: .transcribed)
+        uploadedChunk.audioUploadedParts = [1]
+        let pendingChunk = chunk(1, at: 10, state: .transcribed)
+        let silentChunk = chunk(2, at: 20, state: .skipped)
+        let part = RecordingDayPart(hubID: partID, part: 1, startedAt: anchor, created: true, recapFinalAt: recap)
+        let held = RecordingDayRecord(
+            id: partID,
+            day: "2027-01-15",
+            timeZone: "Asia/Shanghai",
+            startedAt: anchor,
+            chunks: [0: uploadedChunk, 1: pendingChunk, 2: silentChunk],
+            parts: [part]
+        )
+
+        // At soft + 12h with upload enabled: already-uploaded (0) and silent (2) are due immediately; unfinished (1) gets grace.
+        let midGrace = soft.addingTimeInterval(12 * 3600)
+        #expect(RecordingDayRetention.audioDue(held, now: midGrace, audioDays: nil, audioUploadEnabled: true) == [0, 2])
+        #expect(RecordingDayRetention.nextDeadline(held, now: midGrace, audioDays: nil, audioUploadEnabled: true) == soft.addingTimeInterval(day))
+
+        // Past +24h grace: unfinished chunk is also due.
+        #expect(RecordingDayRetention.audioDue(held, now: soft.addingTimeInterval(day), audioDays: nil, audioUploadEnabled: true) == [0, 1, 2])
+
+        // Hard limit: audio_days = 3 -> dayEnd + 3d is strictly before soft + 24h; never exceeded.
+        #expect(RecordingDayRetention.audioDue(held, now: end.addingTimeInterval(3 * day), audioDays: 3, audioUploadEnabled: true) == [0, 1, 2])
+
+        // Hard limit: 7 days when final recap was written late (day 4.5 -> recap + 3d = day 7.5 > day 7).
+        let lateRecap = end.addingTimeInterval(4.5 * day)
+        var lateRecord = held
+        lateRecord.parts[0].recapFinalAt = lateRecap
+        #expect(RecordingDayRetention.audioDue(lateRecord, now: end.addingTimeInterval(7 * day), audioDays: 0, audioUploadEnabled: true) == [0, 1, 2])
+
+        // Sealed or closed part gets zero soft grace.
+        var sealedRecord = held
+        sealedRecord.parts[0].audioSealed = true
+        #expect(RecordingDayRetention.audioDue(sealedRecord, now: midGrace, audioDays: nil, audioUploadEnabled: true) == [0, 1, 2])
+    }
+
+    @Test func keeperDefersDeletionWhileAudioUploadIsInFlightAndDeletesOnceFinished() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("day-keeper-inflight-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = RecordingLibrary(root: root)
+        let lib = library
+        let store = RecordingDayStore(root: root, isDeleted: { lib.isDeletedSnapshot($0) }, now: { anchor }, writeDelay: 3600)
+        let id = UUID()
+        let start = anchor.addingTimeInterval(-4 * day)
+        let header = RecordingDayHeader(recording: id, recordingStartedAt: start, tz: "Asia/Shanghai", day: "2027-01-11", seq: 0,
+                                        startedAt: start, duration: 10, level: -30)
+        _ = try store.store(header: header, audio: Data([1, 2, 3]))
+        await store.update(id) { record in
+            record.parts = [RecordingDayPart(hubID: id, part: 1, startedAt: start, created: true,
+                                             recapFinalAt: anchor.addingTimeInterval(-3.5 * day))]
+        }
+        var inFlight = true
+        let keeper = RecordingDayKeeper(
+            store: store,
+            library: library,
+            audioDays: { nil },
+            now: { anchor },
+            forget: { _ in },
+            isUploadingAudio: { $0 == id && inFlight },
+            audioUploadActive: { false },
+            debounce: .zero
+        )
+        func audioExists() -> Bool { FileManager.default.fileExists(atPath: store.audioURL(id, seq: 0).path) }
+
+        await keeper.run(force: true)
+        #expect(audioExists(), "in-flight audio upload must not have its file deleted out from under it")
+
+        inFlight = false
+        await keeper.run(force: true)
+        #expect(!audioExists(), "once upload finishes, due audio is deleted")
+    }
 }

@@ -1,5 +1,5 @@
 {
   "unreachable": "「{name}」に現在接続できません",
-  "center_only": "このハブ経由でコンピューターに接続できるのは、グループのメインハブだけです",
-  "no_machine": "このハブの hub.json に {id} はありません"
+  "center_only": "この Persona サーバー経由でコンピューターに接続できるのは、グループのメインサーバーだけです",
+  "no_machine": "この Persona サーバーの hub.json に {id} はありません"
 }

@@ -10,6 +10,7 @@ import persona.core.contracts.PendingSwitch
 import persona.core.contracts.Session
 import persona.core.contracts.SessionCompaction
 import persona.core.contracts.UndeliveredMessage
+import persona.core.domain.sort.ownQueued
 
 /**
  * A summary row landing on a conversation the app holds (#5055, riba2534's note on #5055; iOS `preservingDetails`):
@@ -146,5 +147,39 @@ class SummaryRowsTest {
         val cleared = Session(machineId = "mac", sessionId = "c1", assistant = true, waiting = false, autoDegraded = false)
             .keepingDetails(old)
         assertEquals(false, cleared.autoDegraded)
+    }
+
+    @Test fun summaryRowKeepsQueuedAndQueuedRelayedPaired() {
+        val relays = (1..4).map { "来自「示例对话」（不唤醒）：第 $it 条" }
+        val relayedOnly = full.copy(status = "idle", queued = relays, queuedRelayed = 4)
+        val summary = Session(machineId = "mac", sessionId = "c1", assistant = true, status = "working", waiting = false)
+        val mergedRelayed = summary.keepingDetails(relayedOnly)
+        assertEquals(relays, mergedRelayed.queued)
+        assertEquals(4, mergedRelayed.queuedRelayed)
+        assertEquals("relayed-only backlog must never become ownQueued", 0, mergedRelayed.ownQueued)
+
+        val mixed = full.copy(status = "working", queued = listOf("own-1") + relays.take(2), queuedRelayed = 2)
+        val mergedMixed = summary.keepingDetails(mixed)
+        assertEquals(mixed.queued, mergedMixed.queued)
+        assertEquals(2, mergedMixed.queuedRelayed)
+        assertEquals(1, mergedMixed.ownQueued)
+
+        // When a summary row explicitly carries queued, it brings its own queuedRelayed rather than inheriting stale counts.
+        val explicitOwn = summary.copy(queued = listOf("fresh-own"), queuedRelayed = null).keepingDetails(relayedOnly)
+        assertEquals(listOf("fresh-own"), explicitOwn.queued)
+        assertNull(explicitOwn.queuedRelayed)
+        assertEquals(1, explicitOwn.ownQueued)
+
+        val explicitEmpty = summary.copy(queued = emptyList(), queuedRelayed = null).keepingDetails(relayedOnly)
+        assertEquals(emptyList<String>(), explicitEmpty.queued)
+        assertNull(explicitEmpty.queuedRelayed)
+        assertEquals(0, explicitEmpty.ownQueued)
+
+        // A complete row clears both queued and queuedRelayed.
+        val completeCleared = Session(machineId = "mac", sessionId = "c1", assistant = true, status = "working")
+            .keepingDetails(relayedOnly)
+        assertNull(completeCleared.queued)
+        assertNull(completeCleared.queuedRelayed)
+        assertEquals(0, completeCleared.ownQueued)
     }
 }

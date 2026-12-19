@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -20,16 +22,16 @@ import (
 // and title_by says the assistant wrote them.
 func TestInboxSuggestWritesTitleAndSummary(t *testing.T) {
 	h, _, it := handledHub(t)
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	before := it.Title
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	out, err := suggestTool(t, h, `{"kind":"reply","text":"可以，周四给你","title":"  周五前给报价，\n等张三确认金额  ","summary":"张三问报价\n等他说能不能周四给"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	title, summary, by := it.Title, it.Summary, it.TitleBy
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if title != "周五前给报价， 等张三确认金额" || strings.Contains(title, "\n") {
 		t.Fatalf("title %q, want the subtitle on one line", title)
 	}
@@ -54,9 +56,9 @@ func TestInboxSuggestClipsTitleAndSummary(t *testing.T) {
 	if _, err := suggestTool(t, h, `{"recap":"r","title":"`+long+`","summary":"`+long+`"}`); err != nil {
 		t.Fatal(err)
 	}
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	title, summary := it.Title, it.Summary
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if title != clip(long, 40) || title != clip(oneLine(long), 40) {
 		t.Fatalf("title runs %d, want 41 (40 and the ellipsis): %q", len([]rune(title)), title)
 	}
@@ -68,14 +70,14 @@ func TestInboxSuggestClipsTitleAndSummary(t *testing.T) {
 // Whitespace is not a name: neither field changes and title_by stays as grouping left it.
 func TestInboxSuggestBlankTitleChangesNothing(t *testing.T) {
 	h, _, it := handledHub(t)
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	it.TitleBy, it.Title, it.Summary = TitleByModel, "张三", "张三问报价"
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if _, err := suggestTool(t, h, `{"kind":"reply","text":"好的","title":"   ","summary":"\n\t "}`); err != nil {
 		t.Fatal(err)
 	}
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
 	if it.Title != "张三" || it.Summary != "张三问报价" {
 		t.Fatalf("blank fields changed the item: title %q, summary %q", it.Title, it.Summary)
 	}
@@ -87,14 +89,14 @@ func TestInboxSuggestBlankTitleChangesNothing(t *testing.T) {
 // Writing only the summary still says the assistant wrote the item's words: grouping leaves the summary alone.
 func TestInboxSuggestSummaryOnlyRecordsAssistant(t *testing.T) {
 	h, _, it := handledHub(t)
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	it.TitleBy, it.Title = TitleByModel, "张三"
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if _, err := suggestTool(t, h, `{"kind":"reply","text":"好的","summary":"等张三确认周四能不能给"}`); err != nil {
 		t.Fatal(err)
 	}
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
 	if it.Summary != "等张三确认周四能不能给" || it.TitleBy != TitleByAssistant || it.Title != "张三" {
 		t.Fatalf("summary %q, title_by %q, title %q", it.Summary, it.TitleBy, it.Title)
 	}
@@ -106,8 +108,8 @@ func TestInboxSuggestRecapAloneWritesTitle(t *testing.T) {
 	if _, err := suggestTool(t, h, `{"recap":"已发出报价，等张三回","title":"报价已发，等张三回","summary":"等张三答复"}`); err != nil {
 		t.Fatal(err)
 	}
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
 	if it.Title != "报价已发，等张三回" || it.Summary != "等张三答复" || it.TitleBy != TitleByAssistant || it.Recap != "已发出报价，等张三回" {
 		t.Fatalf("title %q, summary %q, title_by %q, recap %q", it.Title, it.Summary, it.TitleBy, it.Recap)
 	}
@@ -152,18 +154,18 @@ func TestInboxSuggestKeepsSourceTitles(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, _, it := handledHub(t)
-			h.inbox.mu.Lock()
+			h.Service.inbox.mu.Lock()
 			it.Kind, it.Title, it.Source = tc.kind, "来源自己的标题", "example"
 			it.Lark, it.Group = nil, nil
 			tc.set(it)
-			h.inbox.mu.Unlock()
+			h.Service.inbox.mu.Unlock()
 			out, err := suggestTool(t, h, `{"kind":"reply","text":"好的","title":"助手想写的新标题","summary":"等对方回复"}`)
 			if err != nil {
 				t.Fatal(err)
 			}
-			h.inbox.mu.Lock()
+			h.Service.inbox.mu.Lock()
 			title, summary, by := it.Title, it.Summary, it.TitleBy
-			h.inbox.mu.Unlock()
+			h.Service.inbox.mu.Unlock()
 			if title != "来源自己的标题" {
 				t.Fatalf("title %q: the source's own title was overwritten", title)
 			}
@@ -184,17 +186,17 @@ func TestInboxSuggestKeepsSourceTitles(t *testing.T) {
 // title stands, whatever the source is.
 func TestInboxSuggestNamesGroupedChat(t *testing.T) {
 	h, _, it := handledHub(t)
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	it.Kind, it.Source, it.Title = KindGroup, "example", "示例群"
 	it.Lark = nil
 	it.Connector = &InboxConnector{Thread: "example-thread"}
 	it.Group = &InboxGroup{Connector: "example", Thread: "example-thread"}
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if _, err := suggestTool(t, h, `{"kind":"reply","text":"好的","title":"发布改到周三","summary":"等对方确认时间"}`); err != nil {
 		t.Fatal(err)
 	}
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
 	if it.Title != "发布改到周三" || it.TitleBy != TitleByAssistant || it.Summary != "等对方确认时间" {
 		t.Fatalf("title %q, title_by %q, summary %q", it.Title, it.TitleBy, it.Summary)
 	}
@@ -205,17 +207,17 @@ func TestInboxSuggestFiledItemTitle(t *testing.T) {
 	// A kind is refused on a filed item: no title, no summary, no title_by.
 	h, _, it := handledHub(t)
 	done := time.Now().Add(-time.Minute).UTC()
-	h.inbox.mu.Lock()
-	h.inbox.file(it, done, "user")
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.file(it, done, "user")
 	it.TitleBy, it.Title, it.Summary = TitleByModel, "张三", "张三问报价"
 	before := string(itemState(it))
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if _, err := suggestTool(t, h, `{"kind":"reply","text":"好的","title":"不该写进去","summary":"也不该"}`); !errors.Is(err, errSuggestFiled) {
 		t.Fatalf("a filed item accepted a kind: %v", err)
 	}
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	after := string(itemState(it))
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if after != before {
 		t.Fatalf("a refused kind changed the filed item:\nbefore: %s\nafter:  %s", before, after)
 	}
@@ -223,8 +225,8 @@ func TestInboxSuggestFiledItemTitle(t *testing.T) {
 	if _, err := suggestTool(t, h, `{"recap":"对方只说了谢谢","title":"对方道谢","summary":"不用再回"}`); err != nil {
 		t.Fatal(err)
 	}
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
 	if it.Title != "对方道谢" || it.Summary != "不用再回" || it.TitleBy != TitleByAssistant || it.DoneAt == nil {
 		t.Fatalf("title %q, summary %q, title_by %q, done %v", it.Title, it.Summary, it.TitleBy, it.DoneAt)
 	}
@@ -239,8 +241,8 @@ func TestInboxSuggestHandoffWritesTitle(t *testing.T) {
 	if _, err := mainSuggest(h, "m1", `{"item":"lark:f1:100","kind":"reply","text":"好的","title":"张三的报价请求","summary":"等张三确认金额"}`); err != nil {
 		t.Fatal(err)
 	}
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
 	if it.Title != "张三的报价请求" || it.Summary != "等张三确认金额" || it.TitleBy != TitleByAssistant {
 		t.Fatalf("title %q, summary %q, title_by %q", it.Title, it.Summary, it.TitleBy)
 	}

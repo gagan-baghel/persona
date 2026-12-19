@@ -30,8 +30,9 @@ export function SlashPalette({ rows, active, onHover, onPick, onClose, within, g
   const detail = (c: Command) => renderDetail?.(c) || ((c.desc || typed(c)) ? description(c) : undefined);
   return (
     <PickerMenu mode="slash" items={rows} current={active} itemKey={key} group={groups} wide={Boolean(groups)}
-      label={t(groups ? "chat-slashpalette.label_with_skills" : "chat-slashpalette.label")} moveOnly={Boolean(groups)}
+      label={t(groups ? "chat-slashpalette.label_with_skills" : "chat-slashpalette.label")}
       title={focused && name(focused)} detail={focused && detail(focused)} onHover={onHover} onPick={onPick}
+      hasDetails={Boolean(renderDetail) || rows.some(c => c.desc || typed(c))}
       describedBy={(c, i) => !("skill" in c) && (c.desc || typed(c)) ? `${id}-${i}` : undefined}
       empty={!rows.length && !loading && <div role="status" className="flex h-10 items-center justify-center text-meta text-ink-3">{t(groups ? "chat-slashpalette.no_match_skills" : "chat-slashpalette.no_match")}</div>}
       footer={<>{status}<div hidden>{rows.map((c, i) => !("skill" in c) && <div key={key(c)} id={`${id}-${i}`}>{detail(c)}</div>)}</div></>}

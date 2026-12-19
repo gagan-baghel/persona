@@ -107,7 +107,11 @@ async function scenario(name, { prefix, token, starting }) {
     const direct = `http://127.0.0.1:${hub.port}/api/v1`;
     if ((await fetch(`${direct}/sessions`, { signal: AbortSignal.timeout(3000) })).status !== 401) throw new Error("The synthetic hub answers without a credential");
     // The pairing code opens the hub until the page trades it: pick the waiting card the session screenshot shows.
-    const pending = await (await fetch(`${direct}/interactions`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) })).json();
+    const pending = await (await fetch(`${direct}/interactions`, {
+      headers: { Authorization: `Bearer ${token}`, "X-Persona-Client": "desktop-smoke/1",
+        "X-Persona-Client-Protocol": "2", "X-Persona-Min-Hub-Protocol": "1" },
+      signal: AbortSignal.timeout(5000),
+    })).json();
     const card = (Array.isArray(pending) ? pending : pending.interactions ?? []).find(ix => ix.session_id && (ix.kind === "permission" || ix.kind === "question"));
     // Without a display server (a Linux build machine) Chromium's headless platform still lays out and paints the page.
     const headless = process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;

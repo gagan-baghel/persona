@@ -50,13 +50,13 @@ func futureConfigField(m map[string]any) {
 
 func TestMarketReleasesResolveByHubBuild(t *testing.T) {
 	base := testMarketRelease(t, "1.2.0", ">=100", nil)
-	base.L10n = json.RawMessage(`{"en":{"name":"Base translation"}}`)
+	base.L10n = json.RawMessage(`{"en":{"name":"Base translation","tags":["Base tag"]}}`)
 	modern := testMarketRelease(t, "2.10.0", ">=200", func(m map[string]any) {
 		m["configuration"] = map[string]any{"type": "object", "properties": map[string]any{
 			"account": map[string]any{"type": "string", "section": "connection"},
 		}}
 	})
-	modern.L10n = json.RawMessage(`{"en":{"name":"Release translation"}}`)
+	modern.L10n = json.RawMessage(`{"en":{"name":"Release translation","tags":["Release tag"]},"ja":{"name":"リリース翻訳","tags":["リリースタグ"]}}`)
 	future := testMarketRelease(t, "3.0.0", ">=300", futureConfigField)
 	intermediate := testMarketRelease(t, "2.9.0", ">=150", nil)
 	ceiling := testMarketRelease(t, "4.0.0", "<100", nil)
@@ -65,13 +65,14 @@ func TestMarketReleasesResolveByHubBuild(t *testing.T) {
 		name                        string
 		build                       int64
 		version, translation, newer string
+		enTag, jaTag                string
 		warnings                    int
 	}{
-		{"old hub", 100, "1.2.0", "Base translation", "3.0.0", 0},
-		{"inherit base translation", 150, "2.9.0", "Base translation", "3.0.0", 0},
-		{"modern hub", 200, "2.10.0", "Release translation", "3.0.0", 0},
-		{"future field still unknown at declared build", 300, "2.10.0", "Release translation", "", 1},
-		{"development hub still validates manifests", 0, "4.0.0", "Base translation", "", 1},
+		{"old hub", 100, "1.2.0", "Base translation", "3.0.0", "Base tag", "Base tag", 0},
+		{"inherit base translation", 150, "2.9.0", "Base translation", "3.0.0", "Base tag", "Base tag", 0},
+		{"modern hub", 200, "2.10.0", "Release translation", "3.0.0", "Release tag", "リリースタグ", 0},
+		{"future field still unknown at declared build", 300, "2.10.0", "Release translation", "", "Release tag", "リリースタグ", 1},
+		{"development hub still validates manifests", 0, "4.0.0", "Base translation", "", "Base tag", "Base tag", 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ix, warnings, err := ParseIndexForBuild(raw, tt.build)
@@ -86,6 +87,16 @@ func TestMarketReleasesResolveByHubBuild(t *testing.T) {
 			}
 			if got := e.Translations().Name(i18n.En, e.Parsed.Name); got != tt.translation {
 				t.Fatalf("translation = %q, want %q", got, tt.translation)
+			}
+			ownTags := []string{"默认标签"}
+			if got := e.Translations().Tags(i18n.En, ownTags); !slices.Equal(got, []string{tt.enTag}) {
+				t.Fatalf("en tags = %v, want [%s]", got, tt.enTag)
+			}
+			if got := e.Translations().Tags(i18n.Ja, ownTags); !slices.Equal(got, []string{tt.jaTag}) {
+				t.Fatalf("ja tags = %v, want [%s]", got, tt.jaTag)
+			}
+			if got := e.Translations().Tags(i18n.ZhHans, ownTags); !slices.Equal(got, ownTags) {
+				t.Fatalf("zh-Hans tags = %v, want %v", got, ownTags)
 			}
 			version, reason := e.LatestIncompatible()
 			if version != tt.newer || tt.newer != "" && engineProblemKey(reason) != "extension-version.hub_too_old" ||
@@ -312,5 +323,20 @@ func TestSignedMarketReleaseProvenanceBindsResolution(t *testing.T) {
 				t.Fatalf("tampered resolution was not rejected by the signature check: %v", err)
 			}
 		})
+	}
+}
+
+func TestPreviewRejectsPreviouslyVerifiedEntryAfterLastKeyRemoval(t *testing.T) {
+	key, sign := testKey(t)
+	raw := sign(releaseCatalog(t, testMarketRelease(t, "1.0.0", "", nil)))
+	fetched, err := ParseCatalog(raw, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	market := &Market{Spec: MarketSpec{Kind: "https", URL: "https://example.invalid/catalog.json"}}
+	reg := NewRegistry(t.TempDir(), newMemStore(), nil, 200)
+	_, err = reg.PreviewMarket(t.Context(), market, "example", &fetched.Index.Extensions[0], "")
+	if engineProblemKey(err) != "extension-market_security.private_signature" {
+		t.Fatalf("previously verified entry passed the signature gate after key removal: %v", err)
 	}
 }

@@ -1,5 +1,12 @@
 {
   "new_agent": "新建 Agent",
   "title": "Agents",
-  "no_computers_body": "Agent 会在你的电脑上为你执行任务。添加一台电脑后，即可在这里实时查看工作进展并随时介入。"
+  "no_computers_body": "Agent 会在你的电脑上为你执行任务。添加一台电脑后，即可在这里实时查看工作进展并随时介入。",
+  "dir_empty_title": "还没有 Agent 会话",
+  "dir_empty_body": "在你的电脑上新建一个 Agent，即可在这里实时跟进进展并处理审批。",
+  "dir_filter_empty": "当前筛选下没有会话。",
+  "dir_pending_other": "{count} 项待审批",
+  "dir_no_messages": "暂无消息",
+  "dir_filter_all": "全部",
+  "dir_history": "历史记录"
 }

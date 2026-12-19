@@ -9,6 +9,7 @@ export interface InputWindow {
   history: string;
   before?: number;
   after?: number;
+  beforeClear?: boolean;
 }
 
 function conflict(error: unknown): "stale" | "unsupported" | undefined {
@@ -35,7 +36,8 @@ export async function readInputPreviews(mid: string, sid: string, positions: Use
   }
 }
 
-export async function readInputWindow(mid: string, sid: string, target: UserInputPosition, history: string, signal: AbortSignal): Promise<InputWindow | "stale" | "unsupported"> {
+export async function readInputWindow(mid: string, sid: string, target: UserInputPosition, history: string, signal: AbortSignal,
+  options?: { beforeClear?: boolean; exactItem?: boolean }): Promise<InputWindow | "stale" | "unsupported"> {
   const query = new URLSearchParams({ around_seq: String(target.seq), radius: String(RADIUS) });
   if (history) query.set("history", history);
   try {
@@ -49,8 +51,9 @@ export async function readInputWindow(mid: string, sid: string, target: UserInpu
         !Number.isSafeInteger(from) || !Number.isSafeInteger(to) ||
         from < Math.max(0, target.seq - RADIUS - 1) || from >= target.seq || to > target.seq + RADIUS || to < target.seq ||
         page.items.some((item) => !item || typeof item.id !== "string" || !Number.isSafeInteger(item.seq) || item.seq <= from || item.seq > to) ||
-        !containsInput(page.items, target)) throw new Error("Invalid target window");
-    return { items: page.items, history: page.history, before: page.has_more ? from + 1 : undefined, after: later ? to : undefined };
+        !(options?.exactItem ? page.items.some((item) => item.id === target.id && item.seq === target.seq) : containsInput(page.items, target))) throw new Error("Invalid target window");
+    return { items: page.items, history: page.history, before: page.has_more ? from + 1 : undefined, after: later ? to : undefined,
+      beforeClear: options?.beforeClear };
   } catch (error) {
     const outcome = conflict(error);
     if (outcome) return outcome;
@@ -58,10 +61,10 @@ export async function readInputWindow(mid: string, sid: string, target: UserInpu
   }
 }
 
-export async function readInputWindowPage(mid: string, sid: string, history: string, direction: "before" | "after", cursor: number, signal: AbortSignal) {
+export async function readInputWindowPage(mid: string, sid: string, history: string, direction: "before" | "after", cursor: number, signal: AbortSignal, beforeClear = false) {
   const paging = direction === "before" ? `turns=2&before_seq=${cursor}` : `after_seq=${cursor}`;
   try {
-    const page = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?${paging}&lazy_images=1`, { signal });
+    const page = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?${paging}&lazy_images=1` + (beforeClear ? "&include_before_clear=1" : ""), { signal });
     if (history && page.history && page.history !== history) return "stale";
     if (!Array.isArray(page.items)) throw new Error("Invalid transcript page");
     if (direction === "before") {

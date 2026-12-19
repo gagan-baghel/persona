@@ -52,6 +52,8 @@ from urllib.parse import parse_qs, urlparse
 
 # The domains, loaded in this order: an earlier domain's route wins, and features and help lines follow it.
 DOMAINS = [
+    "url_sign_mock",  # short-lived signed file URLs (url_sign, #29512), MOCK_URL_SIGN; first, so an expired ?sig= is refused on every GET
+    "voice_extension_mock",  # voice settings, keys and needs_url refusal (#29133), MOCK_VOICE_EXTENSION
     "health_tell_mock",  # Tell Health acceptance and duplicate receipts (#14715)
     "health_intake_mock",  # Health intake records, pages and water migration (#13176, #13636)
     "desktops_mock",  # desktop client registration (hub/desktops.go), GET /mock/desktops, MOCK_DESKTOPS
@@ -62,11 +64,14 @@ DOMAINS = [
     "github_mock",  # GitHub's sign-ins and MOCK_GITHUB_INBOX's thread page (/api/v1/connectors/github/…)
     "kb_selection_mock",  # Settings › Knowledge selection (/api/v1/kb/selection), MOCK_KB_SELECTION
     "project_tree_mock",  # the knowledge base's projects as a tree with milestones (#12927), MOCK_KB_TREE
+    "kb_topic_tree_mock",  # topics under parent topics, deep subtopics and the kb_topic_tree Labs switch, MOCK_KB_TOPIC_TREE
     "project_lessons_mock",  # a project's lessons from finished tasks (/api/v1/kb/projects/{id}/lessons…), MOCK_PROJECT_LESSONS
     "mail_mock",  # mail accounts and write paths (/api/v1/mail/…, GET /mock/mail), MOCK_MAIL, MOCK_GOOGLE, MOCK_OUTLOOK
     "hub_update_mock",  # the hub's own update (/api/v1/hub/update…, GET /mock/hub_update), MOCK_HUB_UPDATE
     "imessage_mock",  # Messages' reader (/api/v1/imessage…), MOCK_IMESSAGE; the connector stays in mock_hub.py
+    "integrations_projection_mock",  # Per-manager Integrations reads and mixed rollout, MOCK_INTEGRATIONS_MATRIX
     "saved_prompts_mock",  # Settings › Saved Prompts (/api/v1/assistant/saved-prompts…), MOCK_SAVED_PROMPTS
+    "urgent_ring_mock",  # an urgent call ringing the web (GET /mock/urgent_ring, call_ring), MOCK_URGENT_RING
     "link_switch_mock",  # SSH to Persona Link scenarios (/api/v1/machines/{mid}/link-switch), MOCK_LINK_SWITCH
     "starred_mock",  # Starred messages (/api/v1/assistant/starred…), MOCK_STARRED
     "page_counts_mock",  # A paged session read with its counts, MOCK_PAGE_COUNTS
@@ -77,7 +82,14 @@ DOMAINS = [
     "direction_sessions_mock",  # Move To… and one direction's page (#11516), MOCK_DIRECTION_SESSIONS
     "dock_mock",  # more of the main conversation's tasks waiting in the To Decide pager (#12831), MOCK_DOCK
     "meeting_finishing_mock",  # a meeting's final pass in progress for shots of the minutes line (#13461), MOCK_MEETING_FINISHING
+    "recordings_now_mock",  # meetings recorded now (GET /api/v1/recordings?now=1, #21156), MOCK_RECORDING_NOW
+    "lark_meeting_join_mock",  # the Feishu meeting bot joins a meeting the owner picks (/api/v1/meetings/lark/…), MOCK_LARK_MEETING_JOIN; before recording_stop_mock, whose stop it hands a recording
+    "meetings_mock",  # the assistant joins and books online meetings at any provider (/api/v1/meetings/…), MOCK_MEETINGS
+    "recording_stop_mock",  # stopping a meeting from any device (…/stop, #22551) and its reminders (…/keep, #22603), MOCK_STOP_GRACE
+    "weekly_review_mock",  # a ready weekly review with its meeting booked and its call (#19127), MOCK_WEEKLY_REVIEW
+    "live_calls_mock",  # the calls going on now on the owner's devices (#21320), MOCK_LIVE_CALLS
     "extension_scene_mock",  # UI version 11's scene on a made-up Home page (#12544), MOCK_EXTENSION_SCENE
+    "extension_side_panel_mock",  # a made-up reader's side_panel page beside any page (#29519), MOCK_EXTENSION_SIDE_PANEL
     "space_folders_mock",  # two of the MacBook's spaces with one name, in two folders (#13522), MOCK_SPACE_FOLDERS
     "extension_map_mock",  # UI version 12's map page, overview card, and tool_views (#14730), MOCK_EXTENSION_MAP
     "spaces_mock",  # domain spaces: tracks, kinds, SPACE.md, categories, extension trust (#13500), MOCK_SPACES
@@ -88,6 +100,7 @@ DOMAINS = [
     "orca_stopped_mock",  # Orca installed and not running, or incompatible, in the engine rows (#17037), MOCK_ORCA_STOPPED
     "todo_calendar_mock",  # a month of synthetic to-dos around today for calendar screenshots, MOCK_TODO_CALENDAR
     "todo_wait_reasons_mock",  # to-dos waiting for different reasons with the hub's typed `wait` (#16168), MOCK_TODO_WAIT_REASONS
+    "todo_board_mock",  # the todos_v2 board of the mock's to-dos with its due buckets (#19376), MOCK_TODO_BOARD
     "dashboards_mock",  # Dashboards: the -pages places and pages, the `dashboards` switch (#15017), MOCK_DASHBOARDS
     "kb_chat_inbox_mock",  # a chat's Inbox items on its knowledge page and its items' kb_chat (#15356), MOCK_KB_CHAT_INBOX
     "command_input_mock",  # an Antigravity command waiting at a prompt (#14527), MOCK_COMMAND_INPUT
@@ -95,14 +108,70 @@ DOMAINS = [
     "recording_speakers_mock",  # meeting speakers samples and edit route (#17674), POST /api/v1/recordings/{id}/speakers
     "orca_chat_launchers_mock",  # the server's Orca chat launchers in New Agent (#17047), MOCK_ORCA_CHAT_LAUNCHERS
     "orca_chat_starts_mock",  # the server's "Start new Agents as Orca chats" switch (#17650), MOCK_ORCA_CHAT_STARTS
+    "signed_out_launcher_mock",  # the Mac Studio's default claude signed out, in New Agent (#24277), MOCK_SIGNED_OUT_LAUNCHER
     "prompt_cache_mock",  # an idle Agent whose prompt cache expired, for the line over its composer (#18249), MOCK_PROMPT_CACHE
     "plan_start_mock",  # open plan start presentation reason and legacy variant (#17853, #18546), MOCK_PLAN_START_REASON
     "feishu_group_access_mock",  # Lark bot group access policy and fixtures (#16848, #18546), MOCK_BOT_GROUP
     "sent_shapes_mock",  # sent photo hit-area fixtures (#18234, #18546), MOCK_SENT_SHAPES
     "viewer_shapes_mock",  # large image viewer zoom fixtures (#18225, #18546), MOCK_VIEWER_SHAPES
+    "assistant_aside_mock",  # assistant side chats: `assistant_aside` and POST …/conversations/{id}/aside, with MOCK_SIDE_SESSIONS
     "guard_switches_mock",  # the 2026-12-01 freeze batch: MOCK_SIDE_CHAT, MOCK_LOOSE, MOCK_INBOX_RETRY, MOCK_HOST_LAUNCHERS_SECONDS, MOCK_SPACE_DIRTY (#19405)
     "everyday_screens_mock",  # the #19554 everyday-screen states: MOCK_TODO_FOLLOW rows and MOCK_INBOX_OFFERS=old (#19554)
     "mesh_pair_mock",  # mesh center health and member-to-center forwarding for #19592: MOCK_MESH_CENTER, MOCK_MESH_FORWARD
+    "lark_docs_mock",  # Feishu documents through lark-cli (#22873), MOCK_LARK_DOCS_ONLY
+    "feishu_chat_mock",  # Feishu chat page, topic group, and Moments fixtures (MOCK_LARK, MOCK_LARK_TOPIC, MOCK_LARK_RICH)
+    "add_computer_mock",  # Adding a computer from a signed-in device (#287), MOCK_ADD_COMPUTER
+    "reply_translation_mock",  # a reply translated block by block, POST /api/v1/translate/message (#20662), MOCK_REPLY_TRANSLATE
+    "reply_table_mock",  # a long reply with a table mid-reply whose cells wrap on a phone (#21184), MOCK_REPLY_TABLE
+    "reply_files_mock",  # answers naming files on the computer: pictures as thumbnails, the rest folded (#25541), MOCK_REPLY_FILES
+    "direction_clear_mock",  # iOS direction /clear and its earlier transcript (#20862)
+    "agent_autoname_mock",  # Auto Rename on request (POST …/autoname, GET /mock/agent-autoname), MOCK_AGENT_AUTONAME (#32843)
+    "schedule_outcomes_mock",  # scheduled runs in every phase from the start (#31885, #32067), MOCK_SCHEDULE_OUTCOMES
+    "quiet_run_mock",  # a scheduled run that ended as nothing to report (#20495), MOCK_QUIET_RUN
+    "inbox_scopes_mock",  # connector items with channels and an extension's Inbox scopes (#21259), MOCK_INBOX_SCOPES
+    "inbox_task_progress_mock",  # a linked task's progress on an Inbox item (#25267), MOCK_INBOX_TASK_PROGRESS
+    "model_groups_mock",  # a gateway's own model IDs for the user's model groups (#21262), MOCK_MODEL_GROUP_RULES (with MOCK_MODEL_PICK)
+    "watches_mock",  # Watching for You: list, pause, resume and delete (/api/v1/assistant/watches…, #21594), MOCK_WATCHES
+    "usage_models_mock",  # Resources › usage from a hub before By model (#23284), MOCK_USAGE_MODELS=none
+    "usage_today_mock",  # Resources › today's usage: no pace (MOCK_PACE=none) and a fixed hour (MOCK_USAGE_HOUR) (#23628)
+    "usage_windows_mock",  # Resources › quotas: a large account pool (MOCK_USAGE=pool, #32560)
+    "answered_via_mock",  # answered cards saying where each was answered, in the card history (#22663), MOCK_ANSWERED_VIA
+    "turn_changes_mock",  # the Changed files card's switch, GET / PUT /api/v1/agents/turn-changes/settings (#23287), MOCK_TURN_CHANGES
+    "message_pictures_mock",  # a message of yours with n pictures, drawn as one block (#23286), MOCK_MESSAGE_PICTURES
+    "conversation_order_mock",  # the Assistant's own conversation order on GET / PUT /api/v1/assistant (#23285), MOCK_CONVERSATION_ORDER
+    "feature_channels_mock",  # the feature channel and each lab's decision on GET / PUT /api/v1/assistant (#35374), MOCK_FEATURE_CHANNELS
+    "refusal_answering_mock",  # after an upstream refusal the fallback model answers (#24276), MOCK_MODEL_FALLBACK=answering
+    "home_terminal_mock",  # each computer's home space, My terminals (POST …/panes {home}, #24421), MOCK_HOME_TERMINAL
+    "put_in_terminal_mock",  # replies with commands to put in a terminal, a chat in a folder (#24423), MOCK_PUT_IN_TERMINAL
+    "code_bar_mock",  # a reply with a code block much taller than a screen (#25186), MOCK_CODE_BAR
+    "model_prices_mock",  # prices from OpenRouter's model list, an exchange on another model (#25200), MOCK_REFERENCE_PRICES, MOCK_TURN_USAGE_MODEL
+    "card_actions_mock",  # a task decision's card as the hub declares it (#24224), MOCK_CARD_ACTIONS
+    "withdrawn_turn_mock",  # a message Claude Code took back on Esc before answering it (#24231), MOCK_WITHDRAWN
+    "core_tasks_mock",  # Core Task reads, idle tasks saying why they are idle (#24266), MOCK_CORE_TASKS
+    "dispatch_prerequisites_mock",  # a dispatched task waiting for a prerequisite to be done (#26928), MOCK_DISPATCH_PREREQ
+    "personal_todos_mock",  # Personal To-dos module routes and items around today (#24892), MOCK_PERSONAL_TODOS
+    "other_conversation_mock",  # the to-dos' conversation as another one, not the main (#25010), MOCK_MAIN_OTHER
+    "today_times_mock",  # the Today card's task rows with the hub's times (#25119, #25225), MOCK_TODAY_AT
+    "row_steps_mock",  # In Progress rows' step counts, checklists, summaries and subtasks (#25668), MOCK_ROW_STEPS
+    "card_again_mock",  # a pending card pushed again with a later created_at (#24527), GET /mock/ask-again
+    "screen_held_mock",  # Claude Code's held message from another session as a card (#25941), MOCK_SCREEN_HELD
+    "still_running_mock",  # a closed task's Agent still running something: still_running on close (#25811), MOCK_STILL_RUNNING
+    "link_press_mock",  # links to press and hold at the end of the main conversation (#26211), MOCK_LINK_PRESS
+    "assistant_archived_mock",  # n archived Persona chats for the drawer's and All Chats' Archived (#25970), MOCK_ASSISTANT_ARCHIVED
+    "dev_device_mock",  # a reply naming /dev/vda1 that an older node's stat calls a file (D8) and G16's titles, MOCK_DEV_DEVICE
+    "model_names_mock",  # gateway model ids, a re-routed reply and a model switch in Persona chats (#26534), MOCK_MODEL_NAMES
+    "web_publishing_mock",  # published pages with page data and owner sign-in (#26631), MOCK_WEB_PUBLISHING
+    "ask_preview_mock",  # an Agent's question whose options show previews (options[].preview), MOCK_ASK_PREVIEW
+    "requested_model_mock",  # an Agent started on a model of its own, before its first reply (#27911), MOCK_REQUESTED_MODEL
+    "extension_model_fields_mock",  # an extension form with linked model/effort pickers and an object list (#27904), MOCK_EXTENSION_MODEL_FIELDS
+    "compact_handoff_mock",  # a to-do's compact handoff: the divider's saved record and its source ranges, MOCK_COMPACT_HANDOFF
+    "supervision_stored_mock",  # supervision digests the hub stored and a grouped one (#29529), MOCK_SUPERVISION_STORED
+    "task_plans_mock",  # an agent keeping its plan with Claude Code's task tools, with or without plan_snapshot (#29553), MOCK_TASK_PLANS
+    "machine_resources_mock",  # each computer's load and placement suggestions (/api/v1/assistant/machine-resources, #29570), MOCK_RESOURCES
+    "model_roles_mock",  # the collaboration-role catalog (/api/v1/model-roles), model_roles feature and role cards (#30331), MOCK_MODEL_ROLES
+    "model_switch_all_mock",  # Switch all models & direction lead pins (#31884), MOCK_SWITCH_ALL
+    "sent_ledger_mock",  # the MOCK_AUTO_ALLOW main-chat card (#30587); its MOCK_SENT ledger and auto-allow-rules routes stay wired from mock_hub.py
+    "agent_communication_mock",  # default-off Agent outbound communication switch + scoped grant (#31885), MOCK_AGENT_COMMUNICATION
 ]
 
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -32,7 +34,7 @@ func TestFirstTranscriptPendingSegmentReadsEarlierHistory(t *testing.T) {
 			if !rig.s.isFirstTranscriptPendingSegment(ctx, c, active) {
 				t.Fatalf("dispatched segment with no observed generation is pending its first transcript: %+v", active)
 			}
-			page, err := rig.s.logicalHistoryPage(ctx, rig.d, c, historyParams{Turns: 10, LazyImages: true})
+			page, err := rig.s.logicalHistory().Page(ctx, rig.d, c, historyParams{Turns: 10, LazyImages: true})
 			if err != nil {
 				t.Fatalf("history read refused while the first transcript is pending: %v", err)
 			}
@@ -40,7 +42,7 @@ func TestFirstTranscriptPendingSegmentReadsEarlierHistory(t *testing.T) {
 				t.Fatalf("unexpected page: %+v", page)
 			}
 			after := 0
-			fwd, err := rig.s.logicalHistoryPage(ctx, rig.d, c, historyParams{After: &after, LazyImages: true})
+			fwd, err := rig.s.logicalHistory().Page(ctx, rig.d, c, historyParams{After: &after, LazyImages: true})
 			if err != nil || len(fwd.Items) != 2 || intValue(fwd.ToSeq) != 6 {
 				t.Fatalf("forward read: %+v err=%v", fwd, err)
 			}
@@ -76,7 +78,7 @@ func TestFirstTranscriptPendingNeedsNoObservedGeneration(t *testing.T) {
 	if rig.s.isFirstTranscriptPendingSegment(ctx, c, active) {
 		t.Fatalf("an observed generation is not a pending first transcript: %+v", active)
 	}
-	if _, err := rig.s.logicalHistoryPage(ctx, rig.d, c, historyParams{Turns: 10, LazyImages: true}); err == nil {
+	if _, err := rig.s.logicalHistory().Page(ctx, rig.d, c, historyParams{Turns: 10, LazyImages: true}); err == nil {
 		t.Fatal("a vanished transcript of an observed segment must still be refused")
 	}
 }
@@ -97,7 +99,7 @@ func TestFirstTranscriptPendingNeedsALiveSession(t *testing.T) {
 	if rig.s.isFirstTranscriptPendingSegment(ctx, c, active) {
 		t.Fatalf("a segment whose session is not listed is no pending first transcript: %+v", active)
 	}
-	if _, err := rig.s.logicalHistoryPage(ctx, rig.d, c, historyParams{Turns: 10, LazyImages: true}); err == nil {
+	if _, err := rig.s.logicalHistory().Page(ctx, rig.d, c, historyParams{Turns: 10, LazyImages: true}); err == nil {
 		t.Fatal("a dispatched segment whose session is gone must still be refused")
 	}
 }

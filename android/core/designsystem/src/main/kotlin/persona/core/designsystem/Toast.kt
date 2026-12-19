@@ -86,6 +86,11 @@ class JToastState {
     var docked by mutableStateOf(false)
         private set
 
+    private var presentedSerial = 0
+    internal val pendingNotice: FeedbackNotice? get() = if (serial == presentedSerial) null else current
+
+    internal fun markPresented() { presentedSerial = serial }
+
     fun show(notice: FeedbackNotice) {
         current = notice
         docked = false
@@ -103,6 +108,22 @@ class JToastState {
 
 @Composable
 fun rememberToastState(): JToastState = remember { JToastState() }
+
+class SheetToastHosts(private val window: JToastState) {
+    private val hosts = mutableListOf<JToastState>()
+
+    internal fun attach(host: JToastState) { hosts.add(host) }
+    internal fun detach(host: JToastState) {
+        hosts.remove(host)
+        host.pendingNotice?.let(::show)
+    }
+
+    fun show(notice: FeedbackNotice) {
+        (hosts.lastOrNull() ?: window).show(notice)
+    }
+}
+
+val LocalSheetToastHosts = staticCompositionLocalOf<SheetToastHosts?> { null }
 
 /** The list column that can host the window's toast at its bottom. */
 @Stable
@@ -241,6 +262,7 @@ fun JToastHost(state: JToastState, modifier: Modifier = Modifier, dock: ToastDoc
     val held = rememberUpdatedState(focused)
     LaunchedEffect(notice, state.serial) {
         notice ?: return@LaunchedEffect
+        state.markPresented()
         (notice.haptic ?: notice.style.haptic)?.let { haptics.play(it) }
         val base = toastMillis(notice)
         val actionable = notice.action != null || notice.secondary != null

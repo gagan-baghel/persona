@@ -27,8 +27,13 @@ final class ModelsSettingsHierarchyTests: XCTestCase {
         let mainChat = app.descendants(matching: .any)["model-purpose-assistant"].firstMatch
         XCTAssertTrue(mainChat.waitForExistence(timeout: 10))
         XCTAssertTrue(mainChat.isHittable, "Common choices are visible when Models opens.")
+        // Provider setup waits in the folded Advanced section below them (#18799).
+        let advanced = app.descendants(matching: .any)["model-config-advanced"].firstMatch
+        if advanced.isHittable { XCTAssertGreaterThan(advanced.frame.minY, mainChat.frame.minY) }
+        for _ in 0..<4 where !advanced.isHittable { app.swipeUp() }
         let providers = app.descendants(matching: .any)["settings-model-providers"].firstMatch
-        if providers.isHittable { XCTAssertGreaterThan(providers.frame.minY, mainChat.frame.minY) }
+        XCTAssertFalse(providers.exists, "Providers and Keys is folded until Advanced opens.")
+        advanced.tap()
         for _ in 0..<4 where !providers.isHittable { app.swipeUp() }
         XCTAssertTrue(providers.exists)
         XCTAssertFalse(app.searchFields.firstMatch.exists, "Provider search belongs to the advanced destination.")
@@ -36,15 +41,18 @@ final class ModelsSettingsHierarchyTests: XCTestCase {
 
     @MainActor func testAgentGroupsToolsAndKeepsTheTriageDestination() {
         let app = launch(models: false)
-        XCTAssertTrue(app.openSettingsAdvancedPage(), "no Settings › Advanced:\n\(app.debugDescription)")
-        let agents = app.settingsAdvancedRow("settings-agents")
-        XCTAssertTrue(agents.waitForExistence(timeout: 10))
+        let agents = app.settingsEntry("settings-agents")
+        XCTAssertTrue(agents.waitForExistence(timeout: 10), "no Agents & Repositories on the Settings home:\n\(app.debugDescription)")
         agents.tap()
         XCTAssertTrue(app.descendants(matching: .any)["settings-agent-claude"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["settings-agent-codex"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["settings-agent-agy"].exists)
-        let triage = app.descendants(matching: .any)["settings-triage"].firstMatch
-        XCTAssertTrue(triage.exists)
+        // Session Triage is under Automation & Safety on the categorized home (#27981), no longer on the Agents page.
+        let back = app.navigationBars.buttons["BackButton"].firstMatch
+        XCTAssertTrue(back.exists, "no way back to the Settings home:\n\(app.debugDescription)")
+        back.tap()
+        let triage = app.settingsEntry("settings-triage")
+        XCTAssertTrue(triage.exists, "no Session Triage under Automation & Safety:\n\(app.debugDescription)")
         triage.tap()
         XCTAssertTrue(app.descendants(matching: .any)["triage-enabled"].waitForExistence(timeout: 10))
     }

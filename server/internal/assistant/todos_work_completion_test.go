@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -59,7 +61,7 @@ func TestCompletedTodoStopsLaterTriage(t *testing.T) {
 				f.setSessions("box", tc.session, other)
 				s.workTurnSettled(ctx, "box", "s1")
 				e := entryOf(t, s, "s1")
-				if e.WakeAt != nil || e.Work.WakeAt != nil || e.InteractionID != "" || e.Work.CI != nil {
+				if e.WakeAt != nil || !e.Work.WakeAt.IsZero() || e.InteractionID != "" || e.Work.CI != nil {
 					t.Fatalf("completed todo scheduled follow-ups: %+v", e)
 				}
 				if completion == "restored" && (e.Work.Phase != proto.WorkBlocked || e.Work.On != tc.on) {
@@ -98,7 +100,7 @@ func TestCompletedTodoStopsPendingWake(t *testing.T) {
 				t.Fatalf("guard reason = %q, want task done", why)
 			}
 			s.workWake(ctx, s.newWorkView(ctx), [2]string{"box", "s1"}, before.WakeAt.Add(time.Minute))
-			if e := entryOf(t, s, "s1"); e.WakeAt != nil || e.Work.WakeAt != nil || len(f.sentToAgents()) != 0 {
+			if e := entryOf(t, s, "s1"); e.WakeAt != nil || !e.Work.WakeAt.IsZero() || len(f.sentToAgents()) != 0 {
 				t.Fatalf("completed todo's stale wake survived: %+v, sent %v", e, f.sentToAgents())
 			}
 		})
@@ -200,8 +202,7 @@ func TestCompletedTodoDropsLiveAndRestoredCards(t *testing.T) {
 			c := stopped("s1", "Which test should I run?")
 			c.UpdatedAt = time.Now()
 			f.setSessions("box", c)
-			f.triage = `{"phase":"blocked","on":"user","line":"Choose a test","questions":[{"question":"Which test should I run?","options":[{"label":"Unit tests"},{"label":"Integration tests"}]}]}`
-			triage(t, s, "s1")
+			ruleCard(t, s, "s1", "Choose a test", choice("Which test should I run?", "Unit tests", "Integration tests"))
 			cardID := entryOf(t, s, "s1").InteractionID
 			if cardID == "" {
 				t.Fatal("triage did not create a card")
@@ -241,7 +242,7 @@ func TestCompletedTodoReadFailureRetriesTriageAndWake(t *testing.T) {
 			key := [2]string{"box", "ci"}
 			if existingWake {
 				s.putWork(ctx, db.SessionWork{MachineID: "box", SessionID: "ci", TurnAt: c.UpdatedAt, WakeAt: &now,
-					Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, WakeAt: &now}})
+					Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, WakeAt: now}})
 				s.workWake(ctx, s.newWorkView(ctx), key, now)
 				if e := entryOf(t, s, "ci"); e.WakeAt == nil || !e.WakeAt.After(now) {
 					t.Fatalf("failed read did not postpone the wake: %+v", e)
@@ -291,7 +292,7 @@ func TestCompletedTodoRejectsPersistedCIProof(t *testing.T) {
 	}
 	at := time.Now().Add(-time.Second)
 	s.putWork(ctx, db.SessionWork{MachineID: "box", SessionID: "ci", TurnAt: c.UpdatedAt, WakeAt: &at,
-		Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, WakeAt: &at,
+		Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, WakeAt: at,
 			CI: &proto.WorkCI{Number: 12, Message: "CI finished", TodoProof: proof}}})
 	restarted := newServiceOn(t, f, st)
 	if !restarted.loadWork(ctx) {

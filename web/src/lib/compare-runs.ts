@@ -101,9 +101,11 @@ function readGroup(v: unknown): CompareGroup | null {
   return { id: g.id, at: g.at, mid: g.mid, cwd: g.cwd, spec, attachments: g.attachments === true, runs };
 }
 
-export function loadGroups(store: Storage = localStorage): CompareGroup[] {
+export function loadGroups(store?: Storage): CompareGroup[] {
   try {
-    const raw = store.getItem(compareRunsKey());
+    const s = store ?? (typeof localStorage === "undefined" ? undefined : localStorage);
+    if (!s) return [];
+    const raw = s.getItem(compareRunsKey());
     const list: unknown = raw ? JSON.parse(raw) : [];
     if (!Array.isArray(list)) return [];
     return list.map(readGroup).filter((g): g is CompareGroup => g !== null).slice(0, MAX_GROUPS);
@@ -112,10 +114,12 @@ export function loadGroups(store: Storage = localStorage): CompareGroup[] {
   }
 }
 
-function saveGroups(groups: CompareGroup[], store: Storage) {
+function saveGroups(groups: CompareGroup[], store?: Storage) {
   try {
-    if (groups.length) store.setItem(compareRunsKey(), JSON.stringify(groups.slice(0, MAX_GROUPS)));
-    else store.removeItem(compareRunsKey());
+    const s = store ?? (typeof localStorage === "undefined" ? undefined : localStorage);
+    if (!s) return;
+    if (groups.length) s.setItem(compareRunsKey(), JSON.stringify(groups.slice(0, MAX_GROUPS)));
+    else s.removeItem(compareRunsKey());
   } catch {
     // storage full or blocked: the runs go on, and this tab still shows them
   }
@@ -128,14 +132,13 @@ const listeners = new Set<() => void>();
 
 function groupsNow(): CompareGroup[] {
   // a render with no browser storage (the server's) has none
-  if (typeof localStorage === "undefined") return [];
   if (!cache) cache = loadGroups();
   return cache;
 }
 
 function publish(next: CompareGroup[]) {
   cache = next.slice(0, MAX_GROUPS);
-  saveGroups(cache, localStorage);
+  saveGroups(cache);
   listeners.forEach((l) => l());
 }
 
@@ -219,7 +222,7 @@ export function groupOfSession(s: Session): CompareGroup | undefined {
   return groupsNow().find((g) => g.mid === s.machine_id && g.runs.some((r) => runSession(r, g.mid, one) === s));
 }
 
-/** The chat menu's item for a run (views/chat/ChatView.tsx loads this file after the first screen, so its words are here). */
+/** The chat menu's item for a run (views/shell/chat/ChatView.tsx loads this file after the first screen, so its words are here). */
 export function compareMenu(s: Session): { id: string; label: string } | undefined {
   const g = groupOfSession(s);
   return g && { id: g.id, label: t("compare-runs.title") };

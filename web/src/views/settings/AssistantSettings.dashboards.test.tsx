@@ -8,12 +8,14 @@ vi.mock("../../ui/Markdown", () => ({ Markdown: () => null }));
 vi.mock("../../lib/managers", () => ({
   useRoster: () => ({ default: "assistant", managers: [{ id: "assistant", name: "Personal" }, { id: "m-work", name: "Work" }] }),
   managerOrder: (r: { managers: unknown[] }) => r.managers,
+  managerOf: () => null,
 }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null }));
 vi.mock("./Skills", () => ({ SkillsGroup: () => null }));
 vi.mock("../../lib/store", () => ({
-  useStore: (select: (s: { features: string[]; machines: unknown[] }) => unknown) => select({ features: hub.features, machines: [] }),
+  useStore: (select: (s: { features: string[]; machines: unknown[]; assistant: null }) => unknown) => select({ features: hub.features, machines: [], assistant: null }),
   refreshAssistant: vi.fn(),
+  onHubEvent: () => () => {},
 }));
 vi.mock("../../ui/atoms", async (original) => ({ ...await original<typeof import("../../ui/atoms")>(), toast: vi.fn() }));
 import { initI18n, t } from "../../i18n";

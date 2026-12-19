@@ -8,9 +8,9 @@ struct WatchSourceMessage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            Text(verbatim: source.mention)
+            Text(verbatim: source.displayLabel)
                 .font(Theme.Font.captionStrong)
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(source.isCollaborationRole ? Theme.accent : .secondary)
                 .lineLimit(1)
             Text(message.text)
                 .font(Theme.Font.secondary)

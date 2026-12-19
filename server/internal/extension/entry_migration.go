@@ -90,7 +90,11 @@ func migrateFixedSlots(old, next *Manifest, raw json.RawMessage, sealed map[stri
 	if changed {
 		config, _ = json.Marshal(values)
 	}
-	return config, declared, nil
+	kvConfig, kvDeclared, err := migrateKVStringLists(oldSchema, nextSchema, config)
+	if err != nil {
+		return nil, declared || kvDeclared, err
+	}
+	return kvConfig, declared || kvDeclared, nil
 }
 
 // rollbackFixedSlots is the lossless inverse of migrateFixedSlots. Any entry or field that cannot be represented in
@@ -105,7 +109,8 @@ func rollbackFixedSlots(current, previous *Manifest, raw json.RawMessage) (json.
 		return nil, err
 	}
 	entryLists := currentSchema.EntryListFields()
-	if len(entryLists) == 0 {
+	hasKVMigration := slices.ContainsFunc(currentSchema.ObjectListFields(), func(f Field) bool { return f.fromKV != nil })
+	if len(entryLists) == 0 && !hasKVMigration {
 		return compactConfig(raw), nil // preserve the pre-entry-list rollback behavior for every other schema
 	}
 	values := map[string]json.RawMessage{}
@@ -142,6 +147,9 @@ func rollbackFixedSlots(current, previous *Manifest, raw json.RawMessage) (json.
 			values[oldField] = slices.Clone(value)
 		}
 		delete(values, list.Name)
+	}
+	if _, err := rollbackKVStringLists(currentSchema, previousSchema, values); err != nil {
+		return nil, err
 	}
 	out, _ := json.Marshal(values)
 	// This also rejects unrelated new-only configuration instead of carrying values the old manifest cannot describe.

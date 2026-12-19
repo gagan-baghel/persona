@@ -18,8 +18,8 @@ describe("reading", () => {
     expect(TERMINAL_RENDERER_KEY).toBe(KEY);
   });
 
-  it("is Standard with nothing saved", () => {
-    expect(readTerminalRenderer()).toEqual({ value: "standard", source: "default", raw: null });
+  it("uses WebGL with nothing saved", () => {
+    expect(readTerminalRenderer()).toEqual({ value: "webgl", source: "default", raw: null });
   });
 
   it("reads the Terminal settings WebGL switch saved before Labs", () => {
@@ -27,26 +27,31 @@ describe("reading", () => {
     expect(readTerminalRenderer()).toEqual({ value: "webgl", source: "saved", raw: "1" });
   });
 
-  it.each(["0", "true", "webgl", ""])("takes %j (another version's, or hand-written) as Standard and leaves it in place", (raw) => {
+  it("reads a saved Standard opt-out", () => {
+    localStorage.setItem(KEY, "0");
+    expect(readTerminalRenderer()).toEqual({ value: "standard", source: "saved", raw: "0" });
+  });
+
+  it.each(["true", "webgl", ""])("takes %j as WebGL and leaves it in place", (raw) => {
     localStorage.setItem(KEY, raw);
-    expect(readTerminalRenderer()).toEqual({ value: "standard", source: "invalid", raw });
+    expect(readTerminalRenderer()).toEqual({ value: "webgl", source: "invalid", raw });
     expect(localStorage.getItem(KEY)).toBe(raw);
   });
 
-  it("is Standard, said so, when the browser won't let the page read its storage", () => {
+  it("uses WebGL and marks storage unreadable when the browser blocks access", () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new DOMException("denied", "SecurityError");
     });
-    expect(readTerminalRenderer()).toEqual({ value: "standard", source: "unreadable", raw: null });
+    expect(readTerminalRenderer()).toEqual({ value: "webgl", source: "unreadable", raw: null });
   });
 });
 
 describe("writing", () => {
-  it("keeps WebGL as the old 1, and Standard as no key", () => {
+  it("keeps WebGL as the old 1 and saves Standard as 0", () => {
     expect(writeTerminalRenderer("webgl")).toEqual({ ok: true });
     expect(localStorage.getItem(KEY)).toBe("1");
     expect(writeTerminalRenderer("standard")).toEqual({ ok: true });
-    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(localStorage.getItem(KEY)).toBe("0");
   });
 
   it("refuses a renderer it doesn't have without touching storage", () => {
@@ -56,6 +61,7 @@ describe("writing", () => {
   });
 
   it("reports a browser that throws on the write, and keeps the old value", () => {
+    localStorage.setItem(KEY, "0");
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("full", "QuotaExceededError");
     });

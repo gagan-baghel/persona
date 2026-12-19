@@ -1,3 +1,4 @@
+import { WorkingPeerOrder } from '../entry/src/main/ets/core/WorkingPeerOrder.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
@@ -5,10 +6,10 @@ import test from 'node:test';
 
 registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL?.endsWith('.ets') && specifier === '../core/SessionNaming') {
-      return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
+    if (context.parentURL?.endsWith('.ets') && specifier.startsWith('../core/')) {
+      return { url: new URL(specifier.endsWith('.ts') ? specifier : specifier + '.ts', context.parentURL).href, shortCircuit: true };
     }
-    if (context.parentURL?.endsWith('.ets') && ['./Wire','./ProjectCatalog','./SessionSpace','./AgentRepositoryPlace','./InteractionDecision','./AgentViews','./AgentViewWire'].includes(specifier)) {
+    if (context.parentURL?.endsWith('.ets') && ['./Wire','./ProjectCatalog','./SessionSpace','./AgentRepositoryPlace','./InteractionDecision','./AgentViews','./AgentViewWire','./VoiceLintWire'].includes(specifier)) {
       return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
     }
     return next(specifier, context);
@@ -20,10 +21,34 @@ registerHooks({
   }
 });
 const { ProjectAgent, ProjectCatalog, ProjectWorktree, ProjectBrowserState, projectDirectory } = await import('../entry/src/main/ets/models/ProjectCatalog.ets');
-const { projectOutline, projectHosts, projectSearchAgents, worktreeSpaceCards } = await import('../entry/src/main/ets/models/ProjectOutline.ets');
+const { expandProjectSessions, ProjectLine, projectOutline, projectHosts, projectSearchAgents, worktreeSpaceCards } = await import('../entry/src/main/ets/models/ProjectOutline.ets');
 const { ResourceRow } = await import('../entry/src/main/ets/models/Wire.ets');
 const { SessionSpace, sessionSpace, worktreeForSessionSpace } = await import('../entry/src/main/ets/models/SessionSpace.ets');
 const { AgentSessionInfo,agentHeaderWords,sessionInfoPath } = await import('../entry/src/main/ets/models/AgentSessionInfo.ets');
+
+test('repository families expand only beneath a visible parent and keep stable child row identities', () => {
+  const agent = id => {
+    const data = { session_id: id, machine_id: 'sample', title: id };
+    return new ProjectAgent(ResourceRow.from(data, 'session'), data);
+  };
+  const parent = agent('parent'), child = agent('child'), other = agent('other');
+  const project = {}, tree = {};
+  const outline = () => [parent, other].map(row => {
+    const line = new ProjectLine('session', row.row.key(), project, 2, tree, row);
+    line.first = line.last = true;
+    return line;
+  });
+  const base = outline();
+  const opened = expandProjectSessions(base, row => row === parent ? [child] : []);
+  assert.deepEqual(opened.map(line => line.agent.row.id), ['parent', 'child', 'other']);
+  assert.equal(opened[1].tree, tree);
+  assert.equal(opened[1].level, 3);
+  assert.equal(opened[1].key, 'session/' + child.row.key());
+  assert.deepEqual(opened.map(line => line.last), [false, true, true]);
+  assert.equal(base[0].last, true, 'opening cannot change the cached parent used after collapse');
+  assert.equal(opened[2], base[1], 'unaffected rows preserve identity');
+  assert.deepEqual(expandProjectSessions(base, () => []), base);
+});
 
 test('legacy sessions keep their native brand mark without inventing a runtime or overriding an explicit provider', () => {
   for (const [fields, mark, runtime] of [
@@ -430,6 +455,218 @@ test('a stale manager reply cannot repopulate a different account', async () => 
   assert.deepEqual(store.projects, []);
   assert.equal(store.loading, false);
 });
+// Same wire shapes as workspaceCatalog and regular fs.stat. A stat is on the authenticated owner's
+// transport and echoes the exact requested path; failure does not produce an empty or missing result.
+function catalogEntry(id, flags = {}) {
+  return workspace(id, {id:'qualified/' + id, online:true, available:true, ...flags}).data();
+}
+function catalogOwner(manager = 'work') {
+  return {profile:{id:'home',manager}, connected:true, viewerRole:'full', epoch:1, calls:[], views:new Map(),
+    scope(){return this.profile.id+'/'+this.profile.manager;}, connectionGeneration(){return this.epoch;},
+    owns(epoch,scope){return this.epoch===epoch && this.scope()===scope;},
+    async loadView(key){return this.views.get(key) || '';}, async saveView(key,value){this.views.set(key,value);},
+    async list(){return {workspaces:[],errors:[]};}, async stat(path){return {stats:[{path,kind:'missing',missing_confirmed:true}]};},
+    repo(){return {call:async (route,method) => {
+      this.calls.push([route,method]); const url=new URL(route,'https://fixture.invalid');
+      if (url.pathname==='/api/v1/workspaces') return this.list(url.search==='?fresh=1');
+      const routeMatch=/^\/api\/v1\/machines\/([^/]+)\/stat$/.exec(url.pathname);
+      assert.ok(routeMatch,'unexpected owner read: '+route); assert.equal(method,'GET');
+      assert.deepEqual([...url.searchParams.keys()],['path']);
+      return this.stat(url.searchParams.get('path'),decodeURIComponent(routeMatch[1]));
+    }};}};
+}
+function catalogRoot(...owners) {
+  return Object.assign(catalogOwner('directory'), {owners, directories:0,directoryMachines:[machine],directorySessions:[],directoryUnavailable:0,
+    directoryOwners(){return this.owners;},async refreshDirectory(){this.directories++;}});
+}
+const treeIds = catalog => catalog.projects.flatMap(p=>p.trees.map(t=>t.sourceId)).sort();
+const ack = (catalog,root,owner,path,machineId='mac') => catalog.reclaimReceiver(root)(owner,machineId,path);
+
+test('reclaim refreshes only its owner and a pre-reclaim directory reply cannot restore a removed checkout', async () => {
+  const gate=Promise.withResolvers(), entered=Promise.withResolvers(); let slow=false;
+  const a=catalogOwner(), b=catalogOwner('other'), root=catalogRoot(a,b), catalog=new ProjectCatalog();
+  a.list=async fresh=>{if(fresh)return {stale:false,workspaces:[],errors:[]};
+    if(slow){entered.resolve();await gate.promise;} return {workspaces:[catalogEntry('work')]};};
+  b.list=async()=>({workspaces:[catalogEntry('other',{cwd:'/repo/work'})]});
+  await catalog.refresh(root); assert.deepEqual(treeIds(catalog),['other','work']);
+  slow=true; const old=catalog.refresh(root); await entered.promise;
+  const dirs=root.directories, start=a.calls.length, peers=b.calls.length;
+  try {
+    await ack(catalog,root,a,'/repo/work');
+    assert.deepEqual(treeIds(catalog),['other']); assert.equal(catalog.partial,false);
+    assert.equal(root.directories,dirs); assert.equal(b.calls.length,peers);
+    assert.deepEqual(a.calls.slice(start),[['/api/v1/workspaces?fresh=1','GET'],['/api/v1/machines/mac/stat?path=%2Frepo%2Fwork','GET']]);
+  } finally {gate.resolve(); await old;}
+  assert.deepEqual(treeIds(catalog),['other']);
+  assert.deepEqual(JSON.parse(a.views.get('projects-workspaces')).workspaces,[]);
+});
+
+test('after reclaim only confirmed readback clears the warning; an unrelated owner failure survives', async () => {
+  const a=catalogOwner(), b=catalogOwner('other'), root=catalogRoot(a,b), catalog=new ProjectCatalog();
+  const sibling=catalogEntry('sibling'); let reply={workspaces:[catalogEntry('original'),sibling]};
+  a.list=async()=>reply; b.list=async()=>({workspaces:[catalogEntry('other')]});
+  await catalog.refresh(root);
+  const retained=['other','sibling'];
+  for (const fields of [{}, {stale:'false'}, {stale:false,errors:'none'}, {stale:true,errors:[]},
+    {stale:false,errors:[{machine_id:'mac',error:'unavailable'}]}]) {
+    reply={workspaces:[sibling],...fields}; await ack(catalog,root,a,'/repo/original');
+    assert.deepEqual(treeIds(catalog),retained); assert.equal(catalog.partial,true);
+  }
+  b.list=async()=>{throw new Error('offline');}; reply={stale:true,workspaces:[],errors:[]};
+  await catalog.refresh(root); assert.deepEqual(treeIds(catalog),retained);
+  reply={stale:false,workspaces:[sibling],errors:[]}; await ack(catalog,root,a,'/repo/original');
+  assert.deepEqual(treeIds(catalog),retained); assert.equal(catalog.partial,true,'the other owner is still unavailable');
+  b.list=async()=>({workspaces:[catalogEntry('other')]}); await catalog.refresh(root); assert.equal(catalog.partial,false);
+});
+
+test('retired owner replies cannot install rows, mark a replacement partial, or claim its read', async () => {
+  const gate=Promise.withResolvers(), entered=Promise.withResolvers();
+  const original=catalogOwner(), replacement=catalogOwner(), root=catalogRoot(original), catalog=new ProjectCatalog();
+  original.list=async fresh=>{if(fresh){entered.resolve(); return gate.promise;} return {workspaces:[catalogEntry('old')]};};
+  replacement.list=async()=>({workspaces:[catalogEntry('new')]});
+  await catalog.refresh(root); const pending=ack(catalog,root,original,'/repo/old'); await entered.promise;
+  root.owners=[replacement]; const switched=catalog.refresh(root);
+  try { await switched; assert.equal(replacement.calls.length,1,'fresh discovery belongs to the old object, not its scope string'); }
+  finally {gate.resolve({stale:false,workspaces:[catalogEntry('late')],errors:[]}); await pending;}
+  assert.deepEqual(treeIds(catalog),['new']); assert.equal(catalog.partial,false);
+  assert.equal(original.calls.length,2,'no stat was sent after the old owner left');
+});
+
+test('a saved directory read started before confirmed readback cannot restore a removed checkout', async () => {
+  const gate=Promise.withResolvers(), entered=Promise.withResolvers(), ordinary=Promise.withResolvers(), polling=Promise.withResolvers();
+  const owner=catalogOwner(), root=catalogRoot(owner), catalog=new ProjectCatalog();
+  owner.loadView=async key=>{if(key!=='projects-workspaces')return ''; entered.resolve();return gate.promise;};
+  owner.list=async fresh=>{if(fresh)return {stale:false,workspaces:[],errors:[]}; polling.resolve();return ordinary.promise;};
+  const restoring=catalog.refresh(root); await entered.promise;
+  await ack(catalog,root,owner,'/repo/already-removed'); assert.deepEqual(treeIds(catalog),[]); assert.equal(catalog.partial,false);
+  gate.resolve(JSON.stringify({workspaces:[catalogEntry('already-removed')]})); await polling.promise;
+  try { assert.deepEqual(treeIds(catalog),[],'an old saved view is not a new discovery'); }
+  finally {ordinary.resolve({workspaces:[]}); await restoring;}
+});
+
+test('ordinary whole-machine failure and offline browsing retain the manager-returned unavailable rows', async () => {
+  const owner=catalogOwner(), root=catalogRoot(owner), catalog=new ProjectCatalog();
+  let reply={workspaces:[catalogEntry('old'),catalogEntry('gone',{machine_id:'healthy'})]}; owner.list=async()=>reply;
+  await catalog.refresh(root);
+  for (const online of [true,false]) {
+    // workspaceCatalog falls back to its saved machine snapshot, not the client cache. An offline skip has no error.
+    reply={workspaces:[catalogEntry('old',{online,available:false})], errors:online?[{machine_id:'mac',error:'unavailable'}]:[]};
+    await catalog.refresh(root); assert.deepEqual(treeIds(catalog),['old']);
+    assert.equal(catalog.projects[0].trees[0].online,false); assert.equal(catalog.partial,online);
+  }
+  root.connected=false; const cold=new ProjectCatalog(); await cold.refresh(root);
+  assert.deepEqual(treeIds(cold),['old']); assert.equal(cold.projects[0].trees[0].online,false); assert.equal(cold.partial,true);
+});
+
+test('a source failure does not restore a removed row from a different source on the same machine', async () => {
+  const owner=catalogOwner(), root=catalogRoot(owner), catalog=new ProjectCatalog();
+  let reply={workspaces:[catalogEntry('removed'),catalogEntry('failed',{source:'paseo'})]}; owner.list=async()=>reply;
+  await catalog.refresh(root);
+  const failed=catalogEntry('failed',{source:'paseo',available:false});
+  const errors=[{machine_id:'mac',error:'paseo: unavailable'}];
+  reply={workspaces:[failed],errors}; await catalog.refresh(root);
+  assert.deepEqual(treeIds(catalog),['failed']); assert.equal(catalog.projects[0].trees[0].online,false); assert.equal(catalog.partial,true);
+  // Even zero rows on this machine does not establish that *all* of its sources failed. Don't parse localized error text.
+  reply={workspaces:[],errors:[{machine_id:'mac',error:'unavailable'}]}; await catalog.refresh(root);
+  assert.deepEqual(treeIds(catalog),[]); assert.equal(catalog.partial,true);
+  root.connected=false; const cold=new ProjectCatalog(); await cold.refresh(root); assert.deepEqual(treeIds(cold),[]);
+});
+
+test('a manager-wide fresh result is not target evidence when the reclaimed machine contributes an offline snapshot', async () => {
+  const owner=catalogOwner(), root=catalogRoot(owner), catalog=new ProjectCatalog();
+  const path='/container/feature #?&/é', mid='mac/one';
+  const target=catalogEntry('engine-id',{machine_id:mid,cwd:path});
+  const others=[catalogEntry('parent',{machine_id:mid,cwd:'/container'}), catalogEntry('sibling',{machine_id:mid,cwd:path+'-copy'}),
+    catalogEntry('same-path',{machine_id:'second',cwd:path})];
+  let reply={workspaces:[target,...others]}; owner.list=async()=>reply;
+  await catalog.refresh(root);
+  const seen=[]; owner.stat=async (p,m)=>{seen.push([p,m]);throw new Error('offline');};
+  for (const listed of [[{...target,online:false,available:false}],[]]) {
+    reply={stale:false,workspaces:[...others,...listed],errors:[]};
+    await ack(catalog,root,owner,path,mid);
+    assert.deepEqual(treeIds(catalog),['parent','same-path','sibling']);
+    assert.equal(catalog.partial,true,'neither an offline row nor an empty bucket proves the target was checked');
+  }
+  assert.deepEqual(seen,[[path,mid],[path,mid]]);
+  assert.equal(owner.calls.at(-1)[0],'/api/v1/machines/mac%2Fone/stat?path='+encodeURIComponent(path));
+});
+
+test('reclaim readback is exact, rejects legacy or ambiguous stats, and admits a recreated checkout at the same path', async () => {
+  const owner=catalogOwner(), root=catalogRoot(owner), catalog=new ProjectCatalog(), path='/repo/feature';
+  const original=catalogEntry('original',{cwd:path}), sibling=catalogEntry('sibling');
+  let reply={workspaces:[original,sibling]}; owner.list=async()=>reply; await catalog.refresh(root);
+  reply={stale:false,workspaces:[original,sibling],errors:[]};
+  for (const stats of [[], [{path:'/wrong',kind:'dir'}], [{path,kind:'missing'}], [{path,kind:'missing',missing_confirmed:'true'}],
+    [{path,kind:'denied'}], [{path,kind:'dir',missing_confirmed:true}], [{path,kind:'dir'},{path,kind:'dir'}],
+    [{path,kind:'missing',missing_confirmed:true}]]) {
+    owner.stat=async()=>({stats}); await ack(catalog,root,owner,path);
+    assert.deepEqual(treeIds(catalog),['sibling']); assert.equal(catalog.partial,true);
+  }
+  // A fresh host registration can legitimately remain even with its directory gone, but it is not a startable checkout.
+  reply.workspaces=[{...original,available:false},sibling]; await catalog.refresh(root);
+  assert.deepEqual(treeIds(catalog),['original','sibling']);
+  assert.equal(catalog.projects.flatMap(p=>p.trees).find(t=>t.sourceId==='original').canStart,false); assert.equal(catalog.partial,false);
+  owner.stat=async()=>({stats:[{path,kind:'missing'}]}); reply.workspaces=[original,sibling]; await ack(catalog,root,owner,path);
+  assert.deepEqual(treeIds(catalog),['sibling']); assert.equal(catalog.partial,true);
+  // Cold browsing must not call a node or put the previous live record back. An old manager may ignore fresh=1 on reconnect.
+  root.connected=false; const cold=new ProjectCatalog(), before=owner.calls.length; await cold.refresh(root);
+  assert.deepEqual(treeIds(cold),['sibling']); assert.equal(owner.calls.length,before);
+  root.connected=true; reply={workspaces:[original,sibling]}; await cold.refresh(root);
+  assert.deepEqual(treeIds(cold),['sibling']); assert.equal(cold.partial,true);
+  owner.stat=async()=>({stats:[{path,kind:'dir'}]}); reply.workspaces=[{...original,title:'Recreated'},sibling]; await cold.refresh(root);
+  assert.deepEqual(treeIds(cold),['original','sibling']); assert.equal(cold.partial,true,'the legacy catalog did not attest a fresh listing');
+  reply={...reply,stale:false,errors:[]}; await cold.refresh(root);
+  assert.equal(cold.partial,false); assert.equal(cold.projects.flatMap(p=>p.trees).find(t=>t.sourceId==='original').title,'Recreated');
+  const seen=owner.calls.length; await cold.refresh(root); assert.deepEqual(owner.calls.slice(seen),[['/api/v1/workspaces','GET']]);
+});
+
+test('a reclaim receiver cannot follow a different directory, pairing, or replacement with the same owner key', async () => {
+  for (const change of [(r)=>{r.profile.manager='new';}, (r)=>{r.epoch++;}, (r)=>{r.owners=[catalogOwner()];},
+    (_r,o)=>{o.viewerRole='read_only';}, (r,_o,c)=>c.clear(), (r,_o,c)=>c.refresh(catalogRoot(...r.owners))]) {
+    const owner=catalogOwner(), root=catalogRoot(owner), catalog=new ProjectCatalog();
+    owner.list=async()=>({workspaces:[catalogEntry('original')]}); await catalog.refresh(root);
+    const receive=catalog.reclaimReceiver(root); await change(root,owner,catalog); const before=owner.calls.length;
+    const saved=owner.views.get('projects-workspaces'), projects=catalog.projects, partial=catalog.partial;
+    await receive(owner,'mac','/repo/original');
+    assert.equal(owner.calls.length,before); assert.equal(owner.views.get('projects-workspaces'),saved);
+    assert.equal(catalog.projects,projects); assert.equal(catalog.partial,partial);
+  }
+});
+
+test('while exact stat is in flight a poll joins the reclaim, and a second receipt supersedes both without losing a path', async () => {
+  const a=catalogOwner(), root=catalogRoot(a), catalog=new ProjectCatalog(), gate=Promise.withResolvers(), entered=Promise.withResolvers();
+  const first=catalogEntry('one'), second=catalogEntry('two'); let stats=0, freshReads=0;
+  a.list=async fresh=>{if(fresh){freshReads++;return {workspaces:[],stale:false,errors:[]};}return {workspaces:[first,second]};};
+  a.stat=async path=>{if(++stats===1){entered.resolve();return gate.promise;}return {stats:[{path,kind:'missing',missing_confirmed:true}]};};
+  await catalog.refresh(root); const one=ack(catalog,root,a,first.cwd); await entered.promise;
+  const poll=catalog.refresh(root); await new Promise(resolve=>setImmediate(resolve));
+  try {
+    assert.equal(freshReads,1); assert.deepEqual(treeIds(catalog),['two']); assert.equal(catalog.partial,true);
+    await ack(catalog,root,a,second.cwd); assert.deepEqual(treeIds(catalog),[]); assert.equal(catalog.partial,false);
+    assert.equal(freshReads,2); assert.equal(stats,3,'the newer read checked both exact locations');
+  } finally {gate.resolve({stats:[{path:first.cwd,kind:'dir'}]});await Promise.all([one,poll]);}
+  assert.deepEqual(treeIds(catalog),[]); assert.equal(catalog.partial,false); assert.deepEqual(JSON.parse(a.views.get('projects-workspaces')).workspaces,[]);
+});
+
+test('a late stat cannot publish, persist or send again after its root or owner changes scope or generation', async () => {
+  for (const change of [(r)=>{r.epoch++;},(r)=>{r.profile.id='other';},(_r,o)=>{o.epoch++;},(_r,o)=>{o.profile.manager='new';}]) {
+    const owner=catalogOwner(), root=catalogRoot(owner), catalog=new ProjectCatalog(), entered=Promise.withResolvers(), gate=Promise.withResolvers();
+    owner.list=async fresh=>({workspaces:fresh?[catalogEntry('late')]:[catalogEntry('original')],stale:false,errors:[]});
+    owner.stat=async()=>{entered.resolve();return gate.promise;};
+    await catalog.refresh(root); const flight=ack(catalog,root,owner,'/repo/original'); await entered.promise;
+    const kept=owner.views.get('projects-workspaces'), calls=owner.calls.length;
+    change(root,owner); gate.resolve({stats:[{path:'/repo/original',kind:'missing',missing_confirmed:true}]}); await flight;
+    assert.deepEqual(treeIds(catalog),[]); assert.equal(owner.views.get('projects-workspaces'),kept); assert.equal(owner.calls.length,calls);
+  }
+});
+
+test('a typed older source error retains just that source offline; never infer a source from a localized machine error', async () => {
+  const owner=catalogOwner(), root=catalogRoot(owner), catalog=new ProjectCatalog();
+  let reply={workspaces:[catalogEntry('orca'),catalogEntry('paseo',{source:'paseo'})]}; owner.list=async()=>reply;
+  await catalog.refresh(root); reply={workspaces:[],errors:[{source:'paseo',error:'unavailable'}]}; await catalog.refresh(root);
+  assert.deepEqual(treeIds(catalog),['paseo']); assert.equal(catalog.projects[0].trees[0].online,false); assert.equal(catalog.partial,true);
+});
+
 test('a failed read keeps last confirmed workspaces and exposes partial availability', async () => {
   let valid = true;
   const owner = {
@@ -778,6 +1015,26 @@ test('one mounted tab header keeps its arrow, spoken action and handler in sync 
   assert.match(builder,/rotate\(\{angle:this\.tabOpen\(key\)/);
 });
 
+test('Agent repositories retain running order after their worktree sorts by new activity', () => {
+  const catalog = new ProjectCatalog();
+  const machine = row('machine',{id:'m',name:'Machine',online:true});
+  const model = {scope:()=>'home',directoryMachines:[machine]};
+  const working = (id, minute) => session(id,{state:'working',status:'working',cwd:'/project',
+    updated_at:'2026-11-15T10:'+minute+':00Z',last_activity:'2026-11-15T10:'+minute+':00Z'});
+  let prior;
+  const listed = rows => {
+    const order = new WorkingPeerOrder('scope',prior);
+    const projects=catalog.agentDirectory(model,rows,true,'',()=>true,order,()=>20);
+    prior=order;
+    const agents=projects.flatMap(p=>p.trees).flatMap(t=>t.agents.map(a=>a.row.id));
+    const sessions=projects.flatMap(p=>p.trees).flatMap(t=>t.sessions.map(s=>s.id));
+    assert.deepEqual(agents,sessions);
+    return agents;
+  };
+  assert.deepEqual(listed([working('one','02'),working('two','01')]),['one','two']);
+  assert.deepEqual(listed([working('new','09'),working('two','08'),working('one','02')]),['one','two','new']);
+});
+
 test('Agents uses only its admitted inventory and exposes registered workspaces of known, admitted owners', () => {
   const parent=workspace('main',{is_main:true}), child=workspace('feature',{parent_source_id:'main'}),
     idle=workspace('demo',{title:'Demo release',source:'paseo',pinned_at:'2026-02-02T09:00:00Z'}),
@@ -905,7 +1162,7 @@ test('the repository tree keeps matching workspace paths with no sessions and pr
 test('active project search follows the same fixed navigation field and separate scalable filter controls as compact Agents', () => {
   const source=readFileSync(new URL('../entry/src/main/ets/components/ProjectsPage.ets',import.meta.url),'utf8');
   const search=source.split('@Builder searchAndFilter()')[1].split('@Builder projectMenu(')[0];
-  assert.match(search,/\.height\(this\.compact \? 44 :/);
+  assert.match(search,/\.constraintSize\(\{minHeight:this\.compact \? 44 :/);
   assert.match(search,/\.margin\(this\.compact \? 0 :/);
   assert.match(search,/Row\(\{space:this\.searchMode \? 11 : 8\}\)/);
   assert.match(search,/\.width\(44\)\.height\(44\).*\n[^\n]*\.accessibilityText\(tr\('cancel'\)\)/);
@@ -949,4 +1206,22 @@ test('worktrees pinned in Orca come first in the server pin order, their reposit
   assert.deepEqual(projects[0].roots.map(t => t.sourceId), ['first', 'second', 'main', 'plain', 'zero']);
   assert.deepEqual(projects[0].roots.map(t => t.pinnedAt > 0), [true, true, false, false, false]);
   assert.ok(projects[1].roots[0].pinnedAt > 0);
+});
+
+test('split-pane width drives outline density and worktree headers outrank subordinate agent titles', () => {
+  const source = readFileSync(new URL('../entry/src/main/ets/components/ProjectsPage.ets', import.meta.url), 'utf8');
+  const methods = source.slice(source.indexOf('  private narrowOutline()'), source.indexOf('  private treeInset('));
+  const environment = { windowWidthPx: 2200, fontScale: 1 };
+  const Page = new Function('nativeEnvironment', 'PhoneStyle', 'return ' + stripTypeScriptTypes('class Page {' + methods + '}'))(environment, { page: 16 });
+  const page = new Page();
+  page.getUIContext = () => ({ px2vp: px => px / 3, vp2px: vp => vp * 3 });
+  page.paneWidthVp = 240;
+  assert.equal(page.narrowOutline(), true);
+  page.paneWidthVp = 340;
+  assert.equal(page.narrowOutline(), false);
+  assert.ok(page.spaceCardScale() >= 0.88 && page.spaceCardScale() < 1);
+  const treeBlock = source.slice(source.indexOf('  @Builder treeLine('), source.indexOf('  @Builder subsidiaryLine('));
+  assert.match(treeBlock, /Tokens\.typeSize\('secondary'/);
+  assert.match(treeBlock, /\.fontWeight\(FontWeight\.Medium\)/);
+  assert.match(source, /AgentDirectoryRowContent\(\{[\s\S]*subordinate:\s*true/);
 });

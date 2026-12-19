@@ -59,7 +59,7 @@ func TestManagerModeUsageMistakesAreUsageErrors(t *testing.T) {
 			t.Errorf("manager-mode %q: %T %v, want a clitext.UsageError", args, err, err)
 			continue
 		}
-		if !strings.Contains(ue.Error(), "hub manager-mode [child|service]") {
+		if !strings.Contains(ue.Error(), clitext.Named(managerModeUsage)) {
 			t.Errorf("manager-mode %q: no usage in %q", args, ue.Error())
 		}
 		if out.Len() != 0 {
@@ -80,7 +80,7 @@ func TestManagerModeHelpAndMistakesLeaveHomeAlone(t *testing.T) {
 			t.Errorf("manager-mode %q: %v", args, err)
 			continue
 		}
-		if !strings.Contains(out.String(), "hub manager-mode [child|service]") {
+		if !strings.Contains(out.String(), clitext.Named(managerModeUsage)) {
 			t.Errorf("manager-mode %q: stdout %q, want the usage", args, out.String())
 		}
 	}

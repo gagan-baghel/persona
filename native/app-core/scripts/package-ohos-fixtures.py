@@ -14,13 +14,15 @@ def main():
     args = parser.parse_args()
     documents = []
     for path in sorted(args.fixtures.glob('*.json')):
-        document = json.loads(path.read_text())
+        document = json.loads(path.read_text(encoding='utf-8'))
         documents.append({'file': path.name, 'document': document})
-    content = json.dumps(documents, ensure_ascii=False, separators=(',', ':'), sort_keys=True).encode()
+    content = json.dumps(documents, ensure_ascii=False, separators=(',', ':'), sort_keys=True).encode('utf-8')
     digest = hashlib.sha256(content).hexdigest()
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / 'continuity.json').write_bytes(content)
-    (args.output / 'manifest.json').write_text(json.dumps({'sha256': digest, 'cases': 39, 'steps': 95}, indent=2) + '\n')
+    # Bytes, not write_text: the same UTF-8 and LF on every host, whatever its code page and line separator.
+    manifest = json.dumps({'sha256': digest, 'cases': 39, 'steps': 95}, indent=2) + '\n'
+    (args.output / 'manifest.json').write_bytes(manifest.encode('utf-8'))
     print('HarmonyOS core fixtures: 39 cases / 95 steps, SHA256 ' + digest)
 
 

@@ -1,4 +1,4 @@
-Answer a routed card as supervisor/internal reviewer, including routed internal assistant cards; never your own or a non-routed assistant card. Use wake-up IDs; maintenance session_id may be empty. Prefer answer_items; never send legacy answers too. Each item's exact question takes options: one offered label for single-choice, several for multi-select, or one terminal label/number. Permissions/plans use allow and reason. Your answer becomes a task decision. Secrets/forms, outward messages, spending, irreversible and trust/Bypass approvals need the owner (ask_escalate for task cards).{{template "shared/mcp_language" .}}
+{{if .Sota}}Routed cards only. Answer with exact text/labels, or allow/deny with reason. Owner handles secrets, outward messages, spending, irreversible actions, trust/Bypass.{{else}}Answer a routed card as supervisor/internal reviewer (including routed internal assistant cards; never your own or a non-routed assistant card). Use wake-up IDs; maintenance session_id may be empty. Prefer answer_items (not with legacy answers). Each exact question takes options: one offered label (single-choice), several (multi-select), one terminal label/number, or one free-text answer if optionless. Permissions/plans use allow and reason. Answers become task decisions. Secrets/forms, outward messages, spending, irreversible and trust/Bypass approvals need the owner (ask_escalate for tasks).{{template "shared/mcp_language" .}}{{end}}
 
 ```json
 {
@@ -7,15 +7,15 @@ Answer a routed card as supervisor/internal reviewer, including routed internal 
   "properties": {
     "machine": {
       "type": "string",
-      "description": "id/name from agents_list"
+      "description": "{{if .Sota}}From agents_list.{{else}}id/name from agents_list{{end}}"
     },
     "session_id": {
       "type": "string",
-      "description": "session id or first 8 characters"
+      "description": "{{if .Sota}}ID or 8-char prefix.{{else}}session id or 8-char prefix{{end}}"
     },
     "interaction_id": {
       "type": "string",
-      "description": "waiting interaction id from agents_list"
+      "description": "{{if .Sota}}Card ID.{{else}}waiting id from agents_list{{end}}"
     },
     "answer_items": {
       "type": "array",
@@ -35,15 +35,15 @@ Answer a routed card as supervisor/internal reviewer, including routed internal 
     },
     "answers": {
       "type": "object",
-      "description": "legacy question→label(s); never with answer_items"
+      "description": "{{if .Sota}}Legacy; exclusive with answer_items.{{else}}legacy question→label(s) or free text; never with answer_items{{end}}"
     },
     "allow": {
       "type": "boolean",
-      "description": "permission/plan: true allows/approves, false denies"
+      "description": "{{if .Sota}}Allow or deny permission/plan.{{else}}permission/plan: true allows, false denies{{end}}"
     },
     "reason": {
       "type": "string",
-      "description": "why; kept with the task decision"
+      "description": "{{if .Sota}}Saved as task decision.{{else}}why; saved as task decision{{end}}"
     }
   }
 }

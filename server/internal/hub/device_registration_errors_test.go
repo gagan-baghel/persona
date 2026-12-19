@@ -59,8 +59,7 @@ func TestDeviceRegistrationSaveFailure(t *testing.T) {
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		req := httptest.NewRequest("POST", "/api/v1/devices", strings.NewReader(body))
 		req.RemoteAddr = "127.0.0.1:12345"
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-		req.Header.Set("Accept-Language", string(lang))
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Accept-Language": {string(lang)}}
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req)
 		var out map[string]any
@@ -101,8 +100,7 @@ func TestLiveActivityRegistrationSaveFailure(t *testing.T) {
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		req := httptest.NewRequest("POST", "/api/v1/devices/phone/live-activity", strings.NewReader(body))
 		req.RemoteAddr = "127.0.0.1:12345"
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-		req.Header.Set("Accept-Language", string(lang))
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Accept-Language": {string(lang)}}
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req)
 		var out map[string]any
@@ -140,8 +138,7 @@ func TestRetiredRegistrationAsksTheAppToRegisterAgain(t *testing.T) {
 		for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 			req := httptest.NewRequest(route.method, route.path, strings.NewReader(route.body))
 			req.RemoteAddr = "127.0.0.1:12345"
-			req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-			req.Header.Set("Accept-Language", string(lang))
+			req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Accept-Language": {string(lang)}}
 			w := httptest.NewRecorder()
 			mux.ServeHTTP(w, req)
 			var out map[string]any
@@ -242,6 +239,7 @@ func TestRegistrationBackgroundWritesKeepRunning(t *testing.T) {
 	if !errors.Is(err, failure) || renewed.RelayGrant != "old" {
 		t.Fatalf("renewal did not report persistence failure: %+v, %v", renewed, err)
 	}
+	deviceLogs := logs.Len()
 	h.live.update("phone", func(v *db.LiveActivity) { v.PushToStartToken = "new-token" })
 	if h.live.rows["phone"].PushToStartToken != "new-token" {
 		t.Fatal("background token update stopped")
@@ -251,7 +249,9 @@ func TestRegistrationBackgroundWritesKeepRunning(t *testing.T) {
 	default:
 		t.Fatal("background update did not signal")
 	}
-	if !strings.Contains(logs.String(), "save device: database write failed") || !strings.Contains(logs.String(), "save live activity: database write failed") {
-		t.Fatalf("save failures were silent: %s", logs.String())
+	// Each failed save names the store's error in the log: the device's before the live activity update, the live
+	// activity's after it.
+	if logged := logs.String(); !strings.Contains(logged[:deviceLogs], failure.Error()) || !strings.Contains(logged[deviceLogs:], failure.Error()) {
+		t.Fatalf("save failures were silent: %s", logged)
 	}
 }

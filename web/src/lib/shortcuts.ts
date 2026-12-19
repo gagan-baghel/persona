@@ -10,8 +10,8 @@ import { herdrOwnsKey, inFullSurface } from "./terminal-conflicts";
 
 // ── platform ─────────────────────────────────────────────
 
-import { currentPlatform, type Platform } from "./platform";
-export { currentPlatform, modName, platformOf, type Platform } from "./platform";
+import { currentPlatform, currentWindowKind, type Platform, type WindowKind } from "./platform";
+export { currentPlatform, currentWindowKind, modName, platformOf, windowKindOf, type Platform, type WindowKind } from "./platform";
 
 // ── chords ───────────────────────────────────────────────
 
@@ -177,7 +177,8 @@ const mod = (keys: string[], why: ReservedReason, only?: Platform): Reserved[] =
 /**
  * Chords that cannot be bound, and that no default uses: the ones the browser keeps for itself (a page cannot take them,
  * or should not), the editing keys of any text field, the dialogs' Mod+Enter, and the control keys of a terminal on
- * Windows / Linux, where Mod is the terminal's Ctrl.
+ * Windows / Linux, where Mod is the terminal's Ctrl. The browser's Mod+1–9 ("go to tab N") is not here, as a user may
+ * choose it; no default takes it in a browser tab (machineChord).
  */
 export const RESERVED: readonly Reserved[] = [
   ...mod(["T", "W", "N", "R", "L", "D", "P", "S", "O", "U", "F", "G", "H", "0", "=", "-", "[", "]", "Shift+T", "Shift+N", "Shift+W", "Shift+R", "Shift+G", "Shift+I", "Shift+J", "Shift+C", "Shift+B"], "browser"),
@@ -203,8 +204,15 @@ export type ShortcutScope = "global" | "session" | "sidebar";
 
 export interface ShortcutDef {
   id: string;
-  /** The default chord (platform-independent, see Chord). */
+  /** The default chord (platform-independent, see Chord); "" for none. */
   chord: string;
+  /** Takes a number: its chord is a "…+1-9" one, and the digit pressed says which (the computers). */
+  digits?: boolean;
+  /**
+   * Its default depends on the window (machineChord). What the user stored for it is kept even when it matches this
+   * window's default: a browser tab and an installed window of one browser share the stored bindings.
+   */
+  byWindow?: boolean;
   scope: ShortcutScope;
   /** Still works with a dialog or the palette open (they are the ones that open those). */
   overlay?: boolean;
@@ -217,10 +225,20 @@ export interface ShortcutDef {
 export type LabeledShortcutDef = ShortcutDef & { label: string };
 
 /**
+ * The default chord of "Switch to computer N" (#23189). ⌘/Ctrl+1–9 is "go to tab N" in every browser, and a chord the
+ * browser keeps for itself is one no default uses (RESERVED): in a browser tab the command has no key until the user
+ * gives it one in Settings › Shortcuts, while ⌘K and the sidebar still reach every computer. The desktop app and an
+ * installed window have no browser tabs and keep Mod+1–9. Not Mod+Alt+1–9, the Labs workspace tabs' (#30419), nor
+ * Mod+Shift+1–9 (⌘⇧3 / 4 / 5 are macOS's screenshots).
+ */
+export const machineChord = (kind: WindowKind): string => (kind === "tab" ? "" : `Mod+${DIGITS}`);
+
+/**
  * Moshi's keymap, each mapped to the closest Persona action (docs/web/web.md "Keyboard shortcuts"):
  *   Mod+K go to · Mod+Shift+P command palette · Mod+J terminal ⇄ chat · Mod+B right panel · Mod+Alt+B sidebar · Mod+E sidebar groups ·
  *   Mod+Shift+Enter maximize the center area · Mod+I input · Mod+Alt+Shift+↑/↓ collapse / expand · Mod+Alt+↑/↓ previous / next row · Mod+, settings ·
- *   Mod+1–9 computers · Mod+Alt+←/→ previous / next tab on this machine. Persona's own: Mod+Alt+P opens Persona.
+ *   Mod+1–9 computers (in the desktop app and an installed window; no key in a browser tab, machineChord) ·
+ *   Mod+Alt+←/→ previous / next tab on this machine. Persona's own: Mod+Alt+P opens Persona, Mod+Alt+` the Terminal page.
  * Not taken over: Moshi's Mod+Alt+1–3 (choose the right panel's tab), which Persona has no single place for.
  */
 export const SHORTCUTS: readonly ShortcutDef[] = [
@@ -231,7 +249,12 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   // the sidebar's first row, Persona's main conversation (#5581); not in Moshi's keymap. Mod+Alt+P: P for Persona, free in
   // Chrome / Safari / Firefox and not a terminal's control key (Mod+Shift+P is the palette, Mod+P the browser's print)
   { id: "persona", chord: "Mod+Alt+P", scope: "global", icon: "chat" },
-  { id: "machine", chord: `Mod+${DIGITS}`, scope: "global", icon: "machine" },
+  // the Terminal page (/shell, docs/web/web.md "Terminal"), a shell on your computer where you left it; not in Moshi's
+  // keymap. Mod+Alt+`: ⌘` alone is macOS's switch between a program's windows, ⌥⌘T is Safari's show / hide toolbar,
+  // Ctrl+Alt+T opens GNOME's own terminal, and Ctrl is never Mod on a Mac (it is the terminal's); the key goes by its
+  // position (Backquote), so ⌥ composing a dead key on a Mac still presses it
+  { id: "open-terminal", chord: "Mod+Alt+`", scope: "global", icon: "terminal" },
+  { id: "machine", chord: machineChord(currentWindowKind()), digits: true, byWindow: true, scope: "global", icon: "machine" },
   { id: "left-sidebar", chord: "Mod+Alt+B", scope: "global", icon: "sidebar" },
   { id: "maximize", chord: "Mod+Shift+Enter", scope: "global", icon: "layers" },
   { id: "terminal-chat", chord: "Mod+J", scope: "session", icon: "terminal" },
@@ -245,6 +268,7 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   { id: "prev-tab", chord: "Mod+Alt+Left", scope: "session", icon: "arrowLeft" },
   { id: "next-tab", chord: "Mod+Alt+Right", scope: "session", icon: "arrowRight" },
   { id: "sidebar-grouping", chord: "Mod+E", scope: "sidebar", icon: "filter" },
+  { id: "locate-in-sidebar", chord: "Mod+Alt+L", scope: "sidebar", icon: "locate" },
   { id: "prev-row", chord: "Mod+Alt+Up", scope: "sidebar", repeat: true, icon: "up" },
   { id: "next-row", chord: "Mod+Alt+Down", scope: "sidebar", repeat: true, icon: "arrowDown" },
   { id: "collapse-tree", chord: "Mod+Alt+Shift+Up", scope: "sidebar", icon: "chevron" },
@@ -325,7 +349,7 @@ export function sanitizeOverrides(raw: unknown, platform: Platform = currentPlat
       continue;
     }
     const chord = canonChord(v);
-    if (!chord || chord === canonChord(def.chord) || reservedWhy(chord, platform)) continue;
+    if (!chord || (chord === canonChord(def.chord) && !def.byWindow) || reservedWhy(chord, platform)) continue;
     out[id] = chord;
   }
   // two commands on one chord: a chord the user chose wins over a default (a command added or a default moved since
@@ -360,9 +384,11 @@ export function sanitizePrefs(raw: unknown, platform: Platform = currentPlatform
   return { overrides: sanitizeOverrides(r.overrides, platform), disabled: [...new Set(disabled)], off: r.off === true };
 }
 
+export const savedShortcutPrefs = () => localStorage.getItem(STORAGE_KEY);
+
 function load(): ShortcutPrefs {
   try {
-    return sanitizePrefs(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null"));
+    return sanitizePrefs(JSON.parse(savedShortcutPrefs() ?? "null"));
   } catch {
     return { ...EMPTY_PREFS };
   }
@@ -370,7 +396,7 @@ function load(): ShortcutPrefs {
 
 const isEmpty = (p: ShortcutPrefs) => !Object.keys(p.overrides).length && !p.disabled.length && !p.off;
 
-let prefs: ShortcutPrefs = typeof localStorage === "undefined" ? { ...EMPTY_PREFS } : load();
+let prefs: ShortcutPrefs = load();
 let configured: Bindings = bindingsOf(prefs.overrides);
 let snapshot: Bindings = activeBindings(prefs);
 const subscribers = new Set<() => void>();
@@ -540,6 +566,11 @@ export function holdShortcuts(): () => void {
     if (!released) recording--;
     released = true;
   };
+}
+
+/** True while a shortcut recorder is active and global key listeners should stand aside. */
+export function isShortcutsHeld(): boolean {
+  return recording > 0;
 }
 
 /** The command a key press is for: the one bound to its chord, and the digit for 1–9. */

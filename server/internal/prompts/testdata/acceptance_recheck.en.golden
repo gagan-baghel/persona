@@ -1,0 +1,2 @@
+The delivery changed when the owner pressed Pass, so acceptance was safely refused. Task todo-example keeps its owner-verification card while awaiting your re-review. Change category: links.
+Inspect the latest delivery and call task_review with verdict=accepted, user_check=true and delivery_review_key="delivery-version-2". This key confirms only this delivery; read the latest request if it is stale. Do not consume the owner's Pass or ask the owner to relay this request.

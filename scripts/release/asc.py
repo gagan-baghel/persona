@@ -102,6 +102,13 @@ class NetworkError(APIError):
 TRIES = 6
 MAX_DELAY = 30
 
+# A 401 from App Store Connect is normally a genuinely bad/expired key (which must keep failing fast), but the
+# auth service occasionally rejects a freshly signed, valid JWT for a moment (the iOS step-14 readback on the
+# beta.8 run 48110887393 attempt 2 failed with NOT_AUTHORIZED seconds after step 13 succeeded; a manual query
+# with a new process worked). Retry 401 a bounded number of times with the cached token invalidated so the next
+# attempt signs a brand-new JWT; persistent 401 still raises APIError (#26685).
+AUTH_TRIES = 3
+
 # A connection that fails or breaks for a moment (#4034): App Store Connect now and then ends the TLS handshake early
 # (URLError of "[SSL: UNEXPECTED_EOF_WHILE_READING]"), resets the connection or doesn't answer in time.
 TRANSIENT = (urllib.error.URLError, ConnectionError, TimeoutError, ssl.SSLError, http.client.IncompleteRead,
@@ -122,22 +129,37 @@ def request(method: str, path: str, body=None, params=None):
     other answer raises APIError at once (a 4xx is the caller's to handle). A POST is tried again after a network
     error only when urllib says it never got out (URLError: while connecting or sending), because a POST repeated
     after App Store Connect took it can make a second resource (two beta groups of one name, #945)."""
+    global _token
     url = path if path.startswith("http") else API + path
     if params:
         url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params, safe=",[]")
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method, headers={
-        "Authorization": f"Bearer {token()}", "Content-Type": "application/json"})
     last = None
+    auth_attempt = 0
     for attempt in range(1, TRIES + 1):
+        req = urllib.request.Request(url, data=data, method=method, headers={
+            "Authorization": f"Bearer {token()}", "Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=120) as resp:
                 raw = resp.read()
                 return json.loads(raw) if raw else None
         except urllib.error.HTTPError as e:  # an answer (HTTPError is also a URLError, so it comes first)
+            body = e.read().decode(errors="replace")
+            if e.code == 401 and auth_attempt < AUTH_TRIES - 1:
+                # Transient auth-service rejection of a valid JWT: drop the cached token so token() signs a
+                # fresh one, then back off and retry. A real bad key keeps returning 401 and raises after the
+                # bounded AUTH_TRIES (#26685).
+                auth_attempt += 1
+                _token = (0.0, "")
+                last = APIError(e.code, body)
+                print(f"{method} {path.split('?')[0]}: HTTP 401 authentication rejected; re-signing token and "
+                      f"retrying ({auth_attempt}/{AUTH_TRIES - 1} retries); trying again in {_delay(auth_attempt)} s",
+                      file=sys.stderr)
+                time.sleep(_delay(auth_attempt))
+                continue
             if e.code != 429 and e.code < 500:
-                raise APIError(e.code, e.read().decode()) from None
-            last = APIError(e.code, e.read().decode(errors="replace"))
+                raise APIError(e.code, body) from None
+            last = APIError(e.code, body)
         except TRANSIENT as e:
             if not _transient(e):
                 raise NetworkError(method, path, e, attempt) from None

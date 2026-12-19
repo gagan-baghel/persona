@@ -11,8 +11,8 @@ const PATH = "/agents/display-settings";
 /** `botmux_owner_union_id` is the BotMux Owner Union ID ("" for none), absent from a hub without it. */
 /** `grouping` and `sort` are the Agents list's, one choice every client follows (#18750): "" while nobody chose one,
  *  absent from an older hub, where this browser keeps its own. */
-export interface AgentsDisplay { show_botmux: boolean; configured: boolean; use_herdr_tab_name?: boolean; sort_by_activity?: boolean; show_filter?: boolean; keep_seen_unread?: boolean; botmux_owner_union_id?: string; grouping?: string; sort?: string; row_style?: string; hide_agent_introduced_unread?: boolean }
-export type DisplayChange = { show_botmux: boolean } | { use_herdr_tab_name: boolean } | { sort_by_activity: boolean } | { keep_seen_unread: boolean } | { botmux_owner_union_id: string } | { grouping: string } | { sort: AgentSort } | { row_style: AgentRowStyle } | { hide_agent_introduced_unread: boolean };
+export interface AgentsDisplay { show_botmux: boolean; configured: boolean; use_herdr_tab_name?: boolean; sort_by_activity?: boolean; show_filter?: boolean; keep_seen_unread?: boolean; botmux_owner_union_id?: string; grouping?: string; sort?: string; row_style?: string; hide_agent_introduced_unread?: boolean; hide_background_unread?: boolean; hide_routine_task_unread?: boolean; unread_quiet_origins?: string[]; unread_quiet_prefixes?: string[]; unread_settle_hours?: number }
+export type DisplayChange = { show_botmux: boolean } | { use_herdr_tab_name: boolean } | { sort_by_activity: boolean } | { keep_seen_unread: boolean } | { botmux_owner_union_id: string } | { grouping: string } | { sort: AgentSort } | { row_style: AgentRowStyle } | { hide_agent_introduced_unread: boolean } | { hide_background_unread: boolean } | { hide_routine_task_unread: boolean } | { unread_quiet_origins: string[] } | { unread_quiet_prefixes: string[] } | { unread_settle_hours: number };
 interface State { value: AgentsDisplay | null; saving: boolean; error?: unknown; change?: DisplayChange }
 let state: State = { value: null, saving: false };
 let revision = 0;
@@ -33,7 +33,12 @@ function checked(value: AgentsDisplay): AgentsDisplay {
     (value.grouping !== undefined && typeof value.grouping !== "string") ||
     (value.sort !== undefined && typeof value.sort !== "string") ||
     (value.row_style !== undefined && typeof value.row_style !== "string") ||
-    (value.hide_agent_introduced_unread !== undefined && typeof value.hide_agent_introduced_unread !== "boolean")) throw new Error("Invalid Agents display settings");
+    (value.hide_background_unread !== undefined && typeof value.hide_background_unread !== "boolean") ||
+    (value.hide_agent_introduced_unread !== undefined && typeof value.hide_agent_introduced_unread !== "boolean") ||
+    (value.hide_routine_task_unread !== undefined && typeof value.hide_routine_task_unread !== "boolean") ||
+    (value.unread_quiet_origins !== undefined && (!Array.isArray(value.unread_quiet_origins) || value.unread_quiet_origins.some((x) => typeof x !== "string"))) ||
+    (value.unread_quiet_prefixes !== undefined && (!Array.isArray(value.unread_quiet_prefixes) || value.unread_quiet_prefixes.some((x) => typeof x !== "string"))) ||
+    (value.unread_settle_hours !== undefined && typeof value.unread_settle_hours !== "number")) throw new Error("Invalid Agents display settings");
   return value;
 }
 function legacyHidden() {
@@ -77,24 +82,59 @@ export function refreshAgentsDisplay(fromActivity = false): Promise<void> {
   return work;
 }
 
-export async function saveAgentsDisplay(input: boolean | DisplayChange): Promise<void> {
+interface PendingSave { change: DisplayChange; waiters: Array<(ok: boolean) => void> }
+const pendingSaves: PendingSave[] = [];
+const QUIET_KEYS = new Set(["hide_agent_introduced_unread", "hide_background_unread", "hide_routine_task_unread", "unread_quiet_origins", "unread_quiet_prefixes", "unread_settle_hours"]);
+let quietSavedHook: (() => void) | undefined;
+/** Registers a cycle-safe callback invoked after saving any Unread quiet preference. */
+export function onQuietSettingsSaved(fn: () => void) { quietSavedHook = fn; }
+
+function displayChangeKey(change: DisplayChange): string {
+  return Object.keys(change)[0] ?? "";
+}
+
+export async function saveAgentsDisplay(input: boolean | DisplayChange): Promise<boolean> {
   credentialOwner();
-  if (state.saving) return;
-  const mine = ++revision;
   const change = typeof input === "boolean" ? { show_botmux: input } : input;
+  const key = displayChangeKey(change);
+  if (state.saving) {
+    // Server PUT /api/v1/agents/display-settings accepts strictly one setting per request (sent == 1):
+    // queue distinct keys in order and coalesce only repeated updates to the same key.
+    return new Promise<boolean>((resolve) => {
+      const existing = pendingSaves.find((item) => displayChangeKey(item.change) === key);
+      if (existing) {
+        existing.waiters.forEach((w) => w(false));
+        existing.change = change;
+        existing.waiters = [resolve];
+      } else {
+        pendingSaves.push({ change, waiters: [resolve] });
+      }
+    });
+  }
+  const mine = ++revision;
   set({ value: state.value, saving: true, change });
+  let ok = false;
   try {
     const value = checked(await api<AgentsDisplay>(PATH, { method: "PUT", json: change }));
-    if (mine !== revision) return;
+    if (mine !== revision) return false;
     if (value.configured) forgetLegacy();
     set({ value, saving: false });
+    ok = true;
+    if (QUIET_KEYS.has(key)) quietSavedHook?.();
   } catch (error) {
     if (mine === revision) set({ ...state, saving: false, error });
   }
+  if (pendingSaves.length > 0 && mine === revision) {
+    const queued = pendingSaves.shift()!;
+    const qok = await saveAgentsDisplay(queued.change);
+    queued.waiters.forEach((w) => w(qok));
+  }
+  return ok;
 }
 
 export function resetAgentsDisplay() {
   revision++;
+  while (pendingSaves.length > 0) pendingSaves.shift()!.waiters.forEach((w) => w(false));
   localSort = undefined;
   localRowStyle = undefined;
   reading = undefined;
@@ -107,7 +147,7 @@ export function useAgentsDisplay() {
 }
 
 export function retryAgentsDisplay(): Promise<void> {
-  return state.change === undefined ? refreshAgentsDisplay() : saveAgentsDisplay(state.change);
+  return state.change === undefined ? refreshAgentsDisplay() : saveAgentsDisplay(state.change).then(() => {});
 }
 
 // A session-list refresh also refreshes display settings. Rows subscribe to
@@ -115,17 +155,11 @@ export function retryAgentsDisplay(): Promise<void> {
 // redraw them.
 const botmuxHidden = () => state.value?.show_botmux !== true;
 const herdrTabName = () => state.value?.use_herdr_tab_name === true;
-const botmuxShown = () => state.value?.show_botmux;
 const displayEditable = () => state.value !== null && !state.saving;
 
 export function useBotmuxHidden(): boolean {
   // An unavailable preference might hide these sessions. Keep the last acknowledged choice.
   return useSyncExternalStore(subscribe, botmuxHidden, botmuxHidden);
-}
-
-/** The acknowledged BotMux choice, undefined until the hub answers. */
-export function useBotmuxShown(): boolean | undefined {
-  return useSyncExternalStore(subscribe, botmuxShown, botmuxShown);
 }
 
 /** Whether the display choice is loaded and not being saved. */
@@ -137,29 +171,39 @@ export function useHerdrTabName(): boolean {
   return useSyncExternalStore(subscribe, herdrTabName, herdrTabName);
 }
 
-/** How the Agents list orders its rows (#18750): `priority` the hub's rank (error, needs you, done, working, idle), then
- *  the latest update, as the iPhone orders them, and what a browser that never chose shows (the hub keeping no choice);
- *  `updated` the latest update only; `structural` the stable order of computers, workspaces, tabs and panes (#11801). */
-export type AgentSort = "priority" | "updated" | "structural";
-const AGENT_SORTS: readonly AgentSort[] = ["priority", "updated", "structural"];
+/** How the Agents list orders its rows (#18750): `smart` composite urgency + pin + recent-focus + recency score
+ *  (stored in this browser and paired with hub `priority` for cross-device compatibility); `priority` the hub's rank
+ *  (error, needs you, done, working, idle), then the latest update, as the iPhone orders them; `updated` the latest
+ *  update only; `structural` the stable order of computers, workspaces, tabs and panes (#11801). */
+export type AgentSort = "smart" | "priority" | "updated" | "structural";
+type HubAgentSort = Exclude<AgentSort, "smart">;
+const HUB_AGENT_SORTS: readonly HubAgentSort[] = ["priority", "updated", "structural"];
 const LOCAL_SORT = "persona.agentSort";
 function readLocalSort(): AgentSort {
   try {
     const v = localStorage.getItem(LOCAL_SORT);
-    return v === "structural" ? "structural" : "priority";
+    if (v === "smart" || v === "structural") return v;
+    return "priority";
   } catch {
     return "priority";
   }
 }
 let localSort: AgentSort | undefined;
-/** The order shown now: the hub's choice, else (an older hub) its activity switch on, else this browser's own. */
+/** The order shown now: local `smart` preference over hub default/priority, else the hub's choice, else this browser's own. */
 const agentSort = (): AgentSort => {
   const v = state.value;
-  const hub = AGENT_SORTS.find((x) => x === v?.sort);
-  if (hub) return hub;
+  const savedLocal = (localSort ??= readLocalSort());
+  const hub = HUB_AGENT_SORTS.find((x) => x === v?.sort);
+  if (hub) {
+    if (hub === "priority" && savedLocal === "smart") return "smart";
+    return hub;
+  }
   if (v?.sort_by_activity === true) return "updated";
-  return (localSort ??= readLocalSort());
+  return savedLocal;
 };
+
+/** The Agents list's order now, read once (Forward to's, lib/forward-targets.ts); a view follows it with useAgentSort. */
+export const currentAgentSort = (): AgentSort => agentSort();
 
 /** The Agents list's order, the same on every device on a hub that keeps it. */
 export function useAgentSort(): AgentSort {
@@ -167,15 +211,17 @@ export function useAgentSort(): AgentSort {
 }
 
 /** Chooses the Agents list's order: on the hub when it keeps one (every device follows), else its activity switch for
- *  the two orders it can say, and this browser keeps the choice either way for an older hub. */
+ *  the two orders it can say, and this browser keeps the choice either way (including browser-side `smart` sorting). */
 export function chooseAgentSort(sort: AgentSort) {
-  localSort = sort === "updated" ? localSort : sort;
+  localSort = sort === "updated" ? (localSort === "smart" ? "priority" : localSort) : sort;
   try {
     if (sort !== "updated") localStorage.setItem(LOCAL_SORT, sort);
+    else if (localStorage.getItem(LOCAL_SORT) === "smart") localStorage.setItem(LOCAL_SORT, "priority");
   } catch { /* the hub keeps it where it can */ }
   set({ ...state });
-  if (state.value?.sort !== undefined) void saveAgentsDisplay({ sort });
-  else if (state.value?.sort_by_activity !== undefined && (sort === "updated" || state.value.sort_by_activity)) void saveAgentsDisplay({ sort_by_activity: sort === "updated" });
+  const hubSort: HubAgentSort = sort === "smart" ? "priority" : sort;
+  if (state.value?.sort !== undefined) void saveAgentsDisplay({ sort: hubSort });
+  else if (state.value?.sort_by_activity !== undefined && (hubSort === "updated" || state.value.sort_by_activity)) void saveAgentsDisplay({ sort_by_activity: hubSort === "updated" });
 }
 
 /** How an Agent's row is drawn (#18851), the iPhone's four: `avatar` (the agent's avatar, title and time, two lines of
@@ -232,10 +278,28 @@ export function useKeepSeenUnread(): boolean {
   return useSyncExternalStore(subscribe, keepSeenUnread, keepSeenUnread);
 }
 
-const hideAgentIntroducedUnread = () => state.value?.hide_agent_introduced_unread === true;
+export const hasSelectiveUnreadRules = (v: AgentsDisplay | null | undefined): boolean =>
+  Boolean(v && (v.hide_background_unread || v.hide_routine_task_unread || v.unread_quiet_origins?.length || v.unread_quiet_prefixes?.length || (v.unread_settle_hours ?? 0) > 0));
+// All quiet preferences share the reveal control. Only the manager chooses the rows.
+const broadHideAgentIntroducedUnread = () => state.value?.hide_agent_introduced_unread === true;
+const selectiveOnlyUnread = () => hasSelectiveUnreadRules(state.value) && !broadHideAgentIntroducedUnread();
+const hideAgentIntroducedUnread = () => hasSelectiveUnreadRules(state.value) || broadHideAgentIntroducedUnread();
 const agentIntroducedUnreadSupported = () => state.value?.hide_agent_introduced_unread !== undefined;
 
-/** Settings › Agents › quiet agent-introduced Unread notifications and filter: off by default and on older hubs. */
+/** Non-reactive check for whether broad Agent-introduced hiding is enabled. */
+export const isBroadHideAgentIntroducedUnread = (): boolean => broadHideAgentIntroducedUnread();
+
+/** Non-reactive check for whether only selective Unread quiet rules are active (never fall back broadly). */
+export const isSelectiveOnlyUnread = (): boolean => selectiveOnlyUnread();
+
+/** Non-reactive check for whether any Unread quiet filtering is currently active. */
+export const isHideAgentIntroducedUnread = (): boolean => hideAgentIntroducedUnread();
+
+export function useSelectiveOnlyUnread(): boolean {
+  return useSyncExternalStore(subscribe, selectiveOnlyUnread, selectiveOnlyUnread);
+}
+
+/** Whether the Unread list folds a group. Notification preferences are separate. */
 export function useHideAgentIntroducedUnread(): boolean {
   return useSyncExternalStore(subscribe, hideAgentIntroducedUnread, hideAgentIntroducedUnread);
 }

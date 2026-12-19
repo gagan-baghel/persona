@@ -25,11 +25,22 @@ scripts/hooks/merge-pr.sh) and the PR watcher's guards load it through them, but
 messages, never a base of their own.
 """
 import os
+from pathlib import Path
 import subprocess
 
 GIT_TIMEOUT = 60  # seconds for one git command; each reads a few trees or a batch of small files
 LS_TREE_CHUNK = 500  # paths per git ls-tree call, well under any command-line limit
 NOTICE_LINES = 10  # entries a passing run names under their baseline; the rest are a count
+
+
+def source_root(script_file=__file__):
+    """Repository root from `PERSONA_CI_SOURCE_ROOT` (must be absolute), else two levels above `script_file`."""
+    configured = os.environ.get("PERSONA_CI_SOURCE_ROOT")
+    if configured:
+        if not Path(configured).is_absolute():
+            raise ValueError("PERSONA_CI_SOURCE_ROOT must be absolute")
+        return Path(configured)
+    return Path(script_file).resolve().parents[2]
 
 
 class BaseError(Exception):

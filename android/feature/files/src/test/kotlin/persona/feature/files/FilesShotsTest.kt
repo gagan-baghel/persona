@@ -112,7 +112,7 @@ class FilesShotsTest {
             File(out(), "files-$name-$language-${style.name.lowercase()}-${if (dark) "dark" else "light"}.png").outputStream()
                 .use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
-        for (s in listOf(AppStyle.Glass, AppStyle.entries.last())) for (d in listOf(false, true)) {
+        for (s in AppStyle.entries) for (d in listOf(false, true)) {
             style = s; dark = d
             page = "browser"; capture("browser")
             page = "git"; rule.waitForIdle()

@@ -134,24 +134,88 @@ func TestPutInboxItems(t *testing.T) {
 	}
 }
 
-// An item with \u0000 in a string (json.Marshal writes a NUL so) is refused, as jsonb refused it, and nothing is
-// stored. json alone would take it; computing source parses the whole document and refuses it (0471). Stored, such a
-// row would make the done page's data->'connector' fail for as long as it is kept.
-func TestInboxItemWithNULRefused(t *testing.T) {
+// Postgres still rejects unsanitized \u0000 in inbox_items.data (computing source parses the whole document, 0471).
+// PutInboxItem, WriteInboxItems (via PutInboxItems), and PutConversationInboxItems strip NUL bytes and \u0000 / \U0000
+// escapes from JSON string values while preserving literal \\u0000 and normal fields. Object keys containing NUL
+// fail closed with ErrSettingJSONBNULKey without writing any row.
+func TestInboxItemSanitizesNULAndRefusesNULKeys(t *testing.T) {
 	d, ctx := open(t), context.Background()
-	for name, data := range map[string]string{
-		"a string before source":       `{"id":"nul","title":"a\u0000b","source":"mail"}`,
-		"a nested string after source": `{"id":"nul","source":"mail","chain":[{"text":"a\u0000b"}]}`,
-		"a key":                        `{"id":"nul","source":"mail","a\u0000b":1}`,
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	// Confirm the underlying PostgreSQL generated-column guard still rejects raw \u0000 with SQLSTATE 22P05.
+	_, rawErr := d.pool.Exec(ctx, putInboxItemSQL, "raw-nul", []byte(`{"id":"raw-nul","title":"a\u0000b","source":"mail"}`), now, nil)
+	if pe := (*pgconn.PgError)(nil); !errors.As(rawErr, &pe) || pe.Code != "22P05" {
+		t.Fatalf("raw insert: %v, want untranslatable_character (22P05)", rawErr)
+	}
+
+	// PutInboxItem strips \u0000, \U0000, and raw 0x00 from string values while preserving literal \\u0000.
+	literalEsc := `\\` + `u0000`
+	for _, tc := range []struct {
+		id   string
+		data string
+		want string
+	}{
+		{"nul-before-source", `{"id":"nul-before-source","title":"a\u0000b","source":"mail"}`, `{"id":"nul-before-source","title":"ab","source":"mail"}`},
+		{"nul-nested", `{"id":"nul-nested","source":"mail","chain":[{"text":"x\u0000y","raw":"p` + "\x00" + `q"}]}`, `{"id":"nul-nested","source":"mail","chain":[{"text":"xy","raw":"pq"}]}`},
+		{"nul-upper", `{"id":"nul-upper","source":"mail","title":"a\U0000b"}`, `{"id":"nul-upper","source":"mail","title":"ab"}`},
+		{"nul-literal", `{"id":"nul-literal","source":"mail","title":"` + literalEsc + `"}`, `{"id":"nul-literal","source":"mail","title":"` + literalEsc + `"}`},
 	} {
-		err := d.PutInboxItem(ctx, "nul", []byte(data), time.Now(), nil)
-		if pe := (*pgconn.PgError)(nil); !errors.As(err, &pe) || pe.Code != "22P05" {
-			t.Fatalf("%s: %v, want untranslatable_character (22P05)", name, err)
+		if err := d.PutInboxItem(ctx, tc.id, []byte(tc.data), now, nil); err != nil {
+			t.Fatalf("PutInboxItem(%s): %v", tc.id, err)
+		}
+		var stored []byte
+		if err := d.pool.QueryRow(ctx, `SELECT data FROM inbox_items WHERE id = $1`, tc.id).Scan(&stored); err != nil {
+			t.Fatalf("SELECT %s: %v", tc.id, err)
+		}
+		if string(stored) != tc.want {
+			t.Fatalf("%s: stored %q, want %q", tc.id, stored, tc.want)
 		}
 	}
-	var n int
-	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM inbox_items`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("%d rows stored (%v), want none", n, err)
+
+	// PutInboxItems (WriteInboxItems) sanitizes mixed batches atomically and keeps clean rows intact.
+	batch := []InboxRow{
+		{ID: "batch-clean", Data: []byte(`{"id":"batch-clean","source":"mail","title":"normal"}`), UpdatedAt: now},
+		{ID: "batch-nul", Data: []byte(`{"id":"batch-nul","source":"lark","title":"hi\u0000there","body":"a` + "\x00" + `b"}`), UpdatedAt: now},
+	}
+	if err := d.PutInboxItems(ctx, batch); err != nil {
+		t.Fatalf("PutInboxItems with NUL string value: %v", err)
+	}
+	var batchGot string
+	if err := d.pool.QueryRow(ctx, `SELECT data->>'title' FROM inbox_items WHERE id = 'batch-nul'`).Scan(&batchGot); err != nil || batchGot != "hithere" {
+		t.Fatalf("batch-nul title = %q (%v), want %q", batchGot, err, "hithere")
+	}
+	var cleanGot string
+	if err := d.pool.QueryRow(ctx, `SELECT data->>'title' FROM inbox_items WHERE id = 'batch-clean'`).Scan(&cleanGot); err != nil || cleanGot != "normal" {
+		t.Fatalf("batch-clean title = %q (%v), want %q", cleanGot, err, "normal")
+	}
+
+	// PutConversationInboxItems (also via WriteInboxItems) sanitizes NUL in assistant posts.
+	convRows := []InboxRow{
+		{ID: "conv-nul", Data: []byte(`{"id":"conv-nul","source":"persona","title":"post\u0000ok"}`), UpdatedAt: now},
+	}
+	if err := d.PutConversationInboxItems(ctx, "box", "sess-nul", convRows); err != nil {
+		t.Fatalf("PutConversationInboxItems with NUL string value: %v", err)
+	}
+	var convGot string
+	if err := d.pool.QueryRow(ctx, `SELECT data->>'title' FROM inbox_items WHERE id = 'conv-nul'`).Scan(&convGot); err != nil || convGot != "postok" {
+		t.Fatalf("conv-nul title = %q (%v), want %q", convGot, err, "postok")
+	}
+
+	// Object keys containing NUL fail closed across single and batch writes without storing partial data.
+	keyErr := d.PutInboxItem(ctx, "nul-key", []byte(`{"id":"nul-key","source":"mail","a\u0000b":1}`), now, nil)
+	if !errors.Is(keyErr, ErrSettingJSONBNULKey) {
+		t.Fatalf("PutInboxItem with NUL key: %v, want ErrSettingJSONBNULKey", keyErr)
+	}
+	badBatch := []InboxRow{
+		{ID: "rolled-back", Data: []byte(`{"id":"rolled-back","source":"mail"}`), UpdatedAt: now},
+		{ID: "batch-nul-key", Data: []byte(`{"id":"batch-nul-key","source":"mail","a\u0000b":1}`), UpdatedAt: now},
+	}
+	if err := d.PutInboxItems(ctx, badBatch); !errors.Is(err, ErrSettingJSONBNULKey) {
+		t.Fatalf("PutInboxItems with NUL key: %v, want ErrSettingJSONBNULKey", err)
+	}
+	var badCount int
+	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM inbox_items WHERE id IN ('nul-key', 'rolled-back', 'batch-nul-key', 'raw-nul')`).Scan(&badCount); err != nil || badCount != 0 {
+		t.Fatalf("unexpected rows stored for rejected writes: %d (%v)", badCount, err)
 	}
 }
 
@@ -356,8 +420,8 @@ func TestDoneInboxItemsIndexed(t *testing.T) {
 		args  []any
 		index string
 	}{
-		doneInboxItemsSQL:       {[]any{false, 50}, "inbox_items_open"},
-		doneInboxItemsBeforeSQL: {[]any{false, 50, time.Now(), "x"}, "inbox_items_open"},
+		doneInboxItemsSQL:       {[]any{false, 50, "", ""}, "inbox_items_open"},
+		doneInboxItemsBeforeSQL: {[]any{false, 50, time.Now(), "x", "", ""}, "inbox_items_open"},
 		deleteInboxSourceSQL:    {[]any{[]string{"x"}, "github"}, "inbox_items_source"},
 	} {
 		rows, err := tx.Query(ctx, `EXPLAIN `+sql, c.args...)
@@ -376,8 +440,9 @@ func TestDoneInboxItemsIndexed(t *testing.T) {
 	}
 	rows, err := tx.Query(ctx, `SELECT DISTINCT coalesce(a.attname, 'an expression') FROM pg_index i
 		CROSS JOIN unnest(i.indkey::int2[]) k LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k
-		WHERE i.indrelid = 'inbox_items'::regclass
+		WHERE i.indrelid = 'inbox_items'::regclass AND i.indexrelid <> 'inbox_items_source_label'::regclass
 		UNION SELECT 'a predicate' FROM pg_index WHERE indrelid = 'inbox_items'::regclass AND indpred IS NOT NULL
+		AND indexrelid <> 'inbox_items_source_label'::regclass
 		ORDER BY 1`)
 	if err != nil {
 		t.Fatal(err)
@@ -385,6 +450,35 @@ func TestDoneInboxItemsIndexed(t *testing.T) {
 	cols, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if got := strings.Join(cols, ","); err != nil || got != "done_at,id,source" {
 		t.Fatalf("inbox_items indexes read %s (%v), want only done_at, id and source", got, err)
+	}
+}
+
+func TestInboxSourceLabelFiltersHistoryBeforeLimit(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	now := time.Now()
+	for i, data := range []string{
+		`{"source":"assistant"}`,
+		`{"source":"github","source_label":"Reports"}`,
+		`{"source":"assistant","source_label":"Reports"}`,
+		`{"source":"assistant","source_label":"Reports"}`,
+	} {
+		at := now.Add(-time.Duration(i) * time.Minute)
+		if err := d.PutInboxItem(ctx, strconv.Itoa(i), []byte(data), at, &at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := InboxDoneQuery{Connectors: true, Limit: 1, InboxSourceFilter: InboxSourceFilter{Source: "assistant", SourceLabel: "Reports"}}
+	for _, id := range []string{"2", "3"} {
+		rows, err := d.DoneInboxItems(ctx, q)
+		if err != nil || len(rows) != 1 || rows[0].ID != id {
+			t.Fatalf("matching page %q: %+v, %v", id, rows, err)
+		}
+		q.Before, q.BeforeID = *rows[0].DoneAt, rows[0].ID
+	}
+	labels, err := d.StoredInboxSourceLabels(ctx)
+	if err != nil || len(labels) != 2 || !slices.Contains(labels, InboxSourceLabel{Source: "assistant", Label: "Reports"}) ||
+		!slices.Contains(labels, InboxSourceLabel{Source: "github", Label: "Reports"}) {
+		t.Fatalf("retained labels: %+v, %v", labels, err)
 	}
 }
 
@@ -445,7 +539,11 @@ func TestInboxJSONMigrationKeepsStoredItems(t *testing.T) {
 	page := func(sql string) string {
 		t.Helper()
 		// Planned each time: a statement prepared before the migration would fail once, then be prepared again.
-		rows, err := d.pool.Query(ctx, sql, pgx.QueryExecModeExec, false, 50)
+		args := []any{pgx.QueryExecModeExec, false, 50}
+		if strings.Contains(sql, "$4") { // since #26001: no source and no source_label filter
+			args = append(args, "", "")
+		}
+		rows, err := d.pool.Query(ctx, sql, args...)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -15,7 +15,7 @@ import { navigate } from "../../lib/router";
 import { answerRuleSuggestion, markRuleAnswered, markRuleMade, ruleAnswered, ruleCreates, ruleJoin, ruleMade, ruleResult, ruleScope, ruleSuggestion, subscribeRuleAnswered, type RuleCard } from "../../lib/rule-suggestion";
 import { Button, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { underCard } from "../chat/Interactions";
+import { underCard } from "../chat/under-card";
 
 /** `of`: the card the line is under. */
 export default function RuleSuggestionLine({ of }: { of: RuleCard }) {

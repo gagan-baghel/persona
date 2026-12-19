@@ -10,6 +10,33 @@ nonisolated struct ResolveResult: Codable, Sendable {
     var resolution: Resolution?
 }
 
+// The hub still holds the card in these states (#18270). A terminal draft or dialog refused delivery before typing
+// anything, so the user can try again once it is cleared.
+nonisolated enum AnswerDelivery: String, Sendable {
+    case queued, unconfirmed
+    case inputDraft = "input_draft"
+    case dialogOpen = "dialog_open"
+
+    var blocksAnswer: Bool { self == .queued || self == .unconfirmed }
+}
+
+nonisolated extension Interaction {
+    var answerDeliveryState: AnswerDelivery? { answerDelivery.flatMap(AnswerDelivery.init(rawValue:)) }
+    var answerLocked: Bool { answerDeliveryState?.blocksAnswer == true }
+}
+
+// Like Web's markCardAnswerQueued, show the receipt on the current card as soon as the hub accepts it.
+nonisolated func markInteractionAnswerQueued(_ interactions: [Interaction], answered: Interaction) -> [Interaction] {
+    interactions.map { interaction in
+        guard interaction.answerDelivery == nil, interactionRemovalMatches(interaction, resolved: answered) else {
+            return interaction
+        }
+        var queued = interaction
+        queued.answerDelivery = AnswerDelivery.queued.rawValue
+        return queued
+    }
+}
+
 nonisolated struct AnswerLine: Hashable, Sendable {
     var label: String
     var answer: String
@@ -45,15 +72,35 @@ nonisolated enum Answered {
             return [AnswerLine(label: "", answer: String(localized: "Send Back [Notification Actions a20f13]"))]
         case .permission:
             if r.allow == true {
-                return [AnswerLine(label: "", answer: r.always == true ? String(localized: "Always Allow") : String(localized: "Allow [Notification Actions ce7ef2]"))]
+                let edited = !(r.editedText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                let base: String
+                if r.always == true {
+                    base = String(localized: "Always Allow")
+                } else if edited {
+                    base = String(localized: "Allowed (edited)")
+                } else {
+                    base = String(localized: "Allow [Notification Actions ce7ef2]")
+                }
+                let senderKey = (r.selectedSender?.isEmpty == false ? r.selectedSender : ix.defaultSender)
+                if let senderKey,
+                   let senderLabel = ix.senderOptions?.first(where: { $0.key == senderKey })?.label.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !senderLabel.isEmpty {
+                    return [AnswerLine(label: "", answer: "\(base) · \(senderLabel)")]
+                }
+                return [AnswerLine(label: "", answer: base)]
             }
             if r.allow == false {
+                if let msg = r.message?.trimmingCharacters(in: .whitespacesAndNewlines), !msg.isEmpty {
+                    return [AnswerLine(label: "", answer: String(localized: "Denied: \(msg)"))]
+                }
                 return [AnswerLine(label: "", answer: String(localized: "Deny"))]
             }
             return [AnswerLine(label: "", answer: String(localized: "Done [Inbox View 59f6c8]"))]
         case .elicitation:
             return elicitationLines(ix, r)
         default:
+            // A held message's card (#25971): whether it went in, not the option's words.
+            if let receipt = ix.heldMessage?.receipt(r) { return [AnswerLine(label: "", answer: receipt)] }
             let options = ix.dialog?.options ?? []
             func labelOf(_ key: String) -> String {
                 options.first(where: { $0.key == key })?.label ?? key

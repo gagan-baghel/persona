@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -36,10 +37,18 @@ type workspaceBoardStore interface {
 	SaveWorkspaceSnapshot(context.Context, string, json.RawMessage) error
 }
 
-// boardBook serializes workspace discovery so a slow earlier request cannot overwrite a later snapshot.
+// boardBook admits one catalog refresh at a time without holding a lock during node IO.
 type boardBook struct {
-	discoverMu sync.Mutex
-	mutateMu   sync.Mutex
+	discoverMu      sync.Mutex
+	discovery       *workspaceDiscovery
+	discoveryErrors []workspaceDiscoveryError
+	mutateMu        sync.Mutex
+}
+
+type workspaceDiscovery struct {
+	done     chan struct{}
+	response map[string]any
+	err      error
 }
 
 func (s *Service) workspaceBoardRoutes() {
@@ -456,19 +465,105 @@ type workspaceDiscoveryError struct {
 	Error     string `json:"error"`
 }
 
+// getWorkspaces serves persisted catalogs while one bounded refresh runs independently
+// of the requesting client. Cold callers share that refresh instead of queueing node IO.
 func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
-	l := s.requestLang(r)
 	store := s.boardStore(w)
 	if store == nil {
 		return
 	}
-	// Serialize discovery so a slow earlier request cannot overwrite a later snapshot in this hub.
-	s.board.discoverMu.Lock()
-	defer s.board.discoverMu.Unlock()
 	cached, err := store.ListWorkspaceSnapshots(r.Context())
 	if err != nil {
 		apierr.Write(w, 503, err)
 		return
+	}
+	fresh := r.URL.Query().Get("fresh") == "1"
+	waitCtx := r.Context()
+	var fallback map[string]any
+	if fresh {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithTimeout(waitCtx, 1500*time.Millisecond)
+		defer cancel()
+		fallback, err = s.workspaceCatalog(r, store, true)
+		if err != nil {
+			apierr.Write(w, 503, err)
+			return
+		}
+	}
+	writeStale := func() {
+		if r.Context().Err() == nil {
+			fallback["stale"] = true
+			apierr.WriteJSON(w, fallback)
+		}
+	}
+	s.board.discoverMu.Lock()
+	flight := s.board.discovery
+	if fresh && flight != nil {
+		// An earlier poll may already have read the host before the mutation.
+		// Drain it before starting (or sharing) a read admitted after this request.
+		s.board.discoverMu.Unlock()
+		select {
+		case <-flight.done:
+		case <-waitCtx.Done():
+			writeStale()
+			return
+		}
+		s.board.discoverMu.Lock()
+		flight = s.board.discovery
+	}
+	if flight == nil {
+		flight = &workspaceDiscovery{done: make(chan struct{})}
+		s.board.discovery = flight
+		ctx, cancel := context.WithTimeout(s.runCtx(), 2*time.Second)
+		refresh := r.Clone(ctx)
+		go func() {
+			defer cancel()
+			flight.response, flight.err = s.workspaceCatalog(refresh, store, false)
+			s.board.discoverMu.Lock()
+			s.board.discovery = nil
+			if flight.response != nil {
+				s.board.discoveryErrors, _ = flight.response["errors"].([]workspaceDiscoveryError)
+			}
+			close(flight.done)
+			s.board.discoverMu.Unlock()
+		}()
+	}
+	s.board.discoverMu.Unlock()
+	var response map[string]any
+	if fresh || len(cached) == 0 {
+		select {
+		case <-flight.done:
+			response, err = flight.response, flight.err
+			if fresh {
+				if err != nil || response == nil {
+					writeStale()
+					return
+				}
+				response = maps.Clone(response)
+				failures, _ := response["errors"].([]workspaceDiscoveryError)
+				response["stale"] = len(failures) != 0
+			}
+		case <-waitCtx.Done():
+			if fresh {
+				writeStale()
+			}
+			return
+		}
+	} else {
+		response, err = s.workspaceCatalog(r, store, true)
+	}
+	if err != nil {
+		apierr.Write(w, 503, err)
+		return
+	}
+	apierr.WriteJSON(w, response)
+}
+
+func (s *Service) workspaceCatalog(r *http.Request, store workspaceBoardStore, cachedOnly bool) (map[string]any, error) {
+	l := s.requestLang(r)
+	cached, err := store.ListWorkspaceSnapshots(r.Context())
+	if err != nil {
+		return nil, err
 	}
 	// Keep the newest raw snapshot per effective machine. Decode and qualify it only when discovery needs a fallback.
 	byMachine := map[string]db.WorkspaceSnapshotRow{}
@@ -485,8 +580,7 @@ func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
 	}
 	state, err := store.WorkspaceBoard(r.Context())
 	if err != nil {
-		apierr.Write(w, 503, err)
-		return
+		return nil, err
 	}
 	state = s.presentBoard(state)
 	type discovered struct {
@@ -505,11 +599,11 @@ func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
 		go func(m boardMachine) {
 			v := discovered{machine: m, at: time.Now().UTC()}
 			v.sessions, v.listed = s.boardSessions(m.ID)
-			if !s.boardMachineOnline(m.ID) {
+			if cachedOnly || !s.boardMachineOnline(m.ID) {
 				results <- v
 				return
 			}
-			ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+			ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 			defer cancel()
 			var paths []string
 			var response proto.WorkspacesResponse
@@ -555,7 +649,7 @@ func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
 					break
 				}
 				for _, st := range stats.Stats {
-					v.directories[st.Path] = st.Kind == "dir"
+					v.directories[workspaceboard.CwdKey(st.Path)] = st.Kind == "dir"
 				}
 			}
 			results <- v
@@ -563,6 +657,11 @@ func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []proto.Workspace{}
 	errs := []workspaceDiscoveryError{}
+	if cachedOnly {
+		s.board.discoverMu.Lock()
+		errs = append(errs, s.board.discoveryErrors...)
+		s.board.discoverMu.Unlock()
+	}
 	known := map[string]bool{}
 	for range machines {
 		result := <-results
@@ -578,6 +677,13 @@ func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
 						entries[i] = qualifyWorkspace(m.ID, entries[i])
 					}
 				}
+			}
+		}
+		if cachedOnly {
+			result.directories = map[string]bool{}
+			for _, item := range entries {
+				key := workspaceboard.CwdKey(item.Cwd)
+				result.directories[key] = result.directories[key] || item.Available
 			}
 		}
 		kept := map[string]bool{} // the rows of a source that failed this time, kept from the snapshot
@@ -610,11 +716,17 @@ func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
 		for i := range entries {
 			item := &entries[i]
 			item.Online = online
-			exists, checked := result.directories[item.Cwd]
+			exists, checked := result.directories[workspaceboard.CwdKey(item.Cwd)]
 			if item.Source == "session-directory" {
-				item.Available = online && exists
-				if item.Available {
-					item.LastSeen = result.at.Format(time.RFC3339Nano)
+				if !online || (checked && !exists) {
+					item.Available = false
+				} else if checked {
+					item.Available = true
+					if !cachedOnly {
+						item.LastSeen = result.at.Format(time.RFC3339Nano)
+					}
+				} else if result.err != nil {
+					item.Available = false
 				}
 			} else if result.err != nil || !online || (checked && !exists) {
 				item.Available = false
@@ -631,15 +743,47 @@ func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
 			}
 			return false
 		}
+		var previousByCwd map[string]proto.Workspace
+		previousFor := func(cwd string) (proto.Workspace, bool) {
+			if previousByCwd == nil {
+				previousByCwd = map[string]proto.Workspace{}
+				if old, ok := byMachine[m.ID]; ok {
+					var previous []proto.Workspace
+					if json.Unmarshal(old.Data, &previous) == nil {
+						for _, item := range previous {
+							item = qualifyWorkspace(m.ID, item)
+							key := workspaceboard.CwdKey(item.Cwd)
+							if prev, seen := previousByCwd[key]; !seen || (item.Available && !prev.Available) {
+								previousByCwd[key] = item
+							}
+						}
+					}
+				}
+			}
+			item, ok := previousByCwd[workspaceboard.CwdKey(cwd)]
+			return item, ok
+		}
 		for _, session := range result.sessions {
 			cwd := session.cwd
 			if containsDirectory(cwd) {
 				continue
 			}
 			item := session.workspace(m.ID)
-			item.Online, item.Available = online, online && result.directories[cwd]
-			if item.Available {
-				item.LastSeen = result.at.Format(time.RFC3339Nano)
+			exists, checked := result.directories[workspaceboard.CwdKey(cwd)]
+			item.Online = online
+			if online && exists {
+				item.Available = true
+				if !cachedOnly {
+					item.LastSeen = result.at.Format(time.RFC3339Nano)
+				}
+			} else if !cachedOnly && online && !checked && result.err == nil {
+				if prev, ok := previousFor(cwd); ok {
+					item.Available = prev.Available
+					item.LastSeen = prev.LastSeen
+				} else {
+					item.Available = true
+					item.LastSeen = result.at.Format(time.RFC3339Nano)
+				}
 			}
 			entries = append(entries, item)
 		}
@@ -647,14 +791,28 @@ func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
 			if card.MachineID != m.ID || containsDirectory(card.Cwd) {
 				continue
 			}
-			entries = append(entries, proto.Workspace{ID: card.WorkspaceID, MachineID: card.MachineID, Source: card.Source, SourceID: card.SourceID, Title: card.Title, Cwd: card.Cwd, Branch: card.Branch, Online: online})
+			item := proto.Workspace{ID: card.WorkspaceID, MachineID: card.MachineID, Source: card.Source, SourceID: card.SourceID, Title: card.Title, Cwd: card.Cwd, Branch: card.Branch, Online: online}
+			if !cachedOnly && online && result.err == nil {
+				if _, checked := result.directories[workspaceboard.CwdKey(card.Cwd)]; !checked {
+					if prev, ok := previousFor(card.Cwd); ok {
+						item.Available = prev.Available
+						item.LastSeen = prev.LastSeen
+					}
+				}
+			}
+			entries = append(entries, item)
 		}
 		for i := range entries {
 			for _, card := range state.Cards {
 				if card.MachineID == m.ID && workspaceboard.CwdKey(card.Cwd) == workspaceboard.CwdKey(entries[i].Cwd) {
-					entries[i].Available = online && result.directories[card.Cwd]
-					if entries[i].Available {
-						entries[i].LastSeen = result.at.Format(time.RFC3339Nano)
+					exists, checked := result.directories[workspaceboard.CwdKey(card.Cwd)]
+					if !online {
+						entries[i].Available = false
+					} else if checked {
+						entries[i].Available = exists
+						if exists && !cachedOnly {
+							entries[i].LastSeen = result.at.Format(time.RFC3339Nano)
+						}
 					}
 					break
 				}
@@ -662,7 +820,7 @@ func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
 		}
 		numberNativePins(entries, kept)
 		// Persist the merged directory catalog, not only spaces that still have a host terminal.
-		if online && (result.err == nil || result.listed > 0) {
+		if !cachedOnly && online && (result.err == nil || result.listed > 0) {
 			raw, _ := json.Marshal(entries)
 			if err := store.SaveWorkspaceSnapshot(r.Context(), m.ID, raw); err != nil {
 				errs = append(errs, workspaceDiscoveryError{m.ID, i18n.T(l, "hub-workspace_board.err_snapshot_save")})
@@ -707,7 +865,7 @@ func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
 		}
 		return out[i].ID < out[j].ID
 	})
-	apierr.WriteJSON(w, map[string]any{"workspaces": out, "errors": errs})
+	return map[string]any{"workspaces": out, "errors": errs}, nil
 }
 
 // requestLang is the language the request asked for (the hub's relay passes Accept-Language on), else the user's.

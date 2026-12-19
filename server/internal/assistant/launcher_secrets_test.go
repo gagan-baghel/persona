@@ -1,152 +1,20 @@
+//go:build !assistant_shard || assistant_launcher
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// fakeLauncherSecrets is a provider extension for exv:// references, with what extmgr keeps of launcher keys: values
-// by reference, every resolution that reached the provider noted, a kept value answering until it is revoked.
-type fakeLauncherSecrets struct {
-	mu       sync.Mutex
-	values   map[string]string
-	resolved []string // reference|launcher|machine
-	forgot   []string
-	// keeps: keep values as extmgr does (off: every use asks the provider). kept is what is kept, by
-	// reference|launcher|machine; away: references whose provider cannot be asked now (not signed in).
-	keeps bool
-	kept  map[string]string
-	away  map[string]bool
-	// channelAsks counts ChannelSecret calls: a channel's key asks only on a save or a rotation.
-	channelAsks int
-}
-
-func keptName(ref, launcher, machine string) string { return ref + "|" + launcher + "|" + machine }
-
-// resolve is the provider's answer for ref, as extmgr's resolveSecret takes it (f.mu held): a revoking failure drops
-// what is kept of ref.
-func (f *fakeLauncherSecrets) resolve(ref, launcher, machine string) (string, error) {
-	f.resolved = append(f.resolved, keptName(ref, launcher, machine))
-	if f.away[ref] {
-		return "", extmgr.NewSecretError("not_signed_in", i18n.Args{"provider": "Example Vault"})
-	}
-	if v, ok := f.values[ref]; ok {
-		return v, nil
-	}
-	for k := range f.kept {
-		if strings.HasPrefix(k, ref+"|") {
-			delete(f.kept, k)
-		}
-	}
-	return "", extmgr.NewSecretError("not_found", i18n.Args{"provider": "Example Vault"})
-}
-
-func (f *fakeLauncherSecrets) keep(ref, launcher, machine, v string) {
-	if f.kept == nil {
-		f.kept = map[string]string{}
-	}
-	for k := range f.kept {
-		if strings.HasPrefix(k, ref+"|"+launcher+"|") {
-			f.kept[k] = v
-		}
-	}
-	f.kept[keptName(ref, launcher, machine)] = v
-}
-
-func (f *fakeLauncherSecrets) LauncherSecret(_ context.Context, ref, launcher, machine string) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	v, ok := f.kept[keptName(ref, launcher, machine)]
-	if ok && f.keeps {
-		return v, nil
-	}
-	fresh, err := f.resolve(ref, launcher, machine)
-	switch {
-	case err == nil:
-		f.keep(ref, launcher, machine, fresh)
-	case ok && f.keeps && f.away[ref]:
-		return v, nil
-	}
-	return fresh, err
-}
-
-func (f *fakeLauncherSecrets) RefreshLauncherSecret(_ context.Context, ref, launcher, machine string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	v, err := f.resolve(ref, launcher, machine)
-	if err == nil {
-		f.keep(ref, launcher, machine, v)
-	}
-	return err
-}
-
-// ChannelSecret asks the provider every time, keeping nothing (extmgr's does the same): noted as ref|channel|.
-func (f *fakeLauncherSecrets) ChannelSecret(_ context.Context, ref, channel string) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.channelAsks++
-	return f.resolve(ref, channel, "")
-}
-
-func (f *fakeLauncherSecrets) ForgetLauncherSecrets(launcher string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.forgot = append(f.forgot, launcher)
-	for k := range f.kept {
-		if strings.Split(k, "|")[1] == launcher {
-			delete(f.kept, k)
-		}
-	}
-}
-
-func (f *fakeLauncherSecrets) RetainLauncherSecrets(_ context.Context, keep func(launcher, machine, reference string) bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for k := range f.kept {
-		p := strings.Split(k, "|")
-		if !keep(p[1], p[2], p[0]) {
-			delete(f.kept, k)
-			f.forgot = append(f.forgot, k)
-		}
-	}
-}
-
-// keptNames are the uses kept, sorted.
-func (f *fakeLauncherSecrets) keptNames() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := slices.Collect(maps.Keys(f.kept))
-	slices.Sort(out)
-	return out
-}
-
-func (f *fakeLauncherSecrets) SecretProviderOf(ref string) (extension.SecretProvider, bool) {
-	if !strings.HasPrefix(ref, "exv://") {
-		return extension.SecretProvider{}, false
-	}
-	return extension.SecretProvider{Extension: "example-vault", Contribution: "vault", Name: "Example Vault"}, true
-}
-
-func (f *fakeLauncherSecrets) SecretReference(_ context.Context, ref string) *extmgr.SecretReferenceView {
-	return &extmgr.SecretReferenceView{Provider: "example-vault", ProviderName: "Example Vault", Reference: ref, Title: "Item › " + ref[strings.LastIndex(ref, "/")+1:]}
-}
-
-func (f *fakeLauncherSecrets) noted() (resolved, forgot []string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.resolved), slices.Clone(f.forgot)
-}
 
 const (
 	refMainValue = "sk-test-from-vault-main"
@@ -217,32 +85,32 @@ func TestLauncherKeyReferences(t *testing.T) {
 	}
 
 	// Kept sealed as the reference, never the value.
-	stored, err := s.readStoredLaunchers(context.Background())
+	stored, err := s.models().ReadStoredLaunchers(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys, _ := s.readMachineKeys(context.Background())
+	keys, _ := s.models().ReadMachineKeys(context.Background())
 	raw, _ := json.Marshal(map[string]any{"stored": stored, "keys": keys})
 	if strings.Contains(string(raw), "sk-test-from-vault") || strings.Contains(string(raw), "exv://") {
 		t.Fatalf("stored in the clear: %s", raw)
 	}
-	i := slices.IndexFunc(stored, func(l storedLauncher) bool { return l.Name == "gw" })
-	if ref, ok := s.keyReference(stored[i].KeySealed); !ok || ref != "exv://Example/item/ok" {
+	i := slices.IndexFunc(stored, func(l models.StoredLauncher) bool { return l.Name == "gw" })
+	if ref, ok := s.models().KeyReference(stored[i].KeySealed); !ok || ref != "exv://Example/item/ok" {
 		t.Fatalf("sealed reference: %q %v", ref, ok)
 	}
-	if m, err := s.openStoredLauncher(stored[i]); err != nil || m.APIKey != "" {
+	if m, err := s.models().OpenStoredLauncher(stored[i]); err != nil || m.APIKey != "" {
 		t.Fatalf("the stored provider opens without the reference in place of a key: %q %v", m.APIKey, err)
 	}
 
 	// A node from before the catalog is not handed it; one that pulls is.
-	catalog, legacy, _ := s.nodeLaunchersFor(context.Background(), stored, keys, "mac")
+	catalog, legacy, _ := s.models().NodeLaunchersFor(context.Background(), stored, keys, "mac")
 	if !slices.ContainsFunc(catalog, func(l proto.ManagedLauncher) bool { return l.Name == "gw" }) ||
 		slices.ContainsFunc(legacy, func(l proto.ManagedLauncher) bool { return l.Name == "gw" }) {
 		t.Fatalf("catalog %v legacy %v", catalog, legacy)
 	}
 
 	// The provider extension's details list both.
-	refs := s.launcherReferences(context.Background())
+	refs := s.models().LauncherReferences(context.Background())
 	if len(refs) != 2 || refs[0] != (extmgr.LauncherReference{Launcher: "gw", LauncherName: "gw", Reference: "exv://Example/item/ok"}) ||
 		refs[1] != (extmgr.LauncherReference{Launcher: "gw", LauncherName: "gw", Machine: "mac", Reference: "exv://Example/item/mac"}) {
 		t.Fatalf("launcher references: %+v", refs)
@@ -281,7 +149,7 @@ func TestLauncherKeyReferences(t *testing.T) {
 	if kept := vault.keptNames(); len(kept) != 0 {
 		t.Fatalf("removed, still kept: %v", kept)
 	}
-	if refs := s.launcherReferences(context.Background()); len(refs) != 0 {
+	if refs := s.models().LauncherReferences(context.Background()); len(refs) != 0 {
 		t.Fatalf("a removed provider's references: %+v", refs)
 	}
 }
@@ -292,7 +160,7 @@ func TestLauncherKeyReferenceForTheManager(t *testing.T) {
 	vault := &fakeLauncherSecrets{values: map[string]string{"exv://Example/item/ok": refMainValue}}
 	s.refs = vault
 	addProvider(t, s, `{"kind":"api","api":"messages","name":"direct","base_url":"https://gw.example.com","model":"m1","api_key_reference":"exv://Example/item/ok"}`)
-	c, err := s.apiConfig(context.Background(), ModelBinding{Provider: "launcher.direct", Model: "m1"})
+	c, err := s.models().ApiConfig(context.Background(), ModelBinding{Provider: "launcher.direct", Model: "m1"})
 	if err != nil || c.APIKey != refMainValue {
 		t.Fatalf("the manager's call: %q %v", c.APIKey, err)
 	}
@@ -300,7 +168,7 @@ func TestLauncherKeyReferenceForTheManager(t *testing.T) {
 		t.Fatalf("resolved for the manager: %v", resolved)
 	}
 	s.refs = nil // no extensions in this process: the reference does not open as a key
-	if _, err := s.apiConfig(context.Background(), ModelBinding{Provider: "launcher.direct", Model: "m1"}); err == nil || !strings.Contains(err.Error(), "exv://") {
+	if _, err := s.models().ApiConfig(context.Background(), ModelBinding{Provider: "launcher.direct", Model: "m1"}); err == nil || !strings.Contains(err.Error(), "exv://") {
 		t.Fatalf("no provider: %v", err)
 	}
 }

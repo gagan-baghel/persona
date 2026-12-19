@@ -10,12 +10,12 @@ import (
 )
 
 func (n *Node) assistantViewStop(parent context.Context, req sockRequest, in hookInput) any {
-	if req.ReportOnly || in.HookEventName != "Stop" || in.AgentID != "" || in.StopHookActive || n.peer == nil || !wire.HasAssistantView(in.LastAssistantMessage) || !n.isAssistantSession(in.SessionID) {
+	if req.ReportOnly || in.HookEventName != "Stop" || in.AgentID != "" || in.StopHookActive || n.peer == nil || !wire.HasAssistantView(in.LastAssistantMessage) || !n.isAssistantSession(string(in.SessionID)) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	input := assistantwire.ViewCheckRequest{SessionID: in.SessionID, Message: in.LastAssistantMessage}
+	input := assistantwire.ViewCheckRequest{SessionID: string(in.SessionID), Message: in.LastAssistantMessage}
 	result, err := buswire.Call(ctx, n.peer, assistantwire.ViewCheckMethod, input)
 	if err != nil || result.Reason == "" {
 		return nil

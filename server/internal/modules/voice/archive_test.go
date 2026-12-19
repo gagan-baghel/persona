@@ -322,3 +322,63 @@ func TestArchiveConfig(t *testing.T) {
 		t.Errorf("%+v %v", c, err)
 	}
 }
+
+func TestArchiveDirNormalizationAndTraversalRejection(t *testing.T) {
+	hubJSON := []byte(`{"providers":[{"id":"rt","url":"wss://x/v1/live","key":"k"}],"archive_machine":"m1"}`)
+
+	for _, tc := range []struct{ raw, want string }{
+		{"~", "~"},
+		{"~/", "~"},
+		{"/", "/"},
+		{"///", "/"},
+		{"/data/calls/", "/data/calls"},
+		{"~/notes//calls/./", "~/notes/calls"},
+	} {
+		c, err := Merge(Sources{HubJSON: hubJSON, Form: []byte(`{"archive_dir":"` + tc.raw + `"}`)})
+		if err != nil || c.ArchiveMachine != "m1" || c.ArchiveDir != tc.want || slices.Contains(c.Warnings, WarnArchiveDir) {
+			t.Errorf("Merge archive_dir %q: cfg=%+v err=%v, want dir=%q without WarnArchiveDir", tc.raw, c, err, tc.want)
+		}
+	}
+
+	for _, bad := range []string{"~/..", "~/calls/../outside", "/data/../etc", "~other/calls"} {
+		c, err := Merge(Sources{HubJSON: hubJSON, Form: []byte(`{"archive_dir":"` + bad + `"}`)})
+		if err != nil || c.ArchiveMachine != "" || c.ArchiveDir != "" || !slices.Contains(c.Warnings, WarnArchiveDir) {
+			t.Errorf("Merge bad archive_dir %q: cfg=%+v err=%v, want archive disabled with WarnArchiveDir", bad, c, err)
+		}
+	}
+
+	// Root archive_dir "/" and "///" must preserve "/" instead of trimming to "" (a relative path).
+	for _, rootDir := range []string{"/", "///"} {
+		hub := agentHub(t)
+		srv := hub.server(t)
+		pl := New(Config{ArchiveMachine: "mac", ArchiveDir: rootDir}, srv.URL, "tok", log.New(io.Discard, t.Name()+": ", 0))
+		at := time.Date(2026, 11, 23, 3, 15, 2, 0, time.Local)
+		conv := &conversation{
+			pl:   pl,
+			log:  callLog{id: 1, opened: at},
+			kept: []keptLine{{role: "user", text: "hi", at: at.Add(time.Second)}},
+		}
+		a := conv.archive()
+		if a == nil || a.dir != "/" {
+			t.Fatalf("archive(%q): got %+v, want dir %q", rootDir, a, "/")
+		}
+		pl.writeArchive(context.Background(), a)
+		files, dirs := hubFiles(hub)
+		wantKey := "mac:/" + a.name()
+		if _, ok := files[wantKey]; !ok || len(dirs) != 0 {
+			t.Fatalf("archive(%q): files=%v dirs=%v, want key %q and no dirs", rootDir, files, dirs, wantKey)
+		}
+	}
+
+	// writeFile itself must reject traversal or empty dir without calling mkdir or write.
+	hub := agentHub(t)
+	pl, _ := archivePlugin(t, hub)
+	for _, bad := range []string{"", "~/calls/../outside", "/data/../etc", "relative/dir"} {
+		if err := pl.hub.writeFile(context.Background(), "mac", bad, "call.md", "hi"); err == nil {
+			t.Errorf("writeFile(%q) succeeded, want error", bad)
+		}
+	}
+	if files, dirs := hubFiles(hub); len(files) != 0 || len(dirs) != 0 {
+		t.Fatalf("rejected writeFile calls still touched hub: files=%v dirs=%v", files, dirs)
+	}
+}

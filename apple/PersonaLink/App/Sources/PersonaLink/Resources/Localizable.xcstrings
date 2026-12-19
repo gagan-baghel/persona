@@ -70,25 +70,25 @@
         }
       }
     },
-    "%@: checked against the system's trusted CAs and the domain name; the hub's public key is not pinned" : {
+    "%@: checked against the system's trusted CAs and the domain name; the Persona server's public key is not pinned" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@: checked against the system's trusted CAs and the domain name; the hub's public key is not pinned"
+            "value" : "%1$@: checked against the system's trusted CAs and the domain name; the Persona server's public key is not pinned"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@：システムが信頼する CA とドメイン名で検証し、ハブの公開鍵は固定していません"
+            "value" : "%1$@：システムが信頼する CA とドメイン名で検証し、Persona サーバーの公開鍵は固定していません"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@：按系统信任的 CA 和域名校验，没有钉住 hub 的公钥"
+            "value" : "%1$@：按系统信任的 CA 和域名校验，没有钉住 Persona 服务器的公钥"
           }
         }
       }
@@ -369,25 +369,25 @@
         }
       }
     },
-    "Already paired with the hub%@%@. Making a new link and pairing another hub would cut this one off." : {
+    "Already paired with the Persona server%@%@. Making a new link and pairing another Persona server would cut this one off." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Already paired with the hub%1$@%2$@. Making a new link and pairing another hub would cut this one off."
+            "value" : "Already paired with the Persona server%1$@%2$@. Making a new link and pairing another Persona server would cut this one off."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ハブ%1$@%2$@とペアリング済みです。新しいリンクを作って別のハブとペアリングすると、元のハブからは接続できなくなります。"
+            "value" : "Persona サーバー%1$@%2$@とペアリング済みです。新しいリンクを作って別の Persona サーバーとペアリングすると、元の Persona サーバーからは接続できなくなります。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已经和 hub%1$@配对%2$@。再生成链接、换一台 hub 配对，原来的就连不进来了。"
+            "value" : "已经和 Persona 服务器%1$@配对%2$@。再生成链接、换一台 Persona 服务器配对，原来的就连不进来了。"
           }
         }
       }
@@ -576,25 +576,25 @@
         }
       }
     },
-    "Carries a security fingerprint: connects only to the hub it was made for" : {
+    "Carries a security fingerprint: connects only to the Persona server it was made for" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Carries a security fingerprint: connects only to the hub it was made for"
+            "value" : "Carries a security fingerprint: connects only to the Persona server it was made for"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "セキュリティフィンガープリント付き：リンク作成時のハブにのみ接続します"
+            "value" : "セキュリティフィンガープリント付き：リンク作成時の Persona サーバーにのみ接続します"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已带安全指纹：只连配对时的那台 hub"
+            "value" : "已带安全指纹：只连配对时的那台 Persona 服务器"
           }
         }
       }
@@ -611,36 +611,36 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "「バックグラウンドサービスをインストール」をクリックしてください。ログイン時に起動し、この Mac をハブに接続し続けます。"
+            "value" : "「バックグラウンドサービスをインストール」をクリックしてください。ログイン時に起動し、この Mac を Persona サーバーに接続し続けます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "点「安装后台服务」：登录时它会自动启动，让这台 Mac 一直连着 hub。"
+            "value" : "点「安装后台服务」：登录时它会自动启动，让这台 Mac 一直连着 Persona 服务器。"
           }
         }
       }
     },
-    "Click “Pair / Change Connection…” to make a pairing link for the hub" : {
+    "Click “Pair / Change Connection…” to make a pairing link for the Persona server" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Click “Pair / Change Connection…” to make a pairing link for the hub"
+            "value" : "Click “Pair / Change Connection…” to make a pairing link for the Persona server"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "「ペアリング / 接続を変更…」を押して、ハブ用のペアリングリンクを作成してください"
+            "value" : "「ペアリング / 接続を変更…」を押して、Persona サーバー用のペアリングリンクを作成してください"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "点「配对 / 修改连接…」生成给 hub 的配对链接"
+            "value" : "点「配对 / 修改连接…」生成给 Persona 服务器的配对链接"
           }
         }
       }
@@ -737,48 +737,48 @@
         }
       }
     },
-    "Connected to the hub" : {
+    "Connected to the Persona server" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Connected to the hub"
+            "value" : "Connected to the Persona server"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ハブに接続済み"
+            "value" : "Persona サーバーに接続済み"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已连上 hub"
+            "value" : "已连上 Persona 服务器"
           }
         }
       }
     },
-    "Connected to the hub, but the hub can't use this computer: click “Restart Background Service” below" : {
+    "Connected to the Persona server, but it can't use this computer: click “Restart Background Service” below" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Connected to the hub, but the hub can't use this computer: click “Restart Background Service” below"
+            "value" : "Connected to the Persona server, but it can't use this computer: click “Restart Background Service” below"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ハブには接続できましたが、ハブがこのコンピューターを使えません。下の「バックグラウンドサービスを再起動」を押してください"
+            "value" : "Persona サーバーには接続できましたが、Persona サーバーからこのコンピューターを使えません。下の「バックグラウンドサービスを再起動」を押してください"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "连上了 hub，但 hub 用不上这台电脑：点下面的「重启后台服务」"
+            "value" : "连上了 Persona 服务器，但它用不上这台电脑：点下面的「重启后台服务」"
           }
         }
       }
@@ -806,25 +806,25 @@
         }
       }
     },
-    "Connecting: looking for the hub…" : {
+    "Connecting: looking for the Persona server…" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Connecting: looking for the hub…"
+            "value" : "Connecting: looking for the Persona server…"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "接続中：ハブを探しています…"
+            "value" : "接続中：Persona サーバーを探しています…"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "连接中：正在找 hub…"
+            "value" : "连接中：正在找 Persona 服务器…"
           }
         }
       }
@@ -967,25 +967,25 @@
         }
       }
     },
-    "Couldn't set up the local node service: %@" : {
+    "Couldn't set up Persona's background service: %@" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't set up the local node service: %1$@"
+            "value" : "Couldn't set up Persona's background service: %1$@"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この Mac の node サービスを設定できませんでした：%1$@"
+            "value" : "Persona のバックグラウンドサービスを設定できませんでした：%1$@"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "没能设置本机 node 服务：%1$@"
+            "value" : "没能设置 Persona 后台服务：%1$@"
           }
         }
       }
@@ -1082,163 +1082,163 @@
         }
       }
     },
-    "Hub Addresses" : {
+    "Persona Server Addresses" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hub Addresses"
+            "value" : "Persona Server Addresses"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ハブのアドレス"
+            "value" : "Persona サーバーのアドレス"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "hub 的地址"
+            "value" : "Persona 服务器地址"
           }
         }
       }
     },
-    "Hub address as that server sees it" : {
+    "Persona server address as the SSH server sees it" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hub address as that server sees it"
+            "value" : "Persona server address as the SSH server sees it"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "そのサーバーから見たハブのアドレス"
+            "value" : "SSH サーバーから見た Persona サーバーのアドレス"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "那台服务器看到的 hub 地址"
+            "value" : "SSH 服务器看到的 Persona 服务器地址"
           }
         }
       }
     },
-    "Hub to connect to: %@" : {
+    "Persona server to connect to: %@" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hub to connect to: %1$@"
+            "value" : "Persona server to connect to: %1$@"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "接続先のハブ：%1$@"
+            "value" : "接続先の Persona サーバー：%1$@"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "要连的 hub：%1$@"
+            "value" : "要连的 Persona 服务器：%1$@"
           }
         }
       }
     },
-    "Hub “%@”" : {
+    "Persona server “%@”" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hub “%1$@”"
+            "value" : "Persona server “%1$@”"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ハブ「%1$@」"
+            "value" : "Persona サーバー「%1$@」"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "hub「%1$@」"
+            "value" : "Persona 服务器「%1$@」"
           }
         }
       }
     },
-    "Hub “%@” · %lld hubs in its mesh" : {
+    "Persona server “%@” · %lld linked servers in its group" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hub “%1$@” · %2$lld hubs in its mesh"
+            "value" : "Persona server “%1$@” · %2$lld linked servers in its group"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ハブ「%1$@」・メッシュ内に %2$lld 台のハブ"
+            "value" : "Persona サーバー「%1$@」・連携グループ内に %2$lld 台のサーバー"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "hub「%1$@」· 互联组共 %2$lld 台 hub"
+            "value" : "Persona 服务器「%1$@」· 互联组共 %2$lld 台服务器"
           }
         }
       }
     },
-    "Hub “%@” · not meshed with other hubs" : {
+    "Persona server “%@” · not linked with other servers" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hub “%1$@” · not meshed with other hubs"
+            "value" : "Persona server “%1$@” · not linked with other servers"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ハブ「%1$@」・他のハブとは連携していません"
+            "value" : "Persona サーバー「%1$@」・他のサーバーとは連携していません"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "hub「%1$@」· 没和别的 hub 互联"
+            "value" : "Persona 服务器「%1$@」· 没和别的服务器互联"
           }
         }
       }
     },
-    "I connect to the hub (active)" : {
+    "This computer connects (active)" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "I connect to the hub (active)"
+            "value" : "This computer connects (active)"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "自分からハブに接続（アクティブ）"
+            "value" : "コンピューターから接続"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "我去连 hub（主动）"
+            "value" : "这台电脑去连（主动）"
           }
         }
       }
@@ -1335,25 +1335,25 @@
         }
       }
     },
-    "Install the Local node Service" : {
+    "Install Persona Service" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Install the Local node Service"
+            "value" : "Install Persona Service"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このMacのnodeサービスをインストール"
+            "value" : "Persona サービスをインストール"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "安装本机 node 服务"
+            "value" : "安装 Persona 服务"
           }
         }
       }
@@ -1427,25 +1427,25 @@
         }
       }
     },
-    "Let the hub connect to this computer" : {
+    "Let the Persona server connect to this computer" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Let the hub connect to this computer"
+            "value" : "Let the Persona server connect to this computer"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ハブからこのコンピューターに接続してもらう"
+            "value" : "Persona サーバーからこのコンピューターに接続してもらう"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "让 hub 来连这台电脑"
+            "value" : "Persona 服务器来连这台电脑"
           }
         }
       }
@@ -1473,48 +1473,48 @@
         }
       }
     },
-    "Listening, waiting for the hub to connect" : {
+    "Listening, waiting for the Persona server to connect" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Listening, waiting for the hub to connect"
+            "value" : "Listening, waiting for the Persona server to connect"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "待ち受け中。ハブからの接続を待っています"
+            "value" : "待ち受け中。Persona サーバーからの接続を待っています"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在监听，等 hub 连进来"
+            "value" : "在监听，等 Persona 服务器连进来"
           }
         }
       }
     },
-    "Listening, waiting for the hub to pair" : {
+    "Listening, waiting for the Persona server to pair" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Listening, waiting for the hub to pair"
+            "value" : "Listening, waiting for the Persona server to pair"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "待ち受け中。ハブからのペアリングを待っています"
+            "value" : "待ち受け中。Persona サーバーからのペアリングを待っています"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在监听，等 hub 来配对"
+            "value" : "在监听，等 Persona 服务器来配对"
           }
         }
       }
@@ -1588,48 +1588,48 @@
         }
       }
     },
-    "Name on the hub" : {
+    "Name on the Persona server" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Name on the hub"
+            "value" : "Name on the Persona server"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ハブ上の名前"
+            "value" : "Persona サーバー上の名前"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在 hub 上的名字"
+            "value" : "在 Persona 服务器上的名字"
           }
         }
       }
     },
-    "None yet: pairing fills these in from the link and the hub." : {
+    "None yet: pairing fills these in from the link and the Persona server." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "None yet: pairing fills these in from the link and the hub."
+            "value" : "None yet: pairing fills these in from the link and the Persona server."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "まだありません。ペアリングするとリンクとハブから取得されます。"
+            "value" : "まだありません。ペアリングするとリンクと Persona サーバーから取得されます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "还没有：配对以后会从链接和 hub 那里拿到。"
+            "value" : "还没有：配对以后会从链接和 Persona 服务器那里拿到。"
           }
         }
       }
@@ -1657,71 +1657,71 @@
         }
       }
     },
-    "Not connected to the hub yet" : {
+    "Not connected to the Persona server yet" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not connected to the hub yet"
+            "value" : "Not connected to the Persona server yet"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "まだハブに接続していません"
+            "value" : "まだ Persona サーバーに接続していません"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "还没连上 hub"
+            "value" : "还没连上 Persona 服务器"
           }
         }
       }
     },
-    "Now in “I connect to the hub”. The passive pairing is still there; no need to pair again." : {
+    "Now in “This computer connects”. The passive pairing is still there; no need to pair again." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Now in “I connect to the hub”. The passive pairing is still there; no need to pair again."
+            "value" : "Now in “This computer connects”. The passive pairing is still there; no need to pair again."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "今は「自分からハブに接続」です。パッシブのペアリングは残っているので、ペアリングし直す必要はありません。"
+            "value" : "今は「コンピューターから接続」です。パッシブのペアリングは残っているので、ペアリングし直す必要はありません。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "现在是「我去连 hub」。被动模式的配对还在，不用重新配对。"
+            "value" : "现在是「这台电脑去连」。被动模式的配对还在，不用重新配对。"
           }
         }
       }
     },
-    "Now in “The hub connects to me”. The active pairing is still there; no need to pair again." : {
+    "Now in “Persona server connects”. The active pairing is still there; no need to pair again." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Now in “The hub connects to me”. The active pairing is still there; no need to pair again."
+            "value" : "Now in “Persona server connects”. The active pairing is still there; no need to pair again."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "今は「ハブから接続してもらう」です。アクティブのペアリングは残っているので、ペアリングし直す必要はありません。"
+            "value" : "今は「Persona サーバーから接続」です。アクティブのペアリングは残っているので、ペアリングし直す必要はありません。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "现在是「让 hub 来连」。主动模式的配对还在，不用重新配对。"
+            "value" : "现在是「Persona 服务器来连」。主动模式的配对还在，不用重新配对。"
           }
         }
       }
@@ -1956,25 +1956,25 @@
         }
       }
     },
-    "Paste this link into the hub admin page under “Computers › Add Computer › Hub connects”. It is good for 10 minutes and works once:" : {
+    "Paste this link into Server admin under “Computers › Add computer › Server connects”. It is good for 10 minutes and works once:" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Paste this link into the hub admin page under “Computers › Add Computer › Hub connects”. It is good for 10 minutes and works once:"
+            "value" : "Paste this link into Server admin under “Computers › Add computer › Server connects”. It is good for 10 minutes and works once:"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このリンクをハブの管理画面の「コンピュータ › コンピュータを追加 › ハブから接続」に貼り付けてください。10分間有効で、1回だけ使えます："
+            "value" : "このリンクを「サーバー管理」の「コンピューター › コンピューターを追加 › サーバーから接続」に貼り付けてください。10分間有効で、1回だけ使えます："
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "把这条链接粘贴到 hub 管理界面「电脑 › 添加电脑 › hub 来连」，10 分钟内有效，只能用一次："
+            "value" : "把这条链接粘贴到「服务器管理」的「电脑 › 添加电脑 › 服务器主动连接」，10 分钟内有效，只能用一次："
           }
         }
       }
@@ -2071,25 +2071,25 @@
         }
       }
     },
-    "Reach the hub through an SSH server using this Mac's ssh client, keys and ~/.ssh/config." : {
+    "Reach the Persona server through an SSH server using this Mac's ssh client, keys and ~/.ssh/config." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Reach the hub through an SSH server using this Mac's ssh client, keys and ~/.ssh/config."
+            "value" : "Reach the Persona server through an SSH server using this Mac's ssh client, keys and ~/.ssh/config."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この Mac の ssh クライアント・鍵・~/.ssh/config を使い、SSH サーバー経由でハブに接続します。"
+            "value" : "この Mac の ssh クライアント・鍵・~/.ssh/config を使い、SSH サーバー経由で Persona サーバーに接続します。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "经 SSH 服务器连接 hub，直接用这台 Mac 的 ssh 客户端、密钥和 ~/.ssh/config。"
+            "value" : "经 SSH 服务器连接 Persona 服务器，直接用这台 Mac 的 ssh 客户端、密钥和 ~/.ssh/config。"
           }
         }
       }
@@ -2370,25 +2370,25 @@
         }
       }
     },
-    "SSH tunnel reached the hub at %@." : {
+    "SSH tunnel reached the Persona server at %@." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "SSH tunnel reached the hub at %1$@."
+            "value" : "SSH tunnel reached the Persona server at %1$@."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "SSH 経由で %1$@ のハブに接続できました。"
+            "value" : "SSH 経由で %1$@ の Persona サーバーに接続できました。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "经 SSH 连上了 %1$@ 上的 hub。"
+            "value" : "经 SSH 连上了 %1$@ 上的 Persona 服务器。"
           }
         }
       }
@@ -2738,255 +2738,255 @@
         }
       }
     },
-    "The hub connected in · from %@" : {
+    "The Persona server connected in · from %@" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The hub connected in · from %1$@"
+            "value" : "The Persona server connected in · from %1$@"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ハブが接続してきました・接続元 %1$@"
+            "value" : "Persona サーバーが接続してきました・接続元 %1$@"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "hub 已连进来 · 来自 %1$@"
+            "value" : "Persona 服务器已连进来 · 来自 %1$@"
           }
         }
       }
     },
-    "The hub connected in, but the local node isn't running" : {
+    "The Persona server connected in, but Persona on this computer isn't running" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The hub connected in, but the local node isn't running"
+            "value" : "The Persona server connected in, but Persona on this computer isn't running"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ハブは接続してきましたが、このMacの node が動いていません"
+            "value" : "Persona サーバーは接続してきましたが、このコンピューターの Persona が動いていません"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "hub 连进来了，但本机的 node 没在运行"
+            "value" : "Persona 服务器连进来了，但这台电脑上的 Persona 没在运行"
           }
         }
       }
     },
-    "The hub connects to me (passive)" : {
+    "Persona server connects (passive)" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The hub connects to me (passive)"
+            "value" : "Persona server connects (passive)"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ハブから接続してもらう（パッシブ）"
+            "value" : "Persona サーバーから接続"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "让 hub 来连（被动）"
+            "value" : "Persona 服务器来连（被动）"
           }
         }
       }
     },
-    "The hub doesn't recognize this computer's credentials: pair again" : {
+    "The Persona server doesn't recognize this computer's credentials: pair again" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The hub doesn't recognize this computer's credentials: pair again"
+            "value" : "The Persona server doesn't recognize this computer's credentials: pair again"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ハブがこのコンピューターの認証情報を認識しません。ペアリングし直してください"
+            "value" : "Persona サーバーがこのコンピューターの認証情報を認識しません。ペアリングし直してください"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "hub 不认这台的凭据：重新配对"
+            "value" : "Persona 服务器不认这台的凭据：重新配对"
           }
         }
       }
     },
-    "The hub is connecting to the local node…" : {
+    "The Persona server is connecting to Persona on this computer…" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The hub is connecting to the local node…"
+            "value" : "The Persona server is connecting to Persona on this computer…"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ハブがこのMacの node に接続しています…"
+            "value" : "Persona サーバーがこのコンピューターの Persona に接続しています…"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "hub 正在连本机的 node…"
+            "value" : "Persona 服务器正在连这台电脑上的 Persona…"
           }
         }
       }
     },
-    "The hub isn't answering at %@ through the SSH server; check that the hub is running and the target port is right." : {
+    "The Persona server isn't answering at %@ through the SSH server; check that the Persona server is running and the target port is right." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The hub isn't answering at %1$@ through the SSH server; check that the hub is running and the target port is right."
+            "value" : "The Persona server isn't answering at %1$@ through the SSH server; check that the Persona server is running and the target port is right."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "SSH 経由で %1$@ のハブから応答がないため、ハブが動いているかと宛先ポートが正しいかを確認してください。"
+            "value" : "SSH 経由で %1$@ の Persona サーバーから応答がないため、Persona サーバーが動いているかと宛先ポートが正しいかを確認してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "经 SSH 连不上 %1$@ 上的 hub，请检查 hub 在不在运行、目标端口对不对。"
+            "value" : "经 SSH 连不上 %1$@ 上的 Persona 服务器，请检查 Persona 服务器在不在运行、目标端口对不对。"
           }
         }
       }
     },
-    "The hub last connected in: %@" : {
+    "The Persona server last connected in: %@" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The hub last connected in: %1$@"
+            "value" : "The Persona server last connected in: %1$@"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ハブが最後に接続してきたのは %1$@"
+            "value" : "Persona サーバーが最後に接続してきたのは %1$@"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "上一次 hub 连进来：%1$@"
+            "value" : "上一次 Persona 服务器连进来：%1$@"
           }
         }
       }
     },
-    "The hub tries these addresses in order: %@. If none works, change the addresses in the hub admin page." : {
+    "The Persona server tries these addresses in order: %@. If none works, change the addresses in Server admin." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The hub tries these addresses in order: %1$@. If none works, change the addresses in the hub admin page."
+            "value" : "The Persona server tries these addresses in order: %1$@. If none works, change the addresses in Server admin."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ハブは次のアドレスを順に試します：%1$@。どれにも接続できない場合は、ハブの管理画面でアドレスを変更してください。"
+            "value" : "Persona サーバーは次のアドレスを順に試します：%1$@。どれにも接続できない場合は、「サーバー管理」でアドレスを変更してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "hub 按顺序试这些地址：%1$@；都连不到时在 hub 管理界面里改地址。"
+            "value" : "Persona 服务器按顺序试这些地址：%1$@；都连不到时在「服务器管理」里改地址。"
           }
         }
       }
     },
-    "The link doesn't say the hub's address" : {
+    "The link doesn't say the Persona server's address" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The link doesn't say the hub's address"
+            "value" : "The link doesn't say the Persona server's address"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "リンクにハブのアドレスが含まれていません"
+            "value" : "リンクに Persona サーバーのアドレスが含まれていません"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "链接里没写 hub 的地址"
+            "value" : "链接里没写 Persona 服务器的地址"
           }
         }
       }
     },
-    "The local node is online" : {
+    "Persona on this computer is online" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The local node is online"
+            "value" : "Persona on this computer is online"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このMacのnodeはオンラインです"
+            "value" : "このコンピューターの Persona はオンラインです"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "本机 node 在线"
+            "value" : "这台电脑上的 Persona 在线"
           }
         }
       }
     },
-    "The pairing link is good for %@ more: paste it into the hub admin page under “Computers › Add Computer › Hub connects”" : {
+    "The pairing link is good for %@ more: paste it into Server admin under “Computers › Add computer › Server connects”" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The pairing link is good for %1$@ more: paste it into the hub admin page under “Computers › Add Computer › Hub connects”"
+            "value" : "The pairing link is good for %1$@ more: paste it into Server admin under “Computers › Add computer › Server connects”"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ペアリングリンクの有効期間はあと %1$@ です。ハブの管理画面の「コンピュータ › コンピュータを追加 › ハブから接続」に貼り付けてください"
+            "value" : "ペアリングリンクの有効期間はあと %1$@ です。「サーバー管理」の「コンピューター › コンピューターを追加 › サーバーから接続」に貼り付けてください"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "配对链接还剩 %1$@：粘贴到 hub 管理界面「电脑 › 添加电脑 › hub 来连」"
+            "value" : "配对链接还剩 %1$@：粘贴到「服务器管理」的「电脑 › 添加电脑 › 服务器主动连接」"
           }
         }
       }
@@ -3060,94 +3060,94 @@
         }
       }
     },
-    "This computer also hosts a Persona hub or manager, so its existing service was kept as is." : {
+    "This computer also runs the Persona server or an assistant, so its existing service was kept as is." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This computer also hosts a Persona hub or manager, so its existing service was kept as is."
+            "value" : "This computer also runs the Persona server or an assistant, so its existing service was kept as is."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このコンピューターでは Persona ハブまたはマネージャーも稼働しているため、既存のサービス設定をそのまま維持しました。"
+            "value" : "このコンピューターでは Persona サーバーまたはアシスタントも稼働しているため、既存のサービス設定をそのまま維持しました。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台电脑同时运行着 Persona hub 或 manager，因此保留了现有服务未做替换。"
+            "value" : "这台电脑同时运行着 Persona 服务器或助手，因此保留了现有服务未做替换。"
           }
         }
       }
     },
-    "This computer is named “%@” on the hub" : {
+    "This computer is named “%@” on the Persona server" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This computer is named “%1$@” on the hub"
+            "value" : "This computer is named “%1$@” on the Persona server"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このコンピューターはハブ上で「%1$@」という名前です"
+            "value" : "このコンピューターは Persona サーバー上で「%1$@」という名前です"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台电脑在 hub 上叫「%1$@」"
+            "value" : "这台电脑在 Persona 服务器上叫「%1$@」"
           }
         }
       }
     },
-    "This computer is “%@” on the hub" : {
+    "This computer is “%@” on the Persona server" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This computer is “%1$@” on the hub"
+            "value" : "This computer is “%1$@” on the Persona server"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このコンピューターはハブ上で「%1$@」です"
+            "value" : "このコンピューターは Persona サーバー上で「%1$@」です"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台是 hub 上的「%1$@」"
+            "value" : "这台是 Persona 服务器上的「%1$@」"
           }
         }
       }
     },
-    "This computer listens on a local port, and the hub connects in using the fingerprint it got when pairing. It suits computers the hub can reach directly: a desktop or server with a fixed address. A laptop that changes networks can't be reached; choose “I connect to the hub”." : {
+    "This computer listens on a local port, and the Persona server connects in using the fingerprint it got when pairing. It suits computers the Persona server can reach directly: a desktop or server with a fixed address. A laptop that changes networks can't be reached; choose “This computer connects”." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This computer listens on a local port, and the hub connects in using the fingerprint it got when pairing. It suits computers the hub can reach directly: a desktop or server with a fixed address. A laptop that changes networks can't be reached; choose “I connect to the hub”."
+            "value" : "This computer listens on a local port, and the Persona server connects in using the fingerprint it got when pairing. It suits computers the Persona server can reach directly: a desktop or server with a fixed address. A laptop that changes networks can't be reached; choose “This computer connects”."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このコンピューターがローカルのポートで待ち受け、ハブはペアリング時に受け取ったフィンガープリントを使って接続してきます。固定アドレスのデスクトップやサーバーなど、ハブから直接届くコンピューター向けです。ネットワークが変わるノートパソコンにはハブから届かないため、「自分からハブに接続」を選んでください。"
+            "value" : "このコンピューターがローカルのポートで待ち受け、Persona サーバーはペアリング時に受け取ったフィンガープリントを使って接続してきます。固定アドレスのデスクトップやサーバーなど、Persona サーバーから直接届くコンピューター向けです。ネットワークが変わるノートパソコンには Persona サーバーから届かないため、「コンピューターから接続」を選んでください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台电脑在本机监听一个端口，hub 按配对时拿到的指纹连进来。适合 hub 能直接连到的电脑：固定地址的台式机、服务器。笔记本换网络后 hub 连不到，选「我去连 hub」。"
+            "value" : "这台电脑在本机监听一个端口，Persona 服务器按配对时拿到的指纹连进来。适合 Persona 服务器能直接连到的电脑：固定地址的台式机、服务器。笔记本换网络后 Persona 服务器连不到，选「这台电脑去连」。"
           }
         }
       }
@@ -3198,25 +3198,25 @@
         }
       }
     },
-    "Tried in this order; the hub updates this list once connected" : {
+    "Tried in this order; the Persona server updates this list once connected" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tried in this order; the hub updates this list once connected"
+            "value" : "Tried in this order; the Persona server updates this list once connected"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この順に試します。接続後はハブがこのリストを更新します"
+            "value" : "この順に試します。接続後は Persona サーバーがこのリストを更新します"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "按这个顺序尝试；连上以后 hub 会更新这份列表"
+            "value" : "按这个顺序尝试；连上以后 Persona 服务器会更新这份列表"
           }
         }
       }
@@ -3290,36 +3290,36 @@
         }
       }
     },
-    "Waiting for Hub" : {
+    "Waiting for Server" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Waiting for Hub"
+            "value" : "Waiting for Server"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ハブの接続待ち"
+            "value" : "サーバーの接続待ち"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "等 hub 来连"
+            "value" : "等待服务器连接"
           }
         }
       }
     },
-    "When off, direct hub addresses are tried first and SSH is used only if they fail." : {
+    "When off, the Persona server's direct addresses are tried first and SSH is used only if they fail." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "When off, direct hub addresses are tried first and SSH is used only if they fail."
+            "value" : "When off, the Persona server's direct addresses are tried first and SSH is used only if they fail."
           }
         },
         "ja" : {
@@ -3451,48 +3451,48 @@
         }
       }
     },
-    "The background node did not finish restarting after update; check logs if offline." : {
+    "Persona's background service did not finish restarting after update; check logs if offline." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The background node did not finish restarting after update; check logs if offline."
+            "value" : "Persona's background service did not finish restarting after update; check logs if offline."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "アップデート後のバックグラウンドノードの再起動が完了しませんでした。オフラインの場合はログを確認してください。"
+            "value" : "アップデート後、Persona のバックグラウンドサービスの再起動が完了しませんでした。オフラインの場合はログを確認してください。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "更新后后台节点未完成重启；如处于离线状态，请检查日志。"
+            "value" : "更新后 Persona 后台服务未完成重启；如处于离线状态，请检查日志。"
           }
         }
       }
     },
-    "The local node could not prepare for update." : {
+    "Persona on this computer could not prepare for the update." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The local node could not prepare for update."
+            "value" : "Persona on this computer could not prepare for the update."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ローカルノードでアップデートの準備ができませんでした。"
+            "value" : "このコンピューターの Persona でアップデートの準備ができませんでした。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "本地节点无法准备更新。"
+            "value" : "这台电脑上的 Persona 无法准备更新。"
           }
         }
       }

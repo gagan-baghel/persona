@@ -110,4 +110,33 @@ struct TodoFilingTests {
         let order = TodoFiling.ordered(filed).map { $0.id }
         #expect(order == ["n", "x", "y", "z", "new", "old"])
     }
+
+    @Test func legacyFilingUsesActiveReplacementAndPreservesPlanSiblingIsolation() {
+        let superseded = TodoItem(id: "f-same", title: "Deploy billing service", createdAt: ago(2), updatedAt: ago(1),
+                                  planID: "plan-1", startError: "computer offline")
+        let replacement = TodoItem(id: "active-same", title: "Deploy billing service", createdAt: ago(1), updatedAt: ago(0.5))
+        let unrelatedSibling = TodoItem(id: "f-sibling", title: "Audit IAM roles", createdAt: ago(2), updatedAt: ago(1),
+                                        planID: "plan-1", startError: "computer offline")
+        let activeSibling = TodoItem(id: "active-sibling", title: "Prepare release notes", createdAt: ago(1), updatedAt: ago(0.5),
+                                     planID: "plan-1")
+        let serverSuperseded = TodoItem(id: "server-sup", title: "Warm cache", createdAt: ago(2), updatedAt: ago(1),
+                                        startError: "computer offline")
+
+        let views: [String: TodoSummary] = [
+            "server-sup": TodoSummary(
+                phase: .done,
+                section: .done,
+                reason: .superseded,
+                line: TodoLine(key: "superseded", args: ["todo_id": "outside_1", "todo_title": "Warm cache v2"]),
+                rank: 0
+            ),
+        ]
+
+        let filed = TodoFiling.file([superseded, replacement, unrelatedSibling, activeSibling, serverSuperseded],
+                                    views: views, now: now)
+        let by = Dictionary(uniqueKeysWithValues: filed.map { ($0.id, $0) })
+        #expect(by["f-same"]?.section == .done && by["f-same"]?.closed == true)
+        #expect(by["f-sibling"]?.section == .needsYou && by["f-sibling"]?.closed == false)
+        #expect(by["server-sup"]?.section == .done && by["server-sup"]?.closed == true)
+    }
 }

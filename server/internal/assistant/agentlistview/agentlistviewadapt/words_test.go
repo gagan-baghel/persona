@@ -35,7 +35,8 @@ func TestTheActivitySwitchStandsForASort(t *testing.T) {
 	if got := agentlistviewadapt.OrderOfActivity(true); got != (assistantwire.AgentsOrder{Sort: "updated", SortByActivity: true}) {
 		t.Errorf("on = %+v", got)
 	}
-	if got := agentlistviewadapt.OrderOfActivity(false); got != (assistantwire.AgentsOrder{Sort: "structural"}) {
+	// off is the default order, not structural (#21940)
+	if got := agentlistviewadapt.OrderOfActivity(false); got != (assistantwire.AgentsOrder{Sort: "priority"}) {
 		t.Errorf("off = %+v", got)
 	}
 }

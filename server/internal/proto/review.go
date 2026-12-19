@@ -11,6 +11,8 @@ const (
 	// ReviewTurn compares two working-tree checkpoints for a session, or its latest checkpoint with the working tree.
 	// It is written by the node at the end of a turn, under refs/persona/checkpoints/<session>/<turn>.
 	ReviewTurn = "turn"
+	// ReviewSession compares the parent of a session's first checkpoint with its latest checkpoint (or working tree when Live).
+	ReviewSession = "session"
 )
 
 // The kinds of failure git.review answers with as rpc.Error codes (the hub passes them on with 400 / 404 / 409).
@@ -74,6 +76,8 @@ type GitReviewTarget struct {
 	Hash    string `json:"hash,omitempty"`
 	Short   string `json:"short,omitempty"`
 	Subject string `json:"subject,omitempty"`
+	// Ref: the target branch when branch scope compares two branches; empty otherwise.
+	Ref string `json:"ref,omitempty"`
 	// Working: the target is the files on disk, not a checkpoint commit.
 	Working bool `json:"working,omitempty"`
 }

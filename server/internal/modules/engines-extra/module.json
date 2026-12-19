@@ -4,5 +4,8 @@
   "api": 1,
   "origin": "builtin",
   "title": "Extra terminal engines",
+  "categories": ["models_engines"],
+  "tier": "advanced",
+  "hot_reload": true,
   "feature": "module.engines-extra"
 }

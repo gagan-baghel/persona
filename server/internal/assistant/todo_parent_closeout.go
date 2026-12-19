@@ -10,17 +10,14 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
-// Deterministic parent to-do completion wake (#13100).
-//
-// When a part_of child to-do completes (todo_complete / task_review accepted / autoDoneTodo), the hub checks its open
-// parent to-do. When the parent is still open, has no active Agent, and every real part_of child (at least one) is done,
-// the hub emits one durable, idempotent parent_closeout wake to the parent's owning conversation (Main chat or Leader,
-// never the background supervisor), listing the completed children and their delivery/merged PRs. Plain personal to-dos
+// Deterministic parent to-do closeout wake (#13100).
+// When every real part_of child of an open parent to-do (with no active Agent) reaches a terminal state (done,
+// cancelled, or start_failed), emit one durable, idempotent parent_closeout wake to the parent's owning conversation
+// (Main chat or Leader, never the background supervisor), reporting each child's actual outcome. Plain personal to-dos
 // are never silently auto-completed.
 
 const parentCloseoutWakesKey = "assistant.parent_closeout_wakes"
 
-// parentCloseoutWakeMarker records that open parent to-do TodoID was already woken for canonical children set Key.
 type parentCloseoutWakeMarker struct {
 	Key    string    `json:"key"`
 	Target string    `json:"target,omitempty"`
@@ -32,20 +29,28 @@ type concernClosedChildren struct {
 	Children []prompts.ParentCloseoutChild `json:"children"`
 }
 
-func isOutsideDecisionTodo(id string) bool {
-	return strings.HasPrefix(id, "todo_od_")
-}
+func isOutsideDecisionTodo(id string) bool { return strings.HasPrefix(id, "todo_od_") }
 
 // isPlainPersonalTodo reports whether t has no owning conversation, plan, or supervision ledger (made by hand).
 func isPlainPersonalTodo(t Todo) bool {
 	return strings.TrimSpace(t.Origin) == "" && strings.TrimSpace(t.PlanID) == "" && t.Supervision == nil
 }
 
-// parentCloseoutKey is the canonical idempotency key for parent's completed child set and reopen generation.
+// parentCloseoutKey is the canonical idempotency key for parent's terminal child set, outcomes, and reopen generations.
 func parentCloseoutKey(parent Todo, children []Todo) string {
 	ids := make([]string, 0, len(children))
 	for _, c := range children {
-		ids = append(ids, c.ID)
+		entry := c.ID
+		switch {
+		case c.Cancelled():
+			entry += ":cancelled"
+		case c.StartError != "":
+			entry += ":start_failed"
+		}
+		if c.ReopenedAt != nil && !c.ReopenedAt.IsZero() {
+			entry += "@reopen:" + c.ReopenedAt.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
+		}
+		ids = append(ids, entry)
 	}
 	sort.Strings(ids)
 	key := "children:" + strings.Join(ids, ",")
@@ -55,7 +60,7 @@ func parentCloseoutKey(parent Todo, children []Todo) string {
 	return key
 }
 
-// childDeliveryPRs returns the deduplicated merged/delivery PR URLs for a completed child to-do.
+// childDeliveryPRs returns the deduplicated merged/delivery PR URLs for a child to-do.
 func (s *Service) childDeliveryPRs(ctx context.Context, child Todo) ([]string, error) {
 	delivery, err := s.todoDeliveryPRs(ctx, child)
 	if err != nil {
@@ -63,56 +68,64 @@ func (s *Service) childDeliveryPRs(ctx context.Context, child Todo) ([]string, e
 	}
 	seen := map[string]bool{}
 	var out []string
-	add := func(u string) {
+	for _, u := range append(s.observedMergedPRs(ctx, child, delivery), delivery...) {
 		u = strings.TrimSpace(u)
-		k := normalizePRKey(u)
-		if k == "" || seen[k] {
-			return
+		if k := normalizePRKey(u); k != "" && !seen[k] {
+			seen[k] = true
+			out = append(out, u)
 		}
-		seen[k] = true
-		out = append(out, u)
-	}
-	for _, u := range s.observedMergedPRs(ctx, child, delivery) {
-		add(u)
-	}
-	for _, u := range delivery {
-		add(u)
 	}
 	return out, nil
 }
 
+func parentCloseoutChildOutcome(c Todo) (string, string) {
+	if c.Cancelled() {
+		reason := strings.TrimSpace(c.CancelledReason)
+		if reason == "" {
+			reason = strings.TrimSpace(c.DoneReason)
+		}
+		if reason == "" && c.Supervision != nil {
+			for i := len(c.Supervision.Reviews) - 1; i >= 0; i-- {
+				if r := c.Supervision.Reviews[i]; r.Verdict == reviewCancelled && strings.TrimSpace(r.Note) != "" {
+					reason = strings.TrimSpace(r.Note)
+					break
+				}
+			}
+		}
+		return prompts.ParentCloseoutOutcomeCancelled, clip(reason, 300)
+	}
+	if c.StartError != "" {
+		return prompts.ParentCloseoutOutcomeStartFailed, clip(strings.TrimSpace(c.StartError), 300)
+	}
+	return prompts.ParentCloseoutOutcomeDone, clip(strings.TrimSpace(c.DoneReason), 300)
+}
+
 // checkParentCloseoutReady reports whether parent is an open to-do with no active Agent whose real part_of children
-// (at least one) are all done without cancellation or start failure.
+// (at least one) have all reached a terminal state (done, cancelled, or start_failed).
 // A non-nil error indicates a transient repository-store read failure while collecting child delivery PRs.
 func (s *Service) checkParentCloseoutReady(ctx context.Context, parent Todo) ([]Todo, []prompts.ParentCloseoutChild, bool, error) {
 	if parent.DoneAt != nil || parent.Cancelled() || parent.StartError != "" ||
-		isAskTodo(parent.ID) || isOutsideDecisionTodo(parent.ID) {
+		isAskTodo(parent.ID) || isOutsideDecisionTodo(parent.ID) || todoHasActiveAgent(parent) {
 		return nil, nil, false, nil
 	}
-	if todoHasActiveAgent(parent) {
-		return nil, nil, false, nil
-	}
-
 	children := s.realPartOfChildren(parent)
 	if len(children) == 0 {
 		return nil, nil, false, nil
 	}
 	for _, c := range children {
-		if c.DoneAt == nil || c.Cancelled() || c.StartError != "" {
+		if c.DoneAt == nil && !c.Cancelled() && c.StartError == "" {
 			return nil, nil, false, nil
 		}
 	}
-
 	out := make([]prompts.ParentCloseoutChild, 0, len(children))
 	for _, c := range children {
 		prs, err := s.childDeliveryPRs(ctx, c)
 		if err != nil {
 			return nil, nil, false, err
 		}
+		outcome, summary := parentCloseoutChildOutcome(c)
 		out = append(out, prompts.ParentCloseoutChild{
-			ID:    c.ID,
-			Title: c.Title,
-			PRs:   prs,
+			ID: c.ID, Title: c.Title, PRs: prs, Outcome: outcome, Summary: summary,
 		})
 	}
 	return children, out, true, nil
@@ -148,43 +161,34 @@ func (s *Service) parentCloseoutSupervisor(ctx context.Context, cfg Settings, pa
 		if id == "" || id == cfg.Main || id == cfg.BackgroundSupervisor || s.isLeaderRef(id) {
 			return false
 		}
-		if s.isLeader(ctx, id) {
+		if s.supervisionRoleOf(ctx, id).IsLeader() {
 			return true
 		}
-		if cfg.MachineID != "" {
-			if c, ok := s.session(ctx, cfg.MachineID, id); ok && c.Assistant {
+		if m := s.directionMachine(ctx, cfg, id); m != "" {
+			if c, ok := s.session(ctx, m, id); ok && c.Assistant {
 				return true
 			}
 		}
 		return false
 	}
-
 	if sup := supervisorOf(parent); sup != "" {
 		if s.isLeaderRef(sup) {
 			return ""
 		}
-		if isLiveConversation(sup) {
+		if isLiveConversation(sup) || sup == cfg.Main {
 			return sup
 		}
-		if sup == cfg.Main {
-			return cfg.Main
-		}
 	}
-	if orig := parent.Origin; orig != "" {
-		if isLiveConversation(orig) {
-			return orig
-		}
-		if orig == cfg.Main {
-			return cfg.Main
-		}
+	if orig := parent.Origin; orig != "" && (isLiveConversation(orig) || orig == cfg.Main) {
+		return orig
 	}
 	var sharedLeader string
 	ambiguous := false
 	for _, c := range children {
 		lead := ""
-		if sup := supervisorOf(c); s.isLeader(ctx, sup) {
+		if sup := supervisorOf(c); s.supervisionRoleOf(ctx, sup).IsLeader() {
 			lead = sup
-		} else if s.isLeader(ctx, c.Origin) {
+		} else if s.supervisionRoleOf(ctx, c.Origin).IsLeader() {
 			lead = c.Origin
 		}
 		if lead == "" {
@@ -220,22 +224,19 @@ func (s *Service) pendingConcernCloseout(todoID string, covers func(superviseSig
 // s.todos.parentCloseoutMu must be held.
 func (s *Service) loadParentCloseoutWakesLocked(ctx context.Context) error {
 	b := &s.todos
-	if b.parentCloseoutWakesLoaded {
-		if b.parentCloseoutWakes == nil {
-			b.parentCloseoutWakes = map[string]parentCloseoutWakeMarker{}
+	if !b.parentCloseoutWakesLoaded {
+		if st := s.store(); st != nil {
+			loaded := map[string]parentCloseoutWakeMarker{}
+			if _, err := st.Setting(ctx, parentCloseoutWakesKey, &loaded); err != nil {
+				return err
+			}
+			b.parentCloseoutWakes = loaded
 		}
-		return nil
+		b.parentCloseoutWakesLoaded = true
 	}
-	if st := s.store(); st != nil {
-		loaded := map[string]parentCloseoutWakeMarker{}
-		if _, err := st.Setting(ctx, parentCloseoutWakesKey, &loaded); err != nil {
-			return err
-		}
-		b.parentCloseoutWakes = loaded
-	} else if b.parentCloseoutWakes == nil {
+	if b.parentCloseoutWakes == nil {
 		b.parentCloseoutWakes = map[string]parentCloseoutWakeMarker{}
 	}
-	b.parentCloseoutWakesLoaded = true
 	return nil
 }
 
@@ -263,18 +264,11 @@ func (s *Service) recordParentCloseoutWakes(ctx context.Context, wakes []supervi
 		s.logf("parent_closeout: load wake markers: %v", err)
 		return
 	}
-	next := maps.Clone(b.parentCloseoutWakes)
-	if next == nil {
-		next = map[string]parentCloseoutWakeMarker{}
-	}
-	now := time.Now().UTC()
-	changed := false
+	next, now, changed := maps.Clone(b.parentCloseoutWakes), time.Now().UTC(), false
 	for _, g := range wakes {
-		if cur, ok := next[g.Todo]; ok && cur.Key == g.Key {
-			continue
+		if cur, ok := next[g.Todo]; !ok || cur.Key != g.Key {
+			next[g.Todo], changed = parentCloseoutWakeMarker{Key: g.Key, Target: g.To, At: now}, true
 		}
-		next[g.Todo] = parentCloseoutWakeMarker{Key: g.Key, Target: g.To, At: now}
-		changed = true
 	}
 	if !changed {
 		return
@@ -290,9 +284,8 @@ func (s *Service) recordParentCloseoutWakes(ctx context.Context, wakes []supervi
 
 // parentCloseoutTold persists idempotent wake markers for delivered or durably queued sigParentCloseout signals.
 func (s *Service) parentCloseoutTold(ctx context.Context, list []superviseSignal) {
-	list = legacyTodoSignals(list)
 	var wakes []superviseSignal
-	for _, g := range list {
+	for _, g := range legacyTodoSignals(list) {
 		if g.Kind == sigParentCloseout && g.Todo != "" && g.Key != "" {
 			wakes = append(wakes, g)
 		}
@@ -305,11 +298,10 @@ func (s *Service) pruneParentCloseoutWakes(ctx context.Context) {
 	b := &s.todos
 	b.parentCloseoutMu.Lock()
 	defer b.parentCloseoutMu.Unlock()
-	if err := s.loadParentCloseoutWakesLocked(ctx); err != nil {
-		s.logf("parent_closeout: load wake markers for prune: %v", err)
-		return
-	}
-	if len(b.parentCloseoutWakes) == 0 {
+	if err := s.loadParentCloseoutWakesLocked(ctx); err != nil || len(b.parentCloseoutWakes) == 0 {
+		if err != nil {
+			s.logf("parent_closeout: load wake markers for prune: %v", err)
+		}
 		return
 	}
 	var remove []string
@@ -350,69 +342,74 @@ func (s *Service) clearSentParentCloseout(list []superviseSignal) {
 	}
 }
 
-// resetParentCloseoutWake clears pending/sent in-memory parent_closeout signals, the durable marker, and the
-// task-bound supervision dedup fingerprint when parent todoID is reopened.
+// resetParentCloseoutWake clears pending/sent in-memory parent_closeout signals, durable markers, and
+// task-bound supervision dedup fingerprints when todoID (or a part_of child of a parent) is reopened.
 func (s *Service) resetParentCloseoutWake(ctx context.Context, todoID string) {
 	todoID = strings.TrimSpace(todoID)
 	if todoID == "" {
 		return
 	}
-	sigID := superviseSignal{Todo: todoID, Kind: sigParentCloseout}.id()
+	ids := []string{todoID}
+	if t, ok := s.todoNow(todoID); ok && strings.TrimSpace(t.PartOf) != "" && t.PartOf != todoID {
+		ids = append(ids, strings.TrimSpace(t.PartOf))
+	}
 	b := &s.supervise
 	b.mu.Lock()
-	delete(b.pending, sigID)
-	delete(b.sent, sigID)
+	for _, id := range ids {
+		sigID := superviseSignal{Todo: id, Kind: sigParentCloseout}.id()
+		delete(b.pending, sigID)
+		delete(b.sent, sigID)
+	}
 	b.mu.Unlock()
 
 	tb := &s.todos
 	tb.parentCloseoutMu.Lock()
 	if err := s.loadParentCloseoutWakesLocked(ctx); err != nil {
 		s.logf("parent_closeout: load wake markers for reset (%s): %v", todoID, err)
-	} else if _, ok := tb.parentCloseoutWakes[todoID]; ok {
-		next := maps.Clone(tb.parentCloseoutWakes)
-		delete(next, todoID)
-		if st := s.store(); st != nil {
-			if err := st.PutSetting(ctx, parentCloseoutWakesKey, next); err != nil {
+	} else {
+		next, changed := maps.Clone(tb.parentCloseoutWakes), false
+		for _, id := range ids {
+			if _, ok := next[id]; ok {
+				delete(next, id)
+				changed = true
+			}
+		}
+		if changed {
+			if st := s.store(); st == nil {
+				tb.parentCloseoutWakes = next
+			} else if err := st.PutSetting(ctx, parentCloseoutWakesKey, next); err != nil {
 				s.logf("parent_closeout: clear wake marker for %s: %v", todoID, err)
 			} else {
 				tb.parentCloseoutWakes = next
 			}
-		} else {
-			tb.parentCloseoutWakes = next
 		}
 	}
 	tb.parentCloseoutMu.Unlock()
 
-	s.clearParentCloseoutDedup(ctx, todoID)
+	for _, id := range ids {
+		s.clearParentCloseoutDedup(ctx, id)
+	}
 }
 
-// maybeEmitParentCloseout evaluates parent and, if all part_of children are complete and not already woken for this
-// child set, queues one sigParentCloseout supervision signal for its owning conversation.
+// maybeEmitParentCloseout evaluates parent and, if all part_of children are terminal and not already woken for this
+// child-outcome set, queues one sigParentCloseout supervision signal for its owning conversation.
 func (s *Service) maybeEmitParentCloseout(ctx context.Context, parent Todo) {
 	children, _, ready, err := s.checkParentCloseoutReady(ctx, parent)
 	if err != nil || !ready {
 		return
 	}
 	key := parentCloseoutKey(parent, children)
-	recorded, err := s.parentCloseoutWakeRecorded(ctx, parent.ID, key)
-	if err != nil {
-		s.logf("parent_closeout: check wake marker for %s: %v", parent.ID, err)
-		return
-	}
-	if recorded {
+	if recorded, err := s.parentCloseoutWakeRecorded(ctx, parent.ID, key); err != nil || recorded {
+		if err != nil {
+			s.logf("parent_closeout: check wake marker for %s: %v", parent.ID, err)
+		}
 		return
 	}
 	cfg := s.settings(ctx)
-	g := superviseSignal{
-		Todo: parent.ID,
-		Kind: sigParentCloseout,
-		Key:  key,
-		To:   s.parentCloseoutSupervisor(ctx, cfg, parent, children),
-	}
+	g := superviseSignal{Todo: parent.ID, Kind: sigParentCloseout, Key: key, To: s.parentCloseoutSupervisor(ctx, cfg, parent, children)}
 	if parent.isConcern() {
 		g.GenerationKey = concernGeneration(parent)
-		delivery, err := s.todoDeliveryPRs(ctx, parent)
-		if err == nil {
+		if delivery, err := s.todoDeliveryPRs(ctx, parent); err == nil {
 			for _, u := range delivery {
 				if facts, ok := todoObservedPRState(parent, u); ok && strings.EqualFold(facts.State, "merged") {
 					g.MergedPRs = append(g.MergedPRs, u)
@@ -425,21 +422,21 @@ func (s *Service) maybeEmitParentCloseout(ctx context.Context, parent Todo) {
 	}
 }
 
-// evaluateParentCloseoutForChild checks the part_of parent of completed childID.
+// evaluateParentCloseoutForChild checks the part_of parent of terminal childID.
 func (s *Service) evaluateParentCloseoutForChild(ctx context.Context, childID string) {
 	childID = strings.TrimSpace(childID)
 	if childID == "" || isAskTodo(childID) || isOutsideDecisionTodo(childID) {
 		return
 	}
+	// The same terminal transition may be the covering task of a covered-by relation (#31238): emit its look-back.
+	s.evaluateCoveredByForTarget(ctx, childID)
 	child, ok := s.todoNow(childID)
 	if !ok || strings.TrimSpace(child.PartOf) == "" || child.PartOf == child.ID {
 		return
 	}
-	parent, ok := s.todoNow(child.PartOf)
-	if !ok {
-		return
+	if parent, ok := s.todoNow(child.PartOf); ok {
+		s.maybeEmitParentCloseout(ctx, parent)
 	}
-	s.maybeEmitParentCloseout(ctx, parent)
 }
 
 // sweepParentCloseout reconciles open parent to-dos on startup / supervision sweeps so wakes lost before delivery
@@ -463,9 +460,6 @@ func (s *Service) sweepParentCloseout(ctx context.Context) {
 		}
 	}
 	s.todos.mu.RUnlock()
-	if len(parents) == 0 {
-		return
-	}
 	sort.Slice(parents, func(i, j int) bool { return parents[i].ID < parents[j].ID })
 	for _, p := range parents {
 		s.maybeEmitParentCloseout(ctx, p)
@@ -493,23 +487,14 @@ func (s *Service) parentCloseoutDigestEntry(ctx context.Context, g superviseSign
 	if g.To == "" && t.Supervision != nil && s.isLeaderRef(t.Supervision.Supervisor) {
 		lang = "English"
 	}
-	wakeText := prompts.RenderParentCloseoutWake(prompts.ParentCloseoutWake{
-		Language:  lang,
-		Personal:  isPlainPersonalTodo(t),
-		Concern:   t.isConcern(),
-		Children:  promptChildren,
-		MergedPRs: g.MergedPRs,
-		Notes:     clip(strings.TrimSpace(t.Notes), 1000),
-	})
 	e := prompts.SuperviseEntry{
-		ID:             t.ID,
-		Title:          t.Title,
-		Kind:           sigParentCloseout,
-		DoneWhen:       doneWhen,
-		Link:           todoLink(web, t.ID),
-		Quiet:          t.Quiet,
-		ParentCloseout: wakeText,
+		ID: t.ID, Title: t.Title, Kind: sigParentCloseout, DoneWhen: doneWhen,
+		Link: todoLink(web, t.ID), Quiet: t.Quiet,
+		ParentCloseout: prompts.RenderParentCloseoutWake(prompts.ParentCloseoutWake{
+			Language: lang, Personal: isPlainPersonalTodo(t), Concern: t.isConcern(),
+			Children: promptChildren, MergedPRs: g.MergedPRs, Notes: clip(strings.TrimSpace(t.Notes), 1000),
+		}),
 	}
-	s.setEntryOrigin(ctx, t, web, &e)
+	s.setEntryTaskContext(ctx, t, web, &e)
 	return e, true, false
 }

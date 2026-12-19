@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,12 +11,22 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
+	"github.com/nwverse/persona/server/internal/assistant/outboundcomposeadapt"
+	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
+	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
+	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/outboundcompose"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // ---- the suggestion tool (inbox_suggest; inbox_draft is its older name for a reply) ----
@@ -28,23 +39,29 @@ type suggestReported struct {
 }
 
 type suggestIn struct {
-	Kind     string           `json:"kind"`
-	Text     string           `json:"text"`
-	Note     string           `json:"note"`
-	Handback bool             `json:"handback"`
-	Outcome  string           `json:"outcome"`
-	Recap    string           `json:"recap"`
-	Title    string           `json:"title"`
-	Summary  string           `json:"summary"`
-	Machine  string           `json:"machine"`
-	Session  string           `json:"session"`
-	Cwd      string           `json:"cwd"`
-	Due      string           `json:"due"`
-	Related  []string         `json:"related"`
-	Mentions []InboxMention   `json:"mentions"`
-	Changes  []DocChange      `json:"changes"`
-	Follow   *suggestFollow   `json:"follow"`
-	Reported *suggestReported `json:"reported"`
+	Kind      string                           `json:"kind"`
+	Text      string                           `json:"text"`
+	Note      string                           `json:"note"`
+	Handback  bool                             `json:"handback"`
+	Outcome   string                           `json:"outcome"`
+	Recap     string                           `json:"recap"`
+	Title     string                           `json:"title"`
+	Summary   string                           `json:"summary"`
+	Machine   string                           `json:"machine"`
+	Session   string                           `json:"session"`
+	Cwd       string                           `json:"cwd"`
+	Tier      string                           `json:"tier"`
+	Model     string                           `json:"model"`
+	Readonly  bool                             `json:"readonly"`
+	Due       string                           `json:"due"`
+	Related   []string                         `json:"related"`
+	Links     []InboxSuggestionLink            `json:"links,omitempty"`
+	Artifacts []InboxSuggestionLink            `json:"artifacts,omitempty"`
+	Mentions  []InboxMention                   `json:"mentions"`
+	Changes   []DocChange                      `json:"changes"`
+	Follow    *suggestFollow                   `json:"follow"`
+	Reported  *suggestReported                 `json:"reported"`
+	TaskLink  *assistantwire.TwinTaskLinkInput `json:"task_link,omitempty"`
 	// Item names the event: needed from a conversation it was handed to (Hand to AI, inbox_handoff.go).
 	Item           string `json:"item"`
 	ProcessingTurn string `json:"processing_turn"`
@@ -63,88 +80,33 @@ var errSuggestFiled = errSuggestion{"this inbox item is already filed, so the su
 var errReportedFiled = errSuggestion{"this inbox item is already filed, so the reported step was not recorded; end this turn"}
 var errTodoFromHandoff = errSuggestion{"a to-do is suggested by the conversation that processes the item, not one it was handed to"}
 
-// check holds a suggestion to the rules before anything is kept.
 func (in *suggestIn) check() error {
-	in.Kind, in.Text, in.Outcome = strings.TrimSpace(in.Kind), strings.TrimSpace(in.Text), strings.TrimSpace(in.Outcome)
-	in.Machine, in.Session = strings.TrimSpace(in.Machine), strings.TrimSpace(in.Session)
-	if in.Kind != "" && in.Follow != nil {
-		return errSuggestion{"give either kind (reply, agent, handoff, conclusion or todo) or follow, not both: follow says this turn only waits on the other side"}
-	}
+	repText, repBy := "", ""
 	if in.Reported != nil {
-		in.Reported.Text = clip(oneLine(strings.TrimSpace(in.Reported.Text)), 120)
-		in.Reported.By = strings.TrimSpace(in.Reported.By)
-		if in.Reported.Text == "" {
-			return errSuggestion{"reported.text is required: say one thing that was actually done"}
-		}
-		switch in.Reported.By {
-		case "":
-			in.Reported.By = ViaAssistant
-		case ViaAgent, ViaAssistant:
-		default:
-			return errSuggestion{fmt.Sprintf("reported.by %q: one of agent, assistant", in.Reported.By)}
-		}
+		repText, repBy = in.Reported.Text, in.Reported.By
 	}
-	switch in.Kind {
-	case "":
-		if strings.TrimSpace(in.Recap) == "" && in.Reported == nil {
-			return errSuggestion{"give kind (reply, agent, handoff, conclusion or todo) with text, at least recap, or a reported step"}
-		}
-		if in.Session != "" {
-			return errSuggestion{"session goes with kind handoff only"}
-		}
-		return nil
-	case SuggestReply, SuggestAgent, SuggestHandoff, SuggestConclusion, SuggestTodo:
-	default:
-		return errSuggestion{fmt.Sprintf("kind %q: one of reply, agent, handoff, conclusion, todo", in.Kind)}
+	var validateLink func() error
+	if in.TaskLink != nil {
+		validateLink = func() error { return taskapp.ValidateTwinTaskLink(in.TaskLink) }
 	}
-	if in.Text == "" {
-		return errSuggestion{"text is required"}
+	kind, text, outcome, machine, session, due, tier, model, rText, rBy, err := inboxreconcile.CheckSuggestCore(
+		in.Kind, in.Text, in.Outcome, in.Machine, in.Session, in.Item, in.Due, in.Recap, in.Tier, in.Model,
+		in.Handback, in.Readonly, in.Follow != nil, in.TaskLink != nil, len(in.Changes) > 0, len(in.Mentions) > 0,
+		in.Reported != nil, repText, repBy, validateLink, draftPlaceholder,
+	)
+	if err != nil {
+		return errSuggestion{err.Error()}
 	}
-	if in.Kind == SuggestReply && !in.Handback {
-		// The user sends it with one tap: a blank left to fill in (<expected completion time>) would go out as it is.
-		if p := draftPlaceholder(in.Text); p != "" {
-			return errSuggestion{fmt.Sprintf("the reply leaves %s to fill in, and it goes out as it is: leave out what you could not find (say so in note) and submit again", p)}
-		}
-	}
-	if in.Kind == SuggestHandoff {
-		if strings.TrimSpace(in.Item) != "" {
-			return errSuggestion{"a handoff is suggested by the conversation that processes the item, not one it was handed to"}
-		}
-		if in.Machine == "" || in.Session == "" {
-			return errSuggestion{"handoff requires both machine and session: choose an eligible conversation listed in the prompt, or fall back to reply/agent"}
-		}
-	} else if in.Session != "" {
-		return errSuggestion{"session goes with kind handoff only"}
-	}
-	in.Due = strings.TrimSpace(in.Due)
-	if in.Kind == SuggestTodo {
-		if err := checkSuggestedDue(in.Due); err != nil {
-			return err
-		}
-	} else if in.Due != "" {
-		return errSuggestion{"due goes with a to-do only"}
-	}
-	if in.Kind != SuggestReply && len(in.Changes) > 0 {
-		return errSuggestion{"changes go with a reply only"}
-	}
-	if in.Kind != SuggestReply && len(in.Mentions) > 0 {
-		return errSuggestion{"mentions go with a reply only"}
+	in.Kind, in.Text, in.Outcome, in.Machine, in.Session, in.Due, in.Tier, in.Model = kind, text, outcome, machine, session, due, tier, model
+	if in.Reported != nil {
+		in.Reported.Text, in.Reported.By = rText, rBy
 	}
 	if len(in.Mentions) > 0 {
-		normalized, err := normalizeReplyMentions(in.Text, in.Mentions)
+		normalized, err := outboundtext.NormalizeReplyMentions(in.Text, in.Mentions)
 		if err != nil {
-			return err
+			return errSuggestion{err.Error()}
 		}
 		in.Mentions = normalized
-	}
-	if in.Kind == SuggestConclusion {
-		switch in.Outcome {
-		case "":
-			in.Outcome = TierFYI
-		case TierFYI, "done":
-		default:
-			return errSuggestion{fmt.Sprintf("outcome %q: fyi or done", in.Outcome)}
-		}
 	}
 	return nil
 }
@@ -159,27 +121,33 @@ func (s *Service) suggest(ctx context.Context, sessionID string, in suggestIn) (
 // suggestFrom is suggest, also naming the conversation the event was handed to when the suggestion came from one
 // (in.Item; nil for the event's processing conversation). titleIgnored says a source-named item kept its own title.
 func (s *Service) suggestFrom(ctx context.Context, sessionID string, in suggestIn) (string, *DocChange, *SessionRef, bool, error) {
+	id, refused, from, titleIgnored, _, _, err := s.suggestFromWithLink(ctx, sessionID, in)
+	return id, refused, from, titleIgnored, err
+}
+
+func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in suggestIn) (string, *DocChange, *SessionRef, bool, bool, *assistantwire.TwinTaskLinkResult, error) {
 	if err := in.check(); err != nil {
-		return "", nil, nil, false, err
+		return "", nil, nil, false, false, nil, err
 	}
 	var follow *InboxFollow
 	var loc *time.Location
 	if in.Follow != nil {
 		var err error
-		follow, err = in.Follow.follow(time.Now())
-		if err != nil {
-			return "", nil, nil, false, err
+		if follow, err = parseSuggestFollow(in.Follow, time.Now()); err != nil {
+			return "", nil, nil, false, false, nil, err
 		}
+	}
+	if in.Follow != nil || in.Kind == SuggestAgent {
 		loc = s.location(ctx)
 	}
 	if s.inboxReady(ctx) != nil {
-		return "", nil, nil, false, errInboxUnavailable
+		return "", nil, nil, false, false, nil, errInboxUnavailable
 	}
 	b := &s.inbox
 	cfg, err := s.inboxConfigFresh(ctx)
 	if err != nil {
 		// Every publication observes the current source-privacy boundary; actionable cards also need the current reply policy.
-		return "", nil, nil, false, errReplyPolicyDenied
+		return "", nil, nil, false, false, nil, errReplyPolicyDenied
 	}
 	replyPolicy := cfg.ReplyPolicy
 	visibility := cfg.Visibility
@@ -188,6 +156,8 @@ func (s *Service) suggestFrom(ctx context.Context, sessionID string, in suggestI
 	if policyAuthorization {
 		policy = compileReplyPolicy(replyPolicy)
 	}
+	owner := s.hello(ctx).Owner
+	composeMode := outboundComposeMode(s, ctx)
 	b.mu.Lock()
 	var it *InboxItem
 	var from *SessionRef
@@ -198,7 +168,7 @@ func (s *Service) suggestFrom(ctx context.Context, sessionID string, in suggestI
 			// While the item's own agent is still starting (SessionID not yet recorded), both a lookup error and a
 			// hand-off match are provisional: once Agent.SessionID is populated, handedItem gives the item's own
 			// processing conversation precedence over any recorded hand-off to the same session.
-			return got, ref, sessionID != "" && (err != nil || ref != nil) && b.itemAgentStarting(item), err
+			return got, ref, sessionID != "" && (((err != nil || ref != nil) && b.itemAgentStarting(item)) || (err != nil && b.draftAgentStarting.Active(item))), err
 		}
 		got := b.itemOfAgent(sessionID)
 		if got == nil {
@@ -232,92 +202,155 @@ func (s *Service) suggestFrom(ctx context.Context, sessionID string, in suggestI
 		b.mu.Lock()
 		if freshErr != nil {
 			b.mu.Unlock()
-			return "", nil, nil, false, errReplyPolicyDenied
+			return "", nil, nil, false, false, nil, errReplyPolicyDenied
 		}
 		associated, associatedFrom, _, associationErr := lookup()
 		sameFrom := waitingFrom == nil && associatedFrom == nil ||
 			waitingFrom != nil && associatedFrom != nil && *waitingFrom == *associatedFrom
 		if associationErr != nil {
 			b.mu.Unlock()
-			return "", nil, nil, false, associationErr
+			return "", nil, nil, false, false, nil, associationErr
 		}
 		if associated == nil || associated != it || associated.ID != itemID || b.items[itemID] != associated || !sameFrom {
 			b.mu.Unlock()
-			return "", nil, nil, false, errNotProcessing
+			return "", nil, nil, false, false, nil, errNotProcessing
 		}
 		it, from = associated, associatedFrom
-		replyPolicy = cfg.ReplyPolicy
-		visibility = cfg.Visibility
+		replyPolicy, visibility, policy = cfg.ReplyPolicy, cfg.Visibility, replyPolicySpec{}
 		if policyAuthorization {
 			policy = compileReplyPolicy(replyPolicy)
-		} else {
-			policy = replyPolicySpec{}
 		}
 	}
 	if err != nil {
 		b.mu.Unlock()
-		return "", nil, nil, false, err
+		return "", nil, nil, false, false, nil, err
 	}
 	if from != nil && in.Kind == SuggestTodo {
 		b.mu.Unlock()
-		return "", nil, nil, false, errTodoFromHandoff
+		return "", nil, nil, false, false, nil, errTodoFromHandoff
+	}
+	if from != nil && in.TaskLink != nil {
+		b.mu.Unlock()
+		return "", nil, nil, false, false, nil, errSuggestion{"task_link is only allowed in the item's own Inbox processing conversation"}
 	}
 	if from == nil && in.ProcessingTurn != it.Agent.ProcessingTurn {
 		b.mu.Unlock()
-		return "", nil, nil, false, errStaleInboxTurn
+		return "", nil, nil, false, false, nil, errStaleInboxTurn
 	}
 	if inboxVisibilityWithMembersExcludedLocked(b, it, visibility) {
 		b.mu.Unlock()
-		return "", nil, nil, false, errCannotReply
+		return "", nil, nil, false, false, nil, errCannotReply
 	}
-	if from == nil && (in.Kind == SuggestReply || in.Kind == SuggestAgent) && it.Agent != nil &&
-		(replyPolicyItemApplies(replyPolicy, it) || policy.appliesToItem(it)) {
-		for _, note := range it.Agent.Pending {
-			if note.Name == prompts.NoteNewMessages {
-				// Collection has newer content that this turn has not seen. Classification may already have advanced while
-				// delivery still waits; publishing now would stamp old text with the new target and authorization.
-				b.mu.Unlock()
-				return "", nil, nil, false, errStaleInboxTurn
-			}
-		}
+	stalePendingNew := func() bool {
+		return from == nil && it.Agent != nil && inboxreconcile.ShouldRejectSuggestForPendingNewMessages(
+			in.Kind, in.Outcome, replyPolicyItemApplies(replyPolicy, it) || policy.appliesToItem(it),
+			slices.ContainsFunc(it.Agent.Pending, func(n inboxNote) bool { return n.Name == prompts.NoteNewMessages }))
 	}
-	if from == nil && (in.Kind != "" || in.Follow != nil) && !it.open() {
+	if stalePendingNew() {
 		b.mu.Unlock()
-		return "", nil, nil, false, errSuggestFiled
+		return "", nil, nil, false, false, nil, errStaleInboxTurn
+	}
+	if from == nil && (in.Kind != "" || in.Follow != nil || in.TaskLink != nil) && !it.open() {
+		b.mu.Unlock()
+		return "", nil, nil, false, false, nil, errSuggestFiled
+	}
+	if in.TaskLink != nil && !inboxTaskLinkEligible(it) {
+		b.mu.Unlock()
+		return "", nil, nil, false, false, nil, errSuggestion{"this inbox item is not eligible for task links"}
+	}
+	if err := inboxautoagent.CheckAgentTierAdmission(it.ResponseTier, in.Kind, in.Text, in.Session, in.Cwd,
+		in.Handback, from != nil, it.ReplyInstruction != nil || chainReplyInstruction(it.Chain) != nil); err != nil {
+		b.mu.Unlock()
+		return "", nil, nil, false, false, nil, errSuggestion{err.Error()}
 	}
 	if in.Reported != nil && !it.open() {
 		b.mu.Unlock()
-		return "", nil, nil, false, errReportedFiled
+		return "", nil, nil, false, false, nil, errReportedFiled
 	}
-	var handoffTarget inboxHandoffTarget
-	if in.Kind == SuggestHandoff {
-		itemID, todoID := it.ID, ""
-		if it.Agent != nil {
-			todoID = it.Agent.TodoID
-		}
+	if in.TaskLink != nil {
+		itemID := it.ID
 		b.mu.Unlock()
-		var err error
-		handoffTarget, err = s.validateHandoffTarget(ctx, todoID, sessionID, in.Machine, in.Session)
-		if err != nil {
-			return "", nil, nil, false, err
+		if !s.inboxOriginAllowsTaskLink(ctx, sessionID, itemID) {
+			return "", nil, nil, false, false, nil, errSuggestion{"task_link is only allowed in the item's own OriginInbox conversation"}
 		}
 		b.mu.Lock()
-		it = b.items[itemID]
-		if it == nil || it.Agent == nil || it.Agent.SessionID != sessionID {
+		if b.items[itemID] != it || it.Agent == nil || it.Agent.SessionID != sessionID {
 			b.mu.Unlock()
-			return "", nil, nil, false, errNotProcessing
+			return "", nil, nil, false, false, nil, errNotProcessing
 		}
-		if in.ProcessingTurn != it.Agent.ProcessingTurn {
+		if in.ProcessingTurn != it.Agent.ProcessingTurn || stalePendingNew() {
 			b.mu.Unlock()
-			return "", nil, nil, false, errStaleInboxTurn
+			return "", nil, nil, false, false, nil, errStaleInboxTurn
 		}
 		if !it.open() {
 			b.mu.Unlock()
-			return "", nil, nil, false, errSuggestFiled
+			return "", nil, nil, false, false, nil, errSuggestFiled
 		}
-		if handoffTarget.Role == handoffRoleTask && it.Agent.TodoID != todoID {
+		if !inboxTaskLinkEligible(it) {
 			b.mu.Unlock()
-			return "", nil, nil, false, errSuggestion{"the item's linked task changed while validating the handoff target: choose an eligible target or fall back to reply/agent"}
+			return "", nil, nil, false, false, nil, errSuggestion{"this inbox item is not eligible for task links"}
+		}
+	}
+	var inboxComposed outboundcomposeadapt.FrozenPublishResult
+	inboxComposeApplied := false
+	if composeMode == outboundcompose.ModeEnforce && in.Kind == SuggestReply && !in.Handback && len(in.Changes) == 0 && it.open() {
+		legacySeq := 0
+		if legacySuggestion(it) != nil {
+			legacySeq = 1
+		}
+		composeSnap := s.snapshotInboxShadowLocked(it, owner, from, max(it.SuggestSeq, legacySeq)+1, in.Text, "").WithMentions(in.Mentions)
+		if composeSnap.Valid() {
+			itemID, waitingFrom := it.ID, from
+			preSuggestSeq, preLast, preContext := it.SuggestSeq, it.Last, it.Context
+			b.mu.Unlock()
+			if res, ran := s.enforceComposeInboxReply(ctx, composeSnap); ran {
+				inboxComposed = res
+				if res.Composed() && strings.TrimSpace(res.FinalText()) != "" && res.FinalText() != in.Text {
+					if norm, ok := outboundvoice.ApplyComposedInboxMentions(res.FinalText(), in.Mentions); ok {
+						in.Text, inboxComposeApplied = res.FinalText(), true
+						if len(in.Mentions) > 0 {
+							in.Mentions = norm
+						}
+					}
+				}
+			}
+			freshCfg, freshErr := s.inboxConfigFresh(ctx)
+			b.mu.Lock()
+			if freshErr != nil {
+				b.mu.Unlock()
+				return "", nil, nil, false, false, nil, errReplyPolicyDenied
+			}
+			associated, associatedFrom, _, associationErr := lookup()
+			sameFrom := waitingFrom == nil && associatedFrom == nil || waitingFrom != nil && associatedFrom != nil && *waitingFrom == *associatedFrom
+			if associationErr != nil || associated == nil || associated != it || associated.ID != itemID || b.items[itemID] != associated || !sameFrom {
+				b.mu.Unlock()
+				return "", nil, nil, false, false, nil, cmp.Or(associationErr, errNotProcessing)
+			}
+			it, from = associated, associatedFrom
+			if from == nil && (it.Agent == nil || in.ProcessingTurn != it.Agent.ProcessingTurn) || stalePendingNew() ||
+				it.SuggestSeq != preSuggestSeq || it.Last != preLast || it.Context != preContext {
+				b.mu.Unlock()
+				return "", nil, nil, false, false, nil, errStaleInboxTurn
+			}
+			if !it.open() {
+				b.mu.Unlock()
+				return "", nil, nil, false, false, nil, errSuggestFiled
+			}
+			if in.TaskLink != nil && !inboxTaskLinkEligible(it) {
+				b.mu.Unlock()
+				return "", nil, nil, false, false, nil, errSuggestion{"this inbox item is not eligible for task links"}
+			}
+			if err := inboxautoagent.CheckAgentTierAdmission(it.ResponseTier, in.Kind, in.Text, in.Session, in.Cwd,
+				in.Handback, from != nil, it.ReplyInstruction != nil || chainReplyInstruction(it.Chain) != nil); err != nil {
+				b.mu.Unlock()
+				return "", nil, nil, false, false, nil, errSuggestion{err.Error()}
+			}
+			if inboxVisibilityWithMembersExcludedLocked(b, it, freshCfg.Visibility) {
+				b.mu.Unlock()
+				return "", nil, nil, false, false, nil, errCannotReply
+			}
+			cfg, replyPolicy, visibility = freshCfg, freshCfg.ReplyPolicy, freshCfg.Visibility
+			policy = compileReplyPolicy(replyPolicy)
 		}
 	}
 	instructionID := ""
@@ -338,25 +371,25 @@ func (s *Service) suggestFrom(ctx context.Context, sessionID string, in suggestI
 				b.mu.Lock()
 				if freshErr != nil {
 					b.mu.Unlock()
-					return itemID, nil, nil, false, errReplyPolicyDenied
+					return itemID, nil, nil, false, false, nil, errReplyPolicyDenied
 				}
 				if b.items[itemID] != it || !bytes.Equal(before, itemState(it)) {
 					b.mu.Unlock()
-					return itemID, nil, nil, false, errStaleInboxTurn
+					return itemID, nil, nil, false, false, nil, errStaleInboxTurn
 				}
 				if inboxVisibilityWithMembersExcludedLocked(b, it, freshCfg.Visibility) {
 					b.mu.Unlock()
-					return itemID, nil, nil, false, errCannotReply
+					return itemID, nil, nil, false, false, nil, errCannotReply
 				}
-				visibility = freshCfg.Visibility
+				cfg, visibility = freshCfg, freshCfg.Visibility
 				if !reflect.DeepEqual(policy, freshCfg.ReplyPolicy) {
 					b.mu.Unlock()
-					return itemID, nil, nil, false, errReplyPolicyDenied
+					return itemID, nil, nil, false, false, nil, errReplyPolicyDenied
 				}
 				replyPolicy = freshCfg.ReplyPolicy
 				if classifyErr != nil || replyRoute(category, policy) != ReplyRouteOwnerDraft {
 					b.mu.Unlock()
-					return itemID, nil, nil, false, errReplyPolicyDenied
+					return itemID, nil, nil, false, false, nil, errReplyPolicyDenied
 				}
 			}
 		}
@@ -364,13 +397,13 @@ func (s *Service) suggestFrom(ctx context.Context, sessionID string, in suggestI
 	if legacyReplyPolicyConfig(replyPolicy) {
 		if err := replyPolicySuggestionGate(it, in.Kind, replyPolicy); err != nil {
 			b.mu.Unlock()
-			return it.ID, nil, nil, false, err
+			return it.ID, nil, nil, false, false, nil, err
 		}
 	}
 	for _, ch := range in.Changes {
 		if it.Doc == nil || !docOffers(*it.Doc, ch) {
 			b.mu.Unlock()
-			return it.ID, &ch, nil, false, nil
+			return it.ID, &ch, nil, false, false, nil, nil
 		}
 	}
 	var policySnap *InboxReplyPolicySnapshot
@@ -393,45 +426,181 @@ func (s *Service) suggestFrom(ctx context.Context, sessionID string, in suggestI
 		b.mu.Lock()
 		if freshErr != nil {
 			b.mu.Unlock()
-			return "", nil, nil, false, errReplyPolicyBlocked
+			return "", nil, nil, false, false, nil, errReplyPolicyBlocked
 		}
 		livePolicy := compileReplyPolicy(freshCfg.ReplyPolicy)
 		if gateErr != nil {
 			b.mu.Unlock()
-			return "", nil, nil, false, replyPolicySuggestionErr(snap, gateErr)
+			return "", nil, nil, false, false, nil, replyPolicySuggestionErr(snap, gateErr)
 		}
 		if b.items[itemData.id] != it || !it.open() {
 			b.mu.Unlock()
-			return "", nil, nil, false, errSuggestFiled
+			return "", nil, nil, false, false, nil, errSuggestFiled
 		}
 		if from == nil && (it.Agent == nil || in.ProcessingTurn != it.Agent.ProcessingTurn) {
 			b.mu.Unlock()
-			return "", nil, nil, false, errStaleInboxTurn
+			return "", nil, nil, false, false, nil, errStaleInboxTurn
 		}
 		if inboxVisibilityWithMembersExcludedLocked(b, it, freshCfg.Visibility) {
 			b.mu.Unlock()
-			return "", nil, nil, false, errCannotReply
+			return "", nil, nil, false, false, nil, errCannotReply
 		}
-		visibility = freshCfg.Visibility
+		cfg, visibility = freshCfg, freshCfg.Visibility
 		if !livePolicy.appliesToItem(it) || livePolicy.revision != policy.revision || replyPolicyContentVersion(it) != itemData.contentVersion ||
 			livePolicy.allowsOwnerDraft(snap, itemData.contentVersion) != nil {
 			b.mu.Unlock()
-			return "", nil, nil, false, replyPolicySuggestionErr(snap, errReplyPolicyStaleSnapshot)
+			return "", nil, nil, false, false, nil, replyPolicySuggestionErr(snap, errReplyPolicyStaleSnapshot)
 		}
 		policySnap = snap
+	}
+	reacquire := func(itemID string, checkTurn bool) (*InboxItem, error) {
+		cur := b.items[itemID]
+		if cur == nil || checkTurn && (cur.Agent == nil || cur.Agent.SessionID != sessionID) {
+			return nil, errNotProcessing
+		}
+		if checkTurn && in.ProcessingTurn != cur.Agent.ProcessingTurn {
+			return nil, errStaleInboxTurn
+		}
+		if !cur.open() {
+			return nil, errSuggestFiled
+		}
+		return cur, nil
+	}
+	var agentTarget inboxreconcile.ChainAgentTarget
+	agentTargetTitle, resolvedTier, cwdFallback := "", in.Tier, false
+	if in.Kind == SuggestAgent && in.Session != "" {
+		itemID, chainAgents := it.ID, collectInboxChainAgents(it)
+		b.mu.Unlock()
+		var err error
+		agentTarget, agentTargetTitle, err = validateReusableInboxAgent(ctx, s, sessionID, chainAgents, in.Machine, in.Session)
+		if err != nil {
+			return "", nil, nil, false, false, nil, err
+		}
+		b.mu.Lock()
+		if it, err = reacquire(itemID, from == nil); err != nil {
+			b.mu.Unlock()
+			return "", nil, nil, false, false, nil, err
+		}
+		if !inboxItemLinksAgent(it, agentTarget.MachineID(), agentTarget.SessionID()) {
+			b.mu.Unlock()
+			return "", nil, nil, false, false, nil, errSuggestion{"the linked Agent is no longer on this inbox item: omit session to start a new Agent"}
+		}
+	} else if in.Kind == SuggestAgent && (in.Tier != "" || strings.TrimSpace(in.Cwd) != "" || in.Readonly) {
+		itemID := it.ID
+		b.mu.Unlock()
+		var err error
+		in.Cwd, cwdFallback, resolvedTier, err = inboxreconcile.ResolveNewInboxAgentSuggestion(in.Cwd, in.Tier, in.Readonly,
+			func() (string, bool, error) {
+				return guardInboxAgentCwd(ctx, s, sessionID, in.Machine, in.Cwd, "", true)
+			},
+			func() (string, error) {
+				callerSpace := ""
+				if sessionID != "" && s.settings(ctx).Main != sessionID {
+					callerSpace, _ = s.selfSpace(ctx, sessionID)
+				}
+				return s.models().PreflightInboxAgent(ctx, in.Machine, in.Tier, in.Model, in.Readonly, callerSpace, s.callerDirection(ctx, sessionID))
+			})
+		if err != nil {
+			return "", nil, nil, false, false, nil, errSuggestion{err.Error()}
+		}
+		b.mu.Lock()
+		if it, err = reacquire(itemID, from == nil); err != nil {
+			b.mu.Unlock()
+			return "", nil, nil, false, false, nil, err
+		}
+	}
+	var handoffTarget inboxHandoffTarget
+	prospectiveTodoID := ""
+	if in.Kind == SuggestHandoff {
+		itemID, currentTodoID := it.ID, ""
+		if it.Agent != nil {
+			currentTodoID = it.Agent.TodoID
+		}
+		prospectiveTodoID = taskapp.ProspectiveTodoID(currentTodoID, in.TaskLink)
+		b.mu.Unlock()
+		var err error
+		handoffTarget, err = s.validateHandoffTarget(ctx, prospectiveTodoID, sessionID, in.Machine, in.Session)
+		if err != nil {
+			return "", nil, nil, false, false, nil, err
+		}
+		b.mu.Lock()
+		if it, err = reacquire(itemID, true); err != nil {
+			b.mu.Unlock()
+			return "", nil, nil, false, false, nil, err
+		}
+		if handoffTarget.Role == handoffRoleTask && taskapp.ProspectiveTodoID(it.Agent.TodoID, in.TaskLink) != prospectiveTodoID {
+			b.mu.Unlock()
+			return "", nil, nil, false, false, nil, errSuggestion{"the item's linked task changed while validating the handoff target: choose an eligible target or fall back to reply/agent"}
+		}
+	}
+	if follow != nil && follow.TargetKind == assistantwire.FollowTargetTask {
+		itemID, currentTodoID := it.ID, ""
+		if it.Agent != nil {
+			currentTodoID = it.Agent.TodoID
+		}
+		b.mu.Unlock()
+		if err := s.validateFollowTaskTarget(ctx, itemID, currentTodoID, string(follow.TaskID), in.TaskLink); err != nil {
+			return "", nil, nil, false, false, nil, err
+		}
+		b.mu.Lock()
+		var err error
+		if it, err = reacquire(itemID, from == nil); err != nil {
+			b.mu.Unlock()
+			return "", nil, nil, false, false, nil, err
+		}
+	}
+	var linkRes *assistantwire.TwinTaskLinkResult
+	if in.TaskLink != nil {
+		itemID := it.ID
+		b.mu.Unlock()
+		res, linkErr := taskapp.ApplyTwinTaskLink(ctx, s, assistantwire.ExternalInboxItemID(itemID), *in.TaskLink)
+		if linkErr != nil {
+			return itemID, nil, nil, false, false, nil, errSuggestion{linkErr.Error()}
+		}
+		linkRes = &res
+		if follow != nil && follow.TargetKind == assistantwire.FollowTargetTask {
+			if t, ok := s.todoNow(string(follow.TaskID)); !ok || t.DoneAt != nil || t.Cancelled() {
+				return itemID, nil, nil, false, false, linkRes, errSuggestion{fmt.Sprintf("follow.task_id %q became terminal before follow could be saved", follow.TaskID)}
+			}
+		}
+		hasWrite := inboxreconcile.SuggestHasWrite(in.Kind, in.Follow != nil, in.Reported != nil, in.Recap, in.Title, in.Summary, len(in.Related))
+		b.mu.Lock()
+		it = b.items[itemID]
+		if it == nil || it.Agent == nil || it.Agent.SessionID != sessionID {
+			b.mu.Unlock()
+			if hasWrite {
+				return itemID, nil, nil, false, false, linkRes, errNotProcessing
+			}
+			return itemID, nil, nil, false, false, linkRes, nil
+		}
+		if in.ProcessingTurn != it.Agent.ProcessingTurn {
+			b.mu.Unlock()
+			if !hasWrite {
+				return itemID, nil, nil, false, false, linkRes, nil
+			}
+			return itemID, nil, nil, false, false, linkRes, errStaleInboxTurn
+		}
+		if (in.Kind != "" || in.Follow != nil || in.Reported != nil) && !it.open() {
+			b.mu.Unlock()
+			return itemID, nil, nil, false, false, linkRes, errSuggestFiled
+		}
+		if in.Kind == SuggestHandoff && handoffTarget.Role == handoffRoleTask && it.Agent.TodoID != prospectiveTodoID {
+			b.mu.Unlock()
+			return itemID, nil, nil, false, false, linkRes, errSuggestion{"the item's linked task changed while validating the handoff target: choose an eligible target or fall back to reply/agent"}
+		}
+		if !hasWrite {
+			b.mu.Unlock()
+			return itemID, nil, nil, false, false, linkRes, nil
+		}
+	}
+	if stalePendingNew() {
+		b.mu.Unlock()
+		return it.ID, nil, nil, false, false, linkRes, errStaleInboxTurn
 	}
 	now := time.Now().UTC()
 	w := beginWrite(it)
 	if r := in.Reported; r != nil {
-		duplicate := false
-		for i := len(it.Chain) - 1; i >= 0; i-- {
-			if it.Chain[i].Kind != ChainReported {
-				continue
-			}
-			duplicate = it.Chain[i].Detail == r.Text
-			break
-		}
-		if !duplicate {
+		if !inboxreconcile.IsDuplicateReported(it.Chain, func(e InboxChainEntry) (bool, string) { return e.Kind == ChainReported, e.Detail }, r.Text) {
 			b.chainAdd(it, InboxChainEntry{Kind: ChainReported, At: now,
 				Text:   i18n.T(b.userLang(), "assistant-inbox_chain.reported", i18n.Args{"text": r.Text}),
 				Detail: r.Text, Via: r.By})
@@ -456,13 +625,11 @@ func (s *Service) suggestFrom(ctx context.Context, sessionID string, in suggestI
 	}
 	var card *MessageCard
 	var handed *handoffCard
-	stop := false
-	if from == nil && in.Kind == "" && in.Follow == nil && it.open() && it.Handling != nil && it.Handling.State == HandlingLooking {
+	stop, autoStartNow, autoStartFuture, autoNotifyReady, autoNotifyTrigger := false, false, false, false, 0
+	if from == nil && in.Kind == "" && in.Follow == nil && it.open() && it.Handling != nil && it.Handling.State == HandlingLooking &&
+		(in.TaskLink == nil || strings.TrimSpace(in.Recap) != "" || in.Reported != nil) {
 		// No kind or follow: this turn offers nothing new to confirm, so the event goes back to where it was.
-		back := it.Agent.Back
-		if it.Suggestion != nil || back == "" || back == HandlingLooking || back == HandlingFailed {
-			back = HandlingDone
-		}
+		back := inboxreconcile.ResolveRecapOnlyBackState(it.Agent.Back, it.Suggestion != nil, HandlingLooking, HandlingFailed, HandlingDone)
 		it.Agent.Wake = false
 		if back == HandlingWaiting {
 			agentStopped := len(it.Chain) > 0 && it.Chain[len(it.Chain)-1].Kind == ChainAgentStopped
@@ -475,6 +642,7 @@ func (s *Service) suggestFrom(ctx context.Context, sessionID string, in suggestI
 			b.setHandling(it, back, "", now)
 		}
 	}
+	var shadowSnap outboundcomposeadapt.InboxShadowSnapshot
 	if in.Kind != "" && it.open() {
 		if from != nil {
 			for i := range it.Handoffs {
@@ -486,41 +654,83 @@ func (s *Service) suggestFrom(ctx context.Context, sessionID string, in suggestI
 		if legacySuggestion(it) != nil {
 			it.SuggestSeq = max(it.SuggestSeq, 1)
 		}
+		resolvedLinks := inboxcontext.ResolveSuggestionLinks(in.Links, in.Artifacts, in.Text, in.Note)
+		if in.Kind == SuggestReply && !in.Handback {
+			ownerInstr := inboxItemOwnerInstruction(it, from)
+			if dg, hText, hNote, hLinks, cov, reason, n := cardpolicy.EvaluateInboxReplyGrounding(b.userLang(), it.Connector, it.Title, it.Preview, it.Context, in.Text, ownerInstr, nil); dg {
+				s.logf("inbox: grounding_downgrade item=%s coverage=%s reason=%s ungrounded=%d", it.ID, cov, reason, n)
+				in.Handback, in.Text, in.Note, in.Mentions, resolvedLinks = true, hText, hNote, nil, hLinks
+			}
+		}
 		g := &InboxSuggestion{Version: it.SuggestSeq + 1, Kind: in.Kind, Text: in.Text, Note: clip(strings.TrimSpace(in.Note), 600),
-			Handback: in.Handback, Due: in.Due, Mentions: slices.Clone(in.Mentions), Changes: in.Changes, At: now, Cwd: strings.TrimSpace(in.Cwd), Conversation: from,
+			Handback: in.Handback, Due: in.Due, Mentions: slices.Clone(in.Mentions), Changes: in.Changes, Links: resolvedLinks, At: now, Cwd: strings.TrimSpace(in.Cwd), Conversation: from,
 			ReplyPolicy: cloneReplyPolicySnapshot(policySnap), ReplyInstruction: instructionID}
 		if policySnap != nil {
 			it.ReplyPolicy = cloneReplyPolicySnapshot(policySnap)
 		}
-		if from != nil {
+		if from != nil { // the card a reply is written with: the suggesting conversation's prompt's, the twin's first message's
 			owner := *from
-			g.Owner = &owner
+			g.Owner, g.ToneCard = &owner, s.tonecards().Spoken(owner.SessionID)
 		} else if it.Agent != nil {
-			g.Owner = &SessionRef{MachineID: it.Agent.MachineID, SessionID: it.Agent.SessionID}
+			g.Owner, g.ToneCard = &SessionRef{MachineID: it.Agent.MachineID, SessionID: it.Agent.SessionID}, s.tonecards().SpokenOr(it.Agent.SessionID, it.Agent.ToneCard)
 		}
 		g.SourceOf = suggestionReplyTarget(it)
-		g.ReplyInstruction = instructionID
 		snapshotReplyPolicy(g, it, replyPolicy)
 		if in.Kind == SuggestReply && !in.Handback {
 			g.MailTarget = mailTarget(*it)
+			g.LintReport, g.TelemetryLintReport = outboundvoice.LintInboxReplyReports(outboundVoiceGateMode(s, ctx), g.Text, it.Context, "")
+			if composeMode == outboundcompose.ModeEnforce && inboxComposed.PendingActionID() != "" {
+				missingDec, dialectRes := inboxComposed.EffectiveAnnotations(inboxComposeApplied)
+				g.LintReport, g.Note = outboundvoice.AttachComposeInboxAnnotations(b.userLang(), g.LintReport, g.Note, inboxComposeApplied, g.Text, inboxComposed.BaselineText(), missingDec, dialectRes)
+				g.ComposeAnnotated = inboxComposeApplied || missingDec || dialectRes
+			}
 		}
 		if in.Kind == SuggestAgent {
-			if m, ok := s.machineByName(ctx, strings.TrimSpace(in.Machine)); ok {
-				g.MachineID = m.ID
+			if agentTarget.SessionID() != "" {
+				g.MachineID, g.SessionID, g.TargetTitle, g.Cwd = agentTarget.MachineID(), agentTarget.SessionID(), agentTargetTitle, ""
+			} else {
+				if m, ok := s.machineByName(ctx, in.Machine); ok {
+					g.MachineID = m.ID
+				}
+				g.Tier, g.Model, g.Readonly = resolvedTier, in.Model, in.Readonly
+			}
+			lastAuto := ""
+			if it.Agent != nil {
+				lastAuto = it.Agent.AutoStartOf
+			}
+			if b.policyTwin(it) != TwinNever {
+				g.AutoStartAt, g.AutoStartPaused = inboxautoagent.PlanScheduleForTier(
+					cfg.Agent, b.policyAutoAgent(it), it.ResponseTier, in.Kind, in.Handback, from != nil, it.open(), it.Last, lastAuto, now, loc)
 			}
 		}
 		if in.Kind == SuggestHandoff {
-			g.MachineID = handoffTarget.MachineID
-			g.SessionID = handoffTarget.SessionID
-			g.TargetTitle = handoffTarget.Title
+			g.MachineID, g.SessionID, g.TargetTitle = handoffTarget.MachineID, handoffTarget.SessionID, handoffTarget.Title
 		}
 		if samePendingReply(it, g) {
+			if it.Suggestion != nil && len(it.Suggestion.Links) == 0 && len(g.Links) > 0 && suggestionAttempt(it, it.Suggestion.Version) == nil {
+				it.Suggestion.Links = g.Links
+			}
 			// The reply and its authority/target are unchanged. Keep its card/version and any failed or uncertain
 			// attempt, while still saving this call's independently supplied recap/title/relationship updates.
 			goto suggestionKept
 		}
+		if it.Follow != nil && inboxreconcile.ShouldClearFollowOnSuggest(from == nil, in.Kind, in.Outcome, in.Handback, it.Follow.TargetKind) {
+			it.Follow = nil
+		}
 		it.SuggestSeq++
 		it.Suggestion = g
+		if in.Kind == SuggestReply && !in.Handback && composeMode == outboundcompose.ModeShadow {
+			shadowSnap = s.snapshotInboxShadowLocked(it, owner, from, g.Version, g.Text, "")
+		}
+		autoStartNow = g.AutoStartAt != nil && !g.AutoStartAt.After(now)
+		autoStartFuture = g.AutoStartAt != nil && g.AutoStartAt.After(now)
+		if from == nil && it.Agent != nil && it.Agent.AutoAgentNotify != nil && it.Agent.AutoAgentNotify.AgentStopped {
+			if inboxautoagent.ShouldNotifyOnSuggestion(in.Kind, in.Outcome, in.Handback) {
+				autoNotifyReady, autoNotifyTrigger = true, it.Agent.AutoAgentNotify.TriggerVersion
+			} else {
+				it.Agent.AutoAgentNotify = nil
+			}
+		}
 		inheritReplyUncertainty(it, g, g.Text)
 		var link *InboxChainLink
 		if from == nil {
@@ -532,38 +742,21 @@ func (s *Service) suggestFrom(ctx context.Context, sessionID string, in suggestI
 			link = &InboxChainLink{Type: LinkSession, MachineID: from.MachineID, SessionID: from.SessionID}
 		}
 		l := b.userLang()
-		switch {
-		case in.Kind == SuggestConclusion:
+		if in.Kind == SuggestConclusion {
 			b.chainAdd(it, InboxChainEntry{Kind: ChainConcluded, At: now, Text: i18n.T(l, "assistant-inbox_chain.concluded"), Detail: in.Text})
 			if in.Outcome == "done" {
 				it.Suggestion = nil
 				b.file(it, now, doneByManager)
 				if from != nil {
 					stop = b.closeHandling(it, "read", now) // a processing conversation still on it stops
+				} else {
+					clearClosedAgent(it.Agent)
 				}
 			} else {
 				it.Tier = TierFYI
 			}
-		default:
-			var chainText string
-			switch {
-			case in.Handback:
-				chainText = i18n.T(l, "assistant-inbox_chain.suggested_handback")
-			case in.Kind == SuggestHandoff:
-				if handoffTarget.Main {
-					chainText = i18n.T(l, "assistant-inbox_chain.suggested_handoff_main")
-				} else if title := clip(oneLine(handoffTarget.Title), 40); title != "" {
-					chainText = i18n.T(l, "assistant-inbox_chain.suggested_handoff", i18n.Args{"title": title})
-				} else {
-					chainText = i18n.T(l, "assistant-inbox_chain.suggested_handoff_generic")
-				}
-			case in.Kind == SuggestAgent:
-				chainText = i18n.T(l, "assistant-inbox_chain.suggested_agent")
-			case in.Kind == SuggestTodo:
-				chainText = i18n.T(l, "assistant-inbox_chain.suggested_todo")
-			default:
-				chainText = i18n.T(l, "assistant-inbox_chain.suggested_reply")
-			}
+		} else {
+			chainText := inboxreconcile.SuggestionChainText(l, in.Kind, in.Handback, handoffTarget.Main, handoffTarget.Title, g.SessionID, g.TargetTitle)
 			b.chainAdd(it, InboxChainEntry{Kind: ChainHandling, At: now, Text: chainText, Detail: clip(in.Text, 600), Link: link})
 		}
 		if in.Kind == SuggestReply && from == nil {
@@ -573,6 +766,10 @@ func (s *Service) suggestFrom(ctx context.Context, sessionID string, in suggestI
 	}
 suggestionKept:
 	if in.Follow != nil && it.open() {
+		if from == nil && in.Kind == "" && it.Suggestion != nil &&
+			inboxreconcile.ShouldClearSuggestionOnFollow(it.Suggestion.Kind, it.Suggestion.Handback) {
+			it.Suggestion = nil
+		}
 		if g := legacySuggestion(it); g != nil {
 			it.SuggestSeq = max(it.SuggestSeq, 1)
 			it.Suggestion = g
@@ -585,6 +782,9 @@ suggestionKept:
 			b.setHandling(it, HandlingAgent, "", now)
 		}
 	}
+	if from == nil && it.Agent != nil {
+		it.Agent.RecoveryAttempts, it.Agent.TurnRetries = 0, 0
+	}
 	id := it.ID
 	version := it.SuggestSeq
 	b.settle(w)
@@ -593,10 +793,21 @@ suggestionKept:
 	// restart would lose. Undone, the event is back where the turn found it, so handing it in again works. One that
 	// something else moved meanwhile stays (that move's save writes the row) and goes on as kept.
 	if s.saveWrites(ctx, []*inboxWrite{w}, "its suggestion"); w.undone {
-		return id, nil, from, titleIgnored, errInboxNotPersisted
+		return id, nil, from, titleIgnored, cwdFallback, linkRes, errInboxNotPersisted
+	}
+	if shadowSnap.Valid() {
+		s.shadowComposeInboxReply(ctx, shadowSnap)
 	}
 	if sent, err := s.autoSendSuggestion(ctx, id, version); sent || err != nil {
-		return id, nil, from, titleIgnored, err
+		return id, nil, from, titleIgnored, cwdFallback, linkRes, err
+	}
+	if autoNotifyReady {
+		notifyAutoAgentReady(ctx, s, id, version, autoNotifyTrigger)
+	}
+	if autoStartNow {
+		go checkInboxAutoAgents(context.WithoutCancel(ctx), s, time.Now())
+	} else if autoStartFuture {
+		syncInboxAutoStartWake(s, cfg.Agent, time.Now())
 	}
 	if card != nil {
 		s.messageCard(ctx, id, *card)
@@ -607,7 +818,18 @@ suggestionKept:
 	if stop {
 		s.tellSoon(ctx, it)
 	}
-	return id, nil, from, titleIgnored, nil
+	return id, nil, from, titleIgnored, cwdFallback, linkRes, nil
+}
+
+func (s *Service) inboxOriginAllowsTaskLink(ctx context.Context, sessionID, itemID string) bool {
+	b := &s.origins
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !s.originsLocked(ctx) {
+		return false
+	}
+	o := b.m[sessionID]
+	return o != nil && o.Origin == OriginInbox && (o.Ref == "" || o.Ref == itemID)
 }
 
 // suggestWritesTitle is whether the processing conversation may name a chat event. Grouped events keep their
@@ -631,38 +853,15 @@ func (s *Service) toolInboxSuggest(ctx context.Context, self string, args json.R
 	if err := json.Unmarshal(args, &in); err != nil {
 		return "", fmt.Errorf("arguments: %v", err)
 	}
-	_, refused, from, titleIgnored, err := s.suggestFrom(ctx, self, in)
+	_, refused, from, titleIgnored, cwdFallback, linkRes, err := s.suggestFromWithLink(ctx, self, in)
 	if err != nil {
 		return "", err
 	}
 	if refused != nil {
 		return "", fmt.Errorf("change %+v is not one the item lists (ref, field and one of its values)", *refused)
 	}
-	notice := ""
-	if titleIgnored {
-		notice = " The title was left unchanged because this item keeps its source's own title; the title argument was ignored."
-	}
-	recorded := ""
-	if in.Reported != nil {
-		recorded = "The reported step is recorded. "
-	}
-	if in.Follow != nil {
-		message := "The recap and follow-up are updated; the item is waiting on the other side."
-		if in.Reported != nil && strings.TrimSpace(in.Recap) == "" {
-			message = "The follow-up is updated; the item is waiting on the other side."
-		}
-		return recorded + message + notice, nil
-	}
-	if in.Kind == "" {
-		if in.Reported != nil && strings.TrimSpace(in.Recap) == "" {
-			return strings.TrimSpace(recorded) + notice, nil
-		}
-		return recorded + "The recap is updated." + notice, nil
-	}
-	if from != nil {
-		return recorded + "The suggestion is in the user's inbox and shown in this chat as a card (no need to repeat it in full); nothing goes out until they confirm. What they do with it is told here; later messages on the item are not." + notice, nil
-	}
-	return recorded + "The suggestion is in the user's inbox; nothing goes out until they confirm. End this turn: what comes next (their answer, new messages) is sent here." + notice, nil
+	return inboxreconcile.AppendCwdFallbackNotice(taskapp.FormatInboxSuggestReply(linkRes, in.Kind != "", in.Follow != nil,
+		strings.TrimSpace(in.Recap) != "", in.Reported != nil, from != nil, titleIgnored), cwdFallback), nil
 }
 
 // legacySuggestion is an AI twin draft stored before suggestions, as a reply suggestion (version 1); nil for none.
@@ -671,12 +870,11 @@ func legacySuggestion(it *InboxItem) *InboxSuggestion {
 	if it.Suggestion != nil || it.Handling != nil || a == nil || a.State != AgentDrafted || strings.TrimSpace(a.Draft) == "" {
 		return nil
 	}
-	g := &InboxSuggestion{Version: 1, Kind: SuggestReply, Text: a.Draft, Note: a.Note, Changes: a.Changes}
-	g.At = it.UpdatedAt.UTC()
+	at := it.UpdatedAt.UTC()
 	if a.DraftedAt != nil {
-		g.At = a.DraftedAt.UTC()
+		at = a.DraftedAt.UTC()
 	}
-	return g
+	return &InboxSuggestion{Version: 1, Kind: SuggestReply, Text: a.Draft, Note: a.Note, Changes: a.Changes, At: at}
 }
 
 // currentSuggestion is the item's suggestion as listed (an old draft's too).
@@ -687,119 +885,62 @@ func currentSuggestion(it *InboxItem) *InboxSuggestion {
 	return legacySuggestion(it)
 }
 
-var (
-	mentionFenceOpenRe  = lazyre.New("^```[a-zA-Z0-9_+#-]*\\s*$")
-	mentionFenceCloseRe = lazyre.New("^```\\s*$")
-	mentionCodeOrLinkRe = lazyre.New("`[^`\\n]+`|\\[[^\\]\\n]+\\]\\(https?://[^\\s<>()]+\\)")
-)
-
-func isMentionBoundary(rest string) bool {
-	if rest == "" {
-		return true
-	}
-	r, _ := utf8.DecodeRuneInString(rest)
-	return !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-')
+func collectInboxChainAgents(it *InboxItem) []inboxreconcile.ChainAgentTarget {
+	return inboxreconcile.CollectChainAgents(it.Chain, func(e InboxChainEntry) (string, string, string, bool) {
+		if e.Kind != ChainAgent || e.Link == nil || e.Link.Type != LinkSession {
+			return "", "", "", false
+		}
+		return e.Link.MachineID, e.Link.SessionID, e.Text, true
+	})
 }
 
-func mentionPresentInSegment(segment, needle string) bool {
-	for offset := 0; offset <= len(segment)-len(needle); {
-		idx := strings.Index(segment[offset:], needle)
-		if idx < 0 {
-			return false
-		}
-		end := offset + idx + len(needle)
-		if isMentionBoundary(segment[end:]) {
-			return true
-		}
-		offset += idx + 1
+func validateReusableInboxAgent(ctx context.Context, s *Service, selfSid string, chainAgents []inboxreconcile.ChainAgentTarget, rawMachine, rawSession string) (inboxreconcile.ChainAgentTarget, string, error) {
+	target, title, err := inboxreconcile.ResolveReusableAgentTarget(chainAgents, rawMachine, rawSession, selfSid,
+		func(raw string) string { m, _ := s.deviceByMachine(s.devices(ctx), raw); return m.ID },
+		s.sameMachine,
+		func(m, sid string) bool { return inboxSessionDeleted(ctx, s, m, sid) },
+		func(m, sid string) (proto.Session, bool, bool) { return s.inboxAgentSession(ctx, m, sid) },
+		stoppedAgent, ownTitle)
+	if err != nil {
+		return inboxreconcile.ChainAgentTarget{}, "", errSuggestion{err.Error()}
 	}
-	return false
+	return target, title, nil
 }
 
-// mentionPresentInText reports whether @name appears as a complete mention token in prose outside fenced code blocks,
-// inline code spans, and Markdown HTTP(S) links, matching the connector mention boundary rules.
-func mentionPresentInText(text, name string) bool {
-	if text == "" || name == "" {
-		return false
+func guardInboxAgentCwd(ctx context.Context, s *Service, sessionID, machine, rawCwd, fallbackCwd string, allowReject bool) (string, bool, error) {
+	if strings.TrimSpace(rawCwd) == "" {
+		return "", false, nil
 	}
-	needle := "@" + name
-	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"), "\n")
-	for i := 0; i < len(lines); {
-		if mentionFenceOpenRe.MatchString(lines[i]) {
-			j := i + 1
-			for j < len(lines) && !mentionFenceCloseRe.MatchString(lines[j]) {
-				j++
-			}
-			if j < len(lines) {
-				i = j + 1
-				continue
-			}
-		}
-		line := lines[i]
-		pos := 0
-		for _, loc := range mentionCodeOrLinkRe.FindAllStringIndex(line, -1) {
-			if loc[0] > pos && mentionPresentInSegment(line[pos:loc[0]], needle) {
-				return true
-			}
-			pos = loc[1]
-		}
-		if pos < len(line) && mentionPresentInSegment(line[pos:], needle) {
-			return true
-		}
-		i++
+	target, hasTarget := s.machineByName(ctx, cmp.Or(machine, s.settings(ctx).MachineID))
+	callerSpace, _ := s.selfSpace(ctx, sessionID)
+	cat := workdirCatalog(target, s.tracks(ctx))
+	judge := func(p string) (bool, bool) {
+		v := cat.JudgeWorkdir(identity.NodePath(p))
+		return v == spaceprofile.WorkdirVerdictRejectAssistant(), v.Rejected() && v != spaceprofile.WorkdirVerdictRejectAssistant()
 	}
-	return false
+	spaceAt := identity.SpaceAt
+	if hasTarget {
+		spaceAt = func(p string) string { return s.spaceSlugAt(ctx, target, p) }
+	}
+	return inboxreconcile.GuardInboxAgentCwd(rawCwd, target.Home, target.HomeReal, callerSpace, fallbackCwd, allowReject, judge, identity.IsMainAssistantDir, spaceAt)
 }
 
-// normalizeReplyMentions validates and deduplicates explicit mention bindings submitted with a reply suggestion.
-func normalizeReplyMentions(text string, raw []InboxMention) ([]InboxMention, error) {
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	if len(raw) > 100 {
-		return nil, errSuggestion{"mentions must contain at most 100 entries"}
-	}
-	out := make([]InboxMention, 0, len(raw))
-	byID := make(map[string]string, len(raw))
-	byName := make(map[string]string, len(raw))
-	for _, m := range raw {
-		id := strings.TrimSpace(string(m.ID))
-		if id == "" || strings.ContainsAny(id, " \t\r\n") {
-			return nil, errSuggestion{"each mention requires a non-empty id without whitespace"}
-		}
-		name := m.Name
-		if name == "" || strings.TrimSpace(name) != name || strings.ContainsAny(name, "@\r\n") {
-			return nil, errSuggestion{"each mention name must be one trimmed non-empty line without @"}
-		}
-		if prevName, exists := byID[id]; exists {
-			if prevName != name {
-				return nil, errSuggestion{"duplicate mention id has conflicting names"}
-			}
-			continue
-		}
-		if prevID, exists := byName[name]; exists && prevID != id {
-			return nil, errSuggestion{"two mentioned people cannot share the same name"}
-		}
-		if !mentionPresentInText(text, name) {
-			return nil, errSuggestion{fmt.Sprintf("mention %q must appear as @%s in text", name, name)}
-		}
-		byID[id] = name
-		byName[name] = id
-		out = append(out, InboxMention{ID: InboxMentionUserID(id), Name: name})
-	}
-	return out, nil
-}
-
-// activeReplyMentions retains only bound mentions whose complete @name token still appears in prose after user edits.
 func activeReplyMentions(text string, mentions []InboxMention) []InboxMention {
-	if len(mentions) == 0 || text == "" {
-		return nil
+	return outboundtext.ActiveReplyMentions(text, mentions)
+}
+
+func inboxItemOwnerInstruction(it *InboxItem, from *SessionRef) string {
+	instr, fm, fs := "", "", ""
+	if it.ReplyInstruction != nil {
+		instr = it.ReplyInstruction.Detail
 	}
-	var out []InboxMention
-	for _, m := range mentions {
-		if m.ID != "" && m.Name != "" && mentionPresentInText(text, m.Name) {
-			out = append(out, m)
+	if from != nil {
+		fm, fs = from.MachineID, from.SessionID
+	}
+	return inboxreconcile.OwnerReplyInstruction(it.Chain, instr, fm, fs, func(e InboxChainEntry) (string, string, string, string, string, string) {
+		if e.Link != nil {
+			return e.Kind, e.Via, e.Detail, e.Link.Type, e.Link.MachineID, e.Link.SessionID
 		}
-	}
-	return out
+		return e.Kind, e.Via, e.Detail, "", "", ""
+	})
 }

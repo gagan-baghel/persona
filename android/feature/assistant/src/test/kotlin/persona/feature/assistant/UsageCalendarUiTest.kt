@@ -214,7 +214,7 @@ class UsageCalendarUiTest {
         rule.setContent { PersonaTheme(reduceMotion = true) { UsageCalendarPage(hub, onBack = {}) } }
         val list = rule.onNode(hasScrollToIndexAction())
         list.performScrollToNode(hasText("By Agent · Last 7 Days"))
-        listOf("Claude Code, 12,000 tokens", "Not split (before the update), 500 tokens", "Custom-CLI, 250 tokens").forEach {
+        listOf("Claude Code, 12K tokens", "Not split (before the update), 500 tokens", "Custom-CLI, 250 tokens").forEach {
             list.performScrollToNode(hasContentDescription(it))
             rule.onNodeWithContentDescription(it).assertExists()
         }

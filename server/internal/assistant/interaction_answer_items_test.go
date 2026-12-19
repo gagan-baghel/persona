@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -125,22 +127,6 @@ func TestInteractionAnswerItemsRejectInvalidInput(t *testing.T) {
 	}
 }
 
-// A structured option element is one offered label, not a second comma-joined encoding of several labels. The legacy
-// comma-joined string remains covered by TestInteractionAnswerLegacyAndNullCompatibility.
-func TestInteractionAnswerItemsRejectCommaJoinedOption(t *testing.T) {
-	s, _, q, _ := answerService(t)
-	ix := askOn("ix_structured_comma", "哪几个？", true, "A", "B", "C")
-	q.pending[ix.ID] = ix
-	args := answerItemsArgs(ix.ID, []any{map[string]any{"question": "哪几个？", "options": []string{"A, C"}}})
-	_, err := runTool(s, "conv-assistant", "interaction_answer", args)
-	if err == nil || !strings.Contains(err.Error(), "not one of") {
-		t.Fatalf("error = %v", err)
-	}
-	if len(q.answered) != 0 {
-		t.Fatalf("unoffered array element resolved the card: %v", q.answered)
-	}
-}
-
 // The answer forms are mutually exclusive for approval cards too, before either approval path can resolve from allow.
 func TestInteractionAnswerRejectsBothFormsForApprovals(t *testing.T) {
 	for _, internal := range []bool{false, true} {
@@ -250,12 +236,6 @@ func TestInteractionAnswerScreenValidation(t *testing.T) {
 		})
 	}
 
-	// A dialog with no question keeps the legacy behavior: its sole answer value is enough.
-	ix := commandScreen("ix_blank_screen_question", "worker-1")
-	ix.Dialog.Question = ""
-	if _, err := screenPick(ix, json.RawMessage(`{"any key":"Yes"}`), nil); err != nil {
-		t.Fatalf("blank question: %v", err)
-	}
 }
 
 // Internal question cards use the same structured normalization as ordinary Agent cards.

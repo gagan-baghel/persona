@@ -85,7 +85,7 @@ class ReorganizedSettingsPagesTest {
             rule.waitForIdle()
             if (page == "agent-settings") {
                 rule.onNodeWithText("Antigravity 设置").assertExists()
-                rule.onNodeWithText("会话分诊").assertExists()
+                rule.onNodeWithText("Agent 自动跟进").assertExists()
             }
             if (page == "about") rule.onNodeWithText("检查更新").assertExists()
             if (page == "diag") rule.onNodeWithText("配对").assertExists()

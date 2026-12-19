@@ -68,26 +68,18 @@ func TestHeartbeatDroppedClientIsWrittenNothingPastTheGap(t *testing.T) {
 		send() // 1: taken by the writer, whose write hangs
 		send() // 2 and 3 fill the queue
 		send()
-		if c.dropped.Load() {
-			t.Fatal("dropped before the queue was full")
-		}
+		requireThat(t, !c.dropped.Load(), "dropped before the queue was full")
 		send() // 4 does not fit: lost, the client is dropped
-		if !c.dropped.Load() {
-			t.Fatal("a client whose queue was full was not dropped")
-		}
+		requireThat(t, c.dropped.Load(), "a client whose queue was full was not dropped")
 		close(s.gate)
 		synctest.Wait()
 		send() // 5 would fit again now that the writer drains the queue
 
 		got := s.seqs()
 		for i, seq := range got {
-			if seq != int64(i+1) {
-				t.Fatalf("written event_seqs %v: not contiguous from 1, a resume from the last would skip what is missing", got)
-			}
+			requireThat(t, seq == int64(i+1), "written event_seqs %v: not contiguous from 1, a resume from the last would skip what is missing", got)
 		}
 		// Only the write already under way when the client was dropped goes out.
-		if len(got) != 1 {
-			t.Fatalf("written event_seqs %v after the drop, want only [1], the write in flight", got)
-		}
+		requireThat(t, len(got) == 1, "written event_seqs %v after the drop, want only [1], the write in flight", got)
 	})
 }

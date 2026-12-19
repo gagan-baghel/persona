@@ -8,7 +8,7 @@ vi.hoisted(() => {
 });
 vi.mock("./ConfigurationManager", () => ({ ConfigurationManager: ({ children }: { children: (id: string) => unknown }) => children("test-manager") }));
 vi.mock("./ModelProfiles", () => ({ ModelProfiles: () => null }));
-vi.mock("../../lib/store", () => ({ useStore: (select: (state: { machines: []; features: [] }) => unknown) => select({ machines: [], features: [] }) }));
+vi.mock("../../lib/store", () => ({ useStore: (select: (state: { machines: []; features: [] }) => unknown) => select({ machines: [], features: [] }), onHubEvent: () => () => {} }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
 import { initI18n, t } from "../../i18n";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
@@ -40,6 +40,7 @@ const models: Record<"messages" | "responses" | "chat", ProviderModel[]> = {
 };
 type Call = { path: string; method: string; body?: Record<string, unknown>; headers: Headers };
 let calls: Call[];
+let previewWarning: (body: Record<string, unknown>) => string;
 let current: ModelPurpose;
 let result: Record<string, unknown> | undefined;
 let root: Root;
@@ -54,7 +55,7 @@ const otherModelButton = () => dialog().querySelector<HTMLButtonElement>('[data-
 const options = (node: HTMLSelectElement) => [...node.options].map((option) => option.value);
 const probes = () => calls.filter((call) => call.path.endsWith("/launchers/test"));
 const writes = () => calls.filter((call) => ["PUT", "PATCH", "DELETE"].includes(call.method)
-  || (call.method === "POST" && !["/api/v1/launchers/test", "/api/v1/launchers/discover"].includes(call.path)));
+  || (call.method === "POST" && !["/api/v1/launchers/test", "/api/v1/launchers/discover", "/api/v1/launchers/api-risk"].includes(call.path)));
 
 async function choose(node: HTMLSelectElement, value: string) {
   await act(async () => {
@@ -82,6 +83,11 @@ async function testConnection() {
   await act(async () => button(t("settings-modelconfiguration.api_test"), dialog()).click());
   await flush();
 }
+/** The fine-grained uses are a fold (Advanced overrides) whose rows mount when it opens: render() opens it. */
+async function openOverrides() {
+  const header = document.querySelector<HTMLButtonElement>('[data-testid="model-config-advanced-overrides"] > button[aria-expanded="false"]');
+  if (header) await act(async () => header.click());
+}
 async function render() {
   function Harness() {
     const [open, onOpen] = useState<string | null>(null);
@@ -89,12 +95,14 @@ async function render() {
   }
   await act(async () => root.render(<Harness />));
   await flush();
+  await openOverrides();
   await open();
 }
 
 beforeEach(async () => {
   await initI18n("zh-Hans");
   calls = [];
+  previewWarning = () => "";
   result = undefined;
   providers[2].chat_effort = true;
   models.chat[2] = { id: "chat-none", efforts: [], no_effort: true };
@@ -103,6 +111,7 @@ beforeEach(async () => {
     const path = String(input).split("?")[0];
     const method = init?.method ?? "GET";
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    if (path.endsWith("/launchers/api-risk")) return json({ api_warning: previewWarning(body!) });
     calls.push({ path, method, body, headers: new Headers(init?.headers) });
     if (path.endsWith("/model-config")) return json({ purposes: [current], providers });
     if (path.endsWith("/purposes/assistant.supervise")) return json({ error: "not found" }, 404);
@@ -130,6 +139,20 @@ describe.each(["kb", "inbox.triage", "agent.delegate"])("%s Direct API editor", 
       effective: { provider: "launcher.messages", model: "saved-manual-model", effort: "provider-special" },
       fields: ["provider", "model", "effort"], provider_ids: providers.map((provider) => provider.id),
     };
+  });
+
+  it("clears the saved warning when a model-only draft preview returns none", async () => {
+    current.api_warning = "Saved Claude account risk";
+    current.override!.model = "claude-example";
+    current.effective.model = "claude-example";
+    previewWarning = (body) => (body.binding as { model: string }).model.includes("claude") ? current.api_warning! : "";
+    await render();
+    expect(dialog().textContent).toContain(current.api_warning);
+    typeModel("other-model");
+    await flush();
+    expect(dialog().querySelector('[data-testid="claude-api-warning"]')).toBeNull();
+    expect(modelInput()?.value).toBe("other-model");
+    expect(writes()).toEqual([]);
   });
 
   it("replaces Unverified with the successful draft result instead of keeping contradictory badges", async () => {

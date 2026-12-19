@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/assistant/todo/timeline"
+	"github.com/nwverse/persona/server/internal/assistant/todo/timeline/timelinewire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -181,11 +181,11 @@ func (s *Service) todoVerdictsWithCopies(ctx context.Context, ids []string, gone
 		if cp, ok := copied[id]; ok {
 			mergeEvidence(ev[id], &cp)
 		}
-		if cs := briefs.convs[briefs.of[id]]; len(cs) > 0 {
+		if cs := briefs.Convs[briefs.Of[id]]; len(cs) > 0 {
 			ev[id].conversations = append(ev[id].conversations, cs...)
 		}
 		queue = append(queue, steps[id]...)
-		for mate := range briefs.on[briefs.of[id]] {
+		for mate := range briefs.On[briefs.Of[id]] {
 			queue = append(queue, mate)
 		}
 	}
@@ -310,7 +310,7 @@ func (s *Service) todoVerdictsWithCopies(ctx context.Context, ids []string, gone
 			for _, c := range steps[id] {
 				v = max(v, verdicts[c])
 			}
-			for mate := range briefs.on[briefs.of[id]] {
+			for mate := range briefs.On[briefs.Of[id]] {
 				v = max(v, verdicts[mate])
 			}
 			if v != verdicts[id] {
@@ -342,7 +342,7 @@ func (s *Service) unshownConversationsFor(ctx context.Context, conversations []s
 // (every item of the kinds the timeline reads, not only the newest todoTimelineFeedCap): from the store in one query,
 // else from memory. An error when the store cannot tell.
 func (s *Service) todoFeedConversations(ctx context.Context, ids []string) (map[string][]string, error) {
-	kinds := timeline.FeedKinds()
+	kinds := timelinewire.FeedKinds()
 	if st := s.store(); st != nil {
 		fc, ok := st.(feedConversationStore)
 		if !ok {
@@ -390,6 +390,13 @@ func (s *Service) extensionRows(ctx context.Context, list []listedTodo, p todoPr
 		case v == todoUntold:
 			partial = true
 		default:
+			t.DecisionLater = nil
+			t.EffectiveDirectionID, t.EffectiveDirectionName = "", "" // extensions never receive the owner's direction topology
+			if t.Ask != nil {
+				ask := *t.Ask            // copy: Ask is a pointer into the shared read snapshot
+				ask.AskConversation = "" // web-only home hint; extensions keep the ask itself, not the owner's session id
+				t.Ask = &ask
+			}
 			out = append(out, t)
 		}
 	}
@@ -459,17 +466,22 @@ func (s *Service) extensionTodoVerdict(ctx context.Context, id string, copied *T
 // answers 503 todo_not_told_yet with Retry-After, and 503 when the store cannot tell, never 404, so an extension that
 // mirrors the to-dos keeps its copy (#12216). s.handle puts every such route behind it, so a route added later is too.
 func (s *Service) todoScoped(fn http.HandlerFunc) http.HandlerFunc {
+	return s.todoScopedWith(fn, func(w http.ResponseWriter, r *http.Request, id string, kept bool) bool {
+		return !kept || s.extensionTodoAllowed(r.Context(), w, id, nil, nil)
+	})
+}
+
+func (s *Service) todoScopedWith(fn http.HandlerFunc, allowed func(http.ResponseWriter, *http.Request, string, bool) bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(RoleHeader) == roleExtension {
 			ctx, id := r.Context(), r.PathValue("id")
-			if err := s.ensureTodosLoaded(ctx); err != nil {
-				apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+			if !s.todosReadable(ctx, w) {
 				return
 			}
 			s.todos.mu.RLock()
 			_, kept := s.todos.todos[id]
 			s.todos.mu.RUnlock()
-			if kept && !s.extensionTodoAllowed(ctx, w, id, nil, nil) {
+			if !allowed(w, r, id, kept) {
 				return
 			}
 		}
@@ -598,9 +610,9 @@ func (s *Service) todoTakeRefused(ctx context.Context, mid string, c proto.Sessi
 	return slices.ContainsFunc(holders, func(id string) bool { return hidden[id] })
 }
 
-// takeComputer is how computer mid stands when an extension's take finds no run of it listed (PUT
-// …/agents/{mid}/{sid}), getErr the read of that run: standingComputerRemoved when it is not one of the hub's
-// computers, standingComputerOffline when it is not connected now (or did not answer), "" when it is on (#12216). The
+// takeComputer is how computer mid stands when a take finds no run of it listed (PUT …/agents/{mid}/{sid}), getErr
+// the read of that run: standingComputerRemoved when it is not one of the hub's computers, standingComputerOffline
+// when it is not connected now (or did not answer), "" when it is on (#12216, #27110). The
 // manager's own fleet answers a computer that left from what it last listed, so its connection is read, never only
 // the read's error.
 func (s *Service) takeComputer(ctx context.Context, mid string, getErr error) string {

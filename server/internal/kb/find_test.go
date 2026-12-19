@@ -12,6 +12,86 @@ import (
 	"time"
 )
 
+func TestSearchProjectionsExcludeOperationReplayMetadata(t *testing.T) {
+	engine := testEngine(t, nil)
+	store := engine.Store
+	const id, opID, visible = "source", "private-operation-token", "orchardsearch"
+	if err := store.PutProject(&Project{Slug: id, Name: "Source"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.ApplyUser(KindProject, id, UserUpdate{OpID: opID, Update: Update{Name: visible, Log: visible}}); err != nil {
+		t.Fatal(err)
+	}
+	meta := store.entityPath(KindProject, id)
+	step := opIDReceiptSum(opID)
+	assertReplayStep(t, meta, opID, replayPrimary, true)
+	if err := ageFiles(store.Dir, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	private := []string{replayMetadataKey, opID, step, "kb-op:"}
+	assertPublic := func(line string) {
+		t.Helper()
+		for _, token := range private {
+			if strings.Contains(line, token) {
+				t.Fatalf("private token %q in %q", token, line)
+			}
+		}
+	}
+	checkQueries := func() {
+		t.Helper()
+		for _, query := range private {
+			if hits := engine.Search(query, false, 20); len(hits) != 0 {
+				t.Fatalf("search leaked %q: %+v", query, hits)
+			}
+			if hits := engine.Find(query, 20); len(hits) != 0 {
+				t.Fatalf("find leaked %q: %+v", query, hits)
+			}
+			if matches := engine.Matches(KindProject, id, query, 20); len(matches) != 0 {
+				t.Fatalf("matches leaked %q: %+v", query, matches)
+			}
+		}
+		hits := engine.Search(visible, false, 20)
+		matches := engine.Matches(KindProject, id, visible, 20)
+		if len(hits) != 2 || len(matches) != 2 {
+			t.Fatalf("expected metadata and log results: hits=%+v matches=%+v", hits, matches)
+		}
+		for _, hit := range hits {
+			assertPublic(hit.Line)
+		}
+		for _, match := range matches {
+			assertPublic(match.Line)
+		}
+	}
+	checkQueries()
+	cached, _, ok := engine.find.text(meta, engine.find.begin())
+	if !ok || !strings.Contains(cached.raw, visible) {
+		t.Fatal("expected searchable metadata to be cached")
+	}
+	assertPublic(cached.raw)
+
+	updateIndex(t, engine)
+	for _, name := range []string{"meta.json", "log.md"} {
+		rel := KindProject + "/" + id + "/" + name
+		stat := statFile(filepath.Join(store.Dir, rel))
+		for _, query := range []string{replayMetadataKey, step} {
+			filter := engine.searchFilter(words(query))
+			if filter == nil || !filter.skip(rel, stat) {
+				t.Fatalf("persistent index retained %q for %s", query, rel)
+			}
+		}
+		filter := engine.searchFilter(words(visible))
+		if filter == nil || filter.skip(rel, stat) {
+			t.Fatalf("persistent index dropped visible text from %s", rel)
+		}
+	}
+	checkQueries()
+	detail, err := engine.Get(KindProject, id, 0)
+	if err != nil || len(detail.Log) != 1 {
+		t.Fatalf("expected a projected project log: %+v %v", detail, err)
+	}
+	assertPublic(detail.Log[0])
+}
+
 func TestFindRanksEntriesAndMatchesLocateMessages(t *testing.T) {
 	st, err := NewStore(t.TempDir())
 	if err != nil {

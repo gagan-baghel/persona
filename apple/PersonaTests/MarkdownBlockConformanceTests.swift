@@ -1,4 +1,5 @@
 import MarkdownUI
+import PersonaKit
 import SwiftUI
 import Testing
 import UIKit
@@ -114,6 +115,74 @@ struct MarkdownBlockConformanceTests {
         let result = try await renderSizeAndInk(view)
         #expect(result.height > 10)
         #expect(result.inkPixels > 20)
+    }
+
+    @Test func singleTildeStrikethroughConformsToSharedFixtures() throws {
+        struct FixtureFile: Decodable {
+            struct Case: Decodable {
+                struct Input: Decodable { let markdown: String }
+                struct Expected: Decodable {
+                    let struck: [String]
+                    let text: String
+                }
+                let name: String
+                let input: Input
+                let expected: Expected
+            }
+            let cases: [Case]
+        }
+
+        let fixtureURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appending(path: "spec/fixtures/markdown/strikethrough.json")
+        let fixture = try JSONDecoder().decode(FixtureFile.self, from: Data(contentsOf: fixtureURL))
+        #expect(!fixture.cases.isEmpty)
+
+        for item in fixture.cases {
+            let escaped = SingleTildeEscape.apply(item.input.markdown)
+            let content = MarkdownContent(escaped)
+            let html = content.renderHTML()
+            let struck = try Self.extractDelSpans(from: html)
+
+            #expect(struck == item.expected.struck, "MarkdownUI struck mismatch for \(item.name): \(html)")
+            #expect(Self.plainText(fromHTML: html) == item.expected.text, "MarkdownUI HTML text mismatch for \(item.name): \(html)")
+            if item.expected.struck.isEmpty {
+                #expect(content.renderPlainText() == item.expected.text, "MarkdownUI plainText mismatch for \(item.name)")
+            }
+            if item.name == "tilde_in_link_label_and_url" {
+                #expect(html.contains("href=\"https://example.com/~user/a~b\""))
+            }
+        }
+
+        let memoContent = MarkdownMemo.content("Remaining ~14~16 ms gap")
+        #expect(try Self.extractDelSpans(from: memoContent.renderHTML()).isEmpty)
+        #expect(memoContent.renderPlainText() == "Remaining ~14~16 ms gap")
+
+        let row = AssistantRowText("Files ~/notes/a.md and ~/notes/b.md")
+        #expect(try Self.extractDelSpans(from: row.markdown.renderHTML()).isEmpty)
+        #expect(row.markdown.renderPlainText() == "Files ~/notes/a.md and ~/notes/b.md")
+        #expect(row.paths.paths == ["~/notes/a.md", "~/notes/b.md"])
+    }
+
+    private static func extractDelSpans(from html: String) throws -> [String] {
+        let regex = try NSRegularExpression(pattern: "<del>(.*?)</del>", options: [.dotMatchesLineSeparators])
+        let ns = html as NSString
+        return regex.matches(in: html, range: NSRange(location: 0, length: ns.length)).map { match in
+            ns.substring(with: match.range(at: 1))
+        }
+    }
+
+    private static func plainText(fromHTML html: String) -> String {
+        let stripped = html.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        return stripped
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

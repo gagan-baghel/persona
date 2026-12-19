@@ -32,6 +32,8 @@ export function installDevDiagnostics(): void {
   const record = new ShellDiagnostics(nodeFiles(dir));
   let stop: (() => void) | null = null;
   let crashes = false;
+  let desiredOn: boolean | null = null;
+  let toggleChain: Promise<void> = Promise.resolve();
 
   const start = () => {
     if (stop) return;
@@ -41,12 +43,21 @@ export function installDevDiagnostics(): void {
       crashes = true;
     }
     void record.note("shell", { event: "recording", version: app.getVersion(), electron: process.versions.electron, platform: process.platform });
-    const watched = new WeakSet<BrowserWindow>();
+    const windowCleanups = new Map<BrowserWindow, () => void>();
     const watch = (w: BrowserWindow) => {
-      if (watched.has(w)) return;
-      watched.add(w);
-      w.on("unresponsive", () => void record.note("window", { event: "unresponsive" }));
-      w.on("responsive", () => void record.note("window", { event: "responsive" }));
+      if (windowCleanups.has(w)) return;
+      const onUnresponsive = () => void record.note("window", { event: "unresponsive" });
+      const onResponsive = () => void record.note("window", { event: "responsive" });
+      const detach = () => {
+        if (!windowCleanups.delete(w)) return;
+        w.removeListener("unresponsive", onUnresponsive);
+        w.removeListener("responsive", onResponsive);
+        w.removeListener("closed", detach);
+      };
+      windowCleanups.set(w, detach);
+      w.on("unresponsive", onUnresponsive);
+      w.on("responsive", onResponsive);
+      w.once("closed", detach);
     };
     BrowserWindow.getAllWindows().forEach(watch);
     const onWindow = (_e: unknown, w: BrowserWindow) => watch(w);
@@ -64,8 +75,10 @@ export function installDevDiagnostics(): void {
     for (const [e, h] of powerHandlers) powerMonitor.on(e as "suspend", h);
     powerMonitor.on("thermal-state-change" as "suspend", onThermal as unknown as () => void);
     const timer = setInterval(() => void record.note("shell_minute", metricsFields(app.getAppMetrics(), powerMonitor.isOnBatteryPower())), MINUTE_MS);
+    timer.unref?.();
     stop = () => {
       clearInterval(timer);
+      for (const detach of [...windowCleanups.values()]) detach();
       app.removeListener("browser-window-created", onWindow);
       app.removeListener("render-process-gone", onRenderer);
       app.removeListener("child-process-gone", onChild);
@@ -80,15 +93,20 @@ export function installDevDiagnostics(): void {
   ipcMain.handle("desktop:dev-diagnostics-set", async (event, on: unknown) => {
     if (!allowed(event)) return { on: false };
     if (typeof on !== "boolean") throw new TypeError("Developing Persona expects a boolean");
-    if (on) {
-      await mkdir(dir, { recursive: true });
-      await writeFile(join(dir, ON_FILE), new Date().toISOString(), "utf8");
-      start();
-    } else {
-      stop?.();
-      stop = null;
-      await record.clear();
-    }
+    desiredOn = on;
+    const run = toggleChain.then(async () => {
+      if (on) {
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, ON_FILE), new Date().toISOString(), "utf8");
+        start();
+      } else {
+        stop?.();
+        stop = null;
+        await record.clear();
+      }
+    });
+    toggleChain = run.catch(() => {});
+    await run;
     return { on };
   });
 
@@ -98,7 +116,11 @@ export function installDevDiagnostics(): void {
     return { lines: await record.read(), crashDumps: await countDumps(since) };
   });
 
-  void readFile(join(dir, ON_FILE), "utf8").then(() => app.whenReady()).then(start, () => {});
+  void readFile(join(dir, ON_FILE), "utf8")
+    .then(() => app.whenReady())
+    .then(() => {
+      if (desiredOn === null) start();
+    }, () => {});
 }
 
 /** The crash dumps written since the switch went on: counted, never read. */

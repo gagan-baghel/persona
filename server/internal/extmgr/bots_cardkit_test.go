@@ -20,7 +20,8 @@ func TestCardEntityCalls(t *testing.T) {
 		t.Fatal("no card id")
 	}
 	w.api.find(t, "POST /open-apis/cardkit/v1/cards ", `"type":"card_json"`)
-	if mid, _ := w.feishu(t, assistantwire.FeishuPost, map[string]any{"card": botcard.CardEntityContent(id)})["message_id"].(string); mid == "" {
+	content := asJSON(map[string]any{"type": "card", "data": map[string]string{"card_id": id}})
+	if mid, _ := w.feishu(t, assistantwire.FeishuPost, map[string]any{"card": content})["message_id"].(string); mid == "" {
 		t.Fatal("the entity was not sent")
 	}
 	w.api.find(t, "POST /open-apis/im/v1/messages", `"msg_type":"interactive"`, id)

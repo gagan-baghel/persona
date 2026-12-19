@@ -26,15 +26,24 @@ final class HubNoticeUITests: XCTestCase {
         return app
     }
 
-    /// OK hides 「hub 会在空闲时自动更新」 and leaves auto-update on; it does not open the page either.
+    /// OK hides 「hub 会在空闲时自动更新」 and leaves auto-update on; it does not open the page either, which a tap on the
+    /// line itself does.
     @MainActor func testSeenKeepsAutoUpdateOn() throws {
         let hub = try hub(mode: "notice")
         let app = launch(hub, ["-tab", "dev"])
         let line = app.descendants(matching: .any)["agents.hubNotice"]
         XCTAssertTrue(line.waitForExistence(timeout: 15), "no hub line:\n\(app.debugDescription)")
+        // The hub page (Settings › Hub Version) by its identifier, not its title (#22907); found when the line opens it.
+        let page = app.descendants(matching: .any)["hub.page"].firstMatch
+        XCTAssertFalse(page.exists, "the hub page is open before any tap")
+        line.staticTexts.firstMatch.tap()
+        XCTAssertTrue(page.waitForExistence(timeout: 10), "a tap on the line did not open the hub page:\n\(app.debugDescription)")
+        app.buttons["sheet-close"].firstMatch.tap()
+        XCTAssertTrue(page.waitForNonExistence(timeout: 5), "the hub page did not close")
+        XCTAssertTrue(line.exists, "the line went with the page; nothing left to check 知道了 on")
         app.buttons["hubNotice.seen"].tap()
         XCTAssertTrue(line.waitForNonExistence(timeout: 5), "the line stayed after 知道了")
-        XCTAssertFalse(app.navigationBars["hub"].exists, "知道了 opened the hub page")
+        XCTAssertFalse(page.waitForExistence(timeout: 2), "知道了 opened the hub page")
         let s = try status(hub)
         XCTAssertEqual(s["auto"] as? Bool, true, "知道了 turned auto-update off")
         XCTAssertEqual(s["auto_notice"] as? Bool, false, "the hub was not told the notice was seen")

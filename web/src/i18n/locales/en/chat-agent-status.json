@@ -1,3 +1,20 @@
 {
-  "agent_status_repository": "Open repository"
+  "agent_status_repository": "Open repository",
+  "customize_status_line": "Customize status line",
+  "status_line_title": "Status line",
+  "reset_defaults": "Reset",
+  "item_workspace": "Workspace",
+  "item_context": "Context",
+  "item_speed": "Speed",
+  "item_runtime": "Runtime",
+  "item_quota": "Quota",
+  "move_up": "Move {item} up",
+  "move_down": "Move {item} down",
+  "speed_stream": "{rate} tok/s",
+  "speed_stream_title": "Output speed: {rate} tok/s",
+  "speed_turn": "~{rate} tok/s avg",
+  "speed_turn_title": "Observed turn average: {rate} tok/s (includes wait for first token and tools)",
+  "speed_no_data": "No data yet",
+  "quota_details": "Usage & quota details",
+  "all_hidden_hint": "Status line items hidden"
 }

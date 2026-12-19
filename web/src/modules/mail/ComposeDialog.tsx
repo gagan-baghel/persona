@@ -77,13 +77,16 @@ function OwnedComposeDialog({ draftKey, initial, accounts, onClose, manager }: C
   };
   const keepOrDrop = () => {
     now.current.done = true;
-    if (dirty) kept.set(draftKey, d);
-    else kept.delete(draftKey);
+    if (!sendLock.current) {
+      if (dirty) kept.set(draftKey, d);
+      else kept.delete(draftKey);
+    }
     onClose();
   };
   const cancel = () => {
     now.current.done = true;
     kept.delete(draftKey);
+    pendingRestores.delete(draftKey);
     onClose();
   };
   const send = async () => {
@@ -103,16 +106,19 @@ function OwnedComposeDialog({ draftKey, initial, accounts, onClose, manager }: C
     try {
       await sendMail(d, manager);
       toast(t("inbox-composedialog.sent"), "ok");
-      onClose();
+      if (at.mounted) onClose();
     } catch (e) {
       sendLock.current = false;
       // still open: the mail stays in it to retry; gone: kept for the next "Reply"
-      if (at.mounted) at.done = false;
-      else if (pendingRestores.get(draftKey) === attempt) kept.set(draftKey, d);
-      setError(t("inbox-composedialog.send_failed", { error: errorText(e) }));
+      if (at.mounted) {
+        at.done = false;
+        setError(t("inbox-composedialog.send_failed", { error: errorText(e) }));
+      } else if (pendingRestores.get(draftKey) === attempt) {
+        kept.set(draftKey, d);
+      }
     } finally {
       if (pendingRestores.get(draftKey) === attempt) pendingRestores.delete(draftKey);
-      setSending(false);
+      if (at.mounted) setSending(false);
     }
   };
 

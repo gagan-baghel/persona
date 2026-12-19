@@ -16,4 +16,6 @@ internal fun ConnectionState.title(): String? = when (this) {
     ConnectionState.NeedsLocalNetworkPermission -> R.string.app_connection_local_network
     ConnectionState.CertificateMismatch -> R.string.app_connection_certificate
     ConnectionState.Revoked -> R.string.app_connection_revoked
+    ConnectionState.AppTooOld -> R.string.app_connection_app_too_old
+    ConnectionState.HubTooOld -> R.string.app_connection_hub_too_old
 }?.let { stringResource(it) }

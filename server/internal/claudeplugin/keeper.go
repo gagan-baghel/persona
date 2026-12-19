@@ -5,9 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/fslock"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -44,7 +46,8 @@ func NewKeeper(m *Manager) *Keeper {
 	k := &Keeper{m: m, First: DefaultFirst, Every: DefaultEvery, Backoff: DefaultBackoff, Poll: DefaultPoll,
 		subs: map[int]func(proto.ClaudePlugin){}, wake: make(chan struct{}, 1)}
 	if st, err := ReadStatus(m.DataDir); err == nil {
-		k.status = st
+		copied := cloneStatus(*st)
+		k.status = &copied
 		k.written = k.statusTime()
 	}
 	return k
@@ -57,8 +60,27 @@ func (k *Keeper) Status() *proto.ClaudePlugin {
 	if k.status == nil {
 		return nil
 	}
-	st := *k.status
+	st := cloneStatus(*k.status)
 	return &st
+}
+
+func cloneStatus(st proto.ClaudePlugin) proto.ClaudePlugin {
+	st.ConfigDirs = slices.Clone(st.ConfigDirs)
+	return st
+}
+
+func (k *Keeper) pollInterval() time.Duration {
+	if k.Poll > 0 {
+		return k.Poll
+	}
+	return DefaultPoll
+}
+
+func (k *Keeper) everyInterval() time.Duration {
+	if k.Every > 0 {
+		return k.Every
+	}
+	return DefaultEvery
 }
 
 // Subscribe calls f with every new status until the returned function is called.
@@ -75,6 +97,20 @@ func (k *Keeper) Subscribe(f func(proto.ClaudePlugin)) func() {
 	}
 }
 
+// PluginID is the id of the plugin this build carries ("" when it carries none).
+func (k *Keeper) PluginID() string {
+	if k.m.Bundle == nil {
+		return ""
+	}
+	return k.m.Bundle.ID()
+}
+
+// Owns is the manager's Owns: whether the plugin id that a session of config directory dir is asked to turn on is
+// this build's own, installed from the node's own folder.
+func (k *Keeper) Owns(ctx context.Context, id, dir string) (bool, string) {
+	return k.m.Owns(ctx, id, dir)
+}
+
 // Wake asks for a check now.
 func (k *Keeper) Wake() {
 	select {
@@ -86,10 +122,10 @@ func (k *Keeper) Wake() {
 // Run checks until ctx ends.
 func (k *Keeper) Run(ctx context.Context) {
 	failures := 0
-	next := k.First
+	next := max(k.First, 0)
 	for {
 		timer := time.NewTimer(next)
-		poll := time.NewTicker(k.Poll)
+		poll := time.NewTicker(k.pollInterval())
 	wait:
 		for {
 			select {
@@ -111,14 +147,16 @@ func (k *Keeper) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		every := k.everyInterval()
 		if err != nil || st.State == proto.ClaudePluginError {
-			next = k.Backoff[min(failures, len(k.Backoff)-1)]
-			if failures >= len(k.Backoff) {
-				next = k.Every
+			if failures < len(k.Backoff) && k.Backoff[failures] > 0 {
+				next = k.Backoff[failures]
+			} else {
+				next = every
 			}
 			failures++
 		} else {
-			failures, next = 0, k.Every
+			failures, next = 0, every
 		}
 		st.NextCheck = time.Now().Add(next).UTC()
 		k.publish(st, true)
@@ -150,16 +188,34 @@ func (k *Keeper) statusTime() time.Time {
 }
 
 // publish makes st the status and tells the subscribers when it says something new. save writes it to the status
-// file first (the check wrote it without NextCheck).
+// file first (the check wrote it without NextCheck), unless another command updated the status file meanwhile.
 func (k *Keeper) publish(st proto.ClaudePlugin, save bool) {
+	var t time.Time
 	if save {
-		_ = writeStatus(k.m.DataDir, st)
+		if unlock, err := fslock.LockFile(filepath.Join(k.m.DataDir, lockName)); err == nil {
+			if !st.CheckedAt.IsZero() {
+				if cur, err := ReadStatus(k.m.DataDir); err == nil && (!cur.CheckedAt.Equal(st.CheckedAt) || !sameStatus(*cur, st)) {
+					st = *cur
+				} else {
+					_ = writeStatus(k.m.DataDir, st)
+				}
+			} else {
+				_ = writeStatus(k.m.DataDir, st)
+			}
+			t = k.statusTime()
+			unlock()
+		} else {
+			_ = writeStatus(k.m.DataDir, st)
+			t = k.statusTime()
+		}
+	} else {
+		t = k.statusTime()
 	}
-	t := k.statusTime()
+	stored := cloneStatus(st)
 	k.mu.Lock()
 	k.written = t
-	news := k.status == nil || !sameStatus(*k.status, st)
-	k.status = &st
+	news := k.status == nil || !sameStatus(*k.status, stored)
+	k.status = &stored
 	subs := make([]func(proto.ClaudePlugin), 0, len(k.subs))
 	for _, f := range k.subs {
 		subs = append(subs, f)
@@ -169,7 +225,7 @@ func (k *Keeper) publish(st proto.ClaudePlugin, save bool) {
 		return
 	}
 	for _, f := range subs {
-		f(st)
+		f(cloneStatus(stored))
 	}
 }
 

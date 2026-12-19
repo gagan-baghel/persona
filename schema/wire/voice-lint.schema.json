@@ -1,0 +1,214 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "voice-lint.schema.json",
+  "title": "Outbound voice lint",
+  "description": "Deterministic outbound voice and fact lint findings attached to approval cards and optional owner edit reasons shared across all clients.",
+  "x-out": {
+    "go": "server/internal/proto/voice_lint_gen.go",
+    "ts": "web/src/lib/voice-lint-wire.ts",
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/VoiceLintWire.swift",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/VoiceLintWire.kt",
+    "arkts": "harmony/entry/src/main/ets/models/VoiceLintWire.ets"
+  },
+  "$defs": {
+    "OutboundVoiceGateMode": {
+      "description": "Opt-in outbound voice gate operating mode: off (default, silent SHA-256 tamper binding only), advisory (non-blocking collapsed soft hints), or strict (blocking acknowledgement lock on high-precision hard blocks).",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "off",
+        "advisory",
+        "strict"
+      ]
+    },
+    "VoiceLintLang": {
+      "description": "Detected language of the outbound message draft.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "zh",
+        "en"
+      ]
+    },
+    "VoiceLintEditReason": {
+      "description": "Optional owner-selected classification of why an outbound draft was edited or declined.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "too_long",
+        "tone",
+        "fact_error",
+        "overstepped",
+        "other"
+      ]
+    },
+    "VoiceLintHardBlockCode": {
+      "description": "High-severity deterministic fact, polarity, integrity, or commitment guard finding code.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "MISSING_URL",
+        "MISSING_MENTION",
+        "POLARITY_FLIP",
+        "FABRICATED_NEGATION",
+        "NEW_NUMBER",
+        "ENTITY_NUM_SWAP",
+        "NEW_STATUS",
+        "UNPROMPTED_COMMITMENT",
+        "MISSING_TIME"
+      ]
+    },
+    "VoiceLintSoftHintCode": {
+      "description": "Non-blocking advisory code covering style, length, downgraded fact/status heuristics, and advisory-mode findings.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "EMOJI",
+        "ZH_MSG_CLICHE",
+        "TRAILING_PERIOD",
+        "FORBIDDEN_SYM",
+        "EXCESS_PARENS",
+        "CJK_LATIN_SPACE",
+        "REDUNDANT_HI",
+        "NOTIFY_ASK_TAIL",
+        "ZH_MSG_LONG",
+        "ZH_MSG_TOO_LONG",
+        "EN_MSG_FILLER",
+        "EN_DASH",
+        "EN_MSG_LONG",
+        "EN_MSG_TOO_LONG",
+        "MISSING_URL",
+        "MISSING_MENTION",
+        "POLARITY_FLIP",
+        "FABRICATED_NEGATION",
+        "NEW_NUMBER",
+        "ENTITY_NUM_SWAP",
+        "NEW_STATUS",
+        "UNPROMPTED_COMMITMENT",
+        "MISSING_TIME"
+      ]
+    },
+    "VoiceAutoFixCode": {
+      "description": "Zero-semantic-risk mechanical formatting fix applied to a draft before card presentation.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "cjk_latin_space",
+        "trailing_period"
+      ]
+    },
+    "VoiceLintObservationCode": {
+      "description": "Anonymous telemetry-only observation code classifying raw or redundant entity identifier presentation in outbound prose.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "REDUNDANT_URL_ID",
+        "RAW_INTERNAL_HANDLE",
+        "BARE_LABELED_ENTITY_ID",
+        "BARE_NUMERIC_ID",
+        "BARE_MR_REF",
+        "BUILD_VERSION_4PART"
+      ]
+    },
+    "VoiceLintObservation": {
+      "description": "Anonymous telemetry-only count for one entity presentation observation code; carries no raw matched identifier or prose.",
+      "type": "object",
+      "required": [
+        "code",
+        "count"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/VoiceLintObservationCode"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of occurrences of this observation code in the scanned text."
+        }
+      }
+    },
+    "VoiceLintHardBlock": {
+      "description": "One blocking integrity or fact warning requiring owner review and explicit acknowledgement before sending.",
+      "type": "object",
+      "required": [
+        "code",
+        "msg"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/VoiceLintHardBlockCode"
+        },
+        "msg": {
+          "type": "string",
+          "description": "Concise human-readable description of the blocking finding."
+        },
+        "source_clause": {
+          "type": "string",
+          "description": "Relevant clause from the source brief or reference context, when anchored to source text."
+        },
+        "out_clause": {
+          "type": "string",
+          "description": "Corresponding clause in the outgoing draft that triggered the finding."
+        }
+      }
+    },
+    "VoiceLintSoftHint": {
+      "description": "One non-blocking style or length suggestion shown in a collapsed secondary section.",
+      "type": "object",
+      "required": [
+        "code",
+        "msg"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/VoiceLintSoftHintCode"
+        },
+        "msg": {
+          "type": "string",
+          "description": "Concise human-readable style or length advisory."
+        }
+      }
+    },
+    "VoiceLintReport": {
+      "description": "Server-computed deterministic voice and fact lint report attached to an outbound approval card or reply suggestion.",
+      "type": "object",
+      "required": [
+        "lang"
+      ],
+      "properties": {
+        "lang": {
+          "$ref": "#/$defs/VoiceLintLang"
+        },
+        "hard_blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VoiceLintHardBlock"
+          },
+          "description": "High-severity fact, polarity, integrity, or commitment alerts rendered prominently at the top of the card."
+        },
+        "soft_hints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VoiceLintSoftHint"
+          },
+          "description": "Non-blocking language-specific style and length advisories collapsed by default."
+        },
+        "auto_fixes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VoiceAutoFixCode"
+          },
+          "description": "Zero-semantic-risk mechanical formatting fixes already applied to the frozen draft before card presentation."
+        },
+        "observations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VoiceLintObservation"
+          },
+          "description": "Anonymous server-side telemetry observations for outbound entity presentation; omitted from approval-card wire payloads."
+        }
+      }
+    }
+  }
+}

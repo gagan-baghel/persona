@@ -1,4 +1,4 @@
-Explicitly merge two open to-dos atomically (todos_v2). The target gains repository, PR and issue links, active blockers and decisions. Children move without cycles and prerequisites follow the target. The source closes with merged_into.{{template "shared/mcp_language" .}}
+Explicitly merge two open to-dos atomically. The target gains repository, PR and issue links, active blockers and decisions. Children move without cycles and prerequisites follow the target. The source closes with merged_into.{{template "shared/mcp_language" .}}
 
 ```json
 {

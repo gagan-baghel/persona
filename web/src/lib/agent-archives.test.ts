@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
 import {
-  AGENT_ARCHIVE_CLOSE_FEATURE, AGENT_ARCHIVES_FEATURE, archiveAgent, archiveOffers, closeBusyReason, closeOffer, offerSessionDelete, restoreAgent,
+  AGENT_ARCHIVE_CLOSE_FEATURE, AGENT_ARCHIVES_FEATURE, archiveAgent, archiveBusy, archiveOffers, closeBusyReason, closeOffer, isUnanswerableClaudeBg, offerSessionDelete, restoreAgent,
   type ArchiveDeps, type CloseResult,
 } from "./agent-archives";
 import { t } from "../i18n";
@@ -11,6 +11,55 @@ import type { Session } from "./types";
 
 const both = [AGENT_ARCHIVES_FEATURE, AGENT_ARCHIVE_CLOSE_FEATURE];
 const open: Session = { machine_id: "mac", session_id: "s1", title: "Fix the build", cwd: "/w/app", status: "idle", state: "idle", agent: "claude", pane_id: "w1:p1" };
+
+it("allows archiving with only a daemon and waits for a finite command", () => {
+  const daemon = { id: "preview", kind: "shell", daemon: true };
+  expect(archiveBusy({ ...open, background: [daemon] })).toBe(false);
+  expect(archiveBusy({ ...open, background: [daemon, { id: "build", kind: "shell" }] })).toBe(true);
+});
+
+describe("unanswerable Claude background sessions", () => {
+  const blocked: Session = { ...open, pane_id: undefined, source_kind: "claude_bg", status: "blocked", state: "needs_you", pending_interactions: 0 };
+
+  it("offers Archive with absent capabilities or no terminal and approval", () => {
+    for (const capabilities of [undefined, { read: true, send: false, interrupt: false, terminal: false, approve: false }]) {
+      const row = { ...blocked, capabilities };
+      expect(isUnanswerableClaudeBg(row)).toBe(true);
+      expect(archiveBusy(row)).toBe(false);
+      expect(archiveOffers(row, both)).toEqual({ archive: "ok", close: "no" });
+    }
+    const olderRow = { ...blocked, pending_interactions: undefined };
+    expect(isUnanswerableClaudeBg(olderRow)).toBe(true);
+    expect(archiveBusy(olderRow)).toBe(false);
+  });
+
+  it("keeps ordinary blocked sessions and answerable background sessions busy", () => {
+    for (const variant of [
+      { source_kind: undefined }, { source_kind: "runtime" }, { status: "idle" },
+      { status: "working", state: "working" }, { pending_interactions: 1 },
+      { capabilities: { read: true, send: false, terminal: false, approve: true } },
+      { capabilities: { read: true, send: false, terminal: true, approve: false } },
+    ] as Partial<Session>[]) {
+      const row = { ...blocked, ...variant };
+      expect(isUnanswerableClaudeBg(row), JSON.stringify(variant)).toBe(false);
+      expect(archiveBusy(row), JSON.stringify(variant)).toBe(true);
+      expect(archiveOffers(row, both).archive, JSON.stringify(variant)).toBe("busy");
+    }
+  });
+
+  it("still refuses Archive when other work is active", () => {
+    for (const variant of [
+      { starting: true }, { state: "working" }, { background_working: true }, { background_waiting: true },
+      { background: [{ id: "pending", kind: "shell" }] }, { background_count: 1 },
+      { subagents: [{ id: "a", session_id: "a", running: true }] }, { running_subagents: 1 },
+      { workflows: [{ task_id: "workflow", status: "running", running: true }] }, { running_workflows: 1 },
+    ] as Partial<Session>[]) {
+      const row = { ...blocked, ...variant };
+      expect(archiveBusy(row), JSON.stringify(variant)).toBe(true);
+      expect(archiveOffers(row, both).archive, JSON.stringify(variant)).toBe("busy");
+    }
+  });
+});
 
 describe("what the menus offer", () => {
   it("archives and closes an idle Claude agent open in a tab", () => {

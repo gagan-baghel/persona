@@ -42,7 +42,7 @@ protocol/replay, tool-result and task-policy guidance; they are not represented 
 | `task_successor.md` | `assistant/tasks_successor.go` | Existing English wrapper around previous Agent identity/reply and current original task text. Unchanged. |
 | `dispatch_task.md` | `assistant/dispatch.go` | Existing English sender/assignment boundary around the original assignment. Unchanged. |
 | `worker_supervise.md` | `assistant/task_leader.go` | Existing English supervision guidance plus source task/criteria/reports/evidence. Unchanged. |
-| `launcher_repair.md` | `assistant/launcher_repair.go` | Existing English repair task with source launchers/errors and fixed scope. Unchanged. |
+| `launcher_repair.md` | `assistant/models/launcher_repair.go` | Existing English repair task with source launchers/errors and fixed scope. Unchanged. |
 
 ## Compatibility and verification boundaries
 

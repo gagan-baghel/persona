@@ -356,7 +356,12 @@ func applyCardChanges(next *State, changes []CardChange) error {
 // CanonicalCwd normalizes remote path syntax without consulting the hub filesystem.
 // The node must resolve symlinks and verify the directory before binding it.
 func CanonicalCwd(cwd string) (string, error) {
-	if len(cwd) > MaxPathBytes || strings.ContainsRune(cwd, 0) || !utf8.ValidString(cwd) {
+	if len(cwd) > MaxPathBytes || !utf8.ValidString(cwd) || strings.ContainsFunc(cwd, unicode.IsControl) {
+		return "", invalid("invalid workspace path")
+	}
+	slashed := strings.ReplaceAll(cwd, "\\", "/")
+	if strings.HasPrefix(slashed, "//?/") || strings.HasPrefix(slashed, "//./") || strings.HasPrefix(slashed, "/??/") ||
+		slashed == "//?" || slashed == "//." || slashed == "/??" {
 		return "", invalid("invalid workspace path")
 	}
 	if len(cwd) >= 2 && ((cwd[0] >= 'a' && cwd[0] <= 'z') || (cwd[0] >= 'A' && cwd[0] <= 'Z')) && cwd[1] == ':' {
@@ -367,7 +372,7 @@ func CanonicalCwd(cwd string) (string, error) {
 	}
 	if strings.HasPrefix(cwd, "\\\\") || strings.HasPrefix(cwd, "//") {
 		parts := strings.Split(strings.ReplaceAll(cwd[2:], "\\", "/"), "/")
-		if len(parts) < 2 || parts[0] == "" || parts[1] == "" || parts[0] == "." || parts[0] == ".." || parts[1] == "." || parts[1] == ".." {
+		if len(parts) < 2 || parts[0] == "" || parts[1] == "" || parts[0] == "." || parts[0] == ".." || parts[0] == "?" || parts[1] == "." || parts[1] == ".." {
 			return "", invalid("UNC workspace path needs a server and share")
 		}
 		root := "//" + strings.ToLower(parts[0]) + "/" + strings.ToLower(parts[1])

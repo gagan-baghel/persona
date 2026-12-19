@@ -5,6 +5,7 @@ package statestore
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/todo/state"
@@ -17,6 +18,9 @@ import (
 
 // Record is the manager storage shape shared with the database.
 type Record = db.TodoStateRecord
+
+// UndispatchedWaitReviewBy identifies the automatic supervisor recheck of an agentless to-do.
+const UndispatchedWaitReviewBy = "todo_wait"
 
 // Observation is the canonical state read alongside the database's version guard.
 type Observation struct{ snapshot state.Snapshot }
@@ -42,6 +46,27 @@ func ReadDisplay(row db.TodoStateRow, id string, now time.Time) (assistantwire.T
 		return assistantwire.TodoDisplayState{}, err
 	}
 	return stateadapt.DisplayOf(observed.snapshot), nil
+}
+
+// DisplayStates restores every canonical row for one projection. observe receives each row before the legacy-axis
+// skip so list-cache deadlines still see dates on rows the canonical state has not taken over yet.
+func DisplayStates(rows map[string]db.TodoStateRow, now time.Time, observe func(db.TodoStateRow)) (map[string]assistantwire.TodoDisplayState, error) {
+	out := make(map[string]assistantwire.TodoDisplayState, len(rows))
+	for id, row := range rows {
+		if observe != nil {
+			observe(row)
+		}
+		// Rows an earlier manager has yet to write still use the compatible legacy view.
+		if row.State.Lifecycle == "" && row.State.ExecutionState == "" {
+			continue
+		}
+		display, err := ReadDisplay(row, id, now)
+		if err != nil {
+			return nil, fmt.Errorf("restore todo state for %s: %w", id, err)
+		}
+		out[id] = display
+	}
+	return out, nil
 }
 
 func restoreAt(now time.Time, record Record, doneAt, seenAt, somedayUntil *time.Time, doneBy, startError, id, supervision, review, wait, ask string) (Observation, error) {
@@ -143,7 +168,13 @@ func (Machine) SupervisionChange(row db.TodoStateRow, ledger db.TodoSupervisionR
 	record := Record(stateadapt.Store(next))
 	record.Lifecycle = ""
 	if record.ExecutionState == "idle" {
-		record.ExecutionState = "running"
+		var previous struct {
+			By string `json:"by"`
+		}
+		_ = json.Unmarshal(row.SupervisionReview, &previous)
+		if previous.By != UndispatchedWaitReviewBy || row.State.ExecutionState != "waiting_external" {
+			record.ExecutionState = "running"
+		}
 	}
 	return record, nil
 }

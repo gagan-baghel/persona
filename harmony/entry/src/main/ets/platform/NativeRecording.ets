@@ -59,6 +59,145 @@ export interface NativeRecordingStop {
   duration: number;
 }
 
+const MAX_PENDING_WRITE_BYTES: number = 4 * 1024 * 1024;
+const MAX_COALESCED_WRITE_BYTES: number = 64 * 1024;
+
+/**
+ * Non-blocking async buffered audio write pipeline.
+ * Copies incoming PCM buffers off the `AudioCapturer.on('readData')` main-thread callback,
+ * coalesces queued chunks into sequential `fileIo.write(...)` calls, enforces a backpressure
+ * ceiling, and guarantees full drain before file finalize (`fsync`/`close`).
+ */
+export class AudioWriteQueue {
+  private readonly writer: (buffer: ArrayBuffer) => Promise<number>;
+  private readonly onFailure: (reason: string) => void;
+  private readonly maxPendingBytes: number;
+  private readonly onWritten: ((totalWrittenBytes: number) => void) | undefined;
+  private chunks: Uint8Array[] = [];
+  private pendingBytes: number = 0;
+  private writtenBytes: number = 0;
+  private enqueuedBytes: number = 0;
+  private writeCalls: number = 0;
+  private flushing: boolean = false;
+  private closed: boolean = false;
+  private failed: boolean = false;
+  private drainPromise: Promise<void> | undefined;
+
+  constructor(
+    writer: (buffer: ArrayBuffer) => Promise<number>,
+    onFailure: (reason: string) => void,
+    maxPendingBytes: number = MAX_PENDING_WRITE_BYTES,
+    onWritten?: (totalWrittenBytes: number) => void,
+    initialWrittenBytes: number = 0
+  ) {
+    this.writer = writer;
+    this.onFailure = onFailure;
+    this.maxPendingBytes = Math.max(4096, maxPendingBytes);
+    this.onWritten = onWritten;
+    this.writtenBytes = Math.max(0, Math.trunc(initialWrittenBytes));
+  }
+
+  get totalWrittenBytes(): number { return this.writtenBytes; }
+  get totalEnqueuedBytes(): number { return this.enqueuedBytes; }
+  get queuedBytes(): number { return this.pendingBytes; }
+  get totalWriteCalls(): number { return this.writeCalls; }
+  get hasFailed(): boolean { return this.failed; }
+
+  enqueue(data: ArrayBuffer): boolean {
+    if (this.failed || this.closed) return false;
+    const bytes = data.byteLength;
+    if (!bytes) return true;
+    if (this.pendingBytes + bytes > this.maxPendingBytes) {
+      this.fail('recording_write_failed');
+      return false;
+    }
+    const copy = new Uint8Array(bytes);
+    copy.set(new Uint8Array(data));
+    this.chunks.push(copy);
+    this.pendingBytes += bytes;
+    this.enqueuedBytes += bytes;
+    this.pump();
+    return true;
+  }
+
+  private fail(reason: string): void {
+    if (this.failed) return;
+    this.failed = true;
+    this.chunks = [];
+    this.pendingBytes = 0;
+    try { this.onFailure(reason); } catch (_) {}
+  }
+
+  private takeBatch(): ArrayBuffer | undefined {
+    if (this.chunks.length === 0) return undefined;
+    const first = this.chunks[0];
+    if (this.chunks.length === 1 || first.byteLength >= MAX_COALESCED_WRITE_BYTES) {
+      this.chunks.shift();
+      return first.buffer;
+    }
+    let total = 0;
+    let count = 0;
+    while (count < this.chunks.length && (count === 0 || total + this.chunks[count].byteLength <= MAX_COALESCED_WRITE_BYTES)) {
+      total += this.chunks[count].byteLength;
+      count++;
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (let i = 0; i < count; i++) {
+      const part = this.chunks[i];
+      merged.set(part, offset);
+      offset += part.byteLength;
+    }
+    this.chunks.splice(0, count);
+    return merged.buffer;
+  }
+
+  private pump(): void {
+    if (this.flushing || this.failed || this.chunks.length === 0) return;
+    this.flushing = true;
+    const run = async (): Promise<void> => {
+      try {
+        while (!this.failed && this.chunks.length > 0) {
+          const batch = this.takeBatch();
+          if (!batch) break;
+          this.writeCalls++;
+          const batchBytes = batch.byteLength;
+          try {
+            const written = await this.writer(batch);
+            if (written !== batchBytes) {
+              this.fail('recording_write_failed');
+              return;
+            }
+            this.writtenBytes += written;
+            if (this.onWritten) {
+              try { this.onWritten(this.writtenBytes); } catch (_) {}
+            }
+          } finally {
+            this.pendingBytes = Math.max(0, this.pendingBytes - batchBytes);
+          }
+        }
+      } catch (_) {
+        this.fail('recording_write_failed');
+      } finally {
+        this.flushing = false;
+        if (!this.failed && this.chunks.length > 0) this.pump();
+      }
+    };
+    this.drainPromise = run();
+  }
+
+  async drain(): Promise<number> {
+    this.closed = true;
+    while (this.flushing || (!this.failed && this.chunks.length > 0)) {
+      if (!this.flushing && !this.failed && this.chunks.length > 0) this.pump();
+      const pending = this.drainPromise;
+      if (pending) await pending;
+      else break;
+    }
+    return this.writtenBytes;
+  }
+}
+
 // Recognize from the same PCM frames saved by the recorder. Only completed utterances leave this recognizer.
 export class NativeMeetingSpeech {
   private engine:speechRecognizer.SpeechRecognitionEngine|undefined;
@@ -301,7 +440,13 @@ export class NativeRecording {
     catch (_) { if (this.roomSpeech===speech) { speech.release(); this.roomSpeech=undefined; failed(); } }
   }
 
+  static onCaptureLifecycle: ((active: boolean, id: string, participant: boolean) => void) | undefined = undefined;
+  static onPlaybackLifecycle: ((active: boolean, id: string, title: string) => void) | undefined = undefined;
+
   private generation: number = 0;
+  private writeQueue: AudioWriteQueue | undefined;
+  private onSamplesCallback: ((samples: number) => void) | undefined;
+  private truncating: boolean = false;
   private stopping: Promise<NativeRecordingStop> | undefined;
   private asr: speechRecognizer.SpeechRecognitionEngine | undefined;
   private asrSession: string = '';
@@ -350,21 +495,21 @@ export class NativeRecording {
       }
       if (generation !== this.generation) { await capturer.release(); throw new Error('request_updated'); }
       this.capturer = capturer;
+      this.onSamplesCallback = onSamples;
+      const fd = output.fd;
+      this.writeQueue = this.createWriteQueue(fd, generation, onLimit, onSamples, 0);
       const listener = (data: ArrayBuffer): void => {
-        if (generation !== this.generation || this.fileDescriptor < 0 || this.readFailed) return;
+        if (generation !== this.generation || this.truncating || this.fileDescriptor < 0 || this.readFailed) return;
         const bytes = data.byteLength;
         if (!bytes || bytes % 2 !== 0) { this.readFailed = true; onLimit('recording_write_failed'); return; }
         if (this.activeBytes + bytes > MAX_RECORDING_BYTES) { this.readFailed = true; onLimit('recording_limit'); return; }
-        try {
-          const written = fileIo.writeSync(this.fileDescriptor, data);
-          if (written !== bytes) { this.readFailed = true; onLimit('recording_write_failed'); return; }
-          this.activeBytes += written;
-          if (onSamples) { try { onSamples(Math.floor(this.activeBytes/2)); } catch (_) {} }
-          if (this.roomSpeech) {
-            try { this.roomSpeech.feed(this.voiceStop || Date.now()<this.silenceUntil ? new ArrayBuffer(data.byteLength) : data); }
-            catch (_) { this.roomSpeech.release(); this.roomSpeech=undefined; this.speechFailed?.(); }
-          }
-        } catch (_) { this.readFailed = true; onLimit('recording_write_failed'); }
+        this.activeBytes += bytes;
+        const queue = this.writeQueue;
+        if (!queue || !queue.enqueue(data)) { this.readFailed = true; return; }
+        if (this.roomSpeech) {
+          try { this.roomSpeech.feed(this.voiceStop || Date.now() < this.silenceUntil ? new ArrayBuffer(bytes) : data); }
+          catch (_) { this.roomSpeech.release(); this.roomSpeech = undefined; this.speechFailed?.(); }
+        }
       };
       this.readListener = listener;
       capturer.on('readData', listener);
@@ -375,6 +520,7 @@ export class NativeRecording {
         (failure as Object as Record<string, Object>)['recordingStop'] = stopped as Object;
         throw failure;
       }
+      try { NativeRecording.onCaptureLifecycle?.(true, this.activeId, participant); } catch (_) {}
       return path;
     } catch (error) {
       const failure = error instanceof Error ? error : new Error('recording_start_failed');
@@ -392,23 +538,38 @@ export class NativeRecording {
   async stop(): Promise<NativeRecordingStop> {
     this.stopRoomVoice();
     if (this.stopping) return this.stopping;
-    const path = this.activePath, fd = this.fileDescriptor, bytes = this.activeBytes;
-    const capturer = this.capturer, listener = this.readListener, speech=this.roomSpeech;
-    const sourceChange=this.changingSource; this.echoActive=false; this.onCaptureFailure=undefined;
-    this.roomSpeech=undefined; this.speechFailed=undefined;
+    const path = this.activePath, fd = this.fileDescriptor, bytes = this.activeBytes, activeId = this.activeId;
+    const capturer = this.capturer, listener = this.readListener, speech = this.roomSpeech, writeQueue = this.writeQueue;
+    const sourceChange = this.changingSource; this.echoActive = false; this.onCaptureFailure = undefined;
+    this.onSamplesCallback = undefined; this.truncating = false;
+    this.roomSpeech = undefined; this.speechFailed = undefined; this.writeQueue = undefined;
     this.generation++;
     this.capturer = undefined; this.readListener = undefined; this.fileDescriptor = -1;
     this.activeId = ''; this.activePath = ''; this.activeBytes = 0;
-    const result: NativeRecordingStop = { path, bytes, duration: bytes / BYTES_PER_SECOND };
     this.stopping = (async (): Promise<NativeRecordingStop> => {
-      if (capturer) await this.releaseCapturer(capturer,listener);
-      if (sourceChange) await sourceChange.catch(()=>false);
-      if (speech) await speech.finish();
-      if (fd >= 0) {
-        try { fileIo.fsyncSync(fd); } catch (_) { }
-        try { fileIo.closeSync(fd); } catch (_) { }
+      try {
+        if (capturer) await this.releaseCapturer(capturer, listener);
+        if (sourceChange) await sourceChange.catch(() => false);
+        if (speech) await speech.finish();
+        const finalBytes = writeQueue ? await writeQueue.drain() : bytes;
+        if (fd >= 0) {
+          try {
+            if (typeof fileIo.fsync === 'function') await fileIo.fsync(fd);
+            else fileIo.fsyncSync(fd);
+          } catch (_) {
+            try { fileIo.fsyncSync(fd); } catch (_ignored) {}
+          }
+          try {
+            if (typeof fileIo.close === 'function') await fileIo.close(fd);
+            else fileIo.closeSync(fd);
+          } catch (_) {
+            try { fileIo.closeSync(fd); } catch (_ignored) {}
+          }
+        }
+        return { path, bytes: finalBytes, duration: finalBytes / BYTES_PER_SECOND };
+      } finally {
+        try { NativeRecording.onCaptureLifecycle?.(false, activeId, false); } catch (_) {}
       }
-      return result;
     })();
     try { return await this.stopping; } finally { this.stopping = undefined; }
   }
@@ -527,6 +688,7 @@ export class NativeRecording {
     const release = async (): Promise<void> => {
       if (closed) return;
       closed = true;
+      try { NativeRecording.onPlaybackLifecycle?.(false, entry.id, ''); } catch (_) {}
       try { fileIo.closeSync(file); } catch (_) { }
       const device = renderer; renderer = undefined;
       if (!device) return;
@@ -571,6 +733,7 @@ export class NativeRecording {
       });
       await device.start();
       if (!admit() || generation !== this.playbackGeneration) throw new Error('request_updated');
+      try { NativeRecording.onPlaybackLifecycle?.(true, entry.id, entry.title || 'Persona'); } catch (_) {}
     } catch (error) {
       if (this.releasePlayer === release) this.releasePlayer = undefined;
       await release(); throw error as Error;
@@ -611,6 +774,185 @@ export class NativeRecording {
     if (!this.validId(id) || id === this.activeId) throw new Error('recording_busy');
     for (const path of [this.audioPath(id),this.manifestPath(id),this.roomPath(id),this.roomPath(id)+'.tmp',this.consentPath(id),this.consentPath(id)+'.tmp']) {
       try { fileIo.unlinkSync(path); } catch (_) { }
+    }
+  }
+
+  private createWriteQueue(
+    fd: number,
+    generation: number,
+    onLimit: ((reason: string) => void) | undefined,
+    onSamples: ((samples: number) => void) | undefined,
+    initialWrittenBytes: number = 0
+  ): AudioWriteQueue {
+    return new AudioWriteQueue(
+      (chunk: ArrayBuffer): Promise<number> => fileIo.write(fd, chunk),
+      (reason: string): void => {
+        if (generation === this.generation && !this.readFailed) {
+          this.readFailed = true;
+          onLimit?.(reason);
+        }
+      },
+      MAX_PENDING_WRITE_BYTES,
+      onSamples ? (totalWrittenBytes: number): void => {
+        if (generation === this.generation && !this.readFailed) {
+          onSamples(Math.floor(totalWrittenBytes / 2));
+        }
+      } : undefined,
+      initialWrittenBytes
+    );
+  }
+
+  private isSafeOwnedSegmentPath(segPath: string): boolean {
+    if (!this.directory || !segPath) return false;
+    if (segPath.includes('..') || segPath.includes('\\') || segPath.includes('\u0000')) return false;
+    const prefix = this.directory.endsWith('/') ? this.directory : this.directory + '/';
+    if (!segPath.startsWith(prefix)) return false;
+    const rel = segPath.slice(prefix.length);
+    if (!rel || rel.startsWith('/')) return false;
+    for (const part of rel.split('/')) {
+      if (!part || part === '.' || part === '..') return false;
+    }
+    return true;
+  }
+
+  private async syncAndCloseFd(fd: number): Promise<void> {
+    if (fd < 0) return;
+    try {
+      if (typeof fileIo.fsync === 'function') await fileIo.fsync(fd);
+      else fileIo.fsyncSync(fd);
+    } catch (_) {
+      try { fileIo.fsyncSync(fd); } catch (_ignored) {}
+    }
+    try {
+      if (typeof fileIo.close === 'function') await fileIo.close(fd);
+      else fileIo.closeSync(fd);
+    } catch (_) {
+      try { fileIo.closeSync(fd); } catch (_ignored) {}
+    }
+  }
+
+  /**
+   * Truncates trailing PCM audio bytes on disk (or deletes rolling segment files) safely when
+   * the user triggers "Erase Last 10 Minutes" in All-Day Rolling Recording mode.
+   *
+   * Security & integrity invariants:
+   * - Requires `this.directory` to be non-empty and rejects path traversal (`..`, `\`, NUL) before unlinking.
+   * - Serializes active-FD erase: pauses capturer -> drains `AudioWriteQueue` -> fsyncs/closes FD ->
+   *   truncates -> reopens FD with APPEND at `alignedKeep` -> refreshes `activeBytes`/queue -> resumes capturer.
+   * - Returns `-1` whenever truncation fails or `fileIo.truncateSync` is unavailable for `alignedKeep > 0`,
+   *   so privacy erase never reports false success.
+   */
+  async truncateTrailingAudio(id: string, dropBytes: number, segmentFiles: readonly string[] = []): Promise<number> {
+    if (!this.directory) return -1;
+    for (const segPath of segmentFiles) {
+      if (!segPath) continue;
+      if (!this.isSafeOwnedSegmentPath(segPath)) return -1;
+    }
+    for (const segPath of segmentFiles) {
+      if (!segPath) continue;
+      try { fileIo.unlinkSync(segPath); } catch (_) {}
+    }
+    if (!id) return 0;
+    if (!this.validId(id)) return -1;
+    const path = this.audioPath(id);
+    const alignedDrop = Math.max(0, Math.trunc(dropBytes) - (Math.trunc(dropBytes) % 2));
+
+    const isActive = id.toLowerCase() === this.activeId && this.fileDescriptor >= 0;
+    if (isActive) {
+      if (this.truncating || this.stopping) return -1;
+      this.truncating = true;
+      const generation = this.generation;
+      const capturer = this.capturer;
+      const oldFd = this.fileDescriptor;
+      const oldQueue = this.writeQueue;
+      const onLimit = this.onCaptureFailure;
+      const onSamples = this.onSamplesCallback;
+      let pausedCapturer = false;
+      try {
+        if (capturer) {
+          await capturer.stop();
+          pausedCapturer = true;
+        }
+        if (oldQueue) {
+          await oldQueue.drain();
+        }
+        this.fileDescriptor = -1;
+        this.writeQueue = undefined;
+        await this.syncAndCloseFd(oldFd);
+        if (generation !== this.generation) return -1;
+
+        let currentSize = 0;
+        try { currentSize = fileIo.statSync(path).size; } catch (_) { return -1; }
+        const keepBytes = Math.max(0, currentSize - alignedDrop);
+        const alignedKeep = keepBytes - (keepBytes % 2);
+        if (alignedKeep < currentSize) {
+          if (alignedKeep === 0) {
+            if (typeof fileIo.truncateSync === 'function') {
+              fileIo.truncateSync(path, 0);
+            } else {
+              fileIo.unlinkSync(path);
+            }
+          } else {
+            if (typeof fileIo.truncateSync !== 'function') {
+              throw new Error('truncate_unavailable');
+            }
+            fileIo.truncateSync(path, alignedKeep);
+          }
+        }
+        const reopenFlags = alignedKeep === 0
+          ? (fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC)
+          : (fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.APPEND);
+        const reopened = fileIo.openSync(path, reopenFlags);
+        this.fileDescriptor = reopened.fd;
+        this.activeBytes = alignedKeep;
+        this.writeQueue = this.createWriteQueue(reopened.fd, generation, onLimit, onSamples, alignedKeep);
+        if (capturer && pausedCapturer) {
+          await capturer.start();
+          pausedCapturer = false;
+        }
+        return alignedKeep;
+      } catch (_) {
+        // Recover active capture handle best-effort without reporting false erase success.
+        if (generation === this.generation && this.fileDescriptor < 0) {
+          try {
+            const recovered = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.APPEND);
+            let recoveredSize = this.activeBytes;
+            try { recoveredSize = fileIo.statSync(path).size; } catch (_statErr) {}
+            this.fileDescriptor = recovered.fd;
+            this.activeBytes = recoveredSize;
+            this.writeQueue = this.createWriteQueue(recovered.fd, generation, onLimit, onSamples, recoveredSize);
+          } catch (_reopenErr) {}
+        }
+        if (generation === this.generation && capturer && pausedCapturer && this.fileDescriptor >= 0) {
+          try { await capturer.start(); } catch (_startErr) {}
+        }
+        return -1;
+      } finally {
+        this.truncating = false;
+      }
+    }
+
+    let currentSize = 0;
+    try { currentSize = fileIo.statSync(path).size; } catch (_) { return -1; }
+    const keepBytes = Math.max(0, currentSize - alignedDrop);
+    const alignedKeep = keepBytes - (keepBytes % 2);
+    if (alignedKeep >= currentSize) return currentSize;
+    try {
+      if (alignedKeep === 0) {
+        if (typeof fileIo.truncateSync === 'function') {
+          fileIo.truncateSync(path, 0);
+        } else {
+          fileIo.unlinkSync(path);
+        }
+        return 0;
+      }
+      if (typeof fileIo.truncateSync !== 'function') {
+        return -1;
+      }
+      fileIo.truncateSync(path, alignedKeep);
+      return alignedKeep;
+    } catch (_) {
+      return -1;
     }
   }
 

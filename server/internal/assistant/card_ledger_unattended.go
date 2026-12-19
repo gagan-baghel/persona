@@ -2,22 +2,18 @@ package assistant
 
 import (
 	"cmp"
-	"fmt"
+	"context"
 	"slices"
-	"strings"
+
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 )
 
 // Card rules, rule 2's choice A+B: a task a conversation handed out that nothing works on does not count toward the
-// owner's badge (the web's ownerNeeds and the iOS badge leave it out: assigning it is the supervisors' work, not the
-// owner's), and once a day the main conversation is given the list to assign (B), with the card ledger's report
-// (reportCardLedger). The owner's own to-dos (no origin) are theirs and are never listed here.
+// owner's badge, and once a day the main conversation is given the list to assign (reportCardLedger), split into
+// ownerless tasks nothing will pick up and tasks held by a supervisor or direction.
 
-// unattendedListed bounds the tasks the report names; the rest are counted.
-const unattendedListed = 10
+const unattendedListed = autonomy.UnattendedListed
 
-// unattendedHandedOut are the open tasks a conversation handed out that nothing works on: no Agent linked and not
-// released or dismissed, no open piece (PartOf) carrying it, not a concern, not a failed start (its supervisor retries
-// it), not put off to Someday and not quiet. Oldest first.
 func (s *Service) unattendedHandedOut() []Todo {
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
@@ -33,25 +29,71 @@ func (s *Service) unattendedHandedOut() []Todo {
 			carried[t.ID] || slices.ContainsFunc(t.Agents, TodoAgent.active) {
 			continue
 		}
-		out = append(out, Todo{ID: t.ID, Title: t.Title, Origin: t.Origin, CreatedAt: t.CreatedAt})
+		row := Todo{ID: t.ID, Title: t.Title, Origin: t.Origin, DirectionID: t.DirectionID, CreatedAt: t.CreatedAt}
+		if sup := supervisorOf(*t); sup != "" {
+			row.Supervision = &Supervision{Supervisor: sup}
+		}
+		out = append(out, row)
 	}
 	slices.SortFunc(out, func(a, b Todo) int { return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID)) })
 	return out
 }
 
-// unattendedReport is the main conversation's lines on list (unattendedHandedOut); "" for none.
-func unattendedReport(list []Todo) string {
-	if len(list) == 0 {
-		return ""
+// todoHeld reports whether something will pick open to-do t up: a supervisor follows it, or a current direction or
+// the main conversation counts it as its own by the rule autopull pulls with.
+func todoHeld(t Todo, cfg Settings) bool {
+	if supervisorOf(t) != "" {
+		return true
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "Handed-out tasks nothing works on: %d. They are not counted for the owner; assign each to a supervisor, start it again, or close it:", len(list))
+	if cfg.Main != "" && todoMatchesSupervisorDirection(t, cfg.Main, "", cfg.Leaders) {
+		return true
+	}
+	return slices.ContainsFunc(cfg.Leaders, func(id string) bool {
+		return id != "" && todoMatchesSupervisorDirection(t, id, "", cfg.Leaders)
+	})
+}
+
+func (s *Service) unattendedBySupervisor(ctx context.Context, list []Todo) ([]Todo, []Todo) {
+	cfg := s.settings(ctx)
+	seats, _ := s.supervisors(ctx).Spaces(ctx)
+	spaces := map[string]string{}
+	for _, seat := range seats {
+		spaces[seat.ID] = seat.Space
+	}
 	for i, t := range list {
-		if i == unattendedListed {
-			fmt.Fprintf(&b, "\n- and %d more", len(list)-unattendedListed)
-			break
+		id := cmp.Or(supervisorOf(t), t.Origin)
+		if slug := spaces[id]; slug != "" {
+			if s.privateSupervisor(ctx, slug) {
+				list[i].Title = s.privateSpaceName(ctx)
+			} else {
+				list[i].Title = "[scope=space space_slug=" + slug + "] " + t.Title
+			}
+			if t.Supervision == nil {
+				list[i].Supervision = &Supervision{Supervisor: id}
+			}
 		}
-		fmt.Fprintf(&b, "\n- %s %q (from %s)", t.ID, clip(oneLine(t.Title), 60), t.Origin)
 	}
-	return b.String()
+	return unattendedOwnerless(list, cfg)
+}
+
+func unattendedOwnerless(list []Todo, cfg Settings) (ownerless, queued []Todo) {
+	for _, t := range list {
+		if todoHeld(t, cfg) {
+			queued = append(queued, t)
+		} else {
+			ownerless = append(ownerless, t)
+		}
+	}
+	return ownerless, queued
+}
+
+func unattendedReport(ownerless, queued []Todo) string {
+	toItems := func(list []Todo) []autonomy.UnattendedItem {
+		out := make([]autonomy.UnattendedItem, len(list))
+		for i, t := range list {
+			out[i] = autonomy.NewUnattendedItem(t.ID, t.Title, t.Origin)
+		}
+		return out
+	}
+	return autonomy.FormatUnattendedReport(toItems(ownerless), toItems(queued))
 }

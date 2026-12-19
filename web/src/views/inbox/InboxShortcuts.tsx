@@ -30,13 +30,13 @@ const WORDS: Record<InboxKey, string> = {
 };
 
 /** Mounted once on the Inbox page. */
-export function InboxShortcutsHost() {
+export function InboxShortcutsHost({ showTodo = true }: { showTodo?: boolean }) {
   const open = useSyncExternalStore((l) => (listeners.add(l), () => void listeners.delete(l)), () => shown, () => shown);
   if (!open) return null;
   return (
     <Dialog open onClose={close} title={t("inbox-quick.keys_title")} width={340}>
       <dl className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2" data-inbox-keys>
-        {INBOX_KEYS.map((k) => (
+        {INBOX_KEYS.filter((k) => showTodo || k.does !== "todo").map((k) => (
           <div key={k.key} className="contents">
             <dt><kbd className="inline-flex h-6 min-w-6 items-center justify-center rounded-[6px] bg-field px-1.5 font-sans text-label font-medium text-ink shadow-inset-field">{k.key}</kbd></dt>
             <dd className="text-meta text-ink-2">{t(WORDS[k.does])}</dd>

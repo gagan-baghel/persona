@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -8,9 +10,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -18,76 +22,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
-
-// selfCheckTestStore implements confirmationStore, northStarStore, modelUsageStore, and selfCheckSentAsUserArchiveStore
-// in memory for deterministic self-check unit tests without requiring Postgres.
-type selfCheckTestStore struct {
-	*memStore
-	confirmCounts  []db.ConfirmationCount
-	confirmErr     error
-	nsCards        []db.NorthStarCard
-	nsErr          error
-	modelUsage     map[string]db.ModelUsage
-	sentAsUser     []db.SentAsUser
-	cardSettingErr error
-}
-
-func (s *selfCheckTestStore) Setting(ctx context.Context, key string, dst any) (bool, error) {
-	if s.cardSettingErr != nil && (key == cardLedgerKey || key == cardLedgerToldKey) {
-		return false, s.cardSettingErr
-	}
-	return s.memStore.Setting(ctx, key, dst)
-}
-
-func (s *selfCheckTestStore) MarkConfirmationNotified(context.Context, string, time.Time, time.Time, string) error {
-	return nil
-}
-
-func (s *selfCheckTestStore) MarkConfirmationAutoAuthorized(context.Context, string, time.Time, time.Time, string, string) error {
-	return nil
-}
-
-func (s *selfCheckTestStore) ConfirmationCounts(context.Context, time.Time, time.Time) ([]db.ConfirmationCount, error) {
-	if s.confirmErr != nil {
-		return nil, s.confirmErr
-	}
-	return s.confirmCounts, nil
-}
-
-func (s *selfCheckTestStore) NorthStarCards(_ context.Context, since, until time.Time) ([]db.NorthStarCard, error) {
-	if s.nsErr != nil {
-		return nil, s.nsErr
-	}
-	// Mimic Postgres inclusive <= $2 filter on user_notified_at / auto_authorized_at so half-open tests verify the -1µs clamp.
-	var out []db.NorthStarCard
-	in := func(t *time.Time) bool { return t != nil && !t.Before(since) && !t.After(until) }
-	for _, c := range s.nsCards {
-		if in(c.UserNotifiedAt) || in(c.AutoAuthorizedAt) {
-			out = append(out, c)
-		}
-	}
-	return out, nil
-}
-
-func (s *selfCheckTestStore) WorkEventsBetween(context.Context, time.Time, time.Time, []string) ([]db.WorkEvent, error) {
-	return nil, nil
-}
-
-func (s *selfCheckTestStore) AddModelCall(context.Context, time.Time, db.ModelCall) error { return nil }
-
-func (s *selfCheckTestStore) ModelUsageByPurpose(context.Context, time.Time, int) (map[string]db.ModelUsage, error) {
-	return s.modelUsage, nil
-}
-
-func (s *selfCheckTestStore) SentAsUsersForArchive(_ context.Context, connector string, since, until time.Time) ([]db.SentAsUser, error) {
-	var out []db.SentAsUser
-	for _, row := range s.sentAsUser {
-		if (connector == "" || row.Connector == connector) && !row.At.Before(since) && row.At.Before(until) {
-			out = append(out, row)
-		}
-	}
-	return out, nil
-}
 
 // selfCheckConfirmOnlyStore implements confirmationStore only (no northStarStore) to test the fallback path.
 type selfCheckConfirmOnlyStore struct {
@@ -142,6 +76,21 @@ func (s *selfCheckTodoReloadStore) ListTodoThreads(context.Context) (map[string]
 
 func (s *selfCheckTodoReloadStore) ListTodoSources(context.Context) (map[string]db.TodoSource, error) {
 	return nil, nil
+}
+
+type helloSwitchHub struct {
+	Hub     Hub
+	calls   atomic.Int32
+	onHello func(n int, h *Hello)
+}
+
+func (h *helloSwitchHub) hello(ctx context.Context) (Hello, error) {
+	out, err := h.Hub.Hello(ctx)
+	n := int(h.calls.Add(1))
+	if err == nil && h.onHello != nil {
+		h.onHello(n, &out)
+	}
+	return out, err
 }
 
 func makeSentRow(at time.Time, connector, action, chat, identity, throughKind, scenario, outcome string) db.SentAsUser {
@@ -256,17 +205,17 @@ func TestSelfCheckSummaryAnswersAllThreeQuestionsAndLocales(t *testing.T) {
 		},
 	}, nil)
 	s := newServiceOn(t, f, st)
-	s.purposeHealth.now = func() time.Time { return now }
+	s.models().PurposeHealthState().Now = func() time.Time { return now }
 
 	// Trip kb.project circuit breaker (5/20 = 25%) with active fallback.
-	kbKey := purposeHealthKey{Purpose: "kb.project", Provider: "launcher.flaky", Model: "weak-model"}
+	kbKey := models.PurposeHealthKey{Purpose: "kb.project", Provider: "launcher.flaky", Model: "weak-model"}
 	for range 15 {
-		s.purposeHealth.record(kbKey, nil, false, 0, false, nil)
+		s.models().PurposeHealthState().Record(kbKey, nil, false, 0, false, nil)
 	}
 	for range 5 {
-		s.purposeHealth.record(kbKey, context.DeadlineExceeded, false, 0, false, nil)
+		s.models().PurposeHealthState().Record(kbKey, context.DeadlineExceeded, false, 0, false, nil)
 	}
-	s.purposeHealth.noteFallbackRouted(kbKey, "launcher.stable/good-model", nil)
+	s.models().PurposeHealthState().NoteFallbackRouted(kbKey, "launcher.stable/good-model", nil)
 
 	// Record card ledger entries for today.
 	s.countCard(ctx, now, cardCount{Source: cardAgentPermission, Category: cardCatNone, Owner: "lead-1", N: 3})
@@ -368,6 +317,19 @@ func TestSelfCheckBotCandidateFailClosedChecksAndScenarioDifferentiation(t *test
 	recalled2 := makeSentRow(now.Add(-2*time.Hour), "larkcli", "message_send", "oc_recalled_group", "bot", "card", "assistant_message", "sent")
 	recalled2.RecalledAt = &recalledAt
 
+	makeReplyRow := func(at time.Time, chat, replyTo, replyInThread string) db.SentAsUser {
+		row := makeSentRow(at, "larkcli", "message_send", chat, "bot", "card", "assistant_message", "sent")
+		meta := map[string]string{"chat": chat, "identity": "bot"}
+		if replyTo != "" {
+			meta["reply_to"] = replyTo
+		}
+		if replyInThread != "" {
+			meta["reply_in_thread"] = replyInThread
+		}
+		row.Target, _ = json.Marshal(meta)
+		return row
+	}
+
 	st := &selfCheckTestStore{
 		memStore: &memStore{},
 		sentAsUser: []db.SentAsUser{
@@ -392,6 +354,11 @@ func TestSelfCheckBotCandidateFailClosedChecksAndScenarioDifferentiation(t *test
 			// Recalled messages -> MUST NOT recommend!
 			recalled1,
 			recalled2,
+			// Quote-reply and thread-reply rows -> MUST NOT recommend standing authorization!
+			makeReplyRow(now.Add(-1*time.Hour), "oc_reply_only_group", "om_example_parent_1", ""),
+			makeReplyRow(now.Add(-2*time.Hour), "oc_reply_only_group", "om_example_parent_2", ""),
+			makeReplyRow(now.Add(-1*time.Hour), "oc_thread_only_group", "om_example_parent_3", "true"),
+			makeReplyRow(now.Add(-2*time.Hour), "oc_thread_only_group", "", "true"),
 			// Valid verified group with BOTH assistant_message and inbox_reply -> MUST emit 2 DISTINCT recommendations!
 			makeSentRow(now.Add(-1*time.Hour), "larkcli", "message_send", "oc_dual_group", "bot", "card", "assistant_message", "sent"),
 			makeSentRow(now.Add(-2*time.Hour), "larkcli", "message_send", "oc_dual_group", "bot", "card", "assistant_message", "already_delivered"),
@@ -415,6 +382,12 @@ func TestSelfCheckBotCandidateFailClosedChecksAndScenarioDifferentiation(t *test
 			Connector: "larkcli", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup,
 		},
 		"oc_recalled_group": {
+			Connector: "larkcli", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup,
+		},
+		"oc_reply_only_group": {
+			Connector: "larkcli", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup,
+		},
+		"oc_thread_only_group": {
 			Connector: "larkcli", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup,
 		},
 		"oc_dual_group": {
@@ -578,18 +551,18 @@ func TestSelfCheckPurposeAttributionAndCardLedgerReadError(t *testing.T) {
 		},
 	}
 	s := newServiceOn(t, newFakeHub().withMachine(), st)
-	s.purposeHealth.now = func() time.Time { return now }
+	s.models().PurposeHealthState().Now = func() time.Time { return now }
 
 	// kb.project switched to healthy new provider and completed 10/10 successes.
-	kbNew := purposeHealthKey{Purpose: "kb.project", Provider: "launcher.new-good", Model: "m-good"}
+	kbNew := models.PurposeHealthKey{Purpose: "kb.project", Provider: "launcher.new-good", Model: "m-good"}
 	for range 10 {
-		s.purposeHealth.record(kbNew, nil, false, 0, false, nil)
+		s.models().PurposeHealthState().Record(kbNew, nil, false, 0, false, nil)
 	}
 	// agent.title has a small closed window (1/3) on launcher.new-title while DB has larger historical totals.
-	titleNew := purposeHealthKey{Purpose: "agent.title", Provider: "launcher.new-title", Model: "m-title"}
-	s.purposeHealth.record(titleNew, nil, false, 0, false, nil)
-	s.purposeHealth.record(titleNew, nil, false, 0, false, nil)
-	s.purposeHealth.record(titleNew, errors.New("transient"), false, 0, false, nil)
+	titleNew := models.PurposeHealthKey{Purpose: "agent.title", Provider: "launcher.new-title", Model: "m-title"}
+	s.models().PurposeHealthState().Record(titleNew, nil, false, 0, false, nil)
+	s.models().PurposeHealthState().Record(titleNew, nil, false, 0, false, nil)
+	s.models().PurposeHealthState().Record(titleNew, errors.New("transient"), false, 0, false, nil)
 
 	rep := s.selfCheckAt(ctx, now, time.UTC, i18n.En, 24)
 	if !rep.Interventions.CardsUnknown {
@@ -727,12 +700,12 @@ func TestSelfCheckHTTPRouteBriefingAndCardLedgerIntegration(t *testing.T) {
 		Supervision: &Supervision{State: reviewParked, UpdatedAt: now.Add(-3 * time.Hour)},
 	}
 	s.todos.mu.Unlock()
-	kbKey := purposeHealthKey{Purpose: "kb.project", Provider: "launcher.p1", Model: "m1"}
+	kbKey := models.PurposeHealthKey{Purpose: "kb.project", Provider: "launcher.p1", Model: "m1"}
 	for range 7 {
-		s.purposeHealth.record(kbKey, nil, false, 0, false, nil)
+		s.models().PurposeHealthState().Record(kbKey, nil, false, 0, false, nil)
 	}
 	for range 3 {
-		s.purposeHealth.record(kbKey, context.DeadlineExceeded, false, 0, false, nil)
+		s.models().PurposeHealthState().Record(kbKey, context.DeadlineExceeded, false, 0, false, nil)
 	}
 
 	// 1. HTTP route: full role gets 200 JSON in requested locale; invalid hours gets 400; guest gets 403.
@@ -785,4 +758,234 @@ func TestSelfCheckHTTPRouteBriefingAndCardLedgerIntegration(t *testing.T) {
 	if len(f.pushed()) != pushesBefore {
 		t.Fatal("reportCardLedger with self-check pushed to phone")
 	}
+}
+
+func TestSelfCheckAutoReviewBlockedAdvisoryAndLowNoise(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
+	inWin1 := now.Add(-2 * time.Hour)
+	inWin2 := now.Add(-5 * time.Hour)
+	oldEnd := now.Add(-30 * time.Hour)
+	atUntil := now
+	doneAt := now.Add(-1 * time.Hour)
+
+	makeSvc := func(reviewCfg assistantwire.ReviewConfig, todos map[string]*Todo) *Service {
+		st := &selfCheckTestStore{memStore: &memStore{}}
+		f := newFakeHub().withMachine()
+		f.hello.Agents.Review = reviewCfg
+		s := newServiceOn(t, f, st)
+		s.todos.mu.Lock()
+		s.todos.todos = todos
+		s.todos.loaded = true
+		s.todos.mu.Unlock()
+		return s
+	}
+
+	// Positive: agents.review enabled on non-bypass mode with 2 fast-failed permission-blocked reviews in [since, until)
+	// (including one on an already-closed task); unrelated failures and out-of-window runs are ignored.
+	sPos := makeSvc(assistantwire.ReviewConfig{Launcher: "claude-review"}, map[string]*Todo{
+		"t-blk-open": {ID: "t-blk-open", Title: "Fix parser", Supervision: &Supervision{
+			AutoReview: &AutoReview{ID: "rv_1", State: autoFailed, Error: whyBlocked, EndedAt: &inWin1},
+		}},
+		"t-blk-closed": {ID: "t-blk-closed", Title: "Fix router", DoneAt: &doneAt, Supervision: &Supervision{
+			AutoReview: &AutoReview{ID: "rv_2", State: autoFailed, Error: whyAutoDegradedStalled, EndedAt: &inWin2},
+		}},
+		"t-timeout": {ID: "t-timeout", Title: "Slow review", Supervision: &Supervision{
+			AutoReview: &AutoReview{ID: "rv_3", State: autoFailed, Error: whyTimeout, EndedAt: &inWin1},
+		}},
+		"t-old": {ID: "t-old", Title: "Old failure", Supervision: &Supervision{
+			AutoReview: &AutoReview{ID: "rv_4", State: autoFailed, Error: whyBlocked, EndedAt: &oldEnd},
+		}},
+		"t-at-until": {ID: "t-at-until", Title: "Boundary excluded", Supervision: &Supervision{
+			AutoReview: &AutoReview{ID: "rv_5", State: autoFailed, Error: whyBlocked, EndedAt: &atUntil},
+		}},
+	})
+
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		rep := sPos.selfCheckAt(ctx, now, time.UTC, lang, 24)
+		if !rep.Actionable() {
+			t.Fatalf("[%s] expected report actionable when hidden reviews fast-failed on permission block", lang)
+		}
+		var found *assistantwire.SelfCheckRecommendation
+		for i := range rep.Recommendations {
+			rec := &rep.Recommendations[i]
+			if rec.Code == assistantwire.SelfCheckRecHealthyDay {
+				t.Fatalf("[%s] must not claim healthy_day when auto reviews fast-failed: %+v", lang, rep.Recommendations)
+			}
+			if rec.Code == assistantwire.SelfCheckRecAutoReviewBlocked {
+				found = rec
+			}
+		}
+		if found == nil || found.Count != 2 || found.Target != "agents.review.permission" || !found.Code.Valid() {
+			t.Fatalf("[%s] missing or wrong auto-review blocked rec: %+v", lang, rep.Recommendations)
+		}
+		if !strings.Contains(found.Message, "agents.review.permission") || !strings.Contains(found.Message, proto.ModeBypass) {
+			t.Fatalf("[%s] recommendation missing config hint: %s", lang, found.Message)
+		}
+		joined := strings.Join(rep.Lines, "\n")
+		if strings.Contains(joined, "assistant-self_check.") || strings.Contains(joined, "{") || strings.Contains(joined, "}") {
+			t.Fatalf("[%s] untranslated key or unexpanded placeholder:\n%s", lang, joined)
+		}
+		brief := strings.Join(sPos.selfCheckBriefLines(ctx, lang, now, time.UTC), "\n")
+		if !strings.Contains(brief, "agents.review.permission") || !strings.Contains(brief, proto.ModeBypass) {
+			t.Fatalf("[%s] brief lines missing auto-review blocked highlight:\n%s", lang, brief)
+		}
+	}
+
+	// Negative / low-noise cases: zero false advisories.
+	negCases := []struct {
+		name  string
+		cfg   assistantwire.ReviewConfig
+		todos map[string]*Todo
+	}{
+		{
+			name: "already configured with bypassPermissions clears advisory",
+			cfg:  assistantwire.ReviewConfig{Launcher: "claude-review", Permission: proto.ModeBypass},
+			todos: map[string]*Todo{
+				"t-blk": {ID: "t-blk", Title: "Already fixed", Supervision: &Supervision{
+					AutoReview: &AutoReview{ID: "rv_1", State: autoFailed, Error: whyBlocked, EndedAt: &inWin1},
+				}},
+			},
+		},
+		{
+			name: "agents.review disabled emits no advisory",
+			cfg:  assistantwire.ReviewConfig{},
+			todos: map[string]*Todo{
+				"t-blk": {ID: "t-blk", Title: "Disabled now", Supervision: &Supervision{
+					AutoReview: &AutoReview{ID: "rv_1", State: autoFailed, Error: whyBlocked, EndedAt: &inWin1},
+				}},
+			},
+		},
+		{
+			name: "agents.review enabled on plan with no permission-blocked failures emits no advisory",
+			cfg:  assistantwire.ReviewConfig{Launcher: "claude-review"},
+			todos: map[string]*Todo{
+				"t-ok": {ID: "t-ok", Title: "Clean review", Supervision: &Supervision{
+					AutoReview: &AutoReview{ID: "rv_1", State: autoClean, EndedAt: &inWin1},
+				}},
+				"t-to": {ID: "t-to", Title: "Normal timeout", Supervision: &Supervision{
+					AutoReview: &AutoReview{ID: "rv_2", State: autoFailed, Error: whyTimeout, EndedAt: &inWin1},
+				}},
+			},
+		},
+		{
+			name: "newer autoClean review after blocked failure suppresses residual advisory",
+			cfg:  assistantwire.ReviewConfig{Launcher: "claude-review"},
+			todos: map[string]*Todo{
+				"t-blk-older": {ID: "t-blk-older", Title: "Earlier blocked review", Supervision: &Supervision{
+					AutoReview: &AutoReview{ID: "rv_1", State: autoFailed, Error: whyBlocked, EndedAt: &inWin2},
+				}},
+				"t-clean-newer": {ID: "t-clean-newer", Title: "Later clean review", Supervision: &Supervision{
+					AutoReview: &AutoReview{ID: "rv_2", State: autoClean, EndedAt: &inWin1},
+				}},
+			},
+		},
+		{
+			name: "newer autoBlocking review after blocked failure suppresses residual advisory",
+			cfg:  assistantwire.ReviewConfig{Launcher: "claude-review"},
+			todos: map[string]*Todo{
+				"t-blk-older": {ID: "t-blk-older", Title: "Earlier blocked review", Supervision: &Supervision{
+					AutoReview: &AutoReview{ID: "rv_1", State: autoFailed, Error: whyAutoDegradedStalled, EndedAt: &inWin2},
+				}},
+				"t-blocking-newer": {ID: "t-blocking-newer", Title: "Later blocking review", Supervision: &Supervision{
+					AutoReview: &AutoReview{ID: "rv_2", State: autoBlocking, EndedAt: &inWin1},
+				}},
+			},
+		},
+	}
+	for _, tc := range negCases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := makeSvc(tc.cfg, tc.todos)
+			rep := s.selfCheckAt(ctx, now, time.UTC, i18n.En, 24)
+			for _, rec := range rep.Recommendations {
+				if rec.Code == assistantwire.SelfCheckRecAutoReviewBlocked {
+					t.Fatalf("unexpected auto-review blocked advisory: %+v", rec)
+				}
+			}
+			if rep.Actionable() {
+				t.Fatalf("expected non-actionable healthy report, got recs=%+v", rep.Recommendations)
+			}
+		})
+	}
+
+	// Older successful review BEFORE the latest blocked failure must NOT suppress the advisory.
+	t.Run("older success before newer blocked failure keeps advisory", func(t *testing.T) {
+		s := makeSvc(assistantwire.ReviewConfig{Launcher: "claude-review"}, map[string]*Todo{
+			"t-clean-older": {ID: "t-clean-older", Title: "Earlier clean review", Supervision: &Supervision{
+				AutoReview: &AutoReview{ID: "rv_1", State: autoClean, EndedAt: &inWin2},
+			}},
+			"t-blk-newer": {ID: "t-blk-newer", Title: "Newer blocked review", Supervision: &Supervision{
+				AutoReview: &AutoReview{ID: "rv_2", State: autoFailed, Error: whyBlocked, EndedAt: &inWin1},
+			}},
+		})
+		rep := s.selfCheckAt(ctx, now, time.UTC, i18n.En, 24)
+		found := false
+		for _, rec := range rep.Recommendations {
+			if rec.Code == assistantwire.SelfCheckRecAutoReviewBlocked && rec.Count == 1 {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected auto-review blocked advisory when failure is newer than success, got %+v", rep.Recommendations)
+		}
+	})
+
+	// Brief lines must skip contradictory text if config switches to bypassPermissions or disables review between reads.
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Hello)
+	}{
+		{"bypassPermissions", func(h *Hello) { h.Agents.Review.Permission = proto.ModeBypass }},
+		{"disabled", func(h *Hello) { h.Agents.Review = assistantwire.ReviewConfig{} }},
+	} {
+		t.Run("selfCheckBriefLines guards against concurrent config switch to "+tc.name, func(t *testing.T) {
+			st := &selfCheckTestStore{memStore: &memStore{}}
+			baseHub := newFakeHub().withMachine()
+			baseHub.hello.Agents.Review = assistantwire.ReviewConfig{Launcher: "claude-review"}
+			switchingHub := &helloSwitchHub{
+				Hub: baseHub,
+				onHello: func(n int, h *Hello) {
+					// First calls (lang + collectSelfCheckAutoReviewBlocked inside selfCheckAt) see plan;
+					// the follow-up reviewConfig read inside selfCheckBriefLines sees the updated config.
+					if n >= 3 {
+						tc.mutate(h)
+					}
+				},
+			}
+			s := newServiceOnOpts(t, baseHub, st, Options{Hub: &hubOver{Hub: baseHub, hello: switchingHub.hello}})
+			s.todos.mu.Lock()
+			s.todos.todos = map[string]*Todo{
+				"t-blk": {ID: "t-blk", Title: "Blocked review", Supervision: &Supervision{
+					AutoReview: &AutoReview{ID: "rv_1", State: autoFailed, Error: whyBlocked, EndedAt: &inWin1},
+				}},
+			}
+			s.todos.loaded = true
+			s.todos.mu.Unlock()
+
+			brief := strings.Join(s.selfCheckBriefLines(ctx, i18n.En, now, time.UTC), "\n")
+			if got := switchingHub.calls.Load(); got < 3 {
+				t.Fatalf("expected >= 3 Hello calls to exercise config-race guard, got %d", got)
+			}
+			if strings.Contains(brief, "in bypassPermissions mode") || strings.Contains(brief, "Independent review blocked") {
+				t.Fatalf("brief line emitted contradictory or stale warning:\n%s", brief)
+			}
+		})
+	}
+
+	// Fail-open when todo store cannot be loaded.
+	t.Run("fail-open on todo load error", func(t *testing.T) {
+		errSt := &selfCheckTodoReloadStore{
+			selfCheckTestStore: &selfCheckTestStore{memStore: &memStore{}},
+			listErr:            errors.New("db unavailable"),
+		}
+		f := newFakeHub().withMachine()
+		f.hello.Agents.Review = assistantwire.ReviewConfig{Launcher: "claude-review"}
+		s := newServiceOn(t, f, errSt)
+		rep := s.selfCheckAt(ctx, now, time.UTC, i18n.En, 24)
+		for _, rec := range rep.Recommendations {
+			if rec.Code == assistantwire.SelfCheckRecAutoReviewBlocked {
+				t.Fatalf("unexpected advisory on load error: %+v", rec)
+			}
+		}
+	})
 }

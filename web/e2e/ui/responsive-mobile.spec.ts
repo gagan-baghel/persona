@@ -24,6 +24,7 @@ test.describe("Mobile narrow viewport (390x844)", () => {
       const header = main.locator("header").first();
       await expectSingleLineButtons(header);
 
+      await main.locator("[data-composer-collapsed-bar]").click();
       const textarea = main.locator("textarea").first();
       await expectInsideViewport(textarea);
 

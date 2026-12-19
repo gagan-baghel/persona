@@ -9,7 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { sendDraft } from "../../lib/drafts";
 import { useRoute } from "../../lib/router";
 import { t } from "../../i18n";
-import { Composer } from "./Composer";
+import { Composer } from "../shell/chat/Composer";
 import { TerminalOptions } from "../session/terminal/TerminalOptions";
 import type { FeedView, TerminalFeed } from "../session/terminal/feed";
 import { LabsDialog } from "../settings/Labs";
@@ -22,8 +22,8 @@ const revoke = vi.fn();
 let host: HTMLDivElement;
 let root: Root;
 
-// This terminal opened with Standard; the menu's other rows only read these.
-const view = { control: "active", wrap: false, fontSize: 13, mouse: "program", cursorStyle: "block", cursorBlink: false, renderer: "standard", rendererChosen: "standard", rendererFellBack: false } as unknown as FeedView;
+// This terminal opened with WebGL; the menu's other rows only read these.
+const view = { control: "active", wrap: false, fontSize: 13, mouse: "program", cursorStyle: "block", cursorBlink: false, renderer: "webgl", rendererChosen: "webgl", rendererFellBack: false } as unknown as FeedView;
 
 /** The session page: its chat's composer and the terminal's gear, menu and Labs dialog (TerminalPanel's wiring). */
 function SessionPage() {
@@ -80,18 +80,18 @@ const settle = async () => {
   for (let i = 0; i < 4; i++) await act(async () => {});
 };
 
-/** Gear › Renderer › Labs, choose WebGL, close the dialog. */
-async function chooseWebglInLabs() {
+/** Gear › Renderer › Labs, choose Standard, close the dialog. */
+async function chooseStandardInLabs() {
   act(() => host.querySelector<HTMLButtonElement>("[data-gear]")!.click());
-  expect(document.body.textContent).toContain(t("session-terminal-terminaloptions.renderer_standard"));
+  expect(document.body.textContent).toContain(t("session-terminal-terminaloptions.renderer_webgl"));
   act(() => byText(t("session-terminal-terminaloptions.renderer_open_labs"))!.click());
   expect(document.querySelector("[data-terminal-renderer]")).toBeNull(); // the menu closed, as for Edit shortcuts
   expect(dialog()).not.toBeNull();
   expect(location.pathname + location.search).toBe(session);
   await settle(); // the form reads the module's document
-  act(() => byText(t("settings-labs.terminal_renderer_webgl"))!.click());
+  act(() => byText(t("settings-labs.terminal_renderer_standard"))!.click());
   await settle();
-  expect(localStorage.getItem("persona.terminal.webgl")).toBe("1");
+  expect(localStorage.getItem("persona.terminal.webgl")).toBe("0");
   expect(dialog()!.textContent).toContain(t("settings-configuration.saved"));
   act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
@@ -100,7 +100,7 @@ async function chooseWebglInLabs() {
 it("keeps the unsent text and the same composer through Labs, with the choice saved", async () => {
   act(() => sendDraft(key, { type: "replace", text: "Unsent words" }));
   const box = host.querySelector("textarea")!;
-  await chooseWebglInLabs();
+  await chooseStandardInLabs();
   expect(host.querySelector('[data-page="settings"]')).toBeNull();
   expect(host.querySelector("textarea")).toBe(box); // never unmounted: every bit of the composer's state is as it was
   expect(box.value).toBe("Unsent words");
@@ -109,13 +109,13 @@ it("keeps the unsent text and the same composer through Labs, with the choice sa
 it("keeps an unsent image (not released) through Labs", async () => {
   act(() => sendDraft(key, { type: "image", image: { name: "unsent.png", mime: "image/png", data: btoa("unsent-image-bytes") } }));
   expect(imageTile()).not.toBeNull();
-  await chooseWebglInLabs();
+  await chooseStandardInLabs();
   expect(revoke).not.toHaveBeenCalledWith("blob:labs/unsent-image");
   expect(imageTile()).not.toBeNull();
 });
 
-it("this terminal still says Standard after choosing WebGL: the choice is for terminals opened next", async () => {
-  await chooseWebglInLabs();
+it("this terminal still says WebGL after choosing Standard for terminals opened next", async () => {
+  await chooseStandardInLabs();
   act(() => host.querySelector<HTMLButtonElement>("[data-gear]")!.click());
-  expect(document.querySelector("[data-terminal-renderer]")?.getAttribute("data-terminal-renderer")).toBe("standard");
+  expect(document.querySelector("[data-terminal-renderer]")?.getAttribute("data-terminal-renderer")).toBe("webgl");
 });

@@ -17,8 +17,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/resident"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -143,6 +145,7 @@ type ccPluginDelivery struct {
 	Interrupt   *ccPluginInterrupt `json:"interrupt,omitempty"`
 	Settings    *ccPluginSettings  `json:"settings,omitempty"`
 	Permissions bool               `json:"permissions,omitempty"`
+	Elicitation bool               `json:"elicitation,omitempty"`
 }
 
 // ccPluginAck is what the plugin said became of a message, interrupt or settings update.
@@ -189,16 +192,42 @@ type ccPluginCompaction struct {
 	started   time.Time
 }
 
-// ccPluginRegistry is every session whose plugin polled this node since it started; its zero value is ready.
+// ccPluginRegistry is every session whose plugin polled this node since it started; its zero value is ready. The
+// permission ledger (pending/completed requests) is process-long when a Resident kernel is bound: every Node
+// generation shares it through resident.PermLedger (#33387 W6-3b). Without a Resident (ServeStandalone/tests) it
+// lazily owns a private ledger, so the zero value stays usable and behaviour is unchanged.
 type ccPluginRegistry struct {
-	mu             sync.Mutex
-	sessions       map[string]*ccPluginSession
-	queued         map[string]ccPluginQueuedSettings
-	compactions    map[string]ccPluginCompaction
-	personaHooks   map[string]ccPluginPersonaHook
-	perms          map[ccPluginPermID]*ccPluginPerm
-	completedReqs  map[ccPluginPermID]time.Time
-	completedTools map[string]time.Time
+	refreshed    atomic.Int64 // last immediate process refresh, Unix nanoseconds
+	mu           sync.Mutex
+	sessions     map[string]*ccPluginSession
+	queued       map[string]ccPluginQueuedSettings
+	compactions  map[string]ccPluginCompaction
+	personaHooks map[string]ccPluginPersonaHook
+	// ledger is the permission authority. nil until bound to the shared
+	// Resident ledger or lazily created as this registry's private ledger.
+	ledger *resident.PermLedger
+}
+
+// permLedger returns the permission ledger, creating a private one for a
+// zero-value/standalone registry. The registry lock only guards the pointer
+// swap; ledger operations take the ledger's own lock afterwards, so the lock
+// order is registry.mu -> resident.PermLedger.mu and never reversed.
+func (r *ccPluginRegistry) permLedger() *resident.PermLedger {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ledger == nil {
+		r.ledger = resident.NewPermLedger()
+	}
+	return r.ledger
+}
+
+// bindPermLedger shares the process-long Resident ledger with every Node
+// generation assembled in AttachWithTransport. It runs once per Node before
+// Serve starts accepting plugin requests.
+func (r *ccPluginRegistry) bindPermLedger(l *resident.PermLedger) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ledger = l
 }
 
 // beginCompaction records the start for id, replacing an older report of that session and expiring abandoned ones.
@@ -376,16 +405,8 @@ func (r *ccPluginRegistry) classicPassedOver(id string, pid int) bool {
 
 // cancelPermissions withdraws every active plugin permission card for one session and process.
 func (r *ccPluginRegistry) cancelPermissions(sessionID string, pid int) {
-	var toCancel []*ccPluginPerm
-	r.mu.Lock()
-	for _, p := range r.perms {
-		if p.sessionID == sessionID && p.pid == pid {
-			toCancel = append(toCancel, p)
-		}
-	}
-	r.mu.Unlock()
-	for _, p := range toCancel {
-		p.cancelAsPassthrough()
+	for _, p := range r.permLedger().CancelSession(sessionID, pid) {
+		p.CancelAsPassthrough()
 	}
 }
 
@@ -506,9 +527,18 @@ func (r *ccPluginRegistry) handOver(ctx context.Context, id string, pid int, d c
 	}
 }
 
-// ccPluginServes: the node hands the owner's messages to the plugin in claude c, a claude outside Persona's terminals
+// ccPluginServes: the node hands the owner's messages to outside claudes and manual claudes without Persona hooks
 // (a variable so the live test can serve the stream-json claude it starts, which an SDK's entrypoint names).
-var ccPluginServes = func(n *Node, c claudeProc) bool { return n.outsideSource(c) != "" }
+var ccPluginServes = func(n *Node, c claudeProc) bool {
+	if c.Spare || c.ParkedJobID != "" || !validID(c.SessionID) ||
+		(c.Kind != "" && c.Kind != "interactive" && c.Kind != "bg") {
+		return false
+	}
+	if n.outsideSource(c) != "" {
+		return true
+	}
+	return !n.hasPersonaHooks(c) && !n.isAssistantSession(c.SessionID)
+}
 
 // ccPluginStatus is one session in claude-plugin.status.
 type ccPluginStatus struct {
@@ -571,6 +601,9 @@ func (n *Node) ccPluginSetSettings(ctx context.Context, id, model, effort string
 		if !n.ccPlugins.settingsCapable(id, c.pid) {
 			return false, nil
 		}
+		if ctx.Err() != nil {
+			return true, ctx.Err()
+		}
 		upd := ccPluginSettings{
 			ID:     strings.ReplaceAll(newUUID(), "-", ""),
 			Model:  model,
@@ -579,6 +612,9 @@ func (n *Node) ccPluginSetSettings(ctx context.Context, id, model, effort string
 		acks := n.ccPlugins.expect(id, upd.ID)
 		defer n.ccPlugins.settle(id, upd.ID)
 		if !n.ccPlugins.handOver(ctx, id, c.pid, ccPluginDelivery{Messages: []ccPluginMessage{}, Settings: &upd}, ccPluginPickupWait) {
+			if ctx.Err() != nil {
+				return true, ctx.Err()
+			}
 			// Poll is momentarily reconnecting: queue it for the next poll rather than dropping the user's pick.
 			n.ccPlugins.queueSettings(id, model, effort)
 			return true, nil
@@ -597,7 +633,10 @@ func (n *Node) ccPluginSetSettings(ctx context.Context, id, model, effort string
 			return true, ctx.Err()
 		}
 	}
-	if claudeDesktopOpens && readClaudeDesktopIndex(n.home).about[id].local != "" && n.desktopPluginReady() {
+	if claudeDesktopOpens && readClaudeDesktopIndex(n.home).About[id].Local != "" && n.desktopPluginReady() {
+		if ctx.Err() != nil {
+			return true, ctx.Err()
+		}
 		n.ccPlugins.queueSettings(id, model, effort)
 		return true, nil
 	}
@@ -689,9 +728,10 @@ func isHTTPRequestLine(line []byte) bool {
 // serveCCPluginHTTP answers one HTTP request on the node socket: the plugin's. first is the request's start, already
 // read; rest the connection's reader after it.
 func (n *Node) serveCCPluginHTTP(ctx context.Context, c net.Conn, first []byte, rest *bufio.Reader) {
-	// A request is small on /poll and /ack; /permission may carry large ExitPlanMode plans or Write/Edit tool_input.
+	// Interactive requests may carry large plans, tool inputs, or elicitation schemas.
 	bodyLimit, reqLimit := int64(ccPluginBodyMost), int64(ccPluginRequestMost)
-	if bytes.HasPrefix(first, []byte("POST "+ccPluginPrefix+"permission ")) {
+	if bytes.HasPrefix(first, []byte("POST "+ccPluginPrefix+"permission ")) ||
+		bytes.HasPrefix(first, []byte("POST "+ccPluginPrefix+"elicitation ")) {
 		bodyLimit, reqLimit = ccPluginPermBodyMost, ccPluginPermRequestMost
 	}
 	br := bufio.NewReader(io.LimitReader(io.MultiReader(bytes.NewReader(first), rest), reqLimit))
@@ -718,7 +758,7 @@ func (n *Node) serveCCPluginHTTP(ctx context.Context, c net.Conn, first []byte, 
 // ccPluginRequest is one of the plugin's requests, answered with a status and a JSON body.
 func (n *Node) ccPluginRequest(ctx context.Context, c net.Conn, method, path string, body []byte) (int, any) {
 	what, ok := strings.CutPrefix(path, ccPluginPrefix)
-	if !ok || method != http.MethodPost || (what != "poll" && what != "ack" && what != "compact" && what != "permission" && what != "permission-done") {
+	if !ok || method != http.MethodPost || (what != "poll" && what != "ack" && what != "compact" && what != "permission" && what != "elicitation" && what != "permission-done") {
 		return http.StatusNotFound, map[string]any{"error": "unknown"}
 	}
 	var in struct {
@@ -745,6 +785,14 @@ func (n *Node) ccPluginRequest(ctx context.Context, c net.Conn, method, path str
 	}
 	claude, ok := n.liveClaudeOf(pid)
 	if !ok || claude.SessionID != in.SessionID {
+		now, last := time.Now().UnixNano(), n.ccPlugins.refreshed.Load()
+		if now-last >= int64(2*time.Second) && n.ccPlugins.refreshed.CompareAndSwap(last, now) {
+			// Bypass the ordinary 30-second discovery cache and shared process snapshot.
+			n.refreshClaudeDirsOnce(true, nil)
+			claude, ok = n.liveClaudeOf(pid)
+		}
+	}
+	if !ok || claude.SessionID != in.SessionID {
 		return http.StatusForbidden, map[string]any{"error": "not_this_session", "retry_ms": ccPluginStrangerRetry.Milliseconds()}
 	}
 	switch what {
@@ -754,7 +802,9 @@ func (n *Node) ccPluginRequest(ctx context.Context, c net.Conn, method, path str
 	case "compact":
 		return n.ccPluginReportCompaction(pid, claude, in.Phase, in.Trigger)
 	case "permission":
-		return n.ccPluginPermission(ctx, pid, claude, body)
+		return n.ccPluginPermission(ctx, pid, claude, body, "PermissionRequest")
+	case "elicitation":
+		return n.ccPluginPermission(ctx, pid, claude, body, "Elicitation")
 	case "permission-done":
 		return n.ccPluginPermissionDone(pid, claude, body)
 	}
@@ -788,16 +838,17 @@ func (n *Node) ccPluginRequest(ctx context.Context, c net.Conn, method, path str
 		n.notifySessionsSoon()
 	}
 	if immediate != nil {
-		return http.StatusOK, ccPluginDelivery{Messages: []ccPluginMessage{}, Settings: immediate, Permissions: allowPerms}
+		return http.StatusOK, ccPluginDelivery{Messages: []ccPluginMessage{}, Settings: immediate, Permissions: allowPerms, Elicitation: allowPerms}
 	}
 	if permAuthChanged {
-		return http.StatusOK, ccPluginDelivery{Messages: []ccPluginMessage{}, Permissions: allowPerms}
+		return http.StatusOK, ccPluginDelivery{Messages: []ccPluginMessage{}, Permissions: allowPerms, Elicitation: allowPerms}
 	}
 	t := time.NewTimer(wait)
 	defer t.Stop()
 	select {
 	case d := <-poll:
 		d.Permissions = n.ccPlugins.permissionsAuthorized(in.SessionID, pid)
+		d.Elicitation = d.Permissions
 		return http.StatusOK, d
 	case <-done:
 	case <-t.C:
@@ -807,11 +858,13 @@ func (n *Node) ccPluginRequest(ctx context.Context, c net.Conn, method, path str
 		select {
 		case d := <-poll: // handed over as the poll ended
 			d.Permissions = n.ccPlugins.permissionsAuthorized(in.SessionID, pid)
+			d.Elicitation = d.Permissions
 			return http.StatusOK, d
 		default:
 		}
 	}
-	return http.StatusOK, ccPluginDelivery{Messages: []ccPluginMessage{}, Permissions: n.ccPlugins.permissionsAuthorized(in.SessionID, pid)}
+	authorized := n.ccPlugins.permissionsAuthorized(in.SessionID, pid)
+	return http.StatusOK, ccPluginDelivery{Messages: []ccPluginMessage{}, Permissions: authorized, Elicitation: authorized}
 }
 
 // ccPluginReportCompaction records a main-loop compaction for a pane-less claude outside Persona's terminals. The

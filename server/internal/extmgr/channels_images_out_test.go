@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -87,7 +88,7 @@ func TestChannelSendGivesPicturesOnlyToAChannelThatSendsThem(t *testing.T) {
 		want    int
 	}{{"example-text", 0}, {"example-pictures", 1}} {
 		ref := "ref-" + c.channel
-		if _, err := h.channelSendPiece(ctx, c.channel, channel.SendParams{Ref: ref, Text: "look", Images: picture}); err != nil {
+		if _, err := h.channelSendPiece(ctx, c.channel, channel.SendParams{Ref: ref, Text: "look", Images: picture}, proto.ToneCardRef{}); err != nil {
 			t.Fatalf("%s: send: %v", c.channel, err)
 		}
 		mu.Lock()

@@ -1,0 +1,40 @@
+{
+  "string": [
+    {
+      "name": "a11y_todo_label",
+      "value": "ToDo"
+    },
+    {
+      "name": "a11y_decrease_daily_cap",
+      "value": "1日の通話上限を減らす"
+    },
+    {
+      "name": "a11y_increase_daily_cap",
+      "value": "1日の通話上限を増やす"
+    },
+    {
+      "name": "a11y_decrease_hour",
+      "value": "時間を減らす"
+    },
+    {
+      "name": "a11y_increase_hour",
+      "value": "時間を増やす"
+    },
+    {
+      "name": "a11y_decrease_minute",
+      "value": "分を減らす"
+    },
+    {
+      "name": "a11y_increase_minute",
+      "value": "分を増やす"
+    },
+    {
+      "name": "a11y_decrease_day_of_month",
+      "value": "日付を減らす"
+    },
+    {
+      "name": "a11y_increase_day_of_month",
+      "value": "日付を増やす"
+    }
+  ]
+}

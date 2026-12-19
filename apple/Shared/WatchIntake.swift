@@ -80,21 +80,26 @@ nonisolated struct WatchIntakeRecord: Codable, Sendable {
 /// A separate, bounded file in the watch App Group. No credentials and no extension catalog/cache mutations.
 nonisolated struct WatchIntakeStore: Sendable {
     var root: URL?
+    /// Background time around every App Group file lock (`ExtensionSurfaceLockLease`, #11360).
+    var lease: ExtensionSurfaceLockLease.Provider? = nil
     static var shared: Self {
         #if DEBUG
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return Self(root: nil) }
         #endif
-        return Self(root: ExtensionSurfaceStore.shared.root?.deletingLastPathComponent()
-            .appendingPathComponent("WatchIntake", isDirectory: true))
+        return Self(
+            root: ExtensionSurfaceStore.shared.root?.deletingLastPathComponent()
+                .appendingPathComponent("WatchIntake", isDirectory: true),
+            lease: ExtensionSurfaceLockLease.provider
+        )
     }
 
     func intakeRecord(group: String, generation: UUID) -> WatchIntakeRecord? {
-        let record = try? transaction(write: false) { $0[group] }
+        let record = try? withIntakeFile(write: false) { $0[group] }
         return record?.generation == generation ? record : nil
     }
 
     func storeIntake(_ record: WatchIntakeRecord, group: String, current: [String: ExtensionSurfaceGroup]) throws {
-        try transaction { values in
+        try withIntakeFile { values in
             values = values.filter { current[$0.key]?.generation == $0.value.generation }
             guard current[group]?.generation == record.generation else { return }
             if let old = values[group], old.requestedAt > record.requestedAt { return }
@@ -105,8 +110,17 @@ nonisolated struct WatchIntakeStore: Sendable {
         }
     }
 
-    private func transaction<T>(write: Bool = true, _ body: (inout [String: WatchIntakeRecord]) throws -> T) throws -> T {
+    /// Holds `lease` strictly around the App Group file lock; exposed internally for tests. Not `transaction`: by that
+    /// name the isolation lint matches SwiftUI's `.transaction { … }` modifier on a view it cannot type (#21371).
+    func withIntakeFile<T>(write: Bool = true, _ body: (inout [String: WatchIntakeRecord]) throws -> T) throws -> T {
         guard let root else { throw CocoaError(.fileNoSuchFile) }
+        // Held strictly around the shared-container flock so suspension cannot terminate the process (`0xdead10cc`, #11360).
+        var end: ExtensionSurfaceLockLease.End?
+        if let lease {
+            guard let granted = lease() else { throw CancellationError() }
+            end = granted
+        }
+        defer { end?() }
         let fm = FileManager.default
         try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var directory = root

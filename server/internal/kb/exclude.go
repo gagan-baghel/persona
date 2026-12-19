@@ -1,6 +1,7 @@
 package kb
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 )
@@ -54,6 +55,7 @@ func taggingKept(t *Tagging, list string, ids []string) []string {
 // made by hand lift that, or as an extension, which changes links as before exclusions.
 type linkEdit struct {
 	user bool
+	opID string
 	// lockLists: a list the update only removes from is locked whole, on both entries (locked_fields).
 	lockLists bool
 	// allow: the ids each list may have again ("people", "chats", "projects"), nothing linked by it.
@@ -73,7 +75,7 @@ func userEdit(u UserUpdate) linkEdit {
 			allow[list] = ids
 		}
 	}
-	return linkEdit{user: true, lockLists: lock, allow: allow}
+	return linkEdit{user: true, opID: u.OpID, lockLists: lock, allow: allow}
 }
 
 // extensionEdit is how an extension's update changes links: a removal locks as lock says, and nothing is excluded.
@@ -115,27 +117,63 @@ func (le linkEdit) allowed(t *Tagging, lists ...string) {
 	}
 }
 
-// existing are the ids of kind that name an entry (projects: by their slugs), so a removal of a name that is not an id
-// records nothing.
-func (e *Engine) existing(kind string, ids []string) []string {
-	var out []string
+type linkRemoval struct {
+	ids      []string
+	existing []string
+}
+
+func (e *Engine) removalTargets(le linkEdit, kind, reverseField, member string, ids []string) (linkRemoval, error) {
+	out := linkRemoval{ids: ids}
+	if le.opID != "" {
+		out.ids = nil
+	}
 	for _, id := range ids {
+		if le.opID != "" {
+			out.ids = append(out.ids, id)
+			if SafeID(id) == "" {
+				continue
+			}
+			var fields map[string]json.RawMessage
+			found, err := readRegularJSONStrict(e.Store.entityPath(kind, id), &fields)
+			if err != nil {
+				return linkRemoval{}, err
+			}
+			if !found {
+				continue
+			}
+			applied, err := (replayMetadataEdit{opID: le.opID, step: replayUnlink}).applied(fields)
+			if err != nil {
+				return linkRemoval{}, err
+			}
+			if applied && fields[reverseField] != nil {
+				var members []string
+				if err := json.Unmarshal(fields[reverseField], &members); err != nil {
+					return linkRemoval{}, err
+				}
+				if slices.Contains(members, member) {
+					out.ids = out.ids[:len(out.ids)-1]
+					continue
+				}
+			}
+			out.existing = append(out.existing, id)
+			continue
+		}
 		switch kind {
 		case KindProject:
 			if p, ok := e.Store.Project(id); ok {
-				out = append(out, p.Slug)
+				out.existing = append(out.existing, p.Slug)
 			}
 		case KindChat:
 			if _, ok := e.Store.Chat(id); ok {
-				out = append(out, id)
+				out.existing = append(out.existing, id)
 			}
 		case KindPerson:
 			if _, ok := e.Store.Person(id); ok {
-				out = append(out, id)
+				out.existing = append(out.existing, id)
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // allowFields are the allow_* fields each kind takes: its own link lists.
@@ -151,6 +189,9 @@ var allowFields = map[string][]string{
 
 // UserUnsupported is Unsupported with the fields only the user sends: an allow_* list the kind has no such list for.
 func UserUnsupported(kind string, u UserUpdate) []IgnoredField {
+	if kind == KindPerson && u.createsEntity() {
+		u.Name = ""
+	}
 	out := Unsupported(kind, u.Update)
 	if _, known := kindFields[kind]; !known {
 		return out
@@ -159,7 +200,7 @@ func UserUnsupported(kind string, u UserUpdate) []IgnoredField {
 		for _, f := range []struct {
 			name string
 			set  bool
-		}{{"project_mode", u.ProjectMode != nil}, {"source_urls", u.SourceURLs != nil}, {"parent", u.Parent != nil},
+		}{{"project_mode", u.ProjectMode != nil}, {"source_urls", u.SourceURLs != nil}, {"parent", u.Parent != nil && kind != KindTopic},
 			{"milestones", u.Milestones != nil}, {"milestone", u.Milestone != nil}} {
 			if f.set {
 				out = append(out, IgnoredField{Field: f.name, Reason: kind + " entries do not use " + f.name})

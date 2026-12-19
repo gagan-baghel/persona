@@ -65,7 +65,15 @@ struct FailedStartTests {
         let m = message(mayHaveStarted: true)
         let data = try JSONEncoder().encode(m)
         #expect(!String(decoding: data, as: UTF8.self).contains("refusal"))
+        #expect(!String(decoding: data, as: UTF8.self).contains("choice"))
         #expect(try JSONDecoder().decode(FailedStart.Message.self, from: data) == m)
+    }
+
+    @Test func aFailedStartKeepsItsOwnSelectionWhenSaved() throws {
+        var failed = message(mayHaveStarted: true)
+        failed.choice = .init(launcher: "claude", model: "opus", effort: "high", permissionMode: nil, main: true)
+        let data = try JSONEncoder().encode(failed)
+        #expect(try JSONDecoder().decode(FailedStart.Message.self, from: data) == failed)
     }
 
     @Test func whatLeavesItPossiblyStarted() {

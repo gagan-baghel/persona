@@ -1,0 +1,8 @@
+{
+  "command_cut": "命令开头没显示全，下面只是它的最后几行：",
+  "held_header": "等你过目",
+  "held_title": "{from} 发来一条消息，电脑上的 Claude 先扣下了",
+  "held_title_unknown": "电脑上的 Claude 扣下了一条消息",
+  "held_deliver": "送达",
+  "held_deny": "不送"
+}

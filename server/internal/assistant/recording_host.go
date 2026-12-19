@@ -2,26 +2,22 @@ package assistant
 
 // What the recording module asks of the core (internal/recordinghost.Host): recordingHost hands each on to the
 // Service, and holds the parts of the core's work that are only the module's question (attendeeMachine, attendeeRow,
-// turnSettling, the evening routine's clock the day recaps keep).
+// turnSettling).
 
 import (
 	"context"
 	"errors"
-	"github.com/nwverse/persona/server/internal/recordingwire"
-	"maps"
 	"net/http"
-	"strconv"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
+	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/recordinghost"
-	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/transcribejob"
 )
 
@@ -68,58 +64,19 @@ func (s *Service) attendeeRow(ctx context.Context, machine, id string) (proto.Se
 // turnSettling: machine's session's last turn ended less than its push's delay ago (and a little more) and is still
 // followed: its push and the hooks of its end are decided against the session as it is then, so a batch waits.
 func (s *Service) turnSettling(machine, id string, now time.Time) bool {
-	ended, ok := s.turnsBook().endedAt(machine + "/" + id)
+	ended, ok := s.turnsBook().EndedAt(machine + "/" + id)
 	return ok && now.Sub(ended) < s.notifyTimings().doneDelay()+15*time.Second
-}
-
-// endedAt is when the session's followed turn ended; false when none is followed or it has not ended.
-func (t *turnTracker) endedAt(key string) (time.Time, bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if tr := t.turns[key]; tr != nil && !tr.endedAt.IsZero() {
-		return tr.endedAt, true
-	}
-	return time.Time{}, false
-}
-
-// eveningClock is the evening routine's time of day, whether or not it is on (kb.Engine.DayRecapClock: the recap is
-// due 30 minutes before it); -1 while the schedule can't be read or has no evening routine, which the knowledge base
-// takes as the default routine's 21:30.
-func (s *Service) eveningClock() (int, int) {
-	ctx, cancel := context.WithTimeout(s.runCtx(), 5*time.Second)
-	defer cancel()
-	sc, err := s.lockedSchedule(ctx)
-	if err != nil {
-		return -1, -1
-	}
-	defer sc.mu.Unlock()
-	for _, t := range sc.tasks {
-		if t.ID != "evening" {
-			continue
-		}
-		if m := hhmm.FindStringSubmatch(t.Time); m != nil {
-			hh, _ := strconv.Atoi(m[1])
-			mm, _ := strconv.Atoi(m[2])
-			return hh, mm
-		}
-	}
-	return -1, -1
-}
-
-// channelRefused: a channel answered a send with a refusal of its own (a coded error, after the hub's tries), which
-// sending it again would get too; not a send that got no answer (no code: a time-out, its program not running), the
-// hub's own (a link that dropped) or one the hub asks to be sent again.
-func channelRefused(err error) bool {
-	var re *rpc.Error
-	return errors.As(err, &re) && re.Code != "" && re.Code != bus.CodeStaleConnection && re.Code != CodeTryAgain
 }
 
 // kbOwnerLanguage is the owner's language (kb.Engine.OwnerLanguage): what the minutes, summary and recap of a
 // recording that says no language of its own are written in.
 func (s *Service) kbOwnerLanguage() i18n.Lang { return s.lang(s.runCtx()) }
 
-// recordingHost is the core as the recording module reaches it (recordinghost.Host).
-type recordingHost struct{ s *Service }
+// recordingHost is the core as the recording module reaches it (recordinghost.Host), with the resident book's SessionPort embedded.
+type recordingHost struct {
+	s *Service
+	meetingbook.Port
+}
 
 var _ recordinghost.Host = recordingHost{}
 
@@ -129,21 +86,6 @@ func (h recordingHost) RunCtx() context.Context                    { return h.s.
 func (h recordingHost) Hello(ctx context.Context) Hello            { return h.s.hello(ctx) }
 func (h recordingHost) Event(ctx context.Context, ev map[string]any) {
 	h.s.event(ctx, ev)
-}
-func (h recordingHost) Timings() (map[string]time.Duration, map[string][]time.Duration) {
-	o := &h.s.recOpts
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if len(o.timings) == 0 && len(o.lists) == 0 {
-		return nil, nil
-	}
-	return maps.Clone(o.timings), maps.Clone(o.lists)
-}
-func (h recordingHost) FeedClock() (func() time.Time, func(time.Duration, func()) func() bool) {
-	o := &h.s.recOpts
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.now, o.after
 }
 func (h recordingHost) Lang(ctx context.Context) i18n.Lang { return h.s.lang(ctx) }
 func (h recordingHost) AppLang(ctx context.Context, lang string) i18n.Lang {
@@ -156,16 +98,31 @@ func (h recordingHost) MainSession(ctx context.Context) (machine, session string
 	set := h.s.settings(ctx)
 	return set.MachineID, set.Main
 }
-func (h recordingHost) MeetingGlossary(ctx context.Context) []string {
-	return meetingGlossaryOf(h.s.settings(ctx))
+func (h recordingHost) MeetingPolicy(ctx context.Context) recordingwire.MeetingPolicy {
+	v := h.s.settings(ctx)
+	return recordingwire.MeetingPolicy{
+		Glossary:           meetingGlossaryOf(v),
+		GuardQuiet:         time.Duration(meetingQuietMinutesOf(v)) * time.Minute,
+		GuardLimit:         time.Duration(meetingLimitMinutesOf(v)) * time.Minute,
+		GuardAutoEnd:       meetingQuietAutoEndOf(v),
+		RoomWebRead:        meetingRoomWebReadOf(v),
+		SpeakerTurnsImport: h.s.speakerTurnsImport.Load(),
+	}
+}
+func (h recordingHost) RoomWorkTools() []recordinghost.RoomWorkTool {
+	return meetingtools.RoomWorkTools()
 }
 
-func (h recordingHost) KB(ctx context.Context) (*kb.Engine, error) { return h.s.kbGet(ctx) }
-func (h recordingHost) KBOff(err error) bool                       { return errors.Is(err, errKBOff) }
-func (h recordingHost) KBWake()                                    { h.s.kbWake() }
-func (h recordingHost) KBReadOnly(ctx context.Context) bool        { return h.s.kbReadOnly(ctx) }
-func (h recordingHost) KBConnected() bool                          { return h.s.kbConnected() }
-func (h recordingHost) SpeakerTurnsImport() bool                   { return h.s.speakerTurnsImport.Load() }
+func (h recordingHost) MeetingStore(ctx context.Context) (recordingwire.MeetingStore, error) {
+	e, err := h.s.knowledge.Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+func (h recordingHost) KBWake()                             { h.s.knowledge.Wake() }
+func (h recordingHost) KBReadOnly(ctx context.Context) bool { return h.s.knowledge.ReadOnly(ctx) }
+func (h recordingHost) KBConnected() bool                   { return h.s.knowledge.Connected() }
 
 // Setting and PutSetting read and write the manager's settings rows; without a store none is read or written.
 func (h recordingHost) Setting(ctx context.Context, key string, out any) (bool, error) {
@@ -191,12 +148,7 @@ func (h recordingHost) Notify(ctx context.Context, n Notification) error {
 func (h recordingHost) NoteCard(ctx context.Context, source string, n Notification) {
 	h.s.noteCardResult(ctx, source, n, h.s.consumeNotifyHeld(n.ID))
 }
-func (h recordingHost) Answered(err error) bool { return answered(err) }
 
-// PushRefused: a channel's push will be refused again if sent again (nowhere to send it, or its own refusal).
-func (h recordingHost) PushRefused(err error) bool {
-	return errors.Is(err, errCannotSend) || errors.Is(err, errNoChannel) || channelRefused(err)
-}
 func (h recordingHost) ChannelsPushed(machine, session, title, body string) {
 	h.s.channelsPushed(machine, session, title, body)
 }
@@ -208,8 +160,8 @@ func (h recordingHost) ChannelPushTo(ctx context.Context, machine, session, titl
 }
 
 // ActionTodos makes the to-dos of actions of list (kind: the minutes' or a day recap's, which names their ids).
-func (h recordingHost) ActionTodos(ctx context.Context, list []kb.MinutesAction, actions []string, kind, recording string, version int,
-	note func(kb.MinutesAction) string) ([]any, map[string]string, map[string]string, error) {
+func (h recordingHost) ActionTodos(ctx context.Context, list []recordingwire.MinutesAction, actions []string, kind, recording string, version int,
+	note func(recordingwire.MinutesAction) string) ([]any, map[string]string, map[string]string, error) {
 	todoID := func(aid string) string { return minutesTodoID(recording, version, aid) }
 	if kind == todosOfRecap {
 		todoID = func(aid string) string { return dayRecapTodoID(recording, version, aid) }
@@ -228,18 +180,15 @@ func (h recordingHost) ActionTodo(ctx context.Context, todoID string) string {
 	return h.s.actionTodo(ctx, todoID)
 }
 
-// Model is purpose's model (meeting.answer's: the one tests give, else the configured one).
-func (h recordingHost) Model(purpose string) kb.Model {
-	if purpose == purposeMeetingAnswer && h.s.meetingModel != nil {
+// MeetingAnswerModel uses the configured meeting.answer model unless a test supplied one.
+func (h recordingHost) MeetingAnswerModel() recordingwire.Model {
+	if h.s.meetingModel != nil {
 		return h.s.meetingModel
 	}
-	return h.s.purposeModel(purpose)
-}
-func (h recordingHost) ModelUnavailable(err error) bool {
-	return ai.IsNotConfigured(err) || ai.IsPaused(err)
+	return h.s.models().PurposeModel(purposeMeetingAnswer)
 }
 func (h recordingHost) ApplyModel(ctx context.Context, purpose string, params map[string]any) error {
-	return h.s.applyModel(ctx, purpose, params)
+	return h.s.models().ApplyModel(ctx, purpose, params)
 }
 
 func (h recordingHost) Call(ctx context.Context, device, method string, params, out any) error {
@@ -295,19 +244,7 @@ func (h recordingHost) IsMainOn(ctx context.Context, machine, session string) bo
 func (h recordingHost) LastSeq(ctx context.Context, machine, sid string) int {
 	return h.s.lastSeq(ctx, machine, sid)
 }
-func (h recordingHost) TurnErrorTransient(sess proto.Session) bool { return turnErrorTransient(sess) }
 
-func (h recordingHost) GuestOf(ctx context.Context, machine, session string) ([]string, bool, error) {
-	return h.s.guestOf(ctx, machine, session)
-}
-func (h recordingHost) RoomOf(ctx context.Context, machine, session string) (string, bool, error) {
-	return h.s.roomOf(ctx, machine, session)
-}
-func (h recordingHost) GuestSetRoom(ctx context.Context, machine, id, recording string) error {
-	return h.s.guestSetRoom(ctx, machine, id, recording)
-}
-func (h recordingHost) GuestDrop(ctx context.Context, id string) error { return h.s.guestDrop(ctx, id) }
-func (h recordingHost) IsRoom(session string) bool                     { return h.s.isRoom(session) }
 func (h recordingHost) ConversationOrigins() (map[string]recordinghost.Origin, bool) {
 	m, ok := h.s.conversationOrigins()
 	if !ok {
@@ -371,10 +308,6 @@ func (h recordingHost) DeleteSpaceRecording(w http.ResponseWriter, r *http.Reque
 }
 func (h recordingHost) SpaceRecordingStates(ctx context.Context) (kept []recordingwire.RecordingState, deleted []string) {
 	return h.s.spaceRecordingStates(ctx)
-}
-
-func (h recordingHost) DecodeLargeBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
-	return decodeLargeBody(w, r, v, limit)
 }
 
 // todosOfRecap names a day recap's action items to ActionTodos (the module's todosOfRecap).

@@ -199,14 +199,22 @@ type Service struct {
 	tmu     sync.Mutex
 	timings map[string]time.Duration
 	// lang is the language the core answers in ("" is the default, Chinese). A test sets it.
-	lang  string
-	lists map[string][]time.Duration
-	ctx   context.Context
-	logs  []string
-	wbd   *wbData      // the workbench's data (wb)
-	thd   *threadData  // the to-do threads (th)
-	chd   *chatData    // the chat side (ch)
-	hod   *handoffFake // a proxy reply's asks of the core (chat_fake_test.go)
+	lang             string
+	lists            map[string][]time.Duration
+	ctx              context.Context
+	logs             []string
+	wbd              *wbData      // the workbench's data (wb)
+	thd              *threadData  // the to-do threads (th)
+	chd              *chatData    // the chat side (ch)
+	hod              *handoffFake // a proxy reply's asks of the core (chat_fake_test.go)
+	recipientInvalid []struct {
+		todo string
+		code int
+	}
+	overview      assistantwire.OverviewDigest
+	overviewErr   error
+	charts        bool
+	secondOpinion assistantwire.CardReview
 }
 
 func newTestService(t testing.TB, f Hub) *Service {
@@ -709,6 +717,8 @@ type wbData struct {
 	counts        assistantwire.WorkbenchCounts
 	agents        []assistantwire.WorkbenchAgent
 	inbox         []assistantwire.WorkbenchItem
+	inboxLang     i18n.Lang
+	inboxLimits   []int
 	board         []assistantwire.WorkbenchBoardRow
 	today         json.RawMessage
 	target        string
@@ -739,7 +749,15 @@ func (s *Service) WorkbenchAgents(context.Context, time.Time) (assistantwire.Wor
 	return d.counts, d.agents
 }
 
-func (s *Service) WorkbenchInbox() []assistantwire.WorkbenchItem { return slices.Clone(s.wb().inbox) }
+func (s *Service) WorkbenchInbox(_ context.Context, l i18n.Lang, projectLimit int) []assistantwire.WorkbenchItem {
+	d := s.wb()
+	s.tmu.Lock()
+	d.inboxLang = l
+	d.inboxLimits = append(d.inboxLimits, projectLimit)
+	out := slices.Clone(d.inbox)
+	s.tmu.Unlock()
+	return out
+}
 
 func (s *Service) WorkbenchItem(id string) (assistantwire.WorkbenchItem, bool) {
 	for _, it := range s.wb().inbox {
@@ -769,6 +787,24 @@ func (s *Service) DecisionGroupsCards(ctx context.Context) ([]*botcard.Card, []s
 
 func (s *Service) BoardCard(context.Context, time.Time) (*botcard.Card, string, string) {
 	return botcard.NewCard("Board", botcard.Blue, "Board"), "board", "board"
+}
+
+func (s *Service) OverviewDigest(context.Context, string, int) (assistantwire.OverviewDigest, error) {
+	return s.overview, s.overviewErr
+}
+
+func (s *Service) FeishuCardChartsEnabled(context.Context) bool { return s.charts }
+
+func (s *Service) SecondOpinion() assistantwire.CardReview {
+	s.tmu.Lock()
+	defer s.tmu.Unlock()
+	return s.secondOpinion
+}
+
+func (s *Service) setSecondOpinion(p assistantwire.CardReview) {
+	s.tmu.Lock()
+	s.secondOpinion = p
+	s.tmu.Unlock()
 }
 
 func (s *Service) FleetReady() bool { return true }

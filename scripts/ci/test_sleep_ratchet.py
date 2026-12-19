@@ -111,7 +111,7 @@ class TreeTests(unittest.TestCase):
     def write(self, path, text):
         file = self.repo / path
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(text)
+        file.write_text(text, encoding="utf-8")
 
     def baseline(self, counts):
         self.write(sleep_ratchet.BASELINE_REL, sleep_ratchet.render(counts))
@@ -177,21 +177,21 @@ class TreeTests(unittest.TestCase):
         code, err = self._update()
         self.assertEqual(1, code)
         self.assertIn("refusing to raise", err)
-        self.assertEqual((self.repo / sleep_ratchet.BASELINE_REL).read_text(),
+        self.assertEqual((self.repo / sleep_ratchet.BASELINE_REL).read_text(encoding="utf-8"),
                          sleep_ratchet.render({SERVER: 2, SDK: 1}))
         self.write("server/internal/demo/extra_test.go", source(1))
         self.write(SERVER, source(1))
         code, err = self._update()
         self.assertEqual(1, code)
         self.assertIn("refusing to add server/internal/demo/extra_test.go", err)
-        self.assertIn('"server/internal/demo/demo_test.go": 2', (self.repo / sleep_ratchet.BASELINE_REL).read_text())
+        self.assertIn('"server/internal/demo/demo_test.go": 2', (self.repo / sleep_ratchet.BASELINE_REL).read_text(encoding="utf-8"))
         (self.repo / "server/internal/demo/extra_test.go").unlink()
         (self.repo / SDK).unlink()
         self.write(SERVER, source(1))
         code, out = self._update()
         self.assertEqual(0, code, out)
         self.assertIn("lowered", out)
-        self.assertEqual({SERVER: 1}, json.loads((self.repo / sleep_ratchet.BASELINE_REL).read_text()))
+        self.assertEqual({SERVER: 1}, json.loads((self.repo / sleep_ratchet.BASELINE_REL).read_text(encoding="utf-8")))
         code, out = self._update()
         self.assertEqual(0, code, out)
         self.assertIn("already matches", out)
@@ -254,7 +254,7 @@ class GitCase(unittest.TestCase):
     def write(self, path, text):
         file = self.repo / path
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(text)
+        file.write_text(text, encoding="utf-8")
 
     def git(self, *args):
         subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True, timeout=30)
@@ -334,7 +334,7 @@ class GitTests(GitCase):
         code, err = self._capture(["--update"])
         self.assertEqual(1, code, err)
         self.assertIn("never raised", err)
-        self.assertEqual({SERVER: 2}, json.loads((self.repo / sleep_ratchet.BASELINE_REL).read_text()))
+        self.assertEqual({SERVER: 2}, json.loads((self.repo / sleep_ratchet.BASELINE_REL).read_text(encoding="utf-8")))
 
     def test_update_lowers_against_a_committed_baseline_and_refuses_a_raise(self):
         self.write(SERVER, source(2))
@@ -342,11 +342,11 @@ class GitTests(GitCase):
         self.assertEqual(1, code)
         self.assertIn("refusing to raise", err)
         self.assertIn('"server/internal/demo/demo_test.go": 1',
-                      (self.repo / sleep_ratchet.BASELINE_REL).read_text())
+                      (self.repo / sleep_ratchet.BASELINE_REL).read_text(encoding="utf-8"))
         self.write(SERVER, source(0))
         code, out = self._capture(["--update"])
         self.assertEqual(0, code, out)
-        self.assertEqual({}, json.loads((self.repo / sleep_ratchet.BASELINE_REL).read_text()))
+        self.assertEqual({}, json.loads((self.repo / sleep_ratchet.BASELINE_REL).read_text(encoding="utf-8")))
         code, out = self._capture([])
         self.assertEqual(0, code, out)
 
@@ -366,7 +366,7 @@ class GitTests(GitCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "raised")
         parent = subprocess.check_output(
-            ["git", "-C", str(self.repo), "rev-parse", "HEAD~1"], text=True, timeout=30).strip()
+            ["git", "-C", str(self.repo), "rev-parse", "HEAD~1"], encoding="utf-8", timeout=30).strip()
         os.environ["CI_BASE_SHA"] = parent
         code, err = self._capture([])
         self.assertEqual(1, code, err)
@@ -437,7 +437,7 @@ class MergeBaseTests(GitCase):
         self.git("checkout", "-q", "-b", "change")
 
     def head(self):
-        return subprocess.check_output(["git", "-C", str(self.repo), "rev-parse", "HEAD"], text=True,
+        return subprocess.check_output(["git", "-C", str(self.repo), "rev-parse", "HEAD"], encoding="utf-8",
                                        timeout=30).strip()
 
     def test_main_under_its_baseline_passes(self):
@@ -526,8 +526,8 @@ class RepoTests(unittest.TestCase):
         self.assertEqual(text, sleep_ratchet.render(sleep_ratchet.parse_baseline(text, sleep_ratchet.BASELINE_REL)))
 
     def test_guards_and_check_fast_run_the_checker(self):
-        guards = (ROOT / "scripts/ci/guards.sh").read_text()
-        check_fast = (ROOT / "scripts/test/check-fast.sh").read_text()
+        guards = (ROOT / "scripts/ci/guards.sh").read_text(encoding="utf-8")
+        check_fast = (ROOT / "scripts/test/check-fast.sh").read_text(encoding="utf-8")
         self.assertIn("python3 scripts/ci/sleep_ratchet.py", guards)
         self.assertIn("python3 scripts/ci/sleep_ratchet.py", check_fast)
         self.assertIn("server/*_test.go", check_fast)

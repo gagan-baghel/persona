@@ -1,0 +1,10 @@
+{
+  "unsupported": "This gateway has no quota to read: no installed quota extension can read it",
+  "bad_gateway": "Gateway address {base} is not valid",
+  "other_origin": "Requests can only go to this launcher's own gateway ({origin})",
+  "bad_method": "Unsupported method {method}",
+  "request_too_large": "The request body is too large",
+  "redirect_elsewhere": "The gateway redirected the request to another address, which was not followed",
+  "too_many_redirects": "Too many redirects",
+  "response_too_large": "The gateway's response is too large"
+}

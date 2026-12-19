@@ -112,6 +112,9 @@ nonisolated enum CallTimer: Hashable, Sendable {
     case recoveryActivate
     /// Still no audio: stay on hold and offer Resume.
     case recoveryGiveUp
+    /// The hang-up asked of the system (`CallEffect.performEnd`) has not come back as its End or a refusal: the call
+    /// ends here, so tapping Hang Up always ends it (#28350).
+    case hangUp
 
     var delay: Duration {
         switch self {
@@ -119,6 +122,7 @@ nonisolated enum CallTimer: Hashable, Sendable {
         case .recoveryUnpause: .seconds(1)
         case .recoveryActivate: .milliseconds(500)
         case .recoveryGiveUp: .seconds(5)
+        case .hangUp: .seconds(2)
         }
     }
 }
@@ -134,6 +138,9 @@ nonisolated enum CallEvent: Equatable, Sendable {
     case otherAction
     /// An action the system gave up waiting for: the system ends the call itself.
     case actionTimedOut
+    /// Outgoing: the system is about to be asked for the Start (`CallSystem.start`). From now on it may hold a
+    /// conversation for the call; before, a hang-up has nothing to tell it (#28350).
+    case startRequested
     // The system's other callbacks.
     /// The conversation is in the manager's `conversations`: reports made before it is are dropped by the system.
     case known
@@ -213,6 +220,11 @@ nonisolated struct CallMachine: Equatable, Sendable {
     private(set) var everActive = false
     /// The conversation is in the system's list.
     private(set) var known = false
+    /// Outgoing: the system was asked for the Start (`CallEvent.startRequested`), so it may hold a conversation for the
+    /// call. An incoming call's ring is reported before its machine hears anything, so it always may.
+    private(set) var startRequested = false
+    /// The page's Hang Up went to the system (`CallEffect.performEnd`) and the call waits for its End.
+    private(set) var hangUpAsked = false
     private var sentJoinedMembers = false
     /// Reports kept until the system knows the conversation.
     private(set) var pending: [CallReport] = []
@@ -424,9 +436,23 @@ nonisolated struct CallMachine: Equatable, Sendable {
             guard phase.isLive else { return [] }
             out += end(failed ? .failed : .remoteEnded, report: true, engine: false)
 
+        case .startRequested:
+            guard phase == .dialing else { return [] }
+            startRequested = true
+
         case .hangUpTapped:
             guard phase.isLive else { return [] }
+            if phase == .dialing, !startRequested {
+                // Still being placed and the system not asked for it yet (#28350: the hub's route, the main
+                // conversation, the voice probe, the microphone prompt): the system has nothing, so asking it to end the
+                // call only left the call waiting on its answer. It ends here at once, and no Start follows.
+                return end(.hungUp, report: false)
+            }
+            // Through the system, so its call UI ends with it; here if it refuses (a Start still on its way: the system
+            // hears the end once it lists the conversation, and the Start is failed), or never answers (`.hangUp`).
+            hangUpAsked = true
             out.append(.performEnd)
+            out.append(.schedule(.hangUp))
 
         case .hangUpRefused:
             guard phase.isLive else { return [] }
@@ -480,14 +506,14 @@ nonisolated struct CallMachine: Equatable, Sendable {
             out += recover()
 
         case .timer(let timer):
-            out += fire(timer)
+            out += fire(timer, at: now)
         }
         return out
     }
 
     // MARK: Rules
 
-    private mutating func fire(_ timer: CallTimer) -> [CallEffect] {
+    private mutating func fire(_ timer: CallTimer, at now: Date) -> [CallEffect] {
         guard phase.isLive else { return [] }
         switch timer {
         case .activation:
@@ -509,6 +535,11 @@ nonisolated struct CallMachine: Equatable, Sendable {
             recovering = false
             resumeOffered = true
             return [.log("the audio did not come back after the interruption: on hold, Resume offered")]
+        case .hangUp:
+            guard hangUpAsked else { return [] }
+            // The system neither ended the call nor refused the hang-up: it ends here, and the system hears it.
+            return [.log("the system did not answer the hang-up: ending the call here")]
+                + finish(phase == .ringing ? .declined : .hungUp, at: now, report: true, engine: true)
         }
     }
 
@@ -599,6 +630,7 @@ nonisolated struct CallMachine: Equatable, Sendable {
         recovering = false
         resumeOffered = false
         requestedMute = nil
+        hangUpAsked = false
         // Only the ending is still worth saying to a system that does not know the conversation yet.
         pending = []
         if reported { out += report(.ended(now, reason.report)) }

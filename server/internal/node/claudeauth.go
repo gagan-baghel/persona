@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -100,7 +101,7 @@ func (n *Node) claudeAuthPreflight(ctx context.Context, name string) (string, *p
 		if n.runtimes.launcherRuntime(name) != nil {
 			return "", unknown(proto.ClaudeAuthNotClaude), nil
 		}
-		if d := n.launcherProbeCached(ctx, name); d.Agent != "" && d.Agent != "claude" {
+		if d, _ := n.launcherProbeCached(ctx, name); d.Agent != "" && d.Agent != "claude" {
 			return "", unknown(proto.ClaudeAuthNotClaude), nil // Codex, a compatible CLI: they have no `claude auth`
 		}
 	}
@@ -143,8 +144,11 @@ func (n *Node) claudeAuthStatusRun(ctx context.Context, name, command, version s
 	// and `claude auth status` itself takes no --settings.
 	cctx, cancel := context.WithTimeout(ctx, claudeAuthTimeout)
 	defer cancel()
-	cmd := loginShell(cctx, "cd "+scriptPath(dir)+" && "+command+
-		scriptSettingsFlag(n.claudeSettings(ctx, name, ours, dir, configPath...))+` auth status --json`+" </dev/null")
+	line := command + scriptSettingsFlag(n.claudeSettings(ctx, name, ours, dir, configPath...)) + ` auth status --json`
+	if runtime.GOOS != "windows" {
+		line += " </dev/null"
+	}
+	cmd := loginShell(cctx, localDirectoryCommand(dir, line))
 	if assistant {
 		// Match assistant starts and assistant-turn checks: `personad launch` preserves the resolved
 		// CLAUDE_CONFIG_DIR only when PERSONA_ASSISTANT=1 (launchEnvFor).
@@ -174,7 +178,11 @@ func (n *Node) assistantNewProfileAuth(ctx context.Context, launcher, asked, sel
 	if _, managed := n.managedLauncher(launcher); managed {
 		return nil
 	}
-	if n.assistantLauncherProfile(ctx, launcher) != "" ||
+	own, err := n.assistantLauncherProfile(ctx, launcher)
+	if err != nil {
+		return err
+	}
+	if own != "" ||
 		!sameAssistantProfile(selected, n.assistantConfigDir(launcher, "")) {
 		return nil
 	}

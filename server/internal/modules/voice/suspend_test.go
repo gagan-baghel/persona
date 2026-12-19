@@ -848,6 +848,7 @@ func TestPausingIsNotADrop(t *testing.T) {
 
 // No pause when the bound conversation does not work, while a card is asked by voice, nor on protocol 1.
 func TestNoPause(t *testing.T) {
+	slow(t, "watches three pause windows of quiet in each case to show no pause comes")
 	quick(t)
 	quiet := func(a *app) {
 		t.Helper()

@@ -1,3 +1,7 @@
+// The Agents list's parts drawn only while the chat-list view or a filter is on (both off at first paint: the view is a
+// choice off by default, the filters are not stored): the view's rows, the chips of what filters the list, and the
+// filters' rules the list applies (lib/agent-chatlist-filter.ts). A chunk of their own, loaded on that need
+// (AgentFilterEntry.tsx chatListParts), so the first screen carries none of them.
 import { memo, useMemo, useState } from "react";
 import { t } from "../../i18n";
 import { flipPin } from "../../lib/agent-actions";
@@ -24,7 +28,9 @@ import { draftLine, rowLine } from "../../lib/row-line";
 import { useLeftDraft } from "../../lib/drafts";
 import { rememberSessionRow, useStore } from "../../lib/store";
 import type { Session } from "../../lib/types";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { ultracodeMarkShown } from "../../lib/ultracode";
+import { PHONE, useMedia } from "../../lib/viewport";
 import { CodingAgentAvatar } from "../../ui/CodingAgentAvatar";
 import { BackgroundStallHint } from "../../ui/BackgroundStallHint";
 import { cx } from "../../ui/atoms";
@@ -33,78 +39,11 @@ import { Icon } from "../../ui/icons";
 import { UltraMark } from "../chat/Ultracode";
 import { CURRENT_ROW, type GoFn, type RegFn, type RowMenuFn, useRowMenuSource } from "../SidebarParts";
 import { sidebarRowHover } from "../SidebarRowHover";
-import { lazyOverlay } from "../LazyOverlay";
-import { useDeferredMenu } from "../../ui/useDeferredMenu";
 import { FACET_PAGES, resetOf } from "./agent-filter-shared";
-const AgentFilterMenu = lazyOverlay(() => import("./AgentFilterMenu").then((m) => m.AgentFilterMenu));
-export const preloadAgentFilterMenu = AgentFilterMenu.preload;
+import { AGENT_ROW_PIN, projectAgentRowMenu } from "./agent-row-menu-placements";
+import { projectAgentsDirectory } from "./agents-directory-placements";
 
-/** How many filters are on (the Filter button's count): the query ⌘K put on the list is one, Search as Code is a mode. */
-export function activeFilterCount(f: AgentDimensionFilters): number {
-  return (
-    (f.query.trim() ? 1 : 0) + f.harnesses.length + f.projects.length + f.models.length + f.machines.length + (f.pinnedOnly ? 1 : 0) + (f.scope !== "all" ? 1 : 0) + (f.since ? 1 : 0)
-  );
-}
-
-// The Agents list's Filter (#4397, #6589): an icon button on the Agents title row, beside fold all and ⋯, whose menu holds
-// the scope, Pinned, the four facets and the chat-list view. Search as Code sits one level down under Search in.
-// The list has no search field of its own: ⌘K (Search chats) finds sessions with the same words and operators, and its
-// "Filter Agents list" puts them on the list.
-export function AgentFilterButton({
-  filters,
-  onChange,
-  facets,
-  chatList,
-  onToggleChatList,
-}: {
-  filters: AgentDimensionFilters;
-  onChange: (next: AgentDimensionFilters) => void;
-  facets: AgentFacetCounts;
-  chatList: boolean;
-  onToggleChatList: () => void;
-}) {
-  const filterMenu = useDeferredMenu(AgentFilterMenu.ready);
-  const count = activeFilterCount(filters);
-
-  const filterLabel = count > 0 ? `${t("lib-agent-filter.filter")} (${count})` : t("lib-agent-filter.filter");
-  // the title row's other icon buttons' size and colors (⋯, fold all), and their 44 px box on a touch screen (they sit
-  // 4 px apart: centred touch-hit squares would overlap); lit like ⋯ under a sort while something is on
-  const lit = count > 0 || filters.searchAsCode || chatList;
-  return (
-    <>
-      <button
-        type="button"
-        onClick={filterMenu.open}
-        aria-haspopup="menu"
-        aria-expanded={Boolean(filterMenu.anchor)}
-        aria-label={filterLabel}
-        title={filterLabel}
-        data-testid="agent-filter-button"
-        className={cx(
-          "touch-hit relative z-10 flex h-5 min-w-5 shrink-0 items-center justify-center gap-0.5 rounded-[5px] px-0.5 text-[11px] hover:bg-hover hover:text-ink-2 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11",
-          lit ? "font-semibold text-accent" : "text-ink-3",
-          filterMenu.anchor && "bg-hover",
-        )}
-      >
-        <Icon name="filter" size={12} stroke={2} />
-        {count > 0 && <span className="tabular-nums leading-none">{count}</span>}
-      </button>
-      {filterMenu.anchor && (
-        <AgentFilterMenu
-          anchor={filterMenu.anchor}
-          filters={filters}
-          onChange={onChange}
-          facets={facets}
-          count={count}
-          chatList={chatList}
-          onToggleChatList={onToggleChatList}
-          beforeBackClose={filterMenu.beforeBackClose}
-          onClose={filterMenu.close}
-        />
-      )}
-    </>
-  );
-}
+export { applyDimensionFilters, buildAgentFacets } from "../../lib/agent-chatlist-filter";
 
 // What filters the list, above it and only while something does (#4397): each filter a chip with ×, the query ⌘K put on
 // the list among them (its text opens ⌘K with it, to change it), then Reset; and with Search as Code on, its plan bar.
@@ -121,6 +60,9 @@ export function AgentFilterChips({
   plan?: SearchPlan;
 }) {
   const [editingPlan, setEditingPlan] = useState(false);
+  const publicPlacements = usePublicUIPlacements();
+  const formFactor = useMedia(PHONE) ? "compact" : "regular";
+  const dirPlacements = useMemo(() => projectAgentsDirectory(publicPlacements, formFactor), [publicPlacements, formFactor]);
   const activeScope = SEARCH_SCOPES.find((s) => s.key === filters.scope) ?? SEARCH_SCOPES[0];
 
   const chips: { key: string; label: string; onRemove: () => void; onEdit?: () => void }[] = [];
@@ -152,7 +94,7 @@ export function AgentFilterChips({
   if (filters.since) {
     chips.push({ key: "since", label: `since:${filters.since}`, onRemove: () => onChange({ ...filters, since: undefined }) });
   }
-  if (chips.length === 0 && !filters.searchAsCode) return null;
+  if (!dirPlacements.showFilters || (chips.length === 0 && !filters.searchAsCode)) return null;
 
   return (
     <div className="mt-1.5 flex flex-col gap-1.5 px-1" data-testid="agent-filter-chips">
@@ -165,12 +107,14 @@ export function AgentFilterChips({
               className="inline-flex max-w-full items-center gap-1 rounded-full bg-inset py-0.5 pr-1 pl-2 font-medium text-ink shadow-hairline"
             >
               {chip.onEdit ? (
+                /* edits the active query chip inside projected filter strip */
                 <button type="button" onClick={chip.onEdit} title={t("sidebar.search_sessions")} className="min-w-0 truncate text-left hover:text-accent-ink">
                   {chip.label}
                 </button>
               ) : (
                 <span className="min-w-0 truncate">{chip.label}</span>
               )}
+              {/* removes one active filter chip */}
               <button
                 type="button"
                 aria-label={t("lib-agent-filter.remove_filter", { name: chip.label })}
@@ -181,6 +125,7 @@ export function AgentFilterChips({
               </button>
             </span>
           ))}
+          {/* resets active filter chips */}
           <button
             type="button"
             data-testid="scoped-filter-reset"
@@ -212,6 +157,7 @@ export function AgentFilterChips({
               className="min-w-0 flex-1 bg-transparent font-mono text-ink outline-none"
             />
           ) : (
+            /* edits the search-as-code query plan */
             <button
               type="button"
               onClick={() => setEditingPlan(true)}
@@ -221,6 +167,7 @@ export function AgentFilterChips({
               {plan.code}
             </button>
           )}
+          {/* turns off search-as-code plan bar */}
           <button
             type="button"
             data-testid="search-as-code-off"
@@ -300,6 +247,12 @@ export const AgentChatListRow = memo(function AgentChatListRow({
   const source = sessionSource(s);
   const regRow = useMemo(() => reg(k), [reg, k]);
   const readSource = useRowMenuSource(ownRow(s));
+  const publicPlacements = usePublicUIPlacements();
+  const formFactor = useMedia(PHONE) ? "compact" : "regular";
+  const showPinButton = useMemo(
+    () => projectAgentRowMenu(publicPlacements, formFactor).visibility[AGENT_ROW_PIN] !== "hidden",
+    [publicPlacements, formFactor],
+  );
 
   return (
     <div
@@ -382,7 +335,7 @@ export const AgentChatListRow = memo(function AgentChatListRow({
             (line?.lead || previewText) && (
               <span className="truncate text-submeta leading-4 text-ink-3">
                 {line?.lead && (
-                  <span className={cx("mr-1 font-medium", line.tone === "reply" ? "text-green" : "text-attention")}>
+                  <span className={cx("mr-1 font-medium", line.tone === "reply" ? "text-green" : "text-status-needs-ink")}>
                     {line.lead}
                   </span>
                 )}
@@ -432,41 +385,47 @@ export const AgentChatListRow = memo(function AgentChatListRow({
       </a>
 
       {/* Hover / right actions: One-click Pin/Unpin button + More menu button */}
-      <div className="absolute top-1.5 right-1.5 z-20 hidden items-center gap-0.5 group-hover/row:flex [@media(hover:none)]:flex">
-        <button
-          type="button"
-          data-testid="agent-row-pin-button"
-          aria-label={pinned ? t("sidebar.unpin") : t("sidebar.pin")}
-          title={pinned ? t("sidebar.unpin") : t("sidebar.pin")}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            void flipPin(s);
-          }}
-          className={cx(
-            "flex size-6 items-center justify-center rounded-[6px] bg-hover transition-colors hover:bg-hover-2",
-            pinned ? "text-accent" : "text-ink-3 hover:text-ink",
+      {(showPinButton || onMenu) && (
+        <div className="absolute top-1.5 right-1.5 z-20 hidden items-center gap-0.5 group-hover/row:flex [@media(hover:none)]:flex">
+          {showPinButton && (
+            /* projected core/agents.row-pin quick action */
+            <button
+              type="button"
+              data-testid="agent-row-pin-button"
+              aria-label={pinned ? t("sidebar.unpin") : t("sidebar.pin")}
+              title={pinned ? t("sidebar.unpin") : t("sidebar.pin")}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                void flipPin(s);
+              }}
+              className={cx(
+                "flex size-6 items-center justify-center rounded-[6px] bg-hover transition-colors hover:bg-hover-2",
+                pinned ? "text-accent" : "text-ink-3 hover:text-ink",
+              )}
+            >
+              <Icon name="pin" size={12} stroke={2.1} />
+            </button>
           )}
-        >
-          <Icon name="pin" size={12} stroke={2.1} />
-        </button>
-        {onMenu && (
-          <button
-            type="button"
-            aria-label={t("sidebar.agent_actions")}
-            aria-haspopup="menu"
-            title={t("sidebar.more")}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onMenu(s, e.currentTarget.parentElement ?? e.currentTarget, undefined, readSource);
-            }}
-            className="flex size-6 items-center justify-center rounded-[6px] bg-hover text-ink-3 hover:bg-hover-2 hover:text-ink"
-          >
-            <Icon name="more" size={13} />
-          </button>
-        )}
-      </div>
+          {onMenu && (
+            /* host-protected row overflow trigger */
+            <button
+              type="button"
+              aria-label={t("sidebar.agent_actions")}
+              aria-haspopup="menu"
+              title={t("sidebar.more")}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onMenu(s, e.currentTarget.parentElement ?? e.currentTarget, undefined, readSource);
+              }}
+              className="flex size-6 items-center justify-center rounded-[6px] bg-hover text-ink-3 hover:bg-hover-2 hover:text-ink"
+            >
+              <Icon name="more" size={13} />
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 });

@@ -17,15 +17,19 @@ const (
 	sourcePublic
 )
 
-// sourceOf trusts the connection addresses, never forwarding headers. Shared carrier space is trusted only
-// when the local address belongs to a VPN interface, or an explicit trusted range includes the peer.
+// sourceOf never grants trust from forwarding headers: their presence can only make a request public.
 func (h *Hub) sourceOf(r *http.Request) source {
 	if f, ok := forwardedOf(r); ok { // a member passed it on, having judged it (peer_http.go)
 		return f.src
 	}
-	if fromPublicProxy(r) {
+	if fromPublicProxy(r) || hasForwardingHeaders(r) {
 		return sourcePublic
 	}
+	return h.connectionSource(r)
+}
+
+// connectionSource classifies the immediate peer, for transport only. Authorization uses sourceOf.
+func (h *Hub) connectionSource(r *http.Request) source {
 	ip := remoteIP(r)
 	if !ip.IsValid() {
 		return sourcePublic
@@ -63,6 +67,31 @@ func (h *Hub) sourceOf(r *http.Request) source {
 		}
 	}
 	return sourcePublic
+}
+
+func hasForwardingHeaders(r *http.Request) bool {
+	for _, name := range []string{"Forwarded", "X-Forwarded-For", "X-Real-Ip", "Via", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port", "X-Forwarded-Server", "X-Forwarded-Prefix"} {
+		if len(r.Header.Values(name)) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// httpProxyTransport preserves the existing local HTTPS-termination path without granting local credentials.
+// Headers from an internet peer never permit plaintext; PROXY-protocol public listeners keep their TLS policy.
+func (h *Hub) httpProxyTransport(r *http.Request) bool {
+	if fromPublicProxy(r) || !hasForwardingHeaders(r) {
+		return false
+	}
+	s := h.connectionSource(r)
+	return s == sourceLoopback || s == sourceLAN && forwardedHTTPS(r)
+}
+
+// managerProxyHTTPS requires both a loopback hop and explicit HTTPS termination
+// for install codes and bus credentials. The caller still uses public auth and rate limits.
+func (h *Hub) managerProxyHTTPS(r *http.Request) bool {
+	return h.httpProxyTransport(r) && h.connectionSource(r) == sourceLoopback && forwardedHTTPS(r)
 }
 
 // trustedSource: ip is in security.trusted_cidrs.

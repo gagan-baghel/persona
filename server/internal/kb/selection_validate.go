@@ -3,13 +3,21 @@ package kb
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
+
+	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 // ErrSelection is what Validate and ParseSelection refuse a document with (wrapped).
-var ErrSelection = errors.New("selection")
+var ErrSelection = kbwire.ErrSelection
+
+// messageSourceKeyPattern is the legal namespace of a per-source override key: the same rule connector ids and
+// manifest archive_sources use (server/internal/connector/registry.go validID).
+const messageSourceKeyPattern = `^[a-z][a-z0-9]*$`
+
+var messageSourceKey = lazyre.New(messageSourceKeyPattern)
 
 func selErr(f string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrSelection, fmt.Sprintf(f, a...))
@@ -32,38 +40,19 @@ func ParseSelection(raw []byte) (Selection, error) {
 	return s, nil
 }
 
-// Validate checks a whole document: the version; every rule there, by known names only; the order's levels holding
-// every rule exactly once; days and attachment days 1…SelectionMostDays or null; include_all only on mentions and
-// context (0…SelectionMostContext) only on mine; items with a source, a kind and an id, each once, never stored
-// without being read; history by source with back_days 1…SelectionMostDays or null.
+// Validate checks a whole document: the version; every message rule there, by known names only; the order's levels
+// holding every rule exactly once; days and attachment days 1…SelectionMostDays or null; include_all only on
+// mentions and context (0…SelectionMostContext) on mine or mentions; per-source rule overrides (Messages.Sources)
+// keyed by legal source ids with the same field bounds (the global order stays the only order); items with a
+// source, a kind and an id, each once, never stored without being read; history by source with back_days
+// 1…SelectionMostDays or null and, when a source carries its own complete messages rules, the same message-rule
+// validation as the top level (including any per-source overrides nested in that document).
 func (s Selection) Validate() error {
 	if s.Version != SelectionVersion {
 		return selErr("version %d (want %d)", s.Version, SelectionVersion)
 	}
-	if err := checkOrder("messages", s.Messages.Order, MessageRuleNames); err != nil {
+	if err := validateMessageRules("messages", s.Messages); err != nil {
 		return err
-	}
-	if err := checkRuleNames("messages", mapKeys(s.Messages.Rules), MessageRuleNames); err != nil {
-		return err
-	}
-	for name, r := range s.Messages.Rules {
-		if err := checkDays("messages."+name+".days", r.Days); err != nil {
-			return err
-		}
-		if err := checkDays("messages."+name+".attachment_days", r.AttachmentDays); err != nil {
-			return err
-		}
-		if r.IncludeAll != nil && name != RuleMentions {
-			return selErr("messages.%s: include_all is only for mentions", name)
-		}
-		if r.Context != nil {
-			if name != RuleMine {
-				return selErr("messages.%s: context is only for mine", name)
-			}
-			if *r.Context < 0 || *r.Context > SelectionMostContext {
-				return selErr("messages.mine.context %d (0 to %d)", *r.Context, SelectionMostContext)
-			}
-		}
 	}
 	if err := checkOrder("docs", s.Docs.Order, DocRuleNames); err != nil {
 		return err
@@ -102,6 +91,73 @@ func (s Selection) Validate() error {
 		}
 		if err := checkDays("history."+src+".back_days", h.BackDays); err != nil {
 			return err
+		}
+		if h.Messages != nil {
+			if err := validateMessageRules("history."+src+".messages", *h.Messages); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// validateMessageRules checks one complete MessageRules document at prefix (the top-level "messages" or a
+// "history.<source>.messages" override): its order levels hold every known rule exactly once, its rules map names
+// every known rule and no unknown one, each rule's fields obey the shared bounds, and its per-source overrides
+// (Sources) use legal source keys naming known rules with the same field bounds. The top-level document and every
+// per-source history override go through this one function so the shapes can never validate differently.
+func validateMessageRules(prefix string, mr MessageRules) error {
+	if err := checkOrder(prefix+".order", mr.Order, MessageRuleNames); err != nil {
+		return err
+	}
+	if err := checkRuleNames(prefix+".rules", mapKeys(mr.Rules), MessageRuleNames); err != nil {
+		return err
+	}
+	for name, r := range mr.Rules {
+		if err := checkMessageRule(prefix+"."+name, name, r); err != nil {
+			return err
+		}
+	}
+	for src, rules := range mr.Sources {
+		if !messageSourceKey.MatchString(src) {
+			return selErr(prefix+".sources: source key %q must match %s", src, messageSourceKeyPattern)
+		}
+		if len(rules) == 0 {
+			return selErr(prefix+".sources.%s: at least one rule is required (remove the source override instead)", src)
+		}
+		for name, r := range rules {
+			if !slices.Contains(MessageRuleNames, name) {
+				return selErr(prefix+".sources.%s: unknown rule %q", src, name)
+			}
+			if err := checkMessageRule(prefix+".sources."+src+"."+name, name, r); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// checkMessageRule validates one message rule's field bounds at where (the document path it appears at: a global
+// `messages.<name>` rule, a `messages.sources.<src>.<name>` override, or the same paths under a history override).
+func checkMessageRule(where, name string, r MessageRule) error {
+	if err := checkDays(where+".days", r.Days); err != nil {
+		return err
+	}
+	if err := checkDays(where+".attachment_days", r.AttachmentDays); err != nil {
+		return err
+	}
+	if r.IncludeAll != nil && name != RuleMentions {
+		return selErr("%s: include_all is only for mentions", where)
+	}
+	if r.IgnoreBotSenders != nil && name != RuleMentions {
+		return selErr("%s: ignore_bot_senders is only for mentions", where)
+	}
+	if r.Context != nil {
+		if name != RuleMine && name != RuleMentions {
+			return selErr("%s: context is only for mine and mentions", where)
+		}
+		if *r.Context < 0 || *r.Context > SelectionMostContext {
+			return selErr("%s.context %d (0 to %d)", where, *r.Context, SelectionMostContext)
 		}
 	}
 	return nil

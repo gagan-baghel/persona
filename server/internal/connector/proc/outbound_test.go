@@ -493,3 +493,65 @@ func TestProcOutboundReplyCanonicalTargetAndBoundarySanitization(t *testing.T) {
 		t.Fatalf("raw invalid serve calls invoked backend: calls=%d want %d", backend.sendCalls.Load(), callsBefore)
 	}
 }
+
+func TestProcOutboundReplyPreviewRoundTripAndSanitization(t *testing.T) {
+	backend := &fakeOutboundConnector{
+		id:   "previewplug",
+		caps: []connector.Capability{connector.CapOutboundSend},
+		prepareFn: func(_ context.Context, req connector.OutboundPrepare) (connector.OutboundPrepareResult, error) {
+			return connector.OutboundPrepareResult{
+				Supported:    true,
+				ReplyPreview: "\x1b[32mBob\x1b[0m: \x1b]0;spoof\x07Check\u202e\nstatus " + strings.Repeat("a", 250),
+				Options: []connector.OutboundOption{{
+					OptionKey:      "user",
+					Label:          "Me (Example)",
+					Identity:       connector.OutboundIdentityUser,
+					ChatScope:      connector.OutboundChatScopeGroup,
+					ResolvedTarget: req.Target,
+					ResolvedName:   "Example Group",
+				}},
+			}, nil
+		},
+	}
+	c := pipedConn(t, backend, []connector.Capability{connector.CapOutboundSend})
+	prep, err := c.PrepareOutbound(context.Background(), connector.OutboundPrepare{
+		Channel: "lark",
+		Target:  "741234567890",
+		Text:    "Checking now",
+		ReplyTo: "7499999991",
+	})
+	if err != nil || !prep.Supported {
+		t.Fatalf("PrepareOutbound = %+v, err=%v", prep, err)
+	}
+	if !strings.HasPrefix(prep.ReplyPreview, "Bob: Check status ") {
+		t.Fatalf("ReplyPreview = %q, want sanitized prefix", prep.ReplyPreview)
+	}
+	if strings.ContainsAny(prep.ReplyPreview, "\x1b\x07\r\n") || strings.ContainsRune(prep.ReplyPreview, '\u202e') {
+		t.Fatalf("ReplyPreview retained unsafe chars: %q", prep.ReplyPreview)
+	}
+	if len([]rune(prep.ReplyPreview)) > 201 {
+		t.Fatalf("ReplyPreview rune length = %d, want <= 201", len([]rune(prep.ReplyPreview)))
+	}
+
+	// Leading '-' flag injection tokens are refused on prepare and send boundaries.
+	for _, badPrep := range []connector.OutboundPrepare{
+		{Channel: "lark", Target: "--chat-id=oc_evil", Text: "hi"},
+		{Channel: "lark", Target: "--help", Text: "hi"},
+		{Channel: "lark", Target: "oc_ok", Text: "hi", ReplyTo: "--all"},
+		{Channel: "lark", Target: "oc_ok", Text: "hi", SourceAccount: "--profile=prod"},
+	} {
+		if _, err := c.PrepareOutbound(context.Background(), badPrep); err == nil {
+			t.Fatalf("expected leading-dash error for %+v", badPrep)
+		}
+	}
+	for _, badSend := range []connector.OutboundSend{
+		{RequestKey: "rk_dash_t", OptionKey: "user", Channel: "lark", Target: "--chat-id=oc_evil", Text: "hi"},
+		{RequestKey: "rk_dash_r", OptionKey: "user", Channel: "lark", Target: "oc_ok", Text: "hi", ReplyTo: "--all"},
+		{RequestKey: "--flag", OptionKey: "user", Channel: "lark", Target: "oc_ok", Text: "hi"},
+	} {
+		got, err := c.SendOutbound(context.Background(), badSend)
+		if err != nil || got.Outcome != connector.OutboundOutcomeRefused {
+			t.Fatalf("expected refused for leading-dash send %+v, got %+v err=%v", badSend, got, err)
+		}
+	}
+}

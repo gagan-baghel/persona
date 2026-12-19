@@ -1,0 +1,44 @@
+## progress, noted
+Noted for your supervisor: it reads it with its next supervision message. Go on with the work.
+
+## a question, sent
+Sent to your supervisor: it reads it within minutes and answers you by message. Don't wait idle for it if there is other work in the task; stop when you cannot go on.
+
+## urgent on a blocked report, sent as usual
+urgent only applies to a question (kind question); this was sent as usual. Sent to your supervisor: it reads it within minutes and answers you by message. Don't wait idle for it if there is other work in the task; stop when you cannot go on.
+
+## nobody receives it, not a supervised task
+Nobody receives this: your work is not a task Persona supervises. Ask the user what you need the usual way.
+
+## nobody receives it, outside an agent session
+Nobody receives this: the call came from outside an agent session.
+
+## an unknown kind [error]
+kind must be progress, question, blocked or done
+
+## an empty text [error]
+text is empty
+
+## urgent:false, queued for the briefing
+Queued: the owner sees it in the next morning or evening briefing, under "Can wait", and answers it in your chat when they get to it. Nobody is woken and nobody answers right away: go on with other work. If you cannot go on without the answer, ask it again without urgent:false.
+
+## urgent:false, already queued
+Already queued: the owner sees this question in the next morning or evening briefing. Go on with other work.
+
+## urgent:false, the queue is full
+urgent:false was ignored: the queue of questions that can wait could not take it, so it is sent as an urgent question. Sent to your supervisor: it reads it within minutes and answers you by message. Don't wait idle for it if there is other work in the task; stop when you cannot go on.
+
+## urgent:false, no briefing lists it
+urgent:false was ignored: no morning or evening briefing is switched on to list it, so it is sent as an urgent question. Sent to your supervisor: it reads it within minutes and answers you by message. Don't wait idle for it if there is other work in the task; stop when you cannot go on.
+
+## an external wait without until
+Noted for your supervisor: it reads it with its next supervision message. Go on with the work.
+
+## findings on a task not started with multi_issue_report [error]
+report_to_supervisor findings require a task started with multi_issue_report: true
+
+## a subagent's done while its primary works
+Noted as subagent progress for your supervisor (the primary agent is still active on this task).
+
+## urgent:false on a reporting conversation's task
+Queued without waking your reporting conversation; it can answer there when it next runs. Go on with other work. If you cannot go on without the answer, ask it again without urgent:false.

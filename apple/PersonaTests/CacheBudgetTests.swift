@@ -49,5 +49,9 @@ struct CacheBudgetTests {
     @Test func budgetsLeaveRoomBetweenLimitAndTarget() {
         for f in CacheBudget.folders { #expect(f.target < f.limit) }
         #expect(CacheBudget.webLimit > 0)
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        #expect(CacheBudget.shouldTrim(last: nil, now: t0, minInterval: CacheBudget.defaultInterval))
+        #expect(!CacheBudget.shouldTrim(last: t0, now: t0.addingTimeInterval(60), minInterval: CacheBudget.defaultInterval))
+        #expect(CacheBudget.shouldTrim(last: t0, now: t0.addingTimeInterval(CacheBudget.defaultInterval), minInterval: CacheBudget.defaultInterval))
     }
 }

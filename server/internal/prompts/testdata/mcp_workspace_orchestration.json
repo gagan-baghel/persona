@@ -1,0 +1,446 @@
+{
+  "workspace_hierarchy_get/en": {
+    "Name": "workspace_hierarchy_get",
+    "Description": "Read a task's parent and its direct children. An empty part_of means the task has no parent. The parent and child_items fields contain task summaries with titles and current phases. The children field lists child IDs in the same order.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "workspace_hierarchy_get/ja": {
+    "Name": "workspace_hierarchy_get",
+    "Description": "タスクの親と直属の子を確認します。part_of が空なら親タスクはありません。parent と child_items にはタイトルや現在のフェーズなどのタスク概要が含まれ、children には子タスクの ID が同じ順序で並びます。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "workspace_hierarchy_get/zh-Hans": {
+    "Name": "workspace_hierarchy_get",
+    "Description": "查看任务的父项和直接子项。part_of 为空表示该任务没有父项。parent 和 child_items 包含标题、当前阶段等任务摘要。children 按相同顺序列出子任务 ID。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "workspace_hierarchy_set/en": {
+    "Name": "workspace_hierarchy_set",
+    "Description": "Move a task in the hierarchy when the owner explicitly asks. Give the new parent ID in part_of. Use an empty string to detach the task. The task keeps its prerequisites.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id",
+        "part_of"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "part_of": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "workspace_hierarchy_set/ja": {
+    "Name": "workspace_hierarchy_set",
+    "Description": "ユーザーがタスクの移動を明示的に求めたときに使います。part_of に新しい親タスクの ID を指定します。親から外すには空文字列を指定します。前提タスクとの依存関係は保持されます。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id",
+        "part_of"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "part_of": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "workspace_hierarchy_set/zh-Hans": {
+    "Name": "workspace_hierarchy_set",
+    "Description": "在用户明确要求时移动任务。在 part_of 中填写新父项的 ID，填写空字符串可解除父子关系。任务的前置依赖会保留。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id",
+        "part_of"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "part_of": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "workspace_merge/en": {
+    "Name": "workspace_merge",
+    "Description": "Merge the open source_id into target_id when the owner explicitly asks. The target takes the children, links, blockers and decisions, and the source closes. Use force_with_active_agent only when the owner asks to proceed with an active Agent on the source.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target_id",
+        "source_id"
+      ],
+      "properties": {
+        "target_id": {
+          "type": "string"
+        },
+        "source_id": {
+          "type": "string"
+        },
+        "force_with_active_agent": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "workspace_merge/ja": {
+    "Name": "workspace_merge",
+    "Description": "ユーザーが明示的に求めたときに、未完了の source_id を target_id にまとめます。子タスク、リンク、ブロッカー、決定事項を移してから元のタスクを閉じます。force_with_active_agent は、元のタスクの Agent が稼働中でもまとめるようユーザーから求められたときだけ指定します。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target_id",
+        "source_id"
+      ],
+      "properties": {
+        "target_id": {
+          "type": "string"
+        },
+        "source_id": {
+          "type": "string"
+        },
+        "force_with_active_agent": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "workspace_merge/zh-Hans": {
+    "Name": "workspace_merge",
+    "Description": "在用户明确要求时，将未关闭的 source_id 并入 target_id。目标任务接收子任务、链接、阻塞和决定，随后关闭源任务。只有用户要求在源任务的 Agent 仍运行时继续，才设置 force_with_active_agent。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target_id",
+        "source_id"
+      ],
+      "properties": {
+        "target_id": {
+          "type": "string"
+        },
+        "source_id": {
+          "type": "string"
+        },
+        "force_with_active_agent": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "workspace_merge_train/en": {
+    "Name": "workspace_merge_train",
+    "Description": "Read the merge queue and positions from saved pull request observations. This tool only reports the queue.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  },
+  "workspace_merge_train/ja": {
+    "Name": "workspace_merge_train",
+    "Description": "保存されたプルリクエストの情報からマージ待ちの順番を確認します。表示専用で、マージは実行しません。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  },
+  "workspace_merge_train/zh-Hans": {
+    "Name": "workspace_merge_train",
+    "Description": "根据已保存的拉取请求状态查看合并队列和排位。此工具只读取队列。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  },
+  "workspace_split/en": {
+    "Name": "workspace_split",
+    "Description": "Split an open root task into children when the owner explicitly asks. Use zero-based after_indices for prerequisites in this batch and after for existing siblings. copy_repo_links copies the source links as references. move_blocker_ids moves active blockers from the source to that child.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "children"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "children": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "title"
+            ],
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "notes": {
+                "type": "string"
+              },
+              "priority": {
+                "type": "string",
+                "enum": [
+                  "high",
+                  "normal",
+                  "low"
+                ]
+              },
+              "after_indices": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "after": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "move_blocker_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "copy_repo_links": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "workspace_split/ja": {
+    "Name": "workspace_split",
+    "Description": "ユーザーが分割を明示的に求めたときに、未完了のルートタスクを子タスクに分割します。after_indices は今回作る子タスクの位置を 0 から数えます。after には既存の兄弟タスクの ID を指定します。copy_repo_links は元のリンクを参照としてコピーし、move_blocker_ids は有効なブロッカーを子タスクに移します。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "children"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "children": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "title"
+            ],
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "notes": {
+                "type": "string"
+              },
+              "priority": {
+                "type": "string",
+                "enum": [
+                  "high",
+                  "normal",
+                  "low"
+                ]
+              },
+              "after_indices": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "after": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "move_blocker_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "copy_repo_links": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "workspace_split/zh-Hans": {
+    "Name": "workspace_split",
+    "Description": "在用户明确要求时，将未关闭的根任务拆成子任务。用从零开始的 after_indices 指向本批前置子任务，用 after 指定已有的同级前置任务。copy_repo_links 将源任务的链接复制为引用。move_blocker_ids 将源任务仍生效的阻塞移给该子任务。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "children"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "children": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "title"
+            ],
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "notes": {
+                "type": "string"
+              },
+              "priority": {
+                "type": "string",
+                "enum": [
+                  "high",
+                  "normal",
+                  "low"
+                ]
+              },
+              "after_indices": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "after": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "move_blocker_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "copy_repo_links": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "workspace_write_conflicts/en": {
+    "Name": "workspace_write_conflicts",
+    "Description": "Read overlapping declared write scopes and shared changed files among open tasks in the same repository. Pass task_id to show only pairs involving that task.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "workspace_write_conflicts/ja": {
+    "Name": "workspace_write_conflicts",
+    "Description": "同じリポジトリで作業中のタスクが宣言した書き込み範囲と変更ファイルの重複を確認します。task_id を指定するとそのタスクに関わる重複だけを表示します。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "workspace_write_conflicts/zh-Hans": {
+    "Name": "workspace_write_conflicts",
+    "Description": "查看同一仓库中未关闭任务的声明写入范围和已变更文件的重叠情况。提供 task_id 可只查看涉及该任务的冲突。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

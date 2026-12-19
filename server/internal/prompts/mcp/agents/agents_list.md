@@ -1,6 +1,6 @@
-The Claude Code / Codex agents running on the user's computers (herdr), with their state: needs_you (waiting for an answer / approval), working, unread (finished, result not looked at), idle. done lists work finished in the last 24 hours, and muted lists the muted agents that would otherwise appear in the live snapshot; both include the work conclusion when known. Each line has machine, session id, project, title, last update and the last thing the agent said. launcher= names the launcher an agent runs on when it is known, and usage_limit (with resets_at when the reset is known) marks one its subscription's usage limit stopped (agent_switch moves such an agent to another launcher when the user asks). Known Claude Code switch states appear as ultracode=on/off; an omitted state is unknown. ultracode=on means every substantive task runs a multi-agent dynamic workflow, independently of thinking effort. Let it finish and wait for workflow results without nudging it. Much faster and more accurate than ssh + herdr. At the end: the launchers that failed their last health check, by machine (agent_start and task_plan move off them).
+{{if .Sota}}Find Agents, session IDs, and pending cards. Give ultracode Agents time to work.{{else}}List coding Agents by state. Rows show machine, session_id, project, title, latest update/message, launcher, usage_limit (resets_at if known; use agent_switch) and ultracode (on = multi-agent, wait without nudging; absent = unknown). Done and muted include conclusions when known. Page with offset/limit; output keeps head, tail and launcher health (default 9000 bytes).
 
-A line under an agent is something waiting for the user: a question lists its options and the interaction id to answer it with (interaction_answer), an approval is the user's to give in the app.{{template "shared/mcp_language" .}}
+Answer questions by interaction_id with interaction_answer; approve in the app.{{template "shared/mcp_language" .}}{{end}}
 
 ```json
 {
@@ -8,15 +8,25 @@ A line under an agent is something waiting for the user: a question lists its op
   "properties": {
     "state": {
       "type": "string",
-      "enum": ["active", "needs_you", "working", "unread", "idle", "done", "muted", "archived", "all"],
-      "description": "default active = needs_you + working + unread; done = finished work in the last 24 hours; muted = muted agents in the live snapshot categories; archived: only the archived sessions (agent_unarchive restores them); the others leave archived ones out, all lists them marked archived"
+      "enum": ["active", "needs_you", "user_needs_you", "working", "unread", "idle", "done", "muted", "archived", "all"],
+      "description": "{{if .Sota}}active: needs_you+working+unread (default); user_needs_you: Needs You badge; done: last 24h.{{else}}needs_you: all waits including supervisor-held. user_needs_you: badge sessions, including terminal waits; folds children, excludes held-only, quiet and muted. Default active: needs_you+working+unread (finished unseen). done: last 24h. all includes archived.{{end}}"
     },
     "machine": {
       "type": "string"
     },
     "query": {
       "type": "string",
-      "description": "filter by title / project / directory"
+      "description": "{{if .Sota}}Title, project, or directory.{{else}}filter by title / project / directory{{end}}"
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "max_bytes": {
+      "type": "integer",
+      "default": 9000
     }
   }
 }

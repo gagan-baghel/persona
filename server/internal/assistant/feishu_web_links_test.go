@@ -1,8 +1,9 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -11,14 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// withWebBot answers the feishu status with publicURL as the hub's web address (feishuHub leaves it empty).
-func withWebBot(f *fakeHub, publicURL string) {
-	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
-		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_a", PairedAt: time.Unix(100, 0), PublicURL: publicURL,
-			Features: FeishuFeatures{Main: true, Cards: true}}, nil
-	})
-}
 
 // A resolved interaction card carries the conversation's web link: /persona/<id> for a Persona conversation and
 // /s/<machine>/<id> for a coding agent's; without a public URL it carries no link at all (#4073).

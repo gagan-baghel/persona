@@ -1,0 +1,242 @@
+{
+  "description": "Due buckets (#19376): the open to-dos of the To-dos board (server/internal/assistant/todo/duegroups) and the active items of Personal To-dos (server/internal/modules/personal-todos, due.go) split into overdue / due_today / later by the same rule. Both tests read these cases. `zone` is the owner's (\"Local\": the machine's own, a fixed UTC zone named Local); an item with `open: false` is in no bucket; `next_boundary` and `out_zone` are the answer's, \"\" for absent; `json`, when given, is the whole answer.",
+  "cases": [
+    {
+      "name": "two zones: UTC",
+      "now": "2026-12-05T20:00:00Z",
+      "zone": "UTC",
+      "items": [
+        {
+          "id": "undated-new"
+        },
+        {
+          "id": "day-dec5",
+          "due_date": "2026-12-05"
+        },
+        {
+          "id": "day-dec6",
+          "due_date": "2026-12-06"
+        },
+        {
+          "id": "at-2200z",
+          "due_at": "2026-12-05T22:00:00Z"
+        },
+        {
+          "id": "at-0100z",
+          "due_at": "2026-12-06T01:00:00Z"
+        },
+        {
+          "id": "at-1000z",
+          "due_at": "2026-12-05T10:00:00Z"
+        },
+        {
+          "id": "day-dec3",
+          "due_date": "2026-12-03"
+        },
+        {
+          "id": "closed-dec5",
+          "due_date": "2026-12-05",
+          "open": false
+        },
+        {
+          "id": "day-dec9",
+          "due_date": "2026-12-09"
+        },
+        {
+          "id": "undated-old"
+        }
+      ],
+      "overdue": [
+        "at-1000z",
+        "day-dec3"
+      ],
+      "due_today": [
+        "day-dec5",
+        "at-2200z"
+      ],
+      "later": [
+        "day-dec6",
+        "at-0100z",
+        "day-dec9",
+        "undated-new",
+        "undated-old"
+      ],
+      "next_boundary": "2026-12-05T22:00:00Z",
+      "out_zone": "UTC"
+    },
+    {
+      "name": "two zones: Shanghai (already the next day)",
+      "now": "2026-12-05T20:00:00Z",
+      "zone": "Asia/Shanghai",
+      "items": [
+        {
+          "id": "undated-new"
+        },
+        {
+          "id": "day-dec5",
+          "due_date": "2026-12-05"
+        },
+        {
+          "id": "day-dec6",
+          "due_date": "2026-12-06"
+        },
+        {
+          "id": "at-2200z",
+          "due_at": "2026-12-05T22:00:00Z"
+        },
+        {
+          "id": "at-0100z",
+          "due_at": "2026-12-06T01:00:00Z"
+        },
+        {
+          "id": "at-1000z",
+          "due_at": "2026-12-05T10:00:00Z"
+        },
+        {
+          "id": "day-dec3",
+          "due_date": "2026-12-03"
+        },
+        {
+          "id": "closed-dec5",
+          "due_date": "2026-12-05",
+          "open": false
+        },
+        {
+          "id": "day-dec9",
+          "due_date": "2026-12-09"
+        },
+        {
+          "id": "undated-old"
+        }
+      ],
+      "overdue": [
+        "day-dec5",
+        "at-1000z",
+        "day-dec3"
+      ],
+      "due_today": [
+        "day-dec6",
+        "at-2200z",
+        "at-0100z"
+      ],
+      "later": [
+        "day-dec9",
+        "undated-new",
+        "undated-old"
+      ],
+      "next_boundary": "2026-12-06T06:00:00+08:00",
+      "out_zone": "Asia/Shanghai"
+    },
+    {
+      "name": "boundary: before it",
+      "now": "2026-12-05T20:00:00Z",
+      "zone": "UTC",
+      "items": [
+        {
+          "id": "at-2200z",
+          "due_at": "2026-12-05T22:00:00Z"
+        },
+        {
+          "id": "day-dec6",
+          "due_date": "2026-12-06"
+        }
+      ],
+      "overdue": [],
+      "due_today": [
+        "at-2200z"
+      ],
+      "later": [
+        "day-dec6"
+      ],
+      "next_boundary": "2026-12-05T22:00:00Z",
+      "out_zone": "UTC"
+    },
+    {
+      "name": "boundary: at it, the to-do has moved",
+      "now": "2026-12-05T22:00:00Z",
+      "zone": "UTC",
+      "items": [
+        {
+          "id": "at-2200z",
+          "due_at": "2026-12-05T22:00:00Z"
+        },
+        {
+          "id": "day-dec6",
+          "due_date": "2026-12-06"
+        }
+      ],
+      "overdue": [
+        "at-2200z"
+      ],
+      "due_today": [],
+      "later": [
+        "day-dec6"
+      ],
+      "next_boundary": "2026-12-06T00:00:00Z",
+      "out_zone": "UTC"
+    },
+    {
+      "name": "boundary: the next midnight",
+      "now": "2026-12-06T00:00:00Z",
+      "zone": "UTC",
+      "items": [
+        {
+          "id": "at-2200z",
+          "due_at": "2026-12-05T22:00:00Z"
+        },
+        {
+          "id": "day-dec6",
+          "due_date": "2026-12-06"
+        }
+      ],
+      "overdue": [
+        "at-2200z"
+      ],
+      "due_today": [
+        "day-dec6"
+      ],
+      "later": [],
+      "next_boundary": "2026-12-07T00:00:00Z",
+      "out_zone": "UTC"
+    },
+    {
+      "name": "undated, in the machine's own zone",
+      "now": "2026-12-05T20:00:00Z",
+      "zone": "Local",
+      "items": [
+        {
+          "id": "b"
+        },
+        {
+          "id": "a"
+        },
+        {
+          "id": "old",
+          "due_date": "2026-01-01"
+        }
+      ],
+      "overdue": [
+        "old"
+      ],
+      "due_today": [],
+      "later": [
+        "b",
+        "a"
+      ],
+      "next_boundary": "",
+      "out_zone": ""
+    },
+    {
+      "name": "empty",
+      "now": "2026-12-05T20:00:00Z",
+      "zone": "UTC",
+      "items": [],
+      "overdue": [],
+      "due_today": [],
+      "later": [],
+      "next_boundary": "",
+      "out_zone": "UTC",
+      "json": "{\"groups\":[{\"key\":\"overdue\",\"total_count\":0,\"visible_count\":0,\"todo_ids\":[]},{\"key\":\"due_today\",\"total_count\":0,\"visible_count\":0,\"todo_ids\":[]},{\"key\":\"later\",\"total_count\":0,\"visible_count\":0,\"todo_ids\":[]}],\"zone\":\"UTC\"}"
+    }
+  ]
+}

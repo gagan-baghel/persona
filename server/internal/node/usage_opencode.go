@@ -3,13 +3,12 @@ package node
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/opencodeusage"
 	"github.com/nwverse/persona/server/internal/tokenuse"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 // opencode's token usage (docs/server/machines.md "Token usage"): it keeps its sessions in a SQLite database, a row a
@@ -41,23 +40,18 @@ func (n *Node) opencodeDB() string {
 	if n.sessionScope != nil {
 		return ""
 	}
-	if p := strings.TrimSpace(os.Getenv("PERSONA_OPENCODE_DB")); p != "" {
-		return p
-	}
-	data := strings.TrimSpace(os.Getenv("XDG_DATA_HOME"))
-	if data == "" {
-		data = filepath.Join(n.home, ".local", "share")
-	}
-	return filepath.Join(data, "opencode", "opencode.db")
+	return usagemeterlocal.OpencodeDB(n.home)
 }
 
 // opencodeUsage reads opencode's steps.
 type opencodeUsage struct {
-	stamp   string          // the database's and its WAL's sizes and times at the last read
-	last    int64           // the highest rowid read
-	pending map[int64]int64 // rows read before they finished: rowid → when the step began (Unix ms)
-	started bool
-	failed  string // the last read's error, logged once
+	stamp      string          // the database's and its WAL's sizes and times at the last read
+	last       int64           // the highest rowid read
+	pending    map[int64]int64 // rows read before they finished: rowid → when the step began (Unix ms)
+	started    bool
+	failed     string // the last read's error, logged once
+	failCount  int
+	retryAfter time.Time
 	// dirs: each session's directory (session.directory), read once for the sessions the rows name; "" for one
 	// the database does not say (an older schema, a session gone).
 	dirs map[string]string
@@ -73,7 +67,7 @@ func (o *opencodeUsage) readDirs(ctx context.Context, n *Node, recs []tokenuse.R
 	}
 	var ids []string
 	for _, r := range recs {
-		if _, ok := o.dirs[r.Session]; !ok && opencodeSessionID(r.Session) && !slices.Contains(ids, r.Session) {
+		if _, ok := o.dirs[r.Session]; !ok && opencodeusage.SessionIDValid(r.Session) && !slices.Contains(ids, r.Session) {
 			ids = append(ids, r.Session)
 		}
 	}
@@ -87,46 +81,24 @@ func (o *opencodeUsage) readDirs(ctx context.Context, n *Node, recs []tokenuse.R
 		ID        string `json:"id"`
 		Directory string `json:"directory"`
 	}
-	if querySQLite(ctx, n.opencodeDB(), `SELECT id, coalesce(directory, '') AS directory FROM session WHERE id IN ('`+
-		strings.Join(ids, "', '")+`')`, &rows) != nil {
-		return
+	if err := querySQLite(ctx, n.opencodeDB(), opencodeusage.SessionDirsSQL("session", ids), &rows); err != nil {
+		if querySQLite(ctx, n.opencodeDB(), opencodeusage.SessionDirsSQL("session_v2", ids), &rows) != nil {
+			return
+		}
 	}
 	for _, r := range rows {
 		o.dirs[r.ID] = r.Directory
 	}
 }
 
-// opencodeSessionID: an id that can go into the query as it is (opencode's are letters, digits, "_" and "-").
-func opencodeSessionID(id string) bool {
-	if id == "" || len(id) > 128 {
-		return false
-	}
-	for _, c := range id {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
-			return false
-		}
-	}
-	return true
-}
-
 func (*opencodeUsage) agent() string { return tokenuse.Opencode }
-
-// opencodeColumns are what a usage read takes of a row: its rowid, and tokenuse.OpencodeRow's fields.
-const opencodeColumns = `SELECT rowid AS rowid, id, session_id, type, time_created,
-	json_extract(data, '$.time.completed') AS completed, coalesce(json_extract(data, '$.status'), '') AS status,
-	coalesce(json_extract(data, '$.model.id'), '') AS model,
-	coalesce(json_extract(data, '$.tokens.input'), 0) AS input, coalesce(json_extract(data, '$.tokens.output'), 0) AS output,
-	coalesce(json_extract(data, '$.tokens.reasoning'), 0) AS reasoning,
-	coalesce(json_extract(data, '$.tokens.cache.read'), 0) AS cache_read,
-	coalesce(json_extract(data, '$.tokens.cache.write'), 0) AS cache_write
-	FROM session_message WHERE type IN ('assistant', 'compaction')`
 
 type opencodeRow struct {
 	RowID int64 `json:"rowid"`
 	tokenuse.OpencodeRow
 }
 
-func (o *opencodeUsage) query(ctx context.Context, n *Node, where string) ([]opencodeRow, bool) {
+func (o *opencodeUsage) querySQL(ctx context.Context, n *Node, sql string) ([]opencodeRow, bool) {
 	db := n.opencodeDB()
 	if db == "" {
 		return nil, false
@@ -135,7 +107,7 @@ func (o *opencodeUsage) query(ctx context.Context, n *Node, where string) ([]ope
 		return nil, false
 	}
 	var rows []opencodeRow
-	if err := querySQLite(ctx, db, opencodeColumns+" AND "+where+" ORDER BY rowid", &rows); err != nil {
+	if err := querySQLite(ctx, db, sql, &rows); err != nil {
 		if msg := err.Error(); msg != o.failed && ctx.Err() == nil {
 			o.failed = msg
 			n.logger.Printf("usage: opencode's database not read: %v", err)
@@ -144,6 +116,16 @@ func (o *opencodeUsage) query(ctx context.Context, n *Node, where string) ([]ope
 	}
 	o.failed = ""
 	return rows, true
+}
+
+func (o *opencodeUsage) seedMaxRowID(ctx context.Context, db string) int64 {
+	var rows []struct {
+		Last int64 `json:"last"`
+	}
+	if querySQLite(ctx, db, opencodeusage.MaxRowIDSQL, &rows) == nil && len(rows) > 0 {
+		return rows[0].Last
+	}
+	return 0
 }
 
 func (o *opencodeUsage) poll(ctx context.Context, n *Node, cutoff time.Time) []tokenuse.Record {
@@ -155,18 +137,25 @@ func (o *opencodeUsage) poll(ctx context.Context, n *Node, cutoff time.Time) []t
 	if stamp == o.stamp {
 		return nil
 	}
-	where := "time_created >= " + strconv.FormatInt(cutoff.UnixMilli(), 10)
-	if o.started {
-		ids := make([]string, 0, len(o.pending)+1)
-		ids = append(ids, strconv.FormatInt(o.last, 10))
-		for id := range o.pending {
-			ids = append(ids, strconv.FormatInt(id, 10))
-		}
-		where = "(rowid > " + strconv.FormatInt(o.last, 10) + " OR rowid IN (" + strings.Join(ids, ", ") + "))"
-	}
-	rows, ok := o.query(ctx, n, where)
-	if !ok {
+	now := time.Now()
+	if !o.retryAfter.IsZero() && now.Before(o.retryAfter) {
 		return nil
+	}
+	pending := make([]int64, 0, len(o.pending))
+	for id := range o.pending {
+		pending = append(pending, id)
+	}
+	rows, ok := o.querySQL(ctx, n, opencodeusage.PollSQL(o.started, o.last, pending, cutoff.UnixMilli()))
+	if !ok {
+		if ctx.Err() == nil {
+			o.failCount++
+			o.retryAfter = now.Add(opencodeusage.Backoff(o.failCount))
+		}
+		return nil
+	}
+	o.failCount, o.retryAfter = 0, time.Time{}
+	if !o.started && len(rows) == 0 {
+		o.last = max(o.last, o.seedMaxRowID(ctx, db))
 	}
 	o.stamp, o.started = stamp, true
 	if o.pending == nil {
@@ -194,8 +183,7 @@ func (o *opencodeUsage) poll(ctx context.Context, n *Node, cutoff time.Time) []t
 }
 
 func (o *opencodeUsage) between(ctx context.Context, n *Node, start, end time.Time) ([]tokenuse.Record, error) {
-	rows, _ := o.query(ctx, n, "time_created >= "+strconv.FormatInt(start.UnixMilli(), 10)+
-		" AND time_created < "+strconv.FormatInt(end.UnixMilli(), 10))
+	rows, _ := o.querySQL(ctx, n, opencodeusage.BetweenSQL(start.UnixMilli(), end.UnixMilli()))
 	var out []tokenuse.Record
 	for _, r := range rows {
 		if rec, ok := r.Record(); ok {

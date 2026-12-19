@@ -23,5 +23,6 @@
   "done_dismissed": "你忽略了",
   "done_muted": "已静音",
   "done_superseded": "已被新的一条取代",
+  "done_aged_out": "因长时间无更新已归档",
   "tomorrow": "明天"
 }

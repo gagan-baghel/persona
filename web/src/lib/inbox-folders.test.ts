@@ -2,7 +2,8 @@
 // everything under it, or the unfiled), and the tree the folder bar draws.
 import { describe, expect, it } from "vitest";
 import { childFolders, folderCrumbs, inFolderFilter, knownFolders, normalizeFolder, unfiledCount, UNFILED } from "./inbox-folders";
-import { matches, sections, waitingAgents, type InboxItem } from "./inbox";
+import { type InboxItem } from "./inbox";
+import { matches, sections, waitingAgents } from "./inbox-list";
 
 const item = (id: string, folder?: string, done = false): InboxItem => ({
   id, source: "mail", kind: "mail", account: "a", account_name: "me@example.com", title: id, preview: "", count: 1, tier: "fyi",

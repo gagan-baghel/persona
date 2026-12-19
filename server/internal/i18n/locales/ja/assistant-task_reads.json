@@ -1,5 +1,6 @@
 {
   "contracts_unavailable": "このアシスタントではタスクを表示できません。",
   "not_found": "このタスクは存在しません。",
-  "revision_unavailable": "タスク一覧が更新されたか確認できません。"
+  "revision_unavailable": "タスク一覧が更新されたか確認できません。",
+  "search_unavailable": "このアシスタントはまだすべてのタスクを検索できないため、読み込み済みのタスクから探します。"
 }

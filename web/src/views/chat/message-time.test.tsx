@@ -5,13 +5,15 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { initI18n } from "../../i18n";
+import { initI18n, t } from "../../i18n";
 import { clock } from "../../lib/format";
-import { segments } from "../../lib/turns";
+import { beginMessageSend, observeMessageItems, resetMessageFeedback } from "../../lib/message-send";
+import { chatLines, segments } from "../../lib/turns";
 import type { Item } from "../../lib/types";
 import { LatestMessageTime } from "./latest-message-time";
-import { MessageActions } from "./MessageActions";
-import { ReplyBar } from "./ReplyBar";
+import { ChatLineView } from "./Lines";
+import { MessageActions } from "../shell/chat/MessageActions";
+import { ReplyBar } from "../shell/chat/ReplyBar";
 import { SegmentView } from "./SegmentView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -33,6 +35,7 @@ beforeEach(async () => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  resetMessageFeedback();
   vi.useRealTimers();
 });
 
@@ -98,5 +101,65 @@ describe("message send time", () => {
       await vi.advanceTimersByTimeAsync(25_000);
     });
     expect(time.textContent).not.toBe(before);
+  });
+});
+
+describe("messages sent during a running turn", () => {
+  const turn: Item[] = [
+    { id: "u1#0", seq: 1, role: "user", kind: "text", text: "Open the plan.", ts: earlier },
+    { id: "a2#0", seq: 2, role: "assistant", kind: "text", text: "The plan is open.", ts: earlier },
+    { id: "u3#0", seq: 3, role: "user", kind: "text", text: "Compare the routes.", ts },
+    { id: "a4#0", seq: 4, role: "assistant", kind: "text", text: "I am checking the timetable.", ts: "2026-11-12T09:59:40Z", model: "claude-sonnet-5-5" },
+    { id: "u5#0", seq: 5, role: "user", kind: "text", text: "Include the train.", ts: "2026-11-12T09:59:45Z", queued: true, client_msg_id: "train" },
+    { id: "u6#0", seq: 6, role: "user", kind: "text", text: "Include the bus too.", ts: "2026-11-12T09:59:49Z", queued: true, client_msg_id: "bus" },
+  ];
+  const transcript = (items: Item[], live: boolean) => (
+    <LatestMessageTime.Provider value={items.at(-1)?.ts}>
+      {chatLines(items, { live }).map((line) => (
+        <ChatLineView key={line.id} line={line} mid="m" sid="s" assistant expandFold={async () => {}} />
+      ))}
+    </LatestMessageTime.Provider>
+  );
+  const section = (id: string) => host.querySelector(`[data-comment-turn="${id}#0"]`)!;
+
+  it("reserves completion actions, time and model details for finished replies", async () => {
+    const draw = async (items: Item[], live: boolean) => {
+      await act(async () => root.render(transcript(items, live)));
+      await act(async () => {
+        await vi.dynamicImportSettled();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    };
+    await draw(turn, true);
+    expect(section("u1").querySelector("[data-reply-bar] time")).not.toBeNull();
+    const progress = section("u3");
+    expect(progress.querySelector("[data-answer]")?.textContent).toContain("I am checking the timetable.");
+    expect({
+      actions: Boolean(progress.querySelector("[data-reply-bar]")),
+      time: progress.querySelector("[data-reply-bar] time")?.textContent,
+      model: Boolean(progress.querySelector("[data-reply-model]")),
+    }).toEqual({ actions: false, time: undefined, model: false });
+
+    await draw([...turn, { id: "a7#0", seq: 7, role: "assistant", kind: "text", text: "The train is faster.", ts: "2026-11-12T09:59:55Z" }], false);
+    expect(section("u6").querySelector("[data-reply-bar] time")).not.toBeNull();
+  });
+
+  it("gives both delivered interjections the waiting label after receipts clear", async () => {
+    const train = beginMessageSend("m", "s", "train");
+    const bus = beginMessageSend("m", "s", "bus");
+    observeMessageItems("m", "s", turn);
+    train.finish("queued");
+    bus.finish("queued");
+    const label = t("chat-segmentview.queued");
+    await act(async () => root.render(transcript(turn, true)));
+    expect(section("u3").querySelector("[data-user-bubble]")?.textContent).not.toContain(label);
+    for (const id of ["u5", "u6"]) {
+      expect(section(id).querySelector("[data-user-bubble]")?.textContent).toContain(label);
+      expect(section(id).querySelector("[data-latest-time]")).toBeNull();
+    }
+
+    await act(async () => root.render(transcript(turn, false)));
+    expect(host.textContent).not.toContain(label);
+    expect(section("u6").querySelector("[data-latest-time]")?.textContent).toBe(clock(turn.at(-1)?.ts));
   });
 });

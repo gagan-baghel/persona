@@ -9,151 +9,93 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/connector"
-	"github.com/nwverse/persona/server/internal/extmgr/imessageport"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/imessagewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// Messages (modules/imessage, docs/plans/plan-connectors.md "5"): the app reads one Mac's Messages through that Mac's node;
-// the hub passes the pages along and keeps none of them. With "Hand to Persona" on (the user's switch, on by default,
-// imessageAIKey) the real conversations also go to the knowledge base, the inbox and the assistant's tools
-// (modules/imessage/persona.go). No number or message is logged (only the connector, the Mac and the kind of failure).
+// The owner can read all conversations on the selected Mac. Only the
+// contact-scoped extension reads may reach the Inbox, knowledge base or tools.
 
-// imessageAIKey is the settings key of "Hand to Persona": absent means on.
-const imessageAIKey = "imessage.ai"
-
-// errNoIMessageModule: this build has no iMessage module (imessageport), so there is no Messages connector to make.
-var errNoIMessageModule = errors.New("this build has no iMessage module")
-
-func (h *Manager) addIMessage(cfg imessagewire.Config) error {
-	newRemote := imessageport.Factory(h.modules())
-	if newRemote == nil {
-		return errNoIMessageModule
-	}
-	name := cfg.Machine
-	if m := h.localMachine(cfg.Machine); m != nil {
-		name = m.name()
-	}
-	c := newRemote(cfg, name, h.imessageCall(cfg.Machine))
-	c.SetZone(h.userLocation)
-	on, err := h.imessageAI(context.Background())
-	if err != nil {
-		on = false
-		h.imessageAIPending.Store(true)
-	}
-	h.imessageArchive.init(on, h.store)
-	c.SetAI(on)
-	return h.addConnector(c)
-}
-
-// imessageAI is the user's "Hand to Persona" choice: on unless they turned it off.
-func (h *Manager) imessageAI(ctx context.Context) (bool, error) {
-	if h.inboxVisibilityBlocksSource(imessagewire.ID) {
-		return false, nil
-	}
-	return h.savedIMessageAI(ctx)
-}
-
-func (h *Manager) savedIMessageAI(ctx context.Context) (bool, error) {
-	if h.store == nil {
-		return true, nil
-	}
-	var on bool
-	ok, err := h.store.Setting(ctx, imessageAIKey, &on)
-	if err != nil {
-		return false, err
-	}
-	return !ok || on, nil
-}
-
-// A failed startup read or an uncertain settings write stays off until the
-// persisted choice can be read again. Serialize recovery with a user's PUT.
-func (h *Manager) reconcileIMessageAI(ctx context.Context) {
-	if !h.imessageAIPending.Load() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	if err := h.imessageSettingsMu.lock(ctx); err != nil {
-		return
-	}
-	defer h.imessageSettingsMu.unlock()
-	if !h.imessageAIPending.Load() {
-		return
-	}
-	c := h.imessage()
-	if c == nil {
-		return
-	}
-	on, err := h.imessageAI(ctx)
-	if err != nil {
-		return
-	}
-	if on {
-		if err := h.imessageArchive.enable(ctx); err != nil {
-			return
-		}
-		c.SetAI(true)
-	} else {
-		c.SetAI(false)
-		if err := h.imessageArchive.disable(ctx); err != nil {
-			return
-		}
-	}
-	h.imessageAIPending.Store(false)
-	if on {
-		h.kbKick(c.ID(), connector.ScopeChats)
-		h.kickInbox()
-	}
-}
-
-var errNotAMachine = errors.New("信息's Mac is not a machine of this hub")
+var errNotAMachine = errors.New("「信息」所在的 Mac 不在这台 Persona 服务器的电脑列表里")
 
 // imessageCall asks the Mac's node, turning its failures into the connector's errors.
 func (h *Manager) imessageCall(machine string) imessagewire.Caller {
+	epoch := h.imessageEpoch.Load()
 	return func(ctx context.Context, method string, params, out any) error {
-		m := h.localMachine(machine)
-		if m == nil {
-			return errNotAMachine
-		}
-		err := m.callBuiltinProgram(ctx, imessageExtensionID, method, params, out)
-		var re *rpc.Error
-		switch {
-		case err == nil:
-			return nil
-		case errors.Is(err, errOffline):
-			return imessagewire.ErrOffline
-		case errors.As(err, &re) && strings.HasPrefix(re.Message, "unknown method"):
-			return imessagewire.ErrNodeTooOld
-		case errors.As(err, &re) && re.Code == proto.CodeNoPermission:
-			return imessagewire.ErrNoPermission
-		case errors.As(err, &re) && re.Code == proto.CodeNoChat:
-			return imessagewire.ErrNoChat
-		}
-		return fmt.Errorf("%s: %w", method, err)
+		h.imessageReads.RLock()
+		defer h.imessageReads.RUnlock()
+		return imessageOwnerError(method, h.callIMessageMac(ctx, machine, epoch, method, params, out))
 	}
 }
 
-func (h *Manager) imessage() imessagewire.Remote {
-	c, _ := h.connectors.Get(imessagewire.ID).(imessagewire.Remote)
-	return c
+// The caller holds imessageReads across admission, the node request and its reply.
+func (h *Manager) callIMessageMac(ctx context.Context, machine string, epoch uint64, method string, params, out any) error {
+	if epoch != h.imessageEpoch.Load() {
+		return errIMessageArchiveRetired
+	}
+	m := h.localMachine(machine)
+	if m == nil {
+		return errNotAMachine
+	}
+	m.mu.Lock()
+	system := m.info.OS
+	m.mu.Unlock()
+	if system != "darwin" {
+		if system == "" && !m.isOnline() {
+			return &rpc.Error{Code: extensionNodeOffline, Message: imessagewire.ErrOffline.Error()}
+		}
+		return errNotAMachine
+	}
+	generation := h.imessageArchive.generation.Load()
+	err := m.callBuiltinProgram(ctx, imessageExtensionID, method, params, out)
+	if epoch != h.imessageEpoch.Load() || imessageContentMethod(method) && generation != h.imessageArchive.generation.Load() {
+		return errIMessageArchiveRetired
+	}
+	// Keep the node's protocol codes intact for the standard program.
+	var re *rpc.Error
+	switch {
+	case errors.Is(err, errOffline):
+		return &rpc.Error{Code: extensionNodeOffline, Message: imessagewire.ErrOffline.Error()}
+	case errors.As(err, &re) && strings.HasPrefix(re.Message, "unknown method"):
+		return &rpc.Error{Code: "node_too_old", Message: imessagewire.ErrNodeTooOld.Error()}
+	}
+	return err
+}
+
+func imessageOwnerError(method string, err error) error {
+	var re *rpc.Error
+	if !errors.As(err, &re) {
+		return err
+	}
+	switch re.Code {
+	case extensionNodeOffline:
+		return imessagewire.ErrOffline
+	case "node_too_old":
+		return imessagewire.ErrNodeTooOld
+	case proto.CodeNoPermission:
+		return imessagewire.ErrNoPermission
+	case proto.CodeNoChat:
+		return imessagewire.ErrNoChat
+	case imessagewire.CodeReaderNotRunning:
+		return imessagewire.ErrReaderNotRunning
+	}
+	return fmt.Errorf("%s: %w", method, err)
 }
 
 func (h *Manager) imessageRoutes(api *http.ServeMux) {
 	// GET /api/v1/imessage: the status with the steps to fix it (Settings › Connectors › Messages), asked of the Mac
 	// now: the page is opened (or "Check again" is tapped) right after the permission was given.
 	api.HandleFunc("GET /api/v1/imessage", func(w http.ResponseWriter, r *http.Request) {
-		h.reconcileIMessageAI(r.Context())
-		c := h.imessage()
-		if c == nil {
-			writeCode(w, http.StatusNotFound, "not_configured", i18n.Localize(errNoIMessageMac, h.requestLang(r)), nil)
+		lang := h.requestLang(r)
+		s := h.imessageStatusReader(r.Context())
+		if s == nil {
+			writeCode(w, http.StatusNotFound, "not_configured", i18n.Localize(errNoIMessageMac, lang), nil)
 			return
 		}
-		c.Check(r.Context())
-		writeJSON(w, c.Detail(r.Context()))
+		s.Check(r.Context())
+		writeJSON(w, s.Detail(r.Context(), lang))
 	})
 	// PUT /api/v1/imessage/settings {"ai": bool}: a successful off waits for admitted archive commits; retained data
 	// stays until DELETE /api/v1/imessage/data.
@@ -165,9 +107,10 @@ func (h *Manager) imessageRoutes(api *http.ServeMux) {
 			return
 		}
 		defer h.imessageSettingsMu.unlock()
-		c := h.imessage()
-		if c == nil {
-			writeCode(w, http.StatusNotFound, "not_configured", i18n.T(h.requestLang(r), "hub-imessage.not_configured"), nil)
+		lang := h.requestLang(r)
+		s := h.imessageSurfaceLocked()
+		if s == nil {
+			writeCode(w, http.StatusNotFound, "not_configured", i18n.T(lang, "hub-imessage.not_configured"), nil)
 			return
 		}
 		var in struct {
@@ -182,27 +125,32 @@ func (h *Manager) imessageRoutes(api *http.ServeMux) {
 			return
 		}
 		if *in.AI && h.inboxVisibilityBlocksSource(imessagewire.ID) {
-			c.SetAI(false)
+			// The enable is refused by the visibility policy; record the off state and reconcile the package hold
+			// immediately so the registry cannot stay enabled while the block is active.
+			h.setIMessageAI(ctx, s, false)
 			writeErr(w, http.StatusConflict, errors.New("iMessage cannot preflight inbox_visibility; remove it from visibility.sources before enabling AI reads"))
 			return
 		}
 		h.imessageAIPending.Store(true)
 		if *in.AI {
 			if err := h.store.PutSetting(ctx, imessageAIKey, true); err != nil {
-				c.SetAI(false)
+				// The persisted enable failed: fail closed with the surface and registry held off before the
+				// best-effort archive retire and the error response.
+				h.setIMessageAI(ctx, s, false)
 				retireCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 				_, _ = h.imessageArchive.retire(retireCtx)
 				cancel()
 				writeErr(w, http.StatusInternalServerError, err)
 				return
 			}
-			if err := h.imessageArchive.enable(ctx); err != nil {
+			if err := h.applySavedIMessageAI(ctx, s, true); err != nil {
 				writeErr(w, http.StatusServiceUnavailable, errors.New(http.StatusText(http.StatusServiceUnavailable)))
 				return
 			}
-			c.SetAI(true)
 		} else {
-			c.SetAI(false)
+			// Flip the surface and reconcile the package hold immediately, before the fallible archive retire, the
+			// settings write and the drain wait: any failure below must leave the package stopped (fail-closed).
+			h.setIMessageAI(ctx, s, false)
 			// Retire even an off write whose database acknowledgement is lost.
 			drained, err := h.imessageArchive.retire(ctx)
 			if putErr := h.store.PutSetting(ctx, imessageAIKey, false); putErr != nil {
@@ -217,14 +165,10 @@ func (h *Manager) imessageRoutes(api *http.ServeMux) {
 				writeErrCode(w, http.StatusServiceUnavailable, "imessage_archive_pending", i18n.Err("hub-imessage.archive_pending"))
 				return
 			}
+			h.imessageAIPending.Store(false)
 		}
-		h.imessageAIPending.Store(false)
 		h.logf("imessage: 交给 Persona %v", *in.AI)
-		if *in.AI {
-			h.kbKick(c.ID(), connector.ScopeChats)
-			h.kickInbox()
-		}
-		writeJSON(w, c.Detail(r.Context()))
+		writeJSON(w, s.Detail(r.Context(), lang))
 	})
 	// DELETE /api/v1/imessage/data: what the hub kept of iMessage (the knowledge base's chats and people, inbox items),
 	// once "Hand to Persona" is off — on, the next sync would bring it back.
@@ -232,29 +176,31 @@ func (h *Manager) imessageRoutes(api *http.ServeMux) {
 		h.deleteIMessage(w, r, false)
 	})
 	api.HandleFunc("GET /api/v1/imessage/chats", func(w http.ResponseWriter, r *http.Request) {
-		c := h.imessage()
-		if c == nil {
-			writeCode(w, http.StatusNotFound, "not_configured", i18n.T(h.requestLang(r), "hub-imessage.not_configured"), nil)
+		lang := h.requestLang(r)
+		s := h.imessageSurface()
+		if s == nil {
+			writeCode(w, http.StatusNotFound, "not_configured", i18n.T(lang, "hub-imessage.not_configured"), nil)
 			return
 		}
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		page, err := c.ChatsPage(r.Context(), limit, r.URL.Query().Get("before"))
+		page, err := s.ChatsPage(r.Context(), limit, r.URL.Query().Get("before"))
 		if err != nil {
-			h.imessageFailed(w, c, "chats", err)
+			h.imessageFailed(w, s, lang, "chats", err)
 			return
 		}
 		writeJSON(w, page)
 	})
 	api.HandleFunc("GET /api/v1/imessage/chats/{id}/messages", func(w http.ResponseWriter, r *http.Request) {
-		c := h.imessage()
-		if c == nil {
-			writeCode(w, http.StatusNotFound, "not_configured", i18n.T(h.requestLang(r), "hub-imessage.not_configured"), nil)
+		lang := h.requestLang(r)
+		s := h.imessageSurface()
+		if s == nil {
+			writeCode(w, http.StatusNotFound, "not_configured", i18n.T(lang, "hub-imessage.not_configured"), nil)
 			return
 		}
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		page, err := c.MessagesPage(r.Context(), r.PathValue("id"), limit, r.URL.Query().Get("before"))
+		page, err := s.MessagesPage(r.Context(), r.PathValue("id"), limit, r.URL.Query().Get("before"))
 		if err != nil {
-			h.imessageFailed(w, c, "messages", err)
+			h.imessageFailed(w, s, lang, "messages", err)
 			return
 		}
 		writeJSON(w, page)
@@ -271,9 +217,10 @@ func (h *Manager) deleteIMessage(w http.ResponseWriter, r *http.Request, archive
 		return
 	}
 	defer h.imessageSettingsMu.unlock()
-	c := h.imessage()
-	if c == nil {
-		writeCode(w, http.StatusNotFound, "not_configured", i18n.T(h.requestLang(r), "hub-imessage.not_configured"), nil)
+	lang := h.requestLang(r)
+	s := h.imessageSurfaceLocked()
+	if s == nil {
+		writeCode(w, http.StatusNotFound, "not_configured", i18n.T(lang, "hub-imessage.not_configured"), nil)
 		return
 	}
 	on, err := h.savedIMessageAI(ctx)
@@ -282,16 +229,14 @@ func (h *Manager) deleteIMessage(w http.ResponseWriter, r *http.Request, archive
 		return
 	}
 	if on {
-		writeCode(w, http.StatusConflict, "ai_on", i18n.T(h.requestLang(r), "hub-imessage.ai_on"), nil)
+		writeCode(w, http.StatusConflict, "ai_on", i18n.T(lang, "hub-imessage.ai_on"), nil)
 		return
 	}
-	c.SetAI(false)
-	if err := h.imessageArchive.disable(ctx); err != nil {
+	if err := h.applySavedIMessageAI(ctx, s, false); err != nil {
 		h.logf("imessage: archive disable did not finish: %v", err)
 		writeErrCode(w, http.StatusServiceUnavailable, "imessage_archive_pending", i18n.Err("hub-imessage.archive_pending"))
 		return
 	}
-	h.imessageAIPending.Store(false)
 	if archiveOnly {
 		h.deleteConnectorArchive(w, r.Context(), imessagewire.ID)
 		return
@@ -307,8 +252,8 @@ func (h *Manager) deleteIMessage(w http.ResponseWriter, r *http.Request, archive
 }
 
 // imessageFailed answers a read that failed, with a code the app acts on; only the kind of failure is logged.
-func (h *Manager) imessageFailed(w http.ResponseWriter, c imessagewire.Remote, what string, err error) {
-	msg := c.Explain(err)
+func (h *Manager) imessageFailed(w http.ResponseWriter, s *providerReader, lang i18n.Lang, what string, err error) {
+	msg := s.Explain(err, lang)
 	switch {
 	case errors.Is(err, imessagewire.ErrNoChat):
 		writeCode(w, http.StatusNotFound, proto.CodeNoChat, msg, nil)
@@ -318,6 +263,11 @@ func (h *Manager) imessageFailed(w http.ResponseWriter, c imessagewire.Remote, w
 		writeCode(w, http.StatusConflict, proto.CodeNodeOutdated, msg, nil)
 	case errors.Is(err, imessagewire.ErrOffline):
 		writeCode(w, http.StatusServiceUnavailable, "offline", msg, nil)
+	case errors.Is(err, imessagewire.ErrReaderNotRunning):
+		// The Mac's reader program is not up yet: a transient state the app already renders as a plain error, with the
+		// localized reader_starting sentence as the body's error (writeCode keeps it verbatim instead of the generic
+		// 502 summary apierr would substitute for an unmapped plain error).
+		writeCode(w, http.StatusBadGateway, imessagewire.CodeReaderNotRunning, msg, nil)
 	default:
 		h.logf("imessage: %s: %v", what, err)
 		writeErr(w, http.StatusBadGateway, errors.New(msg))

@@ -307,6 +307,9 @@ func TestPushGradingLayerPersistenceAcrossReload(t *testing.T) {
 func TestPushGradingLayerRemovalAndExtensionTeardownRestoresOwnerSettings(t *testing.T) {
 	t.Run("owner switch off preserved across claim and delete", func(t *testing.T) {
 		h, _ := gradingHub(t)
+		if err := h.push.setPushGrading(context.Background(), false); err != nil {
+			t.Fatal(err)
+		}
 		extA := extGradingPrincipal(assistantwire.AssistantID, "ext-a")
 
 		if code, body := gradingLayerHTTP(t, h, extA, http.MethodPut, "/api/v1/push/grading/layer", `{"version":1,"actions":{"P1":"hold"}}`); code != http.StatusOK {
@@ -498,15 +501,16 @@ func TestPushGradingLayerCombinesSafelyWithOwnerControls(t *testing.T) {
 		attempts := gradingAttempts(h)
 		extA := extGradingPrincipal(assistantwire.AssistantID, "ext-a")
 
-		// Claim layer on assistant with 20h dedup, P1=push, P2=hold (hub.ln_mode stays off).
+		// Claim layer on assistant with 20h dedup, P1=push, P2=hold without writing hub.ln_mode (default on).
 		putVersionedLayer(t, h, extA, `{"version":1,"actions":{"P1":"push","P2":"hold"},"dedup_window":"20h"}`)
-		if h.push.pushGradingOn() {
-			t.Fatal("extension layer mutated hub.ln_mode")
+		var storedSwitch bool
+		if found, err := h.push.store.Setting(context.Background(), gradingSwitchSettingKey, &storedSwitch); err != nil || found {
+			t.Fatalf("extension layer mutated hub.ln_mode: found=%v err=%v", found, err)
 		}
 
-		// Other manager (manager-b) is unaffected: P2 still pushes.
+		// Other manager (manager-b) is isolated from assistant's layer: it keeps default grading (P2 silenced, not held).
 		outB, err := h.deliverPushFrom("manager-b", gradingNotification(assistantwire.LevelP2, "mb:1", "manager-b p2"))
-		if err != nil || heldOf(outB) != "" || *attempts != 1 {
+		if err != nil || heldOf(outB) != interceptReasonP2 || *attempts != 0 {
 			t.Fatalf("manager-b affected by assistant layer: out=%+v err=%v attempts=%d", outB, err, *attempts)
 		}
 
@@ -531,13 +535,13 @@ func TestPushGradingLayerCombinesSafelyWithOwnerControls(t *testing.T) {
 			t.Fatalf("P0 under 20h dedup: out=%+v err=%v, want delivered", outP0Repeat, err)
 		}
 
-		// Deleting the layer invalidates the cache immediately (same timestamp) and restores default delivery.
+		// Deleting the layer invalidates the cache immediately (same timestamp) and restores default grading (P2 silenced).
 		if code, raw := gradingLayerHTTP(t, h, extA, http.MethodDelete, "/api/v1/push/grading/layer", ""); code != http.StatusOK {
 			t.Fatalf("DELETE layer: %d %s", code, raw)
 		}
 		outAfterDel, err := h.deliverPushFrom(assistantwire.AssistantID, gradingNotification(assistantwire.LevelP2, "pr:after-del", "after delete"))
-		if err != nil || heldOf(outAfterDel) != "" {
-			t.Fatalf("after DELETE layer: out=%+v err=%v, want immediate restore", outAfterDel, err)
+		if err != nil || heldOf(outAfterDel) != interceptReasonP2 {
+			t.Fatalf("after DELETE layer: out=%+v err=%v, want immediate restore to %s", outAfterDel, err, interceptReasonP2)
 		}
 
 		// Owner explicit hub.push_grading enabled=false overrides an active extension layer.
@@ -551,7 +555,7 @@ func TestPushGradingLayerCombinesSafelyWithOwnerControls(t *testing.T) {
 		if err != nil || heldOf(outBaseOff) != "" {
 			t.Fatalf("owner base enabled=false did not override layer: out=%+v err=%v", outBaseOff, err)
 		}
-		f.calls(t, 5)
+		f.calls(t, 3)
 	})
 
 	t.Run("merge_held false keeps same-minute P1 intercepts separate", func(t *testing.T) {
@@ -573,7 +577,7 @@ func TestPushGradingLayerCombinesSafelyWithOwnerControls(t *testing.T) {
 		extA := extGradingPrincipal(assistantwire.AssistantID, "ext-a")
 		putVersionedLayer(t, h, extA, `{"version":1,"actions":{"P1":"silence"}}`)
 		res, err := h.deliverNotify(notifyRequest{Title: "Ping", Body: "hello", Level: levelActive, PushLevel: assistantwire.LevelP1}, "", "noisy-bot", assistantwire.AssistantID)
-		if err != nil || res["sent"] != false || res["held"] != true || res["reason"] != interceptReasonP2 {
+		if err != nil || res.Sent || !res.Held || res.Reason != interceptReasonP2 {
 			t.Fatalf("deliverNotify = %+v, err=%v; want held %s", res, err, interceptReasonP2)
 		}
 	})
@@ -653,10 +657,14 @@ func TestPushGradingPreviewMatchesDeliveryAndWritesZeroState(t *testing.T) {
 		t.Fatalf("preview 4 (fresh P0) = %+v", d4)
 	}
 
-	// 5. Main conversation level-less notify_user promotes to P0 in preview just like live delivery.
+	// 5. Main conversation level-less unrequested notify_user stays P1 (held), while gate_class="subscribed" promotes to P0.
 	d5 := previewGradingHTTP(t, h, extA, `{"notification":{"kind":"assistant","machine_id":"mac","session_id":"main-conv"}}`)
-	if !d5.Allow || d5.EffectiveLevel != assistantwire.LevelP0 {
-		t.Fatalf("preview 5 (main conversation) = %+v", d5)
+	if d5.Allow || !d5.Held || d5.EffectiveLevel != assistantwire.LevelP1 || d5.LiveReason != interceptReasonP1 {
+		t.Fatalf("preview 5 (main conversation unrequested) = %+v", d5)
+	}
+	d5Sub := previewGradingHTTP(t, h, extA, `{"notification":{"kind":"assistant","machine_id":"mac","session_id":"main-conv","gate_class":"subscribed"}}`)
+	if !d5Sub.Allow || d5Sub.EffectiveLevel != assistantwire.LevelP0 {
+		t.Fatalf("preview 5b (main conversation subscribed) = %+v", d5Sub)
 	}
 
 	// 6. Explicit "layer": null previews removing the persisted layer (owner switch on -> P2 silenced, 12h dedup).
@@ -734,6 +742,7 @@ func TestPushGradingPreviewLiveSemanticParity(t *testing.T) {
 					Depth:      st.notification.Depth,
 					Manager:    mgr,
 					Asked:      &asked,
+					GateClass:  st.notification.GateClass,
 					Title:      st.notification.Title,
 					Body:       st.notification.Body,
 				},
@@ -759,15 +768,21 @@ func TestPushGradingPreviewLiveSemanticParity(t *testing.T) {
 		}
 	}
 
-	t.Run("default off allows every level", func(t *testing.T) {
-		runParity(t, func(*testing.T, *Hub) {}, []parityStep{
+	t.Run("explicit off allows every level", func(t *testing.T) {
+		runParity(t, func(t *testing.T, h *Hub) {
+			if err := h.push.setPushGrading(context.Background(), false); err != nil {
+				t.Fatal(err)
+			}
+		}, []parityStep{
 			{name: "P0", notification: gradingNotification(assistantwire.LevelP0, "k0", "p0"), wantAllow: true},
 			{name: "P1", notification: gradingNotification(assistantwire.LevelP1, "k1", "p1"), wantAllow: true},
 			{name: "P2", notification: gradingNotification(assistantwire.LevelP2, "k2", "p2"), wantAllow: true},
 		})
 	})
 
-	t.Run("owner switch on with P0 dedup and main promotion", func(t *testing.T) {
+	t.Run("owner switch on with P0 dedup and tightened main-conv gate", func(t *testing.T) {
+		subMain := gradingNotifyUserPush("main-conv", "")
+		subMain.GateClass = assistantwire.PushGateSubscribed
 		runParity(t, func(t *testing.T, h *Hub) {
 			if err := h.push.setPushGrading(context.Background(), true); err != nil {
 				t.Fatal(err)
@@ -777,7 +792,8 @@ func TestPushGradingPreviewLiveSemanticParity(t *testing.T) {
 			{name: "P1 repeat deduped", notification: gradingNotification(assistantwire.LevelP1, "pr:1", "p1 rep"), wantAllow: false, wantNeutral: pushGradingOutcomeDeduped, wantLive: interceptReasonDedup},
 			{name: "P1 fresh held", notification: gradingNotification(assistantwire.LevelP1, "pr:2", "p1 fresh"), wantAllow: false, wantNeutral: pushGradingOutcomeHeld, wantLive: interceptReasonP1},
 			{name: "P2 fresh silenced", notification: gradingNotification(assistantwire.LevelP2, "pr:3", "p2 fresh"), wantAllow: false, wantNeutral: pushGradingOutcomeSilenced, wantLive: interceptReasonP2},
-			{name: "main conv level-less pushes", notification: gradingNotifyUserPush("main-conv", ""), wantAllow: true},
+			{name: "main conv level-less unrequested held", notification: gradingNotifyUserPush("main-conv", ""), wantAllow: false, wantNeutral: pushGradingOutcomeHeld, wantLive: interceptReasonP1},
+			{name: "main conv level-less subscribed pushes", notification: subMain, wantAllow: true},
 			{name: "non-main level-less held", notification: gradingNotifyUserPush("routine-conv", ""), wantAllow: false, wantNeutral: pushGradingOutcomeHeld, wantLive: interceptReasonP1},
 		})
 	})
@@ -790,7 +806,7 @@ func TestPushGradingPreviewLiveSemanticParity(t *testing.T) {
 			{name: "assistant P1 pushes", manager: assistantwire.AssistantID, notification: gradingNotification(assistantwire.LevelP1, "a:1", "a p1"), wantAllow: true},
 			{name: "assistant P2 held", manager: assistantwire.AssistantID, notification: gradingNotification(assistantwire.LevelP2, "a:2", "a p2"), wantAllow: false, wantNeutral: pushGradingOutcomeHeld, wantLive: interceptReasonP1},
 			{name: "assistant non-main explicit P0 capped to P1 and pushed", manager: assistantwire.AssistantID, notification: gradingNotifyUserPush("routine-conv", assistantwire.LevelP0), wantAllow: true},
-			{name: "manager-b P2 unaffected", manager: "manager-b", notification: gradingNotification(assistantwire.LevelP2, "b:1", "b p2"), wantAllow: true},
+			{name: "manager-b P2 keeps default silence", manager: "manager-b", notification: gradingNotification(assistantwire.LevelP2, "b:1", "b p2"), wantAllow: false, wantNeutral: pushGradingOutcomeSilenced, wantLive: interceptReasonP2},
 		})
 	})
 
@@ -1024,19 +1040,28 @@ func TestHelloQuietPushAndCardsReflectExtensionLayer(t *testing.T) {
 	ctx := context.Background()
 	extA := extGradingPrincipal(assistantwire.AssistantID, "ext-a")
 
-	// Initially off: neither assistant nor manager-b has QuietPush or PushGradingCards.
-	initial := h.assistantHelloFor(ctx, assistantwire.AssistantID)
-	if initial.QuietPush || initial.PushGradingCards != nil {
-		t.Fatalf("initial assistant hello = %+v, want QuietPush=false and PushGradingCards=nil", initial)
+	defaultCards := &assistantwire.PushGradingCards{
+		SupervisorHold:  true,
+		EscalateReasons: []string{"irreversible", "visible_to_others", "only_owner_knows"},
+		HoldConclusions: true,
+		HoldAcceptance:  true,
+		DecisionLevel:   assistantwire.LevelP0,
+		ReportLevel:     assistantwire.LevelP1,
 	}
-	if other := h.assistantHelloFor(ctx, "manager-b"); other.QuietPush || other.PushGradingCards != nil {
-		t.Fatalf("initial manager-b hello = %+v, want QuietPush=false and PushGradingCards=nil", other)
+	// Initially default on: both assistant and manager-b get QuietPush=true and default PushGradingCards.
+	initial := h.assistantHelloFor(ctx, assistantwire.AssistantID)
+	if !initial.QuietPush || !reflect.DeepEqual(initial.PushGradingCards, defaultCards) || initial.PushGrading == nil {
+		t.Fatalf("initial assistant hello = %+v, want QuietPush=true with default cards and grading rules", initial)
+	}
+	if other := h.assistantHelloFor(ctx, "manager-b"); !other.QuietPush || !reflect.DeepEqual(other.PushGradingCards, defaultCards) {
+		t.Fatalf("initial manager-b hello = %+v, want QuietPush=true and default PushGradingCards", other)
 	}
 
-	// Extension writes a layer with custom cards.* while owner hub.ln_mode stays off.
-	putVersionedLayer(t, h, extA, `{"version":1,"cards":{"supervisor_hold":false,"escalate_reasons":["irreversible"],"hold_conclusions":false,"hold_acceptance":true,"decision_level":"P1","report_level":"P2"}}`)
-	if h.push.pushGradingOn() {
-		t.Fatal("extension layer mutated owner hub.ln_mode")
+	// Extension writes a layer with custom cards.* without writing hub.ln_mode.
+	putVersionedLayer(t, h, extA, `{"version":1,"actions":{"P1":"push"},"notify_user":{"main":"P0"},"cards":{"supervisor_hold":false,"escalate_reasons":["irreversible"],"hold_conclusions":false,"hold_acceptance":true,"decision_level":"P1","report_level":"P2"}}`)
+	var storedSwitch bool
+	if found, err := h.push.store.Setting(ctx, gradingSwitchSettingKey, &storedSwitch); err != nil || found {
+		t.Fatalf("extension layer mutated owner hub.ln_mode: found=%v err=%v", found, err)
 	}
 
 	wantCards := &assistantwire.PushGradingCards{
@@ -1052,30 +1077,34 @@ func TestHelloQuietPushAndCardsReflectExtensionLayer(t *testing.T) {
 		hello, _ := a.bh.Hello(ctx)
 		return hello.QuietPush && reflect.DeepEqual(hello.PushGradingCards, wantCards)
 	})
-	// Fresh handshake hello for assistant matches, while manager-b does NOT inherit assistant's extension layer.
+	// Fresh handshake hello for assistant matches, while manager-b keeps default cards (does NOT inherit assistant's extension layer).
 	gotAssistant := h.assistantHelloFor(ctx, assistantwire.AssistantID)
 	if !gotAssistant.QuietPush || !reflect.DeepEqual(gotAssistant.PushGradingCards, wantCards) {
 		t.Fatalf("assistant hello after layer PUT: QuietPush=%v cards=%+v, want true %+v", gotAssistant.QuietPush, gotAssistant.PushGradingCards, wantCards)
 	}
+	if got := gotAssistant.PushGrading; got == nil || got.Effective.Actions.P1 != assistantwire.PushGradingActionPush ||
+		got.Effective.NotifyUser.Main != assistantwire.LevelP0 || got.Base.NotifyUser.Main != assistantwire.LevelP1 {
+		t.Fatalf("assistant grading snapshot after layer PUT = %+v, want effective P1 push/main P0 with base main P1", got)
+	}
 	gotOther := h.assistantHelloFor(ctx, "manager-b")
-	if gotOther.QuietPush || gotOther.PushGradingCards != nil {
+	if !gotOther.QuietPush || !reflect.DeepEqual(gotOther.PushGradingCards, defaultCards) {
 		t.Fatalf("manager-b hello inherited assistant layer: QuietPush=%v cards=%+v", gotOther.QuietPush, gotOther.PushGradingCards)
 	}
 
-	// Deleting the layer clears QuietPush and PushGradingCards and refreshes the connected manager.
+	// Deleting the layer restores default PushGradingCards and refreshes the connected manager.
 	if code, raw := gradingLayerHTTP(t, h, extA, http.MethodDelete, "/api/v1/push/grading/layer", ""); code != http.StatusOK || !strings.Contains(string(raw), `"removed":true`) {
 		t.Fatalf("DELETE layer: %d %s", code, raw)
 	}
-	eventually(t, 5*time.Second, "assistant receives cleared QuietPush after DELETE", func() bool {
+	eventually(t, 5*time.Second, "assistant receives default PushGradingCards after DELETE", func() bool {
 		hello, _ := a.bh.Hello(ctx)
-		return !hello.QuietPush && hello.PushGradingCards == nil
+		return hello.QuietPush && reflect.DeepEqual(hello.PushGradingCards, defaultCards)
 	})
 	afterDelete := h.assistantHelloFor(ctx, assistantwire.AssistantID)
-	if afterDelete.QuietPush || afterDelete.PushGradingCards != nil {
-		t.Fatalf("assistant hello after DELETE: QuietPush=%v cards=%+v, want false nil", afterDelete.QuietPush, afterDelete.PushGradingCards)
+	if !afterDelete.QuietPush || !reflect.DeepEqual(afterDelete.PushGradingCards, defaultCards) {
+		t.Fatalf("assistant hello after DELETE: QuietPush=%v cards=%+v, want true defaultCards", afterDelete.QuietPush, afterDelete.PushGradingCards)
 	}
 
-	// Re-claim layer, then uninstall/revoke via EventReport prune: connected manager refreshes back to off.
+	// Re-claim layer, then uninstall/revoke via EventReport prune: connected manager refreshes back to default cards.
 	putVersionedLayer(t, h, extA, `{"version":1,"cards":{"report_level":"P2"}}`)
 	eventually(t, 5*time.Second, "assistant receives re-claimed layer", func() bool {
 		hello, _ := a.bh.Hello(ctx)
@@ -1088,8 +1117,8 @@ func TestHelloQuietPushAndCardsReflectExtensionLayer(t *testing.T) {
 	if !h.waitPushGradingLayerReconciled(waitCtx) {
 		t.Fatal("reconcile prune did not settle")
 	}
-	eventually(t, 5*time.Second, "assistant receives cleared QuietPush after lifecycle prune", func() bool {
+	eventually(t, 5*time.Second, "assistant receives default PushGradingCards after lifecycle prune", func() bool {
 		hello, _ := a.bh.Hello(ctx)
-		return !hello.QuietPush && hello.PushGradingCards == nil
+		return hello.QuietPush && reflect.DeepEqual(hello.PushGradingCards, defaultCards)
 	})
 }

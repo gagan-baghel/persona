@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // The manager asks for lanes when node.info announces them, and only then; a node that announces them and refuses
@@ -78,7 +79,12 @@ func TestNotesPortBytesDoNotHoldTerminalInput(t *testing.T) {
 	peer := rpc.New("h", managerOut)
 	peer.EnableLanes(nodeproto.ControlLane, nodeproto.BulkLane)
 	go func() { _ = peer.Serve(context.Background(), managerIn) }()
-	t.Cleanup(func() { managerOut.Close(); nodeOut.Close(); peer.Close(nil) })
+	t.Cleanup(func() {
+		managerOut.Close()
+		nodeOut.Close()
+		peer.Close(nil)
+		waitNotesStopped(t, m)
+	})
 	upgraded := make(chan error, 1)
 	go func() { upgraded <- peer.UpgradeLanes(context.Background()) }()
 	eventually(t, 5*time.Second, "rpc.lanes asked", func() bool { return strings.Contains(seen.String(), "rpc.lanes") })
@@ -98,6 +104,22 @@ func TestNotesPortBytesDoNotHoldTerminalInput(t *testing.T) {
 	eventually(t, 5*time.Second, "port bytes waiting for credit", func() bool { return peer.LaneStats().InFlight >= 32<<10 })
 	m.queueNote("terminal.input", json.RawMessage(`{"id":"t1","data":"bHM="}`))
 	eventually(t, 5*time.Second, "terminal input on the wire", func() bool { return strings.Contains(seen.String(), "terminal.input") })
+}
+
+// waitNotesStopped waits for both notes writers to stop: they read noteStall, which other tests set.
+func waitNotesStopped(t *testing.T, m *Machine) {
+	t.Helper()
+	eventually(t, 5*time.Second, "the notes' writers done", func() bool {
+		for _, q := range []*nodeNotes{&m.notes, &m.bulkNotes} {
+			q.mu.Lock()
+			writing := q.writing
+			q.mu.Unlock()
+			if writing {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 // seenBytes is what a node read, for a test to look into while it goes on.
@@ -174,18 +196,7 @@ func TestNotesShareOneBudget(t *testing.T) {
 	t.Cleanup(func() {
 		managerOut.Close()
 		peer.Close(nil)
-		// The writers end before the test does: they read noteStall, which other tests set.
-		eventually(t, 5*time.Second, "the notes' writers done", func() bool {
-			for _, q := range []*nodeNotes{&m.notes, &m.bulkNotes} {
-				q.mu.Lock()
-				writing := q.writing
-				q.mu.Unlock()
-				if writing {
-					return false
-				}
-			}
-			return true
-		})
+		waitNotesStopped(t, m)
 	})
 	m.mu.Lock()
 	m.peer = peer
@@ -280,6 +291,7 @@ func TestNoteStallWatchesOnAfterAResume(t *testing.T) {
 // A computer whose framed connections keep ending on malformed frames (something between the ends changes the bytes)
 // is not asked for lanes for a while, and stays connected with lines.
 func TestLanesOffAfterConnectionsBreakOnFrames(t *testing.T) {
+	testkit.Slow(t, "waits out the 2 s and 4 s path back-offs after each broken connection")
 	old := lanesFailLimit
 	lanesFailLimit = 2
 	t.Cleanup(func() { lanesFailLimit = old })

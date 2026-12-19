@@ -88,6 +88,13 @@ class HttpProviderSetup internal constructor(
         call(path(name), "PUT", JsonCodec.encodeToString(ProviderUpdate.serializer(), changes).toRequestBody(json))
     }
 
+    override suspend fun setDefaultPermissionMode(name: String, mode: String): HubLauncher {
+        val body = buildJsonObject { put("default_permission_mode", mode) }.toString().toRequestBody(json)
+        val one = JsonCodec.parseToJsonElement(call(path(name), "PUT", body)).jsonObject["launcher"]
+            ?: throw HubFailure(HubError.Protocol)
+        return JsonCodec.decodeFromJsonElement(HubLauncher.serializer(), one)
+    }
+
     override suspend fun launchers(): List<HubLauncher> {
         val list = JsonCodec.parseToJsonElement(call("/api/v1/launchers", "GET")).jsonObject["launchers"] as? JsonArray
         return list?.let { JsonCodec.decodeFromJsonElement(ListSerializer(HubLauncher.serializer()), it) }.orEmpty()

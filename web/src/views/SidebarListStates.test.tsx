@@ -5,7 +5,7 @@
 // under one name; a hub not reached since the page opened is said, not "Loading…" for good.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { seedAgentsDisplay } from "../lib/agents-display";
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
@@ -15,7 +15,9 @@ import { t } from "../i18n";
 import { connect, getState, reconnectNow, reset } from "../lib/store";
 import type { Todo } from "../lib/todos";
 import type { Machine, Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
+import { chatListParts } from "./agents/AgentFilterEntry";
+import { checkedGrouping, openGroupingMenu } from "./sidebar-grouping.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -76,11 +78,17 @@ let root: Root;
 const flush = async () => {
   for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); });
 };
-// the grouping is one menu button on the Agents title row naming the current one; its menu lists them as radios
-const grouping = () => host.querySelector<HTMLButtonElement>(`button[aria-haspopup="menu"][aria-label^="${t("sidebar.grouping_header")}: "]`)!;
-const checked = () => grouping().textContent;
+// the grouping is a section of the Agents title row's ⋯ since #22669: its radios, the current one checked
+const checked = () => checkedGrouping(host);
 const agentsBlock = () => host.querySelector<HTMLElement>("[data-sidebar-agents]")!;
 const alerts = () => [...agentsBlock().querySelectorAll('[role="alert"]')].map((el) => el.textContent);
+/** The errors as they came, folded under "Original" beside Retry (#24539): every fold opened, their texts. */
+const originals = async () => {
+  for (const fold of agentsBlock().querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) {
+    if (fold.textContent?.includes(t("ui-disclosure.raw"))) await act(async () => fold.click());
+  }
+  return [...agentsBlock().querySelectorAll("pre")].map((el) => el.textContent ?? "");
+};
 const retryButton = () => [...agentsBlock().querySelectorAll("button")].find((b) => b.textContent === t("sidebar.retry"));
 const render = async () => {
   act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
@@ -144,8 +152,10 @@ describe("the complete Agents list's read fails (audit item 4)", () => {
     await render();
     expect(getState().pins.sessions).toEqual(["mac/s1"]);
     const [said] = alerts();
-    expect(said).toContain(t("sidebar.agents_read_failed", { error: "" }).replace(/[:：]\s*$/, ""));
-    expect(said).toMatch(/500/);
+    expect(said).toContain(t("sidebar.agents_read_failed"));
+    // the plain words in the red line, the error as it came under Original
+    expect(said).not.toMatch(/500/);
+    expect((await originals()).join(" ")).toMatch(/500/);
     expect(agentsBlock().textContent).not.toContain(t("sidebar.loading"));
     sessions = () => json({ sessions: [agent], total: 1, has_more: false, revision: "r1" });
     await act(async () => retryButton()!.click());
@@ -163,18 +173,19 @@ describe("By to-do whose to-dos cannot be read (audit item 27)", () => {
     await render();
     expect(getState().todosError).not.toBeNull();
     // not every Agent under one name: by status, the stored choice kept
-    expect(checked()).toBe("按状态");
+    expect(await checked()).toBe("按状态");
     expect(localStorage.getItem("persona.agentGrouping")).toBeNull();
     const [said] = alerts();
-    expect(said).toContain(t("sidebar.todos_read_failed", { error: "" }).replace(/[:：]\s*$/, ""));
-    expect(said).toMatch(/500/);
+    expect(said).toContain(t("sidebar.todos_read_failed"));
+    expect(said).not.toMatch(/500/);
+    expect((await originals()).join(" ")).toMatch(/500/);
     expect(agentsBlock().textContent).toContain("改发布脚本");
     expect(agentsBlock().textContent).not.toContain("没挂待办的");
     todos = () => json({ todos: [todo] });
     await act(async () => retryButton()!.click());
     await flush();
     expect(alerts()).toEqual([]);
-    expect(checked()).toBe("按待办");
+    expect(await checked()).toBe("按待办");
     expect(agentsBlock().textContent).toContain("天气 App 发 1.3 版");
   });
 
@@ -183,8 +194,8 @@ describe("By to-do whose to-dos cannot be read (audit item 27)", () => {
     online(["sessions_list", "sessions_agents_only", "sessions_todo"]);
     await render();
     expect(host.querySelector("[data-paged-sessions]")).toBeNull();
-    expect(checked()).toBe("按状态");
-    expect(alerts().some((a) => a?.includes(t("sidebar.todos_read_failed", { error: "" }).replace(/[:：]\s*$/, "")))).toBe(true);
+    expect(await checked()).toBe("按状态");
+    expect(alerts().some((a) => a?.includes(t("sidebar.todos_read_failed")))).toBe(true);
   });
 });
 
@@ -197,11 +208,11 @@ describe("a list drawn while the socket tries again after giving up (audit item 
       if (i < 2) act(() => reconnectNow());
     }
     expect(getState().conn).toBe("offline");
-    // a socket that opens and closes before the hub says hello: connecting again, and the page stays Offline; a list
-    // drawn now (the phone's drawer opened) reads the page's flag
+    // a socket that opens and closes before the hub says hello keeps the backoff, so the page stays Offline (#32670);
+    // a list drawn now (the phone's drawer opened) reads the page's flag
     act(() => reconnectNow());
     await act(async () => { last().open(); last().drop(); });
-    expect(getState().conn).toBe("connecting");
+    expect(getState().conn).toBe("offline");
     await render();
     expect(agentsBlock().textContent).toContain(t("sidebar.agents_offline"));
     expect(agentsBlock().textContent).not.toContain(t("sidebar.loading"));
@@ -222,8 +233,9 @@ describe("the paged Agents list's read fails (audit item 4)", () => {
     expect(host.querySelector("[data-paged-sessions]")).not.toBeNull();
     const said = alerts();
     expect(said.length).toBeGreaterThan(0);
-    for (const a of said) expect(a).toContain(t("sidebar.agents_read_failed", { error: "" }).replace(/[:：]\s*$/, ""));
-    expect(said.some((a) => /500/.test(a ?? ""))).toBe(true);
+    for (const a of said) expect(a).toContain(t("sidebar.agents_read_failed"));
+    expect(said.some((a) => /500/.test(a ?? ""))).toBe(false);
+    expect((await originals()).some((o) => /500/.test(o))).toBe(true);
     const readsBeforeRetry = countReads();
     unavailable = false;
     await act(async () => retryButton()!.click());
@@ -235,6 +247,9 @@ describe("the paged Agents list's read fails (audit item 4)", () => {
 
 describe("the chat list needs no to-dos (the Filter menu's chat rows)", () => {
   const chatRows = () => host.querySelector('[data-testid="agent-chatlist-section"]');
+  // the chat list's rows are a chunk of their own (chatListParts, #22818): in before these tests, which are about
+  // GET /todos, not about that chunk
+  beforeAll(() => chatListParts.load());
 
   it("draws its rows at once, while GET /todos has not answered", async () => {
     localStorage.setItem("persona.agentChatList", "1");
@@ -263,15 +278,14 @@ describe("By to-do's to-dos read again from the grouping bar (audit item 27)", (
     vi.stubGlobal("fetch", hub({ todos: () => todos() }));
     online();
     await render();
-    expect(checked()).toBe("按状态");
+    expect(await checked()).toBe("按状态");
     todos = () => json({ todos: [todo] });
-    await act(async () => grouping().click());
-    const byTodo = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((b) => b.textContent === "按待办")!;
+    const byTodo = (await openGroupingMenu(host)).find((b) => b.textContent === "按待办")!;
     expect(byTodo.getAttribute("aria-checked")).toBe("false");
     await act(async () => byTodo.click());
     await flush();
     expect(alerts()).toEqual([]);
-    expect(checked()).toBe("按待办");
+    expect(await checked()).toBe("按待办");
     expect(agentsBlock().textContent).toContain("天气 App 发 1.3 版");
   });
 });
@@ -289,9 +303,9 @@ describe("By to-do's groups say what their rows say (audit item 48)", () => {
     sock.push({ type: "machines", machines: [mac] });
     sock.push({ type: "sessions", machine_id: "mac", sessions: every });
     await render();
-    expect(checked()).toBe("按待办");
+    expect(await checked()).toBe("按待办");
     const end = (key: string) => host.querySelector(`[data-tree-branch="${key}"] [data-tree-branch-row]`)?.textContent;
-    expect(end("recent")).toMatch(/1 个 Agent未运行$/);
-    expect(end("todo:none")).toMatch(/1 个 Agent完成未看$/);
+    expect(end("recent")).toMatch(/最近（未运行）未运行$/);
+    expect(end("todo:none")).toMatch(/^未关联待办完成未看$/);
   });
 });

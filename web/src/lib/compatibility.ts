@@ -1,3 +1,5 @@
+import { contentTypeEssence, pathPattern } from "./error-hook";
+
 // Exact persisted keys, not a prefix rewrite: user keys and message content are never migrated.
 const STORAGE_ALIASES: Record<string, string> = Object.assign(Object.create(null), {
   "persona.token": "jarvis.token",
@@ -24,18 +26,37 @@ export function canonicalStorageKey(key: string): string {
   return REVERSE_STORAGE_ALIASES[key] ?? key;
 }
 
+/** The browser's localStorage, or null where unavailable or blocked (SSR, Safari strict privacy, sandboxed frames). */
+export function browserStorage(): Storage | null {
+  try {
+    return (typeof localStorage === "undefined" ? null : localStorage) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** The browser's token and the id of its device token at the hub. "persona.tokenId" is where this browser keeps that id,
  *  to revoke it on signing out and to have it replaced when it signs in again. */
-export function storedCredentials(store: Storage = localStorage): { token: string; tokenId: string } {
-  const token = store.getItem("persona.token");
-  const id = store.getItem("persona.tokenId");
-  const oldToken = store.getItem(STORAGE_ALIASES["persona.token"]);
-  const oldId = store.getItem(STORAGE_ALIASES["persona.tokenId"]);
+export function storedCredentials(store?: Storage): { token: string; tokenId: string } {
+  const s = store ?? browserStorage();
+  if (!s) return { token: "", tokenId: "" };
+  let token: string | null;
+  let id: string | null;
+  let oldToken: string | null;
+  let oldId: string | null;
+  try {
+    token = s.getItem("persona.token");
+    id = s.getItem("persona.tokenId");
+    oldToken = s.getItem(STORAGE_ALIASES["persona.token"]);
+    oldId = s.getItem(STORAGE_ALIASES["persona.tokenId"]);
+  } catch {
+    return { token: "", tokenId: "" };
+  }
   // An orphan canonical id is not evidence it belongs to the legacy token.
   if (token === null && id === null && oldToken !== null) {
     try {
-      store.setItem("persona.token", oldToken);
-      if (oldToken && oldId !== null) store.setItem("persona.tokenId", oldId);
+      s.setItem("persona.token", oldToken);
+      if (oldToken && oldId !== null) s.setItem("persona.tokenId", oldId);
     } catch {
       // A full or blocked store cannot stop using the legacy pair that was already read.
     }
@@ -43,7 +64,7 @@ export function storedCredentials(store: Storage = localStorage): { token: strin
   }
   if (token && token === oldToken && id === null && oldId !== null) {
     try {
-      store.setItem("persona.tokenId", oldId);
+      s.setItem("persona.tokenId", oldId);
     } catch {
       // Keep the legacy device id paired with this same token.
     }
@@ -52,22 +73,36 @@ export function storedCredentials(store: Storage = localStorage): { token: strin
   return { token: token ?? "", tokenId: token ? id ?? "" : "" };
 }
 
-export function storedValue(key: string, store: Storage = localStorage): string | null {
+export function storedValue(key: string, store?: Storage): string | null {
+  const s = store ?? browserStorage();
+  if (!s) return null;
   if (key === "persona.token" || key === "persona.tokenId") {
-    const credentials = storedCredentials(store);
-    const current = store.getItem(key);
-    const old = store.getItem(STORAGE_ALIASES[key]);
+    const credentials = storedCredentials(s);
+    let current: string | null;
+    let old: string | null;
+    try {
+      current = s.getItem(key);
+      old = s.getItem(STORAGE_ALIASES[key]);
+    } catch {
+      return null;
+    }
     const restored = key === "persona.token" ? credentials.token : credentials.tokenId;
     // A failed migration write leaves no canonical value; keep the legacy value only when the credential reader
     // actually accepted it, never for an orphan canonical id or a credential belonging to another token.
     return current ?? (old !== null && restored === old ? old : current);
   }
-  const current = store.getItem(key);
-  if (current !== null || !STORAGE_ALIASES[key]) return current;
-  const old = store.getItem(STORAGE_ALIASES[key]);
+  let current: string | null;
+  let old: string | null;
+  try {
+    current = s.getItem(key);
+    if (current !== null || !STORAGE_ALIASES[key]) return current;
+    old = s.getItem(STORAGE_ALIASES[key]);
+  } catch {
+    return null;
+  }
   if (old !== null) {
     try {
-      store.setItem(key, old);
+      s.setItem(key, old);
     } catch {
       // storage is full or blocked: keep serving the legacy value and never throw into the caller's render
     }
@@ -75,28 +110,51 @@ export function storedValue(key: string, store: Storage = localStorage): string 
   return old;
 }
 
-export function storeValue(key: string, value: string, store: Storage = localStorage) {
-  store.setItem(key, value);
-  if (STORAGE_ALIASES[key]) store.setItem(STORAGE_ALIASES[key], value);
+export function storeValue(key: string, value: string, store?: Storage) {
+  const s = store ?? browserStorage();
+  if (!s) return;
+  s.setItem(key, value);
+  if (STORAGE_ALIASES[key]) s.setItem(STORAGE_ALIASES[key], value);
 }
 
-export function removeStoredValue(key: string, store: Storage = localStorage) {
-  store.removeItem(key);
-  if (STORAGE_ALIASES[key]) store.removeItem(STORAGE_ALIASES[key]);
+export function removeStoredValue(key: string, store?: Storage) {
+  const s = store ?? browserStorage();
+  if (!s) return;
+  s.removeItem(key);
+  if (STORAGE_ALIASES[key]) s.removeItem(STORAGE_ALIASES[key]);
 }
 
 /** Credentials are written as one logical pair; changing the token cannot inherit an unrelated token id. */
-export function storeCredentials(token: string, tokenId?: string, store?: Storage) {
+export type SignOutReason = "http_401" | "ws_4001" | "user_logout" | "linked_token_auth_failed";
+
+/** Non-identifying facts about the HTTP refusal that ended a session. `route` is sanitized again before persistence. */
+export interface SignOutDiagnostics {
+  route?: string;
+  status?: number;
+  contentType?: string;
+  isJson?: boolean;
+}
+
+function signOutRecord(reason: SignOutReason, details: SignOutDiagnostics | undefined): string {
+  const record: Record<string, unknown> = { reason, timestamp: Date.now() };
+  if (reason === "http_401" && details) {
+    if (typeof details.route === "string" && details.route) record.route = pathPattern(details.route);
+    if (Number.isInteger(details.status)) record.status = details.status;
+    if (typeof details.contentType === "string") record.contentType = contentTypeEssence(details.contentType);
+    if (typeof details.isJson === "boolean") record.isJson = details.isJson;
+  }
+  return JSON.stringify(record);
+}
+
+export function storeCredentials(token: string, tokenId?: string, store?: Storage, reason: SignOutReason = "user_logout", details?: SignOutDiagnostics) {
   if (!token) {
-    let s: Storage | null = store ?? null;
-    if (!s) {
-      try {
-        s = (typeof localStorage === "undefined" ? null : localStorage) ?? null;
-      } catch {
-        return;
-      }
-    }
+    const s = store ?? browserStorage();
     if (!s) return;
+    try {
+      if (storedCredentials(s).token) s.setItem("persona.lastSignOut", signOutRecord(reason, details));
+    } catch {
+      // Diagnostics must never block removal.
+    }
     for (const key of ["persona.token", STORAGE_ALIASES["persona.token"], "persona.tokenId", STORAGE_ALIASES["persona.tokenId"]]) {
       try {
         s.removeItem(key);
@@ -106,7 +164,8 @@ export function storeCredentials(token: string, tokenId?: string, store?: Storag
     }
     return;
   }
-  const s = store ?? localStorage;
+  const s = store ?? browserStorage();
+  if (!s) return;
   const previous = storedCredentials(s);
   const knownId = tokenId ?? (previous.token === token ? s.getItem("persona.tokenId") : null);
   if (knownId === null) removeStoredValue("persona.tokenId", s);
@@ -122,7 +181,7 @@ export const isPersonaStateDir = (name: string): boolean => name === ".persona" 
 export const canonicalAppURL = (url: string): string => url.replace(/^jarvis:\/\//i, "persona://");
 export const isAppLink = (url: string): boolean => APP_SCHEMES.has(/^([a-z]+):\/\//i.exec(url)?.[1]?.toLowerCase() ?? "");
 export const PERSONA_SERVERS = new Set(["persona", "jarvis"]);
-export const CLIENT_HEADERS = ["X-Persona-Client", "X-Jarvis-Client"] as const;
+export { CLIENT_HEADERS } from "./early-contract";
 export const OP_HEADERS = ["X-Persona-Op-Id", "X-Jarvis-Op-Id"] as const;
 export const CSRF_HEADERS = ["X-Persona-CSRF", "X-Jarvis-CSRF"] as const;
 export const CONTEXT_TAG_RE = /<(\s*\/?\s*(?:persona|jarvis)-context\b)/gi;
@@ -274,8 +333,18 @@ export function requestForHub(path: string, json: unknown, features: readonly st
   return body;
 }
 
+export const URL_SIGN_FEATURE = "url_sign";
 let hubFeatures: readonly string[] = [];
-export function setCompatibilityFeatures(features: readonly string[]) { hubFeatures = features; }
+const featureListeners = new Set<(features: readonly string[]) => void>();
+export function compatibilityFeatures(): readonly string[] { return hubFeatures; }
+export function setCompatibilityFeatures(features: readonly string[]) {
+  hubFeatures = features;
+  featureListeners.forEach((listener) => listener(features));
+}
+export function onCompatibilityFeaturesChange(listener: (features: readonly string[]) => void): () => void {
+  featureListeners.add(listener);
+  return () => { featureListeners.delete(listener); };
+}
 export const assistantPath = (segment: string): boolean => segment === "persona" || segment === "j";
 export const focusSource = (source: unknown): "client" | "persona" | "other" => source === "client" ? "client" : PERSONA_SERVERS.has(String(source)) ? "persona" : "other";
 

@@ -54,7 +54,7 @@ vi.mock("../../lib/store", async (original) => {
 });
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
 import { AgentArchives, filterArchived } from "./AgentArchives";
-import { agentRowMenuItems } from "../AgentMenus";
+import { agentRowMenuItems } from "../AgentRowMenu";
 import { t } from "../../i18n";
 import { avatarParts } from "../../ui/CodingAgentAvatar";
 

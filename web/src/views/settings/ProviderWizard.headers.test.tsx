@@ -15,6 +15,16 @@ import { resetReadiness } from "../../lib/readiness";
 import { getState } from "../../lib/store";
 import { ProviderWizard } from "./ProviderWizard";
 
+// #20877 gated the Connect step's automatic check on the Claude API risk
+// preview's readiness (a /launchers/api-risk round trip). These suites cover
+// the auth/tiers/headers state machines, not the risk warning; give the hook
+// its ready/no-warning state synchronously. The dedicated ClaudeAPIWarning
+// test covers the hook itself.
+vi.mock("./ClaudeAPIWarning", () => ({
+  useClaudeAPIWarning: () => ({ warning: "", ready: true, loaded: true }),
+  ClaudeAPIWarning: () => null,
+}));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 type Call = { method: string; path: string; body?: Record<string, unknown> };
@@ -31,7 +41,7 @@ type Runtime = {
 
 const RUNTIMES: Runtime[] = [
   { id: "claude", label: "Claude Code", kind: "launcher", agent: "claude", api: "messages", hint: "headers_runtime_claude" },
-  { id: "codex", label: "Codex", kind: "launcher", agent: "codex", api: "messages", hint: "headers_runtime_codex" },
+  { id: "codex", label: "Codex", kind: "launcher", agent: "codex", api: "responses", hint: "headers_runtime_codex" },
   { id: "agy", label: "Antigravity", kind: "launcher", agent: "agy", api: "messages", hint: "headers_runtime_agy" },
   { id: "omp", label: "omp", kind: "launcher", agent: "omp", api: "messages", hint: "headers_runtime_omp" },
   { id: "messages", label: "Anthropic Messages", kind: "api", api: "messages", hint: "headers_runtime_direct" },

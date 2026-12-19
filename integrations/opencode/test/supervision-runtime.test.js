@@ -51,6 +51,7 @@ test('startup effectiveness failure advertises no supervision capability and sta
 test('concurrent policies stay in dedicated process configuration; ordinary Agents and shared workspace bytes stay unchanged', async (t) => {
   const f = await fixture(t)
   assert.equal(f.node.hello.caps.supervision_policy, true)
+  assert.equal(f.node.hello.caps.supervision_policy_rotates, undefined, '1.x keeps its native session across policy changes')
   const a = await f.start({ assistant: true, supervision_instructions: 'policy A' })
   const b = await f.start({ assistant: true, supervision_instructions: 'policy B' })
   const agent = await f.start({ cwd: join(f.home, 'ordinary') })

@@ -11,6 +11,34 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// PushSent delivery outcome values stored in hub_push_sent.outcome.
+const (
+	PushOutcomePending  = "pending"
+	PushOutcomeAccepted = "accepted"
+	PushOutcomeRefused  = "refused"
+	PushOutcomeUnknown  = "unknown"
+)
+
+func normalizePushOutcome(s string) string {
+	switch s {
+	case PushOutcomePending, PushOutcomeAccepted, PushOutcomeRefused, PushOutcomeUnknown:
+		return s
+	default:
+		return PushOutcomePending
+	}
+}
+
+// PushSentOutcome is the aggregated asynchronous APNs/relay delivery result written back to a hub_push_sent row once
+// all targeted devices finish.
+type PushSentOutcome struct {
+	PushID           string
+	Outcome          string
+	AcceptedCount    int
+	RefusedCount     int
+	UnknownCount     int
+	LastErrorSummary string
+}
+
 // PushSent is one alert push the hub delivered (hub/push_grading.go): the record behind the daily push counts. Rows are only
 // appended and swept (#8257); the JSON names are those of the hub.push_sent setting it replaces, which
 // AdoptPushSentSetting reads and the hub still writes for a build from before the table.
@@ -18,11 +46,16 @@ type PushSent struct {
 	// ID names the logical push, chosen once before its first write and kept across retries: the table's UNIQUE
 	// push_id, so writing the same push again adds nothing. Not in the old setting, whose entries are matched to rows
 	// by what they hold and get a new one when added (MergePushSentSetting).
-	ID         string    `json:"-"`
-	At         time.Time `json:"at"`
-	Level      string    `json:"level"`
-	RelatedKey string    `json:"related_key,omitempty"`
-	Manager    string    `json:"manager"`
+	ID               string    `json:"-"`
+	At               time.Time `json:"at"`
+	Level            string    `json:"level"`
+	RelatedKey       string    `json:"related_key,omitempty"`
+	Manager          string    `json:"manager"`
+	Outcome          string    `json:"-"`
+	AcceptedCount    int       `json:"-"`
+	RefusedCount     int       `json:"-"`
+	UnknownCount     int       `json:"-"`
+	LastErrorSummary string    `json:"-"`
 }
 
 // AddPushSent appends entries in their order, in one statement however many there are. An entry whose ID is already
@@ -43,22 +76,50 @@ func addPushSent(ctx context.Context, q execer, entries []PushSent) (int64, erro
 	level := make([]string, len(entries))
 	key := make([]string, len(entries))
 	manager := make([]string, len(entries))
+	outcome := make([]string, len(entries))
+	accepted := make([]int32, len(entries))
+	refused := make([]int32, len(entries))
+	unknown := make([]int32, len(entries))
+	lastErr := make([]string, len(entries))
 	for i, e := range entries {
 		if e.ID == "" {
 			return 0, fmt.Errorf("push sent entry %d has no id", i)
 		}
 		id[i], at[i], level[i], key[i], manager[i] = e.ID, e.At, e.Level, e.RelatedKey, e.Manager
+		outcome[i] = normalizePushOutcome(e.Outcome)
+		accepted[i], refused[i], unknown[i] = int32(max(e.AcceptedCount, 0)), int32(max(e.RefusedCount, 0)), int32(max(e.UnknownCount, 0))
+		lastErr[i] = e.LastErrorSummary
 	}
-	tag, err := q.Exec(ctx, `INSERT INTO hub_push_sent (push_id, at, level, related_key, manager)
-		SELECT push_id, at, level, related_key, manager
-		FROM unnest($1::text[], $2::timestamptz[], $3::text[], $4::text[], $5::text[])
-			WITH ORDINALITY AS e(push_id, at, level, related_key, manager, n)
+	tag, err := q.Exec(ctx, `INSERT INTO hub_push_sent (push_id, at, level, related_key, manager, outcome, accepted_count, refused_count, unknown_count, last_error)
+		SELECT push_id, at, level, related_key, manager, outcome, accepted_count, refused_count, unknown_count, last_error
+		FROM unnest($1::text[], $2::timestamptz[], $3::text[], $4::text[], $5::text[], $6::text[], $7::int4[], $8::int4[], $9::int4[], $10::text[])
+			WITH ORDINALITY AS e(push_id, at, level, related_key, manager, outcome, accepted_count, refused_count, unknown_count, last_error, n)
 		ORDER BY n
-		ON CONFLICT (push_id) DO NOTHING`, id, at, level, key, manager)
+		ON CONFLICT (push_id) DO NOTHING`, id, at, level, key, manager, outcome, accepted, refused, unknown, lastErr)
 	if err != nil {
 		return 0, err
 	}
 	return tag.RowsAffected(), nil
+}
+
+// UpdatePushSentOutcome writes back the aggregated asynchronous delivery outcome for push_id. Missing rows (for
+// example, already pruned) are a no-op.
+func (d *DB) UpdatePushSentOutcome(ctx context.Context, out PushSentOutcome) error {
+	if out.PushID == "" {
+		return errors.New("push sent outcome has no push id")
+	}
+	if out.AcceptedCount < 0 || out.RefusedCount < 0 || out.UnknownCount < 0 {
+		return errors.New("push sent outcome counts must be non-negative")
+	}
+	_, err := d.pool.Exec(ctx, `UPDATE hub_push_sent
+		SET outcome = $2,
+		    accepted_count = $3,
+		    refused_count = $4,
+		    unknown_count = $5,
+		    last_error = $6
+		WHERE push_id = $1`,
+		out.PushID, normalizePushOutcome(out.Outcome), out.AcceptedCount, out.RefusedCount, out.UnknownCount, out.LastErrorSummary)
+	return err
 }
 
 // pushSentContent is what one delivered push holds, without its ID: how a row and an entry of the hub.push_sent
@@ -110,8 +171,8 @@ func MergePushSentSetting(setting, table []PushSent, after time.Time, keep int) 
 
 // PushSentAfter returns the newest limit rows later than after, oldest first (the order they were added in).
 func (d *DB) PushSentAfter(ctx context.Context, after time.Time, limit int) ([]PushSent, error) {
-	rows, err := d.pool.Query(ctx, `SELECT push_id, at, level, related_key, manager FROM (
-			SELECT id, push_id, at, level, related_key, manager FROM hub_push_sent WHERE at > $1 ORDER BY id DESC LIMIT $2
+	rows, err := d.pool.Query(ctx, `SELECT push_id, at, level, related_key, manager, outcome, accepted_count, refused_count, unknown_count, last_error FROM (
+			SELECT id, push_id, at, level, related_key, manager, outcome, accepted_count, refused_count, unknown_count, last_error FROM hub_push_sent WHERE at > $1 ORDER BY id DESC LIMIT $2
 		) newest ORDER BY id`, after, limit)
 	if err != nil {
 		return nil, err
@@ -120,7 +181,7 @@ func (d *DB) PushSentAfter(ctx context.Context, after time.Time, limit int) ([]P
 	out := []PushSent{}
 	for rows.Next() {
 		var e PushSent
-		if err := rows.Scan(&e.ID, &e.At, &e.Level, &e.RelatedKey, &e.Manager); err != nil {
+		if err := rows.Scan(&e.ID, &e.At, &e.Level, &e.RelatedKey, &e.Manager, &e.Outcome, &e.AcceptedCount, &e.RefusedCount, &e.UnknownCount, &e.LastErrorSummary); err != nil {
 			return nil, err
 		}
 		e.At = e.At.UTC()

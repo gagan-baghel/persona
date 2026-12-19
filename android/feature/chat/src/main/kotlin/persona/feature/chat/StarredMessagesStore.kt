@@ -292,15 +292,18 @@ internal data class StarredChatContext(
     val title: String,
     val speaker: String,
     val manager: String? = null,
+    val canonicalItemIds: Map<String, String> = emptyMap(),
 ) {
     fun source(item: Item?): StarredSource? {
         if (item == null) return null
         if (item.kind != "text" || item.role !in setOf("user", "assistant")) return null
         if (item.injected != null || item.wake == true || item.narration == true) return null
+        val canonicalId = canonicalItemIds.canonicalItemId(item.id)
+        if (canonicalId.startsWith("realtime-")) return null
         val source = StarredSource(
             machineId = key.machineId,
             sessionId = key.sessionId,
-            itemId = item.id,
+            itemId = canonicalId,
             conversation = conversation,
             sourceFingerprint = item.sourceFingerprint,
         )

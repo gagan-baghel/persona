@@ -1,10 +1,27 @@
 import { sessionModeAvailable, sessionModelLauncher, sessionModeSettingsPage } from './SessionModes';
+import { supportedInterfaceLocale } from '../core/ClientLocale';
 import { ClientModel } from './ClientModel';
 import { ResourceRow, Wire } from './Wire';
+import { normalizeScheduleTags, sameScheduleTags, scheduleTagError } from '../core/ScheduleTags';
+import { extractScheduledRunRecords, resolveScheduledRunChatTarget } from '../core/ScheduledRunOutcomes';
+import type { ScheduledRunChatTarget, ScheduledRunRecord } from '../core/ScheduledRunOutcomes';
 import { HttpFailure } from '../platform/HubTransport';
-import { findScheduleTemplate } from '../core/ScheduleTemplates';
+import {
+  buildScheduleTaskPayload,
+  findScheduleTemplate,
+  SCHEDULE_REPEAT_MODES,
+  validateCronExpression
+} from '../core/ScheduleTemplates';
 import { bindingPermission, purposePermissionChoices } from '../core/PhoneSettingsPermissions';
 import { buildServiceTierPayload, speedOptionsForSession, speedUnavailableReason } from '../core/ModelSpeed';
+import type { HarmonySettingsConflict } from '../core/IntegrationsV2';
+import {
+  buildChannelPutBody,
+  buildExtensionConfigPutBody,
+  INTEGRATIONS_MANAGER_HEADER,
+  parseSettingsMovedConflict
+} from '../core/IntegrationsV2';
+import { parseModelInheritanceCatalog } from '../core/ModelSwitchAll';
 
 function segment(value: string): string { return encodeURIComponent(value); }
 
@@ -21,6 +38,7 @@ export class PurposeDraft {
 function jsonNull(): Object { return Wire.parse('{"value":null}')['value']; }
 
 export class ManagementRow {
+  scheduleTags: string[] = [];
   id: string = '';
   title: string = '';
   detail: string = '';
@@ -43,6 +61,10 @@ interface ScheduleOwnerLease {
   connectionGeneration: number;
 }
 
+export function defaultSchedulePush(repeat: string): string {
+  return repeat === 'once' ? '' : 'asked';
+}
+
 @ObservedV2
 export class ScheduleDraft {
   @Trace id: string = '';
@@ -53,18 +75,46 @@ export class ScheduleDraft {
   @Trace time: string = '';
   @Trace weekdays: string = '';
   @Trace everyMinutes: string = '60';
+  @Trace cron: string = '';
+  @Trace cronText: string = '';
   @Trace enabled: boolean = true;
   @Trace sessionId: string = '';
   @Trace permissionMode: string = '';
   @Trace push: string = '';
+  @Trace tags: string[] = [];
+  @Trace tagInput: string = '';
+  readonly originalTags: string[];
   constructor(row: Record<string, Object> = {}) {
     this.id = Wire.text(row, 'id'); this.title = Wire.text(row, 'title'); this.prompt = Wire.text(row, 'prompt');
     this.repeat = Wire.text(row, 'repeat', 'once'); this.at = Wire.text(row, 'at'); this.time = Wire.text(row, 'time');
     const weekdays = row['weekdays'];
     this.weekdays = Array.isArray(weekdays) ? (weekdays as Object[]).map((value: Object) => String(value)).join(',') : '';
-    this.everyMinutes = String(Wire.number(row, 'every_minutes', 60)); this.enabled = Wire.bool(row, 'enabled', true);
+    this.everyMinutes = String(Wire.number(row, 'every_minutes', 60));
+    this.cron = Wire.text(row, 'cron');
+    this.cronText = Wire.text(row, 'cron_text');
+    this.enabled = Wire.bool(row, 'enabled', true);
     this.sessionId = Wire.text(row, 'session_id');
-    this.permissionMode = Wire.text(row, 'permission_mode'); this.push = Wire.text(row, 'push');
+    this.permissionMode = Wire.text(row, 'permission_mode');
+    this.push = this.id || row['push'] !== undefined ? Wire.text(row, 'push') : defaultSchedulePush(this.repeat);
+    this.originalTags = normalizeScheduleTags(Wire.strings(row, 'tags'));
+    this.tags = this.originalTags.slice();
+  }
+
+  // Saving includes the last typed label even if the user did not tap Add.
+  pendingTags(): string[] {
+    return normalizeScheduleTags(this.tags.concat([this.tagInput]));
+  }
+
+  tagError(): string { return scheduleTagError(this.pendingTags()); }
+
+  addTag(): void {
+    if (this.tagError()) return;
+    this.tags = this.pendingTags();
+    this.tagInput = '';
+  }
+
+  removeTag(tag: string): void {
+    this.tags = this.tags.filter((item: string) => item !== tag);
   }
 }
 
@@ -77,6 +127,14 @@ export class ManagementInput {
   @Trace secret: boolean = false;
   @Trace kind: string = 'text';
   @Trace options: string[] = [];
+  @Trace description: string = '';
+  @Trace required: boolean = false;
+  @Trace set: boolean = false;
+  @Trace useReference: boolean = false;
+  @Trace referenceProvider: string = '';
+  @Trace referenceProviderName: string = '';
+  @Trace referenceTitle: string = '';
+  @Trace referenceUri: string = '';
   constructor(key: string = '', label: string = '', placeholder: string = '', secret: boolean = false, value: string = '') {
     this.key = key; this.label = label; this.placeholder = placeholder; this.secret = secret; this.value = value;
   }
@@ -94,6 +152,8 @@ export class ManagementModel {
   @Trace purpose: Record<string, Object> = {};
   @Trace providers: Record<string, Object>[] = [];
   @Trace catalogPurposes: Record<string, Object>[] = [];
+  @Trace modelInheritanceRevision: string = '';
+  @Trace modelSwitchAllSupported: boolean = false;
   @Trace purposeDraft: PurposeDraft = new PurposeDraft();
   @Trace purposeConflict:boolean=false;
   @Trace providerModels: Record<string, Object>[] = [];
@@ -108,8 +168,12 @@ export class ManagementModel {
   @Trace operation: Record<string, Object> = {};
   @Trace extensionDetail: Record<string, Object> = {};
   @Trace extensionDetailMissing: boolean = false;
+  @Trace extensionRevision: string = '';
+  @Trace extensionConfigConflict: HarmonySettingsConflict | undefined = undefined;
   @Trace extensionConfigFields: ManagementInput[] = [];
   @Trace extensionSecretFields: ManagementInput[] = [];
+  @Trace extensionSecretUsers: Record<string, Object>[] = [];
+  @Trace extensionHandoffRules: Record<string, Object>[] = [];
   @Trace extensionSchemaSupported: boolean = true;
   @Trace auth: Record<string, Object> = {};
   @Trace authPrompt: Record<string, Object> = {};
@@ -117,11 +181,17 @@ export class ManagementModel {
   @Trace connectorPrompt: Record<string, Object> = {};
   @Trace connectorFields: ManagementInput[] = [];
   @Trace channelDetail: Record<string, Object> = {};
+  @Trace channelRevision: string = '';
+  @Trace channelConflict: HarmonySettingsConflict | undefined = undefined;
   @Trace channelPrompt: Record<string, Object> = {};
   @Trace channelFields: ManagementInput[] = [];
+  private pendingChannelPatch: Record<string, Object> | undefined = undefined;
   @Trace scheduleDraft: ScheduleDraft = new ScheduleDraft();
+  @Trace scheduleTag: string = '';
+  @Trace scheduleTagOptions: string[] = [];
   @Trace scheduleRuns: ManagementRow[] = [];
   @Trace lastRunReceipt: Record<string, Object> = {};
+  @Trace triageUnsupported: boolean = false;
   private generation: number = 0;
   private clientGeneration: number = -1;
   private modelsRequest: number = 0;
@@ -135,6 +205,8 @@ export class ManagementModel {
   private receiptForgetEpoch: number = -1;
   private receiptTitle: string = '';
   private scheduleDraftLease: ScheduleOwnerLease | undefined;
+  private schedulePushTouched: boolean = false;
+  private scheduleOriginalPush: string = '';
   private connectorDetailRevision: number = 0;
   private connectorRefreshing: boolean = false;
 
@@ -188,13 +260,25 @@ export class ManagementModel {
   /** Keep the native page lease through the durable journal's final dispatch boundary. */
   private async call(model: ClientModel, path: string, method: string = 'GET', body: Record<string, Object> = {},
     operation: string = '', admit?: () => boolean, completedAsAck: boolean = false): Promise<Record<string, Object>> {
-    if (method === 'GET') return model.repo().call(path, method, body, operation, admit, completedAsAck);
+    const manager = (model.profile.manager || model.rosterDefaultId || '').trim();
+    const language = (model.language || '').trim();
+    let extraHeaders: Record<string, string> | undefined = undefined;
+    if (manager) {
+      extraHeaders = {};
+      extraHeaders[INTEGRATIONS_MANAGER_HEADER] = manager;
+    }
+    if (language && language !== 'default') {
+      if (!extraHeaders) extraHeaders = {};
+      extraHeaders['Accept-Language'] = supportedInterfaceLocale(language);
+    }
+    if (method === 'GET') return model.repo().call(path, method, body, operation, admit, completedAsAck, undefined, false, undefined, extraHeaders);
     const generation = this.generation, scope = this.scope, owner = this.owner, page = this.page,
       selected = this.selectedId, target = this.selectedTarget, connection = model.connectionGeneration();
     const captured = Wire.parse(JSON.stringify(body));
     return model.repo().call(path, method, captured, operation, (): boolean =>
       this.active(model, generation, scope) && this.page === page && this.owner === owner && model.profile.manager === owner &&
-      this.selectedId === selected && this.selectedTarget === target && model.connectionGeneration() === connection && (!admit || admit()), completedAsAck);
+      this.selectedId === selected && this.selectedTarget === target && model.connectionGeneration() === connection && (!admit || admit()),
+      completedAsAck, undefined, false, undefined, extraHeaders);
   }
 
   private async reloadConnectors(model: ClientModel): Promise<void> {
@@ -221,6 +305,10 @@ export class ManagementModel {
 
   private fail(error: Error): void {
     if (error instanceof HttpFailure) {
+      if (!error.userMessage && ['no_rule', 'invalid_secret', 'secret_handoff_elsewhere', 'secret_run_env_elsewhere'].includes(error.code)) {
+        this.error = error.code;
+        return;
+      }
       this.error = error.resultPending ? 'pending' : error.userMessage ? error.userMessage : error.resultUnknown ? 'result_unknown' : error.status === 404 ? 'unsupported' :
         error.status === 409 || error.status === 410 ? 'request_updated' : 'failed';
     } else this.error = 'failed';
@@ -251,8 +339,12 @@ export class ManagementModel {
       this.owner === owner && this.ownerForgetEpoch === forgetEpoch && this.scope === scope && !!draftLease &&
       draftLease.group === group && draftLease.manager === owner && draftLease.forgetEpoch === forgetEpoch &&
       draftLease.scope === scope && draftLease.connectionGeneration === model.connectionGeneration();
-    if (!keepScheduleReceipt) this.clearScheduleReceipt();
-    if (!keepScheduleDraft) { this.scheduleDraft = new ScheduleDraft(); this.scheduleDraftLease = undefined; }
+    if (!keepScheduleReceipt) {
+      this.clearScheduleReceipt();
+      this.scheduleTag = '';
+    }
+    this.scheduleTagOptions = [];
+    if (!keepScheduleDraft) { this.scheduleDraft = new ScheduleDraft(); this.scheduleDraftLease = undefined; this.schedulePushTouched = false; this.scheduleOriginalPush = ''; }
     const generation = ++this.generation;
     this.connectorDetailRevision++;
     this.clientGeneration = model.connectionGeneration();
@@ -261,27 +353,44 @@ export class ManagementModel {
     const target = modePage ? model.target() : '';
     this.selectedTarget = target;
     this.error = ''; this.loading = true; this.saving = false; this.rows = []; this.data = {}; this.purpose = {}; this.providers = [];
-    this.catalogPurposes = []; this.providerModels = []; this.selectedId = page === 'translation' ? 'kb' : '';
+    this.catalogPurposes = []; this.providerModels = []; this.selectedId = '';
+    this.modelInheritanceRevision = ''; this.modelSwitchAllSupported = false;
     this.catalogRows = []; this.catalogMarkets = []; this.preview = {}; this.operation = {}; this.extensionDetail = {}; this.extensionDetailMissing = false;
-    this.extensionConfigFields = []; this.extensionSecretFields = []; this.auth = {}; this.authPrompt = {}; this.authFields = [];
+    this.extensionRevision = ''; this.extensionConfigConflict = undefined;
+    this.extensionConfigFields = []; this.extensionSecretFields = []; this.extensionSecretUsers = []; this.extensionHandoffRules = []; this.auth = {}; this.authPrompt = {}; this.authFields = [];
     this.extensionSchemaSupported = true;
-    this.connectorPrompt = {}; this.connectorFields = []; this.channelDetail = {}; this.channelPrompt = {}; this.channelFields = [];
-    this.scheduleRuns = [];
+    this.connectorPrompt = {}; this.connectorFields = []; this.channelDetail = {}; this.channelRevision = ''; this.channelConflict = undefined; this.pendingChannelPatch = undefined; this.channelPrompt = {}; this.channelFields = [];
+    this.scheduleRuns = []; this.triageUnsupported = false;
     try {
-      if (page === 'appearance' || page === 'notifications' || page === 'privacy' || page === 'diagnostics' || page === 'phone') return;
-      if (['models','models_catalog','model_purpose','translation'].includes(page)) {
+      if (page === 'appearance' || page === 'notifications' || page === 'urgent_calls' || page === 'translation' || page === 'privacy' || page === 'diagnostics' || page === 'phone') return;
+      if (['models','models_catalog','model_purpose'].includes(page)) {
         const catalog = await this.read('/api/v1/model-config', model);
         if (!this.active(model, generation, scope)) return;
         this.data = catalog;
         this.catalogPurposes = Wire.rows(catalog, 'purposes');
+        this.providers = Wire.rows(catalog, 'providers');
+        const inheritance = parseModelInheritanceCatalog(catalog['inheritance']);
+        this.modelInheritanceRevision = inheritance ? inheritance.overridesRevision : '';
+        this.modelSwitchAllSupported = inheritance ? inheritance.switchAll : false;
         if (page==='models_catalog') return;
         if (page==='model_purpose') {
           const target=this.modelCatalogRows().find((row:Record<string,Object>)=>!!purposeID && Wire.text(row,'id')===purposeID);
-          if (target) await this.loadPurpose(model,target,generation,scope);
-          else this.error='no_capability';
+          if (target) {
+            await this.loadPurpose(model,target,generation,scope);
+          } else if (purposeID.startsWith('plugin.')) {
+            try {
+              await this.loadPurpose(model,Wire.payload(['id'],[purposeID]),generation,scope);
+            } catch (purposeErr) {
+              if (!this.active(model, generation, scope)) return;
+              if (purposeErr instanceof HttpFailure && purposeErr.status === 404) this.error='no_capability';
+              else throw purposeErr as Error;
+            }
+          } else {
+            this.error='no_capability';
+          }
           return;
         }
-        const preferred = page === 'translation' ? 'kb' : 'assistant';
+        const preferred = 'assistant';
         const selected = this.catalogPurposes.find((row: Record<string, Object>) => Wire.text(row, 'id') === (this.selectedId || preferred)) || this.catalogPurposes[0];
         if (selected) await this.loadPurpose(model, selected, generation, scope);
       } else if (modePage) {
@@ -310,24 +419,53 @@ export class ManagementModel {
             Wire.text(item, 'next_run'), item);
           row.group = group; row.manager = owner; row.forgetEpoch = forgetEpoch; row.scope = scope;
           row.connectionGeneration = this.clientGeneration;
+          row.scheduleTags = normalizeScheduleTags(Wire.strings(item, 'tags'));
           return row;
         });
+        const tags = new Set<string>();
+        this.rows.forEach((row: ManagementRow) => row.scheduleTags.forEach((tag: string) => { tags.add(tag); }));
+        this.scheduleTagOptions = Array.from(tags);
+        if (this.scheduleTag && !tags.has(this.scheduleTag)) this.scheduleTag = '';
         if (this.scheduleDraft.id && !this.scheduleDraftTaskIdentityCurrent()) {
-          this.scheduleDraft = new ScheduleDraft(); this.scheduleDraftLease = undefined; this.selectedId = '';
+          this.scheduleDraft = new ScheduleDraft(); this.scheduleDraftLease = undefined; this.schedulePushTouched = false; this.scheduleOriginalPush = ''; this.selectedId = '';
         }
         try {
           const runs = await this.read('/api/v1/assistant/runs', model);
           if (!this.active(model, generation, scope) || this.scheduleForgetEpoch(model, group) !== forgetEpoch) return;
-          this.scheduleRuns = Wire.rows(runs, 'runs').map((item: Record<string, Object>) => {
-            const row = new ManagementRow(Wire.text(item, 'id'), Wire.text(item, 'title', Wire.text(item, 'kind')),
-              Wire.text(item, 'status', Wire.text(item, 'error')), item);
+          this.scheduleRuns = extractScheduledRunRecords(runs).map((parsed: ScheduledRunRecord) => {
+            const row = new ManagementRow(
+              parsed.id,
+              parsed.title || Wire.text(parsed.raw, 'kind'),
+              parsed.phase,
+              parsed.raw
+            );
             row.group = group; row.manager = owner; row.forgetEpoch = forgetEpoch; row.scope = scope;
             return row;
           });
         } catch (_) { if (this.active(model, generation, scope)) this.scheduleRuns = []; }
       } else if (page === 'triage') {
-        const result = await this.read('/api/v1/agents/triage', model);
-        if (!this.active(model, generation, scope)) return; this.data = result;
+        try {
+          const result = await this.read('/api/v1/agents/triage', model);
+          if (!this.active(model, generation, scope)) return;
+          this.data = result;
+          this.triageUnsupported = false;
+        } catch (triageErr) {
+          if (!this.active(model, generation, scope)) return;
+          if (triageErr instanceof HttpFailure && triageErr.status === 404) {
+            this.triageUnsupported = true;
+            this.error = '';
+            return;
+          }
+          throw triageErr as Error;
+        }
+        try {
+          const catalog = await this.read('/api/v1/model-config', model);
+          if (this.active(model, generation, scope)) {
+            this.catalogPurposes = Wire.rows(catalog, 'purposes');
+          }
+        } catch (_) {
+          // Optional model catalog lookup for Triage Model shortcut.
+        }
       } else if (page === 'extensions') {
         const result = await this.read('/api/v1/extensions', model);
         if (!this.active(model, generation, scope)) return;
@@ -528,14 +666,34 @@ export class ManagementModel {
 
   async setTriage(model: ClientModel, switches: Record<string, Object>): Promise<boolean> {
     if (!this.active(model, this.generation, this.scope)) return false;
-    if (this.saving || this.page !== 'triage') return false;
-    const generation = this.generation, scope = this.scope; this.saving = true; this.error = '';
+    if (this.saving || this.page !== 'triage' || this.triageUnsupported || Object.keys(this.data).length === 0) return false;
+    const generation = this.generation, scope = this.scope;
+    const before = this.data;
+    this.data = switches;
+    this.saving = true;
+    this.error = '';
     try {
       const result = await this.call(model, '/api/v1/agents/triage', 'PUT', switches);
       if (!this.active(model, generation, scope)) return false;
-      this.data = result; return true;
-    } catch (error) { if (this.active(model, generation, scope)) this.fail(error as Error); return false; }
-    finally { if (this.active(model, generation, scope)) this.saving = false; }
+      this.data = result;
+      return true;
+    } catch (error) {
+      if (this.active(model, generation, scope)) {
+        this.data = before;
+        this.fail(error as Error);
+      }
+      return false;
+    } finally {
+      if (this.active(model, generation, scope)) this.saving = false;
+    }
+  }
+
+  selectScheduleTag(tag: string): void {
+    if (this.page === 'schedules' && (!tag || this.scheduleTagOptions.includes(tag))) this.scheduleTag = tag;
+  }
+
+  matchesScheduleTag(row: ManagementRow): boolean {
+    return !this.scheduleTag || row.scheduleTags.includes(this.scheduleTag);
   }
 
   async setScheduleEnabled(model: ClientModel, row: ManagementRow, enabled: boolean): Promise<boolean> {
@@ -543,16 +701,27 @@ export class ManagementModel {
     const generation = this.generation, scope = this.scope, owner = model.profile.manager, id = row.id;
     if (!this.taskId(id) || this.saving) return false;
     const draft = new ScheduleDraft(row.raw); draft.enabled = enabled;
-    const weekdays = this.scheduleWeekdays(draft.weekdays);
+    const weekdays = draft.repeat === 'cron' ? [] : this.scheduleWeekdays(draft.weekdays);
     if (weekdays === undefined) return false;
-    const keys = ['id', 'title', 'prompt', 'repeat', 'time', 'weekdays', 'every_minutes', 'enabled', 'session_id', 'permission_mode'];
-    const values: Object[] = [id, draft.title, draft.prompt, draft.repeat, draft.repeat === 'daily' ? draft.time : '', weekdays,
-      draft.repeat === 'interval' ? Wire.number(row.raw, 'every_minutes') : 0, enabled, draft.sessionId, draft.permissionMode];
-    if (this.modelHasTaskPush(model) && draft.push) { keys.push('push'); values.push(draft.push); }
-    if (draft.repeat === 'once' && draft.at) { keys.push('at'); values.push(draft.at); }
+    const body = buildScheduleTaskPayload({
+      id,
+      title: draft.title,
+      prompt: draft.prompt,
+      repeat: draft.repeat,
+      at: draft.at,
+      time: draft.time,
+      weekdays,
+      everyMinutes: draft.repeat === 'interval' ? Wire.number(row.raw, 'every_minutes') : 0,
+      cron: draft.cron,
+      enabled,
+      sessionId: draft.sessionId,
+      permissionMode: draft.permissionMode,
+      includePush: false,
+      push: ''
+    });
     this.saving = true; this.error = '';
     try {
-      await this.call(model, '/api/v1/assistant/tasks/' + segment(id), 'PUT', Wire.payload(keys, values));
+      await this.call(model, '/api/v1/assistant/tasks/' + segment(id), 'PUT', body);
       if (!this.active(model, generation, scope) || model.profile.manager !== owner || !this.scheduleTaskRowCurrent(model, row)) return false;
       this.saving = false;
       await this.load('schedules', model); return this.error === '';
@@ -567,11 +736,14 @@ export class ManagementModel {
       row.forgetEpoch === this.ownerForgetEpoch && row.scope === this.scope && row.connectionGeneration === this.clientGeneration;
     if (!lease || !currentRow) {
       this.selectedId = ''; this.scheduleDraft = new ScheduleDraft(); this.scheduleDraftLease = undefined;
+      this.schedulePushTouched = false; this.scheduleOriginalPush = '';
       return;
     }
     this.selectedId = row?.id || '';
     this.scheduleDraft = new ScheduleDraft(row?.raw || {});
     this.scheduleDraftLease = lease;
+    this.schedulePushTouched = false;
+    this.scheduleOriginalPush = row ? Wire.text(row.raw, 'push') : '';
   }
 
   /** Apply a native template to the editable draft only; saving remains an explicit user action. */
@@ -582,14 +754,17 @@ export class ManagementModel {
     const draft = new ScheduleDraft();
     draft.title = title; draft.prompt = prompt; draft.repeat = template.repeat; draft.at = '';
     draft.time = template.time; draft.weekdays = template.weekdays.join(','); draft.everyMinutes = String(template.everyMinutes);
-    this.scheduleDraft = draft; this.selectedId = ''; this.error = '';
+    draft.cron = template.cron || '';
+    draft.push = defaultSchedulePush(template.repeat);
+    this.scheduleDraft = draft; this.schedulePushTouched = false; this.scheduleOriginalPush = ''; this.selectedId = ''; this.error = '';
     return true;
   }
 
   /** Discard the unsubmitted native schedule draft without contacting the hub. */
   cancelSchedule(): boolean {
     if (this.page !== 'schedules' || this.saving) return false;
-    this.scheduleDraft = new ScheduleDraft(); this.scheduleDraftLease = undefined; this.selectedId = ''; this.error = '';
+    this.scheduleDraft = new ScheduleDraft(); this.scheduleDraftLease = undefined; this.schedulePushTouched = false;
+    this.scheduleOriginalPush = ''; this.selectedId = ''; this.error = '';
     return true;
   }
 
@@ -597,11 +772,27 @@ export class ManagementModel {
     const draft = this.scheduleDraft;
     if (field === 'title' && typeof value === 'string') draft.title = value;
     else if (field === 'prompt' && typeof value === 'string') draft.prompt = value;
-    else if (field === 'repeat' && typeof value === 'string' && ['once', 'daily', 'interval'].includes(value)) draft.repeat = value;
+    else if (field === 'tagInput' && typeof value === 'string' && !this.saving) draft.tagInput = value;
+    else if (field === 'repeat' && typeof value === 'string' && (SCHEDULE_REPEAT_MODES as readonly string[]).includes(value)) {
+      draft.repeat = value;
+      if (value === 'cron' && !draft.cron.trim()) {
+        draft.cron = '0 9 * * 1-5';
+      }
+      if (!draft.id && !this.schedulePushTouched) {
+        draft.push = defaultSchedulePush(value);
+        if (draft.push === 'asked') draft.sessionId = '';
+      }
+    }
+    else if (field === 'push' && typeof value === 'string' && ['', 'asked'].includes(value)) {
+      draft.push = value;
+      if (value === 'asked') draft.sessionId = '';
+      this.schedulePushTouched = true;
+    }
     else if (field === 'at' && typeof value === 'string') draft.at = value;
     else if (field === 'time' && typeof value === 'string') draft.time = value;
     else if (field === 'weekdays' && typeof value === 'string') draft.weekdays = value;
     else if (field === 'every_minutes' && typeof value === 'string') draft.everyMinutes = value;
+    else if (field === 'cron' && typeof value === 'string') draft.cron = value;
     else if (field === 'enabled' && typeof value === 'boolean') draft.enabled = value;
   }
 
@@ -617,10 +808,14 @@ export class ManagementModel {
 
   scheduleValid(): boolean {
     const draft = this.scheduleDraft;
-    if (!draft.title.trim() || !draft.prompt.trim() || !['once', 'daily', 'interval'].includes(draft.repeat)) return false;
+    if (draft.tagError()) return false;
+    if (!draft.title.trim() || !draft.prompt.trim() || !(SCHEDULE_REPEAT_MODES as readonly string[]).includes(draft.repeat)) return false;
     if (draft.id && !this.taskId(draft.id)) return false;
     if (draft.repeat === 'once' && (!draft.at.trim() || !Number.isFinite(Date.parse(draft.at)))) return false;
     if (draft.repeat === 'daily' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(draft.time)) return false;
+    if (draft.repeat === 'cron') {
+      return validateCronExpression(draft.cron).valid;
+    }
     if (this.scheduleWeekdays(draft.weekdays) === undefined) return false;
     const minutes = Number(draft.everyMinutes);
     return draft.repeat !== 'interval' || Number.isInteger(minutes) && minutes >= 1 && minutes <= 10080;
@@ -637,17 +832,39 @@ export class ManagementModel {
       id && !this.taskId(id)) return false;
     if (draft.repeat === 'once' && (!draft.at.trim() || !Number.isFinite(Date.parse(draft.at)))) return false;
     if (draft.repeat === 'daily' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(draft.time)) return false;
-    const weekdays = this.scheduleWeekdays(draft.weekdays);
+    if (draft.repeat === 'cron' && !validateCronExpression(draft.cron).valid) return false;
+    const weekdays = draft.repeat === 'cron' ? [] : this.scheduleWeekdays(draft.weekdays);
     if (weekdays === undefined) return false;
     const minutes = Number(draft.everyMinutes);
     if (draft.repeat === 'interval' && (!Number.isInteger(minutes) || minutes < 1 || minutes > 10080)) return false;
-    const keys = ['title', 'prompt', 'repeat', 'time', 'weekdays', 'every_minutes', 'enabled', 'session_id', 'permission_mode'];
-    const values: Object[] = [draft.title.trim(), draft.prompt, draft.repeat, draft.repeat === 'daily' ? draft.time : '', weekdays,
-      draft.repeat === 'interval' ? minutes : 0, draft.enabled, draft.sessionId, draft.permissionMode];
-    if (id) { keys.push('id'); values.push(id); }
-    if (this.modelHasTaskPush(model) && draft.push) { keys.push('push'); values.push(draft.push); }
-    if (draft.repeat === 'once') { keys.push('at'); values.push(draft.at.trim()); }
-    const body = Wire.payload(keys, values);
+    const includePush = id ? draft.push !== this.scheduleOriginalPush : draft.repeat !== 'once' || draft.push !== '';
+    const body = buildScheduleTaskPayload({
+      id,
+      title: draft.title,
+      prompt: draft.prompt,
+      repeat: draft.repeat,
+      at: draft.at,
+      time: draft.time,
+      weekdays,
+      everyMinutes: minutes,
+      cron: draft.cron,
+      enabled: draft.enabled,
+      sessionId: draft.sessionId,
+      permissionMode: draft.permissionMode,
+      includePush,
+      push: draft.push
+    });
+    const tags = draft.pendingTags();
+    // Omission preserves labels on unrelated edits, while [] is an explicit clear.
+    if (!sameScheduleTags(tags, draft.originalTags)) {
+      const latest = id ? this.rows.find((row: ManagementRow) => row.id === id) : undefined;
+      if (latest && !sameScheduleTags(latest.scheduleTags, draft.originalTags) &&
+        !sameScheduleTags(latest.scheduleTags, tags)) {
+        this.error = 'schedule_tags_changed';
+        return false;
+      }
+      body['tags'] = tags;
+    }
     const path = '/api/v1/assistant/tasks' + (id ? '/' + segment(id) : '');
     this.saving = true; this.error = '';
     try {
@@ -658,6 +875,10 @@ export class ManagementModel {
       return this.error === '';
     } catch (error) { if (this.active(model, generation, scope) && model.profile.manager === owner) this.fail(error as Error); return false; }
     finally { if (this.active(model, generation, scope) && model.profile.manager === owner) this.saving = false; }
+  }
+
+  schedulePushVisible(model: ClientModel): boolean {
+    return this.modelHasTaskPush(model) || this.scheduleOriginalPush === 'asked';
   }
 
   private modelHasTaskPush(model: ClientModel): boolean { return model.features.includes('task_push'); }
@@ -710,6 +931,27 @@ export class ManagementModel {
       this.receiptForgetEpoch, this.receiptTitle);
   }
 
+  /** Return raw wire object for the schedule task currently open in `scheduleDraft`, if loaded. */
+  selectedScheduleRaw(): Record<string, Object> | undefined {
+    const id = this.scheduleDraft.id;
+    if (!id) return undefined;
+    return this.rows.find((row: ManagementRow) => row.id === id)?.raw;
+  }
+
+  /** Return execution or explicitly identified source chat metadata for a loaded history run. */
+  scheduleRunChatTarget(model: ClientModel, run: ManagementRow): ScheduledRunChatTarget | null {
+    if (this.page !== 'schedules' || !this.scheduleRuns.includes(run) || !this.active(model, this.generation, this.scope) ||
+      run.group !== model.profile.id || run.manager !== model.profile.manager ||
+      run.forgetEpoch !== this.scheduleForgetEpoch(model, model.profile.id) || run.scope !== this.scope ||
+      !run.group || run.forgetEpoch !== this.ownerForgetEpoch) return null;
+    return resolveScheduledRunChatTarget({
+      machineId: Wire.text(run.raw, 'machine_id'),
+      sessionId: Wire.text(run.raw, 'session_id'),
+      originMachineId: Wire.text(run.raw, 'origin_machine_id'),
+      originSessionId: Wire.text(run.raw, 'origin_session_id')
+    });
+  }
+
   /** Open only a history entry that belongs to the currently loaded schedule owner. */
   scheduleRunChat(model: ClientModel, run: ManagementRow): ResourceRow | undefined {
     if (this.page !== 'schedules' || !this.scheduleRuns.includes(run) || !this.active(model, this.generation, this.scope) ||
@@ -722,11 +964,16 @@ export class ManagementModel {
     title: string): ResourceRow | undefined {
     if (!group || forgetEpoch !== this.ownerForgetEpoch) return undefined;
     // These are the run API's documented destination fields; history IDs and task IDs are not chat IDs.
-    const machine = Wire.text(data, 'machine_id'), session = Wire.text(data, 'session_id');
-    if (!machine || !session) return undefined;
-    const row = new ResourceRow(session, title, 'session');
-    row.group = group; row.manager = manager; row.machine = machine; row.session = session;
-    row.raw = JSON.stringify(Wire.payload(['id', 'session_id', 'machine_id', 'title'], [session, session, machine, title]));
+    const target = resolveScheduledRunChatTarget({
+      machineId: Wire.text(data, 'machine_id'),
+      sessionId: Wire.text(data, 'session_id'),
+      originMachineId: Wire.text(data, 'origin_machine_id'),
+      originSessionId: Wire.text(data, 'origin_session_id')
+    });
+    if (!target) return undefined;
+    const row = new ResourceRow(target.sessionId, title, 'session');
+    row.group = group; row.manager = manager; row.machine = target.machineId; row.session = target.sessionId;
+    row.raw = JSON.stringify(Wire.payload(['id', 'session_id', 'machine_id', 'title'], [target.sessionId, target.sessionId, target.machineId, title]));
     return row;
   }
 
@@ -772,6 +1019,35 @@ export class ManagementModel {
     const id = Wire.text(this.pairing, 'machine'), expires = Date.parse(Wire.text(this.pairing, 'expires_at'));
     const machine = this.rows.find((row: ManagementRow) => row.id === id);
     return !!machine && this.neverConnected(machine.raw) && Number.isFinite(expires) && expires <= Date.now();
+  }
+
+  canRenameMachine(model: ClientModel, row: ManagementRow): boolean {
+    return model.connected && !model.demo && model.features.includes('machine_rename') &&
+      this.detailOwner(model, this.generation, this.scope, model.profile.manager, 'machines', row.id) &&
+      this.rows.includes(row) && Wire.text(row.raw, 'kind') !== 'hub' && Wire.text(row.raw, 'trust') !== 'pending';
+  }
+
+  async renameMachine(model: ClientModel, row: ManagementRow, name: string): Promise<boolean> {
+    if (this.saving || !this.canRenameMachine(model, row)) return false;
+    const clean = name.trim();
+    if (Array.from(clean).length > 40 || /[\x00-\x1f\x7f]/.test(clean)) { this.error = 'machine_name_invalid'; return false; }
+    const generation = this.generation, scope = this.scope, owner = model.profile.manager;
+    const current = (): boolean => this.detailOwner(model, generation, scope, owner, 'machines', row.id);
+    this.saving = true; this.error = '';
+    try {
+      const reply = await this.call(model, '/api/v1/machines/' + segment(row.id) + '/name', 'PUT',
+        Wire.payload(['name'], [clean]), '', current);
+      if (!current()) return false;
+      if (!Wire.bool(reply, 'ok')) { this.error = 'result_unknown'; return false; }
+      await model.refresh();
+      return current();
+    } catch (error) {
+      if (current()) {
+        if (error instanceof HttpFailure && error.status === 403) this.error = 'machine_rename_forbidden';
+        else this.fail(error as Error);
+      }
+      return false;
+    } finally { if (current()) this.saving = false; }
   }
 
   async trustMachine(model: ClientModel, row: ManagementRow, trust: boolean): Promise<boolean> {
@@ -880,21 +1156,118 @@ export class ManagementModel {
     finally { if (this.detailOwner(model, generation, scope, owner, 'connectors', id)) this.saving = false; }
   }
 
+  private syncChannelRevision(): void {
+    const data = this.channelData();
+    this.channelRevision = Wire.text(data, 'revision', Wire.text(this.channelDetail, 'revision'));
+  }
+
+  private async handleChannelConflict(
+    model: ClientModel,
+    generation: number,
+    scope: string,
+    owner: string,
+    id: string,
+    patch: Record<string, Object>,
+    error: Error
+  ): Promise<boolean> {
+    if (!(error instanceof HttpFailure)) return false;
+    const conflict = parseSettingsMovedConflict('channel', id, error.status, error.code, error.rawBody, error.userMessage);
+    if (!conflict) return false;
+    this.pendingChannelPatch = Wire.parse(JSON.stringify(patch));
+    let latestRev = conflict.currentRevision;
+    if (!latestRev) {
+      try {
+        const fresh = await this.call(model, '/api/v1/channels/' + segment(id));
+        if (this.detailOwner(model, generation, scope, owner, 'channels', id)) {
+          const nested = Wire.object(fresh, 'channel');
+          latestRev = Wire.text(nested, 'revision', Wire.text(fresh, 'revision'));
+        }
+      } catch (_) {}
+    }
+    if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return true;
+    this.channelConflict = {
+      resourceKind: 'channel',
+      resourceId: id,
+      code: conflict.code,
+      message: conflict.message,
+      currentRevision: latestRev,
+      currentTrust: '',
+      currentCategories: []
+    };
+    this.error = '';
+    return true;
+  }
+
+  async reloadChannelAfterConflict(model: ClientModel): Promise<boolean> {
+    const id = this.selectedId;
+    if (!id) return false;
+    this.channelConflict = undefined;
+    this.pendingChannelPatch = undefined;
+    return this.openChannel(model, new ManagementRow(id));
+  }
+
+  async overwriteChannelAfterConflict(model: ClientModel): Promise<boolean> {
+    const conflict = this.channelConflict;
+    const patch = this.pendingChannelPatch;
+    if (!conflict || !patch || !this.active(model, this.generation, this.scope) || this.saving) return false;
+    const generation = this.generation, scope = model.scope(), owner = model.profile.manager, id = this.selectedId;
+    if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false;
+    this.saving = true; this.error = '';
+    try {
+      let expectedRev = conflict.currentRevision;
+      if (!expectedRev) {
+        const fresh = await this.call(model, '/api/v1/channels/' + segment(id));
+        if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false;
+        const nested = Wire.object(fresh, 'channel');
+        expectedRev = Wire.text(nested, 'revision', Wire.text(fresh, 'revision')) || this.channelRevision;
+      }
+      const body = buildChannelPutBody(patch, expectedRev);
+      const received = await this.call(model, '/api/v1/channels/' + segment(id), 'PUT', body);
+      if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false;
+      this.channelDetail = received;
+      this.syncChannelRevision();
+      this.channelConflict = undefined;
+      this.pendingChannelPatch = undefined;
+      return true;
+    } catch (error) {
+      if (this.detailOwner(model, generation, scope, owner, 'channels', id)) {
+        const handled = await this.handleChannelConflict(model, generation, scope, owner, id, patch, error as Error);
+        if (!handled) this.fail(error as Error);
+      }
+      return false;
+    } finally {
+      if (this.detailOwner(model, generation, scope, owner, 'channels', id)) this.saving = false;
+    }
+  }
+
   async setChannelEnabled(model: ClientModel, row: ManagementRow, enabled: boolean): Promise<boolean> {
     if (!this.active(model, this.generation, this.scope)) return false;
     const generation = this.generation, scope = model.scope(), owner = model.profile.manager, id = row.id;
     if (this.page === 'channels' && this.selectedId === id) {
       if (Wire.bool(this.channelData(), 'read_only')) return false;
       this.saving = true; this.error = '';
+      const patch = Wire.payload(['enabled'], [enabled]);
       try {
-        const received = await this.call(model, '/api/v1/channels/' + segment(id), 'PUT', Wire.payload(['enabled'], [enabled])); if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false; this.channelDetail = received;
+        const body = buildChannelPutBody(patch, this.channelRevision);
+        const received = await this.call(model, '/api/v1/channels/' + segment(id), 'PUT', body);
+        if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false;
+        this.channelDetail = received;
+        this.syncChannelRevision();
+        this.channelConflict = undefined;
+        this.pendingChannelPatch = undefined;
         return this.detailOwner(model, generation, scope, owner, 'channels', id);
-      } catch (error) { if (this.detailOwner(model, generation, scope, owner, 'channels', id)) this.fail(error as Error); return false; }
-      finally { if (this.detailOwner(model, generation, scope, owner, 'channels', id)) this.saving = false; }
+      } catch (error) {
+        if (this.detailOwner(model, generation, scope, owner, 'channels', id)) {
+          const handled = await this.handleChannelConflict(model, generation, scope, owner, id, patch, error as Error);
+          if (!handled) this.fail(error as Error);
+        }
+        return false;
+      } finally { if (this.detailOwner(model, generation, scope, owner, 'channels', id)) this.saving = false; }
     }
     this.saving = true; this.error = '';
     try {
-      const body = Wire.payload(['enabled'], [enabled]);
+      const rowRev = Wire.text(row.raw, 'revision');
+      const body = buildChannelPutBody(Wire.payload(['enabled'], [enabled]), rowRev);
       await this.call(model, '/api/v1/channels/' + segment(id), 'PUT', body);
       if (!this.active(model, generation, scope) || model.profile.manager !== owner) return false;
       this.saving = false;
@@ -907,11 +1280,11 @@ export class ManagementModel {
     if (!this.active(model, this.generation, this.scope)) return false;
     const generation = this.generation, scope = model.scope(), owner = model.profile.manager, id = row.id;
     if (this.page !== 'channels' || !/^[a-z][a-z0-9_]{0,63}$/.test(id)) return false;
-    this.saving = false; this.selectedId = id; this.selectedTarget = 'channel:' + id; this.channelDetail = {}; this.error = ''; this.loading = true;
+    this.saving = false; this.selectedId = id; this.selectedTarget = 'channel:' + id; this.channelDetail = {}; this.channelRevision = ''; this.channelConflict = undefined; this.pendingChannelPatch = undefined; this.error = ''; this.loading = true;
     try {
       const detail = await this.call(model, '/api/v1/channels/' + segment(id));
       if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false;
-      this.channelDetail = detail; this.channelPrompt = {}; this.channelFields = []; return true;
+      this.channelDetail = detail; this.syncChannelRevision(); this.channelPrompt = {}; this.channelFields = []; return true;
     } catch (error) { if (this.detailOwner(model, generation, scope, owner, 'channels', id)) this.fail(error as Error); return false; }
     finally { if (this.detailOwner(model, generation, scope, owner, 'channels', id)) this.loading = false; }
   }
@@ -928,13 +1301,24 @@ export class ManagementModel {
     if (!this.detailOwner(model, generation, scope, owner, 'channels', id) || Wire.bool(channel, 'read_only') ||
       !Wire.rows(channel, 'features').some((item: Record<string, Object>) => Wire.text(item, 'id') === feature) || this.saving) return false;
     this.saving = true; this.error = '';
+    const changes = Wire.payload([feature], [enabled]);
+    const patch = Wire.payload(['features'], [changes]);
     try {
-      const changes = Wire.payload([feature], [enabled]);
-      const body = Wire.payload(['features'], [changes]);
-      const received = await this.call(model, '/api/v1/channels/' + segment(id), 'PUT', body); if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false; this.channelDetail = received;
+      const body = buildChannelPutBody(patch, this.channelRevision);
+      const received = await this.call(model, '/api/v1/channels/' + segment(id), 'PUT', body);
+      if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false;
+      this.channelDetail = received;
+      this.syncChannelRevision();
+      this.channelConflict = undefined;
+      this.pendingChannelPatch = undefined;
       return this.detailOwner(model, generation, scope, owner, 'channels', id);
-    } catch (error) { if (this.detailOwner(model, generation, scope, owner, 'channels', id)) this.fail(error as Error); return false; }
-    finally { if (this.detailOwner(model, generation, scope, owner, 'channels', id)) this.saving = false; }
+    } catch (error) {
+      if (this.detailOwner(model, generation, scope, owner, 'channels', id)) {
+        const handled = await this.handleChannelConflict(model, generation, scope, owner, id, patch, error as Error);
+        if (!handled) this.fail(error as Error);
+      }
+      return false;
+    } finally { if (this.detailOwner(model, generation, scope, owner, 'channels', id)) this.saving = false; }
   }
 
   async setChannelTarget(model: ClientModel, id: string, kind: string, machine: string = '', session: string = ''): Promise<boolean> {
@@ -946,12 +1330,23 @@ export class ManagementModel {
     const keys = ['kind'], values: Object[] = [kind];
     if (kind === 'conversation') { keys.push('machine_id'); values.push(machine); keys.push('session_id'); values.push(session); }
     this.saving = true; this.error = '';
+    const target = Wire.payload(keys, values), patch = Wire.payload(['target'], [target]);
     try {
-      const target = Wire.payload(keys, values), body = Wire.payload(['target'], [target]);
-      const received = await this.call(model, '/api/v1/channels/' + segment(id), 'PUT', body); if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false; this.channelDetail = received;
+      const body = buildChannelPutBody(patch, this.channelRevision);
+      const received = await this.call(model, '/api/v1/channels/' + segment(id), 'PUT', body);
+      if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false;
+      this.channelDetail = received;
+      this.syncChannelRevision();
+      this.channelConflict = undefined;
+      this.pendingChannelPatch = undefined;
       return this.detailOwner(model, generation, scope, owner, 'channels', id);
-    } catch (error) { if (this.detailOwner(model, generation, scope, owner, 'channels', id)) this.fail(error as Error); return false; }
-    finally { if (this.detailOwner(model, generation, scope, owner, 'channels', id)) this.saving = false; }
+    } catch (error) {
+      if (this.detailOwner(model, generation, scope, owner, 'channels', id)) {
+        const handled = await this.handleChannelConflict(model, generation, scope, owner, id, patch, error as Error);
+        if (!handled) this.fail(error as Error);
+      }
+      return false;
+    } finally { if (this.detailOwner(model, generation, scope, owner, 'channels', id)) this.saving = false; }
   }
 
   async channelBind(model: ClientModel, id: string, start: boolean): Promise<boolean> {
@@ -967,7 +1362,7 @@ export class ManagementModel {
       const result = await this.call(model, '/api/v1/channels/' + segment(id) + '/bind', 'POST', body);
       if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false;
       this.channelPrompt = result; this.channelFields = this.promptInputs(result);
-      if (Wire.bool(result, 'done')) { const received = await this.call(model, '/api/v1/channels/' + segment(id)); if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false; this.channelDetail = received; this.channelPrompt = {}; this.channelFields = []; }
+      if (Wire.bool(result, 'done')) { const received = await this.call(model, '/api/v1/channels/' + segment(id)); if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false; this.channelDetail = received; this.syncChannelRevision(); this.channelPrompt = {}; this.channelFields = []; }
       return true;
     } catch (error) { if (this.detailOwner(model, generation, scope, owner, 'channels', id)) this.fail(error as Error); return false; }
     finally { if (this.detailOwner(model, generation, scope, owner, 'channels', id)) this.saving = false; }
@@ -979,7 +1374,7 @@ export class ManagementModel {
     if (!this.detailOwner(model, generation, scope, owner, 'channels', id) || this.saving) return false;
     this.saving = true; this.error = '';
     try {
-      const received = await this.call(model, '/api/v1/channels/' + segment(id) + '/binding', 'DELETE'); if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false; this.channelDetail = received;
+      const received = await this.call(model, '/api/v1/channels/' + segment(id) + '/binding', 'DELETE'); if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false; this.channelDetail = received; this.syncChannelRevision();
       if (this.detailOwner(model, generation, scope, owner, 'channels', id)) { this.channelPrompt = {}; this.channelFields = []; }
       return true;
     } catch (error) { if (this.detailOwner(model, generation, scope, owner, 'channels', id)) this.fail(error as Error); return false; }
@@ -994,7 +1389,7 @@ export class ManagementModel {
     try {
       await this.call(model, '/api/v1/channels/' + segment(id) + '/test', 'POST', Wire.payload([], []));
       if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false;
-      const received = await this.call(model, '/api/v1/channels/' + segment(id)); if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false; this.channelDetail = received; return true;
+      const received = await this.call(model, '/api/v1/channels/' + segment(id)); if (!this.detailOwner(model, generation, scope, owner, 'channels', id)) return false; this.channelDetail = received; this.syncChannelRevision(); return true;
     } catch (error) { if (this.detailOwner(model, generation, scope, owner, 'channels', id)) this.fail(error as Error); return false; }
     finally { if (this.detailOwner(model, generation, scope, owner, 'channels', id)) this.saving = false; }
   }
@@ -1078,18 +1473,43 @@ export class ManagementModel {
       this.owner === owner && model.profile.manager === owner;
   }
 
+  supportsExtensionSecretReferences(model: ClientModel): boolean {
+    const extFeatures = Wire.strings(this.extensionDetail, 'features');
+    return model.features.includes('extension_secret_references') ||
+      model.features.includes('plugin_secret_references') ||
+      extFeatures.includes('secret_references');
+  }
+
+  private buildExtensionSecretInput(field: Record<string, Object>): ManagementInput {
+    const key = Wire.text(field, 'name');
+    const title = Wire.text(field, 'title', key);
+    const input = new ManagementInput(key, title, '', true, '');
+    input.description = Wire.text(field, 'description');
+    input.required = Wire.bool(field, 'required');
+    input.set = Wire.bool(field, 'set');
+    const ref = Wire.object(field, 'reference');
+    input.referenceUri = Wire.text(ref, 'reference');
+    input.referenceProvider = Wire.text(ref, 'provider');
+    input.referenceProviderName = Wire.text(ref, 'provider_name');
+    input.referenceTitle = Wire.text(ref, 'title');
+    input.useReference = !!(input.referenceUri || input.referenceProvider || input.referenceProviderName);
+    if (input.useReference && input.referenceUri) input.value = input.referenceUri;
+    return input;
+  }
+
   async openExtension(model: ClientModel, row: ManagementRow): Promise<boolean> {
     if (!this.active(model, this.generation, this.scope)) return false;
     const generation = this.generation, scope = model.scope(), owner = model.profile.manager, id = row.id;
     if (this.page !== 'extensions' || !id) return false;
-    this.saving = false; this.selectedId = id; this.selectedTarget = 'extension:' + id; this.error = ''; this.loading = true;
+    this.saving = false; this.selectedId = id; this.selectedTarget = 'extension:' + id; this.extensionRevision = ''; this.extensionConfigConflict = undefined; this.error = ''; this.loading = true;
     try {
       const detail = await this.call(model, '/api/v1/extensions/' + segment(id) + '/-/');
       if (!this.detailOwner(model, generation, scope, owner, 'extensions', id)) return false;
-      this.extensionDetail = detail; this.extensionSchemaSupported = true;
+      this.extensionDetail = detail; this.extensionRevision = Wire.text(detail, 'revision'); this.extensionSchemaSupported = true;
       this.extensionConfigFields = this.schemaInputs(Wire.rows(Wire.object(detail, 'form'), 'fields'), Wire.object(detail, 'config'));
-      this.extensionSecretFields = Wire.rows(detail, 'secrets').map((field: Record<string, Object>) =>
-        new ManagementInput(Wire.text(field, 'name'), Wire.text(field, 'title', Wire.text(field, 'name')), '', true));
+      this.extensionSecretFields = Wire.rows(detail, 'secrets').map((field: Record<string, Object>) => this.buildExtensionSecretInput(field));
+      this.extensionSecretUsers = Wire.rows(detail, 'secret_users');
+      this.extensionHandoffRules = Wire.rows(detail, 'handoff_rules');
       const authEnabled = model.features.includes('extension_auth');
       if (authEnabled) await this.loadExtensionAuth(model, id);
       return true;
@@ -1100,6 +1520,13 @@ export class ManagementModel {
   changeInput(fields: ManagementInput[], key: string, value: string): void {
     const field = fields.find((item: ManagementInput) => item.key === key);
     if (field) field.value = value;
+  }
+
+  setSecretUseReference(key: string, useRef: boolean): void {
+    const field = this.extensionSecretFields.find((item: ManagementInput) => item.key === key);
+    if (!field || field.useReference === useRef) return;
+    field.useReference = useRef;
+    field.value = useRef ? field.referenceUri : '';
   }
 
   extensionConfigChanged(): boolean {
@@ -1117,12 +1544,39 @@ export class ManagementModel {
     current[parts[parts.length - 1]] = value;
   }
 
-  async saveExtensionConfig(model: ClientModel): Promise<boolean> {
+  async reloadExtensionAfterConflict(model: ClientModel): Promise<boolean> {
+    const id = this.selectedId;
+    if (!id) return false;
+    this.extensionConfigConflict = undefined;
+    return this.openExtension(model, new ManagementRow(id));
+  }
+
+  async overwriteExtensionAfterConflict(model: ClientModel): Promise<boolean> {
+    const conflict = this.extensionConfigConflict;
+    if (!conflict || !this.active(model, this.generation, this.scope)) return false;
+    const id = this.selectedId, generation = this.generation, scope = model.scope(), owner = model.profile.manager;
+    if (!this.detailOwner(model, generation, scope, owner, 'extensions', id)) return false;
+    let rev = conflict.currentRevision;
+    if (!rev) {
+      try {
+        const fresh = await this.call(model, '/api/v1/extensions/' + segment(id) + '/-/');
+        if (!this.detailOwner(model, generation, scope, owner, 'extensions', id)) return false;
+        rev = Wire.text(fresh, 'revision');
+      } catch (_) {
+        if (!this.detailOwner(model, generation, scope, owner, 'extensions', id)) return false;
+      }
+    }
+    if (!this.detailOwner(model, generation, scope, owner, 'extensions', id)) return false;
+    return this.saveExtensionConfig(model, rev || this.extensionRevision);
+  }
+
+  async saveExtensionConfig(model: ClientModel, expectedRevisionOverride: string = ''): Promise<boolean> {
     if (!this.active(model, this.generation, this.scope)) return false;
     const id = this.selectedId, generation = this.generation, scope = model.scope(), owner = model.profile.manager;
     if (!this.extensionSchemaSupported || !this.extensionConfigFields.length || Wire.bool(this.extensionDetail, 'read_only') ||
       !this.detailOwner(model, generation, scope, owner, 'extensions', id) || this.saving) return false;
-    const config = Wire.parse(JSON.stringify(Wire.object(this.extensionDetail, 'config')));
+    const baseConfig = this.extensionConfigConflict?.currentConfig || Wire.object(this.extensionDetail, 'config');
+    const config = Wire.parse(JSON.stringify(baseConfig));
     for (const field of this.extensionConfigFields) {
       if (!field.value.trim() && field.kind !== 'string' && field.kind !== 'enum' && field.kind !== 'boolean') return false;
       if (!field.value.trim() && field.kind !== 'string' && field.kind !== 'enum') return false;
@@ -1135,24 +1589,43 @@ export class ManagementModel {
     }
     this.saving = true; this.error = '';
     try {
-      const body = Wire.payload(['config'], [config]);
+      const expected = expectedRevisionOverride || this.extensionRevision;
+      const body = buildExtensionConfigPutBody(config, expected);
       await this.call(model, '/api/v1/extensions/' + segment(id) + '/-/config', 'PUT', body);
       if (!this.detailOwner(model, generation, scope, owner, 'extensions', id)) return false;
+      this.extensionConfigConflict = undefined;
       return await this.openExtension(model, new ManagementRow(id));
-    } catch (error) { if (this.detailOwner(model, generation, scope, owner, 'extensions', id)) this.fail(error as Error); return false; }
-    finally { if (this.detailOwner(model, generation, scope, owner, 'extensions', id)) this.saving = false; }
+    } catch (error) {
+      if (this.detailOwner(model, generation, scope, owner, 'extensions', id)) {
+        if (error instanceof HttpFailure) {
+          const conflict = parseSettingsMovedConflict('extension_config', id, error.status, error.code, error.rawBody, error.userMessage);
+          if (conflict) {
+            // Preserve user's draft edits in `extensionConfigFields` and record latest server revision/config.
+            this.extensionConfigConflict = conflict;
+            if (conflict.currentRevision) this.extensionRevision = conflict.currentRevision;
+            this.error = '';
+            return false;
+          }
+        }
+        this.fail(error as Error);
+      }
+      return false;
+    } finally { if (this.detailOwner(model, generation, scope, owner, 'extensions', id)) this.saving = false; }
   }
 
   async saveExtensionSecret(model: ClientModel, field: ManagementInput): Promise<boolean> {
     if (!this.active(model, this.generation, this.scope)) return false;
     const id = this.selectedId, generation = this.generation, scope = model.scope(), owner = model.profile.manager;
-    if (!field.key || !field.value || Wire.bool(this.extensionDetail, 'read_only') || !this.detailOwner(model, generation, scope, owner, 'extensions', id) || this.saving) return false;
+    const useRef = field.useReference && this.supportsExtensionSecretReferences(model);
+    const cleaned = useRef ? field.value.trim() : field.value;
+    if (!field.key || !cleaned.trim() || Wire.bool(this.extensionDetail, 'read_only') || !this.detailOwner(model, generation, scope, owner, 'extensions', id) || this.saving) return false;
     this.saving = true; this.error = '';
     try {
-      const body = Wire.payload(['value'], [field.value]);
+      const body = useRef ? Wire.payload(['reference'], [cleaned]) : Wire.payload(['value'], [cleaned]);
       await this.call(model, '/api/v1/extensions/' + segment(id) + '/-/secrets/' + segment(field.key), 'PUT', body);
       if (!this.detailOwner(model, generation, scope, owner, 'extensions', id)) return false;
-      field.value = ''; return await this.openExtension(model, new ManagementRow(id));
+      if (!useRef) field.value = '';
+      return await this.openExtension(model, new ManagementRow(id));
     } catch (error) { if (this.detailOwner(model, generation, scope, owner, 'extensions', id)) this.fail(error as Error); return false; }
     finally { if (this.detailOwner(model, generation, scope, owner, 'extensions', id)) this.saving = false; }
   }
@@ -1165,9 +1638,31 @@ export class ManagementModel {
     try {
       await this.call(model, '/api/v1/extensions/' + segment(id) + '/-/secrets/' + segment(field.key), 'DELETE');
       if (!this.detailOwner(model, generation, scope, owner, 'extensions', id)) return false;
+      field.value = '';
       return await this.openExtension(model, new ManagementRow(id));
     } catch (error) { if (this.detailOwner(model, generation, scope, owner, 'extensions', id)) this.fail(error as Error); return false; }
     finally { if (this.detailOwner(model, generation, scope, owner, 'extensions', id)) this.saving = false; }
+  }
+
+  async removeExtensionHandoffRule(model: ClientModel, ruleId: string): Promise<boolean> {
+    if (!this.active(model, this.generation, this.scope)) return false;
+    const id = this.selectedId, generation = this.generation, scope = model.scope(), owner = model.profile.manager;
+    if (!id || !ruleId || Wire.bool(this.extensionDetail, 'read_only') || !this.detailOwner(model, generation, scope, owner, 'extensions', id) || this.saving) return false;
+    this.saving = true; this.error = '';
+    try {
+      await this.call(model, '/api/v1/extensions/' + segment(id) + '/-/handoff-rules/' + segment(ruleId), 'DELETE');
+      if (!this.detailOwner(model, generation, scope, owner, 'extensions', id)) return false;
+      return await this.openExtension(model, new ManagementRow(id));
+    } catch (error) {
+      if (!this.detailOwner(model, generation, scope, owner, 'extensions', id)) return false;
+      this.fail(error as Error);
+      if (error instanceof HttpFailure && (error.status === 404 || error.code === 'no_rule')) {
+        this.extensionHandoffRules = this.extensionHandoffRules.filter((rule: Record<string, Object>) => Wire.text(rule, 'id') !== ruleId);
+      }
+      return false;
+    } finally {
+      if (this.detailOwner(model, generation, scope, owner, 'extensions', id)) this.saving = false;
+    }
   }
 
   async loadExtensionAuth(model: ClientModel, id: string): Promise<void> {

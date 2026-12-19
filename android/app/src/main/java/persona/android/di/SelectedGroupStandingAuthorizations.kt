@@ -38,11 +38,17 @@ internal class SelectedGroupStandingAuthorizations(
             override fun pinned(): StandingAuthorizationsSource = this
             override suspend fun list() = api.standingAuthorizations()
             override suspend fun revoke(id: String) = api.revokeStandingAuthorization(id)
+            override suspend fun outboundMessages() = api.outboundMessages()
+            override suspend fun setAgentCommunication(enabled: Boolean) = api.setAgentCommunication(enabled)
+            override suspend fun outboundApprovalStatus(approvalId: String) = api.outboundApprovalStatus(approvalId)
         }
     }
 
     override suspend fun list() = hub().standingAuthorizations()
     override suspend fun revoke(id: String) = hub().revokeStandingAuthorization(id)
+    override suspend fun outboundMessages() = hub().outboundMessages()
+    override suspend fun setAgentCommunication(enabled: Boolean) = hub().setAgentCommunication(enabled)
+    override suspend fun outboundApprovalStatus(approvalId: String) = hub().outboundApprovalStatus(approvalId)
 
     private fun hub(): AssistantManagement = current()?.let(::translated) ?: throw HubFailure(HubError.NoNetwork)
 
@@ -52,5 +58,8 @@ internal class SelectedGroupStandingAuthorizations(
         override fun pinned(): StandingAuthorizationsSource = this
         override suspend fun list() = throw HubFailure(HubError.NoNetwork)
         override suspend fun revoke(id: String) = throw HubFailure(HubError.NoNetwork)
+        override suspend fun outboundMessages() = throw HubFailure(HubError.NoNetwork)
+        override suspend fun setAgentCommunication(enabled: Boolean) = throw HubFailure(HubError.NoNetwork)
+        override suspend fun outboundApprovalStatus(approvalId: String) = throw HubFailure(HubError.NoNetwork)
     }
 }

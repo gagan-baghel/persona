@@ -573,7 +573,7 @@ func TestRelayNeedsAKey(t *testing.T) {
 	}
 }
 
-// A hub with its own key keeps pushing straight to APNs, even for a phone that also registered with a relay.
+// A hub with its own key keeps pushing straight to APNs for that key's topic, even if the phone registered with a relay.
 func TestDirectKeyWinsOverRelay(t *testing.T) {
 	h, relayed, _ := relayHub(t)
 	direct := &fakeAPNs{gone: map[string]bool{}}
@@ -594,6 +594,36 @@ func TestDirectKeyWinsOverRelay(t *testing.T) {
 	if len(relayed.got) != 0 {
 		t.Fatal("went through the relay too")
 	}
+}
+
+func TestDirectAndRelayDeliverByTopic(t *testing.T) {
+	h, relayAPNs, priv := relayHub(t)
+	p := h.push
+	direct := &fakeAPNs{gone: map[string]bool{}}
+	srv := httptest.NewServer(direct)
+	t.Cleanup(srv.Close)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	requireNoError(t, err)
+	p.direct = apns.NewWithKey(apnsConfig{KeyID: "K", TeamID: "T", Topic: "custom.example"}, key)
+	p.direct.Base = srv.URL
+	custom := Device{DeviceID: "custom", APNSToken: "custom-token", Topic: "custom.example"}
+	p.register(custom)
+	phone, _ := p.device("phone")
+	requireEqual(t, p.routeOf(phone).Route, pushRelay, "official phone route")
+	requireEqual(t, p.routeOf(custom).Route, pushDirect, "custom app route")
+	mismatch := Device{DeviceID: "mismatch", APNSToken: "mismatch-token", Topic: "other.example"}
+	p.register(mismatch)
+	requireEqual(t, p.reachable(mismatch), false, "unmatched topic without relay")
+	p.notifyDone("m1", "Computer", "s1", "Task", "Finished", nil)
+	p.sends.Wait()
+	directCalls, relayCalls := direct.calls(t, 1), relayAPNs.wait(t, 1)
+	requireEqual(t, len(directCalls), 1, "direct sends")
+	requireEqual(t, directCalls[0].Token, custom.APNSToken, "direct APNs token")
+	requireEqual(t, len(relayCalls), 1, "relay sends")
+	requireEqual(t, opened(t, priv, relayCalls[0])["session_id"], "s1", "relay payload")
+	p.privateOnly = true
+	requireEqual(t, p.reachable(phone), false, "relay in private network mode")
+	requireEqual(t, p.reachable(custom), true, "direct in private network mode")
 }
 
 func TestRegisterDropsABadRelayURL(t *testing.T) {

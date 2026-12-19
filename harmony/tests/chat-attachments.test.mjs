@@ -18,7 +18,7 @@ registerHooks({
     if (context.parentURL?.endsWith('/Compatibility.ets') && specifier === '../core/ChatForwardWire')
       return {url:new URL('../core/ChatForwardWire.ts',context.parentURL).href,shortCircuit:true};
     if(specifier==='../platform/HubTransport')return {url:'persona-test:transport',shortCircuit:true};
-    if (specifier.endsWith('/core/StorageOwnership') || specifier.endsWith('/core/AttachmentTypes')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+    if (specifier.endsWith('/core/StorageOwnership') || specifier.endsWith('/core/AttachmentTypes') || specifier === '../core/OutboundSenders' || specifier === '../core/DriverDescriptor') return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
     if (specifier === '@kit.AbilityKit') return { url: 'persona-test:ability', shortCircuit: true };
     if (specifier === '@kit.ArkTS') return { url: 'persona-test:arkts', shortCircuit: true };
     if (specifier === '@kit.ArkData') return { url: 'persona-test:arkdata', shortCircuit: true };
@@ -27,7 +27,7 @@ registerHooks({
     if (specifier === '@kit.PerformanceAnalysisKit') return { url: 'persona-test:log', shortCircuit: true };
     if (specifier === '@kit.MediaLibraryKit') return { url: 'persona-test:media', shortCircuit: true };
     if (specifier.endsWith('/platform/LocalStore')) return { url: 'persona-test:local', shortCircuit: true };
-    if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.'))
+    if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.') && !specifier.endsWith('.ts'))
       return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
     return next(specifier, context);
   },
@@ -843,5 +843,48 @@ test('a photo whose overflow upload was refused goes inline once the edited draf
   await attachments.close();
   await attachments.open(client, context(), session);
   assert.equal(attachments.attachments[0].overflowReason, '');
+  await attachments.close();
+});
+
+test('attachAnnotatedImageBytes and readAttachmentBytes support live replacement and Demo cache mode', async () => {
+  resetRuntime();
+  const runtime = globalThis.__attachmentRuntime;
+  runtime.imageMime = 'image/png';
+  runtime.imageWidth = 192;
+  runtime.imageHeight = 128;
+  const session = row();
+  const client = model(session, repository());
+  const host = { filesDir: '/app/files', cacheDir: '/app/cache' };
+  const attachments = new ChatAttachments();
+
+  await attachments.open(client, host, session);
+  const firstBytes = new Uint8Array([137, 80, 78, 71, 1, 2]).buffer;
+  const added = await attachments.attachAnnotatedImageBytes(firstBytes, 'image/png', 'sketch.png');
+  assert.ok(added);
+  assert.equal(attachments.attachments.length, 1);
+  assert.equal(added.mime, 'image/png');
+  assert.deepEqual(new Uint8Array(attachments.readAttachmentBytes(added.id)), new Uint8Array(firstBytes));
+
+  const replacedBytes = new Uint8Array([137, 80, 78, 71, 9, 8, 7]).buffer;
+  const replaced = await attachments.attachAnnotatedImageBytes(replacedBytes, 'image/png', 'sketch-v2.png', added.id);
+  assert.ok(replaced);
+  assert.equal(attachments.attachments.length, 1);
+  assert.notEqual(replaced.id, added.id);
+  assert.equal(runtime.files.has(added.localPath), false);
+  assert.deepEqual(new Uint8Array(attachments.readAttachmentBytes(replaced.id)), new Uint8Array(replacedBytes));
+  await attachments.close();
+
+  // Demo mode uses cacheDir/demo-annotations/ without LocalStore
+  const demoClient = model(session, repository());
+  demoClient.demo = true;
+  attachments.openDemo(demoClient, host, session);
+  const demoBytes = new Uint8Array([137, 80, 78, 71, 4, 5, 6]).buffer;
+  const demoItem = await attachments.attachAnnotatedImageBytes(demoBytes, 'image/png', 'demo-sample.png');
+  assert.ok(demoItem);
+  assert.ok(demoItem.localPath.startsWith('/app/cache/demo-annotations/'));
+  assert.deepEqual(new Uint8Array(attachments.readAttachmentBytes(demoItem.id)), new Uint8Array(demoBytes));
+  await attachments.remove(demoItem.id);
+  assert.equal(attachments.attachments.length, 0);
+  assert.equal(runtime.files.has(demoItem.localPath), false);
   await attachments.close();
 });

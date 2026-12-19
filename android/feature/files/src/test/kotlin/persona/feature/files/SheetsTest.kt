@@ -17,6 +17,65 @@ import java.util.zip.ZipOutputStream
 class SheetsTest {
     private val res get() = RuntimeEnvironment.getApplication().resources
 
+    private val manifest = """<workbook><sheets><sheet name="Report"/></sheets></workbook>"""
+    private val worksheet = """<worksheet><sheetData><row><c><v>17</v></c></row></sheetData></worksheet>"""
+    private val report = mapOf("xl/workbook.xml" to manifest, "xl/worksheets/sheet1.xml" to worksheet)
+
+    private fun zipParts(parts: Map<String, String>): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        ZipOutputStream(bytes).use { zip ->
+            for ((name, content) in parts) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(content.toByteArray())
+                zip.closeEntry()
+            }
+        }
+        return bytes.toByteArray()
+    }
+
+    @Test fun archiveCountsIncludeIgnoredEntriesAndDirectories() {
+        val bytes = zipParts(report + mapOf("docs/" to "", "docs/readme.txt" to "example"))
+        assertEquals("17", Xlsx.read(bytes, Xlsx.WorkbookBudget(maxArchiveEntries = 4)).single()[0, 0])
+        assertEquals(R.string.files_sheet_too_big, (runCatching {
+            Xlsx.read(bytes, Xlsx.WorkbookBudget(maxArchiveEntries = 3))
+        }.exceptionOrNull() as? SheetFailure)?.reason)
+    }
+
+    @Test fun onlySelectedPartsSpendEntryAndInflatedByteBudgets() {
+        val bytes = zipParts(report + mapOf("xl/charts/chart1.xml" to " ".repeat(200), "xl/media/photo.png" to " ".repeat(300)))
+        val total = (manifest.length + worksheet.length).toLong()
+        assertEquals("17", Xlsx.read(bytes, Xlsx.WorkbookBudget(maxSelectedEntries = 2,
+            maxEntryBytes = worksheet.length.toLong(), maxInflatedBytes = total)).single()[0, 0])
+        for (limit in listOf(Xlsx.WorkbookBudget(maxSelectedEntries = 1),
+            Xlsx.WorkbookBudget(maxEntryBytes = worksheet.length - 1L), Xlsx.WorkbookBudget(maxInflatedBytes = total - 1))) {
+            assertEquals(R.string.files_sheet_too_big, (runCatching { Xlsx.read(bytes, limit) }.exceptionOrNull() as? SheetFailure)?.reason)
+        }
+    }
+
+    @Test fun legacyWorkbookChecksDecodedLengthBeforeParsing() {
+        val bytes = zipParts(report)
+        val inline = persona.core.contracts.api.SessionFileContent("book.xlsx", "book.xlsx",
+            data = java.util.Base64.getEncoder().encodeToString(bytes))
+        assertTrue(readSheets(inline, maxBytes = bytes.size) is SheetLoad.Ready)
+        assertEquals(R.string.files_sheet_too_big, (readSheets(inline, maxBytes = bytes.size - 1) as? SheetLoad.Failed)?.reason)
+    }
+
+    @Test fun oversizedSpreadsheetResponseExplainsTheLimit() {
+        assertEquals(res.getString(R.string.files_sheet_too_big),
+            filesLoadError(res, persona.core.contracts.api.InlineFileTooLarge()))
+    }
+
+    @Test fun oversizedStreamedWorkbookUsesTheActualFileLength() {
+        val file = java.io.File.createTempFile("workbook", ".xlsx")
+        try {
+            java.io.RandomAccessFile(file, "rw").use { it.setLength((64L shl 20) + 1) }
+            val content = persona.core.contracts.api.SessionFileContent("book.xlsx", "book.xlsx", stream = true)
+            assertEquals(R.string.files_sheet_too_big, (readSheets(content, file) as SheetLoad.Failed).reason)
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test fun delimitedFollowsRfc4180() {
         val rows = Delimited.parse("a,\"b,1\",\"say \"\"hi\"\"\"\r\n\"two\nlines\",,x\n\n3", ',')
         assertEquals(listOf(listOf("a", "b,1", "say \"hi\""), listOf("two\nlines", "", "x"), listOf("3")), rows)
@@ -241,18 +300,48 @@ class SheetsTest {
         assertTrue(found.isEmpty())
     }
 
+    @Test fun worksheetCellsSurviveUnsupportedLexicalHandlersAndDtdsStayRejected() {
+        for (unsupported in listOf(org.xml.sax.SAXNotRecognizedException(), org.xml.sax.SAXNotSupportedException())) {
+            val parser = javax.xml.parsers.SAXParserFactory.newInstance().newSAXParser().xmlReader
+            val stub = object : org.xml.sax.helpers.XMLFilterImpl(parser) {
+                override fun setProperty(name: String, value: Any?) {
+                    if (name == "http://xml.org/sax/properties/lexical-handler") throw unsupported
+                    super.setProperty(name, value)
+                }
+                override fun getFeature(name: String): Boolean =
+                    if (name == "http://apache.org/xml/features/disallow-doctype-decl") false else super.getFeature(name)
+            }
+            fun values(xml: String, encoding: java.nio.charset.Charset = Charsets.UTF_8): String {
+                val value = StringBuilder()
+                Xml.parse(xml.byteInputStream(encoding), object : org.xml.sax.helpers.DefaultHandler() {
+                    override fun characters(ch: CharArray, start: Int, length: Int) { value.append(ch, start, length) }
+                }, stub)
+                return value.toString()
+            }
+            assertEquals("17", values(worksheet))
+            assertEquals("17", values(worksheet, Charsets.UTF_16))
+            assertEquals("", values("<!DOCTYPE worksheet>$worksheet"))
+            assertEquals("", values("<!DOCTYPE worksheet>$worksheet", Charsets.UTF_16))
+        }
+    }
+
+    @Test fun parserWithDoctypeDisabledKeepsItsOriginalParseFailure() {
+        val failure = org.xml.sax.SAXParseException("malformed worksheet", null)
+        val reader = object : org.xml.sax.helpers.XMLFilterImpl() {
+            override fun setProperty(name: String, value: Any?) { throw org.xml.sax.SAXNotRecognizedException(name) }
+            override fun getFeature(name: String) = name == "http://apache.org/xml/features/disallow-doctype-decl"
+            override fun parse(input: org.xml.sax.InputSource) { throw failure }
+        }
+        val result = runCatching { Xml.parse(worksheet.byteInputStream(), org.xml.sax.helpers.DefaultHandler(), reader) }
+        assertTrue(result.exceptionOrNull() === failure)
+    }
+
     @Test fun aNonWorkbookSaysWhy() {
         val failure = runCatching { Xlsx.read("not a zip".toByteArray()) }.exceptionOrNull()
         assertTrue(failure is SheetFailure)
     }
 
     @Test fun sparseFarRightColumnsAndRepeatedSheetRefsAbortBeforeOom() {
-        fun zipParts(parts: Map<String, String>): ByteArray {
-            val out = ByteArrayOutputStream()
-            ZipOutputStream(out).use { z -> parts.forEach { (k, v) -> z.putNextEntry(ZipEntry(k)); z.write(v.toByteArray()); z.closeEntry() } }
-            return out.toByteArray()
-        }
-
         // Empty cells at XFD do not allocate 16,384 slots per row.
         val emptyXfdXml = buildString {
             append("<worksheet><sheetData>")

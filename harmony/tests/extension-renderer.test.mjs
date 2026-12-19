@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { resolveArkTSImport } from './support/arkts-import.mjs';
 import { testFixture } from './support/test-resources.mjs';
 
 registerHooks({
@@ -13,8 +14,7 @@ registerHooks({
       if (specifier === '../design/Strings') return { url: 'mock:strings', shortCircuit: true };
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
-      const base = new URL(specifier, context.parentURL);
-      return { url: base.href + (existsSync(new URL(base.href + '.ts')) ? '.ts' : '.ets'), shortCircuit: true };
+      return resolveArkTSImport(specifier, context.parentURL);
     }
     return next(specifier, context);
   },

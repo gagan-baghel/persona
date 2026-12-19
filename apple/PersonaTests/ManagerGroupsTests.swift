@@ -275,11 +275,25 @@ struct ManagerGroupsTests {
         hub.on("GET", "/api/v1/connectors", json: #"{"connectors":[{"id":"notes","name":"Notes","status":"ok","inbox":true}]}"#)
         hub.on("PUT", "/api/v1/connectors/notes/settings", json: #"{"id":"notes","name":"Notes","status":"ok","inbox":false}"#)
         let model = ExtensionConnectorsModel(manager: "m-1", deps: .init(api: { hub.client }, report: { _ in }))
-        await model.load(ids: ["notes"])
+        await model.load(extensionID: "example-notes", ids: ["notes"])
         #expect(model.connectors.map(\.id) == ["notes"])
         await model.setInbox("notes", on: false)
         #expect(model.connectors.first?.inbox == false)
         #expect(named(hub.requests) == ["m-1", "m-1"])
+    }
+
+    @Test func theDefaultExtensionsHostedConnectorsStayWithTheirAssistant() async {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/managers", json: Self.roster)
+        hub.on("GET", "/api/v1/connectors", json: #"""
+        {"connectors":[
+          {"id":"examplephone","name":"Phone","status":"ok","extension_id":"example-phone","manager":"assistant"},
+          {"id":"workphone","name":"Work Phone","status":"ok","extension_id":"example-phone","manager":"m-2"}
+        ]}
+        """#)
+        let model = ExtensionConnectorsModel(deps: .init(api: { hub.client }, report: { _ in }))
+        await model.load(extensionID: "example-phone", ids: [])
+        #expect(model.connectors.map(\.id) == ["examplephone"])
     }
 
     @Test func theMessagesConnectorOfAnotherManagerNamesIt() async throws {

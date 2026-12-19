@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -12,7 +14,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -89,11 +90,6 @@ func findingDropOptions() []DecisionOption {
 		{Label: "Keep", LeadsTo: "Keep investigating the missing log"},
 		{Label: "Drop", LeadsTo: "Leave this finding as accepted risk"},
 	}
-}
-
-func ownerAppHeaders(r *http.Request) {
-	r.Header.Set(RoleHeader, roleFull)
-	r.Header.Set(assistantwire.PersonHeader, "1")
 }
 
 func postAcceptFindingDrop(s *Service, todo Todo, a *acceptAsk, option string, owner bool) *httptest.ResponseRecorder {
@@ -557,20 +553,20 @@ func TestIssue17981DoneEvidenceUsesScopedSupervisorCheck(t *testing.T) {
 		}
 	})
 
-	t.Run("unscoped_is_actionable", func(t *testing.T) {
+	t.Run("unscoped_is_auto_bound", func(t *testing.T) {
 		s, todo := findingTask(t, todoTestDB(t))
 		report := reportFindings(t, s, todo, []investigationFinding{investigateLogs})
-		_, err := reviewErr(s, todo.ID, map[string]any{
+		if _, err := reviewErr(s, todo.ID, map[string]any{
 			"verdict": reviewFindings,
 			"findings_review": findingReview{Version: report.Version, Dispositions: []findingDisposition{{
 				ID: investigateLogs.ID, Done: "I checked it.",
 			}}},
-		})
-		if err == nil || !strings.Contains(err.Error(), "task_scope") {
-			t.Fatalf("unscoped done_evidence error = %v", err)
+		}); err != nil {
+			t.Fatalf("unscoped done_evidence is auto-bound to done_when (#33522): %v", err)
 		}
-		if got := todoNow(s, todo.ID).Supervision.Investigation.Items[0].Disposition.Done; got != "" {
-			t.Fatalf("refused disposition was written: %q", got)
+		got := todoNow(s, todo.ID).Supervision
+		if got.Investigation.Items[0].Disposition.Done == "" || !slices.Contains(got.DoneWhen, investigateLogs.Next) || !findingActionMet(got, investigateLogs.Next) {
+			t.Fatalf("done_evidence must append and meet the exact next criterion: %+v", got)
 		}
 	})
 
@@ -600,12 +596,8 @@ func TestIssue17981FindingsRequireExplicitOptIn(t *testing.T) {
 	worker := todo.Agents[0]
 
 	empty, _ := json.Marshal(map[string]any{"kind": "done", "text": "No actionable findings.", "findings": []any{}})
-	out, err := s.reportToSupervisor(t.Context(), worker.MachineID, worker.SessionID, empty, time.Now())
-	if err != nil {
+	if _, err := s.reportToSupervisor(t.Context(), worker.MachineID, worker.SessionID, empty, time.Now()); err != nil {
 		t.Fatalf("empty findings on an ordinary task: %v", err)
-	}
-	if strings.Contains(out, "Investigation findings version") {
-		t.Fatalf("empty findings created an investigation report: %s", out)
 	}
 	if got := todoNow(s, todo.ID).Supervision.Investigation; got != nil {
 		t.Fatalf("empty findings polluted the task: %+v", got)
@@ -615,19 +607,12 @@ func TestIssue17981FindingsRequireExplicitOptIn(t *testing.T) {
 		"kind": "done", "text": "Found one.",
 		"findings": []investigationFinding{investigateLogs},
 	})
-	if _, err := s.reportToSupervisor(t.Context(), worker.MachineID, worker.SessionID, nonempty, time.Now()); err == nil ||
-		!strings.Contains(err.Error(), "multi_issue_report") {
+	if _, err := s.reportToSupervisor(t.Context(), worker.MachineID, worker.SessionID, nonempty, time.Now()); err == nil {
 		t.Fatalf("non-empty findings on an ordinary task = %v", err)
 	}
 	if got := todoNow(s, todo.ID).Supervision.Investigation; got != nil {
 		t.Fatalf("rejected findings polluted the task: %+v", got)
 	}
-}
-
-func reviewAs(s *Service, self, todo string, fields map[string]any) (string, error) {
-	fields["todo_id"] = todo
-	raw, _ := json.Marshal(fields)
-	return s.runTool(context.Background(), "server", self, "task_review", raw)
 }
 
 func TestIssue17981SplitAndCrossDirectionFollowUps(t *testing.T) {
@@ -789,26 +774,6 @@ func TestIssue17981UnverifiedFollowUpCannotClose(t *testing.T) {
 	}
 	if _, err := reviewErr(s, child.ID, map[string]any{"verdict": reviewAccepted, "note": "No evidence was supplied"}); err == nil {
 		t.Fatal("an unverified receiver closed a finding handoff")
-	}
-}
-
-func TestIssue17981FindingBindingRejectsNegativeTitle(t *testing.T) {
-	parent := Todo{ID: "parent"}
-	target := Todo{
-		ID: "child", Title: "Do not " + investigateLogs.Next,
-		Supervision: &Supervision{Supervisor: "lead"},
-	}
-	if findingHandoffBound(parent, target, investigateLogs.Next) {
-		t.Fatal("a negated title was accepted as an explicit finding reference")
-	}
-	target.Title = investigateLogs.Next
-	if !findingHandoffBound(parent, target, investigateLogs.Next) {
-		t.Fatal("the exact next action was not accepted as a title binding")
-	}
-	target.Title = ""
-	target.Notes = "Completes: " + investigateLogs.Next
-	if !findingHandoffBound(parent, target, investigateLogs.Next) {
-		t.Fatal("an explicit Completes: note was not accepted as a binding")
 	}
 }
 

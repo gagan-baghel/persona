@@ -109,12 +109,13 @@ func TestUpdateCheckPreservesInstall(t *testing.T) {
 					if len(app.out) == 0 {
 						t.Fatal("check did not broadcast the refreshed view")
 					}
+					publicActive := publicUpdateView(active, h.userLang())
 					for len(app.out) > 0 {
 						var event struct{ Update updateView }
 						if err := json.Unmarshal(<-app.out, &event); err != nil {
 							t.Fatal(err)
 						}
-						assertUpdateInstallView(t, event.Update, active)
+						assertUpdateInstallView(t, event.Update, publicActive)
 					}
 				})
 			}

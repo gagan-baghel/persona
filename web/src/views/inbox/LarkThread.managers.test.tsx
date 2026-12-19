@@ -5,8 +5,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setToken } from "../../lib/api";
 import type { LarkMessage } from "../../lib/inbox";
 import { chosenManager, ItemManager, managerHeaderFor, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
+import { resetSignedURLCache } from "../../lib/url-sign";
+import { mockUrlSignResponse } from "../../test/url-sign-fixture";
 import { LarkThread } from "./LarkThread";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -37,6 +40,7 @@ class SeenObserver {
 }
 
 beforeEach(() => {
+  resetSignedURLCache();
   calls.length = 0;
   resetManagerChoice();
   setRosterDefault("assistant");
@@ -45,7 +49,11 @@ beforeEach(() => {
   vi.stubGlobal("CSS", { escape: (v: string) => v }); // jsdom has none
   Element.prototype.scrollIntoView = vi.fn();
   localStorage.clear();
+  setToken("tok-test");
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith("/auth/url-sign")) {
+      return { ok: true, status: 200, text: async () => JSON.stringify(mockUrlSignResponse(init)), headers: new Headers() };
+    }
     calls.push({ url, header: new Headers(init?.headers).get("X-Persona-Manager"), method: init?.method ?? "GET" });
     let body: unknown = { error: "not found" };
     let status = 404;
@@ -86,6 +94,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  resetSignedURLCache();
   vi.unstubAllGlobals();
 });
 

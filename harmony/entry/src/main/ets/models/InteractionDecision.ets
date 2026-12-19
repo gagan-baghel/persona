@@ -1,7 +1,177 @@
 import { Decision, DecisionField, Wire } from './Wire';
+import {
+  DRIVER_FAMILY_CLAUDE,
+  extractDriverDescriptor,
+  resolveDriver,
+  resolveDriverDisplayTitle
+} from '../core/DriverDescriptor';
+import type {
+  VoiceAutoFixCode,
+  VoiceLintEditReason,
+  VoiceLintHardBlock,
+  VoiceLintHardBlockCode,
+  VoiceLintLang,
+  VoiceLintReport,
+  VoiceLintSoftHint,
+  VoiceLintSoftHintCode
+} from './VoiceLintWire';
+import { VOICE_LINT_EDIT_REASONS } from './VoiceLintWire';
+import type {
+  ActionBatchCardView,
+  OutboundSenderState,
+  PermissionAnsweredEcho,
+  SenderOption
+} from '../core/OutboundSenders';
+import {
+  canUsePermissionOwnerPhrase,
+  draftSha256,
+  isActionBatchExpired,
+  isActionBatchProposalInteraction,
+  isPermissionEditedTextBlank,
+  isPermissionTextEdited,
+  MAX_DENY_REASON_LENGTH,
+  outboundSenderErrorKey,
+  parseActionBatchSummary,
+  parseSenderOptions,
+  permissionAnsweredEcho,
+  permissionOccurrenceKey,
+  permissionOffersAlways,
+  PROPOSE_EXTERNAL_ACTIONS_TOOL,
+  resolveOutboundSenderState
+} from '../core/OutboundSenders';
+import type {
+  AgentCardActions,
+  CardActionState,
+  QuestionHeadingResolution
+} from '../core/CardActions';
+import type {
+  DelegatedQuestion,
+  DelegatedQuestionOption,
+  InteractionReansweredPayload,
+  InteractionResolutionInfo
+} from '../core/DelegateDecisions';
+
+export { outboundSenderErrorKey };
+
+export const SECRET_HANDOFF_TOOL: string = 'secret_handoff';
+export const SECRET_RUN_TOOL: string = 'secret_run';
+export const SECRET_HANDOFF_FEATURE: string = 'secret_handoff';
+export const SECRET_RUN_ENV_FEATURE: string = 'secret_run_env';
+export const SECRET_HANDOFF_REFUSED_CODE: string = 'secret_handoff_elsewhere';
+export const SECRET_RUN_ENV_REFUSED_CODE: string = 'secret_run_env_elsewhere';
+export const SESSION_REVIEW_TOOL: string = 'persona_session_review';
+export const DELEGATED_KEPT_MAX: number = 50;
+
+export function secretResolveFeaturesHeader(
+  kind: string,
+  toolName: string,
+  toolInput: Record<string, Object> | undefined,
+  allow: boolean,
+  fromCard: boolean
+): string | undefined {
+  if (kind !== 'permission' || !allow || !fromCard) return undefined;
+  if (toolName === SECRET_HANDOFF_TOOL) return SECRET_HANDOFF_FEATURE;
+  if (toolName === SECRET_RUN_TOOL && toolInput && Wire.text(toolInput, 'delivery') === 'env') {
+    return SECRET_RUN_ENV_FEATURE;
+  }
+  return undefined;
+}
+
+export function extractOwnerApprovalPhrase(raw: Record<string, Object>): string {
+  const nested = Wire.object(raw, 'interaction');
+  const ix = Object.keys(nested).length > 0 ? nested : raw;
+  if (Wire.text(ix, 'kind') !== 'permission' || !Wire.bool(ix, 'owner_proposal')) return '';
+  if (Wire.text(ix, 'approval_batch_id').trim() || Wire.text(ix, 'tool_name').trim() === PROPOSE_EXTERNAL_ACTIONS_TOOL) return '';
+  const phrases = ix['owner_approval_phrases'];
+  if (!Array.isArray(phrases)) return '';
+  for (const entry of phrases as Object[]) {
+    if (typeof entry === 'string' && entry.trim().length > 0) return entry;
+  }
+  return '';
+}
+
+export function buildOwnerApprovalReplyBody(
+  interactionId: string,
+  createdAt: string,
+  phrase: string,
+  eventId: string
+): Record<string, Object> {
+  const body = Wire.payload(['text', 'client_msg_id', 'approval_reply_to'], [phrase, eventId, interactionId]);
+  if (createdAt) body['approval_reply_created_at'] = createdAt;
+  return body;
+}
+
+function answersInRecord(value: Object | undefined): Record<string, string> {
+  const rec = Wire.record(value);
+  const out: Record<string, string> = Wire.payload([], []) as Record<string, string>;
+  Object.keys(rec).forEach((key: string) => {
+    const val = rec[key];
+    if (typeof val === 'string') out[key] = val;
+  });
+  return out;
+}
+
+export function parseResolutionInfo(raw: Record<string, Object>): InteractionResolutionInfo {
+  const res = Wire.object(raw, 'resolution');
+  const source = Object.keys(res).length > 0 ? res : raw;
+  return {
+    answered_by: Wire.text(source, 'answered_by'),
+    reason: typeof source['reason'] === 'string' ? (source['reason'] as string) : '',
+    answers: answersInRecord(source['answers'])
+  };
+}
+
+function optionPreview(option: Record<string, Object>): string {
+  const preview = Wire.text(option, 'preview');
+  return preview.trim() ? preview : '';
+}
+
+export function parseDelegatedQuestions(raw: Record<string, Object>): DelegatedQuestion[] {
+  const nested = Wire.object(raw, 'interaction');
+  const ix = Object.keys(nested).length > 0 ? nested : raw;
+  const questions: DelegatedQuestion[] = [];
+  for (const row of Wire.rows(ix, 'questions')) {
+    const question = Wire.text(row, 'question');
+    if (!question) continue;
+    const options: DelegatedQuestionOption[] = [];
+    for (const opt of Wire.rows(row, 'options')) {
+      const label = Wire.text(opt, 'label');
+      if (!label) continue;
+      const description = Wire.text(opt, 'description');
+      const preview = optionPreview(opt);
+      options.push(preview ? { label, description, preview } : { label, description });
+    }
+    questions.push({
+      question,
+      header: Wire.text(row, 'header'),
+      multiSelect: Wire.bool(row, 'multi_select'),
+      options
+    });
+  }
+  return questions;
+}
+
+export function parseInteractionReansweredEvent(frame: Record<string, Object>): InteractionReansweredPayload | undefined {
+  if (Wire.text(frame, 'type') !== 'interaction_reanswered') return undefined;
+  const id = Wire.text(frame, 'id');
+  if (!id) return undefined;
+  const res = Wire.object(frame, 'resolution');
+  return { id, answers: answersInRecord(res['answers']) };
+}
+
+export function reanswerErrorKey(status: number, code: string, userMessage: string = ''): string {
+  if (status === 403) return 'delegate_error_answer_only';
+  if (status === 409) return 'delegate_error_not_delegated';
+  if (status === 400) return 'delegate_error_no_answer';
+  if (status === 502) return userMessage || 'delegate_error_not_sent';
+  if (status === 503 && code === 'assistant_offline') return 'delegate_error_assistant_offline';
+  if (status === 404 && (!code || code === 'http_error')) return 'delegate_error_unsupported';
+  return userMessage || 'delegate_error_failed';
+}
 
 /** A key is the value sent to a screen dialog; label is only what the person sees. */
 export class InteractionChoice {
+  preview: string = '';
   key: string = '';
   label: string = '';
   detail: string = '';
@@ -51,6 +221,271 @@ function rawInteraction(request: Decision): Record<string, Object> {
   return Object.keys(nested).length > 0 ? nested : root;
 }
 
+export function interactionRawData(request: Decision): Record<string, Object> {
+  return rawInteraction(request);
+}
+
+export function interactionToolInput(request: Decision): Record<string, Object> {
+  return Wire.object(rawInteraction(request), 'tool_input');
+}
+
+export function interactionIsSecretHandoff(request: Decision): boolean {
+  return request.kind === 'permission' && interactionToolName(request) === SECRET_HANDOFF_TOOL;
+}
+
+export function interactionIsSecretRun(request: Decision): boolean {
+  return request.kind === 'permission' && interactionToolName(request) === SECRET_RUN_TOOL;
+}
+
+export function interactionIsSessionReview(request: Decision): boolean {
+  return request.kind === 'question' && interactionToolName(request) === SESSION_REVIEW_TOOL;
+}
+
+export function interactionIsActionBatchProposal(request: Decision): boolean {
+  return request.kind === 'permission' && isActionBatchProposalInteraction(rawInteraction(request));
+}
+
+export function interactionExpiresAt(request: Decision): string {
+  return Wire.text(rawInteraction(request), 'expires_at').trim();
+}
+
+export function interactionActionBatchView(request: Decision, nowMs: number = Date.now()): ActionBatchCardView | undefined {
+  if (!interactionIsActionBatchProposal(request)) return undefined;
+  return parseActionBatchSummary(interactionSummary(request), interactionExpiresAt(request), nowMs);
+}
+
+export function interactionIsActionBatchExpired(request: Decision, nowMs: number = Date.now()): boolean {
+  return interactionIsActionBatchProposal(request) && isActionBatchExpired(interactionExpiresAt(request), nowMs);
+}
+
+export function interactionSummary(request: Decision): string {
+  return Wire.text(rawInteraction(request), 'summary').trim();
+}
+
+export function interactionReviewKind(request: Decision): string {
+  return Wire.text(rawInteraction(request), 'review_kind').trim();
+}
+
+export function interactionReviewReport(request: Decision): string {
+  return Wire.text(rawInteraction(request), 'review_report');
+}
+
+export function interactionReviewCount(request: Decision): number | undefined {
+  const value = rawInteraction(request)['review_count'];
+  return typeof value === 'number' && Number.isFinite(value as number) ? Math.trunc(value as number) : undefined;
+}
+
+export function interactionBlockingCount(request: Decision): number | undefined {
+  const value = rawInteraction(request)['blocking_count'];
+  return typeof value === 'number' && Number.isFinite(value as number) ? Math.trunc(value as number) : undefined;
+}
+
+export function interactionReviewerSessionId(request: Decision): string {
+  return Wire.text(rawInteraction(request), 'reviewer_session_id').trim();
+}
+
+export function interactionReviewerLauncher(request: Decision): string {
+  return Wire.text(rawInteraction(request), 'reviewer_launcher').trim();
+}
+
+export function interactionReviewerModel(request: Decision): string {
+  return Wire.text(rawInteraction(request), 'reviewer_model').trim();
+}
+
+export function interactionReviewerLabel(request: Decision): string {
+  const launcher = interactionReviewerLauncher(request);
+  const model = interactionReviewerModel(request);
+  if (launcher && model && model !== launcher) return launcher + ' (' + model + ')';
+  return launcher || model;
+}
+
+export function interactionReviewContentHash(request: Decision): string {
+  return Wire.text(rawInteraction(request), 'review_content_hash').trim();
+}
+
+export function interactionSessionReviewUid(request: Decision): string {
+  const data = rawInteraction(request);
+  const machine = request.machine || Wire.text(data, 'machine_id');
+  const session = request.session || Wire.text(data, 'session_id');
+  return [machine, session, request.id, interactionCreatedAt(request), interactionReviewContentHash(request)].join('|');
+}
+
+export function interactionSenderOptions(request: Decision): SenderOption[] {
+  if (request.kind !== 'permission') return [];
+  return parseSenderOptions(rawInteraction(request)['sender_options']);
+}
+
+export function interactionHasSenderOptions(request: Decision): boolean {
+  return interactionSenderOptions(request).length > 0;
+}
+
+export function interactionDefaultSender(request: Decision): string {
+  if (request.kind !== 'permission') return '';
+  return Wire.text(rawInteraction(request), 'default_sender').trim();
+}
+
+export function interactionHasEditableText(request: Decision): boolean {
+  if (request.kind !== 'permission') return false;
+  const data = rawInteraction(request);
+  return Wire.has(data, 'editable_text') && typeof data['editable_text'] === 'string';
+}
+
+export function interactionEditableText(request: Decision): string {
+  if (!interactionHasEditableText(request)) return '';
+  return Wire.text(rawInteraction(request), 'editable_text');
+}
+
+function parseVoiceLintReport(raw: Object | undefined): VoiceLintReport | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, Object>;
+  const rawLang = Wire.text(rec, 'lang').trim();
+  const lang: VoiceLintLang = rawLang === 'zh' ? 'zh' : 'en';
+
+  const hardBlocks: VoiceLintHardBlock[] = [];
+  for (const row of Wire.rows(rec, 'hard_blocks')) {
+    const code = Wire.text(row, 'code').trim();
+    const msg = Wire.text(row, 'msg');
+    if (!code && !msg.trim()) continue;
+    const item: VoiceLintHardBlock = {
+      code: (code || 'NEW_STATUS') as VoiceLintHardBlockCode,
+      msg: msg
+    };
+    const sourceClause = Wire.text(row, 'source_clause');
+    const outClause = Wire.text(row, 'out_clause');
+    if (sourceClause) item.source_clause = sourceClause;
+    if (outClause) item.out_clause = outClause;
+    hardBlocks.push(item);
+  }
+
+  const softHints: VoiceLintSoftHint[] = [];
+  for (const row of Wire.rows(rec, 'soft_hints')) {
+    const code = Wire.text(row, 'code').trim();
+    const msg = Wire.text(row, 'msg');
+    if (!code && !msg.trim()) continue;
+    softHints.push({
+      code: (code || 'EMOJI') as VoiceLintSoftHintCode,
+      msg: msg
+    });
+  }
+
+  const autoFixes: VoiceAutoFixCode[] = [];
+  for (const rawFix of Wire.strings(rec, 'auto_fixes')) {
+    const clean = rawFix.trim();
+    if (clean) autoFixes.push(clean as VoiceAutoFixCode);
+  }
+
+  if (hardBlocks.length === 0 && softHints.length === 0 && autoFixes.length === 0) {
+    return undefined;
+  }
+
+  const report: VoiceLintReport = { lang: lang };
+  if (hardBlocks.length > 0) report.hard_blocks = hardBlocks;
+  if (softHints.length > 0) report.soft_hints = softHints;
+  if (autoFixes.length > 0) report.auto_fixes = autoFixes;
+  return report;
+}
+
+function voiceLintHardBlockSignature(report: VoiceLintReport | undefined): string {
+  const blocks = report?.hard_blocks;
+  if (!blocks || blocks.length === 0) return '';
+  const parts: string[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    parts.push([String(b.code), b.msg, b.source_clause || '', b.out_clause || ''].join('\u001e'));
+  }
+  return parts.join('\u001f');
+}
+
+export function interactionVoiceLintReport(request: Decision): VoiceLintReport | undefined {
+  if (request.kind !== 'permission') return undefined;
+  return parseVoiceLintReport(rawInteraction(request)['lint_report']);
+}
+
+export function interactionHasVoiceLintHardBlocks(request: Decision): boolean {
+  const report = interactionVoiceLintReport(request);
+  return Boolean(report && report.hard_blocks && report.hard_blocks.length > 0);
+}
+
+export function interactionDraftSha256(request: Decision): string {
+  if (request.kind !== 'permission') return '';
+  return Wire.text(rawInteraction(request), 'draft_sha256').trim();
+}
+
+export function interactionCreatedAt(request: Decision): string {
+  const outer = rawRecord(request);
+  const inner = Wire.object(outer, 'interaction');
+  return Wire.text(inner, 'created_at', Wire.text(outer, 'created_at'));
+}
+
+export function interactionOccurrenceKey(request: Decision): string {
+  const data = rawInteraction(request);
+  const machine = request.machine || Wire.text(data, 'machine_id');
+  const session = request.session || Wire.text(data, 'session_id');
+  return permissionOccurrenceKey(
+    machine,
+    session,
+    request.id,
+    interactionCreatedAt(request),
+    interactionSenderOptions(request),
+    interactionDefaultSender(request),
+    interactionHasEditableText(request),
+    interactionEditableText(request),
+    interactionDraftSha256(request),
+    voiceLintHardBlockSignature(interactionVoiceLintReport(request))
+  );
+}
+
+export function interactionSenderState(
+  request: Decision,
+  explicitKey: string = '',
+  loading: boolean = false
+): OutboundSenderState {
+  return resolveOutboundSenderState(
+    interactionSenderOptions(request),
+    interactionDefaultSender(request),
+    explicitKey,
+    loading,
+    interactionOccurrenceKey(request)
+  );
+}
+
+export function interactionRequiresCardInput(request: Decision): boolean {
+  const data = rawInteraction(request);
+  const tool = Wire.text(data, 'tool_name');
+  if (tool === SECRET_HANDOFF_TOOL || tool === SECRET_RUN_TOOL || Wire.bool(data, 'requires_input')) return true;
+  if (request.kind === 'question') {
+    return !!request.contextView || Wire.rows(data, 'questions').some((question: Record<string, Object>) =>
+      !!Wire.text(question, 'body').trim() ||
+      Wire.rows(question, 'options').some((option: Record<string, Object>) => !!optionPreview(option)));
+  }
+  if (request.kind === 'permission' && (interactionHasSenderOptions(request) || interactionHasEditableText(request) || interactionHasVoiceLintHardBlocks(request))) return true;
+  return request.kind === 'permission' && request.fields.some((field: DecisionField) => field.required);
+}
+
+export function interactionAlwaysLabel(request: Decision): string {
+  return Wire.text(rawInteraction(request), 'always_label').trim();
+}
+
+export function interactionOwnerApprovalPhrase(request: Decision): string {
+  return extractOwnerApprovalPhrase(rawInteraction(request));
+}
+
+export function interactionReason(request: Decision): string {
+  return Wire.text(rawInteraction(request), 'reason').trim();
+}
+
+export function interactionRawScreenText(request: Decision): string {
+  return Wire.text(rawInteraction(request), 'screen');
+}
+
+export function interactionScreenSecret(request: Decision): boolean {
+  return Wire.bool(rawInteraction(request), 'secret');
+}
+
+export function interactionHasScreenDialog(request: Decision): boolean {
+  return Object.keys(screenDialog(request)).length > 0;
+}
+
 export function interactionIsDelegated(request: Decision): boolean { return Wire.bool(rawInteraction(request),'delegating'); }
 
 /** A delegated question may still be answered by its owner. Other routed cards stay with the task supervisor until escalation. */
@@ -95,6 +530,22 @@ export function interactionToolName(request: Decision): string {
   return Wire.text(rawInteraction(request), 'tool_name');
 }
 
+/** The Hub-declared `card` actions object on an interaction payload (#24222), when present. */
+export function interactionCard(request: Decision): Record<string, Object> | undefined {
+  const outer = rawRecord(request);
+  const inner = Wire.object(outer, 'interaction');
+  const fromInner = Wire.object(inner, 'card');
+  if (Object.keys(fromInner).length > 0) return fromInner;
+  const fromOuter = Wire.object(outer, 'card');
+  return Object.keys(fromOuter).length > 0 ? fromOuter : undefined;
+}
+
+/** Whether approving this interaction writes externally for others to see (#24269). */
+export function interactionOutwardWrite(request: Decision): boolean {
+  const data = rawInteraction(request);
+  return Wire.bool(data, 'outward_write');
+}
+
 /** Whether the Hub forbids handing this interaction card back to the computer terminal (#16534). */
 export function interactionNoHandBack(request: Decision): boolean {
   const data = rawInteraction(request);
@@ -103,9 +554,79 @@ export function interactionNoHandBack(request: Decision): boolean {
   return false;
 }
 
+function declaredActionMap(card: Record<string, Object>): Map<string, boolean> | undefined {
+  const hasClass = card['card_class'] !== undefined && card['card_class'] !== null;
+  const hasActions = card['actions'] !== undefined && card['actions'] !== null;
+  if (!hasClass && !hasActions) return undefined;
+  if (hasClass) {
+    if (typeof card['card_class'] !== 'string') return undefined;
+    if (!['answer', 'approve', 'confirm_send', 'tell'].includes(String(card['card_class']))) return undefined;
+  }
+  const map = new Map<string, boolean>();
+  if (hasActions) {
+    if (!Array.isArray(card['actions'])) return undefined;
+    const list = card['actions'] as Object[];
+    for (const rawEntry of list) {
+      if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) return undefined;
+      const entry = rawEntry as Record<string, Object>;
+      const key = Wire.text(entry, 'key');
+      if (!['later', 'dismiss', 'ask_in_main', 'skip', 'hand_back', 'write_other'].includes(key)) return undefined;
+      map.set(key, Wire.bool(entry, 'disabled'));
+    }
+  }
+  return map;
+}
+
+/** Resolve all secondary actions for an interaction card against the Hub contract and device limits. */
+export function interactionAgentCardActions(
+  request: Decision,
+  localOnly: boolean = false,
+  canApprove: boolean = true
+): AgentCardActions {
+  const held = interactionSupervisorHeld(request);
+  if (held) {
+    return { skip: undefined, handBack: undefined, writeOther: undefined, isReadOnlyHeld: true };
+  }
+  if (request.kind === 'call_screen') {
+    return { skip: undefined, handBack: undefined, writeOther: undefined, isReadOnlyHeld: false };
+  }
+  const data = rawInteraction(request);
+  const tool = Wire.text(data, 'tool_name').trim();
+  const isAskUser = tool === 'ask_user' || tool.endsWith('__ask_user');
+  const isToolLoop = tool === 'persona_tool_loop' || tool.endsWith('__tool_loop');
+  const isTriage = tool === 'persona_triage' || tool.endsWith('__triage');
+  const isReview = tool === SESSION_REVIEW_TOOL || tool.endsWith('__session_review');
+  const noHandBackExplicit = Wire.bool(data, 'no_hand_back') ||
+    (Wire.has(data, 'can_hand_back') && !Wire.bool(data, 'can_hand_back'));
+  const noHandBack = noHandBackExplicit || isAskUser;
+  const card = interactionCard(request);
+  const declared = card ? declaredActionMap(card) : undefined;
+  const makeFlag = (disabled: boolean): CardActionState => ({ disabled });
+  if (declared) {
+    const skip: CardActionState | undefined = !localOnly && declared.has('skip') ? makeFlag(!!declared.get('skip')) : undefined;
+    const handBack: CardActionState | undefined = !noHandBack && declared.has('hand_back') ? makeFlag(!!declared.get('hand_back')) : undefined;
+    const writeOther: CardActionState | undefined = (!localOnly && !(isTriage && !canApprove) && declared.has('write_other'))
+      ? makeFlag(!!declared.get('write_other'))
+      : undefined;
+    return { skip, handBack, writeOther, isReadOnlyHeld: false };
+  }
+  const isQuestion = request.kind === 'question';
+  const canCancel = isQuestion && Wire.bool(data, 'can_cancel');
+  const legacyHandBack = !noHandBack && tool !== SECRET_RUN_TOOL && tool !== SECRET_HANDOFF_TOOL &&
+    !isTriage && !isReview && tool !== 'message_send';
+  return {
+    skip: isQuestion && canCancel && !localOnly ? makeFlag(false) : undefined,
+    handBack: legacyHandBack ? makeFlag(false) : undefined,
+    writeOther: isQuestion && !localOnly && !isToolLoop && !isReview && !(isTriage && !canApprove)
+      ? makeFlag(false)
+      : undefined,
+    isReadOnlyHeld: false
+  };
+}
+
 /** Whether this interaction card may be handed back ("Handle in Terminal on Computer" / dismiss). */
 export function interactionCanHandBack(request: Decision): boolean {
-  return interactionToolName(request) !== 'ask_user' && !interactionNoHandBack(request);
+  return !!interactionAgentCardActions(request, false, true).handBack;
 }
 
 export function interactionQuestionHeader(request:Decision, key:string):string {
@@ -113,13 +634,133 @@ export function interactionQuestionHeader(request:Decision, key:string):string {
   return question ? Wire.text(question,'header') : '';
 }
 
+export type QuestionTextFormat = 'plain' | 'markdown';
+
+export interface InteractionQuestionBody {
+  body: string;
+  bodyFormat: QuestionTextFormat;
+}
+
+export interface InteractionQuestionPresentation {
+  format: QuestionTextFormat;
+  bodies: Map<string, InteractionQuestionBody>;
+}
+
+/** Decode question presentation from the retained wire payload, keyed by the exact question text. */
+export function interactionQuestionPresentation(request: Decision): InteractionQuestionPresentation {
+  const bodies = new Map<string, InteractionQuestionBody>();
+  if (request.kind !== 'question') return { format: 'plain', bodies };
+  const data = rawInteraction(request);
+  for (const question of Wire.rows(data, 'questions')) {
+    const body = Wire.text(question, 'body');
+    if (body.trim()) {
+      bodies.set(Wire.text(question, 'question'), {
+        body,
+        bodyFormat: Wire.text(question, 'body_format').trim() === 'markdown' ? 'markdown' : 'plain'
+      });
+    }
+  }
+  return { format: Wire.text(data, 'format') === 'markdown' ? 'markdown' : 'plain', bodies };
+}
+
+/** Match Web's option well. Only remove a fence enclosing the entire example. */
+export function questionOptionText(raw: string): string {
+  const lines = raw.replace(/\r\n?/g, '\n').split('\n');
+  let first = 0, last = lines.length - 1;
+  while (first <= last && !lines[first].trim()) first++;
+  while (last >= first && !lines[last].trim()) last--;
+  if (first > last) return '';
+  const fence = /^\s*(`{3,}|~{3,})/.exec(lines[first]);
+  if (fence && last > first && !lines[first].slice(fence[0].length).includes('`') && lines[last].trim() === fence[1]) {
+    const inner = lines.slice(first + 1, last).join('\n');
+    if (!inner.includes(fence[1])) return inner.trim() ? inner : '';
+  }
+  return lines.slice(first, last + 1).join('\n');
+}
+
+export interface QuestionBodyDisclosure {
+  height: number | undefined;
+  action: 'agent_expand' | 'agent_collapse' | undefined;
+}
+
+/** The natural height accounts for wrapping, Markdown blocks and the system text size. */
+export function questionBodyDisclosure(naturalHeight: number, limit: number, expanded: boolean): QuestionBodyDisclosure {
+  if (naturalHeight <= 0 || !Number.isFinite(naturalHeight)) return { height: undefined, action: undefined };
+  if (naturalHeight <= limit) return { height: naturalHeight, action: undefined };
+  return expanded ? { height: naturalHeight, action: 'agent_collapse' } : { height: limit, action: 'agent_expand' };
+}
+
+export function interactionQuestionHeading(
+  request: Decision,
+  session: Record<string, Object>,
+  taskAgent?: Record<string, Object>
+): QuestionHeadingResolution {
+  const data = rawInteraction(request);
+  const tool = Wire.text(data, 'tool_name').trim();
+  const rawAgent = Wire.text(data, 'agent').trim();
+  const rawAgentLower = rawAgent.toLowerCase();
+  const rawLabel = Wire.text(data, 'agent_label').trim();
+  const sessionLabel = Wire.text(session, 'agent_label').trim();
+  const sessionLauncher = Wire.text(session, 'launcher').trim();
+  const taskLabel = taskAgent ? (Wire.text(taskAgent, 'agent_label') || Wire.text(taskAgent, 'agent')).trim() : '';
+  const driver = extractDriverDescriptor(data) || extractDriverDescriptor(session);
+
+  if (request.kind === 'question') {
+    if (tool === 'ask_user' || tool.endsWith('__ask_user') || tool === 'persona_triage' ||
+      tool === 'persona_tool_loop' || tool === SESSION_REVIEW_TOOL) {
+      return { isClaude: false, isPersona: true, agentDisplay: 'Persona' };
+    }
+    if (tool === 'AskUserQuestion' && !rawAgent && !taskLabel && !driver) {
+      return { isClaude: true, isPersona: false, agentDisplay: 'Claude' };
+    }
+    if (!tool && !rawAgent && !rawLabel && !sessionLabel && !sessionLauncher && !taskLabel && !driver) {
+      return { isClaude: false, isPersona: true, agentDisplay: 'Persona' };
+    }
+  }
+  if (tool === 'ask_user' || tool.endsWith('__ask_user')) {
+    return { isClaude: false, isPersona: true, agentDisplay: 'Persona' };
+  }
+  if (rawAgentLower === 'paseo' && (!rawLabel || rawLabel.toLowerCase() === 'paseo')) {
+    const resolvedName = resolveDriverDisplayTitle({
+      agent: rawAgent,
+      agentLabel: sessionLabel || rawLabel,
+      launcher: sessionLauncher,
+      driver
+    }, 'compact') || sessionLabel || sessionLauncher || rawLabel || rawAgent;
+    const isClaude = resolveDriver({ agent: resolvedName, driver }).family === DRIVER_FAMILY_CLAUDE;
+    return { isClaude, isPersona: false, agentDisplay: resolvedName };
+  }
+  if (rawAgent || driver) {
+    const resolved = resolveDriver({
+      agent: rawAgent,
+      agentLabel: rawLabel,
+      launcher: sessionLauncher,
+      driver
+    });
+    if (resolved.source === 'descriptor' && resolved.descriptor?.display_name) {
+      return {
+        isClaude: resolved.family === DRIVER_FAMILY_CLAUDE,
+        isPersona: false,
+        agentDisplay: resolved.descriptor.display_name
+      };
+    }
+    if (resolved.knownCore) {
+      return {
+        isClaude: resolved.family === DRIVER_FAMILY_CLAUDE,
+        isPersona: false,
+        agentDisplay: resolved.shortName
+      };
+    }
+  }
+  const fallback = rawLabel || taskLabel || rawAgent;
+  if (fallback && resolveDriver(fallback).family === DRIVER_FAMILY_CLAUDE) {
+    return { isClaude: true, isPersona: false, agentDisplay: 'Claude' };
+  }
+  return { isClaude: false, isPersona: !fallback, agentDisplay: fallback || 'Persona' };
+}
+
 export function interactionCardAgent(request:Decision, session:Record<string,Object>):string {
-  const data=rawInteraction(request), agent=Wire.text(data,'agent'), label=Wire.text(data,'agent_label');
-  if (Wire.text(data,'tool_name')==='ask_user') return 'Persona';
-  if (!agent || agent==='claude') return 'Claude';
-  if (agent==='codex') return 'Codex';
-  if (agent==='paseo' && (!label || label.toLowerCase()==='paseo')) return Wire.text(session,'agent_label') || Wire.text(session,'launcher') || label || agent;
-  return label || agent;
+  return interactionQuestionHeading(request, session).agentDisplay;
 }
 
 export function interactionPermissionTool(request:Decision):string {
@@ -144,10 +785,68 @@ export function interactionPermissionSubject(request:Decision):string {
 
 export function interactionSessionAllowance(request:Decision):boolean {
   const data=rawInteraction(request), agent=Wire.text(data,'agent');
-  if (request.kind!=='permission' || ['secret_run','secret_handoff'].includes(Wire.text(data,'tool_name'))) return false;
+  if (request.kind!=='permission' || ['secret_run','secret_handoff', PROPOSE_EXTERNAL_ACTIONS_TOOL].includes(Wire.text(data,'tool_name'))) return false;
+  if (interactionHasSenderOptions(request) || interactionHasEditableText(request) || interactionHasVoiceLintHardBlocks(request)) return false;
   if (Wire.has(data,'always_honored')) return Wire.bool(data,'always_honored');
   if (agent && agent!=='claude') return !!Wire.text(data,'always_label').trim();
   return !!request.session;
+}
+
+export function interactionPermissionOffersAlways(
+  request: Decision,
+  editedText: string | undefined = undefined,
+  denyReason: string = ''
+): boolean {
+  const hasSenders = interactionHasSenderOptions(request);
+  const hasEditable = interactionHasEditableText(request);
+  const textEdited = isPermissionTextEdited(hasEditable, interactionEditableText(request), editedText);
+  const hasHardBlocks = interactionHasVoiceLintHardBlocks(request);
+  return permissionOffersAlways(
+    hasSenders,
+    hasEditable,
+    textEdited,
+    denyReason.trim().length > 0,
+    interactionSessionAllowance(request),
+    hasHardBlocks
+  );
+}
+
+export function interactionCanUseOwnerApprovalPhrase(
+  request: Decision,
+  selectedSender: string = '',
+  editedText: string | undefined = undefined,
+  denyReason: string = '',
+  ackHardBlocks: boolean = false
+): boolean {
+  const phrase = interactionOwnerApprovalPhrase(request);
+  if (!phrase) return false;
+  const hasSenders = interactionHasSenderOptions(request);
+  const hasEditable = interactionHasEditableText(request);
+  const originalEditable = interactionEditableText(request);
+  const textEdited = isPermissionTextEdited(hasEditable, originalEditable, editedText);
+  const blankEdit = isPermissionEditedTextBlank(hasEditable, originalEditable, editedText);
+  const hasHardBlocks = interactionHasVoiceLintHardBlocks(request);
+  const hardBlockSatisfied = !hasHardBlocks || ackHardBlocks;
+  const state = interactionSenderState(request, selectedSender);
+  const canAllow = state.canSend && !blankEdit && denyReason.trim().length === 0 && hardBlockSatisfied;
+  return canUsePermissionOwnerPhrase(
+    phrase,
+    canAllow,
+    hasSenders,
+    interactionDefaultSender(request),
+    state.selectedKey,
+    textEdited
+  );
+}
+
+export function interactionPermissionAnsweredEcho(request: Decision): PermissionAnsweredEcho | undefined {
+  if (request.kind !== 'permission') return undefined;
+  const resolution = interactionHistoryResolution(request);
+  return permissionAnsweredEcho(
+    interactionSenderOptions(request),
+    interactionDefaultSender(request),
+    resolution
+  );
 }
 
 // A host-provided scope is literal text. Built-in scopes use the same descriptions as the iPhone.
@@ -179,12 +878,326 @@ export function firstBlockingDecision(requests: Decision[], selectedKind: string
     !isPersonaAskUserQuestion(request, selectedKind) && !['resolved', 'closed', 'dismissed', 'expired', 'cancelled', 'ended'].includes(request.status));
 }
 
+export interface DisplayAnswerOption {
+  text: string;
+  recommended: boolean;
+}
+
+export interface QuestionAnswerOptionInput {
+  label: string;
+}
+
+export interface QuestionAnswerItemInput {
+  question: string;
+  multi_select?: boolean;
+  options?: QuestionAnswerOptionInput[];
+}
+
+export interface QuestionAnswerInteractionInput {
+  kind: string;
+  questions: QuestionAnswerItemInput[];
+}
+
+export interface QuestionAnswerOperationInput {
+  action: 'pick_option' | 'advance' | 'submit';
+  page: number;
+  picks: Record<string, string[]>;
+  other: Record<string, string>;
+  sending: boolean;
+  option_index?: number;
+}
+
+export interface QuestionAnswerInput {
+  interaction: QuestionAnswerInteractionInput;
+  operation: QuestionAnswerOperationInput;
+}
+
+export interface QuestionAnswerResolution {
+  answers: Record<string, string>;
+}
+
+export interface QuestionAnswerTransition {
+  allowed: boolean;
+  page: number;
+  picks: Record<string, string[]>;
+  other: Record<string, string>;
+  resolution: QuestionAnswerResolution | null;
+}
+
+export interface InteractionAnswerCoreHooks {
+  projectAnswer?: (input: string) => string;
+  displayAnswer?: (label: string) => string;
+}
+
+const MAX_DISPLAY_OPTION_CACHE: number = 128;
+const displayOptionCache: Map<string, DisplayAnswerOption> = new Map<string, DisplayAnswerOption>();
+let interactionAnswerCoreHooks: InteractionAnswerCoreHooks = {};
+
+/** Binds optional native Rust projection hooks (`libpersona_core_ohos.so`) into `InteractionDecision`. */
+export function bindInteractionAnswerCoreHooks(hooks: InteractionAnswerCoreHooks): void {
+  const next: InteractionAnswerCoreHooks = {};
+  if (hooks.projectAnswer) next.projectAnswer = hooks.projectAnswer;
+  if (hooks.displayAnswer) next.displayAnswer = hooks.displayAnswer;
+  interactionAnswerCoreHooks = next;
+  displayOptionCache.clear();
+}
+
+/** Clears disposable option-label display cache on memory pressure. */
+export function clearInteractionDecisionCaches(): void {
+  displayOptionCache.clear();
+}
+
+function isAppleDisplayWhitespace(code: number): boolean {
+  return (
+    code === 0x20 ||
+    code === 0x09 ||
+    code === 0x00a0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200b) ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000
+  );
+}
+
+function isAppleAnswerWhitespace(code: number): boolean {
+  return (
+    isAppleDisplayWhitespace(code) ||
+    code === 0x0a ||
+    code === 0x0b ||
+    code === 0x0c ||
+    code === 0x0d ||
+    code === 0x0085 ||
+    code === 0x2028 ||
+    code === 0x2029
+  );
+}
+
+function trimDisplayLabel(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && isAppleDisplayWhitespace(text.charCodeAt(start))) start++;
+  while (end > start && isAppleDisplayWhitespace(text.charCodeAt(end - 1))) end--;
+  return text.slice(start, end);
+}
+
+function trimAnswerText(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && isAppleAnswerWhitespace(text.charCodeAt(start))) start++;
+  while (end > start && isAppleAnswerWhitespace(text.charCodeAt(end - 1))) end--;
+  return text.slice(start, end);
+}
+
+function displayAnswerOptionFallback(label: string): DisplayAnswerOption {
+  const suffixes: string[] = [' (Recommended)', '(Recommended)', '（推荐）', '(推荐)'];
+  for (let i = 0; i < suffixes.length; i++) {
+    const suffix = suffixes[i];
+    if (label.endsWith(suffix)) {
+      return { text: trimDisplayLabel(label.slice(0, label.length - suffix.length)), recommended: true };
+    }
+  }
+  return { text: label, recommended: false };
+}
+
+/**
+ * Display-only suffix removal matching `persona_core::answer::display`.
+ * Delegates to `libpersona_core_ohos.so` (`coreDisplayAnswer`) when registered.
+ */
+export function displayAnswerOption(label: string): DisplayAnswerOption {
+  const cached = displayOptionCache.get(label);
+  if (cached !== undefined) {
+    return { text: cached.text, recommended: cached.recommended };
+  }
+  const hook = interactionAnswerCoreHooks.displayAnswer;
+  let resolved: DisplayAnswerOption | undefined;
+  if (hook) {
+    try {
+      const parsed = JSON.parse(hook(label)) as Record<string, Object>;
+      if (typeof parsed?.['text'] === 'string' && typeof parsed?.['recommended'] === 'boolean') {
+        resolved = { text: parsed['text'] as string, recommended: parsed['recommended'] as boolean };
+      }
+    } catch (_) {}
+  }
+  const entry = resolved ?? displayAnswerOptionFallback(label);
+  if (displayOptionCache.size >= MAX_DISPLAY_OPTION_CACHE) {
+    const oldest: string | undefined = displayOptionCache.keys().next().value;
+    if (oldest !== undefined) displayOptionCache.delete(oldest);
+  }
+  displayOptionCache.set(label, entry);
+  return { text: entry.text, recommended: entry.recommended };
+}
+
 /** Display only. The original label is the answer sent to the asking agent. */
 export function recommendedOptionTitle(value: string): string | undefined {
-  for (const suffix of ['(Recommended)', '（推荐）', '(推荐)']) {
-    if (value.endsWith(suffix)) return value.slice(0, value.length - suffix.length).trim();
+  const display = displayAnswerOption(value);
+  return display.recommended ? display.text : undefined;
+}
+
+function clonePicksRecord(source: Record<string, string[]>): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  const keys = Object.keys(source);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const values = source[key];
+    if (Array.isArray(values)) {
+      const unique: string[] = [];
+      for (let j = 0; j < values.length; j++) {
+        if (!unique.includes(values[j])) unique.push(values[j]);
+      }
+      unique.sort();
+      out[key] = unique;
+    }
   }
-  return undefined;
+  return out;
+}
+
+function cloneStringRecord(source: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  const keys = Object.keys(source);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    out[key] = source[key];
+  }
+  return out;
+}
+
+function resolveQuestionAnswerFallback(
+  question: QuestionAnswerItemInput,
+  picks: Record<string, string[]>,
+  other: Record<string, string>
+): string | undefined {
+  const rawOther = other[question.question];
+  if (typeof rawOther === 'string') {
+    const custom = trimAnswerText(rawOther);
+    if (custom.length > 0) return custom;
+  }
+  const picked = picks[question.question];
+  if (!picked || picked.length === 0) return undefined;
+  const options = question.options || [];
+  const ordered: string[] = [];
+  for (let i = 0; i < options.length; i++) {
+    const label = options[i].label;
+    if (picked.includes(label)) ordered.push(label);
+  }
+  return ordered.join(', ');
+}
+
+function projectQuestionAnswerFallback(input: QuestionAnswerInput): QuestionAnswerTransition | undefined {
+  if (input.interaction.kind !== 'question') return undefined;
+  const questions = input.interaction.questions || [];
+  const op = input.operation;
+  const next: QuestionAnswerTransition = {
+    allowed: false,
+    page: op.page,
+    picks: clonePicksRecord(op.picks || {}),
+    other: cloneStringRecord(op.other || {}),
+    resolution: null
+  };
+  if (op.sending) return next;
+  if (op.action === 'pick_option') {
+    if (op.page < 0 || op.page >= questions.length) return undefined;
+    const question = questions[op.page];
+    const options = question.options || [];
+    if (op.option_index === undefined || op.option_index < 0 || op.option_index >= options.length) return undefined;
+    const label = options[op.option_index].label;
+    next.allowed = true;
+    const current = next.picks[question.question] ? next.picks[question.question].slice() : [];
+    if (question.multi_select === true) {
+      const idx = current.indexOf(label);
+      if (idx >= 0) current.splice(idx, 1);
+      else current.push(label);
+      current.sort();
+      next.picks[question.question] = current;
+      return next;
+    }
+    next.picks[question.question] = [label];
+    next.other[question.question] = '';
+    if (questions.length > 1) {
+      next.page = Math.min(op.page + 1, questions.length - 1);
+      return next;
+    }
+  } else {
+    if (op.page < 0 || op.page >= questions.length) return undefined;
+    const question = questions[op.page];
+    if (resolveQuestionAnswerFallback(question, next.picks, next.other) === undefined) return next;
+    next.allowed = true;
+    let allAnswered = true;
+    for (let i = 0; i < questions.length; i++) {
+      if (resolveQuestionAnswerFallback(questions[i], next.picks, next.other) === undefined) {
+        allAnswered = false;
+        break;
+      }
+    }
+    if (op.action === 'advance' && op.page + 1 < questions.length && !allAnswered) {
+      next.page = op.page + 1;
+      return next;
+    }
+  }
+  for (let i = 0; i < questions.length; i++) {
+    if (resolveQuestionAnswerFallback(questions[i], next.picks, next.other) === undefined) {
+      next.page = i;
+      return next;
+    }
+  }
+  const answers: Record<string, string> = {};
+  for (let i = 0; i < questions.length; i++) {
+    const resolved = resolveQuestionAnswerFallback(questions[i], next.picks, next.other);
+    if (resolved === undefined) return undefined;
+    answers[questions[i].question] = resolved;
+  }
+  next.resolution = { answers };
+  return next;
+}
+
+function isPlainJsonObject(value: Object | undefined | null): boolean {
+  return value !== undefined && value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Pure question-answer state transition matching `persona_core::answer::project`.
+ * Delegates to `libpersona_core_ohos.so` (`coreProjectAnswer`) when registered.
+ * Returns `undefined` when the core reports a semantic no-transition error; falls back to TS on bridge errors.
+ */
+export function projectQuestionAnswer(input: QuestionAnswerInput): QuestionAnswerTransition | undefined {
+  const hook = interactionAnswerCoreHooks.projectAnswer;
+  if (hook) {
+    try {
+      const parsed = JSON.parse(hook(JSON.stringify(input))) as Record<string, Object>;
+      if (parsed &&
+          typeof parsed['allowed'] === 'boolean' &&
+          typeof parsed['page'] === 'number' &&
+          isPlainJsonObject(parsed['picks']) &&
+          isPlainJsonObject(parsed['other'])) {
+        return parsed as Object as QuestionAnswerTransition;
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes('no transition')) return undefined;
+    }
+  }
+  return projectQuestionAnswerFallback(input);
+}
+
+/** Projects one question-form action on a `Decision` via `coreProjectAnswer`. */
+export function projectDecisionQuestionStep(
+  request: Decision,
+  operation: QuestionAnswerOperationInput
+): QuestionAnswerTransition | undefined {
+  const data = rawInteraction(request);
+  const questions: QuestionAnswerItemInput[] = Wire.rows(data, 'questions').map(
+    (question: Record<string, Object>): QuestionAnswerItemInput => ({
+      question: Wire.text(question, 'question'),
+      multi_select: Wire.bool(question, 'multi_select'),
+      options: Wire.rows(question, 'options').map(
+        (opt: Record<string, Object>): QuestionAnswerOptionInput => ({ label: Wire.text(opt, 'label') })
+      )
+    })
+  );
+  return projectQuestionAnswer({
+    interaction: { kind: request.kind, questions },
+    operation
+  });
 }
 
 function decisionField(key: string, title: string, required: boolean, kind: string, choices: string[] = []): DecisionField {
@@ -325,6 +1338,7 @@ function questionOptions(data: Record<string, Object>, key: string): Interaction
   if (!question) return [];
   return Wire.rows(question, 'options').map((item: Record<string, Object>) => {
     const choice = optionFrom(item);
+    choice.preview = optionPreview(item);
     choice.key = choice.label;
     choice.kind = Wire.text(item, 'action');
     return choice;
@@ -407,6 +1421,9 @@ function convertedValue(field: InteractionSchemaField, value: Object): Object | 
 }
 
 function historyResolution(request: Decision): Record<string, Object> {
+  if (request.resolution && Object.keys(request.resolution).length > 0) {
+    return request.resolution;
+  }
   return Wire.object(rawRecord(request), 'resolution');
 }
 
@@ -424,6 +1441,8 @@ export function decodeInteractionDecision(input: Record<string, Object>): Decisi
   decision.status = Wire.text(input, 'status', Wire.text(interaction, 'status', 'open'));
   decision.raw = JSON.stringify(input);
   if (decision.kind === 'question') {
+    const context = Wire.object(interaction, 'context_view');
+    if (Object.keys(context).length > 0) decision.contextView = context;
     decision.fields = Wire.rows(interaction, 'questions').map((question: Record<string, Object>) =>
       decisionField(Wire.text(question, 'question'), Wire.text(question, 'question'), true,
         Wire.bool(question, 'multi_select') ? 'multi_choice' : 'choice', Wire.rows(question, 'options').map((option: Record<string, Object>) => Wire.text(option, 'label'))));
@@ -467,7 +1486,17 @@ export function interactionSkipReason(request: Decision): string {
   }
   return '';
 }
-export function interactionScreenCanCancel(request: Decision): boolean { return request.kind === 'question' && Wire.bool(rawInteraction(request), 'can_cancel'); }
+/** Whether the Hub card.actions explicitly includes `actionKey`. */
+export function interactionHasDeclaredAction(request: Decision, actionKey: string): boolean {
+  const card = interactionCard(request);
+  const declared = card ? declaredActionMap(card) : undefined;
+  return !!declared && declared.has(actionKey);
+}
+
+export function interactionScreenCanCancel(request: Decision): boolean {
+  return request.kind === 'question' &&
+    (Wire.bool(rawInteraction(request), 'can_cancel') || interactionHasDeclaredAction(request, 'skip'));
+}
 
 export function interactionSchemaFields(request: Decision): InteractionSchemaField[] { return schemaFields(request); }
 
@@ -552,15 +1581,38 @@ export function interactionResolution(request: Decision, action: string, values:
   }
   if (request.kind === 'question') {
     if (action === 'cancel') {
-      if (!Wire.bool(data, 'can_cancel')) throw new Error('unsupported');
+      if (!Wire.bool(data, 'can_cancel') && !interactionHasDeclaredAction(request, 'skip')) throw new Error('unsupported');
       return Wire.payload(['cancel'], [true]);
     }
-    const answers = Wire.payload([], []);
     const questions = Wire.rows(data, 'questions');
     if (questions.length === 0) throw new Error('request_updated');
+    const other: Record<string, string> = {};
+    const mappedQuestions: QuestionAnswerItemInput[] = questions.map(
+      (question: Record<string, Object>): QuestionAnswerItemInput => {
+        const key = Wire.text(question, 'question');
+        if (hasValue(values, key)) other[key] = String(values[key]);
+        return {
+          question: key,
+          multi_select: Wire.bool(question, 'multi_select'),
+          options: Wire.rows(question, 'options').map(
+            (opt: Record<string, Object>): QuestionAnswerOptionInput => ({ label: Wire.text(opt, 'label') })
+          )
+        };
+      }
+    );
+    const transition = projectQuestionAnswer({
+      interaction: { kind: 'question', questions: mappedQuestions },
+      operation: { action: 'submit', page: 0, picks: {}, other, sending: false }
+    });
+    const projectedAnswers = transition?.allowed ? transition.resolution?.answers : undefined;
+    if (!projectedAnswers || Object.keys(projectedAnswers).length !== questions.length) {
+      throw new Error('required');
+    }
+    const answers = Wire.payload([], []);
     questions.forEach((question: Record<string, Object>) => {
       const key = Wire.text(question, 'question');
-      if (hasValue(values, key) && String(values[key]).trim()) answers[key] = String(values[key]).trim();
+      const resolved = projectedAnswers[key];
+      if (typeof resolved === 'string' && resolved.length > 0) answers[key] = resolved;
     });
     if (Object.keys(answers).length !== questions.length) throw new Error('required');
     return Wire.payload(['answers'], [answers]);
@@ -578,8 +1630,43 @@ export function interactionResolution(request: Decision, action: string, values:
     return body;
   }
   if (request.kind === 'permission') {
+    const tool = Wire.text(data, 'tool_name');
+    if (tool === 'secret_handoff') {
+      const alwaysHandoff = action === 'allow_always';
+      if (alwaysHandoff && !Wire.text(data, 'always_label').trim()) throw new Error('unsupported');
+      if (!alwaysHandoff && action !== 'allow' && action !== 'approve' && action !== 'deny') throw new Error('unsupported');
+      const allowed = alwaysHandoff || action === 'allow' || action === 'approve';
+      if (allowed && Wire.rows(Wire.object(data, 'tool_input'), 'variables').filter((row: Record<string, Object>) => !!Wire.text(row, 'name')).length === 0) {
+        throw new Error('required');
+      }
+      const body = Wire.payload(['allow'], [allowed]);
+      if (alwaysHandoff) body['always'] = true;
+      return body;
+    }
+    const senderOptions = interactionSenderOptions(request);
+    const hasSenders = senderOptions.length > 0;
+    const defaultSender = interactionDefaultSender(request);
+    const hasEditable = interactionHasEditableText(request);
+    const originalEditable = interactionEditableText(request);
+    const rawEditedText = typeof values['edited_text'] === 'string' ? (values['edited_text'] as string) : undefined;
+    const textEdited = isPermissionTextEdited(hasEditable, originalEditable, rawEditedText);
+    const rawSelectedSender = typeof values['selected_sender'] === 'string' ? (values['selected_sender'] as string).trim() : '';
+    const lintReport = interactionVoiceLintReport(request);
+    const hasHardBlocks = Boolean(lintReport && lintReport.hard_blocks && lintReport.hard_blocks.length > 0);
+    const draftSha = interactionDraftSha256(request);
+    const ackHardBlocks = values['ack_hard_blocks'] === true;
+    const rawEditReason = typeof values['edit_reason'] === 'string' ? (values['edit_reason'] as string).trim() : '';
+
     const sessionAllowance=action==='allow_session';
-    if (sessionAllowance && !interactionSessionAllowance(request)) throw new Error('unsupported');
+    if (sessionAllowance) {
+      if (!interactionSessionAllowance(request) || hasSenders || hasEditable || textEdited || hasHardBlocks || !!rawSelectedSender ||
+        (!hasEditable && values['edited_text'] !== undefined)) {
+        throw new Error('unsupported');
+      }
+      if (rawEditReason) {
+        throw new Error('invalid_edit_reason');
+      }
+    }
     if (!sessionAllowance && action !== 'allow' && action !== 'approve' && action !== 'deny') throw new Error('unsupported');
     const allowed = sessionAllowance || action === 'allow' || action === 'approve';
     const body = Wire.payload(['allow'], [allowed]);
@@ -591,13 +1678,70 @@ export function interactionResolution(request: Decision, action: string, values:
         if (hasValue(values, key) && String(value).trim()) filled[key] = String(value);
         else if (!Wire.bool(field, 'optional')) throw new Error('required');
       });
+      if (tool === 'secret_run' && fields.length === 0) throw new Error('required');
       if (fields.length > 0) body['values'] = filled;
+      if (!sessionAllowance) {
+        if (hasSenders) {
+          const candidateKey = Wire.has(values, 'selected_sender') ? rawSelectedSender : defaultSender;
+          if (!candidateKey) throw new Error('invalid_sender_selection');
+          const matched = senderOptions.find((opt: SenderOption) => opt.key === candidateKey);
+          if (!matched || matched.disabled) throw new Error('invalid_sender_selection');
+          body['selected_sender'] = matched.key;
+        } else if (rawSelectedSender) {
+          throw new Error('unsupported');
+        }
+        if (hasEditable) {
+          if (textEdited) {
+            if (fields.length > 0) throw new Error('unsupported');
+            const editedCandidate = rawEditedText || '';
+            if (!editedCandidate.trim()) throw new Error('required');
+            body['edited_text'] = editedCandidate;
+          }
+        } else if (values['edited_text'] !== undefined) {
+          throw new Error('unsupported');
+        }
+        if (hasHardBlocks && !textEdited && !ackHardBlocks) {
+          throw new Error('voice_lint_ack_required');
+        }
+        if (rawEditReason) {
+          if (!VOICE_LINT_EDIT_REASONS.includes(rawEditReason as VoiceLintEditReason) || !textEdited) {
+            throw new Error('invalid_edit_reason');
+          }
+          body['edit_reason'] = rawEditReason;
+        }
+        if (hasHardBlocks && ackHardBlocks) {
+          body['ack_hard_blocks'] = true;
+        }
+        if (draftSha || lintReport) {
+          const effective = textEdited ? (rawEditedText || '') : (hasEditable ? originalEditable : '');
+          const sha = effective !== '' ? draftSha256(effective) : draftSha;
+          if (sha) body['approved_text_sha256'] = sha;
+        }
+      }
+    } else if (tool !== 'secret_run') {
+      const reason = (Wire.text(values, 'message') || Wire.text(values, 'feedback')).trim();
+      if (reason.length > MAX_DENY_REASON_LENGTH) throw new Error('invalid_deny_reason');
+      if (reason) body['message'] = reason;
+      if (rawEditReason) {
+        if (!VOICE_LINT_EDIT_REASONS.includes(rawEditReason as VoiceLintEditReason)) {
+          throw new Error('invalid_edit_reason');
+        }
+        body['edit_reason'] = rawEditReason;
+      }
     }
     return body;
   }
   if (request.kind === 'screen') {
     const dialog = screenDialog(request), revision = Wire.text(dialog, 'rev');
     if (revision && (request.revision !== revision || expectedRevision !== revision)) throw new Error('request_updated');
+    if (action === 'keys') {
+      const keys = Wire.strings(values, 'keys');
+      if (keys.length === 0) throw new Error('required');
+      const body = Wire.payload(['keys'], [keys]);
+      const rawText = typeof values['text'] === 'string' ? (values['text'] as string) : '';
+      if (rawText.length > 0) body['text'] = rawText;
+      return body;
+    }
     if (action === 'submit') {
       if (!Wire.bool(dialog, 'multi')) throw new Error('unsupported');
       const selected = Wire.strings(values, 'options');
@@ -648,6 +1792,13 @@ export function interactionHistoryResolution(request: Decision): Record<string, 
     if (Wire.text(result, 'feedback')) safe['feedback'] = Wire.text(result, 'feedback');
   } else if (request.kind === 'permission') {
     if (Wire.has(result, 'allow')) safe['allow'] = result['allow'];
+    if (result['always'] === true) safe['always'] = true;
+    const selectedSender = Wire.text(result, 'selected_sender');
+    if (selectedSender) safe['selected_sender'] = selectedSender;
+    const editedText = Wire.text(result, 'edited_text');
+    if (editedText) safe['edited_text'] = editedText;
+    const message = Wire.text(result, 'message') || Wire.text(result, 'feedback');
+    if (message) safe['message'] = message;
   } else if (request.kind === 'screen') {
     const key = Wire.text(result, 'option'), choice = interactionScreenOptions(request).find((item: InteractionChoice) => item.key === key);
     if (choice) safe['option_label'] = choice.label;

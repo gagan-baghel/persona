@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import traceback
 import unittest
 from unittest import mock
 
@@ -181,6 +182,61 @@ class SigningWorkerTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     worker.main()
         self.assertNotIn(self.password, output.getvalue())
+
+    def test_timeout_does_not_chain_secret_subprocess_cause(self):
+        timeout_err = subprocess.TimeoutExpired(
+            ["password-reader", self.password], 180, output=self.password, stderr=self.password
+        )
+        with mock.patch.object(worker.subprocess, "run", side_effect=timeout_err):
+            with self.assertRaisesRegex(ValueError, "could not complete") as caught:
+                worker.execute(["password-reader", self.password])
+        self.assertIsNone(caught.exception.__cause__)
+        self.assertTrue(caught.exception.__suppress_context__)
+        rendered = "".join(
+            traceback.format_exception(type(caught.exception), caught.exception, caught.exception.__traceback__)
+        )
+        self.assertNotIn(self.password, rendered)
+
+    def test_rejects_non_dict_payloads_empty_argv_and_cr_or_trailing_blank_passwords(self):
+        for bad_cfg in (None, [], "string", dict(self.config, password_command=[""]),
+                        dict(self.config, key_password_command=[""]),
+                        dict(self.config, ssh_target="user@"),
+                        dict(self.config, ssh_target="@host"),
+                        dict(self.config, expected_package="bad package")):
+            with self.subTest(config=bad_cfg), self.assertRaises(ValueError):
+                worker.validate_config(bad_cfg)
+
+        for bad_req in (None, [], "string"):
+            with self.subTest(request=bad_req), self.assertRaises(ValueError):
+                worker.validate_request(bad_req, self.config)
+
+        config_path = self.root / "array-config.json"
+        config_path.write_text(json.dumps([self.password]))
+        stderr = io.StringIO()
+        with mock.patch("sys.argv", ["worker", "--config", str(config_path)]), contextlib.redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as cm:
+                worker.main()
+        self.assertEqual(cm.exception.code, 1)
+        self.assertNotIn(self.password, stderr.getvalue())
+        self.assertNotIn("Traceback", stderr.getvalue())
+
+        for raw_out in ("secret\rother\n", "secret\n\n"):
+            with self.subTest(password_out=raw_out):
+                def custom_exec(command, *, environment=None):
+                    if command[0] == "password-reader":
+                        return raw_out
+                    return self.fake_execute(command, environment=environment)
+
+                with mock.patch.object(worker, "execute", side_effect=custom_exec), \
+                        mock.patch.object(worker, "sdk_tool", side_effect=lambda config, name: name):
+                    with self.assertRaisesRegex(ValueError, "multiline"):
+                        worker.run(self.config)
+
+    def test_remote_commit_streams_apk_digest_without_read_bytes(self):
+        self.assertEqual(self.run_worker(), "signed " + self.request["source_sha"])
+        commit_cmds = [cmd[-1] for cmd in self.calls if cmd[0] == "ssh" and "os.replace" in cmd[-1]]
+        self.assertEqual(len(commit_cmds), 1)
+        self.assertNotIn("read_bytes", commit_cmds[0])
 
 
 if __name__ == "__main__":

@@ -361,6 +361,12 @@ type OwnerAsk struct {
 	Run *TodoRunRef `json:"run,omitempty"`
 	// The label of the option the hub recommends; absent when none is.
 	Recommend string `json:"recommend,omitempty"`
+	// blocked: the owner answered this round and the answer is recorded, but the Agent's computer refused it before
+	// anything was typed (a dialog in its terminal). The round stays open until it is answered again, which resends the
+	// recorded answer (#25490). Absent otherwise.
+	Delivery string `json:"delivery,omitempty"`
+	// With delivery blocked: the answer recorded for this round (an option's label, or the owner's words).
+	Chosen string `json:"chosen,omitempty"`
 	// A decision's options, the recommended one first; absent when the ask has none.
 	Options []OwnerAskOption `json:"options,omitempty"`
 	// It can wait for the briefing: listed under Can wait, not counted. Written only when true.
@@ -783,11 +789,42 @@ type TodoAskAnswer struct {
 	Response string `json:"response,omitempty"`
 	// The owner's own words answering a decision, at most 4000 characters (400 beyond): sent to the to-do's Agent as
 	// they are, and kept with its decisions.
-	Text    string `json:"text,omitempty"`
-	Outcome string `json:"outcome,omitempty"`
+	Text string `json:"text,omitempty"`
+	// With a text answer and collaboration roles enabled, the runtime explicitly requested for a new worker if the
+	// existing session cannot continue. Does not switch a live or resumed session.
+	SuccessorRuntime string `json:"successor_runtime,omitempty"`
+	Outcome          string `json:"outcome,omitempty"`
 	// With outcome undo: the receipt the decline answered.
 	Receipt string `json:"receipt,omitempty"`
 }
+
+// TodoStillRunning: what the task's Agent still runs when the owner closed the task from an app (#25811): the owner's
+// press closes it at once, and the reply says this so the app can say it, with a way to that Agent's background tasks
+// and an Undo. Absent when nothing runs, and from a hub before it (which asked through a permission card instead).
+type TodoStillRunning struct {
+	// The Agent's computer.
+	MachineID wireids.MachineID `json:"machine_id"`
+	// The Agent's session.
+	SessionID wireids.SessionID `json:"session_id"`
+	// The Agent's title, as its rows say it.
+	Agent string `json:"agent"`
+	// What it still runs, in this order: a /loop, background work (a command or a running subagent), a monitor, a
+	// scheduled wake. Clients word each kind.
+	Kinds []string `json:"kinds"`
+	// When its scheduled wake is due, with kind wake.
+	WakeAt time.Time `json:"wake_at,omitzero"`
+}
+
+// Values of TodoStillRunningKind.
+const (
+	TodoStillRunningKindLoop       = "loop"
+	TodoStillRunningKindBackground = "background"
+	TodoStillRunningKindMonitor    = "monitor"
+	TodoStillRunningKindWake       = "wake"
+)
+
+// TodoStillRunningKinds are the values of TodoStillRunningKind, in order.
+var TodoStillRunningKinds = []string{"loop", "background", "monitor", "wake"}
 
 // TodoAskAnswered: the answer of POST /api/v1/todos/{id}/asks/{ask}/answer (#10465): what came of the answer, and the
 // to-do as it reads after it, so a client sets its row from one answer.
@@ -795,9 +832,14 @@ type TodoAskAnswered struct {
 	// The ask answered, as the path named it.
 	Ask     string `json:"ask"`
 	Outcome string `json:"outcome"`
-	// none: no Agent could receive the answer, which is recorded and handed to the to-do's supervisor to pass on. Absent
-	// when it reached the Agent or nothing had to be sent.
+	// none: no Agent could receive the answer, which is recorded and handed to the to-do's supervisor to pass on.
+	// pending: the answer is recorded but Agent delivery is not confirmed and may be retried after echo reconciliation.
+	// Absent when it reached the Agent or nothing had to be sent.
 	Delivered string `json:"delivered,omitempty"`
+	// With delivered pending: the reference of the answer's delivery receipt, by which the hub settles the receipts of
+	// the writes that were answered pending once the manager says how the delivery went (todo_answer_delivery, #25289).
+	// Apps need not read it.
+	DeliveryRef string `json:"delivery_ref,omitempty"`
 	// With outcome declined: the receipt outcome undo takes.
 	Receipt string `json:"receipt,omitempty"`
 	// The to-do's row with its view, as GET /api/v1/todos/{id} answers it under todo (for a step's ask, the to-do whose
@@ -855,6 +897,7 @@ var todoViewDefs = map[string]func() any{
 	"TodoRecap":          func() any { return new(TodoRecap) },
 	"TodoDecidePush":     func() any { return new(TodoDecidePush) },
 	"TodoAskAnswer":      func() any { return new(TodoAskAnswer) },
+	"TodoStillRunning":   func() any { return new(TodoStillRunning) },
 	"TodoAskAnswered":    func() any { return new(TodoAskAnswered) },
 	"TodoItemDetail":     func() any { return new(TodoItemDetail) },
 	"TodoCountsSections": func() any { return new(TodoCountsSections) },

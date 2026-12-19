@@ -61,6 +61,28 @@ class DeclarationTest(unittest.TestCase):
                    'a.ErrorBody': (['Parcelable'], False, ''), 'a.Doc': ([], False, '')}
         self.assertEqual({'a.HubFailure', 'a.Client$Refused', 'a.Doc$Stop'}, throwables(classes))
 
+    def test_throwables_simple_name_collision_is_order_independent(self):
+        alpha_first = {
+            'alpha.Base': ([], False, 'alpha/A.kt:1'),
+            'alpha.Wrapper': (['Base', 'Exception'], False, 'alpha/A.kt:2'),
+            'beta.Outer': ([], False, 'beta/B.kt:1'),
+            'beta.Outer$Base': (['Wrapper'], True, 'beta/B.kt:2'),
+            'beta.Outer$Sub': (['Base'], True, 'beta/B.kt:3'),
+            'gamma.CycleA': (['CycleB'], False, 'gamma/C.kt:1'),
+            'gamma.CycleB': (['CycleA'], False, 'gamma/C.kt:2'),
+        }
+        beta_first = dict(reversed(list(alpha_first.items())))
+        expected = {'alpha.Wrapper', 'beta.Outer$Base', 'beta.Outer$Sub'}
+        self.assertEqual(expected, throwables(alpha_first))
+        self.assertEqual(expected, throwables(beta_first))
+        self.assertEqual(
+            {
+                'beta.Outer$Base': ('beta.Outer', 'beta/B.kt:2'),
+                'beta.Outer$Sub': ('beta.Outer', 'beta/B.kt:3'),
+            },
+            uncovered(alpha_first, [('*', 'java.lang.Throwable')]),
+        )
+
     def test_where_clauses_and_function_supertypes_keep_supertypes_and_body(self):
         source = '''
             package demo

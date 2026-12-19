@@ -148,6 +148,11 @@ func (k *fakeKB) summary(id string) (string, bool) {
 
 func startKBProcess(t *testing.T, h *Manager, id, scopes string) {
 	t.Helper()
+	startRPCFixture(t, h, id, "PERSONA_TEST_EXTENSION_KB", `"permissions":{"hub":`+scopes+`}`)
+}
+
+func startRPCFixture(t *testing.T, h *Manager, id, env, fields string) {
+	t.Helper()
 	mux := h.routes()
 	dir := t.TempDir()
 	self, err := os.Executable()
@@ -155,12 +160,12 @@ func startKBProcess(t *testing.T, h *Manager, id, scopes string) {
 		t.Fatal(err)
 	}
 	quoted := "'" + strings.ReplaceAll(self, "'", "'\\''") + "'"
-	if err := os.WriteFile(filepath.Join(dir, "program"), []byte("#!/bin/sh\nPERSONA_TEST_EXTENSION_KB=1 exec "+quoted+" \"$@\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "program"), []byte("#!/bin/sh\n"+env+"=1 exec "+quoted+" \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	manifest := fmt.Sprintf(`{"manifest_version":1,"id":%q,"name":"KB process","version":"1.0.0",
+	manifest := fmt.Sprintf(`{"manifest_version":1,"id":%q,"name":"RPC process","version":"1.0.0",
 		"engines":{"extension_protocol":1},"runtime":{"command":{%q:"program"}},"activation_events":["on_startup"],
-		"contributes":{"events":[{"id":%q,"subscribe":["agent.finished"]}]},"permissions":{"hub":%s}}`, id, runtime.GOOS+"-"+runtime.GOARCH, id, scopes)
+		"contributes":{"events":[{"id":%q,"subscribe":["agent.finished"]}]},%s}`, id, runtime.GOOS+"-"+runtime.GOARCH, id, fields)
 	if err := os.WriteFile(filepath.Join(dir, extension.ManifestFile), []byte(manifest), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +178,7 @@ func startKBProcess(t *testing.T, h *Manager, id, scopes string) {
 	if code != 200 {
 		t.Fatalf("install %s: %d %v", id, code, installed)
 	}
-	waitLong(t, "the KB extension process", func() bool {
+	waitLong(t, "the RPC extension process", func() bool {
 		p := h.extensions.get(id)
 		return p != nil && p.proc != nil && p.proc.Ready()
 	})

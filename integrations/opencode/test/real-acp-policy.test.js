@@ -1,4 +1,4 @@
-// T2: a pinned real engine, deterministic fake model, no provider account.
+// A pinned engine, a deterministic fake model and no provider account.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs'
@@ -41,7 +41,9 @@ test('pinned process instructions preserve project/AGENTS instructions, survive 
       assert.equal(companion.live.get(id).turnError, '')
     }
     const systemFor = (marker) => {
-      const request = model.requests.findLast((request) => request.messages?.some((m) => m.role === 'user' && JSON.stringify(m.content).includes(marker)))
+      // Only the main, tool-enabled request carries the conversation's system prompt. A native title request repeats the
+      // user text without tools and, on 2.x, arrives after the main request.
+      const request = model.requests.findLast((request) => request.tools?.length && request.messages?.some((m) => m.role === 'user' && JSON.stringify(m.content).includes(marker)))
       assert.ok(request, 'the real engine must reach the fake model')
       return JSON.stringify(request.messages.filter((message) => message.role === 'system' || message.role === 'developer'))
     }

@@ -33,8 +33,8 @@ func (n *Node) desktopSession(id string) bool {
 		return false
 	}
 	x := readClaudeDesktopIndex(n.home)
-	_, named := x.visible[id]
-	return named || len(x.earlier[id]) > 0
+	_, named := x.Visible[id]
+	return named || len(x.Earlier[id]) > 0
 }
 
 // stoppedRefusal refuses a send to session id's stopped agent: nothing was typed.
@@ -44,11 +44,17 @@ func (n *Node) stoppedRefusal(id string) error {
 		map[string]any{"delivered": "none"})
 }
 
-// freshFork says session id is a branch nothing has started yet (fork.go): its first message starts it.
+// freshFork says session id is a branch nothing has started yet (fork.go): its first message starts it. The mark is
+// kept in the session's state too (sessionState.FreshFork), which outlives a node restart (#23004).
 func (n *Node) freshFork(id string) bool {
 	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.freshForks[id]
+	fresh := n.freshForks[id]
+	n.mu.Unlock()
+	if fresh || n.state == nil {
+		return fresh
+	}
+	st, ok := n.state.get(id)
+	return ok && st.FreshFork
 }
 
 // forkStarted: session id's branch has run, and is an agent like any other from now on.
@@ -56,11 +62,23 @@ func (n *Node) forkStarted(id string) {
 	n.mu.Lock()
 	delete(n.freshForks, id)
 	n.mu.Unlock()
+	if n.state != nil {
+		n.state.update(id, func(v *sessionState) bool {
+			if !v.FreshFork {
+				return false
+			}
+			v.FreshFork = false
+			return true
+		})
+	}
 }
 
 // markStopped makes a stopped agent's row read-only: it can be read and its terminal opened (the shell it left, or
 // Resume when there is none), nothing else.
-func (n *Node) markStopped(s *proto.Session) {
+func (n *Node) markStopped(s *proto.Session) { n.markStoppedIn(s, nil) }
+
+// markStoppedIn is markStopped with the list pass's path resolutions and guest-directory memo (nil for fresh checks).
+func (n *Node) markStoppedIn(s *proto.Session, pass *codexListPass) {
 	if s.SourceKind != "" || s.Assistant || s.Capabilities != nil || s.PaneID != "" || s.AgentSurface == "desktop" {
 		return
 	}
@@ -93,7 +111,7 @@ func (n *Node) markStopped(s *proto.Session) {
 	if _, runtime := engineRuntimes[kind]; runtime || n.hosts.Get(kind) == nil {
 		return
 	}
-	if n.isAssistantSession(s.SessionID) || n.runtimeAssistant(s.SessionID) || n.freshFork(s.SessionID) {
+	if n.isAssistantSessionIn(s.SessionID, pass) || n.runtimeAssistantIn(s.SessionID, pass) || n.freshFork(s.SessionID) {
 		return
 	}
 	n.noteGatewayStop(s)
@@ -232,7 +250,7 @@ func (n *Node) closeFinished(ctx context.Context, only string, preview bool) (ma
 		func() {
 			t := finishedTerminal{Pane: c.p.PaneID, SessionID: c.id, TabID: c.p.TabID, WorkspaceID: c.p.WorkspaceID}
 			if !preview {
-				release := n.recovery.lock(t.SessionID)
+				release := n.execution().Recovery().Take(t.SessionID)
 				defer release()
 			}
 			st, _ := n.state.get(t.SessionID)
@@ -243,7 +261,7 @@ func (n *Node) closeFinished(ctx context.Context, only string, preview bool) (ma
 					target, _, checkErr := n.orcaStoppedTarget(ctx, h, t.SessionID, t.Pane, st)
 					closedOrVerified, err = target.Handle != "", checkErr
 				} else {
-					unlock := n.typing.lock(t.SessionID)
+					unlock := n.execution().Writes().Take(t.SessionID)
 					defer unlock()
 					closedOrVerified, err = n.closeStoppedOrca(ctx, h, t.SessionID, t.Pane, st, func() error {
 						return n.saveStopCause(ctx, t.SessionID, proto.StopUser)

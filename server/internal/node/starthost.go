@@ -31,8 +31,8 @@ func (n *Node) startKind(ctx context.Context) string {
 	return n.defaultKind()
 }
 
-// withResumeHost keeps a retired session in its previous terminal host while that host remains enabled.
-// An explicit host wins; sessions without a remembered pane follow the machine default.
+// withResumeHost prefers an explicit host, then the saved pane's enabled host. Keep a missing
+// driver's kind even outside the selected set so the start refuses it instead of using the default.
 func (n *Node) withResumeHost(ctx context.Context, id string) context.Context {
 	if k, _ := ctx.Value(startHostKey{}).(string); k != "" {
 		return ctx
@@ -49,7 +49,7 @@ func (n *Node) withResumeHost(ctx context.Context, id string) context.Context {
 	}
 	if pane != "" {
 		kind := host.ParsePane(pane).Kind
-		if n.hostEnabled(kind) {
+		if n.hostEnabled(kind) || (proto.IsEngineHost(kind) && engineDrivers.checkAvailable(kind) != nil) {
 			return withStartHost(ctx, kind)
 		}
 	}
@@ -57,16 +57,20 @@ func (n *Node) withResumeHost(ctx context.Context, id string) context.Context {
 }
 
 // checkStartHost refuses a start naming a host the machine does not enable, or one that cannot start sessions; nothing
-// is started. "" is the default host, always fine here (the empty set is refused later). agy, the Antigravity
-// companion's terminal-less sessions (runtimeOfIn), is no engine host: a start naming it while no companion is
-// connected is refused with agy_companion_offline, which a start the hub sent there by default takes as its cue to
-// start again in the default host (#13447).
+// is started. "" is the default host, always fine here (the empty set is refused later). Antigravity companion
+// starts are handled by the runtime before this check. The hub may retry its own writable selection on the default
+// host after agy_companion_offline (#13447).
 func (n *Node) checkStartHost(kind string) error {
 	if kind == "" {
 		return nil
 	}
-	if kind == proto.HostAgy && !n.agyRuntimeConnected() {
-		return refusal(proto.CodeAgyCompanionOffline, i18n.T(i18n.Default, "rpc-errors."+proto.CodeAgyCompanionOffline), nil)
+	if kind == proto.HostAgy {
+		if !n.agyRuntimeConnected() {
+			return refusal(proto.CodeAgyCompanionOffline, i18n.T(i18n.Default, "rpc-errors."+proto.CodeAgyCompanionOffline), nil)
+		}
+		const reason = "agy_companion_launcher_unsupported"
+		return refusal(proto.CodeLauncherIncompatible, i18n.T(i18n.Default, "rpc-errors.agy_companion_launcher_unsupported"),
+			map[string]any{"reason": reason})
 	}
 	if !proto.IsEngineHost(kind) {
 		return fmt.Errorf("unknown host %q", kind)

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -6,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -95,6 +98,13 @@ func TestAgentsListKeepsFoldedHelperApprovalOnParent(t *testing.T) {
 		!strings.Contains(got, "interaction_id=child-approval") {
 		t.Fatalf("the parent must keep the child's answerable approval without a second row:\n%s", got)
 	}
+	if user := s.describeAgents(t.Context(), userNeedsYou, "", ""); user != got {
+		t.Fatalf("the open child approval must count once under its parent:\n%s", user)
+	}
+	f.hubCards[0].Delegating = true
+	if user := s.describeAgents(t.Context(), userNeedsYou, "", ""); strings.Contains(user, "session_id=") {
+		t.Fatalf("a held child approval cannot turn into a parent terminal wait:\n%s", user)
+	}
 }
 
 func TestAgentsListKeepsCrossMachineFoldedApprovalOnParent(t *testing.T) {
@@ -104,9 +114,9 @@ func TestAgentsListKeepsCrossMachineFoldedApprovalOnParent(t *testing.T) {
 		IsSubagent: true, ParentSessionID: "parent"}
 	child.SetSubagentProvenance("mac", "task-1", proto.SubagentOriginA2A)
 	lists := map[string][]proto.Session{"mac": {parent}, "box": {child}}
-	folds := foldFleet(lists, nil)
-	folds["mac"].apply(lists["mac"])
-	folds["box"].apply(lists["box"])
+	folds := fleetinventory.FoldFleet(lists, nil)
+	folds["mac"].Apply(lists["mac"])
+	folds["box"].Apply(lists["box"])
 	f.setSessions("mac", lists["mac"]...)
 	f.setSessions("box", lists["box"]...)
 	f.hubCards = []proto.Interaction{{
@@ -126,5 +136,8 @@ func TestAgentsListKeepsCrossMachineFoldedApprovalOnParent(t *testing.T) {
 	if strings.Count(byParentMachine, "session_id=") != 1 || !strings.Contains(byParentMachine, "session_id=parent ") ||
 		!strings.Contains(byParentMachine, "interaction_id=cross-approval") {
 		t.Fatalf("agents_list(machine=mac) dropped cross-machine folded child approval:\n%s", byParentMachine)
+	}
+	if user := s.describeAgents(t.Context(), userNeedsYou, "mac", ""); user != byParentMachine {
+		t.Fatalf("the badge lost a cross-machine approval:\n%s", user)
 	}
 }

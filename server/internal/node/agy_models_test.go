@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 func TestAgyModelList(t *testing.T) {
@@ -42,6 +43,8 @@ func fakeAgyModels(t *testing.T, home string) (catalog, calls string) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("ZDOTDIR", home)
+	writeFile(t, filepath.Join(home, ".zshenv"), "export PATH="+bin+":$PATH\n")
+	writeFile(t, filepath.Join(home, ".zshrc"), "export PATH="+bin+":$PATH\n")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	catalog, calls = filepath.Join(home, "catalog.txt"), filepath.Join(home, "agy-calls.txt")
 	t.Setenv("AGY_FIXTURE_CATALOG", catalog)
@@ -49,8 +52,7 @@ func fakeAgyModels(t *testing.T, home string) (catalog, calls string) {
 	t.Setenv("AGY_FIXTURE_FAILURE", "")
 	t.Setenv("AGY_FIXTURE_STDERR", "")
 	withShellLaunchers(t)
-	launcher := filepath.Join(bin, "agy")
-	writeFile(t, launcher, `#!/bin/sh
+	fakeexe.WriteMode(t, filepath.Join(bin, "agy"), `#!/bin/sh
 printf '%s\n' "$*" >> "$AGY_FIXTURE_CALLS"
 [ "$#" = 1 ] && [ "$1" = models ] || exit 2
 cat "$AGY_FIXTURE_CATALOG"
@@ -62,10 +64,7 @@ if [ -n "$AGY_FIXTURE_FAILURE" ]; then
   fi
   exit 1
 fi
-`)
-	if err := os.Chmod(launcher, 0o700); err != nil {
-		t.Fatal(err)
-	}
+`, 0o700)
 	// Let launchers.list discover the executable from PATH.
 	launcherCache.Lock()
 	oldCodex, oldSettings, oldScripts := launcherCache.codex, launcherCache.settings, launcherCache.scripts
@@ -161,11 +160,7 @@ func TestAgyLauncherModelsWithoutCompanion(t *testing.T) {
 func TestAgyLauncherModelsUsesConfiguredLauncher(t *testing.T) {
 	n, home := testNode(t)
 	catalog, calls := fakeAgyModels(t, home)
-	wrapper := filepath.Join(home, "bin", "my-agy")
-	writeFile(t, wrapper, "#!/bin/sh\nprintf 'wrapper\\n' >> \"$AGY_FIXTURE_CALLS\"\nexec agy \"$@\"\n")
-	if err := os.Chmod(wrapper, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	fakeexe.WriteMode(t, filepath.Join(home, "bin", "my-agy"), "#!/bin/sh\nprintf 'wrapper\\n' >> \"$AGY_FIXTURE_CALLS\"\nexec agy \"$@\"\n", 0o700)
 	writeFile(t, catalog, "custom-medium\tConfigured Model\n")
 	raw, err := nodeCall(t, n, "launchers.models", map[string]any{
 		"name": "my-agy", "host": proto.EngineHerdr, "agent_type": agyAgent, "configured": true,

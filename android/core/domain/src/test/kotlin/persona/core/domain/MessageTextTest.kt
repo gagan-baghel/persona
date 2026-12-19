@@ -12,6 +12,17 @@ class MessageTextTest {
         assertTrue(text.files.isEmpty())
     }
 
+    @Test fun imageBlocksKeepRemoteAbsoluteAndHomePaths() {
+        val paths = listOf("/tmp/photo.jpg", """C:\Temp\first.jpg""", "E:/uploads/second.jpg",
+            """\\server\share\third.jpg""", "~/fourth.jpg", """~\fifth.jpg""")
+        val invalid = listOf("", "   ", "photo.jpg", "C:relative.jpg", "C:", "~other/photo.jpg",
+            """\\server""", "C:/bad\rphoto.jpg", "C:/bad\u0000photo.jpg")
+        val body = (paths + invalid).joinToString("\r\n")
+        val parsed = messageText("See these photos\r\n<attached_images>\r\n$body\r\n</attached_images>")
+        assertEquals("See these photos", parsed.text)
+        assertEquals(paths, parsed.images)
+    }
+
     @Test fun onlyPhotosLeaveNoText() {
         val text = messageText("<attached_images>\n/Users/me/.persona/uploads/photo.jpg\n</attached_images>")
         assertEquals("", (text.text).zhAny())

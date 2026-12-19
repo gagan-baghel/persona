@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.captureToImage
@@ -27,13 +28,16 @@ import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -43,8 +47,21 @@ import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.Machine
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.*
+import persona.core.contracts.generated.MemoryDreamChange
+import persona.core.contracts.generated.MemoryDreamCurrent
+import persona.core.contracts.generated.MemoryDreamKind
+import persona.core.contracts.generated.MemoryDreamOperationID
+import persona.core.contracts.generated.MemoryDreamPhase
+import persona.core.contracts.generated.MemoryDreamReason
+import persona.core.contracts.generated.MemoryDreamRun
+import persona.core.contracts.generated.MemoryDreamSource
+import persona.core.contracts.generated.MemoryDreamSourceKind
+import persona.core.contracts.generated.MemoryDreamState
+import persona.core.contracts.generated.MemoryDreamStatus
+import persona.core.contracts.generated.MemoryDreamUndo
 import persona.core.designsystem.*
 import persona.feature.assistant.R
+import kotlinx.coroutines.test.runTest
 import java.io.File
 import java.time.Instant
 
@@ -111,6 +128,177 @@ class AssistantSettingsShotsTest {
     @Config(sdk = [35], qualifiers = "ja-w400dp-h1800dp-xhdpi")
     @Test fun memoryDreamingJapanese() = memoryDreamingShots("ja", "朝のまとめ", "朝のまとめは1画面以内、結論を先に。")
 
+    @Config(sdk = [35], qualifiers = "en-w400dp-h980dp-xhdpi")
+    @Test fun memoryOrganizationReviewOpensSourceAndKeepsNewerEdits() {
+        val sourceHref = "/persona/sample?machine=workstation&at=owner-message"
+        val source = MemoryDreamSource(sourceHref, MemoryDreamSourceKind.Message)
+        val change = MemoryDreamChange(before = "Start with a greeting.", after = "Start with the decision.",
+            summary = "Start with the decision.", sources = listOf(source), undo = MemoryDreamUndo.Available)
+        val run = MemoryDreamRun(id = MemoryDreamOperationID("sample-run"), kind = MemoryDreamKind.Preferences, state = MemoryDreamState.Changed,
+            startedAt = "2026-12-08T03:25:01Z", finishedAt = "2026-12-08T03:25:07Z", change = change)
+        val current = MemoryDreamCurrent(MemoryDreamPhase.Waiting, MemoryDreamReason.ComputerOffline)
+        val management = FakeManagement("Morning", "Keep it short.").apply {
+            config = config.copy(memoryDreaming = true)
+            dreams = MemoryDreamStatus(current, run, listOf(run))
+        }
+        var opened: SessionKey? = null
+        var dark by mutableStateOf(false)
+        AssistantSettingsPreview.open = "memory"
+        rule.setContent {
+            PersonaTheme(darkTheme = dark, reduceMotion = true, style = AppStyle.Glass) {
+                val roster = ManagerRoster(listOf(HubManager("assistant", "Persona", online = true, isDefault = true)), "assistant")
+                CompositionLocalProvider(LocalManagerRoster provides roster) {
+                    Box(Modifier.testTag("memory-organization-shot").fillMaxSize().background(PersonaTheme.palette.background)) {
+                        AssistantSettingsScreen(management, machines, onBack = {}, onOpenConversation = { opened = it })
+                    }
+                }
+            }
+        }
+        rule.onNodeWithTag("memory-dream-current").assertExists()
+        rule.onNodeWithText("Waiting to organize").assertExists()
+        captureMemoryOrganization("overview-light")
+        rule.onNodeWithText("Memory updated").performClick()
+        rule.onNodeWithText("Before").assertExists()
+        rule.onNodeWithText("After").assertExists()
+        rule.onNodeWithText("Open source message 1").performClick()
+        assertEquals(SessionKey("workstation", "sample"), opened)
+        captureMemoryOrganization("details-light")
+        rule.runOnIdle { dark = true }
+        captureMemoryOrganization("details-dark")
+        rule.onNodeWithText("Undo change").performClick()
+        rule.onAllNodesWithText("Undo change").onLast().performClick()
+        rule.onNodeWithText("Memory was edited later. The newer edits were kept.").assertExists()
+        assertEquals(listOf("sample-run"), management.undoCalls)
+        captureMemoryOrganization("conflict-dark")
+    }
+
+    @Config(sdk = [35], qualifiers = "en-w400dp-h980dp-xhdpi")
+    @Test fun memoryOrganizationHidesDeletedSourceContentAndOpensRemainingSource() {
+        val deleted = "Original conversation was deleted"
+        val staleSummary = "Retired summary"
+        val staleBefore = "Retired previous value"
+        val staleAfter = "Retired new value"
+        val change = MemoryDreamChange(before = staleBefore, after = staleAfter, summary = staleSummary,
+            undo = MemoryDreamUndo.Available, sourceDeleted = true)
+        val run = MemoryDreamRun(id = MemoryDreamOperationID("deleted-run"), kind = MemoryDreamKind.Preferences, state = MemoryDreamState.Changed, change = change)
+        val remaining = MemoryDreamSource("/persona/remaining?machine=workstation&at=owner-message", MemoryDreamSourceKind.Message)
+        val mixed = run.copy(id = MemoryDreamOperationID("mixed-run"), kind = MemoryDreamKind.CommunicationStyle, change = change.copy(sources = listOf(remaining)))
+        val current = MemoryDreamCurrent(MemoryDreamPhase.Waiting, MemoryDreamReason.NoInput)
+        val management = FakeManagement("Morning", "Keep it short.").apply {
+            config = config.copy(memoryDreaming = true)
+            dreams = MemoryDreamStatus(current, run, listOf(run, mixed))
+        }
+        var dark by mutableStateOf(false)
+        var opened: SessionKey? = null
+        AssistantSettingsPreview.open = "memory"
+        rule.setContent {
+            PersonaTheme(darkTheme = dark, reduceMotion = true, style = AppStyle.Glass) {
+                val roster = ManagerRoster(listOf(HubManager("assistant", "Persona", online = true, isDefault = true)), "assistant")
+                CompositionLocalProvider(LocalManagerRoster provides roster) {
+                    Box(Modifier.testTag("memory-organization-shot").fillMaxSize().background(PersonaTheme.palette.background)) {
+                        AssistantSettingsScreen(management, machines, onBack = {}, onOpenConversation = { opened = it })
+                    }
+                }
+            }
+        }
+        rule.onNodeWithText(deleted, substring = true).assertExists()
+        rule.onNodeWithText(staleSummary, substring = true).assertDoesNotExist()
+        captureMemoryOrganization("deleted-latest-light")
+
+        rule.onNodeWithText("Memory updated").performClick()
+        rule.onNodeWithText(deleted).assertExists()
+        for (retired in listOf("Before", "After", "Sources", staleBefore, staleAfter, staleSummary)) {
+            rule.onNodeWithText(retired).assertDoesNotExist()
+        }
+        rule.onNodeWithText("Open source", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Undo change").assertExists()
+        captureMemoryOrganization("deleted-details-light")
+
+        rule.onNodeWithContentDescription("Back").performClick()
+        rule.onNodeWithText("Organization history").performClick()
+        rule.onAllNodesWithText(deleted, substring = true).assertCountEquals(2)
+        rule.onNodeWithText(staleSummary, substring = true).assertDoesNotExist()
+        captureMemoryOrganization("deleted-history-light")
+
+        rule.onNodeWithText("Communication preferences", substring = true).performClick()
+        rule.onNodeWithText(deleted).assertExists()
+        rule.onAllNodesWithText("Open source", substring = true).assertCountEquals(1)
+        rule.onNodeWithText("Open source message 1").performClick()
+        assertEquals(SessionKey("workstation", "remaining"), opened)
+        rule.onNodeWithText("Undo change").assertExists()
+        rule.runOnIdle { dark = true }
+        captureMemoryOrganization("deleted-with-remaining-source-dark")
+    }
+
+    @Config(sdk = [35], qualifiers = "en-w400dp-h980dp-xhdpi")
+    @Test fun memoryOrganizationShowsCurrentAndLastResultSeparately() {
+        val run = MemoryDreamRun(id = MemoryDreamOperationID("sample-run"), kind = MemoryDreamKind.Preferences,
+            startedAt = "2026-12-08T03:25:01Z", finishedAt = "2026-12-08T03:25:07Z")
+        val off = MemoryDreamStatus(MemoryDreamCurrent(MemoryDreamPhase.Off, MemoryDreamReason.Disabled))
+        val waiting = MemoryDreamStatus(MemoryDreamCurrent(MemoryDreamPhase.Waiting, MemoryDreamReason.NoInput))
+        val running = MemoryDreamStatus(MemoryDreamCurrent(MemoryDreamPhase.Running))
+        val unchanged = run.copy(state = MemoryDreamState.NoChange)
+        val failure = run.copy(state = MemoryDreamState.Failed, reason = MemoryDreamReason.Model)
+        val cases = listOf(
+            Triple("off", "Automatic organization is off", off),
+            Triple("running", "Organizing memory", running),
+            Triple("unchanged", "Completed without changes", waiting.copy(last = unchanged, history = listOf(unchanged))),
+            Triple("failed", "Could not organize memory", waiting.copy(last = failure, history = listOf(failure))),
+        )
+        var status by mutableStateOf(off)
+        var dark by mutableStateOf(false)
+        val management = FakeManagement("Morning", "Keep it short.")
+        rule.setContent {
+            PersonaTheme(darkTheme = dark, reduceMotion = true, style = AppStyle.Glass) {
+                val roster = ManagerRoster(listOf(HubManager("assistant", "Persona", online = true, isDefault = true)), "assistant")
+                CompositionLocalProvider(LocalManagerRoster provides roster) {
+                    Box(Modifier.testTag("memory-organization-shot").fillMaxSize().background(PersonaTheme.palette.background)) {
+                        key(status) {
+                            management.config = management.config.copy(memoryDreaming = status.current.state != MemoryDreamPhase.Off)
+                            management.dreams = status
+                            AssistantSettingsPreview.open = "memory"
+                            AssistantSettingsScreen(management, machines, onBack = {})
+                        }
+                    }
+                }
+            }
+        }
+        for ((file, label, value) in cases) {
+            rule.runOnIdle { status = value }
+            rule.onNodeWithText(label).assertExists()
+            for (night in listOf(false, true)) {
+                rule.runOnIdle { dark = night }
+                captureMemoryOrganization("$file-${if (night) "dark" else "light"}")
+            }
+        }
+    }
+
+    @Config(sdk = [35])
+    @Test fun memoryOrganizationRetryUsesTheSameRunAfterMissingReceipt() = runTest {
+        val run = MemoryDreamRun(id = MemoryDreamOperationID("sample-run"), kind = MemoryDreamKind.Preferences, state = MemoryDreamState.Changed,
+            change = MemoryDreamChange(after = "Use short answers", undo = MemoryDreamUndo.Available))
+        val management = FakeManagement("Morning", "Keep it short.").apply {
+            dreams = MemoryDreamStatus(last = run, history = listOf(run))
+            undoOutcome = MemoryDreamUndo.Undone
+            loseUndoResponse = true
+        }
+        val model = MemoryDreamFeedbackModel(management)
+        assertTrue(model.load())
+        model.undo(run.id.raw)
+        assertEquals(run.id.raw, model.state.value.undoFailed)
+        model.undo(run.id.raw)
+        assertEquals(MemoryDreamUndo.Undone, model.state.value.run(run.id.raw)?.change?.undo)
+        assertEquals(listOf(run.id.raw, run.id.raw), management.undoCalls)
+        assertEquals(1, management.undoEffects)
+    }
+
+    private fun captureMemoryOrganization(name: String) {
+        val path = System.getenv("PERSONA_MEMORY_ANDROID_SHOTS") ?: return
+        val output = File(path).also { it.mkdirs() }.resolve("android-memory-$name.png")
+        val image = rule.onNodeWithTag("memory-organization-shot").captureToImage().asAndroidBitmap()
+        output.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+    }
+
     private class FakeManagement(memoryTitle: String, memoryBody: String) : AssistantManagement {
         private val updated = Instant.now().minusSeconds(3_600).toString()
         var config = AssistantConfig(machineId = "workstation", launcher = "claude", cwd = "/home/me/.persona/assistant",
@@ -128,6 +316,11 @@ class AssistantSettingsShotsTest {
             SavedPlace("home", "Home", "1 Main Street", 31.23040, 121.47370, 150),
             SavedPlace("office", "Office", "2 Work Road", 31.20000, 121.50000, 300),
         )
+        var dreams: MemoryDreamStatus? = null
+        var undoOutcome: MemoryDreamUndo = MemoryDreamUndo.Conflict
+        var loseUndoResponse = false
+        var undoEffects = 0
+        val undoCalls = mutableListOf<String>()
         override suspend fun warm() {}
         override suspend fun config() = config
         override suspend fun updateConfig(update: AssistantConfigUpdate): AssistantConfig {
@@ -147,6 +340,20 @@ class AssistantSettingsShotsTest {
         override suspend fun notes() = AssistantNotes()
         override suspend fun setNotes(text: String) {}
         override suspend fun memory() = files
+        override suspend fun memoryDreams() = dreams
+        override suspend fun undoMemoryDream(id: String): MemoryDreamStatus {
+            undoCalls += id
+            val previous = checkNotNull(dreams)
+            val run = checkNotNull(previous.last)
+            val change = run.change
+            if (change?.undo != MemoryDreamUndo.Available) return previous
+            val updated = run.copy(change = change.copy(undo = undoOutcome))
+            val next = previous.copy(last = updated, history = listOf(updated))
+            dreams = next
+            if (undoOutcome == MemoryDreamUndo.Undone) undoEffects++
+            if (loseUndoResponse) throw java.io.IOException("Response lost")
+            return next
+        }
         override suspend fun saveMemory(name: String, content: String) {}
         override suspend fun deleteMemory(name: String) {}
         override suspend fun places() = places

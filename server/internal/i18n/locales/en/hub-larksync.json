@@ -1,5 +1,5 @@
 {
-  "unavailable": "Daily sync isn't available on this hub",
+  "unavailable": "Daily sync isn't available on this Persona server",
   "settings_unavailable": "Couldn't read the daily sync settings. Try again in a moment",
   "no_bot": "That bot isn't set up for daily sync",
   "no_binding": "That account isn't connected to daily sync",
@@ -14,5 +14,6 @@
   "reauth_title": "Lark sync needs your OK again",
   "reauth_body_one": "Authorize {label} again within {count} day so the daily sync keeps going",
   "reauth_body_other": "Authorize {label} again within {count} days so the daily sync keeps going",
-  "account_n": "Account {n}"
+  "account_n": "Account {n}",
+  "tokens_from_extension": "This app's tokens come from an extension, so this step isn't available: it needs the app secret. Add Persona's return address in the app's developer console instead, or switch the bot back to its App Secret."
 }

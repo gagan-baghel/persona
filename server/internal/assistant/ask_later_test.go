@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -8,57 +10,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// ask_user with wait false raises its card and returns at once; whatever ends the card is told to the asking
-// conversation as one message (#4928, ask_later.go). All ids are placeholders.
+const askLaterContext = `{"title":"Rollout comparison","fallback":"Canary covers one region.","sections":[{"items":[{"type":"text","text":"One region"}]}]}`
 
-const askLaterArgs = `{"why_owner":"priority","wait":false,"questions":[{"question":"Merge the release PR now?","header":"Merge","options":[` +
-	`{"label":"Merge (Recommended)","description":"CI is green"},{"label":"Wait","description":"until the review is in"}]}]}`
+var askLaterWithContext = `{"context_view": ` + askLaterContext + `,` + askLaterArgs[1:]
 
-// askLater has c1x1x1 ask without waiting and returns the card it put up and what the tool said. The call must not
-// block: it runs on the test's own goroutine.
-func (e *askTodoEnv) askLater(args string) (proto.Interaction, string) {
-	e.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	before := map[string]bool{}
-	for _, q := range e.s.pendingQuestions() {
-		before[q.ID] = true
-	}
-	text, err := e.s.toolAskUser(ctx, "server", "c1x1x1", json.RawMessage(args))
-	if err != nil {
-		e.t.Fatalf("ask_user: %v", err)
-	}
-	for _, q := range e.s.pendingQuestions() {
-		if !before[q.ID] {
-			return q, text
-		}
-	}
-	e.t.Fatal("ask_user with wait false put up no card")
-	return proto.Interaction{}, ""
-}
+const askLaterBody = "**Rollout draft**\n\nPilot one region."
 
-// end hands the question's card its end, as askOnPhone (or a hub that keeps the cards) does.
-func (e *askTodoEnv) end(id, answer string) error {
-	_, err := e.s.Action(context.Background(), Action{Op: "answer", InteractionID: id, Answer: json.RawMessage(answer)})
-	return err
-}
+var askLaterWithBody = strings.Replace(askLaterWithContext, `"header":`, `"body":"**Rollout draft**\n\nPilot one region.","body_format":"markdown","header":`, 1)
 
-func (e *askTodoEnv) mustEnd(id, answer string) {
-	e.t.Helper()
-	if err := e.end(id, answer); err != nil {
-		e.t.Fatal(err)
-	}
-}
-
-// With wait false the tool returns at once, with the card out as a waiting question's is (the same questions, tool
-// name and 2-hour expiry) and saying the answer comes later; the owner's answer then goes to the conversation as one
-// message that quotes the question and the answer, and the card is gone. A second answer finds no question.
+// With wait false the card keeps its usual expiry and sends exactly one answer back to the conversation (#4928).
 func TestAskUserNoWaitReturnsAtOnceAndTheAnswerComesAsAMessage(t *testing.T) {
 	e := newAskTodoEnv(t, nil)
 	ix, text := e.askLater(askLaterArgs)
@@ -67,7 +34,7 @@ func TestAskUserNoWaitReturnsAtOnceAndTheAnswerComesAsAMessage(t *testing.T) {
 			t.Errorf("tool result lacks %q: %q", want, text)
 		}
 	}
-	if ix.ToolName != "ask_user" || ix.Kind != proto.IxQuestion || !ix.CanCancel || !ix.Resumable || len(ix.Questions) != 1 ||
+	if ix.ToolName != "ask_user" || ix.Kind != proto.IxQuestion || !ix.CanCancel || !ix.NoHandBack || !ix.Resumable || len(ix.Questions) != 1 ||
 		ix.SessionID != "c1x1x1" || ix.SessionTitle != "Release chat" {
 		t.Fatalf("card %+v", ix)
 	}
@@ -81,6 +48,10 @@ func TestAskUserNoWaitReturnsAtOnceAndTheAnswerComesAsAMessage(t *testing.T) {
 	got := e.told("c1x1x1")
 	if len(got) != 1 {
 		t.Fatalf("%d messages to the conversation, want 1: %q", len(got), got)
+	}
+	src := prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: got[0]})
+	if src == nil || src.Kind != proto.SourceNotice || !src.OwnerSubscribed || src.OwnerQuoted {
+		t.Fatalf("owner answer lost its provenance in the transcript: %+v", src)
 	}
 	when := ix.CreatedAt.In(e.s.location(context.Background())).Format("01-02 15:04")
 	for _, want := range []string{when, "Merge the release PR now? → Wait", "wait: false"} {
@@ -103,14 +74,13 @@ func TestAskUserNoWaitReturnsAtOnceAndTheAnswerComesAsAMessage(t *testing.T) {
 	}
 }
 
-// wait true, like no wait at all, holds the call until the answer: the default did not change.
 func TestAskUserWaitTrueStillHoldsTheTurn(t *testing.T) {
 	e := newAskTodoEnv(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	done := make(chan string, 1)
 	go func() {
-		text, _ := e.s.toolAskUser(ctx, "server", "c1x1x1", json.RawMessage(strings.Replace(askLaterArgs, `"wait":false`, `"wait":true`, 1)))
+		text, _ := e.s.toolAskUser(ctx, "server", "c1x1x1", json.RawMessage(strings.Replace(askLaterWithContext, `"wait":false`, `"wait":true`, 1)))
 		done <- text
 	}()
 	var ix proto.Interaction
@@ -126,8 +96,8 @@ func TestAskUserWaitTrueStillHoldsTheTurn(t *testing.T) {
 		t.Fatalf("returned before the answer: %q", text)
 	case <-time.After(50 * time.Millisecond):
 	}
-	if ix.Resumable {
-		t.Error("a waiting question's card is resumable")
+	if ix.Resumable || string(ix.ContextView) != askLaterContext || strings.Contains(string(ix.ToolInput), "context_view") {
+		t.Errorf("waiting card is resumable or its evidence is missing or duplicated: %+v", ix)
 	}
 	e.mustEnd(ix.ID, `{"answers":{"Merge the release PR now?":"Wait"}}`)
 	if text := <-done; !strings.Contains(text, "The user answered") {
@@ -181,6 +151,9 @@ func TestAskUserNoWaitClosedCardIsToldOnce(t *testing.T) {
 			if !strings.Contains(got[0], "Merge the release PR now?") || !strings.Contains(got[0], "没有得到回答") || strings.Contains(got[0], "→") {
 				t.Fatalf("message:\n%s", got[0])
 			}
+			if src := prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: got[0]}); src != nil && src.OwnerSubscribed {
+				t.Fatalf("unanswered close marked as owner-visible: %+v", src)
+			}
 			if list := e.askTodos(); len(list) != 0 {
 				t.Fatalf("to-dos: %+v", list)
 			}
@@ -188,26 +161,26 @@ func TestAskUserNoWaitClosedCardIsToldOnce(t *testing.T) {
 	}
 }
 
-// A card that expires unanswered becomes the to-do any expired ask_user becomes, and the conversation is told so in
-// one message naming it; closing that to-do later tells it once more, by the to-do's own path.
 func TestAskUserNoWaitExpiredCardBecomesATodoAndSaysSo(t *testing.T) {
 	e := newAskTodoEnv(t, nil)
-	ix, _ := e.askLater(askLaterArgs)
+	ix, _ := e.askLater(askLaterWithContext)
 	e.mustEnd(ix.ID, `{"dismiss":true,"reason":"`+proto.DismissedExpired+`"}`)
 	todo := e.onlyAskTodo()
-	if todo.ID != askTodoID(ix) || todo.Title != "Merge the release PR now?" {
+	if todo.ID != askTodoID(ix) || todo.Title != "Merge the release PR now?" || !strings.Contains(todo.Notes, "Canary covers one region.") {
 		t.Fatalf("to-do %+v", todo)
 	}
 	got := e.told("c1x1x1")
 	if len(got) != 1 || !strings.Contains(got[0], todo.ID) || !strings.Contains(got[0], "Merge the release PR now?") {
 		t.Fatalf("told %q", got)
 	}
+	if src := prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: got[0]}); src != nil && src.OwnerSubscribed {
+		t.Fatalf("expiry marked as owner-visible: %+v", src)
+	}
 	e.must("PATCH", "/api/v1/todos/"+todo.ID, `{"done":true}`)
 	waitFor(t, "told the to-do was closed", func() bool { return len(e.told("c1x1x1")) == 2 })
 }
 
-// The owner writing in the conversation does not take a no-wait question back (no turn is held behind it): the card
-// stays up and its answer still goes, once.
+// Writing in the conversation leaves a no-wait question available for one answer.
 func TestAskUserNoWaitCardStaysWhenTheUserWritesInTheChat(t *testing.T) {
 	e := newAskTodoEnv(t, nil)
 	ix, _ := e.askLater(askLaterArgs)
@@ -227,8 +200,8 @@ func TestAskUserNoWaitCardStaysWhenTheUserWritesInTheChat(t *testing.T) {
 // With several questions, the message lists each answer given and says the others got none.
 func TestAskUserNoWaitSaysWhichQuestionsGotNoAnswer(t *testing.T) {
 	e := newAskTodoEnv(t, nil)
-	ix, _ := e.askLater(`{"why_owner":"priority","wait":false,"questions":[{"question":"Merge?","options":[{"label":"Yes"},{"label":"No"}]},` +
-		`{"question":"Tag it?","options":[{"label":"Yes"},{"label":"No"}]}]}`)
+	ix, _ := e.askLater(`{"why_owner":"priority","prior_decision":"none","new_context":"new case","wait":false,"questions":[{"question":"Merge?","recommend":"Yes","options":[{"label":"Yes"},{"label":"No"}]},` +
+		`{"question":"Tag it?","recommend":"Yes","options":[{"label":"Yes"},{"label":"No"}]}]}`)
 	e.mustEnd(ix.ID, `{"answers":{"Tag it?":"No"}}`)
 	got := e.told("c1x1x1")
 	if len(got) != 1 || !strings.Contains(got[0], "Tag it? → No") || strings.Contains(got[0], "Merge? →") || !strings.Contains(got[0], "没有答") {
@@ -240,21 +213,39 @@ func TestAskUserNoWaitSaysWhichQuestionsGotNoAnswer(t *testing.T) {
 // reports the same card (same id, so the queue claims it again instead of asking anew), and takes its answer. Once
 // told, the record is gone.
 func TestAskUserNoWaitSurvivesAManagerRestart(t *testing.T) {
-	st := &memStore{}
-	e := newAskTodoEnv(t, st)
-	ix, _ := e.askLater(askLaterArgs)
-	again := newAskTodoEnv(t, st) // a new manager on the same store
-	qs := again.s.pendingQuestions()
-	if len(qs) != 1 || qs[0].ID != ix.ID || !qs[0].Resumable || !qs[0].ExpiresAt.Equal(ix.ExpiresAt) || len(qs[0].Questions) != 1 {
-		t.Fatalf("the restarted manager reports %+v, want card %s back", qs, ix.ID)
+	check := func(t *testing.T, st Store) {
+		e := newAskTodoEnv(t, st)
+		ix, _ := e.askLater(askLaterWithBody)
+		var savedArgs struct {
+			Questions []map[string]json.RawMessage `json:"questions"`
+		}
+		if err := json.Unmarshal(ix.ToolInput, &savedArgs); err != nil || len(savedArgs.Questions) != 1 ||
+			savedArgs.Questions[0]["body"] != nil || savedArgs.Questions[0]["body_format"] != nil {
+			t.Fatalf("saved arguments should keep the question without a duplicate body: %s, %v", ix.ToolInput, err)
+		}
+		again := newAskTodoEnv(t, st)
+		qs := again.s.pendingQuestions()
+		if len(qs) != 1 || qs[0].ID != ix.ID || !qs[0].Resumable || !qs[0].ExpiresAt.Equal(ix.ExpiresAt) || len(qs[0].Questions) != 1 {
+			t.Fatalf("the restarted manager reports %+v, want card %s back", qs, ix.ID)
+		}
+		q := qs[0].Questions[0]
+		if q.Question != "Merge the release PR now?" || !strings.HasPrefix(q.Body, askLaterBody) || q.BodyFormat != "markdown" {
+			t.Fatalf("restored question = %+v", q)
+		}
+		view, _, err := wire.ParseContextView(qs[0].ContextView)
+		if err != nil || view.Fallback != "Canary covers one region." {
+			t.Fatalf("restored context_view = %s, %v", qs[0].ContextView, err)
+		}
+		again.mustEnd(ix.ID, `{"answers":{"Merge the release PR now?":"Wait"}}`)
+		if got := again.told("c1x1x1"); len(got) != 1 || !strings.Contains(got[0], "Merge the release PR now? → Wait") {
+			t.Fatalf("told %q", got)
+		}
+		if qs := newAskTodoEnv(t, st).s.pendingQuestions(); len(qs) != 0 {
+			t.Fatalf("an answered question is back after another restart: %+v", qs)
+		}
 	}
-	again.mustEnd(ix.ID, `{"answers":{"Merge the release PR now?":"Wait"}}`)
-	if got := again.told("c1x1x1"); len(got) != 1 || !strings.Contains(got[0], "→ Wait") {
-		t.Fatalf("told %q", got)
-	}
-	if qs := newAskTodoEnv(t, st).s.pendingQuestions(); len(qs) != 0 {
-		t.Fatalf("an answered question is back after another restart: %+v", qs)
-	}
+	t.Run("memory", func(t *testing.T) { check(t, &memStore{}) })
+	t.Run("postgres", func(t *testing.T) { check(t, todoTestDB(t)) })
 }
 
 // A card whose time ran out while no manager was there is ended by the next one with a bare dismiss (the history says
@@ -363,7 +354,7 @@ func TestAskUserNoWaitCardOnTheQueueIsAnsweredFromAnywhere(t *testing.T) {
 	// A manager started on the same history and settings while a card waits puts the same card back on its queue and
 	// takes the answer.
 	ix = a.askLater(t, a.s)
-	next := withSettings(t, a.f, New(Options{Hub: a.f, Store: func() Store { return a.mem }, Logf: testLogf(t), Devices: hookDevs{a.d, a.nudgeRig}}))
+	next := withSettings(t, a.f, New(Options{Hub: a.f, Store: func() Store { return a.mem }, Logf: testLogf(t), Devices: hookDevs(a.d, a.nudgeRig)}))
 	next.fleet.interactions = map[string]*pending{}
 	next.publish(context.Background())
 	waitFor(t, "the card back on the new manager's queue", func() bool { _, up := next.pendingIx(ix.ID); return up })
@@ -379,7 +370,7 @@ func TestAskUserNoWaitCardOnTheQueueIsAnsweredFromAnywhere(t *testing.T) {
 func TestAskUserNoWaitCardIsClaimedBackAfterARestart(t *testing.T) {
 	a := newAskRig(t)
 	ix := a.askLater(t, a.s)
-	next := withSettings(t, a.f, New(Options{Hub: a.f, Store: func() Store { return a.mem }, Logf: testLogf(t), Devices: hookDevs{a.d, a.nudgeRig}}))
+	next := withSettings(t, a.f, New(Options{Hub: a.f, Store: func() Store { return a.mem }, Logf: testLogf(t), Devices: hookDevs(a.d, a.nudgeRig)}))
 	p := &pending{ix: ix, done: make(chan proto.Resolution, 1)} // as restoreInteractions takes a resumable card back
 	next.fleet.mu.Lock()
 	next.fleet.interactions = map[string]*pending{ix.ID: p}
@@ -400,28 +391,7 @@ func TestAskUserNoWaitCardIsClaimedBackAfterARestart(t *testing.T) {
 	waitFor(t, "the question gone once its answer went", func() bool { return len(next.pendingQuestions()) == 0 })
 }
 
-// askLater has s1 ask without waiting on s and waits until its card is on the queue.
-func (a *askRig) askLater(t *testing.T, s *Service) proto.Interaction {
-	t.Helper()
-	args := strings.Replace(askUserArgs, `{"why_owner"`, `{"wait":false,"why_owner"`, 1)
-	if _, err := s.toolAskUser(context.Background(), "mac", "s1", json.RawMessage(args)); err != nil {
-		t.Fatal(err)
-	}
-	var ix proto.Interaction
-	waitFor(t, "the card on the queue", func() bool {
-		for _, q := range s.pendingQuestions() {
-			if _, up := s.pendingIx(q.ID); up {
-				ix = q
-				return true
-			}
-		}
-		return false
-	})
-	return ix
-}
-
 func TestGoldenAskLater(t *testing.T) {
-	golden(t, "ask_later.tool_result", prompts.RenderQuestionAskedLater(prompts.QuestionAskedLater{ID: "ix_0a1b2c", Until: "11-08 17:04"}))
 	e := newAskTodoEnv(t, nil)
 	setSettings(t, e.s, func(v *Settings) { v.Timezone = "UTC" })
 	ix := proto.Interaction{ID: "ix_0a1b2c", ToolName: "ask_user", ToolInput: json.RawMessage(`{"why_owner":"priority"}`), CreatedAt: time.Date(2026, 11, 8, 15, 4, 0, 0, time.UTC),
@@ -430,7 +400,4 @@ func TestGoldenAskLater(t *testing.T) {
 	golden(t, "ask_later.answered", e.s.renderAskLater(ctx, ix, proto.Resolution{Answers: map[string]string{"Merge the release PR now?": "Merge", "Tag it?": "No"}}))
 	golden(t, "ask_later.answered_in_part", e.s.renderAskLater(ctx, ix, proto.Resolution{Answers: map[string]string{"Tag it?": "No"}}))
 	golden(t, "ask_later.closed", e.s.renderAskLater(ctx, ix, proto.Resolution{Dismiss: true}))
-	golden(t, "ask_later.expired_after_user_wrote", prompts.RenderAskLater(prompts.AskLater{When: "11-08 15:04", Questions: []string{"Merge the release PR now?"}, Spoke: true}))
-	golden(t, "ask_later.expired", prompts.RenderAskLater(prompts.AskLater{When: "11-08 15:04", Questions: []string{"Merge the release PR now?"},
-		Expired: strings.TrimSpace(prompts.RenderQuestionMovedToTodo(prompts.QuestionMovedToTodo{TodoID: "todo_ask_0a1b2c", Title: "Merge the release PR now?"}))}))
 }

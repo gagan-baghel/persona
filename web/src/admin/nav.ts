@@ -4,12 +4,14 @@
 import { t } from "../i18n";
 import type { AdminIconName } from "./icons";
 
-export type Page = "overview" | "machines" | "peers" | "devices" | "extensions" | "assistant" | "usage" | "network";
+export type Page = "overview" | "machines" | "peers" | "devices" | "sharing" | "published" | "extensions" | "assistant" | "usage" | "network";
 
 export const NAV: { page: Page; label: string; icon: AdminIconName; advanced?: boolean }[] = [
   { page: "overview", label: t("admin-nav.overview"), icon: "gauge" },
   { page: "machines", label: t("admin-nav.machines"), icon: "machine" },
   { page: "devices", label: t("admin-nav.devices"), icon: "phone" },
+  { page: "sharing", label: t("admin-nav.sharing"), icon: "link" },
+  { page: "published", label: t("admin-nav.published"), icon: "web" },
   { page: "extensions", label: t("admin-nav.extensions"), icon: "puzzle" },
   { page: "assistant", label: t("admin-nav.assistant"), icon: "spark" },
   { page: "usage", label: t("admin-nav.usage"), icon: "pulse" },

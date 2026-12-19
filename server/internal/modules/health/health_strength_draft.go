@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -53,10 +54,10 @@ func (s *Service) strengthCard(ctx context.Context, d assistantwire.StrengthDraf
 		}
 		names := map[string]string{}
 		for _, e := range exercises {
-			names[e.ID] = e.Name
+			names[strings.ToLower(e.ID)] = e.Name
 		}
 		for _, set := range body.Sets {
-			name := names[set.Exercise]
+			name := names[strings.ToLower(set.Exercise)]
 			if name == "" {
 				return nil, errors.New("draft exercise no longer exists")
 			}
@@ -118,8 +119,7 @@ func (s *Service) newStrengthDraft(ctx context.Context, call assistantwire.Healt
 	d := assistantwire.StrengthDraft{ID: id, Kind: "sets", Status: "open", Revision: 1, Body: raw, Conversation: call.Session, MachineID: call.Machine, CardID: strengthCardPrefix + id, CardVersion: 1, CreatedAt: now, UpdatedAt: now}
 	if plan {
 		d.Kind = "plan"
-		local := now.In(s.h.Location(ctx))
-		day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, local.Location())
+		day := strengthDay(now, s.h.Location(ctx))
 		d.PlanDay = &day
 	}
 	view, err := s.strengthCard(ctx, d, body, "open")
@@ -210,6 +210,7 @@ func (s *Service) editStrengthDraft(ctx context.Context, id string, revision int
 	}
 	now := time.Now().UTC()
 	for i := range sets {
+		sets[i].Exercise = strings.ToLower(sets[i].Exercise)
 		if sets[i].At == nil {
 			at := now
 			sets[i].At = &at
@@ -302,9 +303,10 @@ func (s *Service) CardAction(ctx context.Context, a assistantwire.HealthCardActi
 	if a.Action == "save" {
 		planAt := now
 		if d.Kind == "plan" && d.PlanDay != nil {
-			loc := s.h.Location(ctx)
-			day := time.Date(d.PlanDay.Year(), d.PlanDay.Month(), d.PlanDay.Day(), 0, 0, 0, 0, loc)
-			workout, err := st.HealthStrengthWorkoutLatest(ctx, day, day.AddDate(0, 0, 1))
+			loc := strengthLocation(s.h.Location(ctx))
+			y, m, dayNum := d.PlanDay.Date()
+			day := intakeDayStart(y, m, dayNum, loc)
+			workout, err := st.HealthStrengthWorkoutLatest(ctx, day, intakeDayStart(y, m, dayNum+1, loc))
 			if err != nil {
 				return assistantwire.HealthCardResult{}, err
 			}

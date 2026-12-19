@@ -23,8 +23,9 @@ func (fleetEvent) HubEventType() proto.HubEventType { return proto.FleetEventTyp
 
 // hubUpdateEvent is the hub's own update status (updater.broadcastStatus).
 type hubUpdateEvent struct {
-	Type   proto.HubEventType `json:"type"`
-	Update updateView         `json:"update"`
+	Redacted bool               `json:"redacted,omitempty"`
+	Type     proto.HubEventType `json:"type"`
+	Update   updateView         `json:"update"`
 }
 
 func newHubUpdateEvent(view updateView) hubUpdateEvent {

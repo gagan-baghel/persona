@@ -10,6 +10,14 @@
   "option_recommended_default": "Recommended · taken if there is no answer by {when}",
   "option_recommended_irreversible": "Recommended · deadline {when} (cannot be undone, never taken automatically)",
   "followup_title": "Review the answer Persona did not act on",
+  "followup_title_question": "Persona did not handle your answer: {question}",
   "followup_reviewed": "Reviewed",
-  "followup_details": "Open the conversation to review the original answer and tell Persona how to proceed. {link}"
+  "followup_chat": "Chat: {chat}",
+  "followup_chat_unnamed": "New chat",
+  "followup_question": "Original question: {question}",
+  "followup_answer": "Your answer: {answer}",
+  "followup_reason_no_reply": "Reason: After one retry, the chat still gave no reply and took no action.",
+  "followup_reason_read_only": "Reason: After one retry, the chat only checked information without taking action or replying to you.",
+  "followup_reason_reply_error": "Reason: After one retry, the chat's reply failed or was cut off before handling your answer.",
+  "followup_details": "Open the chat to check whether anything is still needed, and tell Persona how to proceed. Select “Reviewed” once you have checked it."
 }

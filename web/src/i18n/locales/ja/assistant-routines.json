@@ -1,4 +1,6 @@
 {
+  "filter_tags": "タグで絞り込む",
+  "all_tags": "すべて",
   "every_30_min": "30分ごと",
   "blank": "空白",
   "sidebar": "サイドバー",

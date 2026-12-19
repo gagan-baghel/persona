@@ -1,0 +1,4 @@
+{
+  "key_helper_failed": "The launcher's apiKeyHelper gave no key",
+  "key_helper_timeout": "The launcher's apiKeyHelper took too long to give a key"
+}

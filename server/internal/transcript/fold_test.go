@@ -293,6 +293,27 @@ func TestFoldLeavesSubagentCallsOnThePage(t *testing.T) {
 	}
 }
 
+func TestFoldKeepsRoleDispatchPairsOutsideOrdinaryWork(t *testing.T) {
+	for _, tc := range []struct{ tool, input string }{
+		{"task_spawn", `{"tier":"@review"}`},
+		{"mcp__persona__agent_start", `{"tier":"review"}`},
+		{"task_plan", `{"tasks":[{"tier":"review"}]}`},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			items := []proto.Item{
+				{ID: "read", Kind: proto.KindToolUse, ToolName: "Read", ToolUseID: "files"},
+				{ID: "files", Kind: proto.KindToolResult, ToolUseID: "files", Text: strings.Repeat("file contents\n", 500)},
+				{ID: "dispatch", Kind: proto.KindToolUse, ToolName: tc.tool, ToolUseID: "role", ToolInput: json.RawMessage(tc.input)},
+				{ID: "receipt", Kind: proto.KindToolResult, ToolUseID: "role", Text: "started"},
+			}
+			got := FoldWork(items)
+			if len(got) != 3 || got[0].Kind != proto.KindFold || got[1].ID != "dispatch" || got[2].ID != "receipt" {
+				t.Fatalf("folded role dispatch or lost ordinary work fold: %+v", got)
+			}
+		})
+	}
+}
+
 // A fold counts its run's failed tool results and names its tools, each once in the order first called and at most
 // proto.FoldToolNamesMax, so a reader tells the run that went wrong without opening it. A run without tools says so
 // with an empty list, never an absent one (absent: an older node, which says neither).

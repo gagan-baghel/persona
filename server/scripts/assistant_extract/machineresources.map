@@ -1,0 +1,37 @@
+# The machine resources read (#7891, #29570): GET /api/v1/assistant/machine-resources under machines.read, each listed
+# computer's resource summary and the placement recommendations, without space sessions for extension and scoped
+# tokens, 503 when the device list cannot be read. It moves as a leaf, internal/assistant/machineresources, shaped
+# like admissionapi: RegisterRoutes(handle, host) with a one-method Host that returns wire values only. No component,
+# no wire file and no Service field.
+#
+# The preparation commit makes the route a function of the route binder and that host (machineResourcesRoutesOn(handle,
+# host machineResourcesHost)). The root's machines_list.go keeps the snapshots (collectMachineSnapshots and
+# machinePlacementRecommendations sit on the admission and placement root types) and gains the binding
+# machineResourcesRoutes, which service.go's New calls, and Service.MachineResources, which turns the snapshots into
+# summaries. roleScoped moves to handler.go beside roleFull, roleAnswer and roleExtension: three root test files use it.
+# Replay the move from server/ on the commit before it, after that commit:
+#   go run ./scripts/assistant_extract -export-members -set machine_resources_routes.go -field zzmachineresources \
+#     -to internal/assistant/machineresources -map scripts/assistant_extract/machineresources.map rewrite
+# It runs without -tests: the set has no test of its own, and the root's TestMachineResources* tests stay (they drive
+# the snapshots through the root's fleet rig). The rewrite moves the file (a git rename), exports
+# machineResourcesRoutesOn as RegisterRoutes, reads RoleHeader as assistantwire.RoleHeader, and points the binding in
+# machines_list.go at machineresources.RegisterRoutes, with its import. Then the hand edits, which the move's commit
+# lists:
+# - Delete the machineresources/host.go and zzmachineresources_wire.go it writes (a leaf has neither).
+# - machineresources/machine_resources_routes.go: the package doc with //persona:layer application; the two roles as
+#   unexported constants of its own (as cardanswer keeps them; the root's stay in handler.go); machineResourcesHost
+#   renamed Host (the rewrite exports only what the rest of the package names, and the root passes s without naming
+#   it); RegisterRoutes' doc calls machines_list the machines_list tool.
+# - machines_list.go: the docs of the binding and of Service.MachineResources name the package.
+# - topics/host_tp2_test.go: roleScopedTP2's comment names handler.go, where the root's roleScoped is now.
+# - machineresources/machine_resources_routes_test.go (new): the route on a fake Host, with no database.
+#
+# What stays in the root, and why: machines_list.go's snapshots and recommendations (admission and placement root
+# types), and the six TestMachineResources* tests in machine_resources_test.go (the root's fleet rig).
+
+# The name the root reads the set by.
+export machineResourcesRoutesOn RegisterRoutes
+
+# The roles become the leaf's own constants (a hand edit adds them).
+ident roleExtension roleExtension
+ident roleScoped roleScoped

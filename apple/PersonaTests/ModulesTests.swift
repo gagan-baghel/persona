@@ -31,7 +31,7 @@ struct ModulesTests {
         #expect(off.composerAction(id: "glasses") == nil)
         let sources = PromptItems.attachments(camera: true, modules: off.composerActions).map(\.id)
         #expect(sources == ["photo", "camera", "file"])
-        let rows = AttachMoreSection.common(camera: {}, scan: {}, modules: off.composerActions, open: { _ in }, mention: {}).flatMap(\.rows).map(\.id)
+        let rows = AttachMenuSection.common(camera: {}, scan: {}, modules: off.composerActions, open: { _ in }, mention: { _ in }).flatMap(\.rows).map(\.id)
         #expect(!rows.contains("attach-glasses"))
         #expect(rows == ["composer-menu-camera", "composer-menu-scan", "composer-menu-mention"])
     }
@@ -44,7 +44,7 @@ struct ModulesTests {
         if case .symbol(let name) = sources[2].icon { #expect(name == Theme.Icon.glasses) } else { Issue.record("not a symbol") }
         #expect(sources[2].name == String(localized: "Glasses Photo"))
         var opened: [String] = []
-        let rows = AttachMoreSection.common(camera: {}, scan: {}, modules: on.composerActions, open: { opened.append($0.id) }, mention: {}).flatMap(\.rows)
+        let rows = AttachMenuSection.common(camera: {}, scan: {}, modules: on.composerActions, open: { opened.append($0.id) }, mention: { _ in }).flatMap(\.rows)
         #expect(rows.map(\.id) == ["composer-menu-camera", "composer-menu-scan", "attach-glasses", "composer-menu-mention"])
         let glasses = rows[2]
         #expect(glasses.title == String(localized: "Glasses Photo"))
@@ -144,12 +144,30 @@ struct ModulesTests {
         let off = registry(glasses: false)
         #expect(!off.isActive("voice"))
         #expect(off.capability((any ConversationVoice).self) == nil)
+        #expect(off.capability((any CarVoice).self) == nil, "the car's screen shows one line, Siri calls on the phone")
+        #expect(!off.audioLeases.contains { $0.id == "voice.conversation" })
     }
 
     @Test func voiceOnProvidesConversationVoice() {
         let on = ModuleRegistry<PersonaHostApp>(modules: Modules.builtIn, isEnabled: { $0.descriptor.id == "voice" })
         #expect(on.problems.isEmpty)
         #expect(on.capability((any ConversationVoice).self) === ConversationVoiceState.shared)
+        // The car's voice (#13431): CarPlay's screen and Siri's Talk to Persona in the car.
+        #expect(on.capability((any CarVoice).self) === CarVoiceState.shared)
+        // The engine's hold on the shared audio session is declared by the module (#13849).
+        #expect(on.audioLeases == [ModuleAudioLease(id: "voice.conversation", module: "voice", kind: .voiceConversation)])
+        #expect(VoiceModule.conversationLease == "voice.conversation")
+    }
+
+    /// The hub's `module.voice` takes the car's voice with it; an older hub (no `modules` marker) leaves it on.
+    @Test func carVoiceFollowsTheHubFlag() {
+        let old = ModuleRegistry<PersonaHostApp>(modules: Modules.builtIn, isEnabled: { $0.descriptor.id == "voice" }, hub: HubModules(hello: ["file_upload"]))
+        #expect(old.capability((any CarVoice).self) != nil)
+        let on = ModuleRegistry<PersonaHostApp>(modules: Modules.builtIn, isEnabled: { $0.descriptor.id == "voice" }, hub: HubModules(hello: ["modules", "module.voice"]))
+        #expect(on.capability((any CarVoice).self) != nil)
+        let off = ModuleRegistry<PersonaHostApp>(modules: Modules.builtIn, isEnabled: { $0.descriptor.id == "voice" }, hub: HubModules(hello: ["modules"]))
+        #expect(off.capability((any CarVoice).self) == nil)
+        #expect(off.offByHub == ["voice"])
     }
 
     @Test func voiceFollowsItsHubFlag() {

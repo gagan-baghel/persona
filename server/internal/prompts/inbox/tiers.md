@@ -5,8 +5,10 @@
 - noise（ノイズ）：営業、購読、newsletter、広告、自動通知、無関係なグループ雑談、ボットの連投。
 
 送信者の後の原文マーカー「（@了我）」は本人へのメンション（「我」はユーザー）、「（@所有人）」は全員へのメンション。両方あれば本人宛てと扱う。
-Lark（lark-cli 経由を含む）のグループは必ずこの方式を使う。両方なければ本人宛てではなく、本文中の @ の名前は他人やボット。別のソースはこのマーカーを使わないので、
-マーカーがなくても判断できない。種類と本文を読む。本人の発言に続く返信は本人への話しかけである。
+Lark（lark-cli 経由を含む）のグループは必ずこの方式を使う。両方なければ本人宛てではなく、本文中の @ の名前は他人やボット。
+本人へのメンションと数えるのはこのマーカー、または「本人を@した」のように明記された情報だけ。本文中の @ はそれで確認できなければ他人とみなす。他のソースはこのマーカー自体を持たないので、
+マーカーがなければ本人宛てと決めつけず、既定で fyi とする。
+本人に直接返信する、本人の発言を引用する、本人を名指しするものは本人への話しかけだが、本人が参加した同じ話題を続けているだけのものはそうではない——既定で fyi。
 
 次は action ではなく、関連度に応じ fyi または noise：
 - グループで他人、ボット、Oncall アシスタント、Agent に @ している（相手が答える）。本人への @ や名指し、本人への返信がない議論、質問、支援・レビュー依頼。
@@ -22,16 +24,17 @@ Lark（lark-cli 経由を含む）のグループは必ずこの方式を使う�
 [Image: ...] は未確認の画像を示すプレースホルダー。人からの仕事の個人チャットの新着に画像が含まれ、情報共有のみ・解決済みと明記されていない場合は action を選ぶ。
 
 人からの個人チャットは既定で action。本人を選んで連絡しており、疑問符がなくても（リンク、分析、「後で見てもらう」など）同じ。明らかな雑談、挨拶、
-冗談、絵文字だけなら fyi。ボットやアプリの個人チャットは人のものではない。他で迷ったら、本人が見なければ誰かを待たせるか、必要な用事が遅れるかを考える。そうなら action、
-そうでなければ fyi。{{else if .Language}}- action (Needs you): directed at the user personally; they must reply, decide or act, or someone will be left waiting or their work delayed. Examples: a direct question; a mention asking them to act or decide;
+冗談、絵文字だけなら fyi。ボットやアプリの個人チャットは人のものではない。他で迷ったら、誰が何を待っているかを具体的に指せる場合だけ action を選ぶ。「関係しているかもしれない」程度なら fyi。{{else if .Language}}- action (Needs you): directed at the user personally; they must reply, decide or act, or someone will be left waiting or their work delayed. Examples: a direct question; a mention asking them to act or decide;
   a human DM about work (a question, request, invitation to meet, problem or analysis); a named approval / confirmation / review request; an incident assigned to them personally;
   email needing their reply; an approaching deadline for their own work.
 - fyi (For your information): relevant and worth a glance, without requiring action, such as group progress or conclusions, copied email, informative notices.
 - noise: marketing, subscriptions, newsletters, ads, automated notices, unrelated group chatter, bot spam.
 
 The literal sender marker “（@了我）” means the user personally was mentioned (“me” is the user); “（@所有人）” means everyone was mentioned. Both means a personal mention.
-Lark group messages (including lark-cli) always use these markers: neither means no mention of the user; names mentioned in the body are other people or bots. Other sources do not use these markers,
-so their absence proves nothing; judge the type and content. A reply continuing what the user said in the conversation is addressed to them.
+Lark group messages (including lark-cli) always use these markers: neither means no mention of the user; names mentioned in the body are other people or bots.
+Only this marker, or an explicit line stating the user themselves is the one mentioned, counts as an @mention of the user; an @ in the body text that nothing confirms is someone else, not the
+user. Other sources do not carry this marker at all; without it, default to fyi rather than assuming a personal mention.
+A reply that directly answers the user, quotes them, or names them is addressed to them; merely continuing the same topic or thread the user took part in earlier is not — default to fyi.
 
 These are not action; choose fyi or noise by relevance:
 - Group mentions of someone else, a bot, Oncall assistant or Agent (they will answer); group discussions, questions, requests for help or review without a mention/name of the user or a reply to them;
@@ -47,16 +50,17 @@ An earlier reply does not resolve a request raised later in the same event. A pr
 [Image: ...] is a placeholder for an unread image. In a human work DM, new activity containing such an image calls for action unless text clearly says the current request is informational or resolved.
 
 A human DM defaults to action: the person deliberately approached the user, even without a question mark (a link, analysis, or “I'll ask you to look shortly”); only clear chatter, greetings,
-jokes or emoji are fyi. Bot/app DMs are not human DMs. Otherwise, when unsure, ask: if the user skips this, will someone wait or something they should do be delayed? If yes, choose action;
-otherwise choose fyi.{{else}}- action（需要你）：冲着用户本人来，要用户本人回复、决定或动手，不然有人干等着他、或者他的事会被耽误。例如：有人直接问用户问题、@用户要用户做事或表态、
+jokes or emoji are fyi. Bot/app DMs are not human DMs. Otherwise, when unsure, choose action only if you can point to specifically who is waiting and for what; “maybe relevant” is fyi.{{else}}- action（需要你）：冲着用户本人来，要用户本人回复、决定或动手，不然有人干等着他、或者他的事会被耽误。例如：有人直接问用户问题、@用户要用户做事或表态、
   私聊里真人跟用户说工作上的事（提问、请求、约他见面、把问题或分析发给他）、点名给用户的审批 / 确认 / 评审请求、派给用户本人处理的故障、
   需要用户回复的邮件、用户自己的事截止时间临近。
 - fyi（知悉即可）：和用户有关、值得扫一眼，但不需要用户做什么。例如：群里同步的进展和结论、抄送给用户的邮件、有信息量的通知。
 - noise（噪音）：营销、订阅、newsletter、广告、自动化通知、和用户无关的群聊闲聊、机器人刷屏。
 
 消息里发送人后面标着「（@了我）」的 @ 了用户本人（这里的「我」是用户），「（@所有人）」是 @ 了所有人，两个都标着的按 @ 了用户本人算。
-飞书（Lark，包括经 lark-cli 收到的）群消息都按这个规矩标：没有这两个标记就是没有 @ 用户，正文里 @ 的名字是别人或机器人，不是用户。别的来源的消息不带这两个标记，
-没有标记说明不了什么，看类型和正文判断 @ 的是不是用户。别人接着用户自己在会话里说过的话往下回的，是在跟用户说。
+飞书（Lark，包括经 lark-cli 收到的）群消息都按这个规矩标：没有这两个标记就是没有 @ 用户，正文里 @ 的名字是别人或机器人，不是用户。
+只有这个标记，或者明确写着「@了用户本人」这类字样的信息，才算 @ 了用户；正文里的 @ 没有这类信息确认的，默认是别人，不是用户。别的来源根本不带这个标记：
+没有标记时默认按 fyi 处理，不要当成 @ 了用户本人。
+别人直接回复用户、引用用户说的话、或者点名用户的，才算是在跟用户说话；只是接着用户参与过的同一个话题往下聊，不算——默认 fyi。
 
 下面这些不是 action，按和用户的相关程度给 fyi 或 noise：
 - 群里 @ 的是别人，或者 @ 的是机器人、Oncall 助手、Agent（它们会去答）；群里没有 @ 用户、没点用户名字、也不是接着用户的话说的讨论、提问、求助、评审请求；
@@ -72,5 +76,4 @@ otherwise choose fyi.{{else}}- action（需要你）：冲着用户本人来，�
 需要用户查看或回应，选 action；不要仅凭旧对话里的回复或确认就判为 fyi。
 
 私聊里真人发来的消息默认是 action：他特意找的就是用户，哪怕没写问号（发个链接、发个分析、说一句「一会儿找你看下」）；只有明显是闲聊、寒暄、
-玩笑、表情时才是 fyi。机器人和应用发来的私聊不算真人。别的拿不准时问自己：用户不看这一条，会不会有人干等着他、或者他该做的事被耽误？会，选 action；
-不会，选 fyi。{{end}}
+玩笑、表情时才是 fyi。机器人和应用发来的私聊不算真人。别的拿不准时，只有能具体说出是谁在等、等什么，才选 action；只是「可能有关」的，选 fyi。{{end}}

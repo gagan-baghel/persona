@@ -1,6 +1,9 @@
 package connectorwire
 
-import "github.com/nwverse/persona/server/internal/kbwire"
+import (
+	"github.com/nwverse/persona/sdk/go/history"
+	"github.com/nwverse/persona/server/internal/kbwire"
+)
 
 // ChatBatch is one conversation's new messages, oldest first.
 type ChatBatch struct {
@@ -11,11 +14,6 @@ type ChatBatch struct {
 	Messages []kbwire.SourceMessage `json:"messages,omitempty"`
 }
 
-// ArchiveMediaMost is the largest attachment archive.media hands over.
-const ArchiveMediaMost = 20 << 20
+const ArchiveMediaMost = history.ArchiveMediaMost
 
-// Media is one media's bytes and what they are.
-type Media struct {
-	Mime string `json:"mime"`
-	Data []byte `json:"data"`
-}
+type Media = history.Media

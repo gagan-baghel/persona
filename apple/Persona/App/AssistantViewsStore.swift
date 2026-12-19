@@ -15,12 +15,71 @@ final class AssistantViewsStore {
     static let shared = AssistantViewsStore()
 
     private(set) var snapshots: [AssistantViewScope: [String: ExtensionAssistantView]] = [:]
+    /// Active stream protocol 2 (`assistant_surface_stream`) reducers scoped per conversation and surface_id.
+    private(set) var surfaces: [AssistantViewScope: [String: ExtensionSurfaceStreamReducer]] = [:]
     /// Reply records survive a card update. Keys are opaque: neither slashes nor prefixes are interpreted here.
     private(set) var actions: [AssistantViewScope: [String: ExtensionViewAction]] = [:]
     private(set) var attempts: [AssistantViewScope: [String: AssistantViewAttempt]] = [:]
     private(set) var epoch: UInt = 0
     private(set) var registeredBlocks: [AssistantViewScope: Set<String>] = [:]
     @ObservationIgnored private var presentations: [AssistantViewScope: [String: AssistantViewModel]] = [:]
+
+    /// Live reactive `View.model` snapshot for a presented UI v14 card (used by `ShareCardParts` static export).
+    func liveModel(forKey key: String, conversation: String, group: String) -> ExtensionDataModel? {
+        let scope = AssistantViewScope(group: group, conversation: conversation)
+        return presentations[scope]?[key]?.v14Runtime.dataModelSnapshot
+    }
+
+    /// All live `View.model` snapshots in a conversation keyed by card location key.
+    func liveModels(conversation: String, group: String) -> [String: ExtensionDataModel] {
+        let scope = AssistantViewScope(group: group, conversation: conversation)
+        guard let map = presentations[scope] else { return [:] }
+        var out: [String: ExtensionDataModel] = [:]
+        for (key, model) in map {
+            if let snap = model.v14Runtime.dataModelSnapshot { out[key] = snap }
+        }
+        return out
+    }
+
+    /// Returns the active stream protocol 2 surface reducer for `(surfaceID, conversation, group)`, if any.
+    func surface(_ id: String, conversation: String, group: String) -> ExtensionSurfaceStreamReducer? {
+        surfaces[AssistantViewScope(group: group, conversation: conversation)]?[id]
+    }
+
+    /// Applies one Hub-relayed `assistant_surface_stream` envelope (stream protocol 2).
+    /// Persistent actions remain read-only locked until `surface_commit` succeeds with `registered: true`.
+    @discardableResult
+    func receiveSurface(_ envelope: ExtensionSurfaceStreamEnvelope, rawFrame: Data? = nil, group: String) -> Bool {
+        let surfaceID = envelope.surfaceId.rawValue
+        guard !envelope.conversation.isEmpty, !surfaceID.isEmpty else { return false }
+        let scope = AssistantViewScope(group: group, conversation: envelope.conversation)
+        var reducer = surfaces[scope]?[surfaceID] ?? ExtensionSurfaceStreamReducer(surfaceID: surfaceID)
+        do {
+            try reducer.applyEnvelope(envelope, rawFrameData: rawFrame)
+        } catch {
+            return false
+        }
+        surfaces[scope, default: [:]][surfaceID] = reducer
+
+        let viewKey = !reducer.viewKey.isEmpty ? reducer.viewKey : surfaceID
+        let version = max(Int64(1), reducer.version)
+        let builtView = reducer.committedView ?? reducer.buildView()
+        let assistantView = ExtensionAssistantView(
+            id: viewKey,
+            conversation: envelope.conversation,
+            version: version,
+            view: builtView
+        )
+        snapshots[scope, default: [:]][viewKey] = assistantView
+        if reducer.state == .committed && !reducer.isReadOnly {
+            registeredBlocks[scope, default: []].insert(viewKey)
+        }
+        if let presentation = presentations[scope]?[viewKey] {
+            presentation.update(builtView, version: version, complete: reducer.state == .committed)
+            presentation.registered = reducer.state == .committed && !reducer.isReadOnly
+        }
+        return true
+    }
 
     /// Drafts and card navigation outlive a lazy row, but stay in memory and belong to this hub/conversation.
     func presentation(key: String, scope: AssistantViewScope, view: ExtensionView, version: Int64,
@@ -113,5 +172,15 @@ final class AssistantViewsStore {
         for (key, record) in records where key == record.key { receive(record, conversation: conversation, group: group) }
     }
 
-    func forget() { epoch &+= 1; snapshots = [:]; actions = [:]; attempts = [:]; registeredBlocks = [:]; presentations = [:] }
+    func forget(conversation: String, group: String) {
+        let scope = AssistantViewScope(group: group, conversation: conversation)
+        snapshots[scope] = nil
+        surfaces[scope] = nil
+        actions[scope] = nil
+        attempts[scope] = nil
+        registeredBlocks[scope] = nil
+        presentations[scope] = nil
+    }
+
+    func forget() { epoch &+= 1; snapshots = [:]; surfaces = [:]; actions = [:]; attempts = [:]; registeredBlocks = [:]; presentations = [:] }
 }

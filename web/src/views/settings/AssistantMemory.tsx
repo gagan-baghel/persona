@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { api, enc, errorText } from "../../lib/api";
 import { ago } from "../../lib/format";
@@ -23,6 +23,19 @@ interface MemoryDraft {
 
 function draftOf(entry: MemoryEntry): MemoryDraft {
   return { title: entry.title, category: entry.type ?? "", body: entry.body };
+}
+
+function sameMemoryEntry(a: MemoryEntry, b: MemoryEntry): boolean {
+  return (
+    a === b ||
+    (a.file.name === b.file.name &&
+      a.file.updated_at === b.file.updated_at &&
+      a.file.content === b.file.content &&
+      a.file.card?.revision === b.file.card?.revision &&
+      a.file.card?.title === b.file.card?.title &&
+      a.file.card?.category === b.file.card?.category &&
+      a.file.card?.body === b.file.card?.body)
+  );
 }
 
 export function MemoryRow({ e, onOpen }: { e: MemoryEntry; onOpen: () => void }) {
@@ -53,6 +66,29 @@ export function MemoryDialog({ scopedApi, entry, onClose, onChanged }: {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  const draftRef = useRef<MemoryDraft | null>(null);
+  draftRef.current = draft;
+  const lastEntryRef = useRef(entry);
+  const pendingEntryRef = useRef<MemoryEntry | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      busyRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (sameMemoryEntry(entry, lastEntryRef.current)) return;
+    lastEntryRef.current = entry;
+    if (draftRef.current === null) {
+      pendingEntryRef.current = null;
+      setSaved(entry);
+    } else {
+      pendingEntryRef.current = entry;
+    }
+  }, [entry]);
   const editable = saved.file.card?.revision;
   const editMetadata = saved.file.card?.edit_metadata === true;
   const current = draftOf(saved);
@@ -60,7 +96,8 @@ export function MemoryDialog({ scopedApi, entry, onClose, onChanged }: {
   const path = `/assistant/memory/${enc(saved.file.name)}`;
 
   const save = async () => {
-    if (!draft || !editable || busy || !changed || !draft.title.trim()) return;
+    if (!draft || !editable || busy || busyRef.current || !changed || !draft.title.trim()) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
@@ -70,36 +107,56 @@ export function MemoryDialog({ scopedApi, entry, onClose, onChanged }: {
         category: draft.category === current.category ? undefined : draft.category,
         body: draft.body === current.body ? undefined : draft.body,
       } });
+      if (!mountedRef.current) return;
       const [next] = memoryEntries([file]);
       if (next) setSaved(next);
+      pendingEntryRef.current = null;
       setDraft(null);
       toast(t("settings-assistantsettings.memory_saved"), "ok");
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(errorText(err));
     } finally {
-      setBusy(false);
-      onChanged();
+      busyRef.current = false;
+      if (mountedRef.current) {
+        setBusy(false);
+        onChanged();
+      }
     }
   };
 
   const remove = async () => {
-    if (busy) return;
+    if (busy || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       await scopedApi(path, { method: "DELETE" });
+      if (!mountedRef.current) return;
       toast(t("settings-assistantsettings.deleted", { title: saved.title }), "ok");
       onChanged();
       onClose();
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(errorText(err));
-      setBusy(false);
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
+  };
+
+  const cancelDraft = () => {
+    if (pendingEntryRef.current !== null) {
+      setSaved(pendingEntryRef.current);
+      pendingEntryRef.current = null;
+    }
+    setDraft(null);
+    setError("");
   };
 
   const footer = draft ? (
     <>
-      <Button tone="quiet" disabled={busy} onClick={() => { setDraft(null); setError(""); }}>{t("common.cancel")}</Button>
+      <Button tone="quiet" disabled={busy} onClick={cancelDraft}>{t("common.cancel")}</Button>
       <Button tone="primary" busy={busy} disabled={!changed || !draft.title.trim()} onClick={() => void save()}>{t("common.save")}</Button>
     </>
   ) : confirm ? (
@@ -115,7 +172,7 @@ export function MemoryDialog({ scopedApi, entry, onClose, onChanged }: {
   );
 
   return (
-    <Dialog open onClose={() => !busy && onClose()} title={confirm ? t("settings-assistantsettings.memory_delete_title") : saved.title} width={600} footer={footer}>
+    <Dialog open onClose={() => !busy && !busyRef.current && onClose()} title={confirm ? t("settings-assistantsettings.memory_delete_title") : saved.title} width={600} footer={footer}>
       {error && <p role="alert" className="mb-3 text-meta text-red">{error}</p>}
       {draft ? (
         <div className="grid gap-3">

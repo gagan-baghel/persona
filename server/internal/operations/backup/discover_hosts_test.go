@@ -103,3 +103,68 @@ func TestDiscoverDevelopmentSupportsSharedAndMovedManagerDatabases(t *testing.T)
 		fatalf(t, "same-name URL: shared=%v err=%v", shared, err)
 	}
 }
+
+func TestWithDatabaseStripsQueryDatabaseOverridesAndRejectsOpaque(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"dbname-query-only", "postgres://u:p@db.local:5432/?dbname=persona&sslmode=disable"},
+		{"database-query-override", "postgres://u:p@db.local:5432/ignored?database=persona&sslmode=disable"},
+		{"socket-with-dbname", "postgres://u@/?host=/run/persona-pg&dbname=persona&sslmode=disable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			derived, err := withDatabase(tc.raw, "persona_manager")
+			if err != nil {
+				fatalf(t, "withDatabase(%q): %v", tc.raw, err)
+			}
+			target, err := makeTarget("manager", derived, "", "")
+			if err != nil {
+				fatalf(t, "makeTarget(%q): %v", derived, err)
+			}
+			if target.Database != "persona_manager" {
+				fatalf(t, "derived URL %q resolved database %q, want persona_manager", derived, target.Database)
+			}
+			if !strings.Contains(derived, "sslmode=disable") {
+				fatalf(t, "derived URL %q dropped sslmode query option", derived)
+			}
+		})
+	}
+
+	if derived, err := withDatabase("postgres:persona", "persona_manager"); err == nil {
+		fatalf(t, "withDatabase accepted opaque URI and returned %q", derived)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		hubURL string
+	}{
+		{"dbname-param", "postgres://u:p@db.local:5432/?dbname=persona"},
+		{"database-param", "postgres://u:p@db.local:5432/ignored?database=persona"},
+	} {
+		t.Run("discover-"+tc.name, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "runtime")
+			writeFixtureFile(t, filepath.Join(home, "hub.json"), []byte(`{"database_url":"`+tc.hubURL+`"}`))
+
+			hub, manager, err := Discover(Options{Home: home})
+			if err != nil {
+				fatalf(t, "Discover(%q): %v", tc.hubURL, err)
+			}
+			if hub.Database != "persona" || manager.Database != "persona_manager" {
+				fatalf(t, "Discover(%q): hub=%q manager=%q", tc.hubURL, hub.Database, manager.Database)
+			}
+
+			writeFixtureFile(t, filepath.Join(home, "managers", "assistant", "manager.json"), []byte(`{
+				"database_name":"assistant_named",
+				"moved_to_own_database":{"at":"2026-01-02T03:04:05Z"}
+			}`))
+			hub, manager, shared, err := DiscoverDevelopment(Options{Home: home})
+			if err != nil {
+				fatalf(t, "DiscoverDevelopment(%q): %v", tc.hubURL, err)
+			}
+			if shared || hub.Database != "persona" || manager.Database != "assistant_named" {
+				fatalf(t, "DiscoverDevelopment(%q): hub=%q manager=%q shared=%v", tc.hubURL, hub.Database, manager.Database, shared)
+			}
+		})
+	}
+}

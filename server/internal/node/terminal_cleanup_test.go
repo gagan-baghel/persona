@@ -4,9 +4,12 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 func TestTerminalLoopCancelsContextOnNaturalEnd(t *testing.T) {
+	testkit.Slow(t, "waits out the terminal loop's retry back-offs twice")
 	for _, replaced := range []bool{false, true} {
 		name := "current"
 		if replaced {

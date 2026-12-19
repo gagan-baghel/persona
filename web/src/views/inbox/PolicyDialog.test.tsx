@@ -25,6 +25,7 @@ let host: HTMLDivElement;
 let root: Root;
 let fetcher: ReturnType<typeof vi.fn>;
 let listed: InboxPolicy[];
+let twinEnabled: boolean | undefined;
 const flush = async () => {
   for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
 };
@@ -32,8 +33,13 @@ const call = (method: string, url: string) => fetcher.mock.calls.find(([u, init]
 const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text);
 
 beforeEach(() => {
+  history.replaceState(null, "", "/");
   listed = [];
+  twinEnabled = undefined;
   fetcher = vi.fn().mockImplementation(async (url: string, init?: { method?: string; body?: string }) => {
+    if (url === "/api/v1/settings/inbox-twin") return twinEnabled === undefined
+      ? Response.json({ error: "not found" }, { status: 404 })
+      : Response.json({ enabled: twinEnabled, writable: true });
     const body = url === "/api/v1/inbox/policies" && (init?.method ?? "GET") === "GET" ? { policies: listed } : { policy: policy(JSON.parse(init?.body ?? "{}")), ok: true };
     return { ok: true, status: 200, text: async () => JSON.stringify(body) };
   });
@@ -41,6 +47,21 @@ beforeEach(() => {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
+});
+
+it("links the rule's manager to its switch while keeping rule editing available", async () => {
+  twinEnabled = false;
+  const onClose = vi.fn();
+  act(() => root.render(<PolicyDialog target={{ option: chat, source: "lark", policy: policy({ tier: "fyi", manager: "example-manager" }) }} onClose={onClose} />));
+  await act(async () => vi.dynamicImportSettled());
+  await flush();
+  const link = document.querySelector<HTMLAnchorElement>('[role="dialog"] a[href$="#inbox-twin"]');
+  expect(link?.getAttribute("href")).toContain("?tab=persona&manager=example-manager#inbox-twin");
+  expect(new Headers(call("GET", "/api/v1/settings/inbox-twin")?.[1]?.headers).get("X-Persona-Manager")).toBe("example-manager");
+  expect(button("保存")?.disabled).toBe(false);
+  act(() => link!.click());
+  expect(location.hash).toBe("#inbox-twin");
+  expect(onClose).toHaveBeenCalledOnce();
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -69,20 +90,37 @@ describe("收件箱规则", () => {
     act(() => button("保存")!.click());
     await flush();
     const post = call("POST", "/api/v1/inbox/policies");
-    expect(JSON.parse(post![1].body)).toEqual({ item_id: "lark:c1:1", tag: "sender", tier: "action", twin: "never" });
+    expect(JSON.parse(post![1].body)).toEqual({ item_id: "lark:c1:1", tag: "sender", tier: "action", twin: "never", auto_agent: "" });
     expect(onClose).toHaveBeenCalled();
   });
 
   it("prefills the rule the hub has and changes it with PATCH", async () => {
-    listed = [policy({ tier: "noise" })];
+    listed = [policy({ tier: "noise", auto_agent: "manual" })];
     act(() => root.render(<PolicyDialog target={{ item: item(), option: chat, source: "lark" }} onClose={() => {}} />));
     await flush();
     expect(button("收起")!.getAttribute("aria-checked")).toBe("true");
+    expect(button("仅出提案")!.getAttribute("aria-checked")).toBe("true");
     act(() => button("分身优先")!.click());
+    act(() => button("始终自动启动")!.click());
     act(() => button("保存")!.click());
     await flush();
     const patch = call("PATCH", "/api/v1/inbox/policies/p1");
-    expect(JSON.parse(patch![1].body)).toEqual({ tier: "noise", twin: "first" });
+    expect(JSON.parse(patch![1].body)).toEqual({ tier: "noise", twin: "first", auto_agent: "auto" });
+  });
+
+  it("allows saving an auto_agent-only rule and summarizes it in RulesDialog", async () => {
+    const onClose = vi.fn();
+    act(() => root.render(<PolicyDialog target={{ item: item(), option: chat, source: "lark" }} onClose={onClose} />));
+    await flush();
+    expect(button("保存")?.disabled).toBe(true);
+    act(() => button("始终自动启动")!.click());
+    expect(button("保存")?.disabled).toBe(false);
+    act(() => button("保存")!.click());
+    await flush();
+    const post = call("POST", "/api/v1/inbox/policies");
+    expect(JSON.parse(post![1].body)).toEqual({ item_id: "lark:c1:1", tag: "chat", tier: "", twin: "", auto_agent: "auto" });
+    expect(policySummary(policy({ tier: "action", twin: "first", auto_agent: "auto" }))).toBe("始终需要你 · 分身优先 · 始终自动启动");
+    expect(policySummary(policy({ auto_agent: "manual" }))).toBe("仅出提案");
   });
 
   it("lists the rules and removes one", async () => {
@@ -99,12 +137,12 @@ describe("收件箱规则", () => {
   it("removes a rule opened from the Rules list on the manager it was read from, even after it became the default", async () => {
     const managerOf = (method: string, url: string) => new Headers(call(method, url)?.[1]?.headers).get("X-Persona-Manager");
     setRosterDefault("assistant");
-    act(() => root.render(<PolicyDialog target={{ option: chat, source: "lark", policy: policy({ tier: "fyi", manager: "m-1" }) }} onClose={() => {}} />));
+    act(() => root.render(<PolicyDialog target={{ option: chat, source: "lark", policy: policy({ tier: "fyi", auto_agent: "auto", manager: "m-1" }) }} onClose={() => {}} />));
     await flush();
-    setRosterDefault("m-1");
+    act(() => setRosterDefault("m-1"));
     act(() => button("移除")!.click());
     await flush();
-    expect(JSON.parse(call("PATCH", "/api/v1/inbox/policies/p1")![1].body)).toEqual({ tier: "", twin: "" });
+    expect(JSON.parse(call("PATCH", "/api/v1/inbox/policies/p1")![1].body)).toEqual({ tier: "", twin: "", auto_agent: "" });
     expect(managerOf("PATCH", "/api/v1/inbox/policies/p1")).toBe("m-1");
   });
 

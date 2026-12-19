@@ -48,6 +48,8 @@ extension VoiceEnd {
 @MainActor final class OwnerCallEngine: CallEngine {
     let key: SessionKey
     let extensionID: String
+    /// The manager the voice extension runs on; nil for the default's (`VoiceConversation.manager`).
+    let manager: String?
     var events: (@MainActor (CallEngineEvent) -> Void)?
     /// The voice, once the call started.
     private(set) var voice: VoiceConversation?
@@ -63,10 +65,11 @@ extension VoiceEnd {
     private var over = false
 
     /// `deps`: the voice's, on `audio` and reporting to the engine (`VoiceDeps.systemCall`; the tests' fakes).
-    init(key: SessionKey, extensionID: String, recent: [VoiceLine], audio: any SystemCallAudio, calls: VoiceCalls,
-         deps: @escaping (any SystemCallAudio, @escaping @MainActor (VoiceCallEvent) -> Void) -> VoiceDeps) {
+    init(key: SessionKey, extensionID: String, manager: String? = nil, recent: [VoiceLine], audio: any SystemCallAudio,
+         calls: VoiceCalls, deps: @escaping (any SystemCallAudio, @escaping @MainActor (VoiceCallEvent) -> Void) -> VoiceDeps) {
         self.key = key
         self.extensionID = extensionID
+        self.manager = manager
         self.recent = recent
         self.audio = audio
         self.calls = calls
@@ -75,7 +78,7 @@ extension VoiceEnd {
 
     func begin() {
         guard voice == nil, !over else { return }
-        let voice = VoiceConversation(key: key, extensionID: extensionID, surface: .call, recent: recent,
+        let voice = VoiceConversation(key: key, extensionID: extensionID, manager: manager, surface: .call, recent: recent,
                                       deps: deps(audio) { [weak self] event in self?.heard(event) })
         // Muted or held before it began (while it dialled): so from its first buffer.
         voice.setCallMuted(muted)
@@ -128,7 +131,7 @@ extension VoiceEnd {
         case .ended(let end):
             // The voice stays the app's ended call, so the main conversation says why (「通话已结束 · …」) until its page
             // goes; its Continue calls Persona again (`VoiceEndedStrip`), never picks this voice up (`VoiceCalls.resume`).
-            events?(.ended(failed: end.failsCall, note: VoiceEndNote.make(end, extensionID: extensionID)?.text))
+            events?(.ended(failed: end.failsCall, note: VoiceEndNote.make(end, extensionID: extensionID, manager: manager)?.text))
         case .interrupted:
             events?(.interrupted)
         case .interruptionEnded:

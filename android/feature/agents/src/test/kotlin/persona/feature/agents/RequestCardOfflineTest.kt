@@ -31,7 +31,7 @@ class RequestCardOfflineTest {
     @get:Rule val rule = createComposeRule()
 
     private val now = Instant.parse("2026-11-09T08:00:00Z")
-    private val offline = "Connect to the hub to send your choice"
+    private val offline = "Connect to the Persona server to send your choice"
     private val computer = "This session can't be approved from the phone. Open the session or handle it on the computer."
     private val card = Interaction("ix_build", machineId = "macbook", sessionId = "tests", sessionTitle = "Run the test suite",
         kind = "permission", toolName = "Bash", expiresAt = now.plusSeconds(600).toString(),

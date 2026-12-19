@@ -227,5 +227,5 @@ func larkImagePart(ctx context.Context, hp *hubExtension, message, ref, account 
 	if account != "" {
 		q.Set("account", account)
 	}
-	return larkImageGet(ctx, hp, path, q, connector.ToolImageBytesMost)
+	return larkImageGet(ctx, hp, path, q, connector.ToolImageRawBytesMost)
 }

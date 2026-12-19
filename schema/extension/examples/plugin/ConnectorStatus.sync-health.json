@@ -1,0 +1,19 @@
+{
+  "state": "ok",
+  "sync_health": [
+    {
+      "subject": "binding-example",
+      "stage": "incremental",
+      "state": "reconnect",
+      "code": "login_refused",
+      "last_attempt_at": "2026-12-01T08:05:00Z",
+      "last_success_at": "2026-12-01T08:00:00Z",
+      "failure_since": "2026-12-01T08:05:00Z",
+      "failures": 1,
+      "sustained": true,
+      "last_p0_at": "2026-12-01T08:06:00Z",
+      "last_p1_at": "2026-12-01T07:25:00Z"
+    },
+    {"stage": "archive_accounts", "state": "healthy"}
+  ]
+}

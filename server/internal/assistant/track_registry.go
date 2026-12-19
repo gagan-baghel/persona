@@ -2,14 +2,13 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"path"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/spacestore"
+	"github.com/nwverse/persona/server/internal/assistant/trackdispatch"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
@@ -93,6 +92,7 @@ var trackTemplates = []string{trackTemplateAssistant, trackTemplateSpace, trackT
 
 // trackEntry is one registered track.
 type trackEntry struct {
+	Supervisor  string
 	Slug        string
 	Kind        string
 	Title       string
@@ -127,26 +127,10 @@ func (s *Service) builtinTracks() []trackEntry {
 	return []trackEntry{e}
 }
 
-// builtinKinds are the kinds every manager has, in builtinKindOrder.
-func builtinKinds() []kindEntry {
-	cfgs := builtinKindConfigs()
-	out := make([]kindEntry, 0, len(builtinKindOrder))
-	for _, slug := range builtinKindOrder {
-		out = append(out, kindEntry{Slug: slug, Config: cfgs[slug], Builtin: true, Revision: 1})
-	}
-	return out
-}
-
 // defaultTrackDir is where a new track of this manager keeps its directory: tracks/<slug> (tracks-<id>/<slug>), the
 // same whatever its kind.
 func (s *Service) defaultTrackDir(slug string) string {
 	return path.Join(identity.TracksDirName(s.id), slug)
-}
-
-// validTrackDir: dir names a directory below the state directory (relative, clean, no "..").
-func validTrackDir(dir string) bool {
-	return dir != "" && !path.IsAbs(dir) && path.Clean(dir) == dir && dir != "." && !strings.HasPrefix(dir, "../") &&
-		!strings.Contains(dir, "/../") && !strings.Contains(dir, `\`)
 }
 
 // trackStore reads the registry (assistant_tracks).
@@ -165,14 +149,49 @@ var (
 )
 
 // trackRegistryTTL bounds how long the manager keeps what it read of the registry.
-const trackRegistryTTL = 30 * time.Second
+// trackRegistryErrTTL is the short negative cache TTL used when extension track kinds fail to load,
+// preventing DB/extension stampede while letting publishReady's tracksChanged() invalidate immediately.
+const (
+	trackRegistryTTL    = 30 * time.Second
+	trackRegistryErrTTL = 2 * time.Second
+)
 
 // trackRegistry caches the registry: read at most once a TTL, and dropped when the registry changes.
 type trackRegistry struct {
-	mu    sync.Mutex
-	at    time.Time
-	list  []trackEntry
-	kinds []kindEntry
+	docs         *spacestore.Store
+	documentOnce sync.Once
+	mu           sync.Mutex
+	at           time.Time
+	list         []trackEntry
+	kinds        trackdispatch.Kinds
+
+	// One wake-up per watched track in this manager. Cache expiry or an unrelated
+	// registry edit must not strand existing waiters.
+	committed map[trackWait]chan struct{}
+}
+
+type trackWait struct{ slug, kind string }
+
+// watchCommit binds to the exact registry entry that passed policy. The normal
+// listing can use a stale registry during outages, a new subscription cannot.
+func (r *trackRegistry) watchCommit(e trackEntry) <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if time.Since(r.at) >= trackRegistryTTL || !slices.ContainsFunc(r.list, func(now trackEntry) bool {
+		// A kind can tighten policy without changing the track revision.
+		return now.Slug == e.Slug && now.Kind == e.Kind && now.Revision == e.Revision && now.DirName == e.DirName &&
+			!now.Archived && !now.Builtin && now.Config.Template == trackTemplateSpace && !now.policy().HideFromExtensions
+	}) {
+		return nil
+	}
+	if r.committed == nil {
+		r.committed = make(map[trackWait]chan struct{})
+	}
+	key := trackWait{e.Slug, e.Kind}
+	if r.committed[key] == nil {
+		r.committed[key] = make(chan struct{})
+	}
+	return r.committed[key]
 }
 
 // tracks are the registered tracks, archived ones included: the built-in ones as the manager has them, then those its
@@ -186,94 +205,63 @@ func (s *Service) tracks(ctx context.Context) []trackEntry {
 }
 
 // trackKinds are the kinds: the built-in ones, then the user's (disabled ones included, saying why).
-func (s *Service) trackKinds(ctx context.Context) []kindEntry {
+func (s *Service) trackKinds(ctx context.Context) trackdispatch.Kinds {
 	_, kinds := s.registry(ctx)
 	return kinds
 }
 
 // registry reads (or gives what it read within the TTL of) the tracks and the kinds.
-func (s *Service) registry(ctx context.Context) ([]trackEntry, []kindEntry) {
+func (s *Service) registry(ctx context.Context) ([]trackEntry, trackdispatch.Kinds) {
 	r := &s.trackReg
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.list != nil && time.Since(r.at) < trackRegistryTTL {
 		return r.list, r.kinds
 	}
-	list, kinds := s.builtinTracks(), builtinKinds()
-	if s.trackKindsExt != nil {
-		raw, err := s.trackKindsExt.DomainTrackKindsJSON(ctx)
-		if err != nil {
-			s.logf("track kinds: extensions: %v", err)
-		} else {
-			var items []struct {
-				ID     string                        `json:"id"`
-				Title  string                        `json:"title"`
-				Config assistantwire.TrackKindConfig `json:"config"`
-				// Extension is the extension contributing the kind, as the hub knows it (extmgr/track_kinds.go).
-				Extension string `json:"extension"`
-			}
-			if err := json.Unmarshal(raw, &items); err != nil {
-				s.logf("track kinds: extensions: %v", err)
-			}
-			for _, item := range items {
-				if !identity.ValidTrackSlug(item.ID) || slices.Contains(builtinKindOrder, item.ID) {
-					s.logf("track kinds: extension kind %q is reserved or invalid", item.ID)
-					continue
-				}
-				cfg, err := normalKindConfig(item.Config)
-				k := kindEntry{Slug: item.ID, Title: item.Title, Config: cfg, Extension: true, Owner: item.Extension, Revision: 1}
-				if err != nil {
-					k.Disabled = kindDisabledInvalid
-					s.logf("track kinds: extension kind %q: %v", item.ID, err)
-				}
-				kinds = append(kinds, k)
-			}
+	list, kinds := s.builtinTracks(), trackdispatch.BuiltinKinds(builtinKindOrder, builtinKindConfigs())
+	if dp, rev, err := trackdispatch.ReadBuiltin(ctx, s.store(), SpaceHealth); err != nil {
+		s.logf("tracks: read builtin overrides: %v", err)
+	} else if len(list) > 0 && list[0].Slug == SpaceHealth {
+		list[0].Config.Dispatch, list[0].Revision = dp, rev
+	}
+	kinds, complete := kinds.WithExtensions(ctx, s.trackKindsExt, builtinKindOrder, normalKindConfig, s.logf)
+	cacheResult := func() ([]trackEntry, trackdispatch.Kinds) {
+		if complete || r.list == nil {
+			r.list, r.kinds = list, kinds
 		}
+		r.at = time.Now()
+		if !complete {
+			r.at = r.at.Add(trackRegistryErrTTL - trackRegistryTTL)
+		}
+		return r.list, r.kinds
 	}
 	st, ok := s.store().(trackStore)
 	if !ok {
-		r.list, r.kinds, r.at = list, kinds, time.Now()
-		return list, kinds
+		return cacheResult()
 	}
-	if ks, ok := s.store().(trackKindStore); ok {
-		rows, err := ks.TrackKinds(ctx)
-		if err != nil {
-			s.logf("track kinds: read: %v", err)
-			if r.list != nil {
-				return r.list, r.kinds
-			}
-			return list, kinds
-		}
-		for _, row := range rows {
-			if row.Builtin || slices.Contains(builtinKindOrder, row.Slug) {
-				continue // the built-in ones are the manager's
-			}
-			k := kindEntry{Slug: row.Slug, Title: row.Title, Revision: row.Revision}
-			cfg, err := parseKindConfig(row.Config)
-			switch {
-			case errors.Is(err, errKindSchema):
-				k.Disabled = kindDisabledSchema
-			case err != nil:
-				s.logf("track kinds: %q is not valid here: %v", row.Slug, err)
-				k.Disabled = kindDisabledInvalid
-			}
-			k.Config = cfg
-			kinds = append(kinds, k)
-		}
-	}
-	rows, err := st.Tracks(ctx)
-	if err != nil {
-		s.logf("tracks: read: %v", err)
+	fallback := func(source string, err error) ([]trackEntry, trackdispatch.Kinds) {
+		s.logf("%s: read: %v", source, err)
 		if r.list != nil {
 			return r.list, r.kinds
 		}
 		return list, kinds
 	}
+	if ks, ok := s.store().(trackKindStore); ok {
+		rows, err := ks.TrackKinds(ctx)
+		if err != nil {
+			return fallback("track kinds", err)
+		}
+		kinds = kinds.WithRows(rows, builtinKindOrder, parseKindConfig, errKindSchema, s.logf)
+	}
+	rows, err := st.Tracks(ctx)
+	if err != nil {
+		return fallback("tracks", err)
+	}
 	for _, row := range rows {
 		if row.Builtin || row.Slug == SpaceHealth {
 			continue // the built-in ones are the manager's
 		}
-		e := trackEntry{Slug: row.Slug, Kind: row.Kind, Title: row.Title, Icon: row.Icon, Description: row.Description,
+		e := trackEntry{Supervisor: row.Supervisor, Slug: row.Slug, Kind: row.Kind, Title: row.Title, Icon: row.Icon, Description: row.Description,
 			DefaultCategories: row.DefaultCategories, Template: row.Template, DirName: row.DirName,
 			Archived: row.ArchivedAt != nil, ArchivedAt: row.ArchivedAt, Revision: row.Revision, Override: row.ConfigOverride}
 		if e.Kind == "" {
@@ -283,40 +271,41 @@ func (s *Service) registry(ctx context.Context) ([]trackEntry, []kindEntry) {
 			e.DirName = s.defaultTrackDir(e.Slug)
 		}
 		if !identity.ValidTrackSlug(e.Slug) || !slices.Contains(trackTemplates, e.Template) || !validCategories(e.DefaultCategories) ||
-			!validTrackDir(e.DirName) {
+			!trackdispatch.ValidDir(e.DirName) {
 			s.logf("tracks: %q is not valid here (categories v%d): left out", e.Slug, infoCategoriesVersion)
 			continue
 		}
-		k, ok := kindOf(kinds, e.Kind)
-		if !ok || k.Disabled != "" {
+		k, ok := kinds.Find(e.Kind)
+		if !ok || k.Disabled() != "" {
 			s.logf("tracks: %q is of kind %q, not enabled here: left out", e.Slug, e.Kind)
 			continue
 		}
-		if e.Config, err = effectiveTrackConfig(k.Config, e.Template, e.DefaultCategories, e.Override); err != nil {
+		if e.Config, err = effectiveTrackConfig(k.Config(), e.Template, e.DefaultCategories, e.Override); err != nil {
 			s.logf("tracks: %q: %v: left out", e.Slug, err)
 			continue
 		}
 		list = append(list, e)
 	}
-	r.list, r.kinds, r.at = list, kinds, time.Now()
-	return list, kinds
-}
-
-// kindOf is kind slug among kinds.
-func kindOf(kinds []kindEntry, slug string) (kindEntry, bool) {
-	for _, k := range kinds {
-		if k.Slug == slug {
-			return k, true
-		}
-	}
-	return kindEntry{}, false
+	return cacheResult()
 }
 
 // tracksChanged drops what the manager read of the registry, so the next lookup reads it again.
-func (s *Service) tracksChanged() {
+func (s *Service) tracksChanged() { s.invalidateTracks("", "") }
+
+// Invalidate and detach the waiting readers together, before a fresh listing
+// can subscribe to the new revision. A failed write only drops cached rows.
+func (s *Service) invalidateTracks(slug, kind string) {
+	s.directionTreeSoon()
+	s.directions.seats.Invalidate()
 	r := &s.trackReg
 	r.mu.Lock()
 	r.list = nil
+	for key, signal := range r.committed {
+		if (slug != "" && slug == key.slug) || (kind != "" && kind == key.kind) {
+			delete(r.committed, key)
+			close(signal)
+		}
+	}
 	r.mu.Unlock()
 }
 
@@ -344,7 +333,11 @@ func (s *Service) trackPolicy(ctx context.Context, space string) TrackPolicy {
 	if !ok {
 		return policyOf(infoUse{SourceTrack: space})
 	}
-	return policyOf(infoUse{Categories: e.DefaultCategories, Known: true, SourceTrack: space, Rules: e.Config.Usage})
+	return e.policy()
+}
+
+func (e trackEntry) policy() TrackPolicy {
+	return policyOf(infoUse{Categories: e.DefaultCategories, Known: true, SourceTrack: e.Slug, Rules: e.Config.Usage})
 }
 
 // trackKindOf is the kind of track space: the main track's (orchestration) for "", a registered track's own, "" for a
@@ -353,29 +346,22 @@ func (s *Service) trackKindOf(ctx context.Context, space string) string {
 	if space == "" {
 		return trackKindOrchestration
 	}
-	if e, ok := s.trackEntryOf(ctx, space); ok {
-		return e.Kind
-	}
-	return ""
+	e, _ := s.trackEntryOf(ctx, space)
+	return e.Kind
 }
 
 // trackRules are the usage rules of track space (its effective config's, #13472): none for the main space or a track
 // the registry does not know (its information is taken for sensitive anyway).
 func (s *Service) trackRules(ctx context.Context, space string) []assistantwire.TrackUsageRule {
-	if e, ok := s.trackEntryOf(ctx, space); ok {
-		return e.Config.Usage
-	}
-	return nil
+	e, _ := s.trackEntryOf(ctx, space)
+	return e.Config.Usage
 }
 
 // trackKnown: slug is the main space ("") or a registered track that is not archived: what a conversation, a task or
 // a list may name.
 func (s *Service) trackKnown(ctx context.Context, slug string) bool {
-	if slug == "" {
-		return true
-	}
 	e, ok := s.trackEntryOf(ctx, slug)
-	return ok && !e.Archived
+	return slug == "" || (ok && !e.Archived)
 }
 
 // denyDir is one track directory a node denies the assistant's other conversations (assistant.prepare deny_dirs):

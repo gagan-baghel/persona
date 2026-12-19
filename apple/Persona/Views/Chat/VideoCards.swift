@@ -30,22 +30,18 @@ struct AttachedFileCards: View {
                 }
             }
             if files.count > Self.foldAt {
+                // The list's last row says how many files there are in all (3.10.1 `.all(n, unit: .files)`, #23900).
                 Button {
                     withAnimation(Theme.Motion.state) { all.toggle() }
                 } label: {
-                    HStack(spacing: Theme.Space.xs) {
-                        Text(all ? String(localized: "Show Less") : String(localized: "\(files.count - shown.count) More Files"))
-                            .lineLimit(1)
-                        ThemedIcon(all ? Theme.Icon.collapse : Theme.Icon.expand).font(Theme.Font.label)
-                    }
-                    .font(Theme.Font.secondary)
-                    .foregroundStyle(Theme.accent)
-                    .tapTargetHeight()
-                    .scaledFrame(maxWidth: Theme.Size.box280)
-                    .background(Theme.Fill.well, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
-                    .contentShape(.rect(cornerRadius: Theme.Radius.card, style: .continuous))
+                    DisclosureLabel(kind: .all(files.count, unit: .files), open: all)
+                        .tapTargetHeight()
+                        .scaledFrame(maxWidth: Theme.Size.box280)
+                        .background(Theme.Fill.well, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+                        .contentShape(.rect(cornerRadius: Theme.Radius.card, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityValue(all ? String(localized: "Expanded") : String(localized: "Collapsed [Readiness Card ee6046]"))
                 .accessibilityIdentifier("file-cards-more")
             }
         }

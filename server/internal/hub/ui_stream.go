@@ -1,8 +1,10 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -12,15 +14,17 @@ import (
 )
 
 func (h *Hub) uiPrincipal(c *client) extwire.UIPrincipal {
-	principal := c.device
-	if principal == "" {
-		principal = "owner"
-	}
+	principal := cmp.Or(c.device, "owner")
 	return extwire.UIPrincipal{Hub: h.hubID(), Principal: principal, Connection: c.uiConnection, Role: c.role, Paired: strings.HasPrefix(c.device, "pair_"), Lang: string(c.lang())}
 }
 
-// Only forwarding and connection-targeted delivery live in the hub. Page state,
-// gates, quotas and diffing remain manager-owned. There is no second app socket.
+type uiStreamRequest struct {
+	who      extwire.UIPrincipal
+	envelope wire.UIStreamClientEnvelope
+	raw      json.RawMessage
+}
+
+// forwardUIStream routes private requests over the existing socket to a manager-owned page.
 func (h *Hub) forwardUIStream(ctx context.Context, c *client, raw []byte) {
 	if len(raw) > 64<<10 || !c.wants(extwire.FeatureUIStream) || c.role != roleFull || c.uiConnection == "" {
 		return
@@ -29,12 +33,49 @@ func (h *Hub) forwardUIStream(ctx context.Context, c *client, raw []byte) {
 	if json.Unmarshal(raw, &envelope) != nil {
 		return
 	}
-	manager := envelope.Manager
-	if manager == "" {
-		manager = h.defaultOwner(ctx)
+	// One routing worker admits managers in reader order, including an implicit
+	// manager whose identity needs a store lookup. Calls themselves run independently.
+	if c.uiRoute == nil {
+		c.uiRoute = make(chan uiStreamRequest, cap(c.uiRequests))
+		c.uiWork.Go(func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case request := <-c.uiRoute:
+					h.routeUIStream(ctx, c, request)
+				}
+			}
+		})
 	}
-	// The manager is a routing selector, never a source-supplied owner. Only a
-	// manager on this hub's bus can receive the authenticated connection identity.
+	select {
+	case <-ctx.Done():
+	case c.uiRoute <- uiStreamRequest{h.uiPrincipal(c), envelope, raw}:
+	}
+}
+
+func (h *Hub) routeUIStream(ctx context.Context, c *client, request uiStreamRequest) {
+	manager := request.envelope.Manager
+	failure := func() {
+		if ctx.Err() == nil {
+			requestID := ""
+			if r := request.envelope.Request; r != nil {
+				requestID = r.RequestID
+			}
+			c.sendJSON(wire.UIStreamServerEnvelope{Type: "extension_ui_stream", Kind: "error", RequestID: requestID, Manager: manager, Error: &wire.UIStreamFailure{Code: "manager_unavailable"}})
+		}
+	}
+	if manager == "" {
+		lookup, cancel := context.WithTimeout(ctx, 25*time.Second)
+		var err error
+		manager, err = h.defaultOwnerOrErr(lookup)
+		expired := lookup.Err() != nil
+		cancel()
+		if err != nil || expired {
+			failure()
+			return
+		}
+	}
 	c.mu.Lock()
 	if len(c.uiManagers) >= 16 && !c.uiManagers[manager] {
 		c.mu.Unlock()
@@ -48,35 +89,41 @@ func (h *Hub) forwardUIStream(ctx context.Context, c *client, raw []byte) {
 		c.cancel()
 		return
 	}
-	who := h.uiPrincipal(c)
-	go func() {
+	c.uiWork.Go(func() {
 		defer func() { <-c.uiRequests }()
 		callCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
-		if _, err := buswire.Call(callCtx, h.managerCaller(manager), extwire.UIStreamMethod, extwire.UIStreamCall{Who: who, Envelope: raw}); err != nil {
-			// Never include private RPC failure text on the app transport.
-			requestID := ""
-			if envelope.Request != nil {
-				requestID = envelope.Request.RequestID
-			}
-			c.sendJSON(wire.UIStreamServerEnvelope{Type: "extension_ui_stream", Kind: "error", RequestID: requestID, Manager: manager, Error: &wire.UIStreamFailure{Code: "manager_unavailable", Message: ""}})
+		if _, err := buswire.Call(callCtx, h.managerCaller(manager), extwire.UIStreamMethod, extwire.UIStreamCall{Who: request.who, Envelope: request.raw}); err != nil {
+			failure()
 		}
-	}()
+	})
 }
+
 func (h *Hub) uiConnectionGone(c *client) {
-	if c.uiConnection == "" {
+	if c.uiConnection == "" || (c.uiRoute == nil && len(c.uiManagers) == 0) {
 		return
 	}
-	who := h.uiPrincipal(c)
-	c.mu.Lock()
-	var managers []string
-	for manager := range c.uiManagers {
-		managers = append(managers, manager)
-	}
-	c.mu.Unlock()
-	for _, manager := range managers {
-		_ = h.notifyBus(manager, extwire.EventUIConnectionGone, who)
-	}
+	// The socket context has ended. Finish admitted calls before detaching pages.
+	h.nodeWorkers.Go(func() {
+		c.uiWork.Wait()
+		who := h.uiPrincipal(c)
+		c.mu.Lock()
+		managers := c.uiManagers
+		c.uiManagers = nil
+		c.mu.Unlock()
+		for manager := range managers {
+			h.nodeWorkers.Go(func() {
+				for range 2 {
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					err := h.notifyBusContext(ctx, manager, extwire.EventUIConnectionGone, who)
+					cancel()
+					if !errors.Is(err, context.DeadlineExceeded) {
+						return
+					}
+				}
+			})
+		}
+	})
 }
 
 func init() {
@@ -90,30 +137,28 @@ func init() {
 		}
 		// This event is private: do not call broadcastRaw or add to the global log.
 		h.mu.Lock()
-		defer h.mu.Unlock()
-		for c := range h.clients {
-			who := h.uiPrincipal(c)
-			if who.Connection != target.Who.Connection || who.Principal != target.Who.Principal || c.role != roleFull || !c.wants(extwire.FeatureUIStream) {
-				continue
-			}
-			c.mu.Lock()
-			allowed := c.uiManagers[bus.managerID()]
-			c.mu.Unlock()
-			if !allowed {
-				return
-			}
-			var envelope map[string]json.RawMessage
-			if json.Unmarshal(target.Envelope, &envelope) != nil {
-				return
-			}
-			// Private stream frames skip the event log; only the hub owns the resume cursor.
-			delete(envelope, "event_seq")
-			envelope["manager"], _ = json.Marshal(bus.managerID())
-			raw, err := json.Marshal(envelope)
-			if err == nil {
-				c.queue(raw)
-			}
+		c := h.audienceLocked().ui[target.Who.Connection]
+		_, live := h.clients[c]
+		h.mu.Unlock()
+		if !live || c == nil || c.role != roleFull || h.uiPrincipal(c).Principal != target.Who.Principal || !c.wants(extwire.FeatureUIStream) {
 			return
+		}
+		manager := bus.managerID()
+		c.mu.Lock()
+		allowed := c.uiManagers[manager]
+		c.mu.Unlock()
+		if !allowed {
+			return
+		}
+		var envelope map[string]json.RawMessage
+		if json.Unmarshal(target.Envelope, &envelope) != nil || envelope == nil {
+			return
+		}
+		delete(envelope, "event_seq")
+		envelope["manager"], _ = json.Marshal(manager)
+		raw, err := json.Marshal(envelope)
+		if err == nil {
+			c.queue(raw)
 		}
 	})
 }

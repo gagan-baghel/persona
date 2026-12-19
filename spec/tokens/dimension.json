@@ -121,6 +121,11 @@
       },
       "$description": "Theme.Space.xxl"
     },
+    "indentUnit": {
+      "$type": "dimension",
+      "$value": "{space.xs}",
+      "$description": "One step on the list heading and row indentation grid."
+    },
     "lines": {
       "$type": "dimension",
       "$value": "{space.xs}",

@@ -123,6 +123,49 @@ class PathLinksTest {
         assertTrue(presence.linkable("src/a.ts") && presence.linkable("~/notes/"))
     }
 
+    @Test fun deviceNamespaceGateMirrorsWebCanLinkPath() {
+        // #26648 / port of web #26553: the prefix guard covers an older node that reports a device as "file".
+        assertTrue(isDeviceNamespacePath("/dev/vda1"))
+        assertTrue(isDeviceNamespacePath("/dev/null"))
+        assertTrue(isDeviceNamespacePath("/dev"))
+        assertTrue(isDeviceNamespacePath("\\\\.\\PhysicalDrive0"))
+        assertTrue(isDeviceNamespacePath("\\\\?\\Volume{guid}"))
+        assertFalse(isDeviceNamespacePath("/home/me/report.md"))
+        assertFalse(isDeviceNamespacePath("/development/notes.md"))
+
+        assertFalse(canLinkPath("/dev/vda1", "file")) // older node misclassifies a block device
+        assertFalse(canLinkPath("/dev/vda1", "device")) // newer node's kind
+        assertFalse(canLinkPath("/dev/vda1", "other"))
+        assertFalse(canLinkPath("/dev/vda1", "missing"))
+        assertFalse(canLinkPath("/dev/vda1", null)) // unanswered stays plain text
+        assertTrue(canLinkPath("/home/me/a.ts", "file"))
+        assertTrue(canLinkPath("/home/me/folder", "dir"))
+        assertTrue(canLinkPath("/home/me/secret", "denied"))
+        assertFalse(canLinkPath("/home/me/gone", "missing"))
+        // Directories under /dev are real folders and stay linkable.
+        assertTrue(canLinkPath("/dev", "dir"))
+        assertTrue(canLinkPath("/dev/shm", "dir"))
+        // A Windows device path reported as a file by an older node stays plain text.
+        assertFalse(canLinkPath("\\\\.\\PhysicalDrive0", "file"))
+        assertTrue(canLinkPath("\\\\server\\share\\dir", "dir"))
+    }
+
+    @Test fun presenceDoesNotLinkDevicePathReportedAsFileByOlderNodeButLinksDevShm() = runTest {
+        val kinds = mapOf(
+            "/dev/vda1" to "file",
+            "/dev/shm" to "dir",
+            "/home/me/a.ts" to "file",
+        )
+        val presence = PathPresence(this, { paths ->
+            SessionPathStats(paths.map { SessionPathStat(it, kinds[it] ?: "missing") })
+        }, now = { testScheduler.currentTime })
+        presence.ask(listOf("/dev/vda1", "/dev/shm", "/home/me/a.ts"))
+        advanceTimeBy(PathPresence.WAIT_MS + 1); runCurrent()
+        assertFalse(presence.linkable("/dev/vda1"))
+        assertTrue(presence.linkable("/dev/shm"))
+        assertTrue(presence.linkable("/home/me/a.ts"))
+    }
+
     private fun stats(paths: List<String>) = SessionPathStats(paths.map { SessionPathStat(it, there[it] ?: "missing") })
 
 }

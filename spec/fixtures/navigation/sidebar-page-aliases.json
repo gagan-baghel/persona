@@ -1,0 +1,18 @@
+{
+  "web": {
+    "order": ["routines", "p:notes/index", "kb", "home"],
+    "shown": ["routines"],
+    "hidden": ["kb"],
+    "more": false,
+    "groups": [{ "id": "notes", "title": "Pinned notes", "appearance": { "accent": "blue" } }],
+    "assign": { "kb": "notes", "p:notes/index": "notes" },
+    "removed": ["archive"],
+    "layoutHint": { "compact": false }
+  },
+  "harmonyAliases": {
+    "order": ["schedules", "p:notes/index", "knowledge", "home"],
+    "shown": ["schedules"],
+    "hidden": ["knowledge"],
+    "assign": { "knowledge": "notes", "p:notes/index": "notes" }
+  }
+}

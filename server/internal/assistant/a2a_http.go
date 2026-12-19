@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,12 +12,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
 )
 
-const a2aProtocolVersion = "1.0"
+// a2aProtocolVersion is the A2A protocol version this endpoint speaks; the pure
+// constant and its header check live in relaypriority (#34788, Lane C2).
+const a2aProtocolVersion = relaypriority.ProtocolVersion
 
 type a2aPart struct {
 	Text      *string         `json:"text,omitempty"`
@@ -29,11 +30,12 @@ type a2aPart struct {
 }
 
 type a2aMessage struct {
-	ID        string    `json:"messageId"`
-	ContextID string    `json:"contextId,omitempty"`
-	TaskID    string    `json:"taskId,omitempty"`
-	Role      string    `json:"role"`
-	Parts     []a2aPart `json:"parts"`
+	ID        string       `json:"messageId"`
+	ContextID string       `json:"contextId,omitempty"`
+	TaskID    string       `json:"taskId,omitempty"`
+	Role      string       `json:"role"`
+	Parts     []a2aPart    `json:"parts"`
+	Metadata  *a2aSendMeta `json:"metadata,omitempty"`
 }
 
 type a2aStatus struct {
@@ -57,17 +59,24 @@ type a2aWireTask struct {
 	Metadata  map[string]any `json:"metadata,omitempty"`
 }
 
-func a2aWireState(state string) string {
-	if state == a2aQueued {
-		state = a2aSubmitted
-	}
-	return "TASK_STATE_" + strings.ToUpper(state)
-}
+func a2aWireState(state string) string { return relaypriority.A2AWireState(state) }
 
 func (t *a2aTask) wire(history *int, artifacts bool) a2aWireTask {
 	meta := map[string]any{"personaRevision": t.Revision, "personaTargetDisconnected": t.Disconnected}
 	if t.State == a2aQueued {
 		meta["personaQueued"] = true
+	}
+	if t.Priority != "" {
+		meta["personaPriority"] = t.Priority
+	}
+	if t.OwnerAuthorized {
+		meta["personaOwnerAuthorized"] = true
+	}
+	if t.Interrupt {
+		meta["personaInterrupt"] = true
+	}
+	if t.QueueAlerted {
+		meta["personaQueueAlerted"] = true
 	}
 	if view := t.view(); !view.WaitingSince.IsZero() {
 		meta["personaWaitingSince"] = view.WaitingSince
@@ -98,18 +107,10 @@ func (t *a2aTask) wire(history *int, artifacts bool) a2aWireTask {
 	return out
 }
 
-func a2aBase(cfg assistantwire.A2AConfig) *url.URL {
-	u, err := url.Parse(cfg.PublicURL)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && u.Scheme != "http" {
-		return nil
-	}
-	return u
-}
+func a2aBase(cfg assistantwire.A2AConfig) *url.URL { return relaypriority.A2ABaseURL(cfg.PublicURL) }
 
 func a2aHTTPAllowed(r *http.Request) bool {
-	role := r.Header.Get(extwire.HeaderRole)
-	return role == roleFull || role == "scoped" &&
-		slices.Contains(strings.Split(r.Header.Get(extwire.HeaderScopes), ","), assistantwire.ScopeA2A)
+	return relaypriority.HTTPRequestAllowed(r.Header.Get(extwire.HeaderRole), r.Header.Get(extwire.HeaderScopes))
 }
 
 func (s *Service) a2aCard(w http.ResponseWriter, r *http.Request) {
@@ -175,33 +176,24 @@ type a2aRPCResponse struct {
 	Error   *a2aRPCError    `json:"error,omitempty"`
 }
 
+// The HTTP-admission sentinels and the JSON-RPC error-code table live in
+// relaypriority (#34788, Lane C2). The root keeps lowercase aliases and a thin
+// a2aRPCFailure forwarder so the handler call sites stay unchanged.
 var (
-	errA2AUnsupported = errors.New("operation is not supported for this A2A task")
-	errA2AContent     = errors.New("only text/plain parts are supported")
-	errA2APush        = errors.New("push notification configuration is unsupported")
+	errA2AUnsupported = relaypriority.ErrUnsupported
+	errA2AContent     = relaypriority.ErrContent
+	errA2APush        = relaypriority.ErrPush
 )
 
+// a2aRPCErrors binds the root session sentinels (declared beside the A2A task
+// machinery in a2a.go) to the protocol error table.
+func a2aRPCErrors() relaypriority.RPCErrors {
+	return relaypriority.NewRPCErrors(errA2ANotFound, errA2AUnavailable, errA2ACancel, errA2AInvalid, errA2ADuplicate, errA2AConflict)
+}
+
 func a2aRPCFailure(err error) *a2aRPCError {
-	code := -32603
-	switch {
-	case errors.Is(err, errA2ANotFound), errors.Is(err, errA2AUnavailable):
-		code = -32001
-	case errors.Is(err, errA2ACancel):
-		code = -32002
-	case errors.Is(err, errA2APush):
-		code = -32003
-	case errors.Is(err, errA2AUnsupported), errors.Is(err, db.ErrA2ATargetBusy):
-		code = -32004
-	case errors.Is(err, errA2AContent):
-		code = -32005
-	case errors.Is(err, errA2AInvalid), errors.Is(err, errA2ADuplicate):
-		code = -32602
-	case errors.Is(err, errA2AConflict):
-		return &a2aRPCError{Code: code, Message: err.Error()}
-	default:
-		return &a2aRPCError{Code: code, Message: "Internal error"}
-	}
-	return &a2aRPCError{Code: code, Message: err.Error()}
+	code, message := relaypriority.RPCFailure(err, a2aRPCErrors())
+	return &a2aRPCError{Code: code, Message: message}
 }
 
 func a2aJSON(w http.ResponseWriter, value any) {
@@ -222,7 +214,7 @@ func (s *Service) a2aRPC(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	resp := a2aRPCResponse{Version: "2.0"}
+	resp := a2aRPCResponse{Version: relaypriority.JSONRPCVersion}
 	fail := func(code int, message string) {
 		resp.Error = &a2aRPCError{Code: code, Message: message}
 		a2aJSON(w, resp)
@@ -230,13 +222,13 @@ func (s *Service) a2aRPC(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 	raw, err := io.ReadAll(r.Body)
 	if err != nil || !json.Valid(raw) {
-		fail(-32700, "Invalid JSON payload")
+		fail(relaypriority.CodeParseError, "Invalid JSON payload")
 		return
 	}
 	var req a2aRPCRequest
-	if err := json.Unmarshal(raw, &req); err != nil || req.Version != "2.0" || req.Method == "" || len(req.ID) == 0 ||
-		(req.ID[0] != '"' && req.ID[0] != '-' && (req.ID[0] < '0' || req.ID[0] > '9')) {
-		fail(-32600, "Invalid JSON-RPC request")
+	if err := json.Unmarshal(raw, &req); err != nil || req.Version != relaypriority.JSONRPCVersion || req.Method == "" ||
+		!relaypriority.ValidRequestID(req.ID) {
+		fail(relaypriority.CodeInvalidRequest, "Invalid JSON-RPC request")
 		return
 	}
 	resp.ID = req.ID
@@ -245,18 +237,18 @@ func (s *Service) a2aRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Header.Get("A2A-Version") != a2aProtocolVersion {
-		fail(-32009, "A2A-Version 1.0 is required")
+		fail(relaypriority.CodeVersionUnsupported, "A2A-Version 1.0 is required")
 		return
 	}
 	var p a2aRPCParams
 	if len(req.Params) > 0 && (req.Params[0] != '{' || json.Unmarshal(req.Params, &p) != nil) ||
-		p.Tenant != "" || p.HistoryLength != nil && *p.HistoryLength < 0 || p.Configuration.HistoryLength != nil && *p.Configuration.HistoryLength < 0 {
-		fail(-32602, "Invalid parameters")
+		p.Tenant != "" || !relaypriority.ValidHistoryLength(p.HistoryLength) || !relaypriority.ValidHistoryLength(p.Configuration.HistoryLength) {
+		fail(relaypriority.CodeInvalidParams, "Invalid parameters")
 		return
 	}
 	st, err := s.a2aStore()
 	if err != nil {
-		fail(-32603, "Task storage is unavailable")
+		fail(relaypriority.CodeInternal, "Task storage is unavailable")
 		return
 	}
 	c := a2aCaller{Owner: "device:" + device}
@@ -286,7 +278,7 @@ func (s *Service) a2aRPC(w http.ResponseWriter, r *http.Request) {
 		case req.Method == "CancelTask":
 			t, err = s.a2aMutate(ctx, st, cfg, c, t.ID, a2aCancel)
 		case req.Method == "SubscribeToTask":
-			if a2aTerminal(t.State) {
+			if relaypriority.A2ATerminal(t.State) {
 				err = errA2AUnsupported
 				break
 			}
@@ -306,16 +298,16 @@ func (s *Service) a2aRPC(w http.ResponseWriter, r *http.Request) {
 	case "CreateTaskPushNotificationConfig", "GetTaskPushNotificationConfig", "ListTaskPushNotificationConfigs", "DeleteTaskPushNotificationConfig":
 		resp.Error = a2aRPCFailure(errA2APush)
 	case "GetExtendedAgentCard":
-		resp.Error = &a2aRPCError{Code: -32007, Message: "Extended Agent Card is not configured"}
+		resp.Error = &a2aRPCError{Code: relaypriority.CodeExtendedCard, Message: "Extended Agent Card is not configured"}
 	default:
-		fail(-32601, "Method not found")
+		fail(relaypriority.CodeMethodNotFound, "Method not found")
 		return
 	}
 	a2aJSON(w, resp)
 }
 
 func (s *Service) a2aHTTPTask(ctx context.Context, st a2aStore, cfg assistantwire.A2AConfig, c a2aCaller, to a2aRef, id string) (*a2aTask, error) {
-	if !a2aValidID(id) {
+	if !relaypriority.ValidA2AID(id) {
 		return nil, errA2AInvalid
 	}
 	t, err := s.a2aGet(ctx, st, cfg, c, id)
@@ -333,7 +325,7 @@ func (s *Service) a2aSendRPC(ctx context.Context, st a2aStore, cfg assistantwire
 		return nil, errA2AContent
 	}
 	m := p.Message
-	if m.Role != "ROLE_USER" || !a2aValidID(m.ID) || len(m.Parts) == 0 || len(m.Parts) > 32 {
+	if m.Role != "ROLE_USER" || !relaypriority.ValidA2AID(m.ID) || len(m.Parts) == 0 || len(m.Parts) > 32 {
 		return nil, errA2AInvalid
 	}
 	var parts []string
@@ -345,7 +337,11 @@ func (s *Service) a2aSendRPC(ctx context.Context, st a2aStore, cfg assistantwire
 	}
 	text := strings.Join(parts, "\n\n")
 	if m.TaskID == "" {
-		return s.a2aStart(ctx, st, cfg, c, to, m.ID, m.ContextID, text, false, nil)
+		var opts a2aSendOpts
+		if m.Metadata != nil {
+			opts = a2aSendOpts{Priority: m.Metadata.Priority, OwnerAuthorized: m.Metadata.OwnerAuthorized, Interrupt: m.Metadata.Interrupt}
+		}
+		return s.a2aStart(ctx, st, cfg, c, to, m.ID, m.ContextID, text, false, nil, opts)
 	}
 	t, err := s.a2aHTTPTask(ctx, st, cfg, c, to, m.TaskID)
 	if err != nil {
@@ -354,22 +350,13 @@ func (s *Service) a2aSendRPC(ctx context.Context, st a2aStore, cfg assistantwire
 	if m.ContextID != "" && m.ContextID != t.Context {
 		return nil, errA2AInvalid
 	}
-	return s.a2aMutate(ctx, st, cfg, c, t.ID, func(t *a2aTask) (bool, error) { return a2aContinue(t, m.ID, text) })
+	return s.a2aMutate(ctx, st, cfg, c, t.ID, func(t *a2aTask) (bool, error) { return s.a2aContinueWithPlan(ctx, t, m.ID, text) })
 }
 
 func (s *Service) a2aListRPC(ctx context.Context, st a2aStore, c a2aCaller, to a2aRef, p a2aRPCParams) (any, error) {
-	limit := p.PageSize
-	if limit == 0 {
-		limit = 50
-	}
-	if limit < 1 || limit > 100 || p.PageToken != "" && !a2aValidID(p.PageToken) {
-		return nil, errA2AInvalid
-	}
-	state := strings.ToLower(strings.TrimPrefix(p.Status, "TASK_STATE_"))
-	switch state {
-	case "", a2aComplete, a2aFailed, a2aCanceled, a2aAuth, a2aInput, a2aWorking, a2aSubmitted, "rejected":
-	default:
-		return nil, errA2AInvalid
+	limit, state, err := relaypriority.ParseA2AListParams(p.PageSize, p.PageToken, p.Status, errA2AInvalid)
+	if err != nil {
+		return nil, err
 	}
 	rows, err := st.A2AList(ctx, c.Owner, to.Machine, to.Session, p.ContextID, state, p.PageToken, false, p.StatusAfter, limit+1)
 	if err != nil {
@@ -394,7 +381,7 @@ func (s *Service) a2aListRPC(ctx context.Context, st a2aStore, c a2aCaller, to a
 }
 
 func a2aSettled(state string) bool {
-	return a2aTerminal(state) || state == a2aInput || state == a2aAuth
+	return relaypriority.Settled(state)
 }
 
 func (s *Service) a2aWait(ctx context.Context, st a2aStore, cfg assistantwire.A2AConfig, c a2aCaller, t *a2aTask) (*a2aTask, error) {
@@ -437,7 +424,7 @@ func (s *Service) a2aStream(w http.ResponseWriter, r *http.Request, st a2aStore,
 	}
 	seq := len(t.Events)
 	heartbeat := time.Now()
-	for !a2aTerminal(t.State) {
+	for !relaypriority.A2ATerminal(t.State) {
 		select {
 		case <-ctx.Done():
 			return

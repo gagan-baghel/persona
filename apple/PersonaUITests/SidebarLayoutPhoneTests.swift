@@ -104,6 +104,20 @@ final class SidebarLayoutPhoneTests: XCTestCase {
         XCTAssertFalse(element("unified-sidebar").exists, "the Sidebar layout on a phone with nothing picked")
     }
 
+    @MainActor func testMergedDrawerFooterKeepsBothSearchScopes() {
+        launch(["-tab", "assistant"])
+        let open = element("assistant-sidebar-button")
+        XCTAssertTrue(open.waitForExistence(timeout: 20))
+        open.tap()
+        let search = app.buttons["sidebar-search"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5) && search.isHittable)
+        XCTAssertLessThan(app.drawerSettingsButton.frame.midX, search.frame.midX)
+        XCTAssertLessThan(search.frame.midX, app.drawerNewChatButton.frame.midX)
+        search.tap()
+        XCTAssertTrue(element("full-search-field").waitForExistence(timeout: 5))
+        XCTAssertTrue(element("full-search-scope").exists)
+    }
+
     /// An Agent's chat asked for from outside (a notification, a Live Activity, a link): the page, with the face.
     @MainActor func testAnAgentsChatFromOutsideIsThePage() {
         launch(["-tab", "dev", "-openSession", agent])
@@ -134,10 +148,10 @@ final class SidebarLayoutPhoneTests: XCTestCase {
         let settings = element("sidebar-settings")
         XCTAssertTrue(settings.waitForExistence(timeout: 10) && settings.isHittable, "no Settings in the drawer:\n\(app.debugDescription)")
         settings.tap()
-        // Closed from its first page (above), Settings opens there again, as over the shell: Advanced › Appearance › Navigation.
-        XCTAssertTrue(app.openSettingsAdvancedPage(), "Settings did not open from the drawer on its first page:\n\(app.debugDescription)")
-        let appearance = app.settingsAdvancedRow("settings-appearance"), navigation = element("settings-navigation")
-        XCTAssertTrue(appearance.waitForExistence(timeout: 10), "no Appearance row:\n\(app.debugDescription)")
+        // Closed from its first page (above), Settings opens there again, as over the shell: Appearance & Navigation › Navigation.
+        XCTAssertTrue(app.settingsHome.waitForExistence(timeout: 30), "Settings did not open from the drawer on its first page:\n\(app.debugDescription)")
+        let appearance = app.settingsEntry("settings-appearance"), navigation = element("settings-navigation")
+        XCTAssertTrue(appearance.waitForExistence(timeout: 10), "no Appearance & Navigation:\n\(app.debugDescription)")
         appearance.tap()
         XCTAssertTrue(navigation.waitForExistence(timeout: 10), "no Navigation row:\n\(app.debugDescription)")
         for _ in 0..<6 where !navigation.isHittable { app.swipeUp(velocity: .slow) }
@@ -148,7 +162,7 @@ final class SidebarLayoutPhoneTests: XCTestCase {
         XCTAssertTrue(app.buttons["Agents"].firstMatch.waitForExistence(timeout: 10), "the switch did not come back:\n\(app.debugDescription)")
     }
 
-    /// Settings' × is on its first page, as over the shell: back from Navigation (Appearance, Advanced) first.
+    /// Settings' × is on its first page, as over the shell: back from Navigation (Appearance & Navigation) first.
     @MainActor private func closeSettings() {
         let close = app.buttons["settings-close"].firstMatch, back = app.navigationBars.buttons["BackButton"].firstMatch
         for _ in 0..<4 where !close.exists && back.exists {

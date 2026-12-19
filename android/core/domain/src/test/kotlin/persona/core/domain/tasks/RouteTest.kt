@@ -42,7 +42,7 @@ class RouteTest {
             routed += Triple(conversation, todoId, text)
             routeFailure?.let { throw it }
             return routeResponse?.await()
-                ?: FeedItem("f1", conversation, "2026-11-06T10:00:00Z", "routed", "example:1", JsonObject(emptyMap()))
+                ?: FeedItem("f1", conversation, "2026-11-06T10:00:00Z", "routed", "example:1", body = JsonObject(emptyMap()))
         }
         override suspend fun today(conversation: String): FeedItem = error("unused")
         override suspend fun mainConversation(): String? = null

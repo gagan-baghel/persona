@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/pushburst"
 )
 
 // Structured owner-ask pushes ring once per reason or state while waiting on the owner:
@@ -15,11 +16,33 @@ import (
 // For concerns, moving to another state releases the earlier state; EventFleetResolved releases
 // the to-do, concern, or tracked card.
 
+// todoPushEntry records when a structured todo/concern key was reserved or rung.
+// token distinguishes this attempt from later reservations after expiry, release, or resolution.
+type todoPushEntry struct {
+	at    time.Time
+	token uint64
+}
+
+type todoPushCardEntry struct {
+	key   string
+	token uint64
+}
+
+// todoPushReservation names one atomic structured-key reservation held while push grading runs.
+type todoPushReservation struct {
+	canonical string
+	kind      string
+	id        string
+	cardID    string
+	token     uint64
+}
+
 // todoPushBook tracks when each structured todo/concern push key last rang and linked card IDs.
 type todoPushBook struct {
 	mu    sync.Mutex
-	at    map[string]time.Time
-	cards map[string]string
+	next  uint64
+	at    map[string]todoPushEntry
+	cards map[string]todoPushCardEntry
 }
 
 func (p *Pusher) todoPushNow() time.Time {
@@ -72,56 +95,96 @@ func deletePrefixedLocked(b *todoPushBook, skip string, prefixes ...string) {
 		}
 	}
 	for cid, mapped := range b.cards {
-		if mapped != skip && has(mapped) {
+		if mapped.key != skip && has(mapped.key) {
 			delete(b.cards, cid)
 		}
 	}
 }
 
-func (p *Pusher) claimTodoPush(key string) bool {
-	return p.claimTodoPushCard(key, "")
+func (p *Pusher) reserveTodoPush(key string) (todoPushReservation, bool) {
+	return p.reserveTodoPushCard(key, "")
 }
 
-func (p *Pusher) claimTodoPushCard(key, cardID string) bool {
+// reserveTodoPushCard reserves a structured todo/concern key before push grading runs so concurrent
+// duplicates cannot slip through. Callers must invoke settleTodoPush once grading completes: only an
+// allowed push retains the 12-hour lock (and clears earlier concern states); a held or dropped push
+// releases this token without affecting prior states.
+func (p *Pusher) reserveTodoPushCard(key, cardID string) (todoPushReservation, bool) {
 	if p == nil {
-		return true
+		return todoPushReservation{}, true
 	}
 	kind, id, token, ok := structuredPushKeyParts(key)
 	if !ok {
-		return true
+		return todoPushReservation{}, true
 	}
 	canonical := kind + ":" + id + ":" + token
 	now := p.todoPushNow()
 	b := &p.todoPushes
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for k, at := range b.at {
-		if now.Sub(at) >= gradingDedupWindow {
+	for k, entry := range b.at {
+		if now.Sub(entry.at) >= gradingDedupWindow {
 			delete(b.at, k)
 		}
 	}
 	for cid, mapped := range b.cards {
-		if _, alive := b.at[mapped]; !alive {
+		if entry, alive := b.at[mapped.key]; !alive || entry.token != mapped.token {
 			delete(b.cards, cid)
 		}
 	}
-	if at, seen := b.at[canonical]; seen && now.Sub(at) < gradingDedupWindow {
-		return false
+	if entry, seen := b.at[canonical]; seen && now.Sub(entry.at) < gradingDedupWindow {
+		return todoPushReservation{}, false
 	}
-	if kind == "concern" {
-		deletePrefixedLocked(b, canonical, "concern:"+id+":")
+	b.next++
+	cid := strings.TrimSpace(cardID)
+	res := todoPushReservation{
+		canonical: canonical,
+		kind:      kind,
+		id:        id,
+		cardID:    cid,
+		token:     b.next,
 	}
 	if b.at == nil {
-		b.at = map[string]time.Time{}
+		b.at = map[string]todoPushEntry{}
 	}
-	b.at[canonical] = now
-	if cid := strings.TrimSpace(cardID); cid != "" {
+	b.at[canonical] = todoPushEntry{at: now, token: res.token}
+	if cid != "" {
 		if b.cards == nil {
-			b.cards = map[string]string{}
+			b.cards = map[string]todoPushCardEntry{}
 		}
-		b.cards[cid] = canonical
+		b.cards[cid] = todoPushCardEntry{key: canonical, token: res.token}
 	}
-	return true
+	return res, true
+}
+
+func (p *Pusher) settleTodoPush(res todoPushReservation, allowed bool) {
+	if p == nil || res.token == 0 {
+		return
+	}
+	b := &p.todoPushes
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	cur, ok := b.at[res.canonical]
+	if !ok || cur.token != res.token {
+		if res.cardID != "" {
+			if c, has := b.cards[res.cardID]; has && c.token == res.token {
+				delete(b.cards, res.cardID)
+			}
+		}
+		return
+	}
+	if allowed {
+		if res.kind == "concern" {
+			deletePrefixedLocked(b, res.canonical, "concern:"+res.id+":")
+		}
+		return
+	}
+	delete(b.at, res.canonical)
+	if res.cardID != "" {
+		if c, has := b.cards[res.cardID]; has && c.token == res.token {
+			delete(b.cards, res.cardID)
+		}
+	}
 }
 
 func (p *Pusher) todoPushOver(id string) {
@@ -139,6 +202,7 @@ func (p *Pusher) resolvedPushOver(cardID string) {
 	if p == nil {
 		return
 	}
+	p.burst.ClearCard(cardID)
 	if todo := assistantwire.TodoOfAskCard(cardID); todo != "" {
 		p.todoPushOver(todo)
 		return
@@ -154,14 +218,40 @@ func (p *Pusher) resolvedPushOver(cardID string) {
 	b := &p.todoPushes
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	key, ok := b.cards[cid]
+	mapped, ok := b.cards[cid]
 	if !ok {
 		return
 	}
 	delete(b.cards, cid)
-	if kind, id, _, valid := structuredPushKeyParts(key); valid {
+	if kind, id, _, valid := structuredPushKeyParts(mapped.key); valid {
 		deletePrefixedLocked(b, "", kind+":"+id+":")
 		return
 	}
-	delete(b.at, key)
+	delete(b.at, mapped.key)
+}
+
+// Keyless notify_user cooldowns delegate to internal/hub/pushburst.CooldownBook.
+const notifyKeylessCooldown = pushburst.KeylessCooldown
+
+type (
+	notifyCooldownKey         = pushburst.CooldownKey
+	notifyCooldownReservation = pushburst.CooldownReservation
+)
+
+func keylessNotifyKey(manager, machineID, sessionID, title, body string) notifyCooldownKey {
+	return pushburst.KeylessKey(manager, machineID, sessionID, title, body)
+}
+
+func (p *Pusher) reserveKeylessNotify(key notifyCooldownKey) (notifyCooldownReservation, bool) {
+	if p == nil {
+		return notifyCooldownReservation{}, true
+	}
+	return p.notifyCooldowns.Reserve(p.todoPushNow(), key)
+}
+
+func (p *Pusher) settleKeylessNotify(reservation notifyCooldownReservation, delivered bool) {
+	if p == nil {
+		return
+	}
+	p.notifyCooldowns.Settle(reservation, delivered)
 }

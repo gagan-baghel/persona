@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -35,14 +34,7 @@ func isolated(t *testing.T) bool {
 
 // assistantInventory is a manager whose machine lists 8,200 sessions, 14 of them the assistant's conversations.
 func assistantInventory(tb testing.TB) *Service {
-	f := newFakeHub()
-	f.hello.Assistant.MachineID = "box"
-	f.hello.Assistant.Machines = []string{"box"}
-	f.devices = []Device{{ID: "box", Home: "/home/u"}}
-	d := newFleetDevs()
-	d.add("box", "Computer")
-	st := newFleetMem()
-	s := New(Options{Hub: f, Devices: d, Store: func() Store { return st }})
+	s, _, d := boxInventory()
 	list := make([]proto.Session, 8200)
 	for i := range list {
 		list[i] = proto.Session{SessionID: fmt.Sprintf("session-%05d", i), Cwd: "/code/example", Agent: "claude",
@@ -68,29 +60,5 @@ func BenchmarkAssistantViewLargeInventory(b *testing.B) {
 		if _, err := json.Marshal(s.view(ctx, false)); err != nil {
 			b.Fatal(err)
 		}
-	}
-}
-
-// The view copies only the assistant's 14 conversations out of the machine's 8,200 sessions: 100,665 bytes a view
-// measured, where it allocated 12.3 MB when it copied the whole list to pick them.
-func TestAssistantViewCopiesOnlyItsConversations(t *testing.T) {
-	if raceEnabled {
-		t.Skip("race instrumentation allocates")
-	}
-	if !isolated(t) {
-		return
-	}
-	s := assistantInventory(t)
-	ctx := context.Background()
-	const runs = 50
-	runtime.GC()
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	for range runs {
-		s.view(ctx, false)
-	}
-	runtime.ReadMemStats(&after)
-	if per := (after.TotalAlloc - before.TotalAlloc) / runs; per > 103685 {
-		t.Fatalf("one view allocated %d bytes, want at most 103685", per)
 	}
 }

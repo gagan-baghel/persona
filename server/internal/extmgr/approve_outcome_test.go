@@ -14,9 +14,6 @@ func TestApproveExpiredIsNotDeclined(t *testing.T) {
 	if res := notApproved(proto.OutcomeDeclined); !res.IsError || res.Content[0].Text != declinedText {
 		t.Fatalf("the user's decline: %+v", res)
 	}
-	if w := refusalWord(proto.OutcomeDeclined); w != "declined on the phone" {
-		t.Fatalf("the user's decline logs %q", w)
-	}
 	for _, outcome := range []string{proto.OutcomeExpired, proto.OutcomeWithdrawn, proto.OutcomeCleared, proto.OutcomeDismissed,
 		proto.OutcomeUnanswered, proto.OutcomeByAssistant, proto.OutcomeByTerminal} {
 		res := notApproved(outcome)

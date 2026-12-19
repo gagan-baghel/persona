@@ -2,6 +2,7 @@
 // through as a timeline, what to follow up, and today by the clock with a line where now is (lib/morning.ts). Each line
 // opens what it is about: the to-do, the routines.
 import { Fragment } from "react";
+import { runStatusWord } from "../../lib/routines";
 import { formatDate, t } from "../../i18n";
 import type { AgendaRow, FollowRow, RecapRow } from "../../lib/morning";
 import type { Todo } from "../../lib/todos";
@@ -11,6 +12,7 @@ import { todoLook } from "../../lib/todo-wait-reason";
 import { cx } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 import { clock, Quiet, Rule } from "./MorningParts";
+import { OVERVIEW_FOLLOW_ALL } from "../overview-header-placements";
 
 function Line({ to, className, children, before }: { to: Route; className?: string; children: React.ReactNode; /** Runs as the link is followed. */ before?: () => void }) {
   return <a href={href(to)} onClick={(e) => { before?.(); onLinkClick(e, to); }} className={cx("min-w-0 hover:underline", className)}>{children}</a>;
@@ -56,10 +58,15 @@ function DueWord({ row }: { row: FollowRow }) {
 /** What to follow up: the to-do, where it stands (the To-dos page's words; with what tells it from another of the same
  *  title), and when it is due. The overdue ones it has no place for (overdue for more than a week, or more than three):
  *  one line says how many and opens just them on the To-dos page, to be done, moved or deleted together. */
-export function FollowUps({ rows, moreOverdue = [] }: { rows: FollowRow[]; moreOverdue?: readonly Todo[] }) {
+export function FollowUps({ rows, moreOverdue = [], showFollowAll = true }: { rows: FollowRow[]; moreOverdue?: readonly Todo[]; showFollowAll?: boolean }) {
   return (
     <section>
-      <Rule title={t("overview-morning.follow")} count={rows.length || undefined} tone="text-attention" link={{ to: { name: "todos" }, label: t("overview-morning.follow_all") }} />
+      <Rule
+        title={t("overview-morning.follow")}
+        count={rows.length || undefined}
+        tone="text-attention"
+        link={showFollowAll ? { to: { name: "todos" }, label: t("overview-morning.follow_all"), placementId: OVERVIEW_FOLLOW_ALL } : undefined}
+      />
       {rows.length === 0 ? <Quiet>{t("overview-morning.follow_empty")}</Quiet> : rows.map((r) => {
         const pressing = r.due === "today" || r.due === "overdue";
         return (
@@ -105,7 +112,7 @@ export function Today({ rows, now }: { rows: AgendaRow[]; now: Date }) {
         <>
           {rows.map((r, i) => {
             const past = Boolean(r.at && r.at <= now);
-            const note = r.ran ? t(r.ran === "ok" ? "overview-morning.ran_ok" : "overview-morning.ran_failed") : r.kind === "meeting" && r.end ? t("overview-morning.meeting_until", { time: clock(r.end) }) : "";
+            const note = r.phase || r.ran ? runStatusWord({ phase: r.phase, status: r.ran ?? "" }) : r.kind === "meeting" && r.end ? t("overview-morning.meeting_until", { time: clock(r.end) }) : "";
             const to: Route | undefined = r.kind === "todo" ? { name: "todos", id: r.id } : r.kind === "routine" ? { name: "routines" } : undefined;
             const title = <span className={cx("truncate text-card-title font-medium", past ? "text-ink-3" : "text-ink")}>{r.title}</span>;
             return (
@@ -115,7 +122,7 @@ export function Today({ rows, now }: { rows: AgendaRow[]; now: Date }) {
                   <span className="w-12 shrink-0 font-mono text-label text-ink-3 tabular-nums">{r.at ? clock(r.at) : t("overview-morning.all_day")}</span>
                   <Icon name={KIND_ICON[r.kind]} size={14} className={cx("w-5 shrink-0", r.kind === "meeting" ? "text-accent" : "text-ink-3")} />
                   {to ? <Line to={to} className="flex min-w-0 flex-1">{title}</Line> : <span className="flex min-w-0 flex-1">{title}</span>}
-                  {note && <span className={cx("shrink-0 text-label whitespace-nowrap", r.ran === "failed" ? "text-red" : "text-ink-3")}>{note}</span>}
+                  {note && <span className={cx("shrink-0 text-label whitespace-nowrap", (r.phase ?? r.ran) === "failed" ? "text-red" : "text-ink-3")}>{note}</span>}
                 </div>
               </Fragment>
             );

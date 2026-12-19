@@ -33,12 +33,14 @@ function set(next: Layout) {
 
 export const getLayout = () => layout;
 
-export function setSidebarCollapsed(collapsed: boolean) {
-  try {
-    if (collapsed) localStorage.setItem(COLLAPSED_KEY, "1");
-    else localStorage.removeItem(COLLAPSED_KEY);
-  } catch {
-    // storage refused (private mode): the choice lasts this page only
+export function setSidebarCollapsed(collapsed: boolean, options?: { persist?: boolean }) {
+  if (options?.persist !== false) {
+    try {
+      if (collapsed) localStorage.setItem(COLLAPSED_KEY, "1");
+      else localStorage.removeItem(COLLAPSED_KEY);
+    } catch {
+      // storage refused (private mode): the choice lasts this page only
+    }
   }
   set({ ...layout, sidebarCollapsed: collapsed });
 }
@@ -60,6 +62,19 @@ export function takeFocusHandoff(): boolean {
 /** The focus is in the column (App.tsx marks it `data-sidebar-column`), so folding or opening it would take it away. */
 export const focusInColumn = () => typeof document !== "undefined" && Boolean(document.activeElement?.closest("[data-sidebar-column]"));
 export const toggleMaximized = () => set({ ...layout, maximized: !layout.maximized });
+
+/** Opens the full sidebar column when folded to the rail or hidden by maximize (e.g. locate current conversation). */
+export function revealSidebar() {
+  if (!layout.sidebarCollapsed && !layout.maximized) return;
+  if (layout.sidebarCollapsed) {
+    try {
+      localStorage.removeItem(COLLAPSED_KEY);
+    } catch {
+      // storage refused (private mode): the choice lasts this page only
+    }
+  }
+  set({ ...layout, sidebarCollapsed: false, maximized: false });
+}
 
 // another tab folding or opening it
 if (typeof addEventListener !== "undefined") {
@@ -100,7 +115,7 @@ export const PANEL_GAP = 6;
 
 /** What the conversation beside the side panel keeps at the least (#5148): its input box and header still fit. */
 export const CHAT_MIN = 440;
-/** The narrowest the side panel is drawn on a wide screen (views/SidePanel.tsx). */
+/** The narrowest the side panel is drawn on a wide screen (views/shell/overlays/SidePanel.tsx). */
 export const PANEL_MIN = 360;
 
 const clampWidth = (w: number) => Math.round(Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, w)));
@@ -186,5 +201,8 @@ export const TREE_PANE_DEFAULT = 240;
 export const TREE_PANE_MIN = 160;
 export const TREE_PANE_MAX = 420;
 export const TREE_PANE_VIEWER_MIN = 200;
+/** The narrowest the Files panel's file viewer is drawn beside its tree (#25415): with no room for the tree at its chosen
+ *  width and this, the tree folds away while a file is open and lays over it when asked for. */
+export const FILE_VIEWER_MIN = 360;
 export const FILES_TREE_WIDTH_KEY = "persona.filesTreeWidth";
 export const CHANGES_TREE_WIDTH_KEY = "persona.changesTreeWidth";

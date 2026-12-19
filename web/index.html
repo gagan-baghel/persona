@@ -32,8 +32,8 @@
         document.documentElement.classList.toggle("dark", dark);
         // Each scheme's tone (src/ui/tone.ts: persona.lightTheme / persona.darkTheme), both applied whatever the scheme.
         var canvases = {
-          light: { graphite: "#e8e8eb", dimmed: "#ebeff4", warm: "#f0ede4", midnight: "#eceef8" },
-          dark: { graphite: "#171719", dimmed: "#1c2128", warm: "#1d1c1a", midnight: "#0c0f1a" }
+          light: { graphite: "#e8e8eb", dimmed: "#ebeff4", warm: "#f0ede4", midnight: "#eceef8", oled: "#ececec", forest: "#e7efe9", lavender: "#efeaf7", paper: "#efe8d8" },
+          dark: { graphite: "#171719", dimmed: "#1c2128", warm: "#1d1c1a", midnight: "#0c0f1a", oled: "#000000", forest: "#0d1612", lavender: "#13101d", paper: "#12100d" }
         };
         ["light", "dark"].forEach(function (s) {
           var tone = localStorage.getItem("persona." + s + "Theme"), c = canvases[s];
@@ -71,7 +71,7 @@
           var fonts;
           try { fonts = JSON.parse(localStorage.getItem("persona.font") || "null"); }
           catch (e) { fonts = null; }
-          var presets = { sans: { inter: "Inter", system: "system-ui", georgia: "Georgia", sourceHan: "Source Han Serif SC" }, mono: { jetbrains: "JetBrains Mono", system: "ui-monospace", sfMono: "SF Mono", fira: "Fira Code", cascadia: "Cascadia Code", menlo: "Menlo", consolas: "Consolas" } };
+          var presets = { sans: { inter: "Inter", jetbrains: "JetBrains Mono", system: "system-ui", georgia: "Georgia", sourceHan: "Source Han Serif SC" }, mono: { jetbrains: "JetBrains Mono", system: "ui-monospace", sfMono: "SF Mono", fira: "Fira Code", cascadia: "Cascadia Code", menlo: "Menlo", consolas: "Consolas" } };
           var fallbacks = {
             sans: 'Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif',
             mono: '"JetBrains Mono", "SF Mono", "DejaVu Sans Mono", "Liberation Mono", ui-monospace, Menlo, Consolas, monospace'

@@ -1,5 +1,8 @@
 package persona.feature.agents
 
+import persona.core.moduleapi.SecondaryAction.HistoryResume
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.rememberSecondaryPlacement
 import persona.core.contracts.clipped
 import persona.core.designsystem.dense
 import persona.core.designsystem.text
@@ -88,7 +91,7 @@ internal fun AgentsOverlaysHost(
     historySessionState: MutableState<String?>, allRequestsState: MutableState<Boolean>,
     requestDetailState: MutableState<Interaction?>, model: AgentsViewModel, navigator: Navigator, metadata: AgentsMetadata,
     creationModel: NewAgentViewModel?, onMachineSelected: (String) -> Unit,
-    groups: List<persona.core.contracts.api.HubGroupInfo>, terminalPanes: Boolean, sidebar: AgentsSidebarLayout?,
+    groups: List<persona.core.contracts.api.HubGroupInfo>, terminalPanes: Boolean, homeTerminal: Boolean, sidebar: AgentsSidebarLayout?,
     page: AgentsPageState, connection: ConnectionState, assistant: persona.core.contracts.api.CurrentAssistant,
     archives: AgentArchivesState?, todos: List<persona.core.contracts.Todo>, everyRequest: List<Interaction>,
     everySession: List<Session>, everyMachine: List<Machine>, requests: List<Interaction>,
@@ -114,7 +117,11 @@ internal fun AgentsOverlaysHost(
     var allRequests by allRequestsState
     var requestDetail by requestDetailState
     if (menu) AgentsListSettingsMenu(overlays.menu, showArchivesState, searchVisibleState, allRequestsState, model,
-        navigator, onMachineSelected, terminalPanes, sidebar, page, archives, groupings, homeChrome, requestsInMenu)
+        navigator, onMachineSelected, terminalPanes, homeTerminal, sidebar, page, archives, groupings, homeChrome, requestsInMenu,
+        onNewAgent = {
+            creationModel?.startIn(null)
+            newAgent = true
+        })
     archiveTarget?.let { target ->
         JDialog(onDismiss = { archiveTarget = null }, title = stringResource(R.string.agents_action_archive),
             text = stringResource(R.string.agents_archive_confirm, target.displayTitle),
@@ -128,7 +135,11 @@ internal fun AgentsOverlaysHost(
         AgentArchivesScreen(archives, names, onBack = { showArchives = false }, onOpen = { archivePreview = it })
         archivePreview?.let { session -> JFullScreen({ archivePreview = null }) {
             persona.feature.chat.ChatDestination(ChatRoute(session.machineId, session.sessionId), navigator,
-                historyReadOnly = true, historySession = session, onHistoryBack = { archivePreview = null })
+                historyReadOnly = true, historySession = session, onHistoryBack = { archivePreview = null },
+                archives = archives.api, onArchivedRestored = {
+                    archivePreview = null
+                    archives.refresh()
+                })
         } }
     }
     if (historyMachine != null && historySession != null) {
@@ -192,18 +203,28 @@ internal fun AgentsOverlaysHost(
                                 // A Codex history thread or a runtime's session is not resumed in a terminal from the phone.
                                 val sourced = target?.takeIf { it.hasSource }
                                 if (sourced != null) Text(sourced.readOnlyNotice.text(), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
-                                else JButton(stringResource(if (creation?.pending?.request?.resumeSessionId == historySession) R.string.agents_history_check_resume else R.string.agents_history_resume),
-                                    loading = creation?.starting == true,
-                                    enabled = creationModel != null && creation?.initialized == true && creation.starting != true &&
+                                else {
+                                    val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.AgentHistory)
+                                    val label = stringResource(if (creation?.pending?.request?.resumeSessionId == historySession)
+                                        R.string.agents_history_check_resume else R.string.agents_history_resume)
+                                    val enabled = creationModel != null && creation?.initialized == true && creation.starting != true &&
                                         target != null && (creation.pending != null ||
-                                        (groups.stateFor(target.machineId, connection) == ConnectionState.Online && page.machines.any { it.id == target.machineId && it.online })),
-                                    onClick = { target?.let {
-                                        if (it.isLive && creation?.pending == null) {
-                                            historyMachine = null
-                                            historySession = null
-                                            open(it.key)
-                                        } else creationModel?.resume(it)
-                                    } }, modifier = Modifier.fillMaxWidth())
+                                        (groups.stateFor(target.machineId, connection) == ConnectionState.Online && page.machines.any { it.id == target.machineId && it.online }))
+                                    val resume: () -> Unit = {
+                                        target?.let {
+                                            if (it.isLive && creation?.pending == null) {
+                                                historyMachine = null
+                                                historySession = null
+                                                open(it.key)
+                                            } else creationModel?.resume(it)
+                                        }
+                                    }
+                                    if (placement.pinned(HistoryResume) || creation?.pending != null) {
+                                        JButton(label, resume, loading = creation?.starting == true, enabled = enabled, modifier = Modifier.fillMaxWidth())
+                                    } else if (placement.more(HistoryResume)) {
+                                        AgentPlacementMore(listOf(JAction(label, enabled = enabled, onClick = resume)))
+                                    }
+                                }
                             }
                         })
                     if (takeoverClient != null) CodexTakeoverDialogs(historyTakeoverCoordinator)
@@ -268,7 +289,7 @@ internal fun AgentsOverlaysHost(
             onAddProvider = { navigator.navigate(persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.Providers)) },
             onOpenProvider = { navigator.navigate(persona.core.navigation.ModelProviderRoute(it)) }) { newAgent = false }
         else JDialog(onDismiss = { newAgent = false }, title = stringResource(R.string.agents_action_new_session),
-            text = stringResource(R.string.agents_new_session_unavailable), confirm = stringResource(R.string.agents_close) to { newAgent = false }, dismiss = null)
+            text = stringResource(R.string.agents_new_session_offline), confirm = stringResource(R.string.agents_close) to { newAgent = false }, dismiss = null)
     }
     if (allRequests) RequestsDialog(requests, names, metadata, now, delivery,
         onDismiss = { allRequests = false }, onOpen = { request ->
@@ -281,11 +302,13 @@ internal fun AgentsOverlaysHost(
     requestDetail?.let { selected ->
         // Every group's requests: a notification's card may belong to a group the list is not showing (#4808).
         val current = everyRequest.firstOrNull { it.id == selected.id && it.sessionKey == selected.sessionKey }
-        val request = current ?: selected
+        val request = current ?: selected.copy(answerDelivery = null)
         // Answered here: the sheet goes once the answer is delivered, and the page's notice says what was answered.
         val openedWith = remember(selected.id, selected.sessionKey) { delivery[selected.id] }
-        LaunchedEffect(openedWith, delivery[selected.id]) {
-            if (RequestDeliveries.closesSheet(openedWith, delivery[selected.id])) requestDetail = null
+        val openedPending = remember(selected.id, selected.sessionKey) { current != null }
+        val queueableClosed = openedPending && selected.canQueueAnswer == true && current == null
+        LaunchedEffect(openedWith, delivery[selected.id], queueableClosed) {
+            if (queueableClosed || RequestDeliveries.closesSheet(openedWith, delivery[selected.id])) requestDetail = null
         }
         val (session, machine) = cardContext(request, page.sessions, page.machines, everySession, everyMachine)
         RequestDetail(request, metadata, now, reachable(request), delivery[request.id],

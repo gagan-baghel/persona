@@ -372,7 +372,7 @@ func TestHealthUploadLandsInReports(t *testing.T) {
 	if got, _ := os.ReadFile(out.Path); !bytes.Equal(got, data) {
 		t.Fatal("content differs")
 	}
-	if st, _ := os.Stat(wantDir); st.Mode().Perm() != 0o700 {
+	if st, _ := os.Stat(wantDir); !permIs(st, 0o700) {
 		t.Fatalf("dir mode %v", st.Mode())
 	}
 	if ents, _ := os.ReadDir(wantDir); len(ents) != 1 {

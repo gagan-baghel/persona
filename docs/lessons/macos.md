@@ -2,6 +2,16 @@
 
 Pitfalls, unusual behavior, and the decisions made at the time (formerly in `CLAUDE.md`; see `docs/lessons/README.md` for the index). Add new lessons to the relevant section, or create one if none fits.
 
+- A desktop file link and a playing video have different context menu targets (#30475). The latter can contain
+  a signed download URL. Rebuild a clean viewer link for the browser, and recheck the local node and file when
+  the person chooses a native action. The file or the active page can change while the menu is open.
+  Exercise the message wrapper too (#30492). Calling `preventDefault` there suppresses the shell's menu
+  even when the same video works in a standalone file panel.
+
+- Keep Loom screen compilation on `MainActor` (#25254). After the XCTest method became `async`, Loom's recursive
+  `Codegen.emit` exhausted a cooperative worker thread's stack and the test exited with `SIGBUS`.
+  Profile and screen source reads belong in `PersonaProfile.load`, which runs on the global executor in the Mac package.
+
 - A profile-free ad-hoc Mac test app still has its sandbox (#2092). `macSnapshot` can exit normally but report failure
   when its output points to an external temporary directory. Keep the sandbox, render into that synthetic app's own
   container temporary directory, then copy the PNG out. Inspect both appearances: an opened audit input under glass
@@ -13,6 +23,16 @@ Pitfalls, unusual behavior, and the decisions made at the time (formerly in `CLA
 - Native page readiness does not mean remote images have decoded, and top/bottom pairs can omit the middle of a long list (2026-11-08, #1149). The first five-style native matrix captured some thumbnail placeholders after its fixed 600 ms settle. Capture mode now observes completion of the actual renderer's image task (no substitute prefetch or injected image), waits at most 30 seconds for the snapshot's HTTPS avatar/thumbnail URLs, and records the decoded URLs. Only the shared fixture's reserved `.invalid` failure image is excluded. For previously omitted overview/home/list content, capture overlapping 75%-viewport tiles through the actual scroll end, bounded to 64 advances. The manifest validator rejects missing images, scroll gaps and incomplete final positions. Preserve original incomplete images; recapture only the affected groups and actually inspect the supplements before calling visual comparison passed.
 
 - Ad-hoc signing alone does not make a Mac test host runnable (2026-11-08, #1124). The hosted Xcode 26.0.1 test host was signed with `CODE_SIGNING_ALLOWED=YES` and `CODE_SIGN_IDENTITY=-`, yet LaunchServices returned Runningboard error 5 / POSIX 162 before any test started. Its signature still claimed profile-authorized push, time-sensitive notification and shared Keychain permissions. A controlled local executable passed `codesign --verify` but was killed before `main` with each permission individually; `amfid` reported `AppleMobileFileIntegrityError -424`, “The file is adhoc signed but contains restricted entitlements”. Removing exactly those permissions while keeping the sandbox and all other permissions made the probe run. Newer local Xcode can reject the same configuration earlier with “requires a provisioning profile”; do not misreport that as a reproduced hosted launch error. Keep shipping entitlements in the unsigned app/extension build and change only disposable snapshot entitlements for profile-free offline tests. Do not disable signing, sandboxing, hardened-runtime settings, assertions or result guards, and do not infer hosted success from a newer local compiler.
+
+- `codesign -d` cannot read a directory without `Contents/Info.plist` (2026-12-12, #29818). An interrupted Persona Link
+  install left only `Contents/Helpers` at `/Applications/Persona Link.app`; `codesign -d` said "bundle format
+  unrecognized, invalid, or unsuitable" (exit 1) and `installed_signature` raised it, so `mac-link.sh install`
+  stopped. With an `Info.plist` but no main executable it says "code object is not signed at all". Neither has a
+  signature to keep: `server/internal/update/macsign.py` treats an incomplete bundle as not installed and still
+  raises any other codesign failure. Signing with a certificate from SSH, or from a terminal started outside the
+  graphical login session, fails with `errSecInternalComponent` even after `security unlock-keychain`: the
+  session cannot reach the login keychain. Sign from Terminal.app in the login session or from a session the
+  resident node runs; `mac-link.sh` prints that with codesign's own message.
 
 - XcodeGen rewrites generated entitlements from `project.yml` (#2556). Prepare profile-free entitlements in the disposable snapshot **after** the last `xcodegen generate`; regenerating afterward restores restricted permissions and the next ad-hoc build fails with “requires a provisioning profile”. Keep the source checkout's shipping entitlements unchanged.
 

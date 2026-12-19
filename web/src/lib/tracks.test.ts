@@ -3,10 +3,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls = vi.hoisted(() => [] as { path: string; init?: { method?: string; json?: unknown } }[]);
+const removal = vi.hoisted(() => ({ status: 0 }));
 vi.mock("./api", async (orig) => ({
   ...(await orig<typeof import("./api")>()),
   api: (path: string, init?: { method?: string; json?: unknown }) => {
     calls.push({ path, init });
+    if (init?.method === "DELETE" && removal.status) return Promise.reject(new ApiError(removal.status, "Removal failed", {}));
     if (path === "/assistant/extension-trust") return Promise.resolve({ items: [{ extension: "notes", trust: "owner", categories: [] }] });
     return Promise.resolve({});
   },
@@ -21,8 +23,12 @@ import { href, parse } from "./router";
 import {
   changeConversationCategories,
   changeTrack,
+  setSpaceSupervisor,
+  refreshSpaceTrack,
   createTrack,
   formSlug,
+  hasTrackDispatch,
+  isExternalLauncher,
   listExtensionTrust,
   listTracks,
   sidebarSpaces,
@@ -56,6 +62,7 @@ const track = (slug: string, over: Partial<Track> = {}): Track => ({
 
 beforeEach(() => {
   calls.length = 0;
+  removal.status = 0;
 });
 
 describe("the sidebar's spaces", () => {
@@ -167,6 +174,31 @@ describe("the client", () => {
     ]);
   });
 
+  it("assigns, replaces and removes a space supervisor through the explicit API", async () => {
+    await setSpaceSupervisor("travel space", "side-1");
+    await setSpaceSupervisor("travel space", "side-2");
+    await setSpaceSupervisor("travel space", "");
+    expect(calls.map(({ path, init }) => [path, init?.method, init?.json])).toEqual([
+      ["/assistant/spaces/travel%20space/supervisor", "PUT", { conversation_id: "side-1" }],
+      ["/assistant/spaces/travel%20space/supervisor", "PUT", { conversation_id: "side-2" }],
+      ["/assistant/spaces/travel%20space/supervisor", "DELETE", undefined],
+    ]);
+  });
+
+  it("falls back only when an older hub rejects DELETE as unsupported", async () => {
+    removal.status = 405;
+    await setSpaceSupervisor("travel-space", "");
+    expect(calls.map(({ init }) => [init?.method, init?.json])).toEqual([["DELETE", undefined], ["PUT", { conversation_id: "" }]]);
+    calls.length = 0;
+    removal.status = 503;
+    await expect(setSpaceSupervisor("travel-space", "")).rejects.toBeInstanceOf(ApiError);
+    expect(calls.map(({ init }) => init?.method)).toEqual(["DELETE"]);
+  });
+
+  it("does not swallow refresh failures after an acknowledged assignment", async () => {
+    await expect(refreshSpaceTrack("travel-space")).rejects.toBeInstanceOf(TracksUnsupported);
+  });
+
   it("reads an extension's trust, a third party's with no grant without a row", async () => {
     const client: ScopedAssistantClient = { managerId: "assistant", key: "notes", adminUrl: vi.fn(), settingsUrl: vi.fn(), read: vi.fn(), request: api, subscribe: () => () => {} };
     expect(await readScopedExtensionTrust(client, "notes")).toEqual({ trust: "owner", categories: [] });
@@ -179,5 +211,22 @@ describe("the client", () => {
       ["/assistant/extension-trust", "GET", undefined],
       ["/assistant/extension-trust/notes", "PUT", { trust: "third_party", categories: ["finance"] }],
     ]);
+  });
+
+  it("supports config_override on changeTrack and detects external launchers and dispatch presence", async () => {
+    await changeTrack("health", { revision: 4, config_override: { dispatch: { launcher: "codex", model: "gpt-5.4", effort: "high" } } });
+    await changeTrack("health", { revision: 5, config_override: { dispatch: null } });
+    expect(calls.map((c) => [c.init?.method ?? "GET", c.path, c.init?.json])).toEqual([
+      ["PUT", "/assistant/tracks/health", { revision: 4, config_override: { dispatch: { launcher: "codex", model: "gpt-5.4", effort: "high" } } }],
+      ["PUT", "/assistant/tracks/health", { revision: 5, config_override: { dispatch: null } }],
+    ]);
+    expect(isExternalLauncher("persona_ext_0123456789abcdef0123456789abcdef")).toBe(true);
+    expect(isExternalLauncher("custom", "external")).toBe(true);
+    expect(isExternalLauncher("persona_ext_short")).toBe(false);
+    expect(isExternalLauncher("claude", "builtin")).toBe(false);
+    expect(hasTrackDispatch(null)).toBe(false);
+    expect(hasTrackDispatch({})).toBe(false);
+    expect(hasTrackDispatch({ launcher: "codex" })).toBe(true);
+    expect(hasTrackDispatch({ model: "opus" })).toBe(true);
   });
 });

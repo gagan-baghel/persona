@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -19,7 +21,7 @@ func groupItem(id, feed, sender string, tier string) *InboxItem {
 
 func setPolicyFor(t *testing.T, h *inboxHub, p InboxPolicy) InboxPolicy {
 	t.Helper()
-	got, _, err := h.setPolicy(context.Background(), p)
+	got, _, err := h.Service.setPolicy(context.Background(), p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +34,7 @@ func TestPolicyOfPrecedence(t *testing.T) {
 	it := groupItem("lark:f1:2", "f1", "u1", TierFYI)
 	setPolicyFor(t, h, InboxPolicy{Source: "lark", Tag: "chat", Value: "f1", Name: "示例项目群", Tier: TierNoise})
 	setPolicyFor(t, h, InboxPolicy{Source: "mail", Tag: "sender", Value: "u1", Tier: TierAction})
-	b := &h.inbox
+	b := &h.Service.inbox
 	b.mu.Lock()
 	if p := b.policyOf(it); p == nil || p.Tag != "chat" {
 		t.Fatalf("chat policy: %+v", p)
@@ -57,13 +59,13 @@ func TestPolicyFromAnItem(t *testing.T) {
 	ctx := context.Background()
 	a := groupItem("a", "f1", "u1", TierAction)
 	a.Urgent = true
-	h.inbox.items["a"] = a
+	h.Service.inbox.items["a"] = a
 	handled := groupItem("h", "f1", "u3", TierAction)
 	handled.Agent = &InboxAgent{State: AgentRunning, SessionID: "s1"}
 	handled.Handling = &InboxHandling{Owner: HandlingOwner, State: HandlingWaiting}
-	h.inbox.items["h"] = handled
+	h.Service.inbox.items["h"] = handled
 	other := groupItem("o", "f2", "u2", TierAction)
-	h.inbox.items["o"] = other
+	h.Service.inbox.items["o"] = other
 	mux := h.routes()
 
 	for body, want := range map[string]int{
@@ -98,8 +100,8 @@ func TestPolicyFromAnItem(t *testing.T) {
 	id := p["id"].(string)
 	// Setting it again from another item of the chat changes the same policy.
 	if code, _ := inboxCall(t, mux, "POST", "/api/v1/inbox/policies", `{"item_id":"h","tag":"chat","tier":"noise","twin":"never"}`); code != 200 ||
-		len(h.listedPolicies()) != 1 || a.Tier != TierNoise {
-		t.Fatalf("again: %d %v %s", code, h.listedPolicies(), a.Tier)
+		len(h.Service.listedPolicies()) != 1 || a.Tier != TierNoise {
+		t.Fatalf("again: %d %v %s", code, h.Service.listedPolicies(), a.Tier)
 	}
 	if code, out := inboxCall(t, mux, "PATCH", "/api/v1/inbox/policies/"+id, `{"tier":"","twin":"never"}`); code != 200 ||
 		out["policy"].(map[string]any)["twin"] != "never" || out["policy"].(map[string]any)["tier"] != nil {
@@ -117,12 +119,12 @@ func TestPolicyFromAnItem(t *testing.T) {
 	}
 
 	// Setting nothing removes it; deleting leaves what it did.
-	if code, _ := inboxCall(t, mux, "PATCH", "/api/v1/inbox/policies/"+id, `{}`); code != 200 || len(h.listedPolicies()) != 0 {
-		t.Fatalf("cleared: %d %v", code, h.listedPolicies())
+	if code, _ := inboxCall(t, mux, "PATCH", "/api/v1/inbox/policies/"+id, `{}`); code != 200 || len(h.Service.listedPolicies()) != 0 {
+		t.Fatalf("cleared: %d %v", code, h.Service.listedPolicies())
 	}
 	setPolicyFor(t, h, InboxPolicy{Source: "lark", Tag: "chat", Value: "f2", Name: "另一个群", Tier: TierFYI})
-	id = h.listedPolicies()[0].ID
-	if code, _ := inboxCall(t, mux, "DELETE", "/api/v1/inbox/policies/"+id, ""); code != 200 || len(h.listedPolicies()) != 0 {
+	id = h.Service.listedPolicies()[0].ID
+	if code, _ := inboxCall(t, mux, "DELETE", "/api/v1/inbox/policies/"+id, ""); code != 200 || len(h.Service.listedPolicies()) != 0 {
 		t.Fatalf("delete: %d", code)
 	}
 	if other.Tier != TierFYI {
@@ -136,9 +138,9 @@ func TestPolicyOverridesTriage(t *testing.T) {
 	h, _ := admitHub(t, client)
 	it := groupItem("lark:f1:3", "f1", "u1", "")
 	it.Last, it.TriagedAt, it.Reason, it.Summary = "3", "", "", ""
-	h.inbox.items[it.ID] = it
+	h.Service.inbox.items[it.ID] = it
 	setPolicyFor(t, h, InboxPolicy{Source: "lark", Tag: "sender", Value: "u1", Name: "示例同事", Tier: TierAction})
-	if !h.triageOne(context.Background(), it) {
+	if !h.Service.triageOne(context.Background(), it) {
 		t.Fatal("not triaged")
 	}
 	if it.Tier != TierAction || it.Summary != "示例同事问发版" || it.Reason != "按你的规则：示例同事" || it.TriagedAt != "3" {
@@ -156,18 +158,18 @@ func TestPolicyTwin(t *testing.T) {
 	plain := actionItem("lark:f3:12", now.Add(time.Minute))
 	plain.Source, plain.Lark = "lark", &InboxLark{FeedID: "f3"}
 	for _, it := range []*InboxItem{kept, fyi, plain} {
-		h.inbox.items[it.ID] = it
+		h.Service.inbox.items[it.ID] = it
 	}
 	setPolicyFor(t, h, InboxPolicy{Source: "lark", Tag: "chat", Value: "f1", Twin: TwinNever})
 	setPolicyFor(t, h, InboxPolicy{Source: "lark", Tag: "chat", Value: "f2", Twin: TwinFirst})
-	got := h.inbox.escalate(now.Add(-time.Hour), now)
+	got := h.Service.inbox.escalate(now.Add(-time.Hour), now)
 	if len(got) != 2 || kept.Agent != nil || fyi.Agent == nil || plain.Agent == nil {
 		t.Fatalf("escalated %d: kept %+v fyi %+v plain %+v", len(got), kept.Agent, fyi.Agent, plain.Agent)
 	}
 	queued := []*InboxItem{plain, fyi}
-	h.inbox.mu.Lock()
-	h.inbox.sortQueued(queued)
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.sortQueued(queued)
+	h.Service.inbox.mu.Unlock()
 	if queued[0] != fyi {
 		t.Fatalf("queue: %s first", queued[0].ID)
 	}
@@ -181,14 +183,14 @@ func TestPolicyPersistFailureRollsBack(t *testing.T) {
 	mux := h.routes()
 	it := mailItem("a", "shop@example.com", "Shop")
 	it.Tier, it.Reason, it.Last, it.TriagedAt = TierAction, "the model's reason", "1", "1"
-	h.inbox.mu.Lock()
-	h.inbox.items["a"] = it
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items["a"] = it
+	h.Service.inbox.mu.Unlock()
 	before := stateOf(h, it)
 	policy := InboxPolicy{Source: "mail", Tag: connector.TagSender, Value: "shop@example.com", Name: "Shop", Tier: TierNoise}
 
 	st.failAll = true
-	if _, applied, err := h.setPolicy(ctx, policy); !errors.Is(err, errInboxNotPersisted) || applied != 0 {
+	if _, applied, err := h.Service.setPolicy(ctx, policy); !errors.Is(err, errInboxNotPersisted) || applied != 0 {
 		t.Fatalf("set with the rows failing: applied=%d err=%v", applied, err)
 	}
 	if code, out := inboxCall(t, mux, "POST", "/api/v1/inbox/policies", `{"item_id":"a","tag":"sender","tier":"noise"}`); code != http.StatusInternalServerError {
@@ -197,12 +199,12 @@ func TestPolicyPersistFailureRollsBack(t *testing.T) {
 	if after := stateOf(h, it); after != before || changedTo(h, "a") || st.hasRow("a") {
 		t.Fatalf("the failed tier stuck: %s (announced %v, row %v)", after, changedTo(h, "a"), st.hasRow("a"))
 	}
-	if got := h.listedPolicies(); len(got) != 1 || got[0].Tier != TierNoise {
+	if got := h.Service.listedPolicies(); len(got) != 1 || got[0].Tier != TierNoise {
 		t.Fatalf("the policy was not kept: %+v", got)
 	}
 
 	st.failAll = false
-	if _, applied, err := h.setPolicy(ctx, policy); err != nil || applied != 1 {
+	if _, applied, err := h.Service.setPolicy(ctx, policy); err != nil || applied != 1 {
 		t.Fatalf("retry: applied=%d err=%v", applied, err)
 	}
 	st.imu.Lock()
@@ -212,10 +214,10 @@ func TestPolicyPersistFailureRollsBack(t *testing.T) {
 	if err := json.Unmarshal(raw, &row); err != nil || row.Tier != TierNoise || !changedTo(h, "a") {
 		t.Fatalf("the retry did not write the tier: row %q err %v announced %v", row.Tier, err, changedTo(h, "a"))
 	}
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	tier := it.Tier
-	h.inbox.mu.Unlock()
-	if tier != TierNoise || len(h.listedPolicies()) != 1 {
-		t.Fatalf("after the retry: tier %s, policies %+v", tier, h.listedPolicies())
+	h.Service.inbox.mu.Unlock()
+	if tier != TierNoise || len(h.Service.listedPolicies()) != 1 {
+		t.Fatalf("after the retry: tier %s, policies %+v", tier, h.Service.listedPolicies())
 	}
 }

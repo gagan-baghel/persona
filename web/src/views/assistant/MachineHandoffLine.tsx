@@ -2,6 +2,7 @@ import { t } from "../../i18n";
 import type { FeedItem } from "../../lib/feed";
 import type { MachineHandoffItemState, MachineHandoffJob, MachineHandoffReason } from "../../lib/machine-handoff-wire";
 import { href, onLinkClick, type Route } from "../../lib/router";
+import { DisclosureSection } from "../../ui/DisclosureSection";
 import { Icon } from "../../ui/icons";
 
 function stateLabel(state: MachineHandoffItemState): string {
@@ -38,15 +39,14 @@ export default function MachineHandoffLine({ item }: { item: FeedItem }) {
     job.state === "pending" && t("machines-alerts.handoff_in_progress"),
   ].filter(Boolean).join(" · ");
   return (
-    <details className="group rounded-card border border-line bg-surface text-meta" data-testid="machine-handoff-summary">
-      <summary className="touch-hit flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 rounded-card px-3 py-2 hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+    <DisclosureSection className="rounded-card border border-line bg-surface text-meta" testId="machine-handoff-summary" chevron="end" chevronClassName="text-ink-3"
+      headerClassName="touch-hit flex min-h-11 w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-card px-3 py-2 hover:bg-hover" header={<>
         <Icon name="forward" size={16} className="shrink-0 text-ink-2" />
         <span className="min-w-0 flex-1 font-medium text-ink">
           {t("machines-alerts.handoff_summary", { source: job.source_name, target: job.target_name })}
         </span>
         <span className="text-submeta text-ink-2" aria-live="polite">{progress}</span>
-        <Icon name="chevron" size={12} className="shrink-0 -rotate-90 text-ink-3 group-open:rotate-0" />
-      </summary>
+      </>}>
       <ul className="divide-y divide-line border-t border-line px-3">
         {job.items.map((row) => {
           const to: Route | undefined = row.target_session_id ? { name: "session", mid: job.target_machine_id, sid: row.target_session_id } : undefined;
@@ -67,6 +67,6 @@ export default function MachineHandoffLine({ item }: { item: FeedItem }) {
           </li>;
         })}
       </ul>
-    </details>
+    </DisclosureSection>
   );
 }

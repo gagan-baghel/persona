@@ -1,0 +1,159 @@
+{
+  "grace_ms": 2000,
+  "cases": [
+    {
+      "name": "behind-watermark-stays-starting",
+      "input": {
+        "todo_id": "todo_example",
+        "entry_write_seq": 11,
+        "placement_wait": null,
+        "loaded": true,
+        "synced_write_seq": 10,
+        "refresh_pending": false,
+        "legacy_refetch_done": false,
+        "legacy_elapsed_ms": 0
+      },
+      "expected": {"state": "starting", "gone": false}
+    },
+    {
+      "name": "caught-up-and-still-missing-is-gone",
+      "input": {
+        "todo_id": "todo_example",
+        "entry_write_seq": 11,
+        "placement_wait": null,
+        "loaded": true,
+        "synced_write_seq": 11,
+        "refresh_pending": false,
+        "legacy_refetch_done": false,
+        "legacy_elapsed_ms": 0
+      },
+      "expected": {"state": "gone", "gone": true}
+    },
+    {
+      "name": "newer-list-also-proves-absence",
+      "input": {
+        "todo_id": "todo_example",
+        "entry_write_seq": 11,
+        "placement_wait": null,
+        "loaded": true,
+        "synced_write_seq": 19,
+        "refresh_pending": false,
+        "legacy_refetch_done": false,
+        "legacy_elapsed_ms": 0
+      },
+      "expected": {"state": "gone", "gone": true}
+    },
+    {
+      "name": "read-in-flight-never-gone",
+      "input": {
+        "todo_id": "todo_example",
+        "entry_write_seq": 11,
+        "placement_wait": null,
+        "loaded": true,
+        "synced_write_seq": 11,
+        "refresh_pending": true,
+        "legacy_refetch_done": false,
+        "legacy_elapsed_ms": 0
+      },
+      "expected": {"state": "starting", "gone": false}
+    },
+    {
+      "name": "placement-wait-precedes-gone",
+      "input": {
+        "todo_id": "todo_example",
+        "entry_write_seq": 11,
+        "placement_wait": "Waiting for an available computer",
+        "loaded": true,
+        "synced_write_seq": 11,
+        "refresh_pending": false,
+        "legacy_refetch_done": false,
+        "legacy_elapsed_ms": 0
+      },
+      "expected": {"state": "placement_wait", "gone": false}
+    },
+    {
+      "name": "no-successful-list-yet",
+      "input": {
+        "todo_id": "todo_example",
+        "entry_write_seq": 11,
+        "placement_wait": null,
+        "loaded": false,
+        "synced_write_seq": 0,
+        "refresh_pending": false,
+        "legacy_refetch_done": false,
+        "legacy_elapsed_ms": 0
+      },
+      "expected": {"state": "starting", "gone": false}
+    },
+    {
+      "name": "legacy-explicit-refetch-and-grace-elapsed",
+      "input": {
+        "todo_id": "todo_example",
+        "entry_write_seq": null,
+        "placement_wait": null,
+        "loaded": true,
+        "synced_write_seq": 0,
+        "refresh_pending": false,
+        "legacy_refetch_done": true,
+        "legacy_elapsed_ms": 2000
+      },
+      "expected": {"state": "gone", "gone": true}
+    },
+    {
+      "name": "legacy-grace-window-not-elapsed",
+      "input": {
+        "todo_id": "todo_example",
+        "entry_write_seq": null,
+        "placement_wait": null,
+        "loaded": true,
+        "synced_write_seq": 0,
+        "refresh_pending": false,
+        "legacy_refetch_done": true,
+        "legacy_elapsed_ms": 1999
+      },
+      "expected": {"state": "starting", "gone": false}
+    },
+    {
+      "name": "mixed-fleet-without-list-watermark-uses-legacy-proof",
+      "input": {
+        "todo_id": "todo_example",
+        "entry_write_seq": 11,
+        "placement_wait": null,
+        "loaded": true,
+        "synced_write_seq": 0,
+        "refresh_pending": false,
+        "legacy_refetch_done": true,
+        "legacy_elapsed_ms": 2000
+      },
+      "expected": {"state": "gone", "gone": true}
+    },
+    {
+      "name": "legacy-without-explicit-refetch",
+      "input": {
+        "todo_id": "todo_example",
+        "entry_write_seq": null,
+        "placement_wait": null,
+        "loaded": true,
+        "synced_write_seq": 0,
+        "refresh_pending": false,
+        "legacy_refetch_done": false,
+        "legacy_elapsed_ms": 9000
+      },
+      "expected": {"state": "starting", "gone": false}
+    },
+    {
+      "name": "legacy-refetch-in-flight-after-grace",
+      "input": {
+        "todo_id": "todo_example",
+        "entry_write_seq": null,
+        "placement_wait": null,
+        "loaded": true,
+        "synced_write_seq": 0,
+        "refresh_pending": true,
+        "legacy_refetch_done": true,
+        "legacy_elapsed_ms": 9000
+      },
+      "expected": {"state": "starting", "gone": false}
+    }
+  ]
+}

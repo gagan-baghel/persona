@@ -171,7 +171,9 @@ func (e *Engine) summarizeRecording(ctx context.Context, r *Recording) (called b
 		Transcript: clipMiddle(e.Store.renderTranscript(r, MeetingLines(segs)), recordingPromptChars)}
 	var out recordingSummary
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	err = e.modelFor("kb.compress").JSONMax(cctx, prompts.RenderKBRecording(e.writingOwner(e.outputLang(r))), prompts.RenderKBRecordingInput(in), 4000, &out)
+	owner := e.writingOwner(e.outputLang(r))
+	owner.Online = r.Device == recordingwire.DeviceLark
+	err = jsonMaxNoThinking(cctx, e.modelFor("kb.compress"), prompts.RenderKBRecording(owner), prompts.RenderKBRecordingInput(in), 4000, &out)
 	cancel()
 	if err != nil {
 		return true, err
@@ -212,7 +214,7 @@ func (e *Engine) summarizeRecording(ctx context.Context, r *Recording) (called b
 			if err := st.AppendLog(pr.Slug, now, "录音 · "+cur.Name, u); err != nil {
 				e.logf("project %s: %v", pr.Slug, err)
 			} else {
-				pr.Dirty = true
+				pr.markDirty()
 			}
 		}
 		_ = st.putEntity(KindProject, pr.Slug, pr, &pr.Tagging, false)

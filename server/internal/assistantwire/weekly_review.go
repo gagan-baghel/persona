@@ -1,7 +1,7 @@
 package assistantwire
 
-// The weekly review's routes (docs/assistant/weekly-review.md, #19125). The weekly-review module serves them on the
-// default manager while it is loaded; without it the manager answers 404. Their bodies are the generated
+// The weekly review's routes (docs/assistant/weekly-review.md, #19125). The manager serves stored reviews in both
+// module states. Preparing, meeting actions and settings require the module. The bodies use the generated
 // WeeklyReview* types (weekly_review_gen.go, schema/wire/weekly-review.schema.json).
 const (
 	// WeeklyReviewsRoute lists the kept reviews (WeeklyReviewList).

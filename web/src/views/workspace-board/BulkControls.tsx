@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { PHONE, useMedia } from "../../lib/viewport";
 import type { BoardCard, BoardCardChange, BoardMutation, BoardState } from "../../lib/workspace-board";
 import { Button } from "../../ui/atoms";
+import {
+  BOARD_MOVE,
+  BOARD_PIN,
+  BOARD_SELECT,
+  projectWorkspaceBoard,
+} from "./workspace-board-placements";
 
 /** Selection belongs to the cards actually visible in this board, not a previous filter or a hidden column. */
 export function useBoardSelection({ board, shown, activeColumn, enabled, busy }: {
@@ -93,6 +101,9 @@ export function BulkControls({ board, selection, busy, archived, onApply }: {
   const [target, setTarget] = useState("");
   const validTarget = board.columns.some((column) => column.id === target) ? target : "";
   const pending = useRef(false);
+  const publicPlacements = usePublicUIPlacements();
+  const formFactor = useMedia(PHONE) ? "compact" : "regular";
+  const boardPlacements = useMemo(() => projectWorkspaceBoard(publicPlacements, formFactor), [publicPlacements, formFactor]);
   const count = selection.cards.length;
   const allPinned = count > 0 && selection.cards.every((card) => card.pinned);
   const apply = async (fields: Omit<BoardCardChange, "id">) => {
@@ -105,23 +116,37 @@ export function BulkControls({ board, selection, busy, archived, onApply }: {
       pending.current = false;
     }
   };
+  if (!boardPlacements.showSelect && !selection.active) return null;
   if (!selection.active) return <div className="shrink-0 border-b border-line bg-surface px-4 py-2">
-    <Button testId="board-select-cards" icon="check" disabled={busy || selection.visibleIDs.size === 0} expanded={false} onClick={selection.start}>{t("workspaceboard.select_cards")}</Button>
+    {/* projected core/agents.board-select button */}
+    <Button testId="board-select-cards" data-ui-placement={BOARD_SELECT} icon="check" disabled={busy || selection.visibleIDs.size === 0} expanded={false} onClick={selection.start}>{t("workspaceboard.select_cards")}</Button>
   </div>;
   return <div role="group" aria-label={t("workspaceboard.selection_actions")} className="shrink-0 space-y-2 border-b border-line bg-surface px-4 py-3">
     <div className="flex flex-wrap items-center gap-2">
       <p role="status" aria-live="polite" className="min-w-max flex-1 whitespace-nowrap text-sm font-medium text-ink">{busy ? t("workspaceboard.bulk_saving") : t("workspaceboard.selected_count", { count })}</p>
+      {/* host-protected select-all inside active selection session */}
       <Button tone="quiet" disabled={busy || !selection.visibleIDs.size || count === selection.visibleIDs.size} onClick={selection.selectAll}>{t("workspaceboard.select_all_visible")}</Button>
+      {/* host-protected clear-selection inside active selection session */}
       <Button tone="quiet" disabled={busy || !count} onClick={selection.clear}>{t("workspaceboard.clear_selection")}</Button>
+      {/* host-protected exit from selection mode */}
       <Button disabled={busy} onClick={selection.finish}>{t("workspaceboard.selection_done")}</Button>
     </div>
     <div className="flex flex-wrap items-center gap-2">
-      <select aria-label={t("workspaceboard.bulk_move_to")} className="min-w-0 max-w-full basis-full flex-1 rounded-control @lg:basis-0 bg-field px-3 py-2 text-sm text-ink outline-none focus:ring-2 focus:ring-accent" disabled={busy || !count} value={validTarget} onChange={(event) => setTarget(event.target.value)}>
-        <option value="">{t("workspaceboard.bulk_move_placeholder")}</option>
-        {board.columns.map((column) => <option key={column.id} value={column.id}>{column.title}</option>)}
-      </select>
-      <Button icon="layers" disabled={busy || !count || !validTarget} onClick={() => void apply({ column_id: validTarget })}>{t("workspaceboard.bulk_move")}</Button>
-      <Button icon="pin" disabled={busy || !count} onClick={() => void apply({ pinned: !allPinned })}>{allPinned ? t("workspaceboard.unpin") : t("workspaceboard.pin")}</Button>
+      {boardPlacements.showMove && (
+        <>
+          <select aria-label={t("workspaceboard.bulk_move_to")} className="min-w-0 max-w-full basis-full flex-1 rounded-control @lg:basis-0 bg-field px-3 py-2 text-sm text-ink outline-none focus:ring-2 focus:ring-accent" disabled={busy || !count} value={validTarget} onChange={(event) => setTarget(event.target.value)}>
+            <option value="">{t("workspaceboard.bulk_move_placeholder")}</option>
+            {board.columns.map((column) => <option key={column.id} value={column.id}>{column.title}</option>)}
+          </select>
+          {/* projected core/agents.board-move bulk action */}
+          <Button icon="layers" data-ui-placement={BOARD_MOVE} disabled={busy || !count || !validTarget} onClick={() => void apply({ column_id: validTarget })}>{t("workspaceboard.bulk_move")}</Button>
+        </>
+      )}
+      {boardPlacements.showPin && (
+        /* projected core/agents.board-pin bulk action */
+        <Button icon="pin" data-ui-placement={BOARD_PIN} disabled={busy || !count} onClick={() => void apply({ pinned: !allPinned })}>{allPinned ? t("workspaceboard.unpin") : t("workspaceboard.pin")}</Button>
+      )}
+      {/* host-protected bulk archive/restore action */}
       <Button icon={archived ? "undo" : "check"} disabled={busy || !count} onClick={() => void apply({ archived: !archived })}>{archived ? t("workspaceboard.restore_card") : t("workspaceboard.bulk_archive")}</Button>
     </div>
     <p className="text-xs text-ink-3">{t("workspaceboard.selection_hint")}</p>

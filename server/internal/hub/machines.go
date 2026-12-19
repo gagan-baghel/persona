@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/machinecards"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -112,7 +113,7 @@ func (h *Hub) machineList() []proto.Machine {
 		}
 		out = append(out, s)
 	}
-	return out
+	return machinecards.DedupeByUID(out)
 }
 
 // recordEntries are this hub's hub.json computers as its mesh record lists them: how each one's manager says it

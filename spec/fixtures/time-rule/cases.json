@@ -1,0 +1,180 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "seconds_ago",
+      "description": "Twenty seconds ago reads Just now.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"5.8 Times\"",
+      "input": {
+        "now": "2026-12-05T09:41:00+08:00",
+        "time_zone": "Asia/Shanghai",
+        "at": "2026-12-05T09:40:40+08:00"
+      },
+      "expected": {
+        "form": "just_now"
+      }
+    },
+    {
+      "name": "minutes_ago",
+      "description": "Earlier this hour: whole minutes.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"5.8 Times\"",
+      "input": {
+        "now": "2026-12-05T09:41:00+08:00",
+        "time_zone": "Asia/Shanghai",
+        "at": "2026-12-05T09:23:00+08:00"
+      },
+      "expected": {
+        "form": "minutes",
+        "count": 18
+      }
+    },
+    {
+      "name": "hours_ago",
+      "description": "Earlier today: whole hours.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"5.8 Times\"",
+      "input": {
+        "now": "2026-12-05T09:41:00+08:00",
+        "time_zone": "Asia/Shanghai",
+        "at": "2026-12-05T06:41:00+08:00"
+      },
+      "expected": {
+        "form": "hours",
+        "count": 3
+      }
+    },
+    {
+      "name": "hours_round_to_the_nearest",
+      "description": "9 hours 31 minutes reads 10 hours: hours round to the nearest.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"5.8 Times\"",
+      "input": {
+        "now": "2026-12-05T09:41:00+08:00",
+        "time_zone": "Asia/Shanghai",
+        "at": "2026-12-05T00:10:00+08:00"
+      },
+      "expected": {
+        "form": "hours",
+        "count": 10
+      }
+    },
+    {
+      "name": "yesterday_within_24_hours",
+      "description": "Yesterday afternoon, 19 hours back, is a date, not hours: the day splits by the calendar.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"5.8 Times\"",
+      "input": {
+        "now": "2026-12-05T09:41:00+08:00",
+        "time_zone": "Asia/Shanghai",
+        "at": "2026-12-04T14:41:00+08:00"
+      },
+      "expected": {
+        "form": "date",
+        "date": "2026-12-04",
+        "shows_year": false
+      }
+    },
+    {
+      "name": "yesterday_early",
+      "description": "Yesterday at 02:09 reads the same date as yesterday afternoon, never Yesterday.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"5.8 Times\"",
+      "input": {
+        "now": "2026-12-05T09:41:00+08:00",
+        "time_zone": "Asia/Shanghai",
+        "at": "2026-12-04T02:09:00+08:00"
+      },
+      "expected": {
+        "form": "date",
+        "date": "2026-12-04",
+        "shows_year": false
+      }
+    },
+    {
+      "name": "earlier_this_year",
+      "description": "A week back this year: the date without the year.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"5.8 Times\"",
+      "input": {
+        "now": "2026-12-05T09:41:00+08:00",
+        "time_zone": "Asia/Shanghai",
+        "at": "2026-11-28T08:00:00+08:00"
+      },
+      "expected": {
+        "form": "date",
+        "date": "2026-11-28",
+        "shows_year": false
+      }
+    },
+    {
+      "name": "last_year",
+      "description": "A date in another year carries the year.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"5.8 Times\"",
+      "input": {
+        "now": "2026-12-05T09:41:00+08:00",
+        "time_zone": "Asia/Shanghai",
+        "at": "2025-12-30T08:00:00+08:00"
+      },
+      "expected": {
+        "form": "date",
+        "date": "2025-12-30",
+        "shows_year": true
+      }
+    },
+    {
+      "name": "rounding_moves_up_a_unit",
+      "description": "59 minutes 40 seconds reads 1 hour, not 60 minutes.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"5.8 Times\"",
+      "derived": true,
+      "input": {
+        "now": "2026-12-05T09:41:00+08:00",
+        "time_zone": "Asia/Shanghai",
+        "at": "2026-12-05T08:41:20+08:00"
+      },
+      "expected": {
+        "form": "hours",
+        "count": 1
+      }
+    },
+    {
+      "name": "late_tonight_stays_under_a_day",
+      "description": "Just before midnight, a time just after the last midnight reads 23 hours, never 24.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"5.8 Times\"",
+      "derived": true,
+      "input": {
+        "now": "2026-12-05T23:59:00+08:00",
+        "time_zone": "Asia/Shanghai",
+        "at": "2026-12-05T00:01:00+08:00"
+      },
+      "expected": {
+        "form": "hours",
+        "count": 23
+      }
+    },
+    {
+      "name": "minutes_before_midnight",
+      "description": "Seven minutes ago but before midnight is yesterday's date.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"5.8 Times\"",
+      "derived": true,
+      "input": {
+        "now": "2026-12-05T00:05:00+08:00",
+        "time_zone": "Asia/Shanghai",
+        "at": "2026-12-04T23:58:00+08:00"
+      },
+      "expected": {
+        "form": "date",
+        "date": "2026-12-04",
+        "shows_year": false
+      }
+    },
+    {
+      "name": "a_clock_ahead",
+      "description": "A time a little ahead of now (another computer's clock) reads Just now.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"5.8 Times\"",
+      "derived": true,
+      "input": {
+        "now": "2026-12-05T09:41:00+08:00",
+        "time_zone": "Asia/Shanghai",
+        "at": "2026-12-05T09:41:30+08:00"
+      },
+      "expected": {
+        "form": "just_now"
+      }
+    }
+  ]
+}

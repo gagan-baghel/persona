@@ -25,7 +25,19 @@ import UIKit
     private var from: CGFloat = 0
     private var began: CFTimeInterval = 0
     private var seconds: Double = 0
-    private var done: ((Bool) -> Void)?
+    private var done: (() -> Void)?
+    private var landing: Task<Void, Error>?
+    private(set) var generation: UInt = 0
+
+    /// One position request owns the list until a new request, a real drag or a presentation change.
+    func land(_ action: @escaping @MainActor () async throws -> Void) {
+        cancel()
+        landing = Task { @MainActor in
+            await Task.yield()
+            try Task.checkCancellation()
+            try await action()
+        }
+    }
 
     /// A jump is moving the list.
     var running: Bool { link != nil }
@@ -46,16 +58,18 @@ import UIKit
         }
     }
 
-    /// Stops `list` where it is (a glide too) and takes it to the newest end. `done(true)` once there, `done(false)` if
-    /// a finger took the list first or another jump replaced this one. Reduce Motion: there at once.
-    func start(_ list: UIScrollView, done: @escaping (Bool) -> Void) {
+    /// Stops `list` where it is (a glide too) and takes it to the newest end. Calls `done` only on arrival. Reduce Motion: there at once.
+    func start(_ list: UIScrollView, done: @escaping () -> Void) {
         start(list, to: .newest, done: done)
     }
 
     /// Stops `list` where it is and takes it to `goal`, as ↓ goes to the newest end.
-    func start(_ list: UIScrollView, to goal: Goal, done: @escaping (Bool) -> Void) {
-        end(arrived: false)
+    func start(_ list: UIScrollView, to goal: Goal, done: @escaping () -> Void) {
+        cancel()
         // Setting the offset it already has, through the animated-scroll API, is UIKit's way to stop a glide.
+        #if DEBUG || PERF_SIGNPOST
+        ChatBaseline.count("jumpWrite")
+        #endif
         list.setContentOffset(list.contentOffset, animated: false)
         let target = Self.target(list, goal)
         if goal == .newest {
@@ -63,7 +77,7 @@ import UIKit
             switch ChatJump.plan(gap: list.contentOffset.y - target, screen: list.bounds.height) {
             case .none:
                 put(list, target)
-                return done(true)
+                return done()
             case .glide(let s):
                 seconds = s
             case .leap(let gap, let s):
@@ -73,12 +87,12 @@ import UIKit
         } else {
             let path = ChatJump.path(from: list.contentOffset.y, to: target, screen: list.bounds.height)
             put(list, path.start)
-            guard path.seconds > 0 else { return done(true) }
+            guard path.seconds > 0 else { return done() }
             seconds = path.seconds
         }
         if Theme.Motion.reduced {
             put(list, target)
-            return done(true)
+            return done()
         }
         self.list = list
         self.goal = goal
@@ -90,32 +104,42 @@ import UIKit
         self.link = link
     }
 
-    /// Ends a running jump where it is.
-    func cancel() { end(arrived: false) }
+    /// Invalidate first. A cancelled glide has no arrival callback.
+    func cancel() {
+        generation &+= 1
+        landing?.cancel()
+        landing = nil
+        done = nil
+        stopLink()
+    }
 
     @objc private func tick() {
-        guard let list else { return end(arrived: false) }
-        if list.isTracking { return end(arrived: false) } // the user has the list
+        guard let list else { return cancel() }
+        if list.isTracking { return cancel() } // the user has the list
         let t = seconds > 0 ? (CACurrentMediaTime() - began) / seconds : 1
         let target = Self.target(list, goal)
         if t >= 1 {
             put(list, target)
-            return end(arrived: true)
+            let arrived = done
+            done = nil
+            stopLink()
+            arrived?()
+            return
         }
         // On whole pixels on the way: the rows' drawings move as they are; the last frame is the exact target.
         put(list, ChatJump.pixel(from + (target - from) * CGFloat(ChatJump.progress(t)), scale: list.traitCollection.displayScale))
     }
 
     private func put(_ list: UIScrollView, _ y: CGFloat) {
+        #if DEBUG || PERF_SIGNPOST
+        ChatBaseline.count("jumpWrite")
+        #endif
         list.contentOffset = CGPoint(x: list.contentOffset.x, y: y)
     }
 
-    private func end(arrived: Bool) {
+    private func stopLink() {
         link?.invalidate()
         link = nil
         list = nil
-        let done = self.done
-        self.done = nil
-        done?(arrived)
     }
 }

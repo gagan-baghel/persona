@@ -2,9 +2,11 @@ package node
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +27,7 @@ func TestSilentCompactionPreservesUpdatedAt(t *testing.T) {
 	cwd := filepath.Join(n.home, "proj")
 	n.state.put(taskID, sessionState{Launcher: "agy", Cwd: cwd})
 	pushAgyRow(t, n, host, proto.Session{
-		SessionID: taskID, Cwd: cwd, Status: proto.StatusDone, Rev: 1, ContextTokens: 250_000, UpdatedAt: base,
+		SessionID: taskID, Cwd: cwd, Status: proto.StatusDone, Rev: 1, ContextTokens: 250_000, UpdatedAt: base, LastText: "Business reply",
 	})
 
 	clock.set(base.Add(10 * time.Minute))
@@ -35,11 +37,14 @@ func TestSilentCompactionPreservesUpdatedAt(t *testing.T) {
 	// While compaction runs, runtime reports Working with a newer UpdatedAt; silent compaction masks both Status and UpdatedAt.
 	runningAt := base.Add(10*time.Minute + 2*time.Second)
 	pushAgyRow(t, n, host, proto.Session{
-		SessionID: taskID, Cwd: cwd, Status: proto.StatusWorking, Rev: 2, ContextTokens: 250_000, UpdatedAt: runningAt,
+		SessionID: taskID, Cwd: cwd, Status: proto.StatusWorking, Rev: 2, ContextTokens: 250_000, UpdatedAt: runningAt, LastText: "Compacting",
 	})
 	rows := listed(t, n)
 	if rows[taskID].Status != proto.StatusDone {
 		t.Fatalf("running silent compaction changed status to %q, want %q", rows[taskID].Status, proto.StatusDone)
+	}
+	if got := rows[taskID].LastText; got != "Business reply" {
+		t.Fatalf("running silent preview = %q, want Business reply", got)
 	}
 	if !rows[taskID].UpdatedAt.Equal(base) {
 		t.Fatalf("running silent compaction bumped UpdatedAt to %s, want %s", rows[taskID].UpdatedAt, base)
@@ -48,35 +53,47 @@ func TestSilentCompactionPreservesUpdatedAt(t *testing.T) {
 	// When compaction settles with a bumped UpdatedAt, masked UpdatedAt must stay pinned to base so the session does not jump into Unread.
 	settledAt := time.Now().UTC()
 	pushAgyRow(t, n, host, proto.Session{
-		SessionID: taskID, Cwd: cwd, Status: proto.StatusDone, Rev: 3, ContextTokens: 60_000, UpdatedAt: settledAt,
+		SessionID: taskID, Cwd: cwd, Status: proto.StatusDone, Rev: 3, ContextTokens: 60_000, UpdatedAt: settledAt, LastText: "Context compacted",
 	})
 	waitFor(t, "compaction settled", func() bool { return !n.runtimes.compacting(taskID) })
 	rows = listed(t, n)
 	if !rows[taskID].UpdatedAt.Equal(base) {
 		t.Fatalf("settled silent compaction bumped UpdatedAt to %s, want %s", rows[taskID].UpdatedAt, base)
 	}
+	if got := rows[taskID].LastText; got != "Business reply" {
+		t.Fatalf("settled silent preview = %q, want Business reply", got)
+	}
 
 	// A trailing metadata update within the settlement grace still keeps UpdatedAt pinned to base.
 	pushAgyRow(t, n, host, proto.Session{
-		SessionID: taskID, Cwd: cwd, Status: proto.StatusDone, Rev: 4, ContextTokens: 60_000, UpdatedAt: settledAt.Add(2 * time.Second),
+		SessionID: taskID, Cwd: cwd, Status: proto.StatusDone, Rev: 4, ContextTokens: 60_000, UpdatedAt: settledAt.Add(2 * time.Second), LastText: "Context compacted",
 	})
 	rows = listed(t, n)
 	if !rows[taskID].UpdatedAt.Equal(base) {
 		t.Fatalf("grace-window update bumped UpdatedAt to %s, want %s", rows[taskID].UpdatedAt, base)
 	}
+	if got := rows[taskID].LastText; got != "Business reply" {
+		t.Fatalf("grace-window preview = %q, want Business reply", got)
+	}
 
 	// Real post-compact work unmasks UpdatedAt immediately.
 	workAt := settledAt.Add(time.Minute)
 	pushAgyRow(t, n, host, proto.Session{
-		SessionID: taskID, Cwd: cwd, Status: proto.StatusWorking, Rev: 5, ContextTokens: 65_000, UpdatedAt: workAt,
+		SessionID: taskID, Cwd: cwd, Status: proto.StatusWorking, Rev: 5, ContextTokens: 65_000, UpdatedAt: workAt, LastText: "New work",
 	})
+	if got := listed(t, n)[taskID]; got.LastText != "New work" || !got.UpdatedAt.Equal(workAt) {
+		t.Fatalf("new work kept the compact preview: %q at %s", got.LastText, got.UpdatedAt)
+	}
 	doneAt := settledAt.Add(2 * time.Minute)
 	pushAgyRow(t, n, host, proto.Session{
-		SessionID: taskID, Cwd: cwd, Status: proto.StatusDone, Rev: 6, ContextTokens: 70_000, UpdatedAt: doneAt,
+		SessionID: taskID, Cwd: cwd, Status: proto.StatusDone, Rev: 6, ContextTokens: 70_000, UpdatedAt: doneAt, LastText: "New reply",
 	})
 	rows = listed(t, n)
 	if !rows[taskID].UpdatedAt.Equal(doneAt) {
 		t.Fatalf("post-compact real work kept stale UpdatedAt %s, want %s", rows[taskID].UpdatedAt, doneAt)
+	}
+	if got := rows[taskID].LastText; got != "New reply" {
+		t.Fatalf("post-compact preview = %q, want New reply", got)
 	}
 }
 
@@ -193,12 +210,11 @@ func TestAgyIdlePolicyPersistsAcrossNodeRestart(t *testing.T) {
 	}
 
 	// Node 2 restarts against the same dir BEFORE receiving node.configure: must stay Enabled=false.
-	n2, host2, _ := runtimeCompactFixture(t)
+	n2, _ := runtimeNode(t)
 	n2.dir = dir
-	n2.agyIdleMu.Lock()
-	n2.agyIdlePolicy = nil
-	n2.agyIdlePolicyLoaded = false
-	n2.agyIdleMu.Unlock()
+	hello := assistantRuntimeHello()
+	hello["runtime"], hello["name"], hello["launcher"] = "agy", "Antigravity", "agy"
+	host2 := dialRuntime(t, n2, hello)
 
 	got := n2.agyIdleCompactionPolicy()
 	if got.Enabled || got.IdleMinutes != 15 || got.ContextTokens != 250_000 {
@@ -344,7 +360,7 @@ func TestAgyDesktopA2ACallerVerification(t *testing.T) {
 		"host_pids": []int{5000},
 		"caps":      map[string]any{"assistant": false},
 	}
-	rt, err := helloAt(t, n.runtimeSock, withInstance(hello, "desktop-main"))
+	rt, err := helloAt(t, n.runtimeHost.path, withInstance(hello, "desktop-main"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,6 +467,10 @@ func TestAgyDesktopA2ACallerVerification(t *testing.T) {
 }
 
 func TestReadAgyDesktopHubPIDsValidation(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", "")
+	origAlive := agyDesktopHubAlive
+	t.Cleanup(func() { agyDesktopHubAlive = origAlive })
+	agyDesktopHubAlive = func(pid, port int) bool { return pid == 7777 && port == 51234 }
 	home := t.TempDir()
 	daemonDir := filepath.Join(home, ".gemini", "antigravity", "daemon")
 	if err := os.MkdirAll(daemonDir, 0o700); err != nil {
@@ -458,6 +478,11 @@ func TestReadAgyDesktopHubPIDsValidation(t *testing.T) {
 	}
 	valid := filepath.Join(daemonDir, "hub_51234.json")
 	if err := os.WriteFile(valid, []byte(`{"pid":7777,"httpPort":51234,"csrfToken":"tok"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Stale/dead hub descriptor is ignored even when file invariants pass.
+	dead := filepath.Join(daemonDir, "hub_51237.json")
+	if err := os.WriteFile(dead, []byte(`{"pid":7778,"httpPort":51237,"csrfToken":"tok"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// Mismatched port is ignored.
@@ -479,4 +504,63 @@ func TestReadAgyDesktopHubPIDsValidation(t *testing.T) {
 	if len(pids) != 1 || pids[0] != 7777 {
 		t.Fatalf("readAgyDesktopHubPIDs = %v, want [7777]", pids)
 	}
+}
+
+func TestReadAgyDesktopHubPIDsIDEAndEnvDir(t *testing.T) {
+	origAlive := agyDesktopHubAlive
+	t.Cleanup(func() { agyDesktopHubAlive = origAlive })
+	agyDesktopHubAlive = func(int, int) bool { return true }
+	writeHub := func(t *testing.T, root string, port, pid int) {
+		t.Helper()
+		daemonDir := filepath.Join(root, "daemon")
+		if err := os.MkdirAll(daemonDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(daemonDir, fmt.Sprintf("hub_%d.json", port))
+		raw := fmt.Sprintf(`{"pid":%d,"httpPort":%d,"csrfToken":"tok"}`, pid, port)
+		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("discovers antigravity-ide descriptor when default antigravity dir is absent", func(t *testing.T) {
+		t.Setenv("ANTIGRAVITY_APP_DATA_DIR", "")
+		home := t.TempDir()
+		writeHub(t, filepath.Join(home, ".gemini", "antigravity-ide"), 52001, 4100)
+
+		pids := readAgyDesktopHubPIDs(home)
+		if !slices.Equal(pids, []int{4100}) {
+			t.Fatalf("readAgyDesktopHubPIDs(ide only) = %v, want [4100]", pids)
+		}
+	})
+
+	t.Run("merges both antigravity and antigravity-ide descriptors", func(t *testing.T) {
+		t.Setenv("ANTIGRAVITY_APP_DATA_DIR", "")
+		home := t.TempDir()
+		writeHub(t, filepath.Join(home, ".gemini", "antigravity"), 52001, 4100)
+		writeHub(t, filepath.Join(home, ".gemini", "antigravity-ide"), 52002, 4200)
+
+		pids := readAgyDesktopHubPIDs(home)
+		if !slices.Equal(pids, []int{4100, 4200}) {
+			t.Fatalf("readAgyDesktopHubPIDs(both) = %v, want [4100 4200]", pids)
+		}
+	})
+
+	t.Run("scopes strictly to ANTIGRAVITY_APP_DATA_DIR when set", func(t *testing.T) {
+		home := t.TempDir()
+		customDir := filepath.Join(t.TempDir(), "custom-agy-desktop")
+		writeHub(t, filepath.Join(home, ".gemini", "antigravity"), 52001, 4100)
+		writeHub(t, customDir, 52003, 4300)
+		t.Setenv("ANTIGRAVITY_APP_DATA_DIR", customDir)
+
+		pids := readAgyDesktopHubPIDs(home)
+		if !slices.Equal(pids, []int{4300}) {
+			t.Fatalf("readAgyDesktopHubPIDs(env) = %v, want [4300]", pids)
+		}
+		// agyDesktopHostPIDs also honors ANTIGRAVITY_APP_DATA_DIR when n.home is empty.
+		n := &Node{}
+		if got := n.agyDesktopHostPIDs(); !slices.Equal(got, []int{4300}) {
+			t.Fatalf("agyDesktopHostPIDs(empty home, env set) = %v, want [4300]", got)
+		}
+	})
 }

@@ -74,7 +74,7 @@ nonisolated enum ViewedImages {
                            tool: f.tool, machine: f.machine)
     }
 
-    /// Where a call's images came from, and the file or the machine it named. Only Read names a file.
+    /// Where a call's images came from, and the file or machine it named.
     static func said(_ tool: String, _ input: JSONValue) -> (ViewedImage.Source, path: String?, machine: String?) {
         var base = tool, mcp = false
         if tool.hasPrefix("mcp__"), let r = tool.range(of: "__", options: .backwards), r.lowerBound > tool.index(tool.startIndex, offsetBy: 4) {
@@ -84,6 +84,8 @@ nonisolated enum ViewedImages {
         let machine = input["machine"]?.string.flatMap { $0.isEmpty ? nil : $0 }
         switch true {
         case base == "Read" && !mcp: return (.read, input["file_path"]?.string.flatMap { $0.isEmpty ? nil : $0 }, nil)
+        case (base == "view_image" || base == "functions.view_image") && !mcp:
+            return (.read, input["path"]?.string.flatMap { $0.isEmpty ? nil : $0 }, nil)
         case mcp && base.hasPrefix("computer_"): return (.screenshot, nil, machine)
         case mcp && base.hasPrefix("browser_"): return (.browser, nil, machine)
         case mcp: return (.mcp, nil, nil)

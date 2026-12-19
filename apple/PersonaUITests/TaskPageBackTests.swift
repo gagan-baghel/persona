@@ -70,7 +70,7 @@ final class TaskPageBackTests: XCTestCase {
 
     /// The widget fix's row in In Progress.
     @MainActor private func view(_ app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(identifier: "action-tray.task").matching(NSPredicate(format: "label CONTAINS %@", "修小组件横屏崩溃")).firstMatch
+        app.trayTasks.matching(NSPredicate(format: "label CONTAINS %@", "修小组件横屏崩溃")).firstMatch
     }
 
     /// The main chat's In Progress entry: the chat is on screen.
@@ -81,14 +81,15 @@ final class TaskPageBackTests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "identifier == 'BackButton' OR label IN %@", ["返回", "Back"]))
     }
 
-    /// The widget fix's row: In Progress opened, the row tapped (it closes the tray and opens the task).
+    /// The widget fix's row: In Progress opened, the task opened from it (its row, or its opened row's Open Task, #25668),
+    /// which closes the tray.
     @MainActor private func openView(_ app: XCUIApplication) {
         let entry = chat(app)
         XCTAssertTrue(entry.waitForExistence(timeout: 20), "no In Progress entry in the main chat:\n\(app.debugDescription)")
         let view = view(app)
         if !view.exists { entry.tap() }
         XCTAssertTrue(view.waitForExistence(timeout: 10), "no widget fix row in In Progress:\n\(app.debugDescription)")
-        view.tap()
+        app.openTrayTask(view)
     }
 
     @MainActor private func shot(_ app: XCUIApplication, _ name: String) {

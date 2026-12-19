@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -18,8 +20,7 @@ func TestReconnectStopIsNoTurnEndUntilTheTranscriptCloses(t *testing.T) {
 		if closed {
 			name = "closed"
 		}
-		t.Run(name, func(t *testing.T) {
-			ft := newFleetTestNoStore(t)
+		runFleetBubble(t, name, func(t *testing.T, ft *fleetTest) {
 			fastDone(ft)
 			items := []proto.Item{{ID: "u1", Kind: proto.KindText, Role: "user", Text: "go on"}, {ID: "a1", Kind: proto.KindText, Role: "assistant", Text: "still at it"}}
 			if closed {
@@ -68,8 +69,7 @@ func TestReconnectStopIsNoTurnEndUntilTheTranscriptCloses(t *testing.T) {
 // behind its transcript export) must not swallow the working -> stopped turn-end edge, while non-working histories
 // and repeated stopped polls must never fire spurious or duplicate notifications.
 func TestWorkingThroughTransientUnknownTriggersTurnEnd(t *testing.T) {
-	t.Run("working unknown done fires once", func(t *testing.T) {
-		ft := newFleetTestNoStore(t)
+	runFleetBubble(t, "working unknown done fires once", func(t *testing.T, ft *fleetTest) {
 		fastDone(ft)
 		base := proto.Session{SessionID: "agy-1", Agent: "antigravity", Launcher: "antigravity", UpdatedAt: time.Now(), Rev: 1}
 		work := base
@@ -92,8 +92,7 @@ func TestWorkingThroughTransientUnknownTriggersTurnEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("working consecutive unknown done fires once", func(t *testing.T) {
-		ft := newFleetTestNoStore(t)
+	runFleetBubble(t, "working consecutive unknown done fires once", func(t *testing.T, ft *fleetTest) {
 		fastDone(ft)
 		base := proto.Session{SessionID: "agy-2", Agent: "antigravity", Launcher: "antigravity", UpdatedAt: time.Now(), Rev: 1}
 		work := base
@@ -116,8 +115,7 @@ func TestWorkingThroughTransientUnknownTriggersTurnEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("non-working through unknown never triggers", func(t *testing.T) {
-		ft := newFleetTestNoStore(t)
+	runFleetBubble(t, "non-working through unknown never triggers", func(t *testing.T, ft *fleetTest) {
 		fastDone(ft)
 		done := proto.Session{SessionID: "agy-3", Agent: "antigravity", Status: proto.StatusDone, UpdatedAt: time.Now(), Rev: 1, LastText: "Old"}
 		unk := done
@@ -138,8 +136,7 @@ func TestWorkingThroughTransientUnknownTriggersTurnEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("working unknown interrupted clears pending end", func(t *testing.T) {
-		ft := newFleetTestNoStore(t)
+	runFleetBubble(t, "working unknown interrupted clears pending end", func(t *testing.T, ft *fleetTest) {
 		fastDone(ft)
 		base := proto.Session{SessionID: "agy-5", Agent: "antigravity", UpdatedAt: time.Now(), Rev: 1}
 		work, unk, intr, done := base, base, base, base
@@ -156,8 +153,7 @@ func TestWorkingThroughTransientUnknownTriggersTurnEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("working unknown working done fires once", func(t *testing.T) {
-		ft := newFleetTestNoStore(t)
+	runFleetBubble(t, "working unknown working done fires once", func(t *testing.T, ft *fleetTest) {
 		fastDone(ft)
 		base := proto.Session{SessionID: "agy-6", Agent: "antigravity", UpdatedAt: time.Now(), Rev: 1}
 		work, unk, done := base, base, base
@@ -188,8 +184,7 @@ func TestWorkingThroughUnknownAndReconnectChecksTranscript(t *testing.T) {
 			} else {
 				name += "/open"
 			}
-			t.Run(name, func(t *testing.T) {
-				ft := newFleetTestNoStore(t)
+			runFleetBubble(t, name, func(t *testing.T, ft *fleetTest) {
 				fastDone(ft)
 				items := []proto.Item{
 					{ID: "1@abc#0", Kind: proto.KindText, Role: "user", Text: "run"},

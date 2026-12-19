@@ -10,14 +10,13 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-func parkedFact(id string, todosV2 bool, ev *ParkEvidence) Facts {
+func parkedFact(id string, ev *ParkEvidence) Facts {
 	return Facts{
 		ID:        id,
 		Title:     id,
 		CreatedAt: hours(-5),
 		UpdatedAt: hours(-2),
 		Origin:    "conv_main",
-		TodosV2:   todosV2,
 		Supervision: &Supervision{
 			State:     reviewParked,
 			UpdatedAt: hours(-2),
@@ -32,14 +31,13 @@ func parkedFact(id string, todosV2 bool, ev *ParkEvidence) Facts {
 	}
 }
 
-func prWaitingFact(id, prURL string, todosV2 bool) Facts {
+func prWaitingFact(id, prURL string) Facts {
 	return Facts{
 		ID:        id,
 		Title:     id,
 		CreatedAt: hours(-4),
 		UpdatedAt: hours(-1),
 		Origin:    "conv_main",
-		TodosV2:   todosV2,
 		PRURL:     prURL,
 		PRStatus: &PRStatus{
 			URL:       prURL,
@@ -49,21 +47,13 @@ func prWaitingFact(id, prURL string, todosV2 bool) Facts {
 	}
 }
 
-func TestSharedBlockersGatedByTodosV2(t *testing.T) {
+func TestSharedBlockersGroupEquivalentPRLinks(t *testing.T) {
 	list := []Facts{
-		parkedFact("todo_a", false, &ParkEvidence{Kind: parkExternalEvent, URL: "https://github.com/Acme/App/pull/42"}),
-		parkedFact("todo_b", false, &ParkEvidence{Kind: parkExternalEvent, URL: "https://github.com/acme/app/pull/42/?w=1"}),
+		parkedFact("todo_a", &ParkEvidence{Kind: parkExternalEvent, URL: "https://github.com/Acme/App/pull/42"}),
+		parkedFact("todo_b", &ParkEvidence{Kind: parkExternalEvent, URL: "https://github.com/acme/app/pull/42/?w=1"}),
 	}
 	views := Views(list, testNow)
-	if got := SharedBlockers(list, views); len(got) != 0 {
-		t.Fatalf("todos_v2=false must omit shared blockers, got: %+v", got)
-	}
-
-	for i := range list {
-		list[i].TodosV2 = true
-	}
-	viewsV2 := Views(list, testNow)
-	got := SharedBlockers(list, viewsV2)
+	got := SharedBlockers(list, views)
 	want := []assistantwire.TodoSharedBlocker{{
 		Key:     "pull_request:https://github.com/acme/app/pull/42",
 		Kind:    assistantwire.TodoSharedBlockerKindPullRequest,
@@ -83,18 +73,18 @@ func TestSharedBlockersNormalizationFilteringAndDeterministicOrder(t *testing.T)
 	somedayUntil := testNow.Add(48 * time.Hour)
 
 	// 3 open tasks share PR #100 (trailing slash, query, fragment, casing, PRURL vs Parked.Evidence.URL).
-	pr1 := parkedFact("todo_pr_3", true, &ParkEvidence{
+	pr1 := parkedFact("todo_pr_3", &ParkEvidence{
 		Kind:   "merge_review",
 		Target: "Upstream PR 100",
 		URL:    "https://GitHub.com/NWVerse/Persona/pull/100/?w=1#discussion_r1",
 	})
-	pr2 := prWaitingFact("todo_pr_1", "https://github.com/nwverse/persona/pull/100/", true)
-	pr3 := prWaitingFact("todo_pr_2", "https://github.com/nwverse/persona/pull/100#top", true)
+	pr2 := prWaitingFact("todo_pr_1", "https://github.com/nwverse/persona/pull/100/")
+	pr3 := prWaitingFact("todo_pr_2", "https://github.com/nwverse/persona/pull/100#top")
 
 	// Closed (Done), Cancelled, and Someday tasks on PR #100 must be excluded.
-	prDone := prWaitingFact("todo_pr_done", "https://github.com/nwverse/persona/pull/100", true)
+	prDone := prWaitingFact("todo_pr_done", "https://github.com/nwverse/persona/pull/100")
 	prDone.DoneAt = &doneAt
-	prCancelled := parkedFact("todo_pr_cancelled", true, &ParkEvidence{
+	prCancelled := parkedFact("todo_pr_cancelled", &ParkEvidence{
 		Kind: parkExternalEvent,
 		URL:  "https://github.com/nwverse/persona/pull/100",
 	})
@@ -105,42 +95,41 @@ func TestSharedBlockersNormalizationFilteringAndDeterministicOrder(t *testing.T)
 		Title:        "Deferred PR task",
 		CreatedAt:    hours(-6),
 		UpdatedAt:    hours(-6),
-		TodosV2:      true,
 		PRURL:        "https://github.com/nwverse/persona/pull/100",
 		SomedayUntil: &somedayUntil,
 	}
 
 	// 2 open tasks share GitHub Issue #77 (trailing slash + query + casing).
-	issue1 := parkedFact("todo_iss_b", true, &ParkEvidence{
+	issue1 := parkedFact("todo_iss_b", &ParkEvidence{
 		Kind: parkExternalEvent,
 		URL:  "https://GITHUB.COM/Org/Service/issues/77/?from=alert#event-9",
 	})
-	issue2 := parkedFact("todo_iss_a", true, &ParkEvidence{
+	issue2 := parkedFact("todo_iss_a", &ParkEvidence{
 		Kind: parkExternalEvent,
 		URL:  "https://github.com/org/service/issues/77",
 	})
 
 	// 2 open tasks share a pure external target (whitespace + casing normalization).
-	target1 := parkedFact("todo_tgt_2", true, &ParkEvidence{
+	target1 := parkedFact("todo_tgt_2", &ParkEvidence{
 		Kind:   "person_reply",
 		Target: "  Alice   Rivera  ",
 	})
-	target2 := parkedFact("todo_tgt_1", true, &ParkEvidence{
+	target2 := parkedFact("todo_tgt_1", &ParkEvidence{
 		Kind:   "person_reply",
 		Target: "alice rivera",
 	})
 
 	// Singletons must not be aggregated (including 1 open + 1 closed on the same PR).
-	singletonPR := parkedFact("todo_single_pr", true, &ParkEvidence{
+	singletonPR := parkedFact("todo_single_pr", &ParkEvidence{
 		Kind: parkExternalEvent,
 		URL:  "https://github.com/org/service/pull/999",
 	})
-	singletonPRClosed := parkedFact("todo_single_pr_done", true, &ParkEvidence{
+	singletonPRClosed := parkedFact("todo_single_pr_done", &ParkEvidence{
 		Kind: parkExternalEvent,
 		URL:  "https://github.com/org/service/pull/999",
 	})
 	singletonPRClosed.DoneAt = &doneAt
-	singletonTarget := parkedFact("todo_single_tgt", true, &ParkEvidence{
+	singletonTarget := parkedFact("todo_single_tgt", &ParkEvidence{
 		Kind:   "person_reply",
 		Target: "Bob Only",
 	})

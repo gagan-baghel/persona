@@ -1,4 +1,5 @@
 import Foundation
+import PersonaWire
 
 // A task the main conversation supervises (#3124, docs/assistant/unified-entry.md ("Supervision")): what done means, where its review
 // stands, the reviews so far and what its agent last reported (#5112). Only such todos carry `supervision`; an older hub
@@ -7,11 +8,134 @@ import Foundation
 /// A todo's `supervision` (docs/protocol/protocol.md, Todo). Decoded leniently: missing fields take their empty value, a review
 /// or a progress that does not decode is left out; `TodoItem` drops a supervision that does not decode at all.
 nonisolated struct TaskSupervision: Codable, Hashable, Sendable {
+    /// Optional typed evidence attached to a criterion or review check (schema/wire/criterion-evidence.schema.json).
+    nonisolated struct Artifact: Codable, Hashable, Sendable {
+        var kind: String
+        var url: String?
+        var path: String?
+        var machineID: String?
+        var label: String?
+        var headOID: String?
+        var build: String?
+        var currentBuild: String?
+        var stale: Bool?
+        var observedState: String?
+        var observedAt: String?
+
+        enum CodingKeys: String, CodingKey {
+            case kind, url, path, label, build, stale
+            case machineID = "machine_id", headOID = "head_oid", currentBuild = "current_build",
+                 observedState = "observed_state", observedAt = "observed_at"
+        }
+
+        init(kind: String, url: String? = nil, path: String? = nil, machineID: String? = nil, label: String? = nil,
+             headOID: String? = nil, build: String? = nil, currentBuild: String? = nil, stale: Bool? = nil,
+             observedState: String? = nil, observedAt: String? = nil) {
+            self.kind = kind
+            self.url = url
+            self.path = path
+            self.machineID = machineID
+            self.label = label
+            self.headOID = headOID
+            self.build = build
+            self.currentBuild = currentBuild
+            self.stale = stale
+            self.observedState = observedState
+            self.observedAt = observedAt
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+            url = try? c.decodeIfPresent(String.self, forKey: .url)
+            path = try? c.decodeIfPresent(String.self, forKey: .path)
+            machineID = try? c.decodeIfPresent(String.self, forKey: .machineID)
+            label = try? c.decodeIfPresent(String.self, forKey: .label)
+            headOID = try? c.decodeIfPresent(String.self, forKey: .headOID)
+            build = try? c.decodeIfPresent(String.self, forKey: .build)
+            currentBuild = try? c.decodeIfPresent(String.self, forKey: .currentBuild)
+            stale = try? c.decodeIfPresent(Bool.self, forKey: .stale)
+            observedState = try? c.decodeIfPresent(String.self, forKey: .observedState)
+            observedAt = try? c.decodeIfPresent(String.self, forKey: .observedAt)
+        }
+    }
+
+    /// Server-projected review actions for one criterion (`POST /api/v1/todos/{id}/criteria/review`).
+    nonisolated struct CriterionReview: Codable, Hashable, Sendable {
+        var revision: String
+        var actions: [String]
+
+        init(revision: String, actions: [String] = []) {
+            self.revision = revision
+            self.actions = actions
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            revision = (try? c.decodeIfPresent(String.self, forKey: .revision)) ?? ""
+            actions = (try? c.decodeIfPresent([String].self, forKey: .actions)) ?? []
+        }
+    }
+
+    /// Latest status and typed evidence for one `done_when` entry (`supervision.criteria`).
+    nonisolated struct Criterion: Codable, Hashable, Sendable {
+        var criterion: String
+        var state: String
+        var evidence: String?
+        var artifacts: [Artifact]
+        var review: CriterionReview?
+        var returnReason: String?
+        var returnPending: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case criterion, state, evidence, artifacts, review
+            case returnReason = "return_reason", returnPending = "return_pending"
+        }
+
+        init(criterion: String, state: String = "pending", evidence: String? = nil, artifacts: [Artifact] = [],
+             review: CriterionReview? = nil, returnReason: String? = nil, returnPending: Bool = false) {
+            self.criterion = criterion
+            self.state = state
+            self.evidence = evidence
+            self.artifacts = artifacts
+            self.review = review
+            self.returnReason = returnReason
+            self.returnPending = returnPending
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            criterion = (try? c.decodeIfPresent(String.self, forKey: .criterion)) ?? ""
+            state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "pending"
+            evidence = try? c.decodeIfPresent(String.self, forKey: .evidence)
+            artifacts = (try? c.decodeIfPresent([Artifact].self, forKey: .artifacts)) ?? []
+            review = (try? c.decodeIfPresent(CriterionReview.self, forKey: .review)) ?? nil
+            returnReason = try? c.decodeIfPresent(String.self, forKey: .returnReason)
+            returnPending = (try? c.decodeIfPresent(Bool.self, forKey: .returnPending)) ?? false
+        }
+    }
+
     /// One criterion as a review judged it.
     nonisolated struct Check: Codable, Hashable, Sendable {
         var criterion: String
         var met: Bool
         var evidence: String?
+        var artifacts: [Artifact]
+
+        init(criterion: String, met: Bool, evidence: String? = nil, artifacts: [Artifact] = []) {
+            self.criterion = criterion
+            self.met = met
+            self.evidence = evidence
+            self.artifacts = artifacts
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            criterion = try c.decodeIfPresent(String.self, forKey: .criterion) ?? ""
+            met = (try? c.decodeIfPresent(Bool.self, forKey: .met)) ?? false
+            evidence = try? c.decodeIfPresent(String.self, forKey: .evidence)
+            artifacts = (try? c.decodeIfPresent([Artifact].self, forKey: .artifacts)) ?? []
+        }
     }
 
     /// One review by the supervisor: accepted, rework, needs_user or cancelled.
@@ -21,13 +145,20 @@ nonisolated struct TaskSupervision: Codable, Hashable, Sendable {
         var round: Int?
         var checks: [Check]
         var note: String?
+        var reason: String?
+        var link: String?
+        var links: [TodoCardLink]?
 
-        init(at: Date? = nil, verdict: String, round: Int? = nil, checks: [Check] = [], note: String? = nil) {
+        init(at: Date? = nil, verdict: String, round: Int? = nil, checks: [Check] = [], note: String? = nil,
+             reason: String? = nil, link: String? = nil, links: [TodoCardLink]? = nil) {
             self.at = at
             self.verdict = verdict
             self.round = round
             self.checks = checks
             self.note = note
+            self.reason = reason
+            self.link = link
+            self.links = links
         }
 
         init(from decoder: Decoder) throws {
@@ -37,6 +168,9 @@ nonisolated struct TaskSupervision: Codable, Hashable, Sendable {
             round = try? c.decodeIfPresent(Int.self, forKey: .round)
             checks = (try? c.decodeIfPresent([Check].self, forKey: .checks)) ?? []
             note = try? c.decodeIfPresent(String.self, forKey: .note)
+            reason = try? c.decodeIfPresent(String.self, forKey: .reason)
+            link = try? c.decodeIfPresent(String.self, forKey: .link)
+            links = (try? c.decodeIfPresent([TodoCardLink].self, forKey: .links)) ?? nil
         }
     }
 
@@ -67,8 +201,62 @@ nonisolated struct TaskSupervision: Codable, Hashable, Sendable {
         }
     }
 
+    /// Durable acceptance recheck request recorded when delivery changed after supervision review.
+    nonisolated struct AcceptanceRecheck: Codable, Hashable, Sendable {
+        var reason: String
+        var requestedAt: Date?
+        var queued: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case reason, queued
+            case requestedAt = "requested_at"
+        }
+
+        init(reason: String, requestedAt: Date? = nil, queued: Bool) {
+            self.reason = reason
+            self.requestedAt = requestedAt
+            self.queued = queued
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? "delivery"
+            requestedAt = try? c.decodeIfPresent(Date.self, forKey: .requestedAt)
+            queued = (try? c.decodeIfPresent(Bool.self, forKey: .queued)) ?? false
+        }
+
+        var localizedReason: String {
+            switch reason {
+            case "repository": String(localized: "Delivery associations changed [Acceptance Recheck]")
+            case "links": String(localized: "Delivery links changed [Acceptance Recheck]")
+            case "completion": String(localized: "Completion requirements changed [Acceptance Recheck]")
+            default: String(localized: "Delivery changed [Acceptance Recheck]")
+            }
+        }
+
+        var headline: String {
+            String(localized: "Returned to supervisor: \(localizedReason) [Acceptance Recheck]")
+        }
+
+        var queueDetail: String {
+            queued
+                ? String(localized: "The review request is queued for your supervisor. Pass will be available after a fresh review. [Acceptance Recheck]")
+                : String(localized: "The request is waiting to send and will retry automatically. Pass will be available after a fresh review. [Acceptance Recheck]")
+        }
+
+        static var waitingBadge: String {
+            String(localized: "Returned to supervisor [Acceptance Recheck]")
+        }
+
+        static var loadingHeadline: String {
+            String(localized: "Checking the review request status… [Acceptance Recheck]")
+        }
+    }
+
     var supervisor: String
     var doneWhen: [String]
+    /// Per-criterion latest state, typed artifacts, and review actions (`supervision.criteria`); empty on older hubs.
+    var criteria: [Criterion]
     /// 0 or nil: not given.
     var expectMinutes: Int?
     /// The hub's state: "" going on, pending_review, rework, needs_user, accepted, cancelled.
@@ -79,16 +267,27 @@ nonisolated struct TaskSupervision: Codable, Hashable, Sendable {
     /// When the task entered `pending_review`; nil in every other state, and from an older hub.
     var pendingSince: Date?
     var progress: Progress?
+    /// Latest independent automatic code review run (#2173); nil when none ran or malformed.
+    var autoReview: AutoReview?
+    /// Wire-only projection derived from `autoReview.state == "running"`.
+    var autoReviewRunning: Bool?
+    /// Durable acceptance recheck waiting on the assigned supervisor; nil when none is pending.
+    var acceptanceRecheck: AcceptanceRecheck?
 
     enum CodingKeys: String, CodingKey {
-        case supervisor, state, round, reviews, progress
+        case supervisor, criteria, state, round, reviews, progress
         case doneWhen = "done_when", expectMinutes = "expect_minutes", updatedAt = "updated_at", pendingSince = "pending_since"
+        case autoReview = "auto_review", autoReviewRunning = "auto_review_running"
+        case acceptanceRecheck = "acceptance_recheck"
     }
 
     init(supervisor: String = "", doneWhen: [String] = [], expectMinutes: Int? = nil, state: String = "", round: Int = 0,
-         reviews: [Review] = [], updatedAt: Date? = nil, pendingSince: Date? = nil, progress: Progress? = nil) {
+         reviews: [Review] = [], updatedAt: Date? = nil, pendingSince: Date? = nil, progress: Progress? = nil,
+         autoReview: AutoReview? = nil, autoReviewRunning: Bool? = nil, criteria: [Criterion] = [],
+         acceptanceRecheck: AcceptanceRecheck? = nil) {
         self.supervisor = supervisor
         self.doneWhen = doneWhen
+        self.criteria = criteria
         self.expectMinutes = expectMinutes
         self.state = state
         self.round = round
@@ -96,12 +295,16 @@ nonisolated struct TaskSupervision: Codable, Hashable, Sendable {
         self.updatedAt = updatedAt
         self.pendingSince = pendingSince
         self.progress = progress
+        self.autoReview = autoReview
+        self.autoReviewRunning = autoReviewRunning
+        self.acceptanceRecheck = acceptanceRecheck
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         supervisor = try c.decodeIfPresent(String.self, forKey: .supervisor) ?? ""
         doneWhen = try c.decodeIfPresent([String].self, forKey: .doneWhen) ?? []
+        criteria = (try? c.decodeIfPresent([Criterion].self, forKey: .criteria)) ?? []
         expectMinutes = try? c.decodeIfPresent(Int.self, forKey: .expectMinutes)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
         round = (try? c.decodeIfPresent(Int.self, forKey: .round)) ?? 0
@@ -109,6 +312,9 @@ nonisolated struct TaskSupervision: Codable, Hashable, Sendable {
         updatedAt = try? c.decodeIfPresent(Date.self, forKey: .updatedAt)
         pendingSince = try? c.decodeIfPresent(Date.self, forKey: .pendingSince)
         progress = try? c.decodeIfPresent(Progress.self, forKey: .progress)
+        autoReview = (try? c.decodeIfPresent(AutoReview.self, forKey: .autoReview)) ?? nil
+        autoReviewRunning = try? c.decodeIfPresent(Bool.self, forKey: .autoReviewRunning)
+        acceptanceRecheck = (try? c.decodeIfPresent(AcceptanceRecheck.self, forKey: .acceptanceRecheck)) ?? nil
     }
 
     /// The latest review, if any.
@@ -218,7 +424,12 @@ nonisolated extension TodoItem {
         guard let supervision, let state = reviewState else { return nil }
         let (label, tone): (String, ReviewTone) = switch state {
         case .pendingReview: (String(localized: "Awaiting review"), .caution)
-        case .userCheck: (String(localized: "Awaiting your verification"), .caution)
+        case .userCheck:
+            if supervision.acceptanceRecheck != nil {
+                (TaskSupervision.AcceptanceRecheck.waitingBadge, .caution)
+            } else {
+                (String(localized: "Awaiting your verification"), .caution)
+            }
         case .rework: (ReviewText.rework(round: supervision.round), .caution)
         case .needsUser: (String(localized: "Needs your call"), .danger)
         case .accepted: (String(localized: "Accepted"), .positive)

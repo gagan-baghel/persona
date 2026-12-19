@@ -256,3 +256,199 @@ func TestStartStatusRequiresOpID(t *testing.T) {
 		t.Fatalf("expected invalid_params, got %v", err)
 	}
 }
+
+func TestAssistantSendOpIDRecordedDeduplicatedAndPersisted(t *testing.T) {
+	n, hub := runtimeNode(t)
+	assistantHub(hub)
+
+	var persisted atomic.Pointer[sessionState]
+	n.state.persist = func(id string, v sessionState) {
+		if id == "sess-asst-1" {
+			cp := v
+			persisted.Store(&cp)
+		}
+	}
+
+	hello := assistantRuntimeHello()
+	rt := dialRuntime(t, n, hello)
+	t.Cleanup(func() { _ = rt.conn.Close() })
+
+	startedCh := make(chan struct{})
+	releaseCh := make(chan struct{})
+	var startCalls atomic.Int32
+	var sendCalls atomic.Int32
+	rt.answer = func(method string, _ json.RawMessage) (any, error) {
+		switch method {
+		case "session.start":
+			if startCalls.Add(1) == 1 {
+				close(startedCh)
+				<-releaseCh
+			}
+			return map[string]any{
+				"session": map[string]any{
+					"session_id": "sess-asst-1",
+					"cwd":        n.home,
+					"launcher":   "dsh",
+					"status":     "idle",
+				},
+			}, nil
+		case "session.send":
+			sendCalls.Add(1)
+			return map[string]any{"ok": true}, nil
+		default:
+			return map[string]any{"ok": true}, nil
+		}
+	}
+
+	const opID = "33333333-3333-4333-8333-333333333333"
+	type sendRes struct {
+		raw json.RawMessage
+		err error
+	}
+	firstDone := make(chan sendRes, 1)
+	go func() {
+		r, e := nodeCall(t, n, "assistant.send", map[string]any{
+			"cwd":      n.home,
+			"launcher": "dsh",
+			"text":     "hello assistant",
+			"op_id":    opID,
+		})
+		firstDone <- sendRes{r, e}
+	}()
+	select {
+	case <-startedCh:
+	case res := <-firstDone:
+		t.Fatalf("first assistant.send ended before reaching runtime: %s %v", res.raw, res.err)
+	}
+
+	dupDone := make(chan sendRes, 1)
+	go func() {
+		r, e := nodeCall(t, n, "assistant.send", map[string]any{
+			"cwd":      n.home,
+			"launcher": "dsh",
+			"text":     "hello assistant",
+			"op_id":    opID,
+		})
+		dupDone <- sendRes{r, e}
+	}()
+
+	close(releaseCh)
+	res1 := <-firstDone
+	res2 := <-dupDone
+	if res1.err != nil || res2.err != nil {
+		t.Fatalf("assistant.send failed: first=%v dup=%v", res1.err, res2.err)
+	}
+	if got := startCalls.Load(); got != 1 {
+		t.Fatalf("runtime session.start called %d times, want 1", got)
+	}
+	if got := sendCalls.Load(); got != 1 {
+		t.Fatalf("runtime session.send called %d times, want 1", got)
+	}
+	var out1, out2 struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(res1.raw, &out1); err != nil || out1.SessionID != "sess-asst-1" {
+		t.Fatalf("first reply: %s %v", res1.raw, err)
+	}
+	if err := json.Unmarshal(res2.raw, &out2); err != nil || out2.SessionID != "sess-asst-1" {
+		t.Fatalf("dup reply: %s %v", res2.raw, err)
+	}
+
+	raw, err := nodeCall(t, n, proto.MethodStartStatus, proto.StartStatusParams{OpID: opID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st proto.StartStatus
+	if err := json.Unmarshal(raw, &st); err != nil || st.State != proto.StartStatusStarted || st.SessionID != "sess-asst-1" {
+		t.Fatalf("start.status after assistant.send: %s %v", raw, err)
+	}
+	saved := persisted.Load()
+	if saved == nil || saved.StartOpID != opID {
+		t.Fatalf("persisted state missing StartOpID: %+v", saved)
+	}
+
+	// Simulate node restart with persisted state: repeat assistant.send returns existing session without starting again.
+	restarted, hub2 := runtimeNode(t)
+	assistantHub(hub2)
+	restarted.state.put("sess-asst-1", *saved)
+	rt2 := dialRuntime(t, restarted, hello)
+	t.Cleanup(func() { _ = rt2.conn.Close() })
+	var restartCalls atomic.Int32
+	rt2.answer = func(method string, _ json.RawMessage) (any, error) {
+		if method == "session.start" || method == "session.send" {
+			restartCalls.Add(1)
+		}
+		return map[string]any{"ok": true}, nil
+	}
+	raw, err = nodeCall(t, restarted, "assistant.send", map[string]any{
+		"cwd":      restarted.home,
+		"launcher": "dsh",
+		"text":     "hello assistant",
+		"op_id":    opID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out3 struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(raw, &out3); err != nil || out3.SessionID != "sess-asst-1" {
+		t.Fatalf("restarted reply: %s %v", raw, err)
+	}
+	if restartCalls.Load() != 0 {
+		t.Fatalf("restarted node spawned a duplicate assistant conversation (%d calls)", restartCalls.Load())
+	}
+}
+
+func TestAssistantSendOpIDFailedStartReleasesOpForRetry(t *testing.T) {
+	n, hub := runtimeNode(t)
+	assistantHub(hub)
+	hello := assistantRuntimeHello()
+	rt := dialRuntime(t, n, hello)
+	t.Cleanup(func() { _ = rt.conn.Close() })
+
+	var calls atomic.Int32
+	rt.answer = func(method string, _ json.RawMessage) (any, error) {
+		if method == "session.start" {
+			if calls.Add(1) == 1 {
+				return nil, &rpc.Error{Code: "runtime_refused", Message: "temporary failure"}
+			}
+			return map[string]any{
+				"session": map[string]any{"session_id": "sess-asst-retry", "cwd": n.home, "launcher": "dsh", "status": "idle"},
+			}, nil
+		}
+		return map[string]any{"ok": true}, nil
+	}
+
+	const opID = "44444444-4444-4444-8444-444444444444"
+	if _, err := nodeCall(t, n, "assistant.send", map[string]any{
+		"cwd": n.home, "launcher": "dsh", "text": "try", "op_id": opID,
+	}); err == nil {
+		t.Fatal("first assistant.send unexpectedly succeeded")
+	}
+
+	raw, err := nodeCall(t, n, proto.MethodStartStatus, proto.StartStatusParams{OpID: opID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st proto.StartStatus
+	if err := json.Unmarshal(raw, &st); err != nil || st.State != proto.StartStatusUnknown {
+		t.Fatalf("after failure: %s %v", raw, err)
+	}
+
+	raw, err = nodeCall(t, n, "assistant.send", map[string]any{
+		"cwd": n.home, "launcher": "dsh", "text": "try", "op_id": opID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || out.SessionID != "sess-asst-retry" {
+		t.Fatalf("retry reply: %s %v", raw, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("calls=%d, want 2", calls.Load())
+	}
+}

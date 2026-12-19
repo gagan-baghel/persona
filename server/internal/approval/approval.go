@@ -1,10 +1,12 @@
 // Package approval carries a prepared assistant mutation between its owner and
-// the interaction coordinator. The executable operation is process-local: it is
-// never serialized into an interaction or a clarification journal.
+// the interaction coordinator. Executable closures remain process-local and are
+// never serialized; operations that survive manager restarts supply a versioned,
+// credential-free Durable descriptor executed by a registered family executor.
 package approval
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -24,6 +26,21 @@ var ErrNotApplied = errors.New("the operation was not applied")
 // releases any owner-side handle without applying; it is optional for direct
 // in-process operations and used by the hub's retained settings handle.
 type Operation struct {
+	// LayoutRestore is a revision-bound inverse for the separately stored public layout.
+	LayoutRestore json.RawMessage `json:"-"`
+	// ScopedSwitch is populated only by the single-extension switch setter.
+	ScopedSwitch func() (key, installation, revision string, enabled, request bool) `json:"-"`
+
+	ExtensionConfig interface {
+		Snapshot() (string, string, json.RawMessage, json.RawMessage)
+		Commit(context.Context) (string, error)
+	} `json:"-"`
+
+	// OwnerOnly disables autonomous cardless approval for this prepared operation
+	// (e.g. when the caller already determined autonomous execution is ineligible
+	// and skipped autonomous-only privacy screening). Never serialized.
+	OwnerOnly bool `json:"-"`
+
 	// Replacement identifies equivalent proposals within a conversation. A new
 	// operation replaces an older one only after that older card is Clarifying.
 	Replacement string
@@ -32,6 +49,10 @@ type Operation struct {
 	// Denied and Unanswered preserve each tool's existing non-approval result.
 	Denied     string
 	Unanswered string
+	// Durable is an optional versioned, credential-free operation descriptor that
+	// lets a manager-owned prepared card survive restarts via a deterministic
+	// family executor. Closures above are never serialized.
+	Durable *Durable
 }
 
 // Outcome is what the original tool call returns. Clarifying is non-final: the

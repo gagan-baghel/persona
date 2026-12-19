@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sqlitecli"
 )
 
 // installCountedDBGlobs routes both numbered-database Globs through counters for patterns in home (or its real path),
@@ -46,13 +47,13 @@ func installMissingSQLite(t *testing.T) *atomic.Int64 {
 	t.Helper()
 	t.Setenv("PATH", t.TempDir())
 	sqliteFallbackForTest(t) // no fallback directories
-	resetCodexSQLiteProgramCache()
-	t.Cleanup(resetCodexSQLiteProgramCache)
+	codexSQLiteResolver.Reset()
+	t.Cleanup(codexSQLiteResolver.Reset)
 	var lookups atomic.Int64
 	old := codexSQLiteLookPath
 	codexSQLiteLookPath = func(string) (string, error) {
 		lookups.Add(1)
-		return "", codexSQLiteNotFound()
+		return "", &exec.Error{Name: "sqlite3", Err: exec.ErrNotFound}
 	}
 	t.Cleanup(func() { codexSQLiteLookPath = old })
 	return &lookups
@@ -63,8 +64,8 @@ func installMissingSQLite(t *testing.T) *atomic.Int64 {
 func TestCodexSQLiteProgramNegativeCacheAndRecovery(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	sqliteFallbackForTest(t)
-	resetCodexSQLiteProgramCache()
-	t.Cleanup(resetCodexSQLiteProgramCache)
+	codexSQLiteResolver.Reset()
+	t.Cleanup(codexSQLiteResolver.Reset)
 
 	now := time.Unix(1_700_000_000, 0)
 	oldNow := codexSQLiteNow
@@ -79,7 +80,7 @@ func TestCodexSQLiteProgramNegativeCacheAndRecovery(t *testing.T) {
 		if installed.Load() && file == "sqlite3" {
 			return "/usr/local/bin/sqlite3", nil
 		}
-		return "", codexSQLiteNotFound()
+		return "", &exec.Error{Name: "sqlite3", Err: exec.ErrNotFound}
 	}
 	t.Cleanup(func() { codexSQLiteLookPath = oldLook })
 
@@ -92,7 +93,7 @@ func TestCodexSQLiteProgramNegativeCacheAndRecovery(t *testing.T) {
 		t.Fatalf("LookPath ran %d times for 10 calls inside the TTL, want 1", lookups)
 	}
 
-	now = now.Add(codexSQLiteProgramTTL / 2) // still inside the TTL
+	now = now.Add(sqlitecli.ProgramTTL / 2) // still inside the TTL
 	if _, err := codexSQLiteProgram(); !errors.Is(err, exec.ErrNotFound) {
 		t.Fatalf("err = %v, want the cached not-found verdict", err)
 	}
@@ -101,7 +102,7 @@ func TestCodexSQLiteProgramNegativeCacheAndRecovery(t *testing.T) {
 	}
 
 	installed.Store(true) // sqlite3 is installed partway; the bounded negative TTL is what re-checks PATH.
-	now = now.Add(codexSQLiteProgramTTL)
+	now = now.Add(sqlitecli.ProgramTTL)
 	path, err := codexSQLiteProgram()
 	if err != nil || path != "/usr/local/bin/sqlite3" {
 		t.Fatalf("after the TTL: path = %q, err = %v; want the newly installed program", path, err)

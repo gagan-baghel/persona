@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
@@ -16,6 +16,9 @@ import (
 
 type externalInboxStore interface {
 	ConfiguredExternalRefs(context.Context, []assistantwire.ExternalRef) ([]assistantwire.ExternalRef, error)
+	ExternalInboxCaptureRefs(context.Context, []assistantwire.ExternalRef) (scoped, watched []assistantwire.ExternalRef, err error)
+	ClaimExternalWatchHit(context.Context, assistantwire.ExternalWatchID, string, time.Time) (assistantwire.ExternalWatch, bool, error)
+	ReleaseExternalWatchHit(context.Context, assistantwire.ExternalWatchID, string, time.Time) error
 	SaveExternalInboxItems(context.Context, []db.InboxRow, []assistantwire.ExternalInboxEvent, time.Time) error
 	ClaimLegacyExternalInbox(context.Context, []assistantwire.ExternalInboxEvent, string, time.Time) (bool, error)
 	ExternalRoutingConfiguration(context.Context, []assistantwire.ExternalRef) (assistantwire.ExternalRoutingConfiguration, error)
@@ -43,66 +46,73 @@ func (b *inboxBook) captureExternalInbox(it *InboxItem, sourceEvent []string) {
 	if !b.externalCapture || len(it.ExternalPath) == 0 || !it.open() || it.Read || it.Kind == "bot_handoff" {
 		return
 	}
-	event := assistantwire.ExternalInboxEvent{
-		Path: it.ExternalPath, InboxID: assistantwire.ExternalInboxItemID(it.ID), Cursor: it.Last,
-		Title: cleanExternalText(it.Title, 120), Summary: cleanExternalText(it.Preview, 600),
-		Senders: []string{cleanExternalText(it.Sender, 256)},
-	}
-	if it.Connector != nil {
-		event.URL = inboxTaskScopeURL(it.Connector.URL)
-		if event.URL == "" {
-			event.URL = inboxTaskScopeURL(it.Connector.OpenURL)
-		}
-		event.Senders = append(event.Senders, cleanExternalText(inboxExternalTag(it.Connector.Tags, connector.TagSender), 256))
-		if refURL := inboxExternalTag(it.Connector.Tags, connector.TagExternalObject); refURL != "" {
-			event.URL = inboxTaskScopeURL(refURL)
-		}
-	}
-	if it.Mail != nil {
-		event.Senders = append(event.Senders, cleanExternalText(it.Mail.From.Email, 256))
-	}
-	if it.Lark != nil {
-		event.Senders = append(event.Senders, cleanExternalText(it.Lark.SenderID, 256))
-		if it.Lark.AtMe {
-			event.Mentions = append(event.Mentions, "me")
-		}
-		if it.Lark.AtAll {
-			event.Mentions = append(event.Mentions, "all")
-		}
-	}
-	if captured := externalInboxEvents(it, event, sourceEvent); len(captured) != 0 {
+	if captured := externalInboxEvents(it, inboxExternalUpdate(it), sourceEvent); len(captured) != 0 {
 		it.externalMoves = append(it.externalMoves, captured...)
 		it.externalChecking = true
 	}
 }
 
+func (b *inboxBook) captureTerminalExternalInbox(it *InboxItem, ref assistantwire.ExternalRef, state assistantwire.ExternalEntityState, cursor string) bool {
+	if !b.externalCapture || it == nil || len(it.ExternalPath) == 0 || !state.IsTerminal() ||
+		it.VisibilityExcluded || b.mutedBy(it) != nil || it.Kind == "bot_handoff" {
+		return false
+	}
+	ev := inboxExternalUpdate(it)
+	ev.EntityState = state
+	ev.WatchOnly = true
+	if captured := externalInboxEvents(it, ev, []string{terminalEventID(state, cursor, ref)}); len(captured) != 0 {
+		it.externalMoves = append(it.externalMoves, captured...)
+		it.externalChecking = true
+		return true
+	}
+	return false
+}
+
+func inboxExternalUpdate(it *InboxItem) assistantwire.ExternalInboxEvent {
+	event := assistantwire.ExternalInboxEvent{
+		Path: it.ExternalPath, InboxID: assistantwire.ExternalInboxItemID(it.ID), Cursor: it.Last,
+		Title: cleanExternalText(it.Title, 120), Summary: cleanExternalText(it.Preview, 600), Kind: assistantwire.ExternalEventKind(cleanExternalText(it.Kind, 64)),
+		Payload: inboxEventBody(it),
+		Senders: []string{cleanExternalText(it.Sender, 256)},
+	}
+	if it.lastText != "" && it.lastTextOf == it.Last { // never an earlier message's text with a newer one's event
+		event.Body = it.lastText
+	}
+	if len(event.Path) > 0 {
+		event.Ref = event.Path[0]
+	}
+	if _, st, ok := extractItemTerminalState(it); ok {
+		event.EntityState = st
+	}
+	event.URL = taskapp.SourceURL(sourceLink(it).URL)
+	if it.Connector != nil {
+		if event.URL == "" {
+			event.URL = taskapp.SourceURL(it.Connector.OpenURL)
+		}
+		event.Senders = append(event.Senders, cleanExternalText(inboxExternalTag(it.Connector.Tags, connector.TagSender), 256))
+		if refURL := inboxExternalTag(it.Connector.Tags, connector.TagExternalObject); refURL != "" {
+			event.URL = taskapp.SourceURL(refURL)
+		}
+	}
+	if it.Mail != nil {
+		event.Senders = append(event.Senders, cleanExternalText(it.Mail.From.Email, 256))
+	}
+	ownerMentioned := it.lastMentioned && it.lastTextOf == it.Last
+	if it.Lark != nil {
+		event.Senders = append(event.Senders, cleanExternalText(it.Lark.SenderID, 256))
+		ownerMentioned = ownerMentioned || it.Lark.AtMe
+	}
+	event.Mentions = taskapp.ExternalEventMentions(ownerMentioned, it.Lark != nil && it.Lark.AtAll, it.Kind)
+	return event
+}
+
 // Both forwarding paths claim the same provider event, even when it arrived in
 // a different Inbox row or was collected at a new cursor.
 func externalInboxEvents(it *InboxItem, event assistantwire.ExternalInboxEvent, ids []string) []assistantwire.ExternalInboxEvent {
-	if len(it.ExternalPath) == 0 {
-		return nil
-	}
 	if len(ids) == 0 {
 		ids = inboxExternalEventIDs(it)
 	}
-	var events []assistantwire.ExternalInboxEvent
-	for _, id := range ids {
-		if id == "" {
-			continue
-		}
-		event.Ref, event.EventID = it.ExternalPath[0], assistantwire.ExternalEventID(id)
-		if it.Mail != nil && strings.HasPrefix(id, "message:") {
-			// A Message-ID is stable across mailbox labels. IMAP UIDs are mailbox-local.
-			event.Ref.Container = assistantwire.ExternalRefNode{}
-		}
-		if len(id) > 512 || strings.ContainsRune(id, 0) {
-			event.EventID = assistantwire.ExternalEventID("cursor:" + namedClientID(id))
-		}
-		ref, _ := json.Marshal(event.Ref)
-		event.Key = namedClientID("external inbox\n" + string(ref) + "\n" + string(event.EventID))
-		events = append(events, event)
-	}
-	return events
+	return taskapp.BuildExternalInboxEvents(it.ExternalPath, it.Mail != nil, it.Kind, event, ids, namedClientID)
 }
 
 func (s *Service) claimLegacyExternalInbox(ctx context.Context, snap InboxItem, todo string) (bool, error) {
@@ -110,6 +120,16 @@ func (s *Service) claimLegacyExternalInbox(ctx context.Context, snap InboxItem, 
 	if store == nil {
 		return true, nil
 	}
+	s.inbox.backfillExternalPath(&snap)
+	events := externalInboxEvents(&snap, assistantwire.ExternalInboxEvent{}, nil)
+	if len(events) == 0 {
+		return true, nil
+	}
+	owner := namedClientID("legacy Inbox forward\n" + snap.ID + "\n" + snap.Last + "\n" + todo)
+	return store.ClaimLegacyExternalInbox(ctx, events, owner, time.Now().UTC())
+}
+
+func (b *inboxBook) backfillExternalPath(snap *InboxItem) {
 	// Old Inbox rows predate external_path. Reconstruct it from the same
 	// connector metadata used on collection, without interpreting message text.
 	if len(snap.ExternalPath) == 0 {
@@ -120,15 +140,11 @@ func (s *Service) claimLegacyExternalInbox(ctx context.Context, snap InboxItem, 
 		if snap.Group != nil {
 			thing.Thread = snap.Group.Thread
 		}
-		s.inbox.setConnectorExternalPath(&snap, thing)
+		b.setConnectorExternalPath(snap, thing)
 	}
-	events := externalInboxEvents(&snap, assistantwire.ExternalInboxEvent{}, nil)
-	if len(events) == 0 {
-		return true, nil
-	}
-	owner := namedClientID("legacy Inbox forward\n" + snap.ID + "\n" + snap.Last + "\n" + todo)
-	return store.ClaimLegacyExternalInbox(ctx, events, owner, time.Now().UTC())
 }
+
+const inboxLastTextMax = 4000 // InboxThing.LastText's limit in docs/protocol/connector-protocol.md
 
 func cleanExternalText(text string, limit int) string {
 	return clip(oneLine(strings.ReplaceAll(text, "\x00", "")), limit)
@@ -157,17 +173,22 @@ func (s *Service) prepareExternalInbox(ctx context.Context, changed []*InboxItem
 	if len(refs) == 0 {
 		return
 	}
-	found, err := store.ConfiguredExternalRefs(ctx, slices.Collect(maps.Keys(refs)))
+	scopedRefs := map[assistantwire.ExternalRef]bool{}
+	watchedRefs := map[assistantwire.ExternalRef]bool{}
+	scopedFound, watchedFound, err := store.ExternalInboxCaptureRefs(ctx, slices.Collect(maps.Keys(refs)))
 	if err != nil {
 		// Journal the events for revalidation when the store recovers.
 		s.logf("inbox: checking external source configuration: %v", err)
+		scopedRefs = refs
 	} else {
-		clear(refs)
-		for _, ref := range found {
-			refs[ref] = true
+		for _, ref := range scopedFound {
+			scopedRefs[ref] = true
+		}
+		for _, ref := range watchedFound {
+			watchedRefs[ref] = true
 		}
 	}
-	if len(refs) == 0 {
+	if len(scopedRefs) == 0 && len(watchedRefs) == 0 {
 		b.mu.Lock()
 		for _, it := range changed {
 			it.externalMoves, it.externalChecking = nil, false
@@ -183,33 +204,41 @@ func (s *Service) prepareExternalInbox(ctx context.Context, changed []*InboxItem
 		if !it.externalChecking {
 			continue
 		}
-		it.externalMoves = slices.DeleteFunc(it.externalMoves, func(event assistantwire.ExternalInboxEvent) bool {
-			return !slices.ContainsFunc(event.Path, func(ref assistantwire.ExternalRef) bool { return refs[ref] })
-		})
+		kept := it.externalMoves[:0]
+		for _, event := range it.externalMoves {
+			inScoped := slices.ContainsFunc(event.Path, func(ref assistantwire.ExternalRef) bool { return scopedRefs[ref] })
+			inWatched := slices.ContainsFunc(event.Path, func(ref assistantwire.ExternalRef) bool { return watchedRefs[ref] })
+			if !inScoped && !inWatched {
+				continue
+			}
+			event.WatchOnly = event.WatchOnly || !inScoped
+			kept = append(kept, event)
+		}
+		it.externalMoves = kept
 		it.externalChecking = false
 		if len(it.externalMoves) == 0 {
 			continue
 		}
-		if slices.ContainsFunc(it.ExternalPath, func(ref assistantwire.ExternalRef) bool { return refs[ref] }) {
-			it.ExternalRouteOf, it.TriagedAt = it.Last, it.Last
+		if it.VisibilityExcluded || b.mutedBy(it) != nil || isSelfAuthoredInboxItem(it, owner, nil) {
+			it.externalMoves = nil
+			continue
+		}
+		if !it.open() {
+			it.externalMoves = slices.DeleteFunc(it.externalMoves, func(e assistantwire.ExternalInboxEvent) bool {
+				return !e.EntityState.IsTerminal() || !slices.ContainsFunc(e.Path, func(ref assistantwire.ExternalRef) bool { return watchedRefs[ref] })
+			})
+			for i := range it.externalMoves {
+				it.externalMoves[i].WatchOnly = true
+			}
+			continue
+		}
+		if slices.ContainsFunc(it.ExternalPath, func(ref assistantwire.ExternalRef) bool { return scopedRefs[ref] }) {
+			it.ExternalRouteOf = it.Last
 			if it.Tier == "" {
 				it.Tier = TierFYI
 			}
 		}
-		if !it.open() || it.VisibilityExcluded || isSelfAuthoredInboxItem(it, owner, nil) {
-			it.externalMoves = nil
-		}
 	}
-}
-
-func inboxTaskScopeURL(raw string) string {
-	// A URL goes to a recipient only after the routing decision. The model sees
-	// the summary. Keep the usual source link boundary for clickable URLs.
-	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Host == "" || u.Scheme != "https" || len(raw) > 2048 {
-		return ""
-	}
-	return u.String()
 }
 
 // A scoped route owns the only automatic interpretation of the source batch.

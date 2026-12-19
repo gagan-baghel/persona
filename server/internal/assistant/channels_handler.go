@@ -6,6 +6,9 @@ import (
 	"errors"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/channelroute"
+	"github.com/nwverse/persona/server/internal/assistant/convtags"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -35,6 +38,13 @@ func (s *Service) ChannelReceive(ctx context.Context, p ChannelReceive) error {
 	if m.Owner != nil && !*m.Owner {
 		return badRequest(errors.New(i18n.T(s.botLang(ctx), "assistant-channels_plugin.mention_owner_required")))
 	}
+	if len(m.DefaultTags) > 0 {
+		tags, err := convtags.NormalizeTags(m.DefaultTags)
+		if err != nil {
+			return badRequest(err)
+		}
+		m.DefaultTags = tags
+	}
 	admission, err := s.admitChannelMessage(ctx, p.Channel, m, p.Action)
 	if err != nil {
 		return &rpc.Error{Code: CodeTryAgain, Message: err.Error()} // the hub hands it over again
@@ -50,6 +60,47 @@ func (s *Service) ChannelReceive(ctx context.Context, p ChannelReceive) error {
 func (s *Service) ChannelNoted(_ context.Context, p ChannelNoted) {
 	s.noteChannelConversation(p.Channel, p.MachineID, p.SessionID)
 	s.channelsChanged()
+}
+
+func (s *Service) channelAnchors(ctx context.Context) (channelroute.Anchors, error) {
+	s.chans.mu.Lock()
+	defer s.chans.mu.Unlock()
+	s.loadChannelStateLocked(ctx)
+	if !s.chans.stLoaded {
+		return nil, errChannelsUnread
+	}
+	return s.chans.st.ChannelAnchor, nil
+}
+
+func (s *Service) channelReplyTools(ctx context.Context, machine, session string) ([]proto.Tool, error) {
+	if machine == "" || session == "" || ctx.Value(asideCallerKey{}) != nil {
+		return nil, nil
+	}
+	anchors, err := s.channelAnchors(ctx)
+	if _, found := anchors.Lookup(s.canonical(machine), session); !found {
+		return nil, err
+	}
+	return localizedMCPTools(toolsNamed([]string{channelroute.ReplyTool}), s.toolLanguage(ctx)), nil
+}
+
+func (s *Service) toolChannelReply(ctx context.Context, machine, session string, args json.RawMessage) (string, error) {
+	if ctx.Value(asideCallerKey{}) != nil {
+		session = ""
+	}
+	anchors, err := s.channelAnchors(ctx)
+	if err != nil {
+		return "", err
+	}
+	machine = s.canonical(machine)
+	return anchors.SendReply(machine, session, args, func(original assistantwire.ChannelAnchor, id string, reply channel.SendParams) error {
+		current := func() bool {
+			s.chans.mu.Lock()
+			defer s.chans.mu.Unlock()
+			anchor, ok := s.chans.st.ChannelAnchor.Resolve(machine, session, id)
+			return s.chans.stLoaded && ok && anchor == original
+		}
+		return s.channelSendFrom(ctx, original.Contribution, reply, "", proto.ToneCardRef{}, current)
+	})
 }
 
 // InteractionAnnounced is interaction.announced: a new card goes to the Feishu bot (as a card) and to the plugin

@@ -4,19 +4,25 @@
 import { useRef, useState, type ReactNode } from "react";
 import { fullItem } from "../../lib/api";
 import { bytes } from "../../lib/format";
-import { withoutCutMark } from "../../lib/tool-detail";
+import { withoutCutMark } from "../../lib/tool-detail-reads";
 import type { Item } from "../../lib/types";
 import { cx, Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { t } from "../../i18n";
 
 /** The visible text and full-text control. `getText` shares that control's pending load and cached complete text. */
-export function useFullText(item: Item | undefined, mid: string | undefined, sid: string | undefined): { text: string; more: ReactNode; getText: () => Promise<string> } {
+export function useFullText(item: Item | undefined, mid: string | undefined, sid: string | undefined): {
+  text: string;
+  taskDetail?: string;
+  loaded: boolean;
+  more: ReactNode;
+  getText: () => Promise<string>;
+} {
   const key = item?.full_size ? JSON.stringify([mid, sid, item.id, item.text, item.full_size, item.source_fingerprint]) : "";
   const current = useRef(key);
   current.current = key;
   const pending = useRef<{ key: string; promise: Promise<string> } | null>(null);
-  const [whole, setWhole] = useState<{ key: string; text: string } | null>(null);
+  const [whole, setWhole] = useState<{ key: string; text: string; taskDetail?: string } | null>(null);
   const [status, setStatus] = useState<{ key: string; state: "idle" | "loading" | "failed" }>();
   const state = status?.key === key ? status.state : "idle";
   const raw = item?.text ?? "";
@@ -30,8 +36,9 @@ export function useFullText(item: Item | undefined, mid: string | undefined, sid
     const promise = fullItem(mid, sid, item.id).then((it) => {
       if (item.source_fingerprint && item.source_fingerprint !== it.source_fingerprint) throw new Error(t("chat-fulltext.failed"));
       const text = it.text ?? "";
+      const taskDetail = it.task?.detail;
       if (current.current === key) {
-        setWhole({ key, text });
+        setWhole({ key, text, taskDetail });
         setStatus({ key, state: "idle" });
       }
       return text;
@@ -44,10 +51,12 @@ export function useFullText(item: Item | undefined, mid: string | undefined, sid
     pending.current = { key, promise };
     return promise;
   };
-  if (whole?.key === key) return { text: whole.text, more: null, getText };
-  if (!size || !mid || !sid) return { text: raw, more: null, getText };
+  if (whole?.key === key) return { text: whole.text, taskDetail: whole.taskDetail, loaded: true, more: null, getText };
+  if (!size || !mid || !sid) return { text: raw, taskDetail: item?.task?.detail, loaded: false, more: null, getText };
   return {
     text: withoutCutMark(raw),
+    taskDetail: item?.task?.detail !== undefined ? withoutCutMark(item.task.detail) : undefined,
+    loaded: false,
     more: <FullTextButton size={size} state={state} onClick={() => { void getText().catch(() => {}); }} />,
     getText,
   };

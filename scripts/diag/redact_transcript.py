@@ -12,7 +12,8 @@ An enum-like value that names a host or URL (git.example.invalid:team/repo, http
 After running it, review the output by hand before committing: no internal domains / IPs, host names, people, emails,
 repository names or tokens. `--words` lists every string kept as is: vocabulary words on the first line, then one line
 each for object keys, enum values, versions, model names, the mcp__ prefix, tag and attribute names, file extensions.
-The output file is replaced only when the conversion finishes successfully.
+The output file is replaced only when the conversion finishes successfully. An explicit line selection must include
+an existing physical line. A range that starts inside the file may extend past its end.
 """
 from __future__ import annotations
 
@@ -70,7 +71,7 @@ class Redactor:
         self.salt = secrets.token_hex(8)
         self.words: dict[str, str] = {}
         self.ids: dict[str, str] = {}
-        self.shifted_ts: set[str] = set()
+        self.ip_count = 0
         self.paths: dict[str, str] = {}
         self.kept: dict[str, set[str]] = {}  # why (word, key, enum, ...) -> strings kept as is, for --words
         self.shift: dt.timedelta | None = None
@@ -126,7 +127,8 @@ class Redactor:
 
     def ip(self, addr: str) -> str:
         if addr not in self.ids:
-            self.ids[addr] = f"192.0.2.{len([v for v in self.ids.values() if v.startswith('192.0.2.')]) + 1}"
+            self.ip_count += 1
+            self.ids[addr] = f"192.0.2.{self.ip_count}"
         return self.ids[addr]
 
     def ts(self, s: str) -> str:
@@ -138,40 +140,45 @@ class Redactor:
         t = dt.datetime.fromisoformat(s).astimezone(dt.timezone.utc)
         if self.shift is None:
             self.shift = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc) - t.replace(microsecond=0)
-        out = (t + self.shift).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-        self.shifted_ts.add(out)
-        return out
+        return (t + self.shift).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
     def text(self, s: str) -> str:
         if len(s) > MAX_STR:
             s = s[:MAX_STR]
-        s = TS_RE.sub(lambda m: self.ts(m.group(0)), s)
-        s = IPV4_RE.sub(lambda m: self.ip(m.group(0)), s)  # before words: octets are short numbers
-        s = UUID_RE.sub(lambda m: self.new_id(m.group(0)), s)
-        s = PREFIXED_ID_RE.sub(lambda m: self.new_id(m.group(0)), s)
+        # Mappings span the session, but only replacements in this field need protection from word redaction.
+        protected = set()
+
+        def protect(value):
+            protected.add(value)
+            return value
+
+        s = TS_RE.sub(lambda m: protect(self.ts(m.group(0))), s)
+        s = IPV4_RE.sub(lambda m: protect(self.ip(m.group(0))), s)  # before words: octets are short numbers
+        s = UUID_RE.sub(lambda m: protect(self.new_id(m.group(0))), s)
+        s = PREFIXED_ID_RE.sub(lambda m: protect(self.new_id(m.group(0))), s)
+        # Match longer replacements first when one address or ID is a prefix of another.
+        pattern = "|".join(re.escape(v) for v in sorted(protected, key=len, reverse=True))
+        kept = re.compile(f"({pattern})") if pattern else None
+
+        def words_in(fragment):
+            # The capturing group leaves protected values in the odd slots.
+            parts = kept.split(fragment) if kept else [fragment]
+            for i in range(0, len(parts), 2):
+                parts[i] = WORD_RE.sub(lambda w: self.pseudo(w.group(0)), parts[i])
+            return "".join(parts)
+
         out, pos = [], 0
         for m in TAG_RE.finditer(s):  # tag and attribute names stay (their attribute values do not)
-            out.append(self.words_in(s[pos:m.start()]))
+            out.append(words_in(s[pos:m.start()]))
             tag = m.group(0)
             self.keep(m.group(1), "tag")
             if m.group(2):
                 tag = re.sub(r'([A-Za-z_-]+)="([^"]*)"',
-                             lambda a: self.keep(a.group(1), "tag") + '="' + self.words_in(a.group(2)) + '"', tag)
+                             lambda a: self.keep(a.group(1), "tag") + '="' + words_in(a.group(2)) + '"', tag)
             out.append(tag)
             pos = m.end()
-        out.append(self.words_in(s[pos:]))
+        out.append(words_in(s[pos:]))
         return "".join(out)
-
-    def words_in(self, s: str) -> str:
-        # Keep remapped ids and shifted timestamps intact; everything else word by word.
-        kept = [re.escape(v) for v in (*self.ids.values(), *self.shifted_ts)]
-        parts, pos = [], 0
-        for m in re.finditer("|".join(kept) or r"(?!x)x", s):
-            parts.append(WORD_RE.sub(lambda w: self.pseudo(w.group(0)), s[pos:m.start()]))
-            parts.append(m.group(0))
-            pos = m.end()
-        parts.append(WORD_RE.sub(lambda w: self.pseudo(w.group(0)), s[pos:]))
-        return "".join(parts)
 
     # -- tree ----------------------------------------------------------------------------------------------------
     def value(self, key: str, v, parent: dict | None = None):
@@ -253,7 +260,8 @@ def redact_sources(sources, out, redactor, skip_types):
     for path, want in sources:
         ranges = iter(want or ())
         active = next(ranges, None)
-        with open(path, errors="replace") as f:
+        i = 0
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
             for i, line in enumerate(f, 1):
                 if want is not None:
                     while active is not None and i >= active.stop:
@@ -270,6 +278,8 @@ def redact_sources(sources, out, redactor, skip_types):
                     continue
                 out.write(json.dumps(redactor.obj(entry), ensure_ascii=False, separators=(",", ":")) + "\n")
                 count += 1
+        if want and i < want[0].start:
+            raise ValueError(f"selection starts at line {want[0].start}, but {path!r} has {i} physical lines")
     return count
 
 
@@ -297,12 +307,12 @@ def main():
                 ap.error("output must not refer to an input transcript")
         with tempfile.TemporaryDirectory(prefix=".redact-", dir=os.path.dirname(output)) as directory:
             pending = os.path.join(directory, "output.jsonl")
-            with open(pending, "w") as out:
+            with open(pending, "w", encoding="utf-8") as out:
                 n = redact_sources(sources, out, r, args.skip_type)
             if mode is not None:
                 os.chmod(pending, stat.S_IMODE(mode))
             os.replace(pending, output)
-    except OSError as error:
+    except (OSError, ValueError) as error:
         ap.error(f"cannot redact transcript: {error}")
     print(f"wrote {n} lines to {args.out}", file=sys.stderr)
     if args.words:

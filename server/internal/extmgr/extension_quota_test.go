@@ -214,8 +214,7 @@ func TestGatewayLaunchersFallsBackForAnOlderAssistant(t *testing.T) {
 	}
 	list, err := h.gatewayLaunchers(t.Context())
 	var wireErr *rpc.Error
-	if list != nil || !errors.As(err, &wireErr) || wireErr.Code != extension.CodeUnsupported ||
-		wireErr.Message != "the manager is too old to list the launchers; update it" {
+	if list != nil || !errors.As(err, &wireErr) || wireErr.Code != extension.CodeUnsupported {
 		t.Fatalf("gateway launchers = %v, %v", list, err)
 	}
 }

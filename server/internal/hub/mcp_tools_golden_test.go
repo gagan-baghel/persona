@@ -58,14 +58,13 @@ func TestGoldenMCPTools(t *testing.T) {
 	assistantTools := checked(h.mcpTools(true))
 	mcptoolgolden.CheckList(t, dir, "assistant", assistantTools)
 	mcptoolgolden.CheckList(t, dir, "agent", checked(h.mcpTools(false)))
-	// With GitHub signed in: its read tools after the hub's own, for the assistant only.
-	manager("assistant_with_github")
-	mcptoolgolden.CheckVariant(t, dir, "assistant_with_github", "assistant", assistantTools, checked(h.mcpTools(true)))
-	mcptoolgolden.CheckList(t, dir, "agent", checked(h.mcpTools(false)))
-	// With iMessage handed to Persona (the switch is on by default): its read tools too.
-	manager("assistant_with_imessage")
-	mcptoolgolden.CheckVariant(t, dir, "assistant_with_imessage", "assistant", assistantTools, checked(h.mcpTools(true)))
-	mcptoolgolden.CheckList(t, dir, "agent", checked(h.mcpTools(false)))
+	// With GitHub signed in, iMessage handed to Persona (the switch is on by default), or a meeting provider that can
+	// join meetings: their tools after the hub's own, for the assistant only.
+	for _, variant := range []string{"assistant_with_github", "assistant_with_imessage", "assistant_with_meetings"} {
+		manager(variant)
+		mcptoolgolden.CheckVariant(t, dir, variant, "assistant", assistantTools, checked(h.mcpTools(true)))
+		mcptoolgolden.CheckList(t, dir, "agent", checked(h.mcpTools(false)))
+	}
 }
 
 // The whole-list goldens the per-tool files replaced (#11252). A branch written before the split that merges main can

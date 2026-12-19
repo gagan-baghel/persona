@@ -107,11 +107,36 @@ describe("the microphone's resampler", () => {
     const taps = lowPassTaps(0.15, 121);
     expect(taps.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 6);
   });
+
+  it("rejects non-finite rates, sub-frame target rates, and overflowing ratios", () => {
+    expect(() => new Resampler(Number.POSITIVE_INFINITY, 16000)).toThrow(RangeError);
+    expect(() => new Resampler(48000, Number.POSITIVE_INFINITY)).toThrow(RangeError);
+    expect(() => new Resampler(48000, Number.NaN)).toThrow(RangeError);
+    expect(() => new Resampler(48000, 10)).toThrow(RangeError);
+    expect(() => new Resampler(48000, 24)).toThrow(RangeError);
+    expect(() => new Resampler(1e308, 16000)).toThrow(RangeError);
+  });
+
+  it("handles 1-tap low-pass filters and rejects invalid tap parameters", () => {
+    expect([...lowPassTaps(0.15, 1)]).toEqual([1]);
+    expect(() => lowPassTaps(0.15, 0)).toThrow(RangeError);
+    expect(() => lowPassTaps(0.15, -3)).toThrow(RangeError);
+    expect(() => lowPassTaps(0.15, 3.5)).toThrow(RangeError);
+    expect(() => lowPassTaps(0, 15)).toThrow(RangeError);
+    expect(() => lowPassTaps(0.5, 15)).toThrow(RangeError);
+    expect(() => lowPassTaps(Number.NaN, 15)).toThrow(RangeError);
+  });
 });
 
 describe("PCM helpers", () => {
   it("clips and rounds to PCM16", () => {
     expect([toPCM16(2), toPCM16(-2), toPCM16(0), toPCM16(0.5)]).toEqual([32767, -32768, 0, 16384]);
+  });
+
+  it("guards NaN and non-finite inputs in toPCM16 and meterLevel", () => {
+    expect(toPCM16(Number.NaN)).toBe(0);
+    expect(meterLevel(Number.NaN)).toBe(0);
+    expect(meterLevel(Number.POSITIVE_INFINITY)).toBe(0);
   });
 
   it("writes frames little-endian and reads them back", () => {

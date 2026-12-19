@@ -12,11 +12,19 @@ import { machineWithHub } from "../../lib/mesh";
 import { href, navigate, onLinkClick, type Route } from "../../lib/router";
 import { useStore } from "../../lib/store";
 import type { Machine, Session } from "../../lib/types";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { PHONE, useMedia } from "../../lib/viewport";
 import { CodingAgentAvatar } from "../../ui/CodingAgentAvatar";
 import { Button, IconButton, Loading, useNow } from "../../ui/atoms";
 import { SearchField } from "../../ui/SearchField";
 import { Empty } from "../assistant/parts";
 import { t } from "../../i18n";
+import {
+  AGENTS_HISTORY_FILTER,
+  AGENTS_HISTORY_REFRESH,
+  AGENTS_HISTORY_RESTORE,
+  projectAgentsHistory,
+} from "./agents-history-placements";
 
 const BATCH_SIZE = 40;
 const selectClass = "min-h-11 min-w-0 grow basis-36 rounded-control bg-inset px-2 py-1 text-xs text-ink shadow-hairline focus-visible:outline-accent";
@@ -46,6 +54,12 @@ export function AgentArchives({ onToggleSidebar }: { onToggleSidebar: () => void
   const [loading, setLoading] = useState(false);
   const [filters, setFilters] = useState({ query: "", machine: "", runtime: "" });
   const { query, machine, runtime } = filters;
+  const publicPlacements = usePublicUIPlacements();
+  const formFactor = useMedia(PHONE) ? "compact" : "regular";
+  const historyPlacements = useMemo(() => projectAgentsHistory(publicPlacements, formFactor), [publicPlacements, formFactor]);
+  const effectiveQuery = historyPlacements.showFilter ? query : "";
+  const effectiveMachine = historyPlacements.showFilter ? machine : "";
+  const effectiveRuntime = historyPlacements.showFilter ? runtime : "";
   const [limit, setLimit] = useState(BATCH_SIZE);
   const list = useRef<HTMLDivElement>(null);
   const [restoring, setRestoring] = useState<Set<string>>(() => new Set());
@@ -90,7 +104,7 @@ export function AgentArchives({ onToggleSidebar }: { onToggleSidebar: () => void
     if (runtime && !runtimes.has(runtime)) runtimes.set(runtime, agentName(runtime));
     return { machineIds, runtimes };
   }, [rows, machine, runtime]);
-  const hits = useMemo(() => filterArchived(rows ?? [], query, machines, machine, runtime), [rows, query, machines, machine, runtime]);
+  const hits = useMemo(() => filterArchived(rows ?? [], effectiveQuery, machines, effectiveMachine, effectiveRuntime), [rows, effectiveQuery, machines, effectiveMachine, effectiveRuntime]);
   const visible = hits.slice(0, limit);
   const showMore = () => {
     flushSync(() => setLimit((count) => count + BATCH_SIZE));
@@ -114,15 +128,22 @@ export function AgentArchives({ onToggleSidebar }: { onToggleSidebar: () => void
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4">
+        {/* host-protected sidebar toggle */}
         <IconButton icon="sidebar" label={t("assistant-history.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
         {/* a page under the Agents list: back to it, as a request's page and the settings' pages go back to theirs; the
             list keeps its grouping and filter (stored in this browser) */}
+        {/* host-protected back navigation to Agents directory */}
         <IconButton icon="chevronLeft" label={t("agents-archives.back")} onClick={() => navigate({ name: "agent-list" })} />
         <h1 className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">
           {t("agents-archives.title")}
           {rows && rows.length > 0 && <span className="ml-2 text-[12px] font-normal text-ink-3 tabular-nums">{rows.length}</span>}
         </h1>
-        {supported && <IconButton icon="retry" label={t("agents-archives.refresh")} onClick={() => void load()} disabled={loading} />}
+        {supported && historyPlacements.showRefresh && (
+          <span data-ui-placement={AGENTS_HISTORY_REFRESH} className="inline-flex shrink-0 items-center">
+            {/* projected core/agents.history-refresh button */}
+            <IconButton icon="retry" label={t("agents-archives.refresh")} onClick={() => void load()} disabled={loading} />
+          </span>
+        )}
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -133,17 +154,21 @@ export function AgentArchives({ onToggleSidebar }: { onToggleSidebar: () => void
             </Empty>
           ) : (
             <>
-              <SearchField value={query} onChange={(value) => changeFilter("query", value)} size="md" className="mb-2" placeholder={t("agents-archives.search_placeholder")} />
-              {rows && (rows.length > 0 || machine || runtime) && (
-                <div className="mb-2 flex flex-wrap gap-2">
-                  <select aria-label={t("agents-archives.computer")} className={selectClass} value={machine} onChange={(e) => changeFilter("machine", e.target.value)}>
-                    <option value="">{t("agents-archives.all_computers")}</option>
-                    {[...machineIds].map((id) => <option key={id} value={id}>{machineWithHub(id, machines)}</option>)}
-                  </select>
-                  <select aria-label={t("agents-archives.runtime")} className={selectClass} value={runtime} onChange={(e) => changeFilter("runtime", e.target.value)}>
-                    <option value="">{t("agents-archives.all_runtimes")}</option>
-                    {[...runtimes].map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-                  </select>
+              {historyPlacements.showFilter && (
+                <div data-ui-placement={AGENTS_HISTORY_FILTER}>
+                  <SearchField value={query} onChange={(value) => changeFilter("query", value)} size="md" className="mb-2" placeholder={t("agents-archives.search_placeholder")} />
+                  {rows && (rows.length > 0 || machine || runtime) && (
+                    <div className="mb-2 flex flex-wrap gap-2">
+                      <select aria-label={t("agents-archives.computer")} className={selectClass} value={machine} onChange={(e) => changeFilter("machine", e.target.value)}>
+                        <option value="">{t("agents-archives.all_computers")}</option>
+                        {[...machineIds].map((id) => <option key={id} value={id}>{machineWithHub(id, machines)}</option>)}
+                      </select>
+                      <select aria-label={t("agents-archives.runtime")} className={selectClass} value={runtime} onChange={(e) => changeFilter("runtime", e.target.value)}>
+                        <option value="">{t("agents-archives.all_runtimes")}</option>
+                        {[...runtimes].map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                      </select>
+                    </div>
+                  )}
                 </div>
               )}
               <p className="mb-5 px-1 text-[11.5px] leading-relaxed text-ink-3">{t("agents-archives.description")}</p>
@@ -154,7 +179,10 @@ export function AgentArchives({ onToggleSidebar }: { onToggleSidebar: () => void
                 </div>
               )}
               {error && (
-                <Empty icon="info" title={t("agents-archives.load_failed")} action={<Button tone="secondary" icon="retry" busy={loading} onClick={() => void load()}>{t("agents-archives.retry")}</Button>}>
+                <Empty icon="info" title={t("agents-archives.load_failed")} action={
+                  /* host-protected retry for failed archives read */
+                  <Button tone="secondary" icon="retry" busy={loading} onClick={() => void load()}>{t("agents-archives.retry")}</Button>
+                }>
                   {error}
                 </Empty>
               )}
@@ -163,8 +191,8 @@ export function AgentArchives({ onToggleSidebar }: { onToggleSidebar: () => void
                   {t("agents-archives.empty_body")}
                 </Empty>
               )}
-              {rows !== null && rows.length > 0 && hits.length === 0 && <Empty icon="search" title={query.trim() ? t("agents-archives.no_results", { query: query.trim() }) : t("agents-archives.no_filter_results")} />}
-              {hits.length > 0 && (hits.length > BATCH_SIZE || machine || runtime || query.trim()) && (
+              {rows !== null && rows.length > 0 && hits.length === 0 && <Empty icon="search" title={effectiveQuery.trim() ? t("agents-archives.no_results", { query: effectiveQuery.trim() }) : t("agents-archives.no_filter_results")} />}
+              {hits.length > 0 && (hits.length > BATCH_SIZE || effectiveMachine || effectiveRuntime || effectiveQuery.trim()) && (
                 <p role="status" className="mb-2 px-1 text-xs text-ink-3 tabular-nums">
                   {t("agents-archives.showing", { shown: visible.length, matches: hits.length })}
                 </p>
@@ -172,12 +200,13 @@ export function AgentArchives({ onToggleSidebar }: { onToggleSidebar: () => void
               {hits.length > 0 && (
                 <div ref={list} data-agent-archives className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">
                   {visible.map((s) => (
-                    <ArchivedRow key={keyOf(s)} s={s} now={nowMs} machine={machineWithHub(s.machine_id, machines)} busy={restoring.has(keyOf(s))} onRestore={() => void restore(s)} />
+                    <ArchivedRow key={keyOf(s)} s={s} now={nowMs} machine={machineWithHub(s.machine_id, machines)} busy={restoring.has(keyOf(s))} showRestore={historyPlacements.showRestore} onRestore={() => void restore(s)} />
                   ))}
                 </div>
               )}
               {visible.length < hits.length && (
                 <div className="mt-3 flex justify-center">
+                  {/* host-protected show-more pagination */}
                   <Button className="min-h-11" onClick={showMore}>{t("agents-archives.show_more")}</Button>
                 </div>
               )}
@@ -189,7 +218,7 @@ export function AgentArchives({ onToggleSidebar }: { onToggleSidebar: () => void
   );
 }
 
-function ArchivedRow({ s, now, machine, busy, onRestore }: { s: Session; now: number; machine: string; busy: boolean; onRestore: () => void }) {
+function ArchivedRow({ s, now, machine, busy, showRestore, onRestore }: { s: Session; now: number; machine: string; busy: boolean; showRestore: boolean; onRestore: () => void }) {
   const route: Route = { name: "session", mid: s.machine_id, sid: s.session_id };
   const title = sessionTitle(s);
   const where = [machine, baseName(s.cwd), sessionAgentName(s)].filter(Boolean).join(" · ");
@@ -208,9 +237,12 @@ function ArchivedRow({ s, now, machine, busy, onRestore }: { s: Session; now: nu
           {s.last_text && <span className="mt-0.5 block truncate text-[12px] text-ink-2">{s.last_text}</span>}
         </span>
       </a>
-      <Button tone="secondary" icon="undo" busy={busy} onClick={onRestore} title={t("agents-archives.restore_label", { title })}>
-        {t("agents-archives.restore")}
-      </Button>
+      {showRestore && (
+        /* projected core/agents.history-restore action */
+        <Button tone="secondary" icon="undo" busy={busy} data-ui-placement={AGENTS_HISTORY_RESTORE} onClick={onRestore} title={t("agents-archives.restore_label", { title })}>
+          {t("agents-archives.restore")}
+        </Button>
+      )}
     </div>
   );
 }

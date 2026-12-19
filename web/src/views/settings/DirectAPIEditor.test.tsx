@@ -311,6 +311,24 @@ describe("DirectAPIEditor", () => {
     expect([...effortSelect().options].map((option) => option.value)).toEqual(["", "low", "high", "max"]);
   });
 
+  it("uses the hub's exact Responses choices before discovery and lets a stale Off clear", async () => {
+    currentProvider = Object.assign({ ...provider }, { model_efforts: { "chat-latest": ["medium"] } });
+    draft = { ...draft, model: "chat-latest", effort: "off" };
+    jsonFetch((call) => call.path.endsWith("/launchers/discover")
+      ? response({ models: [], error: "Model list unavailable" })
+      : response({ ok: true, ms: 12, effort: "" }));
+    await render();
+    const options = [...effortSelect().options];
+    expect(options.map((option) => option.value)).toEqual(["", "off", "medium"]);
+    expect(options.find((option) => option.value === "off")?.disabled).toBe(true);
+    await testProbe();
+    await flush();
+    expect(host.textContent).toContain(t("settings-modelconfiguration.api_test_ok", { ms: 12 }));
+
+    await changeDraft({ effort: "" });
+    expect([...effortSelect().options].map((option) => option.value)).toEqual(["", "medium"]);
+  });
+
   it("keeps a reported Off option when another effort is current", async () => {
     draft = { ...draft, model: "raw-off", effort: "low" };
     await render();
@@ -721,11 +739,7 @@ describe("DirectAPIEditor", () => {
     }
   });
 
-  it.each([
-    ["en", "This hub cannot verify"],
-    ["zh-Hans", "当前 hub 无法验证"],
-    ["ja", "このハブでは"],
-  ])("does not verify a successful old-hub response without effort echo (%s)", async (language, expected) => {
+  it.each(["en", "zh-Hans", "ja"])("does not verify a successful old-hub response without effort echo (%s)", async (language) => {
     await initI18n(language);
     jsonFetch((call) => call.path.endsWith("/launchers/discover")
       ? response({ models })
@@ -734,7 +748,7 @@ describe("DirectAPIEditor", () => {
     await testProbe();
     await flush();
 
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain(expected);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(t("settings-modelconfiguration.api_test_effort"));
     expect(host.textContent).not.toContain(t("settings-modelconfiguration.api_test_ok", { ms: 5 }));
   });
 });

@@ -1,4 +1,6 @@
 {
+  "operation_id_required": "キャンセルまたはクリーンアップにはoperation_idを指定してください。現在のワークスペース操作はありません。",
+  "operation_id_head": "キャンセルまたはクリーンアップにはoperation_idを指定してください。現在のワークスペース操作は{operation}です。",
   "launch_owner": "Agent {owner} がワークスペースを使用中です。停止を確認して再試行し、不明な場合は状態を確認してください（操作 {operation}、パス {path}）。",
   "leader_placement_pending": "このコンピュータでリーダーのワークスペースをまだ確認できません。リーダーの準備ができてからメンバーの開始を再試行してください。",
   "infer": "{machine} のタスクワークスペースを推定できません。ワークスペースを明示的に選んでください",
@@ -23,7 +25,16 @@
   "own_checkout_in_use": "この ToDo の以前のチェックアウト {path}（ブランチ {branch}）は Agent {owner} が使用中です。その Agent の終了を待つか停止してから、もう一度開始してください",
   "own_checkout_unverified": "{path} がこの ToDo のブランチ {branch} のクリーンなチェックアウトのままか確認できません。確認したうえで workspace {\"existing\": \"{path}\"} でタスクを計画し直してそこで続けるか、削除してください",
   "own_path_taken": "このタスクのチェックアウト用フォルダ {path} にはすでにファイルがあるため、新しいチェックアウトは作成していません。この ToDo の以前の作業であれば、workspace {\"existing\": \"{path}\"} でタスクを計画し直してそこで続けるか、削除してください",
-  "scratch_unsupported": "コンピュータ {machine} の Persona Node が古いため、管理対象の隔離 scratch ワークスペースに対応していません。ノードを更新するか cwd を明示指定してください。Agent は開始していません",
+  "none_requires_cwd": "workspace \"none\" を使うには作業フォルダーを cwd で指定してください。選択したコンピューターで一時フォルダーを使う場合は workspace \"scratch\" を指定し、現在の Space のフォルダーを使う場合は workspace と cwd を省略してください。",
+  "scratch_unsupported": "{machine} の Persona が古いため、管理対象の隔離 scratch ワークスペースに対応していません。Persona を更新するか cwd を明示指定してください。Agent は開始していません",
   "scratch_create": "管理対象の scratch ワークスペースを準備できませんでした。Agent は開始していません",
-  "scratch_path": "ノードが絶対パスの scratch ディレクトリを返しませんでした。Agent は開始していません"
+  "scratch_path": "そのコンピューターの Persona が絶対パスの scratch ディレクトリを返しませんでした。Agent は開始していません",
+  "space_cross": "別の Space のディレクトリは、この Space のタスクから使用できません。この Space 内のフォルダーか外部プロジェクトのディレクトリを選択してください。Agent は開始していません",
+  "space_dir_unknown": "Persona は Space ホストのコンピューターでこの Space のディレクトリを見つけられませんでした。Agent は開始していません",
+  "space_host_required": "この Space タスクは選択したコンピューターを使えません。機密性の高い Space と Health はそれぞれのホストに固定されます。別のコンピューターを使う場合は、オンラインで確認済み、Space ドキュメント同期に対応し、かつ旧来の work-machine 指定に含まれない必要があります。利用可能なコンピューターを選ぶか、workspace \"scratch\" を使ってください。",
+  "space_workdir_required": "選択したコンピューター上で、この Space の作業フォルダ（既定は work）またはその中のフォルダを選んでください。Agent は開始していません。",
+  "space_system_path": "Space タスクは助手の管理ファイル（.space、.claude、CLAUDE.md、AGENTS.md）内で実行または書き込みできません。ユーザーのプロジェクト用サブディレクトリを選択してください。Agent は開始していません",
+  "worktree_in_use_task": "{machine} のワークスペース {path} はタスク {id}（{title}）が使用中です。完了を待つかキャンセルするか、別のワークスペースで開始してください。",
+  "worktree_in_use_task_at": "{machine} のワークスペース {path} はタスク {id}（{title}）（パス {owner_path}）が使用中です。完了を待つかキャンセルするか、別のワークスペースで開始してください。",
+  "worktree_in_use_path": "{machine} のワークスペース {path} は別のタスクまたは Agent が使用中です。停止または完了を待つか、別のワークスペースで開始してください。"
 }

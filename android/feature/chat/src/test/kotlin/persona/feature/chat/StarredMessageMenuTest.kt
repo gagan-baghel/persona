@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -123,5 +124,45 @@ class StarredMessageMenuTest {
         rule.runOnIdle { menu.open(target) }
         rule.onNodeWithText("Unstar").assertIsDisplayed().performClick()
         assertEquals("msg-42" to true, toggled)
+    }
+
+    @Test fun starredChatContextResolvesSettledCanonicalIdAndSkipsUnsettledDrafts() {
+        val api = FakeStarredApi()
+        val store = StarredMessagesStore(api, offered = true)
+        val draftId = "realtime-delta:server/s1:1#0"
+        val canonicalId = "segment:reply-9#0"
+        val item = Item(id = draftId, role = "assistant", kind = "text", text = "Streamed checklist")
+        val target = MessageTarget(item.id, item.text!!, user = false, starItem = item, canonicalId = canonicalId)
+
+        val unsettledChat = StarredChatContext(
+            key = SessionKey("server", "s1"),
+            conversation = StarredConversation.Assistant,
+            title = "Release Notes",
+            speaker = "Persona",
+        )
+        assertNull(unsettledChat.source(item))
+
+        val settledChat = unsettledChat.copy(canonicalItemIds = mapOf(draftId to canonicalId))
+        assertEquals(canonicalId, settledChat.source(item)?.itemId)
+        val draft = settledChat.draft(item, target)!!
+        assertEquals(canonicalId, draft.itemId)
+
+        runBlocking {
+            store.loadIndex()
+            assertTrue(store.add(draft).isSuccess)
+        }
+        assertEquals(canonicalId, api.stars.single().itemId)
+
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                CompositionLocalProvider(
+                    LocalStarredMessagesStore provides store,
+                    LocalStarredChatContext provides settledChat,
+                ) {
+                    StarredChatMark(item)
+                }
+            }
+        }
+        rule.onNodeWithTag("chat-starred-mark-$canonicalId").assertIsDisplayed()
     }
 }

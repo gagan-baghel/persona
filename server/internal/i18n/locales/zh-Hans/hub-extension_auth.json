@@ -5,7 +5,7 @@
   "warn_signed_out": "还没登录（{title}）：在扩展详情里登录",
   "warn_expired": "登录过期了（{title}）：在扩展详情里重新登录",
   "invalid_callback_url": "无效的回环回调地址：仅允许无凭据、无片段的 http://127.0.0.1:<port>/...、http://localhost:<port>/... 或 http://[::1]:<port>/...",
-  "loopback_only": "仅在通过本机 localhost / 127.0.0.1 访问 Hub 时支持本机回环 OAuth",
+  "loopback_only": "仅在通过本机 localhost / 127.0.0.1 访问 Persona 服务器时支持本机回环 OAuth",
   "loopback_unsupported": "该扩展未声明支持本机回环 OAuth 登录",
   "loopback_busy": "当前进行中的登录会话过多，请稍后重试",
   "loopback_invalid_prompt": "扩展返回的回环 OAuth 引导信息不完整",

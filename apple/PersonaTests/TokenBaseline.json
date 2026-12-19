@@ -8,9 +8,6 @@
   "Persona\/DesignSystem\/Components.swift" : {
     "padding" : 3
   },
-  "Persona\/DesignSystem\/Styling.swift" : {
-    "animation" : 1
-  },
   "Persona\/DesignSystem\/ThemedIcon.swift" : {
     "rawSymbol" : 2
   },
@@ -31,12 +28,6 @@
     "animation" : 7,
     "hstackSpacing" : 2,
     "padding" : 1
-  },
-  "Persona\/Views\/Chat\/MarkdownTable.swift" : {
-    "hstackSpacing" : 1
-  },
-  "Persona\/Views\/Chat\/MessageMenu.swift" : {
-    "hstackSpacing" : 1
   },
   "Persona\/Views\/Chat\/RenderedMarkdown.swift" : {
     "rawSymbol" : 2
@@ -89,7 +80,7 @@
   "Persona\/Views\/Inbox\/Lark\/LarkCard.swift" : {
     "cornerRadius" : 2,
     "hstackSpacing" : 1,
-    "rawSymbol" : 6
+    "rawSymbol" : 5
   },
   "Persona\/Views\/Inbox\/Lark\/LarkChatPinsView.swift" : {
     "rawSymbol" : 1
@@ -173,8 +164,7 @@
     "rawSymbol" : 1
   },
   "Persona\/Views\/Session\/SessionPanes.swift" : {
-    "animation" : 1,
-    "padding" : 2
+    "padding" : 1
   },
   "Persona\/Views\/Session\/Terminal\/TerminalTheme.swift" : {
     "hexColor" : 100

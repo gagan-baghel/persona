@@ -45,6 +45,9 @@ vi.mock("../../lib/store", async (original) => ({
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: (...args: unknown[]) => hub.toast(...args) }));
 import { ExtensionUI } from "./ExtensionView";
 import { setRosterDefault } from "../../lib/manager-choice";
+import { closePanel, getPanel, useSidePanelHost } from "../../lib/panel";
+import { navigate } from "../../lib/router";
+import { getState } from "../../lib/store";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
@@ -123,6 +126,35 @@ afterEach(() => {
 });
 
 describe("ExtensionUI answers out of order", () => {
+  it("opens one scoped draft, ignores superseded selections and fences a departed route", async ({ onTestFinished }) => {
+    const features = getState().features;
+    getState().features = ["extension_ui_conversation_v1"];
+    onTestFinished(() => { getState().features = features; });
+    function Hosted() {
+      useSidePanelHost();
+      return <ExtensionUI extension="demo" ui="main" manager="assistant" history={false} conversationBindingReady />;
+    }
+    act(() => root.render(<Hosted />));
+    await settle();
+    await answer(hub.asked.splice(0).at(-1), page("a"));
+    const first = { conversation: { scope: "list", object_ref: "obj_aaaa" } };
+    const second = { conversation: { scope: "list", object_ref: "obj_bbbb" } };
+    vi.useFakeTimers();
+    await type("one");
+    await type("two");
+    const older = hub.asked.shift();
+    await answer(hub.asked.shift(), second);
+    expect(getPanel()).toMatchObject({ kind: "extension-conversation", conversation: { intent: second.conversation, origin: { manager: "assistant", extension: "demo", ui: "main" } } });
+    act(() => closePanel());
+    await answer(older, first);
+    expect(getPanel()).toBeNull();
+    await act(async () => button("执行")!.click());
+    act(() => navigate("/settings"));
+    await answer(hub.asked.shift(), first);
+    expect(getPanel()).toBeNull();
+    expect(hub.asked).toHaveLength(0);
+  });
+
   it("a redraw that left before a press does not put the old view back over the press's", async () => {
     await invalidate();
     const redraw = hub.asked.shift();

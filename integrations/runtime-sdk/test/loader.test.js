@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs, { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { startFakeNode, until } from '../testing/fake-node.js'
@@ -31,7 +32,7 @@ export async function start(host) {
 
 /** An integrations directory with the fixture runtime (impl/) beside a copy of this SDK. */
 function shippedRoot(version, extra) {
-  const root = mkdtempSync('/tmp/jrt-loader-')
+  const root = mkdtempSync(join(tmpdir(), 'jrt-loader-'))
   mkdirSync(join(root, 'impl'))
   writeFileSync(join(root, 'impl', 'package.json'), '{"type":"module"}\n')
   writeFileSync(join(root, 'impl', 'plugin.js'), impl(version, extra))
@@ -52,7 +53,7 @@ function packageOf(version, extra) {
 async function setup(t, { version = 'v1', root, store, autoUpdate } = {}) {
   const n = await startFakeNode(t)
   root ??= shippedRoot(version)
-  store ??= mkdtempSync('/tmp/jrt-store-')
+  store ??= mkdtempSync(join(tmpdir(), 'jrt-store-'))
   const host = { socket: n.path, starts: [], stops: [], instances: [], busy: () => false }
   const logs = []
   const loader = createLoader({ name: NAME, patterns: PATTERNS, root, entry: 'impl/plugin.js', store, autoUpdate, context: host,
@@ -344,4 +345,72 @@ test('a valid offer after a receipt rollback switches and writes its receipt', a
   assert.deepEqual(host.starts, ['v1', 'v2', 'v1', 'v3'])
   await loader.stop()
   await until('every runtime disconnected', () => n.peers.size === 0)
+})
+
+test('stop() waits for an in-flight update to finish stopping the late-started version', async (t) => {
+  const { n, host, loader } = await setup(t)
+  const v2 = packageOf('v2')
+  let releaseV2
+  let v2Entering = false
+  const v2Gate = new Promise((resolve) => { releaseV2 = resolve })
+  host.beforeStart = (version) => {
+    if (version !== 'v2') return
+    v2Entering = true
+    return v2Gate
+  }
+  n.offerUpdates = false
+  n.offer = v2
+  await loader.start()
+  await n.ready
+
+  void loader.offer(v2)
+  await until('v2 entering start', () => v2Entering, 5000)
+
+  let stopSettled = false
+  const stopping = loader.stop().then(() => { stopSettled = true })
+  await new Promise((r) => setTimeout(r, 40))
+  assert.equal(stopSettled, false, 'stop() must wait while v2 is still starting')
+
+  releaseV2()
+  await stopping
+  assert.equal(loader.running, undefined)
+  assert.ok(host.stops.includes('v2'), 'v2 must be stopped before stop() resolves')
+  await until('every runtime disconnected', () => n.peers.size === 0)
+})
+
+test('stop() immediately wakes a long idleEveryMs busy-wait and allows a later start() to update', async (t) => {
+  const n = await startFakeNode(t)
+  const root = shippedRoot('v1')
+  const store = mkdtempSync(join(tmpdir(), 'jrt-store-'))
+  const host = { socket: n.path, starts: [], stops: [], instances: [], busy: () => true }
+  const logs = []
+  const loader = createLoader({
+    name: NAME, patterns: PATTERNS, root, entry: 'impl/plugin.js', store,
+    context: host, log: (m) => logs.push(m), idleEveryMs: 60_000,
+  })
+  t.after(async () => {
+    await loader.stop()
+    for (const rt of host.instances) rt.stop()
+    rmSync(root, { recursive: true, force: true })
+    rmSync(store, { recursive: true, force: true })
+  })
+  const v2 = packageOf('v2')
+  n.offerUpdates = false
+  n.offer = v2
+  await loader.start()
+  await n.ready
+
+  void loader.offer(v2)
+  await until('update waiting on busy card', () => logs.some((l) => /once no card waits on the phone/.test(l)), 5000)
+
+  const startedStop = Date.now()
+  await loader.stop()
+  assert.ok(Date.now() - startedStop < 2000, 'stop() must wake idleEveryMs timer immediately')
+
+  host.busy = () => false
+  const hellos = n.hellos
+  await loader.start()
+  await until('v1 reconnected', () => n.hellos > hellos, 5000)
+  await loader.offer(v2)
+  await until('switch to v2 after restart', () => n.hello?.version === 'v2', 5000)
 })

@@ -9,6 +9,7 @@ import time
 import unittest
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import mock_process
 
 
 class SessionCloseMockTests(unittest.TestCase):
@@ -35,17 +36,12 @@ class SessionCloseMockTests(unittest.TestCase):
 
     @classmethod
     def stop(cls):
-        cls.process.terminate()
-        try:
-            cls.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            cls.process.kill()
-            cls.process.wait(timeout=5)
+        mock_process.stop(cls.process)
         cls.log.close()
 
-    def request(self, path, method="GET"):
+    def request(self, path, method="GET", body=None):
         req = Request(self.base + path, method=method,
-                      data=b"{}" if method == "POST" else None,
+                      data=json.dumps(body or {}).encode() if method == "POST" else None,
                       headers={"Content-Type": "application/json", "Authorization": "Bearer mock"})
         with urlopen(req, timeout=3) as response:
             return json.load(response)
@@ -80,6 +76,21 @@ class SessionCloseMockTests(unittest.TestCase):
         caught.exception.close()
         self.assertEqual(self.sessions()[self.target], before)
         self.assertEqual(self.request("/mock/session_close")["closed"], [])
+
+    def test_an_occupied_terminal_closes_only_with_its_token(self):
+        self.request("/mock/session_close?occupied=agent")
+        for body in ({}, {"terminal_token": "stale"}):
+            with self.assertRaises(HTTPError) as caught:
+                self.request(self.close, "POST", body)
+            self.assertEqual(caught.exception.code, 409)
+            refusal = json.load(caught.exception)
+            caught.exception.close()
+            self.assertEqual((refusal["code"], refusal["reason"], refusal["occupant"]), ("agent_busy", "terminal_changed", "agent"))
+            self.assertEqual(self.request("/mock/session_close")["closed"], [])
+        self.request(self.close, "POST", {"terminal_token": refusal["close_token"]})
+        self.assertEqual(self.request("/mock/session_close")["closed"], ["macbook/" + self.target])
+        self.request("/mock/reset")
+        self.assertEqual(self.request("/mock/session_close")["occupied"], "")
 
     def test_unknown_agent_is_not_closed(self):
         with self.assertRaises(HTTPError) as caught:

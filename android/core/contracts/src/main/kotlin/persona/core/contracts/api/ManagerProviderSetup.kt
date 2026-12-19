@@ -27,5 +27,6 @@ internal class ManagerProviderSetup(private val source: ProviderSetup, manager: 
     override suspend fun check(name: String, machine: String?) = withContext(owner) { source.check(name, machine) }
     override suspend fun importPreview(machine: String, alias: String?) = withContext(owner) { source.importPreview(machine, alias) }
     override suspend fun import(machine: String, providers: List<String>, alias: String?) = withContext(owner) { source.import(machine, providers, alias) }
+    override suspend fun setDefaultPermissionMode(name: String, mode: String) = withContext(owner) { source.setDefaultPermissionMode(name, mode) }
     override suspend fun parse(text: String) = withContext(owner) { source.parse(text) }
 }

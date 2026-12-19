@@ -2,9 +2,11 @@ package subscriptionsui
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/subscriptions"
@@ -100,4 +102,38 @@ func TestGraph(t *testing.T) {
 	if g.Extensions[0].Name != "Persona 自带" || g.Destinations[0].Line != "6 个来源 · 2 个在读" || g.Destinations[1].Name != "知识库" {
 		t.Errorf("in Chinese: %+v %+v", g.Extensions[0], g.Destinations)
 	}
+}
+
+func TestSourceSyncSubscriptionProjection(t *testing.T) {
+	f, b := withDuplicate(newFake()), newBuiltins()
+	sub := f.subs["sub_outlook"]
+	sub.RunState, sub.State, sub.FailCount, sub.IntervalSeconds = subscriptions.StateFailing, subscriptions.StateFailing, 3, 360
+	first := time.Date(2026, 12, 3, 2, 0, 0, 0, time.UTC)
+	sub.FailingSince, sub.LastRunAt = &first, new(first.Add(12*time.Minute))
+	f.subs[sub.ID] = sub
+	check := func(want, exclude string) {
+		t.Helper()
+		g, err := DrawGraph(t.Context(), f, sourcesEnv(i18n.En, true, b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, src := range g.Sources {
+			if src.ID == "s."+sub.ID {
+				raw, err := json.Marshal(src)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(raw), want) || exclude != "" && strings.Contains(string(raw), exclude) {
+					t.Errorf("subscription health = %s", raw)
+				}
+				return
+			}
+		}
+		t.Fatal("subscription was missing")
+	}
+	check("\"sustained\":true", "")
+	sub.RunState, sub.State, sub.FailCount, sub.FailingSince = subscriptions.StateOK, subscriptions.StateOK, 0, nil
+	sub.LastOKAt = sub.LastRunAt
+	f.subs[sub.ID] = sub
+	check("\"state\":\"healthy\"", "\"sustained\":true")
 }

@@ -305,7 +305,14 @@ func (n *Node) startAsyncIn(kind, id, cwd, launcher, prompt, workspaceID, mode, 
 		return nil, err
 	}
 	// Known from now on: its chat loads empty while it starts (startingSession) and its watch waits for the transcript.
-	initial := sessionState{Launcher: launcher, Cwd: cwd, StartedAt: now}
+	// Record the requested model before process creation: decorateState publishes it as requested_model, and an empty
+	// string there would tell clients that this explicit start follows the launcher default.
+	initial := sessionState{Launcher: launcher, Cwd: cwd, StartedAt: now, Model: execution.Model}
+	// Reserve the policy with the row: agentMCPolicyForStart treats a nil policy on a resumed old Persona row as
+	// legacy inherit, and the asynchronous start's reserved id must not look like one. Profile discovery (needed only
+	// for an allowlist) happens on the start path, not before the starting response.
+	policy := n.configuredAgentMCPPolicy(launcher, cwd)
+	initial.MCPPolicy = &policy
 	if execution.taskSpace != nil {
 		if cmp.Or(kind, n.defaultKind()) == host.Orca {
 			initial.WorkspaceHost = host.Orca

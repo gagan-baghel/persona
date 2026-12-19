@@ -32,6 +32,10 @@ class ResolvedRoute(
     val parent: NavKey? = null,
     /** The hub group this page belongs to; the shell selects it before opening when needed. */
     val hubGroupId: String? = null,
+    /** True when the Inbox should open on its History tab (`/notifications`, `/inbox?view=history`). */
+    val inboxHistory: Boolean = false,
+    /** Optional notification or timeline record id to scroll to and highlight in History. */
+    val inboxHistoryFocus: String? = null,
 )
 
 /** The launcher's "Ask Persona": the Persona tab with the cursor in its composer, cold start or not. */
@@ -59,10 +63,12 @@ class Router(
         AssistantRoute -> ResolvedRoute(AppTab.Persona, key)
         AgentsRoute -> ResolvedRoute(AppTab.Agents, key)
         InboxRoute -> ResolvedRoute(AppTab.Persona, key)
+        is InboxHistoryRoute -> ResolvedRoute(AppTab.Persona, InboxRoute, inboxHistory = true, inboxHistoryFocus = key.focus)
         SettingsRoute -> ResolvedRoute(AppTab.Persona, key)
         NewTodoRoute -> ResolvedRoute(AppTab.Agents, key)
+        is CompareRunsRoute -> key.takeIf { it.groupId.isNotBlank() }?.let { ResolvedRoute(AppTab.Agents, it) }
         ConnectionSettingsRoute -> resolve(SettingsPageRoute(SettingsPage.Diagnostics))
-        PairingRoute, SavedPromptsRoute, is SettingsPageRoute -> ResolvedRoute(AppTab.Persona, key)
+        PairingRoute, SavedPromptsRoute, AssistantRepositoriesRoute, AssistantSkillsRoute, PublishedPagesRoute, is SettingsPageRoute -> ResolvedRoute(AppTab.Persona, key)
         is ExtensionUiRoute -> key.takeIf { it.extensionId.isNotBlank() && it.uiId.isNotBlank() }?.let { ResolvedRoute(AppTab.Persona, it) }
         is ExtensionRoute -> key.takeIf { it.extensionId.isNotBlank() }?.let { ResolvedRoute(AppTab.Persona, it) }
         is InboxItemRoute -> key.takeIf { it.itemId.isNotBlank() }?.let { ResolvedRoute(AppTab.Persona, it) }
@@ -168,15 +174,29 @@ class Router(
 
     /** Additional destinations accepted from a route-table link without changing RouteInput.Internal's old contract. */
     private fun resolveLinkedScreen(key: NavKey): ResolvedRoute? = when (key) {
+        OverviewRoute, WorkspaceBoardRoute, SidebarScheduleRoute, StarredMessagesRoute, PublishedPagesRoute -> ResolvedRoute(AppTab.Persona, key)
         TodosRoute -> ResolvedRoute(AppTab.Agents, key)
         is TodoDetailRoute -> key.takeIf { it.todoId.isNotBlank() }?.let { ResolvedRoute(AppTab.Agents, it) }
+        CoreTasksRoute -> ResolvedRoute(AppTab.Persona, key)
+        is CoreTaskDetailRoute -> key.takeIf { it.manager.isNotBlank() && it.taskId.isNotBlank() }?.let { ResolvedRoute(AppTab.Persona, it) }
+        PersonalTodosRoute -> ResolvedRoute(AppTab.Persona, key)
+        is PersonalTodoDetailRoute -> key.takeIf { it.manager.isNotBlank() && it.todoId.isNotBlank() }?.let { ResolvedRoute(AppTab.Persona, it) }
+        is CompareRunsRoute -> key.takeIf { it.groupId.isNotBlank() }?.let { ResolvedRoute(AppTab.Agents, it) }
+        is SpaceRoute -> key.takeIf { it.spaceId.isNotBlank() && '/' in it.spaceId }?.let { ResolvedRoute(AppTab.Agents, it) }
         MachinesRoute -> ResolvedRoute(AppTab.Persona, key)
         is MachineDetailRoute -> key.takeIf { it.machineId.isNotBlank() }?.let { ResolvedRoute(AppTab.Persona, it) }
+        TerminalPanesRoute -> ResolvedRoute(AppTab.Agents, key)
+        is HomeTerminalRoute -> ResolvedRoute(AppTab.Agents, key)
         is TerminalRoute -> key.takeIf { it.machineId.isNotBlank() && it.sessionId.isNotBlank() }?.let { ResolvedRoute(AppTab.Agents, it) }
         is ModelPurposeRoute -> key.takeIf { it.purposeId.isNotBlank() }?.let { ResolvedRoute(AppTab.Persona, it) }
         is ChannelRoute -> key.takeIf { it.channelId.isNotBlank() }?.let { ResolvedRoute(AppTab.Persona, it) }
         is ConnectorRoute -> key.takeIf { it.connectorId.isNotBlank() }?.let { ResolvedRoute(AppTab.Persona, it) }
+        is CapabilityDetailRoute -> key.takeIf { it.kind.isNotBlank() && it.id.isNotBlank() }?.let { ResolvedRoute(AppTab.Persona, it) }
         is ManagerRoute -> key.takeIf { it.managerId.isNotBlank() }?.let { ResolvedRoute(AppTab.Persona, it) }
+        is WeeklyReviewSettingsRoute -> ResolvedRoute(AppTab.Persona, key)
+        is WeeklyReviewRoute -> key.takeIf { it.reviewId.isNotBlank() }?.let { ResolvedRoute(AppTab.Persona, it) }
+        is TaskWorkspaceRoute -> ResolvedRoute(AppTab.Persona, key)
+        is HubFileRoute -> key.takeIf { it.isValid }?.let { ResolvedRoute(AppTab.Persona, it) }
         else -> resolve(key)
     }
 }
@@ -256,9 +276,10 @@ fun restoreSecondaryParents(stack: MutableList<NavKey>) {
     while (index < stack.size) {
         val key = stack[index]
         val parent = when (key) {
-            PairingRoute, ConnectionSettingsRoute, SavedPromptsRoute, is SettingsPageRoute, is ExtensionRoute,
-            is ModelProviderRoute, is ChannelRoute, is ManagerRoute, is ConnectorRoute,
-            ExtensionMarketRoute, ExtensionMarketsRoute, is ExtensionCatalogRoute -> SettingsRoute.takeUnless { hasSettings }
+            PairingRoute, ConnectionSettingsRoute, SavedPromptsRoute, AssistantRepositoriesRoute, AssistantSkillsRoute, is SettingsPageRoute, is ExtensionRoute,
+            is ModelProviderRoute, is ChannelRoute, is ManagerRoute, is ConnectorRoute, is CapabilityDetailRoute,
+            ExtensionMarketRoute, ExtensionMarketsRoute, is ExtensionCatalogRoute,
+            is WeeklyReviewSettingsRoute -> SettingsRoute.takeUnless { hasSettings }
             // An extension page keeps the Assistant, Inbox or Settings stack it was opened from.
             is ExtensionUiRoute -> null
             is InboxItemRoute, is InboxItemUiRoute, is LarkChatRoute -> InboxRoute.takeUnless { hasInbox }

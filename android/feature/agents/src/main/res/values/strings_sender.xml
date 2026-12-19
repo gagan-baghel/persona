@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_request_sender_elsewhere">Open this conversation to choose a sender before allowing.</string>
+    <string name="agents_request_voice_lint_elsewhere">Review and confirm the highlighted warnings in this conversation before allowing.</string>
+    <string name="agents_request_error_sender_invalid">The selected sender is no longer available. Open the conversation to pick another sender.</string>
+    <string name="agents_request_error_edited_text_invalid">The edited text couldn\'t be accepted. Check the text and allow again.</string>
+    <string name="agents_request_error_voice_lint_ack_required">Confirm the warnings or edit the message in this conversation before sending.</string>
+    <string name="agents_request_error_approved_text_mismatch">The message changed before approval completed. Review the latest draft and try again.</string>
+    <string name="agents_request_error_invalid_edit_reason">The selected reason doesn\'t apply to this action.</string>
+</resources>

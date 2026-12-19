@@ -26,6 +26,11 @@ import PersonaWire
             if case .unknown = decoded.reason { Issue.record("\(name): unexpected unknown reason") }
             seen.insert(decoded.reason)
             #expect(try encoder.encode(decoded) == raw, "\(name)")
+            if let covered = expected["covered_by"] as? [String: Any] {
+                let coveredRaw = try JSONSerialization.data(withJSONObject: covered, options: [.sortedKeys, .withoutEscapingSlashes])
+                let decodedCovered = try JSONDecoder().decode(PlanTaskCoveredBy.self, from: coveredRaw)
+                #expect(try encoder.encode(decodedCovered) == coveredRaw, "\(name) covered_by")
+            }
         }
         #expect(seen == Set(PlanStartReason.all))
     }

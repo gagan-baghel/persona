@@ -54,7 +54,8 @@ export function DisconnectBrowserDialog({
   if (renderDialog) return <>{renderDialog(viewProps)}</>;
   if (!mounted) return null;
   return (
-    <OverlayBoundary open={open || problem !== null} onClose={onChunkError}>
+    // onChunkError says why itself, through the notify a controlled caller injects: no second notice from the boundary
+    <OverlayBoundary open={open || problem !== null} onClose={onChunkError} ownNotice>
       <Suspense fallback={null}>
         <DisconnectConfirm {...viewProps} />
       </Suspense>

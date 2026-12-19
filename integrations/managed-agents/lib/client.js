@@ -42,6 +42,7 @@ export function createClient(profile, secrets, { fetch: doFetch = globalThis.fet
   async function request(method, path, { query, body, model = false, signal } = {}) {
     const h = await headers(body === undefined ? { Accept: 'application/json' } : { Accept: 'application/json', 'Content-Type': 'application/json' }, { model })
     let res
+    let text
     try {
       res = await doFetch(url(path, query), {
         method,
@@ -50,10 +51,10 @@ export function createClient(profile, secrets, { fetch: doFetch = globalThis.fet
         redirect: 'error', // a redirect would carry the key to another address
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS),
       })
+      text = await res.text()
     } catch (err) {
       throw new ApiError(secrets.redact(`${profile.id}: ${method} ${path}: ${networkDetail(err)}`), 0, 'network')
     }
-    const text = await res.text()
     let json
     try {
       json = text ? JSON.parse(text) : {}
@@ -76,6 +77,36 @@ export function createClient(profile, secrets, { fetch: doFetch = globalThis.fet
     async listSessions({ limit = profile.listLimit, signal } = {}) {
       const body = await request('GET', profile.listPath, { query: { limit, order: 'desc', project_name: profile.project }, signal })
       return listOf(body).map(sessionOf).filter(Boolean)
+    },
+    /**
+     * Every session the list route can page through, newest first, following the same next_page convention as the
+     * event log. Bounded by maxPages so a misbehaving server cannot loop; complete is false when the bound stopped
+     * the walk or the server gave no end marker on a full page (the catalog may hold older sessions).
+     */
+    async listAllSessions({ maxPages = 20, signal } = {}) {
+      const out = []
+      const seen = new Set()
+      let page
+      let complete = true
+      for (let i = 0; i < maxPages; i++) {
+        const body = await request('GET', profile.listPath, {
+          query: { limit: 100, order: 'desc', project_name: profile.project, page }, signal,
+        })
+        const metas = listOf(body).map(sessionOf).filter(Boolean)
+        for (const meta of metas) {
+          if (seen.has(meta.id)) continue // a cursor that loops must not duplicate the catalog
+          seen.add(meta.id)
+          out.push(meta)
+        }
+        page = body.next_page ?? body.NextPage
+        if (!page) {
+          // A full page without a cursor may still hide older rows on servers that page by offset only.
+          if (metas.length >= 100) complete = false
+          return { sessions: out, complete }
+        }
+        if (metas.length === 0) return { sessions: out, complete: true }
+      }
+      return { sessions: out, complete: false }
     },
     async getSession(id, { signal } = {}) {
       return sessionOf(await request('GET', `/sessions/${encodeURIComponent(id)}`, { signal }))
@@ -127,6 +158,7 @@ export function createClient(profile, secrets, { fetch: doFetch = globalThis.fet
       }
       if (!res.ok || !res.body) {
         if (res.status === 401 || res.status === 403) secrets.forget()
+        await res.body?.cancel().catch(() => {})
         throw new ApiError(`${profile.id}: stream: ${res.status}`, res.status, httpErrorCode(res.status))
       }
       const dispatchFrame = (frame) => {

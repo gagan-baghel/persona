@@ -13,7 +13,7 @@ import (
 // last connected.
 type BusIdentity struct {
 	ID         string
-	Role       string // manager (the only role so far)
+	Role       string // manager or component
 	Name       string
 	CreatedAt  time.Time // when its current token was made
 	Host       string
@@ -39,6 +39,16 @@ func (d *DB) SaveBusIdentity(ctx context.Context, b BusIdentity, tokenHash strin
 	_, err := d.pool.Exec(ctx, `INSERT INTO bus_identities (id, role, name, token_hash) VALUES ($1, $2, $3, $4)
 		ON CONFLICT (id) DO UPDATE SET role = $2, name = $3, token_hash = $4, created_at = now()`, b.ID, b.Role, b.Name, tokenHash)
 	return err
+}
+
+// RotateBusIdentity adds an identity or rotates its token without changing its role.
+// An empty name keeps the existing name, or uses the ID for a new identity.
+func (d *DB) RotateBusIdentity(ctx context.Context, b BusIdentity, tokenHash string) (bool, error) {
+	tag, err := d.pool.Exec(ctx, `INSERT INTO bus_identities (id, role, name, token_hash)
+		VALUES ($1, $2, COALESCE(NULLIF($3, ''), $1), $4)
+		ON CONFLICT (id) DO UPDATE SET name = COALESCE(NULLIF($3, ''), bus_identities.name),
+			token_hash = $4, created_at = now() WHERE bus_identities.role = $2`, b.ID, b.Role, b.Name, tokenHash)
+	return err == nil && tag.RowsAffected() != 0, err
 }
 
 // BusIdentityByHash is the identity whose token hashes to hash; nil when there is none.

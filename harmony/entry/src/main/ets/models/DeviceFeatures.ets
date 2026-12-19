@@ -8,23 +8,112 @@ import { storageStatistics } from '@kit.CoreFileKit';
 import { i18n } from '@kit.LocalizationKit';
 import { geoLocationManager } from '@kit.LocationKit';
 import { connection } from '@kit.NetworkKit';
+import { notificationManager } from '@kit.NotificationKit';
 import { batteryInfo, deviceInfo, pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { ClientModel } from './ClientModel';
-import { Wire } from './Wire';
+import { ResourceRow, Wire } from './Wire';
 import { messageDisplay } from './Compatibility';
 import { HubTransport, HttpFailure } from '../platform/HubTransport';
+import {
+  buildOutboundVoiceStartFields
+} from '../core/UrgentCallSession';
+import type { OutboundVoiceStartRequest } from '../core/UrgentCallSession';
+import {
+  evaluateStarterVoiceAvailability,
+  StarterCallCoordinator,
+  starterVoiceProbeKey
+} from '../core/StarterCallCoordinator';
+import type { StarterCallSnapshot, StarterCallPhase } from '../core/StarterCallCoordinator';
+import {
+  resolveVoiceExtensionManagerFromRow,
+  voiceDiscoveryHeaders,
+  voiceExtensionHeaders,
+  voiceIdentityKey,
+  voiceInfoPath,
+  voiceModelPurposePath,
+  voiceSettingsTargetForNotice,
+  voiceSpeechGatePreferenceKey,
+  voiceTimbrePreferenceKey,
+  voiceVoicesPath,
+  voiceWebSocketPath
+} from '../core/VoiceManagerRouting';
+import type { VoiceSettingsTarget } from '../core/VoiceManagerRouting';
 import { VoiceAudioBridge } from '../platform/device/VoiceAudioBridge';
+import {
+  LocalVoiceBargeIn,
+  VOICE_PCM_CUT_MAX_MS,
+  buildVoiceAudioCapabilitiesFrame
+} from '../core/VoiceBargeIn';
+import type { HarmonySpeechSetupOffer } from '../core/SpeechSetup';
+import {
+  buildSpeechSetupPostBody,
+  parseSpeechSetup,
+  SPEECH_SETUP_PATH,
+  SPEECH_SETUP_TIMEOUT_MS,
+  speechSetupAcceptLanguageHeader,
+  speechSetupNeedOffer,
+  speechSetupPostPath
+} from '../core/SpeechSetup';
 import { tr } from '../design/Strings';
-import { nativeAlarmRows, nativeAlarmPlan, phoneAlarmGranted, PhoneAlarm } from '../platform/NativePhoneAlarms';
+import { documentScanBridge } from '../platform/NativeVisionTools';
+import {
+  nativeAlarmRows,
+  nativeAlarmPlan,
+  pauseNativeAlarm,
+  resumeNativeAlarm,
+  phoneAlarmGranted,
+  PhoneAlarm
+} from '../platform/NativePhoneAlarms';
 import type { NativePhoneWritePlan } from '../platform/NativePhoneWrites';
 import { prepareContactWrite, prepareCalendarWrite, searchNativePlaces, hasNativeRecurrence } from '../platform/NativePhoneWrites';
+import type { HealthSnapshotBacking } from '../platform/NativeHealthSync';
+import { nativeHealthSync } from '../platform/NativeHealthSync';
+import type { PhoneToolSpec } from '../core/PhoneToolsCatalog';
+import {
+  buildDeviceDiagnostics,
+  buildPhoneToolsCatalog,
+  PERM_CALENDAR_READ,
+  PERM_CALENDAR_WRITE,
+  PERM_CONTACTS_READ,
+  PERM_CONTACTS_WRITE,
+  PERM_LOCATION,
+  PERM_PASTEBOARD_READ,
+  PERM_PHOTOS_READ
+} from '../core/PhoneToolsCatalog';
+import {
+  isDeviceScreenLocked,
+  prepareCallStartPlan,
+  prepareHealthWritePlan,
+  prepareMessagesComposePlan,
+  runDocumentScan,
+  runHealthRequestAccess,
+  runHealthSamples,
+  runHealthSources,
+  runHealthSummary,
+  runHealthTypes,
+  runHealthWatch,
+  runMapsNavigate,
+  runMapsRoute,
+  runMapsSearchNearby,
+  runMediaControl,
+  runMediaOpen,
+  runMediaPlay,
+  runMusicSnapshot,
+  runPhoneNotify,
+  runPhotoGet,
+  runPhotosRecent,
+  runVisionOcr,
+  runWorkoutDetail,
+  runWorkoutsRecent
+} from '../platform/NativePhoneToolsExtended';
 
-const CONTACTS: string = 'ohos.permission.READ_CONTACTS';
-const CONTACTS_WRITE: string = 'ohos.permission.WRITE_CONTACTS';
-const CALENDAR_READ: string = 'ohos.permission.READ_CALENDAR';
-const CALENDAR_WRITE: string = 'ohos.permission.WRITE_CALENDAR';
-const LOCATION: string = 'ohos.permission.APPROXIMATELY_LOCATION';
-const PASTEBOARD_READ: string = 'ohos.permission.READ_PASTEBOARD';
+const CONTACTS: string = PERM_CONTACTS_READ;
+const CONTACTS_WRITE: string = PERM_CONTACTS_WRITE;
+const CALENDAR_READ: string = PERM_CALENDAR_READ;
+const CALENDAR_WRITE: string = PERM_CALENDAR_WRITE;
+const LOCATION: string = PERM_LOCATION;
+const PASTEBOARD_READ: string = PERM_PASTEBOARD_READ;
+const PHOTOS_READ: string = PERM_PHOTOS_READ;
 const MICROPHONE: string = 'ohos.permission.MICROPHONE';
 const TOOL_TIMEOUT_MS: number = 90000;
 const COMPLETED_LIMIT: number = 128;
@@ -63,6 +152,18 @@ interface DeviceVoiceRunUpdate {
   message: string;
   draft: string;
   clearable: string;
+  resendable: boolean;
+}
+
+export interface VoiceCallSessionHooks {
+  onStart: (context: common.UIAbilityContext | undefined, title: string, muted: boolean) => void;
+  onMute: (muted: boolean) => void;
+  onEnd: () => void;
+}
+
+export interface VoiceSettingsDestination {
+  readonly page: string;
+  readonly row: ResourceRow;
 }
 
 class DeviceToolDefinition {
@@ -70,14 +171,19 @@ class DeviceToolDefinition {
   description: string = '';
   source: string = '';
   permissions: string[] = [];
+  syscaps: string[] = [];
   foregroundOnly: boolean = false;
   write: boolean = false;
   inputSchema: Record<string, Object> = {};
-  constructor(name: string, description: string, source: string, inputSchema: Record<string, Object>,
-    permissions: string[] = [], foregroundOnly: boolean = false, write: boolean = false) {
-    this.name = name; this.description = description; this.source = source;
-    this.inputSchema = inputSchema; this.permissions = permissions;
-    this.foregroundOnly = foregroundOnly; this.write = write;
+  constructor(spec: PhoneToolSpec) {
+    this.name = spec.name;
+    this.description = spec.description;
+    this.source = spec.source;
+    this.inputSchema = spec.inputSchema;
+    this.permissions = spec.permissions;
+    this.syscaps = spec.syscaps;
+    this.foregroundOnly = spec.foregroundOnly;
+    this.write = spec.write;
   }
   wire(): Record<string, Object> {
     return Wire.payload(['name', 'description', 'input_schema'], [this.name, this.description, this.inputSchema]);
@@ -119,11 +225,13 @@ export class DeviceVoiceRun {
   @Trace message: string = '';
   @Trace draft: string = '';
   @Trace clearable: string = '';
+  @Trace resendable: boolean = false;
   @Trace seenGeneration: number = 0;
   constructor(id: string, task: string, state: string, msgIds: string[], baseSeq: number,
-    startedAt: Object, code: string, message: string, draft: string, clearable: string) {
+    startedAt: Object, code: string, message: string, draft: string, clearable: string, resendable: boolean = false) {
     this.id = id; this.task = task; this.state = state; this.msgIds = msgIds; this.baseSeq = baseSeq;
-    this.startedAt = startedAt; this.code = code; this.message = message; this.draft = draft; this.clearable = clearable;
+    this.startedAt = startedAt; this.code = code; this.message = message; this.draft = draft;
+    this.clearable = clearable; this.resendable = resendable;
   }
   isOpen(): boolean { return !['done', 'failed', 'refused', 'unknown', 'folded'].includes(this.state); }
   resumeFrame(): Record<string, Object> {
@@ -136,48 +244,12 @@ export class DeviceVoiceRun {
   }
 }
 
-function stringProperty(description: string): Record<string, Object> {
-  return Wire.payload(['type', 'description'], ['string', description]);
-}
-
-function labeledProperty(): Record<string, Object> {
-  return Wire.payload(['type', 'maxItems', 'items'], ['array', 20,
-    objectSchema(Wire.payload(['value', 'label'], [stringProperty('Phone number or email address.'), stringProperty('Optional mobile, home, work, main or other label.')]), ['value'])]);
-}
-function contactProperties(update: boolean): Record<string, Object> {
-  const properties = Wire.payload(['given_name', 'family_name', 'company', 'job_title', 'phones', 'emails'], [
-    stringProperty('First name.'), stringProperty('Family name.'), stringProperty('Company.'), stringProperty('Job title.'), labeledProperty(), labeledProperty()]);
-  if (update) { properties['id'] = stringProperty('Contact id returned by phone_contacts_search.'); properties['replace'] = booleanProperty('Explicitly overwrite populated fields and replace provided phone/email lists. Default false.'); }
-  return properties;
-}
-function calendarChangeProperties(remove: boolean): Record<string, Object> {
-  const properties = Wire.payload(['id', 'occurrence_start', 'span'], [stringProperty('Event id returned by phone_calendar_events.'),
-    stringProperty('Occurrence changes require platform support; unsupported recurring events are refused without changing the series.'),
-    stringProperty('this or future. Recurring-series operations are unavailable on this native API.')]);
-  if (!remove) {
-    for (const key of ['title', 'start', 'end', 'location', 'notes']) properties[key] = stringProperty('New ' + key + (key === 'start' || key === 'end' ? ', ISO 8601 with timezone.' : '.'));
-    properties['all_day'] = booleanProperty('Whether the event is all-day.');
+function safeCanIUse(syscap: string): boolean {
+  try {
+    return canIUse(syscap);
+  } catch (_) {
+    return false;
   }
-  return properties;
-}
-
-function integerProperty(description: string, min: number, max: number): Record<string, Object> {
-  return Wire.payload(['type', 'description', 'minimum', 'maximum'], ['integer', description, min, max]);
-}
-
-function booleanProperty(description: string): Record<string, Object> {
-  return Wire.payload(['type', 'description'], ['boolean', description]);
-}
-
-function objectSchema(properties: Record<string, Object> = {}, required: string[] = []): Record<string, Object> {
-  const schema = Wire.payload(['type', 'additionalProperties'], ['object', false]);
-  if (Object.keys(properties).length > 0) schema['properties'] = properties;
-  if (required.length > 0) schema['required'] = required;
-  return schema;
-}
-
-function textSchema(description: string, required: string[]): Record<string, Object> {
-  return objectSchema(Wire.payload(['text'], [stringProperty(description)]), required);
 }
 
 function integerValue(args: Record<string, Object>, key: string, fallback: number, min: number, max: number): number {
@@ -226,10 +298,12 @@ interface RunningCall {
 /** Native phone tools and the lifecycle boundary for an optional foreground voice call. */
 @ObservedV2
 export class DeviceFeatures {
+  static onVoiceLifecycle: ((active: boolean) => void) | undefined = undefined;
   @Trace status: string = 'offline';
   @Trace toolCount: number = 0;
   @Trace voiceStatus: string = 'voice_unavailable';
   @Trace voiceExtensionId: string = '';
+  @Trace voiceExtensionManager: string = '';
   @Trace voiceActive: boolean = false;
   @Trace voiceMuted: boolean = false;
   @Trace voiceCaptions: DeviceVoiceLine[] = [];
@@ -239,7 +313,50 @@ export class DeviceFeatures {
   @Trace voiceToolLabel: string = '';
   @Trace voiceAskingId: string = '';
   @Trace voiceNotice: string = '';
+  @Trace voiceNoticeCode: string = '';
+  @Trace voiceCallsOffer: HarmonySpeechSetupOffer | undefined = undefined;
+  @Trace voiceBoundMachine: string = '';
+  @Trace voiceBoundSession: string = '';
+  @Trace voiceBoundKind: string = '';
+  @Trace voiceBoundTitle: string = '';
+  @Trace voiceBoundTargetKey: string = '';
+  @Trace voiceStartedAt: number = 0;
+  @Trace voiceInputLevel: number = 0;
+  @Trace voiceOutputLevel: number = 0;
+  @Trace voiceSpeaking: boolean = false;
+  @Trace voiceHearing: boolean = false;
+  @Trace voiceHeld: boolean = false;
+  @Trace voiceTimbre: string = '';
+  @Trace voiceModel: string = '';
+  @Trace voiceVoiceIds: string[] = [];
+  @Trace voiceVoiceNames: string[] = [];
+  @Trace voiceDefaultTimbre: string = '';
+  @Trace voiceVoicesState: string = 'idle';
+  @Trace voiceSpeechGate: boolean = true;
+  @Trace voiceDismissedRuns: string[] = [];
+  @Trace voiceDemoMode: boolean = false;
+  @Trace starterCallPhase: StarterCallPhase = 'idle';
+  @Trace starterCallLabel: string = '';
+  @Trace starterCallBusyLabel: string = '';
+  @Trace starterCallError: string = '';
   @Trace permissions: DevicePermissionRow[] = [];
+  readonly starterDialer: StarterCallCoordinator = new StarterCallCoordinator(undefined, (snap: StarterCallSnapshot): void => {
+    this.starterCallPhase = snap.phase;
+    this.starterCallLabel = snap.label;
+    this.starterCallBusyLabel = snap.busyLabel;
+    this.starterCallError = snap.errorCode;
+  });
+  private starterRequiresProtocol2: boolean = false;
+  private voiceProbeKey: string = '';
+  private outboundRequest: OutboundVoiceStartRequest | undefined = undefined;
+  private outboundOutcomeSettled: boolean = false;
+  private outboundEndedCallback: ((seconds: number, transcript: string) => void) | undefined = undefined;
+  private outboundAbortUnsub: (() => void) | undefined = undefined;
+  private voiceSessionHooks: VoiceCallSessionHooks | undefined = undefined;
+  private voiceVoicesLoadedModel: string = '';
+  private voiceVoicesLoadedOwner: string = '';
+  private voicePrefsMemory: Map<string, string> = new Map();
+  private voiceDemoCounter: number = 0;
   private model: ClientModel | undefined;
   private abilityContext: common.UIAbilityContext | undefined;
   private confirmAction: ConfirmAction | undefined;
@@ -267,6 +384,12 @@ export class DeviceFeatures {
   private voiceAudioStarted: boolean = false;
   private voiceTransport: HubTransport | undefined;
   private voiceAudio: VoiceAudioBridge = new VoiceAudioBridge();
+  private voiceBarge: LocalVoiceBargeIn = new LocalVoiceBargeIn();
+  private voicePcmGen: number = 0;
+  private voicePcmAccepted: number = 0;
+  private voicePcmCutTimer: number = -1;
+  private voiceSentEchoCancellation: boolean = false;
+  private voiceReplyActive: boolean = false;
   private voiceReadyTimer: number = -1;
   private voiceStableTimer: number = -1;
   private voiceInputRate: number = 16000;
@@ -275,67 +398,40 @@ export class DeviceFeatures {
   private voiceTools: Map<string, string> = new Map();
   private voiceStarting: boolean = false;
   private voiceStartVisit: number = 0;
+  private voiceExplicitTargetLock: boolean = false;
+  private backgroundVoiceKept: boolean = false;
   private voiceCallProtocol: number = 0;
-  private alarmAccess:boolean=false;
+  private alarmAccess: boolean = false;
+  private notificationsEnabled: boolean = false;
   private registeredTransport: HubTransport | undefined;
   private registeredDeviceId: string = '';
+  private healthStoreBacking: HealthSnapshotBacking | undefined;
+  private lockedOverride: boolean | undefined;
+  private readonly launchedAtIso: string = new Date().toISOString();
+
+  setHealthSnapshotStore(backing: HealthSnapshotBacking | undefined): void {
+    this.healthStoreBacking = backing;
+  }
+
+  setDeviceLockedForTest(locked: boolean | undefined): void {
+    this.lockedOverride = locked;
+  }
 
   boundTo(model: ClientModel): boolean { return this.model === model; }
+  setVoiceCallSessionHooks(hooks: VoiceCallSessionHooks | undefined): void { this.voiceSessionHooks = hooks; }
+
+  isVoiceBoundTo(machine: string, session: string): boolean {
+    return this.voiceActive && !!machine && !!session &&
+      this.voiceBoundMachine === machine && this.voiceBoundSession === session;
+  }
   private unregisterPhone(): void {
     this.registeredTransport?.send(JSON.stringify(Wire.payload(['type', 'device_id', 'tools'], ['register_phone', this.registeredDeviceId, []])));
     this.registeredTransport = undefined; this.registeredDeviceId = ''; this.registrationKey = '';
   }
 
-  private readonly catalog: DeviceToolDefinition[] = [
-    new DeviceToolDefinition('phone_alarms_list','List alarms and countdown timers set by Persona on this phone.','phone_native_alarms',objectSchema(),[],true),
-    new DeviceToolDefinition('phone_alarm_create','Set a Persona alarm for HH:mm, optional repeated weekdays, or one ISO date and time with a timezone. Requires approval on the phone. The device notification policy controls its ring.',
-      'phone_native_alarms',objectSchema(Wire.payload(['time','repeat','label'],[stringProperty('HH:mm or ISO 8601 time with timezone.'),
-        Wire.payload(['type','items','maxItems'],['array',Wire.payload(['type','enum'],['string',['mon','tue','wed','thu','fri','sat','sun']]),7]),
-        stringProperty('Label shown on this phone.')]),['time']),[],true,true),
-    new DeviceToolDefinition('phone_timer_start','Start a Persona countdown after approval on this phone. The device notification policy controls its ring. Returns its ID and scheduled end time.',
-      'phone_native_alarms',objectSchema(Wire.payload(['seconds','label'],[integerProperty('Timer length in seconds.',1,86400),stringProperty('Timer label.')]),['seconds']),[],true,true),
-    new DeviceToolDefinition('phone_alarm_cancel','Cancel a previously listed Persona alarm or timer with approval on this phone.',
-      'phone_native_alarms',objectSchema(Wire.payload(['id'],[stringProperty('ID returned by phone_alarms_list.')]),['id']),[],true,true),
-    new DeviceToolDefinition('phone_contacts_search',
-      "Search the phone's contacts by name, company, job title, email or phone number. Returns up to `limit` people with their name, company, job title, phone numbers (with labels such as mobile/work), email addresses and birthday (yyyy-MM-dd). Use this to look up a colleague's number before calling or drafting a message.",
-      'contacts', objectSchema(Wire.payload(['query', 'limit'], [
-        stringProperty('Text to match against name, company, job title, email or phone number. Matching is case-insensitive and looks for the text anywhere in the field; a phone number matches with or without spaces and dashes. Pass an empty string to get the first contacts in the address book\'s own order.'),
-        integerProperty('Maximum number of contacts to return, default 10, max 50.', 1, 50)
-      ]), ['query']), [CONTACTS]),
-    new DeviceToolDefinition('phone_contacts_create', 'Create a contact with at least a name or company. The phone shows the proposed card and requires approval.', 'contacts', objectSchema(contactProperties(false)), [CONTACTS, CONTACTS_WRITE], true, true),
-    new DeviceToolDefinition('phone_contacts_update', 'Update a contact by its returned id. Append phone/email values by default; populated fields require explicit replace=true. The phone confirms the exact before and after.', 'contacts', objectSchema(contactProperties(true), ['id']), [CONTACTS, CONTACTS_WRITE], true, true),
-    new DeviceToolDefinition('phone_calendar_update_event', 'Update an accessible non-recurring event with phone approval. A new start keeps its duration when end is absent. Unsupported occurrence/series changes are refused.', 'calendar', objectSchema(calendarChangeProperties(false), ['id']), [CALENDAR_READ, CALENDAR_WRITE], true, true),
-    new DeviceToolDefinition('phone_calendar_delete_event', 'Delete an accessible non-recurring event after phone approval. Unsupported occurrence/series operations never delete the whole series.', 'calendar', objectSchema(calendarChangeProperties(true), ['id']), [CALENDAR_READ, CALENDAR_WRITE], true, true),
-    new DeviceToolDefinition('phone_location_search', 'Find places by name or address, returning candidate names, addresses and coordinates. Does not request or disclose the current phone location.', 'location', objectSchema(Wire.payload(['query', 'limit'], [stringProperty('Place name or address.'), integerProperty('Maximum candidates; default 5, maximum 10.', 1, 10)]), ['query'])),
-    new DeviceToolDefinition('phone_calendar_events',
-      'List calendar events in a time window. Defaults to the next 7 days starting at 00:00 today. Times are ISO 8601 with a timezone offset (e.g. 2026-10-24T14:00:00+08:00). Returns each event\'s id, title, start, end, all-day flag, calendar name, location, the first 300 characters of notes and the attendees. Use it to check whether the user is free.',
-      'calendar', objectSchema(Wire.payload(['start', 'end', 'query', 'limit'], [
-        stringProperty('Window start, ISO 8601 (e.g. 2026-10-24T00:00:00+08:00). Default: 00:00 today.'),
-        stringProperty('Window end, ISO 8601. Default: 7 days after start.'),
-        stringProperty('Only return events whose title, location or notes contain this text.'),
-        integerProperty('Maximum number of events to return, default 50, max 200.', 1, 200)
-      ])), [CALENDAR_READ]),
-    new DeviceToolDefinition('phone_calendar_create_event',
-      'Create a calendar event. `start` and `end` are ISO 8601 with a timezone (e.g. 2026-10-24T14:00:00+08:00). For an all-day event pass all_day=true and dates at 00:00. The user must approve the event on the phone before it is saved. Returns the new event\'s identifier.',
-      'calendar', objectSchema(Wire.payload(['title', 'start', 'end', 'location', 'notes', 'all_day', 'calendar'], [
-        stringProperty('Event title.'), stringProperty('Start time, ISO 8601 with a timezone.'),
-        stringProperty('End time, ISO 8601 with a timezone. Must be after start.'), stringProperty('Optional location.'),
-        stringProperty('Optional notes.'), booleanProperty('Mark the event as all-day. Default false.'),
-        stringProperty('Calendar name (title) to put the event in. Default: the default calendar for new events.')
-      ]), ['title', 'start', 'end']), [CALENDAR_READ, CALENDAR_WRITE], false, true),
-    new DeviceToolDefinition('phone_location_current',
-      "Get the phone's current location. Returns latitude, longitude, horizontal accuracy in meters, altitude, the reverse-geocoded address (country, province, city, district, street, formatted address), the device timezone and the timestamp of the fix (ISO 8601). Waits at most 15 seconds for a fix. Only call this when the user asks something that needs their location.",
-      'location', objectSchema(), [LOCATION], true),
-    new DeviceToolDefinition('phone_device_info',
-      "Describe the HarmonyOS phone: model identifier and name, HarmonyOS version, battery percentage and charging state, free and total storage in bytes, current network type (wifi/cellular/wired/offline), timezone and locale, and the Persona app's version and build number. Cheap and safe to call when you need context about the device.",
-      'device', objectSchema()),
-    new DeviceToolDefinition('phone_clipboard_get',
-      'Read the phone\'s clipboard as text. The system may ask the user to allow clipboard access. Returns "text" and its character count, or text: null when the clipboard is empty or holds something that is not text.',
-      'clipboard', objectSchema(), [PASTEBOARD_READ], true),
-    new DeviceToolDefinition('phone_clipboard_set',
-      'Replace the phone\'s clipboard with the given text, for example a link or a draft the user asked for. Overwrites whatever was there.',
-      'clipboard', textSchema('Text to place on the clipboard.', ['text']), [], true, true)
-  ];
+  private readonly catalog: DeviceToolDefinition[] = buildPhoneToolsCatalog().map(
+    (spec: PhoneToolSpec): DeviceToolDefinition => new DeviceToolDefinition(spec)
+  );
 
   bind(model: ClientModel, context: common.UIAbilityContext, confirm: ConfirmAction): void {
     const previousModel = this.model;
@@ -344,10 +440,20 @@ export class DeviceFeatures {
       previousModel.setDeviceEvents(undefined); this.unregisterPhone(); this.cancelAll('scope_changed');
     }
     this.model = model; this.abilityContext = context; this.confirmAction = confirm; this.foregrounded = true;
+    if (!this.healthStoreBacking && typeof model.healthSnapshotBacking === 'function') {
+      this.healthStoreBacking = model.healthSnapshotBacking();
+    }
     model.setDeviceEvents((payload: string): void => this.receive(payload, model));
-    this.scopeKey = model.scope(); this.targetKey = model.target();
-    if (previousModel && previousModel !== model) this.stopVoice('voice_ready', true).catch(() => undefined);
-    if (previousScope && previousScope !== this.scopeKey) this.cancelAll('scope_changed');
+    const nextScope = model.scope();
+    this.scopeKey = nextScope; this.targetKey = model.target();
+    if (previousModel && previousModel !== model) {
+      this.stopVoice('voice_ready', true).catch(() => undefined);
+      this.resetVoiceExtensionState('voice_unavailable');
+    } else if (previousScope && previousScope !== nextScope) {
+      this.cancelAll('scope_changed');
+      this.stopVoice('voice_ready', true).catch(() => undefined);
+      this.resetVoiceExtensionState('voice_unavailable');
+    }
     this.refreshPermissions();
     this.context();
   }
@@ -360,9 +466,19 @@ export class DeviceFeatures {
     const model = this.model;
     if (!model) return;
     const nextScope = model.scope(), nextTarget = model.target();
-    if (nextScope !== this.scopeKey || nextTarget !== this.targetKey) {
-      if (nextScope !== this.scopeKey) this.cancelAll('scope_changed');
-      this.stopVoice('voice_ready', true).catch(() => undefined); this.scopeKey = nextScope; this.targetKey = nextTarget;
+    if (nextScope !== this.scopeKey) {
+      this.cancelAll('scope_changed');
+      this.stopVoice('voice_ready', true).catch(() => undefined);
+      this.resetVoiceExtensionState('voice_unavailable');
+      this.scopeKey = nextScope;
+      this.targetKey = nextTarget;
+    } else if (nextTarget !== this.targetKey) {
+      // Navigating between chats/tabs keeps an already established voice call alive for CallReturnPill;
+      // an unestablished connecting stream is invalidated when the target moves before `ready`.
+      if (this.voiceActive && !this.voiceEverReady && !this.voiceExplicitTargetLock) {
+        this.stopVoice('voice_ready', true).catch(() => undefined);
+      }
+      this.targetKey = nextTarget;
     }
     this.sync().catch(() => this.status = 'offline');
     this.refreshVoice().catch(() => this.voiceStatus = 'voice_unavailable');
@@ -392,7 +508,8 @@ export class DeviceFeatures {
 
   async requestAccess(id: string): Promise<void> {
     const permission = id === 'contacts' ? CONTACTS : id === 'contacts_write' ? CONTACTS_WRITE : id === 'calendar_read' ? CALENDAR_READ :
-      id === 'calendar_write' ? CALENDAR_WRITE : id === 'location' ? LOCATION : id === 'clipboard_read' ? PASTEBOARD_READ : '';
+      id === 'calendar_write' ? CALENDAR_WRITE : id === 'location' ? LOCATION : id === 'clipboard_read' ? PASTEBOARD_READ :
+      id === 'photos' ? PHOTOS_READ : '';
     const context = this.abilityContext;
     if (!permission || !context) return;
     const status = this.permissionStatus(permission);
@@ -406,21 +523,183 @@ export class DeviceFeatures {
   }
 
   async foreground(): Promise<void> {
-    this.foregrounded = true; this.refreshPermissions(); await this.sync(); await this.refreshVoice();
+    this.foregrounded = true; this.backgroundVoiceKept = false; this.refreshPermissions(); await this.sync(); await this.refreshVoice();
+    nativeHealthSync.refreshLockedSnapshotIfStale(this.abilityContext, this.healthStoreBacking, Date.now(), this.scopeKey || 'default').catch(() => {});
   }
 
-  async background(): Promise<void> {
-    this.foregrounded = false; this.cancelAll('background'); await this.stopVoice('voice_ready', true);
+  async background(keepVoiceAlive: boolean = false): Promise<void> {
+    this.foregrounded = false;
+    this.starterDialer.onStarterVisibilityChanged(false, '', true);
+    const preserveVoice = keepVoiceAlive && this.voiceActive;
+    this.cancelAll('background', preserveVoice);
+    if (preserveVoice) {
+      this.backgroundVoiceKept = true;
+      return;
+    }
+    this.backgroundVoiceKept = false;
+    await this.stopVoice('voice_ready', true);
     if (this.foregrounded) return;
     this.refreshPermissions(); await this.sync();
   }
 
-  hide(): void { this.stopVoice('voice_ready').catch(() => undefined); }
+  /** Stops a voice call that was intentionally kept alive in background when OS cancels the VOIP task. */
+  async stopBackgroundVoiceIfCancelled(): Promise<void> {
+    if (!this.foregrounded && (this.backgroundVoiceKept || this.voiceActive)) {
+      this.backgroundVoiceKept = false;
+      await this.stopVoice('voice_ready', true);
+      if (!this.foregrounded) {
+        this.refreshPermissions();
+        await this.sync().catch(() => {});
+      }
+    }
+  }
+
+  hide(): void {
+    // Keep established voice calls alive across navigation/tab switches so CallReturnPill can return to them.
+    if (this.voiceActive && !this.voiceEverReady) {
+      this.stopVoice('voice_ready').catch(() => undefined);
+    }
+  }
+
+  private acceptVoicePcm(): void {
+    if (this.voicePcmCutTimer !== -1) {
+      clearTimeout(this.voicePcmCutTimer);
+      this.voicePcmCutTimer = -1;
+    }
+    this.voicePcmAccepted = this.voicePcmGen;
+  }
+
+  private cutVoicePlaybackLocal(): void {
+    this.voiceReplyActive = false;
+    this.voiceSpeaking = false;
+    this.voiceOutputLevel = 0;
+    this.voiceAudio.clear();
+    this.voiceBarge.reset();
+    const cutGen = ++this.voicePcmGen;
+    if (this.voicePcmCutTimer !== -1) {
+      clearTimeout(this.voicePcmCutTimer);
+      this.voicePcmCutTimer = -1;
+    }
+    this.voicePcmCutTimer = setTimeout((): void => {
+      if (this.voicePcmGen === cutGen) {
+        this.voicePcmCutTimer = -1;
+        this.voicePcmAccepted = this.voicePcmGen;
+      }
+    }, VOICE_PCM_CUT_MAX_MS);
+  }
 
   interrupt(): void {
     if (!this.voiceActive) return;
+    if (this.voiceDemoMode) {
+      this.voiceSpeaking = false;
+      this.voiceOutputLevel = 0;
+      return;
+    }
     if (this.voiceReady) this.voiceTransport?.send(JSON.stringify(Wire.payload(['type'], ['interrupt'])));
-    this.voiceAudio.clear();
+    this.cutVoicePlaybackLocal();
+  }
+
+  setStarterRequiresProtocol2(requiresProtocol2: boolean): void {
+    this.starterRequiresProtocol2 = requiresProtocol2;
+    const model = this.model;
+    const scope = model?.scope() || '';
+    const nextKey = starterVoiceProbeKey(scope, this.voiceExtensionId, this.voiceExtensionManager, requiresProtocol2);
+    if (nextKey === this.voiceProbeKey) return;
+    this.voiceProbeKey = nextKey;
+    if (requiresProtocol2 && this.voiceProtocol < 2) {
+      this.voiceExtensionId = '';
+      this.voiceProtocol = 0;
+      this.voiceFeatures = [];
+      this.voiceStatus = 'voice_unavailable';
+    }
+    this.refreshVoice().catch(() => {});
+  }
+
+  canStartVoiceFromStarter(model: ClientModel, isMainStarter: boolean, activeUrgentCall: boolean = false): boolean {
+    const requiresProtocol2 = !isMainStarter;
+    const activeLabel = this.voiceActive ? (this.voiceBoundTitle || tr('persona')) : '';
+    const evalResult = evaluateStarterVoiceAvailability({
+      hubConnected: !!model.connected,
+      demo: !!model.demo,
+      starting: this.voiceStarting || this.starterDialer.isHoldingComposer(model.scope()) || model.startGate.isLocked(model.scope()),
+      hasSetupGate: false,
+      activeVoiceLabel: activeLabel,
+      activeUrgentCall: activeUrgentCall,
+      requiresProtocol2: requiresProtocol2,
+      extensionId: this.voiceExtensionId,
+      protocol: this.voiceProtocol,
+      voiceStatus: this.voiceStatus,
+      callsOfferPresent: !!this.voiceCallsOffer
+    });
+    return this.foregrounded && evalResult.canStart;
+  }
+
+  cancelStarterVoiceCall(): void {
+    const model = this.model;
+    this.starterDialer.hangUp(model?.startGate);
+  }
+
+  notifyStarterVisibility(visible: boolean, pageKey: string, inBackground: boolean = false): void {
+    this.starterDialer.onStarterVisibilityChanged(visible, pageKey, inBackground);
+  }
+
+  async startVoiceFromStarter(
+    model: ClientModel,
+    isMainStarter: boolean,
+    machineId: string = '',
+    pageKey: string = 'starter',
+    onOpened?: (row: ResourceRow) => boolean,
+    activeUrgentCall: boolean = false
+  ): Promise<boolean> {
+    const scope = model.scope();
+    const label = model.profile?.name || tr('persona');
+    const activeVoice = this.voiceActive ? (this.voiceBoundTitle || tr('persona')) : '';
+    const attemptId = this.starterDialer.startDial(
+      scope,
+      label,
+      isMainStarter,
+      pageKey,
+      activeVoice,
+      activeUrgentCall,
+      model.startGate
+    );
+    if (attemptId <= 0) return false;
+    try {
+      const row = await model.openConversationForCall(
+        isMainStarter,
+        machineId,
+        { main: isMainStarter, machineId },
+        () => this.starterDialer.isWanted(attemptId)
+      );
+      if (!row || !row.id) {
+        this.starterDialer.markOpenFailed(attemptId, 'failed', model.startGate);
+        return false;
+      }
+      const openedMachine = (row.machine || machineId || (model.demo ? 'demo-mac' : '')).trim();
+      const openedSession = (row.session || row.id).trim();
+      const canBind = this.starterDialer.markConversationOpened(attemptId, openedMachine, openedSession, model.startGate);
+      if (!canBind) return false;
+      if (onOpened && !onOpened(row)) {
+        this.starterDialer.hangUp(model.startGate);
+        return false;
+      }
+      const pending = this.starterDialer.takePendingBind(openedMachine, openedSession);
+      if (!pending) return false;
+      const started = await this.startVoiceForTarget(
+        model,
+        pending.machineId,
+        pending.sessionId,
+        row.title || label,
+        row.kind || 'conversation'
+      );
+      if (!started) {
+        this.starterDialer.markLiveEnded(attemptId);
+      }
+      return started;
+    } catch (_) {
+      this.starterDialer.markOpenFailed(attemptId, 'failed', model.startGate);
+      return false;
+    }
   }
 
   canStartVoice(): boolean {
@@ -431,60 +710,373 @@ export class DeviceFeatures {
         'voice_timeout', 'voice_disconnected'].includes(this.voiceStatus);
   }
 
-  async startVoice(): Promise<void> {
-    const model = this.model, context = this.abilityContext;
-    if (this.voiceActive || this.voiceStarting || !model || !context || !this.foregrounded || !model.connected || model.demo) return;
-    if (!this.voiceExtensionId) await this.refreshVoice();
-    if (!model.connected || model.demo || model !== this.model || !this.voiceExtensionId ||
-      !['voice_ready', 'voice_connection_failed', 'voice_timeout', 'voice_disconnected',
-        'voice_audio_unavailable', 'voice_microphone_denied', 'voice_microphone_unavailable'].includes(this.voiceStatus)) return;
-    const extensionId = this.voiceExtensionId;
-    const protocol = this.voiceProtocol;
-    if (protocol !== 1 && protocol !== 2) return;
-    const target = this.voiceTarget(protocol);
-    if (!target) { this.voiceStatus = 'voice_target_unavailable'; return; }
-    const scope = model.scope(), targetKey = model.target();
-    const identity = JSON.stringify([scope, targetKey, extensionId]);
-    const startVisit = ++this.voiceStartVisit; this.voiceStarting = true; this.voiceDiscoveryGeneration++;
-    try {
-    const permission = this.permissionStatus(MICROPHONE);
-    if (permission === 'not_determined') {
-      try { await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(context, [MICROPHONE] as Permissions[]); }
-      catch (_) { this.voiceStatus = 'voice_microphone_denied'; return; }
-      if (this.permissionStatus(MICROPHONE) !== 'granted') { this.voiceStatus = 'voice_microphone_denied'; return; }
-    } else if (permission === 'denied') {
-      try { await abilityAccessCtrl.createAtManager().requestPermissionOnSetting(context, [MICROPHONE] as Permissions[]); }
-      catch (_) { this.voiceStatus = 'voice_microphone_denied'; return; }
-      if (this.permissionStatus(MICROPHONE) !== 'granted') { this.voiceStatus = 'voice_microphone_denied'; return; }
-    } else if (permission !== 'granted') {
-      this.voiceStatus = 'voice_microphone_unavailable'; return;
+  canStartVoiceInChat(model?: ClientModel): boolean {
+    const owner = model || this.model;
+    if (!owner || this.voiceActive || this.voiceStarting || this.starterDialer.isHoldingComposer(owner.scope())) return false;
+    const row = owner.selected;
+    if (!row || !(row.session || row.id)) {
+      return this.canStartVoiceFromStarter(owner, !owner.mainId);
     }
-    if (startVisit !== this.voiceStartVisit || protocol !== this.voiceProtocol || !this.voiceTarget(protocol) ||
-      !this.foregrounded || model !== this.model || !model.connected || model.demo || model.scope() !== scope ||
-      model.target() !== targetKey || scope !== this.scopeKey || targetKey !== this.targetKey || extensionId !== this.voiceExtensionId) return;
+    if (owner.demo) {
+      return (row.kind === 'session' || row.kind === 'conversation') && !!(row.session || row.id);
+    }
+    if (this.canStartVoice()) return true;
+    return this.foregrounded && !!owner.connected && !!this.voiceCallsOffer && !!this.voiceTarget(2);
+  }
 
-    this.voiceCallProtocol = protocol;
-    const generation = ++this.voiceCallGeneration;
-    this.voiceOwnerModel = model;
-    this.voiceIdentity = identity;
-    this.voiceExpectedTarget = target;
-    this.voiceReady = false;
-    this.voiceEverReady = false;
-    this.voiceResumePending = false;
-    this.voiceResumeAvailable = (this.voiceActive ? this.voiceCallProtocol : this.voiceProtocol) === 2 && this.voiceFeatures.includes('resume');
-    this.voiceRetryAttempt = 0;
+  async startVoiceInChat(model?: ClientModel): Promise<void> {
+    const owner = model || this.model;
+    if (!owner || this.voiceActive || this.voiceStarting) return;
+    const row = owner.selected;
+    if (!row || !(row.session || row.id)) {
+      await this.startVoiceFromStarter(owner, !owner.mainId);
+      return;
+    }
+    if (owner.demo) {
+      this.startDemoVoice(owner);
+      return;
+    }
+    if (!this.canStartVoice()) return;
+    await this.startVoice();
+  }
+
+  async submitCallsSpeechSetup(key: string = ''): Promise<void> {
+    const model = this.model;
+    if (!model || !model.connected || model.demo) {
+      throw new HttpFailure(0, 'failed', false);
+    }
+    const headers = speechSetupAcceptLanguageHeader(model.language || 'default', i18n.getSystemLocale());
+    const result = await model.repo().call(
+      speechSetupPostPath('calls'),
+      'POST',
+      buildSpeechSetupPostBody(key),
+      '',
+      () => this.model === model && model.connected && !model.demo,
+      false,
+      undefined,
+      false,
+      undefined,
+      headers,
+      SPEECH_SETUP_TIMEOUT_MS
+    );
+    const parsed = parseSpeechSetup(result);
+    if (parsed) {
+      this.voiceCallsOffer = speechSetupNeedOffer(parsed.calls);
+    } else {
+      this.voiceCallsOffer = undefined;
+    }
+    await this.refreshVoice();
+  }
+
+  private settleOutboundOutcome(outcome: 'ready' | 'fallback'): void {
+    const req = this.outboundRequest;
+    if (!req || this.outboundOutcomeSettled) return;
+    this.outboundOutcomeSettled = true;
+    if (outcome === 'fallback') {
+      req.abortHandle.abort();
+    }
+    try {
+      req.onOutcome(outcome);
+    } catch (_) {}
+  }
+
+  private clearOutboundTracking(): void {
+    if (this.outboundAbortUnsub) {
+      try { this.outboundAbortUnsub(); } catch (_) {}
+      this.outboundAbortUnsub = undefined;
+    }
+    this.outboundRequest = undefined;
+    this.outboundOutcomeSettled = false;
+    this.outboundEndedCallback = undefined;
+  }
+
+  private formatVoiceCaptionsTranscript(): string {
+    return this.voiceCaptions
+      .filter((line: DeviceVoiceLine) => line.text.trim().length > 0)
+      .map((line: DeviceVoiceLine) => (line.role === 'user' ? tr('voice_you') : 'Persona') + ': ' + line.text.trim())
+      .join('\n');
+  }
+
+  /**
+   * Starts a voice call bound to an explicit target `(machineId, sessionId)`, optionally carrying
+   * outbound realtime duplex call metadata (`mode: "call"`, `call_id`, `context_packet`).
+   */
+  async startVoiceForTarget(
+    owner: ClientModel,
+    machineId: string,
+    sessionId: string,
+    title: string = '',
+    kind: string = 'conversation',
+    outbound?: OutboundVoiceStartRequest,
+    onOutboundEnded?: (seconds: number, transcript: string) => void
+  ): Promise<boolean> {
+    if (outbound?.abortHandle.aborted) {
+      outbound.onOutcome('fallback');
+      return false;
+    }
+    if (this.voiceActive || this.voiceStarting || !owner) {
+      outbound?.onOutcome('fallback');
+      return false;
+    }
+    const cleanMachine = machineId.trim();
+    const cleanSession = sessionId.trim();
+    if (!cleanMachine || !cleanSession) {
+      outbound?.onOutcome('fallback');
+      return false;
+    }
+    if (owner.demo) {
+      this.startDemoVoiceForTarget(owner, cleanMachine, cleanSession, title, kind, outbound, onOutboundEnded);
+      return true;
+    }
+    return await this.startVoiceInternal(
+      owner,
+      Wire.payload(['machine_id', 'session_id'], [cleanMachine, cleanSession]),
+      title || cleanSession,
+      kind || 'conversation',
+      true,
+      outbound,
+      onOutboundEnded
+    );
+  }
+
+  private startDemoVoice(owner: ClientModel): void {
+    const row = owner.selected;
+    if (!row || (row.kind !== 'session' && row.kind !== 'conversation')) return;
+    const machine = row.machine || 'demo-mac';
+    const session = row.session || row.id;
+    if (!session) return;
+    this.startDemoVoiceForTarget(owner, machine, session, row.title || session, row.kind);
+  }
+
+  private startDemoVoiceForTarget(
+    owner: ClientModel,
+    machine: string,
+    session: string,
+    title: string,
+    kind: string,
+    outbound?: OutboundVoiceStartRequest,
+    onOutboundEnded?: (seconds: number, transcript: string) => void
+  ): void {
+    this.clearOutboundTracking();
+    this.outboundRequest = outbound;
+    this.outboundEndedCallback = onOutboundEnded;
+    this.outboundOutcomeSettled = false;
+    if (outbound) {
+      this.outboundAbortUnsub = outbound.abortHandle.onAbort(() => {
+        if (this.voiceActive && this.voiceOutboundCallActive()) {
+          this.stopVoice('voice_ready', true).catch(() => {});
+        }
+      });
+    }
+    this.voiceCallGeneration++;
+    this.voiceConnectionGeneration++;
+    this.voiceDemoMode = true;
+    this.voiceExtensionId = 'voice';
+    this.voiceExtensionManager = '';
+    this.voiceProtocol = 2;
+    this.voiceCallProtocol = 2;
+    this.voiceFeatures = outbound ? ['resume', 'speech_gate', 'call', 'reply'] : ['resume', 'speech_gate'];
+    this.voiceOwnerModel = owner;
+    this.voiceBoundMachine = machine;
+    this.voiceBoundSession = session;
+    this.voiceBoundKind = kind || 'conversation';
+    this.voiceBoundTitle = title || session;
+    this.voiceBoundTargetKey = owner.target();
+    this.voiceExpectedTarget = Wire.payload(['machine_id', 'session_id'], [machine, session]);
+    this.voiceIdentity = voiceIdentityKey(owner.scope(), this.voiceBoundTargetKey, this.voiceExtensionId, this.voiceExtensionManager);
+    this.voiceReady = true;
+    this.voiceEverReady = true;
     this.voiceActive = true;
     this.voiceMuted = false;
-    this.voiceAudio.setMuted(false);
-    this.voiceAudioStarting = false;
-    this.voiceAudioStarted = false;
-    this.voiceCaptions = [];
-    this.voiceRuns = [];
-    this.voiceAskingId = '';
-    this.voiceNotice = '';
-    this.voiceStatus = 'voice_connecting';
-    await this.openVoiceConnection(generation, identity, target, false);
-    } finally { if (startVisit === this.voiceStartVisit) this.voiceStarting = false; }
+    this.voiceHeld = false;
+    this.voiceReplyActive = false;
+    this.voiceSpeaking = false;
+    this.voiceHearing = false;
+    this.voiceStartedAt = Date.now();
+    this.voiceStatus = 'voice_listening';
+    this.voiceModel = 'persona-voice-realtime';
+    this.voiceDefaultTimbre = 'alloy';
+    if (!this.voiceTimbre) this.voiceTimbre = 'alloy';
+    this.voiceVoiceIds = ['alloy', 'nova', 'shimmer', 'echo'];
+    this.voiceVoiceNames = ['Alloy', 'Nova', 'Shimmer', 'Echo'];
+    this.voiceVoicesState = 'loaded';
+    this.voiceDismissedRuns = [];
+    const opener = outbound?.contextPacket?.opening_line ||
+      'Voice chat is live in offline demo mode. Try typing a line or testing voice run actions.';
+    this.voiceCaptions = [
+      new DeviceVoiceLine('demo:1', 'assistant', opener, true)
+    ];
+    const demoRun = new DeviceVoiceRun(
+      'demo-voice-run-1',
+      'Deploy staging after tests pass',
+      'refused',
+      [],
+      0,
+      new Date().toISOString(),
+      'unprompted',
+      '',
+      '',
+      '',
+      true
+    );
+    demoRun.seenGeneration = this.voiceConnectionGeneration;
+    this.voiceRuns = outbound ? [] : [demoRun];
+    this.voiceSessionHooks?.onStart(this.abilityContext, this.voiceBoundTitle, false);
+    this.settleOutboundOutcome('ready');
+  }
+
+  private voiceOutboundCallActive(): boolean {
+    return !!this.outboundRequest;
+  }
+
+  async startVoice(): Promise<void> {
+    const model = this.model;
+    if (!model) return;
+    const protocol = this.voiceProtocol || 2;
+    const target = this.voiceTarget(protocol);
+    const selectedRow = model.selected;
+    if (!target) {
+      this.voiceStatus = 'voice_target_unavailable';
+      return;
+    }
+    await this.startVoiceInternal(
+      model,
+      target,
+      selectedRow?.title || Wire.text(target, 'session_id'),
+      selectedRow?.kind || 'session',
+      false
+    );
+  }
+
+  private async startVoiceInternal(
+    model: ClientModel,
+    target: Record<string, Object>,
+    boundTitle: string,
+    boundKind: string,
+    explicitTargetLock: boolean,
+    outbound?: OutboundVoiceStartRequest,
+    onOutboundEnded?: (seconds: number, transcript: string) => void
+  ): Promise<boolean> {
+    const context = this.abilityContext;
+    if (this.voiceActive || this.voiceStarting || !context || !this.foregrounded || !model.connected || model.demo) {
+      outbound?.onOutcome('fallback');
+      return false;
+    }
+    if (!this.voiceExtensionId) await this.refreshVoice();
+    if (!model.connected || model.demo || model !== this.model || !this.voiceExtensionId ||
+      !['voice_ready', 'voice_idle', 'voice_connection_failed', 'voice_timeout', 'voice_disconnected',
+        'voice_audio_unavailable', 'voice_microphone_denied', 'voice_microphone_unavailable', 'voice_target_unavailable'].includes(this.voiceStatus)) {
+      outbound?.onOutcome('fallback');
+      return false;
+    }
+    const extensionId = this.voiceExtensionId;
+    const extensionManager = this.voiceExtensionManager;
+    const protocol = this.voiceProtocol;
+    if (protocol !== 1 && protocol !== 2) {
+      outbound?.onOutcome('fallback');
+      return false;
+    }
+    if (outbound && protocol < 2) {
+      outbound.onOutcome('fallback');
+      return false;
+    }
+    const scope = model.scope();
+    const targetKey = explicitTargetLock
+      ? JSON.stringify([Wire.text(target, 'machine_id'), Wire.text(target, 'session_id')])
+      : model.target();
+    const identity = voiceIdentityKey(scope, targetKey, extensionId, extensionManager);
+    const startVisit = ++this.voiceStartVisit; this.voiceStarting = true; this.voiceDiscoveryGeneration++;
+    let launched = false;
+    try {
+      const permission = this.permissionStatus(MICROPHONE);
+      if (permission === 'not_determined') {
+        try { await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(context, [MICROPHONE] as Permissions[]); }
+        catch (_) { this.voiceStatus = 'voice_microphone_denied'; return false; }
+        if (this.permissionStatus(MICROPHONE) !== 'granted') { this.voiceStatus = 'voice_microphone_denied'; return false; }
+      } else if (permission === 'denied') {
+        try { await abilityAccessCtrl.createAtManager().requestPermissionOnSetting(context, [MICROPHONE] as Permissions[]); }
+        catch (_) { this.voiceStatus = 'voice_microphone_denied'; return false; }
+        if (this.permissionStatus(MICROPHONE) !== 'granted') { this.voiceStatus = 'voice_microphone_denied'; return false; }
+      } else if (permission !== 'granted') {
+        this.voiceStatus = 'voice_microphone_unavailable'; return false;
+      }
+      if (outbound?.abortHandle.aborted) {
+        return false;
+      }
+      if (startVisit !== this.voiceStartVisit || protocol !== this.voiceProtocol ||
+        !this.foregrounded || model !== this.model || !model.connected || model.demo || model.scope() !== scope ||
+        (!explicitTargetLock && (model.target() !== targetKey || targetKey !== this.targetKey)) ||
+        scope !== this.scopeKey ||
+        extensionId !== this.voiceExtensionId || extensionManager !== this.voiceExtensionManager) {
+        return false;
+      }
+
+      this.clearOutboundTracking();
+      this.voiceExplicitTargetLock = explicitTargetLock;
+      this.outboundRequest = outbound;
+      this.outboundOutcomeSettled = false;
+      this.outboundEndedCallback = onOutboundEnded;
+      if (outbound) {
+        this.outboundAbortUnsub = outbound.abortHandle.onAbort(() => {
+          if (this.voiceActive) {
+            this.stopVoice('voice_ready', true).catch(() => undefined);
+          }
+        });
+      }
+
+      this.voiceCallProtocol = protocol;
+      const generation = ++this.voiceCallGeneration;
+      this.voiceDemoMode = false;
+      this.voiceOwnerModel = model;
+      this.voiceIdentity = identity;
+      this.voiceExpectedTarget = target;
+      this.voiceBoundMachine = Wire.text(target, 'machine_id');
+      this.voiceBoundSession = Wire.text(target, 'session_id');
+      this.voiceBoundKind = boundKind || 'session';
+      this.voiceBoundTitle = boundTitle || this.voiceBoundSession;
+      this.voiceBoundTargetKey = targetKey;
+      this.voiceStartedAt = Date.now();
+      this.voiceReady = false;
+      this.voiceEverReady = false;
+      this.voiceResumePending = false;
+      this.voiceResumeAvailable = (this.voiceActive ? this.voiceCallProtocol : this.voiceProtocol) === 2 && this.voiceFeatures.includes('resume');
+      this.voiceRetryAttempt = 0;
+      this.voiceActive = true;
+      this.voiceMuted = false;
+      this.voiceHeld = false;
+      this.voiceReplyActive = false;
+      this.voiceSpeaking = false;
+      this.voiceHearing = false;
+      this.voiceInputLevel = 0;
+      this.voiceOutputLevel = 0;
+      this.voiceAudio.setMuted(false);
+      this.voiceAudio.setLevelListener((inputLvl: number, outputLvl: number): void => {
+        if (!this.voiceActive) return;
+        this.voiceInputLevel = inputLvl;
+        this.voiceOutputLevel = outputLvl;
+        this.voiceSpeaking = this.voiceReplyActive || outputLvl > 0.04;
+        this.voiceHearing = !this.voiceMuted && inputLvl > 0.06 && outputLvl <= 0.04;
+      });
+      this.voiceAudioStarting = false;
+      this.voiceAudioStarted = false;
+      this.voiceCaptions = [];
+      this.voiceRuns = [];
+      this.voiceDismissedRuns = [];
+      this.voiceAskingId = '';
+      this.voiceNotice = '';
+      this.voiceNoticeCode = '';
+      this.voiceStatus = 'voice_connecting';
+      this.voiceSessionHooks?.onStart(context, this.voiceBoundTitle, false);
+      try { DeviceFeatures.onVoiceLifecycle?.(true); } catch (_) {}
+      launched = true;
+      await this.openVoiceConnection(generation, identity, target, false);
+      return this.voiceActive || this.voiceEverReady;
+    } finally {
+      if (startVisit === this.voiceStartVisit) this.voiceStarting = false;
+      if (!launched && outbound && !this.outboundOutcomeSettled) {
+        outbound.onOutcome('fallback');
+      }
+    }
   }
 
   async endVoice(): Promise<void> { await this.stopVoice('voice_ready'); }
@@ -492,7 +1084,177 @@ export class DeviceFeatures {
   setVoiceMuted(muted: boolean): void {
     if (!this.voiceActive) return;
     this.voiceMuted = muted;
+    if (muted) {
+      this.voiceHearing = false;
+      this.voiceInputLevel = 0;
+      this.voiceBarge.reset();
+    }
     this.voiceAudio.setMuted(muted);
+    this.voiceSessionHooks?.onMute(muted);
+  }
+
+  sayVoiceText(text: string): boolean {
+    const clean = (text || '').trim();
+    if (!clean || !this.voiceActive || !this.voiceReady) return false;
+    if (this.voiceNoticeCode === 'text_not_sent' || this.voiceNotice === 'text_not_sent') {
+      this.voiceNotice = '';
+      this.voiceNoticeCode = '';
+    }
+    if (this.voiceDemoMode) {
+      const id = ++this.voiceDemoCounter;
+      this.voiceCaptions = this.voiceCaptions.concat([
+        new DeviceVoiceLine('demo:u:' + String(id), 'user', clean, true),
+        new DeviceVoiceLine('demo:a:' + String(id), 'assistant', 'Got it — handling "' + clean + '" in voice chat.', true)
+      ]);
+      return true;
+    }
+    if (!this.voiceTransport) return false;
+    return this.voiceTransport.send(JSON.stringify(Wire.payload(['type', 'text'], ['text', clean])));
+  }
+
+  canResendVoiceRun(runId: string): boolean {
+    if (!this.voiceActive || !this.voiceReady) return false;
+    if (!this.voiceDemoMode && !this.voiceTransport) return false;
+    const run = this.voiceRuns.find((item: DeviceVoiceRun) => item.id === runId);
+    if (!run || run.state !== 'refused' || run.seenGeneration !== this.voiceConnectionGeneration) return false;
+    if (run.code === 'unprompted') {
+      return run.resendable && this.voiceFeatures.includes('speech_gate') && run.task.trim().length > 0;
+    }
+    return true;
+  }
+
+  resendVoiceRun(runId: string, clearingDraft: boolean = false): boolean {
+    if (!this.canResendVoiceRun(runId)) return false;
+    const run = this.voiceRuns.find((item: DeviceVoiceRun) => item.id === runId);
+    if (!run) return false;
+    if (clearingDraft && !run.clearable) return false;
+    if (this.voiceDemoMode) {
+      run.state = 'working';
+      run.code = '';
+      this.voiceCaptions = this.voiceCaptions.concat([
+        new DeviceVoiceLine('demo:r:' + String(++this.voiceDemoCounter), 'assistant', 'Sent: ' + (run.task || run.id), true)
+      ]);
+      return true;
+    }
+    const payload = clearingDraft
+      ? Wire.payload(['type', 'id', 'clear_draft'], ['resend', runId, run.clearable])
+      : Wire.payload(['type', 'id'], ['resend', runId]);
+    return this.voiceTransport?.send(JSON.stringify(payload)) === true;
+  }
+
+  dismissVoiceRun(runId: string): void {
+    if (!runId || this.voiceDismissedRuns.includes(runId)) return;
+    this.voiceDismissedRuns = this.voiceDismissedRuns.concat([runId]);
+  }
+
+  async loadVoiceVoices(force: boolean = false): Promise<void> {
+    const model = this.voiceOwnerModel || this.model;
+    if (!model || !this.voiceExtensionId) return;
+    const ownerKey = JSON.stringify([this.voiceExtensionId, this.voiceExtensionManager]);
+    if (!force && this.voiceVoicesState === 'loaded' && this.voiceVoicesLoadedModel === this.voiceModel &&
+      this.voiceVoicesLoadedOwner === ownerKey) return;
+    if (this.voiceDemoMode || model.demo) {
+      this.voiceVoiceIds = ['alloy', 'nova', 'shimmer', 'echo'];
+      this.voiceVoiceNames = ['Alloy', 'Nova', 'Shimmer', 'Echo'];
+      this.voiceDefaultTimbre = 'alloy';
+      this.voiceVoicesLoadedModel = this.voiceModel;
+      this.voiceVoicesLoadedOwner = ownerKey;
+      this.voiceVoicesState = 'loaded';
+      return;
+    }
+    const targetExtensionId = this.voiceExtensionId;
+    const targetManager = this.voiceExtensionManager;
+    this.voiceVoicesState = 'loading';
+    try {
+      const path = voiceVoicesPath(targetExtensionId, this.voiceModel);
+      const headers = this.voiceRequestHeaders(model, targetManager);
+      const raw = headers
+        ? await model.repo().call(path, 'GET', {}, '', undefined, false, undefined, false, undefined, headers)
+        : await model.repo().call(path);
+      if (this.voiceExtensionId !== targetExtensionId || this.voiceExtensionManager !== targetManager) return;
+      const rawVoices = raw['voices'];
+      const ids: string[] = [];
+      const names: string[] = [];
+      if (Array.isArray(rawVoices)) {
+        for (const item of rawVoices as Object[]) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+          const rec = item as Record<string, Object>;
+          const id = Wire.text(rec, 'id').trim();
+          if (!id || ids.includes(id)) continue;
+          ids.push(id);
+          names.push(Wire.text(rec, 'name').trim() || id);
+        }
+      }
+      this.voiceVoiceIds = ids;
+      this.voiceVoiceNames = names;
+      this.voiceDefaultTimbre = Wire.text(raw, 'default').trim();
+      this.voiceVoicesLoadedModel = this.voiceModel;
+      this.voiceVoicesLoadedOwner = ownerKey;
+      this.voiceVoicesState = 'loaded';
+    } catch (_) {
+      if (this.voiceExtensionId === targetExtensionId && this.voiceExtensionManager === targetManager) {
+        this.voiceVoicesState = 'failed';
+      }
+    }
+  }
+
+  async loadVoiceModelPurpose(owner?: ClientModel): Promise<Record<string, Object> | undefined> {
+    const model = owner || this.voiceOwnerModel || this.model;
+    if (!model || !this.voiceExtensionId || this.voiceDemoMode || model.demo) return undefined;
+    const path = voiceModelPurposePath(this.voiceExtensionId);
+    const headers = this.voiceRequestHeaders(model, this.voiceExtensionManager);
+    try {
+      return headers
+        ? await model.repo().call(path, 'GET', {}, '', undefined, false, undefined, false, undefined, headers)
+        : await model.repo().call(path);
+    } catch (error) {
+      if (error instanceof HttpFailure && error.status === 404) return undefined;
+      throw error as Error;
+    }
+  }
+
+  voiceSettingsDestination(noticeCode: string = this.voiceNoticeCode): VoiceSettingsDestination | undefined {
+    const model = this.voiceOwnerModel || this.model;
+    const target: VoiceSettingsTarget | undefined = voiceSettingsTargetForNotice(
+      this.voiceExtensionId,
+      this.voiceExtensionManager,
+      noticeCode,
+      model?.rosterDefaultId,
+      model?.profile?.manager,
+    );
+    if (!target) return undefined;
+    const row = new ResourceRow(target.id, target.id, 'settings_detail');
+    row.group = model?.profile?.id || '';
+    row.manager = target.manager;
+    const destination: VoiceSettingsDestination = { page: target.page, row: row };
+    return destination;
+  }
+
+  async setVoiceSpeechGate(enabled: boolean): Promise<void> {
+    this.voiceSpeechGate = enabled;
+    const model = this.voiceOwnerModel || this.model;
+    if (!this.voiceExtensionId || this.voiceDemoMode || model?.demo) return;
+    const key = voiceSpeechGatePreferenceKey(this.voicePreferenceGroup(model), this.voiceExtensionId, this.voiceExtensionManager);
+    await this.saveVoicePreference(key, enabled ? 'true' : 'false');
+  }
+
+  async changeVoiceTimbre(voiceId: string): Promise<void> {
+    const clean = (voiceId || '').trim();
+    if (!clean || clean === this.voiceTimbre) return;
+    this.voiceTimbre = clean;
+    const model = this.voiceOwnerModel || this.model;
+    if (this.voiceExtensionId && !this.voiceDemoMode && !model?.demo) {
+      const key = voiceTimbrePreferenceKey(this.voicePreferenceGroup(model), this.voiceExtensionId, this.voiceExtensionManager);
+      await this.saveVoicePreference(key, clean);
+    }
+    if (!this.voiceActive || this.voiceDemoMode) return;
+    const expected = this.voiceExpectedTarget;
+    if (!expected || !this.voiceIdentity) return;
+    const stream = this.voiceTransport;
+    this.voiceTransport = undefined;
+    stream?.close();
+    await this.voiceAudio.stop();
+    await this.openVoiceConnection(this.voiceCallGeneration, this.voiceIdentity, expected, this.voiceResumeAvailable);
   }
 
   private voiceTarget(protocol: number = this.voiceActive ? this.voiceCallProtocol : this.voiceProtocol): Record<string, Object> | undefined {
@@ -505,9 +1267,13 @@ export class DeviceFeatures {
 
   private voiceCallCurrent(generation: number, identity: string): boolean {
     const model = this.model;
-    return generation === this.voiceCallGeneration && this.voiceActive && !!model && model === this.voiceOwnerModel &&
-      model.scope() === this.scopeKey && model.target() === this.targetKey && identity === this.voiceIdentity &&
-      identity === JSON.stringify([model.scope(), model.target(), this.voiceExtensionId]) && this.foregrounded;
+    if (generation !== this.voiceCallGeneration || !this.voiceActive || !model || model !== this.voiceOwnerModel ||
+      model.scope() !== this.scopeKey || identity !== this.voiceIdentity || !(this.foregrounded || this.backgroundVoiceKept)) {
+      return false;
+    }
+    const boundKey = (this.voiceEverReady || this.voiceExplicitTargetLock) ? this.voiceBoundTargetKey : model.target();
+    if (!this.voiceEverReady && !this.voiceExplicitTargetLock && model.target() !== this.targetKey) return false;
+    return identity === voiceIdentityKey(model.scope(), boundKey, this.voiceExtensionId, this.voiceExtensionManager);
   }
 
   private voiceCurrent(generation: number, connectionGeneration: number, identity: string): boolean {
@@ -524,7 +1290,7 @@ export class DeviceFeatures {
     this.voiceReady = false;
     this.voiceStatus = resume ? 'voice_reconnecting' : 'voice_connecting';
     try {
-      stream = model.repo().transport.stream('/api/v1/extensions/' + encodeURIComponent(this.voiceExtensionId) + '/ws');
+      stream = model.repo().transport.stream(voiceWebSocketPath(this.voiceExtensionId, this.voiceExtensionManager));
       this.voiceTransport = stream;
       await stream.connect((payload: string) => {
         if (this.voiceCurrent(generation, connectionGeneration, identity)) {
@@ -536,7 +1302,10 @@ export class DeviceFeatures {
           this.handleVoiceDisconnect(generation, connectionGeneration, identity, target, stream, undefined).catch(() => undefined);
         }
       }, (payload: ArrayBuffer) => {
-        if (this.voiceCurrent(generation, connectionGeneration, identity) && this.voiceReady) this.voiceAudio.enqueue(payload);
+        if (this.voiceCurrent(generation, connectionGeneration, identity) && this.voiceReady &&
+          this.voicePcmAccepted === this.voicePcmGen) {
+          this.voiceAudio.enqueue(payload);
+        }
       });
       if (!this.voiceCurrent(generation, connectionGeneration, identity)) { stream.close(); return; }
       if (!stream.send(JSON.stringify(this.voiceStartFrame(target, resume)))) throw new Error('voice_start_not_queued');
@@ -555,7 +1324,17 @@ export class DeviceFeatures {
   private voiceStartFrame(target: Record<string, Object>, resume: boolean): Record<string, Object> {
     // Legacy voice always addresses this manager's main chat and has no target/resume frames.
     if (this.voiceCallProtocol === 1) return Wire.payload(['type'], ['start']);
-    const start = Wire.payload(['type', 'protocol', 'target'], ['start', 2, target]);
+    const start = Wire.payload(['type', 'protocol', 'target', 'speech_gate'], ['start', 2, target, this.voiceSpeechGate]);
+    const echoCancel = this.voiceAudio.plannedCancelsEcho();
+    this.voiceSentEchoCancellation = echoCancel;
+    start['echo_cancellation'] = echoCancel;
+    if (this.voiceTimbre) start['voice'] = this.voiceTimbre;
+    if (this.outboundRequest) {
+      const outboundFields = buildOutboundVoiceStartFields(this.outboundRequest.callId, this.outboundRequest.contextPacket);
+      for (const k of Object.keys(outboundFields)) {
+        start[k] = outboundFields[k];
+      }
+    }
     const recent = this.recentVoiceLines();
     if (recent.length > 0) start['recent'] = recent;
     if (resume && this.voiceResumeAvailable) {
@@ -582,6 +1361,11 @@ export class DeviceFeatures {
     this.voiceAudioStarting = false;
     this.voiceAudioStarted = false;
     this.voiceAskingId = '';
+    this.voiceReplyActive = false;
+    this.voiceSpeaking = false;
+    this.voiceBarge.reset();
+    this.acceptVoicePcm();
+    this.voiceAudio.setCaptureMeterListener(undefined);
     this.voiceAudio.clear();
     stream?.close();
     await this.voiceAudio.stop();
@@ -635,13 +1419,32 @@ export class DeviceFeatures {
     this.voiceReadyTimer = -1;
     this.voiceStableTimer = -1;
     this.voiceRetryTimer = -1;
-    this.voiceStartVisit++; this.voiceStarting = false; this.voiceCallProtocol = 0;
+    const wasEverReady = this.voiceEverReady;
+    const elapsedSec = this.voiceStartedAt > 0 ? Math.max(0, Math.floor((Date.now() - this.voiceStartedAt) / 1000)) : 0;
+    const endedTranscript = this.outboundEndedCallback ? this.formatVoiceCaptionsTranscript() : '';
+    const endedCb = this.outboundEndedCallback;
+    this.settleOutboundOutcome('fallback');
+    this.clearOutboundTracking();
+    this.voiceStartVisit++; this.voiceStarting = false; this.voiceCallProtocol = 0; this.voiceExplicitTargetLock = false;
     this.voiceCallGeneration++;
     this.voiceConnectionGeneration++;
     this.voiceReady = false;
     this.voiceIdentity = '';
     this.voiceOwnerModel = undefined;
     this.voiceExpectedTarget = undefined;
+    this.voiceBoundMachine = '';
+    this.voiceBoundSession = '';
+    this.voiceBoundKind = '';
+    this.voiceBoundTitle = '';
+    this.voiceBoundTargetKey = '';
+    this.voiceStartedAt = 0;
+    this.voiceInputLevel = 0;
+    this.voiceOutputLevel = 0;
+    this.voiceReplyActive = false;
+    this.voiceSpeaking = false;
+    this.voiceHearing = false;
+    this.voiceHeld = false;
+    this.voiceDemoMode = false;
     this.voiceResumeAvailable = false;
     this.voiceEverReady = false;
     this.voiceResumePending = false;
@@ -650,18 +1453,34 @@ export class DeviceFeatures {
     this.voiceAudioStarting = false;
     this.voiceAudioStarted = false;
     this.voiceAskingId = '';
+    const wasVoiceActive = this.voiceActive;
     const stream = this.voiceTransport;
     this.voiceTransport = undefined;
     this.voiceActive = false;
+    this.backgroundVoiceKept = false;
     this.voiceMuted = false;
+    if (wasVoiceActive) {
+      try { DeviceFeatures.onVoiceLifecycle?.(false); } catch (_) {}
+      this.starterDialer.markLiveEnded();
+    }
+    if (endedCb && wasEverReady) {
+      try { endedCb(elapsedSec, endedTranscript); } catch (_) {}
+    }
     if (this.voiceExtensionId) this.voiceStatus = status;
     else this.voiceStatus = 'voice_unavailable';
+    this.voiceAudio.setLevelListener(undefined);
+    this.voiceAudio.setCaptureMeterListener(undefined);
+    this.voiceBarge.resetAll();
+    this.acceptVoicePcm();
     this.voiceAudio.clear();
     stream?.close();
+    this.voiceSessionHooks?.onEnd();
     if (clearConversation) {
       this.voiceRuns = [];
       this.voiceCaptions = [];
+      this.voiceDismissedRuns = [];
       this.voiceNotice = '';
+      this.voiceNoticeCode = '';
     }
     await this.voiceAudio.stop();
   }
@@ -687,10 +1506,15 @@ export class DeviceFeatures {
         return;
       }
       if (this.voiceReady) return;
+      if (this.outboundRequest?.abortHandle.aborted) {
+        this.stopVoice('voice_ready', true).catch(() => undefined);
+        return;
+      }
       if (this.voiceReadyTimer !== -1) clearTimeout(this.voiceReadyTimer);
       this.voiceReadyTimer = -1;
       this.voiceReady = true;
       this.voiceEverReady = true;
+      this.settleOutboundOutcome('ready');
       if (this.voiceStableTimer !== -1) clearTimeout(this.voiceStableTimer);
       this.voiceStableTimer = setTimeout(() => {
         this.voiceStableTimer = -1;
@@ -699,6 +1523,10 @@ export class DeviceFeatures {
       this.voiceResumePending = false;
       this.voiceFeatures = protocol === 2 ? Wire.strings(frame, 'features') : [];
       this.voiceResumeAvailable = (this.voiceActive ? this.voiceCallProtocol : this.voiceProtocol) === 2 && this.voiceFeatures.includes('resume');
+      const readyModel = Wire.text(frame, 'model').trim();
+      if (readyModel) this.voiceModel = readyModel;
+      const readyVoice = Wire.text(frame, 'voice').trim();
+      if (readyVoice) this.voiceTimbre = readyVoice;
       this.voiceInputRate = inputRate;
       this.voiceOutputRate = outputRate;
       this.voiceStatus = 'voice_starting_audio';
@@ -710,13 +1538,41 @@ export class DeviceFeatures {
         if (!this.voiceCurrent(generation, connectionGeneration, identity)) return;
         this.voiceAudioStarting = false;
         this.voiceAudioStarted = true;
+        this.voiceAudio.setCaptureMeterListener((rawRms: number, durationMs: number): void => {
+          if (!this.voiceCurrent(generation, connectionGeneration, identity)) return;
+          const armed = this.voiceReady && !this.voiceDemoMode && !this.voiceMuted && !this.voiceHeld &&
+            this.voiceAudio.cancelsEcho() && (this.voiceReplyActive || this.voiceSpeaking || this.voiceAudio.hasQueuedPlayback());
+          if (this.voiceBarge.push(rawRms, durationMs, armed)) {
+            this.interrupt();
+          }
+        });
+        if (this.voiceCallProtocol === 2 && this.voiceAudio.cancelsEcho() !== this.voiceSentEchoCancellation) {
+          this.voiceSentEchoCancellation = this.voiceAudio.cancelsEcho();
+          this.voiceTransport?.send(JSON.stringify(buildVoiceAudioCapabilitiesFrame(this.voiceSentEchoCancellation)));
+        }
         if (this.voiceReady) this.voiceStatus = 'voice_listening';
       }).catch(() => {
         if (this.voiceCurrent(generation, connectionGeneration, identity)) this.stopVoice('voice_audio_unavailable').catch(() => undefined);
       });
       return;
     }
-    if (type === 'clear') { this.voiceAudio.clear(); return; }
+    if (type === 'clear') {
+      this.voiceReplyActive = false;
+      this.voiceSpeaking = false;
+      this.voiceOutputLevel = 0;
+      this.voiceAudio.clear();
+      this.voiceBarge.reset();
+      this.acceptVoicePcm();
+      return;
+    }
+    if (type === 'state') {
+      const stateVal = Wire.text(frame, 'state');
+      this.voiceReplyActive = stateVal === 'speaking';
+      this.voiceSpeaking = stateVal === 'speaking';
+      this.voiceHearing = stateVal === 'hearing';
+      if (!this.voiceSpeaking) this.voiceBarge.reset();
+      return;
+    }
     if (type === 'transcript') { this.updateVoiceCaption(frame, connectionGeneration); return; }
     if (type === 'tool') {
       const id = Wire.text(frame, 'id');
@@ -724,6 +1580,19 @@ export class DeviceFeatures {
       if (Wire.bool(frame, 'done')) this.voiceTools.delete(id);
       else if (this.voiceTools.has(id) || this.voiceTools.size < 16) this.voiceTools.set(id, Wire.text(frame, 'label', tr('working')).slice(0, 256));
       const labels = Array.from(this.voiceTools.values()); this.voiceToolLabel = labels.length ? labels[labels.length - 1] : '';
+      return;
+    }
+    if (type === 'reply') {
+      const stateVal = Wire.text(frame, 'state');
+      if (stateVal === 'start') {
+        this.acceptVoicePcm();
+        this.voiceReplyActive = true;
+        this.voiceSpeaking = true;
+      } else if (stateVal === 'end') {
+        this.voiceReplyActive = false;
+        this.voiceSpeaking = false;
+        this.voiceBarge.reset();
+      }
       return;
     }
     if (this.voiceCallProtocol === 1 && ['run', 'ask', 'link'].includes(type)) return;
@@ -738,9 +1607,9 @@ export class DeviceFeatures {
       return;
     }
     if (type === 'error') {
+      this.voiceNoticeCode = Wire.text(frame, 'code');
       this.voiceNotice = Wire.text(frame, 'message');
       if (Wire.bool(frame, 'fatal')) this.stopVoice('voice_connection_failed').catch(() => undefined);
-      else this.voiceStatus = 'voice_error';
     }
   }
 
@@ -776,18 +1645,20 @@ export class DeviceFeatures {
     const values: DeviceVoiceRunUpdate = {
       task: Wire.text(frame, 'task'), state: state, msgIds: Wire.strings(frame, 'msg_ids'),
       baseSeq: base, startedAt: startedAt, code: Wire.text(frame, 'code'), message: Wire.text(frame, 'message'),
-      draft: Wire.text(frame, 'draft'), clearable: Wire.text(frame, 'clearable')
+      draft: Wire.text(frame, 'draft'), clearable: Wire.text(frame, 'clearable'),
+      resendable: Wire.bool(frame, 'resendable')
     };
     const existing = this.voiceRuns.find((run: DeviceVoiceRun) => run.id === id);
     if (existing) {
       existing.task = values.task; existing.state = values.state; existing.msgIds = values.msgIds;
       existing.baseSeq = values.baseSeq; existing.startedAt = values.startedAt; existing.code = values.code;
       existing.message = values.message; existing.draft = values.draft; existing.clearable = values.clearable;
+      existing.resendable = values.resendable;
       existing.seenGeneration = connectionGeneration;
       return;
     }
     this.voiceRuns.push(new DeviceVoiceRun(id, values.task, values.state, values.msgIds, values.baseSeq,
-      values.startedAt, values.code, values.message, values.draft, values.clearable));
+      values.startedAt, values.code, values.message, values.draft, values.clearable, values.resendable));
     this.voiceRuns[this.voiceRuns.length - 1].seenGeneration = connectionGeneration;
     if (this.voiceRuns.length > VOICE_RUN_LIMIT) {
       const completed = this.voiceRuns.findIndex((run: DeviceVoiceRun) => !run.isOpen());
@@ -832,14 +1703,18 @@ export class DeviceFeatures {
       new DevicePermissionRow('calendar_read', 'calendar', CALENDAR_READ, this.permissionStatus(CALENDAR_READ)),
       new DevicePermissionRow('calendar_write', 'calendar', CALENDAR_WRITE, this.permissionStatus(CALENDAR_WRITE)),
       new DevicePermissionRow('location', 'location', LOCATION, this.permissionStatus(LOCATION)),
-      new DevicePermissionRow('clipboard_read', 'clipboard', PASTEBOARD_READ, this.permissionStatus(PASTEBOARD_READ))
+      new DevicePermissionRow('clipboard_read', 'clipboard', PASTEBOARD_READ, this.permissionStatus(PASTEBOARD_READ)),
+      new DevicePermissionRow('photos', 'photos', PHOTOS_READ, this.permissionStatus(PHOTOS_READ))
     ];
   }
 
   private usable(tool: DeviceToolDefinition): boolean {
     if (tool.foregroundOnly && !this.foregrounded) return false;
-    if (tool.source==='phone_native_alarms' && !this.alarmAccess) return false;
-    if (tool.name === 'phone_location_search' && !canIUse('SystemCapability.Location.Location.Geocoder')) return false;
+    if (tool.source === 'phone_native_alarms' && !this.alarmAccess) return false;
+    if (tool.source === 'notifications' && !this.notificationsEnabled) return false;
+    for (const cap of tool.syscaps) {
+      if (!safeCanIUse(cap)) return false;
+    }
     for (const permission of tool.permissions) {
       if (this.permissionStatus(permission) !== 'granted') return false;
     }
@@ -866,9 +1741,12 @@ export class DeviceFeatures {
       if (!this.owns(owner)) return;
       const id = await this.deviceId();
       if (!this.owns(owner)) return;
-      const alarmAccess=await phoneAlarmGranted();
+      let notificationsEnabled = false;
+      try { notificationsEnabled = await notificationManager.isNotificationEnabled(); } catch (_) { notificationsEnabled = false; }
+      const alarmAccess = await phoneAlarmGranted();
       if (!this.owns(owner)) return;
-      this.alarmAccess=alarmAccess;
+      this.notificationsEnabled = notificationsEnabled;
+      this.alarmAccess = alarmAccess;
       const selected = this.catalog.filter((tool: DeviceToolDefinition) => this.usable(tool));
       const tools = selected.map((tool: DeviceToolDefinition): Object => tool.wire());
       const modelName = deviceInfo.productModel || deviceInfo.softwareModel || '';
@@ -900,35 +1778,153 @@ export class DeviceFeatures {
     return id;
   }
 
+  private resetVoiceExtensionCache(): void {
+    this.voiceVoiceIds = [];
+    this.voiceVoiceNames = [];
+    this.voiceDefaultTimbre = '';
+    this.voiceVoicesLoadedModel = '';
+    this.voiceVoicesLoadedOwner = '';
+    this.voiceVoicesState = 'idle';
+    this.voiceTimbre = '';
+    this.voiceModel = '';
+    this.voiceSpeechGate = true;
+  }
+
+  private resetVoiceExtensionState(status: string = 'voice_unavailable', preserveCallsOffer: boolean = false): void {
+    this.voiceExtensionId = '';
+    this.voiceExtensionManager = '';
+    this.voiceFeatures = [];
+    this.voiceResumeAvailable = false;
+    this.voiceNotice = '';
+    this.voiceNoticeCode = '';
+    if (!preserveCallsOffer) this.voiceCallsOffer = undefined;
+    this.resetVoiceExtensionCache();
+    this.voiceStatus = status;
+  }
+
+  private voicePreferenceGroup(model?: ClientModel): string {
+    const owner = model || this.voiceOwnerModel || this.model;
+    return (owner?.profile?.id || '').trim() || (owner?.demo ? 'demo' : '');
+  }
+
+  private voiceRequestHeaders(model: ClientModel, manager: string = this.voiceExtensionManager): Record<string, string> | undefined {
+    return voiceExtensionHeaders(manager, model.profile?.manager, model.rosterDefaultId);
+  }
+
+  private async readVoicePreference(key: string, fallback: string = ''): Promise<string> {
+    if (!key) return fallback;
+    const context = this.abilityContext;
+    if (context) {
+      try {
+        const store = await preferences.getPreferences(context, 'persona.device-features');
+        const value = store.getSync(key, '') as string;
+        if (typeof value === 'string' && value.length > 0) {
+          this.voicePrefsMemory.set(key, value);
+          return value;
+        }
+      } catch (_) {}
+    }
+    return this.voicePrefsMemory.get(key) ?? fallback;
+  }
+
+  private async saveVoicePreference(key: string, value: string): Promise<void> {
+    if (!key) return;
+    this.voicePrefsMemory.set(key, value);
+    const context = this.abilityContext;
+    if (context) {
+      try {
+        const store = await preferences.getPreferences(context, 'persona.device-features');
+        store.putSync(key, value);
+        await store.flush();
+      } catch (_) {}
+    }
+  }
+
+  private async loadVoicePreferences(model: ClientModel, extensionId: string, manager: string): Promise<void> {
+    const group = this.voicePreferenceGroup(model);
+    const savedTimbre = await this.readVoicePreference(voiceTimbrePreferenceKey(group, extensionId, manager), '');
+    const savedGate = await this.readVoicePreference(voiceSpeechGatePreferenceKey(group, extensionId, manager), 'true');
+    if (this.voiceExtensionId !== extensionId || this.voiceExtensionManager !== manager || this.model !== model) return;
+    this.voiceTimbre = savedTimbre;
+    this.voiceSpeechGate = savedGate !== 'false';
+  }
+
   private async refreshVoice(): Promise<void> {
     const model = this.model;
     if (this.voiceActive || this.voiceStarting) return;
     const discovery = ++this.voiceDiscoveryGeneration;
     const scope = model?.scope() || '', target = model?.target() || '';
     if (!model?.connected || model.demo) {
-      this.voiceExtensionId = ''; this.voiceFeatures = []; this.voiceResumeAvailable = false;
-      this.voiceStatus = 'voice_unavailable'; return;
+      this.resetVoiceExtensionState('voice_unavailable');
+      return;
     }
     try {
       const repo = model.repo();
-      const response = await repo.call('/api/v1/extensions');
+      const listHeaders = voiceDiscoveryHeaders(model.profile?.manager);
+      const langHeaders = speechSetupAcceptLanguageHeader(model.language || 'default', i18n.getSystemLocale());
+      const setupPromise = repo.call(
+        SPEECH_SETUP_PATH,
+        'GET',
+        {},
+        '',
+        () => discovery === this.voiceDiscoveryGeneration && this.model === model && model.connected && !model.demo &&
+          model.scope() === scope && model.target() === target,
+        false,
+        undefined,
+        false,
+        undefined,
+        langHeaders
+      ).catch(() => ({} as Record<string, Object>));
+      const response = listHeaders
+        ? await repo.call('/api/v1/extensions', 'GET', {}, '', undefined, false, undefined, false, undefined, listHeaders)
+        : await repo.call('/api/v1/extensions');
+      const setupRaw = await setupPromise;
       if (this.voiceActive || this.voiceStarting || discovery !== this.voiceDiscoveryGeneration || this.model !== model || !model.connected || model.demo ||
         model.scope() !== scope || model.target() !== target) return;
+      const parsedSetup = parseSpeechSetup(setupRaw);
+      this.voiceCallsOffer = parsedSetup ? speechSetupNeedOffer(parsedSetup.calls) : undefined;
       const rows = Wire.rows(response, 'extensions');
       const voice = rows.find((row: Record<string, Object>) => Wire.text(row, 'kind') === 'voice' && Wire.text(row, 'status') === 'running');
-      if (!voice) {
-        this.voiceExtensionId = ''; this.voiceFeatures = []; this.voiceResumeAvailable = false;
-        this.voiceStatus = 'voice_unavailable'; return;
+      const waiting = !voice
+        ? rows.find((row: Record<string, Object>) => Wire.text(row, 'kind') === 'voice' && Wire.text(row, 'status') === 'needs_setup')
+        : undefined;
+      const picked = voice || waiting;
+      if (!picked) {
+        this.resetVoiceExtensionState('voice_unavailable', true);
+        return;
       }
-      const id = Wire.text(voice, 'id');
+      const id = Wire.text(picked, 'id');
       if (!id || !/^[A-Za-z0-9._-]{1,128}$/.test(id)) {
-        this.voiceExtensionId = ''; this.voiceFeatures = []; this.voiceResumeAvailable = false;
-        this.voiceStatus = 'voice_unavailable'; return;
+        this.resetVoiceExtensionState('voice_unavailable');
+        return;
+      }
+      const manager = resolveVoiceExtensionManagerFromRow(picked, model.rosterDefaultId);
+      if (this.voiceExtensionId !== id || this.voiceExtensionManager !== manager) {
+        this.voiceNotice = '';
+        this.voiceNoticeCode = '';
+        this.resetVoiceExtensionCache();
       }
       this.voiceExtensionId = id;
+      this.voiceExtensionManager = manager;
+      if (!voice) {
+        this.voiceFeatures = [];
+        this.voiceResumeAvailable = false;
+        this.voiceNotice = '';
+        this.voiceNoticeCode = '';
+        await this.loadVoicePreferences(model, id, manager);
+        if (this.voiceActive || this.voiceStarting || discovery !== this.voiceDiscoveryGeneration || this.model !== model || !model.connected || model.demo ||
+          model.scope() !== scope || model.target() !== target) return;
+        this.voiceStatus = 'voice_needs_setup';
+        return;
+      }
       let info: Record<string, Object>;
-      try { info = await repo.call('/api/v1/extensions/' + encodeURIComponent(id) + '/info'); }
-      catch (error) {
+      const infoPath = voiceInfoPath(id);
+      const headers = this.voiceRequestHeaders(model, manager);
+      try {
+        info = headers
+          ? await repo.call(infoPath, 'GET', {}, '', undefined, false, undefined, false, undefined, headers)
+          : await repo.call(infoPath);
+      } catch (error) {
         if (!(error instanceof HttpFailure) || error.status !== 404) throw error as Error;
         info = Wire.payload(['protocol'], [1]);
       }
@@ -940,12 +1936,19 @@ export class DeviceFeatures {
       this.voiceProtocol = highest >= 2 ? 2 : 1;
       this.voiceFeatures = this.voiceProtocol === 2 ? Wire.strings(info, 'features') : [];
       this.voiceResumeAvailable = (this.voiceActive ? this.voiceCallProtocol : this.voiceProtocol) === 2 && this.voiceFeatures.includes('resume');
-      if (Wire.bool(info, 'needs_setup') || Wire.text(info, 'setup') === 'required') { this.voiceStatus = 'voice_needs_setup'; return; }
+      await this.loadVoicePreferences(model, id, manager);
+      if (this.voiceActive || this.voiceStarting || discovery !== this.voiceDiscoveryGeneration || this.model !== model || !model.connected || model.demo ||
+        model.scope() !== scope || model.target() !== target) return;
+      if (Wire.bool(info, 'needs_setup') || Wire.text(info, 'setup') === 'required') {
+        this.voiceNotice = '';
+        this.voiceNoticeCode = '';
+        this.voiceStatus = 'voice_needs_setup';
+        return;
+      }
       this.voiceStatus = this.voiceTarget() ? 'voice_ready' : this.voiceProtocol === 1 ? 'voice_main_only' : 'voice_target_unavailable';
     } catch (_) {
       if (discovery === this.voiceDiscoveryGeneration && this.model === model && model.scope() === scope && model.target() === target) {
-        this.voiceExtensionId = ''; this.voiceFeatures = []; this.voiceResumeAvailable = false;
-        this.voiceStatus = 'voice_unavailable';
+        this.resetVoiceExtensionState('voice_unavailable');
       }
     }
   }
@@ -967,7 +1970,9 @@ export class DeviceFeatures {
       if (this.sameOwner(this.callOwners.get(key), owner)) this.sendResult(callId, await existing, owner);
       return;
     }
-    if (!this.foregrounded) {
+    const toolDef = this.catalog.find((item: DeviceToolDefinition) => item.name === name);
+    const allowBackgroundRead = !!toolDef && !toolDef.foregroundOnly && !toolDef.write;
+    if (!this.foregrounded && !allowBackgroundRead) {
       this.sendResult(callId, resultText('Persona entered the background before the phone action started. Nothing was run.', true), owner);
       return;
     }
@@ -981,7 +1986,7 @@ export class DeviceFeatures {
     if (this.callPending.get(key) === promise) this.callPending.delete(key);
     this.callState.delete(key);
     this.remember(key, owner, result);
-    if (this.foregrounded) this.sendResult(callId, result, owner);
+    if (this.foregrounded || allowBackgroundRead) this.sendResult(callId, result, owner);
   }
 
   private async runWithDeadline(key: string, call: RunningCall, name: string, args: Record<string, Object>): Promise<DeviceResult> {
@@ -989,6 +1994,7 @@ export class DeviceFeatures {
     const expired = new Promise<DeviceResult>((resolve) => {
       deadline = setTimeout(() => {
         call.expired = true; call.confirmCancel?.();
+        if (name === 'phone_document_scan') documentScanBridge.cancelActive();
         resolve(resultText('The phone action timed out after 90 seconds. Check whether it completed before trying again.', true));
       }, TOOL_TIMEOUT_MS);
     });
@@ -1000,11 +2006,19 @@ export class DeviceFeatures {
     return result;
   }
 
+  private async resolveDeviceLocked(): Promise<boolean> {
+    if (this.lockedOverride !== undefined) return this.lockedOverride;
+    return await isDeviceScreenLocked();
+  }
+
   private async runTool(call: RunningCall, name: string, args: Record<string, Object>): Promise<DeviceResult> {
     const tool = this.catalog.find((item: DeviceToolDefinition) => item.name === name);
     if (!tool) return resultText('Unknown phone tool: ' + name + '.', true);
-    if (tool.source==='phone_native_alarms' && (!this.alarmAccess || !await phoneAlarmGranted())) return resultText('Alarm access is unavailable. Review Alarms and Timers on the phone.',true);
-    if (tool.foregroundOnly && !this.foregrounded) return resultText('This phone action is only available while Persona is on screen.', true);
+    if (tool.source === 'phone_native_alarms' && (!this.alarmAccess || !await phoneAlarmGranted())) return resultText('Alarm access is unavailable. Review Alarms and Timers on the phone.', true);
+    for (const cap of tool.syscaps) {
+      if (!safeCanIUse(cap)) return resultText('Capability is unavailable on this HarmonyOS device: ' + cap + '.', true);
+    }
+    if (tool.foregroundOnly && !this.foregrounded && name !== 'phone_health_request_access') return resultText('This phone action is only available while Persona is on screen.', true);
     for (const permission of tool.permissions) {
       if (this.permissionStatus(permission) === 'not_determined') {
         await this.requestNativePermission(permission);
@@ -1019,8 +2033,11 @@ export class DeviceFeatures {
       const context = this.abilityContext;
       if (!context) return resultText('The phone window is unavailable.', true);
       if (name === 'phone_contacts_create' || name === 'phone_contacts_update') plan = await prepareContactWrite(context, args, name === 'phone_contacts_update');
-      else if (tool.source==='phone_native_alarms') plan=await nativeAlarmPlan(context,name,args);
+      else if (tool.source === 'phone_native_alarms') plan = await nativeAlarmPlan(context, name, args);
       else if (name === 'phone_calendar_update_event' || name === 'phone_calendar_delete_event') plan = await prepareCalendarWrite(context, args, name === 'phone_calendar_delete_event');
+      else if (name === 'phone_health_write_sample') plan = await prepareHealthWritePlan(context, args);
+      else if (name === 'phone_call_start') plan = await prepareCallStartPlan(context, args);
+      else if (name === 'phone_messages_compose') plan = await prepareMessagesComposePlan(context, args);
       if (call.cancelled || call.expired || !this.owns(call.owner)) return resultText('The phone action ended before confirmation.', true);
       if (!this.foregrounded || !this.confirmAction) return resultText('The phone cannot show a native confirmation right now. Nothing was changed.', true);
       const summary = plan ? [tr('phone_before'), JSON.stringify(plan.before, null, 2), tr('phone_after'), JSON.stringify(plan.after, null, 2)].join('\n') : '';
@@ -1028,20 +2045,48 @@ export class DeviceFeatures {
       if (!approved) return resultText(call.expired ? 'No approval arrived within 90 seconds. Nothing was changed.' : 'The user declined on the phone.', true);
     }
     if (call.cancelled || call.expired || !this.owns(call.owner)) return resultText('The phone action ended before it started.', true);
-    if (plan) return jsonResult(await plan.execute((): boolean => !call.cancelled && !call.expired && this.foregrounded && this.owns(call.owner) && this.usable(tool)));
+    const admit = (): boolean => !call.cancelled && !call.expired && this.foregrounded && this.owns(call.owner) && this.usable(tool);
+    if (plan) return jsonResult(await plan.execute(admit));
     switch (name) {
       case 'phone_alarms_list': {
-        const alarms=await nativeAlarmRows();
-        return jsonResult(Wire.payload(['count','alarms'],[alarms.length,alarms.map((alarm:PhoneAlarm)=>alarm.wire())]));
+        const alarms = await nativeAlarmRows(this.abilityContext);
+        return jsonResult(Wire.payload(['count', 'alarms'], [alarms.length, alarms.map((alarm: PhoneAlarm) => alarm.wire())]));
+      }
+      case 'phone_alarm_pause':
+        return jsonResult(await pauseNativeAlarm(this.abilityContext, args, admit));
+      case 'phone_alarm_resume': {
+        const context = this.abilityContext;
+        if (!context) return resultText('The phone window is unavailable.', true);
+        return jsonResult(await resumeNativeAlarm(context, args, admit));
       }
       case 'phone_location_search': return jsonResult(await searchNativePlaces(args));
       case 'phone_contacts_search': return await this.searchContacts(args);
       case 'phone_calendar_events': return await this.calendarEvents(args);
-      case 'phone_calendar_create_event': return await this.createCalendarEvent(args, (): boolean => !call.cancelled && !call.expired && this.foregrounded && this.owns(call.owner) && this.usable(tool));
+      case 'phone_calendar_create_event': return await this.createCalendarEvent(args, admit);
       case 'phone_location_current': return await this.currentLocation();
       case 'phone_device_info': return await this.deviceInfo();
       case 'phone_clipboard_get': return await this.readClipboard();
       case 'phone_clipboard_set': return await this.writeClipboard(args);
+      case 'phone_health_summary': return await runHealthSummary(this.abilityContext, this.healthStoreBacking, args, await this.resolveDeviceLocked(), this.scopeKey || 'default');
+      case 'phone_health_types': return await runHealthTypes(this.abilityContext, args);
+      case 'phone_health_samples': return await runHealthSamples(this.abilityContext, this.healthStoreBacking, args, await this.resolveDeviceLocked(), this.scopeKey || 'default');
+      case 'phone_health_sources': return await runHealthSources(this.abilityContext, this.healthStoreBacking, args, await this.resolveDeviceLocked(), this.scopeKey || 'default');
+      case 'phone_health_request_access': return await runHealthRequestAccess(this.abilityContext, args, this.foregrounded);
+      case 'phone_health_watch': return await runHealthWatch(this.abilityContext, this.healthStoreBacking, args, this.scopeKey || 'default');
+      case 'phone_workouts_recent': return await runWorkoutsRecent(this.abilityContext, args);
+      case 'phone_workout_detail': return await runWorkoutDetail(this.abilityContext, args);
+      case 'phone_photos_recent': return await runPhotosRecent(this.abilityContext, args);
+      case 'phone_photo_get': return await runPhotoGet(this.abilityContext, args);
+      case 'phone_maps_search_nearby': return await runMapsSearchNearby(this.abilityContext, args);
+      case 'phone_maps_navigate': return await runMapsNavigate(this.abilityContext, args, this.foregrounded);
+      case 'phone_maps_route': return await runMapsRoute(this.abilityContext, args);
+      case 'phone_notify': return await runPhoneNotify(this.abilityContext, args);
+      case 'phone_media_play': return await runMediaPlay(this.abilityContext, args, this.foregrounded);
+      case 'phone_media_control': return await runMediaControl(args);
+      case 'phone_media_open': return await runMediaOpen(this.abilityContext, args, this.foregrounded);
+      case 'phone_music_snapshot': return await runMusicSnapshot(args);
+      case 'phone_vision_ocr': return await runVisionOcr(args);
+      case 'phone_document_scan': return await runDocumentScan(args, this.foregrounded);
       default: return resultText('Unknown phone tool: ' + name + '.', true);
     }
   }
@@ -1127,17 +2172,36 @@ export class DeviceFeatures {
     for (const calendar of calendars) {
       const account = calendar.getAccount();
       const label = account.displayName || account.name || String(calendar.id);
-      const events = await calendar.getEvents(filter, ['id', 'title', 'startTime', 'endTime', 'isAllDay', 'description', 'timeZone', 'location', 'attendee', 'recurrenceRule']);
+      let events: calendarManager.Event[] = [];
+      if (typeof calendar.queryEventInstances === 'function') {
+        try {
+          events = await calendar.queryEventInstances(
+            start.getTime(),
+            end.getTime(),
+            undefined,
+            ['id', 'title', 'startTime', 'endTime', 'instanceStartTime', 'instanceEndTime', 'isAllDay', 'description', 'timeZone', 'location', 'attendee', 'recurrenceRule']
+          );
+        } catch (_) {
+          events = await calendar.getEvents(filter, ['id', 'title', 'startTime', 'endTime', 'isAllDay', 'description', 'timeZone', 'location', 'attendee', 'recurrenceRule']);
+        }
+      } else {
+        events = await calendar.getEvents(filter, ['id', 'title', 'startTime', 'endTime', 'isAllDay', 'description', 'timeZone', 'location', 'attendee', 'recurrenceRule']);
+      }
       for (const event of events) {
         const location = event.location?.location || '';
         const notes = (event.description || '').slice(0, 300);
         const searchable = [event.title || '', location, notes].join(' ').toLocaleLowerCase();
         if (query && !searchable.includes(query)) continue;
         const attendees = (event.attendee || []).map((item: calendarManager.Attendee): Object => Wire.payload(['name', 'email'], [item.name || '', item.email || '']));
-        found.push(Wire.payload(['id', 'title', 'start', 'end', 'all_day', 'calendar', 'location', 'notes', 'attendees', 'recurring'], [
-          String(event.id || ''), event.title || '', new Date(event.startTime).toISOString(), new Date(event.endTime).toISOString(),
-          !!event.isAllDay, label, location, notes, attendees, hasNativeRecurrence(event)
-        ]));
+        const startMs = typeof event.instanceStartTime === 'number' && event.instanceStartTime > 0 ? event.instanceStartTime : event.startTime;
+        const endMs = typeof event.instanceEndTime === 'number' && event.instanceEndTime > 0 ? event.instanceEndTime : event.endTime;
+        const recurring = hasNativeRecurrence(event);
+        const row = Wire.payload(['id', 'title', 'start', 'end', 'all_day', 'calendar', 'location', 'notes', 'attendees', 'recurring'], [
+          String(event.id || ''), event.title || '', new Date(startMs).toISOString(), new Date(endMs).toISOString(),
+          !!event.isAllDay, label, location, notes, attendees, recurring
+        ]);
+        if (recurring) row['occurrence_start'] = new Date(startMs).toISOString();
+        found.push(row);
         if (found.length >= limit) break;
       }
       if (found.length >= limit) break;
@@ -1227,14 +2291,29 @@ export class DeviceFeatures {
     const charging = batteryInfo.chargingStatus === batteryInfo.BatteryChargeState.ENABLE ? 'charging' :
       batteryInfo.chargingStatus === batteryInfo.BatteryChargeState.FULL ? 'full' :
       batteryInfo.chargingStatus === batteryInfo.BatteryChargeState.DISABLE ? 'unplugged' : 'unknown';
-    return jsonResult(Wire.payload(['model', 'model_name', 'os_version', 'battery_percent', 'battery_state',
+    const profileUrl = this.model?.profile?.baseUrl || '';
+    const appInfo = bundle.appInfo;
+    const isDebug = appInfo ? !!appInfo.debug : false;
+    const diagnostics = buildDeviceDiagnostics({
+      bundleId: bundle.name || 'com.example.persona.harmony',
+      configuration: isDebug ? 'debug' : 'release',
+      hubUrl: profileUrl,
+      hubVersion: '',
+      hubConnection: this.model?.connected ? 'connected' : 'offline',
+      launchedAtIso: this.launchedAtIso,
+      toolCount: this.toolCount,
+      platformVersion: String(deviceInfo.sdkApiVersion || '')
+    });
+    const payload = Wire.payload(['model', 'model_name', 'system', 'os_version', 'battery_percent', 'battery_state',
       'storage_free_bytes', 'storage_total_bytes', 'network', 'timezone', 'utc_offset_seconds', 'locale',
-      'app_version', 'app_build'], [
+      'app_version', 'app_build', 'app_channel', 'build', 'runtime'], [
       deviceInfo.productModel || deviceInfo.softwareModel || '', deviceInfo.productModelAlias || deviceInfo.productModel || '',
-      deviceInfo.osFullName, batteryInfo.batterySOC, charging, storageFree || 0, storageTotal || 0,
+      deviceInfo.osFullName || 'HarmonyOS', deviceInfo.osFullName, batteryInfo.batterySOC, charging, storageFree || 0, storageTotal || 0,
       network, systemDateTime.getTimezoneSync(), -new Date().getTimezoneOffset() * 60, i18n.getSystemLocale(),
-      bundle.versionName || '', String(bundle.versionCode)
-    ]));
+      bundle.versionName || '', String(bundle.versionCode), isDebug ? 'debug' : 'release',
+      diagnostics.build, diagnostics.runtime
+    ]);
+    return jsonResult(payload);
   }
 
   private async readClipboard(): Promise<DeviceResult> {
@@ -1275,11 +2354,12 @@ export class DeviceFeatures {
     }
   }
 
-  private cancelAll(_reason: string): void {
+  private cancelAll(_reason: string, preserveVoice: boolean = false): void {
+    documentScanBridge.cancelActive();
     this.callState.forEach((call: RunningCall) => {
       call.cancelled = true; call.confirmCancel?.(); call.cancel?.();
     });
-    this.stopVoice('voice_ready');
+    if (!preserveVoice) this.stopVoice('voice_ready');
   }
 }
 

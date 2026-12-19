@@ -1,34 +1,17 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// stoppedBoxAgent is agent sid of box as a node after #4754 lists it once it stopped: read-only, its terminal kept.
-func stoppedBoxAgent(sid string) proto.Session {
-	c := boxAgent(sid)
-	c.Status, c.State = proto.StatusOffline, ""
-	c.Capabilities, c.ReadOnlyReason = &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: proto.StopIdle}, "stopped"
-	return c
-}
-
-// resumingNode has box's node answer session.start as a resume does: the same session, running again.
-func resumingNode(f *fakeHub) {
-	f.answerNode(DeviceSessionStart, func(_ string, params json.RawMessage) (any, error) {
-		var p map[string]any
-		_ = json.Unmarshal(params, &p)
-		id, _ := p["resume_session_id"].(string)
-		return map[string]any{"session": proto.Session{SessionID: id, Agent: "claude", Status: proto.StatusIdle}}, nil
-	})
-}
 
 func TestAgentSendUncertainResume(t *testing.T) {
 	for _, tc := range []struct {
@@ -66,22 +49,6 @@ func TestAgentSendUncertainResume(t *testing.T) {
 			}
 		})
 	}
-}
-
-// startCalls are the session.start params the nodes were asked for.
-func startCalls(f *fakeHub) []map[string]any {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []map[string]any
-	for _, c := range f.calls {
-		if c.Method != DeviceSessionStart {
-			continue
-		}
-		var p map[string]any
-		_ = json.Unmarshal(c.Params, &p)
-		out = append(out, p)
-	}
-	return out
 }
 
 // routedTexts are the routed lines on task todoID's card in conversation conv, in order.
@@ -139,6 +106,9 @@ func TestAssistantResumesAStoppedAgentOnATask(t *testing.T) {
 	starts := startCalls(f)
 	if len(starts) != 1 || !maps.Equal(starts[0], map[string]any{"resume_session_id": "stop0001", "prompt": "根因清楚了，接着修", "resume_automatic": true}) {
 		t.Fatalf("session.start: %v", starts)
+	}
+	if raw := startCalls(f, true)[0]; !strings.HasPrefix(fmt.Sprint(raw["client_msg_id"]), "agent-resume:") && !strings.HasPrefix(fmt.Sprint(raw["client_msg_id"]), "asend_") || fmt.Sprint(raw["message_source"]) != "map[conversation_id:conv1 kind:conversation]" {
+		t.Fatalf("the resume's text goes through Persona's route with its source (#26538): %v", raw)
 	}
 	if sent := sentToAgent(f); len(sent) != 0 {
 		t.Fatalf("session.send: %q", sent)
@@ -204,7 +174,7 @@ func TestAssistantResumeRefusals(t *testing.T) {
 		want           []string
 	}{
 		{"no reason", "free0001", "", true, false, []string{"resume_why is required"}},
-		{"unsupervised", "free0001", "needs its context", false, false, []string{"on no open task of yours", "Give task"}},
+		{"unsupervised", "free0001", "needs its context", false, false, []string{"on no open task of yours", "Give task", `"task": {"title": "…", "done_when": ["…"]}`}},
 		{"another conversation's task", "peer0001", "needs its context", false, false, []string{"of another conversation", "not yours to resume"}},
 		{"the user's own todo", "user0001", "needs its context", false, false, []string{"user's own todo", "not yours to resume"}},
 		{"offline", "free0001", "needs its context", true, true, []string{"could not resume free0001 on box", "agent_start"}},

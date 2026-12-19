@@ -107,7 +107,7 @@ func TestBoundToAnAgent(t *testing.T) {
 		{"role": "assistant", "text": "登录页的测试挂了两个"}, {"role": "tool", "text": "ignored"}}}))
 	ready := a.until(ofType("ready"))
 	target, _ := ready["target"].(map[string]any)
-	if ready["protocol"] != float64(2) || fmt.Sprint(ready["features"]) != "[target runs asks resume suspend speak speech_gate meeting hold dictation reply]" || target["kind"] != "agent" ||
+	if ready["protocol"] != float64(2) || fmt.Sprint(ready["features"]) != "[target runs asks resume suspend speak speech_gate meeting meeting_duplex hold dictation reply call]" || target["kind"] != "agent" ||
 		target["agent_label"] != "Claude Code" || target["title"] != "修登录页的测试" || target["machine_name"] != "工作站" || target["session_id"] != "a1" {
 		t.Fatalf("ready: %v", ready)
 	}
@@ -116,11 +116,11 @@ func TestBoundToAnAgent(t *testing.T) {
 	for _, d := range start["tools"].([]any) {
 		names = append(names, d.(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "search_knowledge,list_agents,delegate_task" {
+	if strings.Join(names, ",") != strings.Join(boundTools, ",") { // #33179: the quick read-only tools and the controls too
 		t.Fatalf("tools: %v", names)
 	}
 	instructions := start["instructions"].(string)
-	for _, want := range []string{"绑定的对话", "在「工作站」这台电脑上的 web-api 目录里干活", "用户：看看登录页", "Claude Code：登录页的测试挂了两个", "「状态：」"} {
+	for _, want := range []string{"绑定的对话", "在「工作站」这台电脑上的 web-api 目录里干活", "用户：看看登录页", "Claude Code：登录页的测试挂了两个", "get_status"} {
 		if !strings.Contains(instructions, want) {
 			t.Errorf("instructions lack %q", want)
 		}
@@ -1051,7 +1051,7 @@ func TestPacing(t *testing.T) {
 		t.Fatalf("play end %v, want %v", p.playEnd.Sub(now), want.Sub(now))
 	}
 	p.delegated, p.voice = now, now.Add(200*time.Millisecond)
-	if got, want := p.readyAt(true, now), latest(now.Add(1500*time.Millisecond+speechQuiet), now.Add(delegationQuiet), now.Add(200*time.Millisecond+userQuiet)); !got.Equal(want) {
+	if got, want := p.readyAt(true, now), latest(now.Add(1500*time.Millisecond+speechQuiet), now.Add(replyAudioIn), now.Add(200*time.Millisecond+userQuiet)); !got.Equal(want) {
 		t.Fatalf("a say at %v, want %v", got.Sub(now), want.Sub(now))
 	}
 	if got := p.readyAt(false, now); !got.Equal(now.Add(1500 * time.Millisecond)) {

@@ -40,7 +40,7 @@ func (c *Controller) Acknowledge(ctx context.Context, p Plan, action string) err
 	if e != nil {
 		return e
 	}
-	if (r.Phase == "confirmed" && action == "confirm") || (r.Phase == "rollback" && action == "rollback") {
+	if ((r.Phase == "confirmed" || r.Phase == "confirming") && action == "confirm") || (r.Phase == "rollback" && action == "rollback") {
 		return nil
 	}
 	if r.Phase != "applied" {
@@ -61,6 +61,14 @@ func (c *Controller) Acknowledge(ctx context.Context, p Plan, action string) err
 }
 func readDecision(p Plan) (string, error) {
 	path := filepath.Join(txDir(p), "decision.json")
+	if _, e := os.Lstat(path); os.IsNotExist(e) {
+		return "", nil
+	} else if e != nil {
+		return "", e
+	}
+	if e := canonical(path); e != nil {
+		return "", e
+	}
 	b, e := os.ReadFile(path)
 	if os.IsNotExist(e) {
 		return "", nil

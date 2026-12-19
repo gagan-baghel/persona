@@ -18,6 +18,7 @@ vi.hoisted(() => {
 
 import { setToken } from "../../lib/api";
 import { FileBrowserPanel, machineFileDownloadURL } from "./FileBrowserPanel";
+import { fileOpenRoutePath } from "../../lib/url-sign";
 import {
   classifySensitivePathClient,
   computeLineDiff,
@@ -35,7 +36,7 @@ let root: Root;
 let calls: Array<{ url: string; method: string; body?: string }>;
 let tailCalls = 0;
 let writeMode: "ok" | "conflict" | "plain-409" = "ok";
-let listDirPath = "/home/dev";
+let listDirPath = "/home/example";
 let listParent = "/home";
 let windowsMode = false;
 let rootsMode: "ok" | "empty" | "error" = "ok";
@@ -86,12 +87,12 @@ function stubHub(input: RequestInfo | URL, init?: RequestInit): Promise<Response
       }));
     }
     return Promise.resolve(json({
-      home: "/home/dev",
+      home: "/home/example",
       os: "linux",
       roots: [
-        { id: "home", label: "$HOME", path: "/home/dev", kind: "home", exists: true },
-        { id: "ws:1", label: "persona", path: "/home/dev/persona", kind: "workspace", exists: true },
-        { id: "cfg:1", label: ".config", path: "/home/dev/.config", kind: "config", exists: true },
+        { id: "home", label: "$HOME", path: "/home/example", kind: "home", exists: true },
+        { id: "ws:1", label: "persona", path: "/home/example/persona", kind: "workspace", exists: true },
+        { id: "cfg:1", label: ".config", path: "/home/example/.config", kind: "config", exists: true },
       ],
     }));
   }
@@ -166,8 +167,8 @@ function stubHub(input: RequestInfo | URL, init?: RequestInit): Promise<Response
   }
   if (url.includes("/files/preview") && url.includes(".env")) {
     return Promise.resolve(json({
-      path: "/home/dev/.env",
-      canonical_path: "/home/dev/.env",
+      path: "/home/example/.env",
+      canonical_path: "/home/example/.env",
       name: ".env",
       size: 12,
       mode: "-rw-------",
@@ -187,8 +188,8 @@ function stubHub(input: RequestInfo | URL, init?: RequestInit): Promise<Response
   }
   if (url.includes("/files/preview") && url.includes("image.bin")) {
     return Promise.resolve(json({
-      path: "/home/dev/image.bin",
-      canonical_path: "/home/dev/image.bin",
+      path: "/home/example/image.bin",
+      canonical_path: "/home/example/image.bin",
       name: "image.bin",
       size: 2048,
       mode: "-rw-r--r--",
@@ -203,7 +204,7 @@ function stubHub(input: RequestInfo | URL, init?: RequestInit): Promise<Response
   }
   if (url.includes("/files/tail")) {
     tailCalls++;
-    const reqPath = new URL(url, "http://localhost").searchParams.get("path") ?? "/home/dev/app.log";
+    const reqPath = new URL(url, "http://localhost").searchParams.get("path") ?? "/home/example/app.log";
     const name = reqPath.split("/").pop() || "app.log";
     return Promise.resolve(json({
       path: reqPath,
@@ -228,8 +229,8 @@ function stubHub(input: RequestInfo | URL, init?: RequestInit): Promise<Response
       return Promise.resolve(json({ code: "exists", error: "target already exists" }, 409));
     }
     return Promise.resolve(json({
-      path: "/home/dev/.env",
-      canonical_path: "/home/dev/.env",
+      path: "/home/example/.env",
+      canonical_path: "/home/example/.env",
       name: ".env",
       size: 12,
       mode: "-rw-------",
@@ -271,7 +272,7 @@ function stubHub(input: RequestInfo | URL, init?: RequestInit): Promise<Response
     }));
   }
   if (url.includes("/files/entry") && method === "DELETE") {
-    return Promise.resolve(json({ path: "/home/dev/.env", canonical_path: "/home/dev/.env", kind: "file", deleted: true }));
+    return Promise.resolve(json({ path: "/home/example/.env", canonical_path: "/home/example/.env", kind: "file", deleted: true }));
   }
   return Promise.resolve(json({ error: "not found" }, 404));
 }
@@ -308,7 +309,7 @@ beforeEach(() => {
   calls = [];
   tailCalls = 0;
   writeMode = "ok";
-  listDirPath = "/home/dev";
+  listDirPath = "/home/example";
   listParent = "/home";
   windowsMode = false;
   rootsMode = "ok";
@@ -371,8 +372,8 @@ describe("fileDiff helpers", () => {
     expect(classifySensitivePathClient(".env.example").sensitive).toBe(false);
     expect(classifySensitivePathClient("hub.json")).toEqual({ sensitive: true, reason: "hub_config" });
     expect(classifySensitivePathClient("id_rsa")).toEqual({ sensitive: true, reason: "private_key" });
-    expect(classifySensitivePathClient("/home/dev/.aws/config")).toEqual({ sensitive: true, reason: "credentials" });
-    expect(classifySensitivePathClient("/home/dev/.ssh/config")).toEqual({ sensitive: true, reason: "private_key" });
+    expect(classifySensitivePathClient("/home/example/.aws/config")).toEqual({ sensitive: true, reason: "credentials" });
+    expect(classifySensitivePathClient("/home/example/.ssh/config")).toEqual({ sensitive: true, reason: "private_key" });
   });
 });
 
@@ -396,7 +397,8 @@ describe("FileBrowserPanel", () => {
     expect(host.querySelector('[data-testid="sensitive-banner"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="machine-file-content"]')?.textContent).toContain("DEMO_FLAG=1");
     const dl = host.querySelector<HTMLAnchorElement>('[data-testid="machine-file-download"]');
-    expect(dl?.getAttribute("href")).toBe(machineFileDownloadURL("m1", "/home/dev/.env"));
+    expect(dl?.getAttribute("href")).toBe(fileOpenRoutePath(machineFileDownloadURL("m1", "/home/example/.env"), { download: true, name: ".env" }));
+    expect(dl?.getAttribute("href")).not.toContain("token=");
 
     const binRow = host.querySelector<HTMLButtonElement>('[data-testid="file-entry-image.bin"]');
     await act(async () => { binRow!.click(); });
@@ -596,7 +598,7 @@ describe("FileBrowserPanel", () => {
 
   it("classifies full joined path for sensitive directories on create and falls back on 412 sensitive confirm", async () => {
     // 1. Inside a sensitive directory (~/.aws), even a plain name like "config" triggers sensitive confirmation.
-    listDirPath = "/home/dev/.aws";
+    listDirPath = "/home/example/.aws";
     act(() => root.render(<FileBrowserPanel machines={onlineMachines} />));
     await flush();
 
@@ -618,14 +620,14 @@ describe("FileBrowserPanel", () => {
     const firstCreate = calls.filter((c) => c.method === "POST" && c.url.includes("/files/create")).pop();
     expect(firstCreate).toBeTruthy();
     expect(JSON.parse(firstCreate!.body ?? "{}")).toMatchObject({
-      dir: "/home/dev/.aws",
+      dir: "/home/example/.aws",
       name: "config",
       kind: "file",
       confirm_sensitive: true,
     });
 
     // 2. Non-sensitive directory where server responds 412 machine_file_sensitive_confirm surfaces checkbox & retries cleanly.
-    listDirPath = "/home/dev/custom";
+    listDirPath = "/home/example/custom";
     createRequire412Once = true;
     await act(async () => {
       const refreshBtn = host.querySelector<HTMLButtonElement>('button[aria-label*="刷新"], button[aria-label*="Refresh"]');
@@ -655,7 +657,7 @@ describe("FileBrowserPanel", () => {
 
     const retryCreate = calls.filter((c) => c.method === "POST" && c.url.includes("/files/create")).pop();
     expect(JSON.parse(retryCreate!.body ?? "{}")).toMatchObject({
-      dir: "/home/dev/custom",
+      dir: "/home/example/custom",
       name: "vault.txt",
       kind: "file",
       confirm_sensitive: true,
@@ -694,7 +696,7 @@ describe("FileBrowserPanel", () => {
     const putCall = calls.filter((c) => c.method === "PUT" && c.url.includes("/files/content")).pop();
     expect(putCall).toBeTruthy();
     expect(JSON.parse(putCall!.body ?? "{}")).toMatchObject({
-      path: "/home/dev/win.ini",
+      path: "/home/example/win.ini",
       text: "alpha\r\nbeta-2\r\ngamma\r\n",
       expected_mtime: "2026-11-20T00:00:00Z",
       expected_sha256: "sha-win-1",
@@ -719,7 +721,7 @@ describe("FileBrowserPanel", () => {
     act(() => root.render(<FileBrowserPanel machines={onlineMachines} />));
     await flush();
 
-    // 1. Start upload in /home/dev, navigate into /home/dev/logs before upload completes, then finish XHR.
+    // 1. Start upload in /home/example, navigate into /home/example/logs before upload completes, then finish XHR.
     const uploadInput = host.querySelector<HTMLInputElement>('[data-testid="machine-file-upload-input"]')!;
     const file1 = new File([new Uint8Array(100)], "big.bin", { type: "application/octet-stream" });
     await act(async () => {
@@ -727,16 +729,16 @@ describe("FileBrowserPanel", () => {
       uploadInput.dispatchEvent(new Event("change", { bubbles: true }));
     });
     const firstXhr = FakeXHR.last!;
-    expect(firstXhr.url).toContain("dir=%2Fhome%2Fdev");
+    expect(firstXhr.url).toContain("dir=%2Fhome%2Fexample");
 
-    // Navigate into /home/dev/logs while upload is still in flight.
+    // Navigate into /home/example/logs while upload is still in flight.
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="file-entry-logs"]')!.click();
     });
     await flush();
     const listCallsBeforeDone = calls.filter((c) => c.url.includes("/files/list")).length;
 
-    // Upload completes in the background: must NOT reload /home/dev or snap the user back from /home/dev/logs.
+    // Upload completes in the background: must NOT reload /home/example or snap the user back from /home/example/logs.
     await act(async () => {
       firstXhr.status = 200;
       firstXhr.responseText = JSON.stringify({ size: 100 });
@@ -744,9 +746,9 @@ describe("FileBrowserPanel", () => {
     });
     await flush();
     expect(calls.filter((c) => c.url.includes("/files/list")).length).toBe(listCallsBeforeDone);
-    expect(host.querySelector<HTMLInputElement>('input[aria-label]')?.value).toBe("/home/dev/logs");
+    expect(host.querySelector<HTMLInputElement>('input[aria-label]')?.value).toBe("/home/example/logs");
 
-    // 2. Trigger 409 exists prompt in /home/dev/logs, confirm overwrite stays pinned to /home/dev/logs.
+    // 2. Trigger 409 exists prompt in /home/example/logs, confirm overwrite stays pinned to /home/example/logs.
     const file2 = new File([new Uint8Array(64)], "dup.txt", { type: "text/plain" });
     await act(async () => {
       Object.defineProperty(uploadInput, "files", { configurable: true, value: [file2] });
@@ -761,11 +763,11 @@ describe("FileBrowserPanel", () => {
     const confirmPanel = host.querySelector('[data-testid="upload-confirm-panel"]');
     expect(confirmPanel).not.toBeNull();
 
-    // Clicking Overwrite while still in /home/dev/logs targets /home/dev/logs with overwrite=1.
+    // Clicking Overwrite while still in /home/example/logs targets /home/example/logs with overwrite=1.
     await act(async () => {
       findButton(/覆盖上传|Overwrite/, confirmPanel!).click();
     });
-    expect(FakeXHR.last?.url).toContain("dir=%2Fhome%2Fdev%2Flogs");
+    expect(FakeXHR.last?.url).toContain("dir=%2Fhome%2Fexample%2Flogs");
     expect(FakeXHR.last?.url).toContain("overwrite=1");
 
     // Trigger another 409 prompt, then navigate to another directory: pendingUpload must clear immediately.
@@ -821,29 +823,29 @@ describe("FileBrowserPanel", () => {
     expect(renameLogBtn).toBeTruthy();
     await act(async () => { renameLogBtn!.click(); });
     const renameInput = host.querySelector<HTMLInputElement>('[data-testid="rename-dest-input"]')!;
-    await act(async () => { setNativeValue(renameInput, "/home/dev/app-rotated.log"); });
+    await act(async () => { setNativeValue(renameInput, "/home/example/app-rotated.log"); });
     await act(async () => {
       findButton(/重命名|Rename/, host.querySelector('[data-testid="rename-entry-panel"]')!).click();
     });
     await flush();
-    expect(calls.some((c) => c.url.includes("/files/tail?path=%2Fhome%2Fdev%2Fapp-rotated.log"))).toBe(true);
+    expect(calls.some((c) => c.url.includes("/files/tail?path=%2Fhome%2Fexample%2Fapp-rotated.log"))).toBe(true);
     expect(host.querySelector('[data-testid="machine-file-content"]')?.textContent).toContain("tail-batch-2");
 
-    // 3. Renaming a child directory refreshes the current listing (/home/dev) instead of jumping into the moved directory.
+    // 3. Renaming a child directory refreshes the current listing (/home/example) instead of jumping into the moved directory.
     const listCountBeforeDirRename = calls.filter((c) => c.url.includes("/files/list")).length;
     const renameDirBtn = [...host.querySelectorAll("button")].find((b) => b.getAttribute("aria-label")?.includes("logs") && b.getAttribute("aria-label")?.match(/rename|重命名/i));
     expect(renameDirBtn).toBeTruthy();
     await act(async () => { renameDirBtn!.click(); });
     const renameDirInput = host.querySelector<HTMLInputElement>('[data-testid="rename-dest-input"]')!;
-    await act(async () => { setNativeValue(renameDirInput, "/home/dev/logs-archived"); });
+    await act(async () => { setNativeValue(renameDirInput, "/home/example/logs-archived"); });
     await act(async () => {
       findButton(/重命名|Rename/, host.querySelector('[data-testid="rename-entry-panel"]')!).click();
     });
     await flush();
     const listCallsAfterDirRename = calls.filter((c) => c.url.includes("/files/list")).slice(listCountBeforeDirRename);
-    expect(listCallsAfterDirRename.some((c) => c.url.includes("/files/list?path=%2Fhome%2Fdev"))).toBe(true);
+    expect(listCallsAfterDirRename.some((c) => c.url.includes("/files/list?path=%2Fhome%2Fexample"))).toBe(true);
     expect(listCallsAfterDirRename.some((c) => c.url.includes("logs-archived"))).toBe(false);
-    expect(host.querySelector<HTMLInputElement>('input[aria-label]')?.value).toBe("/home/dev");
+    expect(host.querySelector<HTMLInputElement>('input[aria-label]')?.value).toBe("/home/example");
 
     // 4. Upload 409 exists -> Overwrite (overwrite=1) -> 412 sensitive confirm -> final retry keeps BOTH overwrite=1 and confirm_sensitive=1.
     const uploadInput = host.querySelector<HTMLInputElement>('[data-testid="machine-file-upload-input"]')!;
@@ -889,6 +891,45 @@ describe("FileBrowserPanel", () => {
     const refresh = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("machines-files.refresh")}"]`)!;
     await act(async () => refresh.click());
     expect(get.mock.calls.filter(([url]) => String(url).endsWith("/machines/b/files/list?path=%2Fprojects%2Fquiet"))).toHaveLength(2);
+  });
+
+  it("auto-selects and previews a requested companion file when opening a routed directory", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/files/roots")) return json({ roots: [] });
+      if (url.includes("/files/list")) {
+        return json({
+          path: "/reports",
+          canonical_path: "/reports",
+          entries: [
+            { name: "report.pdf", path: "/reports/report.pdf", kind: "file", size: 120, mode: "-rw-r--r--", perm: 0o644 },
+            { name: "data.json", path: "/reports/data.json", kind: "file", size: 24, mode: "-rw-r--r--", perm: 0o644 },
+          ],
+          total: 2,
+        });
+      }
+      if (url.includes("/files/preview")) {
+        return json({
+          path: "/reports/data.json",
+          canonical_path: "/reports/data.json",
+          name: "data.json",
+          size: 24,
+          bytes_read: 24,
+          binary: false,
+          editable: true,
+          truncated: false,
+          mode: "-rw-r--r--",
+          perm: 0o644,
+          text: '{"status":"ok"}',
+        });
+      }
+      return json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await act(async () => root.render(<FileBrowserPanel machine={{ id: "m1", name: "M1", online: true }} path="/reports" file="/reports/data.json" routed />));
+    await flush();
+    expect(host.textContent).toContain('"status":"ok"');
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/files/preview") && String(url).includes(encodeURIComponent("/reports/data.json")))).toBe(true);
   });
 
   it("shows offline notice without issuing file requests when selected machine is offline", async () => {

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getFeedState, loadFeed, type FeedItem } from "./feed";
+import { credentialOwner } from "./api";
 import { conversationCards, resetCards } from "./assistant-views";
 import { noteConversation, chooseManager, resetManagerChoice } from "./manager-choice";
 import { messageWaits } from "./assistant-entries";
@@ -15,8 +16,9 @@ beforeEach(() => {
   reset();
   resetManagerChoice();
   resetCards();
-  Object.assign(getFeedState(), { feeds: {}, later: {}, busy: {} });
   localStorage.setItem("persona.token", "demo");
+  credentialOwner();
+  Object.assign(getFeedState(), { feeds: {}, later: {}, busy: {} });
 });
 afterEach(() => { vi.unstubAllGlobals(); resetManagerChoice(); });
 

@@ -1,6 +1,6 @@
 {
   "name": "todo_split",
-  "description": "Split an open to-do atomically (todos_v2). Children inherit direction_id and project and record split_from. Use only for an explicit split.",
+  "description": "Split an open to-do atomically. Children inherit direction_id and project and record split_from. Use only for an explicit split.",
   "input_schema": {
     "type": "object",
     "required": [

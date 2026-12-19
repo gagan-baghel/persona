@@ -73,6 +73,67 @@ class CheckAMacApp(MacApp):
         self.check({"application-identifier": "TEAM." + BUNDLE, "com.apple.developer.aps-environment": "development",
                     ents.TIME_SENSITIVE: True})
 
+    def test_signed_fails_closed_when_codesign_exits_nonzero(self):
+        failed = subprocess.CompletedProcess(["codesign"], 1, b"", b"code object is not signed at all")
+        with patch.object(ents.subprocess, "run", return_value=failed):
+            with self.assertRaises(SystemExit) as stop:
+                ents.signed(str(self.app))
+        self.assertIn("codesign", str(stop.exception))
+
+    def test_macos_com_apple_application_identifier_supplies_prefix(self):
+        root = Path(self.tmp.name)
+        with open(root / "PersonaMac.entitlements", "wb") as f:
+            plistlib.dump({
+                ents.TIME_SENSITIVE: True,
+                "com.apple.developer.aps-environment": "development",
+                "keychain-access-groups": ["$(AppIdentifierPrefix)" + BUNDLE],
+            }, f)
+        self.targets[(BUNDLE, "macosx")]["DEVELOPMENT_TEAM"] = ""
+        self.check({
+            "com.apple.application-identifier": "MACTEAM." + BUNDLE,
+            "com.apple.developer.aps-environment": "development",
+            "keychain-access-groups": ["MACTEAM." + BUNDLE],
+            ents.TIME_SENSITIVE: True,
+        })
+
+    def test_xcarchive_with_trailing_slash_is_checked(self):
+        root = Path(self.tmp.name)
+        xcarchive = root / "Persona.xcarchive"
+        archived_app = xcarchive / "Products" / "Applications" / "Persona.app"
+        (archived_app / "Contents").mkdir(parents=True)
+        with open(archived_app / "Contents" / "Info.plist", "wb") as f:
+            plistlib.dump({"CFBundleIdentifier": BUNDLE, "DTPlatformName": "macosx"}, f)
+        signed = {
+            "com.apple.application-identifier": "TEAM." + BUNDLE,
+            "com.apple.developer.aps-environment": "development",
+            ents.TIME_SENSITIVE: True,
+        }
+        with patch.object(ents, "targets", return_value=self.targets), patch.object(ents, "signed", return_value=signed), \
+                patch.object(ents.check_no_callkit, "scan", return_value=(1, [])):
+            ents.check(str(xcarchive) + "/")
+
+    def test_ipa_rejects_zip_slip_and_symlink_members(self):
+        root = Path(self.tmp.name)
+        traversal_ipa = root / "Traversal.ipa"
+        with zipfile.ZipFile(traversal_ipa, "w") as archive:
+            archive.writestr("../escaped.txt", b"bad")
+            archive.writestr("Payload/Persona.app/Info.plist", plistlib.dumps({
+                "CFBundleIdentifier": BUNDLE, "DTPlatformName": "iphoneos"}))
+        with self.assertRaises(SystemExit) as stop:
+            ents.check(str(traversal_ipa))
+        self.assertIn("unsafe", str(stop.exception).lower())
+
+        symlink_ipa = root / "Symlink.ipa"
+        with zipfile.ZipFile(symlink_ipa, "w") as archive:
+            info = zipfile.ZipInfo("Payload/Persona.app/link")
+            info.external_attr = 0o120777 << 16
+            archive.writestr(info, "/etc/passwd")
+            archive.writestr("Payload/Persona.app/Info.plist", plistlib.dumps({
+                "CFBundleIdentifier": BUNDLE, "DTPlatformName": "iphoneos"}))
+        with self.assertRaises(SystemExit) as stop:
+            ents.check(str(symlink_ipa))
+        self.assertIn("unsafe", str(stop.exception).lower())
+
 
 class SiriCalls(MacApp):
     """The Siri entitlement (config.json app.siri_calls, #9290) is checked only for a target whose entitlements ask for

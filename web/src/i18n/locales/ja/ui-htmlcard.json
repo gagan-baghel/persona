@@ -4,7 +4,6 @@
   "stop": "停止",
   "retry": "もう一度実行",
   "run": "実行",
-  "loading": "起動中…",
   "queued": "アプリを軽く保つため一時停止中",
   "stopped_user": "停止しました",
   "limit_time": "このページは時間を使いすぎたため停止しました",
@@ -21,5 +20,12 @@
   "open": "開く",
   "changed": "カードが更新されたため、送信していません",
   "elsewhere": "このカードは別のデバイスで回答済みです",
-  "failed": "送信できませんでした：{error}"
+  "failed": "送信できませんでした：{error}",
+  "badge_short": "アシスタント描画",
+  "mode_inline": "インライン",
+  "mode_side_panel": "サイドパネル",
+  "mode_fullscreen": "全画面",
+  "close": "閉じる",
+  "compact_expand": "インタラクティブ図解を表示",
+  "compact_collapse": "図解を折りたたむ"
 }

@@ -4,14 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/visualevidence"
+	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -143,11 +150,13 @@ func (s *Service) todoImageHandler(notFound func(http.ResponseWriter)) http.Hand
 			apierr.Write(w, http.StatusForbidden, i18n.Err("assistant-todos.images_forbidden"))
 			return
 		}
-		if err := s.ensureTodosLoaded(r.Context()); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(r.Context(), w) {
 			return
 		}
 		img, err := s.todoImageContent(r.Context(), r.PathValue("id"), r.PathValue("image"))
+		if errors.Is(err, db.ErrTodoImageNotFound) && strings.HasPrefix(r.PathValue("image"), "decision-") {
+			img, err = s.decisionImageContent(r.Context(), r.PathValue("id"), r.PathValue("image"))
+		}
 		if errors.Is(err, db.ErrTodoImageNotFound) {
 			notFound(w)
 			return
@@ -162,6 +171,43 @@ func (s *Service) todoImageHandler(notFound func(http.ResponseWriter)) http.Hand
 		h.Set("Cache-Control", "private, no-store")
 		_, _ = w.Write(img.Data)
 	}
+}
+
+func (s *Service) decisionImageContent(ctx context.Context, todoID, imageID string) (db.TodoImage, error) {
+	key := strings.TrimPrefix(imageID, "decision-")
+	split := strings.LastIndexByte(key, '-')
+	if split < 0 {
+		return db.TodoImage{}, db.ErrTodoImageNotFound
+	}
+	at, atErr := time.Parse(time.RFC3339Nano, key[:split])
+	index, indexErr := strconv.Atoi(key[split+1:])
+	task, ok := s.todoNow(todoID)
+	if !ok || atErr != nil || indexErr != nil || index < 0 {
+		return db.TodoImage{}, db.ErrTodoImageNotFound
+	}
+	// Privacy gate precedes the direct committed-byte read (the accepted ask leaves the open-round scan).
+	if policyAsk, ok := s.askCopy(todoID); ok && policyAsk.AskedAt.Equal(at) && s.askPolicyBlocked(ctx, task, &policyAsk) {
+		return db.TodoImage{}, db.ErrTodoImageNotFound
+	}
+	if data := visualevidence.ReadCommittedImage(ctx, s.store(), todoID, at, index); len(data) > 0 {
+		mime, _, _ := botcard.DetectImageMIME(data)
+		return db.TodoImage{Mime: mime, Data: data}, nil
+	}
+	for _, round := range s.acceptanceRoundsOf(ctx, true, map[string]bool{todoID: true}, false) {
+		ask := &round.ask
+		if round.todo != todoID || !decideAsk(ask) || !ask.AskedAt.Equal(at) ||
+			ask.VisualEvidence == nil || index >= len(ask.VisualEvidence.Screenshots) || s.askPolicyBlocked(ctx, task, ask) {
+			continue
+		}
+		// Legacy asks without committed bytes keep one best-effort source read.
+		readCtx, cancel := context.WithTimeout(ctx, visualEvidencePerImageTimeout)
+		_, data, _, err := s.readVisualScreenshotBytes(readCtx, task, ask.VisualEvidence.Screenshots[index])
+		cancel()
+		if mime, _, valid := botcard.DetectImageMIME(data); err == nil && valid {
+			return db.TodoImage{Mime: mime, Data: data}, nil
+		}
+	}
+	return db.TodoImage{}, db.ErrTodoImageNotFound
 }
 
 func (s *Service) todoImageContent(ctx context.Context, todoID, imageID string) (db.TodoImage, error) {
@@ -214,4 +260,42 @@ func todoProtoImages(rows []db.TodoImage) []proto.Image {
 			Size: len(row.Data), Width: row.Width, Height: row.Height})
 	}
 	return out
+}
+
+// toolTodoEvidenceAdd imports one explicit image after the same review authorization, privacy
+// gate and root/type/size checks as a decision screenshot. No listing, glob or cross-task read.
+func (s *Service) toolTodoEvidenceAdd(ctx context.Context, self string, raw json.RawMessage) (string, error) {
+	todoID, p, machine, label, err := visualevidence.ParseImportRequest(raw)
+	if err != nil {
+		return "", err
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return "", err
+	}
+	t, ok := s.todoNow(todoID)
+	if !ok {
+		return "", fmt.Errorf("no task %q", todoID)
+	}
+	if !s.canReviewLedger(ctx, self, t, t.Supervision) {
+		return "", fmt.Errorf("task %s was not handed out from this conversation", t.ID)
+	}
+	if s.askPolicyBlocked(ctx, t, &acceptAsk{}) {
+		return "", errors.New("task privacy/isolation policy blocks importing evidence")
+	}
+	name, data, code, err := s.readVisualScreenshotBytes(ctx, t, visualScreenshot{Label: label, Path: p, MachineID: machine})
+	if err != nil {
+		return "", fmt.Errorf("evidence import rejected (%s): %s", code, visualevidence.FixEnglish(code))
+	}
+	st, ok := s.store().(interface {
+		PutPendingDecisionImage(context.Context, db.DecisionImage) error
+	})
+	if !ok {
+		return "", errors.New("task evidence storage is unavailable")
+	}
+	id := "ev_" + randomHex(12)
+	mime, _, _ := botcard.DetectImageMIME(data)
+	if err := st.PutPendingDecisionImage(ctx, db.DecisionImage{TodoID: t.ID, EvidenceID: id, Mime: mime, Name: name, Data: data}); err != nil {
+		return "", err
+	}
+	return visualevidence.ImportResult(id, t.ID, mime, len(data)), nil
 }

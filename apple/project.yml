@@ -25,6 +25,8 @@ include:
     enable: ${PERSONA_HOMEKIT}
   - path: meta-wearables.yml
     enable: ${PERSONA_META_WEARABLES}
+  - path: meta-wearables-applinks.yml
+    enable: ${PERSONA_META_UNIVERSAL_LINK}
   # "Call Persona using Persona" through SiriKit (docs/apple/siri.md「Calling Persona」): the Intents extension,
   # Siri entitlement and PersonaSiriCalls flag, merged in only when config.json app.siri_calls is true
   # (PERSONA_SIRI_CALLS=YES, set by env). NSSiriUsageDescription stays in targets.Persona.info.properties below.
@@ -36,6 +38,8 @@ configFiles:
   Debug: Config.xcconfig
   Release: Config.xcconfig
 options:
+  # Xcode copies headers from both static binary targets into one directory.
+  preGenCommand: python3 Packages/PersonaTerminalVT/prepare-xcframework.py
   deploymentTarget:
     iOS: "18.6"
     watchOS: "10.0"
@@ -64,6 +68,9 @@ packages:
   # Persona Link never link the XCFramework.
   PersonaCore:
     path: Packages/PersonaCore
+  # The terminal VT shadow parser. Only the iOS app and its tests link it.
+  PersonaTerminalVT:
+    path: Packages/PersonaTerminalVT
   # The live screen's video channel (#3954, docs/extensions/computer-use.md「Live screen video (#3954)」): its wire codec, shared
   # with Persona Link's helper. The iOS app only; Vision compiles the same sources and skips it with
   # `#if os(iOS) && canImport`, and the watch and widgets never see it.
@@ -78,6 +85,22 @@ packages:
   # module list (Persona/App/Modules.swift). Nothing in Shared/ imports it, so the watch, widgets and extensions never link it.
   PersonaModuleAPI:
     path: Packages/PersonaModuleAPI
+  # Bidirectional sidebar navigation sync and Cron schedule validation (#23392, #18026): the iOS app and its tests only.
+  # Vision compiles the same sources and skips it with `#if os(iOS) && canImport(PersonaNavigationSchedules)`.
+  PersonaNavigationSchedules:
+    path: Packages/PersonaNavigationSchedules
+  # Unified assistant integrations projection and editor store (#23381, docs/apple/integrations.md): the iOS app and its
+  # tests only. Vision compiles the same Settings sources and guards it with `#if os(iOS) && canImport`.
+  PersonaIntegrations:
+    path: Packages/PersonaIntegrations
+  # Running terminal Agent switch between Claude Code and Codex (#23393, Refs #5302): the iOS app and its tests.
+  # Vision compiles the same Persona sources and guards usage with `#if canImport(PersonaAgentSwitch)`.
+  PersonaAgentSwitch:
+    path: Packages/PersonaAgentSwitch
+  # Headless Core Tasks and Personal To-dos data/store layer (#23388, Refs #19908): the iOS app and its tests only.
+  # Nothing in Shared/ imports it, so watch, widgets, Vision and extensions never link it.
+  TasksKernel:
+    path: Packages/TasksKernel
   # The composer's glow while a reply is generating (Settings › Appearance › Glow While Replying, `ComposerGlow`): the iOS
   # app only. Vision compiles the same sources and skips it with `#if os(iOS) && canImport`.
   MarqueeGlow:
@@ -129,10 +152,20 @@ targets:
       - package: PersonaSSH
       - package: PersonaKit
       - package: PersonaCore
+      - package: PersonaTerminalVT
       - package: MarqueeGlow
       - package: PersonaScreenKit
       - package: PersonaInputKit
       - package: PersonaModuleAPI
+      - package: PersonaNavigationSchedules
+      - package: PersonaIntegrations
+      - package: PersonaAgentSwitch
+      - package: TasksKernel
+        product: TasksKernel
+      - package: TasksKernel
+        product: PersonalTodos
+      - package: TasksKernel
+        product: TaskWorkspace
     # app-entitlements.yml or a later opt-in include selects the file. XcodeGen writes these properties there and derives
     # CODE_SIGN_ENTITLEMENTS from the same path.
     entitlements:
@@ -253,7 +286,7 @@ targets:
         NSCameraUsageDescription: "Persona uses the camera to scan the pairing QR code printed by `personad hub pair`, and to take a photo you add to a chat or a meeting, for example a whiteboard during a meeting."
         # The live screen's direct route on the same Wi-Fi (#6398): iOS asks the first time one is tried.
         NSLocalNetworkUsageDescription: "Persona connects straight to your computer when it's on the same Wi-Fi, to show its screen faster."
-        NSFaceIDUsageDescription: "Persona asks for Face ID before it types a Mac's remembered password on that Mac's lock screen, when you tap One-Tap Unlock on the Mac's page."
+        NSFaceIDUsageDescription: "Persona asks for Face ID before it types a Mac's remembered password on that Mac's lock screen, when you tap One-Tap Unlock on the Mac's page. Persona also uses Face ID when an extension action asks you to verify your identity."
         NSContactsUsageDescription: "Persona can look up your contacts when you ask, for example to find a colleague's phone number or email before drafting a message."
         # The iPhone system integrations (docs/apple/phone-tools.md, #2278 / #2284 / #2285).
         NSAlarmKitUsageDescription: "Persona sets alarms and timers only when you ask and approve it on your iPhone, for example to wake you at 6:40 or to start a 25-minute focus timer."
@@ -717,6 +750,7 @@ targets:
     type: bundle.unit-test
     platform: iOS
     sources:
+      # Includes DirectionClearTests.swift. XcodeGen adds Swift sources recursively.
       - path: PersonaTests
         excludes: ["*.json", "*.py"] # Static checks and TokenBaseline.json are read from the source tree, not the bundle
       # The same shared source as #9694's Android consumer, compiled only into this iOS test bundle (#11069).
@@ -725,6 +759,15 @@ targets:
     dependencies:
       - package: PersonaWire
       - package: PersonaModuleAPI
+      - package: PersonaNavigationSchedules
+      - package: PersonaIntegrations
+      - package: PersonaAgentSwitch
+      - package: TasksKernel
+        product: TasksKernel
+      - package: TasksKernel
+        product: PersonalTodos
+      - package: TasksKernel
+        product: TaskWorkspace
       - target: Persona
       # The test bundle directly imports LiveCommunicationKit too; keep its symbols weak on a Mac.
       - sdk: LiveCommunicationKit.framework
@@ -732,11 +775,24 @@ targets:
       # The continuity fixture reader and C replay, test-only; it brings PersonaCore with it. The app never links it.
       - package: PersonaCore
         product: PersonaCoreTestSupport
+      - package: PersonaTerminalVT
+    postBuildScripts:
+      - name: Copy shared terminal fixtures
+        basedOnDependencyAnalysis: false
+        inputFiles: ["$(SRCROOT)/../spec/fixtures/terminal"]
+        outputFiles: ["$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/terminal"]
+        script: |
+          set -eu
+          mkdir -p "$SCRIPT_OUTPUT_FILE_0"
+          /usr/bin/rsync -r --delete --include='*.json' --exclude='*' "$SCRIPT_INPUT_FILE_0/" "$SCRIPT_OUTPUT_FILE_0/"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(PERSONA_BUNDLE_ID).tests
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
         GENERATE_INFOPLIST_FILE: YES
+        # Copy shared terminal fixtures reads ../spec/fixtures/terminal and syncs JSON into the test bundle.
+        # The script sandbox denies the temporary files rsync creates in that output directory.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Persona.app/Persona"
         BUNDLE_LOADER: "$(TEST_HOST)"
   # A separate test-only SwiftUI process for the shared About row's real accessibility tree (#11150).
@@ -772,6 +828,19 @@ targets:
         TEST_TARGET_NAME: AboutVersionAccessibilityHost
   # UI tests drive the real app in the simulator against the configured hub (scripts/app/ui-test.sh); not in the
   # default test run, which must work offline.
+  PersonaVisionUITests:
+    type: bundle.ui-testing
+    platform: visionOS
+    sources:
+      - path: PersonaVisionUITests
+    dependencies:
+      - target: PersonaVision
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(PERSONA_BUNDLE_ID).visionuitests
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: PersonaVision
   PersonaUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -846,5 +915,10 @@ schemes:
     build:
       targets:
         PersonaVision: all
+        PersonaVisionUITests: [test]
     run:
       config: Debug
+    test:
+      targets: [PersonaVisionUITests]
+      language: en
+      region: US

@@ -3,6 +3,7 @@
 // assistant's ask_user also what the user picked, ticked (its card is gone once answered, so the conversation keeps
 // what was asked and what came back here).
 import { askUserAnswers, optionDisplay, pickedOption, toolQuestions, typedAnswer, type ToolQuestion } from "../../lib/tool-detail";
+import { readPersonaToolCall } from "../../lib/persona-tool-call";
 import { stripToolResultTimestampHeaders } from "../../lib/turns";
 import { stepToolName } from "./step-detail-kind";
 import type { Item } from "../../lib/types";
@@ -15,8 +16,8 @@ import { RecommendedTag } from "../../ui/RecommendedTag";
 export { hasStepDetail, showsResult } from "./step-detail-kind";
 
 export function StepDetail({ use, result }: { use: Item; result?: Item }) {
-  const name = stepToolName(use.tool_name);
-  const input = (use.tool_input ?? {}) as Record<string, unknown>;
+  const { name: tool, input = {} } = readPersonaToolCall(use);
+  const name = stepToolName(tool);
   if (name === "ExitPlanMode") {
     const plan = typeof input.plan === "string" ? input.plan : "";
     return plan ? (

@@ -1,0 +1,288 @@
+{
+  "string": [
+    {
+      "name": "labs_visual_answers_group",
+      "value": "ビジュアル回答"
+    },
+    {
+      "name": "labs_intelligent_ui_v1_title",
+      "value": "シームレスカードと自動テーマ同期"
+    },
+    {
+      "name": "labs_intelligent_ui_v1_hint",
+      "value": "フローティング操作付きのすっきりしたカード枠、表示モード切替、ライブテーマ変数注入を有効にします。"
+    },
+    {
+      "name": "labs_intelligent_ui_v1_rollback",
+      "value": "いつでもオフにすると、従来のカード枠にすぐ戻ります。"
+    },
+    {
+      "name": "labs_visual_answers_density_title",
+      "value": "ビジュアル回答の密度"
+    },
+    {
+      "name": "labs_visual_answers_density_hint",
+      "value": "アシスタントの返信におけるインタラクティブカードと図解の表示方法を選びます。"
+    },
+    {
+      "name": "labs_visual_answers_density_auto",
+      "value": "自動"
+    },
+    {
+      "name": "labs_visual_answers_density_compact",
+      "value": "コンパクト"
+    },
+    {
+      "name": "labs_visual_answers_density_text_only",
+      "value": "テキストのみ"
+    },
+    {
+      "name": "labs_visual_answers_density_rollback",
+      "value": "「自動」に戻すと、インタラクティブカードと図解が再び表示されます。データは失われません。"
+    },
+    {
+      "name": "labs_visual_answers_scope",
+      "value": "このアシスタント（すべてのデバイスで同期）。"
+    },
+    {
+      "name": "labs_visual_answers_activation",
+      "value": "開いているチャットと新しいカードにすぐ反映されます。"
+    },
+    {
+      "name": "labs_visual_answers_saved",
+      "value": "保存しました。開いているチャットがすぐに更新されます。"
+    },
+    {
+      "name": "labs_visual_answers_unsupported",
+      "value": "この設定を変更するにはアシスタントを更新してください。"
+    },
+    {
+      "name": "labs_area_task_reviews",
+      "value": "タスク確認と整理"
+    },
+    {
+      "name": "labs_verify_drawer_title",
+      "value": "新しい「確認待ち」パネル"
+    },
+    {
+      "name": "labs_verify_drawer_hint",
+      "value": "メインチャットで要約と成果物を先に確認できます。表示領域が広がり、確認ボタンは下部に表示されます。"
+    },
+    {
+      "name": "labs_verify_drawer_activation",
+      "value": "このデバイスですぐに反映されます。"
+    },
+    {
+      "name": "labs_verify_drawer_rollback",
+      "value": "オフにすると元の表示に戻ります。タスクと確認履歴は保持されます。"
+    },
+    {
+      "name": "labs_owner_words_triage_title",
+      "value": "自分のメッセージからタスクを自動作成"
+    },
+    {
+      "name": "labs_owner_words_triage_hint",
+      "value": "既定ではオフです。オンにすると、最近のメッセージを自動でスキャンしてタスクの作成や整理を行います。"
+    },
+    {
+      "name": "labs_owner_words_triage_saved",
+      "value": "タスク自動作成の設定を保存しました。"
+    },
+    {
+      "name": "labs_owner_words_triage_unsupported",
+      "value": "この機能を設定するには、このアシスタントでタスクワークスペースを有効にしてください。"
+    },
+    {
+      "name": "labs_settings_v2_title",
+      "value": "設定のプレビュー（Settings v2）"
+    },
+    {
+      "name": "labs_settings_v2_hint",
+      "value": "新しい設定画面と、複数アシスタント間の設定コピーを先行体験できます。"
+    },
+    {
+      "name": "labs_settings_v2_scope",
+      "value": "このアシスタントの Web 版・デスクトップ版および移植設定コピーに適用されます。"
+    },
+    {
+      "name": "labs_settings_v2_activation",
+      "value": "すぐに反映されます。"
+    },
+    {
+      "name": "labs_settings_v2_rollback",
+      "value": "保存済みの設定を失うことなく、いつでも通常の設定画面に戻せます。"
+    },
+    {
+      "name": "labs_settings_v2_saved",
+      "value": "設定プレビューの設定を保存しました。"
+    },
+    {
+      "name": "settings_copy_to_others",
+      "value": "他のアシスタントへコピー"
+    },
+    {
+      "name": "settings_copy_dialog_title",
+      "value": "{source} の移植可能な設定をコピー"
+    },
+    {
+      "name": "settings_copy_isolation_note",
+      "value": "シークレット、常設許可、ローカルパスはアシスタントごとに隔離されコピーされません。"
+    },
+    {
+      "name": "settings_copy_refresh_preview",
+      "value": "プレビューを更新"
+    },
+    {
+      "name": "settings_copy_close",
+      "value": "閉じる"
+    },
+    {
+      "name": "settings_copy_apply",
+      "value": "選択項目をコピー"
+    },
+    {
+      "name": "settings_copy_step_keys",
+      "value": "1. 移植可能な設定"
+    },
+    {
+      "name": "settings_copy_step_targets",
+      "value": "2. コピー先アシスタント"
+    },
+    {
+      "name": "settings_copy_previewing",
+      "value": "差分を確認中…"
+    },
+    {
+      "name": "settings_copy_value_on",
+      "value": "オン"
+    },
+    {
+      "name": "settings_copy_value_off",
+      "value": "オフ"
+    },
+    {
+      "name": "settings_copy_key_diff_count",
+      "value": "{count} 件で差分あり"
+    },
+    {
+      "name": "settings_copy_key_all_match",
+      "value": "すべて一致"
+    },
+    {
+      "name": "settings_copy_targets_limit",
+      "value": "最大 {max} 件のコピー先を表示"
+    },
+    {
+      "name": "settings_copy_preview_changes",
+      "value": "{count} 件を更新"
+    },
+    {
+      "name": "settings_copy_preview_match",
+      "value": "一致"
+    },
+    {
+      "name": "settings_copy_status_offline",
+      "value": "オフライン"
+    },
+    {
+      "name": "settings_copy_status_conflict",
+      "value": "競合"
+    },
+    {
+      "name": "settings_copy_status_denied",
+      "value": "Settings v2 オフ"
+    },
+    {
+      "name": "settings_copy_status_unknown",
+      "value": "利用不可"
+    },
+    {
+      "name": "settings_copy_receipts_title",
+      "value": "アシスタントごとの結果"
+    },
+    {
+      "name": "settings_copy_receipt_ok",
+      "value": "更新完了（{count} 件）"
+    },
+    {
+      "name": "settings_copy_receipt_unchanged",
+      "value": "すでに一致"
+    },
+    {
+      "name": "settings_copy_receipt_offline",
+      "value": "オフライン・未書き込み"
+    },
+    {
+      "name": "settings_copy_receipt_conflict",
+      "value": "競合・プレビュー後に変更"
+    },
+    {
+      "name": "settings_copy_receipt_denied",
+      "value": "拒否・Settings v2 オフ"
+    },
+    {
+      "name": "settings_copy_receipt_unknown",
+      "value": "未確認・対象を確認してください"
+    },
+    {
+      "name": "settings_copy_toast_done",
+      "value": "{total} 件中 {ok} 件のアシスタントに設定をコピーしました。"
+    },
+    {
+      "name": "settings_copy_source_conflict",
+      "value": "プレビュー後にコピー元アシスタントの設定が変更されました。プレビューを更新してからやり直してください。"
+    },
+    {
+      "name": "settings_copy_unavailable",
+      "value": "この Hub またはアシスタントでは移植可能設定のコピーを利用できません。"
+    },
+    {
+      "name": "settings_copy_key_main_tasks_quiet",
+      "value": "メインチャットでバックグラウンドタスク通知を静かに保つ"
+    },
+    {
+      "name": "settings_copy_key_supervised_tasks_quiet_unread",
+      "value": "監督対象タスクセッションを「未読」に入れない"
+    },
+    {
+      "name": "settings_copy_key_main_background_folded",
+      "value": "メインチャットでバックグラウンドタスクの進行を折りたたむ"
+    },
+    {
+      "name": "settings_copy_key_recent_task_chats",
+      "value": "サイドバーの「最近」に定期タスクチャットを表示"
+    },
+    {
+      "name": "settings_copy_key_idle_auto_compact",
+      "value": "アイドル時に会話を自動圧縮"
+    },
+    {
+      "name": "verify_drawer_open_action",
+      "value": "レビュー概要"
+    },
+    {
+      "name": "verify_drawer_summary_label",
+      "value": "レビュー概要"
+    },
+    {
+      "name": "verify_drawer_deliverables_label",
+      "value": "成果物"
+    },
+    {
+      "name": "verify_drawer_goal_label",
+      "value": "タスク目標"
+    },
+    {
+      "name": "verify_drawer_checks_count",
+      "value": "確認チェック（{passed}/{total}）"
+    },
+    {
+      "name": "verify_drawer_checks_label",
+      "value": "確認チェック"
+    },
+    {
+      "name": "verify_drawer_detail_label",
+      "value": "詳細"
+    }
+  ]
+}

@@ -36,8 +36,8 @@ private val TaskDecisionKinds = setOf("question", "plan", "permission", "screen"
 internal fun toDecideCards(
     own: List<Interaction>, requests: List<Interaction>, taskKeys: Set<SessionKey>, taskTitle: (Interaction) -> String?,
 ): List<ToDecideCard> = (
-    own.map { ToDecideCard(it, task = false) } + requests.asSequence()
-        .filter { it.sessionKey in taskKeys && it.kind in TaskDecisionKinds }
+    own.filterNot { it.isSupervisorHeld }.map { ToDecideCard(it, task = false) } + requests.asSequence()
+        .filter { !it.isSupervisorHeld && it.sessionKey in taskKeys && it.kind in TaskDecisionKinds }
         // Coarse or unparsed timestamps tie often; stable session then id keys keep oldest-first deterministic.
         .sortedWith(
             compareBy<Interaction> { parseTime(it.createdAt) ?: Instant.MIN }

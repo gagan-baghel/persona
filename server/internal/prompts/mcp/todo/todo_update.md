@@ -1,4 +1,4 @@
-Set supplied fields now; no prompt. "" clears notes/due/remind/project/part_of/audience/direction_id; [] clears after. Use todo_complete/todo_reopen. outward_reply records only: HTTPS source topic, sent permalink, exact text, RFC3339 time. Retry recording only. promise overrides detection; due_at defaults 24h.{{template "shared/mcp_language" .}}
+Set supplied fields; "" clears text fields (clearing waiting_kind clears waiting_on); [] clears after. Use todo_complete/reopen. outward_reply records only (HTTPS source, permalink, text, RFC3339; promise overrides; due_at 24h).{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -7,15 +7,19 @@ Set supplied fields now; no prompt. "" clears notes/due/remind/project/part_of/a
   "properties": {
     "id": {"type": "string"},
     "title": {"type": "string"},
-    "notes": {"type": "string", "description": "Keep needed text."},
-    "due": {"type": "string", "description": "Date or local/RFC3339."},
-    "remind": {"type": "string", "description": "Future time or 30m/2h/1d; renotifies."},
+    "notes": {"type": "string"},
+    "due": {"type": "string", "description": "Date/RFC3339."},
+    "remind": {"type": "string", "description": "Future time/30m/2h/1d."},
     "priority": {"type": "string", "enum": ["high", "normal", "low"]},
-    "project": {"type": "string", "description": "Existing KB slug/name; no dupes."},
+    "project": {"type": "string"},
     "audience": {"type": "string", "description": "human/autonomous."},
     "direction_id": {"type": "string"},
-    "part_of": {"type": "string", "description": "Request ID; change clears after."},
-    "after": {"type": "array", "items": {"type": "string"}, "description": "Sibling IDs."},
+    "transfer_supervision": {"type": "boolean"},
+    "conversation_id": {"type": "string", "description": "ID or self."},
+    "waiting_kind": {"type": "string", "description": "owner_decision/owner_action/external."},
+    "waiting_on": {"type": "string", "maxLength": 500},
+    "part_of": {"type": "string", "description": "Parent ID."},
+    "after": {"type": "array", "items": {"type": "string"}},
     "outward_reply": {
       "type": "object",
       "required": ["topic_url", "sent_url", "text", "sent_at"],

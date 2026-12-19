@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isOverlayEntry, onOverlayEntry, openOverlay, overlayDepth, overlayState, settleOverlayEntry, takeOverlayEntry, withoutOverlayState } from "./back-close";
+import { backPastOverlays, isOverlayEntry, onOverlayEntry, openOverlay, overlayDepth, overlayState, settleOverlayEntry, takeOverlayEntry, withoutOverlayState } from "./back-close";
 import { navigate } from "./router";
 
 describe("overlay history entries", () => {
@@ -21,10 +21,16 @@ describe("overlay history entries", () => {
   });
 });
 
-// A browser's history in miniature: back() pops asynchronously and fires popstate, like the real one.
+// A browser's history in miniature: back() / go() pop asynchronously and fire popstate, like the real one.
 function fakeBrowser() {
+  const loc = { href: "/s/m/a", pathname: "/s/m/a", search: "" };
+  const addresses = [loc.href];
   const stack: unknown[] = [null];
   let at = 0;
+  const move = (address: string) => {
+    loc.href = address;
+    [loc.pathname, loc.search = ""] = address.split(/(?=\?)/);
+  };
   const listeners = new Set<() => void>();
   const history = {
     get state() {
@@ -33,24 +39,32 @@ function fakeBrowser() {
     get length() {
       return at + 1;
     },
-    pushState(s: unknown) {
+    pushState(s: unknown, _title = "", url = loc.href) {
+      addresses.splice(at + 1, Infinity, url);
+      move(url);
       stack.splice(at + 1);
       stack.push(s);
       at++;
     },
-    replaceState(s: unknown) {
+    replaceState(s: unknown, _title = "", url = loc.href) {
+      addresses[at] = url;
+      move(url);
       stack[at] = s;
     },
     back() {
+      this.go(-1);
+    },
+    go(delta: number) {
       setTimeout(() => {
-        if (at === 0) return;
-        at--;
+        if (!delta || at + delta < 0 || at + delta >= stack.length) return;
+        at += delta;
+        move(addresses[at]!);
         listeners.forEach((l) => l());
       }, 5);
     },
   };
   vi.stubGlobal("history", history);
-  vi.stubGlobal("location", { href: "/s/m/a", pathname: "/s/m/a" });
+  vi.stubGlobal("location", loc);
   vi.stubGlobal("addEventListener", (_: string, l: () => void) => listeners.add(l));
   vi.stubGlobal("removeEventListener", (_: string, l: () => void) => listeners.delete(l));
   return { history, pressBack: () => history.back() };
@@ -202,8 +216,118 @@ describe("openOverlay", () => {
     loc.href = loc.pathname = "/overview"; // the stub's location follows the replace
     close();
     await vi.runAllTimersAsync();
-    expect(b.history.length).toBe(2); // stayed on the new page: no Back to the deleted chat
+    expect(b.history.length).toBe(1); // the base page was replaced beneath the sheet: no Back to the deleted chat
+    expect(location.href).toBe("/overview");
     expect(isOverlayEntry(b.history.state, "o1")).toBe(false);
+  });
+
+  it("navigates from a multi-level stack cleanly with real origin and destination in Back/Forward", async () => {
+    const b = fakeBrowser();
+    navigate("/source", false, { scroll: 7 });
+    const lower = vi.fn();
+    const upper = vi.fn();
+    openOverlay(lower);
+    openOverlay(upper);
+    expect(overlayDepth()).toBe(2);
+    navigate("/next", false, { picked: 3 });
+    await vi.runAllTimersAsync();
+    expect([location.href, history.state]).toEqual(["/next", { picked: 3 }]);
+    expect(upper).toHaveBeenCalledOnce();
+    expect(upper).toHaveBeenCalledWith(true);
+    expect(lower).toHaveBeenCalledOnce();
+    expect(lower).toHaveBeenCalledWith(true);
+    b.pressBack();
+    await vi.runAllTimersAsync();
+    expect([location.href, history.state]).toEqual(["/source", { scroll: 7 }]);
+    b.history.go(1);
+    await vi.runAllTimersAsync();
+    expect([location.href, history.state]).toEqual(["/next", { picked: 3 }]);
+    b.history.go(-2);
+    await vi.runAllTimersAsync();
+    expect(location.href).toBe("/s/m/a");
+  });
+
+  it("follows a link cleanly after Forward revisits an already-closed stack", async () => {
+    const b = fakeBrowser();
+    navigate("/source");
+    const lower = openOverlay(vi.fn());
+    const upper = openOverlay(vi.fn());
+    upper();
+    lower();
+    await vi.runAllTimersAsync();
+    expect(overlayDepth()).toBe(0);
+    b.history.go(2); // Forward can reach stored entries even though the overlays are closed.
+    await vi.runAllTimersAsync();
+    expect(overlayDepth()).toBe(2);
+    navigate("/next");
+    await vi.runAllTimersAsync();
+    expect(location.href).toBe("/next");
+    b.pressBack();
+    await vi.runAllTimersAsync();
+    expect([location.href, overlayDepth()]).toEqual(["/source", 0]);
+  });
+
+  it("carries a route replace and page state down to the base across pops and navigation", async () => {
+    const b = fakeBrowser();
+    navigate("/source");
+    const lower = vi.fn();
+    const upper = vi.fn();
+    openOverlay(lower);
+    openOverlay(upper);
+    navigate("/renamed", true, { scroll: 12 });
+    expect(overlayDepth()).toBe(2);
+    b.pressBack();
+    await vi.runAllTimersAsync();
+    expect(upper).toHaveBeenCalledOnce();
+    expect(lower).not.toHaveBeenCalled();
+    expect([location.href, (history.state as { scroll?: number }).scroll, overlayDepth()]).toEqual(["/renamed", 12, 1]);
+    navigate("/next");
+    await vi.runAllTimersAsync();
+    b.pressBack();
+    await vi.runAllTimersAsync();
+    expect([location.href, history.state]).toEqual(["/renamed", { scroll: 12 }]);
+    b.pressBack();
+    await vi.runAllTimersAsync();
+    expect(location.href).toBe("/s/m/a");
+  });
+
+  it("defers unwinding a closed lower layer beneath a live overlay and strips it once the upper closes", async () => {
+    const b = fakeBrowser();
+    const bottom = vi.fn();
+    const dialog = vi.fn();
+    const menu = vi.fn();
+    openOverlay(bottom);
+    const closeDialog = openOverlay(dialog);
+    openOverlay(menu);
+    closeDialog(); // e.g., a sheet switches off on rotation while a menu stays open above it
+    await vi.runAllTimersAsync();
+    expect(overlayDepth()).toBe(3);
+    b.pressBack();
+    await vi.runAllTimersAsync();
+    expect(overlayDepth()).toBe(1);
+    expect(menu).toHaveBeenCalledOnce();
+    expect(dialog).not.toHaveBeenCalled();
+    expect(bottom).not.toHaveBeenCalled();
+    b.pressBack();
+    await vi.runAllTimersAsync();
+    expect(bottom).toHaveBeenCalledOnce();
+    expect(overlayDepth()).toBe(0);
+  });
+
+  it("backPastOverlays traverses past both in-flight close and remaining overlays", async () => {
+    fakeBrowser();
+    navigate("/inbox");
+    navigate("/inbox/item-1");
+    const closeLower = openOverlay(vi.fn());
+    const closeUpper = openOverlay(vi.fn());
+    closeUpper();
+    await vi.advanceTimersByTimeAsync(1); // sweep() has started history.back() (moving = true)
+    backPastOverlays(1);
+    await vi.runAllTimersAsync();
+    closeLower();
+    await vi.runAllTimersAsync();
+    expect(location.href).toBe("/inbox");
+    expect(overlayDepth()).toBe(0);
   });
 });
 
@@ -253,9 +377,46 @@ describe("settleOverlayEntry", () => {
     navigate("/overview", true);
     loc.href = loc.pathname = "/overview";
     await settle();
-    expect(b.history.length).toBe(2);
+    expect(b.history.length).toBe(1);
+    expect(location.href).toBe("/overview");
     expect(isOverlayEntry(b.history.state, "o1")).toBe(false);
     expect(Object.keys((b.history.state as object | null) ?? {}).some((k) => k.startsWith("personaOverlay"))).toBe(false);
+  });
+
+  it("unwinds a deep stack beyond five entries in one traversal", async () => {
+    const b = fakeBrowser();
+    navigate("/source", false, { selected: 3 });
+    for (let level = 1; level <= 9; level++) {
+      b.history.pushState({ selected: 3, personaOverlay: `saved-${level}`, personaOverlayDepth: level, personaOverlayAt: "/source" });
+    }
+    const go = vi.spyOn(b.history, "go");
+    await settle();
+    expect(go.mock.calls).toEqual([[-9]]);
+    expect([location.href, history.state]).toEqual(["/source", { selected: 3 }]);
+    b.pressBack();
+    await vi.runAllTimersAsync();
+    expect(location.href).toBe("/s/m/a");
+  });
+
+  it("recovers legacy entries without depth and preserves a replacement across reload", async () => {
+    const b = fakeBrowser();
+    navigate("/source");
+    b.history.pushState({ personaOverlay: "old1", personaOverlayAt: "/source" });
+    b.history.pushState({ personaOverlay: "old2", personaOverlayAt: "/source", selection: 4 }, "", "/renamed");
+    await settle();
+    expect([location.href, history.state]).toEqual(["/renamed", { selection: 4 }]);
+    b.pressBack();
+    await vi.runAllTimersAsync();
+    expect(location.href).toBe("/s/m/a");
+  });
+
+  it("falls back step-by-step when restored history is shorter than stored depth", async () => {
+    const b = fakeBrowser();
+    b.history.pushState({ personaOverlay: "o1", personaOverlayDepth: 1, personaOverlayAt: "/s/m/a" });
+    b.history.pushState({ personaOverlay: "o5", personaOverlayDepth: 5, personaOverlayAt: "/s/m/a" });
+    await settle();
+    expect(b.history.length).toBe(1);
+    expect(b.history.state).toBeNull();
   });
 
   it("an overlay's entry with nothing under it stays, without the marker", async () => {

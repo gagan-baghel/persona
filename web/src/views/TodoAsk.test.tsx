@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-// What a to-do waits on from the user (#2056, TodoAsk.tsx): the to-do's row, its page and the main chat's task card show
-// the ask the hub put on it (GET /todos `ask`), and one tap answers it with the round it was made for.
+// Task panels and verification reports show the hub's ask and answer the round it was made for.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,7 +29,6 @@ vi.mock("../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../ui/at
 const feed = await import("../lib/feed");
 const store = await import("../lib/store");
 const { TodoAskLine, TodoAskPanel } = await import("./TodoAsk");
-const { TodosView } = await import("./Todos");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -67,13 +65,18 @@ afterEach(() => {
 const flush = () => act(async () => {
   for (let i = 0; i < 5; i++) await Promise.resolve();
 });
-/** Long enough for an accept's tries (none wait under Vitest) and what follows them. */
-const settle = async () => {
-  for (let i = 0; i < 6; i++) await flush();
-};
-const drawList = async (todos: Todo[], selectedId?: string) => {
+const waitForAccept = (check: () => void) => vi.waitFor(async () => {
+  await flush();
+  check();
+});
+function AskLines() {
+  const todos = store.useStore((state) => state.todos);
+  return todos.map((item) => <TodoAskLine key={item.id} todo={item} />);
+}
+
+const drawAskLines = async (todos: Todo[]) => {
   seed({ todos, todosLoaded: true, sessions: {}, interactions: [] });
-  act(() => root.render(<TodosView selectedId={selectedId} />));
+  act(() => root.render(<AskLines />));
   await flush();
 };
 const askRow = () => host.querySelector<HTMLElement>("[data-testid=todo-ask]");
@@ -113,9 +116,9 @@ describe("an ask, as the hub sends it", () => {
   });
 });
 
-describe("a to-do's row", () => {
+describe("the task panel's ask line", () => {
   it("says what it waits on and the recommendation, with OK", async () => {
-    await drawList([todo()]);
+    await drawAskLines([todo()]);
     const row = askRow()!;
     expect(row.dataset.ask).toBe("decide");
     expect(row.textContent).toContain("需要你决定：两个方案各有取舍");
@@ -125,23 +128,36 @@ describe("a to-do's row", () => {
   });
 
   it("OK takes it with its round, without opening the to-do", async () => {
-    await drawList([todo()]);
+    await drawAskLines([todo()]);
     act(() => askButton()!.click());
-    await flush();
-    expect(accepts()).toEqual([["/todos/t1/accept", { method: "POST", json: { asked_at: ASKED } }]]);
-    expect(host.querySelector("[data-testid=todo-ask-panel]")).toBeNull();
+    await waitForAccept(() => {
+      expect(toast).toHaveBeenCalledWith("已采用推荐方案", "ok");
+      expect(askRow()).toBeNull();
+    });
+    expect(accepts()).toEqual([["/tasks/t1/accept", { method: "POST", json: { asked_at: ASKED } }]]);
+    expect(navigate).not.toHaveBeenCalled();
     expect(api.mock.calls.some(([path]) => path === "/todos")).toBe(true); // read again: the ask is gone
-    expect(askRow()).toBeNull();
-    expect(toast).toHaveBeenCalledWith("已采用推荐方案", "ok");
+  });
+
+  it("a blocked round says the answer it kept, and Send again sends that answer (#25490, #25534)", async () => {
+    const blocked = todo({ ask: { ...decide, delivery: "blocked", chosen: "直接全量" } });
+    listed = [blocked];
+    await drawAskLines([blocked]);
+    const row = askRow()!;
+    expect(row.querySelector("[data-ask-kept]")?.textContent).toBe("已记下「直接全量」，没送到");
+    expect(row.textContent).not.toContain("推荐：");
+    expect(askButton()!.textContent).toBe("重新发送");
+    act(() => askButton()!.click());
+    await waitForAccept(() => expect(accepts()).toHaveLength(1));
+    expect(accepts()[0]).toEqual(["/tasks/t1/accept", expect.objectContaining({ method: "POST", json: { asked_at: ASKED, option: "直接全量" } })]);
   });
 
   it("settles a recorded decision whose Agent is unavailable", async () => {
     listed = [todo()]; // keep the settled row visible after refresh
     api.mockImplementation(async (path: string) => path.endsWith("/accept") ? { ok: true, delivered: "none" } : path === "/todos" ? { todos: listed } : {});
-    await drawList([todo()]);
+    await drawAskLines([todo()]);
     act(() => askButton()!.click());
-    await flush();
-    expect(host.querySelector("[data-ask-done=recorded]")?.textContent).toBe("已记录。没能送到 Agent，将由督办接手转交");
+    await waitForAccept(() => expect(host.querySelector("[data-ask-done=recorded]")?.textContent).toBe("已记录。没能送到 Agent，将由督办接手转交"));
     expect(toast).toHaveBeenCalledWith("已记录。没能送到 Agent，将由督办接手转交", "ok");
   });
 
@@ -151,10 +167,9 @@ describe("a to-do's row", () => {
       if (path.endsWith("/accept")) throw new ApiError(409, "already handled", {});
       return path === "/todos" ? { todos: listed } : {};
     });
-    await drawList([todo()]);
+    await drawAskLines([todo()]);
     act(() => askButton()!.click());
-    await flush();
-    expect(host.querySelector("[data-ask-done=handled]")?.textContent).toBe("已处理过");
+    await waitForAccept(() => expect(host.querySelector("[data-ask-done=handled]")?.textContent).toBe("已处理过"));
     expect(api.mock.calls.some(([path]) => path === "/todos")).toBe(true);
   });
 
@@ -163,11 +178,10 @@ describe("a to-do's row", () => {
       if (path.endsWith("/accept")) throw new ApiError(502, "推荐的方案没送到 Agent：电脑离线", {});
       return {};
     });
-    await drawList([todo()]);
+    await drawAskLines([todo()]);
     act(() => askButton()!.click());
-    await flush();
+    await waitForAccept(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining("推荐的方案没送到 Agent：电脑离线"), "error", resendAction));
     expect(askButton()!.disabled).toBe(false);
-    expect(toast).toHaveBeenCalledWith(expect.stringContaining("推荐的方案没送到 Agent：电脑离线"), "error", resendAction);
   });
 
   // A restarting hub's empty 502/503 or a dropped connection is no answer (#17431): the same round is tried again a
@@ -179,12 +193,11 @@ describe("a to-do's row", () => {
       if (++tries < 3) throw new ApiError(502, "HTTP 502", { error: "" }, false);
       return { ok: true };
     });
-    await drawList([todo()]);
+    await drawAskLines([todo()]);
     act(() => askButton()!.click());
-    await settle();
+    await waitForAccept(() => expect(toast).toHaveBeenCalledWith("已采用推荐方案", "ok"));
     expect(accepts()).toHaveLength(3);
     expect(accepts().every(([, init]) => (init as { json: { asked_at: string } }).json.asked_at === ASKED)).toBe(true);
-    expect(toast).toHaveBeenCalledWith("已采用推荐方案", "ok");
   });
 
   it("keeps the choice after the tries run out, says why, and Resend sends that round once more", async () => {
@@ -192,9 +205,9 @@ describe("a to-do's row", () => {
       if (path.endsWith("/accept")) throw new ApiError(503, "HTTP 503", { error: "" }, false);
       return {};
     });
-    await drawList([todo()]);
+    await drawAskLines([todo()]);
     act(() => askButton()!.click());
-    await settle();
+    await waitForAccept(() => expect(toast).toHaveBeenCalled());
     expect(accepts()).toHaveLength(3);
     expect(askButton()!.disabled).toBe(false);
     const [text, tone, action] = toast.mock.calls.at(-1)! as [string, string, { label: string; run: () => void }];
@@ -203,9 +216,8 @@ describe("a to-do's row", () => {
     expect(action.label).toBe(t("todos.ask_resend"));
     api.mockImplementation(async (path: string) => path.endsWith("/accept") ? { ok: true } : path === "/todos" ? { todos: [] } : {});
     act(() => { action.run(); action.run(); });
-    await flush();
+    await waitForAccept(() => expect(toast).toHaveBeenCalledWith("已采用推荐方案", "ok"));
     expect(accepts()).toHaveLength(4);
-    expect(toast).toHaveBeenCalledWith("已采用推荐方案", "ok");
   });
 
   it("never tries again an accept the hub refused with its own reason", async () => {
@@ -213,11 +225,10 @@ describe("a to-do's row", () => {
       if (path.endsWith("/accept")) throw new ApiError(502, "回答没发出去：电脑离线", { code: "accept_not_taken", error: "回答没发出去：电脑离线", delivered: "none" });
       return {};
     });
-    await drawList([todo()]);
+    await drawAskLines([todo()]);
     act(() => askButton()!.click());
-    await flush();
+    await waitForAccept(() => expect(toast).toHaveBeenCalledWith(t("todos.ask_failed", { error: "回答没发出去：电脑离线" }), "error", resendAction));
     expect(accepts()).toHaveLength(1);
-    expect(toast).toHaveBeenCalledWith(t("todos.ask_failed", { error: "回答没发出去：电脑离线" }), "error", resendAction);
   });
 
   it("a newer round offers OK again after the last one was handled", async () => {
@@ -225,19 +236,18 @@ describe("a to-do's row", () => {
       if (path.endsWith("/accept")) throw new ApiError(409, "already handled", {});
       return path === "/todos" ? { todos: [todo()] } : {};
     });
-    await drawList([todo()]);
+    await drawAskLines([todo()]);
     act(() => askButton()!.click());
-    await flush();
-    expect(askButton()).toBeNull();
+    await waitForAccept(() => expect(askButton()).toBeNull());
     seed({ todos: [todo({ ask: { ...decide, asked_at: "2026-11-09T09:00:00Z", recommend: "直接上线" } })] });
-    act(() => root.render(<TodosView />));
+    act(() => root.render(<AskLines />));
     await flush();
     expect(askButton()?.textContent).toBe("采纳");
     expect(askRow()!.textContent).toContain("推荐：直接上线");
   });
 
   it("a decision with nothing recommended has no button; a conclusion has Got it, a deployed to-do Accept", async () => {
-    await drawList([
+    await drawAskLines([
       // distinct titles: to-dos with the same title share one row (#3156)
       todo({ ask: { ...decide, recommend: undefined } }),
       todo({ id: "t2", title: "接入开放接口", ask: { outcome: "cannot", verdict: "❌ 做不了：接口不开放", asked_at: ASKED } }),
@@ -252,19 +262,18 @@ describe("a to-do's row", () => {
   it("renders merged-not-deployed verification copy with Pass action intact when outcome is empty", async () => {
     const mergedAsk: TodoAsk = { verdict: "✅ 做完了：已合未部署，按下面验收", asked_at: ASKED };
     expect(askTake(mergedAsk)).toBe("accept");
-    await drawList([todo({ ask: mergedAsk })]);
+    await drawAskLines([todo({ ask: mergedAsk })]);
     const row = askRow()!;
     expect(row.dataset.ask).toBe("deployed");
     expect(row.textContent).toContain("✅ 做完了：已合未部署，按下面验收");
     expect(row.textContent).not.toContain("已部署，按下面验收");
     expect(askButton()!.textContent).toBe("通过");
     act(() => askButton()!.click());
-    await flush();
-    expect(accepts()).toEqual([["/todos/t1/accept", { method: "POST", json: { asked_at: ASKED } }]]);
+    await waitForAccept(() => expect(accepts()).toEqual([["/tasks/t1/accept", { method: "POST", json: { asked_at: ASKED } }]]));
   });
 });
 
-describe("a to-do's page", () => {
+describe("the ask panel on a verification report", () => {
   it("follows up in the origin composer with a removable task quote and the draft intact", async () => {
     const origin = "direction";
     const key = "assistant-computer/direction";
@@ -313,23 +322,9 @@ describe("a to-do's page", () => {
     }
   });
 
-  it("lists parked work outside Done and counts it under the badge's name", async () => {
-    await drawList([todo({
-      seen_at: new Date(Date.now() + 1000).toISOString(),
-      ask: { outcome: "done", verdict: "The previous turn ended.", asked_at: now },
-      supervision: {
-        supervisor: "conv1", state: "parked",
-        parked: { reason: "Waiting on another team", waiting_on: "someone_else", until: new Date(Date.now() + 86400_000).toISOString(), count: 1 },
-      },
-    })]);
-    expect(host.querySelector('[data-section="parked"]')?.textContent).toContain("上线新登录页");
-    expect(host.querySelector('[data-section="done"]')?.textContent ?? "").not.toContain("上线新登录页");
-    expect(host.querySelector("header")?.textContent).toContain("已搁置 1");
-    expect(host.querySelector("header")?.textContent).toContain("暂无进展 0");
-  });
-
-  it("submits an inline custom answer on the to-do's own page with immediate feedback and no navigation", async () => {
-    await drawList([todo()], "t1");
+  it("submits an inline custom answer with immediate feedback and no navigation", async () => {
+    await act(async () => root.render(<TodoAskPanel todo={todo()} />));
+    await vi.dynamicImportSettled();
     const panel = host.querySelector<HTMLElement>("[data-testid=todo-ask-panel]")!;
     expect(panel.textContent).toContain("需要你"); // the state name (lib/state-labels.ts)
     expect(panel.textContent).toContain("推荐：先发预发环境");
@@ -360,14 +355,14 @@ describe("a to-do's page", () => {
   });
 
   it("a decision with nothing recommended still offers a visible inline answer input", async () => {
-    await drawList([todo({ ask: { ...decide, recommend: undefined } })], "t1");
+    await act(async () => root.render(<TodoAskPanel todo={todo({ ask: { ...decide, recommend: undefined } })} />));
     const panel = host.querySelector<HTMLElement>("[data-testid=todo-ask-panel]")!;
     expect(panel.querySelector("[data-decision-reply] textarea")).not.toBeNull();
     expect([...panel.querySelectorAll("button")].map((b) => b.textContent)).toEqual([t("assistant-decisionrow.reply_send")]);
   });
 
   it("shows nothing while the to-do waits on nothing", async () => {
-    await drawList([todo({ ask: undefined })], "t1");
+    await act(async () => root.render(<TodoAskPanel todo={todo({ ask: undefined })} />));
     expect(host.querySelector("[data-testid=todo-ask-panel]")).toBeNull();
   });
 });
@@ -513,194 +508,13 @@ describe("default to-do ask compatibility", () => {
   });
 });
 
-describe("todos_v2 DecisionRow integration and HeldForBriefing dismissal (#18345)", () => {
-  const richAsk: TodoAsk = {
-    outcome: "decide",
-    verdict: "Needs your decision: rollout strategy",
-    question: "Deploy the new login flow to staging or production?",
-    background: "Canary metrics are green on internal traffic.",
-    cost_of_waiting: "Release train slips by one day",
-    deadline: "2026-11-10T10:00:00Z",
-    default: "never",
-    recommend: "Staging first",
-    why_owner: "irreversible",
-    link: "https://github.com/acme/web/pull/321",
-    responses: ["decide_yourself", "explain_first"],
-    for_briefing: true,
-    asked_at: ASKED,
-    options: [
-      { label: "Staging first", leads_to: "Verifies edge rules before customer traffic" },
-      { label: "Production now", leads_to: "Immediate rollout to all accounts" },
-    ],
-  };
-
-  it("keeps legacy TodoAskPanel when todosV2 is off, and reuses DecisionRow with full controls when todosV2 is on", async () => {
-    const richTodo = todo({ ask: richAsk });
-
-    // todosV2=false: zero regression, does not mount DecisionRow
-    act(() => root.render(<TodoAskPanel todo={richTodo} todosV2={false} />));
-    await flush();
-    expect(host.querySelector("[data-decision-row]")).toBeNull();
-    expect(host.querySelector("[data-testid=todo-ask-panel]")?.textContent).toContain(richAsk.verdict);
-
-    // todosV2=true: mounts DecisionRow with hideTitle inside neutral bg-inset + attention ring container
-    act(() => root.render(<TodoAskPanel todo={richTodo} todosV2 />));
-    await vi.waitFor(() => {
-      expect(host.querySelector("[data-decision-row=irreversible]")).not.toBeNull();
-    });
-    const panel = host.querySelector<HTMLElement>("[data-testid=todo-ask-panel]")!;
-    expect(panel.className).toContain("bg-inset");
-    expect(panel.className).toContain("ring-attention/40");
-    const row = panel.querySelector<HTMLElement>("[data-decision-row=irreversible]")!;
-    expect(row.querySelector('[data-decision-question]')?.textContent).toBe(richAsk.question);
-    expect(row.querySelector('[data-decision-background]')?.textContent).toBe(richAsk.background);
-    expect(row.querySelector('[data-decision-cost]')?.textContent).toContain(richAsk.cost_of_waiting!);
-    expect(row.querySelector('[data-decision-default="never"]')).not.toBeNull();
-    const leads = [...row.querySelectorAll('[data-decision-leads]')].map((el) => el.textContent);
-    expect(leads[0]).toContain("Verifies edge rules before customer traffic");
-    expect(leads[1]).toContain("Immediate rollout to all accounts");
-    const link = row.querySelector<HTMLAnchorElement>('[data-decision-link="external"]')!;
-    expect(link.href).toBe("https://github.com/acme/web/pull/321");
-    expect(link.textContent).toContain("PR #321");
-
-    // Quick escape responses live in the ⋯ menu
-    const moreBtn = row.querySelector<HTMLButtonElement>(`button[aria-label="${t("assistant-decisionrow.more")}"]`)!;
-    expect(moreBtn).not.toBeNull();
-    act(() => moreBtn.click());
-    await flush();
-    expect(document.body.textContent).toContain(t("assistant-decisionrow.decide_yourself"));
-    expect(document.body.textContent).toContain(t("assistant-decisionrow.explain_first"));
-
-    // Irreversible decision requires two clicks: first arms confirmation, second posts option
-    const optButtons = [...row.querySelectorAll<HTMLButtonElement>("button")].filter((b) =>
-      b.querySelector("[data-decision-option]"),
-    );
-    expect(optButtons).toHaveLength(2);
-    act(() => optButtons[1].click());
-    await flush();
-    expect(accepts()).toHaveLength(0);
-    expect(optButtons[1].querySelector("[data-decision-armed]")).not.toBeNull();
-    expect(optButtons[1].textContent).toContain(t("assistant-decisionrow.confirm", { option: "Production now" }));
-
-    // 423 dialog_open surfaces blocker alert and jumps to terminal
-    api.mockImplementationOnce(async () => {
-      throw new ApiError(423, "dialog open", {
-        code: "dialog_open",
-        dialog: "Confirm push?",
-        machine_id: "m1",
-        session_id: "s9",
-      });
-    });
-    act(() => optButtons[1].click());
-    await flush();
-    const blocker = row.querySelector<HTMLElement>("[data-decision-blocked]")!;
-    expect(blocker).not.toBeNull();
-    expect(blocker.textContent).toContain("Confirm push?");
-    const openTermBtn = blocker.querySelector<HTMLButtonElement>("button")!;
-    act(() => openTermBtn.click());
-    expect(navigate).toHaveBeenCalledWith({ name: "session", mid: "m1", sid: "s9", view: "term" });
-
-    // Retry submit succeeds and posts selected option
-    act(() => optButtons[1].click());
-    await flush();
-    expect(accepts().at(-1)).toEqual([
-      "/todos/t1/accept",
-      { method: "POST", json: { asked_at: ASKED, option: "Production now" } },
-    ]);
-  });
-
-  it("dismisses HeldForBriefing immediately in TodosView detail without waiting for full refresh and renders no duplicate caption", async () => {
-    const heldTodo = todo({
-      ask: { ...richAsk, why_owner: "priority" },
-    });
-    // Keep GET /todos pending to prove HeldForBriefing collapses before refresh completes
-    let finishRefresh!: (v: unknown) => void;
-    const pendingRefresh = new Promise((resolve) => {
-      finishRefresh = resolve;
-    });
-    api.mockImplementation(async (path: string) => {
-      if (path.endsWith("/accept")) return { ok: true };
-      if (path === "/todos") return pendingRefresh;
-      return {};
-    });
-
-    seed({
-      todos: [heldTodo],
-      todosLoaded: true,
-      sessions: {},
-      interactions: [],
-      assistant: { machine_id: "m1", main: "main", conversations: [], todos_v2: true },
-    });
-    act(() => root.render(<TodosView selectedId="t1" />));
-    await vi.waitFor(() => {
-      expect(host.querySelector("[data-decision-row]")).not.toBeNull();
-    });
-
-    // Only one HeldForBriefing caption is shown (no duplicate BriefingMark inside DecisionRow)
-    expect(host.querySelectorAll('[data-for-briefing="caption"]')).toHaveLength(1);
-
-    // Answer the decision -> HeldForBriefing collapses immediately even while /todos refresh is still in flight
-    const firstOpt = host.querySelector<HTMLElement>('[data-decision-option="0"]')!.closest("button")!;
-    act(() => firstOpt.click());
-    await flush();
-
-    expect(host.querySelectorAll('[data-for-briefing="caption"]')).toHaveLength(0);
-    expect(host.querySelector("[data-decision-done]")).not.toBeNull();
-
-    finishRefresh({ todos: [{ ...heldTodo, ask: undefined }] });
-    await flush();
-  });
-
-  it("dismisses HeldForBriefing immediately after submitting a custom reply in TodosView detail", async () => {
-    const heldTodo = todo({
-      ask: { ...richAsk, why_owner: "priority" },
-    });
-    api.mockImplementation(async (path: string) => {
-      if (path.endsWith("/route")) return {};
-      if (path === "/todos") return new Promise(() => {});
-      return {};
-    });
-
-    seed({
-      todos: [heldTodo],
-      todosLoaded: true,
-      sessions: {},
-      interactions: [],
-      assistant: { machine_id: "m1", main: "main", conversations: [], todos_v2: true },
-    });
-    act(() => root.render(<TodosView selectedId="t1" />));
-    await vi.waitFor(() => {
-      expect(host.querySelector("[data-decision-row]")).not.toBeNull();
-    });
-
-    expect(host.querySelectorAll('[data-for-briefing="caption"]')).toHaveLength(1);
-
-    const textarea = host.querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
-    expect(textarea).not.toBeNull();
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Hold until Monday");
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    act(() => host.querySelector<HTMLButtonElement>('[data-decision-reply] button[type="submit"]')!.click());
-    await flush();
-
-    expect(host.querySelectorAll('[data-for-briefing="caption"]')).toHaveLength(0);
-    expect(host.querySelector("[data-decision-done]")).not.toBeNull();
-  });
-
-  it("renders the inline custom-reply composer without an empty option row when a todos_v2 decision has no options", async () => {
-    const noOptionTodo = todo({
-      ask: { outcome: "decide", verdict: "Needs custom guidance", question: "How should we proceed?", asked_at: ASKED },
-    });
-    act(() => root.render(<TodoAskPanel todo={noOptionTodo} todosV2 />));
-    await vi.waitFor(() => {
-      expect(host.querySelector("[data-decision-row]")).not.toBeNull();
-    });
-    const row = host.querySelector<HTMLElement>("[data-decision-row]")!;
-    expect(row.querySelector("[data-decision-option]")).toBeNull();
-    expect(row.querySelector("div.overflow-hidden")).toBeNull();
-    const textarea = row.querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
-    expect(textarea).not.toBeNull();
-    expect(textarea.placeholder).toBe(t("assistant-decisionrow.reply_placeholder"));
-  });
+it.each([undefined, "done", "decide"] as const)("shows every evidence link in the legacy panel for %s (#22595)", (outcome) => {
+  const ask = { outcome, verdict: "Ready to review", asked_at: ASKED, links: [
+    { label: "Preview", url: "https://example.com/preview" },
+    { label: "Report", url: "https://example.com/report" },
+  ] };
+  act(() => root.render(<TodoAskPanel todo={todo({ ask })} />));
+  expect([...host.querySelectorAll<HTMLAnchorElement>("a[data-decision-link]")].map(a => a.href)).toEqual([
+    "https://example.com/preview", "https://example.com/report",
+  ]);
 });

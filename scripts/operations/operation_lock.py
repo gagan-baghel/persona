@@ -42,32 +42,56 @@ def main():
         parser.error("a command is required")
     # This token is scoped to the child process tree, so an outer release wrapper can
     # retain its lock through upload AND TestFlight processing without self-deadlocking.
-    inherited = json.loads(os.environ.get("PERSONA_OPERATION_LOCKS", "{}"))
-    if args.name in inherited:
-        return subprocess.call(command)
+    raw_locks = os.environ.get("PERSONA_OPERATION_LOCKS", "").strip()
+    if raw_locks:
+        try:
+            inherited = json.loads(raw_locks)
+        except ValueError as exc:
+            raise RuntimeError("PERSONA_OPERATION_LOCKS must be valid JSON") from exc
+        if not isinstance(inherited, dict):
+            raise RuntimeError("PERSONA_OPERATION_LOCKS must be a JSON object")
+    else:
+        inherited = {}
     env = os.environ.copy()
+    env["PERSONA_OPERATION_" + args.name.upper() + "_LOCKED"] = "1"
+    if inherited.get(args.name) is True:
+        env["PERSONA_OPERATION_LOCKS"] = json.dumps(inherited)
+        return subprocess.call(command, env=env)
+    inherited = dict(inherited)
     inherited[args.name] = True
     env["PERSONA_OPERATION_LOCKS"] = json.dumps(inherited)
-    env["PERSONA_OPERATION_" + args.name.upper() + "_LOCKED"] = "1"
     remote = None
     stream = None
     try:
         host = ""
         if args.name == "deploy":
             cfg = load()
-            hub = cfg["hub"]["machine"]
-            machine = next(m for m in cfg["machines"] if m["id"] == hub)
-            names = set(machine.get("hostnames", []))
+            hub = cfg.get("hub", {}).get("machine") if isinstance(cfg, dict) and isinstance(cfg.get("hub"), dict) else None
+            if not isinstance(hub, str) or not hub.strip():
+                raise RuntimeError("hub.machine is not configured")
+            machines = cfg.get("machines", [])
+            if not isinstance(machines, list):
+                raise RuntimeError("machines configuration must be a list")
+            machine = next((m for m in machines if isinstance(m, dict) and m.get("id") == hub), None)
+            if machine is None:
+                raise RuntimeError(f"configured hub machine {hub!r} is missing from machines")
+            raw_names = machine.get("hostnames", [])
+            names = {n for n in raw_names if isinstance(n, str)} if isinstance(raw_names, list) else set()
             here = {socket.gethostname(), socket.gethostname().split(".")[0]}
             if not names.intersection(here):
-                host = machine.get("ssh", hub)
+                raw_host = machine.get("ssh", hub)
+                if not isinstance(raw_host, str):
+                    raise RuntimeError("invalid hub SSH target")
+                host = raw_host.strip()
+                if not host or host.startswith("-") or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in host):
+                    raise RuntimeError(f"invalid hub SSH target: {raw_host!r}")
         if host:
             import shlex
             prefix = subprocess.check_output(
                 [sys.executable, str(ROOT / "scripts/persona_identity.py"),
                  "--service", "hub", "--prepare", "--prefix", "-"], text=True)
             remote = subprocess.Popen(
-                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", host,
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "--", host,
                  prefix + "\npython3 -u -c " + shlex.quote(REMOTE)],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
             if not select.select([remote.stdout], [], [], 30)[0]:
@@ -91,13 +115,25 @@ def main():
         print("operation lock acquired: " + args.name, flush=True)
         child = subprocess.Popen(command, env=env, start_new_session=True)
 
+        stopping = False
+
         def stop_child(signum, frame):
+            nonlocal stopping
+            if stopping:
+                return
+            stopping = True
             if child.poll() is None:
-                os.killpg(child.pid, signal.SIGTERM)
+                try:
+                    os.killpg(child.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
                 try:
                     child.wait(timeout=3)
                 except subprocess.TimeoutExpired:
-                    os.killpg(child.pid, signal.SIGKILL)
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                     child.wait()
             raise SystemExit(128 + signum)
 
@@ -126,4 +162,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except RuntimeError as exc:
+        print(f"operation_lock: {exc}", file=sys.stderr)
+        sys.exit(1)

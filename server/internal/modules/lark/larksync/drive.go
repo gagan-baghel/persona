@@ -3,9 +3,12 @@ package larksync
 import (
 	"context"
 	"net/url"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
 )
 
@@ -33,6 +36,7 @@ type apiFile struct {
 	Name         string `json:"name"`
 	Type         string `json:"type"`
 	URL          string `json:"url"`
+	OwnerID      string `json:"owner_id"`
 	ModifiedTime string `json:"modified_time"` // seconds
 	ShortcutInfo struct {
 		TargetType  string `json:"target_type"`
@@ -42,8 +46,9 @@ type apiFile struct {
 
 // driveWalk is one Drive walk's progress.
 type driveWalk struct {
-	resource, entry string // where the documents are sighted (the owner's Drive, or a folder search found)
-	floor           int64  // older edits than this end a folder's listing (newest first)
+	resource, entry string   // where the documents are sighted (the owner's Drive, or a folder search found)
+	signals         []string // kbwire.Signal* for documents discovered by this walk
+	floor           int64    // older edits than this end a folder's listing (newest first)
 	newest          int64
 	files           int // documents read (fetched); documents the index already holds at their revision are free
 	capped          bool
@@ -58,7 +63,7 @@ func (r *run) readDrive(ctx context.Context) error {
 	const resource = larksyncwire.ResDrive
 	old := parseUnix(r.cursors[resource])
 	full := r.cursors[resource+fullSuffix] != ""
-	w := &driveWalk{resource: resource, entry: larksyncwire.EntryDrive}
+	w := &driveWalk{resource: resource, entry: larksyncwire.EntryDrive, signals: []string{kbwire.SignalAuthored}}
 	if full && old > 0 {
 		w.floor = old - int64(editOverlap/time.Second)
 	}
@@ -161,12 +166,17 @@ func (r *run) driveFile(ctx context.Context, w *driveWalk, f apiFile, mod int64)
 	if token == "" || !docType(typ) {
 		return nil
 	}
+	sigs := slices.Clone(w.signals)
+	if r.isOwner(f.OwnerID) {
+		sigs = append(sigs, kbwire.SignalAuthored)
+	}
 	return r.consider(ctx, w.resource, w.entry, docCandidate{
 		objToken: token,
 		objType:  typ,
 		title:    f.Name,
 		url:      f.URL,
 		edited:   mod,
+		signals:  kbwire.CanonicalSignals(sigs),
 	})
 }
 
@@ -178,13 +188,13 @@ type apiWikiSpace struct {
 	Visibility string `json:"visibility"`
 }
 
-// skipWikiSpace reports whether sp is a tenant-wide public team wiki space whose full tree walk should be skipped by
-// default. Personal spaces ("person", "my_library"), private team spaces, and responses omitting space_type or
-// visibility are still walked; individual pages in skipped spaces remain synced on demand when explicitly linked in
-// messages (readLinkedDocs) or returned by document search.
+// skipWikiSpace reports whether sp is a team wiki space whose full-tree and incremental walks should be skipped.
+// Only personal wiki spaces ("person", "personal", "my_library", and legacy responses omitting space_type) are walked.
+// Team spaces — whether visibility is "public", "private", or omitted — are skipped so org-wide handbooks and team
+// wikis do not flood the knowledge base or exhaust the run budget; individual team wiki pages still enter via document
+// search (readDocSearch) when the owner opens/edits them or on demand via explicit links (links_queue / get_node).
 func skipWikiSpace(sp apiWikiSpace) bool {
-	return strings.EqualFold(strings.TrimSpace(sp.SpaceType), "team") &&
-		strings.EqualFold(strings.TrimSpace(sp.Visibility), "public")
+	return strings.EqualFold(strings.TrimSpace(sp.SpaceType), "team")
 }
 
 // apiNode is one node of GET /open-apis/wiki/v2/spaces/{space_id}/nodes.
@@ -208,10 +218,11 @@ type wikiWalk struct {
 	over   bool
 }
 
-// readWiki walks every personal or private wiki space the owner can read (skipping full-tree walks of tenant-wide
-// public team spaces where space_type is "team" and visibility is "public"), one resource per space ("wiki:<space_id>"),
-// and reads every node's document edited since the space's cursor (less an hour). A node's document is the same content
-// as the document it wraps: it is keyed by its obj_token and known by its node token too (an alias).
+// readWiki walks every personal wiki space the owner can read (skipping all team spaces where space_type is "team",
+// whether public or private, including any team space with a pre-existing cursor), one resource per space
+// ("wiki:<space_id>"), and reads every node's document edited since the space's cursor (less an hour). A node's
+// document is the same content as the document it wraps: it is keyed by its obj_token and known by its node token too
+// (an alias).
 func (r *run) readWiki(ctx context.Context) error {
 	var spaces []string
 	tok := ""
@@ -242,6 +253,16 @@ func (r *run) readWiki(ctx context.Context) error {
 		}
 		tok = data.PageToken
 	}
+	// Walk spaces that have not completed a full walk yet first, then oldest-cursor spaces first (stable on ties),
+	// so partial runs rotate across every personal space instead of re-walking the first spaces on every run.
+	sort.SliceStable(spaces, func(i, j int) bool {
+		ri, rj := larksyncwire.ResWiki+":"+spaces[i], larksyncwire.ResWiki+":"+spaces[j]
+		fi, fj := r.cursors[ri+fullSuffix] != "", r.cursors[rj+fullSuffix] != ""
+		if fi != fj {
+			return !fi
+		}
+		return parseUnix(r.cursors[ri]) < parseUnix(r.cursors[rj])
+	})
 	for _, space := range spaces {
 		if r.overBudget() {
 			r.partial = true
@@ -306,7 +327,7 @@ func (r *run) walkNodes(ctx context.Context, w *wikiWalk, resource, parent strin
 			edited := parseUnix(n.ObjEditTime)
 			w.newest = max(w.newest, edited)
 			if n.NodeToken != "" && n.ObjToken != "" {
-				r.wikiNodes[n.NodeToken] = wikiNodeInfo{objToken: n.ObjToken, objType: strings.ToLower(n.ObjType), title: n.Title, edited: edited}
+				r.wikiNodes[n.NodeToken] = wikiNodeInfo{objToken: n.ObjToken, objType: strings.ToLower(n.ObjType), title: n.Title, personal: true, edited: edited}
 			}
 			if edited >= w.floor && n.ObjToken != "" {
 				var err error
@@ -321,6 +342,7 @@ func (r *run) walkNodes(ctx context.Context, w *wikiWalk, resource, parent strin
 						url:      r.wikiURL(n.NodeToken),
 						alias:    n.NodeToken,
 						edited:   edited,
+						signals:  []string{kbwire.SignalAuthored},
 					})
 					if r.reads > reads {
 						w.reads++

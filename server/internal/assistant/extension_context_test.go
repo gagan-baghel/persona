@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -35,13 +37,13 @@ func TestGoldenInboxExtensionContext(t *testing.T) {
 	h.in.model = model
 	items := goldenItems(t)
 	it := items["dm"]
-	h.inbox.items[it.ID] = it
-	h.triageOne(ctx, it)
+	h.Service.inbox.items[it.ID] = it
+	h.Service.triageOne(ctx, it)
 	goldenCall(t, "inbox_triage.extension_context", onlyCall(t, calls()))
 
 	draft, drafts := captureModel(t, "好的")
 	h.in.models[purposeDraft] = draft
-	if _, err := h.draftReply(ctx, it.ID, ""); err != nil {
+	if _, err := h.Service.draftReply(ctx, it.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	goldenCall(t, "inbox_draft.extension_context", onlyCall(t, drafts()))
@@ -99,8 +101,8 @@ func TestInboxDraftNeverQuote(t *testing.T) {
 			calls, stop := sequenceModel(t, c.replies...)
 			h.in.models[purposeDraft] = modelAt(t, calls.url)
 			it := goldenItems(t)["dm"]
-			h.inbox.items[it.ID] = it
-			got, err := h.draftReply(ctx, it.ID, "")
+			h.Service.inbox.items[it.ID] = it
+			got, err := h.Service.draftReply(ctx, it.ID, "")
 			stop()
 			if got != c.want || !errors.Is(err, c.err) || len(calls.systems) != c.calls {
 				t.Fatalf("%s: %q %v after %d calls", c.name, got, err, len(calls.systems))

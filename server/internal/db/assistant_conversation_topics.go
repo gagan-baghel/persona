@@ -56,12 +56,31 @@ type AssistantConversationTopicRow struct {
 	UserOverride          bool       `json:"user_override"`
 	DeletedAt             *time.Time `json:"deleted_at,omitempty"`
 	UpdatedAt             time.Time  `json:"updated_at"`
+	// Progress is manager-only organizer output persisted by the progress-aware additive apply. It is not topic authority.
+	Progress           *AssistantConversationTopicProgressPayload `json:"-"`
+	ProgressSuppressed bool                                       `json:"-"`
 }
 
 // AssistantConversationTopicSnapshot is a board and every topic, including deletion tombstones.
 type AssistantConversationTopicSnapshot struct {
 	Board  AssistantConversationTopicBoardRow `json:"board"`
 	Topics []AssistantConversationTopicRow    `json:"topics"`
+}
+
+// AssistantConversationTopicSummaryRow is the lightweight per-board rollup for conversation lists.
+// Only durable boards belonging to non-deleted logical conversations are returned; conversations without a board
+// produce no row so callers never confuse "no board" with "0 needs_action".
+type AssistantConversationTopicSummaryRow struct {
+	LogicalConversationID string
+	MachineID             string
+	Space                 string
+	Version               int64
+	Freshness             string
+	NeedsAction           int
+	HandedOff             int
+	Resolved              int
+	Total                 int
+	UpdatedAt             time.Time
 }
 
 const assistantConversationTopicBoardColumns = `logical_conversation_id,machine_id,space,goal,version,covered_through_item_id,covered_through_seq,history,epoch,projection_version,freshness,last_error,updated_at`
@@ -141,6 +160,54 @@ func (d *DB) AssistantConversationTopics(ctx context.Context, key AssistantConve
 		return err
 	})
 	return out, err
+}
+
+// AssistantConversationTopicSummaries loads lightweight per-board topic counts and freshness in a single batched
+// read for the requested machines, space, and logical conversation IDs. Conversations with no board, deleted logical
+// conversations, and boards belonging to another machine or space are omitted; tombstoned topics are excluded from
+// all counts.
+func (d *DB) AssistantConversationTopicSummaries(ctx context.Context, machineIDs []string, space string, conversationIDs []string) ([]AssistantConversationTopicSummaryRow, error) {
+	if d.sets&ManagerSet == 0 || len(machineIDs) == 0 || len(conversationIDs) == 0 || utf8.RuneCountInString(space) > 512 {
+		return nil, nil
+	}
+	rows, err := d.pool.Query(ctx, `SELECT
+		b.logical_conversation_id,
+		b.machine_id,
+		b.space,
+		b.version,
+		b.freshness,
+		COUNT(t.id) FILTER (WHERE t.deleted_at IS NULL AND t.status = 'needs_action')::int,
+		COUNT(t.id) FILTER (WHERE t.deleted_at IS NULL AND t.status = 'handed_off')::int,
+		COUNT(t.id) FILTER (WHERE t.deleted_at IS NULL AND t.status = 'resolved')::int,
+		COUNT(t.id) FILTER (WHERE t.deleted_at IS NULL)::int,
+		b.updated_at
+	FROM assistant_conversation_topic_boards b
+	JOIN logical_conversations c
+		ON c.machine_id = b.machine_id
+		AND c.session_id = b.logical_conversation_id
+		AND c.deleted_at IS NULL
+	LEFT JOIN assistant_conversation_topics t
+		ON t.logical_conversation_id = b.logical_conversation_id
+		AND t.deleted_at IS NULL
+	WHERE b.machine_id = ANY($1)
+		AND b.space = $2
+		AND b.logical_conversation_id = ANY($3)
+	GROUP BY b.logical_conversation_id, b.machine_id, b.space, b.version, b.freshness, b.updated_at
+	ORDER BY b.logical_conversation_id`, machineIDs, space, conversationIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AssistantConversationTopicSummaryRow
+	for rows.Next() {
+		var r AssistantConversationTopicSummaryRow
+		if err := rows.Scan(&r.LogicalConversationID, &r.MachineID, &r.Space, &r.Version, &r.Freshness,
+			&r.NeedsAction, &r.HandedOff, &r.Resolved, &r.Total, &r.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 func assistantConversationTopicTransaction(ctx context.Context, d *DB, key AssistantConversationTopicKey, expected int64,
@@ -249,9 +316,14 @@ func insertAssistantConversationTopicBoardTx(ctx context.Context, tx pgx.Tx, key
 }
 
 // ApplyAssistantConversationTopicsAutomatic commits one incremental organization at expected. Protected rows and tombstones
-// are checked again in each SQL upsert, so an application mistake cannot turn into an owner-data overwrite.
+// are checked again in each SQL delete and upsert, so an application mistake cannot turn into an owner-data overwrite or deletion.
 func (d *DB) ApplyAssistantConversationTopicsAutomatic(ctx context.Context, key AssistantConversationTopicKey, expected int64,
-	board AssistantConversationTopicBoardRow, topics []AssistantConversationTopicRow) (out *AssistantConversationTopicSnapshot, result error) {
+	board AssistantConversationTopicBoardRow, topics []AssistantConversationTopicRow, pruneIDs ...string) (out *AssistantConversationTopicSnapshot, result error) {
+	return d.applyAssistantConversationTopicsAutomatic(ctx, key, expected, board, topics, pruneIDs...)
+}
+
+func (d *DB) applyAssistantConversationTopicsAutomatic(ctx context.Context, key AssistantConversationTopicKey, expected int64,
+	board AssistantConversationTopicBoardRow, topics []AssistantConversationTopicRow, pruneIDs ...string) (out *AssistantConversationTopicSnapshot, result error) {
 	if err := validAssistantConversationTopicBoard(board, key); err != nil {
 		return nil, err
 	}
@@ -263,7 +335,12 @@ func (d *DB) ApplyAssistantConversationTopicsAutomatic(ctx context.Context, key 
 		seen[topic.ID] = true
 	}
 	result = assistantConversationTopicTransaction(ctx, d, key, expected, func(ctx context.Context, tx pgx.Tx, current *AssistantConversationTopicBoardRow) error {
-		existing := map[string]AssistantConversationTopicRow{}
+		type existingTopicMeta struct {
+			userOverride bool
+			deleted      bool
+		}
+		existing := map[string]existingTopicMeta{}
+		liveCount := 0
 		if current != nil {
 			rows, err := tx.Query(ctx, `SELECT id,user_override,deleted_at IS NOT NULL FROM assistant_conversation_topics WHERE logical_conversation_id=$1`, key.LogicalConversationID)
 			if err != nil {
@@ -276,12 +353,9 @@ func (d *DB) ApplyAssistantConversationTopicsAutomatic(ctx context.Context, key 
 					rows.Close()
 					return err
 				}
-				existing[id] = AssistantConversationTopicRow{ID: id, UserOverride: override}
-				if deleted {
-					now := time.Now().UTC()
-					r := existing[id]
-					r.DeletedAt = &now
-					existing[id] = r
+				existing[id] = existingTopicMeta{userOverride: override, deleted: deleted}
+				if !deleted {
+					liveCount++
 				}
 			}
 			rows.Close()
@@ -289,13 +363,27 @@ func (d *DB) ApplyAssistantConversationTopicsAutomatic(ctx context.Context, key 
 				return err
 			}
 		}
-		newRows := 0
+		effectivePrune := make([]string, 0, len(pruneIDs))
+		pruneSeen := map[string]bool{}
+		for _, rawID := range pruneIDs {
+			id := strings.TrimSpace(rawID)
+			if id == "" || pruneSeen[id] || seen[id] {
+				continue
+			}
+			pruneSeen[id] = true
+			old, ok := existing[id]
+			if !ok || old.userOverride || old.deleted {
+				continue
+			}
+			effectivePrune = append(effectivePrune, id)
+		}
+		newLiveRows := 0
 		for _, topic := range topics {
-			if old, ok := existing[topic.ID]; !ok && old.DeletedAt == nil {
-				newRows++
+			if _, ok := existing[topic.ID]; !ok {
+				newLiveRows++
 			}
 		}
-		if len(existing)+newRows > AssistantConversationTopicsMost {
+		if liveCount-len(effectivePrune)+newLiveRows > AssistantConversationTopicsMost {
 			return ErrAssistantConversationTopicLimit
 		}
 		if current == nil {
@@ -303,8 +391,15 @@ func (d *DB) ApplyAssistantConversationTopicsAutomatic(ctx context.Context, key 
 				return err
 			}
 		}
+		if len(effectivePrune) > 0 {
+			if _, err := tx.Exec(ctx, `DELETE FROM assistant_conversation_topics
+				WHERE logical_conversation_id=$1 AND id = ANY($2) AND user_override=false AND deleted_at IS NULL`,
+				key.LogicalConversationID, effectivePrune); err != nil {
+				return err
+			}
+		}
 		for _, topic := range topics {
-			if old, ok := existing[topic.ID]; ok && (old.UserOverride || old.DeletedAt != nil) {
+			if old, ok := existing[topic.ID]; ok && (old.userOverride || old.deleted) {
 				continue
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO assistant_conversation_topics
@@ -341,7 +436,7 @@ func (d *DB) ApplyAssistantConversationTopicUserAdd(ctx context.Context, key Ass
 	}
 	result = assistantConversationTopicTransaction(ctx, d, key, expected, func(ctx context.Context, tx pgx.Tx, current *AssistantConversationTopicBoardRow) error {
 		var count int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM assistant_conversation_topics WHERE logical_conversation_id=$1`, key.LogicalConversationID).Scan(&count); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM assistant_conversation_topics WHERE logical_conversation_id=$1 AND deleted_at IS NULL`, key.LogicalConversationID).Scan(&count); err != nil {
 			return err
 		}
 		if count >= AssistantConversationTopicsMost {
@@ -386,6 +481,28 @@ func (d *DB) ApplyAssistantConversationTopicUserPatch(ctx context.Context, key A
 		return nil, err
 	}
 	result = assistantConversationTopicTransaction(ctx, d, key, expected, func(ctx context.Context, tx pgx.Tx, current *AssistantConversationTopicBoardRow) error {
+		// The cap counts live rows only, so a board may hold 30 live topics plus tombstones. A restore is the one
+		// patch that turns a tombstone into a live row and therefore is a capacity event; an ordinary PATCH of an
+		// already-live row carries DeletedAt == nil too, but the live count already includes it. Read the old mark
+		// inside this transaction so the guard fires only on a real tombstone->live transition.
+		var oldDeletedAt *time.Time
+		if err := tx.QueryRow(ctx, `SELECT deleted_at FROM assistant_conversation_topics
+			WHERE logical_conversation_id=$1 AND id=$2`, key.LogicalConversationID, topic.ID).Scan(&oldDeletedAt); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrAssistantConversationTopicNotFound
+			}
+			return err
+		}
+		if topic.DeletedAt == nil && oldDeletedAt != nil {
+			var live int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM assistant_conversation_topics
+				WHERE logical_conversation_id=$1 AND deleted_at IS NULL`, key.LogicalConversationID).Scan(&live); err != nil {
+				return err
+			}
+			if live >= AssistantConversationTopicsMost {
+				return ErrAssistantConversationTopicLimit
+			}
+		}
 		tag, err := tx.Exec(ctx, `UPDATE assistant_conversation_topics SET title=$3,status=$4,resolution=$5,todo_id=$6,
 			target_conversation_id=$7,source_item_id=$8,user_override=true,deleted_at=$9,updated_at=$10
 			WHERE logical_conversation_id=$1 AND id=$2`, key.LogicalConversationID, topic.ID, topic.Title, topic.Status,
@@ -395,6 +512,11 @@ func (d *DB) ApplyAssistantConversationTopicUserPatch(ctx context.Context, key A
 		}
 		if tag.RowsAffected() != 1 {
 			return ErrAssistantConversationTopicNotFound
+		}
+		// Owner edits, restores and tombstones are authoritative and never become a new owner-facing progress claim.
+		if _, err := tx.Exec(ctx, `DELETE FROM assistant_conversation_topic_progress WHERE logical_conversation_id=$1 AND topic_id=$2`,
+			key.LogicalConversationID, topic.ID); err != nil {
+			return err
 		}
 		board := *current
 		board.UpdatedAt = topic.UpdatedAt
@@ -410,17 +532,17 @@ func (d *DB) ApplyAssistantConversationTopicUserPatch(ctx context.Context, key A
 	return out, nil
 }
 
-// MarkAssistantConversationTopicsStale fences in-flight organization as soon as a new runtime item arrives.
+// MarkAssistantConversationTopicsStale fences in-flight organization as soon as a new runtime item arrives. The
+// transition also clears a stale last_error diagnostic, so a board that moves back to stale no longer carries the
+// previous failure (clients treat a stale empty board as zero presence).
 func (d *DB) MarkAssistantConversationTopicsStale(ctx context.Context, key AssistantConversationTopicKey, expected int64,
 	at time.Time) (out *AssistantConversationTopicSnapshot, result error) {
 	if expected == 0 || at.IsZero() {
 		return nil, ErrAssistantConversationTopicNotFound
 	}
 	result = assistantConversationTopicTransaction(ctx, d, key, expected, func(ctx context.Context, tx pgx.Tx, current *AssistantConversationTopicBoardRow) error {
-		if current.Freshness != "stale" {
-			board := *current
-			board.Freshness = "stale"
-			board.UpdatedAt = at
+		if assistantConversationTopicStaleNeedsWrite(current) {
+			board := assistantConversationTopicStaleBoard(*current, at)
 			if err := updateAssistantConversationTopicBoardTx(ctx, tx, key, expected, board); err != nil {
 				return err
 			}
@@ -433,4 +555,20 @@ func (d *DB) MarkAssistantConversationTopicsStale(ctx context.Context, key Assis
 		return nil, result
 	}
 	return out, nil
+}
+
+// assistantConversationTopicStaleNeedsWrite reports whether marking the board stale must issue an update: either
+// its freshness is not already stale, or a leftover last_error still has to be cleared.
+func assistantConversationTopicStaleNeedsWrite(current *AssistantConversationTopicBoardRow) bool {
+	return current != nil && (current.Freshness != "stale" || current.LastError != "")
+}
+
+// assistantConversationTopicStaleBoard returns the board row written by the stale transition: freshness stale, the
+// error diagnostic cleared, and the update timestamp advanced; all coverage and goal fields are preserved.
+func assistantConversationTopicStaleBoard(current AssistantConversationTopicBoardRow, at time.Time) AssistantConversationTopicBoardRow {
+	board := current
+	board.Freshness = "stale"
+	board.LastError = ""
+	board.UpdatedAt = at
+	return board
 }

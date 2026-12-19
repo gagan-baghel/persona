@@ -17,6 +17,7 @@ import persona.core.contracts.api.hubCodedFailure
 import persona.core.domain.sort.*
 import persona.core.domain.answer.requestSourceLabel
 import persona.core.domain.answer.RequestExpiry
+import persona.core.domain.answer.hasOptionPreview
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -492,6 +493,8 @@ class AgentsPreferences @Inject constructor(
     suspend fun markSeen(sessions: List<Session>) {
         sessions.forEach { hub.markSeen(it.key, it.readVersion) }
     }
+    /** Seen without the user saying so (the capsule's shown reply): false when Manual mark as read dropped it (#7356). */
+    suspend fun markLooked(session: Session): Boolean = hub.markLooked(session.key, session.readVersion)
 }
 
 private const val FIELD_GROUPING = "grouping"
@@ -643,7 +646,7 @@ internal fun retainOpenedRows(
 }
 
 internal fun Interaction.quickQuestion(): Question? = questions?.singleOrNull()?.takeIf {
-    kind == "question" && !it.multiSelect && it.options.size in 1..4 && secret != true
+    kind == "question" && !it.multiSelect && it.options.size in 1..4 && secret != true && !hasOptionPreview
 }
 
 internal fun Interaction.sourceLabel(res: Resources, metadata: AgentsMetadata): String? =

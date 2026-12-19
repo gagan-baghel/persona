@@ -507,11 +507,110 @@ struct CallMachineTests {
 
     @Test func hangUpGoesThroughTheSystemAndEndsHereIfItRefuses() {
         var m = connected()
-        #expect(m.handle(.hangUpTapped, at: at(30)) == [.performEnd])
+        #expect(m.handle(.hangUpTapped, at: at(30)) == [.performEnd, .schedule(.hangUp)])
         #expect(m.phase.isLive)
         let refused = m.handle(.hangUpRefused, at: at(30.1))
         #expect(reports(refused) == [.ended(at(30.1), .remoteEnded)] && refused.contains(.endEngine))
         #expect(m.phase == .ended(.hungUp))
+        #expect(m.handle(.timer(.hangUp), at: at(32)).isEmpty, "the hang-up's wait after it ended ends nothing again")
+    }
+
+    // MARK: Hanging up before it connects (#28350)
+
+    /// Hang Up while the call is still being placed and the system was not asked for it yet (the hub's route, the main
+    /// conversation, the voice probe, the microphone prompt): it ends here at once, and the system, which has nothing,
+    /// hears nothing.
+    @Test func hangUpBeforeTheStartWasAskedEndsAtOnceAndTellsTheSystemNothing() {
+        var m = owner()
+        let effects = m.handle(.hangUpTapped, at: at(1))
+        #expect(m.phase == .ended(.hungUp))
+        #expect(effects == [.endEngine], "no End asked of a system that has no conversation")
+        #expect(m.pending.isEmpty)
+        #expect(m.handle(.startRequested, at: at(2)).isEmpty && !m.startRequested, "no Start after it")
+        #expect(m.handle(.startAction, at: at(3)) == [.fail])
+    }
+
+    /// Hang Up once the Start was asked for but before the system handed it back: through the system, which may show
+    /// the call already. Refused (it does not list the conversation yet), the call ends here, the system hears the end
+    /// once it lists it, and the Start is failed; its own End ends it as well.
+    @Test func hangUpWhileTheStartIsOnItsWayGoesThroughTheSystem() {
+        var refused = owner()
+        #expect(refused.handle(.startRequested, at: at(0)).isEmpty && refused.startRequested)
+        #expect(refused.handle(.hangUpTapped, at: at(1)) == [.performEnd, .schedule(.hangUp)])
+        #expect(refused.phase == .dialing)
+        #expect(refused.handle(.hangUpRefused, at: at(1.1)) == [.endEngine])
+        #expect(refused.phase == .ended(.hungUp))
+        #expect(refused.pending == [.ended(at(1.1), .remoteEnded)], "kept until the system lists the conversation")
+        #expect(refused.handle(.startAction, at: at(1.2)) == [.fail])
+        #expect(reports(refused.handle(.known, at: at(1.3))) == [.ended(at(1.1), .remoteEnded)])
+        #expect(refused.handle(.endAction, at: at(1.4)) == [.fulfil], "its End fulfilled, nothing ended twice")
+
+        var ended = owner()
+        _ = ended.handle(.startRequested, at: at(0))
+        _ = ended.handle(.hangUpTapped, at: at(1))
+        #expect(ended.handle(.endAction, at: at(1.1)) == [.endEngine, .fulfil])
+        #expect(ended.phase == .ended(.hungUp) && ended.pending.isEmpty)
+        #expect(ended.handle(.startAction, at: at(1.2)) == [.fail], "a Start after its End")
+    }
+
+    /// Hang Up while the system started it and the voice is still connecting (its route, its model, its socket): through
+    /// the system, whose End stops the voice before it is fulfilled.
+    @Test func hangUpWhileConnectingGoesThroughTheSystem() {
+        var m = owner()
+        _ = m.handle(.startRequested, at: at(0))
+        _ = m.handle(.known, at: at(0))
+        _ = m.handle(.startAction, at: at(0.1))
+        #expect(m.phase == .connecting)
+        #expect(m.handle(.hangUpTapped, at: at(3)) == [.performEnd, .schedule(.hangUp)])
+        #expect(m.phase == .connecting)
+        #expect(m.handle(.endAction, at: at(3.1)) == [.endEngine, .fulfil], "the voice stops, then the End is fulfilled")
+        #expect(m.phase == .ended(.hungUp))
+        #expect(m.handle(.timer(.hangUp), at: at(5)).isEmpty)
+    }
+
+    /// The system's own End (the Dynamic Island, the Lock Screen, its call screen) at every stage before the call
+    /// connects: fulfilled every time, the engine stopped first wherever it runs.
+    @Test func theSystemsEndAtEveryStageBeforeItConnects() {
+        var dialing = owner()
+        _ = dialing.handle(.startRequested, at: at(0))
+        #expect(dialing.handle(.endAction, at: at(1)) == [.endEngine, .fulfil])
+        #expect(dialing.phase == .ended(.hungUp))
+        #expect(dialing.handle(.startAction, at: at(1.1)) == [.fail], "a Start after its End")
+
+        var connecting = owner()
+        _ = connecting.handle(.known, at: at(0))
+        _ = connecting.handle(.startAction, at: at(0))
+        #expect(connecting.handle(.endAction, at: at(2)) == [.endEngine, .fulfil])
+        #expect(connecting.phase == .ended(.hungUp))
+
+        var ringing = urgent()
+        _ = ringing.handle(.known, at: at(0))
+        #expect(ringing.handle(.endAction, at: at(2)) == [.endEngine, .fulfil])
+        #expect(ringing.phase == .ended(.declined))
+    }
+
+    /// A hang-up the system never answers (neither its End nor a refusal comes back) still ends the call, a moment later:
+    /// tapping Hang Up always ends it, and the system hears it.
+    @Test func aHangUpTheSystemNeverAnswersEndsHereAMomentLater() {
+        var connecting = owner()
+        _ = connecting.handle(.known, at: at(0))
+        _ = connecting.handle(.startAction, at: at(0))
+        _ = connecting.handle(.hangUpTapped, at: at(4))
+        #expect(CallTimer.hangUp.delay == .seconds(2))
+        let effects = connecting.handle(.timer(.hangUp), at: at(6))
+        #expect(connecting.phase == .ended(.hungUp))
+        #expect(reports(effects) == [.ended(at(6), .remoteEnded)] && effects.contains(.endEngine))
+        #expect(connecting.handle(.endAction, at: at(7)) == [.fulfil], "a late End ends nothing again")
+
+        var ringing = urgent()
+        _ = ringing.handle(.known, at: at(0))
+        #expect(ringing.handle(.hangUpTapped, at: at(1)) == [.performEnd, .schedule(.hangUp)])
+        let declined = ringing.handle(.timer(.hangUp), at: at(3))
+        #expect(ringing.phase == .ended(.declined) && reports(declined) == [.ended(at(3), .remoteEnded)])
+
+        var notAsked = connected()
+        #expect(notAsked.handle(.timer(.hangUp), at: at(9)).isEmpty, "no hang-up asked: the wait ends nothing")
+        #expect(notAsked.phase.isLive)
     }
 
     @Test func aDeclinedRingAndARingSettledElsewhere() {

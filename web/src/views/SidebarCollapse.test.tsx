@@ -13,13 +13,17 @@ vi.hoisted(() => {
 });
 import { COLLAPSED_KEY, getLayout, setSidebarCollapsed, useLayout } from "../lib/layout";
 import { setAllFolded } from "../lib/sidebar-api";
-import { refresh, reset } from "../lib/store";
+import { getHiddenNavPages, setNavPageHidden } from "../lib/sidebar-display";
+import { addPageGroup, adoptSidebarOmitted, getSidebarPrefs, setPageGroup, setPageShown } from "../lib/sidebar-pages";
+import { startRoute } from "../lib/start-page";
+import { getState, refresh, reset } from "../lib/store";
 import type { AssistantInfo, Session } from "../lib/types";
 import { eventChord, getBindings, matchShortcut } from "../lib/shortcuts";
 import { checkBinding } from "../lib/shortcut-catalog";
 import { useShortcuts } from "../lib/use-shortcuts";
-import { initI18n } from "../i18n";
-import { NavGrid, Sidebar, SidebarRail, useNavPages } from "./Sidebar";
+import { initI18n, t } from "../i18n";
+import { NavGrid, Sidebar, SidebarRail, useNavPages } from "./shell/navigation/Sidebar";
+import { checkedGrouping, groupingRadios, listMenuButton, sortRadios } from "./sidebar-grouping.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -70,6 +74,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   reset();
+  adoptSidebarOmitted([]);
   vi.unstubAllGlobals();
 });
 
@@ -91,7 +96,7 @@ describe("folding the whole sidebar", () => {
     const links = [...host.querySelectorAll("nav a")].map((a) => a.getAttribute("aria-label"));
     expect(links).toEqual(expect.arrayContaining(["总览", "收件箱", "待办"]));
     // the pages used now and then wait under More, folded as in the open sidebar: no icons of their own
-    for (const name of ["定时任务", "知识库", "机器", "设置"]) expect(host.querySelector(`a[aria-label="${name}"]`)).toBeNull();
+    for (const name of ["定时任务", "知识库", "资源", "设置"]) expect(host.querySelector(`a[aria-label="${name}"]`)).toBeNull();
     // the main chat stands above the pages, in the open sidebar's order
     const main = host.querySelector<HTMLAnchorElement>('a[aria-label="主对话"]')!;
     expect(main.closest("nav")).toBeNull();
@@ -102,7 +107,7 @@ describe("folding the whole sidebar", () => {
     act(() => more.click());
     await flush();
     const rows = [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].map((r) => r.textContent);
-    expect(rows).toEqual(expect.arrayContaining(["定时任务", "知识库", "机器", "设置"]));
+    expect(rows).toEqual(expect.arrayContaining(["定时任务", "知识库", "资源", "设置"]));
     await closeHeadMenu();
     const open = button("展开侧边栏")!;
     expect(open.getAttribute("aria-expanded")).toBe("false");
@@ -177,9 +182,9 @@ describe("localized page names in the drawer and desktop sidebar (#3579)", { tim
   // without it the same pages less Health
   const withHealth = <T,>(xs: readonly T[]) => (HEALTH ? [...xs] : xs.filter((_, i) => i !== 2));
   const locales = [
-    { lang: "en", full: ["Overview", "Inbox", "Health", "Scheduled tasks", "Knowledge", "Machines"], short: ["Home", "Inbox", "Health", "Tasks", "KB", "Hosts"] },
-    { lang: "ja", full: ["概要", "受信トレイ", "ヘルスケア", "定期タスク", "ナレッジ", "マシン"], short: ["概要", "受信", "健康", "定期", "ナレッジ", "マシン"] },
-    { lang: "zh-Hans", full: ["总览", "收件箱", "健康", "定时任务", "知识库", "机器"], short: ["总览", "收件箱", "健康", "定时任务", "知识库", "机器"] },
+    { lang: "en", full: ["Overview", "Inbox", "Health", "Scheduled tasks", "Knowledge", "Resources"], short: ["Home", "Inbox", "Health", "Tasks", "KB", "Resources"] },
+    { lang: "ja", full: ["概要", "受信トレイ", "ヘルスケア", "定期タスク", "ナレッジ", "リソース"], short: ["概要", "受信", "健康", "定期", "ナレッジ", "リソース"] },
+    { lang: "zh-Hans", full: ["总览", "收件箱", "健康", "定时任务", "知识库", "资源"], short: ["总览", "收件箱", "健康", "定时任务", "知识库", "资源"] },
   ].map((l) => ({ ...l, full: withHealth(l.full), short: withHealth(l.short) }));
   const paths = withHealth(["/overview", "/inbox", "/health", "/routines", "/kb", "/machines"]);
   const pageLink = (path: string) => host.querySelector<HTMLAnchorElement>(`a[href="${path}"]`)!;
@@ -189,6 +194,46 @@ describe("localized page names in the drawer and desktop sidebar (#3579)", { tim
   }
 
   afterEach(() => initI18n("zh-Hans"), 30_000);
+
+  it("masks entries in the list, groups and More without changing routes, modules or saved destinations", async () => {
+    Object.assign(getState(), { conn: "online", features: ["navigation_sidebar_visibility_v1"] });
+    const group = addPageGroup([""], "Work");
+    setPageGroup("kb", group);
+    setPageShown("routines", false);
+    setNavPageHidden("home", true);
+    const original = getSidebarPrefs();
+    const moduleRoute = startRoute("health");
+    if (HEALTH) expect(moduleRoute).not.toBeNull();
+    history.replaceState(null, "", "/inbox");
+    act(() => root.render(<Sidebar route={{ name: "inbox" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
+    const more = host.querySelector<HTMLButtonElement>('[data-page-group="more"] button')!;
+    act(() => more.click());
+    await flush();
+    expect(pageLink("/inbox").getAttribute("aria-current")).toBe("page");
+    expect(pageLink("/kb").closest("[data-page-group]")?.getAttribute("data-page-group")).toBe(group);
+    expect(pageLink("/routines").closest("[data-page-group]")?.getAttribute("data-page-group")).toBe("more");
+    expect(pageLink("/overview")).not.toBeNull();
+    act(() => adoptSidebarOmitted(["home", "inbox", "knowledge", "schedules", "token_usage", "health", "settings"]));
+    await flush();
+    for (const path of paths) expect(pageLink(path)).toBeNull();
+    expect(pageLink("/settings")).not.toBeNull();
+    expect(location.pathname).toBe("/inbox");
+    expect(startRoute("inbox")).toEqual({ name: "inbox" });
+    expect(startRoute("health")).toEqual(moduleRoute);
+    expect(getSidebarPrefs()).toBe(original);
+    expect([...getHiddenNavPages()]).toEqual(["home"]);
+    act(() => root.render(<DrawerPages />));
+    await flush();
+    for (const path of paths) expect(pageLink(path)).not.toBeNull();
+    act(() => root.render(<Sidebar route={{ name: "inbox" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    act(() => adoptSidebarOmitted([]));
+    await flush();
+    expect(pageLink("/overview")).not.toBeNull();
+    expect(pageLink("/inbox").getAttribute("aria-current")).toBe("page");
+    expect(pageLink("/kb").closest("[data-page-group]")?.getAttribute("data-page-group")).toBe(group);
+    expect(pageLink("/routines").closest("[data-page-group]")?.getAttribute("data-page-group")).toBe("more");
+  });
 
   it.each(locales)("uses short visible names and full accessible names in $lang", async ({ lang, full, short }) => {
     await initI18n(lang);
@@ -207,7 +252,7 @@ describe("localized page names in the drawer and desktop sidebar (#3579)", { tim
   // rail named in full
   it.each(locales)("lists the pages by their full names on the desktop and on the icon rail in $lang", async ({ lang, full }) => {
     await initI18n(lang);
-    // More open, so the pages waiting under it (Health, Scheduled tasks, Knowledge, Machines) are drawn too, in the list
+    // More open, so the pages waiting under it (Health, Scheduled tasks, Knowledge, Resources) are drawn too, in the list
     // and on the rail
     localStorage.setItem("fold:pages:more", "0");
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
@@ -271,43 +316,72 @@ describe("the shortcut", () => {
 });
 
 describe("folding a block of the sidebar", () => {
-  it("keeps the Hub notice under the page list while Settings is in the head's menu, and no fold hides it", async () => {
+  it("keeps the Hub notice in the sidebar footer outside the page list and every fold", async () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(
       String(url).endsWith("/hub/update") ? { state: "building" } : {},
     )));
-    act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    const onNavigate = vi.fn();
+    act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} onNavigate={onNavigate} />));
     await flush();
     await act(() => vi.dynamicImportSettled());
+    const sidebar = host.querySelector("[data-sidebar-root]")!;
+    const scroller = host.querySelector("[data-sidebar-scroller]")!;
     const notice = host.querySelector('[data-testid="hub-notice"]')!;
     expect(host.querySelector('a[href="/settings"]')).toBeNull();
-    // in the page list, outside its groups (folding More leaves it), not pinned to a Settings row
+    // anchored in the sidebar footer, outside the scroller, page list, groups, and agents
     expect(notice).not.toBeNull();
-    expect(notice.closest("[data-page-list]")).toBe(host.querySelector("[data-page-list]"));
+    expect(notice.closest("[data-sidebar-root]")).toBe(sidebar);
+    expect(notice.closest("[data-sidebar-scroller]")).toBeNull();
+    expect(notice.closest("[data-page-list]")).toBeNull();
     expect(notice.closest("[data-page-group]")).toBeNull();
     expect(notice.closest("[data-sidebar-agents]")).toBeNull();
+    expect(scroller.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(host.querySelectorAll('[data-testid="hub-notice"]')).toHaveLength(1);
     const fold = button("Agents")!;
     act(() => fold.click());
     expect(notice.closest("[inert]")).toBeNull();
     act(() => fold.click());
     expect(notice.closest("[inert]")).toBeNull();
-  });
-
-  it("places the drawer notice beneath the grid row containing Settings", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ state: "building" })));
-    const onNavigate = vi.fn();
-    const pages = (["home", "settings", "inbox", "machines"] as const).map((name) => ({
-      k: name, label: name, icon: "gear" as const, to: { name },
-    }));
-    act(() => root.render(<NavGrid showHubNotice pages={pages} activeKey="home" go={() => () => {}} onNavigate={onNavigate} />));
-    await flush();
-    await act(() => vi.dynamicImportSettled());
-    const notice = host.querySelector('[data-testid="hub-notice"]')!;
-    expect(notice.closest("nav")).toBe(host.querySelector('a[href="/settings"]')!.closest("nav"));
-    expect(notice.parentElement!.style.gridRowStart).toBe("2");
     act(() => notice.querySelector("button")!.click());
     expect(location.pathname + location.search).toBe("/settings?tab=hub");
     expect(onNavigate).toHaveBeenCalledOnce();
+  });
+
+  it("places the narrow drawer Hub notice in the sidebar footer instead of inside NavGrid", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(
+      String(url).endsWith("/hub/update") ? { state: "building" } : {},
+    )));
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(max-width: 1023px)",
+      media: query,
+      onchange: null,
+      addEventListener() {},
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    try {
+      const onNavigate = vi.fn();
+      act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} onNavigate={onNavigate} />));
+      await flush();
+      await act(() => vi.dynamicImportSettled());
+      const sidebar = host.querySelector("[data-sidebar-root]")!;
+      const scroller = host.querySelector("[data-sidebar-scroller]")!;
+      const notice = host.querySelector('[data-testid="hub-notice"]')!;
+      expect(notice).not.toBeNull();
+      expect(notice.closest("[data-sidebar-root]")).toBe(sidebar);
+      expect(notice.closest("[data-sidebar-scroller]")).toBeNull();
+      expect(notice.closest("nav")).toBeNull();
+      expect(scroller.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(host.querySelectorAll('[data-testid="hub-notice"]')).toHaveLength(1);
+      act(() => notice.querySelector("button")!.click());
+      expect(location.pathname + location.search).toBe("/settings?tab=hub");
+      expect(onNavigate).toHaveBeenCalledOnce();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 
   it("folds「Persona 对话」under its title and keeps it, the head's main chat staying", async () => {
@@ -334,14 +408,13 @@ describe("folding a block of the sidebar", () => {
     const section = title.closest(".mt-1, .mt-3")!;
     const fold = [...section.children].find((el) => el.classList.contains("grid")) as HTMLElement;
     const chevron = title.querySelector("svg")!;
-    const motion = (el: HTMLElement | SVGElement) => ({ duration: el.style.transitionDuration, curve: el.style.transitionTimingFunction });
-    expect(motion(fold)).toEqual({ duration: "var(--sidebar-fold-open)", curve: "var(--sidebar-fold-open-ease)" });
-    expect(motion(chevron)).toEqual(motion(fold));
+    expect(fold.classList.contains("fold-open")).toBe(true);
+    expect(chevron.classList.contains("fold-open")).toBe(true);
     expect(fold.style.opacity).toBe("1");
 
     act(() => title.click());
-    expect(motion(fold)).toEqual({ duration: "var(--sidebar-fold-close)", curve: "var(--sidebar-fold-close-ease)" });
-    expect(motion(chevron)).toEqual(motion(fold));
+    expect(fold.classList.contains("fold-close")).toBe(true);
+    expect(chevron.classList.contains("fold-close")).toBe(true);
     expect(fold.style.opacity).toBe("1");
   });
 
@@ -358,29 +431,32 @@ describe("folding a block of the sidebar", () => {
   it("offers the groupings in one menu above the quick filter, 按待办 first and the default (#2812)", async () => {
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
-    const grouping = () => host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"][aria-label^="Agent 分组"]')!;
+    // the groupings are a section of the title row's ⋯ since #22669 (a button naming the current one before), under
+    // their heading, the current one checked
     expect(host.querySelector('[role="radiogroup"][aria-label="Agent 分组"]')).toBeNull();
-    expect(grouping().getAttribute("aria-label")).toBe("Agent 分组: 按待办");
-    expect(grouping().textContent).toBe("按待办");
-    expect(grouping().className).toContain("whitespace-nowrap");
-    expect(grouping().closest("[data-sidebar-agents-controls]")).not.toBeNull();
-    act(() => grouping().click());
-    expect(grouping().getAttribute("aria-expanded")).toBe("true");
-    const choices = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitemradio"]')];
+    expect(host.querySelector('button[aria-haspopup="menu"][aria-label^="Agent 分组"]')).toBeNull();
+    expect(await checkedGrouping(host)).toBe("按待办");
+    const menu = listMenuButton(host)!;
+    expect(menu.closest("[data-sidebar-agents-controls]")).not.toBeNull();
+    act(() => menu.click());
+    expect(menu.getAttribute("aria-expanded")).toBe("true");
+    expect(document.body.querySelector('[role="menu"]')!.textContent).toContain("Agent 分组");
+    const choices = groupingRadios();
     expect(choices.map((b) => b.textContent)).toEqual(["按待办", "按机器", "按仓库", "按项目", "按状态"]);
     expect(choices.map((b) => b.getAttribute("aria-checked"))).toEqual(["true", "false", "false", "false", "false"]);
     act(() => choices[1].click());
     await flush();
     expect(localStorage.getItem("persona.agentGrouping")).toBe("machine");
     expect(document.body.querySelector('[role="menu"]')).toBeNull();
-    expect(grouping().getAttribute("aria-label")).toBe("Agent 分组: 按机器");
+    expect(await checkedGrouping(host)).toBe("按机器");
   });
 
   it("keeps a grouping chosen before", async () => {
     localStorage.setItem("persona.agentGrouping", "state");
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
-    expect(host.querySelector('button[aria-haspopup="menu"][aria-label^="Agent 分组"]')!.getAttribute("aria-label")).toBe("Agent 分组: 按状态");
+    // the ⋯'s checked grouping since #22669 (the title row's button named it before)
+    expect(await checkedGrouping(host)).toBe("按状态");
   });
 
   it("starts as it was left, the page list having no fold of its own (an old 页面 fold is not read)", async () => {
@@ -417,28 +493,36 @@ describe("ordering the Agents list (#11801)", () => {
     await withAgent();
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
-    expect(host.querySelector("[data-sidebar-agents-controls] [data-testid=agents-fold-all]")).not.toBeNull();
     act(() => host.querySelector<HTMLButtonElement>('[data-sidebar-agents-controls] button[aria-label="Agent 列表选项"]')!.click());
-    const sorts = [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitemradio"]')].slice(0, 3);
-    expect(sorts.map((r) => r.textContent)).toEqual(["优先级", "最近更新", "固定顺序"]);
-    expect(sorts.map((r) => r.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
+    // the Filter and fold all lead the ⋯ (2026-12-02), then the grouping (#22669) and its sorts
+    expect([...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].slice(0, 2).map((r) => r.textContent)).toEqual(["筛选", "全部折叠"]);
+    const sorts = sortRadios();
+    expect(sorts.map((r) => r.textContent)).toEqual(["智能优先", "优先级", "最近更新", "固定顺序"]);
+    expect(sorts.map((r) => r.getAttribute("aria-checked"))).toEqual(["false", "true", "false", "false"]);
   });
 });
 
-describe("the Agents fold-all button (#3027, #6447)", () => {
+describe("the Agents ⋯'s fold-all row (#3027, #6447)", () => {
   it("opens with 全部展开 the spaces folded by hand, and leaves the other blocks", async () => {
     localStorage.setItem("fold:space:mac/a", "1");
     localStorage.setItem("persona.agentGrouping", "machine");
     await withAgent();
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
-    const fold = () => host.querySelector<HTMLButtonElement>("[data-sidebar-agents-controls] [data-testid=agents-fold-all]")!;
-    if (fold().getAttribute("aria-label") === "全部折叠") {
-      act(() => fold().click());
+    // a row of the ⋯ since 2026-12-02: opens the ⋯ and returns it
+    const fold = async () => {
+      act(() => host.querySelector<HTMLButtonElement>("[data-sidebar-agents-controls] [data-testid=agents-list-menu]")!.click());
       await flush();
+      return [...document.body.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitem"]')].find((r) => r.textContent === "全部折叠" || r.textContent === "全部展开")!;
+    };
+    let row = await fold();
+    if (row.textContent === "全部折叠") {
+      act(() => row.click());
+      await flush();
+      row = await fold();
     }
-    expect(fold().getAttribute("aria-label")).toBe("全部展开");
-    act(() => fold().click());
+    expect(row.textContent).toBe("全部展开");
+    act(() => row.click());
     await flush();
     expect(localStorage.getItem("fold:space:mac/a")).toBe("0");
     expect(localStorage.getItem("fold:persona")).toBeNull();
@@ -513,7 +597,7 @@ describe("the main conversation: Persona chats' first row, pinned (the owner, 20
     // a row: its name, then its pending count, in its name too
     expect(mainRow().textContent).toBe("主对话2");
     expect(mainRow().getAttribute("data-main-waiting")).toBe("2");
-    expect(mainRow().getAttribute("aria-label")).toBe("主对话 2");
+    expect(mainRow().getAttribute("aria-label")).toBe(t("sidebar.main_waiting_badge_title", { count: 2 }));
     expect(mainRow().title).toContain("主对话");
     expect(host.querySelectorAll('a[aria-description="Persona 主对话"]')).toHaveLength(1);
     expect(host.querySelector('a[href="/persona/main"]')).toBeNull();

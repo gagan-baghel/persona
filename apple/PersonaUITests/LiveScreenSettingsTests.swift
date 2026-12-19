@@ -1,6 +1,6 @@
 import XCTest
 
-/// Settings › This Device › Live Screen (#6398, #6396, #7775) against scripts/mock/mock_hub.py
+/// Settings › General & Features › Live Screen (#6398, #6396, #7775) against scripts/mock/mock_hub.py
 /// (TEST_RUNNER_PERSONA_SCREEN_HUB, MOCK_SCREEN_VIDEO=1): the route switch, first, above the quality on mobile data and
 /// Scroll Speed (which computers get the row: PersonaTests' LiveScreenRowTests); each keeps what was set, and the page
 /// reads in light and dark, at the default size and at xxxLarge (where interface text stops growing), in English and
@@ -19,11 +19,10 @@ final class LiveScreenSettingsTests: XCTestCase {
         return app
     }
 
-    /// The row in Advanced › This Device opens the page; the switch is on; turned off, it stays off on the next launch.
+    /// The row in General & Features opens the page; the switch is on; turned off, it stays off on the next launch.
     @MainActor func testTheRouteSwitch() throws {
         let app = try launch(["-showScreenRoutes", "YES", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"])
-        XCTAssertTrue(app.openSettingsAdvancedPage(), "no Settings › Advanced:\n\(app.debugDescription)")
-        let row = app.settingsAdvancedRow("settings-live-screen")
+        let row = app.settingsEntry("settings-live-screen")
         XCTAssertTrue(row.waitForExistence(timeout: 15), "the row:\n\(app.debugDescription)")
         row.tap()
         let toggle = app.switches["settings-live-screen-routes"].firstMatch
@@ -52,8 +51,7 @@ final class LiveScreenSettingsTests: XCTestCase {
                     let app = try launch(["-showScreenRoutes", "YES", "-ui.scheme", scheme, "-UIPreferredContentSizeCategoryName", size,
                                           "-AppleLanguages", "(\(lang))", "-AppleLocale", locale])
                     dismissIconNotice(app)
-                    XCTAssertTrue(app.openSettingsAdvancedPage(), "Settings › Advanced:\n\(app.debugDescription)")
-                    let row = app.settingsAdvancedRow("settings-live-screen")
+                    let row = app.settingsEntry("settings-live-screen")
                     XCTAssertTrue(row.waitForExistence(timeout: 5), "the row:\n\(app.debugDescription)")
                     let short = size.hasSuffix("XXXL") ? "xxxl" : "default"
                     if short == "default" { shot(app, "live-screen-row-\(lang)-\(scheme)") }
@@ -67,10 +65,9 @@ final class LiveScreenSettingsTests: XCTestCase {
         }
     }
 
-    /// The page reached by its row in Settings › Advanced, as people reach it, then Scroll Speed's choice brought into view.
+    /// The page reached by its row in Settings › General & Features, as people reach it, then Scroll Speed's choice brought into view.
     @MainActor private func scrollSpeed(_ app: XCUIApplication, choice: String) -> XCUIElement {
-        XCTAssertTrue(app.openSettingsAdvancedPage(), "Settings › Advanced:\n\(app.debugDescription)")
-        let row = app.settingsAdvancedRow("settings-live-screen")
+        let row = app.settingsEntry("settings-live-screen")
         XCTAssertTrue(row.waitForExistence(timeout: 5), "the row:\n\(app.debugDescription)")
         row.tap()
         let button = app.buttons[choice].firstMatch

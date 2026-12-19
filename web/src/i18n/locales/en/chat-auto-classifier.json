@@ -1,0 +1,7 @@
+{
+  "title": "Auto-review isn't available with this model provider",
+  "body": "Commands and file edits are being blocked because automatic safety review couldn't run here. Switch to {mode} so this agent can ask you directly.",
+  "body_offline": "Commands and file edits were blocked because automatic safety review couldn't run here. Reconnect this computer or start a new turn to switch to {mode}.",
+  "switch_action": "Switch to {mode}",
+  "switch_unavailable": "Reconnect this computer to change permission modes."
+}

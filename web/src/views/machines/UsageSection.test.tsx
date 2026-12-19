@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { t } from "../../i18n";
+import { formatDate, t } from "../../i18n";
 import type { MachineUsage, UsageRange } from "../../lib/tokens";
 import { UsageSection } from "./UsageSection";
 
@@ -387,7 +387,8 @@ describe("a week across a daylight-saving change", () => {
   const step = 3600;
   const pad = (n: number) => String(n).padStart(2, "0");
   const clock = (tSec: number) => { const d = new Date(tSec * 1000); return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
-  const weekday = (tSec: number) => new Date(tSec * 1000).toLocaleDateString(undefined, { weekday: "short" });
+  // in the app's language, not the browser's (#23634)
+  const weekday = (tSec: number) => formatDate(tSec * 1000, { weekday: "short" });
 
   it.each([
     ["back", "2026-10-29T04:00:00Z", ["10-29", "10-30", "10-31", "11-01", "11-02", "11-03", "11-04"]],

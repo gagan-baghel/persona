@@ -12,10 +12,17 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/admissionline"
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
+	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
+	"github.com/nwverse/persona/server/internal/assistant/spacework"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -161,60 +168,20 @@ func (s *Service) normalizePlacementConstraints(ctx context.Context, t *PlanTask
 	if c == nil {
 		return nil
 	}
-	out := &assistantwire.PlacementConstraints{
-		OS:         strings.ToLower(strings.TrimSpace(c.OS)),
-		RequireHub: c.RequireHub,
-		Workload:   strings.ToLower(strings.TrimSpace(c.Workload)),
+	osName, workload, caps, err := admissionline.NormalizePlatformConstraints(c.OS, c.Workload, c.Capabilities, placementMaxCapabilities, placementMaxTagRunes)
+	if err != nil {
+		return err
 	}
-	switch out.OS {
-	case "", "linux", "darwin", "windows":
-	default:
-		return fmt.Errorf("placement_constraints.os %q must be linux, darwin, or windows", c.OS)
-	}
-	switch out.Workload {
-	case "", "light", "standard", "heavy":
-	default:
-		return fmt.Errorf("placement_constraints.workload %q must be light, standard, or heavy", c.Workload)
-	}
-	if len(c.Capabilities) > placementMaxCapabilities {
-		return fmt.Errorf("placement_constraints.capabilities accepts at most %d items", placementMaxCapabilities)
-	}
-	if len(c.Capabilities) > 0 {
-		seen := make(map[string]bool, len(c.Capabilities))
-		for _, raw := range c.Capabilities {
-			v := strings.ToLower(strings.TrimSpace(raw))
-			if v == "" {
-				continue
-			}
-			if utf8.RuneCountInString(v) > placementMaxTagRunes {
-				return fmt.Errorf("placement_constraints.capabilities entry exceeds %d characters", placementMaxTagRunes)
-			}
-			if !seen[v] {
-				seen[v] = true
-				out.Capabilities = append(out.Capabilities, v)
-			}
+	candidates, err := admissionline.NormalizeCandidateMachines(c.CandidateMachines, placementMaxCandidates, func(v string) string {
+		if m, ok := s.machineByName(ctx, v); ok {
+			return m.ID
 		}
+		return v
+	})
+	if err != nil {
+		return err
 	}
-	if len(c.CandidateMachines) > placementMaxCandidates {
-		return fmt.Errorf("placement_constraints.candidate_machines accepts at most %d items", placementMaxCandidates)
-	}
-	if len(c.CandidateMachines) > 0 {
-		seen := make(map[string]bool, len(c.CandidateMachines))
-		for _, raw := range c.CandidateMachines {
-			v := strings.TrimSpace(raw)
-			if v == "" {
-				continue
-			}
-			if m, ok := s.machineByName(ctx, v); ok {
-				v = m.ID
-			}
-			if !seen[v] {
-				seen[v] = true
-				out.CandidateMachines = append(out.CandidateMachines, v)
-			}
-		}
-	}
-	t.PlacementConstraints = out
+	t.PlacementConstraints = &assistantwire.PlacementConstraints{OS: osName, RequireHub: c.RequireHub, Workload: workload, Capabilities: caps, CandidateMachines: candidates}
 	return nil
 }
 
@@ -236,6 +203,9 @@ func (s *Service) machineMatchesPlacementConstraintsWith(ctx context.Context, t 
 		m, _, _ = s.devs.MachineResources(d.ID)
 	}
 	isHub := s.isHubMachine(ctx, d, m)
+	if t.spaceWorkspace() && (t.Machine == "" || s.canonical(d.ID) != s.canonical(t.Machine)) {
+		return "space_host_fixed", nil, errors.New("a Space workspace cannot move to another computer")
+	}
 	c := t.PlacementConstraints
 	requireHub := c != nil && c.RequireHub
 	if !requireHub && isHub && !allowHubFallback {
@@ -244,60 +214,14 @@ func (s *Service) machineMatchesPlacementConstraintsWith(ctx context.Context, t 
 	if requireHub && !isHub {
 		return "hub_required", nil, errors.New("placement_constraints.require_hub requires the hub computer")
 	}
-	if c != nil && len(c.CandidateMachines) > 0 {
-		canon := s.canonical(d.ID)
-		matched := false
-		for _, cand := range c.CandidateMachines {
-			if cand == d.ID || cand == canon || cand == d.Name || s.canonical(cand) == canon {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return "not_candidate", nil, fmt.Errorf("computer %q is not in placement_constraints.candidate_machines", firstNonEmpty(d.Name, d.ID))
-		}
+	if c != nil && len(c.CandidateMachines) > 0 && !admissionline.MatchesCandidateMachine(c.CandidateMachines, d.ID, d.Name, s.canonical) {
+		return "not_candidate", nil, fmt.Errorf("computer %q is not in placement_constraints.candidate_machines", firstNonEmpty(d.Name, d.ID))
 	}
-	osName := machinePlatformOS(m)
-	arch := machinePlatformArch(m)
-	if c != nil && c.OS != "" && osName != c.OS {
-		return "os_mismatch", i18n.Args{"required": c.OS, "actual": cmp.Or(osName, "unknown")},
-			fmt.Errorf("computer %q does not match required os %q", firstNonEmpty(d.Name, d.ID), c.OS)
+	if key, args, err := admissionline.CheckTaskDedicatedMachine(firstNonEmpty(d.Name, d.ID), s.admissionSettings(ctx), d.ID, s.canonical, c); err != nil {
+		return key, args, err
 	}
 	if c != nil {
-		for _, capTag := range c.Capabilities {
-			switch capTag {
-			case "darwin", "macos", "xcode":
-				if osName != "darwin" {
-					return "capability_mismatch", i18n.Args{"capability": capTag},
-						fmt.Errorf("computer %q lacks capability %q (requires darwin)", firstNonEmpty(d.Name, d.ID), capTag)
-				}
-			case "linux":
-				if osName != "linux" {
-					return "capability_mismatch", i18n.Args{"capability": capTag},
-						fmt.Errorf("computer %q lacks capability %q (requires linux)", firstNonEmpty(d.Name, d.ID), capTag)
-				}
-			case "windows":
-				if osName != "windows" {
-					return "capability_mismatch", i18n.Args{"capability": capTag},
-						fmt.Errorf("computer %q lacks capability %q (requires windows)", firstNonEmpty(d.Name, d.ID), capTag)
-				}
-			case "arm64", "aarch64":
-				if arch != "arm64" {
-					return "capability_mismatch", i18n.Args{"capability": capTag},
-						fmt.Errorf("computer %q lacks capability %q (requires arm64)", firstNonEmpty(d.Name, d.ID), capTag)
-				}
-			case "amd64", "x86_64":
-				if arch != "amd64" {
-					return "capability_mismatch", i18n.Args{"capability": capTag},
-						fmt.Errorf("computer %q lacks capability %q (requires amd64)", firstNonEmpty(d.Name, d.ID), capTag)
-				}
-			case "hub":
-				if !isHub {
-					return "capability_mismatch", i18n.Args{"capability": capTag},
-						fmt.Errorf("computer %q lacks capability %q", firstNonEmpty(d.Name, d.ID), capTag)
-				}
-			}
-		}
+		return admissionline.CheckPlatformConstraints(firstNonEmpty(d.Name, d.ID), machinePlatformOS(m), machinePlatformArch(m), isHub, c.OS, c.Capabilities)
 	}
 	return "", nil, nil
 }
@@ -314,8 +238,8 @@ func (s *Service) devicePassesPlacementHardConstraints(ctx context.Context, pt P
 		return false, false
 	}
 	var dir string
-	if pt.scratchWorkspace() {
-		if !d.ScratchWorkspace {
+	if pt.scratchWorkspace() || pt.spaceWorkspace() {
+		if !d.ScratchWorkspace && !d.SpaceWorkspace {
 			pl.hit(d.ID, "scratch_unsupported", nil)
 			return false, false
 		}
@@ -343,7 +267,7 @@ func (s *Service) devicePassesPlacementHardConstraints(ctx context.Context, pt P
 		}
 		return false, false
 	}
-	if checkPresence && !s.launcherOn(checkCtx, d.ID, resolved) {
+	if checkPresence && !s.models().LauncherOn(checkCtx, d.ID, resolved) {
 		pl.hit(d.ID, "launcher_missing", i18n.Args{"launcher": resolved})
 		return false, false
 	}
@@ -353,7 +277,7 @@ func (s *Service) devicePassesPlacementHardConstraints(ctx context.Context, pt P
 	// The same on-the-spot probe assignPendingPlacement runs: a stale failing record clears here too instead
 	// of requeuing a task a healthy computer could start. A transient launcher failure leaves the computer
 	// structurally eligible so online non-hub workers still protect the hub from unintended fallback.
-	if h, bad := s.launcherUnusableNow(checkCtx, d.ID, resolved); bad {
+	if h, bad := s.models().LauncherUnusableNow(checkCtx, d.ID, resolved); bad {
 		pl.hit(d.ID, "launcher_unhealthy", i18n.Args{"launcher": resolved, "kind": cmp.Or(h.Kind, "unhealthy")})
 		return false, true
 	}
@@ -390,68 +314,6 @@ func replacePlacementCandidate(dst *placement, src placementCandidate) {
 	dst.Candidates = append(dst.Candidates, cp)
 }
 
-func placementArg(args i18n.Args, key, fallback string) string {
-	if args == nil {
-		return fallback
-	}
-	v, ok := args[key]
-	if !ok || v == nil {
-		return fallback
-	}
-	if s := strings.TrimSpace(fmt.Sprint(v)); s != "" {
-		return s
-	}
-	return fallback
-}
-
-func placementHitText(lang i18n.Lang, h placementHit) string {
-	if strings.HasPrefix(h.Key, "assistant-tasks.") {
-		return strings.TrimRightFunc(i18n.T(lang, h.Key, h.Args), func(r rune) bool {
-			return r == '.' || r == '\u3002'
-		})
-	}
-	switch h.Key {
-	case "offline":
-		return i18n.T(lang, "assistant-tasks.placement_hit_offline")
-	case "hub_excluded":
-		return i18n.T(lang, "assistant-tasks.placement_hit_hub_excluded")
-	case "hub_required":
-		return i18n.T(lang, "assistant-tasks.placement_hit_hub_required")
-	case "not_candidate":
-		return i18n.T(lang, "assistant-tasks.placement_hit_not_candidate")
-	case "os_mismatch":
-		return i18n.T(lang, "assistant-tasks.placement_hit_os_mismatch", i18n.Args{
-			"actual":   placementArg(h.Args, "actual", "unknown"),
-			"required": placementArg(h.Args, "required", "unknown"),
-		})
-	case "capability_mismatch":
-		return i18n.T(lang, "assistant-tasks.placement_hit_capability_mismatch", i18n.Args{
-			"capability": placementArg(h.Args, "capability", "unknown"),
-		})
-	case "assistant_workspace":
-		return i18n.T(lang, "assistant-tasks.placement_hit_assistant_workspace")
-	case "directory_missing":
-		return i18n.T(lang, "assistant-tasks.placement_hit_directory_missing")
-	case "directory_unknown":
-		return i18n.T(lang, "assistant-tasks.placement_hit_directory_unknown")
-	case "scratch_unsupported":
-		return i18n.T(lang, "assistant-tasks.placement_hit_scratch_unsupported")
-	case "launcher_missing":
-		return i18n.T(lang, "assistant-tasks.placement_hit_launcher_missing", i18n.Args{
-			"launcher": placementArg(h.Args, "launcher", "unknown"),
-		})
-	case "launcher_unhealthy":
-		return i18n.T(lang, "assistant-tasks.placement_hit_launcher_unhealthy", i18n.Args{
-			"launcher": placementArg(h.Args, "launcher", "unknown"),
-			"kind":     placementArg(h.Args, "kind", "unhealthy"),
-		})
-	case "no_resources":
-		return i18n.T(lang, "assistant-tasks.placement_hit_no_resources")
-	default:
-		return h.Key
-	}
-}
-
 func (s *Service) placementLocalizedErr(ctx context.Context, err error) string {
 	var msg *i18n.Message
 	if errors.As(err, &msg) {
@@ -460,74 +322,37 @@ func (s *Service) placementLocalizedErr(ctx context.Context, err error) string {
 	return err.Error()
 }
 
+func placementCandidateViews(pl *placement, labelFn func(string) string) []admissionline.PlacementCandidateView {
+	if pl == nil {
+		return nil
+	}
+	out := make([]admissionline.PlacementCandidateView, len(pl.Candidates))
+	for i, c := range pl.Candidates {
+		hits := make([]admissionline.PlacementHitView, len(c.Hits))
+		for j, h := range c.Hits {
+			hits[j] = admissionline.NewPlacementHitView(h.Key, h.Args)
+		}
+		label := c.Machine
+		if labelFn != nil {
+			label = labelFn(c.Machine)
+		}
+		out[i] = admissionline.NewPlacementCandidateView(c.Machine, label, hits)
+	}
+	return out
+}
+
 func (s *Service) placementNoMatchReason(ctx context.Context, pl *placement) string {
-	lang := s.lang(ctx)
-	if pl == nil || len(pl.Candidates) == 0 {
-		return i18n.T(lang, "assistant-tasks.placement_no_match")
-	}
-	var onlineParts, offlineParts []string
-	for _, c := range pl.Candidates {
-		if len(c.Hits) == 0 {
-			continue
+	views := placementCandidateViews(pl, func(m string) string {
+		if d, ok := s.device(ctx, m); ok {
+			return firstNonEmpty(d.Name, m)
 		}
-		name := c.Machine
-		if d, ok := s.device(ctx, c.Machine); ok {
-			name = firstNonEmpty(d.Name, c.Machine)
-		}
-		hits := make([]string, 0, len(c.Hits))
-		onlyOffline := true
-		for _, h := range c.Hits {
-			if h.Key != "offline" {
-				onlyOffline = false
-			}
-			hits = append(hits, placementHitText(lang, h))
-		}
-		entry := fmt.Sprintf("%s: %s", name, strings.Join(hits, ", "))
-		if onlyOffline {
-			offlineParts = append(offlineParts, entry)
-		} else {
-			onlineParts = append(onlineParts, entry)
-		}
-	}
-	parts := append(onlineParts, offlineParts...)
-	if len(parts) == 0 {
-		return i18n.T(lang, "assistant-tasks.placement_no_match")
-	}
-	return clip(oneLine(strings.Join(parts, "; ")), placementMaxReasonRunes)
+		return m
+	})
+	return clip(oneLine(admissionline.FormatPlacementNoMatch(s.lang(ctx), views)), placementMaxReasonRunes)
 }
 
 func placementDiagnosticLog(pl *placement) string {
-	if pl == nil || len(pl.Candidates) == 0 {
-		return "no_candidates"
-	}
-	parts := make([]string, 0, len(pl.Candidates))
-	for _, c := range pl.Candidates {
-		if len(c.Hits) == 0 {
-			continue
-		}
-		hits := make([]string, 0, len(c.Hits))
-		for _, h := range c.Hits {
-			if len(h.Args) == 0 {
-				hits = append(hits, h.Key)
-				continue
-			}
-			keys := make([]string, 0, len(h.Args))
-			for k := range h.Args {
-				keys = append(keys, k)
-			}
-			slices.Sort(keys)
-			kvs := make([]string, 0, len(keys))
-			for _, k := range keys {
-				kvs = append(kvs, fmt.Sprintf("%s=%v", k, h.Args[k]))
-			}
-			hits = append(hits, fmt.Sprintf("%s(%s)", h.Key, strings.Join(kvs, ",")))
-		}
-		parts = append(parts, fmt.Sprintf("%s[%s]", c.Machine, strings.Join(hits, ",")))
-	}
-	if len(parts) == 0 {
-		return "no_hits"
-	}
-	return strings.Join(parts, " ")
+	return admissionline.FormatPlacementDiagnosticLog(placementCandidateViews(pl, nil))
 }
 
 func (s *Service) pendingPlacementQueueEntry(ctx context.Context, planID string, batchSize, batchIdx int, now time.Time) TaskQueue {
@@ -659,6 +484,13 @@ func (s *Service) placementFallbackLoop(ctx context.Context) {
 }
 
 // sweepPendingPlacement runs one pass over persisted pending_placement tasks and returns when the next check is due.
+func placementBatchIndex(q *TaskQueue) int {
+	if q != nil && q.Placement != nil {
+		return q.Placement.BatchIndex
+	}
+	return 0
+}
+
 func (s *Service) sweepPendingPlacement(ctx context.Context) time.Duration {
 	cctx, cancel := context.WithTimeout(ctx, taskFailTimeout)
 	defer cancel()
@@ -678,85 +510,87 @@ func (s *Service) sweepPendingPlacement(ctx context.Context) time.Duration {
 		}
 	}
 
+	type placementEntry struct {
+		plan *TaskPlan
+		idx  int
+		pt   PlanTask
+		todo Todo
+	}
+	var entries []placementEntry
 	for _, p := range s.queueCandidatePlans(cctx) {
 		if p.State != planStarted {
 			continue
 		}
 		for i := range p.Tasks {
-			pt := p.Tasks[i]
-			q := pt.Queue
-			if q == nil || q.Key != pendingPlacementQueueKey {
-				continue
+			if q := p.Tasks[i].Queue; q != nil && q.Key == pendingPlacementQueueKey {
+				td, _ := s.todoNow(p.Tasks[i].TodoID)
+				entries = append(entries, placementEntry{plan: p, idx: i, pt: p.Tasks[i], todo: td})
 			}
-			todo, ok := s.todoNow(pt.TodoID)
-			if !ok || todo.DoneAt != nil || todo.Cancelled() {
-				if err := s.patchPlanTask(cctx, p.ID, i, func(t *PlanTask) {
-					if t.Queue != nil && t.Queue.Key == pendingPlacementQueueKey {
-						t.Queue = nil
-					}
-				}); err != nil {
-					s.logf("task %s: placement queue: clear ended task: %v", pt.TodoID, err)
-				}
-				continue
-			}
-			if now.Sub(q.QueuedAt) >= admissionQueueMaxWait {
-				s.failQueuedStart(cctx, p, i, pt, q)
-				continue
-			}
-			pw := q.Placement
-			if pw == nil {
-				pw = &taskPlacementWait{Version: 1, BatchID: p.ID, BatchSize: 1, EnqueuedAt: q.QueuedAt, FallbackAt: q.NextAt}
-			}
-			// If explicitly deferred into the future, wait until DeferUntil (bounded by the 30m overall deadline).
-			if !pw.DeferUntil.IsZero() && pw.DeferUntil.After(now) {
-				updateWake(pw.DeferUntil.Sub(now))
-				updateWake(admissionQueueMaxWait - now.Sub(q.QueuedAt))
-				continue
-			}
-			visible := s.placementVisibleToExtensions(cctx, pt.TodoID)
-			// When a deferred task becomes due while a scheduler extension is active, emit one wake hint and give it its 15s window.
-			if activeLease && visible && !pw.DeferUntil.IsZero() && !pw.Notified {
-				s.emitPlacementPending(p.ID, pt.TodoID, max(pw.BatchSize, 1))
-				_ = s.patchPlanTask(cctx, p.ID, i, func(t *PlanTask) {
-					if t.Queue != nil && t.Queue.Key == pendingPlacementQueueKey && t.Queue.Placement != nil && t.Queue.Placement.Version == pw.Version {
-						t.Queue.Placement.Notified = true
-					}
-				})
-			}
-			// On the initial attempt (Attempt == 0), run immediately when hidden from extensions or no scheduler lease is
-			// active. On subsequent retries (Attempt > 0), honor FallbackAt so unrelated wakes do not hammer retries faster
-			// than pendingPlacementRetryInterval.
-			fallbackDue := !pw.FallbackAt.After(now) || (q.Attempt == 0 && (!visible || !activeLease))
-			if !fallbackDue {
-				updateWake(pw.FallbackAt.Sub(now))
-				updateWake(admissionQueueMaxWait - now.Sub(q.QueuedAt))
-				continue
-			}
-			s.runPlacementFallback(cctx, p, i, pt, pw.Version, now)
-			updateWake(pendingPlacementRetryInterval)
-			updateWake(admissionQueueMaxWait - now.Sub(q.QueuedAt))
 		}
+	}
+	if prioritizeOwnerRequestsOf(s.settings(cctx)) && len(entries) > 1 {
+		slices.SortStableFunc(entries, func(a, b placementEntry) int {
+			return autonomy.ComparePlacementEntry(true,
+				a.todo.OwnerRequested, a.todo.OwnerPriorityOverride, a.todo.Priority, a.pt.Queue.QueuedAt, placementBatchIndex(a.pt.Queue), a.plan.ID, a.pt.TodoID,
+				b.todo.OwnerRequested, b.todo.OwnerPriorityOverride, b.todo.Priority, b.pt.Queue.QueuedAt, placementBatchIndex(b.pt.Queue), b.plan.ID, b.pt.TodoID)
+		})
+	}
+	for _, e := range entries {
+		p, i, pt := e.plan, e.idx, e.pt
+		q := pt.Queue
+		todo, ok := s.todoNow(pt.TodoID)
+		if !ok || todo.DoneAt != nil || todo.Cancelled() {
+			if err := s.patchPlanTask(cctx, p.ID, i, func(t *PlanTask) {
+				if t.Queue != nil && t.Queue.Key == pendingPlacementQueueKey {
+					t.Queue = nil
+				}
+			}); err != nil {
+				s.logf("task %s: placement queue: clear ended task: %v", pt.TodoID, err)
+			}
+			continue
+		}
+		if now.Sub(q.QueuedAt) >= admissionQueueMaxWait {
+			s.failQueuedStart(cctx, p, i, pt, q)
+			continue
+		}
+		pw := q.Placement
+		if pw == nil {
+			pw = &taskPlacementWait{Version: 1, BatchID: p.ID, BatchSize: 1, EnqueuedAt: q.QueuedAt, FallbackAt: q.NextAt}
+		}
+		if !pw.DeferUntil.IsZero() && pw.DeferUntil.After(now) {
+			updateWake(pw.DeferUntil.Sub(now))
+			updateWake(admissionQueueMaxWait - now.Sub(q.QueuedAt))
+			continue
+		}
+		visible := s.placementVisibleToExtensions(cctx, pt.TodoID)
+		if activeLease && visible && !pw.DeferUntil.IsZero() && !pw.Notified {
+			s.emitPlacementPending(p.ID, pt.TodoID, max(pw.BatchSize, 1))
+			_ = s.patchPlanTask(cctx, p.ID, i, func(t *PlanTask) {
+				if t.Queue != nil && t.Queue.Key == pendingPlacementQueueKey && t.Queue.Placement != nil && t.Queue.Placement.Version == pw.Version {
+					t.Queue.Placement.Notified = true
+				}
+			})
+		}
+		fallbackDue := !pw.FallbackAt.After(now) || (q.Attempt == 0 && (!visible || !activeLease))
+		if !fallbackDue {
+			updateWake(pw.FallbackAt.Sub(now))
+			updateWake(admissionQueueMaxWait - now.Sub(q.QueuedAt))
+			continue
+		}
+		s.runPlacementFallback(cctx, p, i, pt, pw.Version, now)
+		updateWake(pendingPlacementRetryInterval)
+		updateWake(admissionQueueMaxWait - now.Sub(q.QueuedAt))
 	}
 	return nextWake
 }
 
-// fallbackTaskLauncher is the launcher a deferred task would start on machine: the task's own launcher when it names
-// one, else the candidate its tier picks on that machine (the same per-machine pick applyStartTier runs at dispatch),
-// else the configured default (model settings' agent.new, then claude). The fallback's candidate filter must judge
-// this launcher so a task without an explicit launcher never gets recommended a computer whose resolved launcher is
-// missing or unhealthy, which would reject the assignment every 30s until the 30m queue deadline.
+// fallbackTaskLauncher is the launcher a deferred task would start on machine, judged by the selection ResolveLaunch
+// starts it with (models.TaskStartLauncher): its own launcher, else its tier's pick on that machine, else its direction
+// lead's pin or its space's default, else the profile's balanced pool, else agent.new. The fallback's candidate filter
+// must judge this launcher so a task without an explicit launcher never gets recommended a computer whose resolved
+// launcher is missing or unhealthy, which would reject the assignment every 30s until the 30m queue deadline.
 func (s *Service) fallbackTaskLauncher(ctx context.Context, pt PlanTask, machine string) (string, error) {
-	if pt.Launcher != "" {
-		return s.startLauncher(ctx, pt.Launcher), nil
-	}
-	if pt.Tier != "" {
-		pick, err := s.pickTierCandidate(ctx, pt.Tier, tierFacts{Machine: machine})
-		if err != nil {
-			return "", err
-		}
-		return s.startLauncher(ctx, pick.Tier.Launcher), nil
-	}
-	return s.startLauncher(ctx, ""), nil
+	return s.models().TaskStartCompatibility(ctx, s.planTaskLaunchReq(ctx, &pt), machine)
 }
 
 func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int, pt PlanTask, version int, now time.Time) {
@@ -836,10 +670,8 @@ func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int
 	var failReason string
 	var assignErr error
 	if ok {
-		reason := "kernel fallback: lowest load"
-		if hubFallback {
-			reason = "kernel fallback: hub computer (no eligible non-hub computer online)"
-		}
+		pl.Headroom = s.machineHeadroom(alt.ID)
+		reason := placementrank.FormatAutoSelectionReason(s.lang(ctx), hubFallback, pl.Headroom)
 		if _, err := s.assignPendingPlacementWith(pctx, p.ID, p.Conversation, idx, pt, alt.ID, version, placementReasonFallback, reason, pl, hubFallback); err == nil {
 			return
 		} else {
@@ -1013,10 +845,10 @@ func (s *Service) assignPendingPlacementWith(
 
 	candidate := pt
 	candidate.Machine = m.ID
-	if candidate.scratchWorkspace() {
-		if !m.ScratchWorkspace {
+	if candidate.scratchWorkspace() || candidate.spaceWorkspace() {
+		if !m.ScratchWorkspace && !m.SpaceWorkspace {
 			return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "scratch_unsupported",
-				err: scratchUnsupportedError(ctx, s.lang(ctx), firstNonEmpty(m.Name, m.ID))}
+				err: spacework.ScratchUnsupportedError(s.lang(ctx), firstNonEmpty(m.Name, m.ID))}
 		}
 	} else {
 		if strings.HasPrefix(candidate.Cwd, "~") && m.Home == "" {
@@ -1047,68 +879,51 @@ func (s *Service) assignPendingPlacementWith(
 		asked = strings.TrimSpace(*candidate.CallerPermission)
 	}
 	own := candidate.launchPick()
-	fit, fitParams, fitOK, err := s.resolveFitPlanTask(ctx, &candidate)
+	resolved, _, fit, _, err := s.resolvePlanTask(ctx, &candidate, launchadapt.DraftFromTaskPlan, nil)
 	if err != nil {
 		if timeout := placementAssignRPCError(ctx, m.ID, budget, err); timeout != nil {
 			return nil, timeout
 		}
 		return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "launcher_unavailable", err: err}
 	}
-	resolvedLauncher := candidate.Launcher
-	if lp, _ := fitParams["launcher"].(string); lp != "" {
-		resolvedLauncher = lp
+	resolvedLauncher := cmp.Or(resolved.LegacyLauncher, resolved.Runtime)
+	if mode := dispatchcap.TaskWorkspaceMode(candidate.Capability, resolved, candidate.CallerPermission, candidate.Readonly); mode != "" && !candidate.preservePermission {
+		candidate.Permission, candidate.preservePermission = mode, true
 	}
-	takesModes := true
-	if fitOK {
-		if err := checkStartSpeed(fitParams, fit, ""); err != nil {
+	configuredMode := resolved.ConfiguredLegacyMode()
+	if !candidate.preservePermission {
+		if candidate.CallerPermission != nil {
+			candidate.Permission = *candidate.CallerPermission
+			candidate.normalizeReadonlyPermission(readonlyModeOf(s.settings(ctx)))
+		}
+		candidate.Permission = dispatchcap.TaskDefault(fit, candidate.Readonly, candidate.Permission, configuredMode, nil)
+	}
+	takesModes := models.StartTakesModes(fit.Agent)
+	if !takesModes {
+		if err := models.StartModesRefused(cmp.Or(candidate.Launcher, resolvedLauncher), fit.Agent, asked, own.Effort); err != nil {
 			return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "launcher_unavailable", err: err}
 		}
-		if candidate.Readonly {
-			if err := s.readonlyLauncherRefusal(ctx, m, fitParams, fit); err != nil {
-				if timeout := placementAssignRPCError(ctx, m.ID, budget, err); timeout != nil {
-					return nil, timeout
-				}
-				return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "launcher_unavailable", err: err}
-			}
+		if asked != "" {
+			candidate.Permission = ""
 		}
-		configuredMode, _ := fitParams["permission_mode"].(string)
-		if !candidate.preservePermission {
-			if candidate.CallerPermission != nil {
-				candidate.Permission = *candidate.CallerPermission
-				candidate.normalizeReadonlyPermission(readonlyModeOf(s.settings(ctx)))
-			}
-			switch {
-			case candidate.Readonly:
-				if fit.allowAll() {
-					candidate.Permission = "bypassPermissions"
-				}
-			case configuredMode != "" && fit.supportsPermissionMode(configuredMode):
-				if candidate.Permission == "" {
-					candidate.Permission = configuredMode
-				}
-			case fit.allowAllOver(candidate.Permission):
-				candidate.Permission = "bypassPermissions"
-			}
-		}
-		if takesModes = startTakesModes(fit.agent); !takesModes {
-			if err := startModesRefused(cmp.Or(candidate.Launcher, resolvedLauncher), fit.agent, asked, own.effort); err != nil {
-				return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "launcher_unavailable", err: err}
-			}
-			if asked != "" {
-				candidate.Permission = ""
-			}
-		}
-		if !startTakesEffort(fit.agent) {
-			candidate.Effort = ""
-		}
+	}
+	if !models.StartTakesEffort(fit.Agent) {
+		candidate.Effort = ""
 	}
 	if candidate.Permission == "" && takesModes {
 		candidate.Permission = s.taskPermission(ctx, m.ID, nil)
 	}
 	// Name the resolved launcher, not the task's possibly empty field: a default-launcher task must never format a
 	// blank launcher in fixed_launcher_unhealthy.
-	checkedLauncher := s.startLauncher(ctx, cmp.Or(candidate.Launcher, resolvedLauncher))
-	r, bad := s.launcherUnusableNow(ctx, m.ID, checkedLauncher)
+	checkedLauncher := s.models().StartLauncher(ctx, cmp.Or(candidate.Launcher, resolvedLauncher))
+	if candidate.Launcher == "" && candidate.Tier == "" && candidate.Runtime == "" && candidate.Channel == "" {
+		if def := s.models().StartLauncher(ctx, ""); def != "" && def != checkedLauncher {
+			if _, bad := s.models().LauncherUnusable(ctx, m.ID, def); bad {
+				checkedLauncher = def
+			}
+		}
+	}
+	r, bad := s.models().LauncherUnusableNow(ctx, m.ID, checkedLauncher)
 	if timeout := placementAssignRPCError(ctx, m.ID, budget, nil); timeout != nil {
 		return nil, timeout
 	}
@@ -1142,14 +957,14 @@ func (s *Service) assignPendingPlacementWith(
 		cp.Candidates = pl.cloneCandidates()
 		pl = &cp
 	}
-	if pt.Placement != nil && pt.Placement.ID != "" {
+	if pt.Placement != nil && pt.Placement.ID != "" && pt.Placement.isPending() {
 		pl.ID = pt.Placement.ID
 		if !pt.Placement.At.IsZero() {
 			pl.At = pt.Placement.At
 		}
 	}
 	pl.TaskID = pt.TodoID
-	pl.Choice = m.ID
+	pl.markPending(m.ID)
 	pl.ReasonKey = reasonKey
 	pl.Reason = clip(oneLine(reason), placementMaxReasonRunes)
 	pl.candidate(m.ID)
@@ -1165,8 +980,8 @@ func (s *Service) assignPendingPlacementWith(
 	if s.devs != nil && s.admissionEnabled(ctx) {
 		cfg := s.admissionSettings(ctx)
 		direction := s.taskDirection(ctx, &candidate)
-		launcher := s.startLauncher(ctx, cmp.Or(candidate.Launcher, resolvedLauncher))
-		lim := s.limitsFor(ctx, m.ID, direction, candidate.Project, cfg).withLauncher(cfg, launcher)
+		launcher := s.models().StartLauncher(ctx, cmp.Or(candidate.Launcher, resolvedLauncher))
+		lim := s.limitsForAt(ctx, s.placementNow(), m.ID, direction, candidate.Project, cfg).withLauncher(cfg, launcher)
 		var violation *i18n.Message
 		release, violation = s.claimIfAllowed(context.WithValue(ctx, placementKey{}, pl), m.ID, direction, lim)
 		if violation != nil {
@@ -1174,7 +989,7 @@ func (s *Service) assignPendingPlacementWith(
 				return nil, timeout
 			}
 			return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "admission_refused",
-				err: s.admissionRefused(context.WithValue(ctx, placementKey{}, pl), m.ID, direction, violation)}
+				err: s.admissionRefused(context.WithValue(ctx, placementKey{}, pl), &candidate, direction, launcher, violation)}
 		}
 	}
 
@@ -1203,7 +1018,7 @@ func (s *Service) assignPendingPlacementWith(
 	casResult := "not_pending"
 	currentVersion := 0
 	currentMachine := ""
-	if err := s.patchPlanTask(ctx, planID, idx, func(live *PlanTask) {
+	applyPatch := func(live *PlanTask) {
 		if live.TodoID != pt.TodoID {
 			casResult = "not_found"
 			return
@@ -1223,22 +1038,11 @@ func (s *Service) assignPendingPlacementWith(
 			return
 		}
 		wasRetry = live.Queue.Retry
-		live.Machine = candidate.Machine
-		live.ForceMachine = candidate.ForceMachine
-		live.ForceReason = candidate.ForceReason
-		live.Cwd = candidate.Cwd
-		live.Repo = candidate.Repo
-		live.Workspace = candidate.Workspace
-		live.WorkspaceResolved = candidate.WorkspaceResolved
-		live.WorkspaceInferred = candidate.WorkspaceInferred
-		live.Launcher = candidate.Launcher
-		live.Model = candidate.Model
-		live.Effort = candidate.Effort
-		live.Speed = candidate.Speed
-		live.Tier = candidate.Tier
-		live.Permission = candidate.Permission
-		live.Why = candidate.Why
-		live.Placement = pl
+		live.Machine, live.ForceMachine, live.ForceReason = candidate.Machine, candidate.ForceMachine, candidate.ForceReason
+		live.Cwd, live.Repo, live.Workspace = candidate.Cwd, candidate.Repo, candidate.Workspace
+		live.WorkspaceResolved, live.WorkspaceInferred = candidate.WorkspaceResolved, candidate.WorkspaceInferred
+		live.Launcher, live.Model, live.Effort, live.Speed, live.Tier = candidate.Launcher, candidate.Model, candidate.Effort, candidate.Speed, candidate.Tier
+		live.Permission, live.Why, live.Placement = candidate.Permission, candidate.Why, pl
 		if blocked {
 			q := s.blockerWaitQueue(ctx, readiness.refs())
 			q.Retry = wasRetry
@@ -1249,7 +1053,33 @@ func (s *Service) assignPendingPlacementWith(
 			live.Queue = nil
 		}
 		casResult = "ok"
-	}); err != nil {
+	}
+	if !candidate.OwnerStarted {
+		var patchErr error
+		for attempt := 0; attempt < 2; attempt++ {
+			revBlocked, standingRev, revErr := standingRevocationBlocksTask(ctx, s, candidate)
+			if revErr != nil {
+				return nil, fmt.Errorf("read standing authorizations: %w", revErr)
+			}
+			if revBlocked {
+				return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "standing_revoked",
+					err: errors.New("standing authorization was revoked for this computer and directory; owner confirmation is required")}
+			}
+			casResult = "not_pending"
+			patchErr = s.patchPlanTaskWithStandingRevision(ctx, planID, idx, standingRev, applyPatch)
+			if errors.Is(patchErr, db.ErrSettingRevisionConflict) {
+				if attempt == 0 {
+					continue
+				}
+				return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "standing_revoked",
+					err: errors.New("standing authorizations changed during placement; owner confirmation is required")}
+			}
+			break
+		}
+		if patchErr != nil {
+			return nil, patchErr
+		}
+	} else if err := s.patchPlanTask(ctx, planID, idx, applyPatch); err != nil {
 		return nil, err
 	}
 	switch casResult {
@@ -1435,14 +1265,14 @@ func (s *Service) placementRoutes() {
 			return
 		}
 		ctx := r.Context()
-		if err := s.ensureTodosLoaded(ctx); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(ctx, w) {
 			return
 		}
 		now := s.placementNow()
 		type pendingCandidate struct {
 			planID string
 			pt     PlanTask
+			todo   Todo
 		}
 		var raw []pendingCandidate
 		var todoIDs []string
@@ -1461,9 +1291,16 @@ func (s *Service) placementRoutes() {
 				if pt.Queue.Placement != nil && !pt.Queue.Placement.DeferUntil.IsZero() && pt.Queue.Placement.DeferUntil.After(now) {
 					continue
 				}
-				raw = append(raw, pendingCandidate{planID: p.ID, pt: pt})
+				raw = append(raw, pendingCandidate{planID: p.ID, pt: pt, todo: todo})
 				todoIDs = append(todoIDs, pt.TodoID)
 			}
+		}
+		if prioritizeOwnerRequestsOf(s.settings(ctx)) && len(raw) > 1 {
+			slices.SortStableFunc(raw, func(a, b pendingCandidate) int {
+				return autonomy.ComparePlacementEntry(true,
+					a.todo.OwnerRequested, a.todo.OwnerPriorityOverride, a.todo.Priority, a.pt.Queue.QueuedAt, placementBatchIndex(a.pt.Queue), a.planID, a.pt.TodoID,
+					b.todo.OwnerRequested, b.todo.OwnerPriorityOverride, b.todo.Priority, b.pt.Queue.QueuedAt, placementBatchIndex(b.pt.Queue), b.planID, b.pt.TodoID)
+			})
 		}
 		var hidden map[string]bool
 		if fromExt && len(todoIDs) > 0 {
@@ -1563,8 +1400,7 @@ func (s *Service) placementRoutes() {
 			return
 		}
 		ctx := r.Context()
-		if err := s.ensureTodosLoaded(ctx); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(ctx, w) {
 			return
 		}
 		if fromExt && s.todosHidden(ctx, []string{todoID}, nil)[todoID] {
@@ -1623,12 +1459,13 @@ func (s *Service) placementRoutes() {
 			return
 		}
 		out := map[string]any{
-			"assigned":     true,
-			"plan_id":      res.PlanID,
-			"todo_id":      res.TodoID,
-			"machine":      res.Machine,
-			"cwd":          res.Cwd,
-			"placement_id": res.PlacementID,
+			"assigned":         true,
+			"plan_id":          res.PlanID,
+			"todo_id":          res.TodoID,
+			"machine":          res.Machine,
+			"cwd":              res.Cwd,
+			"placement_id":     res.PlacementID,
+			"placement_status": placementStatusPending,
 		}
 		if len(res.Warnings) > 0 {
 			out["warnings"] = res.Warnings
@@ -1667,8 +1504,7 @@ func (s *Service) placementRoutes() {
 			return
 		}
 		ctx := r.Context()
-		if err := s.ensureTodosLoaded(ctx); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(ctx, w) {
 			return
 		}
 		if fromExt && s.todosHidden(ctx, []string{todoID}, nil)[todoID] {

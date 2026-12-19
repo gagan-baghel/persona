@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import persona.core.contracts.GroupKeys
 import persona.core.contracts.Machine
+import persona.core.contracts.OutboundApprovalStatus
+import persona.core.contracts.OutboundMessagesUnsupportedException
 import persona.core.contracts.StandingAuthorization
 import persona.core.contracts.api.StandingAuthorizationsSource
 import persona.core.contracts.api.hubCodedFailure
@@ -23,6 +25,15 @@ internal sealed class StandingNotice {
     data class DidntRefresh(val reason: UiText) : StandingNotice()
 }
 
+/** Feedback for the off-by-default Agent communication toggle and its owner-confirmation card. */
+internal sealed class AgentCommToggleNotice {
+    data object Pending : AgentCommToggleNotice()
+    data object Saved : AgentCommToggleNotice()
+    data object Declined : AgentCommToggleNotice()
+    data object Failed : AgentCommToggleNotice()
+    data object Unsupported : AgentCommToggleNotice()
+}
+
 internal data class StandingAuthorizationsState(
     /** Null until the first read answers. A later read keeps this until its own answer replaces it. */
     val grants: List<StandingAuthorization>? = null,
@@ -32,6 +43,15 @@ internal data class StandingAuthorizationsState(
     /** Why the first read failed. A later failure keeps [grants] and uses [notice]. */
     val loadError: Throwable? = null,
     val notice: StandingNotice? = null,
+    /** True when the hub supports `/api/v1/assistant/outbound-messages`. False degrades silently on older hubs. */
+    val outboundSupported: Boolean = false,
+    /** Authoritative `assistant.agent_communication` state; always false (off) by default. */
+    val agentCommunication: Boolean = false,
+    val toggleSubmitting: Boolean = false,
+    val pendingApprovalId: String? = null,
+    val toggleNotice: AgentCommToggleNotice? = null,
+    /** Grant ID currently being revoked, preventing duplicate revoke requests. */
+    val revokingId: String? = null,
 )
 
 /**
@@ -53,18 +73,61 @@ internal class StandingAuthorizationsModel(private val source: StandingAuthoriza
             val list = source.list()
             if (read != currentRead()) return
             val shown = list.authorizations.filter { !hidden(it.id) }
+            val outbound = loadOutboundSafely()
+            if (read != currentRead()) return
             // A revoke's "Revoked" stays until the next user action or its lifetime. A refresh that was already
             // running must not wipe it when it succeeds.
             mutable.update { state ->
                 val notice = state.notice as? StandingNotice.Revoked
-                state.copy(grants = shown, forbidden = false, loadError = null, notice = notice)
+                when (outbound) {
+                    is OutboundLoadResult.Loaded -> {
+                        val pendingId = outbound.state.approvalId
+                        val nextToggleNotice = when {
+                            pendingId != null -> AgentCommToggleNotice.Pending
+                            state.toggleNotice is AgentCommToggleNotice.Pending -> null
+                            else -> state.toggleNotice
+                        }
+                        state.copy(
+                            grants = shown,
+                            forbidden = false,
+                            loadError = null,
+                            notice = notice,
+                            outboundSupported = true,
+                            agentCommunication = outbound.state.agentCommunication,
+                            pendingApprovalId = pendingId,
+                            toggleNotice = nextToggleNotice,
+                        )
+                    }
+                    OutboundLoadResult.Unsupported -> state.copy(
+                        grants = shown,
+                        forbidden = false,
+                        loadError = null,
+                        notice = notice,
+                        outboundSupported = false,
+                        pendingApprovalId = null,
+                    )
+                    OutboundLoadResult.KeepPrevious -> state.copy(
+                        grants = shown,
+                        forbidden = false,
+                        loadError = null,
+                        notice = notice,
+                    )
+                }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             if (read != currentRead()) return
             if (hubCodedFailure(error)?.status == 403) {
-                mutable.update { it.copy(grants = null, forbidden = true, loadError = null, notice = null) }
+                mutable.update {
+                    it.copy(
+                        grants = null,
+                        forbidden = true,
+                        loadError = null,
+                        notice = null,
+                        pendingApprovalId = null,
+                    )
+                }
             } else if (mutable.value.grants != null) {
                 mutable.update { it.copy(notice = StandingNotice.DidntRefresh(failureReasonText(error))) }
             } else {
@@ -72,6 +135,154 @@ internal class StandingAuthorizationsModel(private val source: StandingAuthoriza
             }
         } finally {
             if (read == currentRead()) mutable.update { it.copy(loading = false) }
+        }
+    }
+
+    /** Requests an owner-confirmed change to `assistant.agent_communication` (POST /api/v1/assistant/outbound-messages). */
+    suspend fun requestAgentCommunication(enabled: Boolean) {
+        val current = mutable.value
+        if (!current.outboundSupported || current.toggleSubmitting || current.pendingApprovalId != null || current.forbidden) {
+            return
+        }
+        mutable.update { it.copy(toggleSubmitting = true, toggleNotice = AgentCommToggleNotice.Pending) }
+        try {
+            val result = source.setAgentCommunication(enabled)
+            when (result.status) {
+                OutboundApprovalStatus.Pending -> {
+                    val approvalId = result.approvalId?.takeIf(String::isNotBlank)
+                    if (approvalId != null) {
+                        mutable.update {
+                            it.copy(
+                                toggleSubmitting = false,
+                                pendingApprovalId = approvalId,
+                                toggleNotice = AgentCommToggleNotice.Pending,
+                            )
+                        }
+                    } else {
+                        mutable.update { it.copy(toggleSubmitting = false, toggleNotice = AgentCommToggleNotice.Failed) }
+                    }
+                }
+                OutboundApprovalStatus.Unchanged -> {
+                    mutable.update { it.copy(toggleSubmitting = false, pendingApprovalId = null, toggleNotice = null) }
+                    load()
+                }
+                OutboundApprovalStatus.Approved -> {
+                    mutable.update {
+                        it.copy(
+                            toggleSubmitting = false,
+                            pendingApprovalId = null,
+                            toggleNotice = AgentCommToggleNotice.Saved,
+                        )
+                    }
+                    load()
+                }
+                OutboundApprovalStatus.Declined -> {
+                    mutable.update {
+                        it.copy(
+                            toggleSubmitting = false,
+                            pendingApprovalId = null,
+                            toggleNotice = AgentCommToggleNotice.Declined,
+                        )
+                    }
+                    load()
+                }
+                OutboundApprovalStatus.Failed,
+                OutboundApprovalStatus.Unknown,
+                -> mutable.update {
+                    it.copy(
+                        toggleSubmitting = false,
+                        pendingApprovalId = null,
+                        toggleNotice = AgentCommToggleNotice.Failed,
+                    )
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            mutable.update { it.copy(toggleSubmitting = false) }
+            throw cancelled
+        } catch (_: OutboundMessagesUnsupportedException) {
+            mutable.update {
+                it.copy(
+                    toggleSubmitting = false,
+                    outboundSupported = false,
+                    pendingApprovalId = null,
+                    toggleNotice = AgentCommToggleNotice.Unsupported,
+                )
+            }
+        } catch (_: Exception) {
+            mutable.update {
+                it.copy(
+                    toggleSubmitting = false,
+                    pendingApprovalId = null,
+                    toggleNotice = AgentCommToggleNotice.Failed,
+                )
+            }
+        }
+    }
+
+    /**
+     * Checks the pending owner-confirmation card status once.
+     * Returns `true` if still pending and polling should continue, `false` when settled or stopped.
+     */
+    suspend fun pollAgentCommunicationApproval(): Boolean {
+        val approvalId = mutable.value.pendingApprovalId ?: return false
+        return try {
+            when (source.outboundApprovalStatus(approvalId)) {
+                OutboundApprovalStatus.Pending -> true
+                OutboundApprovalStatus.Approved -> {
+                    mutable.update { it.copy(pendingApprovalId = null, toggleNotice = AgentCommToggleNotice.Saved) }
+                    load()
+                    false
+                }
+                OutboundApprovalStatus.Declined -> {
+                    mutable.update { it.copy(pendingApprovalId = null, toggleNotice = AgentCommToggleNotice.Declined) }
+                    load()
+                    false
+                }
+                OutboundApprovalStatus.Unchanged -> {
+                    mutable.update { it.copy(pendingApprovalId = null, toggleNotice = null) }
+                    load()
+                    false
+                }
+                OutboundApprovalStatus.Failed,
+                OutboundApprovalStatus.Unknown,
+                -> {
+                    mutable.update { it.copy(pendingApprovalId = null, toggleNotice = AgentCommToggleNotice.Failed) }
+                    load()
+                    false
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: OutboundMessagesUnsupportedException) {
+            mutable.update {
+                it.copy(
+                    outboundSupported = false,
+                    pendingApprovalId = null,
+                    toggleNotice = AgentCommToggleNotice.Unsupported,
+                )
+            }
+            false
+        } catch (error: Exception) {
+            val status = hubCodedFailure(error)?.status
+            if (status == 404 || status == 403 || status == 401) {
+                mutable.update { it.copy(pendingApprovalId = null, toggleNotice = AgentCommToggleNotice.Failed) }
+                load()
+                false
+            } else {
+                // Transient reconnect: the stored approval card remains authoritative on the server.
+                true
+            }
+        }
+    }
+
+    /** Stops waiting on a pending approval card after the UI poll budget elapses. */
+    fun timeoutPendingApproval() {
+        mutable.update {
+            if (it.pendingApprovalId != null) {
+                it.copy(pendingApprovalId = null, toggleNotice = AgentCommToggleNotice.Failed)
+            } else {
+                it
+            }
         }
     }
 
@@ -84,22 +295,43 @@ internal class StandingAuthorizationsModel(private val source: StandingAuthoriza
             revoking += grant.id
             index
         }
-        mutable.update { it.copy(grants = it.grants?.filter { row -> row.id != grant.id }, notice = null) }
+        mutable.update { it.copy(grants = it.grants?.filter { row -> row.id != grant.id }, notice = null, revokingId = grant.id) }
         try {
             source.revoke(grant.id)
             synchronized(lock) {
                 revoked += grant.id
                 revoking -= grant.id
             }
-            mutable.update { it.copy(notice = StandingNotice.Revoked) }
+            mutable.update { it.copy(notice = StandingNotice.Revoked, revokingId = null) }
         } catch (cancelled: CancellationException) {
             synchronized(lock) { revoking -= grant.id }
             restore(grant, at)
+            mutable.update { it.copy(revokingId = null) }
             throw cancelled
         } catch (_: Exception) {
             synchronized(lock) { revoking -= grant.id }
             restore(grant, at)
-            mutable.update { it.copy(notice = StandingNotice.RevokeFailed) }
+            mutable.update { it.copy(notice = StandingNotice.RevokeFailed, revokingId = null) }
+        }
+    }
+
+    private sealed interface OutboundLoadResult {
+        data class Loaded(val state: persona.core.contracts.OutboundMessagesState) : OutboundLoadResult
+        data object Unsupported : OutboundLoadResult
+        data object KeepPrevious : OutboundLoadResult
+    }
+
+    private suspend fun loadOutboundSafely(): OutboundLoadResult = try {
+        OutboundLoadResult.Loaded(source.outboundMessages())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: OutboundMessagesUnsupportedException) {
+        OutboundLoadResult.Unsupported
+    } catch (error: Exception) {
+        if (hubCodedFailure(error)?.status in setOf(404, 405, 501)) {
+            OutboundLoadResult.Unsupported
+        } else {
+            OutboundLoadResult.KeepPrevious
         }
     }
 

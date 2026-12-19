@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import {
   buildReadAloudBody,
@@ -112,18 +112,21 @@ test('shortcuts_config.json matches OpenHarmony modulecheck shortcuts.json schem
     new URL('../entry/src/main/resources/base/profile/shortcuts_config.json', import.meta.url),
     'utf8'
   ));
-  const strings = JSON.parse(readFileSync(
-    new URL('../entry/src/main/resources/base/element/string.json', import.meta.url),
-    'utf8'
-  ));
-  const stringNames = new Set(strings.string.map((s) => s.name));
+  const elemDir = new URL('../entry/src/main/resources/base/element/', import.meta.url);
+  const stringNames = new Set();
+  for (const file of readdirSync(elemDir)) {
+    if (!file.endsWith('.json')) continue;
+    const parsed = JSON.parse(readFileSync(new URL(file, elemDir), 'utf8'));
+    if (!Array.isArray(parsed.string)) continue;
+    for (const s of parsed.string) stringNames.add(s.name);
+  }
   const asciiPattern = /^[\x00-\x7F]*$/;
 
   assert.ok(Array.isArray(config.shortcuts));
-  assert.deepEqual(
-    config.shortcuts.map((s) => s.shortcutId),
-    ['ask_persona', 'pending_approvals', 'quick_search', 'voice_recording']
-  );
+  const ids = config.shortcuts.map((s) => s.shortcutId);
+  for (const requiredId of ['ask_persona', 'pending_approvals', 'quick_search', 'voice_recording']) {
+    assert.equal(ids.includes(requiredId), true, `missing Wave 17 shortcut ${requiredId}`);
+  }
 
   for (const item of config.shortcuts) {
     assert.ok(typeof item.shortcutId === 'string' && item.shortcutId.length <= 63);

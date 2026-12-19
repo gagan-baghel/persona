@@ -656,10 +656,7 @@ func TestAgentDoneDigestConcurrentSafe(t *testing.T) {
 	if len(posts) > 8 {
 		t.Fatalf("concurrent completions posted %d cards, want at most 8", len(posts))
 	}
-	layer.done.mu.Lock()
-	total := layer.done.total
-	layer.done.mu.Unlock()
-	if total != 8 {
+	if total := layer.done.windowTotal(agentDigestKey); total != 8 {
 		t.Fatalf("concurrent completions total = %d, want 8", total)
 	}
 }

@@ -10,6 +10,7 @@ import unittest
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
+import mock_process
 
 
 class TodoSpacesMockTests(unittest.TestCase):
@@ -39,12 +40,7 @@ class TodoSpacesMockTests(unittest.TestCase):
 
     @classmethod
     def stop(cls):
-        cls.process.terminate()
-        try:
-            cls.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            cls.process.kill()
-            cls.process.wait(timeout=5)
+        mock_process.stop(cls.process)
         cls.log.close()
 
     def request(self, path, method="GET", role="full"):
@@ -149,12 +145,7 @@ class LegacyHubMockTests(unittest.TestCase):
 
     @classmethod
     def stop(cls):
-        cls.process.terminate()
-        try:
-            cls.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            cls.process.kill()
-            cls.process.wait(timeout=5)
+        mock_process.stop(cls.process)
         cls.log.close()
 
     def request(self, path, method="GET"):

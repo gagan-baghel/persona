@@ -146,14 +146,18 @@ func configuredEndpoint(raw, scheme string, port int, now time.Time) (Endpoint, 
 }
 
 func collectEndpoints(cfg *Config, tlsPort int, addrs []localAddress, now time.Time) []Endpoint {
+	endpoints, _ := collectEndpointLists(cfg, tlsPort, addrs, now)
+	return endpoints
+}
+
+func collectEndpointLists(cfg *Config, tlsPort int, addrs []localAddress, now time.Time) (advertised, pairLAN []Endpoint) {
 	scheme, port, listen := "http", 0, cfg.Listen
 	if tlsPort != 0 {
 		scheme, port, listen = "https", tlsPort, cfg.Public.TLSListen
-	} else if _, rawPort, err := net.SplitHostPort(cfg.Listen); err == nil {
-		port, _ = strconv.Atoi(rawPort)
+	} else {
+		port, _ = strconv.Atoi(portOf(listen))
 	}
-	boundHost, _, _ := net.SplitHostPort(listen)
-	bound, _ := netip.ParseAddr(boundHost)
+	discovered := listenerEndpoints(cfg, listen, scheme, port, addrs, now)
 	out := []Endpoint{}
 	seen := map[string]bool{}
 	appendEndpoint := func(e Endpoint) {
@@ -167,18 +171,8 @@ func collectEndpoints(cfg *Config, tlsPort int, addrs []localAddress, now time.T
 			appendEndpoint(e)
 		}
 	}
-	for _, a := range addrs {
-		kind := localAddressKind(a)
-		if kind == "" || port < 1 || port > 65535 || (bound.Is4() && a.Addr.Unmap().Is6()) ||
-			(bound.IsValid() && !bound.IsUnspecified() && bound.Unmap() != a.Addr.Unmap()) {
-			continue
-		}
-		// Office network mode hands out no global IPv6 address unless asked to (the start refuses one asked for).
-		if (kind == "ipv6" && ((cfg.Public.AdvertiseIPv6 != nil && !*cfg.Public.AdvertiseIPv6) || (cfg.Public.AdvertiseIPv6 == nil && cfg.Security.PrivateNetworkOnly))) ||
-			(kind == "lan" && cfg.Public.AdvertiseLAN != nil && !*cfg.Public.AdvertiseLAN) {
-			continue
-		}
-		appendEndpoint(Endpoint{URL: scheme + "://" + net.JoinHostPort(a.Addr.Unmap().String(), strconv.Itoa(port)), Kind: kind, Port: port, Scheme: scheme, SeenAt: now})
+	for _, e := range discovered {
+		appendEndpoint(e)
 	}
 	slices.SortFunc(out, func(a, b Endpoint) int {
 		if rank := endpointRank(a.Kind) - endpointRank(b.Kind); rank != 0 {
@@ -192,7 +186,53 @@ func collectEndpoints(cfg *Config, tlsPort int, addrs []localAddress, now time.T
 		}
 		return strings.Compare(a.URL, b.URL)
 	})
+	// Only addresses found on the Hub's own listener can establish a direct LAN route.
+	// Keep this list separate because public.advertise can describe external proxies.
+	if tlsPort != 0 || !cfg.Security.PlaintextLoopbackOnly {
+		pairLAN = listenerLANEndpoints(listen, discovered)
+	}
+	if tlsPort != 0 && len(pairLAN) == 0 && !cfg.Security.PlaintextLoopbackOnly {
+		port, _ := strconv.Atoi(portOf(cfg.Listen))
+		pairLAN = listenerLANEndpoints(cfg.Listen, listenerEndpoints(cfg, cfg.Listen, "http", port, addrs, now))
+	}
+	return out, pairLAN
+}
+
+func listenerEndpoints(cfg *Config, listen, scheme string, port int, addrs []localAddress, now time.Time) []Endpoint {
+	boundHost, _, _ := net.SplitHostPort(listen)
+	bound, _ := netip.ParseAddr(boundHost)
+	var out []Endpoint
+	for _, a := range addrs {
+		kind := localAddressKind(a)
+		if kind == "" || port < 1 || port > 65535 || (bound.Is4() && a.Addr.Unmap().Is6()) ||
+			(bound.IsValid() && !bound.IsUnspecified() && bound.Unmap() != a.Addr.Unmap()) {
+			continue
+		}
+		// Office network mode hands out no global IPv6 address unless asked to (the start refuses one asked for).
+		if (kind == "ipv6" && ((cfg.Public.AdvertiseIPv6 != nil && !*cfg.Public.AdvertiseIPv6) || (cfg.Public.AdvertiseIPv6 == nil && cfg.Security.PrivateNetworkOnly))) ||
+			(kind == "lan" && cfg.Public.AdvertiseLAN != nil && !*cfg.Public.AdvertiseLAN) {
+			continue
+		}
+		out = append(out, Endpoint{URL: scheme + "://" + net.JoinHostPort(a.Addr.Unmap().String(), strconv.Itoa(port)), Kind: kind, Port: port, Scheme: scheme, SeenAt: now})
+	}
 	return out
+}
+
+func listenerLANEndpoints(listen string, endpoints []Endpoint) []Endpoint {
+	host, _, err := net.SplitHostPort(listen)
+	bound, _ := netip.ParseAddr(host)
+	// A named bind can resolve to loopback or to an interface other than the ones in the list.
+	if err != nil || (host != "" && !bound.IsValid()) {
+		return nil
+	}
+	var lan []Endpoint
+	for _, endpoint := range endpoints {
+		if endpoint.Kind == "lan" {
+			lan = append(lan, endpoint)
+		}
+	}
+	slices.SortFunc(lan, func(a, b Endpoint) int { return strings.Compare(a.URL, b.URL) })
+	return lan
 }
 
 func (h *Hub) endpointList() []Endpoint {
@@ -213,6 +253,20 @@ func (h *Hub) linkEndpointList() []Endpoint {
 	seen := make(map[string]bool)
 	for _, raw := range h.cfg.Public.LinkAdvertise {
 		if e, ok := configuredEndpoint(raw, "https", port, time.Time{}); ok && e.Scheme == "https" && !seen[e.URL] {
+			seen[e.URL] = true
+			endpoints = append(endpoints, e)
+		}
+	}
+	// Preserve directly discovered LAN HTTPS endpoints on host installs so same-LAN computers
+	// can still reach the Hub directly when WAN/proxy paths in link_advertise degrade.
+	if len(endpoints) == 0 || h.adminContainer() {
+		return endpoints
+	}
+	h.public.mu.RLock()
+	pairLAN := h.public.pairLAN
+	h.public.mu.RUnlock()
+	for _, e := range pairLAN {
+		if e.Kind == "lan" && e.Scheme == "https" && !seen[e.URL] {
 			seen[e.URL] = true
 			endpoints = append(endpoints, e)
 		}
@@ -259,13 +313,13 @@ func (h *Hub) refreshEndpoints(now time.Time) error {
 		return err
 	}
 	port, _ := h.tlsPin()
-	endpoints := collectEndpoints(h.cfg, port, addrs, now)
+	endpoints, pairLAN := collectEndpointLists(h.cfg, port, addrs, now)
 	h.public.mu.Lock()
 	changed := !slices.EqualFunc(h.public.endpoints, endpoints, func(a, b Endpoint) bool {
 		a.SeenAt, b.SeenAt = time.Time{}, time.Time{}
 		return a == b
 	})
-	h.public.endpoints = endpoints
+	h.public.endpoints, h.public.pairLAN = endpoints, pairLAN
 	h.public.mu.Unlock()
 	h.updateDDNS()
 	if changed {

@@ -1,4 +1,5 @@
 {
   "step_of": "ステップ {step} / {total}",
-  "close": "計画を閉じる"
+  "close": "計画を閉じる",
+  "chip_label": "計画：ステップ {step} / {total}、{current}"
 }

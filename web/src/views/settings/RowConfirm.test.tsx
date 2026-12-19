@@ -56,7 +56,10 @@ afterEach(() => {
 describe("RowConfirm focus", () => {
   it("moves the focus to 取消 when it opens and back to the trigger when 取消 closes it", () => {
     act(() => root.render(<Harness />));
+    const wrapper = button("Revoke").parentElement!;
+    expect(wrapper.className).toBe("contents");
     click(button("Revoke"));
+    expect(wrapper.className).toBe("contents");
     expect(document.activeElement).toBe(button(t("common.cancel")));
     click(button(t("common.cancel")));
     expect(document.activeElement).toBe(button("Revoke"));

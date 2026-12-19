@@ -36,7 +36,7 @@ final class PluginConnectorTests: XCTestCase {
 
         let url = any["connector.field.base_url"]
         XCTAssertTrue(url.waitForExistence(timeout: 10), "no address field:\n\(app.debugDescription)")
-        XCTAssertTrue(app.staticTexts["登录状态加密存在 hub 上，退出登录时删掉。"].exists, "not the generic sign-in footer:\n\(app.debugDescription)")
+        XCTAssertTrue(app.staticTexts["登录状态加密存在 Persona 服务器上，退出登录时删掉。"].exists, "not the generic sign-in footer:\n\(app.debugDescription)")
         XCTAssertFalse(app.staticTexts.containing(telegram).firstMatch.exists, "says Telegram while signing in")
         // A long placeholder puts the field on its own line under the label: tap that line, at its right end. The lower
         // field first: the keyboard it brings up would cover it if the one above were filled in first.

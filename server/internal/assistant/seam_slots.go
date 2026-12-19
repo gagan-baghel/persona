@@ -13,9 +13,11 @@ import (
 // Where the Service runs what its modules registered through the kernel (kernel/seam; docs/server/architecture.md
 // "Validated and sealed"): each slot runs where the central line it replaced ran.
 //   - Routes: Service.handle, or routesThrough below for route functions written before the kernel.
-//   - Bus methods: BusHub.request asks s.kernel.Answer after its own cases, where the Inbox's switch was (bus.go).
+//   - Bus methods and events: s.kernel.Answer and Event after BusHub.request's and BusHub.event's own cases (bus.go).
+//   - Loops: s.kernel.StartLoops after the loops Service.Run lists, before its scheduleLoop (schedule.go).
 //   - Settled-turn hooks: turnSettledHooks below, inside turnEnded's !meeting branch (service.go).
-//   - Handshake hooks: s.kernel.Connected on a goroutine of its own once the connection is up (BusHub.onHello).
+//   - Hello and handshake hooks: s.kernel.Helloed once a hello is kept, s.kernel.Connected once the connection is
+//     up, each on a goroutine of its own (BusHub.onHello); stop hooks: s.kernel.Stopped as BusHub.Serve returns.
 //   - Snapshot parts: s.kernel.Snapshot where snap.Inbox was filled, before snap.Work (Service.snapshot).
 
 // routesThrough runs routes, a module's route functions written before the kernel, with each Service.handle in them

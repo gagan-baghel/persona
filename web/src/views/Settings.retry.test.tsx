@@ -2,7 +2,7 @@
 // A failed settings read can be retried in place, including a second failure and a slow response (#4493).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
@@ -27,7 +27,11 @@ import { resetManagerChoice } from "../lib/manager-choice";
 import { resetRoster } from "../lib/managers";
 import { settleRosterDefault } from "../lib/manager-choice";
 import { t } from "../i18n";
-import { Settings } from "./Settings";
+import { loadPages } from "../lib/lazy-page";
+import { SettingsV2Shell as Settings } from "./settings-v2/SettingsV2Shell";
+
+// Each Settings category is a chunk of its own (settings-v2/category-pages.ts): load them first so a render draws the page.
+beforeAll(() => loadPages());
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -100,11 +104,11 @@ describe("settings read retries", () => {
     expect(location.search).toBe(`?tab=${tab}`);
   });
 
-  it("keeps the older hub's unsupported message when its update endpoint is missing", async () => {
+  it("keeps the unsupported message and a retry action while the update endpoint is missing", async () => {
     await render("hub", "/hub/update");
     await fail(0, new ApiError(404, "not found", {}));
     expect(host.textContent).toContain(t("settings-hubsettings.unsupported"));
-    expect(retry()).toBeUndefined();
+    expect(retry()?.disabled).toBe(false);
     expect(host.textContent).not.toContain(t("common.loading"));
   });
 });

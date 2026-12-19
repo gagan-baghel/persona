@@ -241,6 +241,22 @@
       "value": "This choice applies immediately on this device."
     },
     {
+      "name": "phone_look_sidebar_conversation_tree",
+      "value": "Expand tasks & agents in sidebar"
+    },
+    {
+      "name": "phone_look_sidebar_conversation_tree_hint",
+      "value": "Show progress rings and expand tasks and Agents inline for Main chat and unpinned chats. Off by default and saved only on this device."
+    },
+    {
+      "name": "phone_look_sidebar_conversation_tree_preview_task",
+      "value": "Pick a meetup time"
+    },
+    {
+      "name": "phone_look_sidebar_conversation_tree_preview_agent",
+      "value": "Check the forecast"
+    },
+    {
       "name": "phone_look_glow",
       "value": "Glow While Replying"
     },

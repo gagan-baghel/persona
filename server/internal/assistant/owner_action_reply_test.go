@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -26,23 +28,9 @@ func ownerReplyTestService(t *testing.T) (*Service, *fakeHub, *ownerActionTestSt
 	return s, f, st, book
 }
 
-func putOwnerReplyPending(s *Service, ix proto.Interaction) {
-	s.fleet.mu.Lock()
-	if s.fleet.interactions == nil {
-		s.fleet.interactions = map[string]*pending{}
-	}
-	s.fleet.interactions[ix.ID] = &pending{ix: ix, done: make(chan proto.Resolution, 1)}
-	s.fleet.mu.Unlock()
-}
-
 func keepOwnerReplyCard(s *Service, ix proto.Interaction, messageID string) {
 	putOwnerReplyPending(s, ix)
 	keepChatCard(s, ix.ID, &botCard{MessageID: messageID, Ix: ix, At: time.Unix(1000, 0)})
-}
-
-func ownerReplyBatchIX(batch ownerActionBatch) proto.Interaction {
-	return proto.Interaction{ID: ownerActionInteractionID(batch.ID, ""), MachineID: batch.MachineID, SessionID: batch.SessionID,
-		Kind: proto.IxPermission, ToolName: ownerActionBatchTool, ApprovalBatchID: batch.ID, OwnerProposal: true, Resumable: true, NoExpiry: true, CreatedAt: batch.CreatedAt}
 }
 
 func ownerReplyItemIX(batch ownerActionBatch, item ownerActionItem) proto.Interaction {
@@ -110,7 +98,7 @@ func TestOwnerActionFeishuBatchReplyAfterRestartConsumesOnce(t *testing.T) {
 	if !restarted.botApproveOwnerAction(context.Background(), ev, "发", "oa_reply") {
 		t.Fatal("exact direct reply was not handled")
 	}
-	current, found, err := book.batch(context.Background(), batch.ID)
+	current, found, err := book.Batch(context.Background(), batch.ID)
 	if err != nil || !found {
 		t.Fatalf("read approved batch: found=%v err=%v", found, err)
 	}
@@ -118,11 +106,11 @@ func TestOwnerActionFeishuBatchReplyAfterRestartConsumesOnce(t *testing.T) {
 		if item.State != ownerActionGranted {
 			t.Fatalf("item %s state %s, want granted", item.ID, item.State)
 		}
-		granted, err := book.consume(context.Background(), batch.MachineID, batch.SessionID, item.Tool, json.RawMessage(item.Canonical))
+		granted, err := book.Consume(context.Background(), batch.MachineID, batch.SessionID, item.Tool, json.RawMessage(item.Canonical))
 		if err != nil || !granted {
 			t.Fatalf("first consume for %s: granted=%v err=%v", item.ID, granted, err)
 		}
-		granted, err = book.consume(context.Background(), batch.MachineID, batch.SessionID, item.Tool, json.RawMessage(item.Canonical))
+		granted, err = book.Consume(context.Background(), batch.MachineID, batch.SessionID, item.Tool, json.RawMessage(item.Canonical))
 		if err != nil || granted {
 			t.Fatalf("second consume for %s: granted=%v err=%v", item.ID, granted, err)
 		}
@@ -146,7 +134,7 @@ func TestOwnerActionFeishuItemReplyApprovesOnlyThatItem(t *testing.T) {
 	if !s.botApproveOwnerAction(context.Background(), ownerReplyEvent("om_item"), "同意", "oa_item") {
 		t.Fatal("exact item reply was not handled")
 	}
-	current, _, err := book.batch(context.Background(), batch.ID)
+	current, _, err := book.Batch(context.Background(), batch.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +233,7 @@ func TestOwnerActionAppReplyRequiresAuthenticatedExactEnvelope(t *testing.T) {
 			} else if !tc.wantErr && out[ownerApprovalHandledParam] != nil {
 				t.Fatalf("unqualified send became an approval: %+v", out)
 			}
-			current, _, readErr := book.batch(context.Background(), batch.ID)
+			current, _, readErr := book.Batch(context.Background(), batch.ID)
 			if readErr != nil {
 				t.Fatal(readErr)
 			}
@@ -275,7 +263,7 @@ func TestOwnerActionAppReplyRetryAfterDecisionHasNoNewEffect(t *testing.T) {
 			t.Fatalf("retry %d was not an idempotent approval: %+v", i+1, out)
 		}
 	}
-	current, _, err := book.batch(context.Background(), batch.ID)
+	current, _, err := book.Batch(context.Background(), batch.ID)
 	if err != nil || current.Items[0].State != ownerActionGranted {
 		t.Fatalf("retry changed durable decision: %+v, %v", current, err)
 	}
@@ -315,7 +303,7 @@ func TestOwnerActionFeishuReplyFailuresGrantNothing(t *testing.T) {
 			if calls != tc.wantProofCall {
 				t.Fatalf("proof calls = %d, want %d", calls, tc.wantProofCall)
 			}
-			current, _, err := book.batch(context.Background(), batch.ID)
+			current, _, err := book.Batch(context.Background(), batch.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -353,7 +341,7 @@ func TestOwnerActionAmbiguousFeishuMappingIsConsumedWithoutForwarding(t *testing
 		t.Fatalf("failure notes = %+v, want one consumed-error reply", notes)
 	}
 	for _, batchID := range []string{first.ApprovalBatchID, second.ApprovalBatchID} {
-		current, found, err := book.batch(context.Background(), batchID)
+		current, found, err := book.Batch(context.Background(), batchID)
 		if err != nil || !found {
 			t.Fatalf("read batch %s: found=%v err=%v", batchID, found, err)
 		}

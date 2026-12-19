@@ -28,11 +28,13 @@ data class LarkTextPick(val label: String, val onPick: (String) -> Unit)
  * ([onWebpage]: then the card's "Refresh", progress and crash row are the page's), and once it has read its page the title
  * and the text the card's "Use as context" button sends for the whole of it (empty for a document: the card sends the
  * "whole document" marker and the agent reads it itself; a Moments post's own text). Supplied by the conversation's link
- * card; null everywhere else.
+ * card; null everywhere else. [webpageOpensLarkApp]: the card hands the web page to the Feishu app instead, so the view's
+ * "Switch to web page" reads "Open in Lark".
  */
 class LarkLinkPicks(
     val picks: List<LarkTextPick>,
     val onWebpage: (Boolean) -> Unit = {},
+    val webpageOpensLarkApp: Boolean = false,
     val onLoaded: (title: String, whole: String) -> Unit = { _, _ -> },
 )
 

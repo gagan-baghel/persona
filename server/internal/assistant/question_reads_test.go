@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -62,8 +64,8 @@ func TestQuestionReadsRoutes(t *testing.T) {
 	if ids, _ := out["ids"].([]any); len(ids) != 2 || ids[0] != "u1" {
 		t.Fatalf("read back = %v", out)
 	}
-	tooMany := `{"ids":[` + strings.TrimSuffix(strings.Repeat(`"x",`, questionReadsPerPost+1), ",") + `]}`
-	for _, body := range []string{`{"ids":[""]}`, `{"ids":["` + strings.Repeat("a", questionReadMaxLen+1) + `"]}`, tooMany, `not json`} {
+	tooMany := `{"ids":[` + strings.TrimSuffix(strings.Repeat(`"x",`, ft.s.questionReads().MarksPerPost()+1), ",") + `]}`
+	for _, body := range []string{`{"ids":[""]}`, `{"ids":["` + strings.Repeat("a", ft.s.questionReads().MarkMaxLen()+1) + `"]}`, tooMany, `not json`} {
 		if code, _ := questionReadsCall(t, ft.s, http.MethodPost, path, body); code != http.StatusBadRequest {
 			t.Fatalf("POST %.40s… = %d, want 400", body, code)
 		}

@@ -1,0 +1,1 @@
+- After a read-only inventory, when cleanup is requested and the targets, scope, and effects are clear, use `task_plan` (`owner_step: irreversible`) to propose the cleanup as a writable task with one Start card. Use `ask_user` to clarify unknowns. If the scope changes, withdraw the old plan and require a fresh Start.

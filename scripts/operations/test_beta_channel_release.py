@@ -2,6 +2,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -218,6 +219,118 @@ class BetaChannelReleaseTest(unittest.TestCase):
             beta.main()
         self.assertEqual(len(uploaded), 1)
         self.assertFalse(any(arg.endswith("appcast-beta.xml") for arg in uploaded[0]))
+
+    def test_pointer_stages_renamed_receipt_files_under_asset_name(self):
+        renamed = self.root / "v0.7.0-beta.1-latest.json"
+        renamed.write_bytes(self.manifest.read_bytes())
+        receipt = self.root / "renamed-receipt.json"
+        receipt.write_text(json.dumps({"commit": self.commit, "assets": [
+            {"path": str(renamed), "name": "latest.json",
+             "sha256": hashlib.sha256(renamed.read_bytes()).hexdigest()}]}))
+        uploaded_names = []
+        uploaded_bytes = []
+
+        def output(gh, path):
+            return {"tag_name": beta.POINTER, "draft": False, "prerelease": True,
+                    "target_commitish": self.commit if uploaded_names else "",
+                    "assets": [{"name": "latest.json", "digest": self.digest}] if uploaded_names else []}
+
+        def run(argv, **kwargs):
+            if argv[:3] == ["gh", "release", "upload"]:
+                for arg in argv[argv.index("--clobber") + 1:]:
+                    path = Path(arg)
+                    uploaded_names.append(path.name)
+                    uploaded_bytes.append(path.read_bytes())
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patch.object(beta, "resolve_tag", return_value=self.commit), \
+                patch.object(beta, "get_json", side_effect=output), \
+                patch.object(beta.subprocess, "check_output", return_value=json.dumps(
+                    {"tag_name": "v0.7.0-beta.1", "draft": False, "prerelease": True,
+                     "assets": [{"name": "latest.json", "digest": self.digest}]})), \
+                patch.object(beta.subprocess, "run", side_effect=run), \
+                patch.object(beta.sys, "argv", ["beta", "--repo", str(self.root), "--repository", "example/project",
+                                                "--tag", "v0.7.0-beta.1", "--receipt", str(receipt)]):
+            beta.main()
+        self.assertEqual(uploaded_names, ["latest.json"])
+        self.assertEqual(uploaded_bytes, [renamed.read_bytes()])
+
+    def test_pointer_creates_release_only_on_404_and_fails_closed_on_other_api_errors(self):
+        calls = []
+
+        def server_error(gh, path):
+            raise subprocess.CalledProcessError(
+                1, [gh, "api", path], output="", stderr="gh: Internal Server Error (HTTP 500)")
+
+        with patch.object(beta, "resolve_tag", return_value=self.commit), \
+                patch.object(beta, "get_json", side_effect=server_error), \
+                patch.object(beta.subprocess, "check_output", return_value=json.dumps(
+                    {"tag_name": "v0.7.0-beta.1", "draft": False, "prerelease": True,
+                     "assets": [{"name": "latest.json", "digest": self.digest}]})), \
+                patch.object(beta.subprocess, "run", side_effect=lambda argv, **kw: calls.append((argv, kw))) as run_mock, \
+                patch.object(beta.sys, "argv", ["beta", "--repo", str(self.root), "--repository", "example/project",
+                                                "--tag", "v0.7.0-beta.1", "--receipt", str(self.receipt)]):
+            with self.assertRaises(tag_release.ConfigError):
+                beta.main()
+        run_mock.assert_not_called()
+
+        # On 404, create the pointer release with an explicit timeout and upload.
+        created = []
+        uploaded = []
+        get_calls = [0]
+
+        def not_found_then_exists(gh, path):
+            get_calls[0] += 1
+            if get_calls[0] == 1:
+                raise subprocess.CalledProcessError(
+                    1, [gh, "api", path], output="", stderr="gh: Not Found (HTTP 404)")
+            return {"tag_name": beta.POINTER, "draft": False, "prerelease": True,
+                    "target_commitish": self.commit if uploaded else "",
+                    "assets": [{"name": "latest.json", "digest": self.digest}] if uploaded else []}
+
+        def run(argv, **kwargs):
+            if argv[:3] == ["gh", "release", "create"]:
+                created.append((argv, kwargs))
+            if argv[:3] == ["gh", "release", "upload"]:
+                uploaded.append(argv)
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patch.object(beta, "resolve_tag", return_value=self.commit), \
+                patch.object(beta, "get_json", side_effect=not_found_then_exists), \
+                patch.object(beta.subprocess, "check_output", return_value=json.dumps(
+                    {"tag_name": "v0.7.0-beta.1", "draft": False, "prerelease": True,
+                     "assets": [{"name": "latest.json", "digest": self.digest}]})), \
+                patch.object(beta.subprocess, "run", side_effect=run), \
+                patch.object(beta.sys, "argv", ["beta", "--repo", str(self.root), "--repository", "example/project",
+                                                "--tag", "v0.7.0-beta.1", "--receipt", str(self.receipt)]):
+            beta.main()
+        self.assertEqual(len(created), 1)
+        self.assertIn("timeout", created[0][1])
+        self.assertEqual(len(uploaded), 1)
+
+    def test_pointer_rejects_dot_repositories_and_malformed_json_shapes(self):
+        for bad_repo in ("../evil", "example/..", "./project"):
+            with self.subTest(bad_repo=bad_repo), \
+                    patch.object(beta, "resolve_tag", side_effect=AssertionError("should reject repository first")), \
+                    patch.object(beta.sys, "argv", ["beta", "--repo", str(self.root), "--repository", bad_repo,
+                                                    "--tag", "v0.7.0-beta.1", "--receipt", str(self.receipt)]):
+                with self.assertRaises(tag_release.ConfigError):
+                    beta.main()
+
+        for bad_pointer in ([], {"tag_name": beta.POINTER, "draft": False, "prerelease": True, "assets": "not-a-list"},
+                            {"tag_name": beta.POINTER, "draft": False, "prerelease": True, "assets": ["bad"]}):
+            with self.subTest(bad_pointer=bad_pointer):
+                with self.assertRaises(tag_release.ConfigError):
+                    beta.previous_source(self.root, "example/project", bad_pointer, "gh")
+
+        self.manifest.write_text("[]")
+        self.receipt.write_text(json.dumps({"commit": self.commit, "assets": [
+            {"path": str(self.manifest), "name": "latest.json"}]}))
+        with patch.object(beta, "resolve_tag", return_value=self.commit), patch.object(
+                beta.sys, "argv", ["beta", "--repo", str(self.root), "--repository", "example/project",
+                                   "--tag", "v0.7.0-beta.1", "--receipt", str(self.receipt)]):
+            with self.assertRaises(tag_release.ConfigError):
+                beta.main()
 
 
 if __name__ == "__main__":

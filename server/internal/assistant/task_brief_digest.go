@@ -187,7 +187,7 @@ func (s *Service) briefDigest(ctx context.Context, now, since time.Time, loc *ti
 			// A scope change, or an estimate change with its sentence for the owner (task_scope's change): task_scope
 			// tells the supervisor the owner sees either in the next digest.
 			if (e.Kind == briefEventScope || e.Kind == briefEventEstimate && e.Change != "") && e.At.After(since) && len(task.Scope) < 3 {
-				task.Scope = append(task.Scope, clip(e.Change, 80))
+				task.Scope = append(task.Scope, scopeDigestEntry(e))
 				rank = min(rank, 2)
 			}
 		}
@@ -217,6 +217,18 @@ func (s *Service) briefDigest(ctx context.Context, now, since time.Time, loc *ti
 	return open, done
 }
 
+// scopeDigestEntry formats one logged scope or estimate change for the owner's digest, preserving title transitions.
+func scopeDigestEntry(e BriefEvent) string {
+	if e.TitleFrom == "" || e.TitleTo == "" {
+		return clip(e.Change, 80)
+	}
+	rename := clip(e.TitleFrom, 30) + " -> " + clip(e.TitleTo, 30)
+	if e.Change == "" {
+		return rename
+	}
+	return clip(e.Change, 80) + " (" + rename + ")"
+}
+
 // briefStanding is where open task t stands in one line: what its latest agent's closeout says it did (with the
 // closeout's status), else its state as the snapshot words it.
 func (s *Service) briefStanding(ctx context.Context, t Todo) (line, status string) {
@@ -237,7 +249,7 @@ func (s *Service) briefStanding(ctx context.Context, t Todo) (line, status strin
 			parts = append(parts, c.Waiting)
 		}
 		if line = clip(oneLine(strings.Join(parts, " ")), 100); line != "" {
-			return line, c.Status
+			return line, string(c.Status)
 		}
 	}
 	return taskStateLabel(taskState(t, agents)), ""

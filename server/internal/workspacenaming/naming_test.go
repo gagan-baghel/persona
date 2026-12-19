@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
 func source() Source {
-	id, _ := repository.Parse("https://github.com/example/web", "")
-	return Source{Manager: "example", TodoID: "todo_123", Title: "Fix / Login.. Bug", MachineID: "computer", PlannedAt: time.Date(2026, 11, 13, 16, 30, 0, 0, time.UTC), Timezone: "Asia/Shanghai", Rules: Defaults(), Layout: repository.LayoutContainer,
-		Repositories: repository.PreparationSnapshot{SchemaVersion: 1, Manager: "example", TodoID: "todo_123", Repositories: []repository.PreparationRepository{{RepoID: "web", RequestedRef: repository.RequestedRef{Kind: "default"}, SourceSnapshot: repository.SourceSnapshot{Identity: id}}}}}
+	id, _ := repositorywire.Parse("https://github.com/example/web", "")
+	return Source{Manager: "example", TodoID: "todo_123", Title: "Fix / Login.. Bug", MachineID: "computer", PlannedAt: time.Date(2026, 11, 13, 16, 30, 0, 0, time.UTC), Timezone: "Asia/Shanghai", Rules: Defaults(), Layout: repositorywire.LayoutContainer,
+		Repositories: repositorywire.PreparationSnapshot{SchemaVersion: 1, Manager: "example", TodoID: "todo_123", Repositories: []repositorywire.PreparationRepository{{RepoID: "web", RequestedRef: repositorywire.RequestedRef{Kind: "default"}, SourceSnapshot: repositorywire.SourceSnapshot{Identity: id}}}}}
 }
 func TestDeterministicOperationAndLayouts(t *testing.T) {
 	s := source()
@@ -42,14 +42,14 @@ func TestDeterministicOperationAndLayouts(t *testing.T) {
 		t.Fatal("retry renamed")
 	}
 	s = source()
-	s.Layout = repository.LayoutRoot
+	s.Layout = repositorywire.LayoutRoot
 	p = Resolve(s, NodeContext{Home: "/Users/example"})
 	if p.Plan == nil || p.Plan.Repositories[0].RelativePath != "." || p.Plan.Repositories[0].AbsolutePath != p.Plan.RootPath {
 		t.Fatal(p)
 	}
 }
 func TestTypedRefsAndOnlyUsedFields(t *testing.T) {
-	for _, ref := range []repository.RequestedRef{{Kind: "default"}, {Kind: "tag", Value: "v1"}, {Kind: "ref", Value: "refs/pull/7/head"}, {Kind: "commit", Value: strings.Repeat("a", 40)}, {Kind: "branch", Value: "feature/login"}} {
+	for _, ref := range []repositorywire.RequestedRef{{Kind: "default"}, {Kind: "tag", Value: "v1"}, {Kind: "ref", Value: "refs/pull/7/head"}, {Kind: "commit", Value: strings.Repeat("a", 40)}, {Kind: "branch", Value: "feature/login"}} {
 		s := source()
 		s.Repositories.Repositories[0].RequestedRef = ref
 		p := Resolve(s, NodeContext{Home: "/home/example"})
@@ -77,12 +77,12 @@ func TestFolderOnlyWorkspaceLayout(t *testing.T) {
 	if preview.Status != "complete" || preview.Plan == nil || preview.Plan.RootPath != "/home/example/workspace/task-todo_123" || len(preview.Plan.Repositories) != 0 {
 		t.Fatal(preview)
 	}
-	s.Layout = repository.LayoutRoot
+	s.Layout = repositorywire.LayoutRoot
 	if got := Resolve(s, n); got.Plan != nil || got.Status != "invalid" {
 		t.Fatal("root layout accepted without a repository", got)
 	}
 	plan := *preview.Plan
-	plan.Source.Layout = repository.LayoutRoot
+	plan.Source.Layout = repositorywire.LayoutRoot
 	plan.Digest = Digest(plan)
 	if err := CheckPlan(plan); err == nil {
 		t.Fatal("a matching digest accepted an invalid root layout")
@@ -103,7 +103,7 @@ func TestTemplateBoundaries(t *testing.T) {
 	}
 	s = source()
 	s.Repositories.Repositories = append(s.Repositories.Repositories, s.Repositories.Repositories[0])
-	s.Layout = repository.LayoutRoot
+	s.Layout = repositorywire.LayoutRoot
 	if Resolve(s, NodeContext{Home: "/home/example"}).Plan != nil {
 		t.Fatal("multi root accepted")
 	}
@@ -178,7 +178,7 @@ func TestRejectNamespaceBaseTemplatesOnAnyHost(t *testing.T) {
 }
 
 func TestTaskDirectoryExpansionReservedNames(t *testing.T) {
-	for _, layout := range []repository.Layout{repository.LayoutRoot, repository.LayoutContainer} {
+	for _, layout := range []repositorywire.Layout{repositorywire.LayoutRoot, repositorywire.LayoutContainer} {
 		for _, title := range []string{"NUL", "CON", "COM1", "LPT9"} {
 			s := source()
 			s.Layout, s.Title = layout, title

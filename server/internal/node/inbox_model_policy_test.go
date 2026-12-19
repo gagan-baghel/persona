@@ -31,7 +31,7 @@ func TestInboxNativeChildMCPInheritsParentOrigin(t *testing.T) {
 	ask := mcpRelay(t, n, hub)
 	self := &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
 	n.mu.Lock()
-	n.procs["parent-session"] = &assistantProc{id: "parent-session", origin: originInbox, cmd: self}
+	n.processes.Register("parent-session", "", &assistantProc{id: "parent-session", origin: originInbox, cmd: self})
 	n.mu.Unlock()
 	call := mcpCall(true, "child-supplied-session")
 	got := ask(call)
@@ -50,7 +50,7 @@ func TestInboxCodexStartupKeyKeepsOrigin(t *testing.T) {
 	n, _ := testNode(t)
 	p := &assistantProc{id: "thread-session", origin: originInbox, cx: &codexConn{key: "proc-inbox"}}
 	n.mu.Lock()
-	n.akeys = map[string]*assistantProc{"proc-inbox": p}
+	n.processes.Register("", "proc-inbox", p)
 	n.mu.Unlock()
 	for _, id := range []string{"proc-inbox", "thread-session"} {
 		if got := n.assistantOrigin(id); got != originInbox {
@@ -436,6 +436,25 @@ func TestInboxClaudeSecretReadDenyOverridesBareAllow(t *testing.T) {
 	}
 }
 
+// ownAssistantDir makes and returns n's own assistant directory, in its state directory (PERSONA_HOME for the test),
+// with links resolved so the fake CLI's $PWD matches it. Since #22244 a cold send or recovery resumes a Claude
+// conversation only from a directory the node owns (ownedCodexAssistantDir): a ".persona/assistant" anywhere else is no
+// longer this node's assistant, and session.send refuses it as a stopped Agent.
+func ownAssistantDir(t *testing.T, n *Node) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(n.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.dir = dir
+	t.Setenv("PERSONA_HOME", dir)
+	cwd := filepath.Join(dir, "assistant")
+	if err := os.MkdirAll(cwd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return cwd
+}
+
 func inboxResumeTranscript(t *testing.T, n *Node, id string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), id+".jsonl")
@@ -457,7 +476,8 @@ func TestInboxSessionSendUsesOnlyAttestedOwnPermissionMode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := cliTestBash(t)
-			cwd := filepath.Join(t.TempDir(), ".persona", "assistant")
+			t.Setenv("PERSONA_HOME", f.n.dir)
+			cwd := filepath.Join(f.n.dir, "assistant")
 			if err := os.MkdirAll(cwd, 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -490,10 +510,7 @@ func TestInboxSessionSendRestoresDefaultAndRestrictedTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	const id = "11111111-1111-4111-8111-111111111111"
-	cwd := filepath.Join(t.TempDir(), ".persona", "assistant")
-	if err := os.MkdirAll(cwd, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	cwd := ownAssistantDir(t, f.n)
 	f.n.state.put(id, sessionState{Launcher: "claude", Cwd: cwd, AppMode: "plan"})
 	inboxResumeTranscript(t, f.n, id)
 	if _, err := nodeCall(t, f.n, "session.send", map[string]any{"session_id": id, "text": "Continue", "origin": originInbox, "origin_known": true}); err != nil {
@@ -524,10 +541,7 @@ func TestSessionSendWithoutNewAttestationRetainsPersistedInbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	const id = "11111111-1111-4111-8111-111111111116"
-	cwd := filepath.Join(t.TempDir(), ".persona", "assistant")
-	if err := os.MkdirAll(cwd, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	cwd := ownAssistantDir(t, f.n)
 	f.n.state.put(id, sessionState{Launcher: "claude", Cwd: cwd, AppMode: "plan", Origin: originInbox, OriginKnown: true})
 	inboxResumeTranscript(t, f.n, id)
 	if _, err := nodeCallWithoutAttestation(t, f.n, "session.send", map[string]any{"session_id": id, "text": "Continue"}); err != nil {
@@ -547,10 +561,7 @@ func TestSessionSendWithoutNewAttestationRetainsPersistedInbox(t *testing.T) {
 func TestUnattestedOriginCannotOverridePersistedInbox(t *testing.T) {
 	f := cliTest(t)
 	const id = "11111111-1111-4111-8111-111111111118"
-	cwd := filepath.Join(t.TempDir(), ".persona", "assistant")
-	if err := os.MkdirAll(cwd, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	cwd := ownAssistantDir(t, f.n)
 	f.n.state.put(id, sessionState{Launcher: "claude", Cwd: cwd, AppMode: "default", Origin: originInbox, OriginKnown: true})
 	inboxResumeTranscript(t, f.n, id)
 	// An older manager can supply a non-empty origin string, but without origin_known it is not a new decision and
@@ -584,10 +595,7 @@ func TestInboxNodeRecoveryKeepsPersistedOrigin(t *testing.T) {
 				t.Fatal(err)
 			}
 			const id = "11111111-1111-4111-8111-111111111112"
-			cwd := filepath.Join(t.TempDir(), ".persona", "assistant")
-			if err := os.MkdirAll(cwd, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			cwd := ownAssistantDir(t, f.n)
 			inboxResumeTranscript(t, f.n, id)
 			f.fh.mu.Lock()
 			f.fh.state = map[string]db.NodeSession{id: {
@@ -642,24 +650,21 @@ func TestRecoveryWithoutModelAnswerRequiresKnownOrigin(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := cliTest(t)
 			const id = "11111111-1111-4111-8111-111111111113"
-			cwd := filepath.Join(t.TempDir(), ".persona", "assistant")
-			if err := os.MkdirAll(cwd, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			cwd := ownAssistantDir(t, f.n)
 			inboxResumeTranscript(t, f.n, id)
 			f.n.state.put(id, sessionState{Launcher: "claude", Cwd: cwd, AppMode: "default", OriginKnown: tc.originKnown,
 				Tasks: []string{"watch a background task"}})
 			f.fh.mu.Lock()
 			f.fh.model = tc.model
 			f.fh.mu.Unlock()
-			f.n.recoverAssistantTasks(f.n.recoverAssistantSend)
+			f.n.recoverAssistantTasks(func(id, text string) error { return f.n.recoverAssistantSend(t.Context(), id, text) })
 			st, _ := f.n.state.get(id)
 			if tc.wantRecovered {
 				f.idle(t, id)
 				if len(st.Tasks) != 0 || st.Origin != "" || !st.OriginKnown {
 					t.Fatalf("known ordinary recovery state=%+v, want completed with its origin decision", st)
 				}
-				if argv := f.file("cli-argv"); !strings.Contains(argv, "--tools "+assistantBuiltinTools) || !strings.Contains(argv, "SendMessage") {
+				if argv := f.file("cli-argv"); !strings.Contains(argv, "--tools "+claudeShellBuiltins(runtime.GOOS, assistantBuiltinTools)) || !strings.Contains(argv, "SendMessage") {
 					t.Fatalf("known ordinary fallback lost its existing tools: %s", argv)
 				}
 			} else {
@@ -681,15 +686,12 @@ func TestRecoveryWithoutModelAnswerPreservesStoredCwd(t *testing.T) {
 				t.Fatal(err)
 			}
 			const id = "11111111-1111-4111-8111-11111111111a"
-			// The fake CLI writes the shell's $PWD, the physical path: macOS's temporary directory is behind a link.
-			cwd := filepath.Join(physicalTempDir(t), ".persona", "assistant")
-			if err := os.MkdirAll(cwd, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			// The fake CLI writes the shell's $PWD, the physical path: ownAssistantDir resolves the temporary directory's link.
+			cwd := ownAssistantDir(t, f.n)
 			f.n.state.put(id, sessionState{Launcher: "claude", Cwd: cwd, AppMode: "default", Origin: origin, OriginKnown: true,
 				Tasks: []string{"watch a background task"}})
 			inboxResumeTranscript(t, f.n, id)
-			f.n.recoverAssistantTasks(f.n.recoverAssistantSend)
+			f.n.recoverAssistantTasks(func(id, text string) error { return f.n.recoverAssistantSend(t.Context(), id, text) })
 			f.idle(t, id)
 			st, _ := f.n.state.get(id)
 			p := f.proc(id)
@@ -722,10 +724,7 @@ func TestLegacyManagerSendRequiresExplicitOriginDecision(t *testing.T) {
 			t.Run(method+"/"+tc.name, func(t *testing.T) {
 				f := cliTest(t)
 				const id = "11111111-1111-4111-8111-111111111114"
-				cwd := filepath.Join(t.TempDir(), ".persona", "assistant")
-				if err := os.MkdirAll(cwd, 0o700); err != nil {
-					t.Fatal(err)
-				}
+				cwd := ownAssistantDir(t, f.n)
 				f.n.state.put(id, sessionState{Launcher: "claude", Cwd: cwd, AppMode: "default"})
 				inboxResumeTranscript(t, f.n, id)
 				params := map[string]any{"session_id": id, "text": "Continue"}
@@ -751,7 +750,7 @@ func TestLegacyManagerSendRequiresExplicitOriginDecision(t *testing.T) {
 				if !st.OriginKnown || st.Origin != "" {
 					t.Fatalf("explicit ordinary decision was not persisted: %+v", st)
 				}
-				if argv := f.file("cli-argv"); !strings.Contains(argv, "--tools "+assistantBuiltinTools) || !strings.Contains(argv, "SendMessage") {
+				if argv := f.file("cli-argv"); !strings.Contains(argv, "--tools "+claudeShellBuiltins(runtime.GOOS, assistantBuiltinTools)) || !strings.Contains(argv, "SendMessage") {
 					t.Fatalf("explicit ordinary continuation lost its existing tools: %s", argv)
 				}
 			})
@@ -804,7 +803,7 @@ func TestColdCompactionRequiresAndCarriesExplicitOriginDecision(t *testing.T) {
 				if !strings.Contains(argv, "--tools "+wantInboxClaudeBuiltins) || strings.Contains(argv, "SendMessage") {
 					t.Fatalf("cold-compacted Inbox process lost restricted tools: %s", argv)
 				}
-			} else if !strings.Contains(argv, "--tools "+assistantBuiltinTools) || !strings.Contains(argv, "SendMessage") {
+			} else if !strings.Contains(argv, "--tools "+claudeShellBuiltins(runtime.GOOS, assistantBuiltinTools)) || !strings.Contains(argv, "SendMessage") {
 				t.Fatalf("cold-compacted ordinary process lost its existing tools: %s", argv)
 			}
 			if !st.OriginKnown || st.Origin != tc.wantOrigin {
@@ -848,7 +847,7 @@ func TestOriginReattestationRestartsClaudeToolPolicy(t *testing.T) {
 		name, initialOrigin, targetOrigin, wantTools string
 	}{
 		{name: "ordinary to Inbox", targetOrigin: originInbox, wantTools: wantInboxClaudeBuiltins},
-		{name: "Inbox to ordinary", initialOrigin: originInbox, wantTools: assistantBuiltinTools},
+		{name: "Inbox to ordinary", initialOrigin: originInbox, wantTools: claudeShellBuiltins(runtime.GOOS, assistantBuiltinTools)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := cliTest(t)
@@ -1061,7 +1060,7 @@ func TestExplicitOrdinaryDecisionClearsPersistedInboxBeforeSpawn(t *testing.T) {
 	f.idle(t, id)
 	st, _ := f.n.state.get(id)
 	argv := f.file("cli-argv")
-	if st.Origin != "" || !st.OriginKnown || !strings.Contains(argv, "--tools "+assistantBuiltinTools) || !strings.Contains(argv, "SendMessage") {
+	if st.Origin != "" || !st.OriginKnown || !strings.Contains(argv, "--tools "+claudeShellBuiltins(runtime.GOOS, assistantBuiltinTools)) || !strings.Contains(argv, "SendMessage") {
 		t.Fatalf("stale Inbox state restricted explicitly ordinary spawn: state=%+v argv=%s", st, argv)
 	}
 }
@@ -1108,7 +1107,7 @@ func TestOrdinaryClaudeKeepsBuiltInSendMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.idle(t, id)
-	if argv := f.file("cli-argv"); !strings.Contains(argv, "--tools "+assistantBuiltinTools) || !strings.Contains(argv, "SendMessage") {
+	if argv := f.file("cli-argv"); !strings.Contains(argv, "--tools "+claudeShellBuiltins(runtime.GOOS, assistantBuiltinTools)) || !strings.Contains(argv, "SendMessage") {
 		t.Fatalf("ordinary conversation lost its existing built-in tools: %s", argv)
 	}
 }
@@ -1147,8 +1146,8 @@ func TestInboxLarkOutboundDeniedOrdinaryBypassPreserved(t *testing.T) {
 			cfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
 			n.larkRisks = map[string]string{"\x00docs +fetch": "read", "\x00docs +create": "write"}
 			n.mu.Lock()
-			n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
-			n.procs[sid] = &assistantProc{id: sid, agent: "claude", origin: tc.origin, exited: make(chan struct{})}
+			n.setPolicy(cfg, time.Now().Add(time.Hour))
+			n.processes.Register(sid, "", &assistantProc{id: sid, agent: "claude", origin: tc.origin, exited: make(chan struct{})})
 			n.mu.Unlock()
 			n.persistModes(sid, proto.ModeBypass, "")
 			decision, reason, err := n.larkCheck(context.Background(), sid, t.TempDir(), tc.command,

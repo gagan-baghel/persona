@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -8,21 +10,20 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-// An open item linked to a to-do that is finished is filed; one whose to-do is cancelled or still open is not.
-
 func TestInboxTaskDoneFilesLinkedItem(t *testing.T) {
 	for _, c := range []struct {
 		name            string
 		done, cancelled bool
-		handled         bool
-		twin            bool // the AI twin's processing conversation has it: its judge relinks it instead
+		handling        string
+		twin            bool
 		wantFiled       bool
 	}{
 		{name: "done", done: true, wantFiled: true},
 		{name: "cancelled", done: true, cancelled: true},
 		{name: "open"},
-		{name: "handled by its conversation", done: true, handled: true},
-		{name: "the twin's conversation has it", done: true, twin: true},
+		{name: "waiting without reply obligation", done: true, handling: HandlingWaiting, wantFiled: true},
+		{name: "looking turn in flight defers", done: true, handling: HandlingLooking},
+		{name: "idle twin session without reply obligation", done: true, twin: true, wantFiled: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -45,8 +46,8 @@ func TestInboxTaskDoneFilesLinkedItem(t *testing.T) {
 			s.todos.mu.Unlock()
 			it := &InboxItem{ID: "github:done-task", Source: "github", Kind: KindMention, Title: "Review comment", Last: "1", UpdatedAt: now,
 				Agent: &InboxAgent{State: AgentSkipped, TodoID: todo.ID}}
-			if c.handled {
-				it.Handling = &InboxHandling{State: HandlingWaiting}
+			if c.handling != "" {
+				it.Handling = &InboxHandling{State: c.handling}
 			}
 			if c.twin {
 				it.Agent.State, it.Agent.MachineID, it.Agent.SessionID = AgentDrafted, "server", "handling-1"
@@ -63,8 +64,8 @@ func TestInboxTaskDoneFilesLinkedItem(t *testing.T) {
 			if !c.wantFiled {
 				return
 			}
-			if it.DoneBy != doneByManager {
-				t.Fatalf("done_by %q, want %q", it.DoneBy, doneByManager)
+			if it.DoneBy != doneByManager || (it.Agent != nil && len(it.Agent.Pending) > 0) {
+				t.Fatalf("done_by %q pending %+v, want %q and 0 pending notes", it.DoneBy, it.Agent.Pending, doneByManager)
 			}
 			want := i18n.T(s.inbox.userLang(), "assistant-inbox_chain.done_task")
 			var found bool

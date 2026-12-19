@@ -116,9 +116,9 @@ func (r *ResidentReload) PrepareBundleUpdate(ctx context.Context, grace, parkTTL
 		if r.bundleParkTimer != nil {
 			r.bundleParkTimer.Stop()
 		}
-		var timer *time.Timer
-		timer = time.AfterFunc(parkTTL, func() { r.expireBundlePark(token, timer) })
-		r.bundleParkTimer = timer
+		r.bundleParkGen++
+		gen := r.bundleParkGen
+		r.bundleParkTimer = time.AfterFunc(parkTTL, func() { r.expireBundlePark(token, gen) })
 		r.mu.Unlock()
 		return token, nil
 	}
@@ -153,24 +153,25 @@ func (r *ResidentReload) PrepareBundleUpdate(ctx context.Context, grace, parkTTL
 	r.mu.Lock()
 	r.bundleParked = true
 	r.bundleParkToken = token
-	var timer *time.Timer
-	timer = time.AfterFunc(parkTTL, func() { r.expireBundlePark(token, timer) })
-	r.bundleParkTimer = timer
+	r.bundleParkGen++
+	gen := r.bundleParkGen
+	r.bundleParkTimer = time.AfterFunc(parkTTL, func() { r.expireBundlePark(token, gen) })
 	r.mu.Unlock()
 	return token, nil
 }
 
-func (r *ResidentReload) expireBundlePark(token string, timer *time.Timer) {
+func (r *ResidentReload) expireBundlePark(token string, gen uint64) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
-	if !r.bundleParked || r.bundleParkToken != token || r.bundleParkTimer != timer {
+	if !r.bundleParked || r.bundleParkToken != token || r.bundleParkGen != gen {
 		r.mu.Unlock()
 		return
 	}
 	r.bundleParked = false
 	r.bundleParkToken = ""
+	r.bundleParkGen++
 	r.bundleParkTimer = nil
 	r.paused = false
 	r.prepareHeadlessPaused = false
@@ -191,6 +192,7 @@ func (r *ResidentReload) CancelBundlePark(token string) bool {
 	}
 	r.bundleParked = false
 	r.bundleParkToken = ""
+	r.bundleParkGen++
 	if r.bundleParkTimer != nil {
 		r.bundleParkTimer.Stop()
 		r.bundleParkTimer = nil
@@ -217,6 +219,7 @@ func (r *ResidentReload) CommitBundleExit(token string) (func(), error) {
 		}
 		r.bundleParked = false
 		r.bundleParkToken = ""
+		r.bundleParkGen++
 		if r.bundleParkTimer != nil {
 			r.bundleParkTimer.Stop()
 			r.bundleParkTimer = nil

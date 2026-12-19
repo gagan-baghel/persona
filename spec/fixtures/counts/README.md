@@ -120,10 +120,10 @@ At step 4 both lanes report all 14 cases on both surfaces: iOS agrees on every o
 `a_directory_hidden_card_counts_nowhere`, its known difference (D1), so the two lanes differ on that one case. With
 D6 and D11 recorded (#12888) the fixture has 16 cases, and both lanes carry the same marks on three of them: D6 on the
 header of `muted_and_quiet_agents_are_rows_but_not_on_the_badge` and `a_quiet_tasks_card_is_a_row_but_not_on_the_badge`,
-D11 on `a_held_card_is_listed_but_counts_nowhere`. The two lanes still differ on the hidden case alone. Since the owner
-confirmed D11 for routed terminal questions (2026-11-23) the fixture has 17 cases: iOS leaves a card its task's
+a held-question mark on `a_held_card_is_listed_but_counts_nowhere`. The two lanes still differ on the hidden case alone.
+Routed terminal questions bring the fixture to 17 cases: iOS leaves a card its task's
 supervisor holds out of every row (`a_routed_terminal_question_is_held`,
-`a_supervisor_held_card_beside_an_open_one_leaves_the_row`), Android carries D11 marks on both, so the lanes differ on
+`a_supervisor_held_card_beside_an_open_one_leaves_the_row`), Android marks both as known differences, so the lanes differ on
 those two cases as well.
 `scripts/test/test_counts_agreement.py` holds the differ to these rules, and reads the real fixture's marks as known
 differences.
@@ -171,6 +171,8 @@ keeps (`given.kept`), one transport event (`when`), and the views it keeps after
 | `wentOffline` | `hub`, `manager` | The roster (`GET /api/v1/managers`) lists the manager offline |
 | `restarted` | `hub` | The hub restarted, was redeployed or switched versions: the socket ended and a new `hello` came |
 | `leftRoster` | `hub`, `manager` | The roster no longer lists the manager |
+| `unavailable` | `hub`, `manager` | A capable hub's roster lists the manager online without `counts_view: true` |
+| `unsupported` | `hub` | The hub's authenticated hello does not list `counts_view` |
 | `signedOut` | `hub` | The device signed out of the hub |
 
 - `then.totals` is each count id's `n` added up over every view the device keeps after the event. A count no kept view
@@ -181,9 +183,9 @@ The rules the cases hold: a view stays through `view: null`, going offline and a
 replaces the kept one whatever its rev; within an epoch a lower rev loses and a higher one replaces; the view goes when
 the roster no longer lists its manager, and every view of a hub goes when the device signs out of it; a null view from
 a manager the device never kept a view of keeps nothing, and a device with no view after a hub restart keeps none until
-the managers connect again. D10's explicit absence (a hello without `counts_view`, a connected manager's entry
-without the flag) sends a surface to its fallback; it is not a transport event here, and a client step whose reducer
-also drops kept views on it adds the event and its cases.
+the managers connect again. D10's explicit absence drops all views of the unsupported hub or the view of the online
+manager without the flag. These cases pin the kept views. The client's surface policy decides what number to draw
+afterward.
 
 Who replays it:
 

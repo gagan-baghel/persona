@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -19,31 +20,8 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// Switching an ssh computer to Persona Link (#10662, docs/operations/link.md "Switching from SSH"). The manager that
-// connects the computer runs the switch over its own ssh access; the hub does the two steps only it may do
-// (devicewire/link_switch.go):
-//
-//   - begin: the entry is still what the manager saw (kind ssh, the same ssh_host), the user confirmed the computer,
-//     the hub takes Persona Link, the computer has no link credential or open pairing code, and no switch or move of
-//     it is under way. The hub sets the entry's kind to link, every other key as it was (hub.json's, or the manager's
-//     own list for one it keeps), takes it at once as a rename is taken (no restart waits for it), and makes the
-//     computer's pairing code. Only the manager gets the code, and only to hand it to the computer; it is in no log
-//     line, audit row or error (its hash is: it is no secret).
-//   - end: succeeded keeps it all; rolled_back revokes that code and the credential it became (all of the computer's
-//     Persona Link while it is kind link, when the hub never got as far as recording the code) and puts the kind back
-//     to ssh. An end is final: repeated, it answers the same and changes nothing; a switch that succeeded is never
-//     rolled back.
-//
-// Each step is written to the computer's audit (action link_switch) before what goes by it, so a hub that restarted
-// mid-switch still knows: begin (asked: nothing changed yet), begun (its code made, with the code's hash), and one of
-// succeeded, rolled_back, begin_failed (nothing changed after all). Only the computer's latest switch counts: an older
-// operation id proves nothing. A switch holds its computer for linkSwitchFor from its begin: it is not moved to
-// another manager or removed, nor switched again, and its new credential does not rename it after its system
-// (nameAfterSystem). The computer keeps its id, so all that is kept by id (its name, pins, mutes, history, trust)
-// stays.
+// The hub journals SSH-to-Link changes so a manager can complete or undo its last switch after restart.
 
-// linkSwitchFor is how long a switch holds its computer after its begin (the manager gives up on one after 20 min).
-// An end is taken after it as well. A variable for the tests.
 var linkSwitchFor = 30 * time.Minute
 
 // A switch's steps in the audit; the last three end it.
@@ -59,15 +37,14 @@ func switchEnded(step string) bool {
 	return step == switchSucceeded || step == switchRolledBack || step == switchBeginFailed
 }
 
-// linkSwitches is this hub's memory of its computers' switches, by machine id: the one under way of each (from its
-// begin until it ended), the last that ended, and the computers a move or a removal holds now. What a restart loses
-// the audit has.
+// linkSwitches serializes changes per machine and retains the latest outcome for retries.
 type linkSwitches struct {
 	mu       sync.Mutex
 	run      map[string]*linkSwitchRun
 	ended    map[string]linkSwitchEnded
-	reserved map[string]int   // moves and removals under way
-	now      func() time.Time // nil uses the real clock
+	changing map[string]chan struct{} // per-machine begin/end or outstanding move reservations
+	reserved map[string]int           // moves and removals under way
+	now      func() time.Time         // nil uses the real clock
 }
 
 func (s *linkSwitches) clock() time.Time {
@@ -77,8 +54,7 @@ func (s *linkSwitches) clock() time.Time {
 	return time.Now()
 }
 
-// linkSwitchRun is one switch under way: the manager's id for it, who asked (device | admin), the manager that began
-// it, its code's hash once it has one, and until when it holds its computer.
+// linkSwitchRun identifies the active operation and the pairing code it owns.
 type linkSwitchRun struct {
 	operation, by, manager, pairHash string
 	until                            time.Time
@@ -90,6 +66,40 @@ type linkSwitchEnded struct{ operation, step, manager, pairHash string }
 // errLinkSwitchHeld: a move or a removal of the computer, or another switch of it, is under way.
 var errLinkSwitchHeld = errors.New("the computer is being moved, removed or switched")
 
+// serialize waits behind this machine's begin or end but refuses a conflicting move immediately.
+func (s *linkSwitches) serialize(ctx context.Context, mid string, begin bool) (func(), error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		if begin && s.reserved[mid] > 0 {
+			s.mu.Unlock()
+			return nil, errLinkSwitchHeld
+		}
+		wait := s.changing[mid]
+		if wait == nil {
+			if s.changing == nil {
+				s.changing = make(map[string]chan struct{})
+			}
+			s.changing[mid] = make(chan struct{})
+			s.mu.Unlock()
+			return func() { s.mu.Lock(); s.releaseChange(mid); s.mu.Unlock() }, nil
+		}
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-wait:
+		}
+	}
+}
+
+func (s *linkSwitches) releaseChange(mid string) {
+	close(s.changing[mid])
+	delete(s.changing, mid)
+}
+
 // claim makes r computer mid's switch under way, unless a move or a removal holds it or another switch does.
 func (s *linkSwitches) claim(mid string, r *linkSwitchRun, now time.Time) error {
 	s.mu.Lock()
@@ -100,10 +110,7 @@ func (s *linkSwitches) claim(mid string, r *linkSwitchRun, now time.Time) error 
 	if old := s.run[mid]; old != nil && now.Before(old.until) {
 		return errLinkSwitchHeld
 	}
-	if s.run == nil {
-		s.run = map[string]*linkSwitchRun{}
-	}
-	s.run[mid] = r
+	putEntry(&s.run, mid, r)
 	return nil
 }
 
@@ -123,10 +130,7 @@ func (s *linkSwitches) finish(mid string, e linkSwitchEnded) {
 	if r := s.run[mid]; r != nil && r.operation == e.operation {
 		delete(s.run, mid)
 	}
-	if s.ended == nil {
-		s.ended = map[string]linkSwitchEnded{}
-	}
-	s.ended[mid] = e
+	putEntry(&s.ended, mid, e)
 }
 
 // drop forgets switch op of computer mid, which never got as far as the audit.
@@ -151,32 +155,35 @@ func (s *linkSwitches) hold(mids []string, now time.Time) (func(), error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, mid := range mids {
-		if r := s.run[mid]; r != nil && now.Before(r.until) {
+		if r := s.run[mid]; (r != nil && now.Before(r.until)) || (s.changing[mid] != nil && s.reserved[mid] == 0) {
 			return nil, errLinkSwitchInProgress
 		}
 	}
 	if s.reserved == nil {
 		s.reserved = map[string]int{}
 	}
+	if s.changing == nil {
+		s.changing = make(map[string]chan struct{})
+	}
 	for _, mid := range mids {
+		if s.changing[mid] == nil {
+			s.changing[mid] = make(chan struct{})
+		}
 		s.reserved[mid]++
 	}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			for _, mid := range mids {
-				if s.reserved[mid]--; s.reserved[mid] <= 0 {
-					delete(s.reserved, mid)
-				}
+	return sync.OnceFunc(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, mid := range mids {
+			if s.reserved[mid]--; s.reserved[mid] == 0 {
+				delete(s.reserved, mid)
+				s.releaseChange(mid)
 			}
-		})
-	}, nil
+		}
+	}), nil
 }
 
-// linkSwitchAudit reads the switches' rows of the computers' audit (db.DB; machine_trust.go writes them). A store
-// without it keeps no audit: this hub's memory is all there is then.
+// linkSwitchAudit recovers switches when their in-memory record is gone.
 type linkSwitchAudit interface {
 	LinkSwitchLatest(ctx context.Context, machine string) (*db.LinkSwitchRow, error)
 	LinkSwitchHistory(ctx context.Context, machine, operation string) ([]db.LinkSwitchRow, error)
@@ -187,15 +194,12 @@ func (h *Hub) switchAudit() linkSwitchAudit {
 	return a
 }
 
-// linkSwitchOp is what the hub knows of one switch: whether it began here (its begin row), whether it is the
-// computer's latest, the manager that began it, its code's hash once it made one, and how it ended ("": it did not).
 type linkSwitchOp struct {
 	known, latest, begun     bool
 	manager, pairHash, ended string
 }
 
-// linkSwitchOpOf is switch op of computer mid: from this hub's memory, else from the audit (this hub restarted since
-// it began, or let go of its end).
+// linkSwitchOpOf reads the latest matching in-memory operation before consulting the audit.
 func (h *Hub) linkSwitchOpOf(ctx context.Context, mid, op string) (linkSwitchOp, error) {
 	s := &h.linkSwitch
 	s.mu.Lock()
@@ -241,8 +245,7 @@ func (h *Hub) linkSwitchOpOf(ctx context.Context, mid, op string) (linkSwitchOp,
 	return st, nil
 }
 
-// linkSwitchAudited: the audit has a switch of computer mid under way: its latest row is no end, and that switch
-// began less than linkSwitchFor ago. What holds a computer across this hub's restart.
+// linkSwitchAudited recovers a live hold from the most recent unfinished operation.
 func (h *Hub) linkSwitchAudited(ctx context.Context, mid string) (bool, error) {
 	audit := h.switchAudit()
 	if audit == nil {
@@ -271,8 +274,7 @@ func (h *Hub) linkSwitchUnderWay(ctx context.Context, mid string) (bool, error) 
 	return h.linkSwitchAudited(ctx, mid)
 }
 
-// holdLinkSwitch keeps the computers from beginning a switch while a move or a removal of them runs: release when it
-// is done. errLinkSwitchInProgress when one of them switches now.
+// holdLinkSwitch reserves machines for a move or removal until release.
 func (h *Hub) holdLinkSwitch(ctx context.Context, mids ...string) (func(), error) {
 	for _, mid := range mids {
 		busy, err := h.linkSwitchAudited(ctx, mid)
@@ -287,8 +289,6 @@ func (h *Hub) holdLinkSwitch(ctx context.Context, mids ...string) (func(), error
 	return h.linkSwitch.hold(mids, h.linkSwitch.clock())
 }
 
-// holdManagerLinkSwitch is holdLinkSwitch for every computer manager id carries (its removal hands them to the
-// carrier).
 func (h *Hub) holdManagerLinkSwitch(ctx context.Context, id string) (func(), error) {
 	var mids []string
 	for _, mc := range h.knownEntries() {
@@ -306,8 +306,7 @@ func linkSwitchNoMachine() *rpc.Error {
 	return linkSwitchRefusal(devicewire.LinkSwitchCodeNoMachine, "no such computer of this manager")
 }
 
-// linkSwitchEntryGone: computer mid has no entry a rollback could put back to ssh any more (removed from hub.json, or
-// from the list of the manager that kept it), though the running hub may still have it until its restart.
+// linkSwitchEntryGone detects removal from the keeper list or on-disk configuration.
 func (h *Hub) linkSwitchEntryGone(mid string) bool {
 	if h.knownEntry(mid) == nil {
 		return true
@@ -319,8 +318,7 @@ func (h *Hub) linkSwitchEntryGone(mid string) bool {
 	return err == nil && entry == nil
 }
 
-// linkSwitchGone: the switch is undone (its code and credential revoked, its end recorded), and the computer is no
-// longer this manager's: the rollback is taken all the same.
+// linkSwitchGone acknowledges rollback after the computer left its original manager.
 func linkSwitchGone() *rpc.Error {
 	return linkSwitchRefusal(devicewire.LinkSwitchCodeRolledBackGone, "the switch is undone; the computer is no longer this manager's")
 }
@@ -351,18 +349,34 @@ func (h *Hub) beginLinkSwitch(ctx context.Context, c *busConn, p devicewire.Link
 	if run.operation == "" {
 		return devicewire.LinkSwitchBegun{}, linkSwitchInvalid(devicewire.MethodLinkSwitchBegin + ": operation is required")
 	}
-	h.machineAdd.Lock() // as a rename: the entry is read and written whole, one change at a time; and one end at a time
-	defer h.machineAdd.Unlock()
+	release, gateErr := h.linkSwitch.serialize(ctx, mid, true)
+	if gateErr != nil {
+		if errors.Is(gateErr, errLinkSwitchHeld) {
+			if err := h.linkSwitchReady(ctx, c, p, run.operation); err != nil {
+				return devicewire.LinkSwitchBegun{}, err
+			}
+			return devicewire.LinkSwitchBegun{}, linkSwitchRefusal(devicewire.LinkSwitchCodeChanged, gateErr.Error())
+		}
+		return devicewire.LinkSwitchBegun{}, gateErr
+	}
+	defer release()
 	if err := ctx.Err(); err != nil {
 		return devicewire.LinkSwitchBegun{}, err // the manager stopped waiting while this waited for its turn: nothing begins
 	}
 	if err := h.linkSwitchReady(ctx, c, p, run.operation); err != nil {
 		return devicewire.LinkSwitchBegun{}, err
 	}
+	// Ordinary pairing checks the entry under this lock. Keep its temporary
+	// Link kind private until the audit commits or undo restores SSH.
+	h.machineAdd.Lock()
+	defer h.machineAdd.Unlock()
+	if err := ctx.Err(); err != nil {
+		return devicewire.LinkSwitchBegun{}, err
+	}
 	now := h.linkSwitch.clock()
 	run.until = now.Add(linkSwitchFor)
 	if err := h.linkSwitch.claim(mid, run, now); err != nil {
-		return devicewire.LinkSwitchBegun{}, linkSwitchRefusal(devicewire.LinkSwitchCodeChanged, "the computer is being moved, removed or switched")
+		return devicewire.LinkSwitchBegun{}, linkSwitchRefusal(devicewire.LinkSwitchCodeChanged, errLinkSwitchHeld.Error())
 	}
 	// Asked, before anything changes: a hub that stops from here on finds the switch in the audit.
 	if err := h.linkSwitchRecord(ctx, c, mid, run.operation, run.by, switchBegin, nil); err != nil {
@@ -397,20 +411,14 @@ func (h *Hub) beginLinkSwitch(ctx context.Context, c *busConn, p devicewire.Link
 	return devicewire.LinkSwitchBegun{Link: code.PairURL, PairHash: hash}, nil
 }
 
-// undoBegin takes back a begin that could not finish: its code (hash, when it made one) and its kind. When either
-// fails the switch stays under way, its code's hash with it, for the manager's rollback (it was told begin failed) to
-// finish. h.machineAdd is held.
+// undoBegin leaves a failed cleanup recoverable by the manager's rollback.
 func (h *Hub) undoBegin(ctx context.Context, c *busConn, mid string, run *linkSwitchRun, hash string) {
 	ctx = context.WithoutCancel(ctx)
 	if hash != "" {
 		h.linkSwitch.begun(mid, run.operation, hash)
-		id, _, err := h.store.RevokeLinkPair(ctx, hash, mid)
-		if err != nil {
+		if _, err := h.revokeLinkSwitch(ctx, mid, hash); err != nil {
 			h.logf("[%s] link switch %s: its begin failed, and its code could not be revoked: %v", mid, run.operation, err)
 			return
-		}
-		if id != "" {
-			h.revoked(id)
 		}
 	}
 	if err := h.swapMachineKind(ctx, mid, "ssh", linkSwitchBack); err != nil && !errors.Is(err, errSwapDone) {
@@ -420,7 +428,7 @@ func (h *Hub) undoBegin(ctx context.Context, c *busConn, mid string, run *linkSw
 	h.beginFailed(ctx, c, mid, run)
 }
 
-// beginFailed ends a begin that changed nothing in the end (begin_failed). h.machineAdd is held.
+// beginFailed ends a begin that changed nothing in the end (begin_failed). The machine's switch is held.
 func (h *Hub) beginFailed(ctx context.Context, c *busConn, mid string, run *linkSwitchRun) {
 	if err := h.linkSwitchRecord(context.WithoutCancel(ctx), c, mid, run.operation, run.by, switchBeginFailed, nil); err != nil {
 		h.logf("[%s] link switch %s: its begin changed nothing, which the audit could not record: %v", mid, run.operation, err)
@@ -428,7 +436,7 @@ func (h *Hub) beginFailed(ctx context.Context, c *busConn, mid string, run *link
 	h.linkSwitch.finish(mid, linkSwitchEnded{run.operation, switchBeginFailed, run.manager, run.pairHash})
 }
 
-// linkSwitchReady refuses a begin the hub cannot do now (devicewire's LinkSwitchCode*). h.machineAdd is held.
+// linkSwitchReady refuses a begin the hub cannot do now (devicewire's LinkSwitchCode*). The machine's switch is held.
 func (h *Hub) linkSwitchReady(ctx context.Context, c *busConn, p devicewire.LinkSwitchBegin, op string) error {
 	mid := p.MachineID
 	if mid == "" || h.ownsMachine(c, mid) != nil {
@@ -482,11 +490,14 @@ func linkSwitchBack(mc MachineConfig) error {
 	return errSwapKind
 }
 
+func missingSwitchMachine(err error) bool {
+	return errors.Is(err, errNoMachine) || rpcCodeOf(err) == devicewire.CodeNoDevice
+}
+
 // linkSwitchSwapErr is what a refused compare-and-swap answers the manager.
 func linkSwitchSwapErr(err error) error {
-	var re *rpc.Error
 	switch {
-	case errors.Is(err, errNoMachine), errors.As(err, &re) && re.Code == devicewire.CodeNoDevice:
+	case missingSwitchMachine(err):
 		return linkSwitchNoMachine()
 	case errors.Is(err, errSwapKind):
 		return linkSwitchRefusal(devicewire.LinkSwitchCodeNotSSH, "the computer's entry is not of the kind expected")
@@ -496,10 +507,7 @@ func linkSwitchSwapErr(err error) error {
 	return err
 }
 
-// endLinkSwitch is devices.link_switch.end from manager c, for the computer's latest switch op only, one at a time
-// with begin. An end is final: once one is recorded, the same answers again and nothing changes (a switch that
-// succeeded answers a rollback already_succeeded); an operation the hub never saw begin, or one a later switch came
-// after, changes nothing either. A rollback's hash must be that switch's code's.
+// endLinkSwitch verifies the operation and its pairing hash before finalizing or undoing the switch.
 func (h *Hub) endLinkSwitch(ctx context.Context, c *busConn, p devicewire.LinkSwitchEnd) error {
 	mid, op := p.MachineID, clip(p.Operation, 64)
 	rollBack := p.Outcome == devicewire.LinkSwitchRolledBack
@@ -509,14 +517,31 @@ func (h *Hub) endLinkSwitch(ctx context.Context, c *busConn, p devicewire.LinkSw
 	case mid == "" || op == "":
 		return linkSwitchInvalid(devicewire.MethodLinkSwitchEnd + ": machine_id and operation are required")
 	}
-	h.machineAdd.Lock() // before what it reads: a begin under way is either done or not begun
-	defer h.machineAdd.Unlock()
+	release, gateErr := h.linkSwitch.serialize(ctx, mid, false)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	st, err := h.linkSwitchOpOf(ctx, mid, op)
 	if err != nil {
 		return err
 	}
-	if h.ownsMachine(c, mid) != nil {
-		return h.endMovedLinkSwitch(ctx, c, mid, op, p.PairHash, rollBack, st)
+	moved := h.ownsMachine(c, mid) != nil
+	if moved {
+		// A former owner may revoke only its own latest, explicitly identified pairing credential.
+		if !rollBack || !st.known || !st.latest || st.manager != c.managerID() || p.PairHash != "" && p.PairHash != st.pairHash {
+			return linkSwitchNoMachine()
+		}
+		switch st.ended {
+		case switchRolledBack, switchBeginFailed:
+			return linkSwitchGone()
+		case "":
+			if p.PairHash == "" {
+				return linkSwitchNoMachine()
+			}
+		default:
+			return linkSwitchNoMachine()
+		}
 	}
 	switch st.ended {
 	case switchSucceeded:
@@ -543,74 +568,52 @@ func (h *Hub) endLinkSwitch(ctx context.Context, c *busConn, p devicewire.LinkSw
 	if p.PairHash != "" && p.PairHash != st.pairHash {
 		return linkSwitchInvalid("pair_hash is not this switch's code")
 	}
+	step := switchSucceeded
+	var detail map[string]any
+	var refused error
 	if !rollBack {
 		if !st.begun {
 			return linkSwitchInvalid("this switch made no pairing code")
 		}
-		if err := h.linkSwitchRecord(ctx, c, mid, op, "", switchSucceeded, nil); err != nil {
-			return fmt.Errorf("the switch's audit: %w", err)
+	} else {
+		step = switchRolledBack
+		h.machineAdd.Lock()
+		defer h.machineAdd.Unlock()
+		revoked, err := h.revokeLinkSwitch(ctx, mid, st.pairHash)
+		if err != nil {
+			return err
 		}
-		h.linkSwitch.finish(mid, linkSwitchEnded{op, switchSucceeded, st.manager, st.pairHash})
-		return nil
+		detail = map[string]any{"credentials_revoked": revoked}
+		if moved {
+			detail["moved"] = true
+			refused = linkSwitchGone()
+		} else {
+			switch err := h.swapMachineKind(ctx, mid, "ssh", linkSwitchBack); {
+			case err == nil, errors.Is(err, errSwapDone):
+			case missingSwitchMachine(err):
+				refused = linkSwitchGone()
+			case errors.Is(err, errSwapKind):
+				refused = linkSwitchSwapErr(err)
+			default:
+				return err
+			}
+		}
 	}
-	revoked, err := h.revokeLinkSwitch(ctx, mid, st.pairHash)
-	if err != nil {
-		return err
-	}
-	var refused error // the kind is not this switch's to put back: the switch is over all the same
-	var re *rpc.Error
-	switch err := h.swapMachineKind(ctx, mid, "ssh", linkSwitchBack); {
-	case err == nil, errors.Is(err, errSwapDone):
-	case errors.Is(err, errNoMachine), errors.As(err, &re) && re.Code == devicewire.CodeNoDevice:
-		refused = linkSwitchGone() // removed meanwhile: undone all the same
-	case errors.Is(err, errSwapKind):
-		refused = linkSwitchSwapErr(err)
-	default:
-		return err // tried again: what was revoked stays revoked
-	}
-	if err := h.linkSwitchRecord(ctx, c, mid, op, "", switchRolledBack, map[string]any{"credentials_revoked": revoked}); err != nil {
+	if err := h.linkSwitchRecord(ctx, c, mid, op, "", step, detail); err != nil {
 		return fmt.Errorf("the switch's audit: %w", err)
 	}
-	h.linkSwitch.finish(mid, linkSwitchEnded{op, switchRolledBack, st.manager, st.pairHash})
-	h.logf("[%s] link switch %s rolled back: %d credentials revoked", mid, op, revoked)
+	h.linkSwitch.finish(mid, linkSwitchEnded{op, step, st.manager, st.pairHash})
+	if rollBack {
+		where := ""
+		if moved {
+			where = " after the computer left its manager"
+		}
+		h.logf("[%s] link switch %s rolled back%s: %d credentials revoked", mid, op, where, detail["credentials_revoked"])
+	}
 	return refused
 }
 
-// endMovedLinkSwitch is an end from a manager that does not carry the computer (any more: it moved, or was removed,
-// meanwhile). Only a rollback of the computer's latest switch that this manager began: under way and naming its code,
-// that code and the credential it became are revoked (the kind is not this manager's to put back) and the switch is
-// over; then, and for a repeat once it is over (undone here, or by its begin), rolled_back_gone: the rollback is taken.
-// Anything else changes nothing: no_machine. h.machineAdd is held.
-func (h *Hub) endMovedLinkSwitch(ctx context.Context, c *busConn, mid, op, pairHash string, rollBack bool, st linkSwitchOp) error {
-	if !rollBack || !st.known || !st.latest || st.manager != c.managerID() || pairHash != "" && pairHash != st.pairHash {
-		return linkSwitchNoMachine()
-	}
-	switch st.ended {
-	case switchRolledBack, switchBeginFailed:
-		return linkSwitchGone()
-	case "":
-	default: // it succeeded: what it made stays
-		return linkSwitchNoMachine()
-	}
-	if pairHash == "" { // never all of a computer that is another manager's now
-		return linkSwitchNoMachine()
-	}
-	revoked, err := h.revokeLinkSwitch(ctx, mid, pairHash)
-	if err != nil {
-		return err
-	}
-	if err := h.linkSwitchRecord(ctx, c, mid, op, "", switchRolledBack, map[string]any{"credentials_revoked": revoked, "moved": true}); err != nil {
-		return fmt.Errorf("the switch's audit: %w", err)
-	}
-	h.linkSwitch.finish(mid, linkSwitchEnded{op, switchRolledBack, st.manager, st.pairHash})
-	h.logf("[%s] link switch %s rolled back after the computer left its manager: %d credentials revoked", mid, op, revoked)
-	return linkSwitchGone()
-}
-
-// revokeLinkSwitch revokes what a switch of computer mid made: the pairing code whose hash is pairHash and the
-// credential it became; with no hash (the hub stopped before it recorded the code) every Persona Link credential of
-// the computer and its codes not used yet, while its entry is kind link (begin refused a computer that had any). It
-// closes what they have open (revoked); the computer's share records stay, as it does, on ssh. How many credentials.
+// revokeLinkSwitch revokes a specific pair or recovers an unrecorded hash while the entry is still a Link.
 func (h *Hub) revokeLinkSwitch(ctx context.Context, mid, pairHash string) (int, error) {
 	if h.store == nil {
 		return 0, errors.New("no database")
@@ -640,8 +643,7 @@ func (h *Hub) revokeLinkSwitch(ctx context.Context, mid, pairHash string) (int, 
 	return len(ids), nil
 }
 
-// linkSwitchRecord writes one row of the computer's audit about switch op, before what goes by it: its failure is
-// the caller's. A store that keeps no audit keeps none (this hub's memory is all there is then). Never the code.
+// linkSwitchRecord persists an audit step independently of the caller's lifetime.
 func (h *Hub) linkSwitchRecord(ctx context.Context, c *busConn, mid, op, by, step string, more map[string]any) error {
 	ts := h.trustStore()
 	if ts == nil {
@@ -651,9 +653,7 @@ func (h *Hub) linkSwitchRecord(ctx context.Context, c *busConn, mid, op, by, ste
 	if by != "" {
 		detail["by"] = by
 	}
-	for k, v := range more {
-		detail[k] = v
-	}
+	maps.Copy(detail, more)
 	b, _ := json.Marshal(detail)
 	return ts.AddMachineAudit(context.WithoutCancel(ctx), mid, "link_switch", "manager:"+c.managerID(), b)
 }
@@ -661,13 +661,9 @@ func (h *Hub) linkSwitchRecord(ctx context.Context, c *busConn, mid, op, by, ste
 // linkSwitchRoute is the apps' start of a switch (devicewire.Routes): a signed-in full device's only (deviceRoutesRelayed).
 const linkSwitchRoute = "POST /api/v1/machines/{mid}/link-switch"
 
-// errLinkSwitchInProgress: the computer is switching to Persona Link; it is neither moved to another manager nor
-// removed until the switch ends (its manager runs it, and undoes it when it fails).
 var errLinkSwitchInProgress = refuseAdd(http.StatusConflict, "link_switch_in_progress", i18n.Err("hub-link_switch.in_progress"))
 
-// swapMachineKind sets computer mid's entry kind to kind, every other key as it was, when check (given the entry as
-// it is now) says yes: in its manager's own list for one it keeps (machines_kept.go), else in hub.json, then in the
-// running hub at once (kindLive). check's error is the answer, nothing written. h.machineAdd is held.
+// swapMachineKind compares and updates the keeper or disk entry before publishing the new kind.
 func (h *Hub) swapMachineKind(ctx context.Context, mid, kind string, check func(MachineConfig) error) error {
 	decoded := func(raw json.RawMessage) error {
 		var mc MachineConfig
@@ -682,6 +678,7 @@ func (h *Hub) swapMachineKind(ctx context.Context, mid, kind string, check func(
 		}
 		return err
 	}
+	// Serialize the disk edit with adds and renames.
 	err := editHubJSON(h.cfg.dir, func(o *jsonObject) error {
 		list, err := machineEntries(o)
 		if err != nil {
@@ -704,19 +701,13 @@ func (h *Hub) swapMachineKind(ctx context.Context, mid, kind string, check func(
 	return nil
 }
 
-// kindLive takes a hub.json computer's new kind into the running hub, as renameMachineLive a name: the entry it hands
-// the manager (which connects it the new way now), and so what the apps see once the manager reports it. No restart
-// waits for it (pendingRestart).
 func (h *Hub) kindLive(mid, kind string) {
 	h.editEntryLive(mid, func(mc *MachineConfig) { mc.Kind = kind })
 	h.devicesConfigChanged()
 	h.broadcastMachines() // and the mesh record
 }
 
-// adminLinkSwitchRoutes: the admin page's Machines switches a computer to Persona Link. The manager that connects it
-// answers, as for a device's POST /api/v1/machines/{mid}/link-switch (devicewire.Routes), told that a signed-in admin
-// session asks (assistantwire.AdminHeader). mux is the admin's signed-in routes: the session and the write's CSRF
-// token are checked before (admin.go).
+// adminLinkSwitchRoutes forwards the authenticated admin request to the machine's manager.
 func (h *Hub) adminLinkSwitchRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/admin/machines/{mid}/link-switch", func(w http.ResponseWriter, r *http.Request) {
 		mid := r.PathValue("mid")

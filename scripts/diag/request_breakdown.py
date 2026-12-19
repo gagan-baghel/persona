@@ -152,7 +152,7 @@ class Breakdown:
         compacted = False
         seen = set()
         instructions_seen = False
-        with open(path, errors="replace") as stream:
+        with open(path, encoding="utf-8-sig", errors="replace") as stream:
             for line in stream:
                 try:
                     entry = json.loads(line)

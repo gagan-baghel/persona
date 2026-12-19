@@ -1,114 +1,63 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/hub/rewind"
 )
 
 // POST /api/v1/sessions/{mid}/{sid}/rewind (#2436): go back in a Claude session to before one of its messages — the node
 // types Claude Code's /rewind into the session's terminal and walks its screens (node/rewind.go). That restores files
 // and removes the conversation after the message, so only a full device may ask; an answer-only device (the watch) and
-// the tokens an extension holds are refused here and by the lists of what they may call. The body is read field by
-// field: only the named fields reach the node, so a request cannot make it press anything else.
-//
-//	{"prompt": "<the message>", "occurrence": 1, "prompts_after": 0, "restore": "conversation"|"code_and_conversation"}
-//
-// occurrence counts the messages with this exact text from the end (1 = the last one), prompts_after the user's
-// messages that came after it (optional). Answers {"prompt", "restore", "code_restored", "input_cleared"}; the node's
-// refusals (dialog_open, input_draft, rewind_busy, rewind_unsupported, rewind_nothing, rewind_mismatch, rewind_failed)
-// are 409 with their code and a message to show.
+// the tokens an extension holds are refused here and by the lists of what they may call. The handler and its body
+// validation live in internal/hub/rewind; this binding supplies the hub's request context and node call.
 
-const (
-	rewindMaxPrompt = 256 << 10
-	rewindMaxCount  = 100000
-	// The node gives up after 90 s (node/rewind.go); the hub waits a little longer to hear why.
-	rewindTimeout = 100 * time.Second
-)
+// rewindMaxPrompt bounds the prompt text in tests that build an oversized body.
+const rewindMaxPrompt = rewind.MaxPrompt
 
+// rewindSession is the route's hub binding.
 func (h *Hub) rewindSession(w http.ResponseWriter, r *http.Request, m *Machine) {
-	if principalOf(r.Context()).Role != roleFull {
-		writeErr(w, http.StatusForbidden, errors.New("rewinding a session needs a full device"))
-		return
-	}
-	sid := r.PathValue("sid")
-	if paneAddress(sid) {
-		writeErr(w, http.StatusBadRequest, errors.New("a terminal opened by pane is not a session"))
-		return
-	}
-	var body struct {
-		Prompt          string             `json:"prompt"`
-		Occurrence      int                `json:"occurrence"`
-		PromptsAfter    *int               `json:"prompts_after"`
-		Restore         string             `json:"restore"`
-		TargetItemID    proto.ItemID       `json:"target_item_id"`
-		ExpectedHistory string             `json:"expected_history"`
-		Reason          proto.RewindReason `json:"reason"`
-	}
-	if err := decodeJSONBody(w, r, &body, rewindMaxPrompt+8<<10); err != nil {
-		writeBodyErr(w, err, errors.New("bad request body"))
-		return
-	}
-	hasTargetID := strings.TrimSpace(string(body.TargetItemID)) != ""
-	switch {
-	case !hasTargetID && (strings.TrimSpace(body.Prompt) == "" || len(body.Prompt) > rewindMaxPrompt):
-		writeErr(w, http.StatusBadRequest, errors.New("prompt or target_item_id is required"))
-		return
-	case len(body.Prompt) > rewindMaxPrompt:
-		writeErr(w, http.StatusBadRequest, errors.New("prompt is too long"))
-		return
-	case hasTargetID && len(body.TargetItemID) > 512:
-		writeErr(w, http.StatusBadRequest, errors.New("target_item_id is too long"))
-		return
-	case !hasTargetID && (body.Occurrence < 1 || body.Occurrence > rewindMaxCount):
-		writeErr(w, http.StatusBadRequest, errors.New("occurrence is required"))
-		return
-	case body.Occurrence < 0 || body.Occurrence > rewindMaxCount:
-		writeErr(w, http.StatusBadRequest, errors.New("occurrence is out of range"))
-		return
-	case body.PromptsAfter != nil && (*body.PromptsAfter < 0 || *body.PromptsAfter > rewindMaxCount):
-		writeErr(w, http.StatusBadRequest, errors.New("prompts_after is out of range"))
-		return
-	case body.Restore != "conversation" && body.Restore != "code_and_conversation":
-		writeErr(w, http.StatusBadRequest, errors.New("restore is conversation or code_and_conversation"))
-		return
-	case !body.Reason.Valid():
-		writeErr(w, http.StatusBadRequest, errors.New("reason must be rewind or edit"))
-		return
-	case len(body.ExpectedHistory) > 512:
-		writeErr(w, http.StatusBadRequest, errors.New("expected_history is too long"))
-		return
-	}
-	params := map[string]any{"session_id": sid, "restore": body.Restore}
-	if body.Prompt != "" {
-		params["prompt"] = body.Prompt
-	}
-	if body.Occurrence > 0 {
-		params["occurrence"] = body.Occurrence
-	}
-	if body.PromptsAfter != nil {
-		params["prompts_after"] = *body.PromptsAfter
-	}
-	if hasTargetID {
-		params["target_item_id"] = strings.TrimSpace(string(body.TargetItemID))
-	}
-	if body.ExpectedHistory != "" {
-		params["expected_history"] = body.ExpectedHistory
-	}
-	if body.Reason != "" {
-		params["reason"] = string(body.Reason)
-	}
-	out, ok := h.callNode(w, r, m, assistantwire.DeviceSessionRewind, params, rewindTimeout, "hub-rewind.outdated", nil)
-	if !ok {
-		return
-	}
-	if len(out) == 0 {
-		out = json.RawMessage(`{}`)
-	}
-	writeRawJSON(w, out)
+	rewind.Handler(rewindPort{h: h, m: m})(w, r)
 }
+
+// rewindPort is one request's access to the hub.
+type rewindPort struct {
+	h *Hub
+	m *Machine
+}
+
+func (p rewindPort) FullDevice(ctx context.Context) bool { return principalOf(ctx).Role == roleFull }
+
+func (p rewindPort) PaneAddress(id string) bool { return paneAddress(id) }
+
+func (p rewindPort) Decode(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
+	return decodeJSONBody(w, r, dst, limit)
+}
+
+func (p rewindPort) CallNode(w http.ResponseWriter, r *http.Request, method string, params any, timeout time.Duration, outdated string, onErr func(error) bool) (json.RawMessage, bool) {
+	var handle []func(error) bool
+	if onErr != nil {
+		handle = append(handle, onErr)
+	}
+	out, ok := p.h.callNode(w, r, p.m, method, params, timeout, outdated, nil, handle...)
+	if ok && method == assistantwire.DeviceSessionRewind {
+		p.h.sessionCache.Invalidate(p.m.cfg.ID, r.PathValue("sid"))
+	}
+	return out, ok
+}
+
+func (p rewindPort) WriteErr(w http.ResponseWriter, status int, err error) { writeErr(w, status, err) }
+
+func (p rewindPort) WriteBodyErr(w http.ResponseWriter, err, bad error) { writeBodyErr(w, err, bad) }
+
+func (p rewindPort) WriteErrCode(w http.ResponseWriter, status int, code string, err error) {
+	writeErrCode(w, status, code, err)
+}
+
+func (p rewindPort) WriteRawJSON(w http.ResponseWriter, out json.RawMessage) { writeRawJSON(w, out) }
+
+func (p rewindPort) WriteJSON(w http.ResponseWriter, v any) { writeJSON(w, v) }

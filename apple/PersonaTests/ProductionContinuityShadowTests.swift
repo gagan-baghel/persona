@@ -294,6 +294,20 @@ struct ProductionContinuityShadowTests {
         #expect(!shape.contains("1234567"))
         #expect(!shape.contains("982451653"))
     }
+
+    @Test func lightweightTipResetMatchesNativeAndCoreShadowWithoutMismatches() async throws {
+        let shadow = ProductionContinuityShadow.shared
+        let store = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "tip-reset-shadow-\(UUID())"))
+        let initial = [item(4900), item(5000)]
+        #expect(store.apply(.batch(.latest, items: initial, span: ItemSpan(history: "v1", to: 5000), backlog: true, hasMore: true)) == ChatStore.Gap.none)
+        #expect(store.apply(.batch(.pushed, items: [], span: ItemSpan(history: "v2", from: 5000, to: 5000))) == ChatStore.Gap.reload)
+        #expect(store.apply(.batch(.pushed, items: [], span: ItemSpan(history: "v2", from: 5000, to: 5000))) == ChatStore.Gap.none)
+        _ = store.apply(.batch(.reloaded, items: [item(4900), item(5001)], span: ItemSpan(history: "v2", to: 5001), hasMore: true))
+        let result = try await shadow.compare(store)
+        #expect(result.compared == 4)
+        #expect(result.mismatches == 0)
+        shadow.close(store)
+    }
 }
 
 private actor ContinuityFillResponses {

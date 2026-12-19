@@ -6,6 +6,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
+	"github.com/nwverse/persona/server/internal/assistant/readiness"
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -17,23 +32,8 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/ai"
-	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/nodeproto"
-	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// fakeHub is the hub as the assistant sees it in unit tests: its hello, the machines with their sessions, a node on
-// each that starts and continues conversations (s1, s2…; resume_only refuses one it doesn't know, like a transcript
-// that was cleaned up), a model (a Messages API the hello's "ai" points at, fakeModel), and what the assistant pushed
-// and reported. settings are the assistant's own a test service starts with (newTestService…).
 type fakeHub struct {
 	mu                 sync.Mutex
 	revokedDevices     map[string]bool
@@ -53,80 +53,77 @@ type fakeHub struct {
 	beforeAssistantSend func()
 	// beforeSessionGet runs once before checking an answer's destination, with no fake lock held.
 	beforeSessionGet func()
-	afterList        map[string]func()
-	sendHangs        bool
-	hello            Hello
-	settings         *Settings
-	launcherList     []proto.Launcher            // the nodes' launchers.list (nil: the list fails, so it can't be told)
-	zshrc            map[string][]proto.Launcher // a machine\'s own launchers.list (over launcherList)
+	// beforeSessionGetCall, when set, runs before every session.get with the requested machine and session_id,
+	// with no fake lock held.
+	beforeSessionGetCall func(machine, sessionID string)
+	beforeNodeCalls      map[string]func(context.Context, DeviceCall) error
+	afterList            map[string]func()
+	sendHangs            bool
+	hello                Hello
+	settings             *Settings
+	launcherList         []proto.Launcher            // the nodes' launchers.list (nil: the list fails, so it can't be told)
+	zshrc                map[string][]proto.Launcher // a machine\'s own launchers.list (over launcherList)
 	// hostLaunchers: a machine's launchers.list for a start in its engine host (the call names a host), answered as an
 	// engine that runs only its own launchers would (host_runtime, #8140).
-	hostLaunchers       map[string][]proto.Launcher
-	rcFiles             map[string]string                  // a machine's launchers.list rc_file (its shell follows: bash or zsh)
-	slowLaunchers       map[string]bool                    // a machine whose launchers.list answers only when the call gives up
-	launcherGate        chan struct{}                      // when set, every launchers.list answer waits for this gate
-	onLauncherModels    func(context.Context, string)      // before the requested launcher returns its models, under mu
-	failLauncherRefresh bool                               // launchers.list with refresh:true fails, ordinary reads still answer
-	launcherListParams  []map[string]any                   // launchers.list params in order
-	agentModels         map[string][]proto.AgentModel      // the nodes' launchers.models, by launcher
-	modelsLocked        map[string]string                  // launchers.models's locked, by launcher
-	managed             map[string][]proto.ManagedLauncher // what each node was given (launchers.managed)
+	hostLaunchers      map[string][]proto.Launcher
+	slowLaunchers      map[string]bool                    // a machine whose launchers.list answers only when the call gives up
+	launcherGate       chan struct{}                      // when set, every launchers.list answer waits for this gate
+	launcherListParams []map[string]any                   // launchers.list params in order
+	agentModels        map[string][]proto.AgentModel      // the nodes' launchers.models, by launcher
+	modelsLocked       map[string]string                  // launchers.models's locked, by launcher
+	managed            map[string][]proto.ManagedLauncher // what each node was given (launchers.managed)
 	// catalogNodes: the nodes take launchers.catalog (a node from before it answers unknown method); catalog is what each got.
-	catalogNodes       bool
-	catalog            map[string][]proto.ManagedLauncher
-	ownServices        map[string]proto.OwnServiceState // launchers.own_service by machine/agent (none: unknown method)
-	presets            []assistantwire.LauncherPreset
-	voice              []assistantwire.VoicePlugin
-	modelExts          []assistantwire.ModelExtension // plugins.models: the extensions granted models (model_rpc.go)
-	needTriage         []string
-	ownModels          bool // the test sets hello.Models itself: no fake model
-	dispatchSeparation string
-
-	dispatchMatch  string                       // optional response from the dispatch overlap judge
-	infoTagModel   bool                         // the service tags with information categories (Service.noInfoTag off)
-	devices        []Device                     // devices.list answers these when set (else one per machine with sessions)
-	devicesFull    bool                         // devices.list says its list is complete (a machine not in it was removed)
-	devicesOther   []string                     // devices.list's ids kept out of it (pending, leaving, absorbed)
-	sessions       map[string][]proto.Session   // by machine: the machines there are
-	sessionsFail   map[string]int               // by machine: sessions.list fails offline this many more times (then recovers)
-	itemsFail      int                          // session.items fails this many more times (then recovers)
-	itemsFailPlain int                          // one-turn completion reads without lazy_images fail this many times
-	items          []proto.Item                 // session.items answers this
-	sentItems      map[string][]proto.Item      // user transcript items written by successful assistant.send calls, by session_id
-	omitSentItems  bool                         // suppress sentItems writes to simulate RPC success without a transcript item
-	page           func(turns int) []proto.Item // when set, session.items answers with this instead (a real transcript's PageTurns)
-	pageTurns      bool                         // and only the last n turns of it to "turns": n, as the node does (else all of it)
-	itemsPage      int                          // > 0: session.items with after_seq pages them by seq, this many a page
-	calls          []DeviceCall
-	known          map[string]bool  // conversations the nodes have
-	made           int              // conversations started, for the next id
-	sends          []map[string]any // assistant.send params, and {"rename": params}
-	prepared       []map[string]any // assistant.prepare params
-	guestPrepared  []map[string]any // assistant.guest_prepare params
-	noGuest        bool             // the node is older than guest conversations: assistant.guest_prepare is unknown
-	larkCLI        bool
-	slowSnapshots  time.Duration // the connectors' live states come this late (nothing: there are none)
-	liveStates     []any         // the connectors' live states (connectors.snapshots), when they come at once
-	liveDelay      time.Duration // liveStates come this late instead (the ask's deadline still holds)
-	snapshotAsks   int           // connectors.snapshots calls
-	hungChannel    string        // the channel whose program never answers a send (hangChannel)
-	replies        []string      // the model's answers, in turn (the last one again when they run out)
-	answers        []fakeAnswer  // how each of those answers comes, in turn (none: at once and whole)
-	modelDown      bool          // the model's gateway answers 502 to the calls replies would answer: asked, never answering
-	modelRequests  int           // every model HTTP request, across all purposes
-	noModel        bool
-	asked          []modelCall
-	pushes         []Notification
-	failNotify     int              // notify.request fails this many more times as when the hub is away and nothing was kept
-	refuseNotify   error            // notify.request is the hub's refusal (answered) while set
-	notifyResult   NotifyResult     // the held/reason answer notify.request returns once it succeeds
-	events         []string         // the type of each event the apps were sent
-	onBroadcast    func()           // runs once an event is recorded, while Broadcast has not returned yet
-	liveEvents     []map[string]any // the meeting_live events as sent
-	snaps          []Snapshot
-
+	catalogNodes         bool
+	catalog              map[string][]proto.ManagedLauncher
+	ownServices          map[string]proto.OwnServiceState // launchers.own_service by machine/agent (none: unknown method)
+	presets              []assistantwire.LauncherPreset
+	voice                []assistantwire.VoicePlugin
+	modelExts            []assistantwire.ModelExtension // plugins.models: the extensions granted models (model_rpc.go)
+	needTriage           []string
+	ownModels            bool                         // the test sets hello.Models itself: no fake model
+	dispatchMatch        string                       // optional response from the dispatch overlap judge
+	infoTagModel         bool                         // the service tags with information categories (Service.noInfoTag off)
+	devices              []Device                     // devices.list answers these when set (else one per machine with sessions)
+	devicesFull          bool                         // devices.list says its list is complete (a machine not in it was removed)
+	devicesOther         []string                     // devices.list's ids kept out of it (pending, leaving, absorbed)
+	sessions             map[string][]proto.Session   // by machine: the machines there are
+	sessionsFail         map[string]int               // by machine: sessions.list fails offline this many more times (then recovers)
+	itemsFail            int                          // session.items fails this many more times (then recovers)
+	itemsFailPlain       int                          // one-turn completion reads without lazy_images fail this many times
+	items                []proto.Item                 // session.items answers this
+	sentItems            map[string][]proto.Item      // user transcript items written by successful assistant.send calls, by session_id
+	omitSentItems        bool                         // suppress sentItems writes to simulate RPC success without a transcript item
+	page                 func(turns int) []proto.Item // when set, session.items answers with this instead (a real transcript's PageTurns)
+	pageTurns            bool                         // and only the last n turns of it to "turns": n, as the node does (else all of it)
+	itemsPage            int                          // > 0: session.items with after_seq pages them by seq, this many a page
+	calls                []DeviceCall
+	known                map[string]bool  // conversations the nodes have
+	made                 int              // conversations started, for the next id
+	sends                []map[string]any // assistant.send params, and {"rename": params}
+	prepared             []map[string]any // assistant.prepare params
+	guestPrepared        []map[string]any // assistant.guest_prepare params
+	noGuest              bool             // the node is older than guest conversations: assistant.guest_prepare is unknown
+	larkCLI              bool
+	slowSnapshots        time.Duration // the connectors' live states come this late (nothing: there are none)
+	liveStates           []any         // the connectors' live states (connectors.snapshots), when they come at once
+	liveDelay            time.Duration // liveStates come this late instead (the ask's deadline still holds)
+	snapshotAsks         int           // connectors.snapshots calls
+	hungChannel          string        // the channel whose program never answers a send (hangChannel)
+	replies              []string      // the model's answers, in turn (the last one again when they run out)
+	answers              []fakeAnswer  // how each of those answers comes, in turn (none: at once and whole)
+	modelDown            bool          // the model's gateway answers 502 to the calls replies would answer: asked, never answering
+	modelRequests        int           // every model HTTP request, across all purposes
+	noModel              bool
+	asked                []modelCall
+	pushes               []Notification
+	failNotify           int              // notify.request fails this many more times as when the hub is away and nothing was kept
+	refuseNotify         error            // notify.request is the hub's refusal (answered) while set
+	notifyResult         NotifyResult     // the held/reason answer notify.request returns once it succeeds
+	events               []string         // the type of each event the apps were sent
+	onBroadcast          func()           // runs once an event is recorded, while Broadcast has not returned yet
+	liveEvents           []map[string]any // the meeting_live events as sent
+	snaps                []Snapshot
 	sessionsContextCheck bool // sessions.list rejects an expired caller context, as a real RPC does
-
 	// Agents a task starts (session.start a1, a2…) and what was sent to them; a machine offline, a node refusing.
 	starts       []map[string]any
 	agentSent    []map[string]any
@@ -158,13 +155,11 @@ type fakeHub struct {
 	stopped      []string         // session.stop's session ids without retire (a cancelled task's agent)
 	retireErr    error
 	tokens       map[string][]map[string]map[string]string // todo.sync_session_tokens, by machine, in order
-
 	// The hub's other apps as a test answers them (answerApp), and the calls they got.
 	apps     map[string]appAnswer
 	blocking map[string]bool // app methods whose answer runs outside the lock (answerAppBlocking)
 	appCalls []AppCall
-
-	inbox *fakeInbox // the inbox's sources (inbox_fake_test.go); nil: the hub has none
+	inbox    *fakeInbox // the inbox's sources (testkit_inbox_test.go); nil: the hub has none
 	// The Agents business's models (agents_*.go): the triage's answer ("": it fails) and the tab names', what they
 	// were asked; the sessions whose pushes are off, by machine.
 	triage      string
@@ -172,9 +167,10 @@ type fakeHub struct {
 	// infoTag answers the information tagging (info_tag.go): {"categories":[]} when empty; infoTagFails fails it.
 	infoTag                   string
 	infoTagFails              bool
+	infoTagModelDelay         time.Duration
 	outboundPrivacyModelDelay time.Duration
 	infoTagAsked              []modelCall
-	// captureSort answers sorting a quick capture (capture_sort.go): it fails when empty.
+	// captureSort answers sorting a quick capture (captures/capture_sort.go): it fails when empty.
 	captureSort      string
 	captureSortAsked []modelCall
 	// The Progress row's paraphrase of a report (report_line.go): its answer (none: an error), and what was asked.
@@ -206,7 +202,6 @@ type fakeHub struct {
 	// elsewhere: the conversations in another profile than meetingProfile, by id: a resume that asks for a config_dir
 	// fails, as the node refuses to move a conversation to another profile
 	elsewhere map[string]bool
-
 	// The launchers' health (launcher_health.go): launchers.check's answers by "machine/launcher" (none: it works),
 	// the checks and repairs asked for, launchers.repair's answer (nil: the node has no such method) and what a repair
 	// does to the checks.
@@ -219,39 +214,34 @@ type fakeHub struct {
 	// context: a check that takes its time; its error is the call's.
 	checkWait func(ctx context.Context) error
 	checkedAt []time.Time
-
 	// checkParams are the launchers.check params in order; oldCheck: the node runs the plain check whatever it is asked
 	// (no assistant_turn in its answer), as one without launcher_check_assistant_turn
 	checkParams []map[string]any
 	oldCheck    bool
-
-	repairs    []map[string]any
-	repairRes  *proto.LauncherRepair
-	onRepair   func(f *fakeHub)
-	onSend     func(f *fakeHub, p map[string]any) // runs (under the fake's lock) after each session.send
-	onSendOnce func(f *fakeHub, p map[string]any) // runs under the fake's lock when a once-only send is accepted
-	onStart    func(f *fakeHub, p map[string]any) // runs (under the fake's lock) when session.start arrives, before slowStart blocks
-	down       map[string]bool                    // machines listed as not connected (devices.list) while f.devices is nil
-	downLists  map[string]int                     // and for how many more devices.list answers a machine is listed so
-	onList     func(f *fakeHub, machine string)   // runs (under the fake's lock) before a sessions.list is answered, which then sends the list as it left it
+	repairs     []map[string]any
+	repairRes   *proto.LauncherRepair
+	onRepair    func(f *fakeHub)
+	onSend      func(f *fakeHub, p map[string]any) // runs (under the fake's lock) after each session.send
+	onSendOnce  func(f *fakeHub, p map[string]any) // runs under the fake's lock when a once-only send is accepted
+	onStart     func(f *fakeHub, p map[string]any) // runs (under the fake's lock) when session.start arrives, before slowStart blocks
+	down        map[string]bool                    // machines listed as not connected (devices.list) while f.devices is nil
+	downLists   map[string]int                     // and for how many more devices.list answers a machine is listed so
+	onList      func(f *fakeHub, machine string)   // runs (under the fake's lock) before a sessions.list is answered, which then sends the list as it left it
 	// onAssistantSend runs (under the fake's lock) when assistant.send arrives, before it is answered
 	onAssistantSend func(f *fakeHub, p map[string]any)
 	// assistantAnswer adds to assistant.send's answer (under the fake's lock): what a node says of a supervision round
 	// (node/assistant_round.go), for example.
 	assistantAnswer func(p map[string]any) map[string]any
 	// doctor is each machine's node.doctor claude-version detail (none: the report has no such check).
-	doctor      map[string]string
-	doctorState map[string]string // each machine's claude-version state ("unanswered": no version came this time)
-	// auth is claude.auth_status's answer by "machine/launcher" (nil: the node has no such method), and the
-	// questions it got. authBy, when set, answers claude.auth_status from the full RPC params.
-	auth       map[string]proto.ClaudeAuthStatus
-	authBy     func(device string, params map[string]any) proto.ClaudeAuthStatus
-	authAsked  []string
-	authParams []map[string]any
-	// authHold, when set, holds claude.auth_status's answer until it is closed (a node running a slow launcher).
-	authHold chan struct{}
+	doctor map[string]string
+	// auth is claude.auth_status's answer by "machine/launcher" (nil: the node has no such method).
+	auth map[string]proto.ClaudeAuthStatus
 	// nodes answer node methods on any machine, by method, before the answers below (answerNode).
 	nodes map[string]nodeAnswer
+	// loopbacks answer node methods the hub hands back to the manager, before nodes (answerNodeLoopback).
+	loopbacks map[string]nodeAnswer
+	// assistantSendHangs: assistant.send to a conversation is never answered and ends with the call's context.
+	assistantSendHangs bool
 }
 
 type modelCall struct{ System, User string }
@@ -259,7 +249,8 @@ type modelCall struct{ System, User string }
 func newFakeHub() *fakeHub {
 	// "Notify tasks from the main chat only in the main chat" is on by default (tasks from the main conversation are quiet, #1731).
 	return &fakeHub{sessions: map[string][]proto.Session{}, sessionsFail: map[string]int{}, known: map[string]bool{},
-		offline: map[string]bool{}, tokens: map[string][]map[string]map[string]string{}, managed: map[string][]proto.ManagedLauncher{}}
+		offline: map[string]bool{},
+		tokens:  map[string][]map[string]map[string]string{}, managed: map[string][]proto.ManagedLauncher{}}
 }
 
 // withMachine adds the assistant's machine "server" (no sessions yet).
@@ -268,7 +259,6 @@ func (f *fakeHub) withMachine() *fakeHub {
 	f.hello.Assistant.MachineID = "server"
 	return f
 }
-
 func (f *fakeHub) Hello(context.Context) (Hello, error) {
 	f.mu.Lock()
 	h, in := f.hello, f.inbox
@@ -313,7 +303,6 @@ type afterListCall struct{}
 func listHooked(ctx context.Context) context.Context {
 	return context.WithValue(ctx, afterListCall{}, true)
 }
-
 func (f *fakeHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method == assistantwire.DeviceChannelStart {
 		var request assistantwire.ChannelStartRequest
@@ -328,6 +317,14 @@ func (f *fakeHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 			return nil, err
 		}
 		p.Method, p.Params = DeviceAssistantSend, raw
+	}
+	f.mu.Lock()
+	before := f.beforeNodeCalls[p.Method]
+	f.mu.Unlock()
+	if before != nil {
+		if err := before(ctx, p); err != nil {
+			return nil, err
+		}
 	}
 	if p.Method == DeviceSessionsList {
 		f.mu.Lock()
@@ -344,9 +341,17 @@ func (f *fakeHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 		f.mu.Lock()
 		hook := f.beforeSessionGet
 		f.beforeSessionGet = nil
+		onGet := f.beforeSessionGetCall
 		f.mu.Unlock()
 		if hook != nil {
 			hook()
+		}
+		if onGet != nil {
+			var args struct {
+				SessionID string `json:"session_id"`
+			}
+			_ = json.Unmarshal(p.Params, &args)
+			onGet(p.Device, args.SessionID)
 		}
 	}
 	if p.Device == DeviceAll && p.Method == DeviceDevicesList {
@@ -373,11 +378,15 @@ func (f *fakeHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 	}
 	if p.Method == DeviceAssistantSend {
 		f.mu.Lock()
-		hook := f.beforeAssistantSend
+		hook, hangs := f.beforeAssistantSend, f.assistantSendHangs
 		f.beforeAssistantSend = nil
 		f.mu.Unlock()
 		if hook != nil {
 			hook()
+		}
+		if hangs {
+			<-ctx.Done()
+			return nil, ctx.Err()
 		}
 	}
 	if p.Method != DeviceSessionItems {
@@ -430,7 +439,6 @@ func (f *fakeHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 	}
 	return result, err
 }
-
 func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method == assistantwire.DeviceLaunchersCheck {
 		f.mu.Lock()
@@ -476,7 +484,7 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 		devices := f.devices
 		if devices == nil {
 			devices = []Device{}
-			for id := range f.sessions {
+			for _, id := range slices.Sorted(maps.Keys(f.sessions)) {
 				up := !f.down[id] && f.downLists[id] == 0
 				if f.downLists[id] > 0 {
 					f.downLists[id]--
@@ -493,6 +501,17 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 	if !ok {
 		return nil, fmt.Errorf("%w %q", ErrNoDevice, p.Device)
 	}
+	if answer := f.loopbacks[p.Method]; answer != nil {
+		out, err := func() (any, error) {
+			f.mu.Unlock() // the real hub holds no lock of its own across a call it hands back to the manager
+			defer f.mu.Lock()
+			return answer(p.Device, p.Params)
+		}()
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
+	}
 	if answer := f.nodes[p.Method]; answer != nil {
 		out, err := answer(p.Device, p.Params)
 		if err != nil {
@@ -503,6 +522,8 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 	var a map[string]any
 	_ = json.Unmarshal(p.Params, &a)
 	switch p.Method {
+	case proto.MethodWatchCheck:
+		return json.Marshal(proto.RoutineCheckResult{ExitCode: 0, OutputHash: strings.Repeat("0", 64)})
 	case "fs.stat":
 		var stats []map[string]string
 		for _, path := range a["paths"].([]any) {
@@ -514,7 +535,7 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 			return nil, f.failSendOnce[p.Device+"/"+sid]
 		}
 		f.sentOnce = append(f.sentOnce, a)
-		if id, _ := a["client_msg_id"].(string); strings.HasPrefix(id, "model-retry:") {
+		if id, _ := a["client_msg_id"].(string); strings.HasPrefix(id, "model-retry:") || strings.HasPrefix(id, "work-wake:") || strings.HasPrefix(id, "reanswer:") {
 			for _, prior := range f.agentSent {
 				if prior["client_msg_id"] == id {
 					return json.RawMessage(`{}`), nil
@@ -546,6 +567,13 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 			}
 		}
 		return json.Marshal(map[string]any{"ok": false})
+	case devicewire.MethodSessionsExists:
+		if f.offline[p.Device] || f.down[p.Device] {
+			return nil, fmt.Errorf("%s: %w", p.Device, apierr.ErrOffline)
+		}
+		sid, _ := a["session_id"].(string)
+		exists := slices.ContainsFunc(list, func(s proto.Session) bool { return sessionNamesID(s, sid) })
+		return json.Marshal(map[string]any{"exists": exists})
 	case DeviceSessionItems:
 		if after, ok := a["after_seq"].(float64); ok && f.itemsPage > 0 {
 			page := []proto.Item{}
@@ -623,7 +651,7 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 					external = append(external, l)
 				}
 			}
-			return json.Marshal(launcherListing{Source: proto.ExternalLauncherSource, Launchers: external})
+			return json.Marshal(models.LauncherListing{Source: proto.ExternalLauncherSource, Launchers: external})
 		}
 		if f.launcherGate != nil {
 			gate := f.launcherGate
@@ -642,19 +670,12 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 			f.mu.Lock()
 			return nil, ctx.Err()
 		}
-		if a["refresh"] == true && f.failLauncherRefresh {
-			return nil, errors.New("launcher refresh failed")
-		}
 		if host, _ := a["host"].(string); host != "" {
 			if l, ok := f.hostLaunchers[p.Device]; ok {
 				return json.Marshal(map[string]any{"launchers": l, "host": host, "host_runtime": true})
 			}
 		}
 		if l, ok := f.zshrc[p.Device]; ok {
-			if rc := f.rcFiles[p.Device]; rc != "" {
-				shell := map[bool]string{true: "bash", false: "zsh"}[strings.HasSuffix(rc, "bashrc")]
-				return json.Marshal(map[string]any{"launchers": l, "shell": shell, "rc_file": rc})
-			}
 			return json.Marshal(map[string]any{"launchers": l})
 		}
 		if f.launcherList == nil {
@@ -663,18 +684,12 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 		return json.Marshal(map[string]any{"launchers": f.launcherList})
 	case assistantwire.DeviceLaunchersModels:
 		name, _ := a["name"].(string)
-		if f.onLauncherModels != nil {
-			f.onLauncherModels(ctx, name)
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-		}
 		models := f.agentModels[name]
 		if models == nil {
 			models = []proto.AgentModel{}
 		}
 		return json.Marshal(proto.LauncherModels{Agent: launcherAgent(name), Models: models, Locked: f.modelsLocked[name]})
-	case DeviceLaunchersCatalog:
+	case models.DeviceLaunchersCatalog:
 		if !f.catalogNodes {
 			return nil, fmt.Errorf("unknown method %s", p.Method)
 		}
@@ -687,7 +702,7 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 		}
 		f.catalog[p.Device] = m.Launchers
 		return json.RawMessage(`{"ok":true}`), nil
-	case DeviceLaunchersOwnService:
+	case models.DeviceLaunchersOwnService:
 		agent, _ := a["agent"].(string)
 		st, ok := f.ownServices[p.Device+"/"+agent]
 		if !ok {
@@ -703,19 +718,6 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 		return json.RawMessage(`{"ok":true}`), nil
 	case assistantwire.DeviceClaudeAuthStatus:
 		name, _ := a["name"].(string)
-		f.authAsked = append(f.authAsked, p.Device+"/"+name)
-		f.authParams = append(f.authParams, maps.Clone(a))
-		if hold := f.authHold; hold != nil {
-			f.mu.Unlock()
-			select {
-			case <-hold:
-			case <-ctx.Done():
-			}
-			f.mu.Lock()
-		}
-		if f.authBy != nil {
-			return json.Marshal(f.authBy(p.Device, a))
-		}
 		if f.auth == nil {
 			return nil, errors.New("unknown method claude.auth_status")
 		}
@@ -724,10 +726,10 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 			st = proto.ClaudeAuthStatus{State: proto.ClaudeAuthUnknown, Reason: proto.ClaudeAuthUnreadable}
 		}
 		return json.Marshal(st)
-	case deviceNodeDoctor:
+	case readiness.NodeDoctor:
 		checks := []map[string]string{}
 		if detail, ok := f.doctor[p.Device]; ok {
-			checks = append(checks, map[string]string{"name": "claude-version", "status": "ok", "state": f.doctorState[p.Device], "detail": detail})
+			checks = append(checks, map[string]string{"name": "claude-version", "status": "ok", "detail": detail})
 		}
 		return json.Marshal(map[string]any{"ok": true, "checks": checks})
 	case assistantwire.DeviceAssistantDirectory:
@@ -889,13 +891,15 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 	}
 	return json.RawMessage(`{}`), nil
 }
-
 func (f *fakeHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
 	if err := f.hungAppCall(ctx, p); err != nil {
 		return nil, err
 	}
-	if f.inbox != nil { // outside the lock: a round calls back into the assistant
-		if out, ok, err := f.inbox.answer(ctx, p); ok {
+	f.mu.Lock()
+	in := f.inbox
+	f.mu.Unlock()
+	if in != nil { // outside the lock: a round calls back into the assistant
+		if out, ok, err := in.answer(ctx, p); ok {
 			return out, err
 		}
 	}
@@ -947,9 +951,6 @@ func (f *fakeHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, erro
 		if f.apps[p.AppID+" "+p.Method] == nil {
 			return json.Marshal(map[string]any{"tools": []proto.Tool{}})
 		}
-	case AppSettings + " " + SettingsList:
-		return json.Marshal(map[string]any{"settings": []Setting{{Key: "inbox.rules", Title: "收件箱分拣规则", About: "the rules",
-			Value: "a string", Actions: []string{"get", "set"}}}})
 	case AppSettings + " " + AppTool:
 		if f.apps[p.AppID+" "+p.Method] == nil { // else the test's answer (answerApp), below
 			return json.Marshal(proto.TextResult("the hub's: "+string(p.Params), false))
@@ -973,7 +974,6 @@ func (f *fakeHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, erro
 	}
 	return nil, fmt.Errorf("unexpected %s %s", p.AppID, p.Method)
 }
-
 func (f *fakeHub) NotifyRequest(_ context.Context, p NotifyRequest) (NotifyResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -992,7 +992,6 @@ func (f *fakeHub) NotifyRequest(_ context.Context, p NotifyRequest) (NotifyResul
 	f.pushes = append(f.pushes, p.Notification)
 	return f.notifyResult, nil
 }
-
 func (f *fakeHub) Broadcast(_ context.Context, b Broadcast) {
 	var ev struct {
 		Type string   `json:"type"`
@@ -1024,12 +1023,12 @@ func (f *fakeHub) CredentialRevoked(_ context.Context, id string) (bool, error) 
 
 func (f *fakeHub) InboxChanged(ctx context.Context, c assistantwire.InboxChanged) {
 	f.mu.Lock()
-	hook := f.inboxHook
+	hook, in := f.inboxHook, f.inbox
 	f.mu.Unlock()
 	if hook != nil {
 		hook(ctx)
 	}
-	if in := f.inbox; in != nil {
+	if in != nil {
 		in.mu.Lock()
 		in.changed = append(in.changed, c)
 		in.mu.Unlock()
@@ -1041,6 +1040,13 @@ func (f *fakeHub) InboxChanged(ctx context.Context, c assistantwire.InboxChanged
 
 func (f *fakeHub) Snapshot(_ context.Context, s Snapshot) (SnapshotResult, error) {
 	f.mu.Lock()
+	if n := len(f.snaps); n > 0 {
+		last := f.snaps[n-1]
+		if s.Epoch != "" && s.Epoch == last.Epoch && s.Seq > 0 && s.Seq <= last.Seq {
+			f.mu.Unlock()
+			return SnapshotResult{}, ErrStaleSnapshot
+		}
+	}
 	f.snaps = append(f.snaps, s)
 	hook := f.onTell
 	f.mu.Unlock()
@@ -1079,16 +1085,44 @@ func (f *fakeHub) forget(id string) {
 }
 
 // setSessions replaces the sessions machine has.
+// setFailStart makes every session.start fail with err; nil lets them start again.
+func (f *fakeHub) setFailStart(err error) {
+	f.mu.Lock()
+	f.failStart = err
+	f.mu.Unlock()
+}
+
 func (f *fakeHub) setSessions(machine string, list ...proto.Session) {
 	f.mu.Lock()
 	f.sessions[machine] = slices.Clone(list)
 	f.mu.Unlock()
 }
 
+// listSession adds an idle row for each of ids machine's node does not list yet, as a session that exists before a
+// test links it: PUT …/agents/{mid}/{sid} refuses one that a computer that is on does not list (#27110).
+func (f *fakeHub) listSession(machine string, ids ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, id := range ids {
+		if !slices.ContainsFunc(f.sessions[machine], func(s proto.Session) bool { return s.SessionID == id }) {
+			f.sessions[machine] = append(f.sessions[machine], proto.Session{MachineID: machine, SessionID: id,
+				Status: proto.StatusIdle, State: proto.StateIdle})
+		}
+	}
+}
+
+func init() { hookPromptSyncWait = 2 * time.Second } // a hook whose prompt never reaches a fake transcript waits this long
+
 func (f *fakeHub) setItems(items ...proto.Item) {
 	f.mu.Lock()
 	f.items = items
 	f.mu.Unlock()
+}
+
+func (f *fakeHub) infoTagCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.infoTagAsked)
 }
 
 func (f *fakeHub) lastSnapshot() Snapshot {
@@ -1140,7 +1174,7 @@ func (f *fakeHub) itemsReadAfter(from int) bool {
 	return false
 }
 
-// watcherReadAfter is the goroutine ("goroutine N") of the first run watcher (watchScheduledRun, through
+// watcherReadAfter is the goroutine ("goroutine N") of the first run watcher (WatchScheduledRun, through
 // waitTurnEnd's poll) that read sid's session after the first `from` calls, or "" when none did yet. Calls are logged
 // under the lock the sessions are, so that read saw every change made before `from` was taken.
 func (f *fakeHub) watcherReadAfter(from int, sid string) string {
@@ -1160,8 +1194,8 @@ func (f *fakeHub) watcherReadAfter(from int, sid string) string {
 func runWatcherGoroutine() (string, bool) {
 	buf := make([]byte, 1<<14)
 	stack := string(buf[:runtime.Stack(buf, false)])
-	header, _, _ := strings.Cut(stack, " [")
-	return header, strings.Contains(stack, ".watchScheduledRun(")
+	id, _, _ := strings.Cut(strings.TrimPrefix(stack, "goroutine "), " ") // the id alone: GOTRACEBACK=system adds a changing m=
+	return "goroutine " + id, strings.Contains(stack, ".WatchScheduledRun(")
 }
 
 func (f *fakeHub) callCount() int {
@@ -1176,105 +1210,119 @@ func (f *fakeHub) eventTypes() string {
 	return strings.Join(f.events, " ")
 }
 
-// memStore keeps settings as JSON, like Postgres does; it has no plans or feed (a hub without a database keeps those
-// in memory, as Service does with no store).
+var overrideDB, overrideRepos = platformtest.OverrideDB, platformtest.OverrideRepos // store fakes' replacements (#24085)
+
+// memStore adds the root package's outside directions to the shared in-memory settings and channel admissions.
 type memStore struct {
-	noPlans
-	mu                sync.Mutex
-	vals              map[string][]byte
-	outside           map[string]db.OutsideDirection
-	puts              int
-	channelAdmissions map[int64]db.ChannelAdmission
-	// failSetting: what reading a setting fails with (nil: it reads; set through setFailSetting).
-	failSetting error
-	// failPut: what writing settings fails with (nil: it writes; set through setFailPut); nothing is written then.
-	failPut error
-	// failKeys: what reading one key fails with, the other keys still reading (set through failKey).
-	failKeys map[string]error
-	// routing: the model_routing rows written (PutModelRouting).
-	routing []db.ModelRoutingRow
+	platformtest.ChannelStore
+	noPlanHistory
+	mu      sync.Mutex
+	outside map[string]db.OutsideDirection
 }
 
-// rawSetting returns a cloned copy of the raw JSON bytes stored for key under m.mu.
-func (m *memStore) rawSetting(key string) ([]byte, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	raw, ok := m.vals[key]
-	if !ok {
-		return nil, false
+// memStoreOf is a store holding vals, raw.
+func memStoreOf(vals map[string][]byte) *memStore {
+	st := &memStore{}
+	for key, raw := range vals {
+		st.SetRaw(key, raw)
 	}
-	return slices.Clone(raw), true
+	return st
 }
 
-// setRawSetting stores raw JSON bytes directly for key under m.mu without incrementing puts (for seeding raw or corrupt JSON).
-func (m *memStore) setRawSetting(key string, raw []byte) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.vals == nil {
-		m.vals = map[string][]byte{}
+func (m *memStore) ConfirmPendingPlacement(ctx context.Context, taskID, machine, sessionID string) (bool, error) {
+	if taskID == "" || machine == "" || sessionID == "" {
+		return false, nil
 	}
-	m.vals[key] = slices.Clone(raw)
-}
-
-// putCount returns the number of settings writes recorded under m.mu.
-func (m *memStore) putCount() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.puts
-}
-
-// snapshotRaw captures putCount and a cloned copy of key's stored JSON bytes atomically under m.mu.
-func (m *memStore) snapshotRaw(key string) (int, []byte) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.puts, slices.Clone(m.vals[key])
-}
-
-// setFailSetting makes reading every setting fail with err from now on; nil reads them again. It takes the lock, as the
-// manager's own goroutines (the space backfill's read of the to-dos, conversation_space_backfill.go) read settings
-// while a test runs.
-func (m *memStore) setFailSetting(err error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.failSetting = err
-}
-
-// failKey makes reading key fail with err from now on; nil reads it again.
-func (m *memStore) failKey(key string, err error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.failKeys == nil {
-		m.failKeys = map[string]error{}
+	var bestKey string
+	var best placement
+	for key, raw := range m.RawPrefix("placement.") {
+		var p placement
+		if json.Unmarshal(raw, &p) != nil {
+			continue
+		}
+		if p.TaskID != taskID || p.SessionID != "" || p.SchedulerAction != "" {
+			continue
+		}
+		if p.Status != "" && p.Status != placementStatusPending {
+			continue
+		}
+		match := p.Target == machine || p.Choice == machine ||
+			(p.Target == "" && p.Choice == "" && (p.Requested == "" || p.Requested == "auto" || p.Requested == machine))
+		if !match {
+			continue
+		}
+		if bestKey == "" || p.At.After(best.At) || (p.At.Equal(best.At) && p.ID > best.ID) {
+			bestKey, best = key, p
+		}
 	}
-	if err == nil {
-		delete(m.failKeys, key)
-	} else {
-		m.failKeys[key] = err
+	if bestKey == "" {
+		return false, nil
 	}
+	best.markChosen(machine, sessionID)
+	raw, err := json.Marshal(&best)
+	if err != nil {
+		return false, err
+	}
+	if err := m.PutPlacement(ctx, db.PlacementRow{
+		ID: best.ID, TaskID: best.TaskID, Machine: best.Choice, SessionID: best.SessionID, At: best.At, Decision: raw,
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// noPlanHistory is noPlans' answer to the two plan and feed reads platformtest.MemStore lacks. memStore cannot embed
+// noPlans beside platformtest.MemStore, as the methods both have would cancel out; embedding this keeps the two
+// methods one level deep in memStore, as they were with noPlans, so a store embedding both a memStore and another
+// noPlans store still resolves them (ownerActionAttributionStore).
+type noPlanHistory struct{}
+
+func (noPlanHistory) TaskPlansMadeSince(ctx context.Context, since time.Time) ([]db.TaskPlanRow, error) {
+	return noPlans{}.TaskPlansMadeSince(ctx, since)
+}
+
+func (noPlanHistory) FeedConversations(ctx context.Context, conversations, refs []string) (map[string][]string, error) {
+	return noPlans{}.FeedConversations(ctx, conversations, refs)
+}
+
+func (m *memStore) OutsideDirections(_ context.Context) (map[string]db.OutsideDirection, error) {
+	if read, _ := m.Failures(); read != nil {
+		return nil, read
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string]db.OutsideDirection, len(m.outside))
+	maps.Copy(out, m.outside)
+	return out, nil
+}
+
+// CreateOutsideDirection writes the direction's row and its settings together, or nothing.
+func (m *memStore) CreateOutsideDirection(ctx context.Context, id string, ref db.OutsideDirection, values map[string]any) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, write := m.Failures(); write != nil {
+		return write
+	}
+	if _, exists := m.outside[id]; exists {
+		return errors.New("outside direction already exists")
+	}
+	if err := m.PutSettings(ctx, values); err != nil {
+		return err
+	}
+	if m.outside == nil {
+		m.outside = map[string]db.OutsideDirection{}
+	}
+	m.outside[id] = ref
+	return nil
 }
 
 // noPlans is a store without the task_plans and assistant_feed tables.
 type noPlans struct{}
 
-func (m *memStore) PutPlacement(ctx context.Context, p db.PlacementRow) error {
-	return m.PutSetting(ctx, "placement."+p.ID, p.Decision)
-}
-
 func (noPlans) PutPlacement(context.Context, db.PlacementRow) error { return nil }
-
-func (m *memStore) PutModelRouting(_ context.Context, r db.ModelRoutingRow) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.routing = append(m.routing, r)
-	return nil
-}
-
-// modelRoutings are the model_routing rows written so far.
-func (m *memStore) modelRoutings() []db.ModelRoutingRow {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return slices.Clone(m.routing)
-}
 
 func (noPlans) PutModelRouting(context.Context, db.ModelRoutingRow) error { return nil }
 
@@ -1284,7 +1332,8 @@ func (noPlans) CreateTaskPlan(context.Context, db.TaskPlanRow) error {
 func (noPlans) TaskPlan(context.Context, string) (*db.TaskPlanRow, error) {
 	return nil, errors.New("no task_plans here")
 }
-func (noPlans) TaskPlans(context.Context, string) ([]db.TaskPlanRow, error) {
+func (noPlans) TaskPlans(context.Context, string) ([]db.TaskPlanRow, error) { return nil, nil }
+func (noPlans) TaskPlansMadeSince(context.Context, time.Time) ([]db.TaskPlanRow, error) {
 	return nil, nil
 }
 func (noPlans) TaskPlansByID(context.Context, []string) ([]db.TaskPlanRow, error) {
@@ -1314,177 +1363,20 @@ func (noPlans) FeedConversations(context.Context, []string, []string) (map[strin
 	return map[string][]string{}, nil
 }
 
-func (m *memStore) Setting(_ context.Context, key string, out any) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.failSetting != nil {
-		return false, m.failSetting
+// logCounter keeps s's log lines and answers how many contain part.
+func logCounter(s *Service) func(part string) int {
+	var mu sync.Mutex
+	var lines []string
+	s.logf = func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		lines = append(lines, fmt.Sprintf(format, args...))
 	}
-	if err := m.failKeys[key]; err != nil {
-		return false, err
+	return func(part string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return !strings.Contains(l, part) }))
 	}
-	b, ok := m.vals[key]
-	if !ok {
-		return false, nil
-	}
-	return true, json.Unmarshal(b, out)
-}
-
-func (m *memStore) SettingsPrefix(_ context.Context, prefix string) (map[string]json.RawMessage, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.failSetting != nil {
-		return nil, m.failSetting
-	}
-	values := map[string]json.RawMessage{}
-	for key, raw := range m.vals {
-		if !strings.HasPrefix(key, prefix) {
-			continue
-		}
-		if err := m.failKeys[key]; err != nil {
-			return nil, err
-		}
-		values[key] = append(json.RawMessage(nil), raw...)
-	}
-	return values, nil
-}
-
-func (m *memStore) setFailPut(err error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.failPut = err
-}
-
-func (m *memStore) PutSetting(_ context.Context, key string, v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.failPut != nil {
-		return m.failPut
-	}
-	if m.vals == nil {
-		m.vals = map[string][]byte{}
-	}
-	m.vals[key] = b
-	m.puts++
-	return nil
-}
-
-// PutSettings marshals every value before taking the lock and committing the complete batch.
-func (m *memStore) PutSettings(ctx context.Context, values map[string]any) error {
-	encoded := make(map[string][]byte, len(values))
-	for key, value := range values {
-		b, err := json.Marshal(value)
-		if err != nil {
-			return err
-		}
-		encoded[key] = b
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if m.failPut != nil {
-		return m.failPut
-	}
-	if m.vals == nil {
-		m.vals = map[string][]byte{}
-	}
-	for key, b := range encoded {
-		m.vals[key] = b
-	}
-	m.puts += len(encoded)
-	return nil
-}
-
-func (m *memStore) UpdateSetting(ctx context.Context, key string, edit func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := cmp.Or(m.failSetting, m.failKeys[key]); err != nil {
-		return nil, err
-	}
-	current := m.vals[key]
-	next, err := edit(slices.Clone(current))
-	if err != nil || next == nil {
-		return slices.Clone(current), err
-	}
-	if m.failPut != nil {
-		return nil, m.failPut
-	}
-	if m.vals == nil {
-		m.vals = map[string][]byte{}
-	}
-	m.vals[key] = slices.Clone(next)
-	m.puts++
-	return next, nil
-}
-
-func (m *memStore) TakeSetting(_ context.Context, key string, out any) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.failPut != nil {
-		return false, m.failPut
-	}
-	raw, ok := m.vals[key]
-	if !ok {
-		return false, nil
-	}
-	delete(m.vals, key)
-	return true, json.Unmarshal(raw, out)
-}
-
-func (m *memStore) OutsideDirections(_ context.Context) (map[string]db.OutsideDirection, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.failSetting != nil {
-		return nil, m.failSetting
-	}
-	out := make(map[string]db.OutsideDirection, len(m.outside))
-	for id, ref := range m.outside {
-		out[id] = ref
-	}
-	return out, nil
-}
-
-func (m *memStore) CreateOutsideDirection(ctx context.Context, id string, ref db.OutsideDirection, values map[string]any) error {
-	encoded := make(map[string][]byte, len(values))
-	for key, value := range values {
-		b, err := json.Marshal(value)
-		if err != nil {
-			return err
-		}
-		encoded[key] = b
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if m.failPut != nil {
-		return m.failPut
-	}
-	if _, exists := m.outside[id]; exists {
-		return errors.New("outside direction already exists")
-	}
-	if m.vals == nil {
-		m.vals = map[string][]byte{}
-	}
-	if m.outside == nil {
-		m.outside = map[string]db.OutsideDirection{}
-	}
-	for key, b := range encoded {
-		m.vals[key] = b
-	}
-	m.outside[id] = ref
-	m.puts += len(encoded) + 1
-	return nil
 }
 
 // newTestService is an assistant on f with an in-memory store.
@@ -1493,11 +1385,7 @@ func (m *memStore) CreateOutsideDirection(ctx context.Context, id string, ref db
 func testLogf(t testing.TB) func(string, ...any) {
 	var mu sync.Mutex
 	done := false
-	t.Cleanup(func() {
-		mu.Lock()
-		done = true
-		mu.Unlock()
-	})
+	t.Cleanup(func() { mu.Lock(); done = true; mu.Unlock() })
 	return func(format string, args ...any) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -1509,42 +1397,38 @@ func testLogf(t testing.TB) func(string, ...any) {
 
 func newTestService(t *testing.T, f *fakeHub) *Service {
 	t.Helper()
-	st := &memStore{}
-	return withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}))
+	return newServiceOn(t, f, &memStore{})
 }
 
 // newKBService is newTestService with a knowledge base in a directory of its own (kb.go), on as the hub says (its
 // hello's kb section, the defaults unless the test set one).
 func newKBService(t *testing.T, f *fakeHub) *Service {
 	t.Helper()
-	st := &memStore{}
-	f.mu.Lock()
-	if f.hello.KB == nil {
-		f.hello.KB = &KBSettings{}
-	}
-	f.mu.Unlock()
-	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), KB: &KBOptions{Dir: t.TempDir()}}))
-	t.Cleanup(s.kbEnd)
-	return s
+	return newKBServiceOn(t, f, &memStore{})
 }
 
 // newKBServiceOn is newKBService with st as its database.
 func newKBServiceOn(t *testing.T, f *fakeHub, st Store) *Service {
+	t.Helper()
+	return newKBServiceOnWithLog(t, f, st, testLogf(t))
+}
+
+func newKBServiceOnWithLog(t *testing.T, f *fakeHub, st Store, logf func(string, ...any)) *Service {
 	t.Helper()
 	f.mu.Lock()
 	if f.hello.KB == nil {
 		f.hello.KB = &KBSettings{}
 	}
 	f.mu.Unlock()
-	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), KB: &KBOptions{Dir: t.TempDir()}}))
-	t.Cleanup(s.kbEnd)
+	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: logf, KB: &knowledge.Options{Dir: t.TempDir()}}))
+	t.Cleanup(s.knowledge.End)
 	return s
 }
 
 // kbEng is s's knowledge base, open now.
 func kbEng(t *testing.T, s *Service) *kb.Engine {
 	t.Helper()
-	e, err := s.kbGet(context.Background())
+	e, err := s.knowledge.Get(context.Background())
 	if err != nil {
 		t.Fatalf("the knowledge base did not open: %v", err)
 	}
@@ -1566,17 +1450,43 @@ func storelessService(t testing.TB, f *fakeHub) *Service {
 // newServiceOn is an assistant on f with st as its database.
 func newServiceOn(t testing.TB, f *fakeHub, st Store) *Service {
 	t.Helper()
+	return newServiceOnOpts(t, f, st, Options{})
+}
+
+// newServiceOnOpts is newServiceOn with caller-supplied Options (such as Hub or Devices) installed before New starts
+// any background work.
+func newServiceOnOpts(t testing.TB, f *fakeHub, st Store, opts Options) *Service {
+	t.Helper()
 	if database, ok := st.(*db.DB); ok {
 		st = repositorystore.New(database)
 	}
-	return withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}))
+	opts.Hub = cmp.Or(opts.Hub, Hub(f))
+	if opts.Store == nil && st != nil {
+		opts.Store = func() Store { return st }
+	}
+	if opts.Logf == nil {
+		opts.Logf = testLogf(t)
+	}
+	return withSettings(t, f, New(opts))
 }
 
 // withSettings saves f.settings as s's own (none: s keeps what it has), and gives the hub's hello the fake model.
 func withSettings(t testing.TB, f *fakeHub, s *Service) *Service {
 	t.Helper()
+	t.Cleanup(func() { s.stopReceiptRechecks(); s.waitInboxTaskTerminal(); todosFlush.Delete(s) })
+	last := new(sync.Map)                                         // under 0, the push still settling: todosPushSoon arms one at a time
+	if s.tpush.SetAfterIfNil(func(d time.Duration, send func()) { // a cleanup's todosTold sends it sooner
+		run := sync.OnceFunc(send) // once: at d, or from todosTold if sooner
+		last.Store(0, run)
+		time.AfterFunc(d, run)
+	}) {
+		todosFlush.Store(s, last)
+	}
 	s.handoffs = newFailingHandoffStore(nil, nil, nil)
 	installTestTrackKinds(s)
+	if briefingCompiled() && !s.moduleRuntime.Current().SwitchedOff("briefing") {
+		s.backgroundComponents.briefing = s.newBriefing(testBriefing)
+	}
 	f.fakeModel(t)
 	// These tests are about what a plan does once it exists; what task_plan requires of a brief is task_brief_test.go's,
 	// which turns this off.
@@ -1594,7 +1504,7 @@ func withSettings(t testing.TB, f *fakeHub, s *Service) *Service {
 	s.noReportHold = true
 	// Legacy tests pre-populate synthetic shell/runtime launchers on fake hubs without opting each in;
 	// execution_discovered_test.go turns this off to exercise production opt-in directly.
-	s.discoveredAllowAll = true
+	s.models().AllowAllDiscovered(true)
 	// And with no information tagging (info_tag.go), as before it: its tests turn it on (f.infoTagModel).
 	s.noInfoTag = !f.infoTagModel
 	if f.settings != nil {
@@ -1610,6 +1520,14 @@ func setSettings(t testing.TB, s *Service, fn func(*Settings)) {
 		t.Fatal(err)
 	}
 	s.settingsChanged(context.Background())
+	s.waitSpaceBackfillScan()
+}
+
+func setCollaborationRoles(t testing.TB, s *Service, on bool) {
+	t.Helper()
+	if _, err := s.updateSettings(context.Background(), func(v *Settings) error { v.CollaborationRoles = &on; return nil }); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // todoNow is todo id as the assistant has it now ({} when there is none).
@@ -1636,8 +1554,20 @@ func onlyTodo(s *Service) Todo {
 // appAnswer is a test's answer to an app method's params. It runs under the fake's lock.
 type appAnswer func(params json.RawMessage) (any, error)
 
-// nodeAnswer is a test's answer to a node method's params on machine. It runs under the fake's lock.
+// nodeAnswer is a test's answer to a node method's params on machine. It runs under the fake's lock, so it must not
+// call the Service: nearly every Service path reads the hub's hello, which waits for that lock forever (#24233).
+// An answer that calls back is given to answerNodeLoopback.
 type nodeAnswer func(machine string, params json.RawMessage) (any, error)
+
+// beforeNodeCall runs hook before the normal fake reply, without holding the fake's lock.
+func (f *fakeHub) beforeNodeCall(method string, hook func(context.Context, DeviceCall) error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.beforeNodeCalls == nil {
+		f.beforeNodeCalls = map[string]func(context.Context, DeviceCall) error{}
+	}
+	f.beforeNodeCalls[method] = hook
+}
 
 // answerNode has the machines' nodes answer method with answer.
 func (f *fakeHub) answerNode(method string, answer nodeAnswer) {
@@ -1647,6 +1577,18 @@ func (f *fakeHub) answerNode(method string, answer nodeAnswer) {
 		f.nodes = map[string]nodeAnswer{}
 	}
 	f.nodes[method] = answer
+}
+
+// answerNodeLoopback has the hub hand method back to the manager, as it does for a conversation the manager serves:
+// answer runs without the fake's lock, so it may call the Service, whose own hub calls then reach the fake as usual.
+// The call is recorded and its machine checked like any other; answerNode's answer for the same method is not asked.
+func (f *fakeHub) answerNodeLoopback(method string, answer nodeAnswer) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.loopbacks == nil {
+		f.loopbacks = map[string]nodeAnswer{}
+	}
+	f.loopbacks[method] = answer
 }
 
 // answerApp has the hub answer app's method with answer.
@@ -1797,10 +1739,6 @@ func launcherAgent(name string) string {
 	return "claude"
 }
 
-// fakeModel is the model the API purposes run on (manager.json's "ai" in the hello, unless the test set the models
-// itself): a Messages API that answers a tab's name with f.tabReply, the Agents triage with f.triage and the done
-// judge with f.judge (each an error when empty), and the others with f.replies in turn (an error with noModel),
-// keeping what was asked.
 func (f *fakeHub) fakeModel(t testing.TB) {
 	t.Helper()
 	f.mu.Lock()
@@ -1832,6 +1770,8 @@ func (f *fakeHub) fakeModel(t testing.TB) {
 		}
 		f.mu.Lock()
 		reply, fail, down, delay, stop := "", false, false, time.Duration(0), "end_turn"
+		var judgeBy func(string) string
+		var judgeFails bool
 		var tabModelGate <-chan struct{}
 		var tabModelEntered chan struct{}
 		switch {
@@ -1842,10 +1782,11 @@ func (f *fakeHub) fakeModel(t testing.TB) {
 		case strings.HasPrefix(in.System, "You tag a piece of text"): // information tagging (info_tag.go)
 			f.infoTagAsked = append(f.infoTagAsked, modelCall{in.System, user})
 			reply, fail = cmp.Or(f.infoTag, `{"categories":[]}`), f.infoTagFails
+			delay = f.infoTagModelDelay
 			if strings.Contains(in.System, "proposed for delivery outside Persona") {
 				delay = f.outboundPrivacyModelDelay
 			}
-		case strings.HasPrefix(in.System, "You sort a note the owner jotted down"): // quick capture (capture_sort.go)
+		case strings.HasPrefix(in.System, "You sort a note the owner jotted down"): // quick capture (captures/capture_sort.go)
 			f.captureSortAsked = append(f.captureSortAsked, modelCall{in.System, user})
 			reply, fail = f.captureSort, f.captureSort == ""
 		case strings.Contains(in.System, "起一个待办标题"): // a task's todo (todo_titles.go): none unless the test gives one
@@ -1866,21 +1807,15 @@ func (f *fakeHub) fakeModel(t testing.TB) {
 		case strings.Contains(in.System, `{"lessons":[`): // the lessons of an accepted task (task_lessons.go), in any language
 			f.lessonsAsked = append(f.lessonsAsked, modelCall{in.System, user})
 			reply, fail = f.lessons, f.lessons == ""
-		case strings.HasPrefix(in.System, strings.TrimSpace(prompts.RenderDispatchSeparation())):
-			reply = cmp.Or(f.dispatchSeparation, `{"separate":false}`)
 		case strings.HasPrefix(in.System, dispatchReuse):
 			reply = cmp.Or(f.dispatchMatch, `{"candidate":0}`)
 		case strings.HasSuffix(strings.TrimSpace(in.System), jsonOnly):
 			f.judged++
 			f.judgeAsked = append(f.judgeAsked, user)
-			reply, fail, delay = f.judge, f.judge == "", f.judgeDelay
-			if f.judgeBy != nil {
-				reply = f.judgeBy(user)
-				fail = reply == ""
-			}
+			reply, fail, delay, judgeBy = f.judge, f.judge == "", f.judgeDelay, f.judgeBy
 			if f.judgeFails > 0 {
 				f.judgeFails--
-				fail = true
+				judgeFails = true
 			}
 		case f.noModel:
 			fail = true
@@ -1896,6 +1831,13 @@ func (f *fakeHub) fakeModel(t testing.TB) {
 			down = f.modelDown
 		}
 		f.mu.Unlock()
+		if judgeBy != nil {
+			reply = judgeBy(user)
+			fail = reply == ""
+		}
+		if judgeFails {
+			fail = true
+		}
 		if tabModelEntered != nil {
 			close(tabModelEntered)
 		}
@@ -1956,17 +1898,16 @@ func nodePagePrompt(it proto.Item) bool {
 	return it.ClientMsgID != "" || it.From != "" || prompts.ParseInjected(it.Text) == nil
 }
 
-// fakeAnswer is how the fake model gives one answer: after delay (a caller that gives up first gets none), stopping for
-// stop ("": end_turn; "max_tokens": cut off).
+// fakeAnswer delays a fake model answer and optionally stops it as max_tokens.
 type fakeAnswer struct {
 	delay time.Duration
 	stop  string
 }
 
 // modelRecordOf is what s's model configuration has purpose set to.
-func modelRecordOf(t *testing.T, s *Service, purpose string) modelRecord {
+func modelRecordOf(t *testing.T, s *Service, purpose string) models.ModelRecord {
 	t.Helper()
-	r, err := s.modelRecord(context.Background(), purpose)
+	r, err := s.models().ModelRecord(context.Background(), purpose)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1977,19 +1918,22 @@ func modelRecordOf(t *testing.T, s *Service, purpose string) modelRecord {
 func setModel(t *testing.T, s *Service, purpose string, b ModelBinding) {
 	t.Helper()
 	r := modelRecordOf(t, s, purpose)
-	if err := s.saveModel(context.Background(), purpose, modelRecord{Revision: r.Revision, Binding: b}); err != nil {
+	if err := s.models().SaveModel(context.Background(), purpose, models.ModelRecord{Revision: r.Revision, Binding: b}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// todosTold waits (real time) until no {"type":"todos"} waits for the rest of its write (todosPushSoon): the events
-// the apps were sent so far include every to-do change made so far.
+var todosFlush sync.Map // *Service -> *sync.Map: its {"type":"todos"} push still settling (withSettings)
+
+// todosTold waits until no {"type":"todos"} waits for the rest of its write (todosPushSoon), in real time in a test; in
+// a cleanup it sends the one still settling at once. The events the apps were sent include every to-do change so far.
 func todosTold(t testing.TB, s *Service) {
 	t.Helper()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(2 * time.Millisecond) { // sleep-ok: waits for the settle timer
-		s.tpush.mu.Lock()
-		n := s.tpush.sending
-		s.tpush.mu.Unlock()
+		if last, ok := todosFlush.Load(s); ok && t.Context().Err() != nil { // a cleanup's: t.Context() ends before them
+			last.(*sync.Map).Range(func(k, run any) bool { last.(*sync.Map).Delete(k); go run.(func())(); return true }) // not here: the 5 s below bounds a stuck send
+		}
+		n := s.tpush.Sending()
 		if n == 0 {
 			return
 		}

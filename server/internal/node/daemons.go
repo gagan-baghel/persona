@@ -43,6 +43,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -216,7 +217,7 @@ type daemonRun struct {
 
 // daemonsPath is the config beside the runtime socket: ~/.persona/daemons.json for the node's own socket.
 func (rh *RuntimeHost) daemonsPath() string {
-	return filepath.Join(filepath.Dir(rh.path), "daemons.json")
+	return filepath.Join(rh.dataDir, "daemons.json")
 }
 
 // reservedID: id belongs to a daemon in the config (a runtime on the socket may not use it).
@@ -230,7 +231,9 @@ func (rh *RuntimeHost) reservedID(id string) bool {
 // startDaemons dials the configured daemons until ctx ends, reading the config again every so often (daemonTimings).
 func (rh *RuntimeHost) startDaemons(ctx context.Context) {
 	rh.syncDaemons(ctx)
+	rh.bgWG.Add(1)
 	go func() {
+		defer rh.bgWG.Done()
 		t := time.NewTicker(rh.daemonTimings().reload)
 		defer t.Stop()
 		for {
@@ -271,7 +274,7 @@ func (rh *RuntimeHost) syncDaemons(ctx context.Context) {
 		if want == nil {
 			want = map[string]daemonConfig{}
 		}
-		if st, err := os.Stat(path); err == nil && st.Mode().Perm()&0o077 != 0 {
+		if st, err := os.Stat(path); err == nil && osproc.PosixFileMode && st.Mode().Perm()&0o077 != 0 {
 			for _, c := range want {
 				if c.Token != "" {
 					rh.logger.Printf("daemons: %s holds a token and others can read it; chmod 600 it", path)
@@ -309,7 +312,9 @@ func (rh *RuntimeHost) syncDaemons(ctx context.Context) {
 				prev = s
 			}
 		}
+		rh.bgWG.Add(1)
 		go func() {
+			defer rh.bgWG.Done()
 			// A changed daemon's old connection leaves first: the new one would find its own id still taken.
 			if prev != nil {
 				<-prev.done
@@ -397,6 +402,7 @@ func (rh *RuntimeHost) dialDaemon(ctx context.Context, c daemonConfig) (connecte
 	stream := &wsStream{c: ws, ctx: lctx}
 	l := &daemonLink{cfg: c}
 	l.dp = rpc.New("n", stream)
+	l.dp.Cancels = map[string]bool{"session.start": true, "session.items": true, "session.item": true, "session.image": true}
 	l.rp = rpc.New("d", linkEnd)
 	l.dp.OnRequest = l.fromDaemon
 	l.dp.OnEvent = l.fromDaemonEvent
@@ -436,7 +442,7 @@ func (rh *RuntimeHost) dialDaemon(ctx context.Context, c daemonConfig) (connecte
 			}
 		}
 	}()
-	rh.serveConn(lctx, nodeEnd, c.ID)
+	rh.serveConn(lctx, nodeEnd, c.ID, "")
 	end(errors.New("closed"))
 	l.dp.Close(io.EOF)
 	l.rp.Close(io.EOF)
@@ -575,7 +581,7 @@ func (l *daemonLink) fromDaemon(ctx context.Context, method string, params json.
 		if f, ok := res["features"].([]any); ok {
 			kept := []any{}
 			for _, x := range f {
-				if !slices.Contains([]any{"resume_argv", runtimeHandover, "transcript", "launchers", "modes", "resume", "codex_thread", "unlisted_transcripts", "workspaces"}, x) {
+				if !slices.Contains([]any{"resume_argv", runtimeHandover, "transcript", "launchers", "modes", "resume", "codex_thread", "agy_conversation", "unlisted_transcripts", "workspaces"}, x) {
 					kept = append(kept, x)
 				}
 			}
@@ -634,7 +640,7 @@ func (l *daemonLink) a2aTool(ctx context.Context, method string, params json.Raw
 		return nil, errUnsupportedForDaemons("tools without an owned session")
 	}
 	p.Name = compat.MCPToolIdentity(p.Name)
-	if method == "mcp.call" && !assistantwire.IsA2ATool(p.Name) {
+	if method == "mcp.call" && !assistantwire.IsA2ATool(p.Name) && p.Name != assistantwire.ExpandEventTool {
 		return nil, errUnsupportedForDaemons("non-A2A tools")
 	}
 	var res json.RawMessage
@@ -697,7 +703,7 @@ func (l *daemonLink) row(s map[string]json.RawMessage) (map[string]json.RawMessa
 	}
 	s["session_id"] = rawJSON(outer)
 	// No terminal of this machine's, and no name but the config's (the node labels its sessions).
-	for _, k := range []string{"pane_id", "resume_argv", "transcript", "codex_thread", "tab_id", "workspace_id", "agent_label"} {
+	for _, k := range []string{"pane_id", "resume_argv", "transcript", "codex_thread", "agy_conversation", "tab_id", "workspace_id", "agent_label"} {
 		delete(s, k)
 	}
 	var space string
@@ -742,7 +748,7 @@ func (l *daemonLink) fromDaemonEvent(event string, params json.RawMessage) {
 			}
 		}
 		_ = l.rp.Notify("runtime.sessions", map[string]any{"sessions": out})
-	case "session.items", "session.delta", "usage.report":
+	case "session.items", "session.delta", "session.live", "usage.report":
 		var p map[string]json.RawMessage
 		if json.Unmarshal(params, &p) != nil || p == nil {
 			return

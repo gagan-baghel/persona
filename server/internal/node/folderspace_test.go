@@ -3,9 +3,12 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -17,6 +20,20 @@ func sessionsByID(list []proto.Session) map[string]proto.Session {
 		out[s.SessionID] = s
 	}
 	return out
+}
+
+// writeTranscriptIn writes a Claude transcript that ran in cwd, of the desktop app or of the command line.
+func writeTranscriptIn(t *testing.T, dir, id, cwd, entrypoint string) {
+	t.Helper()
+	where, _ := json.Marshal(cwd)
+	body := fmt.Sprintf(`{"type":"user","uuid":"u1","timestamp":"2026-11-05T07:31:12Z","cwd":%s,"entrypoint":%q,"message":{"role":"user","content":[{"type":"text","text":"hello"}]}}`+"\n"+
+		`{"type":"assistant","uuid":"a1","timestamp":"2026-11-05T07:31:20Z","entrypoint":%q,"message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`+"\n", where, entrypoint, entrypoint)
+	p := filepath.Join(dir, id+".jsonl")
+	if err := os.WriteFile(p, []byte(body+strings.Repeat(" ", 4096)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(p, at, at)
 }
 
 // #13533, as seen on a Mac: Claude Code Agents run in the herdr workspace rooted in a folder, and the Claude desktop app
@@ -191,7 +208,7 @@ func TestPlaceInFolders(t *testing.T) {
 	for i := range list {
 		kinds[i] = list[i].SpaceKind
 	}
-	placeInFolders(list, workspaces, host.Herdr, physical)
+	placeInFolders(list, workspaces, host.Herdr, physical, nil)
 	for i, w := range want {
 		s := list[i]
 		if s.SpaceID != w.id || s.SpaceName != w.name || s.SpaceIndex != w.index || s.ParentSpaceID != w.parent || s.SpaceKind != kinds[i] {
@@ -203,7 +220,7 @@ func TestPlaceInFolders(t *testing.T) {
 	// A list with no session whose space stands for a folder is not looked at: no workspace, no path.
 	n, _ := testNode(t)
 	quiet := []proto.Session{space(host.Herdr, "w1", "app"), {SessionID: "none"}}
-	n.joinFolderSpaces(quiet)
+	n.joinFolderSpaces(quiet, nil)
 	if quiet[0].SpaceID != "w1" || quiet[1].SpaceID != "" {
 		t.Errorf("a list with no folder space changed: %+v", quiet)
 	}

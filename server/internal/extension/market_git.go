@@ -161,7 +161,7 @@ func gitReadsConfigEnv(ctx context.Context) error {
 // syncGit brings the clone to the branch's latest commit (cloning it the first time).
 func (m *Market) syncGit(ctx context.Context) error {
 	if m.Dir == "" {
-		return errors.New("这个 hub 没有地方放 git 市场")
+		return errors.New("这个 Persona 服务器没有地方放 git 市场")
 	}
 	dir := m.checkout()
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {

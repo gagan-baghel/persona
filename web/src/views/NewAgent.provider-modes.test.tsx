@@ -13,10 +13,14 @@ vi.mock("../lib/current-assistant", async () => {
   const store = (await import("../lib/store")) as unknown as { useStore: <T>(select: (s: { machines: unknown[] }) => T) => T };
   return { useScopedMachines: () => store.useStore((s) => s.machines) };
 });
+// since #29558 NewAgent's Add computer entry loads ui-placements-client, which subscribes to these when it loads; no test sends one
 vi.mock("../lib/store", () => ({
   getState: () => state,
   useStore: (selector: (value: typeof state) => unknown) => selector(state),
   hubHas: (features: string[], feature: string, unknown = false) => (features.length ? features.includes(feature) : unknown),
+  onUIPlacementMessage: () => () => {},
+  onHubEvent: () => () => {},
+  onAppSocket: () => () => {},
 }));
 vi.mock("react-dom", async (original) => ({ ...(await original<typeof import("react-dom")>()), createPortal: (children: React.ReactNode) => children }));
 const launched = vi.hoisted(() => [] as Record<string, unknown>[]);
@@ -43,10 +47,17 @@ const button = (text: string) => [...document.body.querySelectorAll("button")].f
 const providerField = () => document.body.querySelector<HTMLElement>("[data-testid=new-agent-provider-modes]");
 const choices = (el: HTMLElement | null) => [...(el?.querySelectorAll<HTMLButtonElement>("[role=radio]") ?? [])].map((b) => [b.textContent?.trim(), b.getAttribute("aria-checked")]);
 
+/** Advanced options are a fold whose fields mount when it opens: open() opens it, as these tests work in its fields. */
+async function openAdvanced() {
+  const header = document.querySelector<HTMLButtonElement>('[data-testid="new-agent-advanced"] > button[aria-expanded]');
+  if (header?.getAttribute("aria-expanded") === "false") await act(async () => header.click());
+}
+
 async function open(launcher: string, key: string) {
   localStorage.setItem("new.launcher.mac", launcher);
   act(() => root.render(<NewAgent key={key} open onClose={() => {}} />));
   await flush();
+  await openAdvanced();
 }
 
 beforeEach(() => {
@@ -92,7 +103,7 @@ describe("New agent on a launcher that lists its permission modes", () => {
     act(() => button("完全访问").click());
     expect(choices(providerField())).toEqual([["跟随启动器", "false"], ["完全访问", "true"]]);
     expect(providerField()!.parentElement!.textContent).toContain("完全访问：编辑文件和执行命令均不会向你确认");
-    const summary = document.querySelector('[data-testid="new-agent-advanced"] summary')!;
+    const summary = document.querySelector('[data-testid="new-agent-advanced"] > button[aria-expanded]')!;
     expect(summary.textContent).toContain("完全访问");
     expect(summary.textContent).not.toContain("计划模式");
     act(() => button("启动").click());

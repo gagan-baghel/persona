@@ -84,6 +84,12 @@ internal fun GlassPlanCard(
                         enabled = !busy)
                 },
             )
+            PlanSecondOpinionSection(
+                plan = plan,
+                manager = host.manager,
+                reviewApi = host.review,
+                enabled = !busy,
+            )
         }
     }
 }

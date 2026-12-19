@@ -9,7 +9,7 @@ import persona.core.contracts.SessionKey
 // this regroups to-dos or works out a state: the hub's tree is the one answer, and these only pick from it.
 
 /** The To-dos page's sections when grouped by direction: the tree's order, groups without a task left out. */
-fun DirectionTree.todoSections(): List<Direction> = directions.filter { it.tasks.isNotEmpty() }
+fun DirectionTree.todoSections(): List<Direction> = homes.filter { it.tasks.isNotEmpty() }
 
 /**
  * The To-dos page's rows grouped by direction: each section of [todoSections] with the page's rows for its tasks, in the
@@ -25,7 +25,9 @@ fun <T> DirectionTree.todoRows(placed: Map<String, T>, isDone: (T) -> Boolean): 
 
 /** Every agent the tree places (children too), by the session it opens. */
 fun DirectionTree.agentKeys(): Set<SessionKey> =
-    directions.flatMap { d -> d.tasks.flatMap { t -> t.agents.flatMap(DirectionAgent::flatten) } }.mapTo(LinkedHashSet()) { it.openKey }
+    homes.flatMap { home ->
+        home.tasks.flatMap { it.agents.flatMap(DirectionAgent::flatten) } + home.sessions.filterNot { it.assistant }
+    }.mapTo(LinkedHashSet()) { it.openKey }
 
 /** The key a fold remembers for a direction's row ([id]: its leader conversation, or the main one for the secretary). */
 fun directionFoldKey(id: String) = "direction:$id"

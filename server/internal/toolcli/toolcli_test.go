@@ -56,6 +56,8 @@ func (f *fakeNode) call(_ context.Context, name string, args any) (proto.ToolRes
 			return text(map[string]any{"name": "ex", "call": map[string]any{"tool": "example_say", "args": map[string]any{"text": words}}})
 		}
 		return text(map[string]any{"name": "ex", "exit": 2, "stderr": "no command " + argv[0].(string)})
+	case "schedule_routine":
+		return proto.TextResult(`{"ok":true}`, false), nil
 	case "example_list":
 		if f.limited {
 			return proto.TextResult("Telegram 限流中，37 秒后再试", true), nil
@@ -345,5 +347,98 @@ func TestStdinOverLimit(t *testing.T) {
 	if code, _, errOut := run(t, f, strings.Repeat("a", stdinMost), "--cli", "example", "say", "-"); code != exitOK || len(f.calls) != 2 ||
 		!strings.Contains(f.calls[1], `"text":"aaa`) || len(f.calls[1]) < stdinMost {
 		t.Fatalf("text at the limit: %d %q %d calls", code, errOut, len(f.calls))
+	}
+}
+
+func TestCommandLineOptionTerminatorAndPlanArgs(t *testing.T) {
+	t.Cleanup(func() { call = realCall })
+	var calls []string
+	var planJSON string
+	call = func(_ context.Context, name string, args any) (proto.ToolResult, error) {
+		b, _ := json.Marshal(args)
+		calls = append(calls, name+" "+string(b))
+		if name == "example_cli" {
+			return proto.TextResult(planJSON, false), nil
+		}
+		return proto.TextResult(`{"ok":true}`, false), nil
+	}
+
+	// Words after "--" belong to the connector command line and must not be consumed as --format.
+	planJSON = `{"name":"ex","call":{"tool":"example_say","args":{"text":"--format=yaml"}}}`
+	var out, errOut bytes.Buffer
+	if code := Main(context.Background(), []string{"--cli", "example", "say", "--", "--format=yaml"}, strings.NewReader(""), &out, &errOut); code != exitOK {
+		t.Fatalf("-- terminator: exit %d, stderr %q", code, errOut.String())
+	}
+	if len(calls) != 2 || calls[0] != `example_cli {"argv":["say","--","--format=yaml"]}` {
+		t.Fatalf("calls after --: %v", calls)
+	}
+
+	// Null call.args in a connector plan normalizes to {} rather than forwarding literal null.
+	calls = nil
+	planJSON = `{"name":"ex","call":{"tool":"example_list","args":null}}`
+	out.Reset()
+	errOut.Reset()
+	if code := Main(context.Background(), []string{"--cli", "example", "list"}, strings.NewReader(""), &out, &errOut); code != exitOK {
+		t.Fatalf("null plan args: exit %d, stderr %q", code, errOut.String())
+	}
+	if len(calls) != 2 || calls[1] != `example_list {}` {
+		t.Fatalf("null plan args calls: %v, want example_list {}", calls)
+	}
+
+	// Non-object call.args in a connector plan fails before invoking the target tool.
+	calls = nil
+	planJSON = `{"name":"ex","call":{"tool":"example_list","args":[1]}}`
+	out.Reset()
+	errOut.Reset()
+	if code := Main(context.Background(), []string{"--cli", "example", "list"}, strings.NewReader(""), &out, &errOut); code != exitFailed || len(calls) != 1 {
+		t.Fatalf("array plan args: exit %d, calls %v, stderr %q", code, calls, errOut.String())
+	}
+}
+
+func TestCommandLineReadDeadlineAndRenderInterrupt(t *testing.T) {
+	oldRead := readTimeout
+	t.Cleanup(func() {
+		readTimeout = oldRead
+		call = realCall
+	})
+	readTimeout = 40 * time.Millisecond
+
+	call = func(ctx context.Context, name string, _ any) (proto.ToolResult, error) {
+		if name == "example_cli" {
+			return proto.TextResult(`{"name":"ex","call":{"tool":"a2a_get"}}`, false), nil
+		}
+		<-ctx.Done()
+		return proto.ToolResult{}, os.ErrDeadlineExceeded
+	}
+	var out, errOut bytes.Buffer
+	tctx, tcancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer tcancel()
+	code := Main(tctx, []string{"--cli", "example", "status"}, strings.NewReader(""), &out, &errOut)
+	if tctx.Err() != nil {
+		t.Fatalf("--cli read ignored readTimeout (40ms) and ran into parent 250ms deadline: exit %d, stderr %q", code, errOut.String())
+	}
+	if code != exitUnavailable || !strings.Contains(errOut.String(), "a2a_get got no answer within 40ms") || strings.Contains(errOut.String(), "not reachable") {
+		t.Fatalf("--cli read timeout: exit %d, stderr %q", code, errOut.String())
+	}
+
+	// Interrupting the final --format text render call exits 130 (interrupted), not 1 (failed).
+	ctx, cancel := context.WithCancel(context.Background())
+	call = func(cctx context.Context, name string, args any) (proto.ToolResult, error) {
+		b, _ := json.Marshal(args)
+		if name == "example_cli" && strings.Contains(string(b), `"render"`) {
+			cancel()
+			<-cctx.Done()
+			return proto.ToolResult{}, cctx.Err()
+		}
+		if name == "example_cli" {
+			return proto.TextResult(`{"name":"ex","call":{"tool":"example_list"},"render":"list"}`, false), nil
+		}
+		return proto.TextResult(`{"items":[]}`, false), nil
+	}
+	out.Reset()
+	errOut.Reset()
+	code = Main(ctx, []string{"--cli", "example", "--format", "text", "list"}, strings.NewReader(""), &out, &errOut)
+	if code != exitInterrupted || !strings.HasPrefix(errOut.String(), "ex: interrupted:") {
+		t.Fatalf("interrupted render: exit %d, stderr %q", code, errOut.String())
 	}
 }

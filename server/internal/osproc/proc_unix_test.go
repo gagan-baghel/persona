@@ -72,25 +72,30 @@ func TestStopGroupTakesTheChildren(t *testing.T) {
 
 // SessionGroupAttr puts the child in a session (and so a process group) of its own, with no controlling terminal,
 // and StopGroup still ends it (#3265).
+// A child a node starts itself and the conversation a runner hosts both lead a session and group of their own.
 func TestSessionGroupAttrHasItsOwnSession(t *testing.T) {
-	cmd := exec.Command("sleep", "30")
-	cmd.SysProcAttr = SessionGroupAttr()
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	pid := cmd.Process.Pid
-	// golang.org/x/sys/unix: Linux's syscall package has no Getsid.
-	if sid, err := unix.Getsid(pid); err != nil || sid != pid {
-		t.Fatalf("session %d (%v), want the child's own %d", sid, err, pid)
-	}
-	if pgid, err := syscall.Getpgid(pid); err != nil || pgid != pid {
-		t.Fatalf("process group %d (%v), want the child's own %d", pgid, err, pid)
-	}
-	if err := StopGroup(pid, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Wait(); err == nil {
-		t.Fatal("StopGroup did not end it")
+	for name, attr := range map[string]func() *syscall.SysProcAttr{"SessionGroupAttr": SessionGroupAttr, "HostedChildAttr": HostedChildAttr} {
+		t.Run(name, func(t *testing.T) {
+			cmd := exec.Command("sleep", "30")
+			cmd.SysProcAttr = attr()
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			pid := cmd.Process.Pid
+			// golang.org/x/sys/unix: Linux's syscall package has no Getsid.
+			if sid, err := unix.Getsid(pid); err != nil || sid != pid {
+				t.Fatalf("session %d (%v), want the child's own %d", sid, err, pid)
+			}
+			if pgid, err := syscall.Getpgid(pid); err != nil || pgid != pid {
+				t.Fatalf("process group %d (%v), want the child's own %d", pgid, err, pid)
+			}
+			if err := StopGroup(pid, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Wait(); err == nil {
+				t.Fatal("StopGroup did not end it")
+			}
+		})
 	}
 }
 

@@ -7,6 +7,7 @@
 // arriving at once), where it stops following and the row stays put.
 
 import { t } from "../i18n";
+import { isScrollbarTrackPress, type ScrollbarPressInput } from "./chat-scroll-fsm";
 
 export interface ScrollAnchor {
   /** Which edge of the element is held: a header's top, or a work row's bottom when it folds from its "Collapse" button. */
@@ -94,11 +95,9 @@ export function leavesOnKey(m: { key: string; scrollHeight: number; clientHeight
   return UP_KEYS.has(m.key) && scrollable(m);
 }
 
-/** A press on the view's own scroll bar: the target is the view itself and the point is past its content width. */
-export function isScrollbarPress(m: { targetIsView: boolean }): boolean {
-  // a press on the view itself, not on what is in it: overlay scroll bars (macOS, iOS) sit inside clientWidth, so
-  // where the press landed horizontally says nothing
-  return m.targetIsView;
+/** A press on the view's own scroll bar track/gutter, excluding empty centering side margins when layout geometry is available. */
+export function isScrollbarPress(m: ScrollbarPressInput): boolean {
+  return isScrollbarTrackPress(m);
 }
 
 /** A scroll bar dragged up: the offset went up by more than SCROLLBAR_DEAD_ZONE *and* the end is out of view. Content
@@ -106,7 +105,8 @@ export function isScrollbarPress(m: { targetIsView: boolean }): boolean {
  *  browser clamping it to the new end, but the view is still at the end then: that is not the reader leaving. It used
  *  to count whenever a press on the view had no release yet (a scroll bar press often sends none), and following
  *  ended by itself while the reader sat at the end (#19453). */
-export function leavesOnScrollbarDrag(m: { dragging: boolean; delta: number; gap: number }): boolean {
+export function leavesOnScrollbarDrag(m: { dragging: boolean; delta: number; gap: number; buttons?: number }): boolean {
+  if (m.buttons === 0) return false;
   return m.dragging && m.delta < -SCROLLBAR_DEAD_ZONE && m.gap > REPIN_AT_BOTTOM;
 }
 

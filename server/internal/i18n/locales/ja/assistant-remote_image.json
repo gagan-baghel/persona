@@ -1,7 +1,7 @@
 {
   "forbidden": "返信の画像を読み込めるのは、フルアクセスでペアリングされたデバイスだけです。",
   "bad_url": "この画像のアドレスは読み込めません。http と https のアドレスだけに対応しています。",
-  "address_not_allowed": "この画像のアドレスはインターネット上にないため、hub は取得しません。",
+  "address_not_allowed": "この画像のアドレスはインターネット上にないため、Persona サーバーは取得しません。",
   "too_large": "この画像は大きすぎて読み込めません。",
   "unsupported_type": "このアドレスは JPEG、PNG、GIF、WebP、HEIC、AVIF の画像ではありません。",
   "bad_image": "この画像を読み取れませんでした。",

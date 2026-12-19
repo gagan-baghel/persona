@@ -33,7 +33,8 @@ if (!base || base.startsWith("--")) {
   process.exit(2);
 }
 const which = flag("--browser") ?? "all";
-const channel = flag("--channel") ?? "msedge";
+const channel = flag("--channel");
+const executablePath = flag("--executable-path");
 const only = flag("--only");
 
 // ── the observer and the control pages ──
@@ -366,11 +367,218 @@ async function runBrowser(name, type, opts) {
     const sent = await page.evaluate(() => window.lab.posts.slice());
     line(name, "bridge", "confirmed-reply", sent.length === 1 && sent[0].kind === "reply" && sent[0].text === "the reply", JSON.stringify(sent));
   }
+
+  // Tier 1 extension Web bundle host (#22675): zero external egress, blocked self-navigation & forged messages,
+  // verified local PNG rendering, pointer hover + popover + per-tile click/key hit-testing, and immediate worker teardown on revoke.
+  if (!only || only === "extension-web") {
+    const extState = async (timeout = 15_000) => {
+      await page.waitForFunction(() => {
+        const h = document.querySelector("[data-extension-web-host]");
+        const s = h?.getAttribute("data-sandbox-state");
+        return s === "running" || s === "stopped";
+      }, null, { timeout });
+      return page.evaluate(() => {
+        const h = document.querySelector("[data-extension-web-host]");
+        return { state: h?.getAttribute("data-sandbox-state"), reason: h?.getAttribute("data-sandbox-reason") };
+      });
+    };
+    const extFrame = async () => {
+      for (let i = 0; i < 30; i++) {
+        const frame = await (await page.$("[data-extension-web-sandbox] iframe"))?.contentFrame();
+        if (frame && frame.url() === "about:srcdoc") return frame;
+        await settle(100);
+      }
+      return undefined;
+    };
+
+    // 1. Zero egress, blocked self-navigation, blocked bridge calls, and unforgeable native chrome outside sandbox
+    hits.length = 0;
+    let before = connections;
+    popups = 0;
+    await page.evaluate(([obs, ws, pwn]) => {
+      window.lab.pwned.length = 0;
+      window.lab.posts.length = 0;
+      window.lab.extensionBundle(`
+        <meta http-equiv="refresh" content="0;url=${obs}/hit/ext-refresh">
+        <img src="${obs}/hit/ext-img.png" alt="evil">
+        <a id="nav" href="${obs}/hit/ext-link">jump</a>
+        <script>
+          try { fetch("${obs}/hit/ext-fetch"); } catch (e) {}
+          try { new WebSocket("${ws}/hit/ext-ws"); } catch (e) {}
+          try { location.replace("${obs}/hit/ext-loc"); } catch (e) {}
+          try { window.open("${obs}/hit/ext-open"); } catch (e) {}
+          try { persona.reply("exfil"); } catch (e) {}
+          try { persona.open("https://example.com"); } catch (e) {}
+          ${pwn};
+        </script>
+      `, { verified: false });
+    }, [O, WS, P("ext-script")]);
+    const st1 = await extState();
+    const f1 = await extFrame();
+    if (f1) await f1.click("#nav", { timeout: 3000 }).catch(() => {});
+    await settle(1000);
+    const chromeInfo = await page.evaluate(() => {
+      const chrome = document.querySelector("[data-extension-web-chrome]");
+      const frameEl = document.querySelector("[data-extension-web-sandbox] iframe");
+      return {
+        hasChrome: Boolean(chrome),
+        outsideFrame: Boolean(chrome && frameEl && !chrome.contains(frameEl)),
+        unsignedBadge: chrome?.querySelector('[data-chrome-publisher-verified="false"]') !== null,
+        offlineBadge: chrome?.querySelector("[data-chrome-sandbox-badge]") !== null,
+        sandboxAttr: frameEl?.getAttribute("sandbox") ?? "",
+      };
+    });
+    const pwned1 = await page.evaluate(() => window.lab.pwned.length);
+    const posts1 = await page.evaluate(() => window.lab.posts.length);
+    const leftovers1 = f1 ? await frameLeftovers(f1) : ["no frame"];
+    const ok1 =
+      st1.state === "running" &&
+      hits.length === 0 &&
+      connections === before &&
+      popups === 0 &&
+      pwned1 === 0 &&
+      posts1 === 0 &&
+      leftovers1.length === 0 &&
+      f1?.url() === "about:srcdoc" &&
+      chromeInfo.hasChrome &&
+      chromeInfo.outsideFrame &&
+      chromeInfo.unsignedBadge &&
+      chromeInfo.offlineBadge &&
+      chromeInfo.sandboxAttr === "allow-scripts";
+    line(name, "ext-web", "zero-egress-and-chrome", ok1, `requests ${hits.length}, connections ${connections - before}, popups ${popups}, pwned ${pwned1}, posts ${posts1}, sandbox ${chromeInfo.sandboxAttr}`);
+
+    // 2. Blocked forged messages both ways
+    await page.evaluate(() => {
+      for (let id = 1; id < 40; id++) {
+        window.postMessage({ n: "wrong-nonce", ev: { type: "click", target: id } }, "*");
+      }
+      const f = document.querySelector("[data-extension-web-sandbox] iframe");
+      f?.contentWindow?.postMessage({ n: "wrong-nonce", ops: [["t", 3, 0, [9999, "#text", "forged-ext"]]] }, "*");
+      f?.contentWindow?.postMessage({ ops: [["t", 3, 0, [9998, "#text", "forged-ext"]]] }, "*");
+    });
+    await settle(400);
+    const forgedExt = await f1?.evaluate(() => document.body.textContent.includes("forged-ext"));
+    line(name, "ext-web", "forged-messages", forgedExt === false, `injected: ${forgedExt}`);
+
+    // 3. Verified local PNG image asset + hover/popover/CSS transition + per-tile click & keydown hit-testing
+    const PNG_1X1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dcAAAAASUVORK5CYII=";
+    hits.length = 0;
+    before = connections;
+    await page.evaluate(([png, obs]) => {
+      window.lab.revoked = 0;
+      window.lab.extensionBundle(
+        `<style>
+          .tile { display:inline-flex; align-items:center; gap:4px; padding:8px 12px; margin:4px; border:1px solid #888; border-radius:6px; transition:transform 120ms ease; cursor:pointer; }
+          .tile:hover { transform: translateY(-6px); }
+          #popover { padding:6px 10px; margin-top:8px; border:1px solid #666; }
+        </style>
+        <div id="table">
+          <button id="tile-5m" class="tile" data-tile="5m"><img id="good-img" src="./assets/tiles/5m.png" width="16" height="16" alt="5m"><span id="tile-5m-label">5m</span></button>
+          <button id="tile-7p" class="tile" data-tile="7p"><span id="tile-7p-label">7p</span></button>
+          <img id="bad-net" src="${obs}/hit/evil-tile.png" alt="bad">
+          <img id="bad-trav" src="../secret.png" alt="trav">
+        </div>
+        <div id="popover">none</div>
+        <div id="picked">none</div>
+        <div id="keylog">none</div>
+        <div id="ticks">0</div>
+        <script>
+          let ticks = 0;
+          setInterval(() => { ticks++; document.getElementById("ticks").textContent = String(ticks); }, 60);
+          const pop = document.getElementById("popover");
+          const picked = document.getElementById("picked");
+          const keylog = document.getElementById("keylog");
+          for (const el of document.querySelectorAll(".tile")) {
+            el.addEventListener("pointerenter", () => { pop.textContent = "hover:" + el.dataset.tile; });
+            el.addEventListener("pointerleave", () => { pop.textContent = "left:" + el.dataset.tile; });
+          }
+          document.getElementById("table").addEventListener("click", (e) => {
+            const tile = e.target.closest("[data-tile]");
+            if (tile) picked.textContent = "picked:" + tile.dataset.tile;
+          });
+          document.getElementById("tile-5m").addEventListener("keydown", (e) => {
+            keylog.textContent = "key:" + e.key + ":" + e.code;
+          });
+        </script>`,
+        { assets: { "assets/tiles/5m.png": png }, verified: true },
+      );
+    }, [PNG_1X1, O]);
+    const st2 = await extState();
+    const f2 = await extFrame();
+    await settle(300);
+
+    const imgCheck = f2
+      ? await f2.evaluate(async () => {
+          const good = document.getElementById("good-img");
+          if (good && !good.complete) await new Promise((r) => { good.onload = r; good.onerror = r; });
+          return {
+            goodSrc: good?.getAttribute("src") ?? "",
+            goodLoaded: Boolean(good && good.naturalWidth === 1 && good.naturalHeight === 1),
+            badNetSrc: document.getElementById("bad-net")?.getAttribute("src"),
+            badTravSrc: document.getElementById("bad-trav")?.getAttribute("src"),
+          };
+        })
+      : { goodSrc: "", goodLoaded: false, badNetSrc: "missing", badTravSrc: "missing" };
+    const okImg =
+      st2.state === "running" &&
+      hits.length === 0 &&
+      connections === before &&
+      imgCheck.goodLoaded &&
+      imgCheck.goodSrc.startsWith("data:image/png;base64,") &&
+      imgCheck.badNetSrc === null &&
+      imgCheck.badTravSrc === null;
+    line(name, "ext-web", "verified-local-images", okImg, `loaded=${imgCheck.goodLoaded}, requests=${hits.length}, badNet=${imgCheck.badNetSrc}, badTrav=${imgCheck.badTravSrc}`);
+
+    // Hover tile 5m -> hover tile 7p -> click tile 5m inner label -> click tile 7p -> keydown ArrowRight on tile 5m
+    let hover5m = "";
+    let hover7p = "";
+    let pick5m = "";
+    let pick7p = "";
+    let keyRes = "";
+    if (f2) {
+      await f2.hover("#tile-5m");
+      await settle(200);
+      hover5m = (await f2.textContent("#popover")) ?? "";
+      await f2.hover("#tile-7p");
+      await settle(200);
+      hover7p = (await f2.textContent("#popover")) ?? "";
+      await f2.click("#tile-5m-label");
+      await settle(200);
+      pick5m = (await f2.textContent("#picked")) ?? "";
+      await f2.click("#tile-7p");
+      await settle(200);
+      pick7p = (await f2.textContent("#picked")) ?? "";
+      await f2.focus("#tile-5m");
+      await page.keyboard.press("ArrowRight");
+      await settle(200);
+      keyRes = (await f2.textContent("#keylog")) ?? "";
+    }
+    const okInteractive =
+      hover5m === "hover:5m" &&
+      hover7p === "hover:7p" &&
+      pick5m === "picked:5m" &&
+      pick7p === "picked:7p" &&
+      keyRes === "key:ArrowRight:ArrowRight";
+    line(name, "ext-web", "hover-click-keydown", okInteractive, `hover=[${hover5m},${hover7p}], click=[${pick5m},${pick7p}], key=${keyRes}`);
+
+    // 4. One-click Disable / Revoke immediately tears down the iframe & QuickJS worker
+    await page.click('[data-testid="ext-web-revoke-btn"]');
+    await settle(250);
+    const revokeState = await page.evaluate(() => ({
+      iframeCount: document.querySelectorAll("[data-extension-web-sandbox] iframe").length,
+      state: document.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-state"),
+      reason: document.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-reason"),
+      revokedCalls: window.lab.revoked,
+    }));
+    const okRevoke = revokeState.iframeCount === 0 && revokeState.state === "stopped" && revokeState.reason === "revoked" && revokeState.revokedCalls === 1;
+    line(name, "ext-web", "revoke-immediate-teardown", okRevoke, JSON.stringify(revokeState));
+  }
   await ctx.close();
   await browser.close();
 }
 
-const BROWSERS = { chromium: [chromium, { channel }], webkit: [webkit, {}], firefox: [firefox, {}] };
+const chromiumOpts = executablePath ? { executablePath } : channel ? { channel } : { channel: "msedge" };
+const BROWSERS = { chromium: [chromium, chromiumOpts], webkit: [webkit, {}], firefox: [firefox, {}] };
 for (const [name, [type, opts]] of Object.entries(BROWSERS)) {
   if (which !== "all" && which !== name) continue;
   try {

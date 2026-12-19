@@ -1,11 +1,23 @@
 package persona.core.contracts.api
 
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 // Settings › Translation (docs/android/android.md "Translation", the iOS Translator.swift, the web's lib/translate.ts): when it is on, content not
 // in the target language is translated by the hub's translation model: mail (on by default) and the Feishu chats picked
 // in settings (none by default: there are too many messages).
+
+/** How a reply's translation displays in chat: under each block (bilingual) or replacing the reply's words. */
+enum class ReplyTranslationMode(val wire: String) {
+    Bilingual("bilingual"),
+    Translation("translation");
+
+    companion object {
+        fun fromWire(value: String?): ReplyTranslationMode =
+            if (value == Translation.wire) Translation else Bilingual
+    }
+}
 
 /** A Feishu chat whose messages are translated; its name is kept for the settings list. */
 @Serializable
@@ -19,6 +31,7 @@ data class TranslationPrefs(
     val target: String = DEFAULT_TARGET,
     val mail: Boolean = true,
     val chats: List<TranslateChat> = emptyList(),
+    val replyMode: ReplyTranslationMode = ReplyTranslationMode.Bilingual,
 ) {
     /** Mail gets translated now. */
     val translatesMail: Boolean get() = enabled && mail
@@ -66,11 +79,64 @@ data class MailTranslation(val subject: String, val text: String, val clipped: B
 /** The hub's translation of a mail item, done as it came in (`translations[target]` on the inbox item). */
 data class ItemTranslation(val subject: String, val preview: String)
 
-/** The manager's translations (`server/internal/assistant/inbox_translate.go`), relayed by the hub. */
+/**
+ * One block of a reply as split by the manager for streaming translation (`inbox_translate_stream.go`):
+ * concatenating `prefix + source` for every block followed by `suffix` reproduces the original reply verbatim.
+ */
+@Serializable
+data class ReplyTranslationBlock(
+    val id: String,
+    val kind: String = "",
+    val prefix: String = "",
+    val source: String = "",
+    val cont: String? = null,
+)
+
+/** One event in a streaming reply translation (`start`, `delta`, `end`, `wait`, `error`, or `done`). */
+@Serializable
+data class ReplyTranslationEvent(
+    val type: String,
+    val id: String? = null,
+    val text: String? = null,
+    val kept: Boolean = false,
+    val target: String? = null,
+    val blocks: List<ReplyTranslationBlock>? = null,
+    val suffix: String? = null,
+    val code: String? = null,
+    val error: String? = null,
+    @SerialName("retry_after") val retryAfter: Int? = null,
+)
+
+/**
+ * Response of `POST /api/v1/translate/message`: either a streaming job (`id`, `events`, `next`) or an older
+ * hub/manager's non-streaming whole translation (`text`, with `id == null`).
+ */
+@Serializable
+data class ReplyTranslationAnswer(
+    val id: String? = null,
+    val events: List<ReplyTranslationEvent> = emptyList(),
+    val next: Int = 0,
+    val text: String? = null,
+)
+
+/** The manager's translations (`server/internal/assistant/inboxtranslate/inbox_translate.go`), relayed by the hub. */
 interface TranslationTransport {
     /** `POST /api/v1/translate {texts, target}`: short texts in order, "" where the model gave nothing. */
     suspend fun translate(texts: List<String>, target: String): List<String>
 
     /** `POST /api/v1/translate/mail {account_id, uid, mailbox, target}`. */
     suspend fun translateMail(account: String, uid: Long, mailbox: String, target: String): MailTranslation
+
+    /** `POST /api/v1/translate/message {text, target, stream: true}` (or legacy `{text}` from older hubs). */
+    suspend fun startReplyTranslation(text: String, target: String): ReplyTranslationAnswer =
+        throw UnsupportedOperationException("startReplyTranslation is not supported")
+
+    /** `POST /api/v1/translate/message {id, after}`: held up to 1.5 s by the hub until events arrive. */
+    suspend fun pollReplyTranslation(id: String, after: Int): ReplyTranslationAnswer =
+        throw UnsupportedOperationException("pollReplyTranslation is not supported")
+
+    /** `POST /api/v1/translate/message {id, cancel: true}`: stops the running translation on the hub. */
+    suspend fun cancelReplyTranslation(id: String) {
+        throw UnsupportedOperationException("cancelReplyTranslation is not supported")
+    }
 }

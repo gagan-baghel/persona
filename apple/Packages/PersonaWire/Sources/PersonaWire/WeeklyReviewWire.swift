@@ -504,20 +504,23 @@ public nonisolated enum WeeklyReviewMeetingState: Codable, Hashable, Sendable {
 /// read (RFC 3339 starts, soonest first), whatever the state, so a booked meeting can be moved and a declined one
 /// booked after all: none overlaps a timed to-do (other than the meeting's own) or the owner's quiet hours. Once
 /// booked, at is the time its to-do says now (moving the to-do on the calendar moves the meeting) and todo_id that
-/// to-do; deleting the to-do offers times again. minutes is how long it lasts.
+/// to-do; deleting the to-do offers times again. minutes is how long it lasts. call is what came of the booked time's
+/// call once it has come (#19127): only for the time booked now, so moving the to-do starts afresh.
 public nonisolated struct WeeklyReviewMeeting: Codable, Hashable, Sendable {
     public var state: WeeklyReviewMeetingState
     public var slots: [String]?
     public var at: String?
     public var todoId: TodoID?
     public var minutes: Int
+    public var call: WeeklyReviewMeetingCall?
 
-    public init(state: WeeklyReviewMeetingState = .unknown(""), slots: [String]? = nil, at: String? = nil, todoId: TodoID? = nil, minutes: Int = 0) {
+    public init(state: WeeklyReviewMeetingState = .unknown(""), slots: [String]? = nil, at: String? = nil, todoId: TodoID? = nil, minutes: Int = 0, call: WeeklyReviewMeetingCall? = nil) {
         self.state = state
         self.slots = slots
         self.at = at
         self.todoId = todoId
         self.minutes = minutes
+        self.call = call
     }
 
     enum CodingKeys: String, CodingKey {
@@ -526,6 +529,7 @@ public nonisolated struct WeeklyReviewMeeting: Codable, Hashable, Sendable {
         case at
         case todoId = "todo_id"
         case minutes
+        case call
     }
 
     public init(from decoder: Decoder) throws {
@@ -535,26 +539,30 @@ public nonisolated struct WeeklyReviewMeeting: Codable, Hashable, Sendable {
         self.at = try? c.decodeIfPresent(String.self, forKey: .at)
         self.todoId = try? c.decodeIfPresent(TodoID.self, forKey: .todoId)
         self.minutes = (try? c.decodeIfPresent(Int.self, forKey: .minutes)) ?? 0
+        self.call = try? c.decodeIfPresent(WeeklyReviewMeetingCall.self, forKey: .call)
     }
 }
 
 /// What the owner picked for a review's meeting: slot, one of the offered times (at); document, the document only;
-/// skip, no meeting this week. Closed: a newer choice decodes as unknown.
+/// skip, no meeting this week; call, ring now for the booked meeting (Call me now, #19127). Closed: a newer choice
+/// decodes as unknown.
 /// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
 public nonisolated enum WeeklyReviewMeetingChoice: Codable, Hashable, Sendable {
     case slot
     case document
     case skip
+    case call
     /// A value this app does not know, kept as it came.
     case unknown(String)
 
-    public static let all: [WeeklyReviewMeetingChoice] = [.slot, .document, .skip]
+    public static let all: [WeeklyReviewMeetingChoice] = [.slot, .document, .skip, .call]
 
     public init(rawValue: String) {
         switch rawValue {
         case "slot": self = .slot
         case "document": self = .document
         case "skip": self = .skip
+        case "call": self = .call
         default: self = .unknown(rawValue)
         }
     }
@@ -564,6 +572,7 @@ public nonisolated enum WeeklyReviewMeetingChoice: Codable, Hashable, Sendable {
         case .slot: "slot"
         case .document: "document"
         case .skip: "skip"
+        case .call: "call"
         case .unknown(let raw): raw
         }
     }
@@ -572,6 +581,57 @@ public nonisolated enum WeeklyReviewMeetingChoice: Codable, Hashable, Sendable {
         let raw = try decoder.singleValueContainer().decode(String.self)
         self.init(rawValue: raw)
         if case .unknown = self { WeeklyReviewWireDefects.unknownEnum?("WeeklyReviewMeetingChoice", raw) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// What came of a booked meeting's call (#19127): ringing, Persona is calling the owner's iPhone; answered, the call
+/// is on; missed, nobody answered or the owner declined (no second ring: a notification offers Call me now); ended,
+/// the meeting was held and its to-do is done; notified, no ring, a notification said the time had come (the owner
+/// chose notifications only, the time fell in quiet hours, or no iPhone could ring). Closed: a newer state decodes as
+/// unknown.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum WeeklyReviewMeetingCall: Codable, Hashable, Sendable {
+    case ringing
+    case answered
+    case missed
+    case ended
+    case notified
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [WeeklyReviewMeetingCall] = [.ringing, .answered, .missed, .ended, .notified]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "ringing": self = .ringing
+        case "answered": self = .answered
+        case "missed": self = .missed
+        case "ended": self = .ended
+        case "notified": self = .notified
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .ringing: "ringing"
+        case .answered: "answered"
+        case .missed: "missed"
+        case .ended: "ended"
+        case .notified: "notified"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+        if case .unknown = self { WeeklyReviewWireDefects.unknownEnum?("WeeklyReviewMeetingCall", raw) }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -665,7 +725,8 @@ public nonisolated struct WeeklyReviewList: Codable, Hashable, Sendable {
 
 /// GET and PUT /api/v1/weekly-review/settings, and the persona_settings value assistant.weekly_review: whether the
 /// review is prepared on its own each week, on which weekday (1 Monday … 7 Sunday) and at what local time (HH:MM),
-/// and which sources it reads. A review asked for by hand is prepared whatever enabled says.
+/// which sources it reads and, call, how the owner is told a booked meeting has come (absent from a module before
+/// #19127: ring). A review asked for by hand is prepared whatever enabled says.
 public nonisolated struct WeeklyReviewSettings: Codable, Hashable, Sendable {
     public var enabled: Bool
     public var weekday: Int
@@ -673,12 +734,14 @@ public nonisolated struct WeeklyReviewSettings: Codable, Hashable, Sendable {
     /// Each source's switch, true when the review may read it; every source named. A client that knows fewer sources
     /// may send only those: the others keep their stored value.
     public var sources: WeeklyReviewSettingsSources
+    public var call: WeeklyReviewCallMode?
 
-    public init(enabled: Bool = false, weekday: Int = 0, time: String = "", sources: WeeklyReviewSettingsSources = WeeklyReviewSettingsSources()) {
+    public init(enabled: Bool = false, weekday: Int = 0, time: String = "", sources: WeeklyReviewSettingsSources = WeeklyReviewSettingsSources(), call: WeeklyReviewCallMode? = nil) {
         self.enabled = enabled
         self.weekday = weekday
         self.time = time
         self.sources = sources
+        self.call = call
     }
 
     enum CodingKeys: String, CodingKey {
@@ -686,6 +749,7 @@ public nonisolated struct WeeklyReviewSettings: Codable, Hashable, Sendable {
         case weekday
         case time
         case sources
+        case call
     }
 
     public init(from decoder: Decoder) throws {
@@ -694,6 +758,46 @@ public nonisolated struct WeeklyReviewSettings: Codable, Hashable, Sendable {
         self.weekday = try c.decode(Int.self, forKey: .weekday)
         self.time = try c.decode(String.self, forKey: .time)
         self.sources = try c.decode(WeeklyReviewSettingsSources.self, forKey: .sources)
+        self.call = try c.decodeIfPresent(WeeklyReviewCallMode.self, forKey: .call)
+    }
+}
+
+/// How the owner is told a booked review meeting has come (#19127): ring, Persona calls their iPhone at that time;
+/// notify, a notification only. Closed: a newer mode decodes as unknown.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum WeeklyReviewCallMode: Codable, Hashable, Sendable {
+    case ring
+    case notify
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [WeeklyReviewCallMode] = [.ring, .notify]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "ring": self = .ring
+        case "notify": self = .notify
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .ring: "ring"
+        case .notify: "notify"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+        if case .unknown = self { WeeklyReviewWireDefects.unknownEnum?("WeeklyReviewCallMode", raw) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
     }
 }
 

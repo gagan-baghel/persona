@@ -106,6 +106,29 @@ class ArrivingRequestsTest {
         assertEquals(listOf("ix1"), arrived)
     }
 
+    @Test fun aSupervisorHeldCardIsSilentUntilEscalatedById() = runTest {
+        val held = Interaction("ix-held", "mac", "a", kind = "permission", toolName = "Bash", delegating = true)
+        val escalated = held.copy(delegating = false)
+        val connection = Connection()
+        val center = HubInteractionCenter(Transport(emptyList()), connection, backgroundScope)
+        val arrived = mutableListOf<String>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { center.arrivals.collect { arrived += it.id } }
+
+        connection.events.emit(InteractionEvent(held))
+        runCurrent()
+        assertEquals(listOf(held), center.pending.value)
+        assertEquals(emptyList<String>(), arrived)
+
+        connection.events.emit(InteractionEvent(escalated))
+        runCurrent()
+        assertEquals(listOf(escalated), center.pending.value)
+        assertEquals(listOf("ix-held"), arrived)
+
+        connection.events.emit(InteractionEvent(escalated))
+        runCurrent()
+        assertEquals(listOf("ix-held"), arrived)
+    }
+
     @Test fun aSameIDReplacementArrivesOnceWithoutAnnouncingItsReplay() = runTest {
         val first = card.copy(createdAt = "2026-11-06T08:00:00.000000001Z")
         val replacement = card.copy(createdAt = "2026-11-06T08:00:00.000000002Z")

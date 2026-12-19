@@ -1,0 +1,14 @@
+  $ git status 29s
+    … 8 output lines hidden · ctrl+o to expand
+    nothing added to commit but untracked files present (use "git add" to track)
+
+  The branch is master with no commits yet; .cursor/ and README.md are untracked.
+
+
+
+
+  → Add a follow-up
+
+
+  Gemini 4 Neon 300K High · MAX · 3.7%                                                                   -- INSERT --
+  /tmp/cursor-probe-proj · master

@@ -256,19 +256,24 @@ func TestRunConfirmedRequiresLiveReady(t *testing.T) {
 		}
 		return old(ctx, n, a...)
 	}
-	confirmDone := make(chan error, 1)
-	go func() {
-		for i := 0; i < 100; i++ {
+	confirmDone, runDone := make(chan error, 1), make(chan struct{})
+	go func() { // confirm once the receipt shows readiness, as the publisher does; Run's own 90 s wait bounds it
+		for {
 			r, e := readReceipt(p)
 			if e == nil && r.Ready != nil {
 				confirmDone <- c.Acknowledge(context.Background(), p, "confirm")
 				return
 			}
-			time.Sleep(20 * time.Millisecond)
+			select {
+			case <-runDone:
+				confirmDone <- errors.New("readiness not reached")
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
 		}
-		confirmDone <- errors.New("readiness not reached")
 	}()
 	r, e := c.Run(context.Background(), p)
+	close(runDone)
 	if ackErr := <-confirmDone; ackErr != nil {
 		t.Fatal(ackErr)
 	}

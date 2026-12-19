@@ -56,7 +56,7 @@ import java.io.File
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35], qualifiers = "zh-w400dp-h2800dp-xhdpi")
+@Config(sdk = [35], qualifiers = "zh-w400dp-h3600dp-xhdpi")
 class SettingsGroupsShotsTest {
     @get:Rule val rule = createComposeRule()
     @After fun reset() = AssistantManagerChoice.reset()
@@ -145,26 +145,33 @@ class SettingsGroupsShotsTest {
         rule.waitForIdle()
     }
 
-    @Test fun threeGroupsInTheirOrderInEveryStyle() {
+    @Test fun fourGroupsInTheirOrderInEveryStyle() {
         var style by mutableStateOf(AppStyle.Glass)
         var dark by mutableStateOf(false)
         AssistantManagerChoice.choose("hub", null, "assistant")
         show({ style }, { dark })
-        // 1. The current assistant's: its head, its rows in their order, its footnote.
+        // 1. Preferences (device-local).
+        val preferences = listOf("偏好", "常规", "外观", "形象", "通知与后台", "默认数字助理")
+        preferences.zipWithNext().forEach { (a, b) -> assertTrue("$a before $b", top(a) < top(b)) }
+        // Assistant switcher precedes the assistant-scoped groups (Intelligence + Capabilities).
+        assertTrue(top("默认数字助理") < top("助手的设置"))
         rule.onNodeWithText("助手的设置").assertExists()
+        // 2. Intelligence (assistant-scoped).
+        val intelligence = listOf("智能", "助手资料", "自动化", "长期授权")
+        assertTrue(top("助手的设置") < top("智能"))
+        intelligence.zipWithNext().forEach { (a, b) -> assertTrue("$a before $b", top(a) < top(b)) }
+        // 3. Capabilities (assistant-scoped), followed by assistant scope footnote.
+        val capabilities = listOf("能力", "模型", "Agent", "仓库", "技能与工具", "常用提示词", "集成与扩展")
+        assertTrue(top("长期授权") < top("能力"))
+        capabilities.zipWithNext().forEach { (a, b) -> assertTrue("$a before $b", top(a) < top(b)) }
         rule.onNodeWithText("只显示「助手」自己的内容。要改别的助手，先切换过去。").assertExists()
-        val first = listOf("模型", "助手资料", "常用提示词", "连接器", "扩展", "Agent")
-        first.zipWithNext().forEach { (a, b) -> assertTrue("$a before $b", top(a) < top(b)) }
-        // 2. This device's (aligned with Web General/Appearance/Advanced + mobile rows), then 3. the hub's.
-        assertTrue(top("Agent") < top("这台设备"))
-        val device = listOf("这台设备", "通用", "外观", "通知与后台", "默认数字助理", "存储空间", "高级")
-        device.zipWithNext().forEach { (a, b) -> assertTrue("$a before $b", top(a) < top(b)) }
-        assertTrue(top("高级") < top("Hub"))
-        val hub = listOf("Hub", "连接", "Hub 连接", "Hub 版本", "形象")
-        hub.zipWithNext().forEach { (a, b) -> assertTrue("$a before $b", top(a) < top(b)) }
+        // 4. System (device & Hub), followed by system footnote.
+        val system = listOf("系统", "高级", "连接", "Hub 连接", "Hub 版本", "存储空间", "实验室")
+        assertTrue(top("集成与扩展") < top("系统"))
+        system.zipWithNext().forEach { (a, b) -> assertTrue("$a before $b", top(a) < top(b)) }
         assertEquals(0, rule.onAllNodesWithText("助手").fetchSemanticsNodes().size)
         assertEquals(0, rule.onAllNodesWithText("设备").fetchSemanticsNodes().size)
-        rule.onNodeWithText("这两组和当前是哪个助手无关。").assertExists()
+        rule.onNodeWithText("无论当前是哪个助手，这些设置都适用于本设备和 Hub。").assertExists()
         for (s in AppStyle.entries) for (d in listOf(false, true)) {
             style = s; dark = d
             capture("settings-${s.key}-${if (d) "dark" else "light"}")
@@ -188,7 +195,7 @@ class SettingsGroupsShotsTest {
             image("settings-phone-${s.key}-${if (d) "dark" else "light"}")
             rule.onNode(hasSetTextAction()).performTextInput("Codex")
             rule.onNodeWithText("Agent").assertExists()
-            assertEquals(0, rule.onAllNodesWithText("这台设备").fetchSemanticsNodes().size)
+            assertEquals(0, rule.onAllNodesWithText("偏好").fetchSemanticsNodes().size)
             image("settings-search-${s.key}-${if (d) "dark" else "light"}")
             rule.onNode(hasSetTextAction()).performTextClearance()
             rule.onNode(hasSetTextAction()).performTextInput("不存在的设置")
@@ -265,14 +272,17 @@ class SettingsGroupsShotsTest {
         capture("settings-one-switch-open-glass-light")
     }
 
-    /** No roster (an older hub): no assistant to name, so a plain heading, no Switch and no footer. */
+    /** No roster (an older hub): no assistant to name, so no Switch and no assistant footer; all 4 groups stay visible. */
     @Test fun withoutARosterThereIsNoAssistantToName() {
         show(roster = null)
         assertEquals(0, rule.onAllNodesWithText("切换").fetchSemanticsNodes().size)
         assertEquals(0, rule.onAllNodesWithText("的设置", substring = true).fetchSemanticsNodes().size)
         assertEquals(0, rule.onAllNodesWithText("只显示", substring = true).fetchSemanticsNodes().size)
-        assertTrue(top("Persona") < top("模型"))
-        rule.onNodeWithText("这两组和当前是哪个助手无关。").assertExists()
+        assertTrue(top("偏好") < top("智能"))
+        assertTrue(top("智能") < top("能力"))
+        assertTrue(top("能力") < top("模型"))
+        assertTrue(top("能力") < top("系统"))
+        rule.onNodeWithText("无论当前是哪个助手，这些设置都适用于本设备和 Hub。").assertExists()
     }
 
     /** The current assistant offline: its pages say so, as its inbox does, instead of looking empty. */
@@ -291,25 +301,31 @@ class SettingsGroupsShotsTest {
         }
     }
 
-    @Config(qualifiers = "en-w400dp-h2800dp-xhdpi")
+    @Config(qualifiers = "en-w400dp-h3600dp-xhdpi")
     @Test fun inEnglish() {
         AssistantManagerChoice.choose("hub", null, "assistant")
         show()
+        rule.onNodeWithText("Preferences").assertExists()
         rule.onNodeWithText("助手's settings").assertExists()
         rule.onNodeWithText("Switch").assertExists()
-        rule.onNodeWithText("This device").assertExists()
-        rule.onNodeWithText("These two groups are the same whichever assistant is current.").assertExists()
+        rule.onNodeWithText("Intelligence").assertExists()
+        rule.onNodeWithText("Capabilities").assertExists()
+        rule.onNodeWithText("System").assertExists()
+        rule.onNodeWithText("Applies to this device and Hub whichever assistant is current.").assertExists()
         capture("settings-glass-light-en")
     }
 
-    @Config(qualifiers = "ja-w400dp-h2800dp-xhdpi")
+    @Config(qualifiers = "ja-w400dp-h3600dp-xhdpi")
     @Test fun inJapanese() {
         AssistantManagerChoice.choose("hub", null, "assistant")
         show()
+        rule.onNodeWithText("環境設定").assertExists()
         rule.onNodeWithText("助手の設定").assertExists()
         rule.onNodeWithText("切り替え").assertExists()
-        rule.onNodeWithText("このデバイス").assertExists()
-        assertEquals(2, rule.onAllNodesWithText("ハブ").fetchSemanticsNodes().size) // the group's heading and its hubs row
+        rule.onNodeWithText("インテリジェンス").assertExists()
+        rule.onNodeWithText("機能").assertExists()
+        rule.onNodeWithText("システム").assertExists()
+        assertEquals(1, rule.onAllNodesWithText("ハブ").fetchSemanticsNodes().size) // no group/row name collision
         capture("settings-glass-light-ja")
     }
 

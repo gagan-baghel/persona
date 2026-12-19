@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { rangeReader } from "./file-range";
 import type { FileContent } from "../../../lib/files";
 
-vi.mock("../../../lib/api", () => ({ fileDownloadURL: () => "/file" }));
+vi.mock("../../../lib/api", async (orig) => ({ ...(await orig<typeof import("../../../lib/api")>()), fileDownloadURL: () => "/file" }));
 afterEach(() => vi.unstubAllGlobals());
 const file: FileContent = { path: "/example.pages", name: "example.pages", size: 10, is_dir: false, truncated: false, stream: true };
 const read = (f = file) => rangeReader("machine", f, undefined, new AbortController().signal);

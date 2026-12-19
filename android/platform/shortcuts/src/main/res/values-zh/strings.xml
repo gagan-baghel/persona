@@ -57,6 +57,10 @@
     <string name="shortcuts_main_chat_pending_question">在问你</string>
     <string name="shortcuts_main_chat_pending_screen">终端等你处理</string>
     <string name="shortcuts_main_chat_pending_default">等你处理</string>
+    <string name="shortcuts_main_chat_pending_task">待你确认：%1$s</string>
+    <string name="shortcuts_main_chat_pending_plan_titled">待开始的计划：%1$s</string>
+    <string name="shortcuts_main_chat_pending_draft">待发送：%1$s</string>
+    <string name="shortcuts_main_chat_pending_draft_untitled">有草稿待发送</string>
     <string name="shortcuts_main_chat_todo_needs_you">等你处理</string>
     <string name="shortcuts_main_chat_todo_review">待验收</string>
     <string name="shortcuts_main_chat_todo_stuck">已卡住</string>
@@ -65,7 +69,8 @@
     <string name="shortcuts_widget_configure_title">选择对话</string>
     <string name="shortcuts_widget_configure_search_hint">搜索对话…</string>
     <string name="shortcuts_widget_configure_section_main">主对话</string>
-    <string name="shortcuts_widget_configure_section_directions">常驻方向</string>
+    <string name="shortcuts_widget_configure_section_directions">方向</string>
+    <string name="shortcuts_widget_configure_section_pinned">置顶</string>
     <string name="shortcuts_widget_configure_section_others">其他对话</string>
     <string name="shortcuts_widget_configure_main_chat">主对话</string>
     <string name="shortcuts_widget_configure_main_chat_subtitle">始终跟随你的 Persona 主对话</string>
@@ -77,4 +82,14 @@
     <string name="shortcuts_widget_configure_no_matches_hint">换个关键词试试，或清空搜索框。</string>
     <string name="shortcuts_widget_binding_missing_hint">该对话已归档或移除，点击重新选择。</string>
     <string name="shortcuts_widget_binding_missing_short">已失效 · 点击重选</string>
+    <string name="shortcuts_safe_pause_widget_label">安全暂停</string>
+    <string name="shortcuts_safe_pause_widget_description">银行安全暂停：一键关闭无障碍、调试与开发者选项，再点一下按原样恢复。</string>
+    <string name="shortcuts_safe_pause_widget_subtitle_normal">点按一键全关</string>
+    <string name="shortcuts_safe_pause_widget_paused_title">已安全暂停</string>
+    <string name="shortcuts_safe_pause_widget_paused_subtitle">点按恢复</string>
+    <string name="shortcuts_safe_pause_widget_paused_partial">有开关没关掉 · 点按恢复</string>
+    <string name="shortcuts_safe_pause_widget_paused_short">已暂停</string>
+    <string name="shortcuts_safe_pause_widget_normal_short">安全暂停</string>
+    <string name="shortcuts_safe_pause_widget_action_pause">暂停</string>
+    <string name="shortcuts_safe_pause_widget_action_restore">恢复</string>
 </resources>

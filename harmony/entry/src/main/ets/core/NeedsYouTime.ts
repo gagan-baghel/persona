@@ -1,7 +1,9 @@
 /**
  * Waiting time and deadline countdown formatting for Needs You / OwnAsk rows (`#19070` / `#19420`),
  * matching `web/src/lib/needs-you-time.ts` and `spec/fixtures/needs-you/cases.json`.
+ * Plus interface-locale `CardTime` formatting for event, alarm, and reminder approval cards (`#25724`).
  */
+import { interfaceIntlLocale, supportedInterfaceLocale } from './ClientLocale.ts';
 
 export type NeedsYouTimeTone = 'normal' | 'soon' | 'overdue';
 
@@ -127,7 +129,10 @@ export function todoAskNeedsYouTime(rawTodo: Object | null | undefined): NeedsYo
   const lastReview = reviews.length > 0 ? asObj(reviews[reviews.length - 1]) : null;
   const reviewState = asStr(supervision?.['state']);
   const askAskedAt = asStr(ask?.['asked_at']);
-  const askDeadline = asStr(ask?.['deadline']) || undefined;
+  const askDelivery = asStr(ask?.['delivery']).trim();
+  const askChosen = asStr(ask?.['chosen']).trim();
+  const askBlocked = askDelivery === 'blocked' && askChosen.length > 0;
+  const askDeadline = askBlocked ? undefined : (asStr(ask?.['deadline']) || undefined);
   const askDefault = asStr(ask?.['default']);
   const askOutcome = asStr(ask?.['outcome']);
 
@@ -137,7 +142,7 @@ export function todoAskNeedsYouTime(rawTodo: Object | null | undefined): NeedsYo
       since,
       asked: false,
       deadline: askDeadline,
-      holds: askDefault === 'never'
+      holds: askBlocked || askDefault === 'never'
     });
   }
   if (askAskedAt) {
@@ -145,7 +150,7 @@ export function todoAskNeedsYouTime(rawTodo: Object | null | undefined): NeedsYo
       since: askAskedAt,
       asked: askOutcome === 'decide',
       deadline: askDeadline,
-      holds: askDefault === 'never'
+      holds: askBlocked || askDefault === 'never'
     });
   }
   if (reviewState === 'needs_user') {
@@ -154,7 +159,7 @@ export function todoAskNeedsYouTime(rawTodo: Object | null | undefined): NeedsYo
       since,
       asked: true,
       deadline: askDeadline,
-      holds: false
+      holds: askBlocked
     });
   }
   return undefined;
@@ -419,4 +424,126 @@ export function projectNeedsYouFixture(input: Object): NeedsYouFixtureProjection
     badge: badgeRows.length,
     header: badgeRows.length
   };
+}
+
+export interface CardTimeOptions {
+  readonly allDay?: boolean;
+  readonly timeZone?: string;
+  readonly offsetSeconds?: number;
+  readonly systemLanguage?: string;
+  readonly locale?: string;
+}
+
+/** Parses fixed offset strings (`Z`, `+08:00`, `-0500`, `GMT+05:30`, `UTC-04:00`) into seconds from UTC. */
+export function parseCardTimeZoneOffsetSeconds(zone: string): number | undefined {
+  const clean = (zone || '').trim();
+  if (!clean) return undefined;
+  if (clean === 'Z' || clean.toUpperCase() === 'UTC' || clean.toUpperCase() === 'GMT') return 0;
+  const m = /^(?:UTC|GMT)?([+-])(\d{1,2})(?::?(\d{2}))?$/i.exec(clean);
+  if (!m) return undefined;
+  const sign = m[1] === '-' ? -1 : 1;
+  const hours = Number(m[2]);
+  const mins = Number(m[3] || '0');
+  if (!Number.isFinite(hours) || !Number.isFinite(mins) || hours > 23 || mins > 59) return undefined;
+  return sign * (hours * 3600 + mins * 60);
+}
+
+/** Extracts trailing ISO offset seconds (`2027-01-15T18:00:00+08:00` -> 28800, `...Z` -> 0). */
+export function extractIsoOffsetSeconds(iso: string): number | undefined {
+  const clean = (iso || '').trim();
+  const m = /(Z|[+-]\d{2}:?\d{2})$/i.exec(clean);
+  if (!m) return undefined;
+  return parseCardTimeZoneOffsetSeconds(m[1]);
+}
+
+function resolveCardTimeTimestamp(dateInput: Date | string | number): number {
+  if (dateInput instanceof Date) return dateInput.getTime();
+  if (typeof dateInput === 'number') return dateInput;
+  if (typeof dateInput === 'string') {
+    const clean = dateInput.trim();
+    return clean ? Date.parse(clean) : NaN;
+  }
+  return NaN;
+}
+
+function fallbackCardTime(ms: number, allDay: boolean, locale: string, useUtc: boolean): string {
+  const d = new Date(ms);
+  const year = useUtc ? d.getUTCFullYear() : d.getFullYear();
+  const month = (useUtc ? d.getUTCMonth() : d.getMonth()) + 1;
+  const day = useUtc ? d.getUTCDate() : d.getDate();
+  const hh = String(useUtc ? d.getUTCHours() : d.getHours()).padStart(2, '0');
+  const mm = String(useUtc ? d.getUTCMinutes() : d.getMinutes()).padStart(2, '0');
+  const datePart = locale === 'zh-Hans'
+    ? `${year}年${month}月${day}日`
+    : locale === 'ja'
+      ? `${year}/${String(month).padStart(2, '0')}/${String(day).padStart(2, '0')}`
+      : `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  return allDay ? datePart : `${datePart} ${hh}:${mm}`;
+}
+
+/**
+ * Formats calendar event, alarm, and reminder approval card timestamps using the resolved interface locale
+ * (`ClientLocale` parity with `#25724`: abbreviated date + optional shortened time in interface language).
+ */
+export function formatCardTime(dateInput: Date | string | number, options: CardTimeOptions = {}): string {
+  const ms = resolveCardTimeTimestamp(dateInput);
+  if (!Number.isFinite(ms)) return '';
+  const locale = options.locale
+    ? supportedInterfaceLocale(options.locale)
+    : interfaceIntlLocale(options.systemLanguage || 'en');
+  const allDay = options.allDay === true;
+
+  let offsetSeconds = options.offsetSeconds;
+  let ianaZone: string | undefined = undefined;
+  if (offsetSeconds === undefined && options.timeZone) {
+    const parsedOffset = parseCardTimeZoneOffsetSeconds(options.timeZone);
+    if (parsedOffset !== undefined) {
+      offsetSeconds = parsedOffset;
+    } else {
+      ianaZone = options.timeZone.trim();
+    }
+  }
+
+  const effectiveMs = offsetSeconds !== undefined ? ms + offsetSeconds * 1000 : ms;
+  const effectiveZone = offsetSeconds !== undefined ? 'UTC' : ianaZone;
+
+  const formatOpts: Intl.DateTimeFormatOptions = allDay
+    ? (effectiveZone ? { dateStyle: 'medium', timeZone: effectiveZone } : { dateStyle: 'medium' })
+    : (effectiveZone ? { dateStyle: 'medium', timeStyle: 'short', timeZone: effectiveZone } : { dateStyle: 'medium', timeStyle: 'short' });
+
+  try {
+    return new Intl.DateTimeFormat(locale, formatOpts).format(new Date(effectiveMs));
+  } catch (_) {
+    return fallbackCardTime(effectiveMs, allDay, locale, offsetSeconds !== undefined || effectiveZone === 'UTC');
+  }
+}
+
+/** Formats an interface-locale time-of-day only (`18:00` / `6:00 PM`) for alarm & calendar cards. */
+export function formatCardClockTime(dateInput: Date | string | number, options: CardTimeOptions = {}): string {
+  const ms = resolveCardTimeTimestamp(dateInput);
+  if (!Number.isFinite(ms)) return '';
+  const locale = options.locale
+    ? supportedInterfaceLocale(options.locale)
+    : interfaceIntlLocale(options.systemLanguage || 'en');
+  let offsetSeconds = options.offsetSeconds;
+  let ianaZone: string | undefined = undefined;
+  if (offsetSeconds === undefined && options.timeZone) {
+    const parsedOffset = parseCardTimeZoneOffsetSeconds(options.timeZone);
+    if (parsedOffset !== undefined) offsetSeconds = parsedOffset;
+    else ianaZone = options.timeZone.trim();
+  }
+  const effectiveMs = offsetSeconds !== undefined ? ms + offsetSeconds * 1000 : ms;
+  const effectiveZone = offsetSeconds !== undefined ? 'UTC' : ianaZone;
+  const formatOpts: Intl.DateTimeFormatOptions = effectiveZone
+    ? { timeStyle: 'short', timeZone: effectiveZone }
+    : { timeStyle: 'short' };
+  try {
+    return new Intl.DateTimeFormat(locale, formatOpts).format(new Date(effectiveMs));
+  } catch (_) {
+    const d = new Date(effectiveMs);
+    const useUtc = offsetSeconds !== undefined || effectiveZone === 'UTC';
+    const hh = String(useUtc ? d.getUTCHours() : d.getHours()).padStart(2, '0');
+    const mm = String(useUtc ? d.getUTCMinutes() : d.getMinutes()).padStart(2, '0');
+    return `${hh}:${mm}`;
+  }
 }

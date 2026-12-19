@@ -17,5 +17,5 @@
   "undo_stale": "Not undone: Overview was changed since.",
   "always_shown": "Always shown: it holds what needs you",
   "section_hidden": "Hidden",
-  "sections_local": "Cards follow on all your devices; the sections' order is saved in this browser only, as this hub can't keep it yet."
+  "sections_local": "Cards follow on all your devices; the sections' order is saved in this browser only, as this Persona server can't keep it yet."
 }

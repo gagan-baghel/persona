@@ -77,9 +77,9 @@ class InboxSaySomethingShotsTest {
             style = s; dark = d; run++
             rule.waitForIdle()
             rule.onNodeWithText("处理对话 ›").assertExists()
-            rule.onNodeWithText("说一句").assertExists()
+            rule.onNodeWithText("补充说明").assertExists()
             assertTrue("processing comes before Say something", rule.onNodeWithText("处理对话 ›").fetchSemanticsNode().boundsInRoot.left <
-                rule.onNodeWithText("说一句").fetchSemanticsNode().boundsInRoot.left)
+                rule.onNodeWithText("补充说明").fetchSemanticsNode().boundsInRoot.left)
             save("inbox-processing-say-${s.name.lowercase()}-${mode(d)}", rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap())
         }
     }
@@ -115,7 +115,7 @@ class InboxSaySomethingShotsTest {
                 InboxSaySomething(Repository(record), record, mark = null, onStale = {})
             }
         }
-        rule.onNodeWithText("说一句").performClick()
+        rule.onNodeWithText("补充说明").performClick()
         for (s in AppStyle.entries) for (d in listOf(false, true)) {
             style = s; dark = d
             rule.waitForIdle()

@@ -83,8 +83,8 @@ struct VoiceEndedStrip: View {
             Text(note.details ?? "")
         }
         .voiceUnavailableAlert($refusal, model: model)
-        // The default assistant's: calls talk to its voice extension.
-        .modelConfigurationSheet(isPresented: $showModel, purposeID: "plugin." + call.extensionID, owner: .defaultAssistant)
+        // The use of the manager the call's extension runs on (the default assistant's for the default's, #21994).
+        .modelConfigurationSheet(isPresented: $showModel, purposeID: "plugin." + call.extensionID, owner: .voice(call.manager))
     }
 }
 

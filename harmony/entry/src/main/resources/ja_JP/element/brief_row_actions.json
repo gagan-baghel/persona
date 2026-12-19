@@ -63,6 +63,38 @@
     {
       "name": "brief_row_handle_failed",
       "value": "処理済みにできませんでした。もう一度お試しください。"
+    },
+    {
+      "name": "brief_row_recheck_returned",
+      "value": "監督者の再確認待ち：{reason}"
+    },
+    {
+      "name": "brief_row_recheck_reason_repository",
+      "value": "成果物の関連情報が変更されました"
+    },
+    {
+      "name": "brief_row_recheck_reason_links",
+      "value": "成果物のリンクが変更されました"
+    },
+    {
+      "name": "brief_row_recheck_reason_completion",
+      "value": "完了条件が変更されました"
+    },
+    {
+      "name": "brief_row_recheck_reason_delivery",
+      "value": "成果物が変更されました"
+    },
+    {
+      "name": "brief_row_recheck_loading",
+      "value": "再確認の依頼状況を確認中…"
+    },
+    {
+      "name": "brief_row_recheck_queued",
+      "value": "再確認の依頼は監督者への通知待ちです。再確認後に承認できます。"
+    },
+    {
+      "name": "brief_row_recheck_retrying",
+      "value": "依頼の送信待ちです。自動的に再試行し、再確認後に承認できます。"
     }
   ]
 }

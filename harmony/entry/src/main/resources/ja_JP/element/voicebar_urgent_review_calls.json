@@ -1,0 +1,672 @@
+{
+  "string": [
+    {
+      "name": "call_return_pill_hint",
+      "value": "通話に戻る"
+    },
+    {
+      "name": "call_live_elsewhere",
+      "value": "{device}で通話中"
+    },
+    {
+      "name": "call_live_other_device",
+      "value": "別のデバイス"
+    },
+    {
+      "name": "voicebar_orb_label",
+      "value": "音声ステータス"
+    },
+    {
+      "name": "voicebar_interrupt_speech",
+      "value": "発話を中断"
+    },
+    {
+      "name": "voicebar_status_connecting",
+      "value": "接続中…"
+    },
+    {
+      "name": "voicebar_status_reconnecting",
+      "value": "再接続中…"
+    },
+    {
+      "name": "voicebar_status_resuming",
+      "value": "再開中…"
+    },
+    {
+      "name": "voicebar_status_paused",
+      "value": "音声を一時停止中"
+    },
+    {
+      "name": "voicebar_status_on_hold",
+      "value": "保留中"
+    },
+    {
+      "name": "voicebar_status_speaking",
+      "value": "話しています"
+    },
+    {
+      "name": "voicebar_status_hearing",
+      "value": "聞き取り中"
+    },
+    {
+      "name": "voicebar_status_listening",
+      "value": "待機中"
+    },
+    {
+      "name": "voicebar_status_muted",
+      "value": "ミュート中"
+    },
+    {
+      "name": "voicebar_status_tool",
+      "value": "{tool}…"
+    },
+    {
+      "name": "voicebar_status_ended",
+      "value": "音声通話終了"
+    },
+    {
+      "name": "voicebar_line_ready",
+      "value": "話すだけで{label}に伝わります"
+    },
+    {
+      "name": "voicebar_line_muted",
+      "value": "ミュート中。結果と質問は引き続き読み上げられます"
+    },
+    {
+      "name": "voicebar_line_held",
+      "value": "保留中です。発言は送信されません"
+    },
+    {
+      "name": "voicebar_line_asking",
+      "value": "{label}が質問しています。そのままお答えください"
+    },
+    {
+      "name": "voicebar_line_needs_tap",
+      "value": "画面でのタップが必要です"
+    },
+    {
+      "name": "voicebar_line_paused",
+      "value": "{label}を待機中 · 話すと再開します"
+    },
+    {
+      "name": "voicebar_line_handing",
+      "value": "{label}に引き継ぎ中…"
+    },
+    {
+      "name": "voicebar_line_waiting",
+      "value": "{label}は他の処理を待機しています"
+    },
+    {
+      "name": "voicebar_line_working",
+      "value": "{label}が作業中です"
+    },
+    {
+      "name": "voicebar_line_working_activity",
+      "value": "{label} {activity}"
+    },
+    {
+      "name": "voicebar_line_background_work",
+      "value": "{label}が応答しました。バックグラウンドで作業を継続しています"
+    },
+    {
+      "name": "voicebar_line_offline",
+      "value": "このコンピューターはオフラインのため送信できません"
+    },
+    {
+      "name": "voicebar_line_text_not_sent",
+      "value": "音声接続が切れ、メッセージは送信されませんでした。"
+    },
+    {
+      "name": "voicebar_line_unknown",
+      "value": "送信できたか確認できません。チャットを確認してください"
+    },
+    {
+      "name": "voicebar_line_failed",
+      "value": "{label}に渡せませんでした"
+    },
+    {
+      "name": "voicebar_line_input_draft",
+      "value": "コンピューター側の{label}入力欄に未送信テキストがあります"
+    },
+    {
+      "name": "voicebar_line_input_draft_quoted",
+      "value": "コンピューター側の{label}入力欄に未送信テキストがあります：「{quote}」"
+    },
+    {
+      "name": "voicebar_line_dialog_open_plan",
+      "value": "{label}はプラン承認待ちのため送信されませんでした"
+    },
+    {
+      "name": "voicebar_line_dialog_open",
+      "value": "{label}は上のカードの操作を待っています"
+    },
+    {
+      "name": "voicebar_line_unprompted",
+      "value": "直前の指示として認識されなかったため送信を保留しました"
+    },
+    {
+      "name": "voicebar_line_unprompted_quoted",
+      "value": "確認待ちのため保留中：「{quote}」"
+    },
+    {
+      "name": "voicebar_line_on_screen",
+      "value": "画面をタップして承認してください"
+    },
+    {
+      "name": "voicebar_line_empty",
+      "value": "聞き取れませんでした。もう一度お話しください"
+    },
+    {
+      "name": "voicebar_line_open_elsewhere",
+      "value": "このチャットは別の場所で開かれているため送信できません"
+    },
+    {
+      "name": "voicebar_line_engine_missing",
+      "value": "対象のコンピューターに{label}エンジンがありません"
+    },
+    {
+      "name": "voicebar_line_runtime_away",
+      "value": "{label}は現在オフラインのため送信できません"
+    },
+    {
+      "name": "voicebar_line_not_sent",
+      "value": "送信されませんでした"
+    },
+    {
+      "name": "voicebar_action_stop_agent",
+      "value": "{label}を停止"
+    },
+    {
+      "name": "voicebar_action_resend",
+      "value": "再送信"
+    },
+    {
+      "name": "voicebar_action_clear_and_send",
+      "value": "消去して送信"
+    },
+    {
+      "name": "voicebar_action_send_anyway",
+      "value": "そのまま送信"
+    },
+    {
+      "name": "voicebar_action_return_plan",
+      "value": "フィードバックとして返す"
+    },
+    {
+      "name": "voicebar_action_dismiss",
+      "value": "閉じる"
+    },
+    {
+      "name": "voicebar_type_a_line",
+      "value": "テキストで伝える"
+    },
+    {
+      "name": "voicebar_type_placeholder",
+      "value": "音声に伝える内容を入力…"
+    },
+    {
+      "name": "voicebar_all_captions",
+      "value": "すべての字幕"
+    },
+    {
+      "name": "voicebar_captions_title",
+      "value": "ライブ字幕"
+    },
+    {
+      "name": "voicebar_timbre_menu",
+      "value": "声：{name}"
+    },
+    {
+      "name": "voicebar_timbre_title",
+      "value": "声のトーン"
+    },
+    {
+      "name": "voicebar_timbre_default",
+      "value": "デフォルト"
+    },
+    {
+      "name": "voicebar_timbre_loading",
+      "value": "声を読み込み中…"
+    },
+    {
+      "name": "voicebar_timbre_failed",
+      "value": "声の読み込みに失敗しました"
+    },
+    {
+      "name": "voicebar_timbre_empty",
+      "value": "このモデルで利用できる声はありません"
+    },
+    {
+      "name": "urgent_call_badge",
+      "value": "緊急通話"
+    },
+    {
+      "name": "urgent_call_default_caller",
+      "value": "Persona 緊急通話"
+    },
+    {
+      "name": "urgent_call_ring_prefix",
+      "value": "緊急：{title}"
+    },
+    {
+      "name": "urgent_call_answer",
+      "value": "応答"
+    },
+    {
+      "name": "urgent_call_decline",
+      "value": "拒否"
+    },
+    {
+      "name": "urgent_call_minimize",
+      "value": "最小化"
+    },
+    {
+      "name": "urgent_call_why_header",
+      "value": "着信理由"
+    },
+    {
+      "name": "urgent_call_inapp_fallback_note",
+      "value": "システム通話UIが利用できないためアプリ内で応対します。"
+    },
+    {
+      "name": "urgent_call_state_ringing",
+      "value": "着信中…"
+    },
+    {
+      "name": "urgent_call_state_speaking",
+      "value": "Personaが話しています"
+    },
+    {
+      "name": "urgent_call_state_listening",
+      "value": "聞き取り中"
+    },
+    {
+      "name": "urgent_call_state_confirming",
+      "value": "「確認」を待っています"
+    },
+    {
+      "name": "urgent_call_state_ended",
+      "value": "通話終了"
+    },
+    {
+      "name": "urgent_call_confirm_banner",
+      "value": "選択内容：{choice}"
+    },
+    {
+      "name": "urgent_call_confirm_hint",
+      "value": "実行するには「確認」と言うか確認をタップしてください。"
+    },
+    {
+      "name": "urgent_call_confirm_prompt",
+      "value": "{choice}を選びました。実行するには確認と言ってください。"
+    },
+    {
+      "name": "urgent_call_confirm_input_placeholder",
+      "value": "「確認」または「キャンセル」を入力…"
+    },
+    {
+      "name": "urgent_call_reply_placeholder",
+      "value": "話すか指示を入力…"
+    },
+    {
+      "name": "urgent_call_cancelled_prompt",
+      "value": "わかりました、実行しませんでした。どうしますか？"
+    },
+    {
+      "name": "urgent_call_done_prompt",
+      "value": "完了しました。他にありますか？"
+    },
+    {
+      "name": "urgent_call_forwarded_prompt",
+      "value": "了解しました、会話に伝えました。他にありますか？"
+    },
+    {
+      "name": "urgent_call_goodbye_prompt",
+      "value": "承知しました。あとは任せてください。失礼します。"
+    },
+    {
+      "name": "urgent_call_time_up",
+      "value": "お時間となりましたのでここで終了します。失礼します。"
+    },
+    {
+      "name": "urgent_call_intro_title",
+      "value": "Personaです。{title}の件でお電話しました。"
+    },
+    {
+      "name": "urgent_call_intro_approve_hint",
+      "value": "承認または却下とお答えください。"
+    },
+    {
+      "name": "urgent_call_intro_open_prompt",
+      "value": "どのように進めますか？"
+    },
+    {
+      "name": "urgent_call_speak",
+      "value": "話す"
+    },
+    {
+      "name": "urgent_call_speaker",
+      "value": "スピーカー"
+    },
+    {
+      "name": "urgent_call_hold",
+      "value": "保留"
+    },
+    {
+      "name": "urgent_call_resume",
+      "value": "再開"
+    },
+    {
+      "name": "weekly_review_title",
+      "value": "週次レビュー"
+    },
+    {
+      "name": "weekly_review_subtitle",
+      "value": "スライド・通話ガイド・スケジュール"
+    },
+    {
+      "name": "weekly_review_call_title",
+      "value": "週次レビューミーティング"
+    },
+    {
+      "name": "weekly_review_tab_walkthrough",
+      "value": "スライド"
+    },
+    {
+      "name": "weekly_review_tab_history",
+      "value": "履歴"
+    },
+    {
+      "name": "weekly_review_tab_settings",
+      "value": "設定"
+    },
+    {
+      "name": "weekly_review_unsupported",
+      "value": "このHubでは週次レビューモジュールが無効です。"
+    },
+    {
+      "name": "weekly_review_empty",
+      "value": "週次レビューはまだ作成されていません。"
+    },
+    {
+      "name": "weekly_review_prepare_now",
+      "value": "今すぐレビューを作成"
+    },
+    {
+      "name": "weekly_review_preparing",
+      "value": "週次レビューを作成中…"
+    },
+    {
+      "name": "weekly_review_failed",
+      "value": "この週次レビューを作成できませんでした。"
+    },
+    {
+      "name": "weekly_review_state_preparing",
+      "value": "準備中"
+    },
+    {
+      "name": "weekly_review_state_ready",
+      "value": "完了"
+    },
+    {
+      "name": "weekly_review_state_failed",
+      "value": "失敗"
+    },
+    {
+      "name": "weekly_review_state_unknown",
+      "value": "不明"
+    },
+    {
+      "name": "weekly_review_kind_summary",
+      "value": "概要"
+    },
+    {
+      "name": "weekly_review_kind_highlights",
+      "value": "ハイライト"
+    },
+    {
+      "name": "weekly_review_kind_done",
+      "value": "完了"
+    },
+    {
+      "name": "weekly_review_kind_stuck",
+      "value": "停滞中"
+    },
+    {
+      "name": "weekly_review_kind_effort",
+      "value": "注力分野"
+    },
+    {
+      "name": "weekly_review_kind_rhythm",
+      "value": "リズム"
+    },
+    {
+      "name": "weekly_review_kind_next",
+      "value": "来週の予定"
+    },
+    {
+      "name": "weekly_review_kind_sources",
+      "value": "ソース"
+    },
+    {
+      "name": "weekly_review_kind_unknown",
+      "value": "ページ"
+    },
+    {
+      "name": "weekly_review_unit_todos",
+      "value": "件のTo-Do"
+    },
+    {
+      "name": "weekly_review_unit_messages",
+      "value": "件のメッセージ"
+    },
+    {
+      "name": "weekly_review_play_voice",
+      "value": "音声ガイドを開始"
+    },
+    {
+      "name": "weekly_review_pause_voice",
+      "value": "音声を一時停止"
+    },
+    {
+      "name": "weekly_review_cmd_back",
+      "value": "前のスライド"
+    },
+    {
+      "name": "weekly_review_cmd_again",
+      "value": "もう一度聞く"
+    },
+    {
+      "name": "weekly_review_cmd_next",
+      "value": "次のスライド"
+    },
+    {
+      "name": "weekly_review_voice_cmd_hint",
+      "value": "音声コマンド"
+    },
+    {
+      "name": "weekly_review_command_placeholder",
+      "value": "「次・戻って・もう一度・終わり」または質問を入力…"
+    },
+    {
+      "name": "weekly_review_detour_label",
+      "value": "質問：{q}"
+    },
+    {
+      "name": "weekly_review_detour_checking",
+      "value": "確認します…"
+    },
+    {
+      "name": "weekly_review_detour_demo_reply",
+      "value": "「{title}」について質問「{question}」を確認しました。「次」と言うと続きへ進みます。"
+    },
+    {
+      "name": "weekly_review_detour_sent_reply",
+      "value": "質問をレビュー会話に送信しました。スライドを続けましょう。"
+    },
+    {
+      "name": "weekly_review_detour_failed",
+      "value": "会話に接続できませんでした。先に進みましょう。"
+    },
+    {
+      "name": "weekly_review_walk_goodbye",
+      "value": "ここで終了します。レビューは週次レビューに保存されます。失礼します。"
+    },
+    {
+      "name": "weekly_review_meeting_title",
+      "value": "レビューミーティング"
+    },
+    {
+      "name": "weekly_review_meeting_offered",
+      "value": "候補あり"
+    },
+    {
+      "name": "weekly_review_meeting_booked",
+      "value": "予約済み"
+    },
+    {
+      "name": "weekly_review_meeting_document",
+      "value": "ドキュメントのみ"
+    },
+    {
+      "name": "weekly_review_meeting_skipped",
+      "value": "スキップ"
+    },
+    {
+      "name": "weekly_review_meeting_unknown",
+      "value": "更新済み"
+    },
+    {
+      "name": "weekly_review_meeting_booked_at",
+      "value": "予定時刻：{time}"
+    },
+    {
+      "name": "weekly_review_call_me_now",
+      "value": "今すぐ電話する"
+    },
+    {
+      "name": "weekly_review_choice_document",
+      "value": "ドキュメントのみ"
+    },
+    {
+      "name": "weekly_review_choice_skip",
+      "value": "今週はスキップ"
+    },
+    {
+      "name": "weekly_review_err_call_on",
+      "value": "週次レビュー通話がすでに着信中または通話中です。"
+    },
+    {
+      "name": "weekly_review_err_call_quiet",
+      "value": "おやすみ時間帯のため発信できません。"
+    },
+    {
+      "name": "weekly_review_err_slot_gone",
+      "value": "その時間枠は埋まりました。空き時間を更新しました。"
+    },
+    {
+      "name": "weekly_review_err_not_ready",
+      "value": "この週次レビューはまだ準備中です。"
+    },
+    {
+      "name": "weekly_review_err_not_booked",
+      "value": "通話前にまずミーティング時間を予約してください。"
+    },
+    {
+      "name": "weekly_review_err_call_unavailable",
+      "value": "現在レビュー通話を受信できるデバイスがありません。"
+    },
+    {
+      "name": "weekly_review_err_conflict",
+      "value": "ミーティングを更新できませんでした。"
+    },
+    {
+      "name": "weekly_review_err_not_found",
+      "value": "週次レビューが見つかりません。"
+    },
+    {
+      "name": "weekly_review_settings_enabled",
+      "value": "毎週自動でレビューを作成"
+    },
+    {
+      "name": "weekly_review_settings_enabled_hint",
+      "value": "設定した曜日と時刻に自動でスライドを作成します。"
+    },
+    {
+      "name": "weekly_review_settings_weekday",
+      "value": "曜日"
+    },
+    {
+      "name": "weekly_review_settings_time",
+      "value": "現地時刻 (HH:MM)"
+    },
+    {
+      "name": "weekly_review_settings_call_mode",
+      "value": "ミーティング時刻の通知方法"
+    },
+    {
+      "name": "weekly_review_call_mode_ring",
+      "value": "着信コール"
+    },
+    {
+      "name": "weekly_review_call_mode_notify",
+      "value": "通知のみ"
+    },
+    {
+      "name": "weekly_review_settings_sources",
+      "value": "対象ソース"
+    },
+    {
+      "name": "weekly_review_source_todos",
+      "value": "To-Do"
+    },
+    {
+      "name": "weekly_review_source_assistant",
+      "value": "アシスタント稼働"
+    },
+    {
+      "name": "weekly_review_source_conversations",
+      "value": "会話"
+    },
+    {
+      "name": "weekly_review_source_agents",
+      "value": "エージェント"
+    },
+    {
+      "name": "weekly_review_source_chats",
+      "value": "チャット・メール"
+    },
+    {
+      "name": "weekly_review_source_knowledge",
+      "value": "ナレッジベース"
+    },
+    {
+      "name": "weekly_review_day_1",
+      "value": "月"
+    },
+    {
+      "name": "weekly_review_day_2",
+      "value": "火"
+    },
+    {
+      "name": "weekly_review_day_3",
+      "value": "水"
+    },
+    {
+      "name": "weekly_review_day_4",
+      "value": "木"
+    },
+    {
+      "name": "weekly_review_day_5",
+      "value": "金"
+    },
+    {
+      "name": "weekly_review_day_6",
+      "value": "土"
+    },
+    {
+      "name": "weekly_review_day_7",
+      "value": "日"
+    }
+  ]
+}

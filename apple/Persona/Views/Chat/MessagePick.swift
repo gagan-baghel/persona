@@ -70,7 +70,7 @@ extension ChatRow {
         switch self {
         case .user(let i):
             if let source = MessageSource.of(i) {
-                return MessageBarInfo(id: i.id, text: i.text ?? "", isUser: false, date: i.ts, pending: false, from: source.mention)
+                return MessageBarInfo(id: i.id, text: i.text ?? "", isUser: false, date: i.ts, pending: false, from: source.displayLabel)
             }
             if Injected.of(i) != nil || (i.text ?? "").hasPrefix("/loop") { return nil }
             if let from = i.from { return MessageBarInfo(id: i.id, text: i.text ?? "", isUser: false, date: i.ts, pending: false, from: from) }
@@ -86,7 +86,8 @@ extension ChatRow {
 extension MessageBarInfo {
     /// What VoiceOver reads for the message's row while selecting: its words on one line, the first 200 characters.
     var pickLabel: String {
-        let words = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let shown = isUser || from != nil ? ContextRef.parse(text).rest : text
+        let words = shown.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return words.count > 200 ? String(words.prefix(200)) + "…" : words
     }
 }

@@ -1,5 +1,5 @@
 // Settings › Models › Computer groups: names computers by location without mixing in project routing rules.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
 import { isRevisionConflict } from "../../lib/execution";
@@ -25,6 +25,15 @@ export function TopologyZonesCard() {
   const [zoneDraft, setZoneDraft] = useState<{ name: string; machines: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [round, setRound] = useState(0);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const reload = () => {
     setTopo(null);
@@ -60,42 +69,48 @@ export function TopologyZonesCard() {
   };
 
   const handleAddZone = async () => {
-    if (!zoneDraft || !zoneDraft.name.trim() || !topo) return;
+    if (busyRef.current || !zoneDraft || !zoneDraft.name.trim() || !topo) return;
     const id = unusedId(zoneDraft.name, "zone", new Set(topo.zones.map((z) => z.id)));
     const nextZones: TopologyZone[] = [
       ...topo.zones,
       { id, name: zoneDraft.name.trim(), machines: zoneDraft.machines },
     ];
+    busyRef.current = true;
     setBusy(true);
     try {
       const saved = await saveExecutionTopology(
         { zones: nextZones, project_routes: topo.project_routes },
         topo.revision,
       );
+      if (!mountedRef.current) return;
       setTopo({ revision: saved.revision, zones: saved.zones ?? [], project_routes: saved.project_routes ?? [] });
       setZoneDraft(null);
       toast(t("execution-pools.pool_topology_saved"));
     } catch (e) {
-      handleSaveError(e);
+      if (mountedRef.current) handleSaveError(e);
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   const handleDeleteZone = async (id: string) => {
-    if (!topo) return;
+    if (busyRef.current || !topo) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       const saved = await saveExecutionTopology(
         { zones: topo.zones.filter((z) => z.id !== id), project_routes: topo.project_routes },
         topo.revision,
       );
+      if (!mountedRef.current) return;
       setTopo({ revision: saved.revision, zones: saved.zones ?? [], project_routes: saved.project_routes ?? [] });
       toast(t("execution-pools.pool_topology_saved"));
     } catch (e) {
-      handleSaveError(e);
+      if (mountedRef.current) handleSaveError(e);
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
 

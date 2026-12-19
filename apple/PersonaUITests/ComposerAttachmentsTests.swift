@@ -73,12 +73,12 @@ final class ComposerAttachmentsTests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH '移除图片'"))
     }
 
-    /// + › Photos, up to two pictures (the iPad's picker takes one of the two taps), Add: how many are in the box.
+    /// + › All Photos (Photos on iPad), up to two pictures, Add.
     @MainActor private func pickPhotos(_ app: XCUIApplication) -> Int {
         let plus = app.buttons.matching(NSPredicate(format: "(identifier == %@ OR label IN %@) AND enabled == true", "shell-composer-add", ["添加", "Add"])).firstMatch
         XCTAssertTrue(plus.waitForExistence(timeout: 30), "no + button:\n\(app.debugDescription)")
         plus.tap()
-        let photos = app.buttons["照片"].firstMatch
+        let photos = app.buttons[UIDevice.current.userInterfaceIdiom == .phone ? "attach-all-photos" : "照片"].firstMatch
         XCTAssertTrue(photos.waitForExistence(timeout: 5), "no 照片 item:\n\(app.debugDescription)")
         photos.tap()
         let pictures = app.images.matching(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS %@", "photo", "照片"))

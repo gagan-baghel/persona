@@ -196,10 +196,10 @@ func TestSpaceOrderHintWhenNoRowChanged(t *testing.T) {
 	}
 }
 
-// firstCursor is the cursor of a one-row first page of h's list.
+// firstCursor is the cursor of a one-row first page of h's space-ordered list.
 func firstCursor(t *testing.T, h *Hub) string {
 	t.Helper()
-	p := runtimePage(t, h, "summary=1&limit=1")
+	p := runtimePage(t, h, "summary=1&limit=1&with_space_order=1")
 	if p.Cursor == "" {
 		t.Fatalf("one-row page without a cursor: %+v", p)
 	}
@@ -218,7 +218,7 @@ func TestSpaceOrderOfManagers(t *testing.T) {
 	get := func(path string) (int, string) {
 		t.Helper()
 		req, _ := http.NewRequest("GET", url+path, nil)
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)

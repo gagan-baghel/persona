@@ -27,6 +27,21 @@ class ChildSessionCardsTest {
         assertEquals(lines.size + 4, opened.size)
     }
 
+    @Test fun aSpawnedChildKeepsItsOneStandaloneRoleCard() {
+        val use = LineItem(Item("spawn", ts = at(12).toString(), kind = "tool_use", toolName = "mcp__persona__task_spawn"))
+        val result = LineItem(Item("spawn-result", ts = at(13).toString(), role = "user", kind = "tool_result",
+            toolUseId = "spawn", text = """{"session_id":"kid","machine_id":"m"}"""))
+        val spawn = ChatLine.Collaboration(ToolCall(use, result, emptyList()), "dev", false, false)
+        val placed = ChildSessionCards.lines(listOf(user("u1", 10), spawn, work, user("u2", 30)),
+            listOf(ChildPlace("kid", at(15), "m")), true, emptySet())
+        assertTrue(placed.none { line -> line is ChatLine.Work && line.steps.any { it.id == "child:kid" } })
+        assertEquals(spawn, placed.single { it is ChatLine.Collaboration })
+
+        val otherMachine = ChildSessionCards.lines(listOf(user("u1", 10), spawn, work, user("u2", 30)),
+            listOf(ChildPlace("kid", at(15), "another")), true, emptySet())
+        assertTrue(otherMachine.any { line -> line is ChatLine.Work && line.steps.any { it.id == "child:kid" } })
+    }
+
     @Test fun earlierHistoryMustLoadBeforeAChildIsPlacedAndUndatedChildrenUseTheLatestExchange() {
         val old = listOf(ChildPlace("old", at(1)))
         assertEquals(lines, ChildSessionCards.lines(lines, old, false, emptySet()))

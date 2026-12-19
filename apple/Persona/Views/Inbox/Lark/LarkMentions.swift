@@ -59,6 +59,15 @@ nonisolated enum LarkMentions {
         return Typing(query: String(typed), start: at, end: end)
     }
 
+    /// `typing(in:cursor:)`, except in the text a pick left (`settled`, #25865): while the text is still exactly that,
+    /// no @ is being typed, wherever the field reports the cursor. After a name typed through the Chinese keyboard, the
+    /// field reported the cursor back inside the name the pick had replaced, and the picker stayed open on the person
+    /// just picked. Any change to the text (another @, a deleted name) brings the rule above back.
+    static func typing(in text: String, cursor: Int?, settled: String?) -> Typing? {
+        if let settled, settled == text { return nil }
+        return typing(in: text, cursor: cursor)
+    }
+
     /// The name being typed after the @ before the cursor ("" right after the @); nil when no @ is being typed.
     static func query(in text: String, cursor: Int? = nil) -> String? {
         typing(in: text, cursor: cursor)?.query

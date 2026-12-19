@@ -35,6 +35,8 @@ struct HubsView: View {
                 Text("A hub you add joins an existing group automatically when it's linked with a hub in it; otherwise it forms its own group. Everything shows in one list, labeled with the group it comes from.")
             }
         }
+        // UI tests find the page by this, not by its title (renamed and translated; #22907).
+        .accessibilityIdentifier("hubs.page")
         .themedPage()
         .detailTitle(String(localized: "Hub Connection"))
         .sheet(isPresented: $showPair) { PairView() }
@@ -218,14 +220,21 @@ struct HubsView: View {
             ?? (model.localProxyState(g)?.routed == true ? String(localized: "Local Proxy") : nil)
         let routed = model.tunnel(g)?.routed == true
         let rejected = model.socket(g)?.rejected == true
-        let state = rejected
+        let incompatible = model.socket(g)?.incompatible ?? .ok
+        let state = incompatible == .appTooOld
+            ? String(localized: "App Update Required")
+            : incompatible == .hubTooOld
+            ? String(localized: "Hub Update Required")
+            : rejected
             ? String(localized: "Pairing Expired")
             : model.isLive(g)
             ? (inApp.map { String(localized: "Connected (via \($0))") } ?? (routed ? String(localized: "Connected (via SSH tunnel)") : String(localized: "Connected [V N C Page 5be032]")))
             : model.socket(g)?.state == .connecting
             ? (inApp.map { String(localized: "Connecting (via \($0))") } ?? (routed ? String(localized: "Connecting (via SSH tunnel)") : String(localized: "Connecting")))
             : String(localized: "Not Connected")
-        let reason = rejected ? " " + ConnectionDetails.explanation(.rejected, stalled: false) : ""
+        let reason = incompatible != .ok
+            ? " " + ConnectionDetails.explanation(incompatible == .appTooOld ? .appTooOld : .hubTooOld, stalled: false, incompatibleMessage: model.socket(g)?.incompatibleMessage)
+            : rejected ? " " + ConnectionDetails.explanation(.rejected, stalled: false) : ""
         let group = n > 1 ? String(localized: "\(n) linked hubs in this group; you see the whole group's machines. If the connected one drops, another in the group takes over. ") : ""
         let current = model.isMultiHub && model.hub?.group == g ? String(localized: "Persona, the Inbox, and hub settings use this group.") : ""
         return String(localized: "\(state)。", comment: "Sentence end after the connection state; more sentences may follow") + reason + group + current

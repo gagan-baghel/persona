@@ -615,6 +615,7 @@ func TestNetDialRefusals(t *testing.T) {
 		old := newNetFakeNode("old", 22)
 		old.capabilities = announcedWithoutNetTunnel()
 		b := newNetFakeNode("b", 22)
+		upper := newNetFakeNode("UPPER1", 22)
 
 		h := newNetTestHarness(t,
 			[]MachineConfig{
@@ -624,8 +625,9 @@ func TestNetDialRefusals(t *testing.T) {
 				{ID: "off", Name: "Offline", Kind: "ssh"},
 				{ID: "old", Name: "Outdated", Kind: "ssh"},
 				{ID: "b", Name: "Beta", Kind: "ssh"},
+				{ID: "UPPER1", Name: "Upper", Kind: "ssh"},
 			},
-			map[string]*netFakeNode{"a": a, "a-twin": aTwin, "a-same-uid": aSameUID, "off": off, "old": old, "b": b},
+			map[string]*netFakeNode{"a": a, "a-twin": aTwin, "a-same-uid": aSameUID, "off": off, "old": old, "b": b, "UPPER1": upper},
 		)
 		// Also test two distinct ungrouped Machine instances sharing the same MachineUID.
 		mSame := h.d.machineByID("a-same-uid")
@@ -645,6 +647,8 @@ func TestNetDialRefusals(t *testing.T) {
 			{"offline target", nodeproto.NetDial{ID: "net-na-4", Machine: "off", Port: 22, Via: nodeproto.NetViaSSHProxy, StreamVersion: 1}, nodeproto.NetCodeOffline},
 			{"outdated target", nodeproto.NetDial{ID: "net-na-5", Machine: "old", Port: 22, Via: nodeproto.NetViaSSHProxy, StreamVersion: 1}, nodeproto.NetCodeOutdated},
 			{"port not exposed", nodeproto.NetDial{ID: "net-na-6", Machine: "b", Port: 8080, Via: nodeproto.NetViaForward, StreamVersion: 1}, nodeproto.NetCodeNotExposed},
+			// The CLI lower-cases ids (#30064): an upper-case id is still found, and reaches the exposed-port check.
+			{"upper-case id given in lower case", nodeproto.NetDial{ID: "net-na-7", Machine: "upper1", Port: 8080, Via: nodeproto.NetViaForward, StreamVersion: 1}, nodeproto.NetCodeNotExposed},
 		}
 		for i, c := range checks {
 			_, err := a.callDial(ctx, c.req)

@@ -1,9 +1,13 @@
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -45,7 +49,7 @@ class DefaultBranchShTestCase(unittest.TestCase):
 
     def run_helper(self, snippet):
         script = "source %s\n%s\n" % (shlex.quote(str(HELPER)), snippet)
-        return subprocess.run(["bash", "-c", script], cwd=self.clone, env=self.env,
+        return subprocess.run([host_bash.bash(), "-c", script], cwd=self.clone, env=self.env,
                               capture_output=True, text=True, timeout=60)
 
     def assert_no_master_ref(self):

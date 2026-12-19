@@ -1,14 +1,19 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentprefs"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/clock/clocktest"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -162,7 +167,7 @@ func TestAgentsHighlightsHTTPEndpoint(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 	// Configure show_botmux=false to verify BotMux filtering follows display-settings.
-	if err := st.PutSetting(t.Context(), agentsShowBotmuxKey, false); err != nil {
+	if err := st.PutSetting(t.Context(), agentprefs.AgentsShowBotmuxKeyForTest, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -176,86 +181,55 @@ func TestAgentsHighlightsHTTPEndpoint(t *testing.T) {
 	})
 	s.FleetEvent(t.Context(), assistantwire.EventMutes, mutesRaw)
 
-	// Seed sessions on machine "box".
+	// Seed sessions on machine "box". s-task-work and s-task work for a task the assistant handed out and follows up,
+	// s-task-done for one done this week: Persona's own work. s-own-todo is on a to-do the owner made, s-own on none.
 	d.setSessions("box", []proto.Session{
-		{
-			MachineID:           "box",
-			SessionID:           "s-needs",
-			Title:               "Approval Needed",
-			Cwd:                 "/workspace/app",
-			Status:              proto.StatusBlocked,
-			State:               proto.StateNeedsYou,
-			PendingInteractions: 1,
-			UpdatedAt:           now.Add(-2 * time.Minute),
-		},
-		{
-			MachineID: "box",
-			SessionID: "s-pin",
-			Title:     "Pinned Design",
-			Cwd:       "/workspace/docs",
-			Status:    proto.StatusIdle,
-			State:     proto.StateIdle,
-			UpdatedAt: now.Add(-6 * time.Hour),
-		},
-		{
-			MachineID: "box",
-			SessionID: "s-quiet",
-			Title:     "Viewed Yesterday",
-			Cwd:       "/workspace/notes",
-			Status:    proto.StatusIdle,
-			State:     proto.StateIdle,
-			UpdatedAt: now.Add(-30 * time.Hour),
-		},
-		{
-			MachineID: "box",
-			SessionID: "s-muted",
-			Title:     "Muted Worker",
-			Cwd:       "/workspace/bg",
-			Status:    proto.StatusWorking,
-			State:     proto.StateWorking,
-			UpdatedAt: now.Add(-1 * time.Minute),
-		},
-		{
-			MachineID: "box",
-			SessionID: "s-botmux",
-			Title:     "Hidden BotMux",
-			Host:      "botmux",
-			PaneID:    "botmux:topic1",
-			Status:    proto.StatusWorking,
-			State:     proto.StateWorking,
-			UpdatedAt: now.Add(-1 * time.Minute),
-		},
-		{
-			MachineID: "box",
-			SessionID: "s-asst",
-			Title:     "Main Chat",
-			Cwd:       "/home/u/.persona/assistant",
-			Assistant: true,
-			Status:    proto.StatusBlocked,
-			State:     proto.StateNeedsYou,
-			UpdatedAt: now.Add(-1 * time.Minute),
-		},
+		{MachineID: "box", SessionID: "s-needs", Title: "Approval Needed", Cwd: "/workspace/app", Status: proto.StatusBlocked, State: proto.StateNeedsYou, PendingInteractions: 1, UpdatedAt: now.Add(-2 * time.Minute)},
+		{MachineID: "box", SessionID: "s-pin", Title: "Pinned Design", Cwd: "/workspace/docs", Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now.Add(-6 * time.Hour)},
+		{MachineID: "box", SessionID: "s-quiet", Title: "Viewed Yesterday", Cwd: "/workspace/notes", Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now.Add(-30 * time.Hour)},
+		{MachineID: "box", SessionID: "s-muted", Title: "Muted Worker", Cwd: "/workspace/bg", Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: now.Add(-1 * time.Minute)},
+		{MachineID: "box", SessionID: "s-botmux", Title: "Hidden BotMux", Host: "botmux", PaneID: "botmux:topic1", Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: now.Add(-1 * time.Minute)},
+		{MachineID: "box", SessionID: "s-asst", Title: "Main Chat", Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusBlocked, State: proto.StateNeedsYou, UpdatedAt: now.Add(-1 * time.Minute)},
+		{MachineID: "box", SessionID: "s-task-work", Title: "Task Worker", Cwd: "/workspace/task", Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: now.Add(-1 * time.Minute)},
+		{MachineID: "box", SessionID: "s-task", Title: "Task Reviewer", Cwd: "/workspace/task", Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now.Add(-59 * time.Hour)},
+		{MachineID: "box", SessionID: "s-task-done", Title: "Done Task", Cwd: "/workspace/task", Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now.Add(-59 * time.Hour)},
+		{MachineID: "box", SessionID: "s-own-todo", Title: "My To-do", Cwd: "/workspace/mine", Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now.Add(-59 * time.Hour)},
+		{MachineID: "box", SessionID: "s-own", Title: "My Session", Cwd: "/workspace/mine", Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now.Add(-59 * time.Hour)},
 	})
+	agents := func(ids ...string) (out []TodoAgent) {
+		for _, id := range ids {
+			out = append(out, TodoAgent{MachineID: "box", SessionID: id})
+		}
+		return out
+	}
+	done := time.Now().Add(-24 * time.Hour) // todoReport keeps a done task's agents supervised for quietKeep
+	putTodo(s, Todo{ID: "td-task", Title: "Task", Origin: "conv-1", Supervision: &Supervision{Supervisor: "conv-1"}, Agents: agents("s-task-work", "s-task")})
+	putTodo(s, Todo{ID: "td-done", Title: "Done", Origin: "conv-1", Supervision: &Supervision{Supervisor: "conv-1"}, DoneAt: &done, Agents: agents("s-task-done")})
+	putTodo(s, Todo{ID: "td-own", Title: "Mine", Supervision: &Supervision{Supervisor: "conv-1"}, Agents: agents("s-own-todo")})
 
 	s.recordSessionOpenedAt(t.Context(), "box", "s-pin", now.Add(-12*time.Hour))
 	s.recordSessionOpenedAt(t.Context(), "box", "s-quiet", now.Add(-24*time.Hour))
+	for _, id := range []string{"s-task", "s-task-done", "s-own-todo", "s-own"} {
+		s.recordSessionUserMessageAt(t.Context(), "box", id, now.Add(-60*time.Hour)) // the owner wrote to each 2.5 days ago
+	}
 
-	// Deterministic projection check via agentsHighlightsAt.
+	// Deterministic projection check via agentsHighlightsAt. The owner's own sessions they wrote to stay in Focused
+	// ahead of Persona's work; the supervised ones they wrote to fall below the floor like any other quiet session.
 	proj := s.agentsHighlightsAt(context.Background(), now, clocktest.Fixed(now).Now())
-	if proj.Mode != assistantwire.HighlightsModeRules || len(proj.Groups) != 3 {
-		t.Fatalf("unexpected groups: mode=%q len=%d groups=%+v", proj.Mode, len(proj.Groups), proj.Groups)
+	var lanes []string
+	for _, g := range proj.Groups {
+		lane := fmt.Sprintf("%s folded=%v:", g.Kind, g.DefaultFolded)
+		for _, it := range g.Items {
+			lane += " " + string(it.SessionID)
+		}
+		lanes = append(lanes, lane)
 	}
-	if proj.Groups[0].Kind != assistantwire.HighlightsGroupNeedsYou || len(proj.Groups[0].Items) != 1 || proj.Groups[0].Items[0].SessionID != "s-needs" {
-		t.Fatalf("unexpected needs_you group: %+v", proj.Groups[0])
+	want := "needs_you folded=false: s-needs|focused folded=false: s-pin s-own-todo s-own s-task-work|recent_quiet folded=true: s-quiet s-task s-task-done"
+	if proj.Mode != assistantwire.HighlightsModeRules || strings.Join(lanes, "|") != want {
+		t.Fatalf("unexpected groups: mode=%q\n got: %s\nwant: %s", proj.Mode, strings.Join(lanes, "|"), want)
 	}
-	if proj.Groups[1].Kind != assistantwire.HighlightsGroupFocused || len(proj.Groups[1].Items) != 1 || proj.Groups[1].Items[0].SessionID != "s-pin" || !proj.Groups[1].Items[0].Pinned {
-		t.Fatalf("unexpected focused group: %+v", proj.Groups[1])
-	}
-	if proj.Groups[2].Kind != assistantwire.HighlightsGroupRecentQuiet || !proj.Groups[2].DefaultFolded || len(proj.Groups[2].Items) != 1 || proj.Groups[2].Items[0].SessionID != "s-quiet" {
-		t.Fatalf("unexpected recent_quiet group: %+v", proj.Groups[2])
-	}
-	if proj.Groups[1].Items[0].Summary == nil || proj.Groups[1].Items[0].Summary.Title != "Pinned Design" {
-		t.Fatalf("missing summary on focused item: %+v", proj.Groups[1].Items[0])
+	if pin := proj.Groups[1].Items[0]; !pin.Pinned || pin.Summary == nil || pin.Summary.Title != "Pinned Design" {
+		t.Fatalf("pinned focused item: %+v", pin)
 	}
 
 	// HTTP route smoke check.

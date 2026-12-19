@@ -1,0 +1,60 @@
+# The machine handoff's mappings (internal/assistant/machinehandoff, #7891): POST /api/v1/assistant/machine-handoffs,
+# which queues a request to move the owner's agents to another computer as a feed item of the main conversation, and
+# the loop that moves each agent with the owner's to-do handoff. Replay it from server/ on the commit before the move,
+# after its preparation commit (the job's reads of the to-do book, the main conversation, the to-do handoff and the
+# wake channel move into machinehandoff_wire.go behind handoffTodo, handoffTodosLoaded, executeHandoff,
+# machineHandoffWakeup and handoffMain, with machineHandoffOwnsAgent):
+#   go run ./scripts/assistant_extract -tests -export-members -set machine_handoff.go -field zzmachinehandoff \
+#     -to internal/assistant/machinehandoff \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/machinehandoff.map rewrite
+# The rewrite moves the file (git mv), turns s.store, s.logf, s.device and s.devices into the Host's Store, Logf, Device
+# and DeviceList, the Service methods below into Host methods, reads the role with requestrole.Full and a handoff's
+# delivery with assistantwire's TodoHandoffDeliveryAccepted and TodoHandoffDeliveryRejected (the same bytes as the
+# root's handoffDelivery constants, which stay in todo_context_handoff.go). Then the hand edits, which the move's
+# commit lists:
+# - The generated zzmachinehandoff_wire.go goes, and service.go, service_run.go and profile.go come back from the
+#   commit before the move. The root's machinehandoff_wire.go gets the accessor s.machineHandoff() (the component holds
+#   no state, so it is made on each use and the Service gains no field), the forwarders machineHandoffRoutes
+#   (service.go's New) and machineHandoffsLoop (service_run.go), the alias machineHandoffStore (profile.go), and the
+#   adapter machineHandoffHost with the Service in a field. The preparation's handoffTodo, handoffTodosLoaded,
+#   executeHandoff and machineHandoffWakeup become its HandoffTodo, EnsureTodosLoaded, ExecuteHandoff and Wake (the
+#   Service's field machineHandoffWake); handoffMain stays a Service method, which Main forwards to, because archguard's
+#   start paths opt it out by that name. The send to the apps is s.broadcastFeedItem with the Service named s.
+# - machinehandoff/host.go is by hand: the package doc, the layer, and a Host that names platform.Base's Store, Logf,
+#   Device and DeviceList itself rather than embedding the base; Component (no state) and New.
+# - The three methods only the root's tests call keep their unexported names (enqueueMachineHandoff,
+#   advanceMachineHandoff, saveMachineHandoffStep); machinehandoff/hooks.go has EnqueueForTest, AdvanceForTest and
+#   SaveStepForTest, which the root's machine_handoff_test.go calls through s.machineHandoff(). Docs for Store, Routes
+#   and Loop.
+# - machinehandoff/machine_handoff_test.go tests the request's checks, the route, the job's writing, the loop's
+#   passes and a handoff's outcome on a fake Host over platformtest.FakeBase.
+#
+# What stays in the root, and why: the to-do book's read (openTodoOfAgent and machineHandoffOwnsAgent, which
+# todo_continuation.go calls too), the main conversation's reservation under the main book's lock, the owner's to-do
+# handoff (todo_continuation.go and todo_context_handoff.go), the wake channel (a Service field New makes), and the
+# root's two machine handoff tests, which move agents through a whole Service.
+
+# The Service members the component reaches through its Host (Store, Logf, Device and DeviceList come from
+# platform.map's base lines; the Host names them itself rather than embedding platform.Base).
+host appendFeedItem AppendFeedItem
+host broadcastFeedItem BroadcastFeedItem
+host decoratedSession DecoratedSession
+host executeHandoff ExecuteHandoff
+host feedItem FeedItem
+host getTodoContextHandoffByOp HandoffByOp
+host handle Handle
+host handoffMain Main
+host handoffTodo HandoffTodo
+host handoffTodosLoaded EnsureTodosLoaded
+host machineHandoffWakeup Wake
+host sameMachine SameMachine
+
+# Root objects: shared packages.
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident handoffDeliveryAccepted assistantwire.TodoHandoffDeliveryAccepted github.com/nwverse/persona/server/internal/assistantwire
+ident handoffDeliveryRejected assistantwire.TodoHandoffDeliveryRejected github.com/nwverse/persona/server/internal/assistantwire
+
+# The exported names of what the rest of the package uses.
+export machineHandoffStore Store
+export machineHandoffRoutes Routes
+export machineHandoffsLoop Loop

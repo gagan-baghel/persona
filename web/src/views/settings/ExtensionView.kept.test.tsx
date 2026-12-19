@@ -38,7 +38,7 @@ vi.mock("../../lib/extension-ui", async (original) => ({
 
 import { ExtensionUI } from "./ExtensionView";
 import { getToken, setPairedToken } from "../../lib/api";
-import { keepView, readKeptView } from "../../lib/extension-view-cache";
+import { keepView, NATIVE_UI_VERSION, readKeptView } from "../../lib/extension-view-cache";
 import { feedCacheScope, scopedKey } from "../../lib/feed-cache";
 import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { loadPages } from "../../lib/lazy-page";
@@ -177,13 +177,35 @@ describe("an extension page on reload", () => {
 
   it("never draws a last view of a UI version the page is not drawn with now", async () => {
     // drawn over the socket; this hub draws over HTTP only
-    keepView({ ...page, version: 7, manager: "m-1" }, view("native drawing"));
+    keepView({ ...page, version: NATIVE_UI_VERSION, manager: "m-1", native: true }, view("native drawing"));
     act(() => setRosterDefault("m-1"));
     await mount();
     expect(kept()?.textContent).toContain("native drawing"); // before the hello it may be either
     await hello(["extension_ui_slots"]);
     expect(kept()).toBeNull();
     expect(host.textContent).not.toContain("native drawing");
+  });
+
+  it("clears a page's old snapshot even when this opening does not remember it", async () => {
+    keepView({ ...page, version: UI_VERSION, manager: "m-1" }, view("Previous visit"));
+    await hello(["extension_ui_slots"]);
+    await act(async () => root.render(<ExtensionUI extension={page.extension} ui={page.ui} manager="m-1" />));
+    await flush();
+    expect(kept()).toBeNull();
+    await answer({ ...view("Protected"), no_cache: true });
+    expect(readKeptView(page, [UI_VERSION], "m-1")).toBeNull();
+  });
+
+  it("does not copy protected diff lines into a later cacheable redraw", async () => {
+    act(() => setRosterDefault("m-1"));
+    await mount();
+    await hello(["extension_ui_slots"]);
+    const diff = { type: "diff", key: "file", path: "file.txt" } as const;
+    await answer({ no_cache: true, sections: [{ items: [{ ...diff, hunks: [{ old_start: 1, new_start: 1, lines: ["+private-line"] }] }] }] });
+    await mount("2");
+    await answer({ sections: [{ items: [{ ...diff, load: { id: "load" } }] }] });
+    expect(readKeptView(page, [UI_VERSION], "m-1")?.view.sections[0].items[0]).toMatchObject({ load: { id: "load" } });
+    expect(JSON.stringify(localStorage)).not.toContain("private-line");
   });
 
   it("does not keep a form while it holds what was typed and not sent", async () => {
@@ -204,6 +226,11 @@ describe("an extension page on reload", () => {
     await answer(form("second"));
     expect(input.value).toBe("typed, not sent");
     expect(readKeptView(page, [UI_VERSION], "m-1")?.view.sections[0].items[0]).toMatchObject({ value: "first" });
+
+    await mount("3");
+    await answer({ ...form("protected"), no_cache: true });
+    expect(input.value).toBe("typed, not sent");
+    expect(readKeptView(page, [UI_VERSION], "m-1")).toBeNull();
   });
 
   it("draws the header from the kept places and the body from the kept view at first paint", async () => {
@@ -344,7 +371,7 @@ describe("an extension page on reload", () => {
       },
       sections: [{ items: [{ type: "text", text: "Native cached item" }] }],
     };
-    keepView({ ...page, version: 7, manager: "m-1" }, nativeBoard);
+    keepView({ ...page, version: NATIVE_UI_VERSION, manager: "m-1", native: true }, nativeBoard);
     await mount();
     const cached = kept()!;
     expect(cached).not.toBeNull();

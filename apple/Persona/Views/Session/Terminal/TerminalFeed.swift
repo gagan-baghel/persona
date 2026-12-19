@@ -1,5 +1,9 @@
 import Foundation
 import Observation
+#if os(iOS)
+import OSLog
+import PersonaTerminalVT
+#endif
 
 /// Where the terminal tab's screen comes from (docs/integrations/terminal.md): the hub's live stream of the pane — herdr's frames
 /// applied to a grid of the pane's size, continued from the last frame after a reconnect — or, with a hub, node or
@@ -20,6 +24,9 @@ final class TerminalFeed {
     private(set) var screen: [TermRow] = []
     private(set) var cols = 0
     private(set) var cursor: (row: Int, col: Int)?
+    private(set) var isAltScreen = false
+    private var liveDamage: TerminalLiveDamage?
+    @ObservationIgnored private var liveGeneration: UInt64 = 0
     private(set) var hasOlder = true
     private(set) var atLimit = false
     private(set) var loading = false
@@ -54,6 +61,18 @@ final class TerminalFeed {
     @ObservationIgnored var now: () -> Date = { Date() }
 
     @ObservationIgnored private let grid = TerminalGrid(cols: 1, rows: 1)
+    @ObservationIgnored private var liveFrame: TerminalRenderFrame?
+    @ObservationIgnored private var rendererReplayThrough: (epoch: String, seq: Int)?
+    #if os(iOS)
+    @ObservationIgnored var wantsNativeVT: Bool
+    @ObservationIgnored private var nativeVT: TerminalNativeScreen?
+    @ObservationIgnored private var nativeVTFailed = false
+    @ObservationIgnored private let makeNativeEngine: (Int, Int) throws -> any TerminalNativeEngine
+    @ObservationIgnored private let recordNativeFailure: @MainActor () -> Void
+    @ObservationIgnored private let vtShadow: TerminalFeedShadow?
+    // Developer launch argument for local diagnostics.
+    private static let shadowRequested = ProcessInfo.processInfo.arguments.contains("--terminal-vt-shadow")
+    #endif
     @ObservationIgnored private var epoch: String?
     @ObservationIgnored private var seq = 0
     @ObservationIgnored private var subscribed = false
@@ -74,7 +93,25 @@ final class TerminalFeed {
     /// restarts the node), or the computer doesn't answer. Then the terminal says why and tries again, never spins on.
     static let answerLimit: TimeInterval = 10
 
+    #if os(iOS)
+    init(
+        key: SessionKey, nativeVTEnabled: Bool = false,
+        makeNativeEngine: @escaping (Int, Int) throws -> any TerminalNativeEngine = { try TerminalVT(cols: $0, rows: $1) },
+        recordNativeFailure: @escaping @MainActor () -> Void = TerminalNativeScreen.recordFailure,
+        shadowEnabled: Bool? = nil,
+        makeShadowEngine: @escaping (Int, Int) throws -> TerminalVT = { try TerminalVT(cols: $0, rows: $1) },
+        emitShadowMetrics: @escaping (TerminalVTShadowObserver.Metrics) -> Void = TerminalFeedShadow.log
+    ) {
+        self.key = key
+        wantsNativeVT = nativeVTEnabled
+        self.makeNativeEngine = makeNativeEngine
+        self.recordNativeFailure = recordNativeFailure
+        vtShadow = (shadowEnabled ?? Self.shadowRequested)
+            ? TerminalFeedShadow(makeEngine: makeShadowEngine, emit: emitShadowMetrics) : nil
+    }
+    #else
     init(key: SessionKey) { self.key = key }
+    #endif
 
     /// History, then the screen down to its last row with text or the cursor (a shell after `clear` has its prompt
     /// at the top and forty empty rows under it: following the end would show only those).
@@ -84,6 +121,8 @@ final class TerminalFeed {
         var c = TerminalContent(rows: older + scrollback + Array(screen[..<end]), cols: cols)
         if let cursor { c.cursor = (older.count + scrollback.count + cursor.row, cursor.col) }
         c.screenStart = older.count + scrollback.count
+        c.olderRows = older.count
+        c.liveDamage = liveDamage
         return c
     }
 
@@ -145,6 +184,7 @@ final class TerminalFeed {
         viewing = false
         unsupported = false // a retained page registers again when it becomes visible
         waitingSince = nil // back on screen it asks afresh, with a wait of its own
+        nudge() // a polling page registers its viewer on the first tick after it returns
     }
 
     /// Retry: subscribe again now. One still unanswered goes first, at the hub too, so this one has it ask the node
@@ -198,6 +238,9 @@ final class TerminalFeed {
         if drive, control == .off { control = .starting }
         // Answered for sure: a stream from its whole frame, and taking it over (terminal_control). One continuing from
         // the frame it has may hear nothing of an idle pane, which is no failure.
+        #if os(iOS)
+        if stream, !continuing || nativeVTRequested != (nativeVT != nil) { epoch = nil }
+        #endif
         let fresh = !continuing || epoch == nil
         if stream, waitingSince == nil, fresh || control == .starting { waitingSince = now() }
         framed = !fresh
@@ -286,6 +329,19 @@ final class TerminalFeed {
         if subscribed, model.isLive { subscribe(model, continuing: false) }
     }
 
+    #if os(iOS)
+    func setWantsNativeVT(_ enabled: Bool, _ model: AppModel) {
+        guard enabled != wantsNativeVT else { return }
+        wantsNativeVT = enabled
+        guard mode == .stream, subscribed, model.isLive(key.group), nativeVTRequested != (nativeVT != nil) else { return }
+        // Request a complete screen so an idle terminal can switch without waiting for new output.
+        if let epoch, rendererReplayThrough?.epoch != epoch || seq > (rendererReplayThrough?.seq ?? 0) {
+            rendererReplayThrough = (epoch, seq)
+        }
+        subscribe(model, continuing: false)
+    }
+    #endif
+
     /// Back to watching the pane at its size: what was kept at the phone's goes.
     private func leaveControl() {
         scrollback = []
@@ -344,35 +400,88 @@ final class TerminalFeed {
     /// not follow (one went missing, or a new stream started without its whole frame) is a gap: start again from a
     /// whole frame.
     func apply(epoch: String, seq: Int, full: Bool, cols: Int, rows: Int, data: Data) -> FrameResult {
-        // Driving it, the screen is the phone's: rows that scroll off the top go to the scrollback.
-        let before = (control == .active || control == .starting) && cols == phoneGrid?.cols ? grid.lines : nil
-        let beforeCols = grid.cols
-        if full {
-            grid.reset(cols: cols, rows: rows)
-        } else if epoch == self.epoch, seq <= self.seq {
-            return .duplicate // a replay overlapping what arrived live
-        } else if epoch != self.epoch || seq != self.seq + 1 {
-            self.epoch = nil
-            return .gap
+        if !full {
+            if epoch == self.epoch, seq <= self.seq { return .duplicate }
+            guard epoch == self.epoch, seq == self.seq + 1 else {
+                self.epoch = nil
+                return .gap
+            }
         }
-        grid.feed(data)
-        if let before, beforeCols == grid.cols {
-            let k = TerminalGrid.scrolled(from: before, to: grid.lines)
+
+        let before = liveFrame
+        #if os(iOS)
+        let frame: TerminalRenderFrame
+        do {
+            if full {
+                nativeVT = nil
+                if nativeVTRequested {
+                    nativeVT = try TerminalNativeScreen(engine: makeNativeEngine(cols, rows))
+                }
+            }
+            if let nativeVT {
+                frame = try nativeVT.apply(data, cols: cols, rows: rows, previous: full ? nil : before)
+            } else {
+                frame = applyLegacy(data, full: full, cols: cols, rows: rows)
+            }
+        } catch {
+            nativeVT = nil
+            nativeVTFailed = true
+            recordNativeFailure()
+            guard full else {
+                self.epoch = nil
+                return .gap // a diff cannot initialize the Legacy grid
+            }
+            frame = applyLegacy(data, full: true, cols: cols, rows: rows)
+        }
+        #else
+        let frame = applyLegacy(data, full: full, cols: cols, rows: rows)
+        #endif
+
+        // A renderer change replays frames the phone has already accounted for in its scrollback.
+        let replaysHistory = rendererReplayThrough.map { $0.epoch == epoch && seq <= $0.seq } ?? false
+        if !replaysHistory { rendererReplayThrough = nil }
+        // Only compare two screens from the same engine and size. Alternate screens redraw in place.
+        var scrollbackChanged = false
+        if !replaysHistory, let before, (control == .active || control == .starting), cols == phoneGrid?.cols,
+           before.cols == frame.cols, before.lines.count == frame.lines.count,
+           (before.damage == nil) == (frame.damage == nil), !before.isAltScreen, !frame.isAltScreen {
+            let k = TerminalGrid.scrolled(from: before.lines, to: frame.lines)
             if k > 0 {
-                scrollback += before.prefix(k)
+                scrollbackChanged = true
+                scrollback += before.lines.prefix(k)
                 if scrollback.count > Self.scrollbackLimit { scrollback.removeFirst(scrollback.count - Self.scrollbackLimit) }
             }
         }
+        liveFrame = frame
         self.epoch = epoch
         self.seq = seq
-        if !paused { publish() }
+        if !paused { publish(replacing: scrollbackChanged) }
         return .applied
     }
 
-    private func publish() {
-        screen = grid.lines
-        cols = grid.cols
-        cursor = grid.cursorVisible ? (grid.cursorRow, grid.cursorCol) : nil
+    private func applyLegacy(_ data: Data, full: Bool, cols: Int, rows: Int) -> TerminalRenderFrame {
+        if full { grid.reset(cols: cols, rows: rows) }
+        grid.feed(data)
+        #if os(iOS)
+        vtShadow?.apply(data, full: full, grid: grid)
+        #endif
+        return TerminalRenderFrame(lines: grid.lines, cols: grid.cols,
+                                   cursor: grid.cursorVisible ? (grid.cursorRow, grid.cursorCol) : nil)
+    }
+
+    #if os(iOS)
+    // Keep this feed on Legacy after a native failure, including the whole frame that repairs a gap.
+    private var nativeVTRequested: Bool { wantsNativeVT && !nativeVTFailed }
+    #endif
+
+    private func publish(replacing: Bool = false) {
+        guard let liveFrame else { return }
+        screen = liveFrame.lines
+        cols = liveFrame.cols
+        cursor = liveFrame.cursor
+        isAltScreen = liveFrame.isAltScreen
+        liveGeneration &+= 1
+        liveDamage = liveFrame.damage.map { TerminalLiveDamage(generation: liveGeneration, rows: replacing ? .full : $0) }
     }
 
     private func healthy() {
@@ -401,6 +510,8 @@ final class TerminalFeed {
             screen = TerminalGrid.rows(fromANSI: r.text)
             cols = 0
             cursor = nil
+            isAltScreen = false
+            liveDamage = nil
             if screen.count < Self.page - 1 { hasOlder = false }
             healthy()
             nextTry = now().addingTimeInterval(1)
@@ -448,6 +559,151 @@ final class TerminalFeed {
         hasOlder = true
         atLimit = false
         paused = false
-        if mode == .stream { publish() } else { nextTry = .distantPast }
+        if mode == .stream { publish(replacing: true) } else { nextTry = .distantPast }
     }
 }
+
+private struct TerminalRenderFrame {
+    var lines: [TermRow]
+    var cols: Int
+    var cursor: (row: Int, col: Int)?
+    var isAltScreen = false
+    var damage: TerminalRowDamage?
+}
+
+#if os(iOS)
+@MainActor
+protocol TerminalNativeEngine: AnyObject {
+    func feed(_ data: Data) throws
+    func resize(cols: Int, rows: Int) throws
+    func snapshot(ackClean: Bool) throws -> TerminalVTSnapshot
+}
+
+extension TerminalVT: TerminalNativeEngine {}
+
+@MainActor
+private struct TerminalNativeScreen {
+    let engine: any TerminalNativeEngine
+
+    private static let logger = Logger(subsystem: "persona", category: "terminal-vt")
+    private static var failures = 0
+
+    static func recordFailure() {
+        failures &+= 1
+        logger.debug("failures=\(failures, privacy: .public)")
+    }
+
+    func apply(_ data: Data, cols: Int, rows: Int, previous: TerminalRenderFrame?) throws -> TerminalRenderFrame {
+        let resized = previous.map { cols != $0.cols || rows != $0.lines.count } ?? false
+        if resized { try engine.resize(cols: cols, rows: rows) }
+        try engine.feed(data)
+        let snapshot = try engine.snapshot(ackClean: true)
+        let replacesScreen = previous == nil || resized || snapshot.isAltScreen != previous?.isAltScreen
+        guard snapshot.cols == cols, snapshot.rows == rows, !replacesScreen || snapshot.dirtyKind == .full else {
+            throw TerminalVTSnapshotError.malformed
+        }
+        var lines: [TermRow]
+        if snapshot.dirtyKind == .full {
+            lines = snapshot.dirtyRows.map { Self.row($0, snapshot: snapshot) }
+        } else {
+            lines = previous?.lines ?? []
+            for row in snapshot.dirtyRows { lines[row.index] = Self.row(row, snapshot: snapshot) }
+        }
+        let damage: TerminalRowDamage = if snapshot.dirtyKind == .full || snapshot.isAltScreen {
+            .full
+        } else if snapshot.dirtyKind == .partial {
+            .partial(Set(snapshot.dirtyRows.map(\.index)))
+        } else {
+            .none
+        }
+        return TerminalRenderFrame(lines: lines, cols: snapshot.cols,
+                                   cursor: snapshot.cursor.visible ? (snapshot.cursor.row, snapshot.cursor.col) : nil,
+                                   isAltScreen: snapshot.isAltScreen, damage: damage)
+    }
+
+    private static func row(_ row: TerminalVTRow, snapshot: TerminalVTSnapshot) -> TermRow {
+        row.cells.map { cell in
+            let flags = cell.flags
+            let style = TermStyle(fg: color(cell.foreground), bg: color(cell.background), bold: flags.contains(.bold),
+                                  dim: flags.contains(.faint), italic: flags.contains(.italic), underline: cell.underline != .none,
+                                  inverse: flags.contains(.inverse), strike: flags.contains(.strikethrough),
+                                  hidden: flags.contains(.invisible), link: snapshot.hyperlink(for: cell))
+            let text = cell.width > 0 && cell.grapheme.isEmpty ? " " : cell.grapheme
+            return TermCell(text: text, width: UInt8(cell.width), style: style)
+        }
+    }
+
+    private static func color(_ color: TerminalVTColor) -> TermColor {
+        switch color {
+        case .default: .standard
+        case .palette(let index): .indexed(index)
+        case .rgb(let red, let green, let blue): .rgb(red, green, blue)
+        }
+    }
+}
+
+@MainActor
+private final class TerminalFeedShadow {
+    nonisolated private static let logger = Logger(subsystem: "persona", category: "terminal-vt-shadow")
+    private let makeEngine: (Int, Int) throws -> TerminalVT
+    private let observer: TerminalVTShadowObserver
+    private var engine: TerminalVT?
+
+    init(makeEngine: @escaping (Int, Int) throws -> TerminalVT, emit: @escaping (TerminalVTShadowObserver.Metrics) -> Void) {
+        self.makeEngine = makeEngine
+        observer = TerminalVTShadowObserver(enabled: true, emit: emit)
+    }
+
+    func apply(_ data: Data, full: Bool, grid: TerminalGrid) {
+        do {
+            if full {
+                engine = try makeEngine(grid.cols, grid.rows)
+                observer.reset()
+            }
+            guard let engine else { return }
+            try engine.feed(data)
+            let snapshot = try engine.snapshot()
+            let position = grid.cursorVisible ? TerminalVTShadowObserver.Position(row: grid.cursorRow, col: grid.cursorCol) : nil
+            observer.observe(snapshot, legacyRows: grid.lines.map { $0.map(Self.cell) }, legacyCursor: position, legacyCols: grid.cols)
+        } catch {
+            // A diff cannot restore a lost shadow stream. Resume comparison at the next whole frame.
+            engine = nil
+            observer.engineFailed()
+        }
+    }
+
+    private static func cell(_ cell: TermCell) -> TerminalVTShadowObserver.Cell {
+        let style = cell.style
+        var flags: TerminalVTStyleFlags = []
+        if style.bold { flags.insert(.bold) }
+        if style.dim { flags.insert(.faint) }
+        if style.italic { flags.insert(.italic) }
+        if style.inverse { flags.insert(.inverse) }
+        if style.hidden { flags.insert(.invisible) }
+        if style.strike { flags.insert(.strikethrough) }
+        let appearance = TerminalVTShadowObserver.Appearance(
+            foreground: color(style.fg), background: color(style.bg), flags: flags,
+            underlined: style.underline, linked: style.link != nil
+        )
+        return .init(grapheme: cell.text, width: Int(cell.width), appearance: appearance)
+    }
+
+    private static func color(_ color: TermColor) -> TerminalVTColor {
+        switch color {
+        case .standard: .default
+        case .indexed(let index): .palette(index)
+        case .rgb(let red, let green, let blue): .rgb(red: red, green: green, blue: blue)
+        }
+    }
+
+    nonisolated static func log(_ metrics: TerminalVTShadowObserver.Metrics) {
+        logger.debug("""
+            frames=\(metrics.comparedFrames, privacy: .public) rows=\(metrics.comparedRows, privacy: .public) \
+            geometry=\(metrics.geometryMismatches, privacy: .public) text=\(metrics.textMismatchedRows, privacy: .public) \
+            width=\(metrics.widthMismatchedRows, privacy: .public) appearance=\(metrics.appearanceMismatchedRows, privacy: .public) \
+            cursorVisibility=\(metrics.cursorVisibilityMismatches, privacy: .public) \
+            cursorPosition=\(metrics.cursorPositionMismatches, privacy: .public) failures=\(metrics.engineFailures, privacy: .public)
+            """)
+    }
+}
+#endif

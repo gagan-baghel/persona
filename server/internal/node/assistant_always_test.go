@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // An assistant conversation's permission card names what "Always allow in this session" grants, for the hub to keep past the process
@@ -26,12 +28,12 @@ func TestPermissionHookAlwaysKeys(t *testing.T) {
 	fh.mu.Unlock()
 	const assistant, agent = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
 	n.mu.Lock()
-	n.procs[assistant] = &assistantProc{id: assistant, agent: "claude", exited: make(chan struct{})}
+	n.processes.Register(assistant, "", &assistantProc{id: assistant, agent: "claude", exited: make(chan struct{})})
 	n.mu.Unlock()
 	hook := func(session string) any {
 		t.Helper()
-		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: session, ToolName: "mcp__computer__click",
-			ToolUseID: "toolu_" + session[:4], ToolInput: json.RawMessage(`{"x":1}`)})
+		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: wireids.SessionID(session), ToolName: "mcp__computer__click",
+			ToolUseID: hookwire.ToolUseID("toolu_" + session[:4]), ToolInput: hookwire.Payload(`{"x":1}`)})
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		out, err := n.handleHook(ctx, sockRequest{Input: raw, Attempt: "a1"})
@@ -57,13 +59,11 @@ func TestPermissionHookAlwaysKeys(t *testing.T) {
 	}
 }
 
-// A gated write's card names its routes, ids blanked: the hub keeps them when this node's own memory of them is gone.
+// A gated non-message write's card names its routes, ids blanked: the hub keeps them when this node's own memory of them is gone.
 func TestLarkGateAlwaysKeys(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(olCfg(), time.Now().Add(time.Hour))
 	fh.mu.Lock()
 	fh.answer = func(proto.Interaction) proto.Resolution {
 		yes := true
@@ -71,17 +71,44 @@ func TestLarkGateAlwaysKeys(t *testing.T) {
 	}
 	fh.mu.Unlock()
 	cwd := t.TempDir()
-	cmd := `ex POST /conversations/7123/messages '{"text":"hi"}' && ex POST /conversations/8456/messages '{"text":"yo"}'`
+	cmd := `ex POST /base/7123/tables/t1/records '{"name":"a"}' && ex POST /base/8456/tables/t2/records '{"name":"b"}'`
 	if d, _, err := n.larkCheck(context.Background(), "s1", cwd, cmd, proto.Interaction{SessionID: "s1", ExpiresAt: time.Now().Add(time.Minute)}); err != nil || d != "allow" {
 		t.Fatalf("larkCheck: %q %v", d, err)
 	}
 	ix := fh.interactions()
-	if len(ix) != 1 || !slices.Equal(ix[0].AlwaysKeys, []string{"lark:POST /conversations/*/messages"}) {
+	if len(ix) != 1 || !slices.Equal(ix[0].AlwaysKeys, []string{"lark:POST /base/*/tables/*/records"}) {
 		t.Fatalf("cards %d, always keys %q", len(ix), ix[len(ix)-1].AlwaysKeys)
 	}
 	// This node remembers too: the same route is not asked about again while it runs.
-	if d, _, _ := n.larkCheck(context.Background(), "s1", cwd, `ex POST /conversations/9/messages '{"text":"x"}'`, proto.Interaction{SessionID: "s1", ExpiresAt: time.Now().Add(time.Minute)}); d != "allow" || len(fh.interactions()) != 1 {
+	if d, _, _ := n.larkCheck(context.Background(), "s1", cwd, `ex POST /base/9/tables/t9/records '{"name":"x"}'`, proto.Interaction{SessionID: "s1", ExpiresAt: time.Now().Add(time.Minute)}); d != "allow" || len(fh.interactions()) != 1 {
 		t.Fatalf("remembered route asked again: %q, %d cards", d, len(fh.interactions()))
+	}
+}
+
+// The owner-message-send red line beats session "Always allow": a send card names no Always key, answering Always
+// does not remember the route, and the same send is confirmed again on the next call (#28424).
+func TestLarkGateOwnerSendNeverAlwaysKeys(t *testing.T) {
+	n := codexTestNode(t)
+	fh := withFakeHub(t, n)
+	n.setPolicy(olCfg(), time.Now().Add(time.Hour))
+	fh.mu.Lock()
+	fh.answer = func(proto.Interaction) proto.Resolution {
+		yes := true
+		return proto.Resolution{Allow: &yes, Always: true}
+	}
+	fh.mu.Unlock()
+	cwd := t.TempDir()
+	cmd := `ex POST /conversations/7123/messages '{"text":"hi"}'`
+	if d, _, err := n.larkCheck(context.Background(), "s1", cwd, cmd, proto.Interaction{SessionID: "s1", ExpiresAt: time.Now().Add(time.Minute)}); err != nil || d != "allow" {
+		t.Fatalf("larkCheck: %q %v", d, err)
+	}
+	ix := fh.interactions()
+	if len(ix) != 1 || len(ix[0].AlwaysKeys) != 0 || len(ix[0].FamilyKeys) != 0 {
+		t.Fatalf("send card must offer no always/family keys: cards=%d keys=%+v family=%+v", len(ix), ix[0].AlwaysKeys, ix[0].FamilyKeys)
+	}
+	// Despite the Always answer, the node must not remember the send route: a second call asks again.
+	if d, _, _ := n.larkCheck(context.Background(), "s1", cwd, `ex POST /conversations/9/messages '{"text":"x"}'`, proto.Interaction{SessionID: "s1", ExpiresAt: time.Now().Add(time.Minute)}); d != "allow" || len(fh.interactions()) != 2 {
+		t.Fatalf("owner send was remembered: decision=%q cards=%d, want a second confirmation", d, len(fh.interactions()))
 	}
 }
 
@@ -90,9 +117,7 @@ func TestLarkGateAlwaysKeys(t *testing.T) {
 func TestLarkGateHealthAsksEachTime(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = olCfg(proto.LarkRule{Method: "POST", Path: "/conversations/*/messages", Action: "allow"}), time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(olCfg(proto.LarkRule{Method: "POST", Path: "/conversations/*/messages", Action: "allow"}), time.Now().Add(time.Hour))
 	fh.mu.Lock()
 	fh.answer = func(proto.Interaction) proto.Resolution {
 		yes := true
@@ -136,12 +161,12 @@ func TestPermissionHookAlwaysFileScope(t *testing.T) {
 	fh.mu.Unlock()
 	const assistant, agent = "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"
 	n.mu.Lock()
-	n.procs[assistant] = &assistantProc{id: assistant, agent: "claude", exited: make(chan struct{})}
+	n.processes.Register(assistant, "", &assistantProc{id: assistant, agent: "claude", exited: make(chan struct{})})
 	n.mu.Unlock()
 	call := func(session, tool string) string {
 		t.Helper()
-		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: session, ToolName: tool,
-			ToolUseID: "toolu_" + session[:4] + tool, ToolInput: json.RawMessage(`{"file_path":"/home/me/work/report.md"}`)})
+		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: wireids.SessionID(session), ToolName: tool,
+			ToolUseID: hookwire.ToolUseID("toolu_" + session[:4] + tool), ToolInput: hookwire.Payload(`{"file_path":"/home/me/work/report.md"}`)})
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		out, err := n.handleHook(ctx, sockRequest{Input: raw, Attempt: "a1"})

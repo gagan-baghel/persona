@@ -281,6 +281,48 @@ import PersonaWire
         #expect(reports.map(\.rule) == ["summary-compared-1-mismatches-0"])
     }
 
+    /// Regression for Swift 6.4 actor-isolation SIGTRAP (#22225): `AgentSortShadow.submit` runs `makeGroups` on
+    /// `DispatchQueue.global(qos: .utility)` and calls `StateCounts.spoken(_:)` -> `AgentState.label` for every space
+    /// when `grouping == "space"`. Must complete off-main without trapping and report zero mismatches.
+    @Test func spaceGroupingComparesOffMainWithoutIsolationTrap() async throws {
+        let machine = try JSON.decoder.decode(Machine.self, from: Data(#"{"id":"machine-a","name":"Fixture","kind":"local","online":true}"#.utf8))
+        let sessions = try [
+            ("s-need", "needs_you", "idle", false, "2027-01-01T00:00:05Z"),
+            ("s-work", "working", "working", false, "2027-01-01T00:00:04Z"),
+            ("s-unread", "unread", "idle", false, "2027-01-01T00:00:03Z"),
+            ("s-bg", "working", "working", true, "2027-01-01T00:00:02Z"),
+            ("s-idle", "idle", "idle", false, "2027-01-01T00:00:01Z"),
+        ].map { id, state, status, bgWaiting, updated in
+            var s = try self.session(.object([
+                "machine_id": .string("machine-a"), "session_id": .string(id),
+                "title": .string("Session \(id)"), "state": .string(state), "status": .string(status),
+                "space_id": .string("space-a"), "space_name": .string("Project A"),
+                "updated_at": .string(updated),
+            ]))
+            s.backgroundWaiting = bgWaiting
+            return s
+        }
+        let input = AgentListProjection.Input(sessions: sessions, machines: [machine], settings: .init(grouping: "space"))
+        // Verify direct off-main call to `StateCounts.spoken` and `AgentState.label` on a utility GCD queue does not trap.
+        let group = try #require(AgentListProjection.build(input).active.first)
+        let (offMain, spokenOffMain) = await withCheckedContinuation { (continuation: CheckedContinuation<(Bool, String), Never>) in
+            DispatchQueue.global(qos: .utility).async {
+                let notMain = !Thread.isMainThread
+                _ = AgentState.allCases.map(\.label)
+                continuation.resume(returning: (notMain, StateCounts.spoken(group)))
+            }
+        }
+        #expect(offMain)
+        #expect(!spokenOffMain.isEmpty)
+
+        let recorder = Recorder()
+        let shadow = AgentSortShadow(report: { value in Task { await recorder.report(value) } })
+        shadow.submit(input)
+        try await recorder.waitForSummary()
+        let reports = await recorder.reports
+        #expect(reports.map(\.rule) == ["summary-compared-1-mismatches-0"], "unexpected shadow reports: \(reports)")
+    }
+
     @Test func shadowComparesScopedComposableFiltersThroughTheRealCABI() async throws {
         let machine = try JSON.decoder.decode(Machine.self, from: Data(#"{"id":"m","name":"Build Mac","kind":"local","online":true}"#.utf8))
         let claude = try session(.object([

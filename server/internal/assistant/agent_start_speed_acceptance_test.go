@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -5,126 +7,10 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// speedTier11141 adds speed through JSON, as the settings and MCP callers do. Keeping the construction on the wire
-// shape lets the acceptance test compile on a hub whose ModelTier does not have the field yet.
-func speedTier11141(t *testing.T, tier ModelTier, speed string) ModelTier {
-	t.Helper()
-	raw, err := json.Marshal(tier)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fields map[string]any
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		t.Fatal(err)
-	}
-	if speed != "" {
-		fields["speed"] = speed
-	}
-	raw, err = json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(raw, &tier); err != nil {
-		t.Fatal(err)
-	}
-	return tier
-}
-
-func speedTask11141(t *testing.T, task PlanTask, speed string) PlanTask {
-	t.Helper()
-	raw, err := json.Marshal(task)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fields map[string]any
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		t.Fatal(err)
-	}
-	if speed != "" {
-		fields["speed"] = speed
-	}
-	raw, err = json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(raw, &task); err != nil {
-		t.Fatal(err)
-	}
-	return task
-}
-
-func speedField11141(t *testing.T, v any) string {
-	t.Helper()
-	raw, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fields map[string]any
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		t.Fatal(err)
-	}
-	speed, _ := fields["speed"].(string)
-	return speed
-}
-
-func newSpeedAgentService11141(t *testing.T) (*Service, *fakeHub) {
-	t.Helper()
-	f := healthHub()
-	f.launcherList = []proto.Launcher{{Name: "codex", Agent: "codex"}, {Name: "claude", Agent: "claude"}, {Name: "agy", Agent: "agy"}}
-	s := newTestService(t, f)
-	setSettings(t, s, func(v *Settings) { v.MachineID, v.Main = "server", "main-0000-0000" })
-	return s, f
-}
-
-type speedToolOutcome11141 struct {
-	result             proto.ToolResult
-	card               *proto.Interaction
-	startsBeforeAnswer int
-}
-
-// runSpeedTool11141 answers a card if the call makes one, but also returns a call refused before a card. It never
-// leaves a watcher behind waiting for a card that a correct refusal did not create.
-func runSpeedTool11141(t *testing.T, s *Service, f *fakeHub, call ToolCall, allow bool) speedToolOutcome11141 {
-	t.Helper()
-	call.Arguments = json.RawMessage(strings.TrimSpace(string(call.Arguments)))
-	result := make(chan proto.ToolResult, 1)
-	go func() { result <- s.Tool(context.Background(), call) }()
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	timeout := time.NewTimer(5 * time.Second)
-	defer timeout.Stop()
-	for {
-		if questions := s.pendingQuestions(); len(questions) == 1 {
-			q := questions[0]
-			out := speedToolOutcome11141{card: &q, startsBeforeAnswer: len(startsOf(f))}
-			raw, err := json.Marshal(proto.Resolution{Allow: &allow})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.Action(context.Background(), Action{Op: "answer", InteractionID: q.ID, Answer: raw}); err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case out.result = <-result:
-				return out
-			case <-timeout.C:
-				t.Fatal("tool did not return after its card was answered")
-			}
-		}
-		select {
-		case res := <-result:
-			return speedToolOutcome11141{result: res}
-		case <-tick.C:
-		case <-timeout.C:
-			t.Fatal("tool neither returned nor showed its approval card")
-		}
-	}
-}
 
 func TestAgentStartSpeedResolution11141(t *testing.T) {
 	const base = `"machine":"server","cwd":"/home/me/src/app","prompt":"check the build"`
@@ -142,8 +28,8 @@ func TestAgentStartSpeedResolution11141(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := newSpeedAgentService11141(t)
-			putTierProfiles(t, s, "economy", map[string]ModelTier{"standard": speedTier11141(t,
-				ModelTier{Launcher: "codex", Model: "gpt-tier", Effort: "high"}, tc.tierSpeed)}, nil)
+			putTierProfiles(t, s, "economy", map[string]models.ModelTier{"standard": speedTier11141(t,
+				models.ModelTier{Launcher: "codex", Model: "gpt-tier", Effort: "high"}, tc.tierSpeed)}, nil)
 			out := runSpeedTool11141(t, s, f, ToolCall{MachineID: "server", SessionID: "sleep-000-0000", Name: "agent_start",
 				Arguments: json.RawMessage(`{` + base + `,` + tc.args + `}`)}, true)
 			if out.result.IsError {
@@ -181,8 +67,8 @@ func TestAgentStartExplicitTierModelEffortAndSpeed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := newSpeedAgentService11141(t)
 			f.agentModels = map[string][]proto.AgentModel{"codex": {{ID: "gpt-tier"}, {ID: "gpt-own"}}, "claude": {{ID: "other"}}}
-			putTierProfiles(t, s, "economy", map[string]ModelTier{"standard": speedTier11141(t,
-				ModelTier{Launcher: "codex", Model: "gpt-tier", Effort: "high", Candidates: []TierCandidate{
+			putTierProfiles(t, s, "economy", map[string]models.ModelTier{"standard": speedTier11141(t,
+				models.ModelTier{Launcher: "codex", Model: "gpt-tier", Effort: "high", Candidates: []models.TierCandidate{
 					{Launcher: "codex", Model: "gpt-tier", Effort: "high", Speed: "fast"},
 					{Launcher: "claude", Model: "other", Effort: "low"},
 				}}, "fast")}, nil)
@@ -219,8 +105,8 @@ func TestAgentStartSingleCandidateTierAliasEffortAndSpeed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := newSpeedAgentService11141(t)
 			f.agentModels = map[string][]proto.AgentModel{"codex": {{ID: "gpt-tier"}, {ID: "gpt-own"}}}
-			putTierProfiles(t, s, "economy", map[string]ModelTier{"standard": speedTier11141(t,
-				ModelTier{Launcher: "codex", Model: "gpt-tier", Effort: "high"}, "fast")}, nil)
+			putTierProfiles(t, s, "economy", map[string]models.ModelTier{"standard": speedTier11141(t,
+				models.ModelTier{Launcher: "codex", Model: "gpt-tier", Effort: "high"}, "fast")}, nil)
 			out := runSpeedTool11141(t, s, f, ToolCall{MachineID: "server", SessionID: "sleep-000-0000", Name: "agent_start",
 				Arguments: json.RawMessage(`{"machine":"server","cwd":"/home/me/src/app","prompt":"check the build","tier":"standard","model":"` + tc.model + `"}`)}, true)
 			if out.result.IsError {

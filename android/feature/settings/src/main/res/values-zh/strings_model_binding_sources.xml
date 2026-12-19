@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_roles_agent">Agent</string>
+    <string name="settings_roles_choose_agent">选择 Agent</string>
+    <string name="settings_roles_source">来源</string>
+    <string name="settings_roles_choose_source">选择来源</string>
+    <string name="settings_roles_built_in_source">内置</string>
+    <string name="settings_model_provider_agent_label">%1$s · %2$s</string>
+    <string name="settings_model_provider_id_label">%1$s (%2$s)</string>
+</resources>

@@ -153,8 +153,8 @@ class AssistantTaskRemediesTest {
                             key(surface) {
                                 when (surface) {
                                     Surface.NeedsYou -> AssistantTrays(
-                                        fixture.host, fixture.tray, emptyList(), emptyList(), emptyList(), { 900.dp },
-                                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {}, onSchedule = {},
+                                        fixture.host, fixture.tray, emptyList(), emptyList(), { 900.dp },
+                                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {},
                                     )
                                     Surface.Detail -> AssistantTaskPage(TaskSheet.Task(taskId), fixture.host, onDismiss = { dismissed = true })
                                 }

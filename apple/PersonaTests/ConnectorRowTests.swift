@@ -29,6 +29,24 @@ import Testing
         #expect(ConnectorRow.rows([c("lark"), c("mail"), c("github")], lark: false).map(\.id) == ["mail", "github"])
         #expect(ConnectorRow.rows([c("lark"), c("github")], lark: false).map(\.id) == ["github"])
     }
+
+    @Test func installedOwnersRemoveStandaloneRows() throws {
+        let all = try JSONDecoder().decode([HubConnector].self, from: Data(#"""
+        [
+            {"id":"examplephone","name":"Phone","status":"ok","extension_id":"example-phone"},
+            {"id":"old","name":"Old","status":"ok"},
+            {"id":"empty","name":"Empty","status":"ok","extension_id":""},
+            {"id":"github","name":"GitHub","status":"ok"},
+            {"id":"moved","name":"Moved","status":"ok","extension_id":"missing"}
+        ]
+        """#.utf8))
+        #expect(all.map(\.extensionID) == ["example-phone", nil, "", nil, "missing"])
+
+        let rows = ConnectorRow.rows(all, lark: false, mail: false,
+                                     installedExtensionIDs: ["example-phone", "old", "empty", "moved"])
+        #expect(rows.map(\.id) == ["github", "moved"])
+        #expect(ConnectorRow.rows(all, lark: false, mail: false).map(\.id) == all.map(\.id))
+    }
 }
 
 /// An extension's page draws a section per contributed connector that has an inbox switch (#3228).
@@ -41,15 +59,26 @@ import Testing
 
     @Test func onlyContributedOnesWithTheSwitchInTheExtensionsOrder() {
         let all = [c("telegram", inbox: true), c("github", inbox: false), c("imessage", inbox: true)]
-        #expect(ExtensionConnectorsModel.shown(all, ids: ["github", "telegram"]).map(\.id) == ["github", "telegram"])
-        #expect(ExtensionConnectorsModel.shown(all, ids: ["examplenotes"]).isEmpty, "one the hub does not list")
+        #expect(ExtensionConnectorsModel.shown(all, extensionID: "example", ids: ["github", "telegram"]).map(\.id) == ["github", "telegram"])
+        #expect(ExtensionConnectorsModel.shown(all, extensionID: "example", ids: ["examplenotes"]).isEmpty)
     }
 
     @Test func aHubFromBeforeTheSwitchShowsNothing() {
-        #expect(ExtensionConnectorsModel.shown([c("github", inbox: nil)], ids: ["github"]).isEmpty)
+        #expect(ExtensionConnectorsModel.shown([c("github", inbox: nil)], extensionID: "example", ids: ["github"]).isEmpty)
     }
 
     @Test func messagesKeepsItsOwnSettingsEntry() {
-        #expect(ExtensionConnectorsModel.shown([c("imessage", inbox: nil)], ids: ["imessage"]).map(\.id) == ["imessage"])
+        #expect(ExtensionConnectorsModel.shown([c("imessage", inbox: nil)], extensionID: "example", ids: ["imessage"]).map(\.id) == ["imessage"])
+    }
+
+    @Test func groupsConnectorsByTheirHostEvenWithoutAnInboxSwitch() {
+        let hosted = HubConnector(id: "examplephone", name: "Phone", status: "ok", extensionID: "example-phone")
+        let fallback = c("example-phone", inbox: nil)
+        let otherOwner = HubConnector(id: "notes", name: "Notes", status: "ok", extensionID: "other", inbox: true)
+        let all = [hosted, fallback, otherOwner, c("github", inbox: true)]
+
+        #expect(ExtensionConnectorsModel.shown(all, extensionID: "example-phone", ids: []) == [hosted, fallback])
+        #expect(ExtensionConnectorsModel.shown(all, extensionID: "example-phone", ids: ["notes", "examplephone"]) == [hosted, fallback])
+        #expect(ExtensionConnectorsModel.shown(all, extensionID: "examplephone", ids: ["examplephone"]).isEmpty)
     }
 }

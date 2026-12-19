@@ -1,6 +1,7 @@
 package node
 
 import (
+	"encoding/json"
 	"io/fs"
 	"path/filepath"
 	"slices"
@@ -9,8 +10,8 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 )
 
-// An assistant conversation reads outside its own directory without a card (decision rights, 2026-11-24): Read, Glob
-// and Grep change nothing, and a card for each look at a file elsewhere on the computer (ix_a03337f7) asked the user
+// An assistant conversation reads outside its own directory without a card: Read, Glob and
+// Grep change nothing, and a card for each look at a file elsewhere on the computer would ask the user
 // what the assistant may simply do. What stays behind a card: the health space and every other space (a track's, the
 // health space's, another manager's), Persona's state directory as a whole (the hub's credentials, other spaces'
 // conversations), and credentials (keys, tokens, .env files, launcher settings, the agents' own settings).
@@ -142,13 +143,14 @@ func readOutsideAllowed(tool, path, cwd, home string, stateDirs []string) bool {
 // it may make without a card (readOutsideAllowed). Not for a guest's conversation or the Inbox's (what strangers sent
 // keeps its confirmations).
 func (n *Node) readOutsideCall(in hookInput) bool {
-	path := workspaceToolPath(in.ToolName, in.ToolInput)
-	if path == "" || n.guestOf(in.SessionID) != nil {
+	path := workspaceToolPath(in.ToolName, json.RawMessage(in.ToolInput))
+	isGuest, _, _, _, _ := n.guestSessionInfo(string(in.SessionID), in.Cwd)
+	if path == "" || isGuest {
 		return false
 	}
-	origin, cwd := n.assistantOriginCwd(in.SessionID)
+	origin, cwd := n.assistantOriginCwd(string(in.SessionID))
 	if cwd == "" {
-		cwd = n.assistantHome(in.SessionID, "")
+		cwd = n.assistantHome(string(in.SessionID), "")
 	}
 	if origin == originInbox {
 		return false

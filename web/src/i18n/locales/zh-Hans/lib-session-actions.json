@@ -32,5 +32,6 @@
   "codex_effort_high_detail": "思考更周密",
   "codex_effort_xhigh_detail": "思考更周密，耗时更长、消耗更高",
   "codex_effort_max_detail": "思考最深入，耗时最长",
-  "codex_effort_ultra_detail": "思考最周密，并会拆分任务由多个子 Agent 协同完成 · 消耗大量额度"
+  "codex_effort_ultra_detail": "思考最周密，并会拆分任务由多个子 Agent 协同完成 · 消耗大量额度",
+  "effort_auto": "默认"
 }

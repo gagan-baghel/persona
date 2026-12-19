@@ -35,6 +35,9 @@ nonisolated extension Theme.Motion {
     /// the least time between two (a fast talker's every syllable would be a blur).
     static let callRipple: TimeInterval = 1.1
     static let callRippleGap: TimeInterval = 0.45
+    /// The call's avatar box changing between the assistant's own picture, the poster and the video (#30533): one picture
+    /// fades into the next in place, nothing moving; none with Reduce Motion.
+    static let callAvatarCrossFade = Animation.easeInOut(duration: 0.35)
 }
 
 nonisolated extension Theme.Size {
@@ -95,6 +98,21 @@ nonisolated extension Theme {
         /// takes more where the page has it (what the assistant's face leaves), then is cut at the end; the rest is in
         /// the call's details.
         static let captionLines = 4
+        /// The latest caption's lines over the avatar's video at Full Screen (#30533): its last two, cut at the start;
+        /// the whole of it in the call's details.
+        static let captionLinesCovered = 2
+        /// The bands under the call's words and controls over the avatar's video at Full Screen (#30533): black at
+        /// these opacities behind the words, from the screen's edge to `scrimHold` past their far side, then fading to
+        /// nothing over `scrimFade` (eased, no hard edge), so white words read over any picture (white over a white
+        /// picture under 0.6 black is about 5.8:1).
+        /// The words and controls there are drawn as in dark mode, the call's line in the primary colour.
+        static let scrim = Color.black
+        static let scrimTop = 0.6
+        static let scrimBottom = 0.68
+        static let scrimHold: CGFloat = 20
+        static let scrimFade: CGFloat = 120
+        /// Over a banner's picture (#30533): only Minimize and the display mode sit on it.
+        static let scrimBanner = 0.35
         /// A package's or an uploaded picture's idle frame on hold (#9887 avatar states): dimmed to this, still, under the
         /// hold mark (Mochi shuts its eyes instead).
         static let heldPicture = 0.55

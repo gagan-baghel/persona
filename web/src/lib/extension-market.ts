@@ -9,6 +9,7 @@ import { extRoot, listOf } from "./extension-api";
 import { changed, type HubExtension, type HubExtensionDetail, type ExtensionPermission } from "./extensions";
 import { previewConsent, type DependencyState, type PackMember } from "./extension-model";
 import type { ScopedAssistantClient } from "./scoped-assistant-api";
+import type { Platform } from "./extension-wire";
 import { t } from "../i18n";
 
 /** One market the hub reads (its token, if any, is never sent back). */
@@ -94,6 +95,8 @@ export interface CatalogItem {
   name: string;
   version: string;
   description?: string;
+  /** Client platforms supported by the selected release's UI. Omitted means all. */
+  clients?: Platform[];
   /** Public catalog artwork: absolute HTTPS without URL credentials; absent on older hubs. */
   icon_url?: string;
   /** Cumulative package downloads across all versions, not users or Persona installations. Explicit zero is meaningful. */
@@ -205,13 +208,12 @@ export interface ExtensionRemovalResult {
   warnings?: string[] | null;
 }
 /** Only one installed from a market (`origin` market:…); keepData leaves ~/.persona/extensions/data/<id>/. */
-export const uninstallExtension = (id: string, keepData = false, cascade = false, members = false, client?: ScopedAssistantClient) => {
-  const q = new URLSearchParams();
-  if (keepData) q.set("keep_data", "1");
+export const uninstallExtension = (id: string, keepData = true, cascade = false, members = false, client?: ScopedAssistantClient) => {
+  const q = new URLSearchParams({ keep_data: keepData ? "1" : "0" });
   if (cascade) q.set("cascade", "1");
   if (members) q.set("members", "1");
   const remove = client?.request ?? api;
-  return remove<ExtensionRemovalResult>(`${extRoot()}/${enc(id)}/-/${q.size ? `?${q}` : ""}`, { method: "DELETE" }).then(changed);
+  return remove<ExtensionRemovalResult>(`${extRoot()}/${enc(id)}/-/?${q}`, { method: "DELETE" }).then(changed);
 };
 
 // ── words and rules ─────────────────────────────────────

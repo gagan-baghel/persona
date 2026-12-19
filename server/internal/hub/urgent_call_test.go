@@ -95,8 +95,27 @@ func TestRingCallThroughRelay(t *testing.T) {
 	if call["id"] != "call_7f3a" || call["title"] != "登录失败率 18%" || call["manager"] != "assistant" || call["conversation_id"] != "conv_1" || call["attempt"] != 1.0 {
 		t.Fatalf("opened %v", p)
 	}
+	if _, ok := call["kind"]; ok {
+		t.Fatalf("an urgent call names no kind, as before #19127: %v", call)
+	}
 	if p["iat"] == nil || p["hub_id"] != h.hubID() {
 		t.Fatalf("opened %v", p)
+	}
+}
+
+// TestRingCallSaysItsKind: a review meeting's ring tells the phone it is one (#19127), so the phone names the call before
+// it reads it.
+func TestRingCallSaysItsKind(t *testing.T) {
+	h, f, priv, _ := callHub(t, true)
+	a := connectAssistant(t, h)
+	ring := testRing
+	ring.Kind = assistantwire.UrgentCallKindReview
+	if res, err := a.bh.CallRing(t.Context(), ring); err != nil || res.Devices != 1 {
+		t.Fatalf("ring %+v, %v", res, err)
+	}
+	call, _ := opened(t, priv, f.wait(t, 1)[0])["urgent_call"].(map[string]any)
+	if call["kind"] != "review" || call["id"] != "call_7f3a" {
+		t.Fatalf("opened %v", call)
 	}
 }
 

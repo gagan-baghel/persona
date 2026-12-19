@@ -1,15 +1,17 @@
 import { IconActions } from '../design/IconActions';
-import { Colors } from '../design/Colors';
 import { ButtonStyles } from '../design/Controls';
 import { webview } from '@kit.ArkWeb';
 import { readerLink, readerHost } from '../platform/ReaderLink';
 import { Tokens } from '../design/Tokens';
 import { tr } from '../design/Strings';
+import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 
 @ComponentV2
 export struct LinkReader {
   @Require @Param address: string;
   @Event onHost: (host: string) => void = () => {};
+  @Local private env: NativeEnvironment = nativeEnvironment;
+  @Local private paneWidth: number = 0;
   @Local loading: boolean = true;
   @Local failed: boolean = false;
   @Local progress: number = 0;
@@ -18,6 +20,7 @@ export struct LinkReader {
   private attached: boolean = false;
   private loadedAddress: string = '';
   private timeout: number = -1;
+  private isCompact(): boolean { return this.env.isCompactSlab || Tokens.isCompactWidth(this.paneWidth); }
   @Monitor('address') addressChanged(): void { this.loadAddress(); }
   private clearTimeout(): void { if (this.timeout !== -1) clearTimeout(this.timeout); this.timeout = -1; }
   private armTimeout(): void {
@@ -37,10 +40,18 @@ export struct LinkReader {
         Row({ space: Tokens.gap }) {
           if (this.backward) Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('back')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('back', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('back')).bindTips(tr('back')).onClick(() => this.controller.backward())
           if (this.failed) {
-            Text(tr('connection_failed')).fontSize(Tokens.meta).layoutWeight(1)
+            Text(tr('connection_failed'))
+              .fontSize(Tokens.typeSize('secondary', this.isCompact()))
+              .minFontScale(Tokens.typeMinScale('secondary'))
+              .maxFontScale(Tokens.typeMaxScale('secondary'))
+              .lineHeight(Tokens.typeLineHeightVp('secondary', this.env.fontScale, this.isCompact()))
+              .fontColor($r('sys.color.font_secondary'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
             Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('retry')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('retry', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('retry')).bindTips(tr('retry')).onClick(() => { this.failed = false; this.controller.refresh(); })
           }
-        }.padding(Tokens.inset).width('100%')
+        }.padding(Tokens.inset).width('100%').constraintSize({ minHeight: Tokens.touch }).alignItems(VerticalAlign.Center)
       }
       if (readerLink(this.address)) {
       Web({ src: readerLink(this.address), controller: this.controller, incognitoMode: true })
@@ -56,5 +67,9 @@ export struct LinkReader {
         .width('100%').layoutWeight(1)
       }
     }.width('100%').height('100%')
+      .onAreaChange((_old: Area, area: Area) => {
+        const w = Number(area.width);
+        if (Number.isFinite(w) && w > 0 && Math.abs(w - this.paneWidth) > 0.5) this.paneWidth = w;
+      })
   }
 }

@@ -39,9 +39,15 @@ final class SupervisionRoundUITests: XCTestCase {
             app.buttons["inbox.more"].firstMatch.tap()
             app.buttons["inbox-background-activity"].firstMatch.tap()
         } else {
-            XCTAssertTrue(app.buttons["persona-avatar"].firstMatch.waitForExistence(timeout: 20), app.debugDescription)
-            app.buttons["persona-avatar"].firstMatch.tap()
-            app.buttons["background-activity-menu"].firstMatch.tap()
+            // The conversation's menu: on the name pill (`persona-avatar`) in the Tab Bar and Merged layouts, on the
+            // switch's Assistant segment (`shell-assistant`) in the Separate layout `launchPinned()` runs a phone in.
+            let menu = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["persona-avatar", "shell-assistant"])).firstMatch
+            XCTAssertTrue(menu.waitForExistence(timeout: 20), app.debugDescription)
+            menu.tap()
+            // In the switch's menu its items reach the accessibility tree by their names only, without identifiers.
+            let item = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "background-activity-menu", "后台活动")).firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 5), app.debugDescription)
+            item.tap()
         }
         XCTAssertTrue(app.descendants(matching: .any)["background-activity-page"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
     }

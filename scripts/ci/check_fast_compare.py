@@ -641,7 +641,7 @@ class Comparison:
         self.logs += 1
         path = self.checkouts / ("rerun.%d.log" % self.logs)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("# %s\n%s" % (subject, output), encoding="utf-8")
+        path.write_text("# %s\n%s" % (subject, output), encoding="utf-8", newline="\n")
         return "log: %s" % path
 
     def compare(self):
@@ -767,10 +767,16 @@ class Runner:
             done = subprocess.run(command, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, timeout=limit)
         except subprocess.TimeoutExpired as error:
-            return 124, (error.output or b"").decode("utf-8", "replace")
+            return 124, output_text(error.output)
         except OSError as error:
             return 127, str(error)
-        return done.returncode, done.stdout.decode("utf-8", "replace")
+        return done.returncode, output_text(done.stdout)
+
+
+def output_text(output):
+    """A command's output as text, a CRLF line end read as LF as a text-mode pipe would: a Windows child ends its
+    lines with CRLF, and the rerun log and the lines matched in it end with LF on every OS (#32508)."""
+    return (output or b"").decode("utf-8", "replace").replace("\r\n", "\n")
 
 
 def interrupted(number, _frame):

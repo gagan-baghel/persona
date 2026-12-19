@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -26,16 +28,6 @@ func modelErrorCard(t *testing.T, s *Service, f *fakeHub, sid string, others ...
 	}
 	t.Fatalf("no card for %s: %+v", sid, entryOf(t, s, sid))
 	return proto.Interaction{}
-}
-
-func workEventsOf(s *Service, kind string) []map[string]any {
-	var out []map[string]any
-	for _, e := range testEvents(s) {
-		if e.Kind == kind {
-			out = append(out, e.Detail)
-		}
-	}
-	return out
 }
 
 func TestCardOfASessionGoneFromItsComputerIsWithdrawn(t *testing.T) {

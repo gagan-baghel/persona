@@ -1,4 +1,6 @@
 {
   "attach": "开启实时接入后即可在此回复，也可以在电脑上处理。",
-  "computer": "当前会话无法在此回复，请在电脑上处理。"
+  "computer": "当前会话无法在此回复，请在电脑上处理。",
+  "hooks_review": "请在原 Codex 终端审阅这些 hooks。",
+  "source_unavailable": "正在等待重新读取原会话的问题。"
 }

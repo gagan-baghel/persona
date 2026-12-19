@@ -1,10 +1,7 @@
 package node
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -16,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -43,7 +41,7 @@ func newSpaceRig(t *testing.T, user ...proto.LarkRule) *spaceRig {
 	n := hub.n
 	n.mu.Lock()
 	n.dir = t.TempDir()
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(api.URL, user...)}}, time.Now()
+	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(api.URL, user...)}}, time.Now())
 	n.mu.Unlock()
 	t.Cleanup(func() { n.gates().close() })
 	return &spaceRig{t: t, n: n, api: api, hub: hub, state: filepath.Join(t.TempDir(), ".persona")}
@@ -53,7 +51,7 @@ func newSpaceRig(t *testing.T, user ...proto.LarkRule) *spaceRig {
 func (r *spaceRig) skillIn(cwd string) {
 	r.t.Helper()
 	r.n.mu.Lock()
-	gates := append([]proto.CommandGate(nil), r.n.larkCfg.Gates...)
+	gates := append([]proto.CommandGate(nil), r.n.policyConfig().Gates...)
 	r.n.mu.Unlock()
 	for _, g := range gates {
 		script := filepath.Join(cwd, ".claude", "skills", filepath.FromSlash(g.Script))
@@ -70,7 +68,7 @@ func (r *spaceRig) skillIn(cwd string) {
 func (r *spaceRig) addGate(g proto.CommandGate) {
 	r.n.mu.Lock()
 	defer r.n.mu.Unlock()
-	r.n.larkCfg.Gates = append(r.n.larkCfg.Gates, g)
+	r.n.editPolicy(func(c *proto.AssistantLark) { c.Gates = append(c.Gates, g) })
 }
 
 // processIn starts an assistant process for session in cwd, which has the gates' skills; base is its own address at
@@ -296,16 +294,16 @@ func TestGateProxyHealthTakesOnlyItsOwnConversationsCard(t *testing.T) {
 func TestKeptHealthConversationStillNeedsTheCardThroughTheNextConnection(t *testing.T) {
 	r := newSpaceRig(t, sendAllowed)
 	keeper := newAssistantKeeper()
-	r.n.keeper = keeper // before the first use of the proxy, which is the keeper's then
+	r.n.keeperState = keeper // before the first use of the proxy, which is the keeper's then
 	base := r.processIn(filepath.Join(r.state, identity.SpaceHealth), "h1")
-	next := &Node{dir: t.TempDir(), keeper: keeper, larkCfgAt: time.Now(), logger: log.New(io.Discard, "", 0),
-		larkCfg: proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(r.api.URL, sendAllowed)}}}
+	next := &Node{dir: t.TempDir(), keeperState: keeper, logger: log.New(io.Discard, "", 0)}
+	next.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(r.api.URL, sendAllowed)}}, time.Now())
 	next.gates() // the proxy goes by the next connection's config from now on
 	url := base + "/api/v1/conversations/7123/messages"
 	if code, _ := send(t, "POST", url, `{"text":"hi"}`); code != http.StatusForbidden {
 		t.Fatalf("a write no card confirmed, after the connection changed: %d", code)
 	}
-	next.grantGateCalls(next.larkCfg, "h1", []larkCall{{Gate: 0, Method: "POST", Path: "/conversations/7123/messages", Body: `{"text":"hi"}`}},
+	next.grantGateCalls(next.policy.Snapshot(), next.policyConfig(), "h1", []larkCall{{Gate: 0, Method: "POST", Path: "/conversations/7123/messages", Body: `{"text":"hi"}`}},
 		proto.LarkLetThrough{Kind: proto.LarkThroughCard})
 	if code, _ := send(t, "POST", url, `{"text":"hi"}`); code != http.StatusOK {
 		t.Fatalf("the write the next connection's phone confirmed: %d", code)
@@ -373,7 +371,7 @@ func TestGateProxyHealthAddressesStandForTheThreadOnceItStarts(t *testing.T) {
 	if code, _ := send(t, "POST", url, `{"text":"hi"}`); code != http.StatusForbidden {
 		t.Fatalf("a write before the thread exists: %d", code)
 	}
-	r.n.modes, r.n.akeys, r.n.metas, r.n.bgScans = map[string]sessionModes{}, map[string]*assistantProc{}, map[string]quickMeta{}, map[string]*bgScan{}
+	r.n.modes, r.n.metas, r.n.bgScans = map[string]sessionModes{}, map[string]quickMeta{}, map[string]*bgScan{}
 	p, c, f := newFakeCodex(t, r.n, cwd)
 	c.nameGates = name
 	f.results["thread/start"] = map[string]any{"thread": map[string]any{"id": testThread, "path": ""}}
@@ -480,7 +478,8 @@ func fakeCodexHome(t *testing.T, thread string) (addrFile string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	home := t.TempDir()
+	// Short: HOME holds the runner's socket mirror when a test's data directory is too long for its sockets.
+	home := shortTempDir(t)
 	bin := filepath.Join(home, "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
@@ -492,6 +491,7 @@ func fakeCodexHome(t *testing.T, thread string) (addrFile string) {
 	_ = os.WriteFile(filepath.Join(home, ".zshrc"), nil, 0o600)
 	t.Setenv("HOME", home)
 	t.Setenv("ZDOTDIR", home)
+	t.Setenv("CODEX_HOME", "")
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	addrFile = filepath.Join(home, "address")
 	t.Setenv("PERSONA_FAKE_CODEX_THREAD", thread)
@@ -502,49 +502,20 @@ func fakeCodexHome(t *testing.T, thread string) (addrFile string) {
 // TestFakeCodexAppServer is the program fakeCodexHome puts on PATH, not a test: it answers the app-server's handshake
 // and thread/start, and ends when its input does.
 func TestFakeCodexAppServer(t *testing.T) {
-	thread := os.Getenv("PERSONA_FAKE_CODEX_THREAD")
-	if thread == "" {
+	if os.Getenv("PERSONA_FAKE_CODEX_THREAD") == "" {
 		return
 	}
-	_ = os.WriteFile(os.Getenv("PERSONA_FAKE_CODEX_ADDRESS"), []byte(os.Getenv("EXAMPLE_BASE")), 0o600)
-	sc := bufio.NewScanner(os.Stdin)
-	sc.Buffer(make([]byte, 64*1024), 1<<20)
-	for sc.Scan() {
-		var m struct {
-			ID     json.RawMessage `json:"id"`
-			Method string          `json:"method"`
-		}
-		if json.Unmarshal(sc.Bytes(), &m) != nil || len(m.ID) == 0 || m.Method == "" {
-			continue // a notification, or the node answering a request of ours
-		}
-		var result any = map[string]any{}
-		if dir := os.Getenv("PERSONA_FAKE_CODEX_TRACE"); dir != "" {
-			method := strings.ReplaceAll(m.Method, "/", "-")
-			if err := os.WriteFile(filepath.Join(dir, method), sc.Bytes(), 0o600); err != nil {
-				b, _ := json.Marshal(map[string]any{"id": m.ID, "error": map[string]any{"code": -32603, "message": "write failed"}})
-				fmt.Println(string(b))
-				continue
-			}
-		}
-		if m.Method == "thread/start" || m.Method == "thread/resume" {
-			if record := os.Getenv("PERSONA_FAKE_CODEX_START"); record != "" {
-				_ = os.WriteFile(record, append([]byte(nil), sc.Bytes()...), 0o600)
-			}
-			result = map[string]any{"thread": map[string]any{"id": thread, "path": os.Getenv("PERSONA_FAKE_CODEX_PATH")}}
-		}
-		if m.Method == "turn/start" && os.Getenv("PERSONA_FAKE_CODEX_COMPLETE") == "1" {
-			result = map[string]any{"turn": map[string]any{"id": "turn-1"}}
-		}
-		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": result})
-		fmt.Println(string(b))
-		if m.Method == "turn/start" && os.Getenv("PERSONA_FAKE_CODEX_COMPLETE") == "1" {
-			done, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{
-				"threadId": thread, "turn": map[string]any{"id": "turn-1", "status": "completed"},
-			}})
-			fmt.Println(string(done))
-		}
-	}
+	serveFakeCodexAppServer(t, nil)
 	os.Exit(0)
+}
+
+func serveFakeCodexAppServer(t *testing.T, openThread func() *codexError) {
+	codexapptest.Serve(t, openThread, func(path, thread, cwd string) {
+		writeOfflineAssistantHeaderAt(t, path, thread, cwd, nil)
+	}, func(home, id string) (string, string) {
+		path := rolloutPath(home, id)
+		return path, rolloutThreadID(home, path)
+	})
 }
 
 // A new Codex conversation, through the real spawnCodex: its process is started before the conversation has an id, so
@@ -563,13 +534,13 @@ func TestGateProxyHealthNewCodexConversationGoesOnceAfterTheCard(t *testing.T) {
 			cwd := filepath.Join(r.state, identity.SpaceHealth)
 			r.skillIn(cwd)
 			r.n.mu.Lock()
-			r.n.modes, r.n.akeys, r.n.metas, r.n.bgScans = map[string]sessionModes{}, map[string]*assistantProc{}, map[string]quickMeta{}, map[string]*bgScan{}
+			r.n.modes, r.n.metas, r.n.bgScans = map[string]sessionModes{}, map[string]quickMeta{}, map[string]*bgScan{}
 			r.n.mu.Unlock()
 			p, err := r.n.spawnCodex("", cwd, "codex", false, tc.spare)
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(p.stop)
+			t.Cleanup(func() { p.stop(); p.waitExitDone() })
 			if tc.spare {
 				r.n.mu.Lock()
 				r.n.spare = p

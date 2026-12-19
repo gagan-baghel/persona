@@ -6,14 +6,13 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/link"
+	"github.com/nwverse/persona/server/internal/testhome"
 )
 
 // The relay pipes both ways to whatever listens on the attach socket, and says "not relayed" when nothing does.
@@ -26,9 +25,7 @@ func TestRelay(t *testing.T) {
 		t.Fatal("relayed with no resident node listening")
 	}
 
-	if err := os.MkdirAll(filepath.Join(home, ".persona"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mkdir(t, personaDir(home))
 	ln, err := net.Listen("unix", AttachSocketPath())
 	if err != nil {
 		t.Fatal(err)
@@ -62,9 +59,7 @@ func TestRelay(t *testing.T) {
 // A second resident node refuses to start while one is listening: it would steal relays from the first.
 func TestAttachIsSingle(t *testing.T) {
 	home := shortHome(t)
-	if err := os.MkdirAll(filepath.Join(home, ".persona"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mkdir(t, personaDir(home))
 	ln, err := net.Listen("unix", AttachSocketPath())
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +76,7 @@ func TestAttachIsSingle(t *testing.T) {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err = Attach(ctx, func() (*Node, error) { t.Fatal("served a connection"); return nil, nil }, nil, nil)
+	err = attachTestResident(ctx, func() (*Node, error) { t.Fatal("served a connection"); return nil, nil }, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "already listening") {
 		t.Fatalf("want 'already listening', got %v", err)
 	}
@@ -92,9 +87,7 @@ func TestAttachIsSingle(t *testing.T) {
 // given back, the socket is stale and a new resident node takes over.
 func TestAttachRefusesWhileLocked(t *testing.T) {
 	home := shortHome(t)
-	if err := os.MkdirAll(filepath.Join(home, ".persona"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mkdir(t, personaDir(home))
 	release, err := link.LockFile(AttachSocketPath()+".run", false)
 	if err != nil {
 		t.Fatal(err)
@@ -112,7 +105,7 @@ func TestAttachRefusesWhileLocked(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err = Attach(ctx, func() (*Node, error) { t.Error("served a connection"); return nil, io.EOF }, nil, nil)
+	err = attachTestResident(ctx, func() (*Node, error) { t.Error("served a connection"); return nil, io.EOF }, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "already running") {
 		t.Fatalf("want 'already running', got %v", err)
 	}
@@ -123,7 +116,7 @@ func TestAttachRefusesWhileLocked(t *testing.T) {
 	release()
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Attach(ctx2, func() (*Node, error) { return nil, io.EOF }, nil, nil) }()
+	go func() { done <- attachTestResident(ctx2, func() (*Node, error) { return nil, io.EOF }, nil, nil) }()
 	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		if c, err := net.Dial("unix", AttachSocketPath()); err == nil {
 			c.Close()
@@ -143,15 +136,16 @@ func TestAttachRefusesWhileLocked(t *testing.T) {
 // A stale socket file (the last resident node died without cleaning up) doesn't stop a new one.
 func TestAttachReplacesStaleSocket(t *testing.T) {
 	home := shortHome(t)
-	if err := os.MkdirAll(filepath.Join(home, ".persona"), 0o700); err != nil {
+	mkdir(t, personaDir(home))
+	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: AttachSocketPath(), Net: "unix"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(AttachSocketPath(), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	stale.SetUnlinkOnClose(false)
+	_ = stale.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Attach(ctx, func() (*Node, error) { return nil, io.EOF }, nil, nil) }()
+	go func() { done <- attachTestResident(ctx, func() (*Node, error) { return nil, io.EOF }, nil, nil) }()
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		if c, err := net.Dial("unix", AttachSocketPath()); err == nil {
@@ -172,16 +166,14 @@ func TestAttachReplacesStaleSocket(t *testing.T) {
 // A resident node set up for tailcat serves the hub's connections from there too, alongside relays over ssh.
 func TestAttachServesExtraConnections(t *testing.T) {
 	home := shortHome(t)
-	if err := os.MkdirAll(filepath.Join(home, ".persona"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mkdir(t, personaDir(home))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	served := make(chan struct{}, 4)
 	extra := make(chan net.Conn)
 	done := make(chan error, 1)
 	go func() {
-		done <- Attach(ctx, func() (*Node, error) { served <- struct{}{}; return nil, io.EOF }, extra, nil)
+		done <- attachTestResident(ctx, func() (*Node, error) { served <- struct{}{}; return nil, io.EOF }, extra, nil)
 	}()
 	wait := func(what string) {
 		t.Helper()
@@ -225,29 +217,9 @@ func TestAttachServesExtraConnections(t *testing.T) {
 
 // shortHome sets HOME to a short temp dir: a unix socket path is limited to 104 bytes on macOS, and t.TempDir() under
 // /var/folders makes ~/.persona/node-attach.sock longer than that. Windows has no /tmp; its temp directory is short.
-func shortHome(t *testing.T) string {
-	t.Helper()
-	base := "/tmp"
-	if runtime.GOOS == "windows" {
-		base = ""
-	}
-	home, err := os.MkdirTemp(base, "jn")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(home) })
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
-	clearPersonaHome(t)
-	return home
-}
+func shortHome(t *testing.T) string { return testhome.ShortHome(t) }
 
-func clearPersonaHome(t *testing.T) {
-	t.Helper()
-	current, legacy := compat.EnvNames("PERSONA_HOME")
-	t.Setenv(current, "")
-	t.Setenv(legacy, "")
-}
+func clearPersonaHome(t *testing.T) { testhome.ClearPersonaHome(t) }
 
 func TestAttachSocketPathIsolateFromPersonaHome(t *testing.T) {
 	current, legacy := compat.EnvNames("PERSONA_HOME")
@@ -261,4 +233,19 @@ func TestAttachSocketPathIsolateFromPersonaHome(t *testing.T) {
 			}
 		})
 	}
+}
+
+func attachTestResident(ctx context.Context, newNode func() (*Node, error), extra <-chan net.Conn, rh *RuntimeHost) error {
+	config := DefaultLocalConfig()
+	if rh == nil {
+		rh = NewRuntimeHost("test", config.DataDir, config.RuntimePath)
+	} else {
+		config.RuntimePath = rh.path
+	}
+	t, err := OpenResidentTransport(ctx, config)
+	if err != nil {
+		return err
+	}
+	defer t.Close()
+	return AttachWithTransport(ctx, newNode, extra, rh, t)
 }

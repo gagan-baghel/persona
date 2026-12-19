@@ -39,6 +39,8 @@
     <string name="chat_engine_switch_text_only">Send text to switch Agents. Remove the attachments or cancel the pending switch first.</string>
     <string name="chat_engine_switch_view_handoff">View handoff context</string>
     <string name="chat_engine_switch_handoff_title">Handoff context</string>
+    <string name="chat_engine_switch_handoff_summary">Handoff summary</string>
+    <string name="chat_engine_switch_handoff_label">Handoff</string>
     <string name="chat_modelpanel_engine_note">Switching engines rebuilds context and may lose content</string>
     <string name="chat_modelpanel_switch_scheduled">Switch scheduled: your next message moves the Agent to %1$s</string>
     <string name="chat_modelpanel_switch_title">Switch this conversation?</string>
@@ -49,4 +51,9 @@
     <string name="chat_modelpanel_switch_unconfirmed">The switch result is unconfirmed. Retrying uses the same request; it will not start another switch. %1$s</string>
     <string name="chat_modelpanel_supervision_unavailable">This connection cannot receive separate task follow-up instructions.</string>
     <string name="chat_model_changed">Model changed from %1$s to %2$s</string>
+    <string name="chat_modelpanel_pin_label">Keep this model when switching all models</string>
+    <string name="chat_modelpanel_pin_hint">Switch all models leaves this conversation on this model, even when it makes the others follow the defaults.</string>
+    <string name="chat_modelpanel_pin_saved">Pinned “%1$s” to %2$s</string>
+    <string name="chat_modelpanel_pin_cleared">“%1$s” is no longer pinned</string>
+    <string name="chat_modelpanel_pin_this_chat">This conversation</string>
 </resources>

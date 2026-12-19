@@ -1,0 +1,1312 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "name": "task-decision",
+      "description": "A decision the owner answers on its row, while it is theirs to make.",
+      "input": {
+        "shape": "decision",
+        "facts": {
+          "ask": {
+            "outcome": "decide",
+            "verdict": "Merge the export fix now, or wait for a review?",
+            "asked_at": "2026-12-01T10:00:00Z",
+            "options": [
+              {
+                "label": "Merge now"
+              },
+              {
+                "label": "Wait for review"
+              }
+            ]
+          },
+          "supervision": {
+            "state": "needs_user",
+            "reviews": [
+              {
+                "at": "2026-12-01T10:00:00Z",
+                "verdict": "needs_user"
+              }
+            ],
+            "updated_at": "2026-12-01T10:00:00Z"
+          },
+          "decision_review": {
+            "review_at": "2026-12-01T10:00:00Z"
+          }
+        },
+        "expired": false
+      },
+      "expected": {
+        "card_class": "answer",
+        "actions": [
+          {
+            "key": "later"
+          },
+          {
+            "key": "dismiss"
+          },
+          {
+            "key": "ask_in_main"
+          },
+          {
+            "key": "write_other"
+          }
+        ]
+      },
+      "today": {
+        "web": "Later and Don't handle under Put it aside, Ask in main chat under Answer another way (with the fixed answers of responses), Write another answer as a row",
+        "ios": "Later and Don't handle only in the Needs you tray (Later greyed only with no review at all; Don't handle greyed with no decision_review); Other… opens the task; no Ask in main chat; Complete directly always in the ⋯",
+        "differs": [
+          "later",
+          "dismiss",
+          "ask_in_main",
+          "write_other"
+        ]
+      },
+      "decided": {
+        "rule": "later and dismiss are drawn only in the Needs you tray, not in a task's detail panel, a conversation's tasks panel or the card slot above an Agent conversation's composer, where the web client drew them, nor on the To-dos board; later is always usable (web); dismiss is disabled where the hub refuses it (as declared); ask_in_main on both clients, in the ⋯ with the other ways to answer; Complete directly is not offered on a decision with options (web); write_other is written inline in the card (web, D3)",
+        "web": "draw later and dismiss only in the Needs you tray",
+        "ios": "add Ask in main chat to the ⋯; drop Complete directly from the ⋯; Later usable even with no review; Other… collapses by default and opens an input in the card instead of opening the task"
+      }
+    },
+    {
+      "name": "task-decision-set-aside",
+      "description": "The owner chose Don't handle on the round waiting now: it is no longer theirs to ask about.",
+      "input": {
+        "shape": "decision",
+        "facts": {
+          "ask": {
+            "outcome": "decide",
+            "verdict": "Merge the export fix now, or wait for a review?",
+            "asked_at": "2026-12-01T10:00:00Z",
+            "options": [
+              {
+                "label": "Merge now"
+              },
+              {
+                "label": "Wait for review"
+              }
+            ]
+          },
+          "supervision": {
+            "state": "needs_user",
+            "reviews": [
+              {
+                "at": "2026-12-01T10:00:00Z",
+                "verdict": "needs_user"
+              }
+            ],
+            "updated_at": "2026-12-01T10:00:00Z"
+          },
+          "decision_review": {
+            "review_at": "2026-12-01T10:00:00Z",
+            "dismissal_id": "dismissal-1"
+          }
+        },
+        "expired": false
+      },
+      "expected": {
+        "card_class": "answer",
+        "actions": [
+          {
+            "key": "later"
+          },
+          {
+            "key": "dismiss"
+          },
+          {
+            "key": "write_other"
+          }
+        ]
+      },
+      "today": {
+        "web": "Ask in main chat is left out (decisionDismissed)",
+        "ios": "Later and Don't handle only in the Needs you tray (Later greyed only with no review at all; Don't handle greyed with no decision_review); Other… opens the task; no Ask in main chat; Complete directly always in the ⋯",
+        "differs": [
+          "later",
+          "dismiss",
+          "write_other"
+        ]
+      },
+      "decided": {
+        "rule": "later and dismiss are drawn only in the Needs you tray, not in a task's detail panel, a conversation's tasks panel or the card slot above an Agent conversation's composer, where the web client drew them, nor on the To-dos board; later is always usable (web); dismiss is disabled where the hub refuses it (as declared); Complete directly is not offered on a decision with options (web); write_other is written inline in the card (web, D3)",
+        "web": "draw later and dismiss only in the Needs you tray",
+        "ios": "drop Complete directly from the ⋯; Later usable even with no review; Other… collapses by default and opens an input in the card instead of opening the task"
+      }
+    },
+    {
+      "name": "task-decision-earlier-round-set-aside",
+      "description": "A Don't handle on an earlier round does not set this one aside.",
+      "input": {
+        "shape": "decision",
+        "facts": {
+          "ask": {
+            "outcome": "decide",
+            "verdict": "Merge the export fix now, or wait for a review?",
+            "asked_at": "2026-12-01T10:00:00Z",
+            "options": [
+              {
+                "label": "Merge now"
+              },
+              {
+                "label": "Wait for review"
+              }
+            ]
+          },
+          "supervision": {
+            "state": "needs_user",
+            "reviews": [
+              {
+                "at": "2026-12-01T10:00:00Z",
+                "verdict": "needs_user"
+              }
+            ],
+            "updated_at": "2026-12-01T10:00:00Z"
+          },
+          "decision_review": {
+            "review_at": "2026-12-01T09:00:00Z",
+            "dismissal_id": "dismissal-0"
+          }
+        },
+        "expired": false
+      },
+      "expected": {
+        "card_class": "answer",
+        "actions": [
+          {
+            "key": "later"
+          },
+          {
+            "key": "dismiss"
+          },
+          {
+            "key": "ask_in_main"
+          },
+          {
+            "key": "write_other"
+          }
+        ]
+      },
+      "today": {
+        "web": "as task-decision",
+        "ios": "Later and Don't handle only in the Needs you tray (Later greyed only with no review at all; Don't handle greyed with no decision_review); Other… opens the task; no Ask in main chat; Complete directly always in the ⋯",
+        "differs": [
+          "later",
+          "dismiss",
+          "ask_in_main",
+          "write_other"
+        ]
+      },
+      "decided": {
+        "rule": "later and dismiss are drawn only in the Needs you tray, not in a task's detail panel, a conversation's tasks panel or the card slot above an Agent conversation's composer, where the web client drew them, nor on the To-dos board; later is always usable (web); dismiss is disabled where the hub refuses it (as declared); ask_in_main on both clients, in the ⋯ with the other ways to answer; Complete directly is not offered on a decision with options (web); write_other is written inline in the card (web, D3)",
+        "web": "draw later and dismiss only in the Needs you tray",
+        "ios": "add Ask in main chat to the ⋯; drop Complete directly from the ⋯; Later usable even with no review; Other… collapses by default and opens an input in the card instead of opening the task"
+      }
+    },
+    {
+      "name": "task-decision-review-moved-on",
+      "description": "Its review no longer needs the owner (the supervisor took it back).",
+      "input": {
+        "shape": "decision",
+        "facts": {
+          "ask": {
+            "outcome": "decide",
+            "verdict": "Merge the export fix now, or wait for a review?",
+            "asked_at": "2026-12-01T10:00:00Z",
+            "options": [
+              {
+                "label": "Merge now"
+              },
+              {
+                "label": "Wait for review"
+              }
+            ]
+          },
+          "supervision": {
+            "state": "pending_review",
+            "reviews": [
+              {
+                "at": "2026-12-01T10:00:00Z",
+                "verdict": "needs_user"
+              }
+            ],
+            "updated_at": "2026-12-01T10:00:00Z"
+          }
+        },
+        "expired": false
+      },
+      "expected": {
+        "card_class": "answer",
+        "actions": [
+          {
+            "key": "later"
+          },
+          {
+            "key": "dismiss",
+            "disabled": true
+          },
+          {
+            "key": "write_other"
+          }
+        ]
+      },
+      "today": {
+        "web": "Ask in main chat is left out (reviewState is not needs_user); Don't handle drawn and usable; pressing it is refused (409 decision_review_changed: no decision review waits)",
+        "ios": "Later and Don't handle only in the Needs you tray (Later greyed only with no review at all; Don't handle greyed with no decision_review); Other… opens the task; no Ask in main chat; Complete directly always in the ⋯",
+        "differs": [
+          "later",
+          "dismiss",
+          "write_other"
+        ]
+      },
+      "decided": {
+        "rule": "later and dismiss are drawn only in the Needs you tray, not in a task's detail panel, a conversation's tasks panel or the card slot above an Agent conversation's composer, where the web client drew them, nor on the To-dos board; later is always usable (web); dismiss is disabled where the hub refuses it (as declared); Complete directly is not offered on a decision with options (web); write_other is written inline in the card (web, D3)",
+        "web": "draw later and dismiss only in the Needs you tray",
+        "ios": "drop Complete directly from the ⋯; Later usable even with no review; Other… collapses by default and opens an input in the card instead of opening the task"
+      }
+    },
+    {
+      "name": "task-decision-blocked",
+      "description": "Its recorded answer was refused by the Agent's computer before anything was typed (delivery blocked, #25490): only that answer can be sent again (#25534).",
+      "input": {
+        "shape": "decision",
+        "facts": {
+          "ask": {
+            "outcome": "decide",
+            "verdict": "Merge the export fix now, or wait for a review?",
+            "asked_at": "2026-12-01T10:00:00Z",
+            "options": [
+              {
+                "label": "Merge now"
+              },
+              {
+                "label": "Wait for review"
+              }
+            ],
+            "delivery": "blocked",
+            "chosen": "Merge now"
+          },
+          "supervision": {
+            "reviews": [
+              {
+                "at": "2026-12-01T10:00:00Z",
+                "verdict": "needs_user"
+              }
+            ],
+            "updated_at": "2026-12-01T10:05:00Z"
+          }
+        },
+        "expired": false
+      },
+      "expected": {
+        "card_class": "answer",
+        "actions": [
+          {
+            "key": "later"
+          },
+          {
+            "key": "dismiss"
+          }
+        ]
+      },
+      "today": {
+        "web": "drawn as an ordinary decision: its options and Write another answer, both refused (409 answer_recorded), and Don't handle through the decision-dismiss route, which refuses it (no decision review waits)",
+        "ios": "drawn as an ordinary decision: its options and Other…, both refused (409 answer_recorded); Don't handle greyed (no decision_review)",
+        "differs": [
+          "dismiss",
+          "write_other"
+        ]
+      },
+      "decided": {
+        "rule": "the card's answer is Send again, which answers the round with its chosen; later as on any decision; dismiss is usable and hands the recorded answer to the supervisor through the asks route's decline (200, delivered none), never the decision-dismiss route; no ask_in_main or write_other",
+        "web": "draw Send again in place of the options, and send Don't handle on a blocked round as the asks route's decline",
+        "ios": "draw Send again in place of the options, and send Don't handle on a blocked round as the asks route's decline"
+      }
+    },
+    {
+      "name": "task-decision-done",
+      "description": "The to-do is done while its decision card is still listed.",
+      "input": {
+        "shape": "decision",
+        "facts": {
+          "ask": {
+            "outcome": "decide",
+            "verdict": "Merge the export fix now, or wait for a review?",
+            "asked_at": "2026-12-01T10:00:00Z",
+            "options": [
+              {
+                "label": "Merge now"
+              },
+              {
+                "label": "Wait for review"
+              }
+            ]
+          },
+          "supervision": {
+            "state": "needs_user",
+            "reviews": [
+              {
+                "at": "2026-12-01T10:00:00Z",
+                "verdict": "needs_user"
+              }
+            ],
+            "updated_at": "2026-12-01T10:00:00Z"
+          },
+          "done_at": "2026-12-01T10:00:00Z"
+        },
+        "expired": false
+      },
+      "expected": {
+        "card_class": "answer",
+        "actions": [
+          {
+            "key": "later"
+          },
+          {
+            "key": "dismiss",
+            "disabled": true
+          },
+          {
+            "key": "write_other"
+          }
+        ]
+      },
+      "today": {
+        "web": "Ask in main chat is left out (done_at); Don't handle drawn and usable; pressing it is refused (409 decision_review_changed: no decision review waits)",
+        "ios": "Later and Don't handle only in the Needs you tray (Later greyed only with no review at all; Don't handle greyed with no decision_review); Other… opens the task; no Ask in main chat; Complete directly always in the ⋯",
+        "differs": [
+          "later",
+          "dismiss",
+          "write_other"
+        ]
+      },
+      "decided": {
+        "rule": "later and dismiss are drawn only in the Needs you tray, not in a task's detail panel, a conversation's tasks panel or the card slot above an Agent conversation's composer, where the web client drew them, nor on the To-dos board; later is always usable (web); dismiss is disabled where the hub refuses it (as declared); Complete directly is not offered on a decision with options (web); write_other is written inline in the card (web, D3)",
+        "web": "draw later and dismiss only in the Needs you tray",
+        "ios": "drop Complete directly from the ⋯; Later usable even with no review; Other… collapses by default and opens an input in the card instead of opening the task"
+      }
+    },
+    {
+      "name": "task-decision-one-option",
+      "description": "A decision with fewer than two labelled options is answered with one button, not on its row.",
+      "input": {
+        "shape": "decision",
+        "facts": {
+          "ask": {
+            "outcome": "decide",
+            "verdict": "Ship the fix?",
+            "asked_at": "2026-12-01T10:00:00Z",
+            "options": [
+              {
+                "label": "Ship it"
+              },
+              {
+                "label": " "
+              }
+            ]
+          },
+          "supervision": {
+            "state": "needs_user",
+            "reviews": [
+              {
+                "at": "2026-12-01T10:00:00Z",
+                "verdict": "needs_user"
+              }
+            ],
+            "updated_at": "2026-12-01T10:00:00Z"
+          },
+          "decision_review": {
+            "review_at": "2026-12-01T10:00:00Z"
+          }
+        },
+        "expired": false
+      },
+      "expected": {
+        "card_class": "answer",
+        "actions": [
+          {
+            "key": "later"
+          },
+          {
+            "key": "dismiss"
+          }
+        ]
+      },
+      "today": {
+        "web": "Later and Don't handle as buttons beside the one answer; Finish now when stacked",
+        "ios": "Later and Don't handle as on the decision row; Complete directly",
+        "differs": [
+          "later",
+          "dismiss"
+        ]
+      },
+      "decided": {
+        "rule": "later and dismiss are drawn only in the Needs you tray, not in a task's detail panel, a conversation's tasks panel or the card slot above an Agent conversation's composer, where the web client drew them, nor on the To-dos board; later is always usable (web); dismiss is disabled where the hub refuses it (as declared); a decision without options keeps Finish now (web) and Complete directly (iPhone)",
+        "web": "draw later and dismiss only in the Needs you tray",
+        "ios": "Later usable even with no review"
+      }
+    },
+    {
+      "name": "task-decision-expired-question",
+      "description": "An Agent's question that expired, answered on the to-do from its original form; no decision review waits on it.",
+      "input": {
+        "shape": "decision",
+        "facts": {
+          "ask": {
+            "outcome": "decide",
+            "verdict": "Merge the export fix now, or wait for a review?",
+            "asked_at": "2026-12-01T10:00:00Z",
+            "options": [
+              {
+                "label": "Merge now"
+              },
+              {
+                "label": "Wait for review"
+              }
+            ]
+          }
+        },
+        "expired": true
+      },
+      "expected": {
+        "card_class": "answer",
+        "actions": [
+          {
+            "key": "later"
+          },
+          {
+            "key": "dismiss",
+            "disabled": true
+          }
+        ]
+      },
+      "today": {
+        "web": "the form with Later and Don't handle as buttons; Don't handle drawn and usable; pressing it is refused (409 decision_review_changed: no decision review waits)",
+        "ios": "not checked",
+        "differs": [
+          "dismiss"
+        ]
+      },
+      "decided": {
+        "rule": "later and dismiss are drawn only in the Needs you tray, not in a task's detail panel, a conversation's tasks panel or the card slot above an Agent conversation's composer, where the web client drew them, nor on the To-dos board; later is always usable (web); dismiss is disabled where the hub refuses it (as declared)",
+        "web": "draw later and dismiss only in the Needs you tray",
+        "ios": "Later usable even with no review"
+      }
+    },
+    {
+      "name": "task-verification",
+      "description": "A to-do waiting for the owner to verify it (no outcome): its class is not decided by this change.",
+      "input": {
+        "shape": "decision",
+        "facts": {
+          "ask": {
+            "verdict": "Please verify the export",
+            "asked_at": "2026-12-01T10:00:00Z"
+          },
+          "supervision": {
+            "state": "user_check",
+            "reviews": [
+              {
+                "at": "2026-12-01T10:00:00Z",
+                "verdict": "user_check"
+              }
+            ],
+            "updated_at": "2026-12-01T10:00:00Z"
+          }
+        },
+        "expired": false
+      },
+      "expected": {
+        "actions": [
+          {
+            "key": "later"
+          },
+          {
+            "key": "dismiss",
+            "disabled": true
+          }
+        ]
+      },
+      "today": {
+        "web": "Later and Don't handle as buttons; Don't handle drawn and usable; pressing it is refused (409 decision_review_changed: no decision review waits)",
+        "ios": "Later and Don't handle as buttons on the accept row; Don't handle greyed (no decision_review)",
+        "differs": [
+          "dismiss"
+        ]
+      },
+      "decided": {
+        "rule": "later and dismiss are drawn only in the Needs you tray, not in a task's detail panel, a conversation's tasks panel or the card slot above an Agent conversation's composer, where the web client drew them, nor on the To-dos board; later is always usable (web); dismiss is disabled where the hub refuses it (as declared)",
+        "web": "draw later and dismiss only in the Needs you tray",
+        "ios": "Later usable even with no review"
+      }
+    },
+    {
+      "name": "task-without-ask",
+      "description": "A to-do with no open ask has no decision card.",
+      "input": {
+        "shape": "decision",
+        "facts": {
+          "supervision": {
+            "state": "needs_user",
+            "reviews": [
+              {
+                "at": "2026-12-01T10:00:00Z",
+                "verdict": "needs_user"
+              }
+            ],
+            "updated_at": "2026-12-01T10:00:00Z"
+          }
+        },
+        "expired": false
+      },
+      "expected": {},
+      "today": {
+        "web": "no decision card",
+        "ios": "no decision card"
+      }
+    },
+    {
+      "name": "agent-question",
+      "description": "An Agent's question (AskUserQuestion) it can take back.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "question",
+          "created_at": "2026-12-01T09:00:00Z",
+          "tool_name": "AskUserQuestion",
+          "can_cancel": true,
+          "questions": [
+            {
+              "question": "Which branch?",
+              "options": [
+                {
+                  "label": "main"
+                },
+                {
+                  "label": "release"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "card_class": "answer",
+        "actions": [
+          {
+            "key": "skip"
+          },
+          {
+            "key": "hand_back"
+          },
+          {
+            "key": "write_other"
+          }
+        ]
+      },
+      "today": {
+        "web": "Skip in the ⋯, Leave to computer in the header, Or write your own as a row",
+        "ios": "Skip in the header, Handle in Terminal on Computer in the ⋯, Other answer as a row"
+      }
+    },
+    {
+      "name": "agent-question-no-skip",
+      "description": "An Agent's question its runtime cannot take back.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "question",
+          "created_at": "2026-12-01T09:00:00Z",
+          "tool_name": "AskUserQuestion",
+          "questions": [
+            {
+              "question": "Which branch?",
+              "options": [
+                {
+                  "label": "main"
+                },
+                {
+                  "label": "release"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "card_class": "answer",
+        "actions": [
+          {
+            "key": "hand_back"
+          },
+          {
+            "key": "write_other"
+          }
+        ]
+      },
+      "today": {
+        "web": "Leave to computer, Or write your own",
+        "ios": "Handle in Terminal on Computer, Other answer"
+      }
+    },
+    {
+      "name": "assistant-question",
+      "description": "The assistant's own question (ask_user): there is no computer to hand it back to.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "question",
+          "created_at": "2026-12-01T09:00:00Z",
+          "tool_name": "ask_user",
+          "no_hand_back": true,
+          "can_cancel": true,
+          "questions": [
+            {
+              "question": "Book the 9:00 train?",
+              "options": [
+                {
+                  "label": "Yes"
+                },
+                {
+                  "label": "No"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "card_class": "answer",
+        "actions": [
+          {
+            "key": "skip"
+          },
+          {
+            "key": "write_other"
+          }
+        ]
+      },
+      "today": {
+        "web": "Skip, Or write your own",
+        "ios": "Skip, Other answer"
+      }
+    },
+    {
+      "name": "assistant-question-without-no-hand-back",
+      "description": "An ask_user card without no_hand_back (an older manager's): the assistant's own question is never handed back.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "question",
+          "created_at": "2026-12-01T09:00:00Z",
+          "tool_name": "ask_user",
+          "questions": [
+            {
+              "question": "Book the 9:00 train?",
+              "options": [
+                {
+                  "label": "Yes"
+                },
+                {
+                  "label": "No"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "card_class": "answer",
+        "actions": [
+          {
+            "key": "write_other"
+          }
+        ]
+      },
+      "today": {
+        "web": "Leave to computer in the header, Or write your own",
+        "ios": "no hand back for ask_user; Other answer",
+        "differs": [
+          "hand_back"
+        ]
+      },
+      "decided": {
+        "rule": "the assistant's own question is never handed back (iPhone)",
+        "web": "no Leave to computer on ask_user"
+      }
+    },
+    {
+      "name": "triage-question",
+      "description": "The manager's card about an Agent's work (persona_triage): nothing to hand back to.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "question",
+          "created_at": "2026-12-01T09:00:00Z",
+          "tool_name": "persona_triage",
+          "no_hand_back": true,
+          "questions": [
+            {
+              "question": "The Agent finished the export fix. Anything else?"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "card_class": "answer",
+        "actions": [
+          {
+            "key": "write_other"
+          }
+        ]
+      },
+      "today": {
+        "web": "Or write your own; greyed while this device cannot answer it",
+        "ios": "Other answer; hidden while this device cannot answer it",
+        "differs": [
+          "write_other"
+        ]
+      },
+      "decided": {
+        "rule": "while this device cannot answer it, write_other is not drawn (iPhone; the device's own reason, so a client rule)",
+        "web": "stop drawing Or write your own greyed: leave it out"
+      }
+    },
+    {
+      "name": "independent-review",
+      "description": "An independent review's result: it answers only with its own options.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "question",
+          "created_at": "2026-12-01T09:00:00Z",
+          "tool_name": "persona_session_review",
+          "questions": [
+            {
+              "question": "Send the review to the Agent?",
+              "options": [
+                {
+                  "label": "Send"
+                },
+                {
+                  "label": "Not now"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "card_class": "answer"
+      },
+      "today": {
+        "web": "its own options only",
+        "ios": "no such card"
+      }
+    },
+    {
+      "name": "tool-loop-check",
+      "description": "The manager's check on an Agent repeating one tool (it can take it back, nothing to hand back to): the web's tool loop card offers only its own options.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "question",
+          "created_at": "2026-12-01T09:00:00Z",
+          "tool_name": "persona_tool_loop",
+          "no_hand_back": true,
+          "questions": [
+            {
+              "question": "Keep it going?",
+              "options": [
+                {
+                  "label": "Stop it"
+                },
+                {
+                  "label": "Let it go on"
+                }
+              ]
+            }
+          ],
+          "can_cancel": true
+        }
+      },
+      "expected": {
+        "card_class": "answer",
+        "actions": [
+          {
+            "key": "skip"
+          }
+        ]
+      },
+      "today": {
+        "web": "its own options only (ToolLoopCard)",
+        "ios": "Skip; Other answer row; no hand back",
+        "differs": [
+          "skip",
+          "write_other"
+        ]
+      },
+      "decided": {
+        "rule": "Skip when it can be taken back (iPhone); no write_other: the hub takes only the two options",
+        "web": "add Skip to the tool loop card",
+        "ios": "drop the Other answer row"
+      }
+    },
+    {
+      "name": "agent-plan",
+      "description": "An Agent's plan to approve.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "plan",
+          "created_at": "2026-12-01T09:00:00Z",
+          "plan": "1. Read the export code\n2. Fix the retry"
+        }
+      },
+      "expected": {
+        "card_class": "approve",
+        "actions": [
+          {
+            "key": "hand_back"
+          }
+        ]
+      },
+      "today": {
+        "web": "Leave to computer under the plan",
+        "ios": "Handle in Terminal on Computer in the ⋯"
+      }
+    },
+    {
+      "name": "tool-permission",
+      "description": "An Agent asks to use a tool.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "permission",
+          "created_at": "2026-12-01T09:00:00Z",
+          "tool_name": "Edit",
+          "tool_input": {
+            "file_path": "/work/export/retry.go"
+          }
+        }
+      },
+      "expected": {
+        "card_class": "approve",
+        "actions": [
+          {
+            "key": "hand_back"
+          }
+        ]
+      },
+      "today": {
+        "web": "Leave to computer under the body",
+        "ios": "Handle in Terminal on Computer in the ⋯"
+      }
+    },
+    {
+      "name": "manager-permission",
+      "description": "A permission the manager raised itself (a connector's outward write): nothing to hand back to.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "permission",
+          "created_at": "2026-12-01T09:00:00Z",
+          "tool_name": "message_send",
+          "no_hand_back": true,
+          "outward_write": true
+        }
+      },
+      "expected": {
+        "card_class": "approve"
+      },
+      "today": {
+        "web": "no hand back",
+        "ios": "no hand back"
+      }
+    },
+    {
+      "name": "command-input",
+      "description": "A command waits for typed input (a password prompt): its own Not now and Allow, and hand back.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "permission",
+          "created_at": "2026-12-01T09:00:00Z",
+          "tool_name": "command_input"
+        }
+      },
+      "expected": {
+        "card_class": "answer",
+        "actions": [
+          {
+            "key": "hand_back"
+          }
+        ]
+      },
+      "today": {
+        "web": "Not now, Show typed; no hand back",
+        "ios": "a field form; Handle in Terminal on Computer in the ⋯ unless no_hand_back",
+        "differs": [
+          "hand_back"
+        ]
+      },
+      "decided": {
+        "rule": "hand back unless no_hand_back (iPhone)",
+        "web": "add Leave to computer to the command input card"
+      }
+    },
+    {
+      "name": "secret-run",
+      "description": "A run that needs a secret: its own Deny and Run only; the manager raises it as its own card (no_hand_back).",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "permission",
+          "created_at": "2026-12-01T09:00:00Z",
+          "tool_name": "secret_run",
+          "no_hand_back": true
+        }
+      },
+      "expected": {
+        "card_class": "approve"
+      },
+      "today": {
+        "web": "Deny, Run; no hand back",
+        "ios": "Deny, Run; no hand back"
+      }
+    },
+    {
+      "name": "secret-handoff",
+      "description": "A secret handed to one Agent run: its own Deny and Hand over only; the manager raises it as its own card (no_hand_back).",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "permission",
+          "created_at": "2026-12-01T09:00:00Z",
+          "tool_name": "secret_handoff",
+          "no_hand_back": true
+        }
+      },
+      "expected": {
+        "card_class": "approve"
+      },
+      "today": {
+        "web": "Deny, Hand over; no hand back",
+        "ios": "Deny, Hand over; no hand back"
+      }
+    },
+    {
+      "name": "held-by-supervisor",
+      "description": "A permission the task's supervisor is still handling: shown read-only.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "permission",
+          "created_at": "2026-12-01T09:00:00Z",
+          "tool_name": "Bash",
+          "delegating": true
+        }
+      },
+      "expected": {
+        "card_class": "approve"
+      },
+      "today": {
+        "web": "read-only, no actions",
+        "ios": "a note in place of the form; Handle in Terminal on Computer stays in the ⋯ unless no_hand_back",
+        "differs": [
+          "hand_back"
+        ]
+      },
+      "decided": {
+        "rule": "read-only, no actions (web)",
+        "ios": "drop Handle in Terminal on Computer from the ⋯ of a held card"
+      }
+    },
+    {
+      "name": "mcp-form",
+      "description": "An MCP server's form.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "elicitation",
+          "created_at": "2026-12-01T09:00:00Z",
+          "elicitation": {
+            "message": "Sign in to the tracker",
+            "mode": "form"
+          }
+        }
+      },
+      "expected": {
+        "card_class": "answer",
+        "actions": [
+          {
+            "key": "hand_back"
+          }
+        ]
+      },
+      "today": {
+        "web": "Cancel, Decline, Leave to computer",
+        "ios": "Cancel, Decline, Handle in Terminal on Computer in the ⋯ (also a button when the form cannot be filled here)"
+      }
+    },
+    {
+      "name": "terminal-question",
+      "description": "A question an Agent asks in its terminal, read off the screen.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "screen",
+          "created_at": "2026-12-01T09:00:00Z",
+          "dialog": {
+            "question": "Which file should I keep?",
+            "options": [
+              {
+                "key": "1",
+                "label": "the old one"
+              },
+              {
+                "key": "2",
+                "label": "the new one"
+              }
+            ],
+            "rev": "r1"
+          }
+        }
+      },
+      "expected": {
+        "card_class": "answer",
+        "actions": [
+          {
+            "key": "hand_back"
+          }
+        ]
+      },
+      "today": {
+        "web": "Leave to computer under the body",
+        "ios": "Handle in Terminal on Computer in the ⋯; View Terminal"
+      }
+    },
+    {
+      "name": "terminal-command",
+      "description": "A shell command the terminal asks to run.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "screen",
+          "created_at": "2026-12-01T09:00:00Z",
+          "dialog": {
+            "question": "Do you want to proceed?",
+            "detail": "Bash command\n\n  go test ./...",
+            "command": "go test ./...",
+            "options": [
+              {
+                "key": "1",
+                "label": "Yes"
+              },
+              {
+                "key": "2",
+                "label": "No"
+              }
+            ],
+            "rev": "r2"
+          }
+        }
+      },
+      "expected": {
+        "card_class": "approve",
+        "actions": [
+          {
+            "key": "hand_back"
+          }
+        ]
+      },
+      "today": {
+        "web": "Leave to computer; a second confirmation when that setting is on",
+        "ios": "Handle in Terminal on Computer in the ⋯; no second confirmation"
+      }
+    },
+    {
+      "name": "terminal-command-cut",
+      "description": "A shell command prompt whose command box was cut off: told by its first row.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "screen",
+          "created_at": "2026-12-01T09:00:00Z",
+          "dialog": {
+            "question": "Do you want to proceed?",
+            "detail": "PowerShell command\n\n  Get-ChildItem",
+            "options": [
+              {
+                "key": "1",
+                "label": "Yes"
+              },
+              {
+                "key": "2",
+                "label": "No"
+              }
+            ],
+            "rev": "r3"
+          }
+        }
+      },
+      "expected": {
+        "card_class": "approve",
+        "actions": [
+          {
+            "key": "hand_back"
+          }
+        ]
+      },
+      "today": {
+        "web": "as terminal-command",
+        "ios": "as terminal-command"
+      }
+    },
+    {
+      "name": "terminal-question-no-hand-back",
+      "description": "A terminal question with nothing to hand back to.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "screen",
+          "created_at": "2026-12-01T09:00:00Z",
+          "no_hand_back": true,
+          "dialog": {
+            "question": "Continue?",
+            "options": [
+              {
+                "key": "1",
+                "label": "Yes"
+              },
+              {
+                "key": "2",
+                "label": "No"
+              }
+            ],
+            "rev": "r4"
+          }
+        }
+      },
+      "expected": {
+        "card_class": "answer"
+      },
+      "today": {
+        "web": "no hand back",
+        "ios": "no hand back"
+      }
+    },
+    {
+      "name": "module-card",
+      "description": "A kind the core draws no card for (a module draws it): no card.",
+      "input": {
+        "shape": "interaction",
+        "interaction": {
+          "id": "ix-1",
+          "machine_id": "mac-1",
+          "session_id": "agent-1",
+          "kind": "call_screen",
+          "created_at": "2026-12-01T09:00:00Z"
+        }
+      },
+      "expected": {},
+      "today": {
+        "web": "the module's card",
+        "ios": "the module's card"
+      }
+    },
+    {
+      "name": "reply-draft",
+      "description": "A reply the Inbox drafted about a task, in the task's conversation.",
+      "input": {
+        "shape": "reply_draft"
+      },
+      "expected": {
+        "card_class": "confirm_send",
+        "actions": [
+          {
+            "key": "later"
+          },
+          {
+            "key": "dismiss"
+          }
+        ]
+      },
+      "today": {
+        "web": "Later and Don't handle in the ⋯",
+        "ios": "Later, Don't handle and Edit as buttons"
+      }
+    },
+    {
+      "name": "write-back",
+      "description": "A conversation's reply or conclusion handed in to an Inbox item, as a card where the user talks; its buttons are the item's suggestion's offers (spec/fixtures/inbox-offers/suggestions.json, later among them).",
+      "input": {
+        "shape": "write_back"
+      },
+      "expected": {
+        "card_class": "confirm_send"
+      },
+      "today": {
+        "web": "Later in the ⋯ (offers: later), Open in Inbox",
+        "ios": "Later as a button; no ⋯"
+      }
+    }
+  ]
+}

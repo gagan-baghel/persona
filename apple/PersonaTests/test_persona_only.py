@@ -597,7 +597,7 @@ class PersonaOnlyTests(unittest.TestCase):
             self.assertIn("HubNaming.accepts(scheme:", source(path))
         self.assertIn('["persona", LegacyNames.urlScheme].contains(url.scheme?.lowercased() ?? "")',
                       source("LiveActivity/PersonaActivityAttributes.swift"))
-        self.assertIn('case "persona", LegacyNames.urlScheme:', source("Persona/Views/Chat/AssistantHTMLCard.swift"))
+        self.assertIn('scheme == "persona" || scheme == LegacyNames.urlScheme', source("Persona/Views/Chat/AssistantHTMLCard.swift"))
         self.assertFalse((APPLE / "PersonaLink/Sources/PersonaLink").exists())
         self.assertFalse((APPLE / "PersonaLink/Tests/PersonaLinkTests").exists())
         compatibility = APPLE / "PersonaLink/App/Sources/PersonaLink/NativeCompatibility.swift"

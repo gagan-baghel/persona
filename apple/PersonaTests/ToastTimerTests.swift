@@ -61,4 +61,16 @@ import Testing
         #expect(t.id == toast.id)
         #expect(t.remaining == ToastCapsule.shown(toast))
     }
+
+    @Test func undoExpiresAfterItsFullWindowAcrossVoiceOverFocusChanges() {
+        let toast = Toast("Archived", action: undo, duration: .seconds(1))
+        let start = ContinuousClock.now
+        var timer = ToastTimer(toast, at: start)
+        timer.hold(at: start.advanced(by: .seconds(2)))
+        timer.resume(at: start.advanced(by: .seconds(12)))
+        timer.hold(at: start.advanced(by: .seconds(15)))
+        timer.resume(at: start.advanced(by: .seconds(25)))
+        #expect(timer.left(at: start.advanced(by: .seconds(27))) == .seconds(1))
+        #expect(timer.left(at: start.advanced(by: .seconds(28))) == .zero)
+    }
 }

@@ -4,16 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
 	"github.com/nwverse/persona/server/internal/channel"
-	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordingwire"
+	"github.com/nwverse/persona/server/internal/turnerr"
 )
 
 // Asking the room (docs/assistant/meeting-minutes.md "Asking the room"): in a room meeting POST …/ask is answered by
@@ -40,31 +41,31 @@ func askMsgID(id string, k int) string { return fmt.Sprintf("ask-%s-%d", id, k) 
 // answerInRoom answers ask a of recording id, a room meeting: it waits for a starting room, fixes its way (via) at
 // its first attempt and answers in the room, or from meeting material. resumed: a restart left it pending (its
 // attempt, if it has one, may be in the room already).
-func (s *Recordings) answerInRoom(ctx context.Context, e *kb.Engine, id string, a recordingwire.LiveAsk) recordingwire.LiveAsk {
+func (s *Recordings) answerInRoom(ctx context.Context, w *writers.Writers, id string, a recordingwire.LiveAsk) recordingwire.LiveAsk {
 	if a.Via == "" {
-		via, ok := s.roomVia(ctx, e, id)
+		via, ok := s.roomVia(ctx, w, id)
 		if !ok {
 			return failAsk(a, askInterrupted) // the service is stopping: asked again after the restart
 		}
 		if via == recordingwire.AskViaMaterial {
 			a.Via = via
-			s.askNote(e, id, a.ID, func(x *recordingwire.LiveAsk) { x.Via = via })
-			return s.answerMaterial(ctx, e, id, a)
+			s.askNote(w, id, a.ID, func(x *recordingwire.LiveAsk) { x.Via = via })
+			return s.answerMaterial(ctx, w, id, a)
 		}
 		a.Via = via
 	}
 	if a.Via == recordingwire.AskViaMaterial {
-		return s.answerMaterial(ctx, e, id, a)
+		return s.answerMaterial(ctx, w, id, a)
 	}
-	return s.answerRoomTurn(ctx, e, id, a)
+	return s.answerRoomTurn(ctx, w, id, a)
 }
 
 // roomVia is the way an ask of recording id goes now: the room once it is ready, meeting.answer once it is
 // unavailable or over; while it is starting (or about to) it waits. False when ctx ended first.
-func (s *Recordings) roomVia(ctx context.Context, e *kb.Engine, id string) (string, bool) {
+func (s *Recordings) roomVia(ctx context.Context, w *writers.Writers, id string) (string, bool) {
 	for {
 		changed := s.room.wait(id)
-		m, r, err := writersOf(e).MeetingRead(id)
+		m, r, err := w.MeetingRead(id)
 		if err != nil || m.Room == nil {
 			return recordingwire.AskViaMaterial, true
 		}
@@ -92,17 +93,17 @@ func (s *Recordings) roomVia(ctx context.Context, e *kb.Engine, id string) (stri
 }
 
 // answerMaterial is a's answer from meeting material (meeting.answer, as in #2981), within askTimeout.
-func (s *Recordings) answerMaterial(ctx context.Context, e *kb.Engine, id string, a recordingwire.LiveAsk) recordingwire.LiveAsk {
+func (s *Recordings) answerMaterial(ctx context.Context, w *writers.Writers, id string, a recordingwire.LiveAsk) recordingwire.LiveAsk {
 	ctx, cancel := context.WithTimeout(ctx, s.tm().askTimeout)
 	defer cancel()
-	out := s.answerMeetingAsk(ctx, e, id, a)
+	out := s.answerMeetingAsk(ctx, w, id, a)
 	out.Via = recordingwire.AskViaMaterial
 	return out
 }
 
 // askNote changes ask askID of recording id's live log with fn.
-func (s *Recordings) askNote(e *kb.Engine, id, askID string, fn func(a *recordingwire.LiveAsk)) {
-	if _, err := writersOf(e).LiveUpdate(id, func(l *recordingwire.Live, _ recordingwire.Recording) error {
+func (s *Recordings) askNote(w *writers.Writers, id, askID string, fn func(a *recordingwire.LiveAsk)) {
+	if _, err := w.LiveUpdate(id, func(l *recordingwire.Live, _ recordingwire.Recording) error {
 		i := slices.IndexFunc(l.Asks, func(x recordingwire.LiveAsk) bool { return x.ID == askID })
 		if i < 0 || l.Asks[i].State != askPending {
 			return errAskGone
@@ -116,7 +117,7 @@ func (s *Recordings) askNote(e *kb.Engine, id, askID string, fn func(a *recordin
 
 // answerRoomTurn answers a in recording id's room: one ask at a time per room, after a batch turn running there;
 // its latest attempt is sent (again, under the same id, when the room does not have it) and its turn read.
-func (s *Recordings) answerRoomTurn(ctx context.Context, e *kb.Engine, id string, a recordingwire.LiveAsk) recordingwire.LiveAsk {
+func (s *Recordings) answerRoomTurn(ctx context.Context, w *writers.Writers, id string, a recordingwire.LiveAsk) recordingwire.LiveAsk {
 	var release func()
 	for {
 		rel, busy, ok := s.room.take(id)
@@ -131,7 +132,7 @@ func (s *Recordings) answerRoomTurn(ctx context.Context, e *kb.Engine, id string
 		}
 	}
 	defer release()
-	m, r, err := writersOf(e).MeetingRead(id)
+	m, r, err := w.MeetingRead(id)
 	if err != nil || m.Room == nil || m.Room.SessionID == "" {
 		return failAsk(a, askRoomUnavailble)
 	}
@@ -148,16 +149,16 @@ func (s *Recordings) answerRoomTurn(ctx context.Context, e *kb.Engine, id string
 		if attempt.K == 0 {
 			attempt = recordingwire.AskAttempt{K: 1, MsgID: askMsgID(a.ID, 1)}
 		}
-		if !s.roomWaitFree(ctx, e, id, machine, session) {
+		if !s.roomWaitFree(ctx, w, id, machine, session) {
 			return failAsk(a, askInterrupted)
 		}
-		attempt.Base = s.lastSeq(ctx, machine, session)
-		text, src, failed := s.roomAskMessage(ctx, e, id, r, &a)
+		attempt.Base = s.h.LastSeq(ctx, machine, session)
+		text, src, failed := s.roomAskMessage(ctx, w, id, r, &a)
 		if failed != "" {
 			return failAsk(a, failed)
 		}
 		attempt.SentAt = time.Now().UTC()
-		s.askNote(e, id, a.ID, func(x *recordingwire.LiveAsk) {
+		s.askNote(w, id, a.ID, func(x *recordingwire.LiveAsk) {
 			x.Via, x.Heard, x.Question = recordingwire.AskViaRoom, a.Heard, a.Question
 			x.Attempts = append(slices.DeleteFunc(x.Attempts, func(y recordingwire.AskAttempt) bool { return y.K == attempt.K }), attempt)
 		})
@@ -184,8 +185,8 @@ func (s *Recordings) answerRoomTurn(ctx context.Context, e *kb.Engine, id string
 			// own words for a failed request ("Not logged in · Please run /login") are no answer.
 			if failed := roomTurnError(row, found, attempt.SentAt, reading.Answer); failed != "" {
 				s.logf("recording %s: question %s: its room's turn failed: %s", short(id), a.ID, failed)
-				if te, _ := latestTurnError(row); te != "" && !s.h.TurnErrorTransient(row) {
-					s.roomCannotAnswer(e, id)
+				if te, _ := latestTurnError(row); te != "" && !turnerr.TurnErrorTransient(row) {
+					s.roomCannotAnswer(w, id)
 				}
 				return failAsk(a, askModelError)
 			}
@@ -197,7 +198,7 @@ func (s *Recordings) answerRoomTurn(ctx context.Context, e *kb.Engine, id string
 		case !reading.Found && !working && !resent && time.Since(attempt.SentAt) > 10*s.tm().askRoomPoll:
 			// Its message is not in the room (a restart cut its send off): sent again under the same id.
 			resent = true
-			text, src, failed := s.roomAskMessage(ctx, e, id, r, &a)
+			text, src, failed := s.roomAskMessage(ctx, w, id, r, &a)
 			if failed != "" {
 				return failAsk(a, failed)
 			}
@@ -234,9 +235,9 @@ func roomTurnError(row proto.Session, found bool, sentAt time.Time, answer strin
 // roomCannotAnswer makes recording id's ready room unavailable after a turn that failed on what the owner must fix
 // (the sign-in, a key, the model, a usage limit): the asks after it are answered from meeting material, and the room
 // is started again after roomRetry.
-func (s *Recordings) roomCannotAnswer(e *kb.Engine, id string) {
+func (s *Recordings) roomCannotAnswer(w *writers.Writers, id string) {
 	now := time.Now().UTC()
-	s.roomSet(e, id, func(rm *recordingwire.MeetingRoom) {
+	s.roomSet(w, id, func(rm *recordingwire.MeetingRoom) {
 		if rm.State == recordingwire.RoomReady {
 			rm.State, rm.Problem, rm.RetryAt = recordingwire.RoomUnavailable, recordingwire.RoomStartFailed, now.Add(roomRetry)
 		}
@@ -248,14 +249,14 @@ func (s *Recordings) roomCannotAnswer(e *kb.Engine, id string) {
 // with lean batches also while its conversation is being compacted (#8253): its row shows it running, or the manager
 // asked for one that has not ended (roomCompactPending), as long as a compaction may run (roomCompactLost, the node's
 // own limit). An ask goes after it, never into a compaction. False when ctx ended.
-func (s *Recordings) roomWaitFree(ctx context.Context, e *kb.Engine, id, machine, session string) bool {
+func (s *Recordings) roomWaitFree(ctx context.Context, w *writers.Writers, id, machine, session string) bool {
 	began := time.Now()
 	lean := false
 	for first := true; ; first = false {
 		row, found, err := s.attendeeRow(ctx, machine, session)
 		var ln recordingwire.MeetingRoomLean
 		if first || lean { // an older room's record is not read again
-			if m, _, merr := writersOf(e).MeetingRead(id); merr == nil && m.Room != nil && m.Room.Batching >= recordingwire.RoomBatchingLean {
+			if m, _, merr := w.MeetingRead(id); merr == nil && m.Room != nil && m.Room.Batching >= recordingwire.RoomBatchingLean {
 				lean, ln = true, m.Room.Lean
 			}
 		}
@@ -282,11 +283,11 @@ func (s *Recordings) roomWaitFree(ctx context.Context, e *kb.Engine, id, machine
 // roomAskMessage is the message ask a sends recording r's room: a typed or spoken question as it is (the owner's
 // own, no message source), a heard one the lines before the tap (message source meeting); a.Heard is set for it. A
 // failure (nothing_heard, model_error) when there is nothing to send.
-func (s *Recordings) roomAskMessage(ctx context.Context, e *kb.Engine, id string, r recordingwire.Recording, a *recordingwire.LiveAsk) (string, *proto.MessageSource, string) {
+func (s *Recordings) roomAskMessage(ctx context.Context, reader liveReader, id string, r recordingwire.Recording, a *recordingwire.LiveAsk) (string, *proto.MessageSource, string) {
 	if a.QuestionSource != askHeard {
 		return a.Question, nil, ""
 	}
-	l, err := s.awaitHeard(ctx, e, id, *a)
+	l, err := s.awaitHeard(ctx, reader, id, *a)
 	if err != nil {
 		return "", nil, askModelError
 	}
@@ -295,7 +296,7 @@ func (s *Recordings) roomAskMessage(ctx context.Context, e *kb.Engine, id string
 		return "", nil, askNothingHeard
 	}
 	a.Heard = heard
-	d := prompts.MeetingRoomHeard{Owner: s.owner(ctx), At: meetingClock(*a.At)}
+	d := prompts.MeetingRoomHeard{Owner: s.owner(ctx), At: meetingClock(*a.At), Captions: a.Captions}
 	for _, sg := range heard {
 		d.Lines = append(d.Lines, prompts.MeetingLine{At: meetingClock(sg.Start), Text: oneLine(sg.Text)})
 	}
@@ -318,8 +319,8 @@ func (s *Recordings) roomSendAsk(ctx context.Context, machine, session, msgID, t
 // roomAnswered is a, answered with the room's reply: Markdown removed, cut at a sentence end to maxAnswerRunes.
 func roomAnswered(a recordingwire.LiveAsk, reply string, sources []recordingwire.AskSource) recordingwire.LiveAsk {
 	answer := plainAnswer(stripMarkdown(reply))
-	if answer == "" {
-		return failAsk(a, askNoAnswer)
+	if answer == "" || a.Captions && strings.Trim(answer, " .。") == prompts.MeetingNoAnswer {
+		return failAsk(a, askNoAnswer) // a caption question that was not for Persona ends here: nobody is told
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	if sources == nil {
@@ -329,14 +330,6 @@ func roomAnswered(a recordingwire.LiveAsk, reply string, sources []recordingwire
 	return a
 }
 
-var (
-	mdLink    = lazyre.New(`\[([^\]]*)\]\([^)]*\)`)
-	mdHeading = lazyre.New(`(?m)^\s{0,3}(#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s?)`)
-)
-
-// stripMarkdown is a reply without Markdown: links as their text, no headings, list marks or quotes.
-func stripMarkdown(s string) string {
-	s = mdLink.ReplaceAllString(s, "$1")
-	s = mdHeading.ReplaceAllString(s, "")
-	return s
-}
+// stripMarkdown is a reply without Markdown: links as their text, no headings, list marks or quotes. The rule is
+// livealgo.StripMarkdown (its patterns are precompiled with the standard library).
+func stripMarkdown(s string) string { return livealgo.StripMarkdown(s) }

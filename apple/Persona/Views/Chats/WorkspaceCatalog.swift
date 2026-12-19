@@ -37,12 +37,17 @@ import SwiftUI
         }
     }
 
+    /// The workspaces the Agents list read last, for what lists the Agents as it does while it is not on screen
+    /// (Forward To, `AgentListSections`, #28723): By Repository files the agents by them. None until the list has read them.
+    static private(set) var latest: [HostWorkspace] = []
+
     private func publish(_ snapshots: [String: [HostWorkspace]]) {
         let next = groups.flatMap { snapshots[$0] ?? [] }
         if next != workspaces {
             workspaces = next
             revision &+= 1
         }
+        Self.latest = workspaces
     }
 }
 

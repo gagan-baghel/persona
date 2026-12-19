@@ -1,3 +1,4 @@
+import PersonaWire
 import SwiftUI
 
 /// The current assistant's saved prompts (#9436, docs/apple/ios.md "Saved prompts"): what every chat's "/" list offers
@@ -21,30 +22,87 @@ import SwiftUI
     @ObservationIgnored private let deps: AssistantDeps
     /// The latest read: an older one that answers after it does not land, nor one from before a change made here.
     @ObservationIgnored private var reads = 0
+    @ObservationIgnored private var libraryRead: Task<Void, Never>?
     /// Which assistant the list is: `forget()` moves it on, and a change that answers after that leaves the list alone
     /// (the assistant before's prompts would show in the new one's chats).
-    @ObservationIgnored private var epoch = 0
+    private(set) var epoch = 0
     /// Prompts deleted here (on their way or done): a move that answers after a delete does not bring one back.
     @ObservationIgnored private var deleted: Set<String> = []
+
+    #if os(iOS)
+    @ObservationIgnored lazy var placements = UIPlacementReader(scope: HubLink.placementScope, region: SavedPromptPlacement.region)
+    private(set) var placementManager: String?
+    @ObservationIgnored private var placementClient: APIClient?
+
+    func matchesDraft(_ key: SessionKey, model: AppModel) -> Bool {
+        guard key.group == model.hub?.group, let row = model.session(key),
+              !row.assistant || key == model.assistantCurrent else { return false }
+        guard let placementManager else { return true }
+        let owner = row.manager.flatMap { $0.isEmpty ? nil : $0 } ?? model.managerRoster?.defaultID
+        return placementManager == model.promptPlacementManager && placementManager == owner
+    }
+
+    func draftText(_ id: String, epoch: Int, pinned: Bool) -> String? {
+        guard epoch == self.epoch else { return nil }
+        let visibility = SavedPromptPlacement.visibility(id, in: placements.projection)
+        guard pinned ? visibility == .pinned : visibility != .hidden else { return nil }
+        return prompts.first { $0.id == id }?.text
+    }
+
+    func followPlacements(hub: HubLink?, manager: String?, reconnect: Bool) {
+        guard let hub, !hub.isDemo else { return }
+        let hello = UIPlacementHello(features: hub.hello.features, owner: hub.hello.readOnly ? nil : hub.hello.uiPlacementsOwner)
+        guard let manager, hello.owner != nil else {
+            if placementManager != nil { forget(); reload() }
+            if hub.surfaceCapabilitiesConfig != nil, hello.owner == nil {
+                placements.hello(hello) { throw CancellationError() }
+            }
+            return
+        }
+        let client = hub.placementAPI
+        let changed = placementManager != manager || placementClient?.config != client.config || placementClient?.group != client.group
+        guard changed || reconnect else { return }
+        if changed { forget() }
+        placementManager = manager
+        placementClient = client.manager(manager)
+        let id = UIPlacementManagerID(manager)
+        placements.hello(hello, privateManager: id, write: { try await client.requestUIPlacements($0, privateManager: id) }) {
+            try await client.requestUIPlacements(privateManager: id)
+        }
+        reload()
+    }
+    #endif
 
     init(deps: AssistantDeps) { self.deps = deps }
 
     /// Reads the list again (hello, the event, the page's pull to refresh); a read already under way is overtaken.
     @discardableResult
-    func reload() -> Task<Void, Never> { Task { await load() } }
+    func reload() -> Task<Void, Never> {
+        libraryRead?.cancel()
+        let task = Task { await load() }
+        libraryRead = task
+        return task
+    }
+
+    private var api: APIClient? {
+        #if os(iOS)
+        if let placementClient { return placementClient }
+        #endif
+        return deps.api()
+    }
 
     func load() async {
-        guard let api = deps.api() else { return }
+        guard !Task.isCancelled, let api else { return }
         reads += 1
         let read = reads
         do {
             let list = try await api.savedPrompts()
-            guard read == reads else { return }
-            prompts = list
+            guard read == reads, !Task.isCancelled else { return }
+            prompts = list.filter { !pending.contains($0.id) || !deleted.contains($0.id) }
             supported = true
             error = nil
         } catch {
-            guard read == reads else { return }
+            guard read == reads, !Task.isCancelled else { return }
             if TodosLogic.isOldHub(error) {
                 prompts = []
                 supported = false
@@ -58,8 +116,15 @@ import SwiftUI
 
     /// Another hub or assistant: nothing of the one before stays (its list would be offered in the wrong chats).
     func forget() {
+        libraryRead?.cancel()
+        libraryRead = nil
         reads += 1
         epoch += 1
+        #if os(iOS)
+        placementManager = nil
+        placementClient = nil
+        placements.reset()
+        #endif
         deleted = []
         prompts = []
         loaded = false
@@ -71,26 +136,29 @@ import SwiftUI
     /// Adds a prompt (`id` nil) or changes one; the hub's refusal is thrown so the editor keeps what was typed.
     @discardableResult
     func save(id: String?, name: String, text: String) async throws -> SavedPrompt {
-        guard let api = deps.api() else { throw APIError(status: 0, message: String(localized: "Not connected to the hub.")) }
+        guard let api else { throw APIError(status: 0, message: String(localized: "Not connected to the hub.")) }
         let mine = epoch
         let saved = try await api.saveSavedPrompt(id: id, name: SavedPromptRules.cleanName(name), text: text)
         guard mine == epoch else { return saved }
         reads += 1 // a read under way from before this change would put the old list back
         if let i = prompts.firstIndex(where: { $0.id == saved.id }) { prompts[i] = saved } else { prompts.append(saved) }
+        #if os(iOS)
+        placements.recommendationChanged()
+        #endif
         return saved
     }
 
     /// Moves a prompt one place up (-1) or down (+1): at once on screen, back with the reason if the hub refuses. A list
     /// that changed elsewhere in the meantime (409) is read again.
     func move(_ id: String, by step: Int) async {
-        guard let api = deps.api(), let from = prompts.firstIndex(where: { $0.id == id }) else { return }
+        guard let api, let from = prompts.firstIndex(where: { $0.id == id }) else { return }
         let to = from + step
         guard prompts.indices.contains(to), pending.isEmpty else { return }
         let before = prompts, mine = epoch, deletedBefore = deleted
         prompts.swapAt(from, to)
         pending.insert(id)
         reads += 1
-        defer { pending.remove(id) }
+        defer { if mine == epoch { pending.remove(id) } }
         do {
             let answer = try await api.orderSavedPrompts(prompts.map(\.id))
             guard mine == epoch else { return }
@@ -112,14 +180,19 @@ import SwiftUI
 
     /// Deletes a prompt: gone at once, back in its place with the reason if the hub refuses.
     func delete(_ id: String) async {
-        guard let api = deps.api(), let at = prompts.firstIndex(where: { $0.id == id }) else { return }
+        guard let api, let at = prompts.firstIndex(where: { $0.id == id }) else { return }
         let removed = prompts.remove(at: at), mine = epoch
         pending.insert(id)
         deleted.insert(id)
         reads += 1
-        defer { pending.remove(id) }
+        defer { if mine == epoch { pending.remove(id) } }
         do {
             try await api.deleteSavedPrompt(id)
+            guard mine == epoch else { return }
+            reads += 1
+            #if os(iOS)
+            placements.recommendationChanged()
+            #endif
         } catch {
             guard mine == epoch else { return }
             deleted.remove(id)

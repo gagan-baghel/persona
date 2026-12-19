@@ -1,80 +1,54 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
-	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestFollowupDispatchSeparation(t *testing.T) {
-	for _, state := range []string{"idle", "archived", "full", "compactable", "independent", "invented evidence", "recently done", "stopped"} {
-		t.Run(state, func(t *testing.T) {
-			s, f, _ := briefService(t, "Continue the original work")
-			todo, err := s.createTodo(t.Context(), "Fix the landscape crash on login", "", "conv1", "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			const sid = "original01"
-			if err := s.linkTodoAgent(t.Context(), todo.ID, "box", sid, "login", "/code/app", "claude"); err != nil {
-				t.Fatal(err)
-			}
-			c := proto.Session{SessionID: sid, MachineID: "box", Status: proto.StatusIdle, State: proto.StateIdle, Agent: "claude"}
-			switch state {
-			case "archived":
-				c.Archived = true
-			case "full":
-				c.Agent = "pi"
-				c.ContextTokens = 199000
-				c.ContextWindow = 200000
-			case "compactable":
-				c.ContextTokens = 199000
-				c.ContextWindow = 200000
-			}
-			if state == "recently done" {
-				now := time.Now()
-				s.todos.mu.Lock()
-				s.todos.todos[todo.ID].DoneAt = &now
-				s.todos.todos[todo.ID].Agents[0].ReleasedAt = &now
-				s.todos.mu.Unlock()
-			}
-			if state == "stopped" {
-				c = stoppedBoxAgent(sid)
-			}
-			f.setSessions("box", c)
-			f.mu.Lock()
-			f.dispatchMatch = similarityReply
-			if state == "independent" {
-				f.dispatchSeparation = `{"separate":true,"evidence":"Independent validation on a clean checkout"}`
-			}
-			if state == "invented evidence" {
-				f.dispatchSeparation = `{"separate":true,"evidence":"not present in reason"}`
-			}
-			f.mu.Unlock()
-			reason := "Already deployed and awaiting user_check; these are new requirements"
-			if state == "independent" {
-				reason = "Independent validation on a clean checkout"
-			}
-			got, refused := tool(t, s, "task_plan", briefTask(map[string]any{
-				"title": "Reproduce the landscape login crash", "prompt": "Reproduce the landscape login crash", "owner_step": "outward",
-				"distinct_from": []TaskDistinctFrom{{TodoID: todo.ID, Reason: reason}},
-			}))
-			wantRefusal := state == "idle" || state == "compactable" || state == "invented evidence" || state == "recently done" || state == "stopped"
-			if refused != wantRefusal {
-				t.Fatalf("refused=%t want=%t: %s", refused, wantRefusal, got)
-			}
-			if refused {
-				for _, word := range []string{todo.ID, sid, "task_scope", "agent_send", "resume=true"} {
-					if !strings.Contains(got, word) {
-						t.Fatalf("missing %s: %s", word, got)
-					}
-				}
-				if todoCount(s) != 1 || len(f.started()) != 0 {
-					t.Fatal("refusal dispatched work")
-				}
+// A nonempty per-candidate declaration survives into the plan; missing or empty coverage names the exact to-do.
+func TestFollowupDispatchSeparationCoverage(t *testing.T) {
+	s, f, _ := briefService(t, "Continue the original work")
+	todo, err := s.createTodo(t.Context(), "Fix the landscape crash on login", "", "conv1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.linkTodoAgent(t.Context(), todo.ID, "box", "original01", "login", "/code/app", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	f.setSessions("box", proto.Session{SessionID: "original01", MachineID: "box", Status: proto.StatusIdle, State: proto.StateIdle, Agent: "claude"})
+	args := func(distinct []TaskDistinctFrom) map[string]any {
+		return briefTask(map[string]any{"title": "Fix the landscape crash on login", "prompt": "Reproduce the landscape login crash",
+			"owner_step": "outward", "distinct_from": distinct})
+	}
+	for _, tc := range []struct {
+		name     string
+		distinct []TaskDistinctFrom
+	}{
+		{"missing", nil},
+		{"empty", []TaskDistinctFrom{{TodoID: todo.ID, Reason: " \n "}}},
+		{"wrong candidate", []TaskDistinctFrom{{TodoID: "todo_other", Reason: "Independent validation"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, refused := tool(t, s, "task_plan", args(tc.distinct))
+			if !refused || !strings.Contains(got, todo.ID) || !strings.Contains(got, "nonempty reason") {
+				t.Fatalf("uncovered dispatch was not named: refused=%v %s", refused, got)
 			}
 		})
+	}
+	reason := "Independent validation on a clean checkout"
+	got, refused := tool(t, s, "task_plan", args([]TaskDistinctFrom{{TodoID: todo.ID, Reason: "  " + reason + "  "}}))
+	planID := planIDRe.FindString(got)
+	if refused || planID == "" {
+		t.Fatalf("covered separate work was refused: %v %s", refused, got)
+	}
+	plan, err := s.loadPlan(t.Context(), planID)
+	if err != nil || len(plan.Tasks) != 1 || len(plan.Tasks[0].DistinctFrom) != 1 ||
+		plan.Tasks[0].DistinctFrom[0].Reason != reason {
+		t.Fatalf("trimmed separation reason was not kept on the plan: %+v %v", plan, err)
 	}
 }
 
@@ -100,8 +74,4 @@ func TestUserCheckScopeExpansionRestartsOriginalTask(t *testing.T) {
 	if result, err := s.acceptTry(t.Context(), todo.ID, old.MessageID); err != nil || result.taken {
 		t.Fatalf("old Pass remains usable: %+v %v", result, err)
 	}
-}
-
-func TestGoldenDispatchSeparation(t *testing.T) {
-	golden(t, "dispatch_separation", prompts.RenderDispatchSeparation())
 }

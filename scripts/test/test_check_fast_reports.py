@@ -11,6 +11,9 @@ import unittest
 
 from test_check_fast import FAILING, FAKE_PYTHON, PASSING, ROOT, ScriptsRepoTestCase, ci_is_suite
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 class CheckFastReportTests(ScriptsRepoTestCase):
     """The --all run and its reporting."""
 
@@ -86,7 +89,7 @@ class CheckFastReportTests(ScriptsRepoTestCase):
                    "        sys.stdout.buffer.write(b'\\xff\\xfe not UTF-8\\n')\n"
                    "        sys.stdout.flush()\n        self.fail('the line after the bytes')\n")
         utf8 = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
-        code, out = self.run_raw("bash", "scripts/test/check-fast.sh", "--base", "base", env={"LC_ALL": utf8})
+        code, out = self.run_raw(host_bash.bash(), "scripts/test/check-fast.sh", "--base", "base", env={"LC_ALL": utf8})
         self.assertEqual(1, code, out)
         self.assertIn("FAIL     scripts/tools/test_bytes.py", out)
         self.assertIn("AssertionError: the line after the bytes", out)  # the log's tail, under the summary line
@@ -98,7 +101,7 @@ class CheckFastReportTests(ScriptsRepoTestCase):
         # status" (#11250). check-fast opens it on /dev/null instead and runs without the live lines. A doc change:
         # the plan of a changed scripts module once opened a pipe that took the free fd 2 and hid the failure.
         self.write("docs/x.md", "changed\n")
-        code, out = self.run_raw("bash", "-c", 'exec 2>&-; exec bash scripts/test/check-fast.sh --base base')
+        code, out = self.run_raw(host_bash.bash(), "-c", 'exec 2>&-; exec bash scripts/test/check-fast.sh --base base')
         self.assertEqual(0, code, out)
         self.assertIn("PASS     scripts/test/test_doc_paths.py", out)
         self.assertNotIn("no status", out)

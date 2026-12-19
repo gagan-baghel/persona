@@ -5,9 +5,14 @@ docs/assistant/todo-status-sop.md "Without GitHub").
     python3 scripts/deploy/deployed_commits.py --out <file or directory> [--commit <rev>] [--repo <owner>/<name>]
         [--max 3000] [--pr <N>[=<head sha>] ...] [--no-open-prs] [--base origin/main]
 
-The file is the header, "# repo: <owner>/<name>", a "# pr: <N> <head sha>" line for each PR whose head the deployed
-commit contains, then the deployed commit and its ancestors newest first ("<sha> <subject>", as git log prints them).
-The PR lines are for a build of a local branch that runs a PR before it is merged upstream. Open PRs are read with the
+The file is the header, "# repo: <owner>/<name>", a "# base: <sha>" line naming the upstream baseline the deployed
+commit actually shares with --base (their merge-base; the --base ref itself can have moved past the integration
+frozen point, so its tip is not necessarily in the build), then a "# pr: <N> <head sha>" line
+for each PR whose head the deployed commit contains, then the deployed commit and its ancestors newest first
+("<sha> <subject>", as git log prints them). The base line lets the hub prove a PR merged into upstream main is in a
+local integration build even when the merge commit falls outside the listed history window or the integration commit
+itself was never pushed: it asks GitHub whether the PR's merge commit is an ancestor of that base. The PR lines are
+for a build of a local branch that runs a PR before it is merged upstream. Open PRs are read with the
 GitHub CLI when it is installed and signed in (one call; --no-open-prs skips it); --pr names more, with its head or by
 number (its head read with gh). A PR counts when the deployed commit contains its head, or every commit of its own (not
 on --base, default origin/main) when the PR branch only merged the base since; its line then names its newest own
@@ -39,11 +44,40 @@ def git(*args, check=True):
     return run
 
 
+REMOTE_RE = re.compile(
+    r"^(?:(?:https?|git)://(?:[^/@\s]+@)?github\.com/"
+    r"|ssh://(?:[^/@\s]+@)?github\.com(?::[0-9]+)?/"
+    r"|(?:[^/:@\s]+@)?github\.com:)"
+    r"([^/\s:]+)/([^/\s]+?)(?:\.git)?/?$",
+    re.IGNORECASE,
+)
+
+
 def repo_of_remote():
     """owner/name of the origin remote on GitHub ("" when it is not one)."""
     url = git("remote", "get-url", "origin", check=False).stdout.strip()
-    m = re.search(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", url)
+    m = REMOTE_RE.fullmatch(url)
     return f"{m.group(1)}/{m.group(2)}".lower() if m else ""
+
+
+def _valid_repo(repo):
+    if not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", repo):
+        return False
+    owner, name = repo.split("/", 1)
+    return owner not in {".", ".."} and name not in {".", ".."}
+
+
+def parse_since(raw):
+    text = raw.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        sys.exit(f"deployed-commits: --since {raw}: invalid ISO 8601 timestamp")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.timestamp()
 
 
 def deployed_by(commit, head, base):
@@ -83,16 +117,21 @@ def pr_heads(repo, named, open_prs):
             if isinstance(pr, dict) and pr.get("number") and pr.get("headRefOid"):
                 heads[int(pr["number"])] = str(pr["headRefOid"]).lower()
     for spec in named:
-        number, _, sha = spec.partition("=")
-        if not number.lstrip("#").isdigit():
+        number, sep, sha = spec.partition("=")
+        digits = number[1:] if number.startswith("#") else number
+        if not re.fullmatch(r"[1-9][0-9]*", digits):
             sys.exit(f"deployed-commits: --pr {spec}: give <N> or <N>=<head sha>")
-        if not sha:
-            view = gh_json("pr", "view", number.lstrip("#"), "-R", repo, "--json", "headRefOid")
-            sha = (view or {}).get("headRefOid", "") if isinstance(view, dict) else ""
+        if sep:
+            sha = sha.strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{40}", sha):
+                sys.exit(f"deployed-commits: --pr {spec}: give <N> or <N>=<head sha>")
+        else:
+            view = gh_json("pr", "view", digits, "-R", repo, "--json", "headRefOid")
+            sha = str((view or {}).get("headRefOid", "") if isinstance(view, dict) else "").strip().lower()
             if not sha:
-                print(f"deployed-commits: PR #{number.lstrip('#')}: its head could not be read, left out", file=sys.stderr)
+                print(f"deployed-commits: PR #{digits}: its head could not be read, left out", file=sys.stderr)
                 continue
-        heads[int(number.lstrip("#"))] = sha.strip().lower()
+        heads[int(digits)] = sha
     return heads
 
 
@@ -109,16 +148,23 @@ def main():
     a = ap.parse_args()
     commit = git("rev-parse", "--verify", f"{a.commit}^{{commit}}").stdout.strip()
     repo = (a.repo or repo_of_remote()).strip().lower().removesuffix(".git")
-    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+    if not _valid_repo(repo):
         sys.exit("deployed-commits: no GitHub repository: give --repo <owner>/<name>")
-    since = datetime.datetime.fromisoformat(a.since).timestamp() if a.since else None
+    since = parse_since(a.since) if a.since else None
     log = []
     for line in git("log", f"--max-count={max(1, a.max)}", "--format=%H %at %s", commit).stdout.splitlines():
         sha, at, subject = (line.split(" ", 2) + [""])[:3]
         if since is None or int(at) >= since or not log:  # the deployed commit itself always comes first
             log.append(f"{sha} {subject}")
     listed = {line.split(" ", 1)[0] for line in log}
+    # The upstream ref tip classifies a PR's own commits (rev-list head ^base). The "# base:" proof anchor is different:
+    # it must be a commit the deployed build contains, so it is their merge-base. The ref can advance after the batch
+    # froze its integration; its tip then is not an ancestor of the deployed commit and cannot be listed or anchored.
     base = git("rev-parse", "--verify", "--quiet", f"{a.base}^{{commit}}", check=False).stdout.strip()
+    # The "# base:" proof anchor must itself be in the listed history. A criss-cross history can yield several
+    # merge-bases; pick one the log lists, falling back to the first (the hub still verifies containment).
+    candidates = git("merge-base", "--all", commit, a.base, check=False).stdout.split() if base else []
+    anchor = next((s for s in candidates if s in listed), candidates[0] if candidates else base)
     heads = {}
     for n, head in sorted(pr_heads(repo, a.pr, not a.no_open_prs).items()):
         if re.fullmatch(r"[0-9a-f]{40}", head) and (sha := deployed_by(commit, head, base)):
@@ -127,8 +173,16 @@ def main():
         if sha not in listed:  # older than the history listed: listed after it (its subject left out, it could name a
             log.append(f"{sha} (head of PR {n})")  # number), so the hub can check the PR line
             listed.add(sha)
+    if anchor and anchor not in listed and git("merge-base", "--is-ancestor", anchor, commit, check=False).returncode == 0:
+        # The proof anchor is really contained by the deployed commit; keep it in the manifest even when it falls
+        # outside the --max window (marker subject matches no PR pattern). Never append an anchor the build lacks:
+        # the hub would otherwise read the marker as local proof of a commit that is not in the build.
+        log.append(f"{anchor} (upstream base)")
+        listed.add(anchor)
     out = os.path.join(a.out, NAME) if os.path.isdir(a.out) else a.out
-    text = "\n".join([HEADER, f"# repo: {repo}", *(f"# pr: {n} {sha}" for n, sha in heads.items()), *log]) + "\n"
+    base_line = [f"# base: {anchor}"] if anchor else []
+    text = "\n".join([HEADER, f"# repo: {repo}", *base_line,
+                      *(f"# pr: {n} {sha}" for n, sha in heads.items()), *log]) + "\n"
     with open(out + ".new", "w", encoding="utf-8") as f:
         f.write(text)
     os.replace(out + ".new", out)

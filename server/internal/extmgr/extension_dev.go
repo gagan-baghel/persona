@@ -129,7 +129,7 @@ func (h *Manager) extensionDevRoutes(api *http.ServeMux) {
 		writeJSON(w, detailOut(r, ps().detail(r.Context(), p)))
 	}))
 	api.HandleFunc("POST /api/v1/extensions/{id}/-/dev/restart", owner(func(w http.ResponseWriter, r *http.Request) {
-		if err := ps().reg.RestartDev(r.PathValue("id")); err != nil {
+		if err := ps().reg.RestartDevContext(r.Context(), r.PathValue("id")); err != nil {
 			writeErrCode(w, http.StatusNotFound, "not_found", err)
 			return
 		}

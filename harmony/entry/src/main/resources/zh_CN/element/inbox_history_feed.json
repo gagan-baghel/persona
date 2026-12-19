@@ -1,0 +1,21 @@
+{
+  "string": [
+    { "name": "inbox_tab_views", "value": "收件箱或记录" },
+    { "name": "inbox_tab_inbox", "value": "收件箱" },
+    { "name": "inbox_tab_history", "value": "记录" },
+    { "name": "inbox_history_subtitle", "value": "Persona 告诉过你的事，按时间倒序。" },
+    { "name": "inbox_history_palette_title", "value": "收件箱 › 记录" },
+    { "name": "inbox_history_link_label", "value": "通知记录" },
+    { "name": "inbox_history_refresh", "value": "刷新记录" },
+    { "name": "inbox_forward_forwarded", "value": "已转发给 Agent" },
+    { "name": "inbox_forward_queued", "value": "已加入 Agent 处理队列" },
+    { "name": "inbox_forward_resumed", "value": "已恢复 Agent 并转发" },
+    { "name": "inbox_forward_fallback", "value": "已转给督办对话" },
+    { "name": "inbox_forward_failed", "value": "自动转发失败" },
+    { "name": "inbox_forward_reason_parked", "value": "任务搁置等待中" },
+    { "name": "inbox_forward_reason_unlinked", "value": "此任务尚未关联 Agent" },
+    { "name": "inbox_forward_reason_unavailable", "value": "没有可用的关联 Agent" },
+    { "name": "inbox_forward_reason_stopped", "value": "关联的 Agent 已停止" },
+    { "name": "inbox_forward_reason_offline", "value": "Agent 所在的电脑已离线" }
+  ]
+}

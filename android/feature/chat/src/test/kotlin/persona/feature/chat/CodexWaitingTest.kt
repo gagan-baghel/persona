@@ -10,6 +10,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import persona.core.contracts.*
 import persona.core.domain.answer.rowLine
+import persona.core.domain.waitsAsCodex
 import java.time.Instant
 import java.util.Locale
 
@@ -57,6 +58,25 @@ class CodexWaitingTest {
             assertEquals(res.getString(R.string.chat_screen_empty_hint), emptyChatHint(res, thread, "Studio", readOnly = false))
             assertFalse(emptyChatHint(res, waiting, null, readOnly = false).contains("null"))
         }
+    }
+
+    @Test fun anAssistantConversationAwaitingItsFirstMessageIsNotACodexWaitingRow() {
+        // a prepared assistant segment (after a compaction or a model switch) is listed awaiting its first message
+        val assistant = JsonCodec.decodeFromString<Session>("""{"machine_id":"computer","session_id":"assistant",
+            "status":"idle","assistant":true,"awaiting_first_message":true}""")
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        for (row in listOf(assistant, assistant.copy(agent = "codex"), waiting.copy(agent = "claude"))) {
+            assertFalse(row.toString(), row.waitsAsCodex)
+            assertNotEquals(CoreText.Key.CodexWaiting, row.rowLine(null, Instant.EPOCH)?.key)
+            assertNull(codexThreadOf(listOf(thread), row.copy(paneId = "pane")))
+            for (language in listOf("en", "zh", "ja")) {
+                val configuration = Configuration(context.resources.configuration).apply { setLocale(Locale.forLanguageTag(language)) }
+                val res = context.createConfigurationContext(configuration).resources
+                assertEquals(res.getString(R.string.chat_screen_empty_hint), emptyChatHint(res, row, "Studio", readOnly = false))
+                assertNotEquals(res.getString(R.string.chat_codex_first_message), agentPlaceholder(res, row))
+            }
+        }
+        assertTrue(waiting.waitsAsCodex)
     }
 
     @Test fun firstMessageRefusalsHaveActionableWords() {

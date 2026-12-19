@@ -1,13 +1,16 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/authrelay"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -82,13 +85,12 @@ func TestAuthRelayDone(t *testing.T) {
 	}
 }
 
-// Not one the extension completes: the card as before, saying why.
+// Not one the extension completes: no card either. The link was read off the reply (workByModel), which still shows
+// it to the user; only a structured ask puts a card up (#22121).
 func TestAuthRelayManual(t *testing.T) {
 	s, f, _ := relayService(t, wire.AuthRelayResult{Status: "manual", Reason: "new_permissions"}, printedBy("Bash", "Open "+relayLink+" to sign in"))
 	triage(t, s, "s1")
-	cards := s.workCards()
-	if len(cards) != 1 || !strings.Contains(cards[0].Questions[0].Question, "device/verify") ||
-		!strings.Contains(cards[0].Questions[0].Question, "新的权限") || cards[0].Questions[0].Options[0].Label != answerLabel("zh-Hans", answerAuthed) {
+	if cards := s.workCards(); len(cards) != 0 {
 		t.Fatalf("cards %+v", cards)
 	}
 	if got := f.sentToAgents(); len(got) != 0 {
@@ -109,13 +111,13 @@ func TestAuthRelayOnlyItsOwnCommand(t *testing.T) {
 		s, f, e := relayService(t, wire.AuthRelayResult{Status: "done"}, items)
 		triage(t, s, "s1")
 		cards := s.workCards()
-		if len(e.tries()) != 0 || len(f.sentToAgents()) != 0 || len(cards) != 1 || !strings.Contains(cards[0].Questions[0].Question, "不是它自己的命令") {
+		if len(e.tries()) != 0 || len(f.sentToAgents()) != 0 || len(cards) != 0 {
 			t.Errorf("%s: tries %v cards %+v", name, e.tries(), cards)
 		}
 	}
 }
 
-// No extension completes it (none installed, or none takes it): the card exactly as before.
+// No extension completes it (none installed, or none takes it): no card.
 func TestAuthRelayOff(t *testing.T) {
 	for _, ext := range []bool{false, true} {
 		s, f := workService(t)
@@ -126,59 +128,26 @@ func TestAuthRelayOff(t *testing.T) {
 		f.setSessions("box", stopped("s1", "请打开链接授权"))
 		f.setItems(printedBy("Bash", relayLink)...)
 		triage(t, s, "s1")
-		cards := s.workCards()
-		if len(cards) != 1 || strings.Contains(cards[0].Questions[0].Question, "\n") {
+		if cards := s.workCards(); len(cards) != 0 {
 			t.Fatalf("ext %v: cards %+v", ext, cards)
 		}
 	}
 }
 
-func TestCommandPrinted(t *testing.T) {
-	cut := []proto.Item{
-		{ID: "u1", Kind: proto.KindToolUse, ToolUseID: "t1", ToolName: "BashOutput"},
-		{ID: "r1", Kind: proto.KindToolResult, ToolUseID: "t1", Text: "…", FullSize: 9000},
-	}
-	full := func(id string) (string, bool) { return "Open " + relayLink + ". It expires in 10 minutes", id == "r1" }
-	if !commandPrinted(cut, relayLink, full) {
-		t.Error("a long output a page cut: its whole text is read")
-	}
-	for text, want := range map[string]bool{
-		relayLink:                           true,
-		"(" + relayLink + ")":               true,
-		relayLink + ", then":                true,
-		relayLink + ".":                     true,
-		relayLink + "X":                     false,
-		relayLink + ".evil":                 false,
-		strings.TrimSuffix(relayLink, "GH"): false,
-	} {
-		if got := commandPrinted(printedBy("Bash", text), relayLink, nil); got != want {
-			t.Errorf("%q: %v, want %v", text, got, want)
-		}
-	}
-	// Go's encoding/json writes & as \u0026: the whole link is printed, its start before an & is not.
-	b, _ := json.Marshal(map[string]string{"url": relayLink})
-	if !commandPrinted(printedBy("Bash", string(b)), relayLink, nil) {
-		t.Errorf("%s: the link a JSON printer escaped is not found", b)
-	}
-	if head := strings.Split(relayLink, "&")[0]; commandPrinted(printedBy("Bash", string(b)), head, nil) {
-		t.Errorf("%s: %q, the start of a longer link, is taken as printed", b, head)
-	}
-}
-
 func TestGoldenAuthRelayed(t *testing.T) {
-	golden(t, "agent_auth_relayed", renderAuthRelayed("示例 CLI", ""))
-	golden(t, "agent_auth_relayed.no_app", renderAuthRelayed("", ""))
+	golden(t, "agent_auth_relayed", prompts.RenderAgentAuthRelayed(prompts.AgentAuthRelayed{App: "示例 CLI"}))
+	golden(t, "agent_auth_relayed.no_app", prompts.RenderAgentAuthRelayed(prompts.AgentAuthRelayed{}))
 }
 
 // A computer a member hub brought is not the user's own here: its links are not handed on.
 func TestAuthRelayNotAMembersComputer(t *testing.T) {
 	s, f, e := relayService(t, wire.AuthRelayResult{Status: "done"}, printedBy("Bash", relayLink))
 	f.mu.Lock()
-	f.devices = []Device{{ID: "box", Name: "box", Kind: memberKind, Online: true, Reachable: true}}
+	f.devices = []Device{{ID: "box", Name: "box", Kind: authrelay.MemberHubKind, Online: true, Reachable: true}}
 	f.mu.Unlock()
 	triage(t, s, "s1")
 	cards := s.workCards()
-	if len(e.tries()) != 0 || len(f.sentToAgents()) != 0 || len(cards) != 1 || strings.Contains(cards[0].Questions[0].Question, "\n") {
+	if len(e.tries()) != 0 || len(f.sentToAgents()) != 0 || len(cards) != 0 {
 		t.Fatalf("tries %v cards %+v", e.tries(), cards)
 	}
 }

@@ -16,6 +16,8 @@ func TestDefaultTimings(t *testing.T) {
 		"jobReadyWait": 30 * time.Second, "jobIdle": time.Minute, "jobAwayIdle": 10 * time.Second, "jobStall": 30 * time.Second,
 		"jobDoneWait": 5 * time.Minute, "echoHoldMost": 3 * time.Minute, "hubSegmentsEvery": 15 * time.Second,
 		"hubTick": 250 * time.Millisecond, "interimShown": 10 * time.Second, "finalEvery": time.Minute, "finalGapWait": 30 * time.Minute,
+		"replaySecond": 250 * time.Millisecond, "liveEvery": time.Second,
+		"stopGrace": 30 * time.Second, "guardEvery": 5 * time.Second, "guardAutoEnd": 10 * time.Minute, "guardKeep": time.Hour,
 		"liveAhead": 30 * time.Second, "replayAhead": time.Minute,
 		"askHold": 20 * time.Second, "askLiveWait": 15 * time.Second, "askTimeout": 3 * time.Minute, "askLivePoll": 250 * time.Millisecond,
 		"askRoomPoll": time.Second, "askRoomWait": 3 * time.Minute,
@@ -41,7 +43,7 @@ func TestDefaultTimings(t *testing.T) {
 	if over.jobIdle != time.Second || len(over.finalRetries) != 1 || over.askHold != tm.askHold || len(logged) != 1 {
 		t.Fatalf("overridden %+v, logged %v", over, logged)
 	}
-	if New(nil).tm().jobIdle != time.Minute {
-		t.Fatal("a module with no host runs on the defaults")
+	if New(nil, nil).tm().jobIdle != time.Minute {
+		t.Fatal("a module with no host or knobs runs on the defaults")
 	}
 }

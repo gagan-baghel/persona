@@ -3,7 +3,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { DeviceLook, DeviceLookAvatar } from '../models/DeviceLook';
 import { Colors } from '../design/Colors';
 import { ButtonStyles, SelectStyles } from '../design/Controls';
-import { PhoneStyle } from '../design/PhoneStyle';
+import { PhoneSectionTitle, PhoneStyle } from '../design/PhoneStyle';
 import { Tokens } from '../design/Tokens';
 import { tr } from '../design/Strings';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
@@ -33,8 +33,7 @@ export struct DeviceLookPicker {
     }
   }
   @Builder avatarHeader() {
-    Text(tr('device_look_avatar_heading')).fontSize(15).fontWeight(FontWeight.Medium).fontColor(Colors.secondary)
-      .padding({ left: 6, right: 6, top: 14, bottom: 7 }).width('100%')
+    PhoneSectionTitle({ text: tr('device_look_avatar_heading') })
   }
   @Builder avatarImage(avatar: DeviceLookAvatar) {
     Image(avatar.isBuiltin() ? $r('app.media.foreground') : avatar.imageUri()).sourceSize({ width: 256, height: 256 })
@@ -50,7 +49,11 @@ export struct DeviceLookPicker {
             Column() {
               Row({ space: Tokens.inset }) {
                 this.avatarImage(avatar)
-                Text(this.avatarLabel(avatar)).fontSize(Tokens.body).fontWeight(this.model.avatarKey === avatar.optionKey() ? FontWeight.Medium : FontWeight.Normal)
+                Text(this.avatarLabel(avatar))
+                  .fontSize(Tokens.typeSize('cardTitle', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('cardTitle'))
+                  .maxFontScale(Tokens.typeMaxScale('cardTitle'))
+                  .fontWeight(this.model.avatarKey === avatar.optionKey() ? FontWeight.Medium : FontWeight.Normal)
                   .fontColor(Colors.ink).layoutWeight(1)
                 Radio({ value: avatar.optionKey(), group: 'persona-device-avatars' }).checked(this.model.avatarKey === avatar.optionKey())
                   .radioStyle({ checkedBackgroundColor: Colors.action, uncheckedBorderColor: Colors.secondary, indicatorColor: Colors.onAction })
@@ -63,11 +66,15 @@ export struct DeviceLookPicker {
             }.onClick(() => this.selectAvatar(avatar.optionKey())).id('device-look-avatar-' + avatar.optionKey())
           }, (avatar: DeviceLookAvatar) => avatar.optionKey())
           if (this.showAccent) {
-            Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(Tokens.inset), cross: LengthMetrics.vp(Tokens.gap) } }) {
-              Text(tr('device_look_accent_heading')).fontSize(Tokens.body).fontColor(Colors.ink).flexShrink(0).constraintSize({ maxWidth: '100%' })
+            Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center, space: { main: LengthMetrics.vp(Tokens.inset), cross: LengthMetrics.vp(Tokens.gap) } }) {
+              Text(tr('device_look_accent_heading'))
+                .fontSize(Tokens.typeSize('cardTitle', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('cardTitle'))
+                .maxFontScale(Tokens.typeMaxScale('cardTitle'))
+                .fontColor(Colors.ink).flexShrink(0).constraintSize({ maxWidth: '100%' })
               Select(this.accentChoices()).attributeModifier(SelectStyles.inline).selected(this.accentIndex()).value(this.accentLabel(this.model.accentId)).enabled(this.active && this.model.ready)
                 .onSelect((index: number) => { const id = this.model.accentOptions()[index]; if (this.active && id) { Haptics.selection(); this.onAccentSelected(id); } })
-                .constraintSize({ minHeight: Tokens.touch, maxWidth: '100%' }).id('device-look-accent')
+                .constraintSize({ maxWidth: '100%' }).id('device-look-accent')
             }.width('100%').constraintSize({ minHeight: Tokens.touch }).padding({ left: Tokens.page, right: Tokens.page, top: Tokens.gap, bottom: Tokens.gap })
           }
         }
@@ -81,7 +88,11 @@ export struct DeviceLookPicker {
       if (this.model.busy || !this.model.ready) ListItem() { Row() { LoadingProgress().width(Tokens.touch).height(Tokens.touch) }.width('100%').justifyContent(FlexAlign.Center).padding(Tokens.gap) }
       if (this.model.error) ListItem() {
         Row({ space: Tokens.gap }) {
-          Text(tr(this.model.error)).fontSize(Tokens.meta).fontColor($r('app.color.persona_danger')).layoutWeight(1)
+          Text(tr(this.model.error))
+            .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('secondary'))
+            .maxFontScale(Tokens.typeMaxScale('secondary'))
+            .fontColor($r('app.color.persona_danger')).layoutWeight(1)
           Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('retry')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('retry', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('retry')).bindTips(tr('retry')).enabled(this.active).onClick(() => this.onRefresh())
         }.padding({ left: Tokens.page, right: Tokens.page, top: Tokens.inset, bottom: Tokens.inset }).width('100%')
       }

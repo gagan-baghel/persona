@@ -55,18 +55,37 @@ def build_versions(path, run=None):
     return versions
 
 
-def _asar_entry(header, rel_path):
-    """Walk the nested ASAR `files` index for a normalized relative POSIX path."""
-    node = header
+def _asar_parts(rel_path):
+    if (not isinstance(rel_path, str) or not rel_path or rel_path.startswith("/")
+            or "\\" in rel_path or "\0" in rel_path):
+        return None
     parts = [part for part in posixpath.normpath(rel_path).split("/") if part and part != "."]
     if not parts or parts[0] == "..":
         return None
+    return parts
+
+
+def _asar_entry(header, rel_path):
+    """Walk the nested ASAR `files` index for a normalized relative POSIX file path."""
+    parts = _asar_parts(rel_path)
+    if parts is None:
+        return None
+    node = header
     for part in parts:
         files = node.get("files") if isinstance(node, dict) else None
         if not isinstance(files, dict) or part not in files:
             return None
         node = files[part]
-    return node if isinstance(node, dict) else None
+    return node if isinstance(node, dict) and "files" not in node else None
+
+
+def _asar_offset(entry):
+    raw = entry.get("offset")
+    if type(raw) is int and raw >= 0:
+        return raw
+    if isinstance(raw, str) and re.fullmatch(r"[0-9]+", raw):
+        return int(raw)
+    return None
 
 
 def check_asar(bundle, info):
@@ -96,25 +115,55 @@ def check_asar(bundle, info):
     if not isinstance(files, dict) or not files:
         return [f"{name}: app.asar archive is empty"]
     pkg_entry = _asar_entry(header, "package.json")
-    if not pkg_entry or not isinstance(pkg_entry.get("size"), int) or pkg_entry["size"] <= 0:
+    if not pkg_entry or type(pkg_entry.get("size")) is not int or pkg_entry["size"] <= 0:
         return [f"{name}: app.asar is missing package.json"]
+    if pkg_entry.get("unpacked") is True:
+        unpacked_pkg = bundle / "Contents" / "Resources" / "app.asar.unpacked" / "package.json"
+        if unpacked_pkg.is_symlink() or not unpacked_pkg.is_file():
+            return [f"{name}: app.asar unpacked package.json is missing"]
+        try:
+            pkg_raw = unpacked_pkg.read_bytes()
+        except OSError as error:
+            raise CheckError(f"cannot read {unpacked_pkg}: {error}") from error
+        if len(pkg_raw) != pkg_entry["size"]:
+            return [f"{name}: app.asar unpacked package.json size mismatch"]
+    else:
+        pkg_off = _asar_offset(pkg_entry)
+        if pkg_off is None:
+            return [f"{name}: app.asar has invalid package.json offset"]
+        pkg_start = data_offset + pkg_off
+        pkg_end = pkg_start + pkg_entry["size"]
+        if pkg_start < data_offset or pkg_end > len(data):
+            return [f"{name}: app.asar package.json bytes are out of bounds"]
+        pkg_raw = data[pkg_start:pkg_end]
     try:
-        pkg_start = data_offset + int(pkg_entry["offset"])
-    except (KeyError, TypeError, ValueError):
-        return [f"{name}: app.asar has invalid package.json offset"]
-    pkg_end = pkg_start + pkg_entry["size"]
-    if pkg_start < data_offset or pkg_end > len(data):
-        return [f"{name}: app.asar package.json bytes are out of bounds"]
-    try:
-        pkg = json.loads(data[pkg_start:pkg_end].decode("utf-8"))
+        pkg = json.loads(pkg_raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return [f"{name}: app.asar package.json is not valid JSON"]
     main_rel = pkg.get("main") if isinstance(pkg, dict) else None
     if not isinstance(main_rel, str) or not main_rel.strip():
         return [f"{name}: app.asar package.json has no main entrypoint"]
-    main_entry = _asar_entry(header, main_rel)
-    if not main_entry or not isinstance(main_entry.get("size"), int) or main_entry["size"] <= 0:
+    main_parts = _asar_parts(main_rel)
+    main_entry = _asar_entry(header, main_rel) if main_parts is not None else None
+    if not main_entry or type(main_entry.get("size")) is not int or main_entry["size"] <= 0:
         return [f"{name}: app.asar is missing main entrypoint {main_rel}"]
+    if main_entry.get("unpacked") is True:
+        unpacked_main = bundle.joinpath("Contents", "Resources", "app.asar.unpacked", *main_parts)
+        try:
+            valid_unpacked = (not unpacked_main.is_symlink() and unpacked_main.is_file()
+                              and unpacked_main.stat().st_size == main_entry["size"])
+        except OSError as error:
+            raise CheckError(f"cannot inspect {unpacked_main}: {error}") from error
+        if not valid_unpacked:
+            return [f"{name}: app.asar unpacked main entrypoint {main_rel} is missing or truncated"]
+    else:
+        main_off = _asar_offset(main_entry)
+        if main_off is None:
+            return [f"{name}: app.asar has invalid main entrypoint {main_rel} offset"]
+        main_start = data_offset + main_off
+        main_end = main_start + main_entry["size"]
+        if main_start < data_offset or main_end > len(data):
+            return [f"{name}: app.asar main entrypoint {main_rel} bytes are out of bounds"]
     return []
 
 
@@ -126,6 +175,8 @@ def check_bundle(bundle, run):
             info = plistlib.load(source)
     except (OSError, ValueError, plistlib.InvalidFileException) as error:
         raise CheckError(f"cannot read {info_path}: {error}") from error
+    if not isinstance(info, dict):
+        raise CheckError(f"{info_path}: Info.plist root is not a dictionary")
 
     failures = []
     minimum = info.get("LSMinimumSystemVersion")
@@ -134,10 +185,12 @@ def check_bundle(bundle, run):
         failures.append(f"{name}: LSMinimumSystemVersion is {found}; expected {EXPECTED_MINIMUM}")
 
     executable = info.get("CFBundleExecutable")
-    if not isinstance(executable, str) or not executable:
-        raise CheckError(f"{info_path}: CFBundleExecutable is missing")
+    if (not isinstance(executable, str) or not executable or "/" in executable
+            or "\\" in executable or "\0" in executable or executable in (".", "..")
+            or Path(executable).name != executable):
+        raise CheckError(f"{info_path}: CFBundleExecutable is missing or invalid")
     binary = bundle / "Contents" / "MacOS" / executable
-    if not binary.is_file():
+    if binary.is_symlink() or not binary.is_file():
         raise CheckError(f"{name}: executable does not exist: {binary}")
 
     failures.extend(check_asar(bundle, info))

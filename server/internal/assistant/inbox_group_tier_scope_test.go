@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -31,7 +33,7 @@ func TestInboxGroupTiersEachEventByItsOwnActivity(t *testing.T) {
 					{"event":"lark:F1:900","title":"Deployment confirmed fixed","summary":"Current issue explicitly resolved","tier":"fyi","reason":"Resolution confirmed","reopen":false}]}`)
 			h, st := groupHub(t, g, client)
 			h.f.hello.Locale = locale
-			request, resolved := h.inbox.items["lark:F1:1051"], h.inbox.items["lark:F1:900"]
+			request, resolved := h.Service.inbox.items["lark:F1:1051"], h.Service.inbox.items["lark:F1:900"]
 			request.Title, request.Summary, request.Tier = "Earlier filter report", "The earlier report was acknowledged", TierFYI
 			resolved.Title, resolved.Summary = "Deployment issue", "Deployment was fixed"
 			h.collectInbox(context.Background(), roundPoll)

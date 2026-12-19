@@ -46,6 +46,13 @@ GET /mock/churn?todos=1[&n=20&ms=3000]  n times, ms apart, the newsletter's work
 GET /mock/todo-view   the mode, whether the hello names the view now, the late phase and the managers.
 GET /mock/todo-view?seen_hours=25  until /mock/reset, a finished to-do's seen mark counts as that many hours old, so a
                       row seen now reads as seen a day ago: To do with finished_seen (the list's Mark Done).
+GET /mock/todo-view?delivery=pending|refused|blocked  until /mock/reset, how T01's decision answer goes (#25289,
+                      #25490, #25534): pending, a 200 with delivered "pending" whose receipt says unknown, then
+                      delivered 6 s later, the round listed until 12 s later (the hub lists it no longer once it is
+                      recorded: held here so the line can be seen); refused, a 423 dialog_open with recorded: true, the
+                      round then listed blocked with the option as chosen; blocked, listed so from the start. A blocked
+                      round takes only its chosen again (refused again, still blocked), any other answer 409
+                      answer_recorded, and decline hands it to the supervisor (200, delivered "none").
 GET /mock/todo-view?done_hours=t08:50  until /mock/reset, the closed to-do t08 closed that many hours before now (and
                       `todos` is pushed), so a search finds it under an earlier day whatever the hour.
 
@@ -115,7 +122,7 @@ HELP = ["MOCK_TODO_VIEW=1|old|late  the To-dos view from the design prototype's 
 _hub = {}  # mock_hub.py's globals (install)
 _state = {"phase": 0, "late_run": 0, "churn": 0, "bases": {}, "homes": {}, "order": [], "owners": {}, "legacy": {},
           "settles": {}, "answers": {}, "sessions": {}, "card": None, "seen_hours": 0.0, "ops": {}, "flying": {},
-          "taken": set()}
+          "taken": set(), "delivery": "", "blocked": {}}
 
 
 def stamp(t):
@@ -616,6 +623,27 @@ def legacy_ask(t):
     return ask
 
 
+def blocked_round(t):
+    """T01's round as the hub lists it while its recorded answer is refused (#25490): its ask and its view's decision say
+    delivery blocked with the answer as chosen, the card offers Later and Don't handle (#25603), and the terminal that
+    holds it is named."""
+    chosen = _state["blocked"].get(t["id"])
+    if t.get("ask"):
+        t["ask"] = {k: v for k, v in t["ask"].items() if k not in ("delivery", "chosen", "resume_terminal")}
+    if not chosen:
+        return
+    if t.get("ask"):
+        t["ask"].update(delivery="blocked", chosen=chosen, resume_terminal={"machine_id": "macbook", "session_id": sid(0)},
+                        card={"card_class": "answer", "actions": [{"key": "later"}, {"key": "dismiss"}]}, default="never")
+        t["ask"].pop("deadline", None)  # no default is taken once an answer is recorded (#25913)
+    if t.get("view"):
+        t["view"] = copy.deepcopy(t["view"])
+        for a in t["view"].get("asks", []):
+            if a.get("kind") == "decision":
+                a.update(delivery="blocked", chosen=chosen)
+                a.pop("default_at", None)
+
+
 def answers(now):
     """Each manager's answer as it sends it: [(manager, rows with views, counts, places)]."""
     rows = sorted(_hub["sorted_todos"](), key=lambda t: t["id"])
@@ -636,6 +664,7 @@ def answers(now):
                 t.pop("restored_at", None)
             else:
                 t["view"] = views[t["id"]]
+            blocked_round(t)
         out.append((mid, mine, total, places(mine, views, total)))
     return out
 
@@ -909,6 +938,12 @@ def answer_ask(h, tid, ask):
         def then(status, reply):
             flight.answer = (status, reply)
             flight.done.set()
+            if isinstance(reply, dict) and reply.get("delivered") == "pending":
+                # recorded, not with the Agent yet: unknown, then settled by the manager (#25289)
+                to_full_wanting(receipt("todo_send_state", "unknown", todo_id=tid, client_op_id=op))
+                threading.Timer(6, lambda: to_full_wanting(
+                    receipt("todo_send_state", "delivered", todo_id=tid, client_op_id=op))).start()
+                return
             to_full_wanting(receipt("todo_send_state", todo_outcome(status, reply), todo_id=tid, client_op_id=op))
 
         to_full_wanting(receipt("todo_send_state", "processing", todo_id=tid, client_op_id=op))
@@ -956,6 +991,25 @@ def answer_now(h, tid, ask):
     legacy = legacy_ask(t)
     if not legacy:
         return h.send_json({"error": "This was already handled", "code": "ask_stale", "delivered": "none", "todo": row}, 409)
+    kept = _state["blocked"].get(tid)
+    option = str(body.get("option") or "")
+    if kept:  # a blocked round (#25534)
+        if outcome == "decline":
+            del _state["blocked"][tid]
+            decide(t, legacy, kept, "")
+            return h.send_json({"ask": ask, "outcome": "answered", "delivered": "none", "todo": item(tid, now)})
+        if option != kept:
+            return h.send_json({"error": "Your answer “%s” is already recorded; only it can be sent again." % kept,
+                                "code": "answer_recorded", "delivered": "none"}, 409)
+        return refuse_recorded(h)
+    if option and _state["delivery"] == "refused":
+        _state["blocked"][tid] = option
+        _hub["push_todos"]()
+        return refuse_recorded(h)
+    if option and _state["delivery"] == "pending":
+        threading.Timer(12, lambda: decide(t, legacy, option, "")).start()
+        return h.send_json({"ask": ask, "outcome": "answered", "delivered": "pending", "delivery_ref": tid + "@" + ask,
+                            "todo": row})
     if outcome == "decline":
         review = _hub["current_decision_review"](t)
         if not review:
@@ -978,6 +1032,13 @@ def answer_now(h, tid, ask):
         option = legacy["recommend"]  # the owner's words: the mock takes them as the recommendation
     decide(t, legacy, option, response)
     return h.send_json({"ask": ask, "outcome": "answered", "todo": item(tid, datetime.now(timezone.utc))})
+
+
+def refuse_recorded(h):
+    """The Agent's computer refused a recorded answer before anything was typed (#25289): 423 with recorded: true."""
+    return h.send_json({"error": "A dialog is open in the terminal", "code": "dialog_open", "delivered": "none",
+                        "recorded": True, "retryable": False, "dialog": "Approaching rate limits", "machine_id": "macbook",
+                        "session_id": sid(0)}, 423)
 
 
 # ---------- send receipts (#10465; docs/protocol/protocol.md "Message feedback (#5258)") ----------
@@ -1149,6 +1210,8 @@ def reset():
     plan card as they started, no send receipts kept, and under late the hellos from the start of their sequence."""
     _state["churn"] = 0
     _state["seen_hours"] = 0.0
+    _state["delivery"] = ""
+    _state["blocked"].clear()
     _state["answers"].clear()
     _state["ops"].clear()
     _state["flying"].clear()
@@ -1173,6 +1236,12 @@ def route(h, method, path):
         hours = query.get("seen_hours")
         if hours:
             _state["seen_hours"] = float(hours[0])
+        scene = (query.get("delivery") or [""])[0]
+        if scene:
+            _state["delivery"] = scene
+            if scene == "blocked":
+                _state["blocked"]["t01"] = "Kaede"
+            _hub["push_todos"]()
         tid, _, back = (query.get("done_hours") or [""])[0].partition(":")
         closed = find(tid) if tid and back else None
         if closed and closed.get("done_at"):

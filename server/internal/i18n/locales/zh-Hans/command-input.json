@@ -9,6 +9,7 @@
   "line_not_text": "这不是纯文本，什么都没输入。",
   "line_control": "只能发一行：换行和控制键发不出去，什么都没输入。",
   "prompt_changed": "命令已经不在等这个了，什么都没输入。",
+  "gone": "这条命令已经不在等输入了，卡片已撤下，什么都没输入。",
   "unreachable": "连不上电脑上的 Antigravity，什么都没输入：再试一次，或者到电脑上回答。",
   "refused": "Antigravity 没有收下这一行（{reason}），什么都没输入。",
   "refused_plain": "Antigravity 没有收下这一行，什么都没输入。",

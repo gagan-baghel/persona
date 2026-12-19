@@ -38,6 +38,10 @@ interface ExecutionConfig {
                 withContext(owner) { source.deleteChannel(name, revision) }
             override suspend fun rollbackChannels(revision: Long?) =
                 withContext(owner) { source.rollbackChannels(revision) }
+            override suspend fun discovered(machine: String?) =
+                withContext(owner) { source.discovered(machine) }
+            override suspend fun saveDiscovered(update: DiscoveredOptInUpdate) =
+                withContext(owner) { source.saveDiscovered(update) }
         }
     }
 
@@ -58,6 +62,12 @@ interface ExecutionConfig {
 
     /** `POST /api/v1/execution/channels/rollback` (null [revision] restores the newest point); 409 returns Conflict. */
     suspend fun rollbackChannels(revision: Long? = null): ExecutionChannelRollback
+
+    /** `GET /api/v1/execution/discovered`: auto-scanned external local tools per computer; null on 404 (older hub). */
+    suspend fun discovered(machine: String? = null): DiscoveredToolsResponse? = null
+
+    /** `PUT /api/v1/execution/discovered`: enable or disable one discovered external local tool. */
+    suspend fun saveDiscovered(update: DiscoveredOptInUpdate): DiscoveredToolsResponse = throw UnsupportedOperationException()
 }
 
 /** Four-dimension execution spec (`proto.ExecutionSpec`); blank dimensions are inherited by the hub. */
@@ -380,6 +390,82 @@ sealed interface ExecutionChannelRollback {
     data object Conflict : ExecutionChannelRollback
 }
 
+/** Stored opt-in entry for a discovered external tool (`proto.DiscoveredOptInEntry`). */
+@KeepGeneratedSerializer
+@Serializable(with = DiscoveredOptInEntrySerializer::class)
+data class DiscoveredOptInEntry(
+    @SerialName("key") val key: String? = null,
+    @SerialName("machine") val machine: String = "",
+    @SerialName("source") val source: String? = null,
+    @SerialName("launcher") val launcher: String? = null,
+    @SerialName("enabled") val enabled: Boolean = false,
+    @SerialName("auto_grandfathered") val autoGrandfathered: Boolean = false,
+    @SerialName("reason") val reason: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null,
+)
+
+/** One discovered external local tool on a computer (`proto.DiscoveredToolView`). */
+@KeepGeneratedSerializer
+@Serializable(with = DiscoveredToolViewSerializer::class)
+data class DiscoveredToolView(
+    @SerialName("key") val key: String = "",
+    @SerialName("machine") val machine: String = "",
+    @SerialName("machine_name") val machineName: String? = null,
+    @SerialName("online") val online: Boolean = false,
+    @SerialName("launcher") val launcher: String = "",
+    @SerialName("display_name") val displayName: String? = null,
+    @SerialName("agent") val agent: String? = null,
+    @SerialName("source") val source: String = "",
+    @SerialName("source_kind") val sourceKind: String = "shell_path",
+    @SerialName("enabled") val enabled: Boolean = false,
+    @SerialName("hidden") val hidden: Boolean = false,
+    @SerialName("auto_grandfathered") val autoGrandfathered: Boolean = false,
+    @SerialName("reason") val reason: String? = null,
+    @SerialName("references") val references: List<String> = emptyList(),
+    @SerialName("updated_at") val updatedAt: String? = null,
+) {
+    val rowKey: String get() = "$machine\u0000$source\u0000$launcher"
+    val title: String get() = displayName?.takeIf(String::isNotBlank) ?: launcher
+}
+
+/** One computer's discovered external tools (`proto.DiscoveredMachineView`). */
+@KeepGeneratedSerializer
+@Serializable(with = DiscoveredMachineViewSerializer::class)
+data class DiscoveredMachineView(
+    @SerialName("machine") val machine: String = "",
+    @SerialName("name") val name: String? = null,
+    @SerialName("online") val online: Boolean = false,
+    @SerialName("tools") val tools: List<DiscoveredToolView> = emptyList(),
+)
+
+/** Response of `GET` / `PUT /api/v1/execution/discovered`. */
+@KeepGeneratedSerializer
+@Serializable(with = DiscoveredToolsResponseSerializer::class)
+data class DiscoveredToolsResponse(
+    @SerialName("ok") val ok: Boolean = true,
+    @SerialName("version") val version: Int = 1,
+    @SerialName("tools") val tools: List<DiscoveredToolView> = emptyList(),
+    @SerialName("machines") val machines: List<DiscoveredMachineView> = emptyList(),
+    @SerialName("entries") val entries: List<DiscoveredOptInEntry> = emptyList(),
+)
+
+/** Single toggle payload for `PUT /api/v1/execution/discovered`. */
+data class DiscoveredOptInUpdate(
+    val machine: String,
+    val source: String? = null,
+    val launcher: String? = null,
+    val enabled: Boolean,
+    val reason: String? = null,
+) {
+    fun toJson(): JsonObject = buildJsonObject {
+        put("machine", machine)
+        source?.takeIf(String::isNotBlank)?.let { put("source", it) }
+        launcher?.takeIf(String::isNotBlank)?.let { put("launcher", it) }
+        put("enabled", enabled)
+        reason?.takeIf(String::isNotBlank)?.let { put("reason", it) }
+    }
+}
+
 object ExecutionSpecSerializer : WireSerializer<ExecutionSpec>(ExecutionSpec.generatedSerializer())
 object RuntimeCapabilitySerializer : WireSerializer<RuntimeCapability>(RuntimeCapability.generatedSerializer())
 object ChannelEdgeSerializer : WireSerializer<ChannelEdge>(ChannelEdge.generatedSerializer())
@@ -397,3 +483,7 @@ object ChannelRevisionSerializer : WireSerializer<ChannelRevision>(ChannelRevisi
 object ChannelCatalogViewSerializer : WireSerializer<ChannelCatalogView>(ChannelCatalogView.generatedSerializer())
 object LastGoodSpecSerializer : WireSerializer<LastGoodSpec>(LastGoodSpec.generatedSerializer())
 object LastGoodRestoreSerializer : WireSerializer<LastGoodRestore>(LastGoodRestore.generatedSerializer())
+object DiscoveredOptInEntrySerializer : WireSerializer<DiscoveredOptInEntry>(DiscoveredOptInEntry.generatedSerializer())
+object DiscoveredToolViewSerializer : WireSerializer<DiscoveredToolView>(DiscoveredToolView.generatedSerializer())
+object DiscoveredMachineViewSerializer : WireSerializer<DiscoveredMachineView>(DiscoveredMachineView.generatedSerializer())
+object DiscoveredToolsResponseSerializer : WireSerializer<DiscoveredToolsResponse>(DiscoveredToolsResponse.generatedSerializer())

@@ -7,61 +7,103 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/mdns"
 )
 
-// Finding other hubs on the LAN (docs/archive/operations/plan-hub-mesh.md 2.1): every hub with TLS advertises _persona-hub._tcp over
-// mDNS, its TXT holding only hub_id, name, TLS port, key pin and version (never a credential), and lists the hubs it
-// hears for the admin page. Nothing is paired by itself: that takes the other hub's code. Docker's bridge network does
-// not pass multicast (network_mode: host does); there the other hub is added by its address.
-
+// Advertise both discovery names with the same identity. Pairing still requires a code.
 const meshService = "_persona-hub._tcp"
 
 func (h *Hub) runDiscovery(ctx context.Context) {
 	// The TLS port and pin are known once startPublic ran; a hub without TLS cannot be paired, so it only listens.
 	port, fp := h.tlsPin()
-	var adv *mdns.Service
+	var txt map[string]string
 	if port > 0 && fp != "" && !loopbackOnly(h.cfg.Public.TLSListen) {
-		adv = &mdns.Service{Instance: h.hubID(), Type: meshService, Host: "persona-" + shortID(h.hubID()), Port: port,
-			TXT: map[string]string{"hub_id": h.hubID(), "name": clip(h.hubName(), 60), "tls": strconv.Itoa(port), "fp": fp, "v": clip(h.version, 60)}}
-	}
-	// Both services carry the same hub identity and pin. Discovery is not trust
-	// or automatic pairing; found results are deduplicated by the existing hub id.
-	var legacyAdv *mdns.Service
-	if adv != nil {
-		copy := *adv
-		copy.Type = compat.DiscoveryService
-		legacyAdv = &copy
+		txt = map[string]string{"hub_id": h.hubID(), "name": clip(h.hubName(), 60), "tls": strconv.Itoa(port), "fp": fp, "v": clip(h.version, 60)}
 	}
 	discovery := &compatibleDiscovery{publish: h.discovered}
-	go func() {
-		if err := mdns.Run(ctx, mdns.Options{Advertise: legacyAdv, Browse: compat.DiscoveryService, Found: discovery.found(compat.DiscoveryService),
-			Logf: func(format string, args ...any) { h.logf("mdns: "+format, args...) }}); err != nil && ctx.Err() == nil {
-			h.logf("mesh: compatibility discovery off: %v", err)
+	browse := func(service, label string) {
+		var announcement *mdns.Service
+		if txt != nil {
+			id := txt["hub_id"]
+			announcement = &mdns.Service{Instance: id, Type: service, Host: "persona-" + shortID(id), Port: port, TXT: txt}
 		}
-	}()
-	err := mdns.Run(ctx, mdns.Options{Advertise: adv, Browse: meshService, Found: discovery.found(meshService),
-		Logf: func(format string, args ...any) { h.logf("mdns: "+format, args...) }})
-	if err != nil && ctx.Err() == nil {
-		h.logf("mesh: LAN discovery off: %v", err)
+		cache := meshBrowseCache{publish: func(e mdns.Entry) {
+			discovery.found(service + "/" + strings.ToLower(e.Instance))(e)
+		}}
+		defer cache.close()
+		err := mdns.Run(ctx, mdns.Options{Advertise: announcement, Browse: service, Found: cache.found,
+			Logf: func(format string, args ...any) { h.logf("mdns: "+format, args...) }})
+		if err != nil && ctx.Err() == nil {
+			h.logf("mesh: %s discovery off: %v", label, err)
+		}
+	}
+	go browse(compat.DiscoveryService, "compatibility")
+	browse(meshService, "LAN")
+}
+
+// The browser owns DNS TTLs. The admin list has a shorter ten-minute lease
+// and needs the previous identity when an instance clears or changes its TXT.
+type meshBrowseCache struct {
+	mu        sync.Mutex
+	instances map[string]*meshAdvertisement
+	publish   func(mdns.Entry)
+}
+
+type meshAdvertisement struct {
+	id    string
+	timer *time.Timer
+}
+
+func (c *meshBrowseCache) found(e mdns.Entry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := strings.ToLower(e.Instance)
+	id := e.TXT["hub_id"]
+	life := time.Until(e.Seen.Add(10 * time.Minute))
+	if old := c.instances[key]; old != nil {
+		old.timer.Stop()
+		if id != old.id || e.TTL == 0 || life <= 0 {
+			c.withdraw(key, old.id)
+		}
+	}
+	if id == "" || e.TTL == 0 || life <= 0 {
+		return
+	}
+	ad := &meshAdvertisement{id: id}
+	ad.timer = time.AfterFunc(life, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.instances[key] == ad {
+			c.withdraw(key, id)
+		}
+	})
+	meshPut(&c.instances, key, ad)
+	c.publish(e)
+}
+
+func (c *meshBrowseCache) withdraw(key, id string) {
+	delete(c.instances, key)
+	c.publish(mdns.Entry{Instance: key, TXT: map[string]string{"hub_id": id}})
+}
+
+func (c *meshBrowseCache) close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, ad := range c.instances {
+		ad.timer.Stop()
+		c.withdraw(key, ad.id)
 	}
 }
 
-// loopbackOnly: a listen address only this machine can reach (127.0.0.1:18662, [::1]:18662, localhost:18662). Such a
-// hub is not advertised: the LAN would be handed addresses where nothing listens.
+// A loopback-only listener cannot accept the connections its LAN advertisement would invite.
 func loopbackOnly(listen string) bool {
 	host, _, err := net.SplitHostPort(strings.TrimSpace(listen))
-	if err != nil || host == "" {
-		return false
-	}
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip, err := netip.ParseAddr(host)
-	return err == nil && ip.Unmap().IsLoopback()
+	ip, _ := netip.ParseAddr(host)
+	return err == nil && (strings.EqualFold(host, "localhost") || ip.Unmap().IsLoopback())
 }
 
 // discovered keeps (or, on a goodbye, drops) a hub heard on the LAN.
@@ -73,9 +115,6 @@ func (h *Hub) discovered(e mdns.Entry) {
 	ms := &h.mesh
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
-	if ms.discovered == nil {
-		ms.discovered = map[string]discoveredHub{}
-	}
 	if e.TTL == 0 {
 		delete(ms.discovered, id)
 		return
@@ -84,10 +123,14 @@ func (h *Hub) discovered(e mdns.Entry) {
 		return // a LAN full of them: the ones already listed are enough
 	}
 	port := e.Port
-	if p, err := strconv.Atoi(e.TXT["tls"]); err == nil && p > 0 {
+	if p, err := strconv.Atoi(e.TXT["tls"]); err == nil && p > 0 && p <= 65535 {
 		port = p
 	}
-	d := discoveredHub{HubID: id, Name: e.TXT["name"], TLSPort: port, FP: e.TXT["fp"], Version: e.TXT["v"], Seen: time.Now()}
+	if port < 1 || port > 65535 {
+		delete(ms.discovered, id)
+		return
+	}
+	d := discoveredHub{HubID: id, Name: e.TXT["name"], TLSPort: port, FP: e.TXT["fp"], Version: e.TXT["v"], Seen: e.Seen}
 	for _, a := range e.Addrs {
 		if a.Is6() && a.Zone() != "" {
 			continue // a link-local address only works with its interface: no use to the admin page
@@ -95,7 +138,7 @@ func (h *Hub) discovered(e mdns.Entry) {
 		d.Addresses = append(d.Addresses, "https://"+net.JoinHostPort(a.Unmap().String(), strconv.Itoa(port)))
 	}
 	sort.Slice(d.Addresses, func(i, j int) bool { return endpointKindOf(d.Addresses[i]) < endpointKindOf(d.Addresses[j]) })
-	ms.discovered[id] = d
+	meshPut(&ms.discovered, id, d)
 }
 
 // discoveredHubs is what the admin page lists as found on the LAN: not this hub, not the paired ones, heard lately.
@@ -105,12 +148,11 @@ func (h *Hub) discoveredHubs() []discoveredHub {
 	defer ms.mu.Unlock()
 	out := []discoveredHub{}
 	for id, d := range ms.discovered {
-		if _, paired := ms.peers[id]; paired || time.Since(d.Seen) > 10*time.Minute {
+		// The browser refreshes unchanged records silently and emits a goodbye on expiry.
+		if _, paired := ms.peers[id]; paired {
 			continue
 		}
-		if d.Addresses == nil {
-			d.Addresses = []string{}
-		}
+		d.Addresses = nonNilSlice(d.Addresses)
 		out = append(out, d)
 	}
 	sort.Slice(out, func(i, j int) bool {

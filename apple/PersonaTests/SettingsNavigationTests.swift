@@ -52,7 +52,7 @@ struct SettingsNavigationTests {
 
     @Test func onlyAssistantPagesAreBlockedByTheCurrentAssistantsOfflineState() throws {
         let model = try model()
-        for page in [SettingsPage.models, .agents, .labs, .assistant, .claude, .codex, .agy, .connectors, .plugins, .channels, .triage, .computers] {
+        for page in [SettingsPage.models, .agents, .labs, .claude, .codex, .agy, .integrations, .connectors, .plugins, .channels, .triage, .computers] {
             #expect(page.belongsToCurrentAssistant(in: model))
         }
         for page in [SettingsPage.appearance, .language, .notifications, .health, .phoneData, .about, .persona, .pairing, .managers, .hub] {
@@ -72,6 +72,15 @@ struct SettingsNavigationTests {
         #expect(SettingsPage.triage != .agents)
         #expect(SettingsPage.devices != .pairing)
         #expect(SettingsPage.sentPath == NavigationPath([SettingsPage.connectors, .sent]))
+    }
+
+    @Test func assistantOverviewCanOpenBeforeAndAfterLoadingSettings() throws {
+        let model = try model()
+        #expect(!SettingsPage.assistant.belongsToCurrentAssistant(in: model))
+        let state = APIClient.AssistantState(machineID: "node", launcher: "claude", cwd: "/work", conversations: [])
+        model.assistantSettingsSaved(state)
+        #expect(!SettingsPage.assistant.belongsToCurrentAssistant(in: model))
+        #expect(SettingsPage.assistantProfile(.memory).belongsToCurrentAssistant(in: model))
     }
 
     @Test func agySettingsKindReadsAndWritesAgyEndpoint() async throws {
@@ -120,6 +129,7 @@ struct SettingsNavigationTests {
             ("prompts", .prompts),
             ("prompt", .prompts),
             ("newPrompt", .prompts),
+            ("preferences", .preferences),
             ("replySpeech", .replySpeech),
             ("ownerApproval", .ownerApproval),
             ("skills", .skills),

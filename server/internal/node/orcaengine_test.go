@@ -128,13 +128,21 @@ func TestOrcaEngineChangeIsToldToTheHub(t *testing.T) {
 	orcaEngineEvery = 20 * time.Millisecond
 	t.Cleanup(func() { orcaEngineEvery = old })
 	wctx, stop := context.WithCancel(ctx)
-	defer stop()
-	go n.watchOrcaEngine(wctx)
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		n.watchEngineReports(wctx)
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-watchDone
+	})
 	if err := o.Start(); err != nil { // Orca opened again
 		t.Fatal(err)
 	}
 	waitFor(t, "engines.changed after Orca opened", func() bool { return len(events()) >= 2 })
 	stop()
+	<-watchDone
 	got = events()
 	if e := orcaRowOf(t, got[1]); !e.Available || e.State != proto.EngineRunning {
 		t.Errorf("Orca opened: %+v", e)

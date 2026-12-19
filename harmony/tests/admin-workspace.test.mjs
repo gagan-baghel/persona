@@ -10,6 +10,8 @@ registerHooks({
     if (specifier === '../platform/HubTransport') return { url: 'persona-admin:transport', shortCircuit: true };
     if (context.parentURL?.endsWith('AdminWorkspace.ets') && specifier === './Wire')
       return { url: new URL('./Wire.ets', context.parentURL).href, shortCircuit: true };
+    if (context.parentURL?.endsWith('.ets') && specifier.startsWith('../core/'))
+      return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.'))
       return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
     return next(specifier, context);
@@ -512,7 +514,31 @@ test('Hub update status uses state enums and busy session objects', () => {
   assert.match(page, /this\.workspace\.hubUpdateWorking\(\)/);
   assert.match(page, /Toggle\(\{ type: ToggleType\.Switch, isOn: Wire\.bool\(this\.workspace\.hubUpdate, 'auto'\) \}\)\.enabled\(this\.writeAllowed\(\) && !this\.workspace\.hubUpdateWorking\(\)\)/);
   assert.match(page, /Toggle\(\{ type: ToggleType\.Switch, isOn: Wire\.bool\(this\.workspace\.hubUpdate, 'auto_update_nodes'\) \}\)\.enabled\(this\.writeAllowed\(\) && !this\.workspace\.hubUpdateWorking\(\)\)/);
+  assert.match(page, /Object\.keys\(this\.workspace\.hubUpdate\)\.includes\('hide_update_notice'\)/);
+  assert.match(page, /Toggle\(\{ type: ToggleType\.Switch, isOn: Wire\.bool\(this\.workspace\.hubUpdate, 'hide_update_notice'\) \}\)\.enabled\(this\.writeAllowed\(\)\)/);
   assert.doesNotMatch(page, /Wire\.bool\(status, 'working'\)|Wire\.strings\(status, 'busy'\)/);
+});
+
+test('Hub update hide_update_notice setting persists through PUT /api/v1/hub/update/settings', async () => {
+  const env = fixture({ root: { onCall: async (call) => {
+    if (call.method === 'GET' && call.path === '/api/v1/hub/update') {
+      return { version: 'v1.0.0', state: 'idle', auto: false, hide_update_notice: false };
+    }
+    if (call.method === 'GET' && call.path === '/api/v1/hub/update/history') {
+      return { history: [] };
+    }
+    if (call.method === 'PUT' && call.path === '/api/v1/hub/update/settings') {
+      return { version: 'v1.0.0', state: 'idle', auto: false, hide_update_notice: Boolean(call.body.hide_update_notice) };
+    }
+  } } });
+  const workspace = createAdminWorkspace();
+  await workspace.open(env.root, 'hub_update', true);
+  assert.equal(workspace.hubUpdate.hide_update_notice, false);
+  const ok = await workspace.setHubUpdateSetting(workspace.capture('/api/v1/hub/update/settings'), 'hide_update_notice', true);
+  assert.equal(ok, true);
+  assert.equal(workspace.hubUpdate.hide_update_notice, true);
+  const putCall = env.shared.calls.find((call) => call.method === 'PUT' && call.path === '/api/v1/hub/update/settings');
+  assert.deepEqual(putCall.body, { hide_update_notice: true });
 });
 
 test('manager install commands decode the API object and expose only available choices', () => {

@@ -11,37 +11,12 @@
 package assistant
 
 import (
-	"context"
-	"encoding/json"
-
+	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-// Hub is everything the assistant asks of the hub.
-type Hub interface {
-	// Hello is manager.hello's answer: hub.json's assistant section (the defaults of the assistant's own settings) and
-	// the machines. BusHub keeps the last one and takes manager.updated.
-	Hello(ctx context.Context) (Hello, error)
-	// DeviceCall is device.call {device, method, params}: a call to one of the user's machines (assistantwire.Device*).
-	DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error)
-	// CredentialRevoked checks the original sender before a kept message is delivered.
-	CredentialRevoked(ctx context.Context, id string) (bool, error)
-	// AppCall is app.call {app_id, method, params}: a call to an app the hub runs (App*).
-	AppCall(ctx context.Context, p AppCall) (json.RawMessage, error)
-	// NotifyRequest is notify.request {notification} → {ok, held?, reason?}: a push for the user. Held/reason say ln
-	// mode kept it for the briefing instead of alerting the phone.
-	NotifyRequest(ctx context.Context, p NotifyRequest) (NotifyResult, error)
-	// Broadcast is ws.broadcast {message}: a live update the apps get as it is (assistant_schedule, assistant_feed,
-	// task_plan). One way: nothing comes back.
-	Broadcast(ctx context.Context, b Broadcast)
-	// Snapshot is manager.snapshot: what the assistant reports for the apps. The hub caches the latest and shows it.
-	Snapshot(ctx context.Context, s Snapshot) (SnapshotResult, error)
-	// InboxChanged is inbox.changed: inbox items changed (inbox.go); the hub tells the extensions and the apps. One way.
-	InboxChanged(ctx context.Context, c assistantwire.InboxChanged)
-	// Tell is one of the manager's one-way events to the hub (fleet.*: what the apps get of the nodes, fleet.go);
-	// an error: not connected.
-	Tell(event string, params any) error
-}
+// Hub is everything the assistant asks of the hub; a component names it from internal/assistant/ports.
+type Hub = ports.Hub
 
 // What crosses the bus is assistantwire's; these names keep the package's code as it was.
 type (
@@ -74,7 +49,9 @@ type (
 	MessageCard         = assistantwire.MessageCard
 	DeviceSessions      = assistantwire.DeviceSessions
 	StartEnded          = assistantwire.StartEnded
+	StartedSession      = assistantwire.StartedSession
 	ConversationSent    = assistantwire.ConversationSent
+	PushDeliveryFailed  = assistantwire.PushDeliveryFailed
 	HTTPRequest         = assistantwire.HTTPRequest
 	HTTPResponse        = assistantwire.HTTPResponse
 	Profile             = assistantwire.Profile
@@ -95,6 +72,7 @@ type (
 	ChannelNoted         = assistantwire.ChannelNoted
 	FeishuMessage        = assistantwire.FeishuMessage
 	FeishuAction         = assistantwire.FeishuAction
+	FeishuMenu           = assistantwire.FeishuMenu
 	FeishuView           = assistantwire.FeishuView
 	FeishuAgent          = assistantwire.FeishuAgent
 	FeishuOwner          = assistantwire.FeishuOwner
@@ -136,6 +114,7 @@ const (
 	FeishuMessages        = assistantwire.FeishuMessages
 	FeishuResource        = assistantwire.FeishuResource
 	FeishuSave            = assistantwire.FeishuSave
+	FeishuUploadImage     = assistantwire.FeishuUploadImage
 	FeishuUserName        = assistantwire.FeishuUserName
 	FeishuConfigure       = assistantwire.FeishuConfigure
 	FeishuTest            = assistantwire.FeishuTest
@@ -190,7 +169,6 @@ const (
 	PluginsSkillsNeed        = assistantwire.PluginsSkillsNeed
 	PluginsProjectContext    = assistantwire.PluginsProjectContext
 	PluginsInboxContext      = assistantwire.PluginsInboxContext
-	SettingsList             = assistantwire.SettingsList
 	AppConnectors            = assistantwire.AppConnectors
 	ConnectorsSnapshots      = assistantwire.ConnectorsSnapshots
 	AppInbox                 = assistantwire.AppInbox
@@ -222,6 +200,7 @@ const (
 	EventUpdated             = assistantwire.EventUpdated
 	EventResync              = assistantwire.EventResync
 	EventStartEnded          = assistantwire.EventStartEnded
+	EventPushDeliveryFailed  = assistantwire.EventPushDeliveryFailed
 	CodeNoDevice             = assistantwire.CodeNoDevice
 	CodeMachineOffline       = assistantwire.CodeMachineOffline
 	CodeNodeClosed           = assistantwire.CodeNodeClosed

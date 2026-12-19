@@ -4,10 +4,12 @@
 import { Suspense, lazy } from "react";
 import { t } from "../../i18n";
 import { resumeInTerminal, useResume } from "../../lib/agent-resume";
+import { lookupActiveDescriptor } from "../../lib/driver-store";
 import { sourceSubtitle } from "../../lib/format";
 import type { Session } from "../../lib/types";
 import { Button } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { claudeForkReason } from "./ClaudeTakeoverAction";
 
 const TakeoverAction = lazy(() => import("./TakeoverAction"));
 
@@ -60,13 +62,20 @@ export function CodexReadOnlyLine({
   onContinueConsumed?: () => void;
   onPendingChange?: (pending: boolean) => void;
 }) {
-  const reason = visible ? (stopped ? session.read_only_reason || t("chat-chatview.stopped_line") : sourceSubtitle(session) || t("chat-chatview.view_only")) : "";
+  const live = lookupActiveDescriptor(session);
+  const claude = Boolean(session.capabilities?.claude_takeover)
+    || (session.capabilities?.takeover_kind ? session.capabilities.takeover_kind === "claude"
+      : live ? Boolean(live.takeover?.supported && live.takeover.kind === "claude") : session.agent === "claude");
+  const takeover = session.capabilities?.claude_takeover;
+  const reason = !visible ? "" : takeover && !takeover.can_resume ? claudeForkReason(takeover.reason)
+    : stopped ? session.read_only_reason || t("chat-chatview.stopped_line") : sourceSubtitle(session) || t("chat-chatview.view_only");
   // Keep the same DOM wrapper and child slot when `visible` flips false so an active TakeoverAction dialog
   // (portaled to document.body) never unmounts across SSE updates that remove capabilities.takeover.
   return (
     <div
       role={visible ? "status" : undefined}
-      data-codex-readonly-line={visible ? "" : undefined}
+      data-codex-readonly-line={visible && !claude ? "" : undefined}
+      data-claude-takeover-line={visible && claude ? "" : undefined}
       data-stopped-agent={visible && stopped ? "" : undefined}
       hidden={!visible}
       className={visible ? "flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-card bg-inset px-3 py-2 text-xs text-ink-2" : undefined}

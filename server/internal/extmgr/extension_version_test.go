@@ -78,9 +78,9 @@ func TestExtensionHubVersionMessages(t *testing.T) {
 		lang i18n.Lang
 		want string
 	}{
-		{i18n.ZhHans, "这个扩展需要更新版本的 hub，请先更新 hub（需要 >=202612010000，现在是 202611041200）"},
-		{i18n.En, "This extension needs a newer hub. Update the hub first (required: >=202612010000, current: 202611041200)."},
-		{i18n.Ja, "この拡張機能には新しいバージョンのハブが必要です。先にハブを更新してください（必要なビルド：>=202612010000、現在：202611041200）"},
+		{i18n.ZhHans, "这个扩展需要更新版本的 Persona 服务器，请先更新 Persona 服务器（需要 >=202612010000，现在是 202611041200）"},
+		{i18n.En, "This extension needs a newer version of the Persona server. Update the Persona server first (required: >=202612010000, current: 202611041200)."},
+		{i18n.Ja, "この拡張機能には新しいバージョンの Persona サーバーが必要です。先に Persona サーバーを更新してください（必要なビルド：>=202612010000、現在：202611041200）"},
 	} {
 		t.Run(string(tc.lang), func(t *testing.T) {
 			checkUpgrade := func(up map[string]any) {
@@ -115,8 +115,9 @@ func TestExtensionHubVersionMessages(t *testing.T) {
 			t.Run("enable", func(t *testing.T) {
 				path := "/api/v1/extensions/" + m.ID + "/-/enabled"
 				code, disabled := request(t, tc.lang, "PUT", path, `{"enabled":false}`)
-				if code != http.StatusOK || disabled["status"] != extensionDisabled || disabled["error"] != nil {
-					t.Fatalf("disabled extension: HTTP %d, %v", code, disabled)
+				checkView(code, disabled)
+				if disabled["enabled"] != false {
+					t.Fatalf("incompatible extension did not switch off: %v", disabled)
 				}
 				checkView(request(t, tc.lang, "PUT", path, `{"enabled":true}`))
 			})
@@ -162,7 +163,7 @@ func TestExtensionHubVersionMessages(t *testing.T) {
 		defer srv.Close()
 		client := extensionClient{cfg: &Config{Listen: strings.TrimPrefix(srv.URL, "http://"), Token: h.cfg.Token}, lang: i18n.ZhHans}
 		err := client.call(t.Context(), "POST", "/api/v1/extensions/-/preview", map[string]string{"source": "dir:" + pkg}, nil)
-		want := "这个扩展需要更新版本的 hub，请先更新 hub（需要 >=202612010000，现在是 202611041200）（HTTP 400）"
+		want := "这个扩展需要更新版本的 Persona 服务器，请先更新 Persona 服务器（需要 >=202612010000，现在是 202611041200）（HTTP 400）"
 		if err == nil || err.Error() != want {
 			t.Fatalf("CLI error = %v; want %q", err, want)
 		}

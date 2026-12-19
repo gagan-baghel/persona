@@ -2,7 +2,6 @@ package rpc
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"testing"
@@ -52,9 +51,12 @@ func BenchmarkReadSmallEvents(b *testing.B) {
 						lr.middle = func() {}
 						sc = lr
 					}
+					var decoder envelopeDecoder
 					for sc.Scan() {
 						var m message
-						_ = json.Unmarshal(sc.Bytes(), &m)
+						if err := decoder.decodeEnvelope(sc.Bytes(), sc.Owned(), sc.verified(), &m); err != nil {
+							b.Fatal(err)
+						}
 						_ = sc.aheadActivity()
 					}
 				}

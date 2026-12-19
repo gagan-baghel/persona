@@ -1,5 +1,5 @@
 // A machine's usage chart as rates (#4973, #9205): each step's sums per minute, the step under way over the part of it
-// that has passed. Only the machine page draws these, so they live apart from lib/tokens.ts, which the first screen loads.
+// that has passed. Only the machine page draws these, so they live apart from lib/tokens.ts, which other usage panels load.
 import type { MachineUsage, UsageKind } from "./tokens";
 
 /** The minutes the sums of the step starting at t cover: the whole step, except the step under way when the report came

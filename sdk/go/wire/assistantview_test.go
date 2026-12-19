@@ -51,6 +51,12 @@ func TestAssistantViewRefuses(t *testing.T) {
 		"missing page":          `{"fallback":"summary","sections":[{"items":[{"type":"button","title":"detail","action":{"id":"x","push":{"page":"missing"}}}]}]}`,
 		"extension push":        `{"fallback":"summary","sections":[{"items":[{"type":"button","title":"detail","action":{"id":"x","push":{"page":"p","ui":"other"}}}]}],"pages":{"p":{"sections":[]}}}`,
 		"nested pages":          `{"fallback":"summary","sections":[],"pages":{"p":{"sections":[],"pages":{"q":{"sections":[]}}}}}`,
+		"counts on a page":      `{"fallback":"summary","sections":[],"pages":{"p":{"sections":[],"counts":[{"label":"Done","count":1}]}}}`,
+		"needs_look on a page":  `{"fallback":"summary","sections":[],"pages":{"p":{"sections":[],"needs_look":true}}}`,
+		"five counts":           `{"fallback":"summary","sections":[],"counts":[{"label":"a","count":1},{"label":"b","count":1},{"label":"c","count":1},{"label":"d","count":1},{"label":"e","count":1}]}`,
+		"count without label":   `{"fallback":"summary","sections":[],"counts":[{"label":"","count":1}]}`,
+		"negative count":        `{"fallback":"summary","sections":[],"counts":[{"label":"Done","count":-1}]}`,
+		"count color":           `{"fallback":"summary","sections":[],"counts":[{"label":"Done","count":1,"color":"#00ff00"}]}`,
 		"bad page name":         `{"fallback":"summary","sections":[],"pages":{"../p":{"sections":[]}}}`,
 		"duplicate action":      `{"fallback":"summary","sections":[{"items":[{"type":"button","title":"one","action":{"id":"x","reply":"one"}}]}],"pages":{"p":{"sections":[{"items":[{"type":"button","title":"two","action":{"id":"x","reply":"two"}}]}]}}}`,
 		"secret":                `{"fallback":"summary","sections":[{"items":[{"type":"field","name":"password","label":"Password","kind":"secret"}]}]}`,
@@ -92,14 +98,14 @@ func TestAssistantOpen(t *testing.T) {
 }
 
 func TestStripAssistantFields(t *testing.T) {
-	v := View{Fallback: "summary", Pages: map[string]View{"detail": {Sections: []Section{}}}, Sections: []Section{{Items: []Component{
+	v := View{Fallback: "summary", Pages: map[string]View{"detail": {Sections: []Section{}}}, Counts: []ViewCount{{Label: "Done", Count: 1}}, NeedsLook: true, Sections: []Section{{Items: []Component{
 		{Type: "row", Title: "readable", Action: &Action{ID: "reply", Reply: "yes"}},
 		{Type: "button", Title: "reply", Action: &Action{ID: "reply-button", Reply: "yes"}},
 		{Type: "html", Html: "<p>untrusted</p>"},
 		{Type: "button", Title: "extension", Action: &Action{ID: "extension", Push: &Push{UI: "detail", State: "state"}}},
 	}}}}
 	dropped := StripAssistantFields(&v)
-	if v.Fallback != "" || v.Pages != nil || len(v.Sections[0].Items) != 2 || v.Sections[0].Items[0].Action != nil || len(dropped) != 4 {
+	if v.Fallback != "" || v.Pages != nil || v.Counts != nil || v.NeedsLook || len(v.Sections[0].Items) != 2 || v.Sections[0].Items[0].Action != nil || len(dropped) != 6 {
 		t.Fatalf("got %#v, dropped %v", v, dropped)
 	}
 	if err := CheckView(&v); err != nil {
@@ -310,7 +316,7 @@ func TestStripAssistantFieldsCoversAllActionSlots(t *testing.T) {
 				t.Fatalf("stripped view failed CheckView: %v", err)
 			}
 			for _, a := range Actions(&v) {
-				if assistantOnlyAction(a, tc.keepPageNavigation) {
+				if assistantOnlyAction(a, tc.keepPageNavigation, "") {
 					t.Errorf("assistant-only action survived stripping: %#v", a)
 				}
 			}
@@ -652,5 +658,29 @@ func TestHasImageRefAndAssistantViewRejectDiffThreadAvatarRef(t *testing.T) {
 	}
 	if _, err := ParseAgentPage(raw); err == nil || !strings.Contains(err.Error(), "not ref") {
 		t.Fatalf("ParseAgentPage accepted or gave wrong error for diff thread avatar ref: %v", err)
+	}
+}
+
+// A card's counts (#23000) come back from the wire as they went, in order, with their colors; and whether it still needs
+// the owner's look (#23246).
+func TestAssistantViewCounts(t *testing.T) {
+	raw := `{"title":"While you were away","fallback":"While you were away","sections":[],"counts":[{"label":"Your call","count":1,"color":"blue"},{"label":"To sort","count":2,"color":"purple"},{"label":"Done","count":0}],"needs_look":true}`
+	v, err := ParseAssistantView([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ViewCount{{Label: "Your call", Count: 1, Color: "blue"}, {Label: "To sort", Count: 2, Color: "purple"}, {Label: "Done"}}
+	if !reflect.DeepEqual(v.Counts, want) || !v.NeedsLook {
+		t.Fatalf("counts %+v, want %+v; needs_look %v", v.Counts, want, v.NeedsLook)
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a, b any
+	_ = json.Unmarshal([]byte(raw), &a)
+	_ = json.Unmarshal(out, &b)
+	if !reflect.DeepEqual(a, b) {
+		t.Fatalf("round trip differs\nwant %s\n got %s", raw, out)
 	}
 }

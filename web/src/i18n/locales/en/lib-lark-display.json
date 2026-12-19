@@ -1,8 +1,8 @@
 {
   "recalled": "Message recalled",
   "recalled_kept": "{text} · Recalled",
-  "not_logged_in": "The hub's Lark gateway is not signed in to Lark. Sign in again on the hub's machine.",
-  "upgrade_read": "Update the hub and the Lark gateway to use message display settings.",
+  "not_logged_in": "The Persona server's Lark gateway is not signed in to Lark. Sign in again on the computer running the Persona server.",
+  "upgrade_read": "Update the Persona server and the Lark gateway to use message display settings.",
   "read_failed": "Couldn't read the settings. Try again once connected.",
   "conflict": "The settings or account changed. Reload them before changing.",
   "forbidden": "This connection can't change settings.",

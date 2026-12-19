@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -142,7 +143,7 @@ class AssistantShotsTest {
             val mode = if (d) "dark" else "light"
             page = "home"; rule.waitForIdle(); rule.onNodeWithText(home).assertExists(); capture("home-glass-$mode")
             page = "needs"; rule.waitForIdle(); rule.onNodeWithText(more).assertExists(); capture("needs-glass-$mode")
-            page = "drawer"; rule.waitForIdle(); rule.onNodeWithText(drawer).assertExists(); capture("drawer-glass-$mode")
+            page = "drawer"; rule.waitForIdle(); rule.onNodeWithContentDescription(drawer).assertExists(); capture("drawer-glass-$mode")
             page = "empty"; capture("empty-glass-$mode")
         }
         dark = false; page = "drawer"

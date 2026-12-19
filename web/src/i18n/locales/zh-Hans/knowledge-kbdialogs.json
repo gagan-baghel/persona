@@ -9,7 +9,7 @@
   "project_kind": "项目类型",
   "status": "状态",
   "project_status": "项目状态",
-  "locked_hint": "手动设置的标记将被锁定，hub 后续整理压缩时不会将其覆盖。",
+  "locked_hint": "手动设置的标记将被锁定，Persona 服务器后续整理压缩时不会将其覆盖。",
   "prev_day": "前一天",
   "next_day": "后一天",
   "message_count_other": "{count} 条消息",

@@ -101,10 +101,10 @@ func TestRuntimeLauncherInboxPolicyGating(t *testing.T) {
 		t.Fatalf("verified built-in agy with full caps did not advertise InboxPolicy: %+v", got)
 	}
 	for _, tc := range []struct {
-		name              string
-		mutate            func(*runtimeConn)
-		target            runtimeLauncher
-		wantConnInboxCap  bool
+		name             string
+		mutate           func(*runtimeConn)
+		target           runtimeLauncher
+		wantConnInboxCap bool
 	}{
 		{"not builtin companion", func(h *runtimeConn) { h.builtinAgy = false }, l, false},
 		{"daemon connection", func(h *runtimeConn) { h.daemon = "remote-daemon" }, l, false},
@@ -161,7 +161,7 @@ func TestNodeAssistantInboxRuntimeAndTraexReturnLauncherIncompatible(t *testing.
 	if err := json.Unmarshal(traexErr.Data, &data); err != nil {
 		t.Fatalf("traex refusal data %s: %v", traexErr.Data, err)
 	}
-	if data["delivered"] != deliveredNone || data["retryable"] != false || data["reason"] != "traex_inbox_only" {
+	if data["delivered"] != deliveredNone || data["retryable"] != false || data["reason"] != "traex_assistant_origin" {
 		t.Fatalf("unexpected traex refusal data: %+v", data)
 	}
 }

@@ -3,6 +3,7 @@
     <string name="chat_mode_change_changed_from">%1$s changed the permission mode from “%2$s” to “%3$s”</string>
     <string name="chat_mode_change_changed_to">%1$s changed the permission mode to “%2$s”</string>
     <string name="chat_mode_change_restart_queued">%1$s picked “%2$s”: the session restarts in it once this turn ends</string>
+    <string name="chat_mode_change_resume_saved">%1$s saved “%2$s” for next start</string>
     <string name="chat_mode_change_restart_done">Restarted in “%1$s”</string>
     <string name="chat_mode_change_restart_already">Already in “%1$s”, no restart needed</string>
     <string name="chat_mode_change_restart_failed">Couldn\'t restart in “%1$s”</string>
@@ -18,6 +19,6 @@
     <string name="chat_mode_change_why_not_stopped">the agent didn\'t quit</string>
     <string name="chat_mode_change_why_start_failed">the new process didn\'t start, so the session carries on as before</string>
     <string name="chat_mode_change_why_stopped">the new process didn\'t start, and the session has stopped</string>
-    <string name="chat_mode_change_by_hub">The hub</string>
+    <string name="chat_mode_change_by_hub">The Persona server</string>
     <string name="chat_mode_change_by_unknown">A device</string>
 </resources>

@@ -57,7 +57,7 @@ class InboxSameMatterReviewTest {
         rule.onNode(hasText("Alpha", substring = true) and hasClickAction() and !hasSetTextAction()).performClick()
         rule.waitForIdle()
         assertEquals(InboxParentRef("inbox", "alpha"), repository.writes.single().second)
-        assertEquals("已连到「Alpha」", feedback.notices.single().message)
+        assertEquals("已关联到「Alpha」", feedback.notices.single().message)
         // The section beside the sheet reloaded from the tree the link answered with.
         rule.onNodeWithText("线索").assertExists()
         rule.onAllNodesWithText("Alpha", substring = true)[0].assertExists()
@@ -76,7 +76,7 @@ class InboxSameMatterReviewTest {
         rule.onNode(hasText("Alpha", substring = true) and hasClickAction() and !hasSetTextAction()).performClick()
         rule.waitForIdle()
         // Every 409 from the parent route gets one plain explanation, never the hub's own sentence and never a success.
-        assertEquals("这个关联不成立，请选择其他内容。", feedback.notices.single().message)
+        assertEquals("无法建立此关联，请选择其他条目。", feedback.notices.single().message)
         assertEquals(FeedbackStyle.Error, feedback.notices.single().style)
         assertEquals(0, feedback.failures)
         // The picker stays open with the choice still offered (another one may work), and the section behind it is
@@ -84,7 +84,7 @@ class InboxSameMatterReviewTest {
         rule.onNode(hasSetTextAction() and !hasTestTag("inbox-handoff-field")).assertExists()
         assertEquals(reads, repository.lineCalls)
         rule.onNodeWithText("Parent", substring = true).assertExists()
-        rule.onAllNodesWithText("是同一件事…")[0].assertExists()
+        rule.onAllNodesWithText("关联为同一件事…")[0].assertExists()
     }
 
     /**
@@ -95,7 +95,7 @@ class InboxSameMatterReviewTest {
     private fun openPicker() {
         rule.onNodeWithContentDescription("更多").performClick()
         rule.waitForIdle()
-        val entries = rule.onAllNodesWithText("是同一件事…")
+        val entries = rule.onAllNodesWithText("关联为同一件事…")
         val count = entries.fetchSemanticsNodes().size
         val lowest = (0 until count).maxBy { entries[it].fetchSemanticsNode().boundsInRoot.top }
         entries[lowest].performClick()

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Chat screenshot brand banner (#9578, #10175). -->
+    <string name="chat_screenshot_banner_preparing">正在生成带标识截图…</string>
+    <string name="chat_screenshot_banner_ready">带标识截图已就绪</string>
+    <string name="chat_screenshot_banner_share">分享</string>
+    <string name="chat_screenshot_banner_save">保存</string>
+    <string name="chat_screenshot_banner_close">关闭</string>
+    <string name="chat_screenshot_banner_saved">已保存到相册</string>
+    <string name="chat_screenshot_banner_save_failed">保存截图失败</string>
+    <string name="chat_screenshot_banner_share_failed">分享截图失败</string>
+    <string name="chat_screenshot_banner_render_failed">生成带标识截图失败</string>
+    <string name="chat_screenshot_banner_preview_desc">带标识截图预览</string>
+</resources>

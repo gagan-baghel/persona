@@ -1,18 +1,88 @@
 package hubcli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/update"
+	"github.com/nwverse/persona/server/internal/upgrade"
 )
+
+func TestWatchdogControlledRollbackBoundary(t *testing.T) {
+	t.Parallel()
+	for _, phase := range []string{"ordinary", "prepared", "may_commit", "committed", "commit_unknown", "unknown"} {
+		t.Run(phase, func(t *testing.T) {
+			root := t.TempDir()
+			journal := upgrade.InstallStateAt(root)
+			p := update.Pending{Target: filepath.Join(root, "hub"), Prev: filepath.Join(root, "previous"), FromBuild: 1, ToBuild: 2}
+			for path, body := range map[string]string{p.Target: "candidate", p.Prev: "previous"} {
+				if err := os.WriteFile(path, []byte(body), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if phase != "ordinary" {
+				intent, err := upgrade.NewSwitchIntent(upgrade.NewCandidateID(), filepath.Join(root, "backup"), []string{"hub"}, []string{p.Prev})
+				if err != nil {
+					t.Fatal(err)
+				}
+				id, err := journal.Begin(intent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.ControlledAttempt = id.String()
+				switch phase {
+				case "may_commit", "committed", "commit_unknown":
+					if err := journal.MarkMayCommit(id); err != nil {
+						t.Fatal(err)
+					}
+					var err error
+					switch phase {
+					case "committed":
+						err = journal.RecordCommitted(id)
+					case "commit_unknown":
+						err = journal.RecordCommitUnknown(id)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+				case "unknown":
+					if err := os.WriteFile(filepath.Join(filepath.Dir(journal.DiagnosticPath()), "attempt.json"), []byte(`{"version":999}`), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			path := update.PendingPath(filepath.Join(root, "update"))
+			if err := update.Save(path, p); err != nil {
+				t.Fatal(err)
+			}
+			restarted := false
+			err := watchHubUpdate(t.Context(), p, path, time.Now(), func() error { restarted = true; return nil })
+			content, readErr := os.ReadFile(p.Target)
+			if phase == "ordinary" || phase == "prepared" {
+				if err != nil || readErr != nil || !restarted || string(content) != "previous" {
+					t.Fatalf("restore: %v, restart=%t, program=%q, read=%v", err, restarted, content, readErr)
+				}
+				return
+			}
+			if !errors.Is(err, upgrade.ErrInstallState) || restarted || readErr != nil || string(content) != "candidate" {
+				t.Fatalf("blocked restore: %v, restart=%t, program=%q, read=%v", err, restarted, content, readErr)
+			}
+			for _, path := range []string{path, journal.DiagnosticPath()} {
+				if _, err := os.Stat(path); err != nil {
+					t.Fatalf("recovery material lost: %v", err)
+				}
+			}
+		})
+	}
+}
 
 // startRecordScript returns a script whose command line is published only after the complete write. A direct
 // redirection creates an empty file first, which the polling test can otherwise mistake for the final record.
@@ -106,108 +176,79 @@ func standInHub(t *testing.T, pid int, gone <-chan struct{}) {
 	t.Cleanup(func() { hubIsParent = old })
 }
 
-// recordSignals records what stopHub sends, and still sends it.
-func recordSignals(t *testing.T) func() []os.Signal {
-	var mu sync.Mutex
+// recordSignals intercepts process signals so the parent and its exit can be simulated.
+func recordSignals(t *testing.T, onSignal func(os.Signal)) func() []os.Signal {
+	t.Helper()
 	var sent []os.Signal
 	old := signalHub
-	signalHub = func(p *os.Process, sig os.Signal) error {
-		mu.Lock()
+	signalHub = func(_ *os.Process, sig os.Signal) error {
 		sent = append(sent, sig)
-		mu.Unlock()
-		return old(p, sig)
+		if onSignal != nil {
+			onSignal(sig)
+		}
+		return nil
 	}
 	t.Cleanup(func() { signalHub = old })
-	return func() []os.Signal {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(sent)
-	}
-}
-
-// startProcess starts a process that ignores SIGTERM (ready once it does) and reaps it when it exits.
-func startProcess(t *testing.T) (*exec.Cmd, <-chan struct{}) {
-	t.Helper()
-	ready := filepath.Join(t.TempDir(), "ready")
-	cmd := exec.Command("sh", "-c", `trap "" TERM; : > "$1"; exec sleep 60`, "sh", ready)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	exited := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(exited) }()
-	t.Cleanup(func() { _ = cmd.Process.Kill(); <-exited })
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if _, err := os.Stat(ready); err == nil {
-			return cmd, exited
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the stand-in process did not start")
-		}
-	}
-}
-
-func alive(exited <-chan struct{}) bool {
-	select {
-	case <-exited:
-		return false
-	case <-time.After(100 * time.Millisecond):
-		return true
-	}
+	return func() []os.Signal { return sent }
 }
 
 // A hub that ignores SIGTERM is killed once the grace period is over, and is gone when stopHub returns: the hub
 // started next must not find the old one still holding its port.
 func TestStopHubKillsAHubThatStays(t *testing.T) {
-	sent := recordSignals(t)
-	cmd, exited := startProcess(t)
-	standInHub(t, cmd.Process.Pid, exited)
-	stopHub(cmd.Process.Pid, 500*time.Millisecond, 10*time.Millisecond)
-	select {
-	case <-exited:
-	default:
-		t.Fatal("stopHub returned while the killed hub was still there")
-	}
-	if got := sent(); !slices.Equal(got, []os.Signal{syscall.SIGTERM, os.Kill}) {
-		t.Fatalf("sent %v, want SIGTERM then SIGKILL", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		const grace, poll = 500 * time.Millisecond, 10 * time.Millisecond
+		pid := os.Getpid()
+		exited := make(chan struct{})
+		standInHub(t, pid, exited)
+		start := time.Now()
+		var killedAt time.Time
+		sent := recordSignals(t, func(sig os.Signal) {
+			if sig == os.Kill {
+				killedAt = time.Now()
+				time.AfterFunc(2*poll, func() { close(exited) })
+			}
+		})
+		stopHub(pid, grace, poll)
+		if got := sent(); !slices.Equal(got, []os.Signal{syscall.SIGTERM, os.Kill}) {
+			t.Fatalf("sent %v, want SIGTERM then SIGKILL", got)
+		}
+		if waited := killedAt.Sub(start); waited < grace {
+			t.Fatalf("sent SIGKILL after %v, before the %v grace period", waited, grace)
+		}
+		select {
+		case <-exited:
+		default:
+			t.Fatal("stopHub returned while the killed hub was still there")
+		}
+	})
 }
 
 // The hub exits on SIGTERM and another process takes its pid before the grace period is over: the watchdog is no
 // longer the hub's child, and the process now holding the pid is left alone.
 func TestStopHubLeavesAProcessThatTookThePid(t *testing.T) {
-	sent := recordSignals(t)
-	other, exited := startProcess(t) // stands in for the process that took the pid; ignores SIGTERM
+	pid := os.Getpid()
 	termed := make(chan struct{})
-	standInHub(t, other.Process.Pid, termed)
-	old := signalHub
-	signalHub = func(p *os.Process, sig os.Signal) error {
-		err := old(p, sig)
+	standInHub(t, pid, termed)
+	sent := recordSignals(t, func(sig os.Signal) {
 		if sig == syscall.SIGTERM {
 			close(termed) // the hub went: this process has another parent now
 		}
-		return err
-	}
-	stopHub(other.Process.Pid, 200*time.Millisecond, 10*time.Millisecond)
+	})
+	stopHub(pid, 200*time.Millisecond, 10*time.Millisecond)
 	if got := sent(); !slices.Equal(got, []os.Signal{syscall.SIGTERM}) {
 		t.Fatalf("sent %v, want SIGTERM only", got)
-	}
-	if !alive(exited) {
-		t.Fatal("the process that took the hub's pid was killed")
 	}
 }
 
 // The hub had already exited when the watchdog gave up on it: nothing is signalled, whoever has its pid now.
 func TestStopHubSignalsNothingOnceTheHubIsGone(t *testing.T) {
-	sent := recordSignals(t)
-	other, exited := startProcess(t)
+	pid := os.Getpid()
+	sent := recordSignals(t, nil)
 	gone := make(chan struct{})
 	close(gone)
-	standInHub(t, other.Process.Pid, gone)
-	stopHub(other.Process.Pid, 200*time.Millisecond, 10*time.Millisecond)
+	standInHub(t, pid, gone)
+	stopHub(pid, 200*time.Millisecond, 10*time.Millisecond)
 	if got := sent(); len(got) != 0 {
 		t.Fatalf("sent %v to a process that is not the hub", got)
-	}
-	if !alive(exited) {
-		t.Fatal("the process that took the hub's pid was killed")
 	}
 }

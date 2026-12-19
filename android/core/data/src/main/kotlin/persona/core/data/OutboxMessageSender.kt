@@ -2,8 +2,10 @@ package persona.core.data
 
 import persona.core.contracts.GroupKeys
 import persona.core.contracts.HubScope
+import persona.core.contracts.ImagePayload
 import persona.core.contracts.Item
 import persona.core.contracts.MessageEcho
+import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.MessageEvidence
 import persona.core.contracts.api.MessageRequest
@@ -115,6 +117,8 @@ class OutboxMessageSender(
     private val job = SupervisorJob(parentScope.coroutineContext[Job])
     private val scope = CoroutineScope(parentScope.coroutineContext + job)
     private val receiptState = MessageSendReceiptState(now)
+    /** Process-local inline image payloads for outbox sends (e.g. compact-and-resend); never stored in SQLite. */
+    private val inlineImages = java.util.concurrent.ConcurrentHashMap<String, List<ImagePayload>>()
     override val sendReceipts = receiptState.receipts
     private var watchingSend: suspend (SessionKey, suspend () -> MessageTransportResult) -> MessageTransportResult = { _, send -> send() }
     private var receiptsConnected = false
@@ -136,6 +140,8 @@ class OutboxMessageSender(
     @Volatile private var mainResolver: MainConversationResolver? = null
     /** Transcript items that already showed a message (observeTranscript): the same item never shows a second. */
     private val claimed = mutableSetOf<Pair<SessionKey, String>>()
+    /** `(session, normalized withdrawn id)` pairs already settled against the outbox store (#32509). */
+    private val settledWithdrawn = LinkedHashSet<Pair<SessionKey, String>>()
     /** One process-local publication per client id; the repository's durable tombstone covers process recreation. */
     private val publishedDeliveries = mutableSetOf<String>()
     /** A publication interrupted at an unknown store point is recovered by the origin, not blocked on that store again. */
@@ -229,14 +235,34 @@ class OutboxMessageSender(
 
     override suspend fun send(
         session: SessionKey, text: String, clientMessageId: String, clearDraft: String?, launcher: String?, model: String?, via: String?,
-    ) = enqueue(OutboxEntry(clientMessageId, session, text, clearDraft, createdAt = now(), launcher = launcher, model = model, via = via))
+    ) = send(session, text, clientMessageId, clearDraft, launcher, model, via, emptyList())
+
+    override suspend fun send(
+        session: SessionKey, text: String, clientMessageId: String, clearDraft: String?, launcher: String?, model: String?,
+        via: String?, images: List<ImagePayload>,
+    ) = send(session, text, clientMessageId, clearDraft, launcher, model, via, images, null)
+
+    override suspend fun send(
+        session: SessionKey, text: String, clientMessageId: String, clearDraft: String?, launcher: String?, model: String?,
+        via: String?, images: List<ImagePayload>, steer: Boolean?,
+    ) {
+        val normalizedImages = images.map { ImagePayload(mime = it.mime.ifBlank { "image/png" }, data = it.data) }
+        if (normalizedImages.isNotEmpty()) inlineImages[clientMessageId] = normalizedImages
+        try {
+            enqueue(OutboxEntry(clientMessageId, session, text, clearDraft, createdAt = now(), launcher = launcher, model = model, via = via, steer = steer))
+        } catch (error: Throwable) {
+            inlineImages.remove(clientMessageId)
+            throw error
+        }
+    }
 
     override suspend fun sendApplyingSwitch(session: SessionKey, text: String, clientMessageId: String) =
         enqueue(OutboxEntry(clientMessageId, session, text, createdAt = now(), applySwitch = true))
 
     private suspend fun enqueue(entry: OutboxEntry) = lifecycle.withLock {
         check(job.isActive) { "Pairing scope is closed" }
-        require(entry.text.isNotBlank() && entry.clientMessageId.isNotBlank())
+        val hasInlineImages = !inlineImages[entry.clientMessageId].isNullOrEmpty()
+        require((entry.text.isNotBlank() || hasInlineImages) && entry.clientMessageId.isNotBlank())
         require(entry.session.machineId.isNotBlank() && entry.session.sessionId.isNotBlank())
         val handOff = currentCoroutineContext()[InboxAgentHandOffContext]?.handOff
         val stored = if (handOff == null) entry else {
@@ -433,7 +459,12 @@ class OutboxMessageSender(
                 else -> Unit
             } }
         }
-        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { sessions.collect(receiptState::sessions) }
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            sessions.collect { list ->
+                receiptState.sessions(list)
+                settleWithdrawnQueued(list)
+            }
+        }
         scope.launch {
             connection.state.collect { if (it != persona.core.contracts.api.ConnectionState.Online) receiptState.reconnect() }
         }
@@ -663,6 +694,31 @@ class OutboxMessageSender(
         if (items.none(MessageEcho::candidate)) return
         lifecycle.withLock {
             check(job.isActive) { "Pairing scope is closed" }
+            val sessionEntries = store.entries.first().filter { it.session == session }
+            // Withdrawn items (#24231, #24370) settle any matching outbox entry for that client_msg_id (even if still
+            // Sending, Queued, WaitingForNetwork, or Refused) so it is never stuck Sending or shown as a failed bubble.
+            val withdrawnSettleStates = reconcilable + dispatchable + OutboxState.Refused
+            val withdrawnItems = items.filter { it.withdrawn && MessageEcho.tag(it) != null }
+            if (withdrawnItems.isNotEmpty()) {
+                val settledIds = HashSet<String>()
+                for (item in withdrawnItems) {
+                    val entry = sessionEntries.firstOrNull { candidate ->
+                        candidate.clientMessageId !in settledIds &&
+                            candidate.state in withdrawnSettleStates &&
+                            (MessageEcho.carries(item, candidate.clientMessageId) ||
+                                candidate.opId?.let { op -> MessageEcho.carries(item, op) } == true)
+                    } ?: continue
+                    val moved = store.transition(entry.clientMessageId, withdrawnSettleStates, OutboxState.Shown)
+                    if (moved) {
+                        settledIds += entry.clientMessageId
+                        inlineImages.remove(entry.clientMessageId)
+                        unstall(entry.clientMessageId)
+                        claimed += session to item.id
+                        publishAuthoritative(entry)
+                        wake.trySend(Unit)
+                    }
+                }
+            }
             val pending = store.entries.first().filter { it.session == session && needsCatchUp(it) }
                 // An untagged copy still belongs to the oldest unsettled message; Shown is only the fallback.
                 .sortedWith(compareBy<OutboxEntry> { it.state == OutboxState.Shown }.thenBy { it.createdAt })
@@ -672,11 +728,16 @@ class OutboxMessageSender(
                 if (!MessageEcho.candidate(item) || (session to item.id) in claimed) continue
                 val entry = pending.firstOrNull { MessageEcho.carries(item, it.clientMessageId) ||
                     it.opId?.let { op -> MessageEcho.carries(item, op) } == true }
-                    ?: pending.firstOrNull { it.state != OutboxState.Held && MessageEcho.arrived(it.text, it.createdAt, item) } ?: continue
+                    ?: (if (item.withdrawn) null else pending.firstOrNull {
+                        it.state != OutboxState.Held && MessageEcho.arrived(it.text, it.createdAt, item)
+                    })
+                    ?: continue
                 pending.remove(entry)
                 val moved = store.transition(entry.clientMessageId, reconcilable, OutboxState.Shown)
                 // A restored Shown row is only display state; this newly observed transcript item is fresh evidence.
                 if (moved || entry.state == OutboxState.Shown) {
+                    inlineImages.remove(entry.clientMessageId)
+                    unstall(entry.clientMessageId)
                     claimed += session to item.id
                     publishAuthoritative(entry)
                     wake.trySend(Unit)
@@ -685,7 +746,57 @@ class OutboxMessageSender(
         }
     }
 
-    suspend fun close() = lifecycle.withLock { job.cancelAndJoin() }
+    /**
+     * Settles local outbox bubbles for Persona-sent messages removed from a native runtime queue before ever executing
+     * (`withdrawn_queued_ids`, #32509). Unlike transcript echoes, these messages never ran, so no authoritative delivery
+     * event is published. Already-settled `(session, id)` pairs short-circuit before locking or reading the store.
+     */
+    private suspend fun settleWithdrawnQueued(sessions: List<Session>) {
+        var newBySession: HashMap<SessionKey, MutableSet<String>>? = null
+        synchronized(settledWithdrawn) {
+            for (session in sessions) {
+                val raw = session.withdrawnQueuedIds
+                if (raw.isNullOrEmpty()) continue
+                for (item in raw) {
+                    val id = item.trim().lowercase()
+                    if (id.isEmpty()) continue
+                    if ((session.key to id) in settledWithdrawn) continue
+                    val target = newBySession ?: HashMap<SessionKey, MutableSet<String>>().also { newBySession = it }
+                    target.getOrPut(session.key) { HashSet() }.add(id)
+                }
+            }
+        }
+        val pending = newBySession ?: return
+        lifecycle.withLock {
+            if (!job.isActive) return@withLock
+            val withdrawnSettleStates = reconcilable + dispatchable + OutboxState.Refused
+            var anyMoved = false
+            for (entry in store.entries.first()) {
+                if (entry.state !in withdrawnSettleStates) continue
+                val ids = pending[entry.session] ?: continue
+                if (entry.clientMessageId.lowercase() !in ids && entry.opId?.lowercase()?.let { it in ids } != true) continue
+                if (store.transition(entry.clientMessageId, withdrawnSettleStates, OutboxState.Shown)) {
+                    inlineImages.remove(entry.clientMessageId)
+                    unstall(entry.clientMessageId)
+                    anyMoved = true
+                }
+            }
+            synchronized(settledWithdrawn) {
+                for ((sessionKey, ids) in pending) {
+                    for (id in ids) settledWithdrawn.add(sessionKey to id)
+                }
+                while (settledWithdrawn.size > SettledWithdrawnLimit) {
+                    settledWithdrawn.remove(settledWithdrawn.first())
+                }
+            }
+            if (anyMoved) wake.trySend(Unit)
+        }
+    }
+
+    suspend fun close() = lifecycle.withLock {
+        inlineImages.clear()
+        job.cancelAndJoin()
+    }
 
     /**
      * An already [OutboxState.Shown] row only participates in catch-up when it still carries an uncommitted or
@@ -893,6 +1004,9 @@ class OutboxMessageSender(
             receiptState.preparing(entry.session, id, entry.mainTarget, entry.operationId)
             scheduleSendGrace(graceRemaining)
         }
+        if (moved && (state in settled || state in hidden)) {
+            inlineImages.remove(id)
+        }
         if (moved && state == OutboxState.WaitingForNetwork) stall(id, error) else unstall(id)
         return Settlement(state, publish, moved)
     }
@@ -990,6 +1104,8 @@ class OutboxMessageSender(
     private fun request(entry: OutboxEntry) = MessageRequest(
         hubScope, entry.session, entry.text, entry.clientMessageId, entry.clearDraft,
         opId = entry.operationId, launcher = entry.launcher, model = entry.model, applySwitch = entry.applySwitch, via = entry.via,
+        images = inlineImages[entry.clientMessageId].orEmpty(),
+        steer = entry.steer,
     )
 
     private sealed interface MainTarget {
@@ -1066,6 +1182,8 @@ class OutboxMessageSender(
         private const val StallRetryMillis = 10_000L
         /** …and is refused after this long, about six tries (iOS OutboxWait.connectedLimit). */
         private const val StallLimitMillis = 60_000L
+        /** Upper bound on memoized `(session, withdrawn id)` pairs kept to skip redundant store reads (#32509). */
+        private const val SettledWithdrawnLimit = 512
 
         /** The hub takes UUIDs only as operation ids. */
         fun newOperationId(): String = java.util.UUID.randomUUID().toString()

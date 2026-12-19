@@ -1,0 +1,96 @@
+{
+  "string": [
+    {
+      "name": "rm_reply_switched",
+      "value": "已切换到 {model}"
+    },
+    {
+      "name": "rm_reply_off",
+      "value": "由 {answered} 回答（你选的是 {picked}）"
+    },
+    {
+      "name": "rm_reply_model_aria",
+      "value": "{model}。查看模型详情"
+    },
+    {
+      "name": "rm_reply_model_details",
+      "value": "详情"
+    },
+    {
+      "name": "rm_reply_model_title",
+      "value": "模型"
+    },
+    {
+      "name": "rm_reply_model_answered",
+      "value": "回答的模型"
+    },
+    {
+      "name": "rm_reply_model_picked",
+      "value": "你选的模型"
+    },
+    {
+      "name": "rm_reply_model_copy",
+      "value": "复制模型名"
+    },
+    {
+      "name": "rm_reply_model_off_note",
+      "value": "服务商用了和你选的不一样的模型回答。网关改走其他线路或回退到别的模型时会这样。"
+    },
+    {
+      "name": "rm_default_row",
+      "value": "默认模型"
+    },
+    {
+      "name": "rm_default_row_runs",
+      "value": "当前是 {model}"
+    },
+    {
+      "name": "rm_default_row_setting",
+      "value": "模型配置里设为 {model}"
+    },
+    {
+      "name": "rm_effort_default",
+      "value": "默认"
+    },
+    {
+      "name": "rm_effort_not_kept",
+      "value": "{model} 没有「{effort}」这一档思考强度，改用它自己的默认"
+    },
+    {
+      "name": "rm_desc_efforts",
+      "value": "思考强度：{from}到{to}"
+    },
+    {
+      "name": "rm_desc_effort",
+      "value": "思考强度：{level}"
+    },
+    {
+      "name": "rm_desc_no_efforts",
+      "value": "没有思考强度设置"
+    },
+    {
+      "name": "rm_context",
+      "value": "{value} 上下文"
+    },
+    {
+      "name": "rm_advanced_routing",
+      "value": "高级"
+    },
+    {
+      "name": "rm_meter",
+      "value": "上下文 {tokens}"
+    },
+    {
+      "name": "rm_meter_share",
+      "value": "上下文 {tokens} · {percent}%"
+    },
+    {
+      "name": "rm_window",
+      "value": "上下文窗口"
+    },
+    {
+      "name": "rm_channel",
+      "value": "渠道"
+    }
+  ]
+}

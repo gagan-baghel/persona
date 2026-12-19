@@ -8,6 +8,8 @@ MOCK_EXTENSION_MAP=1 (with MOCK_EXTENSIONS=1):
       * Three markers (`origin`, `waypoint`, `dest`), where `waypoint` pushes a stop detail page
       * One verified `https://` navigation link
   - MOCK_EXTENSION_MAP_DOWNGRADE=1 answers as for a client before UI version 12 (plain text/rows instead of `map`).
+  - A base map (#20774): GET /api/v1/map-tiles names made-up WGS-84 tiles, and GET /api/v1/map-tiles/{z}/{x}/{y}
+    answers plain squares in two shades, so a browser shows where each tile is without reaching any tile source.
 
 apple/PersonaUITests/ExtensionMapUITests.swift drives it.
 """
@@ -25,6 +27,7 @@ HELP = (
 MODE = os.environ.get("MOCK_EXTENSION_MAP") == "1"
 DOWNGRADE = os.environ.get("MOCK_EXTENSION_MAP_DOWNGRADE") == "1"
 PAGE = "/api/v1/extensions/example-maps/-/ui/route-planner"
+TILES = "/api/v1/map-tiles"
 ASK_MAP = "b2e4d6f8-0000-4000-8000-000000000012"
 
 _STOPS = {
@@ -314,11 +317,32 @@ def _wrap_fold_work(hub):
     hub.fold_work = fold_work_with_tool_views
 
 
+def _map_tile(d):
+    """GET /api/v1/map-tiles/{z}/{x}/{y}: a plain square, its shade by the tile's place, for zooms 3 to 18."""
+    def serve(h, req):
+        z, x, y = (int(req.match[k]) for k in ("z", "x", "y"))
+        if not 3 <= z <= 18 or x >= 2 ** z or y >= 2 ** z:
+            return h.send_json({"error": "not a tile of this source", "code": "no_tile"}, 404) or True
+        data = d.hub.png(256, 256, (232, 236, 228) if (x + y) % 2 else (241, 243, 237))
+        h.send_response(200)
+        h.send_header("Content-Type", "image/png")
+        h.send_header("Content-Length", str(len(data)))
+        h.send_header("Cache-Control", "private, max-age=604800")
+        h.end_headers()
+        h.wfile.write(data)
+        return True
+    return serve
+
+
 def register(d):
     d.help(*HELP)
     if not MODE:
         return
     d.feature("tool_views")
+    d.route("GET", TILES, lambda h, req: h.send_json({
+        "tiles": TILES + "/{z}/{x}/{y}?v=mock", "coords": "wgs84", "attribution": "© Example Tiles", "min_zoom": 3, "max_zoom": 18,
+    }) or True)
+    d.route("GET", TILES + r"/(?P<z>\d+)/(?P<x>\d+)/(?P<y>\d+)", _map_tile(d))
     _seed_chat(d.hub)
     _wrap_fold_work(d.hub)
     d.on_reset(lambda: _seed_chat(d.hub))

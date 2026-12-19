@@ -18,6 +18,7 @@ object SidebarIconColors {
         "health" to JHue.Pink,
         "messages" to JHue.Green,
         "workspace-board" to JHue.Yellow,
+        "tasks" to JHue.Pink,
         "todos" to JHue.Blue,
         "routines" to JHue.Purple,
         "kb" to JHue.Indigo,

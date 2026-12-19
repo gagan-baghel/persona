@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/sessionlist"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -255,7 +256,7 @@ func wireSamples(t *testing.T) map[string][]wireSample {
 	// carry both; a summary row keeps the pick and leaves the switch and the launcher out (the apps keep theirs).
 	switching := proto.Session{MachineID: "m1", SessionID: "s3", Title: "示例切换", Cwd: "/home/user/project", Status: proto.StatusIdle,
 		PaneID: "w1:p2", Agent: "claude", Launcher: "example", Model: "example-model", Effort: "high", UpdatedAt: now,
-		PendingSwitch: &proto.PendingSwitch{Launcher: "work", Model: "work-model", Effort: "max", At: now}}
+		SessionPending: &proto.SessionPending{PendingSwitch: &proto.PendingSwitch{Launcher: "work", Model: "work-model", Effort: "max", At: now}}}
 	picked := proto.Session{MachineID: "m1", SessionID: "a1", Title: "示例对话", Status: proto.StatusIdle, Agent: "claude",
 		Launcher: "claude", Model: "example-model", Assistant: true, UpdatedAt: now,
 		ModelPick: &proto.ModelPick{Launcher: "work", Model: "work-model", Effort: "high"}}
@@ -267,10 +268,10 @@ func wireSamples(t *testing.T) map[string][]wireSample {
 			"/sessions/1/model_pick/effort": "high", "/sessions/1/pending_switch": nil},
 		"server/internal/proto/session.go: PendingSwitch, ModelPick", "docs/protocol/protocol.md: Switching a running Agent to another provider")
 	add("sessions", "sessions_summary_model_pick", "摘要行保留 model_pick，省略启动器和等待中的切换。", "sessions",
-		httpJSON(map[string]any{"sessions": []runtimeRowSummary{runtimeSummary(switching), runtimeSummary(picked)}}),
+		httpJSON(map[string]any{"sessions": []sessionlist.RuntimeRowSummary{sessionlist.RuntimeSummary(switching), sessionlist.RuntimeSummary(picked)}}),
 		map[string]any{"/sessions/0/waiting": false, "/sessions/0/launcher": nil, "/sessions/0/pending_switch": nil, "/sessions/0/model": "example-model",
 			"/sessions/1/model_pick/launcher": "work", "/sessions/1/model_pick/effort": "high", "/sessions/1/launcher": nil},
-		"server/internal/hub/sessions_list.go: runtimeSummary", "docs/protocol/protocol.md: Summary rows")
+		"server/internal/sessionlist/runtime_summary.go: RuntimeSummary", "docs/protocol/protocol.md: Summary rows")
 
 	m := newMachine(h, MachineConfig{ID: "m1", Name: "示例电脑", Kind: "ssh", SSHHost: "example.com"})
 	m.online = true
@@ -509,9 +510,10 @@ func wireSamples(t *testing.T) map[string][]wireSample {
 	unread.SessionID = "s_unread"
 	unread.State = proto.StateUnread
 	unread.Loop = nil
-	// The fleet as the manager works it out (assistant/fleet_live.go buildFleet) from these three agents and the first card.
+	// The fleet as the manager works it out (assistant/fleetlive/fleet_live.go buildFleet) from these three agents and
+	// the first card.
 	fleet := FleetState{Phase: "needsYou", NeedsYou: 1, Working: 1, Unread: 1, WorkingSince: float64(now.Unix()), Details: true, Items: []FleetItem{
-		{ID: "m1/s1", Title: sessions[0].Title, Place: "示例电脑 · 示例空间 › 示例任务", Kind: ixs[0].Kind, Detail: ixs[0].Questions[0].Question,
+		{ID: "m1/s1", Title: sessions[0].Title, Place: "示例电脑 · 示例空间 › 示例任务", Kind: assistantwire.FleetItemKind(ixs[0].Kind), Detail: ixs[0].Questions[0].Question,
 			Interaction: ixs[0].ID, Since: float64(ixs[0].CreatedAt.Unix())},
 		{ID: "m1/s_working", Title: working.Title, Place: "示例电脑 · 示例空间 › 示例任务", Kind: "working", Since: float64(now.Unix())},
 		{ID: "m1/s_unread", Title: unread.Title, Place: "示例电脑 · 示例空间 › 示例任务", Kind: "unread", Since: float64(unread.UpdatedAt.Unix())},
@@ -772,6 +774,6 @@ func wireFeed(t *testing.T, add func(file, name, description, decoder string, in
 		map[string]any{"/items/0/kind": "answered", "/items/0/body/answer": "放到独立仓库（推荐） 先只迁一个；example-plugin",
 			"/items/0/body/items/0/answer": "放到独立仓库（推荐）\n先只迁一个", "/items/0/body/items/1/question": "示例插件叫什么？",
 			"/items/1/body/answer": "批准了", "/items/1/body/items": nil},
-		"server/internal/assistant/answered.go: answeredBody, answeredItems", "apple/Shared/Tasks.swift: FeedItem.answeredItems",
+		"server/internal/assistantwire/feed.go: FeedAnsweredBody", "server/internal/assistant/cardanswer/answered.go: FeedBody, answeredItems", "apple/Shared/Tasks.swift: FeedItem.answeredItems",
 		"docs/protocol/protocol.md: 任务和对话动态")
 }

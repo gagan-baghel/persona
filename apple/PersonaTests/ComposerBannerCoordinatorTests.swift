@@ -15,6 +15,7 @@ struct ComposerBannerCoordinatorTests {
             ultracodeLost: true,
             compaction: true,
             pushHealth: true,
+            tabsMoved: true,
             voiceEnded: true,
             suggestion: true
         )
@@ -30,6 +31,9 @@ struct ComposerBannerCoordinatorTests {
         #expect(ComposerBannerCoordinator.advisory(for: .init(advisories: advisories)) == .pushHealth)
 
         advisories.pushHealth = false
+        #expect(ComposerBannerCoordinator.advisory(for: .init(advisories: advisories)) == .tabsMoved)
+
+        advisories.tabsMoved = false
         #expect(ComposerBannerCoordinator.advisory(for: .init(advisories: advisories)) == .voiceEnded)
 
         advisories.voiceEnded = false
@@ -40,11 +44,12 @@ struct ComposerBannerCoordinatorTests {
     }
 
     /// Every critical prompt ("Agent stopped", "needs confirmation", offline, failures, live retries, readiness)
-    /// marks `critical.any` and forces background advisories (`pushHealth`, `voiceEnded`, `suggestion`) to yield so
+    /// marks `critical.any` and forces background advisories (`pushHealth`, `tabsMoved`, `voiceEnded`, `suggestion`) to yield so
     /// critical prompts can never be crowded out.
     @Test func criticalPromptsNeverYieldAndSuppressLowPriorityAdvisories() {
         let lowPriority = ComposerBannerCoordinator.Advisories(
             pushHealth: true,
+            tabsMoved: true,
             voiceEnded: true,
             suggestion: true
         )
@@ -61,6 +66,7 @@ struct ComposerBannerCoordinatorTests {
             ("failure", { $0.failure = true }),
             ("readinessOrFailure", { $0.readinessOrFailure = true }),
             ("pendingConfirmation", { $0.pendingConfirmation = true }),
+            ("backgroundTasksBlocked", { $0.backgroundTasksBlocked = true }),
         ]
         for (name, enable) in criticalCases {
             var critical = ComposerBannerCoordinator.CriticalPrompts()

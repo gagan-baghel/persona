@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // target is where to reach the VNC server: straight at its address, or through a hub's port relay the way the app
@@ -63,8 +63,7 @@ func (t target) dial(ctx context.Context) (net.Conn, error) {
 		} else {
 			u.Scheme = "ws"
 		}
-		h := http.Header{}
-		h.Set("Authorization", "Bearer "+t.Token)
+		h := ext.HubHeaders(t.Token)
 		c, _, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPHeader: h})
 		if err != nil {
 			return nil, fmt.Errorf("hub relay: %w", err)
@@ -86,14 +85,19 @@ type shaped struct {
 	delay time.Duration
 	rate  float64
 
-	mu      sync.Mutex
-	cond    *sync.Cond
-	down    []chunk
-	queued  int
-	readErr error
-	closed  bool
+	mu       sync.Mutex
+	cond     *sync.Cond
+	down     []chunk
+	queued   int
+	readErr  error
+	writeErr error
+	closed   bool
 
-	up chan chunk
+	closeOnce sync.Once
+	closeCh   chan struct{}
+
+	up     chan chunk
+	upDone chan struct{}
 }
 
 type chunk struct {
@@ -102,7 +106,14 @@ type chunk struct {
 }
 
 func shape(c net.Conn, delay time.Duration, rate float64) net.Conn {
-	s := &shaped{Conn: c, delay: delay, rate: rate, up: make(chan chunk, 4096)}
+	s := &shaped{
+		Conn:    c,
+		delay:   delay,
+		rate:    rate,
+		closeCh: make(chan struct{}),
+		up:      make(chan chunk, 4096),
+		upDone:  make(chan struct{}),
+	}
 	s.cond = sync.NewCond(&s.mu)
 	go s.pumpDown()
 	go s.pumpUp()
@@ -124,7 +135,7 @@ func (s *shaped) pumpDown() {
 		n, err := s.Conn.Read(b)
 		now := time.Now()
 		s.mu.Lock()
-		if n > 0 {
+		if n > 0 && !s.closed {
 			depart := now
 			if s.rate > 0 {
 				if free.After(depart) {
@@ -140,8 +151,10 @@ func (s *shaped) pumpDown() {
 				s.cond.Wait()
 			}
 		}
-		if err != nil {
-			s.readErr = err
+		if err != nil || s.closed {
+			if err != nil {
+				s.readErr = err
+			}
 			s.cond.Broadcast()
 			s.mu.Unlock()
 			return
@@ -151,48 +164,107 @@ func (s *shaped) pumpDown() {
 }
 
 func (s *shaped) Read(p []byte) (int, error) {
-	s.mu.Lock()
-	for len(s.down) == 0 && s.readErr == nil && !s.closed {
-		s.cond.Wait()
-	}
-	if len(s.down) == 0 {
-		err := s.readErr
-		if err == nil {
-			err = net.ErrClosed
+	for {
+		s.mu.Lock()
+		for len(s.down) == 0 && s.readErr == nil && !s.closed {
+			s.cond.Wait()
 		}
+		if s.closed {
+			s.mu.Unlock()
+			return 0, net.ErrClosed
+		}
+		if len(s.down) == 0 {
+			err := s.readErr
+			s.mu.Unlock()
+			return 0, err
+		}
+		if d := time.Until(s.down[0].at); d > 0 {
+			s.mu.Unlock()
+			t := time.NewTimer(d)
+			select {
+			case <-t.C:
+			case <-s.closeCh:
+				t.Stop()
+				return 0, net.ErrClosed
+			}
+			continue
+		}
+		c := s.down[0]
+		n := copy(p, c.b)
+		if n == len(c.b) {
+			s.down[0] = chunk{}
+			s.down = s.down[1:]
+		} else {
+			s.down[0].b = c.b[n:]
+		}
+		s.queued -= n
+		s.cond.Broadcast()
 		s.mu.Unlock()
-		return 0, err
+		return n, nil
 	}
-	c := s.down[0]
-	s.mu.Unlock()
-	if d := time.Until(c.at); d > 0 {
-		time.Sleep(d)
-	}
+}
+
+func (s *shaped) writeClosedErr() error {
 	s.mu.Lock()
-	n := copy(p, c.b)
-	if n == len(c.b) {
-		s.down = s.down[1:]
-	} else {
-		s.down[0].b = c.b[n:]
-	}
-	s.queued -= n
-	s.cond.Broadcast()
+	err := s.writeErr
 	s.mu.Unlock()
-	return n, nil
+	if err != nil {
+		return err
+	}
+	return net.ErrClosed
 }
 
 func (s *shaped) Write(p []byte) (int, error) {
-	s.up <- chunk{append([]byte(nil), p...), time.Now().Add(s.delay)}
-	return len(p), nil
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return 0, net.ErrClosed
+	}
+	if s.writeErr != nil {
+		err := s.writeErr
+		s.mu.Unlock()
+		return 0, err
+	}
+	s.mu.Unlock()
+
+	c := chunk{append([]byte(nil), p...), time.Now().Add(s.delay)}
+	select {
+	case <-s.closeCh:
+		return 0, net.ErrClosed
+	case <-s.upDone:
+		return 0, s.writeClosedErr()
+	case s.up <- c:
+		return len(p), nil
+	}
 }
 
 func (s *shaped) pumpUp() {
-	for c := range s.up {
-		if d := time.Until(c.at); d > 0 {
-			time.Sleep(d)
-		}
-		if _, err := s.Conn.Write(c.b); err != nil {
+	defer close(s.upDone)
+	for {
+		select {
+		case <-s.closeCh:
 			return
+		case c := <-s.up:
+			if d := time.Until(c.at); d > 0 {
+				t := time.NewTimer(d)
+				select {
+				case <-t.C:
+				case <-s.closeCh:
+					t.Stop()
+					return
+				}
+			}
+			select {
+			case <-s.closeCh:
+				return
+			default:
+			}
+			if _, err := s.Conn.Write(c.b); err != nil {
+				s.mu.Lock()
+				s.writeErr = err
+				s.mu.Unlock()
+				return
+			}
 		}
 	}
 }
@@ -202,6 +274,7 @@ func (s *shaped) Close() error {
 	s.closed = true
 	s.cond.Broadcast()
 	s.mu.Unlock()
+	s.closeOnce.Do(func() { close(s.closeCh) })
 	return s.Conn.Close()
 }
 

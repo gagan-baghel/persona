@@ -68,6 +68,7 @@ nonisolated struct WorkNow: Equatable, Sendable {
             case .step(.thought(let t)):
                 if latest == nil { latest = .thought(t) }
                 current = false
+            case .step(.planResult): continue
             case .step(.folded):
                 guard latest != nil else { return nil } // the newest work is folded away: its last step is not known here
                 current = false
@@ -97,7 +98,7 @@ nonisolated struct WorkNow: Equatable, Sendable {
             var line = clip(ToolPresentation.firstLine(t.text ?? "").trimmingCharacters(in: .whitespaces))
             if line.count > 4, line.hasPrefix("**"), line.hasSuffix("**") { line = String(line.dropFirst(2).dropLast(2)) }
             return WorkNow(id: t.id, text: line.isEmpty ? String(localized: "Thinking [Work Line]") : line, tail: true)
-        case .folded:
+        case .folded, .planResult:
             return nil
         }
     }

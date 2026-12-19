@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The execution-pools module (#19426, docs/assistant/execution-pools.md):
-// - Gated on `module.execution-pools` and the browser switch in Settings › General › Optional features.
+// - Gated on `module.execution-pools` and the browser visibility preference in the integration detail.
 // - With the module off (a new hub without `module.execution-pools`, or switched off): Settings › Models shows
 //   only core pages (no Pools, no Computer groups), New Agent offers no pool choice, Settings search omits pools/zones,
 //   and neither the module's chunk, its catalog, nor /execution/pools is requested.

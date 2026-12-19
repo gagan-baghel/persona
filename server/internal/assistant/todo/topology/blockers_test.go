@@ -1,6 +1,7 @@
 package topology_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"sync"
@@ -57,6 +58,316 @@ func bindEdge(t *testing.T, d *db.DB, id, owner, kind, target string, at time.Ti
 		t.Fatal(err)
 	}
 	return *stored
+}
+
+// legacyPRUpsert is the pre-topology external_pr writer, including its primary-key-only arbiter.
+func legacyPRUpsert(ctx context.Context, d *db.DB, id, owner, target string, at time.Time) (string, error) {
+	return legacyPRUpsertState(ctx, d, id, owner, target, "active", at)
+}
+
+func legacyPRUpsertState(ctx context.Context, d *db.DB, id, owner, target, state string, at time.Time) (string, error) {
+	var storedID string
+	err := d.QueryRow(ctx, `/* pre-topology external_pr upsert */ INSERT INTO todo_blockers (
+		id, todo_id, kind, target_ref, condition_json, state, attempts, created_at, updated_at, resolved_at
+	) VALUES ($1, $2, 'external_pr', $3, '{}', $4, 0, $5, $5, NULL)
+	ON CONFLICT (id) DO UPDATE SET
+		todo_id = EXCLUDED.todo_id,
+		kind = EXCLUDED.kind,
+		target_ref = EXCLUDED.target_ref,
+		condition_json = EXCLUDED.condition_json,
+		state = EXCLUDED.state,
+		attempts = EXCLUDED.attempts,
+		updated_at = EXCLUDED.updated_at,
+		resolved_at = EXCLUDED.resolved_at,
+		wake_pending = false
+	RETURNING id`, id, owner, target, state, at).Scan(&storedID)
+	return storedID, err
+}
+
+// legacyPRFinish is the pre-topology FinishTodoBlockerWithWake statement.
+func legacyPRFinish(ctx context.Context, d *db.DB, id string, at time.Time) error {
+	var storedID string
+	return d.QueryRow(ctx, `UPDATE todo_blockers
+		SET state = 'resolved', updated_at = $2, resolved_at = $2, wake_pending = true
+		WHERE id = $1 AND state = 'active' AND ($3::timestamptz IS NULL OR updated_at = $3)
+		RETURNING id`, id, at, nil).Scan(&storedID)
+}
+
+func requireSingleLiveEdge(t *testing.T, d *db.DB, owner, id string) {
+	t.Helper()
+	var count int
+	if err := d.QueryRow(t.Context(), `SELECT count(*) FROM todo_blockers
+		WHERE todo_id = $1 AND state <> 'cancelled'`, owner).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("live logical edges = %d, %v", count, err)
+	}
+	var storedID string
+	if err := d.QueryRow(t.Context(), `SELECT id FROM todo_blockers WHERE todo_id = $1 AND state <> 'cancelled'`, owner).
+		Scan(&storedID); err != nil || storedID != id {
+		t.Fatalf("live logical edge ID = %q, want %q (%v)", storedID, id, err)
+	}
+	// This is the pre-topology ListTodoReadinessBlockers predicate.
+	if err := d.QueryRow(t.Context(), `SELECT count(*) FROM todo_blockers
+		WHERE todo_id = $1 AND kind <> 'merge_train' AND (state = 'active' OR kind = 'external_pr')`, owner).
+		Scan(&count); err != nil || count != 1 {
+		t.Fatalf("old reader sees %d edges, %v", count, err)
+	}
+}
+
+func requirePendingWake(t *testing.T, d *db.DB, id string) {
+	t.Helper()
+	wakes, err := d.PendingTodoBlockerWakes(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wake := range wakes {
+		if wake.ID == id && wake.WakePending && wake.State == db.TodoBlockerStateSatisfied {
+			return
+		}
+	}
+	t.Fatalf("pending wake for %s is missing: %+v", id, wakes)
+}
+
+func TestBlockerPostgresMixedWriterLogicalPRIdentity(t *testing.T) {
+	t.Run("legacy then current preserves resolution and wake", func(t *testing.T) {
+		ctx := t.Context()
+		owner := "mixed legacy then current"
+		d := openTopology(t, owner)
+		at := time.Now().UTC().Truncate(time.Microsecond)
+		legacyID, err := legacyPRUpsert(ctx, d, "legacy-old-first", owner,
+			"https://github.com/Example/App/pull/120/", at)
+		if err != nil {
+			t.Fatalf("legacy insert: %v", err)
+		}
+		if err := legacyPRFinish(ctx, d, legacyID, at.Add(time.Minute)); err != nil {
+			t.Fatalf("legacy wake completion: %v", err)
+		}
+
+		// Current ON CONFLICT must infer the canonical logical-target index, adopt
+		// the external_pr row and leave its completed state and wake untouched.
+		current := bindEdge(t, d, "current-after-legacy", owner, topology.PRMerged,
+			"HTTPS://GITHUB.COM/example/app/pull/120", at.Add(2*time.Minute))
+		if current.ID != legacyID || current.State != db.TodoBlockerStateSatisfied ||
+			!current.WakePending || current.ObservedAt == nil {
+			t.Fatalf("current upsert against legacy row = %+v", current)
+		}
+		requireSingleLiveEdge(t, d, owner, legacyID)
+		requirePendingWake(t, d, legacyID)
+		var kind, state string
+		var wake bool
+		if err := d.QueryRow(ctx, `SELECT kind, state, wake_pending FROM todo_blockers WHERE id = $1`, legacyID).
+			Scan(&kind, &state, &wake); err != nil {
+			t.Fatal(err)
+		}
+		if kind != "external_pr" || state != "resolved" || !wake {
+			t.Fatalf("current upsert changed the old reader's receipt: kind=%q state=%q wake=%t", kind, state, wake)
+		}
+		if err := d.AckTodoBlockerWake(ctx, current); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("current then legacy preserves one settleable edge", func(t *testing.T) {
+		ctx := t.Context()
+		owner := "mixed current then legacy"
+		d := openTopology(t, owner)
+		at := time.Now().UTC().Truncate(time.Microsecond)
+		current := bindEdge(t, d, "current-before-legacy", owner, topology.PRMerged,
+			"https://github.com/example/app/pull/121", at)
+		legacyID, err := legacyPRUpsert(ctx, d, "legacy-after-current", owner,
+			"HTTPS://GITHUB.COM/Example/App/pull/121/", at.Add(time.Minute))
+		if err != nil {
+			t.Fatalf("legacy upsert against current row: %v", err)
+		}
+		if legacyID != current.ID {
+			t.Fatalf("legacy upsert ID = %q, want current row %q", legacyID, current.ID)
+		}
+		requireSingleLiveEdge(t, d, owner, current.ID)
+
+		rows, err := d.ListTodoBlockersByTodo(ctx, owner)
+		if err != nil || len(rows) != 1 || rows[0].Kind != topology.PRMerged || rows[0].State != db.TodoBlockerStateActive {
+			t.Fatalf("current reader after legacy upsert = %+v, %v", rows, err)
+		}
+		var saved *db.TodoBlockerRow
+		if err := topology.Transact(ctx, d, at.Add(2*time.Minute), func(w topology.Write) error {
+			var err error
+			saved, err = w.Observe(ctx, rows[0], at.Add(2*time.Minute), nil)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if saved == nil || saved.State != db.TodoBlockerStateSatisfied || !saved.WakePending {
+			t.Fatalf("mixed-writer edge did not settle: %+v", saved)
+		}
+		requireSingleLiveEdge(t, d, owner, current.ID)
+		requirePendingWake(t, d, current.ID)
+		if err := d.AckTodoBlockerWake(ctx, *saved); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("concurrent mixed writers serialize the logical target", func(t *testing.T) {
+		ctx := t.Context()
+		owner := "mixed concurrent"
+		d := openTopology(t, owner)
+		at := time.Now().UTC().Truncate(time.Microsecond)
+		var legacyID, currentID string
+		var legacyErr, currentErr error
+		var workers sync.WaitGroup
+		start := make(chan struct{})
+		workers.Go(func() {
+			<-start
+			legacyID, legacyErr = legacyPRUpsert(ctx, d, "legacy-concurrent", owner,
+				"https://github.com/Example/App/pull/122/", at)
+		})
+		workers.Go(func() {
+			<-start
+			currentErr = topology.Transact(ctx, d, at, func(w topology.Write) error {
+				if _, err := w.Lock(ctx, []string{owner}); err != nil {
+					return err
+				}
+				edge, err := w.Bind(ctx, db.TodoBlockerRow{ID: "current-concurrent", TodoID: owner,
+					Kind: topology.PRMerged, TargetRef: "HTTPS://GITHUB.COM/example/app/pull/122", ConditionJSON: "{}"})
+				if edge != nil {
+					currentID = edge.ID
+				}
+				return err
+			})
+		})
+		close(start)
+		workers.Wait()
+		if legacyErr != nil || currentErr != nil {
+			t.Fatalf("mixed writes: legacy=%v current=%v", legacyErr, currentErr)
+		}
+		if legacyID != currentID {
+			t.Fatalf("mixed writers returned different IDs: legacy=%q current=%q", legacyID, currentID)
+		}
+		requireSingleLiveEdge(t, d, owner, legacyID)
+	})
+}
+
+func TestBlockerPostgresLegacyInsertLocksOwnerBeforeAdvisory(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	owner := "mixed owner lock order"
+	d := openTopology(t, owner)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	ownerLocked := make(chan struct{})
+	releaseCurrent := make(chan struct{})
+	currentResult := make(chan error, 1)
+	const currentID = "owner-order-current"
+	go func() {
+		currentResult <- topology.Transact(ctx, d, at, func(w topology.Write) error {
+			if _, err := w.Lock(ctx, []string{owner}); err != nil {
+				return err
+			}
+			close(ownerLocked)
+			select {
+			case <-releaseCurrent:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			_, err := w.Bind(ctx, db.TodoBlockerRow{ID: currentID, TodoID: owner, Kind: topology.PRMerged,
+				TargetRef: "https://github.com/example/app/pull/123", ConditionJSON: "{}"})
+			return err
+		})
+	}()
+	select {
+	case <-ownerLocked:
+	case <-ctx.Done():
+		t.Fatal("current writer did not lock the owner")
+	}
+
+	type legacyOutcome struct {
+		id  string
+		err error
+	}
+	legacyResult := make(chan legacyOutcome, 1)
+	go func() {
+		id, err := legacyPRUpsert(ctx, d, "owner-order-legacy", owner,
+			"HTTPS://GITHUB.COM/Example/App/pull/123/", at.Add(time.Minute))
+		legacyResult <- legacyOutcome{id: id, err: err}
+	}()
+
+	// Do not release the current writer until the legacy INSERT is genuinely
+	// blocked. The old order reaches this barrier holding the advisory lock and
+	// deadlocks against the current writer as soon as releaseCurrent closes.
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var blocked bool
+		if err := d.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database()
+			  AND query LIKE '%pre-topology external_pr upsert%'
+			  AND cardinality(pg_blocking_pids(pid)) > 0)`).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		select {
+		case result := <-legacyResult:
+			t.Fatalf("legacy writer bypassed the owner lock: %+v", result)
+		case err := <-currentResult:
+			t.Fatalf("current writer ended before the barrier: %v", err)
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("legacy writer did not reach the owner lock")
+		}
+	}
+	close(releaseCurrent)
+	select {
+	case err := <-currentResult:
+		if err != nil {
+			t.Fatalf("current writer after legacy lock wait (want no 40P01): %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("current writer did not finish")
+	}
+	select {
+	case result := <-legacyResult:
+		if result.err != nil {
+			t.Fatalf("legacy writer after owner wait (want no 40P01): %v", result.err)
+		}
+		if result.id != currentID {
+			t.Fatalf("legacy writer ID = %q, want %q", result.id, currentID)
+		}
+	case <-ctx.Done():
+		t.Fatal("legacy writer did not finish")
+	}
+	requireSingleLiveEdge(t, d, owner, currentID)
+}
+
+func TestBlockerPostgresLegacyCancelledHistoryDoesNotAdoptLiveID(t *testing.T) {
+	ctx := t.Context()
+	owner := "mixed cancelled history"
+	d := openTopology(t, owner)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	live := bindEdge(t, d, "cancelled-history-live", owner, topology.PRMerged,
+		"https://github.com/example/app/pull/124", at)
+	historyID, err := legacyPRUpsertState(ctx, d, "cancelled-history-row", owner,
+		"HTTPS://GITHUB.COM/Example/App/pull/124/", "cancelled", at.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if historyID != "cancelled-history-row" {
+		t.Fatalf("cancelled history adopted live ID %q", historyID)
+	}
+	var kind, state string
+	var storedID string
+	if err := d.QueryRow(ctx, `SELECT id, kind, state FROM todo_blockers
+		WHERE todo_id = $1 AND state <> 'cancelled'`, owner).Scan(&storedID, &kind, &state); err != nil {
+		t.Fatal(err)
+	}
+	if storedID != live.ID || kind != topology.PRMerged || state != db.TodoBlockerStateActive {
+		t.Fatalf("cancelled history changed live edge: id=%q kind=%q state=%q", storedID, kind, state)
+	}
+	var count int
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM todo_blockers WHERE todo_id = $1`, owner).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("blocker rows = %d, want one live and one cancelled history", count)
+	}
 }
 
 func TestBlockerPostgresStaleFactAndConcurrentSettlement(t *testing.T) {

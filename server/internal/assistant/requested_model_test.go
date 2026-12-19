@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -31,7 +32,7 @@ func TestSendKeepsRequestedModelAfterGatewayEcho(t *testing.T) {
 			if tc.explicit != "" {
 				params["model"] = tc.explicit
 			}
-			ctx, note := withLauncherNote(context.Background())
+			ctx, note := models.WithLauncherNote(context.Background())
 			p, err := s.SendParams(ctx, SendParams{MachineID: "server", SessionID: "side", Lang: "en", Params: params})
 			if err != nil {
 				t.Fatal(err)
@@ -51,7 +52,7 @@ func TestMissingRequestedModelExplainsFallback(t *testing.T) {
 			requested := "removed/model"
 			f.agentModels = map[string][]proto.AgentModel{"gw": {{ID: "m1"}}}
 			f.setSessions("server", proto.Session{SessionID: "side", Assistant: true, Launcher: "gw", Model: "gateway/echo", RequestedModel: &requested})
-			ctx, note := withLauncherNote(context.Background())
+			ctx, note := models.WithLauncherNote(context.Background())
 			p, err := s.SendParams(ctx, SendParams{MachineID: "server", SessionID: "side", Lang: string(lang), Params: map[string]any{"text": "next turn"}})
 			if err != nil {
 				t.Fatal(err)
@@ -75,7 +76,7 @@ func TestRequestedModelDoesNotOverrideConfigurationOrConversationPick(t *testing
 			want := "configured/model"
 			if picked {
 				want = "picked/model"
-				if err := s.setModelPick(context.Background(), "main", &modelPick{MachineID: "server", Launcher: "gw", Model: want}); err != nil {
+				if err := s.models().SetModelPick(context.Background(), "main", &models.ModelPick{MachineID: "server", Launcher: "gw", Model: want}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -99,7 +100,7 @@ func TestSendFoldsAGatewayEchoToTheDeclaredModel(t *testing.T) {
 			s, f := mainChatFixture(t)
 			f.agentModels = map[string][]proto.AgentModel{"gw": {{ID: tc.declared}}}
 			f.setSessions("server", proto.Session{SessionID: "side", Assistant: true, Launcher: "gw", Model: tc.requested, RequestedModel: &tc.requested})
-			ctx, note := withLauncherNote(context.Background())
+			ctx, note := models.WithLauncherNote(context.Background())
 			p, err := s.SendParams(ctx, SendParams{MachineID: "server", SessionID: "side", Lang: "en", Params: map[string]any{"text": "next turn"}})
 			if err != nil {
 				t.Fatal(err)
@@ -111,38 +112,6 @@ func TestSendFoldsAGatewayEchoToTheDeclaredModel(t *testing.T) {
 	}
 }
 
-func TestResolveLauncherModel(t *testing.T) {
-	s, f := mainChatFixture(t)
-	ctx := context.Background()
-	f.agentModels = map[string][]proto.AgentModel{"gw": {{ID: "gemini-4-carbon"}, {ID: "gw-small", Resolved: "gemini-4-carbon[1m]"}}}
-	f.agentModels["gw1m"] = []proto.AgentModel{{ID: "gemini-4-carbon[1m]"}}
-	f.agentModels["gwroute"] = []proto.AgentModel{{ID: "route-a/gemini-4-carbon"}}
-	for _, tc := range []struct {
-		name, launcher, model, want string
-		ok                          bool
-	}{
-		{name: "an exact id", launcher: "gw", model: "gemini-4-carbon", want: "gemini-4-carbon", ok: true},
-		{name: "a routed echo", launcher: "gw", model: "passthrough/route-gemini-4-carbon/gemini-4-carbon", want: "gemini-4-carbon", ok: true},
-		{name: "a bare echo of a route-prefixed listing", launcher: "gwroute", model: "gemini-4-carbon", want: "route-a/gemini-4-carbon", ok: true},
-		{name: "the 1m variant of a plain listing", launcher: "gw1m", model: "gemini-4-carbon", want: "gemini-4-carbon[1m]", ok: true},
-		{name: "the plain form of a 1m listing", launcher: "gw1m", model: "gemini-4-carbon[1m]", want: "gemini-4-carbon[1m]", ok: true},
-		{name: "a removed model", launcher: "gw", model: "removed/model", ok: false},
-		{name: "a gone small model", launcher: "gw", model: "gw-gone", ok: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, ok := s.resolveLauncherModel(ctx, "server", tc.launcher, tc.model)
-			if got != tc.want || ok != tc.ok {
-				t.Fatalf("resolveLauncherModel(%q, %q) = %q, %v; want %q, %v", tc.launcher, tc.model, got, ok, tc.want, tc.ok)
-			}
-		})
-	}
-	// A typed id is the user's own: it is offered even when the list lacks it, and comes back as typed.
-	s.rememberCustomModel(ctx, "server", "gw", "vendor/typed-model")
-	if got, ok := s.resolveLauncherModel(ctx, "server", "gw", "vendor/typed-model"); !ok || got != "vendor/typed-model" {
-		t.Fatalf("a remembered typed id: %q, %v", got, ok)
-	}
-}
-
 // A completed reply that echoes a routed name still validates a main-chat binding for the clean id, either spelling.
 func TestReadinessReplyAcceptsARoutedEcho(t *testing.T) {
 	s, f := mainChatFixture(t)
@@ -150,12 +119,12 @@ func TestReadinessReplyAcceptsARoutedEcho(t *testing.T) {
 	ctx := context.Background()
 	sess := proto.Session{Launcher: "gw", Model: "passthrough/route-x/gemini-4-carbon", Status: proto.StatusDone, State: proto.StateIdle, LastText: "Completed", UpdatedAt: time.Now()}
 	for _, want := range []string{"gemini-4-carbon", "gemini-4-carbon[1m]"} {
-		if !s.readinessReplySucceeded(ctx, "server", "gw", sess, ModelBinding{Provider: "launcher.gw", Model: want}, "binding", nil) {
+		if !s.readiness().ReplySucceeded(ctx, "server", "gw", sess, ModelBinding{Provider: "launcher.gw", Model: want}, "binding") {
 			t.Fatalf("a routed echo did not validate %q", want)
 		}
 	}
 	sess.Model = "gemini-4-argon"
-	if s.readinessReplySucceeded(ctx, "server", "gw", sess, ModelBinding{Provider: "launcher.gw", Model: "gemini-4-carbon"}, "binding", nil) {
+	if s.readiness().ReplySucceeded(ctx, "server", "gw", sess, ModelBinding{Provider: "launcher.gw", Model: "gemini-4-carbon"}, "binding") {
 		t.Fatal("another model validated the binding")
 	}
 }

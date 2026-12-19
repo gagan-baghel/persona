@@ -72,7 +72,10 @@ type ThreadMessage struct {
 	// ReplyTo is the message this one answers, as much of it as the page could tell.
 	ReplyTo *ThreadQuote `json:"reply_to,omitempty"`
 	Edited  bool         `json:"edited,omitempty"`
-	URL     string       `json:"url,omitempty"`
+	// Recalled says the source took this message back. Its text and media are usually empty; readers should show
+	// it as recalled, not as an ordinary message, and reply matching must not treat it as a new reply.
+	Recalled bool   `json:"recalled,omitempty"`
+	URL      string `json:"url,omitempty"`
 	// Kind is "" for a message; GitHub's: review, code (a comment on a line), check (CI).
 	Kind   string       `json:"kind,omitempty"`
 	Review string       `json:"review,omitempty"` // approved | changes_requested | commented | dismissed

@@ -134,14 +134,14 @@ class EmptyResponseRowTest {
         val sent: MutableList<String>,
     )
 
-    @Test fun emptyResponseRowRetriesOriginalMessageAndHandlesTruncatedRecovery() {
+    @Test fun emptyResponseRowRetriesOnlyMatchingTrailingLineAndHandlesTruncatedRecovery() {
         val sent = mutableListOf<String>()
         var failFullText = false
-        val normalLine = ChatLine.EmptyResponse(
+        val earlierLine = ChatLine.EmptyResponse(
             id = "empty-u1#0",
             user = LineItem(Item("u1#0", 1, role = "user", kind = "text", text = "Check this")),
         )
-        val truncatedLine = ChatLine.EmptyResponse(
+        val trailingLine = ChatLine.EmptyResponse(
             id = "empty-u2#0",
             user = LineItem(Item("u2#0", 2, role = "user", kind = "text", text = "Short...", fullSize = 9000)),
         )
@@ -159,14 +159,15 @@ class EmptyResponseRowTest {
             retryLineId = null,
             onRetry = {},
             onRetryEmpty = { sent += it },
+            emptyRetryLineId = trailingLine.id,
         )
 
         rule.setContent {
             PersonaTheme(reduceMotion = true) {
                 CompositionLocalProvider(LocalChatRowActions provides actions) {
                     Column {
-                        EmptyResponseRow(normalLine)
-                        EmptyResponseRow(truncatedLine)
+                        EmptyResponseRow(earlierLine)
+                        EmptyResponseRow(trailingLine)
                     }
                 }
             }
@@ -175,15 +176,15 @@ class EmptyResponseRowTest {
         val retries = rule.onAllNodes(SemanticsMatcher("Retry") { node ->
             node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Retry" }
         })
-        retries[0].performClick()
-        assertEquals(listOf("Check this"), sent)
+        // Only the trailing line matching emptyRetryLineId offers Retry; earlier empty row has none.
+        assertEquals(1, retries.fetchSemanticsNodes().size)
 
-        retries[1].performClick()
-        waitFor("full text retry") { sent.size == 2 }
-        assertEquals("Full recovered original prompt", sent[1])
+        retries[0].performClick()
+        waitFor("full text retry") { sent.size == 1 }
+        assertEquals("Full recovered original prompt", sent[0])
 
         failFullText = true
-        retries[1].performClick()
+        retries[0].performClick()
         waitFor("recover failed label") { shown -> "Couldn't recover the original message" in shown }
     }
 

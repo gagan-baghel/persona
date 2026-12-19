@@ -9,8 +9,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_STACK, type UIView } from "../../lib/extension-ui";
 
-type DrawReq = { ui: string; state?: string; resolve: (view: unknown) => void };
-type ActReq = { ui: string; action: string; state?: string; values?: Record<string, string>; resolve: (res: unknown) => void };
+type DrawReq = { ui: string; state?: string; manager?: string; resolve: (view: unknown) => void };
+type ActReq = { ui: string; action: string; state?: string; values?: Record<string, string>; manager?: string; resolve: (res: unknown) => void };
 
 const mock = vi.hoisted(() => ({
   draws: [] as DrawReq[],
@@ -21,14 +21,15 @@ vi.mock("../../lib/extension-ui", async (original) => {
   const real = await original<typeof import("../../lib/extension-ui")>();
   return {
     ...real,
-    renderUI: (_ext: string, ui: string, _ctx: unknown, state?: string) =>
-      new Promise((resolve) => mock.draws.push({ ui, state, resolve: (v) => resolve(real.readView(v)) })),
-    actUI: (_ext: string, ui: string, action: string, opts: { state?: string; values?: Record<string, string> } = {}) =>
+    renderUI: (_ext: string, ui: string, _ctx: unknown, state?: string, manager?: string) =>
+      new Promise((resolve) => mock.draws.push({ ui, state, manager, resolve: (v) => resolve(real.readView(v)) })),
+    actUI: (_ext: string, ui: string, action: string, opts: { state?: string; values?: Record<string, string>; manager?: string } = {}) =>
       new Promise((resolve) => mock.acts.push({
         ui,
         action,
         state: opts.state,
         values: opts.values,
+        manager: opts.manager,
         resolve: (v) => resolve({ view: real.readView(v) }),
       })),
   };
@@ -44,7 +45,8 @@ vi.mock("../../ui/atoms", async (original) => ({
   toast: vi.fn(),
 }));
 
-import { LegacyExtensionUI } from "./ExtensionView";
+import { LegacyExtensionUI, openOwnExtensionSettings, pageHref } from "./ExtensionView";
+import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
@@ -76,6 +78,18 @@ const detailView = (label = "Detail View") => ({
   title: label,
   state: "detail=1",
   sections: [{ items: [{ type: "text", text: `Detail body: ${label}` }] }],
+});
+
+it("keeps standalone extension navigation and sends only Open settings to Integrations", () => {
+  const state = "100% + a/b";
+  history.replaceState(null, "", pageHref("tools", "status", state));
+  expect(location.pathname).toBe("/extension/tools/status");
+  expect(new URLSearchParams(location.search).get("state")).toBe(state);
+  openOwnExtensionSettings("tools", "work", { prefill: state });
+  expect(location.pathname).toBe("/settings");
+  expect([...new URLSearchParams(location.search)]).toEqual([
+    ["tab", "integrations"], ["manager", "work"], ["integration", "ext:tools@work"], ["set", state],
+  ]);
 });
 
 let host: HTMLDivElement;
@@ -121,6 +135,27 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   vi.restoreAllMocks();
+});
+
+describe("reserved Health intake manager scope", () => {
+  it("does not adopt the roster default for its draw or action", async () => {
+    setRosterDefault("assistant");
+    try {
+      await act(async () => root.render(<LegacyExtensionUI extension="-health-intake" ui="pages" state='{"kind":"water"}' />));
+      await settle();
+      const draw = await resolveDraw({
+        title: "Water",
+        state: '{"kind":"water"}',
+        sections: [{ items: [{ type: "button", title: "Log water", action: { id: "log", submit: true } }] }],
+      });
+      expect(draw.manager).toBeUndefined();
+      await clickButton("Log water");
+      const press = await resolveAct({ title: "Water", sections: [] });
+      expect(press.manager).toBeUndefined();
+    } finally {
+      resetManagerChoice();
+    }
+  });
 });
 
 describe("LegacyExtensionUI tab and stack navigation", () => {

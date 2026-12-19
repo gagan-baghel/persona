@@ -23,7 +23,13 @@ export async function retryUndelivered(mid: string, sid: string, m: Kept): Promi
   await api(`${keptPath(mid, sid, m)}/retry`, { method: "POST", json: {} });
   const row = getSession(mid, sid);
   if (row?.undelivered) {
-    upsertSession({ ...row, undelivered: row.undelivered.map((x) => (x.id === m.id ? { ...x, state: "waiting" as const, error: undefined } : x)) }, { undelivered: true });
+    // A successful resend requeues the input. A newer receipt may already have updated the row.
+    const undelivered = row.undelivered.map((x) => {
+      if (x.id !== m.id || x.state !== "failed") return x;
+      const reason = x.reason === "receipt_expired" ? "queued" as const : x.reason;
+      return { ...x, state: "waiting" as const, reason, error: undefined };
+    });
+    upsertSession({ ...row, undelivered }, { undelivered: true });
   }
 }
 
@@ -31,4 +37,20 @@ export async function retryUndelivered(mid: string, sid: string, m: Kept): Promi
 export async function deleteUndelivered(mid: string, sid: string, m: Kept): Promise<void> {
   await api(keptPath(mid, sid, m), { method: "DELETE" });
   dropLocally(mid, sid, m.id);
+}
+
+/** Stop the conversation's running background tasks/monitors on explicit owner action and send the kept message. */
+export async function stopBackgroundTasksAndSend(mid: string, sid: string, m: Kept): Promise<void> {
+  await api(`/assistant/conversations/${enc(sid)}/undelivered/${enc(m.id)}/stop-background-and-send`, { method: "POST", json: {} });
+  const row = getSession(mid, sid);
+  if (row?.undelivered) {
+    upsertSession({
+      ...row,
+      undelivered: row.undelivered.map((x) => (
+        x.id === m.id || x.blocker === "background_tasks"
+          ? { ...x, state: "waiting" as const, blocker: undefined, background_tasks: undefined, background_tasks_count: undefined, error: undefined }
+          : x
+      )),
+    }, { undelivered: true });
+  }
 }

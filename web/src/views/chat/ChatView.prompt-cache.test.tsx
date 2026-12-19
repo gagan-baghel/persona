@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setRoute } from "../../lib/feed";
 import type { Session } from "../../lib/types";
-import { ChatView } from "./ChatView";
+import { ChatView } from "../shell/chat/ChatView";
 
 const mocks = vi.hoisted(() => ({
   session: {
@@ -26,8 +26,8 @@ const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
 }));
 
-vi.mock("./Composer", async (importOriginal) => ({
-  ...await importOriginal<typeof import("./Composer")>(),
+vi.mock("../shell/chat/Composer", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../shell/chat/Composer")>(),
   Composer: () => <div data-testid="composer" />,
 }));
 vi.mock("./useTranscript", () => ({
@@ -155,11 +155,18 @@ describe("ChatView expired prompt cache line", () => {
   });
 
   it("turns up when the cache expires while the chat is open", async () => {
-    mocks.session = { ...mocks.session, prompt_cache: { ...expired(), expires_at: new Date(Date.now() + 120).toISOString() } };
-    await act(async () => {
-      root.render(<ChatView mid="hub" sid="c1" />);
-    });
-    expect(host.querySelector("[data-prompt-cache-notice]")).toBeNull();
+    // A busy renderer may need longer than the cache lifetime just to mount.
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      mocks.session = { ...mocks.session, prompt_cache: { ...expired(), expires_at: new Date(Date.now() + 120).toISOString() } };
+      await act(async () => {
+        root.render(<ChatView mid="hub" sid="c1" />);
+      });
+      expect(host.querySelector("[data-prompt-cache-notice]")).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(131); });
+    } finally {
+      vi.useRealTimers();
+    }
     await waitForSelector("[data-prompt-cache-notice]", host);
   });
 

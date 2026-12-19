@@ -64,9 +64,22 @@ type CoreTaskWait struct {
 	WakeAt time.Time `json:"wake_at,omitzero"`
 	// Absolute deadline or fallback check-in, when known.
 	Until time.Time `json:"until,omitzero"`
+	// For a dependency wait, the tasks it waits for, oldest link first (#26743). Omitted when the wait is on something
+	// else, such as a pull request or a manual check.
+	BlockedBy []CoreTaskPrerequisite `json:"blocked_by,omitempty"`
+}
+
+// CoreTaskPrerequisite: A task another task waits for: what clients show as Blocked by <title>, linking to it
+// (#26743).
+type CoreTaskPrerequisite struct {
+	// The task's id, on the same manager.
+	ID TaskID `json:"id"`
+	// Its current title.
+	Title string `json:"title"`
 }
 
 // taskWaitDefs makes a value of each definition, for tests that read examples by definition name.
 var taskWaitDefs = map[string]func() any{
-	"CoreTaskWait": func() any { return new(CoreTaskWait) },
+	"CoreTaskWait":         func() any { return new(CoreTaskWait) },
+	"CoreTaskPrerequisite": func() any { return new(CoreTaskPrerequisite) },
 }

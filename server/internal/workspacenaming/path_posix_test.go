@@ -73,3 +73,55 @@ func TestLiteralBaseUnderPhysicalHome(t *testing.T) {
 		t.Fatal(old, current)
 	}
 }
+
+func TestResolveWithPhysicalHomeRejectsPrivateState(t *testing.T) {
+	const logicalHome = "/var/home/example"
+	const physicalHome = "/private/var/home/example"
+	for _, tc := range []struct {
+		name, state, base, task, wantCode, wantField string
+	}{
+		{
+			name:      "task root inside logical PersonaHome after physical home mapping",
+			state:     logicalHome + "/state",
+			base:      "{home}",
+			task:      "state/task-{task-id}",
+			wantCode:  "path_invalid",
+			wantField: "task_directory_template",
+		},
+		{
+			name:      "physical base inside default .persona state",
+			state:     "",
+			base:      physicalHome + "/.persona/work",
+			task:      "task-{task-id}",
+			wantCode:  "base_scope_denied",
+			wantField: "base_directory",
+		},
+		{
+			name:      "physical base inside custom PersonaHome",
+			state:     logicalHome + "/state",
+			base:      physicalHome + "/state/work",
+			task:      "task-{task-id}",
+			wantCode:  "base_scope_denied",
+			wantField: "base_directory",
+		},
+		{
+			name:      "logical base resolving to already-physical PersonaHome",
+			state:     physicalHome + "/state",
+			base:      "{home}/state",
+			task:      "task-{task-id}",
+			wantCode:  "base_scope_denied",
+			wantField: "base_directory",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := source()
+			s.Rules.BaseDirectory, s.Rules.TaskDirectoryTemplate = tc.base, tc.task
+			p := ResolveWithPhysicalHome(s, NodeContext{Home: logicalHome, PersonaHome: tc.state}, physicalHome)
+			if p.Plan != nil || p.Status != "invalid" || len(p.Diagnostics) != 1 ||
+				p.Diagnostics[0].Code != tc.wantCode || p.Diagnostics[0].Field != tc.wantField {
+				t.Fatalf("got status=%q plan=%v diagnostics=%+v; want invalid %s on %s",
+					p.Status, p.Plan, p.Diagnostics, tc.wantCode, tc.wantField)
+			}
+		})
+	}
+}

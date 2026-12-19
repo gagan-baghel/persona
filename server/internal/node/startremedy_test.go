@@ -24,6 +24,7 @@ func keptByAQuestion(t *testing.T, n *Node, f *fakeHerdr, home string) {
 // What the remedying main conversation types (#2570) goes only into a failed start's kept tab, while no agent runs
 // there, and only a short answer: text as is, then the keys.
 func TestStartKeysGoOnlyIntoAKeptTab(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, time.Minute, time.Minute)
@@ -60,6 +61,7 @@ func TestStartKeysGoOnlyIntoAKeptTab(t *testing.T) {
 // A start named with in_pane runs in that kept tab instead of opening another, and takes it over: it is no longer
 // kept. A pane that is not kept gets a new tab.
 func TestStartInAKeptTab(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, time.Second, time.Minute)

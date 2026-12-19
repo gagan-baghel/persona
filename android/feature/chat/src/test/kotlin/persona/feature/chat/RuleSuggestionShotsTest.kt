@@ -213,7 +213,7 @@ class RuleSuggestionShotsTest {
             rule.onNodeWithText("Always creates a standing authorization: merge.", useUnmergedTree = true).assertIsDisplayed()
             rule.onNodeWithText("Only when: checks pass, no conflicts", useUnmergedTree = true).assertIsDisplayed()
             rule.onNodeWithText("Kept as your words: “Merge the PR now? → Yes”", useUnmergedTree = true).assertIsDisplayed()
-            rule.onNodeWithText("agents.delegate is turned on in the assistant's configuration file on the hub's computer", substring = true, useUnmergedTree = true).assertIsDisplayed()
+            rule.onNodeWithText("agents.delegate is turned on in the assistant's configuration file on the computer running the Persona server", substring = true, useUnmergedTree = true).assertIsDisplayed()
             rule.onAllNodesWithText("Always", useUnmergedTree = true).assertCountEquals(3)
             rule.onAllNodesWithText("Not now", useUnmergedTree = true).assertCountEquals(3)
             // the decision was held for the next briefing, and its card says so
@@ -245,7 +245,7 @@ class RuleSuggestionShotsTest {
             rule.onNodeWithTag("rule-made-$todoCard", useUnmergedTree = true).assertIsDisplayed()
             rule.onNodeWithText("in the assistant's profile under Standing Authorizations", substring = true, useUnmergedTree = true).assertIsDisplayed()
             rule.onNodeWithTag("rule-made-card:q1", useUnmergedTree = true).assertIsDisplayed()
-            rule.onNodeWithText("No rule was stored. To let Persona answer such questions first, turn on agents.delegate in the assistant's configuration file on the hub's computer.",
+            rule.onNodeWithText("No rule was stored. To let Persona answer such questions first, turn on agents.delegate in the assistant's configuration file on the computer running the Persona server.",
                 useUnmergedTree = true).assertIsDisplayed()
         }
         assertTrue(errors.isEmpty())

@@ -19,10 +19,9 @@ func TestSetModuleSwitchAcceptsExtensionModules(t *testing.T) {
 	if len(ext) == 0 {
 		t.Fatal("modapi.ExtensionModules is empty")
 	}
-	// Every listed id, voice included (#16264): its built-in may be in this build, but the test manager has no module
-	// of the id, as a build without it.
-	if !slices.ContainsFunc(ext, func(m modapi.ExtensionModule) bool { return m.ID == "voice" }) {
-		t.Fatal("voice is not in modapi.ExtensionModules")
+	// Every listed id is exercised by the table loop below; the named ones are voice (#16264) and imessage (#16271): its built-in may be in this build, but the test manager has no module of the id, as a build without it.
+	if !slices.ContainsFunc(ext, func(m modapi.ExtensionModule) bool { return m.ID == "voice" }) || !slices.ContainsFunc(ext, func(m modapi.ExtensionModule) bool { return m.ID == "imessage" }) {
+		t.Fatal("voice and imessage must be listed in modapi.ExtensionModules")
 	}
 	for _, em := range ext {
 		t.Run(string(em.ID), func(t *testing.T) { setExtensionModuleSwitch(t, string(em.ID)) })
@@ -36,7 +35,7 @@ func setExtensionModuleSwitch(t *testing.T, id string) {
 	f := newFakeHub().withMachine()
 	f.hello.Locale = "en"
 	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), Modules: []modapi.Module{m}}))
-	if s.modules.Loaded(id) || s.modules.Skipped(id) != "" {
+	if s.moduleRuntime.Current().Kernel().Loaded(id) || s.moduleRuntime.Current().Kernel().Skipped(id) != "" {
 		t.Fatalf("the test manager must not know %s as a built-in module", id)
 	}
 	value := `{"disabled":["` + id + `"]}`

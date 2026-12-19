@@ -117,7 +117,7 @@
     <string name="inbox_lark_pin_add_failed">Couldn\'t pin; try again</string>
     <string name="inbox_lark_pin_account_changed">The Lark account changed; open the chat again</string>
     <string name="inbox_lark_pin_unknown">Not confirmed yet; reload the pinned list to check</string>
-    <string name="inbox_lark_pin_upgrade">Update the hub to use pinned messages: open the hub in Settings and check for updates.</string>
+    <string name="inbox_lark_pin_upgrade">Update the Persona server to use pinned messages: open the Persona server in Settings and check for updates.</string>
     <string name="inbox_lark_pin_unavailable">The message is no longer available</string>
     <string name="inbox_lark_pin_message">Message</string>
     <string name="inbox_lark_pin_recalled_suffix">%1$s · Recalled</string>
@@ -178,7 +178,7 @@
     <string name="inbox_lark_doc_comments_reopen_failed">Couldn\'t reopen: %1$s</string>
     <string name="inbox_lark_doc_comments_load_failed">Couldn\'t read the comments.</string>
     <string name="inbox_lark_doc_comments_unsupported">this kind of document can\'t be commented on here</string>
-    <string name="inbox_lark_doc_comments_unreachable">can\'t reach the hub</string>
+    <string name="inbox_lark_doc_comments_unreachable">can\'t reach the Persona server</string>
     <string name="inbox_lark_doc_comments_unnamed">Lark user</string>
     <plurals name="inbox_lark_doc_comments_images">
         <item quantity="one">%d image</item>
@@ -186,4 +186,32 @@
     </plurals>
     <string name="inbox_lark_doc_comment_selection">Comment</string>
     <string name="inbox_lark_doc_comment_passage">Comment on this passage</string>
+    <string name="inbox_lark_attach_add">Add attachment</string>
+    <string name="inbox_lark_attach_sheet_title">Add attachment</string>
+    <string name="inbox_lark_attach_photos">Photos</string>
+    <string name="inbox_lark_attach_photos_hint">Up to 4 attachments at a time, compressed to 7.5 MiB</string>
+    <string name="inbox_lark_attach_files">Files</string>
+    <string name="inbox_lark_attach_files_hint">Up to 100 MiB per file</string>
+    <string name="inbox_lark_attach_remove">Remove %1$s</string>
+    <string name="inbox_lark_attach_preparing">Preparing attachments…</string>
+    <string name="inbox_lark_attach_sending">Sending attachments…</string>
+    <string name="inbox_lark_attach_default_name">Untitled file</string>
+    <string name="inbox_lark_attach_default_photo_name">Photo.jpg</string>
+    <string name="inbox_lark_attach_empty">“%1$s” is empty and can\'t be sent.</string>
+    <string name="inbox_lark_attach_too_big">“%1$s” is over 100 MiB and can\'t be sent.</string>
+    <string name="inbox_lark_attach_image_too_big">The image “%1$s” is still over 7.5 MiB. Choose a smaller one.</string>
+    <string name="inbox_lark_attach_unreadable">Couldn\'t read “%1$s”. Choose it again.</string>
+    <plurals name="inbox_lark_attach_too_many">
+        <item quantity="one">Up to 4 attachments at a time; %1$d was left out.</item>
+        <item quantity="other">Up to 4 attachments at a time; %1$d were left out.</item>
+    </plurals>
+    <string name="inbox_lark_attach_upgrade">Update the Persona server and Lark extension to send images and files.</string>
+    <string name="inbox_lark_attach_quote_unsupported">Update the Lark extension on the Persona server to send images and files in quotes or threads.</string>
+    <string name="inbox_lark_attach_native_only">Attachments are only supported when sending from your default account. Remove them or switch back to send.</string>
+    <string name="inbox_lark_attach_unknown_result">Not sure whether “%1$s” was sent. Check the chat before sending it again.</string>
+    <string name="inbox_lark_attach_send_failed">Couldn\'t send “%1$s”. Try again or remove it.</string>
+    <string name="inbox_lark_attach_send_failed_detail">Couldn\'t send “%1$s”: %2$s</string>
+    <string name="inbox_lark_attach_check">Check chat</string>
+    <string name="inbox_lark_attach_dismiss">Dismiss</string>
+    <string name="inbox_lark_attach_picker_unavailable">No app is available to choose files or photos.</string>
 </resources>

@@ -1,0 +1,141 @@
+title "Session"
+meta width = 900
+meta height = 640
+import hub
+import app
+import scroll
+
+// An id as one path segment, or as one query value: reserved characters escaped so it cannot split the path or the
+// query (docs/protocol/deep-links.md: an id holding "/" is one escaped segment). Other characters the host escapes.
+func seg(t) = replace(replace(replace(replace(replace(replace(str(t ?? ""), "%", "%25"), "/", "%2F"), "?", "%3F"), "#", "%23"), "\\", "%5C"), " ", "%20")
+func qv(t) = replace(replace(replace(seg(t), "&", "%26"), "=", "%3D"), "+", "%2B")
+
+state params = ["mid": "", "sid": ""]
+state info = ["cwd": ""]
+state title = ""
+state items = []
+state cards = []
+state draft = ""
+state error = ""
+state sending = false
+state terminalPlacement = "pinned"
+state savedPromptChoices = []
+
+func base() = "/api/v1/sessions/\(seg(params.mid))/\(seg(params.sid))"
+func terminalPath() = "/terminal/\(seg(params.mid))/\(seg(params.sid))"
+// The transcript's words (proto.Item text items); thoughts, tool calls and notices are not bubbles.
+func itemText(it) = it.text ?? ""
+func mine(it) = it.role == "user"
+func bubble(it) = it.kind == "text" && (it.role == "user" || it.role == "assistant") && trim(it.text ?? "") != ""
+// A bare Allow / Deny settles only a permission card that asks for nothing more, as the web's quick answers
+// (web/src/lib/quick-answers.ts needsFieldValues, lib/supervisor-held.ts) and CardAnswers.quickPermission: no field
+// values, no sender choice, no editable outbound text, no voice-lint hard blocks, not a password run, secret hand-off
+// or command line, and not held by a task's supervisor. Those are answered in the session.
+func quickPermission(c) = c.kind == "permission" && c.delegating != true && count(c.fields ?? []) == 0 && count(c.sender_options ?? []) == 0 && c.editable_text == nil && count(c.lint_report?.hard_blocks ?? []) == 0 && !contains(["secret_run", "secret_handoff", "command_input"], c.tool_name ?? "")
+// This screen answers permission cards only (parity.json); questions, plans and forms are answered on the web page.
+func ownCard(c) = c.session_id == params.sid && c.machine_id == params.mid
+
+on appear() {
+    // live items reach hubEvent only for the session this connection watches; leaving the screen stops it
+    hub.watch(params.mid, params.sid)
+    try {
+        let r = await all(hub.get(base() + "/info"), hub.get(base() + "/items?turns=2&limit=80&lazy_images=1&fold_work=1"), hub.get("/api/v1/interactions"),
+                          hub.get("/api/v1/sessions?machine_id=\(qv(params.mid))"))
+        info = r[0]
+        // /info carries no title for a live session (the hub adds one only to an archived one's): the list has it
+        let row = first(filter(r[3].sessions ?? [], s => s.session_id == params.sid && s.machine_id == params.mid))
+        if row != nil { app.selectPromptConversation(params.mid, params.sid, row.manager ?? "") }
+        title = row?.title ?? info.title ?? ""
+        items = filter(r[1].items ?? [], it => bubble(it))
+        cards = filter(r[2].interactions ?? [], c => ownCard(c))
+        error = ""
+        scroll.to("items", "bottom")
+    } catch err {
+        error = str(err)
+    }
+}
+
+on hubEvent(type, event) {
+    let ours = event.machine_id == params.mid && event.session_id == params.sid
+    if (type == "items" && ours) || type == "interaction" || type == "interaction_resolved" { emit("appear") }
+}
+
+exclusive on resolve(id, allow) {
+    try {
+        let r = await hub.post("/api/v1/interactions/\(seg(id))/resolve", ["allow": allow])
+        cards = filter(cards, c => c.id != id)
+    } catch err {
+        error = str(err)
+    }
+}
+
+on fillSavedPrompt(choice) {
+    if choice.machine == params.mid && choice.session == params.sid {
+        let text = app.savedPromptDraft(choice)
+        if text != nil { draft = text }
+    }
+}
+
+exclusive on send() {
+    let text = trim(draft)
+    if text != "" {
+        sending = true
+        let steer = hub.followUpSteer(params.mid, params.sid, text, count(cards) > 0)
+        let id = hub.clientID()
+        let body = steer == nil ? ["text": text, "client_msg_id": id] : ["text": text, "client_msg_id": id, "steer": steer]
+        try {
+            let r = await hub.post(base() + "/messages", body)
+            draft = ""
+            emit("appear")
+        } catch err {
+            error = str(err)
+        }
+        sending = false
+    }
+}
+
+Page(title: title != "" ? title : params.sid, subtitle: "\(params.mid) · \(info.cwd ?? "")") {
+    slot actions {
+        HStack(spacing: 8) {
+            if terminalPlacement == "pinned" {
+                Button(l10n("Session.Terminal")) { app.open(terminalPath()) }.id("terminal")
+            } else if terminalPlacement == "more" {
+                Button(l10n("Settings.More")) {
+                    app.openTerminalMenu(terminalPath())
+                }.accessibilityLabel(l10n("Session.MoreActions")).id("session-more")
+            }
+            Button(l10n("Action.OpenInBrowser")) { app.openWeb("/s/\(seg(params.mid))/\(seg(params.sid))") }.id("web")
+        }
+    }
+    if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
+    for c in slice(filter(cards, c => c.kind == "permission"), 0, 20) key c.id {
+        HStack(spacing: 8) {
+            Pill(text: l10n("Card.Permission"), tone: "orange")
+            Text(c.summary ?? c.tool_name ?? "").lineLimit(2).grow()
+            if quickPermission(c) {
+                Button(l10n("Card.Allow")) { emit("resolve", c.id, true) }.id("allow-\(c.id)")
+                Button(l10n("Card.Deny")) { emit("resolve", c.id, false) }.id("deny-\(c.id)")
+            } else {
+                Button(l10n("Action.OpenInBrowser")) { app.openWeb("/s/\(seg(params.mid))/\(seg(params.sid))") }.id("answer-\(c.id)")
+            }
+        }.padding(h: 16, v: 8).background(.orange, opacity: 0.08).id("card-\(c.id)")
+    }
+    ScrollView(anchor: .bottom) {
+        List(spacing: 6) {
+            for it, i in items key it.id ?? i {
+                HStack {
+                    if mine(it) { Spacer() }
+                    Text(itemText(it)).selectable().color(mine(it) ? .accentText : .text).padding(h: 12, v: 8)
+                        .frame(maxWidth: 620).background(mine(it) ? .accent : .card).cornerRadius(12)
+                    if !mine(it) { Spacer() }
+                }.padding(h: 16).fillWidth().id("item-\(i)")
+            }
+        }.padding(v: 10)
+    }.grow().id("items")
+    SavedPromptStrip(choices: savedPromptChoices, draft: draft)
+    HStack(spacing: 8, alignment: .bottom) {
+        TextField(l10n("Session.Composer"), text: $draft).onTap { emit("send") }.lineLimit(6)
+            .padding(h: 4).background(.surface).cornerRadius(10).grow().id("composer")
+        Button(l10n("Action.Send")) { emit("send") }.disabled(trim(draft) == "" || sending).id("send")
+    }.padding(12).background(.card)
+}

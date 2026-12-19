@@ -1,7 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import type { Item } from "../../lib/types";
+import { loadMarkdown } from "../../ui/MarkdownOnDemand";
 import { OpenRecapLine } from "./Lines";
+
+beforeAll(() => loadMarkdown());
 
 const recap = (n: number, text: string): Item => ({ id: `r${n}#0`, seq: n, role: "system", kind: "recap", text });
 

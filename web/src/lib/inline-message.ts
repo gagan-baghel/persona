@@ -11,6 +11,7 @@ function referenceKey(ref: Context): string | undefined {
     : ref.kind === "file" && a?.path ? [a.path, a.machine, a.cwd, a.launcher, a.runtime]
     : ref.kind === "workspace" && a?.cwd ? [a.machine, a.cwd]
     : ref.kind === "repository" ? a?.repo_id
+    : ref.kind === "context" && a?.direction_id && ref.url ? [a.direction_id, canonicalAppURL(ref.url)]
     : ref.kind === "context" && ref.url ? canonicalAppURL(ref.url).match(/^persona:\/\/session\/[^?]+$/)?.[0] : undefined;
   return id === undefined ? undefined : JSON.stringify([ref.kind, id]);
 }

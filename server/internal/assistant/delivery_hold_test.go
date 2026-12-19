@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -88,7 +90,7 @@ func TestDeliveryHoldGoesToItsSupervisorOnce(t *testing.T) {
 		t.Fatal("not kept on the hold")
 	}
 	var stages map[string]todoStage
-	if raw, ok := st.rawSetting(reportStagesKey); !ok || json.Unmarshal(raw, &stages) != nil || stages[todo.ID].Delivery.SupervisorTold.IsZero() {
+	if raw, ok := st.Raw(reportStagesKey); !ok || json.Unmarshal(raw, &stages) != nil || stages[todo.ID].Delivery.SupervisorTold.IsZero() {
 		t.Fatalf("not stored: %s", raw)
 	}
 	forgetSignals(t, s)

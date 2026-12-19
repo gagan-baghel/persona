@@ -54,3 +54,31 @@ func TestAssistantRowSaysTheTurnsAnswerFromItsFirstWords(t *testing.T) {
 		t.Fatalf("error row %q", row)
 	}
 }
+
+func TestAssistantRowOmitsProgressBeforeCompleteReply(t *testing.T) {
+	n, _ := claudeHome(t)
+	n.metas, n.bgScans = map[string]quickMeta{}, map[string]*bgScan{}
+	const update = "I've found the report builder at `internal/example/status_report_builder.go`. I'll compare its input with the results from the latest release checks."
+	const final = "Both release checks passed. The report includes the expected results for the build and upload, and no follow-up is required."
+	quoted, err := json.Marshal(update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Join([]string{
+		`{"type":"user","uuid":"u1","message":{"role":"user","content":"Check the report."}}`,
+		`{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":[{"type":"text","text":` + string(quoted) + `},{"type":"tool_use","id":"t1","name":"Read","input":{}}]}}`,
+		`{"type":"user","uuid":"u2","parentUuid":"a1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}`,
+		`{"type":"assistant","uuid":"a2","parentUuid":"u2","message":{"role":"assistant","content":[{"type":"text","text":"` + final + `"}]}}`,
+	}, "\n") + "\n"
+	p := filepath.Join(t.TempDir(), "sample.jsonl")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := snippet(assistantAnswer(n.meta(p, st))); got != final {
+		t.Fatalf("push row = %q, want %q", got, final)
+	}
+}

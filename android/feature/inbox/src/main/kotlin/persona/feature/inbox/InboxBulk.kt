@@ -7,19 +7,27 @@ import persona.core.domain.inbox.InboxRowType
 import persona.core.inbox.*
 
 /**
- * The open hub items of what the page shows, each with the version it was listed at: Clean up all over the current
- * filter, section and search. Agents waiting for an answer are not the inbox's to file, and folded sections count (their header
- * says how many they hold).
+ * The open hub items of what the page shows, with their listed versions and owning managers. Agents waiting for an
+ * answer are not the inbox's to file, and folded sections count (their header says how many they hold).
  */
 internal fun bulkTargets(groups: List<InboxGroup>, records: Map<String, InboxRecord>): List<InboxDoneTarget> =
     groups.filter { it.id != "done" }.flatMap { it.rows }
         .filter { it.type == InboxRowType.Item }
-        .mapNotNull { row -> records[row.id]?.item?.takeIf { !it.isDone } }
-        .distinctBy { it.id }
-        .map { InboxDoneTarget(it.id, it.version) }
+        .mapNotNull { row -> records[row.id]?.takeUnless { it.item.isDone } }
+        .distinctBy { it.item.id }
+        .map(InboxRecord::doneTarget)
+
+internal fun InboxRecord.doneTarget(): InboxDoneTarget = InboxDoneTarget(item.id, item.version, manager)
 
 /** The current view in words, for saying what Clean up all covers; null for the whole inbox. */
-internal fun bulkScope(res: Resources, section: String, sourceLabel: String?, kindLabel: String?, query: String): String? =
+internal fun bulkScope(
+    res: Resources,
+    section: String,
+    sourceLabel: String?,
+    kindLabel: String?,
+    query: String,
+    folderLabel: String? = null,
+): String? =
     listOfNotNull(
         when (section) {
             "action" -> res.getString(R.string.inbox_bay_needs_you); "fyi" -> res.getString(R.string.inbox_group_fyi)
@@ -27,6 +35,7 @@ internal fun bulkScope(res: Resources, section: String, sourceLabel: String?, ki
         },
         sourceLabel?.takeIf { it.isNotBlank() },
         kindLabel?.takeIf { it.isNotBlank() },
+        folderLabel?.takeIf { it.isNotBlank() },
         query.trim().takeIf { it.isNotEmpty() }?.let { res.getString(R.string.inbox_bulk_search, it) },
     ).joinToString(" · ").ifEmpty { null }
 

@@ -13,7 +13,7 @@ import { SidebarIconsRow } from "./LookSettings";
 let host: HTMLDivElement;
 let root: Root;
 const radios = () => [...host.querySelectorAll<HTMLButtonElement>("[role=radio]")];
-const checked = () => radios().find((r) => r.getAttribute("aria-checked") === "true")?.textContent;
+const checked = () => radios().find((r) => r.getAttribute("aria-checked") === "true")?.getAttribute("aria-label");
 
 beforeEach(() => {
   localStorage.clear();
@@ -31,8 +31,8 @@ afterEach(async () => {
 describe("Sidebar icons", () => {
   it("is Monochrome until Colored is chosen, and Monochrome again stores nothing", () => {
     act(() => root.render(<SidebarIconsRow />));
-    expect(host.querySelector("[data-settings-row=sidebar-icons]")?.textContent).toContain("侧栏图标");
-    expect(radios().map((r) => r.textContent)).toEqual(["单色", "彩色"]);
+    expect(host.querySelector("[data-settings-row=sidebar-icons]")?.textContent).toContain("侧栏图标配色");
+    expect(radios().map((r) => r.getAttribute("aria-label"))).toEqual(["单色", "彩色"]);
     expect(checked()).toBe("单色");
     act(() => radios()[1].click());
     expect(checked()).toBe("彩色");
@@ -44,12 +44,12 @@ describe("Sidebar icons", () => {
   });
 
   it.each([
-    ["en", "Sidebar icons", ["Monochrome", "Colored"]],
-    ["ja", "サイドバーのアイコン", ["モノクロ", "カラー"]],
+    ["en", "Sidebar icon colors", ["Monochrome", "Colored"]],
+    ["ja", "サイドバーのアイコン色", ["モノクロ", "カラー"]],
   ] as const)("is named in %s", async (lang, name, choices) => {
     await initI18n(lang);
     act(() => root.render(<SidebarIconsRow />));
     expect(host.textContent).toContain(name);
-    expect(radios().map((r) => r.textContent)).toEqual(choices);
+    expect(radios().map((r) => r.getAttribute("aria-label"))).toEqual(choices);
   });
 });

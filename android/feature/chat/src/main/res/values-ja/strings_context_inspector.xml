@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_context_inspector_open">コンテキストの内訳を見る</string>
+    <string name="chat_context_inspector_open_subtitle">読み込み済みメッセージから推定</string>
+    <string name="chat_context_inspector_title">コンテキスト検査</string>
+    <string name="chat_context_inspector_preview_title">内容プレビュー</string>
+    <string name="chat_context_inspector_back">戻る</string>
+    <string name="chat_context_inspector_overview_label">読み込み済みの推定</string>
+    <string name="chat_context_inspector_window_summary">ウィンドウ: %1$s / %2$s（%3$d%%）</string>
+    <string name="chat_context_inspector_reported_only">報告済み: %1$s</string>
+    <string name="chat_context_inspector_loaded_tokens">約 %1$s トークン</string>
+    <string name="chat_context_inspector_tokens_share">約 %1$s・%2$s</string>
+    <string name="chat_context_inspector_not_reported">未報告</string>
+    <string name="chat_context_inspector_unmeasured">未測定</string>
+    <string name="chat_context_inspector_bucket_system_and_rules">システムとルール</string>
+    <string name="chat_context_inspector_bucket_tools_and_mcp">ツールと MCP</string>
+    <string name="chat_context_inspector_bucket_persona_context">Persona コンテキスト</string>
+    <string name="chat_context_inspector_bucket_turns_and_outputs">ターンと出力</string>
+    <string name="chat_context_inspector_scope_note">読み込み済みのメッセージのみから推定しています。サーバー側のシステムプロンプト、組み込みツールスキーマ、キャッシュ境界は公開されません。</string>
+    <string name="chat_context_inspector_limited_note">以前の履歴が未読み込み、または長い項目に上限が適用されている場合があります。残りのテキストは推定合計に含まれます。</string>
+    <string name="chat_context_inspector_largest_section">占有量の大きい項目</string>
+    <string name="chat_context_inspector_categories_section">カテゴリ別内訳</string>
+    <string name="chat_context_inspector_empty_all">検査できる読み込み済みメッセージはまだありません。</string>
+    <string name="chat_context_inspector_empty_bucket">このカテゴリに表示できる項目はありません。</string>
+    <string name="chat_context_inspector_kind_runtime">ランタイム基準値</string>
+    <string name="chat_context_inspector_kind_system">システム</string>
+    <string name="chat_context_inspector_kind_tools">観測されたツール</string>
+    <string name="chat_context_inspector_kind_context">挿入コンテキスト</string>
+    <string name="chat_context_inspector_kind_recovery">復元</string>
+    <string name="chat_context_inspector_kind_user">ユーザー</string>
+    <string name="chat_context_inspector_kind_assistant">アシスタント</string>
+    <string name="chat_context_inspector_kind_thinking">思考</string>
+    <string name="chat_context_inspector_kind_tool">ツール</string>
+    <string name="chat_context_inspector_kind_other">その他</string>
+    <string name="chat_context_inspector_runtime_missing">サーバー内部のプロンプトや組み込みスキーマは公開されておらず、内容は取得できません。</string>
+    <string name="chat_context_inspector_tools_missing">読み込み済みの呼び出しで確認されたツール名のみを表示します。インストール済み一覧やスキーマではありません。呼び出し内容は「ターンと出力」に含まれます。</string>
+    <string name="chat_context_inspector_overflow_note">応答性を保つため、残りの読み込み済み項目をまとめています。</string>
+    <string name="chat_context_inspector_payload_missing">この項目にはプレビュー可能なテキスト内容がありません。</string>
+    <string name="chat_context_inspector_truncated">快適に表示するため、プレビューを最大 %1$d 文字・%2$d 行に制限しています。</string>
+    <string name="chat_context_inspector_copy">コピー</string>
+    <string name="chat_context_inspector_copied">プレビューをコピーしました</string>
+    <string name="chat_context_inspector_jump">メッセージへ移動</string>
+    <string name="chat_context_inspector_jump_unavailable">この項目は単一の表示メッセージに対応しないため移動できません。</string>
+    <string name="chat_context_inspector_bar_segment_cd">%1$s: %2$s</string>
+    <string name="chat_context_inspector_item_count">%1$d 件</string>
+</resources>

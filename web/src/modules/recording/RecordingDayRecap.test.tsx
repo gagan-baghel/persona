@@ -22,6 +22,7 @@ const minutesPath = `/api/v1/recordings/${id}/minutes`;
 // 08:00 in Tokyo: the recap and transcript read the recording's own clock, whatever zone the test runs in.
 const started = "2026-11-11T08:00:00+09:00";
 let requests: Request[];
+const TODO_LIST_READ = "/api/v1/todos?closed_limit=20&fields=list";
 let host: HTMLDivElement;
 let root: Root;
 const saved = vi.fn();
@@ -78,7 +79,11 @@ beforeEach(async () => {
   setRosterDefault("assistant");
   vi.clearAllMocks();
   requests = [];
-  vi.stubGlobal("fetch", vi.fn((url: string, init: RequestInit) => new Promise<Response>((resolve) => requests.push({ url, init, resolve }))));
+  // The store re-reads the to-do list whenever the tab comes back (#24205): that read is the store's, not the page's, so
+  // it stays out of `requests`.
+  vi.stubGlobal("fetch", vi.fn((url: string, init: RequestInit) => new Promise<Response>((resolve) => {
+    if (url !== TODO_LIST_READ) requests.push({ url, init, resolve });
+  })));
   vi.stubGlobal("navigator", { clipboard: { writeText: clipboard } });
   Object.defineProperty(HTMLElement.prototype, "scrollTo", { value: scroll, configurable: true });
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);

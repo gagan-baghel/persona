@@ -16,7 +16,7 @@ export interface PaneRef {
 
 /** A panel that belongs to a conversation (files / Git / subagent) is only meant for that one; the others (a link, a task…) go anywhere. */
 function fits(panel: Panel, pane: PaneRef | undefined): boolean {
-  if (panel.kind === "files" || panel.kind === "git") return Boolean(pane && panel.mid === pane.mid && panel.sid === pane.sid);
+  if (panel.kind === "files" || panel.kind === "git" || panel.kind === "overview") return Boolean(pane && panel.mid === pane.mid && panel.sid === pane.sid);
   if (panel.kind === "subagent") {
     const pMid = panel.parentMid ?? panel.mid;
     const pSid = panel.parentSid ?? splitSubagentLink(panel.sid)?.parent;
@@ -27,11 +27,13 @@ function fits(panel: Panel, pane: PaneRef | undefined): boolean {
 
 /**
  * ⌘B: an open panel closes (and is remembered); with none open, the one just closed comes back if it still fits the
- * page, else the conversation's files (`cwd`: its directory; the terminal is the page's own view now, ⌘J). null: nothing to open.
+ * page, else the conversation's files (`cwd`: its directory; the terminal is the page's own view now, ⌘J), or with the
+ * right-hand workspace on (`overview`, #30419) its overview, the workspace's first tab. null: nothing to open.
  */
-export function panelToggle(current: Panel | null, last: Panel | null, pane: PaneRef | undefined, cwd?: string): { close: true } | { open: Panel } | null {
+export function panelToggle(current: Panel | null, last: Panel | null, pane: PaneRef | undefined, cwd?: string, overview?: boolean): { close: true } | { open: Panel } | null {
   if (current) return { close: true };
   if (last && fits(last, pane)) return { open: last };
+  if (pane && overview) return { open: { kind: "overview", mid: pane.mid, sid: pane.sid } };
   return pane && cwd ? { open: { kind: "files", mid: pane.mid, sid: pane.sid, cwd } } : null;
 }
 
@@ -55,7 +57,11 @@ export function machineStops(tree: HerdrMachine): { sids: string[]; to: Route }[
     ...sp.loose.map((s) => ({ sids: [s.session_id], to: paneRoute(s) })),
     ...sp.children.flatMap(walk),
   ];
-  return [...tree.spaces.flatMap(walk), ...tree.other.map((s) => ({ sids: [s.session_id], to: paneRoute(s) }))];
+  return [
+    ...tree.ats.map((s) => ({ sids: [s.session_id], to: { name: "session", mid: s.machine_id, sid: s.session_id } as Route })),
+    ...tree.spaces.flatMap(walk),
+    ...tree.other.map((s) => ({ sids: [s.session_id], to: paneRoute(s) })),
+  ];
 }
 
 /** ⌘⌥← / →: the tab before / after the one on the page, on the same machine, wrapping round; undefined when there is none to go to. */

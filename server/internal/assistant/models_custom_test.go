@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_models
+
 package assistant
 
 import (
@@ -6,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
-	"slices"
 	"strings"
 	"testing"
 
@@ -16,155 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// customIDs are the ids of a /model list's custom entries, in order.
-func customIDs(res proto.LauncherModels) []string {
-	var out []string
-	for _, m := range res.Models {
-		if m.Custom {
-			out = append(out, m.ID)
-		}
-	}
-	return out
-}
-
-func machineModels(t *testing.T, s *Service, machine, launcher string) proto.LauncherModels {
-	t.Helper()
-	r := request(s, "GET", "/api/v1/machines/"+machine+"/launchers/"+launcher+"/models", "")
-	if r.Code != http.StatusOK {
-		t.Fatalf("models: %d %s", r.Code, r.Body.String())
-	}
-	var res proto.LauncherModels
-	if err := json.Unmarshal(r.Body.Bytes(), &res); err != nil {
-		t.Fatal(err)
-	}
-	return res
-}
-
-// A typed model id that ran is remembered for its machine and launcher (#1644): not one the launcher lists itself (an
-// alias, an id, what an alias resolves to), not one that is no model id, most recent first, at most maxCustomModels; the
-// /model list offers them after its own as custom entries, and Forget drops one.
-func TestCustomModelsRememberedPerMachineAndLauncher(t *testing.T) {
-	ctx := context.Background()
-	s, f, _ := modelService(t)
-	f.agentModels = map[string][]proto.AgentModel{"work": {{ID: "default", Default: true, Resolved: "claude-x-1"}, {ID: "opus"}}}
-	used := func(machine, launcher, model string) {
-		s.ModelUsed(ctx, assistantwire.ModelUsed{MachineID: machine, Launcher: launcher, Model: model})
-	}
-	used("server", "work", "opus")       // listed
-	used("server", "work", "claude-x-1") // what default resolves to
-	used("server", "work", "a b")        // no model id
-	used("server", "work", "")
-	used("server", "", "gw/x")
-	if got := s.customModels(ctx, "server", "work"); len(got) != 0 {
-		t.Fatalf("remembered what needs no typing or is no id: %v", got)
-	}
-	used("server", "work", " gw/model-x ")
-	used("server", "work", "gw/model-y")
-	used("server", "work", "gw/model-x") // again: first again, once
-	used("server", "other", "gw/model-z")
-	used("box", "work", "gw/model-w")
-	if got := s.customModels(ctx, "server", "work"); fmt.Sprint(got) != "[gw/model-x gw/model-y]" {
-		t.Fatalf("server/work: %v", got)
-	}
-	if got := s.customModels(ctx, "server", "other"); fmt.Sprint(got) != "[gw/model-z]" {
-		t.Fatalf("server/other: %v", got)
-	}
-
-	res := machineModels(t, s, "server", "work")
-	if ids := customIDs(res); fmt.Sprint(ids) != "[gw/model-x gw/model-y]" || len(res.Models) != 4 || res.Models[0].ID != "default" || res.Models[1].ID != "opus" {
-		t.Fatalf("list: %+v", res.Models)
-	}
-	if m := res.Models[2]; m.Name != "gw/model-x" || m.Description == "" || m.Default || len(m.Efforts) != 0 {
-		t.Fatalf("a custom entry: %+v", m)
-	}
-	// It counts as the launcher's for a message that carries it over (sendModel).
-	if !s.launcherHasModel(ctx, "server", "work", "gw/model-y") || s.launcherHasModel(ctx, "server", "work", "gw/never") {
-		t.Fatal("launcherHasModel and the remembered ids")
-	}
-
-	// At most maxCustomModels per machine and launcher: the oldest goes; the others' stay.
-	for i := range maxCustomModels + 2 {
-		used("server", "work", fmt.Sprintf("gw/m-%d", i))
-	}
-	got := s.customModels(ctx, "server", "work")
-	if len(got) != maxCustomModels || got[0] != fmt.Sprintf("gw/m-%d", maxCustomModels+1) || slices.Contains(got, "gw/model-x") {
-		t.Fatalf("capped: %v", got)
-	}
-	if fmt.Sprint(s.customModels(ctx, "server", "other")) != "[gw/model-z]" || fmt.Sprint(s.customModels(ctx, "box", "work")) != "[gw/model-w]" {
-		t.Fatal("another machine's or launcher's went too")
-	}
-
-	// Forget: that one, there; forgetting again or one never typed is no error; a bad id is refused.
-	forget := func(machine, launcher, model string) int {
-		return request(s, "DELETE", "/api/v1/machines/"+machine+"/launchers/"+launcher+"/models/custom?model="+url.QueryEscape(model), "").Code
-	}
-	if c := forget("server", "work", got[0]); c != http.StatusOK || slices.Contains(s.customModels(ctx, "server", "work"), got[0]) ||
-		len(s.customModels(ctx, "server", "work")) != maxCustomModels-1 {
-		t.Fatalf("forget: %d %v", c, s.customModels(ctx, "server", "work"))
-	}
-	if c := forget("server", "work", got[0]); c != http.StatusOK {
-		t.Fatalf("forget again: %d", c)
-	}
-	if c := forget("server", "work", "a b"); c != http.StatusBadRequest {
-		t.Fatalf("forget a bad id: %d", c)
-	}
-	if c := forget("box", "work", "gw/model-w"); c != http.StatusOK || len(s.customModels(ctx, "box", "work")) != 0 {
-		t.Fatalf("forget on box: %d", c)
-	}
-	r := request(s, "DELETE", "/api/v1/machines/server/launchers/other/models/custom?model=gw/model-z", "")
-	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"ok":true`) {
-		t.Fatalf("forget answer: %d %s", r.Code, r.Body.String())
-	}
-}
-
-// The ids remembered on one machine are not another's, and a list that already has one shows it once, as its own.
-func TestCustomModelsMergedOnce(t *testing.T) {
-	ctx := context.Background()
-	s, f, _ := modelService(t)
-	f.agentModels = map[string][]proto.AgentModel{"work": {{ID: "opus"}}}
-	s.ModelUsed(ctx, assistantwire.ModelUsed{MachineID: "server", Launcher: "work", Model: "gw/new"})
-	f.agentModels["work"] = []proto.AgentModel{{ID: "opus"}, {ID: "gw/new", Name: "New"}} // the gateway lists it now
-	res := s.withCustomModels(ctx, "server", "work", proto.LauncherModels{Agent: "claude", Models: f.agentModels["work"]})
-	if len(res.Models) != 2 || res.Models[1].Custom || res.Models[1].Name != "New" {
-		t.Fatalf("listed twice: %+v", res.Models)
-	}
-	if res := s.withCustomModels(ctx, "elsewhere", "work", proto.LauncherModels{Agent: "claude", Models: []proto.AgentModel{}}); len(res.Models) != 0 {
-		t.Fatalf("another machine's: %+v", res.Models)
-	}
-}
-
-// A typed id is only for a launcher whose agent would start with it (#1644): Claude Code or Codex, with no --model of
-// the launcher's own over it. Another agent's list (empty: the apps show no model row) and a locked one get no custom
-// entries, and an id used with them is not remembered.
-func TestCustomModelsOnlyWhereATypedModelReachesTheAgent(t *testing.T) {
-	ctx := context.Background()
-	s, f, _ := modelService(t)
-	f.agentModels = map[string][]proto.AgentModel{"work": {{ID: "opus"}}, "codex-w": {{ID: "gpt-x"}}}
-	f.modelsLocked = map[string]string{"fixed": "the launcher sets its own --model"}
-	for _, launcher := range []string{"gemini-w", "fixed", "work", "codex-w"} {
-		s.ModelUsed(ctx, assistantwire.ModelUsed{MachineID: "server", Launcher: launcher, Model: "gw/typed"})
-	}
-	for launcher, want := range map[string]string{"gemini-w": "[]", "fixed": "[]", "work": "[gw/typed]", "codex-w": "[gw/typed]"} {
-		if got := s.customModels(ctx, "server", launcher); fmt.Sprint(got) != want {
-			t.Errorf("%s remembered %v, want %s", launcher, got, want)
-		}
-	}
-	// Remembered before (an older hub, a launcher changed since): not offered where it would not reach the agent.
-	s.ModelUsed(ctx, assistantwire.ModelUsed{MachineID: "server", Launcher: "work", Model: "gw/other"})
-	for _, res := range []proto.LauncherModels{{Agent: "gemini", Models: []proto.AgentModel{}}, {Agent: "agy", Models: []proto.AgentModel{}},
-		{Agent: "claude", Models: []proto.AgentModel{{ID: "opus"}}, Locked: "fixed"}} {
-		if got := s.withCustomModels(ctx, "server", "work", res); len(got.Models) != len(res.Models) {
-			t.Errorf("%+v got custom entries: %+v", res, got.Models)
-		}
-	}
-	if got := customIDs(machineModels(t, s, "server", "fixed")); len(got) != 0 {
-		t.Fatalf("the locked launcher's list: %v", got)
-	}
-	if got := customIDs(machineModels(t, s, "server", "codex-w")); fmt.Sprint(got) != "[gw/typed]" {
-		t.Fatalf("codex's list: %v", got)
-	}
-}
 
 // A launcher purpose configured before the rule with a model that is no id (#1644) runs on the launcher's default
 // instead of failing every run, the main chat's included. An edit that keeps it is refused naming it (the node would
@@ -175,7 +26,7 @@ func TestOldConfiguredModelThatIsNoID(t *testing.T) {
 	f.launcherList = []proto.Launcher{{Name: "claude"}}
 	f.agentModels = map[string][]proto.AgentModel{"claude": {{ID: "opus"}}}
 	for _, id := range []string{"agent.new", "assistant"} {
-		if err := s.saveModelRecord(ctx, id, 0, ModelBinding{Provider: "launcher.claude", Model: "old model+x"}); err != nil {
+		if err := s.models().SaveModelRecord(ctx, id, 0, ModelBinding{Provider: "launcher.claude", Model: "old model+x"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -184,7 +35,7 @@ func TestOldConfiguredModelThatIsNoID(t *testing.T) {
 		t.Fatalf("New Agent on the old record: %v %v", p, err)
 	}
 	params := map[string]any{}
-	if err := s.applyModel(ctx, "assistant", params); err != nil || params["model"] != nil {
+	if err := s.models().ApplyModel(ctx, "assistant", params); err != nil || params["model"] != nil {
 		t.Fatalf("the main chat on the old record: %v %v", params, err)
 	}
 	// This start's own pick is still held to the rule.
@@ -231,9 +82,9 @@ func TestModelRefusalInTheAppsLanguage(t *testing.T) {
 	}
 }
 
-// A message to one of the assistant's conversations with a model picked in its chip keeps it though the launcher's
-// list does not have it (#1644); a pick that is no model id is refused; a model only carried over from what the
-// conversation ran is still dropped when the list has it no more, unless the user typed it there before.
+// A model only carried over from what a conversation ran is dropped when the launcher's list has it no more, unless the
+// user typed it there before; one picked in the chip is kept though the list lacks it (#1644), and stays the
+// conversation's pick (#26324, so it goes last); a pick that is no model id is refused.
 func TestSendParamsKeepsATypedModel(t *testing.T) {
 	ctx := context.Background()
 	f := newFakeHub().withMachine()
@@ -243,7 +94,20 @@ func TestSendParamsKeepsATypedModel(t *testing.T) {
 	f.agentModels = map[string][]proto.AgentModel{"side-l": {{ID: "m"}}}
 	s := newTestService(t, f)
 
-	p, err := s.SendParams(ctx, SendParams{MachineID: "server", SessionID: "side", Params: map[string]any{"text": "hi", "launcher": "side-l", "model": " gw/typed "}})
+	p, err := s.SendParams(ctx, SendParams{MachineID: "server", SessionID: "side", Params: map[string]any{"text": "hi"}})
+	if err != nil || p["model"] != nil {
+		t.Fatalf("a carried-over model the list dropped: %v %v", p, err)
+	}
+	p, err = s.SendParams(ctx, SendParams{MachineID: "server", SessionID: "synth", Params: map[string]any{"text": "hi"}})
+	if err != nil || p["model"] != nil {
+		t.Fatalf("a carried-over model that is no id: %v %v", p, err)
+	}
+	s.models().ModelUsed(ctx, assistantwire.ModelUsed{MachineID: "server", Launcher: "side-l", Model: "gw/dropped"}) // typed there before
+	p, err = s.SendParams(ctx, SendParams{MachineID: "server", SessionID: "side", Params: map[string]any{"text": "hi"}})
+	if err != nil || p["model"] != "gw/dropped" {
+		t.Fatalf("a carried-over model the user typed: %v %v", p, err)
+	}
+	p, err = s.SendParams(ctx, SendParams{MachineID: "server", SessionID: "side", Params: map[string]any{"text": "hi", "launcher": "side-l", "model": " gw/typed "}})
 	if err != nil || p["launcher"] != "side-l" || p["model"] != "gw/typed" || p["model_fingerprint"] == nil {
 		t.Fatalf("a typed pick: %v %v", p, err)
 	}
@@ -255,19 +119,6 @@ func TestSendParamsKeepsATypedModel(t *testing.T) {
 		if p, err := s.SendParams(ctx, SendParams{MachineID: "server", SessionID: "side", Params: map[string]any{"text": "hi", "model": bad}}); err == nil {
 			t.Fatalf("%q went through: %v", bad, p)
 		}
-	}
-	p, err = s.SendParams(ctx, SendParams{MachineID: "server", SessionID: "side", Params: map[string]any{"text": "hi"}})
-	if err != nil || p["model"] != nil {
-		t.Fatalf("a carried-over model the list dropped: %v %v", p, err)
-	}
-	p, err = s.SendParams(ctx, SendParams{MachineID: "server", SessionID: "synth", Params: map[string]any{"text": "hi"}})
-	if err != nil || p["model"] != nil {
-		t.Fatalf("a carried-over model that is no id: %v %v", p, err)
-	}
-	s.ModelUsed(ctx, assistantwire.ModelUsed{MachineID: "server", Launcher: "side-l", Model: "gw/dropped"}) // typed there before
-	p, err = s.SendParams(ctx, SendParams{MachineID: "server", SessionID: "side", Params: map[string]any{"text": "hi"}})
-	if err != nil || p["model"] != "gw/dropped" {
-		t.Fatalf("a carried-over model the user typed: %v %v", p, err)
 	}
 }
 

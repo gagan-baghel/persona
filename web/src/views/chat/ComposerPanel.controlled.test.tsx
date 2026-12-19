@@ -5,7 +5,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FsListing } from "../../lib/files";
 import type { Session } from "../../lib/types";
-import type { ComposerPanelHandle, ComposerPanelProps, MentionDirectoryLoader, MentionDirectoryRequest, MentionRow, MentionSource } from "./ComposerPanel";
+import type { ComposerPanelHandle, ComposerPanelProps, MentionDirectoryLoader, MentionDirectoryRequest, MentionRow, MentionSource } from "../shell/chat/ComposerPanel";
+import { planComposerBuckets } from "./composer-layout/resolve";
+import { uIPlacementID, uIPlacementRegionID, uIPlacementScope } from "../../lib/ui-placements-wire";
 import type { SkillCatalogState } from "./useSkillCatalog";
 
 const mocks = vi.hoisted(() => ({
@@ -21,6 +23,10 @@ vi.mock("../../lib/api", async (orig) => ({
 }));
 vi.mock("../../lib/store", () => ({
   useStore: (selector: (s: unknown) => unknown) => mocks.useStore(selector),
+  // the panel's placements (#29317) load ui-placements-client, which subscribes to these when it loads; no test sends one
+  onHubEvent: () => () => {},
+  onUIPlacementMessage: () => () => {},
+  onAppSocket: () => () => {},
 }));
 vi.mock("./useSkillCatalog", () => ({
   useSkillCatalog: (...args: unknown[]) => mocks.useSkillCatalog(...(args as [])),
@@ -29,7 +35,8 @@ vi.mock("../../lib/back-close", () => ({
   useCloseOnBack: (...args: unknown[]) => mocks.useCloseOnBack(...args),
 }));
 
-const { ComposerPanel } = await import("./ComposerPanel");
+const { ComposerPanel } = await import("../shell/chat/ComposerPanel");
+const { AssistantComposerPanel } = await import("./AssistantComposerPanel");
 const { t } = await import("../../i18n");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -101,6 +108,54 @@ afterEach(() => {
 });
 
 describe("ComposerPanel with controlled props", () => {
+  it("puts roles first for a typed mention and matches purpose after names and handles", async () => {
+    mocks.api.mockResolvedValue({ roles: {
+      review: { display_name: "Deep review", description: "Review checks first." },
+      checks: {
+        display_name: "Quick checks", description: " ",
+        effective_resolved: { model_name: "Quick model", model: "quick-model-id" },
+      },
+    } });
+    const handle = createRef<ComposerPanelHandle>();
+    const props: ComposerPanelProps = {
+      from: "at", attach: "files", source: { files: () => [], roles: true, sessions: false },
+      handle, onPick: vi.fn(), onClose: vi.fn(),
+    };
+    await mount(props);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(options().map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Review checks first."),
+      expect.stringContaining("Quick model"),
+      t("chat-composerpanel.add_files"),
+    ]);
+    expect(options()[1].textContent).toContain("@checks");
+    expect(options()[1].textContent).not.toContain("quick-model-id");
+
+    await mount({ ...props, query: "checks" });
+    expect(options().map((row) => row.textContent)).toEqual([
+      expect.stringContaining("@Quick checks"),
+      expect.stringContaining("@Deep review"),
+    ]);
+    act(() => { expect(handle.current?.key("Enter")).toBe(true); });
+    expect(props.onPick).toHaveBeenLastCalledWith({ kind: "row", row: expect.objectContaining({ handle: "checks" }) });
+
+    await mount({ ...props, from: "plus" });
+    expect(options()[0].textContent).toBe(t("chat-composerpanel.add_files"));
+  });
+
+  it.each(["at", "plus"] as const)("keeps role suggestions and their request off with the feature disabled in %s", async (from) => {
+    const source: MentionSource = { files: () => [], sessions: false };
+    const props: ComposerPanelProps = { from, source, attach: "files", onPick: vi.fn(), onClose: vi.fn() };
+    await mount(props);
+    expect(options().map((row) => row.textContent)).toContain(t("chat-composerpanel.add_files"));
+    expect(mocks.api).not.toHaveBeenCalled();
+
+    await act(async () => root.render(<AssistantComposerPanel {...props} source={{ ...source, workspaces: true }} machines={[]} workspaces={[]} />));
+    await act(async () => vi.dynamicImportSettled());
+    expect(options().map((row) => row.textContent)).toContain(t("chat-composerpanel.add_files"));
+    expect(mocks.api).not.toHaveBeenCalled();
+  });
+
   it("renders explicit rows, loading, skill status, controlled search, and keyboard actions without touching default singletons", async () => {
     const onPick = vi.fn();
     const onClose = vi.fn();
@@ -451,4 +506,41 @@ describe("ComposerPanel default compatibility", () => {
     act(() => option("src/")!.querySelector<HTMLElement>("[data-browse-folder]")!.click());
     expect(searchInput()!.value).toBe("src/");
   });
+});
+
+it("admits only registered + categories, preserving data rows on older hubs and in searches", async () => {
+  const toContext = () => ({ kind: "context" as const, title: "", text: "", url: "" });
+  const rows: MentionRow[] = [
+    { kind: "role", id: "r1", name: "@writer", handle: "writer", detail: "" },
+    { kind: "role", id: "r2", name: "@editor", handle: "editor", detail: "" },
+    { kind: "workspace", id: "w", name: "Workspace A", detail: "", toContext,
+      workspace: { id: "w", machine_id: "box", source: "local", source_id: "w", title: "Workspace A", cwd: "/work" } },
+    { kind: "direction", id: "d", name: "Direction A", detail: "", toContext },
+    { kind: "repository", id: "repo", name: "Repo A", detail: "", toContext,
+      repository: { id: "repo", provider: "git", path: "example/project", canonical_url: "" } },
+    { kind: "file", id: "f", name: "notes.md", detail: "", dir: false, insert: "@notes.md" },
+    { kind: "session", id: "s", name: "Session A", detail: "", session: makeSession("s"), toContext },
+    // Simulate a supplier newer than the host.
+    { kind: "future", id: "new", name: "New tool", detail: "" } as unknown as MentionRow,
+  ];
+  const props: ComposerPanelProps = { from: "plus", rows, onPick: vi.fn(), onClose: vi.fn(), attach: "files", plan: { on: false } };
+  await mount(props);
+  for (const name of ["writer", "editor", "Workspace A", "Direction A", "Repo A", "notes.md", "Session A"]) {
+    expect(option(name), name).toBeTruthy();
+  }
+  expect(option("New tool")).toBeUndefined();
+  const menuPlacements = planComposerBuckets([{
+    scope: uIPlacementScope("web:regular"), region_id: uIPlacementRegionID("core/composer.attachments-menu"),
+    entries: ["role", "workspace", "direction", "repository", "future"].map((kind) => ({
+      id: uIPlacementID("core/composer.reference-" + kind), binding: { hosts: ["web"] },
+      visibility: kind === "role" || kind === "future" ? "more" : "hidden",
+    })),
+  }], "assistant", true);
+  for (const search of ["", "query"]) {
+    await mount({ ...props, search, menuPlacements });
+    for (const name of ["Workspace A", "Direction A", "Repo A", "New tool"]) expect(option(name), name).toBeUndefined();
+    for (const name of ["writer", "editor", "notes.md", "Session A"]) expect(option(name), name).toBeTruthy();
+  }
+  act(() => option("editor")!.click());
+  expect(props.onPick).toHaveBeenCalledWith({ kind: "row", row: rows[1] });
 });

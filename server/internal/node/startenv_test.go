@@ -59,6 +59,7 @@ func wantStartEnv(t *testing.T, what, dir string, env map[string]any) {
 // tab.create into a workspace and workspace.create for a directory with none both carry startShellEnv
 // (host.EnvLauncher).
 func TestStartTabCarriesStartupEnv(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, 200*time.Millisecond, 200*time.Millisecond) // the fake shell never runs claude
@@ -117,6 +118,7 @@ func TestUserShellTabHasNoStartupEnv(t *testing.T) {
 // A herdr from before environment support refuses env as a field it does not know: the tab is made again without it
 // (herdr.Client's createWithEnv), and the start goes on in it.
 func TestHerdrRefusingEnvGetsTheTabWithout(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, 200*time.Millisecond, 200*time.Millisecond)
@@ -140,6 +142,7 @@ func TestHerdrRefusingEnvGetsTheTabWithout(t *testing.T) {
 // The Herdr App's new terminal for a start gets the app's terminal identity and the start's environment; one for the
 // user's own shell only the identity.
 func TestHerdrCoreStartTerminalEnv(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, _, hc, home := hcNode(t)
 	n.claudeStart, n.claudeReady = 200*time.Millisecond, 200*time.Millisecond
 	proj := mkdir(t, filepath.Join(home, "proj"))

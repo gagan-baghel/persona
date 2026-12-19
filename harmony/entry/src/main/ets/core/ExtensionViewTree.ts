@@ -24,6 +24,10 @@ export interface ExtensionUIActionSlot {
   action: ExtensionViewRecord;
 }
 
+export interface ExtensionUIPageActionSlot extends ExtensionUIActionSlot {
+  page: string;
+}
+
 const FRAME_BYTES: number = 1024 * 1024;
 const REQUEST_BYTES: number = 64 * 1024;
 const MAX_NODES: number = 300;
@@ -248,11 +252,37 @@ export function extensionUIActionSlotsForView(view: ExtensionViewRecord, rootKey
       const item = record(items[ii]), key = text(item, 'key') || itemKeyPrefix + String(si) + ':' + String(ii);
       slotsForNode(key, item, result);
       const type = text(item, 'type');
+      if (type === 'graph') for (const value of array(item['nodes']).slice(0, MAX_NODES)) {
+        const node = record(value), saved = action(node['action']);
+        if (text(node, 'id') && text(node, 'title') && text(saved, 'id')) result.push({ key: key, event: 'press', action: saved });
+      }
       if (type === 'grid' || type === 'carousel') for (let ti = 0; ti < array(item['tiles']).length; ti++) {
         const tile = record(array(item['tiles'])[ti]);
         slotsForNode(text(tile, 'key') || key + ':tile:' + String(ti), tile, result);
       }
     }
+  }
+  return result;
+}
+
+export function extensionUIActionSlotsAcrossPages(
+  rootView: ExtensionViewRecord,
+  rootKey: string,
+  sectionKeyPrefix: string = '@section:',
+  itemKeyPrefix: string = '@item:'
+): ExtensionUIPageActionSlot[] {
+  const result: ExtensionUIPageActionSlot[] = [];
+  const appendForPage = (pageName: string, pageView: ExtensionViewRecord): void => {
+    const slots = extensionUIActionSlotsForView(pageView, rootKey, sectionKeyPrefix, itemKeyPrefix);
+    for (let i = 0; i < slots.length; i++) {
+      result.push({ page: pageName, key: slots[i].key, event: slots[i].event, action: slots[i].action });
+    }
+  };
+  appendForPage('', rootView);
+  const pages = record(rootView['pages']);
+  for (const pageName of Object.keys(pages)) {
+    const pageView = record(pages[pageName]);
+    if (Object.keys(pageView).length > 0) appendForPage(pageName, pageView);
   }
   return result;
 }

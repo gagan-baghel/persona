@@ -1,0 +1,12 @@
+{
+  "opening": "Opening {name}…",
+  "opening_generic": "Opening file…",
+  "download_started": "Download started",
+  "download_hint": "If the download did not start automatically, use the button below.",
+  "download_again": "Download again",
+  "open_in_app": "Open in Persona",
+  "invalid_link": "This file link is not valid.",
+  "open_failed": "Could not open file: {error}",
+  "retry": "Retry",
+  "back_home": "Back to Persona"
+}

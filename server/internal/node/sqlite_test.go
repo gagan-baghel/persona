@@ -25,3 +25,14 @@ func sqlite3WithJSON(t *testing.T) string {
 	}
 	return sqlite
 }
+
+// sqliteWrite runs sql against db with the system sqlite3, waiting up to 5s for a lock as the Codex App's own writes
+// do. A test that writes while the node reads the same database (a watched chat's turns, a list being refreshed) would
+// otherwise fail at once with "database is locked" whenever the node's read is in flight: these test databases are
+// not in WAL mode, so a reader holds off a writer.
+func sqliteWrite(t *testing.T, db, sql string) {
+	t.Helper()
+	if out, err := exec.Command(sqlite3WithJSON(t), "-cmd", ".timeout 5000", db, sql).CombinedOutput(); err != nil {
+		t.Fatalf("sqlite3: %v: %s", err, out)
+	}
+}

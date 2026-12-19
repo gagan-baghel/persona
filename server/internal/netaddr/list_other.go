@@ -5,13 +5,10 @@ package netaddr
 import (
 	"fmt"
 	"net"
-	"net/netip"
 	"slices"
 )
 
-// List returns all local unicast interface addresses, including unsuitable
-// publication candidates. On non-Linux systems flags, scope and lifetimes are
-// unknown, and virtual interfaces are identified by conventional names only.
+// List uses interface names to identify virtual interfaces and leaves Linux-only metadata unknown.
 func List() ([]Addr, error) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
@@ -23,12 +20,13 @@ func List() ([]Addr, error) {
 		if err != nil {
 			return nil, fmt.Errorf("netaddr: interface addresses: %w", err)
 		}
+		virtual := virtualName(iface.Name)
 		for _, address := range addresses {
-			p, err := netip.ParsePrefix(address.String())
+			p, err := interfacePrefix(address)
 			if err != nil {
 				return nil, fmt.Errorf("netaddr: interface prefix: %w", err)
 			}
-			out = append(out, Addr{IP: p.Addr(), PrefixLen: p.Bits(), Interface: iface.Name, InterfaceIndex: iface.Index, InterfaceFlags: iface.Flags, Virtual: virtualName(iface.Name), Class: Classify(p.Addr())})
+			out = append(out, Addr{IP: p.Addr(), PrefixLen: p.Bits(), Interface: iface.Name, InterfaceIndex: iface.Index, InterfaceFlags: iface.Flags, Virtual: virtual, Class: Classify(p.Addr())})
 		}
 	}
 	slices.SortFunc(out, compareIdentity)

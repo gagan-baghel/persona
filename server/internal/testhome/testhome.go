@@ -44,6 +44,12 @@ const isolated = "PERSONA_TEST_HOME_ISOLATED"
 // TestMain that needs no database.
 func Active() bool { return os.Getenv(isolated) != "" }
 
+// PinnedGoEnv resolves the Go settings whose defaults live under HOME (GOENV, GOPATH, GOMODCACHE, GOCACHE) against
+// the current environment. A TestMain that redirects HOME itself calls this before the redirect and applies the
+// result, so `go` commands its tests spawn keep the developer's proxy, module and build caches instead of falling
+// back to an empty HOME (#5191).
+func PinnedGoEnv() map[string]string { return goEnv() }
+
 // Main runs run (os.Exit(testhome.Main(m.Run)), or around dbtest.Main) with a throw-away HOME and returns its exit
 // code, or 1 when the run left <HOME>/.persona behind.
 func Main(run func() int) int { return runIn(run, os.Stderr) }

@@ -1117,6 +1117,178 @@
           "agents_needs_you": 1
         }
       }
+    },
+    {
+      "name": "a_hub_without_the_feature_drops_its_views",
+      "description": "An authenticated hello without counts_view explicitly removes this hub's saved views. A separate paired hub keeps its views.",
+      "given": {
+        "kept": [
+          {
+            "hub": "hub-a",
+            "manager": "assistant",
+            "view": {
+              "epoch": "b7e1c2a9",
+              "rev": 5,
+              "as_of": 1795593605000,
+              "build": "1.0.0",
+              "counts": {
+                "agents_needs_you": {
+                  "n": 2,
+                  "more": 2
+                }
+              },
+              "totals": {
+                "agents_needs_you": 2
+              }
+            }
+          },
+          {
+            "hub": "hub-a",
+            "manager": "m-laptop",
+            "view": {
+              "epoch": "4f0d9e21",
+              "rev": 3,
+              "as_of": 1795593603000,
+              "build": "1.0.0",
+              "counts": {
+                "agents_needs_you": {
+                  "n": 1,
+                  "more": 1
+                }
+              },
+              "totals": {
+                "agents_needs_you": 1
+              }
+            }
+          },
+          {
+            "hub": "hub-b",
+            "manager": "assistant",
+            "view": {
+              "epoch": "9d2c41e7",
+              "rev": 2,
+              "as_of": 1795593602000,
+              "build": "1.0.0",
+              "counts": {
+                "agents_needs_you": {
+                  "n": 1,
+                  "more": 1
+                }
+              },
+              "totals": {
+                "agents_needs_you": 1
+              }
+            }
+          }
+        ]
+      },
+      "when": {
+        "event": "unsupported",
+        "hub": "hub-a"
+      },
+      "then": {
+        "kept": [
+          {
+            "hub": "hub-b",
+            "manager": "assistant",
+            "view": {
+              "epoch": "9d2c41e7",
+              "rev": 2,
+              "as_of": 1795593602000,
+              "build": "1.0.0",
+              "counts": {
+                "agents_needs_you": {
+                  "n": 1,
+                  "more": 1
+                }
+              },
+              "totals": {
+                "agents_needs_you": 1
+              }
+            }
+          }
+        ],
+        "totals": {
+          "agents_needs_you": 1
+        }
+      }
+    },
+    {
+      "name": "an_online_manager_without_the_flag_drops_its_view",
+      "description": "The hub still advertises counts_view, but the roster lists this manager online without the flag. Its view is dropped and the other manager's view is kept.",
+      "given": {
+        "kept": [
+          {
+            "hub": "hub-a",
+            "manager": "assistant",
+            "view": {
+              "epoch": "b7e1c2a9",
+              "rev": 5,
+              "as_of": 1795593605000,
+              "build": "1.0.0",
+              "counts": {
+                "agents_needs_you": {
+                  "n": 2,
+                  "more": 2
+                }
+              },
+              "totals": {
+                "agents_needs_you": 2
+              }
+            }
+          },
+          {
+            "hub": "hub-a",
+            "manager": "m-laptop",
+            "view": {
+              "epoch": "4f0d9e21",
+              "rev": 3,
+              "as_of": 1795593603000,
+              "build": "1.0.0",
+              "counts": {
+                "agents_needs_you": {
+                  "n": 1,
+                  "more": 1
+                }
+              },
+              "totals": {
+                "agents_needs_you": 1
+              }
+            }
+          }
+        ]
+      },
+      "when": {
+        "event": "unavailable",
+        "hub": "hub-a",
+        "manager": "m-laptop"
+      },
+      "then": {
+        "kept": [
+          {
+            "hub": "hub-a",
+            "manager": "assistant",
+            "view": {
+              "epoch": "b7e1c2a9",
+              "rev": 5,
+              "as_of": 1795593605000,
+              "build": "1.0.0",
+              "counts": {
+                "agents_needs_you": {
+                  "n": 2,
+                  "more": 2
+                }
+              },
+              "totals": {
+                "agents_needs_you": 2
+              }
+            }
+          }
+        ],
+        "totals": {
+          "agents_needs_you": 2
+        }
+      }
     }
   ]
 }

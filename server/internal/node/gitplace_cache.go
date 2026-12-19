@@ -10,7 +10,9 @@ const (
 	gitPlaceLimit = 1024
 	// A filesystem open can wait indefinitely for a mount or a privacy prompt.
 	// Optional labels must neither hold up inventory nor accumulate readers.
-	gitPlaceReaders = 4
+	gitPlaceReaders      = 4
+	gitPlaceStallAfter   = 200 * time.Millisecond
+	gitPlaceStalledLimit = 16
 )
 
 type gitPlaceEntry struct {
@@ -20,10 +22,12 @@ type gitPlaceEntry struct {
 }
 
 type gitPlaceCache struct {
-	mu      sync.Mutex
-	entries map[string]*gitPlaceEntry
-	active  int
-	read    func(string) gitPlace
+	mu         sync.Mutex
+	entries    map[string]*gitPlaceEntry
+	active     int
+	stalled    int
+	stallAfter time.Duration // 0 uses gitPlaceStallAfter
+	read       func(string) gitPlace
 }
 
 var gitPlaces = newGitPlaceCache(physicalGitPlace)
@@ -34,6 +38,16 @@ var physicalDirs = newGitPlaceCache(func(dir string) gitPlace { return gitPlace{
 
 func newGitPlaceCache(read func(string) gitPlace) *gitPlaceCache {
 	return &gitPlaceCache{entries: make(map[string]*gitPlaceEntry), read: read}
+}
+
+// peek returns the last completed labels for cwd, however old, and never starts a read (#29180).
+func (c *gitPlaceCache) peek(cwd string) gitPlace {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.entries[cwd]; e != nil {
+		return e.place
+	}
+	return gitPlace{}
 }
 
 // lookup returns the last completed labels immediately. A cold or stale lookup
@@ -61,21 +75,46 @@ func (c *gitPlaceCache) lookup(cwd string) gitPlace {
 					oldest, at = key, entry.at
 				}
 			}
-			delete(c.entries, oldest)
+			if oldest != "" {
+				delete(c.entries, oldest)
+			}
 		}
 		e = &gitPlaceEntry{}
 		c.entries[cwd] = e
 	}
 	e.pending = make(chan struct{})
 	c.active++
+	stallAfter := c.stallAfter
+	if stallAfter <= 0 {
+		stallAfter = gitPlaceStallAfter
+	}
 	go func() {
-		p := c.read(cwd)
-		c.mu.Lock()
-		e.place, e.at = p, time.Now()
-		close(e.pending)
-		e.pending = nil
-		c.active--
-		c.mu.Unlock()
+		var p gitPlace
+		var done, stalled bool
+		timer := time.AfterFunc(stallAfter, func() {
+			c.mu.Lock()
+			if !done && !stalled && c.stalled < gitPlaceStalledLimit {
+				stalled = true
+				c.active--
+				c.stalled++
+			}
+			c.mu.Unlock()
+		})
+		defer func() {
+			timer.Stop()
+			c.mu.Lock()
+			done = true
+			e.place, e.at = p, time.Now()
+			close(e.pending)
+			e.pending = nil
+			if stalled {
+				c.stalled--
+			} else {
+				c.active--
+			}
+			c.mu.Unlock()
+		}()
+		p = c.read(cwd)
 	}()
 	return e.place
 }

@@ -1,0 +1,59 @@
+# The task record tools' component mappings (internal/assistant/task/records, #7891; step 1 of the move plan on
+# #19908): the Core Task MCP tools that read and change a task's records, task_gates, task_links, task_decisions and
+# task_external_run, with their argument checks, the owner's confirmation before a change, and their replies.
+# Replay it from server/ on the commit before the move, after the preparation commit (ask the to-do book, the gates,
+# the decisions store and the outbound confirmation through the narrow root methods in records_wire.go):
+#   go run ./scripts/assistant_extract -set task_tool_records.go -field zzrecords \
+#     -to internal/assistant/task/records \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/records.map rewrite
+# Without -tests: no root test changes; the one root test that calls a tool itself (task_repository_links_test.go)
+# reaches it through the root's forwarder.
+# Then the hand edits, which the move's commit lists: the component holds no state, so the Service gains no field (the
+# rewrite leaves service.go alone and prints a TODO to construct s.zzrecords in New, which is not done) and
+# s.zzrecords.X becomes taskRecordsOf(s).X, a function, not a Service method, that makes the component at each use; the
+# generated zzrecords_wire.go folds into records_wire.go, whose adapter answers the Host itself, so the preparation's
+# narrow Service methods go; task_tools.go (#19908's lane) comes back from the commit before the move and calls the
+# root's one-line forwarders toolTaskGates, toolTaskLinks, toolTaskDecisions and toolTaskExternalRun; records/host.go
+# (the package doc, the layer, the Host over platform.Base, Component and New); records/shared.go (the copies the ident
+# lines below name, each naming its source); and the doc comments of the exported names. The component's own tests on
+# the platform's fake base come in the next commit.
+#
+# What stays in the root, and why: the rest of step 1 (task_reads.go, task_writes.go, task_links.go, task_stages.go,
+# task_stage_kind.go). They are the root's glue between the to-do book, the task view and revision books, the reports'
+# stage book, the fleet's interactions and the packages the Task Kernel already has (task/routes, task/projection,
+# task/taskapp): they read and write those books under their locks and the root's Todo, and task_writes.go and
+# task_links.go hold the root's side of taskapp's Host. Moving them needs those books behind a Host, which would name
+# the root's types or pass 30 methods.
+
+# The Service members the tools reach through their Host, under the names it gives them.
+host toolTask ToolTask
+host confirmToolWrite ConfirmToolWrite
+host outwardCall OutwardCall
+host readTaskGates TaskGates
+host addTaskGateRecord AddTaskGate
+host finishTodoBlocker FinishTaskGate
+host listTaskLinks TaskLinks
+host saveTaskLink SaveTaskLink
+host deleteTaskLink DeleteTaskLink
+host decisionStoreMissing DecisionStoreMissing
+host taskDecisions TaskDecisions
+host newTaskDecision NewTaskDecision
+host saveTaskDecision SaveTaskDecision
+host clearTaskExternalRun ClearTaskExternalRun
+host putTaskExternalRun PutTaskExternalRun
+
+# The task tools' argument and reply helpers (task_tools.go), the empty list a reply gives for none
+# (todo_context_handoff.go) and the external run's link and update modes (todo_external_run.go): copies in
+# records/shared.go under the same names.
+ident taskToolTarget taskToolTarget
+ident decodeTaskToolArgs decodeTaskToolArgs
+ident taskToolJSON taskToolJSON
+ident nonNilSlice nonNilSlice
+ident externalRunLink externalRunLink
+ident externalRunUpdate externalRunUpdate
+
+# What the rest of the package uses of the set, under the component's names.
+export toolTaskGates GatesTool
+export toolTaskLinks LinksTool
+export toolTaskDecisions DecisionsTool
+export toolTaskExternalRun ExternalRunTool

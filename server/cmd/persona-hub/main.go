@@ -37,8 +37,8 @@ func buildInfo() update.Build {
 // usage: the hub's commands without "hub " (persona-hub hub <command> works too: what the edge and older scripts run).
 const usage = `usage:
   persona-hub [run]         run the hub (config ~/.persona/hub.json); behind its edge on Linux and macOS
-  persona-hub switch [--binary <path>] [--prev <path>] [--timeout 8m] [--hub-only] | --status
-                           have the running edge switch to another binary, or say what serves now (docs/operations/hub-restart.md)
+  persona-hub switch [--binary <path>] [--prev <path>] [--timeout 8m] [--hub-only] | --to <slot> [--timeout 8m] [--hub-only] | --hold | --unhold | --status
+                           have the running edge switch to another binary or registered external slot, hold/unhold traffic, or say what serves now (docs/operations/hub-restart.md)
   persona-hub setup [--yes] [--listen :18660] [--tls :18662] [--outside] [--no-service | --manager-service] [--json]
                     [--lang en|zh-Hans|ja]
                            set this machine up as the hub (docs/assistant/onboarding.md); --lang: a new hub's language
@@ -55,6 +55,11 @@ const usage = `usage:
   persona-hub manager-code  a one-time code that binds the built-in manager's own service (service mode)
   persona-hub assistant-token
                            print a new bus token for an assistant run elsewhere (hub.json assistant.external)
+  persona-hub component-token <id> [name]
+                           issue or rotate a component bus token and print it
+  persona-hub carrier-token [id] [name]
+                           issue or rotate a carrier bus token and print it (default ID: carrier)
+  persona-hub upgrade check check this build against the local Hub databases (read only)
   persona-hub version [-v]  the version; -v adds the channel and build number`
 
 func isHelpArg(a string) bool {
@@ -67,7 +72,11 @@ func main() {
 	if len(args) > 0 && args[0] == "hub" { // persona-hub hub <command>: personad's form
 		args = args[1:]
 	}
-	if len(args) > 0 && (clitext.IsHelpArg(args[0]) || args[0] == "help") {
+	if len(args) > 0 && isHelpArg(args[0]) {
+		if len(args) > 1 {
+			finish(clitext.UsageError(usage))
+			return
+		}
 		fmt.Println(usage)
 		return
 	}
@@ -94,6 +103,8 @@ func main() {
 		err = clitext.UsageError(versionUsage)
 	case len(args) > 0 && args[0] == "update-watch": // the old binary watching an update come up (hub/selfupdate.go)
 		err = hubcli.UpdateWatch(ctx, args[1:])
+	case len(args) > 0 && args[0] == "upgrade":
+		err = hubcli.Upgrade(ctx, args[1:], os.Stdout)
 	default:
 		err = hubcli.Hub(ctx, buildInfo(), args)
 	}
@@ -102,6 +113,9 @@ func main() {
 
 // finish reports how a command ended: a usage mistake with exit 2, -h with 0, any other error fatally.
 func finish(err error) {
+	if errors.Is(err, hubcli.ErrUpgradeCheck) {
+		os.Exit(1) // the command already printed its verdict
+	}
 	var ue clitext.UsageError
 	if errors.As(err, &ue) {
 		fmt.Fprintln(os.Stderr, string(ue))

@@ -32,6 +32,7 @@
   --shadow-card: 0 0 0 1px rgba(0, 0, 0, 0.045);
   --shadow-raised: 0 0 0 1px var(--line), 0 4px 14px rgba(0, 0, 0, 0.07);
   --shadow-knob: 0 2px 4px rgba(0, 0, 0, 0.18), 0 1px 1px rgba(0, 0, 0, 0.08);
+  --min-toggle-target: 44px;
   --radius-control: 9px;
   --radius-card: 14px;
   --radius-hero-icon: 12.5px;
@@ -663,7 +664,9 @@ form { display: flex; flex-direction: column; gap: 10px; margin: 0; }
   cursor: pointer;
   line-height: 1.4;
 }
-.toggle-hint { margin-top: 3px; }
+.toggle-hint { display: block; margin-top: 3px; }
+#desktop-shortcuts .toggle-row { min-height: var(--min-toggle-target); cursor: pointer; }
+#desktop-shortcuts [role="alert"] { display: block; color: var(--red); }
 
 .switch {
   position: relative;

@@ -95,6 +95,52 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("Persona sidebar context", () => {
+  it.each([false, true])("targets the selected conversation without main-only actions (direction=%s)", async (leader) => {
+    const s = makeMainSession({ session_id: "side" });
+    getState().features.push("assistant_new_segment");
+    Object.assign(getState().assistant!, { leaders: leader ? ["side"] : [] });
+    const compact = vi.fn(async () => {});
+    let items: ConversationRowMenuViewProps["items"] = [];
+    act(() => root.render(<ConversationRowMenu s={s} main={false} leader={leader} anchor={anchor} onClose={vi.fn()}
+      deps={{ canDelete: false, menuDeps: { compact }, renderView: (view) => { items = view.items; return null; } }} />));
+    const keys = items.map((item) => item.key);
+    expect(keys.includes("conversation-project")).toBe(leader);
+    if (leader) expect(keys.slice(1, 3)).toEqual(["direction-detail", "conversation-project"]);
+    expect(keys).not.toContain("newmain");
+    expect(keys).not.toContain("clear");
+    const actions = items.find((item) => item.key === "context")?.children;
+    if (!Array.isArray(actions)) throw new Error("Missing Context submenu");
+    expect(actions.map((item) => item.key)).toEqual(["compact", "core/conversation.new-segment"]);
+    await actions[0].onSelect();
+    expect(compact).toHaveBeenCalledWith(s);
+    expect(actions[1].keepOpen).toBe(true);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ enabled: true, epoch: 1 })));
+    await act(async () => { actions[1].onSelect(); });
+    await act(async () => vi.dynamicImportSettled());
+    const text = document.querySelector('[role="dialog"]')?.textContent;
+    expect(text).toContain(t(leader ? "assistant-assistantchat.segment_direction" : "assistant-assistantchat.segment_body"));
+    expect(text).not.toContain(t("assistant-assistantchat.new_main_title"));
+  });
+
+  it("keeps a busy segment disabled and omits empty submenus and built-in actions", () => {
+    const s = makeMainSession({ session_id: "side", status: "working" });
+    let items: ConversationRowMenuViewProps["items"] = [];
+    const render = (builtIn = false) => act(() => root.render(
+      <ConversationRowMenu s={s} main={false} builtIn={builtIn} anchor={anchor} onClose={vi.fn()}
+        deps={{ canDelete: false, canMoveToDirection: false, renderView: (view) => { items = view.items; return null; } }} />,
+    ));
+    getState().features = ["assistant_new_segment"];
+    render();
+    expect(items.find((item) => item.key === "context")?.children).toMatchObject([{ key: "core/conversation.new-segment", disabled: true }]);
+    render(true);
+    expect(items.some((item) => item.key === "context")).toBe(false);
+    getState().features = [];
+    render();
+    expect(items.some((item) => item.key === "context")).toBe(false);
+  });
+});
+
 describe("ConversationRowMenu main-chat parity & ABA/scope races", () => {
   it("gates Compact, Clear, and New Main Chat on hub features in default store mode", () => {
     const s = makeMainSession();
@@ -102,7 +148,9 @@ describe("ConversationRowMenu main-chat parity & ABA/scope races", () => {
     getState().assistant = { machine_id: "hub", main: "main-1", conversations: [s] } as NonNullable<ReturnType<typeof getState>["assistant"]>;
 
     act(() => root.render(<ConversationRowMenu s={s} main anchor={anchor} onClose={vi.fn()} />));
-    const labelsWithFeatures = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent?.trim() ?? "");
+    const opened = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent?.trim() ?? "");
+    expect(opened[0]).toBe(t("conversation-menu.open_in_new_tab"));
+    const labelsWithFeatures = opened.slice(1);
     expect(labelsWithFeatures).toHaveLength(5);
     expect(labelsWithFeatures.slice(0, 3)).toEqual([
       t("assistant-assistantchat.compact"),
@@ -117,7 +165,7 @@ describe("ConversationRowMenu main-chat parity & ABA/scope races", () => {
       getState().features = [];
       root.render(<ConversationRowMenu s={s} main anchor={anchor} onClose={vi.fn()} />);
     });
-    const labelsDegraded = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent?.trim() ?? "");
+    const labelsDegraded = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent?.trim() ?? "").slice(1);
     expect(labelsDegraded).toHaveLength(2);
     expect(labelsDegraded[0]).toContain(t("conversation-menu.copy_id"));
     expect(labelsDegraded[1]).toContain(t("conversation-menu.end"));
@@ -166,7 +214,7 @@ describe("ConversationRowMenu main-chat parity & ABA/scope races", () => {
       );
 
     act(() => renderMenu());
-    expect(captured!.items.map((i) => i.key)).toEqual(["compact", "clear", "newmain", "copy", "end"]);
+    expect(captured!.items.map((i) => i.key)).toEqual(["open-tab", "compact", "clear", "newmain", "copy", "end"]);
 
     // Downgrade canNewMain before commit: stale onSelect fails closed.
     const staleNewMain = captured!.items.find((i) => i.key === "newmain")!;
@@ -395,6 +443,7 @@ describe("NewMainDialog transitions, 409 main_changed, and unmount/ABA races", (
 describe("clearMainContext busy tracking & scope-change fencing", () => {
   it("tracks in-flight clearing state and fences navigation/toasts when scope drifts mid-flight", async () => {
     const postGate = deferred<void>();
+    const post = vi.fn(() => postGate.promise);
     let scopeCurrent = true;
     const refresh = vi.fn(async () => {});
     const home = vi.fn();
@@ -402,7 +451,7 @@ describe("clearMainContext busy tracking & scope-change fencing", () => {
     const toast = vi.fn();
 
     const pending = clearMainContext("main-1", {
-      post: () => postGate.promise,
+      post,
       refresh,
       home,
       afterHome,
@@ -410,6 +459,7 @@ describe("clearMainContext busy tracking & scope-change fencing", () => {
       isScopeCurrent: () => scopeCurrent,
     });
     expect(isMainClearing("main-1")).toBe(true);
+    await vi.waitFor(() => expect(post).toHaveBeenCalledOnce());
     expect(mainCleared()).toBe(true);
 
     // Scope changes while request is in flight.

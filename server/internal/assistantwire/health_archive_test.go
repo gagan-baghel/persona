@@ -17,8 +17,8 @@ func TestHealthArchiveSampleCarriesTheContractFields(t *testing.T) {
 		Start: HealthArchiveAt(time.Date(2026, 11, 27, 1, 2, 3, 0, time.FixedZone("x", 3600))),
 		End:   HealthArchiveAt(time.Date(2026, 11, 27, 0, 2, 3, 456_000_000, time.UTC)),
 		TZ:    "Europe/Berlin", TZSource: HealthArchiveTZFromSample, Value: &v, Unit: "%",
-		SourceBundle: "com.apple.health.example", SourceName: "Apple Watch", SourceVer: "11.1",
-		Device:   HealthArchiveDevice{Name: "Apple Watch", Model: "Watch", Hardware: "Watch7,1", ProductType: "Watch7,1"},
+		SourceBundle: "com.apple.health.example", SourceName: "Apple Watch", SourceVer: "0.0",
+		Device:   HealthArchiveDevice{Name: "Apple Watch", Model: "Watch", Hardware: "Watch0,0", ProductType: "Watch0,0"},
 		Metadata: HealthArchiveMetadata(`{"HKWasUserEntered":false}`), Stream: "s", Generation: 2,
 	}
 	b, err := json.Marshal(s)

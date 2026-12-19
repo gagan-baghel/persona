@@ -1,0 +1,21 @@
+{
+  "_comment": "Exact approval-receipt denial prefixes emitted by the Go hub (server/internal/i18n/locales/<lang>/agent-receipts.json perm_prefix_owner/dispatcher/chain/policy). This is match data compared against node tool-result text, never rendered as interface copy; it lives in JSON because the everyday-copy and CJK source ratchets scan code files only. A web test asserts these stay byte-identical to the server catalog.",
+  "en": [
+    "The owner rejected this tool call from the Persona app.",
+    "The conversation that dispatched you — your supervising conversation — rejected this tool call.",
+    "A supervising conversation above your dispatching conversation on the custody chain rejected this tool call.",
+    "Your resolved capability level automatically denied this tool call before any card was created; this is a capability-policy decision, not an action by the owner."
+  ],
+  "zh-Hans": [
+    "用户本人在 Persona 客户端上拒绝了这次工具调用。",
+    "派出你的对话（你的督办方）拒绝了这次工具调用。",
+    "在归属链上，派出你的对话的上一级督办对话拒绝了这次工具调用。",
+    "你解析出的能力等级在生成卡片之前自动拒绝了这次工具调用；这是能力策略决定，不是用户本人的操作。"
+  ],
+  "ja": [
+    "オーナーが Persona アプリからこのツール呼び出しを拒否しました。",
+    "あなたを派遣した会話（監督元の会話）がこのツール呼び出しを拒否しました。",
+    "所有権チェーン上で、あなたを派遣した会話の一段上の監督会話がこのツール呼び出しを拒否しました。",
+    "解決された能力レベルにより、カードが作成される前にこのツール呼び出しが自動的に拒否されました。これは能力ポリシーの判定であり、オーナーの操作ではありません。"
+  ]
+}

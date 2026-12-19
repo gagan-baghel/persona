@@ -492,7 +492,8 @@ func TestTreeStartsOverWithTheFile(t *testing.T) {
 
 // #3036: pressing Esc on a message that has not been answered and sending it again writes the second one as a sibling
 // of the first (same parent, usually the same words). Nothing was gone back over: the first one has no reply, there is
-// nothing to hide, and the token must not move (a moving token makes every client start over).
+// nothing to hide, and no branch is counted (".r"). Claude took the first one back (#24231, withdrawn.go): its items
+// stay, marked withdrawn, and the token moves once (naming it) so a client that has them reads the mark.
 func TestResentUnansweredMessageIsNotARewind(t *testing.T) {
 	l := &tline{}
 	l.user("u1", "", "一", 1)
@@ -515,8 +516,13 @@ func TestResentUnansweredMessageIsNotARewind(t *testing.T) {
 	}
 	want(t, fresh, "二", "答二")
 	want(t, allItems(f), "一", "答一", "二", "二", "答二")
-	if span2.History != span1.History || strings.Contains(span2.History, ".r") {
-		t.Fatalf("history %q → %q: an unanswered message resent was taken for going back", span1.History, span2.History)
+	if span2.History != span1.History+wtoken("u2") || strings.Contains(span2.History, ".r") {
+		t.Fatalf("history %q → %q: an unanswered message resent was taken for going back, or not for withdrawn", span1.History, span2.History)
+	}
+	for _, it := range allItems(f) {
+		if got, want := it.Withdrawn, uuidOf(it.ID) == "u2"; got != want {
+			t.Fatalf("item %s %q withdrawn %v, want %v", it.ID, it.Text, got, want)
+		}
 	}
 	// A fresh read of the whole file says the same.
 	g := NewFile(p)

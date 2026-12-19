@@ -92,7 +92,7 @@ import PersonaWire
             return TriageSwitches()
         }, save: { $0 }))
         await m.load()
-        #expect(m.switches == nil && m.error == "没读到：连不上 hub")
+        #expect(m.switches == nil && m.error == "没读到：连不上 Persona 服务器")
         fail = false
         await m.load()
         #expect(m.switches == TriageSwitches() && m.error == nil)

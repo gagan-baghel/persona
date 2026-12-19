@@ -4,10 +4,15 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/matter/gate"
+	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
+	"github.com/nwverse/persona/server/internal/assistant/watchstall"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -21,8 +26,8 @@ import (
 // act on (no task_review follows it) is resent a few times (#14048). Its agent starting a turn
 // (someone sent it something) ends the parking, and it is supervised as before. So does a decision of the owner's
 // recorded on a task parked for them or for someone else (parkDecided, #8044): its supervisor gets the decision.
-// Parking again and again is the old habit under a new name, so the parks in a row with no agent turn between them
-// are counted, and one past maxReparks re-parks is refused. The watch reconciles legacy owner_priority parks into
+// Repeated waits carry persisted fingerprints: Agent turns alone do not reset their streak.
+// The second identical reading warns; the third is refused except for typed external-event waits. The watch reconciles legacy owner_priority parks into
 // needs_user and hands missing questions back to their supervisor; it never reconstructs a question or consent.
 
 const (
@@ -44,12 +49,13 @@ const (
 
 var parkWaitingOn = []string{parkSomeoneElse, parkExternalEvent, parkDate}
 
-var (
-	// parkDefault: how long a task is parked when the review gives no time; parkMin and parkMax bound the time it gives.
-	parkDefault = 24 * time.Hour
-	parkMin     = time.Minute
-	parkMax     = 30 * 24 * time.Hour
+const (
+	parkDefault = taskapp.ParkDefault
+	parkMin     = taskapp.ParkMin
+	parkMax     = taskapp.ParkMax
 )
+
+var parseParkUntil = taskapp.ParseParkUntil
 
 // parkedDueResendAfter is how long a told parked_due waits for the supervisor's task_review before it is told again, and
 // maxParkedDueResends how many times it is resent (#14048).
@@ -58,30 +64,27 @@ const (
 	maxParkedDueResends  = 3
 )
 
-// maxReparks is how many times in a row a task is parked again with no agent turn in between; one more is refused.
-// maxReparksModelLed is the hard safety ceiling for consecutive re-parks in model_led orchestration mode.
 const (
-	maxReparks         = 3
-	maxReparksModelLed = 10
+	maxReparks         = parkwatch.MaxReparks
+	maxReparksModelLed = parkwatch.MaxReparksModelLed
 )
 
-func reparkLimitForPolicy(modelLed bool) int {
-	if modelLed {
-		return maxReparksModelLed
-	}
-	return maxReparks
-}
+var reparkLimitForPolicy = parkwatch.ReparkLimit
 
 // Parked is what a parked task waits for, as the apps get it on the to-do (supervision.parked): the reason in one
-// sentence, until when, what kind of thing it waits on, and how many times in a row it was parked with no agent turn
-// in between (1: parked once).
+// sentence, until when, what kind of thing it waits on, and its unchanged reading count
+// (1: the initial reading; legacy records retain their consecutive-park budget).
 type Parked struct {
-	Reason    string             `json:"reason"`
-	Until     time.Time          `json:"until"`
-	WaitingOn string             `json:"waiting_on"`
-	Count     int                `json:"count"`
-	Evidence  *ParkEvidence      `json:"evidence,omitempty"`
-	Handoff   *taskHandoffTarget `json:"handoff,omitempty"`
+	ownerDate        bool // validated against a current decision, never accepted from the caller
+	waitReading      *parkWaitReading
+	WatchStopped     bool                  `json:"watch_stopped,omitempty"`
+	WatchObservation *parkWatchObservation `json:"watch_observation,omitempty"`
+	Reason           string                `json:"reason"`
+	Until            time.Time             `json:"until"`
+	WaitingOn        string                `json:"waiting_on"`
+	Count            int                   `json:"count"`
+	Evidence         *ParkEvidence         `json:"evidence,omitempty"`
+	Handoff          *taskHandoffTarget    `json:"handoff,omitempty"`
 }
 
 // parking is what holds v parked now: its latest review, when the ledger's state is parked and that review parked it.
@@ -96,92 +99,18 @@ func (v *Supervision) parking() *TaskReview {
 	return nil
 }
 
-// activeTimeSince discounts the intersection of each park with the current period of inactivity.
-// For older ledgers, the next review (or the last ledger update) is the available end of a completed park.
-func (v *Supervision) activeTimeSince(since, now time.Time) time.Duration {
-	active := now.Sub(since)
-	cursor := since
-	for i, r := range v.Reviews {
-		if r.Verdict != reviewParked || r.At.IsZero() {
-			continue
-		}
-		end := r.ParkEndedAt
-		if end.IsZero() {
-			end = v.UpdatedAt
-			if i+1 < len(v.Reviews) {
-				end = v.Reviews[i+1].At
-			}
-		}
-		if end.After(now) {
-			end = now
-		}
-		start := r.At
-		if cursor.After(start) {
-			start = cursor
-		}
-		if end.After(start) {
-			active -= end.Sub(start)
-			cursor = end
-		}
-	}
-	return active
-}
-
 // parked is v's parking as the apps get it; nil when it is not parked.
 func (v *Supervision) parked() *Parked {
 	r := v.parking()
 	if r == nil {
 		return nil
 	}
-	p := &Parked{Reason: r.Reason, Until: r.Until, WaitingOn: r.WaitingOn, Count: max(1, r.Parks), Evidence: r.Evidence.clone()}
+	p := &Parked{waitReading: r.WaitReading, Reason: r.Reason, Until: r.Until, WaitingOn: r.WaitingOn, Count: max(1, r.Parks), Evidence: r.Evidence.clone(), WatchObservation: r.WatchObservation, WatchStopped: r.WatchStopped}
 	if r.Handoff != nil {
 		target := r.Handoff.Target
 		p.Handoff = &target
 	}
 	return p
-}
-
-// parseParkUntil reads a park's time: a duration ("3d", "36h", "2d12h", "90m") or an RFC 3339 time; "" is parkDefault
-// from now. It must be parkMin to parkMax ahead.
-func parseParkUntil(raw string, now time.Time) (time.Time, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return now.Add(parkDefault).UTC(), nil
-	}
-	var at time.Time
-	if d, ok := parkDuration(raw); ok {
-		at = now.Add(d)
-	} else if t, err := time.Parse(time.RFC3339, raw); err == nil {
-		at = t
-	} else {
-		return time.Time{}, fmt.Errorf("until %q: give a duration such as 3d, 36h or 90m, or an RFC 3339 time", raw)
-	}
-	if d := at.Sub(now); d < parkMin || d > parkMax {
-		return time.Time{}, fmt.Errorf("until %q: must be between 1 minute and 30 days from now", raw)
-	}
-	return at.UTC(), nil
-}
-
-// parkDuration reads a duration that may count days ("3d", "2d12h"), which time.ParseDuration does not.
-func parkDuration(raw string) (time.Duration, bool) {
-	days, rest, hasDays := strings.Cut(raw, "d")
-	if !hasDays {
-		d, err := time.ParseDuration(raw)
-		return d, err == nil
-	}
-	n, err := strconv.Atoi(days)
-	if err != nil || n < 0 || n > 365 {
-		return 0, false
-	}
-	d := time.Duration(n) * 24 * time.Hour
-	if rest != "" {
-		more, err := time.ParseDuration(rest)
-		if err != nil || more < 0 {
-			return 0, false
-		}
-		d += more
-	}
-	return d, true
 }
 
 // parkElse is what a refused park is told to do instead.
@@ -191,6 +120,11 @@ const parkElse = "A task that waits for nothing is not parked: decide it yoursel
 // readPark checks the external wait and its source-backed evidence before any review is written. The error names
 // everything missing at once.
 func readPark(reason, until, waitingOn string, evidence *ParkEvidence, now time.Time) (Parked, error) {
+	return readParkInput(reason, until, waitingOn, evidence, now, false)
+}
+
+// Only task_review verifies an owner decision after parsing a long date.
+func readParkInput(reason, until, waitingOn string, evidence *ParkEvidence, now time.Time, review bool) (Parked, error) {
 	p := Parked{Reason: clip(oneLine(reason), 200), WaitingOn: strings.TrimSpace(waitingOn)}
 	var missing []string
 	if p.Reason == "" {
@@ -204,7 +138,18 @@ func readPark(reason, until, waitingOn string, evidence *ParkEvidence, now time.
 	}
 	e, fields := readParkEvidence(evidence, p.WaitingOn, until, now)
 	missing = append(missing, fields...)
-	at, err := parseParkUntil(until, now)
+	if e != nil && (e.Kind == "external_event" || e.Kind == "merge_review") && e.Deploy == nil && e.InteractionID == "" &&
+		githubParkPRURL(e.URL) == "" && githubIssueURL(e.URL) == "" && strings.TrimSpace(until) == "" {
+		until = unobservedExternalWait.String()
+	}
+	parse := parseParkUntil
+	if review {
+		parse = taskapp.ParseReviewParkUntil
+	}
+	at, err := parse(until, now)
+	if review && err == nil && at.After(now.Add(parkMax)) && (p.WaitingOn != parkDate || len(fields) != 0) {
+		return Parked{}, gate.ParkDeadlineExceeded()
+	}
 	if err != nil {
 		missing = append(missing, err.Error())
 	}
@@ -213,47 +158,38 @@ func readPark(reason, until, waitingOn string, evidence *ParkEvidence, now time.
 			strings.Join(missing, "; "), parkElse)
 	}
 	p.Until, p.Evidence = at, e
+	if e != nil && e.Watch != nil && !watchstall.MaxWaitBeforeUntil(e.Watch.MaxWaitS, at.Sub(now)) {
+		return Parked{}, fmt.Errorf("%s", watchstall.MaxWaitOverUntilMessage(e.Watch.MaxWaitS, at.Format(time.RFC3339)))
+	}
 	return p, nil
 }
 
-// reparkError refuses parking task id again after it was parked parks times in a row with no agent turn in between.
-func reparkError(id string, parks int) error {
-	return fmt.Errorf("task %s was parked %d times in a row (re-parked %d times) and its agent did not work in between: a "+
-		"task nobody moves is not waiting, it is stuck. It is not parked again. Close it (cancelled, or accepted when what "+
-		"was done is enough), or state the real decision for the user: needs_user with why_owner, reason, recommend, options "+
-		"and cost_of_waiting", id, parks, parks-1)
-}
-
-// parkedAnswer is what task_review answers a park of task id under the guided policy.
-func parkedAnswer(id string, p Parked, loc *time.Location) string {
-	return parkedAnswerForPolicy(id, p, loc, false)
-}
-
-// parkedAnswerForPolicy is what task_review answers a park of task id under the active orchestration policy.
+// parkedAnswerForPolicy renders the park guidance; wording lives in parkwatch, this keeps ledger/clock projection.
 func parkedAnswerForPolicy(id string, p Parked, loc *time.Location, modelLed bool) string {
-	owner := ""
-	if p.WaitingOn == parkOwnerPriority {
-		owner = " The user's daily digest lists it as parked, waiting for their priority call, with your reason; it is not in their Needs you."
+	var hasInteraction, kindWatch, scheduled, hasWatch, hasInteractionID, evidenceNil bool
+	var scheduleHint string
+	if p.Evidence != nil {
+		hasInteraction = p.Evidence.InteractionID != ""
+		hasInteractionID = hasInteraction
+		kindWatch = p.Evidence.Kind == "watch"
+		scheduled = p.Evidence.isScheduledRecheck()
+		hasWatch = p.Evidence.Watch != nil
+		if p.Evidence.WakeOn != nil {
+			scheduleHint = schedule.WakeOnParkAnswer(p.Evidence.WakeOn)
+		}
+	} else {
+		evidenceNil = true
 	}
-	decided := ""
-	if p.WaitingOn == parkOwnerPriority || p.WaitingOn == parkSomeoneElse {
-		decided = " A decision the user records on the task (an answered card, a reply in its topic, one written in the apps) ends " +
-			"it too, and a supervision message brings you the decision."
+	readingCount := 0
+	reminder, warning := false, ""
+	if p.waitReading != nil {
+		readingCount = p.waitReading.Count
+		reminder = reminderOnlyPark(p.Evidence)
+		warning = parkProgressWarning(&TaskReview{WaitReading: p.waitReading, Evidence: p.Evidence})
 	}
-	left := 1 + reparkLimitForPolicy(modelLed) - p.Count
-	asked := "the user is not asked"
-	if p.Evidence != nil && p.Evidence.InteractionID != "" {
-		asked = "no new request is created: the existing linked owner request remains actionable"
-	}
-	again := fmt.Sprintf("It can be parked again %d more time(s) with no agent turn in between.", left)
-	if left <= 0 {
-		again = "It cannot be parked again unless its agent works in between: next time, decide or close it."
-	}
-	return fmt.Sprintf("Task %s is parked until %s (waiting_on %s; parked %d time(s) in a row). It stays open; %s, and "+
-		"no stalled, idle, orphaned or overdue signal is raised for it meanwhile.%s At that time a supervision message (parked_due) brings it "+
-		"back to you: decide, park it again with a new reason, or close it. Its agent starting a turn ends the parking (anything sent "+
-		"to it does that, so tell it what it needs before you park, not after).%s %s", id, p.Until.In(loc).Format(toolTimeLayout), p.WaitingOn,
-		p.Count, asked, owner, decided, again)
+	return parkwatch.ParkedAnswer(id, p.Until.In(loc).Format(toolTimeLayout), p.WaitingOn, p.Count,
+		reparkLimitForPolicy(modelLed), hasInteraction, kindWatch, scheduled, evidenceNil, hasWatch, hasInteractionID,
+		scheduleHint, readingCount, reminder, warning)
 }
 
 // parkedDueSignal: supervised open task t is parked and its time came, and no supervision message carried that yet
@@ -265,7 +201,8 @@ func parkedDueSignal(t Todo, now time.Time) (superviseSignal, bool) {
 		return superviseSignal{}, false
 	}
 	r := v.parking()
-	if r == nil || r.Handoff != nil || now.Before(r.Until) {
+	if r == nil || r.Handoff != nil || r.WaitingOn == parkCoveredBy || !currentUndispatchedPark(t, r) || now.Before(r.Until) {
+		// A covered-by park ends when the covering task reaches a terminal state (todo_covered_by.go), not on a clock.
 		return superviseSignal{}, false
 	}
 	// Told already: a reminder the supervisor did not act on (no task_review since, the park is still this one) comes
@@ -274,37 +211,18 @@ func parkedDueSignal(t Todo, now time.Time) (superviseSignal, bool) {
 	if !r.DueAt.IsZero() && (r.DueResends >= maxParkedDueResends || now.Before(laterTime(r.DueAt, r.Until).Add(parkedDueResendAfter))) {
 		return superviseSignal{}, false
 	}
-	return superviseSignal{Todo: t.ID, Kind: sigParkedDue, Key: parkDueKey(r), Detail: r.Reason,
+	return superviseSignal{Todo: t.ID, Kind: sigParkedDue, Key: parkDueKey(r), Detail: r.Reason + parkProgressWarning(r),
 		Minutes: int(now.Sub(r.At).Minutes())}, true
 }
 
 // laterTime is the later of a and b.
-func laterTime(a, b time.Time) time.Time {
-	if b.After(a) {
-		return b
-	}
-	return a
-}
+var laterTime = parkwatch.LaterTime
 
 // parkKey names one park: when the review parked it.
-func parkKey(r *TaskReview) string { return "parked@" + r.At.UTC().Format(time.RFC3339Nano) }
+func parkKey(r *TaskReview) string { return parkwatch.ParkKey(r.At) }
 
-// parkDueKey names one parked_due reminder of park r: the first carries parkKey, each resend after it adds its number,
-// so a resend is news to the supervision dedup and a reminder already told is not raised under its old key again.
-func parkDueKey(r *TaskReview) string {
-	if r.DueAt.IsZero() {
-		return parkKey(r)
-	}
-	return parkKey(r) + "#resend=" + strconv.Itoa(r.DueResends+1)
-}
-
-// parkedDueResend is which resend of park r's parked_due its next reminder is: 0 for the first reminder.
-func parkedDueResend(r *TaskReview) int {
-	if r == nil || r.DueAt.IsZero() {
-		return 0
-	}
-	return r.DueResends + 1
-}
+// parkDueKey names one parked_due reminder; resends add their number to the dedup key.
+func parkDueKey(r *TaskReview) string { return parkwatch.ParkDueKey(r.At, r.DueAt, r.DueResends) }
 
 // parkedDueTold keeps on each park in list that a supervision message carried its parked_due (sent, or queued where a
 // restart keeps it), so a manager started again does not tell it a second time; until then the signal is raised again
@@ -328,21 +246,6 @@ func (s *Service) parkedDueTold(ctx context.Context, list []superviseSignal) {
 			s.logf("task %s: parked due: %v", g.Todo, err)
 		}
 	}
-}
-
-// decisionEndsPark: a decision from source is the owner's own call: written or chosen by them in the apps or on a
-// card of the task's (manual), their answer to a question card of its agent (card), or their reply in its topic
-// (thread). Not an agent's note, a supervisor's answer to a routed card or the hub's default at a deadline (agent),
-// and not what the hub or an extension writes of a task's outcome (outcome, reported): none of those is what a task
-// parked for the owner or for someone else waits for, and its supervisor is not woken for them.
-func decisionEndsPark(source string) bool {
-	return source == db.DecisionManual || source == db.DecisionCard || source == db.DecisionThread
-}
-
-// parkWaitsForDecision: a task parked waiting on on waits for an answer (the owner's call, or someone else's), which
-// a decision of the owner's recorded on it may be.
-func parkWaitsForDecision(on string) bool {
-	return on == parkOwnerPriority || on == parkSomeoneElse || on == parkTodoHandoff
 }
 
 // decidedPark is the latest park of v that a recorded decision ended (parkDecided), whatever was reviewed since: a
@@ -380,7 +283,7 @@ func (s *Service) parkDecided(ctx context.Context, row db.TodoDecisionRow) {
 
 // endParkOnDecision is parkDecided's work: an error only when the ledger could not be written.
 func (s *Service) endParkOnDecision(ctx context.Context, row db.TodoDecisionRow) error {
-	if !decisionEndsPark(row.Source) {
+	if !parkwatch.DecisionEndsPark(row.Source) {
 		return nil
 	}
 	t, ok := s.todoNow(row.TodoID)
@@ -389,7 +292,7 @@ func (s *Service) endParkOnDecision(ctx context.Context, row db.TodoDecisionRow)
 	}
 	v, changed, err := s.updateSupervision(ctx, t.ID, func(v *Supervision) bool {
 		r := v.decisionPark()
-		if r == nil || !parkWaitsForDecision(r.WaitingOn) ||
+		if r == nil || !parkwatch.WaitForDecision(r.WaitingOn) ||
 			!row.CreatedAt.IsZero() && row.CreatedAt.Before(r.At.Truncate(time.Microsecond)) {
 			return false // not parked for an answer, or parked again after this decision (parkDecidedRetry)
 		}
@@ -403,13 +306,7 @@ func (s *Service) endParkOnDecision(ctx context.Context, row db.TodoDecisionRow)
 	if err != nil || !changed {
 		return err
 	}
-	b := &s.supervise
-	b.mu.Lock()
-	delete(b.pending, t.ID+"|"+sigParkedDue)
-	delete(b.pending, t.ID+"|"+sigUndecidable)
-	delete(b.pending, t.ID+"|"+sigEstimateDue)
-	s.forgetSupervisePending(t.ID+"|"+sigParkedDue, t.ID+"|"+sigUndecidable, t.ID+"|"+sigEstimateDue)
-	b.mu.Unlock()
+	s.dropPendingSignals(t.ID, sigParkedDue, sigUndecidable, sigEstimateDue)
 	s.logf("task %s: decision %s was recorded while it was parked: the parking ends, its supervisor is told", t.ID, row.ID)
 	t.Supervision = &v
 	if g, ok := parkDecidedSignal(t); ok {
@@ -425,7 +322,7 @@ func (s *Service) endParkOnDecision(ctx context.Context, row db.TodoDecisionRow)
 // legacy reconciliation must not run ahead of an answer that is stored, pending or unknown.
 func (s *Service) parkDecidedRetry(ctx context.Context, t Todo) bool {
 	r := t.Supervision.decisionPark()
-	if t.DoneAt != nil || r == nil || !parkWaitsForDecision(r.WaitingOn) {
+	if t.DoneAt != nil || r == nil || !parkwatch.WaitForDecision(r.WaitingOn) {
 		return false
 	}
 	st := s.todoDB()
@@ -438,7 +335,7 @@ func (s *Service) parkDecidedRetry(ctx context.Context, t Todo) bool {
 		return true
 	}
 	for i := len(list) - 1; i >= 0; i-- {
-		if d := list[i]; decisionEndsPark(d.Source) && !d.CreatedAt.Before(r.At.Truncate(time.Microsecond)) {
+		if d := list[i]; parkwatch.DecisionEndsPark(d.Source) && !d.CreatedAt.Before(r.At.Truncate(time.Microsecond)) {
 			if err := s.endParkOnDecision(ctx, d); err != nil {
 				s.logf("task %s: decision %s on a parked task: %v (tried again on the next look)", t.ID, d.ID, err)
 			}
@@ -501,14 +398,117 @@ func (s *Service) parkedSession(machine, session string) bool {
 
 // parkedEntry is park r as a parked_due signal's entry carries it.
 func (s *Service) parkedEntry(ctx context.Context, r *TaskReview) *prompts.SuperviseParked {
-	limit := reparkLimitForPolicy(s.modelLedOrchestration(ctx))
-	return &prompts.SuperviseParked{Reason: r.Reason, WaitingOn: r.WaitingOn, Count: max(1, r.Parks),
-		Until: r.Until.In(s.location(ctx)).Format(toolTimeLayout), Left: max(0, 1+limit-max(1, r.Parks))}
+	reading := 0
+	if r.WaitReading != nil {
+		reading = r.WaitReading.Count
+	}
+	count, left := parkwatch.EntryBudget(r.Parks, reading, reminderOnlyPark(r.Evidence), reparkLimitForPolicy(s.modelLedOrchestration(ctx)))
+	return &prompts.SuperviseParked{Fingerprinted: r.WaitReading != nil, ReminderOnly: reminderOnlyPark(r.Evidence), Reason: r.Reason + parkProgressWarning(r), WaitingOn: r.WaitingOn, Count: count,
+		Until: r.Until.In(s.location(ctx)).Format(toolTimeLayout), Left: left}
 }
 
 // parkedHealth is a parked task's supervision in the snapshot's words: until when and why.
 func parkedHealth(p *Parked, loc *time.Location) string {
-	on := map[string]string{parkOwnerPriority: "等用户定优先级", parkSomeoneElse: "等别人", parkExternalEvent: "等外部的事", // i18n-ignore: the snapshot is the assistant's prompt
-		parkDate: "等到时间", parkTodoHandoff: "等另一条待办回传结果"}[p.WaitingOn] // i18n-ignore: the snapshot is the assistant's prompt
-	return fmt.Sprintf("已搁置到 %s（%s）：%s", p.Until.In(loc).Format("01-02 15:04"), on, p.Reason) // i18n-ignore: the snapshot is the assistant's prompt
+	return parkwatch.HealthText(p.WaitingOn, p.Until.In(loc).Format("01-02 15:04"), p.Reason, p.WaitingOn == parkCoveredBy)
+}
+
+const todoWaitReviewBy = statestore.UndispatchedWaitReviewBy
+
+func undispatchedExternalWait(t Todo) bool {
+	return t.DoneAt == nil && !t.isConcern() && !isAskTodo(t.ID) && len(t.Agents) == 0 &&
+		t.WaitingKind == db.WaitingKindExternal && t.WaitingOn != ""
+}
+
+// Reconcile coarse waits into the existing durable park ledger. Explicit parks and
+// prerequisite edges already have their own observers; leave their rounds intact.
+func (s *Service) reconcileUndispatchedWait(ctx context.Context, t Todo, now time.Time) Todo {
+	old := t.Supervision.parking()
+	ownPark := old != nil && old.By == todoWaitReviewBy
+	eligible := undispatchedExternalWait(t) && len(t.After) == 0
+	if !eligible && !ownPark || old != nil && !ownPark {
+		return t
+	}
+	if eligible {
+		blockers, err := s.listTodoBlockers(ctx, t.ID)
+		if err != nil {
+			s.logf("task %s: read external wait blockers: %v", t.ID, err)
+		}
+		eligible = !slices.ContainsFunc(blockers, func(b db.TodoBlockerRow) bool {
+			return b.State != db.TodoBlockerStateCancelled
+		})
+	}
+	if !eligible && !ownPark {
+		return t
+	}
+	deadline, explicit := t.dueBy(s.location(ctx))
+	if ownPark && eligible && old.Reason == t.WaitingOn && (!explicit || old.Until.Equal(deadline)) && (t.ReopenedAt == nil || !old.At.Before(*t.ReopenedAt)) {
+		return t
+	}
+	if !explicit {
+		deadline = t.UpdatedAt.Add(defaultAgentWait)
+	}
+	supervisor := firstNonEmpty(s.todoReadySupervisor(ctx, s.settings(ctx), t), t.Origin, t.ConversationID)
+	if supervisor == "" && !ownPark {
+		return t
+	}
+	_, changed, err := s.updateSupervisionGuardedAt(ctx, t.ID, now, func(cur Todo) bool {
+		return cur.UpdatedAt.Equal(t.UpdatedAt) && cur.DoneAt == nil && len(cur.Agents) == len(t.Agents) &&
+			cur.WaitingKind == t.WaitingKind && cur.WaitingOn == t.WaitingOn && slices.Equal(cur.After, t.After) &&
+			cur.Supervision.state(cur) == t.Supervision.state(t) && supervisorOf(cur) == supervisorOf(t)
+	}, func(v *Supervision) bool {
+		if p := v.parking(); p != nil && p.By != todoWaitReviewBy {
+			return false
+		}
+		if !eligible {
+			v.State = ""
+			return true
+		}
+		if v.State != "" && v.State != reviewParked {
+			return false
+		}
+		if v.Supervisor == "" {
+			v.Supervisor, v.SupervisorSource = supervisor, "explicit"
+		}
+		v.State = reviewParked
+		v.Reviews = append(v.Reviews, TaskReview{At: now.UTC(), Verdict: reviewParked, By: todoWaitReviewBy,
+			Reason: t.WaitingOn, Until: deadline.UTC(), WaitingOn: parkExternalEvent, Parks: 1,
+			Evidence: &ParkEvidence{Kind: parkExternalEvent, Target: t.WaitingOn, Wake: "Recheck the external result", NextActor: nextActorExternal}})
+		if len(v.Reviews) > 20 {
+			v.Reviews = v.Reviews[len(v.Reviews)-20:]
+		}
+		return true
+	})
+	if err != nil {
+		s.logf("task %s: reconcile external wait: %v", t.ID, err)
+	}
+	if changed {
+		if current, ok := s.todoNow(t.ID); ok {
+			return current
+		}
+	}
+	return t
+}
+
+func currentUndispatchedPark(t Todo, r *TaskReview) bool {
+	return r == nil || r.By != todoWaitReviewBy || undispatchedExternalWait(t) && len(t.After) == 0 && r.Reason == t.WaitingOn
+}
+
+func (s *Service) reconcileContinuationPark(ctx context.Context, t Todo) Todo { // heals post-park replacement an older build left stuck
+	if t.DoneAt != nil || t.Supervision == nil || t.Supervision.parking() == nil {
+		return t
+	}
+	linked := make([]time.Time, 0, len(t.Agents))
+	for _, a := range t.Agents {
+		if a.active() {
+			linked = append(linked, a.LinkedAt)
+		}
+	}
+	if !parkwatch.ContinuationEndsPark(t.Supervision.parking().At, linked) {
+		return t
+	}
+	s.startSupervisionRound(ctx, t.ID)
+	if cur, ok := s.todoNow(t.ID); ok {
+		return cur
+	}
+	return t
 }

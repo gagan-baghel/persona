@@ -167,6 +167,16 @@ func binaryStamp(bin string) string {
 	return filepath.Join(filepath.Dir(bin), ".personad.setup-sha256")
 }
 
+// binaryStampFor is the stamp file for path: binaryStamp for personad (or its former name),
+// or .<basename>.setup-sha256 for a split program such as persona-hub.
+func binaryStampFor(path string) string {
+	base := filepath.Base(path)
+	if base == "" || base == "." || base == "personad" || base == compat.DaemonBinary {
+		return binaryStamp(path)
+	}
+	return filepath.Join(filepath.Dir(path), "."+base+".setup-sha256")
+}
+
 // binaryChanged says whether bin differs from the one the service last started with (install.sh replaced it, an
 // upgrade): the running hub is then still the old one and has to be restarted. Without a note it cannot tell, so it
 // says changed: one restart, which socket activation makes unnoticeable. sum goes to noteBinary once restarted.
@@ -301,19 +311,25 @@ func (e *setupEnv) unitProgram(name string) string {
 	return programs[len(programs)-1]
 }
 
-// runningProgram is the program the hub's service runs now, its main process's; "" when it does not run or this
-// cannot tell.
-func (e *setupEnv) runningProgram(ctx context.Context) string {
+// runningProgramInfo inspects the hub service's main process executable on Linux via MainPID and /proc/<pid>/exe.
+func (e *setupEnv) runningProgramInfo(ctx context.Context) (exe string, deleted bool, info os.FileInfo, ok bool) {
 	out, err := e.run(ctx, nil, "systemctl", "--user", "show", "-p", "MainPID", "--value", e.compatibleHubName("personad"))
 	pid, perr := strconv.Atoi(strings.TrimSpace(string(out)))
 	if err != nil || perr != nil || pid <= 0 {
-		return ""
+		return "", false, nil, false
 	}
-	exe, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
-	if err != nil {
-		return ""
+	inspect := e.inspectPID
+	if inspect == nil {
+		inspect = update.InspectLinuxProcessExe
 	}
-	return strings.TrimSuffix(exe, " (deleted)")
+	return inspect(pid)
+}
+
+// runningProgram is the program the hub's service runs now, its main process's; "" when it does not run or this
+// cannot tell.
+func (e *setupEnv) runningProgram(ctx context.Context) string {
+	exe, _, _, _ := e.runningProgramInfo(ctx)
+	return exe
 }
 
 // compatDropin is the drop-in hub-systemd.sh adds for a unit that differs from its own text, with the unit's
@@ -398,7 +414,7 @@ func (e *setupEnv) systemdService(ctx context.Context, cfg *Config, bin string) 
 		wantProgram = split
 	}
 	programBefore := e.unitProgram(units.service + ".service")
-	running := e.runningProgram(ctx)
+	running, runningDeleted, runningInfo, runningOK := e.runningProgramInfo(ctx)
 	if running != "" {
 		programBefore = running
 	}
@@ -435,11 +451,36 @@ func (e *setupEnv) systemdService(ctx context.Context, cfg *Config, bin string) 
 	sum, binChanged := binaryChanged(bin)
 	socketChanged := string(socketBefore) != socket
 	programAfter := e.unitProgram(units.service + ".service")
+	targetBin := bin
+	if e.ownProgram(programAfter) {
+		targetBin = programAfter
+	}
+	targetSum, targetChanged := "", false
+	if resolvedPath(targetBin) != resolvedPath(bin) {
+		var ok bool
+		targetSum, targetChanged, ok = update.BinaryStampChanged(binaryStampFor(targetBin), targetBin)
+		if !ok {
+			targetChanged = false
+		}
+	}
 	// The owner changed the program in a drop-in of their own since the service started.
 	runsOther := running != "" && e.ownProgram(programAfter) && resolvedPath(running) != resolvedPath(programAfter)
 	steps := [][]string{{"daemon-reload"}, {"enable", "personad"}}
 	serviceActive := e.systemctl(ctx, "is-active", "--quiet", "personad") == nil
 	socketActive := e.systemctl(ctx, "is-active", "--quiet", e.compatibleHubName("personad.socket")) == nil
+	if serviceActive && e.ownProgram(programAfter) && runningOK {
+		liveStale, liveCurrent := update.LinuxExecutableState(running, runningDeleted, runningInfo, targetBin, true)
+		switch {
+		case liveStale:
+			binChanged = true
+		case liveCurrent:
+			binChanged = false
+		default:
+			binChanged = binChanged || targetChanged
+		}
+	} else {
+		binChanged = binChanged || targetChanged
+	}
 	what := i18n.T(e.l, "hub-setup.systemd_installed_socket")
 	if !useSocket {
 		what = i18n.T(e.l, "hub-setup.systemd_installed")
@@ -479,6 +520,9 @@ func (e *setupEnv) systemdService(ctx context.Context, cfg *Config, bin string) 
 		}
 	}
 	noteBinary(bin, sum)
+	if targetSum != "" {
+		update.WriteBinaryStamp(binaryStampFor(targetBin), targetSum)
+	}
 	e.hubRestart = func(ctx context.Context) error { return e.systemctl(ctx, "restart", "personad") }
 	if e.ownProgram(programAfter) {
 		what += switchNote(e.l, programBefore, programAfter, serviceActive && !restartSaid, serviceActive && cfg.Assistant.StartsBuiltin())
@@ -709,12 +753,45 @@ func (e *setupEnv) kickstart(ctx context.Context, target string) error {
 	return nil
 }
 
+func (e *setupEnv) launchdBinaryChanged(ctx context.Context, printOut, bin, targetBin string) (sum, targetSum string, changed bool) {
+	sum, changed = binaryChanged(bin)
+	targetChanged := false
+	if targetBin != "" && resolvedPath(targetBin) != resolvedPath(bin) {
+		var ok bool
+		targetSum, targetChanged, ok = update.BinaryStampChanged(binaryStampFor(targetBin), targetBin)
+		if !ok {
+			targetChanged = false
+		}
+	}
+	checkTarget := targetBin
+	if checkTarget == "" {
+		checkTarget = bin
+	}
+	if pid, prog := update.ParseLaunchdRunningPID(printOut); pid > 0 {
+		if lsofOut, err := e.run(ctx, nil, "/usr/sbin/lsof", "-a", "-p", strconv.Itoa(pid), "-d", "txt", "-F0fiDn"); err == nil {
+			liveStale, liveCurrent := update.LaunchdExecutableState(string(lsofOut), checkTarget, prog)
+			switch {
+			case liveStale:
+				return sum, targetSum, true
+			case liveCurrent:
+				return sum, targetSum, false
+			}
+		}
+	}
+	return sum, targetSum, changed || targetChanged
+}
+
 func (e *setupEnv) launchdService(ctx context.Context, cfg *Config, bin string) error {
 	domain := "gui/" + strconv.Itoa(e.uid)
-	sum, binChanged := binaryChanged(bin)
 	if label := e.otherHubAgent(bin); label != "" {
+		targetBin := bin
+		if job, ok := readLaunchdJob(e.agentPlist(label)); ok && len(job.args) > 0 {
+			targetBin = homePath(job.args[0], e.home)
+		}
 		detail := i18n.T(e.l, "hub-setup.launchd_existing", i18n.Args{"label": label})
-		if _, err := e.run(ctx, nil, "launchctl", "print", domain+"/"+label); err != nil {
+		printOut, loadedErr := e.run(ctx, nil, "launchctl", "print", domain+"/"+label)
+		sum, targetSum, binChanged := e.launchdBinaryChanged(ctx, string(printOut), bin, targetBin)
+		if loadedErr != nil {
 			if out, err := e.run(ctx, nil, "launchctl", "bootstrap", domain, e.agentPlist(label)); err != nil {
 				return e.fail("service", i18n.T(e.l, "hub-setup.launchd_start_failed", i18n.Args{"label": label, "error": setupFirstLine(string(out))}),
 					i18n.T(e.l, "hub-setup.launchctl_print_next", i18n.Args{"target": domain + "/" + label}))
@@ -727,6 +804,9 @@ func (e *setupEnv) launchdService(ctx context.Context, cfg *Config, bin string) 
 		}
 		e.hubRestart = e.relaunch(domain + "/" + label)
 		noteBinary(bin, sum)
+		if targetSum != "" {
+			update.WriteBinaryStamp(binaryStampFor(targetBin), targetSum)
+		}
 		e.report("service", true, detail, "")
 		return nil
 	}
@@ -756,7 +836,8 @@ func (e *setupEnv) launchdService(ctx context.Context, cfg *Config, bin string) 
 		programAfter = split
 	}
 	want := hubPlist(e.home, e.root, bin, split, e.splitOff())
-	_, loadedErr := e.run(ctx, nil, "launchctl", "print", domain+"/"+hubLaunchdLabel)
+	printOut, loadedErr := e.run(ctx, nil, "launchctl", "print", domain+"/"+hubLaunchdLabel)
+	sum, targetSum, binChanged := e.launchdBinaryChanged(ctx, string(printOut), bin, programAfter)
 	e.hubRestart = e.relaunch(domain + "/" + hubLaunchdLabel)
 	if string(before) == want && loadedErr == nil {
 		detail := i18n.T(e.l, "hub-setup.launchd_unchanged", i18n.Args{"label": hubLaunchdLabel})
@@ -767,6 +848,9 @@ func (e *setupEnv) launchdService(ctx context.Context, cfg *Config, bin string) 
 			detail = i18n.T(e.l, "hub-setup.launchd_restarted", i18n.Args{"why": e.restartReason(binChanged), "label": hubLaunchdLabel})
 		}
 		noteBinary(bin, sum)
+		if targetSum != "" {
+			update.WriteBinaryStamp(binaryStampFor(programAfter), targetSum)
+		}
 		e.report("service", true, detail+macNote, "")
 		return nil
 	}
@@ -789,6 +873,9 @@ func (e *setupEnv) launchdService(ctx context.Context, cfg *Config, bin string) 
 			i18n.T(e.l, "hub-setup.launchctl_print_next", i18n.Args{"target": domain + "/" + hubLaunchdLabel}))
 	}
 	noteBinary(bin, sum)
+	if targetSum != "" {
+		update.WriteBinaryStamp(binaryStampFor(programAfter), targetSum)
+	}
 	detail := i18n.T(e.l, "hub-setup.launchd_installed", i18n.Args{"label": hubLaunchdLabel, "path": filepath.Join(e.root, "hub.log")})
 	if beforeErr == nil {
 		if moved := switchNote(e.l, programBefore, programAfter, loadedErr == nil, loadedErr == nil && cfg.Assistant.StartsBuiltin()); moved != "" {

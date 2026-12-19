@@ -25,8 +25,7 @@ func chooseRequest(t *testing.T, handler http.Handler, token, id, body, lang, op
 	t.Helper()
 	r := httptest.NewRequest(http.MethodPost, "https://hub.example.com/api/v1/interactions/"+id+"/choose", strings.NewReader(body))
 	r.RemoteAddr = "127.0.0.1:12345"
-	r.Header.Set("Authorization", "Bearer "+token)
-	r.Header.Set("Accept-Language", lang)
+	r.Header = http.Header{"Authorization": {"Bearer " + token}, "Accept-Language": {lang}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	if op != "" {
 		r.Header.Set("X-Persona-Op-Id", op)
 	}
@@ -60,6 +59,9 @@ func TestChooseValidation(t *testing.T) {
 	cannotUndo := chooseCard("irreversible", false)
 	cannotUndo.ToolName, cannotUndo.Reversible = "ask_user", new(false)
 	reportInteraction(t, h, cannotUndo)
+	withBody := chooseCard("with-body", false)
+	withBody.Questions[0].Body = "Read the draft first."
+	reportInteraction(t, h, withBody)
 	rev, multiRev := askRev(one.Questions[0]), askRev(many.Questions[0])
 	mux := h.routes()
 	for _, tc := range []struct {
@@ -87,6 +89,7 @@ func TestChooseValidation(t *testing.T) {
 		{"too large", "one", `{"rev":"` + strings.Repeat("x", 4096) + `"}`, 413, "too_large"},
 		{"fields", "fields", `{"option":0,"rev":"` + rev + `"}`, 400, "not_choosable"},
 		{"cannot be undone", "irreversible", `{"option":0,"rev":"` + rev + `"}`, 400, "not_choosable"},
+		{"question body", "with-body", `{"option":0,"rev":"` + rev + `"}`, 400, "not_choosable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {

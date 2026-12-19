@@ -41,39 +41,39 @@ func TestPutDocLifecycleIdempotencyAndIndex(t *testing.T) {
 	t1 := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
 	periodAt := time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)
 	res, err := e.PutExtensionDoc(DocWrite{
-		ID:       "whoop-weekly-2026-w48",
-		Title:    "Weekly Recovery Summary (2026-W48)",
-		Summary:  "Average recovery 78%, sleep consistency steady.",
-		Body:     "# Week 48\n\n- Recovery average: 78%\n- TokenAlphaUnique\n",
+		ID:       "wearable-weekly-2000-w01",
+		Title:    "Weekly Recovery Summary (2000-W01)",
+		Summary:  "Average recovery 50%, sleep consistency steady.",
+		Body:     "# Week 1\n\n- Recovery average: 50%\n- TokenAlphaUnique\n",
 		Category: "Health", // normalized to "health" and forced sensitive=true
-		Tags:     []string{"weekly", "whoop", "weekly"},
+		Tags:     []string{"weekly", "wearable", "weekly"},
 		At:       periodAt,
 		Projects: []string{"health-tracking"},
-	}, "whoop-sync", t1)
+	}, "wearable-sync", t1)
 	if err != nil {
 		t.Fatalf("create doc: %v", err)
 	}
 	if !res.Created || res.Unchanged || res.Revision != 1 || res.Category != "health" || !res.Sensitive || !res.ModifiedAt.Equal(t1) {
 		t.Fatalf("unexpected create result: %+v", res)
 	}
-	if len(indexed) == 0 || indexed[len(indexed)-1] != "docs/whoop-weekly-2026-w48:Weekly Recovery Summary (2026-W48)" {
+	if len(indexed) == 0 || indexed[len(indexed)-1] != "docs/wearable-weekly-2000-w01:Weekly Recovery Summary (2000-W01)" {
 		t.Fatalf("expected index callback, got %v", indexed)
 	}
 
 	// Verify immediate Get, List, Search, Find visibility.
-	det, err := e.Get(KindDoc, "whoop-weekly-2026-w48", 0)
+	det, err := e.Get(KindDoc, "wearable-weekly-2000-w01", 0)
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if det.Summary != "Average recovery 78%, sleep consistency steady." || !strings.Contains(string(det.Meta), "TokenAlphaUnique") {
+	if det.Summary != "Average recovery 50%, sleep consistency steady." || !strings.Contains(string(det.Meta), "TokenAlphaUnique") {
 		t.Fatalf("detail mismatch: summary=%q meta=%s", det.Summary, det.Meta)
 	}
 	list := e.List(KindDoc, "")
-	if len(list) != 1 || list[0].ID != "whoop-weekly-2026-w48" || !list[0].Updated.Equal(periodAt) || !list[0].ModifiedAt.Equal(t1) ||
+	if len(list) != 1 || list[0].ID != "wearable-weekly-2000-w01" || !list[0].Updated.Equal(periodAt) || !list[0].ModifiedAt.Equal(t1) ||
 		list[0].Revision != 1 || list[0].Category != "health" || !list[0].Sensitive {
 		t.Fatalf("list entry mismatch: %+v", list)
 	}
-	if hits := e.Search("TokenAlphaUnique", false, 10); len(hits) != 1 || hits[0].Path != "docs/whoop-weekly-2026-w48.json" {
+	if hits := e.Search("TokenAlphaUnique", false, 10); len(hits) != 1 || hits[0].Path != "docs/wearable-weekly-2000-w01.json" {
 		t.Fatalf("search v1 failed: %+v", hits)
 	}
 	// Build search index on v1 so we prove overwrite invalidates old terms too.
@@ -85,15 +85,15 @@ func TestPutDocLifecycleIdempotencyAndIndex(t *testing.T) {
 	changesBefore := len(changes)
 	t2 := t1.Add(time.Hour)
 	again, err := e.PutExtensionDoc(DocWrite{
-		ID:       "whoop-weekly-2026-w48",
-		Title:    "Weekly Recovery Summary (2026-W48)",
-		Summary:  "Average recovery 78%, sleep consistency steady.",
-		Body:     "# Week 48\n\n- Recovery average: 78%\n- TokenAlphaUnique\n",
+		ID:       "wearable-weekly-2000-w01",
+		Title:    "Weekly Recovery Summary (2000-W01)",
+		Summary:  "Average recovery 50%, sleep consistency steady.",
+		Body:     "# Week 1\n\n- Recovery average: 50%\n- TokenAlphaUnique\n",
 		Category: "health",
-		Tags:     []string{"whoop", "weekly"},
+		Tags:     []string{"wearable", "weekly"},
 		At:       periodAt,
 		Projects: []string{"health-tracking"},
-	}, "whoop-sync", t2)
+	}, "wearable-sync", t2)
 	if err != nil {
 		t.Fatalf("idempotent replay: %v", err)
 	}
@@ -108,22 +108,22 @@ func TestPutDocLifecycleIdempotencyAndIndex(t *testing.T) {
 	rev1 := int64(1)
 	t3 := t1.Add(2 * time.Hour)
 	upd, err := e.PutExtensionDoc(DocWrite{
-		ID:               "whoop-weekly-2026-w48",
-		Title:            "Weekly Recovery Summary (2026-W48)",
-		Summary:          "Average recovery 82%, HRV improved.",
-		Body:             "# Week 48 (revised)\n\n- Recovery average: 82%\n- TokenBetaUnique\n",
+		ID:               "wearable-weekly-2000-w01",
+		Title:            "Weekly Recovery Summary (2000-W01)",
+		Summary:          "Average recovery 60%, HRV improved.",
+		Body:             "# Week 1 (revised)\n\n- Recovery average: 60%\n- TokenBetaUnique\n",
 		Category:         "health",
-		Tags:             []string{"whoop", "weekly"},
+		Tags:             []string{"wearable", "weekly"},
 		ExpectedRevision: &rev1,
-	}, "whoop-sync", t3)
+	}, "wearable-sync", t3)
 	if err != nil {
 		t.Fatalf("update v2: %v", err)
 	}
 	if upd.Created || upd.Unchanged || upd.Revision != 2 || !upd.ModifiedAt.Equal(t3) {
 		t.Fatalf("unexpected v2 result: %+v", upd)
 	}
-	it, ok := st.Item(KindDoc, "whoop-weekly-2026-w48")
-	if !ok || !it.At.Equal(periodAt) || !it.ModifiedAt.Equal(t3) || it.Revision != 2 || !it.Locked || it.TaggedAt.IsZero() {
+	it, ok := st.Item(KindDoc, "wearable-weekly-2000-w01")
+	if !ok || !it.At.Equal(periodAt) || !it.ModifiedAt.Equal(t3) || !it.BodyFetchedAt.Equal(t3) || !it.BodySourceUpdatedAt.Equal(t3) || it.Stale() || it.Revision != 2 || !it.Locked || it.TaggedAt.IsZero() {
 		t.Fatalf("stored v2 mismatch: %+v", it)
 	}
 	if hits := e.Search("TokenBetaUnique", false, 10); len(hits) != 1 {
@@ -136,11 +136,11 @@ func TestPutDocLifecycleIdempotencyAndIndex(t *testing.T) {
 	// Retention must keep controlled documents (it.Writer != nil) even when old.
 	sel := Defaults()
 	days := 1
-	sel.Items = []SelectionItem{{Source: "whoop-sync", Kind: ItemDoc, ID: "whoop-weekly-2026-w48", Read: true, Store: true, Days: &days}}
+	sel.Items = []SelectionItem{{Source: "wearable-sync", Kind: ItemDoc, ID: "wearable-weekly-2000-w01", Read: true, Store: true, Days: &days}}
 	if pruned := e.pruneDocs(t3.AddDate(1, 0, 0), &sel); pruned != 0 {
 		t.Fatalf("pruneDocs removed controlled doc: pruned=%d", pruned)
 	}
-	if _, ok := st.Item(KindDoc, "whoop-weekly-2026-w48"); !ok {
+	if _, ok := st.Item(KindDoc, "wearable-weekly-2000-w01"); !ok {
 		t.Fatal("controlled doc disappeared after pruneDocs")
 	}
 }

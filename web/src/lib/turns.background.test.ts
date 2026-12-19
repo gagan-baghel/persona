@@ -115,11 +115,11 @@ describe("background rounds in the main conversation", () => {
     const session = { status: "done", failure_reason: "The host stopped the turn on an error." } as Session;
     const visible = chatLines(items, { ...on, main: true, latestReplyNeedsAttention: Boolean(session.failure_reason || relayNeedsAttention(session)) });
     expect(kinds(visible)).toEqual(["segment"]);
-    expect(visible[0]).not.toMatchObject({ completedSilent: true });
+    expect(visible[0]).not.toMatchObject({ activity: true });
 
     // Without an attention signal, the same canonical silent round still belongs in Background activity.
     const ordinary = chatLines(items, { ...on, main: true });
-    expect(ordinary[0]).toMatchObject({ kind: "supervision", completedSilent: true });
+    expect(ordinary[0]).toMatchObject({ kind: "supervision", activity: true });
   });
 
   it("shows a cut-off API error as its usual error card even with routine folding enabled", () => {

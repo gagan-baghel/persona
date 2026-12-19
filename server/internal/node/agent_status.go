@@ -2,12 +2,13 @@ package node
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -24,16 +25,61 @@ func (n *Node) agent(id string) (host.Agent, bool) {
 	return a, ok
 }
 
+var interruptStat = os.Stat
+
+// escStops: Esc may be sent to live agent a (its status as liveStatus says) as "stop". A Claude whose turn is running
+// or whose screen waits on a dialog takes it. Idle or done alone is not enough: the host can be stale through a long,
+// quiet tool call, so the transcript must also have no open turn. Unknown keeps the old Esc behavior rather than
+// suppressing a turn whose state cannot be proved. Other agents are not judged here (#10827).
+func (n *Node) escStops(ctx context.Context, id string, a host.Agent) bool {
+	if a.Agent != "claude" || a.AgentStatus == proto.StatusWorking || a.AgentStatus == proto.StatusBlocked || a.AgentStatus == proto.StatusUnknown {
+		return true
+	}
+	if a.AgentStatus != proto.StatusIdle && a.AgentStatus != proto.StatusDone {
+		return false
+	}
+	if n.waitsOnUser(ctx, id) {
+		return true
+	}
+	p := n.transcriptPath(id)
+	if p == "" {
+		return false
+	}
+	st, err := interruptStat(p)
+	if err != nil {
+		// Absence is an empty conversation, not an open turn. Any other failure is uncertainty: retain Esc rather than
+		// claiming rest without being able to read the evidence.
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	m := n.meta(p, st)
+	return m.claudeTurn && !m.turnClosed
+}
+
+// outsideEscStops is the tmux form of escStops. Claude's own status file is direct evidence of busy/waiting versus
+// idle/shell; an unrecognized status keeps the old Esc behavior. A dialog on an otherwise resting pane still takes Esc.
+func (n *Node) outsideEscStops(ctx context.Context, pane string, c claudeProc) bool {
+	if c.Status != "idle" && c.Status != "shell" {
+		return true
+	}
+	return n.dialogShown(ctx, pane)
+}
+
 // liveStatus is an agent's status with its own signs of work over its host's: a Claude's as claudeStatus says, a
-// Codex's as codexStatus says; any other agent's is its host's.
+// Codex's as codexStatus says, AGY's as agyStatus says; other agents use their host or send grace.
 func (n *Node) liveStatus(id string, a host.Agent, now time.Time) string {
+	return n.liveStatusIn(id, a, now, nil)
+}
+
+func (n *Node) liveStatusIn(id string, a host.Agent, now time.Time, pass *codexListPass) string {
 	switch a.Agent {
 	case "claude":
-		return n.claudeStatus(id, a, now)
+		return n.claudeStatusIn(id, a, now, pass)
 	case "codex":
 		return n.codexStatus(id, a)
-	case cursorAgent, agyAgent:
-		return n.workAgentStatus(a, now)
+	case agyAgent:
+		return n.agyStatus(id, a, now)
+	case cursorAgent:
+		return n.cursorStatus(id, a, now)
 	}
 	return a.AgentStatus
 }
@@ -144,7 +190,39 @@ func codexSpinnerTitle(title string) bool {
 }
 
 // claudeFresh: how recently a Claude transcript with an open turn must have been written to count as at work.
-const claudeFresh = 45 * time.Second
+const claudeFresh = hooks.ClaudeFresh
+
+// claudeBlockedStaleGrace allows a real blocked request time to appear before transcript activity overrides it.
+const claudeBlockedStaleGrace = 10 * time.Second
+
+// claudeFreshWorking bounds the age of transcript activity that can heal a stale blocked status.
+const claudeFreshWorking = 45 * time.Second
+
+// claudeTranscriptWorkingOverBlocked heals a stale host status only while the transcript advances without a request.
+func (n *Node) claudeTranscriptWorkingOverBlocked(ctx context.Context, id string, a host.Agent, path string, m quickMeta, blockedSince, now time.Time) bool {
+	if blockedSince.IsZero() || !m.turnOpen || m.turnClosed {
+		return false
+	}
+	latest := m.turnActivityAt
+	if latest.IsZero() {
+		latest = m.lastTextAt
+	}
+	if latest.IsZero() || !latest.After(blockedSince.Add(claudeBlockedStaleGrace)) || now.Sub(latest) >= claudeFreshWorking {
+		return false
+	}
+	if n.activeAskTable().Active(id) || n.ccPlugins.hasActivePermission(id) || n.allowDialog(id) != "" {
+		return false
+	}
+	if a.PaneID != "" && n.hosts != nil {
+		rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		text, err := n.dialogScreen(rctx, a.PaneID)
+		if err != nil || screen.ParseDialog(text) != nil || screen.Choosing(text) || n.claudeDialogOn(id, a, true) != "" {
+			return false
+		}
+	}
+	return true
+}
 
 // claudeStatus is a Claude's status with its own signs of work over its host's (#2069: herdr 0.9.3 said done through a
 // whole turn started from the phone, so the app showed it as finished while it searched code). When the host says
@@ -155,26 +233,32 @@ const claudeFresh = 45 * time.Second
 //   - otherwise, or while the hooks have said nothing yet, it is working while its terminal title shows Claude Code's
 //     spinner, or its transcript has a turn started and not finished (no turn_duration, no interrupt) written to
 //     within claudeFresh. A transcript whose turn has finished keeps the host's word: a title read just before Claude
-//     redrew it says nothing then.
+//     redrew it says nothing then;
+//   - before both, a turn whose message Claude Code took back (Esc before any reply, judged from the transcript and
+//     the terminal together: withdrawn.go) is over, hooks or not.
 //
 // Tern reports no state at all: there the Claude's own word (ternClaudeStatus) comes before both.
 //
 // Hooks whose claude process is gone (or whose pid now belongs to another program) are forgotten.
 func (n *Node) claudeStatus(id string, a host.Agent, now time.Time) string {
+	return n.claudeStatusIn(id, a, now, nil)
+}
+
+func (n *Node) claudeStatusIn(id string, a host.Agent, now time.Time, pass *codexListPass) string {
 	if a.Agent != "claude" || a.AgentStatus != proto.StatusDone && a.AgentStatus != proto.StatusIdle && a.AgentStatus != proto.StatusUnknown {
 		return a.AgentStatus
 	}
 	var m quickMeta
 	var mod time.Time
 	hasFile := false
-	if p := n.transcriptPath(id); p != "" {
-		if st, err := os.Stat(p); err == nil {
+	if p := n.transcriptPathIn(id, pass); p != "" {
+		if st, err := pass.stat(p); err == nil {
 			m, mod, hasFile = n.meta(p, st), st.ModTime(), true
 		}
 	}
 	if a.AgentStatus == proto.StatusUnknown {
 		if k := host.ParsePane(a.PaneID).Kind; k == host.Tern || k == host.Rex {
-			if s := n.ternClaudeStatus(id, a.PaneID, hasFile); s != "" {
+			if s := n.ternClaudeStatusIn(id, a.PaneID, hasFile, pass); s != "" {
 				return s
 			}
 		}
@@ -186,15 +270,18 @@ func (n *Node) claudeStatus(id string, a host.Agent, now time.Time) string {
 	}
 	fresh := hasFile && now.Sub(mod) < claudeFresh
 	spinner := claudeSpinnerTitle(a.RawTitle)
-	if t, ok := n.hooks.get(id); ok {
-		if t.pid > 0 && !processAlive(t.pid, t.start) {
-			n.hooks.forget(id) // a dead process' turn is over, and a reused pid is not it
+	// An open turn whose message Claude took back is over; one that may be is looked at in the terminal (withdrawn.go).
+	if hasFile && m.claudeTurn && !m.turnClosed && n.atRestOpen(id, a, m) {
+		return a.AgentStatus
+	}
+	if t, ok := n.hooks.Get(id); ok {
+		if t.Gone(processAlive) {
+			n.hooks.Forget(id) // a dead process' turn is over, and a reused pid is not it
 		} else {
-			switch judgeHookTurn(hookSignals{turn: t, spinner: spinner, waiting: claudeWaitingTitle(a.RawTitle), hasFile: hasFile,
-				fileMod: mod, turnOpen: m.claudeTurn, turnClosed: m.turnClosed, now: now}) {
-			case hookWorking:
+			switch t.Judge(spinner, claudeWaitingTitle(a.RawTitle), hasFile, mod, m.claudeTurn, m.turnClosed, now) {
+			case hooks.Working:
 				return proto.StatusWorking
-			case hookResting:
+			case hooks.Resting:
 				return a.AgentStatus
 			}
 		}
@@ -219,21 +306,27 @@ func (n *Node) claudeStatus(id string, a host.Agent, now time.Time) string {
 // Nothing to go by (no pid found for the block yet, a file that names another session after a /clear, an older Claude
 // Code that writes no status) is "".
 func (n *Node) ternClaudeStatus(id, pane string, hasFile bool) string {
+	return n.ternClaudeStatusIn(id, pane, hasFile, nil)
+}
+
+func (n *Node) ternClaudeStatusIn(id, pane string, hasFile bool, pass *codexListPass) string {
 	n.mu.Lock()
 	pid := n.panePIDs[pane].pid
 	n.mu.Unlock()
 	if pid == 0 {
 		return ""
 	}
-	b, err := os.ReadFile(n.claudeSessionFile(pid))
-	if err != nil {
-		return ""
+	var f claudeProc
+	var ok bool
+	if pass != nil && pass.liveClaudesSet {
+		if c, hit := n.liveClaudeByIDIn(id, pass); hit && c.pid == pid {
+			f, ok = c, true
+		}
 	}
-	var f struct {
-		SessionID string `json:"sessionId"`
-		Status    string `json:"status"`
+	if !ok {
+		f, ok = n.claudeSessionProc(pid)
 	}
-	if json.Unmarshal(b, &f) != nil || f.SessionID != id {
+	if !ok || f.SessionID != id {
 		return ""
 	}
 	s := claudeBgStatus[f.Status]
@@ -249,13 +342,20 @@ func (n *Node) ternClaudeStatus(id, pane string, hasFile bool) string {
 // dialogs and the dialogs it recognises as blocked, any other as the turn being over (#17042); its plain screen text
 // is enough to read a dialog. botmux sessions have no screen of theirs to read.
 func restingClaude(a host.Agent, status string) bool {
-	if a.Agent != "claude" || a.PaneID == "" {
-		return false
-	}
-	if k := host.ParsePane(a.PaneID).Kind; k != host.Herdr && k != host.Tern && k != host.Rex && k != host.Orca {
+	if a.Agent != "claude" || a.PaneID == "" || !screenPolledPane(a.PaneID) {
 		return false
 	}
 	return status == proto.StatusDone || status == proto.StatusIdle || status == proto.StatusUnknown
+}
+
+// restingCodexPane identifies herdr Codex panes that can show an unreported hook review or model suggestion.
+func restingCodexPane(a host.Agent, status string) bool {
+	if a.Agent != "codex" {
+		return false
+	}
+	pane := host.ParsePane(a.PaneID)
+	return pane.ID != "" && (pane.Kind == host.Herdr || pane.Kind == host.HerdrCore) &&
+		(status == proto.StatusDone || status == proto.StatusIdle || status == proto.StatusUnknown)
 }
 
 // isDriving: Persona is working the session's TUI itself (modes.go): a picker it opened is not the user's to answer.

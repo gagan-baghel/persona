@@ -1,9 +1,12 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
 	"errors"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/readiness"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -22,10 +25,10 @@ func TestReadinessPendingComputer(t *testing.T) {
 	s.devs = &readinessPendingDevices{list: []devices.Summary{{ID: "computer", Name: "My computer", Online: true, Reachable: true}}}
 	for _, lang := range []string{"en", "zh-Hans", "ja"} {
 		r := getReadiness(t, s, "probe=1", lang)
-		c := readinessStep(t, r, StepComputer)
-		if r.Ready || r.Mode != ReadinessSetup || nextOf(r) != StepComputer || r.Probe != nil ||
+		c := readinessStep(t, r, readiness.StepComputer)
+		if r.Ready || r.Mode != readiness.ReadinessSetup || nextOf(r) != readiness.StepComputer || r.Probe != nil ||
 			r.Machine == nil || r.Machine.ID != "computer" || r.Machine.Name != "My computer" ||
-			c.State != StepTodo || c.Code != proto.CodeMachinePending || c.Machine != "computer" ||
+			c.State != readiness.StepTodo || c.Code != proto.CodeMachinePending || c.Machine != "computer" ||
 			c.Action == nil || c.Action.ID != "confirm_computer" {
 			t.Fatalf("%s: readiness = %+v", lang, r)
 		}
@@ -33,7 +36,7 @@ func TestReadinessPendingComputer(t *testing.T) {
 			t.Fatalf("%s: missing localized copy: %+v", lang, c)
 		}
 		for _, step := range r.Steps[1:] {
-			if step.State != StepUnknown {
+			if step.State != readiness.StepUnknown {
 				t.Fatalf("dependent step: %+v", step)
 			}
 		}
@@ -51,7 +54,7 @@ func TestReadinessPendingComputer(t *testing.T) {
 	// A failed trust read must not reuse a pending computer that may already have been confirmed or removed.
 	trust.set(nil, errors.New("trust unavailable"))
 	r := getReadiness(t, s, "", "en")
-	if r.Machine != nil || readinessStep(t, r, StepComputer).Code != proto.CodeNoMachine {
+	if r.Machine != nil || readinessStep(t, r, readiness.StepComputer).Code != proto.CodeNoMachine {
 		t.Fatalf("unknown trust = %+v", r)
 	}
 }
@@ -75,7 +78,7 @@ func TestReadinessPendingComputerSelection(t *testing.T) {
 			s.devs = &readinessPendingDevices{list: tc.own}
 			r := getReadiness(t, s, "", "en")
 			if tc.want == "" {
-				if r.Machine != nil || readinessStep(t, r, StepComputer).Code != proto.CodeNoMachine {
+				if r.Machine != nil || readinessStep(t, r, readiness.StepComputer).Code != proto.CodeNoMachine {
 					t.Fatalf("unexpected pending computer: %+v", r)
 				}
 			} else if r.Machine == nil || r.Machine.ID != tc.want || r.Machine.Name != tc.want {
@@ -87,16 +90,17 @@ func TestReadinessPendingComputerSelection(t *testing.T) {
 
 func TestReadinessConfirmedComputerPrecedesPending(t *testing.T) {
 	f, s, _ := readyMachine(t)
+	freezeDeviceListCache(s)
 	s.trustSrc = &trustStore{pending: []string{"pending"}}
 	s.devs = &readinessPendingDevices{list: []devices.Summary{{ID: "server"}, {ID: "pending"}}}
 	f.devices = []Device{{ID: "server", Name: "My server", Online: false, Reachable: false}}
 	r := getReadiness(t, s, "", "en")
-	if r.Machine == nil || r.Machine.ID != "server" || readinessStep(t, r, StepComputer).Code != codeNodeUnreachable {
+	if r.Machine == nil || r.Machine.ID != "server" || readinessStep(t, r, readiness.StepComputer).Code != readiness.CodeNodeUnreachable {
 		t.Fatalf("confirmed offline computer = %+v", r)
 	}
-	f.devices[0].Online, f.devices[0].Reachable = true, true
+	f.devices[0].Online, f.devices[0].Reachable = true, true // The hub applies the report before the connection callback.
 	r = getReadiness(t, s, "", "en")
-	if r.Machine == nil || r.Machine.ID != "server" || readinessStep(t, r, StepComputer).State != StepOK {
+	if r.Machine == nil || r.Machine.ID != "server" || readinessStep(t, r, readiness.StepComputer).State != readiness.StepOK {
 		t.Fatalf("confirmed online computer = %+v", r)
 	}
 }

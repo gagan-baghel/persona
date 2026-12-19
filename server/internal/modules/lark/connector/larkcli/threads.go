@@ -4,13 +4,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/lark/formats"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 
 	adapter "github.com/nwverse/persona/server/internal/modules/lark/larkcli"
@@ -27,6 +24,9 @@ func (c *Connector) Thread(ctx context.Context, thread, before string, limit int
 	if limit <= 0 || limit > connectorwire.ThreadMost {
 		limit = connectorwire.ThreadMost
 	}
+	if err := threadPolicyFastReject(c.replyVisibilityPolicy(), chatID); err != nil {
+		return connectorwire.ThreadPage{}, err
+	}
 	auth, err := c.runner.AuthStatus(ctx)
 	if err != nil {
 		return connectorwire.ThreadPage{}, conversationError(err)
@@ -34,16 +34,57 @@ func (c *Connector) Thread(ctx context.Context, thread, before string, limit int
 	if !auth.LoggedIn || auth.Expired {
 		return connectorwire.ThreadPage{}, conversationError(&adapter.Error{Kind: adapter.KindNotLoggedIn})
 	}
-	// The chat's own record is read beside the messages: a first open waits for one of the two reads, not both.
-	record := make(chan chatRecord, 1)
-	go func() { record <- c.conversationChat(ctx, chatID) }()
+	policy := c.replyVisibilityPolicy()
+	if err := threadPolicyFastReject(policy, chatID); err != nil {
+		return connectorwire.ThreadPage{}, err
+	}
+	var (
+		record        chan chatRecord
+		preflightRec  chatRecord
+		verifiedGroup bool
+	)
+	if policy.direct {
+		rec, ok := c.preflightThreadGroupChat(ctx, chatID)
+		if !ok {
+			return connectorwire.ThreadPage{}, threadVisibilityDeniedError()
+		}
+		preflightRec = rec
+		verifiedGroup = true
+	} else {
+		// The chat's own record is read beside the messages: a first open waits for one of the two reads, not both.
+		record = make(chan chatRecord, 1)
+		go func() { record <- c.conversationChat(ctx, chatID) }()
+	}
 	source, err := c.runner.ListMessages(ctx, chatID, topic, before, limit)
 	if err != nil {
 		return connectorwire.ThreadPage{}, conversationError(err)
 	}
+	r := preflightRec
+	if record != nil {
+		r = <-record
+	}
+	// Re-read visibility controls after ListMessages and GetChat complete so a
+	// concurrent exclusion or direct-chat update closes the TOCTOU window.
+	policy = c.replyVisibilityPolicy()
+	if err := threadPolicyFastReject(policy, chatID); err != nil {
+		return connectorwire.ThreadPage{}, err
+	}
+	if policy.enabled && topic != "" && len(source.Messages) == 0 && source.HasMore {
+		return connectorwire.ThreadPage{}, threadVisibilityDeniedError()
+	}
 	page := connectorwire.ThreadPage{Chat: connectorwire.ThreadChat{ID: thread, Kind: ""}, Messages: []connectorwire.ThreadMessage{}}
 	seen := make(map[string]bool, len(source.Messages))
 	for _, m := range source.Messages {
+		if policy.enabled {
+			if topic != "" && threadMessageChatID(m) != chatID {
+				return connectorwire.ThreadPage{}, threadVisibilityDeniedError()
+			}
+			if (m.ChatID == "" || m.ChatID == chatID) &&
+				(m.ChatType != "" || m.ChatMode != "" || m.IsGroup != adapter.ChatGroupUnspecified) &&
+				policy.chatExcluded(chatID, m.ChatType, m.ChatMode, m.IsGroup) {
+				return connectorwire.ThreadPage{}, threadVisibilityDeniedError()
+			}
+		}
 		if m.MessageID == "" || seen[m.MessageID] {
 			continue
 		}
@@ -69,18 +110,18 @@ func (c *Connector) Thread(ctx context.Context, thread, before string, limit int
 		if m.MsgType == "post" || m.MsgType == "interactive" {
 			format = "markdown"
 		}
-		out := connectorwire.ThreadMessage{ID: m.MessageID, At: conversationTime(m.CreateTime), Sender: connectorwire.ThreadPerson{ID: m.Sender.ID, Name: m.Sender.Name}, Mine: mine, Text: text, Format: format, Edited: m.Updated}
+		out := connectorwire.ThreadMessage{ID: m.MessageID, At: conversationTime(m.CreateTime), Sender: connectorwire.ThreadPerson{ID: m.Sender.ID, Name: m.Sender.Name}, Mine: mine, Text: text, Format: format, Edited: m.Updated, Media: messageImage(m)}
+		if len(out.Media) > 0 {
+			out.Text = ""
+		}
 		// Existing Inbox items may predate stored AppLinks. Their loaded original
 		// message can still supply its source link without recollecting history.
-		link, linkErr := url.Parse(m.MessageAppLink)
-		if linkErr == nil && link.Scheme == "https" && link.User == nil &&
-			(link.Host == "applink.feishu.cn" || link.Host == "applink.larksuite.com") &&
-			isSourceAppLinkPath(link.Path) {
-			out.URL = m.MessageAppLink
-		}
+		out.URL = sourceAppLink(m)
 		if m.Deleted {
 			out.Text = ""
 			out.Format = ""
+			out.Recalled = true
+			// Keep the old event projection for clients that predate Recalled.
 			out.Event = true
 		}
 		if m.ParentID != "" {
@@ -91,9 +132,23 @@ func (c *Connector) Thread(ctx context.Context, thread, before string, limit int
 	if source.HasMore {
 		page.Before = source.PageToken
 	}
-	r := <-record
 	page.Chat.Kind = cmp.Or(page.Chat.Kind, r.kind)
 	page.Chat.Name = cmp.Or(page.Chat.Name, r.name)
+	if policy.enabled {
+		chatType := ""
+		switch page.Chat.Kind {
+		case "dm":
+			chatType = "p2p"
+		case "group":
+			chatType = "group"
+		}
+		if chatType == "" && verifiedGroup {
+			chatType = "group"
+		}
+		if policy.chatExcluded(chatID, chatType, "", adapter.ChatGroupUnspecified) {
+			return connectorwire.ThreadPage{}, threadVisibilityDeniedError()
+		}
+	}
 	if page.Chat.Kind == "dm" && page.Chat.Name == "" {
 		// A direct chat's record has no name: it is the other person's, as the item's title is.
 		for _, m := range page.Messages {
@@ -104,6 +159,58 @@ func (c *Connector) Thread(ctx context.Context, thread, before string, limit int
 		}
 	}
 	return page, nil
+}
+
+func threadVisibilityDeniedError() error {
+	return &rpc.Error{Code: "no_permission", Message: errReplyVisibilityDenied.Error()}
+}
+
+func threadPolicyFastReject(policy replyVisibilityPolicy, chatID string) error {
+	if !policy.enabled {
+		return nil
+	}
+	chatID = strings.TrimSpace(chatID)
+	if policy.invalid || chatID == "" {
+		return threadVisibilityDeniedError()
+	}
+	if _, listed := policy.excluded[chatID]; listed {
+		return threadVisibilityDeniedError()
+	}
+	return nil
+}
+
+func (c *Connector) preflightThreadGroupChat(ctx context.Context, chatID string) (chatRecord, bool) {
+	now := c.currentTime()
+	c.recordsMu.Lock()
+	r, ok := c.chatRecords[chatID]
+	c.recordsMu.Unlock()
+	if ok && now.Before(r.until) && r.kind != "" {
+		return r, r.kind == "group"
+	}
+	chat, err := c.runner.GetChat(ctx, chatID)
+	if err != nil {
+		return chatRecord{}, false
+	}
+	direct, known, consistent := replyDirectChatType(chat.ChatType, chat.ChatMode, chat.IsGroup)
+	if !consistent || !known {
+		return chatRecord{}, false
+	}
+	kind := "group"
+	if direct {
+		kind = "dm"
+	}
+	rec := chatRecord{
+		kind:  kind,
+		name:  strings.TrimSpace(chat.Name),
+		until: now.Add(chatRecordKeep),
+	}
+	c.recordsMu.Lock()
+	if c.chatRecords == nil {
+		c.chatRecords = map[string]chatRecord{}
+	}
+	c.chatRecords[chatID] = rec
+	c.recordsMu.Unlock()
+	return rec, !direct
 }
 
 // chatRecord is what a chat's own record says of it: its kind as a conversation page has it ("dm", "group"; "" when
@@ -133,7 +240,7 @@ func (c *Connector) conversationChat(ctx context.Context, chatID string) chatRec
 	}
 	r = chatRecord{until: now.Add(chatRecordRetry)}
 	if chat, err := c.runner.GetChat(ctx, chatID); err == nil {
-		if direct, known := directChatType(chat.ChatType, chat.ChatMode); known {
+		if direct, known, consistent := replyDirectChatType(chat.ChatType, chat.ChatMode, chat.IsGroup); consistent && known {
 			if direct {
 				r.kind = "dm"
 			} else {
@@ -197,7 +304,7 @@ func (c *Connector) ChatTitle(ctx context.Context, chatID string) (string, error
 	}
 	// A direct chat's own record may have no name; reuse an in-memory collected
 	// Inbox thing's title without issuing extra subprocess reads.
-	prefix := "larkcli:chat:" + chatID
+	prefix := formats.ConversationKey(chatID, "")
 	if thing, ok := c.inboxThings[prefix]; ok && !c.replyThingExcludedLocked(thing) {
 		if title := strings.TrimSpace(thing.Title); title != "" && title != chatID {
 			return title, nil
@@ -222,74 +329,15 @@ func (c *Connector) ChatTitle(ctx context.Context, chatID string) (string, error
 }
 
 func validChatID(chatID string) bool {
-	if !strings.HasPrefix(chatID, "oc_") || len(chatID) < 4 || len(chatID) > 200 {
-		return false
-	}
-	for _, ch := range chatID[3:] {
-		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_') {
-			return false
-		}
-	}
-	return true
+	return formats.ValidChatID(chatID)
 }
 
-// Media is deliberately unavailable until the CLI attachment contract is wired.
-// No media references are advertised by these text/card pages.
-func (c *Connector) Media(context.Context, string) (connectorwire.Media, error) {
-	return connectorwire.Media{}, errors.New("lark-cli conversation attachments are not available")
+func conversationIDs(thread string) (string, string, error) {
+	return formats.ConversationIDs(thread)
 }
 
-func conversationIDs(thread string) (chat, topic string, err error) {
-	thread, _, _ = strings.Cut(thread, ":handoff:")
-	rest, ok := strings.CutPrefix(thread, "larkcli:chat:")
-	if !ok {
-		return "", "", fmt.Errorf("invalid lark-cli conversation")
-	}
-	chat, topic, split := strings.Cut(rest, ":thread:")
-	if chat == "" || strings.ContainsAny(chat, ":\r\n\t ") || split && (topic == "" || strings.ContainsAny(topic, ":\r\n\t ")) {
-		return "", "", fmt.Errorf("invalid lark-cli conversation")
-	}
-	return chat, topic, nil
-}
-
-func conversationTime(value string) time.Time {
-	if t, err := time.Parse(time.RFC3339Nano, value); err == nil {
-		return t
-	}
-	// CLI 1.0.99's common.FormatTime emits local wall time without an offset.
-	// Keep the CLI process's zone (cliLocation); interpreting it as UTC shifts the chat.
-	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04"} {
-		if t, err := time.ParseInLocation(layout, value, cliLocation()); err == nil {
-			return t
-		}
-	}
-	n, err := strconv.ParseInt(value, 10, 64)
-	if err != nil || n <= 0 {
-		return time.Time{}
-	}
-	if n >= 1e12 {
-		return time.UnixMilli(n).UTC()
-	}
-	return time.Unix(n, 0).UTC()
-}
-
-// The shortcut may nest a JSON string around {text: ...}. Retain unknown
-// structures literally rather than flattening arbitrary object fields out of order.
 func conversationText(raw json.RawMessage) string {
-	var object struct {
-		Text *string `json:"text"`
-	}
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		if json.Unmarshal([]byte(text), &object) == nil && object.Text != nil {
-			return *object.Text
-		}
-		return text
-	}
-	if json.Unmarshal(raw, &object) == nil && object.Text != nil {
-		return *object.Text
-	}
-	return string(raw)
+	return formats.ConversationText(raw)
 }
 
 // Preserve a failed read's category even when the next auth-status call succeeds.

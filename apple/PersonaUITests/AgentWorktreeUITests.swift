@@ -1,9 +1,10 @@
 import XCTest
 
-/// A new agent's own worktree (#6115), against scripts/mock/mock_hub.py with MOCK_WORKTREES=1 MOCK_AGENT_WORKTREE=1:
-/// New Agent offers "In a New Worktree" for a folder in a repository and starts the agent in the checkout it made;
-/// closing or deleting an agent in one of Persona's worktrees asks to keep or remove it, removing what loses work only
-/// once that is confirmed.
+/// A new agent's own worktree (#6115), against scripts/mock/mock_hub.py with MOCK_WORKTREES=1 MOCK_AGENT_WORKTREE=1
+/// MOCK_MANAGERS=1: New Agent offers "In a New Worktree" for a folder in a repository and starts the agent in the
+/// checkout it made; closing or deleting an agent in one of Persona's worktrees asks to keep or remove it, removing what
+/// loses work only once that is confirmed. One assistant, so the MacBook, which has the weather repository, is this
+/// assistant's: with the default mock's several it is another's and New Agent does not offer it (#23016).
 final class AgentWorktreeUITests: XCTestCase {
     private var app: XCUIApplication!
     private var hub = ""
@@ -15,12 +16,14 @@ final class AgentWorktreeUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         guard let hub = ProcessInfo.processInfo.environment["PERSONA_MOCK_HUB"] else {
-            throw XCTSkip("needs scripts/mock/mock_hub.py (PERSONA_MOCK_HUB)")
+            throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_WORKTREES=1 MOCK_AGENT_WORKTREE=1 MOCK_MANAGERS=1 (PERSONA_MOCK_HUB)")
         }
+        try MockHubRoster.requireOneAssistant(hub, lacks: "the MacBook, which has the weather repository, is another "
+                                              + "assistant's, so New Agent does not offer it")
         self.hub = hub
         _ = try call("/mock/reset")
         guard try call("/api/v1/machines/macbook/worktree/status", body: ["cwd": "/Users/me/code/weather"])["path"] != nil else {
-            throw XCTSkip("needs MOCK_AGENT_WORKTREE=1")
+            throw XCTSkip("needs MOCK_WORKTREES=1 MOCK_AGENT_WORKTREE=1")
         }
         before = ((try call("/mock/node_actions")["actions"] as? [Any]) ?? []).count
         app = XCUIApplication()
@@ -180,7 +183,11 @@ final class AgentWorktreeUITests: XCTestCase {
         let confirm = see(app.buttons["chat.delete.confirm"], "删除")
         XCTAssertTrue(confirm.isEnabled, "keeping loses nothing")
         confirm.tap()
-        see(text("已删除对话"), "deleted")
+        // Deleted where it counts, the hub's list (as DeleteSessionUITests checks), not by its toast, which can be gone
+        // before the chat has closed.
+        try waitFor("the hub deleted it") {
+            !((try call("/api/v1/sessions")["sessions"] as? [[String: Any]]) ?? []).contains { $0["session_id"] as? String == research }
+        }
         sleep(2)
         XCTAssertTrue(try actions("worktree/remove").isEmpty, "kept")
     }

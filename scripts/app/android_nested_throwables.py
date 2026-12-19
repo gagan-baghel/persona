@@ -180,25 +180,25 @@ def throwables(classes):
     by_simple = {}
     for binary in classes:
         by_simple.setdefault(re.split(r'[.$]', binary)[-1], []).append(binary)
-    known = {}
-
-    def throws(binary, seen):
-        if binary in known:
-            return known[binary]
-        result = False
-        for supertype in classes[binary][0]:
+    subtypes = {}
+    thrown = set()
+    for binary, (supertypes, _, _) in classes.items():
+        for supertype in supertypes:
             if supertype in THROWABLE_ROOTS:
-                result = True
+                thrown.add(binary)
             elif supertype in by_simple:
-                result = any(throws(other, seen | {binary}) for other in by_simple[supertype] if other not in seen)
-            else:
-                result = supertype.endswith(('Exception', 'Error'))
-            if result:
-                break
-        known[binary] = result
-        return result
-
-    return {binary for binary in classes if throws(binary, frozenset())}
+                for other in by_simple[supertype]:
+                    subtypes.setdefault(other, []).append(binary)
+            elif supertype.endswith(('Exception', 'Error')):
+                thrown.add(binary)
+    pending = list(thrown)
+    while pending:
+        cur = pending.pop()
+        for sub in subtypes.get(cur, ()):
+            if sub not in thrown:
+                thrown.add(sub)
+                pending.append(sub)
+    return thrown
 
 
 def keep_rules(root):

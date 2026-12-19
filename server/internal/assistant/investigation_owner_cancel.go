@@ -31,6 +31,21 @@ func (s *Service) ownerCancellationDecision(ctx context.Context, t Todo, id stri
 		if d.Source == db.DecisionCard && d.SourceMessage != "" && d.SourceMachine != "" && d.SourceSession != "" {
 			return d, nil
 		}
+		if d.Source == db.DecisionManual && d.SourceMachine != "" && d.SourceSession != "" {
+			// Only an owner decision can replace owner intent; Agent notes
+			// cannot manufacture consent or revoke the owner's recorded choice.
+			latest := ""
+			for i := len(rows) - 1; i >= 0; i-- {
+				if rows[i].Source == db.DecisionManual || rows[i].Source == db.DecisionCard || rows[i].Source == db.DecisionThread {
+					latest = rows[i].ID
+					break
+				}
+			}
+			if latest == d.ID && s.verifiedChatCancellation(ctx, t, d) {
+				return d, nil
+			}
+			continue
+		}
 		if d.Source != db.DecisionManual || d.SourceMachine != "" || d.SourceSession != "" {
 			continue
 		}
@@ -60,7 +75,22 @@ func (s *Service) ownerAbandonedFollowUp(ctx context.Context, target Todo, f rec
 		return false
 	}
 	rows, err := s.todoDB().ListTodoDecisions(ctx, target.ID, false)
-	return err == nil && slices.ContainsFunc(rows, func(current db.TodoDecisionRow) bool {
+	if err != nil {
+		return false
+	}
+	if d.Source == db.DecisionManual && d.SourceMachine != "" && d.SourceSession != "" {
+		latest := ""
+		for i := len(rows) - 1; i >= 0; i-- {
+			if rows[i].Source == db.DecisionManual || rows[i].Source == db.DecisionCard || rows[i].Source == db.DecisionThread {
+				latest = rows[i].ID
+				break
+			}
+		}
+		if latest != d.ID {
+			return false
+		}
+	}
+	return slices.ContainsFunc(rows, func(current db.TodoDecisionRow) bool {
 		current.CreatedAt = current.CreatedAt.UTC()
 		return current == d && current.SupersededBy == ""
 	})
@@ -91,10 +121,18 @@ func (s *Service) recordFollowUpAbandonment(ctx context.Context, self string, t 
 	if err != nil {
 		return err
 	}
+	takeoverParents := map[string]string{}
 	for _, r := range received {
 		parent, ok := s.todoNow(r.ParentID)
-		if !ok || !s.canReviewLedger(ctx, self, parent, parent.Supervision) {
+		if !ok {
 			return fmt.Errorf("only the supervisor of source to-do %s may record owner abandonment", r.ParentID)
+		}
+		if !s.canReviewLedger(ctx, self, parent, parent.Supervision) {
+			sup, allowed := s.findingsTakeoverSupervisor(ctx, self, parent)
+			if !allowed {
+				return fmt.Errorf("only the supervisor of source to-do %s may record owner abandonment", r.ParentID)
+			}
+			takeoverParents[r.ParentID] = sup
 		}
 		if d.CreatedAt.Before(r.Finding.ReportedAt.Truncate(time.Microsecond)) {
 			return errors.New("the owner decision predates the received finding")
@@ -102,11 +140,14 @@ func (s *Service) recordFollowUpAbandonment(ctx context.Context, self string, t 
 	}
 	for _, r := range received {
 		var changed bool
+		takeoverSup := takeoverParents[r.ParentID]
 		_, _, err := s.updateSupervisionGuarded(ctx, r.ParentID, func(parent Todo) bool {
 			child, ok := s.todoNow(t.ID)
+			parentAllowed := s.canReviewLedger(ctx, self, parent, parent.Supervision) ||
+				takeoverSup != "" && s.isMain(ctx, self) && parent.Supervision != nil && parent.Supervision.Supervisor == takeoverSup
 			return ok && s.canReviewLedger(ctx, self, child, child.Supervision) &&
 				(child.ReopenedAt == nil || !d.CreatedAt.Before(child.ReopenedAt.Truncate(time.Microsecond))) &&
-				s.canReviewLedger(ctx, self, parent, parent.Supervision)
+				parentAllowed
 		}, func(v *Supervision) bool {
 			if v.Investigation == nil {
 				return false

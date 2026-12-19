@@ -52,7 +52,7 @@ func TestScreenX264IsAPerMacListThatAsksFirst(t *testing.T) {
 			} `json:"items"`
 		} `json:"properties"`
 	}
-	if err := json.Unmarshal([]byte(cuaConfig), &schema); err != nil {
+	if err := json.Unmarshal([]byte(string(cuaConfigSchema())), &schema); err != nil {
 		t.Fatal(err)
 	}
 	p, ok := schema.Properties["screen_x264"]

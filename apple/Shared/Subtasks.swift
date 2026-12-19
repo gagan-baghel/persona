@@ -69,8 +69,11 @@ nonisolated struct CodexTasks: Sendable {
         }
         var children: [SessionKey: [Session]] = [:]
         for (p, list) in members {
-            let newestFirst = list.map { (index: $0, at: sessions[$0].updatedAt ?? .distantPast, order: order(sessions[$0].key)) }
-                .sorted { $0.at != $1.at ? $0.at > $1.at : $0.order < $1.order }
+            let ranked: [(index: Int, at: Date, order: String)] = list.map { index in
+                let at: Date = sessions[index].updatedAt ?? .distantPast
+                return (index, at, order(sessions[index].key))
+            }
+            let newestFirst = ranked.sorted { $0.at != $1.at ? $0.at > $1.at : $0.order < $1.order }
             children[sessions[p].key] = newestFirst.map { sessions[$0.index] }
         }
         return Self(roots: roots, children: children)

@@ -9,9 +9,9 @@ import XCTest
 /// an element query snapshots the whole accessibility tree of the long conversation on the app's main thread
 /// (100 ms and more on a simulator), and those frames would be counted as the composer's.
 final class PerfComposerTests: PerfTestCase {
-    @MainActor private func openMain() {
+    @MainActor private func openMain(_ extra: [String] = []) {
         launch(["-dev.openChat", "", "-app.tab", "assistant", "-tab", "assistant", "-openAssistant", PerfAssistantTests.main,
-                "-holdChromeOpen", "YES", "-perfCounts", "YES"])
+                "-holdChromeOpen", "YES", "-openDraftsFresh", "YES", "-perfCounts", "YES", "-composerBaseline", "YES", "-probes", "NO"] + extra)
         see(app.buttons["assistant-sidebar-button"], "the main conversation", timeout: 30)
         see(field, "the composer")
         sleep(2)
@@ -25,15 +25,8 @@ final class PerfComposerTests: PerfTestCase {
         return app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.midX, dy: f.midY))
     }
 
-    /// The conversation dragged down a little: the keyboard follows it away (`ComposerKeyboardTests`).
-    @MainActor private func dismissKeyboard() {
-        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 160)), withVelocity: .default,
-                   thenHoldForDuration: 0.1)
-    }
-
     @MainActor private func erase(_ n: Int) {
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: n))
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: n))
     }
 
     /// The photo-library prompt the panel's first open can raise, answered before anything is measured.
@@ -62,12 +55,18 @@ final class PerfComposerTests: PerfTestCase {
     @MainActor func testComposerFocusAndBlur() throws {
         openMain()
         let tap = point(field)
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        let to = from.withOffset(CGVector(dx: 0, dy: 160))
         measureFrames(metrics()) {
             tap.tap()
             sleep(2)
-            dismissKeyboard()
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .default, thenHoldForDuration: 0.1)
             sleep(2)
         }
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        see(field, "the composer after returning")
     }
 
     /// A person's pace into the open card, over five lines (the box grows) and back to empty.
@@ -76,10 +75,16 @@ final class PerfComposerTests: PerfTestCase {
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "no software keyboard")
         sleep(1)
-        let text = "看一下这个页面为什么会卡，顺便测一下输入的延迟\n第二行\n第三行比较长一点，会折到下一行去看看高度怎么变\n第四行\n第五行"
+        XCTAssertTrue((field.value as? String ?? "").isEmpty, "multiline measurement starts at an empty draft")
+        let text = "看一下这个页面为什么会卡，顺便测一下输入的延迟\n第二行\n第三行比较长一点，会折到下一行去看看高度怎么变\n四行目の入力\n第五行"
         measureFrames(metrics()) {
-            field.typeText(text)
+            app.typeText(text)
             erase(text.count + 2)
+        }
+        let runs = mock("frames?name=" + testName)["runs"] as? [[String: Any]]
+        let layout = try XCTUnwrap(runs?.last?["chat_layout"] as? [String: Int])
+        for counter in ["proposal", "placement", "fieldFit", "textMeasurement", "heightPublication"] {
+            XCTAssertGreaterThan(layout[counter, default: 0], 0, counter)
         }
     }
 
@@ -91,9 +96,64 @@ final class PerfComposerTests: PerfTestCase {
         sleep(1)
         let text = "why does this page stutter while typing, and how long does a key take to show up on screen\nsecond line\nthird"
         measureFrames(metrics()) {
-            field.typeText(text)
+            app.typeText(text)
             erase(text.count + 2)
         }
+    }
+
+    /// The same edit and unbroken draft, with and without a long transcript behind the bar.
+    @MainActor func testLongDraftOnStarter() throws {
+        launch(["-app.tab", "assistant", "-tab", "assistant", "-newAssistant", "YES", "-dev.openChat", "",
+                "-composerBaseline", "YES", "-checkpointLongDraft", "YES", "-probes", "NO"])
+        see(any("assistant-welcome"), "the starter")
+        try measureLongDraft()
+    }
+
+    @MainActor func testLongDraftInAssistant() throws {
+        openMain(["-checkpointLongDraft", "YES"])
+        try measureLongDraft()
+    }
+
+    @MainActor private func measureLongDraft() throws {
+        let length = 4096
+        field.tap()
+        XCTAssertEqual(try XCTUnwrap((field.value as? String)?.count), length)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        measureFrames(metrics()) {
+            app.typeText("字")
+            erase(1)
+        }
+        XCTAssertEqual(try XCTUnwrap((field.value as? String)?.count), length)
+        app.typeKey("a", modifierFlags: .command)
+        erase(1)
+    }
+
+    /// A quoted Agent draft opens in the page editor. Measure a focused edit there, stop the
+    /// foreground sample, then leave and return with the edited draft folded back into the bar.
+    @MainActor func testQuotedAgentPageEditAndReturn() throws {
+        launch(["-composerBaseline", "YES", "-probes", "NO", "-app.tab", "chats", "-tab", "dev", "-dev.openChat", "",
+                "-openSession", PerfAgentsTests.weather, "-openDraftsFresh", "YES", "-showSampleQuotes", "YES", "-holdChromeOpen", "YES"])
+        see(field, "the Agent composer")
+        field.tap()
+        let draft = "一行\n二行目"
+        app.typeText(draft)
+        any("shell-composer-expand").tap()
+        let page = any("composer-page-field")
+        see(page, "the page editor")
+        see(any("composer-page-quotes"), "the quoted items")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        measureFrames(metrics()) {
+            app.typeText("字")
+            erase(1)
+        }
+        XCTAssertTrue(page.value as? String == draft)
+        any("composer-page-collapse").tap()
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(field.value as? String == draft)
+        field.tap()
+        see(any("shell-composer-send"), "send the fixture and clear its quotes").tap()
     }
 
     /// One character in and out: send grows in over the mic's place and goes again.
@@ -104,7 +164,7 @@ final class PerfComposerTests: PerfTestCase {
         sleep(1)
         measureFrames(metrics()) {
             for _ in 0..<3 {
-                field.typeText("a")
+                app.typeText("a")
                 usleep(800_000)
                 erase(1)
                 usleep(800_000)

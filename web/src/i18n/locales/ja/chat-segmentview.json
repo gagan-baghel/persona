@@ -1,8 +1,6 @@
 {
   "sending": "送信中…",
   "processing": "処理中…",
-  "queued": "作業中に送信",
-  "collapse": "折りたたむ",
-  "expand": "展開",
+  "queued": "受信済み。今の処理が終わり次第対応します",
   "from": "{name}から"
 }

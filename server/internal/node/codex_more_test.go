@@ -17,6 +17,7 @@ func TestCodexRemoteSharedNotifications(t *testing.T) {
 	c := &codexRemote{n: n, ready: true, threads: map[string]remoteThread{
 		remoteRaw: {publicID: remoteRaw, turn: "t1", partial: "streaming", buffer: &strings.Builder{}},
 	}}
+	t.Cleanup(c.refreshWG.Wait)
 	c.message(codexMessage{Method: "item/started", Params: json.RawMessage(`{"threadId":"` + remoteRaw + `","item":{"type":"plan"}}`)})
 	for _, tc := range []struct {
 		method, fields string

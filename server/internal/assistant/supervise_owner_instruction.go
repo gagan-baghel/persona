@@ -45,9 +45,10 @@ func (v *Supervision) recordOwnerInstruction(machine, session, source, clientMsg
 	if machine == "" || session == "" || excerpt == "" || at.IsZero() {
 		return false
 	}
-	switch source {
-	case assistantwire.OwnerInputApp, assistantwire.OwnerInputTerminal:
-	default:
+	// Only the owner's own app proves they wrote it. The Agent-message route is open to every full device, so what
+	// comes through it is usually another Agent's message; an older hub's "terminal" says only that it came through
+	// that route, which cannot be told from an Agent's either (#22055).
+	if source != assistantwire.OwnerInputApp {
 		return false
 	}
 	at = at.UTC()

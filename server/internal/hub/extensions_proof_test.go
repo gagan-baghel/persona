@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extension/hubrelay"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -120,7 +121,7 @@ func proofDo(t *testing.T, base, path, tok, proof string) (int, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	if proof != "" {
 		req.Header.Set(extwire.HeaderManagerProof, proof)
 	}
@@ -289,7 +290,7 @@ func TestTheManagersOwnProofsDoNotCountAgainstTheSource(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.front.URL+path, nil)
-		req.Header.Set("Authorization", "Bearer "+f.bTok)
+		req.Header = http.Header{"Authorization": {"Bearer " + f.bTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		req.Header.Set(extwire.HeaderManagerProof, sign(time.Now()))
 		res, err := (&http.Client{Transport: &http.Transport{Proxy: nil}}).Do(req)
 		cancel()
@@ -338,7 +339,9 @@ func TestProofNonceCapIsEachManagers(t *testing.T) {
 	}
 }
 
-// A token without a good proof from the internet counts against the source, as a bad token does.
+// A token without a good proof from the internet counts against the source, as a bad token does: once the source's
+// failures are used up, the next call without a good proof is refused 429. Failure blocks apply only once
+// credentials fail (#25557), so the same token with a good proof still goes through.
 func TestBadProofsCountAgainstTheSource(t *testing.T) {
 	f := newProofTestHub(t)
 	f.h.cfg.Security.AuthFailures = 3
@@ -347,9 +350,12 @@ func TestBadProofsCountAgainstTheSource(t *testing.T) {
 			t.Fatalf("refused %d: %d", i, code)
 		}
 	}
-	good := extwire.SignProof(extwire.ProofKey(f.b.token), "m-0b0b0b", "GET", "/api/v1/machines", f.bTok, time.Now())
-	if code, body := proofDo(t, f.front.URL, "/api/v1/machines", f.bTok, good); code != http.StatusTooManyRequests {
+	if code, body := proofDo(t, f.front.URL, "/api/v1/machines", f.bTok, ""); code != http.StatusTooManyRequests {
 		t.Fatalf("after the source's failures: %d %s", code, body)
+	}
+	good := extwire.SignProof(extwire.ProofKey(f.b.token), "m-0b0b0b", "GET", "/api/v1/machines", f.bTok, time.Now())
+	if code, body := proofDo(t, f.front.URL, "/api/v1/machines", f.bTok, good); code != 200 {
+		t.Fatalf("a good proof after the source's failures: %d %s", code, body)
 	}
 }
 
@@ -408,18 +414,33 @@ func TestRelayedExtensionsDoNotLockOutTheirManagersBus(t *testing.T) {
 }
 
 // The other way round, the ordinary bucket still holds an address that failed with other credentials, extensions'
-// tokens included: the extensions' bucket only takes their own failures out of it.
+// tokens included: the extensions' bucket only takes their own failures out of it. Failure blocks apply only once
+// credentials fail (#25557): an extension's call that fails from a locked-out address is refused 429, while a
+// verified one (its token with a good proof) goes through, as a valid device's does.
 func TestAnAddressLockedOutLocksOutItsExtensionsToo(t *testing.T) {
 	f := newProofTestHub(t)
 	f.h.cfg.Security.AuthFailures = 2
+	const path = "/api/v1/machines"
 	for i := 0; i < 2; i++ {
-		if code, _ := proofDo(t, f.front.URL, "/api/v1/machines", "not-a-token", ""); code != 401 {
+		if code, _ := proofDo(t, f.front.URL, path, "not-a-token", ""); code != 401 {
 			t.Fatalf("bad token %d: %d", i, code)
 		}
 	}
-	good := extwire.SignProof(extwire.ProofKey(f.b.token), "m-0b0b0b", "GET", "/api/v1/machines", f.bTok, time.Now())
-	if code, body := proofDo(t, f.front.URL, "/api/v1/machines", f.bTok, good); code != http.StatusTooManyRequests {
-		t.Fatalf("an extension's token from a locked-out address: %d %s", code, body)
+	if retry := f.h.devtok.extFailures.retry("198.51.100.7", time.Now(), f.h.cfg.Security); retry > 0 {
+		t.Fatalf("the extensions' bucket counted device tokens' failures (retry in %s)", retry)
+	}
+	key := extwire.ProofKey(f.b.token)
+	for _, c := range []struct{ what, tok, proof string }{
+		{"an extension's token without a proof", f.bTok, ""},
+		{"an extension's token nobody issued", extTokenPrefix + "of-b-" + randomToken(), extwire.SignProof(key, "m-0b0b0b", "GET", path, f.bTok, time.Now())},
+	} {
+		if code, body := proofDo(t, f.front.URL, path, c.tok, c.proof); code != http.StatusTooManyRequests {
+			t.Fatalf("%s from a locked-out address: %d %s", c.what, code, body)
+		}
+	}
+	good := extwire.SignProof(key, "m-0b0b0b", "GET", path, f.bTok, time.Now())
+	if code, body := proofDo(t, f.front.URL, path, f.bTok, good); code != 200 {
+		t.Fatalf("an extension's verified call from a locked-out address: %d %s", code, body)
 	}
 }
 
@@ -436,7 +457,7 @@ func TestAProofOfAManagerAwayIsNotCounted(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.front.URL+path, nil)
-		req.Header.Set("Authorization", "Bearer "+f.bTok)
+		req.Header = http.Header{"Authorization": {"Bearer " + f.bTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		req.Header.Set(extwire.HeaderManagerProof, extwire.SignProof(key, "m-0b0b0b", "GET", path, f.bTok, time.Now()))
 		res, err := (&http.Client{Transport: &http.Transport{Proxy: nil}}).Do(req)
 		cancel()
@@ -549,7 +570,7 @@ func TestARoutesOwn401HoldsNothing(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, relay+"/api/v1/assistant", nil)
-		req.Header.Set("Authorization", "Bearer "+f.bTok)
+		req.Header = http.Header{"Authorization": {"Bearer " + f.bTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		res, err := (&http.Client{Transport: &http.Transport{Proxy: nil}}).Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -699,6 +720,39 @@ func TestRevokingAManagerForgetsItsRosterAnswer(t *testing.T) {
 	}
 }
 
+// A counted 401 still distinguishes an enrolled manager that is merely off its bus from a revoked manager. A relay
+// can retry the first, but must pass the second through as the terminal token refusal.
+func TestAnAwayManagers401IsMarkedRetryableUntilRevoked(t *testing.T) {
+	f := newProofTestHub(t)
+	const path = "/api/v1/machines"
+	proof := extwire.SignProof(extwire.ProofKey(f.b.token), "m-0b0b0b", "GET", path, f.bTok, time.Now())
+	request := func() *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.RemoteAddr = "127.0.0.1:1" // the relay's LAN/local path skips the early public 503 check
+		r.Header = http.Header{"Authorization": {"Bearer " + f.bTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
+		r.Header.Set(extwire.HeaderManagerProof, proof)
+		w := httptest.NewRecorder()
+		f.routes.ServeHTTP(w, r)
+		return w
+	}
+
+	f.h.busHangUp("m-0b0b0b", websocket.StatusGoingAway, "test: the hub lost it")
+	eventually(t, 5*time.Second, "B off the bus", func() bool { return f.h.busConnOf("m-0b0b0b") == nil })
+	w := request()
+	if w.Code != http.StatusUnauthorized || w.Header().Get(extwire.HeaderAuthRefused) != extwire.RefusedManagerOffline {
+		t.Fatalf("an enrolled manager away: %d %q %s", w.Code, w.Header().Get(extwire.HeaderAuthRefused), w.Body.String())
+	}
+
+	if w := securityRequest(f.routes, "DELETE", "/api/v1/managers/m-0b0b0b", f.h.cfg.Token, "", "127.0.0.1:1", false); w.Code != 200 {
+		t.Fatalf("revoke: %d %s", w.Code, w.Body.String())
+	}
+	w = request()
+	if w.Code != http.StatusUnauthorized || w.Header().Get(extwire.HeaderAuthRefused) != extwire.RefusedToken {
+		t.Fatalf("after revocation: %d %q %s", w.Code, w.Header().Get(extwire.HeaderAuthRefused), w.Body.String())
+	}
+}
+
 // A manager that does not answer whose a token is (it timed out, it is not ready yet) gives no verdict: the hub answers
 // 503 without counting it or marking the token as nobody's (which would hold that manager's extensions). From the
 // internet only when a manager's proof vouches for the request; otherwise counted as ever, and still not marked.
@@ -731,7 +785,7 @@ func TestAManagerThatDoesNotAnswerGivesNoVerdict(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.front.URL+path, nil)
-	req.Header.Set("Authorization", "Bearer "+unknown)
+	req.Header = http.Header{"Authorization": {"Bearer " + unknown}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	res, err := (&http.Client{Transport: &http.Transport{Proxy: nil}}).Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -759,7 +813,7 @@ func TestAuthRefusedIsTakenOffAsTheHeadLeaves(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if c.marked {
-					authRefused(w, r, extwire.RefusedToken)
+					httpauth.MarkRefused(w, r, extwire.RefusedToken)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusUnauthorized)

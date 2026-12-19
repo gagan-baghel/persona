@@ -40,11 +40,6 @@ nonisolated enum DictationHold {
         return min(1, max(0, (atDrop - labelShift(translation)) / Theme.Hold.labelFade))
     }
 
-    /// The circle under the finger shrinks as the finger goes toward cancel, never below `Theme.Hold.circleSmallest`.
-    static func circleScale(_ translation: CGSize) -> CGFloat {
-        max(Theme.Hold.circleSmallest, 1 - travel(translation) / Theme.Hold.circleSlide)
-    }
-
     /// The draft with what was heard after it, a space between when the draft does not end in one.
     static func joined(_ draft: String, _ heard: String) -> String {
         guard !heard.isEmpty else { return draft }

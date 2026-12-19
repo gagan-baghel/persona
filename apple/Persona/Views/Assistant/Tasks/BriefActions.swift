@@ -23,6 +23,11 @@ import SwiftUI
     static let shared = BriefActions()
 
     private(set) var outcomes: [String: Outcome] = [:]
+    /// Transient local state after a 422 `todo_accept_delivery_changed` refusal while refreshing `acceptance_recheck`.
+    /// Stores the `supervision.updatedAt` observed at request time so a newer server review clears stale local waits.
+    private(set) var awaitingRecheck: [String: Date?] = [:]
+    /// Inline per-card error messages for Pass failures so errors stay contextual instead of covering chat messages.
+    private(set) var inlineErrors: [String: String] = [:]
     /// The hub of the conversation the card is in.
     @ObservationIgnored private let api: (String) -> APIClient?
     /// Says why a request failed; the button works again.
@@ -65,11 +70,46 @@ import SwiftUI
     }
     func outcome(marking row: BriefBody.Row, group: String = "") -> Outcome? { outcomes[Self.key(marking: row, group: group)] }
 
+    /// True after a 422 `todo_accept_delivery_changed` refusal while waiting for the refreshed `acceptance_recheck`.
+    /// Automatically yields once the server advances `supervision.updatedAt`.
+    func isAwaitingRecheck(accepting id: String, askedAt: String?, group: String = "", supervisionUpdatedAt: Date? = nil) -> Bool {
+        let key = Self.key(accepting: id, askedAt: askedAt, group: group)
+        guard let seenAt = awaitingRecheck[key] else { return false }
+        if let current = supervisionUpdatedAt, let seen = seenAt, current > seen {
+            return false
+        }
+        return true
+    }
+
+    func inlineError(accepting id: String, askedAt: String?, group: String = "") -> String? {
+        inlineErrors[Self.key(accepting: id, askedAt: askedAt, group: group)]
+    }
+
+    func clearInlineError(accepting id: String, askedAt: String?, group: String = "") {
+        inlineErrors[Self.key(accepting: id, askedAt: askedAt, group: group)] = nil
+    }
+
     /// Accept, Got It or Take Recommendation (`POST /api/v1/todos/{id}/accept` with the row's round).
-    func accept(_ row: BriefBody.Row, group: String) async {
+    func accept(_ row: BriefBody.Row, group: String, inlineError: Bool = false, supervisionUpdatedAt: Date? = nil) async {
         guard let take = row.take, let askedAt = row.askedAt, !askedAt.isEmpty else { return }
-        await run(Self.key(accepting: row, group: group), group: group, done: .taken(take), took: taken, failure: { String(localized: "Couldn't accept: \($0)") }) {
-            try await $0.manager(self.named(row.id)).acceptTodo(row.id, askedAt: askedAt)
+        await run(Self.key(accepting: row, group: group), group: group, done: .taken(take), took: taken,
+                  failure: { String(localized: "Couldn't accept: \($0)") },
+                  inlineError: inlineError, supervisionUpdatedAt: supervisionUpdatedAt) {
+            // passed while its Agent still runs something (#25811): said, with View and Undo
+            if let work = try await $0.manager(self.named(row.id)).acceptTodo(row.id, askedAt: askedAt) {
+                StillRunningNotice.show(work, title: row.title, todoID: row.id, passed: true, group: group)
+            }
+        }
+    }
+
+    /// Single-tap Pass for a recovered or legacy `user_check` task whose `ask` payload is absent (`PATCH done=true`).
+    func passDirectly(todoID: String, group: String, inlineError: Bool = false, supervisionUpdatedAt: Date? = nil) async {
+        guard !todoID.isEmpty else { return }
+        await run(Self.key(accepting: todoID, askedAt: nil, group: group), group: group, done: .taken(.accept), took: taken,
+                  failure: { String(localized: "Couldn't accept: \($0)") }, terminalErrors: false,
+                  inlineError: inlineError, supervisionUpdatedAt: supervisionUpdatedAt) { api in
+            // a Pass: what still runs is said as passed (#25811)
+            try await StillRunningContext.$passing.withValue(true) { try await self.complete(todoID, api) }
         }
     }
 
@@ -91,25 +131,41 @@ import SwiftUI
     }
 
     private func run(_ key: String, group: String, done: Outcome, took: () -> Void, failure: (String) -> String,
-                     terminalErrors: Bool = true, _ call: (APIClient) async throws -> Void) async {
+                     terminalErrors: Bool = true, inlineError: Bool = false, supervisionUpdatedAt: Date? = nil,
+                     _ call: (APIClient) async throws -> Void) async {
         guard outcomes[key] == nil else { return }
+        inlineErrors[key] = nil
         guard let api = api(group) else {
-            failed(failure(String(localized: "Not connected to a hub [Todo Store 04f822]")))
+            let message = failure(String(localized: "Not connected to a hub [Todo Store 04f822]"))
+            if inlineError { inlineErrors[key] = message } else { failed(message) }
             return
         }
         outcomes[key] = .busy
         do {
             try await call(api)
             outcomes[key] = done
+            awaitingRecheck[key] = nil
             took()
         } catch let e as APIError where terminalErrors && e.status == 409 {
             outcomes[key] = .alreadyHandled
+            awaitingRecheck[key] = nil
         } catch let e as APIError where terminalErrors && e.status == 404 {
             outcomes[key] = .hubTooOld
+            awaitingRecheck[key] = nil
+        } catch let e as APIError where e.status == 422 && e.code == "todo_accept_delivery_changed" {
+            // The hub paused Pass and queued supervisor re-review; show the status inline on the card and refresh todos.
+            outcomes[key] = nil
+            awaitingRecheck[key] = supervisionUpdatedAt
+            took()
         } catch {
             // A 502 (a decision's recommendation that didn't reach its Agent), a 503 or no answer: nothing was taken.
             outcomes[key] = nil
-            failed(failure(error.localizedDescription))
+            let message = failure(error.localizedDescription)
+            if inlineError {
+                inlineErrors[key] = message
+            } else {
+                failed(message)
+            }
         }
     }
 }

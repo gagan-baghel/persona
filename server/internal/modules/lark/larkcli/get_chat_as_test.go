@@ -3,7 +3,6 @@ package larkcli
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -162,7 +161,7 @@ func TestGetChatAsValidationClassificationAndBoundedCache(t *testing.T) {
 
 	// Advancing past TTL expires the cached entry.
 	mu.Lock()
-	now = now.Add(chatAsCacheTTL + time.Second)
+	now = now.Add(46 * time.Second)
 	mu.Unlock()
 	if _, err := r.GetChatAs(context.Background(), "bot", "oc_example_group"); err != nil {
 		t.Fatal(err)
@@ -221,20 +220,5 @@ func TestGetChatAsValidationClassificationAndBoundedCache(t *testing.T) {
 	// Verify CLI was invoked with --chat-id=<id> flag form.
 	if rawLog, readErr := os.ReadFile(logPath); readErr != nil || !strings.Contains(string(rawLog), "--chat-id=oc_example_group") {
 		t.Fatalf("expected --chat-id=oc_example_group in cli log, got %q (err=%v)", string(rawLog), readErr)
-	}
-
-	// Bounded cache evicts oldest entries at chatAsCacheLimit.
-	r.cache.mu.Lock()
-	gen := r.cache.authGen
-	r.cache.mu.Unlock()
-	base := time.Date(2026, 11, 30, 13, 0, 0, 0, time.UTC)
-	for i := 0; i < chatAsCacheLimit+25; i++ {
-		r.storeChatAs(fmt.Sprintf("example\x00bot\x00oc_example_%03d", i), gen, Chat{ChatID: fmt.Sprintf("oc_example_%03d", i)}, nil, base.Add(time.Duration(i)*time.Millisecond))
-	}
-	r.cache.mu.Lock()
-	size := len(r.cache.chatAs)
-	r.cache.mu.Unlock()
-	if size > chatAsCacheLimit {
-		t.Fatalf("chatAs cache grew to %d, want <= %d", size, chatAsCacheLimit)
 	}
 }

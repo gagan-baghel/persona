@@ -1,4 +1,26 @@
 {
   "handoff_title": "交接内容——切换时发送给新引擎的上下文摘要（不计入对话记录，仅在此展示）",
-  "earlier_failed": "无法加载此对话较早的内容：{error}"
+  "earlier_failed": "无法加载此对话较早的内容：{error}",
+  "handoff_summary": "交接单",
+  "handoff_from": "交接来源",
+  "handoff_to": "接力目标",
+  "handoff_execution": "执行详情",
+  "handoff_budget_label": "上下文预算",
+  "handoff_budget": "已保留 {kept} / {limit} 个词元",
+  "handoff_omitted": "已省略 {count} 条对话记录",
+  "handoff_ranges": "省略的对话片段",
+  "handoff_range": "对话片段 {from}–{to}",
+  "handoff_range_more": "加载此片段的更多内容",
+  "handoff_choose_role": "用其他角色重跑任务",
+  "handoff_choose_engine": "换引擎接力",
+  "handoff_select_target": "选择接力目标",
+  "handoff_unavailable": "无法读取交接内容",
+  "handoff_preview": "预览交接单",
+  "handoff_confirm": "确认接力",
+  "handoff_requested": "已请求交接",
+  "rerun_select_role": "选择角色",
+  "rerun_unavailable": "暂时无法重跑",
+  "rerun_preview": "预览原始请求",
+  "rerun_confirm": "确认重跑",
+  "rerun_requested": "已请求重跑"
 }

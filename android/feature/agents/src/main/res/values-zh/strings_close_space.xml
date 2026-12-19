@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_close_space_menu">关闭空间…</string>
+    <string name="agents_close_space_title">关闭“%1$s”？</string>
+    <string name="agents_close_space_result_title">「%1$s」的关闭结果</string>
+    <string name="agents_close_space_confirm">关闭空间</string>
+    <string name="agents_close_space_previewing">正在检查将关闭的内容…</string>
+    <string name="agents_close_space_preview_again">请查看最新预览后再关闭此空间。</string>
+    <string name="agents_close_space_refresh_preview">刷新预览</string>
+    <string name="agents_close_space_closing">正在关闭空间…</string>
+    <string name="agents_close_space_blocked">暂时无法关闭此空间。</string>
+    <string name="agents_close_space_empty">此空间没有可关闭的会话。</string>
+    <string name="agents_close_space_limit_reached">一次最多可关闭含有 %1$d 个会话的空间。请先单独关闭部分会话。</string>
+    <string name="agents_close_space_forbidden">需要使用拥有完整权限的设备才能关闭空间。</string>
+    <string name="agents_close_space_unavailable">当前 Persona 服务器暂不支持关闭空间，请先更新。</string>
+    <string name="agents_close_space_failed">无法关闭此空间。</string>
+    <string name="agents_close_space_unconfirmed">无法确认关闭结果。重试前请检查此空间和已归档会话。</string>
+    <string name="agents_close_space_error_busy">此空间中有会话正在运行，未关闭任何内容。</string>
+    <string name="agents_close_space_error_changed">此空间已发生变化，未关闭任何内容。</string>
+    <string name="agents_close_space_error_expired">预览已过期，未关闭任何内容。</string>
+    <string name="agents_close_space_agents">会话</string>
+    <string name="agents_close_space_untitled_agent">未命名会话</string>
+    <string name="agents_close_space_agent_closes">将关闭并移入已归档会话</string>
+    <string name="agents_close_space_agent_archives">已停止运行，将移入已归档会话。</string>
+    <string name="agents_close_space_agent_gone">已离开列表</string>
+    <string name="agents_close_space_agent_closed">已关闭并移入已归档会话</string>
+    <string name="agents_close_space_agent_archived">已移入已归档会话</string>
+    <string name="agents_close_space_agent_stays">保持打开</string>
+    <string name="agents_close_space_agent_archived_open">已移入已归档会话，但可能仍在运行。%1$s</string>
+    <string name="agents_close_space_workspace">工作区</string>
+    <string name="agents_close_space_workspace_closes">终端工作区将关闭，其中的 shell 将停止。文件夹、文件和分支会保留。</string>
+    <string name="agents_close_space_workspace_closed">终端工作区已关闭。</string>
+    <string name="agents_close_space_workspace_stays">工作区将保持打开。</string>
+    <plurals name="agents_close_space_dirty">
+        <item quantity="other">%1$d 个文件有未提交的改动，将保留在文件夹中。</item>
+    </plurals>
+    <string name="agents_close_space_footer">关闭的会话将移入已归档会话。10 分钟内可撤销；之后可在已归档会话中逐个恢复。</string>
+    <string name="agents_close_space_done">空间已关闭。</string>
+    <string name="agents_close_space_sessions_done">会话已移入已归档会话。工作区保持打开。</string>
+    <string name="agents_close_space_partial">部分内容仍处于打开状态。</string>
+    <string name="agents_close_space_undo">撤销</string>
+    <string name="agents_close_space_undo_working">正在恢复会话…</string>
+    <string name="agents_close_space_undone">会话已恢复，已关闭的终端不会重新打开。</string>
+    <string name="agents_close_space_undo_partial">部分会话无法恢复，请从已归档会话恢复。</string>
+    <string name="agents_close_space_undo_expired">撤销已过期，请从已归档会话恢复。</string>
+    <string name="agents_close_space_undo_failed">无法确认恢复结果，请查看已归档会话。</string>
+</resources>

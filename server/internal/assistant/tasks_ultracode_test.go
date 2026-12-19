@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -102,7 +104,7 @@ func TestAgentStartUltracode(t *testing.T) {
 func TestTaskStartsWithoutUltracodeWhenRefused(t *testing.T) {
 	for _, refusal := range []*rpc.Error{
 		{Code: "ultracode_unsupported", Message: "只有 Claude Code Agent 支持 ultracode"},
-		{Code: proto.CodeNodeOutdated, Message: "这台机器上的 personad 太旧，还不支持 ultracode，需要更新 node"},
+		{Code: proto.CodeNodeOutdated, Message: "这台电脑上的 Persona 太旧，还不支持 ultracode，需要更新"},
 	} {
 		t.Run(refusal.Code, func(t *testing.T) {
 			s, f := newTaskService(t)

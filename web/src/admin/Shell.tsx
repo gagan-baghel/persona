@@ -20,10 +20,14 @@ import { Machines } from "./pages/Machines";
 import { Network } from "./pages/Network";
 import { OverviewPage } from "./pages/Overview";
 import { Peers } from "./pages/Peers";
+import { PublishedPages } from "./pages/PublishedPages";
+import { Sharing } from "./pages/Sharing";
 import { UsageSourcesPage } from "./pages/UsageSources";
+import { useSidewaysRow } from "../ui/use-sideways-row";
 
 export function Shell({ hubName, onLogout }: { hubName: string; onLogout: () => void }) {
   const page = usePage();
+  const navRow = useSidewaysRow<HTMLElement>({ chosen: page });
   const shared = useShared();
   const name = shared.hubName || hubName;
   // Under the desktop's macOS unified titlebar the window controls sit over the sidebar's top: it keeps the main app's
@@ -79,7 +83,7 @@ export function Shell({ hubName, onLogout }: { hubName: string; onLogout: () => 
             </button>
           </div>
         </div>
-        <nav aria-label={t("admin-shell.sections")} className="flex items-center gap-0.5 overflow-x-auto px-2 pb-2">
+        <nav ref={navRow} aria-label={t("admin-shell.sections")} className="flex items-center gap-0.5 overflow-x-auto px-2 pb-2">
           {NAV.map((n, i) => [
             n.advanced && !NAV[i - 1]?.advanced && <span key="advanced" aria-hidden className="mx-1 h-4 w-px shrink-0 bg-line-strong" />,
             <a
@@ -107,6 +111,8 @@ export function Shell({ hubName, onLogout }: { hubName: string; onLogout: () => 
             {page === "machines" && <Machines />}
             {page === "peers" && <Peers />}
             {page === "devices" && <Devices />}
+            {page === "sharing" && <Sharing />}
+            {page === "published" && <PublishedPages />}
             {page === "extensions" && <Extensions />}
             {page === "assistant" && <Assistant />}
             {page === "usage" && <UsageSourcesPage />}

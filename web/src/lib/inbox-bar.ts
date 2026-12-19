@@ -4,9 +4,9 @@
 import { isDone, type InboxItem, type InboxSections, type SectionKey } from "./inbox";
 import { statusOf } from "./inbox-events";
 
-/** A choice in the bar: one section, or All (every section stacked, as the page was). Collapsed has none of its own. */
-export type BarChoice = "action" | "working" | "fyi" | "done" | "all";
-export const BAR_CHOICES: readonly BarChoice[] = ["action", "working", "fyi", "done", "all"];
+/** A choice in the bar: one section (Collapsed included, "noise"), or All (every section stacked, as the page was). */
+export type BarChoice = "action" | "working" | "fyi" | "noise" | "done" | "all";
+export const BAR_CHOICES: readonly BarChoice[] = ["action", "working", "fyi", "noise", "done", "all"];
 
 /** A section the list can draw: the open ones (Collapsed included) and Done, in the list's order. */
 export type BarSection = SectionKey | "done";
@@ -21,8 +21,8 @@ export interface BarEntry {
 }
 
 /** Why the list draws nothing under the choice: nothing open anywhere (caught_up, or filtered / no_match under the chips
- *  or the search), or only this choice is empty (section). */
-export type BarEmpty = "caught_up" | "section" | "filtered" | "no_match" | null;
+ *  or the search, scoped under an Inbox scope), or only this choice is empty (section). */
+export type BarEmpty = "caught_up" | "section" | "filtered" | "no_match" | "scoped" | null;
 
 /** Each section's rows under the filters and the search: Needs you's items and the Agents waiting, In progress, FYI,
  *  Collapsed, and the done rows loaded (the list's and its history's). */
@@ -49,6 +49,9 @@ export interface BarInput {
   search: boolean;
   /** The hub's day counts added up; undefined on a hub without them. They count only with no filter and no search. */
   doneDays?: number;
+  /** An Inbox scope narrows the list (docs/assistant/inbox.md "Channels and scopes"): nothing open in it is not the
+   *  whole Inbox caught up. */
+  scoped?: boolean;
 }
 
 export interface InboxBar {
@@ -59,7 +62,7 @@ export interface InboxBar {
 }
 
 /** The bar, what the list draws under `chosen`, and why it is empty when it draws nothing. */
-export function inboxBar({ rows, chosen, chips, search, doneDays }: BarInput): InboxBar {
+export function inboxBar({ rows, chosen, chips, search, doneDays, scoped = false }: BarInput): InboxBar {
   const has: Record<BarSection, boolean> = {
     action: rows.action > 0,
     working: rows.working > 0,
@@ -67,16 +70,18 @@ export function inboxBar({ rows, chosen, chips, search, doneDays }: BarInput): I
     noise: rows.noise > 0,
     done: rows.done > 0 || (!chips && !search && (doneDays ?? 0) > 0),
   };
-  // Needs you and All always; the others while they have a row, or while chosen (so a choice emptied can be left)
+  // Needs you and All always; the others while they have a row, or while chosen (so a choice emptied can be left).
+  // The open sections carry their counts, Needs you's in its tone; Done and All none.
   const bar = BAR_CHOICES.filter((id) => id === "action" || id === "all" || has[id] || id === chosen).map((id): BarEntry => ({
     id,
-    count: id === "action" || id === "working" || id === "fyi" ? rows[id] : null,
-    tone: id === "action" ? "needs" : id === "working" || id === "fyi" ? "neutral" : null,
+    count: id === "done" || id === "all" ? null : rows[id],
+    tone: id === "action" ? "needs" : id === "done" || id === "all" ? null : "neutral",
   }));
   const shown = chosen === "all" ? ORDER.filter((k) => has[k]) : has[chosen] ? [chosen] : [];
   const open = has.action || has.working || has.fyi || has.noise;
-  // nothing open anywhere: the whole Inbox's empty state, as before the bar
-  const nothing: BarEmpty = chips ? "filtered" : search ? "no_match" : "caught_up";
+  // nothing open anywhere: the whole Inbox's empty state, as before the bar; under a scope, the scope's (the chips and
+  // the search say so first, since clearing them is the way back that keeps the scope)
+  const nothing: BarEmpty = chips ? "filtered" : search ? "no_match" : scoped ? "scoped" : "caught_up";
   let empty: BarEmpty = null;
   if (chosen === "done") empty = has.done ? null : chips ? "filtered" : search ? "no_match" : "section";
   else if (chosen === "all") empty = open ? null : nothing;
@@ -84,12 +89,9 @@ export function inboxBar({ rows, chosen, chips, search, doneDays }: BarInput): I
   return { bar, shown, empty };
 }
 
-/** Where an item opened from outside the list lands: its section, Done for a done one, and All with Collapsed open
- *  for a collapsed one (Collapsed has no choice of its own). */
-export function barLanding(it: InboxItem): { choice: BarChoice; openCollapsed: boolean } {
-  if (isDone(it)) return { choice: "done", openCollapsed: false };
-  const section = statusOf(it);
-  return section === "noise" ? { choice: "all", openCollapsed: true } : { choice: section, openCollapsed: false };
+/** Where an item opened from outside the list lands: its section's choice (Collapsed's too), Done for a done one. */
+export function barLanding(it: InboxItem): { choice: BarChoice } {
+  return { choice: barSectionOf(it) };
 }
 
 /** The section an item is drawn in. */

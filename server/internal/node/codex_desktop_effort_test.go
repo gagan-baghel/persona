@@ -373,12 +373,15 @@ func TestCodexAppModelListFailureIsLoggedOnce(t *testing.T) {
 	failing := func(msg string) func() (map[string]codexModelEfforts, error) {
 		return func() (map[string]codexModelEfforts, error) { return nil, errors.New(msg) }
 	}
-	logged := func() int { return strings.Count(logs.String(), "its chats offer every effort level") }
+	logged := func() int { return strings.Count(logs.String(), home) } // lines about this home, in whatever words
 	read(1, failing("codex not found in PATH"))
 	read(2, failing("codex not found in PATH"))
 	read(3, failing("codex not found in PATH"))
 	if got := logged(); got != 1 {
 		t.Fatalf("the same failure three times was logged %d times:\n%s", got, logs.String())
+	}
+	if got := n.codexAppEfforts(home, "gpt-x"); !slices.Equal(got, codexEffortLevels) {
+		t.Fatalf("levels while the list fails = %v, want every level %v", got, codexEffortLevels)
 	}
 	read(4, failing("timed out"))
 	if got := logged(); got != 2 {
@@ -387,8 +390,121 @@ func TestCodexAppModelListFailureIsLoggedOnce(t *testing.T) {
 	read(5, func() (map[string]codexModelEfforts, error) {
 		return map[string]codexModelEfforts{"gpt-x": {levels: []string{"low"}}}, nil
 	})
+	if got := n.codexAppEfforts(home, "gpt-x"); !slices.Equal(got, []string{"low"}) {
+		t.Fatalf("levels after a read that worked = %v, want [low]", got)
+	}
 	read(6, failing("timed out"))
 	if got := logged(); got != 3 {
 		t.Fatalf("a failure after a read that worked was not logged (%d lines):\n%s", got, logs.String())
+	}
+}
+
+// Leaving a no-effort model for an effort-capable model reconciles effort with the App instead of keeping a stale
+// blank pick, while a later turn supersedes any earlier cleared pick.
+func TestCodexAppModelSwitchReconcilesEffortAfterNoEffortModel(t *testing.T) {
+	n, id, bus, rollout := appEffortChat(t)
+	src, _ := n.codexSource(id)
+	withCodexAppModels(t, src.home, map[string]codexModelEfforts{
+		"gpt-x":          {levels: []string{"low", "high", "ultra"}, def: "low"},
+		"gpt-plain":      {levels: []string{}},
+		"acme/gpt-5-pro": {levels: []string{"low", "medium"}, def: "medium"},
+		"beta/gpt-5-pro": {levels: []string{"low", "high", "xhigh"}, def: "low"},
+	})
+
+	// Pick an effort on gpt-x so the App holds "ultra", then switch to a no-effort model.
+	if err := modesCall(t, n, id, map[string]any{"effort": "ultra"}); err != nil {
+		t.Fatal(err)
+	}
+	<-bus.settings
+	if err := modesCall(t, n, id, map[string]any{"model": "gpt-plain"}); err != nil {
+		t.Fatal(err)
+	}
+	<-bus.settings
+	if s := appChatRow(t, n); s.Model != "gpt-plain" || len(s.Efforts) != 0 || s.Effort != "" {
+		t.Fatalf("on no-effort model: model=%q efforts=%v effort=%q", s.Model, s.Efforts, s.Effort)
+	}
+
+	// Switching from gpt-plain to acme/gpt-5-pro must reconcile effort instead of keeping "" or leaving "ultra" in the App.
+	if err := modesCall(t, n, id, map[string]any{"model": "acme/gpt-5-pro"}); err != nil {
+		t.Fatal(err)
+	}
+	p := <-bus.settings
+	if b, _ := json.Marshal(p); string(b) != `{"conversationId":"`+appChat+`","threadSettings":{"effort":"medium","model":"acme/gpt-5-pro"}}` {
+		t.Fatalf("reconciled update after no-effort model = %s", b)
+	}
+	if s := appChatRow(t, n); s.Model != "acme/gpt-5-pro" || s.Effort != "medium" || !slices.Equal(s.Efforts, []string{"low", "medium"}) {
+		t.Fatalf("after leaving no-effort model: model=%q effort=%q efforts=%v", s.Model, s.Effort, s.Efforts)
+	}
+
+	// Leaving a no-effort model for an unlisted model with nil readback drops the stale empty pick.
+	if err := modesCall(t, n, id, map[string]any{"model": "gpt-plain"}); err != nil {
+		t.Fatal(err)
+	}
+	<-bus.settings
+	bus.mu.Lock()
+	bus.effort = nil
+	bus.mu.Unlock()
+	if err := modesCall(t, n, id, map[string]any{"model": "gpt-unlisted"}); err != nil {
+		t.Fatal(err)
+	}
+	<-bus.settings
+	if s := appChatRow(t, n); s.Model != "gpt-unlisted" || s.Effort != "high" {
+		t.Fatalf("after leaving no-effort model to unlisted model: model=%q effort=%q, want high", s.Model, s.Effort)
+	}
+
+	// Once a turn runs after a no-effort switch, its rollout effort supersedes the old cleared pick.
+	if err := modesCall(t, n, id, map[string]any{"model": "gpt-plain"}); err != nil {
+		t.Fatal(err)
+	}
+	<-bus.settings
+	n.mu.Lock()
+	if m := n.modes[id]; m.App != nil {
+		earlier := time.Now().Add(-2 * time.Second)
+		m.App.modelAt, m.App.effortAt = earlier, earlier
+		n.modes[id] = m
+	}
+	n.mu.Unlock()
+	at := time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
+	appendLines(t, rollout, `{"timestamp":"`+at+`","type":"turn_context","payload":{"model":"gpt-x","effort":"high"}}`)
+	n.mu.Lock()
+	clear(n.metas)
+	n.mu.Unlock()
+	bus.mu.Lock()
+	bus.effort = nil
+	bus.mu.Unlock()
+	if err := modesCall(t, n, id, map[string]any{"model": "beta/gpt-5-pro"}); err != nil {
+		t.Fatal(err)
+	}
+	p = <-bus.settings
+	if b, _ := json.Marshal(p); string(b) != `{"conversationId":"`+appChat+`","threadSettings":{"model":"beta/gpt-5-pro"}}` {
+		t.Fatalf("after later turn, compatible effort should stay untouched; got %s", b)
+	}
+	if s := appChatRow(t, n); s.Model != "beta/gpt-5-pro" || s.Effort != "high" {
+		t.Fatalf("after later turn switch: model=%q effort=%q, want high", s.Model, s.Effort)
+	}
+}
+
+// A model-only switch records a non-empty reasoningEffort confirmed by thread-follower-read-model-settings.
+func TestCodexAppModelOnlySwitchRecordsReadbackEffort(t *testing.T) {
+	n, id, bus, _ := appEffortChat(t)
+	src, _ := n.codexSource(id)
+	withCodexAppModels(t, src.home, map[string]codexModelEfforts{
+		"gpt-x": {levels: []string{"low", "high", "ultra"}, def: "low"},
+		"gpt-y": {levels: []string{"low", "medium", "high"}, def: "medium"},
+	})
+	readback := "medium"
+	bus.mu.Lock()
+	bus.effort = &readback
+	bus.mu.Unlock()
+
+	if err := modesCall(t, n, id, map[string]any{"model": "gpt-y"}); err != nil {
+		t.Fatal(err)
+	}
+	p := <-bus.settings
+	if b, _ := json.Marshal(p); string(b) != `{"conversationId":"`+appChat+`","threadSettings":{"model":"gpt-y"}}` {
+		t.Fatalf("model-only update = %s", b)
+	}
+	if s := appChatRow(t, n); s.Model != "gpt-y" || s.Effort != "medium" {
+		t.Fatalf("after model-only switch with App readback: model=%q effort=%q, want medium", s.Model, s.Effort)
 	}
 }

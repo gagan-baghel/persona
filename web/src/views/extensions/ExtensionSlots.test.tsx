@@ -4,11 +4,12 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { loadPages } from "../../lib/lazy-page";
 import { arrangeOverview, type ArrangedCard } from "../../lib/overview-cards";
 import type { UIPlace } from "../../lib/extension-ui";
-import { ExtensionNavPage, MachineExtensionSections, nameBesideTitle, OverviewCards } from "./ExtensionSlots";
+import { ExtensionNavPage, nameBesideTitle } from "./ExtensionSlots";
+import { MachineExtensionSections, OverviewCards } from "./ExtensionPlaces";
 
 type Place = { extension: string; id: string; title?: string; extension_name?: string; placement?: string; opens?: string };
 const data = vi.hoisted(() => ({ place: undefined as Place | undefined, slots: {} as Record<string, Place[]> }));
-vi.mock("../../lib/extension-slots", () => ({ useExtensionPlace: () => data.place, useExtensionSlot: (slot: string) => data.slots[slot] ?? [] }));
+vi.mock("../../lib/extension-slots", () => ({ useExtensionPlaceLookup: () => () => data.place, useExtensionSlot: (slot: string) => data.slots[slot] ?? [] }));
 const seen = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 vi.mock("../settings/ExtensionView", () => ({
   ExtensionUI: ({ extension, ui, compact, remember }: Record<string, unknown>) => {

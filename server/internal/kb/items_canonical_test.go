@@ -269,3 +269,108 @@ func TestCollectItemsLegacyUpdateKeepsCanonical(t *testing.T) {
 		t.Fatalf("plain update: %+v", it)
 	}
 }
+
+func TestBodylessItemsAndExternalStubMerge(t *testing.T) {
+	e := testEngine(t, nil)
+	t1 := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Hour)
+	for _, it := range []*Item{
+		{Kind: KindDoc, ID: "wikExt1", Source: "extchat", URL: "https://tenant.feishu.cn/wiki/wikExt1", At: t2},
+		{Kind: KindMeeting, ID: "obcnExt1", Source: "extchat", Title: "Sync Call", URL: "https://tenant.feishu.cn/minutes/obcnExt1", At: t1},
+		{Kind: KindDoc, ID: "alreadyFilled", Source: "extchat", URL: "https://tenant.feishu.cn/docx/doxFilled", Content: "body", At: t2},
+		{Kind: KindDoc, ID: "ownStub", Source: larksyncwire.ConnectorID, URL: "https://tenant.feishu.cn/docx/doxOwn", At: t2},
+	} {
+		if err := e.Store.PutItem(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := e.BodylessItems([]string{KindDoc, KindMeeting}, larksyncwire.ConnectorID, 10)
+	if len(got) != 2 || got[0].ID != "wikExt1" || got[1].ID != "obcnExt1" {
+		t.Fatalf("BodylessItems = %+v, want [wikExt1 obcnExt1]", got)
+	}
+
+	// Canonical backfill from larksync merges into the existing external stubs by alias and ID.
+	collect(t, e, larksyncwire.ConnectorID,
+		kbwire.Item{
+			Kind: KindDoc, ID: "doxFromWiki", Title: "External Wiki", URL: "https://tenant.feishu.cn/wiki/wikExt1",
+			CanonicalKey: larksyncwire.KeyDoc + "doxFromWiki", Aliases: []string{"wikExt1"},
+			Revision: 4, Content: "wiki body", BodyHash: "hw",
+			Sources: []kbwire.SourceRef{syncRef("primary~a1", larksyncwire.EntryMessage)},
+		},
+		kbwire.Item{
+			Kind: KindMeeting, ID: "obcnExt1", Title: "External Minute", URL: "https://tenant.feishu.cn/minutes/obcnExt1",
+			CanonicalKey: larksyncwire.KeyMinute + "obcnExt1",
+			Revision:     100, Content: "minute transcript", BodyHash: "hm",
+			Sources: []kbwire.SourceRef{syncRef("primary~a1", larksyncwire.EntryMessage)},
+		},
+	)
+	if after := e.BodylessItems([]string{KindDoc, KindMeeting}, larksyncwire.ConnectorID, 10); len(after) != 0 {
+		t.Fatalf("BodylessItems after backfill = %+v, want empty", after)
+	}
+	w, ok := e.Store.Item(KindDoc, "wikExt1")
+	if !ok || w.Source != "extchat" || w.Content != "wiki body" || len(w.Sources) != 2 {
+		t.Fatalf("merged wiki stub = %+v (ok=%v)", w, ok)
+	}
+	m, ok := e.Store.Item(KindMeeting, "obcnExt1")
+	if !ok || m.Source != "extchat" || m.Content != "minute transcript" || len(m.Sources) != 2 {
+		t.Fatalf("merged minute stub = %+v (ok=%v)", m, ok)
+	}
+}
+
+// Same-source canonical updates union signals rather than letting a narrower sighting (such as open_time viewed)
+// overwrite a stronger one (authored or mentions), and DocSelected checks the merged signal set when updating an
+// already-stored canonical document.
+func TestCollectItemsCanonicalSignalsUnionAndSelection(t *testing.T) {
+	viewedOff := Defaults()
+	viewedOff.Docs.Rules[kbwire.SignalViewed] = DocRule{On: false}
+	e := docSelEngine(t, &viewedOff)
+
+	authored := syncDoc("doxAuth", 2, "Authored v2", "body 2", syncRef("b1", larksyncwire.EntryDrive))
+	authored.Signals = []string{kbwire.SignalAuthored}
+	collect(t, e, larksyncwire.ConnectorID, authored)
+
+	// A later same-source incremental update carrying only viewed still updates the body and keeps authored.
+	viewedUpdate := syncDoc("doxAuth", 3, "Authored v3", "body 3", syncRef("b2", larksyncwire.EntryDocSearch))
+	viewedUpdate.Signals = []string{kbwire.SignalViewed}
+	collect(t, e, larksyncwire.ConnectorID, viewedUpdate)
+	it, ok := e.Store.Item(KindDoc, "doxAuth")
+	if !ok || it.Revision != 3 || it.Content != "body 3" {
+		t.Fatalf("authored doc after viewed update: %+v (ok=%v)", it, ok)
+	}
+	if want := []string{kbwire.SignalAuthored, kbwire.SignalViewed}; !slices.Equal(it.Signals, want) {
+		t.Fatalf("signals = %v, want %v", it.Signals, want)
+	}
+
+	// A brand-new pure viewed doc is still rejected when viewed is off.
+	viewedNew := syncDoc("doxNewViewed", 1, "New Viewed", "body", syncRef("b1", larksyncwire.EntryDocSearch))
+	viewedNew.Signals = []string{kbwire.SignalViewed}
+	collect(t, e, larksyncwire.ConnectorID, viewedNew)
+	if _, ok := e.Store.Item(KindDoc, "doxNewViewed"); ok {
+		t.Fatal("new pure viewed doc was stored while viewed=off")
+	}
+
+	// An existing pure viewed doc is not rewritten while viewed is off, but once promoted to mentions at the same
+	// revision its signals upgrade without re-tagging.
+	tagged := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	if err := e.Store.PutItem(&Item{
+		Kind: KindDoc, ID: "doxPromoted", Source: larksyncwire.ConnectorID, Title: "Viewed Doc",
+		URL: "https://example.feishu.cn/docx/doxPromoted", CanonicalKey: larksyncwire.KeyDoc + "doxPromoted",
+		Revision: 4, Content: "body 4", BodyHash: "hash-body 4", Signals: []string{kbwire.SignalViewed},
+		Tagging: Tagging{TaggedAt: tagged},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stillViewed := syncDoc("doxPromoted", 5, "Viewed Doc v5", "body 5", syncRef("b1", larksyncwire.EntryDocSearch))
+	stillViewed.Signals = []string{kbwire.SignalViewed}
+	collect(t, e, larksyncwire.ConnectorID, stillViewed)
+	if it, _ := e.Store.Item(KindDoc, "doxPromoted"); it.Revision != 4 {
+		t.Fatalf("pure viewed doc was updated while viewed=off: rev=%d", it.Revision)
+	}
+
+	promoted := syncDoc("doxPromoted", 4, "Viewed Doc", "body 4", syncRef("b1", larksyncwire.EntryMessage))
+	promoted.Signals = []string{kbwire.SignalMentions}
+	collect(t, e, larksyncwire.ConnectorID, promoted)
+	if it, _ := e.Store.Item(KindDoc, "doxPromoted"); !slices.Equal(it.Signals, []string{kbwire.SignalMentions, kbwire.SignalViewed}) || !it.TaggedAt.Equal(tagged) {
+		t.Fatalf("promoted doc = %+v, want signals [mentions viewed] and preserved TaggedAt", it)
+	}
+}

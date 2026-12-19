@@ -106,6 +106,7 @@ func TestQuietHoursStoredBadWindowIsOff(t *testing.T) {
 // Outside it, everything as before.
 func TestQuietHoursPushes(t *testing.T) {
 	h, f := testLive(t)
+	disablePushGradingForTest(t, h.push)
 	night := time.Date(2026, 11, 6, 2, 0, 0, 0, time.UTC)
 	// The clock moves under the pusher, never swapped: a push still going out reads it (Pusher.pushed).
 	var clock atomic.Int64
@@ -161,6 +162,7 @@ func TestQuietHoursPushes(t *testing.T) {
 func TestQuietHoursWS(t *testing.T) {
 	c := &client{device: "test-device", out: make(chan []byte, 8)}
 	h := &Hub{clients: map[*client]struct{}{c: {}}, push: newPusher(t.TempDir(), nil, t.Logf)}
+	disablePushGradingForTest(t, h.push)
 	h.push.now = func() time.Time { return time.Date(2026, 11, 6, 23, 30, 0, 0, time.UTC) }
 	h.onClientMessage(context.Background(), c, []byte(`{"type":"client_hello","features":["ws_notify"]}`))
 	<-c.out // client_hello_ack

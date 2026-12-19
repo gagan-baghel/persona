@@ -67,7 +67,12 @@ function pageResult(value: unknown): Readonly<UIStreamActionResult> {
       if (Object.getPrototypeOf(item) !== Object.prototype && Object.getPrototypeOf(item) !== null) throw new Error("page results require plain JSON");
       const out: Record<string, unknown> = Object.create(null);
       for (const key in item) if (Object.prototype.hasOwnProperty.call(item, key)) {
-        string(key); out[key] = copy((item as Record<string, unknown>)[key], depth + 1);
+        const field = (item as Record<string, unknown>)[key];
+        if (field === undefined) {
+          if (++nodes > RESULT_NODES_MOST) throw new Error("page result structure limit");
+          continue;
+        }
+        string(key); out[key] = copy(field, depth + 1);
       }
       return Object.freeze(out);
     } finally { ancestors.delete(item); }
@@ -97,6 +102,18 @@ async function active<T>(work: Promise<T> | T, signal: AbortSignal): Promise<T> 
   finally { signal.removeEventListener("abort", abort); }
 }
 
+function lookupPage(pages: Record<string, unknown>, key: unknown): unknown {
+  if (!pages || typeof key !== "string" || !key) return undefined;
+  for (let cur: object | null = pages; cur && cur !== Object.prototype; cur = Object.getPrototypeOf(cur)) {
+    const desc = Object.getOwnPropertyDescriptor(cur, key);
+    if (!desc) continue;
+    if (cur !== pages && key === "constructor" && !desc.enumerable && typeof desc.value === "function"
+        && Object.getOwnPropertyDescriptor(desc.value, "prototype")?.value === cur) continue;
+    return pages[key];
+  }
+  return undefined;
+}
+
 /** The process bridge trusts only calls from its host, not values inside an event.
  * A ticket is host-issued after saved-native-action gates, scoped to this invocation.
  * The bridge does not interpret a source authorize function as user approval. */
@@ -112,13 +129,14 @@ export class PageBridge {
     }
     if (method === "mount") {
       if (this.sessions.has(id) || this.sessions.size >= 256) throw new Error("page session quota");
-      const page = this.pages[params.params?.contribution];
+      const contribution = params?.params?.contribution;
+      const page = lookupPage(this.pages, contribution);
       if (!isComponentPage(page)) throw new Error("not a component page");
       const transport = params.transport ?? "stream"; // Older hosts retain immediate stream behavior.
       if (transport !== "snapshot" && transport !== "stream") throw new Error("invalid page transport");
       const timeoutMs = page.options.snapshotTimeoutMs ?? 10_000;
       if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 10_000) throw new Error("invalid snapshot readiness timeout");
-      const entry = { contribution: params.params.contribution, busy: true, transport, timeoutMs, controller: new AbortController() } as Mounted;
+      const entry = { contribution, busy: true, transport, timeoutMs, controller: new AbortController() } as Mounted;
       if (typeof page.createRenderer !== "function") throw new Error("component page requires its bundled renderer factory");
       const renderer = entry.renderer = page.createRenderer({
         authorize: (action, event, signal) => {

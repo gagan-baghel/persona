@@ -1,10 +1,10 @@
-// Package shareproxy exposes only the isolated public-sharing graph on a separate HTTP port.
-// It holds no hub state, credentials or business logic and never trusts forwarded client addresses.
+// Package shareproxy exposes the public sharing routes through an authenticated loopback upstream.
 package shareproxy
 
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,17 +13,25 @@ import (
 	"mime"
 	"net"
 	"net/http"
-	"net/http/httputil"
+	"net/http/httptrace"
 	"net/netip"
+	"net/textproto"
 	"net/url"
+	"os"
+	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/clitext"
+	"github.com/nwverse/persona/server/internal/netproxy"
 	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/publicpage"
 	"github.com/nwverse/persona/server/internal/shareproof"
+	"golang.org/x/net/http/httpguts"
 	"golang.org/x/net/netutil"
 )
 
@@ -31,8 +39,9 @@ const (
 	maxResponse    = 1 << 20
 	maxRelays      = 16
 	maxConnections = 64
-	csp            = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; font-src 'none'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'"
 )
+
+var csp = publicpage.ShareViewerCSP()
 
 // Config pins both the external authority and a literal-loopback upstream. Listen must be unprivileged.
 type Config struct {
@@ -46,8 +55,7 @@ func endpoint(raw string) (*url.URL, error) {
 		return nil, errors.New("invalid HTTP endpoint")
 	}
 	portStr := u.Port()
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != portStr {
+	if !netproxy.ValidPort(portStr) || portStr[0] == '0' {
 		return nil, errors.New("endpoint needs an explicit valid port")
 	}
 	u.Host = strings.ToLower(u.Host)
@@ -71,75 +79,84 @@ func validate(c Config) (*url.URL, *url.URL, error) {
 		return nil, nil, err
 	}
 	_, p, err := net.SplitHostPort(c.Listen)
-	port, perr := strconv.Atoi(p)
-	if err != nil || perr != nil || port < 1024 || port > 65535 || strconv.Itoa(port) != p || p != origin.Port() || p == upstream.Port() || origin.Host == upstream.Host {
+	port, _ := strconv.Atoi(origin.Port()) // endpoint checked the canonical port.
+	if err != nil || port < 1024 || p != origin.Port() || p == upstream.Port() {
 		return nil, nil, errors.New("listen needs an independent unprivileged origin port")
 	}
 	return upstream, origin, nil
 }
 
-func headers(h http.Header) {
-	h.Set("Cache-Control", "no-store")
-	h.Set("Content-Security-Policy", csp)
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("X-Robots-Tag", "noindex, noarchive, nofollow")
-	h.Set("Cross-Origin-Resource-Policy", "same-origin")
-	h.Set("X-Frame-Options", "DENY")
+var safetyHeaders = http.Header{
+	"Cache-Control":                {"no-store"},
+	"Content-Security-Policy":      {csp},
+	"X-Content-Type-Options":       {"nosniff"},
+	"Referrer-Policy":              {"no-referrer"},
+	"X-Robots-Tag":                 {"noindex, noarchive, nofollow"},
+	"Cross-Origin-Resource-Policy": {"same-origin"},
+	"X-Frame-Options":              {"DENY"},
+}
+
+func setSafetyHeaders(h http.Header) {
+	// One backing array holds both the local value and the validated upstream copy.
+	values := make([][2]string, len(safetyHeaders))
+	for k, vs := range safetyHeaders {
+		values[0][0] = vs[0]
+		h[k] = values[0][:1]
+		values = values[1:]
+	}
 }
 
 func localError(w http.ResponseWriter, status int, code string) {
-	headers(w.Header())
+	setSafetyHeaders(w.Header())
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = fmt.Fprintf(w, "{\"code\":%q}\n", code)
 }
 
-func capability(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for _, ch := range s {
-		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
-			return false
+func localNotFound(w http.ResponseWriter, r *http.Request) {
+	setSafetyHeaders(w.Header())
+	apiPath := r != nil && strings.HasPrefix(r.URL.Path, "/api/")
+	if publicpage.WantsJSON(r, apiPath) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		if r == nil || r.Method != http.MethodHead {
+			_, _ = io.WriteString(w, "{\"code\":\"not_found\"}\n")
 		}
+		return
 	}
-	return true
+	publicpage.WriteUnavailableHTML(w, r, http.StatusNotFound)
 }
 
 func publicPath(p string) bool {
-	for _, prefix := range []string{"/share/", "/api/public/agent-shares/"} {
-		if rest, ok := strings.CutPrefix(p, prefix); ok {
-			return capability(rest)
+	if publicpage.IsFaviconPath(p) {
+		return true
+	}
+	for _, prefix := range []string{"/share/", shareproof.APIPrefix} {
+		if token, ok := strings.CutPrefix(p, prefix); ok {
+			return len(token) == 64 && validName(token, false)
 		}
 	}
 	asset, ok := strings.CutPrefix(p, "/share-assets/")
-	if !ok || len(asset) > 256 || strings.Contains(asset, "..") || !(strings.HasSuffix(asset, ".js") || strings.HasSuffix(asset, ".css")) {
-		return false
-	}
-	for _, ch := range asset {
-		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || strings.ContainsRune("-_.", ch)) {
+	return ok && len(asset) <= 256 && !strings.Contains(asset, "..") &&
+		(strings.HasSuffix(asset, ".js") || strings.HasSuffix(asset, ".css")) && validName(asset, true)
+}
+
+func validName(s string, dots bool) bool {
+	for i := range len(s) {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || dots && c == '.') {
 			return false
 		}
 	}
 	return true
 }
 
-func hasAnyHeader(h http.Header, keys ...string) bool {
-	for _, k := range keys {
-		if len(h.Values(k)) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 func hasUpgradeRequest(h http.Header) bool {
-	if len(h.Values("Upgrade")) > 0 {
+	if len(h["Upgrade"]) != 0 {
 		return true
 	}
-	for _, v := range h.Values("Connection") {
-		for _, token := range strings.Split(v, ",") {
+	for _, line := range h["Connection"] {
+		for token := range strings.SplitSeq(line, ",") {
 			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
 				return true
 			}
@@ -148,33 +165,41 @@ func hasUpgradeRequest(h http.Header) bool {
 	return false
 }
 
-func boundedResponse(r *http.Response) error {
+var publicMedia = map[string]bool{"application/json": true, "text/html": true, "text/css": true, "text/javascript": true, "application/javascript": true, "text/plain": true, "image/png": true, "image/x-icon": true}
+
+func boundedResponse(r *http.Response) (*bytes.Buffer, error) {
 	defer r.Body.Close()
-	if r.StatusCode != 200 && r.StatusCode != 400 && r.StatusCode != 404 && r.StatusCode != 409 && r.StatusCode != 429 {
-		return errors.New("unexpected upstream status")
+	if !slices.Contains([]int{200, 400, 404, 409, 429}, r.StatusCode) {
+		return nil, errors.New("unexpected upstream status")
 	}
-	if hasAnyHeader(r.Header, "Set-Cookie", "Location", "WWW-Authenticate", "Content-Encoding") || len(r.Header.Values("Content-Type")) != 1 || r.ContentLength > maxResponse {
-		return errors.New("unexpected upstream response")
+	for _, k := range []string{"Set-Cookie", "Location", "Www-Authenticate", "Content-Encoding"} {
+		if len(r.Header[k]) != 0 {
+			return nil, errors.New("unexpected upstream response")
+		}
 	}
-	kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || (kind != "application/json" && kind != "text/html" && kind != "text/css" && kind != "text/javascript" && kind != "application/javascript" && kind != "text/plain") {
-		return errors.New("unexpected upstream content type")
+	types := r.Header["Content-Type"]
+	if len(types) != 1 || r.ContentLength > maxResponse {
+		return nil, errors.New("unexpected upstream response")
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxResponse+1))
-	if err != nil || len(body) > maxResponse {
-		return errors.New("upstream response budget")
+	if !publicMedia[types[0]] {
+		kind, _, err := mime.ParseMediaType(types[0])
+		if err != nil || !publicMedia[kind] {
+			return nil, errors.New("unexpected upstream content type")
+		}
 	}
-	h := make(http.Header)
-	h.Set("Content-Type", r.Header.Get("Content-Type"))
+	body, err := stageResponse(r.Body, r.ContentLength)
+	if err != nil {
+		return nil, err
+	}
+	h := safetyHeaders.Clone()
+	h.Set("Content-Type", types[0])
 	if retry := r.Header.Get("Retry-After"); retry != "" {
 		if n, err := strconv.Atoi(retry); err == nil && n >= 1 && n <= 3600 {
 			h.Set("Retry-After", retry)
 		}
 	}
-	headers(h)
-	r.Header, r.Body, r.ContentLength = h, io.NopCloser(bytes.NewReader(body)), int64(len(body))
-	r.Trailer = nil
-	return nil
+	r.Header = h
+	return body, nil
 }
 
 // shutdownGrace bounds how long Serve waits for in-flight HTTP requests to drain on cancellation.
@@ -191,57 +216,104 @@ func handlerWithTransport(c Config) (http.Handler, *http.Transport, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	h, transport := sharingHandler(c, upstream, origin)
+	return h, transport, nil
+}
+
+// A configured query parameter limit makes ReverseProxy re-encode even valid queries.
+func cleanShareQuery(raw string) string {
+	if raw == "" {
+		return raw
+	}
+	configured := queryLimitSet(os.Getenv("GODEBUG"), buildQueryLimit())
+	if configured || strings.ContainsAny(raw, ";%") || strings.Count(raw, "&") >= 10000 {
+		if values, err := url.ParseQuery(raw); configured || err != nil {
+			return values.Encode()
+		}
+	}
+	return raw
+}
+
+func queryLimitSet(settings string, fallback bool) bool {
+	for setting := range strings.SplitSeq(settings, ",") {
+		if value, ok := strings.CutPrefix(setting, "urlmaxqueryparams="); ok {
+			fallback = value != "" // later settings override earlier and build defaults
+		}
+	}
+	return fallback
+}
+
+var buildQueryLimit = sync.OnceValue(func() bool {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, setting := range info.Settings {
+			if setting.Key == "DefaultGODEBUG" {
+				return queryLimitSet(setting.Value, false)
+			}
+		}
+	}
+	return false
+})
+
+// Only valid HTTP field names can match a header. Trim HTTP whitespace alone.
+func removeConnectionFields(h http.Header) {
+	for _, line := range h.Values("Connection") {
+		for key := range strings.SplitSeq(line, ",") {
+			if key = textproto.TrimString(key); httpguts.ValidHeaderFieldName(key) {
+				h.Del(key)
+			}
+		}
+	}
+}
+
+// A canceled RoundTrip can return while the transport is still delivering an interim response.
+func shareRoundTrip(ctx context.Context, transport *http.Transport, out *http.Request, w http.ResponseWriter) (*http.Response, error) {
+	var mu sync.Mutex
+	done := false
+	trace := &httptrace.ClientTrace{Got1xxResponse: func(code int, headers textproto.MIMEHeader) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if !done {
+			h := http.Header(headers).Clone()
+			removeConnectionFields(h)
+			for _, link := range h["Link"] {
+				w.Header().Add("Link", link)
+			}
+			w.WriteHeader(code)
+			clear(w.Header())
+		}
+		return nil
+	}}
+	res, err := transport.RoundTrip(out.WithContext(httptrace.WithClientTrace(ctx, trace)))
+	mu.Lock()
+	done = true
+	mu.Unlock()
+	return res, err
+}
+
+func sharingHandler(c Config, upstream, origin *url.URL) (http.Handler, *http.Transport) {
 	transport := &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
 		DisableCompression: true, MaxConnsPerHost: maxRelays, MaxIdleConnsPerHost: maxRelays,
 		IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: 5 * time.Second, MaxResponseHeaderBytes: 16 << 10}
 	c.IngressKey = append([]byte(nil), c.IngressKey...)
 	var lostAuthentication atomic.Bool
-	proxy := &httputil.ReverseProxy{
-		Transport: transport,
-		Rewrite: func(p *httputil.ProxyRequest) {
-			p.SetURL(upstream)
-			p.Out.Host = origin.Host
-			p.Out.Header = make(http.Header)
-			for _, key := range []string{"Accept", "Accept-Language"} {
-				if v := p.In.Header.Get(key); v != "" {
-					p.Out.Header.Set(key, v)
-				}
-			}
-			p.Out.Header.Set("Cache-Control", "no-store")
-			p.Out.Header.Set("User-Agent", "Persona-share-http")
-			if ip, ok := shareproof.Peer(p.In.RemoteAddr); ok {
-				if proof := shareproof.Sign(c.IngressKey, p.Out, ip, time.Now()); proof != "" {
-					p.Out.Header.Set(shareproof.Header, proof)
-				}
-			}
-		},
-		ModifyResponse: func(r *http.Response) error {
-			if shareproof.Scope(r.Request) && r.Header.Get(shareproof.Acknowledgement) != shareproof.Accepted {
-				lostAuthentication.Store(true)
-				_ = r.Body.Close()
-				return errors.New("sharing ingress authentication lost")
-			}
-			return boundedResponse(r)
-		},
-		ErrorLog:     log.New(io.Discard, "", 0),
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { localError(w, 502, "unavailable") },
-	}
 	slots := make(chan struct{}, maxRelays)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		headers(w.Header())
 		if r.Method != http.MethodGet || !strings.EqualFold(r.Host, origin.Host) || r.URL.IsAbs() || r.URL.RawPath != "" || r.URL.Opaque != "" || !publicPath(r.URL.Path) || len(r.RequestURI) > 4096 || r.ContentLength != 0 || len(r.TransferEncoding) != 0 || hasUpgradeRequest(r.Header) {
-			localError(w, 404, "not_found")
+			localNotFound(w, r)
 			return
 		}
-		if shareproof.Scope(r) {
-			if _, ok := shareproof.Peer(r.RemoteAddr); !ok {
-				localError(w, 404, "not_found")
+		scoped := strings.HasPrefix(r.URL.Path, shareproof.APIPrefix) // publicPath already validated the token
+		var peer netip.Addr
+		if scoped {
+			var ok bool
+			if peer, ok = shareproof.Peer(r.RemoteAddr); !ok {
+				localNotFound(w, r)
 				return
 			}
-		}
-		if shareproof.Scope(r) && lostAuthentication.Load() {
-			localError(w, 502, "unavailable")
-			return
+			if lostAuthentication.Load() {
+				localError(w, 502, "unavailable")
+				return
+			}
 		}
 		select {
 		case slots <- struct{}{}:
@@ -253,21 +325,66 @@ func handlerWithTransport(c Config) (http.Handler, *http.Transport, error) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		proxy.ServeHTTP(w, r.WithContext(ctx))
-	}), transport, nil
+		target := *upstream
+		target.Path, target.RawQuery, target.ForceQuery = r.URL.Path, cleanShareQuery(r.URL.RawQuery), r.URL.ForceQuery
+		out := &http.Request{Method: http.MethodGet, URL: &target, Host: origin.Host, Header: make(http.Header)}
+		for _, k := range []string{"Accept", "Accept-Language"} {
+			if value := r.Header.Get(k); value != "" {
+				out.Header.Set(k, value)
+			}
+		}
+		out.Header.Set("Cache-Control", "no-store")
+		out.Header.Set("User-Agent", "Persona-share-http")
+		if scoped {
+			out.Header.Set(shareproof.Header, shareproof.Sign(c.IngressKey, out, peer, time.Now()))
+		}
+		setSafetyHeaders(w.Header())
+		res, err := shareRoundTrip(ctx, transport, out, w)
+		if err != nil {
+			localError(w, 502, "unavailable")
+			return
+		}
+		// A 101 authenticates with its original headers, then fails the public status check.
+		if res.StatusCode != http.StatusSwitchingProtocols {
+			removeConnectionFields(res.Header)
+		}
+		if scoped && res.Header.Get(shareproof.Acknowledgement) != shareproof.Accepted {
+			lostAuthentication.Store(true)
+			res.Body.Close()
+			localError(w, 502, "unavailable")
+			return
+		}
+		body, err := boundedResponse(res)
+		if err != nil {
+			localError(w, 502, "unavailable")
+			return
+		}
+		defer releaseBody(body)
+		dst := w.Header()
+		for k, vs := range res.Header {
+			if prior := dst[k]; len(prior) != 0 {
+				vs = append(prior, vs...)
+			}
+			dst[k] = vs
+		}
+		w.WriteHeader(res.StatusCode)
+		if n, err := w.Write(body.Bytes()); (err != nil || n != body.Len()) && r.Context().Value(http.ServerContextKey) != nil {
+			panic(http.ErrAbortHandler)
+		}
+	}), transport
 }
 
-// Serve owns only this new listener. Cancellation drains in-flight requests for up to shutdownGrace
-// before closing active connections, and never signals or switches the upstream hub.
+// Serve opens the public listener after probing ingress and drains active requests on cancellation.
 func Serve(ctx context.Context, c Config) error {
-	h, transport, err := handlerWithTransport(c)
+	upstream, origin, err := validate(c)
 	if err != nil {
 		return err
 	}
-	defer transport.CloseIdleConnections()
-	if err := probeIngress(ctx, c); err != nil {
+	if err := probeIngress(ctx, upstream, origin, c.IngressKey); err != nil {
 		return err
 	}
+	h, transport := sharingHandler(c, upstream, origin)
+	defer transport.CloseIdleConnections()
 	listener, err := osproc.Listen("tcp", c.Listen)
 	if err != nil {
 		return errors.New("sharing HTTP listener unavailable")
@@ -276,12 +393,14 @@ func Serve(ctx context.Context, c Config) error {
 		WriteTimeout: 15 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10,
 		ErrorLog: log.New(io.Discard, "", 0)}
 	server.RegisterOnShutdown(transport.CloseIdleConnections)
+	return serveListener(ctx, server, netutil.LimitListener(listener, maxConnections), shutdownGrace)
+}
+
+func serveListener(ctx context.Context, server *http.Server, listener net.Listener, grace time.Duration) error {
 	served := make(chan error, 1)
-	go func() {
-		served <- server.Serve(netutil.LimitListener(listener, maxConnections))
-	}()
+	go func() { served <- server.Serve(listener) }()
 	select {
-	case err = <-served:
+	case err := <-served:
 		_ = server.Close()
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
@@ -289,7 +408,7 @@ func Serve(ctx context.Context, c Config) error {
 		return errors.New("sharing HTTP server stopped")
 	case <-ctx.Done():
 	}
-	shutdown, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	shutdown, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
 	if err := server.Shutdown(shutdown); err != nil {
 		_ = server.Close()
@@ -324,10 +443,107 @@ func Run(ctx context.Context, args []string, output io.Writer) error {
 	if configPath == "" || c.Listen == "" || c.Upstream == "" || c.PublicOrigin == "" {
 		return clitext.UsageError(usage)
 	}
-	key, err := readIngressKey(configPath)
-	if err != nil {
+	var err error
+	if c.IngressKey, err = readIngressKey(configPath); err != nil {
 		return err
 	}
-	c.IngressKey = key
 	return Serve(ctx, c)
+}
+
+// readIngressKey reads only a private owned regular configuration file, without logging its values.
+func readIngressKey(path string) ([]byte, error) {
+	before, err := os.Lstat(path)
+	if err != nil || !before.Mode().IsRegular() || before.Mode().Perm() != 0o600 || !osproc.OwnedByMe(before) {
+		return nil, errors.New("share-http needs an owned mode0600 hub configuration")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, errors.New("sharing ingress configuration unavailable")
+	}
+	defer f.Close()
+	after, err := f.Stat()
+	if err != nil || !os.SameFile(before, after) {
+		return nil, errors.New("sharing ingress configuration changed")
+	}
+	body, err := io.ReadAll(io.LimitReader(f, maxResponse+1))
+	var config struct {
+		Sharing struct {
+			IngressKey string `json:"ingress_key"`
+		} `json:"sharing"`
+	}
+	if err != nil || len(body) > maxResponse || json.Unmarshal(body, &config) != nil {
+		return nil, errors.New("invalid sharing ingress configuration")
+	}
+	key := shareproof.DecodeKey(config.Sharing.IngressKey)
+	if len(key) != 32 {
+		return nil, errors.New("configure the private sharing ingress key first")
+	}
+	return key, nil
+}
+
+// probeIngress verifies the hub's local proof support before opening the public listener.
+func probeIngress(ctx context.Context, upstream, origin *url.URL, key []byte) error {
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, upstream.String()+shareproof.APIPrefix+strings.Repeat("A", 64), nil)
+	if err != nil {
+		return errors.New("sharing ingress probe unavailable")
+	}
+	r.Host = origin.Host
+	r.Header.Set(shareproof.Header, shareproof.Sign(key, r, netip.AddrFrom4([4]byte{127, 0, 0, 1}), time.Now()))
+	transport := &http.Transport{Proxy: nil, DisableCompression: true, MaxResponseHeaderBytes: 16 << 10}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := client.Do(r)
+	if err != nil {
+		return errors.New("sharing ingress authentication probe failed")
+	}
+	defer res.Body.Close()
+	if res.Header.Get(shareproof.Acknowledgement) != shareproof.Accepted || !slices.Contains([]int{200, 404, 429}, res.StatusCode) {
+		return errors.New("upstream does not authenticate sharing ingress requests")
+	}
+	return nil
+}
+
+// Idle staging buffers are bounded independently of the active relay limit.
+var (
+	smallBodies  = make(chan *bytes.Buffer, 4)
+	mediumBodies = make(chan *bytes.Buffer, 2)
+	largeBodies  = make(chan *bytes.Buffer, 2)
+)
+
+func bodyPool(size int64) chan *bytes.Buffer {
+	switch {
+	case size <= 8<<10:
+		return smallBodies
+	case size <= 128<<10:
+		return mediumBodies
+	default:
+		return largeBodies
+	}
+}
+
+func stageResponse(src io.Reader, length int64) (*bytes.Buffer, error) {
+	var b *bytes.Buffer
+	select {
+	case b = <-bodyPool(length):
+	default:
+		b = new(bytes.Buffer)
+	}
+	if length > 0 {
+		b.Grow(int(length) + bytes.MinRead)
+	}
+	_, err := b.ReadFrom(io.LimitReader(src, maxResponse+1))
+	if err != nil || b.Len() > maxResponse {
+		releaseBody(b)
+		return nil, errors.New("upstream response budget")
+	}
+	return b, nil
+}
+
+func releaseBody(b *bytes.Buffer) {
+	clear(b.Bytes())
+	b.Reset()
+	select {
+	case bodyPool(int64(b.Cap() - bytes.MinRead)) <- b:
+	default:
+	}
 }

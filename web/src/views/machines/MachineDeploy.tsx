@@ -49,7 +49,7 @@ export function MachineDeploy({ machine, className, onDetails, hostedManagers }:
     : "";
 
   return (
-    <div className={cx("mx-4 flex items-center gap-2 rounded-[8px] bg-orange-tint py-1.5 pl-2.5 pr-1.5 text-[12px] text-orange", (deployment.busy || (machine.legacy_runners ?? 0) > 0) && "flex-wrap", className)}>
+    <div className={cx("mx-4 flex items-center gap-2 rounded-[8px] bg-orange-tint py-1.5 pl-2.5 pr-1.5 text-label text-orange", (deployment.busy || (machine.legacy_runners ?? 0) > 0) && "flex-wrap", className)}>
       <div className={cx("min-w-0 flex-1 break-words", (deployment.busy || (machine.legacy_runners ?? 0) > 0) && "basis-48")} role="status">
         {deployment.message && <p>{deployment.message}</p>}
         {coLocatedNames && (

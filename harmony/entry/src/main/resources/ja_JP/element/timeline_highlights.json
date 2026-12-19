@@ -1,0 +1,112 @@
+{
+  "string": [
+    {
+      "name": "labs_timeline_highlights_title",
+      "value": "チャットタイムラインで重要なやり取りを強調表示"
+    },
+    {
+      "name": "labs_timeline_highlights_hint",
+      "value": "エッジスクラブや「重要なやり取り」シートで「あなた待ち」「方針決定」「結論」「お気に入り」のやり取りを強調表示し、絞り込みや移動を使えるようにします。アシスタント会話では軽量モデル（「仕分け」のモデル）をバックグラウンドで使用し少額のモデル費用がかかります。オフにすると即座に停止します。"
+    },
+    {
+      "name": "labs_timeline_highlights_scope",
+      "value": "選択中のアシスタントに適用されます。"
+    },
+    {
+      "name": "labs_timeline_highlights_activation",
+      "value": "開いているチャットにも新しく開くチャットにもすぐに反映されます。"
+    },
+    {
+      "name": "labs_timeline_highlights_rollback",
+      "value": "いつでもオフにして元の均一なエッジスクラブに戻せます。会話内容やお気に入り、履歴には影響しません。"
+    },
+    {
+      "name": "labs_timeline_highlights_saved",
+      "value": "保存しました。開いているチャットにすぐ反映されます。"
+    },
+    {
+      "name": "labs_timeline_highlights_unsupported",
+      "value": "この設定を変更するには、アシスタントを更新してください。"
+    },
+    {
+      "name": "timeline_mark_needs_you",
+      "value": "あなた待ち"
+    },
+    {
+      "name": "timeline_mark_starred",
+      "value": "お気に入り"
+    },
+    {
+      "name": "timeline_mark_decision",
+      "value": "方針決定"
+    },
+    {
+      "name": "timeline_mark_conclusion",
+      "value": "結論"
+    },
+    {
+      "name": "timeline_origin_supervision",
+      "value": "監督タスク"
+    },
+    {
+      "name": "timeline_origin_scheduled",
+      "value": "定期タスク"
+    },
+    {
+      "name": "timeline_origin_relay",
+      "value": "別のチャットから"
+    },
+    {
+      "name": "timeline_origin_extension",
+      "value": "拡張機能"
+    },
+    {
+      "name": "timeline_origin_system",
+      "value": "システム"
+    },
+    {
+      "name": "important_turns_title",
+      "value": "重要なやり取り"
+    },
+    {
+      "name": "important_turns_pending",
+      "value": "最近の重要なやり取りを整理しています…"
+    },
+    {
+      "name": "important_turns_empty",
+      "value": "このチャットにはまだ重要なやり取りがありません。"
+    },
+    {
+      "name": "important_turns_filter_empty",
+      "value": "この条件に一致するやり取りはありません。"
+    },
+    {
+      "name": "important_turns_show_all",
+      "value": "重要なやり取りをすべて表示"
+    },
+    {
+      "name": "important_turns_turn",
+      "value": "{index} 回目"
+    },
+    {
+      "name": "important_turns_filter_all",
+      "value": "すべて"
+    },
+    {
+      "name": "important_turns_filter_important",
+      "value": "重要のみ"
+    },
+    {
+      "name": "important_turns_changed_files",
+      "value": "{count} 件のファイル"
+    },
+    {
+      "name": "important_turns_attachments",
+      "value": "添付ファイル {count} 件"
+    },
+    {
+      "name": "important_turns_loading_history",
+      "value": "以前のやり取りを読み込み中…"
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+# The fleet's live content's component mappings (internal/assistant/fleetlive, #7891): the "Fleet" Live Activity's
+# content and the Dynamic Island's numbers, told the hub (fleet.live) from the live loop's rounds, and Persona Link's
+# "Needs you" summary of the same agents and cards, with the counts view's fill of them. Replay it from server/ on the
+# commit before the move, after the three preparation commits (put the root's side of the live content apart in
+# fleetlive_wire.go; give the tests that need no Service files of their own; reach the live content from the root's
+# tests through fleet_live_hooks.go):
+#   go run ./scripts/assistant_extract -tests -export-members \
+#     -set fleet_live.go,fleet_attention.go,fleet_live_hooks.go,fleet_live_test.go,fleet_live_oracle_test.go,fleet_attention_summary_test.go \
+#     -field zzfleetlive -to internal/assistant/fleetlive \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/fleetlive.map rewrite
+# Then the hand edits, which the move's commit lists: s.zzfleetlive.X becomes s.fleetLive().X (fleetlive_wire.go makes
+# the component on first use, through the atomic pointer that takes the book's place in the fleet's liveState, so the
+# Service gains no field); the generated zzfleetlive_wire.go folds into fleetlive_wire.go, whose adapter answers the
+# narrow Host methods itself (the preparation's root methods liveMachines, liveTurnStarts, liveTodoCounts and
+# forgetLiveCountsTold go); the book becomes the component's own (c.host.Fleet().live.book becomes c.book, the Host has
+# no Fleet, and LiveBook is liveBook again); fleetlive/host.go (the package doc, the layer, the Host over platform.Base,
+# each method's doc); fleet_live_hooks.go becomes fleetlive/hooks.go under the hooks' header; the moved tests drop the
+# root's shard tag, the summary's tests get their own allTold, and fleetlive/host_test.go builds the component on the
+# platform's fake; task_close_work.go (#19908's) and fleet_sessions.go (which another change of this series edits) come
+# back from the commit before the move and keep calling the root's one-line forwarders sessionTitle and liveChanged in
+# fleetlive_wire.go; fleet_loops_run_test.go looks for the live loop's frame under its new name
+# (fleetlive.(*Component).Loop); and the comments that name a moved name. After the move, the round the codemod exports
+# (Round, below) takes its unexported name back (fleetRound), and the root's tests, which declare rounds of their own,
+# name it through hooks.go's FleetRound.
+#
+# What stays in the root, and why: the session lists' report of the assistant's snapshot (fleet_snapshot.go), whose
+# book (fleetBook.rep) the session lists, the pushes and task_close_work.go (#19908's) read field by field; the counts
+# view (counts_view.go) and the conversations' trays, whose state tasks.go (#19908's) reads; and the tests that run the
+# live content through the whole Service (fleet_attention_test.go, fleet_inputs_test.go, counts_view_test.go and their
+# siblings), on the hooks.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host devs Computers
+host hub Hub
+host liveMachines FleetMachines
+host liveTurnStarts TurnStarts
+host liveTodoCounts TodoCounts
+host forgetLiveCountsTold ForgetCountsTold
+
+# What the rest of the package uses of the set, under the component's names.
+export fleetInput Input
+export fleetRound Round
+export liveMachine Machine
+export newLiveMachine NewMachine
+export liveChanged LiveChanged
+export liveLoop Loop
+export linkCovers LinkCovers
+export sessionTitle SessionTitle
+
+# The test hooks (fleet_live_hooks.go, which becomes hooks.go): what only the root's integration tests take of it.
+export fleetSnapshot FleetSnapshot
+export liveFleetInputs FleetInputs
+export liveFleetInputsInto FleetInputsInto
+export liveFleetInputsForRound FleetInputsForRound
+export liveTellLive TellLive
+export liveBuildFleet BuildFleet
+export liveBuildFleetIn BuildFleetIn
+export liveLinkAttention LinkAttention
+export liveRoundHidingIntroduced HidingIntroducedRound
+export fleetRound.liveBuildRound BuildRound
+export fleetRound.liveLinkAndCounts LinkAndCounts

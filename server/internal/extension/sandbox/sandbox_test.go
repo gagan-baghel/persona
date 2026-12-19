@@ -132,6 +132,19 @@ func localPort(t *testing.T) string {
 	return port
 }
 
+func TestBuiltinProgramSandbox(t *testing.T) {
+	plan := Plan{Self: "/private/bin/personad", Command: "/private/bin/personad", Args: []string{"fixture"},
+		Data: "/extensions/data/fixture", Run: "/extensions/run/fixture", ProxySocket: "/extensions/run/fixture/proxy.sock"}
+	_, args, _ := Linux("bwrap", plan)
+	if slices.Contains(args, "") || !slices.Equal(args[len(args)-2:], []string{SelfPath, "fixture"}) || !strings.Contains(strings.Join(args, " "), "--chdir "+plan.Data) {
+		t.Fatalf("compiled program must use the already mounted binary: %q", args)
+	}
+	_, args, _ = Darwin(plan)
+	if !strings.Contains(args[1], `(literal "/private/bin/personad")`) || strings.Contains(args[1], `(subpath "")`) {
+		t.Fatalf("compiled program must not expose a package directory: %s", args[1])
+	}
+}
+
 func TestLinuxCommandLine(t *testing.T) {
 	plan := Plan{ID: "notes", Command: "/x/pkg/bin/notes", Args: []string{"serve"}, Pkg: "/x/pkg", Data: "/x/data", Run: "/x/run",
 		ProxySocket: "/x/run/proxy.sock", Self: "/usr/local/bin/personad", MemoryMB: 512, CPUPercent: 50,
@@ -491,5 +504,75 @@ func TestProbeCachesAnotherFailure(t *testing.T) {
 	Probe()
 	if calls != 2 {
 		t.Fatalf("tried again after the interval: %d calls", calls)
+	}
+}
+
+// symlinkedSystemRoot is a machine root under a temporary directory: a merged-usr layout (bin -> usr/bin, lib ->
+// usr/lib, a marker in usr/bin), a plain etc, opt -> data where data holds a home directory with a secret in it, and
+// lib32 -> a directory outside the root altogether.
+func symlinkedSystemRoot(t *testing.T) string {
+	t.Helper()
+	root, outside := t.TempDir(), t.TempDir()
+	for _, d := range []string{"usr/bin", "usr/lib", "etc", "data/home/someone"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, body := range map[string]string{"usr/bin/marker": "system", "data/home/someone/secret": "private"} {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{"bin": "usr/bin", "lib": "usr/lib", "opt": "data", "lib32": outside} {
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// TestBoundSystemDirsSkipsForeignLinks (#31217): bwrap follows a symlinked source, so a system directory that is a link
+// to a data disk (opt -> data) would show the disk's home directories in the sandbox. Such a link, and one leaving the
+// root, is not bound and is reported; merged-usr links (bin -> usr/bin), plain directories and missing entries (which
+// --ro-bind-try skips by itself) are bound as before.
+func TestBoundSystemDirsSkipsForeignLinks(t *testing.T) {
+	root := symlinkedSystemRoot(t)
+	bound, skipped := boundSystemDirs(root)
+	for _, want := range []string{"/usr", "/bin", "/lib", "/etc", "/sbin", "/nix/store"} {
+		if !slices.Contains(bound, want) {
+			t.Errorf("%s not bound: %v", want, bound)
+		}
+	}
+	for _, bad := range []string{"/opt", "/lib32"} {
+		if slices.Contains(bound, bad) {
+			t.Errorf("%s bound although it links outside the system directories: %v", bad, bound)
+		}
+	}
+	if len(skipped) != 2 || !slices.Contains(skipped, "/opt -> /data") || !strings.HasPrefix(skipped[0], "/lib32 -> ") {
+		t.Errorf("skipped %v", skipped)
+	}
+}
+
+// TestLinuxSetupBindsNoForeignLink (#31217): on this machine, every system directory a start binds is a directory or
+// a link into another system directory (on macOS /etc -> /private/etc is the one it must leave out).
+func TestLinuxSetupBindsNoForeignLink(t *testing.T) {
+	setup := linuxSetup(Plan{Pkg: "/x/pkg", Data: "/x/data", Run: "/x/run", Self: "/usr/local/bin/personad"})
+	for i := 0; i+2 < len(setup); i++ {
+		d := setup[i+1]
+		if setup[i] != "--ro-bind-try" || !slices.Contains(systemDirs, d) {
+			continue
+		}
+		fi, err := os.Lstat(d)
+		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(d)
+		if err != nil {
+			t.Errorf("%s is bound but dangles: %v", d, err)
+			continue
+		}
+		if !slices.ContainsFunc(systemDirs, func(s string) bool { return real == s || strings.HasPrefix(real, s+"/") }) {
+			t.Errorf("%s is bound but links to %s, outside the system directories", d, real)
+		}
 	}
 }

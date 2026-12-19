@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/mailwire"
 )
 
@@ -76,11 +75,8 @@ type mailRoundWire struct {
 func newBrokenMailHub(t *testing.T, m Mail) *Manager {
 	t.Helper()
 	h := newTestManager(t)
-	h.connectors = connector.NewRegistry(nil)
 	h.mail = m
-	if err := h.addConnector(mailConnector{h: h}); err != nil {
-		t.Fatal(err)
-	}
+	registerMailFixture(t, h)
 	return h
 }
 
@@ -149,7 +145,8 @@ func TestMailRoundSaysWhichAccountCouldNotBeRead(t *testing.T) {
 // one whose accounts' status can't be listed again still names the account that failed, as "failed".
 func TestMailRoundWithoutFailuresIsUnchanged(t *testing.T) {
 	m := &brokenMail{slowMail: slowMail{accounts: []mailwire.MailAccount{{ID: "a", Email: "a@example.com"}}}}
-	raw, err := json.Marshal(newBrokenMailHub(t, m).readMail(context.Background()))
+	read, _ := newBrokenMailHub(t, m).readMail(context.Background())
+	raw, err := json.Marshal(read)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +156,7 @@ func TestMailRoundWithoutFailuresIsUnchanged(t *testing.T) {
 
 	h := newBrokenMailHub(t, &unlistedMail{brokenMail: brokenMail{slowMail: slowMail{accounts: []mailwire.MailAccount{{ID: "b", Email: "b@example.com"}}},
 		errs: map[string]error{"b": errors.New("broken pipe")}}})
-	r := h.readMail(context.Background())
+	r, _ := h.readMail(context.Background())
 	if r == nil || len(r.Failed) != 1 || r.Failed[0].ID != "b" || r.Failed[0].ReadError != assistantwire.ReadFailed {
 		t.Fatalf("the accounts' status could not be listed again: %+v", r)
 	}

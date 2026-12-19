@@ -18,6 +18,12 @@ func secretStoreError(err error) error {
 	var re *rpc.Error
 	if errors.As(err, &re) {
 		switch re.Code {
+		case opAuthorizeStoreCode:
+			return &SecretError{
+				Code:          re.Code,
+				err:           errors.New("1Password CLI (op) needs authorization for this resident process; this store check did not open a desktop prompt. On that computer open Settings › Extensions › 1Password › Connection, click Check again and approve the prompt, then retry"),
+				authorization: parseStoreAuthorizationRequired(re.Data),
+			}
 		case "locked", "not_signed_in":
 			return &SecretError{Code: re.Code, err: errors.New("1Password on the resident computer is locked or not authorized; unlock 1Password and re-authorize op before retrying (no desktop prompt was triggered)")}
 		case "op_missing":
@@ -40,7 +46,7 @@ func secretStoreError(err error) error {
 func (h *Manager) StoreSecret(ctx context.Context, expected extension.SecretProvider, in wire.SecretStoreParams, approvedBy string) (wire.SecretStoreResult, error) {
 	var out wire.SecretStoreResult
 	fail := &SecretError{Code: "failed", err: errors.New("secret storage failed; no secret values are included in this error")}
-	if h.extensions == nil || !h.ready(ctx) || in.Target.Validate() != nil || len(in.Sealed) > wire.SecretStoreSealedMost {
+	if !h.startedNow() || h.extensions == nil || in.Target.Validate() != nil || len(in.Sealed) > wire.SecretStoreSealedMost {
 		return out, fail
 	}
 	ps := h.extensions

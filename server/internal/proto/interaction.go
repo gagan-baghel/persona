@@ -3,9 +3,12 @@ package proto
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/dialogwire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Interaction kinds.
@@ -27,6 +30,12 @@ const AnsweredByTerminal = "terminal"
 // be undone, its recommended options were taken by default (Resolution.AnsweredBy; docs/protocol/protocol.md "Who
 // answered a card"). Only the history carries it, on a card that expired first (Resolution.Late).
 const AnsweredByDefault = "default"
+
+// AnsweredByTimeout marks a resolution nobody gave either: an Agent's question waited the owner's question timeout
+// (assistant.question_timeout_minutes) unanswered, and the manager told the Agent to go on with its best judgment and
+// state the assumption it made (Resolution.AnsweredBy; docs/assistant/agent-work.md "Unanswered questions: go on with
+// best judgment"). Reason says how long it waited.
+const AnsweredByTimeout = "timeout"
 
 // DismissedInChat is the Reason of a Dismiss for an assistant question taken back because the user wrote in the
 // conversation instead of answering it (#9): channels say "replied in the chat" on its card, not "dismissed".
@@ -52,18 +61,59 @@ const DismissedCleared = "cleared"
 // one ask_user card that is Resumable (a waiting one lives in the manager's memory and is not).
 func (ix Interaction) AskedWithoutWaiting() bool { return ix.ToolName == "ask_user" && ix.Resumable }
 
+// UnwaitedAcrossRestart reports whether no live turn is held by ix and restart recovery restores the pending card
+// without changing its decision. It includes AskedWithoutWaiting and persistent exact owner-action batch/item
+// proposals. NoExpiry is manager-owned and valid only on those proposals, and ApprovalBatchID excludes other
+// owner-only cards. Non-persistent proposals, ordinary and detachable approvals, and waiting questions stay false.
+// Callers that also protect an executing turn must check the session's working/blocked state separately.
+func (ix Interaction) UnwaitedAcrossRestart() bool {
+	if ix.AskedWithoutWaiting() {
+		return true
+	}
+	return ix.Kind == IxPermission && ix.OwnerProposal && ix.ApprovalBatchID != "" && ix.Resumable && ix.NoExpiry
+}
+
 // OneTapQuestion is the question ix asks when one tap may answer it without opening the app (a notification's
-// options, a to-do's row): a question card with exactly one question, options to choose from and no fields to fill in,
+// options, a to-do's row): a question card with exactly one question, options to choose from and no fields or context,
 // not raised in a Just me turn (whose push says nothing of what it asks), and whose asker did not say going ahead
 // cannot be undone (cannotUndo: an answer that cannot be taken back needs a look first). A space conversation's card
 // is never answered so either; only the hub and the manager can tell one (identity.InSpace on its cwd), and each
 // checks it beside this. False otherwise.
 func (ix Interaction) OneTapQuestion() (Question, bool) {
 	if ix.Kind != IxQuestion || ix.ToolName == "persona_session_review" || len(ix.Questions) != 1 || len(ix.Fields) > 0 || len(ix.Questions[0].Options) == 0 ||
-		ix.Private || ix.cannotUndo() {
+		len(ix.ContextView) > 0 || ix.HasQuestionBody() || ix.HasOptionPreview() || ix.HasVoiceLintHardBlocks() || ix.Private || ix.cannotUndo() {
 		return Question{}, false
 	}
 	return ix.Questions[0], true
+}
+
+// HasVoiceLintHardBlocks reports whether the card carries at least one deterministic hard-block lint finding.
+func (ix Interaction) HasVoiceLintHardBlocks() bool {
+	return ix.LintReport != nil && len(ix.LintReport.HardBlocks) > 0
+}
+
+// HasQuestionBody reports whether the card carries a non-blank preview to read before answering.
+func (ix Interaction) HasQuestionBody() bool {
+	return slices.ContainsFunc(ix.Questions, func(q Question) bool { return strings.TrimSpace(q.Body) != "" })
+}
+
+// HasOptionPreview reports whether an option of the card shows what it would look like (QuestionOption.Preview):
+// like a body, something to look at before answering, so a notification's one tap does not answer it.
+func (ix Interaction) HasOptionPreview() bool {
+	return slices.ContainsFunc(ix.Questions, func(q Question) bool {
+		return slices.ContainsFunc(q.Options, func(o QuestionOption) bool { return strings.TrimSpace(o.Preview) != "" })
+	})
+}
+
+// WithoutQuestionBodies removes manager-owned previews at an untrusted interaction ingress.
+func (ix Interaction) WithoutQuestionBodies() Interaction {
+	if slices.ContainsFunc(ix.Questions, func(q Question) bool { return q.Body != "" || q.BodyFormat != "" }) {
+		ix.Questions = slices.Clone(ix.Questions)
+		for i := range ix.Questions {
+			ix.Questions[i].Body, ix.Questions[i].BodyFormat = "", ""
+		}
+	}
+	return ix
 }
 
 // cannotUndo: ix's asker said going ahead cannot be undone (an ask_user's reversible false), the card's twin of a
@@ -77,7 +127,15 @@ const QuestionOptionDefer = "defer"
 type QuestionOption struct {
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
-	Action      string `json:"action,omitempty"` // Optional triage intent; empty means a normal answer.
+	// GrantsExecute marks an explicit owner choice that unlocks a read-only task's writable continuation.
+	// It is honored only for a real owner answer on a task-bound ask_user card that carries no spending,
+	// outward-write or irreversible action; ordinary options never grant authority.
+	GrantsExecute bool   `json:"grants_execute,omitempty"`
+	Action        string `json:"action,omitempty"` // Optional triage intent; empty means a normal answer.
+	// Preview is what the option would look like (a mockup, a snippet, a config), as the asker drew it: Claude Code's
+	// AskUserQuestion `preview`, which T3 Code passes on too. Plain text the clients show whole, in monospace, under the
+	// option; absent when the asker gave none.
+	Preview string `json:"preview,omitempty"`
 }
 
 type Question struct {
@@ -85,9 +143,24 @@ type Question struct {
 	Header      string           `json:"header,omitempty"`
 	MultiSelect bool             `json:"multi_select"`
 	Options     []QuestionOption `json:"options"`
+	// Body is optional manager-owned context displayed before the options. Question alone keys Resolution.Answers.
+	Body string `json:"body,omitempty"`
+	// BodyFormat opts Body into "markdown"; absent or unrecognized means literal text.
+	BodyFormat string `json:"body_format,omitempty"`
 	// Recommend is the label of the option the asker recommends (the assistant's ask_user recommend, always one of
 	// Options' labels); absent when it recommended none.
 	Recommend string `json:"recommend,omitempty"`
+}
+
+// QuestionBodyMaxBytes bounds a decoded ask_user body in UTF-8 bytes.
+const QuestionBodyMaxBytes = 16 * 1024
+
+// NormalizeQuestionBodyFormat retains the Markdown opt-in and defaults every other format to plain text.
+func NormalizeQuestionBodyFormat(format string) string {
+	if strings.TrimSpace(format) == "markdown" {
+		return "markdown"
+	}
+	return ""
 }
 
 const (
@@ -97,11 +170,74 @@ const (
 	AnswerUnconfirmed = "unconfirmed"
 )
 
+// ReviewKind distinguishes independent code review cards from plan and decision second-opinion cards.
+type ReviewKind string
+
+const (
+	ReviewKindCode     ReviewKind = "code"
+	ReviewKindPlan     ReviewKind = "plan"
+	ReviewKindDecision ReviewKind = "decision"
+)
+
+// GatedCommandRisk is the node's static assessment for display on a permission card.
+type GatedCommandRisk string
+
+const (
+	GatedCommandRead    GatedCommandRisk = "read"
+	GatedCommandWrite   GatedCommandRisk = "write"
+	GatedCommandUnknown GatedCommandRisk = "unknown"
+)
+
+// ApprovalMessageTargetID is the chat an outward message goes to: a conversation_id or a receive_id.
+type ApprovalMessageTargetID string
+
+// ApprovalMessageTargetKind is what kind of chat an outward message goes to. The empty kind is not known.
+type ApprovalMessageTargetKind string
+
+const (
+	ApprovalMessageTargetGroup ApprovalMessageTargetKind = "group"
+	ApprovalMessageTargetDM    ApprovalMessageTargetKind = "dm"
+	ApprovalMessageTargetTopic ApprovalMessageTargetKind = "topic"
+)
+
+// ApprovalMessagePreview is the human-readable content of one outward message a permission card asks to send.
+// Every field is optional; a nil preview means the call could not be parsed unambiguously and the card keeps its
+// ordinary detail rendering. It never carries or changes a gate decision.
+type ApprovalMessagePreview struct {
+	TargetName string                    `json:"target_name,omitempty"` // resolved chat/group/DM name when available
+	TargetID   ApprovalMessageTargetID   `json:"target_id,omitempty"`
+	TargetKind ApprovalMessageTargetKind `json:"target_kind,omitempty"`
+	Mentions   []string                  `json:"mentions,omitempty"`  // extracted @mentions when present
+	Body       string                    `json:"body,omitempty"`      // message body preserving newlines
+	Truncated  bool                      `json:"truncated,omitempty"` // true only if body exceeded the transport cap
+}
+
+// GatedCommandSummary describes the command text examined by a node's command gate. References are clues from
+// that text, including mentions in code the gate cannot follow. These fields grant no permission to execute.
+type GatedCommandSummary struct {
+	Risk         GatedCommandRisk `json:"risk"`
+	Script       bool             `json:"script,omitempty"`
+	References   []string         `json:"references,omitempty"`
+	Interpreters []string         `json:"interpreters,omitempty"`
+	LineCount    int              `json:"line_count"`
+	LocalFiles   bool             `json:"local_files,omitempty"`
+}
+
 type Interaction struct {
+	// CanAttachReceipt advertises a tool-result hook for this specific card.
+	CanAttachReceipt          bool            `json:"can_attach_receipt,omitempty"`
+	TerminalOnly              bool            `json:"terminal_only,omitempty"`
+	NodeQuestionID            CodexQuestionID `json:"node_question_id,omitempty"` // hub-assigned original id when two machines report the same native card
+	NativeQuestionIndices     []int           `json:"native_question_indices,omitempty"`
+	QuestionSourceUnavailable bool            `json:"question_source_unavailable,omitempty"`
 	// CanQueueAnswer is advertised by a node that can defer a terminal question without typing.
 	CanQueueAnswer bool `json:"can_queue_answer,omitempty"`
-	// AnswerDelivery is set by the manager while an accepted answer is queued or its delivery is unconfirmed.
-	AnswerDelivery string `json:"answer_delivery,omitempty"`
+	// CanAnswerWorking advertises native question or protocol in-turn delivery.
+	CanAnswerWorking bool `json:"can_answer_working,omitempty"`
+	// AnswerState owns the delivery phase and its accepted-at timestamp. Its wire adapter preserves the legacy fields.
+	AnswerState        AnswerDelivery `json:"-"`
+	AnswerWaitReason   string         `json:"answer_wait_reason,omitempty"`
+	CanInterruptAnswer bool           `json:"can_interrupt_answer,omitempty"`
 	// Manager is the manager it belongs to (docs/assistant/managers.md, "Ownership"); the hub stamps it on what it sends the apps.
 	Manager string `json:"manager,omitempty"`
 	// Private: a Just me turn raised it (docs/assistant/meeting-minutes.md "Just me"): its push and the Fleet Live
@@ -113,15 +249,18 @@ type Interaction struct {
 	MirrorOf string `json:"mirror_of,omitempty"`
 	// MirrorMain is manager-owned intent on the authoritative card: it has a main-conversation display copy.
 	// It lets reconnects preserve that copy after the preference changes. Nodes cannot declare either mirror field.
-	MirrorMain   bool      `json:"mirror_main,omitempty"`
-	MachineID    string    `json:"machine_id"`
-	SessionID    string    `json:"session_id"`
-	SessionTitle string    `json:"session_title,omitempty"`
-	TaskTitle    string    `json:"task_title,omitempty"` // the task its agent works for (docs/assistant/unified-entry.md), set when sent to clients
-	Cwd          string    `json:"cwd,omitempty"`
-	Kind         string    `json:"kind"`
-	CreatedAt    time.Time `json:"created_at"`
-	ExpiresAt    time.Time `json:"expires_at"`
+	MirrorMain   bool   `json:"mirror_main,omitempty"`
+	MachineID    string `json:"machine_id"`
+	SessionID    string `json:"session_id"`
+	SessionTitle string `json:"session_title,omitempty"`
+	TaskTitle    string `json:"task_title,omitempty"` // the task its agent works for (docs/assistant/unified-entry.md), set when sent to clients
+	// TodoID is the manager-owned binding of this interaction's creation to a todo. It never follows a later
+	// session reassignment; empty on legacy interactions, whose answers cannot be attributed to a todo.
+	TodoID    wireids.TodoID `json:"todo_id,omitempty"`
+	Cwd       string         `json:"cwd,omitempty"`
+	Kind      string         `json:"kind"`
+	CreatedAt time.Time      `json:"created_at"`
+	ExpiresAt time.Time      `json:"expires_at"`
 	// SeenAt is when the user first viewed an owner-only timed card in an app; nil while unseen.
 	SeenAt *time.Time `json:"seen_at,omitempty"`
 	// SeenTTLSeconds is the countdown length (in seconds) that starts once SeenAt is recorded.
@@ -130,12 +269,35 @@ type Interaction struct {
 	ToolUseID      string     `json:"tool_use_id,omitempty"`
 	Questions      []Question `json:"questions,omitempty"`
 	Plan           string     `json:"plan,omitempty"`
+	// ContextView is optional read-only UI v14 evidence validated and attached by the manager's ask_user tool.
+	// Older clients ignore it and still decode the ordinary question and its options.
+	ContextView wire.ContextViewJSON `json:"context_view,omitempty"`
 	// An explicit independent session review (tool persona_session_review) keeps the report beside its ordinary
 	// question-card fallback. Older clients ignore these additive fields and retain every other card's decoding.
-	ReviewReport      string          `json:"review_report,omitempty"`
-	ReviewCount       *int            `json:"review_count,omitempty"`
-	ReviewerSessionID string          `json:"reviewer_session_id,omitempty"`
-	ToolInput         json.RawMessage `json:"tool_input,omitempty"`
+	ReviewReport        string          `json:"review_report,omitempty"`
+	ReviewCount         *int            `json:"review_count,omitempty"`
+	ReviewBlockingCount *int            `json:"blocking_count,omitempty"`
+	ReviewerSessionID   string          `json:"reviewer_session_id,omitempty"`
+	ReviewerLauncher    string          `json:"reviewer_launcher,omitempty"`
+	ReviewerModel       string          `json:"reviewer_model,omitempty"`
+	ReviewKind          ReviewKind      `json:"review_kind,omitempty"`
+	ReviewContentHash   string          `json:"review_content_hash,omitempty"`
+	ToolInput           json.RawMessage `json:"tool_input,omitempty"`
+	// GatedCommand is set by the node gate from the submitted command. Runtime-supplied values are discarded.
+	GatedCommand *GatedCommandSummary `json:"gated_command,omitempty"`
+	// MessagePreview is the outgoing message of a single recognized send/reply call, set by the node gate so the
+	// card can show the target, mentions and full body up front. It is display-only and grants nothing; runtime-
+	// supplied values are discarded.
+	MessagePreview *ApprovalMessagePreview `json:"message_preview,omitempty"`
+	// LoopPathsVerified confirms the executing node checked fixed loop operands.
+	LoopPathsVerified bool `json:"loop_paths_verified,omitempty"`
+	// WorkspaceWriteVerified is set only by the executing node for a native
+	// permission request in a writable mode. Older nodes leave it false.
+	WorkspaceWriteVerified bool `json:"workspace_write_verified,omitempty"`
+	// ReadOnlyCommand is the manager's proof that the shell command a permission card asks to run only reads
+	// (shellread): clients title it as an inspection and allow it in one step. Only the manager sets it, on a node's
+	// or Codex's permission card; values from nodes, runtimes and extensions are discarded.
+	ReadOnlyCommand bool `json:"read_only_command,omitempty"`
 	// PlanThen is the permission mode recorded at a plan-mode start to use after approval; empty on legacy cards.
 	PlanThen string `json:"plan_then,omitempty"`
 	// EditableText is the outgoing body text an eligible Lark send/reply approval card (Claude Code Bash PreToolUse,
@@ -148,6 +310,12 @@ type Interaction struct {
 	// untrusted runtimes, nodes, and hub/extension bridges cannot declare them.
 	SenderOptions []SenderOption `json:"sender_options,omitempty"`
 	DefaultSender SenderKey      `json:"default_sender,omitempty"`
+	// LintReport holds the server-computed deterministic voice and fact lint findings for an outbound approval card.
+	// Manager-owned: untrusted runtimes, nodes, and extension bridges cannot declare it.
+	LintReport *VoiceLintReport `json:"lint_report,omitempty"`
+	// DraftSHA256 is the lowercase hex SHA-256 digest of the canonical outgoing text frozen on this card.
+	// Manager-owned: untrusted runtimes, nodes, and extension bridges cannot declare it.
+	DraftSHA256 string `json:"draft_sha256,omitempty"`
 	// OutwardWrite marks a permission card raised by a trusted connector gate for an outward write acting as
 	// the owner (node/larkgate.go). Runtimes cannot declare it (node/runtimes_events.go clears it), and the
 	// manager honors it only on permission cards.
@@ -164,7 +332,7 @@ type Interaction struct {
 	MCPServerName   string       `json:"mcp_server_name,omitempty"`
 	MCPConfigSource string       `json:"mcp_config_source,omitempty"`
 	Elicitation     *Elicitation `json:"elicitation,omitempty"`
-	// CanCancel is advertised only by runtimes supporting question-only cancellation.
+	// CanCancel is advertised when Persona or the runtime can close the question on its own.
 	CanCancel bool `json:"can_cancel,omitempty"`
 	// CanClarify advertises an assistant-owned prepared approval whose owner may ask a question without resolving it.
 	// Only the authoritative creation path sets it; older clients ignore it and keep their existing Allow/Deny behavior.
@@ -179,6 +347,8 @@ type Interaction struct {
 	// honors it only for a permission in one of its assistant conversations with complete input and ExecutionCwd;
 	// a later Allow creates a one-time grant for the exact original call rather than executing it in another process.
 	Detachable bool `json:"detachable,omitempty"`
+	// ContinueApprovalID restricts a fresh command request to the exact one-time grant of this original card.
+	ContinueApprovalID ApprovalID `json:"continue_approval_id,omitempty"`
 	// WriteOperation is the node command gate's classification for display routing:
 	// true only for a known write, never for a GET/HEAD or an unknown command. It
 	// does not authorize execution; the ordinary approval path remains the gate.
@@ -213,6 +383,10 @@ type Interaction struct {
 	Agent string `json:"agent,omitempty"`
 	// Reason: why the agent asks for this permission, in its words (Codex's "Reason: …").
 	Reason string `json:"reason,omitempty"`
+	// ContextText is the assistant's own explanation immediately before the call that raised the card
+	// (the hook's last_assistant_message), bounded by the node. It lets a detached card show the background
+	// without the transcript; clients that have the conversation loaded prefer their own message anchor.
+	ContextText string `json:"context_text,omitempty"`
 	// AlwaysLabel names what "always allow" does for this request ("don't ask about this command again in this session", in Chinese); a permission card offers it
 	// only when set or for Claude.
 	AlwaysLabel string `json:"always_label,omitempty"`
@@ -224,12 +398,21 @@ type Interaction struct {
 	// answers a later card whose keys are all kept by itself: the agent's own session rule dies with its process
 	// (docs/assistant/assistant.md "Always allow in this session"). Absent on Agents sessions' cards.
 	AlwaysKeys []string `json:"always_keys,omitempty"`
+	// FamilyKeys are the coarse binary-plus-domain command families the card's "Always allow" grants
+	// globally across conversations (for example "lark-cli:base"), set by the node. Unlike AlwaysKeys
+	// they are not scoped to this conversation and are checked in assistant_command_families. A message
+	// send/reply family is never named here: such calls stay confirmed every time.
+	FamilyKeys []string `json:"family_keys,omitempty"`
 	// AlwaysHonored is the manager's word on whether an answer of "Always allow" on this permission card is kept
 	// (docs/protocol/protocol.md "Always allow"): true when it is (a node's card with AlwaysKeys the manager remembers,
 	// a card of its own that says what it keeps in AlwaysLabel), false when nothing would keep it (the manager's other
 	// cards: the extensions' tools, persona_settings…), so the apps offer only Allow and Deny. Absent (an older manager,
 	// and Agents sessions' cards, whose agent keeps it itself) the apps keep their own rule.
 	AlwaysHonored *bool `json:"always_honored,omitempty"`
+	// AutoAllowOptions are the "always allow" choices the manager offers on a connector write's card (#30587,
+	// docs/protocol/protocol.md "Auto-allow rules"): which scopes and durations an answer with Resolution.AlwaysAllow may
+	// pick. Absent: the card offers none, and an AlwaysAllow in the answer is ignored.
+	AutoAllowOptions []AutoAllowOption `json:"auto_allow_options,omitempty"`
 	// ToolTitle is the tool's name for people in the user's language ("iPhone control" for iphone_do), set by the
 	// manager on its own tools' cards and on a node's card for one of Persona's own MCP tools ("Report to supervisor ·
 	// Done", #4966); the apps name the tool with it, else with ToolName as before.
@@ -278,12 +461,13 @@ type Interaction struct {
 // Delegate is the assistant's context on a question it left to the user (Interaction.Delegate): it is a red line or
 // about the goal itself, or the assistant could not tell.
 type Delegate struct {
-	What      string     `json:"what,omitempty"`      // what this is about, in a line
-	WhyNow    string     `json:"why_now,omitempty"`   // why the agent asks now
-	Recommend string     `json:"recommend,omitempty"` // the answer it recommends (an option's label when there is one)
-	Cost      string     `json:"cost,omitempty"`      // what not taking the recommendation costs
-	Reason    string     `json:"reason,omitempty"`    // why it is the user's to answer
-	Deadline  *time.Time `json:"deadline,omitempty"`  // by when: 24 hours, or the card's expiry when that is sooner
+	Links     []TodoCardLink `json:"links,omitempty"`
+	What      string         `json:"what,omitempty"`      // what this is about, in a line
+	WhyNow    string         `json:"why_now,omitempty"`   // why the agent asks now
+	Recommend string         `json:"recommend,omitempty"` // the answer it recommends (an option's label when there is one)
+	Cost      string         `json:"cost,omitempty"`      // what not taking the recommendation costs
+	Reason    string         `json:"reason,omitempty"`    // why it is the user's to answer
+	Deadline  *time.Time     `json:"deadline,omitempty"`  // by when: 24 hours, or the card's expiry when that is sooner
 }
 
 // Field is one input of a card (Interaction.Fields).
@@ -347,7 +531,15 @@ func PlanAfterMode(mode string) string {
 	return mode
 }
 
+// ReasonDetachedApproved marks an original replay with a separately claimable continuation.
+const ReasonDetachedApproved = "detached_approved"
+
+// ApprovalID identifies an approval card for detached grant continuation.
+type ApprovalID string
+
 type Resolution struct {
+	// AttachReceipt confirms the manager left delivery to the advertised result hook.
+	AttachReceipt bool `json:"attach_receipt,omitempty"`
 	// ModeActor is manager-authenticated display provenance for a plan mode change; callers cannot set it.
 	ModeActor *ModeActor `json:"mode_actor,omitempty"`
 	// Cancel discards only this question, without supplying answers or interrupting the task.
@@ -359,15 +551,34 @@ type Resolution struct {
 	Mode     string            `json:"mode,omitempty"`
 	Feedback string            `json:"feedback,omitempty"`
 	Allow    *bool             `json:"allow,omitempty"`
-	Always   bool              `json:"always,omitempty"`
-	Message  string            `json:"message,omitempty"`
+	// ReceiptMessage is the complete, localized, actor-attributed receipt for a card outcome. On a plan or
+	// permission denial the node hook feeds it to the child Agent as the tool-error text. Successful answers use the
+	// negotiated tool-result hook or a separate manager notice.
+	// Absent on resolutions from older managers; newer nodes fall back to their legacy composition.
+	ReceiptMessage string `json:"receipt_message,omitempty"`
+	Always         bool   `json:"always,omitempty"`
+	// AlwaysAllow is the owner's pick of one of the card's AutoAllowOptions on an Allow (#30587): the manager allows
+	// this write and makes the auto-allow rule (or, for an extension that keeps its own lease, runs the write with
+	// always_allow). Only the owner's own answer on a device carries it.
+	AlwaysAllow *AutoAllowChoice `json:"always_allow,omitempty"`
+	Message     string           `json:"message,omitempty"`
 	// EditedText is the replacement body text on a plain Allow of an editable_text card, and nothing else in the
 	// answer: no route, target, recipients, tool or other arguments can be changed from the card.
 	EditedText string `json:"edited_text,omitempty"`
+	// EditedFrom carries the card's original editable_text when a detached one-shot continuation grant is consumed by
+	// an already-substituted retry input, so the node can preserve audit metadata without double-applying the edit.
+	// Only the manager sets it; external answer routes clear it.
+	EditedFrom string `json:"edited_from,omitempty"`
 	// SelectedSender names the SenderOption.Key chosen by the owner when allowing a card with SenderOptions.
 	SelectedSender SenderKey `json:"selected_sender,omitempty"`
-	Keys           []string  `json:"keys,omitempty"`
-	Text           string    `json:"text,omitempty"`
+	// AckHardBlocks records that the owner explicitly acknowledged voice-lint hard blocks before allowing an outbound send.
+	AckHardBlocks bool `json:"ack_hard_blocks,omitempty"`
+	// ApprovedTextSHA256 is the lowercase hex SHA-256 digest of the exact approved outgoing text shown to the owner.
+	ApprovedTextSHA256 string `json:"approved_text_sha256,omitempty"`
+	// EditReason optionally classifies why the owner edited or declined an outbound draft.
+	EditReason VoiceLintEditReason `json:"edit_reason,omitempty"`
+	Keys       []string            `json:"keys,omitempty"`
+	Text       string              `json:"text,omitempty"`
 	// AnsweredBy is who answered when it was not the user in the app: AnsweredByAssistant for a question the
 	// assistant answered on their behalf (docs/assistant/assistant.md), AnsweredByTerminal for a terminal-decided
 	// dismissal, and AnsweredByDefault for recommended options taken at a deadline. Absent when the user answered.

@@ -1,0 +1,788 @@
+{
+  "string": [
+    {
+      "name": "home_terminal_title",
+      "value": "终端"
+    },
+    {
+      "name": "home_terminal_my_terminals",
+      "value": "我的终端"
+    },
+    {
+      "name": "home_terminal_new_shell",
+      "value": "新建终端"
+    },
+    {
+      "name": "home_terminal_reopen_last",
+      "value": "恢复上次会话"
+    },
+    {
+      "name": "home_terminal_empty_title",
+      "value": "暂无个人终端会话"
+    },
+    {
+      "name": "home_terminal_empty_body",
+      "value": "在主空间打开一个终端会话以直接运行命令。"
+    },
+    {
+      "name": "home_terminal_shell_default",
+      "value": "终端会话"
+    },
+    {
+      "name": "home_terminal_no_computer",
+      "value": "此 Hub 暂未连接任何电脑。"
+    },
+    {
+      "name": "home_terminal_offline",
+      "value": "该电脑当前处于离线状态。"
+    },
+    {
+      "name": "home_terminal_node_outdated",
+      "value": "该电脑需要更新 Persona 节点版本才能打开终端。"
+    },
+    {
+      "name": "home_terminal_no_engine",
+      "value": "该电脑上的终端服务当前不可用。"
+    },
+    {
+      "name": "home_terminal_other_engine",
+      "value": "当前终端引擎不支持标签页管理。"
+    },
+    {
+      "name": "home_terminal_unsupported",
+      "value": "请更新 Persona Hub 以使用个人终端功能。"
+    },
+    {
+      "name": "home_terminal_unavailable_detail",
+      "value": "请确认电脑与节点服务均在线。"
+    },
+    {
+      "name": "home_terminal_open_failed",
+      "value": "无法打开终端会话。"
+    },
+    {
+      "name": "home_terminal_close_running_body",
+      "value": "确定关闭 {name} 吗？该终端内正在运行的命令将被终止。"
+    },
+    {
+      "name": "home_terminal_saved_commands",
+      "value": "常用命令"
+    },
+    {
+      "name": "home_terminal_command_title_hint",
+      "value": "命令名称"
+    },
+    {
+      "name": "home_terminal_command_text_hint",
+      "value": "终端命令（例如 git status）"
+    },
+    {
+      "name": "home_terminal_command_staged",
+      "value": "已选命令：{cmd}"
+    },
+    {
+      "name": "home_terminal_all_terminals",
+      "value": "全部终端"
+    },
+    {
+      "name": "terminals_close_tab",
+      "value": "关闭标签页"
+    },
+    {
+      "name": "terminals_close_confirm_action",
+      "value": "关闭"
+    },
+    {
+      "name": "terminals_rename_placeholder",
+      "value": "标签页名称"
+    },
+    {
+      "name": "bg_stall_quiet_min",
+      "value": "后台命令已静默 {n} 分钟"
+    },
+    {
+      "name": "bg_stall_quiet_hr",
+      "value": "后台命令已静默 {n} 小时"
+    },
+    {
+      "name": "bg_stall_quiet_days",
+      "value": "后台命令已静默 {n} 天"
+    },
+    {
+      "name": "removal_danger_zone",
+      "value": "危险操作"
+    },
+    {
+      "name": "removal_remove_machine_title",
+      "value": "确认移除电脑？"
+    },
+    {
+      "name": "removal_remove_machine_body",
+      "value": "确定从当前 Hub 移除 {name} 吗？其凭据将被吊销，活跃会话也会断开。"
+    },
+    {
+      "name": "removal_remove_machine_action",
+      "value": "移除电脑"
+    },
+    {
+      "name": "removal_remove_machine_hint",
+      "value": "移除电脑后将撤销其 Hub 访问权限，需重新配对才可连接。"
+    },
+    {
+      "name": "removal_hub_protected",
+      "value": "Hub 主机电脑无法在此移除。"
+    },
+    {
+      "name": "removal_link_switch_in_progress",
+      "value": "正在切换连接链路，请稍后再试移除。"
+    },
+    {
+      "name": "removal_machine_restart_required",
+      "value": "已移除电脑。请重启 Hub 以完成清理。"
+    },
+    {
+      "name": "removal_machine_removed_toast",
+      "value": "已移除 {name}。"
+    },
+    {
+      "name": "removal_machine_failed",
+      "value": "移除电脑失败。"
+    },
+    {
+      "name": "removal_delete_conversation_title",
+      "value": "永久删除此对话？"
+    },
+    {
+      "name": "removal_delete_conversation_body",
+      "value": "确定永久删除“{name}”吗？此操作无法撤销。"
+    },
+    {
+      "name": "removal_delete_conversation_action",
+      "value": "永久删除"
+    },
+    {
+      "name": "conversation_deleted_toast",
+      "value": "对话已永久删除。"
+    },
+    {
+      "name": "conversation_deleted_notice",
+      "value": "该对话已被删除。"
+    },
+    {
+      "name": "conversation_delete_busy",
+      "value": "请等待该对话完成当前工作后再删除。"
+    },
+    {
+      "name": "conversation_delete_protected",
+      "value": "该对话受系统保护，无法删除。"
+    },
+    {
+      "name": "conversation_delete_failed",
+      "value": "删除对话失败。"
+    },
+    {
+      "name": "integrations_hosted_connectors",
+      "value": "托管连接器"
+    },
+    {
+      "name": "demo_mode_banner_text",
+      "value": "演示模式 — 示例数据"
+    },
+    {
+      "name": "demo_mode_exit",
+      "value": "退出演示"
+    },
+    {
+      "name": "agent_share_title",
+      "value": "分享会话"
+    },
+    {
+      "name": "assistant_share_title",
+      "value": "分享对话"
+    },
+    {
+      "name": "share_created_heading",
+      "value": "分享链接已生成"
+    },
+    {
+      "name": "share_created_once_notice",
+      "value": "请立即复制此链接。出于安全考虑，完整链接仅显示一次。"
+    },
+    {
+      "name": "share_copy_link",
+      "value": "复制链接"
+    },
+    {
+      "name": "share_link_copied",
+      "value": "已复制分享链接。"
+    },
+    {
+      "name": "share_claim_title",
+      "value": "确认会话归属权"
+    },
+    {
+      "name": "share_claim_body",
+      "value": "创建分享链接前，请核对以下初始消息并确认此会话归属于您。"
+    },
+    {
+      "name": "share_claim_action",
+      "value": "确认归属权"
+    },
+    {
+      "name": "share_claim_preview_heading",
+      "value": "待核对的消息"
+    },
+    {
+      "name": "share_claim_confirm_label",
+      "value": "我确认以上消息属于我的个人会话。"
+    },
+    {
+      "name": "share_claim_confirmed_toast",
+      "value": "已确认归属权。"
+    },
+    {
+      "name": "share_omissions_heading",
+      "value": "已从分享内容中自动过滤"
+    },
+    {
+      "name": "share_automated_summary_warning",
+      "value": "内容包含自动摘要，分享前请注意核对隐私信息。"
+    },
+    {
+      "name": "share_selection_heading",
+      "value": "选择包含的消息"
+    },
+    {
+      "name": "share_mode_all",
+      "value": "全部消息"
+    },
+    {
+      "name": "share_mode_from",
+      "value": "从某条消息起"
+    },
+    {
+      "name": "share_mode_individual",
+      "value": "自选消息"
+    },
+    {
+      "name": "share_lifetime_heading",
+      "value": "链接有效期"
+    },
+    {
+      "name": "share_days_1",
+      "value": "1 天"
+    },
+    {
+      "name": "share_days_3",
+      "value": "3 天"
+    },
+    {
+      "name": "share_days_7",
+      "value": "7 天"
+    },
+    {
+      "name": "share_days_30",
+      "value": "30 天"
+    },
+    {
+      "name": "share_include_future",
+      "value": "同步后续新消息"
+    },
+    {
+      "name": "share_show_tools",
+      "value": "包含工具调用细节"
+    },
+    {
+      "name": "share_http_risk_ack",
+      "value": "我已知晓此 Hub 使用未加密的 HTTP 连接，仍确认分享。"
+    },
+    {
+      "name": "share_preview_action",
+      "value": "预览脱敏内容"
+    },
+    {
+      "name": "share_create_action",
+      "value": "生成分享链接"
+    },
+    {
+      "name": "share_preview_summary",
+      "value": "已包含 {selected} 条消息 · 已过滤 {omitted} 条"
+    },
+    {
+      "name": "share_new_link_action",
+      "value": "新建分享链接"
+    },
+    {
+      "name": "share_list_empty_title",
+      "value": "暂无分享链接"
+    },
+    {
+      "name": "share_list_empty_body",
+      "value": "为此会话创建一个只读脱敏分享链接。"
+    },
+    {
+      "name": "share_item_messages",
+      "value": "{count} 条消息"
+    },
+    {
+      "name": "share_status_active",
+      "value": "生效中"
+    },
+    {
+      "name": "share_status_revoked",
+      "value": "已撤销"
+    },
+    {
+      "name": "share_status_expired",
+      "value": "已过期"
+    },
+    {
+      "name": "share_pub_live",
+      "value": "实时更新"
+    },
+    {
+      "name": "share_pub_paused",
+      "value": "已暂停"
+    },
+    {
+      "name": "share_pub_frozen",
+      "value": "静态快照"
+    },
+    {
+      "name": "share_revoke_action",
+      "value": "撤销链接"
+    },
+    {
+      "name": "share_revoke_confirm_title",
+      "value": "确认撤销分享链接？"
+    },
+    {
+      "name": "share_revoke_confirm_body",
+      "value": "撤销后，持有此链接的人将立即无法查看内容。"
+    },
+    {
+      "name": "share_revoked_toast",
+      "value": "分享链接已撤销。"
+    },
+    {
+      "name": "share_guidance_ownership_unbound_title",
+      "value": "会话尚未绑定归属权"
+    },
+    {
+      "name": "share_guidance_ownership_unbound_body",
+      "value": "在设备注册前或由助手代创建的会话需先完成归属认领才可分享。"
+    },
+    {
+      "name": "share_guidance_ownership_unbound_hint",
+      "value": "请前往 Hub 管理 › 分享 › 认领会话。"
+    },
+    {
+      "name": "share_guidance_enrollment_title",
+      "value": "需要完成设备注册"
+    },
+    {
+      "name": "share_guidance_enrollment_body",
+      "value": "创建公开分享链接前，需先在 Hub 管理中注册本设备。"
+    },
+    {
+      "name": "share_guidance_enrollment_hint",
+      "value": "请前往 Hub 管理 › 设备。"
+    },
+    {
+      "name": "share_guidance_manager_unbound_title",
+      "value": "助手归属尚未绑定"
+    },
+    {
+      "name": "share_guidance_manager_unbound_body",
+      "value": "分享助手对话前，请先在 Hub 管理中绑定该助手的归属权。"
+    },
+    {
+      "name": "share_guidance_empty_filter_title",
+      "value": "没有可分享的消息"
+    },
+    {
+      "name": "share_guidance_empty_filter_body",
+      "value": "此对话中的所有消息均被隐私规则过滤，无法创建分享。"
+    },
+    {
+      "name": "share_guidance_outdated_title",
+      "value": "需要更新 Hub 版本"
+    },
+    {
+      "name": "share_guidance_outdated_body",
+      "value": "当前 Persona Hub 版本暂不支持此分享功能，请更新 Hub。"
+    },
+    {
+      "name": "share_guidance_not_owner_title",
+      "value": "非会话所有者"
+    },
+    {
+      "name": "share_guidance_not_owner_body",
+      "value": "只有创建该会话的所有者才能生成或管理分享链接。"
+    },
+    {
+      "name": "share_guidance_archived_title",
+      "value": "对话不可分享"
+    },
+    {
+      "name": "share_guidance_archived_body",
+      "value": "已归档或已清空的对话暂不支持分享。"
+    },
+    {
+      "name": "share_guidance_unavailable_title",
+      "value": "暂无法分享"
+    },
+    {
+      "name": "share_guidance_unavailable_body",
+      "value": "无法从 Hub 验证分享权限，请稍后重试。"
+    },
+    {
+      "name": "share_omit_unknown_provenance",
+      "value": "来源未确认"
+    },
+    {
+      "name": "share_omit_unfinished_turn",
+      "value": "未完成轮次"
+    },
+    {
+      "name": "share_omit_unassociated_execution",
+      "value": "未关联执行"
+    },
+    {
+      "name": "share_omit_component_incomplete",
+      "value": "不完整内容"
+    },
+    {
+      "name": "share_omit_component_limit",
+      "value": "超出长度分段"
+    },
+    {
+      "name": "share_omit_context_snapshot",
+      "value": "上下文快照"
+    },
+    {
+      "name": "share_omit_forwarded_content",
+      "value": "转发内容"
+    },
+    {
+      "name": "share_omit_relayed_turn",
+      "value": "中继消息"
+    },
+    {
+      "name": "share_omit_tool_output",
+      "value": "工具输出"
+    },
+    {
+      "name": "share_omit_unattended_turn",
+      "value": "后台无人值守轮次"
+    },
+    {
+      "name": "share_omit_compaction_summary",
+      "value": "压缩摘要"
+    },
+    {
+      "name": "share_omit_card_or_approval",
+      "value": "审批或交互卡片"
+    },
+    {
+      "name": "share_omit_delegation_brief",
+      "value": "委派简报"
+    },
+    {
+      "name": "share_omit_incomplete_or_unclosed",
+      "value": "未闭合消息"
+    },
+    {
+      "name": "share_omit_filtered",
+      "value": "已过滤内容"
+    },
+    {
+      "name": "web_publish_title",
+      "value": "网页发布"
+    },
+    {
+      "name": "web_publish_owner_enrollment_title",
+      "value": "这台设备需要批准"
+    },
+    {
+      "name": "web_publish_owner_enrollment",
+      "value": "这台服务器有多位主人，每台新设备都需要获批才能管理已发布的网页。请让管理员在「服务器管理 › 设备」中允许这台设备，然后点「重试」。"
+    },
+    {
+      "name": "web_publish_disabled_title",
+      "value": "网页发布未开启"
+    },
+    {
+      "name": "web_publish_disabled_body",
+      "value": "请在 Hub 配置中开启网页发布功能后再管理页面。"
+    },
+    {
+      "name": "web_publish_draft_review",
+      "value": "确认发布网页草稿"
+    },
+    {
+      "name": "web_publish_untitled",
+      "value": "未命名页面"
+    },
+    {
+      "name": "web_publish_files_meta",
+      "value": "{count} 个文件 · {size}"
+    },
+    {
+      "name": "web_publish_views_count",
+      "value": "{count} 次访问"
+    },
+    {
+      "name": "web_publish_net_offline",
+      "value": "离线模式"
+    },
+    {
+      "name": "web_publish_net_standard",
+      "value": "标准联网"
+    },
+    {
+      "name": "web_publish_net_open",
+      "value": "开放网络"
+    },
+    {
+      "name": "web_publish_net_unknown",
+      "value": "标准联网"
+    },
+    {
+      "name": "web_publish_warning_secret",
+      "value": "检测到疑似密钥或敏感内容。"
+    },
+    {
+      "name": "web_publish_life_1d",
+      "value": "1 天"
+    },
+    {
+      "name": "web_publish_life_7d",
+      "value": "7 天"
+    },
+    {
+      "name": "web_publish_life_30d",
+      "value": "30 天"
+    },
+    {
+      "name": "web_publish_life_long_term",
+      "value": "长期有效"
+    },
+    {
+      "name": "web_publish_auto_update_optin",
+      "value": "允许此会话自动更新页面"
+    },
+    {
+      "name": "web_publish_decline_action",
+      "value": "拒绝"
+    },
+    {
+      "name": "web_publish_confirm_action",
+      "value": "确认发布"
+    },
+    {
+      "name": "web_publish_published_toast",
+      "value": "网页已发布。"
+    },
+    {
+      "name": "web_publish_paused_notice",
+      "value": "Hub 管理员已全局暂停网页发布。"
+    },
+    {
+      "name": "web_publish_search_placeholder",
+      "value": "搜索页面、会话或电脑"
+    },
+    {
+      "name": "web_publish_upload_action",
+      "value": "上传网页"
+    },
+    {
+      "name": "web_publish_summary_hint",
+      "value": "简短说明（可选）"
+    },
+    {
+      "name": "web_publish_choose_bundle",
+      "value": "选择 .html 或 .zip 文件"
+    },
+    {
+      "name": "web_publish_unsupported_bundle",
+      "value": "请选择 .html 或 .zip 文件。"
+    },
+    {
+      "name": "web_publish_filter_all",
+      "value": "全部"
+    },
+    {
+      "name": "web_publish_filter_active",
+      "value": "生效中"
+    },
+    {
+      "name": "web_publish_filter_expired",
+      "value": "已过期"
+    },
+    {
+      "name": "web_publish_filter_revoked",
+      "value": "已下线"
+    },
+    {
+      "name": "web_publish_status_active",
+      "value": "生效中"
+    },
+    {
+      "name": "web_publish_status_expired",
+      "value": "已过期"
+    },
+    {
+      "name": "web_publish_status_revoked",
+      "value": "已下线"
+    },
+    {
+      "name": "web_publish_pending_drafts",
+      "value": "待确认草稿"
+    },
+    {
+      "name": "web_publish_versions_heading",
+      "value": "历史版本"
+    },
+    {
+      "name": "web_publish_versions_action",
+      "value": "版本"
+    },
+    {
+      "name": "web_publish_restore_action",
+      "value": "回滚此版本"
+    },
+    {
+      "name": "web_publish_restored_toast",
+      "value": "已回滚到选定版本。"
+    },
+    {
+      "name": "web_publish_empty_title",
+      "value": "暂无已发布网页"
+    },
+    {
+      "name": "web_publish_empty_body",
+      "value": "上传 HTML/ZIP 压缩包或让助手为您生成网页草稿。"
+    },
+    {
+      "name": "web_publish_auto_update_on",
+      "value": "已开启自动更新"
+    },
+    {
+      "name": "web_publish_turn_off_auto",
+      "value": "关闭"
+    },
+    {
+      "name": "web_publish_revoke_action",
+      "value": "下线页面"
+    },
+    {
+      "name": "web_publish_revoke_title",
+      "value": "确认下线此页面？"
+    },
+    {
+      "name": "web_publish_revoke_body",
+      "value": "确定将“{name}”下线吗？下线后可重新发布或永久删除。"
+    },
+    {
+      "name": "web_publish_revoked_toast",
+      "value": "页面已下线。"
+    },
+    {
+      "name": "web_publish_republish_action",
+      "value": "重新发布"
+    },
+    {
+      "name": "web_publish_perm_delete_action",
+      "value": "永久删除"
+    },
+    {
+      "name": "web_publish_perm_delete_title",
+      "value": "永久删除页面？"
+    },
+    {
+      "name": "web_publish_perm_delete_body",
+      "value": "确认永久删除“{name}”吗？所有历史版本将被彻底删除，且该链接永远无法恢复。"
+    },
+    {
+      "name": "web_publish_perm_delete_second_title",
+      "value": "再次确认永久删除"
+    },
+    {
+      "name": "web_publish_perm_delete_second_body",
+      "value": "确认不可逆地彻底删除“{name}”？"
+    },
+    {
+      "name": "web_publish_perm_delete_confirm_verb",
+      "value": "确认永久删除"
+    },
+    {
+      "name": "web_publish_perm_deleted_toast",
+      "value": "页面已永久删除。"
+    },
+    {
+      "name": "web_publish_origin_drafted",
+      "value": "由 {computer} 上的 Agent {session} 起草"
+    },
+    {
+      "name": "web_publish_origin_published",
+      "value": "由 {computer} 上的 Agent {session} 发布"
+    },
+    {
+      "name": "web_publish_origin_rejected",
+      "value": "已拦截不符合发布域名安全策略的链接。"
+    },
+    {
+      "name": "web_publish_draft_changed",
+      "value": "草稿已在 Hub 上更新，已重新加载最新内容，请再次核对。"
+    },
+    {
+      "name": "web_publish_revision_conflict",
+      "value": "页面版本已在别处更改，请刷新后重试。"
+    },
+    {
+      "name": "web_publish_link_key_unavailable",
+      "value": "当前会话无法解密该发布链接。"
+    },
+    {
+      "name": "web_publish_not_revoked",
+      "value": "永久删除前请先下线该页面。"
+    },
+    {
+      "name": "web_publish_disabled",
+      "value": "网页发布功能当前未启用。"
+    },
+    {
+      "name": "web_publish_not_found",
+      "value": "未找到该发布页面。"
+    },
+    {
+      "name": "web_publish_action_failed",
+      "value": "网页发布操作失败。"
+    },
+    {
+      "name": "hub_update_source_label",
+      "value": "更新来源"
+    },
+    {
+      "name": "hub_source_release",
+      "value": "正式版"
+    },
+    {
+      "name": "hub_source_beta",
+      "value": "测试版 (预览)"
+    },
+    {
+      "name": "hub_source_web_dev",
+      "value": "Web 开发版"
+    },
+    {
+      "name": "hub_update_cancel",
+      "value": "取消更新"
+    },
+    {
+      "name": "hub_update_cancelling",
+      "value": "正在取消…"
+    }
+  ]
+}

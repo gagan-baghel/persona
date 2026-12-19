@@ -12,9 +12,9 @@ struct MeetingRecordingComplication: Widget {
 
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: Self.kind, provider: MeetingRecordingProvider()) { entry in
-            MeetingRecordingComplicationFamilyView(offersStart: entry.offersStart)
+            MeetingRecordingComplicationFamilyView(offersStart: entry.destination == .meeting)
                 .containerBackground(WatchFaceTokens.background, for: .widget)
-                .widgetURL(URL(string: "persona://record?meeting=1"))
+                .widgetURL(URL(string: entry.destination.rawValue))
         }
         .configurationDisplayName("Record [Recordings Section ef2821]")
         .description("Starts recording a meeting on Apple Watch.")
@@ -24,15 +24,15 @@ struct MeetingRecordingComplication: Widget {
 
 struct MeetingRecordingEntry: TimelineEntry {
     var date: Date
-    /// False only while the phone says its hub's recording module is off; the gallery always shows Record.
-    var offersStart = true
+    /// One choice drives both the label and the tap. The gallery previews the Record action.
+    var destination: WatchRecordingLink = .meeting
 }
 
 struct MeetingRecordingProvider: TimelineProvider {
     /// What the watch app last stored for the face; allowed without the group or before any phone said it.
     private var stored: MeetingRecordingEntry {
         let recording = PhoneRecordingAllowance.stored(in: PhoneRecordingAllowance.groupDefaults())
-        return MeetingRecordingEntry(date: .now, offersStart: WatchRecordingOffers(recording).starts)
+        return MeetingRecordingEntry(date: .now, destination: .complication(offersStart: WatchRecordingOffers(recording).starts))
     }
 
     func placeholder(in context: Context) -> MeetingRecordingEntry { MeetingRecordingEntry(date: .now) }

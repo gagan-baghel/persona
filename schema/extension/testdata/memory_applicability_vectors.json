@@ -1,0 +1,68 @@
+{
+  "description": "Synthetic, repository-neutral place-coordinate and main-conversation geometry vectors for memory applicability. All ids are fictional. Keep this file ASCII: non-ASCII sample coordinates use JSON unicode escapes so the same bytes can be shared across repositories.",
+  "authority": [
+    {"kind": "system", "context": "this hub", "id": "persona"},
+    {"kind": "space", "context": "space slug", "id": "qa-space"},
+    {"kind": "project", "context": "knowledge-base project slug", "id": "proj-alpha"},
+    {"kind": "task", "context": "bare conversation id", "id": "conv-task-1"},
+    {"kind": "task", "context": "bare todo id for task hand-off", "id": "todo-7f3a9c21"}
+  ],
+  "normalize": [
+    {"id": "  Demo / Work@A+#1  ", "want": "demo / work@a+#1"},
+    {"id": "MiXeD   Project", "want": "mixed project"},
+    {"id": "\u793a\u4f8b\u9879\u76ee", "want": "\u793a\u4f8b\u9879\u76ee"},
+    {"id": ".dot_start _under", "want": ".dot_start _under"},
+    {"id": "client@v2 + sandbox#1", "want": "client@v2 + sandbox#1"}
+  ],
+  "sessions": {
+    "main": {"place": ["persona", "", "", "conv-main"], "main": true},
+    "main_space_conversation": {"place": ["persona", "main", "", "conv-space-1"], "main": false},
+    "direction_leader": {"place": ["persona", "", "proj-alpha", "conv-leader-1"], "main": false},
+    "project_member": {"place": ["persona", "qa-space", "proj-alpha", "conv-worker-1"], "main": false},
+    "task_member": {"place": ["persona", "qa-space", "proj-alpha", "conv-task-1"], "main": false},
+    "punctuation_project": {"place": ["persona", "", "Demo / Work@A+#1", "conv-punct-1"], "main": false}
+  },
+  "provenance": [
+    {"name": "system root at main", "session": "main", "places": [{"kind": "system", "id": "persona"}], "empty": true},
+    {"name": "system root at main-space conversation", "session": "main_space_conversation", "places": [{"kind": "system", "id": "persona"}], "empty": true},
+    {"name": "system root at direction leader", "session": "direction_leader", "places": [{"kind": "system", "id": "persona"}], "empty": true},
+    {"name": "system root at project member", "session": "project_member", "places": [{"kind": "system", "id": "persona"}], "empty": true},
+    {"name": "system root at task member", "session": "task_member", "places": [{"kind": "system", "id": "persona"}], "empty": true},
+    {"name": "space main as provenance is a descendant at main and gets a tail", "session": "main", "places": [{"kind": "space", "id": "main"}], "empty": false}
+  ],
+  "coverage": [
+    {"name": "main space exclusion covers the main conversation", "session": "main", "mode": "unstated",
+     "excluded": [{"kind": "space", "id": "main"}], "allow": false},
+    {"name": "main space exclusion covers a conversation in the main space", "session": "main_space_conversation", "mode": "unstated",
+     "excluded": [{"kind": "space", "id": "main"}], "allow": false},
+    {"name": "main space exclusion does not cascade to a direction leader with empty space", "session": "direction_leader", "mode": "unstated",
+     "excluded": [{"kind": "space", "id": "main"}], "allow": true},
+    {"name": "system exclusion covers the direction leader", "session": "direction_leader", "mode": "unstated",
+     "excluded": [{"kind": "system", "id": "persona"}], "allow": false},
+    {"name": "project exclusion covers a task member", "session": "task_member", "mode": "unstated",
+     "excluded": [{"kind": "project", "id": "proj-alpha"}], "allow": false},
+    {"name": "unrelated project exclusion does not cover the direction leader", "session": "direction_leader", "mode": "unstated",
+     "excluded": [{"kind": "project", "id": "proj-other"}], "allow": true},
+    {"name": "deeper task reinstatement lifts the project exclusion", "session": "task_member", "mode": "unstated",
+     "excluded": [{"kind": "project", "id": "proj-alpha"}],
+     "reincluded": [{"kind": "task", "id": "conv-task-1"}], "allow": true},
+    {"name": "equal-depth exclusion wins over reinstatement", "session": "task_member", "mode": "unstated",
+     "excluded": [{"kind": "task", "id": "conv-task-1"}],
+     "reincluded": [{"kind": "task", "id": "conv-task-1"}], "allow": false},
+    {"name": "shallower reinstatement does not lift a task exclusion", "session": "task_member", "mode": "unstated",
+     "excluded": [{"kind": "task", "id": "conv-task-1"}],
+     "reincluded": [{"kind": "project", "id": "proj-alpha"}], "allow": false},
+    {"name": "unicode space and case normalization makes the exclusion cover", "session": "project_member", "mode": "unstated",
+     "excluded": [{"kind": "project", "id": "  PROJ-ALPHA  "}], "allow": false},
+    {"name": "slash at plus hash coordinates normalize identically", "session": "punctuation_project", "mode": "unstated",
+     "excluded": [{"kind": "project", "id": "demo / WORK@a+#1"}], "allow": false},
+    {"name": "limited task place matches the same bare conversation id", "session": "task_member", "mode": "limited",
+     "places": [{"kind": "task", "id": "conv-task-1"}], "allow": true},
+    {"name": "limited project place matches a descendant task", "session": "task_member", "mode": "limited",
+     "places": [{"kind": "project", "id": "proj-alpha"}], "allow": true},
+    {"name": "limited unrelated project conflicts", "session": "task_member", "mode": "limited",
+     "places": [{"kind": "project", "id": "proj-other"}], "allow": false},
+    {"name": "limited system root matches a lower conversation", "session": "task_member", "mode": "limited",
+     "places": [{"kind": "system", "id": "persona"}], "allow": true}
+  ]
+}

@@ -61,6 +61,11 @@ func (d *DB) SaveClientPassword(ctx context.Context, p ClientPassword, previous 
 			if err := rows.Err(); err != nil {
 				return err
 			}
+			for _, id := range revoked {
+				if err := dropDeviceRows(ctx, tx, id); err != nil {
+					return err
+				}
+			}
 		}
 		saved = true
 		return nil

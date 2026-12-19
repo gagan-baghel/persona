@@ -18,6 +18,7 @@ import (
 // is not installed is skipped (CI's runner has bash only). The fakes write what they got to a file: an interactive
 // shell's own output (Ubuntu's /etc/bash.bashrc greets a sudo user on stdout) is no part of it.
 func TestHerdrAgentReachesClaudeInRealShells(t *testing.T) {
+	skipPOSIXOnWindows(t, "bash and zsh as the herdr pane shell with POSIX rc files")
 	posixDefs := "ccf() { claude --model from-function \"$@\"; }\nalias ccv='ALIAS_MARK=from-alias claude --model from-alias'\n"
 	shells := []struct {
 		name, rc, defs string

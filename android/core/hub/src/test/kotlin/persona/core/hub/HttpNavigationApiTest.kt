@@ -33,6 +33,7 @@ class HttpNavigationApiTest {
 
     private fun startHub(
         requests: Channel<RecordedRequest>,
+        feature: String = "client_ops",
         onNavigation: (RecordedRequest) -> MockResponse,
     ): MockWebServer = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
@@ -41,7 +42,7 @@ class HttpNavigationApiTest {
                 if (path == "/api/v1/health") return MockResponse().setBody("""{"ok":true,"hub_id":"test-hub"}""")
                 if (path == "/api/v1/ws") return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
-                        webSocket.send("""{"type":"hello","hub_id":"test-hub","features":["client_ops"]}""")
+                        webSocket.send("""{"type":"hello","hub_id":"test-hub","features":["$feature"]}""")
                     }
                 })
                 if (path == "/api/v1/navigation") {
@@ -81,7 +82,8 @@ class HttpNavigationApiTest {
                 val loaded = withContext(RequestManager("m-other")) { api.readNavigation() }
                 assertEquals(
                     NavigationFetchResult.Loaded(
-                        SidebarPrefs(order = listOf("inbox", "todos"), hidden = listOf("routines")),
+                        SidebarPrefs(order = listOf("inbox", "todos"), hidden = listOf("routines"),
+                            extraFields = mapOf("more" to JsonPrimitive(false))),
                     ),
                     loaded,
                 )
@@ -106,6 +108,50 @@ class HttpNavigationApiTest {
                 val sentPages = putBody["pages"] as JsonObject
                 assertEquals(listOf("todos", "inbox"), (sentPages["order"] as JsonArray).map { (it as JsonPrimitive).content })
                 assertEquals(listOf("kb"), (sentPages["hidden"] as JsonArray).map { (it as JsonPrimitive).content })
+            }
+        }
+    }
+
+    @Test fun hideAndRestoreSendOnlyOneCanonicalPageOperationToTheDefaultManager() = runBlocking {
+        val requests = Channel<RecordedRequest>(Channel.UNLIMITED)
+        startHub(requests, "navigation_sidebar_visibility_v1") { request ->
+            val keys = if ("omit_page" in request.body.clone().readUtf8()) """["kb"]""" else "[]"
+            MockResponse().setBody("""{"sidebar_omitted":$keys}""")
+        }.use { server ->
+            connectionFor(server).use { conn ->
+                withTimeout(5000) { conn.currentHello.first { it != null } }
+                val api = HttpNavigationApi(conn)
+                for ((omitted, op) in listOf(true to "omit_page", false to "restore_page")) {
+                    val saved = withContext(RequestManager("other")) { api.patchSidebarVisibility("knowledge", omitted) }
+                    assertEquals(NavigationSaveResult.Saved(null, if (omitted) listOf("kb") else emptyList()), saved)
+                    val sent = withTimeout(5000) { requests.receive() }
+                    assertEquals("PATCH", sent.method)
+                    assertEquals("/api/v1/navigation", sent.path)
+                    assertEquals(JsonCodec.parseToJsonElement("""{"op":"$op","page":"kb"}"""), JsonCodec.parseToJsonElement(sent.body.readUtf8()))
+                }
+            }
+        }
+    }
+
+    @Test fun reorderSendsOnlyPagesAndAcceptsANewerIndependentMask() = runBlocking {
+        val requests = Channel<RecordedRequest>(Channel.UNLIMITED)
+        startHub(requests) { request ->
+            if (request.method == "GET") {
+                MockResponse().setBody("""{"sidebar_omitted":["inbox","settings"],"pages":{"future":[1]},"tabs":["kb"]}""")
+            } else {
+                MockResponse().setBody("""{"sidebar_omitted":["kb"],"pages":{"future":[1],"order":["inbox"]}}""")
+            }
+        }.use { server ->
+            connectionFor(server).use { conn ->
+                withTimeout(5000) { conn.currentHello.first { it != null } }
+                val api = HttpNavigationApi(conn)
+                val loaded = api.readNavigation() as NavigationFetchResult.Loaded
+                assertEquals(listOf("inbox"), loaded.sidebarOmitted)
+                val pages = requireNotNull(loaded.pages).copy(order = listOf("inbox"))
+                assertEquals(NavigationSaveResult.Saved(pages, listOf("kb")), api.putSidebarPages(pages))
+                withTimeout(5000) { requests.receive() }
+                val body = withTimeout(5000) { requests.receive() }.body.readUtf8()
+                assertEquals(JsonCodec.parseToJsonElement("""{"pages":{"future":[1],"order":["inbox"],"shown":[],"hidden":[]}}"""), JsonCodec.parseToJsonElement(body))
             }
         }
     }

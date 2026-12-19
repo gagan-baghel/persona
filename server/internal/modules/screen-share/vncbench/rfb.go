@@ -141,9 +141,9 @@ func (p pixelFormat) cpixel() int {
 	return p.bytesPerPixel()
 }
 
-// tpixel is Tight's TPIXEL size: three bytes (R, G, B) for 32 bits, depth 24, 8 bits each.
+// tpixel is Tight's TPIXEL size: three bytes (R, G, B) for 32 bits, depth 24, true-colour, 8 bits each.
 func (p pixelFormat) tpixel() bool {
-	return p.BPP == 32 && p.Depth == 24 && p.RMax == 255 && p.GMax == 255 && p.BMax == 255
+	return p.BPP == 32 && p.Depth == 24 && p.TrueColour && p.RMax == 255 && p.GMax == 255 && p.BMax == 255
 }
 
 // value reads one pixel of n bytes in this format's byte order (n may be smaller than BPP/8: CPIXEL).
@@ -220,6 +220,8 @@ type client struct {
 	CursorSeen   atomic.Bool
 	ExtSeen      atomic.Bool
 
+	// cbMu synchronizes wrapping and reading OnUpdate / OnUpdateStart once Run is active.
+	cbMu sync.Mutex
 	// OnUpdate sees each update once it is drawn, with the framebuffer lock held.
 	OnUpdate func(u updateInfo)
 	// OnUpdateStart sees each update's header, before its rectangles are read.
@@ -312,8 +314,14 @@ func dial(conn net.Conn, cred credentials, rec *recorder) (*client, error) {
 	if _, err := conn.Write([]byte{1}); err != nil { // ClientInit: shared
 		return nil, err
 	}
-	w, _ := c.u16()
-	h, _ := c.u16()
+	w, err := c.u16()
+	if err != nil {
+		return nil, err
+	}
+	h, err := c.u16()
+	if err != nil {
+		return nil, err
+	}
 	pfb := make([]byte, 16)
 	if _, err := io.ReadFull(c.r, pfb); err != nil {
 		return nil, err
@@ -327,6 +335,11 @@ func dial(conn net.Conn, cred credentials, rec *recorder) (*client, error) {
 	name := make([]byte, min(nl, 1<<16))
 	if _, err := io.ReadFull(c.r, name); err != nil {
 		return nil, err
+	}
+	if extra := int64(nl) - int64(len(name)); extra > 0 {
+		if _, err := io.CopyN(io.Discard, c.r, extra); err != nil {
+			return nil, err
+		}
 	}
 	c.Width, c.Height, c.Name = int(w), int(h), string(name)
 	c.fb = image.NewRGBA(image.Rect(0, 0, c.Width, c.Height))
@@ -375,6 +388,9 @@ func (c *client) ard(cred credentials) error {
 	if err != nil {
 		return err
 	}
+	if ln == 0 {
+		return errors.New("ard: empty key length")
+	}
 	prime, theirs := make([]byte, ln), make([]byte, ln)
 	if _, err := io.ReadFull(c.r, prime); err != nil {
 		return err
@@ -383,6 +399,9 @@ func (c *client) ard(cred credentials) error {
 		return err
 	}
 	p := new(big.Int).SetBytes(prime)
+	if p.Sign() <= 0 {
+		return errors.New("ard: invalid modulus")
+	}
 	x, err := rand.Int(rand.Reader, p)
 	if err != nil {
 		return err
@@ -426,7 +445,10 @@ func (c *client) veNCrypt(cred credentials) error {
 	if ok, err := c.r.ReadByte(); err != nil || ok != 0 {
 		return fmt.Errorf("VeNCrypt 0.2 refused")
 	}
-	n, _ := c.r.ReadByte()
+	n, err := c.r.ReadByte()
+	if err != nil {
+		return err
+	}
 	plain := false
 	for range n {
 		t, err := c.u32()
@@ -443,7 +465,7 @@ func (c *client) veNCrypt(cred credentials) error {
 	b = binary.BigEndian.AppendUint32(b, uint32(len(cred.Password)))
 	b = append(b, cred.Account...)
 	b = append(b, cred.Password...)
-	_, err := c.conn.Write(b)
+	_, err = c.conn.Write(b)
 	return err
 }
 
@@ -594,6 +616,18 @@ func (c *client) Run() error {
 	}
 }
 
+func (c *client) wrapOnUpdate(wrap func(inner func(updateInfo)) func(updateInfo)) {
+	c.cbMu.Lock()
+	c.OnUpdate = wrap(c.OnUpdate)
+	c.cbMu.Unlock()
+}
+
+func (c *client) wrapOnUpdateStart(wrap func(inner func()) func()) {
+	c.cbMu.Lock()
+	c.OnUpdateStart = wrap(c.OnUpdateStart)
+	c.cbMu.Unlock()
+}
+
 func (c *client) update() error {
 	start := time.Now()
 	before := c.in.n.Load() - int64(c.r.Buffered()) - 1
@@ -602,8 +636,11 @@ func (c *client) update() error {
 		return err
 	}
 	count := int(binary.BigEndian.Uint16(h[1:]))
-	if c.OnUpdateStart != nil {
-		c.OnUpdateStart()
+	c.cbMu.Lock()
+	onUpdateStart := c.OnUpdateStart
+	c.cbMu.Unlock()
+	if onUpdateStart != nil {
+		onUpdateStart()
 	}
 	u := updateInfo{Start: start, Encodings: map[int32]int{}}
 	c.fbMu.Lock()
@@ -639,8 +676,11 @@ func (c *client) update() error {
 	}
 	u.End = time.Now()
 	u.Bytes = c.in.n.Load() - int64(c.r.Buffered()) - before
-	if c.OnUpdate != nil {
-		c.OnUpdate(u)
+	c.cbMu.Lock()
+	onUpdate := c.OnUpdate
+	c.cbMu.Unlock()
+	if onUpdate != nil {
+		onUpdate(u)
 	}
 	return nil
 }
@@ -656,15 +696,22 @@ func (c *client) rect(x, y, w, h int, enc int32) (paints bool, err error) {
 		c.firstSize(w * h * c.pf.bytesPerPixel())
 		return true, c.raw(x, y, w, h)
 	case encCopyRect:
+		if !inside {
+			return false, fmt.Errorf("copyrect outside")
+		}
 		c.firstSize(4)
-		sx, _ := c.u16()
+		sx, err := c.u16()
+		if err != nil {
+			return false, err
+		}
 		sy, err := c.u16()
 		if err != nil {
 			return false, err
 		}
-		if inside {
-			copyRect(c.fb, x, y, w, h, int(sx), int(sy))
+		if int(sx)+w > c.Width || int(sy)+h > c.Height {
+			return false, fmt.Errorf("copyrect source outside")
 		}
+		copyRect(c.fb, x, y, w, h, int(sx), int(sy))
 		return true, nil
 	case encZRLE:
 		if !inside {

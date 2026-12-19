@@ -133,6 +133,11 @@ nonisolated extension TodoSummary {
 
     /// Whether the server's view reports active (working or waiting) child steps for this to-do.
     var hasActiveStepView: Bool { activeStepTaskState != nil }
+
+    /// Whether the hub's view marks this failed start as superseded by another to-do (#21809).
+    var isSuperseded: Bool {
+        reason == .superseded || line?.key == TodoLineKey.superseded.rawValue
+    }
 }
 
 nonisolated extension TaskState {
@@ -227,8 +232,8 @@ nonisolated enum TodosLogic {
     }
 
     /// Each path component follows encodeURIComponent, including slashes inside a project name.
-    static func spacePath(todoID: String, machineID: String, space: String) -> String {
-        "/api/v1/todos/\(pathComponent(todoID))/spaces/\(pathComponent(machineID))/\(pathComponent(space))"
+    static func spacePath(todoID: String, machineID: String, space: String, prefix: String = "/api/v1/todos") -> String {
+        "\(prefix)/\(pathComponent(todoID))/spaces/\(pathComponent(machineID))/\(pathComponent(space))"
     }
 
     /// One segment of a todo route, as `encodeURIComponent` encodes it.
@@ -658,18 +663,29 @@ nonisolated enum TodosLogic {
         return groups
     }
 
+    /// What is handed over, which names it in the context title: the old to-dos page's to-do, or a task from the Tasks page
+    /// (the same ledger entry and id; the web's `TodoContextKind`, #24893).
+    public enum TodoContextKind: Sendable {
+        case todo, task
+    }
+
     /**
      * Format of the context attached when a todo is handed to an Agent (the same as the inbox's)
-     * `<persona-context kind="context" title="…" url="">notes</persona-context>`, the title 「待办 · <title>」
+     * `<persona-context kind="context" title="…" url="">notes</persona-context>`, the title 「待办 · <title>」, or
+     * 「任务 · <title>」 for a task
      */
-    public static func formatTodoContext(title: String, notes: String?) -> String {
+    public static func formatTodoContext(title: String, notes: String?, kind: TodoContextKind = .todo) -> String {
         let t = title
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "\"", with: "&quot;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
         let body = ContextText.inBlock((notes ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
-        return "<persona-context kind=\"context\" title=\"待办 · \(t)\" url=\"\">\(body)</persona-context>" // i18n-ignore: context sent to the agent
+        let label = switch kind {
+        case .todo: "待办" // i18n-ignore: context sent to the agent
+        case .task: "任务" // i18n-ignore: context sent to the agent
+        }
+        return "<persona-context kind=\"context\" title=\"\(label) · \(t)\" url=\"\">\(body)</persona-context>" // i18n-ignore: context sent to the agent
     }
 }
 
@@ -684,14 +700,37 @@ extension APIClient {
 
     struct TodoResponse: Decodable, Sendable {
         var todo: TodoItem
+        /// What the closed to-do's Agent still runs (#25811); absent when nothing does, and from an older hub.
+        var stillRunning: StillRunningWork?
+
+        enum CodingKeys: String, CodingKey { case todo, stillRunning = "still_running" }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            todo = try c.decode(TodoItem.self, forKey: .todo)
+            stillRunning = (try? c.decodeIfPresent(StillRunningWork.self, forKey: .stillRunning)).flatMap { $0 }
+        }
     }
 
+    /// Link a whole project to a to-do (`PUT …/tasks/{id}/spaces…` when advertised, `/todos/…` on an older hub).
     func linkTodoSpace(todoID: String, machineID: String, space: String) async throws {
-        _ = try await request("PUT", TodosLogic.spacePath(todoID: todoID, machineID: machineID, space: space))
+        let legacy = TodosLogic.spacePath(todoID: todoID, machineID: machineID, space: space)
+        let task = TodosLogic.spacePath(todoID: todoID, machineID: machineID, space: space, prefix: "/api/v1/tasks")
+        _ = try await TaskRouteFallback.twinWrite(canonical: taskWriteRoutes) {
+            try await request("PUT", task)
+        } legacy: {
+            try await request("PUT", legacy)
+        }
     }
 
     func unlinkTodoSpace(todoID: String, machineID: String, space: String) async throws {
-        _ = try await request("DELETE", TodosLogic.spacePath(todoID: todoID, machineID: machineID, space: space))
+        let legacy = TodosLogic.spacePath(todoID: todoID, machineID: machineID, space: space)
+        let task = TodosLogic.spacePath(todoID: todoID, machineID: machineID, space: space, prefix: "/api/v1/tasks")
+        _ = try await TaskRouteFallback.twinWrite(canonical: taskWriteRoutes) {
+            try await request("DELETE", task)
+        } legacy: {
+            try await request("DELETE", legacy)
+        }
     }
 
     public struct CreateTodoRequest: Encodable, Sendable {
@@ -724,11 +763,18 @@ extension APIClient {
     }
 
     public func updateTodo(id: String, title: String? = nil, notes: String? = nil, done: Bool? = nil) async throws -> TodoItem {
+        try await updateTodoReply(id: id, title: title, notes: notes, done: done).todo
+    }
+
+    /// `updateTodo` with what a closed to-do's Agent still runs (#25811). A hub since #25875 closes it at once; an older one
+    /// may still wait for the owner's confirmation in the main chat, so the long wait stays.
+    func updateTodoReply(id: String, title: String? = nil, notes: String? = nil, done: Bool? = nil) async throws -> TodoWriteReply {
         let encId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
         let body = UpdateTodoRequest(title: title, notes: notes, done: done)
         let timeout: TimeInterval = done == true ? Self.todoCloseConfirmWait : 30
         let data = try await request("PATCH", "/api/v1/todos/\(encId)", body: body, timeout: timeout)
-        return try JSON.decoder.decode(TodoResponse.self, from: data).todo
+        let answer = try JSON.decoder.decode(TodoResponse.self, from: data)
+        return TodoWriteReply(todo: answer.todo, stillRunning: answer.stillRunning)
     }
 
     /// A change to a todo's due date, reminder or priority (#1683): nil leaves a field as it is; `.none` / a nil
@@ -783,32 +829,86 @@ extension APIClient {
         return try JSON.decoder.decode(TodoResponse.self, from: data).todo
     }
 
+    /// A seen/unseen reply is `{"todo": Todo}` on `/todos` and `{"task": TaskWritten}` on `/tasks`; both carry the
+    /// mark `seen_at` the caller reads, while the legacy reply also carries the list fields.
+    private struct TodoSeenResponse: Decodable, Sendable {
+        var todo: TodoItem
+
+        enum CodingKeys: String, CodingKey { case todo, task }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            if let todo = try? c.decode(TodoItem.self, forKey: .todo) {
+                self.todo = todo
+            } else {
+                self.todo = try c.decode(TodoItem.self, forKey: .task)
+            }
+        }
+    }
+
     /// Got It on a Just finished to-do, or opening it (#5707, docs/assistant/todo-status-sop.md "Seen"): the hub marks it
     /// seen (`PUT …/seen`) or, with `seen` false, takes the mark off (`DELETE`, Undo), and answers the to-do. Only for a
     /// hub that lists `todo_seen` (`TodoSeen.feature`).
     public func setTodoSeen(id: String, seen: Bool) async throws -> TodoItem {
         let encId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        let data = try await request(seen ? "PUT" : "DELETE", "/api/v1/todos/\(encId)/seen")
-        return try JSON.decoder.decode(TodoResponse.self, from: data).todo
+        let method = seen ? "PUT" : "DELETE"
+        let legacy = "/api/v1/todos/\(encId)/seen"
+        let task = "/api/v1/tasks/\(encId)/seen"
+        let data = try await TaskRouteFallback.twinWrite(canonical: taskWriteRoutes) {
+            try await request(method, task)
+        } legacy: {
+            try await request(method, legacy)
+        }
+        return try JSON.decoder.decode(TodoSeenResponse.self, from: data).todo
+    }
+
+    /// Siri's New To-Do: creates a plain to-do through the personal-todos module route (#34278), so it stays a
+    /// Personal To-do rather than the item_type task `POST /api/v1/tasks` forces. A Hub without the module route uses
+    /// the legacy to-do create.
+    public func createPersonalTodo(title: String, notes: String? = nil) async throws -> TodoItem {
+        struct Body: Encodable { var title: String; var notes: String? }
+        struct Reply: Decodable { var item: TodoItem }
+        let body = Body(title: title, notes: notes)
+        let item = try await TaskRouteFallback.write(canonical: personalTodosModule) {
+            let data = try await request("POST", "/api/v1/modules/personal-todos/items", body: body)
+            return try JSON.decoder.decode(Reply.self, from: data).item
+        } legacy: {
+            try await post("/api/v1/todos", body: body, as: TodoResponse.self).todo
+        }
+        var normalized = item
+        if normalized.notes?.isEmpty == true { normalized.notes = nil }
+        return normalized
     }
 
     public func deleteTodo(id: String) async throws {
         let encId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        _ = try await request("DELETE", "/api/v1/todos/\(encId)")
+        _ = try await TaskRouteFallback.write(canonical: taskWriteRoutes) {
+            try await request("DELETE", "/api/v1/tasks/\(encId)")
+        } legacy: {
+            try await request("DELETE", "/api/v1/todos/\(encId)")
+        }
     }
 
     public func linkTodoAgent(todoID: String, machineID: String, sessionID: String) async throws {
         let encTodo = todoID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? todoID
         let encMid = machineID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? machineID
         let encSid = sessionID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionID
-        _ = try await request("PUT", "/api/v1/todos/\(encTodo)/agents/\(encMid)/\(encSid)")
+        _ = try await TaskRouteFallback.write(canonical: taskWriteRoutes) {
+            try await request("PUT", "/api/v1/tasks/\(encTodo)/agents/\(encMid)/\(encSid)")
+        } legacy: {
+            try await request("PUT", "/api/v1/todos/\(encTodo)/agents/\(encMid)/\(encSid)")
+        }
     }
 
     public func unlinkTodoAgent(todoID: String, machineID: String, sessionID: String) async throws {
         let encTodo = todoID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? todoID
         let encMid = machineID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? machineID
         let encSid = sessionID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionID
-        _ = try await request("DELETE", "/api/v1/todos/\(encTodo)/agents/\(encMid)/\(encSid)")
+        _ = try await TaskRouteFallback.write(canonical: taskWriteRoutes) {
+            try await request("DELETE", "/api/v1/tasks/\(encTodo)/agents/\(encMid)/\(encSid)")
+        } legacy: {
+            try await request("DELETE", "/api/v1/todos/\(encTodo)/agents/\(encMid)/\(encSid)")
+        }
     }
 }
 

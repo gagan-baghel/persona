@@ -1,10 +1,10 @@
-第一句话：
+First message:
 {{.Sentence}}
 
-已有的主管（id：名字）：{{range .Leaders}}
-- {{.ID}}：{{.Title}}{{with .Project}}（项目 {{.}}）{{end}}{{else}}
-- 没有{{end}}
+Existing supervisors (id: name):{{range .Leaders}}
+- {{.ID}}: {{.Title}}{{with .Project}} (project {{.}}){{end}}{{else}}
+- none{{end}}
 
-知识库里的项目：{{range .Projects}}
+Projects in the knowledge base:{{range .Projects}}
 - {{.}}{{else}}
-- 没有{{end}}
+- none{{end}}

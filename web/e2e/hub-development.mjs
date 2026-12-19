@@ -60,7 +60,7 @@ try {
     const tag = `${width}-${theme}-${size}`;
     assert.match(await page.locator('[data-settings-group="hub-version"]').innerText(), /2026-11-12 17:02:03 · a{12}/);
     assert.match(await page.locator('[data-settings-group="hub-version"]').innerText(), /2026-11-13 18:23:45 · b{12}/);
-    assert.equal(await page.getByRole('switch', { name: 'Update hub automatically', exact: true }).getAttribute('aria-checked'), 'false');
+    assert.equal(await page.getByRole('switch', { name: 'Update Persona server automatically', exact: true }).getAttribute('aria-checked'), 'false');
     const versionLabel = page.locator('[data-settings-group="hub-version"] .truncate').filter({ hasText: /^Version$/ }).first();
     assert.equal(await versionLabel.evaluate(el => el.scrollWidth > el.clientWidth), false, 'Version label is readable at the selected text size');
     await shot(tag + '-source');
@@ -117,8 +117,8 @@ try {
     await page.getByRole('textbox', { name: 'Search settings' }).fill('Channel');
     await page.getByRole('button', { name: /This hub\s*›\s*Channel/ }).click();
     await page.waitForFunction(() => document.querySelector('[data-settings-row="hub-channel"]')?.style.boxShadow.includes('inset'));
-    const automatic = page.getByRole('switch', { name: 'Update hub automatically', exact: true });
-    await automatic.click(); await page.waitForFunction(() => document.querySelector('[role="switch"][aria-label="Update hub automatically"]').getAttribute('aria-checked') === 'true');
+    const automatic = page.getByRole('switch', { name: 'Update Persona server automatically', exact: true });
+    await automatic.click(); await page.waitForFunction(() => document.querySelector('[role="switch"][aria-label="Update Persona server automatically"]').getAttribute('aria-checked') === 'true');
     await page.getByRole('switch', { name: 'Update computers automatically', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('[role="switch"][aria-label="Update computers automatically"]').getAttribute('aria-checked') === 'true');
     await shot('automatic-enabled');
@@ -178,7 +178,7 @@ try {
     await page.locator('[data-settings-group="hub-update"]').scrollIntoViewIfNeeded();
     await shot(mode + '-large');
     if (mode === 'rolled_back') {
-      await page.getByRole('switch', { name: 'Update hub automatically', exact: true }).scrollIntoViewIfNeeded();
+      await page.getByRole('switch', { name: 'Update Persona server automatically', exact: true }).scrollIntoViewIfNeeded();
       await shot('rollback-history-large');
     }
     await context.close();

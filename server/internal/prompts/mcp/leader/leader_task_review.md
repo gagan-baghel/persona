@@ -1,4 +1,4 @@
-Close, send back or hand up one of the worker tasks you handed out with task_plan. You get this tool only as a task leader, and it reaches your own direct workers only (any other task is refused). accepted: the work meets its done_when (you checked the evidence): the task closes. With a nonempty current done_when, accepted requires exactly one check per current criterion, each met=true with nonblank evidence. Missing, duplicate, unknown or unmet checks and blank evidence are refused before any review or completion is written. cancelled and workers without done_when keep their existing behavior. rework: say what is missing (note, or checks that are not met): stalled/low-ROI churn (repeated_error, low_roi_edge, or omitted rework_kind) caps at 2 rounds, while external_input/substantive_new cap at 10 total, after which it goes up as a decision; prefer accepted with a brief note over low-ROI edge cases once core criteria are met. needs_user: only for a decision that is not yours: reason says what to decide and recommend what you would pick; it goes to whoever handed you your task, and nothing is shown to the user from here. cancelled: not to be done: the task closes and its agent is closed. A worker's supervision message tells you when one needs this.{{template "shared/mcp_language" .}}
+Review your direct task_plan workers. accepted requires one met check with evidence per criterion. cancelled closes task and Agent. rework states gaps in note/checks, capped at 10 total. Accept met criteria over low-value churn. needs_user routes approval waits with reason/recommend to your supervisor. Confirm findings before closing.{{template "shared/proposal_follow_up" .}}{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -9,10 +9,32 @@ Close, send back or hand up one of the worker tasks you handed out with task_pla
   ],
   "additionalProperties": false,
   "properties": {
+    "delivery_review_key": {"type":"string","description":"Latest changed-delivery re-review request key"},
+    "links": {
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "required": [
+          "label",
+          "url"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "link": {"type":"string"},
     "todo_id": {
       "type": "string",
       "description": "the worker's task id, as the supervision message and task_plan's answer give it"
-    },
+    },{{if .CoveredByTask}}
+    "covered_by_todo_id": {"type":"string","description":"Optional: another open task already actively carrying the remaining work. Works with accepted or parked; records the worker as covered by it, sends no postponement card, and wakes you for a look-back when the covering task closes or is cancelled."},{{end}}
     "verdict": {
       "type": "string",
       "enum": ["accepted", "rework", "needs_user", "cancelled", "findings"]
@@ -35,7 +57,7 @@ Close, send back or hand up one of the worker tasks you handed out with task_pla
               "needs_user_todo_id":{"type":"string","description":"Child to-do whose needs_user card reason is the exact next action."},
               "wait_target":{"type":"string","description":"May match one park evidence target."},
               "done_evidence":{"type":"string","description":"Resolution evidence; the exact next action must be in done_when or a completed bound follow-up. Becomes the supervisor check."},
-              "owner_drop_decision_id":{"type":"string","description":"Owner's manual 'Drop investigation finding <id>?' decision with reason."}
+              "owner_drop_decision_id":{"type":"string","description":"Owner's manual 'Drop investigation finding <id>?' or 'Drop investigation findings <id>, <id>?' decision with reason."}
             }
           }
         }
@@ -44,7 +66,11 @@ Close, send back or hand up one of the worker tasks you handed out with task_pla
     "rework_kind": {
       "type": "string",
       "enum": ["external_input", "substantive_new", "repeated_error", "low_roi_edge"],
-      "description": "rework, optional: external_input (external review/conflict/owner input; skips 2-round stalled cap), substantive_new (prior gap fixed, new defect found; resets stalled cap), repeated_error/low_roi_edge (default when omitted; cap 2 stalled, 10 total)"
+      "description": "external_input for external inputs or owner scope changes; substantive_new for progress, resets stalled count; other kinds or omission count toward stalled cap."
+    },
+    "quality_defect": {
+      "type": "boolean",
+      "description": "With substantive_new, mark a new defect against existing criteria or introduced by the worker. Counts for model escalation."
     },
     "note": {
       "type": "string",

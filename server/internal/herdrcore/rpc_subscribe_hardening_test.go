@@ -8,9 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -356,4 +359,123 @@ func TestConfigSocketTOMLCompliance(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSubscribeReachabilityDecodeAndLineFraming(t *testing.T) {
+	t.Run("subscribe_marks_client_reachable_and_seen", func(t *testing.T) {
+		var mu sync.Mutex
+		var logged []string
+		logf := func(format string, args ...any) {
+			mu.Lock()
+			logged = append(logged, fmt.Sprintf(format, args...))
+			mu.Unlock()
+		}
+		takeLogs := func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			out := append([]string(nil), logged...)
+			logged = nil
+			return out
+		}
+
+		f1 := newFakeCore(t, nil)
+		c := &Client{Socket: f1.sock, Log: logf}
+		ctx1, cancel1 := context.WithCancel(context.Background())
+		started1 := make(chan struct{}, 1)
+		done1 := make(chan error, 1)
+		go func() {
+			done1 <- c.Subscribe(ctx1, func() { started1 <- struct{}{} }, nil)
+		}()
+		<-f1.sub
+		<-started1
+		cancel1()
+		<-done1
+
+		// Socket disappears after Subscribe saw herdr-core running: ErrNoSocket must be logged.
+		_ = os.Remove(f1.sock)
+		if err := c.Subscribe(context.Background(), nil, nil); !errors.Is(err, ErrNoSocket) {
+			t.Fatalf("Subscribe on removed socket = %v, want ErrNoSocket", err)
+		}
+		logs := takeLogs()
+		if len(logs) != 1 || !strings.Contains(logs[0], "events.subscribe failed") {
+			t.Fatalf("expected failure log after previously live Subscribe, got %q", logs)
+		}
+
+		// Reconnecting via Subscribe must clear the failure episode and log recovery immediately on handshake.
+		f2 := newFakeCore(t, nil)
+		c.Socket = f2.sock
+		ctx2, cancel2 := context.WithCancel(context.Background())
+		started2 := make(chan struct{}, 1)
+		done2 := make(chan error, 1)
+		go func() {
+			done2 <- c.Subscribe(ctx2, func() { started2 <- struct{}{} }, nil)
+		}()
+		<-f2.sub
+		<-started2
+		logs = takeLogs()
+		cancel2()
+		<-done2
+		if len(logs) != 1 || !strings.Contains(logs[0], "reachable again") {
+			t.Fatalf("expected reachable-again log when Subscribe handshake succeeded, got %q", logs)
+		}
+	})
+
+	t.Run("decode_rejects_missing_or_null_results", func(t *testing.T) {
+		sockMissing := listenRawFake(t, func(c net.Conn) {
+			line, err := bufio.NewReader(c).ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID json.RawMessage `json:"id"`
+			}
+			_ = json.Unmarshal(line, &req)
+			resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID})
+			_, _ = c.Write(append(resp, '\n'))
+		})
+		if term, err := (&Client{Socket: sockMissing}).Get(context.Background(), "t1"); err == nil {
+			t.Fatalf("Get accepted response without result/error: %+v", term)
+		}
+		var started atomic.Int32
+		if err := (&Client{Socket: sockMissing}).Subscribe(context.Background(), func() { started.Add(1) }, nil); err == nil || started.Load() != 0 {
+			t.Fatalf("Subscribe accepted response without result/error: err=%v started=%d", err, started.Load())
+		}
+
+		sockNull := listenRawFake(t, func(c net.Conn) {
+			line, err := bufio.NewReader(c).ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID json.RawMessage `json:"id"`
+			}
+			_ = json.Unmarshal(line, &req)
+			_, _ = fmt.Fprintf(c, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":null}\n", string(req.ID))
+		})
+		if term, err := (&Client{Socket: sockNull}).Get(context.Background(), "t1"); err == nil {
+			t.Fatalf("Get accepted null result as zero Terminal: %+v", term)
+		}
+		if err := (&Client{Socket: sockNull}).Keys(context.Background(), "t1", "enter"); err != nil {
+			t.Fatalf("Keys (nil out) rejected null result: %v", err)
+		}
+	})
+
+	t.Run("readline_rejects_unterminated_eof", func(t *testing.T) {
+		sockTrunc := listenRawFake(t, func(c net.Conn) {
+			line, err := bufio.NewReader(c).ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID json.RawMessage `json:"id"`
+			}
+			_ = json.Unmarshal(line, &req)
+			// Write JSON without trailing '\n' and close connection mid-frame.
+			_, _ = fmt.Fprintf(c, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"address\":\"t1\",\"state\":\"live\"}}", string(req.ID))
+		})
+		term, err := (&Client{Socket: sockTrunc}).Get(context.Background(), "t1")
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("Get on unterminated EOF line = (%+v, %v), want io.ErrUnexpectedEOF", term, err)
+		}
+	})
 }

@@ -1,0 +1,18 @@
+# The Service members every component reaches through platform.Base (internal/assistant/platform, the root's
+# platform_host.go). Pass it with -map platform.map, before a component's own map: -map platform.map,<component>.map.
+base appCall AppCall
+base call Call
+base device Device
+base devices DeviceList
+base event Event
+base hello Hello
+base lang Lang
+base location Location
+base logf Logf
+base publish Publish
+base push Push
+base runCtx RunCtx
+base session Session
+base sessions Sessions
+base store Store
+base webBase WebBase

@@ -267,6 +267,76 @@ func TestTomlSetDottedKeepsDottedKeyTables(t *testing.T) {
 	}
 }
 
+func TestTomlSetDottedSubtableMultilineAndEscapedTripleQuotes(t *testing.T) {
+	t.Run("child_subtable_does_not_capture_parent_table_key", func(t *testing.T) {
+		in := "[ui.theme]\ndark = true\n"
+		got, err := tomlSetDotted(in, "ui.compact_mode", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "[ui.theme]\ndark = true\n\n[ui]\ncompact_mode = true\n"
+		if got != want {
+			t.Fatalf("wrote parent key inside child subtable:\ngot:\n%s\nwant:\n%s", got, want)
+		}
+		vals := tomlValues(got)
+		if vals["ui.compact_mode"] != true || vals["ui.theme.dark"] != true {
+			t.Fatalf("unexpected values: %v", vals)
+		}
+		if _, leaked := vals["ui.theme.ui.compact_mode"]; leaked {
+			t.Fatalf("leaked bogus nested key: %v", vals)
+		}
+	})
+
+	t.Run("replace_and_remove_multiline_value", func(t *testing.T) {
+		in := "[models]\ndefault = \"\"\"\ngrok-old\n\"\"\"\nfallback = \"keep\"\n"
+		replaced, err := tomlSetDotted(in, "models.default", "grok-new")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantReplaced := "[models]\ndefault = \"grok-new\"\nfallback = \"keep\"\n"
+		if replaced != wantReplaced {
+			t.Fatalf("replace multiline left dangling lines:\ngot:\n%s\nwant:\n%s", replaced, wantReplaced)
+		}
+		removed, err := tomlSetDotted(in, "models.default", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantRemoved := "[models]\nfallback = \"keep\"\n"
+		if removed != wantRemoved {
+			t.Fatalf("remove multiline left dangling lines:\ngot:\n%s\nwant:\n%s", removed, wantRemoved)
+		}
+	})
+
+	t.Run("escaped_triple_quotes_inside_multiline_basic_string", func(t *testing.T) {
+		in := "[ui]\nnote = \"\"\"\nescaped \\\"\"\"\n[models]\ndefault = \"spoofed\"\n\"\"\"\n\n[models]\ndefault = \"real\"\n"
+		vals := tomlValues(in)
+		if vals["models.default"] != "real" {
+			t.Fatalf("escaped triple quotes broke table scan: %v", vals)
+		}
+		if _, bogus := vals["ui.note"]; bogus {
+			t.Fatalf("multiline string should not parse as empty scalar: %v", vals)
+		}
+		got, err := tomlSetDotted(in, "models.default", "updated")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(got, "default = \"spoofed\"") || !strings.Contains(got, "[models]\ndefault = \"updated\"\n") {
+			t.Fatalf("modified spoofed line inside multiline string:\n%s", got)
+		}
+	})
+
+	t.Run("escaped_triple_quotes_on_opening_line_and_escaped_backslash_before_close", func(t *testing.T) {
+		in := "[ui]\nnote = \"\"\"start \\\"\"\"\n[models]\ndefault = \"spoofed\"\nend \\\\\"\"\"\n\n[models]\ndefault = \"real\"\n"
+		got, err := tomlSetDotted(in, "models.default", "updated")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(got, "default = \"spoofed\"") || !strings.Contains(got, "[models]\ndefault = \"updated\"\n") {
+			t.Fatalf("opening-line escaped triple quote or escaped backslash close broke edit:\n%s", got)
+		}
+	})
+}
+
 func TestAgentSettingsSavedTogetherKeepEachOther(t *testing.T) {
 	grokHome := filepath.Join(t.TempDir(), "grok")
 	t.Setenv("GROK_HOME", grokHome)

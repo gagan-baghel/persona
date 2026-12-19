@@ -23,5 +23,6 @@
   "unhealthy_onboarding": "{machine} 上还没完成首次设置",
   "unhealthy_not_logged_in": "在 {machine} 上尚未登录",
   "unhealthy_other": "在 {machine} 上的上次检查没通过",
-  "unhealthy_with_error": "{reason}：{error}"
+  "unhealthy_with_error": "{reason}：{error}",
+  "err_pin_no_pick": "这个对话还没有自己选的模型，先给它选一个模型再固定。"
 }

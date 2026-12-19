@@ -11,7 +11,7 @@
     <string name="assistant_saved_prompts_empty">没有已保存的提示词</string>
     <string name="assistant_saved_prompts_use">在聊天中输入 /，即可将保存的提示词填入消息框。此列表在你的设备间同步。</string>
     <string name="assistant_saved_prompts_unavailable">暂不支持保存提示词</string>
-    <string name="assistant_saved_prompts_unavailable_detail">请更新中枢，以便在此助理中使用已保存的提示词。</string>
+    <string name="assistant_saved_prompts_unavailable_detail">请更新 Persona 服务器，以便在此助手中使用常用提示词。</string>
     <string name="assistant_saved_prompts_load_failed">无法加载已保存的提示词</string>
     <string name="assistant_saved_prompts_write_failed">无法更改已保存的提示词。%1$s</string>
     <string name="assistant_saved_prompts_save_failed">无法保存提示词。%1$s</string>

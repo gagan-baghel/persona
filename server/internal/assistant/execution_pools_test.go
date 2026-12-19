@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -11,10 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/execpoolhost"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func testResolvePoolBus(t *testing.T, s *Service, req proto.ExecutionPoolResolveRequest) (proto.ExecutionPoolResolveResult, error) {
@@ -72,24 +76,24 @@ func TestExecutionPoolsAreOnlySavedPools(t *testing.T) {
 		t.Fatalf("seed channel: %d %s", code, raw)
 	}
 	// Model profile tiers and a direct-API purpose no longer turn into pools (#18707).
-	profiles := modelProfiles{
+	profiles := models.ModelProfiles{
 		Revision: 1,
-		Profiles: []ModelProfile{{
+		Profiles: []models.ModelProfile{{
 			ID:   "performance",
 			Name: "Performance",
-			Tiers: map[string]ModelTier{
+			Tiers: map[string]models.ModelTier{
 				"core": {Launcher: "gw-claude", Model: "m1", Effort: "high", Aliases: []string{"strong"}},
 			},
 			UpdatedAt: time.Now().UTC(),
 		}},
 	}
-	if err := s.store().PutSetting(ctx, modelProfilesKey, profiles); err != nil {
+	if err := s.store().PutSetting(ctx, models.ModelProfilesKey, profiles); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.store().PutSetting(ctx, modelProfileStateKey, modelProfileState{Active: "performance"}); err != nil {
+	if err := s.store().PutSetting(ctx, models.ModelProfileStateKey, models.ModelProfileState{Active: "performance"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.store().PutSetting(ctx, "model_config.kb", modelRecord{
+	if err := s.store().PutSetting(ctx, "model_config.kb", models.ModelRecord{
 		Revision: 1,
 		Binding:  ModelBinding{Provider: "gw", Model: "m1", Effort: "low"},
 	}); err != nil {
@@ -131,7 +135,7 @@ func TestExecutionPoolsAreOnlySavedPools(t *testing.T) {
 	}
 
 	// Pools never write model settings.
-	afterProfiles, ok, err := s.readModelProfiles(ctx)
+	afterProfiles, ok, err := s.models().ReadModelProfiles(ctx)
 	if err != nil || !ok || afterProfiles.Profiles[0].Tiers["core"].Launcher != "gw-claude" {
 		t.Fatalf("model_profiles changed: ok=%v err=%v %+v", ok, err, afterProfiles)
 	}
@@ -181,7 +185,7 @@ func TestExecutionPoolResolveStickyFailoverAndTaskPlanHook(t *testing.T) {
 		{ID: "m3", Name: "box-3", Online: false, Home: "/home/u3"},
 	}
 	// Seed last-seen launchers on each machine so execDecl marks runtimes ready.
-	if err := s.store().PutSetting(ctx, launchersZshrcKey, map[string][]proto.Launcher{
+	if err := s.store().PutSetting(ctx, models.LaunchersZshrcKey, map[string][]proto.Launcher{
 		"m1": {{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}},
 		"m2": {{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}},
 		"m3": {{Name: "claude", Agent: "claude"}},
@@ -321,7 +325,7 @@ func TestExecutionPoolStickyContinuesAndAdmissionCap(t *testing.T) {
 		{ID: "m1", Name: "box-1", Online: true, Home: "/home/u1"},
 		{ID: "m2", Name: "box-2", Online: true, Home: "/home/u2"},
 	}
-	if err := s.store().PutSetting(ctx, launchersZshrcKey, map[string][]proto.Launcher{
+	if err := s.store().PutSetting(ctx, models.LaunchersZshrcKey, map[string][]proto.Launcher{
 		"m1": {{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}},
 		"m2": {{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}},
 	}); err != nil {
@@ -364,8 +368,8 @@ func TestExecutionPoolStickyContinuesAndAdmissionCap(t *testing.T) {
 	}
 
 	// 3. Pool concurrency cap integrates with admission limits + claimIfAllowed.
-	lim := s.withPoolLimit(ctx, admissionLimits{directionCap: 8}, "coding", "gw-codex")
-	if !lim.grouped || lim.group.Name != "pool:coding" || lim.group.Cap != 1 {
+	lim := s.withPoolLimit(ctx, admissionLimits{DirectionCap: 8}, "coding", "gw-codex")
+	if len(lim.Groups) != 1 || lim.Groups[0].Name() != "pool:coding" || lim.Groups[0].Cap() != 1 {
 		t.Fatalf("withPoolLimit = %+v", lim)
 	}
 	release1, why1 := s.claimIfAllowed(ctx, "m1", "", lim)
@@ -409,15 +413,15 @@ func TestExecutionPoolStickyContinuesAndAdmissionCap(t *testing.T) {
 
 	// 5. Runtime-optional pool (runtime omitted) preserves empty runtime on save and dynamically picks
 	// whichever runtime is ready on each target machine at resolve time.
-	if err := s.store().PutSetting(ctx, launchersZshrcKey, map[string][]proto.Launcher{
+	if err := s.store().PutSetting(ctx, models.LaunchersZshrcKey, map[string][]proto.Launcher{
 		"m1": {{Name: "claude", Agent: "claude"}},
 		"m2": {{Name: "codex", Agent: "codex"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	s.models.zshrcMu.Lock()
-	s.models.zshrc = nil
-	s.models.zshrcMu.Unlock()
+	s.models().ModelsConfigState().ZshrcMu.Lock()
+	s.models().ModelsConfigState().Zshrc = nil
+	s.models().ModelsConfigState().ZshrcMu.Unlock()
 	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/auto-rt", `{
 		"name":"Auto Runtime Gateway",
 		"kind":"node",
@@ -485,7 +489,7 @@ func TestExecutionTopologyProjectPlacementAndModelRuntimeEdges(t *testing.T) {
 		{ID: "devbox-2", Name: "DevBox 2", Online: true, Home: "/home/dev"},
 		{ID: "mac-studio", Name: "Mac Studio", Online: true, Home: "/Users/dev"},
 	}
-	if err := s.store().PutSetting(ctx, launchersZshrcKey, map[string][]proto.Launcher{
+	if err := s.store().PutSetting(ctx, models.LaunchersZshrcKey, map[string][]proto.Launcher{
 		"devbox-1":   {{Name: "codex", Agent: "codex"}},
 		"devbox-2":   {{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}},
 		"mac-studio": {{Name: "claude", Agent: "claude"}, {Name: "agy", Agent: "agy"}},
@@ -636,7 +640,7 @@ func TestExecutionPoolResolveMixedHeadroom(t *testing.T) {
 		channel := proto.ChannelConfig{Name: machine, BaseURL: "https://gateway.example.com", Share: "selected", ScopeMachines: []string{machine},
 			Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolOpenAIResponses}}, Models: []proto.ChannelModel{{Canonical: "m1"}},
 			Quota: &proto.ChannelQuota{Source: machine, Provider: "codex"}}
-		if err := s.saveChannel(t.Context(), channel, nil); err != nil {
+		if err := s.models().SaveChannel(t.Context(), channel, nil); err != nil {
 			t.Fatal(err)
 		}
 		if machine != "b" {
@@ -660,6 +664,65 @@ func TestExecutionPoolResolveMixedHeadroom(t *testing.T) {
 	}
 }
 
+func TestExecutionPoolResolveLocalSubscriptionHeadroomPerMachine(t *testing.T) {
+	needsPoolsModule(t)
+	s, f, _ := modelService(t)
+	d := newFleetDevs()
+	s.devs = d
+	now := time.Now().UTC()
+
+	f.devices = append(f.devices,
+		Device{ID: "machine-a", Name: "Machine A", Online: true},
+		Device{ID: "machine-b", Name: "Machine B", Online: true},
+	)
+	f.sessions["machine-a"] = nil
+	f.sessions["machine-b"] = nil
+	d.add("machine-a", "Machine A")
+	d.add("machine-b", "Machine B")
+	putRcLaunchers(t, s, map[string][]proto.Launcher{
+		"machine-a": {{Name: "agy", Source: "agy", Agent: "agy"}},
+		"machine-b": {{Name: "agy", Source: "agy", Agent: "agy"}},
+	})
+
+	// Distinct local antigravity accounts: machine-a has 86% used (14% remaining), machine-b has 4% used (96% remaining).
+	d.accounts = []proto.UsageAccount{
+		{
+			ID: "agy-a", Provider: "antigravity", Local: true, Origin: "machine-a/0",
+			Machines: []string{"Machine A"}, MachineIDs: []wireids.MachineID{"machine-a"}, SampledAt: now,
+			Windows: []proto.UsageWindow{paceAt(now, "5h", 300, 3*time.Hour, 86, "Gemini models")},
+		},
+		{
+			ID: "agy-b", Provider: "antigravity", Local: true, Origin: "machine-b/0",
+			Machines: []string{"Machine B"}, MachineIDs: []wireids.MachineID{"machine-b"}, SampledAt: now,
+			Windows: []proto.UsageWindow{paceAt(now, "5h", 300, 3*time.Hour, 4, "Gemini models")},
+		},
+	}
+
+	for _, machines := range [][]string{{"machine-a", "machine-b"}, {"machine-b", "machine-a"}} {
+		rawCfg, _ := json.Marshal(proto.ExecutionPoolConfig{
+			Machines: machines, MemberMode: proto.PoolMembersExplicit,
+			Spec: proto.ExecutionSpec{Runtime: "agy", Channel: "native:agy", Model: "gemini"},
+		})
+		if code, body := launcherCall(t, s, "PUT", "/api/v1/execution/pools/agy-local", string(rawCfg)); code != 200 {
+			t.Fatalf("save agy-local: %d %s", code, body)
+		}
+		res := resolvePool(t, s, `{"pool":"agy-local"}`)
+		if res.Machine != "machine-b" {
+			t.Fatalf("order %v: winner = %q, want machine-b (checks=%+v)", machines, res.Machine, res.Checks)
+		}
+		perMachine := map[string]proto.ExecutionPoolCandidateCheck{}
+		for _, chk := range res.Checks {
+			perMachine[chk.Machine] = chk
+		}
+		if !perMachine["machine-a"].HeadroomKnown || !perMachine["machine-b"].HeadroomKnown {
+			t.Fatalf("order %v: expected known headroom for both machines: %+v", machines, res.Checks)
+		}
+		if perMachine["machine-b"].HeadroomPercent <= perMachine["machine-a"].HeadroomPercent {
+			t.Fatalf("order %v: machine-b headroom (%v) <= machine-a (%v)", machines, perMachine["machine-b"].HeadroomPercent, perMachine["machine-a"].HeadroomPercent)
+		}
+	}
+}
+
 func TestExecutionPoolAgentStartRequiresMachineOrPool(t *testing.T) {
 	s, _, _ := modelService(t)
 	_, err := s.runTool(t.Context(), "server", "conv", "agent_start", json.RawMessage(`{"cwd":"/project","prompt":"test","machine":" ","pool":" "}`))
@@ -676,7 +739,7 @@ func TestExecutionPoolAgentStartKeepsTheLauncherOnTheNode(t *testing.T) {
 	mux := http.Handler(s)
 	f.sessions["m1"] = nil
 	f.devices = []Device{{ID: "m1", Name: "box-1", Online: true, Home: "/home/u1"}}
-	if err := s.store().PutSetting(t.Context(), launchersZshrcKey, map[string][]proto.Launcher{
+	if err := s.store().PutSetting(t.Context(), models.LaunchersZshrcKey, map[string][]proto.Launcher{
 		"m1": {{Name: "claude", Agent: "claude"}},
 	}); err != nil {
 		t.Fatal(err)
@@ -701,7 +764,7 @@ func seedCappedNodePool(t *testing.T, cap int) *Service {
 	mux := http.Handler(s)
 	f.sessions["m1"] = nil
 	f.devices = []Device{{ID: "m1", Name: "box-1", Online: true, Home: "/home/u1"}}
-	if err := s.store().PutSetting(t.Context(), launchersZshrcKey, map[string][]proto.Launcher{
+	if err := s.store().PutSetting(t.Context(), models.LaunchersZshrcKey, map[string][]proto.Launcher{
 		"m1": {{Name: "claude", Agent: "claude"}},
 	}); err != nil {
 		t.Fatal(err)

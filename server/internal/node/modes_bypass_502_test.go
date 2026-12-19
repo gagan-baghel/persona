@@ -30,7 +30,7 @@ func httpStatusForRPC(err error) (int, string) {
 // switches directly without restarting.
 func TestBypassDiscoversLiveProcessViaPaneProcessesAndSwitchesDirectly(t *testing.T) {
 	n, f, _, _, _ := switchNode(t, proto.StatusIdle, nil)
-	n.hooks = &hookTurns{}
+	n.hooks = newHookTurns()
 	run := withProcesses(t)
 	run(4101, true)
 
@@ -78,8 +78,9 @@ func TestBypassDiscoversLiveProcessViaPaneProcessesAndSwitchesDirectly(t *testin
 // When hooks and sessions/<pid>.json have no entry yet for a running Claude Code process that lacks a bypass flag,
 // session.modes falls back to pane.process_info, identifies the PID, and queues a clean restart instead of returning 502.
 func TestBypassDiscoversLiveProcessViaPaneProcessesAndQueuesRestart(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
-	n.hooks = &hookTurns{}
+	n.hooks = newHookTurns()
 	run := withProcesses(t)
 	run(4102, true)
 
@@ -121,7 +122,7 @@ func TestBypassDiscoversLiveProcessViaPaneProcessesAndQueuesRestart(t *testing.T
 // (HTTP 409 via apierr.Call), never an uncoded HTTP 502.
 func TestBypassUnknownProcessReturnsCoded409Not502(t *testing.T) {
 	n, _, _, _, _ := switchNode(t, proto.StatusIdle, nil)
-	n.hooks = &hookTurns{}
+	n.hooks = newHookTurns()
 	err := pick(t, n, map[string]any{"permission_mode": proto.ModeBypass})
 	if err == nil {
 		t.Fatal("expected refusal when Claude process is unknown")

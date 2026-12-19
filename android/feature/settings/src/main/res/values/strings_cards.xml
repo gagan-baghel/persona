@@ -20,16 +20,22 @@
     <string name="settings_card_failed_reason">Couldn\'t send: %1$s</string>
     <string name="settings_card_sending">Chosen, sending</string>
     <string name="settings_card_html_title">A page the assistant drew</string>
-    <string name="settings_card_html_fallback">This page doesn\'t run on Android yet. The card\'s summary:</string>
+    <string name="settings_card_html_fallback">This interactive page can\'t run on this device or hub right now. Card summary:</string>
     <string name="settings_card_html_stopped">Page stopped</string>
     <string name="settings_card_html_too_many">Too many pages are running; this one is paused.</string>
     <string name="settings_card_html_stop">Stop</string>
     <string name="settings_card_html_retry">Retry</string>
     <string name="settings_card_html_reply_title">The page wants to reply for you</string>
-    <string name="settings_card_html_reply_text">A page the assistant drew wants to send this as you:\n\n%1$s</string>
+    <string name="settings_card_html_reply_text">A page the assistant drew wants to send this as you:\n\n%1$s\n\nNever enter or send passwords or sensitive credentials through a card.</string>
     <string name="settings_card_html_send">Send</string>
     <string name="settings_card_html_open_title">The page wants to open a link</string>
     <string name="settings_card_html_open_text">A page the assistant drew wants to open this in the app:\n\n%1$s</string>
     <string name="settings_card_html_open">Open</string>
     <string name="settings_card_search">Search</string>
+    <string name="settings_card_visual_badge">Assistant visual</string>
+    <string name="settings_card_expand">Expand</string>
+    <string name="settings_card_collapse">Collapse</string>
+    <string name="settings_card_fullscreen">Full screen</string>
+    <string name="settings_card_close_fullscreen">Close full screen</string>
+    <string name="settings_card_streaming">Updating…</string>
 </resources>

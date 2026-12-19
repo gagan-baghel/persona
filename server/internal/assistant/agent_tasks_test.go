@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -12,12 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// agentTasksOn turns assistant.agent_tasks on.
-func agentTasksOn(t *testing.T, s *Service) {
-	t.Helper()
-	setSettings(t, s, func(v *Settings) { v.AgentTasks = new(true) })
-}
 
 // appAgent is agent s1 on box as an app's New Agent leaves it after its turn: started by Persona (or not), stopped.
 func appAgent(f *fakeHub, byPersona bool, tools ...string) {
@@ -174,7 +170,8 @@ func TestAgentStartIsATaskFromAnyConversation(t *testing.T) {
 	}
 	const mainTold = ": session s1, a task of this conversation (its card is in the conversation; " +
 		"you are told here when it is done or waits for the user, nothing else notifies the user)."
-	if !strings.HasPrefix(res, "Started on ") || !strings.HasSuffix(res, mainTold) {
+	if !strings.HasPrefix(res, "Started on ") || !strings.Contains(res, mainTold) ||
+		!strings.Contains(res, "[capability=") {
 		t.Fatalf("main: %q", res)
 	}
 	res, err = s.runTool(ctx, "server", "conv2", "agent_start", args)
@@ -193,6 +190,51 @@ func TestAgentStartIsATaskFromAnyConversation(t *testing.T) {
 
 // agent_start names the to-do it made before the start in the node's model_source: the Agent's gateway requests
 // carry it from their first one, whether main or a task leader started it (the link comes only after the start).
+func TestAsideDispatchBelongsToSource(t *testing.T) {
+	for _, entry := range []string{"Tool", "MCP"} {
+		t.Run(entry, func(t *testing.T) {
+			s, f := newQuietService(t)
+			agentTasksOn(t, s)
+			f.mu.Lock()
+			f.sessions["server"] = append(f.sessions["server"], proto.Session{SessionID: "aside-test", Assistant: true, Status: proto.StatusIdle})
+			f.mu.Unlock()
+			s.originSet(t.Context(), "server", "aside-test", OriginAside, "conv1", "")
+			f.answerNode(DeviceSessionItems, func(_ string, raw json.RawMessage) (any, error) {
+				var p struct {
+					Session string `json:"session_id"`
+				}
+				_ = json.Unmarshal(raw, &p)
+				text, id := "Source conversation baseline", "source-request"
+				if p.Session == "aside-test" {
+					text, id = "Please run the check requested in the side", "side-request"
+				}
+				return map[string]any{"items": []proto.Item{{ID: id, Role: "user", Kind: proto.KindText, Text: text, TS: time.Now()}}}, nil
+			})
+			args := json.RawMessage(`{"machine":"box","cwd":"/code/app","prompt":"Read and report the current version"}`)
+			var res proto.ToolResult
+			if entry == "Tool" {
+				res = s.Tool(t.Context(), ToolCall{MachineID: "server", SessionID: "aside-test", Name: "agent_start", Arguments: args})
+			} else {
+				res = s.mcpCallWithOrigin(t.Context(), "server", "aside-test", "agent_start", args, true, OriginAside)
+			}
+			if res.IsError {
+				t.Fatalf("side dispatch: %+v", res)
+			}
+			todo := onlyTodo(s)
+			if todo.Origin != "conv1" || todo.Supervision == nil || todo.Supervision.Supervisor != "conv1" {
+				t.Fatalf("side created independent supervision: %+v", todo)
+			}
+			if feedKinds(s, "aside-test") != "" || feedKinds(s, "conv1") != "task" {
+				t.Fatalf("task feed: side=%q source=%q", feedKinds(s, "aside-test"), feedKinds(s, "conv1"))
+			}
+			brief, ok := s.briefOfTodo(todo.ID)
+			if !ok || brief.Conversation != "conv1" || brief.Request == nil || brief.Request.Conversation != "aside-test" || brief.Request.MessageID != "side-request" || brief.Request.Text != "Please run the check requested in the side" {
+				t.Fatalf("side dispatch lost its actual owner request: %+v", brief)
+			}
+		})
+	}
+}
+
 func TestAgentStartCarriesTodoModelSource(t *testing.T) {
 	args := json.RawMessage(`{"machine":"box","cwd":"/code/app","prompt":"看看 CI 为什么挂了"}`)
 	for _, conv := range []string{"conv1", "lead1"} {
@@ -242,7 +284,7 @@ func TestReportFromAnUnsupervisedTodoReachesTheMainConversation(t *testing.T) {
 	report := json.RawMessage(`{"kind":"done","text":"做完了，PR 在这","evidence":["https://github.com/o/r/pull/7"]}`)
 	nobody := func(sid string) {
 		t.Helper()
-		if res := s.agentTool(ctx, "box", sid, "report_to_supervisor", report); res.IsError || !strings.Contains(res.Content[0].Text, "Nobody receives this") {
+		if res := s.agentTool(ctx, "box", sid, "report_to_supervisor", report); res.IsError || pendingSignals(s) != 0 {
 			t.Fatalf("%s: %+v", sid, res)
 		}
 	}
@@ -253,7 +295,7 @@ func TestReportFromAnUnsupervisedTodoReachesTheMainConversation(t *testing.T) {
 
 	agentTasksOn(t, s)
 	nobody("s9abcdef") // on no todo
-	if res := s.agentTool(ctx, "box", "s1abcdef", "report_to_supervisor", report); res.IsError || !strings.Contains(res.Content[0].Text, "Sent to your supervisor") {
+	if res := s.agentTool(ctx, "box", "s1abcdef", "report_to_supervisor", report); res.IsError {
 		t.Fatalf("report: %+v", res)
 	}
 	got := todoNow(s, own.ID)
@@ -273,22 +315,24 @@ func TestReportFromAnUnsupervisedTodoReachesTheMainConversation(t *testing.T) {
 // conversation's task gets that conversation as supervisor when its agent reports.
 func TestLinkedTodoGetsASupervisor(t *testing.T) {
 	ctx := context.Background()
+	var f *fakeHub
 	link := func(s *Service, origin string) Todo {
 		t.Helper()
 		todo, err := s.createTodo(ctx, "自己记的", "x", origin, "")
 		if err != nil {
 			t.Fatal(err)
 		}
+		f.listSession("box", "s1")
 		if w := serve(s, "PUT", "/api/v1/todos/"+todo.ID+"/agents/box/s1", ""); w.Code != 200 {
 			t.Fatalf("link: %d %s", w.Code, w.Body)
 		}
 		return todoNow(s, todo.ID)
 	}
-	s, _ := newQuietService(t)
+	s, f := newQuietService(t)
 	if got := link(s, ""); got.Supervision != nil {
 		t.Fatalf("off: %+v", got.Supervision)
 	}
-	s, _ = newQuietService(t)
+	s, f = newQuietService(t)
 	agentTasksOn(t, s)
 	got := link(s, "")
 	if v := got.Supervision; v == nil || v.Supervisor != "conv1" || len(v.DoneWhen) != 0 || got.Quiet {

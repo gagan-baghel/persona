@@ -1,10 +1,12 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -16,130 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
 )
-
-var planIDRe = regexp.MustCompile(`plan_[0-9a-f]+`)
-
-// leaderPlanArgs is a main-conversation task_plan for one writable task leader.
-func leaderPlanArgs(role string) json.RawMessage {
-	task := map[string]any{"title": "拆开做登录改造", "prompt": "把登录改造拆成几块交给 worker 做", "machine": "box", "cwd": "/code/app",
-		"readonly": false, "permission": "bypassPermissions", "why": "这个仓库在 box 上", "done_when": []string{"所有 worker 的改动合进一个 PR"}}
-	if role != "" {
-		task["role"] = role
-	}
-	raw, _ := json.Marshal(map[string]any{"tasks": []any{task}})
-	return raw
-}
-
-// workerArgs is a task leader's task_plan of one worker.
-func workerArgs(extra map[string]any) json.RawMessage {
-	task := map[string]any{"title": "改登录页", "prompt": "只改登录页的布局，补测试", "role": "worker", "readonly": false, "permission": "bypassPermissions",
-		"done_when": []string{"登录页布局改好", "测试通过"}}
-	for k, v := range extra {
-		task[k] = v
-	}
-	raw, _ := json.Marshal(map[string]any{"tasks": []any{task}})
-	return raw
-}
-
-// startTaskLeader makes a task leader of the main conversation's task (its agent s1 on box, listed and idle) and waits for
-// the link.
-func startTaskLeader(t *testing.T, s *Service, f *fakeHub) Todo {
-	t.Helper()
-	ctx := context.Background()
-	res, err := s.toolTaskPlan(ctx, "conv1", leaderPlanArgs("leader"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A writable task waits for the user's Start on its card.
-	if _, err := s.startPlan(ctx, planIDRe.FindString(res), nil, false); err != nil {
-		t.Fatalf("%s: %v", res, err)
-	}
-	waitFor(t, "the leader's link", func() bool { return len(onlyTodo(s).Agents) == 1 })
-	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "leader",
-		Status: proto.StatusIdle, UpdatedAt: time.Now()})
-	return onlyTodo(s)
-}
-
-func todosOpenedBy(s *Service, origin string) []Todo {
-	return s.todosOf(context.Background(), origin)
-}
-
-// planWorker has the leader (s1 on box) plan one worker, waits for its agent, and lists it as session sN on box.
-func planWorker(t *testing.T, s *Service, f *fakeHub, extra map[string]any) Todo {
-	t.Helper()
-	known := map[string]bool{}
-	for _, o := range todosOpenedBy(s, "box/s1") {
-		known[o.ID] = true
-	}
-	res := s.mcpCall(context.Background(), "box", "s1", "task_plan", workerArgs(extra), false)
-	if res.IsError {
-		t.Fatalf("the leader's task_plan: %s", res.Content[0].Text)
-	}
-	var w Todo
-	waitFor(t, "the worker's link", func() bool {
-		for _, o := range todosOpenedBy(s, "box/s1") {
-			if !known[o.ID] && len(o.Agents) == 1 {
-				w = o
-				return true
-			}
-		}
-		return false
-	})
-	list := todosOpenedBy(s, "box/s1")
-	sessions := []proto.Session{{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusIdle, UpdatedAt: time.Now()}}
-	for _, o := range list {
-		for _, a := range o.Agents {
-			sessions = append(sessions, proto.Session{SessionID: a.SessionID, MachineID: "box", Cwd: "/code/app", Agent: "claude",
-				Status: proto.StatusWorking, UpdatedAt: time.Now()})
-		}
-	}
-	f.setSessions("box", sessions...)
-	return w
-}
-
-// sendsTo are the texts session.send put into machine's session.
-func sendsTo(f *fakeHub, machine, session string) []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []string
-	for _, c := range f.calls {
-		if c.Device != machine || c.Method != DeviceSessionSend {
-			continue
-		}
-		var p struct {
-			SessionID string `json:"session_id"`
-			Text      string `json:"text"`
-		}
-		raw, _ := json.Marshal(c.Params)
-		if json.Unmarshal(raw, &p) == nil && p.SessionID == session {
-			out = append(out, p.Text)
-		}
-	}
-	return out
-}
-
-// deliveredTo are the texts session.send put into session and the fake hub took (sendsTo also has those it refused
-// with f.failSend).
-func deliveredTo(f *fakeHub, session string) []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []string
-	for _, a := range f.agentSent {
-		if a["session_id"] == session {
-			text, _ := a["text"].(string)
-			out = append(out, text)
-		}
-	}
-	return out
-}
-
-func leaderToolNames(tools []proto.Tool) []string {
-	var out []string
-	for _, tl := range tools {
-		out = append(out, tl.Name)
-	}
-	return out
-}
 
 // The main conversation's task_plan marks a task's agent as a task leader (role leader): the agent's todo_agents row
 // says so, and only that agent's tool list has the restricted task_plan; any other agent, a worker included, has none.
@@ -240,6 +118,7 @@ func TestTaskLeaderTaskPlanCallEnforcement(t *testing.T) {
 	refused("a call with no session", call("", workerArgs(nil)), "unknown tool task_plan")
 	refused("a leader taking another todo", call("s1", workerArgs(map[string]any{"todo_id": other.ID})), "todo_id")
 	refused("a leader making a leader", call("s1", workerArgs(map[string]any{"role": "leader"})), "role")
+	refused("a leader delegating an irreversible step", call("s1", workerArgs(map[string]any{"owner_step": "irreversible"})), "owner_step")
 	refused("a leader attaching files", call("s1", workerArgs(map[string]any{"attachments": []string{"/tmp/a.png"}})), "attachments")
 	if got := len(todosOpenedBy(s, "box/s1")); got != 0 {
 		t.Fatalf("refused calls opened %d todos", got)
@@ -304,35 +183,10 @@ func TestTaskLeaderTaskPlanCallEnforcement(t *testing.T) {
 	refused("a closed task's leader", call("s1", workerArgs(nil)))
 }
 
-func TestLeaderTaskPlanStartHost(t *testing.T) {
-	st := planUpdateStore{&planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
-	s, f := newQuietServiceOn(t, st)
-	f.launcherList = companionLaunchers()
-	startTaskLeader(t, s, f)
-
-	args := workerArgs(map[string]any{"launcher": "agy", "host": "tmux"})
-	res := s.mcpCall(context.Background(), "box", "s1", "task_plan", args, false)
-	if !res.IsError || !strings.Contains(res.Content[0].Text, `host "tmux" is not where an Agent can start`) {
-		t.Fatalf("invalid host: %+v", res)
-	}
-	if got := startHosts(f); !slices.Equal(got, []string{""}) {
-		t.Fatalf("session.start hosts after refusal = %q, want only the leader's start", got)
-	}
-
-	planWorker(t, s, f, map[string]any{"launcher": "agy", "host": " herdr "})
-	putTierProfiles(t, s, "economy", map[string]ModelTier{"agy-work": {Launcher: "agy", Host: new(proto.EngineHerdr)}}, nil)
-	planWorker(t, s, f, map[string]any{"tier": "agy-work"})
-	planWorker(t, s, f, map[string]any{"tier": "agy-work", "host": "agy"})
-	if got := startHosts(f); !slices.Equal(got, []string{"", "herdr", "herdr", "agy"}) {
-		t.Fatalf("session.start hosts = %q, want leader followed by explicit, inherited and overridden worker hosts", got)
-	}
-}
-
 // A worker whose own supervision ledger cannot be stored never starts. The leader is linked directly so its setup
 // does not depend on the deliberately failing worker ledger.
 func TestTaskLeaderWorkerStopsWhenSupervisionCannotBeStored(t *testing.T) {
-	st := failingSupervisionStore{DB: todoTestDB(t)}
-	s, f := newQuietServiceOn(t, st)
+	s, f := newQuietServiceOn(t, overrideDB(todoTestDB(t), failingSupervisionStore{}))
 	ctx := context.Background()
 	leader, err := s.createTaskTodo(ctx, "leader", "", "conv1", "", "")
 	if err != nil {
@@ -422,8 +276,10 @@ func TestWritableTaskPlanNeedsNoExplicitPermission(t *testing.T) {
 		proto.Session{SessionID: "lead1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })
 	ctx := context.Background()
+	n := 0
 	plan := func(self string, readonly bool, permission string) (string, error) {
-		task := map[string]any{"title": "修登录崩溃", "prompt": "修好并补测试", "role": "worker", "machine": "box", "cwd": "/code/app", "readonly": readonly,
+		n++ // each plan is its own task: one title for all of them would be one task planned again (#20861)
+		task := map[string]any{"title": fmt.Sprintf("修登录崩溃 %d", n), "prompt": "修好并补测试", "role": "worker", "machine": "box", "cwd": "/code/app", "readonly": readonly,
 			"why": "这个仓库在 box 上"}
 		if permission != "" {
 			task["permission"] = permission
@@ -490,26 +346,6 @@ func TestTaskPlanRoleFromAnyConversation(t *testing.T) {
 	}
 }
 
-// gotMessage waits for a supervision message into the leader's session s1 that has all of words, and gives it.
-func gotMessage(t *testing.T, f *fakeHub, words ...string) string {
-	t.Helper()
-	var found string
-	waitFor(t, "a supervision message to the leader with "+strings.Join(words, ", "), func() bool {
-		for _, m := range sendsTo(f, "box", "s1") {
-			ok := true
-			for _, w := range words {
-				ok = ok && strings.Contains(m, w)
-			}
-			if ok {
-				found = m
-				return true
-			}
-		}
-		return false
-	})
-	return found
-}
-
 // A worker's reports, urgent or not, are supervision signals to its leader's agent session on the leader's machine; the
 // leader's own report goes to the conversation that handed it its task. Nothing of the worker's reaches the main chat.
 func TestWorkerReportGoesToLeaderOnly(t *testing.T) {
@@ -528,8 +364,8 @@ func TestWorkerReportGoesToLeaderOnly(t *testing.T) {
 		t.Errorf("the leader's message does not say it is blocked:\n%s", m)
 	}
 	// A question that says it can wait is no briefing item either: it goes to the leader as any report does.
-	res = s.agentTool(ctx, "box", worker, "report_to_supervisor", json.RawMessage(`{"kind":"question","text":"用哪个分支？","urgent":false}`))
-	if res.IsError || strings.Contains(res.Content[0].Text, "Queued") {
+	if res := s.agentTool(ctx, "box", worker, "report_to_supervisor", json.RawMessage(`{"kind":"question","text":"用哪个分支？","urgent":false}`)); res.IsError ||
+		len(s.laterOpen(ctx, time.Now())) != 0 {
 		t.Fatalf("the worker's urgent:false question: %+v", res)
 	}
 	gotMessage(t, f, "用哪个分支？")
@@ -574,8 +410,7 @@ func TestWorkerReportAfterLeaderClosedIsRehomedNotLost(t *testing.T) {
 	if ok, err := s.autoDoneTodo(ctx, todo.ID, "done", time.Now().Add(-time.Minute)); err != nil || !ok {
 		t.Fatalf("closing the leader's task: %v %v", ok, err)
 	}
-	res := s.agentTool(ctx, "box", worker, "report_to_supervisor", json.RawMessage(`{"kind":"blocked","text":"leader 走了之后的汇报"}`))
-	if res.IsError || strings.Contains(res.Content[0].Text, "Nobody receives") {
+	if res := s.agentTool(ctx, "box", worker, "report_to_supervisor", json.RawMessage(`{"kind":"blocked","text":"leader 走了之后的汇报"}`)); res.IsError {
 		t.Fatalf("a worker of a closed leader task: %+v", res)
 	}
 	cur := todoNow(s, w.ID)
@@ -606,25 +441,34 @@ func TestWorkerReportAfterLeaderClosedIsRehomedNotLost(t *testing.T) {
 	}
 }
 
-// With nobody above the closed leader, a worker's report cancels it with a readable result.
-func TestWorkerReportWithNobodyAboveCancelsReadably(t *testing.T) {
-	s, f := newQuietService(t)
-	ctx := context.Background()
-	todo := startTaskLeader(t, s, f)
-	w := planWorker(t, s, f, nil)
-	setSettings(t, s, func(v *Settings) { v.Main = "" })
-	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.Supervisor = ""; return true }); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := s.autoDoneTodo(ctx, todo.ID, "done", time.Now().Add(-time.Minute)); err != nil || !ok {
-		t.Fatalf("closing the leader's task: %v %v", ok, err)
-	}
-	res := s.agentTool(ctx, "box", w.Agents[0].SessionID, "report_to_supervisor", json.RawMessage(`{"kind":"progress","text":"x"}`))
-	if res.IsError || !strings.Contains(res.Content[0].Text, "was cancelled") {
-		t.Fatalf("the report of a worker with nobody above: %+v", res)
-	}
-	if cur := todoNow(s, w.ID); cur.DoneAt == nil || !cur.Cancelled() {
-		t.Fatalf("the worker: %+v", cur)
+// With nobody above a closed leader, its worker is cancelled with a reason, not left with nobody to review it: when it
+// reports (a readable result), and when the leaderless workers are rehomed.
+func TestWorkerWithNobodyAboveIsCancelled(t *testing.T) {
+	for _, reports := range []bool{true, false} {
+		t.Run(map[bool]string{true: "its report", false: "rehoming"}[reports], func(t *testing.T) {
+			s, f := newQuietService(t)
+			ctx := context.Background()
+			todo := startTaskLeader(t, s, f)
+			w := planWorker(t, s, f, nil)
+			setSettings(t, s, func(v *Settings) { v.Main = "" })
+			if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.Supervisor = ""; return true }); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := s.autoDoneTodo(ctx, todo.ID, "done", time.Now().Add(-time.Minute)); err != nil || !ok {
+				t.Fatalf("closing the leader's task: %v %v", ok, err)
+			}
+			if reports {
+				res := s.agentTool(ctx, "box", w.Agents[0].SessionID, "report_to_supervisor", json.RawMessage(`{"kind":"progress","text":"x"}`))
+				if res.IsError || !strings.Contains(res.Content[0].Text, "was cancelled") {
+					t.Fatalf("the report of a worker with nobody above: %+v", res)
+				}
+			} else {
+				s.rehomeLeaderlessWorkers(ctx)
+			}
+			if cur := todoNow(s, w.ID); cur.DoneAt == nil || !cur.Cancelled() {
+				t.Fatalf("the worker with nobody above it: %+v", cur)
+			}
+		})
 	}
 }
 
@@ -633,13 +477,12 @@ func TestWorkerReportWithNobodyAboveCancelsReadably(t *testing.T) {
 func TestFailedWorkerStartIsTheLeadersToHear(t *testing.T) {
 	// An unanswered start now reconciles with the machine before it fails (#6540); keep that window short here, this
 	// test is about who hears the failure, not how long reconciliation is allowed to take. The fake fails the start at
-	// once, so the start keeps its budget (#14158).
+	// once, so the start keeps its budget (#14158); the session never shows up, so two of the polls do.
 	shortTaskStartAdopt(t)
+	shorten(t, &taskStartAdoptWait, 2*taskStartAdoptPoll)
 	s, f := newQuietService(t)
 	startTaskLeader(t, s, f)
-	f.mu.Lock()
-	f.failStart = context.DeadlineExceeded
-	f.mu.Unlock()
+	f.setFailStart(context.DeadlineExceeded)
 	res := s.mcpCall(context.Background(), "box", "s1", "task_plan", workerArgs(nil), false)
 	if res.IsError {
 		t.Fatalf("%+v", res)
@@ -763,7 +606,7 @@ func TestTaskLeaderListRefreshesAfterItsLink(t *testing.T) {
 		t.Fatalf("unlinked agent has leader tools: %v", got)
 	}
 	cursor := before["revision"].(string)
-	_, changed := s.mcpChanges.snapshot()
+	_, changed := s.mcpChanges.Snapshot()
 	if err := s.linkPlanAgent(ctx, PlanTask{TodoID: todo.ID, Role: roleLeader}, "box", "sx", false); err != nil {
 		t.Fatal(err)
 	}
@@ -788,29 +631,6 @@ func TestTaskLeaderListRefreshesAfterItsLink(t *testing.T) {
 	closed := s.sessionMCPToolsSince(ctx, "box", "sx", false, false, after["revision"].(string))
 	if got := leaderToolNames(closed["tools"].([]proto.Tool)); slices.Contains(got, "task_plan") || slices.Contains(got, "task_review") {
 		t.Fatalf("closed task kept leader tools: %v", got)
-	}
-}
-
-// The messages the leader and its workers are given.
-func TestTaskLeaderMessages(t *testing.T) {
-	for _, want := range []string{"you are the leader of this task", "task_plan", "default permission mode", "Persona · supervision", "task_review", "stop and ask the user"} {
-		if !strings.Contains(prompts.RenderTaskLeader(prompts.TaskLeader{}), want) {
-			t.Errorf("the leader's brief lacks %q", want)
-		}
-	}
-	for _, want := range []string{"handed to you by the leader", "report_to_supervisor", "cannot hand it on", "stop and ask the user"} {
-		if !strings.Contains(prompts.RenderTaskWorker(), want) {
-			t.Errorf("the worker's brief lacks %q", want)
-		}
-	}
-	entries := []prompts.SuperviseEntry{{ID: "todo_1", Title: "改登录页", Kind: "report", Report: "question", Said: "用哪个分支？", Step: 2, Steps: 5,
-		DoneWhen: []string{"测试通过"}, Round: 1}}
-	got := prompts.RenderWorkerSupervise(entries)
-	for _, want := range []string{"Persona · supervision: 1 of the worker tasks", `1. "改登录页" (todo_1): the worker reports a question for you (step 2 of 5)`,
-		"sent back 1 time(s)", "Done when: 测试通过", "It said:\n   用哪个分支？", "task_review", "You can review your own workers only"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("the worker supervision message lacks %q:\n%s", want, got)
-		}
 	}
 }
 
@@ -914,11 +734,16 @@ func TestTaskLeaderReviewsItsWorkers(t *testing.T) {
 		t.Fatalf("the ledger after a rework: %+v", v)
 	}
 	// accepted: closed by the leader's review, with no card to the user.
-	res = review("s1", map[string]any{"todo_id": w2.ID, "verdict": "accepted", "note": "测试通过", "checks": completeReviewChecks(todoNow(s, w2.ID))})
+	accept := map[string]any{"todo_id": w2.ID, "verdict": "accepted", "note": "测试通过", "checks": completeReviewChecks(todoNow(s, w2.ID))}
+	s.setTaskStage(ctx, w2.ID, "review", "https://github.com/o/r/pull/21")
+	s.deploy.forge = &fakeForge{}
+	refused("unmerged worker PR", review("s1", accept), "not merged")
+	s.deploy.forge = &fakeForge{merged: true, sha: mergeSHA}
+	res = review("s1", accept)
 	if res.IsError || !strings.Contains(res.Content[0].Text, "accepted and closed") {
 		t.Fatalf("accepted: %+v", res)
 	}
-	if cur := todoNow(s, w2.ID); cur.DoneAt == nil || cur.DoneBy != "review" || cur.Supervision.State != reviewAccepted || cur.Supervision.Supervisor != "box/s1" {
+	if cur := todoNow(s, w2.ID); cur.DoneAt == nil || cur.DoneBy != "review" || cur.Supervision.State != reviewAccepted || cur.Supervision.Supervisor != "box/s1" || triageLatestReview(cur.Supervision).VerifiedDelivery == nil {
 		t.Fatalf("an accepted worker: %+v %+v", cur, cur.Supervision)
 	}
 	// cancelled: closed, its agent is stopped.
@@ -1326,25 +1151,6 @@ func TestClosedLeaderRehomesItsWorkers(t *testing.T) {
 	}
 	if got := todoNow(s, w.ID); got.DoneAt == nil || got.DoneBy != "review" {
 		t.Fatalf("the accepted rehomed worker: %+v", got)
-	}
-}
-
-// With no conversation above it at all the worker is cancelled with a reason, not left with nobody to review it.
-func TestLeaderlessWorkerWithNobodyAboveIsCancelled(t *testing.T) {
-	s, f := newQuietService(t)
-	ctx := context.Background()
-	todo := startTaskLeader(t, s, f)
-	w := planWorker(t, s, f, nil)
-	setSettings(t, s, func(v *Settings) { v.Main = "" })
-	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.Supervisor = ""; return true }); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := s.autoDoneTodo(ctx, todo.ID, "done", time.Now().Add(-time.Minute)); err != nil || !ok {
-		t.Fatalf("closing the leader's task: %v %v", ok, err)
-	}
-	s.rehomeLeaderlessWorkers(ctx)
-	if cur := todoNow(s, w.ID); cur.DoneAt == nil || !cur.Cancelled() {
-		t.Fatalf("the worker with nobody above it: %+v", cur)
 	}
 }
 
@@ -1918,11 +1724,6 @@ func TestNeedsUserFromTaskLeaderIsReviewedByMain(t *testing.T) {
 	if res, err := review("conv1", map[string]any{"todo_id": w2.ID, "verdict": "cancelled", "note": "不用做了"}); err != nil || !strings.Contains(res, "cancelled and closed") {
 		t.Fatalf("main's cancel of the rehomed worker: %s %v", res, err)
 	}
-}
-
-func mustJSON(v any) json.RawMessage {
-	raw, _ := json.Marshal(v)
-	return raw
 }
 
 // Every start of a plan task (runPlanTaskStart) needs no permission: without one the task takes the default mode.

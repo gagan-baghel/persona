@@ -59,8 +59,18 @@ data class LauncherRoute(val machineId: String, val name: String) : NavKey
 /** Settings › Saved Prompts (web `?tab=prompts`): the current assistant's reusable `/` prompts. */
 @Serializable @SerialName("persona.core.navigation.SavedPromptsRoute") data object SavedPromptsRoute : NavKey
 
+/** Settings › Repositories (web `?tab=repositories`): the current assistant's bound repositories. */
+@Serializable @SerialName("persona.core.navigation.AssistantRepositoriesRoute") data object AssistantRepositoriesRoute : NavKey
+
+/** Settings › Skills (web `?tab=skills`): the skills available on the current assistant's machine. */
+@Serializable @SerialName("persona.core.navigation.AssistantSkillsRoute") data object AssistantSkillsRoute : NavKey
+
 /** One provider of Settings › AI › Model providers (iOS `ModelLauncherDetailView`), by its launcher name. */
 @Serializable @SerialName("persona.core.navigation.ModelProviderRoute") data class ModelProviderRoute(val name: String) : NavKey
 
 /** One connector of Settings › Connectors (its sign-in, switches and inbox settings), by the hub's connector id; an extension's page opens it. */
 @Serializable @SerialName("persona.core.navigation.ConnectorRoute") data class ConnectorRoute(val connectorId: String, val manager: String? = null) : NavKey
+
+/** One capability detail page of Settings › Integrations & Extensions (`GET /api/v1/assistant/capabilities/{kind}/{id}`). */
+@Serializable @SerialName("persona.core.navigation.CapabilityDetailRoute")
+data class CapabilityDetailRoute(val kind: String, val id: String, val manager: String? = null) : NavKey

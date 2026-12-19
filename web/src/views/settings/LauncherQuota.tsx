@@ -20,7 +20,7 @@ export function LauncherQuota({ name }: { name: string }) {
   useEffect(() => {
     let dead = false;
     setLoading(true);
-    // the hub asks the gateway for up to 45 s (assistant/models_quota.go)
+    // the hub asks the gateway for up to 45 s (assistant/models/models_quota.go)
     api<LauncherQuotaAnswer>(`/launchers/${enc(name)}/quota${tick ? "?refresh=1" : ""}`, { timeout: pastHub(45_000) })
       .then((a) => !dead && (setAnswer(a), setFailed("")))
       .catch((e) => !dead && setFailed(errorText(e)))
@@ -57,7 +57,7 @@ export function LauncherQuota({ name }: { name: string }) {
         ) : !q ? (
           <p className="py-2 text-[12px] text-ink-3">{answer.error || t("settings-launcherquota.unavailable")}</p>
         ) : (
-          <Report q={q} />
+          <QuotaReport q={q} />
         )}
       </div>
       {footer && <p className="mt-1 text-[11px] leading-relaxed text-ink-3">{footer}</p>}
@@ -65,7 +65,9 @@ export function LauncherQuota({ name }: { name: string }) {
   );
 }
 
-function Report({ q }: { q: Quota }) {
+/** A gateway's report: the key's budget, each pool with its windows, the key's own use (also the Resources page's
+ *  gateway quotas, machines/GatewayQuotas.tsx). */
+export function QuotaReport({ q }: { q: Quota }) {
   return (
     <>
       {q.note && <p className="py-2 text-[12px] text-ink-2">{q.note}</p>}

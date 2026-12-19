@@ -193,7 +193,7 @@ class ModelPillShotsTest {
         settle("the chat") { "Now check the retry path once more" in it }
         rule.onNode(hasSetTextAction()).performClick()
         var opened: (List<String>) -> Boolean = { true }
-        opened = { shown -> style != AppStyle.Glass || shown.any { it.startsWith("Select model") } } // branch-only
+        opened = { shown -> shown.any { it.startsWith("Select model") } } // branch-only
         settle("the open composer", opened)
         save(name, style, dark, rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap())
         if (!panel || !PANELS) return
@@ -204,16 +204,16 @@ class ModelPillShotsTest {
 
     @Test fun agentGlass() = page("agent", agent, AppStyle.Glass, false, panel = true)
     @Test fun agentGlassDark() = page("agent", agent, AppStyle.Glass, true, panel = true)
-    @Test fun agentBrief() = page("agent", agent, AppStyle.Brief, false)
-    @Test fun agentBriefDark() = page("agent", agent, AppStyle.Brief, true)
-    @Test fun agentBoard() = page("agent", agent, AppStyle.Board, false)
-    @Test fun agentBoardDark() = page("agent", agent, AppStyle.Board, true)
+    @Test fun agentBrief() = page("agent", agent, AppStyle.Brief, false, panel = true)
+    @Test fun agentBriefDark() = page("agent", agent, AppStyle.Brief, true, panel = true)
+    @Test fun agentBoard() = page("agent", agent, AppStyle.Board, false, panel = true)
+    @Test fun agentBoardDark() = page("agent", agent, AppStyle.Board, true, panel = true)
     @Test fun personaGlass() = page("persona", persona, AppStyle.Glass, false, panel = true)
     @Test fun personaGlassDark() = page("persona", persona, AppStyle.Glass, true, panel = true)
-    @Test fun personaBrief() = page("persona", persona, AppStyle.Brief, false)
-    @Test fun personaBriefDark() = page("persona", persona, AppStyle.Brief, true)
-    @Test fun personaBoard() = page("persona", persona, AppStyle.Board, false)
-    @Test fun personaBoardDark() = page("persona", persona, AppStyle.Board, true)
+    @Test fun personaBrief() = page("persona", persona, AppStyle.Brief, false, panel = true)
+    @Test fun personaBriefDark() = page("persona", persona, AppStyle.Brief, true, panel = true)
+    @Test fun personaBoard() = page("persona", persona, AppStyle.Board, false, panel = true)
+    @Test fun personaBoardDark() = page("persona", persona, AppStyle.Board, true, panel = true)
 
     // A tablet's composer has room for the whole pill: provider, model, engine, effort.
     @Config(qualifiers = "en-w720dp-h760dp-xhdpi") @Test fun agentWideGlass() = page("agent-wide", agent, AppStyle.Glass, false)

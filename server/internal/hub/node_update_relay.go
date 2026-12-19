@@ -6,7 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"path/filepath"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -50,7 +50,7 @@ func (h *Hub) nodeUpdateRelay(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("expected one request object"))
 		return
 	}
-	if p.ManagerID == "" || p.MachineUID == "" || !filepath.IsAbs(p.Executable) || p.OS == "" || p.Arch == "" {
+	if p.ManagerID == "" || p.MachineUID == "" || p.OS == "" || p.Arch == "" || !nodeExecutableAbs(p.OS, p.Executable) {
 		writeErr(w, http.StatusBadRequest, errors.New("explicit manager, machine UID, executable and platform are required"))
 		return
 	}
@@ -116,6 +116,15 @@ func nodeUpdateRelayLimit(method string) time.Duration {
 		return nodeUpdateCommitLimit
 	}
 	return 45 * time.Second
+}
+
+// nodeExecutableAbs checks whether executable is an absolute path in the target node's OS syntax
+// rather than the hub host's OS syntax.
+func nodeExecutableAbs(targetOS, executable string) bool {
+	if targetOS == "windows" {
+		return proto.WindowsPath(executable)
+	}
+	return path.IsAbs(executable)
 }
 
 func (h *Hub) nodeUpdateRelayRoutes(api *http.ServeMux) {

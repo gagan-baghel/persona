@@ -122,9 +122,15 @@ func TestCommandMessage(t *testing.T) {
 		t.Fatalf("unexpected item %+v", it)
 	}
 
-	items, _ = parse(t, `{"type":"user","uuid":"u5","message":{"role":"user","content":"<command-name>/model</command-name><command-args>opus</command-args>"}}`)
-	if it := only(t, items); it.Text != "/model opus" {
+	items, _ = parse(t, `{"type":"user","uuid":"u5","message":{"role":"user","content":"<command-name>/review</command-name><command-args>42</command-args>"}}`)
+	if it := only(t, items); it.Text != "/review 42" {
 		t.Fatalf("command args were dropped: %q", it.Text)
+	}
+
+	// an older Claude Code's /model user line is in Claude's /rewind list: it stays a message (rewindlist.go)
+	items, _ = parse(t, `{"type":"user","uuid":"u6","message":{"role":"user","content":"<command-name>/model</command-name><command-args>opus</command-args>"}}`)
+	if it := only(t, items); it.Text != "/model opus" {
+		t.Fatalf("an older /model user line: %+v", it)
 	}
 }
 
@@ -1214,8 +1220,61 @@ func TestLocalCommandLines(t *testing.T) {
 			got = append(got, it.Role+":"+it.Text)
 		}
 	}
-	if want := "user:/model opus|system:Set model to Opus"; strings.Join(got, "|") != want {
+	if want := "system:Set model to Opus"; strings.Join(got, "|") != want {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// A model switch, Persona's live switch included, is one notice naming the model it went to (Item.ModelSwitch): the
+// id the command passed, else the name Claude Code confirms. It opens no turn and is not counted as one (#26534).
+func TestModelSwitchIsANoticeNotAMessage(t *testing.T) {
+	meta := &Meta{}
+	var items []proto.Item
+	for i, l := range []string{
+		`{"type":"system","subtype":"local_command","uuid":"c1","content":"<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>passthrough/route/seed-lite</command-args>"}`,
+		`{"type":"system","subtype":"local_command","uuid":"c2","content":"<local-command-stdout>Set model to seed-lite</local-command-stdout>"}`,
+		`{"type":"system","subtype":"local_command","uuid":"c3","content":"<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>"}`,
+		`{"type":"system","subtype":"local_command","uuid":"c4","content":"<local-command-stdout>Set model to \u001b[1mOpus (1M context)\u001b[22m</local-command-stdout>"}`,
+		`{"type":"system","subtype":"local_command","uuid":"c5","content":"<local-command-stdout>Total cost: $0.04</local-command-stdout>"}`,
+	} {
+		items = append(items, ParseLine(i+1, []byte(l), meta)...)
+	}
+	if len(items) != 3 {
+		t.Fatalf("got %d items, want 3: %+v", len(items), items)
+	}
+	for i, want := range []string{"passthrough/route/seed-lite", "Opus (1M context)", ""} {
+		if it := items[i]; it.Role != "system" || it.Kind != proto.KindNotice || it.ModelSwitch != want {
+			t.Fatalf("item %d = %+v, want a notice switching to %q", i, it, want)
+		}
+	}
+	if meta.Turns != 0 || meta.TurnOpen {
+		t.Fatalf("a switch opened a turn: turns %d, open %v", meta.Turns, meta.TurnOpen)
+	}
+}
+
+// An older Claude Code's /model is a user line and stays a message, and its confirmation still names the switch by the
+// id the command passed. Without an id (a pick in Claude Code's own menu) the switch is the model as confirmed, without
+// the Markdown and the "saved as your default" Claude Code adds: never "`seed Lite`", which no client can compare.
+func TestModelSwitchNamesTheIDNotTheConfirmation(t *testing.T) {
+	meta := &Meta{}
+	var items []proto.Item
+	for i, l := range []string{
+		`{"type":"user","uuid":"u1","message":{"role":"user","content":"<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>seed-lite</command-args>"}}`,
+		`{"type":"user","uuid":"u2","message":{"role":"user","content":"<local-command-stdout>Set model to ` + "`seed Lite`" + `</local-command-stdout>"}}`,
+		`{"type":"system","subtype":"local_command","uuid":"c3","content":"<local-command-stdout>Set model to ` + "`Opus 5.5`" + ` and saved as your default for new sessions</local-command-stdout>"}`,
+	} {
+		items = append(items, ParseLine(i+1, []byte(l), meta)...)
+	}
+	if len(items) != 3 {
+		t.Fatalf("got %d items, want 3: %+v", len(items), items)
+	}
+	if it := items[0]; it.Role != "user" || it.Text != "/model seed-lite" || it.ModelSwitch != "" {
+		t.Fatalf("the older /model line = %+v, want the message it was", it)
+	}
+	for i, want := range []string{"seed-lite", "Opus 5.5"} {
+		if it := items[i+1]; it.Kind != proto.KindNotice || it.ModelSwitch != want {
+			t.Fatalf("item %d = %+v, want a notice switching to %q", i+1, it, want)
+		}
 	}
 }
 
@@ -1433,5 +1492,42 @@ func TestSnapshotStripPreservesQuotedLiteralContextTags(t *testing.T) {
 				t.Fatalf("codex text = %q, want %q", cit.Text, tc.quote)
 			}
 		})
+	}
+}
+
+func TestAssistantReplyPageLimitAndExternalNoticeDetection(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "reply.jsonl")
+	mediumReply := strings.Repeat("代码块说明。\n", 2100) // ~39.9 KB: above 24 KB, within 48 KB pageReplyLen
+	hugeReply := strings.Repeat("x", pageReplyLen+2048)
+	lines := []string{
+		`{"type":"user","uuid":"u1","message":{"role":"user","content":"explain"}}`,
+		`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":` + strconv.Quote(mediumReply) + `}]}}`,
+		`{"type":"assistant","uuid":"a2","message":{"role":"assistant","content":[{"type":"text","text":` + strconv.Quote(hugeReply) + `}]}}`,
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := NewFile(path)
+	if _, err := f.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	items, _, _ := f.Page(0, 10)
+	if items[1].FullSize != 0 || items[1].Text != mediumReply {
+		t.Fatalf("medium reply was truncated: full_size=%d len=%d", items[1].FullSize, len(items[1].Text))
+	}
+	if items[2].FullSize != len(hugeReply) || !strings.Contains(items[2].Text, clipNotePrefix) {
+		t.Fatalf("huge reply not marked cut at pageReplyLen: full_size=%d", items[2].FullSize)
+	}
+	full, err := f.Full(items[2].ID)
+	if err != nil || full.Text != hugeReply || full.FullSize != 0 {
+		t.Fatalf("Full() failed to recover huge reply: err=%v full_size=%d", err, full.FullSize)
+	}
+
+	if !IsAntigravityExternalOutputNotice("The tool's output was truncated due to being too long. You can find the full output in a file at file:///tmp/steps/299/output.txt.\n\npreview") {
+		t.Fatal("expected external output notice to match")
+	}
+	if IsAntigravityExternalOutputNotice("normal command output mentioning output.txt") {
+		t.Fatal("false positive on normal tool output")
 	}
 }

@@ -3,10 +3,11 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const state = vi.hoisted(() => ({ api: vi.fn(), launch: vi.fn(), upsert: vi.fn(), toast: vi.fn() }));
+const state = vi.hoisted(() => ({ api: vi.fn(), launch: vi.fn(), upsert: vi.fn(), toast: vi.fn(), navigate: vi.fn(), refresh: vi.fn() }));
 vi.mock("../../lib/api", async (original) => ({ ...(await original<typeof import("../../lib/api")>()), api: state.api }));
 vi.mock("../../lib/new-agent", async (original) => ({ ...(await original<typeof import("../../lib/new-agent")>()), launchAgent: state.launch }));
-vi.mock("../../lib/store", async (original) => ({ ...(await original<typeof import("../../lib/store")>()), upsertSession: state.upsert }));
+vi.mock("../../lib/store", async (original) => ({ ...(await original<typeof import("../../lib/store")>()), upsertSession: state.upsert, refresh: state.refresh }));
+vi.mock("../../lib/router", async (original) => ({ ...(await original<typeof import("../../lib/router")>()), navigate: state.navigate }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: state.toast }));
 
 import { ApiError } from "../../lib/api";
@@ -30,6 +31,7 @@ let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
   state.api.mockReset(); state.launch.mockReset(); state.upsert.mockReset(); state.toast.mockReset();
+  state.navigate.mockReset(); state.refresh.mockReset();
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
@@ -37,6 +39,61 @@ afterEach(() => { act(() => root.unmount()); host.remove(); });
 const flush = async () => { for (let i = 0; i < 6; i++) await act(async () => await Promise.resolve()); };
 const button = (scope: ParentNode, label: string) => [...scope.querySelectorAll("button")].find((b) => b.textContent?.trim() === label) as HTMLButtonElement;
 const render = (session = baseSession) => act(() => root.render(<TakeoverAction session={session} />));
+
+function claudeSession(running: boolean, canResume = true): Session {
+  return { ...baseSession, session_id: "claude-thread", agent: "claude", can_fork: true,
+    capabilities: { claude_takeover: { running, can_resume: canResume } } };
+}
+
+describe("Claude takeover and Fork", () => {
+  const path = "/machines/machine/claude/claude-thread/takeover";
+
+  it.each([true, false])("requires confirmation even when running=%s", async (running) => {
+    const s = claudeSession(running);
+    state.api.mockResolvedValueOnce({ running, can_resume: true, token: "confirmed" }).mockResolvedValueOnce({ session: s });
+    render(s);
+    await act(async () => button(host, t("chat-takeover.takeover")).click());
+    expect(state.api.mock.calls).toEqual([[path]]);
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain(t(running ? "chat-claude-takeover.running" : "chat-claude-takeover.stopped"));
+    await act(async () => button(dialog, t("chat-takeover.takeover_confirm")).click());
+    expect(state.api).toHaveBeenLastCalledWith(path, { method: "POST", json: { token: "confirmed", confirm_stop: true } });
+    expect(state.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels without calling commit", async () => {
+    state.api.mockResolvedValue({ running: true, can_resume: true, token: "pending" });
+    render(claudeSession(true));
+    await act(async () => button(host, t("chat-takeover.takeover")).click());
+    await act(async () => button(document.body, t("chat-chatview.not_now")).click());
+    expect(state.api.mock.calls).toEqual([[path]]);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("forks the latest persisted transcript directly when the row offers only Fork", async () => {
+    state.api.mockResolvedValue({ session_id: "claude-branch" });
+    render(claudeSession(true, false));
+    expect(button(host, t("chat-takeover.takeover"))).toBeFalsy();
+    await act(async () => button(host, t("chat-claude-takeover.fork")).click());
+    expect(state.api.mock.calls).toEqual([["/sessions/machine/claude-thread/fork", { method: "POST", json: {} }]]);
+    expect(state.navigate).toHaveBeenCalledWith({ name: "session", mid: "machine", sid: "claude-branch" });
+  });
+
+  it("keeps the Fork fallback when the commit discovers an unsafe writer", async () => {
+    const s = claudeSession(true);
+    state.api.mockResolvedValueOnce({ running: true, can_resume: true, token: "pending" })
+      .mockRejectedValueOnce(new ApiError(409, "fork only", { code: "claude_takeover_fork_only" }));
+    render(s);
+    await act(async () => button(host, t("chat-takeover.takeover")).click());
+    render({ ...s, capabilities: { read: true } });
+    await act(async () => button(document.body, t("chat-takeover.takeover_confirm")).click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain(t("chat-claude-takeover.unavailable"));
+    expect(button(dialog, t("chat-claude-takeover.fork"))).toBeTruthy();
+    expect(button(dialog, t("chat-takeover.takeover_confirm"))).toBeFalsy();
+    expect(state.api).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("TakeoverAction interactions", () => {
   it("running session click performs GET only, and cancel never posts", async () => {
@@ -253,5 +310,25 @@ describe("TakeoverAction interactions", () => {
     expect(requested).toBe(false);
     expect(state.api.mock.calls.map(([, opts]) => opts?.method ?? "GET")).toEqual(["GET"]);
     expect(document.body.textContent).toContain(t("chat-takeover.takeover_running_confirm"));
+  });
+
+  it("routes takeover via unified DriverDescriptorWire takeover.kind and fails closed for unsupported driver kind", () => {
+    const customCodex = {
+      ...baseSession,
+      agent: "future-codex",
+      driver: { family: "future-codex", takeover: { supported: true, kind: "codex" } },
+      capabilities: { takeover: { running: false, can_resume: true } },
+    } as Session;
+    render(customCodex);
+    expect(button(host, t("chat-takeover.takeover"))).toBeTruthy();
+
+    const genericDriver = {
+      ...baseSession,
+      agent: "future-driver",
+      driver: { family: "future-driver", takeover: { supported: true, kind: "driver" } },
+      capabilities: { takeover: { running: false, can_resume: true } },
+    } as Session;
+    render(genericDriver);
+    expect(host.querySelectorAll("button")).toHaveLength(0);
   });
 });

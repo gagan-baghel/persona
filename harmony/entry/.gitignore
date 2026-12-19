@@ -4,6 +4,8 @@
 /build
 /.cxx
 /.test
+/src/main/ets/generated/Wire.js
+/src/main/ets/generated/Wire.d.ts
 /src/ohosTest/ets/generated/Wire.js
 /src/ohosTest/ets/generated/Wire.d.ts
 /src/ohosTest/resources/rawfile/core-fixtures/

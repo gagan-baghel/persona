@@ -13,6 +13,7 @@ BACKUP = BASE + "/import"
 BACKUP_MACHINE = "persona-starred-backup"
 BACKUP_BODY_MAX = 8 << 20
 MAX_STARS = 300
+MAX_NAV_SEQ = (1 << 31) - 2
 SOURCE_FIELDS = ("machine_id", "session_id", "item_id", "conversation", "source_fingerprint")
 POSITION = "line900#0"
 LONG_USER = "fixture-long-user#0"
@@ -192,19 +193,25 @@ def register(d):
                 if session := (req.query.get("session") or [""])[0]:
                     selected = [s for s in selected if f"{s['machine_id']}/{s['session_id']}" == session]
                 if req.query.get("index") == ["1"]:
-                    refs = [{k: s[k] for k in (*SOURCE_FIELDS, "id") if k in s} for s in selected]
+                    refs = [{k: s[k] for k in (*SOURCE_FIELDS, "id", "seq") if k in s} for s in selected]
                     body = {"refs": refs, "can_write": True}
                 else:
                     body = {"stars": selected, "can_write": True}
             elif req.method == "POST":
                 item = req.json()
                 key = tuple(item.get(k) for k in SOURCE_FIELDS)
+                seq = item.get("seq")
+                if seq is not None and (type(seq) is not int or not 0 <= seq <= MAX_NAV_SEQ):
+                    h.send_json({"error": "Invalid star sequence"}, 400)
+                    return True
                 if not all(key[:4]) or not str(item.get("text", "")).strip():
                     h.send_json({"error": "A star needs a message"}, 400)
                     return True
                 star = next((s for s in stars if tuple(s.get(k) for k in SOURCE_FIELDS) == key), None)
                 if star is None:
                     star = dict(item, id="sm" + uuid.uuid4().hex, starred_at=hub.ago())
+                    if star.get("seq") == 0:
+                        star.pop("seq", None)
                     stars.insert(0, star)
                     changed = True
                 body = {"star": star}

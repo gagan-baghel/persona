@@ -30,6 +30,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import persona.core.moduleapi.SecondaryAction.*
+import persona.core.moduleapi.SecondaryPlacement
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.rememberSecondaryPlacement
 import persona.core.contracts.Machine
 import persona.core.contracts.api.AgentCreationService
 import persona.core.contracts.api.AgentWorkspace
@@ -140,6 +144,9 @@ internal fun rememberOrcaWorktreeActions(service: AgentCreationService?, machine
     return actions
 }
 
+internal fun OrcaWorktreeActions.offersMenu(target: WorktreeTarget, placement: SecondaryPlacement): Boolean =
+    target.key in dispatched || SecondaryPlacementRegion.AgentWorktree.actions.any(placement::shown)
+
 /**
  * A worktree's menu items (the web's `WorktreeActionsMenu`): New child worktree…, Rename worktree…, its name and folder to
  * copy, and Delete worktree… (Check status once a deletion was sent and not confirmed). Items that cannot run now stay,
@@ -152,21 +159,23 @@ internal fun OrcaWorktreeActions.menuActions(target: WorktreeTarget, section: Bo
     val dispatched = target.key in this.dispatched
     val copy = rememberCopy()
     val name = gate.workspace?.label ?: target.label
-    return buildList {
-        add(JAction(stringResource(R.string.agents_worktree_new_child), PersonaIcons.gitBranch, enabled = gate.canCreate,
-            section = if (section) stringResource(R.string.agents_worktree_section) else null) { dialog = WorktreeDialog.Create(target) })
-        if (!dispatched) add(JAction(stringResource(R.string.agents_worktree_rename), PersonaIcons.compose, enabled = gate.canRename) {
+    val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.AgentWorktree)
+    val label = stringResource(R.string.agents_worktree_section)
+    val actions = placement.menu(buildList {
+        add(WorktreeNewChild to JAction(stringResource(R.string.agents_worktree_new_child), PersonaIcons.gitBranch, enabled = gate.canCreate) { dialog = WorktreeDialog.Create(target) })
+        if (!dispatched) add(WorktreeRename to JAction(stringResource(R.string.agents_worktree_rename), PersonaIcons.compose, enabled = gate.canRename) {
             dialog = WorktreeDialog.Rename(target)
         })
-        add(JAction(stringResource(R.string.agents_worktree_copy_name), PersonaIcons.copy, enabled = gate.workspace != null) { copy(name, null) })
-        add(JAction(stringResource(R.string.agents_worktree_copy_path), PersonaIcons.copy, enabled = gate.workspace != null && target.cwd.isNotEmpty()) {
+        add(WorktreeCopyName to JAction(stringResource(R.string.agents_worktree_copy_name), PersonaIcons.copy, enabled = gate.workspace != null) { copy(name, null) })
+        add(WorktreeCopyPath to JAction(stringResource(R.string.agents_worktree_copy_path), PersonaIcons.copy, enabled = gate.workspace != null && target.cwd.isNotEmpty()) {
             copy(target.cwd, null)
         })
-        add(JAction(stringResource(if (dispatched) R.string.agents_worktree_check_status else R.string.agents_worktree_delete), PersonaIcons.delete,
+        add((if (dispatched) null else WorktreeDelete) to JAction(stringResource(if (dispatched) R.string.agents_worktree_check_status else R.string.agents_worktree_delete), PersonaIcons.delete,
             destructive = true, enabled = if (dispatched) gate.canReconcile else gate.canDelete, separatorBefore = true) {
             dialog = WorktreeDialog.Delete(target)
         })
-    }
+    })
+    return if (!section || actions.isEmpty()) actions else listOf(actions.first().copy(section = label)) + actions.drop(1)
 }
 
 /**
@@ -184,7 +193,7 @@ internal fun OrcaWorktreeActions.note(target: WorktreeTarget): String? {
 @Composable
 internal fun OrcaWorktreeActions.newWorktreeAction(target: WorktreeTarget): JAction? {
     LaunchedEffect(api, target.machineId) { registry.ensureAccess(api, target.machineId) }
-    if (!gate(target).canCreate) return null
+    if (!gate(target).canCreate || !rememberSecondaryPlacement(SecondaryPlacementRegion.AgentWorktree).shown(WorktreeNewChild)) return null
     return JAction(stringResource(R.string.agents_worktree_new), PersonaIcons.gitBranch, separatorBefore = true) {
         dialog = WorktreeDialog.Create(target)
     }

@@ -182,7 +182,7 @@ func doSyncReq(t *testing.T, mux http.Handler, method, path, body string) (int, 
 // returns immediately, and previously stored sync settings stay untouched.
 func TestLarkSyncFollowsItsModule(t *testing.T) {
 	h := newTestManager(t)
-	h.opts.Modules = moduleswitch.Off("lark")
+	h.SyncModules(moduleswitch.Off("lark"))
 	st := newLarkSyncMemStore(time.Now)
 	savedPrefs := `{"schedule_hour":5}`
 	st.vals[larksyncwire.SettingPrefs] = json.RawMessage(savedPrefs)
@@ -222,10 +222,12 @@ func TestLarkSyncPrimaryRegistrationAsksUserScopes(t *testing.T) {
 	}
 }
 
-// The chat bot's view keys before the sync (bots.go feishuBotView): the sync adds none.
-var legacyBotViewKeys = []string{"enabled", "app_id", "domain", "has_secret", "from_config", "features", "connected", "error",
+// The chat bot's view keys before the sync (bots.go feishuBotView), and its own token source's (bots_tokens.go): the
+// sync adds none.
+var legacyBotViewKeys = []string{"enabled", "app_id", "domain", "has_secret", "configured", "secret_stored", "from_config", "features", "connected", "error",
 	"last_event_at", "bot_name", "owner", "pairing", "topic_chats", "nudge_after", "source_report_delay_minutes",
-	"source_report_full_reply", "target", "agents", "larkcli"}
+	"source_report_full_reply", "target", "agents", "larkcli", "token_source", "token_provider", "token_provider_name",
+	"token_providers", "token_status", "config_secret_ignored"}
 
 func TestLarkSyncLegacySavedBotKeepsWorking(t *testing.T) {
 	needsLarkModule(t)

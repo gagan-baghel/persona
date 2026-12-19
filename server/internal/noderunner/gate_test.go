@@ -5,7 +5,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -66,7 +68,17 @@ func TestRunnerGateForwardAndNodeGap(t *testing.T) {
 }
 
 func TestRunnerGateDialWaitsForNodeAndCancels(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "node.sock")
+	// A unix socket path stays short: t.TempDir() on macOS is past the about 104 bytes bind accepts.
+	dir := t.TempDir()
+	if runtime.GOOS != "windows" {
+		short, err := os.MkdirTemp("/tmp", "nrg-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(short) })
+		dir = short
+	}
+	socket := filepath.Join(dir, "node.sock")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	failed := make(chan struct{}, 1)

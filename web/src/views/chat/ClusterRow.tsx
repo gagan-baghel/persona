@@ -47,7 +47,7 @@ export const ClusterRow = memo(function ClusterRow({ cluster, p, live }: { clust
       <Collapse open={open} lazy>
         <div className="mt-0.5 ml-3 flex min-w-0 flex-col border-l border-tool-rail/80 pl-2" data-cluster-children>
           {cluster.children.map((s) => (
-            <ActionRow key={s.id} step={s} running={live && !s.result} mid={p.mid} sid={p.sid} trace={p.trace} inlineDiff={Boolean(p.nested && p.currentRun && p.rowsLive)} />
+            <ActionRow key={s.id} step={s} running={live && !s.result} mid={p.mid} sid={p.sid} trace={p.trace} />
           ))}
         </div>
       </Collapse>

@@ -1,4 +1,4 @@
-// Pure data model and helpers for the lazy-loaded unified Integration Detail view (integrations_v2, #14847).
+// Data model and helpers for the lazy-loaded unified Integration Detail view (#14847).
 import { t } from "../../../i18n";
 import { ApiError } from "../../../lib/api";
 import {
@@ -10,8 +10,10 @@ import {
   type ConfigurationDocument, type ConfigurationSource,
 } from "../../../lib/configuration/contract";
 import { fieldErrorPath, type ExtensionField, type ExtensionSecret } from "../../../lib/extensions";
-import { sameManager } from "../../../lib/manager-choice";
-import type { IntegrationKind as IntegrationResourceKind } from "../../../lib/integrations-projection-wire";
+import type { DecodedCapabilityKind as IntegrationResourceKind } from "../../../lib/capabilities-catalog";
+import { currentRoster, managerOf, onRoster } from "../../../lib/managers";
+import { getState, subscribe } from "../../../lib/store";
+import type { AssistantInfo } from "../../../lib/types";
 import type { ResourceConfiguration } from "./resourceConfiguration";
 
 export type BuiltinIntegrationId = "mail" | "feishu-bot" | "imessage" | "github" | "lark" | "larkcli" | (string & {});
@@ -46,30 +48,6 @@ export type IntegrationTarget =
       connectorId?: string;
       manager?: string;
     };
-
-/** Derives canonical `(manager, kind, id)` resource identity for a target and optional server projection. */
-export function resolveIntegrationResource(
-  target: IntegrationTarget,
-  manager: string,
-  projectedRef?: { kind: IntegrationResourceKind; id: string },
-): IntegrationResourceIdentity {
-  if (projectedRef) {
-    return { manager, kind: projectedRef.kind, id: projectedRef.id };
-  }
-  if (target.kind === "extension") {
-    return { manager, kind: "extension", id: target.id };
-  }
-  if (target.id === "mail" || target.id === "feishu-bot" || target.id === "lark") {
-    return { manager, kind: "service", id: target.id };
-  }
-  if (target.channelId && target.connectorId === null) {
-    return { manager, kind: "channel", id: target.id };
-  }
-  if (target.connectorId !== null) {
-    return { manager, kind: "connector", id: target.id };
-  }
-  return { manager, kind: "service", id: target.id };
-}
 
 export type IntegrationSectionId = "connection" | "channel" | "inbox" | "extension-settings" | "management";
 
@@ -189,36 +167,6 @@ export function fieldsHaveError(
   return fields.some(({ name }) => paths.some((path) => path === name || path.startsWith(`${name}.`) || path.startsWith(`${name}[`)));
 }
 
-/**
- * Resolves whether `integrations_v2` is active for `manager` (or the current assistant when omitted).
- * Always fails closed (false) on older hubs that omit `integrations_v2`.
- */
-export function isIntegrationsV2Active(
-  assistant: { manager?: string; integrations_v2?: boolean } | null | undefined,
-  manager?: string,
-  shownManagerName?: string | null,
-): boolean {
-  if (!assistant || assistant.integrations_v2 !== true) return false;
-  const expected = manager ?? shownManagerName ?? undefined;
-  if (!expected) return true;
-  return sameManager(assistant.manager, expected);
-}
-
-/** Default channel id associated with a built-in integration when not explicitly overridden. */
-export function resolveBuiltinChannelId(target: Extract<IntegrationTarget, { kind: "builtin" }>): string | null {
-  if (target.channelId) return target.channelId;
-  if (target.id === "feishu-bot") return "feishu";
-  return null;
-}
-
-/** Default hub connector id associated with a built-in integration when not explicitly overridden. */
-export function resolveBuiltinConnectorId(target: Extract<IntegrationTarget, { kind: "builtin" }>): string | null {
-  if (target.connectorId === null) return null;
-  if (target.connectorId) return target.connectorId;
-  if (target.id === "mail" || target.id === "feishu-bot" || target.id === "lark") return null;
-  return target.id;
-}
-
 /** Returns the server-computed channel revision when present (omitted on older hubs). */
 export function channelServerRevision(d?: Pick<ChannelDetail, "revision"> | null): string | undefined {
   return typeof d?.revision === "string" && d.revision.trim() !== "" ? d.revision : undefined;
@@ -229,22 +177,35 @@ export function isChannelSettingsMoved(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.code === "settings_moved";
 }
 
+type ManagerRoutingSupport = "supported" | "unsupported" | "unconfirmed";
+
 /**
  * Builds a ConfigurationDocument for a channel's `thread_mode` and `thread_idle_hours` settings.
- * Passes through the server-computed `revision` directly when present, and falls back to a local change-detection
- * key on older hubs (which is never transmitted as `expected_revision`).
+ * Editability is governed by Manager capability/confirmation, channel support, resource read-only state,
+ * session write permission, and available revision—never by legacy Labs flags.
  */
-export function channelRoutingDocument(d: ChannelDetail): ConfigurationDocument {
+function channelRoutingDocument(
+  d: ChannelDetail,
+  managerSupport: ManagerRoutingSupport,
+  readOnlySession = false,
+): ConfigurationDocument {
+  // The server advertises both settings with thread_mode. It omits a zero (default) idle timeout.
   const supported = supportsThreadRouting(d);
   const editable = !d.read_only && d.source !== "market";
-  const readOnly = !supported || !editable;
-  const disabledReason = !supported ? t("settings-integrations.routing_hub_unsupported") : undefined;
+  const hasUsableRevision = d.revision === undefined || typeof d.revision === "string";
+  const readOnly = !supported || !editable || readOnlySession || !hasUsableRevision || managerSupport !== "supported";
+  const disabledReason = !supported || managerSupport === "unsupported"
+    ? t("settings-integrations.routing_hub_unsupported")
+    : managerSupport === "unconfirmed"
+      ? t("settings-integrations.routing_unconfirmed")
+      : undefined;
   const mode: ChannelThreadMode = normalizeThreadMode(d.thread_mode);
   const idleHours = typeof d.thread_idle_hours === "number" && Number.isFinite(d.thread_idle_hours)
     ? Math.max(0, Math.trunc(d.thread_idle_hours))
     : 0;
   const showIdleHours = mode !== "channel_default";
-  const revision = channelServerRevision(d) ?? `legacy:${supported ? "v2" : "ro"}:${mode}:${idleHours}:${editable ? "rw" : "ro"}`;
+  const channelRevision = channelServerRevision(d) ?? `legacy:${supported ? "v2" : "ro"}:${mode}:${idleHours}:${editable ? "rw" : "ro"}`;
+  const revision = JSON.stringify([channelRevision, managerSupport, readOnlySession]);
   return {
     schema_version: CONFIGURATION_VERSION,
     id: `channel-routing-${d.id}`,
@@ -281,6 +242,11 @@ export function channelRoutingDocument(d: ChannelDetail): ConfigurationDocument 
                   title: t("settings-integrations.thread_mode_topic_title"),
                   description: t("settings-integrations.thread_mode_topic_desc"),
                 },
+                {
+                  value: "per_chat_and_topic",
+                  title: t("settings-integrations.thread_mode_chat_topic_title"),
+                  description: t("settings-integrations.thread_mode_chat_topic_desc"),
+                },
               ],
             },
           },
@@ -291,7 +257,6 @@ export function channelRoutingDocument(d: ChannelDetail): ConfigurationDocument 
             title: t("settings-integrations.thread_idle_hours_title"),
             description: t("settings-integrations.thread_idle_hours_description"),
             ...(readOnly && { read_only: true }),
-            ...(disabledReason && { disabled_reason: disabledReason }),
             number: {
               integer: true,
               minimum: 0,
@@ -337,20 +302,65 @@ export function saveChannelFields(
 }
 
 /** The routing form edits one field at a time using the channel's partial PUT. */
-export function channelRoutingSource(resource: ResourceConfiguration<ChannelDetail>): ConfigurationSource {
+export function channelRoutingSource(resource: ResourceConfiguration<ChannelDetail>): ConfigurationSource & {
+  confirm: (signal?: AbortSignal) => Promise<void>;
+} {
+  const { client } = resource;
+  type RoutingProfile = Pick<AssistantInfo, "manager">;
+  let checked: RoutingProfile | undefined;
+  let profileChanged: (() => void) | undefined;
+  const shownOwnerProfile = () => {
+    const { assistant, assistantError } = getState();
+    return assistant?.manager === client.managerId && !assistantError ? assistant : undefined;
+  };
+  const managerSupport = (): ManagerRoutingSupport => {
+    const rosterManager = managerOf(currentRoster(), client.managerId);
+    if (rosterManager && (!rosterManager.online || rosterManager.needs_update === true)) return "unsupported";
+    const owner = shownOwnerProfile() ?? checked;
+    if (!owner || owner.manager !== client.managerId) return "unconfirmed";
+    return "supported";
+  };
+  const routingState = () => ({
+    support: managerSupport(),
+    readOnlySession: getState().readOnlySession,
+  });
   const read = () => {
     const remote = resource.snapshot().remote;
     if (!remote) throw new ConfigurationError("configuration_unavailable");
-    return channelRoutingDocument(remote);
+    const { support, readOnlySession } = routingState();
+    return channelRoutingDocument(remote, support, readOnlySession);
   };
   return {
-    key: resource.client.key,
-    subscribe: resource.subscribeRemote,
+    key: client.key,
+    async confirm(signal) {
+      if (shownOwnerProfile() || !supportsThreadRouting(resource.snapshot().remote ?? {})) return;
+      checked = undefined;
+      profileChanged?.();
+      const profile = await client.read<RoutingProfile>("/assistant", { signal }).catch(() => undefined);
+      if (!signal?.aborted && profile?.manager === client.managerId) {
+        checked = profile;
+        profileChanged?.();
+      }
+    },
+    subscribe(listener) {
+      let previous = routingState();
+      profileChanged = () => {
+        const next = routingState();
+        if (next.support === previous.support && next.readOnlySession === previous.readOnlySession) return;
+        previous = next;
+        listener();
+      };
+      const stopResource = resource.subscribeRemote(listener);
+      const stopProfile = subscribe(profileChanged);
+      const stopRoster = onRoster(profileChanged);
+      return () => { stopResource(); stopProfile(); stopRoster(); profileChanged = undefined; };
+    },
     read: async () => read(),
     update: async (update) => {
       const remoteAtStart = resource.snapshot().remote;
       if (!remoteAtStart) throw new ConfigurationError("configuration_unavailable");
-      const doc = channelRoutingDocument(remoteAtStart);
+      const { support, readOnlySession } = routingState();
+      const doc = channelRoutingDocument(remoteAtStart, support, readOnlySession);
       const refused = checkUpdate(doc, update);
       if (refused) throw refused;
       const expectedRevision = channelServerRevision(remoteAtStart);
@@ -367,7 +377,8 @@ export function channelRoutingSource(resource: ResourceConfiguration<ChannelDeta
       }
       try {
         const next = await saveChannelFields(resource, "routing", body, (remote) => {
-          const latest = channelRoutingDocument(remote);
+          const latestState = routingState();
+          const latest = channelRoutingDocument(remote, latestState.support, latestState.readOnlySession);
           for (const [id, value] of Object.entries(body)) {
             if (latest.values[id] !== doc.values[id] && latest.values[id] !== value) throw new ConfigurationError("configuration_conflict");
           }
@@ -376,7 +387,8 @@ export function channelRoutingSource(resource: ResourceConfiguration<ChannelDeta
         }, expectedRevision);
         if (!next) throw new ConfigurationError("configuration_unavailable");
         forgetChannels();
-        return channelRoutingDocument(next);
+        const afterState = routingState();
+        return channelRoutingDocument(next, afterState.support, afterState.readOnlySession);
       } catch (e) {
         if (isChannelSettingsMoved(e)) {
           throw new ConfigurationError("configuration_conflict", e instanceof Error ? e.message : "");

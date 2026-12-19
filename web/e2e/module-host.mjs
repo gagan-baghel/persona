@@ -1,6 +1,6 @@
-// Module visibility and lazy loading (#13434), plus the permanent switches in General (#14468).
+// Module visibility, lazy loading, and browser display preferences in integration details.
 // Run against the local mock hub through Vite. The settings matrix covers both themes, two text sizes and all locales.
-// PORT=<hub port> python3 scripts/mock/mock_hub.py; PERSONA_HUB_URL=http://127.0.0.1:<hub port> npx vite --port <web port>
+// MOCK_MANAGERS=1 MOCK_INTEGRATIONS_MATRIX=1 PORT=<hub port> python3 scripts/mock/mock_hub.py; PERSONA_HUB_URL=http://127.0.0.1:<hub port> npx vite --port <web port>
 // node web/e2e/module-host.mjs http://127.0.0.1:<web port> <shots directory> [chromium executable]
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -18,8 +18,8 @@ const watchdog = setTimeout(() => {
 }, 240_000);
 const moduleKey = "persona.modules.off";
 const health = (page) => page.locator("a[href='/health']");
-const featureForm = (page) => page.locator('[data-configuration="features"]');
-const featureSwitch = (page, id) => featureForm(page).locator(`[data-configuration-field="${id}"]`).getByRole("switch");
+const featureSwitch = (page, id) => page.locator(`[data-browser-display-preference="${id}"]`).getByRole("switch");
+const detailUrl = (id) => `${base}/settings?tab=integrations&integration=builtin_module%3A${id}`;
 const catalog = (lang, ns) => JSON.parse(readFileSync(new URL(`../src/i18n/locales/${lang}/${ns}.json`, import.meta.url), "utf8"));
 // the module's own files and strings, as the dev server serves them
 const ofModule = (url) => /\/src\/modules\/health\/(Health|HealthReports|reports)\.tsx?/.test(url) || /catalog=module-health|i18n-catalog:module-health/.test(url);
@@ -31,6 +31,7 @@ try {
       await context.addInitScript(({ on }) => {
         localStorage.setItem("persona.token", "mock");
         localStorage.setItem("persona.language", "en");
+        localStorage.setItem("sidebar.pages", JSON.stringify({ order: [], shown: ["health"], hidden: [] }));
         if (!on) localStorage.setItem("persona.modules.off", '["health"]');
       }, { on });
       const page = await context.newPage();
@@ -59,13 +60,13 @@ try {
 
       await page.goto(`${base}/health/new`);
       if (on) await page.getByText("Health").first().waitFor();
-      else await page.getByText(/no page|not found|doesn.t exist/i).first().waitFor();
+      else await page.getByTestId("health-readonly-note").waitFor();
       await page.waitForTimeout(800);
       await page.screenshot({ path: join(shots, `${tag}-health.png`) });
 
-      await page.goto(`${base}/settings?tab=general`);
+      await page.goto(detailUrl("health"));
       await featureSwitch(page, "health").waitFor();
-      assert.equal(await featureSwitch(page, "health").getAttribute("aria-checked"), String(on), `${tag}: saved choice in General`);
+      assert.equal(await featureSwitch(page, "health").getAttribute("aria-checked"), String(!on), `${tag}: saved browser visibility`);
 
       if (on) assert.ok(requested.length > 0, `${tag}: the module's code and strings load when its page opens`);
       else assert.deepEqual(requested, [], `${tag}: nothing of the module is requested`);
@@ -78,7 +79,7 @@ try {
     const sidebar = catalog(lang, "sidebar");
     const features = catalog(lang, "settings-features");
     const settings = catalog(lang, "settings");
-    const nav = catalog(lang, "settings-nav");
+    const integrationCopy = catalog(lang, "settings-integrations");
     const labels = { health: sidebar.nav_health, voice: features.module_voice, recording: sidebar.module_recording };
     for (const colorScheme of ["light", "dark"]) {
       for (const size of ["standard", "large"]) {
@@ -95,7 +96,7 @@ try {
         page.on("pageerror", (e) => errors.push(String(e)));
         await page.goto(`${base}/settings?tab=labs`);
         await page.locator('[data-configuration-field="renderer"]').waitFor();
-        assert.equal(await featureForm(page).count(), 0, `${tag}: Labs has no feature switches`);
+        assert.equal(await page.locator("[data-browser-display-preference]").count(), 0, `${tag}: Labs has no browser display preferences`);
         assert.equal(await page.locator("html").getAttribute("lang"), lang);
         assert.equal(await page.locator("html").getAttribute("data-text-size"), size === "large" ? size : null);
         assert.equal(await page.locator("html").evaluate((el) => el.classList.contains("dark")), colorScheme === "dark");
@@ -104,58 +105,45 @@ try {
         }
 
         const search = page.getByRole("textbox", { name: settings.search_settings });
-        const navigation = page.getByRole("navigation", { name: settings.categories });
-        const landed = async (anchor) => {
-          await page.getByRole("region", { name: nav.tab_general }).waitFor();
-          await page.waitForFunction((anchor) => {
-            const target = document.querySelector(`[data-settings-group="${anchor}"], [data-settings-row="${anchor}"]`);
-            return (target?.matches("[data-settings-row]") ? target : target?.firstElementChild)?.style.boxShadow;
-          }, anchor);
-        };
-        const jump = async (label, anchor) => {
+        const jump = async (label, id) => {
           await search.fill(label);
-          await navigation.getByRole("button")
-            .filter({ has: page.getByText(nav.tab_general, { exact: true }) })
+          await page.locator(".sv2-search-result")
             .filter({ has: page.getByText(label, { exact: true }) })
-            .click();
-          await landed(anchor);
+            .first().click();
+          await page.waitForURL(url => url.searchParams.get("integration") === `builtin_module:${id}`);
+          await featureSwitch(page, id).waitFor();
         };
         for (const [id, label] of Object.entries(labels)) {
-          await jump(label, `configuration-features-${id}`);
-          assert.equal(await featureSwitch(page, id).getAttribute("aria-label"), label);
-          assert.equal(await featureSwitch(page, id).getAttribute("aria-checked"), "true");
+          await jump(label, id);
+          assert.equal(await featureSwitch(page, id).getAttribute("aria-label"), integrationCopy.hide_in_browser_title);
+          assert.equal(await featureSwitch(page, id).getAttribute("aria-checked"), "false");
         }
-        await search.fill(features.area_features);
-        await search.press("Enter");
-        await landed("configuration-features-modules");
-        await page.waitForFunction(() => {
-          const group = document.querySelector('[data-settings-group="configuration-features-modules"]');
-          return group && !group.firstElementChild.style.boxShadow;
-        });
-        await featureForm(page).evaluate((el) => el.scrollIntoView({ block: "center" }));
-        assert.ok(await featureForm(page).evaluate((el) => el.scrollWidth <= el.clientWidth), `${tag}: feature form fits its column`);
-        await page.screenshot({ path: join(shots, `${tag}-general.png`) });
+        const prefs = page.locator('[data-browser-display-preference="recording"]');
+        await prefs.scrollIntoViewIfNeeded();
+        assert.ok(await prefs.evaluate((el) => el.scrollWidth <= el.clientWidth), `${tag}: browser preference fits its column`);
+        await page.screenshot({ path: join(shots, `${tag}-recording-detail.png`) });
 
         if (lang === "en" && size === "standard" && colorScheme === "light") {
           const other = await context.newPage();
           other.on("pageerror", (e) => errors.push(String(e)));
-          await other.goto(`${base}/settings?tab=general`);
-          for (const id of Object.keys(labels)) {
+          for (const [id, label] of Object.entries(labels)) {
+            await other.goto(detailUrl(id));
+            await jump(label, id);
             const toggle = featureSwitch(page, id);
             await toggle.click();
-            await featureSwitch(other, id).and(other.locator('[aria-checked="false"]')).waitFor();
-            assert.equal(await page.evaluate((key) => localStorage.getItem(key), moduleKey), JSON.stringify([id]));
-            // A switched-off module still has its own search result so the user can turn it back on.
-            await jump(labels[id], `configuration-features-${id}`);
-            await toggle.click();
             await featureSwitch(other, id).and(other.locator('[aria-checked="true"]')).waitFor();
+            assert.equal(await page.evaluate((key) => localStorage.getItem(key), moduleKey), JSON.stringify([id]));
+            // A hidden browser interface remains findable through its own detail.
+            await jump(label, id);
+            await toggle.click();
+            await featureSwitch(other, id).and(other.locator('[aria-checked="false"]')).waitFor();
             assert.equal(await page.evaluate((key) => localStorage.getItem(key), moduleKey), null);
           }
           console.log("all three switches persist and sync across two tabs");
         }
         assert.deepEqual(errors, [], `${tag}: page errors`);
         await context.close();
-        console.log(`${tag}: localized controls and search destinations, General and Labs verified`);
+        console.log(`${tag}: localized integration controls, search destinations, and Labs verified`);
       }
     }
   }

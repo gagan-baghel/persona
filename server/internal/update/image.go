@@ -1,6 +1,7 @@
 package update
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -73,7 +73,7 @@ func (im Image) base() string {
 }
 
 // ErrPrivate: the registry wants credentials for the image (a private package).
-var ErrPrivate = errors.New("镜像是私有的，hub 查不了")
+var ErrPrivate = errors.New("镜像是私有的，Persona 服务器查不了")
 
 // LatestVersion asks the registry for the image's tags and returns the newest release among them (X.Y.Z, no
 // pre-releases, edge or sha-…); "" when it has none. token is a read token for a private image ("" for none).
@@ -131,7 +131,10 @@ func listTags(ctx context.Context, client *http.Client, im Image, token string) 
 			return nil, fmt.Errorf("registry 的标签列表读不懂：%w", err)
 		}
 		tags = append(tags, body.Tags...)
-		next = nextPage(res.Header.Get("Link"), next)
+		next, err = nextPage(res.Header.Values("Link"), next)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return tags, nil
 }
@@ -205,33 +208,205 @@ func pullToken(ctx context.Context, client *http.Client, challenge, token string
 	return body.Token, nil
 }
 
-// nextPage reads `Link: </v2/…/tags/list?last=x&n=1000>; rel="next"`, relative to the page it came with.
-func nextPage(link, current string) string {
-	if !strings.Contains(link, `rel="next"`) {
-		return ""
-	}
-	start, end := strings.Index(link, "<"), strings.Index(link, ">")
-	if start < 0 || end <= start {
-		return ""
+// nextPage extracts the RFC 8288 rel="next" target from Link headers, resolves it against current, and enforces
+// same-origin so registry bearer credentials are never sent to another host, port, or scheme.
+func nextPage(links []string, current string) (string, error) {
+	target := findNextLink(links)
+	if target == "" {
+		return "", nil
 	}
 	base, err := url.Parse(current)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("invalid registry page URL: %w", err)
 	}
-	ref, err := url.Parse(link[start+1 : end])
+	ref, err := url.Parse(target)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("invalid registry next link %q: %w", target, err)
 	}
-	return base.ResolveReference(ref).String()
+	resolved := base.ResolveReference(ref)
+	if !sameOrigin(base, resolved) {
+		return "", fmt.Errorf("registry next link %q leaves origin %s", target, base.Host)
+	}
+	return resolved.String(), nil
 }
 
-// version is X.Y.Z with an optional pre-release (1.3.0-rc1).
+func findNextLink(headers []string) string {
+	for _, h := range headers {
+		if target := parseNextLinkHeader(h); target != "" {
+			return target
+		}
+	}
+	return ""
+}
+
+func parseNextLinkHeader(s string) string {
+	for i := 0; i < len(s); {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == ',') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		if s[i] != '<' {
+			i = skipToLinkComma(s, i)
+			continue
+		}
+		end := strings.IndexByte(s[i+1:], '>')
+		if end < 0 {
+			break
+		}
+		uri := strings.TrimSpace(s[i+1 : i+1+end])
+		i += end + 2
+		seenRel := false
+		isNext := false
+		for i < len(s) {
+			for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+				i++
+			}
+			if i >= len(s) {
+				break
+			}
+			if s[i] == ',' {
+				i++
+				break
+			}
+			if s[i] != ';' {
+				i = skipToLinkComma(s, i)
+				break
+			}
+			i++
+			for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+				i++
+			}
+			nameStart := i
+			for i < len(s) && s[i] != '=' && s[i] != ';' && s[i] != ',' {
+				i++
+			}
+			name := strings.TrimSpace(s[nameStart:i])
+			val := ""
+			if i < len(s) && s[i] == '=' {
+				i++
+				for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+					i++
+				}
+				if i < len(s) && s[i] == '"' {
+					i++
+					var b strings.Builder
+					for i < len(s) && s[i] != '"' {
+						if s[i] == '\\' && i+1 < len(s) {
+							i++
+						}
+						b.WriteByte(s[i])
+						i++
+					}
+					if i < len(s) && s[i] == '"' {
+						i++
+					}
+					val = b.String()
+				} else {
+					valStart := i
+					for i < len(s) && s[i] != ';' && s[i] != ',' {
+						i++
+					}
+					val = strings.TrimSpace(s[valStart:i])
+				}
+			}
+			if !seenRel && strings.EqualFold(name, "rel") {
+				seenRel = true
+				for _, tok := range strings.Fields(val) {
+					if strings.EqualFold(tok, "next") {
+						isNext = true
+						break
+					}
+				}
+			}
+		}
+		if isNext && uri != "" {
+			return uri
+		}
+	}
+	return ""
+}
+
+func skipToLinkComma(s string, i int) int {
+	inQuotes := false
+	inAngle := false
+	for i < len(s) {
+		switch s[i] {
+		case '\\':
+			if inQuotes && i+1 < len(s) {
+				i += 2
+				continue
+			}
+		case '"':
+			if !inAngle {
+				inQuotes = !inQuotes
+			}
+		case '<':
+			if !inQuotes {
+				inAngle = true
+			}
+		case '>':
+			if !inQuotes {
+				inAngle = false
+			}
+		case ',':
+			if !inQuotes && !inAngle {
+				return i + 1
+			}
+		}
+		i++
+	}
+	return i
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil || b.User != nil {
+		return false
+	}
+	sa, sb := strings.ToLower(a.Scheme), strings.ToLower(b.Scheme)
+	if (sa != "http" && sa != "https") || sa != sb {
+		return false
+	}
+	ha, hb := a.Hostname(), b.Hostname()
+	if ha == "" || hb == "" {
+		return false
+	}
+	if ipA, ipB := net.ParseIP(ha), net.ParseIP(hb); ipA != nil || ipB != nil {
+		if ipA == nil || ipB == nil || !ipA.Equal(ipB) {
+			return false
+		}
+	} else if !strings.EqualFold(ha, hb) {
+		return false
+	}
+	return canonicalPort(sa, a.Port()) == canonicalPort(sb, b.Port())
+}
+
+func canonicalPort(scheme, port string) string {
+	if port != "" {
+		return port
+	}
+	switch scheme {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
+}
+
+// version is X.Y.Z with an optional pre-release (1.3.0-rc1, 0.14.0-beta.10).
+// Core segments stay raw ASCII digit strings so comparison never overflows int.
 type version struct {
-	n   [3]int
+	n   [3]string
 	pre string
 }
 
-var versionPattern = lazyre.New(`^v?(\d+)\.(\d+)\.(\d+)(?:-((?:alpha|beta|rc)[0-9.]*))?$`)
+var (
+	versionPattern    = lazyre.New(`^v?(\d+)\.(\d+)\.(\d+)(?:-((?:alpha|beta|rc)[^-]*))?$`)
+	preReleasePattern = lazyre.New(`^(?:alpha|beta|rc)(?:\.?\d+(?:\.\d+)*)?$`)
+)
 
 // parseVersion reads a release version or tag. A build from a branch (git describe: 0.3.0-12-gabc1234-…) is not
 // one: it is newer than the tag it starts with, so it cannot be compared.
@@ -239,7 +414,7 @@ func parseVersion(s string) (version, bool) { return matchVersion(versionPattern
 
 // releasePrefix is the release a version starts with: the release itself (0.5.3), or the vX.Y.Z tag git describe
 // names a build after, the newest one its code contains (v0.5.3-150-gc0908bfa8-202611141806, deploy.sh).
-var releasePrefix = lazyre.New(`^v?(\d+)\.(\d+)\.(\d+)(?:-((?:alpha|beta|rc)[0-9.]*))?(?:-|$)`)
+var releasePrefix = lazyre.New(`^v?(\d+)\.(\d+)\.(\d+)(?:-((?:alpha|beta|rc)[^-]*))?(?:-|$)`)
 
 // releaseIn reads the release a version starts with (releasePrefix); false for one that names none (dev-…,
 // master-<commit>-…).
@@ -250,24 +425,61 @@ func matchVersion(pattern *lazyre.Regexp, s string) (version, bool) {
 	if m == nil {
 		return version{}, false
 	}
-	var v version
-	for i := range 3 {
-		v.n[i], _ = strconv.Atoi(m[i+1])
+	if m[4] != "" && !preReleasePattern.MatchString(m[4]) {
+		return version{}, false
 	}
-	v.pre = m[4]
-	return v, true
+	return version{n: [3]string{m[1], m[2], m[3]}, pre: m[4]}, true
 }
 
 func (a version) less(b version) bool {
 	for i := range 3 {
-		if a.n[i] != b.n[i] {
-			return a.n[i] < b.n[i]
+		if c := compareDecimal(a.n[i], b.n[i]); c != 0 {
+			return c < 0
 		}
 	}
 	if a.pre == b.pre || a.pre == "" { // a release comes after its pre-releases
 		return false
 	}
-	return b.pre == "" || a.pre < b.pre
+	if b.pre == "" {
+		return true
+	}
+	return comparePreRelease(a.pre, b.pre) < 0
+}
+
+func compareDecimal(a, b string) int {
+	a = strings.TrimLeft(a, "0")
+	b = strings.TrimLeft(b, "0")
+	if len(a) != len(b) {
+		return cmp.Compare(len(a), len(b))
+	}
+	return strings.Compare(a, b)
+}
+
+func comparePreRelease(a, b string) int {
+	stageA, numsA := splitPreRelease(a)
+	stageB, numsB := splitPreRelease(b)
+	if c := strings.Compare(stageA, stageB); c != 0 {
+		return c
+	}
+	for i := 0; i < len(numsA) && i < len(numsB); i++ {
+		if c := compareDecimal(numsA[i], numsB[i]); c != 0 {
+			return c
+		}
+	}
+	return cmp.Compare(len(numsA), len(numsB))
+}
+
+func splitPreRelease(pre string) (stage string, nums []string) {
+	i := 0
+	for i < len(pre) && pre[i] >= 'a' && pre[i] <= 'z' {
+		i++
+	}
+	stage = pre[:i]
+	rest := strings.TrimPrefix(pre[i:], ".")
+	if rest == "" {
+		return stage, nil
+	}
+	return stage, strings.Split(rest, ".")
 }
 
 // NewerVersion says whether release latest is newer than the running version; false when either is not a release

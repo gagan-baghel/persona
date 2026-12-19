@@ -4,8 +4,10 @@ import SwiftUI
 /// Over an Agent's composer once its prompt cache has most likely expired (#18249, `PromptCacheText`, the web's
 /// `PromptCacheNotice`): about how much the next message rewrites and costs, Continue in a New Chat
 /// (`AppModel.continueInNewChat`), Compact First (/compact on its own, when the composer can send) and × (this iPhone
-/// only, until a later reply's cache expires). Sending is never blocked. Nothing shows before the expiry: the timeline
-/// redraws it then. The price is asked once, as the reply bar asks it; the line waits for that answer.
+/// only, until a later reply's cache expires). Sending is never blocked. Nothing shows before the expiry: a task sleeps
+/// until then and shows it, as the web's timer does, and a later reply's expiry hides it again at once. (A
+/// `TimelineView(.explicit([expiry]))` hands its content the expiry itself as the first date, so it showed the line
+/// right after a reply.) The price is asked once, as the reply bar asks it; the line waits for that answer.
 struct PromptCacheNote: View {
     @Environment(AppModel.self) private var model
     let key: SessionKey
@@ -20,6 +22,8 @@ struct PromptCacheNote: View {
     @StoredValue private var dismissed: String
     @State private var price: ModelPrice?
     @State private var priced = false
+    /// The expiry the clock has reached; the line shows only while it is the cache's current expiry.
+    @State private var reached: Date?
     @State private var starting = false
 
     init(key: SessionKey, cache: PromptCache, modelID: String?, compact: (() -> Bool)?, opened: @escaping (SessionKey) -> Void,
@@ -37,11 +41,20 @@ struct PromptCacheNote: View {
 
     var body: some View {
         if let at = PromptCacheText.expiresAt(cache), dismissed != cache.expiresAt {
-            TimelineView(.explicit([at])) { context in
-                if context.date >= at, priced { card }
+            ZStack {
+                if reached == at, priced { card }
             }
+            .task(id: at) { await reach(at) }
             .task(id: catalogID) { await loadPrice() }
         }
+    }
+
+    /// Marks `at` reached once the clock passes it: at once when it already has, else after sleeping until then.
+    private func reach(_ at: Date) async {
+        while Date.now < at {
+            do { try await Task.sleep(for: .seconds(at.timeIntervalSinceNow)) } catch { return }
+        }
+        reached = at
     }
 
     private func loadPrice() async {

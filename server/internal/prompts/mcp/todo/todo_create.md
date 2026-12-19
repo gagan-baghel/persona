@@ -1,4 +1,4 @@
-Record agreed work or reminders now; run work via task_plan. Open title/due duplicates return the existing to-do; edit its bindings via todo_repositories_get/set. Leader chats record work in their direction and complete unassigned work via todo_complete. Bindings are atomic, using repositories_list IDs and revision. No file or progress changes. A result naming an active related Agent means reuse it, not a new dispatch.{{template "shared/mcp_language" .}}
+Record work/reminders; run via task_plan. Reuse the original to-do for the same delivery. Set part_of to the matter root for separate acceptance and after only for start prerequisites. Open title/due duplicates reuse the existing to-do. Repository bindings need IDs and revision.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -9,7 +9,7 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
   "properties": {
     "title": {
       "type": "string",
-      "description": "what is to be done, in a line, in the user's language"
+      "description": "One-line task in user's language."
     },
     "notes": {
       "type": "string",
@@ -17,15 +17,15 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
     },
     "topic_message_id": {
       "type": "string",
-      "description": "Lark message ID supplied in the current prompt."
+      "description": "Lark message ID."
     },
     "due": {
       "type": "string",
-      "description": "YYYY-MM-DD, YYYY-MM-DD HH:MM (local), RFC3339, or 2h/3d."
+      "description": "YYYY-MM-DD, YYYY-MM-DD HH:MM, RFC3339, or 2h/3d."
     },
     "remind": {
       "type": "string",
-      "description": "Future reminder (local/RFC3339 or 30m/2h/1d). Only if asked or urgent."
+      "description": "Future time/30m/2h/1d; only if asked/urgent."
     },
     "priority": {
       "type": "string",
@@ -34,7 +34,7 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
         "normal",
         "low"
       ],
-      "description": "normal when left out"
+      "description": "Default normal."
     },
     "kind": {
       "type": "string",
@@ -42,7 +42,7 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
         "todo",
         "concern"
       ],
-      "description": "todo (default); concern (main chat only) closes only via concern_report."
+      "description": "todo (default); concern (main only, closes via concern_report)."
     },
     "audience": {
       "type": "string",
@@ -50,26 +50,42 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
         "human",
         "autonomous"
       ],
-      "description": "Optional: human or autonomous."
+      "description": "human/autonomous."
     },
     "direction_id": {
+      "type": "string"
+    },
+    "conversation_id": {
       "type": "string",
-      "description": "Optional direction id."
+      "description": "Conversation ID or self."
+    },
+    "waiting_kind": {
+      "type": "string",
+      "enum": [
+        "owner_decision",
+        "owner_action",
+        "external"
+      ]
+    },
+    "waiting_on": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Waited-on target (needs waiting_kind)."
     },
     "project": {
       "type": "string",
-      "description": "Existing kb_list project slug/name; only when clear, no near-duplicates."
+      "description": "KB slug/name."
     },
     "part_of": {
       "type": "string",
-      "description": "Request to-do id this is a piece of; hand out via task_plan todo_id."
+      "description": "Parent request ID."
     },
     "after": {
       "type": "array",
       "items": {
         "type": "string"
       },
-      "description": "With part_of: sibling piece ids it waits for."
+      "description": "To-dos to finish first."
     },
     "repository_bindings": {
       "type": "object",
@@ -144,7 +160,7 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
                     },
                     "title": {
                       "type": "string",
-                      "description": "Plain source title; trim; ≤1024 UTF-8 bytes.",
+                      "description": "Plain title; ≤1024 bytes.",
                       "maxLength": 1024
                     }
                   },

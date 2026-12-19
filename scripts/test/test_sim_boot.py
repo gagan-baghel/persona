@@ -8,10 +8,14 @@ import os
 import signal
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
 from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "app" / "sim-boot.sh"
@@ -155,7 +159,7 @@ class SimBootTests(unittest.TestCase):
         e = {"PATH": ":".join(path + ["/usr/bin", "/bin"]), "HOME": str(self.dir), "FAKE": str(self.dir), "SIM_BOOT_TIMEOUT": "20",
              "SIM_BOOT_LOCK_DIR": str(self.dir / "boot.lock")}
         e.update(env or {})
-        r = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=e, timeout=timeout, cwd=self.dir)
+        r = subprocess.run([host_bash.bash(), str(SCRIPT), *args], capture_output=True, text=True, env=e, timeout=timeout, cwd=self.dir)
         calls = (self.dir / "calls").read_text().splitlines() if (self.dir / "calls").exists() else []
         return r, calls
 

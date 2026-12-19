@@ -1,0 +1,23 @@
+{
+  "title": "更新情報",
+  "open": "更新情報を見る",
+  "auto_popup": "アップデート後に更新情報を表示",
+  "disable_auto": "自動で表示しない",
+  "auto_disabled": "自動表示をオフにしました。「設定 › Persona サーバー」で戻せます。",
+  "summary_pending": "主な変更点をまとめています…",
+  "empty": "更新情報はありません。",
+  "recent_only": "最近の変更を表示しています。",
+  "try_it": "試してみる",
+  "enabled": "有効 ✓",
+  "undo": "有効 · 元に戻す",
+  "open_settings": "設定を開く →",
+  "save_failed": "設定を保存できませんでした。もう一度お試しください。",
+  "load_failed": "更新情報を読み込めませんでした。",
+  "retry": "再試行",
+  "features": "新機能",
+  "fixes": "修正",
+  "performance": "パフォーマンス",
+  "improvements": "改善",
+  "other_changes": "その他の変更",
+  "pull_request": "GitHub プルリクエスト #{number}"
+}

@@ -1,0 +1,69 @@
+# Quick capture's mappings (internal/assistant/captures, #7891, #13502): taking a capture in and the list
+# (POST and GET /api/v1/assistant/captures), the loop that sorts each capture into a track that takes captures and tags
+# it in one model call, files the ones it is sure of into that track's inbox/ on the assistant's computer and pushes
+# that it did, and the briefing's quick-capture lines. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set captures.go,capture_sort.go,capture_brief.go \
+#     -state captures -field zzcaptures -to internal/assistant/captures \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/captures.map rewrite
+# It runs without -tests: the root's captures_test.go and storage_checks_test.go stay in the root and are edited by
+# hand (below), so the tool exports no test-only name.
+# The rewrite moves the three files (git mv), turns s.store, s.lang, s.location, s.call, s.device and s.logf into Host
+# methods and the other Service members into Host methods, maps clip and oneLine to textfmt, exports what the rest of
+# the package calls, and rewrites the callers. Then the hand edits, which the move's commit lists:
+# - The root keeps capture_sort.go as its side, the file service.go, service_run.go and card_layers.go name for what
+#   stays (the wake's type, the loop's forwarder, the push's card source): captureWork, the type of the Service's
+#   captures field, is an alias of the component's Work (the rewrite's captureWork, renamed), so service.go's field
+#   stays as it is; quickCaptures() makes the component on each use from a Host adapter and that field (the Service
+#   already has a field named captures, so the accessor is not); captureRoutes (service.go) and captureLoop
+#   (service_run.go) are one-line forwarders; trackRow is a registered track as the component reads it
+#   (track_registry.go's trackEntry as it is, track_space.go's trackRel as its Dir); and the adapter capturesHost, with
+#   the Service in a field.
+# - service.go and service_run.go come back from the commit before the move (git checkout); service.go's comment on
+#   s.captureRoutes() names captures/captures.go. modules_ports.go calls s.quickCaptures().BriefLines itself.
+#   The generated zzcaptures_wire.go goes.
+# - The Host: platform.Routes, and the six methods of platform.Base the component uses (Store, Lang, Location, Call,
+#   Device and Logf), named on the Host rather than embedding the whole base, so the adapter forwards six methods
+#   instead of carrying a wrapper for each of the base's. The tool's Settings becomes OwnMachine (the settings'
+#   machine), its PhysicalDevices becomes TrackInboxNode (the root's trackInboxNode, whose nodeAnnouncer assertion
+#   stays in the root adapter), and SpaceTrack and Track answer a Track, the component's interface, instead of the
+#   root's trackEntry; UserOnly and NormalCategories are the root's userOnly and normalCategories. The push goes
+#   through PushCaptureSorted, whose root side keeps withCard and cardCaptureSorted, where
+#   TestAllAssistantPushesTagCardSource reads them.
+# - In the component, trackEntry is the Track interface: its fields become its methods (Slug, Title, Description,
+#   DefaultCategories, CaptureTarget for Config.CaptureTarget, Dir for trackRel), a missing track is nil; captureLine
+#   takes the track's slug and title, so the briefing's line for a track the registry no longer has passes its slug
+#   and no title (it built a trackEntry with only the slug). jsonModel is the component's own one-method interface
+#   (the root's done.go keeps its own), and sortCaptureWith a method, since it normalizes the answer's categories
+#   through the Host. Every method's receiver is s, as the rewrite named those whose capture is c.
+# - captures/host.go (the package doc, the layer, the Host, Track, Component and New), captures/shared.go (the copy of
+#   randomHex, naming the root file it copies), captures/hooks.go (what the root's tests reach: a round on a store, a
+#   round's batch and the tries a capture gets, and copies of the kinds and statuses the store's CHECKs hold).
+# - The root's tests: TestCaptureSortPrompt keeps the prompt's golden (testdata/prompts/capture_sort.golden, on
+#   prompts.RenderCaptureSort); the rest of it, the sorting call (the note cut, the user message, the system prompt,
+#   the answer kept), moves into captures/capture_sort_test.go as TestCaptureSortCall on a Host that only normalizes
+#   categories and tracks that have only a slug. The other tests stay: they run quick capture through a whole Service
+#   (the fake hub's capture.sort answers and inbox writes, the track registry, the pushes) and reach it through
+#   s.quickCaptures() and the hooks. TestStorageChecksMatchTheCode reads the kinds and statuses through the hooks.
+# - Text that named the moved files: healthtell/host.go and healthtell/shared.go, briefingadapt/card.go,
+#   modules/recording/fakehub_test.go, models/models.go, fake_test.go, docs/assistant/health.md and
+#   docs/assistant/prompts.md name the package.
+#
+# What stays in the root, and why: capture_sort.go's side (above); the tests (above). service.go, service_run.go and
+# card_layers.go name the root's capture_sort.go for what stays there; a migration's comment names it too, and a
+# migration does not change. The debt: the captureLoop forwarder until service_run.go calls the component itself.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host handle Handle
+host trackEntryOf Track
+
+# Root objects: shared packages, the Host, and the component's own copies of the root's small helpers.
+ident modelUnconfigured ai.IsNotConfigured github.com/nwverse/persona/server/internal/ai
+ident normalCategories c.host.NormalCategories
+ident userOnly c.host.UserOnly
+ident randomHex randomHex
+ident jsonModel jsonModel
+
+# The exported names of what the rest of the package uses.
+export captureBriefLines BriefLines
+export captureLoop Loop
+export captureRoutes Routes

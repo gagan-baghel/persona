@@ -21,9 +21,9 @@ type instRecords struct {
 	ptr, srv, txt *record
 }
 
-// group sorts the records of m (answers and additionals) by instance of typ, in first-seen order, and returns the
-// address records separately.
-func group(m *message, typ name) (insts []*instRecords, addrs []record) {
+// group indexes answers and additionals by instance in first-seen order.
+func group(m *message, typ name, addrs []*record) ([]*instRecords, []*record) {
+	var insts []*instRecords
 	byKey := map[string]*instRecords{}
 	get := func(label string) *instRecords {
 		k := asciiLower(label)
@@ -47,6 +47,9 @@ func group(m *message, typ name) (insts []*instRecords, addrs []record) {
 				if len(r.name) != len(typ)+1 || !r.name[1:].equal(typ) {
 					continue
 				}
+				if r.typ == typeSRV && r.ttl > 0 && (r.port == 0 || len(r.target) == 0) {
+					continue
+				}
 				g := get(r.name[0])
 				if r.typ == typeSRV {
 					g.srv = r
@@ -54,7 +57,7 @@ func group(m *message, typ name) (insts []*instRecords, addrs []record) {
 					g.txt = r
 				}
 			case typeA, typeAAAA:
-				addrs = append(addrs, *r)
+				addrs = append(addrs, r)
 			}
 		}
 	}
@@ -73,43 +76,25 @@ func clampTTL(ttl uint32) time.Duration {
 
 // instance is what the browser knows about one instance, gathered over several messages.
 type instance struct {
-	label       string
-	ttl         time.Duration
-	expire      time.Time // the instance is dropped (and reported gone) after this
-	hasLiveness bool      // true once PTR or SRV has set the authoritative instance lifetime
-	host        name      // nil until an SRV arrives
-	port        uint16
-	txt         map[string]string
-	addrs       map[netip.Addr]time.Time // address -> expiry
-	seen        time.Time
-	asked       time.Time // last follow-up query for missing records
-	reported    *Entry    // what Found last got; nil if never reported
-}
-
-func (in *instance) setLiveness(exp time.Time) {
-	if !in.hasLiveness {
-		in.expire = exp
-		in.hasLiveness = true
-	} else {
-		in.expire = later(in.expire, exp)
-	}
+	label    string
+	ttl      time.Duration
+	expire   time.Time // the instance is dropped (and reported gone) after this
+	host     name      // nil until an SRV arrives
+	port     uint16
+	txt      map[string]string
+	rawTXT   string                   // immutable TXT RDATA, without the per-element slice
+	addrs    map[netip.Addr]time.Time // address -> expiry
+	seen     time.Time
+	asked    time.Time // last follow-up query for missing records
+	reported *Entry    // what Found last got; nil if never reported
 }
 
 func (in *instance) entry() Entry {
-	e := Entry{
-		Instance: in.label,
-		Port:     int(in.port),
-		TXT:      maps.Clone(in.txt),
-		TTL:      in.ttl,
-		Seen:     in.seen,
-	}
+	e := Entry{Instance: in.label, Port: int(in.port), TXT: maps.Clone(in.txt), TTL: in.ttl, Seen: in.seen}
 	if in.host != nil {
 		e.Host = in.host.String()
 	}
-	for a := range in.addrs {
-		e.Addrs = append(e.Addrs, a)
-	}
-	slices.SortFunc(e.Addrs, netip.Addr.Compare)
+	e.Addrs = slices.SortedFunc(maps.Keys(in.addrs), netip.Addr.Compare)
 	return e
 }
 
@@ -126,22 +111,74 @@ func sameContent(a, b Entry) bool {
 		slices.Equal(a.Addrs, b.Addrs) && maps.Equal(a.TXT, b.TXT)
 }
 
-// browser caches the instances of one service type across messages and decides when to report them.
-// It is not safe for concurrent use; Run drives it from one goroutine.
+// A single Run goroutine owns the discovery cache.
 type browser struct {
-	typ   name
-	self  string // our own instance label, lowercased; its records are ignored
-	insts map[string]*instance
+	typ     name
+	self    string // our own instance label, lowercased; its records are ignored
+	insts   map[string]*instance
+	hosts   map[hostKey][]*instance
+	renewed func(Entry)
 }
 
 func newBrowser(typ name, self string) *browser {
-	return &browser{typ: typ, self: asciiLower(self), insts: map[string]*instance{}}
+	return &browser{typ: typ, self: asciiLower(self), insts: map[string]*instance{},
+		hosts: map[hostKey][]*instance{}}
 }
 
-// apply takes in one response. zone is the name of the interface it came in on (for IPv6 link-local addresses).
-// It returns the entries to report (new, changed or gone) and the questions to ask for records still missing.
+// Two-label hosts use folded labels directly; longer names use escaped presentation form.
+type hostKey struct{ label, domain string }
+
+func indexHost(n name) hostKey {
+	if len(n) == 2 {
+		return hostKey{asciiLower(n[0]), asciiLower(n[1])}
+	}
+	return hostKey{domain: asciiLower(n.String())}
+}
+
+func (b *browser) setHost(in *instance, host name) {
+	if !in.host.equal(host) {
+		if in.host != nil {
+			k := indexHost(in.host)
+			members := b.hosts[k]
+			i := slices.Index(members, in)
+			members = slices.Delete(members, i, i+1)
+			if len(members) == 0 {
+				delete(b.hosts, k)
+			} else {
+				b.hosts[k] = members
+			}
+			clear(in.addrs)
+		}
+		if host != nil {
+			k := indexHost(host)
+			b.hosts[k] = append(b.hosts[k], in)
+		}
+	}
+	in.host = host
+}
+
+func (b *browser) forget(found []Entry, key string, in *instance, now time.Time) []Entry {
+	if in.reported != nil {
+		found = append(found, in.goodbye(now))
+	}
+	b.setHost(in, nil)
+	delete(b.insts, key)
+	return found
+}
+
+// The comparison snapshot is private. Found callbacks own their TXT and address slices.
+func (in *instance) publish(e Entry) Entry {
+	snapshot := e
+	snapshot.TXT = in.txt // TXT maps are replaced, never edited in place
+	in.reported = &snapshot
+	e.Addrs = slices.Clone(e.Addrs)
+	return e
+}
+
+// apply merges one response, scopes link-local addresses, and schedules reports and missing-record queries.
 func (b *browser) apply(m *message, zone string, now time.Time) (found []Entry, follow []question) {
-	groups, addrs := group(m, b.typ)
+	var addrBuf [8]*record
+	groups, addrs := group(m, b.typ, addrBuf[:0])
 	touched := map[*instance]bool{}
 	for _, g := range groups {
 		key := asciiLower(g.label)
@@ -149,18 +186,10 @@ func (b *browser) apply(m *message, zone string, now time.Time) (found []Entry, 
 			continue
 		}
 		in := b.insts[key]
-		if g.gone() {
+		pendingGoodbye := g.ptr == nil && g.srv == nil && g.txt.ttl == 0 && (in == nil || in.ttl == 0)
+		if g.gone() || pendingGoodbye {
 			if in != nil {
-				if in.reported != nil {
-					found = append(found, in.goodbye(now))
-				}
-				delete(b.insts, key)
-			}
-			continue
-		}
-		if g.ptr == nil && g.srv == nil && g.txt != nil && g.txt.ttl == 0 && (in == nil || !in.hasLiveness) {
-			if in != nil {
-				delete(b.insts, key)
+				found = b.forget(found, key, in, now)
 			}
 			continue
 		}
@@ -171,72 +200,102 @@ func (b *browser) apply(m *message, zone string, now time.Time) (found []Entry, 
 			in = &instance{addrs: map[netip.Addr]time.Time{}}
 			b.insts[key] = in
 		}
+		changed := in.label != g.label
 		in.label = g.label
 		in.seen = now
-		if g.ptr != nil {
-			in.ttl = clampTTL(g.ptr.ttl)
-			in.setLiveness(now.Add(in.ttl))
+		if in.ttl == 0 && (g.ptr != nil || g.srv != nil) {
+			in.expire = now // first authoritative lifetime replaces any pending TXT expiry
+		}
+		for _, r := range []*record{g.srv, g.ptr} {
+			if r != nil {
+				in.ttl = clampTTL(r.ttl) // PTR supplies the public TTL when both are present
+				in.expire = later(in.expire, now.Add(in.ttl))
+			}
 		}
 		if g.srv != nil {
-			if in.host != nil && !in.host.equal(g.srv.target) {
-				clear(in.addrs) // moved to another host: its old addresses no longer apply
-			}
-			in.host = g.srv.target
+			changed = changed || !slices.Equal(in.host, g.srv.target) || in.port != g.srv.port
+			b.setHost(in, g.srv.target)
 			in.port = g.srv.port
-			ttl := clampTTL(g.srv.ttl)
-			if g.ptr == nil {
-				in.ttl = ttl
-			}
-			in.setLiveness(now.Add(ttl))
 		}
 		if g.txt != nil {
 			if g.txt.ttl == 0 {
-				in.txt = nil
+				changed = changed || len(in.txt) != 0
+				in.rawTXT, in.txt = "", nil
 			} else {
-				in.txt = decodeTXT(g.txt.txt)
-				if !in.hasLiveness {
+				if in.rawTXT != g.txt.txt {
+					txt := decodeTXT(g.txt.txt)
+					changed = changed || !maps.Equal(in.txt, txt)
+					in.rawTXT, in.txt = g.txt.txt, txt
+				}
+				if in.ttl == 0 {
 					in.expire = later(in.expire, now.Add(clampTTL(g.txt.ttl)))
 				}
 			}
 		}
-		touched[in] = true
+		touched[in] = changed
 	}
 	for _, a := range addrs {
 		addr := a.addr
 		if addr.Is6() && addr.IsLinkLocalUnicast() && zone != "" {
 			addr = addr.WithZone(zone)
 		}
-		for _, in := range b.insts {
-			if in.host == nil || !in.host.equal(a.name) {
+		for _, in := range b.hosts[indexHost(a.name)] {
+			_, existed := in.addrs[addr]
+			changed := false
+			if a.ttl == 0 {
+				if !existed {
+					continue
+				}
+				delete(in.addrs, addr)
+				changed = true
+			} else if existed || len(in.addrs) < maxHostAddrs {
+				in.addrs[addr] = now.Add(clampTTL(a.ttl))
+				changed = !existed
+			} else {
 				continue
 			}
-			if a.ttl == 0 {
-				delete(in.addrs, addr)
-			} else if _, ok := in.addrs[addr]; ok || len(in.addrs) < maxHostAddrs {
-				in.addrs[addr] = now.Add(clampTTL(a.ttl))
-			}
-			touched[in] = true
+			in.seen = now
+			touched[in] = touched[in] || changed
 		}
 	}
-	for in := range touched {
-		if in.host == nil || len(in.addrs) == 0 {
-			if now.Sub(in.asked) >= followEvery {
-				in.asked = now
-				if in.host == nil {
-					n := append(name{in.label}, b.typ...)
-					follow = append(follow, question{name: n, typ: typeSRV, class: classIN}, question{name: n, typ: typeTXT, class: classIN})
-				} else {
-					follow = append(follow, question{name: in.host, typ: typeA, class: classIN}, question{name: in.host, typ: typeAAAA, class: classIN})
-				}
-			}
+	var missing []*instance
+	for in, changed := range touched {
+		if (in.host == nil || len(in.addrs) == 0) && now.Sub(in.asked) >= followEvery {
+			in.asked = now
+			missing = append(missing, in)
 		}
 		if in.host == nil {
 			continue // not reportable until the SRV is known
 		}
-		if e := in.entry(); in.reported == nil || !sameContent(*in.reported, e) {
-			in.reported = &e
-			found = append(found, e)
+		if in.reported == nil || changed {
+			if e := in.entry(); in.reported == nil || !sameContent(*in.reported, e) {
+				found = append(found, in.publish(e))
+				continue
+			}
 		}
+		// Coalesce duplicate packets but renew the caller's lease while advertisements continue.
+		if b.renewed != nil && now.Sub(in.reported.Seen) >= min(time.Minute, in.ttl/2) {
+			in.reported.Seen, in.reported.TTL = in.seen, in.ttl
+			e := *in.reported
+			e.Addrs, e.TXT = slices.Clone(e.Addrs), maps.Clone(e.TXT)
+			b.renewed(e)
+		}
+	}
+	// A host shared by several instances needs just one A/AAAA query pair.
+	slices.SortFunc(missing, func(a, b *instance) int { return strings.Compare(asciiLower(a.label), asciiLower(b.label)) })
+	askedHosts := map[hostKey]bool{}
+	for _, in := range missing {
+		n, first, second := in.host, typeA, typeAAAA
+		if n == nil {
+			n, first, second = append(name{in.label}, b.typ...), typeSRV, typeTXT
+		} else {
+			key := indexHost(n)
+			if askedHosts[key] {
+				continue
+			}
+			askedHosts[key] = true
+		}
+		follow = append(follow, question{n, first, classIN}, question{n, second, classIN})
 	}
 	sortEntries(found)
 	return found, follow
@@ -246,10 +305,7 @@ func (b *browser) apply(m *message, zone string, now time.Time) (found []Entry, 
 func (b *browser) sweep(now time.Time) (found []Entry) {
 	for key, in := range b.insts {
 		if !now.Before(in.expire) {
-			if in.reported != nil {
-				found = append(found, in.goodbye(now))
-			}
-			delete(b.insts, key)
+			found = b.forget(found, key, in, now)
 			continue
 		}
 		changed := false
@@ -260,10 +316,7 @@ func (b *browser) sweep(now time.Time) (found []Entry) {
 			}
 		}
 		if changed && in.reported != nil {
-			if e := in.entry(); !sameContent(*in.reported, e) {
-				in.reported = &e
-				found = append(found, e)
-			}
+			found = append(found, in.publish(in.entry()))
 		}
 	}
 	sortEntries(found)

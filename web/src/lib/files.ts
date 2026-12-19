@@ -2,6 +2,7 @@
 // "Files" / Git; iOS: FilesPane, GitPane, FileViewer, Persona/Code). No DOM here: tested in files.test.ts.
 
 import { BASE } from "./base";
+import { PATH_LINE_END } from "./path-refs";
 import { decodeURIComponentSafe } from "./uri";
 
 // ── wire types (docs/protocol/protocol.md: /machines/{mid}/fs, /file, /git/*) ─────────
@@ -63,6 +64,8 @@ export interface FileContent {
   /** Asked with stream=1 and binary: no `data`; the bytes come from fileDownloadURL (Range), `revision` pins them. */
   stream?: boolean;
   revision?: string;
+  /** Optional client-only override URL (used by archive entry previews to reuse Office/Workbook viewers). */
+  download_url?: string;
 }
 
 export interface GitFile {
@@ -161,7 +164,7 @@ export function below(root: string, path: string): string[] | null {
 
 /** Whether `ref` starts with a Windows drive letter and separator (`C:\…` or `C:/…`). */
 export function isWindowsDrivePath(ref: string): boolean {
-  return /^[A-Za-z]:[\\/]/.test(ref.trim());
+  return /^[A-Za-z]:[\\/]/.test(decodeURIComponentSafe(ref.trim()));
 }
 
 /** Whether `ref` is an internal hub API route (`/api/v1/…` or `${BASE}/api/v1/…`), not a local file path. */
@@ -175,21 +178,34 @@ function isHubRoutePath(ref: string): boolean {
   return false;
 }
 
-/** Line number from a Markdown link fragment (`#L12` or `#L12-L20`), or undefined. */
+/** Windows file URIs name files on the target node, never on the browser's computer. */
+export function windowsFilePath(ref: string): string {
+  if (!/^file:\/\//i.test(ref)) return "";
+  try {
+    const url = new URL(ref);
+    if (url.hostname) return "";
+    const path = decodeURIComponent(url.pathname).replace(/^\/(?=[A-Za-z]:[\\/])/, "");
+    return /^[A-Za-z]:[\\/]/.test(path) ? path : "";
+  } catch {
+    return "";
+  }
+}
+
+/** First line from a source suffix (`:12[:5]`, `:12-20,30-40`) or Markdown fragment (`#L12[-L20]`). */
 export function linkLine(ref: string): number | undefined {
-  const hash = ref.indexOf("#");
-  if (hash < 0) return undefined;
-  const m = /^#L(\d{1,7})(?:-L?\d{1,7})?$/i.exec(ref.slice(hash).trim());
-  const n = m ? Number(m[1]) : 0;
+  const r = ref.trim().replace(/^<|>$/g, "");
+  const hash = r.indexOf("#");
+  const m = hash < 0 ? null : /^#L(\d{1,7})(?:-L?\d{1,7})?$/i.exec(r.slice(hash));
+  const n = Number((m ?? PATH_LINE_END.exec(r.split(/[?#]/)[0]))?.[1]);
   return n > 0 ? n : undefined;
 }
 
 /** A path a Markdown file refers to (an image, a link), resolved against the file's folder; "" for a web URL / anchor. */
 export function resolveRef(baseDir: string, ref: string): string {
   const trimmed = ref.trim().replace(/^<|>$/g, "");
-  const src = trimmed.split(/[?#]/)[0];
+  const src = trimmed.split(/[?#]/)[0].replace(PATH_LINE_END, "");
   if (!src || !isMachineRef(trimmed)) return "";
-  const path = decodeURIComponentSafe(src);
+  const path = windowsFilePath(src) || decodeURIComponentSafe(src);
   if (WINDOWS_PATH.test(path)) return windowsResolve(path.startsWith("\\\\") ? "\\\\" + path.slice(2).split(/[\\/]+/).slice(0, 2).join("\\") : path.slice(0, 2) + "\\", path.startsWith("\\\\") ? path.slice(2).split(/[\\/]+/).slice(2).join("\\") : path.slice(3));
   if (path.startsWith("~") || path.startsWith("/")) return normalizePath(path);
   if (WINDOWS_PATH.test(baseDir)) return windowsResolve(baseDir, path);
@@ -214,7 +230,7 @@ function windowsResolve(dir: string, rel: string): string {
 export function isMachineRef(ref: string): boolean {
   const r = ref.trim().replace(/^<|>$/g, "");
   if (!r || r.startsWith("#") || r.startsWith("//") || isHubRoutePath(r)) return false;
-  if (isWindowsDrivePath(r)) return true;
+  if (isWindowsDrivePath(r) || windowsFilePath(r)) return true;
   return !/^[a-z][a-z0-9+.-]*:/i.test(r);
 }
 
@@ -398,11 +414,16 @@ const OFFICE_CONVERTED = ["doc", "dot", "ppt", "pps", "rtf", "odt", "odp", "page
 /** Tables: delimited text, and workbooks SheetJS reads (lib/sheets.ts). */
 const DELIMITED_EXTS = ["csv", "tsv", "tab"];
 const WORKBOOK_EXTS = ["xlsx", "xlsm", "xlsb", "xls", "ods", "numbers"];
+export const IMAGE_EXTS = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "svg", "bmp", "tif", "tiff", "ico"];
 
 export function extOf(name: string): string {
   const n = fileName(name).toLowerCase();
   const i = n.lastIndexOf(".");
   return i > 0 ? n.slice(i + 1) : "";
+}
+
+export function isImagePath(path: string): boolean {
+  return IMAGE_EXTS.includes(extOf(path));
 }
 
 /** How the viewer shows a file. */
@@ -441,7 +462,7 @@ export function thumbable(name: string, size: number): boolean {
 /** The icon family of a name in a listing. */
 export function glyphOf(name: string): "image" | "doc" | "data" | "sheet" | "pdf" | "code" | "file" {
   const ext = extOf(name);
-  if (["png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "ico", "svg", "avif", "tiff"].includes(ext)) return "image";
+  if (IMAGE_EXTS.includes(ext)) return "image";
   if (["md", "markdown", "txt", "rst", "log", "rtf"].includes(ext)) return "doc";
   if (["json", "jsonl", "yml", "yaml", "toml", "plist", "xml", "ini", "env", "lock"].includes(ext)) return "data";
   if ([...DELIMITED_EXTS, ...WORKBOOK_EXTS].includes(ext)) return "sheet";

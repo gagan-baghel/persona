@@ -3,11 +3,22 @@ import Testing
 @testable import Persona
 
 struct AttachLayoutTests {
-    @Test func theTabBar() {
-        #expect(AttachLayout.barWidth(tabs: 2, width: 402) == 160)
-        #expect(AttachLayout.barWidth(tabs: 3, width: 402) == 240)
-        #expect(AttachLayout.barWidth(tabs: 6, width: 402) == 358)
-        #expect(AttachLayout.barWidth(tabs: 3, width: 200) == 156)
+    @MainActor @Test func theTwoTabsStartWithMediaAndFiles() {
+        #expect(AttachTab.allCases == [.media, .context])
+        #expect(AttachTab.allCases.map(\.accessibilityID) == ["attach-tab-media", "attach-tab-context"])
+        #expect(AttachLayout.barWidth(width: 402) == 240)
+        #expect(AttachLayout.barWidth(width: 200) == 156)
+        #expect(AttachLayout.barWidth(width: 0) == 0)
+    }
+
+    @MainActor @Test func theContextCardCombinesMentionsAndAllThreePickers() {
+        let actions = AttachContextAction.all(in: nil)
+        #expect(actions == [.mention, .pick(.knowledge), .pick(.todo), .pick(.inbox)])
+        #expect(actions.map(\.id) == [
+            "composer-menu-mention", "attach-context-knowledge", "attach-context-todo", "attach-context-inbox",
+        ])
+        let menu = AttachMenuSection.common(camera: nil, mention: { _ in }, context: { _ in })
+        #expect(menu.flatMap(\.rows).map(\.id) == actions.map(\.id))
     }
 
     /// Three equal square columns that fit the width, on the pixel (#4312): the camera's cell is one of them.

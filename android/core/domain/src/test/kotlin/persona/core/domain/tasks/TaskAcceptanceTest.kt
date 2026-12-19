@@ -42,7 +42,11 @@ class TaskAcceptanceTest {
             readFailure?.let { throw it }
             return delayed?.let { held -> delayed = null; held.await() } ?: rows
         }
-        override suspend fun acceptTask(todoId: String, askedAt: String) { accepted += todoId to askedAt }
+        var acceptFailure: Throwable? = null
+        override suspend fun acceptTask(todoId: String, askedAt: String) {
+            accepted += todoId to askedAt
+            acceptFailure?.let { throw it }
+        }
         val answers = mutableListOf<Triple<String, String, AskAnswer>>()
         var answerFailure: Throwable? = null
         override suspend fun answerTask(todoId: String, askedAt: String, answer: AskAnswer) {
@@ -323,5 +327,36 @@ class TaskAcceptanceTest {
         store.acceptTask(original, { throw it }) { changed++ }; runCurrent()
         assertEquals(1, changed)
         assertEquals(1, api.accepted.size)
+    }
+
+    @Test fun deliveryChangedRefusalEntersAwaitingRecheckWithoutErrorAndReloadsTodos() = runTest {
+        val at = "2026-12-13T08:00:00Z"
+        val task = Todo(
+            id = "task-rc",
+            origin = "main",
+            supervision = Supervision(supervisor = "main", state = "user_check", updatedAt = at),
+            ask = TodoAsk(verdict = "Please verify", askedAt = at),
+        )
+        val refreshed = task.copy(
+            supervision = task.supervision!!.copy(
+                updatedAt = "2026-12-13T08:00:01Z",
+                acceptanceRecheck = AcceptanceRecheck(reason = "links", requestedAt = "2026-12-13T08:00:01Z", queued = true),
+            ),
+        )
+        val deliveryChanged = object : RuntimeException("Delivery changed"), HubCodedFailure {
+            override val status: Int = 422
+            override val code: String = "todo_accept_delivery_changed"
+        }
+        val api = Api(listOf(task)).apply { acceptFailure = deliveryChanged }
+        val store = TasksStore(api, Connection(), backgroundScope)
+        store.reloadTodos(); runCurrent()
+        api.rows = listOf(refreshed)
+        val errors = mutableListOf<Throwable>()
+        store.acceptTask(task, { errors += it }) { fail("unchanged") }
+        runCurrent()
+        assertTrue("422 delivery_changed must reconcile inline rather than calling onError", errors.isEmpty())
+        assertTrue(task.id in store.awaitingAcceptanceRecheck.value)
+        assertEquals("links", store.todos.value.single().supervision?.acceptanceRecheck?.reason)
+        assertEquals(true, store.todos.value.single().supervision?.acceptanceRecheck?.queued)
     }
 }

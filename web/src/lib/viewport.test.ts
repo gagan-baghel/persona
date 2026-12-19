@@ -1,19 +1,22 @@
 // @vitest-environment jsdom
 import { act, createElement, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { enterSends, hasFinePointer, keyboardFrame, keyboardVars, useFinePointer, useKeyboardFrame } from "./viewport";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { enterSends, keyboardFrame, keyboardVars, useKeyboardFrame } from "./viewport";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let host: HTMLDivElement | undefined;
 let root: Root | undefined;
+let cleanUpPointers: (() => void) | undefined;
 
 afterEach(() => {
   if (root) act(() => root!.unmount());
   root = undefined;
   host?.remove();
   host = undefined;
+  cleanUpPointers?.();
+  cleanUpPointers = undefined;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -185,99 +188,141 @@ describe("enterSends", () => {
 });
 
 describe("fine pointer detection", () => {
-  it("follows the query, promotes only for a real mouse move or click, and removes its global listeners", () => {
-    let fine = true;
-    const mediaListeners = new Set<(event: { matches: boolean }) => void>();
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      media: query,
-      get matches() { return query === "(any-pointer: fine)" && fine; },
-      addEventListener(type: string, listener: (event: { matches: boolean }) => void) {
-        if (query === "(any-pointer: fine)" && type === "change") mediaListeners.add(listener);
-      },
-      removeEventListener(type: string, listener: (event: { matches: boolean }) => void) {
-        if (query === "(any-pointer: fine)" && type === "change") mediaListeners.delete(listener);
-      },
-    }));
-    const changeFine = (value: boolean) => {
-      fine = value;
-      act(() => mediaListeners.forEach((listener) => listener({ matches: value })));
-    };
+  let hasFinePointer: typeof import("./viewport").hasFinePointer;
+  let useFinePointer: typeof import("./viewport").useFinePointer;
+  beforeEach(async () => {
+    vi.resetModules();
+    ({ hasFinePointer, useFinePointer } = await import("./viewport"));
+    fine = false;
+    coarse = false;
+    mediaListeners.clear();
     const add = vi.spyOn(window, "addEventListener");
-    const remove = vi.spyOn(window, "removeEventListener");
-    const pointerCalls = (spy: typeof add, type: string) => spy.mock.calls.filter(([name]) => name === type);
-    let renders = 0;
+    cleanUpPointers = () => {
+      for (const [type, listener, options] of add.mock.calls) {
+        if (type === "pointerdown" || type === "pointermove") window.removeEventListener(type, listener, options);
+      }
+    };
+  });
+  let fine = false;
+  let coarse = false;
+  const mediaListeners = new Map<string, Set<() => void>>();
+  const setupMedia = () => vi.stubGlobal("matchMedia", (query: string) => ({
+    media: query,
+    get matches() { return query === "(any-pointer: fine)" ? fine : query === "(pointer: coarse)" && coarse; },
+    addEventListener(type: string, listener: () => void) {
+      if (type !== "change") return;
+      if (!mediaListeners.has(query)) mediaListeners.set(query, new Set());
+      mediaListeners.get(query)!.add(listener);
+    },
+    removeEventListener(type: string, listener: () => void) {
+      if (type === "change") mediaListeners.get(query)?.delete(listener);
+    },
+  }));
+  const changeMedia = (query: string, value: boolean) => act(() => {
+    if (query === "(any-pointer: fine)") fine = value;
+    else coarse = value;
+    mediaListeners.get(query)?.forEach((listener) => listener());
+  });
+  const mount = () => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  };
+
+  it("follows media changes before a press, preferring a coarse primary pointer, and cleans up subscriptions", () => {
+    setupMedia();
+    const add = vi.spyOn(window, "addEventListener");
     const rendered: boolean[] = [];
     function Probe() {
-      renders++;
       rendered.push(useFinePointer());
       return null;
     }
-
-    host = document.createElement("div");
-    document.body.append(host);
-    expect(hasFinePointer()).toBe(true);
-    root = createRoot(host);
+    expect(hasFinePointer()).toBe(false);
+    mount();
     act(() => root!.render(createElement(Probe)));
-    expect(rendered).toEqual([true]);
-    expect(pointerCalls(add, "pointermove")).toHaveLength(0);
-    expect(pointerCalls(add, "pointerdown")).toHaveLength(0);
+    expect(rendered.at(-1)).toBe(false);
+    changeMedia("(any-pointer: fine)", true);
+    expect(hasFinePointer()).toBe(true);
+    expect(rendered.at(-1)).toBe(true);
+    changeMedia("(pointer: coarse)", true);
+    expect(hasFinePointer()).toBe(false);
+    expect(rendered.at(-1)).toBe(false);
+    changeMedia("(pointer: coarse)", false);
+    expect(rendered.at(-1)).toBe(true);
+    expect(add.mock.calls.filter(([type]) => type === "pointerdown")).toHaveLength(1);
+    expect(add.mock.calls.filter(([type]) => type === "pointermove")).toHaveLength(1);
     act(() => root!.unmount());
     root = undefined;
+    expect([...mediaListeners.values()].every((listeners) => listeners.size === 0)).toBe(true);
+  });
 
-    // An imperative caller can start the watch with no hook mounted; a media flip still removes it.
-    changeFine(false);
-    expect(hasFinePointer()).toBe(false);
-    expect(pointerCalls(add, "pointermove")).toHaveLength(1);
-    expect(pointerCalls(add, "pointerdown")).toHaveLength(1);
-    changeFine(true);
-    expect(pointerCalls(remove, "pointermove")).toHaveLength(1);
-    expect(pointerCalls(remove, "pointerdown")).toHaveLength(1);
-    expect(mediaListeners.size).toBe(0);
-
-    changeFine(false);
-    expect(hasFinePointer()).toBe(false);
-    root = createRoot(host);
-    act(() => root!.render(createElement(Probe)));
-    expect(rendered.at(-1)).toBe(false);
-    expect(pointerCalls(add, "pointermove")).toHaveLength(2);
-    expect(pointerCalls(add, "pointerdown")).toHaveLength(2);
-
-    // A mounted hook follows both media changes and restarts the watch if the query becomes coarse again.
-    changeFine(true);
-    expect(rendered.at(-1)).toBe(true);
-    expect(pointerCalls(remove, "pointermove")).toHaveLength(2);
-    expect(pointerCalls(remove, "pointerdown")).toHaveLength(2);
-    changeFine(false);
-    expect(rendered.at(-1)).toBe(false);
-    expect(pointerCalls(add, "pointermove")).toHaveLength(3);
-    expect(pointerCalls(add, "pointerdown")).toHaveLength(3);
-
-    const beforePointer = renders;
-    for (const pointerType of ["touch", "pen"]) {
-      act(() => window.dispatchEvent(new PointerEvent("pointermove", { pointerType })));
-      expect(hasFinePointer()).toBe(false);
-      expect(renders).toBe(beforePointer);
+  it("lets touch and pen override any fine device, then restores mouse behavior even when media queries misreport it", () => {
+    fine = true;
+    coarse = false;
+    setupMedia();
+    const rendered: boolean[] = [];
+    function Probe() {
+      rendered.push(useFinePointer());
+      return null;
     }
-
-    // A click can be the first mouse event. Window capture sees it before the target stops its bubble.
+    mount();
+    act(() => root!.render(createElement(Probe)));
+    expect(hasFinePointer()).toBe(true);
+    // Window capture observes the press even when a card stops propagation.
     const surface = document.createElement("button");
     surface.addEventListener("pointerdown", (event) => event.stopPropagation());
-    host.append(surface);
-    act(() => surface.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "mouse", bubbles: true })));
+    host!.append(surface);
+    const press = (pointerType: string) => act(() => {
+      surface.dispatchEvent(new PointerEvent("pointerdown", { pointerType, bubbles: true }));
+    });
+    for (const [pointerType, expected] of [["touch", false], ["mouse", true], ["pen", false], ["mouse", true]] as const) {
+      press(pointerType);
+      expect(hasFinePointer()).toBe(expected);
+      expect(rendered.at(-1)).toBe(expected);
+      expect(enterSends({ key: "Enter", shiftKey: false }, hasFinePointer())).toBe(expected);
+    }
+    // Windows can report no fine device; a real mouse/trackpad press still wins.
+    changeMedia("(any-pointer: fine)", false);
+    changeMedia("(pointer: coarse)", true);
+    expect(hasFinePointer()).toBe(true);
+    press("touch");
+    expect(hasFinePointer()).toBe(false);
+    press("mouse");
     expect(hasFinePointer()).toBe(true);
     expect(rendered.at(-1)).toBe(true);
-    expect(renders).toBe(beforePointer + 1);
-    expect(pointerCalls(remove, "pointermove")).toHaveLength(3);
-    expect(pointerCalls(remove, "pointerdown")).toHaveLength(3);
-    const afterPromotion = renders;
-    for (const type of ["pointermove", "pointerdown"]) for (const pointerType of ["touch", "mouse"]) {
-      act(() => window.dispatchEvent(new PointerEvent(type, { pointerType })));
-      expect(hasFinePointer()).toBe(true);
+    const beforeRepeat = rendered.length;
+    press("mouse");
+    press("");
+    expect(rendered).toHaveLength(beforeRepeat);
+  });
+
+  it("promotes on mouse movement without a click and ignores touch/pen moves and repeated mouse moves", () => {
+    coarse = true;
+    setupMedia();
+    const rendered: boolean[] = [];
+    function Probe() {
+      rendered.push(useFinePointer());
+      return null;
     }
-    expect(renders).toBe(afterPromotion);
-    expect(pointerCalls(add, "pointermove")).toHaveLength(3);
-    expect(pointerCalls(add, "pointerdown")).toHaveLength(3);
-    expect(pointerCalls(remove, "pointermove")).toHaveLength(3);
-    expect(pointerCalls(remove, "pointerdown")).toHaveLength(3);
+    mount();
+    act(() => root!.render(createElement(Probe)));
+    const pointer = (type: string, pointerType: string) => act(() => {
+      window.dispatchEvent(new PointerEvent(type, { pointerType }));
+    });
+    expect(hasFinePointer()).toBe(false);
+    for (const pointerType of ["touch", "pen"]) pointer("pointermove", pointerType);
+    expect(rendered).toEqual([false]);
+    pointer("pointermove", "mouse");
+    expect(hasFinePointer()).toBe(true);
+    expect(rendered).toEqual([false, true]);
+    for (const pointerType of ["mouse", "touch", "pen"]) pointer("pointermove", pointerType);
+    expect(rendered).toEqual([false, true]);
+    pointer("pointerdown", "pen");
+    expect(hasFinePointer()).toBe(false);
+    pointer("pointermove", "pen");
+    expect(hasFinePointer()).toBe(false);
+    pointer("pointermove", "mouse");
+    expect(hasFinePointer()).toBe(true);
+    expect(rendered).toEqual([false, true, false, true]);
   });
 });

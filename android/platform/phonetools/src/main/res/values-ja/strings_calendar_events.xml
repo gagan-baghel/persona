@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phonetools_todo_calendar_section">To-Doカレンダー</string>
+    <string name="phonetools_todo_calendar_events_title">To-Doカレンダーに端末の予定を表示</string>
+    <string name="phonetools_todo_calendar_events_detail">この端末のカレンダー予定をTo-Doカレンダーに読み取り専用で重ねて表示します。ハブへ送信されることはなく、カレンダーへ書き戻されることもありません。</string>
+    <string name="phonetools_todo_calendar_events_denied">To-Doカレンダーに端末の予定を表示するには、システム設定でカレンダーへのアクセスを許可してください。</string>
+</resources>

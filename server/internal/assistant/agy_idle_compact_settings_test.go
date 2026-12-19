@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -60,10 +62,7 @@ func TestAgyIdleCompactSettingsDefaultsAndPut(t *testing.T) {
 func TestAgyIdleCompactSettingsToolAndNodeConfig(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	for _, c := range []struct{ key, want string }{
 		{"assistant.agy_idle_auto_compact", "true"},
 		{"assistant.agy_idle_auto_compact_minutes", "10"},
@@ -93,7 +92,7 @@ func TestAgyIdleCompactSettingsToolAndNodeConfig(t *testing.T) {
 
 	connectedPolicy := func() assistantwire.AgyIdleCompaction {
 		t.Helper()
-		calls := s.nodeConnectCalls(ctx, "server")
+		calls := s.models().NodeConnectCalls(ctx, "server")
 		for _, call := range calls {
 			if call.Method != "node.configure" || !strings.Contains(string(call.Params), `"agy_idle_compaction"`) {
 				continue // Other node.configure calls carry settings such as the BotMux Owner Union ID.

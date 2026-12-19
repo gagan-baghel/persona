@@ -1,0 +1,240 @@
+{
+  "string": [
+    {
+      "name": "outbound_sender_label",
+      "value": "发送身份"
+    },
+    {
+      "name": "outbound_send_as",
+      "value": "发送身份"
+    },
+    {
+      "name": "outbound_sender_loading",
+      "value": "正在加载发送身份…"
+    },
+    {
+      "name": "outbound_sender_load_failed",
+      "value": "无法加载发送身份，请重试后再发送。"
+    },
+    {
+      "name": "outbound_sender_unavailable_badge",
+      "value": "不可用"
+    },
+    {
+      "name": "outbound_sender_personal_warning",
+      "value": "将以你的个人账号发出（对方看到的是你本人）。"
+    },
+    {
+      "name": "outbound_sender_all_unavailable_allow",
+      "value": "当前没有可用的发送身份，无法允许。"
+    },
+    {
+      "name": "outbound_sender_all_unavailable_send",
+      "value": "当前没有可用的发送身份，无法发送。"
+    },
+    {
+      "name": "outbound_sender_pick_other_allow",
+      "value": "默认发送身份不可用，请先改选其他发送身份后再允许。"
+    },
+    {
+      "name": "outbound_sender_pick_other_send",
+      "value": "默认发送身份不可用，请先改选其他发送身份后再发送。"
+    },
+    {
+      "name": "outbound_sender_pick_required_allow",
+      "value": "请先选择发送身份后再允许。"
+    },
+    {
+      "name": "outbound_sender_pick_required_send",
+      "value": "请先选择发送身份后再发送。"
+    },
+    {
+      "name": "outbound_scope_owner_dm",
+      "value": "个人私聊"
+    },
+    {
+      "name": "outbound_scope_bot_dm",
+      "value": "机器人私聊"
+    },
+    {
+      "name": "outbound_scope_group",
+      "value": "群聊"
+    },
+    {
+      "name": "outbound_card_only",
+      "value": "请点开审批卡片确认发送身份和正文后再允许。"
+    },
+    {
+      "name": "outbound_error_invalid_sender",
+      "value": "所选发送身份不可用，请改选可用身份后重试。"
+    },
+    {
+      "name": "outbound_error_sender_changed",
+      "value": "可用发送身份已变更，请重新确认后再试。"
+    },
+    {
+      "name": "outbound_error_bot_not_in_chat",
+      "value": "机器人不在当前会话中，请改选其他发送身份或先将机器人拉入群聊。"
+    },
+    {
+      "name": "outbound_error_source_signed_out",
+      "value": "该账号已退出登录，请重新连接或改选其他发送身份。"
+    },
+    {
+      "name": "outbound_error_send_refused",
+      "value": "当前发送身份被拒绝发送。"
+    },
+    {
+      "name": "outbound_error_send_unavailable",
+      "value": "当前暂无法发送消息。"
+    },
+    {
+      "name": "outbound_error_edited_text",
+      "value": "编辑后的消息内容不能为空。"
+    },
+    {
+      "name": "invalid_sender_selection",
+      "value": "所选发送身份不可用，请改选可用身份后重试。"
+    },
+    {
+      "name": "invalid_edited_text",
+      "value": "编辑后的消息内容不能为空。"
+    },
+    {
+      "name": "permission_message_label",
+      "value": "待发送内容"
+    },
+    {
+      "name": "permission_edit_placeholder",
+      "value": "允许前可编辑消息正文"
+    },
+    {
+      "name": "permission_edit_text",
+      "value": "编辑正文"
+    },
+    {
+      "name": "permission_done_editing",
+      "value": "完成编辑"
+    },
+    {
+      "name": "permission_reset_text",
+      "value": "恢复原文"
+    },
+    {
+      "name": "permission_edited_text_empty",
+      "value": "消息正文不能为空。"
+    },
+    {
+      "name": "decision_allowed",
+      "value": "已允许"
+    },
+    {
+      "name": "decision_allowed_edited",
+      "value": "已允许（已编辑）"
+    },
+    {
+      "name": "decision_always_allowed",
+      "value": "已始终允许"
+    },
+    {
+      "name": "decision_denied",
+      "value": "已拒绝"
+    },
+    {
+      "name": "decision_denied_reason",
+      "value": "已拒绝：{reason}"
+    },
+    {
+      "name": "items_load_timeout",
+      "value": "加载消息超时。"
+    },
+    {
+      "name": "items_load_failed",
+      "value": "消息加载失败。"
+    },
+    {
+      "name": "items_load_unavailable",
+      "value": "当前对话历史暂不可用。"
+    },
+    {
+      "name": "items_retrying",
+      "value": "正在重试…"
+    },
+    {
+      "name": "items_auto_retrying",
+      "value": "正在自动重试…"
+    },
+    {
+      "name": "voice_lint_hard_block_title",
+      "value": "发送前请核对（{count} 项）"
+    },
+    {
+      "name": "voice_lint_source_label",
+      "value": "原意 / 依据"
+    },
+    {
+      "name": "voice_lint_draft_label",
+      "value": "当前草稿"
+    },
+    {
+      "name": "voice_lint_ack_checkbox",
+      "value": "我已核对以上提醒，确认按当前内容发送"
+    },
+    {
+      "name": "voice_lint_edit_unlocks_note",
+      "value": "修改后的内容会在发送前再次核对。"
+    },
+    {
+      "name": "voice_lint_soft_hints_title",
+      "value": "措辞与长度提示（{count} 条）"
+    },
+    {
+      "name": "voice_lint_auto_fixes_title",
+      "value": "展示前已自动整理格式"
+    },
+    {
+      "name": "voice_lint_auto_fix_cjk_latin_space",
+      "value": "已去掉中英文与数字间的多余空格"
+    },
+    {
+      "name": "voice_lint_auto_fix_trailing_period",
+      "value": "已去掉短消息末尾句号"
+    },
+    {
+      "name": "voice_lint_ack_required",
+      "value": "请先勾选确认以上提醒，或修改消息内容后再允许发送。"
+    },
+    {
+      "name": "approved_text_mismatch",
+      "value": "审批内容与最新草稿不一致，未发送，请核对后重试。"
+    },
+    {
+      "name": "invalid_edit_reason",
+      "value": "当前操作不支持所选原因，请调整后重试。"
+    },
+    {
+      "name": "edit_reason_label",
+      "value": "修改或拒绝原因（可选）"
+    },
+    {
+      "name": "edit_reason_too_long",
+      "value": "太长"
+    },
+    {
+      "name": "edit_reason_tone",
+      "value": "语气不对"
+    },
+    {
+      "name": "edit_reason_fact_error",
+      "value": "事实有误"
+    },
+    {
+      "name": "edit_reason_overstepped",
+      "value": "越权承诺"
+    },
+    {
+      "name": "edit_reason_other",
+      "value": "其他"
+    }
+  ]
+}

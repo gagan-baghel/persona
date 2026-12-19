@@ -79,6 +79,7 @@ struct PersonaPicker: View {
         Group {
             Menu { newCardMenu } label: { newCardLabel } primaryAction: { choosingPhoto = true }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                .tint(.primary)
         }
         .disabled(uploads.loading)
         .accessibilityLabel(String(localized: "New from Photo"))

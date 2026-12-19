@@ -1,10 +1,8 @@
 package node
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,15 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // A new session in Claude's desktop app, started from the phone (docs/integrations/claude-integration.md "New sessions
@@ -32,8 +28,9 @@ import (
 //
 //  1. writes the session with the CLI and no model request: `claude -p --session-id <new id> "/rename <title>"` runs a
 //     local command only, so it needs no sign-in, and the transcript holds the folder and the title the app shows (the
-//     app gives an imported session none of its own: the title is the first message's, or the start's name hint when
-//     the message goes after it, as the apps send it);
+//     app gives an imported session none of its own). The title is a placeholder, the folder's name
+//     (desktopPlaceholderTitle): never the first message, and its manager names the session from that message with the
+//     model once the start has ended (assistant/agentnaming/desktop_start_naming.go, #13728);
 //  2. stamps the start's permission mode on the transcript's user lines (desktopStartMode, stampDesktopMode), the
 //     mode the app imports the session in;
 //  3. asks the app to import it (in the background; the app comes to the front all the same) and waits for its index to
@@ -88,17 +85,7 @@ var (
 // desktopSeedEnv is env without what makes a claude another's: a running Claude Code's variables and the assistant's
 // (agentenv.go), and a config directory of its own, so the transcript is where the app looks (~/.claude).
 func desktopSeedEnv(env []string) []string {
-	drop := map[string]bool{"CLAUDE_CONFIG_DIR": true, "CODEX_HOME": true, "ELECTRON_RUN_AS_NODE": true}
-	for _, k := range assistantOnlyEnvNames() {
-		drop[k] = true
-	}
-	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
-		k, _, _ := strings.Cut(kv, "=")
-		if runtime.GOOS == "windows" {
-			k = strings.ToUpper(k)
-		}
-		return drop[k]
-	})
+	return desktop.SeedEnv(env, assistantOnlyEnvNames())
 }
 
 // desktopKeepsSessions: the desktop app on this computer keeps Claude Code sessions (its index directory is there), so
@@ -160,8 +147,7 @@ func terminalLauncher(launcher, resume string) (string, error) {
 
 // startInDesktopApp starts a new session in the desktop app for a start with its launcher; handled false for any
 // other start. A resume only retries setup of an existing desktop session, without creating a second transcript.
-// nameHint names a new session when the start carries no first message (the apps send it after the start).
-func (n *Node) startInDesktopApp(ctx context.Context, p runtimeStartParams, nameHint string) (s *proto.Session, err error, handled bool) {
+func (n *Node) startInDesktopApp(ctx context.Context, p runtimeStartParams) (s *proto.Session, err error, handled bool) {
 	if !isDesktopLauncher(p.Launcher) {
 		return nil, nil, false
 	}
@@ -169,11 +155,11 @@ func (n *Node) startInDesktopApp(ctx context.Context, p runtimeStartParams, name
 		s, err = n.resumeDesktopSession(ctx, p)
 		return s, err, true
 	}
-	s, err = n.newDesktopSession(ctx, p, nameHint)
+	s, err = n.newDesktopSession(ctx, p)
 	return s, err, true
 }
 
-func (n *Node) newDesktopSession(ctx context.Context, p runtimeStartParams, nameHint string) (*proto.Session, error) {
+func (n *Node) newDesktopSession(ctx context.Context, p runtimeStartParams) (*proto.Session, error) {
 	if n.sessionScope != nil {
 		return nil, refusal("desktop_scope_unavailable", "Desktop sessions are unavailable in a scoped node.", nil)
 	}
@@ -183,8 +169,7 @@ func (n *Node) newDesktopSession(ctx context.Context, p runtimeStartParams, name
 	if !n.desktopKeepsSessions() {
 		return nil, errors.New("这台电脑上没有 Claude 桌面版的 Code 会话，不能在桌面版里新开会话，这次没有发送。")
 	}
-	if p.PermissionMode == "plan" {
-		// The app runs the session in its own mode, and a plan waiting for approval there could not be answered here.
+	if p.PermissionMode == "plan" && !n.desktopPlanReady("") {
 		return nil, readonlyStartUnsupported()
 	}
 	if strings.HasPrefix(strings.TrimSpace(p.Prompt), "/") {
@@ -205,12 +190,13 @@ func (n *Node) newDesktopSession(ctx context.Context, p runtimeStartParams, name
 	if err != nil {
 		return nil, err
 	}
-	id, title := newUUID(), desktopTitle(cmp.Or(strings.TrimSpace(p.Prompt), nameHint), dir)
+	id, title := newUUID(), desktopPlaceholderTitle(dir)
 	s := &proto.Session{SessionID: id, Cwd: dir, Title: title, Agent: "claude", Status: proto.StatusIdle,
-		Model: model, Effort: p.Effort, StartedByPersona: true, SourceKind: proto.SourceClaudeDesktop, UpdatedAt: time.Now().UTC()}
-	backend := backendLaunchFrom(ctx)
+		Model: model, Effort: p.Effort, StartedByPersona: true, SourceKind: proto.SourceClaudeDesktop,
+		Capabilities: claudeDesktopCapabilities(claudeDesktopOpens), UpdatedAt: time.Now().UTC()}
+	backend := localws.LaunchFrom(ctx)
 	if backend != nil {
-		if err := backend.beforeDispatch(id); err != nil {
+		if err := backend.BeforeDispatch(id); err != nil {
 			return nil, err
 		}
 	}
@@ -219,18 +205,21 @@ func (n *Node) newDesktopSession(ctx context.Context, p runtimeStartParams, name
 	if seedErr != nil && path == "" {
 		return nil, fmt.Errorf("Claude Code 没能写出新会话：%v", seedErr)
 	}
-	n.state.put(id, sessionState{Launcher: claudeDesktopLauncher, Cwd: dir, StartedAt: s.UpdatedAt})
+	plan := p.PermissionMode == proto.ModePlan
+	n.state.put(id, sessionState{Launcher: claudeDesktopLauncher, Cwd: dir, StartedAt: s.UpdatedAt,
+		DesktopImportPlan: plan, PlanThen: planThenOf(p.PermissionMode, p.PlanThen)})
 	if backend != nil {
-		if err := backend.executor.recordLaunchSession(id); err != nil {
+		if err := backend.RecordLaunchSession(id); err != nil {
 			return nil, err
 		}
 	}
 	if path == "" {
 		return s, desktopCreatedError(s, fmt.Errorf("Claude Code 没有写出会话 %s", id), false)
 	}
-	if err := stampDesktopMode(path, desktopStartMode(p.PermissionMode)); err != nil {
-		// The session still imports, in the app's own choice of mode (Accept edits where settings say bypass).
-		log.Printf("new desktop session %s: permission mode not written: %v", id, err)
+	if !plan {
+		if err := stampDesktopMode(path, desktopStartMode(p.PermissionMode)); err != nil {
+			log.Printf("new desktop session %s: permission mode not written: %v", id, err)
+		}
 	}
 	if model != "" {
 		n.noteModel(id, model, "")
@@ -264,17 +253,22 @@ func (n *Node) ensureDesktopImport(ctx context.Context, id string) error {
 		return refusal("desktop_scope_unavailable", "This node cannot import the desktop session.", nil)
 	}
 	index := readClaudeDesktopIndex(n.home)
-	if !index.named[id] && (index.deleted[id] || index.deletedFromEntry[id]) {
+	if !index.Named[id] && (index.Deleted[id] || index.DeletedFromEntry[id]) {
 		return refusal("desktop_session_unavailable", "The desktop session was deleted; create a new session in the desktop app.", nil)
 	}
-	if visible, known := index.visible[id]; known && !visible {
+	if visible, known := index.Visible[id]; known && !visible {
 		return refusal("desktop_session_unavailable", "The desktop session was archived or replaced; open its current session in the desktop app.", nil)
 	}
-	if len(index.earlier[id]) > 0 {
+	if len(index.Earlier[id]) > 0 {
 		return refusal("desktop_session_unavailable", "The desktop session was replaced; open its current session in the desktop app.", nil)
 	}
-	if index.about[id].local != "" {
+	if index.About[id].Local != "" {
 		return nil
+	}
+	if state, _ := n.state.get(id); state.DesktopImportPlan {
+		if err := stampDesktopMode(n.transcriptPath(id), proto.ModePlan); err != nil {
+			return fmt.Errorf("could not set Claude Desktop plan mode: %w", err)
+		}
 	}
 	if err := openDesktopLink(ctx, "claude://resume?session="+id); err != nil {
 		return refusal(desktopOpenFailed, desktopOpenTimeoutMsg, nil)
@@ -294,7 +288,7 @@ func (n *Node) resumeDesktopSession(ctx context.Context, p runtimeStartParams) (
 	if err := claudeDesktopProjectSelectionError(p.DesktopProjectID); err != nil {
 		return nil, err
 	}
-	if p.PermissionMode == "plan" {
+	if p.PermissionMode == "plan" && !n.desktopPlanReady(p.Resume) {
 		return nil, readonlyStartUnsupported()
 	}
 	model := strings.TrimSpace(p.Model)
@@ -308,18 +302,26 @@ func (n *Node) resumeDesktopSession(ctx context.Context, p runtimeStartParams) (
 		return nil, err
 	}
 	state, known := n.state.get(p.Resume)
-	about := readClaudeDesktopIndex(n.home).about[p.Resume]
-	if (!known || state.Launcher != claudeDesktopLauncher) && about.local == "" {
+	about := readClaudeDesktopIndex(n.home).About[p.Resume]
+	if (!known || state.Launcher != claudeDesktopLauncher) && about.Local == "" {
 		return nil, refusal("desktop_session_unknown", "The requested session is not a known Claude desktop session.", nil)
 	}
-	s := &proto.Session{SessionID: p.Resume, Cwd: cmp.Or(about.cwd, state.Cwd), Title: about.title, Agent: "claude",
-		Status: proto.StatusIdle, Model: model, Effort: p.Effort, StartedByPersona: known, SourceKind: proto.SourceClaudeDesktop, UpdatedAt: time.Now().UTC()}
+	s := &proto.Session{SessionID: p.Resume, Cwd: cmp.Or(about.Cwd, state.Cwd), Title: about.Title, Agent: "claude",
+		Status: proto.StatusIdle, Model: model, Effort: p.Effort, StartedByPersona: known, SourceKind: proto.SourceClaudeDesktop,
+		Capabilities: claudeDesktopCapabilities(claudeDesktopOpens), UpdatedAt: time.Now().UTC()}
 	if err := n.checkClaudeDesktopProject(p.DesktopProjectID, s.Cwd); err != nil {
 		return nil, err
 	}
-	if known && state.Launcher == claudeDesktopLauncher && about.local == "" {
+	if known && state.Launcher == claudeDesktopLauncher && about.Local == "" {
 		// A failed seed can leave its transcript before newDesktopSession stamps the requested import mode.
-		if path := n.transcriptPath(p.Resume); path != "" {
+		if p.PermissionMode == proto.ModePlan {
+			n.state.update(p.Resume, func(s *sessionState) bool {
+				then := cmp.Or(planThenOf(p.PermissionMode, p.PlanThen), s.PlanThen)
+				changed := !s.DesktopImportPlan || s.PlanThen != then
+				s.DesktopImportPlan, s.PlanThen = true, then
+				return changed
+			})
+		} else if path := n.transcriptPath(p.Resume); !state.DesktopImportPlan && path != "" {
 			if err := stampDesktopMode(path, desktopStartMode(p.PermissionMode)); err != nil {
 				log.Printf("resume desktop session %s: permission mode not written: %v", p.Resume, err)
 			}
@@ -380,7 +382,7 @@ func (n *Node) checkClaudeDesktopProject(projectID, cwd string) error {
 func (n *Node) awaitDesktopImport(ctx context.Context, id string) bool {
 	deadline := time.Now().Add(desktopImportWait)
 	for {
-		if readClaudeDesktopIndex(n.home).about[id].local != "" {
+		if readClaudeDesktopIndex(n.home).About[id].Local != "" {
 			return true
 		}
 		if time.Now().After(deadline) {
@@ -394,50 +396,32 @@ func (n *Node) awaitDesktopImport(ctx context.Context, id string) bool {
 	}
 }
 
+// desktopPlanReady requires a current plugin enabled in Desktop's config directory, or a live Desktop plugin
+// advertising permission approval for the session being resumed (any Desktop session for a new start).
+func (n *Node) desktopPlanReady(id string) bool {
+	if n.desktopPluginReady() && ccPluginInstalledFor(n, filepath.Join(n.home, ".claude")) {
+		return true
+	}
+	for _, c := range n.liveClaudes() {
+		if (id == "" || id == c.SessionID) && desktopEntrypoint(c.Entrypoint) && n.ccPluginPermissionsCapable(c.SessionID, c.pid) {
+			return true
+		}
+	}
+	return false
+}
+
 // desktopStartMode is the permission mode a new session of the app starts in for a start asking mode (#9350). The app
 // imports a transcript in the mode of its last user line that names one, else in the settings' defaultMode, and always
 // lowers bypassPermissions to acceptEdits for an imported session (measured in Claude.app 5.11492.5); auto it keeps,
 // unless device policy withholds auto mode. So no mode, and bypassPermissions, which the app would not keep, start in
-// auto, the mode closest to it the app runs an imported session in; default, acceptEdits and auto are kept as asked.
-func desktopStartMode(mode string) string {
-	switch mode {
-	case "default", "acceptEdits", "auto":
-		return mode
-	}
-	return "auto"
-}
+// auto, the mode closest to it the app runs an imported session in; default, acceptEdits, auto and plan are kept as asked.
+func desktopStartMode(mode string) string { return desktop.StartMode(mode) }
 
 // stampDesktopMode writes mode as the permissionMode of the user lines of the transcript at path that name none (the
 // seed's: the CLI writes no mode on a local command's lines, whatever --permission-mode says), so the app imports the
-// session in it. Every other line is kept byte for byte, and the file is replaced whole.
+// session in it. The byte transform lives in agentexec/claude/desktop; the node supplies its atomic writer.
 func stampDesktopMode(path, mode string) error {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	field := []byte(`{"permissionMode":` + strconv.Quote(mode) + `,`)
-	lines := bytes.SplitAfter(b, []byte("\n"))
-	stamped := 0
-	for i, line := range lines {
-		body := bytes.TrimRight(line, "\r\n")
-		var row struct {
-			Type           string  `json:"type"`
-			PermissionMode *string `json:"permissionMode"`
-		}
-		if len(body) < 2 || body[0] != '{' || json.Unmarshal(body, &row) != nil || row.Type != "user" || row.PermissionMode != nil {
-			continue
-		}
-		next := append(append(slices.Clone(field), body[1:]...), line[len(body):]...)
-		if !json.Valid(bytes.TrimRight(next, "\r\n")) {
-			continue
-		}
-		lines[i] = next
-		stamped++
-	}
-	if stamped == 0 {
-		return errors.New("the transcript has no user line to carry it")
-	}
-	return writeFileAtomic(path, bytes.Join(lines, nil))
+	return desktop.StampMode(path, mode, writeFileAtomic)
 }
 
 // firstDesktopMessage reports delivery before the creation request is acknowledged.
@@ -490,11 +474,11 @@ func (n *Node) desktopStartDir(dir string) (string, error) {
 // in the app's sidebar.
 func (n *Node) desktopScratchDir() string {
 	count := map[string]int{}
-	for _, a := range readClaudeDesktopIndex(n.home).about {
-		if a.cwd == "" {
+	for _, a := range readClaudeDesktopIndex(n.home).About {
+		if a.Cwd == "" {
 			continue
 		}
-		count[filepath.Dir(a.cwd)]++ // the scratch folder's own sessions count for the folder it is in
+		count[filepath.Dir(a.Cwd)]++ // the scratch folder's own sessions count for the folder it is in
 	}
 	best := ""
 	for dir, c := range count {
@@ -514,24 +498,15 @@ func (n *Node) desktopScratchDir() string {
 	return filepath.Join(best, desktopScratchName)
 }
 
-// desktopTitleMax is how many characters of the first message name the session in the app's sidebar.
-const desktopTitleMax = 40
+// desktopPlaceholderTitle names a new session of Claude's desktop app until its manager names it with the model
+// (assistant/agentnaming/desktop_start_naming.go): its folder's name, as a start with no message always had. The
+// first message no longer names it (#13728): an instruction template or pasted context made an unreadable title, and
+// the title said nothing of the task.
+func desktopPlaceholderTitle(dir string) string { return desktop.PlaceholderTitle(dir) }
 
-// desktopTitle names a new session of the app: the first line of its first message, spaces folded, cut at
-// desktopTitleMax characters; with no message, its folder's name.
-func desktopTitle(prompt, dir string) string {
-	line := ""
-	for _, l := range strings.Split(prompt, "\n") {
-		if l = strings.Join(strings.FieldsFunc(l, unicode.IsSpace), " "); l != "" {
-			line = l
-			break
-		}
-	}
-	if line == "" {
-		return filepath.Base(dir)
-	}
-	if utf8.RuneCountInString(line) > desktopTitleMax {
-		line = strings.TrimSpace(string([]rune(line)[:desktopTitleMax])) + "…"
-	}
-	return line
-}
+// desktopTitleMax is how many characters of the first message name a new chat in the Codex App's sidebar.
+const desktopTitleMax = desktop.TitleMax
+
+// desktopTitle names a new chat of the Codex App (codexapp_new.go): the first line of its first message, spaces
+// folded, cut at desktopTitleMax characters; with no message, its folder's name.
+func desktopTitle(prompt, dir string) string { return desktop.PromptTitle(prompt, dir) }

@@ -1,13 +1,17 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -39,8 +43,8 @@ func TestClarifiedApprovalRejectsStaleSetting(t *testing.T) {
 	// prepared. Rebuilding now yields no change, so the old apply must not run.
 	setSettings(t, ft.s, func(v *Settings) { off := false; v.MainTasksQuiet = &off })
 	allow := true
-	if err := ft.s.resolve(cards[0].ID, proto.Resolution{Allow: &allow}); err != nil {
-		t.Fatal(err)
+	if err := ft.s.resolve(cards[0].ID, proto.Resolution{Allow: &allow}); !errors.Is(err, errNotPending) {
+		t.Fatalf("stale resolve err = %v, want errNotPending", err)
 	}
 	result := waitApprovalResult(t, ft, cards[0].ID)
 	if !strings.Contains(result, "stale and cancelled") || !strings.Contains(result, "fresh approval") {
@@ -54,7 +58,7 @@ func TestClarifiedApprovalRejectsStaleSetting(t *testing.T) {
 func TestClarifiedModelTierApprovalKeepsOriginalRevisionGuard(t *testing.T) {
 	ft := newFleetTest(t)
 	preparedTestConversation(ft)
-	putTierProfiles(t, ft.s, "economy", map[string]ModelTier{"review": {Launcher: "claude"}}, nil)
+	putTierProfiles(t, ft.s, "economy", map[string]models.ModelTier{"review": {Launcher: "claude"}}, nil)
 	toolDone := make(chan proto.ToolResult, 1)
 	go func() {
 		toolDone <- ft.s.Tool(context.Background(), ToolCall{Name: "persona_settings", MachineID: "mac", SessionID: "s1",
@@ -78,15 +82,15 @@ func TestClarifiedModelTierApprovalKeepsOriginalRevisionGuard(t *testing.T) {
 	// This profile edit does not change the visible tier before/after text, but
 	// it advances the revision. Rebuilding from current state must not rebase
 	// the old card and remove a tier from a profile the owner never approved.
-	if _, err := ft.s.saveModelProfile(context.Background(), nil, "economy", ProfileActor{Kind: "hub"}, func(p *ModelProfile, _ bool) error {
+	if _, err := ft.s.models().SaveModelProfile(context.Background(), nil, "economy", models.ProfileActor{Kind: "hub"}, func(p *models.ModelProfile, _ bool) error {
 		p.Description = "edited while the owner asked"
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	allow := true
-	if err := ft.s.resolve(cards[0].ID, proto.Resolution{Allow: &allow}); err != nil {
-		t.Fatal(err)
+	if err := ft.s.resolve(cards[0].ID, proto.Resolution{Allow: &allow}); !errors.Is(err, errNotPending) {
+		t.Fatalf("stale resolve err = %v, want errNotPending", err)
 	}
 	result := waitApprovalResult(t, ft, cards[0].ID)
 	if !strings.Contains(result, "stale and cancelled") || !strings.Contains(result, "changed after the card") {
@@ -128,8 +132,8 @@ func TestRepositoryAddRechecksDuplicateAfterClarification(t *testing.T) {
 		t.Fatalf("external checks = %d", *checks)
 	}
 	allow := true
-	if err := s.resolve(card.ID, proto.Resolution{Allow: &allow}); err != nil {
-		t.Fatal(err)
+	if err := s.resolve(card.ID, proto.Resolution{Allow: &allow}); !errors.Is(err, errNotPending) {
+		t.Fatalf("stale repository resolve err = %v, want errNotPending", err)
 	}
 	doc, err := s.repositoryDocument(context.Background())
 	if err != nil || len(doc.Repositories) != 1 {

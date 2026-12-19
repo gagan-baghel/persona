@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/managerconf"
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 // The built-in manager's own service in `personad hub setup` (docs/assistant/managers.md "The built-in manager as its
@@ -245,7 +246,8 @@ func (e *setupEnv) builtinManager(ctx context.Context, cfg *setupConfig) error {
 	// The code goes in the environment, never on the command line: any user here can read that while it runs, and
 	// the hub trades this code from its own machine without another credential. One the program did not trade (it
 	// kept a binding that works, or stopped first) is voided after.
-	programBefore, wasActive := e.builtinProgram(), e.builtinActive(ctx)
+	programBefore := e.builtinProgram()
+	_, _, wasActive := e.builtinActiveService(ctx)
 	out, err := e.run(ctx, []string{"PERSONA_HOME=" + e.root, managerconf.BuiltinCodeEnv + "=" + code},
 		bin, managerconf.BuiltinInstallArgs(managerconf.LocalHubURL(cfg.Listen))...)
 	_ = e.voidCode(ctx, cfg.Config, code)
@@ -264,19 +266,36 @@ func (e *setupEnv) builtinManager(ctx context.Context, cfg *setupConfig) error {
 	if e.goos == "darwin" {
 		unit = managerconf.BuiltinLabel
 	}
-	switched := ""
-	if after := e.builtinProgram(); programBefore != "" && after != "" && resolvedPath(programBefore) != resolvedPath(after) {
-		if wasActive {
-			switched = e.sep() + i18n.T(e.l, "hub-setup.switched_restarted_it", i18n.Args{"program": filepath.Base(after)})
-		} else {
-			switched = e.sep() + i18n.T(e.l, "hub-setup.switched", i18n.Args{"program": filepath.Base(after)})
+	programAfter := e.builtinProgram()
+	programSwitched := programBefore != "" && programAfter != "" && resolvedPath(programBefore) != resolvedPath(programAfter)
+	restartedForBinary := strings.Contains(string(out), managerconf.BuiltinRestartedNewVersion)
+	if !restartedForBinary && !programSwitched && wasActive && programAfter != "" {
+		if activeName, printOut, active := e.builtinActiveService(ctx); active {
+			restarted, rerr := e.restartStaleBuiltinManager(ctx, cfg.Config, activeName, printOut, programAfter)
+			if rerr != nil {
+				return e.fail("manager", i18n.T(e.l, "hub-setup.manager_restart_failed", i18n.Args{"unit": unit, "error": rerr.Error()}), e.managerLog())
+			}
+			restartedForBinary = restarted
 		}
+	}
+	note := ""
+	switch {
+	case programSwitched && wasActive:
+		note = e.sep() + i18n.T(e.l, "hub-setup.switched_restarted_it", i18n.Args{"program": filepath.Base(programAfter)})
+	case programSwitched:
+		note = e.sep() + i18n.T(e.l, "hub-setup.switched", i18n.Args{"program": filepath.Base(programAfter)})
+	case restartedForBinary:
+		note = e.sep() + i18n.T(e.l, "hub-setup.manager_updated")
+	}
+	wantVersion := ""
+	if restartedForBinary && programAfter != "" {
+		wantVersion = e.binaryVersion(ctx, programAfter)
 	}
 	wait := e.managerWait
 	deadline := time.Now().Add(wait)
 	for {
-		if e.builtinOnline(ctx, cfg.Config) {
-			e.report("manager", true, i18n.T(e.l, "hub-setup.manager_online", i18n.Args{"unit": unit})+switched, "")
+		if e.builtinOnlineVersion(ctx, cfg.Config, wantVersion) {
+			e.report("manager", true, i18n.T(e.l, "hub-setup.manager_online", i18n.Args{"unit": unit})+note, "")
 			return nil
 		}
 		if !time.Now().Before(deadline) || ctx.Err() != nil {
@@ -287,8 +306,76 @@ func (e *setupEnv) builtinManager(ctx context.Context, cfg *setupConfig) error {
 	// The hub runs and the phone can pair: say what is wrong and go on (its service keeps trying).
 	// (said every time: a switch an earlier run made is not known here)
 	next := e.managerLog() + e.sep() + i18n.T(e.l, "hub-setup.manager_back_to_child")
-	e.report("manager", false, i18n.T(e.l, "hub-setup.manager_offline", i18n.Args{"unit": unit, "count": int(wait.Seconds())})+switched, next)
+	e.report("manager", false, i18n.T(e.l, "hub-setup.manager_offline", i18n.Args{"unit": unit, "count": int(wait.Seconds())})+note, next)
 	return nil
+}
+
+// binaryVersion returns the first line of `<path> version -v`, or "" when unavailable.
+func (e *setupEnv) binaryVersion(ctx context.Context, path string) string {
+	out, err := e.programVersion(ctx, path)
+	if err != nil {
+		return ""
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+	return strings.TrimSpace(line)
+}
+
+// restartStaleBuiltinManager checks whether the running built-in manager service is on a deleted/replaced
+// executable, a different version than programAfter, or a changed binary hash, and restarts it if so.
+func (e *setupEnv) restartStaleBuiltinManager(ctx context.Context, cfg *Config, activeName, printOut, programAfter string) (bool, error) {
+	stamp := managerconf.BuiltinServiceStamp(e.root)
+	sum, stampChanged, hasBin := update.BinaryStampChanged(stamp, programAfter)
+	var liveStale, liveCurrent bool
+	switch e.goos {
+	case "linux":
+		if out, err := e.run(ctx, nil, "systemctl", "--user", "show", "-p", "MainPID", "--value", activeName); err == nil {
+			if pid, perr := strconv.Atoi(strings.TrimSpace(string(out))); perr == nil && pid > 0 {
+				inspect := e.inspectPID
+				if inspect == nil {
+					inspect = update.InspectLinuxProcessExe
+				}
+				if exe, deleted, info, ok := inspect(pid); ok {
+					liveStale, liveCurrent = update.LinuxExecutableState(exe, deleted, info, programAfter, false)
+				}
+			}
+		}
+	case "darwin":
+		if pid, prog := update.ParseLaunchdRunningPID(printOut); pid > 0 {
+			if lsofOut, err := e.run(ctx, nil, "/usr/sbin/lsof", "-a", "-p", strconv.Itoa(pid), "-d", "txt", "-F0fiDn"); err == nil {
+				liveStale, liveCurrent = update.LaunchdExecutableState(string(lsofOut), programAfter, prog)
+			}
+		}
+	}
+	versionStale := false
+	if !liveStale {
+		if m, ok := e.builtinStatus(ctx, cfg); ok && m.Online && m.Deploy == AssistantModeService && m.Version != "" {
+			if wantVer := e.binaryVersion(ctx, programAfter); wantVer != "" && m.Version != wantVer {
+				versionStale = true
+			}
+		}
+	}
+	if !liveStale && !versionStale && (liveCurrent || !hasBin || !stampChanged) {
+		if liveCurrent && sum != "" {
+			update.WriteBinaryStamp(stamp, sum)
+		}
+		return false, nil
+	}
+	var out []byte
+	var err error
+	switch e.goos {
+	case "darwin":
+		out, err = e.run(ctx, nil, "launchctl", "kickstart", "-k", "gui/"+strconv.Itoa(e.uid)+"/"+activeName)
+	default:
+		out, err = e.run(ctx, nil, "systemctl", "--user", "restart", activeName)
+	}
+	if err != nil {
+		if line := setupFirstLine(string(out)); line != "" {
+			return false, errors.New(line)
+		}
+		return false, err
+	}
+	update.WriteBinaryStamp(stamp, sum)
+	return true, nil
 }
 
 // builtinProgram is the program the built-in manager's service runs, under its name or its former one: its unit as
@@ -311,53 +398,71 @@ func (e *setupEnv) builtinProgram() string {
 	return ""
 }
 
-// builtinActive says the built-in manager's service runs, under its name or its former one (on a Mac: launchd has the
-// agent).
-func (e *setupEnv) builtinActive(ctx context.Context) bool {
+// builtinActiveService returns the active service name (systemd unit or launchd label), any launchctl print
+// output on macOS, and whether the built-in manager's service is running under its current or former name.
+func (e *setupEnv) builtinActiveService(ctx context.Context) (name, printOut string, active bool) {
 	id := assistantwire.AssistantID
 	if e.goos == "darwin" {
 		for _, label := range []string{managerconf.BuiltinLabel, compat.LegacyManagerLabel(id)} {
-			if _, err := e.run(ctx, nil, "launchctl", "print", "gui/"+strconv.Itoa(e.uid)+"/"+label); err == nil {
-				return true
+			if out, err := e.run(ctx, nil, "launchctl", "print", "gui/"+strconv.Itoa(e.uid)+"/"+label); err == nil {
+				return label, string(out), true
 			}
 		}
-		return false
+		return "", "", false
 	}
 	for _, unit := range []string{managerconf.BuiltinService + ".service", compat.LegacyManagerUnit(id)} {
 		if _, err := e.run(ctx, nil, "systemctl", "--user", "is-active", "--quiet", unit); err == nil {
-			return true
+			return unit, "", true
 		}
 	}
-	return false
+	return "", "", false
 }
 
-// builtinOnline: the hub has the built-in manager on its bus as a service of its own (GET /api/v1/managers, from
-// loopback: loopbackClient).
-func (e *setupEnv) builtinOnline(ctx context.Context, cfg *Config) bool {
+// builtinStatus reads the built-in manager's entry from GET /api/v1/managers on loopback.
+func (e *setupEnv) builtinStatus(ctx context.Context, cfg *Config) (managerInfo, bool) {
 	client, done := loopbackClient()
 	defer done()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, managerconf.CLIHubURL(cfg.Listen)+"/api/v1/managers", nil)
 	if err != nil {
-		return false
+		return managerInfo{}, false
 	}
-	req.Header.Set("Authorization", "Bearer "+cfg.Token)
+	req.Header = managerconf.CLIHubHeaders(req.URL.Path, cfg.Token)
 	resp, err := client.Do(req)
 	if err != nil {
-		return false
+		return managerInfo{}, false
 	}
 	defer resp.Body.Close()
 	var body struct {
 		Managers []managerInfo `json:"managers"`
 	}
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body) != nil {
-		return false
+		return managerInfo{}, false
 	}
 	for _, m := range body.Managers {
-		if m.ID == assistantwire.AssistantID { // its hello's deploy is "service" then (PERSONA_ASSISTANT_DEPLOY)
-			return m.Online && m.Deploy == AssistantModeService
+		if m.ID == assistantwire.AssistantID {
+			return m, true
 		}
 	}
-	return false
+	return managerInfo{}, false
+}
+
+// builtinOnline: the hub has the built-in manager on its bus as a service of its own (GET /api/v1/managers, from
+// loopback: loopbackClient).
+func (e *setupEnv) builtinOnline(ctx context.Context, cfg *Config) bool {
+	return e.builtinOnlineVersion(ctx, cfg, "")
+}
+
+// builtinOnlineVersion is builtinOnline, additionally requiring the connected manager's reported version to match
+// wantVersion when both are non-empty.
+func (e *setupEnv) builtinOnlineVersion(ctx context.Context, cfg *Config, wantVersion string) bool {
+	m, ok := e.builtinStatus(ctx, cfg)
+	if !ok || !m.Online || m.Deploy != AssistantModeService {
+		return false
+	}
+	if wantVersion != "" && m.Version != "" && m.Version != wantVersion {
+		return false
+	}
+	return true
 }
 
 // builtinCode makes a one-time code (10 minutes) that binds the built-in manager's own service to the hub of cfg, in

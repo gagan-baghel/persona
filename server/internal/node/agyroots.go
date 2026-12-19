@@ -3,191 +3,235 @@ package node
 import (
 	"cmp"
 	"context"
-	"os"
-	"path/filepath"
+	"maps"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/node/agyswarm"
 )
 
-// Antigravity data directories besides the default (#17097). A launcher can run each agy account in its own data
-// directory: it sets HOME (or ANTIGRAVITY_CLI_CONFIG_DIR) per account before it starts agy, so a conversation lives
-// under <that HOME>/.gemini/antigravity-cli/brain/<id>, not under the node's agyDataRoot. herdr still names the
-// conversation (agent_session), so the node only has to read it where it is: agyRootFor checks the default first,
-// which is the whole story on a computer whose agy uses one directory, then the directories the agy processes in the
-// node's panes use. Those are read from the processes' environment, only for panes whose conversation was not found,
-// at most once every agyRootsRescan, and kept in memory; every read stays inside the conversation's directory
-// (agyBrain), and only the user's own processes are read, as for the language server (agyinput.go).
+// Antigravity data directories besides the default (#17097).
+const (
+	agyRootsRescan      = 30 * time.Second
+	agyRootsMaxProcs    = 64
+	agyRootsScanTimeout = 5 * time.Second
+)
 
-// agyRootsRescan is how often the panes' processes may be read again for a conversation found nowhere.
-const agyRootsRescan = 30 * time.Second
-
-// agyRootsMaxProcs bounds the processes read under one pane.
-const agyRootsMaxProcs = 64
-
-// agyRootsScanTimeout bounds one scan.
-const agyRootsScanTimeout = 5 * time.Second
-
-// agyRootsState is what the node knows of the other data directories.
 type agyRootsState struct {
-	mu      sync.Mutex
-	extra   []string
-	scanned time.Time
+	mu     sync.Mutex
+	extra  []string
+	scan   agyswarm.ScanGate
+	swarms agyswarm.Working // the Swarm workers at work (agyswarm.go)
 }
-
-// agyRootOfPID is the agy data directory pid's environment names ("" when it names none); tests stand in for it.
-var agyRootOfPID = readAgyRootOfPID
-
-// agyRootsNow is the scan's clock; tests stand in for it.
-var agyRootsNow = time.Now
-
-// agyPaneRoots are the data directories the processes under a pane use; tests stand in for it.
-var agyPaneRoots = (*Node).readAgyPaneRoots
 
 var (
-	agyConfigDirRe = envVarRe("ANTIGRAVITY_CLI_CONFIG_DIR")
-	agyHomeRe      = envVarRe("HOME")
+	agyRootOfPID = readAgyRootOfPID
+	agyRootsNow  = time.Now
+	agyPaneRoots = (*Node).readAgyPaneRoots
 )
 
-// readAgyRootOfPID reads ANTIGRAVITY_CLI_CONFIG_DIR, else HOME/.gemini/antigravity-cli, from pid's environment as it
-// was started (/proc/<pid>/environ on Linux, ps -E on macOS: procEnvBytes).
-func readAgyRootOfPID(pid int) string {
-	return agyRootOfEnv(procEnvBytes(pid))
-}
+func readAgyRootOfPID(pid int) string { return agyRootOfEnv(procEnvBytes(pid)) }
 
-// agyRootOfEnv is the agy data directory an environment listing names, "" when it names none.
-func agyRootOfEnv(env []byte) string {
-	if len(env) == 0 {
-		return ""
-	}
-	if m := agyConfigDirRe.FindSubmatch(env); m != nil {
-		return string(m[1])
-	}
-	if m := agyHomeRe.FindSubmatch(env); m != nil {
-		return filepath.Join(string(m[1]), ".gemini", "antigravity-cli")
-	}
-	return ""
-}
+func agyRootOfEnv(env []byte) string { return agyswarm.RootFromEnvBytes(env) }
 
-// agyHasConversation: root holds the conversation's directory (a real directory, as agyBrain requires).
 func agyHasConversation(root, conversation string) bool {
-	if root == "" {
-		return false
-	}
-	st, err := os.Lstat(filepath.Join(root, "brain", conversation))
-	return err == nil && st.IsDir()
+	return agyswarm.HasConversation(root, conversation)
 }
 
-// agyRootFor is the agy data directory that holds conversation: the default when it does, or when nothing else does.
 func (n *Node) agyRootFor(conversation string) string {
 	def := n.agyDataRoot()
 	if !validID(conversation) || agyHasConversation(def, conversation) {
 		return def
 	}
-	if root := n.agyKnownRootWith(conversation); root != "" {
+	root, knownLen := agyswarm.KnownConversationRoot(&n.agyRoots.mu, &n.agyRoots.extra, conversation, 0)
+	if root != "" {
 		return root
 	}
-	if n.agyScanRoots() {
-		if root := n.agyKnownRootWith(conversation); root != "" {
-			return root
+	for _, dir := range n.agyCandidateDataRoots() {
+		if agyHasConversation(dir, conversation) {
+			n.rememberAgyRoot(dir)
+			return dir
 		}
+	}
+	n.agyScanRuntimeRoots()
+	n.agyScanRoots()
+	if root, _ := agyswarm.KnownConversationRoot(&n.agyRoots.mu, &n.agyRoots.extra, conversation, knownLen); root != "" {
+		return root
 	}
 	return def
 }
 
-// agyRootKnownFor is agyRootFor without a scan, for a caller that may hold n.mu (a session row's metadata): the
-// default, or a directory an earlier scan found.
+func (n *Node) agyRootForRuntime(h *runtimeConn, conversation string) string {
+	if !validID(conversation) {
+		return n.agyDataRoot()
+	}
+	if dir := h.agyDataDir(); dir != "" && agyHasConversation(dir, conversation) {
+		n.rememberAgyRoot(dir)
+		return dir
+	}
+	return n.agyRootFor(conversation)
+}
+
+func (n *Node) rememberAgyRoot(dir string) {
+	agyswarm.RememberRoot(&n.agyRoots.mu, &n.agyRoots.extra, n.agyDataRoot(), dir)
+}
+
+func (n *Node) localAgyRuntimes() []*runtimeConn {
+	if n.runtimes == nil {
+		return nil
+	}
+	n.runtimes.mu.Lock()
+	conns := slices.Collect(maps.Values(n.runtimes.conns))
+	n.runtimes.mu.Unlock()
+	var out []*runtimeConn
+	for _, h := range conns {
+		h.mu.Lock()
+		ok := h.ready && h.daemon == "" && !h.hello.Caps.RemoteAgent && (h.hello.Agent == agyAgent || (h.hello.Agent == "" && h.hello.Runtime == agyAgent))
+		h.mu.Unlock()
+		if ok {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func (n *Node) agyCandidateDataRoots() []string {
+	var raw []string
+	for _, h := range n.localAgyRuntimes() {
+		raw = append(raw, h.agyDataDir())
+	}
+	launcherCache.Lock()
+	for _, env := range launcherCache.agyEnvs {
+		raw = append(raw, agyswarm.DataDirFromEnvMap(env))
+	}
+	launcherCache.Unlock()
+	n.managed.mu.Lock()
+	for _, l := range n.managed.byID {
+		if l.AgentType() == agyAgent {
+			raw = append(raw, agyswarm.DataDirFromEnvSlice(managedEnv(l)))
+		}
+	}
+	n.managed.mu.Unlock()
+	if profiles, err := loadAgyProfiles(n.home); err == nil {
+		for _, p := range profiles {
+			if p.Enabled {
+				raw = append(raw, agyProfileData(agyProfileHome(n.home, p.ID)))
+			}
+		}
+	}
+	return agyswarm.CandidateDataRoots(n.agyDataRoot(), raw)
+}
+
+func (n *Node) agyPrefixForRoot(rootDir string) string {
+	return agyswarm.PrefixForRoot(n.agyDataRoot(), rootDir, agyRuntimeID, func(yield func(string, string, string) bool) {
+		for _, h := range n.localAgyRuntimes() {
+			h.mu.Lock()
+			rtID, dir, firstSID := h.hello.Runtime, h.hello.DataDir, ""
+			if len(h.sessions) > 0 {
+				firstSID = h.sessions[0].SessionID
+			}
+			h.mu.Unlock()
+			if !yield(rtID, dir, firstSID) {
+				return
+			}
+		}
+	}, sameDir)
+}
+
+func (n *Node) agyScanRuntimeRoots() {
+	def := n.agyDataRoot()
+	for _, h := range n.localAgyRuntimes() {
+		h.mu.Lock()
+		ok, pid := h.sameUser && h.pid > 0 && h.hello.DataDir == "", h.pid
+		h.mu.Unlock()
+		if ok {
+			n.agyRoots.scan.ScanPID(&n.agyRoots.mu, &n.agyRoots.extra, def, pid, agyRootsNow, agyRootsRescan, agyRootOfPID)
+		}
+	}
+}
+
 func (n *Node) agyRootKnownFor(conversation string) string {
 	def := n.agyDataRoot()
 	if !validID(conversation) || agyHasConversation(def, conversation) {
 		return def
 	}
-	return cmp.Or(n.agyKnownRootWith(conversation), def)
+	root, _ := agyswarm.KnownConversationRoot(&n.agyRoots.mu, &n.agyRoots.extra, conversation, 0)
+	return cmp.Or(root, def)
 }
 
-// agyKnownRootWith is the first other directory already known that holds conversation.
-func (n *Node) agyKnownRootWith(conversation string) string {
-	n.agyRoots.mu.Lock()
-	roots := slices.Clone(n.agyRoots.extra)
-	n.agyRoots.mu.Unlock()
-	for _, root := range roots {
-		if agyHasConversation(root, conversation) {
-			return root
-		}
-	}
-	return ""
-}
-
-// agyScanRoots reads the data directories of the agy panes whose conversation no known directory holds, unless a scan
-// ran within agyRootsRescan; it says whether it found a new one. The caller must not hold n.mu.
 func (n *Node) agyScanRoots() bool {
-	now := agyRootsNow()
-	n.agyRoots.mu.Lock()
-	if !n.agyRoots.scanned.IsZero() && now.Sub(n.agyRoots.scanned) < agyRootsRescan {
-		n.agyRoots.mu.Unlock()
-		return false
-	}
-	n.agyRoots.scanned = now
-	known := slices.Clone(n.agyRoots.extra)
-	n.agyRoots.mu.Unlock()
-
 	def := n.agyDataRoot()
 	type paneConversation struct{ pane, conversation string }
 	var reported []paneConversation
 	n.mu.Lock()
 	for _, agents := range n.hostAgents {
 		for _, a := range agents {
-			if conversation := n.agyReportedLocked(a); a.PaneID != "" && validID(conversation) {
-				reported = append(reported, paneConversation{a.PaneID, conversation})
+			if a.Agent != agyAgent || a.PaneID == "" {
+				continue
+			}
+			herdr, hook := n.agyHerdrReportedLocked(a), n.agyHookReportedLocked(a.PaneID)
+			if validID(herdr) {
+				reported = append(reported, paneConversation{a.PaneID, herdr})
+			}
+			if validID(hook) && hook != herdr {
+				reported = append(reported, paneConversation{a.PaneID, hook})
 			}
 		}
 	}
 	n.mu.Unlock()
-	var panes []string
+	if len(reported) == 0 {
+		return false
+	}
+	n.agyRoots.mu.Lock()
+	known := slices.Clone(n.agyRoots.extra)
+	n.agyRoots.mu.Unlock()
+	var panes []paneConversation
+	seenPane := make(map[string]bool, len(reported))
 	for _, r := range reported {
-		if slices.Contains(panes, r.pane) || agyHasConversation(def, r.conversation) ||
+		if seenPane[r.pane] || agyHasConversation(def, r.conversation) ||
 			slices.ContainsFunc(known, func(root string) bool { return agyHasConversation(root, r.conversation) }) {
 			continue
 		}
-		panes = append(panes, r.pane)
+		seenPane[r.pane] = true
+		panes = append(panes, r)
 	}
 	if len(panes) == 0 {
 		return false
 	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), agyRootsScanTimeout)
 	defer cancel()
-	var found []string
-	for _, pane := range panes {
+	scanned := false
+	for _, p := range panes {
 		if ctx.Err() != nil {
 			break
 		}
-		for _, root := range agyPaneRoots(n, ctx, pane) {
-			root = filepath.Clean(root)
-			if !filepath.IsAbs(root) || root == filepath.Clean(def) || slices.Contains(known, root) || slices.Contains(found, root) {
-				continue
-			}
-			if st, err := os.Stat(filepath.Join(root, "brain")); err != nil || !st.IsDir() {
-				continue
-			}
-			found = append(found, root)
+		if r, _ := agyswarm.KnownConversationRoot(&n.agyRoots.mu, &n.agyRoots.extra, p.conversation, len(known)); r != "" {
+			continue
+		}
+		if n.agyScanPaneRootsCtx(ctx, p.pane) {
+			scanned = true
 		}
 	}
-	if len(found) == 0 {
-		return false
-	}
-	n.agyRoots.mu.Lock()
-	for _, root := range found {
-		if !slices.Contains(n.agyRoots.extra, root) {
-			n.agyRoots.extra = append(n.agyRoots.extra, root)
-		}
-	}
-	n.agyRoots.mu.Unlock()
-	return true
+	return scanned
 }
 
-// readAgyPaneRoots are the data directories named by the processes under pane (its engine's process and their
-// descendants, as agyLanguageServer walks them).
+func (n *Node) agyScanPaneRoots(pane string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), agyRootsScanTimeout)
+	defer cancel()
+	return n.agyScanPaneRootsCtx(ctx, pane)
+}
+
+func (n *Node) agyScanPaneRootsCtx(ctx context.Context, pane string) bool {
+	return n.agyRoots.scan.ScanPane(ctx, &n.agyRoots.mu, &n.agyRoots.extra, n.agyDataRoot(), pane, agyRootsNow, agyRootsRescan, func(c context.Context, p string) []string {
+		return agyPaneRoots(n, c, p)
+	})
+}
+
+func (n *Node) agyValidTranscriptPath(pane, path string) bool {
+	return agyswarm.ValidTranscriptPath(n.agyDataRoot(), path, &n.agyRoots.mu, &n.agyRoots.extra, func() { n.agyScanPaneRoots(pane) }, pathUnder)
+}
+
 func (n *Node) readAgyPaneRoots(ctx context.Context, pane string) []string {
 	roots, err := n.paneProcesses(ctx, pane)
 	if err != nil || len(roots) == 0 {
@@ -197,21 +241,5 @@ func (n *Node) readAgyPaneRoots(ctx context.Context, pane string) []string {
 	if err != nil {
 		return nil
 	}
-	children := procChildren(procs)
-	seen := map[int]bool{}
-	queue := slices.Clone(roots)
-	var out []string
-	for len(queue) > 0 && len(seen) < agyRootsMaxProcs && ctx.Err() == nil {
-		pid := queue[0]
-		queue = queue[1:]
-		if seen[pid] || pid <= 0 {
-			continue
-		}
-		seen[pid] = true
-		queue = append(queue, children[pid]...)
-		if root := agyRootOfPID(pid); root != "" && !slices.Contains(out, root) {
-			out = append(out, root)
-		}
-	}
-	return out
+	return agyswarm.WalkProcRoots(ctx, roots, procChildren(procs), agyRootsMaxProcs, agyRootOfPID)
 }

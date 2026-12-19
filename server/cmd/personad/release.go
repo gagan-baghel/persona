@@ -15,12 +15,20 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
+	"github.com/nwverse/persona/server/internal/upgrade"
 )
 
 // runRelease is `personad release …`, what scripts/release/publish.sh runs to describe and check a release (docs/operations/hub-update.md "Public publishing").
 func runRelease(args []string) error {
 	if len(args) == 0 {
 		return usageError(releaseUsage())
+	}
+	if isHelpArg(args[0]) {
+		if len(args) > 1 {
+			return usageError(releaseUsage())
+		}
+		fmt.Println(releaseUsage())
+		return nil
 	}
 	switch args[0] {
 	case "manifest":
@@ -30,8 +38,8 @@ func runRelease(args []string) error {
 		num := fs.String("build", "", "the build number (UTC YYYYMMDDHHMM)")
 		commit := fs.String("commit", "", "the commit (full id; run in its repository: its ancestors go in too)")
 		channel := fs.String("channel", "release", "release or beta (a beta versioned prerelease)")
+		plan := fs.String("plan", "", "release plan with the version, channel and bridge role")
 		notes := fs.String("notes", "", "what is new, for the app")
-		minApp := fs.Int("min-app", 0, "the oldest app build that works with it")
 		out := fs.String("out", "", "where to write latest.json")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -39,12 +47,29 @@ func runRelease(args []string) error {
 		if err := noReleaseArgs("release manifest", fs.Args()); err != nil {
 			return err
 		}
-		if *dir == "" || *out == "" {
-			return usageError("release manifest needs --dir and --out\n" + releaseUsage())
+		if strings.TrimSpace(*dir) == "" || strings.TrimSpace(*num) == "" || strings.TrimSpace(*commit) == "" || strings.TrimSpace(*out) == "" {
+			return usageError("release manifest needs --dir, --build, --commit and --out\n" + releaseUsage())
+		}
+		if strings.HasPrefix(strings.TrimSpace(*commit), "-") {
+			return usageError("release manifest: invalid --commit\n" + releaseUsage())
 		}
 		n, err := update.ParseNumber(*num)
 		if err != nil {
 			return err
+		}
+		if releaseFlagSet(fs, "plan") {
+			intent, err := upgrade.LoadReleasePlan(*plan, *commit, n)
+			if err != nil {
+				return err
+			}
+			if (releaseFlagSet(fs, "version") && *ver != intent.Version) || (releaseFlagSet(fs, "channel") && *channel != intent.Channel) {
+				return errors.New("release plan conflicts with --version or --channel")
+			}
+			*ver, *channel = intent.Version, intent.Channel
+			*notes, err = upgrade.RenderReleaseNotes(intent, *notes)
+			if err != nil {
+				return err
+			}
 		}
 		// Every commit the release contains, so a hub deployed from newer code than this does not take it by itself.
 		revs, err := exec.Command("git", "rev-list", *commit).Output()
@@ -56,8 +81,13 @@ func runRelease(args []string) error {
 			return err
 		}
 		// The release's nodes are this build's: they announce its node protocol (managers of other builds check it).
+		preflight, err := upgrade.PublishedHubPolicy()
+		if err != nil {
+			return err
+		}
 		m, err := update.BuildManifest(*dir, update.Manifest{Version: *ver, Build: n, Commit: *commit, Released: time.Now().UTC().Truncate(time.Second),
-			MinAppBuild: *minApp, Protocol: proto.Protocol, Notes: *notes, Ancestors: ancestors, NodeProtocol: nodeproto.Version,
+			Protocol: proto.Protocol, MinClientProtocol: proto.MinClientProtocol, MinAppBuild: proto.MinAppBuild, HubPreflight: preflight,
+			Notes: *notes, Ancestors: ancestors, NodeProtocol: nodeproto.Version,
 			NodeProtocolMin: nodeproto.MinManagerVersion, NodeCapabilities: nodeproto.Announced,
 			// The manifest is this program's edition: publish.sh writes each edition's with that edition's personad.
 			Edition: update.ThisEdition.Marker()})
@@ -79,6 +109,7 @@ func runRelease(args []string) error {
 		// The check before an upload, of the latest.json as written: publish.sh runs it on what it is about to put up.
 		fs := flag.NewFlagSet("release verify", flag.ContinueOnError)
 		dir := fs.String("dir", "", "where latest.json's downloads are")
+		plan := fs.String("plan", "", "release plan used to create the manifest")
 		manifest := fs.String("manifest", "", "the manifest (default: latest.json in --dir)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -96,12 +127,30 @@ func runRelease(args []string) error {
 		if err != nil {
 			return err
 		}
-		m, err := update.ParseManifest(b)
+		m, err := update.ParseReleaseManifest(b)
 		if err != nil {
 			return err
 		}
 		if err := m.ValidateEdition(update.ThisEdition); err != nil {
 			return err
+		}
+		if m.Protocol != proto.Protocol || m.MinClientProtocol != proto.MinClientProtocol || m.MinAppBuild != proto.MinAppBuild {
+			return errors.New("the manifest's client compatibility requirements do not match this build")
+		}
+		if err := upgrade.VerifyPublishedHubPolicy(m.HubPreflight); err != nil {
+			return err
+		}
+		if releaseFlagSet(fs, "plan") {
+			intent, err := upgrade.LoadReleasePlan(*plan, m.Commit, m.Build)
+			if err != nil {
+				return err
+			}
+			if m.Version != intent.Version || m.Channel != intent.Channel {
+				return errors.New("manifest version or channel differs from the release plan")
+			}
+			if err := upgrade.VerifyReleaseNotes(intent, m.Notes); err != nil {
+				return err
+			}
 		}
 		if err := update.VerifyRelease(context.Background(), *dir, m); err != nil {
 			return err
@@ -127,6 +176,9 @@ func runRelease(args []string) error {
 		}
 		if strings.TrimSpace(*num) == "" || strings.TrimSpace(*commit) == "" {
 			return usageError("release check-next needs --build and --commit\n" + releaseUsage())
+		}
+		if strings.HasPrefix(strings.TrimSpace(*commit), "-") {
+			return usageError("release check-next: invalid --commit\n" + releaseUsage())
 		}
 		n, err := update.ParseNumber(*num)
 		if err != nil {
@@ -156,6 +208,17 @@ func runRelease(args []string) error {
 	return usageError(fmt.Sprintf("unknown release command %q\n%s", args[0], releaseUsage()))
 }
 
+// Distinguish defaults from explicit values, including an empty --plan.
+func releaseFlagSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
+}
+
 // noReleaseArgs refuses what is left after a release subcommand's flags: flag parsing stops at the first argument
 // that is not a flag, so a misplaced or mistyped one would drop every flag after it.
 func noReleaseArgs(cmd string, rest []string) error {
@@ -167,8 +230,8 @@ func noReleaseArgs(cmd string, rest []string) error {
 
 // releaseUsage is what `release` without a known subcommand prints.
 func releaseUsage() string {
-	return "usage: " + commandName() + " release manifest --dir D --version V --build N --commit C --out latest.json […]\n" +
-		"       " + commandName() + " release verify --dir D [--manifest latest.json]\n" +
+	return "usage: " + commandName() + " release manifest --dir D [--version V] [--plan release-plan.json] --build N --commit C --out latest.json […]\n" +
+		"       " + commandName() + " release verify --dir D [--manifest latest.json] [--plan release-plan.json]\n" +
 		"       " + commandName() + " release check-next <served latest.json> --build N --commit C\n" +
 		"(" + commandName() + " release manifest -h for its flags)"
 }

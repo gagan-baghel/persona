@@ -9,6 +9,14 @@ export interface EdgeScrubMark {
   readonly ordinal: number;
   readonly text: string;
   readonly preview: string;
+  readonly itemId?: string;
+  readonly seq?: number;
+  readonly marks?: readonly string[];
+  readonly origin?: string;
+  readonly answerExcerpt?: string;
+  readonly changedFiles?: number;
+  readonly attachments?: number;
+  readonly loadPreview?: boolean;
 }
 
 export interface EdgeScrubColumn {

@@ -12,7 +12,7 @@ export function UnreadNotice({ triage }: { triage: InboxTriage | null | undefine
   return (
     <div role="status" data-inbox-unread className="mt-3 flex items-start gap-2.5 rounded-card bg-field px-3 py-2.5 text-ink-2">
       <Icon name="info" size={14} stroke={2.2} className="mt-0.5 shrink-0 text-ink-3" />
-      <div className="min-w-0 flex-1 text-[12.5px] leading-[1.5] text-pretty break-words">
+      <div className="min-w-0 flex-1 text-tree-row leading-[1.5] text-pretty break-words">
         {lines.map((line, i) => <p key={i}>{line}</p>)}
       </div>
     </div>

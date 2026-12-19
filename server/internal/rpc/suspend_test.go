@@ -3,7 +3,6 @@ package rpc
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net"
 	"testing"
 	"time"
@@ -13,8 +12,7 @@ func TestSuspendCallsDrainsOldRepliesAndRefusesUnsentWork(t *testing.T) {
 	a, b := net.Pipe()
 	defer a.Close()
 	defer b.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
+	ctx := testTimeout(t, 2*time.Second)
 	manager, node := New("h", a), New("n", b)
 	started, release := make(chan struct{}), make(chan struct{})
 	node.OnRequest = func(context.Context, string, json.RawMessage) (any, error) {
@@ -24,29 +22,17 @@ func TestSuspendCallsDrainsOldRepliesAndRefusesUnsentWork(t *testing.T) {
 	}
 	go manager.Serve(ctx, a)
 	go node.Serve(ctx, b)
-	result := make(chan error, 1)
-	go func() { result <- manager.Call(ctx, "operation", nil, nil) }()
-	select {
-	case <-started:
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
+	result := async(func() error { return manager.Call(ctx, "operation", nil, nil) })
+	_, waitErr := await(ctx, nil, started)
+	requireOK(t, waitErr)
 	manager.SuspendCalls()
-	if err := manager.Call(ctx, "must-not-be-sent", nil, nil); !errors.Is(err, ErrSuspended) {
-		t.Fatalf("suspended call: %v", err)
-	}
+	requireErrorIs(t, manager.Call(ctx, "must-not-be-sent", nil, nil), ErrSuspended)
 	manager.mu.Lock()
 	pending := len(manager.pending)
 	manager.mu.Unlock()
-	if pending != 1 {
-		t.Fatalf("pending calls=%d; refused work was registered", pending)
-	}
+	require(t, pending == 1, "pending calls=%d; refused work was registered", pending)
 	close(release)
-	if err := manager.WaitPending(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-result; err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, manager.WaitPending(ctx))
+	requireOK(t, <-result)
 	manager.ResumeCalls()
 }

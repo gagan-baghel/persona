@@ -2,11 +2,11 @@ package node
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"io"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -49,32 +49,44 @@ func (c *codexConn) receive(m codexMessage) {
 		}
 		return
 	}
-	// Only server-initiated frames (notifications and approval/tool requests) count as turn activity;
-	// pure JSON-RPC replies (including watchdog thread/read and turn/interrupt responses) must not reset quiet().
-	if m.Method != "" && c.p != nil {
-		c.p.printed()
+	// Replies and protocol notices, including deprecationNotice from a watchdog thread/read, leave the turn quiet.
+	if m.Method != "" && (m.Method != "deprecationNotice" || len(m.ID) != 0) && c.p != nil {
+		c.mu.Lock()
+		c.p.reading.Add(1)
+		if len(m.ID) > 0 {
+			var request codexRequest
+			if json.Unmarshal(m.Params, &request) == nil {
+				c.noteTurnActivityLocked(request.ThreadID, request.TurnID)
+			}
+		}
+		c.mu.Unlock()
+		defer c.p.reading.Add(-1)
 	}
 	if c.onMessage != nil {
 		c.onMessage(m)
 		return
 	}
 	if m.Method != "" && len(m.ID) > 0 {
-		go c.serve(m)
+		c.serve(m)
 	} else if m.Method != "" {
 		c.notification(m.Method, m.Params)
 	}
 }
 
 func (c *codexConn) notification(method string, params json.RawMessage) {
-	n, p := c.p.ownerOr(c.n), c.p
-	if p != nil {
-		p.printed()
+	if method == "deprecationNotice" {
+		return
 	}
+	n, p := c.p.ownerOr(c.n), c.p
 	var ev struct {
 		ThreadID string `json:"threadId"`
 		Settings struct {
-			Model       string          `json:"model"`
-			ServiceTier json.RawMessage `json:"serviceTier"`
+			Approval      json.RawMessage `json:"approvalPolicy"`
+			SandboxPolicy json.RawMessage `json:"sandboxPolicy"`
+			SandboxRaw    json.RawMessage `json:"sandbox"`
+			Permissions   json.RawMessage `json:"permissions"`
+			Model         string          `json:"model"`
+			ServiceTier   json.RawMessage `json:"serviceTier"`
 		} `json:"threadSettings"`
 		TurnID string `json:"turnId"`
 		Delta  string `json:"delta"`
@@ -109,6 +121,11 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 	}
 	c.mu.Lock()
 	thread := c.threadID
+	turn := ev.TurnID
+	if method == "turn/completed" {
+		turn = ev.Turn.ID
+	}
+	c.noteTurnActivityLocked(ev.ThreadID, turn)
 	c.mu.Unlock()
 	if ev.ThreadID != "" && thread != "" && ev.ThreadID != thread {
 		return // a subagent's thread: its items are in the main rollout's events anyway
@@ -116,6 +133,11 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 	switch method {
 	case "thread/settings/updated":
 		c.mu.Lock()
+		// An out-of-band policy change invalidates the thread acknowledgement.
+		hasAny := ev.Settings.Approval != nil || ev.Settings.SandboxPolicy != nil || ev.Settings.SandboxRaw != nil || ev.Settings.Permissions != nil
+		if hasAny {
+			c.policy = nodekit.CodexPolicy{}
+		}
 		c.speedModel = firstNonEmpty(ev.Settings.Model, c.speedModel)
 		if tier := codexServiceTier(ev.Settings.ServiceTier); tier != "" {
 			c.serviceTier = tier
@@ -129,6 +151,7 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		if !ended {
 			c.turnID = ev.Turn.ID
 			c.loop = codexCompactionLoop{}
+			c.noteTurnActivityLocked(ev.ThreadID, ev.Turn.ID)
 		}
 		c.mu.Unlock()
 		if ended {
@@ -179,8 +202,7 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 			n.ttft.firstToken(p.id, time.Now(), ev.TurnID)
 		}
 		p.mu.Lock()
-		p.partial.WriteString(ev.Delta)
-		text := n.partialGrewLocked(p)
+		text := n.appendDeltaLocked(p, ev.Delta)
 		p.lastActive = time.Now()
 		p.mu.Unlock()
 		if text != "" {
@@ -197,7 +219,11 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 	case "item/completed":
 		c.mu.Lock()
 		delete(c.files, ev.Item.ID)
+		delete(c.boundaryApprovals, ev.Item.ID)
 		c.mu.Unlock()
+		if ev.Item.Type == "commandExecution" {
+			c.requestTaskSync()
+		}
 		if ev.Item.Type == "contextCompaction" {
 			c.compacted()
 		}
@@ -215,6 +241,7 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		}
 		if c.turnID == ev.Turn.ID {
 			c.turnID = ""
+			c.policy.EndTurn()
 		}
 		c.mu.Unlock()
 		var failure, failureKind string
@@ -273,8 +300,11 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		n.emitDelta(p.id, "")
 		if !recovering {
 			n.notifySessions()
+			if p.retiring.Load() {
+				n.settleSoon(p)
+			}
 		}
-		go c.syncTasks(context.Background())
+		c.requestTaskSync()
 	case "error":
 		if !ev.WillRetry {
 			n.logger.Printf("assistant codex %s: %s", short(p.id), ev.Error.Message)
@@ -287,5 +317,11 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		if cancel != nil {
 			cancel()
 		}
+	}
+}
+
+func (c *codexConn) noteTurnActivityLocked(thread, turn string) {
+	if thread != "" && thread == c.threadID && turn != "" && turn == c.turnID {
+		c.p.printed()
 	}
 }

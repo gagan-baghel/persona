@@ -25,7 +25,7 @@ func (c *Conn) fromProgram(ctx context.Context, method string, params json.RawMe
 	switch method {
 	case serve.MGhToken:
 		return c.ghToken(ctx, params)
-	case serve.MPostsPut, serve.MPostsComments, serve.MPostsPending, serve.MArchiveChats:
+	case serve.MPostsPut, serve.MItemsPut, serve.MPostsComments, serve.MPostsPending, serve.MArchiveChats:
 		return c.fromProgramKB(ctx, method, params)
 	}
 	if c.cfg.Secrets == nil {
@@ -48,13 +48,26 @@ func (c *Conn) fromProgram(ctx context.Context, method string, params json.RawMe
 }
 
 func (c *Conn) fromProgramKB(ctx context.Context, method string, params json.RawMessage) (any, error) {
-	if !c.Manifest().Has(connector.CapArchive) {
-		return nil, &rpc.Error{Code: serve.CodeNoCapability, Message: c.cfg.Name + " does not declare an archive"}
+	// items.put is the push twin of items.list and needs the items capability; the posts and archive calls need
+	// archive, exactly as the hub only asks items.list of a connector declaring items.
+	required := connector.CapArchive
+	if method == serve.MItemsPut {
+		required = connector.CapItems
+	}
+	if !c.Manifest().Has(required) {
+		return nil, &rpc.Error{Code: serve.CodeNoCapability, Message: c.cfg.Name + " does not declare " + string(required)}
 	}
 	if c.cfg.KB == nil {
 		return nil, errors.New("no knowledge base on this hub")
 	}
 	switch method {
+	case serve.MItemsPut:
+		var p serve.ItemsPutParams
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+		r, err := c.cfg.KB.PutItems(ctx, p.Items)
+		return serve.ItemsPutResult{Written: r.Written, Updated: r.Updated, Skipped: r.Skipped}, err
 	case serve.MPostsPut:
 		var p serve.PostsPutParams
 		if err := json.Unmarshal(params, &p); err != nil {

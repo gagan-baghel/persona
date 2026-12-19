@@ -23,11 +23,15 @@ final class NewestEndReachTests: XCTestCase {
             throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_LONG_ASSISTANT=1 MOCK_TASKS=1 (PERSONA_MOCK_HUB)")
         }
         hub = h
+        _ = try? Data(contentsOf: URL(string: hub + "/mock/down?s=0")!)
+        _ = try? Data(contentsOf: URL(string: hub + "/mock/delay?ms=0")!)
         _ = try? Data(contentsOf: URL(string: hub + "/mock/reset")!)
         _ = try? Data(contentsOf: URL(string: hub + "/mock/paging?on=1")!) // older pages load as the list goes up, as on a hub
     }
 
     override func tearDownWithError() throws {
+        _ = try? Data(contentsOf: URL(string: hub + "/mock/down?s=0")!)
+        _ = try? Data(contentsOf: URL(string: hub + "/mock/delay?ms=0")!)
         _ = try? Data(contentsOf: URL(string: hub + "/mock/paging?on=0")!)
         _ = try? Data(contentsOf: URL(string: hub + "/mock/reset")!)
     }
@@ -83,6 +87,104 @@ final class NewestEndReachTests: XCTestCase {
         try checkEnd(app, "flicked back")
     }
 
+    /// Queuing an offline image + text message below a long nested-list Markdown reply and dragging downward must keep
+    /// the reply visible (never collapsing it into a blank gap between the thinking row and the queued thumbnail; #22618).
+    @MainActor func testLongReplyStaysVisibleWhenDraggingDownAfterOfflineImageSend() throws {
+        try runOfflineImageScrollCheck(scheme: "light", simulateMissingRow: false, tag: "offline-light")
+        try runOfflineImageScrollCheck(scheme: "dark", simulateMissingRow: false, tag: "offline-dark")
+    }
+
+    /// Deterministic recovery test (#22618): when `-showMissingRow YES` injects an unmaterialized interior hole after
+    /// dragging down from an offline queued image message, `ChatView.mendMissingRow` rebuilds once, preserves the
+    /// scrolled reading position (`gap > 50`), and keeps the long assistant reply drawn above the queued thumbnail.
+    @MainActor func testMissingReplyHoleAfterOfflineImageSendMendsAndPreservesScrollSpot() throws {
+        try runOfflineImageScrollCheck(scheme: "light", simulateMissingRow: true, tag: "offline-mend")
+    }
+
+    @MainActor private func runOfflineImageScrollCheck(scheme: String, simulateMissingRow: Bool, tag: String) throws {
+        _ = try? Data(contentsOf: URL(string: hub + "/mock/down?s=0")!)
+        _ = try? Data(contentsOf: URL(string: hub + "/mock/reset")!)
+        _ = try? Data(contentsOf: URL(string: hub + "/mock/paging?on=1")!)
+
+        var extra = ["-showComposerPhoto", "1"]
+        if simulateMissingRow { extra += ["-showMissingRow", "YES"] }
+        let app = launch(fresh: true, scheme: scheme, extra: extra)
+        let ready = waitRows(app, 25) { ($0["lines"] as? Int ?? 0) > 0 && $0["newest"] as? Bool == true && $0["dragging"] as? Bool == false }
+        XCTAssertGreaterThan(ready["lines"] as? Int ?? 0, 0, "\(tag): chat transcript did not load: \(ready)")
+
+        // Deliver a long nested-list reply right before going offline.
+        var c = URLComponents(string: hub + "/mock/say")!
+        c.queryItems = [URLQueryItem(name: "user", value: "整理一下清单"), URLQueryItem(name: "text", value: longAnswer)]
+        _ = try Data(contentsOf: c.url!)
+        let markerText = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", marker)).firstMatch
+        XCTAssertTrue(markerText.waitForExistence(timeout: 20), "\(tag): long reply did not appear")
+        _ = waitRows(app, 10, atEnd)
+
+        // Type the draft while online (no Connecting spinner blocking XCTest idle), then go offline and send.
+        let field = app.textFields.allElementsBoundByIndex.last ?? app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "\(tag): no composer text field")
+        field.tap()
+        field.typeText("连网后再确认")
+        _ = try Data(contentsOf: URL(string: hub + "/mock/down?s=300")!)
+        let send = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "shell-composer-send", "发送")).firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5), "\(tag): no send button")
+        send.tap()
+        let waiting = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "连上后自动发送")).firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout: 15), "\(tag): queued waiting caption did not appear")
+        _ = waitRows(app, 6, resting)
+        shot(app, "\(tag)-queued")
+
+        // Drag downward toward older history so the queued text moves off the bottom while the thumbnail + ↓ stay visible.
+        let list = try XCTUnwrap(app.scrollViews.allElementsBoundByIndex.max { $0.frame.height < $1.frame.height })
+        let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        start.press(forDuration: 0.02, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 160)), withVelocity: .slow, thenHoldForDuration: 0.15)
+
+        let afterDrag: [String: Any]
+        if simulateMissingRow {
+            afterDrag = waitRows(app, 10) {
+                resting($0) && ($0["missingRowMends"] as? Int ?? 0) >= 1
+                    && ($0["lastShown"] as? Bool == true)
+                    && ($0["listGap"] as? Int ?? 0) > 50
+            }
+            XCTAssertEqual(afterDrag["missingRowMends"] as? Int, 1, "\(tag): expected single missing-row mend: \(afterDrag)")
+            XCTAssertGreaterThan(afterDrag["listGap"] as? Int ?? 0, 50, "\(tag): mend should preserve scrolled spot: \(afterDrag)")
+        } else {
+            afterDrag = waitRows(app, 8) { resting($0) && ($0["gap"] as? Int ?? 0) > 80 }
+            XCTAssertEqual(afterDrag["missingRowMends"] as? Int, 0, "\(tag): unexpected mend during healthy scroll: \(afterDrag)")
+        }
+        shot(app, "\(tag)-dragged")
+        XCTAssertEqual(afterDrag["lastShown"] as? Bool, true, "\(tag): newest long reply vanished after downward drag: \(afterDrag)")
+        XCTAssertGreaterThan(afterDrag["newestY"] as? Int ?? 0, newestTop, "\(tag): newest reply should sit past queued bubble: \(afterDrag)")
+        XCTAssertTrue(markerText.exists, "\(tag): reply text missing after downward drag")
+
+        // Scroll back to the newest end (drag upward, falling back to ↓) and verify the reply and queued bubble stay intact.
+        let back = list.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.65))
+        back.press(forDuration: 0.02, thenDragTo: back.withOffset(CGVector(dx: 0, dy: -320)), withVelocity: .default, thenHoldForDuration: 0.05)
+        var returned = waitRows(app, 6) { resting($0) && ($0["listGap"] as? Int ?? 999) <= 5 }
+        if (returned["listGap"] as? Int ?? 999) > 5 {
+            let arrow = app.buttons["回到最新"].firstMatch
+            if arrow.exists {
+                arrow.tap()
+                returned = waitRows(app, 6) { resting($0) && ($0["listGap"] as? Int ?? 999) <= 5 }
+            }
+        }
+        shot(app, "\(tag)-returned")
+        XCTAssertLessThanOrEqual(returned["listGap"] as? Int ?? 999, 5, "\(tag): did not return to newest end: \(returned)")
+        XCTAssertEqual(returned["lastShown"] as? Bool, true, "\(tag): reply missing after scrolling back: \(returned)")
+        XCTAssertTrue(waiting.exists, "\(tag): queued bubble caption missing after scrolling back")
+
+        // Discard the offline queued bubble via its gutter menu so subsequent runs start with an empty outbox.
+        let clock = app.buttons["等网络，连上后自动发送"].firstMatch
+        XCTAssertTrue(clock.waitForExistence(timeout: 5), "\(tag): waiting clock button missing at newest end")
+        clock.tap()
+        let dontSend = app.buttons["不发了"].firstMatch
+        XCTAssertTrue(dontSend.waitForExistence(timeout: 5), "\(tag): Don't Send menu item missing")
+        dontSend.tap()
+        XCTAssertTrue(waiting.waitForNonExistence(timeout: 5), "\(tag): queued bubble did not discard cleanly")
+
+        app.terminate()
+    }
+
     /// At rest at the newest end: the newest line laid out where the list starts, the list at its end, the answer's last
     /// line above the capsules by the room the end has; and after a drag up past the end, released, the same.
     @MainActor private func checkEnd(_ app: XCUIApplication, _ name: String) throws {
@@ -126,11 +228,11 @@ final class NewestEndReachTests: XCTestCase {
                                     "\(name): the answer's last line ends \(Int(end.frame.maxY)), the capsules start \(Int(bar)): \(rows(app))")
     }
 
-    @MainActor private func launch(fresh: Bool) -> XCUIApplication {
+    @MainActor private func launch(fresh: Bool, scheme: String = "light", extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
         app.launchArguments = ["-pairURL", pair, "-tab", "assistant", "-dev.openChat", "", "-openAssistant", persona,
-                               "-probes", "YES", "-ui.scheme", "light"] + (fresh ? ["-openChatsFresh", "YES"] : [])
+                               "-probes", "YES", "-ui.scheme", scheme] + (fresh ? ["-openChatsFresh", "YES"] : []) + extra
         app.launchPinned()
         return app
     }

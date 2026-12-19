@@ -1,7 +1,7 @@
 import SwiftUI
 import PersonaWire
 
-/// The agent's plan (TodoWrite) as the chat shows it (#5602, the web's `PlanCard` / `PlanPanel` / `PlanPill`, after
+/// The agent's plan as the chat shows it (#5602, the web's `PlanCard` / `PlanPanel` / `PlanPill`, after
 /// Claude Desktop): its line in the work says which step of how many it is on and that step, over a thin bar of how far
 /// along it is; it opens the whole list in a sheet that follows the chat's newest plan, and while that plan's line is
 /// out of view a small pill above the composer says the same.
@@ -13,14 +13,57 @@ nonisolated struct ChatPlan: Equatable, Sendable {
         var activeForm: String?
     }
 
-    /// The TodoWrite call's id (its line's step id).
-    var callID: String
-    var todos: [Todo]
+    /// The item whose work row shows this plan, when that row is loaded.
+    let callID: String
+    let todos: [Todo]
+    let done: Int
+    let total: Int
+    let step: Int?
+    let current: String?
 
-    var done: Int { todos.filter { $0.status == "completed" }.count }
-    var allDone: Bool { !todos.isEmpty && done == todos.count }
-    /// The step it is on: the first in progress, else the first still to do (`PlanProgress`).
-    var current: Todo? { todos.first { $0.status == "in_progress" } ?? todos.first { $0.status == "pending" } }
+    var allDone: Bool { total > 0 && done == total }
+    private var isDisplayable: Bool { total >= 2 && !todos.isEmpty }
+
+    private init(callID: String, todos: [Todo], done: Int, total: Int, step: Int?, current: String?) {
+        self.callID = callID
+        self.todos = todos
+        self.done = done
+        self.total = total
+        self.step = step
+        self.current = current
+    }
+
+    init(callID: String, todos: [Todo]) {
+        let index = Self.currentIndex(todos.map(\.status))
+        self.init(callID: callID, todos: todos, done: todos.count(where: { $0.status == "completed" }),
+                  total: todos.count, step: index.map { $0 + 1 }, current: index.map { todos[$0].content })
+    }
+
+    private init(callID: String, snapshot: PlanSnapshot) {
+        let todos = snapshot.items.compactMap { item -> Todo? in
+            let content = item.subject.isEmpty ? item.activeForm ?? "" : item.subject
+            guard !content.isEmpty else { return nil }
+            let status: String
+            switch item.status {
+            case .completed, .inProgress: status = item.status.rawValue
+            case .pending, .unknown: status = "pending"
+            }
+            return Todo(content: content, status: status, activeForm: item.activeForm)
+        }
+        let index = snapshot.items.firstIndex { $0.status == .inProgress }
+            ?? (snapshot.current == nil ? snapshot.items.firstIndex { $0.status != .completed } : nil)
+        let next = index.map { snapshot.items[$0] }
+        self.init(callID: callID, todos: todos, done: snapshot.done, total: snapshot.total,
+                  step: index.map { $0 + 1 }, current: snapshot.current ?? next.map { $0.subject.isEmpty ? $0.activeForm ?? "" : $0.subject })
+    }
+
+    func prefixed(by prefix: String) -> Self {
+        Self(callID: prefix + callID, todos: todos, done: done, total: total, step: step, current: current)
+    }
+
+    private static func currentIndex(_ statuses: [String]) -> Int? {
+        statuses.firstIndex(of: "in_progress") ?? statuses.firstIndex(of: "pending")
+    }
 
     static func todos(_ json: [JSONValue]) -> [Todo] {
         json.compactMap { t in
@@ -31,32 +74,145 @@ nonisolated struct ChatPlan: Equatable, Sendable {
         }
     }
 
-    /// The chat's newest plan: its latest TodoWrite of two or more items that did not fail, also when the hub folded it
-    /// away with the work around it (the fold keeps the list, `Fold.tasks`; the web's `latestPlan`).
-    static func latest(_ items: [Item]) -> ChatPlan? {
-        var failed: Set<String> = []
-        for item in items.reversed() {
-            if let snap = item.fold?.tasks?.last(where: { $0.replace == "todo" && $0.entries.count >= 2 }) {
-                let todos = snap.entries.compactMap { e -> Todo? in
-                    guard let s = e.subject, !s.isEmpty, e.status != "deleted" else { return nil }
-                    return Todo(content: s, status: e.status == "completed" || e.status == "in_progress" ? e.status! : "pending",
-                                activeForm: e.description)
+    enum Latest {
+        case transcript(ChatPlan?)
+        case session(String)
+
+        func resolve(_ checklist: @autoclosure () -> SessionChecklist?) -> ChatPlan? {
+            switch self {
+            case .transcript(let plan): return plan
+            case .session(let id):
+                guard let checklist = checklist(), let done = checklist.done, let total = checklist.total,
+                      total >= 2 else { return nil }
+                let todos = (checklist.items ?? []).map { item in
+                    let status = item.status == .done ? "completed" : item.status == .inProgress ? "in_progress" : "pending"
+                    return Todo(content: item.text, status: status)
                 }
-                if todos.count >= 2 { return ChatPlan(callID: snap.sourceItemID, todos: todos) }
+                return ChatPlan(callID: id, todos: todos, done: done, total: total,
+                                step: done < total ? done + 1 : nil, current: checklist.current)
             }
-            if item.kind == .toolResult, item.isError == true, let id = item.toolUseID { failed.insert(id) }
-            guard item.kind == .toolUse, ToolPresentation.baseName(item.toolName ?? "") == "TodoWrite",
-                  !(item.toolUseID.map(failed.contains) ?? false) else { continue }
-            let todos = todos(item.toolInput?["todos"]?.array ?? [])
-            if todos.count >= 2 { return ChatPlan(callID: item.id, todos: todos) }
         }
-        return nil
+    }
+
+    static func latest(_ items: [Item], checklist: @autoclosure () -> SessionChecklist? = nil) -> ChatPlan? {
+        newest(in: items).resolve(checklist())
+    }
+
+    /// An explicit snapshot decides even when it clears the plan. An unanswered TodoWrite still previews its input.
+    static func newest(in items: [Item]) -> Latest {
+        var results: [String: Int] = [:]
+        var legacy: (position: (Int, Int), pending: Bool, source: Latest)?
+        func remember(_ position: (Int, Int), _ source: Latest, pending: Bool = false) {
+            if legacy.map({ $0.position < position }) ?? true { legacy = (position, pending, source) }
+        }
+        func authoritative(_ snapshot: PlanSnapshot, at position: (Int, Int), callID: String) -> Latest {
+            if let legacy, legacy.pending, position < legacy.position { return legacy.source }
+            let plan = ChatPlan(callID: callID, snapshot: snapshot)
+            return .transcript(plan.isDisplayable ? plan : nil)
+        }
+        for index in items.indices.reversed() {
+            let item = items[index]
+            if item.kind == .toolResult {
+                if let snapshot = item.planSnapshot {
+                    let use = item.toolUseID.flatMap { id in
+                        items[..<index].last { $0.kind == .toolUse && $0.toolUseID == id }
+                    }
+                    return authoritative(snapshot, at: (item.seq, item.part), callID: use?.id ?? item.id)
+                }
+                if let id = item.toolUseID, results[id] == nil { results[id] = index }
+            } else if let fold = item.fold {
+                let position = (fold.throughSeq, Item.part(of: fold.throughID))
+                if let snapshot = fold.planSnapshot { return authoritative(snapshot, at: position, callID: item.id) }
+                for snap in (fold.tasks ?? []).reversed() {
+                    if snap.replace != "todo" {
+                        remember(position, .session(item.id))
+                        break
+                    }
+                    let todos = snap.entries.compactMap { e -> Todo? in
+                        guard let s = e.subject, !s.isEmpty, e.status != "deleted" else { return nil }
+                        let status = e.status == "completed" || e.status == "in_progress" ? e.status! : "pending"
+                        return Todo(content: s, status: status, activeForm: e.description)
+                    }
+                    if todos.count >= 2 {
+                        remember(position, .transcript(ChatPlan(callID: snap.sourceItemID, todos: todos)))
+                        break
+                    }
+                }
+            } else if item.kind == .toolUse {
+                let result = item.toolUseID.flatMap { results.removeValue(forKey: $0) }.map { items[$0] }
+                let position = result.map { ($0.seq, $0.part) } ?? (item.seq, item.part)
+                let name = ToolPresentation.baseName(item.toolName ?? "")
+                if let result, ["TaskCreate", "TaskUpdate", "TaskList"].contains(name), !legacyResultFailed(result) {
+                    remember(position, .session(item.id))
+                }
+                if name == "TodoWrite", let plan = legacyWrite(item, result: result) {
+                    remember(position, .transcript(plan), pending: result == nil)
+                }
+            }
+        }
+        return legacy?.source ?? .transcript(nil)
+    }
+
+    /// An older result can report failure without setting is_error.
+    private static func legacyResultFailed(_ result: Item) -> Bool {
+        if result.isError == true { return true }
+        guard let raw = result.text else { return false }
+        let text = HubNaming.stripToolResultTimestampHeaders(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("Task #"), text.hasSuffix(" not found") { return true }
+        guard text.first == "{", let reply = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)) else { return false }
+        return reply["success"]?.bool == false || (reply["error"].map { $0 != .null } ?? false)
+    }
+
+    /// A pre-snapshot TodoWrite can still supply a complete list.
+    private static func legacyWrite(_ use: Item, result: Item?) -> ChatPlan? {
+        if let result, legacyResultFailed(result) { return nil }
+        let todos = todos(use.toolInput?["todos"]?.array ?? [])
+        return todos.count >= 2 ? ChatPlan(callID: use.id, todos: todos) : nil
+    }
+
+    /// Use result order for the exchange's card: several plan calls can start together and answer in a different order.
+    /// A folded result can supersede a loaded call. Its actual row is available after opening the fold.
+    static func card(in work: [WorkItem]) -> ChatPlan? {
+        var newest: (position: (Int, Int), source: (callID: String, snapshot: PlanSnapshot)?)?
+        var legacy: (position: (Int, Int), pending: Bool, plan: ChatPlan)?
+        for item in work.reversed() {
+            switch item {
+            case .step(.call(let call)):
+                if let result = call.result, let snapshot = result.planSnapshot {
+                    let position = (result.seq, result.part)
+                    if newest.map({ $0.position < position }) ?? true {
+                        newest = (position, (call.id, snapshot))
+                    }
+                } else if ToolPresentation.baseName(call.name) == "TodoWrite", !call.isError,
+                          let plan = legacyWrite(call.use, result: call.result) {
+                    let event = call.result ?? call.use
+                    let position = (event.seq, event.part)
+                    if legacy.map({ $0.position < position }) ?? true { legacy = (position, call.result == nil, plan) }
+                }
+            case .step(.planResult(let item)):
+                let position = (item.seq, item.part)
+                if newest.map({ $0.position < position }) ?? true { newest = (position, nil) }
+            case .step(.folded(let item)):
+                if let fold = item.fold, fold.planSnapshot != nil {
+                    let position = (fold.throughSeq, Item.part(of: fold.throughID))
+                    if newest.map({ $0.position < position }) ?? true { newest = (position, nil) }
+                }
+            default: break
+            }
+        }
+        guard let newest else { return legacy?.plan }
+        if let legacy, legacy.pending, newest.position < legacy.position {
+            return legacy.plan
+        }
+        guard let source = newest.source else { return nil }
+        let plan = ChatPlan(callID: source.callID, snapshot: source.snapshot)
+        return plan.isDisplayable ? plan : nil
     }
 }
 
 extension EnvironmentValues {
     /// Opens the chat's plan sheet (`PlanSheet`); nil where there is none (a plan's line then lists it in place).
-    @Entry var openPlan: (() -> Void)? = nil
+    @Entry var openPlan: ((ChatPlan) -> Void)? = nil
 }
 
 /// How far along a plan is, as a thin bar under its line.
@@ -89,7 +245,7 @@ struct PlanSheet: View {
                 VStack(alignment: .leading, spacing: Theme.Space.m) {
                     if let plan {
                         Text(PlanProgress.summary(plan)).font(Theme.Font.secondary).foregroundStyle(.secondary)
-                        PlanBar(done: plan.done, total: plan.todos.count)
+                        PlanBar(done: plan.done, total: plan.total)
                         TodoList(todos: plan.todos.map { t in
                             .object(["content": .string(t.content), "status": .string(t.status),
                                      "activeForm": t.activeForm.map(JSONValue.string) ?? .null])
@@ -129,7 +285,7 @@ struct PlanPill: View {
                 } else {
                     ZStack {
                         Circle().stroke(Theme.Fill.well, lineWidth: Theme.Size.rule)
-                        Circle().trim(from: 0, to: CGFloat(plan.done) / CGFloat(max(plan.todos.count, 1)))
+                        Circle().trim(from: 0, to: CGFloat(plan.done) / CGFloat(max(plan.total, 1)))
                             .stroke(Theme.positive, style: StrokeStyle(lineWidth: Theme.Size.rule, lineCap: .round))
                             .rotationEffect(.degrees(-90))
                     }

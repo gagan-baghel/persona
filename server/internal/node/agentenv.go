@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/node/launchhook"
 )
 
 // An Agent the node starts runs in a pane, with its engine's environment and not the node's: herdr's server keeps the
@@ -23,6 +24,7 @@ import (
 var assistantOnlyEnv = []string{
 	modelSourceEnv, modelSourceBinEnv,
 	"PERSONA_ASSISTANT", "PERSONA_ASSISTANT_BIN", "PERSONA_SESSION_ID", "PERSONA_SPACE", trackKindEnv, categoriesEnv, "PERSONA_GUEST",
+	"PERSONA_MAIN_WRITE_BOUNDARY", "PERSONA_DISPATCH_READONLY", // only the main conversation or a readonly dispatch sets these for its own hooks
 	"CLAUDE_CODE_AUTO_COMPACT_WINDOW", "ENABLE_TOOL_SEARCH",
 	"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
 	"CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_EFFORT",
@@ -60,11 +62,17 @@ func rootAssign(dir string, q func(string) string) string {
 // puts it in front of the Agent too, for engines whose terminals take no environment (Tern, an Orca without env).
 const agentMarkEnv = "PERSONA_AGENT=1"
 
+// agentWriteBoundaryOff empties the main conversation's write boundary mark (PERSONA_MAIN_WRITE_BOUNDARY) for an Agent
+// started in fish, which cannot unset it: an Agent that took it over from its pane would have its writes checked as the
+// main conversation's.
+const agentWriteBoundaryOff = "PERSONA_MAIN_WRITE_BOUNDARY= PERSONA_DISPATCH_READONLY="
+
 // agentCommand is cmd, a command line quoted with q that starts an Agent in a pane whose shell is shells (the programs
 // in front of it, takesAssign): with this node's directory in front as PERSONA_HOME and the Agent mark (agentMarkEnv)
 // where the shell takes `VAR=val cmd`, and, in the sh family, after `unset` of assistantOnlyEnvNames and
 // startupOnlyEnv, joined with && so that a start whose shell refused the unset does not run. fish has no unset: there
-// the directory and the mark alone. Another shell, or a node without a directory, gets cmd as it is.
+// the directory, the mark and an empty agentWriteBoundaryOff. Another shell, or a node without a directory, gets cmd
+// as it is.
 func (n *Node) agentCommand(cmd string, q func(string) string, shells ...string) string {
 	return n.agentCommandWithOpGuard(cmd, q, true, shells...)
 }
@@ -84,10 +92,11 @@ func (n *Node) agentCommandWithOpGuard(cmd string, q func(string) string, opGuar
 	if opGuard {
 		guardPrefix = opGuardCommandPrefix(n.dir, q, fish)
 	}
-	cmd = rootAssign(n.dir, q) + agentMarkEnv + " " + guardPrefix + cmd
+	hookPrefix := launchhook.CommandPrefix(q)
 	if fish {
-		return cmd
+		return rootAssign(n.dir, q) + agentMarkEnv + " " + agentWriteBoundaryOff + " " + guardPrefix + hookPrefix + cmd
 	}
+	cmd = rootAssign(n.dir, q) + agentMarkEnv + " " + guardPrefix + hookPrefix + cmd
 	return "unset " + strings.Join(agentUnsetNames(), " ") + " && " + cmd
 }
 
@@ -96,9 +105,18 @@ func agentUnsetNames() []string {
 	return append(assistantOnlyEnvNames(), startupOnlyEnv...)
 }
 
-// agentStartCommand is agentCommand for a command that may go into a start file. On Windows the outer pane is
-// PowerShell, but Git Bash reads that file, so the command carries the same PERSONA_HOME and unset prefix as on
-// macOS and Linux. herdr's separate resume_argv path keeps using agentCommand with the pane's own shell.
+// agentStartCommand prepares the Agent environment for its start script.
+// PowerShell receives native environment statements; POSIX shells retain assignments.
 func (n *Node) agentStartCommand(cmd string, q func(string) string, shells ...string) string {
+	if powerShellPane(shells...) && n.dir != "" {
+		for _, name := range agentUnsetNames() {
+			cmd = localUnset(name, cmd)
+		}
+		cmd = localEnvironment("PERSONA_HOME", n.dir, localEnvironment("PERSONA_AGENT", "1", cmd))
+		if p := launchhook.Path(nil); p != "" {
+			cmd = localEnvironment(launchhook.EnvVar, p, cmd)
+		}
+		return cmd
+	}
 	return n.agentCommandWithOpGuard(cmd, q, !powerShellPane(shells...), startCommandShells(shells)...)
 }

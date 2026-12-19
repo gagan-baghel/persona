@@ -3,21 +3,44 @@ package extmgr
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/extension"
 )
+
+func TestPageResultFitsSheetPresentation(t *testing.T) {
+	manager := &Manager{}
+	session := &pageSession{item: extension.UIItem{Placement: "nav_page"}}
+	const raw = `{"push":{"presentation":"sheet","title":"","state":"detail"},"pop":false}`
+	for _, version := range []int{17, 18} {
+		session.params.UIVersion = version
+		result, err := manager.pageResult(session, json.RawMessage(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(result, []byte(`"presentation"`)) != (version >= 18) || !bytes.Contains(result, []byte(`"title":""`)) || !bytes.Contains(result, []byte(`"pop":false`)) {
+			t.Fatalf("v%d: %s", version, result)
+		}
+	}
+}
 
 func TestPagePresentationResultsAndReplayRetainNativePresence(t *testing.T) {
 	h, process, _ := pageProcessManager(t)
 	tree := pageOpenTest(t, h, pageWho)
-	for _, result := range []json.RawMessage{
-		json.RawMessage(`{"toast":"Saved"}`),
-		json.RawMessage(`{"push":{"ui":"home","state":"fixture","title":"Detail"}}`),
-		json.RawMessage(`{"pop":true}`),
-		json.RawMessage(`{"open_url":"https://example.com/fixture"}`),
-		json.RawMessage(`{"toast":"","pop":false,"lines":{"path":"fixture.go","start":1,"lines":[],"total":0}}`),
-	} {
+	const empty = `{"toast":"","pop":false,"lines":{"path":"fixture.go","start":1,"lines":[],"total":0}}`
+	cases := []struct{ initial, retry string }{
+		{`{}`, `{}`},
+		{`{"toast":"Saved"}`, `{"toast":"Saved"}`},
+		{`{"push":{"ui":"home","state":"fixture","title":"Detail"}}`, ""},
+		{`{"pop":true}`, ""},
+		{`{"open_url":"https://example.com/fixture"}`, ""},
+		{`{"toast":"Saved","pop":true}`, `{"toast":"Saved"}`},
+		{empty, empty},
+	}
+	for _, test := range cases {
+		result := json.RawMessage(test.initial)
 		pageFixture(t, h, "result", result)
 		event := pageEvent(t, pageTree(h, tree.Session()), "no-ui", string(result))
 		event.Interaction.EventID = randomHex(16)
@@ -37,27 +60,32 @@ func TestPagePresentationResultsAndReplayRetainNativePresence(t *testing.T) {
 		if err := json.Unmarshal(raw, &receipt); err != nil {
 			t.Fatal(err)
 		}
-		var want, got any
-		_ = json.Unmarshal(result, &want)
-		_ = json.Unmarshal(receipt.Receipt.Result, &got)
-		a, _ := json.Marshal(want)
-		b, _ := json.Marshal(got)
-		if !bytes.Equal(a, b) {
-			t.Fatalf("lost native result: want %s got %s", a, b)
+		check := func(expected string) {
+			t.Helper()
+			var want, got any
+			if expected != "" {
+				_ = json.Unmarshal([]byte(expected), &want)
+			}
+			if receipt.Receipt.Result != nil {
+				_ = json.Unmarshal(receipt.Receipt.Result, &got)
+			}
+			if !reflect.DeepEqual(want, got) {
+				t.Fatalf("want %s got %s", expected, receipt.Receipt.Result)
+			}
 		}
+		check(test.initial)
 		event.RequestID = "retry-correlation"
 		replay, err := pageCall(t, h, pageWho, event)
 		if err != nil || !bytes.Contains(replay, []byte(`"request_id":"retry-correlation"`)) {
 			t.Fatalf("replay correlation: %s %v", replay, err)
 		}
-		_ = json.Unmarshal(replay, &receipt)
-		_ = json.Unmarshal(receipt.Receipt.Result, &got)
-		b, _ = json.Marshal(got)
-		if !bytes.Equal(a, b) {
-			t.Fatalf("replay lost zero/empty fields: %s", replay)
+		receipt.Receipt.Result = nil
+		if err := json.Unmarshal(replay, &receipt); err != nil || wire.ValidateJSON("UIStreamServerEnvelope", replay) != nil {
+			t.Fatalf("invalid replay: %s", replay)
 		}
+		check(test.retry)
 	}
-	if pageStats(t, process)["writes"] != 5 {
+	if pageStats(t, process)["writes"] != len(cases) {
 		t.Fatal("result retries repeated writes")
 	}
 }

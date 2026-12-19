@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -19,8 +21,7 @@ func TestPlanSupervisionFailureDoesNotStart(t *testing.T) {
 		{"task leader worker", "todo_leader"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st := failingSupervisionStore{DB: todoTestDB(t)}
-			s, f := newQuietServiceOn(t, st)
+			s, f := newQuietServiceOn(t, overrideDB(todoTestDB(t), failingSupervisionStore{}))
 			ctx := context.Background()
 			p := &TaskPlan{ID: "plan_" + randomHex(8), State: planOpen, Conversation: "conv1", Tasks: []PlanTask{{
 				Title: "Check the build", Prompt: "Check the build", Machine: "box", Cwd: "/code/app", Readonly: true,
@@ -50,8 +51,7 @@ func TestPlanSupervisionFailureDoesNotStart(t *testing.T) {
 // A failed supervision write has no async dispatcher left to release an Inbox task's reserved todo ID.
 func TestPlanSupervisionFailureReleasesInboxReservation(t *testing.T) {
 	ctx := context.Background()
-	st := failingSupervisionStore{DB: todoTestDB(t)}
-	s, _ := newQuietServiceOn(t, st)
+	s, _ := newQuietServiceOn(t, overrideDB(todoTestDB(t), failingSupervisionStore{}))
 	const conversation = "inbox-supervision-failure"
 	it := taskInboxItem(t, s, "example:supervision-failure", "server", conversation)
 	if _, err := s.toolTaskPlanFrom(ctx, "server", conversation, taskInboxArgs(it.ID)); err != nil {

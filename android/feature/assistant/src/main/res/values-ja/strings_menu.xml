@@ -2,6 +2,8 @@
 <!-- The title menu's items and what they copy (iOS AssistantTopBar, AssistantCopyText). -->
 <resources>
     <string name="assistant_details">詳細</string>
+    <string name="assistant_share">会話を共有</string>
+    <string name="assistant_developer">開発者向け</string>
     <string name="assistant_connection_details">接続の詳細</string>
     <string name="assistant_copy_directory">ディレクトリをコピー</string>
     <string name="assistant_copy_info">情報をコピー</string>

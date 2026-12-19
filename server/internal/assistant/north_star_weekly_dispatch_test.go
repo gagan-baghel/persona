@@ -1,9 +1,13 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/northstar"
 )
 
 func TestNorthStarWeeklyDispatchedTasksCoverage(t *testing.T) {
@@ -12,7 +16,7 @@ func TestNorthStarWeeklyDispatchedTasksCoverage(t *testing.T) {
 	setNorthStarWeeklyOwnConfig(t, `{"agents":{"dispatch":{"enabled":true}}}`)
 	loc := time.UTC
 	now := time.Date(2026, 11, 4, 0, 0, 0, 0, loc)
-	mustDo(t, database.PutSetting(ctx, northStarSinceKey, northStarSince{At: time.Date(2026, 10, 1, 0, 0, 0, 0, loc), Build: "fixture"}))
+	mustDo(t, database.PutSetting(ctx, northstar.RecordingStartKey, northstar.RecordingStart{At: time.Date(2026, 10, 1, 0, 0, 0, 0, loc), Build: "fixture"}))
 	tasks := []dispatchTask{
 		{At: time.Date(2026, 10, 27, 12, 0, 0, 0, loc)},
 		{At: time.Date(2026, 10, 28, 0, 0, 0, 0, loc)},

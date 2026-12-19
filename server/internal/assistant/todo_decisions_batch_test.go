@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -9,8 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func batchDecisionsRequest(s *Service, role, body string) *httptest.ResponseRecorder {
@@ -77,65 +77,36 @@ func newBatchDecisionEnv(t *testing.T, n int) (*Service, *fakeHub, []Todo) {
 	return s, f, todos
 }
 
-func setAllBatchSessions(f *fakeHub, todos []Todo, activeSession, status, text string) {
-	sessions := make([]proto.Session, 0, len(todos))
-	for _, td := range todos {
-		if len(td.Agents) == 0 {
-			continue
+func TestBatchDecisionOptionResumesStoppedAgent(t *testing.T) {
+	s, f, todos := newBatchDecisionEnv(t, 1)
+	todo := todos[0]
+	raiseDecision(t, s, f, todo, todos, releaseDecision())
+	stopped := stoppedBoxAgent(todo.Agents[0].SessionID)
+	f.setSessions("box", stopped)
+	resumingNode(f)
+	before := len(startCalls(f))
+	body, _ := json.Marshal(batchDecisionRequest{Items: []batchDecisionItem{{
+		TodoID: todo.ID, Option: "Wait for Monday", ExpectedAskedAt: askOf(s, todo.ID).AskedAt.Format(timeKeyLayout),
+	}}})
+	w := batchDecisionsRequest(s, "full", string(body))
+	if w.Code != http.StatusOK {
+		t.Fatalf("batch option status %d: %s", w.Code, w.Body.String())
+	}
+	var resp batchDecisionResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if resp.Succeeded != 1 || resp.Failed != 0 {
+		t.Fatalf("batch response: %+v", resp)
+	}
+	var resumes []map[string]any
+	for _, start := range startCalls(f)[before:] {
+		if start["resume_session_id"] != nil {
+			resumes = append(resumes, start)
 		}
-		ag := td.Agents[0]
-		sStatus, sState, lastText := proto.StatusIdle, proto.StateUnread, ""
-		if ag.SessionID == activeSession {
-			sStatus, lastText = status, text
-			if status == proto.StatusWorking {
-				sState = proto.StateWorking
-			}
-		}
-		sessions = append(sessions, proto.Session{
-			SessionID: ag.SessionID,
-			MachineID: ag.MachineID,
-			Cwd:       ag.Cwd,
-			Agent:     "claude",
-			Status:    sStatus,
-			State:     sState,
-			LastText:  lastText,
-			UpdatedAt: time.Now(),
-		})
 	}
-	f.setSessions("box", sessions...)
-}
-
-func raiseDecision(t *testing.T, s *Service, f *fakeHub, todo Todo, allTodos []Todo, decision map[string]any) {
-	t.Helper()
-	ctx := context.Background()
-	sid := todo.Agents[0].SessionID
-	f.judge = `{"verdict":"done","reason":"Ready for a decision."}`
-	setAllBatchSessions(f, allTodos, sid, proto.StatusWorking, "")
-	s.taskWorking(ctx, "box", sid, startRow{})
-	setAllBatchSessions(f, allTodos, sid, proto.StatusDone, "Ready for a decision.")
-	s.taskTurnEnded(ctx, "box", sid)
-	waitFor(t, "the review", func() bool { return todoNow(s, todo.ID).Supervision.State == reviewPending })
-	if _, err := reviewErr(s, todo.ID, decision); err != nil {
-		t.Fatalf("reviewErr(%s): %v", todo.ID, err)
+	if len(resumes) != 1 || resumes[0]["resume_session_id"] != stopped.SessionID {
+		t.Fatalf("batch option resumes = %v, want %s (all new starts: %+v)", resumes, stopped.SessionID, startCalls(f)[before:])
 	}
-	a, err := s.askRound(context.Background(), todo.ID, "")
-	if err != nil || a == nil {
-		t.Fatalf("expected pending decision on %s, got ask=%v err=%v", todo.ID, a, err)
-	}
-}
-
-func releaseDecision() map[string]any {
-	return map[string]any{
-		"verdict":   "needs_user",
-		"why_owner": "priority",
-		"reason":    "When should we ship?",
-		"recommend": "Ship Friday",
-		"options": []map[string]string{
-			{"label": "Ship Friday", "leads_to": "Goes out before the weekend"},
-			{"label": "Wait for Monday", "leads_to": "Safer monitoring window"},
-		},
-		"cost_of_waiting": "Release train slips by three days",
-	}
+	t.Logf("batch resume prompt: %#v", resumes[0]["prompt"])
 }
 
 func TestTodoDecisionsBatchDistinctOptions(t *testing.T) {

@@ -1,0 +1,13 @@
+ユーザー：
+Please check this.
+
+<title-context title="Invoice &amp; exports" source="Example sender">The billing export contained an old invoice.</title-context>
+
+アシスタント：
+I have asked someone to look.
+
+ユーザー：
+What did they find?
+
+アシスタント：
+The export cache keeps expired invoices.

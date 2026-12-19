@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -17,9 +19,9 @@ func TestTaskReviewDoesNotWaitForOwnerActivityPersistence(t *testing.T) {
 		t.Run(verdict, func(t *testing.T) {
 			ctx := context.Background()
 			st := &reviewActivityStore{DB: todoTestDB(t)}
-			s, _, todo := newSupervisedServiceOn(t, st)
+			s, _, todo := newSupervisedServiceOn(t, overrideDB(st.DB, st))
 			before := todoNow(s, todo.ID)
-			beforeRows, err := st.ListTodoSupervision(ctx)
+			beforeRows, err := st.DB.ListTodoSupervision(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -96,14 +98,14 @@ func TestTaskReviewDoesNotWaitForOwnerActivityPersistence(t *testing.T) {
 			if cur.DoneAt != nil || !reflect.DeepEqual(cur.Supervision, before.Supervision) {
 				t.Fatalf("the refused review committed: %+v", cur)
 			}
-			afterRows, err := st.ListTodoSupervision(ctx)
+			afterRows, err := st.DB.ListTodoSupervision(ctx)
 			if err != nil || !reflect.DeepEqual(afterRows, beforeRows) {
 				t.Fatalf("the refused review persisted ledger changes: %+v %v", afterRows, err)
 			}
 			if feedKinds(s, todo.Origin) != feedBefore || s.resultOfTodo(cur.ID) != nil {
 				t.Fatal("the refused review published review effects")
 			}
-			stored, err := st.GetTodo(ctx, todo.ID)
+			stored, err := st.DB.GetTodo(ctx, todo.ID)
 			if err != nil || stored.DoneAt != nil {
 				t.Fatalf("the refused review persisted a closure: %+v %v", stored, err)
 			}
@@ -117,7 +119,7 @@ func TestTaskReviewDoesNotWaitForOwnerActivityPersistence(t *testing.T) {
 				t.Fatal(ownerErr)
 			}
 			var times map[string]time.Time
-			if _, err := st.Setting(ctx, taskActivityKey, &times); err != nil ||
+			if _, err := st.DB.Setting(ctx, taskActivityKey, &times); err != nil ||
 				times[runtimeListID(agent.MachineID, agent.SessionID)].IsZero() {
 				t.Fatalf("the owner activity was not eventually persisted: %v", err)
 			}

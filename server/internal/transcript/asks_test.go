@@ -42,6 +42,45 @@ func TestAskOf(t *testing.T) {
 	}
 }
 
+// 要不要 and 是否… ask a yes-or-no question, but they also make an indirect one inside a statement that says who decides
+// ("要不要返工，由负责人决定。": whether to redo it is the person in charge's call). Such a sentence waits on nobody here;
+// one that leaves the choice to the user, hands it over in so many words, or puts a real question still asks (#22188).
+func TestAskOfDecisionLeftToOthers(t *testing.T) {
+	for _, c := range []struct{ name, text, want string }{
+		// Someone else decides, or it depends on something: a statement.
+		{"person in charge decides", "它的独立验收判定是「不通过」，报告已经交给负责人。要不要返工，由负责人决定。", ""},
+		{"comes down to data", "是否需要回滚，取决于明天的监控数据。", ""},
+		{"handed to the maintainers", "要不要合并已经交给维护者决定。", ""},
+		{"waits for the review", "要不要发版，等评审结论出来再决定。", ""},
+		{"the agent decides", "要不要重跑，由我来判断。", ""},
+		{"decider with spaces", "是否继续由 PM 拍板。", ""},
+		{"whether alone comes down to data", "要不要取决于测试结果。", ""},
+		// The user decides, or is asked outright: still a question.
+		{"real question", "两个方案都整理好了。你要 A 还是 B？", "你要 A 还是 B？"},
+		{"left to the user", "要不要返工，由你决定。", "要不要返工，由你决定。"},
+		{"left to the user politely", "是否继续，由您来定夺。", "是否继续，由您来定夺。"},
+		{"left to the owner", "要不要返工，由主人决定。", "要不要返工，由主人决定。"},
+		{"handed to the user", "要不要上线，交给你们定。", "要不要上线，交给你们定。"},
+		{"the user among others", "要不要返工，由负责人和你一起决定。", "要不要返工，由负责人和你一起决定。"},
+		{"someone else, then the user", "要不要返工由负责人决定，你确认后我再提交。", "要不要返工由负责人决定，你确认后我再提交。"},
+		{"because is no decider", "由于负责人已经决定暂停，要不要继续由你定。", "由于负责人已经决定暂停，要不要继续由你定。"},
+		{"whether alone", "两处都改好了。要不要我顺便提 PR", "要不要我顺便提 PR"},
+		// The decider is what the whether-word asks about: whether to wait, whether they should decide.
+		{"whether to wait", "测试还在跑。要不要等明天再决定", "要不要等明天再决定"},
+		{"whether they decide", "要不要由负责人来决定", "要不要由负责人来决定"},
+		{"whether to hand it over", "报告写好了。要不要我们先交给负责人", "要不要我们先交给负责人"},
+		{"whether, needed, to wait", "是否需要等评审结论出来再定", "是否需要等评审结论出来再定"},
+		{"whether to agree they decide", "是否同意由负责人决定", "是否同意由负责人决定"},
+		{"whether to keep waiting", "是否继续等评审结论出来再定", "是否继续等评审结论出来再定"},
+		{"whether to keep waiting, 要不要", "要不要继续等明天再决定", "要不要继续等明天再决定"},
+		{"question mark wins", "要不要先合并？负责人还没回。", "要不要先合并？"},
+	} {
+		if got := AskOf(c.text); got != c.want {
+			t.Errorf("%s: AskOf = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 func TestAskOfClips(t *testing.T) {
 	long := ""
 	for range 200 {
@@ -60,7 +99,7 @@ func TestAskOfClips(t *testing.T) {
 // are gated too: most replies hold neither, and a gated replacement gives such a text back without copying it.
 func TestAskPatternsGated(t *testing.T) {
 	for name, re := range map[string]interface{ Gated() bool }{"askPhrases": askPhrases, "askNone": askNone, "askInline": askInline, "askFence": askFence,
-		"askParticle": askParticle, "askCourtesy": askCourtesy} {
+		"askParticle": askParticle, "askCourtesy": askCourtesy, "askWhether": askWhether, "askDecider": askDecider} {
 		if !re.Gated() {
 			t.Errorf("%s lost its gate: every match must start with a literal", name)
 		}

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -15,11 +17,11 @@ import (
 
 func TestAskEscalateUnattendedCard(t *testing.T) {
 	for _, tc := range []struct {
-		name, why, level string
-		held             bool
+		name, why, level, selector string
+		held                       bool
 	}{
-		{"quiet", "priority", assistantwire.LevelP1, true},
-		{"urgent", "only_owner_knows", assistantwire.LevelP0, false},
+		{"quiet", "priority", assistantwire.LevelP1, "interaction_id", true},
+		{"urgent", "only_owner_knows", assistantwire.LevelP0, "todo_id", false}, // a card's id passed as todo_id is that card
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, ix := unattendedPermissionEnv(t, OriginTask)
@@ -33,7 +35,7 @@ func TestAskEscalateUnattendedCard(t *testing.T) {
 			if wakeID == "" || !e.lastShown(ix.ID).Delegating || e.pushesOf(ix.ID) != 0 {
 				t.Fatal("unattended approval did not stay with its reviewer")
 			}
-			args := map[string]any{"interaction_id": ix.ID, "reason": "The owner needs to choose.", "recommend": "Allow", "why_owner": tc.why}
+			args := map[string]any{tc.selector: ix.ID, "reason": "The owner needs to choose.", "recommend": "Allow", "why_owner": tc.why, "prior_decision": "none", "new_context": "new case"}
 			if _, err := runJSON(t, e.s, "conv1", "ask_escalate", args); err != nil {
 				t.Fatalf("designated reviewer could not return a pending no-task card: %v", err)
 			}
@@ -55,7 +57,7 @@ func TestAskEscalateUnattendedCard(t *testing.T) {
 			if !wake.Done {
 				t.Fatal("handoff left an active reviewer wake")
 			}
-			if err := e.s.answeredApproval(context.Background(), "", "conv1", ix, true, "Reviewed before handoff"); err == nil {
+			if _, err := e.s.answeredApproval(context.Background(), "", "conv1", ix, true, "Reviewed before handoff"); err == nil {
 				t.Fatal("an answer admitted before the handoff could still approve the card")
 			}
 			e.f.setItems(cardWakeInput(first), proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Done."})
@@ -87,7 +89,7 @@ func TestAskEscalateResumableCardStaysWithOwner(t *testing.T) {
 	done := make(chan proto.Resolution, 1)
 	go func() { r, _ := e.s.waitInteraction(ctx, ix); done <- r }()
 	e.noticeWith("conv1", "interaction_id="+ix.ID)
-	args := map[string]any{"interaction_id": ix.ID, "reason": "Owner choice", "recommend": "Allow"}
+	args := map[string]any{"interaction_id": ix.ID, "reason": "Owner choice", "recommend": "Allow", "prior_decision": "none", "new_context": "new case"}
 	if _, err := runJSON(t, e.s, "conv1", "ask_escalate", args); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +154,7 @@ func testAskEscalateDropsDeferredReviewerRetry(t *testing.T, legacy bool) {
 	if _, handled, err := s.logicalCall(wakeCtx, "server", DeviceAssistantSend, params); err != nil || !handled {
 		t.Fatalf("queue reviewer retry: handled=%v err=%v", handled, err)
 	}
-	if _, err := runJSON(t, s, wake.To, "ask_escalate", map[string]any{"interaction_id": ix.ID, "reason": "Owner choice"}); err != nil {
+	if _, err := runJSON(t, s, wake.To, "ask_escalate", map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "recommend": "proceed", "interaction_id": ix.ID, "reason": "Owner choice"}); err != nil {
 		t.Fatal(err)
 	}
 	active := activatePair(t, database)
@@ -225,18 +227,17 @@ func TestAskEscalateCardChecksCurrentReviewer(t *testing.T) {
 			e.s.fleet.mu.Lock()
 			e.s.ixMapLocked()[ix.ID] = p
 			e.s.fleet.mu.Unlock()
-			if _, err := runJSON(t, e.s, tc.caller, "ask_escalate", map[string]any{"interaction_id": ix.ID, "reason": "Owner choice"}); err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("escalation refusal = %v, want %q", err, want)
+			for _, sel := range []string{"interaction_id", "todo_id"} { // a card's id passed as todo_id is held to the same checks
+				if _, err := runJSON(t, e.s, tc.caller, "ask_escalate", map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "recommend": "proceed", sel: ix.ID, "reason": "Owner choice"}); err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("escalation refusal with %s = %v, want %q", sel, err, want)
+				}
 			}
 			if got, _ := e.s.pendingIx(ix.ID); !got.Delegating || got.Delegate != nil || e.pushesOf(ix.ID) != 0 {
 				t.Fatalf("refused escalation changed the card: %+v", got)
 			}
 		})
 	}
-	for _, args := range []map[string]any{
-		{"reason": "Owner choice"},
-		{"reason": "Owner choice", "todo_id": e.todo.ID, "interaction_id": "ix_candidate"},
-	} {
+	for _, args := range []map[string]any{{"reason": "Owner choice"}, {"reason": "Owner choice", "todo_id": e.todo.ID, "interaction_id": "ix_candidate"}} {
 		if _, err := runJSON(t, e.s, "lead1", "ask_escalate", args); err == nil || !strings.Contains(err.Error(), "exactly one") {
 			t.Fatalf("ambiguous selector refusal = %v", err)
 		}

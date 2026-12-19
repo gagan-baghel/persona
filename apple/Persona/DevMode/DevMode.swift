@@ -154,6 +154,8 @@ final class DevMode {
         DevProbe.install(recorder)
         HubRedirects.finished = { @Sendable task, metrics in recorder.request(task, metrics) }
         Task.detached(priority: .utility) { DevMetrics.shared.start() }
+        // The main thread's hangs, sampled while they last (#28858); nothing runs for it while the switch is off.
+        DevHangRecorder.shared.start { kind, fields in recorder.hang(kind, fields) }
         observe()
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { @Sendable p in
@@ -176,6 +178,7 @@ final class DevMode {
         HubRedirects.finished = nil
         DevProbe.install(nil)
         DevMetrics.shared.stop()
+        DevHangRecorder.shared.stop()
         recorder.stop()
         #if os(iOS)
         UIDevice.current.isBatteryMonitoringEnabled = false

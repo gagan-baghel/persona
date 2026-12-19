@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_new_blocked_loading">オプションを読み込み中…</string>
+    <string name="agents_new_blocked_loading_launchers">ランチャーを読み込み中…</string>
+    <string name="agents_new_blocked_no_online_machine">オンラインのコンピューターがありません。</string>
+    <string name="agents_new_blocked_machine_missing">オンラインのコンピューターを選んでください。</string>
+    <string name="agents_new_blocked_machine_offline">このコンピューターはオフラインです。</string>
+    <string name="agents_new_blocked_directory_missing">開始する前にディレクトリを選んでください。</string>
+    <string name="agents_new_blocked_directory_invalid">開始する前に有効なディレクトリを選んでください。</string>
+    <string name="agents_new_blocked_no_launchers">このコンピューターには利用できるランチャーがありません。</string>
+    <string name="agents_new_blocked_launcher_missing">開始する前にランチャーを選んでください。</string>
+    <string name="agents_new_blocked_orchestrator">オーケストレーターの役割モデルを修正してください。</string>
+    <string name="agents_new_blocked_attachment_failed">失敗した添付ファイルを再試行するか削除してください。</string>
+    <string name="agents_new_blocked_prompt_required">最初のメッセージを入力してください。</string>
+    <string name="agents_new_blocker_locate">該当項目へ移動</string>
+</resources>

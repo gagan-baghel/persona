@@ -8,10 +8,17 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import persona.core.contracts.DialogOption
+import persona.core.contracts.Elicitation
 import persona.core.contracts.Interaction
+import persona.core.contracts.InteractionField
 import persona.core.contracts.Item
+import persona.core.contracts.Question
+import persona.core.contracts.QuestionOption
+import persona.core.contracts.ScreenDialog
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.ChatSnapshot
+import persona.core.designsystem.DecisionKind
 
 class ToDecideTest {
     @Test fun ownCardsLeadThenTaskCardsAreOldestFirstWithoutDuplicates() {
@@ -114,6 +121,43 @@ class ToDecideTest {
         assertFalse(cached.readyForDecisionSource(offline = false))
         assertTrue(cached.readyForDecisionSource(offline = true))
         assertTrue(fresh.readyForDecisionSource(offline = false))
+    }
+
+    @Test fun decisionKindMapsSecretRunAndCommandInputToCommand() {
+        assertEquals(DecisionKind.Command, card("sr", "main", "permission", 0).copy(toolName = "secret_run").toDecisionKind())
+        assertEquals(DecisionKind.Command, card("ci", "main", "permission", 0).copy(toolName = "command_input").toDecisionKind())
+        assertEquals(DecisionKind.Command, card("bash", "main", "permission", 0).copy(toolName = "Bash").toDecisionKind())
+        assertEquals(DecisionKind.Tool, card("read", "main", "permission", 0).copy(toolName = "Read").toDecisionKind())
+        assertEquals(DecisionKind.Plan, card("pl", "main", "plan", 0).toDecisionKind())
+        assertEquals(DecisionKind.Question, card("q", "main", "question", 0).toDecisionKind())
+        assertEquals(DecisionKind.Form, card("f", "main", "elicitation", 0).toDecisionKind())
+        assertEquals(DecisionKind.Screen, card("s", "main", "screen", 0).toDecisionKind())
+        assertEquals(DecisionKind.Other, card("o", "main", "unknown", 0).toDecisionKind())
+    }
+
+    @Test fun keepsInlineInputDockIdentifiesInlineInputCardsWithoutAffectingCompactNonInputCards() {
+        assertTrue(card("sr", "main", "permission", 0).copy(toolName = "secret_run").keepsInlineInputDock())
+        assertTrue(card("ci", "main", "permission", 0).copy(toolName = "command_input").keepsInlineInputDock())
+        assertTrue(card("pf", "main", "permission", 0).copy(
+            fields = listOf(InteractionField(key = "token", label = "Token", secret = true)),
+        ).keepsInlineInputDock())
+        assertTrue(card("ef", "main", "elicitation", 0).copy(elicitation = Elicitation(mode = "form")).keepsInlineInputDock())
+        assertFalse(card("eu", "main", "elicitation", 0).copy(elicitation = Elicitation(mode = "url", url = "https://example.com")).keepsInlineInputDock())
+        assertTrue(card("ss", "main", "screen", 0).copy(secret = true).keepsInlineInputDock())
+        assertTrue(card("st", "main", "screen", 0).copy(dialog = ScreenDialog(
+            options = listOf(DialogOption(key = "1", label = "Type", kind = "type_something")),
+        )).keepsInlineInputDock())
+        assertFalse(card("sp", "main", "screen", 0).copy(dialog = ScreenDialog(
+            options = listOf(DialogOption(key = "1", label = "Yes", kind = "plain")),
+        )).keepsInlineInputDock())
+        assertTrue(card("qf", "main", "question", 0).copy(
+            questions = listOf(Question(question = "Describe the path")),
+        ).keepsInlineInputDock())
+        assertFalse(card("qm", "main", "question", 0).copy(
+            questions = listOf(Question(question = "Pick one", options = listOf(QuestionOption("A"), QuestionOption("B")))),
+        ).keepsInlineInputDock())
+        assertFalse(card("pl", "main", "plan", 0).keepsInlineInputDock())
+        assertFalse(card("bash", "main", "permission", 0).copy(toolName = "Bash").keepsInlineInputDock())
     }
 
     private fun card(id: String, session: String, kind: String, second: Int): Interaction = Interaction(

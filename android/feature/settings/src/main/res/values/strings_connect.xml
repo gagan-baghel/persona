@@ -38,7 +38,7 @@
     <string name="settings_pairing_next">Next</string>
     <string name="settings_pairing_paste">Paste link</string>
     <string name="settings_pairing_back_to_scan">Back to scanning</string>
-    <string name="settings_pairing_connect_body">When the hub is installed it shows a QR code on screen. You can also open Settings and go to Devices › Connect a new device on a device that\'s already connected (under Advanced › Devices &amp; Pairing on Apple, or Advanced on Web), and scan the code there.</string>
+    <string name="settings_pairing_connect_body">When the hub is installed it shows a QR code on screen. You can also open Settings and go to Devices › Connect a new device on a device that\'s already connected (under Advanced › Devices &amp; Pairing on Apple, or Advanced on Web and Android), and scan the code there.</string>
     <string name="settings_pairing_scan">Scan to pair</string>
     <string name="settings_pairing_connect_push">Notifications work without Google services: they come over a persistent connection to the hub.</string>
     <string name="settings_pairing_saved_title">What pairing saves</string>
@@ -145,6 +145,25 @@
     <string name="settings_hub_update_now_more">Update now…</string>
     <string name="settings_hub_update_version">Version</string>
     <string name="settings_hub_update_channel">Channel</string>
+    <string name="settings_hub_update_source">Update source</string>
+    <string name="settings_hub_update_channel_picker_title">Update source</string>
+    <string name="settings_hub_update_channel_release_desc">Stable official releases. Recommended for everyday use.</string>
+    <string name="settings_hub_update_channel_beta_desc">Early prereleases from the beta channel.</string>
+    <string name="settings_hub_update_channel_web_dev_desc">Builds the web app and services directly from one commit.</string>
+    <string name="settings_hub_update_dev_setup">Web development updates need a Persona server on Linux or macOS that starts the built-in assistant.</string>
+    <string name="settings_hub_update_beta_scope">Receives prereleases from the beta channel. Choose Release to return to stable updates; an update in progress must finish before switching.</string>
+    <string name="settings_hub_update_dev_scope">The Persona server builds the web app and services from one commit. Once confirmed, independent assistants update when idle and restore the previous version if startup fails.</string>
+    <string name="settings_hub_update_check_unavailable">Checking isn\'t available for this source.</string>
+    <string name="settings_hub_update_source_unsupported">This hub version doesn\'t support switching update sources yet.</string>
+    <string name="settings_hub_update_cancel">Cancel update</string>
+    <string name="settings_hub_update_cancel_title">Cancel update</string>
+    <string name="settings_hub_update_keep_updating">Keep updating</string>
+    <string name="settings_hub_update_cancel_confirm">You can start again later. Build progress will be lost.</string>
+    <string name="settings_hub_update_cancelling">Cancelling…</string>
+    <string name="settings_hub_update_stop_after_backup">Will stop after backup finishes…</string>
+    <string name="settings_hub_update_cancel_failed">Couldn\'t cancel the update: %1$s</string>
+    <string name="settings_hub_update_cancel_unsupported">This hub version doesn\'t support cancelling an update yet.</string>
+    <string name="settings_hub_update_record_cancelled">Cancelled</string>
     <string name="settings_hub_update_last_check">Last checked</string>
     <string name="settings_hub_update_unknown">Unknown</string>
     <string name="settings_hub_update_checking_more">Checking…</string>
@@ -167,6 +186,8 @@
     <string name="settings_hub_update_start_failed">Couldn\'t start the update: %1$s</string>
     <string name="settings_hub_update_save_failed">Couldn\'t save: %1$s</string>
     <string name="settings_hub_update_channel_release">Release</string>
+    <string name="settings_hub_update_channel_beta">Beta (prereleases)</string>
+    <string name="settings_hub_update_channel_web_dev">Web development</string>
     <string name="settings_hub_update_channel_dev">Development</string>
     <string name="settings_hub_update_state_checking">Checking</string>
     <string name="settings_hub_update_state_downloading">Downloading</string>
@@ -187,6 +208,27 @@
     <string name="settings_hub_update_cannot">This hub doesn\'t update itself.</string>
     <string name="settings_hub_update_warning_bad">Last time this version failed to start and was rolled back. Auto-update won\'t install it again.</string>
     <string name="settings_hub_update_warning_held">Auto-update won\'t install this version: %1$s. If you\'re sure it\'s fine, update by hand.</string>
+    <string name="settings_hub_update_auto_paused_compat">Auto-update is paused because upgrading the hub will disconnect older apps. Update those apps first, or review and update manually.</string>
+    <string name="settings_hub_update_hard_blocked">This update is blocked by safety checks and cannot be installed.</string>
+    <string name="settings_hub_update_client_online">Online</string>
+    <string name="settings_hub_update_client_offline_seen">Offline · %1$s</string>
+    <plurals name="settings_hub_update_affected_count">
+        <item quantity="one">%1$d device needs an app update</item>
+        <item quantity="other">%1$d devices need an app update</item>
+    </plurals>
+    <plurals name="settings_hub_update_show_long_offline">
+        <item quantity="one">Show %1$d long-offline device</item>
+        <item quantity="other">Show %1$d long-offline devices</item>
+    </plurals>
+    <plurals name="settings_hub_update_hide_long_offline">
+        <item quantity="one">Hide %1$d long-offline device</item>
+        <item quantity="other">Hide %1$d long-offline devices</item>
+    </plurals>
+    <string name="settings_hub_update_compat_confirm_title">Apps need an update first</string>
+    <string name="settings_hub_update_compat_confirm_body">The new hub version won\'t support these apps. Update your apps first, before upgrading the hub.</string>
+    <string name="settings_hub_update_compat_confirm_footer">If you upgrade the hub now, these devices must update their app before they can reconnect.</string>
+    <string name="settings_hub_update_compat_update_apps_first">Update apps first</string>
+    <string name="settings_hub_update_compat_upgrade_anyway">Upgrade anyway</string>
     <string name="settings_hub_update_docker_plain">A Docker hub updates with a new image. When there is one, run this in the folder with the compose file</string>
     <string name="settings_hub_update_docker_env">On the hub machine, set PERSONA_IMAGE in the .env next to the compose file to:</string>
     <string name="settings_hub_update_docker_then">Then run this in that folder:</string>
@@ -197,9 +239,34 @@
     <string name="settings_hub_update_footer">Updates wait until the assistant and all agents are idle before restarting the hub. If the new version doesn\'t start, it goes back to the previous one. The connection drops briefly while restarting.</string>
     <string name="settings_hub_update_auto_notice">The hub updates itself when idle.</string>
     <string name="settings_hub_update_auto_footer">When on, new versions install themselves once the assistant and all agents are idle, and you get a notification afterwards.</string>
+    <string name="settings_hub_update_hide_notice">Hide server update notices</string>
+    <string name="settings_hub_update_hide_notice_footer">Hides routine update and new-image banners across clients. Compatibility alerts, active updates, and rollback notices still appear.</string>
     <string name="settings_hub_update_nodes_footer">After the hub updates, your computers keep their personad version unless auto_update_nodes is on in hub.json. To update one, open it and choose Redeploy.</string>
     <string name="settings_hub_update_now_warning">Doesn\'t wait for them to finish: anything waiting on the hub is interrupted (the assistant\'s turn, uploads, terminal connections). Agents in herdr aren\'t affected and reconnect once the hub is back.</string>
     <string name="settings_hub_update_unsupported">This hub is too old to check or update its version from the app. Update it once with install.sh on the hub machine, and then you can.</string>
+    <string name="settings_whats_new_title">What\'s new</string>
+    <string name="settings_whats_new_open">View what\'s new</string>
+    <string name="settings_whats_new_auto_popup">Show what\'s new after upgrades</string>
+    <string name="settings_whats_new_disable_auto">Don\'t show automatically</string>
+    <string name="settings_whats_new_auto_disabled">Auto-popup is off. Re-enable in Settings › Hub version.</string>
+    <string name="settings_whats_new_summary_pending">Preparing the highlights…</string>
+    <string name="settings_whats_new_empty">No update notes yet.</string>
+    <string name="settings_whats_new_recent_only">Showing recent changes.</string>
+    <string name="settings_whats_new_try_it">Try it</string>
+    <string name="settings_whats_new_enabled">Enabled ✓</string>
+    <string name="settings_whats_new_undo">Enabled · Undo</string>
+    <string name="settings_whats_new_open_settings">Open in Settings →</string>
+    <string name="settings_whats_new_save_failed">Couldn\'t save the setting. Try again.</string>
+    <string name="settings_whats_new_load_failed">Couldn\'t load the update notes.</string>
+    <string name="settings_whats_new_retry">Try again</string>
+    <string name="settings_whats_new_features">New features</string>
+    <string name="settings_whats_new_fixes">Fixes</string>
+    <string name="settings_whats_new_performance">Performance</string>
+    <string name="settings_whats_new_improvements">Improvements</string>
+    <string name="settings_whats_new_other_changes">Other changes</string>
+    <string name="settings_whats_new_pull_request">GitHub pull request #%1$d</string>
+    <string name="settings_whats_new_show_all">Show all %1$d</string>
+    <string name="settings_whats_new_hide_all">Show less</string>
 
     <!-- Engine -->
     <string name="settings_engine_title_pairing">Choose engine</string>

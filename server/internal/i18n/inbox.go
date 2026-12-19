@@ -8,6 +8,16 @@ import (
 	"sync"
 )
 
+// InboxScheduledSourceLabel is the stable filter value stored on scheduled Inbox items.
+const InboxScheduledSourceLabel = "定时任务"
+
+func InboxSourceLabelName(l Lang, label string) string {
+	if label == InboxScheduledSourceLabel {
+		return T(l, "assistant-inbox_post.scheduled_source")
+	}
+	return label
+}
+
 // InboxText recognizes only hub-owned inbox labels and errors, including old stored or RPC-flattened text.
 // User/model content and arbitrary connector diagnostics are not reverse-translated.
 func InboxText(l Lang, text string) string {
@@ -135,6 +145,11 @@ func InboxJSON(l Lang, raw []byte) []byte {
 		case map[string]any:
 			translate(x, "error")
 			if inboxItem(x) {
+				if label, ok := x["source_label"].(string); ok {
+					if name := InboxSourceLabelName(l, label); name != label {
+						x["source_label_name"], changed = name, true
+					}
+				}
 				for _, field := range []string{"agent", "handling", "doc", "moment"} {
 					if part, ok := x[field].(map[string]any); ok {
 						translate(part, "error")

@@ -85,7 +85,7 @@ describe("收件箱详情在手机宽度", () => {
 
   it("keeps the time whole in its own span", () => {
     act(() => root.render(<InboxDetail item={item()} loaded />));
-    const time = [...host.querySelectorAll("p span")].find((s) => /· \d\d:\d\d$/.test(s.textContent ?? ""));
+    const time = host.querySelector("[data-detail-meta] time")?.parentElement;
     expect(time?.className).toContain("shrink-0");
   });
 
@@ -97,7 +97,9 @@ describe("收件箱详情在手机宽度", () => {
     const [words, time] = [...meta.children];
     expect(words.className).toContain("truncate");
     expect(words.className).not.toContain("flex-1");
-    expect(time.textContent).toMatch(/^ · \d\d:\d\d$/);
+    // the one time rule (#23234): a moment of today in words, the exact time for hover and screen readers
+    expect(time.textContent).toMatch(/^ · /);
+    expect(time.querySelector("time [aria-hidden]")?.textContent).toBe("刚刚");
     expect(time.previousElementSibling).toBe(words);
     act(() => root.render(<InboxDetail item={item({ lark: undefined, chain: [{ id: "c1", kind: "received", text: "看一下" }] } as Partial<InboxItem>)} loaded />));
     expect(host.querySelector("[data-detail-meta] button")?.className).toContain("ml-auto");

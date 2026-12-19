@@ -4,15 +4,15 @@
 // `level`). A computer waiting to be confirmed, never connected, or whose assistant is offline keeps its own notice on
 // the card and gets no alerts. Also the cards' order, the native MachineConcern's: pending, offline, critical,
 // warning, needs you, version mismatch, then the rest in the hub's order. Pure: no requests, no React.
-import { t } from "../i18n";
+import { formatNumber, t } from "../i18n";
 import { isPending, neverConnected } from "./add-computer";
 import { stripAnsi } from "./ansi";
 import { disconnectExpected } from "./machine-deploy";
-import { level, memPercent, percent, type Level } from "./machine-detail";
+import { bytesBin, level, memPercent, percent, type Level } from "./machine-detail";
 import { classifyConnection } from "./node-health";
-import type { Machine, MachineMetrics } from "./types";
+import type { Machine, MachineMetrics, MachineProblem } from "./types";
 
-export type AlertKind = "offline" | "deploy_failed" | "memory" | "disk" | "cpu" | "load" | "launcher" | "mismatch";
+export type AlertKind = "offline" | "deploy_failed" | "processes" | "open_files" | "memory" | "disk" | "cpu" | "load" | "launcher" | "mismatch";
 export type Severity = "critical" | "warning" | "info";
 
 /** Why a computer is offline, in the words the sheet has a checklist for. */
@@ -31,6 +31,14 @@ export interface MachineAlert {
   busy?: boolean;
   /** mismatch: the new build is installed and waiting for active work to drain before restarting. */
   draining?: boolean;
+  /** From the node's machine problems (#20496): processes / open files in use and their limit; for a disk, its bytes
+   *  used and its size (free is limit − used) and its mount point. */
+  used?: number;
+  limit?: number;
+  mount?: string;
+  /** processes: the program holding the most ended processes it never cleaned up, and how many (50 or more). */
+  culprit?: string;
+  culpritCount?: number;
 }
 
 /** Per-protocol endpoint health on a multi-protocol managed channel. */
@@ -60,13 +68,53 @@ export interface LauncherHealthRecord {
   checked_at?: string;
   fails?: number;
   resets_at?: string;
+  limit_models?: string[];
+  limit_resets?: Record<string, string>;
   blocked_reason?: string;
   source?: string;
   endpoints?: EndpointHealthRecord[];
 }
 
-/** A record that says the launcher/channel has an active fault on its computer now (strictly excludes not_logged_in). */
-export const launcherFailing = (r: Pick<LauncherHealthRecord, "state">): boolean => r.state === "failing" || r.state === "blocked";
+/** Failure validity window matching hub HealthStale (server/internal/assistant/models/launcher_health.go). */
+export const LAUNCHER_HEALTH_STALE_MS = 6 * 60 * 60 * 1000;
+const LAUNCHER_HEALTH_LIMIT_MAX_MS = 8 * 24 * 60 * 60 * 1000;
+
+type HealthExpiryFields = Pick<
+  LauncherHealthRecord,
+  "state" | "kind" | "agent" | "launcher" | "checked_at" | "resets_at" | "limit_resets"
+>;
+
+const isAgyQuotaRecord = (r: Partial<HealthExpiryFields>): boolean =>
+  r.kind === "usage_limit" && (r.agent === "agy" || r.launcher === "agy");
+
+/** True when a failing/repairing/blocked record has passed its validity window (6h HealthStale, or its usage-limit reset).
+ *  Always false for ok, not_logged_in, active AGY quota limits, future usage-limit resets, or records without checked_at. */
+export function launcherHealthStale(r: Partial<HealthExpiryFields>, now = Date.now()): boolean {
+  if (!r.state || r.state === "ok" || r.state === "not_logged_in") return false;
+  if (isAgyQuotaRecord(r)) return false;
+  const checkedMs = r.checked_at ? Date.parse(r.checked_at) : Number.NaN;
+  if (r.kind === "usage_limit" && r.resets_at) {
+    const resetMs = Date.parse(r.resets_at);
+    if (Number.isFinite(resetMs) && (!Number.isFinite(checkedMs) || resetMs - checkedMs <= LAUNCHER_HEALTH_LIMIT_MAX_MS)) {
+      return now >= resetMs;
+    }
+  }
+  if (r.kind === "usage_limit" && r.limit_resets) {
+    for (const ts of Object.values(r.limit_resets)) {
+      const resetMs = Date.parse(ts);
+      if (Number.isFinite(resetMs) && now < resetMs && (!Number.isFinite(checkedMs) || resetMs - checkedMs <= LAUNCHER_HEALTH_LIMIT_MAX_MS)) {
+        return false;
+      }
+    }
+  }
+  if (!Number.isFinite(checkedMs)) return false;
+  return now - checkedMs >= LAUNCHER_HEALTH_STALE_MS;
+}
+
+/** A record that says the launcher/channel has an active fault on its computer now (strictly excludes not_logged_in and expired faults past HealthStale). */
+export const launcherFailing = (
+  r: Pick<LauncherHealthRecord, "state"> & Partial<Omit<HealthExpiryFields, "state">>,
+): boolean => (r.state === "failing" || r.state === "blocked") && !launcherHealthStale(r);
 
 /** A record for a native sign-in channel that is simply not signed in on this computer (neutral state, never an alert). */
 export const launcherNotLoggedIn = (r: Pick<LauncherHealthRecord, "state">): boolean => r.state === "not_logged_in";
@@ -91,7 +139,7 @@ export interface AlertInput {
 }
 
 const SEVERITY_RANK: Record<Severity, number> = { critical: 0, warning: 1, info: 2 };
-const KIND_RANK: Record<AlertKind, number> = { offline: 0, deploy_failed: 1, memory: 2, disk: 3, cpu: 4, load: 5, launcher: 6, mismatch: 7 };
+const KIND_RANK: Record<AlertKind, number> = { offline: 0, deploy_failed: 1, processes: 2, open_files: 3, memory: 4, disk: 5, cpu: 6, load: 7, launcher: 8, mismatch: 9 };
 const CODES: OfflineReason[] = ["node_service_down", "link_offline", "never_connected", "node_outdated"];
 
 const finite = (v: number | undefined): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
@@ -125,8 +173,30 @@ export function readings(machine: Machine, metrics: MachineMetrics | undefined):
   return { memory: memPercent(finite(latest?.mem_used), memTotal), disk, cpu: finite(latest?.cpu), load, cores };
 }
 
-/** Everything wrong with the computer, worst first (critical, warning, info; then offline, a failed deploy, memory,
- *  disk, CPU, load, launchers, the version). */
+/** The node's own word on how bad a machine problem is; null for a severity this page does not know. */
+const problemSeverity = (p: MachineProblem): Severity | null => (p.severity === "critical" ? "critical" : p.severity === "warning" ? "warning" : null);
+
+/** The alert for a machine problem the node reported (#20496); null for a kind or severity this page does not know. */
+function problemAlert(p: MachineProblem): MachineAlert | null {
+  const severity = problemSeverity(p);
+  if (!severity || !(p.limit > 0) || !Number.isFinite(p.used)) return null;
+  if (p.kind === "disk") return { kind: "disk", severity, used: p.used, limit: p.limit, ...(p.mount ? { mount: p.mount } : {}) };
+  if (p.kind === "processes") return { kind: "processes", severity, used: p.used, limit: p.limit, ...(p.culprit ? { culprit: p.culprit, culpritCount: p.culprit_count } : {}) };
+  if (p.kind === "open_files") return { kind: "open_files", severity, used: p.used, limit: p.limit };
+  return null;
+}
+
+/** The worse of two alerts of a kind: the higher severity, then (a disk) the one with less free. */
+function worse(a: MachineAlert, b: MachineAlert): MachineAlert {
+  const r = SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity];
+  if (r !== 0) return r < 0 ? a : b;
+  return (b.limit ?? 0) - (b.used ?? 0) < (a.limit ?? 0) - (a.used ?? 0) ? b : a;
+}
+
+/** Everything wrong with the computer, worst first (critical, warning, info; then offline, a failed deploy, processes
+ *  and open files at their limit, memory, disk, CPU, load, launchers, the version). A disk the node reports nearly full
+ *  (its own floor, per disk) takes the place of the percentage of all disks, which hides one full disk among large
+ *  empty ones. */
 export function machineAlerts({ machine: m, metrics, launchers = 0, managerOffline }: AlertInput): MachineAlert[] {
   if (isPending(m) || neverConnected(m) || managerOffline) return [];
   // lib/machine-deploy.ts's busy and expectedDisconnect, read here without machineDeployment: the page orders its cards by
@@ -143,8 +213,15 @@ export function machineAlerts({ machine: m, metrics, launchers = 0, managerOffli
       const s = severity(level(value, warn, crit));
       if (s) out.push({ kind, severity: s, value });
     };
+    const problems = new Map<AlertKind, MachineAlert>();
+    for (const p of metrics?.latest?.problems ?? []) {
+      const a = problemAlert(p);
+      if (a) problems.set(a.kind, problems.has(a.kind) ? worse(problems.get(a.kind)!, a) : a);
+    }
+    for (const kind of ["processes", "open_files"] as const) if (problems.has(kind)) out.push(problems.get(kind)!);
     push("memory", r.memory, 80, 90);
-    push("disk", r.disk, 80, 90);
+    if (problems.has("disk")) out.push(problems.get("disk")!);
+    else push("disk", r.disk, 80, 90);
     push("cpu", r.cpu, 75, 90);
     push("load", r.load, 1, 2);
   }
@@ -160,10 +237,18 @@ export function alertLabel(a: MachineAlert, card = false): string {
   if (card && a.kind === "offline") return t("lib-machine-alerts.offline_check");
   const name = alertTitle(a);
   if (a.kind === "load" && a.value !== undefined) return t("lib-machine-alerts.with_value", { name, value: perCoreLabel(a.value) });
+  if (a.kind === "disk" && a.limit !== undefined && a.used !== undefined) return t("lib-machine-alerts.with_value", { name, value: freeLabel(a.used, a.limit) });
+  if ((a.kind === "processes" || a.kind === "open_files") && a.limit !== undefined) return t("lib-machine-alerts.with_value", { name, value: ofLimitLabel(a.used ?? 0, a.limit) });
   if (a.value !== undefined) return t("lib-machine-alerts.with_value", { name, value: percent(a.value) });
   if (a.kind === "launcher" && (a.count ?? 0) > 1) return t("lib-machine-alerts.with_value", { name, value: String(a.count) });
   return name;
 }
+
+/** A disk's free space in words: "1.2 GB free". */
+export const freeLabel = (used: number, limit: number): string => t("lib-machine-alerts.free", { free: bytesBin(Math.max(0, limit - used)) });
+
+/** A count against its limit: "2,666 of 2,666". */
+export const ofLimitLabel = (used: number, limit: number): string => t("lib-machine-alerts.of_limit", { used: formatNumber(used), limit: formatNumber(limit) });
 
 /** The alert's name alone ("Memory used"). */
 export function alertTitle(a: Pick<MachineAlert, "kind" | "busy" | "draining">): string {
@@ -172,6 +257,10 @@ export function alertTitle(a: Pick<MachineAlert, "kind" | "busy" | "draining">):
       return t("lib-machine-alerts.offline");
     case "deploy_failed":
       return t("lib-machine-alerts.deploy_failed");
+    case "processes":
+      return t("lib-machine-alerts.processes");
+    case "open_files":
+      return t("lib-machine-alerts.open_files");
     case "memory":
       return t("lib-machine-alerts.memory");
     case "disk":

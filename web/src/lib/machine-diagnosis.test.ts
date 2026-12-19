@@ -17,7 +17,7 @@ describe("diagnosisFailure", () => {
   it("tells an older hub by a 404 without a code, or one that is not JSON", () => {
     expect(diagnosisFailure(err(404, { error: "not found" })).kind).toBe("hub_outdated");
     expect(diagnosisFailure(err(404, {}, false)).kind).toBe("hub_outdated");
-    expect(diagnosisFailure(err(404, { error: "not found" })).text).toContain("更新 hub");
+    expect(diagnosisFailure(err(404, { error: "not found" })).text).toContain("更新 Persona 服务器");
     // the manager's own 404 names a code: an unknown computer, not an old hub
     expect(diagnosisFailure(err(404, { error: "unknown machine", code: "not_found" })).kind).toBe("error");
   });

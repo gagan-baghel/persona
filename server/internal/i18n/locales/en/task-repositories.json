@@ -1,4 +1,7 @@
 {
+  "node_no_provider": "{provider} isn't configured on any online computer. Your saved links are still available.",
+  "node_provider_off": "{provider} is unavailable. Bring a computer that has this source online to add links.",
+  "node_provider_not_signed_in": "{provider} needs you to sign in on the computer that provides it. Sign in there and try again.",
   "invalid": "Couldn't read these repository details. Check the directory name, source ref and issue/PR links; your input is kept.",
   "limit": "Use at most 20 repositories and 50 links per repository.",
   "readonly": "This device can only view repository links.",
@@ -9,6 +12,7 @@
   "duplicate_repo": "Choose each repository once.",
   "duplicate_alias": "Choose a different directory name for each repository.",
   "duplicate_link": "This issue or pull request is already linked.",
+  "link_role": "Repository links use delivery or reference. Choose one of those roles.",
   "link_repository_mismatch": "Use an issue or pull request link from this repository.",
   "no_provider": "{provider} isn't installed. Saved links are kept; install it in Settings › Extensions to add new ones.",
   "provider_off": "{provider} is off or not running. Saved links are kept; turn it on in Settings › Extensions to add new ones.",

@@ -90,7 +90,7 @@ class TriageCloseoutAskShotsTest {
     @Test fun englishMatrix() = matrix("en", "Ask for the status afterwards")
 
     @Config(sdk = [35], qualifiers = "zh-w400dp-h1900dp-xhdpi")
-    @Test fun simplifiedChineseMatrix() = matrix("zh", "事后问一次进展")
+    @Test fun simplifiedChineseMatrix() = matrix("zh", "事后询问一次进展")
 
     private fun matrix(language: String, title: String) {
         var style by mutableStateOf(AppStyle.Glass)
@@ -170,7 +170,7 @@ class TriageCloseoutAskShotsTest {
         assertFalse("default and large text must render differently", default.sameAs(large))
 
         val layouts = mutableListOf<TextLayoutResult>()
-        val _ = rule.onNodeWithText("事后问一次进展", useUnmergedTree = true).fetchSemanticsNode()
+        val _ = rule.onNodeWithText("事后询问一次进展", useUnmergedTree = true).fetchSemanticsNode()
             .config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
         val title = layouts.single()
         assertCompleteSingleLineTitle(title)

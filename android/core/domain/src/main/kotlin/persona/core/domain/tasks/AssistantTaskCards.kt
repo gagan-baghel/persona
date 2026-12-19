@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.ZoneId
 import persona.core.contracts.AssistantTaskCard
 import persona.core.contracts.FeedItem
+import persona.core.contracts.PlanTask
 import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
 import persona.core.domain.lines.ChatLine
@@ -36,6 +37,10 @@ data class DispatchedTask(
     val wake: String? = null,
     val key: String? = null,
     val placementWait: String? = null,
+    val binding: HandoffBinding? = null,
+    /** Hub to-do write water mark from the plan task or live task item. */
+    val todoWriteSeq: Long? = null,
+    val prerequisiteWait: PrerequisiteWait? = null,
 )
 
 /** The hand-off cards under a reply that dispatched work: the tasks, in plan order. Each card opens its Agent. */
@@ -227,13 +232,20 @@ object AssistantTaskCards {
         val payloads = dispatched.mapValues { (_, group) ->
             DispatchHint(group.sortedBy { it.identity.index ?: Int.MAX_VALUE }.map { card ->
                 val planned = card.identity.index?.let { card.plan?.tasks?.getOrNull(it) }
-                // the to-do's current title, the plan's until the to-do arrives
-                DispatchedTask(card.todo?.id ?: card.identity.todoId,
-                    card.todo?.title ?: planned?.title.orEmpty(),
+                val standalone = if (card.identity.index == null) card.records.lastOrNull { it.kind == "task" } else null
+                // The to-do's current title, the plan's until the to-do arrives.
+                DispatchedTask(
+                    todoId = card.todo?.id ?: card.identity.todoId,
+                    title = card.todo?.title ?: planned?.title.orEmpty(),
                     error = planned?.error,
                     // A plan's tasks are New. A standalone task item's wake is the badge (#5110).
-                    wake = if (card.identity.index == null) card.records.lastOrNull { it.kind == "task" }?.field("wake") else null,
-                    key = card.identity.id, placementWait = planned?.placementWait)
+                    wake = standalone?.field("wake"),
+                    key = card.identity.id,
+                    placementWait = planned?.placementWait,
+                    binding = planned?.handoffBinding() ?: standalone?.handoffBinding(),
+                    todoWriteSeq = planned?.todoWriteSeq ?: standalone?.todoWriteSeq,
+                    prerequisiteWait = planned?.prerequisites?.prerequisiteWait(),
+                )
             })
         }
         val drawn = if (inline) drawnPlans(feed, plans, dispatched.keys) else emptySet()
@@ -252,5 +264,17 @@ object AssistantTaskCards {
         }
     }
 }
+
+private fun PlanTask.handoffBinding(): HandoffBinding? {
+    val receipt = resolved
+    // A resolved receipt can explicitly have no role, even when one was requested.
+    return if (receipt != null) HandoffBinding.of(
+        receipt.preset, receipt.presetDisplayName, receipt.agent, receipt.runtime, receipt.legacyLauncher,
+    ) else HandoffBinding.of(dispatch?.tier, null, null, null, dispatch?.launcher)
+}
+
+private fun FeedItem.handoffBinding(): HandoffBinding? = HandoffBinding.of(
+    field("preset"), field("preset_display_name"), field("agent"), field("runtime"), field("launcher"),
+)
 
 private data class IndexedFeedItem(val order: Int, val item: FeedItem)

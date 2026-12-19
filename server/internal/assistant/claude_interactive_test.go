@@ -55,7 +55,7 @@ func TestClaudeInteractiveSetting(t *testing.T) {
 	f := newFakeHub().withMachine()
 	s := newTestService(t, f)
 	var found *Setting
-	for _, d := range s.ownSettings() {
+	for _, d := range s.ownSettings(t.Context()) {
 		if d.Key == "assistant.claude_interactive" {
 			found = &d.Setting
 		}

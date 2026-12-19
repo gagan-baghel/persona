@@ -1,0 +1,26 @@
+# The ports' mappings (internal/assistant/ports): the interfaces the assistant reaches the parts around it through,
+# the hub (Hub), the manager's connections to the computers (Devices) and the store's logical conversations
+# (LogicalConversationStore, LogicalSwitchStore). The set declares interfaces only and uses no Service member, so it
+# moves as a package with no Host, no component and no Service field. Replay it from server/ on the commit before the
+# move, after the preparation commit that put the four interfaces in ports.go under names of their own (hubPort,
+# devicesPort, logicalConversationPort, logicalSwitchPort) and made the root's old names aliases of them:
+#   go run ./scripts/assistant_extract -tests -set ports.go \
+#     -to internal/assistant/ports -map scripts/assistant_extract/ports.map rewrite
+# The rest of the package names the set only in those four aliases, so the rewrite changes no caller: hub.go,
+# devices.go and logical_devices.go alias the package's names instead (type Hub = ports.Hub), and every file that
+# names Hub, Devices, logicalConversationStore or logicalSwitchStore, the root's tests and #19908's files among them,
+# compiles unchanged. A component that needs one names it from the package (ports.Hub), so it is no root type in its
+# Host's signature.
+# Then the hand edits, which the move's commit lists: delete the ports/host.go and ports_wire.go it writes (the package
+# has neither); give ports/ports.go the package doc and the layer, and the four interfaces their doc comments under
+# their new names; and say in the root's aliases where the interfaces are now. A later commit puts the two store
+# aliases in one type block under that comment.
+#
+# The aliases are the root's names for the interfaces while its code uses them. Each goes when the last root file that
+# names it names ports.X instead; nothing new is added to them.
+
+# The names the rest of the package reads the interfaces by.
+export hubPort Hub
+export devicesPort Devices
+export logicalConversationPort LogicalConversationStore
+export logicalSwitchPort LogicalSwitchStore

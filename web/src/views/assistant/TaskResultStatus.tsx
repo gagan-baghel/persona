@@ -1,6 +1,7 @@
 import { t } from "../../i18n";
 import { ApiError } from "../../lib/api";
-import { sendResultKey, sendTaskResult, useFeed } from "../../lib/feed";
+import { useFeed } from "../../lib/feed";
+import { sendResultKey, sendTaskResult } from "../../lib/feed-actions";
 import type { Todo } from "../../lib/todos";
 import { Button, toast } from "../../ui/atoms";
 

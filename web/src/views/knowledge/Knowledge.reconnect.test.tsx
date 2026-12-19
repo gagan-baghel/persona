@@ -41,7 +41,7 @@ const pending = (path: string) => hub.requests.filter((r) => r.path === path);
 const answer = async (r: Request, value: unknown) => act(async () => r.resolve(value));
 const fail = async (r: Request) => act(async () => r.reject(new TypeError("Failed to fetch")));
 const hello = async (msg: Record<string, unknown> = { type: "hello" }) => act(async () => hub.hello.forEach((l) => l(msg)));
-const offline = () => host.textContent?.includes("无法连接 hub") ?? false;
+const offline = () => host.textContent?.includes("无法连接 Persona 服务器") ?? false;
 
 beforeEach(() => {
   lists.clear();

@@ -1,8 +1,11 @@
+import { modelDisplayName } from '../core/ModelDisplay';
 import type { ClientModel } from './ClientModel';
 import { ResourceRow, Wire } from './Wire';
 import { SessionSpaceTab } from './SessionSpace';
 import { agentRepositoryPlace, AgentRepositoryPlace } from './AgentRepositoryPlace';
+import type { WorkingPeerOrder } from '../core/WorkingPeerOrder';
 import { herdrTabName } from '../core/SessionNaming';
+import { isCodexWaitingSession } from '../core/CodexWaiting';
 
 function leaf(path: string): string {
   const parts = path.replace(/\\/g, '/').split('/').filter((part: string) => !!part);
@@ -36,6 +39,7 @@ export class ProjectAgent {
   activity: number;
   runtime: string;
   markRuntime: string;
+  readonly sourceKind: string;
   model: string;
   preview: string;
   tab: string;
@@ -48,6 +52,7 @@ export class ProjectAgent {
   tabKey: string = '';
   tabTitle: string = '';
   readonly herdrTabName: string = '';
+  readonly isCodexWaiting: boolean = false;
   pane?: SessionSpaceTab;
   private searchText: string;
   private searchFolded: boolean = false;
@@ -75,15 +80,17 @@ export class ProjectAgent {
     this.activity = this.state === 'working' ? parsedTime(Wire.text(data,'state_since')) || this.updated : this.updated;
     const runtime = Wire.text(data,'agent_label') || Wire.text(data,'agent') || Wire.text(data,'agent_type') || Wire.text(data,'launcher');
     this.runtime = runtime === 'claude' ? 'Claude' : runtime === 'codex' ? 'Codex' : runtime;
-    const sourceKind = Wire.text(data,'source_kind');
-    this.markRuntime = sourceKind === 'codex_app_server' || sourceKind === 'codex_history' ? 'codex' : runtime.toLowerCase() || 'claude';
-    this.model = Wire.text(data,'model');
+    this.sourceKind = Wire.text(data,'source_kind');
+    this.markRuntime = this.sourceKind === 'codex_app_server' || this.sourceKind === 'codex_history' ? 'codex' : runtime.toLowerCase() || 'claude';
+    const picked = Wire.text(data, 'requested_model', Wire.text(data, 'model'));
+    this.model = modelDisplayName(picked);
     this.preview = (Wire.text(data,'last_text') || row.detail).trim();
     this.tab = Wire.text(data,'slot_name') || Wire.text(data,'space_name');
     this.spaceName = Wire.text(data,'space_name');
     this.spaceId = Wire.text(data,'space_id'); this.spaceKind = Wire.text(data,'space_kind');
     this.archived = Wire.bool(data,'archived'); this.pending = Wire.number(data,'pending_interactions');
     this.herdrTabName = herdrTabName(data);
+    this.isCodexWaiting = isCodexWaitingSession(data, this.state);
     const todo = Wire.object(data,'todo');
     this.todoTitle = Wire.text(todo,'id') ? Wire.text(todo,'title') : '';
     const space = this.spaceId, slot = Wire.text(data,'slot_id');
@@ -92,7 +99,7 @@ export class ProjectAgent {
       this.tabKey = JSON.stringify([row.group, row.manager, row.machine, Wire.text(data,'space_kind'), space, slot]);
       this.tabTitle = (Wire.text(data,'slot_name') || typeof data['slot_index'] === 'number') ? this.pane.label : slot;
     }
-    this.searchText = [row.title,this.model,this.runtime,this.tab,this.tabTitle,row.path].join(' ');
+    this.searchText = [row.title,this.model,picked,this.runtime,this.tab,this.tabTitle,row.path].join(' ');
   }
 
   get search(): string {
@@ -431,6 +438,18 @@ export class ProjectBrowserState {
   showAll(key:string): void { if (!this.unlimited.includes(key)) this.unlimited = this.unlimited.concat([key]); }
 }
 
+interface ReclaimedPath { machine: string; path: string; }
+
+interface OwnerCatalogRead {
+  owner: ClientModel;
+  epoch: number;
+  rootEpoch: number;
+  reclaims: ReclaimedPath[];
+  incomplete: boolean;
+  current: () => boolean;
+  pending?: Promise<void>;
+}
+
 @ObservedV2
 export class ProjectCatalog {
   @Trace projects: PersonaProject[] = [];
@@ -447,16 +466,21 @@ export class ProjectCatalog {
   private foldWrite: Promise<void> = Promise.resolve();
   private createdParents: Map<string, Record<string, Object>[]> = new Map();
   private ownerScope: string = '';
+  private root?: ClientModel;
+  private directoryFailed: boolean = false;
+  private binding: number = 0;
   private sequence: number = 0;
   private projectedFields: string[] = [];
   private snapshots: Map<string, ResourceRow[]> = new Map();
+  private ownerReads: Map<string, OwnerCatalogRead> = new Map();
   private savedSessions: Map<string, ResourceRow[]> = new Map();
   private savedComputers: Map<string, ResourceRow[]> = new Map();
-  clear(): void { this.sequence++; this.createdSelection = undefined; this.ownerScope = ''; this.projectedFields = []; this.notice = ''; this.browser.clear(); this.agentBrowser.clear(); this.foldsRestored = false; this.createdParents.clear(); this.snapshots.clear(); this.savedSessions.clear(); this.savedComputers.clear(); this.projects = []; this.partial = false; this.startError = false; this.loading = false; }
+  clear(): void { this.binding++; this.sequence++; this.createdSelection = undefined; this.root = undefined; this.directoryFailed = false; this.ownerScope = ''; this.projectedFields = []; this.notice = ''; this.browser.clear(); this.agentBrowser.clear(); this.foldsRestored = false; this.createdParents.clear(); this.ownerReads.clear(); this.snapshots.clear(); this.savedSessions.clear(); this.savedComputers.clear(); this.projects = []; this.partial = false; this.startError = false; this.loading = false; }
 
   /** Rebuild from the Agents projection's actual unpinned rows; empty workspaces come only from the owning catalog. */
   agentDirectory(model: ClientModel, sessions: ResourceRow[], includeEmpty: boolean, query: string,
-    admits: (group:string,manager:string,machine:string) => boolean): PersonaProject[] {
+    admits: (group:string,manager:string,machine:string) => boolean, runningOrder?: WorkingPeerOrder,
+    workingPriority?: (row: ResourceRow) => number | undefined): PersonaProject[] {
     const rows: ResourceRow[] = [], pinned = new Set<string>();
     const known = new Set<string>(model.directoryMachines.map((row:ResourceRow) => JSON.stringify([row.group,row.manager,row.id])));
     if (model.scope() === this.ownerScope && this.projects.length) {
@@ -477,6 +501,18 @@ export class ProjectCatalog {
       return Wire.text(data,'space_kind') === 'paseo' && pinned.has(JSON.stringify([row.group,row.manager,row.machine,Wire.text(data,'workspace_id')]));
     });
     const projected = projectDirectory(rows,visible,model.directoryMachines);
+    if (runningOrder && workingPriority) {
+      for (const project of projected) {
+        for (const tree of project.trees) {
+          const ordered = runningOrder.arrange(tree.key, tree.agents, (agent: ProjectAgent): string => agent.row.key(),
+            (agent: ProjectAgent): number | undefined => workingPriority(agent.row));
+          if (ordered !== tree.agents) {
+            tree.agents = ordered;
+            tree.sessions = ordered.map((agent: ProjectAgent): ResourceRow => agent.row);
+          }
+        }
+      }
+    }
     const created = this.createdSelection, key = this.agentBrowser.selectedTree;
     return trimAgentProjects(projected,includeEmpty,query,created?.key === key && this.selectedWorktree(key) ? key : '');
   }
@@ -549,21 +585,38 @@ export class ProjectCatalog {
       if (valid()) this.foldsRestored = true;
     }
     for (const owner of model.directoryOwners()) {
-      const key = owner.scope(), epoch = owner.connectionGeneration();
+      const key = owner.scope(), epoch = owner.connectionGeneration(), rootEpoch = model.connectionGeneration();
+      const admitted = (): boolean => owner.owns(epoch, key) && model.directoryOwners().includes(owner);
+      const previous = this.ownerReads.get(key);
+      if (previous && (previous.owner !== owner || previous.epoch !== epoch || previous.rootEpoch !== rootEpoch)) {
+        // Re-open the active pairing's own saved view (Forget retires it). Never reuse a detached owner's projection or flight.
+        this.ownerReads.delete(key); this.snapshots.delete(key); this.createdParents.delete(key);
+        this.savedSessions.delete(key); this.savedComputers.delete(key);
+      }
       if (this.snapshots.has(key)) continue;
       try {
         if (!this.createdParents.has(key)) {
           const registered = Wire.parse(await owner.loadView('worktree-parents'));
-          if (!valid() || !owner.owns(epoch, key)) return;
+          if (!valid()) return;
+          if (!admitted()) continue;
           this.createdParents.set(key, Wire.rows(registered, 'links'));
         }
         const saved = Wire.parse(await owner.loadView('projects-workspaces'));
         if (!valid()) return;
-        if (!owner.owns(epoch, key)) continue;
+        // A live read (including a confirmed empty directory) may have won while storage was loading.
+        if (!admitted() || this.snapshots.has(key)) continue;
+        const reclaims: ReclaimedPath[] = [];
+        for (const value of Wire.rows(saved, 'reclaims')) {
+          const machine = Wire.text(value, 'machine'), path = Wire.text(value, 'path');
+          if (machine && path) reclaims.push({ machine, path });
+        }
+        if (reclaims.length) {
+          this.ownerReads.set(key, { owner, epoch, rootEpoch: model.connectionGeneration(), reclaims, incomplete: true, current: admitted });
+        }
         const rows = Wire.rows(saved, 'workspaces').map((data: Record<string, Object>) => {
           const row = this.fromHost(owner, data); row.state = 'offline'; return row;
         });
-        if (rows.length) this.snapshots.set(key, rows);
+        if (rows.length || reclaims.length) this.snapshots.set(key, rows);
         const restore = (data: Record<string, Object>, kind: string): ResourceRow => {
           const row = ResourceRow.from(data, kind); row.group = owner.profile.id; row.manager = owner.profile.manager; row.state = 'offline'; return row;
         };
@@ -574,9 +627,150 @@ export class ProjectCatalog {
     if (valid()) this.syncRows(model);
   }
 
+  private async saveCatalog(model: ClientModel, owner: ClientModel, rows: ResourceRow[], reclaims: ReclaimedPath[]): Promise<void> {
+    // Store only list metadata for this authenticated manager. Conversation bodies and credentials stay outside this view.
+    const metadata = (row: ResourceRow, kind: string): Record<string, Object> => {
+      const value = row.data(), fields = kind === 'machine' ? ['id', 'name', 'title'] :
+        ['id', 'session_id', 'machine_id', 'title', 'cwd', 'branch', 'repo_root', 'worktree', 'workspace_id', 'space_kind', 'space_id', 'slot_name', 'slot_id', 'slot_index', 'space_name', 'pane_id', 'pane_index', 'updated_at', 'assistant', 'agent', 'agent_label', 'agent_type', 'launcher', 'model'];
+      const kept: Record<string, Object> = {};
+      for (const field of fields) if (Wire.has(value, field)) kept[field] = value[field];
+      if (kind === 'machine') kept['online'] = false;
+      return kept;
+    };
+    const belongs = (row: ResourceRow): boolean => row.group === owner.profile.id && row.manager === owner.profile.manager;
+    const sessions = model.directorySessions.filter(belongs).map((row: ResourceRow) => metadata(row, 'session'));
+    const machines = model.directoryMachines.filter(belongs).map((row: ResourceRow) => metadata(row, 'machine'));
+    const records = rows.map((row: ResourceRow): Record<string, Object> => row.data());
+    const encoded = JSON.stringify(Wire.payload(['workspaces', 'sessions', 'machines', 'reclaims'], [records, sessions, machines, reclaims]));
+    try {
+      // Do not leave an older (possibly pre-removal) snapshot behind when the new directory does not fit.
+      await owner.saveView('projects-workspaces', encoded.length <= 512 * 1024 ? encoded : JSON.stringify(Wire.payload(['reclaims'], [reclaims])));
+    } catch (_) { /* Keep the admitted in-memory catalog. */ }
+  }
+
+  private catalogRows(owner: ClientModel, key: string, records: Record<string, Object>[], failures: Record<string, Object>[]): ResourceRow[] {
+    const rows = records.map((data: Record<string, Object>) => this.fromHost(owner, data));
+    // Today's manager already merges failed sources. Its localized {machine_id,error} is NOT a source ID.
+    // Only an older peer explicitly naming a source justifies filling an omitted row from that source.
+    const sourced = failures.filter((failure: Record<string, Object>) => !!Wire.text(failure, 'source'));
+    if (sourced.length) {
+      const identity = (row: ResourceRow): string => JSON.stringify([row.machine, Wire.text(row.data(), 'source'), Wire.text(row.data(), 'source_id')]);
+      const present = new Set<string>(rows.map(identity));
+      for (const old of this.snapshots.get(key) || []) {
+        if (!present.has(identity(old)) && sourced.some((failure: Record<string, Object>) => Wire.text(failure, 'source') === Wire.text(old.data(), 'source') &&
+          (!Wire.text(failure, 'machine_id') || Wire.text(failure, 'machine_id') === old.machine))) rows.push(old.copy(old.group, 'offline'));
+      }
+    }
+    return rows;
+  }
+
+  private async pathEvidence(owner: ClientModel, target: ReclaimedPath, active: () => boolean): Promise<'dir' | 'missing' | 'unknown'> {
+    try {
+      if (owner.viewerRole !== 'full' || !active()) return 'unknown';
+      const url = '/api/v1/machines/' + encodeURIComponent(target.machine) + '/stat?path=' + encodeURIComponent(target.path);
+      const result = await owner.repo().call(url, 'GET', {}, '', active);
+      const stats = Wire.rows(result, 'stats');
+      if (owner.viewerRole !== 'full' || !active() || stats.length !== 1 || stats[0]['path'] !== target.path) return 'unknown';
+      const item = stats[0];
+      if (item['kind'] === 'dir' && (item['missing_confirmed'] === undefined || item['missing_confirmed'] === false)) return 'dir';
+      // Older nodes also call hidden paths and timeouts "missing". Only regular (not detail) stat can confirm absence.
+      if (item['kind'] === 'missing' && item['missing_confirmed'] === true) return 'missing';
+    } catch (_) { /* Unsupported, forbidden and offline are not observations of this directory. */ }
+    return 'unknown';
+  }
+
+  private readOwner(model: ClientModel, owner: ClientModel, current: () => boolean, receipt?: ReclaimedPath): Promise<void> {
+    const key = owner.scope(), epoch = owner.connectionGeneration(), rootEpoch = model.connectionGeneration();
+    const previous = this.ownerReads.get(key);
+    const same = previous && previous.owner === owner && previous.epoch === epoch && previous.rootEpoch === rootEpoch ? previous : undefined;
+    if (!receipt && same && same.reclaims.length && same.pending && same.current()) return same.pending;
+    const reclaims: ReclaimedPath[] = same ? same.reclaims.slice() : [];
+    if (receipt && !reclaims.some((t: ReclaimedPath) => t.machine === receipt.machine && t.path === receipt.path)) reclaims.push(receipt);
+    const bound = (): boolean => current() && model.connected && owner.connected && owner.owns(epoch, key) && model.directoryOwners().includes(owner);
+    const read: OwnerCatalogRead = { owner, epoch, rootEpoch, reclaims, incomplete: true, current: bound };
+    this.ownerReads.set(key, read);
+    const active = (): boolean => this.ownerReads.get(key) === read && bound();
+    let checkpoint: Promise<void> | undefined;
+    if (receipt) {
+      // The verified node outcome invalidates this exact physical location, not its parent, a source ID or a sibling machine.
+      const kept = (this.snapshots.get(key) || []).filter((row: ResourceRow) => row.machine !== receipt.machine || row.path !== receipt.path);
+      this.snapshots.set(key, kept);
+      this.publishDirectory(model);
+      checkpoint = this.saveCatalog(model, owner, kept, reclaims);
+    }
+    const pending = (async (): Promise<void> => {
+      try {
+        const url = reclaims.length ? '/api/v1/workspaces?fresh=1' : '/api/v1/workspaces';
+        const result = await owner.repo().call(url, 'GET', {}, '', active);
+        const stale = result['stale'];
+        if (!active() || !Array.isArray(result['workspaces']) || (result['errors'] !== undefined && !Array.isArray(result['errors'])) ||
+          (stale !== undefined && typeof stale !== 'boolean') || (!reclaims.length && stale === true)) return;
+        const records = Wire.rows(result, 'workspaces'), failures = Wire.rows(result, 'errors');
+        if (!records.every((r: Record<string, Object>) => !!Wire.text(r, 'machine_id') && !!Wire.text(r, 'source') && !!Wire.text(r, 'source_id'))) return;
+        const returned = this.catalogRows(owner, key, records, failures);
+        // A timeout fallback can include yesterday's errors, indistinguishable from a source failure today.
+        // On a legacy peer let ordinary polls advance unrelated rows, not the initial unverified removal read.
+        const fallback = stale === true || (reclaims.length > 0 && stale === undefined && !!receipt);
+        let rows = fallback ? this.snapshots.get(key) || [] : returned;
+        const unresolved: ReclaimedPath[] = [];
+        for (const target of reclaims) {
+          const evidence = await this.pathEvidence(owner, target, active);
+          if (!active()) return;
+          const matches = (r: ResourceRow): boolean => r.machine === target.machine && r.path === target.path;
+          const listed = returned.filter(matches);
+          // A physical receipt does not remove a host registration. Only display it if the node agrees with its availability.
+          const agrees = (r: ResourceRow): boolean => {
+            const data = r.readData();
+            return r.state !== 'offline' && data['online'] === true &&
+              (evidence === 'dir' && data['available'] === true || evidence === 'missing' && stale === false && !failures.length && data['available'] === false);
+          };
+          if (fallback) {
+            const corroborated = listed.filter(agrees);
+            rows = rows.filter((r: ResourceRow) => !matches(r)).concat(stale === true ?
+              corroborated.map((r: ResourceRow) => r.copy(r.group, 'offline')) : corroborated);
+          } else rows = rows.filter((r: ResourceRow) => !matches(r) || agrees(r));
+          if (evidence === 'unknown' || stale !== false || !Array.isArray(result['errors']) || failures.length || !listed.every(agrees)) unresolved.push(target);
+        }
+        this.snapshots.set(key, rows); read.reclaims = unresolved; read.incomplete = failures.length > 0 || unresolved.length > 0;
+        await this.saveCatalog(model, owner, rows, unresolved);
+      } catch (_) {
+        if (active()) {
+          read.incomplete = true;
+          const saved = this.snapshots.get(key);
+          if (saved) this.snapshots.set(key, saved.map((row: ResourceRow) => row.copy(row.group, 'offline')));
+        }
+      } finally { await checkpoint; }
+    })();
+    read.pending = pending.finally(() => { read.pending = undefined; });
+    return read.pending;
+  }
+
+  private publishDirectory(model: ClientModel): void {
+    const epoch = model.connectionGeneration();
+    this.partial = this.directoryFailed || !model.connected || model.directoryUnavailable > 0 || model.directoryOwners().some((owner: ClientModel): boolean => {
+      const read = this.ownerReads.get(owner.scope());
+      return !owner.connected || !read || read.owner !== owner || read.epoch !== owner.connectionGeneration() || read.rootEpoch !== epoch || read.incomplete;
+    });
+    this.syncRows(model);
+  }
+
+  /** Capture the catalog binding while rendering the panel, not after a slow confirmation. */
+  reclaimReceiver(model: ClientModel): (owner: ClientModel, machine: string, path: string) => Promise<void> {
+    const binding = this.binding, scope = model.scope(), generation = model.connectionGeneration();
+    return async (owner: ClientModel, machine: string, path: string): Promise<void> => {
+      const key = owner.scope(), epoch = owner.connectionGeneration();
+      const current = (): boolean => this.binding === binding && this.root === model && this.ownerScope === scope &&
+        model.owns(generation, scope) && model.connected && owner.owns(epoch, key) && owner.connected &&
+        owner.viewerRole === 'full' && model.directoryOwners().includes(owner);
+      if (!machine || !path || !current()) return;
+      await this.readOwner(model, owner, current, { machine, path });
+      if (current()) this.publishDirectory(model);
+    };
+  }
+
   async refresh(model: ClientModel): Promise<void> {
     const scope = model.scope(), generation = model.connectionGeneration();
-    if (scope !== this.ownerScope) { this.clear(); this.ownerScope = scope; }
+    if (model !== this.root || scope !== this.ownerScope) { this.clear(); this.root = model; this.ownerScope = scope; }
     const revision = ++this.sequence;
     const current = (): boolean => this.sequence === revision && model.owns(generation, scope);
     this.loading = true; this.startError = false;
@@ -584,57 +778,21 @@ export class ProjectCatalog {
     try {
       await this.restoreCatalog(model, current);
       if (!current()) return;
-      if (!model.connected) { this.partial = true; return; }
+      if (!model.connected) { this.directoryFailed = true; this.partial = true; return; }
       await model.refreshDirectory();
       if (!current()) return;
-      const owners = model.directoryOwners(), keep = new Set<string>();
-      let partial = model.directoryUnavailable > 0;
+      this.directoryFailed = false;
+      const owners = model.directoryOwners();
       for (const owner of owners) {
-        const key = owner.scope(), epoch = owner.connectionGeneration();
-        keep.add(key);
-        if (!owner.connected) { partial = true; continue; }
-        try {
-          const result = await owner.repo().call('/api/v1/workspaces');
-          if (!current()) return;
-          if (!owner.owns(epoch, key)) { partial = true; continue; }
-          if (!Array.isArray(result['workspaces'])) { partial = true; continue; }
-          const failures = Wire.rows(result, 'errors');
-          if (failures.length) partial = true;
-          const records = Wire.rows(result, 'workspaces');
-          const rows = records.map((data: Record<string, Object>) => this.fromHost(owner, data));
-          if (failures.length) {
-            const missing = new Set<string>(failures.map((failure: Record<string, Object>) => Wire.text(failure, 'source')));
-            const present = new Set<string>(rows.map((row: ResourceRow) => JSON.stringify([row.machine, Wire.text(row.data(), 'source'), Wire.text(row.data(), 'source_id')])));
-            for (const old of this.snapshots.get(key) || []) {
-              const data = old.data(), source = Wire.text(data, 'source'), id = JSON.stringify([old.machine, source, Wire.text(data, 'source_id')]);
-              if (missing.has(source) && !present.has(id)) { const retained = this.fromHost(owner, data); retained.state = 'offline'; rows.push(retained); }
-            }
-          }
-          this.snapshots.set(key, rows);
-          if (!failures.length) {
-            // Store only list metadata for this authenticated manager. Conversation bodies and credentials stay outside this view.
-            const metadata = (row: ResourceRow, kind: string): Record<string, Object> => {
-              const value = row.data(), fields = kind === 'machine' ? ['id', 'name', 'title'] :
-                ['id', 'session_id', 'machine_id', 'title', 'cwd', 'branch', 'repo_root', 'worktree', 'workspace_id', 'space_kind', 'space_id', 'slot_name', 'slot_id', 'slot_index', 'space_name', 'pane_id', 'pane_index', 'updated_at', 'assistant', 'agent', 'agent_label', 'agent_type', 'launcher', 'model'];
-              const kept: Record<string, Object> = {};
-              for (const field of fields) if (Wire.has(value, field)) kept[field] = value[field];
-              if (kind === 'machine') kept['online'] = false;
-              return kept;
-            };
-            const belongs = (row: ResourceRow): boolean => row.group === owner.profile.id && row.manager === owner.profile.manager;
-            const sessions = model.directorySessions.filter(belongs).map((row: ResourceRow) => metadata(row, 'session'));
-            const machines = model.directoryMachines.filter(belongs).map((row: ResourceRow) => metadata(row, 'machine'));
-            const encoded = JSON.stringify(Wire.payload(['workspaces', 'sessions', 'machines'], [records, sessions, machines]));
-            if (encoded.length <= 512 * 1024) {
-              try { await owner.saveView('projects-workspaces', encoded); } catch (_) { /* Keep the confirmed in-memory catalog. */ }
-            }
-          }
-        } catch (_) { if (!current()) return; partial = true; }
+        if (!current()) return;
+        if (owner.connected && model.directoryOwners().includes(owner)) await this.readOwner(model, owner, current);
       }
       if (!current()) return;
+      const keep = new Set<string>(model.directoryOwners().map((owner: ClientModel) => owner.scope()));
+      for (const key of this.ownerReads.keys()) if (!keep.has(key)) this.ownerReads.delete(key);
       for (const key of this.snapshots.keys()) if (!keep.has(key)) { this.snapshots.delete(key); this.createdParents.delete(key); this.savedSessions.delete(key); this.savedComputers.delete(key); }
-      this.syncRows(model); this.partial = partial;
-    } catch (_) { if (current()) this.partial = true; }
+      this.publishDirectory(model);
+    } catch (_) { if (current()) { this.directoryFailed = true; this.partial = true; } }
     finally { if (this.sequence === revision) this.loading = false; }
   }
 

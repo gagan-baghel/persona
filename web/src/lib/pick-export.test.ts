@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import type { ForwardPick } from "./forward";
+import { forwardDraftOf } from "./forward-draft";
 import { FORWARD_MOST, INCLUDE_KEY, messagePick, questionsOf } from "./message-pick";
-import { copiedText, exportSubtitle, pageHeight, pagePlan, pickQuestions, type ExportMessage } from "./pick-export";
+import { copiedText, exportMessages, exportSubtitle, pageHeight, pagePlan, pickQuestions, singleMessagePicks, type ExportMessage } from "./pick-export";
 import type { Item } from "./types";
 import { t } from "../i18n";
 
@@ -39,6 +40,21 @@ describe("Include questions: what each reply brings (pickQuestions)", () => {
     const questions = new Map([["a1", [p("q1")]], ["a2", [p("q1"), p("q2")]]]);
     expect(questionsOf([p("a1"), p("a2")], questions).map((q) => q.itemId)).toEqual(["q1", "q2"]);
     expect(questionsOf([p("a2"), p("q2")], questions).map((q) => q.itemId)).toEqual(["q1"]);
+  });
+
+  it("computes single-message share picks with preceding questions for replies and without for user messages", () => {
+    const items = [item("user", "Why is it slow?"), item("assistant", "Because of polling.")];
+    const chat = { mid: "m", sid: "s", assistant: true, title: "Perf", items };
+    const reply: ForwardPick = { itemId: items[1].id, text: items[1].text!, isUser: false };
+    const user: ForwardPick = { itemId: items[0].id, text: items[0].text!, isUser: true };
+
+    const fromReply = singleMessagePicks(chat, reply);
+    expect(fromReply.without.map((x) => x.itemId)).toEqual([items[1].id]);
+    expect(fromReply.with.map((x) => x.itemId)).toEqual([items[0].id, items[1].id]);
+
+    const fromUser = singleMessagePicks(chat, user);
+    expect(fromUser.without.map((x) => x.itemId)).toEqual([items[0].id]);
+    expect(fromUser.with.map((x) => x.itemId)).toEqual([items[0].id]);
   });
 });
 
@@ -88,6 +104,25 @@ describe("picking with Include questions (lib/message-pick.ts)", () => {
 describe("Copy and Export image's text and pages (lib/pick-export.ts)", () => {
   const m = (role: ExportMessage["role"], author: string, text: string, time?: string): ExportMessage => ({ id: author + text, role, author, text, time, images: [] });
 
+  it("copies and exports picked messages with the quote and without their recovery records", async () => {
+    const items = [
+      item("user", '<persona-context kind="context" title="Compaction recovery" checkpoint="cp-1">[state | project] Private state</persona-context>\n'
+        + '<persona-context kind="context" title="Trip notes" url="">Confirmed dates</persona-context>\nWhat should I book?'),
+      item("user", '<persona-context kind="compaction-recovery" title="Compaction recovery" checkpoint="cp-2">[user decision | message] Private choice</persona-context>\nPlease compare trains.'),
+      item("assistant", "Take the morning train."),
+    ];
+    const chat = { mid: "m", sid: "s", assistant: true, title: "Trip", items };
+    const reply: ForwardPick = { itemId: items[2].id, text: items[2].text!, isUser: false };
+    const picks = singleMessagePicks(chat, reply).with;
+    const messages = await exportMessages(picks.map((pick) => forwardDraftOf(chat, pick)));
+    expect(messages.map((message) => message.text)).toEqual([
+      `> ${t("chat-forwardto.quoting", { label: "Trip notes" })}\n> Confirmed dates\n\nWhat should I book?`,
+      "Please compare trains.",
+      "Take the morning train.",
+    ]);
+    expect(copiedText(messages)).not.toMatch(/Private state|Private choice/);
+  });
+
   it("copies who wrote each, then its words, a blank line between", () => {
     const text = copiedText([m("user", "Me", "Why is it slow?"), m("agent", "Claude", "## Found it\n**30 minutes**.")]);
     const me = t("chat-forwardto.copied_author", { author: "Me" }), claude = t("chat-forwardto.copied_author", { author: "Claude" });
@@ -101,11 +136,13 @@ describe("Copy and Export image's text and pages (lib/pick-export.ts)", () => {
     expect(tall.map((s) => [s.from, s.to])).toEqual([[0, 400], [400, 800], [800, 1000]]);
   });
 
-  it("keeps a page within the canvas's pixels and memory", () => {
-    const h = pageHeight(390, 3);
-    expect(h * 3).toBeLessThanOrEqual(16_000);
-    expect(390 * 3 * h * 3 * 4).toBeLessThanOrEqual(64 * 1024 * 1024);
-    expect(pageHeight(390, 2) * 2).toBeLessThanOrEqual(16_000);
+  it("keeps a page within the canvas's pixels and memory across narrow, wide, and ultra-wide widths", () => {
+    for (const [w, scale] of [[390, 3], [390, 2], [640, 2], [840, 2], [1400, 2], [2000, 2], [2000, 3]] as const) {
+      const h = pageHeight(w, scale);
+      expect(h).toBeGreaterThan(0);
+      expect(h * scale).toBeLessThanOrEqual(16_000);
+      expect(w * scale * h * scale * 4).toBeLessThanOrEqual(64 * 1024 * 1024);
+    }
   });
 
   it("says the day, or the days, and who answers", () => {

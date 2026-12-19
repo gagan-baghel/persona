@@ -1,0 +1,13 @@
+● Monitor event: build finished
+
+  Ran 2 shell commands
+
+  ⎿  You've hit your 5-hour limit · resets 4:30am
+     (UTC)
+              ✔ Update installed · /restart to apply
+────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────
+  ⚠ Usage limit reached · limit resets 4:30am
+    Continuing shortly · esc to cancel
+  ⏵⏵ bypass permissions on · 2 shells · ↓ to manage

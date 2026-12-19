@@ -13,6 +13,6 @@
   "value_not_choice": "isn’t one of its options",
   "value_too_long": "is too long",
   "use_widget": "Widgets are drawn with /api/v1/extensions/{id}/-/widget/{ui}",
-  "widget_unsupported": "This hub can’t draw the extension’s widget: {err}",
-  "result_unsupported": "This hub can’t draw the extension’s result: {err}"
+  "widget_unsupported": "This Persona server can’t draw the extension’s widget: {err}",
+  "result_unsupported": "This Persona server can’t draw the extension’s result: {err}"
 }

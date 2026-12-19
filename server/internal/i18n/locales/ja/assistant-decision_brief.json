@@ -1,0 +1,5 @@
+{
+  "prior": "以前の判断：{text}",
+  "changed": "変わったこと：{text}",
+  "none_recorded": "以前の判断は記録されていません。"
+}

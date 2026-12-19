@@ -45,7 +45,7 @@ class NativeStreamTree internal constructor(
                 // A nested keyed tile owns its actions, not the containing component.
                 if (value !== node && value["key"] != null) return
                 if (slot == "action" || slot in setOf("load", "expand", "comment", "context", "draft", "resolve", "mark_viewed", "reply", "discard")) {
-                    if (value["id"] == JsonPrimitive(action)) events.add(when {
+                    if (value["id"] == JsonPrimitive(action) && "copy" !in value) events.add(when {
                         submission -> "submit"
                         ownerType in setOf("segmented", "control", "search", "filter", "tabs") -> "change"
                         else -> "press"

@@ -3,13 +3,47 @@ package db
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 )
 
+const (
+	// OwnerEnrollmentActorAuto records automatic single-owner QR enrollment in
+	// owner_enrollment_audit.administrator.
+	OwnerEnrollmentActorAuto = "system:auto"
+
+	// OwnerEnrollmentActionAutoEnrolled is the append-only audit action written
+	// when a single-owner hub automatically enrolls a QR-approved web credential.
+	OwnerEnrollmentActionAutoEnrolled = "auto_enrolled"
+)
+
 var ErrEnrollmentConflict = errors.New("enrollment conflict")
 var ErrOwnerAdmission = errors.New("owner admission denied")
+
+// OwnerEnrollmentAudit is one append-only audit entry from owner_enrollment_audit.
+type OwnerEnrollmentAudit struct {
+	AuditID               string    `json:"audit_id"`
+	Issuer                string    `json:"-"`
+	Subject               string    `json:"owner_subject"`
+	CredentialID          string    `json:"credential_id,omitempty"`
+	ApprovingCredentialID string    `json:"approving_credential_id,omitempty"`
+	Revision              int64     `json:"revision"`
+	Action                string    `json:"action"`
+	Administrator         string    `json:"-"`
+	Reason                string    `json:"reason"`
+	CreatedAt             time.Time `json:"created_at"`
+}
+
+// OwnerAutoEnrollment records that CredentialID was automatically enrolled via
+// QR browser sign-in approved by ApprovingCredentialID.
+type OwnerAutoEnrollment struct {
+	CredentialID          string
+	ApprovingCredentialID string
+	CreatedAt             time.Time
+}
 
 type OwnerSubject struct {
 	Subject  string `json:"owner_subject"`
@@ -49,6 +83,32 @@ func (d *DB) CreateOwnerSubject(ctx context.Context, issuer, label, administrato
 	})
 	return s, err
 }
+
+// RenameOwnerSubject updates an owner subject's display label with optimistic
+// revision checking and an append-only administrator audit record.
+func (d *DB) RenameOwnerSubject(ctx context.Context, issuer, subject, label, administrator, reason string, expected int64) (OwnerSubject, error) {
+	var s OwnerSubject
+	label = strings.TrimSpace(label)
+	reason = strings.TrimSpace(reason)
+	if issuer == "" || subject == "" || administrator == "" || label == "" || len(label) > 120 || reason == "" || len(reason) > 1000 || expected < 1 {
+		return s, ErrEnrollmentConflict
+	}
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		var current OwnerSubject
+		if err := tx.QueryRow(ctx, `SELECT subject::text, label, revision FROM owner_subjects WHERE issuer=$1 AND subject::text=$2 FOR UPDATE`, issuer, subject).Scan(&current.Subject, &current.Label, &current.Revision); err != nil {
+			return err
+		}
+		if current.Revision != expected {
+			return ErrEnrollmentConflict
+		}
+		if err := tx.QueryRow(ctx, `UPDATE owner_subjects SET label=$3, revision=revision+1 WHERE issuer=$1 AND subject::text=$2 RETURNING subject::text, label, revision`, issuer, subject, label).Scan(&s.Subject, &s.Label, &s.Revision); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO owner_enrollment_audit(issuer,subject,revision,action,administrator,reason) VALUES($1,$2,$3,'subject_renamed',$4,$5)`, issuer, s.Subject, s.Revision, administrator, reason)
+		return err
+	})
+	return s, err
+}
 func bindingIn(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, issuer, id string) (OwnerBinding, error) {
@@ -61,7 +121,30 @@ func bindingIn(ctx context.Context, q interface {
 func (d *DB) OwnerBinding(ctx context.Context, issuer, id string) (OwnerBinding, error) {
 	return bindingIn(ctx, d.pool, issuer, id)
 }
-func ordinaryOwnerCredential(role, kind string) bool {
+
+// OwnerBindings returns every recorded owner binding row so an administrator listing
+// device credentials can display enrollment state in one query. Bindings created under
+// another enrolling authority omit their subject UUID and revision while keeping Issuer.
+func (d *DB) OwnerBindings(ctx context.Context, issuer string) ([]OwnerBinding, error) {
+	rows, err := d.pool.Query(ctx, `SELECT credential_id,
+		CASE WHEN issuer = $1 THEN subject::text ELSE NULL END,
+		CASE WHEN issuer = $1 THEN revision ELSE 0 END,
+		retired_at IS NOT NULL,
+		issuer
+		FROM owner_bindings`, issuer)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (OwnerBinding, error) {
+		var b OwnerBinding
+		err := r.Scan(&b.CredentialID, &b.Subject, &b.Revision, &b.Revoked, &b.Issuer)
+		return b, err
+	})
+}
+
+// OrdinaryOwnerCredential reports whether a live device credential's role and kind
+// qualify for sharing owner enrollment.
+func OrdinaryOwnerCredential(role, kind string) bool {
 	if role != "full" {
 		return false
 	}
@@ -70,6 +153,10 @@ func ordinaryOwnerCredential(role, kind string) bool {
 		return false
 	}
 	return true
+}
+
+func ordinaryOwnerCredential(role, kind string) bool {
+	return OrdinaryOwnerCredential(role, kind)
 }
 
 func (d *DB) EnrollOwner(ctx context.Context, issuer, id, subject, administrator, reason string, expected int64) (OwnerBinding, error) {
@@ -170,4 +257,486 @@ func (d *DB) AdmitOwner(ctx context.Context, issuer, hash string) (OwnerBinding,
 		return OwnerBinding{}, nil, ErrOwnerAdmission
 	}
 	return b, release, nil
+}
+
+// IsSoleOwnerSubject reports whether issuer currently has exactly one
+// owner_subjects row and that row is subject.
+func (d *DB) IsSoleOwnerSubject(ctx context.Context, issuer, subject string) (bool, error) {
+	if issuer == "" || subject == "" {
+		return false, nil
+	}
+	rows, err := d.pool.Query(ctx, `SELECT subject::text FROM owner_subjects WHERE issuer=$1 LIMIT 2`, issuer)
+	if err != nil {
+		return false, err
+	}
+	owners, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return false, err
+	}
+	return len(owners) == 1 && owners[0] == subject, nil
+}
+
+// AdmitOwnerWithSingleOwnerFence bypasses the authentication cache like
+// AdmitOwner and, when issuer currently has exactly one owner_subjects row,
+// also holds a SHARE lock on owner_subjects for the lifetime of release.
+// That serializes single-owner self-claims against concurrent CreateOwnerSubject
+// (ROW EXCLUSIVE) while staying compatible with EnrollOwner/WithdrawOwner and
+// concurrent readers. When issuer does not have a single owner subject, no
+// table lock is held and soleOwner is false.
+func (d *DB) AdmitOwnerWithSingleOwnerFence(ctx context.Context, issuer, hash string) (OwnerBinding, bool, func(), error) {
+	if issuer == "" || hash == "" {
+		return OwnerBinding{}, false, nil, ErrOwnerAdmission
+	}
+	// Fast lock-free pre-check: owner_subjects rows are never deleted, so a
+	// multi-owner hub never returns to single-owner and never contends on locks.
+	rows, err := d.pool.Query(ctx, `SELECT subject::text FROM owner_subjects WHERE issuer=$1 LIMIT 2`, issuer)
+	if err != nil {
+		return OwnerBinding{}, false, nil, err
+	}
+	preOwners, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return OwnerBinding{}, false, nil, err
+	}
+	if len(preOwners) != 1 {
+		b, release, err := d.AdmitOwner(ctx, issuer, hash)
+		return b, false, release, err
+	}
+
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		return OwnerBinding{}, false, nil, err
+	}
+	release := func() {
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(c)
+	}
+	// Lock order: owner_subjects (SHARE) -> device_tokens (FOR SHARE).
+	if _, err := tx.Exec(ctx, `LOCK TABLE owner_subjects IN SHARE MODE`); err != nil {
+		release()
+		return OwnerBinding{}, false, nil, err
+	}
+	var id, role, kind string
+	err = tx.QueryRow(ctx, `SELECT id,role,kind FROM device_tokens WHERE token_hash=$1 AND revoked_at IS NULL FOR SHARE`, hash).Scan(&id, &role, &kind)
+	if err != nil || !ordinaryOwnerCredential(role, kind) {
+		release()
+		return OwnerBinding{}, false, nil, ErrOwnerAdmission
+	}
+	b, err := bindingIn(ctx, tx, issuer, id)
+	if err != nil || b.Subject == nil || b.Revoked {
+		release()
+		return OwnerBinding{}, false, nil, ErrOwnerAdmission
+	}
+	ownerRows, err := tx.Query(ctx, `SELECT subject::text FROM owner_subjects WHERE issuer=$1 LIMIT 2`, issuer)
+	if err != nil {
+		release()
+		return OwnerBinding{}, false, nil, err
+	}
+	owners, err := pgx.CollectRows(ownerRows, pgx.RowTo[string])
+	if err != nil {
+		release()
+		return OwnerBinding{}, false, nil, err
+	}
+	if len(owners) != 1 || owners[0] != *b.Subject {
+		// A second owner appeared between the pre-check and LOCK TABLE. Release
+		// the table lock immediately and fall back to standard device admission
+		// so existing candidate claims on multi-owner hubs keep working.
+		release()
+		b, rel, err := d.AdmitOwner(ctx, issuer, hash)
+		return b, false, rel, err
+	}
+	return b, true, release, nil
+}
+
+func formatQRAutoEnrollReason(approverName, approverID string) string {
+	if cleaned := cleanDeviceName(approverName); cleaned != "" {
+		return "Automatically enrolled via QR sign-in approved by " + cleaned + " (" + approverID + ")"
+	}
+	return "Automatically enrolled via QR sign-in approved by " + approverID
+}
+
+// AutoEnrollSingleOwnerBrowserDevice automatically enrolls a newly issued web
+// full-role credential under issuer's sole owner_subject when all of the
+// following hold inside one locked transaction:
+//   - issuer has exactly one owner_subjects row (under LOCK TABLE owner_subjects IN SHARE MODE);
+//   - approverID is a live ordinary full device currently enrolled under that sole owner_subject;
+//   - newDeviceID is a live web full-role device token not yet bound in owner_bindings;
+//   - approverID != newDeviceID.
+//
+// Returns (nil, nil) without error when any precondition does not hold (zero or
+// multiple owners, unenrolled or revoked approver, already bound device).
+func (d *DB) AutoEnrollSingleOwnerBrowserDevice(ctx context.Context, issuer, newDeviceID, approverID string) (*OwnerBinding, error) {
+	if issuer == "" || newDeviceID == "" || approverID == "" || newDeviceID == approverID {
+		return nil, nil
+	}
+	// Fast lock-free pre-check so zero-owner and multi-owner hubs never contend on locks.
+	preRows, err := d.pool.Query(ctx, `SELECT subject::text FROM owner_subjects WHERE issuer=$1 LIMIT 2`, issuer)
+	if err != nil {
+		return nil, err
+	}
+	preOwners, err := pgx.CollectRows(preRows, pgx.RowTo[string])
+	if err != nil || len(preOwners) != 1 {
+		return nil, err
+	}
+
+	var enrolled *OwnerBinding
+	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		// Lock order: owner_subjects (SHARE) -> device_tokens (lexicographical ID order) -> owner_bindings.
+		if _, err := tx.Exec(ctx, `LOCK TABLE owner_subjects IN SHARE MODE`); err != nil {
+			return err
+		}
+		ownerRows, err := tx.Query(ctx, `SELECT subject::text FROM owner_subjects WHERE issuer=$1 LIMIT 2`, issuer)
+		if err != nil {
+			return err
+		}
+		owners, err := pgx.CollectRows(ownerRows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		if len(owners) != 1 {
+			return nil
+		}
+		soleOwner := owners[0]
+
+		var (
+			approverName, approverRole, approverKind string
+			approverRevoked                          *time.Time
+			newRole, newKind                         string
+			newRevoked                               *time.Time
+		)
+		lockApprover := func() (bool, error) {
+			err := tx.QueryRow(ctx, `SELECT name,role,kind,revoked_at FROM device_tokens WHERE id=$1 FOR SHARE`, approverID).
+				Scan(&approverName, &approverRole, &approverKind, &approverRevoked)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return false, nil
+			}
+			return err == nil, err
+		}
+		lockNew := func() (bool, error) {
+			err := tx.QueryRow(ctx, `SELECT role,kind,revoked_at FROM device_tokens WHERE id=$1 FOR UPDATE`, newDeviceID).
+				Scan(&newRole, &newKind, &newRevoked)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return false, nil
+			}
+			return err == nil, err
+		}
+		// Lock both device_tokens rows in deterministic ID order so concurrent
+		// QR sign-ins can never deadlock with each other.
+		if approverID < newDeviceID {
+			if ok, err := lockApprover(); err != nil || !ok {
+				return err
+			}
+			if ok, err := lockNew(); err != nil || !ok {
+				return err
+			}
+		} else {
+			if ok, err := lockNew(); err != nil || !ok {
+				return err
+			}
+			if ok, err := lockApprover(); err != nil || !ok {
+				return err
+			}
+		}
+
+		if approverRevoked != nil || !ordinaryOwnerCredential(approverRole, approverKind) {
+			return nil
+		}
+		if newRevoked != nil || newRole != "full" || newKind != "web" {
+			return nil
+		}
+
+		approverBinding, err := bindingIn(ctx, tx, issuer, approverID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if approverBinding.Issuer != issuer || approverBinding.Subject == nil || approverBinding.Revoked || *approverBinding.Subject != soleOwner {
+			return nil
+		}
+
+		newBinding, err := bindingIn(ctx, tx, issuer, newDeviceID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if newBinding.Subject != nil || newBinding.Revoked {
+			return nil
+		}
+
+		var rev int64
+		err = tx.QueryRow(ctx,
+			`INSERT INTO owner_bindings(credential_id,issuer,subject)
+			 VALUES($1,$2,$3::uuid)
+			 ON CONFLICT (credential_id) DO NOTHING
+			 RETURNING revision`,
+			newDeviceID, issuer, soleOwner).Scan(&rev)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		reason := formatQRAutoEnrollReason(approverName, approverID)
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO owner_enrollment_audit(issuer,subject,credential_id,revision,action,administrator,reason,approving_credential_id)
+			 VALUES($1,$2::uuid,$3,$4,$5,$6,$7,$8)`,
+			issuer, soleOwner, newDeviceID, rev, OwnerEnrollmentActionAutoEnrolled, OwnerEnrollmentActorAuto, reason, approverID); err != nil {
+			return err
+		}
+		sub := soleOwner
+		enrolled = &OwnerBinding{
+			CredentialID: newDeviceID,
+			Subject:      &sub,
+			Revision:     rev,
+			Revoked:      false,
+			Issuer:       issuer,
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return enrolled, nil
+}
+
+// OwnerEnrollmentAudits returns bounded recent owner enrollment audit entries
+// for issuer ordered newest first.
+func (d *DB) OwnerEnrollmentAudits(ctx context.Context, issuer string) ([]OwnerEnrollmentAudit, error) {
+	if issuer == "" {
+		return []OwnerEnrollmentAudit{}, nil
+	}
+	rows, err := d.pool.Query(ctx,
+		`SELECT audit_id::text,issuer,subject::text,COALESCE(credential_id,''),COALESCE(approving_credential_id,''),revision,action,administrator,reason,created_at
+		 FROM owner_enrollment_audit
+		 WHERE issuer=$1
+		 ORDER BY created_at DESC, audit_id DESC
+		 LIMIT 100`, issuer)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (OwnerEnrollmentAudit, error) {
+		var a OwnerEnrollmentAudit
+		err := r.Scan(&a.AuditID, &a.Issuer, &a.Subject, &a.CredentialID, &a.ApprovingCredentialID, &a.Revision, &a.Action, &a.Administrator, &a.Reason, &a.CreatedAt)
+		return a, err
+	})
+}
+
+// OwnerAutoEnrollments returns the recorded automatic QR enrollment provenance
+// for credentials enrolled under issuer.
+func (d *DB) OwnerAutoEnrollments(ctx context.Context, issuer string) ([]OwnerAutoEnrollment, error) {
+	if issuer == "" {
+		return []OwnerAutoEnrollment{}, nil
+	}
+	rows, err := d.pool.Query(ctx,
+		`SELECT DISTINCT ON (credential_id) credential_id, COALESCE(approving_credential_id,''), created_at
+		 FROM owner_enrollment_audit
+		 WHERE issuer=$1 AND action=$2 AND credential_id IS NOT NULL AND credential_id <> ''
+		 ORDER BY credential_id, created_at DESC`, issuer, OwnerEnrollmentActionAutoEnrolled)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (OwnerAutoEnrollment, error) {
+		var e OwnerAutoEnrollment
+		err := r.Scan(&e.CredentialID, &e.ApprovingCredentialID, &e.CreatedAt)
+		return e, err
+	})
+}
+
+// OwnerFirstShareEnrollment is the result of AutoEnrollFirstShareDevice: the new
+// binding, and whether the call also created the hub's first owner subject.
+type OwnerFirstShareEnrollment struct {
+	Binding        OwnerBinding
+	CreatedSubject bool
+}
+
+func cleanDeviceName(name string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(name))
+	if runes := []rune(cleaned); len(runes) > 120 {
+		cleaned = string(runes[:120])
+	}
+	return cleaned
+}
+
+// AutoEnrollFirstShareDevice lets the owner of a single-owner hub share from
+// their own device without an administrator step. The live, ordinary full
+// credential behind hash is bound to issuer's sole owner subject; on a hub with
+// no owner subject yet, one is created first with defaultLabel. Both writes are
+// recorded in owner_enrollment_audit by the automatic actor.
+//
+// It does nothing and returns (nil, nil) when issuer has two or more owner
+// subjects (every device there needs an administrator's approval), or for a
+// credential autoEnrollSoleOwnerDevice leaves alone.
+func (d *DB) AutoEnrollFirstShareDevice(ctx context.Context, issuer, hash, defaultLabel string) (*OwnerFirstShareEnrollment, error) {
+	defaultLabel = strings.TrimSpace(defaultLabel)
+	if defaultLabel == "" || len(defaultLabel) > 120 {
+		return nil, nil
+	}
+	return d.autoEnrollSoleOwnerDevice(ctx, issuer, hash, soleOwnerEnrollment{
+		firstOwner: defaultLabel,
+		eligible:   func(role, kind, _ string) bool { return ordinaryOwnerCredential(role, kind) },
+		reason: func(device, id string) string {
+			return "Automatically enrolled on first share from " + device + " (" + id + "); this hub has a single owner"
+		},
+	})
+}
+
+// AutoEnrollArtifactOwnerDevice lets the owner of a single-owner hub manage
+// published pages from their own browser or phone without an administrator
+// step (#27892), under the first share's checks, locks and audit: the live
+// interactive owner device behind hash (ArtifactHumanOwnerCredential) is bound
+// to issuer's sole owner subject. Unlike the first share it never creates an
+// owner: a hub with none admits these devices as its single user
+// (AdmitArtifactHumanOwner).
+//
+// It does nothing and returns (nil, nil) on a hub with no owner subject or with
+// two or more, for a credential that is not an interactive owner device, or for
+// one autoEnrollSoleOwnerDevice leaves alone.
+func (d *DB) AutoEnrollArtifactOwnerDevice(ctx context.Context, issuer, hash string) (*OwnerFirstShareEnrollment, error) {
+	return d.autoEnrollSoleOwnerDevice(ctx, issuer, hash, soleOwnerEnrollment{
+		eligible: ArtifactHumanOwnerCredential,
+		reason: func(device, id string) string {
+			return "Automatically enrolled on the first published pages request from " + device + " (" + id + "); this hub has a single owner"
+		},
+	})
+}
+
+// soleOwnerEnrollment is what one caller of autoEnrollSoleOwnerDevice allows:
+// the credentials it binds (by role, kind and machine), the first owner's name
+// when it may create one on a hub that has none ("" never creates one), and the
+// audit reason naming the device.
+type soleOwnerEnrollment struct {
+	firstOwner string
+	eligible   func(role, kind, machineID string) bool
+	reason     func(device, id string) string
+}
+
+// autoEnrollSoleOwnerDevice is the one policy behind automatic enrollment on a
+// hub with at most one owner: it binds the credential behind hash to issuer's
+// sole owner subject (creating it first when p.firstOwner allows), audited by
+// the automatic actor.
+//
+// It does nothing and returns (nil, nil) when issuer has two or more owner
+// subjects, when it has none and p.firstOwner is empty, or when the credential
+// is revoked, expired, not p.eligible, already bound (also a retired binding)
+// or bound under another authority. owner_subjects is locked for the
+// transaction (SHARE ROW EXCLUSIVE while creating the first subject, so two
+// first shares cannot create two owners; SHARE otherwise, so a concurrent
+// CreateOwnerSubject cannot turn the hub multi-owner mid-enrollment).
+func (d *DB) autoEnrollSoleOwnerDevice(ctx context.Context, issuer, hash string, p soleOwnerEnrollment) (*OwnerFirstShareEnrollment, error) {
+	if issuer == "" || hash == "" {
+		return nil, nil
+	}
+	preRows, err := d.pool.Query(ctx, `SELECT subject::text FROM owner_subjects WHERE issuer=$1 LIMIT 2`, issuer)
+	if err != nil {
+		return nil, err
+	}
+	preOwners, err := pgx.CollectRows(preRows, pgx.RowTo[string])
+	if err != nil || len(preOwners) > 1 || (len(preOwners) == 0 && p.firstOwner == "") {
+		return nil, err
+	}
+	var out *OwnerFirstShareEnrollment
+	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'`); err != nil {
+			return err
+		}
+		mode := "SHARE"
+		if len(preOwners) == 0 {
+			mode = "SHARE ROW EXCLUSIVE"
+		}
+		// Lock order: owner_subjects -> device_tokens -> owner_bindings, as the other enrollment paths.
+		if _, err := tx.Exec(ctx, `LOCK TABLE owner_subjects IN `+mode+` MODE`); err != nil {
+			return err
+		}
+		ownerRows, err := tx.Query(ctx, `SELECT subject::text FROM owner_subjects WHERE issuer=$1 LIMIT 2`, issuer)
+		if err != nil {
+			return err
+		}
+		owners, err := pgx.CollectRows(ownerRows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		if len(owners) > 1 || (len(owners) == 0 && mode != "SHARE ROW EXCLUSIVE") {
+			return nil
+		}
+		var id, name, role, kind, machineID string
+		var gone bool
+		err = tx.QueryRow(ctx, `SELECT id,name,role,kind,COALESCE(machine_id,''),
+			revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= clock_timestamp())
+			FROM device_tokens WHERE token_hash=$1 FOR UPDATE`, hash).Scan(&id, &name, &role, &kind, &machineID, &gone)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if gone || !p.eligible(role, kind, machineID) {
+			return nil
+		}
+		existing, err := bindingIn(ctx, tx, issuer, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // bound under another enrolling authority
+		}
+		if err != nil {
+			return err
+		}
+		if existing.Subject != nil || existing.Revoked {
+			return nil
+		}
+		device := cleanDeviceName(name)
+		if device == "" {
+			device = id
+		}
+		created := false
+		subject := ""
+		if len(owners) == 1 {
+			subject = owners[0]
+		} else {
+			var s OwnerSubject
+			if err := tx.QueryRow(ctx, `INSERT INTO owner_subjects(issuer,label) VALUES($1,$2) RETURNING subject::text,label,revision`, issuer, p.firstOwner).Scan(&s.Subject, &s.Label, &s.Revision); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO owner_enrollment_audit(issuer,subject,revision,action,administrator,reason) VALUES($1,$2::uuid,$3,'subject_created',$4,$5)`,
+				issuer, s.Subject, s.Revision, OwnerEnrollmentActorAuto, "Created automatically when "+device+" shared for the first time on a hub with no owner yet"); err != nil {
+				return err
+			}
+			subject = s.Subject
+			created = true
+		}
+		var rev int64
+		err = tx.QueryRow(ctx,
+			`INSERT INTO owner_bindings(credential_id,issuer,subject) VALUES($1,$2,$3::uuid)
+			 ON CONFLICT (credential_id) DO NOTHING RETURNING revision`, id, issuer, subject).Scan(&rev)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO owner_enrollment_audit(issuer,subject,credential_id,revision,action,administrator,reason,approving_credential_id)
+			 VALUES($1,$2::uuid,$3,$4,$5,$6,$7,'')`,
+			issuer, subject, id, rev, OwnerEnrollmentActionAutoEnrolled, OwnerEnrollmentActorAuto, p.reason(device, id)); err != nil {
+			return err
+		}
+		sub := subject
+		out = &OwnerFirstShareEnrollment{
+			Binding:        OwnerBinding{CredentialID: id, Subject: &sub, Revision: rev, Issuer: issuer},
+			CreatedSubject: created,
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }

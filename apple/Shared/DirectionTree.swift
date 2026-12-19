@@ -2,22 +2,31 @@ import Foundation
 
 // The hub's direction tree (#4352, docs/assistant/unified-entry.md, docs/protocol/protocol.md): each current leader
 // conversation (a direction, shown to the owner as 「常驻」 / Pinned) with the open to-dos it supervises, each to-do with
-// its one state and its Agents, each Agent with its sub-Agents; the to-dos nobody (or the main conversation) supervises
-// in the secretary group, last. The sidebar, the To-dos page and the Agents page all draw this one tree: the app never
-// groups to-dos by supervisor or works out their state itself. Decoded leniently: a missing field takes its empty value.
+// its one state and its Agents, each Agent with its sub-Agents. The secretary group is last in `directions`.
+// An opt-in response can also place work in its own conversation. The sidebar, To-dos and Agents pages draw this tree
+// without assigning tasks to their own homes. Decoded leniently: a missing field takes its empty value.
 
 /// `GET /api/v1/assistant/directions/tree`.
 nonisolated struct DirectionTree: Codable, Hashable, Sendable {
     var directions: [Direction]
+    var conversations: [Direction]
 
-    init(directions: [Direction] = []) { self.directions = directions }
+    init(directions: [Direction] = [], conversations: [Direction] = []) {
+        self.directions = directions
+        var reserved = Set(directions.map(\.id))
+        self.conversations = conversations.filter {
+            !$0.id.isEmpty && !$0.secretary && !$0.isExternal && reserved.insert($0.id).inserted
+        }
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        directions = try c.decodeIfPresent([Direction].self, forKey: .directions) ?? []
+        let directions = try c.decodeIfPresent([Direction].self, forKey: .directions) ?? []
+        let conversations = (try? c.decodeIfPresent([Direction].self, forKey: .conversations)) ?? []
+        self.init(directions: directions, conversations: conversations)
     }
 
-    private enum CodingKeys: String, CodingKey { case directions }
+    private enum CodingKeys: String, CodingKey { case directions, conversations }
 
     /// How many of a direction's listed to-dos are in each state. A direction's row shows `needsYou` (what runs under it
     /// is `Direction.running`, its activity mark, #6626).
@@ -26,14 +35,17 @@ nonisolated struct DirectionTree: Codable, Hashable, Sendable {
         var needsYou: Int
         var stuck: Int
         var review: Int
+        /// The subset of `review` that is awaiting optional owner verification.
+        var userCheck: Int
         /// Open to-dos no Agent has ever worked on (#5860); 0 from an older hub, which omits the field.
         var planned: Int
 
-        init(working: Int = 0, needsYou: Int = 0, stuck: Int = 0, review: Int = 0, planned: Int = 0) {
+        init(working: Int = 0, needsYou: Int = 0, stuck: Int = 0, review: Int = 0, userCheck: Int = 0, planned: Int = 0) {
             self.working = working
             self.needsYou = needsYou
             self.stuck = stuck
             self.review = review
+            self.userCheck = userCheck
             self.planned = planned
         }
 
@@ -43,12 +55,14 @@ nonisolated struct DirectionTree: Codable, Hashable, Sendable {
             needsYou = try c.decodeIfPresent(Int.self, forKey: .needsYou) ?? 0
             stuck = try c.decodeIfPresent(Int.self, forKey: .stuck) ?? 0
             review = try c.decodeIfPresent(Int.self, forKey: .review) ?? 0
+            userCheck = (try? c.decodeIfPresent(Int.self, forKey: .userCheck)) ?? 0
             planned = try c.decodeIfPresent(Int.self, forKey: .planned) ?? 0
         }
 
         private enum CodingKeys: String, CodingKey {
             case working, stuck, review, planned
             case needsYou = "needs_you"
+            case userCheck = "user_check"
         }
     }
 
@@ -158,6 +172,8 @@ nonisolated struct DirectionTree: Codable, Hashable, Sendable {
         var source: String
         var at: Date?
         var state: String
+        var agent: String?
+        var assistant: Bool?
 
         /// Rows are keyed by the session (P6), never by their place in the list.
         var id: String { machineID + "/" + sessionID }
@@ -165,13 +181,15 @@ nonisolated struct DirectionTree: Codable, Hashable, Sendable {
         var addedByOwner: Bool { source != "leader" }
 
         init(machineID: String, sessionID: String, title: String = "", source: String = "owner", at: Date? = nil,
-             state: String = "") {
+             state: String = "", agent: String? = nil, assistant: Bool? = nil) {
             self.machineID = machineID
             self.sessionID = sessionID
             self.title = title
             self.source = source
             self.at = at
             self.state = state
+            self.agent = agent
+            self.assistant = assistant
         }
 
         init(from decoder: Decoder) throws {
@@ -182,10 +200,12 @@ nonisolated struct DirectionTree: Codable, Hashable, Sendable {
             source = (try? c.decodeIfPresent(String.self, forKey: .source)) ?? ""
             at = try? c.decodeIfPresent(Date.self, forKey: .at)
             state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? ""
+            agent = try? c.decodeIfPresent(String.self, forKey: .agent)
+            assistant = try? c.decodeIfPresent(Bool.self, forKey: .assistant)
         }
 
         private enum CodingKeys: String, CodingKey {
-            case title, source, at, state
+            case title, source, at, state, agent, assistant
             case machineID = "machine_id", sessionID = "session_id"
         }
 
@@ -202,8 +222,7 @@ nonisolated struct DirectionTree: Codable, Hashable, Sendable {
         var ownState: AgentState? { standing == nil ? AgentState(rawValue: state) : nil }
     }
 
-    /// A direction: a current leader conversation, an outside reporting direction (#8236), or (`secretary`) the group
-    /// of to-dos no leader supervises, whose id is the main conversation's.
+    /// A tree home: a pinned or ordinary conversation, an outside reporting direction, or the main chat (`secretary`).
     nonisolated struct Direction: Codable, Hashable, Sendable, Identifiable {
         /// The direction's opaque id. For a conversation-backed direction this is also its leader conversation's id;
         /// an outside direction's id never becomes a conversation route.
@@ -212,9 +231,8 @@ nonisolated struct DirectionTree: Codable, Hashable, Sendable {
         var name: String
         var secretary: Bool
         var counts: Counts
-        /// Something under it is at work right now: an Agent of one of its to-dos, or one under it, whose session is
-        /// working, whatever the to-do's state (the hub's one rule, #6626). Every direction row's activity mark spins on
-        /// it; the working count is not shown. From a hub without it: whether it counts a working to-do, as before.
+        /// Work is running under this home. Opt-in responses also include live sessions opened outside a task.
+        /// Older hubs without `running` fall back to the working to-do count.
         var running: Bool
         var tasks: [TaskNode]
         /// An outside direction reports through the tree without owning a Persona conversation. Missing or malformed
@@ -223,9 +241,8 @@ nonisolated struct DirectionTree: Codable, Hashable, Sendable {
         /// Navigation-only coding-Agent target. Only a complete, nonblank pair on an outside direction is usable.
         var machineID: String?
         var sessionID: String?
-        /// The sessions the owner filed here, or its leader conversation opened, that are live now (`working` or
-        /// `needs_you`, #11391): never one of `tasks`' Agents, never the leader itself. They change neither `counts` nor
-        /// `running`. Empty from a hub without `direction_sessions`, which omits the field.
+        /// Live sessions the owner filed here or the conversation opened, excluding Agents already listed under a task.
+        /// They contribute to `running` in the opt-in response. Empty when omitted by the hub.
         var sessions: [FiledSession]
 
         init(id: String, name: String = "", secretary: Bool = false, counts: Counts = Counts(), running: Bool = false,
@@ -291,6 +308,14 @@ nonisolated extension DirectionTree {
         leaders.first { $0.id == id }
     }
 
+    func secretary(_ id: String? = nil) -> Direction? {
+        directions.first { $0.secretary && (id == nil || $0.id == id) }
+    }
+
+    func conversation(_ id: String) -> Direction? {
+        conversations.first { $0.id == id }
+    }
+
     /// The current directions in the tree's order, the secretary group left out: the sidebar's Pinned rows (the
     /// secretary's to-dos stay in the To-dos and Agents groupings; the main conversation's own row stands for it there).
     var leaders: [Direction] { directions.filter { !$0.secretary && !$0.id.isEmpty } }
@@ -323,8 +348,8 @@ nonisolated extension DirectionTree {
         Set(leaders.lazy.filter { !$0.isExternal && !known.contains($0.id) }.map(\.id))
     }
 
-    /// The directions with a to-do, in the tree's order: the To-dos page's and the Agents page's sections.
-    var withTasks: [Direction] { directions.filter { !$0.tasks.isEmpty } }
+    /// All homes with a to-do in wire order, including work that moved out of the secretary group when opted in.
+    var withTasks: [Direction] { directions.filter { !$0.tasks.isEmpty } + conversations.filter { !$0.tasks.isEmpty } }
 }
 
 nonisolated extension DirectionTree {

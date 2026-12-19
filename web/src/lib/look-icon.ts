@@ -4,7 +4,7 @@
 // in localStorage, so the sign-in page and the first paint show it before the
 // hub answers. The installed app's icon (the PWA's manifest) stays the app icon: it is fixed when the app is installed.
 import { useSyncExternalStore } from "react";
-import { getToken } from "./api";
+import { signURL } from "./url-sign-reads";
 import { setFaviconBase } from "./attention-signals";
 import { avatarFile, BUILTIN_PERSONA, normalizePersonaChoice, personaFileURL, type PersonaInfo } from "./persona";
 
@@ -82,7 +82,7 @@ export function setLookIcon(info: PersonaInfo | null): void {
   const mine = ++seq;
   const made = Promise.all([false, true].map((dark) => {
     const f = avatarFile(info.manifest, SIDE, dark);
-    return f ? rasterize(personaFileURL(info, f, getToken())) : Promise.reject(new Error("no avatar"));
+    return f ? signURL(personaFileURL(info, f)).then((u) => (u ? rasterize(u) : Promise.reject(new Error("no avatar")))) : Promise.reject(new Error("no avatar"));
   }));
   made.then(
     ([light, dark]) => mine === seq && set({ key, light, dark }),
@@ -103,4 +103,20 @@ export function useLookIcon(): LookIcon | null {
 }
 
 // The page starts with the last look's icon in the tab (index.html names the app icon's files).
-if (typeof document !== "undefined" && icon) setFaviconBase({ light: icon.light, dark: icon.dark });
+// When the hub already injected the current sign-in identity into index.html, keep the server-rendered
+// favicon unless the cached look icon matches that exact look and revision.
+if (typeof document !== "undefined" && icon) {
+  let apply = true;
+  const bootEl = document.getElementById("persona-signin-identity");
+  if (bootEl?.textContent) {
+    try {
+      const boot = JSON.parse(bootEl.textContent) as { look_id?: unknown; look_rev?: unknown };
+      if (typeof boot?.look_id === "string") {
+        apply = boot.look_id !== BUILTIN_PERSONA && typeof boot.look_rev === "string" && icon.key === `${boot.look_id}@${boot.look_rev}`;
+      }
+    } catch {
+      // malformed bootstrap JSON: keep cached fallback
+    }
+  }
+  if (apply) setFaviconBase({ light: icon.light, dark: icon.dark });
+}

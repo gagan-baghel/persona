@@ -1,0 +1,7 @@
+<persona-context kind="message-source" title="">
+{"kind":"notice","title":"Persona","relay_id":"pushfail:ntf_golden_1"}
+</persona-context>
+🔔 The push notification you sent with notify_user ("Deploy alert") [ntf_golden_1] was not accepted by any device (refused: APNs 410 Unregistered).
+Summary: Canary rollout stalled.
+(This is a notice from Persona, not a message from the user; you are told about this notification only once, and any retry notification sent during this turn will not wake this conversation again if it also fails.)
+If the user still needs to know, reach them through another channel or leave a clear note here. If nothing else is needed, no reply is necessary.

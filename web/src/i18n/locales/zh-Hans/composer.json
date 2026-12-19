@@ -1,6 +1,5 @@
 {
-  "history_hint": "↑↓ 浏览已发送的消息 · Ctrl+R 搜索",
-  "history_hint_edit": "↑ 编辑上一条消息 · ↑↓ 浏览已发送的消息 · Ctrl+R 搜索",
+  "recall_clear": "清除回填的消息",
   "history_placeholder": "搜索已发送的消息",
   "history_list": "已发送的消息",
   "history_empty": "未找到匹配的消息",

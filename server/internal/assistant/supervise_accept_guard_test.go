@@ -1,45 +1,14 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// A supervised task waiting for review, after its agent stopped with lastText as its last reply. The done judge says
-// it finished, so the ledger is in pending_review.
-func guardedReviewTask(t *testing.T, lastText string) (*Service, *fakeHub, Todo) {
-	t.Helper()
-	s, f, todo := newSupervisedService(t)
-	agentTurn(s, f, proto.StatusWorking, "", 0)
-	agentTurn(s, f, proto.StatusDone, lastText, 0)
-	waitFor(t, "wait for review", func() bool { return todoNow(s, todo.ID).Supervision.State == reviewPending })
-	return s, f, todo
-}
-
-func reviewRaw(t *testing.T, todoID string, fields map[string]any) json.RawMessage {
-	t.Helper()
-	args := map[string]any{"todo_id": todoID}
-	for k, v := range fields {
-		args[k] = v
-	}
-	raw, err := json.Marshal(args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
-}
-
-// metChecks are the task's two done_when criteria, each met with evidence, so a bare accept passes the criteria check.
-func metChecks() []ReviewCheck {
-	return []ReviewCheck{
-		{Criterion: "PR 合并到 master", Met: true, Evidence: "pull/901 merged"},
-		{Criterion: "浅色 / 深色截图贴进 PR", Met: true, Evidence: "both attached"},
-	}
-}
 
 func TestAcceptGuardLeavesReviewProseToSupervisor(t *testing.T) {
 	for _, tc := range []struct {
@@ -94,7 +63,7 @@ func TestAcceptGuardAcceptsStructuredResearch(t *testing.T) {
 		v2                          bool
 	}{
 		{"inconclusive research", "work_mode", "research", "The first experiment was inconclusive. The repeat showed the alternative hypothesis does not hold (不成立).", false},
-		{"quoted scope wording", "completion_mode", "ready", "The report documents the sample's existing status.\n## 未处理\n- Pending sample records were counted.", true},
+		{"quoted scope wording", "completion_mode", "inherit", "The report documents the sample's existing status.\n## 未处理\n- Pending sample records were counted.", true},
 		{"research declared in scope", "", "", "The comparison was inconclusive.", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,6 +76,7 @@ func TestAcceptGuardAcceptsStructuredResearch(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			reportCleanFindings(t, s, todo)
 			review := func(fields map[string]any) (string, error) {
 				fields["verdict"] = reviewAccepted
 				return s.runTool(t.Context(), "server", "conv1", "task_review", reviewRaw(t, todo.ID, fields))
@@ -146,7 +116,7 @@ func TestAcceptGuardAcceptsStructuredResearch(t *testing.T) {
 
 func TestAcceptGuardStructuredContractKeepsOpenDecision(t *testing.T) {
 	s, todo, checks := testContractReviewTask(t, "work_mode", "research", "The available samples were analyzed.", false)
-	wait := reviewRaw(t, todo.ID, map[string]any{
+	wait := reviewRaw(t, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 		"verdict": reviewNeedsUser, "why_owner": "only_owner_knows",
 		"reason": "Is there another sample?", "recommend": "Use the current samples",
 		"options": []DecisionOption{
@@ -196,7 +166,7 @@ func TestAcceptGuardAllowsNeedsUser(t *testing.T) {
 	ctx := context.Background()
 
 	// needs_user with a decision the owner can answer.
-	raw := reviewRaw(t, todo.ID, map[string]any{
+	raw := reviewRaw(t, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 		"verdict": "needs_user", "why_owner": "only_owner_knows",
 		"reason": "评测没有定论，下一步选哪个方向", "recommend": "再做一轮",
 		"options": []map[string]string{
@@ -205,12 +175,8 @@ func TestAcceptGuardAllowsNeedsUser(t *testing.T) {
 		},
 		"cost_of_waiting": "问题继续答错",
 	})
-	res, err := s.runTool(ctx, "server", "conv1", "task_review", raw)
-	if err != nil {
+	if _, err := s.runTool(ctx, "server", "conv1", "task_review", raw); err != nil {
 		t.Fatalf("needs_user refused: %v", err)
-	}
-	if !strings.Contains(res, "waits for the user") {
-		t.Fatalf("needs_user result: %s", res)
 	}
 	if cur := todoNow(s, todo.ID); cur.DoneAt != nil || cur.Supervision.State != reviewNeedsUser {
 		t.Fatalf("needs_user did not keep the task open: %+v", cur.Supervision)

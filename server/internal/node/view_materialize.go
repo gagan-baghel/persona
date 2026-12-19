@@ -125,10 +125,10 @@ func (n *Node) viewMaterialize(ctx context.Context, req assistantwire.ViewMateri
 		}
 	}
 	if target.GitCommit && len(written) > 0 {
-		sha, err := viewGitCommit(ctx, written, req.TargetSlug, req.Rev, req.Reason)
+		sha, failure, err := viewGitCommit(ctx, written, req.TargetSlug, req.Rev, req.Reason)
 		res.GitCommitted, res.GitCommit = sha != "", sha
 		if err != nil {
-			res.GitError = err.Error()
+			res.GitError, res.GitErrorMessage = failure, err.Error()
 		}
 	}
 	return res, nil
@@ -370,12 +370,12 @@ func spliceManagedHistory(old []byte, exists bool, md string) []byte {
 
 // viewGitCommit commits exactly files when their folder is in a git work tree and they differ from HEAD: nothing else
 // in the work tree is staged or committed (git commit --only). It returns the new commit, or "" when there was
-// nothing to commit or no repository.
-func viewGitCommit(ctx context.Context, files []string, slug string, rev int64, reason string) (string, error) {
+// nothing to commit or no repository; on an error, the step that failed.
+func viewGitCommit(ctx context.Context, files []string, slug string, rev int64, reason string) (string, assistantwire.ViewGitFailure, error) {
 	dir := filepath.Dir(files[0])
 	top, err := git(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", nil // not in a work tree: nothing to commit
+		return "", "", nil // not in a work tree: nothing to commit
 	}
 	top = strings.TrimSpace(top)
 	var rels []string
@@ -390,15 +390,15 @@ func viewGitCommit(ctx context.Context, files []string, slug string, rev int64, 
 		rels = append(rels, filepath.ToSlash(rel))
 	}
 	if len(rels) == 0 {
-		return "", nil
+		return "", "", nil
 	}
 	args := append([]string{"add", "--"}, rels...)
 	if _, err := git(ctx, top, args...); err != nil {
-		return "", err
+		return "", assistantwire.ViewGitStageFailed, err
 	}
 	args = append([]string{"diff", "--cached", "--quiet", "--"}, rels...)
 	if _, err := git(ctx, top, args...); err == nil {
-		return "", nil // staged the same as HEAD: no change to commit
+		return "", "", nil // staged the same as HEAD: no change to commit
 	}
 	msg := fmt.Sprintf("chore(view): sync %s rev %d", viewOneLine(slug, 80), rev)
 	if r := viewOneLine(reason, 120); r != "" {
@@ -406,10 +406,13 @@ func viewGitCommit(ctx context.Context, files []string, slug string, rev int64, 
 	}
 	args = append([]string{"commit", "--only", "-m", msg, "--"}, rels...)
 	if _, err := git(ctx, top, args...); err != nil {
-		return "", err
+		return "", assistantwire.ViewGitCommitFailed, err
 	}
 	sha, err := git(ctx, top, "rev-parse", "HEAD")
-	return strings.TrimSpace(sha), err
+	if err != nil {
+		return "", assistantwire.ViewGitHeadUnread, err
+	}
+	return strings.TrimSpace(sha), "", nil
 }
 
 // viewOneLine is s on one line, without control characters, at most max runes.

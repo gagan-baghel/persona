@@ -50,6 +50,9 @@ type tuiSpec struct {
 	AcceptBypass bool     `json:"accept_bypass"`
 	TUI          []string `json:"tui"`
 	Print        []string `json:"print"`
+	// SubmitConfirm is the manager's tui_submit_confirm value for the bridge;
+	// nil means the dual-evidence confirmation default (on), false rolls back.
+	SubmitConfirm *bool `json:"submit_confirm,omitempty"`
 }
 
 // printOnlyFlags are the flags of a print-mode start that an interactive one goes without (with their values).

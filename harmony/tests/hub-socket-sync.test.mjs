@@ -5,27 +5,34 @@ import { readFileSync } from 'node:fs';
 
 registerHooks({
   resolve(specifier, context, next) {
+    if (specifier === 'libpersona_screen_video.so') return { url: 'hub-socket-test:empty-so', shortCircuit: true };
     if (specifier.startsWith('@kit.')) return { url: 'hub-socket-test:platform', shortCircuit: true };
     if (context.parentURL?.endsWith('/HubTransport.ets') && specifier.startsWith('../core/'))
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
+    if (context.parentURL?.endsWith('/HubTransport.ets') && specifier === './NativeScreenVideo')
+      return { url: new URL('./NativeScreenVideo.ets', context.parentURL).href, shortCircuit: true };
+    if (context.parentURL?.endsWith('/NativeScreenVideo.ets') && specifier === '../core/ScreenVideoNativeContract')
+      return { url: new URL('../core/ScreenVideoNativeContract.ts', context.parentURL).href, shortCircuit: true };
     return next(specifier, context);
   },
   load(url, context, next) {
+    if (url === 'hub-socket-test:empty-so') return { format:'module', shortCircuit:true, source:'export default undefined;' };
     if (url === 'hub-socket-test:platform') return { format:'module', shortCircuit:true, source:`
       export const bundleManager={}, deviceInfo={}, i18n={}, hilog={error(){}}, cryptoFramework={}, cert={}, connection={}, socket={}, rcp={};
       export const url={URL:{parseURL:s=>new URL(s)}};
       export const util={TextDecoder:{create:(_name,options)=>{const d=new TextDecoder('utf-8',options);return {decodeToString:b=>d.decode(b)}}}};
     ` };
-    if (url.endsWith('/HubTransport.ets')) return { format:'module', shortCircuit:true,
+    if (url.endsWith('.ets')) return { format:'module', shortCircuit:true,
       source:stripTypeScriptTypes(readFileSync(new URL(url),'utf8')) };
     return next(url, context);
   }
 });
 const { HubTransport, EndpointConfig } = await import('../entry/src/main/ets/platform/HubTransport.ets');
+const { hubCompatFromErrorCode, hubCompatFromWsClose } = await import('../entry/src/main/ets/core/HubCompat.ts');
 const accept = 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=';
 const upgrade = Buffer.from('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\n\r\n');
-function endpoint(path) {
-  const t = new HubTransport(new EndpointConfig('https://example.invalid/','',''), path);
+function endpoint(path, hubId = '') {
+  const t = new HubTransport(new EndpointConfig('https://example.invalid/',hubId,''), path);
   t.socketTrusted = true; t.upgradeRequested = true; t.expectedAccept = accept;
   return t;
 }
@@ -38,6 +45,57 @@ function frame(payload, opcode=1, fin=true) {
   return Buffer.concat([h,payload]);
 }
 function receive(t,b) { t.receive(b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength)); }
+
+const rejectionHello = {
+  type: 'hello', server_version: '1.0', build: 12, protocol: 1, min_client_protocol: 0, min_app_build: 10
+};
+
+test('a zero build waits for the admission error and close instead of accepting an unidentified hello', async () => {
+  const stream = endpoint('/api/v1/ws', 'expected');
+  stream.clientMetadata = () => ({ build: '0' });
+  stream.enqueueFrame = async () => {};
+  const messages = [], offline = Promise.withResolvers();
+  stream.messageCallback = text => messages.push(JSON.parse(text));
+  stream.stateCallback = (state, cause) => offline.resolve([state, cause.message]);
+  const error = { type: 'error', code: 'app_too_old', error: 'Update the app.' };
+  const close = Buffer.alloc(2);
+  close.writeUInt16BE(1008);
+  receive(stream, Buffer.concat([
+    upgrade, frame(Buffer.from(JSON.stringify(rejectionHello))), frame(Buffer.from(JSON.stringify(error))),
+    frame(Buffer.concat([close, Buffer.from(error.code)]), 8)
+  ]));
+  assert.deepEqual(await offline.promise, ['offline', 'app_too_old']);
+  assert.deepEqual(messages, [error]);
+  assert.equal(hubCompatFromErrorCode(messages[0].code), 'appTooOld');
+  assert.equal(hubCompatFromWsClose(stream.getCloseCode(), stream.getCloseReason()), 'appTooOld');
+});
+
+test('an incompatible protocol still delivers the diagnostic hello', () => {
+  const stream = endpoint('/api/v1/ws', 'expected');
+  const hello = { ...rejectionHello, min_app_build: 0, min_client_protocol: 3 };
+  const messages = [];
+  stream.messageCallback = text => messages.push(JSON.parse(text));
+  receive(stream, Buffer.concat([upgrade, frame(Buffer.from(JSON.stringify(hello)))]));
+  assert.deepEqual(messages, [hello]);
+});
+
+test('only a diagnostic rejection may omit the expected Hub identity', () => {
+  for (const hello of [
+    { ...rejectionHello, features: [], min_client_protocol: 3 },
+    { ...rejectionHello, features: ['client_hello'] },
+    { ...rejectionHello, min_app_build: 0 },
+    { ...rejectionHello, hub_id: 'other' },
+    { type: 'hello' }
+  ]) {
+    const stream = endpoint('/api/v1/ws', 'expected');
+    const messages = [], failures = [];
+    stream.messageCallback = text => messages.push(text);
+    stream.stateCallback = (state, cause) => failures.push([state, cause.message]);
+    receive(stream, Buffer.concat([upgrade, frame(Buffer.from(JSON.stringify(hello)))]));
+    assert.deepEqual(failures, [['offline', 'hub_identity_mismatch']], JSON.stringify(hello));
+    assert.deepEqual(messages, []);
+  }
+});
 
 test('a complete legacy fleet snapshot larger than 5 MiB survives TLS chunk boundaries', () => {
   const t=endpoint('/api/v1/ws');

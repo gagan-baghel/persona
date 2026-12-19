@@ -36,10 +36,14 @@ import (
 const extensionUsage = `usage: personad extension <command> (also: personad ext, personad plugin)
   list                              the extensions and their state
   show <id>                         one extension: permissions, settings, secrets set or not
-  install <source> [--yes]          install (source: a directory, dir:/p, file:/p.tar.gz | .zip,
+  install <source> [--yes] [--discard-retained]
+                                    install (source: a directory, dir:/p, file:/p.tar.gz | .zip,
                                     https://…/p.tar.gz#sha256=<hex>, remote:rpc=/p.sock,http=/q.sock);
                                     shows what it may do and asks first unless --yes
+                                    --discard-retained permanently deletes saved data and backups on a fresh install
   upgrade <id> <source> [--yes]     a newer version of an installed extension
+  upgrade <id> --approve-builtin [--yes]
+                                    approve new permissions for an updated built-in extension
   rollback <id>                     back to the version before the last upgrade
   attach <id> remote:rpc=/p.sock,http=/q.sock
                                     reach an installed package's program, running on its own at the same version, on
@@ -54,7 +58,8 @@ const extensionUsage = `usage: personad extension <command> (also: personad ext,
   config <id> key=value …           set settings (a value is JSON when it parses, text otherwise)
   secret <id> <name>                set a secret, read from stdin (never an argument)
   secret <id> <name> --delete
-  uninstall <id> [--keep-data] [--cascade] [--members]
+  uninstall <id> [--keep-data | --purge] [--cascade] [--members]
+                                    --purge also deletes data kept after a previous uninstall
                                     --members: a pack's members go with it
   market list                       the extension markets this hub reads
   market add <spec> [--token] [--key=ed25519:…]
@@ -152,6 +157,9 @@ func ExtensionCommand(ctx context.Context, args []string, stdin io.Reader, stdou
 		fmt.Fprintln(stdout, string(b))
 		return nil
 	case "install", "upgrade":
+		if args[0] == "upgrade" && flag("--approve-builtin") {
+			return c.approveBuiltin(ctx, positional[0], flag("--yes"), stdin, stdout)
+		}
 		upgrade, source := "", ""
 		if args[0] == "upgrade" {
 			upgrade, source = positional[0], positional[1]
@@ -167,7 +175,7 @@ func ExtensionCommand(ctx context.Context, args []string, stdin io.Reader, stdou
 			if err := c.do(ctx, "POST", "/api/v1/extensions/-/catalog/preview", map[string]string{"market": market, "extension": id, "plugin": id}, &pv); err != nil {
 				return err
 			}
-			if pv.Upgrade {
+			if args[0] == "install" && pv.Upgrade {
 				upgrade = pv.Manifest.ID
 				if pv.RenameFrom != "" {
 					upgrade = pv.RenameFrom
@@ -184,6 +192,12 @@ func ExtensionCommand(ctx context.Context, args []string, stdin io.Reader, stdou
 		var d ExtensionDetail
 		body := map[string]any{"preview_id": pv.ID, "permissions_digest": pv.Digest, "bundle": bundleRefs(&pv)}
 		path := "/api/v1/extensions/-/install"
+		if flag("--discard-retained") {
+			if upgrade != "" {
+				return extension.ErrIdentity
+			}
+			body["discard_retained"] = true
+		}
 		if upgrade != "" {
 			path = "/api/v1/extensions/" + url.PathEscape(upgrade) + "/-/upgrade"
 		}
@@ -472,16 +486,16 @@ func ExtensionCommand(ctx context.Context, args []string, stdin io.Reader, stdou
 		fmt.Fprintln(stdout, idStatus(l, d))
 		return nil
 	case "uninstall":
-		q := url.Values{}
-		for f, k := range map[string]string{"--keep-data": "keep_data", "--cascade": "cascade", "--members": "members"} {
+		q := url.Values{"keep_data": {"1"}}
+		if flag("--purge") {
+			q.Set("keep_data", "0")
+		}
+		for f, k := range map[string]string{"--cascade": "cascade", "--members": "members"} {
 			if flag(f) {
 				q.Set(k, "1")
 			}
 		}
-		path := "/api/v1/extensions/" + url.PathEscape(positional[0]) + "/-/"
-		if len(q) > 0 {
-			path += "?" + q.Encode()
-		}
+		path := "/api/v1/extensions/" + url.PathEscape(positional[0]) + "/-/?" + q.Encode()
 		var out struct {
 			Warnings []string `json:"warnings"`
 		}
@@ -550,8 +564,8 @@ var extensionCommandArgs = map[string]extensionArgs{
 	"rollback":        extensionWrite(1, 1),
 	"attach":          extensionWrite(2, 2),
 	"detach":          extensionWrite(1, 1),
-	"install":         extensionWrite(1, 1, "--yes"),
-	"upgrade":         extensionWrite(2, 2, "--yes"),
+	"install":         extensionWrite(1, 1, "--yes", "--discard-retained"),
+	"upgrade":         extensionWrite(1, 2, "--yes", "--approve-builtin"),
 	"enable":          extensionWrite(1, 1, "--cascade"),
 	"disable":         extensionWrite(1, 1, "--cascade"),
 	"restart":         extensionWrite(1, 1),
@@ -559,7 +573,7 @@ var extensionCommandArgs = map[string]extensionArgs{
 	"auth":            {min: 1, max: 2, valueOptions: extensionTargetOptions, writesWhen: extensionAuthWrites},
 	"config":          extensionWrite(2, -1),
 	"secret":          extensionWrite(2, 2, "--delete"),
-	"uninstall":       extensionWrite(1, 1, "--keep-data", "--cascade", "--members"),
+	"uninstall":       extensionWrite(1, 1, "--keep-data", "--purge", "--cascade", "--members"),
 	"search":          {max: -1},
 	"auto-upgrade":    extensionWrite(1, 2),
 	"dev":             extensionWrite(0, 1),
@@ -645,15 +659,26 @@ func checkExtensionArgs(args []string) (extensionInvocation, error) {
 			return inv, mistake("%q and %q do not go together", inv.options[0], a)
 		}
 	}
+	if name == "uninstall" && slices.Contains(inv.options, "--purge") && slices.Contains(inv.options, "--keep-data") {
+		return inv, mistake("--keep-data and --purge do not go together")
+	}
 	inv.writes = spec.writes
 	if spec.writesWhen != nil {
 		inv.writes = spec.writesWhen(inv.positional)
 	}
-	if len(inv.positional) < spec.min {
+	minArgs, maxArgs := spec.min, spec.max
+	if name == "upgrade" {
+		if inv.hasOption("--approve-builtin") {
+			maxArgs = 1
+		} else {
+			minArgs = 2
+		}
+	}
+	if len(inv.positional) < minArgs {
 		return inv, errors.New(usage)
 	}
-	if spec.max >= 0 && len(inv.positional) > spec.max {
-		return inv, mistake("unexpected argument %q", inv.positional[spec.max])
+	if maxArgs >= 0 && len(inv.positional) > maxArgs {
+		return inv, mistake("unexpected argument %q", inv.positional[maxArgs])
 	}
 	return inv, nil
 }
@@ -739,6 +764,37 @@ func sameHub(actual, expected string) bool {
 		return false
 	}
 	return strings.EqualFold(actualHost, expectedHost) && actualPort == expectedPort
+}
+
+// approveBuiltin reviews and confirms a built-in extension's pending permission expansion.
+func (c *extensionClient) approveBuiltin(ctx context.Context, id string, yes bool, stdin io.Reader, stdout io.Writer) error {
+	l := c.l()
+	var current ExtensionDetail
+	if err := c.do(ctx, "GET", "/api/v1/extensions/"+url.PathEscape(id)+"/-/", nil, &current); err != nil {
+		return err
+	}
+	if current.PendingDigest == "" {
+		return errors.New(i18n.T(l, "extmgr-cli.no_pending_builtin", i18n.Args{"id": id}))
+	}
+	to := cmp.Or(current.PendingVersion, current.Version)
+	fmt.Fprintln(stdout, i18n.T(l, "extmgr-cli.preview_upgrade", i18n.Args{"id": current.ID, "from": current.Version, "to": to}))
+	fmt.Fprintln(stdout, i18n.T(l, "extmgr-cli.preview_more_permissions"))
+	for _, perm := range current.PendingPermissions {
+		fmt.Fprintln(stdout, "  · "+i18n.T(l, "extmgr-cli.preview_permission", i18n.Args{"title": perm.Title, "detail": perm.Detail}))
+	}
+	if !yes && !confirm(l, stdin, stdout) {
+		return errors.New(i18n.T(l, "extmgr-cli.builtin_approve_declined"))
+	}
+	var updated ExtensionDetail
+	body := map[string]any{"approve_builtin": true, "permissions_digest": current.PendingDigest}
+	if err := c.do(ctx, "POST", "/api/v1/extensions/"+url.PathEscape(id)+"/-/upgrade", body, &updated); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, i18n.T(l, "extmgr-cli.installed", i18n.Args{"id": updated.ID, "version": updated.Version, "status": updated.Status}))
+	if len(updated.NeedsSetup) > 0 {
+		fmt.Fprintln(stdout, i18n.T(l, "extmgr-cli.needs_setup", i18n.Args{"list": cliList(l, updated.NeedsSetup)}))
+	}
+	return nil
 }
 
 // printPreview is what an install or upgrade will do, in l (the hub wrote the permission lines and warnings in the
@@ -900,7 +956,7 @@ func (c *extensionClient) call(ctx context.Context, method, path string, body, o
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	req.Header = managerconf.CLIHubHeaders(req.URL.Path, c.cfg.Token)
 	req.Header.Set("Content-Type", "application/json")
 	// The hub's text (errors, permission lines, statuses it words) comes in the terminal's language, not the user
 	// language an app last set (#5520).

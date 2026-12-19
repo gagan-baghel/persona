@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_review_action">Independent Review</string>
+    <string name="spacepro_review_this_work">Review this work</string>
+    <string name="spacepro_review_with">Review with…</string>
+    <string name="spacepro_review_picker_title">Independent Review</string>
+    <string name="spacepro_review_default_tag">Default</string>
+    <string name="spacepro_review_blocking">%1$d blocking</string>
+    <string name="spacepro_review_busy">The Agent is busy, starting, or waiting on another answer</string>
+    <string name="spacepro_review_running">A review is already running</string>
+    <string name="spacepro_review_no_change">There are no changes to review</string>
+    <string name="spacepro_review_checking">Checking review availability…</string>
+    <string name="spacepro_review_starting">Starting review…</string>
+    <string name="spacepro_review_requested">Review requested</string>
+    <string name="spacepro_review_failed">Couldn\'t start the review: %1$s</string>
+    <string name="spacepro_review_kicker_default">Independent review</string>
+    <string name="spacepro_review_kind_plan">Plan second opinion</string>
+    <string name="spacepro_review_kind_decision">Decision second opinion</string>
+    <string name="spacepro_review_advisory_only">Advisory only — never auto-approves</string>
+    <string name="spacepro_review_empty_report">No review findings were included.</string>
+    <string name="spacepro_review_findings_heading">Review Findings</string>
+    <string name="spacepro_review_refresh">Refresh</string>
+    <plurals name="spacepro_review_findings">
+        <item quantity="one">%1$d finding</item>
+        <item quantity="other">%1$d findings</item>
+    </plurals>
+</resources>

@@ -20,13 +20,26 @@ func EncodeAPNG(frames []Frame) ([]byte, error) {
 	}
 	imgs := make([]image.Image, len(frames))
 	delays := make([]int, len(frames))
+	anyAlpha := false
 	for i, f := range frames {
+		if !anyAlpha && !f.img.Opaque() {
+			anyAlpha = true
+		}
 		imgs[i] = f.img
 		d := f.delayMS
 		if d <= 0 {
 			d = DefaultFrameDelay
 		}
 		delays[i] = d
+	}
+	if anyAlpha {
+		// Force opaque frames to encode as RGBA (ColorType 6) so every fdAT frame
+		// matches the shared IHDR color type emitted for non-opaque frames.
+		for i, f := range frames {
+			if f.img.Opaque() {
+				imgs[i] = nonOpaqueImage{Image: f.img}
+			}
+		}
 	}
 	return assembleAPNG(imgs, delays)
 }
@@ -193,6 +206,12 @@ func splitPNGParts(raw []byte) (pngParts, error) {
 	return out, nil
 }
 
+type nonOpaqueImage struct {
+	image.Image
+}
+
+func (nonOpaqueImage) Opaque() bool { return false }
+
 func assembleAPNG(imgs []image.Image, delays []int) ([]byte, error) {
 	parts := make([]pngParts, len(imgs))
 	for i, img := range imgs {
@@ -203,6 +222,9 @@ func assembleAPNG(imgs []image.Image, delays []int) ([]byte, error) {
 		p, err := splitPNGParts(b)
 		if err != nil {
 			return nil, err
+		}
+		if i > 0 && (!bytes.Equal(p.ihdr, parts[0].ihdr) || !bytes.Equal(p.plte, parts[0].plte) || !bytes.Equal(p.trns, parts[0].trns)) {
+			return nil, errors.New("APNG frames have incompatible PNG headers")
 		}
 		parts[i] = p
 	}

@@ -12,13 +12,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/machineops/local/machinefile"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -33,7 +35,7 @@ import (
 const uploadIdle = 2 * time.Minute
 
 type uploads struct {
-	uploadPool[*upload]
+	uploadPool[string, *upload]
 }
 
 // uploadFile is the part file owned by one upload operation at a time.
@@ -64,6 +66,9 @@ type upload struct {
 	// unpack: the bytes are a zip of a folder (file.pack), unpacked under the upload's name instead of kept as a file
 	// (transfer_unpack.go).
 	unpack bool
+	// check, when set, validates every final path an upload or unpack would create or replace
+	// (write guard, and agent startup-path guard for dest=path).
+	check func(string) error
 }
 
 // begin opens an upload into the temp directory (the chat's "Send file").
@@ -164,31 +169,78 @@ func (n *Node) beginInto(dir, cwd, name, conflict string, size, limit int64) (st
 	return n.beginIntoAs(dir, cwd, name, conflict, size, limit, false)
 }
 
+func validateUploadConflict(conflict string) error {
+	switch conflict {
+	case "", proto.UploadConflictReplace, proto.UploadConflictKeep:
+		return nil
+	default:
+		return fmt.Errorf("unknown conflict %q", conflict)
+	}
+}
+
+func validateUploadSize(size, limit int64) error {
+	if size < 0 {
+		return fmt.Errorf("size is required")
+	}
+	if size > limit {
+		return &rpc.Error{Code: proto.CodeTooLarge, Message: fmt.Sprintf("file is larger than %d MB", limit>>20)}
+	}
+	return nil
+}
+
+// uploadPathCheck returns the final-path validator for an upload: resolves parent symlinks and Windows 8.3 short
+// names before checking writableTree (blocking protected targets and protected ancestors alike), plus agentWritable
+// for Agent transfers (dest=path).
+func (n *Node) uploadPathCheck(agent bool) func(string) error {
+	return func(p string) error {
+		p = absPath(p)
+		parent, err := n.realPath(absPath(filepath.Dir(p)))
+		if err != nil && (!errors.Is(err, fs.ErrNotExist) || parent == "") {
+			return explainDenied(p, n.home, err)
+		}
+		resolved := longPath(filepath.Join(parent, filepath.Base(p)))
+		if err := n.writableTree(resolved); err != nil {
+			return err
+		}
+		if agent {
+			if err := n.agentWritable(resolved); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
 // beginIntoAs is beginInto for a file, or with unpack for a folder's zip to unpack under name: a taken name is then
 // refused unless conflict says otherwise (keep: "name 2"; replace: merged into the folder of that name, never in
 // place of a file or a link).
 func (n *Node) beginIntoAs(dir, cwd, name, conflict string, size, limit int64, unpack bool) (string, error) {
-	switch conflict {
-	case "", proto.UploadConflictReplace, proto.UploadConflictKeep:
-	default:
-		return "", fmt.Errorf("unknown conflict %q", conflict)
+	return n.beginIntoWithPolicy(dir, cwd, name, conflict, size, limit, unpack, false)
+}
+
+func (n *Node) beginIntoWithPolicy(dir, cwd, name, conflict string, size, limit int64, unpack, agent bool) (string, error) {
+	if err := validateUploadConflict(conflict); err != nil {
+		return "", err
 	}
 	shown, real, err := n.writableDir(dir, cwd)
 	if err != nil {
 		return "", err
 	}
 	clean := cleanName(name)
-	if _, err := os.Lstat(filepath.Join(real, clean)); errors.Is(err, syscall.ENAMETOOLONG) {
+	if _, err := os.Lstat(filepath.Join(real, clean)); osproc.NameTooLong(err, clean) {
 		stem, ext := splitName(clean)
-		clean = stem + ext
-		if _, err := os.Lstat(filepath.Join(real, clean)); errors.Is(err, syscall.ENAMETOOLONG) {
+		clean = cleanName(stem + ext)
+		if _, err := os.Lstat(filepath.Join(real, clean)); osproc.NameTooLong(err, clean) {
 			return "", err // still too long for this file system (a lower limit, or the whole path)
 		}
 	}
-	if err := n.writable(filepath.Join(real, clean)); err != nil {
+	dst := longPath(filepath.Join(real, clean))
+	clean = filepath.Base(dst)
+	check := n.uploadPathCheck(agent)
+	if err := check(dst); err != nil {
 		return "", err
 	}
-	if st, err := os.Lstat(filepath.Join(real, clean)); err == nil {
+	if st, err := os.Lstat(dst); err == nil {
 		switch {
 		case conflict == "":
 			return "", errExists(clean)
@@ -204,7 +256,7 @@ func (n *Node) beginIntoAs(dir, cwd, name, conflict string, size, limit int64, u
 	}
 	if up := n.ups.lookup(id); up != nil {
 		up.mu.Lock()
-		up.into, up.shown, up.conflict, up.unpack = true, shown, conflict, unpack
+		up.into, up.shown, up.conflict, up.unpack, up.check = true, shown, conflict, unpack, check
 		up.mu.Unlock()
 	}
 	return id, nil
@@ -218,8 +270,7 @@ func errNotAFolder(name string) error {
 
 // expandTarget is a target path as an upload names it ("~", "~/…" or absolute) with ~ the home, clean.
 func (n *Node) expandTarget(target string) (string, error) {
-	target = strings.TrimSpace(target)
-	if target != "~" && !strings.HasPrefix(target, "~/") && !filepath.IsAbs(target) {
+	if strings.TrimSpace(target) == "" || (target != "~" && !strings.HasPrefix(target, "~/") && !filepath.IsAbs(target)) {
 		return "", fmt.Errorf("the path must be absolute or start with ~/: %q", target)
 	}
 	if n.home == "" {
@@ -235,8 +286,8 @@ func (n *Node) expandTarget(target string) (string, error) {
 // checked before anything is made, with the links of the part that exists resolved (realPath answers the rest as
 // named), so a folder out of bounds is never created, not even empty.
 func (n *Node) makeWritableDir(want string) error {
-	real, err := n.realPath(want)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	real, err := n.realPath(absPath(want))
+	if err != nil && (!errors.Is(err, fs.ErrNotExist) || real == "") {
 		return explainDenied(want, n.home, err)
 	}
 	if err := n.writable(real); err != nil {
@@ -259,9 +310,24 @@ var agentStartupPaths = []string{
 // agentWritable refuses an Agent's transfer target (absolute, clean) that is, is in or holds one of
 // agentStartupPaths.
 func (n *Node) agentWritable(target string) error {
+	target = absPath(target)
 	real, err := n.realPath(target)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return explainDenied(target, n.home, err)
+	if err != nil && (!errors.Is(err, fs.ErrNotExist) || real == "") {
+		// Replacing a broken symlink loop at target itself does not follow the final link; validate its parent
+		// directory and check the unfollowed path against agentStartupPaths.
+		if errors.Is(err, errTooManyLinks) {
+			if st, lerr := os.Lstat(target); lerr == nil && st.Mode()&fs.ModeSymlink != 0 {
+				parent, perr := n.realPath(absPath(filepath.Dir(target)))
+				if perr != nil && (!errors.Is(perr, fs.ErrNotExist) || parent == "") {
+					return explainDenied(target, n.home, perr)
+				}
+				real = filepath.Join(parent, filepath.Base(target))
+			} else {
+				return explainDenied(target, n.home, err)
+			}
+		} else {
+			return explainDenied(target, n.home, err)
+		}
 	}
 	for _, p := range []string{fold(target), fold(real)} {
 		rel, ok := homeRel(p, n.home)
@@ -281,11 +347,18 @@ func (n *Node) agentWritable(target string) error {
 // (or one named with a final "/") takes it under name, anything else is its new path. makeDirs makes the folders
 // missing on the way; unpack and conflict are beginIntoAs's.
 func (n *Node) beginAt(target, name, conflict string, size int64, makeDirs, unpack bool) (string, error) {
+	if err := validateUploadConflict(conflict); err != nil {
+		return "", err
+	}
+	if err := validateUploadSize(size, proto.MaxAgentTransferBytes); err != nil {
+		return "", err
+	}
 	want, err := n.expandTarget(target)
 	if err != nil {
 		return "", err
 	}
-	folder := strings.HasSuffix(strings.TrimSpace(target), "/") || strings.TrimSpace(target) == "~"
+	want = absPath(want)
+	folder := strings.HasSuffix(target, "/") || target == "~"
 	if real, err := n.realPath(want); err == nil {
 		if st, err := os.Stat(real); err == nil && st.IsDir() {
 			folder = true
@@ -295,7 +368,7 @@ func (n *Node) beginAt(target, name, conflict string, size int64, makeDirs, unpa
 	if !folder {
 		dir, base = filepath.Dir(want), filepath.Base(want)
 	}
-	if err := n.agentWritable(filepath.Join(dir, cleanName(base))); err != nil {
+	if err := n.uploadPathCheck(true)(filepath.Join(dir, cleanName(base))); err != nil {
 		return "", err
 	}
 	if makeDirs {
@@ -303,7 +376,7 @@ func (n *Node) beginAt(target, name, conflict string, size int64, makeDirs, unpa
 			return "", err
 		}
 	}
-	return n.beginIntoAs(dir, "", base, conflict, size, proto.MaxAgentTransferBytes, unpack)
+	return n.beginIntoWithPolicy(dir, "", base, conflict, size, proto.MaxAgentTransferBytes, unpack, true)
 }
 
 // beginInbox opens an upload into the machine's receive folder (dest=inbox, docs/protocol/file-transfer.md): dir is the
@@ -311,11 +384,10 @@ func (n *Node) beginAt(target, name, conflict string, size int64, makeDirs, unpa
 // the phone may write to (writeguard.go). It is made when missing. The file keeps its name; a taken one gets " 2",
 // " 3"… (conflict keep), so nothing there is ever replaced.
 func (n *Node) beginInbox(dir, name string, size int64, unpack bool) (string, error) {
-	if strings.TrimSpace(dir) == "" {
+	if dir == "" {
 		dir = proto.DefaultInboxDir
 	}
-	dir = strings.TrimSpace(dir)
-	if dir != "~" && !strings.HasPrefix(dir, "~/") && !filepath.IsAbs(dir) {
+	if strings.TrimSpace(dir) == "" || (dir != "~" && !strings.HasPrefix(dir, "~/") && !filepath.IsAbs(dir)) {
 		return "", fmt.Errorf("the receive folder must be absolute or start with ~/: %q", dir)
 	}
 	if n.home == "" {
@@ -325,11 +397,18 @@ func (n *Node) beginInbox(dir, name string, size int64, unpack bool) (string, er
 	if err != nil {
 		return "", err
 	}
+	if err := validateUploadSize(size, proto.MaxInboxUploadBytes); err != nil {
+		return "", err
+	}
+	want = absPath(want)
+	if err := n.uploadPathCheck(false)(filepath.Join(want, cleanName(name))); err != nil {
+		return "", err
+	}
 	// writableDir checks again once it exists.
 	if err := n.makeWritableDir(want); err != nil {
 		return "", err
 	}
-	return n.beginIntoAs(want, "", name, proto.UploadConflictKeep, size, proto.MaxInboxUploadBytes, unpack)
+	return n.beginIntoWithPolicy(want, "", name, proto.UploadConflictKeep, size, proto.MaxInboxUploadBytes, unpack, false)
 }
 
 // attachmentDir is where a chat attachment is kept (dest=attachment): beside the pictures the chat sent that day
@@ -346,9 +425,9 @@ func (n *Node) beginAttachment(name string, size int64, now time.Time) (string, 
 		return "", err
 	}
 	clean := cleanName(name)
-	if _, err := os.Lstat(filepath.Join(dir, clean)); errors.Is(err, syscall.ENAMETOOLONG) {
+	if _, err := os.Lstat(filepath.Join(dir, clean)); osproc.NameTooLong(err, clean) {
 		stem, ext := splitName(clean)
-		clean = stem + ext
+		clean = cleanName(stem + ext)
 	}
 	id, err := n.ups.beginIn(dir, clean, size, proto.MaxUploadBytes, false)
 	if err != nil {
@@ -445,7 +524,12 @@ func (u *uploads) finishInto(id string, up *upload) (string, int64, error) {
 	var path string
 	switch up.conflict {
 	case proto.UploadConflictReplace:
-		path = filepath.Join(dir, name)
+		path = longPath(filepath.Join(dir, name))
+		if up.check != nil {
+			if err := up.check(path); err != nil {
+				return "", 0, err
+			}
+		}
 		if st, err := os.Lstat(path); err == nil {
 			if st.IsDir() {
 				return "", 0, errExists(name)
@@ -456,7 +540,7 @@ func (u *uploads) finishInto(id string, up *upload) (string, int64, error) {
 		}
 	default:
 		var err error
-		if path, err = reserveNumbered(dir, name, up.conflict == proto.UploadConflictKeep); err != nil {
+		if path, err = reserveNumberedChecked(dir, name, up.conflict == proto.UploadConflictKeep, up.check); err != nil {
 			return "", 0, err
 		}
 	}
@@ -478,13 +562,25 @@ func (u *uploads) finishInto(id string, up *upload) (string, int64, error) {
 // reserveNumbered creates an empty file for name in dir, or with keep the first free "stem 2.ext", "stem 3.ext"…
 // as Finder names a copy; without keep a taken name is CodeExists.
 func reserveNumbered(dir, name string, keep bool) (string, error) {
+	return reserveNumberedChecked(dir, name, keep, nil)
+}
+
+func reserveNumberedChecked(dir, name string, keep bool, check func(string) error) (string, error) {
 	stem, ext := splitName(name)
 	for i := 1; i < 1000; i++ {
 		n := name
 		if i > 1 {
 			n = fmt.Sprintf("%s %d%s", stem, i, ext)
 		}
-		p := filepath.Join(dir, n)
+		p := longPath(filepath.Join(dir, n))
+		if check != nil {
+			if err := check(p); err != nil {
+				if i == 1 || !keep {
+					return "", err
+				}
+				continue
+			}
+		}
 		f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err == nil {
 			_ = f.Close()
@@ -538,7 +634,7 @@ func reserveName(dir, name string, now time.Time) (string, error) {
 		if i > 0 {
 			n = base + "-" + randHex(2) + ext
 		}
-		p := filepath.Join(dir, n)
+		p := longPath(filepath.Join(dir, n))
 		f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err == nil {
 			_ = f.Close()
@@ -571,18 +667,33 @@ func reserveRandomName(dir, name string, _ time.Time) (string, error) {
 
 // cleanName keeps the phone's file name but nothing that would leave the directory or break a terminal.
 func cleanName(name string) string {
+	return cleanNameForOS(name, runtime.GOOS == "windows")
+}
+
+func cleanNameForOS(name string, windows bool) string {
 	name = strings.ToValidUTF8(name, "_")
 	name = strings.Map(func(r rune) rune {
-		if r == '/' || r == '\\' || r < 0x20 || r == 0x7f {
+		if r == '/' || r == '\\' || r < 0x20 || r == 0x7f || (windows && r == ':') {
 			return '_'
 		}
 		return r
 	}, name)
 	name = strings.TrimSpace(name)
+	if windows {
+		name = strings.TrimRight(name, ". ")
+	}
 	if name == "" || strings.Trim(name, ".") == "" {
 		return "file"
 	}
+	if windows && isWindowsReservedName(name) {
+		return "_" + name
+	}
 	return name
+}
+
+// isWindowsReservedName reports whether name (ignoring any extension or trailing dots/spaces) is a Win32 DOS device name.
+func isWindowsReservedName(name string) bool {
+	return machinefile.IsWindowsReservedName(name)
 }
 
 var plainExt = lazyre.New(`^\.[\p{L}\p{N}]{1,12}$`)

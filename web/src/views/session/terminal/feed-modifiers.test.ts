@@ -17,6 +17,7 @@ vi.mock("../../../lib/store", async (importOriginal) => {
     ...real,
     getState: () => ({ ...real.getState(), conn: "online", features: ["terminal_stream", "terminal_control"] }),
     isOpen: () => true,
+    appSocketReady: () => true,
     send: (m: Record<string, unknown>) => void hub.sent.push(m),
     onHubEvent: (type: string, l: (m: Record<string, unknown>) => void) => {
       if (!hub.listeners.has(type)) hub.listeners.set(type, new Set());

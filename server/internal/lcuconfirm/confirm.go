@@ -6,9 +6,11 @@ package lcuconfirm
 import (
 	"encoding/json"
 	"math"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -107,7 +109,7 @@ func Card(params json.RawMessage) proto.Interaction {
 // a dismissal, an unknown choice, or a card this package cannot fill all cancel: the runtime then refuses the
 // action, and the model is not told that it was approved.
 func Answer(params json.RawMessage, res proto.Resolution) map[string]any {
-	if res.AnsweredBy == proto.AnsweredByAssistant || res.Dismiss {
+	if res.AnsweredBy == proto.AnsweredByAssistant || res.Dismiss || res.Cancel {
 		return cancel()
 	}
 	p := parse(params)
@@ -212,6 +214,9 @@ func enumAnswer(p parsed, res proto.Resolution) map[string]any {
 }
 
 func choiceLabel(res proto.Resolution) string {
+	if len(res.Answers) != 1 {
+		return ""
+	}
 	for _, v := range res.Answers {
 		return strings.TrimSpace(v)
 	}
@@ -309,10 +314,16 @@ func parse(raw json.RawMessage) parsed {
 	meta := map[string]json.RawMessage{}
 	_ = json.Unmarshal(in.Meta, &meta)
 	if in.Mode == "url" {
-		return parsed{kind: KindURL, message: in.Message, url: strings.TrimSpace(in.URL)}
+		if u, ok := validHTTPURL(in.URL); ok {
+			return parsed{kind: KindURL, message: in.Message, url: u}
+		}
+		return parsed{kind: KindOther, message: in.Message}
 	}
-	if origin, ok := exactOrigin(meta); ok {
-		return parsed{kind: KindOrigin, message: in.Message, origin: origin}
+	if isOriginRequest(meta) {
+		if origin, ok := exactOrigin(meta); ok {
+			return parsed{kind: KindOrigin, message: in.Message, origin: origin}
+		}
+		return parsed{kind: KindOther, message: in.Message}
 	}
 	if n, ok := native(in.Mode, in.Message, in.RequestedSchema, meta); ok {
 		return n
@@ -320,26 +331,65 @@ func parse(raw json.RawMessage) parsed {
 	return schemaCard(in.Mode, in.Message, in.RequestedSchema)
 }
 
+func isOriginRequest(meta map[string]json.RawMessage) bool {
+	var tool string
+	return json.Unmarshal(meta["tool_name"], &tool) == nil && tool == "access_browser_origin"
+}
+
 func exactOrigin(meta map[string]json.RawMessage) (string, bool) {
-	var tool, origin string
-	if json.Unmarshal(meta["tool_name"], &tool) != nil || tool != "access_browser_origin" {
+	if !isOriginRequest(meta) {
 		return "", false
 	}
+	var origin string
 	if json.Unmarshal(meta["origin"], &origin) != nil {
 		return "", false
 	}
 	origin = strings.TrimSpace(origin)
-	if !strings.HasPrefix(origin, "https://") && !strings.HasPrefix(origin, "http://") {
-		return "", false
-	}
-	if strings.ContainsAny(origin, " \t\r\n") || strings.Count(origin, "://") != 1 {
+	if origin == "" || hasUnsafeDisplayRune(origin) || strings.Count(origin, "://") != 1 {
 		return "", false
 	}
 	rest := origin[strings.Index(origin, "://")+3:]
-	if rest == "" || strings.Contains(rest, "/") || strings.Contains(rest, "?") || strings.Contains(rest, "#") {
+	if rest == "" || strings.ContainsAny(rest, "@/?#\\") {
+		return "", false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Opaque != "" || u.User != nil ||
+		u.Hostname() == "" || strings.HasSuffix(u.Host, ":") || !validHTTPPort(u.Port()) ||
+		u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return "", false
 	}
 	return origin, true
+}
+
+func validHTTPURL(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || hasUnsafeDisplayRune(raw) {
+		return "", false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Opaque != "" || u.User != nil ||
+		strings.Contains(u.Host, "@") || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") || !validHTTPPort(u.Port()) {
+		return "", false
+	}
+	return raw, true
+}
+
+func validHTTPPort(portStr string) bool {
+	if portStr == "" {
+		return true
+	}
+	port, err := strconv.Atoi(portStr)
+	return err == nil && port >= 1 && port <= 65535 && strconv.Itoa(port) == portStr
+}
+
+func hasUnsafeDisplayRune(s string) bool {
+	for _, r := range s {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '\u061c' || r == '\u200e' || r == '\u200f' ||
+			(r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069') {
+			return true
+		}
+	}
+	return false
 }
 
 func native(mode, message string, schema json.RawMessage, meta map[string]json.RawMessage) (parsed, bool) {
@@ -423,11 +473,22 @@ func schemaCard(mode, message string, schema json.RawMessage) parsed {
 	if len(sch.Properties) == 1 {
 		for key, raw := range sch.Properties {
 			var prop struct {
-				Type string   `json:"type"`
-				Enum []string `json:"enum"`
+				Type  string          `json:"type"`
+				Enum  json.RawMessage `json:"enum"`
+				Const json.RawMessage `json:"const"`
 			}
-			if json.Unmarshal(raw, &prop) == nil && prop.Type == "string" && len(prop.Enum) > 0 {
-				p.kind, p.enumKey, p.enumVals = KindEnum, key, prop.Enum
+			if json.Unmarshal(raw, &prop) != nil {
+				return p
+			}
+			if len(prop.Const) > 0 {
+				return p
+			}
+			if len(prop.Enum) > 0 {
+				var vals []string
+				if prop.Type != "string" || json.Unmarshal(prop.Enum, &vals) != nil || !validEnumOptions(vals) {
+					return p
+				}
+				p.kind, p.enumKey, p.enumVals = KindEnum, key, vals
 				return p
 			}
 		}
@@ -442,11 +503,13 @@ func schemaCard(mode, message string, schema json.RawMessage) parsed {
 	for _, key := range keys {
 		raw := sch.Properties[key]
 		var prop struct {
-			Type        string `json:"type"`
-			Title       string `json:"title"`
-			Description string `json:"description"`
+			Type        string          `json:"type"`
+			Title       string          `json:"title"`
+			Description string          `json:"description"`
+			Enum        json.RawMessage `json:"enum"`
+			Const       json.RawMessage `json:"const"`
 		}
-		if json.Unmarshal(raw, &prop) != nil {
+		if json.Unmarshal(raw, &prop) != nil || len(prop.Enum) > 0 || len(prop.Const) > 0 {
 			return p
 		}
 		switch prop.Type {
@@ -466,6 +529,20 @@ func schemaCard(mode, message string, schema json.RawMessage) parsed {
 	}
 	p.kind, p.fields, p.fieldTypes = KindFields, fields, fieldTypes
 	return p
+}
+
+func validEnumOptions(vals []string) bool {
+	if len(vals) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(vals))
+	for _, v := range vals {
+		if v == "" || strings.TrimSpace(v) != v || v == "拒绝" || seen[v] {
+			return false
+		}
+		seen[v] = true
+	}
+	return true
 }
 
 func parseFieldValue(typ, v string) (any, bool) {

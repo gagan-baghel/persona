@@ -6,14 +6,14 @@ JSON fields:
   “## About this chat” (purpose and participants), “## Progress” (dated points in time order, newest last), “## Tasks and open questions” (who must do what and whether they wait for me),
   “## About me” (things concerning me and what others expect of me). Write “None” for empty sections.
 - one_line: one sentence of at most 30 characters about what the chat is doing now.
-- importance: P0 (critical: manager, core project, production incident, approaching deadline), P1 (important), P2 (ordinary), P3 (ignorable: notices, small talk, advertisements).
-- relevance: 0–100. Directly addressed to me, my responsibility or waiting for me: above 70; participating but not central: 40–70; observing: below 40.
+- importance: P2 is the default for routine active work chats. Reserve P0 (top ~5%) strictly for critical threads (manager direct asks, core release blockers, production incidents, imminent deadlines), and P1 (top ~15–20%) strictly for high-priority work where I am directly responsible, blocked, or explicitly waited on. Use P2 for ordinary coordination, status updates, and general team discussions; P3 for low-signal chats, notices, bots, small talk, or advertisements.
+- relevance: 0–100. Directly addressed to me (@me), DM with an active ask, or I own the next action: 80–100; I actively participate or co-own the work: 50–79; passive member or occasional reader in a relevant group: 20–49; notifications, broadcasts, or unrelated chatter: 0–19.
 - Automated notifications (mail marked automated or system/marketing content, even signed with a person's name): receipts, bills, renewals/subscriptions, orders, marketing, newsletters, welcomes,
   notices such as “agreement accepted / verified / joined a program” and test invitations are always P3, relevance below 20, even about my account or product.
   Raise importance only for an action I must take by a deadline with consequences: delete files after a storage limit, restricted account, failed payment, a security alert I did not trigger,
   rejected review requiring changes, or a bank/platform requesting documents or an appointment.
 - tags: 2–6 short tags; reuse equivalent existing tags.
-- projects: work real people in the chat are advancing (requirements, releases, events, team directions). Products/services mentioned by system notices, marketing, subscriptions, bills or automated reminders are NOT projects.
+- projects: work real people in the chat are advancing (requirements, releases, events, team directions). Products/services mentioned by system notices, marketing, subscriptions, bills or automated reminders are NOT projects. Single PRs/issues, one-off troubleshooting threads, and casual small-talk chats (P3) are also NOT standalone projects: fold them into an existing parent/repository project if one matches, otherwise omit them.
   name: prefer the exact known-project name alone, without parenthesized aliases or its one-line summary. Compare descriptions when names differ across chats: reuse the name for the same work and add the local name to aliases; name a new project only for genuinely new work.
   kind: short (a deliverable) or long (team mission / long-term direction). aliases: this work's own alternative names, never another known project's name or an overly broad abbreviation.
   update: one sentence of progress from these new messages (omit the project if none). my_role: my role, or empty if unknown.

@@ -14,6 +14,7 @@ import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.parseTime
 import persona.core.contracts.api.AssistantSnapshot
+import persona.core.contracts.api.ConversationPin
 import persona.core.designsystem.LocalizedFormats
 import persona.core.domain.MessageContext
 import persona.core.domain.sort.canSend
@@ -120,6 +121,7 @@ object ForwardMessage {
     private fun quoteHeading(c: MessageContext, resources: Resources): String = when {
         c.kind == KIND -> heading(c.attributes, resources)
         c.kind == ChatLinkContext.QUOTE && c.title == ChatLinkContext.QUOTE_ME -> resources.getString(R.string.chat_quote_yours)
+        c.isDirectionContext() -> resources.getString(R.string.chat_quote_direction, c.title)
         c.url?.let(::isSessionContextUrl) == true -> resources.getString(R.string.chat_quote_session, c.title)
         else -> resources.getString(R.string.chat_quote_from,
             c.title.ifBlank { c.url ?: resources.getString(R.string.chat_forward_messages) })
@@ -287,7 +289,7 @@ object ForwardTargets {
     /** Recent targets shown at most. */
     const val RECENT_LIMIT = 5
 
-    enum class Kind { Recent, Machine, Results }
+    enum class Kind { Recent, Directions, Pinned, Machine, Results }
 
     data class Section(val id: String, val kind: Kind, val title: String, val sessions: List<Session>)
 
@@ -315,8 +317,14 @@ object ForwardTargets {
      * latest first); with one, every match, ended Agents and Persona's other conversations included. [main] has its own row.
      * [agents] are the Agents list's sessions, [conversations] Persona's.
      */
-    fun sections(agents: List<Session>, conversations: List<Session>, from: SessionKey, recents: List<SessionKey>, main: SessionKey?,
-        machines: List<Machine>, query: String, online: (String) -> Boolean, title: (Session) -> String): List<Section> {
+    fun sections(
+        agents: List<Session>, conversations: List<Session>, from: SessionKey, recents: List<SessionKey>, main: SessionKey?,
+        machines: List<Machine>, query: String, online: (String) -> Boolean, title: (Session) -> String,
+        leaders: List<String> = emptyList(),
+        pinnedConversations: List<ConversationPin> = emptyList(),
+        backgroundSupervisor: String? = null,
+        orthogonalPins: Boolean = false,
+    ): List<Section> {
         val name: (String) -> String = { id -> machines.firstOrNull { it.id == id }?.displayName ?: id }
         val seen = HashSet<SessionKey>()
         val all = (agents.filterNot { it.assistant } + conversations.map { it.copy(assistant = true) }).filter { seen.add(it.key) }
@@ -333,7 +341,35 @@ object ForwardTargets {
         val byKey = all.associateBy { it.key }
         val recent = recents.mapNotNull { byKey[it] }.filter { it.key != main && takes(it, from, ended = false, online) }.take(RECENT_LIMIT)
         if (recent.isNotEmpty()) out += Section("recent", Kind.Recent, "", recent)
-        val shown = recent.map { it.key }.toSet()
+        val shown = recent.mapTo(HashSet()) { it.key }
+        val bg = backgroundSupervisor?.takeIf(String::isNotBlank)
+        val eligibleAssistant = all.filter {
+            it.assistant && it.key != main && it.key !in shown && it.sessionId != bg && takes(it, from, ended = false, online)
+        }
+        if (!orthogonalPins && leaders.isNotEmpty() && eligibleAssistant.isNotEmpty()) {
+            val byId = eligibleAssistant.associateBy { it.sessionId }
+            val directionRows = leaders.asSequence()
+                .filter { it.isNotBlank() && it != bg }
+                .distinct()
+                .mapNotNull { id -> byId[id]?.takeIf { shown.add(it.key) } }
+                .toList()
+            if (directionRows.isNotEmpty()) out += Section("directions", Kind.Directions, "", directionRows)
+        }
+        if (pinnedConversations.isNotEmpty() && eligibleAssistant.isNotEmpty()) {
+            val leaderSet = if (orthogonalPins) emptySet() else leaders.filterTo(HashSet()) { it.isNotBlank() && it != bg }
+            val seenPinIds = HashSet<String>()
+            val pinnedRows = pinnedConversations.mapNotNull { rawPin ->
+                val pin = rawPin.normalized() ?: return@mapNotNull null
+                if (pin.conversationId == bg || pin.conversationId in leaderSet || !seenPinIds.add(pin.conversationId)) {
+                    return@mapNotNull null
+                }
+                val match = eligibleAssistant.firstOrNull {
+                    it.sessionId == pin.conversationId && pin.machineId.isNotEmpty() && it.machineId == pin.machineId
+                } ?: eligibleAssistant.firstOrNull { it.sessionId == pin.conversationId }
+                match?.takeIf { shown.add(it.key) }
+            }
+            if (pinnedRows.isNotEmpty()) out += Section("pinned", Kind.Pinned, "", pinnedRows)
+        }
         val rest = all.filter { !it.assistant && it.key !in shown && takes(it, from, ended = false, online) }
         for (m in machines) {
             val rows = rest.filter { it.machineId == m.id }.sortedWith(latest)

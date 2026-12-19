@@ -1,6 +1,6 @@
 import { t } from "../../i18n";
 import { BASE } from "../../lib/base";
-import { useDeclaredList } from "../../lib/extension-declared";
+import { useDeclaredResult } from "../../lib/extension-declared";
 
 export interface ExtensionWebShell {
   extension: string;
@@ -12,35 +12,60 @@ export interface ExtensionWebShell {
   description?: string;
 }
 
-const COOKIE_NAME = "persona_web_shell";
+const HOST_COOKIE_NAME = "__Host-persona_web_shell";
+const PLAIN_COOKIE_NAME = "persona_web_shell";
 
-export function useWebShells(): ExtensionWebShell[] {
-  return useDeclaredList<ExtensionWebShell>("web-shells", "web_shells");
+function webShellCookieName(secure: boolean): string {
+  return secure ? HOST_COOKIE_NAME : PLAIN_COOKIE_NAME;
 }
 
-export function readWebShellCookie(raw = typeof document === "undefined" ? "" : document.cookie): string {
+export function useWebShells(skip = false): ExtensionWebShell[] {
+  return useDeclaredResult<ExtensionWebShell>("web-shells", "web_shells", 0, { skip }).items;
+}
+
+export function readWebShellCookie(
+  raw = typeof document === "undefined" ? "" : document.cookie,
+  secure = typeof location !== "undefined" && location.protocol === "https:",
+): string {
+  const name = webShellCookieName(secure);
+  const matches: string[] = [];
   for (const part of raw.split(";")) {
     const trimmed = part.trim();
-    if (!trimmed.startsWith(`${COOKIE_NAME}=`)) continue;
-    try {
-      return decodeURIComponent(trimmed.slice(COOKIE_NAME.length + 1)).trim();
-    } catch {
-      return "";
-    }
+    if (!trimmed.startsWith(`${name}=`)) continue;
+    matches.push(trimmed.slice(name.length + 1));
   }
-  return "";
+  if (matches.length !== 1) return "";
+  try {
+    return decodeURIComponent(matches[0]).trim();
+  } catch {
+    return "";
+  }
 }
 
 export function writeWebShellCookie(choice: string, base = BASE, secure = typeof location !== "undefined" && location.protocol === "https:"): void {
   if (typeof document === "undefined") return;
   const cookiePath = base ? `${base}/` : "/";
-  const sec = secure ? "; Secure" : "";
+  if (secure) {
+    // __Host- requires Secure, Path=/, and no Domain attribute so sibling subdomains cannot toss a parent-domain cookie.
+    if (!choice) {
+      document.cookie = `${HOST_COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=Lax; Secure`;
+    } else {
+      // Keep "/" unescaped (valid RFC 6265 cookie-octet) so browsers send "<ext>/<id>" directly; server also decodes %2F.
+      document.cookie = `${HOST_COOKIE_NAME}=${choice}; Path=/; Max-Age=31536000; SameSite=Lax; Secure`;
+    }
+    // Clear any pre-hardening unprefixed cookie at both the current subpath and root.
+    document.cookie = `${PLAIN_COOKIE_NAME}=; Path=${cookiePath}; Max-Age=0; SameSite=Lax; Secure`;
+    if (cookiePath !== "/") {
+      document.cookie = `${PLAIN_COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=Lax; Secure`;
+    }
+    return;
+  }
   if (!choice) {
-    document.cookie = `${COOKIE_NAME}=; Path=${cookiePath}; Max-Age=0; SameSite=Lax${sec}`;
+    document.cookie = `${PLAIN_COOKIE_NAME}=; Path=${cookiePath}; Max-Age=0; SameSite=Lax`;
     return;
   }
   // Keep "/" unescaped (valid RFC 6265 cookie-octet) so browsers send "<ext>/<id>" directly; server also decodes %2F.
-  document.cookie = `${COOKIE_NAME}=${choice}; Path=${cookiePath}; Max-Age=31536000; SameSite=Lax${sec}`;
+  document.cookie = `${PLAIN_COOKIE_NAME}=${choice}; Path=${cookiePath}; Max-Age=31536000; SameSite=Lax`;
 }
 
 export function shellSwitchHref(choice: string, base = BASE): string {

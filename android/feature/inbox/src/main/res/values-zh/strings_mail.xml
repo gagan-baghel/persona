@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="inbox_mail_translate_failed">hub 暂时翻译不了，显示的是原文</string>
+    <string name="inbox_mail_translate_failed">Persona 服务器暂时翻译不了，显示的是原文</string>
     <string name="inbox_mail_sync_failed">状态同步失败，请重试；也可以先返回</string>
     <string name="inbox_mail_flag_failed">星标状态未能更新，请重试</string>
     <string name="inbox_mail_no_web_entry">还不能在应用里打开网页</string>
@@ -15,7 +15,7 @@
     <string name="inbox_mail_forward">转发</string>
     <string name="inbox_mail_new">写邮件</string>
     <string name="inbox_mail_no_transport">这个版本还不能用邮件。更新应用后再试</string>
-    <string name="inbox_mail_loading">正在读取邮件</string>
+    <string name="inbox_mail_loading">正在加载邮件</string>
     <string name="inbox_mail_go_back">先返回</string>
     <string name="inbox_mail_reply_sent">回复已发送</string>
     <string name="inbox_mail_from">发件人</string>
@@ -37,7 +37,7 @@
     <string name="inbox_mail_mark_unread">标为未读</string>
     <string name="inbox_mail_mark_read">标为已读</string>
     <string name="inbox_mail_seen_failed">已读状态没更新上。刷新一下再试</string>
-    <string name="inbox_mail_translation_clipped">邮件很长，只翻译了前面一部分；全文看原文。</string>
+    <string name="inbox_mail_translation_clipped">邮件内容较长，仅翻译了开头部分，完整内容请查看原文。</string>
     <string name="inbox_mail_images_allowed">已放行远程图片</string>
     <string name="inbox_mail_images_blocked">已屏蔽远程图片和嵌入内容</string>
     <string name="inbox_mail_show_images">显示图片</string>
@@ -64,11 +64,11 @@
     <string name="inbox_mail_keep_editing">继续编辑</string>
     <string name="inbox_mail_no_account">未选择邮箱</string>
     <string name="inbox_mail_switch_account">切换账户</string>
-    <string name="inbox_mail_today">今天 %1$s</string>
+    <string name="inbox_mail_today">今日 %1$s</string>
     <string name="inbox_mail_yesterday">昨天 %1$s</string>
     <string name="inbox_mail_untitled_attachment">未命名附件</string>
     <string name="inbox_mail_unknown_type">未知类型</string>
-    <string name="inbox_mail_downloading">下载中</string>
+    <string name="inbox_mail_downloading">正在下载</string>
     <string name="inbox_mail_retry_download">重试下载</string>
     <string name="inbox_mail_download_open">下载并打开</string>
     <string name="inbox_mail_no_app">已下载，未找到可打开此附件的应用</string>
@@ -109,7 +109,7 @@
     <plurals name="inbox_mail_bytes">
         <item quantity="other">%d 字节</item>
     </plurals>
-    <string name="inbox_mail_module_off">hub 所在的机器上关闭了邮件，所以无法加载完整邮件和附件。这是 Persona 保存下来的文字。</string>
-    <string name="inbox_mail_module_off_clipped">hub 所在的机器上关闭了邮件，所以无法加载完整邮件和附件。这是 Persona 保存下来的文字，内容不完整。</string>
+    <string name="inbox_mail_module_off">Persona 服务器所在的电脑上关闭了邮件，所以无法加载完整邮件和附件。这是 Persona 保存下来的文字。</string>
+    <string name="inbox_mail_module_off_clipped">Persona 服务器所在的电脑上关闭了邮件，所以无法加载完整邮件和附件。这是 Persona 保存下来的文字，内容不完整。</string>
     <string name="inbox_mail_stored_empty">这封邮件没有保存下来的文字。</string>
 </resources>

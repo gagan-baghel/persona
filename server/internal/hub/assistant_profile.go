@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/hubttft"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -62,9 +65,9 @@ func (h *Hub) loadAssistantProfile(ctx context.Context) {
 	a.mu.Unlock()
 }
 
-// keepAssistantProfile stores p as the hub's copy (assistantProfileKey).
-func (h *Hub) keepAssistantProfile(ctx context.Context, p *assistantwire.Profile) {
-	if h.store == nil || p == nil {
+// queueAssistantProfile stages p in snapshot order before the snapshot lock is released.
+func (h *Hub) queueAssistantProfile(p *assistantwire.Profile) {
+	if h.store == nil {
 		return
 	}
 	cp := *p
@@ -72,7 +75,6 @@ func (h *Hub) keepAssistantProfile(ctx context.Context, p *assistantwire.Profile
 	h.assistantProfileSave.pending = &cp
 	h.assistantProfileSave.gen++
 	h.assistantProfileSave.mu.Unlock()
-	h.flushAssistantProfile(ctx)
 }
 
 func (h *Hub) flushAssistantProfile(ctx context.Context) {
@@ -157,6 +159,34 @@ func (h *Hub) assistantProfileOf(id string) assistantwire.Profile {
 	return h.assistantProfile()
 }
 
+// rosterMainConversation reads the startup hint from this manager's own snapshot state.
+// It requires a profile reported in the current hub process.
+func (h *Hub) rosterMainConversation(id string) (string, string) {
+	a := &h.assistant
+	if id != assistantwire.AssistantID {
+		h.others.mu.Lock()
+		a = h.others.by[id]
+		h.others.mu.Unlock()
+		if a == nil {
+			return "", ""
+		}
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	p := a.profile
+	if !a.profileReported || p == nil || p.Main == "" {
+		return "", ""
+	}
+	machineID := p.MainMachineID
+	if machineID == "" {
+		machineID = cmp.Or(a.sessions[p.Main].MachineID, p.MachineID)
+	}
+	if machineID == "" {
+		return "", ""
+	}
+	return p.Main, machineID
+}
+
 // isMainOn: session on machine is the assistant's main conversation, as it reported.
 func (h *Hub) isMainOn(machine, session string) bool { return h.mainOf(machine, session) }
 
@@ -193,8 +223,23 @@ func (a assistantRemote) SendParams(ctx context.Context, machine, session string
 		Params       map[string]any `json:"params"`
 		LauncherNote string         `json:"launcher_note"` // the main chat ran on another launcher, and why (#4659)
 	}
-	err := a.call(ctx, assistantwire.MethodSendParams, assistantwire.SendParams{MachineID: machine, SessionID: session, Params: params,
-		Lang: string(a.h.contextLang(ctx)), Human: personSent(ctx), ReplyInput: legacyAppOwner(ctx), OriginDeviceID: wireids.DeviceID(originDeviceID(ctx))}, &res)
+	sp := assistantwire.SendParams{
+		MachineID:      machine,
+		SessionID:      session,
+		Params:         params,
+		Lang:           string(a.h.contextLang(ctx)),
+		Human:          personSent(ctx),
+		ReplyInput:     legacyAppOwner(ctx),
+		OriginDeviceID: wireids.DeviceID(originDeviceID(ctx)),
+	}
+	if tok := shareTurnTokenOf(ctx); tok != "" {
+		if c := devicewire.CallerOf(ctx); c.Kind == devicewire.CallerKindDevice && c.OwnerSubject != "" {
+			cc := c
+			sp.Caller = &cc
+			sp.ShareTurnToken = tok
+		}
+	}
+	err := a.call(ctx, assistantwire.MethodSendParams, sp, &res)
 	if err != nil {
 		return nil, err
 	}
@@ -222,9 +267,9 @@ func (a assistantRemote) Rename(ctx context.Context, machine, session string, pa
 // assistantSend fills p, a message for the assistant's conversation sid on m, as the assistant runs it. note is the
 // manager's word that it runs on another launcher than the one configured (#4659), for the app.
 func (h *Hub) assistantSend(ctx context.Context, m *Machine, sid string, p map[string]any) (note string, err error) {
-	sendTimingOf(ctx).mark("params_started", true)
+	hubttft.TimingOf(ctx).Mark("params_started", true)
 	out, err := h.asstOf(h.sessionOwner(m.cfg.ID, sid)).SendParams(ctx, m.cfg.ID, sid, p)
-	sendTimingOf(ctx).mark("params_done", err == nil)
+	hubttft.TimingOf(ctx).Mark("params_done", err == nil)
 	if err != nil {
 		return "", err
 	}

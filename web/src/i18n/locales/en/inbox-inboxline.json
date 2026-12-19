@@ -1,6 +1,8 @@
 {
   "kind_inbox": "Item",
   "kind_todo": "To-do",
+  "kind_task": "Task",
+  "kind_personal_todo": "Personal to-do",
   "kind_session": "Agent session",
   "kind_agent": "Personal agent",
   "gone": "No longer in the Inbox",

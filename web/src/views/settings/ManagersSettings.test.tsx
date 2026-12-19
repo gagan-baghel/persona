@@ -35,6 +35,7 @@ vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof impor
 
 const { ApiError, setToken } = await import("../../lib/api");
 const { initI18n } = await import("../../i18n");
+const { applyMachine, flushPushes, getState } = await import("../../lib/store");
 const { ManagersSettings } = await import("./ManagersSettings");
 
 const soon = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
@@ -88,16 +89,36 @@ describe("设置 › 助手", () => {
     await render();
     await answer(0, ROSTER);
     expect(row("助手")?.textContent).toContain("默认");
-    expect(row("助手")?.textContent).toContain("在线 · server · Linux · hub 内置");
+    expect(row("助手")?.textContent).toContain("在线 · server · Linux · Persona 服务器内置");
     expect(row("工作")?.textContent).toContain("MacBook · macOS · 服务");
     expect(row("家里")?.textContent).toMatch(/离线 · 最后同步于 3\s?小时前 · NAS · Linux · 容器/);
     expect(row("测试")?.textContent).toContain("安装中 · 安装码 7 分钟后过期");
   });
 
+  it("updates the computer display name in the card and its open details", async () => {
+    const machine = { id: "paired-work", name: "MacBook", hostname: "MacBook", online: true };
+    const original = getState().machines;
+    getState().machines = [machine];
+    try {
+      await render();
+      await answer(0, ROSTER);
+      await click(row("工作"));
+      const where = "Studio computer · macOS · 服务";
+      act(() => {
+        applyMachine({ ...machine, name: "Studio computer" });
+        flushPushes();
+      });
+      expect(row("工作")?.textContent).toContain(where);
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(where);
+    } finally {
+      getState().machines = original;
+    }
+  });
+
   it("没有名册的旧 hub：说升级 hub", async () => {
     await render();
     await refuse(0, new ApiError(404, "not found", { error: "not found" }));
-    expect(text()).toContain("当前 hub 版本暂不支持助手");
+    expect(text()).toContain("当前 Persona 服务器版本暂不支持助手");
   });
 
   it("名册变了（managers 推送）就重读", async () => {
@@ -193,7 +214,7 @@ describe("设置 › 助手", () => {
     await answer(0, ROSTER);
     await click(row("助手"));
     expect(button("删除")?.disabled).toBe(true);
-    expect(text()).toContain("无法删除由 hub 自身运行的助手");
+    expect(text()).toContain("无法删除由 Persona 服务器自身运行的助手");
     expect(button("更换安装位置")).toBeUndefined();
     await click(button("完成"));
 

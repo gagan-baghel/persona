@@ -25,13 +25,16 @@ def parse_pull_request(body, signature, event, secret, allowed_repositories):
         raise WatchError("invalid webhook JSON")
     if not isinstance(payload, dict):
         raise WatchError("invalid webhook payload")
-    repo = payload.get("repository", {}).get("full_name")
-    pr = payload.get("pull_request", {})
+    repository = payload.get("repository")
+    repo = repository.get("full_name") if isinstance(repository, dict) else None
+    pr = payload.get("pull_request")
     if repo not in allowed_repositories or not isinstance(pr, dict):
         raise WatchError("webhook repository is not configured")
     if payload.get("action") not in ("opened", "reopened", "synchronize", "ready_for_review", "edited"):
         return None
-    number, head = pr.get("number"), pr.get("head", {}).get("sha")
+    head_info = pr.get("head")
+    number = pr.get("number")
+    head = head_info.get("sha") if isinstance(head_info, dict) else None
     if not isinstance(number, int) or isinstance(number, bool) or number < 1 or not isinstance(head, str) or not SHA.fullmatch(head):
         raise WatchError("webhook has no valid PR identity")
     if pr.get("draft"):
@@ -69,10 +72,10 @@ class Events:
                     if task:
                         adapter.enqueue(task[0], task[1], task[2], "webhook")
                     self.send_response(204)
+                    self.end_headers()
                 except (WatchError, ValueError) as error:
                     adapter.log("webhook rejected: " + str(error))
                     self.send_error(403)
-                self.end_headers()
 
             def log_message(self, *args):
                 pass

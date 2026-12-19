@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { clipInput, clipTo, light, MAX_INPUT, page, PAGE_OUTPUT, PAGE_TEXT, summaryOf } from '../index.js'
+import { clipInput, clipTo, light, MAX_INPUT, page, PAGE_OUTPUT, PAGE_REPLY, PAGE_TEXT, summaryOf } from '../index.js'
 
 const jsonBytes = (v) => Buffer.byteLength(JSON.stringify(v), 'utf8')
 
@@ -202,12 +202,14 @@ test('light is idempotent and page preserves full_size on already-lightened item
     { id: '1#0', seq: 1, role: 'user', kind: 'tool_result', text: 'a'.repeat(PAGE_OUTPUT + 5_000) },
     { id: '2#0', seq: 2, role: 'user', kind: 'tool_result', text: 'line\n'.repeat(1_200) },
     { id: '3#0', seq: 3, role: 'user', kind: 'tool_result', text: '界'.repeat(2_000) },
-    { id: '4#0', seq: 4, role: 'assistant', kind: 'text', text: 'b'.repeat(PAGE_TEXT + 10_000) },
-    { id: '5#0', seq: 5, role: 'assistant', kind: 'text', text: '中'.repeat(10_000) },
+    { id: '4#0', seq: 4, role: 'assistant', kind: 'text', text: 'b'.repeat(PAGE_REPLY + 10_000) },
+    { id: '5#0', seq: 5, role: 'assistant', kind: 'text', text: '中'.repeat(18_000) },
     { id: '6#0', seq: 6, role: 'user', kind: 'tool_result', text: 'c'.repeat(PAGE_OUTPUT + 1) },
-    { id: '7#0', seq: 7, role: 'assistant', kind: 'text', text: 'd'.repeat(PAGE_TEXT + 1) },
+    { id: '7#0', seq: 7, role: 'assistant', kind: 'text', text: 'd'.repeat(PAGE_REPLY + 1) },
     { id: '8#0', seq: 8, role: 'user', kind: 'tool_result', text: '🙂'.repeat(1_500) },
-    { id: '9#0', seq: 9, role: 'assistant', kind: 'text', text: '🙂'.repeat(7_000) },
+    { id: '9#0', seq: 9, role: 'assistant', kind: 'text', text: '🙂'.repeat(13_000) },
+    { id: '14#0', seq: 14, role: 'user', kind: 'text', text: 'u'.repeat(PAGE_TEXT + 1) },
+    { id: '15#0', seq: 15, role: 'assistant', kind: 'thinking', text: 't'.repeat(PAGE_TEXT + 1) },
   ]
   for (const raw of cases) {
     const expectedSize = Buffer.byteLength(raw.text, 'utf8')
@@ -222,6 +224,10 @@ test('light is idempotent and page preserves full_size on already-lightened item
     assert.equal(paged.items[0].full_size, expectedSize)
     assert.equal(paged.items[0].text, once.text)
   }
+
+  // Ordinary assistant replies above PAGE_TEXT (24 KB) but within PAGE_REPLY (48 KB) stay whole without truncation.
+  const mediumReply = { id: 'fit#0', seq: 20, role: 'assistant', kind: 'text', text: 'r'.repeat(PAGE_TEXT + 10_000) }
+  assert.strictEqual(light(mediumReply), mediumReply)
 
   // (1) Unclipped oversized text carrying a valid matching suffix (limit + 1 bytes + suffix) must still be clipped.
   const validSuffix = '\n…（已截断，点开看全文，共 99999 字节）'
@@ -241,7 +247,7 @@ test('light is idempotent and page preserves full_size on already-lightened item
 
   // (3) Cross-kind suffix mismatch (kind: 'text' carrying tool_result suffix) must still be clipped.
   const crossKindSuffix = '\n…（已截断，点开看全文，共 50000 字节）'
-  const crossKind = { id: '12#0', seq: 12, role: 'assistant', kind: 'text', text: 'y'.repeat(PAGE_TEXT) + crossKindSuffix, full_size: 50_000 }
+  const crossKind = { id: '12#0', seq: 12, role: 'assistant', kind: 'text', text: 'y'.repeat(PAGE_REPLY) + crossKindSuffix, full_size: 50_000 }
   const clippedCrossKind = light(crossKind)
   assert.notEqual(clippedCrossKind, crossKind)
   assert.equal(clippedCrossKind.full_size, Buffer.byteLength(crossKind.text, 'utf8'))
@@ -344,4 +350,135 @@ test('page(turns) falls back to keeping the last 1 turn when every turn is syste
   const oldest = page(all, { turns: 2, before_seq: 3 }, { history: 'h', toSeq: 6 })
   assert.equal(oldest.has_more, false)
   assert.deepEqual(oldest.items.map((i) => i.seq), [1, 2])
+})
+
+test('page(turns) skips context-resource-wrapped and nested-context automated supervision, wake, and inbox turns', () => {
+  const mk = (seq, role, text, extra = {}) => ({ id: `${seq}#0`, seq, role, kind: 'text', text, ...extra })
+  const superviseBody = '📋 督办：你派出去的任务有 1 个要你处理\n（这是 Persona 的督办消息，不是用户发的。）\n<persona-supervision level="triage" />'
+  const wrappedSupervise = `Content of persona-context:///snapshot.txt:\n<persona-context>\nClock snapshot\n</persona-context>\n\n${superviseBody}`
+  const nestedCtxSupervise = `<persona-context kind="context" title="Memory">\nNotes mentioning <persona-context>inner</persona-context> tags\n</persona-context>\n\n${superviseBody}`
+  const orphanedLabelSupervise = `Content of persona-context:///snapshot.txt:\n${superviseBody}`
+  const wrappedWakeCrlf = 'Content of persona-context:///snapshot.txt:\r\n<persona-context>\r\nSnapshot\r\n</persona-context>\r\n\r\n<persona-wake>{"title":"Build check"}</persona-wake>\r\nVerify build.'
+  const wrappedInboxViewErr = 'Content of persona-context:///snapshot.txt:\n<persona-context>\nSnapshot\n</persona-context>\n<persona-view-errors>\nBad view\n</persona-view-errors>\n<persona-inbox>{"title":"Digest"}</persona-inbox>\nNew inbox event'
+  const wrappedLimitContinueCrlf = 'Content of persona-context:///snapshot.txt:\r\n<persona-context>\r\nSnapshot\r\n</persona-context>\r\n<persona-limit-continue />\r\nResume work.'
+  const wrappedSourceSupervision = 'Content of persona-context:///snapshot.txt:\n<persona-context>\nSnapshot\n</persona-context>\n<persona-context kind="message-source" title="">\n{"kind":"supervision"}\n</persona-context>\nReview pending work'
+
+  const all = [
+    mk(1, 'user', 'Question 1'),
+    mk(2, 'assistant', 'Answer 1'),
+    mk(3, 'user', 'Content of persona-context:///snapshot.txt:\n<persona-context>\nSnapshot\n</persona-context>\n\nQuestion 2'),
+    mk(4, 'assistant', 'Answer 2'),
+    mk(5, 'user', wrappedSupervise),
+    mk(6, 'assistant', 'Silent supervision 1'),
+    mk(7, 'user', nestedCtxSupervise),
+    mk(8, 'assistant', 'Silent supervision 2'),
+    mk(9, 'user', orphanedLabelSupervise),
+    mk(10, 'assistant', 'Silent supervision 3'),
+    mk(11, 'user', wrappedWakeCrlf),
+    mk(12, 'assistant', 'Wake reply'),
+    mk(13, 'user', wrappedInboxViewErr),
+    mk(14, 'assistant', 'Inbox reply'),
+    mk(15, 'user', wrappedLimitContinueCrlf),
+    mk(16, 'assistant', 'Continue reply'),
+    mk(17, 'user', wrappedSourceSupervision),
+    mk(18, 'assistant', 'Source supervision reply'),
+  ]
+
+  const p2 = page(all, { turns: 2 }, { history: 'h', toSeq: 18 })
+  assert.equal(p2.has_more, false)
+  assert.equal(p2.items[0].seq, 1)
+  assert.equal(p2.items.at(-1).seq, 18)
+
+  const p1 = page(all, { turns: 1 }, { history: 'h', toSeq: 18 })
+  assert.equal(p1.has_more, true)
+  assert.equal(p1.items[0].seq, 3)
+
+  // Real user messages, non-persona URI schemes, user prose before labels, and protected provenance still count as visible turns.
+  for (const visibleUser of [
+    mk(3, 'user', 'Content of persona-context:///snapshot.txt:\nPlease reply OK.'),
+    mk(3, 'user', `Example: Content of persona-context:///snapshot.txt:\n<persona-context>snap</persona-context>\n${superviseBody}`),
+    mk(3, 'user', `Content of file:///snapshot.txt:\n<persona-context>snap</persona-context>\n${superviseBody}`),
+    mk(3, 'user', `Content of persona-context:///snapshot.txt:\n<persona-context>snap</persona-context>\n<persona-context kind="message-source" title="">\n{"author":"user"}\n</persona-context>\n${superviseBody}`),
+    mk(3, 'user', wrappedSupervise, { client_msg_id: 'user-msg-1' }),
+  ]) {
+    const paged = page([mk(1, 'user', 'Earlier'), mk(2, 'assistant', 'Earlier reply'), visibleUser, mk(4, 'assistant', 'Reply')], { turns: 1 }, { history: 'h', toSeq: 4 })
+    assert.equal(paged.items[0].seq, 3)
+    assert.equal(paged.has_more, true)
+  }
+})
+
+test('an empty older page reports the generation without changing incremental paging', (t) => {
+  const all = Array.from({ length: 502 }, (_, i) => ({ id: String(i + 1), seq: i + 1, kind: 'text', text: 'x'.repeat(17340) }))
+  const source = { history: 'current-generation', toSeq: 502 }
+  const after = page(all, { after_seq: 1, limit: 1 }, source)
+  assert.equal(after.items.length, 500)
+  assert.equal(after.to_seq, 501)
+  assert.equal(after.more_after, true)
+  assert.equal(page(all, { after_seq: after.to_seq }, source).items[0].seq, 502)
+  const probe = page(all, { before_seq: 1, limit: 1 }, source)
+  assert.deepEqual(probe, { items: [], has_more: false, history: after.history, to_seq: 0 })
+  t.diagnostic('incremental page: ' + jsonBytes(after) + ' bytes, empty older page: ' + jsonBytes(probe) + ' bytes')
+  assert.ok(jsonBytes(probe) <= 4096)
+})
+
+test('page(turns > 0) caps returned items at maxItems, preserves same-seq groups, and handles automated sessions', () => {
+  // 1. Default 2000-item ceiling when a single early human prompt sits far behind 3000 automated items.
+  const huge = [{ id: '1#0', seq: 1, role: 'user', kind: 'text', text: 'Initial prompt' }]
+  for (let seq = 2; seq <= 3005; seq++) {
+    huge.push({ id: `${seq}#0`, seq, role: 'assistant', kind: 'text', text: `step ${seq}` })
+  }
+  const cappedDefault = page(huge, { turns: 1 }, { history: 'h', toSeq: 3005 })
+  assert.equal(cappedDefault.items.length, 2000)
+  assert.equal(cappedDefault.items[0].seq, 1006)
+  assert.equal(cappedDefault.items.at(-1).seq, 3005)
+  assert.equal(cappedDefault.has_more, true)
+
+  // 2. Explicit params.limit caps turns > 0 paging and clamps values above 2000.
+  const capped50 = page(huge, { turns: 2, limit: 50 }, { history: 'h', toSeq: 3005 })
+  assert.equal(capped50.items.length, 50)
+  assert.equal(capped50.items[0].seq, 2956)
+  assert.equal(capped50.has_more, true)
+
+  const clamped = page(huge, { turns: 2, limit: 99999 }, { history: 'h', toSeq: 3005 })
+  assert.equal(clamped.items.length, 2000)
+  assert.equal(clamped.has_more, true)
+
+  // 3. Same-seq group at the cap boundary is kept intact (never split mid-seq).
+  const grouped = []
+  for (let seq = 1; seq <= 20; seq++) {
+    grouped.push({ id: `${seq}#0`, seq, role: 'assistant', kind: 'tool_use', text: `call ${seq}` })
+    grouped.push({ id: `${seq}#1`, seq, role: 'user', kind: 'tool_result', text: `res ${seq}` })
+    grouped.push({ id: `${seq}#2`, seq, role: 'assistant', kind: 'text', text: `out ${seq}` })
+  }
+  const groupPage = page(grouped, { turns: 1, limit: 5 }, { history: 'h', toSeq: 20 })
+  assert.equal(groupPage.items[0].seq, 19)
+  assert.equal(groupPage.items.length, 6)
+  assert.equal(groupPage.has_more, true)
+
+  // 4. Automated session with wake user turn within maxItems still starts at lastUser with accurate has_more.
+  const autoItems = [
+    { id: '1#0', seq: 1, role: 'user', kind: 'text', text: 'early human' },
+    ...Array.from({ length: 2100 }, (_, i) => ({ id: `${i + 2}#0`, seq: i + 2, role: 'assistant', kind: 'text', text: `work ${i}` })),
+    { id: '2102#0', seq: 2102, role: 'user', kind: 'text', wake: true, text: 'wake tick' },
+    { id: '2103#0', seq: 2103, role: 'assistant', kind: 'text', text: 'wake reply' },
+  ]
+  const autoPage = page(autoItems, { turns: 1 }, { history: 'h', toSeq: 2103 })
+  assert.deepEqual(autoPage.items.map((it) => it.seq), [2102, 2103])
+  assert.equal(autoPage.has_more, true)
+})
+
+test('light() avoids Buffer.from allocation on already-truncated and short items', (t) => {
+  const already = [
+    light({ id: '1#0', seq: 1, role: 'user', kind: 'tool_result', text: 'a'.repeat(PAGE_OUTPUT + 5000) }),
+    light({ id: '2#0', seq: 2, role: 'user', kind: 'tool_result', text: '界'.repeat(2000) }),
+    light({ id: '3#0', seq: 3, role: 'assistant', kind: 'text', text: 'b'.repeat(PAGE_REPLY + 5000) }),
+    { id: '4#0', seq: 4, role: 'assistant', kind: 'text', text: 'short reply' },
+  ]
+  const bufFrom = t.mock.method(Buffer, 'from')
+  for (const it of already) {
+    assert.strictEqual(light(it), it)
+  }
+  const paged = page(already, { limit: 10 }, { history: 'h', toSeq: 4 })
+  assert.equal(paged.items.length, 4)
+  assert.equal(bufFrom.mock.calls.length, 0, 're-lightening already-lightened and short items must not allocate via Buffer.from')
 })

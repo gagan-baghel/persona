@@ -10,6 +10,7 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -41,6 +42,8 @@ def rows(stream, since, until):
     allowed = route_templates()
     for line in stream:
         try:
+            if isinstance(line, bytes):
+                line = line.decode("utf-8")
             entry = json.loads(line)
             if not isinstance(entry, dict):
                 continue
@@ -59,7 +62,7 @@ def rows(stream, since, until):
             if not re.fullmatch(r"[a-z_]{1,48}", row["event"]) or not re.fullmatch(r"[a-z_-]{1,48}", row["action"]):
                 continue
             row["tagged"] = all(key in row for key in ("source", "platform_basis", "source_basis"))
-            if row.get("platform") not in ("ios", "android", "web", "watchos", "macos", "visionos", "unknown"):
+            if row.get("platform") not in ("ios", "android", "harmony", "web", "watchos", "macos", "visionos", "unknown"):
                 row["platform"] = "unknown"
             if row.get("source") not in ("app", "widget", "liveactivity", "diagnostic", "unknown"):
                 row["source"] = "unknown"
@@ -104,6 +107,33 @@ def aggregate(records, identity=None):
         if target is not None and row.get("identity") == identity:
             target.add(row)
     return all_clients, target
+
+
+def aggregate_journal(command, since, until, identity, timeout=120):
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        # A wait timeout alone cannot interrupt a read stalled halfway through a line.
+        expired = False
+
+        def expire():
+            nonlocal expired
+            expired = True
+            process.kill()
+
+        timer = threading.Timer(timeout, expire)
+        timer.start()
+        try:
+            totals = aggregate(rows(process.stdout, since, until), identity)
+            status = process.wait()
+        finally:
+            timer.cancel()
+            timer.join()
+            if process.poll() is None:
+                process.kill()
+        if expired:
+            raise subprocess.TimeoutExpired(command, timeout)
+        if status:
+            raise subprocess.CalledProcessError(status, command)
+        return totals
 
 
 def connection_report(sessions, since, until, identity=None):
@@ -185,7 +215,7 @@ def main():
         if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{16}", identity):
             raise ValueError("identity file must contain a 16-hex anonymous identity, not a token")
     if args.journal_file:
-        with Path(args.journal_file).open() as stream:
+        with Path(args.journal_file).open("rb") as stream:
             all_clients, target = aggregate(rows(stream, since, until), identity)
     else:
         unit = args.unit
@@ -199,8 +229,10 @@ def main():
         if not unit:
             raise RuntimeError("no active hub unit; provide --unit")
         # Allow the final minute to flush; the payload bucket timestamp clips the window.
-        text = subprocess.check_output(["journalctl", "--user", "-u", unit, "--since", since.strftime("%Y-%m-%d %H:%M:%S UTC"), "--until", (until+dt.timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M:%S UTC"), "--grep", "traffic minute=", "-o", "json", "--no-pager"], text=True, timeout=120)
-        all_clients, target = aggregate(rows(text.splitlines(), since, until), identity)
+        command = ["journalctl", "--user", "-u", unit, "--since", since.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                   "--until", (until + dt.timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                   "--grep", "traffic minute=", "-o", "json", "--no-pager"]
+        all_clients, target = aggregate_journal(command, since, until, identity)
     sessions = read_connections(args, since, until)
     report = {"window_start": iso(since), "window_end": iso(until), "window_seconds": (until-since).total_seconds(),
               "full_day": until-since == dt.timedelta(days=1), "all_clients": all_clients.report(),

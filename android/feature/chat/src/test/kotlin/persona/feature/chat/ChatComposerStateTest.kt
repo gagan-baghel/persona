@@ -123,7 +123,7 @@ class ChatComposerStateTest {
             uploadState = DraftUploadState.Uploaded)
         assertEquals("请看图片\n\n${file.attachedFile()!!.toXml()}$tag",
             ChatComposerState(ChatComposerDraft("", listOf(file, photo))).apply {
-                photosOnlyText = "请看图片"; filesOnlyText = "请看附件"
+                photosOnlyText = "请看图片"; filesOnlyText = "请查看附件"
             }.message())
         assertEquals("只有字", ChatComposerState(ChatComposerDraft("只有字")).message())
         // Editing it again keeps the same message, words and photo.
@@ -131,6 +131,21 @@ class ChatComposerStateTest {
         val restored = ChatComposerState().apply { editMessage(sent) }
         assertEquals("请看图片", restored.value.text)
         assertEquals(sent, restored.message())
+    }
+
+    @Test fun queuedPhotosRestoreRemotePathsAsUploadedAttachments() {
+        val paths = listOf("/tmp/first.jpg", """C:\Temp\second.jpg""", "E:/uploads/third.jpg",
+            """\\server\share\fourth.jpg""", "~/fifth.jpg", """~\sixth.jpg""")
+        val invalid = listOf("photo.jpg", "C:relative.jpg", """\\server""", "C:/bad\rphoto.jpg", "C:/bad\u0000photo.jpg")
+        val body = (paths + "path: ${paths[1]}" + invalid).joinToString("\r\n")
+        val queued = "Please look at the photos\r\n<attached_images>\r\n$body\r\n</attached_images>"
+        val restored = ChatComposerState().apply { restoreQueued(queued) }
+        assertEquals(paths, restored.attachments.map { it.path })
+        assertEquals(listOf("first.jpg", "second.jpg", "third.jpg", "fourth.jpg", "fifth.jpg", "sixth.jpg"),
+            restored.attachments.map { it.name })
+        assertTrue(restored.attachments.all { it.uploadState == DraftUploadState.Uploaded })
+        assertEquals("", restored.value.text)
+        assertEquals(paths.size, composerPhotoCount(queued))
     }
 
     @Test fun fileTagsRoundTripThroughEditQueuedTakeBackAndStoredDrafts() {

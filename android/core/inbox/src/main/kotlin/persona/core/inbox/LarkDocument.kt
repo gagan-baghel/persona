@@ -9,12 +9,46 @@ fun larkWebUrl(value: String): String? = runCatching {
     value.trim().takeIf { uri.scheme?.lowercase() in setOf("http", "https") && !uri.host.isNullOrBlank() && uri.rawUserInfo == null }
 }.getOrNull()
 
+private val larkDomains = listOf("feishu.cn", "larksuite.com", "larkoffice.com")
+
+private fun larkDomain(value: String): String? = runCatching {
+    val host = URI(larkWebUrl(value) ?: return null).host.lowercase()
+    larkDomains.firstOrNull { host == it || host.endsWith(".$it") }
+}.getOrNull()
+
+/** An http(s) link on a Feishu / Lark domain (feishu.cn, larksuite.com, larkoffice.com or a subdomain). */
+fun isLarkUrl(value: String): Boolean = larkDomain(value) != null
+
 fun isLarkDocumentUrl(value: String): Boolean = runCatching {
-    val uri = URI(larkWebUrl(value) ?: return false)
-    val host = uri.host.lowercase()
-    listOf("feishu.cn", "larksuite.com", "larkoffice.com").any { host == it || host.endsWith(".$it") } &&
-        Regex("^/(docx|docs|doc|wiki|sheets|base|mindnotes|slides)/[^/]+").containsMatchIn(uri.path)
+    isLarkUrl(value) && Regex("^/(docx|docs|doc|wiki|sheets|base|mindnotes|slides)/[^/]+").containsMatchIn(URI(value.trim()).path)
 }.getOrDefault(false)
+
+/** The Feishu app (mainland) and the Lark app (international), by their Android package names. */
+object LarkApps {
+    const val FEISHU = "com.ss.android.lark"
+    const val LARK = "com.larksuite.suite"
+}
+
+/** One way to open a link in the Feishu / Lark app: [uri] viewed by the app [packageName]. */
+data class LarkAppLink(val packageName: String, val uri: String)
+
+/**
+ * The ways [url] may open in the Feishu / Lark app, in the order to try them; empty for a link that is not Feishu's.
+ * The app of the link's own brand comes first (larksuite.com: Lark; feishu.cn, larkoffice.com: Feishu), then the other.
+ * Each app gets the link itself, then the same link through its AppLink `client/web_url/open`, which the app opens in its
+ * own signed-in browser should it not claim the link's address.
+ */
+fun larkAppLinks(url: String): List<LarkAppLink> {
+    val domain = larkDomain(url) ?: return emptyList()
+    val link = url.trim()
+    val apps = if (domain == "larksuite.com") listOf(LarkApps.LARK, LarkApps.FEISHU) else listOf(LarkApps.FEISHU, LarkApps.LARK)
+    return apps.flatMap { app ->
+        val applinkHost = if (app == LarkApps.LARK) "applink.larksuite.com" else "applink.feishu.cn"
+        val wrapped = "https://$applinkHost/client/web_url/open?url=" + java.net.URLEncoder.encode(link, "UTF-8")
+        val applink = runCatching { URI(link).host.equals(applinkHost, ignoreCase = true) }.getOrDefault(false)
+        listOfNotNull(LarkAppLink(app, link), LarkAppLink(app, wrapped).takeUnless { applink })
+    }
+}
 
 /** A Feishu link that opens in a native view rather than as a web page. */
 sealed interface LarkNativeLink {
@@ -25,11 +59,11 @@ sealed interface LarkNativeLink {
 }
 
 /**
- * The native view [url] opens in while the hub has what it reads ([lark], the Lark extension's features, #1530);
- * null: an ordinary web page, as every Feishu link is on a hub without the extension.
+ * The native view [url] opens in while the hub has what it reads ([lark], the Lark extension's features, #1530; a document
+ * also with the hub's own lark-cli, `lark_docs`, #22873); null: an ordinary web page.
  */
 fun larkNativeLink(url: String, lark: LarkFeatures): LarkNativeLink? = when {
-    lark.chats && isLarkDocumentUrl(url) -> LarkNativeLink.Document(url)
+    lark.docs && isLarkDocumentUrl(url) -> LarkNativeLink.Document(url)
     lark.moments -> LarkMoments.postId(url)?.let(LarkNativeLink::MomentsPost)
     else -> null
 }
@@ -38,16 +72,32 @@ data class LarkDocument(
     val title: String, val blocks: List<LarkDocumentBlock>, val partial: Boolean, val copyAllowed: Boolean,
 )
 
-/** [id]: the block's id in the document (`attrs.id`), which a comment on it names; empty when the tree has none. */
+/**
+ * One run of a block's text and its look (the gateway's marks and mentions, as iOS FeishuDocsInline reads them): [marks]
+ * among bold, italic, underline, strike and code; [href] the http(s) link it opens; [mention] the mention's kind ("user": a
+ * person, shown as a pill; "doc": another document), empty for plain text.
+ */
+data class LarkDocumentSpan(
+    val text: String, val marks: Set<String> = emptySet(), val href: String = "", val mention: String = "",
+)
+
+/**
+ * [id]: the block's id in the document (`attrs.id`), which a comment on it names; empty when the tree has none. [spans]:
+ * its text with marks, links and mentions ([text] is the same text plain). A quote, a callout and a table keep their
+ * blocks in [children] (a table its rows, a row its cells, a cell its blocks); a callout has its [emoji] and [background].
+ */
 data class LarkDocumentBlock(
     val kind: String, val text: String = "", val level: Int = 0, val marker: String = "",
     val image: String = "", val language: String = "", val id: String = "",
+    val spans: List<LarkDocumentSpan> = emptyList(), val children: List<LarkDocumentBlock> = emptyList(),
+    val emoji: String = "", val background: String = "",
 )
+
+private val larkDocumentMarks = setOf("bold", "italic", "underline", "strike", "code")
 
 fun parseLarkDocument(data: JsonObject): LarkDocument {
     require(data["object"] !is JsonObject && data["base"] !is JsonObject) { "Unsupported document" }
     val root = requireNotNull(data["content"] as? JsonObject) { "Missing document content" }
-    val out = mutableListOf<LarkDocumentBlock>()
     var remaining = 10000
     fun children(n: JsonObject) = (n["content"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
     fun plain(n: JsonObject, depth: Int = 0): String {
@@ -56,13 +106,36 @@ fun parseLarkDocument(data: JsonObject): LarkDocument {
         val attrs = n["attrs"] as? JsonObject
         return n.cursor("text") ?: attrs?.cursor("label") ?: children(n).joinToString("") { plain(it, depth + 1) }
     }
-    fun visit(n: JsonObject, level: Int = 0, marker: String = "") {
-        require(level <= 40 && --remaining >= 0) { "Document tree too large" }
+    fun spans(n: JsonObject, depth: Int = 0): List<LarkDocumentSpan> {
+        require(depth <= 40) { "Document tree too deep" }
         val attrs = n["attrs"] as? JsonObject ?: JsonObject(emptyMap())
+        val marks = (n["marks"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        val styles = marks.map { it.text("type") }.filter { it in larkDocumentMarks }.toSet()
+        val link = marks.firstOrNull { it.text("type") == "link" }?.let { (it["attrs"] as? JsonObject)?.text("href") }
+        return when (n.text("type")) {
+            "text" -> listOf(LarkDocumentSpan(n.text("text"), styles, larkWebUrl(link.orEmpty()).orEmpty()))
+            "hardBreak" -> listOf(LarkDocumentSpan("\n"))
+            "mention" -> {
+                val kind = attrs.text("kind")
+                val label = attrs.text("label")
+                val text = when (kind) { "user" -> "@" + label.removePrefix("@"); "doc" -> "📄 $label"; else -> label }
+                listOf(LarkDocumentSpan(text, styles, larkWebUrl(attrs.text("href")).orEmpty(), kind))
+            }
+            else -> children(n).flatMap { spans(it, depth + 1) }.ifEmpty { plain(n, depth).takeIf { it.isNotEmpty() }?.let { listOf(LarkDocumentSpan(it, styles)) }.orEmpty() }
+        }
+    }
+    fun visit(n: JsonObject, out: MutableList<LarkDocumentBlock>, level: Int = 0, marker: String = "", depth: Int = 0) {
+        require(depth <= 40 && --remaining >= 0) { "Document tree too large" }
+        val attrs = n["attrs"] as? JsonObject ?: JsonObject(emptyMap())
+        fun inner(of: JsonObject) = mutableListOf<LarkDocumentBlock>().also { blocks -> children(of).forEach { visit(it, blocks, 0, "", depth + 1) } }
         when (val type = n.text("type")) {
-            "paragraph", "heading", "codeBlock" -> out += LarkDocumentBlock(type, plain(n),
-                if (type == "heading") attrs.number("level")?.toInt()?.coerceIn(1, 6) ?: 1 else level,
-                marker, language = attrs.text("language"), id = attrs.text("id"))
+            "paragraph", "heading" -> {
+                val runs = spans(n)
+                out += LarkDocumentBlock(type, runs.joinToString("") { it.text },
+                    if (type == "heading") attrs.number("level")?.toInt()?.coerceIn(1, 6) ?: 1 else level,
+                    marker, id = attrs.text("id"), spans = runs)
+            }
+            "codeBlock" -> out += LarkDocumentBlock(type, plain(n), level, marker, language = attrs.text("language"), id = attrs.text("id"))
             "image" -> {
                 val src = attrs.text("src")
                 val uri = runCatching { URI(src) }.getOrNull()
@@ -72,20 +145,30 @@ fun parseLarkDocument(data: JsonObject): LarkDocument {
                     src.startsWith("/api/v1/lark/") -> src
                     else -> ""
                 }
-                out += LarkDocumentBlock("image", attrs.text("caption"), image = ref)
+                out += LarkDocumentBlock("image", attrs.text("caption").ifBlank { attrs.text("alt") }, image = ref)
             }
             "bulletList", "orderedList", "taskList" -> children(n).forEachIndexed { index, item ->
                 val start = attrs.number("start") ?: 1
-                visit(item, level + 1, when (type) { "orderedList" -> "${start + index}."; "taskList" -> "☐"; else -> "•" })
+                visit(item, out, level + 1, when (type) { "orderedList" -> "${start + index}."; "taskList" -> "☐"; else -> "•" }, depth + 1)
             }
-            "doc", "listItem", "taskItem", "blockquote", "column", "columns" -> children(n).forEachIndexed { index, child ->
-                visit(child, level + 1, if (index == 0) marker else "")
+            "blockquote" -> out += LarkDocumentBlock(type, children = inner(n))
+            "callout" -> out += LarkDocumentBlock(type, children = inner(n), emoji = attrs.text("emoji"), background = attrs.text("backgroundColor"))
+            "table" -> out += LarkDocumentBlock(type, children = children(n).filter { it.text("type") == "tableRow" }.map { row ->
+                require(--remaining >= 0) { "Document tree too large" }
+                LarkDocumentBlock("tableRow", children = children(row).map { cell ->
+                    require(--remaining >= 0) { "Document tree too large" }
+                    LarkDocumentBlock(if (cell.text("type") == "tableHeader") "tableHeader" else "tableCell", children = inner(cell))
+                })
+            })
+            "doc", "listItem", "taskItem", "column", "columns", "tableRow", "tableCell", "tableHeader" -> children(n).forEachIndexed { index, child ->
+                visit(child, out, level + 1, if (index == 0) marker else "", depth + 1)
             }
             "horizontalRule" -> out += LarkDocumentBlock("divider")
             else -> out += LarkDocumentBlock("unsupported", plain(n))
         }
     }
-    visit(root)
+    val out = mutableListOf<LarkDocumentBlock>()
+    visit(root, out)
     val authority = data["authority"] as? JsonObject
     return LarkDocument(data.text("title"), out, data.flag("partial"),
         (authority?.get("copy") as? JsonPrimitive)?.booleanOrNull != false)

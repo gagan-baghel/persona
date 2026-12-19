@@ -1,11 +1,13 @@
 // The page's side of an html card's drawing (#4215, docs/assistant/assistant-views.md "Security boundaries"): every
 // operation the card's worker sends is checked here before it reaches the display frame. Only allowlisted elements
 // and attributes pass, and no URL that could load anything gets through: no href, no src but an inline image, no
-// url() in CSS but a reference inside the card. The frame draws them with createElement / setAttribute / textContent
+// url() in CSS but a fragment or a sealed local asset. The frame draws them with createElement / setAttribute / textContent
 // (never innerHTML). The frame's own CSP (default-src 'none') and its sandbox are the next layer; this one must hold
 // without them.
-import { CANVAS_AREA_MOST, CANVAS_SIDE_MOST, CSS_BYTES_MOST, IMAGE_BYTES_MOST, NODES_MOST, OPS_PER_BATCH_MOST, TEXT_BYTES_MOST } from "./limits";
+import { normalizeBundleAssetPath } from "./bundle-assets";
+import { CANVAS_AREA_MOST, CANVAS_SIDE_MOST, IMAGE_BYTES_MOST, LIMITS_CARD, LIMITS_EXTENSION_WEB, type RuntimeProfile, type SanitizerLimits } from "./limits";
 import { BODY_ID, HEAD_ID, HTML_ID, type Op } from "./protocol";
+import { serializeThemeVarsCss } from "./theme-tokens";
 
 
 /** HTML elements drawn as they are. */
@@ -31,10 +33,12 @@ const SVG_TAGS = new Set([
 const INPUT_TYPES = new Set(["text", "number", "range", "checkbox", "radio", "date", "time", "datetime-local", "month", "week", "color", "search", "email", "tel", "url", "button", "submit", "reset"]);
 
 /** Attributes any HTML element may carry; per-element ones below. */
-const HTML_ATTRS = new Set(["id", "class", "style", "title", "lang", "dir", "role", "tabindex", "hidden", "translate", "draggable", "spellcheck"]);
+const HTML_ATTRS = new Set(["id", "class", "style", "title", "lang", "dir", "role", "tabindex", "hidden", "translate", "draggable", "spellcheck", "popover"]);
+const POPOVER_VALUES = new Set(["", "auto", "manual"]);
+const POPOVER_ACTIONS = new Set(["toggle", "show", "hide"]);
 const ELEMENT_ATTRS: Record<string, Set<string>> = {
-  input: new Set(["type", "value", "checked", "disabled", "readonly", "placeholder", "min", "max", "step", "name", "maxlength", "minlength", "size", "required", "list"]),
-  button: new Set(["type", "disabled", "name", "value"]),
+  input: new Set(["type", "value", "checked", "disabled", "readonly", "placeholder", "min", "max", "step", "name", "maxlength", "minlength", "size", "required", "list", "popovertarget", "popovertargetaction"]),
+  button: new Set(["type", "disabled", "name", "value", "popovertarget", "popovertargetaction"]),
   select: new Set(["disabled", "multiple", "name", "size", "required"]),
   option: new Set(["value", "selected", "disabled", "label"]),
   optgroup: new Set(["label", "disabled"]),
@@ -76,12 +80,14 @@ const SVG_ATTRS = new Set([
   "spacing", "side",
 ]);
 
+const hasOwn = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
+
 /** An element the card may not draw here, and nothing under it: script, iframe, object, link, meta, base, and the rest. */
 export function drawnTag(tag: string, ns: string): { tag: string; ns: string } | null {
   if (ns === "svg") return SVG_TAGS.has(tag) ? { tag, ns } : null;
   const t = tag.toLowerCase();
   if (HTML_TAGS.has(t)) return { tag: t, ns: "" };
-  if (t in HTML_AS) return { tag: HTML_AS[t], ns: "" };
+  if (hasOwn(HTML_AS, t)) return { tag: HTML_AS[t], ns: "" };
   return null;
 }
 
@@ -92,22 +98,51 @@ const INLINE_IMAGE = /^data:image\/(?:png|gif|jpeg|webp);base64,[a-z0-9+/=\s]+$/
 /** url(#id) and nothing else: a reference inside the card, which loads nothing. */
 const LOCAL_URL = /url\(\s*(['"]?)#[\w-]+\1\s*\)/gi;
 
+export interface DrawnAttrOptions {
+  imageBytesMost?: number;
+  bundleAssets?: ReadonlyMap<string, string>;
+}
+
 /**
  * The value an attribute is drawn with, or null to leave it off. Event handlers (on…) never reach the page: the card's
  * runtime runs them. A link's href stays with the card's runtime too (a press asks to open it, through persona.open).
  */
-export function drawnAttr(tag: string, ns: string, name: string, value: string): string | null {
-  if (value.length > 64 * 1024) return null;
+export function drawnAttr(tag: string, ns: string, name: string, value: string, opts?: DrawnAttrOptions): string | null {
+  if (value.length > 64 * 1024 && !(ns !== "svg" && tag === "img" && name.toLowerCase() === "src")) return null;
   if (ns === "svg") {
     if (!SVG_ATTRS.has(name)) return isAria(name) || isData(name) ? value : null;
-    if (name === "style") return safeCss(value, true);
-    return hasUrl(value.replace(LOCAL_URL, "")) ? null : value;
+    if (name === "style") return safeCss(value, true, opts?.bundleAssets);
+    if (name === "attributeName") {
+      const target = value.trim();
+      return SVG_ATTRS.has(target) && target !== "style" && target !== "attributeName" ? target : null;
+    }
+    return hasUrl(value.replace(LOCAL_URL, "")) || hasUrl(plainCss(value).replace(LOCAL_URL, "")) ? null : value;
   }
   const n = name.toLowerCase();
   if (n.startsWith("on") || n === "href" || n === "srcset" || n === "action" || n === "formaction" || n === "poster" || n === "background") return null;
-  if (!(HTML_ATTRS.has(n) || isAria(n) || isData(n) || ELEMENT_ATTRS[tag]?.has(n))) return null;
-  if (n === "style") return safeCss(value, true);
-  if (n === "src") return tag === "img" && value.length <= IMAGE_BYTES_MOST && INLINE_IMAGE.test(value) ? value : null;
+  if (!(HTML_ATTRS.has(n) || isAria(n) || isData(n) || (hasOwn(ELEMENT_ATTRS, tag) && ELEMENT_ATTRS[tag].has(n)))) return null;
+  if (n === "style") return safeCss(value, true, opts?.bundleAssets);
+  if (n === "popover") {
+    const v = value.trim().toLowerCase();
+    return POPOVER_VALUES.has(v) ? v : null;
+  }
+  if (n === "popovertargetaction") {
+    const v = value.trim().toLowerCase();
+    return POPOVER_ACTIONS.has(v) ? v : null;
+  }
+  if (n === "src") {
+    if (tag !== "img") return null;
+    const maxImg = opts?.imageBytesMost ?? IMAGE_BYTES_MOST;
+    if (value.length <= maxImg && INLINE_IMAGE.test(value)) return value;
+    if (opts?.bundleAssets) {
+      const rel = normalizeBundleAssetPath(value);
+      if (rel) {
+        const mapped = opts.bundleAssets.get(rel);
+        if (mapped?.startsWith("data:image/") && mapped.length <= maxImg) return mapped;
+      }
+    }
+    return null;
+  }
   if (n === "type" && tag === "input") return INPUT_TYPES.has(value.toLowerCase()) ? value.toLowerCase() : null;
   if ((n === "width" || n === "height") && tag === "canvas") return canvasSide(value);
   if ((n === "width" || n === "height") && !NUMBER.test(value)) return null;
@@ -141,17 +176,31 @@ function plainCss(css: string): string {
 
 /**
  * CSS the card may use, inline (a style attribute) or a sheet (a style element). What could load anything is taken
- * out: @import, @font-face, url() other than url(#id), image-set() and the like; -webkit-text-security (a password
+ * out: @import, unverified fonts and URLs, image-set() and the like; -webkit-text-security (a password
  * field look) too. If anything like that is still there afterwards, nothing of it is kept.
  */
-export function safeCss(css: string, inline: boolean): string {
-  let out = plainCss(css);
-  out = out.replace(/@import[^;{}]*(;|$)/gi, "").replace(/@font-face\s*\{[^}]*\}?/gi, "").replace(/@namespace[^;{}]*(;|$)/gi, "");
+export function safeCss(css: string, inline: boolean, assets?: ReadonlyMap<string, string>): string {
+  let out = plainCss(css).replaceAll("\0", "");
+  if (inline) out = out.replace(/[{}]/g, "");
+  out = out.replace(/@import[^;{}]*(;|$)/gi, "").replace(/@namespace[^;{}]*(;|$)/gi, "");
+  out = out.replace(/@font-face\s*\{([^{}]*)\}/gi, (_, body: string) =>
+    assets && !inline && !/local\s*\(/i.test(body) ? `\0font\0{${body}}` : "");
   out = out.replace(/-webkit-text-security\s*:[^;}]*/gi, "");
+  const sealed: string[] = [];
+  let expanded = 0;
+  if (assets) out = out.replace(/url\(\s*(['"]?)([^'"()\s]+)\1\s*\)/gi, (original, _quote, name: string) => {
+    if (name.startsWith("#")) return original;
+    const path = normalizeBundleAssetPath(name);
+    const url = path && assets.get(path);
+    if (!url || !(url.startsWith("data:image/") || url.startsWith("data:font/"))) return "none";
+    expanded += url.length;
+    if (expanded > LIMITS_EXTENSION_WEB.cssBytesMost) throw new LimitError("css");
+    return `\0${sealed.push(url) - 1}\0`;
+  });
   out = out.replace(/url\s*\(\s*(['"]?)(?!#[\w-]+\1\s*\))[^)]*\)?/gi, "none");
   out = out.replace(/(?:-webkit-)?image-set\s*\(|cross-fade\s*\(|element\s*\(|image\s*\(|\bsrc\s*\(/gi, "none(");
-  if (hasUrl(out.replace(LOCAL_URL, "")) || /@import|@font-face|text-security|behavior\s*:|-moz-binding/i.test(out)) return "";
-  return inline ? out.replace(/[{}]/g, "") : out;
+  if (hasUrl(out.replace(LOCAL_URL, "")) || /@import|@font-face|@namespace|text-security|behavior\s*:|-moz-binding/i.test(out)) return "";
+  return out.replace(/\0(font|\d+)\0/g, (_, key: string) => key === "font" ? "@font-face" : `url("${sealed[Number(key)]}")`);
 }
 
 export class LimitError extends Error {}
@@ -166,7 +215,7 @@ const PROPS: Record<string, Set<string>> = {
   selectedIndex: new Set(["select"]),
 };
 function cleanProp(tag: string, name: string, value: unknown): [string, unknown] | null {
-  if (!PROPS[name]?.has(tag)) return null;
+  if (!hasOwn(PROPS, name) || !PROPS[name].has(tag)) return null;
   if (name === "value") return [name, String(value ?? "").slice(0, 64 * 1024)];
   if (name === "selectedIndex") return [name, Number(value) | 0];
   return [name, Boolean(value)];
@@ -181,6 +230,11 @@ export type Clean = unknown[];
 
 type Known = { tag: string; ns: string; parent: number; kids: Set<number>; text?: string };
 
+export interface SanitizerOptions {
+  limits?: Partial<SanitizerLimits>;
+  bundleAssets?: ReadonlyMap<string, string>;
+}
+
 /**
  * Checks the guest's operations and turns them into what the frame may draw. It keeps its own record of the card's
  * nodes (ids, tags, parents): a node it didn't let through (a script, an iframe…) is unknown, and so is everything
@@ -194,8 +248,12 @@ export class Sanitizer {
   private nodeCount = 0;
   private textBytes = 0;
   private cssBytes = new Map<number, number>();
+  private limits: SanitizerLimits;
+  private attrOpts: DrawnAttrOptions;
 
-  constructor() {
+  constructor(opts?: SanitizerOptions) {
+    this.limits = { ...LIMITS_CARD, ...(opts?.limits ?? {}) };
+    this.attrOpts = { imageBytesMost: this.limits.imageBytesMost, ...(opts?.bundleAssets ? { bundleAssets: opts.bundleAssets } : {}) };
     for (const [id, tag, parent] of [[HTML_ID, "html", 0], [HEAD_ID, "head", HTML_ID], [BODY_ID, "body", HTML_ID]] as const) this.nodes.set(id, { tag, ns: "", parent, kids: new Set() });
   }
 
@@ -216,7 +274,7 @@ export class Sanitizer {
 
   clean(ops: unknown): Clean[] {
     if (!Array.isArray(ops)) throw new LimitError("ops: not a list");
-    if (ops.length > OPS_PER_BATCH_MOST) throw new LimitError("ops");
+    if (ops.length > this.limits.opsPerBatchMost) throw new LimitError("ops");
     const out: Clean[] = [];
     for (const op of ops) if (Array.isArray(op)) this.one(op as Op, out);
     return out;
@@ -290,7 +348,7 @@ export class Sanitizer {
 
   private attr(r: Known, id: number, name: string, value: string): string | null {
     const attrName = r.ns === "svg" ? name : name.toLowerCase();
-    const v = drawnAttr(r.tag, r.ns, attrName, value);
+    const v = drawnAttr(r.tag, r.ns, attrName, value, this.attrOpts);
     if (v !== null && attrName === "style") this.countCss(-id, v.length);
     return v;
   }
@@ -361,7 +419,7 @@ export class Sanitizer {
 
   /** A style element's sheet from its text nodes, checked as a whole. */
   private sheet(id: number): string {
-    const css = safeCss((this.sheets.get(id) ?? []).map((t) => this.nodes.get(t)?.text ?? "").join(""), false);
+    const css = safeCss((this.sheets.get(id) ?? []).map((t) => this.nodes.get(t)?.text ?? "").join(""), false, this.attrOpts.bundleAssets);
     this.countCss(id, css.length);
     return css;
   }
@@ -388,17 +446,17 @@ export class Sanitizer {
   }
 
   private countNode() {
-    if (++this.nodeCount > NODES_MOST) throw new LimitError("nodes");
+    if (++this.nodeCount > this.limits.nodesMost) throw new LimitError("nodes");
   }
 
   private countText(before: string, after: string) {
     this.textBytes += after.length - before.length;
-    if (this.textBytes > TEXT_BYTES_MOST) throw new LimitError("text");
+    if (this.textBytes > this.limits.textBytesMost) throw new LimitError("text");
   }
 
   private countCss(key: number, bytes: number) {
     this.cssBytes.set(key, bytes);
-    if (this.counts.css > CSS_BYTES_MOST) throw new LimitError("css");
+    if (this.counts.css > this.limits.cssBytesMost) throw new LimitError("css");
   }
 }
 
@@ -407,13 +465,13 @@ export const FRAME_SANDBOX = "allow-scripts";
 
 /** The display frame's CSP: nothing loads or connects, no frame, no form, no base; only its own script (by nonce) runs;
  *  inline styles (the card's, checked) and inline images (data:) are what it draws with. */
-export function frameCsp(nonce: string): string {
+export function frameCsp(nonce: string, profile: RuntimeProfile = "card"): string {
   return [
     "default-src 'none'",
     `script-src 'nonce-${nonce}'`,
     "style-src 'unsafe-inline'",
     "img-src data:",
-    "font-src 'none'",
+    profile === "extension_web" ? "font-src data:" : "font-src 'none'",
     "media-src 'none'",
     "connect-src 'none'",
     "frame-src 'none'",
@@ -439,19 +497,20 @@ export function frameNonce(): string {
  * an opaque origin, without the app's storage, cookies or DOM. The card's code never runs here (it runs in QuickJS in a
  * worker); this frame's script only draws what the page checked and tells the page what the user did.
  */
-export function frameShell(dark: boolean, nonce: string, script: string): string {
+export function frameShell(dark: boolean, nonce: string, script: string, themeVars: Readonly<Record<string, string>> = {}, profile: RuntimeProfile = "card"): string {
   // the frame's own script (frame.js), never anything else: nothing in it may end or open a script element
   if (/<\/script|<script|<!--/i.test(script)) throw new Error("frame script: must not contain <script, </script or <!--");
   if (!/^[A-Za-z0-9_-]{16,}$/.test(nonce)) throw new Error("frame nonce: at least 16 URL-safe characters");
-  const csp = frameCsp(nonce);
+  const csp = frameCsp(nonce, profile);
   const ink = dark ? "#f2f2f4" : "#1c1c1e";
   const link = dark ? "#6cb4ff" : "#0a66c2";
+  const rootCss = serializeThemeVarsCss(dark, themeVars);
   return (
     `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${csp}">` +
     `<meta name="color-scheme" content="${dark ? "dark" : "light"}">` +
-    `<style>:root{color-scheme:${dark ? "dark" : "light"}}html,body{background:transparent}` +
-    `body{display:flow-root;margin:0;padding:12px;font:13px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:${ink};overflow:auto;-webkit-text-size-adjust:100%}` +
-    `a{color:${link};text-decoration:underline;cursor:pointer}</style></head>` +
+    `<style>${rootCss}html,body{background:transparent}` +
+    `body{display:flow-root;margin:0;padding:12px;font:13px/1.5 var(--p-font-sans,system-ui,-apple-system,"Segoe UI",sans-serif);color:var(--p-ink,${ink});overflow:auto;-webkit-text-size-adjust:100%}` +
+    `a{color:var(--p-accent-ink,${link});text-decoration:underline;cursor:pointer}</style></head>` +
     `<body><script nonce="${nonce}">${script}</script></body></html>`
   );
 }

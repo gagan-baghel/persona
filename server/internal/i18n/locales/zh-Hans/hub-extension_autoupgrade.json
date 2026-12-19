@@ -2,7 +2,7 @@
   "bundle_confirmation": "依赖或合集成员有变化，需要一起确认",
   "busy_extension": "扩展正在用",
   "busy_assistant": "助手正在工作",
-  "no_package": "没有这台 hub（{platform}）能用的包",
+  "no_package": "没有这台 Persona 服务器（{platform}）能用的包",
   "skipped": "这个版本上次起不来，已回到原来的版本",
   "skipped_by_user": "你从这个版本回滚过，所以不会自动装它；要装就手动更新",
   "paused_disabled": "扩展已关闭，自动升级暂停；重新打开后恢复你原来的设置",

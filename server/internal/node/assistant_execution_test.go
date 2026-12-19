@@ -11,14 +11,13 @@ import (
 
 func TestAssistantExecutionReportsRegisteredNativeProcess(t *testing.T) {
 	t.Setenv("PERSONA_EXECUTION_CONTAINER", "")
-	n := &Node{procs: map[string]*assistantProc{
-		"main": {id: "main", agent: "claude", ready: make(chan struct{})},
-	}}
+	n := &Node{}
+	n.processes.Register("main", "", &assistantProc{id: "main", agent: "claude", ready: make(chan struct{})})
 	ctx := context.Background()
 	if got := n.assistantExecution(ctx, "main"); got.State != proto.ExecutionStarting {
 		t.Fatalf("native process not ready: %+v", got)
 	}
-	n.procs["main"].started()
+	n.processes.Session("main").started()
 	host, err := os.Hostname()
 	if err != nil || host == "" {
 		t.Fatalf("execution hostname: %q %v", host, err)

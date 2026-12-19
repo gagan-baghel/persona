@@ -1,0 +1,23 @@
+{
+  "title": "Model groups",
+  "count_one": "{count} rule",
+  "count_other": "{count} rules",
+  "footer": "Your own groups in the model picker, tried before the ones it recognizes by itself (Claude, GPT, DeepSeek…), for every provider and assistant. A pattern must match a model's whole ID or name, in any case, with * standing for any text: *flash* takes every model with “flash” in it, flash only the one called exactly that. An ID is also tried without what comes before its last /, and a model listed once for each thinking effort by its ID without the effort. The first rule that matches wins; a group named like a built-in one (DeepSeek) adds the models to it. Saved in this browser only.",
+  "new_rule": "New rule",
+  "edit_rule": "Edit rule",
+  "pattern": "Pattern",
+  "pattern_placeholder": "e.g. *deepseek*",
+  "group": "Group",
+  "group_placeholder": "e.g. Budget",
+  "add": "Add",
+  "edit": "Edit",
+  "remove": "Remove",
+  "up": "Move “{pattern}” up",
+  "down": "Move “{pattern}” down",
+  "goes_to": "Goes to “{group}”",
+  "empty": "No rules yet: models are grouped as the picker recognizes them.",
+  "full": "{count} rules at most: remove one to add another.",
+  "removed": "Removed the rule “{pattern}”",
+  "undo": "Undo",
+  "search_words": "model picker series sort wildcard"
+}

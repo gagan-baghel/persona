@@ -1,6 +1,6 @@
 // A deliberately directory-scoped MCP backend: assistants must use different
 // processes even when their cwd and MCP server name are identical.
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { spawn } from 'node:child_process'
@@ -35,6 +35,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     switch (method) {
       case 'initialize': result = { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: true, ...(process.env.FAKE_OPENCODE_SYSTEM_PROMPT === '1' ? { systemPrompt: {} } : {}) }, mcpCapabilities: { http: true } }, agentInfo: { name: 'fake-opencode', version: process.env.FAKE_OPENCODE_VERSION || 'test' } }; break
       case 'session/new': {
+        // A test creates this file to make the next session/new fail (a policy rotation that cannot start).
+        if (process.env.FAKE_OPENCODE_FAIL_NEW && existsSync(process.env.FAKE_OPENCODE_FAIL_NEW)) {
+          write({ id, error: { code: -32603, message: 'fake session/new failure' } })
+          return
+        }
         const sessionId = 'ses_' + randomUUID()
         sessions.set(sessionId, { cwd: params.cwd })
         directories.set(params.cwd, params.mcpServers)

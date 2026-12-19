@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -37,34 +39,34 @@ func TestOutboundPromiseAutomaticBotNoteDoesNotFulfill(t *testing.T) {
 				Ext: map[string]string{"chat": "oc_example", "thread": "omt_example"}}
 			if origin == "bot" {
 				sendOutwardBot(t, h.Service, r, "I'll share the results later.")
-			} else if _, err := h.replyInboxDo(ctx, it.ID, "I'll share the results later.", "promise", false, false); err != nil {
+			} else if _, err := h.Service.replyInboxDo(ctx, it.ID, "I'll share the results later.", "promise", false, false); err != nil {
 				t.Fatal(err)
 			}
-			promise := outwardReceipts(t, h.store())[0]
+			promise := outwardReceipts(t, h.Service.store())[0]
 			expired := promise.DueAt.Add(24 * time.Hour)
-			h.superviseWatch(ctx, expired)
-			h.botNoteTo(ctx, feishuTarget{ChatID: r.Ext["chat"], InThread: true}, r.ReplyTo, "The answer could not be sent. Open the app.")
-			h.superviseWatch(ctx, expired.Add(time.Second))
-			got := outwardReceipts(t, h.store())
+			h.Service.superviseWatch(ctx, expired)
+			h.Service.botNoteTo(ctx, feishuTarget{ChatID: r.Ext["chat"], InThread: true}, r.ReplyTo, "The answer could not be sent. Open the app.")
+			h.Service.superviseWatch(ctx, expired.Add(time.Second))
+			got := outwardReceipts(t, h.Service.store())
 			if len(got) != 1 || !got[0].FulfilledAt.IsZero() {
 				t.Fatalf("automatic note fulfilled a real %s promise: %+v", origin, got)
 			}
 			if task := todoNow(h.Service, promise.Reply.TodoID); task.Supervision.State != reviewNeedsUser {
 				t.Fatalf("automatic note cleared Needs you: %+v", task.Supervision)
 			}
-			if _, ok := h.askCopy(promise.Reply.TodoID); !ok {
+			if _, ok := h.Service.askCopy(promise.Reply.TodoID); !ok {
 				t.Fatal("automatic note removed the owner's decision")
 			}
 			// Real reply content still fulfills across the two sending paths.
 			if origin == "bot" {
-				if _, err := h.replyInboxDo(ctx, it.ID, "Here are the results.", "real-update", false, false); err != nil {
+				if _, err := h.Service.replyInboxDo(ctx, it.ID, "Here are the results.", "real-update", false, false); err != nil {
 					t.Fatal(err)
 				}
 			} else {
 				r.ID = "real-update"
 				sendOutwardBot(t, h.Service, r, "Here are the results.")
 			}
-			if got := outwardReceipts(t, h.store()); got[0].FulfilledAt.IsZero() {
+			if got := outwardReceipts(t, h.Service.store()); got[0].FulfilledAt.IsZero() {
 				t.Fatal("a real cross-path update no longer fulfills its promise")
 			}
 		})

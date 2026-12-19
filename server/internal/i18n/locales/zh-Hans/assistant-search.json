@@ -1,4 +1,8 @@
 {
   "forbidden": "这台设备不能搜索对话",
-  "changed": "搜索结果已变化，请重新搜索。"
+  "changed": "搜索结果已变化，请重新搜索。",
+  "invalid_request": "无效的 AI 搜索请求",
+  "blocked_model": "所选模型已被排除在 AI 搜索之外",
+  "unknown_model": "所选 AI 搜索模型当前不可用",
+  "failed": "AI 搜索失败"
 }

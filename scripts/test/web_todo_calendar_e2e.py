@@ -17,41 +17,20 @@ Prints one line per check and a verdict; exits 1 on the first failure. Runs ligh
 widths; --shots saves each state there. --channel chrome / msedge uses an installed browser instead of Playwright's
 own Chromium.
 """
-import argparse
-import json
 import os
+from pathlib import Path
 import sys
-import time
-import urllib.request
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 
-SIZES = {"wide": {"width": 1280, "height": 860}, "narrow": {"width": 390, "height": 844}}
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from web_e2e_common import TODO_SIZES as SIZES, call, ok, run_todo_suite, until  # noqa: E402
+
 HOUR = 48  # px an hour on the axis (views/TodoCalendar.tsx)
-
-
-def ok(msg):
-    print("ok  " + msg, flush=True)
-
-
-def call(hub, token, method, path, body=None):
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(hub + path, data=data, method=method,
-                                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-    return json.load(urllib.request.urlopen(req, timeout=10))
 
 
 def todos(hub, token):
     return call(hub, token, "GET", "/api/v1/todos")["todos"]
-
-
-def until(check, what):
-    deadline = time.time() + 10
-    while time.time() < deadline:
-        if check():
-            return
-        time.sleep(0.2)
-    raise AssertionError("timed out: " + what)
 
 
 def local_time(page, iso):
@@ -262,27 +241,7 @@ def run(browser, base, hub, token, size, theme, shots):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("base")
-    ap.add_argument("--hub", required=True)
-    ap.add_argument("--token", default="mock")
-    ap.add_argument("--shots")
-    ap.add_argument("--channel", default="")
-    a = ap.parse_args()
-    if a.shots:
-        os.makedirs(a.shots, exist_ok=True)
-    with sync_playwright() as p:
-        browser = p.chromium.launch(channel=a.channel or None)
-        try:
-            for size in SIZES:
-                for theme in ("light", "dark"):
-                    run(browser, a.base, a.hub, a.token, size, theme, a.shots)
-        except Exception as e:  # noqa: BLE001 — one line and a verdict, as the other e2e scripts
-            print(f"FAIL {e}", flush=True)
-            sys.exit(1)
-        finally:
-            browser.close()
-    print("PASS", flush=True)
+    run_todo_suite(run, SIZES)
 
 
 if __name__ == "__main__":

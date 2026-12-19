@@ -4,10 +4,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type FeedItem } from "../../lib/feed";
 import { closePanel } from "../../lib/panel";
 import { refresh } from "../../lib/store";
+import { loadMarkdown } from "../../ui/MarkdownOnDemand";
 import { SentLine, sentPreview } from "./Sent";
 import { FeedLineView } from "./Tasks";
 
@@ -25,7 +26,12 @@ const FEED: FeedItem[] = [
 
 let host: HTMLDivElement;
 let root: Root;
-const click = (el: Element | null) => act(() => (el as HTMLElement).click());
+const click = (el: Element | null) => act(async () => {
+  (el as HTMLElement).click();
+  await vi.dynamicImportSettled();
+});
+
+beforeAll(() => loadMarkdown());
 
 beforeEach(async () => {
   vi.stubGlobal(
@@ -69,23 +75,23 @@ describe("Persona's messages to agents (#1542)", () => {
     expect(say({ text: "先停", from: "assistant", interrupted: true })).toContain("已中断「");
   });
 
-  it("opens to the whole text with Copy", () => {
+  it("opens to the whole text with Copy", async () => {
     act(() => root.render(<SentLine item={FEED[1]} title="降低内存占用" />));
     const toggle = host.querySelector('[aria-expanded="false"]');
     expect(host.textContent).not.toContain("峰值内存降一半以上");
-    click(toggle);
+    await click(toggle);
     expect(host.querySelector('[aria-expanded="true"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="sent-detail"]')?.textContent).toContain("峰值内存降一半以上");
     expect(host.textContent).toContain("复制");
   });
 
-  it("draws Persona's Markdown: the folded line without its marks, the opened text rendered (audit item 7)", () => {
+  it("draws Persona's Markdown: the folded line without its marks, the opened text rendered (audit item 7)", async () => {
     const md = "**先别动缓存层。**\n1. 网络层的重试和超时先补测试，用 `LocalStubServer`；\n2. 覆盖率按 **80%** 算，生成的代码不算；";
     const item: FeedItem = { id: "f-md", conversation: "c1", at: iso(0), kind: "routed", ref: TODO.id, body: { text: md, from: "assistant" } };
     act(() => root.render(<SentLine item={item} title="补齐网络层的单元测试" />));
     const line = host.querySelector('[aria-expanded="false"]')!;
     expect(line.textContent).toBe("· 先别动缓存层。");
-    click(line);
+    await click(line);
     const detail = host.querySelector('[data-testid="sent-detail"]')!;
     expect(detail.querySelector("strong")?.textContent).toBe("先别动缓存层。");
     expect(detail.querySelector("code")?.textContent).toBe("LocalStubServer");
@@ -94,23 +100,23 @@ describe("Persona's messages to agents (#1542)", () => {
     expect(detail.textContent).not.toContain("`");
   });
 
-  it("keeps the lines Persona wrote apart, as its replies do", () => {
-    const open = (text: string) => {
+  it("keeps the lines Persona wrote apart, as its replies do", async () => {
+    const open = async (text: string) => {
       const item: FeedItem = { id: `f-${text.length}`, conversation: "c1", at: iso(0), kind: "routed", ref: TODO.id, body: { text, from: "assistant" } };
       act(() => root.render(<SentLine key={item.id} item={item} title="降低内存占用" />));
-      click(host.querySelector('[aria-expanded="false"]'));
+      await click(host.querySelector('[aria-expanded="false"]'));
       return host.querySelector('[data-testid="sent-detail"]')!;
     };
     // the drawn lines: a <br> is a line break (the newline Markdown keeps after it is not one on screen)
     const lines = (el: Element) => el.innerHTML.replaceAll("\n", "");
     // a hand-off written a line per point: three lines, not one run-on paragraph
-    const steps = open("先看日志，找出超时的请求\n再把重试次数从 3 改成 5\n改完跑一次全量测试");
+    const steps = await open("先看日志，找出超时的请求\n再把重试次数从 3 改成 5\n改完跑一次全量测试");
     const para = steps.querySelector("p")!;
     expect(para.querySelectorAll("br")).toHaveLength(2);
     expect(lines(para)).toBe("先看日志，找出超时的请求<br>再把重试次数从 3 改成 5<br>改完跑一次全量测试");
     // the supervisor's rework note (server/internal/prompts/assistant/supervise_rework.md): its first two lines and the
     // note under "要你做的：" each on a line of their own, the checks a list
-    const rework = open(
+    const rework = await open(
       "（督办：验收没通过，第 1 轮返工，最多 2 轮）\n逐条验收：\n- ✅ PR 合并到 main\n- ❌ 横屏截图贴进 PR：只有竖屏截图\n\n要你做的：\n补一张横屏的截图贴进 PR，再告诉我。\n把缺的补上。",
     );
     const [head, ask] = rework.querySelectorAll("p");

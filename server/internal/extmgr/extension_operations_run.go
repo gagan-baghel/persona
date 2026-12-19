@@ -176,7 +176,12 @@ func (h *Manager) launch(ctx context.Context, job previewJob, from *extOp, async
 		return pv, nil
 	}
 	if async {
-		go func() { _, _ = do() }()
+		ps := h.extensions
+		ps.ops.wg.Add(1)
+		go func() {
+			defer ps.ops.wg.Done()
+			_, _ = do()
+		}()
 		return op, nil, nil
 	}
 	pv, err := do()
@@ -186,7 +191,8 @@ func (h *Manager) launch(ctx context.Context, job previewJob, from *extOp, async
 // installOp installs (upgrade "") or upgrades (upgrade: its id) the previewed previewID as op, as the install and
 // upgrade calls do; what comes after (start, the computers) goes on in the background.
 func (h *Manager) installOp(ctx context.Context, op *extOp, upgrade, previewID, digest string, refs []bundleRef, actor string) (*extension.Extension, error) {
-	reg := h.extensions.reg
+	ps := h.extensions
+	reg := ps.reg
 	pv := reg.PreviewOf(previewID)
 	if pv != nil && pv.RenameFrom != "" {
 		if upgrade != "" && upgrade != pv.Manifest.ID && reg.CanonicalID(upgrade) != pv.RenameFrom {
@@ -200,7 +206,11 @@ func (h *Manager) installOp(ctx context.Context, op *extOp, upgrade, previewID, 
 		h.opFail(op, err)
 		return nil, err
 	}
-	go h.settle(context.WithoutCancel(ctx), op, p, upgrade != "")
+	ps.ops.wg.Add(1)
+	go func() {
+		defer ps.ops.wg.Done()
+		h.settle(context.WithoutCancel(ctx), op, p, upgrade != "")
+	}()
 	return p, nil
 }
 
@@ -262,7 +272,11 @@ func (h *Manager) uninstallOp(w http.ResponseWriter, r *http.Request, id string,
 	}
 	if async {
 		bg := r.Clone(context.WithoutCancel(r.Context()))
-		go run(bg)
+		ps.ops.wg.Add(1)
+		go func() {
+			defer ps.ops.wg.Done()
+			run(bg)
+		}()
 		h.writeOp(w, op)
 		return
 	}

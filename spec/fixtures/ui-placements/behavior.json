@@ -1,0 +1,146 @@
+{
+  "view": "ui_placements_entry_presentation_v1",
+  "visibilities": ["pinned", "more", "hidden"],
+  "web": {
+    "scopes": ["web:regular", "web:compact"],
+    "slots": ["in-composer", "bottom-bar"],
+    "choices": [
+      {"id": "core/composer.context-meter", "slot": "bottom-bar", "variants": ["bar", "ring", "percent"]},
+      {"id": "core/composer.model", "slot": "in-composer", "variants": ["full", "compact"]},
+      {"id": "core/composer.status-quota", "slot": "bottom-bar", "variants": ["summary", "percent"]},
+      {"id": "core/composer.status-workspace", "slot": "bottom-bar", "variants": ["workspace-branch", "branch", "compact"]},
+      {"id": "core/composer.status-source", "slot": "bottom-bar", "variants": ["label", "icon"]},
+      {"id": "core/composer.permission-mode", "slot": "in-composer", "variants": ["label", "compact"]}
+    ],
+    "entry_choices": [
+      {"region_id": "core/message.footer", "id": "core/message.turn-usage", "variants": ["summary", "compact"], "visibilities": ["pinned", "more", "hidden"]},
+      {"region_id": "core/conversation.header", "id": "core/conversation.tasks", "variants": ["icon", "icon-label"], "visibilities": ["pinned", "more", "hidden"]},
+      {"region_id": "core/conversation.header", "id": "core/conversation.locate-in-sidebar", "variants": ["icon", "icon-label"], "visibilities": ["pinned", "more", "hidden"]},
+      {"region_id": "core/conversation.header", "id": "core/conversation.session-overview", "variants": ["icon", "icon-label"], "visibilities": ["pinned", "more", "hidden"]},
+      {"region_id": "core/conversation.header", "id": "core/conversation.files", "variants": ["icon", "icon-label"], "visibilities": ["pinned", "more", "hidden"]},
+      {"region_id": "core/conversation.header", "id": "core/conversation.new-chat", "variants": ["icon", "icon-label"], "visibilities": ["pinned", "more", "hidden"]},
+      {"region_id": "core/conversation.header", "id": "core/conversation.terminal", "variants": ["icon", "icon-label"], "visibilities": ["pinned", "more", "hidden"]},
+      {"region_id": "core/navigation.sidebar-header", "id": "core/navigation.search-chats", "variants": ["icon", "icon-label"], "visibilities": ["pinned", "hidden"]},
+      {"region_id": "core/navigation.sidebar-header", "id": "core/navigation.open-split", "variants": ["icon", "icon-label"], "visibilities": ["pinned", "hidden"]},
+      {"region_id": "core/navigation.sidebar-header", "id": "core/navigation.theme", "variants": ["icon", "icon-label"], "visibilities": ["pinned", "more", "hidden"]},
+      {"region_id": "core/navigation.sidebar-header", "id": "core/navigation.fullscreen", "variants": ["icon", "icon-label"], "visibilities": ["pinned", "more", "hidden"]},
+      {"region_id": "core/navigation.sidebar-footer", "id": "core/navigation.sidebar-spaces", "variants": ["icon-label", "icon", "icon-badge"], "visibilities": ["pinned", "hidden"]},
+      {"region_id": "core/navigation.sidebar-footer", "id": "core/navigation.sidebar-usage", "variants": ["summary", "compact", "icon"], "visibilities": ["pinned", "hidden"]}
+    ],
+    "hidden": ["core/composer.follow-up-mode"],
+    "overflow": ["core/composer.attach-local", "core/composer.attach-plan", "core/composer.reference-file", "core/composer.reference-session", "core/composer.reference-skill"]
+  },
+  "model": {"id": "core/composer.model", "binding": {"hosts": ["web", "android", "harmony", "ios"]}, "visibility": "pinned"},
+  "mobile": {
+    "scopes": ["ios:compact", "ios:regular", "android:compact", "android:regular", "harmony:compact", "harmony:regular"],
+    "variants": ["full", "compact"],
+    "invalid_variant": "ring"
+  },
+  "unsupported": ["macos:regular"],
+  "edit": {"id": "core/composer.context-meter", "variant": "ring"},
+  "cases": [
+    {
+      "name": "neither",
+      "baseline": [],
+      "before": [],
+      "after": ["core/composer.context-meter"],
+      "inComposer": ["core/composer.open-attachments", "core/composer.model", "module/voice/dictation", "core/composer.permission-mode", "core/composer.follow-up-mode"],
+      "bottomBar": ["core/composer.status-workspace", "core/composer.context-meter", "core/composer.status-source", "core/composer.status-quota"]
+    },
+    {
+      "name": "actions",
+      "baseline": [
+        {"scope": "global", "region_id": "core/composer.actions", "entries": [
+          {"id": "core/composer.model", "binding": {"hosts": ["web"]}, "visibility": "pinned"},
+          {"id": "core/composer.context-meter", "binding": {"hosts": ["web"]}, "visibility": "pinned"},
+          {"id": "core/composer.permission-mode", "binding": {"hosts": ["web"]}, "visibility": "pinned"}
+        ], "order": ["core/composer.permission-mode", "core/composer.context-meter", "core/composer.model"]}
+      ],
+      "before": ["core/composer.permission-mode", "core/composer.context-meter", "core/composer.model"],
+      "after": ["core/composer.permission-mode", "core/composer.context-meter", "core/composer.model"],
+      "inComposer": ["core/composer.open-attachments", "core/composer.permission-mode", "module/voice/dictation", "core/composer.model", "core/composer.follow-up-mode"],
+      "bottomBar": ["core/composer.status-workspace", "core/composer.context-meter", "core/composer.status-source", "core/composer.status-quota"]
+    },
+    {
+      "name": "status",
+      "baseline": [
+        {"scope": "global", "region_id": "core/composer.status-bar", "entries": [
+          {"id": "core/composer.status-source", "binding": {"hosts": ["web"]}, "visibility": "pinned"},
+          {"id": "core/composer.status-workspace", "binding": {"hosts": ["web"]}, "visibility": "pinned"},
+          {"id": "core/composer.status-quota", "binding": {"hosts": ["web"]}, "visibility": "pinned"}
+        ], "order": ["core/composer.status-quota", "core/composer.status-source", "core/composer.status-workspace"]}
+      ],
+      "before": ["core/composer.status-quota", "core/composer.status-source", "core/composer.status-workspace"],
+      "after": ["core/composer.status-quota", "core/composer.status-source", "core/composer.status-workspace", "core/composer.context-meter"],
+      "inComposer": ["core/composer.open-attachments", "core/composer.model", "module/voice/dictation", "core/composer.permission-mode", "core/composer.follow-up-mode"],
+      "bottomBar": ["core/composer.status-quota", "core/composer.status-source", "core/composer.status-workspace", "core/composer.context-meter"]
+    },
+    {
+      "name": "both",
+      "baseline": [
+        {"scope": "global", "region_id": "core/composer.status-bar", "entries": [
+          {"id": "core/composer.status-source", "binding": {"hosts": ["web"]}, "visibility": "pinned"},
+          {"id": "core/composer.status-workspace", "binding": {"hosts": ["web"]}, "visibility": "pinned"},
+          {"id": "core/composer.status-quota", "binding": {"hosts": ["web"]}, "visibility": "pinned"}
+        ], "order": ["core/composer.status-quota", "core/composer.status-source", "core/composer.status-workspace"]},
+        {"scope": "global", "region_id": "core/composer.actions", "entries": [
+          {"id": "core/composer.model", "binding": {"hosts": ["web"]}, "visibility": "pinned"},
+          {"id": "core/composer.context-meter", "binding": {"hosts": ["web"]}, "visibility": "pinned"},
+          {"id": "core/composer.permission-mode", "binding": {"hosts": ["web"]}, "visibility": "pinned"}
+        ], "order": ["core/composer.permission-mode", "core/composer.context-meter", "core/composer.model"]}
+      ],
+      "before": ["core/composer.status-quota", "core/composer.status-source", "core/composer.status-workspace", "core/composer.permission-mode", "core/composer.context-meter", "core/composer.model"],
+      "after": ["core/composer.status-quota", "core/composer.status-source", "core/composer.status-workspace", "core/composer.permission-mode", "core/composer.context-meter", "core/composer.model"],
+      "inComposer": ["core/composer.open-attachments", "core/composer.permission-mode", "module/voice/dictation", "core/composer.model", "core/composer.follow-up-mode"],
+      "bottomBar": ["core/composer.status-quota", "core/composer.status-source", "core/composer.status-workspace", "core/composer.context-meter"]
+    }
+  ],
+  "mixed": {
+    "entry": {"id": "core/composer.status-source", "slot": "in-composer", "variant": "icon"},
+    "legacy_move": {"id": "core/composer.status-workspace", "before_id": "core/composer.status-quota"},
+    "after": ["core/composer.status-workspace", "core/composer.status-quota", "core/composer.status-source", "core/composer.permission-mode", "core/composer.context-meter", "core/composer.model"],
+    "steps": [
+      {"visibility": "more", "legacy": "pinned"},
+      {"visibility": "hidden", "legacy": "hidden"},
+      {"visibility": "pinned", "legacy": "pinned"}
+    ]
+  },
+  "header_upgrade": {
+    "previous": {
+      "scope": "global", "region_id": "core/conversation.header", "limit": 2,
+      "entries": [
+        {"id": "core/conversation.files", "binding": {"hosts": ["web"]}, "visibility": "pinned"},
+        {"id": "core/conversation.tasks", "binding": {"hosts": ["web"]}, "visibility": "pinned"},
+        {"id": "core/conversation.find", "binding": {"hosts": ["web"]}, "visibility": "more"}
+      ]
+    },
+    "override": {
+      "scope": "web:regular", "region_id": "core/conversation.header",
+      "order": ["core/conversation.tasks", "core/conversation.files", "core/conversation.find"]
+    },
+    "addition": {
+      "scope": "web:regular", "region_id": "core/conversation.header",
+      "entries": [{"id": "core/conversation.chat-width", "binding": {"hosts": ["web"]}, "visibility": "hidden"}]
+    },
+    "expected": {
+      "pinned": ["core/conversation.tasks", "core/conversation.files"],
+      "old_hub_pinned": ["core/conversation.files", "core/conversation.tasks"],
+      "more": ["core/conversation.find"],
+      "hidden": ["core/conversation.chat-width"]
+    }
+  },
+  "sidebar": {
+    "initial": {
+      "pages": {"order": ["home", "inbox", "kb", "settings"], "shown": ["home", "inbox"], "hidden": ["kb"]},
+      "sidebar_omitted": ["inbox"]
+    },
+    "protected": "settings",
+    "legacy": {"pages": {"order": ["kb", "home", "settings"], "shown": ["kb"], "hidden": ["home"]}},
+    "expected": {
+      "pages": {"order": ["kb", "inbox", "home", "settings"], "shown": ["kb", "inbox"], "hidden": ["home"]},
+      "sidebar_omitted": ["inbox"]
+    },
+    "shown": ["kb"],
+    "more": ["home", "settings"]
+  }
+}

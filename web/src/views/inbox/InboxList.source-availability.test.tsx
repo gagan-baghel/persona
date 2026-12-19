@@ -5,6 +5,8 @@ import { registerTestMailbox } from "../../test/mailbox-fixture";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { InboxItem } from "../../lib/inbox";
+import type { InboxSourceChoice } from "../../lib/inbox-sources-wire";
 
 vi.hoisted(() => {
   window.matchMedia ??= ((media: string) => ({
@@ -23,13 +25,16 @@ const hub = vi.hoisted(() => ({
   features: ["modules"] as string[],
   loaded: true,
   stored: undefined as Stored | undefined,
+  items: [] as InboxItem[],
+  sourceOptions: [] as InboxSourceChoice[],
 }));
 
 vi.mock("../../lib/api", async (original) => ({
   ...(await original<typeof import("../../lib/api")>()),
   api: async (path: string) => {
     if (path === "/mail/accounts") return { accounts: [] };
-    if (path.startsWith("/inbox?")) return { items: [], ...(hub.stored !== undefined ? { stored_sources: hub.stored } : {}) };
+    if (path === "/inbox/sources") return { source_options: hub.sourceOptions };
+    if (path.startsWith("/inbox?")) return { items: hub.items, ...(hub.stored !== undefined ? { stored_sources: hub.stored } : {}) };
     return {};
   },
 }));
@@ -84,6 +89,8 @@ beforeEach(async () => {
   hub.features = ["modules"];
   hub.loaded = true;
   hub.stored = undefined;
+  hub.items = [];
+  hub.sourceOptions = [];
   listeners.clear();
   connectModuleHub(() => hub, (listener) => {
     listeners.add(listener);
@@ -119,6 +126,47 @@ async function show() {
 }
 
 describe("Inbox source availability", () => {
+  it("filters Needs You, Done, and All by a label while retaining the connector choice", async () => {
+    const base: InboxItem = {
+      id: "manual", title: "Manual result", source: "assistant", kind: "assistant", account: "assistant",
+      account_name: "Assistant", preview: "Result", count: 1, tier: "action",
+    };
+    hub.features.push("inbox_source_labels");
+    hub.items = [
+      base,
+      { ...base, id: "scheduled", title: "Scheduled result", source_label: "定时任务", source_label_name: "Scheduled Tasks" },
+      { ...base, id: "scheduled-done", title: "Past scheduled result", source_label: "定时任务",
+        source_label_name: "Scheduled Tasks", done_at: "2026-12-04T09:00:00Z" },
+    ];
+    hub.sourceOptions = [
+      { source: "assistant", name: "Assistant" },
+      { source: "assistant", source_label: "定时任务", name: "Scheduled Tasks" },
+      { source: "assistant", source_label: "Reports", name: "Reports" },
+    ];
+    await show();
+    expect(await options(sourceMenu())).toEqual(expect.arrayContaining(["Assistant", "Scheduled Tasks", "Reports"]));
+    await act(async () => sourceMenu()?.click());
+    const scheduled = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+      .find((el) => el.textContent?.trim() === "Scheduled Tasks");
+    expect(scheduled).toBeDefined();
+    await act(async () => scheduled?.click());
+
+    const choose = async (key: string) => {
+      const tab = host.querySelector<HTMLButtonElement>(`[data-bar-choice="${key}"]`);
+      expect(tab).not.toBeNull();
+      await act(async () => tab?.click());
+    };
+    await choose("action");
+    expect(host.querySelector('[data-item="scheduled"] [data-inbox-source-label]')?.textContent).toBe("Scheduled Tasks");
+    expect(host.querySelector('[data-item="manual"]')).toBeNull();
+    await choose("done");
+    expect(host.querySelector('[data-item="scheduled-done"]')).not.toBeNull();
+    expect(host.querySelector('[data-item="scheduled"]')).toBeNull();
+    await choose("all");
+    expect(host.querySelector('[data-item="scheduled"]')).not.toBeNull();
+    expect(host.querySelector('[data-item="manual"]')).toBeNull();
+  });
+
   it.each([
     {
       name: "offered without stored items",

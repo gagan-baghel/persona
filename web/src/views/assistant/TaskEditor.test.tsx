@@ -42,7 +42,12 @@ const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
 const button = (text: string) => [...dialog().parentElement!.querySelectorAll("button")].find((b) => b.textContent === text)!;
 const add = () => button("添加");
 const title = () => dialog().querySelector<HTMLInputElement>("input:not([type])")!;
-const stateNote = () => dialog().querySelector<HTMLTextAreaElement>("details textarea")!;
+/** The state note is under the run continuity fold, mounted when it opens: this opens it first. */
+const stateNote = () => {
+  const header = dialog().querySelector<HTMLButtonElement>("[data-task-continuity] > button[aria-expanded]")!;
+  if (header.getAttribute("aria-expanded") === "false") act(() => header.click());
+  return dialog().querySelector<HTMLTextAreaElement>("[data-task-continuity] textarea")!;
+};
 const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => act(() => {
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
@@ -231,5 +236,26 @@ describe("the scheduled task editor's start grant", () => {
   it("names a kind whose computer and folder can't be told apart by the whole place", async () => {
     await open(granted(["old|id|/srv/app|edit"]));
     expect(rows().map((r) => r.textContent)).toEqual(["old|id|/srv/app可编辑文件移除"]);
+  });
+});
+
+
+describe("task tags", () => {
+  it.each([false, true])("saves tags when creating or editing (existing=%s)", async (existing) => {
+    const initial: Task = { ...blankTask(), id: existing ? "tagged-task" : "", title: "Daily summary", prompt: "Summarize", repeat: "daily", time: "09:00", ...(existing ? { tags: ["old"] } : {}) };
+    let sent: Record<string, unknown> | undefined;
+    vi.stubGlobal("fetch", vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "POST" || init?.method === "PUT") {
+        sent = JSON.parse(String(init.body));
+        return Promise.resolve(json({ task: { ...initial, id: "tagged-task", ...sent } }));
+      }
+      return Promise.resolve(json({ runs: [] }));
+    }));
+    await open(initial);
+    const field = [...dialog().querySelectorAll("label")].find((label) => label.textContent?.includes("每行一个标签"))!.querySelector("textarea")!;
+    expect(field.value).toBe(existing ? "old" : "");
+    type(field, "work\ndaily");
+    await act(async () => button(existing ? "保存" : "添加").click());
+    expect(sent?.tags).toEqual(["work", "daily"]);
   });
 });

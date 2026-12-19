@@ -71,8 +71,7 @@ func rsEncode(data [][]byte, m int) ([][]byte, error) {
 // rsReconstruct fills in the missing data shards of a block: shards holds k data then m parity shards, nil where
 // missing, every present one of the same length. It needs at least k present; parity shards are left as they are.
 func rsReconstruct(shards [][]byte, k int) error {
-	m := len(shards) - k
-	if k == 0 || m < 0 || len(shards) > 256 {
+	if k <= 0 || len(shards) < k || len(shards) > 256 {
 		return errRS
 	}
 	var missing []int
@@ -81,24 +80,27 @@ func rsReconstruct(shards [][]byte, k int) error {
 			missing = append(missing, j)
 		}
 	}
-	if len(missing) == 0 {
-		return nil
-	}
-	// The k rows used: every data shard present, then parity shards for the rest.
+	// The k rows used: every data shard present, then parity shards for the rest;
+	// every present shard must share one length.
 	rows := make([]int, 0, k)
 	n := -1
 	for i, s := range shards {
-		if s == nil || len(rows) == k {
+		if s == nil {
 			continue
 		}
 		if n >= 0 && len(s) != n {
 			return errRS
 		}
 		n = len(s)
-		rows = append(rows, i)
+		if len(rows) < k {
+			rows = append(rows, i)
+		}
 	}
 	if len(rows) < k {
 		return errRS
+	}
+	if len(missing) == 0 {
+		return nil
 	}
 	// The generator's rows for them, inverted: data row j of the inverse rebuilds data shard j from the rows used.
 	a := make([][]byte, k)

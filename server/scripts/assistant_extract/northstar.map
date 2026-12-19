@@ -1,0 +1,96 @@
+# The north star's component mappings (internal/assistant/northstar, #7891): the north-star readout over the
+# interactions, the work events and the scheduled runs (docs/assistant/north-star.md), what the manager records for it
+# (a notify_user call, a start or resume of the main or a leader conversation, when recording began), its route, the
+# briefing's opening lines, and the `personad assistant north-star` command. Replay it from server/ on the commit before
+# the move, after the preparation commit that put the root's side in northstar_wire.go (the host line northStarTodo
+# names a Service method that exists only there) and gave the tests that need neither a Service nor a database a file
+# of their own (north_star_pure_test.go):
+#   go run ./scripts/assistant_extract -tests -export-members \
+#     -set north_star.go,north_star_cli.go,north_star_pure_test.go \
+#     -state northStarOn -field zznorthstar -to internal/assistant/northstar \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/northstar.map rewrite
+# Then the hand edits, which the move's commit lists: s.zznorthstar.X becomes s.northStar().X (northstar_wire.go makes
+# the component on first use, through the Service's northstarComponent pointer, which takes the northStarOn field's
+# place); the generated zznorthstar_wire.go folds into northstar_wire.go, whose adapter answers SessionTodo and
+# HistoryTimeout itself (the preparation's root method northStarTodo goes) and embeds platform.Routes; northstar/host.go
+# (the package doc, the layer, the Host over platform.Base and platform.Routes, each method's doc, the Component with
+# the recording flag); doc comments on the component's exported names; NorthStar renamed Readout, and the command's
+# host CommandHost (an export line does not rename a name the root already exported); the test-only names below get
+# their unexported names back (Brief's today flag too), and northstar/hooks.go declares the hook names for them, with
+# TodayBrief and RecordingStartSaved for the root's two tests that set the flags; northstar/shared.go (the copies
+# below, with only the fields the readout reads of the directions, the leader progress and the leader reports); the
+# RecordNotify receiver named c; the moved tests without the root's shard tag, and the component's
+# TestNewTakesNoService; the root tests' FailureReason literals keyed (vet's composites check, now that the type is
+# another package's); and the comments that named a moved file (bus.go, main.go, service.go, tools.go).
+#
+# What stays in the root, and why: north_star_weekly.go and its tests, which count the to-do, task and supervise
+# records in their own types (the command reaches it through CommandHost.Weekly); ConversationSent and appSendRefused,
+# which the availability, direction notes, quiet messages and supervisor settling hear too; runFacts; the command's
+# hub.json (CommandHost.HubDatabaseURL); one-line forwarders for what the to-do, task and supervise files (#19908)
+# read (NorthStar, northStarStore, percent, probeDir, errCode, recordNotify), which this move leaves as they are; and
+# the integration tests that record through the whole Service.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host build Build
+host northStarTodo SessionTodo
+host startEventWrite StartEventWrite
+host workEvent WorkEvent
+host workEventNow WorkEventNow
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# Root objects: the day's start, the request role, the root's history timeout (tests shorten it), and the component's
+# own copies (shared.go).
+ident dayStart feedwindow.DayStart github.com/nwverse/persona/server/internal/assistant/feedwindow
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident historyTimeout c.host.HistoryTimeout()
+ident settingsKey settingsKey
+ident zoneOf zoneOf
+ident direction direction
+ident leaderProgress leaderProgress
+ident leaderReportsKey leaderReportsKey
+ident leaderReportsTold leaderReportsTold
+
+# What the root's production code uses of the set, under the component's names.
+export NorthStar Readout
+export northStarStore ReadoutStore
+export errCode ErrCode
+export percent Percent
+export probeDir ProbeDir
+export northStarCommandOn Command
+export northStarCommandHost CommandHost
+export northStarCommandWindow CommandWindow
+export briefNorthStar Brief
+export briefNorthStarAt BriefAt
+export northStarNoted RecordingNoted
+export northStarStarted RecordingStarted
+export northStarRoutes Routes
+export recordSend RecordSend
+export recordSendAsync RecordSendAsync
+export nsFromTask FromTask
+export originApp OriginApp
+export outcomeOK OutcomeOK
+export outcomeFailed OutcomeFailed
+export outcomeUnknown OutcomeUnknown
+
+# What only the root's tests use of the set: the names of the component's hooks.go (the hand edits give the set its
+# own unexported names back and declare these there).
+export northStarSinceKey RecordingStartKey
+export northStarSince RecordingStart
+export sendEvent SendEventKind
+export notifyEvent NotifyEventKind
+export originManager OriginManager
+export originAppOps OriginAppOps
+export originScheduledRun OriginScheduledRun
+export nsAskUser CategoryAskUser
+export nsActionCard CategoryActionCard
+export nsNotifyUser CategoryNotifyUser
+export nsAuthorization CategoryAuthorization
+export nsFromDot FromDot
+export nsFromSession FromOtherSession
+export northStarQuery ReadoutQuery
+export readNorthStar ReadQuery
+export nsAttempt SendAttempt
+export northStarAt ReadWindow
+export northStarCommand CommandDay

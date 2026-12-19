@@ -72,10 +72,10 @@ func TestExecutionTransitions(t *testing.T) {
 	}{
 		{"idle", idle, opt.None[state.AskID](), []state.ExecutionState{queued, running, failed, review, owner, agent, external}},
 		{"queued", queued, opt.None[state.AskID](), []state.ExecutionState{running, failed, review, owner, external}},
-		{"running", running, opt.None[state.AskID](), []state.ExecutionState{agent, review, external, failed, queued, owner}},
+		{"running", running, opt.None[state.AskID](), []state.ExecutionState{idle, agent, review, external, failed, queued, owner}},
 		{"waiting_agent_input", agent, opt.Some(ask), []state.ExecutionState{running, queued, review, owner, external}},
 		{"waiting_owner", owner, opt.Some(ask), []state.ExecutionState{running, review, idle, queued, external}},
-		{"waiting_external", external, opt.None[state.AskID](), []state.ExecutionState{review, running, queued, owner, agent}},
+		{"waiting_external", external, opt.None[state.AskID](), []state.ExecutionState{idle, review, running, queued, owner, agent}},
 		{"needs_review", review, opt.None[state.AskID](), []state.ExecutionState{running, owner, external, idle, queued, agent}},
 		{"start_failed", failed, opt.None[state.AskID](), []state.ExecutionState{queued, running, idle}},
 	}
@@ -193,7 +193,7 @@ func TestSections(t *testing.T) {
 		section state.DisplaySection
 	}{
 		{"idle", state.ExecutionStateIdle(), state.DisplaySectionTodo()},
-		{"queued", state.ExecutionStateQueued(), state.DisplaySectionWorking()},
+		{"queued", state.ExecutionStateQueued(), state.DisplaySectionTodo()},
 		{"running", state.ExecutionStateRunning(), state.DisplaySectionWorking()},
 		{"supervisor ask", agentInput(t, ask, state.WaitActorSupervisor()), state.DisplaySectionWorking()},
 		{"agent asks owner", agentInput(t, ask, state.WaitActorOwner()), state.DisplaySectionNeedsYou()},
@@ -210,7 +210,7 @@ func TestSections(t *testing.T) {
 	}{
 		{"open", state.TodoLifecycleOpen(), noSection},
 		{"someday", state.TodoLifecycleSomeday(), state.DisplaySectionSomeday()},
-		{"delivered", state.TodoLifecycleDelivered(), state.DisplaySectionNeedsYou()},
+		{"delivered", state.TodoLifecycleDelivered(), state.DisplaySectionDone()},
 		{"closed", state.TodoLifecycleClosed(state.CloseReasonUserDone()), state.DisplaySectionDone()},
 		{"cancelled", state.TodoLifecycleCancelled(), state.DisplaySectionCancelled()},
 	} {

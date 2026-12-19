@@ -4,8 +4,10 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func lessonRecord(id, kind, text string) ProjectMemoryRecord {
@@ -222,5 +224,84 @@ func TestLessonKey(t *testing.T) {
 	}
 	if !ValidLessonKind(LessonMissingContext) || ValidLessonKind("rule") {
 		t.Fatal("kind check")
+	}
+}
+
+func TestLessonsToShowOrderAndBounds(t *testing.T) {
+	now := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
+	lesson := func(id, kind string, seen int, ago time.Duration, text string) ProjectMemoryRecord {
+		at := now.Add(-ago).Format(time.RFC3339Nano)
+		return ProjectMemoryRecord{ID: id, Type: ProjectMemoryLesson, Kind: kind, Conclusion: text, Seen: seen, LastSeenAt: at, RecordedAt: at}
+	}
+	day := 24 * time.Hour
+	live := []ProjectMemoryRecord{
+		lesson("new-once", LessonImprovement, 1, day, "a"),
+		lesson("old-thrice", LessonImprovement, 3, 30*day, "b"),
+		lesson("stale-many", LessonMissingContext, 9, 91*day, "c"),
+		lesson("third-improvement", LessonImprovement, 2, 2*day, "d"),
+		lesson("mistake", LessonRepeatedMistake, 1, 3*day, "e"),
+		lesson("waste", LessonWastedStep, 1, 4*day, "f"),
+		lesson("context", LessonMissingContext, 1, 5*day, "g"),
+		lesson("mistake-2", LessonRepeatedMistake, 1, 6*day, "h"),
+	}
+	var ids []string
+	for _, r := range LessonsToShow(live, now) {
+		ids = append(ids, r.ID)
+	}
+	want := []string{"old-thrice", "third-improvement", "mistake", "waste", "context"}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("shown = %v, want %v", ids, want)
+	}
+	long := strings.Repeat("长", 700)
+	if got := LessonsToShow([]ProjectMemoryRecord{lesson("long-1", LessonImprovement, 2, day, long),
+		lesson("long-2", LessonWastedStep, 1, day, long), lesson("short", LessonMissingContext, 1, day, "short")}, now); len(got) != 2 ||
+		got[0].ID != "long-1" || got[1].ID != "short" {
+		t.Fatalf("runes bound = %+v", got)
+	}
+}
+
+func TestPlanLessonsMergesAndHonoursDeletions(t *testing.T) {
+	now := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
+	old := ProjectMemoryRecord{ID: "lesson-a", Type: ProjectMemoryLesson, Kind: LessonMissingContext,
+		Conclusion: "The staging hub needs its own token (owner's words).", Verification: ProjectMemoryOwner, Seen: 2,
+		RecordedAt: "2026-11-01T00:00:00Z", FirstSeenAt: "2026-10-01T00:00:00Z", LastSeenAt: "2026-11-01T00:00:00Z",
+		Sources: []string{"todo-1", "todo-2"}}
+	same := ProjectMemoryRecord{ID: "lesson-b", Type: ProjectMemoryLesson, Kind: LessonWastedStep,
+		Conclusion: "Run the focused test before the whole suite.", Seen: 1, RecordedAt: "2026-11-02T00:00:00Z", Sources: []string{"todo-3"}}
+	cur := ProjectLessons{Live: []ProjectMemoryRecord{same, old},
+		RetiredTextByID: map[string]string{"lesson-x": "Always rebuild everything.", "lesson-c": "Always rebuild everything."},
+		IDs:             map[string]bool{"lesson-a": true, "lesson-b": true, "lesson-c": true, "lesson-x": true}}
+	key := LessonKeyForCompletion("todo-9", now)
+	got := PlanLessons(cur, "todo-9", key, now, []FoundLesson{
+		NewFoundLesson(LessonMissingContext, "Staging needs a separate token.", "lesson-a"),
+		NewFoundLesson(LessonImprovement, "run the focused test, before the whole suite", ""),
+		NewFoundLesson(LessonImprovement, "ALWAYS rebuild everything", ""),
+		NewFoundLesson(LessonRepeatedMistake, "Check the landscape layout before handing in.", "lesson-gone"),
+	})
+	if len(got) != 3 {
+		t.Fatalf("plan = %+v, want two merges and one new lesson", got)
+	}
+	a, b, n := got[0], got[1], got[2]
+	if a.SupersedesID != "lesson-a" || a.Seen != 3 || a.Conclusion != old.Conclusion || a.Verification != ProjectMemoryOwner ||
+		a.FirstSeenAt != old.FirstSeenAt || !slices.Equal(a.Sources, []string{"todo-1", "todo-2", "todo-9"}) || a.TodoID != "todo-9" ||
+		!strings.HasPrefix(a.ID, key+"-") || a.LastSeenAt != now.Format(time.RFC3339Nano) {
+		t.Fatalf("merge by same_as = %+v", a)
+	}
+	if b.SupersedesID != "lesson-b" || b.Seen != 2 || b.Kind != LessonWastedStep || b.FirstSeenAt != same.RecordedAt {
+		t.Fatalf("merge by text = %+v", b)
+	}
+	if n.SupersedesID != "" || n.Seen != 1 || n.Kind != LessonRepeatedMistake || n.Verification != ProjectMemoryAccepted ||
+		!slices.Equal(n.Sources, []string{"todo-9"}) {
+		t.Fatalf("new lesson = %+v", n)
+	}
+	for _, r := range got {
+		cur.IDs[r.ID] = true
+	}
+	if again := PlanLessons(cur, "todo-9", key, now, []FoundLesson{NewFoundLesson(LessonWastedStep, "Something new.", "")}); again != nil {
+		t.Fatalf("a completion learned from twice: %+v", again)
+	}
+	cur2 := ProjectLessons{Live: []ProjectMemoryRecord{old}, IDs: map[string]bool{"lesson-a": true}}
+	if again := PlanLessons(cur2, "todo-2", LessonKeyForCompletion("todo-2", now.Add(time.Hour)), now, []FoundLesson{NewFoundLesson(LessonMissingContext, "x", "lesson-a")}); again != nil {
+		t.Fatalf("the same to-do taught a lesson twice: %+v", again)
 	}
 }

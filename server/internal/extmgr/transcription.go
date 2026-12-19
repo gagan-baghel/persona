@@ -98,10 +98,10 @@ func (h *Manager) TranscriptionDial(ctx context.Context, ref string) (conn *webs
 // or not it is enabled, or switched off). "" is the built-in voice extension's, there while that extension is, or the
 // official package's that took its place; a package installed fresh never is.
 func (h *Manager) IsTranscriptionContribution(ref string) bool {
-	ps := h.extensions
-	if ps == nil {
+	if !h.startedNow() || h.extensions == nil {
 		return false
 	}
+	ps := h.extensions
 	id, cid, ok := ps.transcriptionRef(ref)
 	if !ok {
 		return false
@@ -118,10 +118,10 @@ func (h *Manager) IsTranscriptionContribution(ref string) bool {
 // restarts, new when it is uninstalled and installed again (or another extension is installed with its id). The
 // assistant pins the owner's choice to it, so installing an extension never sends it meeting audio.
 func (h *Manager) TranscriptionInstall(ref string) string {
-	ps := h.extensions
-	if ps == nil || !h.IsTranscriptionContribution(ref) {
+	if !h.IsTranscriptionContribution(ref) {
 		return ""
 	}
+	ps := h.extensions
 	id, _, _ := ps.transcriptionRef(ref)
 	p := ps.reg.Snapshot(id)
 	if p == nil {
@@ -176,10 +176,10 @@ func (ps *extensions) transcriptionRef(ref string) (id, cid string, ok bool) {
 // is the built-in voice extension. ErrNoTranscriber when the contribution is not there, the extension or the
 // contribution is switched off, or the program does not run.
 func (h *Manager) beginTranscriber(ctx context.Context, ref string) (hp *hubExtension, cid string, end func(), err error) {
-	ps := h.extensions
-	if ps == nil {
+	if !h.startedNow() || h.extensions == nil {
 		return nil, "", nil, ErrNoTranscriber
 	}
+	ps := h.extensions
 	id, cid, ok := ps.transcriptionRef(ref)
 	if !ok {
 		return nil, "", nil, ErrNoTranscriber

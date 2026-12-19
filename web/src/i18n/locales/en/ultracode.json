@@ -9,7 +9,7 @@
   "reopen": "Turn back on",
   "dismiss": "Dismiss",
   "version_low": "Claude Code on this computer is {version}; ultracode needs {min} or later",
-  "node_outdated": "personad on this computer is too old for ultracode. Update its node",
+  "node_outdated": "Persona on this computer is too old for ultracode. Update it first",
   "unsupported": "This session can't use ultracode",
   "failed": "Couldn't switch ultracode: {error}",
   "dismiss_failed": "Couldn't dismiss the notice: {error}",

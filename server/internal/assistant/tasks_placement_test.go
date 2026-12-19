@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -10,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -27,7 +31,7 @@ func TestUpdatePlanTaskKeepsNotesAddedAfterPlacement(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	task.Placement = &placement{Choice: task.Machine, Reason: task.Why}
+	task.Placement = &placement{Status: placementStatusChosen, Target: task.Machine, Choice: task.Machine, SessionID: "s1", Reason: task.Why}
 	task.noteWhy("The engine used its default launcher")
 	task.noteWhy("Ultracode was skipped")
 	s.updatePlanTask(ctx, plan.ID, 0, task)
@@ -40,7 +44,7 @@ func TestUpdatePlanTaskKeepsNotesAddedAfterPlacement(t *testing.T) {
 	if got.Why != task.Why {
 		t.Fatalf("stored why = %q, want %q", got.Why, task.Why)
 	}
-	if p := got.Placement; p == nil || p.Choice != task.Machine || p.Reason != task.Placement.Reason {
+	if p := got.Placement; p == nil || p.Status != placementStatusChosen || p.Choice != task.Machine || p.SessionID != "s1" || p.Reason != task.Placement.Reason {
 		t.Fatalf("stored placement = %+v, want %+v", p, task.Placement)
 	}
 }
@@ -48,7 +52,7 @@ func TestUpdatePlanTaskKeepsNotesAddedAfterPlacement(t *testing.T) {
 func TestFixedTaskPreviewKeepsTheRequestedMachine(t *testing.T) {
 	s, _ := launcherHealthHubOn(t, newStorelessService)
 	ctx := context.Background()
-	s.healthRound(ctx, true)
+	s.models().HealthRound(ctx, true)
 	res, err := s.toolTaskPlan(ctx, "conv9", json.RawMessage(`{"tasks":[{"title":"Inspect files","permission":"bypassPermissions","prompt":"Inspect files without writing","machine":"l4","cwd":"~/code/app","launcher":"work","why":"Files are local"}]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -58,11 +62,8 @@ func TestFixedTaskPreviewKeepsTheRequestedMachine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if task := p.Tasks[0]; task.Machine != "l4" || task.Cwd != "/home/me/code/app" || strings.Contains(task.Why, "instead") {
-		t.Fatalf("fixed task moved during preview: %+v", task)
-	}
-	if p.Tasks[0].MachinePolicy != machineFixed {
-		t.Fatalf("policy was not saved: %+v", p.Tasks[0])
+	if task := p.Tasks[0]; task.Machine != "l4" || task.Cwd != "/home/me/code/app" || strings.Contains(task.Why, "instead") || !placementrank.IsFixed(task.MachinePolicy) {
+		t.Fatalf("fixed task moved during preview or lost fixed policy: %+v", task)
 	}
 	// The persisted JSON uses the same codec when a manager reads the plan again.
 	raw, err := json.Marshal(p.Tasks)
@@ -70,21 +71,9 @@ func TestFixedTaskPreviewKeepsTheRequestedMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	restored := planFromRow(db.TaskPlanRow{ID: p.ID, Tasks: raw, State: p.State})
-	if restored.Tasks[0].MachinePolicy != machineFixed || restored.Tasks[0].Machine != "l4" {
+	if restored.Tasks[0].Machine != "l4" || !placementrank.IsFixed(restored.Tasks[0].MachinePolicy) {
 		t.Fatalf("stored routing changed: %+v", restored)
 	}
-}
-
-func taskStartMachines(f *fakeHub) []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var machines []string
-	for _, call := range f.calls {
-		if call.Method == DeviceSessionStart {
-			machines = append(machines, call.Device)
-		}
-	}
-	return machines
 }
 
 func TestFixedTaskHealthChangesBetweenPreviewDispatchAndRetry(t *testing.T) {
@@ -97,7 +86,7 @@ func TestFixedTaskHealthChangesBetweenPreviewDispatchAndRetry(t *testing.T) {
 	}
 	id := regexp.MustCompile(`plan_[0-9a-f]+`).FindString(res)
 	// The launcher fails after the preview, before dispatch.
-	s.healthRound(ctx, true)
+	s.models().HealthRound(ctx, true)
 	p, err := s.startPlan(ctx, id, []PlanTask{{Title: "Inspect files"}}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -112,7 +101,7 @@ func TestFixedTaskHealthChangesBetweenPreviewDispatchAndRetry(t *testing.T) {
 		stored, err = s.loadPlan(ctx, id)
 		return err == nil && len(stored.Tasks) == 1 && stored.Tasks[0].Error != ""
 	})
-	if task := stored.Tasks[0]; task.Machine != "l4" || task.MachinePolicy != machineFixed || task.Error == "" || task.Cwd != "/home/me/code/app" {
+	if task := stored.Tasks[0]; task.Machine != "l4" || !placementrank.IsFixed(task.MachinePolicy) || task.Error == "" || task.Cwd != "/home/me/code/app" {
 		t.Fatalf("fixed refusal was not retained: %+v", task)
 	}
 	// A retry while still unhealthy fails there too, without a cross-machine call.
@@ -127,7 +116,7 @@ func TestFixedTaskHealthChangesBetweenPreviewDispatchAndRetry(t *testing.T) {
 		t.Fatalf("failed retry moved: %v", starts)
 	}
 	// An actual passing health result allows the same saved target on retry.
-	s.recordHealth(ctx, "l4", "work", healthResult{ok: true, source: healthSourceCheck})
+	s.models().RecordHealth(ctx, "l4", "work", models.HealthResult{Ok: true, Source: models.HealthSourceCheck})
 	if _, err := s.retryTask(ctx, todoID); err != nil {
 		t.Fatal(err)
 	}
@@ -161,23 +150,24 @@ func TestFixedTaskAsyncAuthenticationFailureIsNotMoved(t *testing.T) {
 	if todo.DoneAt == nil || len(todo.Agents) != 0 || !strings.Contains(todo.StartError, "Not logged in") {
 		t.Fatalf("failure hidden: %+v", todo)
 	}
-	items, _, err := s.feed(context.Background(), "conv9", time.Time{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, item := range items {
-		if item.Kind == feedReceipt {
-			var receipt receiptBody
-			if err := json.Unmarshal(item.Body, &receipt); err != nil {
-				t.Fatal(err)
-			}
-			found = found || receipt.State == "failed"
+	waitFor(t, "asynchronous failure receipt", func() bool {
+		items, _, err := s.feed(context.Background(), "conv9", time.Time{})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if !found {
-		t.Fatal("missing asynchronous failure receipt")
-	}
+		for _, item := range items {
+			if item.Kind == feedReceipt {
+				var receipt receiptBody
+				if err := json.Unmarshal(item.Body, &receipt); err != nil {
+					t.Fatal(err)
+				}
+				if receipt.State == "failed" {
+					return true
+				}
+			}
+		}
+		return false
+	})
 }
 
 func TestFixedTaskRejectsUnknownPoliciesAndPreservesEdits(t *testing.T) {
@@ -196,7 +186,7 @@ func TestFixedTaskRejectsUnknownPoliciesAndPreservesEdits(t *testing.T) {
 		t.Fatal("explicit machine edit did not pin its new target")
 	}
 	legacy := PlanTask{Machine: "l4"}
-	if err := legacy.normalizeMachinePolicy(); err != nil || legacy.MachinePolicy != machineFixed {
+	if err := legacy.normalizeMachinePolicy(); err != nil || !placementrank.IsFixed(legacy.MachinePolicy) {
 		t.Fatalf("legacy plan was allowed to move: %+v %v", legacy, err)
 	}
 }
@@ -219,7 +209,7 @@ func TestTaskStartRequiresTheRequestedSessionIdentity(t *testing.T) {
 	if _, _, err := s.startTaskAgent(context.Background(), &PlanTask{Machine: "box", Cwd: "/work"}, false); err != nil {
 		t.Fatal(err)
 	}
-	if r, ok := s.launcherHealth(context.Background(), "box", "claude"); ok {
+	if r, ok := s.models().LauncherHealth(context.Background(), "box", "claude"); ok {
 		t.Fatalf("pending start recorded as health success: %+v", r)
 	}
 }
@@ -248,14 +238,12 @@ func TestFixedTaskExplicitRetryRechecksTheOriginalTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "terminal refusal", func() bool { return onlyTodo(s).StartError != "" })
-	if r := healthState(s, "l4", "work"); r.Kind != errKindNotInTerminal {
+	if r := healthState(s, "l4", "work"); r.Kind != models.ErrKindNotInTerminal {
 		t.Fatalf("terminal refusal lost: %+v", r)
 	}
 	// A login-shell check cannot establish that the terminal shell was fixed.
-	s.recordHealth(ctx, "l4", "work", healthResult{ok: true, source: healthSourceCheck})
-	f.mu.Lock()
-	f.failStart = nil
-	f.mu.Unlock()
+	s.models().RecordHealth(ctx, "l4", "work", models.HealthResult{Ok: true, Source: models.HealthSourceCheck})
+	f.setFailStart(nil)
 	if _, err := s.retryTask(ctx, onlyTodo(s).ID); err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +251,7 @@ func TestFixedTaskExplicitRetryRechecksTheOriginalTerminal(t *testing.T) {
 	if starts := taskStartMachines(f); len(starts) != 2 || starts[0] != "l4" || starts[1] != "l4" {
 		t.Fatalf("terminal recovery moved: %v", starts)
 	}
-	if r := healthState(s, "l4", "work"); r.State != healthOK {
+	if r := healthState(s, "l4", "work"); r.State != models.HealthOK {
 		t.Fatalf("real terminal success did not clear failure: %+v", r)
 	}
 }
@@ -278,7 +266,7 @@ func TestReturnedTaskFailureCountsOnceAndPendingSuccessIsFollowed(t *testing.T) 
 	if _, _, err := s.startTaskAgent(ctx, &PlanTask{Machine: "box", Cwd: "/work", Launcher: "work"}, false); err == nil {
 		t.Fatal("failed session accepted")
 	}
-	s.followStarts(ctx, DeviceSessions{MachineID: "box", Sessions: []proto.Session{session}})
+	s.models().FollowStarts(ctx, DeviceSessions{MachineID: "box", Sessions: []proto.Session{session}})
 	if r := healthState(s, "box", "work"); r.Fails != 1 {
 		t.Fatalf("one session counted more than once: %+v", r)
 	}
@@ -288,13 +276,13 @@ func TestReturnedTaskFailureCountsOnceAndPendingSuccessIsFollowed(t *testing.T) 
 	if _, _, err := s.startTaskAgent(ctx, &PlanTask{Machine: "box", Cwd: "/work", Launcher: "work"}, true); err != nil {
 		t.Fatal(err)
 	}
-	if r := healthState(s, "box", "work"); r.State == healthOK {
+	if r := healthState(s, "box", "work"); r.State == models.HealthOK {
 		t.Fatal("pending response cleared terminal failure")
 	}
 	// Even if the first list arrives after startup, the returned pending session
 	// was registered with the existing watcher, so its success clears the block.
-	s.followStarts(ctx, DeviceSessions{MachineID: "box", Sessions: []proto.Session{{SessionID: "pending", Launcher: "work"}}})
-	if r := healthState(s, "box", "work"); r.State != healthOK {
+	s.models().FollowStarts(ctx, DeviceSessions{MachineID: "box", Sessions: []proto.Session{{SessionID: "pending", Launcher: "work"}}})
+	if r := healthState(s, "box", "work"); r.State != models.HealthOK {
 		t.Fatalf("pending start was not followed: %+v", r)
 	}
 }
@@ -307,6 +295,63 @@ func TestTaskPlanReportsQueuedDispatchBeforeAnAgentExists(t *testing.T) {
 	}
 	if !strings.Contains(res, "Queued 1 task(s)") || strings.Contains(res, "Started 1 task(s)") || !strings.Contains(res, "not confirmation") {
 		t.Fatalf("dispatch was reported as an actual start: %s", res)
+	}
+}
+
+func TestTaskPlanDefaultRolePicksAvailableCandidate(t *testing.T) {
+	s, f, st := newProfileTaskService(t)
+	ctx := t.Context()
+	f.mu.Lock()
+	f.launcherList = []proto.Launcher{
+		{Name: "claude", Agent: "claude", Source: "zshrc"},
+		{Name: "codex", Agent: "codex", Source: "zshrc"},
+	}
+	f.mu.Unlock()
+	profile := models.ModelProfile{ID: "economy", Name: "Economy", DefaultRole: "review", Tiers: map[string]models.ModelTier{
+		"dev": {Launcher: "claude", Model: "development-model"},
+		"review": {Launcher: "missing", DisplayName: "Review", CandidatePolicy: models.CandidatePolicyOrdered,
+			Candidates: []models.TierCandidate{{Launcher: "missing"}, {Launcher: "codex", Model: "review-model"}}},
+	}}
+	if err := st.PutSetting(ctx, models.ModelProfilesKey, models.ModelProfiles{Profiles: []models.ModelProfile{profile}}); err != nil {
+		t.Fatal(err)
+	}
+	setCollaborationRoles(t, s, true)
+	input := profilePlanTask()
+	input.Tier = ""
+	plan := dispatchProfilePlan(t, s, st, input)
+	if task := plan.Tasks[0]; task.Tier != "" || task.Resolved == nil || task.Resolved.Preset != "review" ||
+		task.Resolved.RequestedPreset != "review" || task.Resolved.PresetDisplayName != "Review" ||
+		task.Resolved.LegacyLauncher != "codex" || task.Resolved.Agent != "codex" {
+		t.Fatalf("unexpected task plan preview: %+v, launch %+v", task, task.Resolved)
+	}
+	if w := request(s, "POST", "/api/v1/task-plans/"+plan.ID+"/start", ""); w.Code != 200 {
+		t.Fatalf("start plan: %d %s", w.Code, w.Body)
+	}
+	var actual PlanTask
+	waitFor(t, "dispatch persisted", func() bool {
+		stored, err := s.loadPlan(ctx, plan.ID)
+		if err != nil || stored.Tasks[0].Dispatch == nil {
+			return false
+		}
+		actual = stored.Tasks[0]
+		return true
+	})
+	if d := actual.Dispatch; d.Tier != "review" || d.Candidate != 1 || d.Launcher != "codex" || actual.Tier != "" {
+		t.Fatalf("task did not dispatch on the resolved role without storing it as caller intent: %+v", actual)
+	}
+	if starts := f.started(); len(starts) != 1 || starts[0]["launcher"] != "codex" || starts[0]["model"] != "review-model" {
+		t.Fatalf("unexpected node start: %+v", starts)
+	}
+
+	role := profile.Tiers["review"]
+	role.Candidates = nil
+	profile.Tiers["review"] = role
+	if err := st.PutSetting(ctx, models.ModelProfilesKey, models.ModelProfiles{Profiles: []models.ModelProfile{profile}}); err != nil {
+		t.Fatal(err)
+	}
+	input.Title, input.Prompt, input.Cwd = "Review another project", "Review the changes in the second project", "/code/other"
+	if res := profileMCPCall(t, s, "main", "task_plan", map[string]any{"tasks": []PlanTask{input}}, true, false); !res.IsError || !strings.Contains(resultText(res), "missing") {
+		t.Fatalf("task_plan accepted an unavailable sole candidate: %+v", res)
 	}
 }
 
@@ -398,40 +443,14 @@ func TestTaskPlanKeepsTheExplicitBypassWhateverTheDefaultsSay(t *testing.T) {
 	}
 }
 
-// A saved writable plan starts without a permission, with another mode, or with a card edit that took it away: no
-// permission is required. A read-only task still starts in plan mode.
-func TestStartTakesASavedWritablePlanWithoutPermission(t *testing.T) {
-	s, f := newTaskService(t)
-	ctx := context.Background()
-	for _, saved := range []string{"", "default", "acceptEdits"} {
-		res, err := s.toolTaskPlan(ctx, "conv1", json.RawMessage(`{"tasks":[{"title":"Fix","permission":"bypassPermissions","prompt":"Fix it","machine":"box","cwd":"/code/app"}]}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		plan, err := s.loadPlan(ctx, regexp.MustCompile(`plan_[0-9a-f]+`).FindString(res))
-		if err != nil {
-			t.Fatal(err)
-		}
-		plan.Tasks[0].Permission = saved
-		if err := s.savePlan(ctx, plan); err != nil {
-			t.Fatal(err)
-		}
-		want := len(f.started()) + 1
-		if _, err := s.startPlan(ctx, plan.ID, []PlanTask{{Permission: ""}}, false); err != nil {
-			t.Fatalf("saved permission %q: %v", saved, err)
-		}
-		waitFor(t, "the start with permission "+saved, func() bool { return len(f.started()) == want })
-	}
-}
-
 // A fixed task's machine has a failing record (left by a start that never got an answer, periodic checks off): the
 // start probes it once on the spot, as a detour does, and starts there when the launcher works. A probe that still
 // fails refuses as before, without starting anything.
 func TestFixedTaskRechecksAStaleRecordBeforeRefusing(t *testing.T) {
 	s, f := launcherHealthHubOn(t, newStorelessService)
 	ctx := context.Background()
-	s.recordHealth(ctx, "l4", "work", healthResult{err: "context deadline exceeded", source: healthSourceStart})
-	if r := healthState(s, "l4", "work"); !r.unusable() {
+	s.models().RecordHealth(ctx, "l4", "work", models.HealthResult{Err: "context deadline exceeded", Source: models.HealthSourceStart})
+	if r := healthState(s, "l4", "work"); !r.Unusable() {
 		t.Fatalf("seed record: %+v", r)
 	}
 	_, _, err := s.startTaskAgent(ctx, &PlanTask{Machine: "l4", Cwd: "/work", Launcher: "work", MachinePolicy: machineFixed}, false)
@@ -444,9 +463,9 @@ func TestFixedTaskRechecksAStaleRecordBeforeRefusing(t *testing.T) {
 	}
 
 	delete(f.checks, "l4/work") // the launcher works now; the record is what is stale
-	s.health.mu.Lock()
-	delete(s.health.recheckAt, healthKey("l4", "work"))
-	s.health.mu.Unlock()
+	s.models().HealthState().Mu.Lock()
+	delete(s.models().HealthState().RecheckAt, models.HealthKey("l4", "work"))
+	s.models().HealthState().Mu.Unlock()
 	mid, _, err := s.startTaskAgent(ctx, &PlanTask{Machine: "l4", Cwd: "/work", Launcher: "work", MachinePolicy: machineFixed}, false)
 	if err != nil || mid != "l4" {
 		t.Fatalf("stale record refused the start: %s, %v", mid, err)
@@ -454,7 +473,40 @@ func TestFixedTaskRechecksAStaleRecordBeforeRefusing(t *testing.T) {
 	if starts := taskStartMachines(f); len(starts) != 1 || starts[0] != "l4" || len(f.checked) != 2 {
 		t.Fatalf("recovered start: starts %v, probes %v", starts, f.checked)
 	}
-	if r := healthState(s, "l4", "work"); r.State != healthOK || r.Source != healthSourceCheck {
+	if r := healthState(s, "l4", "work"); r.State != models.HealthOK || r.Source != models.HealthSourceCheck {
 		t.Fatalf("the passing probe did not clear the record: %+v", r)
+	}
+}
+
+func TestRetryOfFlexibleDefaultTaskOnUsageLimitedLauncher(t *testing.T) {
+	for _, mode := range []string{"retry", "auto_retry"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFakeHub()
+			f.sessions["box"] = nil
+			f.settings = &Settings{Timezone: "Asia/Shanghai"}
+			f.hello.Agents.LauncherHealth.Enabled = new(true)
+			s := newServiceOnOpts(t, f, nil, Options{})
+			ctx := t.Context()
+			reset := time.Now().Add(3 * time.Hour)
+			s.models().RecordHealth(ctx, "box", "claude", models.HealthResult{
+				Err: "You've hit your usage limit", Source: models.HealthSourceCheck,
+				Kind: models.ErrKindUsageLimit, ResetsAt: &reset,
+			})
+			if r := healthState(s, "box", "claude"); r.Kind != models.ErrKindUsageLimit || !r.Unusable() {
+				t.Fatalf("usage limit not recorded: %+v", r)
+			}
+			first := &PlanTask{Machine: "box", Cwd: "/work", MachinePolicy: machineFlexible}
+			if _, _, err := s.startTaskAgent(ctx, first, false); err == nil {
+				t.Fatalf("first try started on a usage-limited launcher; starts %v", taskStartMachines(f))
+			}
+			again := &PlanTask{Machine: "box", Cwd: "/work", MachinePolicy: machineFlexible}
+			retry := mode == "retry"
+			again.autoRetrying = !retry
+			_, _, err := s.startTaskAgent(ctx, again, retry)
+			starts := taskStartMachines(f)
+			if err == nil || len(starts) != 0 {
+				t.Errorf("%s dispatched to %v (err=%v, why=%q) on a usage-limited launcher", mode, starts, err, again.Why)
+			}
+		})
 	}
 }

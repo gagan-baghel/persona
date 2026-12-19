@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -77,10 +78,10 @@ func canonicalPackage(name string) (canonical string, legacy bool) {
 	return name, false
 }
 
-// PublishPackages installs the verified canonical binaries in staged, followed
-// by relative compatibility symlinks. A symlink at dir is a release publisher's
-// pointer into an immutable tree and is left alone.
-func PublishPackages(staged, dir string, build Build) error {
+// PublishPackages installs the verified canonical binaries in staged, followed by relative compatibility symlinks.
+// The index carries the validated build's preflight declaration. A symlink at dir points into an immutable tree
+// owned by the release publisher and is left alone.
+func PublishPackages(staged, dir string, build Build, preflight json.RawMessage) error {
 	info, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -119,9 +120,32 @@ func PublishPackages(staged, dir string, build Build) error {
 			copies[canonical] = name
 		}
 	}
+	// Reject personad / persona-node binaries built without `go generate ./internal/runtimepkg`
+	// before publishing any file into dir (#24106).
+	names := make([]string, 0, len(copies))
+	for name := range copies {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		parts := managedPackageName.FindStringSubmatch(name)
+		if parts == nil || (parts[1] != "personad" && parts[1] != "persona-node") {
+			continue
+		}
+		f, err := stage.Open(copies[name])
+		if err != nil {
+			return fmt.Errorf("publish %s: %w", name, err)
+		}
+		err = CheckRuntimePackagesFile(f, name)
+		f.Close()
+		if err != nil {
+			return fmt.Errorf("publish %s: %w", name, err)
+		}
+	}
 	aliases := make(map[string]string)
-	m := &Manifest{Version: build.Version, Build: build.Number, Commit: build.Commit}
-	for name, source := range copies {
+	m := &Manifest{Version: build.Version, Build: build.Number, Commit: build.Commit, Edition: build.Edition.Marker(), HubPreflight: preflight}
+	for _, name := range names {
+		source := copies[name]
 		if tail, daemon := strings.CutPrefix(name, "personad-"); daemon {
 			alias := legacyDaemon + "-" + tail
 			if ownedPackageAlias(root, alias, name) {

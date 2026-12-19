@@ -9,10 +9,13 @@ import XCTest
 final class ExtensionInstallProgressTests: XCTestCase {
     private var env: [String: String] { ProcessInfo.processInfo.environment }
 
+    /// Each hub's scripts/mock/mock_hub.py flags (the class comment): the reason a missing hub skips with, and what a run
+    /// that starts the mocks itself (the nightly UI run) reads.
+    private static let hubFlags = ["PERSONA_EXTENSIONS_OPS_HUB": "MOCK_EXTENSIONS=1 MOCK_EXTENSION_OPS=fail",
+                                   "PERSONA_EXTENSIONS_OLD_HUB": "MOCK_EXTENSIONS=1 MOCK_EXTENSION_INSTALL_DELAY=4"]
+
     @MainActor private func launch(hub key: String = "PERSONA_EXTENSIONS_OPS_HUB") throws -> XCUIApplication {
-        guard let hub = env[key] else {
-            throw XCTSkip("needs mock_hub.py with MOCK_EXTENSIONS=1 and MOCK_EXTENSION_OPS=fail (\(key))")
-        }
+        let hub = try UITestHub.url(key, flags: Self.hubFlags[key] ?? "")
         addUIInterruptionMonitor(withDescription: "notifications") { alert in
             for label in ["允许", "Allow"] where alert.buttons[label].exists { alert.buttons[label].tap(); return true }
             return false
@@ -56,10 +59,7 @@ final class ExtensionInstallProgressTests: XCTestCase {
 
     @MainActor func testInstallStepsFailureAndRetry() throws {
         let app = try launch()
-        let entry = app.buttons["settings-plugins"]
-        XCTAssertTrue(entry.waitForExistence(timeout: 15) || app.staticTexts["设置"].exists, "no settings:\n\(app.debugDescription)")
-        scrollTo(entry, in: app)
-        entry.tap()
+        try app.settingsLegacyIntegrationRow("extensions").tap()
         let market = app.buttons["plugins-market"]
         XCTAssertTrue(market.waitForExistence(timeout: 15), "no 扩展市场:\n\(app.debugDescription)")
         market.tap()
@@ -131,10 +131,7 @@ final class ExtensionInstallProgressTests: XCTestCase {
     /// `TEST_RUNNER_PERSONA_EXTENSIONS_OLD_HUB`): no steps, but the page says it is installing and for how long, then it is.
     @MainActor func testAnOlderHubSaysWhatItIsDoing() throws {
         let app = try launch(hub: "PERSONA_EXTENSIONS_OLD_HUB")
-        let entry = app.buttons["settings-plugins"]
-        XCTAssertTrue(entry.waitForExistence(timeout: 15) || app.staticTexts["设置"].exists, "no settings:\n\(app.debugDescription)")
-        scrollTo(entry, in: app)
-        entry.tap()
+        try app.settingsLegacyIntegrationRow("extensions").tap()
         let market = app.buttons["plugins-market"]
         XCTAssertTrue(market.waitForExistence(timeout: 15))
         market.tap()

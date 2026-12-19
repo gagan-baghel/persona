@@ -98,6 +98,147 @@ struct AssistantScheduleTests {
         #expect(AssistantScheduleText.ruleLine(t) == "一次 · 新对话 · 只在提醒时推送")
     }
 
+    /// Newly created recurring tasks (daily, interval, cron) and templates default to "asked" and always encode `push` on
+    /// POST (including "" when Every Run is chosen); new one-offs keep Every Run and omit "" on POST (#21168).
+    @Test func templatesAndNewRecurringTasksDefaultToPushAsked() throws {
+        func body(_ t: APIClient.ScheduledTask) throws -> [String: Any] {
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(t)) as! [String: Any]
+        }
+
+        #expect(AssistantRoutineTemplate.blank.push == APIClient.ScheduledTask.pushAsked)
+        #expect(AssistantRoutineTemplate.blank.pushesOnlyAsked)
+        #expect(try body(AssistantRoutineTemplate.blank)["push"] as? String == "asked")
+
+        #expect(!AssistantRoutineTemplate.all.isEmpty)
+        for template in AssistantRoutineTemplate.all {
+            #expect(template.routine.push == APIClient.ScheduledTask.pushAsked, "\(template.routine.title) should default to asked")
+            #expect(template.routine.pushesOnlyAsked)
+            #expect(try body(template.routine)["push"] as? String == "asked")
+        }
+
+        for repeats in [APIClient.ScheduledTask.Repeat.daily, .interval, .cron] {
+            let created = APIClient.ScheduledTask(title: "Watch", prompt: "Check", repeats: repeats)
+            #expect(created.push == APIClient.ScheduledTask.pushAsked)
+            #expect(try body(created)["push"] as? String == "asked")
+
+            let explicitEvery = APIClient.ScheduledTask(title: "Brief", prompt: "Send", repeats: repeats, push: "")
+            #expect(!explicitEvery.pushesOnlyAsked)
+            #expect(try body(explicitEvery)["push"] as? String == "")
+
+            var nilEvery = explicitEvery
+            nilEvery.push = nil
+            #expect(try body(nilEvery)["push"] as? String == "", "nil push on a new recurring task still sends explicit empty string")
+        }
+
+        let once = APIClient.ScheduledTask(title: "", prompt: "Remind me", repeats: .once, at: .now.addingTimeInterval(600))
+        #expect(once.push == nil && !once.pushesOnlyAsked)
+        #expect(try body(once)["push"] == nil, "new one-off pushing every run omits push")
+
+        var onceEvery = once
+        onceEvery.push = ""
+        #expect(try body(onceEvery)["push"] == nil, "new one-off with empty push still omits push")
+
+        var onceAsked = once
+        onceAsked.push = APIClient.ScheduledTask.pushAsked
+        #expect(try body(onceAsked)["push"] as? String == "asked")
+    }
+
+    /// While creating a new task, switching Repeat toggles the untouched push default between Every Run (once) and Only Its
+    /// Alerts (recurring); once the user manually chooses Push When Done, their choice sticks across repeat switches (#21168).
+    @Test func taskEditorPushDefaultsAndRepeatSwitching() throws {
+        func body(_ t: APIClient.ScheduledTask) throws -> [String: Any] {
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(t)) as! [String: Any]
+        }
+
+        var state = AssistantTaskEditor.EditorState(task: AssistantRoutineTemplate.blank)
+        #expect(state.creating && !state.pushTouched)
+        #expect(state.draft.pushesOnlyAsked)
+
+        state.setRepeat(.once)
+        #expect(!state.draft.pushesOnlyAsked && state.draft.push == "")
+        #expect(try body(state.taskForSave())["push"] == nil)
+
+        state.setRepeat(.interval)
+        #expect(state.draft.pushesOnlyAsked && state.draft.push == "asked")
+        #expect(try body(state.taskForSave())["push"] as? String == "asked")
+
+        state.setRepeat(.once)
+        #expect(!state.draft.pushesOnlyAsked)
+
+        state.setRepeat(.cron)
+        #expect(state.draft.pushesOnlyAsked && state.draft.push == "asked")
+        #expect(try body(state.taskForSave())["push"] as? String == "asked")
+
+        // Manual choice sticks across further repeat switches and sends explicit "" on recurring POST.
+        state.setPush("")
+        #expect(state.pushTouched && !state.draft.pushesOnlyAsked)
+        state.setRepeat(.daily)
+        #expect(!state.draft.pushesOnlyAsked && state.draft.push == "")
+        state.setRepeat(.interval)
+        #expect(!state.draft.pushesOnlyAsked && state.draft.push == "")
+        state.draft.title = "Morning brief"
+        state.draft.prompt = "Send summary"
+        #expect(try body(state.taskForSave())["push"] as? String == "")
+
+        // Manual "asked" on a new one-off also sticks across switches and clears sessionID.
+        var oneOff = APIClient.ScheduledTask(title: "", prompt: "Check build", repeats: .once, at: .now.addingTimeInterval(600))
+        oneOff.sessionID = "s1"
+        var onceState = AssistantTaskEditor.EditorState(task: oneOff)
+        #expect(!onceState.draft.pushesOnlyAsked)
+        onceState.setPush(APIClient.ScheduledTask.pushAsked)
+        #expect(onceState.draft.pushesOnlyAsked && onceState.draft.sessionID == nil)
+        onceState.setRepeat(.daily)
+        onceState.setRepeat(.once)
+        #expect(onceState.draft.pushesOnlyAsked)
+        #expect(try body(onceState.taskForSave())["push"] as? String == "asked")
+    }
+
+    /// Editing an existing task never alters its push setting on repeat switches, omits `push` on PUT when unchanged, and
+    /// hides the Push section on hubs without `task_push` for new tasks and legacy tasks (#21168).
+    @Test func taskEditorEditingExistingTaskPreservesPushAndRespectsHubFeature() throws {
+        func body(_ t: APIClient.ScheduledTask) throws -> [String: Any] {
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(t)) as! [String: Any]
+        }
+
+        let legacy = try JSON.decoder.decode(APIClient.ScheduledTask.self,
+                                             from: Data(#"{"id":"rt_old","title":"Legacy","prompt":"Daily report","repeat":"daily","time":"09:00","weekdays":[],"enabled":true}"#.utf8))
+        #expect(legacy.push == nil && !legacy.pushesOnlyAsked)
+        var legacyState = AssistantTaskEditor.EditorState(task: legacy)
+        legacyState.setRepeat(.interval)
+        #expect(legacyState.draft.push == nil && !legacyState.draft.pushesOnlyAsked)
+        #expect(try body(legacyState.taskForSave())["push"] == nil)
+
+        // Switching to asked and back to Every Run is still unchanged vs saved, so PUT omits push.
+        legacyState.setPush(APIClient.ScheduledTask.pushAsked)
+        legacyState.setPush("")
+        legacyState.draft.title = "Legacy renamed"
+        #expect(try body(legacyState.taskForSave())["push"] == nil)
+
+        // Switching legacy to asked includes push on PUT.
+        legacyState.setPush(APIClient.ScheduledTask.pushAsked)
+        #expect(try body(legacyState.taskForSave())["push"] as? String == "asked")
+
+        // Existing asked task keeps asked across repeat switches and omits push on PUT when unchanged.
+        let asked = try JSON.decoder.decode(APIClient.ScheduledTask.self,
+                                            from: Data(#"{"id":"rt_asked","title":"Watch","prompt":"Check","repeat":"daily","time":"09:00","weekdays":[],"enabled":true,"push":"asked"}"#.utf8))
+        var askedState = AssistantTaskEditor.EditorState(task: asked)
+        askedState.setRepeat(.once)
+        #expect(askedState.draft.pushesOnlyAsked)
+        #expect(try body(askedState.taskForSave())["push"] == nil)
+        askedState.setPush("")
+        #expect(try body(askedState.taskForSave())["push"] as? String == "")
+
+        // Hub feature gating: hubs without task_push hide Push on new tasks and legacy tasks, but still show it for existing asked tasks.
+        let withPush: Set<String> = [APIClient.ScheduledTask.pushFeature]
+        let withoutPush: Set<String> = []
+        #expect(AssistantTaskEditor.showsPush(hubFeatures: withPush, task: AssistantRoutineTemplate.blank))
+        #expect(AssistantTaskEditor.showsPush(hubFeatures: withPush, task: legacy))
+        #expect(AssistantTaskEditor.showsPush(hubFeatures: withPush, task: asked))
+        #expect(!AssistantTaskEditor.showsPush(hubFeatures: withoutPush, task: AssistantRoutineTemplate.blank))
+        #expect(!AssistantTaskEditor.showsPush(hubFeatures: withoutPush, task: legacy))
+        #expect(AssistantTaskEditor.showsPush(hubFeatures: withoutPush, task: asked))
+    }
+
     /// 17:00 is "17:00": the system's two-digit hour without AM/PM is 12-hour in a Chinese locale ("05:00").
     @Test func timesAre24Hour() {
         let d = Calendar.current.date(bySettingHour: 17, minute: 5, second: 0, of: .now)!
@@ -146,5 +287,148 @@ struct AssistantScheduleTests {
         #expect(AssistantRunText.detail(run(40 * 60)) == "晚了 40 分钟")
         #expect(AssistantRunText.detail(run(0, "failed")) == "offline")
         #expect(AssistantRunText.detail(run(0, manual: true)) == "手动运行")
+    }
+
+    @Test func scheduledRunPhaseClassifiesAllKnownUnknownAndLegacyValues() {
+        #expect(ScheduledRunPhase.resolve(phase: "accepted", status: "ok") == .accepted)
+        #expect(ScheduledRunPhase.resolve(phase: "running", status: "ok") == .running)
+        #expect(ScheduledRunPhase.resolve(phase: "unconfirmed", status: "ok") == .unconfirmed)
+        #expect(ScheduledRunPhase.resolve(phase: "succeeded", status: "ok") == .succeeded)
+        #expect(ScheduledRunPhase.resolve(phase: "failed", status: "failed") == .failed)
+        #expect(ScheduledRunPhase.resolve(phase: "skipped", status: "skipped") == .skipped)
+
+        // Unknown future phases stay unresolved and are never misclassified as succeeded or failed.
+        let future = ScheduledRunPhase.resolve(phase: "queued_remote", status: "ok")
+        #expect(future == .unknown("queued_remote"))
+        #expect(future.isUnresolved)
+        #expect(future.isUncertain)
+        #expect(!future.isConfirmedSuccess)
+        #expect(!future.isDefiniteFailure)
+
+        // delivery_unknown always yields .unconfirmed even if legacy status is ok/failed or phase is succeeded.
+        #expect(ScheduledRunPhase.resolve(phase: "succeeded", status: "ok", deliveryUnknown: true) == .unconfirmed)
+        #expect(ScheduledRunPhase.resolve(phase: nil, status: "failed", deliveryUnknown: true) == .unconfirmed)
+
+        // Absent phase falls back to legacy status; legacy ok is .legacyRan (not confirmed success) unless quiet.
+        let legacyOk = ScheduledRunPhase.resolve(phase: nil, status: "ok")
+        #expect(legacyOk == .legacyRan)
+        #expect(!legacyOk.isConfirmedSuccess && !legacyOk.isUnresolved && !legacyOk.isDefiniteFailure)
+        #expect(ScheduledRunPhase.resolve(phase: nil, status: "ok", quiet: true) == .succeeded)
+        #expect(ScheduledRunPhase.resolve(phase: "", status: "failed") == .failed)
+        #expect(ScheduledRunPhase.resolve(phase: "  ", status: "skipped") == .skipped)
+        #expect(ScheduledRunPhase.resolve(phase: nil, status: nil) == .unconfirmed)
+    }
+
+    @Test func runsBodyPrefersRunStatesAndFallsBackToLegacyRuns() throws {
+        let withRunStates = #"""
+        {
+          "runs": [
+            {"id":"r_done","kind":"routine","ref_id":"t1","title":"早报","due":"2026-12-05T09:00:00Z","at":"2026-12-05T09:00:02Z","status":"ok","phase":"succeeded","machine_id":"m1","session_id":"s_done"}
+          ],
+          "run_states": [
+            {"id":"r_acc","kind":"routine","ref_id":"t1","title":"早报","due":"2026-12-05T10:00:00Z","at":"2026-12-05T10:00:01Z","status":"ok","phase":"accepted","machine_id":"m1","session_id":"s_acc"},
+            {"id":"r_unk","kind":"routine","ref_id":"t2","title":"巡检","due":"2026-12-05T09:30:00Z","at":"2026-12-05T09:30:01Z","status":"failed","delivery_unknown":true,"origin_machine_id":"m_orig","origin_session_id":"s_orig"},
+            {"id":"r_fut","kind":"routine","ref_id":"t3","title":"汇总","due":"2026-12-05T09:15:00Z","at":"2026-12-05T09:15:01Z","status":"ok","phase":"verifying_remote"},
+            {"id":"r_done","kind":"routine","ref_id":"t1","title":"早报","due":"2026-12-05T09:00:00Z","at":"2026-12-05T09:00:02Z","status":"ok","phase":"succeeded","machine_id":"m1","session_id":"s_done"}
+          ]
+        }
+        """#
+        let decoded = try JSON.decoder.decode(APIClient.RunsBody.self, from: Data(withRunStates.utf8))
+        #expect(decoded.effectiveRuns.map(\.id) == ["r_acc", "r_unk", "r_fut", "r_done"])
+        #expect(decoded.effectiveRuns[0].resolvedPhase == .accepted)
+        #expect(decoded.effectiveRuns[1].resolvedPhase == .unconfirmed)
+        #expect(decoded.effectiveRuns[2].resolvedPhase == .unknown("verifying_remote"))
+        #expect(decoded.effectiveRuns[3].resolvedPhase == .succeeded)
+
+        // Legacy hub omits run_states: smoothly falls back to runs.
+        let legacyOnly = #"""
+        {
+          "runs": [
+            {"id":"r_leg","kind":"routine","ref_id":"t1","title":"早报","due":"2026-12-05T09:00:00Z","at":"2026-12-05T09:00:01Z","status":"ok","machine_id":"m1","session_id":"s1"}
+          ]
+        }
+        """#
+        let legacyDecoded = try JSON.decoder.decode(APIClient.RunsBody.self, from: Data(legacyOnly.utf8))
+        #expect(legacyDecoded.runStates == nil)
+        #expect(legacyDecoded.effectiveRuns.map(\.id) == ["r_leg"])
+        #expect(legacyDecoded.effectiveRuns[0].resolvedPhase == .legacyRan)
+    }
+
+    @Test func taskDecodesLastPhaseAndLastPhaseAtWithoutEncodingThem() throws {
+        let json = #"""
+        {"id":"rt_1","title":"早报","prompt":"写早报","repeat":"daily","time":"09:00","weekdays":[1,2,3,4,5],"enabled":true,
+         "machine_id":"m_orig","session_id":"s_orig",
+         "last_run":"2026-12-04T09:00:00Z","last_status":"ok","last_phase":"running","last_phase_at":"2026-12-05T09:00:05Z"}
+        """#
+        let task = try JSON.decoder.decode(APIClient.ScheduledTask.self, from: Data(json.utf8))
+        #expect(task.lastPhase == "running")
+        #expect(task.lastPhaseAt != nil)
+        #expect(task.effectiveLastRunAt == task.lastPhaseAt)
+        #expect(task.resolvedLastPhase == .running)
+
+        let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(task)) as! [String: Any]
+        #expect(body["last_phase"] == nil && body["last_phase_at"] == nil)
+
+        // Unresolved task summary with no execution session keeps its explicit source chat openable.
+        let summary = try #require(AssistantScheduleText.lastRun(task, fallbackMachine: "m_fallback"))
+        #expect(summary.phase == .running)
+        #expect(summary.chatTarget == .init(key: SessionKey(machineID: "m_orig", sessionID: "s_orig"), isSource: true))
+    }
+
+    @Test func runChatTargetPrefersExecutionChatAndNeverGuessesSourceMachine() {
+        let now = Date(timeIntervalSince1970: 1_796_463_000)
+        let exec = APIClient.ScheduleRun(id: "1", kind: "routine", refID: "t1", title: "早报", due: now, at: now, status: "ok",
+                                         machineID: nil, sessionID: "s_exec", phase: "running",
+                                         originMachineID: "m_orig", originSessionID: "s_orig")
+        #expect(exec.chatTarget(fallbackMachine: "m_fallback") == .init(key: SessionKey(machineID: "m_fallback", sessionID: "s_exec"), isSource: false))
+
+        let source = APIClient.ScheduleRun(id: "2", kind: "routine", refID: "t1", title: "早报", due: now, at: now, status: "failed",
+                                           deliveryUnknown: true, originMachineID: "m_orig", originSessionID: "s_orig")
+        #expect(source.chatTarget(fallbackMachine: "m_fallback") == .init(key: SessionKey(machineID: "m_orig", sessionID: "s_orig"), isSource: true))
+
+        // Missing origin_machine_id must not guess fallbackMachine for a source chat.
+        let incompleteSource = APIClient.ScheduleRun(id: "3", kind: "routine", refID: "t1", title: "早报", due: now, at: now, status: "failed",
+                                                     deliveryUnknown: true, originMachineID: nil, originSessionID: "s_orig")
+        #expect(incompleteSource.chatTarget(fallbackMachine: "m_fallback") == nil)
+    }
+
+    @Test func onlyConfirmedSucceededPhaseEarnsSuccessIconAndHonestDetail() {
+        let due = Date(timeIntervalSince1970: 1_000_000)
+        func make(_ phase: String?, status: String = "ok", deliveryUnknown: Bool? = nil, quiet: Bool? = nil,
+                  ownerSkipped: Bool? = nil, summary: String? = nil, error: String? = nil) -> APIClient.ScheduleRun {
+            APIClient.ScheduleRun(id: "id", kind: "routine", refID: "r", title: "早报", due: due, at: due, status: status,
+                                  error: error, phase: phase, deliveryUnknown: deliveryUnknown,
+                                  ownerSkipped: ownerSkipped, quiet: quiet, summary: summary)
+        }
+
+        let succeeded = make("succeeded")
+        #expect(AssistantRunText.symbol(succeeded).0 == Theme.Icon.successFilled)
+        #expect(AssistantRunText.detail(succeeded) == "已完成 · 准时")
+
+        let quietDone = make("succeeded", quiet: true, summary: "一切正常")
+        #expect(AssistantRunText.symbol(quietDone).0 == Theme.Icon.successFilled)
+        #expect(AssistantRunText.detail(quietDone) == "无事可报 · 一切正常")
+
+        for nonSuccess in [
+            make("accepted"),
+            make("running"),
+            make("unconfirmed"),
+            make("future_phase"),
+            make(nil, status: "ok"), // legacy ok
+            make("failed", status: "failed", error: "offline"),
+            make("skipped", status: "skipped", ownerSkipped: true),
+            make("succeeded", deliveryUnknown: true),
+        ] {
+            #expect(AssistantRunText.symbol(nonSuccess).0 != Theme.Icon.successFilled,
+                    "only confirmed succeeded should earn the success checkmark: \(nonSuccess.resolvedPhase)")
+        }
+
+        #expect(AssistantRunText.statusWord(make("accepted")) == "已接收")
+        #expect(AssistantRunText.statusWord(make("running")) == "运行中")
+        #expect(AssistantRunText.statusWord(make("unconfirmed")) == "结果未确认")
+        #expect(AssistantRunText.statusWord(make("future_phase")) == "结果未确认")
+        #expect(AssistantRunText.statusWord(make(nil, status: "ok")) == "已运行")
+        #expect(AssistantRunText.statusWord(make("skipped", status: "skipped", ownerSkipped: true)) == "已由你跳过")
+        #expect(AssistantRunText.detail(make("unconfirmed"), isSourceChat: true) == "结果未确认 · 打开来源对话")
     }
 }

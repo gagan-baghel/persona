@@ -190,3 +190,24 @@ func TestLimiterPerFamily(t *testing.T) {
 		t.Fatal("wait on a cancelled context went on")
 	}
 }
+
+// A limiter has the real rates unless unthrottledEnv is "1" (the extension manager's tests), which lifts every
+// family's.
+func TestLimiterUnthrottledOnlyByTheTestSwitch(t *testing.T) {
+	clk := &fakeClock{t: testNow}
+	for _, v := range []string{"", "0", "true"} {
+		t.Setenv(unthrottledEnv, v)
+		if l := newLimiter(clk.now); l.reserve(famSearch) != 0 || l.reserve(famSearch) != time.Second {
+			t.Fatalf("%s=%q: a second message search in the same instant does not wait 1 s", unthrottledEnv, v)
+		}
+	}
+	t.Setenv(unthrottledEnv, "1")
+	l := newLimiter(clk.now)
+	for fam := range familyRates {
+		for i := range 100 {
+			if d := l.reserve(fam); d != 0 {
+				t.Fatalf("unthrottled: %s request %d waits %v", fam, i, d)
+			}
+		}
+	}
+}

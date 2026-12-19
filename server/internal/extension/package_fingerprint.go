@@ -12,7 +12,7 @@ import (
 
 // packageFingerprint binds the preview to every staged path, mode and byte, not merely the permission digest.
 // Symlinks may resolve inside the package only; a changed executable, skill or prompt requires another preview.
-func packageFingerprint(root string) (string, error) {
+func packageFingerprint(root string, web webBundleSnapshots) (string, error) {
 	hash := sha256.New()
 	resolvedRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -56,7 +56,19 @@ func packageFingerprint(root string) (string, error) {
 			_, _ = io.WriteString(hash, "0:")
 		case info.Mode().IsRegular():
 			fmt.Fprintf(hash, "%d:", info.Size())
-			file, err := os.Open(path)
+			var file *os.File
+			if web.containsPath(name) {
+				file, err = openUnlinkedPackageFile(root, name)
+				if err == nil {
+					opened, statErr := file.Stat()
+					if statErr != nil || !opened.Mode().IsRegular() || !singlePackageLink(file, opened) {
+						_ = file.Close()
+						return webPackageError("invalid_path", name)
+					}
+				}
+			} else {
+				file, err = os.Open(path)
+			}
 			if err != nil {
 				return err
 			}

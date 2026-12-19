@@ -30,4 +30,17 @@ extension XCTestCase {
         wait(for: [done], timeout: 20)
         return try XCTUnwrap(out)
     }
+
+    /// The mock hub at `base` put back (`GET /mock/reset`) once this test ends, failed or not. A `defer` does not: a
+    /// failure under `continueAfterFailure = false` stops the test before it runs, and the next test met what this one
+    /// changed (the calm list's deleted to-dos, under every test after it).
+    func resetTodosMockAfter(_ base: URL) {
+        addTeardownBlock {
+            var request = URLRequest(url: base.appending(path: "mock/reset"))
+            request.setValue("Bearer mock", forHTTPHeaderField: "Authorization")
+            let done = XCTestExpectation(description: "mock/reset")
+            URLSession.shared.dataTask(with: request) { _, _, _ in done.fulfill() }.resume()
+            _ = XCTWaiter().wait(for: [done], timeout: 20)
+        }
+    }
 }

@@ -8,12 +8,16 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / 'scripts/deploy/deploy.sh'
-BASH = shutil.which('bash') or '/bin/bash'
+BASH = host_bash.bash_path() or '/bin/bash'
 
 UNAME = '''#!%s
 printf '%%s\\n' "$*" >> "$CALLS"
@@ -136,13 +140,17 @@ class DeployBuildsEveryPlatformTests(unittest.TestCase):
         # "Redeploy" takes the node binary from the hub's bin/nodes, so the hub needs every platform a node can run.
         text = DEPLOY.read_text()
         self.assertIn('PLATFORMS=(linux-amd64 linux-arm64 darwin-amd64 darwin-arm64)', text)
-        build = text.index('for plat in "${PLATFORMS[@]}"; do\n  for p in ')
-        loop = text[build:text.index('\ndone\n', build)]
+        build = text.index('for plat in "${PLATFORMS[@]}"; do\n    for p in ')
+        loop = text[build:text.index('\n  done\n', build)]
         # Every program a node, a manager or a switch to Persona Link runs is built for every platform, and each build is
         # one of the packages the hub gets.
-        self.assertIn('for p in personad persona-node persona-manager persona-link; do\n'
-                      '    GOOS=${plat%-*} GOARCH=${plat#*-}', loop)
-        self.assertIn('-o "bin/$p-$plat" "./cmd/$p"\n    PACKAGES+=("$p-$plat")', loop)
+        self.assertIn('for p in personad persona-node persona-manager persona-link; do', loop)
+        self.assertIn('GO_BUILD_OS+=("${plat%-*}")', loop)
+        self.assertIn('GO_BUILD_ARCH+=("${plat#*-}")', loop)
+        self.assertIn('GO_BUILD_OUT+=("bin/$p-$plat")', loop)
+        self.assertIn('GO_BUILD_PKG+=("./cmd/$p")', loop)
+        self.assertIn('PACKAGES+=("$p-$plat")', loop)
+        self.assertIn('GOOS="${GO_BUILD_OS[$idx]}" GOARCH="${GO_BUILD_ARCH[$idx]}" CGO_ENABLED=0', text)
         self.assertIn('PACKAGES+=("$p-$plat.exe")', text)
         # The hub publishes them with the same publisher as its own updates (update.PublishPackages), from a private
         # staging directory: it lands each binary whole, its old version file gone first and the new one written last
@@ -160,8 +168,8 @@ class DeployBuildsEveryPlatformTests(unittest.TestCase):
         # says the hub's (devices/connector_package.go): it is built for every platform and is one of the packages the
         # hub's publisher lands with its version file (update.PublishPackages).
         text = DEPLOY.read_text()
-        build = text.index('for plat in "${PLATFORMS[@]}"; do\n  for p in ')
-        loop = text[build:text.index('\ndone\n', build)]
+        build = text.index('for plat in "${PLATFORMS[@]}"; do\n    for p in ')
+        loop = text[build:text.index('\n  done\n', build)]
         self.assertIn(' persona-link; do', loop.splitlines()[1])
         self.assertIn('PACKAGES+=("$p-$plat")', loop)
         self.assertIn('hub publish-packages', text[text.index('tar -C bin -cf - "${PACKAGES[@]}"'):])
@@ -169,15 +177,15 @@ class DeployBuildsEveryPlatformTests(unittest.TestCase):
     def test_the_hub_and_the_nodes_do_not_pick_a_build_from_os_alone(self):
         text = DEPLOY.read_text()
         self.assertNotIn('[ "$os" = darwin ] && echo arm64', text)
-        self.assertIn('hub_plat=$(machine_platform "$t")', text)
+        self.assertIn('hub_plat=$(machine_platform "$HUB")', text)
         self.assertIn('plat=$(machine_platform "$t"); then', text)
         # An unreachable machine is still skipped without failing the run; only a platform without a build fails it.
         self.assertIn('echo "$t: unreachable, skipped" >&2', text)
 
     def test_deploy_prepares_owned_build_outputs_before_building(self):
         text = DEPLOY.read_text()
-        prepare = text.index('\nprepare_build_outputs\n')
-        build = text.index('for plat in "${PLATFORMS[@]}"; do\n  for p in ')
+        prepare = text.index('\n  prepare_build_outputs\n')
+        build = text.index('for plat in "${PLATFORMS[@]}"; do\n    for p in ')
         self.assertLess(prepare, build)
         install = text[text.index('install_program() {'):text.index('\n}\n', text.index('install_program() {'))]
         self.assertIn('prepare_build_output "$bin"', install)

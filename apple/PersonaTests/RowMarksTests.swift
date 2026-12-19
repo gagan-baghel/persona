@@ -75,7 +75,8 @@ struct RowMarksTests {
                              options: .regularExpression) != nil)
         #expect(source.range(of: #"id: "sidebar-inbox", count: InboxStore.shared.unreadCount,\s+badgeLook: \.needs"#,
                              options: .regularExpression) != nil)
-        #expect(source.contains("plainAction(title, symbol, id: id, count: count, badgeLook: badgeLook"))
+        // Both styles draw the one badge `action` builds from its look: the plain style gets it from actionWithBadge (#21739).
+        #expect(source.contains("plainActionWithBadge(title, symbol, id: id, selected: selected, run: run, badge: badge)"))
         #expect(source.components(separatedBy: "CountBadge(count: count, look: badgeLook)").count == 3)
     }
 }

@@ -2,8 +2,9 @@ import PersonaWire
 import SwiftUI
 
 /// The review meeting under the pages (docs/assistant/weekly-review.md "Meeting", #19126): the times the hub offers as
-/// buttons, Just the Document and Skip This Week; once booked, the time and Change. A pick is one tap: the hub books
-/// (or moves) the meeting's to-do and answers the review, which replaces the one shown.
+/// buttons, Just the Document and Skip This Week; once booked, the time, Call Me Now (#19127: Persona calls at once)
+/// and Change, and what came of the booked time's call. A pick is one tap: the hub books (or moves) the meeting's
+/// to-do, or rings, and answers the review, which replaces the one shown.
 struct WeeklyReviewMeetingBar: View {
     let review: WeeklyReview
     let picking: String?
@@ -27,6 +28,14 @@ struct WeeklyReviewMeetingBar: View {
                     }
                 }
                 HStack(spacing: Theme.Space.l) {
+                    if state == .booked, !changing, !Self.onCall(meeting.call) {
+                        Button {
+                            send(.init(choice: .call), key: "call")
+                        } label: {
+                            if picking == "call" { ProgressView() } else { Text("Call Me Now").lineLimit(1) }
+                        }
+                        .accessibilityIdentifier("weekly-review-call-now")
+                    }
                     if state == .booked, !changing, !slots.isEmpty {
                         Button(String(localized: "Change Time")) { changing = true }
                     }
@@ -80,11 +89,23 @@ struct WeeklyReviewMeetingBar: View {
 
     private static var offer: String { String(localized: "Go through it with Persona? Pick a time:") }
 
+    /// Persona is ringing, or the owner is on the call: no second call.
+    private static func onCall(_ call: WeeklyReviewMeetingCall?) -> Bool { call == .ringing || call == .answered }
+
     private static func lead(_ state: WeeklyReviewMeetingState, _ m: WeeklyReviewMeeting, slots: [String]) -> String {
         switch state {
         case .booked:
             guard let at = m.at else { return offer }
-            return String(localized: "Meeting \(WeeklyReviewText.meetingTime(at)), on your to-do calendar.",
+            let time = WeeklyReviewText.meetingTime(at)
+            switch m.call {
+            case .ringing: return String(localized: "Persona is calling you now.")
+            case .answered: return String(localized: "You're on the call with Persona.")
+            case .missed: return String(localized: "You missed Persona's call at \(time). Have Persona call now, or pick another time.",
+                                        comment: "Weekly review: the booked meeting's time, whose call went unanswered")
+            case .ended: return String(localized: "Meeting held \(time).", comment: "Weekly review: the booked meeting's time, its call over")
+            default: break
+            }
+            return String(localized: "Meeting \(time), on your to-do calendar.",
                           comment: "Weekly review: the booked meeting's time")
         case .document: return String(localized: "Just the document this week. Changed your mind? Pick a time:")
         case .skipped: return String(localized: "No meeting this week. Changed your mind? Pick a time:")

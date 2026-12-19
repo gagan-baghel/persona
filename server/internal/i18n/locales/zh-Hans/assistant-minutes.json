@@ -1,6 +1,12 @@
 {
   "ready_title": "会议纪要整理好了",
   "ready_body": "{name} · 决定 {decisions} 条 · 建议待办 {actions} 条",
+  "failed_title": "会议纪要生成失败",
+  "failed_body": "{name} · {reason}，可在录音详情页重新生成。",
+  "failed_reason_truncated": "模型输出超出长度上限",
+  "failed_reason_timeout": "模型多次响应超时",
+  "failed_reason_refused": "模型拒绝生成纪要",
+  "failed_reason_unusable": "模型返回内容无法整理为纪要",
   "no_recording": "没有这条录音。",
   "incomplete": "转写还没完成，完成后再整理纪要。",
   "todo_forbidden": "这台设备不能创建待办。",

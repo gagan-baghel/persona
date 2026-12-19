@@ -42,7 +42,7 @@ struct ProviderComputersPage: View {
             if old?.legacyScope == true {
                 Section {
                     Label {
-                        Text("Saved before computer scopes existed: it still runs on every computer, work ones included, and each keeps a copy of the key. Changing anything here and saving makes the scope what you set.")
+                        Text("Saved before computer scopes existed: it still runs on every computer, and each keeps a copy of the key. Changing anything here and saving makes the scope what you set.")
                             .font(Theme.Font.label).foregroundStyle(.secondary)
                     } icon: {
                         ThemedIcon(Theme.Icon.info).foregroundStyle(Theme.accent)
@@ -52,7 +52,6 @@ struct ProviderComputersPage: View {
             }
             shareSection
             if scope.share == .selected { selectedSection }
-            if scope.share == .all { workSection }
             if scope.share != .none { deliverySections }
             keysSection
         }
@@ -83,7 +82,7 @@ struct ProviderComputersPage: View {
         } footer: {
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 switch scope.share {
-                case .all: Text("Every computer you've confirmed as yours. Work computers only when you add them.")
+                case .all: Text("Every computer you've confirmed as yours.")
                 case .selected: Text("Only the computers ticked below. The others don't see it at all.")
                 case .none: Text("No computer gets the key. It stays on the hub, which still uses it for direct API calls like triage and translation.")
                 }
@@ -100,7 +99,7 @@ struct ProviderComputersPage: View {
             if ids.isEmpty {
                 Text("No computers are connected to the hub yet.").font(Theme.Font.label).foregroundStyle(.secondary)
             }
-            ForEach(ids, id: \.self) { id in machineRow(id, work: false) }
+            ForEach(ids, id: \.self) { id in machineRow(id) }
         } header: {
             Text("Computers")
         } footer: {
@@ -108,25 +107,12 @@ struct ProviderComputersPage: View {
         }
     }
 
-    @ViewBuilder private var workSection: some View {
-        let ids = ProviderScopeForm.addableWork(machines, added: scope.work)
-        if !ids.isEmpty {
-            Section {
-                ForEach(ids, id: \.self) { id in machineRow(id, work: true) }
-            } header: {
-                Text("Work Computers")
-            } footer: {
-                Text("The ones you tick get it too.")
-            }
-        }
-    }
-
     /// A computer to tick: its name, and whether it is offline or still waiting for you to confirm it.
-    private func machineRow(_ id: String, work: Bool) -> some View {
-        let on = work ? scope.work.contains(id) : scope.machines.contains(id)
+    private func machineRow(_ id: String) -> some View {
+        let on = scope.machines.contains(id)
         let m = machine(id)
         return CheckRow(on: on, title: name(id), id: "computers.machine.\(id)") {
-            scope.toggle(id, work: work)
+            scope.toggle(id)
             Haptics.tap()
         } content: {
             Text(name(id)).font(Theme.Font.body).foregroundStyle(.primary).lineLimit(1)
@@ -168,7 +154,7 @@ struct ProviderComputersPage: View {
         let rows = scope.keyRows(machines, stored: stored)
         if !rows.isEmpty {
             Section {
-                DisclosureGroup(isExpanded: $keysOpen) {
+                DisclosureSection(isExpanded: $keysOpen) {
                     ForEach(rows, id: \.self) { id in keyRow(id) }
                 } label: {
                     HStack {
@@ -244,8 +230,7 @@ struct ProviderComputersRow: View {
             ProviderComputersPage(scope: $scope, old: old, kind: kind, agent: agent, assign: assign)
         } label: {
             LabeledContent(String(localized: "Computers")) {
-                Text(scope.rowSummary(legacy: old?.legacyScope == true && scope == ProviderScopeForm(view: old),
-                                      name: { id in requestScope.machines(model).first { $0.id == id }?.name ?? id }))
+                Text(scope.rowSummary(name: { id in requestScope.machines(model).first { $0.id == id }?.name ?? id }))
                 .foregroundStyle(scope.problem == nil ? Color.secondary : Theme.danger)
             }
             .lineLimit(1)

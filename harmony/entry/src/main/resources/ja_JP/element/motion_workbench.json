@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "fold_posture_wide_workbench",
+      "value": "ワイドワークベンチ"
+    },
+    {
+      "name": "settings_appearance_haptics_title",
+      "value": "触覚フィードバック"
+    },
+    {
+      "name": "settings_appearance_haptics_note",
+      "value": "タップ、切り替え、確認時に繊細な触覚フィードバックを返します。"
+    }
+  ]
+}

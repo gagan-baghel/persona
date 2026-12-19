@@ -2,7 +2,7 @@
   "label": "Paste a configuration",
   "hint": "A shell alias or export lines, a .env file, Claude Code's settings.json, a curl command, a provider's JSON or an import link. It's read when you stop typing, and nothing is saved until you press Save.",
   "reading": "Reading…",
-  "hub_old": "Couldn't read the text: the hub needs an update first. What you pasted is kept.",
+  "hub_old": "Couldn't read the text: the Persona server needs an update first. What you pasted is kept.",
   "read_failed": "Couldn't read the text: {error}. What you pasted is kept.",
   "format_shell": "Read as shell settings.",
   "format_settings": "Read as Claude Code's settings.json.",
@@ -29,6 +29,6 @@
   "link_paste_instead": "Paste something else",
   "link_reading": "Reading the link…",
   "link_nothing": "Nothing in this link can be added.",
-  "link_hub_old": "This hub can't open import links yet. Update it, then open the link again.",
+  "link_hub_old": "This Persona server can't open import links yet. Update it, then open the link again.",
   "link_read_failed": "Couldn't read the link: {error}."
 }

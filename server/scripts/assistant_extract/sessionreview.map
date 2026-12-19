@@ -1,0 +1,97 @@
+# The independent session review's component mappings (internal/assistant/sessionreview, #7891): an explicit read-only
+# review of one Agent session's change, started from the session's menu in a disposable snapshot; its acknowledged book
+# (the assistant.session_reviews setting, written with CAS), its two routes, the tick that times out, samples and
+# finishes running reviews and expires unanswered cards, the turn end that finishes a reviewer's run, and the result
+# card's Send and Dismiss. Replay it from server/ on the commit before the move, after the three preparation commits
+# (give the book take and release; put the root's side apart in sessionreview_wire.go; reach the review from the root's
+# tests through agents_session_review_hooks.go):
+#   go run ./scripts/assistant_extract -tests -export-members \
+#     -set agents_session_review.go,agents_session_review_cards.go,agents_session_review_hooks.go \
+#     -state sessionReviews -field zzsessionreview -to internal/assistant/sessionreview \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/sessionreview.map rewrite
+# Then the hand edits, which the move's commit lists: s.zzsessionreview.X becomes s.sessionReviewComp().X
+# (sessionreview_wire.go makes the component on first use, in the Service's sessionReviews field, a sessionReviewRef
+# that replaces the book on its line); the generated zzsessionreview_wire.go folds into sessionreview_wire.go, whose
+# adapter embeds platform.Routes beside platform.Base and answers AnswerRefusal, AwaitListed, FleetMachine and
+# ResolveAnswer itself (the preparation's sessionReviewAnswerRefusal, awaitListedSessionReview, sessionReviewMachine
+# and resolveSessionReviewAnswer go), builds the reviewer's launchCustodyMeta (origin sourceReview) in StartResolved,
+# which takes the parent machine and session, and answers StoppedAgent with the root's stoppedAgent;
+# sessionreview/host.go (the package doc, the layer, the Host with platform.Routes, StartResolved's narrow signature
+# and StoppedAgent, Component and New); the hooks file becomes hooks.go with its own header; shared.go (the copies of
+# errGone, errText and randomHex, and settingComparer for standingCASStore, each naming the root file it copies);
+# every method's receiver is s, as the root's was (the replay names it c where the body has no c of its own); the
+# unused sessionReviewTimeout goes; doc comments on the exported names. The replay's rewrites of the root's callers are
+# undone, so card_nonowner_route.go, fleet_events.go, fleet_ix.go, fleet_ix_own.go, fleet_ix_test.go,
+# question_persistence.go, schedule_busy_manager_card_test.go, supervise_autoreview.go, supervise_signals.go, tools.go,
+# views_wire.go and service.go's calls stay as they are: sessionreview_wire.go keeps the forwarders
+# sessionReviewRecords, sessionReviewTick, sessionReviewTurnEnded, sessionReviewRoutes, sessionReviewPossible,
+# sessionReviewResolve and sessionReviewAction, the alias sessionReview, the constants sessionReviewTool and
+# sessionReviewRunning, and newSessionReviewUUID (aside.go's; it went when the side chats moved into
+# internal/assistant/aside, which calls codereview.NewUUID). The root's tests keep the forwarders and the alias where
+# they used them, and take the hooks through s.sessionReviewComp().
+#
+# What stays in the root, and why (sessionreview_wire.go): sessionReviewInteractions, which keeps the review cards the
+# fleet's book already published when the review book cannot be read (fleetBook, pending); startListedReviewWaiter,
+# which lists a card among the phone's asks under the publish lock and the fleet's ask lock and hands back its waiter
+# (askedOne), behind the Host's AwaitListed; and the root's own errors a review card refuses an answer with
+# (errInvalidEditedAnswer, errInvalidSenderSelection), which the card routes and the root's tests compare by identity.
+# The root's tests (agents_session_review*_test.go, outbound_sender_protocol_test.go, approval_snapshot_order_test.go
+# and the fixture in testkit_fleet_test.go) run the review through the whole Service and stay; what they take of the
+# book's state is in hooks.go.
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host awaitListedSessionReview AwaitListed
+host sessionReviewAnswerRefusal AnswerRefusal
+host sessionReviewMachine FleetMachine
+host resolveSessionReviewAnswer ResolveAnswer
+host storeInstalled StoreInstalled
+host models Models
+
+# Root objects: shared packages, and the component's own copies of the root's small helpers (shared.go, each naming
+# the root file it copies).
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident answerLanguage answerlang.Of github.com/nwverse/persona/server/internal/assistant/answerlang
+ident clipMiddle textfmt.ClipMiddle github.com/nwverse/persona/server/internal/textfmt
+ident stoppedAgent s.host.StoppedAgent
+ident errGone errGone
+ident errText errText
+ident randomHex randomHex
+ident standingCASStore settingComparer
+
+# What the rest of the package uses of the set, under the component's names.
+export sessionReview Review
+export sessionReviewTool Tool
+export sessionReviewRunning Running
+export sessionReviewPending Pending
+export errSessionReviewStore ErrStore
+export collectPendingReviewCards PendingCards
+export sessionReviewRecords Records
+export sessionReviewForAnswer ForAnswer
+export sessionReviewTick Tick
+export sessionReviewPossible Possible
+export sessionReviewResolve Resolve
+export sessionReviewAction Action
+export sessionReviewTurnEnded TurnEnded
+export sessionReviewRoutes Routes
+
+# The test hooks (agents_session_review_hooks.go, which becomes hooks.go): what only the root's integration tests take
+# of it.
+export sessionReviewSettingKey BookSettingKey
+export sessionReviewPrefixForTest ReviewIDPrefix
+export sessionReviewSendAnswer ReviewAnswerSend
+export sessionReviewDelivered ReviewDeliverySent
+export sessionReviewStateSent ReviewStateSent
+export sessionReviewStateDismissed ReviewStateDismissed
+export errSessionReviewConflictForTest ErrBookConflict
+export sessionReviewDocumentForTest BookDocument
+export sessionReviewForgetLoaded ForgetLoadedForTest
+export sessionReviewTakingCount TakingCountForTest
+export sessionReviewAddForTest AddForTest
+export sessionReviewFailForTest FailForTest
+export sessionReviewFinishForTest FinishForTest
+export sessionReviewFinishAnswerForTest FinishAnswerForTest
+export sessionReviewByIDForTest ByIDForTest
+export sessionReviewRunningOnForTest RunningOnForTest

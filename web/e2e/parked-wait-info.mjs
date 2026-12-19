@@ -41,12 +41,22 @@ const tasks = [
 const waitingOrder = ["wait-person", "wait-review", "wait-date", "wait-legacy", "wait-unrecorded-review"];
 const reads = [], writes = [], forbidden = [], cases = [];
 const sid = "demo-main";
+const manager = "assistant";
+const personTask = tasks.find(task => task.id === "wait-person");
+const reason = personTask.supervision.parked.reason;
+const taskRow = {
+  id: personTask.id, title: personTask.title, manager, updated_at: personTask.updated_at, phase: "waiting",
+  wait: { kind: "external", reason, until: personTask.supervision.parked.until },
+};
+const taskDetail = { ...personTask, ...taskRow, notes: "", quiet: false, done_at: null };
 const api = async (route) => {
   const req = route.request(), path = new URL(req.url()).pathname.replace(/^\/api\/v1/, "");
   if (req.method() !== "GET") {
     writes.push({ method: req.method(), path });
-    // The pre-existing Today-card refresh is mocked too; no model or real hub is contacted.
-    if (!/\/(?:read|seen)$/.test(path) && path !== "/assistant/conversations/demo-main/today") {
+    const profile = req.method() === "PUT" && path === "/assistant" ? req.postDataJSON() : undefined;
+    const zoneSync = typeof profile?.timezone === "string" && Object.keys(profile).length === 1;
+    // Mock startup profile sync and the Today-card refresh alongside read marks.
+    if (!zoneSync && !/\/(?:read|seen)$/.test(path) && path !== "/assistant/conversations/demo-main/today") {
       forbidden.push({ method: req.method(), path });
       await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "unexpected write in isolated fixture" }) }); return;
     }
@@ -64,6 +74,8 @@ const api = async (route) => {
   else if (path === "/interactions") body = { interactions: [] };
   else if (path === "/assistant") body = { machine_id: "demo", main: sid, conversations: [session], tasks: [], memory: [] };
   else if (path === "/todos") body = { todos: tasks };
+  else if (path === "/tasks") body = { tasks: [taskRow], counts: { open: 1, closed: 0, needs_you: 0 } };
+  else if (path === `/tasks/${taskRow.id}`) body = { task: taskDetail, criteria: [], rounds: [], decisions: [] };
   else if (path === "/assistant/repositories") body = { manager: req.headers()["x-persona-manager"] || "assistant", catalog_revision: 0, repositories: [] };
   else if (/^\/todos\/[^/]+\/repositories$/.test(path)) body = { schema_version: 1, manager: req.headers()["x-persona-manager"] || "assistant", todo_id: path.split("/")[2], revision: 0, repositories: [] };
   else if (path === `/sessions/demo/${sid}`) body = { session };
@@ -71,7 +83,9 @@ const api = async (route) => {
   else if (path.endsWith("/items")) body = { items: [], has_more: false };
   else if (path === "/extensions/ui") body = { slots: [] };
   else if (path === "/extensions") body = { extensions: [] };
-  else if (path === "/managers") body = { managers: [] };
+  else if (path === "/managers") body = { default: manager, managers: [
+    { id: manager, name: "Assistant", online: true, tasks_contracts_v1: true, module_features: ["modules"] },
+  ] };
   await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
 };
 const browserPromise = chromium.launch({ executablePath: flag("--chromium") || "/usr/bin/chromium", headless: true });
@@ -91,13 +105,13 @@ try {
     await context.addInitScript(({ theme, lang, size }) => {
       localStorage.setItem("persona.token", "synthetic-demo-token"); localStorage.setItem("persona.language", lang);
       localStorage.setItem("persona.theme", theme); localStorage.setItem("persona.text-size", size);
-      localStorage.setItem("persona.todos.view", "list"); localStorage.setItem("persona.todos.grouping", "status");
       // The isolated test clipboard never reads or overwrites the desktop user's clipboard.
       window.__testClipboard = "";
       Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async text => { window.__testClipboard = text; } } });
     }, { theme: mode.theme, lang: mode.lang, size: mode.size });
     await context.route("**/*", async route => {
       const url = new URL(route.request().url());
+      if (url.href === contact.url) { await route.fulfill({ contentType: "text/plain", body: "Synthetic contact" }); return; }
       if (url.origin !== origin.origin) { await route.abort(); return; }
       if (url.pathname.startsWith("/api/v1/")) { await api(route); return; }
       await route.continue();
@@ -117,10 +131,12 @@ try {
       await page.goto(`${base}/`);
       await page.evaluate(() => document.fonts.ready);
       const running = page.locator('[data-tray-entry="running"]'); await running.waitFor();
-      const grouped = await page.locator('[data-tray-entry="parked"]').count() > 0;
       // Let startup effects finish their synthetic responses before measuring the local-only tray interaction.
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await page.waitForLoadState("networkidle");
+      const parked = page.locator('[data-tray-entry="parked"]');
+      if (!baseline) await parked.waitFor();
+      const grouped = await parked.count() > 0;
       const preReadCount = reads.length;
       const feedback = await page.evaluate(async (key) => {
         const start = performance.now();
@@ -168,7 +184,7 @@ try {
       const foregroundText = await foreground.innerText();
       assert.deepEqual({
         foregroundNextCheck: foregroundText.includes(nextCheckLabel),
-        foregroundParkedLine: foregroundText.includes({ en: "Parked until", "zh-Hans": "搁置到", ja: "まで保留" }[mode.lang]),
+        foregroundParkedLine: foregroundText.includes({ en: "Waiting until", "zh-Hans": "等待至", ja: "まで待機" }[mode.lang]),
         foregroundChips: await foreground.locator("[data-task-todo-state]").count(),
         idleNextCheck: (await idle.innerText()).includes(nextCheckLabel),
         idleChips: await idle.locator("[data-task-todo-state]").count(),
@@ -191,10 +207,43 @@ try {
       assert((await person.locator("[data-wait-wake]").innerText()).includes("They confirm a date"));
       assert((await person.locator("[data-wait-reason]").innerText()).includes("design team"));
       if (mode.view === "phone") {
-        for (const control of ["[data-wait-contact]", "[data-wait-toggle]", '[data-testid="wait-reminder"]']) {
-          const box = await person.locator(control).boundingBox();
-          assert(box && box.width >= 44 && box.height >= 44, `touch control ${control} has a 44px target`);
-        }
+        assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches && navigator.maxTouchPoints > 0));
+        const toggle = person.locator("[data-wait-toggle]");
+        const contactLink = person.locator("[data-wait-contact]");
+        await toggle.scrollIntoViewIfNeeded();
+        const [toggleBox, contactBox] = await Promise.all([toggle.boundingBox(), contactLink.boundingBox()]);
+        assert(toggleBox && contactBox);
+        const centerDistancePx = contactBox.y + contactBox.height / 2 - (toggleBox.y + toggleBox.height / 2);
+        await person.evaluate((row) => {
+          row.addEventListener("click", (event) => {
+            const control = event.target.closest("[data-wait-contact], [data-wait-toggle]");
+            if (!control) return;
+            const contactHit = control.hasAttribute("data-wait-contact");
+            window.__waitTouch = { target: contactHit ? "contact" : "toggle", trusted: event.isTrusted, x: event.clientX, y: event.clientY };
+          }, true);
+        });
+        const tap = async (control, offsetY = 0) => {
+          const box = await control.boundingBox();
+          assert(box);
+          await page.evaluate(() => { window.__waitTouch = null; });
+          await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2 + offsetY);
+          const hit = await page.evaluate(() => window.__waitTouch);
+          assert.equal(hit?.trusted, true, `expected a trusted touch ${offsetY}px below the control center`);
+          return hit;
+        };
+        const [contactPopup, contactHit] = await Promise.all([page.waitForEvent("popup"), tap(contactLink)]);
+        assert.equal(contactHit.target, "contact");
+        await contactPopup.waitForURL(contact.url);
+        await contactPopup.close();
+        assert.equal(await person.getAttribute("data-wait-collapsed"), "false");
+        const edge = await tap(toggle, 21);
+        const collapsed = await person.getAttribute("data-wait-collapsed");
+        console.log(`TOUCH ${stem} ${JSON.stringify({ centerDistancePx, contactHit, edge, collapsed })}`);
+        assert.equal(edge.target, "toggle", "a tap 21px below the toggle center must not activate the contact link");
+        assert.equal(collapsed, "true", "the lower edge tap collapses the panel");
+        assert(centerDistancePx >= 44, "the two 44px targets must not overlap vertically");
+        assert.equal((await tap(toggle)).target, "toggle");
+        assert.equal(await person.getAttribute("data-wait-collapsed"), "false");
       }
       await person.scrollIntoViewIfNeeded();
       await shot("progress");
@@ -204,7 +253,7 @@ try {
       await dialog.locator("textarea").fill("Edited synthetic reminder draft");
       const words = {
         en: { copy: "Copy draft", cancel: "Cancel", all: "All" },
-        "zh-Hans": { copy: "复制话术", cancel: "取消", all: "全部" },
+        "zh-Hans": { copy: "复制草稿", cancel: "取消", all: "全部" },
         ja: { copy: "下書きをコピー", cancel: "キャンセル", all: "すべて" },
       }[mode.lang];
       await shot("draft");
@@ -231,33 +280,19 @@ try {
       assert.equal(await unknown.locator("[data-wait-age]").getAttribute("title"), null, "poll time is not a wait start");
       await review.scrollIntoViewIfNeeded();
       await shot("pr");
-      await page.locator(".assistant-action-tray").getByRole("button", { name: words.all, exact: true }).click();
-      const board = page.locator('[data-testid="task-board"]');
-      await board.locator('[data-task-wait-info="wait-person"]').waitFor();
-      assert.equal(await board.locator("[data-task-wait-info]").count(), 5);
-      assert.equal(await board.locator('[data-wait-collapsed="true"]').count(), 5);
-      assert.deepEqual(await board.locator("[data-task-wait-info]").evaluateAll(rows => rows.map(row => row.dataset.taskWaitInfo)), waitingOrder);
-      assert.equal(await board.locator('[data-task-wait-info="wait-active"]').count(), 0);
-      await shot("all");
-      await page.goto(`${base}/todos`);
-      const rows = page.locator("[data-todo]");
-      await rows.locator('[data-task-wait-info="wait-person"]').waitFor();
-      assert.equal(await rows.locator("[data-task-wait-info]").count(), 5);
-      assert.equal(await rows.locator('[data-wait-collapsed="true"]').count(), 5);
-      assert.deepEqual(await rows.locator("[data-task-wait-info]").evaluateAll(rows => rows.map(row => row.dataset.taskWaitInfo)), waitingOrder);
-      await rows.locator('[data-task-wait-info="wait-legacy"] [data-wait-toggle]').click();
-      assert.equal(await rows.locator('[data-task-wait-info="wait-legacy"] [data-wait-contact-missing]').count(), 1);
-      assert.equal(await rows.locator('[data-task-wait-info="wait-active"]').count(), 0);
-      await shot("todos");
-      await page.locator('[data-todo="wait-person"] [data-wait-target]').click();
-      const details = page.locator('[data-testid="review-checklist"] [data-task-wait-info="wait-person"]');
-      await details.locator("[data-wait-request]").waitFor({ state: "visible" });
-      assert.equal(await details.locator("[data-wait-contact]").getAttribute("href"), contact.url);
-      assert.equal(await details.locator("[data-wait-age]").getAttribute("title"), firstContact.sent_at);
+      await page.locator(".assistant-action-tray").getByTestId("tray-all-tasks").click();
+      await page.waitForURL(url => url.pathname === "/tasks");
+      const row = page.getByTestId("tasks-flat-list").locator(`[data-task-row="${taskRow.id}"]`);
+      await row.getByText(taskRow.title, { exact: true }).waitFor();
+      await shot("tasks");
+      await row.press("Enter");
+      await page.waitForURL(url => url.pathname === `/tasks/${taskRow.id}`);
+      const details = page.getByTestId("task-detail-wait-banner");
+      await details.getByText(reason, { exact: true }).waitFor();
       await details.scrollIntoViewIfNeeded();
       await shot("details");
       assert.deepEqual(errors, []);
-      cases.push({ ...mode, grouped, progress: true, prTray: true, all: 5, todos: 5, screenshots: 7, feedbackMs: feedback.ms,
+      cases.push({ ...mode, grouped, progress: true, prTray: true, taskDetail: true, screenshots: 6, feedbackMs: feedback.ms,
         readyMs, extraMetadataGets, draftWrites, elapsedMs: Math.round(performance.now() - started) });
     } catch (error) {
       await page.screenshot({ path: join(shots, `${stem}-failed.png`) }).catch(() => {});

@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // The lane experiment of #10660. One computer's node connection runs over a slow link (netshape) while it carries a
@@ -396,6 +397,7 @@ func TestLaneBench(t *testing.T) {
 // closed nor holds an interactive call for long. Without lanes the transfer takes about 7 s and the interactive calls
 // made meanwhile wait for its end (p95 near 7 s); with them they take about a round trip.
 func TestLaneBenchShort(t *testing.T) {
+	testkit.Slow(t, "the lane experiment over a shaped link, scaled down to seconds")
 	b := laneBench{link: netshape.Config{Rate: 100_000, Delay: 50 * time.Millisecond, Queue: 64 << 10}, size: 512 << 10,
 		interactiveEvery: 200 * time.Millisecond, measureEvery: time.Second, tail: 3}
 	r := runLaneBench(t, b, true)

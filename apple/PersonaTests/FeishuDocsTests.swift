@@ -221,10 +221,52 @@ struct FeishuDocsTests {
         #expect(FeishuDocsColor.background("rgba(0,0,0,0)") == nil)
     }
 
-    @Test func errorCodesFromBothShapes() {
-        #expect(FeishuDocsFailure.code(from: Data(#"{"error":{"code":"DOCUMENT_EXPORT_FORBIDDEN","message":"x"}}"#.utf8)) == "DOCUMENT_EXPORT_FORBIDDEN")
-        #expect(FeishuDocsFailure.code(from: Data(#"{"error":"lark: bad path"}"#.utf8)) == "lark: bad path")
-        #expect(FeishuDocsFailure(status: 422, code: "DOCUMENT_FORMAT_UNSUPPORTED").errorDescription?.contains("暂不支持") == true)
-        #expect(FeishuDocsFailure(status: 504, code: nil).errorDescription?.contains("稍后") == true)
+    @Test func nestedGatewayErrorUsesLocalizedDescription() {
+        let body = Data(#"{"error":{"code":"DOCUMENT_EXPORT_FORBIDDEN","message":"export denied"}}"#.utf8)
+        let failure = FeishuDocsFailure.decode(status: 403, from: body)
+        #expect(failure.code == "DOCUMENT_EXPORT_FORBIDDEN")
+        #expect(failure.errorDescription == String(localized: "The owner doesn't allow exporting this doc."))
+    }
+
+    @Test func flatHubErrorWithGatewayCodeUsesLocalizedDescription() {
+        let body = Data(#"{"error":"only format=json is read here","code":"DOCUMENT_FORMAT_UNSUPPORTED"}"#.utf8)
+        let failure = FeishuDocsFailure.decode(status: 422, from: body)
+        #expect(failure.code == "DOCUMENT_FORMAT_UNSUPPORTED")
+        #expect(failure.errorDescription == String(localized: "This kind of doc can't be read in Persona yet."))
+    }
+
+    @Test func flatHubErrorWithLarkCLICodeUsesLocalizedDescription() {
+        let body = Data(#"{"error":"lark-cli is not signed in to Feishu","code":"lark_not_logged_in"}"#.utf8)
+        let failure = FeishuDocsFailure.decode(status: 502, from: body)
+        #expect(failure.code == "lark_not_logged_in")
+        #expect(failure.errorDescription == String(localized: "lark-cli on the computer running the Persona server isn't signed in to Lark."))
+    }
+
+    @Test func flatHubErrorWithUnknownCodeUsesHubMessage() {
+        let body = Data(#"{"error":"This document is locked.","code":"future_doc_error"}"#.utf8)
+        let failure = FeishuDocsFailure.decode(status: 403, from: body)
+        #expect(failure.code == "future_doc_error")
+        #expect(failure.errorDescription == "This document is locked.")
+    }
+
+    @Test func flatHubErrorWithoutCodeUsesStatusFallback() {
+        let body = Data(#"{"error":"lark: upstream timed out"}"#.utf8)
+        let failure = FeishuDocsFailure.decode(status: 504, from: body)
+        #expect(failure.code == "lark: upstream timed out")
+        #expect(failure.errorDescription == String(localized: "Lark is unavailable right now. Try again later."))
+    }
+
+    @Test func larkCLITreeBuildsAnOutlineWithoutBlockIDs() throws {
+        let view: FeishuDocsView = try decode("""
+        {"outline":[],"content":{"type":"doc","content":[
+          {"type":"paragraph","content":[{"type":"text","text":"Release checklist"}]},
+          {"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Before release"}]},
+          {"type":"image","attrs":{"caption":"Release diagram","alt":""}}
+        ]}}
+        """)
+        let item = try #require(FeishuDocsTree.outline(view.content).first)
+        #expect(item.title == "Before release" && item.level == 2)
+        #expect(FeishuDocsTree.rowID(for: item.id, in: view.content) == FeishuDocsTree.rowKey(view.content.children[1], index: 1))
+        #expect(FeishuDocsTree.images(view.content).isEmpty)
     }
 }

@@ -2,7 +2,12 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // ---- the manager's outbox (manager_outbox) ----
@@ -20,21 +25,76 @@ type OutboxItem struct {
 // before staleBefore go now (they would not be handed over), and of it.Kind only the newest keep are kept: the oldest
 // go first, and one kind never crowds out the other.
 func (d *DB) OutboxAdd(ctx context.Context, it OutboxItem, keep int, staleBefore time.Time) error {
-	if _, err := d.pool.Exec(ctx, `INSERT INTO manager_outbox (id, kind, body, created_at) VALUES ($1, $2, $3, $4)
-		ON CONFLICT (id) DO NOTHING`, it.ID, it.Kind, it.Body, it.CreatedAt); err != nil {
+	if err := insertOutbox(ctx, d.pool, it); err != nil {
 		return err
 	}
 	if _, err := d.pool.Exec(ctx, `DELETE FROM manager_outbox WHERE kind = 'broadcast' AND created_at < $1`, staleBefore); err != nil {
 		return err
 	}
-	_, err := d.pool.Exec(ctx, `DELETE FROM manager_outbox WHERE kind = $1 AND seq <= (SELECT seq FROM manager_outbox WHERE kind = $1
-		ORDER BY seq DESC OFFSET $2 LIMIT 1)`, it.Kind, keep)
+	return boundOutbox(ctx, d.pool, it.Kind, keep)
+}
+
+func boundOutbox(ctx context.Context, q execer, kind string, keep int) error {
+	_, err := q.Exec(ctx, `DELETE FROM manager_outbox WHERE kind = $1 AND seq <= (SELECT seq FROM manager_outbox WHERE kind = $1
+        ORDER BY seq DESC OFFSET $2 LIMIT 1)`, kind, keep)
+	return err
+}
+
+func insertOutbox(ctx context.Context, q execer, it OutboxItem) error {
+	_, err := q.Exec(ctx, `INSERT INTO manager_outbox (id, kind, body, created_at) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (id) DO NOTHING`, it.ID, it.Kind, it.Body, it.CreatedAt)
+	return err
+}
+
+// UpdateSettingWithPushes commits notification receipts and pending pushes together.
+func (d *DB) UpdateSettingWithPushes(ctx context.Context, key string, at time.Time, edit func(json.RawMessage) (json.RawMessage, []assistantwire.Notification, error)) error {
+	return d.TransactionContext(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := d.updateSettingTx(ctx, tx, key, func(raw json.RawMessage) (json.RawMessage, error) {
+			next, items, err := edit(raw)
+			if err != nil {
+				return nil, err
+			}
+			return next, insertOutboxPushes(ctx, tx, at, items)
+		})
+		return err
+	})
+}
+
+func insertOutboxPushes(ctx context.Context, tx pgx.Tx, at time.Time, items []assistantwire.Notification) error {
+	if len(items) == 0 {
+		return nil
+	}
+	for _, item := range items {
+		body, err := json.Marshal(item)
+		if err != nil {
+			return err
+		}
+		if err := insertOutbox(ctx, tx, OutboxItem{Kind: "push", ID: item.ID, Body: body, CreatedAt: at}); err != nil {
+			return err
+		}
+	}
+	return boundOutbox(ctx, tx, "push", 1000)
+}
+
+// OutboxDropSourcePushes removes a source producer's canceled or expired items.
+// Items created after its health read are left for the next pass.
+func (d *DB) OutboxDropSourcePushes(ctx context.Context, prefix string, knownAt time.Time, keep []string) error {
+	if keep == nil {
+		keep = []string{}
+	}
+	_, err := d.pool.Exec(ctx, `DELETE FROM manager_outbox WHERE kind = 'push' AND starts_with(id, $1)
+		AND created_at < $2 AND NOT (id = ANY($3))`, prefix, knownAt, keep)
 	return err
 }
 
 // OutboxItems are the oldest limit items kept, in order.
 func (d *DB) OutboxItems(ctx context.Context, limit int) ([]OutboxItem, error) {
-	rows, err := d.pool.Query(ctx, `SELECT seq, id, kind, body, created_at FROM manager_outbox ORDER BY seq LIMIT $1`, limit)
+	return d.OutboxItemsAfter(ctx, 0, limit)
+}
+
+// OutboxItemsAfter reads the next page without revisiting deferred rows.
+func (d *DB) OutboxItemsAfter(ctx context.Context, after int64, limit int) ([]OutboxItem, error) {
+	rows, err := d.pool.Query(ctx, `SELECT seq, id, kind, body, created_at FROM manager_outbox WHERE seq > $1 ORDER BY seq LIMIT $2`, after, limit)
 	if err != nil {
 		return nil, err
 	}

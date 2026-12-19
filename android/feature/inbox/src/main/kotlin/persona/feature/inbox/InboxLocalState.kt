@@ -47,9 +47,12 @@ internal data class CachedInboxRecord(
     /** A Feishu chat's kind; absent in records cached before it was kept. */
     val isGroup: Boolean? = null,
     val isTopic: Boolean? = null,
+    /** Folder path and who filed it; absent in records cached before folders were stored. */
+    val folder: String? = null,
+    val folderBy: String? = null,
 ) {
     fun record() = InboxRecord(
-        InboxItem(id, account, kind, title, sender, preview, summary, tier, updatedAt, doneAt, version),
+        InboxItem(id, account, kind, title, sender, preview, summary, tier, updatedAt, doneAt, version, folder = folder, folderBy = folderBy),
         sourceLabel, feedId, startPosition, count, agent, source = source, doc = doc, connector = connector,
         isGroup = isGroup, isTopic = isTopic,
     )
@@ -58,7 +61,7 @@ internal data class CachedInboxRecord(
 internal fun InboxRecord.cached() = CachedInboxRecord(
     item.id, item.account, item.kind, item.title, item.sender, item.preview, item.summary,
     item.tier, item.updatedAt, item.doneAt, sourceLabel, feedId, startPosition, count, agent, item.version, source, doc, connector,
-    isGroup, isTopic,
+    isGroup, isTopic, item.folder, item.folderBy,
 )
 internal fun ReplyTarget.localKey() = when (this) {
     is ReplyTarget.Inbox -> "inbox:$itemId"

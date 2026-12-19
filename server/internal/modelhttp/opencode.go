@@ -17,7 +17,7 @@ const OpenCodeSessionHeader = "x-opencode-session"
 // (opencode.ai or *.opencode.ai under /inference/go or /zen/go).
 func OpenCodeGo(rawURL string) bool {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Opaque != "" || u.Host == "" {
+	if err != nil || u.Opaque != "" || u.User != nil || u.Host == "" {
 		return false
 	}
 	switch strings.ToLower(u.Scheme) {
@@ -25,14 +25,20 @@ func OpenCodeGo(rawURL string) bool {
 	default:
 		return false
 	}
-	host := strings.ToLower(u.Hostname())
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	if host != "opencode.ai" && !strings.HasSuffix(host, ".opencode.ai") {
 		return false
 	}
 	p := strings.ToLower(u.Path)
-	if strings.Contains(p, "..") {
+	ep := strings.ToLower(u.EscapedPath())
+	if strings.Contains(p, "..") || strings.Contains(ep, "..") ||
+		strings.Contains(p, `\`) || strings.Contains(ep, "%2f") || strings.Contains(ep, "%5c") {
 		return false
 	}
+	return hasOpenCodePrefix(p) && hasOpenCodePrefix(ep)
+}
+
+func hasOpenCodePrefix(p string) bool {
 	return p == "/inference/go" || strings.HasPrefix(p, "/inference/go/") ||
 		p == "/zen/go" || strings.HasPrefix(p, "/zen/go/")
 }
@@ -52,12 +58,20 @@ func OpenCodeSessionID(seed string) string {
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
+func cleanHeaderValue(v string) string {
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" || hasHeaderControl(trimmed) {
+		return ""
+	}
+	return trimmed
+}
+
 // OpenCodeSessionHeaderValue returns the first non-empty x-opencode-session value in newline-delimited "Name: value" headers.
 func OpenCodeSessionHeaderValue(raw string) string {
 	for _, line := range strings.Split(raw, "\n") {
 		if name, value, ok := strings.Cut(strings.TrimSpace(line), ":"); ok &&
 			strings.EqualFold(strings.TrimSpace(name), OpenCodeSessionHeader) {
-			if v := strings.TrimSpace(value); v != "" {
+			if v := cleanHeaderValue(value); v != "" {
 				return v
 			}
 		}
@@ -72,7 +86,7 @@ func HasOpenCodeSessionHeader(raw string) bool {
 
 func firstNonEmptyHeader(values []string) string {
 	for _, v := range values {
-		if trimmed := strings.TrimSpace(v); trimmed != "" {
+		if trimmed := cleanHeaderValue(v); trimmed != "" {
 			return trimmed
 		}
 	}
@@ -101,7 +115,7 @@ func SetOpenCodeSession(h http.Header, rawURL, sessionID string) {
 		delete(h, name)
 	}
 	if chosen == "" {
-		chosen = strings.TrimSpace(sessionID)
+		chosen = cleanHeaderValue(sessionID)
 	}
 	if chosen == "" {
 		chosen = OpenCodeSessionID("")

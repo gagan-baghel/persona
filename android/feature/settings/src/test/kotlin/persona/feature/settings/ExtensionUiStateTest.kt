@@ -4,11 +4,14 @@ import persona.core.contracts.api.*
 import persona.core.designsystem.Tone
 import persona.core.hub.HubError
 import persona.core.hub.HubFailure
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonPrimitive
+import persona.core.contracts.JsonCodec
 import persona.core.designsystem.JChartKind
 import org.junit.Assert.*
 import org.junit.Test
@@ -31,6 +34,7 @@ private class FakeUi : ExtensionApiStub() {
         ExtensionViewItem("button", title = "保存", action = ExtensionViewAction("save", submit = true)),
     ))))
     var answer = ExtensionUiResult()
+    var pending: CompletableDeferred<ExtensionUiResult>? = null
     var fail: Exception? = null
     val renders = mutableListOf<Pair<ExtensionUiContext?, String?>>()
     val actions = mutableListOf<Triple<String, String?, Map<String, String>?>>()
@@ -46,7 +50,7 @@ private class FakeUi : ExtensionApiStub() {
         values: Map<String, String>?): ExtensionUiResult {
         actions += Triple(action, state, values)
         fail?.let { throw it }
-        return answer
+        return pending?.await() ?: answer
     }
     override suspend fun uiPlaces(placement: String, launcher: String?, machine: String?): List<ExtensionUiPlace> {
         placeContext = launcher to machine
@@ -382,6 +386,99 @@ class ExtensionUiStateTest {
         assertNull(model.state.value.acting)
     }
 
+    @Test fun setUpdatesPageBindingsLocallyAndTheRevealedButtonStillSends() = runTest {
+        val api = FakeUi()
+        api.view = JsonCodec.decodeFromString(ExtensionView.serializer(), """
+            {"state":"page-1","model":{"tab":"summary","next":"details"},"sections":[{"items":[
+              {"type":"button","title":"Switch","action":{"id":"switch","set":{
+                "tab":{"${'$'}expr":["get","next"]},"next":{"${'$'}expr":["get","tab"]}}}},
+              {"type":"button","title":"Save","visible":{"${'$'}expr":["eq",["get","tab"],"details"]},
+                "action":{"id":"save","values":{"mode":"full"}}}
+            ]}]}
+        """.trimIndent())
+        val model = ExtensionViewModel(api, "demo", "home")
+        model.load()
+        val section = api.view.sections.single()
+        val switch = model.state.value.visibleItems(section).single()
+        model.press(requireNotNull(switch.action))
+
+        assertTrue(api.actions.isEmpty())
+        assertEquals(1, api.renders.size)
+        val updated = model.state.value
+        assertEquals(JsonPrimitive("details"), updated.viewModel["tab"])
+        assertEquals(JsonPrimitive("summary"), updated.viewModel["next"])
+        val save = updated.visibleItems(section).single { it.action?.id == "save" }
+        api.answer = ExtensionUiResult(toast = "Saved")
+        assertEquals("Saved", model.press(requireNotNull(save.action)).toast)
+        assertEquals(Triple("save", "page-1", mapOf("mode" to "full")), api.actions.single())
+    }
+
+    @Test fun boundEditsSurviveFreshSnapshotsButNeverExposeOrSubmitModelKeys() = runTest {
+        val api = FakeUi()
+        api.view = JsonCodec.decodeFromString(ExtensionView.serializer(), """{"model":{"preview":"old"},"sections":[{"items":[
+          {"type":"field","name":"title","kind":"text","bind":"preview"},
+          {"type":"field","name":"key","kind":"secret","bind":"leak"},
+          {"type":"text","text":"Visible","visible":{"${'$'}expr":["eq",["get","preview"],"draft"]}}
+        ]}]}""")
+        val model = ExtensionViewModel(api, "demo", "home")
+        model.load()
+        val section = api.view.sections.single()
+        assertEquals(2, model.state.value.visibleItems(section).size)
+        model.edit("title", "draft")
+        model.edit("key", "private")
+        assertEquals(3, model.state.value.visibleItems(section).size)
+        assertEquals(mapOf("preview" to JsonPrimitive("draft")), model.state.value.viewModel)
+        assertEquals(JsonPrimitive("old"), api.view.model!!["preview"])
+        assertTrue(api.actions.isEmpty())
+        api.view = api.view.copy(model = kotlinx.serialization.json.JsonObject(mapOf("fresh" to JsonPrimitive(true))))
+        model.load(keepTyped = true)
+        assertEquals(mapOf("preview" to JsonPrimitive("draft"), "fresh" to JsonPrimitive(true)), model.state.value.viewModel)
+        api.answer = ExtensionUiResult(view = api.view)
+        model.press(ExtensionViewAction("save", submit = true))
+        assertEquals(mapOf("title" to "draft", "key" to "private"), api.actions.single().third)
+        assertEquals(api.view.model, model.state.value.viewModel)
+        model.edit("key", "private")
+        api.view = api.view.copy(sections = listOf(ExtensionViewSection(items = listOf(
+            ExtensionViewItem("field", name = "key", kind = "text", bind = "preview")))))
+        model.load(keepTyped = true)
+        assertEquals("", model.state.value.values["key"])
+        assertFalse("preview" in model.state.value.viewModel)
+    }
+
+    @Test fun editsDuringSubmissionSurviveBothAnAnswerAndAnImplicitRefresh() = runTest {
+        val api = FakeUi()
+        val field = ExtensionViewItem("field", name = "title", kind = "text", bind = "preview")
+        api.view = ExtensionView(sections = listOf(ExtensionViewSection(items = listOf(field))))
+        val model = ExtensionViewModel(api, "demo", "home")
+        model.load()
+        for (answer in listOf(ExtensionUiResult(view = api.view), ExtensionUiResult())) {
+            val pending = CompletableDeferred<ExtensionUiResult>()
+            api.pending = pending
+            model.edit("title", "submitted")
+            val send = launch { model.press(ExtensionViewAction("save", submit = true)) }
+            runCurrent()
+            assertEquals(mapOf("title" to "submitted"), api.actions.last().third)
+            model.edit("title", "newer")
+            pending.complete(answer)
+            send.join()
+            assertEquals("newer", model.state.value.values["title"])
+            assertEquals(JsonPrimitive("newer"), model.state.value.viewModel["preview"])
+        }
+    }
+
+    @Test fun replacingASecretWithABoundTextFieldDiscardsItsDraft() = runTest {
+        val api = FakeUi()
+        val secret = ExtensionViewItem("field", key = "input", name = "token", kind = "secret")
+        api.view = ExtensionView(sections = listOf(ExtensionViewSection(items = listOf(secret))))
+        val model = ExtensionViewModel(api, "demo", "home")
+        model.load()
+        model.edit("token", "private")
+        api.answer = ExtensionUiResult(items = listOf(secret.copy(kind = "text", bind = "preview")))
+        model.press(ExtensionViewAction("change"))
+        assertEquals("", model.state.value.values["token"])
+        assertFalse("preview" in model.state.value.viewModel)
+    }
+
     @Test fun aPlainButtonSendsNoValuesAndNothingBackDrawsAgain() = runBlocking {
         val api = FakeUi()
         val model = ExtensionViewModel(api, "example-gateway", "home")
@@ -520,10 +617,10 @@ class ExtensionUiStateTest {
         assertFalse(ExtensionViewText.drawable(chart.copy(kind = "future-chart")))
         assertFalse(ExtensionViewText.drawable(chart.copy(series = listOf(ExtensionChartSeries("空")))))
         assertEquals(JChartKind.Line, ExtensionViewText.chart(chart.copy(kind = "line"))!!.kind)
-        // In Chinese the values and the scale count in ten-thousands; the extension's own words stay as they are (#4149).
+        // Token counts use the same units in every language; the extension's own words stay as they are.
         val chinese = ExtensionViewText.chart(chart, java.util.Locale.SIMPLIFIED_CHINESE)!!
-        assertEquals(listOf("1.2M", "80万 tokens"), chinese.series[0].displays)
-        assertEquals("12亿", chinese.axis(1_200_000_000.0))
+        assertEquals(listOf("1.2M", "800K tokens"), chinese.series[0].displays)
+        assertEquals("1.2B", chinese.axis(1_200_000_000.0))
         assertEquals("1.2B", data.axis(1_200_000_000.0))
         assertEquals("12億", ExtensionViewText.price(1_200_000_000.0, java.util.Locale.JAPANESE))
         assertEquals("182.35", ExtensionViewText.price(182.35, java.util.Locale.JAPANESE))
@@ -543,6 +640,32 @@ class ExtensionUiStateTest {
         // A card draws no fields (it opens a page for that).
         assertFalse(ExtensionViewText.drawableOnCard(ExtensionViewItem("field", name = "x", kind = "text")))
         assertTrue(ExtensionViewText.drawableOnCard(grid))
+    }
+
+    @Test fun tokenChartsUseSharedCountsWithoutChangingOtherUnitsOrExtensionText() {
+        val points = listOf(ExtensionChartPoint("a", 999_500.0), ExtensionChartPoint("b", -1_250.0),
+            ExtensionChartPoint("c", 12_345.0, "extension text"))
+        val chart = ExtensionViewItem("chart", kind = "bar", unit = "tokens", series = listOf(ExtensionChartSeries(points = points)))
+        for (locale in listOf(java.util.Locale.ENGLISH, java.util.Locale.SIMPLIFIED_CHINESE, java.util.Locale.JAPANESE)) {
+            val data = ExtensionViewText.chart(chart, locale)!!
+            assertEquals(listOf("1M tokens", "-1.25K tokens", "extension text"), data.series.single().displays)
+            assertEquals("1M", data.axis(999_500.0))
+            assertEquals("-1.25K", data.axis(-1_250.0))
+            assertEquals("0.25", data.axis(0.25))
+            assertEquals("-0.25", data.axis(-0.25))
+            assertEquals("123.4", data.axis(123.4))
+            assertEquals("999.9", data.axis(999.9))
+            assertEquals("-999.9", data.axis(-999.9))
+            assertEquals("1K", data.axis(999.999))
+            assertEquals("-1K", data.axis(-999.999))
+            assertEquals("—", data.axis(Double.NaN))
+            assertEquals("— tokens", ExtensionViewText.display(Double.POSITIVE_INFINITY, null, "tokens", locale))
+            assertEquals("4.5 tokens", ExtensionViewText.display(4.5, null, "tokens", locale))
+        }
+        val chinese = java.util.Locale.SIMPLIFIED_CHINESE
+        val nonToken = ExtensionViewText.chart(chart.copy(unit = "requests"), chinese)!!
+        assertEquals("12亿", nonToken.axis(1_200_000_000.0))
+        assertEquals("80万 requests", ExtensionViewText.display(800_000.0, null, "requests", chinese))
     }
 
     private val range = ExtensionViewItem("segmented", name = "range", value = "7d", action = ExtensionViewAction("range"),

@@ -27,10 +27,24 @@ class AssistantSettingsManagerTest {
         private val managers: MutableList<HubManager> = mutableListOf(),
         val renamed: MutableList<Pair<String, String>> = mutableListOf(),
         private val onRename: (HubManager) -> Unit = {},
+        /** Every config write, shared with the scoped copies [forManager] hands out. */
+        val updates: MutableList<AssistantConfigUpdate> = mutableListOf(),
+        /** A hub before #29028: a saved prompt slimming switch wins under autonomous instead of reading on. */
+        private val savedSlimWins: Boolean = false,
     ) : AssistantManagement, HubManagers {
+        // [values] holds what is saved; the hub reports each prompt slimming switch's effective value, on under autonomous.
+        private fun view(saved: AssistantConfig): AssistantConfig {
+            if (savedSlimWins || saved.orchestrationPolicy != persona.core.contracts.api.OrchestrationPolicy.Autonomous) return saved
+            return saved.copy(
+                promptRuntimeSlim = saved.promptRuntimeSlim?.let { true },
+                promptContextDedup = saved.promptContextDedup?.let { true },
+                promptWorkerSlim = saved.promptWorkerSlim?.let { true },
+            )
+        }
+
         // Null names the default assistant (AssistantManagement.forManager), as the domain spaces ask for (#13500).
         override fun forManager(manager: String?) =
-            Hub(values, manager ?: managers.firstOrNull { it.isDefault }?.id ?: "assistant", managers, renamed, onRename)
+            Hub(values, manager ?: managers.firstOrNull { it.isDefault }?.id ?: "assistant", managers, renamed, onRename, updates, savedSlimWins)
         override suspend fun roster() = ManagerRoster(managers.toList(), managers.firstOrNull { it.isDefault }?.id.orEmpty())
         override suspend fun create(name: String): ManagerCode = error("not used")
         override suspend fun newCode(id: String): ManagerCode = error("not used")
@@ -44,15 +58,23 @@ class AssistantSettingsManagerTest {
         override suspend fun makeDefault(id: String): HubManager = error("not used")
         override suspend fun setHide(id: String, hide: Boolean) = error("not used")
         override suspend fun delete(id: String) = error("not used")
-        override suspend fun config() = values.getValue(owner)
+        override suspend fun config() = view(values.getValue(owner))
         override suspend fun updateConfig(update: AssistantConfigUpdate): AssistantConfig {
+            updates += update
             val previous = values.getValue(owner)
+            if (update.orchestrationPolicy == persona.core.contracts.api.OrchestrationPolicy.Autonomous) {
+                require(update.confirmAutonomous == true) { "confirm_autonomous required" }
+            }
             return previous.copy(
                 defaultPermissionMode = update.defaultPermissionMode ?: previous.defaultPermissionMode,
                 timezone = update.timezone ?: previous.timezone,
                 recentTaskChats = update.recentTaskChats ?: previous.recentTaskChats,
                 dashboards = update.dashboards ?: previous.dashboards,
                 autoSupervisionMode = update.autoSupervisionMode ?: previous.autoSupervisionMode,
+                supervisionDigestEnabled = update.supervisionDigestEnabled ?: previous.supervisionDigestEnabled,
+                supervisionBatchMinutes = update.supervisionBatchMinutes ?: previous.supervisionBatchMinutes,
+                supervisionTodoIntervalMinutes = update.supervisionTodoIntervalMinutes ?: previous.supervisionTodoIntervalMinutes,
+                supervisionDedupWindowMinutes = update.supervisionDedupWindowMinutes ?: previous.supervisionDedupWindowMinutes,
                 autoSupervisionMessages = when {
                     update.autoSupervisionMode != null -> update.autoSupervisionMode != AutoSupervisionMode.Off
                     update.autoSupervisionMessages != null -> update.autoSupervisionMessages
@@ -60,7 +82,11 @@ class AssistantSettingsManagerTest {
                 },
                 memoryExtensionStandingBytes = update.memoryExtensionStandingBytes ?: previous.memoryExtensionStandingBytes,
                 orchestrationPolicy = update.orchestrationPolicy ?: previous.orchestrationPolicy,
-            ).also { values[owner] = it }
+                promptRuntimeSlim = update.promptRuntimeSlim ?: previous.promptRuntimeSlim,
+                promptContextDedup = update.promptContextDedup ?: previous.promptContextDedup,
+                promptWorkerSlim = update.promptWorkerSlim ?: previous.promptWorkerSlim,
+                interjectBackground = update.interjectBackground ?: previous.interjectBackground,
+            ).also { values[owner] = it }.let(::view)
         }
         override suspend fun memory() = emptyList<MemoryFile>()
         override suspend fun warm() {}
@@ -152,6 +178,44 @@ class AssistantSettingsManagerTest {
         rule.onNodeWithText("Auto accept edits").assertExists()
         assertEquals("personal-history", values.getValue("assistant").main)
         assertEquals("work-history", values.getValue("work").main)
+    }
+
+    @Test fun orchestrationPolicyAndPromptSlimWriteTheCurrentAssistantOnly() {
+        val values = mutableMapOf(
+            "assistant" to AssistantConfig(manager = "assistant", mainSupervisesOwnTasks = false,
+                orchestrationPolicy = OrchestrationPolicy.Guided, promptContextDedup = false),
+            "work" to AssistantConfig(manager = "work", mainSupervisesOwnTasks = false,
+                orchestrationPolicy = OrchestrationPolicy.Unknown("future_tier"), promptContextDedup = false),
+        )
+        val roster = ManagerRoster(listOf(HubManager("assistant", "Personal", online = true, isDefault = true),
+            HubManager("work", "Work", online = true)), "assistant")
+        rule.setContent {
+            CompositionLocalProvider(LocalManagerRoster provides roster) {
+                PersonaTheme(reduceMotion = true) {
+                    AssistantSettingsScreen(Hub(values), emptyList(), onBack = {})
+                }
+            }
+        }
+        AssistantManagerChoice.choose("hub", null, "assistant")
+        rule.runOnIdle { AssistantManagerChoice.pick("work") }
+        rule.waitForIdle()
+        val inCard = hasAnyAncestor(hasTestTag("assistant-orchestration-policy"))
+        rule.onNodeWithTag("assistant-orchestration-policy").performScrollTo()
+        // The work assistant is on a tier this app does not know: shown as it is, with only Guided and Full autonomy to pick.
+        rule.onNodeWithText("future_tier").assertExists()
+        rule.onNode(hasText("Guided") and inCard).assertIsNotSelected()
+        rule.onAllNodes(hasText("Fewer check-ins") and inCard).assertCountEquals(0)
+        rule.onNode(hasText("Fewer repeated context") and isToggleable()).performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals(true, values.getValue("work").promptContextDedup)
+        assertEquals(false, values.getValue("assistant").promptContextDedup)
+        rule.onNodeWithTag("assistant-orchestration-policy").performScrollTo()
+        rule.onNode(hasText("Full autonomy") and inCard).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Enable Full autonomy").performClick()
+        rule.waitForIdle()
+        assertEquals(OrchestrationPolicy.Autonomous, values.getValue("work").orchestrationPolicy)
+        assertEquals(OrchestrationPolicy.Guided, values.getValue("assistant").orchestrationPolicy)
     }
 
     @Test fun withoutARosterThePersonaNameIsVisibleAndReadOnly() {

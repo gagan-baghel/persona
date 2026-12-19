@@ -640,8 +640,9 @@ func (r *linkSwitchRun) ssh(ctx context.Context, what, script string, stdin io.R
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	argv := []string{"ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15",
-		"-o", "ServerAliveCountMax=3", "--", host, script}
+	argv := []string{"ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+		"-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ClearAllForwardings=yes",
+		"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--", host, script}
 	run := r.d.switches.run
 	if run == nil {
 		run = runSSH

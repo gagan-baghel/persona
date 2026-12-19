@@ -5,6 +5,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../i18n";
 import type { Session } from "../../lib/types";
 
 const hub = vi.hoisted(() => ({
@@ -101,6 +102,7 @@ beforeEach(async () => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  vi.unstubAllGlobals();
 });
 
 describe("全部对话's 已归档", () => {
@@ -166,4 +168,13 @@ describe("全部对话 when the hub is unreachable", () => {
     expect(hub.posted).toEqual(["/assistant/conversations/gone/unarchive"]);
     expect(archivedHeading()).toContain("已归档（2）");
   });
+});
+
+it("copies the native ID of an AGY conversation from history", async () => {
+  const uuid = "aaaaaaaa-0000-4000-8000-000000000001";
+  const writeText = vi.fn();
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  await push([conv("main"), conv("keep", { agent: "agy", pane_id: "w6g:p6", aliases: [`agy-${uuid}`] })]);
+  await choose("keep", t("assistant-history.copy_session_id"));
+  expect(writeText).toHaveBeenCalledWith(uuid);
 });

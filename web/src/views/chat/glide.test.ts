@@ -22,3 +22,44 @@ it("ends where the row is when it gets there, not where it was when it set off",
   expect(el.scrollTop).toBe(1_400);
   expect(done).toBe(1);
 });
+
+it("glides downward monotonically without reversing when aim shifts mid-glide", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  vi.stubGlobal("requestAnimationFrame", (f: () => void) => setTimeout(f, 16));
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+  const writes: number[] = [];
+  let current = 200;
+  const el = {
+    get scrollTop() {
+      return current;
+    },
+    set scrollTop(v: number) {
+      current = v;
+    },
+  } as HTMLElement;
+  let target = 1_200;
+  let done = 0;
+  glide(
+    el,
+    () => target,
+    () => done++,
+    {
+      maxMs: 220,
+      monotonicDown: true,
+      onWrite: (top) => writes.push(top),
+    },
+  );
+  vi.advanceTimersByTime(80);
+  // Target grows mid-glide (e.g. streaming chunk appended).
+  target = 1_650;
+  vi.advanceTimersByTime(64);
+  // Small transient target contraction still ahead of current scrollTop must not reverse scrollTop upward.
+  target = Math.max(current + 20, 1_500);
+  vi.advanceTimersByTime(160);
+  expect(done).toBe(1);
+  expect(current).toBe(target);
+  expect(writes.length).toBeGreaterThan(3);
+  for (let i = 1; i < writes.length; i++) {
+    expect(writes[i]).toBeGreaterThanOrEqual(writes[i - 1]!);
+  }
+});

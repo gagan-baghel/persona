@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bypassNote, bypassRestarts, leavePlanTo, modeConfirmation, modeMenuItems, pickerIcon } from "./header-mode";
+import { bypassNote, bypassRestarts, leavePlanTo, modeConfirmation, modeMenuItems, permissionModeLook, pickerIcon } from "./header-mode";
 import { listedModeNow, listedModesOf } from "./session-actions";
 import { t } from "../i18n";
 import type { Session } from "./types";
@@ -9,10 +9,33 @@ const claude = (permission_mode?: string, extra: Partial<Session> = {}): Session
   ({ machine_id: "m", session_id: "s", agent: "claude", status: "idle", permission_mode, ...extra }) as Session;
 
 describe("header mode", () => {
-  it("draws each mode with the composer picker's symbol (#5324)", () => {
+  it("draws each known mode with the composer picker's symbol (#5324)", () => {
     expect(["default", "acceptEdits", "plan", "auto", "bypassPermissions"].map(pickerIcon)).toEqual(["palm", "code", "list", "sparkles", "warning"]);
     // a mode not reported yet, however it comes, keeps the raised hand; the label names no mode (#5756)
     expect([undefined, "", null].map(pickerIcon)).toEqual(["palm", "palm", "palm"]);
+    // a known-but-unrecognised non-empty mode gets the generic info glyph: never the shield (which means Launcher
+    // default), palm or the Full-access warning (#27077).
+    for (const unknown of ["dontAsk", "someFutureMode"]) {
+      expect(pickerIcon(unknown)).toBe("info");
+      expect(pickerIcon(unknown)).not.toBe("shield");
+      expect(pickerIcon(unknown)).not.toBe("palm");
+      expect(pickerIcon(unknown)).not.toBe("warning");
+    }
+  });
+
+  it("is the one chip/row mapping: Full access is the neutral warning glyph at rest and red only pending (#27077)", () => {
+    expect(["default", "acceptEdits", "plan", "auto", "bypassPermissions"].map((m) => permissionModeLook(m).icon)).toEqual(["palm", "code", "list", "sparkles", "warning"]);
+    // Full access at rest is calm, never the shield and never red
+    expect(permissionModeLook("bypassPermissions")).toEqual({ icon: "warning", tone: "neutral" });
+    // a waiting switch paints it red; the menu's asking state is encoded separately via MenuItem.confirmDanger
+    expect(permissionModeLook("bypassPermissions", { pending: true })).toEqual({ icon: "warning", tone: "danger" });
+    // the shield belongs solely to a listed session's own approval ("Launcher default"), not Full access or unknown modes
+    expect(permissionModeLook("default", { listedDefault: true })).toEqual({ icon: "shield", tone: "neutral" });
+    expect(permissionModeLook("default")).toEqual({ icon: "palm", tone: "neutral" });
+    expect(permissionModeLook("dontAsk")).toEqual({ icon: "info", tone: "neutral" });
+    expect(permissionModeLook("futureMode")).toEqual({ icon: "info", tone: "neutral" });
+    // Auto keeps its accent; everything else is neutral
+    expect(permissionModeLook("auto").tone).toBe("accent");
   });
 
   it("asks first into Allow all, and out of it where the agent can't come back", () => {
@@ -37,7 +60,9 @@ describe("header mode", () => {
     expect(without.find((r) => r.key === "default")?.checked).toBe(true);
     const offered = rows(claude("default", { bypass_available: true })).find((r) => r.key === "bypassPermissions")!;
     expect(offered.disabled).toBeFalsy();
-    expect(offered.danger && offered.confirm).toBeTruthy();
+    // calm while merely offered: red is deferred to the asking state (#27077).
+    expect(offered.danger).toBeFalsy();
+    expect(offered.confirmDanger && offered.confirm).toBeTruthy();
     // in it with no way back: listed, checked, and every other row asks first
     const inIt = rows(claude("bypassPermissions"));
     expect(inIt.find((r) => r.key === "bypassPermissions")?.checked).toBe(true);
@@ -67,7 +92,8 @@ describe("the modes a session lists", () => {
 
   it("ask first only into Full access, and leave it freely", () => {
     const into = modeMenuItems(grok(), () => {}).find((r) => r.key === "bypassPermissions")!;
-    expect(into.danger && into.confirm).toBeTruthy();
+    expect(into.danger).toBeFalsy();
+    expect(into.confirmDanger && into.confirm).toBeTruthy();
     const out = modeMenuItems(grok("bypassPermissions"), () => {}).find((r) => r.key === "default")!;
     expect(out.confirm).toBeUndefined();
     expect(modeConfirmation(grok("bypassPermissions"), "default")).toBeNull();
@@ -96,7 +122,9 @@ describe("Full access by a restart", () => {
     expect(row.detail).toBe(t("chat-sessiondialogs.bypass_restart_detail"));
     expect(row.confirm).toBe(t("chat-sessiondialogs.bypass_confirm"));
     expect(row.confirmDetail).toContain(t("chat-sessiondialogs.bypass_restart_detail"));
-    expect(row.danger).toBe(true);
+    // the restart offer is calm at rest and turns red only once its question is open
+    expect(row.danger).toBeFalsy();
+    expect(row.confirmDanger).toBe(true);
     // working: still offered, the restart waits for the turn to end
     expect(bypassRow(pane("default", { status: "working", state: "working" } as Partial<Session>)).disabled).toBeFalsy();
   });
@@ -141,5 +169,20 @@ describe("Full access by a restart", () => {
     expect(modeMenuItems(agyAgent, () => {}).map((r) => r.key)).toEqual(noAuto);
     expect(modeMenuItems(agyAgent, () => {})[0].label).toBe(t("lib-session-actions.mode_default"));
     expect(leavePlanTo(agyAgent, "auto")).toBe("default");
+  });
+
+  it("offers all modes with next-start note on stopped Claude terminal sessions without restart", () => {
+    const stopped = claude("default", { status: "offline", state: "offline", capabilities: { read: true, terminal: true } });
+    expect(bypassRestarts(stopped)).toBe(false);
+    expect(bypassNote(stopped)).toBe(t("chat-sessiondialogs.next_start_detail"));
+    expect(modeConfirmation(stopped, "bypassPermissions")).toBe("allow");
+    expect(modeConfirmation({ ...stopped, permission_mode: "bypassPermissions" }, "default")).toBeNull();
+    const rows = modeMenuItems(stopped, () => {});
+    const bypass = rows.find((r) => r.key === "bypassPermissions")!;
+    expect(bypass.disabled).toBeFalsy();
+    expect(bypass.detail).toBe(t("chat-sessiondialogs.next_start_detail"));
+    expect(bypass.confirm).toBe(t("chat-sessiondialogs.bypass_confirm"));
+    expect(bypass.confirmDanger).toBe(true);
+    expect(rows.find((r) => r.key === "plan")?.detail).toBe(t("chat-sessiondialogs.next_start_detail"));
   });
 });

@@ -48,6 +48,9 @@ func serveRawAutoConfirm() {
 			"connector": func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 				switch method {
 				case "status":
+					if mode == "workspace" {
+						return map[string]string{"state": "ok", "account": "active"}, nil
+					}
 					return map[string]string{"state": "ok"}, nil
 				case "actions.list":
 					return serve.ToolsResult{Tools: []proto.Tool{{
@@ -111,6 +114,9 @@ func serveRawAutoConfirm() {
 					}
 					if p.RequestID == "" {
 						return nil, errors.New("missing request_id")
+					}
+					if mode == "workspace" {
+						return serve.CallResult{Text: p.RequestID}, nil
 					}
 					if (p.ApprovalMode == "") != (p.ApprovalToken == "") {
 						return nil, errors.New("unpaired approval fields")
@@ -199,6 +205,23 @@ func startRawAutoConfirmProc(t *testing.T, mode string, ident *connector.Extensi
 		return hp.Ready() && conn.Status(ctx).State == connector.StateOK && len(conn.Actions()) > 0
 	})
 	return conn
+}
+
+func TestWorkspaceWriteUsesApprovedRequestID(t *testing.T) {
+	conn := startRawAutoConfirmProc(t, "workspace", nil)
+	ctx := t.Context()
+	if account, err := conn.WorkspaceAccount(ctx); err != nil || account != "active" {
+		t.Fatalf("account=%q err=%v", account, err)
+	}
+	const action = "example_workspace_apply"
+	if _, err := conn.DoRef(ctx, action, nil); !errors.Is(err, connector.ErrPrecheckFailed) {
+		t.Fatalf("missing host approval: %v", err)
+	}
+	ctx = connector.WithWorkspaceWriter(ctx, conn, "req_38ca")
+	result, err := conn.DoRef(ctx, action, json.RawMessage(`{"request_id":"req_38ca"}`))
+	if err != nil || result.Text != "req_38ca" {
+		t.Fatalf("actions.do request_id=%q err=%v", result.Text, err)
+	}
 }
 
 func TestProcGuardedAutoConfirmEndToEnd(t *testing.T) {

@@ -34,10 +34,10 @@ func appendTranscript(t *testing.T, home, cwd, id string, lines ...string) {
 func promptLine(cwd, text string, image int) string {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if image == 0 {
-		return `{"type":"user","timestamp":"` + now + `","cwd":"` + cwd + `","message":{"role":"user","content":"` + text + `"}}`
+		return `{"type":"user","timestamp":"` + now + `","cwd":` + string(mustJSON(cwd)) + `,"message":{"role":"user","content":"` + text + `"}}`
 	}
 	data := base64.StdEncoding.EncodeToString(make([]byte, image))
-	return `{"type":"user","timestamp":"` + now + `","cwd":"` + cwd + `","message":{"role":"user","content":[` +
+	return `{"type":"user","timestamp":"` + now + `","cwd":` + string(mustJSON(cwd)) + `,"message":{"role":"user","content":[` +
 		`{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + data + `"}},` +
 		`{"type":"text","text":"[Image #1] ` + text + `\n\n<attached_images>\n</attached_images>"}]}}`
 }

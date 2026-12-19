@@ -111,7 +111,7 @@ func (r Runner) Decision(ctx context.Context, args []string, stdin io.Reader, st
 		}
 		fmt.Fprintf(stderr, "personad decision: %s\n", reply.Error)
 		switch reply.Code {
-		case "invalid_decision", "invalid_todo", "extension_unknown":
+		case "invalid_decision", "invalid_action", "invalid_todo", "extension_unknown":
 			return ExitUsage
 		case "decision_not_found", "decision_closed", "decision_ref_conflict", "todo_not_found", "todo_closed", "forbidden":
 			return ExitDenied

@@ -1,0 +1,1 @@
+{"id": "digest", "title": "Morning check", "cron": "0 7 * * 1-5", "durable": true}

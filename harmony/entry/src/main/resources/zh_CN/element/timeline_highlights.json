@@ -1,0 +1,112 @@
+{
+  "string": [
+    {
+      "name": "labs_timeline_highlights_title",
+      "value": "对话时间轴区分重要轮次"
+    },
+    {
+      "name": "labs_timeline_highlights_hint",
+      "value": "在边缘时间轴和「重要轮次」抽屉中标出「在等你」「定了方向」「得出结论」和「已收藏」的轮次，并提供分类筛选与快速跳转。会在后台使用轻量模型（沿用「信息筛选」模型）判断助手对话并产生少量模型费用；关闭后立刻停止调用且零费用。"
+    },
+    {
+      "name": "labs_timeline_highlights_scope",
+      "value": "适用于当前助手。"
+    },
+    {
+      "name": "labs_timeline_highlights_activation",
+      "value": "立即生效，当前打开和新打开的对话都会应用。"
+    },
+    {
+      "name": "labs_timeline_highlights_rollback",
+      "value": "随时关闭即可立即恢复统一的灰色边缘时间轴，不会影响对话内容、收藏或历史记录。"
+    },
+    {
+      "name": "labs_timeline_highlights_saved",
+      "value": "已保存，当前对话会立即更新。"
+    },
+    {
+      "name": "labs_timeline_highlights_unsupported",
+      "value": "请更新当前助手以使用此设置。"
+    },
+    {
+      "name": "timeline_mark_needs_you",
+      "value": "在等你"
+    },
+    {
+      "name": "timeline_mark_starred",
+      "value": "已收藏"
+    },
+    {
+      "name": "timeline_mark_decision",
+      "value": "定了方向"
+    },
+    {
+      "name": "timeline_mark_conclusion",
+      "value": "得出结论"
+    },
+    {
+      "name": "timeline_origin_supervision",
+      "value": "督办"
+    },
+    {
+      "name": "timeline_origin_scheduled",
+      "value": "定时任务"
+    },
+    {
+      "name": "timeline_origin_relay",
+      "value": "来自其他对话"
+    },
+    {
+      "name": "timeline_origin_extension",
+      "value": "扩展"
+    },
+    {
+      "name": "timeline_origin_system",
+      "value": "系统"
+    },
+    {
+      "name": "important_turns_title",
+      "value": "重要轮次"
+    },
+    {
+      "name": "important_turns_pending",
+      "value": "正在整理近期重要轮次…"
+    },
+    {
+      "name": "important_turns_empty",
+      "value": "当前对话还没有标出的重要轮次。"
+    },
+    {
+      "name": "important_turns_filter_empty",
+      "value": "当前筛选下没有匹配的轮次。"
+    },
+    {
+      "name": "important_turns_show_all",
+      "value": "查看全部重要轮次"
+    },
+    {
+      "name": "important_turns_turn",
+      "value": "第 {index} 轮"
+    },
+    {
+      "name": "important_turns_filter_all",
+      "value": "全部轮次"
+    },
+    {
+      "name": "important_turns_filter_important",
+      "value": "仅看重要"
+    },
+    {
+      "name": "important_turns_changed_files",
+      "value": "{count} 个文件"
+    },
+    {
+      "name": "important_turns_attachments",
+      "value": "{count} 个附件"
+    },
+    {
+      "name": "important_turns_loading_history",
+      "value": "正在加载更早轮次…"
+    }
+  ]
+}

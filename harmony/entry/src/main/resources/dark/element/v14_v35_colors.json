@@ -1,0 +1,108 @@
+{
+  "color": [
+    {
+      "name": "persona_v35_page",
+      "value": "#0F0F11"
+    },
+    {
+      "name": "persona_v35_card",
+      "value": "#18181B"
+    },
+    {
+      "name": "persona_v35_inset",
+      "value": "#222226"
+    },
+    {
+      "name": "persona_v35_button_bg",
+      "value": "#17FFFFFF"
+    },
+    {
+      "name": "persona_v35_wash",
+      "value": "#0EFFFFFF"
+    },
+    {
+      "name": "persona_v35_tile_idle",
+      "value": "#07FFFFFF"
+    },
+    {
+      "name": "persona_v35_track",
+      "value": "#1FFFFFFF"
+    },
+    {
+      "name": "persona_v35_fraction_line",
+      "value": "#38FFFFFF"
+    },
+    {
+      "name": "persona_v35_ink",
+      "value": "#F0F0F2"
+    },
+    {
+      "name": "persona_v35_ink_inverse",
+      "value": "#111113"
+    },
+    {
+      "name": "persona_v35_ink_secondary",
+      "value": "#A1A1AA"
+    },
+    {
+      "name": "persona_v35_ink_tertiary",
+      "value": "#6C6C74"
+    },
+    {
+      "name": "persona_v35_slate_indigo",
+      "value": "#729AD1"
+    },
+    {
+      "name": "persona_v35_slate_formula",
+      "value": "#84A8DC"
+    },
+    {
+      "name": "persona_v35_slate_tile_wash",
+      "value": "#29729AD1"
+    },
+    {
+      "name": "persona_v35_slate_tile_ink",
+      "value": "#98B8E3"
+    },
+    {
+      "name": "persona_v35_ochre_sand",
+      "value": "#D89F6E"
+    },
+    {
+      "name": "persona_v35_ochre_formula",
+      "value": "#E2B287"
+    },
+    {
+      "name": "persona_v35_ochre_wash",
+      "value": "#29D89F6E"
+    },
+    {
+      "name": "persona_v35_teal_sage",
+      "value": "#5DA590"
+    },
+    {
+      "name": "persona_v35_teal_formula",
+      "value": "#7AC0AB"
+    },
+    {
+      "name": "persona_v35_teal_formula_wash",
+      "value": "#215DA590"
+    },
+    {
+      "name": "persona_v35_terracotta",
+      "value": "#DC8671"
+    },
+    {
+      "name": "persona_v35_terracotta_wash",
+      "value": "#29DC8671"
+    },
+    {
+      "name": "persona_v35_iris",
+      "value": "#9C92D4"
+    },
+    {
+      "name": "persona_v35_iris_wash",
+      "value": "#299C92D4"
+    }
+  ]
+}

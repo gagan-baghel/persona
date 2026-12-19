@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -101,8 +102,8 @@ func TestSessionListPassMatchesPerRowLookups(t *testing.T) {
 					t.Errorf("%s is not listed: %s", id, want)
 				}
 			}
-			if !pass.ownSet || pass.own != n.assistantProject() {
-				t.Errorf("the pass kept the assistant's project %q (set %v), want %q", pass.own, pass.ownSet, n.assistantProject())
+			if pass.persona == nil || !pass.persona.assistantProject(n.assistantProject()) {
+				t.Errorf("the pass did not keep this node's assistant directories (%v), want %q among them", pass.persona, n.assistantProject())
 			}
 		})
 	}
@@ -124,8 +125,8 @@ func TestDecorateFindsTheAssistantProjectThroughThePass(t *testing.T) {
 		s := proto.Session{SessionID: id, Agent: "claude", Status: proto.StatusOffline, Cwd: work}
 		n.decorateIn(&s, pass)
 	}
-	if !pass.ownSet || pass.own != n.assistantProject() {
-		t.Fatalf("the pass kept the assistant's project %q (set %v), want %q", pass.own, pass.ownSet, n.assistantProject())
+	if pass.persona == nil || !pass.persona.assistantProject(n.assistantProject()) {
+		t.Fatalf("the pass did not keep this node's assistant directories (%v), want %q among them", pass.persona, n.assistantProject())
 	}
 }
 
@@ -152,5 +153,40 @@ func TestTranscriptPathTakesTheRolloutStatFromThePass(t *testing.T) {
 	}
 	if got := n.transcriptPath(id); got != "" {
 		t.Fatalf("without a pass the removed rollout is still found: %q", got)
+	}
+}
+
+func BenchmarkGuestDirChecks(b *testing.B) {
+	for _, k := range []int{2, 20} {
+		b.Run(fmt.Sprintf("K=%d", k), func(b *testing.B) {
+			home, err := filepath.EvalSymlinks(b.TempDir())
+			if err != nil {
+				b.Fatal(err)
+			}
+			n := &Node{home: home, dir: filepath.Join(home, ".persona")}
+			b.Setenv("PERSONA_HOME", n.dir)
+			for i := range 150 {
+				if err := os.WriteFile(filepath.Join(home, fmt.Sprintf("file-%d", i)), nil, 0o600); err != nil {
+					b.Fatal(err)
+				}
+			}
+			cwds := make([]string, 0, k)
+			for i := range k {
+				cwd := filepath.Join(n.dir, "guest", fmt.Sprintf("guest-%d", i))
+				if err := os.MkdirAll(cwd, 0o700); err != nil {
+					b.Fatal(err)
+				}
+				cwds = append(cwds, cwd)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				dirs := newCodexListPass().guestDirs()
+				for _, cwd := range cwds {
+					if !dirs.ext(n, cwd) || dirs.room(n, cwd) {
+						b.Fatalf("%q should be an extension guest directory", cwd)
+					}
+				}
+			}
+		})
 	}
 }

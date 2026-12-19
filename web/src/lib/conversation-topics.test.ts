@@ -62,6 +62,18 @@ describe("conversation-topics helpers", () => {
     expect(hasSubstantiveBoard(board({ freshness: "error", last_error: "organization_failed" }))).toBe(true);
   });
 
+  it("keeps a stale empty board with a leftover last_error absent, matching the mobile predicates (#22454)", () => {
+    // Historical corrupted rows are topics=[] + goal="" + freshness="stale" + last_error="model_error".
+    expect(hasSubstantiveBoard(board({ freshness: "stale", last_error: "model_error" }))).toBe(false);
+    expect(hasSubstantiveBoard(board({ goal: "   ", freshness: "stale", last_error: "model_error" }))).toBe(false);
+    // A genuine error state still has presence so the failure is shown and retried.
+    expect(hasSubstantiveBoard(board({ freshness: "error", last_error: "model_error" }))).toBe(true);
+    expect(hasSubstantiveBoard(board({ freshness: "error" }))).toBe(true);
+    // A stale board that still has real content stays substantive.
+    expect(hasSubstantiveBoard(board({ freshness: "stale", last_error: "model_error", topics: [topic()] }))).toBe(true);
+    expect(hasSubstantiveBoard(board({ freshness: "stale", goal: "Plan the release", last_error: "model_error" }))).toBe(true);
+  });
+
   it("groups topics into needs_action, handed_off, and resolved in order", () => {
     const grouped = groupConversationTopics([
       topic({ id: "r1", status: "resolved", resolution: "Picked Friday" }),

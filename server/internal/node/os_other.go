@@ -20,6 +20,10 @@ func progName(argv0 string) string { return filepath.Base(argv0) }
 
 // msysCmdLine: only Windows passes a command line to a program as one string (shell_windows.go).
 func msysCmdLine(*exec.Cmd) {}
+func windowsLoginShell() (string, error) {
+	return "", errors.New("PowerShell is only selected on Windows")
+}
+func checkedClassicPowerShell(path string) (string, error) { return path, nil }
 
 // scanOrcaProcsOS and scanClaudeProcessesOSChecked are Windows' scans; macOS and Linux use ps and /proc.
 func scanOrcaProcsOS() (map[string][]orcaProc, error) { return nil, errors.New("no process scan here") }

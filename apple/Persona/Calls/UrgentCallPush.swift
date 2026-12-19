@@ -3,14 +3,17 @@ import Foundation
 import PushKit
 
 /// The PushKit registration for urgent calls (docs/assistant/urgent-call.md): only while the owner has urgent calls on,
-/// so a phone that never takes calls never holds a VoIP token. Its token goes to the hub with the device's other push
-/// fields (`PushRegistrar`), and a ring goes to `UrgentCallCenter`. The registry is made at launch when calls are on:
-/// a VoIP push that launches the app is delivered only to a registry made before the first frame finished.
+/// or a weekly review meeting booked (#19127: booking it was their consent to the call), so a phone that never takes
+/// calls never holds a VoIP token. Its token goes to the hub with the device's other push fields (`PushRegistrar`), and
+/// a ring goes to `UrgentCallCenter`. The registry is made at launch when either is on: a VoIP push that launches the
+/// app is delivered only to a registry made before the first frame finished.
 @MainActor final class UrgentCallPush: NSObject, PKPushRegistryDelegate {
     static let shared = UrgentCallPush()
 
     /// Urgent calls were on when the settings were last read or changed on this phone (read once at launch).
     static let onKey = "urgentCalls.on"
+    /// A weekly review meeting was booked when a review was last read or picked on this phone (read once at launch).
+    static let reviewKey = "urgentCalls.reviewMeeting"
 
     private let isiOSAppOnMac: Bool
     private let defaults: UserDefaults
@@ -26,18 +29,27 @@ import PushKit
         self.makeRegistry = makeRegistry
     }
 
-    /// At launch: registers when urgent calls were on. A Mac never creates a registry.
+    /// At launch: registers when urgent calls were on or a review meeting booked. A Mac never creates a registry.
     func start() {
         guard !isiOSAppOnMac else { return }
-        if defaults.bool(forKey: Self.onKey) { register() }
+        if wanted { register() }
     }
 
     /// Urgent calls were turned on or off (Settings › Urgent calls, or read from the hub): registers or lets go, and the
     /// hub hears the token, or that there is none.
-    func set(on: Bool) {
+    func set(on: Bool) { want(Self.onKey, on) }
+
+    /// A weekly review meeting is booked, or no longer (the owner chose the document alone, or to skip the week).
+    func set(reviewMeeting on: Bool) { want(Self.reviewKey, on) }
+
+    /// Urgent calls on, or a review meeting booked.
+    private var wanted: Bool { defaults.bool(forKey: Self.onKey) || defaults.bool(forKey: Self.reviewKey) }
+
+    /// One reason to take calls changed: registered while either holds, let go once neither does.
+    private func want(_ key: String, _ on: Bool) {
         guard !isiOSAppOnMac else { return }
-        if defaults.bool(forKey: Self.onKey) != on { defaults.set(on, forKey: Self.onKey) }
-        if on {
+        if defaults.bool(forKey: key) != on { defaults.set(on, forKey: key) }
+        if wanted {
             register()
         } else if registry != nil {
             registry?.desiredPushTypes = []

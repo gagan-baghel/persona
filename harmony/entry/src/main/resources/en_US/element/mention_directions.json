@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "mention_quote_direction",
+      "value": "Direction: {title}"
+    },
+    {
+      "name": "mention_direction_chip",
+      "value": "Direction · {title}"
+    },
+    {
+      "name": "mention_remove_reference",
+      "value": "Remove {title}"
+    }
+  ]
+}

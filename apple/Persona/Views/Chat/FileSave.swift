@@ -58,16 +58,19 @@ final class FileSaveModel {
 
     var busy: Bool { progress != nil || exporting != nil || sharing != nil || task != nil }
 
-    /// Saves the file at ref. `local`: a copy the viewer already has; `base64`: its bytes in memory (a picture shown).
-    func save(_ target: FileSaveTarget, ref: FileRef, name: String, size: Int64, local: URL?, base64: String?, model: AppModel) {
+    /// Saves the file at ref using a local copy or the image bytes already held when available.
+    func save(_ target: FileSaveTarget, ref: FileRef, name: String, size: Int64, local: URL?, bytes: Data?, model: AppModel) {
         guard task == nil else { return }
         let api = model.api(ref.group)
         task = Task { [weak self] in
             defer { self?.task = nil; self?.progress = nil }
             do {
                 guard let self else { return }
-                let url = try await self.copy(ref: ref, name: name, size: size, local: local, base64: base64, api: api)
-                try Task.checkCancellation()
+                let url = try await self.copy(ref: ref, name: name, size: size, local: local, bytes: bytes, api: api)
+                if Task.isCancelled {
+                    MachineFileDownload.remove(url)
+                    return
+                }
                 self.progress = nil
                 switch target {
                 case .photos: await Self.saveToPhotos(url, name: name, model: model)
@@ -77,7 +80,10 @@ final class FileSaveModel {
             } catch {
                 guard !error.isCancellation else { return }
                 Haptics.error()
-                model.toast = Toast(String(localized: "Couldn’t download “\(name)”: \(error.localizedDescription)"), style: .error)
+                let detail = ref.entry != nil
+                    ? (ArchiveProblem.of(error, listing: false)?.message ?? error.localizedDescription)
+                    : error.localizedDescription
+                model.toast = Toast(String(localized: "Couldn’t download “\(name)”: \(detail)"), style: .error)
             }
         }
     }
@@ -115,16 +121,16 @@ final class FileSaveModel {
     }
 
     /// A copy of its own in a fresh temporary folder: copied or written off the main thread, or downloaded.
-    private func copy(ref: FileRef, name: String, size: Int64, local: URL?, base64: String?, api: APIClient?) async throws -> URL {
-        if local != nil || base64 != nil {
+    private func copy(ref: FileRef, name: String, size: Int64, local: URL?, bytes: Data?, api: APIClient?) async throws -> URL {
+        if local != nil || bytes != nil {
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("persona-save-" + UUID().uuidString, isDirectory: true)
             let url = dir.appendingPathComponent((name as NSString).lastPathComponent)
             try await Task.detached(priority: .userInitiated) {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 if let local {
                     try FileManager.default.copyItem(at: local, to: url)
-                } else if let base64, let data = Data(base64Encoded: base64) {
-                    try data.write(to: url)
+                } else if let bytes {
+                    try bytes.write(to: url)
                 } else {
                     throw CocoaError(.fileReadCorruptFile)
                 }

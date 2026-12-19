@@ -16,7 +16,7 @@ vi.mock("../../lib/extensions", async (original) => ({
   },
 }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
-import { Extensions } from "./Extensions";
+import { IntegrationDetail } from "../../test/legacy-integration-detail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -53,7 +53,7 @@ afterEach(() => {
 
 describe("contribution switches", () => {
   it("shows the title, keeps the id in the hint, and saves by point and id", async () => {
-    act(() => root.render(<Extensions open="search-as-code" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "search-as-code", manager: "assistant" }} />));
     await flush();
 
     const titled = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Search code"]')!;

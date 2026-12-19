@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -18,25 +20,25 @@ func TestARoundSaysWhatASubscriptionReads(t *testing.T) {
 	round := assistantwire.InboxRound{Round: roundPoll, Sources: []assistantwire.InboxSource{{ID: "sub_x", Name: "学校通知",
 		Extension: true, Counts: true, Via: "example", ViaSource: "通知", Chats: map[string]string{"sub:sub_x:t1": "tabc"},
 		Things: []connector.InboxThing{}}}}
-	if err := h.InboxCollected(ctx, round); err != nil {
+	if err := h.Service.InboxCollected(ctx, round); err != nil {
 		t.Fatal(err)
 	}
 	it := &InboxItem{ID: "sub_x:1", Source: "sub_x", Connector: &InboxConnector{Thread: "sub:sub_x:t1"}, Agent: &InboxAgent{}}
-	if got := h.inbox.kbChatOf(it); got != kb.ChatID("sub_x", "tabc") {
+	if got := h.Service.inbox.kbChatOf(it); got != kb.ChatID("sub_x", "tabc") {
 		t.Fatalf("the row's chat: %q", got)
 	}
-	a := h.inbox.inboxAgentFor(it, "示例用户", nil, 1, time.UTC)
+	a := h.Service.inbox.inboxAgentFor(it, "示例用户", nil, 1, time.UTC)
 	if c := a.Connector; c == nil || c.Via != "example" || c.ViaSource != "通知" || c.Name != "学校通知" {
 		t.Fatalf("the twin's connector: %+v", a.Connector)
 	}
 	round.Sources[0].Chats = nil
-	if err := h.InboxCollected(ctx, round); err != nil {
+	if err := h.Service.InboxCollected(ctx, round); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.inbox.kbChatOf(it); got != "" {
+	if got := h.Service.inbox.kbChatOf(it); got != "" {
 		t.Fatalf("a chat after the knowledge base was turned off: %q", got)
 	}
-	if got := h.inbox.kbChatOf(&InboxItem{Source: "example", Connector: &InboxConnector{Thread: "x"}}); got != "" {
+	if got := h.Service.inbox.kbChatOf(&InboxItem{Source: "example", Connector: &InboxConnector{Thread: "x"}}); got != "" {
 		t.Fatalf("a connector's own row has a chat: %q", got)
 	}
 }

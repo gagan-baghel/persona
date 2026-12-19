@@ -11,7 +11,7 @@ import (
 )
 
 func ruleFixture(id, key string) proto.AssistantEntry {
-	return proto.AssistantEntry{ID: id, Type: "rule", Text: "Reply in the configured language.",
+	return proto.AssistantEntry{ID: proto.AssistantEntryID(id), Type: "rule", Text: "Reply in the configured language.",
 		Scope: proto.AssistantEntryScope{Executor: "assistant"}, By: "enkeep", Trust: "agent", Status: "active",
 		Rule: &proto.AssistantEntryRule{Rulebook: "example-book", Key: key, Group: "style", Priority: 10}}
 }
@@ -60,19 +60,19 @@ func TestAssistantEntryRuleNormalizeAndValidate(t *testing.T) {
 	}
 }
 
-func TestWriteAssistantRuleEntry(t *testing.T) {
+func TestWriteAssistantManagedRuleEntry(t *testing.T) {
 	d := open(t)
 	ctx := context.Background()
-	write := func(w RuleEntryWrite) (RuleEntryWritten, error) {
+	write := func(w ManagedEntryWrite) (ManagedEntryWritten, error) {
 		t.Helper()
-		return d.WriteAssistantRuleEntry(ctx, w)
+		return d.WriteAssistantManagedEntry(ctx, w)
 	}
-	first, err := write(RuleEntryWrite{Entry: ruleFixture("entry-1", "reply.language")})
+	first, err := write(ManagedEntryWrite{Entry: ruleFixture("entry-1", "reply.language")})
 	if err != nil || first.Deduplicated || first.Entry.At.IsZero() {
 		t.Fatalf("first: %+v %v", first, err)
 	}
 	// One active entry per key: a second one is a conflict naming the holder.
-	_, err = write(RuleEntryWrite{Entry: ruleFixture("entry-2", "reply.language")})
+	_, err = write(ManagedEntryWrite{Entry: ruleFixture("entry-2", "reply.language")})
 	var c *EntryConflictError
 	if !errors.As(err, &c) || c.ExistingID != "entry-1" || c.CurrentHeadID != "entry-1" {
 		t.Fatalf("duplicate key: %v", err)
@@ -80,39 +80,39 @@ func TestWriteAssistantRuleEntry(t *testing.T) {
 	// Another rulebook may use the same key.
 	other := ruleFixture("entry-other", "reply.language")
 	other.Rule.Rulebook = "other-book"
-	if _, err := write(RuleEntryWrite{Entry: other}); err != nil {
+	if _, err := write(ManagedEntryWrite{Entry: other}); err != nil {
 		t.Fatalf("other rulebook: %v", err)
 	}
 	// Replay with the same id: deduplicated, nothing written.
-	replay, err := write(RuleEntryWrite{Entry: ruleFixture("entry-1", "reply.language")})
+	replay, err := write(ManagedEntryWrite{Entry: ruleFixture("entry-1", "reply.language")})
 	if err != nil || !replay.Deduplicated || !replay.Entry.At.Equal(first.Entry.At) {
 		t.Fatalf("replay: %+v %v", replay, err)
 	}
 	// Superseding the head with the expected head succeeds.
 	next := ruleFixture("entry-3", "reply.language")
 	next.Supersedes = "entry-1"
-	if _, err := write(RuleEntryWrite{Entry: next, ExpectedHeadID: "entry-1"}); err != nil {
+	if _, err := write(ManagedEntryWrite{Entry: next, ExpectedHeadID: "entry-1"}); err != nil {
 		t.Fatalf("supersede: %v", err)
 	}
 	// A stale writer still expects entry-1: conflict with the current head.
 	stale := ruleFixture("entry-4", "reply.language")
 	stale.Supersedes = "entry-1"
-	_, err = write(RuleEntryWrite{Entry: stale, ExpectedHeadID: "entry-1"})
+	_, err = write(ManagedEntryWrite{Entry: stale, ExpectedHeadID: "entry-1"})
 	if !errors.As(err, &c) || c.CurrentHeadID != "entry-3" {
 		t.Fatalf("stale head: %v", err)
 	}
-	_, err = write(RuleEntryWrite{Entry: stale})
+	_, err = write(ManagedEntryWrite{Entry: stale})
 	if !errors.As(err, &c) || c.CurrentHeadID != "entry-3" {
 		t.Fatalf("stale supersedes: %v", err)
 	}
 	// A merge retires the entries it replaces in the same transaction.
 	for _, id := range []string{"entry-a", "entry-b"} {
-		if _, err := write(RuleEntryWrite{Entry: ruleFixture(id, "merge."+id[len(id)-1:])}); err != nil {
+		if _, err := write(ManagedEntryWrite{Entry: ruleFixture(id, "merge."+id[len(id)-1:])}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	merged := ruleFixture("entry-merged", "merge.ab")
-	out, err := write(RuleEntryWrite{Entry: merged, ReplaceIDs: []string{"entry-a", "entry-b", "entry-a"}})
+	out, err := write(ManagedEntryWrite{Entry: merged, ReplaceIDs: []string{"entry-a", "entry-b", "entry-a"}})
 	if err != nil || !slices.Equal(out.ReplacedIDs, []string{"entry-a", "entry-b"}) {
 		t.Fatalf("merge: %+v %v", out, err)
 	}
@@ -122,12 +122,12 @@ func TestWriteAssistantRuleEntry(t *testing.T) {
 			t.Fatalf("retirement of %s: %+v %v", id, r, err)
 		}
 	}
-	again, err := write(RuleEntryWrite{Entry: merged, ReplaceIDs: []string{"entry-a", "entry-b"}})
+	again, err := write(ManagedEntryWrite{Entry: merged, ReplaceIDs: []string{"entry-a", "entry-b"}})
 	if err != nil || !again.Deduplicated || len(again.ReplacedIDs) != 2 {
 		t.Fatalf("merge replay: %+v %v", again, err)
 	}
 	// A replaced entry of another rulebook is refused, and nothing is written.
-	if _, err := write(RuleEntryWrite{Entry: ruleFixture("entry-cross", "merge.cross"), ReplaceIDs: []string{"entry-other"}}); err == nil {
+	if _, err := write(ManagedEntryWrite{Entry: ruleFixture("entry-cross", "merge.cross"), ReplaceIDs: []string{"entry-other"}}); err == nil {
 		t.Fatal("cross-rulebook replace accepted")
 	}
 	if _, err := d.AssistantEntry(ctx, "entry-cross"); !errors.Is(err, ErrEntryNotFound) {
@@ -135,19 +135,18 @@ func TestWriteAssistantRuleEntry(t *testing.T) {
 	}
 	// An expired entry does not hold its key.
 	expired := ruleFixture("entry-expired", "expiry.key")
-	soon := time.Now().Add(50 * time.Millisecond)
-	expired.ExpiresAt = &soon
-	if _, err := write(RuleEntryWrite{Entry: expired}); err != nil {
+	expiredAt := time.Now().Add(-time.Second)
+	expired.ExpiresAt = expiredAt
+	if _, err := write(ManagedEntryWrite{Entry: expired}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(100 * time.Millisecond)
-	if _, err := write(RuleEntryWrite{Entry: ruleFixture("entry-after-expiry", "expiry.key")}); err != nil {
+	if _, err := write(ManagedEntryWrite{Entry: ruleFixture("entry-after-expiry", "expiry.key")}); err != nil {
 		t.Fatalf("key held by an expired entry: %v", err)
 	}
 	// A withdrawal record is not active, so it never conflicts on its key.
 	withdraw := ruleFixture("entry-withdraw", "reply.language")
 	withdraw.Supersedes, withdraw.Status = "entry-3", "wrong"
-	if _, err := write(RuleEntryWrite{Entry: withdraw, ExpectedHeadID: "entry-3"}); err != nil {
+	if _, err := write(ManagedEntryWrite{Entry: withdraw, ExpectedHeadID: "entry-3"}); err != nil {
 		t.Fatalf("withdraw: %v", err)
 	}
 	page, err := d.ListAssistantEntries(ctx, proto.AssistantEntriesParams{Tag: "rulebook:example-book", Status: "active", Limit: 200}, true)
@@ -156,7 +155,7 @@ func TestWriteAssistantRuleEntry(t *testing.T) {
 	}
 	var active []string
 	for _, e := range page.Entries {
-		active = append(active, e.ID)
+		active = append(active, string(e.ID))
 	}
 	if !slices.Equal(active, []string{"entry-merged", "entry-after-expiry"}) {
 		t.Fatalf("active = %v", active)

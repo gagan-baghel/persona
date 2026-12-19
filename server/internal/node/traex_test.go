@@ -1,13 +1,16 @@
 package node
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestTraexOwners(t *testing.T) {
@@ -31,14 +34,146 @@ func TestTraexOwners(t *testing.T) {
 	}
 }
 
-func TestTraexChoice(t *testing.T) {
-	blocked := "Would you like to run the following command?\n\n  $ rm -rf build\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n"
-	if !traexChoiceRe.MatchString(blocked) {
-		t.Fatal("an approval prompt should read as blocked")
+func TestTraexScreenStatus(t *testing.T) {
+	rule := strings.Repeat("─", 76)
+	markdownReply := "◆ Audit summary:\n\n" +
+		"1. Validate configuration defaults\n" +
+		"   > Loaded default retry settings from config.yaml.\n" +
+		"   >\n" +
+		"1. Check backward compatibility\n" +
+		"   > 1. Legacy v1 route stays disabled by default\n" +
+		"   > 2. Existing v2 clients continue without changes\n\n" +
+		"2. Run test suite\n" +
+		"   > All 42 unit tests passed.\n\n" +
+		"3. Rollout plan\n" +
+		"   > Keep staged canary enabled before full rollout.\n"
+
+	negatives := map[string]string{
+		"numbered list above short rule": "◆ Build and vet passed.\n\n1. First step\n2. Second step\n─────\n❯ Run /review on my current changes\n",
+		"markdown numbered sections and blockquotes with plain Worked for": markdownReply + "\n" +
+			"  Worked for 18s • 3:37 PM\n" + rule + "\n" +
+			"❯ Summarize recent commits\n" +
+			"  model · ~/demo · Context 12% left\n",
+		"markdown numbered sections and blockquotes with Worked for rule": markdownReply + "\n" +
+			"── Worked for 18s " + strings.Repeat("─", 58) + "\n\n" + rule + "\n" +
+			"❯ Summarize recent commits\n" +
+			"  model · ~/demo · Context 12% left\n",
+		"user numbered prompt in scrollback above idle composer": "❯ 1. Summarize recent commits and list risks\n\n" +
+			markdownReply + "\n  Worked for 12s • 3:37 PM\n" + rule + "\n" +
+			"❯ Summarize recent commits\n" +
+			"  model · ~/demo · Context 12% left\n",
+		"numbered draft inside idle composer": markdownReply + "\n" + rule + "\n" +
+			"❯ 1. Draft follow-up item\n" +
+			"  model · ~/demo · Context 12% left\n",
+		"mid-stream markdown blockquote numbered items": markdownReply,
 	}
-	idle := "◆ M2 已通过 vet/test。\n\n1. 第一步\n2. 第二步\n─────\n❯ Run /review on my current changes\n"
-	if traexChoiceRe.MatchString(idle) {
-		t.Fatal("a numbered list in a reply and the input prompt are not a choice")
+	for name, screen := range negatives {
+		t.Run("negative/"+name, func(t *testing.T) {
+			if got := traexScreenStatus(screen); got != proto.StatusDone {
+				t.Fatalf("traexScreenStatus(%s) = %q, want %q", name, got, proto.StatusDone)
+			}
+		})
+	}
+
+	positives := map[string]string{
+		"codex-style command approval": "Would you like to run the following command?\n\n  $ go test ./...\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n",
+		"traex command approval under markdown reply": markdownReply + "\n" +
+			"  Would you like to run the following command?\n\n  $ go test ./...\n\n" +
+			"❯ 1. Yes, proceed (y)\n  2. No, and tell TRAE CLI what to do differently (esc)\n\n" +
+			"  Press enter to confirm or esc to cancel\n",
+		"folder access prompt": "  Folder access\n  /path/to/workspace\n\n" +
+			"  Do you trust the contents of this directory? Working with untrusted contents comes with higher risk of prompt\n" +
+			"  injection. Trusting the directory allows project-local config, hooks, and exec policies to load.\n\n" +
+			"❯ 1. Yes, continue\n  2. No, quit\n\n  enter continue  |  esc quit\n",
+		"folder access cursor on second option": "  Folder access\n  /path/to/workspace\n\n" +
+			"  Do you trust the contents of this directory?\n\n" +
+			"  1. Yes, continue\n❯ 2. No, quit\n\n  enter continue  |  esc quit\n",
+		"multi-select menu": "  Select checks to run\n\n❯ [ ] 1. Unit tests\n  [x] 2. Lint checks\n\n  Enter to select · Esc to cancel\n",
+		"question overlay with esc hint": "  Question 1/2 (2 unanswered)\n  Which target environment should we use?\n\n" +
+			"  › 1. Staging   isolated validation\n    2. Prod      live rollout\n\n" +
+			"  tab to add notes | enter to submit answer | esc to interrupt\n",
+		"enter to continue notice": rule + "\n  Configuration notice\n\n  Enter to continue · Esc to cancel\n",
+		"arrow-key trust dialog":   "  Accessing workspace:\n  /path/to/workspace\n\n  > Yes, I trust this folder\n    No, exit\n\n  ↑/↓ Navigate · enter Confirm\n",
+	}
+	for name, screen := range positives {
+		t.Run("positive/"+name, func(t *testing.T) {
+			if got := traexScreenStatus(screen); got != proto.StatusBlocked {
+				t.Fatalf("traexScreenStatus(%s) = %q, want %q:\n%s", name, got, proto.StatusBlocked, screen)
+			}
+		})
+	}
+}
+
+// End-to-end node check: a resting TRAE CLI pane in classic herdr (where PaneReportResume claims the pane with
+// synthetic agent_status=idle and Source=resumeSource) whose visible output combines Markdown numbered lists and `> `
+// blockquotes above the `❯` composer stays Done rather than Blocked, and accepts outgoing sends without dialog_open.
+func TestTraexIdleMarkdownReplyDoesNotReportBlockedInHerdr(t *testing.T) {
+	n, f, home := herdrNode(t)
+	writeTraexOwner(t, home, threadMain, os.Getpid())
+	seedTraexPane(os.Getpid(), "w1:p2")
+	ageTraexStatus()
+
+	rule := strings.Repeat("─", 76)
+	idleScreen := "◆ Summary of findings:\n\n" +
+		"1. Configuration check\n" +
+		"   > Loaded default retry settings from config.yaml.\n" +
+		"   >\n" +
+		"1. Compatibility notes\n" +
+		"   > 1. Legacy v1 endpoint remains disabled by default\n" +
+		"   > 2. Existing v2 tokens validate without changes\n\n" +
+		"2. Verification results\n" +
+		"   > All unit tests passed.\n\n" +
+		"3. Cleanup plan\n" +
+		"   > Remove temporary flag after validation.\n\n" +
+		"  Worked for 18s • 3:37 PM\n" + rule + "\n" +
+		"❯ \x1b[2mSummarize recent commits\x1b[0m\n" +
+		"  model · ~/demo · Context 12% left\n"
+
+	claimed := map[string]any{
+		"pane_id": "w1:p2", "tab_id": "w1:t2", "workspace_id": "w1", "cwd": "/work/app",
+		"agent": traexAgent, "agent_status": proto.StatusIdle, "terminal_title": "Summary | /work/app",
+		"agent_session": map[string]any{"source": resumeSource, "agent": traexAgent, "kind": "id", "value": threadMain},
+	}
+	f.reply("session.snapshot", snapshot(nil, nil, []any{claimed}, []any{claimed}))
+	f.setScreen("w1:p2", idleScreen)
+
+	rows := byID(listSessions(t, n))
+	if got := rows[threadMain]; got.Status != proto.StatusDone || got.AttentionReason != "" {
+		t.Fatalf("idle TRAE CLI session with Markdown list/blockquote = %+v, want status %q and empty attention", got, proto.StatusDone)
+	}
+	if err := n.checkPaneFor(context.Background(), "w1:p2", traexAgent, sendOpts{}); err != nil {
+		t.Fatalf("checkPaneFor refused idle TRAE CLI composer: %v", err)
+	}
+
+	const draft = "1. Draft follow-up item"
+	ageTraexStatus()
+	f.setScreen("w1:p2", rule+"\n❯ "+draft+"\n  model · ~/demo · Context 12% left\n")
+	if got := byID(listSessions(t, n))[threadMain]; got.Status != proto.StatusDone || got.AttentionReason != "" {
+		t.Fatalf("numbered draft session = %+v, want Done with no attention", got)
+	}
+	code, data := refusalOf(t, n.checkPaneFor(context.Background(), "w1:p2", traexAgent, sendOpts{}))
+	if code != "input_draft" || data["draft"] != draft || data["delivered"] != "none" {
+		t.Fatalf("numbered draft send refusal = %q %+v", code, data)
+	}
+
+	// When a real Folder access dialog replaces the composer, the same pane reports Blocked.
+	ageTraexStatus()
+	f.setScreen("w1:p2", "  Folder access\n  /work/app\n\n  Do you trust the contents of this directory?\n\n❯ 1. Yes, continue\n  2. No, quit\n\n  enter continue  |  esc quit\n")
+	rows = byID(listSessions(t, n))
+	if got := rows[threadMain]; got.Status != proto.StatusBlocked {
+		t.Fatalf("TRAE CLI session on Folder access dialog = %+v, want status %q", got, proto.StatusBlocked)
+	}
+	if code, _ := refusalOf(t, n.checkPaneFor(context.Background(), "w1:p2", traexAgent, sendOpts{})); code != "dialog_open" {
+		t.Fatalf("Folder access send refusal = %q, want dialog_open", code)
+	}
+
+	ageTraexStatus()
+	f.setScreen("w1:p2", "  Choose a profile\n\n> 1. Default\n  2. Custom\n\nesc quit\n")
+	if got := byID(listSessions(t, n))[threadMain]; got.Status != proto.StatusBlocked {
+		t.Fatalf("ASCII picker session = %+v, want Blocked", got)
+	}
+	if code, _ := refusalOf(t, n.checkPaneFor(context.Background(), "w1:p2", traexAgent, sendOpts{})); code != "dialog_open" {
+		t.Fatalf("ASCII picker send refusal = %q, want dialog_open", code)
 	}
 }
 

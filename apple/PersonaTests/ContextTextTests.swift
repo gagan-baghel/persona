@@ -145,4 +145,33 @@ struct ContextTextTests {
         let similar = #"<persona-context kind="context" title="插话记录" url="">x</persona-context>\#n问"#
         #expect(ContextRef.parse(similar).refs.count == 1)
     }
+
+    /// The hub's side-conversation wrapping (#24294): its note for the Agent is no ref and its marker never shows (also
+    /// alone, or inside the text); the bubble's line gets the note. A context with no kind beside it parses as before.
+    @Test func theSideConversationNoteAndMarkerAreNeverDrawn() {
+        let note = "This message does not replace or complete your assigned task. Answer it separately, then continue that task."
+        let wrapped = "<persona-context kind=\"side-conversation\">\n\(note)\n</persona-context>\n<persona-side-conversation />\nLook at the spinner."
+        let parsed = ContextRef.parse(wrapped)
+        #expect(parsed.refs.isEmpty)
+        #expect(parsed.rest == "Look at the spinner.")
+        #expect(ContextRef.sideRequest(wrapped) == note)
+        #expect(UserRowText(wrapped).side == note)
+        #expect(UserRowText(wrapped).words == "Look at the spinner.")
+
+        let bare = "<persona-side-conversation />plain side request"
+        #expect(ContextRef.parse(bare).rest == "plain side request")
+        #expect(ContextRef.sideRequest(bare) == "")
+        #expect(ContextRef.parse("before\n<persona-side-conversation/>\nafter").rest == "before\nafter")
+
+        let kindless = "<persona-context>Source: another conversation.</persona-context>\n<persona-side-conversation />\nDid you handle it?"
+        let k = ContextRef.parse(kindless)
+        #expect(k.refs.map(\.kind) == ["context"])
+        #expect(k.refs.first?.text == "Source: another conversation.")
+        #expect(k.rest == "Did you handle it?")
+        #expect(ContextRef.sideRequest(kindless) == "")
+
+        #expect(ContextRef.sideRequest("an ordinary message") == nil)
+        #expect(ContextRef.sideRequest(#"<persona-context kind="doc" title="Spec" url="">Body</persona-context>\#nRead it."#) == nil)
+        #expect(ContextRef.parse("a <persona-side-conversation> tag that is not the marker").rest == "a <persona-side-conversation> tag that is not the marker")
+    }
 }

@@ -49,8 +49,19 @@ func Replay(body []byte) ([]byte, int, error) {
 	if _, err := d.Token(); err != io.EOF {
 		return nil, 0, errors.New("trailing input")
 	}
-	if _, ok := fields["max_tokens"]; !ok {
+	mt, ok := fields["max_tokens"]
+	if !ok {
 		return nil, 0, errors.New("missing output bound")
+	}
+	var maxTokens int
+	if json.Unmarshal(mt.value, &maxTokens) != nil || maxTokens <= 0 {
+		return nil, 0, errors.New("invalid output bound")
+	}
+	if sf, ok := fields["stream"]; ok {
+		var stream *bool
+		if json.Unmarshal(sf.value, &stream) != nil {
+			return nil, 0, errors.New("invalid stream flag")
+		}
 	}
 	// A 55-minute refresh cannot preserve a five-minute-only cache. Never pay to
 	// rewrite one. Look only at actual cache-control declarations, not user text.
@@ -59,7 +70,7 @@ func Replay(body []byte) ([]byte, int, error) {
 		return nil, 0, errors.New("no one-hour cache")
 	}
 	limit := 1
-	if f, ok := fields["thinking"]; ok {
+	if f, ok := fields["thinking"]; ok && !bytes.Equal(bytes.TrimSpace(f.value), []byte("null")) {
 		var thinking struct {
 			Type   string `json:"type"`
 			Budget int    `json:"budget_tokens"`

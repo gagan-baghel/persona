@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { terminalPalette } from "../../../lib/terminal";
-import { scopedThemeCSS } from "../../../ui/extension-theme";
+import { scopedThemeCSS } from "../../../ui/apply-extension-theme";
 import { applyLook } from "../../../ui/look";
 import { findDecorations, terminalColors } from "./colors";
 
@@ -76,6 +76,20 @@ describe("the terminal's colors", () => {
     expect(terminalColors("dark")).toEqual(dark);
     expect(lightOnDark).toEqual(light);
     expect(terminalColors("light")).toEqual(light);
+  });
+
+  it("uses the opaque tone beneath glass only for Match page", () => {
+    pageScheme(true);
+    const dark = terminalColors("dark").background;
+    const light = terminalColors("light").background;
+    root.style.setProperty("--page", "color-mix(in srgb, #22272e 95%, transparent)");
+    expect(terminalColors().background).toBe(dark);
+    root.style.setProperty("--tone-page", "#22272e");
+    expect(terminalColors()).toMatchObject({ background: "#22272e", cursorAccent: "#22272e" });
+    expect(terminalColors("light").background).toBe(light);
+    expect(terminalColors("dark").background).toBe(dark);
+    root.style.setProperty("--page", "#213456");
+    expect(terminalColors().background).toBe("#213456");
   });
 
   it("keeps a theme color in the terminal's scheme", () => {

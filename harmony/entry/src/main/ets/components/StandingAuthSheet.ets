@@ -1,3 +1,4 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { AlwaysGrantsSection } from './AlwaysGrantsSection';
 import { Colors } from '../design/Colors';
 import { ButtonStyles } from '../design/Controls';
@@ -35,6 +36,7 @@ export struct StandingAuthSheet {
   @Local private tab: StandingAuthTab = 'standing';
   @Local private grants: StandingAuthorization[] | undefined = undefined;
   @Local private loading: boolean = false;
+  @Local private pullRefreshing: boolean = false;
   @Local private failureKind: '' | 'forbidden' | 'unavailable' = '';
   @Local private failureMessage: string = '';
   @Local private busyKeys: string[] = [];
@@ -282,12 +284,16 @@ export struct StandingAuthSheet {
     Row({ space: Tokens.spaceXs }) {
       Button(tr('standing_tab_standing'), { type: ButtonType.Capsule })
         .layoutWeight(1)
-        .height(Tokens.controlBar)
-        .fontSize(Tokens.typeSecondary)
-        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+        .constraintSize({ minHeight: Tokens.controlBar })
+        .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+        .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+        .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
         .fontWeight(this.tab === 'standing' ? FontWeight.Bold : FontWeight.Medium)
         .fontColor(this.tab === 'standing' ? Colors.ink : Colors.secondary)
         .backgroundColor(this.tab === 'standing' ? Colors.sheetCard : Color.Transparent)
+        .shadow(this.tab === 'standing' ? PhoneStyle.cardElevation(this.env.dark) : { radius: 0, color: Color.Transparent })
+        .responseRegion(ButtonStyles.barTouchRegion(Tokens.controlBar))
         .accessibilitySelected(this.tab === 'standing')
         .onClick(() => {
           Haptics.selection();
@@ -297,12 +303,16 @@ export struct StandingAuthSheet {
 
       Button(tr('standing_tab_session'), { type: ButtonType.Capsule })
         .layoutWeight(1)
-        .height(Tokens.controlBar)
-        .fontSize(Tokens.typeSecondary)
-        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+        .constraintSize({ minHeight: Tokens.controlBar })
+        .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+        .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+        .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
         .fontWeight(this.tab === 'session' ? FontWeight.Bold : FontWeight.Medium)
         .fontColor(this.tab === 'session' ? Colors.ink : Colors.secondary)
         .backgroundColor(this.tab === 'session' ? Colors.sheetCard : Color.Transparent)
+        .shadow(this.tab === 'session' ? PhoneStyle.cardElevation(this.env.dark) : { radius: 0, color: Color.Transparent })
+        .responseRegion(ButtonStyles.barTouchRegion(Tokens.controlBar))
         .accessibilitySelected(this.tab === 'session')
         .onClick(() => {
           Haptics.selection();
@@ -314,6 +324,7 @@ export struct StandingAuthSheet {
     .padding(Tokens.spaceXs)
     .backgroundColor(Colors.control)
     .borderRadius(Tokens.radiusCapsule)
+    .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: Colors.hairlineGlass, radius: Tokens.radiusCapsule })
   }
 
   @Builder emptyView(symbol: Resource, title: string, message: string, identity: string, showRetry: boolean = false) {
@@ -329,16 +340,20 @@ export struct StandingAuthSheet {
       .backgroundColor(Colors.control)
 
       Text(title)
-        .fontSize(Tokens.typeHeading)
-        .maxFontScale(Tokens.interfaceFontMaxScale)
+        .fontSize(Tokens.typeSize('navTitle', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('navTitle'))
+        .maxFontScale(Tokens.typeMaxScale('navTitle'))
+        .lineHeight(Tokens.typeLineHeightVp('navTitle', this.env.fontScale, this.env.isCompactSlab))
         .fontWeight(600)
         .fontColor(Colors.ink)
         .textAlign(TextAlign.Center)
 
       if (message) {
         Text(message)
-          .fontSize(Tokens.typeSecondary)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+          .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
+          .lineHeight(Tokens.typeLineHeightVp('secondary', this.env.fontScale, this.env.isCompactSlab))
           .fontColor(Colors.secondary)
           .textAlign(TextAlign.Center)
           .constraintSize({ maxWidth: 320 })
@@ -347,12 +362,15 @@ export struct StandingAuthSheet {
       if (showRetry) {
         Button(tr('retry'), { type: ButtonType.Capsule })
           .constraintSize({ minWidth: 96, minHeight: Tokens.controlBar })
-          .fontSize(Tokens.typeSecondary)
+          .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+          .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
           .fontWeight(FontWeight.Medium)
           .fontColor(Colors.link)
           .backgroundColor(Colors.needsWash)
+          .responseRegion(ButtonStyles.barTouchRegion(Tokens.controlBar))
           .margin({ top: Tokens.spaceXs })
-          .onClick(() => { void this.loadStanding(); })
+          .onClick(() => { Haptics.tap(); void this.loadStanding(); })
           .id('standing.retry')
       }
     }
@@ -364,39 +382,72 @@ export struct StandingAuthSheet {
     .id(identity)
   }
 
+  @Builder grantHeaderText(grant: StandingAuthorization) {
+    Text(this.actionsHeadline(grant))
+      .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+      .minFontScale(Tokens.typeMinScale('bodyUi'))
+      .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+      .lineHeight(Tokens.typeLineHeightVp('bodyUi', this.env.fontScale, this.env.isCompactSlab))
+      .fontWeight(FontWeight.Medium)
+      .fontColor(Colors.ink)
+      .maxLines(2)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+    Text(this.placeText(grant))
+      .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+      .minFontScale(Tokens.typeMinScale('caption'))
+      .maxFontScale(Tokens.typeMaxScale('caption'))
+      .lineHeight(Tokens.typeLineHeightVp('caption', this.env.fontScale, this.env.isCompactSlab))
+      .fontColor(Colors.secondary)
+      .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+  }
+
   @Builder grantCard(grant: StandingAuthorization) {
     Column({ space: Tokens.spaceS }) {
-      Row({ space: Tokens.spaceM }) {
-        Column({ space: Tokens.spaceXxs }) {
-          Text(this.actionsHeadline(grant))
-            .fontSize(Tokens.typeBody)
-            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeBody))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Colors.ink)
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.placeText(grant))
-            .fontSize(Tokens.typeCaption)
-            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
-            .fontColor(Colors.secondary)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
+      if (this.env.isCompactSlab && this.env.fontScale >= 1.3) {
+        Flex({
+          wrap: FlexWrap.Wrap,
+          alignItems: ItemAlign.Center,
+          alignContent: FlexAlign.Center,
+          space: { main: LengthMetrics.vp(Tokens.spaceM), cross: LengthMetrics.vp(Tokens.spaceXs) }
+        }) {
+          Column({ space: Tokens.spaceXxs }) {
+            this.grantHeaderText(grant)
+          }
+          .constraintSize({ minWidth: 160 })
+          .flexGrow(1)
+          .flexShrink(1)
+          .alignItems(HorizontalAlign.Start)
 
-        PersonaStatusPill({
-          tone: grant.reversible ? 'teal' : 'neutral',
-          label: tr(grant.reversible ? 'standing_reversible_yes' : 'standing_reversible_no')
-        })
+          PersonaStatusPill({
+            tone: grant.reversible ? 'teal' : 'neutral',
+            label: tr(grant.reversible ? 'standing_reversible_yes' : 'standing_reversible_no')
+          })
+        }
+        .width('100%')
+      } else {
+        Row({ space: Tokens.spaceM }) {
+          Column({ space: Tokens.spaceXxs }) {
+            this.grantHeaderText(grant)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          PersonaStatusPill({
+            tone: grant.reversible ? 'teal' : 'neutral',
+            label: tr(grant.reversible ? 'standing_reversible_yes' : 'standing_reversible_no')
+          })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
       }
-      .width('100%')
-      .alignItems(VerticalAlign.Top)
 
       if (grant.conditions.length > 0) {
         Text(tr('standing_only_when') + ': ' + grant.conditions.map((item: string) => this.conditionText(item)).join(' · '))
-          .fontSize(Tokens.typeCaption)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+          .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .lineHeight(Tokens.typeLineHeightVp('caption', this.env.fontScale, this.env.isCompactSlab))
           .fontColor(Colors.secondary)
           .width('100%')
       }
@@ -405,16 +456,20 @@ export struct StandingAuthSheet {
         Column({ space: Tokens.spaceXs }) {
           if (grant.directory) {
             Text(grant.directory)
-              .fontSize(Tokens.typeCode)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCode))
+              .fontSize(Tokens.typeSize('codeBlock', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('codeBlock'))
+              .maxFontScale(Tokens.typeMaxScale('codeBlock'))
+              .lineHeight(Tokens.typeLineHeightVp('codeBlock', this.env.fontScale, this.env.isCompactSlab))
               .fontFamily('monospace')
               .fontColor(Colors.secondary)
               .width('100%')
           }
           if (grant.quote) {
             Text('“' + grant.quote + '”')
-              .fontSize(Tokens.typeCaption)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+              .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .lineHeight(Tokens.typeLineHeightVp('caption', this.env.fontScale, this.env.isCompactSlab))
               .fontColor(Colors.ink)
               .width('100%')
           }
@@ -423,16 +478,24 @@ export struct StandingAuthSheet {
               grant.source ? this.sourceText(grant.source) : '',
               this.formattedDate(grant.granted_at) ? tr('standing_since').replace('{date}', this.formattedDate(grant.granted_at)) : ''
             ].filter((part: string) => !!part).join(' · '))
-              .fontSize(Tokens.typeCaption)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+              .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .lineHeight(Tokens.typeLineHeightVp('caption', this.env.fontScale, this.env.isCompactSlab))
+              .fontFeature(Tokens.tabularNumerals)
               .fontColor(Colors.secondary)
               .width('100%')
           }
         }
         .width('100%')
         .padding(Tokens.spaceM)
-        .backgroundColor(Colors.control)
+        .backgroundColor(Colors.codeSurface)
         .borderRadius(Tokens.radiusControl)
+        .border({
+          width: PhoneStyle.surfaceEdgeWidth(0.5),
+          color: Colors.hairlineGlass,
+          radius: Tokens.radiusControl
+        })
       }
 
       Row({ space: Tokens.spaceS }) {
@@ -440,11 +503,12 @@ export struct StandingAuthSheet {
           .buttonStyle(ButtonStyleMode.TEXTUAL)
           .constraintSize({ minWidth: Tokens.controlBar, minHeight: Tokens.controlBar })
           .padding({ left: Tokens.spaceS, right: Tokens.spaceS })
-          .fontSize(Tokens.typeCaption)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+          .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
           .fontColor(Colors.link)
           .backgroundColor(Color.Transparent)
-          .responseRegion(ButtonStyles.touchRegion(Tokens.controlBar))
+          .responseRegion(ButtonStyles.barTouchRegion(Tokens.controlBar))
           .onClick(() => this.toggleExpanded(grant.id))
           .id('standing.details.' + grant.id)
 
@@ -456,17 +520,18 @@ export struct StandingAuthSheet {
               LoadingProgress().width(14).height(14).color(Colors.danger)
             }
             Text(tr('standing_revoke'))
-              .fontSize(Tokens.typeCaption)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+              .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
               .fontWeight(FontWeight.Medium)
               .fontColor(Colors.danger)
               .maxLines(1)
           }
         }
-        .height(Tokens.controlBar)
-        .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+        .constraintSize({ minHeight: Tokens.controlBar })
+        .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
         .backgroundColor(Colors.dangerWash)
-        .responseRegion(ButtonStyles.touchRegion(Tokens.controlBar))
+        .responseRegion(ButtonStyles.barTouchRegion(Tokens.controlBar))
         .enabled(!this.isRevoking(grant.id))
         .onClick(() => this.confirmRevoke(grant))
         .id('standing.revoke.' + grant.id)
@@ -519,25 +584,36 @@ export struct StandingAuthSheet {
         'standing.empty'
       )
     } else {
-      List({ space: Tokens.spaceS }) {
-        ForEach(this.grants, (grant: StandingAuthorization) => {
-          ListItem() {
-            this.grantCard(grant)
-          }
-        }, (grant: StandingAuthorization) => grant.id + ':' + String(this.expandedIds.includes(grant.id)))
+      Refresh({ refreshing: $$this.pullRefreshing }) {
+        List({ space: Tokens.spaceS }) {
+          ForEach(this.grants, (grant: StandingAuthorization) => {
+            ListItem() {
+              this.grantCard(grant)
+            }
+          }, (grant: StandingAuthorization) => grant.id + ':' + String(this.expandedIds.includes(grant.id)))
 
-        ListItem() {
-          Text(tr('standing_footer_note'))
-            .fontSize(Tokens.typeCaption)
-            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
-            .fontColor(Colors.secondary)
-            .width('100%')
-            .padding({ left: Tokens.spaceXs, right: Tokens.spaceXs, top: Tokens.spaceXs, bottom: Tokens.spaceL })
+          ListItem() {
+            Text(tr('standing_footer_note'))
+              .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .lineHeight(Tokens.typeLineHeightVp('caption', this.env.fontScale, this.env.isCompactSlab))
+              .fontColor(Colors.secondary)
+              .width('100%')
+              .padding({ left: Tokens.spaceXs, right: Tokens.spaceXs, top: Tokens.spaceXs, bottom: Tokens.spaceL })
+          }
         }
+        .width('100%')
+        .height('100%')
+        .cachedCount(5)
+        .scrollBar(BarState.Auto)
       }
-      .width('100%')
       .layoutWeight(1)
-      .scrollBar(BarState.Auto)
+      .width('100%')
+      .onRefreshing(() => {
+        this.pullRefreshing = true;
+        this.loadStanding().finally(() => { this.pullRefreshing = false; });
+      })
     }
   }
 
@@ -547,20 +623,28 @@ export struct StandingAuthSheet {
         if (this.conversationOptions().length > 1) {
           Column({ space: Tokens.spaceXs }) {
             PersonaSectionLabel({ text: tr('standing_select_conversation') })
-            Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+            Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center }) {
               ForEach(this.conversationOptions(), (conv: ResourceRow) => {
                 Button(
                   (conv.session || conv.id) === this.model.mainId ? tr('main_chat') : (conv.title || tr('new_chat')),
                   { type: ButtonType.Capsule }
                 )
-                  .constraintSize({ minHeight: Tokens.controlBar })
+                  .constraintSize({ minHeight: Tokens.controlBar, maxWidth: '100%' })
                   .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
                   .margin({ right: Tokens.spaceS, bottom: Tokens.spaceS })
-                  .fontSize(Tokens.typeCaption)
-                  .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+                  .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
                   .fontWeight((conv.session || conv.id) === this.effectiveConversationId ? FontWeight.Bold : FontWeight.Medium)
                   .fontColor((conv.session || conv.id) === this.effectiveConversationId ? Colors.link : Colors.secondary)
                   .backgroundColor((conv.session || conv.id) === this.effectiveConversationId ? Colors.needsWash : Colors.control)
+                  .border({
+                    width: PhoneStyle.surfaceEdgeWidth(0.5),
+                    color: (conv.session || conv.id) === this.effectiveConversationId ? Colors.needs : Colors.hairlineGlass,
+                    radius: Tokens.radiusCapsule
+                  })
+                  .responseRegion(ButtonStyles.barTouchRegion(Tokens.controlBar))
                   .onClick(() => {
                     Haptics.selection();
                     this.selectedConversationId = conv.session || conv.id;
@@ -581,7 +665,10 @@ export struct StandingAuthSheet {
           })
         } else {
           Text(tr('always_grants_empty'))
-            .fontSize(Tokens.typeSecondary)
+            .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('secondary'))
+            .maxFontScale(Tokens.typeMaxScale('secondary'))
+            .lineHeight(Tokens.typeLineHeightVp('secondary', this.env.fontScale, this.env.isCompactSlab))
             .fontColor(Colors.secondary)
             .width('100%')
             .padding(Tokens.spaceL)

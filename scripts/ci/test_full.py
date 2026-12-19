@@ -4,8 +4,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 LANES = ["server-build", "server-managers", "server-node", "server-other", "server-core-node", "server-core-managers", "server-core-other", "web", "scripts"]
@@ -32,7 +36,7 @@ class FullTests(unittest.TestCase):
 
     def full(self, *lanes, **env):
         clean = {k: v for k, v in os.environ.items() if not k.startswith("PERSONA_CI_FULL_")}
-        result = subprocess.run(["bash", "scripts/ci/full.sh", *lanes], cwd=self.tree, capture_output=True, text=True,
+        result = subprocess.run([host_bash.bash(), "scripts/ci/full.sh", *lanes], cwd=self.tree, capture_output=True, text=True,
                                 env=dict(clean, RAN=str(self.ran), **env), timeout=60)
         events = self.ran.read_text().split("\n")[:-1] if self.ran.exists() else []
         return result, events
@@ -81,6 +85,31 @@ class FullTests(unittest.TestCase):
         result, events = self.full(PERSONA_CI_FULL_INCLUDE="web", PERSONA_CI_FULL_EXCLUDE="web")
         self.assertEqual((events, result.returncode), ([], 0))
         self.assertIn("no lanes left to run", result.stdout)
+
+    def test_the_plain_shard_lanes_hear_whether_server_build_vets_in_the_same_run(self):
+        # server-build's 'Server vet' covers the plain shards' packages only when it runs in this run
+        # (scripts/ci/server.sh, PERSONA_CI_SERVER_VETTED).
+        (self.tree / "scripts/ci/server.sh").write_text(
+            '#!/bin/bash\necho "server-$1 ${PERSONA_CI_SERVER_VETTED-unset}" >> "$RAN"\n')
+        cases = {"": {"server-node", "server-managers", "server-other"},
+                 "server-node server-core-node": set(),
+                 "server-build server-other": {"server-other"}}
+        for include, vetted in cases.items():
+            with self.subTest(include=include):
+                self.ran.unlink(missing_ok=True)
+                result, events = self.full(PERSONA_CI_FULL_JOBS="1", PERSONA_CI_FULL_INCLUDE=include,
+                                           PERSONA_CI_SERVER_VETTED="1")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lanes = dict(event.split() for event in events if event.startswith("server-"))
+                self.assertTrue(lanes)
+                self.assertEqual({lane for lane, value in lanes.items() if value == "1"}, vetted)
+                self.assertEqual(set(lanes.values()) - {"0", "1"}, set())
+
+    def test_compile_is_a_server_precheck_not_a_duplicate_full_lane(self):
+        # server-build already runs the shared compile steps; full.sh must not run them twice.
+        result, events = self.full("server-compile", PERSONA_CI_FULL_JOBS="1")
+        self.assertEqual((result.returncode, events), (2, []))
+        self.assertIn("unknown lane server-compile", result.stderr)
 
     def test_unknown_names_and_bad_job_counts_are_refused(self):
         for env in ({"PERSONA_CI_FULL_INCLUDE": "webb"}, {"PERSONA_CI_FULL_EXCLUDE": "server"},

@@ -1,3 +1,4 @@
+import { needsAnswer } from "./format";
 // Settings › Notifications of this browser (#2971, the app's NotificationSettingsView): what the hub keeps per device (GET / PUT
 // /devices/{id}/prefs, hub/notify.go NotifyPrefs), and the browser's system notifications that follow it. While a page is
 // open it watches its own session list (lib/attention-signals.ts) and posts a notification when it is not in front, as
@@ -6,11 +7,11 @@
 import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { api, credentialOwner, enc, onCredentialChange } from "./api";
-import { isDelegating } from "./delegate";
+import { isDelegating } from "./delegate-reads";
 import { supervisorHeld } from "./supervisor-held";
 import { deviceId } from "./device-id";
 import { sessionTitle } from "./format";
-import { interactionAsk } from "./inbox";
+import { interactionAskLine } from "./inbox";
 import { plainMarkdown } from "./plain-markdown";
 import { byTime } from "./times";
 import { requestHome, requestHomeMachine } from "./child-sessions";
@@ -142,7 +143,7 @@ export async function saveManagerPush(manager: string, on: boolean): Promise<voi
   });
 }
 
-let prefs: NotifyPrefs = typeof localStorage === "undefined" ? DEFAULT_PREFS : readCached();
+let prefs: NotifyPrefs = readCached();
 const listeners = new Set<() => void>();
 type PrefsPatch = Partial<Pick<NotifyPrefs, "input" | "done" | "quiet" | "muted_managers">>;
 type PrefsChange = (current: NotifyPrefs) => PrefsPatch;
@@ -498,7 +499,7 @@ export interface Waiting {
  *  session's card is its parent's (#5120). */
 export function waitingCard(interactions: readonly Interaction[], s: Pick<Session, "machine_id" | "session_id">): Interaction | undefined {
   return interactions
-    .filter((ix) => requestHomeMachine(ix) === s.machine_id && requestHome(ix) === s.session_id && !isDelegating(ix) && !supervisorHeld(ix))
+    .filter((ix) => needsAnswer(ix) && requestHomeMachine(ix) === s.machine_id && requestHome(ix) === s.session_id && !isDelegating(ix) && !supervisorHeld(ix))
     .sort((a, b) => byTime(a.created_at, b.created_at) || a.id.localeCompare(b.id))[0];
 }
 
@@ -506,7 +507,7 @@ export function waitingCard(interactions: readonly Interaction[], s: Pick<Sessio
  *  (hub interactionPayloadIn); empty when it says nothing. */
 function cardLine(ix: Interaction): string {
   if (ix.kind === "plan") return plainMarkdown((ix.plan ?? "").split("\n").find((l) => l.trim()) ?? ix.summary ?? "");
-  return plainMarkdown(interactionAsk(ix));
+  return interactionAskLine(ix);
 }
 
 const oneLine = (text: string | undefined) => text?.replace(/\s+/g, " ").trim() ?? "";

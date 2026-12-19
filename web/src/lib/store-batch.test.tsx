@@ -4,8 +4,10 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyMachine, connect, endInteraction, getState, refresh, reset, savePins, useStore } from "./store";
+import { applyCompleteSessions, applyMachine, connect, endInteraction, getState, refresh, reset, savePins, useStore } from "./store";
+import type { Session } from "./types";
 import { NO_PINS } from "./pins";
+import { thumbEpoch } from "./thumb-epoch";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -92,6 +94,12 @@ afterEach(() => {
 });
 
 describe("hub pushes render once per frame", () => {
+  it("accepts summary inventories larger than a function argument list", () => {
+    const row = session("example", "Ready") as unknown as Session;
+    const summaries = Array<Session>(150_000).fill(row);
+    act(() => applyCompleteSessions([row], [], { sessionSummaries: summaries }));
+    expect(getState().sessionSummaries).toBe(summaries);
+  });
   it("a burst is in the state at once and on the page once, at the next frame", () => {
     const s = online();
     renders = 0;
@@ -195,6 +203,7 @@ describe("a machines list sent again", () => {
     return null;
   }
   const machine = (id: string, online = true) => ({ id, name: id.toUpperCase(), online, engine: "herdr", system: { cores: 8 } });
+  const versionsKey = "persona.thumbNodeVersions";
   const answering = (machines: unknown[]) =>
     vi.stubGlobal("fetch", vi.fn().mockImplementation((url: string) =>
       Promise.resolve(new Response(JSON.stringify(url.includes("/machines") ? { machines } : {}), { status: 200 }))));
@@ -241,6 +250,41 @@ describe("a machines list sent again", () => {
     act(() => applyMachine(machine("a")));
     expect(listRenders).toBe(0);
     expect(getState().machines).toBe(before);
+  });
+
+  it("saves thumbnail versions from machine pushes and single-machine updates", () => {
+    const savedVersions = () => JSON.parse(localStorage.getItem(versionsKey) ?? "null");
+    const s = online();
+    const a = { ...machine("a"), node_version: "v1-a" };
+    const b = { ...machine("b"), node_version: "v1-b" };
+    act(() => s.push({ type: "machines", machines: [a, b] }));
+    expect(savedVersions()).toEqual({ a: "v1-a", b: "v1-b" });
+
+    act(() => applyMachine({ ...a, node_version: "v2-a" }));
+    expect(savedVersions()).toEqual({ a: "v2-a", b: "v1-b" });
+
+    act(() => s.push({ type: "machines", machines: null }));
+    expect(savedVersions()).toEqual({ a: "v2-a", b: "v1-b" });
+
+    act(() => s.push({ type: "machines", machines: [] }));
+    expect(localStorage.getItem(versionsKey)).toBeNull();
+    act(() => s.push({ type: "machines", machines: [machine("a")] }));
+    expect(localStorage.getItem(versionsKey)).toBeNull();
+  });
+
+  it("clears remembered thumbnail versions on sign-out reset", () => {
+    const s = online();
+    const a = { ...machine("a"), node_version: "v1-a" };
+    const b = { ...machine("b"), node_version: "v1-b" };
+    act(() => s.push({ type: "machines", machines: [a, b] }));
+    expect(localStorage.getItem(versionsKey)).toBe(JSON.stringify({ a: "v1-a", b: "v1-b" }));
+    const pinned = thumbEpoch(a.id, true);
+    expect(pinned).toBe("v2-v1-a");
+
+    act(reset);
+    expect(localStorage.getItem(versionsKey)).toBeNull();
+    expect(thumbEpoch(a.id, true)).toBe(pinned);
+    expect(thumbEpoch(b.id, true)).toBe(thumbEpoch(b.id, false));
   });
 
   it("one machine changed: one render, and the other keeps its object", () => {

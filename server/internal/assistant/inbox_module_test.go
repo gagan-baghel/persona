@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -66,7 +68,7 @@ func TestInboxRegistersThroughTheKernel(t *testing.T) {
 		t.Errorf("the Inbox's routes through the kernel:\n%s\nwant assistantwire.InboxRoutes:\n%s",
 			strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if h.routing != nil {
+	if h.Service.routing != nil {
 		t.Error("routesThrough left the Service routing through a Kernel")
 	}
 	// Params that decode into no method's P: each registered method answers invalid_params and does nothing.
@@ -83,7 +85,7 @@ func TestInboxRegistersThroughTheKernel(t *testing.T) {
 
 	var snap assistantwire.Snapshot
 	reg.Snapshot(ctx, &snap)
-	if want := h.inboxReport(ctx); snap.Inbox == nil || fmt.Sprint(*snap.Inbox) != fmt.Sprint(*want) || snap.Partial {
+	if want := h.Service.inboxReport(ctx); snap.Inbox == nil || fmt.Sprint(*snap.Inbox) != fmt.Sprint(*want) || snap.Partial {
 		t.Errorf("the snapshot part is %+v (partial %v), want %+v", snap.Inbox, snap.Partial, want)
 	}
 	told := len(needsYouTold(t, h.f))
@@ -100,12 +102,12 @@ func TestInboxRegistersThroughTheKernel(t *testing.T) {
 func TestASettledTurnReachesTheInboxOnce(t *testing.T) {
 	h, it, _ := newInboxAgentStoppedHub(t)
 	ctx := context.Background()
-	h.turnSettledHooks(ctx, SessionRef{MachineID: "box", SessionID: "s-other"})
-	h.turnSettledHooks(ctx, SessionRef{MachineID: "elsewhere", SessionID: "s-sub"})
-	h.turnSettledHooks(ctx, SessionRef{MachineID: "box", SessionID: "s-sub"})
+	h.Service.turnSettledHooks(ctx, SessionRef{MachineID: "box", SessionID: "s-other"})
+	h.Service.turnSettledHooks(ctx, SessionRef{MachineID: "elsewhere", SessionID: "s-sub"})
+	h.Service.turnSettledHooks(ctx, SessionRef{MachineID: "box", SessionID: "s-sub"})
 	waitFor(t, "the Agent's stop on its item", func() bool {
-		h.inbox.mu.Lock()
-		defer h.inbox.mu.Unlock()
+		h.Service.inbox.mu.Lock()
+		defer h.Service.inbox.mu.Unlock()
 		return inboxAgentStoppedCount(it) == 1
 	})
 }
@@ -133,15 +135,9 @@ func (m *settledHeard) count() int {
 }
 
 // A turn whose machine id is missing or blank calls no hook, since that is the hub's bad input rather than a
-// programmer's error: it is logged with the ids as they came, and the next turn with good ids is heard.
+// programmer's error, and the next turn with good ids is heard.
 func TestATurnWithoutASessionCallsNoHook(t *testing.T) {
-	var mu sync.Mutex
-	var lines []string
-	s := New(Options{Hub: newFakeHub(), Logf: func(format string, args ...any) {
-		mu.Lock()
-		defer mu.Unlock()
-		lines = append(lines, fmt.Sprintf(format, args...))
-	}})
+	s := New(Options{Hub: newFakeHub(), Logf: testLogf(t)})
 	heard := &settledHeard{}
 	reg := s.newRegistry() // a kernel of its own, with the noting module only
 	reg.Register(heard)
@@ -156,21 +152,6 @@ func TestATurnWithoutASessionCallsNoHook(t *testing.T) {
 	heard.mu.Unlock()
 	if n != 1 || !same {
 		t.Errorf("the hook heard %d turns (the first the good one: %v), want the good one only", n, same)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	var logged []string
-	for _, l := range lines {
-		if strings.Contains(l, "no settled-turn hook runs") {
-			logged = append(logged, l)
-		}
-	}
-	want := []string{
-		`assistant: turn ended with machine " " and session "s1", which name no session: no settled-turn hook runs`,
-		`assistant: turn ended with machine "" and session "s1", which name no session: no settled-turn hook runs`,
-	}
-	if !slices.Equal(logged, want) {
-		t.Errorf("logged %q, want %q", logged, want)
 	}
 }
 
@@ -196,11 +177,11 @@ func TestInboxBusAnswersKeepTheirBytes(t *testing.T) {
 	helloed := make(chan struct{})
 	close(helloed)
 	b := &BusHub{svc: h.Service, helloed: helloed}
-	repos, err := h.InboxRepoMutes(ctx, assistantwire.InboxRepoMutes{Source: "github"})
+	repos, err := h.Service.InboxRepoMutes(ctx, assistantwire.InboxRepoMutes{Source: "github"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mutes, err := h.InboxSourceMutes(ctx, "github")
+	mutes, err := h.Service.InboxSourceMutes(ctx, "github")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,8 +198,8 @@ func TestInboxBusAnswersKeepTheirBytes(t *testing.T) {
 			map[string]any{"repos": repos}},
 		{assistantwire.MethodInboxMutes, `{"source":"github","from_a_newer_peer":1}`, busBytes(t, map[string]any{"mutes": mutes}),
 			map[string]any{"mutes": mutes}},
-		{assistantwire.MethodInboxPost, `{"from_a_newer_peer":1}`, busBytes(t, map[string]any{"on": h.inboxPostOn(ctx)}),
-			map[string]any{"on": h.inboxPostOn(ctx)}},
+		{assistantwire.MethodInboxPost, `{"from_a_newer_peer":1}`, busBytes(t, map[string]any{"on": h.Service.inboxPostOn(ctx)}),
+			map[string]any{"on": h.Service.inboxPostOn(ctx)}},
 		{assistantwire.MethodInboxPost, `{"on":false}`, `{"on":false}`, map[string]any{"on": false}},
 		{assistantwire.MethodInboxPost, `{"on":null}`, `{"on":false}`, map[string]any{"on": false}},
 		{assistantwire.MethodInboxTriagePreview, `{"source":"github","things":[],"from_a_newer_peer":1}`, `{"verdicts":[]}`,

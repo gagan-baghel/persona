@@ -23,5 +23,6 @@
   "done_dismissed": "You dismissed it",
   "done_muted": "Muted",
   "done_superseded": "Replaced by a newer item",
+  "done_aged_out": "Archived after inactivity",
   "tomorrow": "tomorrow"
 }

@@ -59,7 +59,8 @@ export function UltracodeSwitchRow({ session }: { session: Session }) {
     if (!r.ok && r.error.trim() !== (session.ultracode_note ?? "").trim()) setError(t("ultracode.failed", { error: r.error }));
   };
   return (
-    <div data-popover-switch data-testid="ultracode-row" className="mt-1 border-t border-line px-2 pt-2 pb-1.5">
+    // in the model panel's bottom bar, which draws the line above it (it drew a second one, 2026-12-02)
+    <div data-popover-switch data-testid="ultracode-row" className="px-2">
       <SwitchHead on={sw.on} disabled={sw.disabled} busy={ask?.sending} onChange={(on) => void toggle(on)} />
       <p data-ultracode-line className={cx("mt-1 pl-[21px] text-[11px] leading-snug break-words", sw.caution ? "text-orange" : "text-ink-3")}>{sw.line}</p>
       {error && <p role="alert" className="mt-1 pl-[21px] text-[11px] leading-snug break-words text-red">{error}</p>}

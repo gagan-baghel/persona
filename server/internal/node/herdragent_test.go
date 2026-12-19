@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // withPaneShell makes the shell herdr opens panes with shell for the test (TestMain: zsh).
@@ -206,6 +207,7 @@ func (h *stateless) Agent(context.Context, host.PaneRef) (*host.Agent, error) {
 // With no state from the engine, claude's input box on screen is ready; its trust dialog, a first-run screen or a
 // running turn is not.
 func TestClaudeWithoutEngineStateIsReadyByItsInputBox(t *testing.T) {
+	testkit.Slow(t, "waits out the production readiness polls for screens that never get ready")
 	empty := screenFixture(t, "claude-2.1.312-empty-162.txt")
 	for _, c := range []struct {
 		name, screen string

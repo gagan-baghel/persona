@@ -1,0 +1,82 @@
+# The kept owner messages' component mappings (internal/assistant/undelivered, #7891): the owner's messages the hub
+# could not deliver (assistant.keep_undelivered), kept in persona_settings, shown on their conversation's row, sent
+# again in order with backoff, looked for after a try in doubt, and the owner's Retry, Delete and stop-and-send
+# routes. Replay it from server/ on the commit before the move, after the preparation commit (ask the root narrow
+# questions from undelivered.go, in undelivered_wire.go):
+#   go run ./scripts/assistant_extract -tests -export-members -set undelivered.go \
+#     -state undelivered -field zzundelivered -to internal/assistant/undelivered \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/undelivered.map rewrite
+# Then the hand edits, which the move's commit lists:
+# - The book's lock stays the root's. decision_supervisor_reply.go (#19908's lane owns it) holds s.undelivered.mu over
+#   its look at a kept message, so the supervisor's settle entry and the kept message's drop stay one step. The
+#   Service's field keeps its name and becomes undeliveredSide (undelivered_wire.go): that lock and the component,
+#   made on first use through an atomic.Pointer, a Service a test builds as a literal too. The book's mu becomes the
+#   *sync.Mutex New is handed, so the field adds nothing to the Service. s.zzundelivered.X becomes
+#   s.keptMessages().X; the generated zzundelivered_wire.go folds into undelivered_wire.go, whose adapter answers the
+#   preparation's narrow methods itself (claimKeptSettleLocked, voidHumanSend and drainQueued go) and embeds
+#   platform.Routes. ClaimKeptSettleLocked takes a clearer name, ClaimSupervisorSettleLocked.
+# - decision_supervisor_reply.go and decision_supervisor_delivery_test.go come back from the commit before the move.
+#   They read the book under its root names: the forwarders keptMessage, undeliveredGiveUp, undeliveredLocked and
+#   keptLocked in undelivered_wire.go, and, for the test, undeliveredPass, undeliveredSend, updateKeptLocked and
+#   undeliveredCount in testkit_inbox_test.go, which call the hooks below. The other root tests come back from the
+#   commit before the move too, still call those four, and change in place only where they named the book's methods
+#   or insides (s.keptMessages().X, a hook, or undeliveredOf for a conversation's list).
+# - undelivered/host.go (the package doc, the layer, the Host over platform.Base and platform.Routes, Component and
+#   New); undelivered/shared.go (the copies below); the import of todo/runtime named todoruntime; GiveUp becomes a
+#   constant, as nothing sets it; doc comments of the exported methods.
+# - undelivered/hooks.go, for what only the root's integration tests take of the book, which this map keeps
+#   unexported: a pass, a conversation's send, a change with the lock held or taken, the count, a drop, a delivery
+#   and its signed-out error, the compaction wait, a revocation alone and a try in doubt.
+#
+# What stays in the root, and why: undelivered_wire.go (the Host, the shared lock and the forwarders above); the
+# supervisor's settle book (decision_supervisor_reply.go, #19908); and every test of the book, which all run it through
+# the whole Service (undelivered_test.go and the tests in decision_supervisor_delivery_test.go, origin_device_test.go,
+# relay_later_owner_test.go, machine_fallback_test.go, held_rows_test.go, logical_switch_refusal_test.go and
+# testkit_inbox_test.go).
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# The hub and the computers, as their ports: a credential's revocation, and the held Agent messages the Retry and
+# Delete routes fall through to (heldAction moves with the set).
+host hub Hub
+host devs Computers
+
+# Root objects: shared packages, and the component's own copies (shared.go).
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident relayInDoubt supervisequeue.RelayInDoubt github.com/nwverse/persona/server/internal/assistant/supervisequeue
+ident relayWords agentdelivery.RelayWords github.com/nwverse/persona/server/internal/assistant/agentdelivery
+ident backgroundRunning runtime.BackgroundRunning github.com/nwverse/persona/server/internal/assistant/todo/runtime
+ident relayCheckWait relayCheckWait
+ident relayClockSlack relayClockSlack
+ident codeSessionNotFound codeSessionNotFound
+
+# What the rest of the package uses of the set, under the component's names (KeepUndelivered is exported already).
+export hasKeptUndelivered HasKept
+export hasWaitingUndelivered HasWaiting
+export keepsBehind KeepsBehind
+export keptLocked KeptLocked
+export keptMessage KeptMessage
+export undeliveredCredentialRevoked CredentialRevoked
+export undeliveredGiveUp GiveUp
+export undeliveredLocked LoadLocked
+export undeliveredLoop Loop
+export undeliveredRoutes Routes
+export undeliveredSeen Seen
+export undeliveredViews Views
+export wakeUndeliveredFor WakeFor
+export keptMessage.wire Shown
+
+# What only the root's tests use stays unexported: they reach it through hooks.go.
+export deliverKept deliverKept
+export errKeptSignedOut errKeptSignedOut
+export undeliveredCompactionFallback undeliveredCompactionFallback
+export undeliveredCount undeliveredCount
+export undeliveredDrop undeliveredDrop
+export undeliveredPass undeliveredPass
+export undeliveredSend undeliveredSend
+export updateKeptLocked updateKeptLocked
+export keptMessage.inDoubt inDoubt
+export undeliveredBook.recordRevocationLocked recordRevocationLocked
+export undeliveredBook.st st
+export undeliveredBook.mu mu

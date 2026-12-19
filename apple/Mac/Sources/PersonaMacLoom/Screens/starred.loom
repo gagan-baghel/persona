@@ -1,0 +1,48 @@
+title "Starred"
+meta width = 760
+meta height = 600
+import hub
+import app
+
+// An id as one path segment, or as one query value: reserved characters escaped so it cannot split the path or the
+// query (docs/protocol/deep-links.md: an id holding "/" is one escaped segment). Other characters the host escapes.
+func seg(t) = replace(replace(replace(replace(replace(replace(str(t ?? ""), "%", "%25"), "/", "%2F"), "?", "%3F"), "#", "%23"), "\\", "%5C"), " ", "%20")
+func qv(t) = replace(replace(replace(seg(t), "&", "%26"), "=", "%3D"), "+", "%2B")
+
+state stars = []
+state error = ""
+
+on appear() {
+    try {
+        let r = await hub.get("/api/v1/assistant/starred")
+        stars = r.stars ?? []
+        error = ""
+    } catch err {
+        error = str(err)
+    }
+}
+
+Page(title: l10n("Nav.Starred")) {
+    if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
+    if count(stars) == 0 && error == "" {
+        EmptyState(text: l10n("Starred.Empty")).id("empty")
+    } else {
+        ScrollView {
+            List(spacing: 8) {
+                for s in stars key s.id {
+                    Card {
+                        VStack(spacing: 6, alignment: .leading) {
+                            Text(s.title ?? s.speaker ?? "").font(.headline)
+                            Text(s.text ?? "").selectable().lineLimit(8)
+                            HStack {
+                                Spacer()
+                                Button(l10n("Common.Copy")) { app.copy(s.text ?? "") }.id("copy-\(s.id)")
+                                Button(l10n("Common.Open")) { app.open("/s/\(seg(s.machine_id))/\(seg(s.session_id))") }.id("open-\(s.id)")
+                            }
+                        }.padding(14)
+                    }.id("star-\(s.id)")
+                }
+            }.padding(v: 8)
+        }.grow().id("list")
+    }
+}

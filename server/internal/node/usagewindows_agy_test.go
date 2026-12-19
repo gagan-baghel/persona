@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -60,11 +61,6 @@ func TestParseAgyUsageQuota(t *testing.T) {
 	} {
 		if got := parseAgyQuotaWindows([]byte(payload), now); len(got) != 0 {
 			t.Errorf("payload %s produced windows %+v", payload, got)
-		}
-	}
-	for window, minutes := range map[string]int{"daily": 1440, "30m": 30, "1w": 10080, "7d": 10080, "1.5h": 90, "90s": 0, "5 h": 0, "99999999999999999999h": 0} {
-		if got := agyQuotaMinutes(window, ""); got != minutes {
-			t.Errorf("%q = %d minutes, want %d", window, got, minutes)
 		}
 	}
 }
@@ -131,7 +127,7 @@ func TestAgyUsagePollsMultipleWrappersAndBacksOff(t *testing.T) {
 		t.Fatalf("expected distinct wrapper accounts, got %+v", snap.Accounts)
 	}
 	for _, a := range snap.Accounts {
-		if a.SourceKey != agyUsagePrefix+codexUsageKey(a.Name)[:16] || len(a.Windows) != 2 {
+		if a.SourceKey != agyUsagePrefix+codexUsageKey(a.AccountLabel)[:16] || len(a.Windows) != 2 {
 			t.Errorf("wrong wrapper sample %+v", a)
 		}
 	}
@@ -167,7 +163,7 @@ func TestAgyUsageWithOnlyPlainLauncherDoesZeroWork(t *testing.T) {
 	}
 	n := &Node{}
 	found := map[string]proto.UsageNodeAccount{}
-	if updates := n.collectAgyWrapperUsage(t.Context(), nil, found); len(updates) != 0 || len(found) != 0 {
+	if updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, usageRefreshScheduled); len(updates) != 0 || len(found) != 0 {
 		t.Fatalf("plain agy produced probe state %v or accounts %v", updates, found)
 	}
 	launcherCache.Lock()
@@ -254,6 +250,70 @@ func TestAgyUsageSnapshotKeepsFreshestAccountSample(t *testing.T) {
 	}
 }
 
+func TestDedupeAgyUsagePreservesMergedLaunchers(t *testing.T) {
+	now := time.Now().UTC()
+	sourceA := proto.AgyLauncherUsageSource("agy-acct-a")
+	sourceB := proto.AgyLauncherUsageSource("agy-acct-b")
+	accounts := map[string]proto.UsageNodeAccount{
+		"runtime:agy:acct-a": {
+			UsageAccount: proto.UsageAccount{Provider: "antigravity", SampledAt: now},
+			SourceKey:    "runtime:agy:acct-a",
+			AccountKey:   "acct-a",
+		},
+		sourceA: {
+			UsageAccount: proto.UsageAccount{Provider: "antigravity", SampledAt: now.Add(-time.Minute)},
+			SourceKey:    sourceA,
+			AccountKey:   "acct-a",
+			Launchers:    []string{"agy-acct-a"},
+		},
+		sourceB: {
+			UsageAccount: proto.UsageAccount{Provider: "antigravity", SampledAt: now},
+			SourceKey:    sourceB,
+			AccountKey:   "acct-b",
+			Launchers:    []string{"agy-acct-b"},
+		},
+	}
+
+	dedupeAgyUsage(accounts)
+	if len(accounts) != 2 {
+		t.Fatalf("expected 2 deduplicated accounts, got %+v", accounts)
+	}
+	if want := []string{"agy", "agy-acct-a"}; !reflect.DeepEqual(accounts["runtime:agy:acct-a"].Launchers, want) {
+		t.Fatalf("runtime:agy:acct-a launchers = %v, want %v", accounts["runtime:agy:acct-a"].Launchers, want)
+	}
+	if want := []string{"agy-acct-b"}; !reflect.DeepEqual(accounts[sourceB].Launchers, want) {
+		t.Fatalf("sourceB launchers = %v, want %v", accounts[sourceB].Launchers, want)
+	}
+}
+
+func TestBackfillAgyWrapperLaunchersResolvesHashedSources(t *testing.T) {
+	launcherCache.Lock()
+	prevList := launcherCache.list
+	launcherCache.list = []proto.Launcher{
+		{Name: "agy-acct-b", Agent: agyAgent, Source: "path"},
+	}
+	launcherCache.Unlock()
+	t.Cleanup(func() {
+		launcherCache.Lock()
+		launcherCache.list = prevList
+		launcherCache.Unlock()
+	})
+
+	sourceB := proto.AgyLauncherUsageSource("agy-acct-b")
+	n := &Node{}
+	n.usageWin.accounts = map[string]proto.UsageNodeAccount{
+		sourceB: {
+			UsageAccount: proto.UsageAccount{Provider: "antigravity", SampledAt: time.Now().UTC()},
+			SourceKey:    sourceB,
+			AccountKey:   "acct-b",
+		},
+	}
+	snap := n.usageSnapshot()
+	if len(snap.Accounts) != 1 || !reflect.DeepEqual(snap.Accounts[0].Launchers, []string{"agy-acct-b"}) {
+		t.Fatalf("snapshot launchers = %+v, want [agy-acct-b]", snap.Accounts)
+	}
+}
+
 func TestDedupeAgyUsageByEmail(t *testing.T) {
 	now := time.Now().UTC()
 	for _, tc := range []struct {
@@ -303,23 +363,20 @@ func TestAgyUsageProbeACPAndNativeHTTP(t *testing.T) {
 	for _, mode := range []string{"success from PATH script", "success from login shell", "status failure", "cancel during ACP", "cancel during HTTP"} {
 		t.Run(mode, func(t *testing.T) {
 			fixture := t.TempDir()
-			logFile := filepath.Join(fixture, "log-path")
-			pidFile := filepath.Join(fixture, "pid")
+			logFile, pidFile, tokenFile := filepath.Join(fixture, "log-path"), filepath.Join(fixture, "pid"), filepath.Join(fixture, "csrf")
 			t.Setenv("PERSONA_TEST_AGY_LOG_PATH", logFile)
 			t.Setenv("PERSONA_TEST_AGY_PID", pidFile)
-			if mode == "cancel during ACP" {
-				t.Setenv("PERSONA_TEST_AGY_BLOCK_ACP", "1")
-			} else {
-				t.Setenv("PERSONA_TEST_AGY_BLOCK_ACP", "")
-			}
-
-			quotaRequested := make(chan struct{}, 1)
-			statusRequested := make(chan struct{}, 1)
+			t.Setenv("PERSONA_TEST_AGY_TOKEN_FILE", tokenFile)
+			t.Setenv(agyServerTokenEnv, "stale-parent-token")
+			t.Setenv("PERSONA_TEST_AGY_BLOCK_ACP", map[bool]string{true: "1"}[mode == "cancel during ACP"])
+			quotaRequested, statusRequested := make(chan struct{}, 1), make(chan struct{}, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, err := io.ReadAll(r.Body)
+				wantTokRaw, _ := os.ReadFile(tokenFile)
+				wantTok := strings.TrimSpace(string(wantTokRaw))
 				if err != nil || r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" ||
-					r.Header.Get("Connect-Protocol-Version") != "1" {
-					t.Errorf("unexpected native request %s %s: %v", r.Method, r.URL.Path, err)
+					r.Header.Get("Connect-Protocol-Version") != "1" || len(wantTok) != 64 || wantTok == "stale-parent-token" || r.Header.Get("X-Codeium-Csrf-Token") != wantTok {
+					t.Errorf("unexpected native request %s %s (csrf len=%d): %v", r.Method, r.URL.Path, len(wantTok), err)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
@@ -362,6 +419,7 @@ case "$request" in
 esac
 printf '%s\n' "$$" > "$PERSONA_TEST_AGY_PID"
 printf '%s\n' "$3" > "$PERSONA_TEST_AGY_LOG_PATH"
+printf '%s\n' "$ANTIGRAVITY_SERVER_CSRF_TOKEN" > "$PERSONA_TEST_AGY_TOKEN_FILE"
 if [ -z "$PERSONA_TEST_AGY_BLOCK_ACP" ]; then
   printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
   IFS= read -r request || exit 6
@@ -409,9 +467,9 @@ while IFS= read -r request; do :; done
 			if strings.HasPrefix(mode, "success") || mode == "status failure" {
 				wantName, wantPlan, wantKey := "ACCOUNT-A@Example.COM", "Pro", codexUsageKey("agy:account-a@example.com")
 				if mode == "status failure" {
-					wantName, wantPlan, wantKey = "Antigravity", "", ""
+					wantName, wantPlan, wantKey = "", "", ""
 				}
-				if account.Provider != "agy" || account.Name != wantName || account.Plan != wantPlan ||
+				if account.Provider != "agy" || account.Name != cmp.Or(wantPlan, "Antigravity") || account.AccountLabel != wantName || account.Plan != wantPlan ||
 					account.AccountKey != wantKey || len(statusRequested) != 1 ||
 					len(account.Windows) != 2 || account.Windows[0].UsedPercent != 25 || account.Windows[1].UsedPercent != 50 {
 					t.Fatalf("unexpected account %+v", account)
@@ -436,4 +494,361 @@ while IFS= read -r request; do :; done
 			}
 		})
 	}
+}
+
+func TestAgyUsageManualRefreshBypassesBackoffAndReverifiesIdentity(t *testing.T) {
+	cacheAgyUsageLaunchers(t, []proto.Launcher{
+		{Name: "agy-a", Agent: "agy", Source: "path"},
+		{Name: "agy-b", Agent: "agy", Source: "path"},
+	}, map[string]string{
+		"agy-a": "/example/bin/agy-a",
+		"agy-b": "/example/bin/agy-b",
+	}, time.Now())
+
+	oldCLI, oldACP, oldNow, oldCodex := agyUsageCLIProbe, agyUsageACPProbe, agyUsageNow, codexUsageCLI
+	codexUsageCLI = func() (string, error) { return "", errors.New("Codex disabled for this test") }
+	t.Cleanup(func() {
+		agyUsageCLIProbe, agyUsageACPProbe, agyUsageNow, codexUsageCLI = oldCLI, oldACP, oldNow, oldCodex
+		agyWrapperState.reset()
+	})
+	agyWrapperState.reset()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	agyUsageNow = func() time.Time { return now }
+
+	resetA := now.Add(3 * time.Hour)
+	resetB := now.Add(4 * time.Hour)
+	var mu sync.Mutex
+	calls := map[string][]string{}
+	identities := map[string]agyUserIdentity{
+		"agy-a": {name: "old-a@example.com", plan: "Pro", accountKey: agyAccountKey("old-a@example.com")},
+	}
+	resets := map[string]*time.Time{
+		"agy-a": &resetA,
+		"agy-b": &resetB,
+	}
+	bHasWindows := false
+
+	agyUsageCLIProbe = func(_ context.Context, launcher agyUsageLauncher) (proto.UsageNodeAccount, agyUsageCLIResult) {
+		mu.Lock()
+		calls[launcher.name] = append(calls[launcher.name], "cli")
+		hasWin := launcher.name != "agy-b" || bHasWindows
+		r := resets[launcher.name]
+		mu.Unlock()
+		if !hasWin {
+			return proto.UsageNodeAccount{UsageAccount: proto.UsageAccount{Provider: agyAgent, Name: "Antigravity", SampledAt: now}}, agyUsageCLIRead
+		}
+		return proto.UsageNodeAccount{UsageAccount: proto.UsageAccount{
+			Provider: agyAgent, Name: "Antigravity", SampledAt: now,
+			Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 30, ResetsAt: r, Model: "Gemini Models"}},
+		}}, agyUsageCLIRead
+	}
+	agyUsageACPProbe = func(_ context.Context, launcher agyUsageLauncher) (proto.UsageNodeAccount, agyUserIdentity, bool) {
+		mu.Lock()
+		calls[launcher.name] = append(calls[launcher.name], "acp")
+		hasWin := launcher.name != "agy-b" || bHasWindows
+		id := identities[launcher.name]
+		r := resets[launcher.name]
+		mu.Unlock()
+		if !hasWin {
+			return proto.UsageNodeAccount{}, agyUserIdentity{}, false
+		}
+		return proto.UsageNodeAccount{
+			UsageAccount: proto.UsageAccount{
+				Provider: agyAgent, Name: id.name, Plan: id.plan, SampledAt: now,
+				Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 40, ResetsAt: r, Model: "Gemini Models"}},
+			},
+			AccountKey: id.accountKey,
+		}, id, true
+	}
+
+	n := &Node{home: t.TempDir(), dir: t.TempDir(), cdirs: newClaudeDirs()}
+	n.cdirs.scan = func() map[int]procEnv { return nil }
+
+	// Round 1 (scheduled): agy-a learns old-a@example.com via ACP; agy-b returns empty windows and backs off 30m.
+	n.refreshUsageWindows(t.Context())
+	if got := calls; !reflect.DeepEqual(got, map[string][]string{"agy-a": {"acp"}, "agy-b": {"acp", "cli"}}) {
+		t.Fatalf("round 1 calls = %v", got)
+	}
+
+	// Still inside both 5m interval (agy-a) and 30m backoff (agy-b): scheduled poll skips both.
+	calls = map[string][]string{}
+	now = now.Add(time.Minute)
+	n.refreshUsageWindows(t.Context())
+	if len(calls) != 0 {
+		t.Fatalf("scheduled poll inside interval/backoff should skip both wrappers, got %v", calls)
+	}
+
+	// User switches agy-a's sign-in and re-authenticates agy-b, then triggers manual Refresh now.
+	mu.Lock()
+	identities["agy-a"] = agyUserIdentity{name: "new-a@example.com", plan: "Ultra", accountKey: agyAccountKey("new-a@example.com")}
+	identities["agy-b"] = agyUserIdentity{name: "recovered-b@example.com", plan: "Pro", accountKey: agyAccountKey("recovered-b@example.com")}
+	bHasWindows = true
+	mu.Unlock()
+
+	snap, err := n.usageWindowsRefresh(t.Context(), struct{}{})
+	if err != nil {
+		t.Fatalf("manual refresh error: %v", err)
+	}
+	if !reflect.DeepEqual(calls, map[string][]string{"agy-a": {"acp"}, "agy-b": {"acp"}}) {
+		t.Fatalf("manual refresh calls = %v, want ACP re-verification for both wrappers", calls)
+	}
+	names := map[string]string{}
+	for _, a := range snap.Accounts {
+		names[a.AccountLabel] = a.AccountKey
+	}
+	if names["new-a@example.com"] != agyAccountKey("new-a@example.com") ||
+		names["recovered-b@example.com"] != agyAccountKey("recovered-b@example.com") ||
+		len(snap.Accounts) != 2 {
+		t.Fatalf("manual refresh snapshot = %+v", snap.Accounts)
+	}
+
+	// Scheduled polling keeps respecting the normal 5m interval and resumes fast CLI with the verified identities.
+	calls = map[string][]string{}
+	now = now.Add(agyUsageMinInterval - time.Second)
+	n.refreshUsageWindows(t.Context())
+	if len(calls) != 0 {
+		t.Fatalf("scheduled poll before minimum interval after manual refresh got calls %v", calls)
+	}
+	now = now.Add(time.Second)
+	n.refreshUsageWindows(t.Context())
+	if !reflect.DeepEqual(calls, map[string][]string{"agy-a": {"cli"}, "agy-b": {"cli"}}) {
+		t.Fatalf("scheduled poll after interval calls = %v, want fast CLI for both wrappers", calls)
+	}
+}
+
+func TestAgyUsageTimedResetCollisionRechecksViaACP(t *testing.T) {
+	setup := func(t *testing.T, launchers []proto.Launcher, scripts map[string]string) (time.Time, *time.Time) {
+		t.Helper()
+		cacheAgyUsageLaunchers(t, launchers, scripts, time.Now())
+		oldCLI, oldACP, oldNow, oldCodex := agyUsageCLIProbe, agyUsageACPProbe, agyUsageNow, codexUsageCLI
+		codexUsageCLI = func() (string, error) { return "", errors.New("Codex disabled for this test") }
+		t.Cleanup(func() {
+			agyUsageCLIProbe, agyUsageACPProbe, agyUsageNow, codexUsageCLI = oldCLI, oldACP, oldNow, oldCodex
+			agyWrapperState.reset()
+		})
+		agyWrapperState.reset()
+		now := time.Now().UTC().Truncate(time.Second)
+		agyUsageNow = func() time.Time { return now }
+		return now, &now
+	}
+
+	t.Run("colliding wrappers re-verify via ACP and deduplicate", func(t *testing.T) {
+		now, nowPtr := setup(t, []proto.Launcher{
+			{Name: "agy-a", Agent: "agy", Source: "path"},
+			{Name: "agy-b", Agent: "agy", Source: "path"},
+		}, map[string]string{"agy-a": "/example/bin/agy-a", "agy-b": "/example/bin/agy-b"})
+		idA := agyUserIdentity{name: "a@example.com", plan: "Pro", accountKey: agyAccountKey("a@example.com")}
+		idB := agyUserIdentity{name: "b@example.com", plan: "Pro", accountKey: agyAccountKey("b@example.com")}
+		agyWrapperState.storeIdentity(agyWrapperStateKey(agyUsageLauncher{name: "agy-a", path: "/example/bin/agy-a"}), idA, true, now)
+		agyWrapperState.storeIdentity(agyWrapperStateKey(agyUsageLauncher{name: "agy-b", path: "/example/bin/agy-b"}), idB, true, now)
+
+		reset5hA := now.Add(3 * time.Hour).Add(100 * time.Millisecond)
+		reset5hB := now.Add(3 * time.Hour).Add(900 * time.Millisecond) // same second
+		reset7d := now.Add(5 * 24 * time.Hour)
+		var mu sync.Mutex
+		calls := map[string][]string{}
+		agyUsageCLIProbe = func(_ context.Context, launcher agyUsageLauncher) (proto.UsageNodeAccount, agyUsageCLIResult) {
+			mu.Lock()
+			calls[launcher.name] = append(calls[launcher.name], "cli")
+			mu.Unlock()
+			r5 := reset5hA
+			if launcher.name == "agy-b" {
+				r5 = reset5hB
+			}
+			return proto.UsageNodeAccount{UsageAccount: proto.UsageAccount{
+				Provider: agyAgent, Name: "Antigravity", SampledAt: *nowPtr,
+				Windows: []proto.UsageWindow{
+					{Label: "5h", WindowMinutes: 300, UsedPercent: 20, ResetsAt: &r5, Model: "Gemini Models"},
+					{Label: "7d", WindowMinutes: 10080, UsedPercent: 50, ResetsAt: &reset7d, Model: "Gemini Models"},
+					{Label: "5h", WindowMinutes: 300, UsedPercent: 0, Model: "Claude and GPT models"},
+				},
+			}}, agyUsageCLIRead
+		}
+		agyUsageACPProbe = func(_ context.Context, launcher agyUsageLauncher) (proto.UsageNodeAccount, agyUserIdentity, bool) {
+			mu.Lock()
+			calls[launcher.name] = append(calls[launcher.name], "acp")
+			mu.Unlock()
+			// ACP reveals agy-a actually switched to b@example.com.
+			return proto.UsageNodeAccount{
+				UsageAccount: proto.UsageAccount{
+					Provider: agyAgent, Name: idB.name, Plan: idB.plan, SampledAt: *nowPtr,
+					Windows: []proto.UsageWindow{
+						{Label: "5h", WindowMinutes: 300, UsedPercent: 20, ResetsAt: &reset5hB, Model: "Gemini Models"},
+						{Label: "7d", WindowMinutes: 10080, UsedPercent: 50, ResetsAt: &reset7d, Model: "Gemini Models"},
+						{Label: "5h", WindowMinutes: 300, UsedPercent: 0, Model: "Claude and GPT models"},
+					},
+				},
+				AccountKey: idB.accountKey,
+			}, idB, true
+		}
+
+		n := &Node{home: t.TempDir(), dir: t.TempDir(), cdirs: newClaudeDirs()}
+		n.cdirs.scan = func() map[int]procEnv { return nil }
+		n.refreshUsageWindows(t.Context())
+		if !reflect.DeepEqual(calls, map[string][]string{"agy-a": {"cli", "acp"}, "agy-b": {"cli", "acp"}}) {
+			t.Fatalf("calls = %v, want one CLI pass followed by one ACP recheck", calls)
+		}
+		snap := n.usageSnapshot()
+		if len(snap.Accounts) != 1 || snap.Accounts[0].AccountLabel != idB.name || snap.Accounts[0].Name != idB.plan || snap.Accounts[0].AccountKey != idB.accountKey {
+			t.Fatalf("expected deduplicated b@example.com after ACP recheck, got %+v", snap.Accounts)
+		}
+	})
+
+	t.Run("wrapper colliding with existing runtime:agy entry triggers ACP recheck", func(t *testing.T) {
+		now, nowPtr := setup(t, []proto.Launcher{
+			{Name: "agy-a", Agent: "agy", Source: "path"},
+		}, map[string]string{"agy-a": "/example/bin/agy-a"})
+		idA := agyUserIdentity{name: "a@example.com", plan: "Pro", accountKey: agyAccountKey("a@example.com")}
+		idB := agyUserIdentity{name: "b@example.com", plan: "Pro", accountKey: agyAccountKey("b@example.com")}
+		agyWrapperState.storeIdentity(agyWrapperStateKey(agyUsageLauncher{name: "agy-a", path: "/example/bin/agy-a"}), idA, true, now)
+
+		reset5h := now.Add(2 * time.Hour)
+		var calls []string
+		agyUsageCLIProbe = func(_ context.Context, _ agyUsageLauncher) (proto.UsageNodeAccount, agyUsageCLIResult) {
+			calls = append(calls, "cli")
+			return proto.UsageNodeAccount{UsageAccount: proto.UsageAccount{
+				Provider: agyAgent, Name: "Antigravity", SampledAt: *nowPtr,
+				Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 30, ResetsAt: &reset5h, Model: "Gemini Models"}},
+			}}, agyUsageCLIRead
+		}
+		agyUsageACPProbe = func(_ context.Context, _ agyUsageLauncher) (proto.UsageNodeAccount, agyUserIdentity, bool) {
+			calls = append(calls, "acp")
+			return proto.UsageNodeAccount{
+				UsageAccount: proto.UsageAccount{
+					Provider: agyAgent, Name: idB.name, Plan: idB.plan, SampledAt: *nowPtr,
+					Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 30, ResetsAt: &reset5h, Model: "Gemini Models"}},
+				},
+				AccountKey: idB.accountKey,
+			}, idB, true
+		}
+
+		n := &Node{home: t.TempDir(), dir: t.TempDir(), cdirs: newClaudeDirs()}
+		n.cdirs.scan = func() map[int]procEnv { return nil }
+		n.usageWin.accounts = map[string]proto.UsageNodeAccount{
+			"runtime:agy:" + idB.accountKey: {
+				UsageAccount: proto.UsageAccount{
+					Provider: agyAgent, Name: idB.name, Plan: idB.plan, SampledAt: now.Add(-time.Minute),
+					Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 25, ResetsAt: &reset5h, Model: "Gemini Models"}},
+				},
+				AccountKey: idB.accountKey,
+				SourceKey:  "runtime:agy:" + idB.accountKey,
+			},
+		}
+		n.refreshUsageWindows(t.Context())
+		if !reflect.DeepEqual(calls, []string{"cli", "acp"}) {
+			t.Fatalf("calls = %v, want [cli acp]", calls)
+		}
+		snap := n.usageSnapshot()
+		if len(snap.Accounts) != 1 || snap.Accounts[0].AccountLabel != idB.name || snap.Accounts[0].Name != idB.plan {
+			t.Fatalf("expected deduplicated runtime/wrapper account, got %+v", snap.Accounts)
+		}
+	})
+
+	t.Run("persistent collision is bounded to at most one ACP recheck per round", func(t *testing.T) {
+		now, nowPtr := setup(t, []proto.Launcher{
+			{Name: "agy-a", Agent: "agy", Source: "path"},
+			{Name: "agy-b", Agent: "agy", Source: "path"},
+		}, map[string]string{"agy-a": "/example/bin/agy-a", "agy-b": "/example/bin/agy-b"})
+		idA := agyUserIdentity{name: "a@example.com", plan: "Pro", accountKey: agyAccountKey("a@example.com")}
+		idB := agyUserIdentity{name: "b@example.com", plan: "Pro", accountKey: agyAccountKey("b@example.com")}
+		agyWrapperState.storeIdentity(agyWrapperStateKey(agyUsageLauncher{name: "agy-a", path: "/example/bin/agy-a"}), idA, true, now)
+		agyWrapperState.storeIdentity(agyWrapperStateKey(agyUsageLauncher{name: "agy-b", path: "/example/bin/agy-b"}), idB, true, now)
+
+		reset5h := now.Add(2 * time.Hour)
+		var mu sync.Mutex
+		calls := map[string][]string{}
+		agyUsageCLIProbe = func(_ context.Context, launcher agyUsageLauncher) (proto.UsageNodeAccount, agyUsageCLIResult) {
+			mu.Lock()
+			calls[launcher.name] = append(calls[launcher.name], "cli")
+			mu.Unlock()
+			return proto.UsageNodeAccount{UsageAccount: proto.UsageAccount{
+				Provider: agyAgent, Name: "Antigravity", SampledAt: *nowPtr,
+				Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 30, ResetsAt: &reset5h, Model: "Gemini Models"}},
+			}}, agyUsageCLIRead
+		}
+		agyUsageACPProbe = func(_ context.Context, launcher agyUsageLauncher) (proto.UsageNodeAccount, agyUserIdentity, bool) {
+			mu.Lock()
+			calls[launcher.name] = append(calls[launcher.name], "acp")
+			mu.Unlock()
+			id := idA
+			if launcher.name == "agy-b" {
+				id = idB
+			}
+			return proto.UsageNodeAccount{
+				UsageAccount: proto.UsageAccount{
+					Provider: agyAgent, Name: id.name, Plan: id.plan, SampledAt: *nowPtr,
+					Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 30, ResetsAt: &reset5h, Model: "Gemini Models"}},
+				},
+				AccountKey: id.accountKey,
+			}, id, true
+		}
+
+		n := &Node{home: t.TempDir(), dir: t.TempDir(), cdirs: newClaudeDirs()}
+		n.cdirs.scan = func() map[int]procEnv { return nil }
+		n.refreshUsageWindows(t.Context())
+		if !reflect.DeepEqual(calls, map[string][]string{"agy-a": {"cli", "acp"}, "agy-b": {"cli", "acp"}}) {
+			t.Fatalf("calls = %v, want bounded single ACP recheck", calls)
+		}
+	})
+
+	t.Run("open windows without ResetsAt and non-matching resets do not recheck", func(t *testing.T) {
+		now, nowPtr := setup(t, []proto.Launcher{
+			{Name: "agy-a", Agent: "agy", Source: "path"},
+			{Name: "agy-b", Agent: "agy", Source: "path"},
+		}, map[string]string{"agy-a": "/example/bin/agy-a", "agy-b": "/example/bin/agy-b"})
+		idA := agyUserIdentity{name: "a@example.com", plan: "Pro", accountKey: agyAccountKey("a@example.com")}
+		idB := agyUserIdentity{name: "b@example.com", plan: "Pro", accountKey: agyAccountKey("b@example.com")}
+		agyWrapperState.storeIdentity(agyWrapperStateKey(agyUsageLauncher{name: "agy-a", path: "/example/bin/agy-a"}), idA, true, now)
+		agyWrapperState.storeIdentity(agyWrapperStateKey(agyUsageLauncher{name: "agy-b", path: "/example/bin/agy-b"}), idB, true, now)
+
+		resetA := now.Add(2 * time.Hour)
+		resetB := resetA.Add(time.Second) // differs by 1 second
+		cases := []struct {
+			name string
+			winA []proto.UsageWindow
+			winB []proto.UsageWindow
+		}{
+			{
+				name: "open full windows only",
+				winA: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 0, Model: "Gemini Models"}},
+				winB: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 0, Model: "Gemini Models"}},
+			},
+			{
+				name: "resets differ by one second",
+				winA: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 20, ResetsAt: &resetA, Model: "Gemini Models"}},
+				winB: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 20, ResetsAt: &resetB, Model: "Gemini Models"}},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var mu sync.Mutex
+				calls := map[string][]string{}
+				agyUsageCLIProbe = func(_ context.Context, launcher agyUsageLauncher) (proto.UsageNodeAccount, agyUsageCLIResult) {
+					mu.Lock()
+					calls[launcher.name] = append(calls[launcher.name], "cli")
+					mu.Unlock()
+					wins := tc.winA
+					if launcher.name == "agy-b" {
+						wins = tc.winB
+					}
+					return proto.UsageNodeAccount{UsageAccount: proto.UsageAccount{
+						Provider: agyAgent, Name: "Antigravity", SampledAt: *nowPtr, Windows: wins,
+					}}, agyUsageCLIRead
+				}
+				agyUsageACPProbe = func(_ context.Context, launcher agyUsageLauncher) (proto.UsageNodeAccount, agyUserIdentity, bool) {
+					mu.Lock()
+					calls[launcher.name] = append(calls[launcher.name], "acp")
+					mu.Unlock()
+					return proto.UsageNodeAccount{}, agyUserIdentity{}, false
+				}
+				n := &Node{home: t.TempDir(), dir: t.TempDir(), cdirs: newClaudeDirs()}
+				n.cdirs.scan = func() map[int]procEnv { return nil }
+				n.refreshUsageWindows(t.Context())
+				if !reflect.DeepEqual(calls, map[string][]string{"agy-a": {"cli"}, "agy-b": {"cli"}}) {
+					t.Fatalf("%s: calls = %v, want CLI only", tc.name, calls)
+				}
+			})
+		}
+	})
 }

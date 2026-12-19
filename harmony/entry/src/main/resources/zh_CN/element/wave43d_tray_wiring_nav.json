@@ -1,0 +1,15 @@
+{
+  "string": [
+    { "name": "chat_tray_verify", "value": "待确认" },
+    { "name": "chat_tray_parked", "value": "暂缓" },
+    { "name": "chat_tray_review", "value": "Persona 复核中" },
+    { "name": "chat_tray_empty_verify", "value": "暂无待确认的任务" },
+    { "name": "chat_tray_empty_parked", "value": "暂无等待中的任务" },
+    { "name": "chat_tray_empty_review", "value": "暂无等待 Persona 复核的任务" },
+    { "name": "sidebar_enter_fullscreen", "value": "全屏显示" },
+    { "name": "sidebar_exit_fullscreen", "value": "退出全屏" },
+    { "name": "progress_sorting_fallback", "value": "整理中…" },
+    { "name": "progress_sort_button", "value": "整理" },
+    { "name": "progress_undo_action", "value": "撤销" }
+  ]
+}

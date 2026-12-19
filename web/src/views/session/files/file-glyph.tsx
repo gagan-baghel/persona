@@ -1,30 +1,35 @@
-// The file-type glyph the files panel and the palette's file results share. Its own file, so the palette (an idle-tier
-// page) does not carry the rest of the panel parts in parts.tsx (#17321).
-import { glyphOf } from "../../../lib/files";
-import { Icon } from "../../../ui/icons";
+// Chat links, the files panel and the palette share these glyphs. Keep them apart from parts.tsx (#17321).
+import { extOf, glyphOf } from "../../../lib/files";
+import { Icon, type IconName } from "../../../ui/icons";
 
-// File-type glyphs not in the shared icon set (same 24-unit stroke grammar as ui/icons.tsx).
+// The file families' glyphs, each an icon of the library (ui/icon-library). A language is said by the file's name
+// beside it, not by letters drawn in the glyph: Go, Python, TypeScript and JavaScript share file-code.
 const GLYPH = {
-  code: <path d="m16 18 6-6-6-6M8 6l-6 6 6 6" />,
-  sheet: (
-    <>
-      <rect x="3" y="3" width="18" height="18" rx="2" />
-      <path d="M3 9h18M3 15h18M9 3v18" />
-    </>
-  ),
-  data: <path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 21h1a2 2 0 0 0 2-2v-5a2 2 0 0 1 2-2 2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1" />,
-};
+  code: "code",
+  sheet: "sheet",
+  data: "braces",
+  python: "file-code",
+  go: "file-code",
+  typescript: "file-code",
+  javascript: "file-code",
+  markdown: "file-text",
+  shell: "terminal",
+  sql: "database",
+} as const satisfies Record<string, IconName>;
 
-/** The icon of a name in a listing: restrained neutral folder and file glyphs by kind. */
-export function FileGlyph({ name, dir, size = 16 }: { name: string; dir?: boolean; size?: number }) {
-  if (dir) return <Icon name="folder" size={size} className="shrink-0 text-ink-3" />;
-  const g = glyphOf(name);
-  if (g === "code" || g === "data" || g === "sheet") {
-    return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden className="shrink-0 text-ink-3">
-        {GLYPH[g]}
-      </svg>
-    );
+const INLINE_GLYPH = new Map<string, keyof typeof GLYPH>([
+  ["py", "python"], ["go", "go"], ["ts", "typescript"], ["tsx", "typescript"],
+  ["js", "javascript"], ["jsx", "javascript"], ["md", "markdown"], ["markdown", "markdown"],
+  ["sh", "shell"], ["bash", "shell"], ["zsh", "shell"], ["sql", "sql"],
+]);
+
+/** Listings use the base file families. Inline marks inherit the link color and distinguish common languages. */
+export function FileGlyph({ name, dir, size = 16, inline }: { name: string; dir?: boolean; size?: number; inline?: boolean }) {
+  const className = inline ? "path-link-glyph" : "shrink-0 text-ink-3";
+  if (dir) return <Icon name="folder" size={size} className={className} />;
+  const glyph = (inline ? INLINE_GLYPH.get(extOf(name)) : undefined) ?? glyphOf(name);
+  if (glyph === "image" || glyph === "doc" || glyph === "pdf" || glyph === "file") {
+    return <Icon name={glyph === "image" ? "image" : glyph === "doc" ? "book" : "file"} size={size} className={className} />;
   }
-  return <Icon name={g === "image" ? "image" : g === "doc" ? "book" : "read"} size={size} className="shrink-0 text-ink-3" />;
+  return <Icon name={GLYPH[glyph]} size={size} className={className} />;
 }

@@ -33,7 +33,18 @@
         "kind": {"$ref": "#/$defs/TaskWaitKind"},
         "reason": {"$ref": "#/$defs/TaskWaitReason"},
         "wake_at": {"type": "string", "format": "date-time", "description": "Absolute time of the next scheduled wake. Omitted for event-only waits."},
-        "until": {"type": "string", "format": "date-time", "description": "Absolute deadline or fallback check-in, when known."}
+        "until": {"type": "string", "format": "date-time", "description": "Absolute deadline or fallback check-in, when known."},
+        "blocked_by": {"type": "array", "items": {"$ref": "#/$defs/CoreTaskPrerequisite"}, "description": "For a dependency wait, the tasks it waits for, oldest link first (#26743). Omitted when the wait is on something else, such as a pull request or a manual check."}
+      }
+    },
+    "CoreTaskPrerequisite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title"],
+      "description": "A task another task waits for: what clients show as Blocked by <title>, linking to it (#26743).",
+      "properties": {
+        "id": {"$ref": "task-core.schema.json#/$defs/TaskID", "description": "The task's id, on the same manager."},
+        "title": {"type": "string", "description": "Its current title."}
       }
     }
   }

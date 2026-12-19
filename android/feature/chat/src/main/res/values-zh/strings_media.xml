@@ -2,18 +2,22 @@
 <!-- Share as a picture, videos and pasted pictures in the composer (iOS MessageShareSheet, VideoAttachments, PasteImageChip). -->
 <resources>
     <string name="chat_composer_videos_only">请看视频</string>
-    <string name="chat_composer_files_only">请看附件</string>
+    <string name="chat_composer_files_only">请查看附件</string>
     <string name="chat_composer_file_limit">一条消息最多 10 个文件</string>
     <string name="chat_composer_video_limit">一次最多 %1$d 个视频</string>
-    <string name="chat_composer_photos_too_large">这些图加起来太大了，没法一起发送</string>
-    <string name="chat_composer_photos_as_files_one">一条消息最多 %1$d 张图，另外 1 张作为文件发送</string>
-    <string name="chat_composer_photos_as_files_other">一条消息最多 %1$d 张图，另外 %2$d 张作为文件发送</string>
-    <string name="chat_composer_photos_bytes_as_files_one">这些图加起来太大了，其中 1 张作为文件发送</string>
-    <string name="chat_composer_photos_bytes_as_files_other">这些图加起来太大了，其中 %1$d 张作为文件发送</string>
+    <string name="chat_composer_photos_too_large">所选图片总大小超出限制，无法一起发送。</string>
+    <string name="chat_composer_photos_as_files_one">单条消息最多包含 %1$d 张图片，其余 1 张将作为文件发送。</string>
+    <string name="chat_composer_photos_as_files_other">单条消息最多包含 %1$d 张图片，其余 %2$d 张将作为文件发送。</string>
+    <string name="chat_composer_photos_bytes_as_files_one">所选图片总大小超出限制，其中 1 张将作为文件发送。</string>
+    <string name="chat_composer_photos_bytes_as_files_other">所选图片总大小超出限制，其中 %1$d 张将作为文件发送。</string>
     <string name="chat_attach_waiting">等待中</string>
     <plurals name="chat_files_more">
         <item quantity="other">还有 %1$d 个文件</item>
     </plurals>
+    <plurals name="chat_reply_files_count">
+        <item quantity="other">%1$d 个文件</item>
+    </plurals>
+    <string name="chat_reply_picture_actions">文件操作</string>
     <string name="chat_files_show_less">收起</string>
     <string name="chat_composer_video_placeholder">[视频]</string>
     <string name="chat_paste_image">粘贴</string>
@@ -27,7 +31,12 @@
     <string name="chat_reply_image_original">打开原图</string>
     <string name="chat_local_image_load_failed">本地图片加载失败</string>
     <string name="chat_local_image_not_found">文件不存在</string>
-    <string name="chat_local_image_denied">无权限访问该文件</string>
+    <string name="chat_local_image_denied">无权限访问</string>
     <string name="chat_local_image_unreadable">无法解析该图片</string>
     <string name="chat_local_image_open_file">打开文件</string>
+    <string name="chat_composer_long_image_badge">已切成 %1$d 张</string>
+    <string name="chat_attach_photo_sliced">%1$s，已切成 %2$d 张</string>
+    <string name="chat_composer_long_image_note">（长图按顺序切成 %1$d 张）</string>
+    <string name="chat_composer_long_image_note_partial">（长图按顺序切成 %1$d 张，只附上了前 %2$d 张）</string>
+    <string name="chat_composer_long_image_partial">长图太长，一条消息放不下：只会发送 %2$d 张中的前 %1$d 张。</string>
 </resources>

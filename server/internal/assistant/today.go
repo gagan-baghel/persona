@@ -11,91 +11,57 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The "Today" card at the top of the day in an assistant conversation, and the kinds of tasks the user lets start
 // without asking (docs/assistant/unified-entry.md "Chat structure", decision 1).
 
-// todayBody is what the "Today" card shows: built from what the assistant can read already, no model in between.
-type todayBody struct {
-	Date string `json:"date"` // the user's day, 2006-01-02
-	// Done: tasks of this conversation that finished since yesterday evening.
-	Done []todayTask `json:"done,omitempty"`
-	// PendingReview: open supervised tasks awaiting review, separate from Waiting / Working.
-	PendingReview []todayTask `json:"pending_review,omitempty"`
-	// Waiting / Working: the conversation's tasks waiting for the user, and going on.
-	Waiting []todayTask `json:"waiting,omitempty"`
-	Working int         `json:"working,omitempty"`
-	// Meetings: the rest of today's Feishu meetings; AtMe: Feishu chats that @ the user, Unread the other unread ones.
-	Meetings []todayMeeting `json:"meetings,omitempty"`
-	AtMe     []todayChat    `json:"at_me,omitempty"`
-	Unread   int            `json:"unread,omitempty"`
-	// Failed: what did not go through since yesterday 18:00 (#4124) — the conversation's tasks whose agent did not
-	// start and the scheduled runs that failed or were skipped, newest first. Clients that do not know it ignore it.
-	Failed      []todayFailed `json:"failed,omitempty"`
-	FailedTotal int           `json:"failed_total,omitempty"` // all of them (Failed is the newest todayFailedMax)
-}
+type (
+	todayBody    = assistantwire.TodayBody
+	todayTask    = assistantwire.TodayTask
+	todayMeeting = assistantwire.TodayMeeting
+	todayChat    = assistantwire.TodayChat
+	todayFailed  = assistantwire.TodayFailed
+)
 
-// todayFailedMax: how many of them the card lists.
 const todayFailedMax = 8
-
-// todayFailed is one thing that did not go through overnight (#4124): the "Today" card says it, so the user does not have
-// to piece it together from the pushes they got at the time.
-type todayFailed struct {
-	Kind  string    `json:"kind"`          // "task": a dispatched task whose agent did not start; "routine": a scheduled run
-	ID    string    `json:"id"`            // the todo / the scheduled task
-	Ref   string    `json:"ref,omitempty"` // "routine": the run's id
-	Title string    `json:"title"`
-	At    time.Time `json:"at"`            // when it failed
-	Why   string    `json:"why,omitempty"` // the reason, one line, short
-	// Skipped: the run was skipped rather than failed (Persona was down at its time…).
-	Skipped bool `json:"skipped,omitempty"`
-}
-
-type todayTask struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-}
-
-type todayMeeting struct {
-	Start time.Time `json:"start"`
-	End   time.Time `json:"end"`
-	Title string    `json:"title"`
-}
-
-type todayChat struct {
-	Name    string `json:"name"`
-	Unread  int    `json:"unread"`
-	Preview string `json:"preview,omitempty"`
-}
 
 const feedToday = "today" // ref: the user's date; body: todayBody
 
-// ensureToday is the conversation's "Today" card for the user's day: the one already there, or a new one.
+// ensureToday returns the card for the user's day. A former main's card keeps its original conversation.
 func (s *Service) ensureToday(ctx context.Context, conversation string) (FeedItem, bool, error) {
-	// One caller at a time per conversation: the first chat open of the day often comes from two devices or tabs at
-	// once, and assistant_feed has no unique key to stop both from appending a card. The others then find this one's.
-	s.tasks.todayLocks.acquire(conversation)
-	defer s.tasks.todayLocks.release(conversation)
-	loc := s.location(ctx)
-	now := time.Now().In(loc)
+	return s.ensureTodayAt(ctx, conversation, time.Now().In(s.location(ctx)))
+}
+
+func (s *Service) ensureTodayAt(ctx context.Context, conversation string, now time.Time) (FeedItem, bool, error) {
 	day := dayStart(now)
 	date := now.Format("2006-01-02")
-	items, err := s.feedItems(ctx, conversation, day.Add(-time.Second))
-	if err != nil {
-		return FeedItem{}, false, err
-	}
-	for _, it := range items {
-		if it.Kind == feedToday && it.Ref == date {
-			return it, false, nil
+	// Let an in-flight read of the previous main finish before checking its feed.
+	s.tasks.todayLocks.acquire(date)
+	defer s.tasks.todayLocks.release(date)
+	conversations := []string{conversation}
+	if cfg := s.settings(ctx); cfg.Main == conversation {
+		for _, f := range cfg.Former {
+			if f.SessionID != "" && f.SessionID != conversation {
+				conversations = append(conversations, f.SessionID)
+			}
 		}
+	}
+	if item, err := s.findToday(ctx, conversations, date, day); err != nil || item.ID != "" {
+		return item, false, err
 	}
 	body := todayBody{Date: date}
 	since := day.Add(-6 * time.Hour) // yesterday from 18:00: what finished overnight
 	if done, err := s.feedItems(ctx, conversation, since); err == nil {
 		// A task gets a receipt per stretch of work: it is listed once, by its latest one (done, not cut off after).
 		var order []string
-		latest := map[string]receiptBody{}
+		latest, at := map[string]receiptBody{}, map[string]time.Time{}
 		for _, it := range done {
 			if it.Kind != feedReceipt {
 				continue
@@ -107,7 +73,7 @@ func (s *Service) ensureToday(ctx context.Context, conversation string) (FeedIte
 			if _, seen := latest[it.Ref]; !seen {
 				order = append(order, it.Ref)
 			}
-			latest[it.Ref] = rb
+			latest[it.Ref], at[it.Ref] = rb, it.At
 		}
 		for _, id := range order {
 			rb := latest[id]
@@ -115,11 +81,13 @@ func (s *Service) ensureToday(ctx context.Context, conversation string) (FeedIte
 				continue
 			}
 			// A done receipt is the end of a stretch of work, not of the task: one still open is not done (#6153).
-			// One gone from the list stands on its receipt.
+			// One gone from the list stands on its receipt, its time too (#25119).
 			if t, ok, err := s.todo(ctx, id); err == nil && ok && t.DoneAt == nil {
 				continue
+			} else if err == nil && ok {
+				at[id] = *t.DoneAt
 			}
-			body.Done = append(body.Done, todayTask{ID: id, Title: rb.Title})
+			body.Done = append(body.Done, todayTask{ID: wireids.TodoID(id), Title: rb.Title, At: at[id].In(now.Location())})
 		}
 	}
 	if s.ensureTodosLoaded(ctx) == nil {
@@ -133,12 +101,12 @@ func (s *Service) ensureToday(ctx context.Context, conversation string) (FeedIte
 		lists := machineSessions{}
 		for _, t := range mine {
 			if t.Supervision.state(t) == reviewPending {
-				body.PendingReview = append(body.PendingReview, todayTask{ID: t.ID, Title: t.Title})
+				body.PendingReview = append(body.PendingReview, todayTask{ID: wireids.TodoID(t.ID), Title: t.Title, At: taskapp.ReviewSince(t.Supervision.PendingSince, t.Supervision.UpdatedAt).In(now.Location())})
 				continue
 			}
-			switch taskState(t, s.taskAgentsIn(ctx, t, lists)) {
+			switch agents := s.taskAgentsIn(ctx, t, lists); taskState(t, agents) {
 			case "needs_you", "interrupted":
-				body.Waiting = append(body.Waiting, todayTask{ID: t.ID, Title: t.Title})
+				body.Waiting = append(body.Waiting, todayTask{ID: wireids.TodoID(t.ID), Title: t.Title, At: taskapp.WaitingSince(agents, now).In(now.Location())})
 			case "working", "waiting": // waiting on its background work or a wake-up is still under way (#3274)
 				body.Working++
 			}
@@ -156,23 +124,39 @@ func (s *Service) ensureToday(ctx context.Context, conversation string) (FeedIte
 		}
 		body.Unread = len(chats.Other)
 	}
-	body.Failed, body.FailedTotal = s.todayFailures(ctx, conversation, since, loc)
+	body.Failed, body.FailedTotal = s.todayFailures(ctx, conversation, since, now.Location())
 	it, err := s.appendFeedAt(ctx, conversation, feedToday, date, body, day)
 	return it, true, err
 }
 
-// dayStart is the first instant of now's calendar day in now's location. Where the clocks jump forward at midnight
-// (America/Santiago, America/Havana, America/Asuncion), that midnight does not exist and time.Date answers 23:00 the
-// evening before; the day then begins at the jump, 01:00.
-func dayStart(now time.Time) time.Time {
-	y, m, d := now.Date()
-	t := time.Date(y, m, d, 0, 0, 0, 0, now.Location())
-	if t.Day() != d {
-		_, end := t.ZoneBounds()
-		return end
+func (s *Service) findToday(ctx context.Context, conversations []string, date string, day time.Time) (FeedItem, error) {
+	if st, ok := s.store().(interface {
+		TodayFeed(context.Context, []string, string) (*db.FeedRow, error)
+	}); ok {
+		row, err := st.TodayFeed(ctx, conversations, date)
+		if err != nil || row == nil {
+			return FeedItem{}, err
+		}
+		return FeedItem{ID: row.ID, Conversation: row.Conversation, At: row.At, Kind: row.Kind, Ref: row.Ref, Body: row.Body}, nil
 	}
-	return t
+	for _, id := range conversations {
+		if s.conversationIDAvailable(ctx, id) != nil {
+			continue
+		}
+		items, err := s.rawFeed(ctx, id, day.Add(-time.Second))
+		if err != nil {
+			return FeedItem{}, err
+		}
+		for _, it := range items {
+			if it.Kind == feedToday && it.Ref == date {
+				return it, nil
+			}
+		}
+	}
+	return FeedItem{}, nil
 }
+
+func dayStart(now time.Time) time.Time { return feedwindow.DayStart(now) }
 
 // todayFailures is what did not go through since since (#4124), newest first: the conversation's tasks whose agent did
 // not start (conversation "*": any conversation's), and the scheduled runs that failed or were skipped. It also returns
@@ -183,22 +167,18 @@ func (s *Service) todayFailures(ctx context.Context, conversation string, since 
 		if conversation != "*" && t.Origin != conversation || t.DoneAt == nil || t.StartError == "" || t.DoneAt.Before(since) {
 			continue
 		}
-		out = append(out, todayFailed{Kind: "task", ID: t.ID, Title: t.Title, At: t.DoneAt.In(loc),
+		out = append(out, todayFailed{Kind: assistantwire.TodayFailureKindTask, ID: assistantwire.TodayFailureID(t.ID), Title: t.Title, At: t.DoneAt.In(loc),
 			Why: clip(oneLine(t.StartError), 60)})
 	}
-	if sc, err := s.lockedSchedule(ctx); err == nil {
-		for _, r := range sc.missedRuns(since) {
-			out = append(out, todayFailed{Kind: "routine", ID: r.RefID, Ref: r.ID, Title: clip(r.Title, 60),
-				At: r.At.In(loc), Why: clip(oneLine(r.Error), 60), Skipped: r.Status == runSkipped})
+	if sc, err := s.schedule().LockedSchedule(ctx); err == nil {
+		for _, r := range sc.MissedRuns(since) {
+			out = append(out, todayFailed{Kind: assistantwire.TodayFailureKindRoutine, ID: assistantwire.TodayFailureID(r.RefID), Ref: r.ID, Title: clip(r.Title, 60),
+				At: r.At.In(loc), Why: clip(oneLine(r.Error), 60), Skipped: r.Status == schedule.RunSkipped})
 		}
-		sc.mu.Unlock()
+		sc.Mu.Unlock()
 	}
 	slices.SortStableFunc(out, func(a, b todayFailed) int { return b.At.Compare(a.At) })
-	total := len(out)
-	if len(out) > todayFailedMax {
-		out = out[:todayFailedMax]
-	}
-	return out, total
+	return out[:min(len(out), todayFailedMax)], len(out)
 }
 
 // todayFinished is the tasks that were closed since since without a failed start, newest first (conversation "*": any
@@ -301,7 +281,7 @@ func (s *Service) todayRoutes() {
 			apierr.Write(w, http.StatusServiceUnavailable, err)
 			return
 		}
-		apierr.WriteJSON(w, map[string]any{"item": it, "new": made})
+		s.writeConversationJSON(r.Context(), w, it.Conversation, map[string]any{"item": it, "new": made})
 	})
 	s.handle("GET /api/v1/task-trust", func(w http.ResponseWriter, r *http.Request) {
 		kinds, err := s.trustList(r.Context())

@@ -1,0 +1,1 @@
+{{if eq .Lang "zh-Hans"}}自动生成的背景摘要可能过时，优先级低于所有者发布的工作规矩。{{else if eq .Lang "ja"}}自動生成された背景情報は古くなっている場合があります。オーナーの作業ルールを優先してください。{{else}}This generated background may be outdated and ranks below the owner's working rules.{{end}}

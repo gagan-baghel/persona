@@ -62,25 +62,22 @@ func TestProjectionStructuredWaitKinds(t *testing.T) {
 			if tc.on == assistantwire.WaitDependency {
 				f.Delivery = &Delivery{State: deliveryLive} // A deployed PR does not resolve a separate dependency.
 			}
-			for _, enabled := range []bool{false, true} {
-				f.TodosV2 = enabled
-				views, waits := ViewsAndWaits([]Facts{f}, at)
-				v, w := views[0], waits[0]
-				if v.Phase != assistantwire.TodoPhaseWaiting || v.Section != assistantwire.TodoListSectionWaiting ||
-					v.Line == nil || !v.Line.HasKey(assistantwire.TodoLineKeyParked) || len(v.Asks) != 0 {
-					t.Fatalf("todos_v2=%t has unexpected view: %+v", enabled, v)
-				}
-				if w == nil || w.Kind != tc.kind || w.WaitingOn != tc.label || w.HandoffTodoID.String() != tc.handoff ||
-					w.URL != tc.url || w.Reason != f.WaitState.Reason || !w.Since.Equal(at) || !w.Until.Equal(until) || !w.WakeAt.Equal(tc.wake) {
-					t.Fatalf("todos_v2=%t has unexpected wait: %+v", enabled, w)
-				}
-				raw, err := json.Marshal(w)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if problem := holdsToWait(t, raw); problem != "" {
-					t.Fatalf("structured wait violates wire schema: %s", problem)
-				}
+			views, waits := ViewsAndWaits([]Facts{f}, at)
+			v, w := views[0], waits[0]
+			if v.Phase != assistantwire.TodoPhaseWaiting || v.Section != assistantwire.TodoListSectionWaiting ||
+				v.Line == nil || !v.Line.HasKey(assistantwire.TodoLineKeyParked) || len(v.Asks) != 0 {
+				t.Fatalf("unexpected view: %+v", v)
+			}
+			if w == nil || w.Kind != tc.kind || w.WaitingOn != tc.label || w.HandoffTodoID.String() != tc.handoff ||
+				w.URL != tc.url || w.Reason != f.WaitState.Reason || !w.Since.Equal(at) || !w.Until.Equal(until) || !w.WakeAt.Equal(tc.wake) {
+				t.Fatalf("unexpected wait: %+v", w)
+			}
+			raw, err := json.Marshal(w)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if problem := holdsToWait(t, raw); problem != "" {
+				t.Fatalf("structured wait violates wire schema: %s", problem)
 			}
 			f.DoneAt = &at
 			if got := View(f, at); got.Phase != assistantwire.TodoPhaseDone || Wait(f, at) != nil {
@@ -104,10 +101,11 @@ func TestProjectionRuntimeWaitOnActivePrerequisite(t *testing.T) {
 			TargetRef: target, TargetTitle: title, TargetStatus: assistantwire.TodoBlockerTargetStatusOpen,
 		}},
 	}
-	if got := Wait(f, at); got == nil || got.Kind != assistantwire.TodoWaitKindExternalEvent || got.WaitingOn != target || got.Reason != f.WaitState.Reason {
-		t.Fatalf("legacy wait = %+v", got)
+	withoutBlockers := f
+	withoutBlockers.ActiveBlockers = nil
+	if got := Wait(withoutBlockers, at); got == nil || got.Kind != assistantwire.TodoWaitKindExternalEvent || got.WaitingOn != target || got.Reason != f.WaitState.Reason {
+		t.Fatalf("wait without blockers = %+v", got)
 	}
-	f.TodosV2 = true
 	v, w := View(f, at), Wait(f, at)
 	if w == nil || w.Kind != assistantwire.TodoWaitKindTodoHandoff || w.WaitingOn != title || w.Reason != "" ||
 		w.HandoffTodoID != target || !w.Since.Equal(at) || !w.Until.Equal(f.WaitState.Until) ||
@@ -116,10 +114,10 @@ func TestProjectionRuntimeWaitOnActivePrerequisite(t *testing.T) {
 	}
 }
 
-func TestProjectionKeepsExplicitPRWaitWithLandedMode(t *testing.T) {
+func TestProjectionKeepsExplicitPRWaitWithoutDeploymentRequirement(t *testing.T) {
 	now := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
 	f := Facts{
-		Phase: assistantwire.TaskPhaseWaiting, CompletionModeNow: assistantwire.CompletionModeLanded,
+		Phase: assistantwire.TaskPhaseWaiting,
 		WaitState: &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal,
 			Target: assistantwire.TaskWaitTarget{Kind: assistantwire.WaitTargetPR, Ref: "https://github.com/example/app/pull/12"}},
 		Delivery: &Delivery{State: deliveryMerged},
@@ -127,11 +125,11 @@ func TestProjectionKeepsExplicitPRWaitWithLandedMode(t *testing.T) {
 	if w := Wait(f, now); w == nil {
 		t.Fatal("an explicit external wait was discarded")
 	}
-	f.ObservedWait = true
+	f.ObservedDeploymentWait = true
 	if w := Wait(f, now); w != nil {
 		t.Fatalf("a stale provider deploy wait held a merged landed task: %+v", w)
 	}
-	f.CompletionModeNow = assistantwire.CompletionModeVerified
+	f.RequiresDeployment = true
 	if w := Wait(f, now); w == nil {
 		t.Fatal("deployment verification still holds the task")
 	}
@@ -257,5 +255,32 @@ func TestBuildPRWaitHandlesForgeReviewRequiredAndChecksFailure(t *testing.T) {
 	}
 	if !reflect.DeepEqual(w.PrBlockers, want) {
 		t.Fatalf("PrBlockers = %+v, want %+v", w.PrBlockers, want)
+	}
+}
+
+func TestProjectionWatchSnapshot(t *testing.T) {
+	at := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	watch := &assistantwire.TodoWaitWatch{Stopped: true, ParkAt: at, Machine: "computer", Command: "check-build",
+		IntervalS: 300, TimeoutS: 30, Trigger: assistantwire.TodoWaitWatchTriggerExitCode,
+		ExitCode: 0, Risk: assistantwire.TodoWaitWatchRiskLow,
+		Observation: &assistantwire.TodoWaitWatchObservation{CheckedAt: at.Add(time.Minute), Failure: &assistantwire.TodoWaitWatchFailure{Code: assistantwire.TodoWaitWatchFailureCodeExecutionFailed, Message: "unavailable"}, Failures: 2,
+			Result: &assistantwire.TodoWaitWatchResult{ExitCode: 1, Summary: "Still building"}}}
+	sv := &Supervision{State: "parked", Reviews: []Review{{At: at, Verdict: "parked"}}, Parked: &Parked{WatchStopped: true, Until: at.Add(time.Hour), WatchObservation: watch.Observation, Evidence: &ParkEvidence{Kind: "watch", Wake: "Build completes", Watch: watch}}}
+	got := cloneWait(buildParkedWait(sv))
+	if got.Kind != assistantwire.TodoWaitKindExternalEvent || got.WakeCondition != "Build completes" || !reflect.DeepEqual(got.Watch, watch) {
+		t.Fatalf("watch lost: %+v", got)
+	}
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if problem := holdsToWait(t, raw); problem != "" {
+		t.Fatal(problem)
+	}
+	got.Watch.Command = "changed"
+	got.Watch.Observation.Failure.Message = "changed"
+	got.Watch.Observation.Result.Summary = "changed"
+	if watch.Command != "check-build" || watch.Observation.Failure.Message != "unavailable" || watch.Observation.Result.Summary != "Still building" {
+		t.Fatal("watch snapshot aliases facts")
 	}
 }

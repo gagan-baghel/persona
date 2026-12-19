@@ -3,6 +3,31 @@
 
 import Foundation
 
+public nonisolated struct InboxSourceChoice: Codable, Hashable, Sendable {
+    public var source: String
+    public var sourceLabel: String?
+    public var name: String?
+
+    public init(source: String = "", sourceLabel: String? = nil, name: String? = nil) {
+        self.source = source
+        self.sourceLabel = sourceLabel
+        self.name = name
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case source
+        case sourceLabel = "source_label"
+        case name
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.source = (try? c.decodeIfPresent(String.self, forKey: .source)) ?? ""
+        self.sourceLabel = try? c.decodeIfPresent(String.self, forKey: .sourceLabel)
+        self.name = try? c.decodeIfPresent(String.self, forKey: .name)
+    }
+}
+
 /// Core-computed source presence. Lark covers both lark and larkcli items. These are facts about retained data,
 /// independent of whether the corresponding module or extension is offered.
 public nonisolated struct InboxStoredSources: Codable, Hashable, Sendable {

@@ -116,7 +116,7 @@ describe("workspace board HTTP contract", () => {
   it("retains cards when discovery fails and describes unsupported hubs", async () => {
     const model = new BoardModel((async (path: string) => { if (path === "/workspaces") throw new Error("node unsupported"); return initial(); }) as never);
     await model.refresh(); expect(model.snapshot().board?.cards).toHaveLength(4); expect(model.snapshot().discoveryError).toContain("unsupported");
-    const old = new BoardModel((async () => { throw new ApiError(503, "unsupported", { code: "not_supported" }); }) as never); await old.refresh(); expect(old.snapshot().error).toContain("更新 hub"); expect(old.snapshot().unsupported).toBe(true);
+    const old = new BoardModel((async () => { throw new ApiError(503, "unsupported", { code: "not_supported" }); }) as never); await old.refresh(); expect(old.snapshot().error).toContain("更新 Persona 服务器"); expect(old.snapshot().unsupported).toBe(true);
     const older = new BoardModel((async () => { throw new ApiError(404, "Not Found", { code: "not_found" }); }) as never); await older.refresh(); expect(older.snapshot().unsupported).toBe(true);
   });
   it("tells a manager that is away (503 assistant_offline) from a hub without the board: Retry helps, updating does not", async () => {
@@ -124,7 +124,7 @@ describe("workspace board HTTP contract", () => {
     const model = new BoardModel((async (path: string) => { if (path === "/workspaces") return { workspaces: [] }; if (away) throw new ApiError(503, "assistant offline", { code: "assistant_offline" }); return initial(); }) as never);
     await model.refresh();
     expect(model.snapshot().unsupported).toBe(false);
-    expect(model.snapshot().error).not.toContain("更新 hub");
+    expect(model.snapshot().error).not.toContain("更新 Persona 服务器");
     expect(boardUnsupported(new ApiError(503, "x", {}))).toBe(false); // a proxy's 503, with no code: passes too
     away = false; await model.refresh();
     expect(model.snapshot()).toMatchObject({ error: "", unsupported: false });
@@ -175,4 +175,29 @@ describe("workspace board polling", () => {
     fail = false; await model.refresh();
     expect(notified()).toBe(1); expect(model.snapshot().error).toBe(""); expect(model.snapshot().board).toEqual(initial());
   });
+});
+
+
+it("keeps polling cached but makes a manual refresh expose newly created workspaces", async () => {
+  const created = { id: "new", machine_id: "computer", source: "herdr", source_id: "new", title: "Created", cwd: "/projects/new" };
+  const request = vi.fn(async (path: string, init?: { query?: Record<string, string> }) => path === "/workspaces"
+    ? { workspaces: init?.query?.fresh === "1" ? [created] : [], stale: false } : initial());
+  const model = new BoardModel(request as never);
+  await model.refresh();
+  expect(model.snapshot().discovery.workspaces).toEqual([]);
+  await model.refresh(true);
+  expect(request).toHaveBeenLastCalledWith("/workspaces", { query: { fresh: "1" } });
+  expect(model.snapshot().discovery.workspaces).toEqual([created]);
+});
+
+it("does not let a poll hide the result of a pending manual fresh read", async () => {
+  const pending = deferred<unknown>();
+  const created = { id: "new", machine_id: "computer", source: "herdr", source_id: "new", title: "Created", cwd: "/projects/new" };
+  const request = vi.fn(async (path: string, init?: { query?: Record<string, string> }) => path !== "/workspaces" ? initial()
+    : init?.query?.fresh === "1" ? pending.promise : { workspaces: [] });
+  const model = new BoardModel(request as never);
+  const manual = model.refresh(true), polled = model.refresh();
+  pending.resolve({ workspaces: [created], stale: false });
+  await Promise.all([manual, polled]);
+  expect(model.snapshot().discovery.workspaces).toEqual([created]);
 });

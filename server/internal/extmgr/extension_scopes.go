@@ -32,9 +32,10 @@ const roleExtension = "extension"
 const extTokenPrefix = "pext_"
 
 type extToken struct {
-	extension string
-	name      string
-	scopes    []string
+	notifyInstallation string
+	extension          string
+	name               string
+	scopes             []string
 	// all: every scope (an extension of a manager other than the built-in, or an attached one, granted the hub's full
 	// token the old way, hub_api or manager.json's extensions: it gets this instead, hub_relay.go), as
 	// extension.EveryScope has them. Never a route open to full credentials only.
@@ -326,7 +327,11 @@ func (t *startToken) renew(ps *extensions, p *extension.Extension, all bool) str
 	if all {
 		tok = ps.h.extTokens.issueAll(p.Record.ID, p.Manifest.Name)
 	} else {
-		tok = ps.h.extTokens.issue(p.Record.ID, p.Manifest.Name, p.Record.Granted.Hub)
+		entry := extToken{extension: p.Record.ID, name: p.Manifest.Name, scopes: slices.Clone(p.Record.Granted.Hub)}
+		if p.Record.UsesPublicRuntime() && !p.Record.InstalledAt.IsZero() && slices.Contains(entry.scopes, extension.ScopeNotify) {
+			entry.notifyInstallation = hashToken(p.Record.StorageKey() + "\x00" + p.Record.InstalledAt.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano))
+		}
+		tok = ps.h.extTokens.issueToken(entry)
 	}
 	t.mu.Lock()
 	t.tok = tok

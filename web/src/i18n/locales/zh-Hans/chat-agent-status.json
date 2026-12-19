@@ -1,3 +1,20 @@
 {
-  "agent_status_repository": "打开仓库"
+  "agent_status_repository": "打开仓库",
+  "customize_status_line": "自定义状态栏",
+  "status_line_title": "状态栏",
+  "reset_defaults": "重置",
+  "item_workspace": "工作区",
+  "item_context": "上下文",
+  "item_speed": "速度",
+  "item_runtime": "运行时",
+  "item_quota": "额度",
+  "move_up": "上移{item}",
+  "move_down": "下移{item}",
+  "speed_stream": "{rate} tok/s",
+  "speed_stream_title": "输出速度：{rate} tok/s",
+  "speed_turn": "约 {rate} tok/s 均速",
+  "speed_turn_title": "轮次平均速度：{rate} tok/s（含首字等待与工具耗时）",
+  "speed_no_data": "暂无数据",
+  "quota_details": "用量与额度详情",
+  "all_hidden_hint": "状态栏项目已隐藏"
 }

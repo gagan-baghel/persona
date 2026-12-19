@@ -2,12 +2,7 @@ package persona.android.navigation
 
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.scene.Scene
-import kotlinx.serialization.Serializable
 import persona.core.navigation.*
-
-/** The existing Scheduled Tasks screen can be picked as a root from the merged sidebar. */
-@Serializable
-internal data object SidebarScheduleRoute : NavKey
 
 /** Keep the logical tab anchors. The first Agent detail is the visible root unless it came from another page. */
 internal fun mergedVisibleRoot(
@@ -23,7 +18,7 @@ internal fun mergedVisibleRoot(
 
 internal fun isMergedAgentPick(key: NavKey): Boolean = when (key) {
     is ChatRoute -> key.kind != ConversationKind.Assistant
-    is SpaceRoute, is MachineSpacesRoute, is MachineDetailRoute, TerminalPanesRoute -> true
+    is SpaceRoute, is MachineSpacesRoute, is MachineDetailRoute, TerminalPanesRoute, is HomeTerminalRoute -> true
     else -> false
 }
 

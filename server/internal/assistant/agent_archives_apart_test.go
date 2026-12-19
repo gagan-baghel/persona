@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -10,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -22,9 +25,9 @@ func overlayBefore(machine string, list []proto.Session, records map[string]agen
 		key := runtimeListID(machine, list[i].SessionID)
 		seen[key] = true
 		if rec, ok := records[key]; ok && !list[i].Assistant {
-			active := rec.active(list[i], mark)
+			active := rec.Active(list[i], mark)
 			list[i].Archived = rec.Archived && !pending[key] && !active
-			list[i].ArchiveChangedAt = archiveChangedAt(rec.ChangedAt)
+			list[i].ArchiveChangedAt = archiveread.ChangedAt(rec.ChangedAt)
 			if list[i].Archived {
 				list[i].SetArchiveSource(rec.Source)
 			}
@@ -38,7 +41,7 @@ func overlayBefore(machine string, list []proto.Session, records map[string]agen
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		list = append(list, archiveRow(records[key]))
+		list = append(list, archiveread.Row(records[key]))
 	}
 	return list
 }
@@ -81,7 +84,8 @@ func wholeBefore(t *testing.T, s *Service, machine string) []proto.Session {
 	if _, err := s.archiveStore().Setting(context.Background(), agentArchivesKey, &records); err != nil {
 		t.Fatal(err)
 	}
-	list := overlayBefore(machine, s.decoratedUnarchived(machine), records, nil, mark)
+	list, _ := s.decoratedUnarchived(machine, true)
+	list = overlayBefore(machine, list, records, nil, mark)
 	s.foldInventory(machine, list)
 	return list
 }
@@ -95,15 +99,18 @@ func sameRowsJSON(t *testing.T, what string, got, want any) {
 	}
 }
 
-// The whole list made from the archive's index is the one made before, byte for byte, when the node's list changes
-// in other rows (the index is reused), when the node lists a row only the archive had and stops listing it again, and
-// when a record changes (the index is made again).
+// The archive's index returns the same rows as the old scan, apart from each read's own times. Compare after
+// another row changes (index reuse), after the node starts or stops listing an archived row, and after a record
+// changes (index rebuild).
 func TestArchiveIndexKeepsTheWholeList(t *testing.T) {
 	ft, rows := apartService(t)
 	check := func(what string) {
 		t.Helper()
 		want := wholeBefore(t, ft.s, "mac")
-		sameRowsJSON(t, what, ft.s.decorated("mac"), want)
+		got := ft.s.decorated("mac")
+		clearReadStateTimes(got)
+		clearReadStateTimes(want)
+		sameRowsJSON(t, what, got, want)
 	}
 	check("first")
 	rows[5].Title = "Renamed"
@@ -198,7 +205,8 @@ func TestApartIsWhatTheHubShowed(t *testing.T) {
 	ft.f.hello.ArchivedApart = true
 	ft.f.mu.Unlock()
 	ft.s.fleet.sentMu.Lock()
-	ft.s.fleet.sent, ft.s.fleet.archived = nil, nil // a new connection (FleetUp)
+	ft.s.fleet.sent.Reset()
+	ft.s.fleet.archived = nil // a new connection (FleetUp)
 	ft.s.fleet.sentMu.Unlock()
 	n = toldSince(ft.f)
 	ft.s.publishList("mac")
@@ -257,7 +265,8 @@ func TestArchivedToldWhenTheyChange(t *testing.T) {
 	step("nothing changed", func() { ft.s.publishList("mac") }, nil)
 	step("a new connection", func() {
 		ft.s.fleet.sentMu.Lock()
-		ft.s.fleet.sent, ft.s.fleet.archived = nil, nil
+		ft.s.fleet.sent.Reset()
+		ft.s.fleet.archived = nil
 		ft.s.fleet.sentMu.Unlock()
 		ft.s.publishList("mac")
 	}, both)

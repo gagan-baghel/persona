@@ -20,12 +20,12 @@ function method(name) {
   return source.slice(start, i);
 }
 const Composer = new Function('Tokens', 'Edge', 'restingComposerSize', 'composerReadingSize', 'return ' + stripTypeScriptTypes('class Composer { get readingSize() { return composerReadingSize(this.environment.fontScale); } get restingSize() { return restingComposerSize(this.environment.fontScale); }' +
-  ['hasComposerAction', 'trailingActionWidth', 'leftActionWidth', 'expandedComposer', 'composerColumns', 'sendColumns',
+  ['hasComposerAction', 'hasInlineDictation', 'trailingActionWidth', 'leftActionWidth', 'expandedComposer', 'composerColumns', 'sendColumns',
     'restingComposer', 'composerActionSize', 'restingStrokePx', 'composerPadding', 'controlsPadding', 'composerAvailable',
     'leftColumns', 'inlineKeyboardAction', 'verticalActions', 'maxControlsHeight', 'inlineEditorMaxHeight', 'revealOverflowingActions'].map(method).join('\n') + '}'))(Tokens, { Bottom: 'bottom' }, restingComposerSize, composerReadingSize);
 function fixture(density = 3, width = 372) {
   return Object.assign(new Composer(), {
-    composerWidth: width, fieldFocused: false, primaryStop: () => false, sending: false, active: true,
+    composerWidth: width, orderedComposerTools: [], composerPinned: () => true, fieldFocused: false, primaryStop: () => false, sending: false, active: true,
     composerStroke: Number(source.match(/private readonly composerStroke: number = ([\d.]+);/)[1]),
     model: { demo: false, draft: '', selected: {kind:'session'}, canCompose: () => true, decisionBlocksMessage: () => true },
     attachments: { attachments: [] }, environment: { fontScale: 1, keyboardHeightPx: 0 }, showContextMenu: true,
@@ -124,6 +124,13 @@ test('focus, a restored draft, a quote or an attachment opens the editing card i
     assert.equal(v.expandedComposer(), true);
     assert.equal(v.composerColumns(), v.composerWidth*3);
   }
+});
+
+test('dismissed input fits the compact row without losing the draft', () => {
+  const v = fixture();
+  v.model.draft = '保留草稿'; v.editorDismissed = true;
+  assert.equal(v.expandedComposer(), false);
+  assert.equal(v.model.draft, '保留草稿');
 });
 
 test('a blurred empty composer returns to one line, with enough space for the keyboard and both toolbars', () => {
@@ -268,22 +275,24 @@ test('pending Agent cards derive the half page from the compact portrait window 
 });
 
 test('draft wrapping uses the full text width and measures before reserving the corner button', () => {
-  const methods = ['offersDraftEditor','expandedFieldHeight','nativeDraftLines'].map(method).join('\n')+
+  const methods = ['offersDraftEditor','hasInlineDraftExpand','expandedFieldHeight','nativeDraftLines'].map(method).join('\n')+
     source.match(/@Computed (get unreservedDraftLines\(\): number \{[^}]+\})/)[1]+
     source.match(/@Computed (get visibleDraftLines\(\): number \{[\s\S]*?\n  \})/)[1];
   const Editor = new Function('Tokens', 'WordBreak', 'return '+stripTypeScriptTypes('class Editor {'+methods+'}'))(Tokens,{BREAK_WORD:'break-word'});
   const calls = [];
   const state = Object.assign(new Editor(), {composerWidth:370, model:{draft:'Review note 42'}, fieldFocused:false,
-    restingSize:{target:68}, readingSize:composerReadingSize(3.2), draftTracking:-1, inlineEditorMaxHeight:()=>380,
+    orderedComposerTools:[], composerPinned:()=>true, restingSize:{target:68}, readingSize:composerReadingSize(3.2), draftTracking:-1, inlineEditorMaxHeight:()=>380,
     getUIContext:()=>({px2vp:px=>px/3, getMeasureUtils:()=>({measureTextSize:o=>{
       calls.push(o);
       return {height:3*state.readingSize.line*(Number.parseFloat(o.constraintWidth)<300?2:1)};
     }})})});
   assert.equal(state.expandedFieldHeight(),64);
   assert.equal(calls.at(-1).constraintWidth,'346vp');
+  const measurements = calls.length;
   state.fieldFocused=true;
+  state.inlineDraftLines=2;
   assert.equal(state.expandedFieldHeight(),126);
-  assert.equal(calls.at(-1).constraintWidth,'278vp');
+  assert.equal(calls.length,measurements, 'focused editor uses the line count from its own layout');
   state.model.draft='核对照片\n';state.fieldFocused=false;
   assert.equal(state.offersDraftEditor(),true);
   state.expandedFieldHeight();assert.equal(calls.at(-1).textContent,'核对照片\n ');
@@ -351,4 +360,72 @@ test('empty chat prompts use one fitted shell line while the editable draft keep
   assert.equal(restingComposerSize(1).promptPoints, 56 / 3);
   assert.equal(restingComposerSize(3.2).promptPoints, 79 / 3);
   assert.equal(composerReadingSize(3.2).points, 53);
+});
+
+
+test('focused composer uses native line counts and releases its own observer on blur', () => {
+  const callback=source.match(/  private readonly readInlineLayout = [\s\S]*?\n  \};/)[0];
+  const Editor=new Function('return '+stripTypeScriptTypes('class Editor {'+callback+'\n'+
+    ['focusInlineEditor','releaseInlineLayout','expandedComposer','primaryStop'].map(method).join('\n')+'}'))();
+  const editor=new Editor();let count=1, listener, attach=0, detach=0;
+  const observer={on(event,cb){assert.equal(event,'didLayout');listener=cb;attach++;},
+    off(event,cb){assert.equal(event,'didLayout');assert.equal(cb,listener);listener=undefined;detach++;}};
+  Object.assign(editor,{active:true,fieldFocused:false,inlineDraftLines:1,model:{draft:'short'},inlineField:{getTextContentLineCount:()=>count},
+    getUIContext:()=>({getUIObserver:()=>observer}),
+    composerAvailable:()=>{throw new Error('focused layout must not inspect session capabilities');}});
+  editor.focusInlineEditor();editor.focusInlineEditor();
+  assert.equal(attach,1);
+  assert.equal(editor.expandedComposer(),true);assert.equal(editor.primaryStop(),false);
+  const parent=new Editor();let parentReads=0;
+  Object.assign(parent,{fieldFocused:false,active:false,inlineDraftLines:5,inlineField:{getTextContentLineCount:()=>{parentReads++;return 9;}}});
+  count=2;parent.readInlineLayout();listener();assert.equal(editor.inlineDraftLines,2);
+  count=1;listener();assert.equal(editor.inlineDraftLines,1);
+  assert.equal(parentReads,0);assert.equal(parent.inlineDraftLines,5);
+  count=28;listener();assert.equal(editor.inlineDraftLines,7);
+  editor.draftEditorOpen=true;count=3;listener();assert.equal(editor.inlineDraftLines,7);
+  editor.draftEditorOpen=false;count=0;listener();assert.equal(editor.inlineDraftLines,1);
+  editor.releaseInlineLayout();assert.equal(detach,1);
+});
+
+test('compact slab resting composer sizing calibrates ergonomics across 0.85x to 3.2x while preserving legacy curve', () => {
+  assert.equal(restingComposerSize(1, false).promptPoints, 56 / 3);
+  assert.equal(restingComposerSize(3.2, false).promptPoints, 79 / 3);
+
+  const small = restingComposerSize(0.85, true);
+  assert.equal(small.promptPoints, 14.5);
+  assert.equal(small.target, 44);
+  assert.equal(small.plus, 18);
+  assert.equal(small.microphone, 18);
+
+  const regular = restingComposerSize(1.0, true);
+  assert.equal(regular.promptPoints, 16);
+  assert.equal(regular.target, 44);
+  assert.equal(regular.plus, 20);
+  assert.equal(regular.microphone, 20);
+
+  const mid = restingComposerSize(1.15, true);
+  assert.ok(mid.promptPoints > regular.promptPoints && mid.promptPoints < 21.6);
+  assert.ok(mid.target > 44 && mid.target < 54);
+  assert.ok(mid.plus > 20 && mid.plus < 26);
+
+  const xl = restingComposerSize(1.45, true);
+  assert.ok(Math.abs(xl.promptPoints - 16 * 1.35) < 1e-9);
+  assert.equal(xl.target, 54);
+  assert.equal(xl.plus, 26);
+  assert.equal(xl.microphone, 26);
+
+  const ax5 = restingComposerSize(3.2, true);
+  assert.equal(ax5.promptPoints, xl.promptPoints);
+  assert.equal(ax5.target, 54);
+  assert.equal(ax5.plus, 26);
+  assert.equal(ax5.microphone, 26);
+});
+
+test('talk mode on a resting composer avoids mutual recursion between trailingActionWidth and expandedComposer', () => {
+  const v = fixture();
+  v.voiceHost = { talkMode: true };
+  v.modeMenuOpen = false;
+  assert.equal(v.expandedComposer(), false);
+  assert.equal(v.trailingActionWidth(v.composerActionSize()), 0);
+  assert.equal(v.sendColumns(), 0);
 });

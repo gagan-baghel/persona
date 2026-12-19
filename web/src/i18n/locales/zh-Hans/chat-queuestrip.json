@@ -1,3 +1,4 @@
 {
-  "photos_as_paths_other": "有 {count} 张图片无法从你的电脑读取，已将文件路径填入输入框。"
+  "photos_as_paths_other": "有 {count} 张图片无法从你的电脑读取，已将文件路径填入输入框。",
+  "withdrawn_restored": "Claude 回复前已中断，你的消息已放回输入框。"
 }

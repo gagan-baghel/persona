@@ -1,154 +1,184 @@
 import XCTest
 
-/// The chat while a reply streams (the user, 2026-11-04: 「流式输出的时候，滚动就不稳定了」). A long Markdown reply
-/// (`/mock/say?preset=markdown`: a code block, a table, a list) streams at the hub's pace, a delta every 80 ms, into the
-/// Persona conversation (scripts/mock/mock_hub.py with MOCK_LONG_HISTORY=1, PERSONA_MOCK_HUB).
-///
-/// The screen is measured from outside: `scripts`' recording of the simulator, decoded frame by frame, and the app's
-/// per-frame scroll trace (`-scrollTrace YES`, Documents/scroll-trace.txt). Each case prints `STREAM <case> start|end
-/// <epoch>` around the stream, for cutting both to it. What a case asserts is what XCUITest can see at the end.
+/// The app captures every display frame of the handoff. XCTest reads the accumulated measurements after the reply,
+/// work line, action bar and usage have settled, so a flash between accessibility snapshots still fails the test.
+@MainActor
 final class StreamingScrollTests: XCTestCase {
-    private var hub = ""
-    private let persona = "server/b2e4d6f8-0000-4000-8000-000000000004" // 「整理这个季度的读书笔记」, a long one
+    private let tolerance = 2.0
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        guard let hub = ProcessInfo.processInfo.environment["PERSONA_MOCK_HUB"] else {
-            throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_LONG_HISTORY=1 (PERSONA_MOCK_HUB)")
-        }
-        self.hub = hub
-        _ = try? Data(contentsOf: URL(string: hub + "/mock/reset")!)
     }
 
-    /// The Persona conversation whose turn runs (MOCK_ASSISTANT_RUN=1): steps, and now and then words streamed.
-    private let running = "server/b2e4d6f8-0000-4000-8000-000000000001"
-    /// An agent at work (MOCK_STREAM=1): a thought, a call or a reply every 2 s.
-    private let working = "macbook/a1f3c2d4-0000-4000-8000-000000000001"
+    func testFollowingWhileAReplyStreams() throws {
+        try run("assistant")
+    }
 
-    @MainActor private func launch(_ open: [String]? = nil) -> XCUIApplication {
+    func testFollowingAnAgentAtWork() throws {
+        try run("agent", split: true)
+    }
+
+    func testFollowingWhenTheClearComesFirst() throws {
+        try run("clearFirst", late: true)
+    }
+
+    func testFollowingWhenTheAgentClearComesFirst() throws {
+        try run("agentClearFirst", split: true, late: true)
+    }
+
+    func testFollowingARunningTurn() throws {
+        try run("work", work: true)
+    }
+
+    func testReadingWhileAReplyStreams() throws {
+        try run("assistant", reading: .history)
+    }
+
+    func testReadingHistoryWhenWorkFinishes() throws {
+        try run("work", reading: .history, work: true)
+    }
+
+    func testReadingWhileAnAgentWorks() throws {
+        try run("work", reading: .reply, work: true)
+    }
+
+    func testDragAwayWhileAReplyStreams() throws {
+        try run("assistant", reading: .reply)
+    }
+
+    func testArrowWhileAReplyStreams() throws {
+        let app = launch("assistant")
+        try readOlder(app, depth: .history)
+        try start(app)
+        let arrow = app.buttons["Jump to Latest"].firstMatch
+        XCTAssertTrue(arrow.waitForExistence(timeout: 5))
+        arrow.tap()
+        _ = try waitForState(app, "returned to the live reply") {
+            $0["follows"] == "1" && $0["bottom"] == "1"
+        }
+        try finish(app, caseName: "arrow")
+    }
+
+    private enum Reading { case history, reply }
+
+    private func run(_ scenario: String, reading: Reading? = nil, split: Bool = false,
+                     late: Bool = false, work: Bool = false) throws {
+        let app = launch(scenario)
+        if reading == .history { try readOlder(app, depth: .history) }
+        try start(app)
+        if reading == .reply { try readOlder(app, depth: .reply) }
+        let expectedMode = reading == nil ? "1" : "0"
+        _ = try waitForState(app, "reached the requested scroll mode") {
+            $0["follows"] == expectedMode && (reading != nil ? $0["mode"] == "reading" : $0["bottom"] == "1")
+        }
+        try finish(app, caseName: scenario + (reading.map { "-\($0)" } ?? ""),
+                   reading: reading, split: split, late: late, work: work)
+    }
+
+    private func launch(_ scenario: String) -> XCUIApplication {
         let app = XCUIApplication()
-        let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
-        app.launchArguments = ["-pairURL", pair, "-dev.openChat", "", "-openChatsFresh", "YES", "-scrollTrace", "YES",
-                               ] + (open ?? ["-tab", "assistant", "-openAssistant", persona])
+        app.launchArguments = ["-streamScrollFixture", scenario, "-showScrollState", "YES", "-scrollTrace", "YES",
+                               "-assistant.minimalReplies", "NO", "-AppleLanguages", "(en)"]
         app.launchPinned()
-        // The notification prompt of a fresh install would sit over the chat in the recording.
-        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
-        if allow.waitForExistence(timeout: 4) { allow.tap() }
-        sleep(4) // loaded, landed at the newest
         return app
     }
 
-    private func mark(_ name: String, _ what: String) {
-        print(String(format: "STREAM %@ %@ %.3f", name, what, Date.now.timeIntervalSince1970))
+    private func start(_ app: XCUIApplication) throws {
+        let advance = app.buttons["stream-scroll.advance"]
+        XCTAssertTrue(advance.waitForExistence(timeout: 15))
+        _ = try waitUntil("fixture history is ready") { advance.isEnabled }
+        advance.tap()
+        _ = try waitUntil("live reply is ready") { advance.value as? String == "streaming" && advance.isEnabled }
     }
 
-    /// The long reply, streamed after a message from the user, then written.
-    private func stream(_ user: String, late: Int = 0) {
-        var c = URLComponents(string: hub + "/mock/say")!
-        c.queryItems = [URLQueryItem(name: "preset", value: "markdown"), URLQueryItem(name: "user", value: user),
-                        URLQueryItem(name: "stream", value: "1"), URLQueryItem(name: "steps", value: "120"),
-                        URLQueryItem(name: "ms", value: "80"), URLQueryItem(name: "late", value: String(late))]
-        _ = try? Data(contentsOf: c.url!)
-    }
-
-    /// At the newest end: the reply grows in place, its end just above the composer, frame after frame.
-    @MainActor func testFollowingWhileAReplyStreams() {
-        let app = launch()
-        mark("follow", "start")
-        stream("看一下三台机器的凭据")
-        sleep(14) // 120 deltas × 80 ms, then the written reply
-        mark("follow", "end")
-        let end = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "有问题随时说")).firstMatch
-        XCTAssertTrue(end.waitForExistence(timeout: 5), "the reply's end shows")
-    }
-
-    /// As a real hub can send them: the stream cleared at the end of the turn, the message 600 ms later.
-    @MainActor func testFollowingWhenTheClearComesFirst() {
-        let app = launch()
-        mark("clear", "start")
-        stream("看一下三台机器的凭据", late: 600)
-        sleep(14)
-        mark("clear", "end")
-        let end = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "有问题随时说")).firstMatch
-        XCTAssertTrue(end.waitForExistence(timeout: 5), "the reply's end shows")
-    }
-
-    /// Reading further up: nothing on screen moves while the reply streams in at the newest end, nor when it is written.
-    @MainActor func testReadingWhileAReplyStreams() {
-        let app = launch()
-        for _ in 0..<3 {
-            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-            from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)))
+    private func readOlder(_ app: XCUIApplication, depth: Reading) throws {
+        _ = try waitForState(app, "initial list has landed") { $0["bottom"] == "1" && $0["follows"] == "1" }
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.33))
+        let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.69))
+        for _ in 0..<(depth == .history ? 2 : 1) {
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
         }
-        sleep(3) // the glide over
-        mark("read", "start")
-        stream("看一下三台机器的凭据")
-        sleep(14)
-        mark("read", "end")
+        _ = try waitForState(app, "released the list into reading mode") { $0["mode"] == "reading" && $0["bottom"] == "0" }
     }
 
-    /// Fingers drag the list toward older messages, a few times, and the glide ends.
-    @MainActor private func readOlder(_ app: XCUIApplication) {
-        for _ in 0..<3 {
-            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-            from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)))
+    private func finish(_ app: XCUIApplication, caseName: String, reading: Reading? = nil, split: Bool = false,
+                        late: Bool = false, work: Bool = false) throws {
+        mark(caseName, "start")
+        app.buttons["stream-scroll.advance"].tap()
+        let result = try waitForState(app, "collected the final frame measurements", timeout: 15) { $0["settled"] == "1" }
+        mark(caseName, "end")
+
+        let values = result.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+        print("STREAM-FRAMES \(caseName) \(values)")
+        let attachment = XCTAttachment(string: values)
+        attachment.name = "Stream handoff frame measurements"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+
+        func number(_ key: String) throws -> Double {
+            let raw = try XCTUnwrap(result[key], "Missing \(key) in \(values)")
+            let number = try XCTUnwrap(Double(raw), "Invalid \(key) in \(values)")
+            XCTAssertTrue(number.isFinite, values)
+            return number
         }
-        sleep(3)
-    }
 
-    /// A running turn at the newest end (MOCK_ASSISTANT_RUN=1): its work line grows, words stream in between.
-    @MainActor func testFollowingARunningTurn() {
-        _ = launch(["-tab", "assistant", "-openAssistant", running])
-        mark("run", "start")
-        sleep(30)
-        mark("run", "end")
-    }
-
-    /// An agent at work (MOCK_STREAM=1), at the newest end.
-    @MainActor func testFollowingAnAgentAtWork() {
-        _ = launch(["-tab", "dev", "-openSession", working])
-        mark("agent", "start")
-        sleep(24)
-        mark("agent", "end")
-    }
-
-    /// The agent at work while reading further up.
-    @MainActor func testReadingWhileAnAgentWorks() {
-        let app = launch(["-tab", "dev", "-openSession", working])
-        readOlder(app)
-        mark("agentread", "start")
-        sleep(24)
-        mark("agentread", "end")
-    }
-
-    /// Drawing the list away while the reply streams (the Mac showed it, 2026-11-04): what is under the finger stays
-    /// under it; the streamed words did not, they went the moment new content started to wait, and came back on release.
-    @MainActor func testDragAwayWhileAReplyStreams() {
-        let app = launch()
-        mark("drag", "start")
-        stream("看一下三台机器的凭据")
-        sleep(4)
-        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
-        from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62)),
-                   withVelocity: .slow, thenHoldForDuration: 1.5)
-        sleep(9)
-        mark("drag", "end")
-    }
-
-    /// Back at the newest after reading: ↓ while it streams, then following it.
-    @MainActor func testArrowWhileAReplyStreams() {
-        let app = launch()
-        for _ in 0..<3 {
-            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-            from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)))
+        let frames = try number("handoffFrames")
+        XCTAssertGreaterThan(frames, 8, values)
+        XCTAssertEqual(try number("missingListFrames"), 0, values)
+        XCTAssertEqual(try number("startMends"), 0, values)
+        XCTAssertEqual(try number("modeChanges"), 0, values)
+        if late { XCTAssertGreaterThan(try number("lateFrames"), 0, values) }
+        if work { XCTAssertEqual(try number("workCollapsed"), 1, values) }
+        if let reading {
+            XCTAssertEqual(result["mode"], "reading", values)
+            XCTAssertEqual(try number("readingFrames"), frames, values)
+            XCTAssertEqual(try number("anchorMissingFrames"), 0, values)
+            XCTAssertLessThanOrEqual(try number("maxAnchorDrift"), tolerance, values)
+            if reading == .reply {
+                XCTAssertEqual(try number("readingLiveFrames"), frames, values)
+            } else {
+                XCTAssertEqual(try number("readingLiveFrames"), 0, values)
+            }
+        } else {
+            XCTAssertEqual(result["follows"], "1", values)
+            XCTAssertEqual(try number("replyBlankFrames"), 0, values)
+            XCTAssertGreaterThan(try number("finalReplyFrames"), 0, values)
+            XCTAssertEqual(try number("upwardReversals"), 0, values)
+            XCTAssertLessThanOrEqual(try number("maxGapAfterStream"), tolerance, values)
+            if split { XCTAssertGreaterThan(try number("splitParts"), 1, values) }
         }
-        sleep(3)
-        mark("arrow", "start")
-        stream("看一下三台机器的凭据")
-        sleep(4)
-        let arrow = app.buttons["回到最新"]
-        if arrow.waitForExistence(timeout: 3) { arrow.tap() }
-        sleep(10)
-        mark("arrow", "end")
+    }
+
+    private func mark(_ name: String, _ phase: String) {
+        print(String(format: "STREAM %@ %@ %.3f", name, phase, Date.now.timeIntervalSince1970))
+    }
+
+    private func waitForState(_ app: XCUIApplication, _ description: String, timeout: TimeInterval = 10,
+                              matching predicate: ([String: String]) -> Bool) throws -> [String: String] {
+        let probe = app.staticTexts["chat.scrollState"].firstMatch
+        var label = ""
+        var fields: [String: String] = [:]
+        let deadline = Date.now.addingTimeInterval(timeout)
+        repeat {
+            if probe.exists {
+                label = probe.label
+                fields = Dictionary(label.split(separator: " ").compactMap { field in
+                    let pair = field.split(separator: "=", maxSplits: 1)
+                    return pair.count == 2 ? (String(pair[0]), String(pair[1])) : nil
+                }, uniquingKeysWith: { _, newer in newer })
+                if predicate(fields) { return fields }
+            }
+            Thread.sleep(forTimeInterval: 0.15)
+        } while Date.now < deadline
+        return try XCTUnwrap(nil as [String: String]?, "Timed out waiting for \(description). Probe: \(label)")
+    }
+
+    private func waitUntil(_ description: String, _ condition: () -> Bool) throws -> Bool {
+        let deadline = Date.now.addingTimeInterval(10)
+        repeat {
+            if condition() { return true }
+            Thread.sleep(forTimeInterval: 0.15)
+        } while Date.now < deadline
+        return try XCTUnwrap(nil as Bool?, "Timed out waiting for \(description)")
     }
 }

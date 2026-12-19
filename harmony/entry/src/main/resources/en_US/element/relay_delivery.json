@@ -1,0 +1,44 @@
+{
+  "string": [
+    {
+      "name": "relay_waiting",
+      "value": "{count} waiting from other chats"
+    },
+    {
+      "name": "relay_deliver",
+      "value": "Deliver now"
+    },
+    {
+      "name": "relay_deliver_label",
+      "value": "Deliver waiting messages from other chats now"
+    },
+    {
+      "name": "relay_delivering",
+      "value": "Queuing…"
+    },
+    {
+      "name": "relay_arrives_later",
+      "value": "With your next message or at the scheduled time"
+    },
+    {
+      "name": "relay_queued",
+      "value": "Queued for delivery · {count}"
+    },
+    {
+      "name": "relay_empty",
+      "value": "No messages are waiting for delivery."
+    },
+    {
+      "name": "relay_denied",
+      "value": "Only the owner can deliver these messages."
+    },
+    {
+      "name": "relay_failed",
+      "value": "Couldn’t queue these messages. Check the chat and try again."
+    },
+    {
+      "name": "relay_unknown",
+      "value": "Couldn’t confirm delivery. Check the queue before trying again."
+    }
+  ]
+}

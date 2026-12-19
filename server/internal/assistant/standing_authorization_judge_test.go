@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -18,11 +20,13 @@ type standingJudgeTestModel struct {
 	err          error
 	calls        int
 	system, user string
+	budget       time.Duration // the route's time left when it asks the judge: at most its 5 s (#4536), not a minute
 }
 
-func (m *standingJudgeTestModel) JSON(_ context.Context, system, user string, out any) error {
+func (m *standingJudgeTestModel) JSON(ctx context.Context, system, user string, out any) error {
+	deadline, _ := ctx.Deadline() // the zero time without one, which leaves no budget
 	m.calls++
-	m.system, m.user = system, user
+	m.system, m.user, m.budget = system, user, time.Until(deadline)
 	if m.err != nil {
 		return m.err
 	}
@@ -310,8 +314,7 @@ func TestStandingAuthorizationNaturalCardsDatabase(t *testing.T) {
 				e.s.todos.mu.Lock()
 				e.s.todos.todos[e.todo.ID].Agents[0].Cwd = fixture.tree
 				e.s.todos.mu.Unlock()
-			}
-			if !test.worktree {
+			} else {
 				e.f.answerNode("git.status", func(_ string, args json.RawMessage) (any, error) {
 					var params struct {
 						Cwd          string `json:"cwd"`
@@ -379,8 +382,8 @@ func TestStandingAuthorizationNaturalCardsDatabase(t *testing.T) {
 				t.Fatal(err)
 			}
 			if test.approved {
-				if (m.calls != 1 && !test.simple) || (test.simple && m.calls != 0) || record.Status != "resolved" || record.Resolution == nil {
-					t.Fatalf("natural card did not reach the judge and persist: calls=%d record=%+v", m.calls, record)
+				if (!test.simple && (m.calls != 1 || m.budget <= 0 || m.budget > 5*time.Second)) || (test.simple && m.calls != 0) || record.Status != "resolved" || record.Resolution == nil {
+					t.Fatalf("natural card did not reach the judge within the route's 5 s and persist: calls=%d budget=%s record=%+v", m.calls, m.budget, record)
 				}
 				select {
 				case answer := <-p.done:

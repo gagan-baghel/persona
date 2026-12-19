@@ -24,6 +24,8 @@ export interface TodoRowActions {
   changeParent?: () => void;
   /** Opens the delete confirmation. */
   remove: () => void;
+  /** Starts selecting several, this one picked (the list's menu; the owner, 2026-12-03). */
+  select?: () => void;
 }
 
 /** The hour a reminder for tomorrow goes off, local time. */
@@ -131,6 +133,7 @@ export function todoRowMenu(todo: Todo, open: boolean, now: number, act: TodoRow
     ...(act.changeParent
       ? [{ key: "change-parent", label: t("todos.detail_change_parent"), icon: "layers", onSelect: act.changeParent } satisfies MenuItem]
       : []),
+    ...(act.select ? [{ key: "select", label: t("todos.bulk_select"), icon: "square", divider: true, onSelect: act.select } satisfies MenuItem] : []),
     { key: "delete", label: t("todos.delete_menu"), icon: "trash", danger: true, divider: true, onSelect: act.remove },
   ];
 }

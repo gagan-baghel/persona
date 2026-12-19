@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // A message's send returns once its line is written, without building the session list: with the list unable to be
@@ -16,7 +18,7 @@ func TestAssistantSendDoesNotWaitForTheList(t *testing.T) {
 	old := listPushWait
 	listPushWait = 100 * time.Millisecond
 	t.Cleanup(func() { listPushWait = old })
-	interjectClaude(t, "2.1.200")
+	fakeClaudeHome(t, testkit.BusyClaude("2.1.200"))
 	n := codexTestNode(t)
 	withFakeHub(t, n)
 	id, err := n.assistantSend(context.Background(), "", t.TempDir(), "claude", "first", nil, "", "")
@@ -25,7 +27,7 @@ func TestAssistantSendDoesNotWaitForTheList(t *testing.T) {
 	}
 	t.Cleanup(func() { n.stopAssistant(id) })
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	cliWait(t, "its init", func() bool {
 		p.mu.Lock()
@@ -97,7 +99,7 @@ func TestNotifySessionsSoonFoldsAsks(t *testing.T) {
 // time, and that try, whether the first still runs or has been answered, writes nothing more. The id is no
 // client_msg_id: no line is tied to it, since a tied line reads as the owner's own message. Another id goes in as usual.
 func TestAssistantSendWithAOnceIDGoesOnce(t *testing.T) {
-	interjectClaude(t, "2.1.200")
+	fakeClaudeHome(t, testkit.BusyClaude("2.1.200"))
 	n := codexTestNode(t)
 	withFakeHub(t, n)
 	id, err := n.assistantSend(context.Background(), "", t.TempDir(), "claude", "first", nil, "", "")
@@ -106,7 +108,7 @@ func TestAssistantSendWithAOnceIDGoesOnce(t *testing.T) {
 	}
 	t.Cleanup(func() { n.stopAssistant(id) })
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	cliWait(t, "its init", func() bool {
 		p.mu.Lock()
@@ -140,7 +142,7 @@ func TestAssistantSendWithAOnceIDGoesOnce(t *testing.T) {
 // Normally the list that shows the conversation working goes out before the send answers, as when it was built inside
 // the send: the manager drains its queues and counts rounds by the lists it is pushed.
 func TestAssistantSendAnswersAfterItsList(t *testing.T) {
-	interjectClaude(t, "2.1.200")
+	fakeClaudeHome(t, testkit.BusyClaude("2.1.200"))
 	n := codexTestNode(t)
 	withFakeHub(t, n)
 	id, err := n.assistantSend(context.Background(), "", t.TempDir(), "claude", "first", nil, "", "")

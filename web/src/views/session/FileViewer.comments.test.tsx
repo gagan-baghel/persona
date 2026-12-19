@@ -8,10 +8,11 @@ import { sendDraft, splitQuotes, setQuotes } from "../../lib/drafts";
 import { closePanel, getPanel } from "../../lib/panel";
 import { preloadCommentBar } from "../chat/CommentBarOverlay";
 import { preloadCommentsPopover } from "../chat/CommentCard";
-import { Composer, type Outgoing } from "../chat/Composer";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
 import { QuoteStack } from "../chat/Quote";
-import { SidePanel } from "../SidePanel";
+import { SidePanel } from "../shell/overlays/SidePanel";
 import { FileViewerPanel } from "./FileViewer";
+import { DiffLines } from "./files/DiffLines";
 
 vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({
@@ -27,7 +28,7 @@ const VISIBLE_TAIL = "endOfVisibleCode";
 const DISPLAYED_LINE = "x".repeat(4000 - VISIBLE_TAIL.length) + VISIBLE_TAIL;
 const HIDDEN_TAIL = "hiddenSourceBeyondTheDisplayedLine";
 const FILES = {
-  markdown: { name: "notes.md", mime: "text/markdown", text: "# Review notes\n\nCheck the example." },
+  markdown: { name: "notes.md", mime: "text/markdown", revision: "r1", text: "# Review notes\n\nCheck the example." },
   source: { name: "example.ts", mime: "text/plain", text: `const before = 0;\n  const first = 42;\n  const second = 7;\n${DISPLAYED_LINE}${HIDDEN_TAIL}` },
   html: { name: "page.html", mime: "text/html", text: "<!doctype html>\n<h2>Rendered chart</h2>" },
   paged: { name: "paged.ts", mime: "text/plain", text: "const loaded = 1;\n" },
@@ -184,15 +185,24 @@ describe("selection comments from the Agent's file panel", () => {
     await writeNote("Check this heading.");
     const text = await send();
     await act(async () => root.render(<><QuoteStack blocks={splitQuotes(text)!.quotes} mid={MID} sid={SID} /><SidePanel /></>));
-    const jump = host.querySelector<HTMLButtonElement>('[data-comment-block="1"] button')!;
-    expect(jump).not.toBeNull();
-    await act(async () => jump.click());
+    // The row's details keep the file jump available alongside the full quote.
+    const jumpButton = () => document.querySelector<HTMLButtonElement>('[data-sent-comments-popover] [data-comment-block="1"] button');
+    const jump = async () => {
+      expect(document.querySelector("[data-sent-comments-popover]")).toBeNull();
+      await vi.waitFor(() => expect(host.querySelector("[data-sent-comment-details]")).not.toBeNull());
+      act(() => host.querySelector<HTMLButtonElement>("[data-sent-comment-details]")!.click());
+      await vi.waitFor(() => expect(jumpButton()).not.toBeNull());
+      await act(async () => jumpButton()!.click());
+      expect(document.querySelector("[data-sent-comments-popover]")).toBeNull(); // a jump closes the card
+    };
+    expect(host.querySelector("[data-comment-block]")).toBeNull();
+    await jump();
     await vi.waitFor(() => expect(sourceText(2)).not.toBeNull());
     expect(getPanel()).toMatchObject({ kind: "file", path: "/work/page.html", mid: MID, sid: SID, line: 2, to: 2 });
     expect(sourceText(2).parentElement?.classList.contains("bg-accent-tint")).toBe(true);
     await act(async () => buttonNamed(t("session-files-fileview.mode_preview")).click());
     await vi.waitFor(() => expect(frame()).not.toBeNull());
-    await act(async () => jump.click());
+    await jump();
     await vi.waitFor(() => expect(sourceText(2)).not.toBeNull());
     expect(frame()).toBeNull();
   });
@@ -209,7 +219,47 @@ describe("selection comments from the Agent's file panel", () => {
     expect(getPanel()).toMatchObject({ kind: "file", path: "/work/example.ts", mid: MID, sid: SID, line: 2, to: 3 });
   });
 
-  it.each(["markdown", "source", "html"] as const)("sends the selection and location from the %s preview", async (kind) => {
+  it.each([false, true])("jumps to the exact sent Markdown selection, or honestly explains a lost anchor (edited: %s)", async (edited) => {
+    const flash = new Map<string, Set<Range>>();
+    vi.stubGlobal("CSS", { ...globalThis.CSS, highlights: flash });
+    vi.stubGlobal("Highlight", class extends Set<Range> { constructor(...ranges: Range[]) { super(ranges); } });
+    const scroll = vi.fn();
+    const savedFile = { ...FILES.markdown };
+    try {
+      await pick("markdown");
+      await writeNote("Clarify this passage.");
+      const sentText = await send();
+      const blocks = splitQuotes(sentText)!.quotes;
+      expect(parseCommentBlock(blocks[0])).toMatchObject({ text: "Review notes", comment: { body: "Clarify this passage.", file: {
+        location: "/work/notes.md",
+        markdown: { v: 1, mid: MID, path: "/work/notes.md", revision: "r1", exact: "Review notes", prefix: "", suffix: expect.stringContaining("Check the example") },
+      } } });
+      if (edited) Object.assign(FILES.markdown, { revision: "r2", text: "# Review notes\n\nUnrelated passage.\n\n# Review notes" });
+      Object.defineProperty(HTMLElement.prototype, "scrollTo", { value: scroll, configurable: true });
+      await act(async () => root.render(<><QuoteStack blocks={blocks} mid={MID} sid={SID} /><SidePanel /></>));
+      await vi.waitFor(() => expect(host.querySelector("[data-sent-comment-details]")).not.toBeNull());
+      act(() => host.querySelector<HTMLButtonElement>("[data-sent-comment-details]")!.click());
+      const jump = () => document.querySelector<HTMLButtonElement>("[data-sent-comments-popover] [data-comment-block] button");
+      await vi.waitFor(() => expect(jump()).not.toBeNull());
+      expect(document.querySelector("[data-sent-comments-popover] [data-comment-excerpt]")?.textContent).toBe("Review notes");
+      await act(async () => jump()!.click());
+      if (edited) {
+        await vi.waitFor(() => expect([...host.querySelectorAll('[role="status"]')].map((el) => el.textContent)).toContain(t("session-files-fileview.markdown_anchor_lost")));
+        expect(flash.size).toBe(0);
+        expect(scroll).not.toHaveBeenCalled();
+        act(() => host.querySelector<HTMLButtonElement>("[data-sent-comment-details]")!.click());
+        await vi.waitFor(() => expect(document.querySelector("[data-sent-comments-popover] [data-comment-excerpt]")?.textContent).toBe("Review notes"));
+      } else {
+        await vi.waitFor(() => expect([...flash.get("persona-comment-flash") ?? []].map(String)).toEqual(["Review notes"]));
+        expect(host.querySelector('[data-testid="file-markdown"]')).not.toBeNull();
+      }
+    } finally {
+      Object.assign(FILES.markdown, savedFile);
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollTo");
+    }
+  });
+
+  it.each(["source", "html"] as const)("sends the selection and location from the %s preview", async (kind) => {
     await pick(kind);
     await writeNote("Clarify this passage.");
     expect(bar()).toBeNull();
@@ -224,6 +274,39 @@ describe("selection comments from the Agent's file panel", () => {
     expect(document.activeElement).toBe(input);
   });
 
+  it.each(["file", "diff"] as const)("copies the selected text without gutters in a %s and keeps the comment path", async (kind) => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      if (kind === "file") await pick("source");
+      else {
+        const diff = "@@ -2,2 +2,2 @@\n-  const first = 42;\n+  const second = 7;\n";
+        await act(async () => root.render(
+          <><Composer draftKey={KEY} placeholder="" onSend={sent} /><DiffLines diff={diff} comment={{ mid: MID, sid: SID, cwd: CWD, path: "example.ts", diff: { kind: "unstaged" } }} /></>,
+        ));
+        const start = textAt(sourceText(2), 2);
+        const end = textAt(sourceText(3), 14);
+        select(start.node, start.offset, end.node, end.offset);
+        await waitForBar();
+      }
+      const labels = [...bar()!.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
+      expect(labels).toContain(t("chat-comments.copy_selection"));
+      expect(labels).not.toContain(t("chat-comments.translate_selection"));
+      await act(async () => bar()!.querySelector<HTMLButtonElement>(`[aria-label="${t("chat-comments.copy_selection")}"]`)!.click());
+      expect(writeText).toHaveBeenCalledExactlyOnceWith("const first = 42;\n  const second");
+      await writeNote("Clarify this passage.");
+      const text = await send();
+      if (kind === "file") expect(text).toBe(expected("source", 1, "Clarify this passage."));
+      else expect(parseCommentBlock(splitQuotes(text)!.quotes[0])?.comment).toMatchObject({
+        body: "Clarify this passage.", spot: { file: "example.ts", from: 2, to: 2, diff: { kind: "unstaged" } },
+      });
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
   it("numbers comments across files in one message and restores their locations on readback", async () => {
     const kinds = ["markdown", "source", "html"] as const;
     for (const [i, kind] of kinds.entries()) {
@@ -231,9 +314,9 @@ describe("selection comments from the Agent's file panel", () => {
       await writeNote(`Note ${i + 1}`);
     }
     const text = await send();
-    expect(text).toBe(kinds.map((kind, i) => expected(kind, i + 1, `Note ${i + 1}`)).join("\n\n"));
-    expect(splitQuotes(text)!.quotes.map((block) => parseCommentBlock(block)?.comment?.file)).toEqual([
-      { location: "/work/notes.md" },
+    expect(text.replace(/^> Markdown anchor: .+\n/m, "")).toBe(kinds.map((kind, i) => expected(kind, i + 1, `Note ${i + 1}`)).join("\n\n"));
+    expect(splitQuotes(text)!.quotes.map((block) => parseCommentBlock(block)?.comment?.file)).toMatchObject([
+      { location: "/work/notes.md", markdown: { v: 1, exact: "Review notes" } },
       { location: "/work/example.ts:2-3" },
       { location: "/work/page.html:2" },
     ]);

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -125,9 +127,7 @@ func TestExistingTaskInboxHandoffLateClaimKeepsExistingTask(t *testing.T) {
 	}
 }
 
-type inboxClaimRollbackStore struct {
-	*db.DB
-}
+type inboxClaimRollbackStore struct{ DB *db.DB }
 
 func (st *inboxClaimRollbackStore) DeleteTodo(context.Context, string) error {
 	return errors.New("rollback temporarily unavailable")
@@ -135,7 +135,7 @@ func (st *inboxClaimRollbackStore) DeleteTodo(context.Context, string) error {
 
 func TestAgentSendNewTaskInboxFailedRollbackNamesRemainingTask(t *testing.T) {
 	st := &inboxClaimRollbackStore{DB: todoTestDB(t)}
-	s, f := newQuietServiceOn(t, st)
+	s, f := newQuietServiceOn(t, overrideDB(st.DB, st))
 	secretary(f)
 	other, err := s.createTodo(t.Context(), "Existing claimant", "Other work", "conv1", "")
 	if err != nil {

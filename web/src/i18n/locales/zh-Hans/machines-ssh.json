@@ -1,0 +1,16 @@
+{
+  "advanced": "高级",
+  "title": "通过 SSH 连接",
+  "hint": "使用运行 Persona 服务器的电脑上已配置的 SSH 主机别名。Persona 服务器需要能够直接登录，无需手动操作。",
+  "owner": "这台电脑将显示在「{name}」下。",
+  "host": "SSH 主机别名",
+  "name": "名称（选填）",
+  "id": "电脑 ID（选填）",
+  "test": "测试连接",
+  "testing": "正在测试连接…",
+  "tested": "SSH 连接成功。",
+  "add": "通过 SSH 添加",
+  "adding": "正在通过 SSH 添加…",
+  "added": "电脑已添加。",
+  "loading": "正在加载 SSH 设置"
+}

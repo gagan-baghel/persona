@@ -1,0 +1,63 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_extName__",
+  "description": "__MSG_extDescription__",
+  "version": "0.1.0",
+  "default_locale": "en",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": [
+    "storage",
+    "contextMenus",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "__MSG_extName__",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "commands": {
+    "toggle-persona": {
+      "description": "__MSG_commandTogglePersona__"
+    },
+    "annotate-page": {
+      "description": "__MSG_commandAnnotatePage__"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "lib/url-rules.js",
+        "lib/compatibility.js",
+        "lib/annotation-logic.js",
+        "lib/actions.js",
+        "lib/hotkeys.js",
+        "lib/extension-theme.js",
+        "lib/destination-picker.js",
+        "lib/draft-queue.js",
+        "annotation-mode.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

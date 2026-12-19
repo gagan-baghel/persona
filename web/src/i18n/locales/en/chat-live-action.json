@@ -1,0 +1,23 @@
+{
+  "read": "Reading a file",
+  "edit": "Editing a file",
+  "write": "Writing a file",
+  "source": "Searching code",
+  "command": "Running a command",
+  "github": "Checking GitHub",
+  "github_update": "Updating GitHub",
+  "git": "Checking code history",
+  "git_update": "Working with Git",
+  "test": "Running tests",
+  "mail": "Checking mail",
+  "mail_send": "Sending mail",
+  "lark": "Checking Lark",
+  "lark_send": "Sending a Lark message",
+  "phone": "Using your phone",
+  "web_search": "Searching the web",
+  "web_read": "Reading a web page",
+  "agent": "Coordinating a task",
+  "target": "{action} · {target}",
+  "completed_one": "{count} step finished",
+  "completed_other": "{count} steps finished"
+}

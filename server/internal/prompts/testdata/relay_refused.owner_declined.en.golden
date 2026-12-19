@@ -1,0 +1,4 @@
+🔔 The message you sent with agent_send to the conversation "Order service refactor" (0d000000-0000-4000-8000-00000000000a) was not delivered: Claude Code there held it for approval at the computer, and the user chose not to deliver it (owner_declined), and it will not be sent again by itself.
+It began: Pause the database migration you are running now
+(This is a notice from Persona, not a message from the user, nor from that conversation; you are told about this message only once.)
+If it still matters, take it over yourself or tell the user why it did not get through. If nothing needs doing, no reply is needed.

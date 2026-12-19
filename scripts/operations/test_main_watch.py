@@ -13,6 +13,9 @@ import main_watch
 from main_watch import MainWatch, WatchError, load_config
 from main_watch_verify import commands, failures
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 
 def check(name="Go vet", ok=False, output="undefined: Example"):
     return {"name": name, "command": ["go", "-C", "server", "vet", "./..."],
@@ -67,7 +70,7 @@ class ConfigTests(unittest.TestCase):
                   "extra_lanes": ["runtimes"], "timeout_seconds": 60}
         resolved = commands(config, self.root)
         self.assertEqual(resolved[0][1], ["check", str(self.root)])
-        self.assertEqual(resolved[1][1], ["bash", str(self.root / "scripts/ci/runtimes.sh")])
+        self.assertEqual(resolved[1][1], [host_bash.bash(), str(self.root / "scripts/ci/runtimes.sh")])
         with self.assertRaisesRegex(WatchError, "unsupported"):
             commands(dict(config, extra_lanes=["unknown"]), self.root)
 
@@ -75,14 +78,14 @@ class ConfigTests(unittest.TestCase):
         resolved = dict((name, argv) for name, argv, _ in commands({"profile": "persona"}, self.checkout))
         for lane, script in (("Repository guards", "guards.sh"), ("Script and documentation guards", "scripts.sh")):
             with self.subTest(lane=lane):
-                self.assertEqual(resolved[lane], ["bash", str(self.checkout / "scripts/ci" / script)])
+                self.assertEqual(resolved[lane], [host_bash.bash(), str(self.checkout / "scripts/ci" / script)])
 
     def test_repair_checkers_stay_in_the_frozen_main_checkout(self):
         frozen = self.root / "frozen-main"
         config = {"profile": "persona", "trusted_checkout": str(frozen)}
         resolved = dict((name, argv) for name, argv, _ in commands(config, self.checkout))
-        self.assertEqual(resolved["Repository guards"], ["bash", str(frozen / "scripts/ci/guards.sh")])
-        self.assertEqual(resolved["Script and documentation guards"], ["bash", str(frozen / "scripts/ci/scripts.sh")])
+        self.assertEqual(resolved["Repository guards"], [host_bash.bash(), str(frozen / "scripts/ci/guards.sh")])
+        self.assertEqual(resolved["Script and documentation guards"], [host_bash.bash(), str(frozen / "scripts/ci/scripts.sh")])
 
 
 class MainWatchTests(unittest.TestCase):
@@ -391,6 +394,80 @@ class MainWatchTests(unittest.TestCase):
         with mock.patch("main_watch.gh_json", return_value={"comments": [old, abandoned, mine]}):
             self.assertFalse(self.watch.claim_conflict(123, branch))
 
+    def test_claim_conflict_ignores_expired_claims_and_honors_progress_renewal(self):
+        branch = "fix/123-main-" + self.head[:12] + "-abc"
+        stale = {
+            "id": "IC_stale",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "body": "Claim: stale\nAgent: yes (other / fix/123-old)",
+            "author": {"login": "other-worker"},
+        }
+        mine = {
+            "id": "IC_mine",
+            "url": "https://github.com/owner/repository/issues/123#issuecomment-999111",
+            "createdAt": "2026-01-03T06:00:00Z",
+            "body": "Claim: mine\nAgent: yes (test-machine / " + branch + ")",
+            "author": {"login": "me"},
+        }
+        with mock.patch("main_watch.gh_json", return_value={"comments": [stale, mine]}):
+            self.assertFalse(self.watch.claim_conflict(123, branch))
+
+        renewed = {
+            "id": "IC_prog",
+            "createdAt": "2026-01-03T05:00:00Z",
+            "body": "Progress: still working",
+            "author": {"login": "other-worker"},
+        }
+        with mock.patch("main_watch.gh_json", return_value={"comments": [stale, renewed, mine]}):
+            self.assertTrue(self.watch.claim_conflict(123, branch))
+
+    def test_claim_conflict_ignores_own_machine_claim_from_previous_main_head(self):
+        old_branch = "fix/123-main-000000000000-abc"
+        new_branch = "fix/123-main-" + self.head[:12] + "-abc"
+        comments = [
+            {
+                "id": "IC_old_self",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "body": "Claim: previous head\nAgent: yes (test-machine / " + old_branch + ")",
+                "author": {"login": "maintainer"},
+            },
+            {
+                "id": "IC_new_self",
+                "createdAt": "2026-01-01T01:00:00Z",
+                "body": "Claim: newer head\nAgent: yes (test-machine / " + new_branch + ")",
+                "author": {"login": "maintainer"},
+            },
+        ]
+        with mock.patch("main_watch.gh_json", return_value={"comments": comments}):
+            self.assertFalse(self.watch.claim_conflict(123, new_branch))
+
+    def test_claim_conflict_withdraws_graphql_comment_using_url_rest_id(self):
+        branch = "fix/123-main-" + self.head[:12] + "-abc"
+        comments = [
+            {
+                "id": "IC_kwDO_other",
+                "url": "https://github.com/owner/repository/issues/123#issuecomment-7336000001",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "body": "Claim: first\nAgent: yes (other / fix/123-other)",
+                "author": {"login": "first-worker"},
+            },
+            {
+                "id": "IC_kwDO_mine",
+                "url": "https://github.com/owner/repository/issues/123#issuecomment-7336000002",
+                "createdAt": "2026-01-01T00:00:05Z",
+                "body": "Claim: second\nAgent: yes (test-machine / " + branch + ")",
+                "author": {"login": "second-worker"},
+            },
+        ]
+        self.watch.config["publish"] = True
+        with mock.patch("main_watch.gh_json", return_value={"comments": comments}), \
+                mock.patch("main_watch.run") as remove:
+            self.assertTrue(self.watch.claim_conflict(123, branch))
+        remove.assert_called_once_with(
+            ["gh", "api", "--method", "DELETE", "repos/owner/repository/issues/comments/7336000002"],
+            timeout=90,
+        )
+
     def test_protected_check_or_existing_test_change_cannot_fake_green(self):
         self.assertFalse(main_watch.allowed_repair_path("scripts/ci/guards.sh", False))
         self.assertFalse(main_watch.allowed_repair_path("docs/SUPER_RULES.md", False))
@@ -448,6 +525,44 @@ class MainWatchTests(unittest.TestCase):
             self.watch.record_failure(self.head, [check()])
         post.assert_called_once()
         self.assertTrue(post.call_args.args[-1].startswith("Abandon:"))
+
+    def test_exhaustion_preserves_abandoned_flag_across_repeated_polls_and_restarts(self):
+        self.watch.config["publish"] = True
+        digest = main_watch.normalized_failed_checks([check()])[1]
+        self.watch.state.data["failures"][digest] = {"attempts": main_watch.REPAIR_LIMIT, "issue": 123}
+        with mock.patch("main_watch.github_post") as post:
+            self.watch.record_failure(self.head, [check()])
+            self.watch.record_failure(self.head, [check()])
+            self.assertTrue(self.watch.state.data["failures"][digest].get("abandoned"))
+            self.watch.record_failure(self.head, [check()])
+            reloaded = MainWatch(self.config, verbose=False)
+            self.assertTrue(reloaded.state.data["failures"][digest].get("abandoned"))
+            reloaded.record_failure(self.head, [check()])
+        post.assert_called_once()
+        self.assertTrue(post.call_args.args[-1].startswith("Abandon:"))
+
+    def test_verify_cleans_up_ephemeral_verification_home(self):
+        import main_watch_verify
+
+        seen_homes = []
+
+        def fake_run_check(name, argv, worktree, timeout, environ=None, cwd=None):
+            seen_homes.append(Path(environ["HOME"]))
+            self.assertTrue(Path(environ["HOME"]).is_dir())
+            return check(name=name, ok=True)
+
+        with mock.patch("main_watch_verify.run_check", side_effect=fake_run_check):
+            results = self.watch.verify(self.root / "checkout")
+        self.assertEqual(len(results), 1)
+        self.assertEqual(len(seen_homes), 1)
+        self.assertFalse(seen_homes[0].exists())
+
+        seen_homes.clear()
+        with mock.patch("main_watch_verify.run_check", side_effect=fake_run_check):
+            results = main_watch_verify.verify(str(self.root / "checkout"), self.config["verify"])
+        self.assertEqual(len(results), 1)
+        self.assertEqual(len(seen_homes), 1)
+        self.assertFalse(seen_homes[0].exists())
 
     @staticmethod
     def checked_without_public_scanner(argv, **kwargs):

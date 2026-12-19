@@ -17,6 +17,10 @@
 //	go run ./scripts/transcribelive -hub http://127.0.0.1:18660 -token-file <file> -kb <PERSONA_HOME>/data -lang zh-CN -out /tmp/live-zh
 //
 // Use a test hub: the meeting is made up and marked private, and the recording is deleted at the end (-keep keeps it).
+//
+// With -import-wav and -import-textgrid it only makes <out>/meeting.pcm and <out>/script.json from a public corpus
+// meeting (public.go), which the next run reuses; with speakers on the recording, report.json scores the hub's speaker
+// labels against the script (score_hub_speakers.go).
 package main
 
 import (
@@ -39,6 +43,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nwverse/persona/server/internal/hubclient"
 )
 
 //go:embed testdata/mixed_meeting.json
@@ -71,7 +76,7 @@ func (c *client) do(method, path string, body any) (int, []byte, http.Header) {
 		r = bytes.NewReader(b)
 	}
 	req, _ := http.NewRequest(method, c.base+path, r)
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header = hubclient.Headers(c.token)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -96,7 +101,7 @@ func newID() string {
 // to16k resamples mono PCM16 to 16 kHz (linear: enough for speech the service reads back).
 func to16k(pcm []byte, rate int) []byte {
 	if rate == 16000 || rate <= 0 {
-		return pcm
+		return pcm[:len(pcm)&^1]
 	}
 	n := len(pcm) / 2
 	in := make([]float64, n)
@@ -128,16 +133,29 @@ func trim(pcm []byte) []byte {
 	for b > a && !loud(b-1) {
 		b--
 	}
+	if a >= b {
+		return nil
+	}
 	return pcm[2*max(0, a-1600) : 2*min(n, b+1600)]
 }
 
+// cleanup deletes the recording a run made, unless -keep: run sets it once the recording exists, so that a run that
+// fails halfway leaves no test meeting on the hub.
+var cleanup func()
+
 func fail(format string, args ...any) {
 	fmt.Printf("FAIL "+format+"\n", args...)
+	if cleanup != nil {
+		cleanup()
+	}
 	os.Exit(1)
 }
 
 func timeoutExit(format string, args ...any) {
 	fmt.Printf("TIMEOUT "+format+"\n", args...)
+	if cleanup != nil {
+		cleanup()
+	}
 	os.Exit(1)
 }
 
@@ -199,6 +217,15 @@ func rescore(dir string) (string, error) {
 		"timing": timing,
 		"labels": labels,
 	}
+	speakersLine := ""
+	if db, err := os.ReadFile(filepath.Join(dir, "detail.json")); err == nil {
+		speakers, err := scoreHubSpeakers(script, hs.Segments, db)
+		if err != nil {
+			return "", err
+		}
+		out["speakers"] = speakers
+		speakersLine = speakersResult(speakers)
+	}
 	rb, err := json.MarshalIndent(out, "", " ")
 	if err != nil {
 		return "", fmt.Errorf("marshal rescore.json: %w", err)
@@ -206,21 +233,26 @@ func rescore(dir string) (string, error) {
 	if err := os.WriteFile(filepath.Join(dir, "rescore.json"), rb, 0o600); err != nil {
 		return "", fmt.Errorf("write rescore.json: %w", err)
 	}
-	return formatResultLine(timing, labels, ""), nil
+	return formatResultLine(timing, labels, "") + speakersLine, nil
 }
 
 // synthesize has the hub read every line aloud (POST /api/v1/extensions/voice/speak) and lays them out with short
-// silences; it reuses <out>/meeting.pcm and <out>/script.json when they are there.
+// silences; it reuses <out>/meeting.pcm and <out>/script.json when they are there. A meeting.pcm without a script.json
+// that parses stops the run: it is someone's meeting (an import), never overwritten with the made-up one.
 func synthesize(c *client, m *meeting, voices map[string]string, out string) []byte {
 	pcmPath, scriptPath := filepath.Join(out, "meeting.pcm"), filepath.Join(out, "script.json")
 	if b, err := os.ReadFile(pcmPath); err == nil {
-		if s, err := os.ReadFile(scriptPath); err == nil {
-			if lines, err := parseScriptJSON(s); err == nil {
-				m.Lines = lines
-				log.Printf("reusing %s (%.1f s)", pcmPath, float64(len(b))/32000)
-				return b
-			}
+		s, err := os.ReadFile(scriptPath)
+		if err != nil {
+			fail("%s is there but its script is not: %v", pcmPath, err)
 		}
+		lines, err := parseScriptJSON(s)
+		if err != nil {
+			fail("%s does not parse: %v", scriptPath, err)
+		}
+		m.Lines = lines
+		log.Printf("reusing %s (%.1f s)", pcmPath, float64(len(b))/32000)
+		return b
 	}
 	var buf bytes.Buffer
 	silence := func(sec float64) { buf.Write(make([]byte, 2*int(sec*16000))) }
@@ -237,7 +269,7 @@ func synthesize(c *client, m *meeting, voices map[string]string, out string) []b
 			body["voice"] = v
 		}
 		var pcm []byte
-		for try := 0; try < 3 && pcm == nil; try++ {
+		for try := 0; try < 3 && len(pcm) == 0; try++ {
 			st, b, h := c.do("POST", "/api/v1/extensions/voice/speak", body)
 			if st != http.StatusOK || len(b) < 16000 {
 				log.Printf("speak line %d: %d %s", i, st, string(b[:min(len(b), 200)]))
@@ -247,7 +279,7 @@ func synthesize(c *client, m *meeting, voices map[string]string, out string) []b
 			fmt.Sscan(h.Get("X-Persona-Audio-Rate"), &rate)
 			pcm = trim(to16k(b, rate))
 		}
-		if pcm == nil {
+		if len(pcm) == 0 {
 			fail("could not have line %d read aloud", i)
 		}
 		l.Start = float64(buf.Len()) / 32000
@@ -273,15 +305,36 @@ func main() {
 	hub := flag.String("hub", "", "the hub's address (default: public_url of $PERSONA_HOME/hub.json)")
 	tokenFile := flag.String("token-file", "", "a file holding a full device token (default: token of $PERSONA_HOME/hub.json)")
 	kbDir := flag.String("kb", "", "the hub's knowledge base directory, to read the meeting's files (default: $PERSONA_HOME/data)")
+	remote := flag.Bool("remote", false, "the hub runs on another machine: read the meeting over the API instead of -kb (the transcript's timing, the billed seconds and the audio's deletion are then read on the hub)")
 	out := flag.String("out", "transcribelive-out", "where the audio, the frames and report.json go")
 	lang := flag.String("lang", "zh-CN", "the recording's language: the minutes are written in it")
-	role := flag.String("role", "listener", "the room's role: listener or participant")
+	role := flag.String("role", "listener", "the room's role: listener, participant, or off (no room conversation)")
 	voiceFlag := flag.String("voices", "", "voices for the script's speakers, F=<id>,M=<id>,E=<id>,P=<id> (default: the model's)")
 	price := flag.Float64("price-per-minute", 0, "the upstream's price per billed minute, for the cost line")
 	keep := flag.Bool("keep", false, "keep the recording afterwards")
 	synthOnly := flag.Bool("synth-only", false, "only make the meeting's audio")
 	rescoreDir := flag.String("rescore", "", "recompute timing and label scores from <dir>/{script,frames,hub_segments}.json with no hub")
+	importWAV := flag.String("import-wav", "", "with -import-textgrid: a public meeting's 16-bit PCM WAV, to make <out>/meeting.pcm and <out>/script.json")
+	importGrid := flag.String("import-textgrid", "", "with -import-wav: the meeting's Praat TextGrid (long text format, one interval tier per speaker)")
+	importMinutes := flag.Float64("import-minutes", 15, "with -import-wav: keep the meeting's first minutes (0: all)")
+	title := flag.String("title", "", "the recording's title on the hub (default: the made-up meeting's)")
+	noMinutes := flag.Bool("no-minutes", false, "delete the recording as soon as its final pass is final, before its minutes are written (no minutes push or channel post; the minutes and the audio's deletion are not checked)")
 	flag.Parse()
+	if *importWAV != "" || *importGrid != "" {
+		if *importWAV == "" || *importGrid == "" {
+			fail("-import-wav and -import-textgrid go together")
+		}
+		lines, sec, err := importPublic(*importWAV, *importGrid, *lang, *importMinutes, *out)
+		if err != nil {
+			fail("import: %v", err)
+		}
+		voices := map[string]bool{}
+		for _, l := range lines {
+			voices[l.Voice] = true
+		}
+		fmt.Printf("RESULT import: %d lines, %d voices, %.1f s in %s\n", len(lines), len(voices), sec, *out)
+		return
+	}
 	if *rescoreDir != "" {
 		resLine, err := rescore(*rescoreDir)
 		if err != nil {
@@ -298,8 +351,10 @@ func main() {
 		PublicURL string `json:"public_url"`
 		Token     string `json:"token"`
 	}
-	if b, err := os.ReadFile(filepath.Join(home, "hub.json")); err == nil {
-		json.Unmarshal(b, &hj)
+	if *hub == "" || *tokenFile == "" { // hub.json only for what the flags leave out
+		if b, err := os.ReadFile(filepath.Join(home, "hub.json")); err == nil {
+			json.Unmarshal(b, &hj)
+		}
 	}
 	c := &client{base: strings.TrimRight(*hub, "/"), token: hj.Token, http: &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 3 * time.Minute}}
 	if c.base == "" {
@@ -312,7 +367,7 @@ func main() {
 		}
 		c.token = strings.TrimSpace(string(b))
 	}
-	if *kbDir == "" {
+	if *kbDir == "" && !*remote {
 		*kbDir = filepath.Join(home, "data")
 	}
 	if c.base == "" || c.token == "" {
@@ -329,12 +384,19 @@ func main() {
 		fail("%v", err)
 	}
 	os.MkdirAll(*out, 0o700)
+	ours := m.Lines
 	pcm := synthesize(c, &m, voices, *out)
+	if !sameTexts(ours, m.Lines) { // a script of its own (an imported meeting): the glossary is the made-up meeting's
+		m.Glossary = nil
+	}
+	if *title != "" {
+		m.Title = *title
+	}
 	if *synthOnly {
 		fmt.Printf("RESULT synth-only: %d lines (%.1f s)\n", len(m.Lines), float64(len(pcm))/32000)
 		return
 	}
-	report, resLine := run(c, &m, pcm, *lang, *role, *kbDir, *out, *keep)
+	report, resLine := run(c, &m, pcm, *lang, *role, hubFiles{c: c, kbDir: *kbDir, remote: *remote}, *out, *keep, *noMinutes)
 	if u, ok := report["usage_seconds"].(float64); ok && *price > 0 {
 		report["cost"] = u / 60 * *price
 	}
@@ -357,7 +419,7 @@ func uploadBody(m *meeting, lang, role string, started time.Time, rev int64, tim
 		"segments": []any{}, "revision": rev, "timeline": timeline}
 }
 
-func run(c *client, m *meeting, pcm []byte, lang, role, kbDir, out string, keep bool) (map[string]any, string) {
+func run(c *client, m *meeting, pcm []byte, lang, role string, files hubFiles, out string, keep, noMinutes bool) (map[string]any, string) {
 	dur := float64(len(pcm)) / 32000
 	report := map[string]any{"language": lang, "audio_seconds": dur}
 	st, b, _ := c.do("GET", "/api/v1/assistant", nil)
@@ -372,13 +434,27 @@ func run(c *client, m *meeting, pcm []byte, lang, role, kbDir, out string, keep 
 	if as["meeting_transcription_ready"] != true {
 		fail("hub transcription is not ready (meeting_transcription_ready)")
 	}
-	c.do("PUT", "/api/v1/assistant", map[string]any{"meeting_glossary": m.Glossary})
+	if len(m.Glossary) > 0 { // the made-up meeting's: it replaces the hub's meeting glossary
+		c.do("PUT", "/api/v1/assistant", map[string]any{"meeting_glossary": m.Glossary})
+	}
 
 	id := newID()
 	report["recording_id"] = id
+	log.Printf("recording %s", id)
+	deleted := false
 	deleteRec := func() {
+		if deleted {
+			return
+		}
+		deleted = true
 		st, b, _ := c.do("DELETE", "/api/v1/recordings/"+id, nil)
 		log.Printf("delete: %d %s", st, string(b))
+		st, _, _ = c.do("GET", "/api/v1/kb/recordings/"+id, nil)
+		report["gone_after_delete"] = st == http.StatusNotFound || st == http.StatusGone
+		log.Printf("after the delete, GET /api/v1/kb/recordings/%s: %d", id, st)
+	}
+	if !keep {
+		cleanup = deleteRec
 	}
 	started := time.Now().UTC()
 	var mu sync.Mutex // the timeline and the upload revision
@@ -408,15 +484,15 @@ func run(c *client, m *meeting, pcm []byte, lang, role, kbDir, out string, keep 
 	if first["transcription"] != "hub" {
 		fail("the hub did not take hub mode: %v", first)
 	}
-	if !waitForMeta(kbDir, id, time.Minute) {
-		deleteRec()
-		fail("no meta.json for the recording within 60 s: check -kb")
+	if !files.stored(id, time.Minute) {
+		fail("the recording is not stored within 60 s: check -kb, or pass -remote for a hub on another machine")
 	}
+	liveCopy := files.watchLive(id)
+	defer liveCopy.stop()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	h := http.Header{}
-	h.Set("Authorization", "Bearer "+c.token)
+	h := hubclient.Headers(c.token)
 	ws, res, err := websocket.Dial(ctx, strings.Replace(c.base, "http", "ws", 1)+"/api/v1/recordings/"+id+"/audio",
 		&websocket.DialOptions{HTTPHeader: h, HTTPClient: c.http})
 	if err != nil {
@@ -426,6 +502,7 @@ func run(c *client, m *meeting, pcm []byte, lang, role, kbDir, out string, keep 
 		}
 		fail("audio socket: %v (%d)", err, code)
 	}
+	defer ws.CloseNow()
 	ws.SetReadLimit(1 << 20)
 	send := func(v any) { b, _ := json.Marshal(v); ws.Write(ctx, websocket.MessageText, b) }
 	send(map[string]any{"type": "start", "at": 0.0, "timeline": timeline()})
@@ -459,7 +536,10 @@ func run(c *client, m *meeting, pcm []byte, lang, role, kbDir, out string, keep 
 			fmu.Unlock()
 			switch f["type"] {
 			case "ready":
-				ready <- f
+				select {
+				case ready <- f:
+				default:
+				}
 			case "line":
 				end, _ := f["end"].(float64)
 				log.Printf("line %v [%.1f-%.1f] +%.1fs %v", f["n"], f["start"], end, at-end, f["text"])
@@ -475,7 +555,10 @@ func run(c *client, m *meeting, pcm []byte, lang, role, kbDir, out string, keep 
 		fail("no ready frame in 30 s")
 	}
 	// Real time, as the phone sends it: 100 ms frames on a monotonic clock, an upload every 15 s with the timeline.
-	t0 = time.Now()
+	start := time.Now()
+	fmu.Lock()
+	t0 = start
+	fmu.Unlock()
 	const frameBytes = 3200
 	nextUpload := 15.0
 	for off, k := 0, 0; off < len(pcm); off, k = off+frameBytes, k+1 {
@@ -502,13 +585,16 @@ func run(c *client, m *meeting, pcm []byte, lang, role, kbDir, out string, keep 
 			nextUpload += 15
 			go upload(map[string]any{"duration": sec})
 		}
-		time.Sleep(time.Until(t0.Add(time.Duration(k+1) * 100 * time.Millisecond)))
+		time.Sleep(time.Until(start.Add(time.Duration(k+1) * 100 * time.Millisecond)))
 	}
 	send(map[string]any{"type": "end", "at": dur})
 	select {
 	case <-closed:
 	case <-time.After(30 * time.Second):
 		log.Print("the socket is still open 30 s after end")
+		cancel()
+		ws.CloseNow()
+		<-closed
 	}
 	completeAt := time.Now()
 	upload(map[string]any{"duration": dur, "complete": true, "ended_at": started.Add(time.Duration(dur * float64(time.Second))).Format(time.RFC3339)})
@@ -516,7 +602,11 @@ func run(c *client, m *meeting, pcm []byte, lang, role, kbDir, out string, keep 
 
 	var tr map[string]any
 	var finalAt time.Time
-	for deadline := time.Now().Add(40 * time.Minute); time.Now().Before(deadline); time.Sleep(3 * time.Second) {
+	poll := 3 * time.Second
+	if noMinutes { // seen final at once, before the minutes are written
+		poll = time.Second
+	}
+	for deadline := time.Now().Add(40 * time.Minute); time.Now().Before(deadline); time.Sleep(poll) {
 		_, b, _ := c.do("GET", "/api/v1/recordings/"+id+"/live?parts=transcription", nil)
 		var l map[string]any
 		json.Unmarshal(b, &l)
@@ -525,61 +615,48 @@ func run(c *client, m *meeting, pcm []byte, lang, role, kbDir, out string, keep 
 			break
 		}
 	}
+	liveCopy.stop()
 	if tr == nil {
-		if !keep {
-			deleteRec()
-		}
 		timeoutExit("final pass did not finish within 40 minutes")
 	}
 	report["transcription"] = tr
 	report["final_pass_seconds"] = finalAt.Sub(completeAt).Seconds()
 	log.Printf("transcription %v after %.0f s", tr, finalAt.Sub(completeAt).Seconds())
 	if tr["state"] == "failed" {
-		if !keep {
-			deleteRec()
-		}
 		fail("final pass failed: %v", tr)
 	}
 
-	dir := filepath.Join(kbDir, "recordings", id)
-	var meta map[string]any
+	minutesState := ""
 	var minutesAt time.Time
-	for deadline := time.Now().Add(30 * time.Minute); time.Now().Before(deadline); time.Sleep(5 * time.Second) {
-		if b, err := os.ReadFile(filepath.Join(dir, "meta.json")); err == nil {
-			json.Unmarshal(b, &meta)
-			if s, _ := meta["minutes_state"].(string); s == "ready" || s == "failed" {
-				minutesAt = time.Now()
-				break
-			}
+	if noMinutes {
+		minutesState = "skipped"
+	}
+	for deadline := time.Now().Add(30 * time.Minute); !noMinutes && time.Now().Before(deadline); time.Sleep(5 * time.Second) {
+		if minutesState = files.minutesState(id); minutesState == "ready" || minutesState == "failed" {
+			minutesAt = time.Now()
+			break
 		}
 	}
-	minutesState, _ := meta["minutes_state"].(string)
-	report["minutes_state"] = meta["minutes_state"]
+	report["minutes_state"] = minutesState
 	if !minutesAt.IsZero() {
 		report["minutes_after_final_seconds"] = minutesAt.Sub(finalAt).Seconds()
 	} else {
 		report["minutes_after_final_seconds"] = nil
 	}
-	minutes, _ := os.ReadFile(filepath.Join(dir, "minutes.md"))
-	report["minutes_md"] = string(minutes)
-	report["minutes_han_share"] = hanShare(string(minutes))
-	var hs hubSegmentsFile
-	if b, err := os.ReadFile(filepath.Join(dir, "hub_segments.json")); err == nil {
-		os.WriteFile(filepath.Join(out, "hub_segments.json"), b, 0o600)
-		json.Unmarshal(b, &hs)
+	got := files.results(id, !noMinutes)
+	report["minutes_md"] = got.minutes
+	report["minutes_han_share"] = hanShare(got.minutes)
+	hs := got.segments
+	if len(got.raw) > 0 {
+		os.WriteFile(filepath.Join(out, "hub_segments.json"), got.raw, 0o600)
 	}
-	var mj struct {
-		Transcription map[string]any `json:"transcription"`
-	}
-	if b, err := os.ReadFile(filepath.Join(dir, "meeting.json")); err == nil {
-		json.Unmarshal(b, &mj)
-	}
-	report["usage_seconds"] = mj.Transcription["usage_seconds"]
-	time.Sleep(5 * time.Second) // the deletion follows the minutes' write
-	_, err = os.Stat(filepath.Join(dir, "attachments", "audio"))
-	report["audio_deleted"] = os.IsNotExist(err)
+	report["usage_seconds"] = got.usage
+	report["audio_deleted"] = got.audioGone
 	_, detail, _ := c.do("GET", "/api/v1/kb/recordings/"+id, nil)
 	os.WriteFile(filepath.Join(out, "detail.json"), detail, 0o600)
+	if noMinutes && !keep { // before its minutes: everything is read
+		deleteRec()
+	}
 
 	var refs []string
 	var ref strings.Builder
@@ -616,6 +693,24 @@ func run(c *client, m *meeting, pcm []byte, lang, role, kbDir, out string, keep 
 		}
 		lines = append(lines, l)
 	}
+	// With Persona off in the meeting the hub sends no line frames: the live pass's text is its own transcript then.
+	liveSents := liveSentencesFromFrames(all)
+	liveFrom := "line frames"
+	if len(lines) == 0 {
+		liveFrom = "none"
+		if lc, raw := liveCopy.copy(); len(lc.Segments) > 0 {
+			liveFrom = "hub_segments_live.json"
+			os.WriteFile(filepath.Join(out, "hub_segments_live.json"), raw, 0o600)
+			liveSents = nil
+			for _, s := range lc.Segments {
+				if !s.Echo {
+					live.WriteString(s.Text)
+					liveSents = append(liveSents, s)
+				}
+			}
+		}
+	}
+	report["live_from"] = liveFrom
 	for _, l := range m.Lines {
 		best := math.Inf(1)
 		for _, f := range all {
@@ -652,7 +747,6 @@ func run(c *client, m *meeting, pcm []byte, lang, role, kbDir, out string, keep 
 		}
 		perLine = append(perLine, map[string]any{"lang": l.Lang, "echo": l.Echo, "script": l.Text, "hub": said, "cer": best})
 	}
-	liveSents := liveSentencesFromFrames(all)
 	timing, labels := scoreAll(m.Lines, liveSents, hs.Segments)
 
 	report["per_line"] = perLine
@@ -669,8 +763,13 @@ func run(c *client, m *meeting, pcm []byte, lang, role, kbDir, out string, keep 
 	report["caption_latency_from_sentence_start"] = summary(captionLat)
 	report["timing"] = timing
 	report["labels"] = labels
+	speakers, err := scoreHubSpeakers(m.Lines, hs.Segments, detail)
+	if err != nil {
+		log.Printf("speakers: %v", err)
+	}
+	report["speakers"] = speakers
 	if !keep {
 		deleteRec()
 	}
-	return report, formatResultLine(timing, labels, minutesState)
+	return report, formatResultLine(timing, labels, minutesState) + speakersResult(speakers)
 }

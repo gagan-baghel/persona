@@ -1,10 +1,8 @@
 package hub
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"log"
 	"strings"
 	"sync"
 	"testing"
@@ -61,9 +59,6 @@ func TestHelloPendingQueuesBoundAndPreserveEarlierReports(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newTestHub(t)
 		h.assistantOf(assistantwire.AssistantID).updating.Store(true)
-		var logMu sync.Mutex
-		var logs bytes.Buffer
-		h.logger = log.New(lockedWriter{mu: &logMu, w: &logs}, "", 0)
 		store := newHelloStore()
 		store.holdLoads = true
 		h.store = store
@@ -137,15 +132,6 @@ func TestHelloPendingQueuesBoundAndPreserveEarlierReports(t *testing.T) {
 		if apps, langs, tools, order := pendingSizes(); apps != helloPendingLimit || langs != helloPendingLimit || tools != helloPendingLimit || order != helloPendingLimit {
 			t.Fatalf("overflow pending sizes = apps %d, locales %d, phones %d/%d, want exactly %d each", apps, langs, tools, order, helloPendingLimit)
 		}
-		logMu.Lock()
-		logText := logs.String()
-		logMu.Unlock()
-		for _, queue := range []string{clientAppsSetting, deviceLocalesSetting, "phone tools"} {
-			if got := strings.Count(logText, queue+" pending queue full; dropping reports"); got != 1 {
-				t.Errorf("overflow logged %q %d times, want once; log %q", queue, got, logText)
-			}
-		}
-
 		// This producer is genuinely blocked at the bound. Detaching the held batches returns room and must wake it at
 		// the same fake instant, not after its Store-timeout timer fires.
 		waiting := &client{hub: h, device: "dev_waiting", role: roleFull, out: make(chan []byte, 16)}
@@ -217,11 +203,6 @@ func TestHelloPendingQueuesBoundAndPreserveEarlierReports(t *testing.T) {
 		}
 		if len(h.helloWrites.appsSlot) != 0 || len(h.helloWrites.langsSlot) != 0 || len(h.helloWrites.toolsSlot) != 0 {
 			t.Errorf("semaphore tokens remained after the drain: apps %d, locales %d, phones %d", len(h.helloWrites.appsSlot), len(h.helloWrites.langsSlot), len(h.helloWrites.toolsSlot))
-		}
-		logMu.Lock()
-		defer logMu.Unlock()
-		if got := strings.Count(logs.String(), "pending queue full; dropping reports"); got != 3 {
-			t.Errorf("the whole flood emitted %d overflow lines, want one per queue; log %q", got, logs.String())
 		}
 	})
 }

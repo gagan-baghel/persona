@@ -102,7 +102,7 @@ func (ps *extensions) loadSandboxes(ctx context.Context) {
 		sb.settings.On = map[string]bool{}
 	}
 	for _, p := range ps.reg.List() {
-		if sandboxApplies(p) {
+		if p.Record.Source == extension.SourceInstalled && sandboxApplies(p) {
 			if _, ok := sb.settings.On[p.Record.StorageKey()]; !ok {
 				sb.settings.On[p.Record.StorageKey()] = false
 				ps.logf("extension %s: installed before sandboxes, keeps running without one (personad extension sandbox %s on)", p.Record.ID, p.Record.ID)
@@ -115,9 +115,8 @@ func (ps *extensions) loadSandboxes(ctx context.Context) {
 	}
 }
 
-// sandboxApplies: the hub runs p's program from a package it installed (not built in, not hub.json's, not elsewhere).
 func sandboxApplies(p *extension.Extension) bool {
-	return p != nil && p.Record.Source == extension.SourceInstalled && p.Record.Remote == nil && p.Manifest.Runtime != nil
+	return p != nil && p.Record.UsesPublicRuntime() && p.Record.Remote == nil && p.Manifest.Runtime != nil
 }
 
 // sandboxOf is whether p runs in a sandbox, and why.
@@ -143,7 +142,7 @@ func (ps *extensions) sandboxOf(ctx context.Context, p *extension.Extension) san
 		return sandboxState{}
 	}
 	st := sandboxState{applies: true}
-	st.Trusted = ps.fromTrustedMarket(ctx, p)
+	st.Trusted = p.Record.Source == extension.SourceBuiltin || ps.fromTrustedMarket(ctx, p)
 	st.Default = !st.Trusted && !ps.sandboxes.noDefault
 	ps.sandboxes.mu.Lock()
 	on, chosen := ps.sandboxes.settings.On[p.Record.StorageKey()]
@@ -174,22 +173,7 @@ func (ps *extensions) fromTrustedMarket(ctx context.Context, p *extension.Extens
 	if p.Record.MarketKey == "" || !slices.Contains(officialMarketKeys, keyIDOf(p.Record.MarketKey)) {
 		return false
 	}
-	mid := extension.FromMarket(p.Record.Origin)
-	if mid == "" || ps.h == nil || ps.h.marketsLoad(ctx) != nil {
-		return false
-	}
-	ms := ps.h.marketsState()
-	ms.mu.Lock()
-	s := ms.byID[mid]
-	key := ""
-	if s != nil && extension.IsOfficialMarket(s.rec.Spec) && p.Record.MarketKey == extension.Official.SigningKey && s.rec.Signature.State == extension.SigSigned && s.rec.Signature.KeyID == keyIDOf(p.Record.MarketKey) {
-		key = p.Record.MarketKey
-	}
-	ms.mu.Unlock()
-	if key == "" {
-		return false
-	}
-	return slices.Contains(officialMarketKeys, keyIDOf(key))
+	return ps.h != nil && ps.h.verifiedProvenance(ctx, p.Record) == extension.OfficialSigned()
 }
 
 func (sb *extensionSandboxes) proxyIfStarted() *egress.Proxy {
@@ -202,14 +186,27 @@ func (sb *extensionSandboxes) proxyIfStarted() *egress.Proxy {
 func (ps *extensions) egress() (*egress.Proxy, error) {
 	sb := &ps.sandboxes
 	sb.once.Do(func() {
-		hubAddr := "127.0.0.1:18660"
-		if ps.h != nil && ps.h.cfg != nil {
-			// The hub on this machine, or another manager's relay to it (hub_relay.go): nowhere when that is down.
+		hubAddr := "127.0.0.1:18660" // only a manager-less caller (tests); a manager always resolves it below
+		if ps.h != nil {
+			// The same single entry hubURL() hands the extension: the hub beside a child manager, or this manager's
+			// own relay for a service/external one. There is no listen-derived fallback here: a hub.json copied into
+			// a separate service's directory does not mean its loopback has the hub. The relay is an http loopback
+			// origin even when Options.HubURL is https on another host/port; egress dials that origin directly.
 			hub, err := ps.hubURL()
-			if u, perr := url.Parse(hub); err == nil && perr == nil {
-				hubAddr = u.Host
-			} else {
-				hubAddr = ""
+			if err == nil {
+				var u *url.URL
+				u, err = url.Parse(hub)
+				if err == nil && u.Scheme == "http" && u.Host != "" {
+					hubAddr = u.Host
+				} else {
+					err = errors.New("the hub's API entry is not an http origin with a host")
+				}
+			}
+			if err != nil {
+				sb.mu.Lock()
+				sb.proxyErr = err
+				sb.mu.Unlock()
+				return
 			}
 		}
 		px := &egress.Proxy{HubAddr: hubAddr, Logf: ps.logf}
@@ -275,32 +272,27 @@ func (ps *extensions) forgetSandbox(ctx context.Context, id string) {
 		_ = os.RemoveAll(filepath.Join(ps.root, "run", id)) // its sockets
 	}
 	sb := &ps.sandboxes
+	sb.save.Lock()
 	sb.mu.Lock()
 	_, ok := sb.settings.On[id]
+	var out sandboxSettings
+	hasStore := ok && ps.h != nil && ps.h.store != nil
 	if ok {
 		delete(sb.settings.On, id)
+		if hasStore {
+			out = sb.settings
+			out.On = maps.Clone(sb.settings.On)
+		}
 	}
 	sb.mu.Unlock()
-	if ok && ps.h != nil && ps.h.store != nil {
-		if err := ps.saveSandboxes(ctx); err != nil {
+	if hasStore {
+		if err := ps.h.store.PutSetting(ctx, extensionSandboxKey, out); err != nil {
 			ps.logf("extensions: sandbox settings: %v", err)
 		}
 	}
+	sb.save.Unlock()
 	ps.forgetOwnerHosts(ctx, id)
 	ps.forgetEventGrants(ctx, id)
-}
-
-// saveSandboxes writes the owner's choices as they are now. The copy is taken after the previous write, under the
-// lock: it has every choice so far, and its map is not the one the next choice writes to while it is encoded.
-func (ps *extensions) saveSandboxes(ctx context.Context) error {
-	sb := &ps.sandboxes
-	sb.save.Lock()
-	defer sb.save.Unlock()
-	sb.mu.Lock()
-	settings := sb.settings
-	settings.On = maps.Clone(settings.On)
-	sb.mu.Unlock()
-	return ps.h.store.PutSetting(ctx, extensionSandboxKey, settings)
 }
 
 // setSandbox records the owner's choice (nil: back to the default) and restarts it.
@@ -314,21 +306,32 @@ func (ps *extensions) setSandbox(ctx context.Context, p *extension.Extension, on
 	if ps.h == nil || ps.h.store == nil {
 		return i18n.Err("hub-extension_sandbox.no_database")
 	}
+	key := p.Record.StorageKey()
 	sb := &ps.sandboxes
+	sb.save.Lock()
 	sb.mu.Lock()
-	if sb.settings.On == nil {
-		sb.settings.On = map[string]bool{}
+	candidate := sb.settings
+	candidate.On = maps.Clone(sb.settings.On)
+	if candidate.On == nil {
+		candidate.On = map[string]bool{}
 	}
 	if on == nil {
-		delete(sb.settings.On, p.Record.StorageKey())
+		delete(candidate.On, key)
 	} else {
-		sb.settings.On[p.Record.StorageKey()] = *on
+		candidate.On[key] = *on
 	}
-	sb.settings.Seeded = true
+	candidate.Seeded = true
+	out := candidate
+	out.On = maps.Clone(candidate.On)
 	sb.mu.Unlock()
-	if err := ps.saveSandboxes(ctx); err != nil {
+	if err := ps.h.store.PutSetting(ctx, extensionSandboxKey, out); err != nil {
+		sb.save.Unlock()
 		return err
 	}
+	sb.mu.Lock()
+	sb.settings = candidate
+	sb.mu.Unlock()
+	sb.save.Unlock()
 	st := ps.sandboxOf(ctx, p)
 	ps.reg.Audit(ctx, p.Record.ID, "sandbox", who, map[string]any{"enabled": st.Enabled, "chosen": st.Chosen})
 	ps.logf("extension %s: sandbox %v (by %s)", p.Record.ID, st.Enabled, who)
@@ -425,6 +428,12 @@ func (ps *extensions) confine(ctx context.Context, p *extension.Extension, hp *h
 			MemoryMB: limits.MemoryMB, CPUPercent: limits.CPUPercent, OOMScoreAdj: s.OOMScoreAdj, Scope: sup.Scope, Env: os.Environ()}
 		if runtime.GOOS == "darwin" {
 			plan.ProxyURL = proxyURL
+			// Checked again at every start, so a path changed since (a link moved, a folder made writable) is caught.
+			grants, err := ps.sandboxGrants(p.Record.ID, p.Record.StorageKey())
+			if err != nil {
+				return "", nil, nil, err
+			}
+			plan.Grants = grants
 			name, a, env := sandbox.Darwin(plan)
 			return name, a, env, nil
 		}
@@ -436,6 +445,23 @@ func (ps *extensions) confine(ctx context.Context, p *extension.Extension, hp *h
 		return name, a, env, nil
 	}
 	return nil
+}
+
+// reusedToolReachable is sandbox.ToolReachable (tests replace it).
+var reusedToolReachable = sandbox.ToolReachable
+
+// reusedToolsUsable is nil when the machine programs a version of id reuses (manifest.tools) are still there and, with
+// inLinuxSandbox, still run in its sandbox; else the owner's words for the first that does not
+// (extension.Registry.CheckReusedTools). Install decided to reuse them and a start does not decide again, so a program
+// gone since, or one the sandbox cannot see (a reuse recorded before the hub checked that, #31218), would otherwise
+// fail inside the program with "node: No such file or directory". Recovering is installing again (uninstall keeping
+// the data), which puts the extension's own copy in place of one the sandbox cannot run.
+func (ps *extensions) reusedToolsUsable(id, version string, inLinuxSandbox bool) error {
+	var reachable func(string) error
+	if inLinuxSandbox {
+		reachable = reusedToolReachable
+	}
+	return ps.reg.CheckReusedTools(id, version, reachable)
 }
 
 // nodeRuntimeSocket is where agent runtimes reach this machine's node (node.RuntimeSocketPath); tests replace it.
@@ -471,7 +497,7 @@ func (h *Manager) putSandbox(w http.ResponseWriter, r *http.Request, who string)
 	ps := h.extensions
 	var p *extension.Extension
 	if ps != nil {
-		p = ps.reg.Get(r.PathValue("id"))
+		p = ps.reg.Snapshot(r.PathValue("id"))
 	}
 	if p == nil {
 		writeErrCode(w, http.StatusNotFound, "not_found", errors.New("no such extension"))
@@ -487,5 +513,10 @@ func (h *Manager) putSandbox(w http.ResponseWriter, r *http.Request, who string)
 		writeErrCode(w, http.StatusConflict, "no_sandbox", err)
 		return
 	}
-	writeJSON(w, detailOut(r, ps.detail(r.Context(), ps.reg.Get(p.Record.ID))))
+	d, ok := ps.detailSnapshot(r.Context(), p.Record.ID)
+	if !ok {
+		writeErrCode(w, http.StatusNotFound, "not_found", errors.New("no such extension"))
+		return
+	}
+	writeJSON(w, detailOut(r, d))
 }

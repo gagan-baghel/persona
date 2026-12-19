@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -110,7 +111,8 @@ func TestMeetingCall(t *testing.T) {
 
 	a.send(map[string]any{"type": "text", "text": "What did we decide on the vendor last time?"})
 	m := hub.waitSent(1)
-	if m.Session != "room1" || m.Text != "What did we decide on the vendor last time?" || !isVoiceID(m.ID) {
+	// Only the owner holds Talk: their question goes as their own, unmarked (#30001).
+	if m.Session != "room1" || m.Text != "What did we decide on the vendor last time?" || prompts.IsMeetingRoomSpeech(m.Text) || !isVoiceID(m.ID) {
 		t.Fatalf("sent %+v", m)
 	}
 	a.runStates(m.ID, runDone)
@@ -279,6 +281,7 @@ func TestMeetingTalkGatesTheAudio(t *testing.T) {
 // the meeting call keeps its session through the same quiet, and the answer comes on the delegation it was asked on.
 // A turn of the room's it did not hand over (a batch) is never said.
 func TestMeetingCallNeverPauses(t *testing.T) {
+	slow(t, "watches seconds of quiet to show the meeting call never pauses")
 	quick(t)
 	hub := roomHub(t)
 	hub.manual = true
@@ -492,6 +495,9 @@ func TestRoomRecentPairsTheReplies(t *testing.T) {
 		{Role: "user", Kind: proto.KindText, Text: "A photo", Source: meeting}, reply("photo-3"),
 		own("Q2"), {Role: "assistant", Kind: proto.KindToolUse, ToolName: "meeting_topics_set"}, reply("A2"),
 		{Role: "user", Kind: proto.KindText, Text: "Sam asks", Source: meeting}, reply("ask-4"),
+		// A continuous call's question, said aloud by anyone in the online meeting (#30001): no message source, still
+		// not the owner's.
+		own(prompts.RenderMeetingRoomSpeech(prompts.MeetingRoomSpeech{Question: "Q5"})), reply("speech-5"),
 	}
 	var lines []string
 	for _, l := range roomRecent(i18n.En, items) {
@@ -508,5 +514,27 @@ func TestRoomRecentPairsTheReplies(t *testing.T) {
 	recent := roomRecent(i18n.En, items)
 	if len(recent) != recentMost-2 || recent[0].Text != "Q1" {
 		t.Fatalf("cut: %v", recent)
+	}
+}
+
+// A meeting call's question goes to the room as the owner's own only on push-to-talk, where only the owner holds
+// Talk; a continuous call hears the whole online meeting, so its question goes marked as said aloud there (#30001).
+func TestMeetingMessageMarksContinuousSpeech(t *testing.T) {
+	const task = "Persona, who owns the export cap?"
+	ptt := &conversation{meeting: &meetingCall{recording: "rec1"}}
+	if got := ptt.message(task, nil); got != task {
+		t.Fatalf("push-to-talk message = %q, want the question as it is", got)
+	}
+	duplex := &conversation{meeting: &meetingCall{recording: "rec1", continuous: true}}
+	got := duplex.message(task, nil)
+	if !prompts.IsMeetingRoomSpeech(got) || !strings.HasSuffix(got, "\n"+task) || !strings.Contains(got, "anyone in the meeting may have asked it") {
+		t.Fatalf("continuous message = %q, want the question marked as meeting speech", got)
+	}
+	// The room's snapshot reads the marked question as not the owner's: neither it nor its answer is kept.
+	if recent := roomRecent(i18n.En, []proto.Item{
+		{Role: "user", Kind: proto.KindText, Text: got},
+		{Role: "assistant", Kind: proto.KindText, Text: "Dana does."},
+	}); len(recent) != 0 {
+		t.Fatalf("snapshot kept meeting speech: %v", recent)
 	}
 }

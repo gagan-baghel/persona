@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 // Unit tests for #13045: image-limit error recognition and safe "Compact and send again" recovery.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { IMAGE_LIMIT_CODE, imageLimitError, parseAPIError, retryable } from "./api-errors";
+import { CONTEXT_TOO_LONG_CODE, IMAGE_LIMIT_CODE, MEDIA_BUDGET_CODE, imageLimitError, parseAPIError, parseRetryAPIError, retryable } from "./api-errors";
 import {
   canResendFailedTurn,
   compactResendSupport,
+  failedTurnHasCompletedWork,
   failedTurnToResend,
+  isCompactResendError,
+  isImageLimitError,
   resolveFailedTurnPayload,
   type OutgoingPayload,
 } from "./compact-resend";
@@ -64,6 +67,58 @@ describe("image-limit turn failure parsing (#13045)", () => {
   });
 });
 
+describe("context-too-long compact-and-resend eligibility (#24951)", () => {
+  const numericGateway = "prompt length 1202961 exceeds max length 1040384";
+  const msg = (id: string, seq: number, role: "user" | "assistant", text: string): Item => ({
+    id, seq, role, kind: "text", text, ts: "2026-12-07T12:00:00Z",
+  });
+
+  it("classifies context_too_long on the line code or the session code as a compact-resend failure", () => {
+    expect(isCompactResendError(CONTEXT_TOO_LONG_CODE, undefined)).toBe(true);
+    expect(isCompactResendError(undefined, CONTEXT_TOO_LONG_CODE)).toBe(true);
+    expect(isCompactResendError(CONTEXT_TOO_LONG_CODE, IMAGE_LIMIT_CODE)).toBe(true);
+    expect(isCompactResendError(IMAGE_LIMIT_CODE, undefined)).toBe(true);
+    expect(isCompactResendError(undefined, IMAGE_LIMIT_CODE)).toBe(true);
+    expect(isCompactResendError("auth_failed", undefined)).toBe(false);
+    expect(isCompactResendError(undefined, "bad_request")).toBe(false);
+    expect(isCompactResendError(undefined, undefined)).toBe(false);
+  });
+
+  it("keeps isImageLimitError specific to images_too_large", () => {
+    expect(isImageLimitError(IMAGE_LIMIT_CODE, undefined)).toBe(true);
+    expect(isImageLimitError(undefined, IMAGE_LIMIT_CODE)).toBe(true);
+    expect(isImageLimitError(CONTEXT_TOO_LONG_CODE, undefined)).toBe(false);
+    expect(isImageLimitError(undefined, CONTEXT_TOO_LONG_CODE)).toBe(false);
+  });
+
+  it("classifies raw context gateway text through api-errors and then the shared predicate", () => {
+    const info = parseRetryAPIError(numericGateway);
+    expect(info).not.toBeNull();
+    expect(info!.code).toBe(CONTEXT_TOO_LONG_CODE);
+    expect(info!.transient).toBe(false);
+    expect(retryable(info!)).toBe(false);
+    expect(isCompactResendError(info!.code, undefined)).toBe(true);
+    // The image matcher must not claim the context string.
+    expect(imageLimitError(numericGateway)).toBe(false);
+  });
+
+  it("resolves the failed turn's original text payload for a context error exactly as for an image error", async () => {
+    const lines = chatLines([
+      msg("u1", 1, "user", "Summarize everything we discussed so far"),
+      msg("e1", 2, "assistant", `API Error: 400 ${numericGateway}`),
+    ]);
+    const tail = lines[lines.length - 1];
+    expect(tail.kind).toBe("apiError");
+    if (tail.kind === "apiError") expect(tail.info.code).toBe(CONTEXT_TOO_LONG_CODE);
+    const candidate = failedTurnToResend(lines, tail.id);
+    expect(canResendFailedTurn(candidate)).toBe(true);
+    expect(await resolveFailedTurnPayload(candidate, "box", "s1")).toEqual({
+      ok: true,
+      payload: { text: "Summarize everything we discussed so far", images: [] },
+    });
+  });
+});
+
 describe("compactResendSupport", () => {
   it("supports Persona assistant conversations only when the hub announces assistant_compact", () => {
     const s = baseSession({ assistant: true });
@@ -75,20 +130,76 @@ describe("compactResendSupport", () => {
     expect(compactResendSupport(baseSession({ assistant: true, capabilities: { send: false } }), { assistant: true, hubSupportsAssistantCompact: true })).toEqual({ supported: false, mode: null });
   });
 
-  it("supports live terminal Claude Code sessions and withholds unsupported agent sessions", () => {
+  it("supports live terminal Claude Code and Antigravity sessions (terminal and CLI companion) and withholds unsupported sessions", () => {
     expect(compactResendSupport(baseSession({ status: "idle" }), {})).toEqual({ supported: true, mode: "claude-terminal" });
     expect(compactResendSupport(baseSession({ status: "done", agent: "claude" }), {})).toEqual({ supported: true, mode: "claude-terminal" });
+    expect(compactResendSupport(baseSession({ status: "idle", agent: "agy" }), {})).toEqual({ supported: true, mode: "agy" });
+    expect(compactResendSupport(baseSession({ status: "done", agent: "agy", source_kind: "runtime", source_instance_id: "agy", capabilities: { send: true } }), {})).toEqual({
+      supported: true,
+      mode: "agy",
+    });
+    expect(compactResendSupport(baseSession({ status: "idle", agent: "agy", source_kind: "runtime", source_instance_id: "agy-work", capabilities: { send: true } }), {})).toEqual({
+      supported: true,
+      mode: "agy",
+    });
     expect(compactResendSupport(baseSession({ status: "idle" }), { offline: true })).toEqual({ supported: false, mode: null });
     // Unsupported runtimes, agents, hosts, and states must not offer a broken action.
     expect(compactResendSupport(baseSession({ agent: "codex" }), {})).toEqual({ supported: false, mode: null });
-    expect(compactResendSupport(baseSession({ agent: "agy" }), {})).toEqual({ supported: false, mode: null });
     expect(compactResendSupport(baseSession({ source_kind: "runtime" }), {})).toEqual({ supported: false, mode: null });
+    expect(compactResendSupport(baseSession({ agent: "antigravity-desktop", source_kind: "runtime", source_instance_id: "antigravity-desktop", capabilities: { send: true } }), {})).toEqual({
+      supported: false,
+      mode: null,
+    });
+    expect(compactResendSupport(baseSession({ agent: "agy", source_kind: "runtime", host: "paseo", capabilities: { send: true } }), {})).toEqual({ supported: false, mode: null });
+    expect(compactResendSupport(baseSession({ agent: "agy", source_kind: "runtime", host: "orca", capabilities: { send: true } }), {})).toEqual({ supported: false, mode: null });
+    expect(compactResendSupport(baseSession({ agent: "agy", source_kind: "runtime", capabilities: { send: false } }), {})).toEqual({ supported: false, mode: null });
+    expect(compactResendSupport(baseSession({ agent: "agy", host: "botmux" }), {})).toEqual({ supported: false, mode: null });
+    expect(compactResendSupport(baseSession({ agent: "agy", status: "offline" }), {})).toEqual({ supported: false, mode: null });
     expect(compactResendSupport(baseSession({ host: "botmux" }), {})).toEqual({ supported: false, mode: null });
     expect(compactResendSupport(baseSession({ status: "offline" }), {})).toEqual({ supported: false, mode: null });
     expect(compactResendSupport(baseSession({ status: "blocked", state: "needs_you" }), {})).toEqual({ supported: false, mode: null });
     expect(compactResendSupport(baseSession({ status: "idle" }), { composerDisabled: true })).toEqual({ supported: false, mode: null });
     expect(compactResendSupport(baseSession({ status: "idle" }), { working: true })).toEqual({ supported: false, mode: null });
     expect(compactResendSupport(baseSession({ status: "idle" }), { stopped: true })).toEqual({ supported: false, mode: null });
+  });
+
+  it("uses assistant-fresh-segment for media_budget_exceeded instead of broken /compact (#32515)", () => {
+    const asst = baseSession({ assistant: true, agent: "agy" });
+    expect(compactResendSupport(asst, { assistant: true, hubSupportsAssistantSegments: true, errorKind: MEDIA_BUDGET_CODE })).toEqual({
+      supported: true,
+      mode: "assistant-fresh-segment",
+    });
+    expect(compactResendSupport(asst, { assistant: true, hubSupportsAssistantSegments: false, hubSupportsAssistantCompact: true, errorKind: MEDIA_BUDGET_CODE })).toEqual({
+      supported: false,
+      mode: null,
+    });
+    expect(compactResendSupport(baseSession({ status: "idle", agent: "agy" }), { errorKind: MEDIA_BUDGET_CODE })).toEqual({
+      supported: false,
+      mode: null,
+    });
+  });
+});
+
+describe("failedTurnHasCompletedWork (#32515)", () => {
+  const mediaErr = "resolving message[261] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824";
+  const msg = (id: string, seq: number, role: "user" | "assistant", text: string): Item => ({
+    id, seq, role, kind: "text", text, ts: "2026-11-22T12:00:00Z",
+  });
+
+  it("detects completed tool steps or session.turn_error_after_work so recovery does not repeat finished actions", () => {
+    const plainLines = chatLines([msg("u1", 1, "user", "What next?"), msg("e1", 2, "assistant", mediaErr)]);
+    const plainTail = plainLines[plainLines.length - 1];
+    expect(failedTurnHasCompletedWork(plainLines, plainTail.id, {})).toBe(false);
+    expect(failedTurnHasCompletedWork(plainLines, plainTail.id, { turn_error_after_work: true })).toBe(true);
+
+    const toolLines = chatLines([
+      msg("u1", 1, "user", "Run ffprobe"),
+      { id: "tu-1", seq: 2, role: "assistant", kind: "tool_use", tool_name: "Bash", tool_use_id: "call-1", tool_input: { command: "ffprobe clip.mov" } } as Item,
+      { id: "tr-1", seq: 3, role: "assistant", kind: "tool_result", tool_name: "Bash", tool_use_id: "call-1", text: "ok" } as Item,
+      msg("e1", 4, "assistant", mediaErr),
+    ]);
+    const toolTail = toolLines[toolLines.length - 1];
+    expect(failedTurnHasCompletedWork(toolLines, toolTail.id, {})).toBe(true);
   });
 });
 
@@ -339,6 +450,22 @@ describe("waitForTerminalCompaction / watchTerminalCompaction", () => {
     notify();
     upsertSession(baseSession({ status: "idle", state: "idle" }));
     expect(await watcher.promise).toBe("done");
+  });
+
+  it("anchors Antigravity's system /compact notice by client_msg_id so earlier checkpoints cannot satisfy it", () => {
+    const base: Item[] = [{ id: "e1", seq: 10, role: "assistant", kind: "text", text: "Request too large (max 32MB)." }];
+    const snapshot = snapshotTerminalCompaction(base, "agy-cmd-1");
+    const preCmdCheckpoint: Item[] = [
+      ...base,
+      { id: "11#0", seq: 11, role: "system", kind: "notice", compact: { pre_tokens: 18000 }, text: "上下文已压缩" },
+      { id: "12#0", seq: 12, role: "system", kind: "notice", client_msg_id: "agy-cmd-1", text: "压缩上下文" },
+    ];
+    expect(hasPostCommandBoundary(preCmdCheckpoint, snapshot)).toBe(false);
+    const postCmdCheckpoint: Item[] = [
+      ...preCmdCheckpoint,
+      { id: "13#0", seq: 13, role: "system", kind: "notice", compact: { pre_tokens: 12000 }, text: "上下文已压缩" },
+    ];
+    expect(hasPostCommandBoundary(postCmdCheckpoint, snapshot)).toBe(true);
   });
 
   it("does NOT resolve done when older compaction boundary is exposed by paging or without sawWorking", async () => {

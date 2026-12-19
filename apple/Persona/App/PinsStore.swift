@@ -47,6 +47,8 @@ import PersonaWire
         var out = 0
         /// Why the newest failed save failed, for the message.
         var failure: Error?
+        /// Serializes overlapping PUTs in invocation order so an older request never overwrites a newer one (#26887).
+        var tail: Task<Void, Never>?
     }
 
     /// A pin or mute the hub did not save. Always shown, unlike the timeout or offline error inside it: the list just
@@ -94,6 +96,55 @@ import PersonaWire
     /// One agent's own switch, on top of its space's: muting adds it to the muted agents; turning it on inside a
     /// muted space adds it to the allowed ones.
     func toggleMute(session: String, space: String?) { updateMutes { $0 = $0.togglingMute(session: session, space: space) } }
+
+    /// Moves `key` to `target`'s index in `list`. Returns `nil` when `key == target` or either is absent.
+    nonisolated static func moved(_ list: [String], from key: String, to target: String) -> [String]? {
+        guard key != target, let source = list.firstIndex(of: key), let dest = list.firstIndex(of: target) else { return nil }
+        var next = list
+        next.insert(next.remove(at: source), at: dest)
+        return next
+    }
+
+    /// Resolves a SwiftUI `List.onMove` drop within `shown` against `list`, preserving any pinned keys
+    /// not currently visible in `shown`. Returns `nil` for no-op or out-of-bounds drops.
+    nonisolated static func moved(_ list: [String], in shown: [String], from offsets: IndexSet, to destination: Int) -> [String]? {
+        guard offsets.count == 1, let source = offsets.first, shown.indices.contains(source) else { return nil }
+        let landing = destination > source ? destination - 1 : destination
+        guard landing != source, shown.indices.contains(landing) else { return nil }
+        return moved(list, from: shown[source], to: shown[landing])
+    }
+
+    /// Steps `key` by `step` (`-1` up, `1` down) within `shown` against `list`, preserving any pinned keys
+    /// not currently visible in `shown`. Returns `nil` at boundaries or when `key` is absent.
+    nonisolated static func stepped(_ list: [String], in shown: [String], key: String, by step: Int) -> [String]? {
+        guard step != 0, let at = shown.firstIndex(of: key), shown.indices.contains(at + step) else { return nil }
+        return moved(list, from: key, to: shown[at + step])
+    }
+
+    /// Reorders a pinned session by moving `from` to `target`'s place, persisting via `PUT /api/v1/pins`
+    /// with optimistic update, serialized writes, and rollback on failure (#26887).
+    @discardableResult
+    func movePin(session from: String, to target: String) -> Bool {
+        guard let next = Self.moved(pins.sessions, from: from, to: target) else { return false }
+        updatePins { $0.sessions = next }
+        return true
+    }
+
+    /// Reorders a pinned session from a SwiftUI `List.onMove` gesture over `shown` (defaults to all pinned sessions).
+    @discardableResult
+    func movePin(fromOffsets offsets: IndexSet, toOffset destination: Int, in shown: [String]? = nil) -> Bool {
+        guard let next = Self.moved(pins.sessions, in: shown ?? pins.sessions, from: offsets, to: destination) else { return false }
+        updatePins { $0.sessions = next }
+        return true
+    }
+
+    /// Steps a pinned session up (`by` -1) or down (`by` 1) within `shown` (defaults to all pinned sessions).
+    @discardableResult
+    func stepPin(session key: String, by step: Int, in shown: [String]? = nil) -> Bool {
+        guard let next = Self.stepped(pins.sessions, in: shown ?? pins.sessions, key: key, by: step) else { return false }
+        updatePins { $0.sessions = next }
+        return true
+    }
 
     /// A space was renamed: its pin and mute follow the new name.
     func renameSpace(_ old: String, to new: String) {
@@ -148,7 +199,9 @@ import PersonaWire
         self[keyPath: saves].rev += 1
         self[keyPath: saves].out += 1
         let rev = self[keyPath: saves].rev, api = deps.api
-        Task {
+        let previous = self[keyPath: saves].tail
+        let task = Task {
+            await previous?.value
             var error: Error?
             do {
                 if let api = api() { try await send(api, p) }
@@ -158,10 +211,12 @@ import PersonaWire
             if let error { s.failure = error } else if rev > s.acceptedRev { s.accepted = p; s.acceptedRev = rev }
             let failed = s.out == 0 && s.acceptedRev != s.rev ? s.failure : nil
             if failed != nil { s.acceptedRev = s.rev; s.failure = nil }
+            if s.out == 0 { s.tail = nil }
             self[keyPath: saves] = s
             guard let failed else { return }
             withAnimation(Theme.Motion.standard) { self[keyPath: list] = s.accepted }
             deps.report(NotSaved(what: what, cause: failed))
         }
+        self[keyPath: saves].tail = task
     }
 }

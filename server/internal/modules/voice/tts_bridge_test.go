@@ -76,6 +76,7 @@ func TestTTSBridgeOrderedPlaybackAndResampling(t *testing.T) {
 			httpClient: srv.Client(),
 		}),
 		outputRate: 24000,
+		chunker:    ttsChunkerConfig{secondMinUnits: 1, laterMinUnits: 1}, // one piece per sentence
 		onFrame: func(gen uint64, pcm []byte) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -382,25 +383,27 @@ func TestTTSBridgeCancelMidStreamWithCallerMutex(t *testing.T) {
 	}
 }
 
-func TestTTSBridgeSkipsFailedPieceAndContinues(t *testing.T) {
+func TestTTSBridgeReportsFailedPiecesAndContinues(t *testing.T) {
 	secretKey := "sk-never-leak-this-key"
-	var count atomic.Int32
+	var firstSends atomic.Int32
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := count.Add(1)
-		switch n {
-		case 1:
-			// Piece 1: 503 JSON error echoing the key (must be scrubbed).
+		var req ttsSpeechRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch {
+		case strings.HasPrefix(req.Input, "First"):
+			// Piece 1: 503 JSON error echoing the key (must be scrubbed), on every send.
+			firstSends.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"error":{"message":"backend down for ` + secretKey + `"}}`))
-		case 2:
+		case strings.HasPrefix(req.Input, "Second"):
 			// Piece 2: succeeds with 1 frame at 16 kHz (640 B).
 			w.Header().Set("Content-Type", "audio/pcm")
 			w.Header().Set("X-Audio-Sample-Rate", "16000")
 			_, _ = w.Write(buildTestPCM(320, 200))
-		case 3:
-			// Piece 3: breaks mid-stream.
+		case strings.HasPrefix(req.Input, "Third"):
+			// Piece 3: breaks mid-stream after some audio (not resent: it would repeat that audio).
 			w.Header().Set("Content-Type", "audio/pcm")
 			w.Header().Set("X-Audio-Sample-Rate", "16000")
 			w.Header().Set("Content-Length", "4096")
@@ -435,7 +438,9 @@ func TestTTSBridgeSkipsFailedPieceAndContinues(t *testing.T) {
 			httpClient: srv.Client(),
 		}),
 		outputRate:      16000,
-		disablePrefetch: true, // deterministic request sequence for scripted 1..4 failures
+		disablePrefetch: true,                                                  // deterministic request sequence
+		chunker:         ttsChunkerConfig{secondMinUnits: 1, laterMinUnits: 1}, // one piece per sentence
+		retryBackoff:    10 * time.Millisecond,
 		onFrame: func(_ uint64, pcm []byte) {
 			mu.Lock()
 			frames = append(frames, pcm)
@@ -472,8 +477,14 @@ func TestTTSBridgeSkipsFailedPieceAndContinues(t *testing.T) {
 	if len(gotErrs) != 2 {
 		t.Fatalf("expected 2 reported piece errors, got %d: %v", len(gotErrs), gotErrs)
 	}
-	if !strings.Contains(gotErrs[0].Error(), "HTTP 503") {
-		t.Fatalf("first error = %v, want HTTP 503", gotErrs[0])
+	if !strings.Contains(gotErrs[0].Error(), "HTTP 503") || !strings.Contains(gotErrs[0].Error(), "not spoken after 2 sends") {
+		t.Fatalf("first error = %v, want HTTP 503 not spoken after 2 sends", gotErrs[0])
+	}
+	if n := firstSends.Load(); n != 2 {
+		t.Fatalf("piece 1 sent %d times, want 2 (one resend)", n)
+	}
+	if !strings.Contains(gotErrs[1].Error(), "cut short after") {
+		t.Fatalf("second error = %v, want piece 3 cut short", gotErrs[1])
 	}
 	for _, err := range gotErrs {
 		if strings.Contains(err.Error(), secretKey) {
@@ -711,15 +722,18 @@ func TestTTSBridgeCloseLeavesNoGoroutines(t *testing.T) {
 	}
 }
 
-func TestTTSBridgeHeaderTimeoutSkipsPieceAndPlaysNext(t *testing.T) {
-	p1Disconnected := make(chan struct{}, 1)
+func TestTTSBridgeHeaderTimeoutResendsThenReportsAndPlaysNext(t *testing.T) {
+	p1Disconnected := make(chan struct{}, 2)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req ttsSpeechRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		if strings.Contains(req.Input, "Never") {
 			// Accept connection and request body, never write headers.
 			<-r.Context().Done()
-			p1Disconnected <- struct{}{}
+			select {
+			case p1Disconnected <- struct{}{}:
+			default:
+			}
 			return
 		}
 		w.Header().Set("Content-Type", "audio/pcm")
@@ -745,7 +759,8 @@ func TestTTSBridgeHeaderTimeoutSkipsPieceAndPlaysNext(t *testing.T) {
 			idleTimeout:   2 * time.Second,
 			httpClient:    srv.Client(),
 		}),
-		outputRate: 16000,
+		outputRate:  16000,
+		waitPerUnit: -1,
 		onFrame: func(_ uint64, pcm []byte) {
 			mu.Lock()
 			frames = append(frames, pcm)
@@ -784,8 +799,8 @@ func TestTTSBridgeHeaderTimeoutSkipsPieceAndPlaysNext(t *testing.T) {
 	gotFrames := slices.Clone(frames)
 	mu.Unlock()
 
-	if len(gotErrs) != 1 || !strings.Contains(gotErrs[0].Error(), "header timeout") {
-		t.Fatalf("pieceErrs = %v, want 1 header timeout error", gotErrs)
+	if len(gotErrs) != 1 || !strings.Contains(gotErrs[0].Error(), "header timeout") || !strings.Contains(gotErrs[0].Error(), "not spoken after 2 sends") {
+		t.Fatalf("pieceErrs = %v, want 1 header timeout error after 2 sends", gotErrs)
 	}
 	if len(gotFrames) != 1 || len(gotFrames[0]) != 640 {
 		t.Fatalf("got %d frames (want 1 frame of 640 B from piece 2)", len(gotFrames))
@@ -1124,5 +1139,826 @@ func TestTTSBridgeEnqueueTurnQueuesInOrderAndCancelsAll(t *testing.T) {
 	}
 	if b.Active() {
 		t.Fatal("bridge should not be active after Cancel()")
+	}
+}
+
+// slowTTS is a fake speech endpoint shaped like a measured self-hosted voice: it synthesizes one
+// request at a time (a third concurrent request gets HTTP 429), takes ratio x the audio's length to
+// do it, and answers the whole piece at once when done, or clause by clause when asked to stream.
+// Audio is 22050 Hz PCM16 named only in Content-Type.
+type slowTTS struct {
+	ratio    float64       // synthesis time / audio time
+	perRune  time.Duration // audio per character
+	whole    bool          // answer whole pieces even when asked to stream
+	noAnswer func(input string, send int) bool
+
+	mu        sync.Mutex
+	busyUntil time.Time
+	queued    int
+	sends     map[string]int
+	answered  []string
+	streamed  int
+	refused   int
+}
+
+const slowTTSRate = 22050
+
+func (s *slowTTS) handler(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/audio/speech" {
+			http.NotFound(w, r) // other local software may probe the test port
+			return
+		}
+		var req struct {
+			Input  string `json:"input"`
+			Stream bool   `json:"stream"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode speech request: %v", err)
+			return
+		}
+		s.mu.Lock()
+		if s.sends == nil {
+			s.sends = map[string]int{}
+		}
+		s.sends[req.Input]++
+		send := s.sends[req.Input]
+		if s.queued >= 2 {
+			s.refused++
+			s.mu.Unlock()
+			w.Header().Set("Retry-After", "0")
+			http.Error(w, `{"error":"busy"}`, http.StatusTooManyRequests)
+			return
+		}
+		s.queued++
+		runes := []rune(req.Input)
+		audio := time.Duration(len(runes)) * s.perRune
+		synth := time.Duration(float64(audio) * s.ratio)
+		start := time.Now()
+		if s.busyUntil.After(start) {
+			start = s.busyUntil
+		}
+		s.busyUntil = start.Add(synth) // the endpoint keeps working even if the caller gives up
+		if req.Stream {
+			s.streamed++
+		}
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			s.queued--
+			s.mu.Unlock()
+		}()
+		if s.noAnswer != nil && s.noAnswer(req.Input, send) {
+			<-r.Context().Done()
+			return
+		}
+		samples := int(audio.Seconds() * slowTTSRate)
+		pcm := make([]byte, samples*2)
+		for i := range samples {
+			binary.LittleEndian.PutUint16(pcm[i*2:], uint16(1000))
+		}
+		wait := func(until time.Time) bool {
+			select {
+			case <-time.After(time.Until(until)):
+				return true
+			case <-r.Context().Done():
+				return false
+			}
+		}
+		w.Header().Set("Content-Type", "audio/L16; rate=22050; channels=1")
+		if !req.Stream || s.whole {
+			if !wait(start.Add(synth)) {
+				return
+			}
+			_, _ = w.Write(pcm)
+			s.mu.Lock()
+			s.answered = append(s.answered, req.Input)
+			s.mu.Unlock()
+			return
+		}
+		// Streaming: three clauses, each sent when synthesized.
+		flusher, _ := w.(http.Flusher)
+		for part := 1; part <= 3; part++ {
+			if !wait(start.Add(synth * time.Duration(part) / 3)) {
+				return
+			}
+			lo, hi := (samples*(part-1)/3)*2, (samples*part/3)*2
+			_, _ = w.Write(pcm[lo:hi])
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		s.mu.Lock()
+		s.answered = append(s.answered, req.Input)
+		s.mu.Unlock()
+	}
+}
+
+// ttsPlayout replays frame arrival times through a phone that starts playing lead after the first
+// frame and then plays in real time: it returns the wait before the first frame (from start) and
+// every stall (playback ran dry until the next frame arrived).
+func ttsPlayout(start time.Time, arrivals []time.Time, lead time.Duration) (firstWait time.Duration, stalls []time.Duration) {
+	if len(arrivals) == 0 {
+		return 0, nil
+	}
+	firstWait = arrivals[0].Sub(start)
+	playEnd := arrivals[0].Add(lead)
+	for _, at := range arrivals {
+		if at.After(playEnd) {
+			stalls = append(stalls, at.Sub(playEnd))
+			playEnd = at
+		}
+		playEnd = playEnd.Add(ttsFrameDurationMs * time.Millisecond)
+	}
+	return firstWait, stalls
+}
+
+const slowTTSReply = "好的，我来看一下。这个任务刚才已经交给另一台电脑上的助手了。它正在跑测试，大概还要几分钟。" +
+	"跑完以后我会告诉你结果。如果有失败的地方，我也会把原因说清楚。你还有别的事情要我做吗？"
+
+// runSlowTTSTurn speaks slowTTSReply through a bridge against s and returns frame arrival times,
+// piece errors and the bridge's log.
+func runSlowTTSTurn(t *testing.T, srv *httptest.Server, cfg ttsBridgeConfig) (start time.Time, arrivals []time.Time, pieceErrs []error, logs []string) {
+	t.Helper()
+	return runSlowTTSText(t, srv, cfg, slowTTSReply)
+}
+
+// runSlowTTSText is runSlowTTSTurn for any text.
+func runSlowTTSText(t *testing.T, srv *httptest.Server, cfg ttsBridgeConfig, text string) (start time.Time, arrivals []time.Time, pieceErrs []error, logs []string) {
+	t.Helper()
+	var mu sync.Mutex
+	doneCh := make(chan ttsDoneEvent, 1)
+	if cfg.client == nil {
+		cfg.client = newTTSClient(ttsClientConfig{speechURL: srv.URL + "/v1/audio/speech", httpClient: srv.Client()})
+	}
+	cfg.outputRate = 24000
+	cfg.onFrame = func(_ uint64, pcm []byte) {
+		mu.Lock()
+		arrivals = append(arrivals, time.Now())
+		mu.Unlock()
+	}
+	cfg.onError = func(_ uint64, err error) {
+		mu.Lock()
+		pieceErrs = append(pieceErrs, err)
+		mu.Unlock()
+	}
+	cfg.onDone = func(gen uint64, cancelled bool, err error) {
+		doneCh <- ttsDoneEvent{gen: gen, cancelled: cancelled, err: err}
+	}
+	cfg.logf = func(format string, args ...any) {
+		mu.Lock()
+		logs = append(logs, fmt.Sprintf(format, args...))
+		mu.Unlock()
+	}
+	b := newTTSBridge(cfg)
+	defer b.Close()
+	start = time.Now()
+	gen := b.StartTurn("voice-a")
+	// The model's text streams in a few characters at a time (the chunker sees partial sentences).
+	runes := []rune(text)
+	for i := 0; i < len(runes); i += 3 {
+		b.Feed(gen, string(runes[i:min(i+3, len(runes))]))
+	}
+	b.EndText(gen)
+	if done := waitDone(t, doneCh, 60*time.Second); done.cancelled {
+		t.Fatalf("turn cancelled: %+v", done)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return start, slices.Clone(arrivals), slices.Clone(pieceErrs), slices.Clone(logs)
+}
+
+// slowTTSSpoken checks that every character of the reply was answered in order, exactly once.
+func slowTTSSpoken(t *testing.T, s *slowTTS) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	want := strings.Join(strings.Fields(slowTTSReply), "")
+	if got := strings.Join(s.answered, ""); strings.Join(strings.Fields(got), "") != want {
+		t.Fatalf("answered text = %q, want the whole reply in order %q", got, want)
+	}
+}
+
+func TestTTSBridgeSlowEndpointPlaysWithoutStalls(t *testing.T) {
+	const perRune = 20 * time.Millisecond // a scaled-down voice: about 2 s of audio for this reply
+	const lead = 100 * time.Millisecond   // the phone starts playing this long after the first frame
+	const bound = 150 * time.Millisecond  // longest stall allowed once playback started
+
+	for _, tc := range []struct {
+		name       string
+		ratio      float64
+		whole      bool
+		wantNoHold bool // fast enough that each later piece arrives before playback catches up
+	}{
+		{"whole pieces, slower than real time", 1.3, true, false},
+		{"whole pieces, faster than real time", 0.7, true, false},
+		{"streamed clauses, slower than real time", 1.3, false, false},
+		{"streamed clauses, much faster than real time", 0.2, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &slowTTS{ratio: tc.ratio, perRune: perRune, whole: tc.whole}
+			srv := httptest.NewServer(s.handler(t))
+			defer srv.Close()
+			t.Cleanup(func() {
+				ttsSpeeds.Lock()
+				clear(ttsSpeeds.m)
+				ttsSpeeds.Unlock()
+			})
+			// Call 1 meets the endpoint for the first time: its first piece plays at once, then at
+			// most one pause while the rest pre-rolls. Call 2 knows the endpoint's speed: one wait
+			// up front, then no stall.
+			for call, maxLong := range []int{1, 0} {
+				s.mu.Lock()
+				s.answered, s.sends = nil, nil
+				s.mu.Unlock()
+				start, arrivals, errs, logs := runSlowTTSTurn(t, srv, ttsBridgeConfig{
+					client:      newTTSClient(ttsClientConfig{speechURL: srv.URL + "/v1/audio/speech", httpClient: srv.Client()}),
+					sharedSpeed: true,
+				})
+				if len(errs) != 0 {
+					t.Fatalf("call %d: piece errors: %v", call+1, errs)
+				}
+				slowTTSSpoken(t, s)
+				wantAudio := time.Duration(len([]rune(strings.Join(strings.Fields(slowTTSReply), "")))) * perRune
+				if got := time.Duration(len(arrivals)) * 20 * time.Millisecond; got < wantAudio-100*time.Millisecond || got > wantAudio+200*time.Millisecond {
+					t.Fatalf("call %d: got %v of audio, want about %v (rate from Content-Type)", call+1, got, wantAudio)
+				}
+				firstWait, stalls := ttsPlayout(start, arrivals, lead)
+				var long []time.Duration
+				for _, st := range stalls {
+					if st > bound {
+						long = append(long, st)
+					}
+				}
+				if len(long) > maxLong {
+					t.Fatalf("call %d: playback stalled %v after starting (first audio after %v, at most %d allowed); log: %q", call+1, long, firstWait, maxLong, logs)
+				}
+				if tc.wantNoHold {
+					if held := heldMS(t, logs); len(held) != 1 || held[0] != 0 || len(stalls) != 0 {
+						t.Fatalf("call %d: held %v ms, stalls %v: a fast endpoint must play at once; log %q", call+1, held, stalls, logs)
+					}
+				}
+				t.Logf("call %d, ratio %.1f: first audio after %v, stalls %v, log %q", call+1, tc.ratio, firstWait, stalls, logs)
+			}
+			if s.refused > 0 {
+				t.Fatalf("the endpoint refused %d requests as busy: more than one piece was queued ahead", s.refused)
+			}
+			if s.streamed == 0 {
+				t.Fatal("no request asked the endpoint to stream")
+			}
+		})
+	}
+}
+
+func TestTTSBridgeQueuedPieceIsNotTimedOutWhileItsPredecessorSynthesizes(t *testing.T) {
+	// Piece 2 is sent ahead while piece 1 streams, so it waits in the endpoint's queue for most of
+	// piece 1's synthesis. That wait must not count against its first-audio limit.
+	s := &slowTTS{ratio: 1.0, perRune: 40 * time.Millisecond}
+	srv := httptest.NewServer(s.handler(t))
+	defer srv.Close()
+	var mu sync.Mutex
+	var errs []error
+	frames := 0
+	doneCh := make(chan ttsDoneEvent, 1)
+	b := newTTSBridge(ttsBridgeConfig{
+		client: newTTSClient(ttsClientConfig{
+			speechURL:     srv.URL + "/v1/audio/speech",
+			headerTimeout: 600 * time.Millisecond,
+			httpClient:    srv.Client(),
+		}),
+		outputRate:     24000,
+		disablePreroll: true,
+		waitPerUnit:    -1,
+		onFrame: func(uint64, []byte) {
+			mu.Lock()
+			frames++
+			mu.Unlock()
+		},
+		onError: func(_ uint64, err error) {
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
+		},
+		onDone: func(gen uint64, cancelled bool, err error) {
+			doneCh <- ttsDoneEvent{gen: gen, cancelled: cancelled, err: err}
+		},
+	})
+	defer b.Close()
+	gen := b.StartTurn("voice-a")
+	// Piece 1: 19 characters, 0.76 s to synthesize in three clauses; piece 2 is sent ahead at piece 1's
+	// first clause (0.25 s) and its first clause comes 0.76 s after that but only 0.25 s after piece 1
+	// finished. A 0.6 s limit counted from sending would drop it.
+	b.Feed(gen, "第一段话说得比较长一些好让它花点时间。第二段话也说得比较长一些让它排在后面。")
+	b.EndText(gen)
+	if done := waitDone(t, doneCh, 10*time.Second); done.cancelled || done.err != nil {
+		t.Fatalf("turn ended with %+v, piece errors %v", done, errs)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(errs) != 0 {
+		t.Fatalf("piece errors %v: a queued piece was timed out", errs)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.answered) != 2 {
+		t.Fatalf("answered %d pieces, want 2", len(s.answered))
+	}
+	for in, n := range s.sends {
+		if n != 1 {
+			t.Fatalf("piece %q sent %d times, want once", in, n)
+		}
+	}
+}
+
+func TestTTSBridgeResendsPieceThatTimedOut(t *testing.T) {
+	// The endpoint never answers the second piece's first send; the bridge must send it again and
+	// speak it, never skipping its text.
+	s := &slowTTS{ratio: 0.5, perRune: 10 * time.Millisecond, noAnswer: func(in string, send int) bool {
+		return strings.Contains(in, "第二句") && send == 1
+	}}
+	srv := httptest.NewServer(s.handler(t))
+	defer srv.Close()
+	var mu sync.Mutex
+	var errs []error
+	var logs []string
+	doneCh := make(chan ttsDoneEvent, 1)
+	b := newTTSBridge(ttsBridgeConfig{
+		client: newTTSClient(ttsClientConfig{
+			speechURL:     srv.URL + "/v1/audio/speech",
+			headerTimeout: 400 * time.Millisecond,
+			httpClient:    srv.Client(),
+		}),
+		outputRate:  24000,
+		waitPerUnit: -1,
+		onError: func(_ uint64, err error) {
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
+		},
+		onDone: func(gen uint64, cancelled bool, err error) {
+			doneCh <- ttsDoneEvent{gen: gen, cancelled: cancelled, err: err}
+		},
+		logf: func(format string, args ...any) {
+			mu.Lock()
+			logs = append(logs, fmt.Sprintf(format, args...))
+			mu.Unlock()
+		},
+	})
+	defer b.Close()
+	gen := b.StartTurn("voice-a")
+	b.Feed(gen, "第一句先说出来，好吗。第二句会第一次超时但是不能丢。第三句照常说完。")
+	b.EndText(gen)
+	if done := waitDone(t, doneCh, 10*time.Second); done.cancelled || done.err != nil {
+		t.Fatalf("turn ended with %+v, piece errors %v", done, errs)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(errs) != 0 {
+		t.Fatalf("piece errors %v, want none: the timed-out piece must be sent again", errs)
+	}
+	s.mu.Lock()
+	answered := strings.Join(s.answered, "")
+	s.mu.Unlock()
+	if !strings.Contains(answered, "第二句会第一次超时但是不能丢") {
+		t.Fatalf("answered %q: the timed-out piece's text was dropped", answered)
+	}
+	resent := false
+	for _, l := range logs {
+		if strings.Contains(l, "sending it again") {
+			resent = true
+		}
+		if strings.Contains(l, "第") {
+			t.Fatalf("log line carries speech text: %q", l)
+		}
+	}
+	if !resent {
+		t.Fatalf("no resend logged: %q", logs)
+	}
+}
+
+func TestTTSBridgeReportsPieceThatNeverAnswers(t *testing.T) {
+	s := &slowTTS{ratio: 0.5, perRune: 10 * time.Millisecond, noAnswer: func(in string, _ int) bool {
+		return strings.Contains(in, "第二句")
+	}}
+	srv := httptest.NewServer(s.handler(t))
+	defer srv.Close()
+	var mu sync.Mutex
+	var errs []error
+	doneCh := make(chan ttsDoneEvent, 1)
+	b := newTTSBridge(ttsBridgeConfig{
+		client: newTTSClient(ttsClientConfig{
+			speechURL:     srv.URL + "/v1/audio/speech",
+			headerTimeout: 300 * time.Millisecond,
+			httpClient:    srv.Client(),
+		}),
+		outputRate:  24000,
+		waitPerUnit: -1,
+		onError: func(_ uint64, err error) {
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
+		},
+		onDone: func(gen uint64, cancelled bool, err error) {
+			doneCh <- ttsDoneEvent{gen: gen, cancelled: cancelled, err: err}
+		},
+	})
+	defer b.Close()
+	gen := b.StartTurn("voice-a")
+	b.Feed(gen, "第一句先说出来，好吗。第二句永远等不到回答。第三句照常说完。")
+	b.EndText(gen)
+	done := waitDone(t, doneCh, 10*time.Second)
+	if done.cancelled || done.err == nil {
+		t.Fatalf("turn ended with %+v, want the unspoken piece as its error", done)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "not spoken after 2 sends") || !strings.Contains(errs[0].Error(), "header timeout") {
+		t.Fatalf("piece errors %v, want one piece not spoken after 2 sends", errs)
+	}
+	if strings.Contains(errs[0].Error(), "第") {
+		t.Fatalf("error carries speech text: %v", errs[0])
+	}
+	s.mu.Lock()
+	answered := strings.Join(s.answered, "")
+	s.mu.Unlock()
+	if !strings.Contains(answered, "第三句照常说完") {
+		t.Fatalf("answered %q: the piece after the failed one was not spoken", answered)
+	}
+}
+
+func TestTTSBridgeReplyLanguageDetectionAndCarryOver(t *testing.T) {
+	type capturedReq struct {
+		input   string
+		hasLang bool
+		lang    string
+	}
+	var mu sync.Mutex
+	var got []capturedReq
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/audio/speech" {
+			http.NotFound(w, r)
+			return
+		}
+		var raw map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		input, _ := raw["input"].(string)
+		langVal, hasLang := raw["language"]
+		langStr, _ := langVal.(string)
+		mu.Lock()
+		got = append(got, capturedReq{input: input, hasLang: hasLang, lang: langStr})
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "audio/pcm")
+		w.Header().Set("X-Audio-Sample-Rate", "24000")
+		_, _ = w.Write(make([]byte, 960))
+	}))
+	defer srv.Close()
+
+	takeReqs := func() []capturedReq {
+		mu.Lock()
+		defer mu.Unlock()
+		out := slices.Clone(got)
+		got = nil
+		return out
+	}
+
+	doneCh := make(chan ttsDoneEvent, 8)
+	b := newTTSBridge(ttsBridgeConfig{
+		client: newTTSClient(ttsClientConfig{
+			speechURL:  srv.URL + "/v1/audio/speech",
+			httpClient: srv.Client(),
+		}),
+		outputRate:     24000,
+		disablePreroll: true,
+		chunker:        ttsChunkerConfig{secondMinUnits: 1, laterMinUnits: 1},
+		onDone: func(gen uint64, cancelled bool, err error) {
+			doneCh <- ttsDoneEvent{gen: gen, cancelled: cancelled, err: err}
+		},
+	})
+	defer b.Close()
+
+	// 1. English-only reply on a fresh call leaves language undecided and omits the field.
+	g1 := b.EnqueueTurn("voice-a")
+	b.Feed(g1, "Hello, everything looks good.")
+	b.EndText(g1)
+	if ev := waitDone(t, doneCh, 3*time.Second); ev.err != nil || ev.cancelled {
+		t.Fatalf("english turn done = %+v", ev)
+	}
+	reqs := takeReqs()
+	if len(reqs) != 1 || reqs[0].hasLang {
+		t.Fatalf("english-only reply reqs = %+v, want 1 req without language key", reqs)
+	}
+
+	// 2. Japanese reply containing a kanji-only piece ("確認完了。") carries "ja" on every piece.
+	g2 := b.EnqueueTurn("voice-a")
+	b.Feed(g2, "わかりました、すぐに対応します。")
+	b.Feed(g2, "確認完了。")
+	b.EndText(g2)
+	if ev := waitDone(t, doneCh, 3*time.Second); ev.err != nil || ev.cancelled {
+		t.Fatalf("japanese turn done = %+v", ev)
+	}
+	reqs = takeReqs()
+	if len(reqs) < 2 {
+		t.Fatalf("japanese turn sent %d pieces, want >= 2: %+v", len(reqs), reqs)
+	}
+	foundKanjiOnly := false
+	for _, r := range reqs {
+		if !r.hasLang || r.lang != "ja" {
+			t.Fatalf("japanese reply piece %q carried hasLang=%v lang=%q, want ja", r.input, r.hasLang, r.lang)
+		}
+		if r.input == "確認完了。" {
+			foundKanjiOnly = true
+		}
+	}
+	if !foundKanjiOnly {
+		t.Fatalf("expected kanji-only piece in japanese reply, got %+v", reqs)
+	}
+
+	// 3. English-only and non-Han replies after a Japanese turn have no Han characters, so they
+	// do not inherit "ja" and omit the language field.
+	g3a := b.EnqueueTurn("voice-a")
+	b.Feed(g3a, "Sure, here is the weather for today.")
+	b.EndText(g3a)
+	if ev := waitDone(t, doneCh, 3*time.Second); ev.err != nil || ev.cancelled {
+		t.Fatalf("english-after-ja turn done = %+v", ev)
+	}
+	reqs = takeReqs()
+	if len(reqs) != 1 || reqs[0].hasLang {
+		t.Fatalf("english-after-ja reqs = %+v, want language omitted (no Han chars)", reqs)
+	}
+
+	g3b := b.EnqueueTurn("voice-a")
+	b.Feed(g3b, "2026!")
+	b.EndText(g3b)
+	if ev := waitDone(t, doneCh, 3*time.Second); ev.err != nil || ev.cancelled {
+		t.Fatalf("digits-after-ja turn done = %+v", ev)
+	}
+	reqs = takeReqs()
+	if len(reqs) != 1 || reqs[0].hasLang {
+		t.Fatalf("digits-after-ja reqs = %+v, want language omitted (no Han chars)", reqs)
+	}
+
+	// 4. New turn whose first piece is kanji-only and short (< 8 Han, no kana) reuses previous turn's "ja".
+	g3 := b.EnqueueTurn("voice-a")
+	b.Feed(g3, "了解。")
+	b.EndText(g3)
+	if ev := waitDone(t, doneCh, 3*time.Second); ev.err != nil || ev.cancelled {
+		t.Fatalf("undecided turn done = %+v", ev)
+	}
+	reqs = takeReqs()
+	if len(reqs) != 1 || !reqs[0].hasLang || reqs[0].lang != "ja" {
+		t.Fatalf("undecided follow-up reqs = %+v, want language=ja inherited from previous turn", reqs)
+	}
+
+	// 5. Chinese reply right after Japanese (>= 8 Han, no kana) switches to "zh".
+	g4 := b.EnqueueTurn("voice-a")
+	b.Feed(g4, "好的，我马上帮你查一下，结果已经出来了。")
+	b.EndText(g4)
+	if ev := waitDone(t, doneCh, 3*time.Second); ev.err != nil || ev.cancelled {
+		t.Fatalf("chinese turn done = %+v", ev)
+	}
+	reqs = takeReqs()
+	if len(reqs) == 0 {
+		t.Fatal("expected Chinese turn requests")
+	}
+	for _, r := range reqs {
+		if !r.hasLang || r.lang != "zh" {
+			t.Fatalf("chinese reply piece %q carried hasLang=%v lang=%q, want zh", r.input, r.hasLang, r.lang)
+		}
+	}
+
+	// 6. English-only reply after Chinese still omits language (no Han chars).
+	g5a := b.EnqueueTurn("voice-a")
+	b.Feed(g5a, "All checks passed.")
+	b.EndText(g5a)
+	if ev := waitDone(t, doneCh, 3*time.Second); ev.err != nil || ev.cancelled {
+		t.Fatalf("english-after-zh turn done = %+v", ev)
+	}
+	reqs = takeReqs()
+	if len(reqs) != 1 || reqs[0].hasLang {
+		t.Fatalf("english-after-zh reqs = %+v, want language omitted (no Han chars)", reqs)
+	}
+
+	// 7. Short undecided kanji-only turn after Chinese reuses "zh".
+	g5 := b.EnqueueTurn("voice-a")
+	b.Feed(g5, "好的。")
+	b.EndText(g5)
+	if ev := waitDone(t, doneCh, 3*time.Second); ev.err != nil || ev.cancelled {
+		t.Fatalf("chinese follow-up done = %+v", ev)
+	}
+	reqs = takeReqs()
+	if len(reqs) != 1 || !reqs[0].hasLang || reqs[0].lang != "zh" {
+		t.Fatalf("chinese follow-up reqs = %+v, want language=zh", reqs)
+	}
+
+	// 8. Ideographic iteration mark ('々') also identifies Japanese.
+	g6 := b.EnqueueTurn("voice-a")
+	b.Feed(g6, "人々。")
+	b.EndText(g6)
+	if ev := waitDone(t, doneCh, 3*time.Second); ev.err != nil || ev.cancelled {
+		t.Fatalf("iteration-mark turn done = %+v", ev)
+	}
+	reqs = takeReqs()
+	if len(reqs) != 1 || !reqs[0].hasLang || reqs[0].lang != "ja" {
+		t.Fatalf("iteration-mark reqs = %+v, want language=ja", reqs)
+	}
+}
+
+func TestTTSBridgeDropsLanguageAfter400AndRetriesOnce(t *testing.T) {
+	var mu sync.Mutex
+	var langs []string
+	var hasLangKeys []bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/audio/speech" {
+			http.NotFound(w, r)
+			return
+		}
+		var raw map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		langVal, hasKey := raw["language"]
+		langStr, _ := langVal.(string)
+		mu.Lock()
+		hasLangKeys = append(hasLangKeys, hasKey)
+		langs = append(langs, langStr)
+		mu.Unlock()
+
+		if hasKey {
+			http.Error(w, `{"error":"unsupported parameter: language"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "audio/pcm")
+		w.Header().Set("X-Audio-Sample-Rate", "24000")
+		_, _ = w.Write(make([]byte, 960))
+	}))
+	defer srv.Close()
+
+	var frames atomic.Int32
+	doneCh := make(chan ttsDoneEvent, 4)
+	b := newTTSBridge(ttsBridgeConfig{
+		client: newTTSClient(ttsClientConfig{
+			speechURL:  srv.URL + "/v1/audio/speech",
+			httpClient: srv.Client(),
+		}),
+		outputRate:     24000,
+		disablePreroll: true,
+		chunker:        ttsChunkerConfig{secondMinUnits: 1, laterMinUnits: 1},
+		onFrame: func(_ uint64, _ []byte) {
+			frames.Add(1)
+		},
+		onDone: func(gen uint64, cancelled bool, err error) {
+			doneCh <- ttsDoneEvent{gen: gen, cancelled: cancelled, err: err}
+		},
+	})
+	defer b.Close()
+
+	g1 := b.EnqueueTurn("voice-a")
+	b.Feed(g1, "わかりました。")
+	b.Feed(g1, "確認完了。")
+	b.EndText(g1)
+	if ev := waitDone(t, doneCh, 3*time.Second); ev.err != nil || ev.cancelled {
+		t.Fatalf("turn 1 done = %+v, want clean retry success", ev)
+	}
+	if frames.Load() < 2 {
+		t.Fatalf("frames = %d, want >= 2", frames.Load())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(langs, []string{"ja", "", ""}) || !slices.Equal(hasLangKeys, []bool{true, false, false}) {
+		t.Fatalf("langs=%q hasKey=%v, want [\"ja\" \"\" \"\"] / [true false false]", langs, hasLangKeys)
+	}
+}
+
+func TestTTSBridgeNoLanguageSwitchOmitsLanguage(t *testing.T) {
+	var mu sync.Mutex
+	var sawLangKey bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/audio/speech" {
+			http.NotFound(w, r)
+			return
+		}
+		var raw map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&raw)
+		if _, ok := raw["language"]; ok {
+			mu.Lock()
+			sawLangKey = true
+			mu.Unlock()
+		}
+		w.Header().Set("Content-Type", "audio/pcm")
+		w.Header().Set("X-Audio-Sample-Rate", "24000")
+		_, _ = w.Write(make([]byte, 960))
+	}))
+	defer srv.Close()
+
+	doneCh := make(chan ttsDoneEvent, 2)
+	b := newTTSBridge(ttsBridgeConfig{
+		client: newTTSClient(ttsClientConfig{
+			speechURL:  srv.URL + "/v1/audio/speech",
+			noLanguage: true,
+			httpClient: srv.Client(),
+		}),
+		outputRate:     24000,
+		disablePreroll: true,
+		onDone: func(gen uint64, cancelled bool, err error) {
+			doneCh <- ttsDoneEvent{gen: gen, cancelled: cancelled, err: err}
+		},
+	})
+	defer b.Close()
+
+	g := b.EnqueueTurn("voice-a")
+	b.Feed(g, "わかりました、すぐに対応します。")
+	b.EndText(g)
+	if ev := waitDone(t, doneCh, 3*time.Second); ev.err != nil || ev.cancelled {
+		t.Fatalf("done = %+v", ev)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if sawLangKey {
+		t.Fatal("expected language key to be omitted when noLanguage is true")
+	}
+}
+
+func TestTTSBridgeLanguage422ThenEventStreamNoCrash(t *testing.T) {
+	// Regression test through the real ttsBridge goroutine: an endpoint that rejects "language"
+	// with 422 and answers "stream": true with text/event-stream must fall back cleanly to plain
+	// PCM without panicking inside send()'s goroutine.
+	type sent struct {
+		stream bool
+		lang   string
+	}
+	var mu sync.Mutex
+	var reqs []sent
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/audio/speech" {
+			http.NotFound(w, r)
+			return
+		}
+		var req ttsSpeechRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		reqs = append(reqs, sent{req.Stream, req.Language})
+		mu.Unlock()
+		if req.Language != "" {
+			http.Error(w, `{"detail":[{"loc":["body","language"],"msg":"extra fields not permitted"}]}`, http.StatusUnprocessableEntity)
+			return
+		}
+		if req.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {}\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "audio/pcm")
+		w.Header().Set("X-Audio-Sample-Rate", "24000")
+		_, _ = w.Write(buildTestPCM(480, 1))
+	}))
+	defer srv.Close()
+
+	var frames atomic.Int32
+	doneCh := make(chan ttsDoneEvent, 4)
+	b := newTTSBridge(ttsBridgeConfig{
+		client: newTTSClient(ttsClientConfig{
+			speechURL:  srv.URL + "/v1/audio/speech",
+			httpClient: srv.Client(),
+		}),
+		outputRate:     24000,
+		disablePreroll: true,
+		onFrame: func(_ uint64, _ []byte) {
+			frames.Add(1)
+		},
+		onDone: func(gen uint64, cancelled bool, err error) {
+			doneCh <- ttsDoneEvent{gen: gen, cancelled: cancelled, err: err}
+		},
+	})
+	defer b.Close()
+
+	g1 := b.EnqueueTurn("voice-a")
+	b.Feed(g1, "わかりました。")
+	b.EndText(g1)
+	if ev := waitDone(t, doneCh, 5*time.Second); ev.err != nil || ev.cancelled {
+		t.Fatalf("turn 1 done = %+v, want clean fallback without panic", ev)
+	}
+	g2 := b.EnqueueTurn("voice-a")
+	b.Feed(g2, "確認しました。")
+	b.EndText(g2)
+	if ev := waitDone(t, doneCh, 5*time.Second); ev.err != nil || ev.cancelled {
+		t.Fatalf("turn 2 done = %+v", ev)
+	}
+	if frames.Load() < 2 {
+		t.Fatalf("frames = %d, want >= 2", frames.Load())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []sent{{true, "ja"}, {true, ""}, {false, ""}, {false, ""}}
+	if !slices.Equal(reqs, want) {
+		t.Fatalf("reqs = %+v, want %+v", reqs, want)
 	}
 }

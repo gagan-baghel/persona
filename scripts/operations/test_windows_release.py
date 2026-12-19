@@ -2,6 +2,7 @@
 import copy
 import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -441,6 +442,104 @@ class WindowsGzipReleaseTests(unittest.TestCase):
         self.assertEqual(report["program"], "persona-link")
         self.assertEqual(report["binaries"]["persona-link.exe"]["sha256"], hashlib.sha256(self.binary).hexdigest())
         release.check_windows_artifacts(self.assets(), VERSION)
+
+    def test_manifest_hashing_works_without_file_digest_and_caps_decompressed_size(self):
+        self.program = "persona-node"
+        self.path = self.root / "persona-node-windows-amd64.exe.gz"
+        self.path.write_bytes(gzip.compress(self.binary, mtime=0))
+        self.outputs["node_check"] = {"version": VERSION, "os": "windows", "arch": "amd64", "program": "persona-node"}
+        latest = self.root / "latest.json"
+        file_entry = {"name": self.path.name, "sha256": hashlib.sha256(self.path.read_bytes()).hexdigest(),
+                      "binary_sha256": hashlib.sha256(self.binary).hexdigest()}
+        latest.write_text(json.dumps({"version": VERSION, "build": BUILD,
+                                      "nodes": {"persona-node": {"windows-amd64": file_entry}}}))
+        with patch.object(release.hashlib, "file_digest", side_effect=AttributeError("Python 3.9 has no file_digest"),
+                          create=True):
+            release.check_windows_artifacts(self.assets(), VERSION)
+        with patch.object(release, "MAX_BINARY_SIZE", len(self.binary) - 1):
+            with self.assertRaisesRegex(release.WindowsReleaseError, "size"):
+                release.check_gzip_manifest(self.path, "persona-node", "windows-amd64", VERSION, BUILD, latest)
+
+    def test_manifest_rejects_non_dict_root_and_null_nested_tables(self):
+        self.program = "persona-node"
+        self.path = self.root / "persona-node-windows-amd64.exe.gz"
+        self.path.write_bytes(gzip.compress(self.binary, mtime=0))
+        latest = self.root / "latest.json"
+        cases = (
+            ("persona-node", []),
+            ("persona-node", {"version": VERSION, "build": BUILD, "nodes": None}),
+            ("persona-node", {"version": VERSION, "build": BUILD, "nodes": {"persona-node": None}}),
+            ("personad", {"version": VERSION, "build": BUILD, "files": None}),
+        )
+        for program, payload in cases:
+            latest.write_text(json.dumps(payload))
+            with self.subTest(program=program, payload=payload), \
+                    self.assertRaises(release.WindowsReleaseError):
+                release.check_gzip_manifest(self.path, program, "windows-amd64", VERSION, BUILD, latest)
+
+    def test_main_redacts_unsupported_archive_suffix_without_traceback(self):
+        unsupported = self.root / "Persona-0.5.3-windows-amd64.tar.gz"
+        unsupported.write_bytes(b"wrong archive format")
+        result = subprocess.run([sys.executable, "-B", str(Path(release.__file__)),
+                                 "--archive", str(unsupported), "--version", VERSION, "--build", str(BUILD)],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Windows artifact must be a ZIP or .exe.gz", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn(str(self.root), result.stderr)
+
+    def test_corrupted_deflate_streams_raise_windows_release_error_and_redact_main(self):
+        good_gz = gzip.compress(self.binary, mtime=0)
+        corrupt_gz = good_gz[:10] + b"\xff\xff\xff\xff\xff\xff" + good_gz[-8:]
+        self.path.write_bytes(corrupt_gz)
+        with self.assertRaises(release.WindowsReleaseError):
+            release.inspect_gzip(self.path, "persona-link", "windows-amd64")
+
+        node_gz = self.root / "persona-node-windows-amd64.exe.gz"
+        node_gz.write_bytes(corrupt_gz)
+        latest = self.root / "latest.json"
+        latest.write_text(json.dumps({
+            "version": VERSION, "build": BUILD,
+            "nodes": {"persona-node": {"windows-amd64": {
+                "name": node_gz.name,
+                "sha256": hashlib.sha256(corrupt_gz).hexdigest(),
+                "binary_sha256": hashlib.sha256(self.binary).hexdigest(),
+            }}},
+        }))
+        with self.assertRaises(release.WindowsReleaseError):
+            release.check_gzip_manifest(node_gz, "persona-node", "windows-amd64", VERSION, BUILD, latest)
+
+        stderr = io.StringIO()
+        with patch.object(release.platform, "system", return_value="Windows"), \
+                patch.object(release.platform, "machine", return_value="AMD64"), \
+                patch.object(sys, "stderr", stderr), \
+                self.assertRaises(SystemExit) as exited:
+            release.main(["--archive", str(self.path), "--version", VERSION, "--build", str(BUILD)])
+        self.assertEqual(exited.exception.code, 1)
+        self.assertIn("Invalid Windows gzip executable", stderr.getvalue())
+        self.assertNotIn(str(self.root), stderr.getvalue())
+
+        corrupt_zip = self.root / f"Persona-{VERSION}-windows-amd64.zip"
+        with zipfile.ZipFile(corrupt_zip, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name in release.PROGRAMS:
+                archive.writestr(corrupt_zip.stem + "/" + name, pe_fixture(b"A" * 512))
+        raw = bytearray(corrupt_zip.read_bytes())
+        first_name_len = len(corrupt_zip.stem + "/" + release.PROGRAMS[0])
+        data_offset = 30 + first_name_len
+        raw[data_offset:data_offset + 6] = b"\xff\xff\xff\xff\xff\xff"
+        corrupt_zip.write_bytes(bytes(raw))
+        with self.assertRaises(release.WindowsReleaseError):
+            release.inspect_archive(corrupt_zip, VERSION)
+
+        stderr = io.StringIO()
+        with patch.object(release.platform, "system", return_value="Windows"), \
+                patch.object(release.platform, "machine", return_value="AMD64"), \
+                patch.object(sys, "stderr", stderr), \
+                self.assertRaises(SystemExit) as exited:
+            release.main(["--archive", str(corrupt_zip), "--version", VERSION, "--build", str(BUILD)])
+        self.assertEqual(exited.exception.code, 1)
+        self.assertIn("Invalid Windows ZIP archive", stderr.getvalue())
+        self.assertNotIn(str(self.root), stderr.getvalue())
 
 
 if __name__ == "__main__":

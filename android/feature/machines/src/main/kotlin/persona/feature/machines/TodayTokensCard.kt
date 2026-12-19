@@ -32,37 +32,9 @@ import persona.core.contracts.UsageTokens
 import persona.core.designsystem.JCard
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
-import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.pow
-import kotlin.math.round
 import kotlin.math.roundToInt
 
-/** Formats a token count with K / M / B suffixes up to 3 significant digits (matching iOS `TokenFormat.count`). */
-internal fun formatTokenCount(n: Long): String {
-    val magnitude = abs(n).toDouble()
-    val sign = if (n < 0) "-" else ""
-    if (magnitude < 1_000.0) return "$sign${abs(n)}"
-    val units = listOf(1e3 to "K", 1e6 to "M", 1e9 to "B")
-    var idx = units.indexOfLast { magnitude >= it.first }.coerceAtLeast(0)
-    while (true) {
-        val x = magnitude / units[idx].first
-        val digits = when {
-            x >= 100.0 -> 0
-            x >= 10.0 -> 1
-            else -> 2
-        }
-        val scale = 10.0.pow(digits)
-        val rounded = round(x * scale) / scale
-        if (rounded >= 1000.0 && idx + 1 < units.size) {
-            idx += 1
-            continue
-        }
-        val formatted = String.format(Locale.US, "%.${digits}f", rounded)
-            .let { s -> if ('.' in s) s.trimEnd('0').trimEnd('.') else s }
-        return "$sign$formatted${units[idx].second}"
-    }
-}
+internal fun formatTokenCount(n: Long): String = persona.core.contracts.TokenFormat.count(n)
 
 /**
  * Computes segment widths so small shares keep [minimum] while larger shares absorb the difference, keeping the total

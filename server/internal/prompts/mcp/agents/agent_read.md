@@ -1,4 +1,4 @@
-Read the recent conversation of one agent (from agents_list): the user's messages, what the agent said, tool calls in short form. `turns` = how many recent exchanges (default 2, max 10). Use it to answer the user's follow-ups about work an agent or task already did (its conclusion, a PR link, why it stopped) instead of asking the agent with agent_send, which makes it take another turn while the user waits (and a stopped agent takes no messages: it is read-only).{{template "shared/mcp_language" .}}
+{{if .Sota}}Read an Agent (agents_list); summary/final_only for results. Default 2 turns (max 10); page cuts via `offset`.{{else}}Read an agent's recent conversation (from agents_list; `turns` default 2, max 10). Keeps the newest; if cut, page by `offset`. Use `mode=final_only` or `summary` for conclusions/links.{{template "shared/mcp_language" .}}{{end}}
 
 ```json
 {
@@ -10,9 +10,23 @@ Read the recent conversation of one agent (from agents_list): the user's message
     },
     "session_id": {
       "type": "string",
-      "description": "full id or its first 8 characters"
+      "description": "{{if .Sota}}ID or 8-char prefix.{{else}}full id or 8-char prefix{{end}}"
     },
     "turns": {
+      "type": "integer"
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["full", "summary", "final_only"]
+    },
+    "include_tools": {
+      "type": "boolean",
+      "description": "Show tool calls/errors."
+    },
+    "max_bytes": {
+      "type": "integer"
+    },
+    "offset": {
       "type": "integer"
     }
   }

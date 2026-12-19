@@ -1,8 +1,8 @@
 {
-  "pin_mismatch": "The TLS public key fingerprint differs from pairing, so it isn’t that hub",
+  "pin_mismatch": "The TLS public key fingerprint differs from pairing, so it isn’t that server",
   "credentials_unreadable": "Can’t read the link credentials: {err}",
-  "refused": "The other hub doesn’t accept this hub’s link credentials (it may have unlinked). Link again",
-  "unpaired": "The other hub unlinked",
-  "no_endpoints": "No candidate addresses for the other hub",
-  "plain_not_allowed": "The other hub only has plaintext addresses, and none is in this hub’s mesh.plaintext.allow list"
+  "refused": "The other server doesn’t accept this server’s link credentials (it may have unlinked). Link again",
+  "unpaired": "The other server unlinked",
+  "no_endpoints": "No candidate addresses for the other server",
+  "plain_not_allowed": "The other server only has plaintext addresses, and none is in this server’s mesh.plaintext.allow list"
 }

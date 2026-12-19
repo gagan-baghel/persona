@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 )
 
 type routedFeedBody struct {
@@ -15,6 +17,7 @@ type routedFeedBody struct {
 	From      string `json:"from"`
 	Relay     string `json:"relay"`
 	Answer    string `json:"answer"`
+	Delivery  string `json:"delivery"`
 	MachineID string `json:"machine_id"`
 	SessionID string `json:"session_id"`
 }
@@ -139,7 +142,7 @@ func TestRelayedAcceptReplyWritesStructuredAnswer(t *testing.T) {
 		waitsForReview(t, s, f, todo.ID, "两种走法")
 		reviewTask(t, s, todo.ID, rolloutDecision())
 		a := askOf(s, todo.ID)
-		longReply := strings.Repeat("甲乙丙丁", 40) // 160 runes > answeredLineMax (120)
+		longReply := strings.Repeat("甲乙丙丁", 40) // 160 runes > cardanswer.LineMax (120)
 		if !s.acceptReply(context.Background(), "om_dec_reply", longReply, false, a.MessageID) {
 			t.Fatal("expected acceptReply to handle decision text reply")
 		}
@@ -147,7 +150,7 @@ func TestRelayedAcceptReplyWritesStructuredAnswer(t *testing.T) {
 		if b.Relay != routedRelay || b.From != "" {
 			t.Fatalf("expected relay=%q from=%q, got %+v", routedRelay, "", b)
 		}
-		if want := clip(oneLine(longReply), answeredLineMax); b.Answer != want {
+		if want := clip(oneLine(longReply), cardanswer.LineMax); b.Answer != want {
 			t.Fatalf("expected clipped answer %q (%d runes), got %q (%d runes)", want, utf8.RuneCountInString(want), b.Answer, utf8.RuneCountInString(b.Answer))
 		}
 		if !strings.Contains(b.Text, longReply) {

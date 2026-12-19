@@ -3,15 +3,15 @@
   "assistant_installing": "This assistant isn’t installed yet. Add the computer once it is",
   "computer_code": "{device} made a pairing code for the computer “{name}”",
   "computer_joining": "A new computer, “{name}”, wants to join. Open the app to confirm it’s yours",
-  "confirmed_computer": "This computer is already confirmed. To pair it again, make the code on the hub’s admin page or on the hub’s machine",
+  "confirmed_computer": "This computer is already confirmed. To pair it again, make the code on the Persona server’s admin page or on the computer running the Persona server",
   "invalid_os": "os must be mac, linux or windows",
-  "mesh_member": "This hub is a member of a hub group. Add the computer on the center hub",
+  "mesh_member": "This Persona server is a member of a group. Add the computer on the primary server",
   "name_required": "Give this computer a name",
   "new_device": "New device paired: {name}",
   "no_assistant": "There’s no such assistant",
   "no_computer": "There’s no such computer",
   "some_device": "A device",
-  "tls_required": "The hub hasn’t turned on secure connections yet, so computers can’t connect",
+  "tls_required": "The Persona server hasn’t turned on secure connections yet, so computers can’t connect",
   "too_many_pending": "{count} computers you added aren’t set up yet (some may never have connected). Remove the ones you don’t need before adding another",
-  "unknown_machine": "There’s no computer “{id}” that connects to the hub"
+  "unknown_machine": "There’s no computer “{id}” that connects to the Persona server"
 }

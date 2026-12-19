@@ -54,7 +54,7 @@ def write(name, text):
     os.makedirs(OUT, exist_ok=True)
     with open(os.path.join(OUT, name), "w", encoding="utf-8") as f:
         f.write(text)
-    print(os.path.relpath(os.path.join(OUT, name), ROOT))
+    print(Path(os.path.relpath(os.path.join(OUT, name), ROOT)).as_posix())
 
 
 def app_icon(theme, px=320):
@@ -441,7 +441,7 @@ def hero(shots, theme, frames_dir, suffix=""):
     path = os.path.join(OUT, f"hero-{theme}{suffix}.webp")
     frames[0].save(path, save_all=True, append_images=frames[1:], duration=round(1000 / FPS), loop=0,
                    quality=72, method=6, minimize_size=True)
-    print(f"{os.path.relpath(path, ROOT)}: {len(frames)} frames, {os.path.getsize(path) / 1e6:.2f} MB")
+    print(f"{Path(os.path.relpath(path, ROOT)).as_posix()}: {len(frames)} frames, {os.path.getsize(path) / 1e6:.2f} MB")
 
 
 def cmd_hero(shots, lang="en"):

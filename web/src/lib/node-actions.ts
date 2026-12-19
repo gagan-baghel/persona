@@ -4,6 +4,7 @@
 // device may call (server/internal/hub/panes.go); copying and folding are local.
 import { t } from "../i18n";
 import { api, enc, errorText, sessionPath } from "./api";
+import { ingestLauncherDrivers } from "./driver-store";
 import type { Launcher } from "./types";
 import { copyText, toast } from "../ui/atoms";
 import { openNewAgent } from "./new-agent";
@@ -12,7 +13,7 @@ import { openNewWorktree } from "./worktree-request";
 import type { MenuItem } from "../ui/menu-model";
 import { launcherBlock, usableFirst } from "./launcher-health";
 import { providerIdNote, providerTitle } from "./provider-names";
-import { closeListedAgent } from "./close-agent";
+import { closeListedAgent } from "./close-agent-menu";
 import { hostAbilities, type HostAbilities } from "./host-abilities";
 import type { MenuNode } from "./node-menu-model";
 export type { MenuNode, NodeKind } from "./node-menu-model";
@@ -49,7 +50,11 @@ export function defaultNodeDeps(changed: () => void = () => {}): NodeActionDeps 
       node.tabSessionId
         ? api(`${sessionPath(node.mid, node.tabSessionId)}/rename`, { method: "POST", json: { tab_name: name } })
         : api(`/machines/${enc(node.mid)}/tabs/rename`, { method: "POST", json: { tab_id: node.tabId, label: name, ...(node.host ? { kind: node.host } : {}) } }),
-    launchers: (mid) => api<{ launchers: Launcher[] }>(`/machines/${enc(mid)}/launchers`).then((r) => r.launchers ?? []),
+    launchers: (mid) => api<{ launchers: Launcher[] }>(`/machines/${enc(mid)}/launchers`).then((r) => {
+      const list = r.launchers ?? [];
+      ingestLauncherDrivers(mid, list);
+      return list;
+    }),
     newAgent: (mid, cwd) => openNewAgent({ machineId: mid, cwd }),
     newWorktree: (node) => openNewWorktree(node, changed),
     openSession: (mid, sid) => navigate({ name: "session", mid, sid }),
@@ -70,12 +75,19 @@ export interface NodeActionOptions {
 export const nodeAbilities = (node: Pick<MenuNode, "mid" | "host" | "abilities">): HostAbilities => node.abilities ?? hostAbilities(node.mid, node.host);
 
 /** Claude Code, and a launcher the computer says it starts in a pane the user picked, keeping that pane when the start
- *  fails (`run_here`: its Codex launchers, #5504). An older computer's failed Codex start closes its pane, here the
- *  user's own shell (#5275): there Codex starts from "New agent" in a tab of its own. Never one that starts the session
- *  in a desktop app (#5480, lib/desktop-start.ts's sources, spelled out here so that module stays off the first screen):
- *  typed into a shell it would run nothing, and the computer refuses it. */
-export const launchableHere = (l: Launcher) =>
-  l.source !== "claude_desktop" && l.source !== "codex_app" && (l.run_here || (l.agent_type || l.agent || "claude") === "claude");
+ *  fails (`run_here`: its Codex launchers, #5504). The advertisement is per launcher and per computer
+ *  (docs/integrations/terminal.md "Run Agent Here…"): a family descriptor's `behaviors.run_here` is only a family
+ *  capability and must not fill in for a missing field — a runtime-only Codex launcher built by the runtime registry
+ *  carries the Codex descriptor but starts through `runtimeStart`, not the shell `panes.agent` path, so offering it here
+ *  would start the wrong command. An older computer's failed Codex start closes its pane, here the user's own shell
+ *  (#5275): there Codex starts from "New agent" in a tab of its own. Never one that starts the session in a desktop app
+ *  (#5480, lib/desktop-start.ts's sources, spelled out here so that module stays off the first screen): typed into a
+ *  shell it would run nothing, and the computer refuses it. */
+export const launchableHere = (l: Launcher) => {
+  if (l.source === "claude_desktop" || l.source === "codex_app") return false;
+  if (typeof l.run_here === "boolean") return l.run_here;
+  return (l.agent_type || l.agent || "claude") === "claude";
+};
 
 export const GIT_OPS = [
   { op: "pull", label: t("lib-node-actions.git_pull"), accel: "p", done: "lib-node-actions.git_pull_done" },
@@ -287,7 +299,7 @@ export function nodeActions(node: MenuNode, deps: NodeActionDeps, opts: NodeActi
     : node.kind === "workspace" ? [node.workspaceId, t("lib-node-actions.copy_workspace_id")] : [undefined, ""];
   group(
     node.kind !== "machine" && copy("node-copy-path", t("lib-node-actions.copy_path"), "c", node.cwd),
-    node.kind !== "machine" && node.kind !== "workspace" && copy("node-copy-session", t("lib-node-actions.copy_session_id"), "s", node.sessionId),
+    node.kind !== "machine" && node.kind !== "workspace" && copy("node-copy-session", t("lib-node-actions.copy_session_id"), "s", node.copySessionId ?? node.sessionId),
     node.kind !== "machine" && copy("node-copy-id", engineIdLabel, "i", engineId),
     node.kind !== "machine" && !gitMenu && copy("node-copy-branch", t("lib-node-actions.copy_branch"), "b", node.branch),
     node.kind === "machine" && copy("node-copy-machine", t("lib-node-actions.copy_machine_id"), "i", mid),

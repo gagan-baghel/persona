@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -79,6 +80,7 @@ func (s core) botAnswerQuestion(ctx context.Context, messageID, text, action, ro
 	var got struct {
 		OK          bool              `json:"ok"`
 		Status      string            `json:"status"`
+		Reason      string            `json:"reason"`
 		Interaction proto.Interaction `json:"interaction"`
 	}
 	if err := s.appCallTo(ctx, assistantwire.AppInteractions, InteractionsGet, map[string]any{"interaction_id": ix.ID}, &got); err != nil {
@@ -89,8 +91,9 @@ func (s core) botAnswerQuestion(ctx context.Context, messageID, text, action, ro
 		// A replacement may arrive after the lookup. Only this displayed
 		// occurrence's ledger entry may be removed by its cleanup.
 		s.takeBotCardOccurrence(ix.ID, ix)
-		s.botCardDone(ctx, card.MessageID, ix, s.h.EndedText(l, got.Status, "assistant-feishu_cards.handled"))
-		s.botNote(ctx, messageID, s.h.EndedText(l, got.Status, "assistant-channels_plugin.answered_elsewhere"))
+		key := botcard.EndedKey(got.Status, got.Reason)
+		s.botCardDone(ctx, card.MessageID, ix, s.h.EndedText(l, key, "assistant-feishu_cards.handled"))
+		s.botNote(ctx, messageID, s.h.EndedText(l, key, "assistant-channels_plugin.answered_elsewhere"))
 		return true
 	}
 	if differentBotCardOccurrence(ix, got.Interaction) {
@@ -100,6 +103,11 @@ func (s core) botAnswerQuestion(ctx context.Context, messageID, text, action, ro
 		return true
 	}
 	r := proto.Resolution{Answers: map[string]string{ix.Questions[0].Question: answer}}
+	if got.Interaction.CanQueueAnswer {
+		resp := s.submitQueueableQuestion(ctx, got.Interaction, r, action)
+		s.botNote(ctx, messageID, resp.Toast.Content)
+		return true
+	}
 	// Close the card optimistically, as a press does; put it back when the answer could not be handed over and the card
 	// still waits (botRestoreCard). The occurrence check makes removal a compare-and-swap against a new announcement.
 	current, had, same := s.takeBotCardOccurrence(ix.ID, ix)
@@ -111,7 +119,7 @@ func (s core) botAnswerQuestion(ctx context.Context, messageID, text, action, ro
 	if !ix.CreatedAt.IsZero() {
 		expected = &ix.CreatedAt
 	}
-	switch ok, err := s.h.ResolveInteractionAt(ctx, ix.ID, r, action, expected); {
+	switch receipt, err := s.h.ResolveInteractionAt(ctx, ix.ID, r, action, expected); {
 	case err != nil:
 		s.logf("bots: typed answer %s: %v", ix.ID, err)
 		if had {
@@ -119,9 +127,10 @@ func (s core) botAnswerQuestion(ctx context.Context, messageID, text, action, ro
 		}
 		s.botNote(ctx, messageID, i18n.T(l, "assistant-channels_plugin.answer_not_sent",
 			i18n.Args{"error": clip(oneLine(err.Error()), 200)}))
-	case !ok:
-		s.botCardDone(ctx, card.MessageID, ix, i18n.T(l, "assistant-feishu_cards.handled"))
-		s.botNote(ctx, messageID, i18n.T(l, "assistant-channels_plugin.answered_elsewhere"))
+	case !receipt.OK:
+		key := receipt.EndedKey()
+		s.botCardDone(ctx, card.MessageID, ix, s.h.EndedText(l, key, "assistant-feishu_cards.handled"))
+		s.botNote(ctx, messageID, s.h.EndedText(l, key, "assistant-channels_plugin.answered_elsewhere"))
 	default:
 		s.botCardDone(ctx, card.MessageID, ix, s.h.ResolutionText(l, ix, r))
 	}

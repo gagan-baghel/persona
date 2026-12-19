@@ -65,6 +65,7 @@ export class PaseoClient extends EventEmitter {
     this.pending = new Map() // requestId → { resolve, reject, timer, expect }
     this.subs = new Map() // subscriptionId → onEvent
     this.stopped = true
+    this.epoch = 0
     this.retry = this.retryMin
     this.lastError = ''
   }
@@ -82,13 +83,17 @@ export class PaseoClient extends EventEmitter {
 
   stop() {
     this.stopped = true
+    this.epoch++
     clearTimeout(this.retryTimer)
-    this.ws?.close(1000, 'bye')
+    const ws = this.ws
+    this.ws = undefined
+    ws?.close(1000, 'bye')
     this.drop(new PaseoError('the bridge stopped', 'stopped'))
   }
 
   async connect() {
     if (this.stopped) return
+    const gen = ++this.epoch
     const { target, listen, running } = daemonTarget(this.home)
     if (!target) {
       return this.again(running ? `Paseo in ${this.home} is starting (no address in its paseo.pid yet)` : `Paseo is not running (no paseo.pid in ${this.home})`, running)
@@ -97,9 +102,10 @@ export class PaseoClient extends EventEmitter {
     try {
       ws = await this.dial({ ...target, path: '/ws', timeoutMs: 10_000 })
     } catch (err) {
+      if (this.stopped || gen !== this.epoch) return
       return this.again(`Paseo at ${listen}: ${err.message}`, running)
     }
-    if (this.stopped) {
+    if (this.stopped || gen !== this.epoch) {
       ws.close(1000, 'bye')
       return
     }
@@ -108,6 +114,10 @@ export class PaseoClient extends EventEmitter {
     let ticked = heard
     let helloTimer
     const pinger = setInterval(() => {
+      if (this.ws !== ws) {
+        clearInterval(pinger)
+        return
+      }
       const now = Date.now()
       // A tick long after the last one: the machine slept (its timers stopped, its clock did not) or this process was
       // held up, and nothing was read meanwhile. That silence is not Paseo's: it is measured from now, so the connection
@@ -123,6 +133,7 @@ export class PaseoClient extends EventEmitter {
     }, this.pingEvery)
     pinger.unref?.()
     ws.on('message', (text) => {
+      if (this.ws !== ws) return
       heard = Date.now()
       let m
       try {
@@ -134,7 +145,7 @@ export class PaseoClient extends EventEmitter {
         this.lastError = `Paseo refused the connection (${m.reason ?? 'rejected'})`
         return
       }
-      if (m?.type !== 'session' || !m.message) return
+      if (m?.type !== 'session' || !m.message || typeof m.message !== 'object') return
       const inner = m.message
       if (!this.connected) {
         if (inner.type === 'status' && inner.payload?.status === 'server_info') {
@@ -151,7 +162,8 @@ export class PaseoClient extends EventEmitter {
     ws.on('close', (code, reason) => {
       clearInterval(pinger)
       clearTimeout(helloTimer)
-      if (this.ws === ws) this.ws = undefined
+      if (this.ws !== ws) return
+      this.ws = undefined
       const was = this.connected
       const what = `${code}${reason ? ` ${reason}` : ''}`
       this.drop(new PaseoError('Paseo 的连接断了', 'disconnected'))
@@ -166,7 +178,7 @@ export class PaseoClient extends EventEmitter {
       this.again(this.lastError || ended, !refused && daemonTarget(this.home).running)
     })
     ws.on('error', () => {}) // 'close' follows
-    helloTimer = setTimeout(() => ws.close(4000, 'no server_info'), HELLO_WAIT)
+    helloTimer = setTimeout(() => { if (this.ws === ws) ws.close(4000, 'no server_info') }, HELLO_WAIT)
     helloTimer.unref?.()
     // No appVersion: Paseo reads one as a version of its own app (session.ts isAppVersionAtLeast) and decides what the
     // client gets by it. The bridge is no Paseo app; the capabilities say what it takes.
@@ -246,6 +258,13 @@ export class PaseoClient extends EventEmitter {
   request(type, fields = {}, { timeoutMs = 30_000, expect, requestId, onEvent } = {}) {
     if (!this.connected || !this.ws) return Promise.reject(new PaseoError('Paseo 没有连上', 'disconnected'))
     const id = requestId ?? randomUUID()
+    if (this.pending.has(id)) return Promise.reject(new PaseoError('duplicate request id', 'duplicate_request_id'))
+    let wire
+    try {
+      wire = JSON.stringify({ type: 'session', message: { ...fields, type, requestId: id } })
+    } catch (err) {
+      return Promise.reject(err)
+    }
     const want = expect ?? REPLY_TYPES[type] ?? replyType(type)
     return new Promise((resolve, reject) => {
       const w = { resolve, reject, expect: want, timer: undefined, onEvent }
@@ -257,7 +276,11 @@ export class PaseoClient extends EventEmitter {
         w.timer.unref?.()
       }
       this.pending.set(id, w)
-      this.ws.send(JSON.stringify({ type: 'session', message: { ...fields, type, requestId: id } }))
+      if (this.ws.send(wire) === false) {
+        clearTimeout(w.timer)
+        this.pending.delete(id)
+        reject(new PaseoError('Paseo 没有连上', 'disconnected'))
+      }
     })
   }
 

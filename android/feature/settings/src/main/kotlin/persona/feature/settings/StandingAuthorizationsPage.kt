@@ -27,8 +27,12 @@ import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import persona.core.contracts.Machine
+import persona.core.contracts.MessageAuthorization
 import persona.core.contracts.StandingAuthorization
 import persona.core.contracts.api.StandingAuthorizationsSource
+import persona.core.designsystem.AgentCommunicationGrantCard
+import persona.core.designsystem.AgentCommunicationRevokeDialog
+import persona.core.designsystem.GroupPosition
 import persona.core.designsystem.JAction
 import persona.core.designsystem.JActionSheet
 import persona.core.designsystem.JButton
@@ -41,9 +45,13 @@ import persona.core.designsystem.JLoading
 import persona.core.designsystem.JNotice
 import persona.core.designsystem.JRow
 import persona.core.designsystem.JSectionHeader
+import persona.core.designsystem.JSwitchRow
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
+import persona.core.designsystem.agentCommChannelLabel
+import persona.core.designsystem.agentCommIdentityLabel
+import persona.core.designsystem.agentCommScenarioLabel
 import persona.core.designsystem.failureReasonText
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.pagePadding
@@ -51,6 +59,8 @@ import persona.core.designsystem.text
 
 /** How long "Authorization revoked" stays when the user does not move on. A toast's length. */
 private const val REVOKED_NOTICE_MILLIS = 4_000L
+private const val APPROVAL_POLL_INTERVAL_MILLIS = 2_000L
+private const val APPROVAL_POLL_MAX_ATTEMPTS = 30
 
 /**
  * Settings › Standing Authorizations (the same page as iOS). The list names the folder and the computer, what Persona
@@ -86,6 +96,14 @@ internal fun StandingAuthorizationsPage(
             model.dismissRevoked()
         }
     }
+    LaunchedEffect(model, state.pendingApprovalId) {
+        if (state.pendingApprovalId == null) return@LaunchedEffect
+        repeat(APPROVAL_POLL_MAX_ATTEMPTS) {
+            delay(APPROVAL_POLL_INTERVAL_MILLIS)
+            if (!model.pollAgentCommunicationApproval()) return@LaunchedEffect
+        }
+        model.timeoutPendingApproval()
+    }
     val selected = state.grants?.firstOrNull { it.id == selectedId }
     LaunchedEffect(state.grants, selectedId) {
         if (selectedId != null && state.grants?.any { it.id == selectedId } != true) selectedId = null
@@ -107,19 +125,40 @@ internal fun StandingAuthorizationsPage(
         fun hold(grant: StandingAuthorization) {
             menu = grant
         }
+        fun requestToggle(enabled: Boolean) {
+            model.dismissRevoked()
+            scope.launch { model.requestAgentCommunication(enabled) }
+        }
+        fun checkApproval() {
+            scope.launch { model.pollAgentCommunicationApproval() }
+        }
         if (wide && selected != null) {
             Row(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    GrantList(state, machines, resources, selectedId, ::open, ::hold, ::refresh, onBack)
+                    GrantList(
+                        state, machines, resources, selectedId, ::open, ::hold,
+                        onRequestRevoke = { confirming = it },
+                        onToggleAgentComm = ::requestToggle,
+                        onCheckApproval = ::checkApproval,
+                        onRefresh = ::refresh,
+                        onBack = onBack,
+                    )
                 }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    GrantDetail(selected, machines, resources, onBack = { selectedId = null }, onRevoke = { confirming = it })
+                    GrantDetail(selected, machines, resources, state.revokingId, onBack = { selectedId = null }, onRevoke = { confirming = it })
                 }
             }
         } else if (selected != null) {
-            GrantDetail(selected, machines, resources, onBack = { selectedId = null }, onRevoke = { confirming = it })
+            GrantDetail(selected, machines, resources, state.revokingId, onBack = { selectedId = null }, onRevoke = { confirming = it })
         } else {
-            GrantList(state, machines, resources, selectedId, ::open, ::hold, ::refresh, onBack)
+            GrantList(
+                state, machines, resources, selectedId, ::open, ::hold,
+                onRequestRevoke = { confirming = it },
+                onToggleAgentComm = ::requestToggle,
+                onCheckApproval = ::checkApproval,
+                onRefresh = ::refresh,
+                onBack = onBack,
+            )
         }
     }
     menu?.let { grant ->
@@ -132,28 +171,73 @@ internal fun StandingAuthorizationsPage(
                 ) { confirming = grant },
             ),
             { menu = null },
-            title = StandingAuthorizationText.actionsTitle(grant, resources),
+            title = grantMenuTitle(grant, resources),
         )
     }
     confirming?.let { grant ->
-        val machine = standingMachineName(grant.machineId, machines)
-        JDialog(
+        StandingRevokeConfirmation(
+            grant = grant,
+            machines = machines,
+            resources = resources,
+            busy = state.revokingId == grant.id,
             onDismiss = { confirming = null },
-            title = stringResource(R.string.settings_standing_revoke_ask),
-            text = stringResource(
-                R.string.settings_standing_revoke_message,
-                grant.folderName,
-                machine,
-                StandingAuthorizationText.actionsPhrase(grant, resources),
-            ),
-            confirm = stringResource(R.string.settings_standing_revoke_authorization) to {
+            onConfirm = {
                 confirming = null
                 selectedId = null
                 scope.launch { model.revoke(grant) }
             },
-            destructive = true,
         )
     }
+}
+
+@Composable
+private fun StandingRevokeConfirmation(
+    grant: StandingAuthorization,
+    machines: List<Machine>,
+    resources: Resources,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    if (grant.isAgentCommunication) {
+        val delegationMachine = grant.messages?.delegation?.machineId.orEmpty()
+        AgentCommunicationRevokeDialog(
+            grant = grant,
+            machineDisplayName = standingMachineName(delegationMachine, machines),
+            busy = busy,
+            errorText = null,
+            onDismiss = onDismiss,
+            onConfirm = onConfirm,
+        )
+        return
+    }
+    val msg = grant.messages
+    if (msg != null) {
+        val channel = agentCommChannelLabel(msg.channel, resources)
+        val target = msg.target.ifBlank { resources.getString(persona.core.designsystem.R.string.designsystem_agent_comm_all_chats) }
+        val identity = agentCommIdentityLabel(msg.identity, resources)
+        JDialog(
+            onDismiss = onDismiss,
+            title = stringResource(R.string.settings_standing_revoke_ask),
+            text = stringResource(R.string.settings_agent_comm_message_revoke_message, channel, target, identity),
+            confirm = stringResource(R.string.settings_standing_revoke_authorization) to onConfirm,
+            destructive = true,
+        )
+        return
+    }
+    val machine = standingMachineName(grant.machineId, machines)
+    JDialog(
+        onDismiss = onDismiss,
+        title = stringResource(R.string.settings_standing_revoke_ask),
+        text = stringResource(
+            R.string.settings_standing_revoke_message,
+            grant.folderName,
+            machine,
+            StandingAuthorizationText.actionsPhrase(grant, resources),
+        ),
+        confirm = stringResource(R.string.settings_standing_revoke_authorization) to onConfirm,
+        destructive = true,
+    )
 }
 
 @Composable
@@ -164,6 +248,9 @@ private fun GrantList(
     selectedId: String?,
     onOpen: (String) -> Unit,
     onLongClick: (StandingAuthorization) -> Unit,
+    onRequestRevoke: (StandingAuthorization) -> Unit,
+    onToggleAgentComm: (Boolean) -> Unit,
+    onCheckApproval: () -> Unit,
     onRefresh: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -176,6 +263,9 @@ private fun GrantList(
         onRefresh = if (grants != null) onRefresh else null,
     ) {
         notice(state)
+        if (state.outboundSupported && !state.forbidden && grants != null) {
+            agentCommunicationToggleSection(state, onToggleAgentComm, onCheckApproval)
+        }
         when {
             grants == null && state.forbidden -> item("forbidden") {
                 JEmptyState(
@@ -207,9 +297,33 @@ private fun GrantList(
                 )
             }
             else -> {
-                grants.forEachIndexed { index, grant ->
+                if (state.outboundSupported) {
+                    item("grants-section-header") {
+                        JSectionHeader(stringResource(R.string.settings_agent_comm_grants_section_title))
+                    }
+                }
+                val standardGrants = grants.filterNot(StandingAuthorization::isAgentCommunication)
+                val commGrants = grants.filter(StandingAuthorization::isAgentCommunication)
+                commGrants.forEach { grant ->
+                    item("comm-grant-${grant.id}") {
+                        val delegationMachine = grant.messages?.delegation?.machineId.orEmpty()
+                        AgentCommunicationGrantCard(
+                            grant = grant,
+                            machineDisplayName = standingMachineName(delegationMachine, machines),
+                            busy = state.revokingId != null,
+                            revoking = state.revokingId == grant.id,
+                            onRevokeClick = { onRequestRevoke(grant) },
+                            onClick = { onOpen(grant.id) },
+                            modifier = Modifier.padding(top = Tokens.Space.s),
+                        )
+                    }
+                }
+                standardGrants.forEachIndexed { index, grant ->
                     item("grant-${grant.id}") {
-                        JGroupItem(persona.core.designsystem.GroupPosition.of(index, grants.size), Modifier.padding(top = if (index == 0) Tokens.Space.m else Tokens.Space.flush)) {
+                        JGroupItem(
+                            GroupPosition.of(index, standardGrants.size),
+                            Modifier.padding(top = if (index == 0) Tokens.Space.m else Tokens.Space.flush),
+                        ) {
                             GrantRow(
                                 grant, machines, resources, selected = grant.id == selectedId,
                                 onClick = { onOpen(grant.id) }, onLongClick = { onLongClick(grant) },
@@ -228,6 +342,57 @@ private fun GrantList(
     }
 }
 
+private fun LazyListScope.agentCommunicationToggleSection(
+    state: StandingAuthorizationsState,
+    onToggle: (Boolean) -> Unit,
+    onCheckApproval: () -> Unit,
+) {
+    item("agent-comm-header") {
+        JSectionHeader(stringResource(R.string.settings_agent_comm_section_title))
+    }
+    item("agent-comm-switch-row") {
+        JGroupItem(GroupPosition.Single) {
+            JSwitchRow(
+                title = stringResource(R.string.settings_agent_comm_switch_title),
+                subtitle = stringResource(R.string.settings_agent_comm_switch_hint),
+                checked = state.agentCommunication,
+                onCheckedChange = onToggle,
+                enabled = !state.toggleSubmitting && state.pendingApprovalId == null,
+                subtitleLines = Int.MAX_VALUE,
+                titleLines = 2,
+                modifier = Modifier.testTag("agent-comm-switch"),
+            )
+        }
+    }
+    val toggleNotice = state.toggleNotice
+    if (state.pendingApprovalId != null) {
+        item("agent-comm-pending") {
+            JNotice(
+                text = stringResource(R.string.settings_agent_comm_pending_notice),
+                status = Status.NeedsYou,
+                actionLabel = stringResource(R.string.settings_agent_comm_check_status),
+                onAction = onCheckApproval,
+                modifier = Modifier.padding(top = Tokens.Space.s).testTag("agent-comm-pending-notice"),
+            )
+        }
+    } else if (toggleNotice != null) {
+        item("agent-comm-toggle-notice") {
+            val (textRes, status) = when (toggleNotice) {
+                AgentCommToggleNotice.Pending -> R.string.settings_agent_comm_pending_notice to Status.NeedsYou
+                AgentCommToggleNotice.Saved -> R.string.settings_agent_comm_saved_notice to Status.Unknown
+                AgentCommToggleNotice.Declined -> R.string.settings_agent_comm_declined_notice to Status.NeedsYou
+                AgentCommToggleNotice.Failed -> R.string.settings_agent_comm_failed_notice to Status.NeedsYou
+                AgentCommToggleNotice.Unsupported -> R.string.settings_agent_comm_unsupported_notice to Status.Unknown
+            }
+            JNotice(
+                text = stringResource(textRes),
+                status = status,
+                modifier = Modifier.padding(top = Tokens.Space.s).testTag("agent-comm-toggle-notice"),
+            )
+        }
+    }
+}
+
 private fun LazyListScope.notice(state: StandingAuthorizationsState) {
     val notice = state.notice ?: return
     item("notice") {
@@ -242,6 +407,23 @@ private fun LazyListScope.notice(state: StandingAuthorizationsState) {
     }
 }
 
+private fun grantMenuTitle(grant: StandingAuthorization, resources: Resources): String {
+    val msg = grant.messages
+    if (msg != null) {
+        return msg.delegation?.topic?.takeIf(String::isNotBlank)
+            ?: msg.target.takeIf(String::isNotBlank)
+            ?: resources.getString(persona.core.designsystem.R.string.designsystem_agent_comm_all_chats)
+    }
+    return StandingAuthorizationText.actionsTitle(grant, resources)
+}
+
+private fun messageGrantPlace(msg: MessageAuthorization, resources: Resources): String {
+    val channel = agentCommChannelLabel(msg.channel, resources)
+    val target = msg.target.ifBlank { resources.getString(persona.core.designsystem.R.string.designsystem_agent_comm_all_chats) }
+    val identity = agentCommIdentityLabel(msg.identity, resources)
+    return resources.getString(R.string.settings_agent_comm_message_place, channel, target, identity)
+}
+
 @Composable
 private fun GrantRow(
     grant: StandingAuthorization,
@@ -251,7 +433,12 @@ private fun GrantRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
-    val place = stringResource(R.string.settings_standing_place, grant.folderName, standingMachineName(grant.machineId, machines))
+    val msg = grant.messages
+    val place = if (msg != null) {
+        messageGrantPlace(msg, resources)
+    } else {
+        stringResource(R.string.settings_standing_place, grant.folderName, standingMachineName(grant.machineId, machines))
+    }
     val more = StandingAuthorizationText.listCaption(grant, resources)
     JRow(onClick = onClick, onLongClick = onLongClick, selected = selected, modifier = Modifier.testTag("standing-row-${grant.id}")) {
         Column(Modifier.weight(1f)) {
@@ -267,9 +454,52 @@ private fun GrantDetail(
     grant: StandingAuthorization,
     machines: List<Machine>,
     resources: Resources,
+    revokingId: String?,
     onBack: () -> Unit,
     onRevoke: (StandingAuthorization) -> Unit,
 ) {
+    if (grant.isAgentCommunication) {
+        val delegationMachine = grant.messages?.delegation?.machineId.orEmpty()
+        val granted = StandingAuthorizationText.granted(grant, resources)
+        JListPage(
+            title = stringResource(persona.core.designsystem.R.string.designsystem_agent_comm_section_title),
+            onBack = onBack,
+            largeTitle = false,
+            modifier = Modifier.testTag("standing-detail").fillMaxSize(),
+        ) {
+            item("comm-detail-card") {
+                AgentCommunicationGrantCard(
+                    grant = grant,
+                    machineDisplayName = standingMachineName(delegationMachine, machines),
+                    busy = revokingId != null,
+                    revoking = revokingId == grant.id,
+                    onRevokeClick = { onRevoke(grant) },
+                    modifier = Modifier.padding(top = Tokens.Space.m),
+                )
+            }
+            if (grant.quote.isNotBlank()) {
+                item("quote-head") { JSectionHeader(stringResource(R.string.settings_standing_quote)) }
+                item("quote") {
+                    JGroupItem(GroupPosition.Single) {
+                        JRow {
+                            Column(Modifier.weight(1f)) {
+                                Text(grant.quote, style = PersonaTheme.type.body, color = PersonaTheme.palette.ink)
+                            }
+                        }
+                    }
+                }
+            }
+            if (granted != null) {
+                item("meta-granted") {
+                    JGroupItem(GroupPosition.Single, Modifier.padding(top = Tokens.Space.m)) {
+                        JRow(stringResource(R.string.settings_standing_granted), value = granted)
+                    }
+                }
+            }
+        }
+        return
+    }
+    val msg = grant.messages
     val machine = standingMachineName(grant.machineId, machines)
     val actions = grant.actions.ifEmpty { listOf("") }
     val conditions = grant.conditions
@@ -285,7 +515,7 @@ private fun GrantDetail(
         item("may") { JSectionHeader(stringResource(R.string.settings_standing_may)) }
         actions.forEachIndexed { index, action ->
             item("action-$index") {
-                JGroupItem(persona.core.designsystem.GroupPosition.of(index, actions.size)) {
+                JGroupItem(GroupPosition.of(index, actions.size)) {
                     JRow(
                         if (action.isEmpty()) stringResource(R.string.settings_standing_no_actions)
                         else StandingAuthorizationText.actionLabel(action, resources),
@@ -294,17 +524,37 @@ private fun GrantDetail(
             }
         }
         item("where") { JSectionHeader(stringResource(R.string.settings_standing_where)) }
-        item("computer") {
-            JGroupItem(persona.core.designsystem.GroupPosition.of(0, 2)) {
-                JRow(stringResource(R.string.settings_standing_computer), value = machine)
+        if (msg != null) {
+            val channel = agentCommChannelLabel(msg.channel, resources)
+            val target = msg.target.ifBlank { resources.getString(persona.core.designsystem.R.string.designsystem_agent_comm_all_chats) }
+            val scenario = msg.scenario.takeIf(String::isNotBlank)?.let { agentCommScenarioLabel(it, resources) }
+            val identity = agentCommIdentityLabel(msg.identity, resources)
+            val rows = listOfNotNull(
+                resources.getString(persona.core.designsystem.R.string.designsystem_agent_comm_label_channel) to
+                    resources.getString(persona.core.designsystem.R.string.designsystem_agent_comm_channel_sender, channel, identity),
+                resources.getString(persona.core.designsystem.R.string.designsystem_agent_comm_label_recipients) to target,
+                scenario?.let { resources.getString(R.string.settings_standing_where) to it },
+            )
+            rows.forEachIndexed { index, (label, value) ->
+                item("msg-scope-$index") {
+                    JGroupItem(GroupPosition.of(index, rows.size)) {
+                        JRow(label, value = value)
+                    }
+                }
             }
-        }
-        item("folder") {
-            JGroupItem(persona.core.designsystem.GroupPosition.of(1, 2)) {
-                JRow {
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.settings_standing_folder), style = PersonaTheme.type.body, color = PersonaTheme.palette.ink)
-                        Text(grant.directory, style = PersonaTheme.type.code, color = PersonaTheme.palette.ink2)
+        } else {
+            item("computer") {
+                JGroupItem(GroupPosition.of(0, 2)) {
+                    JRow(stringResource(R.string.settings_standing_computer), value = machine)
+                }
+            }
+            item("folder") {
+                JGroupItem(GroupPosition.of(1, 2)) {
+                    JRow {
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.settings_standing_folder), style = PersonaTheme.type.body, color = PersonaTheme.palette.ink)
+                            Text(grant.directory, style = PersonaTheme.type.code, color = PersonaTheme.palette.ink2)
+                        }
                     }
                 }
             }

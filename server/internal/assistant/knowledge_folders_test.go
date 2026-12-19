@@ -10,22 +10,23 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 type knowledgeFolderTestHub struct {
-	*fakeHub
+	Hub         Hub
 	remoteCalls int
 	offline     bool
 }
 
-func (h *knowledgeFolderTestHub) DeviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+func (h *knowledgeFolderTestHub) deviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
 	switch call.Method {
 	case devicewire.KnowledgeSearch, devicewire.KnowledgeRead:
 		h.remoteCalls++
 	default:
-		return h.fakeHub.DeviceCall(ctx, call)
+		return h.Hub.DeviceCall(ctx, call)
 	}
 	if call.Device != "notes-node" {
 		panic("knowledge call reached the wrong machine")
@@ -57,14 +58,14 @@ func TestRemoteKnowledgeTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.hello = cfg.over(f.hello)
-	h := &knowledgeFolderTestHub{fakeHub: f}
+	f.hello = cfg.Over(f.hello)
+	h := &knowledgeFolderTestHub{Hub: f}
 	st := &memStore{}
-	s := withSettings(t, f, New(Options{Hub: h, Devices: newFleetDevs(), Store: func() Store { return st }, Logf: testLogf(t), KB: &KBOptions{Dir: t.TempDir()}}))
-	t.Cleanup(s.kbEnd)
+	s := withSettings(t, f, New(Options{Hub: &hubOver{Hub: f, deviceCall: h.deviceCall}, Devices: newFleetDevs(), Store: func() Store { return st }, Logf: testLogf(t), KB: &knowledge.Options{Dir: t.TempDir()}}))
+	t.Cleanup(s.knowledge.End)
 	for _, assistant := range []bool{true, false} {
 		tools := s.mcpTools(ctx, assistant)
-		for _, name := range []string{knowledgeSearchTool, knowledgeReadTool} {
+		for _, name := range []string{knowledge.FolderSearchTool, knowledge.FolderReadTool} {
 			if !slices.ContainsFunc(tools, func(tool proto.Tool) bool { return tool.Name == name }) {
 				t.Fatalf("assistant=%v: missing %s", assistant, name)
 			}
@@ -72,40 +73,32 @@ func TestRemoteKnowledgeTools(t *testing.T) {
 	}
 	call := func(session, tool string, assistant bool, args json.RawMessage) proto.ToolResult {
 		t.Helper()
-		raw, err := json.Marshal(map[string]any{"name": tool, "args": args, "session_id": session, "assistant": assistant})
-		if err != nil {
-			t.Fatal(err)
-		}
-		out, handled, err := s.NodeRequest(ctx, "mac", "mcp.call", raw)
-		if err != nil || !handled {
-			t.Fatalf("mcp.call: handled=%v, err=%v", handled, err)
-		}
-		return out.(proto.ToolResult)
+		return privacyRequest(t, s, "mac", "mcp.call", map[string]any{"name": tool, "args": args, "session_id": session, "assistant": assistant}).(proto.ToolResult)
 	}
 	search := json.RawMessage(`{"source":"notes","query":"synthesis","path":"~/outside"}`)
 	finishStart := s.beginAssistantStart("mac")
-	if got := call("", knowledgeSearchTool, true, search); got.IsError || !strings.Contains(got.Content[0].Text, "reference.md") {
+	if got := call("", knowledge.FolderSearchTool, true, search); got.IsError || !strings.Contains(got.Content[0].Text, "reference.md") {
 		t.Fatalf("assistant search: %+v", got)
 	}
 	finishStart()
 	read := json.RawMessage(`{"source":"notes","path":"reference.md"}`)
-	if got := call("", knowledgeReadTool, false, read); got.IsError || !strings.Contains(got.Content[0].Text, "synthetic notes") {
+	if got := call("", knowledge.FolderReadTool, false, read); got.IsError || !strings.Contains(got.Content[0].Text, "synthetic notes") {
 		t.Fatalf("Agent read: %+v", got)
 	}
-	if err := s.guestSet(ctx, "mac", "guest", []string{knowledgeReadTool}); err != nil {
+	if err := s.guestSet(ctx, "mac", "guest", []string{knowledge.FolderReadTool}); err != nil {
 		t.Fatal(err)
 	}
-	if got := call("guest", knowledgeReadTool, false, read); !got.IsError {
+	if got := call("guest", knowledge.FolderReadTool, false, read); !got.IsError {
 		t.Fatal("guest could read the folder")
 	}
-	if _, err := s.runTool(withOutwardReader(ctx), "", "", knowledgeReadTool, read); err == nil {
+	if _, err := s.runTool(withOutwardReader(ctx), "", "", knowledge.FolderReadTool, read); err == nil {
 		t.Fatal("outward conversation could read the folder")
 	}
 	if h.remoteCalls != 2 {
 		t.Fatalf("expected two node calls, got %d", h.remoteCalls)
 	}
 	h.offline = true
-	if got := call("", knowledgeSearchTool, false, search); !got.IsError || !strings.Contains(got.Content[0].Text, "unreachable") {
+	if got := call("", knowledge.FolderSearchTool, false, search); !got.IsError || !strings.Contains(got.Content[0].Text, "unreachable") {
 		t.Fatalf("offline search: %+v", got)
 	}
 }

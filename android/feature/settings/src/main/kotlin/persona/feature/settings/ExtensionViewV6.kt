@@ -283,7 +283,7 @@ internal fun RowSlider(control: ExtensionRowControl, label: String, state: Exten
 internal fun ExtensionTileView(tile: ExtensionTile, state: ExtensionViewState, handle: ExtensionViewHandle, modifier: Modifier = Modifier, compact: Boolean = false) {
     val actions = ExtensionViewText.rowActions(tile.actions)
     var menu by remember(tile.key, tile.title) { mutableStateOf(false) }
-    val action = tile.action?.takeIf { it.id.isNotEmpty() || it.push != null }
+    val action = tile.action?.takeIf { it.hasTarget() }
     val control = tile.control?.takeIf { it.kind == "switch" && it.name.isNotEmpty() }
     val on = stringResource(R.string.settings_ext_tile_on)
     val press: (() -> Unit)? = when {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-// The way to an agent's terminal from its chat (#7343): on its page the terminal button switches in place; in the side
-// panel (a task's or an Agent's), which shows no terminal in place, the same button opens the agent's page in its
-// terminal view. While the conversation is shown, the button carries the attention dot when the terminal waits on a
+// The way to an Agent's terminal from its chat (#7343, #26115): on its page the terminal button switches in place.
+// From a task or Agent's side panel it drills into the terminal on desktop and opens the terminal page on narrow screens.
+// While the conversation is shown, the button carries the attention dot when the terminal waits on a
 // dialog: herdr calls the agent blocked, or a send here was refused with dialog_open.
 import { openAgentMore } from "../../test/agent-menu";
 import { act } from "react";
@@ -22,12 +22,15 @@ vi.mock("../../lib/store", async (load) => ({
   listenSession: () => () => {},
 }));
 vi.mock("../../lib/panel", async (load) => ({ ...(await load<typeof import("../../lib/panel")>()), usePanel: () => null }));
+vi.mock("../session/TerminalPanel", () => ({ TerminalPanel: () => <div data-test-terminal /> }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
 
 import { applyCompleteSessions, reset, setOutbox } from "../../lib/store";
+import { closePanel, getPanel, openPanel, popPanel, subscribePanel } from "../../lib/panel";
 import type { Session } from "../../lib/types";
 import { initI18n, t } from "../../i18n";
-import { ChatView } from "./ChatView";
+import { ChatView } from "../shell/chat/ChatView";
+import { SidePanel } from "../shell/overlays/SidePanel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -47,6 +50,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  closePanel();
   host.remove();
   reset();
   vi.unstubAllGlobals();
@@ -59,6 +63,17 @@ async function open(view: React.ReactElement, session = row()) {
 }
 const terminalButton = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("lib-terminals.terminal")}"]`);
 const dot = () => terminalButton()?.parentElement?.querySelector("[data-terminal-waits]") ?? null;
+const agent = { kind: "agent", mid: "mac", sid: "s1" } as const;
+const agentPanel = (onClose = closePanel) => <SidePanel deps={{
+  panel: getPanel,
+  subscribePanel,
+  narrow: media.phone,
+  closeOnBack: false,
+  closePanel: onClose,
+  renderPanel: (current, actions) => current.kind === "agent"
+    ? <ChatView mid={current.mid} sid={current.sid} panel={{ kind: "agent", onClose: actions.onClose }} />
+    : null,
+}} />;
 async function menuItems(): Promise<string[]> {
   act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-chatview.more_actions")}"]`)!.click());
   await settle();
@@ -82,17 +97,21 @@ it.each(["en", "zh-Hans", "ja"])("on the agent's page: localized terminal entrie
   expect((await menuItems()).some((x) => x.includes(t("lib-terminals.terminal")))).toBe(true);
 });
 
-it("in the side panel: the terminal button opens the agent's page in its terminal view and closes the panel", async () => {
+it("drills into the terminal on desktop and keeps the Agent panel in Back history", async () => {
   const router = await import("../../lib/router");
   const navigate = vi.spyOn(router, "navigate").mockImplementation(() => {});
   const onClose = vi.fn();
   try {
-    await open(<ChatView mid="mac" sid="s1" panel={{ kind: "agent", onClose, items: [] }} />);
+    openPanel(agent);
+    await open(agentPanel(onClose));
     expect(terminalButton()).not.toBeNull();
     expect((await menuItems()).some((x) => x.includes(t("lib-terminals.terminal")))).toBe(false);
     act(() => terminalButton()!.click());
-    expect(navigate).toHaveBeenCalledWith({ name: "session", mid: "mac", sid: "s1", view: "term" });
-    expect(onClose).toHaveBeenCalled();
+    expect(getPanel()).toEqual({ kind: "terminal", mid: "mac", sid: "s1" });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => { expect(popPanel()).toBe(true); });
+    expect(getPanel()).toEqual(agent);
   } finally {
     navigate.mockRestore();
   }
@@ -103,9 +122,10 @@ it("the side panel's localized terminal menu item opens the terminal page and cl
   media.phone = true;
   const router = await import("../../lib/router");
   const navigate = vi.spyOn(router, "navigate").mockImplementation(() => {});
-  const onClose = vi.fn();
+  const onClose = vi.fn(closePanel);
   try {
-    await open(<ChatView mid="mac" sid="s1" panel={{ kind: "agent", onClose, items: [] }} />);
+    openPanel(agent);
+    await open(agentPanel(onClose));
     act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-chatview.more_actions")}"]`)!.click());
     await settle();
     openAgentMore();
@@ -123,7 +143,10 @@ it("the side panel's localized terminal menu item opens the terminal page and cl
 it("an agent herdr calls blocked lights the terminal button, on its page and in the panel", async () => {
   await open(<ChatView mid="mac" sid="s1" inPage />, row({ status: "blocked", state: "needs_you" }));
   expect(dot()).not.toBeNull();
-  act(() => root.render(<ChatView key="panel" mid="mac" sid="s1" panel={{ kind: "agent", onClose: () => {}, items: [] }} />));
+  act(() => {
+    openPanel(agent);
+    root.render(agentPanel());
+  });
   for (let i = 0; i < 6; i++) await settle();
   expect(dot()).not.toBeNull();
 });
@@ -146,6 +169,52 @@ it("a dialog refusal offers no current-session shortcut when the chat has no ter
 });
 
 it("an offline agent, or a chat that cannot show a terminal, offers none in the panel", async () => {
-  await open(<ChatView mid="mac" sid="s1" panel={{ kind: "agent", onClose: () => {}, items: [] }} />, row({ status: "offline", state: "offline", capabilities: { read: true, terminal: false } as Session["capabilities"] }));
+  openPanel(agent);
+  await open(agentPanel(), row({ status: "offline", state: "offline", capabilities: { read: true, terminal: false } as Session["capabilities"] }));
   expect(terminalButton()).toBeNull();
+});
+
+it("keeps the chosen terminal mounted across a temporary inventory or session metadata gap", async () => {
+  const { navigate } = await import("../../lib/router");
+  act(() => navigate({ name: "session", mid: "mac", sid: "s1", view: "term" }, true));
+  localStorage.setItem("persona.sessionView", JSON.stringify({ "mac/s1": "term" }));
+  await open(<ChatView mid="mac" sid="s1" inPage terminalAvailable />);
+  const terminal = host.querySelector("[data-test-terminal]");
+  expect(terminal).not.toBeNull();
+  // A failed pane inventory read used to withdraw the terminal, show chat, and discard xterm.
+  act(() => root.render(<ChatView mid="mac" sid="s1" inPage terminalAvailable={false} />));
+  await settle();
+  expect(host.querySelector("[data-test-terminal]")).toBe(terminal);
+  expect(terminal!.closest("[inert]")).toBeNull();
+  // A transient history projection must not reset the view either.
+  act(() => applyCompleteSessions([row({ source_kind: "codex_history", capabilities: { read: true } })]));
+  await settle();
+  expect(host.querySelector("[data-test-terminal]")).toBe(terminal);
+  expect(terminal!.closest("[inert]")).toBeNull();
+  act(() => applyCompleteSessions([row()]));
+  act(() => root.render(<ChatView mid="mac" sid="s1" inPage terminalAvailable />));
+  await settle();
+  expect(host.querySelector("[data-test-terminal]")).toBe(terminal);
+  // Choosing chat still works and retains the terminal for a quick return.
+  const chat = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-chatview.chat")}"]`);
+  expect(chat).not.toBeNull();
+  act(() => chat!.click());
+  await settle();
+  expect(terminal!.closest("[inert]")).not.toBeNull();
+});
+
+it("keeps an explicit terminal URL on an unavailable surface for a history-only cold visit", async () => {
+  const { navigate } = await import("../../lib/router");
+  act(() => navigate({ name: "session", mid: "mac", sid: "s1", view: "term" }, true));
+  await open(<ChatView mid="mac" sid="s1" inPage terminalAvailable={false} />,
+    row({ source_kind: "codex_history", capabilities: { read: true } }));
+  expect(host.querySelector("[data-test-terminal]")).toBeNull();
+  expect(host.querySelector("[data-terminal-unavailable]")).not.toBeNull();
+  expect(host.querySelector("[data-terminal-unavailable]")!.closest("[inert]")).toBeNull();
+  act(() => applyCompleteSessions([row()]));
+  act(() => root.render(<ChatView mid="mac" sid="s1" inPage terminalAvailable />));
+  await settle();
+  expect(host.querySelector("[data-terminal-unavailable]")).toBeNull();
+  expect(host.querySelector("[data-test-terminal]")).not.toBeNull();
+  expect(host.querySelector("[data-test-terminal]")!.closest("[inert]")).toBeNull();
 });

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -18,24 +20,10 @@ const (
 	maxPlanRunes     = 5000 // runes of a plan shown on its card
 )
 
-// askCards are the cards as the module lays them out, beside the port: the layer's own methods for these tests.
-type askCards interface {
-	AskCard(ctx context.Context, ix proto.Interaction) *botcard.Card
-	AnsweredCard(ctx context.Context, ix proto.Interaction, how string) *botcard.Card
-}
-
-// interactionCard is the card asking ix, as the chat would post it.
-func (s *Service) interactionCard(ctx context.Context, ix proto.Interaction) *botcard.Card {
-	return s.larkModule().(askCards).AskCard(ctx, ix)
-}
-
 // answeredCard is ix's card once it is over.
 func (s *Service) answeredCard(ctx context.Context, ix proto.Interaction, how string) *botcard.Card {
 	return s.larkModule().(askCards).AnsweredCard(ctx, ix, how)
 }
-
-// feishuInteraction: a new card (interaction.announced), posted before it returns.
-func (s *Service) feishuInteraction(ix proto.Interaction) { s.larkModule().AskAnnounced(ix) }
 
 // feishuInteractionDone: a card is over.
 func (s *Service) feishuInteractionDone(ix proto.Interaction, how string) {
@@ -45,11 +33,6 @@ func (s *Service) feishuInteractionDone(ix proto.Interaction, how string) {
 // postInteractionCard posts ix's card whatever the switches say.
 func (s *Service) postInteractionCard(ctx context.Context, ix proto.Interaction) {
 	s.larkModule().AskPost(ctx, ix)
-}
-
-// feishuCardWanted: the bot posts a card for ix.
-func (s *Service) feishuCardWanted(ctx context.Context, ix proto.Interaction) bool {
-	return s.larkModule().AskWanted(ctx, ix)
 }
 
 // feishuDetach: the cards ids are about to end because their node went away.

@@ -22,6 +22,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import persona.core.contracts.JsonCodec
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.*
 import persona.core.designsystem.*
@@ -80,6 +81,21 @@ class ShellNeedsYouScreenTest {
 
     private fun shownLines(): Int =
         rule.onAllNodesWithTag("shell-needs-agent").fetchSemanticsNodes().size + rule.onAllNodesWithTag("shell-needs-inbox").fetchSemanticsNodes().size
+
+    @Test fun questionEvidenceAppearsSeparatelyFromTheRequestOnGlassAndBrief() {
+        val context = JsonCodec.parseToJsonElement("""{"fallback":"The timing test is complete.","sections":[false]}""")
+        val request = agent("Review timings", "Which option?").copy(kind = "question", contextView = context)
+        val style = mutableStateOf(AppStyle.Glass)
+        mount(listOf(request), mutableStateOf(1100.dp), style)
+        rule.onNodeWithText("The timing test is complete.").assertIsDisplayed().assertHasNoClickAction()
+        rule.onNodeWithTag("shell-needs-agent").performClick()
+        assertEquals(listOf(request), opened)
+
+        style.value = AppStyle.Brief
+        rule.onNodeWithText("The timing test is complete.").assertIsDisplayed().assertHasNoClickAction()
+        rule.onNodeWithText("Review timings").performClick()
+        assertEquals(listOf(request, request), opened)
+    }
 
     @Test fun asManyLinesAsFitBetweenTheThingsToAskAndTheComposer() {
         val lines = listOf(agent("a"), agent("b"), agent("c"), agent("d"), inbox("x"))

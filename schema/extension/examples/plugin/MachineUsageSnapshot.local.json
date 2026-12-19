@@ -1,0 +1,8 @@
+{
+  "as_of": "2026-01-01T00:00:00Z",
+  "entries": [
+    {"engine": "codex", "model": "other", "age_ms": 2000, "input": 5, "cache_read": 0, "cache_write": 0, "output": 1},
+    {"engine": "codex", "model": "gpt-5", "age_ms": 1000, "gap_ms": 1000, "input": 1, "cache_read": 5, "cache_write": 0, "output": 2}
+  ],
+  "truncated": false
+}

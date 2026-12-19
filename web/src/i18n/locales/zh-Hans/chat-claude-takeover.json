@@ -1,0 +1,8 @@
+{
+  "title": "接管 Claude 会话",
+  "running": "Persona 会停止原终端中的 Claude，并在托管终端中接着这个会话。正在进行的工作会停止，已保存的对话和设置会保留。",
+  "stopped": "Persona 会在托管终端中恢复此会话，并保留已保存的对话和设置。",
+  "desktop": "你可以在 Claude 桌面版保留原会话，将已保存的对话分支后在 Persona 继续。",
+  "unavailable": "Persona 无法安全接管此会话。你可以分支已保存的对话后继续。",
+  "fork": "分支会话"
+}

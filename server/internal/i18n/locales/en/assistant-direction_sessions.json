@@ -8,7 +8,7 @@
   "supervised_task": "This Agent follows its open supervised task. Move the task instead.",
   "main_conversation": "The main conversation cannot be filed under a direction.",
   "background_supervisor": "The background supervisor cannot be filed under a direction.",
-  "leader_conversation": "A direction's leader conversation cannot be filed under a direction.",
+  "leader_conversation": "A chat that leads a direction cannot be filed under another direction.",
   "space_mismatch": "This session and direction belong to different spaces.",
   "unavailable": "Direction sessions could not be read or saved. Try again.",
   "ended_task_not_found": "The ended-task cursor was not found. Read the latest page again."

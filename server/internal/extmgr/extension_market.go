@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/netproxy"
+	"golang.org/x/sync/singleflight"
 )
 
 // Plugin markets (docs/extensions/extensions.md "Extension marketplace"): the hub keeps the markets the user registered and their
@@ -37,9 +38,10 @@ const marketCAFileMost = 1 << 20
 const marketSelfRefreshWindow = 10 * time.Minute
 
 type markets struct {
-	mu     sync.Mutex
-	loaded bool
-	byID   map[string]*marketState
+	mu      sync.Mutex
+	loaded  bool
+	byID    map[string]*marketState
+	loading singleflight.Group // one initial store load shared by concurrent tool lists; waiters keep their own deadline
 	// reading: the markets being read in the background, each with a channel closed when its read ends.
 	reading map[string]chan struct{}
 	// Client and GitHubAPI: tests point them at a fake. now is nil in production, and a clock in deterministic tests.

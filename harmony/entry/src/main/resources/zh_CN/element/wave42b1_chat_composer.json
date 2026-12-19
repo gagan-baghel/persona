@@ -1,0 +1,27 @@
+{
+  "string": [
+    { "name": "attachment_preparing", "value": "正在准备 {name}" },
+    { "name": "attachment_cancel", "value": "取消 {name}" },
+    { "name": "chat_preparing_images", "value": "请等待图片准备完成后再发送。" },
+    { "name": "talk_hold_to_transcribe", "value": "可按住 转文字" },
+    { "name": "talk_hold_to_add_note", "value": "可按住 补充说明" },
+    { "name": "talk_field_accessibility_hint", "value": "轻点输入文字，按住可语音转文字。" },
+    { "name": "btw_desc", "value": "发起侧问" },
+    { "name": "side_question_action", "value": "侧问" },
+    { "name": "side_question_new", "value": "新侧问" },
+    { "name": "side_question_tabs", "value": "侧问标签" },
+    { "name": "side_question_close_tab", "value": "关闭标签" },
+    { "name": "side_question_history", "value": "侧问列表" },
+    { "name": "side_question_empty", "value": "打开已有侧问，或新建一个侧问。" },
+    { "name": "side_question_hint", "value": "基于当前对话的上下文提问，主对话继续进行。" },
+    { "name": "side_question_text_only", "value": "请先用文字开始侧问，打开后可以添加图片。" },
+    { "name": "side_question_insert", "value": "插回主对话" },
+    { "name": "side_question_promote", "value": "转成正式对话" },
+    { "name": "side_question_promote_failed", "value": "转成正式对话失败：{error}" },
+    { "name": "side_question_promote_confirm", "value": "将这个侧问转成正式对话？转换后会出现在对话列表，并使用普通对话的权限。" },
+    { "name": "side_question_btw", "value": "发起侧问" },
+    { "name": "side_question_read_only_default", "value": "默认只读" },
+    { "name": "side_question_read_only_hint", "value": "与主对话使用相同权限和工具。默认只查只答；你明确要求后可执行操作。派出的任务统一由主对话督办。" },
+    { "name": "assistant_supervision_unavailable", "value": "督办策略要求使用 Claude Code 或 Codex。" }
+  ]
+}

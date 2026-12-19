@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
+	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -16,52 +18,71 @@ import (
 
 // ---- the interaction queue as the assistant's own (its interaction_answer tool, the channels) ----
 
-// answerQuestion resolves the pending question id of machine's session with answers, as the assistant answered it
-// (and why, "" when it did not say); false when it is no longer pending.
-func (s *Service) answerQuestion(machine, session, id string, answers map[string]string, reason string) (bool, error) {
+// answerQuestion answers as an assistant; self is the trusted conversation ("" for an automatic delegate).
+func (s *Service) answerQuestion(ctx context.Context, machine, session, id string, answers map[string]string, reason, self string) (bool, bool, error) {
 	if strings.HasPrefix(id, "orcaitem_") {
-		return false, fmt.Errorf("interaction %s is an Orca item only the owner can answer, in Orca", id)
+		return false, false, fmt.Errorf("interaction %s is an Orca item only the owner can answer, in Orca", id)
 	}
 	ix, ok := s.pendingIx(id)
 	if !ok {
-		return false, nil
+		return false, false, nil
 	}
 	if ix.Kind != proto.IxQuestion {
-		return false, fmt.Errorf("interaction %s is a %s, not a question", id, ix.Kind)
+		return false, false, fmt.Errorf("interaction %s is a %s, not a question", id, ix.Kind)
 	}
 	if ix.MachineID != machine || ix.SessionID != session {
-		return false, fmt.Errorf("interaction %s is not machine=%s session_id=%s's", id, machine, session)
+		return false, false, fmt.Errorf("interaction %s is not machine=%s session_id=%s's", id, machine, session)
 	}
-	if err := s.resolve(id, proto.Resolution{Answers: answers, AnsweredBy: proto.AnsweredByAssistant, Reason: reason}); err != nil {
-		if errors.Is(err, errNotPending) {
-			return false, nil
+	actor := cardreceipt.ActorAssistant
+	if self != "" {
+		if _, routed := s.routedTo(id, self, s.isMain(ctx, self)); routed {
+			actor = s.cardAnswerActor(ctx, ix, self)
 		}
-		return false, err
 	}
-	return true, nil
+	r := proto.Resolution{Answers: answers, AnsweredBy: proto.AnsweredByAssistant, Reason: reason}
+	if self != "" {
+		cardreceipt.StampAttribution(s.lang(ctx), cardreceipt.KindQuestion, actor, &r)
+	}
+	sent, err := s.resolveAttributed(ctx, ix, r, true, self != "")
+	if err != nil {
+		if errors.Is(err, errNotPending) {
+			return false, false, nil
+		}
+		return false, false, err
+	}
+
+	return true, sent, nil
 }
 
-// endedStatus is how a card that resolve found no longer pending (err) ended: the claim's when another answer took
-// it a moment ago (#1230), else the history's.
-func (s *Service) endedStatus(ctx context.Context, id string, err error) string {
+// endedReceipt maps a no-longer-pending answer to its channel receipt, keeping any non-applied reason.
+func endedReceipt(s *Service, ctx context.Context, id string, err error) assistantwire.InteractionResolveReceipt {
 	if just := (*answeredJustNow)(nil); errors.As(err, &just) {
-		return just.status
+		return assistantwire.InteractionResolveReceipt{Status: assistantwire.InteractionResolveStatus(just.status), Reason: assistantwire.InteractionResolveReason(just.reason)}
 	}
-	return s.interactionOutcome(ctx, id)
+	return interactionEndedReceipt(s, ctx, id)
+}
+
+func interactionEndedReceipt(s *Service, ctx context.Context, id string) assistantwire.InteractionResolveReceipt {
+	st := s.fleetStore()
+	if st == nil {
+		return assistantwire.InteractionResolveReceipt{}
+	}
+	status, kept, err := st.InteractionOutcome(ctx, id)
+	if err != nil {
+		return assistantwire.InteractionResolveReceipt{}
+	}
+	_, reason, _ := fleetview.EndedReasonMeta(status, kept)
+	return assistantwire.InteractionResolveReceipt{Status: assistantwire.InteractionResolveStatus(status), Reason: assistantwire.InteractionResolveReason(reason)}
+}
+
+func (s *Service) endedStatus(ctx context.Context, id string, err error) string {
+	return string(endedReceipt(s, ctx, id, err).Status)
 }
 
 // interactionOutcome is how an interaction that is no longer pending ended, from the history: resolved, dismissed,
 // expired, cancelled; "" when the history has none.
 func (s *Service) interactionOutcome(ctx context.Context, id string) string {
-	st := s.fleetStore()
-	if st == nil {
-		return ""
-	}
-	status, _, err := st.InteractionOutcome(ctx, id)
-	if err != nil {
-		return ""
-	}
-	return status
+	return string(interactionEndedReceipt(s, ctx, id).Status)
 }
 
 // ---- the assistant's own questions and cards ----
@@ -90,7 +111,15 @@ func (s *Service) reconcilePhoneAsks(list []proto.Interaction, canWithdraw func(
 		f.mu.Lock()
 		p := f.interactions[ix.ID]
 		prepared := p != nil && p.prepared != nil && !p.prepared.terminal
+		// A snapshot taken before the owner answered a prepared approval still lists its card: it was answered, not
+		// asked again, so no waiter puts it back on the phone, whether its pending is finishing or gone (#21671).
+		ended, wasPrepared := f.preparedEnded[ix.ID]
+		answered := p != nil && p.prepared != nil && p.prepared.terminal ||
+			p == nil && wasPrepared && time.Since(ended) < askAgainAfter
 		f.mu.Unlock()
+		if answered {
+			continue
+		}
 		if prepared {
 			// The original caller and the prepared timer own this operation's whole
 			// lifecycle, before and after clarification. A snapshot waiter must not
@@ -269,4 +298,23 @@ func (s *Service) deliverAnswers() {
 			s.logf("assistant: answer %s: %v", a.act.InteractionID, err)
 		}
 	}
+}
+
+// notePreparedEndedLocked records that prepared approval p's card left the pending map (s.fleet.mu held), and forgets
+// records older than askAgainAfter.
+func (s *Service) notePreparedEndedLocked(p *pending) {
+	if p == nil || p.prepared == nil {
+		return
+	}
+	now := time.Now()
+	f := &s.fleet
+	if f.preparedEnded == nil {
+		f.preparedEnded = map[string]time.Time{}
+	}
+	for id, at := range f.preparedEnded {
+		if now.Sub(at) >= askAgainAfter {
+			delete(f.preparedEnded, id)
+		}
+	}
+	f.preparedEnded[p.ix.ID] = now
 }

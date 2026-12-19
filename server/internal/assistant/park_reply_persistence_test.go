@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -12,7 +14,7 @@ import (
 func TestPersonReplyPersistsAndRecovers(t *testing.T) {
 	ctx := context.Background()
 	database := &ledgerDown{DB: taskRecoveryDatabase(t)}
-	s, f, task := newSupervisedServiceOn(t, database)
+	s, f, task := newSupervisedServiceOn(t, overrideDB(database.DB, database))
 	holdDigest(s)
 	now := time.Now().UTC().Truncate(time.Second)
 	if _, err := reviewErr(s, task.ID, personReplyParkArgs(now)); err != nil {
@@ -29,7 +31,7 @@ func TestPersonReplyPersistsAndRecovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	beforeRows, err := database.ListTodoSupervision(ctx)
+	beforeRows, err := database.DB.ListTodoSupervision(ctx)
 	if err != nil || len(beforeRows) != 1 {
 		t.Fatalf("initial ledger: %v, %v", beforeRows, err)
 	}
@@ -48,13 +50,13 @@ func TestPersonReplyPersistsAndRecovers(t *testing.T) {
 		t.Fatalf("failed write published a receipt/wake or skipped the actual read: calls=%d ledger=%s/%s err=%v",
 			calls, afterJSON, beforeJSON, err)
 	}
-	rows, err := database.ListTodoSupervision(ctx)
+	rows, err := database.DB.ListTodoSupervision(ctx)
 	if err != nil || len(rows) != 1 || rows[0].State != reviewParked ||
 		string(rows[0].Reviews) != string(beforeRows[0].Reviews) {
 		t.Fatalf("a failed ledger write partially committed the reply: %+v, %v", rows, err)
 	}
 	database.down.Store(false)
-	again, hub := restartedOn(t, database)
+	again, hub := restartedOn(t, overrideDB(database.DB, database))
 	holdDigest(again)
 	if err := again.ensureTodosLoaded(ctx); err != nil {
 		t.Fatal(err)
@@ -130,7 +132,7 @@ func TestPersonReplyPersistsAndRecovers(t *testing.T) {
 	again.supervise.mu.Unlock()
 	// Simulate loss of the in-memory signal after the delivered review: the ordinary watch recovers the persisted
 	// state, without another source read or an extra owner decision.
-	third, _ := restartedOn(t, database)
+	third, _ := restartedOn(t, overrideDB(database.DB, database))
 	holdDigest(third)
 	if err := third.ensureTodosLoaded(ctx); err != nil {
 		t.Fatal(err)
@@ -148,7 +150,7 @@ func TestPersonReplyPersistsAndRecovers(t *testing.T) {
 	if !slices.Equal(pendingKinds(third, task.ID), []string{sigReview}) {
 		t.Fatal("the persisted review was not recoverable by the existing signal path")
 	}
-	decisions, err := database.ListTodoDecisions(ctx, task.ID, false)
+	decisions, err := database.DB.ListTodoDecisions(ctx, task.ID, false)
 	if err != nil || len(decisions) != 0 {
 		t.Fatalf("a third-party reply manufactured owner consent: %+v, %v", decisions, err)
 	}

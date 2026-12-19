@@ -28,19 +28,27 @@ struct GlassesCaptureSheet: View {
             .toolbar {
                 SheetClose { dismiss() }
             }
-            .task(id: glasses.registered) {
+            // Re-read after registration changes and after every Meta AI callback: coming back from Meta AI, the
+            // callback (onOpenURL) can land after the scene is active again, so the `.active` read alone can be stale.
+            .task(id: PermissionCheck(registered: glasses.registered, callbacks: glasses.callbacksHandled)) {
                 guard glasses.registered else {
                     allowed = false
                     return
                 }
-                allowed = await glasses.cameraAllowed()
+                let granted = await glasses.cameraAllowed()
+                // While a step runs (requestCamera waiting on Meta AI), only a grant is taken: a stale "not yet"
+                // must not overwrite the step's own result.
+                if granted || !busy { allowed = granted }
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .background {
                     glasses.stop()
                 } else if phase == .active, glasses.registered {
+                    // Coming back without a callback (the app switcher) still picks up a grant; while a step runs
+                    // a "not yet" read here is ignored, as above.
                     Task {
-                        allowed = await glasses.cameraAllowed()
+                        let granted = await glasses.cameraAllowed()
+                        if granted || !busy { allowed = granted }
                         if allowed, photo == nil {
                             try? await glasses.startPreview()
                         }
@@ -79,7 +87,9 @@ struct GlassesCaptureSheet: View {
             Button {
                 Task {
                     await act {
-                        allowed = try await glasses.requestCamera()
+                        // A grant read meanwhile (callback or return to the app) stands.
+                        let granted = try await glasses.requestCamera()
+                        allowed = granted || allowed
                     }
                 }
             } label: {
@@ -108,6 +118,7 @@ struct GlassesCaptureSheet: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card))
+            statusText
             errorText
             if let photo {
                 HStack(spacing: Theme.Space.m) {
@@ -137,13 +148,28 @@ struct GlassesCaptureSheet: View {
                     Label("Take Photo [Glasses Capture Sheet d0ccbf]", systemImage: Theme.Icon.camera).lineLimit(1)
                 }
                 .themedButton(prominent: true)
-                .disabled(glasses.preview == nil || busy)
+                .disabled(glasses.preview == nil || glasses.paused || busy)
             }
         }
         .padding(.horizontal, Theme.Space.page)
         .padding(.vertical, Theme.Space.l)
         .themedPage()
         .task { try? await glasses.startPreview() }
+    }
+
+    /// One line about the glasses themselves while the preview runs: paused, warm or low on battery.
+    @ViewBuilder private var statusText: some View {
+        if photo == nil, let status = glassesStatus {
+            Text(status).font(Theme.Font.secondary).foregroundStyle(Theme.cautionText)
+                .multilineTextAlignment(.center)
+        }
+    }
+
+    private var glassesStatus: String? {
+        if glasses.paused { return String(localized: "Paused. Put the glasses on and unfold them to continue") }
+        if glasses.warm { return String(localized: "The glasses are getting warm") }
+        if glasses.lowBattery { return String(localized: "The glasses' battery is low") }
+        return nil
     }
 
     @ViewBuilder private var errorText: some View {
@@ -168,5 +194,11 @@ struct GlassesCaptureSheet: View {
             glasses.stop()
         }
     }
+}
+
+/// What the camera permission is re-read on: registration, and each Meta AI callback handled.
+private nonisolated struct PermissionCheck: Equatable {
+    let registered: Bool
+    let callbacks: Int
 }
 #endif

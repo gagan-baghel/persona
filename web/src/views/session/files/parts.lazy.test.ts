@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import startup from "../../../i18n/startup-namespaces.json";
-import { Empty } from "./empty";
+import { Empty } from "../../../ui/Empty";
 import { FileGlyph } from "./file-glyph";
 import * as parts from "./parts";
 
@@ -16,7 +16,7 @@ describe("files panel parts", () => {
   it("keeps parts.tsx off the first screen and the palette", () => {
     expect(read("../../../App.tsx")).not.toMatch(runtimeImportOf("\\./views/session/files/parts"));
     expect(read("../../palette/FilesSection.tsx")).not.toMatch(runtimeImportOf("\\.\\./session/files/parts"));
-    expect(read("./empty.tsx")).not.toMatch(runtimeImportOf("\\./parts"));
+    expect(read("../../../ui/Empty.tsx")).not.toMatch(runtimeImportOf(".*views/session/files/parts"));
     expect(read("./file-glyph.tsx")).not.toMatch(runtimeImportOf("\\./parts"));
     expect(startup.filter((key) => key === "session-files-parts" || key.startsWith("session-files-parts."))).toEqual([]);
   });

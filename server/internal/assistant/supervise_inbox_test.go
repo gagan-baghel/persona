@@ -1,7 +1,12 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
 	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,54 +17,6 @@ import (
 )
 
 // New Inbox messages about a supervised task reach its supervisor (#4293, supervise_inbox.go).
-
-// turnInboxSignalsOn turns assistant.inbox_signals on.
-func turnInboxSignalsOn(t *testing.T, s *Service) {
-	t.Helper()
-	setSettings(t, s, func(v *Settings) { on := true; v.InboxSignals = &on })
-}
-
-// supervisedTodo is a task of the main conversation conv1 under its supervision.
-func supervisedTodo(t *testing.T, s *Service, title string) Todo {
-	t.Helper()
-	ctx := context.Background()
-	todo, err := s.createTodo(ctx, title, "做"+title, "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.superviseTodo(ctx, todo.ID, "conv1", []string{"PR 合并"}, 0)
-	return todoNow(s, todo.ID)
-}
-
-// linkedItem is an Inbox item the judge linked to task todo, its newest batch of count messages just received (Last
-// last) and taken by the twin's pass.
-func linkedItem(s *Service, id, todo, last, preview string, count int) *InboxItem {
-	b := &s.inbox
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	it := &InboxItem{ID: id, Source: "lark", Kind: KindDM, Title: "客户端发版群", Sender: "陈晓", UpdatedAt: time.Now(),
-		Agent: &InboxAgent{State: AgentQueued, TodoID: todo}}
-	receive(b, it, last, preview, count)
-	return it
-}
-
-// receive puts a new batch of count messages into it, as a source's round does (noteReceived), and the twin's pass
-// takes it (escalate: Of). Under b.mu.
-func receive(b *inboxBook, it *InboxItem, last, preview string, count int) {
-	prev := seenOf(it)
-	it.Last, it.Preview, it.Count, it.TriagedAt = last, preview, it.Count+count, last
-	b.noteReceived(it, prev, nil)
-	it.Agent.Of = last
-}
-
-// pendingInbox is the inbox signal waiting for task todo, if any.
-func pendingInbox(s *Service, todo string) (superviseSignal, bool) {
-	b := &s.supervise
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	g, ok := b.pending[todo+"|"+sigInbox]
-	return g, ok
-}
 
 // A linked message raises one signal: the supervisor's message names the item (its id, title, who wrote it, a line of
 // it) and says how many came; the same message taken again is not told again.
@@ -228,7 +185,7 @@ func TestInboxSignalFromTheTwinsPass(t *testing.T) {
 			in := newFakeInbox() // before anything runs in the background that reads the hub
 			f.inbox, in.svc = in, s
 			h := &inboxHub{Service: s, f: f, in: in}
-			if err := h.inboxReady(ctx); err != nil {
+			if err := h.Service.inboxReady(ctx); err != nil {
 				t.Fatal(err)
 			}
 			if on {
@@ -240,29 +197,31 @@ func TestInboxSignalFromTheTwinsPass(t *testing.T) {
 			in.setModel(model)
 			it := actionItem("lark:f1:12", time.Now())
 			it.Source, it.Title, it.Sender, it.Preview = "lark", "客户端发版群", "陈晓", "登录那个崩溃今天能修好吗？"
-			h.inbox.mu.Lock()
-			h.inbox.items[it.ID] = it
-			h.inbox.mu.Unlock()
-			h.handPass(ctx)
-			h.inbox.mu.Lock()
-			linked := it.Agent != nil && it.Agent.TodoID == todo.ID
-			h.inbox.mu.Unlock()
-			if !linked {
-				t.Fatalf("not linked: %+v", it.Agent)
+			h.Service.inbox.mu.Lock()
+			h.Service.inbox.items[it.ID] = it
+			h.Service.inbox.mu.Unlock()
+			h.Service.handPass(ctx)
+			h.Service.inbox.mu.Lock()
+			cleanSuggested := it.Agent != nil && it.Agent.TodoID == ""
+			h.Service.inbox.mu.Unlock()
+			if !cleanSuggested {
+				t.Fatalf("suggested judge link polluted TodoID: %+v", it.Agent)
 			}
+			if g, ok := pendingInbox(s, todo.ID); ok || len(f.notices()) != 0 {
+				t.Fatalf("suggested judge link woke supervisor: %+v %v", g.Inbox, f.notices())
+			}
+			h.Service.inbox.mu.Lock()
+			it.Agent.TodoID = todo.ID
+			h.Service.inbox.mu.Unlock()
+			s.superviseInbox(ctx, []*InboxItem{it}, map[*InboxItem]bool{it: true})
 			if !on {
-				if g, ok := pendingInbox(s, todo.ID); ok { // the pass raises synchronously: nothing waits, nothing goes
+				if g, ok := pendingInbox(s, todo.ID); ok {
 					t.Fatalf("raised with the switch off: %+v", g.Inbox)
 				}
 				return
 			}
 			waitFor(t, "the message", func() bool {
-				for _, n := range f.notices() {
-					if strings.Contains(n, "收件箱事件 lark:f1:12「客户端发版群」") {
-						return true
-					}
-				}
-				return false
+				return strings.Contains(strings.Join(f.notices(), "\n"), "收件箱事件 lark:f1:12「客户端发版群」")
 			})
 		})
 	}
@@ -310,23 +269,59 @@ func TestReceivedSince(t *testing.T) {
 	}
 }
 
-func TestGoldenSuperviseInbox(t *testing.T) {
-	golden(t, "supervise.inbox", prompts.RenderSupervise(prompts.Supervise{Inbox: true, Entries: sortEntries([]prompts.SuperviseEntry{
-		{ID: "todo_1", Title: "修登录崩溃", Kind: sigInbox, DoneWhen: []string{"PR 合并到 master"}, Machine: "box", Session: "s1",
-			Last: "在跑测试", Inbox: &prompts.SuperviseInbox{Item: "lark:f1:12", Title: "客户端发版群", Sender: "陈晓",
-				Preview: "登录那个崩溃今天能修好吗？下午要发版", Count: 3}},
-		{ID: "todo_2", Title: "写发布说明", Kind: sigInbox, Inbox: &prompts.SuperviseInbox{Item: "mail:acc:x:7", Title: "发布说明草稿",
-			Preview: "第二段改一下", Count: 1}},
-		{ID: "todo_3", Title: "修崩溃的 PR", Kind: sigInbox, Inbox: &prompts.SuperviseInbox{Item: "github:pr12", Title: "fix: login crash",
-			Sender: "maintainer", Preview: "Please merge current main", Count: 1, URL: "https://github.com/example/repo/pull/12",
-			ToAgent: "sent"}},
-		{ID: "todo_4", Title: "修另一个 PR", Kind: sigInbox, Inbox: &prompts.SuperviseInbox{Item: "github:pr13", Title: "fix: logout",
-			Sender: "maintainer", Preview: "One nit", Count: 2, URL: "https://github.com/example/repo/pull/13"}},
-	})}))
-}
-
 // The note a task's agent gets for a new comment on its GitHub thread (#7346).
 func TestGoldenInboxToAgent(t *testing.T) {
 	golden(t, "inbox_to_agent", prompts.RenderInboxToAgent(prompts.InboxToAgent{Sender: "maintainer",
 		Preview: "Please merge current main into this branch", URL: "https://github.com/example/repo/pull/12", Count: 2}))
+}
+
+func TestDigestRecheckUsesInboxInterface(t *testing.T) {
+	fs := token.NewFileSet()
+	file, err := parser.ParseFile(fs, "supervise_digest.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "digestEntryRecheck" {
+			continue
+		}
+		for call := range ast.Preorder(fn.Body) {
+			expr, ok := call.(*ast.CallExpr)
+			if !ok {
+				continue
+			}
+			sel, ok := expr.Fun.(*ast.SelectorExpr)
+			if !ok {
+				continue
+			}
+			switch sel.Sel.Name {
+			case "inboxSignalsOn", "inboxSignalHolds", "acceptedFeedbackHolds", "taskInboxUnhandled":
+				t.Errorf("%s: use the supervision Inbox interface for %s", fs.Position(sel.Pos()), sel.Sel.Name)
+			}
+		}
+		return
+	}
+	t.Fatal("digestEntryRecheck not found")
+}
+
+func TestFollowContinuationsRespectsRejectedTombstone(t *testing.T) {
+	e, st := topologyPostgres(t)
+	ctx := t.Context()
+	turnInboxSignalsOn(t, e.s)
+	prev := supervisedTodo(t, e.s, "Old rollout")
+	next := supervisedTodo(t, e.s, "Next rollout")
+	closeTodo(t, e.s, prev.ID)
+	continuesTask(e.s, next.ID, prev.ID)
+	it := linkedItem(e.s, "lark:cont:1", prev.ID, "1", "follow-up", 1)
+	if _, err := st.TaskLinks().RejectInboxTaskLink(ctx, next.ID, "link-cont-rej", it.ID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	e.s.superviseInbox(ctx, []*InboxItem{it}, nil)
+	if it.Agent.TodoID != prev.ID {
+		t.Fatalf("continuation migrated past rejected tombstone to %q", it.Agent.TodoID)
+	}
+	if g, ok := pendingInbox(e.s, next.ID); ok || len(e.f.notices()) != 0 {
+		t.Fatalf("continuation woke rejected target: %+v notices=%v", g.Inbox, e.f.notices())
+	}
 }

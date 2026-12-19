@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(visionOS)
 import QuartzCore
 import SwiftUI
 import UIKit
@@ -9,12 +9,13 @@ import UIKit
 /// holds still with Reduce Motion, and it is drawn at its own size rather than a text mark's (`markXS`, scaled).
 struct WorkingArc: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var size: CGFloat = Theme.Size.markXS
 
     var body: some View {
         VisibleWork { eligible in
             WorkingArcRing(color: StatusPalette.working.dot, turning: eligible && !reduceMotion)
         }
-        .scaledFrame(width: Theme.Size.markXS, height: Theme.Size.markXS)
+        .scaledFrame(width: size, height: size)
         .allowsHitTesting(false)
         .accessibilityHidden(true) // the row's label says the state in words
     }

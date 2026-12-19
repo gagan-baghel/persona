@@ -5,7 +5,9 @@ import (
 	"slices"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // Items are the ids of the manifest's contributions to point (nil when it has none there).
@@ -166,6 +168,33 @@ func (m *Manifest) Schemes() []string {
 	return out
 }
 
+// LarkTokenProviders are the manifest's contributions to lark_token_providers that hold to the point's rules. Parse
+// refuses a manifest with any other; a stored one loaded loosely keeps only the items that do, so the registry's
+// lookups and the permission digest never see one that breaks a rule.
+func (m *Manifest) LarkTokenProviders() []LarkTokenProviderItem {
+	var items []LarkTokenProviderItem
+	_ = json.Unmarshal(m.Contributes["lark_token_providers"], &items)
+	var out []LarkTokenProviderItem
+	for _, it := range items {
+		if checkLarkTokenProvider(it) == nil {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// LarkTokenKinds are the clouds the manifest's lark_token_providers contributions supply tokens for, sorted, each once.
+func (m *Manifest) LarkTokenKinds() []string {
+	var out []string
+	for _, p := range m.LarkTokenProviders() {
+		for _, k := range p.Kinds {
+			out = append(out, string(k))
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // RepositoryProviders are the manifest's contributions to repository_providers that hold to the point's rules. Parse
 // refuses a manifest with any other, but a stored one that no longer parses is loaded loosely (fromRow), unchecked: its
 // items that break a rule (a built-in GitHub or GitLab host, an upper-case one) claim nothing, so the registry's
@@ -203,6 +232,19 @@ func (m *Manifest) TextLookups() []TextLookupItem {
 			langs = []string{"en"}
 		}
 		if len(langs) == 1 && langs[0] == "en" {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// CodeIntelligences are the manifest's contributions to code_intelligence that hold to the point's rules.
+func (m *Manifest) CodeIntelligences() []CodeIntelligenceItem {
+	var items []CodeIntelligenceItem
+	_ = json.Unmarshal(m.Contributes["code_intelligence"], &items)
+	out := items[:0]
+	for _, it := range items {
+		if checkCodeIntelligence(it) == nil {
 			out = append(out, it)
 		}
 	}
@@ -269,6 +311,13 @@ func (m *Manifest) Channels() []channel.Item {
 	return out
 }
 
+// TerminalSessions are the plugin's contributions to terminal_sessions (#16741).
+func (m *Manifest) TerminalSessions() []wire.TerminalSessionItem {
+	var out []wire.TerminalSessionItem
+	_ = json.Unmarshal(m.Contributes["terminal_sessions"], &out)
+	return out
+}
+
 // Contributions are the ids by extension point, the points this hub has only.
 func (m *Manifest) Contributions() map[string][]string {
 	out := map[string][]string{}
@@ -296,4 +345,69 @@ func (m *Manifest) Kind() string {
 		return "extension_pack"
 	}
 	return ""
+}
+
+const skillsToolsCategory assistantwire.IntegrationCategoryID = "skills_tools"
+
+// This order serves the category picker and decides the primary category for inferred multi-category extensions.
+var catalogCategoryRules = []struct {
+	id     assistantwire.IntegrationCategoryID
+	icon   string
+	points []string
+}{
+	{"channels", "channels", []string{"channel", "messaging", "outbound", "notification_categories"}},
+	{"data", "archive", []string{"connectors", "inbox_scopes", "memory_sources"}},
+	{"apps", "byApp", []string{"ui", "web_surfaces", "track_kinds"}},
+	{skillsToolsCategory, "skills", []string{
+		"skills", "prompts", "mcp_tools", "mcp_servers", "prompt_sections", "shortcuts", "triage_templates",
+		"agent_filters", "routine_facts", "schedules", "code_intelligence", "assistant", "text_lookup", "api", "events",
+	}},
+	{"voice_media", "recording", []string{"voice", "speech", "transcription", "meeting_audio"}},
+	{"models_engines", "model", []string{"providers", "model_channels", "agent_sources"}},
+	{"appearance", "lightMode", []string{"themes", "looks", "web_shells"}},
+	{"devices_infra", "machine", []string{
+		"iphone", "computer", "browser", "terminal_sessions", "tunnels", "cloud_hosts", "secret_providers", "lark_token_providers", "repository_providers", "disk_offload",
+		"auth_relay",
+	}},
+	{"governance_ops", "diagnostics", []string{"error_reports", "quota", "usage"}},
+}
+
+// StandardCatalogCategories returns the host's localized categories with zero counts for a new catalog.
+func StandardCatalogCategories(lang i18n.Lang) []assistantwire.IntegrationCategoryMeta {
+	categories := make([]assistantwire.IntegrationCategoryMeta, 0, len(catalogCategoryRules))
+	for order, rule := range catalogCategoryRules {
+		categories = append(categories, assistantwire.IntegrationCategoryMeta{
+			ID: rule.id, Label: i18n.T(lang, "extension-catalog."+rule.id.String()), Icon: rule.icon, Order: order,
+		})
+	}
+	return categories
+}
+
+// CatalogCategories returns declared categories in primary-first order, or infers them from the manifest's
+// declared contribution points. A pack with no mapped contributions is filed under Skills & Tools.
+func (m *Manifest) CatalogCategories() []assistantwire.IntegrationCategoryID {
+	if len(m.Categories) > 0 {
+		categories := make([]assistantwire.IntegrationCategoryID, 0, len(m.Categories))
+		seen := make(map[assistantwire.IntegrationCategoryID]bool, len(m.Categories))
+		for _, category := range m.Categories {
+			if !seen[category] {
+				categories = append(categories, category)
+				seen[category] = true
+			}
+		}
+		return categories
+	}
+	var categories []assistantwire.IntegrationCategoryID
+	for _, rule := range catalogCategoryRules {
+		for _, point := range rule.points {
+			if _, declared := m.Contributes[point]; declared {
+				categories = append(categories, rule.id)
+				break
+			}
+		}
+	}
+	if len(categories) == 0 {
+		return []assistantwire.IntegrationCategoryID{skillsToolsCategory}
+	}
+	return categories
 }

@@ -9,7 +9,7 @@ Give `worktree.branch` when the work needs a branch and checkout of its own on t
   "properties": {
     "machine": {
       "type": "string",
-      "description": "the other computer's id or name, as dispatch_read lists it"
+      "description": "the other computer's id or name, or \"auto\" to choose another eligible computer; auto never selects the calling computer and applies placement_constraints, and works in every dynamic_slots mode"
     },
     "cwd": {
       "type": "string",
@@ -19,13 +19,50 @@ Give `worktree.branch` when the work needs a branch and checkout of its own on t
       "type": "string",
       "description": "the whole subtask, self-contained"
     },
+    "runtime": {
+      "type": "string",
+      "description": "runtime (claude, codex, agy, etc.); optional"
+    },
+    "channel": {
+      "type": "string",
+      "description": "channel on that computer; optional"
+    },
     "launcher": {
       "type": "string",
-      "description": "a launcher that computer has; empty: the tier's, else the user's default for new agents"
+      "description": "legacy launcher alias that computer has; empty: the tier's, else default"
+    },
+    "model": {
+      "type": "string",
+      "description": "explicit model id/alias; overrides tier"
+    },
+    "effort": {
+      "type": "string",
+      "description": "explicit effort; overrides tier"
+    },
+    "speed": {
+      "type": "string",
+      "enum": ["standard", "fast", "ultrafast"],
+      "description": "new-start speed; overrides tier"
+    },
+    "capability": {
+      "type": "string",
+      "enum": ["readonly", "plan", "workspace", "full"],
+      "description": "capability ceiling (capped at your own level)"
     },
     "tier": {
       "type": "string",
-      "description": "an Agent preset that computer can start, by name as dispatch_read lists it: its launcher, model, effort and speed (not its permission mode); a different launcher given too wins and the preset gives nothing"
+      "description": "an optional Agent preset shortcut that computer can start, by name as dispatch_read lists it; explicit fields override it"
+    },
+    "placement_constraints": {
+      "type": "object",
+      "description": "hard limits used only when machine is \"auto\"",
+      "properties": {
+        "os": {"type": "string", "enum": ["linux", "darwin", "windows"]},
+        "capabilities": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
+        "require_hub": {"type": "boolean"},
+        "workload": {"type": "string", "enum": ["light", "standard", "heavy"]},
+        "candidate_machines": {"type": "array", "maxItems": 32, "items": {"type": "string"}}
+      }
     },
     "message_id": {
       "type": "string",

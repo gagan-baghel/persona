@@ -1,14 +1,22 @@
 package main
 
 import (
+	"context"
+	"encoding/binary"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 func TestCER(t *testing.T) {
@@ -409,5 +417,150 @@ func TestWaitForMeta(t *testing.T) {
 	}
 	if !waitForMeta(kb, id, 5*time.Millisecond) {
 		t.Fatal("waitForMeta returned false when meta.json exists")
+	}
+}
+
+func TestTrimTo16kAndSynthesizeSilentRetry(t *testing.T) {
+	t.Run("silent_trim", func(t *testing.T) {
+		silent := make([]byte, 32000)
+		for i := 0; i < len(silent)/2; i++ {
+			binary.LittleEndian.PutUint16(silent[2*i:], uint16(int16(300)))
+		}
+		if got := trim(silent); len(got) != 0 {
+			t.Fatalf("trim(silent) kept %d bytes, want 0", len(got))
+		}
+	})
+
+	t.Run("odd_pcm_to16k", func(t *testing.T) {
+		for _, rate := range []int{16000, 0, -1} {
+			got := to16k(make([]byte, 32001), rate)
+			if len(got) != 32000 {
+				t.Fatalf("to16k(32001 bytes, rate=%d) len = %d, want 32000", rate, len(got))
+			}
+		}
+	})
+
+	t.Run("synthesize_retries_silent_tts", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := calls.Add(1)
+			w.Header().Set("X-Persona-Audio-Rate", "16000")
+			buf := make([]byte, 32000)
+			if n >= 2 {
+				for i := 4000; i < 8000; i++ {
+					binary.LittleEndian.PutUint16(buf[2*i:], uint16(int16(4000)))
+				}
+			}
+			_, _ = w.Write(buf)
+		}))
+		defer srv.Close()
+
+		c := &client{base: srv.URL, token: "tok", http: srv.Client()}
+		m := meeting{Title: "Test", Lines: []line{{Voice: "F", Lang: "zh", Text: "你好"}}}
+		synthesize(c, &m, nil, t.TempDir())
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("speak calls = %d, want 2 (retry after silent first attempt)", got)
+		}
+	})
+}
+
+func TestRunAudioSocketRaceAndDuplicateReady(t *testing.T) {
+	kbDir := t.TempDir()
+	outDir := t.TempDir()
+
+	wsDone := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/assistant":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"meeting_transcription_default":"hub","meeting_transcription_ready":true}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/assistant":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/recordings/"):
+			id := strings.TrimPrefix(r.URL.Path, "/api/v1/recordings/")
+			recDir := filepath.Join(kbDir, "recordings", id)
+			if err := os.MkdirAll(recDir, 0o700); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			_ = os.WriteFile(filepath.Join(recDir, "meta.json"), []byte(`{"minutes_state":"ready"}`), 0o600)
+			_ = os.WriteFile(filepath.Join(recDir, "minutes.md"), []byte("# Minutes\nhello\n"), 0o600)
+			_ = os.WriteFile(filepath.Join(recDir, "hub_segments.json"),
+				[]byte(`{"pass":"final","segments":[{"start":0,"end":0.1,"text":"hello"}]}`), 0o600)
+			_ = os.WriteFile(filepath.Join(recDir, "meeting.json"),
+				[]byte(`{"transcription":{"usage_seconds":0.1}}`), 0o600)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"transcription":"hub","room":{"attendance":"listener"}}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/audio"):
+			defer close(wsDone)
+			ws, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer ws.CloseNow()
+			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			defer cancel()
+			// Read start and role frames.
+			for range 2 {
+				if _, _, err := ws.Read(ctx); err != nil {
+					return
+				}
+			}
+			// Send initial ready, then immediately stream interim frames to race t0,
+			// followed by two duplicate ready frames that fill and block an unguarded channel.
+			if err := ws.Write(ctx, websocket.MessageText, []byte(`{"type":"ready"}`)); err != nil {
+				return
+			}
+			for range 20 {
+				if err := ws.Write(ctx, websocket.MessageText, []byte(`{"type":"interim","start":0,"text":"hello"}`)); err != nil {
+					return
+				}
+			}
+			for range 2 {
+				if err := ws.Write(ctx, websocket.MessageText, []byte(`{"type":"ready"}`)); err != nil {
+					return
+				}
+			}
+			for {
+				typ, b, err := ws.Read(ctx)
+				if err != nil {
+					return
+				}
+				if typ == websocket.MessageText {
+					var msg map[string]any
+					if json.Unmarshal(b, &msg) == nil && msg["type"] == "end" {
+						break
+					}
+				}
+			}
+			_ = ws.Write(ctx, websocket.MessageText, []byte(`{"type":"line","n":1,"start":0,"end":0.1,"text":"hello"}`))
+			_ = ws.Close(websocket.StatusNormalClosure, "done")
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/live"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"transcription":{"state":"final"}}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/kb/recordings/"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/recordings/"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := &client{base: srv.URL, token: "tok", http: srv.Client()}
+	m := meeting{
+		Title: "Race Test",
+		Lines: []line{{Voice: "F", Lang: "en", Text: "hello", Start: 0, End: 0.1}},
+	}
+	report, _ := run(c, &m, make([]byte, 3200), "en-US", "listener", hubFiles{c: c, kbDir: kbDir}, outDir, false, false)
+	<-wsDone
+
+	liveLines, ok := report["live_lines"].([]map[string]any)
+	if !ok || len(liveLines) != 1 || liveLines[0]["text"] != "hello" {
+		t.Fatalf("live_lines = %#v, want 1 line with text \"hello\"", report["live_lines"])
 	}
 }

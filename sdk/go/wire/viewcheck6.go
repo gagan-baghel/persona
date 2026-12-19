@@ -156,11 +156,6 @@ func (p *pageCheck) checkV6(e *Component) error {
 				return fmt.Errorf("fact %d: %v", k, err)
 			}
 		}
-		if a := e.Avatar; a != nil {
-			if err := checkPictures(nil, a); err != nil {
-				return err
-			}
-		}
 	}
 	for k := range e.Comments {
 		if err := checkComment(&e.Comments[k]); err != nil {
@@ -563,7 +558,7 @@ func checkChartV6(e Component) error {
 }
 
 // HasImageRef says whether a component shows a picture the extension serves (a ref): an image's src, a scene's
-// poster, a row's thumbnail or avatar, a header's avatar, a tile's image, a comment's avatar, or a diff thread
+// poster, a row's or header's thumbnail or avatar, a tile's image, a comment's avatar, or a diff thread
 // comment's avatar.
 func HasImageRef(e *Component) bool {
 	if e.Src != nil && e.Src.Ref != "" || e.Poster != nil && e.Poster.Ref != "" || e.Thumbnail != nil && e.Thumbnail.Ref != "" ||

@@ -74,6 +74,18 @@ afterEach(() => {
 });
 
 describe("ExtensionUI unsupported answer", () => {
+  it("shows the hub's unsupported-device notice for a direct link and can draw a fallback view", async () => {
+    const message = "This extension view isn’t available on this device.";
+    await draw("restricted");
+    expect((await answer(new ApiError(404, message, { code: "unsupported_client" }))).ui).toBe("restricted");
+    expect(host.querySelector('[role="status"]')?.textContent).toBe(message);
+    expect(nothingHere()).toBe(false);
+    await draw("primary");
+    expect((await answer(page("fallback"))).ui).toBe("primary");
+    expect(shown()).toEqual(["body fallback"]);
+    expect(host.textContent).not.toContain(message);
+  });
+
   it("a pushed page with nothing keeps Back, and the page below draws again", async () => {
     await draw("main");
     await answer(page("a"));

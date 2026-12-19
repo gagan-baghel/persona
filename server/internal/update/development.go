@@ -19,6 +19,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/secretkey"
 )
 
 // DevelopmentConfig is trusted installation configuration, never supplied by an
@@ -200,13 +201,21 @@ func BeginDevelopmentAdoption(dir string, p Pending) error {
 // preimage before making the complete recovery record durable. Callers must use
 // InstallPrepared afterward: Swap would overwrite the saved preimages.
 func PrepareDevelopmentAdoption(dir string, p *Pending) error {
+	if err := PrepareProgramRecovery(p); err != nil {
+		return err
+	}
+	return Save(DevelopmentAdoptionPath(dir), p)
+}
+
+// PrepareProgramRecovery saves the preimages before an installer journals a replacement.
+func PrepareProgramRecovery(p *Pending) error {
 	p.Prev = p.Target + ".prev"
 	if err := copyFile(p.Target, p.Prev); err != nil {
 		return err
 	}
 	for i := range p.Programs {
 		s := &p.Programs[i]
-		if _, err := os.Lstat(s.Target); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(s.Target); errors.Is(err, os.ErrNotExist) {
 			continue
 		} else if err != nil {
 			return err
@@ -217,7 +226,7 @@ func PrepareDevelopmentAdoption(dir string, p *Pending) error {
 		}
 	}
 	p.RecoveryReady = true
-	return Save(DevelopmentAdoptionPath(dir), p)
+	return nil
 }
 
 // InstallPrepared atomically replaces a program whose preimage is already in
@@ -239,6 +248,11 @@ func DetachDevelopmentWeb(dir, web string, p *Pending) error {
 	if err := Save(DevelopmentAdoptionPath(dir), p); err != nil {
 		return err
 	}
+	if p.ControlledAttempt != "" {
+		if err := Save(PendingPath(dir), p); err != nil {
+			return err
+		}
+	}
 	if err := os.Rename(web, previous); err != nil {
 		return err
 	}
@@ -247,20 +261,50 @@ func DetachDevelopmentWeb(dir, web string, p *Pending) error {
 	return nil
 }
 
+// ClaimConfirmation moves pending into the existing adoption journal before resolving a controlled attempt
+// or finalizing a Web adoption. A claimed record keeps confirmation recoverable across a restart.
+func ClaimConfirmation(dir string) error {
+	adoption := DevelopmentAdoptionPath(dir)
+	if err := os.MkdirAll(filepath.Dir(adoption), 0700); err != nil {
+		return err
+	}
+	if err := os.Rename(PendingPath(dir), adoption); err != nil {
+		return err
+	}
+	return errors.Join(secretkey.SyncDir(filepath.Dir(adoption)), secretkey.SyncDir(dir))
+}
+
 func ClearDevelopmentAdoption(dir string, p Pending) {
 	if p.Development == nil {
 		return
 	}
+	ClearAdoption(dir, p)
+}
+
+// ClearAdoption retires only the matching installation's adoption or confirmation record.
+func ClearAdoption(dir string, p Pending) {
 	var fence Pending
 	path := DevelopmentAdoptionPath(dir)
-	if ok, err := Load(path, &fence); err == nil && ok && fence.Development != nil && fence.ToBuild == p.ToBuild && fence.Development.Commit == p.Development.Commit {
-		_ = os.Remove(path)
-		syncDir(filepath.Dir(path))
+	if ok, err := Load(path, &fence); err != nil || !ok || fence.ToBuild != p.ToBuild {
+		return
 	}
+	if p.Development != nil {
+		if fence.Development == nil || fence.Development.Commit != p.Development.Commit ||
+			fence.ControlledAttempt != "" && fence.ControlledAttempt != p.ControlledAttempt {
+			return
+		}
+	} else if p.ControlledAttempt == "" || !fence.InstallComplete || fence.Development != nil || fence.ControlledAttempt != p.ControlledAttempt {
+		return
+	}
+	_ = os.Remove(path)
+	syncDir(filepath.Dir(path))
 }
 
 //go:embed webdev.py
 var developmentHelper string
+
+//go:embed macsign.py
+var developmentMacSigner []byte
 
 type backupFailure struct {
 	Reason   string `json:"reason"`
@@ -308,14 +352,18 @@ func DevelopmentRequest(ctx context.Context, config *DevelopmentConfig, dir, ope
 			_ = os.RemoveAll(work)
 		}
 	}()
+	if runtime.GOOS == "darwin" && operation == "build" {
+		if err := os.WriteFile(filepath.Join(work, "macsign.py"), developmentMacSigner, 0o600); err != nil {
+			return err
+		}
+	}
 	logPath := filepath.Join(dir, operation+".log")
 	if inspection {
 		logPath = filepath.Join(work, "inspection.log")
-	}
-	if operation == "backup" {
+	} else if operation == "backup" || operation == "build" {
 		info, err := os.Lstat(logPath)
 		if err == nil && info.Size() > 0 {
-			if err := os.Rename(logPath, filepath.Join(dir, "backup.prev.log")); err != nil {
+			if err := os.Rename(logPath, filepath.Join(dir, operation+".prev.log")); err != nil {
 				return err
 			}
 		} else if err != nil && !errors.Is(err, os.ErrNotExist) {

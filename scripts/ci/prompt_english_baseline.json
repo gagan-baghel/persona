@@ -1,0 +1,519 @@
+{
+  "agents": {
+    "count": 35,
+    "files": [
+      "agents/a2a_message.md",
+      "agents/answer.md",
+      "agents/auth_relayed.md",
+      "agents/background_notice.md",
+      "agents/closeout_ask.md",
+      "agents/closeout_brief.md",
+      "agents/closeout_required.md",
+      "agents/closeout_rules.md",
+      "agents/delegate.md",
+      "agents/delegate_input.md",
+      "agents/irreversible_task.md",
+      "agents/limit_continue.md",
+      "agents/limit_fallback_continue.md",
+      "agents/notes_dispatch.md",
+      "agents/peer_message.md",
+      "agents/peer_relay.md",
+      "agents/placeholder_reply_resume.md",
+      "agents/promise_check.md",
+      "agents/question_timed_out.md",
+      "agents/readonly_task.md",
+      "agents/reanswer.md",
+      "agents/report_line.md",
+      "agents/report_line_input.md",
+      "agents/review.md",
+      "agents/runtime_step_desync_continue.md",
+      "agents/session_mention.md",
+      "agents/side_chat.md",
+      "agents/space_task_workspace.md",
+      "agents/task_files.md",
+      "agents/task_handoff_slim.md",
+      "agents/triage.md",
+      "agents/triage_input.md",
+      "agents/wait_unscheduled.md",
+      "agents/wake.md",
+      "agents/workspace_repositories.md"
+    ]
+  },
+  "assistant": {
+    "count": 115,
+    "files": [
+      "assistant/acceptance.md",
+      "assistant/acceptance_input.md",
+      "assistant/acceptance_recheck.md",
+      "assistant/agy_unlinked.md",
+      "assistant/answer_again.md",
+      "assistant/aside.md",
+      "assistant/ask_answer.md",
+      "assistant/ask_later.md",
+      "assistant/breaker_note.md",
+      "assistant/card_wake_retry.md",
+      "assistant/chat_reply.md",
+      "assistant/chat_reply_hint.md",
+      "assistant/claude_md.md",
+      "assistant/compact_instructions.md",
+      "assistant/compact_recovery.md",
+      "assistant/context.md",
+      "assistant/context_direct.md",
+      "assistant/conversation_tool_route.md",
+      "assistant/conversation_topic_organization.md",
+      "assistant/decision_agent_reply.md",
+      "assistant/delivery_evidence.md",
+      "assistant/deployment_failure.md",
+      "assistant/direct_claude_md.md",
+      "assistant/direction_notes.md",
+      "assistant/draft_pr.md",
+      "assistant/estimate_due.md",
+      "assistant/extension_section.md",
+      "assistant/guest_claude_md.md",
+      "assistant/health_claude_md.md",
+      "assistant/inbox_to_agent.md",
+      "assistant/interject.md",
+      "assistant/lost_tasks.md",
+      "assistant/main_handoff.md",
+      "assistant/needs_user_external_info.md",
+      "assistant/north_star_facts.md",
+      "assistant/outage_recovery.md",
+      "assistant/outbound_tone_adapt.md",
+      "assistant/owner_words_standing.md",
+      "assistant/owner_words_wake.md",
+      "assistant/parent_closeout_wake.md",
+      "assistant/pinned_shared_skills.md",
+      "assistant/pr_followup.md",
+      "assistant/pr_merged_wake.md",
+      "assistant/proposal_acceptance.md",
+      "assistant/push_delivery_failed.md",
+      "assistant/refused.md",
+      "assistant/relay.md",
+      "assistant/relay_kept.md",
+      "assistant/relay_later.md",
+      "assistant/relay_queue_timeout.md",
+      "assistant/relay_refused.md",
+      "assistant/routed_card.md",
+      "assistant/routine_contributions.md",
+      "assistant/routine_evening.md",
+      "assistant/routine_evening_former1.md",
+      "assistant/routine_evening_former2.md",
+      "assistant/routine_facts.md",
+      "assistant/routine_kb_hint.md",
+      "assistant/routine_morning.md",
+      "assistant/routine_morning_former1.md",
+      "assistant/routine_morning_former2.md",
+      "assistant/routine_morning_former3.md",
+      "assistant/segment_handoff.md",
+      "assistant/segment_open_todos_header.md",
+      "assistant/segment_open_todos_omitted.md",
+      "assistant/segment_summary.md",
+      "assistant/selected_files.md",
+      "assistant/snapshot.md",
+      "assistant/snapshot_agents.md",
+      "assistant/snapshot_app.md",
+      "assistant/snapshot_closeout.md",
+      "assistant/snapshot_conversation_topics.md",
+      "assistant/snapshot_cut.md",
+      "assistant/snapshot_direct.md",
+      "assistant/snapshot_entity_memory.md",
+      "assistant/snapshot_following.md",
+      "assistant/snapshot_leader_decisions.md",
+      "assistant/snapshot_leader_kb_memory.md",
+      "assistant/snapshot_leader_memory.md",
+      "assistant/snapshot_memory.md",
+      "assistant/snapshot_omitted.md",
+      "assistant/snapshot_own_tasks.md",
+      "assistant/snapshot_plan.md",
+      "assistant/snapshot_rulebooks.md",
+      "assistant/snapshot_task.md",
+      "assistant/snapshot_workflow.md",
+      "assistant/space_claude_md.md",
+      "assistant/space_context.md",
+      "assistant/space_md.md",
+      "assistant/spawn_notice.md",
+      "assistant/stopped_tasks.md",
+      "assistant/supervise.md",
+      "assistant/supervise_review_rework.md",
+      "assistant/supervise_rework.md",
+      "assistant/supervisor_start.md",
+      "assistant/task_attachments.md",
+      "assistant/task_delivery.md",
+      "assistant/task_done.md",
+      "assistant/task_done_input.md",
+      "assistant/task_done_when.md",
+      "assistant/task_done_when_slim.md",
+      "assistant/task_ended.md",
+      "assistant/task_goal.md",
+      "assistant/task_notice.md",
+      "assistant/task_run.md",
+      "assistant/task_wake.md",
+      "assistant/todo_v2_wakeup.md",
+      "assistant/turn_context.md",
+      "assistant/urgent_rule_agent_disaster.md",
+      "assistant/urgent_rule_harm.md",
+      "assistant/urgent_rule_money_loss.md",
+      "assistant/user_task_references.md",
+      "assistant/view_errors.md",
+      "assistant/work_guide_protocol.md",
+      "assistant/workspace_mention.md"
+    ]
+  },
+  "bot": {
+    "count": 5,
+    "files": [
+      "bot/guest_turn.md",
+      "bot/message.md",
+      "bot/proxy_reply.md",
+      "bot/read_group.md",
+      "bot/topic_todo.md"
+    ]
+  },
+  "channel": {
+    "count": 4,
+    "files": [
+      "channel/answer_again.md",
+      "channel/mention_message.md",
+      "channel/message.md",
+      "channel/reply.md"
+    ]
+  },
+  "inbox": {
+    "count": 30,
+    "files": [
+      "inbox/agent.md",
+      "inbox/agent_ref.md",
+      "inbox/agent_rich_context.md",
+      "inbox/agent_title.md",
+      "inbox/draft.md",
+      "inbox/draft_agent.md",
+      "inbox/draft_context.md",
+      "inbox/draft_input.md",
+      "inbox/extension_context.md",
+      "inbox/external_routing.md",
+      "inbox/external_update.md",
+      "inbox/external_watch_wake.md",
+      "inbox/folders.md",
+      "inbox/folders_input.md",
+      "inbox/group.md",
+      "inbox/group_input.md",
+      "inbox/handoff.md",
+      "inbox/handoff_note.md",
+      "inbox/item.md",
+      "inbox/judge.md",
+      "inbox/judge_input.md",
+      "inbox/merge_title.md",
+      "inbox/merge_title_input.md",
+      "inbox/owner_promise.md",
+      "inbox/reply_policy.md",
+      "inbox/reply_policy_input.md",
+      "inbox/settled.md",
+      "inbox/settled_input.md",
+      "inbox/tiers.md",
+      "inbox/triage.md"
+    ]
+  },
+  "inbox/handling": {
+    "count": 13,
+    "files": [
+      "inbox/handling/agent_started.md",
+      "inbox/handling/agent_stopped.md",
+      "inbox/handling/check.md",
+      "inbox/handling/closed.md",
+      "inbox/handling/continue.md",
+      "inbox/handling/handback.md",
+      "inbox/handling/instructed.md",
+      "inbox/handling/new_messages.md",
+      "inbox/handling/rejected.md",
+      "inbox/handling/self_read.md",
+      "inbox/handling/self_replied.md",
+      "inbox/handling/sent.md",
+      "inbox/handling/task_event.md"
+    ]
+  },
+  "inbox/kinds": {
+    "count": 4,
+    "files": [
+      "inbox/kinds/github.md",
+      "inbox/kinds/imessage.md",
+      "inbox/kinds/larkcli.md",
+      "inbox/kinds/subscription.md"
+    ]
+  },
+  "kb": {
+    "count": 34,
+    "files": [
+      "kb/compress.md",
+      "kb/compress_input.md",
+      "kb/day_recap.md",
+      "kb/day_recap_day.md",
+      "kb/day_recap_merge.md",
+      "kb/day_recap_merge_input.md",
+      "kb/dedupe.md",
+      "kb/dedupe_input.md",
+      "kb/dedupe_side.md",
+      "kb/digest.md",
+      "kb/items.md",
+      "kb/items_input.md",
+      "kb/known_projects_localized.md",
+      "kb/minutes.md",
+      "kb/minutes_card.md",
+      "kb/minutes_marks.md",
+      "kb/minutes_meeting.md",
+      "kb/minutes_merge.md",
+      "kb/minutes_merge_input.md",
+      "kb/moments_link.md",
+      "kb/moments_link_input.md",
+      "kb/project.md",
+      "kb/project_input.md",
+      "kb/readme.md",
+      "kb/recording.md",
+      "kb/recording_input.md",
+      "kb/recording_title.md",
+      "kb/recording_title_input.md",
+      "kb/topic_distill.md",
+      "kb/topic_distill_input.md",
+      "kb/topic_merge.md",
+      "kb/topic_merge_input.md",
+      "kb/topic_summary.md",
+      "kb/write_language.md"
+    ]
+  },
+  "mcp/agents": {
+    "count": 13,
+    "files": [
+      "mcp/agents/agent_communication.md",
+      "mcp/agents/agent_send.md",
+      "mcp/agents/agent_start.md",
+      "mcp/agents/agent_supervise.md",
+      "mcp/agents/direction_name.md",
+      "mcp/agents/leader_progress.md",
+      "mcp/agents/task_plan.md",
+      "mcp/agents/task_plan_withdraw.md",
+      "mcp/agents/task_retry.md",
+      "mcp/agents/task_review.md",
+      "mcp/agents/task_scope.md",
+      "mcp/agents/task_start_keys.md",
+      "mcp/agents/task_start_screen.md"
+    ]
+  },
+  "mcp/assistant": {
+    "count": 6,
+    "files": [
+      "mcp/assistant/ask_user.md",
+      "mcp/assistant/channel_reply.md",
+      "mcp/assistant/conversation_archive.md",
+      "mcp/assistant/conversation_rename.md",
+      "mcp/assistant/expand_event.md",
+      "mcp/assistant/persona_settings.md"
+    ]
+  },
+  "mcp/imessage": {
+    "count": 1,
+    "files": [
+      "mcp/imessage/imessage_read.md"
+    ]
+  },
+  "mcp/inbox": {
+    "count": 1,
+    "files": [
+      "mcp/inbox/inbox_suggest.md"
+    ]
+  },
+  "mcp/kb": {
+    "count": 2,
+    "files": [
+      "mcp/kb/kb_agent_read.md",
+      "mcp/kb/kb_agent_search.md"
+    ]
+  },
+  "mcp/leader": {
+    "count": 1,
+    "files": [
+      "mcp/leader/leader_task_plan.md"
+    ]
+  },
+  "mcp/meeting": {
+    "count": 2,
+    "files": [
+      "mcp/meeting/meeting_artifacts.md",
+      "mcp/meeting/meeting_read_doc.md"
+    ]
+  },
+  "mcp/messaging": {
+    "count": 1,
+    "files": [
+      "mcp/messaging/lark_image.md"
+    ]
+  },
+  "mcp/personal-todos": {
+    "count": 5,
+    "files": [
+      "mcp/personal-todos/personal_todo_complete.md",
+      "mcp/personal-todos/personal_todo_create.md",
+      "mcp/personal-todos/personal_todo_delegate.md",
+      "mcp/personal-todos/personal_todo_list.md",
+      "mcp/personal-todos/personal_todo_update.md"
+    ]
+  },
+  "mcp/places": {
+    "count": 1,
+    "files": [
+      "mcp/places/save_place.md"
+    ]
+  },
+  "mcp/resource": {
+    "count": 6,
+    "files": [
+      "mcp/resource/resource_acquire.md",
+      "mcp/resource/resource_cancel.md",
+      "mcp/resource/resource_get.md",
+      "mcp/resource/resource_release.md",
+      "mcp/resource/resource_renew.md",
+      "mcp/resource/resource_status.md"
+    ]
+  },
+  "mcp/task": {
+    "count": 11,
+    "files": [
+      "mcp/task/task_complete.md",
+      "mcp/task/task_create.md",
+      "mcp/task/task_decisions.md",
+      "mcp/task/task_delete.md",
+      "mcp/task/task_external_run.md",
+      "mcp/task/task_gates.md",
+      "mcp/task/task_get.md",
+      "mcp/task/task_links.md",
+      "mcp/task/task_list.md",
+      "mcp/task/task_reopen.md",
+      "mcp/task/task_update.md"
+    ]
+  },
+  "mcp/task-workspace": {
+    "count": 21,
+    "files": [
+      "mcp/task-workspace/workspace_attention_prefs.md",
+      "mcp/task-workspace/workspace_decision_groups.md",
+      "mcp/task-workspace/workspace_decisions_batch.md",
+      "mcp/task-workspace/workspace_directions.md",
+      "mcp/task-workspace/workspace_hierarchy_get.md",
+      "mcp/task-workspace/workspace_hierarchy_set.md",
+      "mcp/task-workspace/workspace_merge.md",
+      "mcp/task-workspace/workspace_merge_train.md",
+      "mcp/task-workspace/workspace_profiles.md",
+      "mcp/task-workspace/workspace_progress.md",
+      "mcp/task-workspace/workspace_progress_done.md",
+      "mcp/task-workspace/workspace_progress_read.md",
+      "mcp/task-workspace/workspace_progress_write.md",
+      "mcp/task-workspace/workspace_reorganize.md",
+      "mcp/task-workspace/workspace_retitle.md",
+      "mcp/task-workspace/workspace_sorting_apply.md",
+      "mcp/task-workspace/workspace_sorting_done.md",
+      "mcp/task-workspace/workspace_sorting_items.md",
+      "mcp/task-workspace/workspace_split.md",
+      "mcp/task-workspace/workspace_task_trace.md",
+      "mcp/task-workspace/workspace_write_conflicts.md"
+    ]
+  },
+  "mcp/voice": {
+    "count": 8,
+    "files": [
+      "mcp/voice/ask_persona.md",
+      "mcp/voice/change_look.md",
+      "mcp/voice/delegate_task.md",
+      "mcp/voice/list_agents.md",
+      "mcp/voice/meeting_delegate_task.md",
+      "mcp/voice/remain_silent.md",
+      "mcp/voice/search_knowledge.md",
+      "mcp/voice/send_to_agent.md"
+    ]
+  },
+  "meeting": {
+    "count": 5,
+    "files": [
+      "meeting/feed.md",
+      "meeting/room_artifact.md",
+      "meeting/room_artifact_full.md",
+      "meeting/room_artifact_list.md",
+      "meeting/room_read_doc.md"
+    ]
+  },
+  "shared": {
+    "count": 6,
+    "files": [
+      "shared/agent_notes_schema.md",
+      "shared/kb_blocks.md",
+      "shared/mcp_language.md",
+      "shared/proposal_follow_up.md",
+      "shared/user_rules.md",
+      "shared/watch_match.md"
+    ]
+  },
+  "todo": {
+    "count": 15,
+    "files": [
+      "todo/decisions.md",
+      "todo/direction.md",
+      "todo/lessons.md",
+      "todo/lessons_input.md",
+      "todo/memory_entries.md",
+      "todo/outcome.md",
+      "todo/outcome_input.md",
+      "todo/personal_handoff.md",
+      "todo/project.md",
+      "todo/project_lessons.md",
+      "todo/project_memory.md",
+      "todo/thread_open.md",
+      "todo/thread_reply.md",
+      "todo/title.md",
+      "todo/title_input.md"
+    ]
+  },
+  "tone": {
+    "count": 1,
+    "files": [
+      "tone/card.md"
+    ]
+  },
+  "tools": {
+    "count": 7,
+    "files": [
+      "tools/session_title.md",
+      "tools/session_title_input.md",
+      "tools/translate.md",
+      "tools/translate_mail.md",
+      "tools/translate_mail_input.md",
+      "tools/translate_segments.md",
+      "tools/translate_texts.md"
+    ]
+  },
+  "voice": {
+    "count": 24,
+    "files": [
+      "voice/agent_message.md",
+      "voice/answered.md",
+      "voice/ask.md",
+      "voice/avatar.md",
+      "voice/delegated.md",
+      "voice/failure.md",
+      "voice/folded.md",
+      "voice/instructions.md",
+      "voice/meeting.md",
+      "voice/meeting_context.md",
+      "voice/needs_you.md",
+      "voice/nudge.md",
+      "voice/observed.md",
+      "voice/progress.md",
+      "voice/read_aloud.md",
+      "voice/refused.md",
+      "voice/report.md",
+      "voice/spoken.md",
+      "voice/status.md",
+      "voice/target.md",
+      "voice/tool_result.md",
+      "voice/transcribe_caption.md",
+      "voice/transcribe_verbatim.md",
+      "voice/tts_after_ack.md"
+    ]
+  }
+}

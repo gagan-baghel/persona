@@ -8,6 +8,9 @@ MOCK_MACHINE_ALERTS=1 turns the mock's computers into a fleet with one of each a
   Cloud Runner    a launcher at its usage limit and one whose key was rejected (Test again fixes the second)
   Office Mini     healthy
 and adds GET /api/v1/launchers/health, POST /api/v1/launchers/health/check and the `launcher_health` event.
+MOCK_MACHINE_PROBLEMS=1 also gives Office Mini the node's machine problems (#20496): its processes at their limit (a
+helper holding ended ones), its open files near theirs and its disk nearly full, so the fleet's order is unchanged
+without it.
 
 In every mode: GET /api/v1/machines/{mid}/diagnosis?sections= and POST /api/v1/machines/{mid}/cleanup {ids}, with
 MOCK_DIAGNOSIS=ok (default) | outdated (the node predates it: 409 node_outdated) | hub_outdated (404 without a code, as
@@ -47,6 +50,16 @@ METRICS = {
     "cloud-runner": {"cpu": 18.0, "mem": 0.38, "disk": 0.52},
     "office-mini": {"cpu": 9.0, "mem": 0.29, "disk": 0.33},
 }
+
+# The machine problems a computer's latest sample carries (docs/server/machines.md "Health problems"), opt-in.
+PROBLEMS = {
+    "office-mini": [
+        {"kind": "processes", "severity": "critical", "used": 2666, "limit": 2666, "culprit": "ExampleHelper", "culprit_count": 912},
+        {"kind": "open_files", "severity": "warning", "used": 9310, "limit": 10240},
+        {"kind": "disk", "severity": "warning", "used": 459 * GB, "limit": 460 * GB, "mount": "/System/Volumes/Data",
+         "holds": ["persona", "home", "temp"]},
+    ],
+} if ON and os.environ.get("MOCK_MACHINE_PROBLEMS") == "1" else {}
 
 _NAMES = {"macbook": "Travel Laptop", "server": "Build Box", "studio": "Studio Mac", "nas": "Garage NAS"}
 

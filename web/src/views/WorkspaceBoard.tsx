@@ -26,6 +26,16 @@ import { openAgent } from "../lib/handoff";
 import { useWorkspaceBoardSetting } from "../lib/workspace-board-setting";
 import { CATALOG_POLL_MS, refreshWorkspaceCatalog } from "../lib/workspace-catalog";
 import { isResumed } from "../lib/reconnect";
+import { useTodoSearchNotes } from "../features/tasks/todo-reads";
+import { usePublicUIPlacements } from "../lib/ui-placements-client";
+import { PHONE, useMedia } from "../lib/viewport";
+import {
+  BOARD_MOVE,
+  BOARD_PIN,
+  BOARD_RENAME,
+  BOARD_REORDER,
+  projectWorkspaceBoard,
+} from "./workspace-board/workspace-board-placements";
 const field = "w-full rounded-control bg-field px-3 py-2 text-sm text-ink outline-none focus:ring-2 focus:ring-accent";
 export { boardAgentPreset } from "../lib/workspace-agent-preset";
 const VIEW_KEY = "persona.workspace-board.view";
@@ -47,7 +57,10 @@ export function WorkspaceBoard({ onToggleSidebar }: { onToggleSidebar?: () => vo
   return <BoardPage onToggleSidebar={onToggleSidebar}>
     {enabled !== null ? <WorkspaceBoardOff />
       // the switch could not be read: why, and Retry (the next hello reads it again too), not a loader that never ends
-      : error ? <BoardNotice alert title={t("workspaceboard.switch_failed")} body={errorText(error)} action={<Button tone="secondary" icon="retry" className="whitespace-nowrap" busy={retrying} onClick={retry}>{t("workspaceboard.retry")}</Button>} />
+      : error ? <BoardNotice alert title={t("workspaceboard.switch_failed")} body={errorText(error)} action={
+        /* host-protected retry for workspace board setting read */
+        <Button tone="secondary" icon="retry" className="whitespace-nowrap" busy={retrying} onClick={retry}>{t("workspaceboard.retry")}</Button>
+      } />
         : <div className="p-6"><Loading label={t("workspace-board.loading")} /></div>}
   </BoardPage>;
 }
@@ -56,7 +69,10 @@ export function WorkspaceBoard({ onToggleSidebar }: { onToggleSidebar?: () => vo
 function BoardPage({ onToggleSidebar, children }: { onToggleSidebar?: () => void; children: React.ReactNode }) {
   return <div className="flex h-full flex-col bg-page">
     <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface px-3 sm:px-4">
-      {onToggleSidebar && <IconButton icon="sidebar" label={t("workspace-board.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />}
+      {onToggleSidebar && (
+        /* host-protected sidebar toggle */
+        <IconButton icon="sidebar" label={t("workspace-board.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
+      )}
       <h1 className="min-w-0 flex-1 truncate text-base font-semibold text-ink">{t("workspace-board.title")}</h1>
     </header>
     {children}
@@ -78,7 +94,10 @@ const openHubSettings = () => navigate("/settings?tab=hub");
 /** What /workspace-board says while the board is off: where to turn it on. */
 export function WorkspaceBoardOff() {
   return <BoardNotice title={t("workspace-board.off_title")} body={t("workspace-board.off_body")}
-    action={<Button tone="primary" icon="gear" className="whitespace-nowrap" onClick={openHubSettings}>{t("workspace-board.open_settings")}</Button>} />;
+    action={
+      /* host-protected link to enable workspace board in settings */
+      <Button tone="primary" icon="gear" className="whitespace-nowrap" onClick={openHubSettings}>{t("workspace-board.open_settings")}</Button>
+    } />;
 }
 
 function Board({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
@@ -123,8 +142,14 @@ function Board({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
   const workspaceOf = useMemo(() => workspacesByCard(workspaces), [workspaces]);
   // Each column's cards once per filter change, for both the narrow-screen picker's counts and the columns.
   const shown = useMemo(() => new Map(board?.columns.map((c) => [c.id, columnCards(board, c.id, { search, machine, archived })])), [board, search, machine, archived]);
-  const selection = useBoardSelection({ board, shown, activeColumn, enabled: view === "manual" && board?.batch_cards === true && !state.readonly, busy: state.busy });
+  const publicPlacements = usePublicUIPlacements();
+  const formFactor = useMedia(PHONE) ? "compact" : "regular";
+  const boardPlacements = useMemo(() => projectWorkspaceBoard(publicPlacements, formFactor), [publicPlacements, formFactor]);
+  const selection = useBoardSelection({ board, shown, activeColumn, enabled: boardPlacements.showSelect && view === "manual" && board?.batch_cards === true && !state.readonly, busy: state.busy });
   const todos = useStore((s) => s.todos);
+  const machineTodos = useMemo(() => machine ? todos.filter((todo) =>
+    todo.agents?.some((a) => !a.released_at && a.machine_id === machine)) : todos, [machine, todos]);
+  const searchNotes = useTodoSearchNotes(machineTodos, !!board && view === "auto" && !archived && search.trim().length > 0);
   const lookup = useMemo(() => (view === "auto" ? makeSessionLookup(sessions) : undefined), [view, sessions]);
   // The auto view filters exactly like the manual one (search, machine, archived), then groups every kind of work:
   // bound workspaces, agent sessions no card claims, and to-dos (#2648).
@@ -138,17 +163,17 @@ function Board({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
       items.push(...unboundSessions(sessions, filtered)
         .filter((s) => (!machine || s.machine_id === machine) && match(`${s.title} ${s.cwd} ${s.machine_id}`))
         .map(sessionItem));
-      items.push(...todos.filter((todo) => (!machine || (todo.agents ?? []).some((a) => !a.released_at && a.machine_id === machine)) && match(`${todo.title} ${todo.notes ?? ""}`)).map((todo) => todoItem(todo, lookup)));
+      items.push(...machineTodos.filter((todo) => match(`${todo.title} ${searchNotes(todo)}`)).map((todo) => todoItem(todo, lookup)));
     }
     return workLanes(items);
-  }, [view, board, search, machine, archived, sessionsOf, sessions, todos, lookup]);
+  }, [view, board, search, machine, archived, sessionsOf, sessions, machineTodos, searchNotes, lookup]);
   const activeLane = auto.some((l) => l.lane === columnSelection) ? columnSelection : "needs_you";
   const machineIDs = [...new Set([...machines.map((m) => m.id), ...(board?.cards.map((c) => c.machine_id) ?? [])])];
   const mutate = async (m: BoardMutation) => {
     const ok = await model.mutate(m);
     if (ok && m.action === "add_card") {
       void refreshWorkspaceCatalog();
-      void model.refresh();
+      void model.refresh(true);
     }
     if (!ok && model.snapshot().error) toast(model.snapshot().error, "error");
     return ok;
@@ -164,62 +189,128 @@ function Board({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
   const endDrag = useCallback(() => { dragging.current = null; setDrop(""); }, []);
   const cardMenu = (c: BoardCard): MenuItem[] => {
     const peers = columnCards(board!, c.column_id, { archived: c.archived }).filter((p) => p.pinned === c.pinned), i = peers.findIndex((p) => p.id === c.id);
-    return [
-      { key: "rename", label: t("workspaceboard.rename_card"), icon: "write", onSelect: () => setEdit({ kind: "card", id: c.id, title: c.title }) },
-      { key: "pin", label: c.pinned ? t("workspaceboard.unpin") : t("workspaceboard.pin"), icon: "pin", onSelect: () => void mutate({ action: "update_card", id: c.id, pinned: !c.pinned }) },
-      { key: "up", label: t("workspaceboard.move_up"), icon: "up", disabled: i <= 0, onSelect: () => void mutate({ action: "move_card", id: c.id, column_id: c.column_id, before_id: peers[i - 1]?.id }) },
-      { key: "down", label: t("workspaceboard.move_down"), icon: "arrowDown", disabled: i >= peers.length - 1, onSelect: () => void mutate({ action: "move_card", id: c.id, column_id: c.column_id, before_id: peers[i + 2]?.id }) },
-      ...board!.columns.filter((v) => v.id !== c.column_id).map((v) => ({ key: v.id, label: t("workspaceboard.move_to", { column: v.title }), icon: "layers" as const, onSelect: () => void mutate({ action: "move_card", id: c.id, column_id: v.id }) })),
-      { key: "archive", label: c.archived ? t("workspaceboard.restore_card") : t("workspaceboard.archive_card"), icon: c.archived ? "undo" : "check", divider: true, onSelect: () => void mutate({ action: "update_card", id: c.id, archived: !c.archived }) },
-    ];
+    const items: MenuItem[] = [];
+    for (const id of boardPlacements.cardMenuOrder) {
+      if (id === BOARD_RENAME) {
+        items.push(
+          // projected core/agents.board-rename card menu row
+          { key: "rename", label: t("workspaceboard.rename_card"), icon: "write", onSelect: () => setEdit({ kind: "card", id: c.id, title: c.title }) },
+        );
+      } else if (id === BOARD_PIN) {
+        items.push(
+          // projected core/agents.board-pin card menu row
+          { key: "pin", label: c.pinned ? t("workspaceboard.unpin") : t("workspaceboard.pin"), icon: "pin", onSelect: () => void mutate({ action: "update_card", id: c.id, pinned: !c.pinned }) },
+        );
+      } else if (id === BOARD_REORDER) {
+        items.push(
+          // projected core/agents.board-reorder move-up row
+          { key: "up", label: t("workspaceboard.move_up"), icon: "up", disabled: i <= 0, onSelect: () => void mutate({ action: "move_card", id: c.id, column_id: c.column_id, before_id: peers[i - 1]?.id }) },
+        );
+        items.push(
+          // projected core/agents.board-reorder move-down row
+          { key: "down", label: t("workspaceboard.move_down"), icon: "arrowDown", disabled: i >= peers.length - 1, onSelect: () => void mutate({ action: "move_card", id: c.id, column_id: c.column_id, before_id: peers[i + 2]?.id }) },
+        );
+      } else if (id === BOARD_MOVE) {
+        items.push(
+          ...board!.columns.filter((v) => v.id !== c.column_id).map((v) => ({
+            key: v.id,
+            label: t("workspaceboard.move_to", { column: v.title }),
+            icon: "layers" as const,
+            onSelect: () => void mutate({ action: "move_card", id: c.id, column_id: v.id }),
+          })),
+        );
+      }
+    }
+    items.push(
+      // host-protected archive/restore card menu row
+      { key: "archive", label: c.archived ? t("workspaceboard.restore_card") : t("workspaceboard.archive_card"), icon: c.archived ? "undo" : "check", divider: items.length > 0, onSelect: () => void mutate({ action: "update_card", id: c.id, archived: !c.archived }) },
+    );
+    return items;
   };
   const columnMenu = (c: BoardColumn): MenuItem[] => {
     const i = board!.columns.findIndex((v) => v.id === c.id);
-    return [
-      { key: "rename", label: t("workspaceboard.rename_column"), icon: "write", onSelect: () => setEdit({ kind: "column", id: c.id, title: c.title }) },
-      { key: "left", label: t("workspaceboard.move_left"), icon: "chevronLeft", disabled: i === 0, onSelect: () => void mutate({ action: "move_column", id: c.id, before_id: board!.columns[i - 1]?.id }) },
-      { key: "right", label: t("workspaceboard.move_right"), icon: "chevronRight", disabled: i === board!.columns.length - 1, onSelect: () => void mutate({ action: "move_column", id: c.id, before_id: board!.columns[i + 2]?.id }) },
+    const items: MenuItem[] = [];
+    for (const id of boardPlacements.columnMenuOrder) {
+      if (id === BOARD_RENAME) {
+        items.push(
+          // projected core/agents.board-rename column menu row
+          { key: "rename", label: t("workspaceboard.rename_column"), icon: "write", onSelect: () => setEdit({ kind: "column", id: c.id, title: c.title }) },
+        );
+      } else if (id === BOARD_REORDER) {
+        items.push(
+          // projected core/agents.board-reorder column left row
+          { key: "left", label: t("workspaceboard.move_left"), icon: "chevronLeft", disabled: i === 0, onSelect: () => void mutate({ action: "move_column", id: c.id, before_id: board!.columns[i - 1]?.id }) },
+        );
+        items.push(
+          // projected core/agents.board-reorder column right row
+          { key: "right", label: t("workspaceboard.move_right"), icon: "chevronRight", disabled: i === board!.columns.length - 1, onSelect: () => void mutate({ action: "move_column", id: c.id, before_id: board!.columns[i + 2]?.id }) },
+        );
+      }
+    }
+    items.push(
+      // host-protected delete column menu row
       { key: "delete", label: t("workspaceboard.delete_column_menu"), icon: "x", danger: true, disabled: board!.columns.length <= 1, onSelect: () => { setDeleting(c); setMoveTo(""); } },
-    ];
+    );
+    return items;
   };
   // This hub has no board (an older one, or one without board storage): one message and where to update it, none of
   // the board's controls (they would change nothing) and no Retry (the page reads again by itself, so an update shows it).
   // The title says what to do, so the body gives only why (state.error, the inline line's words, says to update again).
   if (state.unsupported && !board) return <BoardPage onToggleSidebar={onToggleSidebar}>
     <BoardNotice title={t("workspaceboard.unsupported_title")} body={t("workspaceboard.unsupported_body")}
-      action={<Button tone="primary" icon="gear" className="whitespace-nowrap" onClick={openHubSettings}>{t("workspaceboard.open_hub_settings")}</Button>} />
+      action={
+        /* host-protected link to Hub settings */
+        <Button tone="primary" icon="gear" className="whitespace-nowrap" onClick={openHubSettings}>{t("workspaceboard.open_hub_settings")}</Button>
+      } />
   </BoardPage>;
   return <div ref={selection.containerRef} className="@container flex h-full flex-col bg-page">
     <span data-board-wide aria-hidden="true" className="pointer-events-none invisible absolute hidden @3xl:block" />
     {/* every page's top bar (#16462): one row at every width, the title (and its line) taking what the controls leave */}
     <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface px-3 sm:px-4">
       <div className="flex min-w-0 flex-1 items-center gap-2">
-        {onToggleSidebar && <IconButton icon="sidebar" label={t("agents-agentsview.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />}
+        {onToggleSidebar && (
+          /* host-protected sidebar toggle */
+          <IconButton icon="sidebar" label={t("agents-agentsview.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
+        )}
         <div className="min-w-0 flex-1"><h1 className="truncate text-base font-semibold text-ink">{t("workspaceboard.title")}</h1><p className="truncate text-xs text-ink-3">{t("workspaceboard.subtitle")}</p></div>
       </div>
       <div className="flex shrink-0 items-center gap-2">
         <div className="flex shrink-0 items-center gap-1 rounded-[12px] bg-field p-1" role="group" aria-label={t("workspaceboard.view_label")}>
+          {/* host-protected manual board view switcher */}
           <Button tone={view === "manual" ? "primary" : "quiet"} className="!px-2 !py-1 text-xs" disabled={state.busy} onClick={() => changeView("manual")}>{t("workspaceboard.view_manual")}</Button>
+          {/* host-protected auto board view switcher */}
           <Button tone={view === "auto" ? "primary" : "quiet"} className="!px-2 !py-1 text-xs" disabled={state.busy} onClick={() => changeView("auto")}>{t("workspaceboard.view_auto")}</Button>
         </div>
-        {board?.activity === true && <IconButton icon="history" label={t("workspaceboard.activity")} onClick={() => setActivityOpen(true)} />}
-        {view === "manual" && <Button icon="plus" disabled={!board || disabled || selection.active} onClick={() => setEdit({ kind: "column", title: "" })}><span className="sr-only @lg:not-sr-only">{t("workspaceboard.add_column")}</span></Button>}
+        {board?.activity === true && (
+          /* host-protected activity log trigger */
+          <IconButton icon="history" label={t("workspaceboard.activity")} onClick={() => setActivityOpen(true)} />
+        )}
+        {view === "manual" && (
+          /* host-protected add column trigger */
+          <Button icon="plus" disabled={!board || disabled || selection.active} onClick={() => setEdit({ kind: "column", title: "" })}><span className="sr-only @lg:not-sr-only">{t("workspaceboard.add_column")}</span></Button>
+        )}
       </div>
     </header>
     <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface px-4 py-3">
       <label className="flex min-w-0 basis-full flex-1 items-center gap-2 rounded-control bg-field px-3 py-2 @lg:basis-0"><Icon name="search" size={14} className="text-ink-3" /><input aria-label={t("workspaceboard.search_label")} placeholder={t("workspaceboard.search_placeholder")} className="min-w-0 flex-1 bg-transparent text-sm text-ink outline-none" disabled={state.busy} value={search} onChange={(e) => setSearch(e.target.value)} /></label>
       <select aria-label={t("workspaceboard.filter_machine")} className="min-w-0 max-w-full flex-1 rounded-control @lg:flex-none bg-field px-3 py-2 text-sm text-ink" disabled={state.busy} value={machine} onChange={(e) => setMachine(e.target.value)}><option value="">{t("workspaceboard.all_machines")}</option>{machineIDs.map((id) => <option key={id} value={id}>{names.get(id) || id}</option>)}</select>
-      <Button disabled={state.busy} tone={archived ? "primary" : "quiet"} onClick={() => setArchived(!archived)}>{archived ? t("workspaceboard.back_to_board") : t("workspaceboard.archived")}</Button><IconButton icon="retry" label={t("workspaceboard.refresh")} onClick={() => void model.refresh()} disabled={state.busy} />
+      {/* host-protected archived cards filter toggle */}
+      <Button disabled={state.busy} tone={archived ? "primary" : "quiet"} onClick={() => setArchived(!archived)}>{archived ? t("workspaceboard.back_to_board") : t("workspaceboard.archived")}</Button>
+      {/* host-protected board refresh button */}
+      <IconButton icon="retry" label={t("workspaceboard.refresh")} onClick={() => void model.refresh(true)} disabled={state.busy} />
     </div>
     {board && view === "manual" && <div className="border-b border-line bg-surface px-4 pb-3 @3xl:hidden"><select aria-label={t("workspaceboard.pick_column")} className={field} disabled={state.busy} value={activeColumn} onChange={(e) => setColumnSelection(e.target.value)}>{board.columns.map((c) => <option key={c.id} value={c.id}>{c.title} · {shown.get(c.id)?.length ?? 0}</option>)}</select></div>}
     {board && view === "auto" && <div className="border-b border-line bg-surface px-4 pb-3 @3xl:hidden"><select aria-label={t("workspaceboard.pick_column")} className={field} disabled={state.busy} value={activeLane} onChange={(e) => setColumnSelection(e.target.value)}>{auto.map((l) => <option key={l.lane} value={l.lane}>{laneTitle(l.lane)} · {l.items.length}</option>)}</select></div>}
-    {board && view === "manual" && board.batch_cards === true && !state.readonly && <BulkControls board={board} selection={selection} busy={state.busy} archived={archived} onApply={mutate} />}
+    {board && view === "manual" && board.batch_cards === true && !state.readonly && boardPlacements.showSelect && <BulkControls board={board} selection={selection} busy={state.busy} archived={archived} onApply={mutate} />}
     {state.canUndo && <div role="status" className="flex shrink-0 flex-wrap items-center gap-3 border-b border-line bg-surface px-4 py-2">
       <p className="min-w-0 flex-1 text-sm text-ink-2">{t("workspaceboard.bulk_updated")}</p>
+      {/* host-protected undo for recent bulk update */}
       <Button icon="undo" disabled={disabled} busy={state.busy} onClick={() => void model.undo().then((ok) => { if (!ok && model.snapshot().error) toast(model.snapshot().error, "error"); })}>{t("workspaceboard.bulk_undo")}</Button>
     </div>}
-    {view === "manual" ? <button type="button" disabled={state.busy} onClick={() => changeView("auto")} className="border-b border-line bg-accent-tint px-4 py-2 text-left text-xs text-accent">{t("workspaceboard.auto_promo")}</button>
-      : <p className="border-b border-line bg-inset px-4 py-2 text-xs text-ink-2">{t("workspaceboard.auto_hint")}</p>}
+    {view === "manual" ? (
+      /* host-protected switch banner to auto view */
+      <button type="button" disabled={state.busy} onClick={() => changeView("auto")} className="border-b border-line bg-accent-tint px-4 py-2 text-left text-xs text-accent">{t("workspaceboard.auto_promo")}</button>
+    ) : <p className="border-b border-line bg-inset px-4 py-2 text-xs text-ink-2">{t("workspaceboard.auto_hint")}</p>}
     {state.readonly && <p className="border-b border-line bg-inset px-4 py-2 text-xs text-ink-2">{t("workspaceboard.readonly")}</p>}
     {/* with no board yet, the failure is said once, in its place with Retry, below */}
     {state.error && board && <p role="alert" className="border-b border-line bg-red-tint px-4 py-2 text-sm text-red">{state.error}</p>}
@@ -227,27 +318,36 @@ function Board({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
     {state.loading && !board ? <div className="p-6"><Loading label={t("workspaceboard.loading")} /></div> : board && view === "auto" ? <AutoBoard lanes={auto} activeLane={activeLane} machineOf={machineOf} workspaceOf={workspaceOf} sessionsOf={sessionsOf} disabled={disabled} onOpen={openCard} onMenu={openCardMenu} onArchive={(c, archived) => void mutate({ action: "update_card", id: c.id, archived })} /> : board ? <div className="flex min-h-0 flex-1 gap-4 overflow-x-auto p-4" aria-label={archived ? t("workspaceboard.archived_label") : t("workspaceboard.columns_label")}>
       {board.columns.map((column) => { const cards = shown.get(column.id) ?? [];
         return <section key={column.id} className={cx("w-full shrink-0 flex-col rounded-card bg-canvas @3xl:flex @3xl:w-72 @3xl:min-w-64 @3xl:flex-1", column.id === activeColumn ? "flex" : "hidden")} aria-label={column.title}>
-          <div className="flex items-center gap-2 px-3 py-3"><span className="size-2 rounded-full bg-accent" /><h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-ink" title={column.title}>{column.title}</h2><span className="text-xs text-ink-3">{cards.length}</span><IconButton icon="more" label={t("workspaceboard.column_menu", { column: column.title })} disabled={disabled || selection.active} onClick={(e) => setMenu({ anchor: e.currentTarget, column })} /></div>
+          <div className="flex items-center gap-2 px-3 py-3"><span className="size-2 rounded-full bg-accent" /><h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-ink" title={column.title}>{column.title}</h2><span className="text-xs text-ink-3">{cards.length}</span>{/* host-protected column overflow trigger */}<IconButton icon="more" label={t("workspaceboard.column_menu", { column: column.title })} disabled={disabled || selection.active} onClick={(e) => setMenu({ anchor: e.currentTarget, column })} /></div>
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 pb-3">
             {cards.map((c) => <div key={c.id} className={cx("rounded-card", drop === c.id && "ring-2 ring-accent")} onDragOver={(e) => { if (!disabled && !selection.active && dragging.current) { e.preventDefault(); e.stopPropagation(); setDrop(c.id); } }} onDrop={(e) => dropCard(e, column.id, c.id)}>
               <WorkspaceCard card={c} machine={machineOf(c.machine_id)} workspace={workspaceOf(c)} sessions={sessionsOf(c)} disabled={disabled} selecting={selection.active} checked={selection.selectedIDs.has(c.id)} onCheck={selection.toggle} onOpen={openCard} onMenu={openCardMenu} onDragStart={startDrag} onDragEnd={endDrag} />
             </div>)}
             <div className={cx("flex min-h-16 items-center justify-center rounded-control border border-dashed px-3 py-4 text-center text-xs text-ink-3", drop === column.id ? "border-accent bg-accent-tint" : "border-line-strong")} onDragOver={(e) => { if (!disabled && !selection.active && dragging.current) { e.preventDefault(); setDrop(column.id); } }} onDrop={(e) => dropCard(e, column.id)}>{cards.length ? <TouchHint text={t("workspaceboard.drop_here")} /> : search || machine ? t("workspaceboard.no_match") : <TouchHint text={t("workspaceboard.empty")} />}</div>
-          </div>{!archived && <div className="border-t border-line px-3 py-2"><Button tone="quiet" icon="plus" className="w-full" disabled={disabled || selection.active} onClick={() => setAdding(column.id)}>{t("workspaceboard.bind_workspace")}</Button></div>}
+          </div>{!archived && <div className="border-t border-line px-3 py-2">{/* host-protected bind workspace action */}<Button tone="quiet" icon="plus" className="w-full" disabled={disabled || selection.active} onClick={() => setAdding(column.id)}>{t("workspaceboard.bind_workspace")}</Button></div>}
         </section>;
       })}
     </div> : <div role="alert" className="flex flex-wrap items-center gap-3 p-6">
       <div className="min-w-0 flex-1"><p className="text-sm text-ink-2">{t("workspaceboard.unavailable")}</p>{state.error && <p className="mt-0.5 text-xs text-ink-3">{state.error}</p>}</div>
-      <Button tone="secondary" icon="retry" className="whitespace-nowrap" disabled={state.busy} onClick={() => void model.refresh()}>{t("workspaceboard.retry")}</Button>
+      {/* host-protected board reload retry */}
+      <Button tone="secondary" icon="retry" className="whitespace-nowrap" disabled={state.busy} onClick={() => void model.refresh(true)}>{t("workspaceboard.retry")}</Button>
     </div>}
-    {menu && <Menu anchor={menu.anchor} onClose={() => setMenu(null)} align="right" items={(menu.card ? cardMenu(menu.card) : columnMenu(menu.column!)).map((item) => ({ ...item, disabled: disabled || item.disabled }))} />}
+    {menu && (
+      /* menu rendering projected core/agents.workspace-board-toolbar card/column actions */
+      <Menu anchor={menu.anchor} onClose={() => setMenu(null)} align="right" items={(menu.card ? cardMenu(menu.card) : columnMenu(menu.column!)).map((item) => ({ ...item, disabled: disabled || item.disabled }))} />
+    )}
     <Dialog open={Boolean(edit)} onClose={() => setEdit(null)} title={edit?.kind === "card" ? t("workspaceboard.rename_card") : edit?.id ? t("workspaceboard.rename_column") : t("workspaceboard.add_column")}>
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (!edit?.title.trim()) return; void mutate({ action: edit.kind === "card" ? "update_card" : edit.id ? "update_column" : "add_column", id: edit.id, title: edit.title.trim() }).then((ok) => { if (ok) setEdit(null); }); }}><input autoFocus aria-label={t("workspaceboard.name")} maxLength={120} className={field} value={edit?.title ?? ""} onChange={(e) => setEdit((v) => v && { ...v, title: e.target.value })} /><div className="flex justify-end gap-2"><Button onClick={() => setEdit(null)}>{t("common.cancel")}</Button><Button type="submit" tone="primary" disabled={disabled || !edit?.title.trim()} busy={state.busy}>{t("common.save")}</Button></div></form>
     </Dialog>
     <Dialog open={Boolean(deleting)} onClose={() => setDeleting(null)} title={t("workspaceboard.delete_column_title", { column: deleting?.title ?? "" })}>
-      <p className="mb-3 text-sm text-ink-2">{t("workspaceboard.delete_column_body")}</p>
+      <p className="mb-3 text-meta text-ink-2">{t("workspaceboard.delete_column_body")}</p>
       {board?.cards.some((c) => c.column_id === deleting?.id) && <select aria-label={t("workspaceboard.move_cards_to")} className={field} value={moveTo} onChange={(e) => setMoveTo(e.target.value)}><option value="">{t("workspaceboard.pick_target_column")}</option>{board.columns.filter((c) => c.id !== deleting?.id).map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}</select>}
-      <div className="mt-4 flex justify-end gap-2"><Button onClick={() => setDeleting(null)}>{t("common.cancel")}</Button><Button tone="danger" disabled={disabled || Boolean(board?.cards.some((c) => c.column_id === deleting?.id) && !moveTo)} busy={state.busy} onClick={() => void mutate({ action: "delete_column", id: deleting?.id, move_to: moveTo || undefined }).then((ok) => { if (ok) setDeleting(null); })}>{t("workspaceboard.delete_column")}</Button></div>
+      <div className="mt-4 flex justify-end gap-2">
+        {/* dialog cancel button */}
+        <Button onClick={() => setDeleting(null)}>{t("common.cancel")}</Button>
+        {/* dialog confirm delete column button */}
+        <Button tone="danger" disabled={disabled || Boolean(board?.cards.some((c) => c.column_id === deleting?.id) && !moveTo)} busy={state.busy} onClick={() => void mutate({ action: "delete_column", id: deleting?.id, move_to: moveTo || undefined }).then((ok) => { if (ok) setDeleting(null); })}>{t("workspaceboard.delete_column")}</Button>
+      </div>
     </Dialog>
     {adding && board && <BindWorkspace column={adding} board={board} workspaces={state.discovery.workspaces} machines={machines} busy={state.busy} disabled={state.readonly} failure={state.error} onClose={() => setAdding(undefined)} onBind={mutate} />}
     {board?.activity === true && activityOpen && <ActivityDialog currentCards={board.cards} onClose={() => setActivityOpen(false)} onOpenCard={(id) => { setActivityOpen(false); setSelected(id); }} />}
@@ -294,6 +394,7 @@ function WorkCard({ item, machine }: { item: WorkItem; machine?: Machine }) {
       {s && <StatePill state={stateOf(s)} />}
     </div>
     <div className="mt-2">
+      {/* host-protected open action on unbound work item */}
       <Button tone="quiet" icon="chevronRight" className="!px-2 !py-1 text-xs" onClick={() => {
         if (s) openAgent(s.machine_id, s.session_id);
         else navigate(item.todo ? `/todos?id=${encodeURIComponent(item.todo.id)}` : "/todos");
@@ -313,8 +414,14 @@ function AutoCard({ card, machine, workspace, sessions, disabled, onOpen, onMenu
   return <div>
     <WorkspaceCard card={card} machine={machine} workspace={workspace} sessions={sessions} disabled={disabled} drag={false} onOpen={onOpen} onMenu={onMenu} />
     <div className="mt-1 flex flex-wrap gap-1">
-      {focus ? <Button tone="quiet" icon="agent" className="!px-2 !py-1 text-xs" onClick={() => openAgent(focus.machine_id, focus.session_id)}>{t("workspaceboard.auto_open_session")}</Button>
-        : <Button tone="quiet" icon="plus" className="!px-2 !py-1 text-xs" disabled={disabled || offline} onClick={() => openNewAgent(boardAgentPreset(card))}>{t("workspaceboard.new_agent")}</Button>}
+      {focus ? (
+        /* host-protected open active session action */
+        <Button tone="quiet" icon="agent" className="!px-2 !py-1 text-xs" onClick={() => openAgent(focus.machine_id, focus.session_id)}>{t("workspaceboard.auto_open_session")}</Button>
+      ) : (
+        /* host-protected start new agent action */
+        <Button tone="quiet" icon="plus" className="!px-2 !py-1 text-xs" disabled={disabled || offline} onClick={() => openNewAgent(boardAgentPreset(card))}>{t("workspaceboard.new_agent")}</Button>
+      )}
+      {/* host-protected archive/restore card action */}
       <Button tone="quiet" icon={card.archived ? "undo" : "check"} className="!px-2 !py-1 text-xs" disabled={disabled} onClick={() => onArchive(card, !card.archived)}>{card.archived ? t("workspaceboard.restore_card") : t("workspaceboard.archive_card")}</Button>
     </div>
   </div>;
@@ -328,7 +435,10 @@ export const WorkspaceCard = memo(function WorkspaceCard({ card, machine, worksp
 }) {
   const availability = machine?.online === false || workspace?.online === false ? t("workspaceboard.machine_offline") : workspace?.available === false ? t("workspaceboard.space_unavailable") : !workspace ? t("workspaceboard.space_not_found") : "";
   return <article draggable={drag && !disabled && !selecting} onDragStart={onDragStart && ((e) => onDragStart(e, card))} onDragEnd={onDragEnd} className={cx("rounded-card bg-surface p-3 shadow-card", selecting && checked && "ring-2 ring-accent")} data-card-id={card.id}>
-    <div className="flex items-start gap-2">{selecting && <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-control hover:bg-hover"><input type="checkbox" aria-label={t("workspaceboard.select_card", { card: card.title })} className="size-4 accent-accent" checked={checked} disabled={disabled} onChange={() => onCheck?.(card)} /></label>}<button type="button" className="min-w-0 flex-1 text-left" disabled={selecting && disabled} onClick={() => selecting ? onCheck?.(card) : onOpen(card)}><span className="flex items-center gap-1.5">{card.pinned && <Icon name="pin" size={12} className="shrink-0 text-accent" />}<span className="truncate text-sm font-semibold text-ink" title={card.title}>{card.title}</span></span><span className="mt-2 block truncate font-mono text-xs text-ink-3" title={card.cwd}>{card.cwd}</span></button>{!selecting && <IconButton icon="more" label={t("workspaceboard.card_menu", { card: card.title })} disabled={disabled} onClick={(e) => onMenu(e.currentTarget, card)} />}</div>
+    <div className="flex items-start gap-2">{selecting && <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-control hover:bg-hover"><input type="checkbox" aria-label={t("workspaceboard.select_card", { card: card.title })} className="size-4 accent-accent" checked={checked} disabled={disabled} onChange={() => onCheck?.(card)} /></label>}{/* host-protected open/select card primary surface */}<button type="button" className="min-w-0 flex-1 text-left" disabled={selecting && disabled} onClick={() => selecting ? onCheck?.(card) : onOpen(card)}><span className="flex items-center gap-1.5">{card.pinned && <Icon name="pin" size={12} className="shrink-0 text-accent" />}<span className="truncate text-sm font-semibold text-ink" title={card.title}>{card.title}</span></span><span className="mt-2 block truncate font-mono text-xs text-ink-3" title={card.cwd}>{card.cwd}</span></button>{!selecting && (
+      /* host-protected card overflow trigger */
+      <IconButton icon="more" label={t("workspaceboard.card_menu", { card: card.title })} disabled={disabled} onClick={(e) => onMenu(e.currentTarget, card)} />
+    )}</div>
     <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-ink-3"><span className="flex min-w-0 items-center gap-1"><Icon name="machine" size={12} />{machine?.name || card.machine_id}</span>{card.branch && <span className="flex min-w-0 items-center gap-1"><Icon name="git" size={12} /><span className="max-w-32 truncate">{card.branch}</span></span>}</div>
     <div className="mt-3 flex flex-wrap items-center gap-2"><span className="text-xs text-ink-2">{sessions.length ? t("workspaceboard.agent_count", { count: sessions.length }) : t("workspaceboard.no_agents")}</span>{availability && <span className="rounded-full bg-field px-2 py-1 text-xs text-ink-3">{availability}</span>}{sessions.some((s) => stateOf(s) === "needs_you") && <StatePill state="needs_you" />}{!sessions.some((s) => stateOf(s) === "needs_you") && sessions.some((s) => stateOf(s) === "working") && <StatePill state="working" />}</div>
   </article>;
@@ -341,9 +451,20 @@ function WorkspaceDetail({ card, column, machine, sessions, readonly, activity, 
     else openPanel({ kind, mid: card.machine_id, sid: sessions[0]?.session_id ?? "", cwd: card.cwd });
   };
   return <Dialog open title={card.title} onClose={onClose}><div className="space-y-4"><p className="text-xs text-ink-3">{[column, card.archived && t("workspaceboard.archived"), machine?.name || card.machine_id, machine?.online === false && t("workspaceboard.offline")].filter(Boolean).join(" · ")}</p><p className="break-all rounded-control bg-inset p-3 font-mono text-xs text-ink-2">{card.cwd}</p>{card.branch && <p className="text-xs text-ink-2">{t("workspaceboard.branch", { branch: card.branch })}</p>}
-    <div className="flex flex-wrap gap-2"><Button icon="folder" disabled={!machine?.online} onClick={() => open("files")}>{t("workspaceboard.files")}</Button><Button icon="git" disabled={!machine?.online} onClick={() => open("git")}>Git</Button><Button icon="plus" disabled={readonly || !machine?.online} onClick={() => { onClose(); openNewAgent(boardAgentPreset(card)); }}>{t("workspaceboard.new_agent")}</Button></div>
-    <div className="border-t border-line pt-3"><h3 className="mb-2 text-xs font-medium text-ink-3">{t("workspaceboard.agents_here")}</h3>{sessions.length ? <div className="space-y-1">{sessions.map((s) => <button type="button" key={s.session_id} className="flex w-full items-center gap-2 rounded-control px-2 py-2 text-left hover:bg-hover" onClick={() => { onClose(); openAgent(s.machine_id, s.session_id); }}><Icon name="agent" size={14} className="text-ink-3" /><span className="min-w-0 flex-1 truncate text-sm text-ink">{sessionTitle(s)}</span><StatePill state={stateOf(s)} /></button>)}</div> : <p className="text-sm text-ink-3">{t("workspaceboard.no_agents_detail")}</p>}</div>
+    <div className="flex flex-wrap gap-2">
+      {/* host-protected open workspace files */}
+      <Button icon="folder" disabled={!machine?.online} onClick={() => open("files")}>{t("workspaceboard.files")}</Button>
+      {/* host-protected open workspace git panel */}
+      <Button icon="git" disabled={!machine?.online} onClick={() => open("git")}>Git</Button>
+      {/* host-protected start new agent in workspace */}
+      <Button icon="plus" disabled={readonly || !machine?.online} onClick={() => { onClose(); openNewAgent(boardAgentPreset(card)); }}>{t("workspaceboard.new_agent")}</Button>
+    </div>
+    <div className="border-t border-line pt-3"><h3 className="mb-2 text-xs font-medium text-ink-3">{t("workspaceboard.agents_here")}</h3>{sessions.length ? <div className="space-y-1">{sessions.map((s) => (
+      /* host-protected open agent row inside detail dialog */
+      <button type="button" key={s.session_id} className="flex w-full items-center gap-2 rounded-control px-2 py-2 text-left hover:bg-hover" onClick={() => { onClose(); openAgent(s.machine_id, s.session_id); }}><Icon name="agent" size={14} className="text-ink-3" /><span className="min-w-0 flex-1 truncate text-meta text-ink">{sessionTitle(s)}</span><StatePill state={stateOf(s)} /></button>
+    ))}</div> : <p className="text-meta text-ink-3">{t("workspaceboard.no_agents_detail")}</p>}</div>
     {activity && <section className="min-w-0 border-t border-line pt-3">
+      {/* host-protected card activity toggle */}
       <Button icon="history" expanded={showActivity} onClick={() => setShowActivity(!showActivity)}>{t("workspaceboard.activity")}</Button>
       {showActivity && <div className="mt-3 min-w-0"><Suspense fallback={<Loading label={t("workspaceboard-activity.loading")} />}><CardActivity cardID={card.id} /></Suspense></div>}
     </section>}
@@ -369,12 +490,25 @@ export function BindWorkspace({ column, board, workspaces, machines, busy, disab
       ...(!w && mode === "project" ? { title: title.trim(), create_directory: true } : {}) })) onClose();
   };
   return <Dialog open title={t("workspaceboard.bind_workspace")} onClose={onClose}>
-    {failure && <p role="alert" className="mb-3 text-sm text-red">{failure}</p>}
-    <div className="mb-4 flex flex-wrap gap-2"><Button tone={mode === "existing" ? "primary" : "quiet"} onClick={() => setMode("existing")}>{t("workspaceboard.mode_existing")}</Button><Button tone={mode === "directory" ? "primary" : "quiet"} onClick={() => setMode("directory")}>{t("workspaceboard.mode_directory")}</Button><Button tone={mode === "project" ? "primary" : "quiet"} onClick={() => setMode("project")}>{t("workspaceboard.mode_project")}</Button></div>
+    {failure && <p role="alert" className="mb-3 text-meta text-red">{failure}</p>}
+    <div className="mb-4 flex flex-wrap gap-2">
+      {/* dialog mode switch to existing workspaces */}
+      <Button tone={mode === "existing" ? "primary" : "quiet"} onClick={() => setMode("existing")}>{t("workspaceboard.mode_existing")}</Button>
+      {/* dialog mode switch to directory picker */}
+      <Button tone={mode === "directory" ? "primary" : "quiet"} onClick={() => setMode("directory")}>{t("workspaceboard.mode_directory")}</Button>
+      {/* dialog mode switch to new project */}
+      <Button tone={mode === "project" ? "primary" : "quiet"} onClick={() => setMode("project")}>{t("workspaceboard.mode_project")}</Button>
+    </div>
     {mode === "existing" ? <div className="space-y-3"><input aria-label={t("workspaceboard.search_bindable")} className={field} value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("workspaceboard.search_label")} /><div className="max-h-80 space-y-2 overflow-y-auto">{workspaces.filter((w) => `${w.title} ${w.cwd}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map((w) => {
       const bound = boundCard(board, w), online = machines.find((m) => m.id === w.machine_id)?.online !== false && w.online !== false;
-      return <div key={w.id} className="flex items-center gap-2 rounded-control bg-inset p-3"><div className="min-w-0 flex-1"><p className="truncate text-sm text-ink">{w.title}</p><p className="truncate text-xs text-ink-3" title={w.cwd}>{machines.find((m) => m.id === w.machine_id)?.name || w.machine_id} · {w.cwd || t("workspaceboard.no_directory")}</p></div>{bound ? <Button disabled={disabled || busy || !bound.archived} onClick={() => void onBind({ action: "update_card", id: bound.id, archived: false }).then((ok) => { if (ok) onClose(); })}>{bound.archived ? t("workspaceboard.restore") : t("workspaceboard.bound")}</Button> : <Button disabled={disabled || busy || !w.cwd || !online || w.available === false} onClick={() => void bind(w)}>{online ? t("workspaceboard.bind") : t("workspaceboard.offline")}</Button>}</div>;
-    })}{!workspaces.length && <p className="text-sm text-ink-3">{t("workspaceboard.none_discovered")}</p>}</div></div> : <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); void bind(); }}>
+      return <div key={w.id} className="flex items-center gap-2 rounded-control bg-inset p-3"><div className="min-w-0 flex-1"><p className="truncate text-meta text-ink">{w.title}</p><p className="truncate text-xs text-ink-3" title={w.cwd}>{machines.find((m) => m.id === w.machine_id)?.name || w.machine_id} · {w.cwd || t("workspaceboard.no_directory")}</p></div>{bound ? (
+        /* dialog restore bound workspace button */
+        <Button disabled={disabled || busy || !bound.archived} onClick={() => void onBind({ action: "update_card", id: bound.id, archived: false }).then((ok) => { if (ok) onClose(); })}>{bound.archived ? t("workspaceboard.restore") : t("workspaceboard.bound")}</Button>
+      ) : (
+        /* dialog bind workspace button */
+        <Button disabled={disabled || busy || !w.cwd || !online || w.available === false} onClick={() => void bind(w)}>{online ? t("workspaceboard.bind") : t("workspaceboard.offline")}</Button>
+      )}</div>;
+    })}{!workspaces.length && <p className="text-meta text-ink-3">{t("workspaceboard.none_discovered")}</p>}</div></div> : <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); void bind(); }}>
       {mode === "project" && <>
         <label className="block space-y-1"><span className="text-xs text-ink-2">{t("workspaceboard.project_name")}</span><input aria-label={t("workspaceboard.project_name")} className={field} value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} /></label>
         <label className="block space-y-1"><span className="text-xs text-ink-2">{t("workspaceboard.project_app")}</span><select aria-label={t("workspaceboard.project_app")} aria-describedby="desktop-project-unavailable" className={field} value={desktopApp} onChange={(e) => setDesktopApp(e.target.value as typeof desktopApp)}><option value="">{t("workspaceboard.project_persona")}</option><option value="codex_app" disabled>Codex</option><option value="claude_desktop" disabled>Claude</option></select></label>
@@ -382,7 +516,7 @@ export function BindWorkspace({ column, board, workspaces, machines, busy, disab
       </>}
       <select aria-label={t("workspaceboard.directory_machine")} className={field} value={mid} onChange={(e) => { setMid(e.target.value); setBrowse(""); setPath(""); }}><option value="">{t("workspaceboard.pick_online_machine")}</option>{machines.filter((m) => m.online).map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}</select><input aria-label={t("workspaceboard.directory_label")} className={field} value={path} onChange={(e) => setPath(e.target.value)} placeholder={t(mode === "project" ? "workspaceboard.project_directory_placeholder" : "workspaceboard.directory_placeholder")} />
       {error && <p role="alert" className="text-xs text-red">{error}</p>}{loading && <Loading label={t("workspaceboard.reading_directory")} />}
-      {dirs && <div className="max-h-64 overflow-y-auto rounded-control border border-line"><div className="flex items-center gap-2 border-b border-line p-2"><IconButton icon="chevronLeft" label={t("workspaceboard.parent_directory")} disabled={!dirs.parent} onClick={() => setBrowse(dirs.parent!)} /><button type="button" className="min-w-0 flex-1 truncate text-left font-mono text-xs text-ink-2" onClick={() => setPath(dirs.path)} title={dirs.path}>{dirs.path}</button><Button tone="quiet" onClick={() => setPath(dirs.path)}>{t("workspaceboard.choose_this")}</Button></div>{dirs.entries.map((d) => <div key={d.path} className="flex items-center gap-2 px-3 py-1"><button type="button" className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left text-sm text-ink" onClick={() => setBrowse(d.path)}><Icon name="folder" size={14} className="text-ink-3" /><span className="truncate">{d.name}</span></button><Button tone="quiet" onClick={() => setPath(d.path)}>{t("workspaceboard.choose")}</Button></div>)}</div>}
+      {dirs && <div className="max-h-64 overflow-y-auto rounded-control border border-line"><div className="flex items-center gap-2 border-b border-line p-2"><IconButton icon="chevronLeft" label={t("workspaceboard.parent_directory")} disabled={!dirs.parent} onClick={() => setBrowse(dirs.parent!)} /><button type="button" className="min-w-0 flex-1 truncate text-left font-mono text-xs text-ink-2" onClick={() => setPath(dirs.path)} title={dirs.path}>{dirs.path}</button><Button tone="quiet" onClick={() => setPath(dirs.path)}>{t("workspaceboard.choose_this")}</Button></div>{dirs.entries.map((d) => <div key={d.path} className="flex items-center gap-2 px-3 py-1"><button type="button" className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left text-meta text-ink" onClick={() => setBrowse(d.path)}><Icon name="folder" size={14} className="text-ink-3" /><span className="truncate">{d.name}</span></button><Button tone="quiet" onClick={() => setPath(d.path)}>{t("workspaceboard.choose")}</Button></div>)}</div>}
       <p className="text-xs text-ink-3">{t(mode === "project" ? "workspaceboard.create_project_hint" : "workspaceboard.bind_directory_hint")}</p>
       <div className="flex justify-end"><Button type="submit" tone="primary" disabled={disabled || busy || !mid || !path.trim() || (mode === "project" && (!title.trim() || Boolean(desktopApp)))} busy={busy}>{t(mode === "project" ? "workspaceboard.create_project" : "workspaceboard.bind_directory")}</Button></div>
     </form>}

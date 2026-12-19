@@ -59,12 +59,13 @@ func TestMissingCapabilityIsUnsupported(t *testing.T) {
 		t.Fatalf("hostCap = %v", err)
 	}
 	// A pane of a known host that this machine does not have is not sent to herdr.
-	_, _, err := n.paneHost("orca:a:b")
-	if err == nil || err.Error() != "no orca host on this machine" {
-		t.Fatalf("paneHost(orca:a:b) = %v", err)
+	h, _, err := n.paneHost("orca:a:b")
+	if err == nil || h != nil || errors.Is(err, host.ErrUnsupported) || !strings.Contains(err.Error(), host.Orca) {
+		t.Fatalf("paneHost(orca:a:b) = %v, %v", h, err)
 	}
+	// No herdr host at all is not a herdr that cannot launch.
 	if _, err := hostCap[host.Launcher](&Node{hosts: host.NewRegistry(&bareHost{kind: host.Orca})}); err == nil ||
-		err.Error() != "no herdr host on this machine" {
+		errors.Is(err, host.ErrUnsupported) || !strings.Contains(err.Error(), host.Herdr) {
 		t.Fatalf("hostCap without herdr = %v", err)
 	}
 }

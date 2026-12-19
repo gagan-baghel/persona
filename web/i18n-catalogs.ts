@@ -1,27 +1,28 @@
 // Language catalogs are resources, not hand-maintained TypeScript entry points. Vite bundles one client catalog
 // and one admin catalog per language from the namespace JSON beside _meta.json; adding a directory needs no code.
 //
-// The client catalog comes in two parts: client-startup holds what the first screen reads
-// (src/i18n/startup-namespaces.json: whole namespaces, and single keys of others, src/i18n/startup-keys.ts; the build
-// checks it: vite.config.ts), client-rest everything else, loaded after the first screen. `client` is the whole of
-// it, for tests.
+// client-startup holds what the first screen reads eagerly, client-early what its lazy entries read, and
+// client-rest everything else. The build checks both lists in src/i18n (vite.config.ts). `client` is the whole
+// catalog, for tests.
 //
 // A feature module's namespaces (src/modules/<id>, docs/web/web.md "Modules": `<id>.json` and `<id>-*.json`) are in
-// neither part: they are its own catalog, `module-<id>`, loaded with its code and never while it is off. `modules` is all
+// none of the parts: they are its own catalog, `module-<id>`, loaded with its code and never while it is off. `modules` is all
 // of them together, for tests. `client` still has every namespace, so the checks over it see the modules' keys too.
 //
 // The page loads only its own language's catalog (src/i18n/index.ts initI18n). t() still falls back to en, then
 // zh-Hans, for a key the language lacks (docs/protocol/i18n.md), so each catalog module also exports `fallbacks`: the entries
 // of those two languages that t() could still reach from this one, computed here at build time. With complete
 // catalogs (src/i18n/catalog.test.ts) that is almost nothing, instead of two more full catalogs on the first load.
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
 import { flatten } from "./src/i18n/locales/flatten";
-import { startupMatcher } from "./src/i18n/startup-keys";
+import { clientPartMatcher, type ClientPart } from "./src/i18n/startup-keys";
 
-type Kind = "client" | "client-startup" | "client-rest" | "admin" | "modules" | `module-${string}`;
-const KINDS: readonly string[] = ["client", "client-startup", "client-rest", "admin", "modules"] satisfies Kind[];
+type Kind = "client" | ClientPart | "admin" | "modules" | `module-${string}`;
+const KINDS: readonly string[] = ["client", "client-startup", "client-early", "client-rest", "admin", "modules"] satisfies Kind[];
 const isKind = (kind: string): kind is Kind => KINDS.includes(kind) || /^module-[a-z][a-z0-9-]*$/.test(kind);
 type Catalog = Record<string, string>;
 
@@ -40,7 +41,12 @@ export function startupEntries(metaPath: string): string[] {
   return JSON.parse(readFileSync(startupNamespacesFile(metaPath), "utf8")) as string[];
 }
 
-const split = (kind: Kind) => kind === "client-startup" || kind === "client-rest";
+const earlyNamespacesFile = (metaPath: string) => join(dirname(startupNamespacesFile(metaPath)), "early-namespaces.json");
+export function earlyEntries(metaPath: string): string[] {
+  return JSON.parse(readFileSync(earlyNamespacesFile(metaPath), "utf8")) as string[];
+}
+
+const split = (kind: Kind): kind is ClientPart => kind === "client-startup" || kind === "client-early" || kind === "client-rest";
 
 /** The feature modules (src/modules/<id>/module.ts), from a language's _meta.json. */
 export function moduleIds(metaPath: string): string[] {
@@ -61,14 +67,17 @@ export function namespaceModule(ns: string, modules: readonly string[]): string 
 }
 
 /**
- * The namespace JSON files of one catalog, sorted, as absolute paths. A namespace the startup list takes some keys of
- * has its file in both parts of the client catalog; readCatalog and the dev server's module keep each part's keys.
+ * The namespace JSON files of one catalog, sorted, as absolute paths. A namespace can be read by more than one
+ * part. clientPartMatcher keeps only the keys for that part.
  */
 export function catalogFiles(metaPath: string, kind: Kind): string[] {
   const dir = dirname(metaPath);
   const entries = split(kind) ? startupEntries(metaPath) : [];
   const whole = new Set(entries.filter((e) => !e.includes(".")));
   const named = new Set(entries.map((e) => e.split(".")[0]));
+  const early = kind === "client-early" || kind === "client-rest" ? earlyEntries(metaPath) : [];
+  const earlyNamed = new Set(early.map((entry) => entry.split(".")[0]));
+  if (kind === "client-rest") for (const entry of early) if (!entry.includes(".")) whole.add(entry);
   const modules = moduleIds(metaPath);
   const files = readdirSync(dir).map((name) => join(dir, name));
   // A module can keep its namespace files alongside its implementation. Only catalogs
@@ -90,7 +99,9 @@ export function catalogFiles(metaPath: string, kind: Kind): string[] {
     if (kind === "modules") return owner !== undefined;
     if (kind.startsWith("module-")) return owner === kind.slice("module-".length);
     if (owner && split(kind)) return false;
-    return kind === "client-startup" ? named.has(ns) : kind === "client-rest" ? !whole.has(ns) : true;
+    if (kind === "client-startup") return named.has(ns);
+    if (kind === "client-early") return earlyNamed.has(ns) && !whole.has(ns);
+    return kind !== "client-rest" || !whole.has(ns);
   }).sort();
 }
 
@@ -100,8 +111,8 @@ function readCatalog(dir: string, kind: Kind): Catalog {
     [`./${basename(file)}`, JSON.parse(readFileSync(file, "utf8")) as Catalog],
   )));
   if (!split(kind)) return catalog;
-  const startup = startupMatcher(startupEntries(meta));
-  return Object.fromEntries(Object.entries(catalog).filter(([key]) => startup(key) === (kind === "client-startup")));
+  const matches = clientPartMatcher(kind, startupEntries(meta), kind === "client-startup" ? [] : earlyEntries(meta));
+  return Object.fromEntries(Object.entries(catalog).filter(([key]) => matches(key)));
 }
 
 /** Every key of the client catalog (`namespace.name`) in the language of `metaPath`: what the build checks against. */
@@ -144,9 +155,17 @@ export function catalogFallbacks(dir: string, kind: Kind): Record<string, Catalo
 // (each key's namespace prefix repeated, and per-module wrapping), and engines parse JSON faster than the same object
 // as code; under Vitest every test file loads the catalogs, and ~300 JSON modules per language through the module
 // runner were most of the suite's setup time.
-export function catalogModule(metaPath: string, kind: Kind, inline = false): string {
+//
+// The file form (Vitest) holds the same JSON in a file the module reads: every test file is a fresh worker that
+// fetches and runs the catalog modules again (src/i18n/test-setup.ts), and a module holding client-rest as one
+// ~0.8 MB string literal took about 70 ms of each file's ~100 ms setup, where reading and parsing the file takes a few.
+export function catalogModule(metaPath: string, kind: Kind, inline: boolean | "file" = false): string {
   const dir = dirname(metaPath);
   const fallbacks = `export const fallbacks = ${JSON.stringify(catalogFallbacks(dir, kind))};`;
+  if (inline === "file") {
+    const file = catalogJSONFile(JSON.stringify(readCatalog(dir, kind)));
+    return [`import { readFileSync } from "node:fs";`, `export default JSON.parse(readFileSync(${JSON.stringify(file)}, "utf8"));`, fallbacks].join("\n");
+  }
   if (inline) {
     return [`export default JSON.parse(${JSON.stringify(JSON.stringify(readCatalog(dir, kind)))});`, fallbacks].join("\n");
   }
@@ -155,13 +174,14 @@ export function catalogModule(metaPath: string, kind: Kind, inline = false): str
   const imports = namespaces.map((file, i) => `import ns${i} from ${path(file)};`);
   const entries = namespaces.map((name, i) => `${JSON.stringify(`./${basename(name)}`)}: ns${i}`);
   const whole = `flatten({${entries.join(",")}})`;
-  // A part of the client catalog keeps its own keys of the namespaces the startup list splits.
+  // A part of the client catalog keeps its own keys of the namespaces the lists split.
   const part = split(kind)
     ? [
-      `import { startupMatcher } from ${path(join(dir, "../../startup-keys.ts"))};`,
+      `import { clientPartMatcher } from ${path(join(dir, "../../startup-keys.ts"))};`,
       `import startupEntries from ${path(startupNamespacesFile(metaPath))};`,
-      `const startup = startupMatcher(startupEntries);`,
-      `export default Object.fromEntries(Object.entries(${whole}).filter(([key]) => startup(key) === ${kind === "client-startup"}));`,
+      kind === "client-startup" ? "const earlyEntries = [];" : `import earlyEntries from ${path(earlyNamespacesFile(metaPath))};`,
+      `const matches = clientPartMatcher(${JSON.stringify(kind)}, startupEntries, earlyEntries);`,
+      `export default Object.fromEntries(Object.entries(${whole}).filter(([key]) => matches(key)));`,
     ]
     : [`export default ${whole};`];
   return [
@@ -172,36 +192,62 @@ export function catalogModule(metaPath: string, kind: Kind, inline = false): str
   ].join("\n");
 }
 
+/**
+ * The file form's JSON, written once under web/node_modules/.cache and named by its content: concurrent runs write
+ * the same bytes, and an edit (Vitest's watch mode) gets a file of its own instead of changing one a worker may be
+ * reading.
+ */
+export function catalogJSONFile(json: string): string {
+  const dir = fileURLToPath(new URL("./node_modules/.cache/persona-i18n-catalogs/", import.meta.url));
+  const file = join(dir, `${createHash("sha256").update(json).digest("hex").slice(0, 24)}.json`);
+  if (!existsSync(file)) {
+    mkdirSync(dir, { recursive: true });
+    const partial = `${file}.${process.pid}.partial`;
+    writeFileSync(partial, json);
+    renameSync(partial, file);
+  }
+  return file;
+}
+
 /** Whether Vite is building (not serving): set by configResolved. */
 let building = false;
 
-export const i18nCatalogs: Plugin = {
-  name: "i18n-resource-catalogs",
-  enforce: "pre",
-  configResolved(config) {
-    building = config.command === "build";
-  },
-  resolveId(source, importer) {
-    const [path, query] = source.split("?");
-    if (!path.endsWith("/_meta.json")) return;
-    const kind = new URLSearchParams(query).get("catalog");
-    const absolute = path.startsWith(".") && importer ? join(dirname(importer.split("?")[0]), path) : path;
-    if (kind && isKind(kind)) return `\0i18n-catalog:${kind}:${absolute}.js`;
-  },
-  load(id) {
-    const match = /^\0i18n-catalog:([a-z0-9-]+):(.+)\.js$/.exec(id);
-    if (!match) return;
-    const [, kind, path] = match;
-    this.addWatchFile(path);
-    if (kind.startsWith("client-")) this.addWatchFile(startupNamespacesFile(path));
-    const inline = building || Boolean(process.env.VITEST);
-    // Inlined JSON is no longer an import, so watch each file for Vitest's (and vite build --watch's) watch mode to
-    // rerun on an edit.
-    if (inline) for (const file of catalogFiles(path, kind as Kind)) this.addWatchFile(file);
-    // `fallbacks` reads the fallback languages' files: editing one rebuilds this module too. (Vite treats a watched
-    // path as an import of the module, so only files: a directory would fail import analysis.)
-    const dir = dirname(path);
-    for (const l of fallbackLangs(dir)) for (const file of catalogFiles(join(dirname(dir), l, "_meta.json"), kind as Kind)) this.addWatchFile(file);
-    return catalogModule(path, kind as Kind, inline);
-  },
-};
+/** The plugin for the build, the dev server and any server a test starts for a real browser. */
+export const i18nCatalogs: Plugin = catalogsPlugin(false);
+
+/** vite.config.ts's plugin when Vitest loads it: Vitest's own module runner, in Node, takes the file form. */
+export const i18nTestCatalogs: Plugin = catalogsPlugin(true);
+
+function catalogsPlugin(testRunner: boolean): Plugin {
+  return {
+    name: "i18n-resource-catalogs",
+    enforce: "pre",
+    configResolved(config) {
+      building = config.command === "build";
+    },
+    resolveId(source, importer) {
+      const [path, query] = source.split("?");
+      if (!path.endsWith("/_meta.json")) return;
+      const kind = new URLSearchParams(query).get("catalog");
+      const absolute = path.startsWith(".") && importer ? join(dirname(importer.split("?")[0]), path) : path;
+      if (kind && isKind(kind)) return `\0i18n-catalog:${kind}:${absolute}.js`;
+    },
+    load(id) {
+      const match = /^\0i18n-catalog:([a-z0-9-]+):(.+)\.js$/.exec(id);
+      if (!match) return;
+      const [, kind, path] = match;
+      this.addWatchFile(path);
+      if (kind.startsWith("client-")) this.addWatchFile(startupNamespacesFile(path));
+      if (kind === "client-early" || kind === "client-rest") this.addWatchFile(earlyNamespacesFile(path));
+      const inline = building || (process.env.VITEST ? (testRunner ? "file" : true) : false);
+      // Inlined JSON is no longer an import, so watch each file for Vitest's (and vite build --watch's) watch mode to
+      // rerun on an edit.
+      if (inline) for (const file of catalogFiles(path, kind as Kind)) this.addWatchFile(file);
+      // `fallbacks` reads the fallback languages' files: editing one rebuilds this module too. (Vite treats a watched
+      // path as an import of the module, so only files: a directory would fail import analysis.)
+      const dir = dirname(path);
+      for (const l of fallbackLangs(dir)) for (const file of catalogFiles(join(dirname(dir), l, "_meta.json"), kind as Kind)) this.addWatchFile(file);
+      return catalogModule(path, kind as Kind, inline);
+    },
+  };
+}

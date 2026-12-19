@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -191,6 +192,10 @@ func (s *Service) putHealthItems(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) addHealthItem(ctx context.Context, id string) (string, error) {
+	id = strings.TrimSpace(id)
+	if !knownHealthItem(id) {
+		return "", i18n.Err("assistant-health_intake.invalid_items")
+	}
 	s.intakeMu.Lock()
 	defer s.intakeMu.Unlock()
 	v, err := s.healthItemsLocked(ctx)

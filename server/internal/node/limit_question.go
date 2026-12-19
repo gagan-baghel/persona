@@ -2,32 +2,23 @@ package node
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/screen"
 )
 
 // limitQuestionWait bounds how long a switch waits, once it answered Claude Code's usage-limit question, for the
 // question to go and the agent to be idle.
 const limitQuestionWait = 10 * time.Second
 
-// limitQuestionStop is the first choice Claude Code offers when a turn stops on a subscription usage limit:
-//
-//	What do you want to do?
-//	❯ 1. Stop and wait for limit to reset
-//	  2. Wait here, then continue automatically at <time>
-//	  3. Switch to usage credits
-const limitQuestionStop = "Stop and wait for limit to reset"
-
-// limitQuestionKeys answers that question with its first choice when the screen shows it with that choice selected;
-// nil for any other screen (another dialog, or another choice selected: someone is answering it at the computer).
-func limitQuestionKeys(screen string) []string {
-	for line := range strings.SplitSeq(screen, "\n") {
-		l := strings.TrimSpace(line)
-		if strings.HasPrefix(l, "❯") && strings.Contains(l, limitQuestionStop) {
-			return []string{"enter"}
-		}
+// limitQuestionKeys answers Claude Code's usage-limit question with its first choice, stop and wait, when the screen
+// shows it with that choice selected (screen.LimitQuestionStopSelected, which the assistant reads the same way before
+// it lets a switch reach the node, #21797); nil for any other screen (another dialog, or another choice selected:
+// someone is answering it at the computer).
+func limitQuestionKeys(text string) []string {
+	if screen.LimitQuestionStopSelected(text) {
+		return []string{"enter"}
 	}
 	return nil
 }
@@ -38,11 +29,11 @@ func limitQuestionKeys(screen string) []string {
 // the wait in the terminal), and the switch goes on once the question is gone and the agent is idle (#6237). Any other
 // screen is left as it is: the switch's own checks decide.
 func (n *Node) leaveLimitQuestion(ctx context.Context, id, pane string) {
-	screen, err := n.readPane(ctx, pane, "visible", 60)
+	text, err := n.readPane(ctx, pane, "visible", 60)
 	if err != nil {
 		return
 	}
-	keys := limitQuestionKeys(screen)
+	keys := limitQuestionKeys(text)
 	if keys == nil {
 		return
 	}

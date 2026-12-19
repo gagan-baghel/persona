@@ -1,12 +1,14 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
 
 	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -31,7 +33,7 @@ func (s *Service) logicalBlockedInput(ctx context.Context, st logicalSwitchStore
 	return input
 }
 
-func (s *Service) reconcileLogicalInput(ctx context.Context, st logicalSwitchStore, c *db.LogicalConversation, active conversationlog.Segment, input db.ConversationInput) error {
+func (s *Service) reconcileLogicalInput(ctx context.Context, st logicalSwitchStore, c *db.LogicalConversation, active logwire.Segment, input db.ConversationInput) error {
 	delivery, ok := st.(logicalDeliveryStore)
 	if !ok {
 		return logicalRefusal(ctx, "unavailable")
@@ -64,13 +66,13 @@ func (s *Service) reconcileLogicalInput(ctx context.Context, st logicalSwitchSto
 	if receipt.Accepted {
 		outcome = "accepted"
 	}
+	operation := ""
 	if input.DispatchEpoch < c.Epoch {
 		err = delivery.ResolveHistoricalConversationDelivery(ctx, c.MachineID, c.SessionID, c.Epoch, input, outcome)
 	} else {
 		if input.DispatchEpoch != c.Epoch || input.DispatchSegment != active.ID || input.DispatchMachine != active.MachineID || input.DispatchSession != active.SessionID {
 			return blocked("dispatch identity conflicts with current activation; explicit audited resolution required")
 		}
-		operation := ""
 		if c.Switch != nil && c.Switch.Phase == "active" && c.Switch.ExpectedEpoch+1 == c.Epoch && c.Switch.TargetSegment == input.DispatchSegment {
 			operation = c.Switch.OperationID
 		}
@@ -84,9 +86,15 @@ func (s *Service) reconcileLogicalInput(ctx context.Context, st logicalSwitchSto
 		return err
 	}
 	s.logicalRebind(ctx, next)
+	if operation != "" && outcome == "rejected" && c.Switch != nil && clearIntent(c.Switch) == nil {
+		s.logicalSwitchRejectedNotice(ctx, cmp.Or(next, c), c.Switch, "first turn refused")
+	}
 	s.logicalChanged()
 	s.publishSoon()
 	s.historyWake()
+	if receipt.Rejected {
+		s.logicalInputFailed(ctx, st, c.MachineID, c.SessionID, input.ClientMsgID)
+	}
 	return nil
 }
 
@@ -108,7 +116,7 @@ func (s *Service) logicalDeliveryRoutes() {
 			apierr.Call(w, err)
 			return
 		}
-		if c == nil || c.Deleted || c.MachineID != machine || c.SessionID != session || !s.keepsPickOn(r.Context(), session, machine) {
+		if c == nil || c.Deleted || c.MachineID != machine || c.SessionID != session || !s.models().KeepsPickOn(r.Context(), session, machine) {
 			apierr.Call(w, logicalRefusal(r.Context(), "unavailable"))
 			return
 		}
@@ -119,9 +127,9 @@ func (s *Service) logicalDeliveryRoutes() {
 			apierr.Write(w, 400, err)
 			return
 		}
-		actor, _ := json.Marshal(profileActor(r))
+		actor, _ := json.Marshal(models.RequestActor(r))
 		if err := delivery.ResolveConversationInputManually(r.Context(), machine, session, string(actor), p); err != nil {
-			if err == db.ErrConversationEpoch || err == db.ErrConversationSwitchBusy {
+			if err == db.ErrConversationEpoch || err == db.ErrConversationSwitchBusy || err == db.ErrConversationRowLocked {
 				apierr.Write(w, 409, err)
 			} else {
 				apierr.Write(w, 400, err)

@@ -196,7 +196,7 @@ final class ExtensionMachineSwitchesTests: XCTestCase {
         }
         open.tap()
         XCTAssertTrue(waitFor(server, value: "1"), "turned on")
-        XCTAssertTrue(waitUntil { server.label.contains("等 hub 把程序发过去") }, server.label)
+        XCTAssertTrue(waitUntil { server.label.contains("等 Persona 服务器把程序发过去") }, server.label)
     }
 
 }

@@ -19,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
@@ -26,6 +27,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.awaitCancellation
@@ -197,17 +199,17 @@ class ChannelsShotsTest {
         // (Without a roster the first group's heading says Persona: a heading, not an entry.)
         rule.onAllNodes(hasText("Persona") and !hasTestTag("settings-hub-card") and !hasAnyAncestor(hasTestTag("settings-assistant-head"))).assertCountEquals(0)
         rule.onAllNodesWithText("认识 Persona").assertCountEquals(0)
-        // One row in the current assistant's group: after Connectors (and Extensions), before Agent.
-        rule.onNode(hasText("渠道") and hasClickAction()).performScrollTo()
-        rule.onAllNodesWithText("渠道").assertCountEquals(1)
-        val connectors = rule.onNode(hasText("连接器") and hasClickAction()).fetchSemanticsNode().boundsInRoot
-        val channelRow = rule.onNode(hasText("渠道") and hasClickAction()).fetchSemanticsNode().boundsInRoot
-        val computer = rule.onNode(hasText("Agent") and hasClickAction()).fetchSemanticsNode().boundsInRoot
-        assertTrue(connectors.bottom <= channelRow.top)
-        assertTrue(channelRow.bottom <= computer.top)
+        rule.onNodeWithText("渠道").assertDoesNotExist()
+        rule.onNodeWithText("连接器").assertDoesNotExist()
+        rule.onNodeWithText("扩展").assertDoesNotExist()
+        val computer = rule.onNode(hasText("Agent") and hasClickAction())
+            .performScrollTo().fetchSemanticsNode().boundsInRoot
+        val integrationsRow = rule.onNode(hasText("集成与扩展") and hasClickAction())
+            .performScrollTo().fetchSemanticsNode().boundsInRoot
+        assertTrue(computer.bottom <= integrationsRow.top)
     }
 
-    @Test fun channelEntryWorksWithoutExtensionsAndTracksCapabilityChanges() {
+    @Test fun channelSearchWorksWithoutExtensionsAndTracksCapabilityChanges() {
         val api = FakeChannels()
         val services = settingsServices(api, extensions = false)
         var opened: SettingsPage? = null
@@ -221,14 +223,18 @@ class ChannelsShotsTest {
             }
         }
         assertSettingsEntryOrder()
-        rule.onAllNodesWithText("扩展").assertCountEquals(0)
+        rule.onNodeWithText("集成与扩展").assertIsSelected()
+        rule.onNode(hasSetTextAction()).performTextInput("对话 渠道")
         val row = rule.onNode(hasText("渠道") and hasClickAction())
         row.assertIsSelected().performClick()
         assertEquals(SettingsPage.Channels, opened)
-        api.available.value = false
-        rule.onAllNodesWithText("渠道").assertCountEquals(0)
-        api.available.value = true
-        rule.onNode(hasText("渠道") and hasClickAction()).performScrollTo().performClick()
+        rule.runOnIdle { api.available.value = false }
+        row.assertDoesNotExist()
+        rule.runOnIdle {
+            api.available.value = true
+            opened = null
+        }
+        row.performClick()
         assertEquals(SettingsPage.Channels, opened)
     }
 
@@ -243,13 +249,13 @@ class ChannelsShotsTest {
                 }
             }
         }
-        rule.onAllNodesWithText("渠道").assertCountEquals(0)
-        rule.onAllNodesWithText("扩展").assertCountEquals(1)
-        rule.onNode(hasText("扩展") and hasClickAction()).performScrollTo().performClick()
+        rule.onNodeWithText("集成与扩展").assertExists()
+        rule.onNode(hasSetTextAction()).performTextInput("插件")
+        rule.onNode(hasText("扩展") and hasClickAction()).performClick()
         assertEquals(SettingsPage.Extensions, opened)
     }
 
-    @Test fun standaloneSettingsStillOpensChannelsAndDemoHidesThem() {
+    @Test fun standaloneSearchOpensChannelsAndDemoShowsUnifiedEntry() {
         val services = settingsServices(FakeChannels())
         var demo by mutableStateOf(false)
         rule.setContent {
@@ -259,9 +265,11 @@ class ChannelsShotsTest {
                 }
             }
         }
-        rule.onNode(hasText("渠道") and hasClickAction()).performScrollTo().performClick()
+        rule.onNode(hasSetTextAction()).performTextInput("对话 渠道")
+        rule.onNode(hasText("渠道") and hasClickAction()).performClick()
         rule.onNodeWithText("和 Persona 对话的入口：", substring = true).assertExists()
-        demo = true
+        rule.runOnIdle { demo = true }
+        rule.onNodeWithText("集成与扩展").assertExists()
         rule.onAllNodesWithText("渠道").assertCountEquals(0)
         rule.onAllNodesWithText("扩展").assertCountEquals(0)
     }

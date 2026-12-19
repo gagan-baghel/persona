@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -10,8 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/channel"
 )
 
-// A run whose machine left the configuration ends like any other: the owner is told why, the message's reaction
-// turns to DONE, and the run is gone, instead of being dropped with the message left on "OnIt".
+// The owner is told why the machine is gone. Clear OnIt without claiming success.
 func TestChannelRunOnAMachineGoneIsAnswered(t *testing.T) {
 	needsLarkLayer(t)
 	f, posts := feishuHub("ou_a", time.Unix(100, 0))
@@ -42,7 +43,7 @@ func TestChannelRunOnAMachineGoneIsAnswered(t *testing.T) {
 	if card, _ := (*posts)[0]["card"].(string); !strings.Contains(card, "不在 Persona 里") {
 		t.Fatalf("card %s", card)
 	}
-	if unreacted != 1 || len(reacts) != 1 || reacts[0] != "DONE" {
+	if unreacted != 1 || len(reacts) != 0 {
 		t.Fatalf("reactions: off %d, on %v", unreacted, reacts)
 	}
 	if run, _ := s.channelRunByID(r.ID); run != nil {
@@ -84,11 +85,7 @@ func TestChannelRunOnAMachineGoneTriesAgain(t *testing.T) {
 	r := goneRun(t, s)
 	done := make(chan struct{})
 	go func() { s.watchChannelRun(r); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the run was left waiting")
-	}
+	recvWithin(t, done, 5*time.Second, "the run was left waiting")
 	if tries != 2 {
 		t.Fatalf("tries %d", tries)
 	}
@@ -118,8 +115,14 @@ func TestChannelRunMachineNotConfirmedGone(t *testing.T) {
 				t.Fatal("judged removed")
 			}
 			r := goneRun(t, s)
-			go s.watchChannelRun(r)
-			time.Sleep(200 * time.Millisecond)
+			watched := make(chan struct{})
+			go func() { defer close(watched); s.watchChannelRun(r) }()
+			// The watcher's first decision: gone, it answers the run and never follows it; not gone, it follows it.
+			waitFor(t, "the run followed", func() bool {
+				s.chans.mu.Lock()
+				defer s.chans.mu.Unlock()
+				return s.chans.follows[[2]string{"box", "a1"}] > 0
+			})
 			if len(*posts) != 0 {
 				t.Fatalf("answered: %v", *posts)
 			}
@@ -132,6 +135,7 @@ func TestChannelRunMachineNotConfirmedGone(t *testing.T) {
 				close(p.done)
 			}
 			s.chans.mu.Unlock()
+			recvWithin(t, watched, 5*time.Second, "the watcher did not end with its run")
 		})
 	}
 }

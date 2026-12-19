@@ -94,7 +94,7 @@ func TestOnlyAgentsGetTheSessionMentionNote(t *testing.T) {
 	}
 	const assistant, guest = "11111111-2222-3333-4444-000000000021", "11111111-2222-3333-4444-000000000022"
 	n.mu.Lock()
-	n.procs[assistant] = &assistantProc{id: assistant, agent: "claude", exited: make(chan struct{})}
+	n.processes.Register(assistant, "", &assistantProc{id: assistant, agent: "claude", exited: make(chan struct{})})
 	n.mu.Unlock()
 	n.state.put(guest, sessionState{Guest: []string{"meeting_lines"}})
 	for _, id := range []string{assistant, guest} {

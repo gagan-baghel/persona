@@ -16,7 +16,7 @@
     <string name="settings_browser_login_requested">リクエスト</string>
     <string name="settings_browser_login_gets">付与される権限</string>
     <string name="settings_browser_login_full_access">このスマートフォンと同じフルアクセス</string>
-    <string name="settings_browser_login_revoke">設定 › デバイス でいつでも取り消せます</string>
+    <string name="settings_browser_login_revoke">設定 › 詳細 › デバイス でいつでも取り消せます</string>
     <string name="settings_browser_login_internet_warning">このリクエストはインターネットから届きました。いま自分でログインしようとしているブラウザだけを許可してください。</string>
     <string name="settings_browser_login_allow">ログインを許可</string>
     <string name="settings_browser_login_cancel">キャンセル</string>
@@ -27,7 +27,7 @@
     <string name="settings_browser_login_number_waiting">ブラウザでの入力を待っています…</string>
     <string name="settings_browser_login_decided">このログインはすでに処理されています</string>
     <string name="settings_browser_login_signed_in">ブラウザがログインしました</string>
-    <string name="settings_browser_login_signed_in_detail">「%1$s」が設定 › デバイスに追加されました。</string>
+    <string name="settings_browser_login_signed_in_detail">「%1$s」が設定 › 詳細 › デバイスに追加されました。</string>
     <string name="settings_browser_login_voided">数字が一致しなかったため、このログインは取り消されました</string>
     <string name="settings_browser_login_voided_detail">ブラウザでコードを更新してもう一度お試しください。</string>
     <string name="settings_browser_login_denied">このログインは拒否されました</string>

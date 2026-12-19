@@ -7,14 +7,17 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 func TestAgyPathLaunchers(t *testing.T) {
+	skipPOSIXOnWindows(t, "agy wrapper scripts on PATH (#! and the executable bit)")
 	bin := t.TempDir()
 	a := filepath.Join(bin, "agy-a")
 	b := filepath.Join(bin, "agy-b")
@@ -113,6 +116,8 @@ alias agy-prefix='export AGY_ACCOUNT=a && agy'
 }
 
 func TestAgyWrapperModelsAndWorkAgentCommand(t *testing.T) {
+	skipPOSIXOnWindows(t, "agy wrapper scripts on PATH (#! and the executable bit)")
+	t.Setenv("AGY_ACCOUNT", "")
 	n, home := testNode(t)
 	t.Setenv("HOME", home)
 	t.Setenv("ZDOTDIR", home)
@@ -122,11 +127,17 @@ func TestAgyWrapperModelsAndWorkAgentCommand(t *testing.T) {
 case "$AGY_ACCOUNT:$*" in
   'a:--dangerously-skip-permissions models') printf 'account-a-model\tAccount A Model\n' ;;
   'b:--model fixed-model models') printf 'account-b-model\tAccount B Model\n' ;;
+  ':models') printf 'default-model\tDefault Model\n' ;;
+  ':--remote-agent --project research-1 models') printf 'remote-model\tRemote Model\n' ;;
+  :--remote-agent*-p*) echo 'Error: --remote-agent does not support --print yet' >&2; exit 1 ;;
   *) exit 2 ;;
 esac
 `, 0o755)
 	writeScript(t, filepath.Join(bin, "agy-a"), `#!/bin/sh
 AGY_ACCOUNT=a exec "$HOME/.local/bin/agy" --dangerously-skip-permissions "$@"
+`, 0o755)
+	writeScript(t, filepath.Join(bin, "agy-research"), `#!/bin/sh
+exec "$HOME/.local/bin/agy" --remote-agent --project research-1 "$@"
 `, 0o755)
 	writeScript(t, filepath.Join(bin, "claude"), "#!/bin/sh\nexit 0\n", 0o755)
 	for _, rc := range []string{".bashrc", ".bash_profile", ".zshrc"} {
@@ -194,15 +205,56 @@ alias agy-b='export AGY_ACCOUNT=b; command "$HOME/.local/bin/agy" --model fixed-
 			}
 		})
 	}
+	// The built-in remote pane launcher is listed beside them, runs in a pane even while the companion is connected,
+	// asks plain agy for its models and types --remote-agent only on its start and resume lines.
+	t.Run(agyRemoteCLILauncher, func(t *testing.T) {
+		l := rows[agyRemoteCLILauncher]
+		if !isAgyRemoteCLIRow(l) || l.RuntimeFallback {
+			t.Fatalf("remote launcher = %+v", l)
+		}
+		if n.agentKindOf(agyRemoteCLILauncher, "") != agyAgent || n.startAgentType(agyRemoteCLILauncher, "") != agyAgent ||
+			!n.usesAgyPane(ctx, agyRemoteCLILauncher, "") {
+			t.Fatal("the remote launcher was not recognized as an Antigravity pane launcher")
+		}
+		if runtime, _ := n.startRuntimeIn(ctx, agyRemoteCLILauncher); runtime != nil {
+			t.Fatalf("the remote launcher routed to runtime %s", runtime.id())
+		}
+		models, err := n.launcherModels(ctx, agyRemoteCLILauncher, agyAgent, false)
+		if err != nil || len(models.Models) != 1 || models.Models[0].ID != "default-model" {
+			t.Fatalf("remote launcher models = %+v, %v", models, err)
+		}
+		cmd := workAgentCommand(n.agyPaneLauncherQ(agyRemoteCLILauncher, shellQuote), agyAgent, "default-model", "", "acceptEdits")
+		if want := "agy --remote-agent --model default-model --mode accept-edits"; cmd != want {
+			t.Fatalf("start command = %q, want %q", cmd, want)
+		}
+	})
+	// A wrapper that runs agy on remote agents in a project: listed with the mark, its models asked through its own
+	// words, checked by that list (agy refuses -p with --remote-agent), started with its own name.
+	t.Run("agy-research", func(t *testing.T) {
+		l := rows["agy-research"]
+		if l.Agent != agyAgent || l.Source != "path" || !l.RemoteAgent || isAgyRemoteCLIRow(l) {
+			t.Fatalf("remote wrapper = %+v", l)
+		}
+		models, err := n.launcherModels(ctx, "agy-research", agyAgent, false)
+		if err != nil || len(models.Models) != 1 || models.Models[0].ID != "remote-model" {
+			t.Fatalf("remote wrapper models = %+v, %v", models, err)
+		}
+		if check := n.launcherCheck(ctx, "agy-research"); !check.OK || check.Agent != agyAgent {
+			t.Fatalf("remote wrapper check = %+v", check)
+		}
+		if got := n.agyPaneLauncherQ("agy-research", shellQuote); got != "agy-research" {
+			t.Fatalf("remote wrapper pane line = %q", got)
+		}
+	})
 }
 
 func TestExternalAgyRuntimeLauncherBypassesHerdrPane(t *testing.T) {
 	n, f, home := herdrNode(t)
 	n.logger = log.New(io.Discard, "", 0)
-	n.runtimeSock = filepath.Join(filepath.Dir(f.sock), "runtime.sock")
+	path := filepath.Join(filepath.Dir(f.sock), "runtime.sock")
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	if _, err := n.listenRuntimeSocket(ctx); err != nil {
+	if _, err := listenNodeTestRuntime(ctx, n, path); err != nil {
 		t.Fatal(err)
 	}
 
@@ -210,18 +262,18 @@ func TestExternalAgyRuntimeLauncherBypassesHerdrPane(t *testing.T) {
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeScript(t, filepath.Join(bin, "agy"), `#!/bin/sh
+	fakeexe.Write(t, filepath.Join(bin, "agy"), `#!/bin/sh
 if [ "$1" = "models" ]; then
   printf 'cli-model\tCLI Model\n'
   exit 0
 fi
 exit 0
-`, 0o755)
+`) // agy.exe on Windows (#32726)
 	for _, rc := range []string{".bashrc", ".bash_profile", ".zshrc"} {
 		writeFile(t, filepath.Join(home, rc), "export PATH=\"$HOME/.local/bin\"\n")
 	}
 	t.Setenv("HOME", home)
-	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv("PATH", strings.Join([]string{bin, "/usr/bin", "/bin"}, string(os.PathListSeparator))) // agy.exe on Windows
 	withShellLaunchers(t)
 	launcherCache.Lock()
 	oldCodex, oldAliases, oldSettings, oldScripts := launcherCache.codex, launcherCache.codexAliases, launcherCache.settings, launcherCache.scripts
@@ -311,7 +363,11 @@ exit 0
 		t.Fatalf("launcherModels(antigravity) = (%+v, %v), want desktop-model from external runtime", models, err)
 	}
 
-	// If a matching shell/PATH launcher of the same name actually exists, it still takes precedence.
+	// If a matching shell/PATH launcher of the same name actually exists, it still takes precedence. PATH launchers are
+	// scripts found by #! and the executable bit, which Windows has neither of (#32726).
+	if runtime.GOOS == "windows" {
+		return
+	}
 	writeScript(t, filepath.Join(bin, "antigravity"), `#!/bin/sh
 exec "$HOME/.local/bin/agy" "$@"
 `, 0o755)

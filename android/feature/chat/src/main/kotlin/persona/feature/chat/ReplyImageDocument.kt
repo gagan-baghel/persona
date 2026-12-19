@@ -3,10 +3,10 @@ package persona.feature.chat
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.ast.findChildOfType
-import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.parser.CancellationToken
 import org.intellij.markdown.parser.MarkdownParser
 import persona.core.contracts.api.ReplyImageSource
+import persona.core.designsystem.PersonaGfmFlavourDescriptor
 import java.net.URI
 import java.util.TreeMap
 
@@ -37,6 +37,12 @@ internal class ReplyImageDocument private constructor(
         if (!lines.hasNext() || lines.next() != "~~~$marker" || !lines.hasNext()) return null
         return lines.next().toIntOrNull()?.let(groups::getOrNull)
     }
+
+    fun picturesIn(fence: String): List<ReplyPicture>? = groupIndices(fence)?.map(pictures::get)
+
+    /** The original omitted this marker, but an append can supply it or complete it across the old end. */
+    fun hasMarkerInAppend(text: String): Boolean =
+        text.indexOf(marker, (original.length - marker.length + 1).coerceAtLeast(0)) >= 0
 
     fun group(fence: String): IntRange? =
         groupIndices(fence)?.takeIf { it.isNotEmpty() }?.let { it.first()..it.last() }
@@ -75,7 +81,7 @@ internal class ReplyImageDocument private constructor(
 
         fun parse(text: String, allowLocal: Boolean = false, cwd: String = ""): ReplyImageDocument? {
             if (!mayContainPictures(text, allowLocal)) return null
-            val root = MarkdownParser(GFMFlavourDescriptor(), cancellationToken = CancellationToken.NonCancellable)
+            val root = MarkdownParser(PersonaGfmFlavourDescriptor(), cancellationToken = CancellationToken.NonCancellable)
                 .buildMarkdownTreeFromString(text, 0)
             val rawOccurrences = mutableListOf<RawOccurrence>()
 

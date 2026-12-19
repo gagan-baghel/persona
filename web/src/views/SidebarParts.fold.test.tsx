@@ -1,24 +1,30 @@
 // @vitest-environment jsdom
-// The Agents title row's fold-all button (#6447): every click changes what is on screen, and only the list under the
-// controls. It folds the groups to their headings and opens them; with the list folded under the title it opens the
-// list and every group; in the chat-list view and with no groups it is not there (a first fix folded the whole block,
-// controls and all). Its tooltip names the action, with no second line. The groups here stand in for the sidebar's: headings
-// driven by useFolded; SidebarFoldAll.test.tsx clicks the real one.
+// The Agents list's Collapse all / Expand all (#6447), a row of the title row's ⋯ since 2026-12-02 (useGroupFoldItem):
+// every choice changes what is on screen, and only the list under the controls. It folds the groups to their headings
+// and opens them; with the list folded under the title it opens the list and every group; in the chat-list view and
+// with no groups there is no row (a first fix folded the whole block, controls and all). Its label and icon name the
+// action. The groups here stand in for the sidebar's: headings driven by useFolded; the row stands in for the ⋯'s
+// (a button from the item), and SidebarFoldAll.test.tsx chooses the real one.
 import { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { t } from "../i18n";
 import { AGENTS_FOLD } from "../lib/sidebar-api";
 import { FoldScope, useFolded } from "../lib/use-folded";
-import { Icon, type IconName } from "../ui/icons";
-import { GroupFoldButton } from "./SidebarParts";
+import { useGroupFoldItem } from "./SidebarParts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 function Group({ k, initial }: { k: string; initial: boolean }) {
   const [folded, toggle] = useFolded(k, initial);
   return <div data-sidebar-group-heading><button type="button" aria-expanded={!folded} onClick={toggle}>{k}</button></div>;
+}
+
+/** The ⋯'s row in small: a button that says the item's label, shows its icon and chooses it. */
+function FoldRow({ groups, block, flat }: Parameters<typeof useGroupFoldItem>[0]) {
+  const item = useGroupFoldItem({ groups, onAction: () => {}, block, flat });
+  if (!item) return null;
+  return <button type="button" data-testid="fold-row" data-key={item.key} data-icon={item.icon} aria-label={item.label} onClick={() => void item.onSelect()} />;
 }
 
 /** The Agents block in small: its controls, then its groups, inert while the block is folded (as Sidebar.tsx's). */
@@ -29,7 +35,7 @@ function Block({ groups, foldable = true, flat = false, blockFolded = false }: {
     <div ref={ref}>
       <div data-sidebar-agents-controls>
         <span data-block={folded ? "folded" : "open"} />
-        <GroupFoldButton groups={ref} onAction={() => {}} block={foldable ? { folded, toggle: () => setFolded((f) => !f) } : undefined} flat={flat} />
+        <FoldRow groups={ref} onAction={() => {}} block={foldable ? { folded, toggle: () => setFolded((f) => !f) } : undefined} flat={flat} />
       </div>
       <div inert={folded || undefined}>
         <FoldScope.Provider value={AGENTS_FOLD}>{groups.map((g) => <Group key={g.k} k={g.k} initial={g.folded ?? false} />)}</FoldScope.Provider>
@@ -47,12 +53,9 @@ const render = async (el: React.ReactElement) => {
   await act(async () => root.render(el));
   await flush();
 };
-const button = () => host.querySelector<HTMLButtonElement>("[data-testid=agents-fold-all]");
-/** The glyph an icon draws, and the one a button shows: corners in (Collapse all) or out (Expand all). */
-const glyph = (name: IconName) => renderToStaticMarkup(<Icon name={name} />).match(/ d="([^"]+)"/)?.[1];
-const shows = (b: Element | null | undefined) => b?.querySelector("path")?.getAttribute("d");
-/** The tooltip after the button: its name, nothing more (#6447). */
-const tip = () => host.querySelector<HTMLElement>("[data-testid=agents-fold-all-tip]")?.textContent;
+const button = () => host.querySelector<HTMLButtonElement>("[data-testid=fold-row]");
+/** The icon the row shows: corners in (`foldToggle`, Collapse all) or out (`unfoldToggle`, Expand all). */
+const shows = (b: Element | null | undefined) => b?.getAttribute("data-icon");
 const block = () => host.querySelector("[data-block]")!.getAttribute("data-block");
 const opened = () => [...host.querySelectorAll("[data-sidebar-group-heading] button")].map((b) => b.getAttribute("aria-expanded"));
 const press = async () => {
@@ -71,21 +74,20 @@ afterEach(async () => {
   host.remove();
 });
 
-describe("the Agents fold-all button", () => {
+describe("the Agents ⋯'s Collapse all / Expand all row", () => {
   it("folds every group while any is open, and opens them all once none is", async () => {
     await render(<Block groups={[{ k: "machine:a" }, { k: "machine:b", folded: true }]} />);
     expect(button()?.getAttribute("aria-label")).toBe(t("sidebar.fold_all"));
-    expect(tip()).toBe(t("sidebar.fold_all"));
-    expect(shows(button())).toBe(glyph("foldToggle"));
+    expect(button()?.dataset.key).toBe("fold-all");
+    expect(shows(button())).toBe("foldToggle");
     await press();
     expect(opened()).toEqual(["false", "false"]);
     expect(button()?.getAttribute("aria-label")).toBe(t("sidebar.open_all"));
-    expect(tip()).toBe(t("sidebar.open_all"));
-    // folded, its corners point out: the next click opens
-    expect(shows(button())).toBe(glyph("unfoldToggle"));
+    // folded, its corners point out: the next choice opens
+    expect(shows(button())).toBe("unfoldToggle");
     await press();
     expect(opened()).toEqual(["true", "true"]);
-    expect(shows(button())).toBe(glyph("foldToggle"));
+    expect(shows(button())).toBe("foldToggle");
     expect(block()).toBe("open");
   });
 
@@ -107,8 +109,7 @@ describe("the Agents fold-all button", () => {
     // before #6447 the click opened the groups inside the hidden list, and the list stayed folded
     await render(<Block blockFolded groups={[{ k: "machine:a", folded: true }, { k: "machine:b", folded: true }]} />);
     expect(button()?.getAttribute("aria-label")).toBe(t("sidebar.open_all"));
-    expect(shows(button())).toBe(glyph("unfoldToggle"));
-    expect(tip()).toBe(t("sidebar.open_all"));
+    expect(shows(button())).toBe("unfoldToggle");
     await press();
     expect(block()).toBe("open");
     expect(opened()).toEqual(["true", "true"]);
@@ -130,15 +131,5 @@ describe("the Agents fold-all button", () => {
     await press();
     expect(block()).toBe("open");
     expect(button()).toBeNull();
-  });
-
-  it("shows its name in a tooltip right after it, with no line explaining it", async () => {
-    await render(<Block groups={[{ k: "machine:a" }]} />);
-    const el = host.querySelector<HTMLElement>("[data-testid=agents-fold-all-tip]")!;
-    expect(button()!.nextElementSibling).toBe(el);
-    expect(el.textContent).toBe(t("sidebar.fold_all"));
-    expect(el.getAttribute("aria-hidden")).toBe("true"); // the button's aria-label already says it
-    expect(button()!.hasAttribute("aria-describedby")).toBe(false);
-    expect(button()!.hasAttribute("title")).toBe(false);
   });
 });

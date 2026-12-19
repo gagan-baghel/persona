@@ -72,6 +72,9 @@ nonisolated struct RecordingDayChunk: Sendable, Equatable {
     /// It came after the day's audio deadline: acknowledged and settled as lost, its audio never kept
     /// (docs/assistant/day-recap.md「Retention and privacy」).
     var lost = false
+    /// Part numbers whose audio for this chunk has been confirmed held by the hub (a boundary chunk can span two parts);
+    /// nil before any audio upload.
+    var audioUploadedParts: [Int]? = nil
 }
 
 /// One hub recording of a day: the first part has the watch's id, a day too long for one recording continues in more
@@ -113,6 +116,14 @@ nonisolated struct RecordingDayPart: Sendable, Equatable {
     var recapState: String? = nil
     var recapFinal = false
     var recapFinalAt: Date? = nil
+    /// The hub accepted `POST .../audio/complete` for this part (terminal: no further audio uploads or seal calls).
+    var audioSealed = false
+    /// The hub closed audio staging for this part (`409 transcription_final` or `409 transcript_expired`, terminal).
+    var audioClosed = false
+    /// The hub's staging deadline for this part's audio (optional, used to prioritize uploads nearing expiry).
+    var audioUntil: Date? = nil
+    /// Local timestamp when the first audio slice for this part was accepted by the hub.
+    var audioStartedAt: Date? = nil
 }
 
 /// A stretch the microphone was closed: from a `paused` event to the next `started`, or to the end of the recording.
@@ -440,15 +451,25 @@ nonisolated extension RecordingDayRecord {
         return kept.compactMap(\.recapFinalAt).max()
     }
 
+    /// The hard upper bound on keeping a day's audio on the phone: the earliest of 7 days after the day and the hub's
+    /// `audio_days` after the day (0 is forever and still keeps the 7-day maximum). Never exceeded by upload grace.
+    func hardAudioDeadline(audioDays: Int?) -> Date? {
+        guard let end = dayEnd else { return nil }
+        var deadline = end.addingTimeInterval(RecordingDayContract.audioMaxDays * Self.secondsPerDay)
+        if let audioDays, audioDays > 0 {
+            deadline = min(deadline, end.addingTimeInterval(Double(audioDays) * Self.secondsPerDay))
+        }
+        return deadline
+    }
+
     /// The phone's deadline for the day's audio (docs/assistant/day-recap.md「Retention and privacy」): the earliest of
     /// 3 days after its final recap, 7 days after its day, and the hub's `audio_days` after its day (each counted
     /// from the day's midnight in its zone). Audio is deleted then, and a chunk that arrives later is settled as lost.
     /// Forever (`0`) adds no deadline. nil while none can be told (a date this device can't read and no final recap).
     func audioDeadline(audioDays: Int?) -> Date? {
         var deadlines: [Date] = []
-        if let end = dayEnd {
-            deadlines.append(end.addingTimeInterval(RecordingDayContract.audioMaxDays * Self.secondsPerDay))
-            if let audioDays, audioDays > 0 { deadlines.append(end.addingTimeInterval(Double(audioDays) * Self.secondsPerDay)) }
+        if let hard = hardAudioDeadline(audioDays: audioDays) {
+            deadlines.append(hard)
         }
         if let recap = recapFinalAt {
             deadlines.append(recap.addingTimeInterval(RecordingDayContract.audioDaysAfterRecap * Self.secondsPerDay))
@@ -522,6 +543,7 @@ nonisolated extension RecordingDayRecord {
 nonisolated extension RecordingDayChunk: Codable {
     private nonisolated enum CodingKeys: String, CodingKey {
         case seq, startedAt, duration, level, receivedAt, state, attempts, sentences, hasAudio, positions, erased, lost
+        case audioUploadedParts
     }
 
     init(from decoder: Decoder) throws {
@@ -537,7 +559,8 @@ nonisolated extension RecordingDayChunk: Codable {
                   hasAudio: (try? c.decodeIfPresent(Bool.self, forKey: .hasAudio)) ?? false,
                   positions: try? c.decodeIfPresent([RecordingDayPosition].self, forKey: .positions),
                   erased: (try? c.decodeIfPresent(Bool.self, forKey: .erased)) ?? false,
-                  lost: (try? c.decodeIfPresent(Bool.self, forKey: .lost)) ?? false)
+                  lost: (try? c.decodeIfPresent(Bool.self, forKey: .lost)) ?? false,
+                  audioUploadedParts: try? c.decodeIfPresent([Int].self, forKey: .audioUploadedParts))
     }
 
     func encode(to encoder: Encoder) throws {
@@ -554,6 +577,7 @@ nonisolated extension RecordingDayChunk: Codable {
         try c.encodeIfPresent(positions, forKey: .positions)
         try c.encode(erased, forKey: .erased)
         try c.encode(lost, forKey: .lost)
+        try c.encodeIfPresent(audioUploadedParts, forKey: .audioUploadedParts)
     }
 }
 
@@ -561,6 +585,7 @@ nonisolated extension RecordingDayPart: Codable {
     private nonisolated enum CodingKeys: String, CodingKey {
         case hubID, part, startedAt, endedAt, created, base, next, count, maxSentRevision, hubRevision, pendingPut, needsRepair
         case complete, expired, deleted, problem, recapState, recapFinal, recapFinalAt
+        case audioSealed, audioClosed, audioUntil, audioStartedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -583,7 +608,11 @@ nonisolated extension RecordingDayPart: Codable {
                   problem: try? c.decodeIfPresent(String.self, forKey: .problem),
                   recapState: try? c.decodeIfPresent(String.self, forKey: .recapState),
                   recapFinal: (try? c.decodeIfPresent(Bool.self, forKey: .recapFinal)) ?? false,
-                  recapFinalAt: try? c.decodeIfPresent(Date.self, forKey: .recapFinalAt))
+                  recapFinalAt: try? c.decodeIfPresent(Date.self, forKey: .recapFinalAt),
+                  audioSealed: (try? c.decodeIfPresent(Bool.self, forKey: .audioSealed)) ?? false,
+                  audioClosed: (try? c.decodeIfPresent(Bool.self, forKey: .audioClosed)) ?? false,
+                  audioUntil: try? c.decodeIfPresent(Date.self, forKey: .audioUntil),
+                  audioStartedAt: try? c.decodeIfPresent(Date.self, forKey: .audioStartedAt))
     }
 
     func encode(to encoder: Encoder) throws {
@@ -607,6 +636,10 @@ nonisolated extension RecordingDayPart: Codable {
         try c.encodeIfPresent(recapState, forKey: .recapState)
         try c.encode(recapFinal, forKey: .recapFinal)
         try c.encodeIfPresent(recapFinalAt, forKey: .recapFinalAt)
+        if audioSealed { try c.encode(audioSealed, forKey: .audioSealed) }
+        if audioClosed { try c.encode(audioClosed, forKey: .audioClosed) }
+        try c.encodeIfPresent(audioUntil, forKey: .audioUntil)
+        try c.encodeIfPresent(audioStartedAt, forKey: .audioStartedAt)
     }
 }
 
@@ -2298,7 +2331,11 @@ nonisolated extension RecordingDaySummary {
     /// and on the watch, as one erase (`RecordingDayStore.requestErase(from:to:)`). The store finds the days, not these
     /// summaries: a day whose first chunk came a moment ago may not be summarized yet. Returns the days erased.
     func requestErase(from: Date, to: Date) async -> [UUID] {
-        await store.requestErase(from: from, to: to)
+        let erased = await store.requestErase(from: from, to: to)
+        for id in erased {
+            RecordingDayAudioSync.shared.cancel(id)
+        }
+        return erased
     }
 
     /// Recomputes these days now (a pass calls it; tests await it).

@@ -1,0 +1,152 @@
+{
+  "string": [
+    {
+      "name": "calls",
+      "value": "电话呼叫"
+    },
+    {
+      "name": "clipboard_offer_chat_prompt",
+      "value": "在对话中使用刚刚复制的内容？"
+    },
+    {
+      "name": "clipboard_offer_insert_chat",
+      "value": "插入对话"
+    },
+    {
+      "name": "clipboard_offer_inserted_toast",
+      "value": "已将剪贴板内容插入对话"
+    },
+    {
+      "name": "clipboard_offer_pattern_email",
+      "value": "剪贴板检测到邮箱地址"
+    },
+    {
+      "name": "clipboard_offer_pattern_flight",
+      "value": "剪贴板检测到航班号"
+    },
+    {
+      "name": "clipboard_offer_pattern_item",
+      "value": "剪贴板检测到新内容"
+    },
+    {
+      "name": "clipboard_offer_pattern_link",
+      "value": "剪贴板检测到链接"
+    },
+    {
+      "name": "clipboard_offer_pattern_number",
+      "value": "剪贴板检测到数字"
+    },
+    {
+      "name": "clipboard_offer_send_action",
+      "value": "发送"
+    },
+    {
+      "name": "clipboard_offer_send_failed",
+      "value": "无法发送剪贴板内容"
+    },
+    {
+      "name": "clipboard_offer_send_prompt",
+      "value": "把刚刚复制的内容发送到 {machine}？"
+    },
+    {
+      "name": "clipboard_offer_sent_toast",
+      "value": "已发送剪贴板内容到 {machine}"
+    },
+    {
+      "name": "clipboard_offer_setting_subtitle",
+      "value": "回到应用时仅检测链接或编号，点击前不会读取剪贴板原文"
+    },
+    {
+      "name": "clipboard_offer_setting_title",
+      "value": "提示发送刚复制的内容"
+    },
+    {
+      "name": "maps_destination",
+      "value": "目的地"
+    },
+    {
+      "name": "maps_directions",
+      "value": "路线"
+    },
+    {
+      "name": "maps_mode_driving",
+      "value": "驾车"
+    },
+    {
+      "name": "maps_mode_transit",
+      "value": "公交"
+    },
+    {
+      "name": "maps_mode_walking",
+      "value": "步行"
+    },
+    {
+      "name": "maps_more_places",
+      "value": "地图上还有 {count} 处地点"
+    },
+    {
+      "name": "maps_open_in_maps",
+      "value": "在地图中打开"
+    },
+    {
+      "name": "maps_opened_in_maps",
+      "value": "已在地图中打开"
+    },
+    {
+      "name": "maps_place_numbered",
+      "value": "地点 {n}"
+    },
+    {
+      "name": "maps_start_in_maps",
+      "value": "在花瓣地图开始导航"
+    },
+    {
+      "name": "maps_your_location",
+      "value": "当前位置"
+    },
+    {
+      "name": "media",
+      "value": "媒体播放"
+    },
+    {
+      "name": "messages",
+      "value": "短信"
+    },
+    {
+      "name": "nlp_apply_prefill",
+      "value": "应用"
+    },
+    {
+      "name": "nlp_detected_due",
+      "value": "识别到时间：{value}"
+    },
+    {
+      "name": "nlp_detected_location",
+      "value": "识别到地点：{value}"
+    },
+    {
+      "name": "nlp_location_note_prefix",
+      "value": "地点："
+    },
+    {
+      "name": "photos_reason",
+      "value": "用于在你主动请求时读取近期照片或执行端侧文字识别。"
+    },
+    {
+      "name": "todo_created_with_due_toast",
+      "value": "已创建待办 · 截止 {value}"
+    },
+    {
+      "name": "vision",
+      "value": "端侧视觉"
+    },
+    {
+      "name": "workout_reports_disabled_hint",
+      "value": "已关闭 · 开启后自动同步华为运动健康记录"
+    },
+    {
+      "name": "workout_reports_enabled_hint",
+      "value": "完成后自动同步运动报告到健康"
+    }
+  ]
+}

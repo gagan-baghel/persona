@@ -36,7 +36,7 @@ struct CarPlayVoiceScreenTests {
         let ended = try #require(states.first { $0.id == "ended" })
         #expect(ended.titles.first == "网络断了")
         #expect(ended.titles.count == 2)
-        #expect(ended.buttons == [.resume])
+        #expect(ended.buttons == [.resume, .overview])
     }
 
     @Test func endedDropsAnEmptyReason() throws {

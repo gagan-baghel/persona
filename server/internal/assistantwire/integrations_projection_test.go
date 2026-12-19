@@ -10,7 +10,16 @@ import (
 )
 
 func TestIntegrationProjectionSamplesRoundTrip(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "spec", "fixtures", "integrations-projection", "views.json"))
+	assertCatalogSamplesRoundTrip(t, "integrations-projection", integrationsProjectionDefs["IntegrationCatalog"], integrationsProjectionDefs["IntegrationDetail"])
+}
+
+func TestCapabilityCatalogSamplesRoundTrip(t *testing.T) {
+	assertCatalogSamplesRoundTrip(t, "capabilities-catalog", capabilitiesCatalogDefs["CapabilityCatalog"], capabilitiesCatalogDefs["CapabilityDetail"])
+}
+
+func assertCatalogSamplesRoundTrip(t *testing.T, domain string, catalog, detail func() any) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "spec", "fixtures", domain, "views.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,12 +34,12 @@ func TestIntegrationProjectionSamplesRoundTrip(t *testing.T) {
 	}
 	for _, sample := range samples.Cases {
 		t.Run(sample.Name, func(t *testing.T) {
-			for key, definition := range map[string]string{"catalog": "IntegrationCatalog", "detail": "IntegrationDetail"} {
+			for key, newView := range map[string]func() any{"catalog": catalog, "detail": detail} {
 				raw, ok := sample.Expected[key]
 				if !ok {
 					continue
 				}
-				view := integrationsProjectionDefs[definition]()
+				view := newView()
 				decoder := json.NewDecoder(bytes.NewReader(raw))
 				decoder.DisallowUnknownFields()
 				if err := decoder.Decode(view); err != nil {

@@ -3,6 +3,7 @@ package fslock
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 )
@@ -16,7 +17,7 @@ func TestLockFileSerializesCallers(t *testing.T) {
 	if st, err := os.Stat(path); err != nil {
 		unlock()
 		t.Fatal(err)
-	} else if st.Mode().Perm()&0o177 != 0 {
+	} else if runtime.GOOS != "windows" && st.Mode().Perm()&0o177 != 0 {
 		unlock()
 		t.Fatalf("lock file mode = %o, want owner-only 0600", st.Mode().Perm())
 	}

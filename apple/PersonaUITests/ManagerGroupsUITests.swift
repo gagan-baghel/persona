@@ -73,7 +73,9 @@ final class ManagerGroupsUITests: XCTestCase {
     @MainActor func testConnectorsGroupByManager() throws {
         guard let hub = env["PERSONA_MANAGERS_HUB"] else { throw XCTSkip("needs mock_hub.py (PERSONA_MANAGERS_HUB)") }
         let app = launch(hub)
-        XCTAssertTrue(element(app, "settings-list").waitForExistence(timeout: 15), "no settings:\n\(app.debugDescription)")
+        XCTAssertTrue(app.settingsHome.waitForExistence(timeout: 15), "no settings:\n\(app.debugDescription)")
+        // The connectors are a page of Integrations & Extensions, not rows of the Settings home.
+        try app.settingsLegacyIntegrationRow("connectors").tap()
         let bot = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "飞书机器人")).firstMatch
         reveal(app, bot)
         if one {

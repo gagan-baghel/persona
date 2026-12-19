@@ -31,6 +31,9 @@ describe("快速筛选（iOS AgentFilter）", () => {
     expect(shownFilters("all", { needs: 0, unread: 2, working: 0, bg_waiting: 0, feishu: 0, terminal: 0 })).toEqual(["all", "unread"]);
     expect(shownFilters("needs", { needs: 0, unread: 0, working: 1, bg_waiting: 0, feishu: 0, terminal: 0 })).toEqual(["all", "needs", "working"]);
     expect(shownFilters("all", { needs: 0, unread: 0, working: 0, bg_waiting: 0, feishu: 0, terminal: 0 })).toEqual(["all"]);
+    // In a tab is not offered however many Agents run in tabs; one chosen before stays while chosen
+    expect(shownFilters("all", { needs: 1, unread: 0, working: 0, bg_waiting: 0, feishu: 0, terminal: 96 })).toEqual(["all", "needs"]);
+    expect(shownFilters("terminal", { needs: 1, unread: 0, working: 0, bg_waiting: 0, feishu: 0, terminal: 96 })).toEqual(["all", "needs", "terminal"]);
   });
 
   it("waiting in the background has its own chip and leaves Working (#6045)", () => {

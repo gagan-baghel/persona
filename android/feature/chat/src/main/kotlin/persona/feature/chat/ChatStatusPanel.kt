@@ -15,6 +15,7 @@ import persona.core.contracts.api.MessageSendReceipt
 import persona.core.contracts.api.OutboxMessage
 import persona.core.contracts.resultUnknown
 import persona.core.designsystem.*
+import persona.core.domain.lines.ChatLine
 
 /**
  * Whether an outbox bubble in [ChatPageReaderContent] already renders its own immediate sending badge: Brief / Board's
@@ -33,9 +34,9 @@ internal fun outboxShowsSendingIndicator(
 }
 
 /**
- * Status line shown above an Assistant conversation's composer: suppresses [StatusLineState.submitting] once a visible
- * outbox bubble already renders a sending indicator, while keeping [StatusLineState.processing],
- * [StatusLineState.unconfirmed] receipts, and the no-bubble fallback before the message enters the outbox.
+ * Status line at an Assistant conversation's message-list tail: suppresses [StatusLineState.submitting] once a visible
+ * outbox bubble already renders a sending indicator, while keeping [StatusLineState.processing] until a visible work
+ * row takes over, [StatusLineState.unconfirmed] receipts, and the no-bubble fallback before the message enters the outbox.
  */
 internal fun assistantChatFooterStatus(
     status: StatusLineState,
@@ -44,17 +45,37 @@ internal fun assistantChatFooterStatus(
     sendReceipts: List<MessageSendReceipt>,
     keptMessages: List<UndeliveredMessage>,
     glass: Boolean,
+    workStarted: Boolean = false,
 ): StatusLineState? {
     val hasSendingBubble = messages.any { message ->
         val deliveryState = effectiveOutboxState(message.state, composerDeliveries[message.clientMessageId]?.state)
         val receipt = sendReceipts.lastOrNull { it.clientMessageId == message.clientMessageId }
         outboxShowsSendingIndicator(deliveryState, receipt, glass)
     }
-    val showProcessing = status.processing && keptMessages.none { it.hasDeliveryReason }
+    val showProcessing =
+        status.processing && !workStarted && keptMessages.none { it.hasDeliveryReason }
     val showUnconfirmed = status.unconfirmed && sendReceipts.isNotEmpty()
-    val effective = if (hasSendingBubble || showProcessing || showUnconfirmed) status.copy(submitting = false) else status
+    val effective =
+        if (hasSendingBubble || showProcessing || showUnconfirmed) status.copy(submitting = false) else status
     val show = effective.submitting || showProcessing || showUnconfirmed
     return effective.takeIf { show }
+}
+
+internal fun assistantListTailStatus(
+    status: StatusLineState,
+    renderStyle: ChatRenderStyle,
+    lines: List<ChatLine>,
+    glass: Boolean,
+    messages: List<OutboxMessage>,
+    composerDeliveries: Map<String, ComposerDelivery>,
+    sendReceipts: List<MessageSendReceipt>,
+    keptMessages: List<UndeliveredMessage>,
+): StatusLineState? {
+    if (renderStyle != ChatRenderStyle.Assistant) return null
+    // Every style renders live ticking WorkGroup rows for Assistant turns, so any live work line takes over the receipt.
+    val liveWorkShown = lines.any { (it is ChatLine.Work && it.live) || (it is ChatLine.Collaboration && it.live) }
+    return assistantChatFooterStatus(status, messages, composerDeliveries, sendReceipts, keptMessages, glass,
+        workStarted = liveWorkShown)
 }
 
 @Composable

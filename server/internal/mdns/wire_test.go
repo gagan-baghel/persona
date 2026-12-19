@@ -13,12 +13,7 @@ import (
 	"time"
 )
 
-// One whole message each way, for the wire tests: the responder sends served.response (mdns.go) and the browser reads
-// messages with group into its cache (browse.go); these two use the same functions without the sockets or the cache.
-
-// parseEntries reads the instances of the service type browse that one message describes, without any cache:
-// an instance with only a PTR in this message comes back with an empty Host and Port 0. Queries, malformed
-// messages and a bad browse type give nil.
+// parseEntries projects one response without a cache, retaining PTR-only instances.
 func parseEntries(msg []byte, browse string) []Entry {
 	typ, err := parseType(browse)
 	if err != nil {
@@ -29,7 +24,7 @@ func parseEntries(msg []byte, browse string) []Entry {
 		return nil
 	}
 	now := time.Now()
-	insts, addrs := group(m, typ)
+	insts, addrs := group(m, typ, nil)
 	out := make([]Entry, 0, len(insts))
 	for _, g := range insts {
 		e := Entry{Instance: g.label, Seen: now}
@@ -95,46 +90,22 @@ func testAddrs() []netip.Addr {
 func mustType(t *testing.T, s string) name {
 	t.Helper()
 	n, err := parseType(s)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	return n
 }
 
 func TestBuildParseRoundTrip(t *testing.T) {
 	svc := testService()
 	b, err := buildResponse(svc, testAddrs(), recordTTL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	for _, browse := range []string{"_persona-hub._tcp", "_PERSONA-HUB._TCP.local.", "_persona-hub._tcp.LOCAL"} {
 		es := parseEntries(b, browse)
-		if len(es) != 1 {
-			t.Fatalf("browse %q: got %d entries, want 1", browse, len(es))
-		}
+		requiref(t, len(es) == 1, "browse %q: got %d entries, want 1", browse, len(es))
 		e := es[0]
-		if e.Instance != svc.Instance {
-			t.Errorf("Instance = %q, want %q", e.Instance, svc.Instance)
-		}
-		if e.Host != "persona-hub-one-2.local." {
-			t.Errorf("Host = %q", e.Host)
-		}
-		if e.Port != 8443 {
-			t.Errorf("Port = %d", e.Port)
-		}
-		if !maps.Equal(e.TXT, svc.TXT) {
-			t.Errorf("TXT = %v, want %v", e.TXT, svc.TXT)
-		}
-		want := []netip.Addr{
-			netip.MustParseAddr("192.0.2.10"),
-			netip.MustParseAddr("2001:db8::10"),
-			netip.MustParseAddr("fe80::1"),
-		}
-		if !slices.Equal(e.Addrs, want) {
-			t.Errorf("Addrs = %v, want %v", e.Addrs, want)
-		}
-		if e.TTL != recordTTL*time.Second {
-			t.Errorf("TTL = %v", e.TTL)
+		want := []netip.Addr{netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("2001:db8::10"), netip.MustParseAddr("fe80::1")}
+		if e.Instance != svc.Instance || e.Host != "persona-hub-one-2.local." || e.Port != 8443 ||
+			e.TTL != recordTTL*time.Second || !maps.Equal(e.TXT, svc.TXT) || !slices.Equal(e.Addrs, want) {
+			t.Errorf("browse %q: got %+v, want service %+v and addresses %v", browse, e, svc, want)
 		}
 	}
 	if es := parseEntries(b, "_other._tcp"); len(es) != 0 {
@@ -143,16 +114,12 @@ func TestBuildParseRoundTrip(t *testing.T) {
 
 	// The instance is one label on the wire, dots and spaces included.
 	m, err := unpackMessage(b)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	if len(m.answers) != 1 || len(m.additionals) != 2+3 {
 		t.Fatalf("sections: %d answers, %d additionals", len(m.answers), len(m.additionals))
 	}
 	target := m.answers[0].target
-	if len(target) != 4 || target[0] != "Hub. One 2" {
-		t.Fatalf("PTR target labels = %q", target)
-	}
+	requiref(t, len(target) == 4 && target[0] == "Hub. One 2", "PTR target labels = %q", target)
 	if got := target.String(); got != `Hub\.\032One\0322._persona-hub._tcp.local.` {
 		t.Errorf("PTR target = %s", got)
 	}
@@ -168,9 +135,7 @@ func TestBuildParseRoundTrip(t *testing.T) {
 
 func TestBuildCompresses(t *testing.T) {
 	b, err := buildResponse(testService(), testAddrs(), recordTTL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	// "_persona-hub" is written once; later names point at it.
 	if n := strings.Count(string(b), "_persona-hub"); n != 1 {
 		t.Errorf("type label written %d times", n)
@@ -181,13 +146,9 @@ func TestInstanceCut(t *testing.T) {
 	svc := testService()
 	svc.Instance = strings.Repeat("家", 30) // 90 bytes
 	b, err := buildResponse(svc, nil, recordTTL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	es := parseEntries(b, svc.Type)
-	if len(es) != 1 || es[0].Instance != strings.Repeat("家", 21) {
-		t.Fatalf("got %+v", es)
-	}
+	requiref(t, len(es) == 1 && es[0].Instance == strings.Repeat("家", 21), "got %+v", es)
 	if !strings.HasPrefix(es[0].Host, "persona.") {
 		t.Errorf("Host = %q", es[0].Host) // nothing usable in the instance: the bare prefix
 	}
@@ -197,9 +158,7 @@ func TestExplicitHost(t *testing.T) {
 	svc := testService()
 	svc.Host = "persona-1a2b3c4d.local."
 	es := parseEntries(must(buildResponse(svc, nil, recordTTL)), svc.Type)
-	if len(es) != 1 || es[0].Host != "persona-1a2b3c4d.local." {
-		t.Fatalf("got %+v", es)
-	}
+	requiref(t, len(es) == 1 && es[0].Host == "persona-1a2b3c4d.local.", "got %+v", es)
 }
 
 func TestHostFromInstance(t *testing.T) {
@@ -208,17 +167,15 @@ func TestHostFromInstance(t *testing.T) {
 		"Hub. One 2":                 "persona-hub-one-2",
 		"--x--":                      "persona-x",
 		"persona-1a2b":               "persona-1a2b",
+		"persona":                    "persona",
+		"Personal Hub":               "persona-personal-hub",
 		"家":                          "persona",
 		strings.Repeat("ab-", 40):    "persona-" + strings.TrimSuffix(strings.Repeat("ab-", 19)[:maxLabel-len("persona-")], "-"),
 		"0123456789abcdef0123456789": "persona-0123456789abcdef0123456789",
 	} {
 		got := hostFromInstance(in)
-		if got != want {
-			t.Errorf("hostFromInstance(%q) = %q, want %q", in, got, want)
-		}
-		if len(got) > maxLabel {
-			t.Errorf("hostFromInstance(%q) is %d bytes", in, len(got))
-		}
+		checkf(t, got == want, "hostFromInstance(%q) = %q, want %q", in, got, want)
+		checkf(t, !(len(got) > maxLabel), "hostFromInstance(%q) is %d bytes", in, len(got))
 	}
 }
 
@@ -234,6 +191,8 @@ func TestBuildErrors(t *testing.T) {
 		"empty key":      func(s *Service) { s.TXT = map[string]string{"": "c"} },
 		"long value":     func(s *Service) { s.TXT = map[string]string{"k": strings.Repeat("x", 300)} },
 		"dotted host":    func(s *Service) { s.Host = "a.example" },
+		"bare dot host":  func(s *Service) { s.Host = "." },
+		"bare local":     func(s *Service) { s.Host = ".local." },
 		"too much TXT": func(s *Service) {
 			s.TXT = map[string]string{}
 			for i := range 60 {
@@ -253,18 +212,14 @@ func TestEmptyTXT(t *testing.T) {
 	svc := testService()
 	svc.TXT = nil
 	m, err := unpackMessage(must(buildResponse(svc, nil, recordTTL)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	for _, r := range m.additionals {
-		if r.typ == typeTXT && !slices.Equal(r.txt, []string{""}) {
+		if r.typ == typeTXT && r.txt != "\x00" {
 			t.Errorf("empty TXT = %q, want one empty string", r.txt)
 		}
 	}
 	es := parseEntries(must(buildResponse(svc, nil, recordTTL)), svc.Type)
-	if len(es) != 1 || len(es[0].TXT) != 0 {
-		t.Fatalf("got %+v", es)
-	}
+	requiref(t, len(es) == 1 && len(es[0].TXT) == 0, "got %+v", es)
 }
 
 func TestPTROnly(t *testing.T) {
@@ -272,32 +227,22 @@ func TestPTROnly(t *testing.T) {
 	b, err := packMessage(&message{flags: flagResponse | flagAA, answers: []record{
 		{name: typ, typ: typePTR, class: classIN, ttl: 4500, target: append(name{"Solo"}, typ...)},
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	es := parseEntries(b, "_persona-hub._tcp")
-	if len(es) != 1 {
-		t.Fatalf("got %d entries", len(es))
-	}
+	requiref(t, len(es) == 1, "got %d entries", len(es))
 	e := es[0]
-	if e.Instance != "Solo" || e.Host != "" || e.Port != 0 || e.Addrs != nil || e.TTL != 4500*time.Second {
-		t.Errorf("got %+v", e)
-	}
+	checkf(t, e.Instance == "Solo" && e.Host == "" && e.Port == 0 && e.Addrs == nil && e.TTL == 4500*time.Second, "got %+v", e)
 }
 
 func TestGoodbye(t *testing.T) {
 	es := parseEntries(must(buildResponse(testService(), testAddrs(), 0)), "_persona-hub._tcp")
-	if len(es) != 1 || es[0].TTL != 0 || es[0].Instance != "Hub. One 2" {
-		t.Fatalf("got %+v", es)
-	}
+	requiref(t, len(es) == 1 && es[0].TTL == 0 && es[0].Instance == "Hub. One 2", "got %+v", es)
 }
 
 func TestParseIgnoresQueries(t *testing.T) {
 	typ := mustType(t, "_persona-hub._tcp")
 	b, err := packMessage(&message{questions: []question{{name: typ, typ: typePTR, class: classIN}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	if es := parseEntries(b, "_persona-hub._tcp"); es != nil {
 		t.Errorf("query parsed as %+v", es)
 	}
@@ -306,12 +251,19 @@ func TestParseIgnoresQueries(t *testing.T) {
 	}
 }
 
-func TestDecodeTXT(t *testing.T) {
-	got := decodeTXT([]string{"a=1", "B=2", "flag", "a=dup", "=x", "", "k=v=w"})
-	want := map[string]string{"a": "1", "b": "2", "flag": "", "k": "v=w"}
-	if !maps.Equal(got, want) {
-		t.Errorf("got %v, want %v", got, want)
+func txtFields(fields ...string) string {
+	var b strings.Builder
+	for _, s := range fields {
+		b.WriteByte(byte(len(s)))
+		b.WriteString(s)
 	}
+	return b.String()
+}
+
+func TestDecodeTXT(t *testing.T) {
+	got := decodeTXT(txtFields("a=1", "B=2", "flag", "a=dup", "=x", "", "k=v=w"))
+	want := map[string]string{"a": "1", "b": "2", "flag": "", "k": "v=w"}
+	checkf(t, maps.Equal(got, want), "got %v, want %v", got, want)
 }
 
 func TestParseType(t *testing.T) {
@@ -346,9 +298,7 @@ func TestNameString(t *testing.T) {
 
 func TestAnswer(t *testing.T) {
 	s, err := newServed(testService())
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	addrs := []netip.Addr{netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("2001:db8::10")}
 	types := func(rs []record) []uint16 {
 		var out []uint16
@@ -416,18 +366,13 @@ func TestCompressionPointers(t *testing.T) {
 		5, 'l', 'o', 'c', 'a', 'l', 0, 0, 1, 0, 1, // question local. A IN
 		0xC0, 12, 0, 1, 0, 1, 0, 0, 0, 10, 0, 4, 192, 0, 2, 1} // answer local. A 192.0.2.1
 	m, err := unpackMessage(msg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	if len(m.answers) != 1 || m.answers[0].name.String() != "local." || m.answers[0].addr != netip.MustParseAddr("192.0.2.1") {
 		t.Errorf("got %+v", m.answers)
 	}
 }
 
-// pointerChain is a 9000-byte query whose every question name runs through the names of all the questions before it:
-// q0 is the root name at 12 and its TYPE field holds a pointer to 12; each later 6-byte question has a name and a
-// TYPE field that both point at the previous question's TYPE field. Every pointer points backwards, yet question k
-// follows k+1 pointers, so 1498 questions cost about 1.1M jumps.
+// pointerChain links each question to the preceding TYPE field to exercise cumulative pointer cost.
 func pointerChain() []byte {
 	msg := []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC0, 12, 0, 1} // header, q0: root, TYPE -> 12, CLASS IN
 	prevType, qd := 13, 1
@@ -441,9 +386,7 @@ func pointerChain() []byte {
 	return msg
 }
 
-// labelFanOut is a 9000-byte query with no pointer chain at all: q0 is a 255-byte name of 127 one-byte labels, and each
-// of the other 1454 questions is a single pointer to it. Every question follows one pointer but reads 127 labels again,
-// about 185K labels in total.
+// labelFanOut repeats one pointer to a 127-label name throughout a full packet.
 func labelFanOut() []byte {
 	msg := []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 	for range 127 {
@@ -476,25 +419,30 @@ func TestCompressionPointerChain(t *testing.T) {
 		3, 'h', 'u', 'b', 0xC0, 23, 0, 12, 0, 1, 0, 0, 0, 10, 0, 2, // 34: answer hub._tcp.local. PTR
 		0xC0, 34} // its target, hub._tcp.local. again
 	m, err := unpackMessage(msg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	if len(m.answers) != 1 || m.answers[0].target.String() != "hub._tcp.local." {
 		t.Errorf("got %+v", m.answers)
 	}
 	// The budget covers rdata names too: running out in the PTR target fails the message instead of skipping the record.
-	budget := 10 // the answer's name takes 5 (3 labels, 2 pointers), its target 6
-	if _, _, _, err := readRecord(msg, 34, &budget); !errors.Is(err, errNameBudget) {
+	d := nameDecoder{budget: 10} // the answer's name takes 5 (3 labels, 2 pointers), its target 6
+	if _, _, _, err := d.readRecord(msg, 34); !errors.Is(err, errNameBudget) {
 		t.Errorf("PTR target over budget: err = %v, want errNameBudget", err)
 	}
-	budget = 11
-	if r, ok, _, err := readRecord(msg, 34, &budget); err != nil || !ok || r.target.String() != "hub._tcp.local." || budget != 0 {
-		t.Errorf("PTR within budget: %+v ok %v err %v, budget left %d", r, ok, err, budget)
+	d = nameDecoder{budget: 11}
+	if r, ok, _, err := d.readRecord(msg, 34); err != nil || !ok || r.target.String() != "hub._tcp.local." || d.budget != 0 {
+		t.Errorf("PTR within budget: %+v ok %v err %v, budget left %d", r, ok, err, d.budget)
 	}
 }
 
-// reverseName is the reverse-mapping name of a: d.c.b.a.in-addr.arpa, or the 32 nibbles of an IPv6 address
-// lowest first, then ip6.arpa (34 labels).
+func (n name) wireLen() int {
+	l := 1
+	for _, s := range n {
+		l += 1 + len(s)
+	}
+	return l
+}
+
+// reverseName returns the IPv4 or IPv6 reverse-DNS owner name.
 func reverseName(a netip.Addr) name {
 	if a.Is4() {
 		b := a.As4()
@@ -509,9 +457,7 @@ func reverseName(a netip.Addr) name {
 	return append(n, "ip6", "arpa")
 }
 
-// TestNameBudgetAdmitsRealResponses pins that the name budget (one per label read and pointer followed, len(msg) per
-// message) lets real responses through even though their names expand to more bytes than the message has: a
-// budget charged per name byte would drop them. It does not pin how close they come to len(msg).
+// Real responses may expand beyond packet size while staying within the label-work budget.
 func TestNameBudgetAdmitsRealResponses(t *testing.T) {
 	host := name{"living-room-hub", "local"}
 	inst := name{"Living Room Hub v1.2 (Den)", "_persona-hub", "_tcp", "local"}
@@ -540,18 +486,16 @@ func TestNameBudgetAdmitsRealResponses(t *testing.T) {
 			{name: name{"_services", "_dns-sd", "_udp", "local"}, typ: typePTR, class: classIN, ttl: 4500, target: svcType},
 			{name: svcType, typ: typePTR, class: classIN, ttl: 4500, target: inst},
 			{name: inst, typ: typeSRV, class: classIN | topBit, ttl: 120, target: host, port: 8443},
-			{name: inst, typ: typeTXT, class: classIN | topBit, ttl: 4500, txt: []string{"txtvers=1", "id=3f9c2a71", "api=/v1"}},
+			{name: inst, typ: typeTXT, class: classIN | topBit, ttl: 4500, txt: txtFields("txtvers=1", "id=3f9c2a71", "api=/v1")},
 		},
 		additionals: addrRecords(),
 	}
-	// Reverse-mapping PTRs for the same addresses: the two in the /64 share 18 labels, every ip6.arpa name shares "arpa"
-	// with the in-addr.arpa ones, so most owners are a few labels and a pointer into a deep name.
+	// Reverse names share long suffixes within a single advertised IPv6 prefix.
 	reverse := &message{flags: flagResponse | flagAA, additionals: addrRecords()}
 	for _, a := range addrs {
 		reverse.answers = append(reverse.answers, record{name: reverseName(a), typ: typePTR, class: classIN | topBit, ttl: 120, target: host})
 	}
-	// The announcement plus NSEC records for the instance and the host, a type this package skips but whose owner
-	// name is still read: owner and next domain are pointers to the name, then the type bitmap.
+	// Unknown NSEC records still consume the work of reading their compressed owner names.
 	withNSEC := func() []byte {
 		msg := must(packMessage(bonjour))
 		for _, n := range []struct {
@@ -590,7 +534,7 @@ func TestNameBudgetAdmitsRealResponses(t *testing.T) {
 		want := slices.Concat(c.want.answers, c.want.authorities, c.want.additionals)
 		if !slices.EqualFunc(got, want, func(g, w record) bool {
 			return g.name.equal(w.name) && g.typ == w.typ && g.class == w.class && g.target.equal(w.target) &&
-				g.port == w.port && slices.Equal(g.txt, w.txt) && g.addr == w.addr
+				g.port == w.port && g.txt == w.txt && g.addr == w.addr
 		}) {
 			t.Errorf("%s: got %+v, want %+v", c.desc, got, want)
 		}
@@ -609,8 +553,7 @@ func TestNameBudgetAdmitsRealResponses(t *testing.T) {
 	}
 }
 
-// labelByLabel is a response with a PTR to the host at every level of the ip6.arpa name of a, the last levels of it:
-// each owner is one label and a pointer to the owner before it, the name compressed label by label.
+// labelByLabel builds reverse PTR records sharing progressively deeper owner suffixes.
 func labelByLabel(a netip.Addr, levels int) []byte {
 	msg := []byte{0, 0, 0x84, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 	host := len(msg)
@@ -632,10 +575,7 @@ func labelByLabel(a netip.Addr, levels int) []byte {
 	return msg
 }
 
-// Each owner of labelByLabel reads every level under it again, so the message costs about levels squared against a
-// budget that grows by about 16 a level: a shallow chain reads, a record at each of the 34 levels of an ip6.arpa name
-// runs out. That is the cost the budget exists to refuse; responders compress by whole suffix instead, which reads
-// each name once (TestNameBudgetAdmitsRealResponses).
+// Shallow label-by-label compression fits the budget, while a full reverse name exceeds it.
 func TestNameBudgetLabelByLabel(t *testing.T) {
 	a := netip.MustParseAddr("2001:db8:1:2:a1b2:c3ff:fed4:e5f6")
 	full := reverseName(a)
@@ -689,9 +629,7 @@ func TestSkipsUnknownRecords(t *testing.T) {
 		0, 0, 1, 0, 3, 0, 0, 0, 120, 0, 4, 192, 0, 2, 99)
 	msg[11] += 2 // two more additionals
 	es := parseEntries(msg, "_persona-hub._tcp")
-	if len(es) != 1 || es[0].Port != 8443 || len(es[0].Addrs) != 3 {
-		t.Fatalf("got %+v", es)
-	}
+	requiref(t, len(es) == 1 && es[0].Port == 8443 && len(es[0].Addrs) == 3, "got %+v", es)
 }
 
 // TestRandomBytes feeds garbage and mutated packets to every parser: nothing may panic.
@@ -743,4 +681,25 @@ func must(b []byte, err error) []byte {
 		panic(err)
 	}
 	return b
+}
+
+func requireNoError(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requiref(t *testing.T, ok bool, format string, args ...any) {
+	t.Helper()
+	if !ok {
+		t.Fatalf(format, args...)
+	}
+}
+
+func checkf(t *testing.T, ok bool, format string, args ...any) {
+	t.Helper()
+	if !ok {
+		t.Errorf(format, args...)
+	}
 }

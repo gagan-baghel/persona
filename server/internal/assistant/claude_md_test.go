@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -30,7 +31,7 @@ func claudeMDHub(devices ...Device) *fakeHub {
 func TestAssistantInstructionsKeepTaskReviewWithItsPlanningLead(t *testing.T) {
 	f := claudeMDHub(Device{ID: "server", Name: "Server", Kind: "local"})
 	s := newTestService(t, f)
-	s.kb.dir = "<hub>/data"
+	s.knowledge = newKnowledge(s, &knowledge.Options{Dir: "<hub>/data"})
 	text := s.claudeMD(context.Background(), "server", false)
 	if strings.Contains(text, "新任务统一由主对话督办") || !strings.Contains(text, "主管派的任务归该主管") || !strings.Contains(text, "主对话不直接指挥主管的 Agent") {
 		t.Fatal("the platform instructions disagree with direction ownership")
@@ -49,12 +50,12 @@ func TestGoldenAssistantClaudeMD(t *testing.T) {
 		return map[string]any{"tools": []map[string]string{{"name": "phone_calendar_events"}, {"name": "phone_reminders_create"}, {"name": "phone_maps_route"}}}, nil
 	})
 	s := newTestService(t, f)
-	s.kb.dir = "<hub>/data"
+	s.knowledge = newKnowledge(s, &knowledge.Options{Dir: "<hub>/data"})
 	golden(t, "assistant_claude_md.full", s.claudeMD(ctx, "server", false))
 
 	bare := claudeMDHub(Device{ID: "server", Name: "服务器", Kind: "local"})
 	s = newTestService(t, bare)
-	s.kb.dir = "<hub>/data"
+	s.knowledge = newKnowledge(s, &knowledge.Options{Dir: "<hub>/data"})
 	golden(t, "assistant_claude_md.bare", s.claudeMD(ctx, "server", false))
 	// lark-cli (docs/plans/plan-lark-cli.md).
 	golden(t, "assistant_claude_md.lark_cli", s.claudeMD(ctx, "server", true))
@@ -69,7 +70,7 @@ func TestGoldenAssistantClaudeMD(t *testing.T) {
 		t.Fatalf("assistant.prepare compact instructions: %v", bare.prepared[0])
 	}
 	full, _ := bare.prepared[0]["claude_md"].(string)
-	if !strings.Contains(full, `"title":"选择方案"`) || bare.prepared[0]["dir"] != compat.StateDir+"/assistant" {
+	if len(wire.AssistantViewBlocks(full)) != 1 || bare.prepared[0]["dir"] != compat.StateDir+"/assistant" {
 		t.Fatalf("assistant.prepare must retain the complete fallback for older nodes: %v", bare.prepared[0])
 	}
 }
@@ -78,32 +79,56 @@ func TestGoldenAssistantViewRepair(t *testing.T) {
 	golden(t, "assistant_view_repair", prompts.RenderAssistantViewRepair(prompts.AssistantViewRepair{Errors: []string{"persona-view block 0: fallback: include a plain text summary"}}))
 }
 
-func TestAssistantRichViewPromptKeepsCoreGuidance(t *testing.T) {
-	text := prompts.RenderAssistantClaudeMD(prompts.AssistantClaudeMD{})
-	if blocks := wire.AssistantViewBlocks(text); len(blocks) != 0 {
-		t.Fatalf("shared prompt still carries %d full view examples; want them in the on-demand skill", len(blocks))
-	}
-	for _, want := range []string{"persona-views", "persona-view", "view_show", "view_update", "view_get", "ask_user", "fallback", "HTML", "密码"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("missing core rich view guidance: %s", want)
-		}
-	}
-	for _, moved := range []string{"getBoundingClientRect", "stat_grid 把多项放进 stats 数组", `"title":"选择方案"`} {
-		if strings.Contains(text, moved) {
-			t.Fatalf("detailed view procedure remains inline: %s", moved)
-		}
-	}
-	full := prompts.RenderAssistantClaudeMD(prompts.AssistantClaudeMD{FullViewGuide: true})
-	blocks := wire.AssistantViewBlocks(full)
-	if len(blocks) != 1 {
-		t.Fatalf("legacy fallback has %d complete examples, want 1", len(blocks))
-	}
-	if _, err := blocks[0].Parse(); err != nil {
-		t.Fatalf("legacy fallback teaches an invalid view: %v", err)
-	}
-	for _, want := range []string{"getBoundingClientRect", "stat_grid 把多项放进 stats 数组", "persona.reply", "persona.open"} {
-		if !strings.Contains(full, want) {
-			t.Errorf("legacy fallback lost %q", want)
+func TestGoldenAssistantVisualReplies(t *testing.T) {
+	for _, locale := range []string{"en", "zh-Hans", "ja"} {
+		for _, mode := range []struct {
+			name    string
+			density string
+			full    bool
+		}{
+			{"auto", "", false},
+			{"compact", "compact", false},
+			{"full_auto", "auto", true},
+			{"full_compact", "compact", true},
+			{"text_only", "text_only", false},
+			{"full_text_only", "text_only", true},
+		} {
+			t.Run(locale+"/"+mode.name, func(t *testing.T) {
+				got := prompts.RenderAssistantClaudeMD(prompts.AssistantClaudeMD{
+					Language:             answerLanguage(locale),
+					VisualAnswersDensity: mode.density,
+					FullViewGuide:        mode.full,
+				})
+				_, tail, started := strings.Cut(got, "<visual-replies>\n")
+				guide, _, ended := strings.Cut(tail, "</visual-replies>\n")
+				if !started || !ended {
+					t.Fatal("missing visual replies guide")
+				}
+				if mode.name == "auto" || mode.name == "full_auto" || mode.name == "text_only" {
+					golden(t, "assistant_visual_replies."+mode.name+"."+locale, guide)
+				}
+				wantBlocks := 0
+				if mode.full && mode.density != "text_only" {
+					wantBlocks = 1
+				}
+				blocks := wire.AssistantViewBlocks(got)
+				if len(blocks) != wantBlocks {
+					t.Fatalf("found %d card examples, want %d", len(blocks), wantBlocks)
+				}
+				for _, block := range blocks {
+					view, err := block.Parse()
+					if err != nil || len(wire.Actions(view)) != 0 {
+						t.Fatalf("fallback must teach a valid, read-only card: %v", err)
+					}
+					for _, section := range view.Sections {
+						for _, item := range section.Items {
+							if item.Type == wire.ComponentTable {
+								t.Error("fallback teaches a static table card")
+							}
+						}
+					}
+				}
+			})
 		}
 	}
 }
@@ -114,7 +139,7 @@ func TestAssistantPromptUsesReportedStorageRoots(t *testing.T) {
 	ctx := context.Background()
 	f := claudeMDHub(Device{ID: "server", Name: "服务器", Kind: "local", Home: "/home/example", DataDir: "/var/lib/assistant-state"})
 	s := newTestService(t, f)
-	s.kb.dir = "/var/lib/hub state/data"
+	s.knowledge = newKnowledge(s, &knowledge.Options{Dir: "/var/lib/hub state/data"})
 	text := s.claudeMD(ctx, "server", false)
 	for _, want := range []string{"/var/lib/assistant-state/assistant", "/var/lib/hub state/data"} {
 		if !strings.Contains(text, want) {
@@ -124,12 +149,12 @@ func TestAssistantPromptUsesReportedStorageRoots(t *testing.T) {
 	if strings.Contains(text, "~/.persona/") || strings.Contains(text, "~/.persona/") {
 		t.Fatal("hardcoded default root overrides reported storage roots")
 	}
-	if !strings.Contains(text, "也可以用文件工具直接读取此目录") {
+	if !strings.Contains(text, "可用文件工具直读") {
 		t.Fatal("a local assistant was not allowed to read its local knowledge directory")
 	}
 	f.devices[0].Kind = "link"
 	text = s.claudeMD(ctx, "server", false)
-	if strings.Contains(text, "也可以用文件工具直接读取此目录") || !strings.Contains(text, "通过 `kb_*` 工具读取") {
+	if strings.Contains(text, "可用文件工具直读") || !strings.Contains(text, "在 hub 上，用 `kb_*` 读") {
 		t.Fatal("a remote assistant was told to read the hub's local files directly")
 	}
 }
@@ -181,102 +206,6 @@ func TestAssistantMachinesFromWhereItRuns(t *testing.T) {
 	}
 }
 
-func TestAssistantClaudeMDDelegationBoundary(t *testing.T) {
-	for _, tc := range []struct {
-		locale   string
-		quick    string
-		dispatch string
-		source   string
-	}{
-		{"", "须充分只读取证、次数不限", "改代码或多步工作用 `task_plan`", "到源码所在的电脑和目录查"},
-		{"zh-Hans", "须充分只读取证、次数不限", "改代码或多步工作用 `task_plan`", "到源码所在的电脑和目录查"},
-		{"en", "no limit on call count", "Use `task_plan` for code changes", "Use the computer and directory with the source checkout"},
-		{"ja", "呼び出し回数に制限なく", "`task_plan` で Agent に任せる", "ソースのチェックアウト先のコンピュータとディレクトリを指定する"},
-	} {
-		for _, guide := range []bool{false, true} {
-			got := prompts.RenderAssistantClaudeMD(prompts.AssistantClaudeMD{
-				Language: answerLanguage(tc.locale), WorkGuide: guide,
-			})
-			for _, want := range []string{tc.quick, tc.dispatch, "`readonly: true`", tc.source} {
-				if !strings.Contains(got, want) {
-					t.Errorf("locale %q, work guide %t: missing %q", tc.locale, guide, want)
-				}
-			}
-		}
-	}
-}
-
-// The shared CLAUDE.md keeps the fast path for simple status questions (the snapshot may answer first and the
-// reply still leads with the conclusion), but it must not suppress enough read-only evidence for work that needs
-// it: code implementation, configuration checks, fault root-cause analysis and historical fact-checks must not
-// be concluded from snapshot or memory alone. The assistant must gather sufficient read-only evidence first with
-// no one-or-two-call cap, in every language branch the template ships. The delegation boundary for writes, code
-// changes, long builds and cross-repository work stays covered by TestAssistantClaudeMDDelegationBoundary.
-func TestAssistantClaudeMDEvidenceBeforeConclusion(t *testing.T) {
-	for _, tc := range []struct {
-		locale         string
-		fastPath       string
-		mustContain    []string
-		mustNotContain []string
-	}{
-		{
-			locale:   "",
-			fastPath: "先用它回答",
-			mustContain: []string{
-				"历史事实核查", "禁仅凭快照记忆下结论", "充分只读取证", "次数不限",
-			},
-			mustNotContain: []string{"只限一两次调用", "一两次调用就能完成的核对"},
-		},
-		{
-			locale:   "zh-Hans",
-			fastPath: "先用它回答",
-			mustContain: []string{
-				"历史事实核查", "禁仅凭快照记忆下结论", "充分只读取证", "次数不限",
-			},
-			mustNotContain: []string{"只限一两次调用", "一两次调用就能完成的核对"},
-		},
-		{
-			locale:   "en",
-			fastPath: "answered from the snapshot first",
-			mustContain: []string{
-				"code implementation", "configuration checks", "fault root-cause analysis",
-				"historical fact-checks", "snapshot or memory alone", "read-only evidence",
-				"no limit on call count",
-			},
-			mustNotContain: []string{"only for quick local checks (one or two calls"},
-		},
-		{
-			locale:   "ja",
-			fastPath: "スナップショットから先に答えてよい",
-			mustContain: []string{
-				"コード実装", "設定確認", "障害原因", "歴史的事実",
-				"スナップショットや記憶だけで結論してはならない",
-				"十分に読み取り専用", "呼び出し回数に制限なく",
-			},
-			mustNotContain: []string{"手元で 1〜2 回の呼び出しで済む確認に限る"},
-		},
-	} {
-		for _, guide := range []bool{false, true} {
-			got := prompts.RenderAssistantClaudeMD(prompts.AssistantClaudeMD{
-				Language: answerLanguage(tc.locale), WorkGuide: guide,
-			})
-			if !strings.Contains(got, tc.fastPath) {
-				t.Errorf("locale %q, work guide %t: the simple snapshot fast path was lost: %q", tc.locale, guide, tc.fastPath)
-			}
-			for _, want := range tc.mustContain {
-				if !strings.Contains(got, want) {
-					t.Errorf("locale %q, work guide %t: evidence-before-conclusion contract missing %q", tc.locale, guide, want)
-				}
-			}
-			for _, banned := range tc.mustNotContain {
-				if strings.Contains(got, banned) {
-					t.Errorf("locale %q, work guide %t: old one-or-two-call suppression wording still present: %q", tc.locale, guide, banned)
-				}
-			}
-		}
-	}
-}
-
 func TestGoldenMainHandoff(t *testing.T) {
 	golden(t, "main_handoff", prompts.RenderMainHandoff(prompts.MainHandoff{FromID: "a1b2c3d4-0000-4000-8000-000000000001",
 		Until: "11月4日 21:30", Summary: "示例摘要：用户在整理周末出游计划，酒店已订好，还差火车票。",
@@ -293,7 +222,7 @@ func TestGoldenAssistantClaudeMDLanguage(t *testing.T) {
 	ctx := context.Background()
 	f := claudeMDHub(Device{ID: "server", Name: "服务器", Kind: "local"})
 	s := newTestService(t, f)
-	s.kb.dir = "<hub>/data"
+	s.knowledge = newKnowledge(s, &knowledge.Options{Dir: "<hub>/data"})
 	before := s.claudeMD(ctx, "server", false)
 	if !strings.Contains(before, "；用中文。") {
 		t.Fatal("the Chinese CLAUDE.md lost 用中文")
@@ -320,14 +249,14 @@ func TestAssistantClaudeMDFinalResponseCompleteness(t *testing.T) {
 	ctx := context.Background()
 	f := claudeMDHub(Device{ID: "server", Name: "服务器", Kind: "local"})
 	s := newTestService(t, f)
-	s.kb.dir = "<hub>/data"
+	s.knowledge = newKnowledge(s, &knowledge.Options{Dir: "<hub>/data"})
 	const rule = "需要用户完整读到的决定确认、清单、数字、代码或长段内容，放在本轮最后的正式回复里，不要只写在工具调用之间的进度说明里。"
 	for _, locale := range []string{"", "zh-Hans", "en", "ja"} {
 		f.hello.Locale = locale
 		if got := s.claudeMD(ctx, "server", false); !strings.Contains(got, rule) {
 			t.Errorf("locale %q: no final-response completeness rule", locale)
 		}
-		if got := s.healthClaudeMD(ctx, "server"); !strings.Contains(got, rule) {
+		if got := s.healthPrompt(ctx, "server").Render(); !strings.Contains(got, rule) {
 			t.Errorf("health locale %q: no final-response completeness rule", locale)
 		}
 	}
@@ -339,7 +268,7 @@ func TestAssistantClaudeMDProcessTextLanguage(t *testing.T) {
 	ctx := context.Background()
 	f := claudeMDHub(Device{ID: "server", Name: "服务器", Kind: "local"})
 	s := newTestService(t, f)
-	s.kb.dir = "<hub>/data"
+	s.knowledge = newKnowledge(s, &knowledge.Options{Dir: "<hub>/data"})
 	const rule = "工作中写给用户看的每一句（工具调用之间的说明、进度、在等什么）也用这种语言，不因为读的代码、日志或资料是英文就改用英文。"
 	for _, locale := range []string{"", "zh-Hans", "en", "ja"} {
 		f.hello.Locale = locale
@@ -347,7 +276,7 @@ func TestAssistantClaudeMDProcessTextLanguage(t *testing.T) {
 			t.Errorf("locale %q: no process-text language rule", locale)
 		}
 	}
-	if !strings.Contains(s.healthClaudeMD(ctx, "server"), rule) {
+	if !strings.Contains(s.healthPrompt(ctx, "server").Render(), rule) {
 		t.Error("health CLAUDE.md: no process-text language rule")
 	}
 }

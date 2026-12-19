@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -19,8 +21,8 @@ import (
 
 // finalReviewInstallMirror gives an item the same durable AI mirror that suggestion publication creates.
 func finalReviewInstallMirror(h *inboxHub, it *InboxItem, text string) *InboxSuggestion {
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
 	if it.Agent == nil {
 		it.Agent = &InboxAgent{}
 	}
@@ -45,7 +47,7 @@ func TestInboxReplyPolicyCheckedMailMirrorDoesNotDeadlockLegacySchema(t *testing
 		Mail:          &InboxMail{AccountID: "synthetic-account", Mailbox: "INBOX", UIDs: []uint32{9}, Thread: "Synthetic thread"},
 		ReplyCategory: "ordinary_coordination", ReplyMode: "owner_draft", ReplyPolicyRev: "test-v1"}
 	it.ReplyClassifiedOf = replyPolicyContentVersion(it)
-	h.inbox.items[it.ID] = it
+	h.Service.inbox.items[it.ID] = it
 	text := "Synthetic checked-mail mirror"
 	finalReviewInstallMirror(h, it, text)
 	target := mailTarget(*it)
@@ -54,7 +56,7 @@ func TestInboxReplyPolicyCheckedMailMirrorDoesNotDeadlockLegacySchema(t *testing
 	}
 	result := make(chan error, 1)
 	go func() {
-		_, err := h.replyInboxChecked(context.Background(), it.ID, text, recoveryFirstID, false, &target.UID, &target.Version)
+		_, err := h.Service.replyInboxChecked(context.Background(), it.ID, text, recoveryFirstID, false, &target.UID, &target.Version)
 		result <- err
 	}()
 	select {
@@ -124,21 +126,21 @@ func TestInboxReplyPolicyWorkbenchOldCardCannotConfirmReplacementLegacySchema(t 
 	})
 	oldText := "Text shown on the old Workbench card"
 	finalReviewInstallMirror(h, it, oldText)
-	actionValue := finalReviewSendAction(t, h.draftCard(context.Background(), *it, oldText, nil, "").JSON())
+	actionValue := finalReviewSendAction(t, h.Service.draftCard(context.Background(), *it, oldText, nil, "").JSON())
 
 	// Another device replaces both the draft and the source position after the old card was rendered.
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	it.Last = "new-source-position"
 	it.Lark.ReplyTo = "synthetic-new-recipient"
 	it.ReplyClassifiedOf = replyPolicyContentVersion(it)
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	finalReviewInstallMirror(h, it, "Replacement draft from another device")
 	h.in.model = fakeModel(t, `{"category":"ordinary_coordination"}`)
 	action := &botcard.CardAction{}
 	action.Action.Value = actionValue
 	action.Action.FormValue = map[string]any{"text": oldText}
 	action.Context.MessageID = "synthetic-old-workbench-card"
-	h.workbenchInboxAction(context.Background(), action)
+	h.Service.workbenchInboxAction(context.Background(), action)
 	select {
 	case <-updated:
 	case <-time.After(3 * time.Second):
@@ -203,12 +205,12 @@ func TestInboxReplyPolicyOnDemandDraftInheritsHandoffUncertaintyLegacySchema(t *
 	if _, err := mainSuggest(h, "m1", fmt.Sprintf(`{"item":%q,"kind":"reply","text":%q}`, it.ID, text)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm, ClientID: recoveryFirstID}, true); !replyInDoubt(err) {
+	if _, err := h.Service.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm, ClientID: recoveryFirstID}, true); !replyInDoubt(err) {
 		t.Fatalf("first handed-off send error = %v, want uncertain", err)
 	}
 	c.answer(nil)
 	h.in.model = fakeModel(t, text)
-	returned, err := h.draftReply(context.Background(), it.ID, "")
+	returned, err := h.Service.draftReply(context.Background(), it.ID, "")
 	if !errors.Is(err, errSuggestionStale) || returned != "" {
 		t.Fatalf("on-demand draft created another authorization for an uncertain physical send: text=%q err=%v", returned, err)
 	}
@@ -219,6 +221,7 @@ func TestInboxReplyPolicyOnDemandDraftInheritsHandoffUncertaintyLegacySchema(t *
 
 func TestInboxReplyPolicyQueueRechecksLaterJobAuthorizationLegacySchema(t *testing.T) {
 	h := agentHub(t)
+	h.enableTwin()
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = legacyReplyPolicyTestConfig() })
 	now := time.Now()
 	first := actionItem("lark:queue:first", now)
@@ -228,21 +231,21 @@ func TestInboxReplyPolicyQueueRechecksLaterJobAuthorizationLegacySchema(t *testi
 		it.Agent = &InboxAgent{State: AgentQueued}
 		it.ReplyCategory, it.ReplyMode = "ordinary_coordination", "owner_draft"
 		it.ReplyClassifiedOf, it.ReplyPolicyRev = replyPolicyContentVersion(it), "test-v1"
-		h.inbox.items[it.ID] = it
+		h.Service.inbox.items[it.ID] = it
 	}
 	var once sync.Once
 	h.f.onAssistantSend = func(_ *fakeHub, _ map[string]any) {
 		once.Do(func() {
-			h.inbox.mu.Lock()
+			h.Service.inbox.mu.Lock()
 			second.Context = "Synthetic newly arrived approval request"
 			second.Last = "restricted-new-content"
 			second.ReplyCategory, second.ReplyMode = "approval_permission", "owner_only"
 			second.ReplyClassifiedOf = replyPolicyContentVersion(second)
-			h.inbox.mu.Unlock()
+			h.Service.inbox.mu.Unlock()
 		})
 	}
 	before := len(conversationStarts(h.f))
-	h.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true, Concurrency: 2})
+	h.Service.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true, Concurrency: 2})
 	starts := conversationStarts(h.f)
 	if got := len(starts) - before; got != 1 {
 		t.Fatalf("queue started %d conversations after the later job became owner-only, want only the first", got)
@@ -252,7 +255,7 @@ func TestInboxReplyPolicyQueueRechecksLaterJobAuthorizationLegacySchema(t *testi
 			t.Fatalf("later job started with its stale prompt and authorization: %+v", start)
 		}
 	}
-	checkPolicyReleased(t, second, h.inbox.userLang())
+	checkPolicyReleased(t, second, h.Service.inbox.userLang())
 }
 
 func TestInboxReplyPolicyCheckedMailMirrorDoesNotDeadlock(t *testing.T) {
@@ -268,7 +271,7 @@ func TestInboxReplyPolicyCheckedMailMirrorDoesNotDeadlock(t *testing.T) {
 	{
 		replyPolicyTestSetContentVersion(it, replyPolicyContentVersion(it))
 	}
-	h.inbox.items[it.ID] = it
+	h.Service.inbox.items[it.ID] = it
 	text := "Synthetic checked-mail mirror"
 	finalReviewInstallMirror(h, it, text)
 	h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination"}`))
@@ -278,7 +281,7 @@ func TestInboxReplyPolicyCheckedMailMirrorDoesNotDeadlock(t *testing.T) {
 	}
 	result := make(chan error, 1)
 	go func() {
-		_, err := h.replyInboxChecked(context.Background(), it.ID, text, recoveryFirstID, false, &target.UID, &target.Version)
+		_, err := h.Service.replyInboxChecked(context.Background(), it.ID, text, recoveryFirstID, false, &target.UID, &target.Version)
 		result <- err
 	}()
 	select {
@@ -302,14 +305,7 @@ func TestInboxReplyPolicyWorkbenchOldCardCannotConfirmReplacement(t *testing.T) 
 	h.in.conns = []connector.Connector{c}
 	h.in.mu.Unlock()
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = replyPolicyTestConfig() })
-	{
-		replyPolicyTestSetCategory(it, "ordinary_coordination")
-		replyPolicyTestSetRoute(it, "owner_draft")
-	}
-	{
-		replyPolicyTestSetContentVersion(it, replyPolicyContentVersion(it))
-		replyPolicyTestSetPolicyRevision(it, "test-v1")
-	}
+	replyPolicyTestClassify(it, "ordinary_coordination", "owner_draft", "test-v1")
 	h.f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
 		return FeishuStatus{Ready: true, Enabled: true, Owner: "synthetic-owner", Features: workbenchOnFeatures}, nil
 	})
@@ -320,23 +316,23 @@ func TestInboxReplyPolicyWorkbenchOldCardCannotConfirmReplacement(t *testing.T) 
 	})
 	oldText := "Text shown on the old Workbench card"
 	finalReviewInstallMirror(h, it, oldText)
-	actionValue := finalReviewSendAction(t, h.draftCard(context.Background(), *it, oldText, nil, "").JSON())
+	actionValue := finalReviewSendAction(t, h.Service.draftCard(context.Background(), *it, oldText, nil, "").JSON())
 
 	// Another device replaces both the draft and the source position after the old card was rendered.
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	it.Last = "new-source-position"
 	it.Lark.ReplyTo = "synthetic-new-recipient"
 	{
 		replyPolicyTestSetContentVersion(it, replyPolicyContentVersion(it))
 	}
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	finalReviewInstallMirror(h, it, "Replacement draft from another device")
 	h.in.model = fakeModel(t, `{"category":"ordinary_coordination"}`)
 	action := &botcard.CardAction{}
 	action.Action.Value = actionValue
 	action.Action.FormValue = map[string]any{"text": oldText}
 	action.Context.MessageID = "synthetic-old-workbench-card"
-	h.workbenchInboxAction(context.Background(), action)
+	h.Service.workbenchInboxAction(context.Background(), action)
 	select {
 	case <-updated:
 	case <-time.After(3 * time.Second):
@@ -360,14 +356,7 @@ func TestInboxReplyPolicyMirrorReplyPreservesRoleAndSelectedChanges(t *testing.T
 			h.in.conns = []connector.Connector{c}
 			h.in.mu.Unlock()
 			h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = replyPolicyTestConfig() })
-			{
-				replyPolicyTestSetCategory(it, "ordinary_coordination")
-				replyPolicyTestSetRoute(it, "owner_draft")
-			}
-			{
-				replyPolicyTestSetContentVersion(it, replyPolicyContentVersion(it))
-				replyPolicyTestSetPolicyRevision(it, "test-v1")
-			}
+			replyPolicyTestClassify(it, "ordinary_coordination", "owner_draft", "test-v1")
 			it.Doc = &InboxDoc{}
 			text := "Mirrored reply with a stored status move"
 			g := finalReviewInstallMirror(h, it, text)
@@ -400,14 +389,7 @@ func TestInboxReplyPolicyOnDemandDraftInheritsHandoffUncertainty(t *testing.T) {
 	h.in.conns = []connector.Connector{c}
 	h.in.mu.Unlock()
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = replyPolicyTestConfig() })
-	{
-		replyPolicyTestSetCategory(it, "ordinary_coordination")
-		replyPolicyTestSetRoute(it, "owner_draft")
-	}
-	{
-		replyPolicyTestSetContentVersion(it, replyPolicyContentVersion(it))
-		replyPolicyTestSetPolicyRevision(it, "test-v1")
-	}
+	replyPolicyTestClassify(it, "ordinary_coordination", "owner_draft", "test-v1")
 	setSettings(t, h.Service, func(v *Settings) { v.Main = "m1" })
 	h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination"}`))
 	handOff(t, h, it)
@@ -415,12 +397,12 @@ func TestInboxReplyPolicyOnDemandDraftInheritsHandoffUncertainty(t *testing.T) {
 	if _, err := mainSuggest(h, "m1", fmt.Sprintf(`{"item":%q,"kind":"reply","text":%q}`, it.ID, text)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm, ClientID: recoveryFirstID}, true); !replyInDoubt(err) {
+	if _, err := h.Service.actOnSuggestion(context.Background(), it.ID, suggestionReq{Version: 1, Action: suggestConfirm, ClientID: recoveryFirstID}, true); !replyInDoubt(err) {
 		t.Fatalf("first handed-off send error = %v, want uncertain", err)
 	}
 	c.answer(nil)
 	replyPolicyOrdinaryDraftModel(t, h, text)
-	returned, err := h.draftReply(context.Background(), it.ID, "")
+	returned, err := h.Service.draftReply(context.Background(), it.ID, "")
 	if !errors.Is(err, errSuggestionStale) || returned != "" {
 		t.Fatalf("on-demand draft created another authorization for an uncertain physical send: text=%q err=%v", returned, err)
 	}
@@ -431,6 +413,7 @@ func TestInboxReplyPolicyOnDemandDraftInheritsHandoffUncertainty(t *testing.T) {
 
 func TestInboxReplyPolicyQueueRechecksLaterJobAuthorization(t *testing.T) {
 	h := agentHub(t)
+	h.enableTwin()
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = replyPolicyTestConfig() })
 	now := time.Now()
 	first := actionItem("lark:queue:first", now)
@@ -438,20 +421,13 @@ func TestInboxReplyPolicyQueueRechecksLaterJobAuthorization(t *testing.T) {
 	for _, it := range []*InboxItem{first, second} {
 		it.Source = "lark"
 		it.Agent = &InboxAgent{State: AgentQueued}
-		{
-			replyPolicyTestSetCategory(it, "ordinary_coordination")
-			replyPolicyTestSetRoute(it, "owner_draft")
-		}
-		{
-			replyPolicyTestSetContentVersion(it, replyPolicyContentVersion(it))
-			replyPolicyTestSetPolicyRevision(it, "test-v1")
-		}
-		h.inbox.items[it.ID] = it
+		replyPolicyTestClassify(it, "ordinary_coordination", "owner_draft", "test-v1")
+		h.Service.inbox.items[it.ID] = it
 	}
 	var once sync.Once
 	h.f.onAssistantSend = func(_ *fakeHub, _ map[string]any) {
 		once.Do(func() {
-			h.inbox.mu.Lock()
+			h.Service.inbox.mu.Lock()
 			second.Context = "Synthetic newly arrived approval request"
 			second.Last = "restricted-new-content"
 			{
@@ -461,11 +437,11 @@ func TestInboxReplyPolicyQueueRechecksLaterJobAuthorization(t *testing.T) {
 			{
 				replyPolicyTestSetContentVersion(second, replyPolicyContentVersion(second))
 			}
-			h.inbox.mu.Unlock()
+			h.Service.inbox.mu.Unlock()
 		})
 	}
 	before := len(conversationStarts(h.f))
-	h.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true, Concurrency: 2})
+	h.Service.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true, Concurrency: 2})
 	starts := conversationStarts(h.f)
 	if got := len(starts) - before; got != 1 {
 		t.Fatalf("queue started %d conversations after the later job became owner-only, want only the first", got)
@@ -475,5 +451,5 @@ func TestInboxReplyPolicyQueueRechecksLaterJobAuthorization(t *testing.T) {
 			t.Fatalf("later job started with its stale prompt and authorization: %+v", start)
 		}
 	}
-	checkReplyPolicyReleased(t, second, h.inbox.userLang())
+	checkReplyPolicyReleased(t, second, h.Service.inbox.userLang())
 }

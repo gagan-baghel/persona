@@ -11,14 +11,30 @@ public nonisolated enum AssistantCardText {
 
     /// `text` with every card block replaced by its words; anything else is left as it is.
     public static func replacingCards(_ text: String) -> String {
+        replacingCards(text, replacement: words)
+    }
+
+    /// Keep complete, cacheable cards intact in offline transcripts. An unfinished card has no privacy decision yet.
+    public static func forPersistentCache(_ text: String) -> String {
+        replacingCards(text) { _, json in
+            guard let raw = try? JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)),
+                  !raw.containsPrivateExtensionContent else { return mark }
+            return nil
+        }
+    }
+
+    private static func replacingCards(_ text: String, replacement: (String, String) -> String?) -> String {
         guard text.range(of: view, options: .caseInsensitive) != nil || text.range(of: card, options: .caseInsensitive) != nil else { return text }
         var out = ""
         var inside: Fence?
+        var opening = ""
         var body = ""
         for line in lines(text) {
             if let fence = inside {
                 if fence.closes(line.text) {
-                    out += fence.isCard ? words(fence.language, json: body) + line.ending : line.text + line.ending
+                    if fence.isCard {
+                        out += (replacement(fence.language, body) ?? opening + body + line.text) + line.ending
+                    } else { out += line.text + line.ending }
                     inside = nil
                     body = ""
                 } else if fence.isCard {
@@ -28,7 +44,8 @@ public nonisolated enum AssistantCardText {
                 }
             } else if let fence = Fence(opening: line.text) {
                 inside = fence
-                if !fence.isCard { out += line.text + line.ending }
+                opening = line.text + line.ending
+                if !fence.isCard { out += opening }
             } else {
                 out += line.text + line.ending
             }

@@ -122,7 +122,7 @@ func (w *markdown) heading(key, label string, ts time.Time) {
 }
 
 func (w *markdown) item(it proto.Item, agent string, work bool) {
-	if it.Role == "user" && (it.Kind == proto.KindText || it.Kind == proto.KindImage) {
+	if it.Role == "user" && (it.Kind == proto.KindText || (it.Kind == proto.KindImage && it.ToolUseID == "")) {
 		w.user(it)
 		return
 	}
@@ -196,6 +196,9 @@ func (w *markdown) user(it proto.Item) {
 	key := it.ClientMsgID
 	if key == "" {
 		key = it.ID
+	}
+	if it.Withdrawn { // Claude Code took it back before answering (#24231): in the history, not something sent
+		label += " · " + w.word("withdrawn")
 	}
 	w.heading("user:"+label+":"+key, label, it.TS)
 	w.block(text)

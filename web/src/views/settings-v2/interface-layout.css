@@ -1,0 +1,8 @@
+/* Settings v2 › Interface Layout Workbench styles (#28869 Phase 10-5).
+ * Loaded lazily with InterfaceLayoutPage so FIRST_SCREEN_BUDGET is untouched. */
+@import "./layout-workbench/styles/shell.css";
+@import "./layout-workbench/styles/toolbar.css";
+@import "./layout-workbench/styles/canvas-shell.css";
+@import "./layout-workbench/styles/canvas-scenes.css";
+@import "./layout-workbench/styles/inspector-feed.css";
+@import "./layout-workbench/styles/overlays.css";

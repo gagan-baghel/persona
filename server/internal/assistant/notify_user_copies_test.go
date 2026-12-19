@@ -1,32 +1,20 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
-
-// runToolOn is runTool for conversation self on machine: the copies' marks and the mirrors are keyed by both.
-func runToolOn(s *Service, machine, self, name string, args any) (string, error) {
-	raw, _ := json.Marshal(args)
-	r := s.Tool(context.Background(), ToolCall{Name: name, Arguments: raw, MachineID: machine, SessionID: self})
-	var b strings.Builder
-	for _, c := range r.Content {
-		b.WriteString(c.Text)
-	}
-	if r.IsError {
-		return "", errors.New(b.String())
-	}
-	return b.String(), nil
-}
 
 // notifyCopyService is a scheduled task's conversation s1 with the Feishu bot's pushes on and two extension channels
 // with pushes on, and a hub that answers notify.request with res.
@@ -137,8 +125,8 @@ func TestNotifyUserCopyNotConfirmedInTime(t *testing.T) {
 			t.Fatal(err)
 		}
 		<-entered
-		if waited := time.Since(start); waited != notifyCopyWait {
-			t.Fatalf("waited %v for the copy, want %v", waited, notifyCopyWait)
+		if waited := time.Since(start); waited != pushgrade.NotifyCopyWait {
+			t.Fatalf("waited %v for the copy, want %v", waited, pushgrade.NotifyCopyWait)
 		}
 		want := i18n.T(l, "assistant-notify.then", i18n.Args{"first": i18n.T(l, "assistant-notify.no_device_copied"),
 			"second": i18n.T(l, "assistant-notify.copy_pending", i18n.Args{"name": i18n.T(l, "assistant-channels_runs.feishu")})})
@@ -203,37 +191,4 @@ func TestNotifyUserWithoutCopiesAnswersAsBefore(t *testing.T) {
 			t.Fatalf("Feishu posts = %v with its pushes off", got)
 		}
 	})
-}
-
-// What the answer says for each devices outcome once copies went out, in English and Chinese.
-func TestNotifyUserAnswerWithCopies(t *testing.T) {
-	devices := func(n int) *int { return &n }
-	feishu := func(state copyState) pushCopy { return pushCopy{channel: channel.Feishu, state: state} }
-	cases := []struct {
-		lang   i18n.Lang
-		res    NotifyResult
-		copies []pushCopy
-		want   string
-	}{
-		{"en", NotifyResult{OK: true, Devices: devices(0), Reason: "no_device"}, []pushCopy{feishu(copyPending)},
-			"No phone, computer or browser took the push (0 devices). Copied to Feishu (delivery not confirmed)."},
-		{"en", NotifyResult{OK: true, Devices: devices(0), Reason: "no_device"}, []pushCopy{feishu(copySent)},
-			"No phone, computer or browser took the push (0 devices). Copied to Feishu: delivered."},
-		{"en", NotifyResult{OK: true, Devices: devices(2)}, []pushCopy{feishu(copySent), {channel: "examplechat", name: "Example Chat", state: copyFailed}},
-			"Notification sent to 2 devices. Copied to Feishu: delivered. The copy to Example Chat failed to send."},
-		{"en", NotifyResult{OK: true, Devices: devices(0), Reason: "filtered"}, []pushCopy{feishu(copyFailed)},
-			"No device took the push (0 devices): every device that could has these notifications turned off. The copy to Feishu failed to send. The user was not alerted. Do not say the user was notified."},
-		{"en", NotifyResult{OK: true}, []pushCopy{feishu(copySent)}, "Notification sent. Copied to Feishu: delivered."},
-		{"en", NotifyResult{OK: true, Queued: true}, []pushCopy{feishu(copySent)},
-			"The hub is unreachable now: the push to the devices is kept and goes out once it is back. Copied to Feishu: delivered."},
-		{"zh-Hans", NotifyResult{OK: true, Devices: devices(0), Reason: "no_device"}, []pushCopy{feishu(copyPending)},
-			"推送没有设备收到（设备 0 台：现在没有手机、电脑或浏览器能收这个 hub 的通知）。已抄送飞书（送达未确认）。"}, // i18n-ignore: the zh-Hans answer under test
-		{"zh-Hans", NotifyResult{OK: true, Devices: devices(0), Kept: 1, Reason: "no_device"}, []pushCopy{feishu(copySent)},
-			"推送还没有设备收到（现在设备 0 台）：它在等 1 台离线设备，30 分钟内连上会显示。已抄送飞书，已送到。"}, // i18n-ignore: the zh-Hans answer under test
-	}
-	for _, c := range cases {
-		if got := notifyAnswerText(c.lang, c.res, c.copies); got != c.want {
-			t.Errorf("%s %+v %+v:\n got %q\nwant %q", c.lang, c.res, c.copies, got, c.want)
-		}
-	}
 }

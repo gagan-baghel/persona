@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import {
   MAC_BUNDLED_PERSONA_LINK,
   linkInstalled,
+  linkStatus,
   macServiceProfilePath,
   personaLinkDataDir,
   personaLinkEnvironment,
@@ -182,6 +185,245 @@ test("runPersonaLink handles missing executables and early-closing helpers witho
     }
     await new Promise<void>(resolve => setImmediate(resolve));
   } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("PERSONA_HOME trims whitespace and linkStatus checks installation and rejects non-object JSON", async () => {
+  assert.equal(
+    personaLinkDataDir("/Users/example", { env: { PERSONA_HOME: "   " }, platform: "linux" }),
+    "/Users/example/.persona",
+  );
+  assert.equal(
+    personaLinkDataDir("/Users/example", { env: { PERSONA_HOME: "  ~/custom-dir  " }, platform: "linux" }),
+    "/Users/example/custom-dir",
+  );
+  const serviceRoot = "/Users/example/.persona-service";
+  const profileFile = macServiceProfilePath("/Users/example", {});
+  const readFile = (p: string): string => {
+    if (p === profileFile) return JSON.stringify({ persona_home: serviceRoot });
+    throw new Error("ENOENT");
+  };
+  assert.deepEqual(
+    personaLinkEnvironment("/Users/example", { env: { PERSONA_HOME: "   " }, platform: "darwin", readFile }),
+    { PERSONA_HOME: serviceRoot },
+  );
+
+  if (process.platform !== "win32") {
+    const tempHome = mkdtempSync(join(tmpdir(), "persona-link-status-"));
+    try {
+      const binDir = join(tempHome, ".persona", "bin");
+      mkdirSync(binDir, { recursive: true });
+      const sentinel = join(tempHome, "spawned-sentinel");
+      const binPath = join(binDir, name);
+      writeFileSync(binPath, `#!/bin/sh\ntouch "${sentinel}"\nprintf 'null\\n'\n`, "utf8");
+      chmodSync(binPath, 0o755);
+
+      const uninStatus = await linkStatus(tempHome, { env: {}, exists: () => false, bundledExecutable: binPath });
+      assert.equal(uninStatus.available, false);
+      assert.equal(existsSync(sentinel), false);
+
+      const nullStatus = await linkStatus(tempHome, { env: {} });
+      assert.equal(nullStatus.available, false);
+      assert.equal(nullStatus.healthy, false);
+    } finally {
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  }
+});
+
+test("runPersonaLink decodes multi-byte UTF-8 split across stdout and stderr chunks", async () => {
+  if (process.platform === "win32") return;
+  const tempDir = mkdtempSync(join(tmpdir(), "persona-link-utf8-"));
+  try {
+    const helperJs = join(tempDir, "utf8-helper.mjs");
+    const wrapper = join(tempDir, "persona-link");
+    writeFileSync(
+      helperJs,
+      [
+        "const out = Buffer.from('{\"machine\":\"你好🚀\"}\\n', 'utf8');",
+        "const err = Buffer.from('错误⚠️', 'utf8');",
+        "const prefixEnd = Buffer.from('{\"machine\":\"', 'utf8').length;",
+        "// Split inside the 3-byte '你' and 4-byte '🚀' sequences across separate writes.",
+        "process.stdout.write(out.subarray(0, prefixEnd + 2));",
+        "process.stderr.write(err.subarray(0, 2));",
+        "setTimeout(() => {",
+        "  process.stdout.write(out.subarray(prefixEnd + 2, prefixEnd + 8));",
+        "  process.stderr.write(err.subarray(2, 7));",
+        "  setTimeout(() => {",
+        "    process.stdout.write(out.subarray(prefixEnd + 8));",
+        "    process.stderr.write(err.subarray(7));",
+        "  }, 25);",
+        "}, 25);",
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    writeFileSync(wrapper, `#!/bin/sh\nexec "$NODE_BIN" "$HELPER_JS"\n`, "utf8");
+    chmodSync(wrapper, 0o755);
+
+    const result = await runPersonaLink(
+      { action: "status" },
+      wrapper,
+      { NODE_BIN: process.execPath, HELPER_JS: helperJs },
+    );
+    assert.equal(result.ok, true);
+    assert.equal(result.stdout, "{\"machine\":\"你好🚀\"}\n");
+    assert.equal(result.stderr, "错误⚠️");
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+async function createTimeoutHarness(tempDir: string) {
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const server = createServer();
+  const sockets = new Set<import("node:net").Socket>();
+  const childPids = new Set<number>();
+  const lines: string[] = [];
+  const waiters = new Set<() => void>();
+
+  server.on("connection", socket => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    let buf = "";
+    socket.setEncoding("utf8");
+    socket.on("data", chunk => {
+      buf += chunk;
+      for (;;) {
+        const nl = buf.indexOf("\n");
+        if (nl === -1) break;
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (line.startsWith("READY:")) {
+          const pid = Number(line.slice("READY:".length));
+          if (Number.isInteger(pid) && pid > 1) childPids.add(pid);
+        }
+        lines.push(line);
+        for (const fn of [...waiters]) fn();
+      }
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+
+  const helperJs = join(tempDir, "timeout-helper.mjs");
+  const wrapper = join(tempDir, "persona-link");
+  writeFileSync(
+    helperJs,
+    [
+      "import { createConnection } from 'node:net';",
+      "const port = Number(process.env.SIGNAL_PORT);",
+      "const mode = process.env.HELPER_MODE;",
+      "const sock = createConnection({ host: '127.0.0.1', port }, () => {",
+      "  process.on('SIGTERM', () => {",
+      "    if (mode === 'exit0') { process.exit(0); }",
+      "    sock.write('TERM\\n');",
+      "  });",
+      "  sock.write(`READY:${process.pid}\\n`);",
+      "});",
+      "sock.on('close', () => process.exit(0));",
+      "setInterval(() => {}, 1000);",
+    ].join("\n") + "\n",
+    "utf8",
+  );
+  writeFileSync(wrapper, `#!/bin/sh\nexec "$NODE_BIN" "$HELPER_JS"\n`, "utf8");
+  chmodSync(wrapper, 0o755);
+
+  const waitLine = (prefix: string): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const check = () => {
+        const idx = lines.findIndex(line => line.startsWith(prefix));
+        if (idx === -1) return false;
+        waiters.delete(onData);
+        realClearTimeout(guard);
+        resolve(lines.splice(idx, 1)[0]!);
+        return true;
+      };
+      const onData = () => { check(); };
+      const guard = realSetTimeout(() => {
+        waiters.delete(onData);
+        reject(new Error(`timed out waiting for ${prefix}`));
+      }, 5_000);
+      if (check()) return;
+      waiters.add(onData);
+    });
+
+  const raceTimeout = async <T>(promise: Promise<T>, ms: number): Promise<T | "HUNG"> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<"HUNG">(resolve => { timer = realSetTimeout(() => resolve("HUNG"), ms); }),
+      ]);
+    } finally {
+      if (timer) realClearTimeout(timer);
+    }
+  };
+
+  const cleanup = () => {
+    for (const pid of childPids) {
+      try { process.kill(pid, "SIGKILL"); } catch { /* already exited */ }
+    }
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  };
+
+  return {
+    wrapper,
+    env: (mode: string) => ({ NODE_BIN: process.execPath, HELPER_JS: helperJs, SIGNAL_PORT: String(port), HELPER_MODE: mode }),
+    waitLine,
+    raceTimeout,
+    cleanup,
+  };
+}
+
+test("runPersonaLink escalates timeout to SIGKILL and settles when helper ignores SIGTERM", async (t) => {
+  if (process.platform === "win32") return;
+  const tempDir = mkdtempSync(join(tmpdir(), "persona-link-timeout-ignore-"));
+  const harness = await createTimeoutHarness(tempDir);
+  try {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.after(() => t.mock.timers.reset());
+
+    const pending = runPersonaLink({ action: "status" }, harness.wrapper, harness.env("ignore"));
+    await harness.waitLine("READY:");
+    t.mock.timers.tick(120_000);
+    await harness.waitLine("TERM");
+    t.mock.timers.tick(2_000);
+
+    const result = await harness.raceTimeout(pending, 500);
+    assert.notEqual(result, "HUNG", "runPersonaLink must not hang when child ignores SIGTERM");
+    if (result !== "HUNG") {
+      assert.equal(result.ok, false);
+      assert.equal(result.stderr, "Persona Link command timed out.");
+    }
+  } finally {
+    harness.cleanup();
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("runPersonaLink reports timeout failure when helper traps SIGTERM and exits 0", async (t) => {
+  if (process.platform === "win32") return;
+  const tempDir = mkdtempSync(join(tmpdir(), "persona-link-timeout-exit0-"));
+  const harness = await createTimeoutHarness(tempDir);
+  try {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.after(() => t.mock.timers.reset());
+
+    const pending = runPersonaLink({ action: "status" }, harness.wrapper, harness.env("exit0"));
+    await harness.waitLine("READY:");
+    t.mock.timers.tick(120_000);
+
+    const result = await harness.raceTimeout(pending, 1_000);
+    assert.notEqual(result, "HUNG");
+    if (result !== "HUNG") {
+      assert.equal(result.ok, false);
+      assert.equal(result.stderr, "Persona Link command timed out.");
+    }
+  } finally {
+    harness.cleanup();
     rmSync(tempDir, { recursive: true, force: true });
   }
 });

@@ -1,6 +1,6 @@
 # Persona naming cutover
 
-代码与界面使用 **Persona**。2026-11-07 的兼容约定取代了 #277 的一次性硬切换方案。现有安装按[原位升级指引](upgrade.md#in-place-upgrade-for-existing-installs)保留实际服务和状态目录，并按[滚动升级兼容清单](../protocol/rolling-upgrade-compatibility.md)核对各端版本。该兼容清单和升级指引不单独授权生产操作；生产授权边界仍由 [#1102](https://github.com/nwverse/persona/issues/1102) 决定，历史[切换操作](persona-cutover.md)的禁令则继续有效。
+Code and the interface use **Persona**. The 2026-11-07 compatibility agreement replaces the one-time hard-cutover plan of the previous tracker's #277. Existing installs keep their actual service and state directories by following the [in-place upgrade guide](upgrade.md#in-place-upgrade-for-existing-installs), and each platform's versions are checked against the [rolling-upgrade compatibility matrix](../protocol/rolling-upgrade-compatibility.md). The matrix and the upgrade guide do not by themselves authorize production operations; the production authorization boundary is still set by [#1102](https://github.com/nwverse/persona/issues/1102), and the ban in the historical [cutover operations](persona-cutover.md) remains in force.
 
 ## Registered application identities remain unchanged
 
@@ -8,15 +8,13 @@ Keep the actual values in private configuration for `app.bundle_id`, `app.app_gr
 
 Provisioning profile display names and service labels are operational configuration. Make sure the configured signing profiles exist before archiving on a Mac. Check pending notifications, queued workers and saved Shortcuts against the native upgrade and downgrade evidence below before deploying a new client build.
 
-### 可逆的原生端兼容（#6152）
+### Reversible native-client compatibility (the previous tracker's #6152)
 
-2026-11-07 的约定要求新旧版本兼容和回装，不再做破坏性转换。历史字面量集中在 `apple/Shared/NativeStateMigration.swift`；独立 target 通过 storage-only 条件编译同一物理文件，不复制第二份常量。读取先用有效的新偏好、选择和 Keychain 数据，再回退到旧数据。启动只补齐缺失的新值，显式保存同时写新旧值，不删除旧存储。兼容逻辑不递归重写目录、图片、草稿、发件箱、录音或不透明归档。冲突的推送密钥保留两份身份：新键优先读取，旧键仍可解开经过认证的旧推送。
+The 2026-11-07 agreement requires new and old versions to stay compatible and to support reinstalling the old build; there is no destructive conversion. Historical literals are concentrated in `apple/Shared/NativeStateMigration.swift`; the separate targets compile the same physical file through the storage-only conditional compilation (`NATIVE_MIGRATION_STORAGE_ONLY`) instead of keeping a second copy of the constants. Reads first use the valid new preferences, choices and Keychain data, then fall back to the old data. Startup only fills in missing new values; an explicit save writes both the new and the old values, and the old store is never deleted. The compatibility logic does not recursively rewrite directories, images, drafts, the outbox, recordings or opaque archives. Conflicting push keys keep both identities: the new key is read first, while the old key can still decrypt authenticated old pushes.
 
-公开 App Intent 的 Swift 名称和标题可以更新，系统 `persistentIdentifier` 保持稳定；隐藏适配器接纳中间版本保存的新身份。具体类型 extension 中的标识必须直接写成字面量，仍只放在兼容文件。验收分别检查编译后的 metadata、旧版实际保存的 Shortcut，以及保存后回装旧版的结果。不能修改 action blob 来让测试通过。
+The Swift names and titles of public App Intents may be updated and the system `persistentIdentifier` stays stable; the hidden adapters accept the new identities saved by intermediate versions. Identifiers in concrete-type extensions must be written directly as literals and remain in the compatibility file only. Verification checks the compiled metadata, the Shortcuts the old version actually saved, and the result of reinstalling the old version after a save, separately. The action blob must not be modified to make tests pass.
 
-Control Center 的旧 kind 继续注册，共用同一绘制和操作配方。Live Activity 同时注册旧的真实 attributes 类型和中间版本的新类型；新建和 push-to-start 使用旧 hub 认识的稳定类型。Swift alias 或编译成功不是系统验收，必须检查原位升级后旧活动的实际 ID 和更新结果。Session 快照保留旧 started-by 字段，供旧 App 和手表读取。合并代码不授权部署、线上重启、执行维护 apply 或发布 TestFlight。
-
-<a id="源码位置构建入口与兼容名字"></a>
+The old Control Center kinds stay registered and share the same drawing and action recipes. For Live Activities, both the old real attributes type and the intermediate versions' new type are registered; newly created and push-to-start activities use the stable types the old hub knows. A Swift alias or a successful compile is not system acceptance: the actual IDs of old activities after an in-place upgrade and their update results must be checked. Session snapshots keep the old started-by fields so the old App and the watch can read them. Merging code does not authorize deployment, a production restart, running a maintenance apply, or publishing to TestFlight.
 
 ## Canonical source and build entry points
 
@@ -54,8 +52,6 @@ The runtime uses the explicit `PERSONA_HOME` or its supported former-name equiva
 Agents never run with the node's environment, so the node writes its root into everything it hands them: `PERSONA_HOME` in the `env` of `mcp.json`'s server, in front of the hook command, and in front of the commands it types into a pane (`docs/integrations/engines.md`, "What a start types").
 
 `PERSONA_CONFIG` selects the build/deploy config. The build tools use the current default config path when it exists and fall back to the former default path. They also accept the former environment override as described in the [compatibility matrix](../protocol/rolling-upgrade-compatibility.md).
-
-<a id="部署脚本按服务恢复运行目录"></a>
 
 ## Recover the runtime directory per service
 

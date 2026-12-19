@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -84,21 +85,17 @@ func TestFindOpencodeExecutable(t *testing.T) {
 }
 
 func TestOpencodeBridgeDisabledSwitch(t *testing.T) {
-	oldFind, oldCmd, oldProbe := findOpencodeExecutable, opencodeBridgeCommand, opencodeBridgeProbeEvery
-	t.Cleanup(func() {
-		findOpencodeExecutable, opencodeBridgeCommand, opencodeBridgeProbeEvery = oldFind, oldCmd, oldProbe
-	})
-	opencodeBridgeProbeEvery = 30 * time.Second
-	findOpencodeExecutable = func() string { return "opencode" }
+	swap(t, &opencodeBridgeProbeEvery, 30*time.Second)
+	swap(t, &findOpencodeExecutable, func() string { return "opencode" })
 	t.Setenv("PERSONA_BUILTIN_OPENCODE", "0")
 
 	synctest.Test(t, func(t *testing.T) {
 		started := make(chan struct{}, 1)
-		opencodeBridgeCommand = func(context.Context, *RuntimeHost, string, string) (*exec.Cmd, error) {
+		swap(t, &opencodeBridgeCommand, func(context.Context, *RuntimeHost, string, string) (*exec.Cmd, error) {
 			started <- struct{}{}
 			return nil, errors.New("should not start")
-		}
-		host := NewRuntimeHost("test", "runtime.sock")
+		})
+		host := testRuntimeHost(t, "test", "runtime.sock")
 		host.setOpencodeBridge(true)
 		defer host.setOpencodeBridge(false)
 		synctest.Wait()
@@ -111,23 +108,19 @@ func TestOpencodeBridgeDisabledSwitch(t *testing.T) {
 }
 
 func TestOpencodeBridgeWakesOnExternalDisconnect(t *testing.T) {
-	oldFind, oldCmd, oldProbe := findOpencodeExecutable, opencodeBridgeCommand, opencodeBridgeProbeEvery
-	t.Cleanup(func() {
-		findOpencodeExecutable, opencodeBridgeCommand, opencodeBridgeProbeEvery = oldFind, oldCmd, oldProbe
-	})
-	opencodeBridgeProbeEvery = 30 * time.Second
-	findOpencodeExecutable = func() string { return "opencode" }
+	swap(t, &opencodeBridgeProbeEvery, 30*time.Second)
+	swap(t, &findOpencodeExecutable, func() string { return "opencode" })
 	t.Setenv("PERSONA_BUILTIN_OPENCODE", "")
 
 	synctest.Test(t, func(t *testing.T) {
 		start := make(chan struct{}, 1)
-		opencodeBridgeCommand = func(context.Context, *RuntimeHost, string, string) (*exec.Cmd, error) {
+		swap(t, &opencodeBridgeCommand, func(context.Context, *RuntimeHost, string, string) (*exec.Cmd, error) {
 			start <- struct{}{}
 			return nil, errors.New("test companion")
-		}
+		})
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		host := NewRuntimeHost("test", "runtime.sock")
+		host := testRuntimeHost(t, "test", "runtime.sock")
 		client, hello := startOpencodeHello(t, ctx, host, "opencode", "external")
 		if err := <-hello; err != nil {
 			t.Fatal(err)
@@ -150,23 +143,19 @@ func TestOpencodeBridgeWakesOnExternalDisconnect(t *testing.T) {
 }
 
 func TestOpencodeBridgeYieldsToServePlugin(t *testing.T) {
-	oldFind, oldCmd, oldProbe := findOpencodeExecutable, opencodeBridgeCommand, opencodeBridgeProbeEvery
-	t.Cleanup(func() {
-		findOpencodeExecutable, opencodeBridgeCommand, opencodeBridgeProbeEvery = oldFind, oldCmd, oldProbe
-	})
-	opencodeBridgeProbeEvery = 30 * time.Second
-	findOpencodeExecutable = func() string { return "opencode" }
+	swap(t, &opencodeBridgeProbeEvery, 30*time.Second)
+	swap(t, &findOpencodeExecutable, func() string { return "opencode" })
 	t.Setenv("PERSONA_BUILTIN_OPENCODE", "")
 
 	synctest.Test(t, func(t *testing.T) {
 		start := make(chan struct{}, 1)
-		opencodeBridgeCommand = func(context.Context, *RuntimeHost, string, string) (*exec.Cmd, error) {
+		swap(t, &opencodeBridgeCommand, func(context.Context, *RuntimeHost, string, string) (*exec.Cmd, error) {
 			start <- struct{}{}
 			return nil, errors.New("test companion")
-		}
+		})
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		host := NewRuntimeHost("test", "runtime.sock")
+		host := testRuntimeHost(t, "test", "runtime.sock")
 		plugin, hello := startOpencodeHello(t, ctx, host, "opencode-4242", "opencode-4242")
 		if err := <-hello; err != nil {
 			t.Fatal(err)
@@ -194,24 +183,19 @@ func TestOpencodeBridgeSupervisesAndYieldsToExternalAndPlugin(t *testing.T) {
 	}
 	dir := t.TempDir()
 	marks := filepath.Join(dir, "starts")
-	oldFind, oldCmd, oldMin, oldProbe := findOpencodeExecutable, opencodeBridgeCommand, opencodeBridgeRestartMin, opencodeBridgeProbeEvery
-	t.Cleanup(func() {
-		findOpencodeExecutable, opencodeBridgeCommand = oldFind, oldCmd
-		opencodeBridgeRestartMin, opencodeBridgeProbeEvery = oldMin, oldProbe
-	})
-	opencodeBridgeRestartMin, opencodeBridgeProbeEvery = 10*time.Millisecond, 10*time.Millisecond
+	swap(t, &opencodeBridgeRestartMin, 10*time.Millisecond)
+	swap(t, &opencodeBridgeProbeEvery, 10*time.Millisecond)
 	t.Setenv("PERSONA_BUILTIN_OPENCODE", "")
 	var probes atomic.Int32
-	findOpencodeExecutable = func() string {
+	swap(t, &findOpencodeExecutable, func() string {
 		probes.Add(1)
 		return "/opt/agent/bin/opencode"
-	}
+	})
 	instances := make(chan string, 4)
-	opencodeBridgeCommand = func(ctx context.Context, rh *RuntimeHost, opencodeBin, instance string) (*exec.Cmd, error) {
+	swap(t, &opencodeBridgeCommand, func(ctx context.Context, rh *RuntimeHost, opencodeBin, instance string) (*exec.Cmd, error) {
 		instances <- instance
-		script := fmt.Sprintf("echo %s >> %q; trap 'echo stopped >> %q; exit 0' TERM; while :; do sleep 0.02; done", opencodeBin, marks, marks)
-		return exec.Command("/bin/sh", "-c", script), nil
-	}
+		return markedUntilTerm(marks, opencodeBin), nil
+	})
 
 	n, hub := runtimeNode(t)
 	assistantHub(hub)
@@ -269,6 +253,58 @@ func TestOpencodeBridgeSupervisesAndYieldsToExternalAndPlugin(t *testing.T) {
 	}
 }
 
+func TestOpencodeSlowHelloLeavesChildAndHealthySocketInPlace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("early checks are for the Unix runtime socket")
+	}
+	oldCmd := opencodeBridgeCommand
+	t.Cleanup(func() { opencodeBridgeCommand = oldCmd })
+	opencodeBridgeCommand = func(context.Context, *RuntimeHost, string, string) (*exec.Cmd, error) {
+		return exec.Command("/bin/sh", "-c", "read unused"), nil
+	}
+	shortHome(t)
+	config := DefaultLocalConfig()
+	transport, err := OpenResidentTransport(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer transport.Close()
+	rh := NewRuntimeHost("test", config.DataDir, config.RuntimePath)
+	_, stop := transport.sockets.startLocal(t.Context(), config, rh, newStandby(nil, t.Logf), t.Logf)
+	defer stop()
+	before, err := os.Lstat(rh.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = rh.runOpencodeBridge(ctx, "test-opencode", nil)
+	}()
+	defer func() { cancel(); <-done }()
+	waitWithin(t, companionHelloGrace+3*time.Second, "early socket check", func() bool {
+		rh.mu.Lock()
+		defer rh.mu.Unlock()
+		return !rh.lastCompanionCheck.IsZero()
+	})
+	select {
+	case <-done:
+		t.Fatal("the slow companion was stopped")
+	default:
+	}
+	instance := rh.builtinOpencodeInstance()
+	rt := dialRuntimeAt(t, rh.path, map[string]any{"runtime": opencodeRuntimeID, "instance": instance})
+	defer rt.conn.Close()
+	if active, ok := rh.reg.activeInstance(opencodeRuntimeID); !ok || active != instance {
+		t.Fatalf("the late hello did not register %q (active %q)", instance, active)
+	}
+	after, err := os.Lstat(rh.path)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("health check changed the healthy endpoint: %v", err)
+	}
+}
+
 func TestOpencodeBridgeCommandExtractsAndPassesFlags(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell script fixture")
@@ -299,7 +335,7 @@ func TestOpencodeBridgeCommandExtractsAndPassesFlags(t *testing.T) {
 	t.Setenv("PERSONA_NODEJS", fakeNode)
 
 	sock := filepath.Join(dir, "state", "runtime.sock")
-	rh := NewRuntimeHost("test", sock)
+	rh := testRuntimeHost(t, "test", sock)
 	cmd, err := opencodeBridgeCommand(context.Background(), rh, "/usr/local/bin/opencode", "builtin-opencode-1-1")
 	if err != nil {
 		t.Fatalf("opencodeBridgeCommand: %v", err)
@@ -377,7 +413,7 @@ func TestOpencodeBridgeBacksOffCompanionThatNeverConnects(t *testing.T) {
 		return exec.Command("/bin/sh", "-c", "exit 0"), nil
 	}
 
-	host := NewRuntimeHost("test", "runtime.sock")
+	host := testRuntimeHost(t, "test", "runtime.sock")
 	logs := &lockedLog{}
 	host.logger = log.New(logs, "", 0)
 	host.setOpencodeBridge(true)
@@ -433,7 +469,7 @@ func TestOpencodeBridgeConnectedCompanionKeepsMinuteCap(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	host := NewRuntimeHost("test", "runtime.sock")
+	host := testRuntimeHost(t, "test", "runtime.sock")
 	logs := &lockedLog{}
 	host.logger = log.New(logs, "", 0)
 	host.setOpencodeBridge(true)
@@ -471,5 +507,189 @@ func TestOpencodeBridgeConnectedCompanionKeepsMinuteCap(t *testing.T) {
 	}
 	if last := waits[len(waits)-1]; last != time.Minute || slices.Max(waits) != time.Minute {
 		t.Fatalf("connected companion's waits %v, want them capped at a minute", waits)
+	}
+}
+
+func stubOnlyOpencodeBridge(t *testing.T) (started <-chan struct{}, bridgeCtxDone <-chan struct{}, release func()) {
+	t.Helper()
+	oldFindAgy, oldFindDesktop, oldFindOpencode, oldCmd := findAgyExecutable, findAgyDesktopHub, findOpencodeExecutable, opencodeBridgeCommand
+	startedCh := make(chan struct{}, 1)
+	ctxDoneCh := make(chan struct{})
+	releaseCh := make(chan struct{})
+	var ctxDoneOnce, releaseOnce sync.Once
+	releaseFn := func() { releaseOnce.Do(func() { close(releaseCh) }) }
+	t.Cleanup(func() {
+		releaseFn()
+		findAgyExecutable, findAgyDesktopHub, findOpencodeExecutable, opencodeBridgeCommand = oldFindAgy, oldFindDesktop, oldFindOpencode, oldCmd
+	})
+	t.Setenv("PERSONA_BUILTIN_OPENCODE", "")
+	findAgyExecutable = func() string { return "" }
+	findAgyDesktopHub = func() (agyDesktopHub, bool) { return agyDesktopHub{}, false }
+	findOpencodeExecutable = func() string { return "opencode" }
+	opencodeBridgeCommand = func(ctx context.Context, _ *RuntimeHost, _, _ string) (*exec.Cmd, error) {
+		select {
+		case startedCh <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		ctxDoneOnce.Do(func() { close(ctxDoneCh) })
+		<-releaseCh
+		return nil, errors.New("test stop")
+	}
+	return startedCh, ctxDoneCh, releaseFn
+}
+
+func TestAttachStopsOpencodeBridgeOnShutdown(t *testing.T) {
+	home := shortHome(t)
+	if err := os.MkdirAll(filepath.Join(home, ".persona"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	started, bridgeCtxDone, release := stubOnlyOpencodeBridge(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	rh := testRuntimeHost(t, "test", filepath.Join(home, ".persona", "runtime.sock"))
+	rh.EnableAutoCompanions()
+	attachDone := make(chan struct{})
+	var attachErr error
+	t.Cleanup(func() {
+		release()
+		cancel()
+		<-attachDone
+		rh.setOpencodeBridge(false)
+		rh.waitDone()
+	})
+
+	go func() {
+		defer close(attachDone)
+		attachErr = attachTestResident(ctx, func() (*Node, error) { return nil, io.EOF }, nil, rh)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("opencode bridge did not start during Attach")
+	}
+
+	cancel()
+	select {
+	case <-bridgeCtxDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("opencode bridge context was not cancelled on Attach shutdown")
+	}
+
+	select {
+	case <-attachDone:
+		t.Fatalf("Attach returned before opencode bridge finished stopping (err=%v)", attachErr)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	release()
+	select {
+	case <-attachDone:
+		if attachErr != nil {
+			t.Fatalf("Attach: %v", attachErr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Attach did not return after opencode bridge stopped")
+	}
+
+	rh.opencode().mu.Lock()
+	stillRunning := rh.opencode().cancel != nil
+	done := rh.opencode().done
+	rh.opencode().mu.Unlock()
+	if stillRunning {
+		t.Fatal("Attach returned with opencode bridge still marked active")
+	}
+	select {
+	case <-done:
+	default:
+		t.Fatal("Attach returned before opencode bridge done channel closed")
+	}
+}
+
+func TestNodeServeStopsOpencodeBridgeOnShutdown(t *testing.T) {
+	home := shortHome(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	t.Setenv("CODEX_CONFIG_DIR", "")
+	t.Setenv("HERDR_CONFIG_PATH", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("PATH", os.Getenv("PATH"))
+	started, bridgeCtxDone, release := stubOnlyOpencodeBridge(t)
+
+	n, err := New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.autoCompanions = true
+	n.cdirs.scan = func() map[int]procEnv { return nil }
+	n.codices.scan = func() []codexProcess { return nil }
+	n.codices.checked = func() ([]codexProcess, bool) { return nil, true }
+
+	ctx, cancel := context.WithCancel(t.Context())
+	pr, pw := io.Pipe()
+	serveDone := make(chan struct{})
+	var serveErr error
+	t.Cleanup(func() {
+		release()
+		_ = pw.Close()
+		_ = pr.Close()
+		cancel()
+		<-serveDone
+		if n.runtimeHost != nil {
+			n.runtimeHost.setOpencodeBridge(false)
+			n.runtimeHost.waitDone()
+		}
+	})
+
+	go func() {
+		defer close(serveDone)
+		serveErr = serveStandalone(ctx, n, DefaultLocalConfig(), pr, io.Discard)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("opencode bridge did not start during Node.Serve")
+	}
+
+	// End the hub stream with EOF without cancelling ctx: Serve must still stop the opencode bridge before returning.
+	_ = pw.Close()
+	select {
+	case <-serveDone:
+		t.Fatalf("Node.Serve returned on EOF without stopping opencode bridge (err=%v)", serveErr)
+	case <-bridgeCtxDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("opencode bridge was not cancelled on Node.Serve EOF")
+	}
+
+	select {
+	case <-serveDone:
+		t.Fatalf("Node.Serve returned before opencode bridge finished stopping (err=%v)", serveErr)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	release()
+	select {
+	case <-serveDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Node.Serve did not return after opencode bridge stopped")
+	}
+
+	rh := n.runtimeHost
+	if rh == nil {
+		t.Fatal("expected standalone RuntimeHost")
+	}
+	rh.opencode().mu.Lock()
+	stillRunning := rh.opencode().cancel != nil
+	done := rh.opencode().done
+	rh.opencode().mu.Unlock()
+	if stillRunning {
+		t.Fatal("Node.Serve returned with opencode bridge still marked active")
+	}
+	select {
+	case <-done:
+	default:
+		t.Fatal("Node.Serve returned before opencode bridge done channel closed")
 	}
 }

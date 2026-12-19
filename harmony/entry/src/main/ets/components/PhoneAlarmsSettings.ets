@@ -1,17 +1,22 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
+import { i18n } from '@kit.LocalizationKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { reminderAgentManager } from '@kit.BackgroundTasksKit';
+import { formatCardClockTime, formatCardTime } from '../core/NeedsYouTime';
 import { Colors } from '../design/Colors';
 import { PhoneStyle, PhoneSectionTitle } from '../design/PhoneStyle';
 import { tr, trError } from '../design/Strings';
+import { Tokens } from '../design/Tokens';
 import { DeviceFeatures, deviceFeatures } from '../models/DeviceFeatures';
+import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 import { PhoneAlarm, PhoneAlarmChanges, cancelNativeAlarm, nativeAlarmRows, phoneAlarmChanges, phoneAlarmGranted } from '../platform/NativePhoneAlarms';
 
 @ComponentV2
 export struct PhoneAlarmsSettings {
   @Param active:boolean=true;
   @Param elevated:boolean=false;
+  @Local private env:NativeEnvironment=nativeEnvironment;
   @Local changes:PhoneAlarmChanges=phoneAlarmChanges;
   @Local features:DeviceFeatures=deviceFeatures;
   @Local timers:PhoneAlarm[]=[];
@@ -102,10 +107,14 @@ export struct PhoneAlarmsSettings {
     } catch (_) {if(this.visible && this.active)this.error='phone_alarm_changed';}
     finally {this.busy=false;}
   }
+  private systemLanguageTag():string {
+    try { return i18n.System.getSystemLanguage() || 'en'; } catch (_) { return 'en'; }
+  }
   private value(row:PhoneAlarm):string {
-    if (row.kind==='alarm') return row.time.includes('T') ? new Date(row.time).toLocaleString() : row.time+
+    const sys=this.systemLanguageTag();
+    if (row.kind==='alarm') return row.time.includes('T') ? formatCardTime(row.time,{systemLanguage:sys}) : row.time+
       (row.days.length ? ' · '+row.days.map((day:string)=>tr('phone_alarm_day_'+day)).join(' ') : '');
-    return row.endsAt && Number.isFinite(Date.parse(row.endsAt)) ? new Date(row.endsAt).toLocaleTimeString() :
+    return row.endsAt && Number.isFinite(Date.parse(row.endsAt)) ? formatCardClockTime(row.endsAt,{systemLanguage:sys}) :
       tr('phone_timer_seconds').replace('{seconds}',String(row.seconds));
   }
   @Builder group(title:string,items:PhoneAlarm[]) {
@@ -113,10 +122,25 @@ export struct PhoneAlarmsSettings {
     ForEach(items,(row:PhoneAlarm)=>{
       ListItem() { Row({space:12}) {
         Column({space:4}) {
-          Text(row.label).fontSize(17).fontColor(Colors.ink)
-          Text(this.value(row)).fontSize(14).fontColor(Colors.secondary)
+          Text(row.label)
+            .fontSize(Tokens.typeSize('cardTitle', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('cardTitle'))
+            .maxFontScale(Tokens.typeMaxScale('cardTitle'))
+            .fontFeature(Tokens.tabularNumerals)
+            .fontColor(Colors.ink)
+          Text(this.value(row))
+            .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('secondary'))
+            .maxFontScale(Tokens.typeMaxScale('secondary'))
+            .fontFeature(Tokens.tabularNumerals)
+            .fontColor(Colors.secondary)
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        Button(tr('delete'),{buttonStyle:ButtonStyleMode.TEXTUAL}).fontColor(Colors.danger).enabled(!this.busy)
+        Button(tr('delete'),{buttonStyle:ButtonStyleMode.TEXTUAL})
+          .constraintSize({minHeight:Tokens.controlBar})
+          .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+          .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+          .fontColor(Colors.danger).enabled(!this.busy)
           .onClick(()=>this.confirmDelete(row)).id('settings.alarms.delete.'+row.id)
       }.width('100%').padding(16).backgroundColor(Colors.card(this.elevated)).borderRadius(PhoneStyle.cardRadius) }
     },(row:PhoneAlarm)=>row.identity())
@@ -124,20 +148,45 @@ export struct PhoneAlarmsSettings {
   build() {
     List({space:8}) {
       if (this.error) { ListItem() {Column({space:8}) {
-        Text(trError(this.error)).fontColor(Colors.danger)
-        Button(tr('retry'),{buttonStyle:ButtonStyleMode.TEXTUAL}).onClick(()=>this.refresh())
+        Text(trError(this.error))
+          .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
+          .fontColor(Colors.danger)
+        Button(tr('retry'),{buttonStyle:ButtonStyleMode.TEXTUAL})
+          .constraintSize({minHeight:Tokens.controlBar})
+          .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+          .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+          .onClick(()=>this.refresh())
       }.width('100%')} }
       if (this.permission==='loading') {ListItem() {LoadingProgress().width(28).height(28)}}
       else if (this.permission==='ask' || this.permission==='denied') {
         ListItem() {Column({space:12}) {
-          Text(tr('phone_alarm_access_note')).fontSize(16).fontColor(Colors.secondary)
+          Text(tr('phone_alarm_access_note'))
+            .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('bodyUi'))
+            .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+            .fontColor(Colors.secondary)
           Button(tr(this.permission==='ask' ? 'phone_alarm_allow' : 'phone_alarm_open_settings'),{buttonStyle:ButtonStyleMode.TEXTUAL})
+            .constraintSize({minHeight:Tokens.controlBar})
+            .fontSize(Tokens.typeSize('buttonPrimary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('buttonPrimary'))
+            .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
             .enabled(!this.busy).onClick(()=>this.authorize()).id('settings.alarms.access')
         }.width('100%').padding(18)}
       } else if (!this.error && !this.alarms.length && !this.timers.length) {
         ListItem() {Column({space:8}) {
-          Text(tr('phone_alarm_empty')).fontSize(20).fontWeight(FontWeight.Bold).fontColor(Colors.ink)
-          Text(tr('phone_alarm_empty_note')).fontSize(15).fontColor(Colors.secondary)
+          Text(tr('phone_alarm_empty'))
+            .fontSize(Tokens.typeSize('pageTitle', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('pageTitle'))
+            .maxFontScale(Tokens.typeMaxScale('pageTitle'))
+            .fontWeight(FontWeight.Bold).fontColor(Colors.ink)
+          Text(tr('phone_alarm_empty_note'))
+            .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('secondary'))
+            .maxFontScale(Tokens.typeMaxScale('secondary'))
+            .fontColor(Colors.secondary)
         }.width('100%').padding(22).id('settings.alarms.empty')}
       } else {
         if (this.timers.length) this.group(tr('phone_native_timers'),this.timers)

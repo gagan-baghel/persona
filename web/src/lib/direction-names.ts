@@ -13,18 +13,18 @@
 // /api/v1/assistant/leaders and there are no counts.
 import { useEffect, useSyncExternalStore } from "react";
 import { api } from "./api";
-import { DIRECTION_TREE_PATH, directionTreeNow, normalizeExternalDirection, readDirectionTreeOnce, refreshDirectionTree, resetDirectionTree, subscribeDirectionTree, type DirectionTree, type ExternalDirection } from "./direction-tree";
+import { DIRECTION_TREE_PATH, directionTreeNow, leaderDirections, normalizeExternalDirection, readDirectionTreeOnce, refreshDirectionTree, resetDirectionTree, subscribeDirectionTree, type Direction, type DirectionTree, type ExternalDirection } from "./direction-tree";
 
 export const LEADERS_PATH = "/assistant/leaders";
 export const TREE_PATH = DIRECTION_TREE_PATH;
 
 /** The tree's directions as leaders: the secretary group left out. */
 export function treeLeaders(tree: DirectionTree | undefined): LeaderInfo[] {
-  return (tree?.directions ?? []).filter((d) => d.id && !d.secretary).map((d) => ({
+  return leaderDirections(tree).filter((d) => d.id).map((d) => ({
     id: d.id,
     name: d.name,
     ...normalizeExternalDirection(d),
-    counts: { running: d.running, needs_you: d.counts.needs_you, ...(d.counts.user_check ? { user_check: d.counts.user_check } : {}) },
+    counts: { ...directionCounts(d), running: d.running || !!d.sessions?.some((session) => session.state === "working") },
   }));
 }
 
@@ -48,6 +48,18 @@ export interface LeaderCounts {
   running: boolean;
   needs_you: number;
   user_check?: number;
+}
+
+export function directionCounts(node: Direction | undefined): LeaderCounts {
+  const userCheck = node?.counts.user_check;
+  return { running: node?.running ?? false, needs_you: node?.counts.needs_you ?? 0, ...(userCheck ? { user_check: userCheck } : {}) };
+}
+
+/** Standalone sessions are displayed alongside tasks under an ordinary conversation, each with one home. */
+export function conversationDirectionCounts(node: Direction): LeaderCounts {
+  const counts = directionCounts(node);
+  const waiting = node.sessions?.filter((session) => session.state === "needs_you").length ?? 0;
+  return { ...counts, needs_you: counts.needs_you + waiting };
 }
 
 /** The names of the current leaders, by conversation id (ended ones and blank names left out). */
@@ -218,6 +230,9 @@ export function useDirectionName(id: string): string | undefined {
   const name = () => names.get(id);
   return useSyncExternalStore(subscribe, name, name);
 }
+
+/** The direction names read so far, once (Forward to's rows, as the sidebar names them); a view follows them with a hook. */
+export const directionNamesNow = (): ReadonlyMap<string, string> => names;
 
 /** The currently cached direction names without triggering a fetch. */
 export function useCachedDirectionNames(): ReadonlyMap<string, string> {

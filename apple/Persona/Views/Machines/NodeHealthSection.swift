@@ -166,19 +166,15 @@ struct NodeHealthSection: View {
         Button {
             withAnimation(Theme.Motion.layout) { showsAll.toggle() }
         } label: {
-            HStack(spacing: Theme.Space.s) {
-                Text(showsAll ? String(localized: "Hide All Checks") : String(localized: "Show All Checks (\(report.checks.count))"))
-                    .font(Theme.Font.secondaryMedium).lineLimit(1)
-                Spacer(minLength: Theme.Space.s)
-                ThemedIcon(showsAll ? Theme.Icon.collapse : Theme.Icon.expand)
-                    .font(Theme.Font.labelStrong).foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, Theme.Space.l)
-            .padding(.vertical, Theme.Space.m)
-            .contentShape(.rect)
+            // Show All N / Show Less, N every check (3.10.1 `.all`, #23900).
+            DisclosureLabel(kind: .all(report.checks.count), open: showsAll)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Theme.Space.l)
+                .padding(.vertical, Theme.Space.m)
+                .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Theme.accent)
+        .accessibilityValue(showsAll ? String(localized: "Expanded") : String(localized: "Collapsed [Readiness Card ee6046]"))
         .accessibilityIdentifier("machine.health.all")
         if showsAll {
             ForEach(report.checks, id: \.name) { c in

@@ -7,20 +7,20 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // cliProfileTest uses the same CLI process as cliTest, but selects the login shell
 // available on this machine instead of requiring zsh.
 func cliProfileTest(t *testing.T) *cliFixture {
 	t.Helper()
-	home := t.TempDir()
+	home := shortTempDir(t) // HOME holds the runner's socket mirror for the long data directory below
 	bin := filepath.Join(home, "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"+fakeCLI), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	fakeexe.WriteMode(t, filepath.Join(bin, "claude"), "#!/bin/sh\n"+fakeCLI, 0o700) // claude.exe on Windows (#32726)
 	for _, path := range []string{filepath.Join(home, ".zshrc"), filepath.Join(home, ".bashrc")} {
 		if err := os.WriteFile(path, nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -48,6 +48,7 @@ func cliProfileTest(t *testing.T) *cliFixture {
 	t.Setenv("CLI_FAKE_DIR", dir)
 	n := codexTestNode(t)
 	n.dir = t.TempDir()
+	writeNodeClaudeSettings(t, n.dir, n.bin)
 	buf := &syncBuffer{}
 	n.logger = log.New(buf, "", 0)
 	fh := withFakeHub(t, n)

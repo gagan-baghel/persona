@@ -85,6 +85,32 @@ struct HealthRecordsTests {
             #expect(HealthCatalog.authorizationTypes(entry).isEmpty)
             #expect(!HealthCatalog.readable().contains(entry))
         }
+        let heartbeat = try #require(HealthCatalog.entry(named: "heartbeat_series"))
+        let heartbeatAuth = HealthCatalog.authorizationTypes(heartbeat)
+        #expect(heartbeatAuth.contains(HKSeriesType.heartbeat()))
+        #expect(heartbeatAuth.contains(HKQuantityType(.heartRateVariabilitySDNN)))
+    }
+
+    @Test func everyReadableCatalogEntryPassesHealthKitAuthorizationValidation() async {
+        guard HKHealthStore.isHealthDataAvailable() else { return }
+        let store = HKHealthStore()
+        var checked = 0
+        for entry in HealthCatalog.entries where HealthCatalog.unreadableReason(entry) == nil {
+            let types = HealthCatalog.authorizationTypes(entry)
+            guard !types.isEmpty else { continue }
+            checked += 1
+            // HealthKit validates parent-type and share/read invariants synchronously in-process before XPC to healthd;
+            // slim simulators disable healthd (NSCocoaErrorDomain 4099), so ignore XPC errors while still exercising
+            // HealthKit's full authorization validator (which throws an uncaught NSInvalidArgumentException on failure).
+            _ = try? await store.statusForAuthorizationRequest(toShare: [], read: types)
+        }
+        #expect(checked == HealthCatalog.readable().count)
+        let allReadable = Set(HealthCatalog.readable().flatMap(HealthCatalog.authorizationTypes))
+        #expect(!allReadable.isEmpty)
+        _ = try? await store.statusForAuthorizationRequest(toShare: [], read: allReadable)
+        _ = try? await store.statusForAuthorizationRequest(toShare: [], read: WorkoutReader.readTypes)
+        _ = try? await store.statusForAuthorizationRequest(toShare: HealthTool.writeTypes, read: HealthTool.readTypes)
+        _ = try? await store.statusForAuthorizationRequest(toShare: [], read: RecordingHealthSignals.readTypes)
     }
 
     @Test func unitsAreMetricAndCompatible() throws {

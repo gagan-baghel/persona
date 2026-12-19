@@ -19,7 +19,6 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
-	_ "github.com/nwverse/persona/server/internal/modules/all" // the real lark module behind botport.SyncService
 )
 
 // larkSyncExtStore combines extensionStore (extension records, secrets, settings) with larkSyncMemStore (cursors,

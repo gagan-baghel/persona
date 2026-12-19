@@ -14,10 +14,10 @@
   "closeout_yes": "報告：はい",
   "closeout_no": "報告：いいえ",
   "closeout_not_said": "報告なし",
-  "closeout_confirmed": "ハブが確認済み",
-  "closeout_unchecked": "ハブは未確認",
-  "closeout_found_merged_yes": "ハブの確認ではマージ済み",
-  "closeout_found_merged_no": "ハブの確認では未マージ",
-  "closeout_found_deployed_yes": "ハブの確認ではデプロイ済み",
-  "closeout_found_deployed_no": "ハブの確認では未デプロイ"
+  "closeout_confirmed": "Persona サーバーが確認済み",
+  "closeout_unchecked": "Persona サーバーは未確認",
+  "closeout_found_merged_yes": "Persona サーバー確認：マージ済み",
+  "closeout_found_merged_no": "Persona サーバー確認：未マージ",
+  "closeout_found_deployed_yes": "Persona サーバー確認：デプロイ済み",
+  "closeout_found_deployed_no": "Persona サーバー確認：未デプロイ"
 }

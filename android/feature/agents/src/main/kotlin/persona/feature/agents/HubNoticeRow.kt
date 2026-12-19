@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import persona.core.contracts.api.HubNotice
 import persona.core.designsystem.*
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 
 /**
@@ -19,6 +20,28 @@ import persona.core.designsystem.icons.PhIcons
  * app/hub too old, updating, rolled back, auto-update notice, or newer version/image.
  * A tap opens the hub version settings page; buttons inside handle notice-specific actions.
  */
+@Composable
+internal fun AgentsHubNoticeItem(notice: HubNotice, model: AgentsViewModel, navigator: persona.core.navigation.Navigator) {
+    val triggerAppUpdate = LocalAppUpdateTrigger.current
+    HubNoticeRow(
+        notice = notice,
+        onClick = { navigator.navigate(persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.HubUpdate)) },
+        onAutoOff = { model.setAutoUpdate(false) },
+        onNoticeSeen = model::noticeSeen,
+        onUpdate = {
+            model.startHubUpdate(onNeedsConfirmation = {
+                navigator.navigate(persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.HubUpdate))
+            })
+        },
+        onDismiss = model::dismissHubNotice,
+        modifier = Modifier.padding(bottom = Tokens.Space.xs),
+        onUpdateApp = {
+            triggerAppUpdate?.invoke()
+            navigator.navigate(persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.About))
+        },
+    )
+}
+
 @Composable
 internal fun HubNoticeRow(
     notice: HubNotice,
@@ -28,21 +51,23 @@ internal fun HubNoticeRow(
     onUpdate: () -> Unit,
     onDismiss: (HubNotice) -> Unit,
     modifier: Modifier = Modifier,
+    onUpdateApp: (() -> Unit)? = null,
 ) {
     val palette = PersonaTheme.palette
     val cautionColor = palette.status(Status.NeedsYou).dot
     val accentColor = palette.accent
 
     val (icon, tint) = when (notice) {
-        HubNotice.AppTooOld, HubNotice.HubTooOld, is HubNotice.RolledBack -> PhIcons.Warning to cautionColor
+        HubNotice.AppTooOld, HubNotice.HubTooOld, is HubNotice.RolledBack, is HubNotice.AutoPaused -> PhIcons.Warning to cautionColor
         else -> PhIcons.ArrowsClockwise to accentColor
     }
+    val rowClick = if (notice is HubNotice.AppTooOld && onUpdateApp != null) onUpdateApp else onClick
 
     JCard(
         modifier = modifier
             .fillMaxWidth()
             .semantics { testTag = "agents.hubNotice" },
-        onClick = onClick,
+        onClick = rowClick,
         padding = Tokens.Space.m,
     ) {
         Row(
@@ -69,18 +94,32 @@ internal fun HubNoticeRow(
             )
 
             when (notice) {
+                HubNotice.AppTooOld -> {
+                    if (onUpdateApp != null) {
+                        JButton(
+                            stringResource(R.string.agents_hub_notice_update_app),
+                            onUpdateApp,
+                            kind = JButtonKind.Quiet,
+                            size = JButtonSize.Small,
+                        )
+                    }
+                }
                 HubNotice.AutoOn -> {
                     JButton(stringResource(R.string.agents_hub_notice_turn_off), onAutoOff, kind = JButtonKind.Quiet, size = JButtonSize.Small)
                     JButton(stringResource(R.string.agents_hub_notice_got_it), onNoticeSeen, kind = JButtonKind.Quiet, size = JButtonSize.Small)
                 }
+                is HubNotice.AutoPaused -> {
+                    JButton(stringResource(R.string.agents_hub_notice_review), onClick, kind = JButtonKind.Quiet, size = JButtonSize.Small)
+                    JIconButton(PersonaIcons.close, stringResource(R.string.agents_hub_notice_dismiss), { onDismiss(notice) }, raised = false)
+                }
                 is HubNotice.Available -> {
                     JButton(stringResource(R.string.agents_hub_notice_update), onUpdate, kind = JButtonKind.Quiet, size = JButtonSize.Small)
-                    JIconButton(PhIcons.X, stringResource(R.string.agents_hub_notice_dismiss), { onDismiss(notice) }, raised = false)
+                    JIconButton(PersonaIcons.close, stringResource(R.string.agents_hub_notice_dismiss), { onDismiss(notice) }, raised = false)
                 }
                 is HubNotice.RolledBack, HubNotice.HubTooOld, is HubNotice.NewImage -> {
-                    JIconButton(PhIcons.X, stringResource(R.string.agents_hub_notice_dismiss), { onDismiss(notice) }, raised = false)
+                    JIconButton(PersonaIcons.close, stringResource(R.string.agents_hub_notice_dismiss), { onDismiss(notice) }, raised = false)
                 }
-                HubNotice.AppTooOld, is HubNotice.Updating -> Unit
+                is HubNotice.Updating -> Unit
             }
         }
     }
@@ -94,6 +133,7 @@ internal fun hubNoticeText(notice: HubNotice): String = when (notice) {
     is HubNotice.Updating -> stringResource(R.string.agents_hub_notice_updating, notice.what)
     is HubNotice.RolledBack -> notice.why
     HubNotice.AutoOn -> stringResource(R.string.agents_hub_notice_auto_on)
+    is HubNotice.AutoPaused -> stringResource(R.string.agents_hub_notice_auto_paused, notice.version)
     is HubNotice.Available -> stringResource(R.string.agents_hub_notice_available, notice.version)
     is HubNotice.NewImage -> stringResource(R.string.agents_hub_notice_new_image, notice.version)
 }

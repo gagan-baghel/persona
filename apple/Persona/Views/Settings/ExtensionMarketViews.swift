@@ -153,11 +153,19 @@ private struct MarketExtensionRow: View {
             if let d = item.description, !d.isEmpty {
                 Text(d).font(Theme.Font.secondary).foregroundStyle(.secondary).lineLimit(2)
             }
-            let tags = (showsMarket ? [item.marketName ?? ""] : []) + (item.tags ?? [])
-            if tags.contains(where: { !$0.isEmpty }) {
+            let clientSupport = ExtensionClientSupportPresentation(clients: item.clients)
+            let marketLabel = showsMarket ? item.marketName?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+            let tagList = (item.tags ?? []).filter { !$0.isEmpty }
+            if marketLabel?.isEmpty == false || clientSupport.badgeText != nil || !tagList.isEmpty {
                 FlowLayoutRow {
-                    ForEach(Array(tags.filter { !$0.isEmpty }.enumerated()), id: \.offset) { i, t in
-                        Chip(text: t, symbol: showsMarket && i == 0 ? Theme.Icon.pluginMarket : nil, look: showsMarket && i == 0 ? .outline : .neutral)
+                    if let marketLabel, !marketLabel.isEmpty {
+                        Chip(text: marketLabel, symbol: Theme.Icon.pluginMarket, look: .outline)
+                    }
+                    if clientSupport.badgeText != nil {
+                        ExtensionClientSupportView(presentation: clientSupport, compact: true)
+                    }
+                    ForEach(Array(tagList.enumerated()), id: \.offset) { _, tag in
+                        Chip(text: tag, look: .neutral)
                     }
                 }
             }
@@ -200,6 +208,7 @@ struct MarketExtensionDetailView: View {
     @Environment(AppModel.self) private var app
     @State private var page: MarketExtensionModel
     @State private var confirmRemove = false
+    @State private var confirmPurgeRetained = false
     /// The install ended waiting for a sign-in: the extension's page opens over this one.
     @State private var openSignIn = false
 
@@ -210,7 +219,13 @@ struct MarketExtensionDetailView: View {
             if let p = page.item {
                 header(p)
                 if let op = page.operation {
-                    ExtensionOperationSection(operation: op, name: p.name, partial: page.partialLines(for: op)) {
+                    ExtensionOperationSection(
+                        operation: op,
+                        name: p.name,
+                        partial: page.partialLines(for: op),
+                        keepData: page.operationKeepData,
+                        resolveRetainedData: ExtensionRetainedDataConflict.matches(operation: op) ? { page.openRetainedDataRecovery() } : nil
+                    ) {
                         Task { if await page.retry() { done(op.kind) } }
                     } review: {
                         Task {
@@ -248,13 +263,39 @@ struct MarketExtensionDetailView: View {
             titleVisibility: .visible, hasCancel: true) {
             Button(role: .destructive) {
                 Task {
-                    if await page.uninstall(cascade: true, members: page.removingMembers) { done(.uninstall) }
+                    if await page.uninstall(keepData: page.removingKeepData, cascade: true, members: page.removingMembers) { done(.uninstall) }
                 }
             } label: { Text("Turn Off Dependents and Uninstall").lineLimit(1) }
             .accessibilityIdentifier("market-uninstall-cascade")
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(page.uninstallConfirmation?.message ?? "")
+        }
+        .sheet(isPresented: $confirmRemove) {
+            if let p = page.item {
+                ExtensionUninstallSheet(
+                    name: p.name,
+                    version: p.installed,
+                    isPack: page.isPack,
+                    memberNames: page.namedMembers,
+                    confirmID: "market-uninstall-confirm",
+                    membersConfirmID: "market-uninstall-members"
+                ) { keepData, members in
+                    Task { if await page.uninstall(keepData: keepData, members: members) { done(.uninstall) } }
+                }
+            }
+        }
+        .sheet(item: $page.retainedDataConflict) { conflict in
+            ExtensionRetainedDataRecoverySheet(
+                conflict: conflict,
+                canDiscardAndInstall: conflict.preview?.canConfirm == true,
+                onDiscardAndInstall: {
+                    Task { if await page.confirmDiscardRetainedAndInstall() { done(.install) } }
+                },
+                onPurgeOnly: {
+                    Task { if await page.purgeRetainedData() { done(.uninstall) } }
+                }
+            )
         }
         .sheet(item: $page.removalNotice) { notice in
             ExtensionRemovalNoticeSheet(notice: notice) { page.acknowledgeRemoval() }
@@ -321,6 +362,10 @@ struct MarketExtensionDetailView: View {
             }
             .padding(.vertical, Theme.Space.xs)
             if let d = p.description, !d.isEmpty { Text(d).font(Theme.Font.secondary).foregroundStyle(.secondary) }
+            let clientSupport = ExtensionClientSupportPresentation(clients: p.clients)
+            if clientSupport.hasContent {
+                ExtensionClientSupportView(presentation: clientSupport)
+            }
             if let tags = p.tags, !tags.isEmpty {
                 FlowLayoutRow { ForEach(tags, id: \.self) { Chip(text: $0) } }
             }
@@ -356,20 +401,22 @@ struct MarketExtensionDetailView: View {
                 .tint(Theme.danger) // a Mac form draws a button in the accent whatever its role (#1512)
                 .disabled(page.working)
                 .accessibilityIdentifier("market-uninstall")
-                .accessibleConfirmationDialog("Uninstall “\(p.name)”?", isPresented: $confirmRemove, titleVisibility: .visible, hasCancel: true) {
+            }
+            if page.canPurgeRetainedData {
+                Button(role: .destructive) { confirmPurgeRetained = true } label: {
+                    Label { Text("Delete Retained Data").lineLimit(1).minimumScaleFactor(0.8) } icon: { ThemedIcon(Theme.Icon.delete) }
+                }
+                .tint(Theme.danger)
+                .disabled(page.working)
+                .accessibilityIdentifier("market-purge-retained")
+                .accessibleConfirmationDialog("Delete Retained Data for “\(p.name)”?", isPresented: $confirmPurgeRetained, titleVisibility: .visible, hasCancel: true) {
                     Button(role: .destructive) {
-                        Task { if await page.uninstall() { done(.uninstall) } }
-                    } label: { Text(page.isPack ? String(localized: "Pack Only") : String(localized: "Uninstall")).lineLimit(1) }
-                    .accessibilityIdentifier("market-uninstall-confirm")
-                    if page.isPack {
-                        Button(role: .destructive) {
-                            Task { if await page.uninstall(members: true) { done(.uninstall) } }
-                        } label: { Text("Everything [Extension Market Views 8fc6ce]").lineLimit(1) }
-                        .accessibilityIdentifier("market-uninstall-members")
-                    }
+                        Task { if await page.purgeRetainedData() { done(.uninstall) } }
+                    } label: { Text("Delete Retained Data").lineLimit(1).minimumScaleFactor(0.8) }
+                    .accessibilityIdentifier("market-purge-retained-confirm")
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text(page.uninstallMessage)
+                    Text("All retained data and backups for this extension will be permanently deleted on the hub. This cannot be undone.")
                 }
             }
         } footer: {
@@ -488,6 +535,10 @@ struct ExtensionInstallSheet: View {
                     LabeledContent(upgrade ? String(localized: "Update [Extension Market Views 94996c]") : String(localized: "Version"),
                                    value: upgrade ? "\(preview.from ?? "") → \(preview.manifest.version ?? "")" : preview.manifest.version ?? "")
                     if let d = preview.manifest.description, !d.isEmpty { Text(d).font(Theme.Font.secondary).foregroundStyle(.secondary) }
+                    let clientSupport = ExtensionClientSupportPresentation(clients: preview.manifest.clients)
+                    if clientSupport.hasContent {
+                        ExtensionClientSupportView(presentation: clientSupport)
+                    }
                 }
                 if let dependencies = preview.depends, !dependencies.isEmpty {
                     Section {
@@ -640,7 +691,8 @@ struct ExtensionMarketsView: View {
         #if os(iOS) || os(visionOS)
         .pageToolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { adding = true } label: { ThemedIcon(Theme.Icon.add) }
+                Button { adding = true } label: { ToolbarIcon(Theme.Icon.add) }
+                    .tint(.primary)
                     .accessibilityLabel("Add Market")
                     .accessibilityIdentifier("market-add")
             }
@@ -737,11 +789,228 @@ private struct MarketRow: View {
     }
 }
 
-/// Adding a market (its address and an optional token), or a market's new token: the token is typed in hidden and never
-/// shown again; the hub reads the index before it answers, and why it could not stays on the sheet.
+/// Dual-choice uninstall confirmation shared by Market detail and Extension settings (#30447):
+/// defaults to keeping data (`keep_data=1`), with an explicit destructive option to permanently delete data and backups (`keep_data=0`).
+struct ExtensionUninstallSheet: View {
+    var name: String
+    var version: String? = nil
+    var isPack: Bool
+    var memberNames: [String]
+    var confirmID: String
+    var membersConfirmID: String = "market-uninstall-members"
+    var onConfirm: (_ keepData: Bool, _ members: Bool) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var keepData = true
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if let version, !version.isEmpty {
+                        LabeledContent("Installed Version", value: version)
+                    }
+                    Text(ExtensionUninstallText.baseSummary)
+                        .font(Theme.Font.secondary)
+                        .foregroundStyle(.secondary)
+                    if isPack, !memberNames.isEmpty {
+                        LabeledContent("Pack Members") {
+                            Text(ExtensionText.list(memberNames))
+                                .font(Theme.Font.secondary)
+                                .multilineTextAlignment(.trailing)
+                        }
+                    }
+                }
+                Section {
+                    dataChoiceRow(
+                        selected: keepData,
+                        destructive: false,
+                        title: String(localized: "Keep Data"),
+                        subtitle: String(localized: "Keep your work and safe preferences for a compatible reinstall."),
+                        id: "uninstall-keep-data"
+                    ) { keepData = true }
+                    dataChoiceRow(
+                        selected: !keepData,
+                        destructive: true,
+                        title: String(localized: "Delete Data & Backups"),
+                        subtitle: String(localized: "Permanently delete all extension data and backups. This cannot be undone."),
+                        id: "uninstall-delete-data"
+                    ) { keepData = false }
+                } header: {
+                    SettingsHeading(String(localized: "Extension Data"))
+                } footer: {
+                    Text(ExtensionUninstallText.dataOutcome(keepData: keepData))
+                        .foregroundStyle(keepData ? Color.secondary : Theme.danger)
+                }
+                Section {
+                    if isPack {
+                        Button(role: .destructive) {
+                            dismiss()
+                            onConfirm(keepData, false)
+                        } label: {
+                            Label {
+                                Text("Pack Only").lineLimit(1).minimumScaleFactor(0.8)
+                            } icon: {
+                                ThemedIcon(Theme.Icon.delete)
+                            }
+                        }
+                        .tint(Theme.danger)
+                        .accessibilityIdentifier(confirmID)
+
+                        Button(role: .destructive) {
+                            dismiss()
+                            onConfirm(keepData, true)
+                        } label: {
+                            Label {
+                                Text("Everything [Extension Market Views 8fc6ce]").lineLimit(1).minimumScaleFactor(0.8)
+                            } icon: {
+                                ThemedIcon(Theme.Icon.delete)
+                            }
+                        }
+                        .tint(Theme.danger)
+                        .accessibilityIdentifier(membersConfirmID)
+                    } else {
+                        Button(role: .destructive) {
+                            dismiss()
+                            onConfirm(keepData, false)
+                        } label: {
+                            Label {
+                                Text(keepData ? String(localized: "Uninstall") : String(localized: "Delete Data & Uninstall"))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                            } icon: {
+                                ThemedIcon(Theme.Icon.delete)
+                            }
+                        }
+                        .tint(Theme.danger)
+                        .accessibilityIdentifier(confirmID)
+                    }
+                } footer: {
+                    if isPack {
+                        Text(ExtensionUninstallText.confirmationMessage(isPack: true, memberNames: memberNames, keepData: keepData))
+                    }
+                }
+            }
+            .themedPage()
+            .navigationTitle(String(localized: "Uninstall “\(name)”"))
+            .navigationBarTitleDisplayMode(.inline)
+            .sheetCancel(unsaved: false, id: "uninstall-cancel") { dismiss() }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func dataChoiceRow(selected: Bool, destructive: Bool, title: String, subtitle: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: Theme.Space.m) {
+                ThemedIcon(selected ? Theme.Icon.successFilled : Theme.Icon.unchecked)
+                    .foregroundStyle(selected ? (destructive ? Theme.danger : Theme.accent) : Color.secondary)
+                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                    Text(title)
+                        .font(selected ? Theme.Font.bodyStrong : Theme.Font.body)
+                        .foregroundStyle(destructive && selected ? Theme.danger : Color.primary)
+                    Text(subtitle)
+                        .font(Theme.Font.label)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, Theme.Space.xxs)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(id)
+    }
+}
+
+/// Owner-confirmed recovery sheet when an install fails closed due to incompatible retained data (#30916).
+struct ExtensionRetainedDataRecoverySheet: View {
+    var conflict: ExtensionRetainedDataConflict
+    var canDiscardAndInstall: Bool
+    var onDiscardAndInstall: () -> Void
+    var onPurgeOnly: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    NoticeBanner(text: String(localized: "Previous data from “\(conflict.name)” is incompatible with this package. Persona kept the retained data safe and did not install."))
+                        .listRowInsets(EdgeInsets(top: 0, leading: Theme.Space.page, bottom: 0, trailing: Theme.Space.page))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                    Text(conflict.message)
+                        .font(Theme.Font.label)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                Section {
+                    if canDiscardAndInstall {
+                        Button(role: .destructive) {
+                            dismiss()
+                            onDiscardAndInstall()
+                        } label: {
+                            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                                Label {
+                                    Text("Discard Retained Data & Install").lineLimit(1).minimumScaleFactor(0.8)
+                                } icon: {
+                                    ThemedIcon(Theme.Icon.install)
+                                }
+                                .font(Theme.Font.bodyStrong)
+                                Text("Permanently delete the incompatible retained data and backups, then install this version fresh.")
+                                    .font(Theme.Font.label)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.vertical, Theme.Space.xxs)
+                        }
+                        .tint(Theme.danger)
+                        .accessibilityIdentifier("retained-data-discard-confirm")
+                    } else {
+                        Text("The install preview expired. Delete the retained data below, or close and preview the extension again.")
+                            .font(Theme.Font.label)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button(role: .destructive) {
+                        dismiss()
+                        onPurgeOnly()
+                    } label: {
+                        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                            Label {
+                                Text("Delete Retained Data Only").lineLimit(1).minimumScaleFactor(0.8)
+                            } icon: {
+                                ThemedIcon(Theme.Icon.delete)
+                            }
+                            .font(Theme.Font.body)
+                            Text("Permanently delete retained data and backups without installing right now.")
+                                .font(Theme.Font.label)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.vertical, Theme.Space.xxs)
+                    }
+                    .tint(Theme.danger)
+                    .accessibilityIdentifier("retained-data-purge-confirm")
+                } header: {
+                    SettingsHeading(String(localized: "Recovery Actions"))
+                } footer: {
+                    Text("These actions permanently delete retained data and backups on the hub and cannot be undone. Only the hub owner can confirm them.")
+                }
+            }
+            .themedPage()
+            .navigationTitle(String(localized: "Retained Data Conflict"))
+            .navigationBarTitleDisplayMode(.inline)
+            .sheetCancel(unsaved: false, id: "retained-data-cancel") { dismiss() }
+        }
+        .accessibilityIdentifier("retained-data-recovery-sheet")
+        .presentationDetents([.medium, .large])
+    }
+}
+
 /// An uninstall that went through with cleanup left (#4819): it is uninstalled, and every warning with its path
 /// stays readable and selectable until OK. Not swiped away by accident: closing it is the acknowledgement.
-private struct ExtensionRemovalNoticeSheet: View {
+struct ExtensionRemovalNoticeSheet: View {
     var notice: ExtensionRemovalNotice
     var done: () -> Void
 

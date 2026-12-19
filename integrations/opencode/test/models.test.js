@@ -1,14 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   buildLauncher,
+  discoverCliModels,
   extractEfforts,
   normalizeModels,
   parseAcpEffortOptions,
   parseAcpModelOptions,
+  parseApiModels,
   parseCliModels,
   qualifyModelId,
   readConfiguredModel,
@@ -219,3 +221,253 @@ test('parseAcpEffortOptions extracts variant/reasoning_effort/thought_level opti
   assert.equal(noDefault.explicitDefault, '')
   assert.equal(noDefault.defaultModel, 'p/m1')
 })
+
+test('normalizeModels marks at most one default model, ignores non-finite context limits, and preserves primary bare context windows', () => {
+  const res = normalizeModels([
+    { providerID: 'legacy', id: 'gpt-5', status: 'deprecated', limit: { context: 8000 } },
+    { providerID: 'openai', id: 'gpt-5', status: 'active', limit: { context: 400000 } },
+    { providerID: 'openrouter', id: 'gpt-5', status: 'active', limit: { context: 128000 } },
+    { providerID: 'tail', id: 'gpt-5-mini', status: 'active', limit: { context: 200000 } },
+    { providerID: 'old-tail', id: 'gpt-5-mini', status: 'deprecated', limit: { context: 4096 } },
+    { providerID: 'broken', id: 'inf', limit: { context: Number.POSITIVE_INFINITY } },
+  ], 'gpt-5')
+
+  assert.deepEqual(res.models.filter((m) => m.default).map((m) => m.id), ['openai/gpt-5'])
+  assert.equal(res.defaultModel, 'openai/gpt-5')
+  assert.equal(res.explicitDefault, 'openai/gpt-5')
+  assert.equal(res.windows.get('gpt-5'), 400000)
+  assert.equal(res.windows.get('gpt-5-mini'), 200000)
+  assert.equal(res.windows.has('broken/inf'), false)
+  assert.equal(res.windows.has('inf'), false)
+})
+
+test('buildLauncher treats null models as an empty catalog', () => {
+  const launcher = buildLauncher({ models: null, defaultModel: 'openai/gpt-5' })
+  assert.deepEqual(launcher.models, [])
+  assert.equal(launcher.model, 'openai/gpt-5')
+})
+
+test('parseApiModels parses { data: [...] } and top-level arrays, supports modelID/id/providerID, and drops settings/apiKey', () => {
+  const envelope = JSON.stringify({
+    location: { path: '/tmp/workspace', secretHint: 'should-not-leak' },
+    data: [
+      {
+        id: 'acme-plan/synth-pro',
+        providerID: 'acme-plan',
+        modelID: 'synth-pro',
+        name: 'Synth Pro',
+        status: 'active',
+        enabled: true,
+        limit: { context: 1_000_000, output: 65_536, extra: 'drop-me' },
+        variants: [
+          { id: 'low', settings: { budget: 1024, apiKey: 'dummy-variant-secret-1' } },
+          { id: 'medium', settings: { budget: 4096 } },
+          { id: 'high' },
+          { id: 'xhigh', settings: { apiKey: 'dummy-variant-secret-2' } },
+        ],
+        settings: { apiKey: 'dummy-model-secret-value', headers: { Authorization: 'Bearer dummy' } },
+      },
+      {
+        providerID: 'acme-plan',
+        modelID: 'synth-lite',
+        variants: { low: { apiKey: 'dummy-obj-secret' }, high: {} },
+        settings: { apiKey: 'dummy-secret-lite' },
+      },
+      {
+        id: 'router-x/vendor-a/nova-1',
+        name: 'Nova 1',
+        variants: ['medium', 'max'],
+      },
+    ],
+  })
+
+  const parsedEnvelope = parseApiModels(envelope)
+  assert.equal(parsedEnvelope.length, 3)
+  assert.deepEqual(parsedEnvelope[0], {
+    providerID: 'acme-plan',
+    id: 'synth-pro',
+    name: 'Synth Pro',
+    status: 'active',
+    enabled: true,
+    limit: { context: 1_000_000, output: 65_536 },
+    variants: [{ id: 'low' }, { id: 'medium' }, { id: 'high' }, { id: 'xhigh' }],
+  })
+  assert.deepEqual(parsedEnvelope[1], {
+    providerID: 'acme-plan',
+    id: 'synth-lite',
+    name: 'synth-lite',
+    variants: { low: {}, high: {} },
+  })
+  assert.deepEqual(parsedEnvelope[2], {
+    providerID: 'router-x',
+    id: 'vendor-a/nova-1',
+    name: 'Nova 1',
+    variants: ['medium', 'max'],
+  })
+
+  const serialized = JSON.stringify(parsedEnvelope)
+  assert.equal(serialized.includes('settings'), false)
+  assert.equal(serialized.includes('apiKey'), false)
+  assert.equal(serialized.includes('dummy-'), false)
+  assert.equal(serialized.includes('should-not-leak'), false)
+
+  const normalized = normalizeModels(parsedEnvelope)
+  assert.deepEqual(normalized.models.map((m) => ({ id: m.id, efforts: m.efforts })), [
+    { id: 'acme-plan/synth-pro', efforts: ['low', 'medium', 'high', 'xhigh'] },
+    { id: 'acme-plan/synth-lite', efforts: ['low', 'high'] },
+    { id: 'router-x/vendor-a/nova-1', efforts: ['medium', 'max'] },
+  ])
+  assert.equal(normalized.windows.get('acme-plan/synth-pro'), 1_000_000)
+
+  const arrayPayload = JSON.stringify([
+    {
+      id: 'cloud-a/reasoner-2',
+      modelID: 'reasoner-2',
+      name: 'Reasoner 2',
+      limit: { context: 256_000 },
+      variants: [{ id: 'low' }, { id: 'high' }],
+      settings: { apiKey: 'dummy-array-secret' },
+    },
+  ])
+  const parsedArray = parseApiModels(arrayPayload)
+  assert.equal(parsedArray.length, 1)
+  assert.equal(parsedArray[0].providerID, 'cloud-a')
+  assert.equal(parsedArray[0].id, 'reasoner-2')
+  assert.equal(JSON.stringify(parsedArray).includes('dummy-array-secret'), false)
+  assert.deepEqual(parseApiModels('not json'), [])
+})
+
+test('parseAcpEffortOptions matches OpenCode 2.x id="effort" and category="thought_level" with default currentValue', () => {
+  const parsed = parseAcpEffortOptions([
+    { id: 'mode', category: 'mode', currentValue: 'build', options: [] },
+    {
+      id: 'effort',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: 'default',
+      options: [
+        { value: 'low' },
+        { value: 'medium' },
+        { value: 'high' },
+        { value: 'xhigh' },
+        { value: 'default' },
+      ],
+    },
+  ])
+  assert.deepEqual(parsed, {
+    configId: 'effort',
+    currentEffort: '',
+    efforts: ['low', 'medium', 'high', 'xhigh'],
+  })
+
+  // Matches by id='effort' alone or category='thought_level' alone while preserving 1.x compatibility.
+  assert.deepEqual(
+    parseAcpEffortOptions([{ id: 'effort', category: 'other', currentValue: 'medium', options: [{ value: 'low' }, { value: 'medium' }] }]),
+    { configId: 'effort', currentEffort: 'medium', efforts: ['low', 'medium'] },
+  )
+  assert.deepEqual(
+    parseAcpEffortOptions([{ id: 'custom_level', category: 'thought_level', currentValue: 'xhigh', options: [{ value: 'high' }, { value: 'xhigh' }] }]),
+    { configId: 'custom_level', currentEffort: 'xhigh', efforts: ['high', 'xhigh'] },
+  )
+})
+
+test('discoverCliModels follows --verbose -> api model.list -> plain models fallback chain', { skip: process.platform === 'win32' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'oc-discover-'))
+  const logFile = join(dir, 'calls.log')
+  const script = join(dir, 'fake-opencode.mjs')
+  const wrapper = join(dir, 'fake-opencode')
+
+  writeFileSync(script, `
+import { appendFileSync } from 'node:fs'
+const args = process.argv.slice(2)
+appendFileSync(process.env.CALL_LOG, args.join(' ') + '\\n')
+const mode = process.env.TEST_MODE
+if (args[0] === 'models' && args[1] === '--verbose') {
+  if (mode === 'verbose_ok') {
+    process.stdout.write([
+      'acme/v1-model',
+      JSON.stringify({ id: 'v1-model', providerID: 'acme', name: 'V1 Model', limit: { context: 128000 }, variants: { low: {}, high: {} } }),
+    ].join('\\n') + '\\n')
+    process.exit(0)
+  }
+  if (mode === 'verbose_plain_then_api_ok' || mode === 'verbose_plain_then_api_fail') {
+    process.stdout.write('acme/plain-only\\n')
+    process.exit(0)
+  }
+  process.stderr.write('Unrecognized flag: --verbose in command opencode models\\n')
+  process.exit(1)
+}
+if (args[0] === 'api' && args[1] === 'model.list') {
+  if (mode === 'v2_api_ok' || mode === 'verbose_plain_then_api_ok') {
+    process.stdout.write(JSON.stringify({
+      location: { dir: '/tmp/work' },
+      data: [{
+        id: 'acme-plan/synth-pro',
+        providerID: 'acme-plan',
+        modelID: 'synth-pro',
+        name: 'Synth Pro',
+        limit: { context: 500000, output: 32000 },
+        variants: [{ id: 'low', settings: { apiKey: 'dummy-nested-secret' } }, { id: 'medium' }, { id: 'high' }, { id: 'xhigh' }],
+        settings: { apiKey: 'dummy-top-secret' },
+      }],
+    }))
+    process.exit(0)
+  }
+  process.stderr.write('daemon unavailable\\n')
+  process.exit(1)
+}
+if (args[0] === 'models' && args.length === 1) {
+  process.stdout.write('acme-plan/fallback-plain\\n')
+  process.exit(0)
+}
+process.exit(2)
+`)
+  writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`)
+  chmodSync(wrapper, 0o755)
+
+  const readCalls = () => readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean)
+  const resetLog = () => writeFileSync(logFile, '')
+
+  try {
+    // 1. 1.x `--verbose` with structured metadata succeeds in one call.
+    resetLog()
+    const v1 = await discoverCliModels({ bin: wrapper, env: { ...process.env, CALL_LOG: logFile, TEST_MODE: 'verbose_ok' } })
+    assert.deepEqual(readCalls(), ['models --verbose'])
+    assert.equal(v1.length, 1)
+    assert.deepEqual(extractEfforts(v1[0].variants), ['low', 'high'])
+
+    // 2. 2.x `--verbose` unrecognized flag -> falls back to `api model.list` and drops secrets.
+    resetLog()
+    const v2 = await discoverCliModels({ bin: wrapper, env: { ...process.env, CALL_LOG: logFile, TEST_MODE: 'v2_api_ok' } })
+    assert.deepEqual(readCalls(), ['models --verbose', 'api model.list'])
+    assert.equal(v2.length, 1)
+    assert.equal(v2[0].providerID, 'acme-plan')
+    assert.equal(v2[0].id, 'synth-pro')
+    assert.equal(v2[0].limit.context, 500000)
+    assert.deepEqual(extractEfforts(v2[0].variants), ['low', 'medium', 'high', 'xhigh'])
+    assert.equal(JSON.stringify(v2).includes('apiKey'), false)
+    assert.equal(JSON.stringify(v2).includes('settings'), false)
+
+    // 3. `--verbose` returns plain IDs without metadata -> upgrades via `api model.list`.
+    resetLog()
+    const upgraded = await discoverCliModels({ bin: wrapper, env: { ...process.env, CALL_LOG: logFile, TEST_MODE: 'verbose_plain_then_api_ok' } })
+    assert.deepEqual(readCalls(), ['models --verbose', 'api model.list'])
+    assert.equal(upgraded[0].id, 'synth-pro')
+
+    // 4. `--verbose` returns plain IDs and `api model.list` fails -> preserves plain models.
+    resetLog()
+    const keptPlain = await discoverCliModels({ bin: wrapper, env: { ...process.env, CALL_LOG: logFile, TEST_MODE: 'verbose_plain_then_api_fail' } })
+    assert.deepEqual(readCalls(), ['models --verbose', 'api model.list'])
+    assert.deepEqual(keptPlain, [{ providerID: 'acme', id: 'plain-only', name: 'plain-only' }])
+
+    // 5. Both `--verbose` and `api model.list` fail -> gracefully degrades to plain `models`.
+    resetLog()
+    const plain = await discoverCliModels({ bin: wrapper, env: { ...process.env, CALL_LOG: logFile, TEST_MODE: 'both_fail' } })
+    assert.deepEqual(readCalls(), ['models --verbose', 'api model.list', 'models'])
+    assert.deepEqual(plain, [{ providerID: 'acme-plan', id: 'fallback-plain', name: 'fallback-plain' }])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+

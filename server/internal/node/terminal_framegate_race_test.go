@@ -354,7 +354,7 @@ func TestTerminalControlErrorDiscardsBufferedFrames(t *testing.T) {
 		wantErr := errors.New("control startup failed")
 		ctlr := &failingTermController{
 			onControl: func(fn func(host.Frame)) error {
-				// Emit F1 (sent immediately) and F2 (buffered behind termMinGap timer), then fail.
+				// Emit F1 (sent immediately) and F2 (buffered until the pacing timer), then fail.
 				fn(host.Frame{Full: true, Width: 80, Height: 24, Data: b("F1")})
 				synctest.Wait()
 				fn(host.Frame{Width: 80, Height: 24, Data: b("F2")})
@@ -362,12 +362,12 @@ func TestTerminalControlErrorDiscardsBufferedFrames(t *testing.T) {
 			},
 		}
 
-		_, err := n.terminalControl(ctx, "s1", ctlr, host.PaneRef{ID: "w1:p1"}, termControl{Cols: 80, Rows: 24})
+		_, err := n.terminalControl(ctx, "s1", ctlr, host.PaneRef{ID: "w1:p1"}, termControl{Cols: 80, Rows: 24}, 0)
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("terminalControl err = %v, want %v", err, wantErr)
 		}
 
-		// Advance well past termMinGap: gate.discard() must have dropped F2 and stopped its timer.
+		// Advance well past the pacing gap: gate.discard() must have dropped F2 and stopped its timer.
 		<-time.After(5 * time.Second)
 		synctest.Wait()
 

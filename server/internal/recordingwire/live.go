@@ -60,6 +60,9 @@ type LiveAsk struct {
 	Spoken   bool          `json:"spoken,omitempty"`
 	Heard    []LiveSegment `json:"heard,omitempty"`
 	Attempts []AskAttempt  `json:"attempts,omitempty"`
+	// Captions: a heard question a meeting bot asked for a caption that named Persona (no tap): answered only when the
+	// caption speaks to Persona, else it ends no_answer and nobody is told.
+	Captions bool `json:"captions,omitempty"`
 }
 
 // AskAttempt is one message a room ask sent the room: its attempt number k (1 for the first), its client_msg_id

@@ -1,0 +1,27 @@
+{
+  "string": [
+    { "name": "supervision_device_lark", "value": "飞书会议助手" },
+    { "name": "recording_meta_section", "value": "录音信息" },
+    { "name": "recording_meta_device", "value": "记录设备" },
+    { "name": "recording_meta_started", "value": "开始时间" },
+    { "name": "recording_meta_duration", "value": "时长" },
+    { "name": "recording_artifacts_title", "value": "共享材料" },
+    { "name": "recording_artifacts_trimmed", "value": "转写已过保留期，仅保留纪要引用的共享材料。" },
+    { "name": "recording_artifact_label", "value": "材料 {n}" },
+    { "name": "recording_artifact_open_image", "value": "查看共享图片 {n}" },
+    { "name": "recording_artifact_source_magic_share", "value": "妙享" },
+    { "name": "recording_artifact_source_chat", "value": "会中聊天" },
+    { "name": "recording_artifact_cited", "value": "纪要引用" },
+    { "name": "recording_artifact_excerpt", "value": "文档内容" },
+    { "name": "recording_artifact_unreadable", "value": "正文不可读：{reason}" },
+    { "name": "recording_artifact_jump", "value": "跳转至引用材料：{title}" },
+    { "name": "recording_artifact_image_failed", "value": "无法加载此图片" },
+    { "name": "recording_minutes_references", "value": "引用材料" },
+    { "name": "recording_minutes_conclusions", "value": "核心结论" },
+    { "name": "recording_minutes_points", "value": "讨论要点" },
+    { "name": "recording_minutes_decisions", "value": "结论与决定" },
+    { "name": "recording_minutes_open", "value": "未决问题" },
+    { "name": "recording_minutes_decision_badge", "value": "决定" },
+    { "name": "recording_minutes_actions", "value": "待办" }
+  ]
+}

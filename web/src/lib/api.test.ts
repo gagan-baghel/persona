@@ -1,12 +1,32 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../i18n";
-import { api, apiBlob, ApiError, CLIENT_FEATURES, errorText, isTransient } from "./api";
+import {
+  api, apiBlob, ApiError, CLIENT_FEATURES, CLIENT_PROTOCOL, clientCompatRefusal, errorText, isTransient,
+  isWriteBlockedByCompat, MIN_HUB_PROTOCOL, resetClientCompatRefusal,
+} from "./api";
 import { isOfflineError } from "./feedback";
 import { sessionLoadError } from "./session-link";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  resetClientCompatRefusal();
+  vi.unstubAllGlobals();
+});
 
 describe("readable hub errors", () => {
+  it("keeps the original CLI failure identifier visible with its readable reason", () => {
+    const message = "The source application rejected the reply text before sending.";
+    const error = new ApiError(502, message, { code: "inbox_send_failed", error: message, delivered: "none", retryable: true,
+      source_error: { type: "validation", subtype: "invalid_argument", param: "--text", reason: message, stderr: "private diagnostic" } });
+    expect(errorText(error)).toBe(`${message} [invalid_argument]`);
+    expect(errorText(error)).not.toContain("private diagnostic");
+  });
+
+  it("does not duplicate a CLI failure identifier already present in the hub sentence", () => {
+    const message = "The source application rejected the reply text. [invalid_argument]";
+    expect(errorText(new ApiError(502, message, { code: "inbox_send_failed", error: message, delivered: "none",
+      source_error: { subtype: "invalid_argument" } }))).toBe(message);
+  });
+
   it.each([
     [503, "kb_disabled", "lib-api.knowledge_disabled"],
     [503, "kb_unavailable", "lib-api.knowledge_unavailable"],
@@ -58,15 +78,94 @@ describe("readable hub errors", () => {
     expect(errorText(error)).toContain(error.message);
   });
 
+  // #28383: a live Agent whose history its computer can't find: the hub's sentence says why, not "update the app".
+  it("gives the hub's words for a computer's history not found with a reason", () => {
+    const words = "Persona can't find the record of this conversation on the computer it's on.";
+    expect(errorText(new ApiError(404, words, { code: "not_found", reason: "no_transcript", detail: "transcript for session s not found" }))).toBe(words);
+    // only words, never the computer's detail; and without a reason (the hub's own 404) the generic explanation stays
+    expect(errorText(new ApiError(404, "transcript for session s not found", { code: "not_found", detail: "transcript for session s not found" })))
+      .toBe(t("lib-api.not_found", { detail: "HTTP 404: transcript for session s not found" }));
+    expect(errorText(new ApiError(404, "", { code: "not_found", reason: "no_transcript" })))
+      .toBe(t("lib-api.not_found", { detail: "HTTP 404" }));
+  });
+
+  // The hub's sentences for the three reasons (server i18n apierr-apierr: session_no_transcript, session_unknown,
+  // session_unreadable), each with Persona as its one subject (#28383).
+  it.each([
+    ["no_transcript", "Persona can't find the record of this conversation on the computer it's on."],
+    ["unknown_session", "Persona can't find this conversation."],
+    ["session_unreadable", "This conversation can no longer be opened. Start a new conversation to continue."],
+  ])("gives the hub's words for history reason %s", (reason, words) => {
+    expect(errorText(new ApiError(404, words, { code: "not_found", reason }))).toBe(words);
+  });
+
+  it("keeps the generic line for a not_found reason the hub has no sentence of its own for", () => {
+    const error = new ApiError(404, "The requested resource was not found.", { code: "not_found", reason: "some_other_reason" });
+    expect(errorText(error)).toBe(t("lib-api.not_found", { detail: `HTTP 404: ${error.message}` }));
+  });
+
   it("declares client features including counts_view and tool_views on REST requests unless overridden", async () => {
     expect(CLIENT_FEATURES).toContain("counts_view");
     expect(CLIENT_FEATURES).toContain("tool_views");
+    expect(CLIENT_FEATURES).toContain("urgent_call_ring"); // the hub rings this page and this browser for urgent calls (#20818)
+    expect(CLIENT_FEATURES).toContain("feed_full"); // this page clips the feed to its loaded history, so a cold read gets all of it (#23048)
     const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response("{}", { status: 200 })));
     vi.stubGlobal("fetch", fetch);
     await api("/sessions/m/s/items", { token: "test-token" });
     expect(new Headers(fetch.mock.calls[0][1].headers).get("X-Persona-Features")).toContain("tool_views");
     await api("/sessions/m/s/messages", { token: "test-token", headers: { "X-Persona-Features": "agent_message_hold" } });
     expect(new Headers(fetch.mock.calls[1][1].headers).get("X-Persona-Features")).toBe("agent_message_hold");
+    expect(new Headers(fetch.mock.calls[0][1].headers).get("X-Persona-Client-Protocol")).toBe(String(CLIENT_PROTOCOL));
+    expect(new Headers(fetch.mock.calls[0][1].headers).get("X-Persona-Min-Hub-Protocol")).toBe(String(MIN_HUB_PROTOCOL));
+    expect(CLIENT_PROTOCOL).toBe(2);
+    expect(MIN_HUB_PROTOCOL).toBe(1);
+  });
+
+  it("latches HTTP 409 app_too_old, stops subsequent non-GET business writes, and preserves recovery and auth escape routes", async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        code: "app_too_old",
+        error: "Hub updated. Reload this page to continue.",
+        hub_protocol: 2,
+        min_client_protocol: 3,
+      }), { status: 409 }))
+      .mockImplementation(() => Promise.resolve(new Response("{}", { status: 200 })));
+    vi.stubGlobal("fetch", fetcher);
+
+    const refusalErr = await api("/todos", { method: "POST", json: { title: "hello" }, token: "test-token" }).catch((e: unknown) => e);
+    expect(refusalErr).toBeInstanceOf(ApiError);
+    expect((refusalErr as ApiError).code).toBe("app_too_old");
+    expect(errorText(refusalErr)).toBe(t("app.hub_updated_refresh"));
+    expect(isWriteBlockedByCompat()).toBe(true);
+    expect(clientCompatRefusal()).toMatchObject({ code: "app_too_old", message: "Hub updated. Reload this page to continue." });
+
+    // New business writes fail locally without touching the network.
+    const blocked = await api("/sessions/m/s/messages", { method: "POST", json: { text: "draft" }, token: "test-token" }).catch((e: unknown) => e);
+    expect(blocked).toBeInstanceOf(ApiError);
+    expect((blocked as ApiError).status).toBe(409);
+    expect((blocked as ApiError).code).toBe("app_too_old");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Escape-hatch recovery and auth routes remain reachable while writes are blocked.
+    await api("/hub/recovery/bundles/abc/inspect", { method: "POST", json: {}, token: "test-token" });
+    await api("/hub/recovery/bundles/abc/verify", { method: "POST", json: {}, token: "test-token" });
+    await api("/hub/update/backups/snap-1/apply", { method: "POST", json: {}, token: "test-token" });
+    await api("/auth/tokens", { method: "POST", json: {}, token: "test-token" });
+    expect(fetcher).toHaveBeenCalledTimes(5);
+  });
+
+  it("latches HTTP 409 hub_too_old with a readable message without blocking unrelated writes as app_too_old", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      code: "hub_too_old",
+      error: "This Persona server is older than this page requires.",
+      hub_protocol: 1,
+    }), { status: 409 })));
+    const err = await api("/assistant", { token: "test-token" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).code).toBe("hub_too_old");
+    expect(errorText(err)).toBe("This Persona server is older than this page requires.");
+    expect(clientCompatRefusal()).toMatchObject({ code: "hub_too_old", message: "This Persona server is older than this page requires." });
+    expect(isWriteBlockedByCompat()).toBe(false);
   });
 
   it("adds an explicit query without changing the route used for routing and reports", async () => {
@@ -152,6 +251,19 @@ describe("readable hub errors", () => {
     expect(errorText("not found")).toBe("not found");
     expect(errorText(null)).toBe("null");
   });
+
+  // A busy translation model (429 model_busy, #20110) says when to ask again: the hub's words, and the seconds kept.
+  it.each([["7", 7], ["Wed, 02 Dec 2026 12:00:00 GMT", undefined], [null, undefined]] as const)(
+    "keeps Retry-After %s as seconds on the error", async (header, seconds) => {
+      const words = "The translation model is busy. Try again in a few seconds.";
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ code: "model_busy", error: words }),
+        { status: 429, headers: header === null ? {} : { "Retry-After": header } })));
+      const error = await api("/translate/message", { token: "test-token", method: "POST", json: {} }).catch((e: unknown) => e);
+      expect((error as ApiError).retryAfter).toBe(seconds);
+      expect((error as ApiError).code).toBe("model_busy");
+      expect(errorText(error)).toBe(words);
+    },
+  );
 
   it("leaves the original error available to callers and session-specific explanations", () => {
     const message = "transcript for session deadbeef not found";

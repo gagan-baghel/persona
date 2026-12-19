@@ -10,6 +10,19 @@ import (
 type sessionSnapshot struct {
 	peer     *rpc.Peer
 	revision uint64
+	seq      uint64
+}
+
+func (m *Machine) beginSessionSnapshot(peer *rpc.Peer) *sessionSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.beginSessionSnapshotLocked(peer)
+}
+
+// beginSessionSnapshotLocked starts one list attempt in request order. m.mu is held.
+func (m *Machine) beginSessionSnapshotLocked(peer *rpc.Peer) *sessionSnapshot {
+	m.sessionListSeq++
+	return &sessionSnapshot{peer: peer, revision: m.sessionRevision, seq: m.sessionListSeq}
 }
 
 func (m *Machine) sessionsRevision() uint64 {
@@ -18,33 +31,60 @@ func (m *Machine) sessionsRevision() uint64 {
 	return m.sessionRevision
 }
 
-// The reconnect read can finish after a newer sessions.changed notification.
-// Only install its snapshot if neither the connection nor the list advanced.
-func (m *Machine) setInitialSessions(peer *rpc.Peer, revision uint64, list []proto.Session) bool {
+// installSessionsSnapshot applies request sequencing separately from sessions.changed revision fencing.
+// Its second result asks the caller to forward the current list left unforwarded by a newer response.
+func (m *Machine) installSessionsSnapshot(snapshot *sessionSnapshot, list []proto.Session, complete, forward bool) (bool, bool) {
 	m.mu.Lock()
-	if m.peer != peer || m.sessionRevision != revision {
+	if m.peer != snapshot.peer {
 		m.mu.Unlock()
-		return false
+		return false, false
 	}
+	if m.sessionRevision != snapshot.revision {
+		// The sessions.list RPC succeeded on this peer even though a newer sessions.changed already advanced the list.
+		m.initialListDone = true
+		m.mu.Unlock()
+		return false, false
+	}
+	if snapshot.seq != 0 && snapshot.seq <= m.appliedListSeq {
+		m.initialListDone = true
+		forwardCurrent := forward && m.sessionsUnforwarded
+		if forwardCurrent {
+			m.sessionsUnforwarded = false
+		}
+		m.mu.Unlock()
+		return false, forwardCurrent
+	}
+	if snapshot.seq != 0 {
+		m.appliedListSeq = snapshot.seq
+	}
+	m.sessionsUnforwarded = !forward
 	m.takeRows(list)
 	_, fences := m.reconcileRouteLeasesLocked(list)
 	m.sessions = list
 	m.sessionsListed = true
+	m.initialListDone = true
+	m.sessionsComplete = complete
 	m.lastSeen = time.Now().UTC()
 	m.mu.Unlock()
 	m.lanes.observeSessions(list)
 	m.sendRouteFences(fences)
-	return true
+	return true, false
 }
 
-// acceptSessionsList installs and optionally forwards a response only while its attempt still owns the current list.
+// acceptSessionsListWithCompleteness installs and optionally forwards a response only while its attempt still owns the current list.
+// A stale forwarding response can publish a newer accepted list that a non-forwarding caller left unpublished.
 // It always returns the current accepted list so a caller can make its own decision without using rejected rows.
 // sessionsEventMu makes accepting the response, reading the current list, and forwarding it one ordering unit.
-func (m *Machine) acceptSessionsList(snapshot *sessionSnapshot, list []proto.Session, forward bool) ([]proto.Session, bool) {
+func (m *Machine) acceptSessionsListWithCompleteness(snapshot *sessionSnapshot, list []proto.Session, complete, forward bool) ([]proto.Session, bool) {
 	m.sessionsEventMu.Lock()
 	defer m.sessionsEventMu.Unlock()
-	if !m.setInitialSessions(snapshot.peer, snapshot.revision, list) {
-		return m.sessionList(), false
+	accepted, forwardCurrent := m.installSessionsSnapshot(snapshot, list, complete, forward)
+	if !accepted {
+		sessions := m.sessionList()
+		if forwardCurrent {
+			m.d.forward(m.cfg.ID, "sessions.changed", map[string]any{"sessions": sessions})
+		}
+		return sessions, false
 	}
 	m.d.heldWake(m.cfg.ID)      // a message held for a session listed now goes (held.go)
 	m.d.heldStartWake(m.cfg.ID) // held new-Agent starts for this computer go now (held_starts.go)

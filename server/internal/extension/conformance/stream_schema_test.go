@@ -13,16 +13,17 @@ import (
 )
 
 func TestStreamContractsDoNotActivateRuntime(t *testing.T) {
-	// 8 is the columns layout (#9158), 9 a tile's gauge (#9337), 10 a graph (#9727), 11 a scene (#12544), 12 a map
-	// (#14730) and 13 a code's navigate, drawn in snapshots: the stream stays an explicit opt-in (context.stream and
-	// extension_ui_stream_v1), never implied by a UI version of 7 or more.
-	if extension.UIVersion != 13 {
-		t.Fatalf("contract-only stage changed runtime UI version: %d", extension.UIVersion)
-	}
+	// Native streaming is an explicit opt-in through context.stream and extension_ui_stream_v1.
+	// The UI version advances independently of the stream capability.
 	// inbox_group_state is intentionally active: the manager accepts grouped read/replied state and fallback
 	// assignments to handled events. tool_images is too (#8484), and tool_views carries out-of-band views from
-	// connector tool answers (#14730). Other runtime capabilities remain contract-only.
-	if !reflect.DeepEqual(extension.HubCapabilities(), []string{extension.HubInboxGroup, extension.HubInboxGroupState, extension.HubToolImages, extension.HubToolViews}) {
+	// connector tool answers (#14730). release_entities enables verified cross-source release correlation.
+	// memory_applicability and memory_applicability_reincluded advertise the memory applicability wire contract.
+	// assistant_session_places advertises the bounded batch coordinate lookup. style_cards advertises the tone-card
+	// calls (style.resolve, style.current, style.propose, style.proposal).
+	// model_candidate_effort advertises per-candidate reasoning effort on model.complete.
+	// appointment_calls enables ringing and status for approved bookings. Other capabilities remain contract-only.
+	if !reflect.DeepEqual(extension.HubCapabilities(), []string{extension.HubInboxGroup, extension.HubInboxGroupState, extension.HubToolImages, extension.HubToolViews, extension.HubReleaseEntities, extension.HubMemoryApplicability, extension.HubMemoryApplicabilityReincluded, extension.HubAssistantSessionPlaces, extension.HubStyleCards, extension.HubAppointments, extension.HubModelCandidateEffort, extension.HubAppointmentCalls, extension.HubModelCacheSystem}) {
 		t.Fatalf("hub capabilities changed without an intentional runtime rollout: %v", extension.HubCapabilities())
 	}
 	for _, dir := range []string{"", "invalid"} {

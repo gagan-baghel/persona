@@ -11,8 +11,8 @@ final class PhoneDataTests: XCTestCase {
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
         app.launchArguments = ["-pairURL", pair, "-tab", "settings", "-dev.openChat", ""]
         app.launchPinned()
-        XCTAssertTrue(app.openSettingsAdvancedPage(), "no Settings › Advanced:\n\(app.debugDescription)")
-        let row = app.settingsAdvancedRow("settings-phone-data")
+        let row = app.settingsEntry("settings-phone-data")
+        XCTAssertTrue(row.exists, "no phone data row under Devices & Hub:\n\(app.debugDescription)")
         row.tap()
         let contacts = app.switches["通讯录"]
         XCTAssertTrue(contacts.waitForExistence(timeout: 10), "no 通讯录 switch:\n\(app.debugDescription)")

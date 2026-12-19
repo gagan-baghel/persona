@@ -126,12 +126,12 @@ function AccessCard({ v, onSaved }: { v: NetworkView; onSaved: (v: NetworkView) 
               )}
             >
               <div className="flex items-center gap-2">
-                <span className={cx("text-[13px] font-medium", on ? "text-accent-ink" : "text-ink")}>{ACCESS_INFO[a].label}</span>
+                <span className={cx("text-meta font-medium", on ? "text-accent-ink" : "text-ink")}>{ACCESS_INFO[a].label}</span>
                 <span className="font-mono text-[11px] text-ink-3">{a}</span>
                 {a === cur && <span className="ml-auto text-[11px] text-ink-3">{t("admin-pages-network.current")}</span>}
                 {a !== cur && !allowed && !locked && <AdminIcon name="lock" size={12} className="ml-auto text-ink-3" />}
               </div>
-              <div className="mt-1 text-[11.5px] leading-snug text-ink-2">{ACCESS_INFO[a].detail}</div>
+              <div className="mt-1 text-submeta leading-snug text-ink-2">{ACCESS_INFO[a].detail}</div>
               <div className="mt-1 text-[11px] leading-snug text-ink-3">{ACCESS_INFO[a].risk}</div>
             </button>
           );
@@ -152,11 +152,11 @@ function AccessCard({ v, onSaved }: { v: NetworkView; onSaved: (v: NetworkView) 
         </div>
       )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 bg-inset px-4 py-2.5">
-        <span className="min-w-0 flex-1 text-[12px] text-ink-2">
+        <span className="min-w-0 flex-1 text-label text-ink-2">
           {tRich(v.you.tls ? "admin-pages-network.you_from_tls" : "admin-pages-network.you_from", { address: <span className="font-mono text-ink">{v.you.address}</span> })}
           {dirty && lockout && <span className="text-red">{t("admin-pages-network.you_locked_out", { scope: ACCESS_INFO[pick].label })}</span>}
         </span>
-        {error && <span className="w-full text-[12px] text-red sm:order-last">{error}</span>}
+        {error && <span className="w-full text-label text-red sm:order-last">{error}</span>}
         {!locked && (
           <Button tone={dirty && lockout ? "danger" : "primary"} disabled={!dirty || Boolean(badCidr) || (pick === "cidrs" && list.length === 0)} busy={busy} onClick={() => (dirty && lockout ? setConfirm(true) : save())}>
             {t("admin-pages-network.apply")}
@@ -178,7 +178,7 @@ function AccessCard({ v, onSaved }: { v: NetworkView; onSaved: (v: NetworkView) 
           </>
         }
       >
-        <p className="text-[13px] leading-relaxed text-ink-2">
+        <p className="text-meta leading-relaxed text-ink-2">
           {tRich("admin-pages-network.lockout_body", {
             address: <span className="font-mono text-ink">{v.you.address}</span>,
             scope: ACCESS_INFO[pick].label,
@@ -233,7 +233,7 @@ function PublicCard({ v, onSaved }: { v: NetworkView; onSaved: (v: NetworkView) 
           mono
         />
         <Field label={t("admin-pages-network.advertise")} hint={t("admin-pages-network.advertise_hint")} value={adv} onChange={setAdv} placeholder="https://hub.example.com:18662" mono multiline />
-        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11.5px] text-ink-3">
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-submeta text-ink-3">
           <span>
             {tRich("admin-pages-network.advertise_ipv6", { value: <span className="text-ink-2">{v.advertise_ipv6 ? t("admin-pages-network.yes") : t("admin-pages-network.no")}</span> })}
           </span>
@@ -245,7 +245,7 @@ function PublicCard({ v, onSaved }: { v: NetworkView; onSaved: (v: NetworkView) 
           </span>
         </div>
         {error && (
-          <p className="text-[12px] text-red" role="alert">
+          <p className="text-label text-red" role="alert">
             {error}
           </p>
         )}
@@ -297,7 +297,7 @@ function PasswordCard() {
           <Field label={t("admin-pages-network.password_again")} type="password" value={again} onChange={setAgain} autoComplete="new-password" error={mismatch ? t("admin-pages-network.password_mismatch") : undefined} />
         </div>
         <div className="flex items-center justify-end gap-3 bg-inset px-4 py-2.5">
-          {error && <span className="min-w-0 flex-1 text-[12px] text-red">{error}</span>}
+          {error && <span className="min-w-0 flex-1 text-label text-red">{error}</span>}
           <Button type="submit" tone="primary" busy={busy} disabled={!ok}>
             <AdminIcon name="key" size={13} />
             {t("admin-pages-network.password_change")}

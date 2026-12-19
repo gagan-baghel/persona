@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 type starTestStore struct {
@@ -287,5 +289,82 @@ func TestStarredKeepsConversationKindsIndependent(t *testing.T) {
 		if again := post(agent); again.ID != a.ID || again.Text != a.Text {
 			t.Fatal("removing one conversation's snapshot also removed the other")
 		}
+	}
+}
+
+func TestStarredOptionalSeqRoundTripCompatAndValidation(t *testing.T) {
+	store := &starTestStore{}
+	_, mux, _ := newStarTestBook(store)
+
+	// New client sends positive seq: persisted on Star, emitted in compact index refs, preserved on DELETE/Undo.
+	withSeq := testStar("reply-1#0")
+	withSeq.Seq = 42
+	raw, _ := json.Marshal(withSeq)
+	var posted struct{ Star Star }
+	doStar(t, mux, "POST", "", "full", string(raw), 200, &posted)
+	if posted.Star.Seq != 42 {
+		t.Fatalf("POST dropped seq: got %d, want 42", posted.Star.Seq)
+	}
+
+	// Older client retrying the same source without seq deduplicates to the existing snapshot.
+	legacyRetry := testStar("reply-1#0")
+	raw, _ = json.Marshal(legacyRetry)
+	var dup struct{ Star Star }
+	doStar(t, mux, "POST", "", "full", string(raw), 200, &dup)
+	if dup.Star.ID != posted.Star.ID || dup.Star.Seq != 42 {
+		t.Fatalf("legacy retry broke dedup or seq: got %+v, want ID=%q Seq=42", dup.Star, posted.Star.ID)
+	}
+
+	// Older client creating a star without seq omits seq from JSON and deduplicates when a newer client sends seq.
+	legacy := testStar("legacy-item#0")
+	raw, _ = json.Marshal(legacy)
+	var legacyPosted struct{ Star Star }
+	doStar(t, mux, "POST", "", "full", string(raw), 200, &legacyPosted)
+	if legacyPosted.Star.Seq != 0 {
+		t.Fatalf("legacy star got unexpected seq: %d", legacyPosted.Star.Seq)
+	}
+	newRetry := testStar("legacy-item#0")
+	newRetry.Seq = 99
+	raw, _ = json.Marshal(newRetry)
+	var dupLegacy struct{ Star Star }
+	doStar(t, mux, "POST", "", "full", string(raw), 200, &dupLegacy)
+	if dupLegacy.Star.ID != legacyPosted.Star.ID || dupLegacy.Star.Seq != 0 {
+		t.Fatalf("new-client retry overwrote legacy snapshot: got %+v, want ID=%q Seq=0", dupLegacy.Star, legacyPosted.Star.ID)
+	}
+
+	// Compact index (?index=1) carries seq when present and omits it when zero.
+	var rawIndex struct {
+		Refs []json.RawMessage `json:"refs"`
+	}
+	doStar(t, mux, "GET", "?index=1", "full", "", 200, &rawIndex)
+	if len(rawIndex.Refs) != 2 {
+		t.Fatalf("expected 2 refs, got %d", len(rawIndex.Refs))
+	}
+	if strings.Contains(string(rawIndex.Refs[0]), `"seq"`) {
+		t.Fatalf("zero seq should be omitted from compact index: %s", rawIndex.Refs[0])
+	}
+	var secondRef starRef
+	if err := json.Unmarshal(rawIndex.Refs[1], &secondRef); err != nil || secondRef.ID != posted.Star.ID || secondRef.Seq != 42 {
+		t.Fatalf("compact index lost seq: %s (err=%v)", rawIndex.Refs[1], err)
+	}
+
+	// DELETE returns removed snapshot with seq intact so Undo restores seq.
+	var deleted struct{ Removed *Star }
+	doStar(t, mux, "DELETE", "/"+posted.Star.ID, "full", "", 200, &deleted)
+	if deleted.Removed == nil || deleted.Removed.Seq != 42 {
+		t.Fatalf("DELETE lost seq for Undo: %+v", deleted.Removed)
+	}
+	raw, _ = json.Marshal(deleted.Removed.StarInput)
+	doStar(t, mux, "POST", "", "full", string(raw), 200, &posted)
+	if posted.Star.Seq != 42 {
+		t.Fatalf("Undo lost seq: got %d, want 42", posted.Star.Seq)
+	}
+
+	// Invalid seq values (< 0 or > proto.MaxNavigationSeq) are rejected with 400.
+	for _, bad := range []int{-1, proto.MaxNavigationSeq + 1} {
+		invalid := testStar(fmt.Sprintf("bad-seq-%d", bad))
+		invalid.Seq = bad
+		raw, _ = json.Marshal(invalid)
+		doStar(t, mux, "POST", "", "full", string(raw), 400, nil)
 	}
 }

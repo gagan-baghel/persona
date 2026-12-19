@@ -1,8 +1,11 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/channel"
@@ -38,28 +41,36 @@ func TestChannelsTellTheSinkStateOfARun(t *testing.T) {
 		t.Fatalf("held: aborts %d, next turns %d", aborts, next)
 	}
 
-	r2, _ := cotRun(s) // the same id again, followed by a watcher this time
-	s.chans.mu.Lock()
-	delete(s.chans.live, r2.ID)
-	s.chans.mu.Unlock()
-	watched := make(chan struct{})
-	go func() { s.watchChannelRun(r2); close(watched) }()
-	var p *chanLive
-	waitFor(t, "watcher registration", func() bool {
-		_, p = s.channelRunByID(r2.ID)
-		return p != nil
+	// The watcher looks at its run every second: it runs on a synctest bubble's clock, on the same Feishu fake without
+	// the fake model's server (a real listener would hold the bubble's clock; the watcher asks no model).
+	synctest.Test(t, func(t *testing.T) {
+		f, _ := feishuHub("ou_a", time.Unix(100, 0))
+		f.ownModels = true
+		s := newTestService(t, f)
+		r2, _ := cotRun(s) // the same run on a manager of its own, followed by a watcher this time
+		s.chans.mu.Lock()
+		delete(s.chans.live, r2.ID)
+		s.chans.mu.Unlock()
+		watched := make(chan struct{})
+		go func() { s.watchChannelRun(r2); close(watched) }()
+		var p *chanLive
+		waitFor(t, "watcher registration", func() bool {
+			_, p = s.channelRunByID(r2.ID)
+			return p != nil
+		})
+		st2 := &sinkState{}
+		s.chans.mu.Lock()
+		p.sink = st2
+		s.chans.st.Runs = nil
+		s.chans.mu.Unlock()
+		select {
+		case <-watched:
+		case <-time.After(5 * time.Second):
+			close(p.done) // the watcher ends with the test, which a bubble requires
+			t.Fatal("the watcher of a dropped run did not stop")
+		}
+		if aborts, next := st2.counts(); aborts != 1 || next != 0 {
+			t.Fatalf("dropped: aborts %d, next turns %d", aborts, next)
+		}
 	})
-	st2 := &sinkState{}
-	s.chans.mu.Lock()
-	p.sink = st2
-	s.chans.st.Runs = nil
-	s.chans.mu.Unlock()
-	select {
-	case <-watched:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the watcher of a dropped run did not stop")
-	}
-	if aborts, next := st2.counts(); aborts != 1 || next != 0 {
-		t.Fatalf("dropped: aborts %d, next turns %d", aborts, next)
-	}
 }

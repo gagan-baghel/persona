@@ -106,7 +106,19 @@ func (d *DB) AssistantViewAction(ctx context.Context, conversation, key string) 
 }
 
 func (d *DB) AssistantViewActions(ctx context.Context, conversation string) ([]AssistantViewActionRow, error) {
+	filter, args := assistantViewSnapshotFilter(ctx, "created_at", conversation)
+	if filter != "" {
+		rows, err := d.pool.Query(ctx, `SELECT `+viewActionColumns+` FROM assistant_view_actions WHERE conversation=$1 AND key IN (
+			SELECT id FROM assistant_views WHERE conversation=$1`+filter+`
+			UNION ALL SELECT key FROM assistant_view_blocks WHERE conversation=$1`+filter+`)
+			ORDER BY at,key`, args...)
+		return scanViewActions(rows, err)
+	}
 	rows, err := d.pool.Query(ctx, `SELECT `+viewActionColumns+` FROM assistant_view_actions WHERE conversation=$1 ORDER BY at,key`, conversation)
+	return scanViewActions(rows, err)
+}
+
+func scanViewActions(rows pgx.Rows, err error) ([]AssistantViewActionRow, error) {
 	if err != nil {
 		return nil, err
 	}

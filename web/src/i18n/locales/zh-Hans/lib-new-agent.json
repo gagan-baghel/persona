@@ -6,6 +6,6 @@
   "start_failed": "启动失败：{error}",
   "first_message_failed": "首条消息未能送达：{error}",
   "attachments_failed": "附件处理失败：{error}",
-  "outcome_unknown": "hub 无法确认此请求的处理结果",
+  "outcome_unknown": "Persona 服务器无法确认此请求的处理结果",
   "start_refused": "未能以 ultracode 模式启动：{error}。重试时将关闭 ultracode 启动"
 }

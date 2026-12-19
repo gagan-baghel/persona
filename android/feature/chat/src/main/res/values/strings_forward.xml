@@ -27,6 +27,8 @@
     <string name="chat_forward_new_agent">New agent…</string>
     <string name="chat_forward_new_agent_detail">Pick a computer, folder and model</string>
     <string name="chat_forward_recent">Recent</string>
+    <string name="chat_forward_directions">Directions</string>
+    <string name="chat_forward_pinned">Pinned</string>
     <string name="chat_forward_no_match">No matching chats</string>
     <string name="chat_forward_failed">Couldn\'t forward it: %1$s</string>
     <string name="chat_forward_photos_lost_one">1 photo couldn\'t go with the forward</string>

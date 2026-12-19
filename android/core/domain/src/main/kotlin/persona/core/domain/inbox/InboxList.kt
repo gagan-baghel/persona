@@ -2,6 +2,8 @@ package persona.core.domain.inbox
 
 import persona.core.contracts.CoreText.Key
 import persona.core.contracts.CoreText
+import persona.core.contracts.InboxFolderItemFields
+import persona.core.contracts.InboxFolders
 import java.time.Instant
 import persona.core.contracts.parseTime
 import persona.core.domain.sort.AgentPreferences
@@ -31,7 +33,12 @@ data class InboxItem(
     val urgent: Boolean = false,
     /** Where the item happens, such as a chat or repository; absent from older hubs. */
     val where: String? = null,
+    /** Folder path the item is filed under (`folder`), null or empty when unfiled. */
+    val folder: String? = null,
+    /** Who last filed the item (`folder_by`: `"model"`, `"user"`, or unknown future value). */
+    val folderBy: String? = null,
 ) {
+    val folderFields: InboxFolderItemFields get() = InboxFolderItemFields(folder = folder, folderBy = folderBy, doneAt = doneAt)
     val triage: InboxTier get() = InboxTier.entries.firstOrNull { it.wire == tier } ?: InboxTier.Action
     val isTriaged: Boolean get() = !tier.isNullOrEmpty()
     val isDone: Boolean get() = doneAt != null
@@ -76,6 +83,8 @@ data class InboxListSettings(
     val kind: String = "",
     val query: String = "",
     val expanded: Set<String> = setOf("action", "fyi"),
+    /** Active folder filter (`""` all folders, `"/"` unfiled, or a normalized folder path). */
+    val folder: String = "",
 )
 
 enum class InboxRowType { Item, Interaction }
@@ -128,10 +137,11 @@ fun buildInboxList(
         (settings.source.isEmpty() || item.account == settings.source) &&
             (settings.kind.isEmpty() || item.kind == settings.kind || settings.kind == "group" && item.kind == "bot" ||
                 settings.kind == "mention" && item.kind == "moment" && item.notice?.startsWith("atIn") == true) &&
-            matchesText(item.title, item.sender, item.preview, item.summary, item.where)
+            matchesText(item.title, item.sender, item.preview, item.summary, item.where) &&
+            InboxFolders.inFolderFilter(item.folder, settings.folder)
     }
     val bySession = sessions.associateBy { it.id }
-    val waiting = if (settings.source.isEmpty() && settings.kind in setOf("", "agent")) {
+    val waiting = if (settings.source.isEmpty() && settings.folder.isEmpty() && settings.kind in setOf("", "agent")) {
         interactions.filter {
             !mutes.mutes(it.sessionKey, bySession[it.sessionKey]?.spacePreferenceKey) &&
                 matchesText(it.sessionTitle, it.summary, it.title)

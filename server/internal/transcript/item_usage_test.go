@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/tokenuse"
+	"github.com/nwverse/persona/server/internal/tokenuse/usageparse"
 )
 
 // claudeReplyLine is one content block of a reply as Claude Code writes it: a line of its own, repeating the request's
@@ -87,10 +88,11 @@ func TestClaudeRequestUsageOnce(t *testing.T) {
 		"n1#0": {{Model: "glm-5.3", Input: 100, Output: 10}},
 		"n2#0": {{Model: "glm-5.3", Input: 100, Output: 10}},
 	}
-	if got := usageOf(items); !reflect.DeepEqual(got, want) {
+	got := usageOf(items)
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("usage on %v,\nwant %v", got, want)
 	}
-	if b, _ := json.Marshal(want["a1#0"]); string(b) != `[{"model":"claude-opus-5-5","in":3,"out":90,"cache_read":40000,"cache_write":1200,"cache_write_1h":1000,"fast":true}]` {
+	if b, _ := json.Marshal(got["a1#0"]); string(b) != `[{"model":"claude-opus-5-5","in":3,"out":90,"cache_read":40000,"cache_write":1200,"cache_write_1h":1000,"fast":true}]` {
 		t.Fatalf("wire: %s", b)
 	}
 }
@@ -641,7 +643,7 @@ func TestFoldSumsUsage(t *testing.T) {
 	}
 }
 
-// tokenuse.ClaudeReply reads a line as the node reads a subagent's transcript: sidechain lines like any other, Claude Code's own
+// usageparse.ClaudeParser reads a line as the node reads a subagent's transcript: sidechain lines like any other, Claude Code's own
 // error lines and zeros not at all.
 func TestReplyUsage(t *testing.T) {
 	for _, c := range []struct {
@@ -656,9 +658,10 @@ func TestReplyUsage(t *testing.T) {
 		{claudeReplyLine("a5", "msg_5", "claude-opus-5-5", textBlock, ""), "", false},
 		{claudeToolResultLine("r1", "toolu_1"), "", false},
 	} {
-		_, id, model, u, fast, ok := tokenuse.ClaudeReply([]byte(c.line))
-		if ok != c.ok || ok && (id != c.id || u.Input != 2 || u.Output != 9 || !fast || model != "claude-opus-5-5") {
-			t.Errorf("%s: %q %+v %v", c.line, id, u, ok)
+		r, ok := usageparse.ClaudeParser().Line([]byte(c.line))
+		id := strings.TrimPrefix(r.Key, "claude:")
+		if ok != c.ok || ok && (id != c.id || r.Input != 2 || r.Output != 9 || !r.Fast || r.Model != "claude-opus-5-5") {
+			t.Errorf("%s: %q %+v %v", c.line, id, r, ok)
 		}
 	}
 }

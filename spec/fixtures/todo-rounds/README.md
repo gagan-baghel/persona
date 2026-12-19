@@ -3,8 +3,8 @@
 A to-do's conversation (#10465, `docs/design/proposals/todos-redesign.md` 3.6): its history grouped into rounds, what
 its work produced, and what changed since the owner last looked. The shapes are `TodoTimeline` (its `TodoRound`s and
 their `TodoTimelineEntry`s), `TodoResult` and `TodoRecap` in `schema/wire/todo-view.schema.json`. The manager's timeline
-(`server/internal/assistant/todo/timeline`) answers every case exactly, whatever order the rows come in
-(`server/internal/assistant/todo/timeline/fixtures_test.go`); `scripts/test/test_wire_schema.py` holds every expected
+(`server/internal/assistant/todo/timeline/history`) answers every case exactly, whatever order the rows come in
+(`server/internal/assistant/todo/timeline/history/fixtures_test.go`); `scripts/test/test_wire_schema.py` holds every expected
 value to the schema, and the generated types read each one back unchanged (Apple
 `apple/PersonaTests/TodoViewWireTests.swift`, Go `server/internal/assistantwire/todo_view_gen_test.go`, Kotlin
 `android/core/contracts/src/test/kotlin/persona/core/contracts/TodoViewWireTest.kt`).
@@ -37,7 +37,7 @@ that from each case too.
 - `expected.timeline`: the `TodoTimeline`, every round oldest first (`more` is the route's, for paging; absent here).
 - `expected.results`: the `TodoResult`s, newest first, at most 3; absent when the work produced nothing.
 - `expected.recap`: the `TodoRecap`; absent when the owner never looked, or nothing but their own acts came since.
-- `expected.latest`: the ids of the rounds the paper shows (`timeline.Latest` with `PaperRounds`, R7); absent when
+- `expected.latest`: the ids of the rounds the paper shows (`history.Latest` with `timeline.PaperRounds`, R7); absent when
   there are no rounds.
 
 Compare as JSON values: a field that is absent must stay absent. Every time is UTC, RFC 3339 as Go writes it.

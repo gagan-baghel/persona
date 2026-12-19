@@ -96,7 +96,7 @@ class ByMachineShotsTest {
                 spaceName = "site", workspaceCwd = "/Users/sample/Desktop/site"),
             Session("mac", "code", title = "Check the code site", cwd = "/Users/sample/code/site", state = "working",
                 spaceId = "code", spaceName = "site"),
-            Session("mac", "loose", title = "Loose agent", cwd = "/Users/sample/tmp", state = "working", spaceName = "No project"),
+            Session("mac", "loose", title = "Loose agent", cwd = "/Users/sample/tmp", state = "working"),
             Session("box", "unavailable", title = "Offline agent", cwd = "/home/sample/source", state = "working",
                 spaceId = "offline", spaceName = "Offline project"),
         )
@@ -122,11 +122,12 @@ class ByMachineShotsTest {
             rule.runOnIdle { model.grouping(AgentGrouping.MachineSpace) }
             rule.waitUntil(5_000) { model.page.value.list.groups.any { it.projectFolder?.qualifier == "~/Desktop" } }
             val desktop = rule.onNodeWithContentDescription("New Agent in site · ~/Desktop")
+            val loose = rule.onNodeWithContentDescription("New Agent in tmp")
             for (appearance in listOf(false, true)) {
                 rule.runOnIdle { dark = appearance }
                 desktop.assertIsDisplayed()
                 rule.onNodeWithContentDescription("New Agent in site · ~/code").assertIsDisplayed()
-                rule.onNodeWithContentDescription("New Agent in No project").assertDoesNotExist()
+                loose.assertIsDisplayed()
                 rule.onNodeWithContentDescription("New Agent in Offline project").assertDoesNotExist()
                 save("by-project", AppStyle.Glass, appearance)
             }

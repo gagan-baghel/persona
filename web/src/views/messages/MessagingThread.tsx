@@ -15,6 +15,7 @@ import {
 import { onHubEvent } from "../../lib/store";
 import { Button, cx, Loading, Spinner, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { SignedImg } from "../../ui/SignedImg";
 import { OutboundSenderPicker, useOutboundSenderSelection } from "../chat/outbound-sender";
 import {
   invalidateMessagingSenders,
@@ -334,7 +335,7 @@ function MessageRow({
   return (
     <div className={cx("flex gap-2.5", m.mine ? "flex-row-reverse" : "flex-row")}>
       <div className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-field text-submeta font-medium text-ink-2">
-        {avatar ? <img src={avatar} alt={senderName} className="size-full object-cover" /> : senderName.slice(0, 1).toUpperCase()}
+        {avatar ? <SignedImg src={avatar} alt={senderName} className="size-full object-cover" /> : senderName.slice(0, 1).toUpperCase()}
       </div>
       <div className={cx("flex max-w-[78%] min-w-0 flex-col gap-1", m.mine ? "items-end" : "items-start")}>
         <div className="flex items-center gap-2 text-submeta text-ink-3">
@@ -422,7 +423,7 @@ function PartView({ part, sourceId, account }: { part: MessagingPart; sourceId: 
     case "sticker": {
       const src = messagingMediaUrl(sourceId, part.media, account);
       return src ? (
-        <img src={src} alt={part.text || ""} className="max-h-72 max-w-full rounded-[8px] object-contain" />
+        <SignedImg src={src} alt={part.text || ""} className="max-h-72 max-w-full rounded-[8px] object-contain" />
       ) : null;
     }
     case "file":

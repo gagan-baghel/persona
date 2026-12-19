@@ -14,11 +14,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/extension/sandbox"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // Installing manifest.tools (docs/extensions/extensions.md "Command-line programs (tools)"). The layout, under the registry's directory:
@@ -101,6 +105,37 @@ func (r *Registry) ToolPath(id, version, path string) string {
 	return strings.Join(dirs, string(os.PathListSeparator))
 }
 
+// CheckReusedTools is nil when every machine program a version of id reuses is still there and, with reachable (the
+// sandbox's ToolReachable, for a start in a Linux sandbox), still runs there; else the owner's words for the first that
+// does not (extension-status.tool_gone, tool_outside_sandbox), naming the program and the path. Install decided to
+// reuse it, and only install and upgrade decide again, so a start re-checks that the machine has not changed since:
+// the link still points at the program, which is still an executable file, and the sandbox shows it and its load
+// chain (#31218). It reads a few file headers and runs nothing.
+func (r *Registry) CheckReusedTools(id, version string, reachable func(string) error) error {
+	for _, t := range r.Tools(id, version) {
+		if !t.Reused {
+			continue
+		}
+		link := filepath.Join(t.Bin, t.Name)
+		target, err := os.Readlink(link)
+		st, serr := os.Stat(link)
+		if err != nil || target != t.Path || serr != nil || !st.Mode().IsRegular() || st.Mode()&0o111 == 0 {
+			return i18n.Err("extension-status.tool_gone", i18n.Args{"name": t.Name, "path": t.Path})
+		}
+		if reachable == nil {
+			continue
+		}
+		if err := reachable(t.Path); err != nil {
+			path := t.Path
+			if u, ok := errors.AsType[*sandbox.ToolUnreachableError](err); ok {
+				path = u.Path()
+			}
+			return i18n.Err("extension-status.tool_outside_sandbox", i18n.Args{"name": t.Name, "path": path})
+		}
+	}
+	return nil
+}
+
 func (r *Registry) installToolsAt(ctx context.Context, m *Manifest, storageID string) error {
 	if len(m.Tools) == 0 {
 		reportState(ctx, StepTools, StepSkipped)
@@ -155,7 +190,9 @@ func (r *Registry) installTool(ctx context.Context, root, platform string, t Too
 	got := ResolvedTool{Name: t.Name, Title: t.Title, Version: t.Version}
 	env := toolEnv(before)
 	if t.Check != nil {
-		if p := r.machineTool(ctx, t, env, root); p != "" {
+		// A machine copy the sandbox cannot run is still taken when there is no copy of the tool's own to install for
+		// this machine: an extension outside the sandbox runs it, and a sandboxed start says it cannot (CheckReusedTools).
+		if p, runs := r.machineTool(ctx, t, env, root); p != "" && (runs || !t.ownCopyFor(platform)) {
 			bin := filepath.Join(root, "machine-"+t.Name, "bin")
 			if err := relink(filepath.Join(bin, t.Name), p); err != nil {
 				return got, err
@@ -164,10 +201,8 @@ func (r *Registry) installTool(ctx context.Context, root, platform string, t Too
 			return got, nil
 		}
 	}
-	if t.NPM == nil {
-		if _, ok := t.For(platform); !ok {
-			return got, fmt.Errorf("没有给这台机器（%s）的安装包，机器上也没有能用的 %s", platform, t.Name)
-		}
+	if !t.ownCopyFor(platform) {
+		return got, fmt.Errorf("没有给这台机器（%s）的安装包，机器上也没有能用的 %s", platform, t.Name)
 	}
 	dir := filepath.Join(root, t.Name+"-"+t.specHash(platform))
 	got.Bin, got.Path = filepath.Join(dir, "bin"), filepath.Join(dir, "bin", t.Name)
@@ -183,7 +218,7 @@ func (r *Registry) installTool(ctx context.Context, root, platform string, t Too
 		return got, err
 	}
 	if t.Check != nil {
-		if _, err := runCheck(ctx, filepath.Join(tmp, "bin", t.Name), t.Check, toolEnv(append(slices.Clone(before), ResolvedTool{Bin: filepath.Join(tmp, "bin")}))); err != nil {
+		if _, err := runCheck(ctx, filepath.Join(tmp, "bin", t.Name), t.Check, toolEnv(append(slices.Clone(before), ResolvedTool{Bin: filepath.Join(tmp, "bin")})), nil); err != nil {
 			return got, fmt.Errorf("装好后跑不起来：%v", err)
 		}
 	}
@@ -198,9 +233,57 @@ func (r *Registry) installTool(ctx context.Context, root, platform string, t Too
 	return got, nil
 }
 
+// ownCopyFor: t has a copy of its own to install on platform (an npm package, or an archive for it).
+func (t *ToolSpec) ownCopyFor(platform string) bool {
+	if t.NPM != nil {
+		return true
+	}
+	_, ok := t.For(platform)
+	return ok
+}
+
+// toolSandbox is the bwrap a Linux hub runs sandboxed extensions with, or "" (another system, or no working
+// bubblewrap): a machine's own program is reused there only when that sandbox can run it (#31218). Tests replace it.
+var toolSandbox = func() string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	return sandbox.Probe().Bwrap
+}
+
+// toolReachable is sandbox.ToolReachable: nil when the Linux sandbox shows a program and its whole load chain.
+var toolReachable = sandbox.ToolReachable
+
 // machineTool is the machine's own copy of t when it will do: on the hub's PATH (with the tools before it), outside
-// the home directory (a sandboxed extension cannot see that), and new enough.
-func (r *Registry) machineTool(ctx context.Context, t ToolSpec, env []string, root string) string {
+// the home directory (a sandboxed extension cannot see that), and new enough. runs: where extensions run in a Linux
+// sandbox, it runs there too: the program and its load chain are under the system directories the sandbox binds, and
+// its check passes under the same mounts. A sandbox shows only those, so a program in another user's home, /srv, /data
+// or /tmp, or one whose loader or libraries are there (Homebrew on Linux), would fail at start (#31218). macOS
+// sandboxes hide only the home directory, which the first test already rules out.
+func (r *Registry) machineTool(ctx context.Context, t ToolSpec, env []string, root string) (p string, runs bool) {
+	p = r.hostTool(ctx, t, env, root)
+	if p == "" {
+		return "", false
+	}
+	bwrap := toolSandbox()
+	if bwrap == "" {
+		return p, true
+	}
+	if toolReachable(p) != nil {
+		return p, false
+	}
+	inSandbox := func(bin string, args []string) (string, []string) {
+		return bwrap, sandbox.ToolCheckArgs(root, bin, args)
+	}
+	v, err := runCheck(ctx, p, t.Check, env, inSandbox)
+	if err != nil || t.Check.MinVersion != "" && compareLoose(v, t.Check.MinVersion) < 0 {
+		return p, false
+	}
+	return p, true
+}
+
+// hostTool is the machine's own copy of t as the hub itself sees it, or "".
+func (r *Registry) hostTool(ctx context.Context, t ToolSpec, env []string, root string) string {
 	path := ""
 	for _, kv := range env {
 		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
@@ -229,7 +312,7 @@ func (r *Registry) machineTool(ctx context.Context, t ToolSpec, env []string, ro
 	if within(p, hubDir) { // one of the hub's own (another extension's tools)
 		return ""
 	}
-	v, err := runCheck(ctx, p, t.Check, env)
+	v, err := runCheck(ctx, p, t.Check, env, nil)
 	if err != nil {
 		return ""
 	}
@@ -244,8 +327,9 @@ func within(p, dir string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
-// runCheck runs the check and answers the first x.y.z it prints.
-func runCheck(ctx context.Context, bin string, c *ToolCheck, env []string) (string, error) {
+// runCheck runs the check and answers the first x.y.z it prints; wrap, when set, is the command line that runs it
+// instead (in a sandbox).
+func runCheck(ctx context.Context, bin string, c *ToolCheck, env []string, wrap func(string, []string) (string, []string)) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, toolCheckWait)
 	defer cancel()
 	args := c.Args
@@ -253,7 +337,11 @@ func runCheck(ctx context.Context, bin string, c *ToolCheck, env []string) (stri
 		args = []string{"--version"}
 	}
 	out := &headBuffer{max: toolCheckOutput}
-	cmd := exec.CommandContext(ctx, bin, args...)
+	name, argv := bin, args
+	if wrap != nil {
+		name, argv = wrap(bin, args)
+	}
+	cmd := exec.CommandContext(ctx, name, argv...)
 	cmd.Env, cmd.Stdout, cmd.Stderr = env, out, out
 	cmd.Dir = os.TempDir()
 	inOwnGroup(cmd)

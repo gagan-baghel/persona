@@ -116,4 +116,45 @@ class RecentFoldTest {
         rule.onNodeWithText("整理收件箱").assertExists()
         assertFalse(SidebarFoldStore(context).recentFolded)
     }
+
+    @Test fun edgeTriggeredRecentFoldAllowsManualCollapseWhileActiveAndRespectsShadeConversations() {
+        val unreadRecent = listOf(
+            Session(machineId = "hub", sessionId = "r1", title = "整理收件箱", status = "idle", state = "unread", updatedAt = now),
+            Session(machineId = "hub", sessionId = "r2", title = "周末去哪儿", status = "idle", updatedAt = now),
+        )
+        val unreadGroups = ConversationGroups(main, recent = unreadRecent)
+        var active by mutableStateOf<SessionKey?>(SessionKey("hub", "r1"))
+        var shadedPlace by mutableStateOf<String?>(null)
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true) {
+                CompositionLocalProvider(LocalHomeDrawer provides true) {
+                    Box(Modifier.width(380.dp).height(1100.dp).background(PersonaTheme.palette.background)) {
+                        AssistantDrawer("", {}, unreadGroups, active = active, hasMain = true,
+                            onEnd = null, onMain = {}, onOpen = {}, onInfo = {}, onNew = {}, onSettings = {},
+                            onInbox = {}, inboxCount = 0, showTodos = false, shadedPlace = shadedPlace)
+                    }
+                }
+            }
+        }
+        // Active recent chat starts open; tapping Recent collapses it immediately and persists recentFolded = true.
+        rule.onNodeWithText("整理收件箱").assertExists()
+        rule.onNodeWithText("最近").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("整理收件箱").assertDoesNotExist()
+        assertTrue(SidebarFoldStore(context).recentFolded)
+
+        // Switching away and back to an active recent chat temporarily holds Recent open without clearing persisted fold.
+        rule.runOnIdle { active = SessionKey("hub", "main") }
+        rule.waitForIdle()
+        rule.onNodeWithText("整理收件箱").assertDoesNotExist()
+        rule.runOnIdle { active = SessionKey("hub", "r1") }
+        rule.waitForIdle()
+        rule.onNodeWithText("整理收件箱").assertExists()
+        assertTrue(SidebarFoldStore(context).recentFolded)
+
+        // Navigating to a place page (shadeConversations == false) with stale active restores stored fold.
+        rule.runOnIdle { shadedPlace = AssistantSidebarShade.Inbox }
+        rule.waitForIdle()
+        rule.onNodeWithText("整理收件箱").assertDoesNotExist()
+    }
 }

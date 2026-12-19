@@ -31,7 +31,7 @@ import java.time.Instant
 object ShortcutText {
     /** The authoritative request that has been waiting longest (docs/apple/intents.md "Selection rules"). */
     fun pending(interactions: List<Interaction>): Interaction? =
-        interactions.filterNot { it.isDisplayMirror }.minByOrNull { parseTime(it.createdAt) ?: Instant.MAX }
+        interactions.filterNot { it.isDisplayMirror || it.isSupervisorHeld }.minByOrNull { parseTime(it.createdAt) ?: Instant.MAX }
 
     /**
      * What saying yes sends, or null when the request needs the app (a question, a terminal dialog). The launcher entry

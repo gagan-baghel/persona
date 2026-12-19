@@ -8,7 +8,7 @@
   "too_large": "图片太大了，请用小于 {mb} MB 的图片",
   "too_many_pixels": "图片像素太多了，请换一张小一点的",
   "too_many": "已经上传了 {max} 个形象，请先删掉一个",
-  "not_found": "这个形象已经不在 hub 上了",
+  "not_found": "这个形象已经不在 Persona 服务器上了",
   "not_uploaded": "这里只能修改或删除用上传的图片做的形象",
   "bad_state": "不认识的形象状态",
   "bad_color": "请使用自动配色或 #RRGGBB 颜色",

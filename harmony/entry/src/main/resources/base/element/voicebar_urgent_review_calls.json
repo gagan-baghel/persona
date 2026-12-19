@@ -1,0 +1,672 @@
+{
+  "string": [
+    {
+      "name": "call_return_pill_hint",
+      "value": "Returns to the active call"
+    },
+    {
+      "name": "call_live_elsewhere",
+      "value": "Active call on {device}"
+    },
+    {
+      "name": "call_live_other_device",
+      "value": "another device"
+    },
+    {
+      "name": "voicebar_orb_label",
+      "value": "Voice status"
+    },
+    {
+      "name": "voicebar_interrupt_speech",
+      "value": "Interrupt speech"
+    },
+    {
+      "name": "voicebar_status_connecting",
+      "value": "Connecting…"
+    },
+    {
+      "name": "voicebar_status_reconnecting",
+      "value": "Reconnecting…"
+    },
+    {
+      "name": "voicebar_status_resuming",
+      "value": "Resuming…"
+    },
+    {
+      "name": "voicebar_status_paused",
+      "value": "Voice Paused"
+    },
+    {
+      "name": "voicebar_status_on_hold",
+      "value": "On Hold"
+    },
+    {
+      "name": "voicebar_status_speaking",
+      "value": "Speaking"
+    },
+    {
+      "name": "voicebar_status_hearing",
+      "value": "Hearing you"
+    },
+    {
+      "name": "voicebar_status_listening",
+      "value": "Listening"
+    },
+    {
+      "name": "voicebar_status_muted",
+      "value": "Muted"
+    },
+    {
+      "name": "voicebar_status_tool",
+      "value": "{tool}…"
+    },
+    {
+      "name": "voicebar_status_ended",
+      "value": "Voice Ended"
+    },
+    {
+      "name": "voicebar_line_ready",
+      "value": "Just speak; it goes to {label}"
+    },
+    {
+      "name": "voicebar_line_muted",
+      "value": "Muted; results and questions are still read aloud"
+    },
+    {
+      "name": "voicebar_line_held",
+      "value": "The call is on hold; nothing you say is sent"
+    },
+    {
+      "name": "voicebar_line_asking",
+      "value": "{label} is asking you; just say your answer"
+    },
+    {
+      "name": "voicebar_line_needs_tap",
+      "value": "Needs a tap from you"
+    },
+    {
+      "name": "voicebar_line_paused",
+      "value": "Waiting for {label} · Speak to resume"
+    },
+    {
+      "name": "voicebar_line_handing",
+      "value": "Handing it to {label}…"
+    },
+    {
+      "name": "voicebar_line_waiting",
+      "value": "{label} is waiting on something else"
+    },
+    {
+      "name": "voicebar_line_working",
+      "value": "{label} is working"
+    },
+    {
+      "name": "voicebar_line_working_activity",
+      "value": "{label} {activity}"
+    },
+    {
+      "name": "voicebar_line_background_work",
+      "value": "{label} answered; work continues in the background"
+    },
+    {
+      "name": "voicebar_line_offline",
+      "value": "This computer is offline; what you say cannot be sent"
+    },
+    {
+      "name": "voicebar_line_text_not_sent",
+      "value": "The voice connection dropped. Your message was not sent."
+    },
+    {
+      "name": "voicebar_line_unknown",
+      "value": "Not sure it was sent; check the chat"
+    },
+    {
+      "name": "voicebar_line_failed",
+      "value": "Could not hand it to {label}"
+    },
+    {
+      "name": "voicebar_line_input_draft",
+      "value": "{label} input box on the computer has unsent text"
+    },
+    {
+      "name": "voicebar_line_input_draft_quoted",
+      "value": "{label} input box has unsent text: “{quote}”"
+    },
+    {
+      "name": "voicebar_line_dialog_open_plan",
+      "value": "{label} is waiting on its plan; this was not sent"
+    },
+    {
+      "name": "voicebar_line_dialog_open",
+      "value": "{label} is waiting for you to handle the card above"
+    },
+    {
+      "name": "voicebar_line_unprompted",
+      "value": "Did not hear you ask for this just now, so it was not sent"
+    },
+    {
+      "name": "voicebar_line_unprompted_quoted",
+      "value": "Held back until confirmed: “{quote}”"
+    },
+    {
+      "name": "voicebar_line_on_screen",
+      "value": "Approve it by tapping on screen"
+    },
+    {
+      "name": "voicebar_line_empty",
+      "value": "Did not catch that; say it again"
+    },
+    {
+      "name": "voicebar_line_open_elsewhere",
+      "value": "This chat is open elsewhere; it cannot be sent"
+    },
+    {
+      "name": "voicebar_line_engine_missing",
+      "value": "{label} engine is not installed on that computer"
+    },
+    {
+      "name": "voicebar_line_runtime_away",
+      "value": "{label} is offline right now; it cannot be sent"
+    },
+    {
+      "name": "voicebar_line_not_sent",
+      "value": "This was not sent"
+    },
+    {
+      "name": "voicebar_action_stop_agent",
+      "value": "Stop {label}"
+    },
+    {
+      "name": "voicebar_action_resend",
+      "value": "Resend"
+    },
+    {
+      "name": "voicebar_action_clear_and_send",
+      "value": "Clear and Send"
+    },
+    {
+      "name": "voicebar_action_send_anyway",
+      "value": "Send Anyway"
+    },
+    {
+      "name": "voicebar_action_return_plan",
+      "value": "Send Back as Feedback"
+    },
+    {
+      "name": "voicebar_action_dismiss",
+      "value": "Never Mind"
+    },
+    {
+      "name": "voicebar_type_a_line",
+      "value": "Type a Line"
+    },
+    {
+      "name": "voicebar_type_placeholder",
+      "value": "Type what to say to voice…"
+    },
+    {
+      "name": "voicebar_all_captions",
+      "value": "All Captions"
+    },
+    {
+      "name": "voicebar_captions_title",
+      "value": "Live Captions"
+    },
+    {
+      "name": "voicebar_timbre_menu",
+      "value": "Voice: {name}"
+    },
+    {
+      "name": "voicebar_timbre_title",
+      "value": "Voice Timbre"
+    },
+    {
+      "name": "voicebar_timbre_default",
+      "value": "Default"
+    },
+    {
+      "name": "voicebar_timbre_loading",
+      "value": "Loading voices…"
+    },
+    {
+      "name": "voicebar_timbre_failed",
+      "value": "Could not load voices"
+    },
+    {
+      "name": "voicebar_timbre_empty",
+      "value": "No custom voices for this model"
+    },
+    {
+      "name": "urgent_call_badge",
+      "value": "Urgent Call"
+    },
+    {
+      "name": "urgent_call_default_caller",
+      "value": "Persona Urgent Call"
+    },
+    {
+      "name": "urgent_call_ring_prefix",
+      "value": "Urgent: {title}"
+    },
+    {
+      "name": "urgent_call_answer",
+      "value": "Answer"
+    },
+    {
+      "name": "urgent_call_decline",
+      "value": "Decline"
+    },
+    {
+      "name": "urgent_call_minimize",
+      "value": "Minimize"
+    },
+    {
+      "name": "urgent_call_why_header",
+      "value": "Why Persona called"
+    },
+    {
+      "name": "urgent_call_inapp_fallback_note",
+      "value": "Answered inside Persona when system Call UI is unavailable."
+    },
+    {
+      "name": "urgent_call_state_ringing",
+      "value": "Incoming call…"
+    },
+    {
+      "name": "urgent_call_state_speaking",
+      "value": "Persona is speaking"
+    },
+    {
+      "name": "urgent_call_state_listening",
+      "value": "Listening"
+    },
+    {
+      "name": "urgent_call_state_confirming",
+      "value": "Waiting for “confirm”"
+    },
+    {
+      "name": "urgent_call_state_ended",
+      "value": "Call ended"
+    },
+    {
+      "name": "urgent_call_confirm_banner",
+      "value": "You chose: {choice}"
+    },
+    {
+      "name": "urgent_call_confirm_hint",
+      "value": "Say “confirm” or tap Confirm to execute this decision."
+    },
+    {
+      "name": "urgent_call_confirm_prompt",
+      "value": "You chose: {choice}. Say confirm to go ahead."
+    },
+    {
+      "name": "urgent_call_confirm_input_placeholder",
+      "value": "Say or type “confirm” or “cancel”…"
+    },
+    {
+      "name": "urgent_call_reply_placeholder",
+      "value": "Speak or type an instruction…"
+    },
+    {
+      "name": "urgent_call_cancelled_prompt",
+      "value": "Okay, I did not do it. What would you like instead?"
+    },
+    {
+      "name": "urgent_call_done_prompt",
+      "value": "Done. Anything else?"
+    },
+    {
+      "name": "urgent_call_forwarded_prompt",
+      "value": "Got it, I passed that on. Anything else?"
+    },
+    {
+      "name": "urgent_call_goodbye_prompt",
+      "value": "Okay. I will take it from here. Goodbye."
+    },
+    {
+      "name": "urgent_call_time_up",
+      "value": "That is our time, so I will stop here. Goodbye."
+    },
+    {
+      "name": "urgent_call_intro_title",
+      "value": "This is Persona, calling about: {title}."
+    },
+    {
+      "name": "urgent_call_intro_approve_hint",
+      "value": "Say approve or reject."
+    },
+    {
+      "name": "urgent_call_intro_open_prompt",
+      "value": "What would you like to do?"
+    },
+    {
+      "name": "urgent_call_speak",
+      "value": "Speak"
+    },
+    {
+      "name": "urgent_call_speaker",
+      "value": "Speaker"
+    },
+    {
+      "name": "urgent_call_hold",
+      "value": "Hold"
+    },
+    {
+      "name": "urgent_call_resume",
+      "value": "Resume"
+    },
+    {
+      "name": "weekly_review_title",
+      "value": "Weekly Review"
+    },
+    {
+      "name": "weekly_review_subtitle",
+      "value": "Slides, meeting call, and schedule"
+    },
+    {
+      "name": "weekly_review_call_title",
+      "value": "Weekly Review Meeting"
+    },
+    {
+      "name": "weekly_review_tab_walkthrough",
+      "value": "Slides"
+    },
+    {
+      "name": "weekly_review_tab_history",
+      "value": "Reviews"
+    },
+    {
+      "name": "weekly_review_tab_settings",
+      "value": "Settings"
+    },
+    {
+      "name": "weekly_review_unsupported",
+      "value": "Weekly Review module is not enabled on this Hub."
+    },
+    {
+      "name": "weekly_review_empty",
+      "value": "No weekly review prepared yet."
+    },
+    {
+      "name": "weekly_review_prepare_now",
+      "value": "Prepare Review Now"
+    },
+    {
+      "name": "weekly_review_preparing",
+      "value": "Preparing weekly review…"
+    },
+    {
+      "name": "weekly_review_failed",
+      "value": "Could not prepare this weekly review."
+    },
+    {
+      "name": "weekly_review_state_preparing",
+      "value": "Preparing"
+    },
+    {
+      "name": "weekly_review_state_ready",
+      "value": "Ready"
+    },
+    {
+      "name": "weekly_review_state_failed",
+      "value": "Failed"
+    },
+    {
+      "name": "weekly_review_state_unknown",
+      "value": "Unknown"
+    },
+    {
+      "name": "weekly_review_kind_summary",
+      "value": "Summary"
+    },
+    {
+      "name": "weekly_review_kind_highlights",
+      "value": "Highlights"
+    },
+    {
+      "name": "weekly_review_kind_done",
+      "value": "Done"
+    },
+    {
+      "name": "weekly_review_kind_stuck",
+      "value": "Stuck"
+    },
+    {
+      "name": "weekly_review_kind_effort",
+      "value": "Effort"
+    },
+    {
+      "name": "weekly_review_kind_rhythm",
+      "value": "Rhythm"
+    },
+    {
+      "name": "weekly_review_kind_next",
+      "value": "Next Week"
+    },
+    {
+      "name": "weekly_review_kind_sources",
+      "value": "Sources"
+    },
+    {
+      "name": "weekly_review_kind_unknown",
+      "value": "Page"
+    },
+    {
+      "name": "weekly_review_unit_todos",
+      "value": "to-dos"
+    },
+    {
+      "name": "weekly_review_unit_messages",
+      "value": "messages"
+    },
+    {
+      "name": "weekly_review_play_voice",
+      "value": "Start Voice Walkthrough"
+    },
+    {
+      "name": "weekly_review_pause_voice",
+      "value": "Pause Voice"
+    },
+    {
+      "name": "weekly_review_cmd_back",
+      "value": "Previous slide"
+    },
+    {
+      "name": "weekly_review_cmd_again",
+      "value": "Repeat slide"
+    },
+    {
+      "name": "weekly_review_cmd_next",
+      "value": "Next slide"
+    },
+    {
+      "name": "weekly_review_voice_cmd_hint",
+      "value": "Voice command"
+    },
+    {
+      "name": "weekly_review_command_placeholder",
+      "value": "Say next/back/again/stop or ask a question…"
+    },
+    {
+      "name": "weekly_review_detour_label",
+      "value": "Question: {q}"
+    },
+    {
+      "name": "weekly_review_detour_checking",
+      "value": "Let me check…"
+    },
+    {
+      "name": "weekly_review_detour_demo_reply",
+      "value": "In {title}: noted your question “{question}”. Ready to continue whenever you say next."
+    },
+    {
+      "name": "weekly_review_detour_sent_reply",
+      "value": "Sent your question to the review conversation; let us continue the slides."
+    },
+    {
+      "name": "weekly_review_detour_failed",
+      "value": "Could not reach the conversation right now; let us go on."
+    },
+    {
+      "name": "weekly_review_walk_goodbye",
+      "value": "Okay, we will stop here. Your review stays in Weekly Review. Goodbye."
+    },
+    {
+      "name": "weekly_review_meeting_title",
+      "value": "Review Meeting"
+    },
+    {
+      "name": "weekly_review_meeting_offered",
+      "value": "Pick a time"
+    },
+    {
+      "name": "weekly_review_meeting_booked",
+      "value": "Booked"
+    },
+    {
+      "name": "weekly_review_meeting_document",
+      "value": "Document only"
+    },
+    {
+      "name": "weekly_review_meeting_skipped",
+      "value": "Skipped"
+    },
+    {
+      "name": "weekly_review_meeting_unknown",
+      "value": "Updated"
+    },
+    {
+      "name": "weekly_review_meeting_booked_at",
+      "value": "Scheduled for {time}"
+    },
+    {
+      "name": "weekly_review_call_me_now",
+      "value": "Call Me Now"
+    },
+    {
+      "name": "weekly_review_choice_document",
+      "value": "Document Only"
+    },
+    {
+      "name": "weekly_review_choice_skip",
+      "value": "Skip This Week"
+    },
+    {
+      "name": "weekly_review_err_call_on",
+      "value": "A weekly review call is already ringing or active."
+    },
+    {
+      "name": "weekly_review_err_call_quiet",
+      "value": "Cannot ring during quiet hours."
+    },
+    {
+      "name": "weekly_review_err_slot_gone",
+      "value": "That time slot is no longer free; updated available times."
+    },
+    {
+      "name": "weekly_review_err_not_ready",
+      "value": "This weekly review is not ready for a meeting yet."
+    },
+    {
+      "name": "weekly_review_err_not_booked",
+      "value": "Book a meeting time first before starting the call."
+    },
+    {
+      "name": "weekly_review_err_call_unavailable",
+      "value": "No device is available to take the review call right now."
+    },
+    {
+      "name": "weekly_review_err_conflict",
+      "value": "Could not update the meeting right now."
+    },
+    {
+      "name": "weekly_review_err_not_found",
+      "value": "Weekly review was not found."
+    },
+    {
+      "name": "weekly_review_settings_enabled",
+      "value": "Auto-prepare each week"
+    },
+    {
+      "name": "weekly_review_settings_enabled_hint",
+      "value": "Prepare slides automatically on your chosen day and time."
+    },
+    {
+      "name": "weekly_review_settings_weekday",
+      "value": "Day of week"
+    },
+    {
+      "name": "weekly_review_settings_time",
+      "value": "Local time (HH:MM)"
+    },
+    {
+      "name": "weekly_review_settings_call_mode",
+      "value": "At meeting time"
+    },
+    {
+      "name": "weekly_review_call_mode_ring",
+      "value": "Ring phone"
+    },
+    {
+      "name": "weekly_review_call_mode_notify",
+      "value": "Notification only"
+    },
+    {
+      "name": "weekly_review_settings_sources",
+      "value": "Sources included"
+    },
+    {
+      "name": "weekly_review_source_todos",
+      "value": "To-Dos"
+    },
+    {
+      "name": "weekly_review_source_assistant",
+      "value": "Assistant activity"
+    },
+    {
+      "name": "weekly_review_source_conversations",
+      "value": "Conversations"
+    },
+    {
+      "name": "weekly_review_source_agents",
+      "value": "Agents"
+    },
+    {
+      "name": "weekly_review_source_chats",
+      "value": "Chats & Mail"
+    },
+    {
+      "name": "weekly_review_source_knowledge",
+      "value": "Knowledge Base"
+    },
+    {
+      "name": "weekly_review_day_1",
+      "value": "Mon"
+    },
+    {
+      "name": "weekly_review_day_2",
+      "value": "Tue"
+    },
+    {
+      "name": "weekly_review_day_3",
+      "value": "Wed"
+    },
+    {
+      "name": "weekly_review_day_4",
+      "value": "Thu"
+    },
+    {
+      "name": "weekly_review_day_5",
+      "value": "Fri"
+    },
+    {
+      "name": "weekly_review_day_6",
+      "value": "Sat"
+    },
+    {
+      "name": "weekly_review_day_7",
+      "value": "Sun"
+    }
+  ]
+}

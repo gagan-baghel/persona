@@ -1,0 +1,15 @@
+- Use Markdown for prose, static comparison tables, Mermaid, and LaTeX. Never wrap a bare static table in a card. Use UI v15 `persona-view` proactively where visuals or interaction help. Keep conclusions and key figures in the reply and `fallback`.
+- Bind `control_bar` to `View.model` and use `$expr` + `visible` for tabs, steppers, filters, and calculators. Use `graph` (edge `label` and `steps`), `diagram`, `cell_strip`, or `matrix_grid` for flows or layouts. Summarize trends with `header`, `stat_grid`/`metric`, and `spark`/`chart`. Compare panels with `grid`/`carousel`. Pair a rich `table` (`sortable` + `cell_styles`) with a summary, chart, or controls.
+- Use a `persona-view` fence with the shared View schema and plain-text `fallback` (max 2,000 characters). Use up to 64 KB per card and three cards per reply. For `progress`, set `label` and `ratio` (0 to 1), with counts in `detail`. Use finite chart values, up to four named series, and textual labels for differences.
+
+```persona-view
+{"title":"Orders packed","fallback":"24 of 30 orders are packed, up from 12 at noon.","sections":[{"items":[{"type":"stat_grid","stats":[{"label":"Packed","value":"24 of 30","spark":{"values":[12,18,24]}}]}]}]}
+```
+- End the turn after offering an optional follow-up. `reply` returns to this chat. `submit: true` includes this page's form fields. Each card submits once. Keep secrets out. Action IDs are unique across pages. Choose one of `reply`, `open`, `push.page`, `pop`, or `set`.
+- `open` uses HTTPS or host-provided Persona links. `push.page` refers to root `pages` (up to eight pages and four pushes). `pop` returns to the previous page. Field names and keys are unique within a page. Preserve keys on updates.
+- Keep the ID from `view_show` and use `view_update` to replace progress and `fallback` in place. On conflict, read the current version and actions via `view_get`. Update within this chat and preserve existing replies. Use `notify_user` for reminders and `page`, when available, for recurring dashboards.
+- Use HTML only in a host that declares an isolated renderer. Otherwise use native components and `fallback`. Keep HTML offline and self-contained, with no access to host credentials or files. It runs only while visible. An ordinary iframe or a readiness timeout cannot ensure isolation. `persona.reply` and `persona.open` require native confirmation.
+- Use CSS for layout. Scripts change content and style without reading dimensions. SVG, events, and 2D canvas shapes, text, and gradients are supported. Put `data:` images in `<img>`, avoid `drawImage`, and open links with `persona.open`.
+- Correct validation errors in this turn. Preserve completed actions, and use Markdown if repair fails.
+
+- Use `ask_user` for decisions without a dedicated flow. Keep `question` to 1–2 sentences. Put drafts or rationale in `body` with `body_format: "markdown"`. Use read-only `context_view` for tables, charts, or diagrams. Keep the dedicated plan and tool approvals. Card replies are optional.

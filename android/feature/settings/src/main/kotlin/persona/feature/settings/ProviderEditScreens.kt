@@ -2,6 +2,7 @@ package persona.feature.settings
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -36,15 +37,43 @@ internal fun scopeSummaryText(v: HubLauncher, machines: List<Machine>): String {
 /** The models picked (the default tagged), the rest of what the gateway serves to pick, and "Add" by id. */
 internal fun LazyListScope.modelsSection(
     state: NewProviderState, editable: Boolean, onEdit: (NewProviderDraft) -> Unit, newModel: String, onNewModel: (String) -> Unit,
+    modelQuery: String = "", onModelQuery: (String) -> Unit = {},
 ) {
     val draft = state.draft
+    val catalog = state.existing?.catalogModels.orEmpty()
     val found = state.found?.models.orEmpty()
-    val rows = draft.models + found.filter { f -> draft.models.none { it.id == f.id } }
-    item("models-header") { JSectionHeader(stringResource(R.string.settings_pedit_models), Modifier.padding(top = Tokens.Space.m), count = draft.models.size.takeIf { it > 0 }) }
-    rows.forEachIndexed { index, m ->
-        item("pick-model-${m.id}") {
-            val picked = draft.models.any { it.id == m.id }
-            JGroupItem(GroupPosition.of(index, rows.size)) {
+    val rows = providerModelRows(draft, catalog, found)
+    val pickedIds = draft.models.mapTo(HashSet()) { it.id }
+    val showFilter = catalog.isNotEmpty() || rows.size > ModelFilterThreshold || modelQuery.isNotEmpty()
+    val shown = if (showFilter) filterProviderModels(rows, modelQuery) else rows
+    val checkedCount = rows.count { it.id in pickedIds }
+    val showSelectedOfTotal = catalog.isNotEmpty() || rows.size > checkedCount
+    item("models-header") {
+        JSectionHeader(
+            stringResource(R.string.settings_pedit_models),
+            Modifier.padding(top = Tokens.Space.m),
+            count = checkedCount.takeIf { it > 0 && !showSelectedOfTotal },
+            trailing = if (showSelectedOfTotal) stringResource(R.string.settings_pedit_models_selected, checkedCount, rows.size) else null,
+        )
+    }
+    if (showFilter) {
+        item("models-filter") {
+            JSearchField(
+                modelQuery,
+                onModelQuery,
+                stringResource(R.string.settings_pedit_filter_models),
+                Modifier.fillMaxWidth().padding(bottom = Tokens.Space.s),
+            )
+        }
+    }
+    if (showFilter && modelQuery.isNotBlank() && shown.isEmpty()) {
+        item("models-filter-none") {
+            SettingsCaption(stringResource(R.string.settings_pedit_filter_models_none), Modifier.padding(horizontal = rowPadding, vertical = Tokens.Space.s))
+        }
+    } else {
+        itemsIndexed(shown, key = { _, m -> "pick-model-${m.id}" }) { index, m ->
+            val picked = m.id in pickedIds
+            JGroupItem(GroupPosition.of(index, shown.size)) {
                 JRow(m.label, subtitle = modelDetail(m), chevron = false, enabled = editable, role = Role.Checkbox,
                     onClick = { onEdit(draft.toggleModel(m)) },
                     trailing = {
@@ -60,7 +89,7 @@ internal fun LazyListScope.modelsSection(
         Row(Modifier.fillMaxWidth().padding(top = Tokens.Space.s), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
             JTextField(newModel, onNewModel, Modifier.weight(1f), placeholder = stringResource(R.string.settings_pedit_add_model), singleLine = true, enabled = editable)
             JButton(stringResource(R.string.settings_pedit_add), {
-                onEdit(draft.addModel(newModel, found)); onNewModel("")
+                onEdit(draft.addModel(newModel, rows)); onNewModel("")
             }, kind = JButtonKind.Secondary, size = JButtonSize.Small, enabled = editable && newModel.isNotBlank())
         }
     }
@@ -75,12 +104,8 @@ private fun modelDetail(m: PresetModel): String? = listOfNotNull(
     m.efforts?.takeIf { it.isNotEmpty() }?.joinToString("/"),
 ).joinToString(" · ").ifEmpty { null }
 
-/** 200000 -> "200K", 1000000 -> "1M". */
-internal fun tokensText(n: Int): String = when {
-    n >= 1_000_000 && n % 1_000_000 == 0 -> "${n / 1_000_000}M"
-    n >= 1_000 && n % 1_000 == 0 -> "${n / 1_000}K"
-    else -> n.toString()
-}
+/** A model's context window is a token count. */
+internal fun tokensText(n: Int): String = persona.core.contracts.TokenFormat.count(n.toLong())
 
 /** A thinking level's words. */
 @Composable

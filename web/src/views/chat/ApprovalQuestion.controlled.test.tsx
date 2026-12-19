@@ -60,6 +60,7 @@ afterEach(() => {
 describe("ApprovalQuestion with controlled callbacks", () => {
   it("rejects blank and over-limit text and respects the external busy state", async () => {
     await mount({ onSubmitQuestion: vi.fn() });
+    expect(Array.from(area().closest("[data-approval-question]")!.classList)).toEqual(expect.arrayContaining(["dark:border", "dark:border-line"]));
     expect(send().disabled).toBe(true);
     await type("   ");
     expect(send().disabled).toBe(true);

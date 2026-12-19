@@ -7,18 +7,25 @@ import { t } from "../i18n";
 import { api, ApiError, enc, errorText } from "./api";
 import { ago } from "./format";
 import { BUILTIN_MANAGER, chooseManager, chosenManager, clearConfirmedDefault, notePickedName, noteShownIdentity, onManagerChoice, setRosterDefault, settleRosterDefault, shownManager } from "./manager-choice";
-import { onHubEvent, syncCountsRoster } from "./store";
+import { getState, onHubEvent, syncConversationFeatures, syncCountsRoster } from "./store";
+import type { Machine } from "./types";
 
 export interface Manager {
   id: string;
   name: string;
   online: boolean;
+  main?: string;
+  main_machine_id?: string;
+  module_features?: string[];
+  assistant_segments?: boolean;
+  assistant_direction_clear?: boolean;
+  assistant_new_segment?: boolean;
   default?: boolean;
   /** The assistant the hub runs itself. */
   builtin?: boolean;
   /** The built-in one only: the user asked to keep it out of the switcher while it is not used (#9055). */
   hide?: boolean;
-  /** That is in effect (not the default, no computer): the switcher leaves it out. An older hub says neither. */
+  /** In effect while the built-in is outside the default role, owns no computer and reports nothing in Needs you. */
   hidden?: boolean;
   host?: string;
   /** Host machine's stable UID, when reported by newer managers/hubs (#14963). */
@@ -40,13 +47,35 @@ export interface Manager {
   pending_restart?: boolean;
   /** This connected assistant publishes a canonical counts view. Absent on older assistants. */
   counts_view?: boolean;
-  /** Its open inbox items that need the user (the inbox page's badge). Absent: not known (offline, installing, an
+  /** This connected assistant supports reading a conversation's feed from its newest end. */
+  feed_tail?: boolean;
+  /** Open inbox items that need the user, including read ones. Absent: not known (offline, installing, an
    *  older hub), counted as none. The hub pushes `managers` when it changes. */
   inbox_needs_you?: number;
+  /** Unread open Needs you items only. Older peers omit this rather than reporting zero. */
+  inbox_unread_needs_you?: number;
+  /** False excludes any open item handed to a conversation. Absence is unknown. */
+  inbox_has_open_handoffs?: boolean;
   /** The hub and this connected assistant support their own extension information-access settings. */
   extension_info_access_scoped?: boolean;
   /** The connected assistant advertises the read-only Integrations settings projection. */
   integrations_projection_v1?: boolean;
+  /** The connected assistant advertises the unified Capabilities catalog and detail API (#28451). */
+  capabilities_catalog_v1?: boolean;
+  /** The connected assistant advertises the Core Task Kernel read contract (#19908). */
+  tasks_contracts_v1?: boolean;
+  /** The connected assistant advertises the Core Task Kernel write routes (#19908). */
+  tasks_write_routes_v1?: boolean;
+  /** The connected assistant serves decision deferral and restore through Core Tasks. */
+  tasks_decision_later_v1?: boolean;
+  /** The connected assistant advertises the Task Kernel's Inbox commands (#22810). */
+  tasks_inbox_v1?: boolean;
+  /** The connected assistant's Task list takes `q`, searching every task's title and notes (#25604). */
+  tasks_search_v1?: boolean;
+  /** The connected assistant serves paged conversation rounds at `GET /api/v1/tasks/{id}/rounds` (#34745, W2-S3). */
+  tasks_rounds_v1?: boolean;
+  /** The connected assistant advertises the optional UI placements contract (#28869). */
+  ui_placements_v1?: boolean;
 }
 
 export interface ManagerList {
@@ -54,6 +83,13 @@ export interface ManagerList {
   default: string;
   /** Matching bot identities across managers, without exposing account identifiers or secrets. */
   bot_conflicts?: BotConflict[];
+}
+
+/** The main conversation hint from the current manager's online roster row. */
+export function rosterMain(roster: ManagerList | null, page: string): { sessionID: string; machineID: string } | null {
+  const manager = roster?.managers.find((m) => m.id === (page || roster.default));
+  if (!manager?.online || !manager.main || !manager.main_machine_id) return null;
+  return { sessionID: manager.main, machineID: manager.main_machine_id };
 }
 
 export interface BotConflict {
@@ -128,9 +164,9 @@ export function deployText(m: Pick<Manager, "builtin" | "deploy">): string {
 }
 
 /** Where it runs: host · OS · how. Empty for one not installed yet. */
-export function whereText(m: Manager): string {
+export function whereText(m: Manager, machines?: readonly Machine[]): string {
   const os = m.os ? (OS[m.os] ?? m.os) : "";
-  return [m.host, os, deployText(m)].filter(Boolean).join(" · ");
+  return [managerHostName(m, machines), os, deployText(m)].filter(Boolean).join(" · ");
 }
 
 /** Minutes the install code has left (to the nearest, at least 1 while it lasts: a fresh code says 10), 0 once it ran out. */
@@ -207,10 +243,12 @@ export function loadRoster(): Promise<void> {
     });
     return rosterAgain;
   }
+  const features = getState().features;
   rosterLoad = listManagers()
     .then((r) => {
       rosterRetries = 0;
       setRoster({ managers: r.managers ?? [], default: r.default || BUILTIN_MANAGER });
+      syncConversationFeatures(features, r.managers?.find((m) => m.id === r.default));
     })
     .catch(rosterFailed)
     .finally(() => void (rosterLoad = null));
@@ -244,6 +282,11 @@ function rosterFailed(e: unknown) {
 /** The roster as last read, or null until (and unless) the hub has one; for code outside React (useRoster in a view). */
 export function currentRoster(): ManagerList | null {
   return roster;
+}
+
+/** The initial roster read, if already started. Joining it does not queue another read. */
+export function initialRosterRead(): Promise<void> | null {
+  return roster ? null : rosterLoad;
 }
 
 /** Forgets the roster and any read waiting to be tried again (tests). */
@@ -301,10 +344,15 @@ export function watchRoster() {
   void loadRoster();
 }
 
-export function subscribeRoster(l: () => void) {
-  watchRoster();
+/** Observes roster updates without starting a read. */
+export function onRoster(l: () => void) {
   rosterListeners.add(l);
   return () => void rosterListeners.delete(l);
+}
+
+export function subscribeRoster(l: () => void) {
+  watchRoster();
+  return onRoster(l);
 }
 
 /** The roster, or null until (and unless) the hub has one. */
@@ -317,13 +365,18 @@ export function installedManagers(list: ManagerList): Manager[] {
   return list.managers.filter((m) => !m.installing);
 }
 
-/** The installed managers the switcher lists, in its order: a hidden one (the built-in, kept out while it is not used,
- *  #9055) is left out. It still counts as installed: scoping, badges and the Default tag go by `managerOrder`. */
+/** The installed managers the switcher lists, in order. A hidden built-in still counts as installed for the Default
+ *  tag and ownership of data such as Inbox items and to-dos. */
 export function switcherManagers(list: ManagerList): Manager[] {
   return managerOrder(list).filter((m) => !m.hidden);
 }
 
-/** Whether there is more than one manager: only then do the pages switch and group by manager. */
+/** Whether the switcher lists more than one installed assistant. */
+export function switcherShowsSeveral(list: ManagerList | null): list is ManagerList {
+  return !!list && switcherManagers(list).length > 1;
+}
+
+/** Whether there is more than one installed manager, including a hidden built-in. */
 export function multiManager(list: ManagerList | null): list is ManagerList {
   return !!list && installedManagers(list).length > 1;
 }
@@ -360,28 +413,24 @@ export function ownerIn(list: ManagerList, id: string | undefined): string {
 
 // ── the switcher (the sidebar's head): each assistant's avatar, line and count ──
 
-/** An assistant's avatar color (the same rule on every client): the default one is the AI purple, any other the hue
- *  its id's UTF-8 bytes add up to, of five. A CSS color: a token of the stylesheet, light and dark. */
+/** A non-default assistant's avatar color, assigned from its ID the same way on every client. */
 export const AVATAR_HUES = ["blue", "green", "orange", "pink", "indigo"] as const;
 
-export function avatarColor(id: string, isDefault: boolean): string {
-  if (isDefault) return "var(--ai)";
-  let sum = 0;
-  for (const b of new TextEncoder().encode(id)) sum += b;
+export function avatarColor(id: string): string {
+  const sum = new TextEncoder().encode(id).reduce((total, byte) => total + byte, 0);
   return `var(--hue-${AVATAR_HUES[sum % AVATAR_HUES.length]})`;
 }
 
 /** The letter on an assistant's avatar: its name's first character (a whole emoji or accented letter), upper case. */
 export function avatarInitial(name: string): string {
-  const first = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(name.trim())][0]?.segment ?? "";
-  return first.toLocaleUpperCase();
+  return new Intl.Segmenter().segment(name.trim()).containing(0)?.segment.toLocaleUpperCase() ?? "";
 }
 
 /** The line under an assistant's name in the switcher: "Online · <computer>", "Offline · last synced …", or
  *  "Installing · code expires in n minutes". */
-export function switcherLine(m: Manager, now = Date.now()): string {
+export function switcherLine(m: Manager, now = Date.now(), hostName = m.host): string {
   const status = statusLine(m, now).text;
-  return m.online && !m.installing && m.host ? `${status} · ${m.host}` : status;
+  return m.online && !m.installing && hostName ? `${status} · ${hostName}` : status;
 }
 
 /** The current assistant's record: the one picked, else the default's; null without a roster. */
@@ -401,6 +450,22 @@ export function managerHostMatch(manager: Manager, machine: HostMachine): "uid" 
   const managerHost = normHost(manager.host);
   const machineHost = normHost(machine.hostname) || normHost(machine.host) || normHost(machine.id);
   return managerHost && managerHost === machineHost ? "host" : undefined;
+}
+
+/** Prefer the stable UID even when a legacy host-name match appears earlier in the list. */
+export function managerHostMachine(m: Manager, machines: readonly Machine[] = []): Machine | undefined {
+  let legacyHost: Machine | undefined;
+  for (const machine of machines) {
+    if (machine.trust === "pending") continue;
+    const match = managerHostMatch(m, machine);
+    if (match === "uid") return machine;
+    if (match === "host") legacyHost ??= machine;
+  }
+  return legacyHost;
+}
+
+export function managerHostName(m: Manager, machines?: readonly Machine[]): string | undefined {
+  return managerHostMachine(m, machines)?.name?.trim() || m.host;
 }
 
 /** Installed managers hosted on `machine`, in display order (default first). Matches by `machine_uid` when both carry

@@ -14,6 +14,7 @@ final class InboxSuggestionModel {
     private(set) var error: String?
 
     private let itemID: String
+    private let senderScope: () -> String
     private let send: (String, InboxSuggestionBody) async throws -> InboxItem
     private let retrying: ((String) async throws -> InboxItem)?
     private let apply: (InboxItem) -> Void
@@ -21,9 +22,11 @@ final class InboxSuggestionModel {
     /// `send` posts to the hub (`APIClient.inboxSuggestion`); `retry` asks it to retry failed handling
     /// (`APIClient.retryInbox`; nil: Try Again says "Please try again." through `send`); `apply` puts the item it answers
     /// into the list.
-    init(itemID: String, send: @escaping (String, InboxSuggestionBody) async throws -> InboxItem,
+    init(itemID: String, senderScope: @escaping () -> String = { "" },
+         send: @escaping (String, InboxSuggestionBody) async throws -> InboxItem,
          retry: ((String) async throws -> InboxItem)? = nil, apply: @escaping (InboxItem) -> Void) {
         self.itemID = itemID
+        self.senderScope = senderScope
         self.send = send
         self.retrying = retry
         self.apply = apply
@@ -36,16 +39,18 @@ final class InboxSuggestionModel {
             guard let api = AppModel.shared.api?.manager(AppModel.shared.itemManager(manager)) else { throw APIError(status: 0, message: String(localized: "Not connected to the hub [Inbox Suggestion Model e21521]")) }
             return api
         }
-        return InboxSuggestionModel(itemID: itemID, send: { id, body in try await api().inboxSuggestion(id, body) },
+        return InboxSuggestionModel(itemID: itemID,
+                                    senderScope: { (try? api().outboundSenderScope) ?? "" },
+                                    send: { id, body in try await api().inboxSuggestion(id, body) },
                                     retry: { id in try await api().retryInbox(id) },
                                     apply: { InboxStore.shared.put($0, manager: manager) })
     }
 
     /// send / start / got it / confirm, with `text` when the user changed the words (edit).
     @discardableResult
-    func confirm(_ s: InboxItem.Suggestion, text: String? = nil, due: String? = nil) async -> InboxSuggestionOutcome? {
+    func confirm(_ s: InboxItem.Suggestion, text: String? = nil, due: String? = nil, selectedSender: String? = nil) async -> InboxSuggestionOutcome? {
         let t = text?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return await run("confirm", s, text: t == nil || t == s.text ? nil : t, due: due)
+        return await run("confirm", s, text: t == nil || t == s.text ? nil : t, due: due, selectedSender: selectedSender)
     }
 
     @discardableResult
@@ -80,8 +85,8 @@ final class InboxSuggestionModel {
             busy = nil
             return await instruct(.withoutSuggestion, InboxEventText.retryInstruction)
         } catch {
-            outcome = InboxSuggestionOutcome.retried(error)
-            said = (error as? APIError).map { $0.userMessage != nil ? $0.localizedDescription : $0.message } // as `of` words them
+            outcome = InboxSuggestionOutcome.retried(error, expectedItemID: itemID)
+            said = (error as? APIError).map(InboxSuggestionOutcome.message(for:)) // as `of` words them
         }
         busy = nil
         switch outcome {
@@ -97,18 +102,24 @@ final class InboxSuggestionModel {
         return outcome
     }
 
-    private func run(_ action: String, _ s: InboxItem.Suggestion, text: String?, due: String? = nil) async -> InboxSuggestionOutcome? {
+    private func run(_ action: String, _ s: InboxItem.Suggestion, text: String?, due: String? = nil, selectedSender: String? = nil) async -> InboxSuggestionOutcome? {
         guard busy == nil else { return nil }
         busy = action
         notice = nil
         error = nil
         defer { busy = nil }
-        let body = InboxSuggestionBody(version: s.version, action: action, text: text, due: due, clientID: UUID().uuidString)
+        let sender = action == "confirm" ? selectedSender?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        let body = InboxSuggestionBody(version: s.version, action: action, text: text, due: due,
+                                       selectedSender: sender?.isEmpty == false ? sender : nil,
+                                       clientID: UUID().uuidString)
         let outcome: InboxSuggestionOutcome
         do {
             outcome = .done(try await send(itemID, body))
         } catch {
-            outcome = InboxSuggestionOutcome.of(error)
+            if OutboundSenderError.isSenderInvalidationError(error) {
+                OutboundSendersCache.shared.invalidateInbox(scope: senderScope(), itemID: itemID)
+            }
+            outcome = InboxSuggestionOutcome.of(error, expectedItemID: itemID)
         }
         switch outcome {
         case .done(let item):

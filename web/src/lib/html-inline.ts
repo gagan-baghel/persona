@@ -4,7 +4,7 @@
 // with DOMParser, whose documents load nothing and run nothing.
 import { isRelativeRef, resolveRelative, rewriteCssUrls } from "./html-preview";
 
-export type ReadFile = (path: string) => Promise<Blob | null>;
+export type ReadFile = (path: string, maxBytes: number) => Promise<Blob | null>;
 
 export const INLINE_LIMITS = { files: 150, fileBytes: 10 << 20, totalBytes: 40 << 20 };
 
@@ -58,57 +58,70 @@ function wrapImportConditions(body: string, rawCond: string): string {
   return out;
 }
 
-function dataURL(blob: Blob, path: string): Promise<string> {
+function assetType(blob: Blob, path: string): string {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
-  const typed = MIME[ext] && blob.type !== MIME[ext] ? new Blob([blob], { type: MIME[ext] }) : blob;
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result));
-    r.onerror = () => reject(r.error);
-    r.readAsDataURL(typed);
-  });
+  return MIME[ext] || blob.type || "application/octet-stream";
+}
+
+async function dataURL(blob: Blob, path: string, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
+  const type = assetType(blob, path);
+  const typed = blob.type === type ? blob : new Blob([blob], { type });
+  const reader = new FileReader();
+  const abort = () => reader.abort();
+  signal?.addEventListener("abort", abort, { once: true });
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.onabort = () => reject(new DOMException("Aborted", "AbortError"));
+      reader.readAsDataURL(typed);
+    });
+  } finally {
+    signal?.removeEventListener("abort", abort);
+  }
 }
 
 /** The page with what it uses from beside it inlined; how many files that took and how many could not be read. */
-export async function inlineSiblings(html: string, pagePath: string, read: ReadFile): Promise<{ html: string; loaded: number; missing: number }> {
+export async function inlineSiblings(html: string, pagePath: string, read: ReadFile, signal?: AbortSignal): Promise<{ html: string; loaded: number; missing: number }> {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const blobs = new Map<string, Promise<Blob | null>>();
-  let total = 0;
+  const placed = new Set<string>();
+  let remaining = INLINE_LIMITS.totalBytes;
   let loaded = 0;
   let missing = 0;
-  const fetchOnce = (path: string): Promise<Blob | null> => {
-    let p = blobs.get(path);
-    if (!p) {
-      p =
-        blobs.size >= INLINE_LIMITS.files
-          ? Promise.resolve(null)
-          : read(path).then(
-              (b) => {
-                if (!b || b.size > INLINE_LIMITS.fileBytes || total + b.size > INLINE_LIMITS.totalBytes) return null;
-                total += b.size;
-                return b;
-              },
-              () => null,
-            );
-      blobs.set(path, p);
-      void p.then((b) => (b ? loaded++ : missing++));
+  const forPlacement = async (path: string, binary: boolean): Promise<Blob | null> => {
+    signal?.throwIfAborted();
+    const limit = Math.min(INLINE_LIMITS.fileBytes, remaining);
+    let pending = blobs.get(path);
+    if (!pending) {
+      if (!limit || blobs.size >= INLINE_LIMITS.files) { missing++; return null; }
+      pending = read(path, limit).then(blob => blob && blob.size <= limit ? blob : null).catch(() => null);
+      blobs.set(path, pending);
     }
-    return p;
+    const blob = await pending;
+    signal?.throwIfAborted();
+    if (!blob) { missing++; return null; }
+    const cost = binary ? 4 * Math.ceil(blob.size / 3) + 13 + assetType(blob, path).length : Math.max(1, blob.size);
+    if (cost > remaining) {
+      if (!placed.has(path)) blobs.set(path, Promise.resolve(null));
+      missing++;
+      return null;
+    }
+    if (!placed.has(path)) { placed.add(path); loaded++; }
+    remaining -= cost;
+    return blob;
   };
   const asData = async (path: string) => {
-    const b = await fetchOnce(path);
-    return b ? dataURL(b, path) : null;
+    const b = await forPlacement(path, true);
+    return b ? dataURL(b, path, signal) : null;
   };
-  const asText = async (path: string) => (await fetchOnce(path))?.text() ?? null;
+  const asText = async (path: string) => (await forPlacement(path, false))?.text() ?? null;
 
   const rewriteOwnUrls = async (segment: string, baseDir: string): Promise<string> => {
-    const urls = [...new Set([...segment.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)].map((m) => m[2].trim()).filter(isRelativeRef))];
-    if (!urls.length) return segment;
-    const found = new Map<string, string | null>();
-    await Promise.all(urls.map(async (u) => found.set(u, await asData(resolveRelative(baseDir, u)))));
     return rewriteCssUrls(segment, (u) => {
       const clean = u.trim();
-      return isRelativeRef(clean) ? (found.get(clean) ?? null) : null;
+      return isRelativeRef(clean) ? asData(resolveRelative(baseDir, clean)) : null;
     });
   };
 
@@ -135,60 +148,55 @@ export async function inlineSiblings(html: string, pagePath: string, read: ReadF
   };
 
   const dir = dirOf(pagePath);
-  const jobs: Promise<unknown>[] = [];
-  const inlineAttr = (el: Element, name: string) => {
+  const inlineAttr = async (el: Element, name: string) => {
     const v = el.getAttribute(name);
     if (!v || !isRelativeRef(v)) return;
-    jobs.push(asData(resolveRelative(dir, v)).then((d) => d && el.setAttribute(name, d)));
-  };
-  const attr = (sel: string, name: string) => {
-    for (const el of doc.querySelectorAll(sel)) inlineAttr(el, name);
+    const data = await asData(resolveRelative(dir, v));
+    if (data) el.setAttribute(name, data);
   };
   const relTokens = (el: Element) => (el.getAttribute("rel") ?? "").toLowerCase().trim().split(/\s+/);
-  attr("img[src]", "src");
-  attr("source[src]", "src");
-  attr("video[src]", "src");
-  attr("audio[src]", "src");
-  attr("video[poster]", "poster");
-  for (const el of doc.querySelectorAll("input[type][src]")) if (el.getAttribute("type")?.toLowerCase() === "image") inlineAttr(el, "src");
-  attr("image[href]", "href");
+  const media = async (selector: string, attr: string) => {
+    const elements = doc.querySelectorAll(selector);
+    for (let index = 0; index < elements.length;) {
+      const count = Math.max(1, Math.min(4, Math.floor(remaining / INLINE_LIMITS.fileBytes)));
+      const batch = [];
+      for (let slot = 0; slot < count && index < elements.length; slot++) batch.push(inlineAttr(elements[index++], attr));
+      await Promise.all(batch);
+    }
+  };
+  await media('img[src], source[src], video[src], audio[src], input[type="image" i][src]', "src");
+  await media("video[poster]", "poster");
+  await media("image[href]", "href");
   for (const img of doc.querySelectorAll("img[srcset], source[srcset]")) if (img.getAttribute("srcset")!.split(",").some((c) => isRelativeRef(c.trim().split(/\s+/)[0]))) img.removeAttribute("srcset");
+  const styles = doc.querySelectorAll("style");
   for (const link of doc.querySelectorAll("link[rel][href]")) {
     const rels = relTokens(link);
-    if (rels.includes("icon")) inlineAttr(link, "href");
+    if (rels.includes("icon")) await inlineAttr(link, "href");
     if (!rels.includes("stylesheet")) continue;
     const href = link.getAttribute("href")!;
     if (!isRelativeRef(href)) continue;
     const path = resolveRelative(dir, href);
-    jobs.push(
-      asText(path).then(async (text) => {
-        if (text === null) return;
-        const style = doc.createElement("style");
-        const media = link.getAttribute("media"); // the sheet still applies only where the page asked for it
-        if (media) style.setAttribute("media", media);
-        style.textContent = escapeStyleText(await sheet(text, dirOf(path)));
-        link.replaceWith(style);
-      }),
-    );
+    const text = await asText(path);
+    if (text === null) continue;
+    const style = doc.createElement("style");
+    const media = link.getAttribute("media");
+    if (media) style.setAttribute("media", media);
+    style.textContent = escapeStyleText(await sheet(text, dirOf(path)));
+    link.replaceWith(style);
   }
-  for (const style of doc.querySelectorAll("style")) jobs.push(sheet(style.textContent ?? "", dir).then((t) => (style.textContent = escapeStyleText(t))));
+  for (const style of styles) style.textContent = escapeStyleText(await sheet(style.textContent ?? "", dir));
   for (const el of doc.querySelectorAll("[style]")) {
     const s = el.getAttribute("style")!;
-    if (/url\s*\(/i.test(s)) jobs.push(rewriteOwnUrls(s, dir).then((t) => el.setAttribute("style", t)));
+    if (/url\s*\(/i.test(s)) el.setAttribute("style", await rewriteOwnUrls(s, dir));
   }
   for (const script of doc.querySelectorAll("script[src]")) {
     const src = script.getAttribute("src")!;
     if (!isRelativeRef(src)) continue;
-    jobs.push(
-      asText(resolveRelative(dir, src)).then((text) => {
-        if (text === null) return;
-        script.removeAttribute("src");
-        script.textContent = text.replace(/<\/script/gi, "<\\/script"); // it must not end the element early
-      }),
-    );
+    const text = await asText(resolveRelative(dir, src));
+    if (text === null) continue;
+    script.removeAttribute("src");
+    script.textContent = text.replace(/<\/script/gi, "<\\/script");
   }
-  await Promise.all(jobs);
-  await Promise.all(blobs.values());
   const doctype = /^\s*(?:<\?xml[^>]*>\s*)?<!doctype/i.test(html) ? "<!DOCTYPE html>" : "";
   return { html: doctype + doc.documentElement.outerHTML, loaded, missing };
 }

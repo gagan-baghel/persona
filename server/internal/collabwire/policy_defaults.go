@@ -1,7 +1,10 @@
 package collabwire
 
 import (
+	"fmt"
 	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -62,6 +65,117 @@ func PermitMatches(active, candidate TurnPermit) bool {
 		active.Epoch == candidate.Epoch &&
 		active.TurnID == candidate.TurnID &&
 		active.SpeakerID == candidate.SpeakerID
+}
+
+// Bounds from schema/wire/collab.schema.json that values written through the API must stay within, so a stored
+// group, member or policy always reads back in a shape schema-conformant clients accept.
+const (
+	MaxIDRunes          = 128 // GroupID, ParticipantID
+	MaxNameRunes        = 200 // CollabGroup.name, GroupMember.display_name
+	MaxTopicRunes       = 2000
+	MaxAvatarRunes      = 2000
+	MaxCapabilities     = 16
+	MaxParticipantOrder = 64
+)
+
+func checkRunes(field, v string, minRunes, maxRunes int) error {
+	n := utf8.RuneCountInString(v)
+	if n < minRunes || n > maxRunes {
+		return fmt.Errorf("%s must be %d to %d characters", field, minRunes, maxRunes)
+	}
+	return nil
+}
+
+func checkRange(field string, v, lo, hi int64) error {
+	if v < lo || v > hi {
+		return fmt.Errorf("%s must be between %d and %d", field, lo, hi)
+	}
+	return nil
+}
+
+// CheckRunPolicy reports the first value of p outside the schema's bounds (a zero bound means "the default").
+func CheckRunPolicy(p RunPolicy) error {
+	if p.Mode != "" && !p.Mode.Valid() {
+		return fmt.Errorf("mode %q is not a run policy mode", p.Mode)
+	}
+	if p.ChairID != "" {
+		if err := checkRunes("chair_id", string(p.ChairID), 1, MaxIDRunes); err != nil {
+			return err
+		}
+	}
+	for _, c := range []struct {
+		field  string
+		v, max int64
+	}{
+		{"max_auto_handoffs", int64(p.MaxAutoHandoffs), 64},
+		{"max_ping_pong_per_pair", int64(p.MaxPingPongPerPair), 16},
+		{"max_rounds", int64(p.MaxRounds), 32},
+		{"max_no_evidence_rounds", int64(p.MaxNoEvidenceRounds), 16},
+	} {
+		if err := checkRange(c.field, c.v, 0, c.max); err != nil {
+			return err
+		}
+	}
+	if p.MaxWallClockMs < 0 {
+		return fmt.Errorf("max_wall_clock_ms must not be negative")
+	}
+	if len(p.ParticipantOrder) > MaxParticipantOrder {
+		return fmt.Errorf("participant_order has more than %d members", MaxParticipantOrder)
+	}
+	for _, id := range p.ParticipantOrder {
+		if err := checkRunes("participant_order item", string(id), 1, MaxIDRunes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CheckGroupID reports a group id outside the schema's bounds.
+func CheckGroupID(id GroupID) error { return checkRunes("group id", string(id), 1, MaxIDRunes) }
+
+// CheckGroupFields reports a group name or topic outside the schema's bounds; name is checked as it will be stored
+// (trimmed).
+func CheckGroupFields(name, topic string) error {
+	if err := checkRunes("name", strings.TrimSpace(name), 1, MaxNameRunes); err != nil {
+		return err
+	}
+	return checkRunes("topic", strings.TrimSpace(topic), 0, MaxTopicRunes)
+}
+
+// CheckMemberFields reports the first field of a member request outside the schema's bounds: the ids, the display
+// name, the avatar, the endpoint and its capabilities, and an agent_ref that names both its machine and session.
+func CheckMemberFields(r AddMemberRequest) error {
+	if err := checkRunes("participant_id", string(r.ParticipantID), 1, MaxIDRunes); err != nil {
+		return err
+	}
+	if err := checkRunes("display_name", strings.TrimSpace(r.DisplayName), 1, MaxNameRunes); err != nil {
+		return err
+	}
+	if err := checkRunes("avatar", r.Avatar, 0, MaxAvatarRunes); err != nil {
+		return err
+	}
+	if r.Kind != "" && !r.Kind.Valid() {
+		return fmt.Errorf("kind %q is not a participant kind", r.Kind)
+	}
+	if r.Role != "" && !r.Role.Valid() {
+		return fmt.Errorf("role %q is not a member role", r.Role)
+	}
+	b := r.Binding
+	if b.EndpointKind != "" && !b.EndpointKind.Valid() {
+		return fmt.Errorf("endpoint_kind %q is not an endpoint kind", b.EndpointKind)
+	}
+	if len(b.Capabilities) > MaxCapabilities {
+		return fmt.Errorf("binding has more than %d capabilities", MaxCapabilities)
+	}
+	for _, c := range b.Capabilities {
+		if !c.Valid() {
+			return fmt.Errorf("capability %q is not a binding capability", c)
+		}
+	}
+	if b.AgentRef != nil && (strings.TrimSpace(string(b.AgentRef.Machine)) == "" || strings.TrimSpace(string(b.AgentRef.Session)) == "") {
+		return fmt.Errorf("agent_ref needs both machine and session")
+	}
+	return nil
 }
 
 // HasBindingCapability reports whether b negotiated capability cap.
@@ -151,6 +265,8 @@ type SubmitTurnRequest struct {
 	ReplyTo      GroupMessageID
 	EvidenceRefs []string
 	ClientID     wireids.ClientMsgID
+	// Tokens is what the turn cost (its prompt and answer), counted against the group budget; 0 estimates it from Text.
+	Tokens int
 }
 
 // SubmitTurnResult reports the recorded message, updated run state, and whether a stale post-takeover reply was quarantined.
@@ -202,6 +318,16 @@ type AddAnnotationRequest struct {
 	BlockID        MessageBlockID
 	QuoteHash      string
 	Text           string
+}
+
+// AuthorRevisionRequest sends an annotated message back to the member who wrote it: Text is the owner's request as it
+// is posted to the group (it names the author with an explicit @), anchored to the message's current revision.
+type AuthorRevisionRequest struct {
+	GroupID   GroupID
+	MessageID GroupMessageID
+	ActorID   ParticipantID
+	Text      string
+	ClientID  wireids.ClientMsgID
 }
 
 // CreateOrgNodeRequest creates a formal organizational or direction node.

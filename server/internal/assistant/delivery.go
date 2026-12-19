@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -155,9 +156,9 @@ func (s *Service) writeTaskDelivery(ctx context.Context, id string, d TodoDelive
 // closes it. "merged" is the default; "live" matches legacy assistant.done_needs_delivery=true; "off" disables the
 // gate (legacy assistant.done_needs_delivery=false).
 const (
-	deliveryGateOff    = "off"
-	deliveryGateMerged = "merged"
-	deliveryGateLive   = "live"
+	deliveryGateOff    = taskapp.DeliveryGateOff
+	deliveryGateMerged = taskapp.DeliveryGateMerged
+	deliveryGateLive   = taskapp.DeliveryGateLive
 )
 
 var deliveryGates = []string{deliveryGateOff, deliveryGateMerged, deliveryGateLive}
@@ -165,21 +166,64 @@ var deliveryGates = []string{deliveryGateOff, deliveryGateMerged, deliveryGateLi
 // deliveryGateOf resolves the effective delivery closeout tier from v, preserving backward compatibility with the
 // legacy boolean done_needs_delivery setting (true -> live, explicit false -> off, both unset -> merged).
 func deliveryGateOf(v Settings) string {
-	if v.DeliveryGate != nil && slices.Contains(deliveryGates, *v.DeliveryGate) {
-		return *v.DeliveryGate
-	}
-	if v.DoneNeedsDelivery != nil {
-		if *v.DoneNeedsDelivery {
-			return deliveryGateLive
-		}
-		return deliveryGateOff
-	}
-	return deliveryGateMerged
+	return taskapp.DeliveryFloor(v.DeliveryGate, v.DoneNeedsDelivery)
 }
 
 // deliveryGate is the effective delivery closeout gate (off, merged or live; merged by default).
 func (s *Service) deliveryGate(ctx context.Context) string {
-	return deliveryGateOf(s.settings(ctx))
+	settings, _ := s.settingsLastGood(ctx)
+	return deliveryGateOf(settings)
+}
+
+func (t Todo) observedDeploymentWait() bool {
+	wait := t.WaitState
+	if !t.runtimeObservedWait || wait == nil || wait.WaitingOn != assistantwire.WaitExternal || wait.Target.Kind != assistantwire.WaitTargetPR ||
+		t.Delivery == nil || t.Delivery.State != deliveryMerged {
+		return false
+	}
+	status, found := todoObservedPRState(t, wait.Target.Ref)
+	return found && status.State == "merged" || !found && sameReplyPR(t.PRURL, wait.Target.Ref)
+}
+
+func (s *Service) reconcileDeploymentPolicy(ctx context.Context) {
+	for id, stage := range s.todoStages(ctx) {
+		if stage.Delivery == nil || stage.Delivery.State != deliveryMerged || stage.Deploy == nil && len(stage.Deployments) == 0 && !stage.ObservedWait {
+			continue
+		}
+		task, ok := s.todoNow(id)
+		if ok && task.DoneAt == nil && !task.Cancelled() {
+			s.reconcileTaskDeployment(ctx, id)
+		}
+	}
+}
+
+func (s *Service) reconcileTaskDeployment(ctx context.Context, id string) {
+	in, err := s.runtimeInputs(ctx, id)
+	if err == nil {
+		_, err = s.updateTaskRuntime(ctx, id, func(task Todo, stage *todoStage) (bool, error) {
+			previous := stage.Delivery
+			if previous == nil || previous.State != deliveryMerged || previous.Unblock == unblockUser {
+				return false, nil
+			}
+			if !stage.hasTaskRuntime() {
+				watch := stage.Deploy
+				if watch == nil || watch.PR != stage.PR || !watch.Merged && watch.State != deployOut || previous.Unblock != unblockOther || in.gate() == deliveryGateLive {
+					return false, nil
+				}
+				updated := *previous
+				updated.Gate, updated.Unblock = "", unblockAgent
+				stage.Delivery = &updated
+				return true, nil
+			}
+			if stage.ObservedWait && !task.observedDeploymentWait() {
+				return false, nil
+			}
+			return stage.refreshRuntimeFromProviders(time.Now(), in, ""), nil
+		})
+	}
+	if err != nil {
+		s.logf("task %s: reconcile deployment policy: %v", id, err)
+	}
 }
 
 // doneNeedsDelivery: a finished task closes only once live and checked (delivery_gate == live, or legacy
@@ -211,7 +255,7 @@ func currentDelivery(t Todo) *TodoDelivery {
 		return &d
 	}
 	d.SupervisorTold = time.Time{}
-	if structured {
+	if structured && !t.observedDeploymentWait() {
 		if w := t.WaitState; t.Phase == assistantwire.TaskPhaseWaiting && d.Gate == "" && w != nil &&
 			w.WaitingOn == assistantwire.WaitExternal && w.Target.Kind == assistantwire.WaitTargetPR && sameReplyPR(w.Target.Ref, t.PRURL) {
 			d.Gate, d.Unblock = clip(oneLine(w.Reason), 60), unblockOther

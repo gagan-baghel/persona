@@ -1,6 +1,6 @@
 import XCTest
 
-/// Settings › Model Providers › Add on a hub with built-in presets (#4197, docs/assistant/onboarding.md 4.3「三条路」): A "I already use Claude Code"
+/// Settings › Model Providers › Add on a hub with built-in presets (docs/assistant/onboarding.md 4.3「Three routes」): A "I already use Claude Code"
 /// (one try, answered and failed), B only a key (pick → paste → tested → saved, what was assigned and kept), C "Where to get a model"
 /// (Sign Up opens the signup page in the app; back from it, the key is next). Against scripts/mock/mock_scenarios.py,
 /// which restarts the mock hub with the variables each test needs:
@@ -86,12 +86,6 @@ final class ProviderPresetWizardTests: XCTestCase {
         XCTAssertTrue(e.exists && e.isHittable, "no \(id):\n\(app.debugDescription)")
     }
 
-    /// Scrolls back to the top of the sheet.
-    @MainActor private func top(_ app: XCUIApplication, _ id: String) {
-        let e = element(app, id)
-        for _ in 0..<6 where !(e.exists && e.isHittable) { app.swipeDown() }
-    }
-
     /// A: the main conversation's Claude Code answers one try, then (another hub) it is not logged in.
     @MainActor func testAlreadyUsingClaudeCode() throws {
         for scheme in ["light", "dark"] {
@@ -125,11 +119,18 @@ final class ProviderPresetWizardTests: XCTestCase {
     @MainActor func testOnlyAKey() throws {
         for scheme in ["light", "dark"] {
             try scenario("MOCK_READINESS=not_logged_in,MOCK_ASSIGN_KEPT=assistant:customized")
+            // The first step's list as every path has it; then the key on a fresh sheet, from the top it opens at.
+            // Swiped back up from the list's foot, the first row stood still where it opens, its accessibility frame
+            // right, and in 3 runs of 10 XCTest found no point to tap on it, waited for or not (#26719).
+            let list = try launch(scheme: scheme)
+            openPick(list)
+            list.terminate()
             let app = try launch(scheme: scheme)
-            openPick(app)
-            top(app, "wizard.preset.builtin/deepseek")
+            let preset = element(app, "wizard.preset.builtin/deepseek")
+            XCTAssertTrue(preset.waitForExistence(timeout: 20), "no presets:\n\(app.debugDescription)")
+            preset.waitUntilStill()
             shot(app, "pick-\(scheme)")
-            element(app, "wizard.preset.builtin/deepseek").tap()
+            preset.tap()
             let key = app.secureTextFields["wizard.preset.key"].firstMatch
             let field = key.exists ? key : app.textFields["wizard.preset.key"].firstMatch
             XCTAssertTrue(field.waitForExistence(timeout: 5), "no key field:\n\(app.debugDescription)")
@@ -143,9 +144,10 @@ final class ProviderPresetWizardTests: XCTestCase {
             // A key typed over in the same secure field never lets the app settle for XCTest: a fresh sheet for the good one.
             app.terminate()
             let again = try launch(scheme: scheme)
-            openPick(again)
-            top(again, "wizard.preset.builtin/deepseek")
-            element(again, "wizard.preset.builtin/deepseek").tap()
+            let preset2 = element(again, "wizard.preset.builtin/deepseek")
+            XCTAssertTrue(preset2.waitForExistence(timeout: 20), "no presets:\n\(again.debugDescription)")
+            preset2.waitUntilStill()
+            preset2.tap()
             let key2 = again.secureTextFields["wizard.preset.key"].firstMatch
             let field2 = key2.waitForExistence(timeout: 5) ? key2 : again.textFields["wizard.preset.key"].firstMatch
             XCTAssertTrue(field2.waitForExistence(timeout: 5))

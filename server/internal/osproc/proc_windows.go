@@ -21,6 +21,17 @@ func GroupAttr() *syscall.SysProcAttr {
 // SessionGroupAttr is GroupAttr: Windows has no controlling terminal to keep the child from (the Unix one, #3265).
 func SessionGroupAttr() *syscall.SysProcAttr { return GroupAttr() }
 
+// HiddenGroupAttr is GroupAttr for a child of a process that has no console, such as a runner (RunnerCommand starts
+// it DETACHED_PROCESS). Windows gives a console program started from there a new console, and on Windows 11 the
+// default terminal (Windows Terminal) shows that console as a window (#24417). CREATE_NO_WINDOW gives the child a
+// console without a window instead, which whatever it starts inherits; HideWindow keeps a first window hidden.
+func HiddenGroupAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW, HideWindow: true}
+}
+
+// HostedChildAttr is how a runner, which has no console, starts the conversation it hosts: HiddenGroupAttr.
+func HostedChildAttr() *syscall.SysProcAttr { return HiddenGroupAttr() }
+
 // DetachedAttr starts a child without this process's console, so it outlives this process.
 func DetachedAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS}
@@ -33,6 +44,9 @@ func StopGroup(pid int, _ bool) error {
 	taskkill := filepath.Join(os.Getenv("SystemRoot"), "System32", "taskkill.exe")
 	return exec.Command(taskkill, "/F", "/T", "/PID", strconv.Itoa(pid)).Run()
 }
+
+// StopSession is StopGroup here: taskkill /T walks the whole tree, whatever groups a shell put its commands in.
+func StopSession(pid int, force bool) error { return StopGroup(pid, force) }
 
 // SweepGroup is StopGroup's follow-up on Unix (proc_unix.go); taskkill /T has already walked the tree, so there is
 // no group to sweep here.
@@ -85,7 +99,8 @@ func AliveMine(pid int) bool {
 	return err == nil && ev == uint32(windows.WAIT_TIMEOUT)
 }
 
-// OwnedByMe is false on Windows: FileInfo carries no owner, so checks that need one refuse.
+// OwnedByMe is false on Windows: FileInfo carries no owner, so checks that need one refuse. A check that a file is the
+// user's alone skips the owner there instead (PosixFileMode).
 func OwnedByMe(os.FileInfo) bool { return false }
 
 // CPUTime is the user plus kernel CPU time this process has used.

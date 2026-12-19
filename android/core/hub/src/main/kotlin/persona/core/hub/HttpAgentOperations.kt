@@ -31,6 +31,7 @@ class HttpAgentOperations(
     private val http = client.newBuilder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).build()
     private val slowHttp = http.newBuilder().readTimeout(110, TimeUnit.SECONDS).build()
+    private val spaceCloseHttp = http.newBuilder().readTimeout(180, TimeUnit.SECONDS).build()
 
     private suspend fun request(method: String, segments: List<String>, body: JsonObject = buildJsonObject {}): JsonObject {
         if (!isCurrent()) throw CancellationException("Pairing changed")
@@ -151,5 +152,67 @@ class HttpAgentOperations(
             throw failure
         }
         return CodexContinuationReceipt.receiptOutcome(receipt, key.machineId)
+    }
+
+    override suspend fun fullDeviceAccess(machineId: String): Boolean = try {
+        val text = directRequest("GET", listOf("auth", "tokens"))
+        val body = JsonCodec.parseToJsonElement(text).jsonObject
+        val tokens = body["tokens"] as? JsonArray
+        val current = (body["current"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        tokens != null && current != null && (current.isEmpty() || tokens.any { entry ->
+            val obj = entry as? JsonObject ?: return@any false
+            obj["id"]?.jsonPrimitive?.contentOrNull == current && obj["role"]?.jsonPrimitive?.contentOrNull == "full"
+        })
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
+
+    private suspend fun spaceCloseCall(machineId: String, body: JsonObject, slow: Boolean): String {
+        if (!isCurrent()) throw CancellationException("Pairing changed")
+        val url = base.newBuilder().apply {
+            listOf("api", "v1", "machines", machineId, "spaces", "close").forEach(::addPathSegment)
+        }.build()
+        val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
+            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
+        val client = if (slow) spaceCloseHttp else http
+        return try {
+            client.newCall(request).awaitResponse().use { response ->
+                if (!isCurrent()) throw CancellationException("Pairing changed")
+                if (!response.isSuccessful) throw HubFailure.from(response)
+                response.body?.string().orEmpty()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: HubFailure) {
+            val kind = classifySpaceCloseError(failure.status, failure.code)
+            val serverMessage = (failure.userMessage ?: failure.message)
+                .takeIf { it.isNotBlank() && !it.startsWith("HTTP ") }
+            throw SpaceCloseException(kind, failure.status, failure.code, serverMessage, failure)
+        }
+    }
+
+    override suspend fun previewSpaceClose(machineId: String, request: SpaceClosePreviewRequest): SpaceClosePreview {
+        require(machineId.isNotBlank() && request.sessions.isNotEmpty())
+        val payload = buildJsonObject {
+            put("preview", true)
+            put("sessions", JsonArray(request.sessions.map(::JsonPrimitive)))
+            request.workspaceId?.trim()?.takeIf(String::isNotEmpty)?.let { put("workspace_id", it) }
+            request.kind?.trim()?.takeIf(String::isNotEmpty)?.let { put("kind", it) }
+        }
+        return JsonCodec.decodeFromString(spaceCloseCall(machineId, payload, slow = false))
+    }
+
+    override suspend fun confirmSpaceClose(machineId: String, token: String): SpaceCloseResult {
+        require(machineId.isNotBlank() && token.isNotBlank())
+        val payload = buildJsonObject { put("token", token) }
+        return JsonCodec.decodeFromString(spaceCloseCall(machineId, payload, slow = true))
+    }
+
+    override suspend fun undoSpaceClose(machineId: String, undoToken: String): SpaceCloseUndoResult {
+        require(machineId.isNotBlank() && undoToken.isNotBlank())
+        val payload = buildJsonObject { put("undo_token", undoToken) }
+        return JsonCodec.decodeFromString(spaceCloseCall(machineId, payload, slow = false))
     }
 }

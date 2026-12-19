@@ -43,7 +43,7 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
 // Package the canonical schemas at build time, never a second handwritten client contract.
 val streamSchemas by tasks.registering(Sync::class) {
     from(rootProject.file("../schema/extension")) {
-        include("stream.schema.json", "view.schema.json", "protocol.schema.json")
+        include("stream.schema.json", "view.schema.json", "protocol.schema.json", "workspace.schema.json")
     }
     into(layout.buildDirectory.dir("generated/stream-schemas/extension-schema"))
 }

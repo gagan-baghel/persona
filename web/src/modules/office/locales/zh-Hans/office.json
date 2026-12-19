@@ -1,4 +1,6 @@
 {
+  "partial_preview": "仅显示部分内容。打开原文件可查看完整文档。",
+  "preview_limit": "此文档过大或内容过于复杂，无法在浏览器中预览。",
   "opening": "正在打开",
   "reading_preview": "正在读取文件自带的预览",
   "opening_size": "正在打开 · {size}",

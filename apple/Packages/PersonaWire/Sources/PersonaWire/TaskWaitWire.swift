@@ -94,12 +94,16 @@ public nonisolated struct CoreTaskWait: Codable, Hashable, Sendable {
     public var wakeAt: String?
     /// Absolute deadline or fallback check-in, when known.
     public var until: String?
+    /// For a dependency wait, the tasks it waits for, oldest link first (#26743). Omitted when the wait is on
+    /// something else, such as a pull request or a manual check.
+    public var blockedBy: [CoreTaskPrerequisite]?
 
-    public init(kind: TaskWaitKind = .unknown(""), reason: TaskWaitReason? = nil, wakeAt: String? = nil, until: String? = nil) {
+    public init(kind: TaskWaitKind = .unknown(""), reason: TaskWaitReason? = nil, wakeAt: String? = nil, until: String? = nil, blockedBy: [CoreTaskPrerequisite]? = nil) {
         self.kind = kind
         self.reason = reason
         self.wakeAt = wakeAt
         self.until = until
+        self.blockedBy = blockedBy
     }
 
     enum CodingKeys: String, CodingKey {
@@ -107,6 +111,7 @@ public nonisolated struct CoreTaskWait: Codable, Hashable, Sendable {
         case reason
         case wakeAt = "wake_at"
         case until
+        case blockedBy = "blocked_by"
     }
 
     public init(from decoder: Decoder) throws {
@@ -115,5 +120,30 @@ public nonisolated struct CoreTaskWait: Codable, Hashable, Sendable {
         self.reason = try c.decodeIfPresent(TaskWaitReason.self, forKey: .reason)
         self.wakeAt = try c.decodeIfPresent(String.self, forKey: .wakeAt)
         self.until = try c.decodeIfPresent(String.self, forKey: .until)
+        self.blockedBy = try c.decodeIfPresent([CoreTaskPrerequisite].self, forKey: .blockedBy)
+    }
+}
+
+/// A task another task waits for: what clients show as Blocked by <title>, linking to it (#26743).
+public nonisolated struct CoreTaskPrerequisite: Codable, Hashable, Sendable {
+    /// The task's id, on the same manager.
+    public var id: TaskID
+    /// Its current title.
+    public var title: String
+
+    public init(id: TaskID = TaskID(""), title: String = "") {
+        self.id = id
+        self.title = title
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(TaskID.self, forKey: .id)
+        self.title = try c.decode(String.self, forKey: .title)
     }
 }

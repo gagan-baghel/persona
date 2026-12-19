@@ -444,8 +444,11 @@ struct CallAvatar: View {
     var covered = false
     /// What a tap does while the assistant speaks: stop the voice. Given only then; without it this is never a button.
     var interrupt: (() -> Void)?
+    /// Its accessibility identifier: inside the avatar's box (#30533) another, the box being the call's `call-avatar`.
+    var id = "call-avatar"
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var speech = CallSpeechClock()
     @State private var policy = CallMotionPolicy.shared
 
@@ -454,6 +457,8 @@ struct CallAvatar: View {
     var body: some View {
         let box = size * Theme.sizeScale(typeSize)
         let face = box * Theme.Size.callAvatarFace
+        let badge = box * Theme.Size.callAvatarBadge
+        let markAt = face * 0.36
         Button { if isButton { interrupt?() } } label: {
             VisibleWork { visible in
                 let ticks = look.ticks(visible: visible && !covered)
@@ -467,8 +472,8 @@ struct CallAvatar: View {
                         ZStack {
                             CallAvatarPicture(look: look, assistant: assistant, agent: agent, size: face, mouth: step.mouth)
                             if let mark = look.mark {
-                                CallAvatarMark(mark: mark, side: box * Theme.Size.callAvatarBadge)
-                                    .offset(x: face * 0.36, y: face * 0.36)
+                                CallAvatarMark(mark: mark, side: badge)
+                                    .offset(x: markAt, y: markAt)
                                     .transition(.opacity)
                             }
                         }
@@ -484,12 +489,14 @@ struct CallAvatar: View {
             .contentShape(.circle)
         }
         .buttonStyle(Press())
-        .disabled(!isButton)
         .allowsHitTesting(isButton)
+        // Decoration while it does not stop the voice (the line under the name says the state in words); never a button
+        // then, even where an ancestor's hiding does not reach it.
         .accessibilityHidden(!isButton)
-        .accessibilityLabel("Interrupt Voice")
-        .accessibilityHint("Stops only the voice; the work in progress carries on")
-        .accessibilityIdentifier("call-avatar")
+        .accessibilityLabel(Text("Interrupt Voice"))
+        .accessibilityHint(Text("Stops only the voice; the work in progress carries on"))
+        .accessibilityRemoveTraits(isButton ? [] : .isButton)
+        .accessibilityIdentifier(id)
     }
 
     /// As it is, enabled or not (the picture says the state); pressed, it dims as a plain button does.
@@ -497,6 +504,29 @@ struct CallAvatar: View {
         func makeBody(configuration: Configuration) -> some View {
             configuration.label.opacity(configuration.isPressed ? 0.7 : 1)
         }
+    }
+}
+
+/// Tells the call's avatar whether its place is seen (the call page on screen, in front and uncovered, the app active,
+/// motion allowed), and that it is not once it goes (#29298): the video comes only while it is. Said again when the
+/// avatar itself comes: the page can be seen before the call's voice (and its avatar) exists. On the page as a whole
+/// (#30533), not on the avatar's box: a change of display mode moves the box, and must not say `off` then `on` (which
+/// would end the avatar's session at the extension).
+struct CallAvatarSeen: ViewModifier {
+    let avatar: VoiceAvatar?
+    let seen: Bool
+
+    private nonisolated struct Watched: Equatable {
+        var avatar: ObjectIdentifier?
+        var seen: Bool
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: Watched(avatar: avatar.map(ObjectIdentifier.init), seen: seen), initial: true) { _, now in
+                avatar?.setSeen(now.seen)
+            }
+            .onDisappear { avatar?.setSeen(false) }
     }
 }
 

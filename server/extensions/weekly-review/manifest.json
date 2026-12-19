@@ -1,0 +1,25 @@
+{
+  "manifest_version": 1,
+  "id": "weekly-review",
+  "name": "Weekly review",
+  "version": "1.0.0",
+  "engines": {"extension_protocol": 1},
+  "runtime": {"command": "weekly-review", "rpc": "stdio", "http": true},
+  "activation_events": ["on_startup"],
+  "permissions": {
+    "hub": [
+      "activity.read:owner_activity", "activity.read:owner_words", "activity.read:owner_agent_words",
+      "activity.read:agent_conclusions", "activity.read:chat_days", "activity.read:project_activity",
+      "activity.read:meeting_minutes", "appointments.read", "appointments.manage", "appointments.call",
+      "todos.read", "models", "style.read", "notify"
+    ],
+    "storage": {
+      "keys": ["settings", "index", "schedule", "pushed", "meeting"],
+      "patterns": ["review.*", "digest.*"],
+      "blobs": true
+    }
+  },
+  "contributes": {
+    "ui": [{"id": "reviews", "title": "Weekly review", "placement": "nav_page"}]
+  }
+}

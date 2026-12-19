@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -180,15 +181,15 @@ func relayTestHub(t *testing.T) (*Hub, *relayedManager, *fakeExt, *httptest.Serv
 }
 
 // relayTestHubServing is relayTestHub with the manager serving what the hub relays to it with serve.
-func relayTestHubServing(t *testing.T, serve http.Handler) (*Hub, *fakeExt, *httptest.Server) {
+func relayTestHubServing(t *testing.T, serve http.Handler, prefs ...assistant.Store) (*Hub, *fakeExt, *httptest.Server) {
 	t.Helper()
-	h, x, srv := relayTestHubVia(t, serve, nil)
+	h, x, srv := relayTestHubVia(t, serve, nil, prefs...)
 	return h, x.fakeExt, srv
 }
 
 // relayTestHubVia is relayTestHubServing with the manager reaching the hub (its bus and its relay streams) at the
 // address via makes of the hub's (nil: directly), and the manager's extensions returned.
-func relayTestHubVia(t *testing.T, serve http.Handler, via func(hubURL string) string) (*Hub, *relayingExt, *httptest.Server) {
+func relayTestHubVia(t *testing.T, serve http.Handler, via func(hubURL string) string, prefs ...assistant.Store) (*Hub, *relayingExt, *httptest.Server) {
 	t.Helper()
 	h := newTestHub(t)
 	h.store = &pairStore{tokenStore: tokenStore{memStore: *newMemStore(), rows: map[string]db.DeviceToken{}, rev: map[string]bool{}},
@@ -208,7 +209,11 @@ func relayTestHubVia(t *testing.T, serve http.Handler, via func(hubURL string) s
 	x := &relayingExt{fakeExt: fakeExtOf(h), serve: serve, dial: func(ctx context.Context, query string) (*websocket.Conn, error) {
 		return bus.DialAt(ctx, hubURL, token, busSrv.Client(), devicewire.RelayPath, query)
 	}}
-	a := dialAssistant(t, h, hubURL, false, func(o *assistant.BusOptions) { o.Extensions = x })
+	var prefStore assistant.Store
+	if len(prefs) != 0 {
+		prefStore = prefs[0]
+	}
+	a := dialAssistantWithStore(t, h, hubURL, false, prefStore, func(o *assistant.BusOptions) { o.Extensions = x })
 	token = a.token
 	srv := httptest.NewServer(h.routes())
 	t.Cleanup(srv.Close)
@@ -231,23 +236,25 @@ func wsURL(srv *httptest.Server, path string) string {
 
 // What the hub relays to the manager for an extension's own HTTP says who asked, as the hub's auth found it, on the
 // request and the WebSocket alike, whatever the client sent under X-Persona-*.
-func TestRelayedCallerHeaders(t *testing.T) {
+func TestExtensionRelayedCallerHeaders(t *testing.T) {
 	h, _, fx, srv := relayTestHub(t)
 	master := h.cfg.Token
 	phoneID, phone := relayDevice(t, srv, master, "iPhone", "phone")
 	ext := fx.issue("caller", "Caller", []string{extension.ScopeCallPrefix + "callee"})
-	forged := http.Header{"X-Persona-Device": {"someone-else"}, "X-Persona-Role": {"hub"}, "X-Persona-Owner": {"1"},
+	_, watch := relayDevice(t, srv, master, "Watch", "watch")
+	forged := http.Header{extwire.HeaderDevice: {"someone-else"}, extwire.HeaderRole: {"full", "guest"}, extwire.HeaderOwner: {"1"},
+		assistantwire.DeviceIDHeader: {"forged"}, extwire.HeaderExtension: {"forged"},
 		"X-Persona-Admin": {"1"}, "X-Persona-Scopes": {"kb.read"}, "X-Persona-Forged": {"1"}}
-	get := func(token, lang string) map[string]string {
+	get := func(token, lang string, want int) map[string]string {
 		t.Helper()
 		req, _ := http.NewRequest("GET", srv.URL+"/api/v1/extensions/callee/echo", nil)
-		for k, v := range forged {
-			req.Header[k] = v
+		req.Header = forged.Clone()
+		req.Header.Set("X-Persona-Client-Protocol", "2")
+		req.Header.Set("X-Persona-Min-Hub-Protocol", "1")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
 		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		if lang != "" {
-			req.Header.Set("Accept-Language", lang)
-		}
+		req.Header.Set("Accept-Language", lang)
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -255,40 +262,38 @@ func TestRelayedCallerHeaders(t *testing.T) {
 		defer res.Body.Close()
 		out := map[string]string{}
 		_ = json.NewDecoder(res.Body).Decode(&out)
-		if res.StatusCode != 200 {
-			t.Fatalf("%d %v", res.StatusCode, out)
+		if res.StatusCode != want {
+			t.Fatalf("%d %v, want %d", res.StatusCode, out, want)
 		}
 		return out
 	}
+	get("", "en", 401)
+	get(watch, "en", 403)
 	for name, c := range map[string]struct {
 		got  map[string]string
 		want map[string]string
 	}{
-		"a full device": {get(phone, "en-US"), map[string]string{"X-Persona-Device": phoneID, "X-Persona-Device-Name": "iPhone",
+		"a full device": {get(phone, "en-US", 200), map[string]string{"X-Persona-Device": phoneID, "X-Persona-Device-Name": "iPhone",
 			"X-Persona-Role": roleFull, "X-Persona-Lang": "en", "X-Persona-Remote": "127.0.0.1"}},
-		"another extension's token": {get(ext, "ja"), map[string]string{"X-Persona-Device": "extension:caller",
+		"another extension's token": {get(ext, "ja", 200), map[string]string{"X-Persona-Device": "extension:caller",
 			"X-Persona-Device-Name": "Caller", "X-Persona-Role": roleExtension, "X-Persona-Extension": "caller",
 			"X-Persona-Scopes": extension.ScopeCallPrefix + "callee", "X-Persona-Lang": "ja", "X-Persona-Remote": "127.0.0.1"}},
 		// No device: the master token, a full caller (the manager passes Device / Role / Lang on to the extension as is).
-		"the master token": {get(master, "zh-CN"), map[string]string{"X-Persona-Role": roleFull, "X-Persona-Lang": "zh-Hans",
+		"the master token": {get(master, "zh-CN", 200), map[string]string{"X-Persona-Role": roleFull, "X-Persona-Lang": "zh-Hans",
 			"X-Persona-Remote": "127.0.0.1", "X-Persona-Owner": "1"}},
 	} {
-		if len(c.got) != len(c.want) {
+		if !maps.Equal(c.got, c.want) {
 			t.Fatalf("%s: %v, want %v", name, c.got, c.want)
-		}
-		for k, v := range c.want {
-			if c.got[k] != v {
-				t.Fatalf("%s: %s = %q, want %q (%v)", name, k, c.got[k], v, c.got)
-			}
 		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	hd := http.Header{"Authorization": {"Bearer " + phone}, "Accept-Language": {"ja"}}
-	for k, v := range forged {
-		hd[k] = v
-	}
+	hd := forged.Clone()
+	hd.Set("Authorization", "Bearer "+phone)
+	hd.Set("Accept-Language", "ja")
+	hd.Set("X-Persona-Client-Protocol", "2")
+	hd.Set("X-Persona-Min-Hub-Protocol", "1")
 	c, _, err := websocket.Dial(ctx, wsURL(srv, "/api/v1/extensions/callee/ws"), &websocket.DialOptions{HTTPHeader: hd})
 	if err != nil {
 		t.Fatal(err)
@@ -318,7 +323,7 @@ func TestRevokingEndsRelayedSockets(t *testing.T) {
 	open := func(token string) *websocket.Conn {
 		t.Helper()
 		c, _, err := websocket.Dial(ctx, wsURL(srv, "/api/v1/extensions/callee/ws"),
-			&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}})
+			&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -388,7 +393,7 @@ func TestDroppedExtensionTokenEndsItsRelayedSockets(t *testing.T) {
 	open := func(token string) *websocket.Conn {
 		t.Helper()
 		c, _, err := websocket.Dial(ctx, wsURL(srv, "/api/v1/extensions/callee/ws"),
-			&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}})
+			&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -652,7 +657,7 @@ func TestRelayedPairingCallEndsWithTheCode(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	c, _, err := websocket.Dial(ctx, wsURL(srv, "/api/v1/extensions/callee/ws"),
-		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + tok}}})
+		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -693,8 +698,7 @@ func TestRelayedCallerHeadersSurviveConnection(t *testing.T) {
 	get := func(token string) map[string]string {
 		t.Helper()
 		req, _ := http.NewRequest("GET", srv.URL+"/api/v1/extensions/callee/echo", nil)
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Connection", "X-Persona-Paired, X-Persona-Role, X-Persona-Device, X-Persona-Extension")
+		req.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Connection": {"X-Persona-Paired, X-Persona-Role, X-Persona-Device, X-Persona-Extension"}}
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)

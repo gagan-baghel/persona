@@ -68,34 +68,64 @@ func PrevPath(path string) string { return path + ".prev" }
 // Key is the AES key: the file's, made when there is none (only one process gets to write it: the hub and the manager
 // may make it at the same moment, and both then read the winner's).
 func (b *Box) Key() ([]byte, error) {
+	return b.load(true)
+}
+
+func (b *Box) ExistingKey() ([]byte, error) {
+	return b.load(false)
+}
+
+func (b *Box) load(create bool) ([]byte, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.key != nil {
-		return b.key, nil
+	if !create && b.path == "" {
+		return nil, errors.New("no persistent sealing key")
 	}
-	fresh := make([]byte, 32)
-	if _, err := io.ReadFull(rand.Reader, fresh); err != nil {
-		return nil, err
+	if b.key != nil {
+		return slices.Clone(b.key), nil
 	}
 	if b.path == "" {
-		b.key = fresh
-		return fresh, nil
-	}
-	key, err := os.ReadFile(b.path)
-	if errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(filepath.Dir(b.path), 0o700); err != nil { // a manager's own directory, made at first use
+		fresh, err := Fresh()
+		if err != nil {
 			return nil, err
 		}
-		f, err := os.OpenFile(b.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		switch {
+		b.key = fresh
+		return slices.Clone(fresh), nil
+	}
+	key, err := os.ReadFile(b.path)
+	if create && errors.Is(err, os.ErrNotExist) {
+		fresh, err := Fresh()
+		if err != nil {
+			return nil, err
+		}
+		dir := filepath.Dir(b.path)
+		if err := os.MkdirAll(dir, 0o700); err != nil { // a manager's own directory, made at first use
+			return nil, err
+		}
+		f, err := os.CreateTemp(dir, filepath.Base(b.path)+".tmp-*")
+		if err != nil {
+			return nil, err
+		}
+		tmp := f.Name()
+		defer os.Remove(tmp)
+		if err := f.Chmod(0o600); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		if _, err := f.Write(fresh); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		if err := f.Sync(); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		if err := f.Close(); err != nil {
+			return nil, err
+		}
+		switch err := os.Link(tmp, b.path); {
 		case err == nil:
-			_, err = f.Write(fresh)
-			if cerr := f.Close(); err == nil {
-				err = cerr
-			}
-			if err != nil {
-				return nil, err
-			}
+			_ = SyncDir(dir)
 			key = fresh
 		case errors.Is(err, os.ErrExist):
 			if key, err = os.ReadFile(b.path); err != nil {
@@ -114,7 +144,7 @@ func (b *Box) Key() ([]byte, error) {
 	if b.fallback {
 		b.keepOld()
 	}
-	return key, nil
+	return slices.Clone(key), nil
 }
 
 // keepOld adds the keys in PrevPath to the ones kept (b.mu held).
@@ -146,7 +176,19 @@ func (b *Box) Open(sealed string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	plain, err := OpenWith(key, sealed)
+	return b.open(key, sealed, nil)
+}
+
+func (b *Box) OpenWithAAD(sealed string, aad []byte) (string, error) {
+	key, err := b.ExistingKey()
+	if err != nil {
+		return "", err
+	}
+	return b.open(key, sealed, aad)
+}
+
+func (b *Box) open(key []byte, sealed string, aad []byte) (string, error) {
+	plain, err := OpenWithAAD(key, sealed, aad)
 	if err == nil || !b.fallback || b.path == "" {
 		return plain, err
 	}
@@ -155,7 +197,7 @@ func (b *Box) Open(sealed string) (string, error) {
 	old := slices.Clone(b.old)
 	b.mu.Unlock()
 	for _, k := range old {
-		if p, oerr := OpenWith(k, sealed); oerr == nil {
+		if p, oerr := OpenWithAAD(k, sealed, aad); oerr == nil {
 			return p, nil
 		}
 	}
@@ -164,6 +206,10 @@ func (b *Box) Open(sealed string) (string, error) {
 
 // SealWith seals plain with key: base64 of a random nonce and the AES-256-GCM ciphertext.
 func SealWith(key []byte, plain string) (string, error) {
+	return SealWithAAD(key, plain, nil)
+}
+
+func SealWithAAD(key []byte, plain string, aad []byte) (string, error) {
 	gcm, err := gcmOf(key)
 	if err != nil {
 		return "", err
@@ -172,12 +218,16 @@ func SealWith(key []byte, plain string) (string, error) {
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return "", err
 	}
-	return base64.StdEncoding.EncodeToString(gcm.Seal(nonce, nonce, []byte(plain), nil)), nil
+	return base64.StdEncoding.EncodeToString(gcm.Seal(nonce, nonce, []byte(plain), aad)), nil
 }
 
 // OpenWith opens what SealWith sealed with key; "" opens to "".
 func OpenWith(key []byte, sealed string) (string, error) {
-	if sealed == "" {
+	return OpenWithAAD(key, sealed, nil)
+}
+
+func OpenWithAAD(key []byte, sealed string, aad []byte) (string, error) {
+	if sealed == "" && len(aad) == 0 {
 		return "", nil
 	}
 	gcm, err := gcmOf(key)
@@ -191,7 +241,7 @@ func OpenWith(key []byte, sealed string) (string, error) {
 	if len(raw) < gcm.NonceSize() {
 		return "", errors.New("sealed key too short")
 	}
-	plain, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], nil)
+	plain, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], aad)
 	return string(plain), err
 }
 
@@ -243,7 +293,7 @@ func ReadKeys(path string) ([][]byte, error) {
 	}
 	var out [][]byte
 	for i := 0; i < len(b); i += Size {
-		out = append(out, b[i:i+Size])
+		out = append(out, b[i:i+Size:i+Size])
 	}
 	return out, nil
 }

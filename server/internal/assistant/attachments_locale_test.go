@@ -25,14 +25,3 @@ func TestMissingAttachmentDetailFollowsUserLanguage(t *testing.T) {
 		})
 	}
 }
-
-func TestAttachmentPathDelimitersMatchOriginalPunctuation(t *testing.T) {
-	for _, delimiter := range []string{" ", "（", "：", "，", "、", "\""} {
-		for _, ending := range []string{" ", "）", "，", "。", "；", "、", "\""} {
-			got := textPath.FindAllStringSubmatch("file"+delimiter+"/tmp/upload.txt"+ending+"next", -1)
-			if len(got) != 1 || len(got[0]) != 2 || got[0][1] != "/tmp/upload.txt" {
-				t.Fatalf("delimiters %q %q: %v", delimiter, ending, got)
-			}
-		}
-	}
-}

@@ -14,15 +14,12 @@ type legacyReply struct {
 	id  uint16
 }
 
-// legacyRunner is an advertising runner with one link on 192.0.2.0/24 and 2001:db8:1::/64 whose unicast replies are
-// recorded instead of sent, so nothing leaves the process.
+// legacyRunner captures replies on a synthetic link with IPv4 and IPv6 prefixes.
 func legacyRunner(t *testing.T) (*runner, *link, *[]legacyReply) {
 	t.Helper()
 	svc := testService()
 	r, err := newRunner(Options{Advertise: &svc, Logf: t.Logf})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	l := &link{ifi: net.Interface{Index: 1 << 30, Name: "test0", Flags: net.FlagUp | net.FlagRunning | net.FlagMulticast}, on4: true, on6: true}
 	r.links[l.ifi.Index] = l
 	r.prefixes = func(*net.Interface) []netip.Prefix {
@@ -44,15 +41,12 @@ func legacyRunner(t *testing.T) (*runner, *link, *[]legacyReply) {
 func oneShotQuery(t *testing.T, l *link, n name, id uint16, src string) packet {
 	t.Helper()
 	b, err := packMessage(&message{id: id, questions: []question{{name: n, typ: typePTR, class: classIN}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	ap := netip.MustParseAddrPort(src)
 	return packet{data: b, ifindex: l.ifi.Index, src: net.UDPAddrFromAddrPort(ap), v6: ap.Addr().Is6()}
 }
 
-// TestLegacyUnicastOnlyOnLink: a legacy query gets its unicast reply only when the sender is on the receiving link,
-// so the service enumeration query, whose reply is several times its size, cannot be reflected to a spoofed address.
+// Legacy replies must stay on the link that received the query.
 func TestLegacyUnicastOnlyOnLink(t *testing.T) {
 	for _, c := range []struct {
 		src     string
@@ -76,8 +70,7 @@ func TestLegacyUnicastOnlyOnLink(t *testing.T) {
 	}
 }
 
-// TestLegacyUnicastOncePerSecond: one sender gets the same answer at most once a second, whatever its port; another
-// answer set or another sender is not held back by it.
+// The legacy reply limit follows the sender across ports.
 func TestLegacyUnicastOncePerSecond(t *testing.T) {
 	r, l, sent := legacyRunner(t)
 	now := time.Now()

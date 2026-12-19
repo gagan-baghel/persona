@@ -1,10 +1,12 @@
 package node
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func readonlyStartUnsupported() error {
@@ -13,21 +15,83 @@ func readonlyStartUnsupported() error {
 
 // codexReadonlyArgs constrains a terminal Codex without changing other modes or the launcher's own arguments.
 func (n *Node) codexReadonlyArgs(launcher string, argv []string, mode string) ([]string, error) {
-	if mode != "plan" {
+	if !codexModeIsReadOnly(mode) {
 		return argv, nil
 	}
 	if l, ok := n.managedLauncher(launcher); ok {
 		// Managed arguments are prepended later by `personad launch`; checking its wrapper argv alone misses them.
 		if codexReadonlyConflict(l.Args) {
-			return nil, readonlyStartUnsupported()
+			return nil, n.codexReadonlyRefusal(launcher)
 		}
 	}
 	if codexReadonlyConflict(argv) {
-		return nil, readonlyStartUnsupported()
+		return nil, n.codexReadonlyRefusal(launcher)
+	}
+	if path := n.cachedScriptLauncher(launcher); len(argv) > 0 && path != "" && argv[0] == path && codexPathReadonlyUnsupported(path) {
+		return nil, n.codexReadonlyRefusal(launcher)
 	}
 	// Codex 0.167 no longer accepts the thread API's legacy "untrusted" CLI policy.
 	// "never" disallows approval-based escalation out of the read-only sandbox.
-	return append(slices.Clone(argv), "--sandbox", "read-only", "--ask-for-approval", "never"), nil
+	return append(slices.Clone(argv), codexCapabilitySpecFor(codexCapReadOnly).cliReadOnlyArgs()...), nil
+}
+
+// codexReadonlyRefusal lists alternatives whose discovered arguments can accept the same read-only constraint.
+func (n *Node) codexReadonlyRefusal(launcher string) error {
+	launcherCache.Lock()
+	discovered := maps.Clone(launcherCache.codex)
+	launcherCache.Unlock()
+	var names []string
+	plain := false
+	for name, argv := range discovered {
+		if name == launcher || len(argv) == 0 || codexReadonlyConflict(argv) {
+			continue
+		}
+		if l, ok := n.managedLauncher(name); ok && (l.Withheld || l.AgentType() != "codex" || codexReadonlyConflict(l.Args)) {
+			continue
+		}
+		if path := n.cachedScriptLauncher(name); path != "" && argv[0] == path && codexPathReadonlyUnsupported(path) {
+			continue
+		}
+		if name == "codex" {
+			plain = true
+		} else {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	if plain {
+		names = append([]string{"codex"}, names...)
+	}
+	if len(names) == 0 {
+		return readonlyStartUnsupported()
+	}
+	return refusal("readonly_unsupported", i18n.T(i18n.Default, "rpc-errors.readonly_unsupported"),
+		map[string]any{"launchers": strings.Join(names, ",")})
+}
+
+// withManagedCodexReadonly reports managed conflicts from the node's catalog without pulling credentials.
+func (n *Node) withManagedCodexReadonly(list []proto.Launcher) []proto.Launcher {
+	n.managed.mu.Lock()
+	defer n.managed.mu.Unlock()
+	var blocked []string
+	for name, l := range n.managed.byID {
+		if l.AgentType() == "codex" && codexReadonlyConflict(l.Args) {
+			blocked = append(blocked, name)
+		}
+	}
+	if len(blocked) == 0 {
+		return list
+	}
+	list = slices.Clone(list)
+	slices.Sort(blocked)
+	for _, name := range blocked {
+		if i := slices.IndexFunc(list, func(l proto.Launcher) bool { return l.Name == name }); i >= 0 {
+			list[i].ReadonlyUnsupported = true
+		} else {
+			list = append(list, proto.Launcher{Name: name, Source: "persona", Agent: "codex", ReadonlyUnsupported: true})
+		}
+	}
+	return list
 }
 
 func codexReadonlyConflict(argv []string) bool {
@@ -41,7 +105,20 @@ func codexReadonlyConflict(argv []string) bool {
 			return true // Do not guess precedence or replace a launcher's explicit permission choice.
 		case "--":
 			return true // Subsequent injected options would be interpreted as prompt text, not permission flags.
-		case "-c", "--config", "-m", "--model", "-p", "--profile", "-i", "--image", "-C", "--cd",
+		case "-c", "--config":
+			val := ""
+			if hasValue {
+				_, val, _ = strings.Cut(arg, "=")
+			} else if i+1 < len(argv) {
+				i++
+				val = argv[i]
+			}
+			key, _, _ := strings.Cut(val, "=")
+			key = strings.TrimSpace(key)
+			if key == "sandbox_mode" || key == "default_permissions" || key == "approval_policy" || strings.HasPrefix(key, "permissions.") {
+				return true // Do not replace a launcher's explicit -c permission or sandbox override.
+			}
+		case "-m", "--model", "-p", "--profile", "-i", "--image", "-C", "--cd",
 			"--remote", "--remote-auth-token-env", "--local-provider", "--enable", "--disable", "--add-dir":
 			if !hasValue {
 				i++ // An option's value is not another permission flag.

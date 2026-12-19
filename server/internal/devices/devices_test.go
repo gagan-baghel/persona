@@ -574,6 +574,38 @@ func TestNothingOfTheManagersOnAnotherManagersMachine(t *testing.T) {
 	}
 }
 
+// A BusUp rehook must not skip the node configuration when devices.connected answers CodeNoDevice: the same node that
+// was configured with this manager's id on its initial connection is told, on the rehook, that the machine is another
+// manager's now (manager_id null) instead of keeping the stale manager id.
+func TestBusUpRehookClearsManagerIDWhenTheHubSaysAnotherManagers(t *testing.T) {
+	d := newTestDevices(t)
+	d.opts.ManagerID = "manager-a"
+	f := d.host()
+	n := &testNode{}
+	connectedMachine(t, d, "box", n)
+	configs := n.seen("node.configure")
+	if len(configs) == 0 || !strings.Contains(configs[0], `"manager_id":"manager-a"`) {
+		t.Fatalf("initial configuration did not attest this manager: %v", configs)
+	}
+
+	f.mu.Lock()
+	f.theirs = map[string]bool{"box": true}
+	connectedBefore := len(f.connected)
+	f.mu.Unlock()
+	configuredBefore := len(n.seen("node.configure"))
+	d.BusUp()
+	eventually(t, 3*time.Second, "the rehook after devices.connected refused the machine", func() bool {
+		configs := n.seen("node.configure")
+		return len(configs) > configuredBefore && strings.Contains(configs[len(configs)-1], `"manager_id":null`)
+	})
+	f.mu.Lock()
+	connected := len(f.connected)
+	f.mu.Unlock()
+	if connected != connectedBefore+1 {
+		t.Fatalf("rehook made %d devices.connected calls, want 1", connected-connectedBefore)
+	}
+}
+
 // A connection's call a node from before it does not have goes as its fallback instead (launchers.catalog, then
 // launchers.managed); a node that has it gets only the call.
 func TestAConnectionsCallFallsBackForAnOlderNode(t *testing.T) {

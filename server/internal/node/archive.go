@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -221,6 +222,9 @@ var codexArchiveCommand = func(ctx context.Context, n *Node, launcher, home, sub
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, shell, shellFlag(shell), codexSubcommandShell(n.launcherCommand(launcher), sub), "persona", thread)
+	if runtime.GOOS == "windows" {
+		cmd = shellCLICommand(ctx, shell, n.launcherCommand(launcher)+" "+sub, []string{thread})
+	}
 	cmd.Dir = home
 	cmd.Env = identity.Environment(os.Environ(), "CODEX_HOME="+home)
 	killGroupOnCancel(cmd)

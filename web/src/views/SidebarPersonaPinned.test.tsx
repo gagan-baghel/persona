@@ -16,7 +16,7 @@ import { setSidebarCollapsed } from "../lib/layout";
 import { reset } from "../lib/store";
 import { clearBinding, resetAllBindings, setBinding, setShortcutEnabled } from "../lib/shortcuts";
 import { useShortcuts } from "../lib/use-shortcuts";
-import { Sidebar, SidebarRail } from "./Sidebar";
+import { Sidebar, SidebarRail } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

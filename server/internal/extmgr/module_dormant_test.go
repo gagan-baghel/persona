@@ -31,7 +31,7 @@ func volcLike(version string, rt *extension.Runtime) *extension.Manifest {
 	return &extension.Manifest{ManifestVersion: extension.ManifestVersion, ID: "volc", Name: "Volcengine speech", Version: version,
 		Engines: extension.Engines{ExtensionProtocol: extension.Protocol}, Runtime: rt, ActivationEvents: []string{extension.OnStartup},
 		Permissions: extension.Permissions{Network: []string{volcHost}},
-		Contributes: map[string]json.RawMessage{transcriptionPoint: transcription, speechPoint: speech, "ui": ui},
+		Contributes: map[string]json.RawMessage{transcriptionPoint: transcription, "speech": speech, "ui": ui},
 		Configuration: json.RawMessage(`{"type":"object","properties":{"read_answers":{"type":"boolean","default":true},` +
 			`"voice":{"type":"string","default":"zh_female_vv_uranus_bigtts"}}}`),
 		Secrets: []extension.SecretSpec{{Name: "key", Title: "API Key", Hint: "last4"}}}
@@ -82,8 +82,19 @@ func stageOfficialVolc(t *testing.T, h *Manager, phone, dir string) string {
 }
 
 // restartExtensions rebuilds the manager's registry from its store, as a restart (of this build, or another) does.
+// Running extension processes and in-flight operations on the replaced host are stopped and drained first.
 func restartExtensions(h *Manager) *extension.Registry {
-	h.extensions = newExtensionsWith(h.cfg.dir, nil, h.logf, h.modules())
+	if old := h.extensions; old != nil {
+		if old.reg != nil {
+			for _, p := range old.reg.List() {
+				if hp := old.get(p.Record.ID); hp != nil && hp.proc != nil {
+					hp.proc.Stop()
+				}
+			}
+		}
+		old.ops.wg.Wait()
+	}
+	h.extensions = newExtensionsWith(h.cfg.dir, nil, h.logf, h)
 	h.extensions.sandboxes.noDefault = true
 	h.attachExtensions(context.Background())
 	return h.extensions.reg
@@ -93,7 +104,7 @@ func restartExtensions(h *Manager) *extension.Registry {
 // is an orphan (run it with -tags persona_without_volc or persona_core_only).
 func withoutVolcModule(t *testing.T) {
 	t.Helper()
-	if _, ok := builtinext.VolcSpeech(moduleswitch.Set{}); ok {
+	if _, ok := builtinext.LookupProgram(volcSpeechID); ok {
 		t.Skip("the volc module is in this build: its built-in serves the row")
 	}
 }
@@ -233,8 +244,8 @@ func TestModulesOffHoldsInstalledProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, secrets := storedVolc(t, h)
-	saved := h.opts.Modules
-	h.opts.Modules = moduleswitch.Off("volc")
+	saved := h.modules()
+	h.SyncModules(moduleswitch.Off("volc"))
 	reg := restartExtensions(h)
 	if reg.Get("volc") != nil || reg.SnapshotExact("volc") != nil || h.extensions.get("volc") != nil || len(h.reportModules()) != 0 {
 		t.Fatal("a switched-off module's provider is listed, runs or reports")
@@ -242,9 +253,9 @@ func TestModulesOffHoldsInstalledProvider(t *testing.T) {
 	if after, now := storedVolc(t, h); !reflect.DeepEqual(after, before) || !reflect.DeepEqual(now, secrets) {
 		t.Fatalf("the held row changed:\n%+v\n%+v", after, before)
 	}
-	h.opts.Modules = saved
+	h.SyncModules(saved)
 	p := restartExtensions(h).SnapshotExact("volc")
-	if p == nil || p.Record.Source != extension.SourceInstalled || !sameValue(p.Record.Config, before.Config) || isVolc(h.modules(), p) {
+	if p == nil || p.Record.Source != extension.SourceInstalled || !sameValue(p.Record.Config, before.Config) || trustedVolcSpeech(p) {
 		t.Fatalf("switched on again: %+v", p)
 	}
 }
@@ -264,7 +275,7 @@ func TestVolcInstalledPackageKeepsItsSlotOnModuleBuild(t *testing.T) {
 	}
 	reg := restartExtensions(h)
 	p := reg.SnapshotExact("volc")
-	if p == nil || p.Record.Source != extension.SourceInstalled || p.Record.BuiltinPredecessor || isVolc(h.modules(), p) {
+	if p == nil || p.Record.Source != extension.SourceInstalled || p.Record.BuiltinPredecessor || trustedVolcSpeech(p) {
 		t.Fatalf("the installed package: %+v", p)
 	}
 	if strings.Contains(p.Problem, "身份") || reg.CanHandoffBuiltin("volc") {

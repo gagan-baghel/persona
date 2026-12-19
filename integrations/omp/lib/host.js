@@ -22,7 +22,8 @@ export const identity = {
 // config is <agent dir>/persona.json: { "approve": ["bash"], "askUser": true, "answerFirst": "auto", "socket": "…" }.
 export function config(env = process.env) {
   try {
-    return JSON.parse(readFileSync(ompConfigPath(agentDir(env)), 'utf8'))
+    const parsed = JSON.parse(readFileSync(ompConfigPath(agentDir(env)), 'utf8'))
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
   } catch {
     return {}
   }
@@ -31,12 +32,15 @@ export function config(env = process.env) {
 // options are createPiHost's options for this process, and askUser whether to register the ask_user tool.
 export function options(env = process.env, pid = process.pid) {
   const c = config(env)
+  const socket = typeof c.socket === 'string' ? c.socket.trim() : ''
   return {
     ...identity,
     instance: `${identity.instancePrefix}-${pid}`,
-    socketPath: typeof c.socket === 'string' && c.socket ? c.socket : undefined,
+    socketPath: socket || undefined,
     answerFirst: ['auto', 'phone', 'local'].includes(c.answerFirst) ? c.answerFirst : 'auto',
-    approve: Array.isArray(c.approve) ? c.approve.filter((t) => typeof t === 'string') : [],
+    approve: Array.isArray(c.approve)
+      ? c.approve.filter((t) => typeof t === 'string').map((t) => t.trim()).filter(Boolean)
+      : [],
     askUser: c.askUser !== false,
   }
 }
@@ -47,10 +51,13 @@ export function host(deps, env = process.env) {
   const slot = (globalThis.__personaOmp ??= {})
   if (slot.host) {
     if (slot.host.retired) slot.host.revive()
+    if (typeof slot.askUser !== 'boolean') slot.askUser = options(env, deps.pid ?? process.pid).askUser
+    globalThis.__personaOmpAskUser = slot.askUser
     return slot.host
   }
   const { askUser, ...hostOptions } = options(env, deps.pid ?? process.pid)
   slot.host = createPiHost(deps, hostOptions)
+  slot.askUser = askUser
   globalThis.__personaOmpAskUser = askUser
   return slot.host
 }

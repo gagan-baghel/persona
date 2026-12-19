@@ -10,8 +10,8 @@ import (
 )
 
 // Hand-overs of the owner's words to and from a direction's lead (#11699, docs/assistant/unified-entry.md "Across a
-// relay"). A conversation_send that carries a verified quote (relay_quote.go) and has a direction's lead conversation
-// (isLeader, not a task leader Agent) on either end is one hand-over, recorded once the send is accepted: sent at once
+// relay"). A conversation_send that carries a verified quote (relay_quote.go) and has an active supervisor
+// (a conversation, not a task leader Agent) on either end is one hand-over, recorded once the send is accepted: sent at once
 // or queued. A send refused at once (its model has the error), one without a quote and one between two conversations
 // neither of which is a lead have none. Its state follows what the relay does with the message, written where the relay
 // decides it and only once it is true, with one log line per change:
@@ -134,7 +134,7 @@ func (b *handoverBook) saveLocked(s *Service, now time.Time) {
 // (quote): its id goes on the message (relayMsg.Handover). "" when it is none: no quote, or neither end is a
 // direction's lead. It becomes an entry only once the send is accepted; done forgets it if it was not.
 func (s *Service) handoverFor(ctx context.Context, from, to, toTitle string, quote *relayRequest) (string, func()) {
-	if quote == nil || !s.isLeader(ctx, from) && !s.isLeader(ctx, to) {
+	if quote == nil || !s.supervisionRoleOf(ctx, from).IsLeader() && !s.supervisionRoleOf(ctx, to).IsLeader() {
 		return "", func() {}
 	}
 	now := time.Now().UTC()
@@ -401,8 +401,8 @@ func (s *Service) queueLeads(ctx context.Context) map[string]bool {
 		return nil
 	}
 	out := map[string]bool{}
-	for _, id := range s.settings(ctx).Leaders {
-		if s.isLeader(ctx, id) {
+	for _, id := range s.supervisors(ctx).ActiveIDs(ctx) {
+		if s.supervisionRoleOf(ctx, id).IsLeader() {
 			out[id] = true
 		}
 	}

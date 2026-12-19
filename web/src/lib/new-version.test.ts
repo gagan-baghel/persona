@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 // An open page picks up a new web build (#4331): the shell's entry script tells the build; the page reloads by itself
 // only when nothing would be lost, else it says so once and reloads at the next quiet moment.
-import { describe, expect, it } from "vitest";
-import { CHECK_GAP_MS, hasDraft, hasOverlay, isNewBuild, mayReload, newVersionChecker, QUIET_MS, runningEntry, shellEntry, shellFingerprint, type Calm } from "./new-version";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  appTooOldCoordinator, CHECK_GAP_MS, hasDraft, hasOverlay, hasVerifiedSavedDraft, holdReload, isNewBuild,
+  KEEP_SHELL_MESSAGE, mayReload, newVersionChecker, PREPARE_MAX_MS, prepareShell, QUIET_MS, reloadHeld,
+  runningEntry, shellEntry, shellFingerprint, type Calm,
+} from "./new-version";
+import { KEEP_SHELL_MESSAGE as WORKER_KEEP_SHELL_MESSAGE } from "./sw-shell";
 
 const shell = (entry: string, css = "styles-CCCC.css") =>
   `<!doctype html><html><head><base href="/"><script type="module" crossorigin src="./assets/${entry}"></script><link rel="modulepreload" crossorigin href="./assets/react-AAAA.js"><link rel="stylesheet" href="./assets/${css}"></head><body><div id="root"></div></body></html>`;
@@ -43,6 +48,8 @@ describe("whether the page may reload itself", () => {
     expect(mayReload(calm({ draft: true }))).toBe(false);
     expect(mayReload(calm({ draft: true, hidden: true }))).toBe(false);
     expect(mayReload(calm({ overlay: true, hidden: true }))).toBe(false);
+    // #22594: something live a reload would end (a meeting recording) holds it, however idle the page looks
+    expect(mayReload(calm({ held: "录音结束后再加载", hidden: true }))).toBe(false);
   });
 });
 
@@ -75,7 +82,7 @@ describe("the page's drafts and dialogs", () => {
 });
 
 describe("the checker", () => {
-  function setup(o: { served?: string | Error; calm?: Partial<Calm> } = {}) {
+  function setup(o: { served?: string | Error; calm?: Partial<Calm>; prepare?: () => Promise<unknown> } = {}) {
     const log: string[] = [];
     let now = 1_000_000;
     let served: string | Error = o.served ?? shell("index-A.js");
@@ -87,10 +94,11 @@ describe("the checker", () => {
         if (served instanceof Error) throw served;
         return served;
       },
+      prepare: o.prepare,
       calm: () => calm,
       reload: () => log.push("reload"),
-      notify: (reloadNow) => {
-        log.push("notify");
+      notify: (reloadNow, held) => {
+        log.push(held ? `notify: ${held}` : "notify");
         reloadLater = reloadNow;
       },
       now: () => now,
@@ -105,6 +113,16 @@ describe("the checker", () => {
       click: () => reloadLater?.(),
     };
   }
+
+  it("while something live holds it, says so in the holder's words and reloads once it is let go (#22594)", async () => {
+    const t = setup({ served: shell("index-B.js"), calm: { held: "录音结束后再加载", hidden: true } });
+    await t.c.check(true);
+    t.c.tick();
+    expect(t.log).toEqual(["fetch", "notify: 录音结束后再加载"]);
+    t.setCalm({ held: undefined });
+    t.c.tick();
+    expect(t.log).toEqual(["fetch", "notify: 录音结束后再加载", "reload"]);
+  });
 
   it("does nothing while the hub serves the same build", async () => {
     const t = setup();
@@ -163,5 +181,249 @@ describe("the checker", () => {
     await t.c.check(true);
     expect(t.log).toEqual(["fetch", "fetch", "fetch"]);
     expect(t.c.waiting()).toBe(false);
+  });
+
+  describe("preparing a new build", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    function pendingPreparation() {
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => { finish = resolve; });
+      return { prepare: vi.fn(() => pending), finish };
+    }
+
+    it("waits quietly for preparation before reloading an idle page once", async () => {
+      const { prepare, finish } = pendingPreparation();
+      const t = setup({ served: shell("index-B.js"), prepare });
+      await t.c.check(true);
+      t.c.tick();
+      expect(t.log).toEqual(["fetch"]);
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.log).toEqual(["fetch", "reload"]);
+      await vi.advanceTimersByTimeAsync(PREPARE_MAX_MS);
+      expect(t.log).toEqual(["fetch", "reload"]);
+    });
+
+    it("reloads at the preparation deadline when preparation never finishes", async () => {
+      const { prepare } = pendingPreparation();
+      const t = setup({ served: shell("index-B.js"), prepare });
+      await t.c.check(true);
+      await vi.advanceTimersByTimeAsync(PREPARE_MAX_MS - 1);
+      expect(t.log).toEqual(["fetch"]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(t.log).toEqual(["fetch", "reload"]);
+    });
+
+    it("reloads when preparation rejects", async () => {
+      const t = setup({ served: shell("index-B.js"), prepare: vi.fn().mockRejectedValue(new Error("unavailable")) });
+      await t.c.check(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.log).toEqual(["fetch", "reload"]);
+    });
+
+    it("shows the notice over a draft and reloads on click while preparation is pending", async () => {
+      const { prepare, finish } = pendingPreparation();
+      const t = setup({ served: shell("index-B.js"), calm: { draft: true }, prepare });
+      await t.c.check(true);
+      expect(t.log).toEqual(["fetch", "notify"]);
+      t.click();
+      expect(t.log).toEqual(["fetch", "notify", "reload"]);
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.log).toEqual(["fetch", "notify", "reload"]);
+    });
+
+    it("prepares only once across repeated and overlapping forced checks", async () => {
+      const { prepare } = pendingPreparation();
+      const t = setup({ served: shell("index-B.js"), prepare });
+      await Promise.all([t.c.check(true), t.c.check(true)]);
+      await t.c.check(true);
+      await t.c.check(true);
+      expect(prepare).toHaveBeenCalledTimes(1);
+    });
+
+    it("prepares a new build that changed only its stylesheet", async () => {
+      const { prepare } = pendingPreparation();
+      const t = setup({ prepare });
+      await t.c.check(true);
+      expect(prepare).not.toHaveBeenCalled();
+      t.serve(shell("index-A.js", "styles-NEW.css"));
+      await t.c.check(true);
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(t.log).toEqual(["fetch", "fetch"]);
+    });
+  });
+});
+
+describe("asking the service worker to prepare the shell", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("uses the same message type as the worker", () => {
+    expect(KEEP_SHELL_MESSAGE).toBe(WORKER_KEEP_SHELL_MESSAGE);
+  });
+
+  it("ends immediately without a service worker", async () => {
+    vi.stubGlobal("navigator", {});
+    await expect(prepareShell()).resolves.toBeUndefined();
+  });
+
+  it("asks the active worker after checking for an update and ends on any reply", async () => {
+    const postMessage = vi.fn((_message: unknown, _ports: MessagePort[]) => {});
+    const update = vi.fn().mockImplementation(async () => {
+      registration.active = { postMessage };
+      throw new Error("offline");
+    });
+    const registration = { update, active: null as { postMessage: typeof postMessage } | null };
+    const getRegistration = vi.fn().mockResolvedValue(registration);
+    vi.stubGlobal("navigator", { serviceWorker: { getRegistration } });
+    const prepared = vi.fn();
+    const pending = prepareShell().then(prepared);
+    await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(1));
+    expect(getRegistration).toHaveBeenCalledOnce();
+    expect(update).toHaveBeenCalledBefore(postMessage);
+    const [[message, ports]] = postMessage.mock.calls;
+    expect(message).toEqual({ type: "persona.keep-shell" });
+    expect(ports).toHaveLength(1);
+    expect(ports[0]).toBeInstanceOf(MessagePort);
+    expect(prepared).not.toHaveBeenCalled();
+    ports[0].postMessage({ ok: false });
+    await pending;
+    expect(prepared).toHaveBeenCalledOnce();
+  });
+});
+
+// #22594: a meeting recorded in the page holds its reloads; the toast says why in the holder's words.
+describe("holding the reload", () => {
+  it("is the newest hold's words until each is let go", () => {
+    expect(reloadHeld()).toBeUndefined();
+    const a = holdReload(() => "a");
+    const b = holdReload(() => "b");
+    expect(reloadHeld()).toBe("b");
+    b();
+    expect(reloadHeld()).toBe("a");
+    a();
+    expect(reloadHeld()).toBeUndefined();
+  });
+});
+
+describe("old-tab app_too_old draft protection", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    sessionStorage.clear();
+    document.head.innerHTML = "";
+    document.body.innerHTML = "";
+  });
+
+  function rejectedPage(entry: string) {
+    document.head.innerHTML = `<script type="module" src="./assets/${entry}"></script>`;
+    const reload = vi.fn();
+    const notify = vi.fn();
+    const guard = appTooOldCoordinator({
+      calm: () => ({ hidden: true, draft: false, overlay: false, quietMs: 0 }),
+      draftSaved: () => false,
+      reload, notify,
+    });
+    guard.trigger();
+    return { ...guard, reload, notify };
+  }
+
+  it("limits automatic recovery across pages of the same build and leaves manual reload available", () => {
+    vi.useFakeTimers();
+    expect(rejectedPage("index-A.js").reload).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(QUIET_MS + 1);
+    const repeated = rejectedPage("index-A.js");
+    expect(repeated.notify).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(6 * 60_000);
+    repeated.tick();
+    repeated.trigger();
+    expect(repeated.reload).not.toHaveBeenCalled();
+    repeated.notify.mock.calls[0][0]();
+    expect(repeated.reload).toHaveBeenCalledOnce();
+    expect(rejectedPage("index-A.js").reload).toHaveBeenCalledOnce();
+    expect(rejectedPage("index-B.js").reload).toHaveBeenCalledOnce();
+  });
+
+  it("offers a manual reload when the tab cannot persist a reload marker", () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("storage blocked"); });
+    const page = rejectedPage("index-A.js");
+    expect(page.reload).not.toHaveBeenCalled();
+    expect(page.notify).toHaveBeenCalledOnce();
+  });
+
+  function fakeStorage(entries: Record<string, string>) {
+    const map = new Map(Object.entries(entries));
+    return {
+      get length() { return map.size; },
+      key: (i: number) => [...map.keys()][i] ?? null,
+      getItem: (k: string) => map.get(k) ?? null,
+    };
+  }
+
+  it("promises a saved draft only when every non-empty editable field is verified in persistent draft storage", () => {
+    document.body.innerHTML = '<textarea id="composer">unsent reply</textarea>';
+    expect(hasVerifiedSavedDraft(document, null)).toBe(false);
+    expect(hasVerifiedSavedDraft(document, fakeStorage({ "other.key": "unsent reply" }))).toBe(false);
+    expect(hasVerifiedSavedDraft(document, fakeStorage({ "persona.draft:assistant": "different text" }))).toBe(false);
+    expect(hasVerifiedSavedDraft(document, fakeStorage({ "persona.draft:assistant": "unsent reply" }))).toBe(true);
+
+    // A second unpersisted text field prevents claiming all unsent text is saved.
+    document.body.innerHTML = '<textarea id="composer">unsent reply</textarea><input type="text" value="unsaved note">';
+    expect(hasVerifiedSavedDraft(document, fakeStorage({ "persona.draft:assistant": "unsent reply" }))).toBe(false);
+    expect(hasVerifiedSavedDraft(document, fakeStorage({
+      "persona.draft:assistant": "unsent reply",
+      "draft:notes": "unsaved note",
+    }))).toBe(true);
+  });
+
+  it("reuses mayReload() so active editors, drafts, overlays, and holds are never force-reloaded", () => {
+    const log: string[] = [];
+    let calm: Calm = { hidden: false, draft: true, overlay: false, quietMs: 0 };
+    let saved = true;
+    let reloadNow: (() => void) | undefined;
+    const coord = appTooOldCoordinator({
+      calm: () => calm,
+      draftSaved: () => saved,
+      reload: () => log.push("reload"),
+      notify: (reload, info) => {
+        reloadNow = reload;
+        log.push(`notify:saved=${info.draftSaved}:held=${info.held ?? ""}`);
+      },
+    });
+
+    coord.trigger();
+    coord.tick();
+    expect(log).toEqual(["notify:saved=true:held="]);
+
+    // Clearing the draft while still active still waits for quietMs >= QUIET_MS.
+    calm = { ...calm, draft: false, quietMs: QUIET_MS - 1 };
+    coord.tick();
+    expect(log).toEqual(["notify:saved=true:held="]);
+
+    // Once quiet and clear, reloads automatically once.
+    calm = { ...calm, quietMs: QUIET_MS };
+    coord.tick();
+    coord.tick();
+    expect(log).toEqual(["notify:saved=true:held=", "reload"]);
+
+    // Explicit click on a held/unverified draft reloads immediately when the user chooses.
+    const log2: string[] = [];
+    saved = false;
+    calm = { hidden: false, draft: true, overlay: false, quietMs: 0, held: "Recording in progress" };
+    const coord2 = appTooOldCoordinator({
+      calm: () => calm,
+      draftSaved: () => saved,
+      reload: () => log2.push("reload"),
+      notify: (reload, info) => {
+        reloadNow = reload;
+        log2.push(`notify:saved=${info.draftSaved}:held=${info.held ?? ""}`);
+      },
+    });
+    coord2.trigger();
+    expect(log2).toEqual(["notify:saved=false:held=Recording in progress"]);
+    reloadNow?.();
+    expect(log2).toEqual(["notify:saved=false:held=Recording in progress", "reload"]);
   });
 });

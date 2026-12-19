@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_tools_prompts
+
 package assistant
 
 import (
@@ -10,41 +12,11 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/toolfold"
 )
 
-// The tools that load up front, pinned: adding or dropping one is a reviewed change (#7317). Each is still a tool here
-// under that name (a rename would silently defer it), but for the Lark extension's lark_*, which are not in this repository.
-func TestCoreToolsPinned(t *testing.T) {
-	want := []string{
-		"agent_archive", "agent_interrupt", "agent_read", "agent_send", "agent_start", "agent_supervise", "agents_list",
-		"ask_user", "cancel_followup", "conversation_read", "conversation_send", "conversations_list", "interaction_answer",
-		"kb_get", "kb_list", "kb_search", "kb_update", "lark_chats", "lark_image", "lark_messages", "lark_search", "larkcli_chats",
-		"larkcli_messages", "larkcli_search", "list_followups", "machines_list", "model_profiles_list", "notify_user",
-		"persona_settings", "schedule_followup", "schedule_routine", "supervision_finish", "task_plan", "task_review",
-		"task_scope", "todo_get", "todo_list", "todo_update",
-	}
-	if !slices.Equal(coreTools, want) {
-		t.Fatalf("core tools changed:\n got %q\nwant %q", coreTools, want)
-	}
-	for _, name := range coreTools {
-		if strings.HasPrefix(name, "lark_") {
-			continue
-		}
-		func() {
-			defer func() {
-				if recover() != nil {
-					t.Errorf("core tool %s is no MCP tool here: renamed or removed?", name)
-				}
-			}()
-			prompts.Tool(name)
-		}()
-	}
-}
-
-// deferringExt is guestExt with every tool arriving deferred, as a connector program sending defer_loading would
-// have it: the manager's rule alone decides.
+// deferringExt is guestExt with every tool arriving deferred, as a connector program sending defer_loading would have it: the manager's rule alone decides.
 type deferringExt struct{ *guestExt }
 
 func (deferringExt) AgentTools(context.Context, bool) (agents, assistantOnly []proto.Tool) {
@@ -59,6 +31,9 @@ func TestToolLoadingMarksAssistantTools(t *testing.T) {
 	ft := newFleetTest(t)
 	ft.f.hello.Assistant.MachineID = "mac"
 	s := ft.s
+	setSettings(t, s, func(v *Settings) {
+		v.ToolFolding = ptr(false) // legacy DeferLoading marks fixture (#23568)
+	})
 	s.SetExtensions(deferringExt{&guestExt{}}) // lark_chats (core), conn_read, lark_agent_reply and computer_run (not)
 	ctx := context.Background()
 	if err := s.guestSet(ctx, "mac", "g1", []string{"lark_agent_reply", "lark_chats"}); err != nil {
@@ -66,12 +41,7 @@ func TestToolLoadingMarksAssistantTools(t *testing.T) {
 	}
 	// list is the tool list as the node gets it (JSON), by name: whether each is deferred.
 	list := func(session string, assistant, guest bool) map[string]bool {
-		raw, _ := json.Marshal(map[string]any{"assistant": assistant, "session_id": session, "guest": guest})
-		out, handled, err := s.NodeRequest(ctx, "mac", "mcp.tools", raw)
-		if err != nil || !handled {
-			t.Fatal(err, handled)
-		}
-		b, _ := json.Marshal(out)
+		b, _ := json.Marshal(privacyRequest(t, s, "mac", "mcp.tools", map[string]any{"assistant": assistant, "session_id": session, "guest": guest}))
 		var res struct {
 			Tools []proto.Tool `json:"tools"`
 		}
@@ -81,11 +51,19 @@ func TestToolLoadingMarksAssistantTools(t *testing.T) {
 		got := map[string]bool{}
 		for _, tool := range res.Tools {
 			got[tool.Name] = tool.DeferLoading
+			if tool.Name == "persona_settings" && session == "o1" {
+				eagerBytes := 0
+				if !tool.DeferLoading {
+					eagerBytes = len(tool.Description) + len(tool.InputSchema)
+				}
+				t.Logf("persona_settings deferred=%t: %d eager definition bytes (~%d tokens at 4 bytes/token)",
+					tool.DeferLoading, eagerBytes, (eagerBytes+3)/4)
+			}
 		}
 		return got
 	}
 	got := list("o1", true, false)
-	for name, deferred := range map[string]bool{"agent_read": false, "ask_user": false, "lark_chats": false, "task_plan": false,
+	for name, deferred := range map[string]bool{"agent_read": false, "ask_user": false, "lark_chats": false, "task_plan": false, "persona_settings": true,
 		"inbox_move": true, "view_show": true, "task_plan_withdraw": true, "lark_agent_reply": true, "computer_run": true,
 		"conn_read": true} {
 		if d, ok := got[name]; !ok || d != deferred {
@@ -93,8 +71,15 @@ func TestToolLoadingMarksAssistantTools(t *testing.T) {
 		}
 	}
 	for name, deferred := range got {
-		if deferred == slices.Contains(coreTools, name) {
-			t.Errorf("%s: deferred %v", name, deferred)
+		wantDeferred := name == "persona_settings" || !slices.Contains(toolfold.LegacyCoreTools, name)
+		switch name {
+		case "task_create", "task_get", "task_list", "task_update":
+			wantDeferred = false
+		case "agent_archive", "agent_supervise", "task_scope", "todo_get", "todo_list", "todo_update":
+			wantDeferred = true
+		}
+		if deferred != wantDeferred {
+			t.Errorf("%s: deferred %v, want %v", name, deferred, wantDeferred)
 		}
 	}
 	none := func(what string, got map[string]bool) {
@@ -111,7 +96,14 @@ func TestToolLoadingMarksAssistantTools(t *testing.T) {
 	none("a guest", list("g1", true, true))
 	none("a guest the node did not name", list("g1", true, false))
 	none("an agent", list("a1", false, false))
-	setSettings(t, s, func(v *Settings) { on := true; v.LoadAllTools = &on })
+	setSettings(t, s, func(v *Settings) { v.SettingsV2.state = labsOff })
+	if deferred, listed := list("o1", true, false)["persona_settings"]; !listed || !deferred {
+		t.Fatal("a stored Settings v2 opt-out should keep persona_settings deferred")
+	}
+	setSettings(t, s, func(v *Settings) {
+		on := true
+		v.LoadAllTools = &on
+	})
 	none("load_all_tools on", list("o1", true, false))
 }
 
@@ -120,10 +112,7 @@ func TestToolLoadingMarksAssistantTools(t *testing.T) {
 func TestLoadAllToolsSetting(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	get := func() string { out, _ := tool(`{"action":"get","key":"assistant.load_all_tools"}`); return out }
 	deferred := func() bool {
 		return s.withToolLoading(ctx, "", []proto.Tool{{Name: "inbox_move"}}, true)[0].DeferLoading
@@ -138,7 +127,7 @@ func TestLoadAllToolsSetting(t *testing.T) {
 	card := i18n.T(i18n.Default, "assistant-settings_tool.change_load_all_tools", i18n.Args{"before": word[false], "after": word[true]})
 	go func() {
 		q, ok := awaitCard(s)
-		if !ok || q.Summary != card {
+		if !ok || cardChange(q.Summary) != card {
 			t.Errorf("card %q (%v), want %q", q.Summary, ok, card)
 		}
 		allow := true
@@ -161,6 +150,7 @@ func TestLoadAllToolsReachesRunningConversations(t *testing.T) {
 	ft := newFleetTest(t)
 	ft.f.hello.Assistant.MachineID = "mac"
 	s := ft.s
+	setSettings(t, s, func(v *Settings) { v.ToolFolding = ptr(false) }) // legacy DeferLoading marks fixture (#23568)
 	ctx := context.Background()
 	// poll is one call of the watch as personad mcp makes it: how many tools are listed and how many of them deferred,
 	// and the revision to watch from next; listed is 0 when the call ran out of time unchanged.
@@ -234,11 +224,9 @@ func TestToolLoadingUsesTheConversationRole(t *testing.T) {
 	setSettings(t, s, func(v *Settings) {
 		v.Main = "main0001"
 		v.Leaders = []string{"lead0001", "main0001"} // main is still main even if present here
+		v.ToolFolding = ptr(false)                   // this test asserts the legacy leader/core marks (#23568)
 	})
-	wantLeader := []string{"agent_transfer", "leader_progress", "todo_create", "ask_escalate", "direction_name"}
-	if !slices.Equal(leaderCoreTools, wantLeader) {
-		t.Fatalf("leader tool defaults changed: %v", leaderCoreTools)
-	}
+	wantLeader := []string{"leader_progress", "ask_escalate"}
 	for _, tc := range []struct {
 		name, session string
 		deferred      bool
@@ -248,11 +236,7 @@ func TestToolLoadingUsesTheConversationRole(t *testing.T) {
 		{"ordinary", "side0001", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw, _ := json.Marshal(map[string]any{"assistant": true, "session_id": tc.session})
-			out, handled, err := s.NodeRequest(t.Context(), "mac", "mcp.tools", raw)
-			if err != nil || !handled {
-				t.Fatalf("tool list: %v, handled %v", err, handled)
-			}
+			out := privacyRequest(t, s, "mac", "mcp.tools", map[string]any{"assistant": true, "session_id": tc.session})
 			b, _ := json.Marshal(out)
 			var res struct {
 				Tools []proto.Tool `json:"tools"`
@@ -266,10 +250,8 @@ func TestToolLoadingUsesTheConversationRole(t *testing.T) {
 					t.Errorf("%s: tool absent or deferred incorrectly (index %d, want %v)", name, i, tc.deferred)
 				}
 			}
-			for _, tool := range res.Tools {
-				if slices.Contains(coreTools, tool.Name) && tool.DeferLoading {
-					t.Errorf("shared core tool %s was deferred", tool.Name)
-				}
+			if !slices.ContainsFunc(res.Tools, func(tool proto.Tool) bool { return tool.Name == toolfold.SettingsToolName }) {
+				t.Errorf("%s is not listed", toolfold.SettingsToolName)
 			}
 		})
 	}
@@ -280,7 +262,7 @@ func TestWorkGuideLoadingScopeAndScheduledGrant(t *testing.T) {
 	set := func(on, all bool) { setSettings(t, s, func(v *Settings) { v.WorkGuide = &on; v.LoadAllTools = &all }) }
 	ctx := t.Context()
 	tools := []proto.Tool{{Name: "todo_get"}, {Name: "task_plan"}, {Name: "todo_extension"}, {Name: "ask_user"}}
-	s.noteCleanRound("scheduled", "task-1")
+	s.schedule().NoteCleanRound("scheduled", "task-1")
 	for _, tc := range []struct {
 		name                  string
 		ctx                   context.Context
@@ -322,9 +304,9 @@ func TestWorkGuideLoadingScopeAndScheduledGrant(t *testing.T) {
 func TestWorkGuideScheduledPreflightKeepsOriginalTools(t *testing.T) {
 	s := newFleetTest(t).s
 	ctx := t.Context()
-	s.noteCleanRound("grant", "task")
+	s.schedule().NoteCleanRound("grant", "task")
 	tools := []proto.Tool{{Name: "task_plan"}}
-	for name := range grantSafeTools {
+	for name := range toolfold.GrantSafeTools {
 		tools = append(tools, proto.Tool{Name: name})
 	}
 	on := s.withToolLoading(ctx, "grant", tools, true)
@@ -335,7 +317,7 @@ func TestWorkGuideScheduledPreflightKeepsOriginalTools(t *testing.T) {
 	if string(onJSON) != string(offJSON) {
 		t.Fatalf("grant preflight differs between default and opt-out: %s vs %s", onJSON, offJSON)
 	}
-	if grantSafeTools["work_tools_search"] {
+	if toolfold.GrantSafeTools["work_tools_search"] {
 		t.Fatal("discovery should not authorize a scheduled dispatch")
 	}
 }

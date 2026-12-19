@@ -1,6 +1,6 @@
 ---
 name: persona-assistant
-description: Everyday personal assistant skills for Persona on HarmonyOS 7 (asking Persona questions, capturing to-dos, searching the personal knowledge base, and logging daily water intake).
+description: Everyday personal assistant skills for Persona on HarmonyOS 7 (asking Persona questions, capturing to-dos, searching the personal knowledge base, logging daily water intake, and starting meeting recordings).
 version: 1.0.0
 ---
 

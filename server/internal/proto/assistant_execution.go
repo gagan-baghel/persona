@@ -32,3 +32,22 @@ const (
 	ExecutionStopped  = "stopped"
 	ExecutionOffline  = "offline"
 )
+
+// ExecutionStateForSessionStatus maps a persisted session status to the
+// liveness state the interrupted-turn scan uses. Idle, done and interrupted
+// mean the runtime is no longer generating, so they read as stopped; the legacy
+// mapping left them unknown, which the scan treated as "still alive" and never
+// recovered. Starting is deliberately not folded in: callers apply the row's
+// Starting flag on top of this mapping.
+func ExecutionStateForSessionStatus(status string) string {
+	switch status {
+	case StatusWorking, StatusBlocked:
+		return ExecutionRunning
+	case StatusIdle, StatusDone, StatusInterrupted:
+		return ExecutionStopped
+	case StatusOffline:
+		return ExecutionOffline
+	default:
+		return ExecutionUnknown
+	}
+}

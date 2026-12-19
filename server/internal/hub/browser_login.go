@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -144,6 +146,35 @@ func browserConflict(w http.ResponseWriter, code string, err error, state string
 	writeErrorBody(w, http.StatusConflict, body)
 }
 
+type ownerAutoEnrollStore interface {
+	AutoEnrollSingleOwnerBrowserDevice(ctx context.Context, issuer, newDeviceID, approverID string) (*db.OwnerBinding, error)
+}
+
+func (h *Hub) ownerAutoEnrollStore() ownerAutoEnrollStore {
+	s, _ := h.store.(ownerAutoEnrollStore)
+	return s
+}
+
+func (h *Hub) autoEnrollBrowserLogin(ctx context.Context, deviceID string, approver *db.DeviceToken) {
+	if h.isMember() || h.hubID() == "" || deviceID == "" || approver == nil || approver.ID == "" {
+		return
+	}
+	store := h.ownerAutoEnrollStore()
+	if store == nil {
+		return
+	}
+	enrollCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	binding, err := store.AutoEnrollSingleOwnerBrowserDevice(enrollCtx, h.hubID(), deviceID, approver.ID)
+	if err != nil {
+		h.logf("browser sign-in auto-enroll skipped for %s: %v", deviceID, err)
+		return
+	}
+	if binding != nil {
+		h.logf("device token %s auto-enrolled to sole sharing owner via QR approval from device %s %q", deviceID, approver.ID, approver.Name)
+	}
+}
+
 // browserIssue answers an approved request with its credential, creating it the first time. The same browser can
 // retry a lost response without creating another device. Called with h.browserLogin.mu held.
 func (h *Hub) browserIssue(w http.ResponseWriter, r *http.Request, f *browserLoginFlow) {
@@ -153,6 +184,7 @@ func (h *Hub) browserIssue(w http.ResponseWriter, r *http.Request, f *browserLog
 		return
 	}
 	if approver == nil || approver.Role != roleFull {
+		h.logf("%s", httpauth.BrowserRefusal(r, "approver_revoked"))
 		writeErrCode(w, http.StatusForbidden, "approver_revoked", i18n.Err("hub-browser_login.approver_revoked"))
 		return
 	}
@@ -172,6 +204,11 @@ func (h *Hub) browserIssue(w http.ResponseWriter, r *http.Request, f *browserLog
 				return
 			}
 		}
+		// Auto-enroll on single-owner hubs after 2-digit confirmation and before
+		// replacing any prior web credential (so replacing approver's own token
+		// still verifies the live approver, and unenrolled approvers never inherit
+		// enrollment from f.Replaces).
+		h.autoEnrollBrowserLogin(r.Context(), f.DeviceID, approver)
 		f.Issued = true
 		h.logf("device token %s for %q (web, full) by browser sign-in, approved by device %s %q", f.DeviceID, f.Name, approver.ID, approver.Name)
 		// Only a web credential, as in POST /auth/tokens: an id a browser kept cannot take a phone, a watch or a link off.
@@ -188,6 +225,10 @@ func (h *Hub) browserIssue(w http.ResponseWriter, r *http.Request, f *browserLog
 }
 
 func (h *Hub) browserLoginRoutes(mux *http.ServeMux) {
+	h.registerBrowserLoginRoutes(mux, h.browserLoginHandler())
+}
+
+func (h *Hub) browserLoginHandler() http.Handler {
 	routes := http.NewServeMux()
 	routes.HandleFunc("POST /api/v1/auth/browser-login/start", func(w http.ResponseWriter, r *http.Request) {
 		if h.browserLimited(w, r, true) {
@@ -298,6 +339,7 @@ func (h *Hub) browserLoginRoutes(mux *http.ServeMux) {
 	approval := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		who := principalOf(r.Context())
 		if !mayTrust(who) || who.ID == "" {
+			h.logf("%s", httpauth.BrowserRefusal(r, "device_required"))
 			writeErrCode(w, http.StatusForbidden, "forbidden", i18n.Err("hub-browser_login.device_required"))
 			return
 		}
@@ -363,15 +405,12 @@ func (h *Hub) browserLoginRoutes(mux *http.ServeMux) {
 		writeJSON(w, resp)
 	})
 	routes.Handle("POST /api/v1/auth/browser-login/approve", h.auth(approval))
-	// Transport as link sign-in has it (gate): plaintext is refused only from the internet, so a hub on plain LAN HTTP
-	// and one behind an HTTPS proxy both work. The credential this hands out is the same kind POST /auth/tokens does.
-	mux.Handle("/api/v1/auth/browser-login/", h.gate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		if h.memberRefuses(w) {
-			return
-		}
-		if code, err := adminWriteCheck(r); err != nil {
+		_, forwarded := forwardedOf(r)
+		if code, err := httpauth.BrowserLoginWriteCheck(r, forwarded); err != nil {
+			h.logf("%s", httpauth.BrowserRefusal(r, httpauth.BrowserWriteReason(err)))
 			writeErrCode(w, http.StatusForbidden, code, err)
 			return
 		}
@@ -389,5 +428,23 @@ func (h *Hub) browserLoginRoutes(mux *http.ServeMux) {
 			return
 		}
 		routes.ServeHTTP(w, r)
+	})
+}
+
+func (h *Hub) registerBrowserLoginRoutes(mux *http.ServeMux, handler http.Handler) {
+	// Transport as link sign-in has it (gate): plaintext is refused only from the internet, so a hub on plain LAN HTTP
+	// and one behind an HTTPS proxy both work. The credential this hands out is the same kind POST /auth/tokens does.
+	// On a member hub, transport and same-origin checks finish at ingress before forwarding to the primary hub over
+	// the mesh link so browsers and phones sign in to the same owner through entry hubs.
+	forward := h.memberForward(handler)
+	mux.Handle("/api/v1/auth/browser-login/", h.gate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if code, err := httpauth.BrowserLoginWriteCheck(r, false); err != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			h.logf("%s", httpauth.BrowserRefusal(r, httpauth.BrowserWriteReason(err)))
+			writeErrCode(w, http.StatusForbidden, code, err)
+			return
+		}
+		forward.ServeHTTP(w, r)
 	})))
 }

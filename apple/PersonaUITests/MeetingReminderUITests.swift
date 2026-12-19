@@ -16,11 +16,10 @@ final class MeetingReminderUITests: XCTestCase {
         try shot(app, "settings")
     }
 
-    /// Settings › Advanced's Meetings row, on every iPhone (with no Persona role to show where the hub offers none).
+    /// Settings › General & Features' Meetings row, on every iPhone (with no Persona role to show where the hub offers none).
     @MainActor func testTheRowOnEveryHub() throws {
         let app = try launch(["-tab", "settings"])
-        XCTAssertTrue(app.openSettingsAdvancedPage(), "no Settings › Advanced:\n\(app.debugDescription)")
-        _ = app.settingsAdvancedRow("settings-knowledge-selection")
+        _ = app.settingsEntry("settings-meetings")
         XCTAssertTrue(app.buttons["settings-meetings"].exists, "no Meetings row:\n\(app.debugDescription)")
         try shot(app, "list")
     }

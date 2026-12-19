@@ -1,5 +1,13 @@
 {
   "new_agent": "New agent",
   "title": "Agents",
-  "no_computers_body": "Agents work on your computers. Add one to watch them work here and step in any time."
+  "no_computers_body": "Agents work on your computers. Add one to watch them work here and step in any time.",
+  "dir_empty_title": "No agent sessions yet",
+  "dir_empty_body": "Start a new agent on one of your computers to follow its progress and approve actions here.",
+  "dir_filter_empty": "No sessions match this filter.",
+  "dir_pending_one": "{count} pending approval",
+  "dir_pending_other": "{count} pending approvals",
+  "dir_no_messages": "No messages yet",
+  "dir_filter_all": "All",
+  "dir_history": "History"
 }

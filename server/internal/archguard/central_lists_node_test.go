@@ -17,7 +17,7 @@ import (
 )
 
 // The freeze of Node.handleMethod's labels: the node_handle_method row of centralLists (#12920). A method that is not
-// bound to a session registers from its domain's own file through nodeRPC (internal/node/node_methods.go), so
+// bound to a session registers through Bind or the legacy nodeRPC adapter (internal/node/node_methods.go), so
 // handleMethod takes no new label for one. The labels the node's method table refuses stay where they are and are not
 // frozen: session-bound methods, delivery aliases, and the methods under a prefix with a dispatcher of its own.
 
@@ -29,8 +29,7 @@ func init() {
 		source: "internal/node/node.go",
 		what:   "label of Node.handleMethod for a method that is not bound to a session",
 		names:  handleMethodLabels,
-		seam: "register the method from an init() in its domain's own file, func init() { nodeRPC(name, (*Node).x) } " +
-			"(node/node_methods.go), as sessions_history.go does",
+		seam:   "use node.Bind in nodecmd for an ordinary method, or nodeRPC for an existing Node receiver (node/node_methods.go)",
 	})
 }
 
@@ -329,4 +328,138 @@ func parseGo(t *testing.T, src string) *ast.File {
 		t.Fatal(err)
 	}
 	return f
+}
+
+// Check bindings against the same inventory as the switch freeze, including
+// registrations excluded from the current build. The legacy nodeRPC adapter
+// validates its dynamic names at init before it calls Bind.
+func TestNodeRPCBindings(t *testing.T) {
+	tree := newSourceTree(nil)
+	for _, file := range serverGoFiles(t) {
+		if file.test || file.pkg != "internal/node" && !slices.Contains(file.imports, modulePath+"internal/node") {
+			continue
+		}
+		f, err := tree.parse(file.pkg + "/" + file.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, problem := range nodeBindingProblems(tree, file.pkg, f) {
+			t.Error(problem)
+		}
+	}
+}
+
+func nodeBindingProblems(tree *sourceTree, dir string, f *ast.File) []string {
+	r := nodeRefusalsOnce()
+	var problems []string
+	ast.PreorderStack(f, nil, func(n ast.Node, stack []ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		if !ok || len(stack) < 2 {
+			return true
+		}
+		fn, _ := stack[1].(*ast.FuncDecl)
+		parent := stack[len(stack)-1]
+		if dir == "internal/node" {
+			switch id.Name {
+			case "Admission":
+				if _, literal := parent.(*ast.CompositeLit); literal && (fn == nil || fn.Name.Name != "handleMethod") {
+					problems = append(problems, pos(tree.fset, id)+": only handleMethod may issue session admission")
+				}
+			case "handleMethod":
+				if fn != nil && fn.Name.Name == "handleMethod" && fn.Name != id {
+					problems = append(problems, pos(tree.fset, id)+": dispatch typed operations without recurring into handleMethod")
+				}
+			case "Node":
+				if serverPath(tree.fset.Position(id.Pos()).Filename) == nodeMethodsFile {
+					problems = append(problems, pos(tree.fset, id)+": bind dependencies outside the method table")
+				}
+			}
+		}
+		if id.Name != "Bind" && id.Name != "BindSession" && id.Name != "nodeRPC" {
+			return true
+		}
+		if sel, ok := parent.(*ast.SelectorExpr); ok {
+			if pkg, _ := importedDir(f, exprName(sel.X)); pkg != "internal/node" {
+				return true
+			}
+			stack = stack[:len(stack)-1]
+		} else if dir != "internal/node" || fn != nil && fn.Name == id {
+			return true
+		}
+		// Match direct calls, with or without explicit type arguments. A
+		// function value could otherwise hide the method name at its call site.
+		for len(stack) > 0 {
+			switch stack[len(stack)-1].(type) {
+			case *ast.IndexExpr, *ast.IndexListExpr, *ast.ParenExpr:
+				stack = stack[:len(stack)-1]
+				continue
+			}
+			break
+		}
+		call, ok := stack[len(stack)-1].(*ast.CallExpr)
+		if !ok || !encloses(call.Fun, id) {
+			problems = append(problems, pos(tree.fset, id)+": call "+id.Name+" directly")
+			return true
+		}
+		arg := 1
+		if id.Name == "nodeRPC" {
+			arg = 0
+		}
+		pkg, err := tree.pkg(dir)
+		if err != nil {
+			problems = append(problems, err.Error())
+			return true
+		}
+		method, known := tree.value(pkg, f, call.Args[arg])
+		if !known && (id.Name == "nodeRPC" || dir == "internal/node" && fn != nil && fn.Name.Name == "nodeRPC" && id.Name == "Bind") {
+			return true // the legacy adapter validates these names during init
+		}
+		allowed := r.tableMayHold(method)
+		if id.Name == "BindSession" {
+			allowed = r.sessionBound(method) && !slices.Contains(r.aliases, method)
+		}
+		if !known || !allowed {
+			problems = append(problems, fmt.Sprintf("%s: %s cannot register %s. Use a constant ordinary name with Bind or a protected name with BindSession. Never bind a delivery alias.", pos(tree.fset, call), id.Name, types.ExprString(call.Args[arg])))
+		}
+		return true
+	})
+	return problems
+}
+
+func TestPlantedNodeRPCBindings(t *testing.T) {
+	const dir = "internal/nodecmd"
+	const path = dir + "/planted.go"
+	tree := newSourceTree(nil)
+	const invalid = `package node
+func bypass() { _ = Admission{} }
+func (n *Node) handleMethod() { n.handleMethod() }`
+	if problems := nodeBindingProblems(tree, "internal/node", parseGo(t, invalid)); len(problems) != 2 {
+		t.Errorf("fabricated admission and recursive dispatch: %v", problems)
+	}
+	for _, call := range []string{
+		`rpcnode.Bind(t, "session."+"send", send)`,
+		`rpcnode.Bind[P,R](t, "assistant.send", send)`,
+		`rpcnode.Bind(t, "codex.answer", answer)`,
+		`rpcnode.BindSession(t, np.OwnerInterrupt, interrupt)`,
+		`rpcnode.BindSession(t, "machine.ports", ports)`,
+		`rpcnode.Bind(t, dynamic, handler)`,
+		`alias := rpcnode.Bind[P,R]`,
+	} {
+		src := `package nodecmd
+import rpcnode "github.com/nwverse/persona/server/internal/node"
+import np "github.com/nwverse/persona/server/internal/nodeproto"
+func register(){
+	rpcnode.Bind(t, "sessions.history", history)
+	rpcnode.BindSession(t, "session.send", send)
+	` + call + `
+}`
+		tree := newSourceTree(map[string]string{path: src})
+		f, err := tree.parse(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if problems := nodeBindingProblems(tree, dir, f); len(problems) != 1 || !strings.Contains(problems[0], "planted.go:7") {
+			t.Errorf("%s: %v", call, problems)
+		}
+	}
 }

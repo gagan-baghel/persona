@@ -7,8 +7,12 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import signal
 import subprocess
 import tempfile
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -21,6 +25,34 @@ PR_FIELDS = (
 )
 STALE_LABEL = "stale"
 STALE_SECONDS = 7 * 86400
+
+# `--settings` override that forces Claude Code's verbose output off. A user's global
+# ~/.claude.json can carry "verbose": true; with it on, `claude -p --output-format json`
+# prints one JSON array of every event instead of the single result object (#24079).
+# `--setting-sources ""` excludes settings.json but not ~/.claude.json, so the explicit
+# --settings (which wins over the global config) is required by every -p json worker (#24374).
+CLAUDE_NON_VERBOSE_SETTINGS = '{"verbose":false}'
+
+
+def parse_json_object(text, what):
+    """Parse a worker's JSON stdout into the result envelope dict.
+
+    With Claude Code's verbose mode the stdout is a JSON array of events whose last element is
+    the result envelope; accept that form and take the final object. Anything else (bad JSON,
+    an empty/non-object payload) raises WatchError naming the worker, never a raw traceback.
+    """
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise WatchError("%s did not return its JSON envelope: %s" % (what, exc))
+    if isinstance(payload, list):
+        for element in reversed(payload):
+            if isinstance(element, dict):
+                return element
+        raise WatchError("%s returned a JSON event array without a result object" % what)
+    if not isinstance(payload, dict):
+        raise WatchError("%s did not return a JSON result object" % what)
+    return payload
 
 
 def github_time(value):
@@ -68,7 +100,7 @@ def clean_env(environ=None):
     return env
 
 
-def run(argv, cwd=None, timeout=120, environ=None, input_text=None):
+def run(argv, cwd=None, timeout=120, environ=None, input_text=None, stop_grace=10, wait_for_group=False):
     """Run an argv command with a bounded lifetime, including its process group."""
     if not isinstance(argv, (list, tuple)) or not argv or not all(isinstance(x, str) for x in argv):
         raise WatchError("a command must be a non-empty argv list")
@@ -93,8 +125,10 @@ def run(argv, cwd=None, timeout=120, environ=None, input_text=None):
             options.seek(0)
             arguments = [arguments[0], "--args", str(options.fileno()), *arguments[command + 1:]]
             pass_fds = (options.fileno(),)
-            return _run_process(arguments, cwd, timeout, environ, input_text, pass_fds)
-    return _run_process(arguments, cwd, timeout, environ, input_text, pass_fds)
+            return _run_process(arguments, cwd, timeout, environ, input_text, pass_fds,
+                                stop_grace=stop_grace, wait_for_group=wait_for_group)
+    return _run_process(arguments, cwd, timeout, environ, input_text, pass_fds,
+                        stop_grace=stop_grace, wait_for_group=wait_for_group)
 
 
 def _bounded_command(argv):
@@ -106,7 +140,7 @@ def _bounded_command(argv):
     return shlex.split(wrapper) + list(argv)
 
 
-def _run_process(argv, cwd, timeout, environ, input_text, pass_fds):
+def _run_process(argv, cwd, timeout, environ, input_text, pass_fds, stop_grace=10, wait_for_group=False):
     proc = subprocess.Popen(
         _bounded_command(argv), cwd=cwd, env=clean_env(environ), stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True, pass_fds=pass_fds,
@@ -114,28 +148,76 @@ def _run_process(argv, cwd, timeout, environ, input_text, pass_fds):
     try:
         stdout, stderr = proc.communicate(input=input_text, timeout=timeout)
     except subprocess.TimeoutExpired:
-        stop_process(proc)
+        stop_process(proc, grace=stop_grace, wait_for_group=wait_for_group)
         raise WatchError("command timed out after %ss: %s" % (timeout, Path(argv[0]).name))
     except BaseException:
-        stop_process(proc)
+        stop_process(proc, grace=stop_grace, wait_for_group=wait_for_group)
         raise
     return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
 
-def stop_process(proc):
-    if proc.poll() is not None:
-        return
+def _close_process_pipes(proc):
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
+def _kill_process_group(pid, sig):
     try:
-        os.killpg(proc.pid, 15)
-        proc.wait(timeout=10)
+        os.killpg(pid, sig)
+    except (ProcessLookupError, PermissionError):
+        # Nothing left to signal; macOS raises EPERM when every group member is already a zombie.
+        pass
+
+
+def _group_has_members(pid):
+    try:
+        os.killpg(pid, 0)
     except ProcessLookupError:
-        return
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, 9)
-        except ProcessLookupError:
-            pass
-        proc.wait(timeout=10)
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def stop_process(proc, grace=10, wait_for_group=False):
+    try:
+        if proc.returncode is not None:
+            return
+        _kill_process_group(proc.pid, signal.SIGTERM)
+        if wait_for_group:
+            # Wait for the entire process group to empty up to `grace` seconds so cleanup handlers
+            # such as merge_verify.py can remove temporary worktrees before SIGKILL lands.
+            deadline = time.monotonic() + max(0.0, float(grace))
+            while time.monotonic() < deadline:
+                if proc.poll() is None:
+                    try:
+                        proc.wait(timeout=0.1)
+                    except subprocess.TimeoutExpired:
+                        pass
+                if not _group_has_members(proc.pid):
+                    break
+                time.sleep(0.1)
+            if _group_has_members(proc.pid) or proc.poll() is None:
+                _kill_process_group(proc.pid, signal.SIGKILL)
+        else:
+            try:
+                proc.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                pass
+            # Always signal the process group with SIGKILL even if the session leader
+            # exited on SIGTERM, so detached descendants cannot linger holding pipes or locks.
+            _kill_process_group(proc.pid, signal.SIGKILL)
+        if proc.returncode is None:
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+    finally:
+        _close_process_pipes(proc)
 
 
 def checked(argv, cwd=None, timeout=120, environ=None, input_text=None):
@@ -318,51 +400,89 @@ def test_or_fix(pr, names):
     return bool(names) and all(test_file(name) for name in names)
 
 
-def verification_env():
+def _cleanup_verification_home(home):
+    path = Path(home)
+    try:
+        shutil.rmtree(path)
+        return
+    except FileNotFoundError:
+        return
+    except OSError:
+        pass
+    for root, _, files in os.walk(path, topdown=True, followlinks=False):
+        try:
+            os.chmod(root, 0o700)
+        except OSError:
+            pass
+        for name in files:
+            target = os.path.join(root, name)
+            if not os.path.islink(target):
+                try:
+                    os.chmod(target, 0o600)
+                except OSError:
+                    pass
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def verification_env(home=None):
     """Allow only non-secret process/toolchain inputs into PR-controlled builds."""
-    import shutil
-    import tempfile
     original_home = Path(os.environ.get("HOME", str(Path.home())))
+    created_home = Path(tempfile.mkdtemp(prefix="pr-watch-verification-home-")) if home is None else None
+    resolved_home = created_home if created_home is not None else Path(home)
+    try:
+        env = {
+            "PATH": os.environ.get("PATH", os.defpath),
+            "HOME": str(resolved_home),
+            "XDG_CONFIG_HOME": str(resolved_home / ".config"),
+            "GIT_TERMINAL_PROMPT": "0",
+            "GH_PROMPT_DISABLED": "1",
+            "CI": "1",
+        }
+        # Explicitly non-secret locale, display, toolchain and proxy routing inputs.
+        for key in ("LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "TERM", "DISPLAY",
+                    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                    "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+                    "NODE_ENV", "NPM_CONFIG_REGISTRY", "GOPROXY", "GOSUMDB", "GOFLAGS",
+                    "GRADLE_USER_HOME", "GOCACHE", "GOMODCACHE", "GOPATH", "GOENV",
+                    "ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME"):
+            value = os.environ.get(key)
+            if value:
+                env[key] = value
+        # The host's Go build caches may be shared read/write by the trusted Go tool;
+        # no GitHub config or credentials are carried with them.
+        for key, relative in (("GOCACHE", ".cache/go-build"), ("GOMODCACHE", "go/pkg/mod"),
+                              ("GOPATH", "go"), ("GRADLE_USER_HOME", ".gradle")):
+            if key not in env and (original_home / relative).exists():
+                env[key] = str(original_home / relative)
+        go = shutil.which("go")
+        if go:
+            result = run([go, "env", "-json", "GOCACHE", "GOMODCACHE", "GOPATH", "GOENV"], timeout=30)
+            if result.returncode == 0:
+                values = json.loads(result.stdout)
+                for key in ("GOCACHE", "GOMODCACHE", "GOPATH", "GOENV"):
+                    if values.get(key):
+                        env[key] = values[key]
+        # PR build/test checks do not need debug metadata, but keep compiler
+        # optimizations and every test/vet assertion. go vet is analysis, not a link
+        # step, so it explicitly clears the linker flag. Explicit GOFLAGS wins.
+        if "GOFLAGS" not in env:
+            env["GOFLAGS"] = "-gcflags=all=-dwarf=false -ldflags=-w"
+        env["GOFLAGS"] = with_trimpath(env["GOFLAGS"])
+        return env
+    except BaseException:
+        if created_home is not None:
+            _cleanup_verification_home(created_home)
+        raise
+
+
+@contextmanager
+def temporary_verification_env():
+    """Yield a verification environment and remove its ephemeral HOME on exit."""
     home = Path(tempfile.mkdtemp(prefix="pr-watch-verification-home-"))
-    env = {
-        "PATH": os.environ.get("PATH", os.defpath),
-        "HOME": str(home),
-        "XDG_CONFIG_HOME": str(home / ".config"),
-        "GIT_TERMINAL_PROMPT": "0",
-        "GH_PROMPT_DISABLED": "1",
-        "CI": "1",
-    }
-    # Explicitly non-secret locale, display, toolchain and proxy routing inputs.
-    for key in ("LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "TERM", "DISPLAY",
-                "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
-                "http_proxy", "https_proxy", "all_proxy", "no_proxy",
-                "NODE_ENV", "NPM_CONFIG_REGISTRY", "GOPROXY", "GOSUMDB", "GOFLAGS",
-                "GRADLE_USER_HOME", "GOCACHE", "GOMODCACHE", "GOPATH", "GOENV",
-                "ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME"):
-        value = os.environ.get(key)
-        if value:
-            env[key] = value
-    # The host's Go build caches may be shared read/write by the trusted Go tool;
-    # no GitHub config or credentials are carried with them.
-    for key, relative in (("GOCACHE", ".cache/go-build"), ("GOMODCACHE", "go/pkg/mod"),
-                          ("GOPATH", "go"), ("GRADLE_USER_HOME", ".gradle")):
-        if key not in env and (original_home / relative).exists():
-            env[key] = str(original_home / relative)
-    go = shutil.which("go")
-    if go:
-        result = run([go, "env", "-json", "GOCACHE", "GOMODCACHE", "GOPATH", "GOENV"], timeout=30)
-        if result.returncode == 0:
-            values = json.loads(result.stdout)
-            for key in ("GOCACHE", "GOMODCACHE", "GOPATH", "GOENV"):
-                if values.get(key):
-                    env[key] = values[key]
-    # PR build/test checks do not need debug metadata, but keep compiler
-    # optimizations and every test/vet assertion. go vet is analysis, not a link
-    # step, so it explicitly clears the linker flag. Explicit GOFLAGS wins.
-    if "GOFLAGS" not in env:
-        env["GOFLAGS"] = "-gcflags=all=-dwarf=false -ldflags=-w"
-    env["GOFLAGS"] = with_trimpath(env["GOFLAGS"])
-    return env
+    try:
+        yield verification_env(home=home)
+    finally:
+        _cleanup_verification_home(home)
 
 
 def with_trimpath(goflags):

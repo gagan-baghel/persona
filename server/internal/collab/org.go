@@ -1,3 +1,7 @@
+// The organization / OKR graph in this file is experimental and frozen (see the package doc): it is kept for its
+// Phase 1 callers and tests, gets no new features, and nothing in run scheduling, review panels or work dispatch reads
+// it. org_freeze_test.go fails when a dispatch file or a package outside collab starts to depend on it.
+
 package collab
 
 import (
@@ -12,8 +16,7 @@ import (
 
 // CreateOrgNode registers a formal organizational or direction node in Dimension 2.
 func (e *Engine) CreateOrgNode(ctx context.Context, req collabwire.CreateOrgNodeRequest) (collabwire.OrgNode, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lock()()
 
 	if strings.TrimSpace(req.Name) == "" {
 		return collabwire.OrgNode{}, fmt.Errorf("%w: org node name is required", ErrInvalidInput)
@@ -80,8 +83,7 @@ func (e *Engine) ListOrgNodes(ctx context.Context) ([]collabwire.OrgNode, error)
 //  2. For kind == reporting, child has no other active administrative reporting parent in cycle_id (tree/forest invariant);
 //  3. Adding child -> parent creates no cycle in the active graph of the same kind within cycle_id (DAG invariant).
 func (e *Engine) AddReportingEdge(ctx context.Context, req collabwire.AddReportingEdgeRequest) (collabwire.ReportingEdge, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lock()()
 
 	if req.ChildNodeID == "" || req.ParentNodeID == "" || req.CycleID == "" {
 		return collabwire.ReportingEdge{}, fmt.Errorf("%w: child_node_id, parent_node_id, and cycle_id are required", ErrInvalidInput)
@@ -155,8 +157,7 @@ func (e *Engine) AddReportingEdge(ctx context.Context, req collabwire.AddReporti
 // it validates acyclicity with the previous active reporting edge deactivated, marks the previous edge inactive,
 // increments OrgNode.Version, and records a new ReportingEdge at version prev+1.
 func (e *Engine) ReassignReportingParent(ctx context.Context, req collabwire.ReassignParentRequest) (collabwire.ReportingEdge, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lock()()
 
 	if req.ChildNodeID == "" || req.ParentNodeID == "" || req.CycleID == "" {
 		return collabwire.ReportingEdge{}, fmt.Errorf("%w: child_node_id, parent_node_id, and cycle_id are required", ErrInvalidInput)
@@ -465,8 +466,7 @@ func (e *Engine) GetKeyResult(ctx context.Context, id collabwire.KeyResultID) (c
 // LinkGroupOrg creates a many-to-many association between a Group and an OrgNode without creating parent-child
 // ownership or granting read access to private group logs (#18605 section 3).
 func (e *Engine) LinkGroupOrg(ctx context.Context, req collabwire.LinkGroupOrgRequest) (collabwire.GroupOrgLink, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lock()()
 
 	if _, ok, err := e.store.GetGroup(ctx, req.GroupID); err != nil {
 		return collabwire.GroupOrgLink{}, err
@@ -552,8 +552,7 @@ func (e *Engine) OrgNodesForGroup(ctx context.Context, groupID collabwire.GroupI
 // LinkTodo associates an executable Persona todo with any combination of Group, OrgNode, KeyResult, and direction
 // LeaderID. Escalated blockers deduplicate automatically per (OrgNodeID, BlockerID).
 func (e *Engine) LinkTodo(ctx context.Context, req collabwire.LinkTodoRequest) (collabwire.CollabTodoLink, bool, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lock()()
 
 	if req.TodoID == wireids.TodoID("") {
 		return collabwire.CollabTodoLink{}, false, fmt.Errorf("%w: todo_id is required", ErrInvalidInput)

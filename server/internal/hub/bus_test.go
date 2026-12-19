@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -52,9 +53,7 @@ func newBusHub(t *testing.T) (*Hub, *httptest.Server, *db.DB) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	store, err := db.Open(ctx, dsn, db.HubSet)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	t.Cleanup(store.Close)
 	clearBus := func() {
 		list, _ := store.BusIdentities(context.Background())
@@ -69,22 +68,24 @@ func newBusHub(t *testing.T) (*Hub, *httptest.Server, *db.DB) {
 	h := newTestHub(t)
 	h.store = store
 	useManagerDB(t, h, dsn) // the assistant a test connects is a manager: its own handle on the database
-	srv := httptest.NewServer(h.routes())
-	t.Cleanup(srv.Close)
-	t.Cleanup(func() { // before the server closes
+	return h, serveTestBusHub(t, h), store
+}
+
+func serveTestBusHub(t *testing.T, h *Hub) *httptest.Server {
+	t.Helper()
+	srv := newHubServer(t, h)
+	t.Cleanup(func() {
 		for _, c := range h.stopBus() {
 			_ = c.ws.CloseNow()
 		}
 	})
-	return h, srv, store
+	return srv
 }
 
 func busToken(t *testing.T, h *Hub, id, name string) string {
 	t.Helper()
 	tok, err := h.createBusToken(context.Background(), id, name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	return tok
 }
 
@@ -106,9 +107,7 @@ func dialRawBusWith(t *testing.T, srv *httptest.Server, tok string, handle rpc.H
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	ws, err := bus.Dial(ctx, srv.URL, tok, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	t.Cleanup(func() { _ = ws.CloseNow() })
 	conn := bus.NewConn(ctx, ws)
 	r := &rawBus{ws: ws, peer: rpc.New("s", conn), ended: make(chan error, 1)}
@@ -128,9 +127,7 @@ func (r *rawBus) closedWith(t *testing.T, code websocket.StatusCode) {
 	t.Helper()
 	select {
 	case err := <-r.ended:
-		if got := websocket.CloseStatus(err); got != code {
-			t.Fatalf("closed with %d (%v), want %d", got, err, code)
-		}
+		requireEqual(t, websocket.CloseStatus(err), code, "closed with")
 	case <-time.After(10 * time.Second):
 		t.Fatalf("not closed (want %d)", code)
 	}
@@ -189,14 +186,7 @@ func startService(t *testing.T, srv *httptest.Server, tok, method string, params
 
 func (f *fakeService) hello(t *testing.T, out any) {
 	t.Helper()
-	select {
-	case res := <-f.hellos:
-		if err := json.Unmarshal(res, out); err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("no hello answer")
-	}
+	requireNoError(t, json.Unmarshal(receiveWithin(t, f.hellos, 10*time.Second, "no hello answer"), out))
 }
 
 func (f *fakeService) event(t *testing.T, prefix string) string {
@@ -232,19 +222,30 @@ func TestBusHello(t *testing.T) {
 	}
 	reply.Devices = nil
 	want := busHelloReply{Name: "助手", Role: bus.RoleManager,
-		Managers: []busManagerBrief{{ID: "assistant", Name: "助手", Role: bus.RoleManager, Online: true}, {ID: "desk", Name: "工作", Role: bus.RoleManager}},
-		Hello: assistantwire.Hello{DoneDelayMS: taskSettleDelay(h.cfg.Notify).Milliseconds(), Locale: "zh-Hans", // the user's language
+		Managers:           []busManagerBrief{{ID: "assistant", Name: "助手", Role: bus.RoleManager, Online: true}, {ID: "desk", Name: "工作", Role: bus.RoleManager}},
+		ManagerStatusHello: assistantwire.ManagerStatusHello{LiveManagerStatus: true},
+		Hello: assistantwire.Hello{UIPlacementsOwner: h.publicUIPlacementOwner(), DoneDelayMS: taskSettleDelay(h.cfg.Notify).Milliseconds(), Locale: "zh-Hans", // the user's language
 			Mutes: &assistantwire.Mutes{Spaces: []string{}, Sessions: []string{}}, // the hub's mutes (none)
 			Pins:  &assistantwire.Pins{Spaces: []string{}, Sessions: []string{}},  // the hub's pins (none)
+			// the hub's session deletion notes of this manager's machines (none): an empty set, not nil, which is an older hub's (#21216)
+			DeletedSessions: &assistantwire.DeletedSessions{Sessions: []assistantwire.DeletedSession{}},
 			// the finished push's timings: the manager's to apply (fleet_push.go there)
 			Notify:      assistantwire.NotifyTimings{DoneDelayMS: 60000, LongTurnMS: 60000, BackgroundHoldMS: 7200000},
 			PersonaView: true, HTMLViews: true, // the cards, always on, for a manager from before #5509
-			SecretHandoffGate: true,  // this hub checks who approves a hand-off card (secret_handoff.go)
-			ArchivedApart:     true,  // it takes a machine's archived rows apart from its list (fleet.archived, #6836)
-			ApprovalMirrors:   true}} // display-only approval copies are capability-negotiated per client
-	if !jsonEqual(reply, want) {
-		t.Fatalf("hello answer %+v, want %+v", reply, want)
-	}
+			SecretHandoffGate:   true, // this hub checks who approves a hand-off card (secret_handoff.go)
+			ArchivedApart:       true, // it takes a machine's archived rows apart from its list (fleet.archived, #6836)
+			SessionsPatch:       true,
+			ApprovalMirrors:     true, // display-only approval copies are capability-negotiated per client
+			ContextViewPush:     true, // input notifications with visual evidence open the question for an answer (#24465)
+			QuestionBodyPush:    true,
+			TodoAnswerDelivery:  true, // a recorded answer is pending until its delivery settles (#25416)
+			ModelOverrideWrites: true, ModelSwitchAll: true,
+			NotifyOccurrences: true,
+		}}
+	// Push grading is on unless the owner switched it off (#22529): the hello carries the switch and effective rules.
+	want.Hello.QuietPush, want.Hello.PushGradingCards, want.Hello.PushGrading = h.pushGradingForHello(t.Context(), assistantwire.AssistantID)
+	requireThat(t, want.Hello.QuietPush && want.Hello.PushGradingCards != nil, "a hub that never saved the switch should say push grading is on: %+v", want.Hello)
+	requireThat(t, jsonEqual(reply, want), "hello answer %+v, want %+v", reply, want)
 	roster := h.busRoster()
 	if len(roster) != 1 || roster[0].ID != "assistant" || roster[0].Role != bus.RoleManager || roster[0].Host != "box" || roster[0].Version != "test-1" ||
 		roster[0].Since.IsZero() {
@@ -253,9 +254,7 @@ func TestBusHello(t *testing.T) {
 
 	startService(t, srv, deskTok, "manager.hello", map[string]any{"id": "desk"})
 	e := f.event(t, "managers ")
-	if !strings.Contains(e, `{"id":"desk","name":"工作","role":"manager","online":true}`) {
-		t.Fatalf("managers event %s", e)
-	}
+	requireThat(t, strings.Contains(e, `{"id":"desk","name":"工作","role":"manager","online":true}`), "managers event %s", e)
 	eventually(t, 5*time.Second, "both in the roster", func() bool { return len(h.busRoster()) == 2 })
 }
 
@@ -271,14 +270,10 @@ func TestBusWrongIdentity(t *testing.T) {
 	tok := busToken(t, h, "assistant", "")
 	for _, params := range []map[string]any{{"id": "someone-else"}, {}} {
 		r := dialRawBus(t, srv, tok)
-		if err := r.call("manager.hello", params, nil); rpcCode(err) != bus.CodeWrongIdentity {
-			t.Fatalf("hello %v: %v", params, err)
-		}
+		requireEqual(t, rpcCode(r.call("manager.hello", params, nil)), bus.CodeWrongIdentity, "bus refusal code")
 		r.closedWith(t, bus.CloseRefused)
 	}
-	if roster := h.busRoster(); len(roster) != 0 {
-		t.Fatalf("roster %+v", roster)
-	}
+	requireEqual(t, len(h.busRoster()), 0, "roster")
 
 	// bus.Client takes a refused handshake for a rejected token.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -294,9 +289,7 @@ func TestBusWrongIdentity(t *testing.T) {
 	go func() { _ = c.Run(ctx) }()
 	select {
 	case line := <-ended:
-		if !strings.Contains(line, bus.ErrRejected.Error()) || !strings.Contains(line, "again in 1m0s") {
-			t.Fatalf("client logged %q", line)
-		}
+		requireThat(t, strings.Contains(line, bus.ErrRejected.Error()) && strings.Contains(line, "again in 1m0s"), "client logged %q", line)
 	case <-ctx.Done():
 		t.Fatal("the client did not give up")
 	}
@@ -308,29 +301,23 @@ func TestBusRejectsTokens(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, tok := range []string{"", "jb_" + randomHex(24), h.cfg.Token} {
-		if _, err := bus.Dial(ctx, srv.URL, tok, nil); !errors.Is(err, bus.ErrRejected) {
-			t.Fatalf("token %.6q…: %v", tok, err)
-		}
+		wantDialError(t, ctx, srv.URL, tok, bus.ErrRejected)
 	}
 	tok := busToken(t, h, "assistant", "")
 	req, _ := http.NewRequest("GET", srv.URL+"/api/v1/machines", nil)
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("a bus token on the apps' API: %v %v", resp, err)
 	}
 
 	// Revoked: the live connection closes as revoked, and the token no longer dials.
 	r := dialRawBus(t, srv, tok)
-	if err := r.call("manager.hello", map[string]any{"id": "assistant"}, nil); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, r.call("manager.hello", map[string]any{"id": "assistant"}, nil))
 	if ok, err := h.revokeBusToken(ctx, "assistant"); !ok || err != nil {
 		t.Fatalf("revoke: %v %v", ok, err)
 	}
 	r.closedWith(t, bus.CloseRevoked)
-	if _, err := bus.Dial(ctx, srv.URL, tok, nil); !errors.Is(err, bus.ErrRejected) {
-		t.Fatalf("a revoked token: %v", err)
-	}
+	wantDialError(t, ctx, srv.URL, tok, bus.ErrRejected)
 	if ok, err := h.revokeBusToken(ctx, "assistant"); ok || err != nil {
 		t.Fatalf("revoking again: %v %v", ok, err)
 	}
@@ -340,12 +327,8 @@ func TestBusRejectsTokens(t *testing.T) {
 	r = dialRawBus(t, srv, old)
 	fresh := busToken(t, h, "assistant", "")
 	r.closedWith(t, bus.CloseRevoked)
-	if _, err := bus.Dial(ctx, srv.URL, old, nil); !errors.Is(err, bus.ErrRejected) {
-		t.Fatalf("the replaced token: %v", err)
-	}
-	if err := dialRawBus(t, srv, fresh).call("manager.hello", map[string]any{"id": "assistant"}, nil); err != nil {
-		t.Fatal(err)
-	}
+	wantDialError(t, ctx, srv.URL, old, bus.ErrRejected)
+	requireNoError(t, dialRawBus(t, srv, fresh).call("manager.hello", map[string]any{"id": "assistant"}, nil))
 
 	// What createBusToken refuses.
 	for _, id := range []string{"", "Bad", "a.b", strings.Repeat("a", 33)} {
@@ -362,12 +345,8 @@ func TestBusRejectsTokens(t *testing.T) {
 		srv := httptest.NewServer(h.routes())
 		t.Cleanup(srv.Close)
 		other := "jb_" + randomHex(24)
-		if err := idents.SaveBusIdentity(ctx, db.BusIdentity{ID: "later", Role: "app"}, hashToken(other)); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := bus.Dial(ctx, srv.URL, other, nil); !errors.Is(err, bus.ErrRejected) {
-			t.Fatalf("a token of another role: %v", err)
-		}
+		requireNoError(t, idents.SaveBusIdentity(ctx, db.BusIdentity{ID: "later", Role: "app"}, hashToken(other)))
+		wantDialError(t, ctx, srv.URL, other, bus.ErrRejected)
 	})
 }
 
@@ -376,27 +355,15 @@ func TestBusReplacesTheOlderConnection(t *testing.T) {
 	h, srv, _ := newBusHub(t)
 	tok := busToken(t, h, "assistant", "")
 	first := dialRawBus(t, srv, tok)
-	if err := first.call("manager.hello", map[string]any{"id": "assistant", "host": "one"}, nil); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, first.call("manager.hello", map[string]any{"id": "assistant", "host": "one"}, nil))
 	second := dialRawBus(t, srv, tok)
-	if err := first.call("ping", nil, nil); err != nil {
-		t.Fatalf("the first before the second's handshake: %v", err)
-	}
-	if err := second.call("manager.hello", map[string]any{"id": "assistant", "host": "two"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := first.call("ping", nil, nil); err == nil {
-		t.Fatal("the replaced connection still calls")
-	}
+	requireNoError(t, first.call("ping", nil, nil))
+	requireNoError(t, second.call("manager.hello", map[string]any{"id": "assistant", "host": "two"}, nil))
+	requireThat(t, first.call("ping", nil, nil) != nil, "the replaced connection still calls")
 	first.closedWith(t, bus.CloseReplaced)
-	if err := second.call("ping", nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, second.call("ping", nil, nil))
 	var out map[string]any
-	if err := h.callBus(context.Background(), "assistant", "echo", map[string]any{"n": 1}, &out); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, h.callBus(context.Background(), "assistant", "echo", map[string]any{"n": 1}, &out))
 	if roster := h.busRoster(); len(roster) != 1 || roster[0].Host != "two" {
 		t.Fatalf("roster %+v", roster)
 	}
@@ -412,23 +379,15 @@ func TestBusCallsBothWays(t *testing.T) {
 	busTestEvents.Unlock()
 
 	r := dialRawBus(t, srv, tok)
-	if err := r.call("ping", nil, nil); rpcCode(err) != bus.CodeStaleConnection {
-		t.Fatalf("ping before the handshake: %v", err)
-	}
+	requireEqual(t, rpcCode(r.call("ping", nil, nil)), bus.CodeStaleConnection, "bus refusal code")
 	_ = r.peer.Notify("test.event", map[string]any{"n": "before"})
-	if err := h.callBus(context.Background(), "assistant", "echo", nil, nil); !errors.Is(err, errBusOffline) {
-		t.Fatalf("calling a service before its handshake: %v", err)
-	}
-	if err := r.call("manager.hello", map[string]any{"id": "assistant"}, nil); err != nil {
-		t.Fatal(err)
-	}
+	requireErrorIs(t, h.callBus(context.Background(), "assistant", "echo", nil, nil), errBusOffline)
+	requireNoError(t, r.call("manager.hello", map[string]any{"id": "assistant"}, nil))
 	var pong map[string]any
 	if err := r.call("ping", nil, &pong); err != nil || len(pong) != 0 {
 		t.Fatalf("ping: %v %v", pong, err)
 	}
-	if err := r.call("no.such", nil, nil); rpcCode(err) != bus.CodeUnknownMethod {
-		t.Fatalf("an unknown method: %v", err)
-	}
+	requireEqual(t, rpcCode(r.call("no.such", nil, nil)), bus.CodeUnknownMethod, "bus refusal code")
 	var echo struct {
 		From   string         `json:"from"`
 		Params map[string]any `json:"params"`
@@ -452,28 +411,18 @@ func TestBusCallsBothWays(t *testing.T) {
 	if err := h.callBus(ctx, "assistant", "echo", map[string]any{"text": "你好"}, &out); err != nil || out.Got["text"] != "你好" {
 		t.Fatalf("echo: %+v %v", out, err)
 	}
-	if err := h.callBus(ctx, "assistant", "other", nil, nil); rpcCode(err) != "no_such_thing" {
-		t.Fatalf("the service's error: %v", err)
-	}
-	if err := h.callBus(ctx, "nobody", "echo", nil, nil); !errors.Is(err, errBusOffline) {
-		t.Fatalf("an identity that is not connected: %v", err)
-	}
+	requireEqual(t, rpcCode(h.callBus(ctx, "assistant", "other", nil, nil)), "no_such_thing", "bus refusal code")
+	requireErrorIs(t, h.callBus(ctx, "nobody", "echo", nil, nil), errBusOffline)
 
 	// bus.Client the same way, and the hub's event reaches it.
 	deskTok := busToken(t, h, "desk", "")
 	f := startService(t, srv, deskTok, "manager.hello", map[string]any{"id": "desk"})
-	if err := f.c.Wait(ctxTimeout(t)); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, f.c.Wait(ctxTimeout(t)))
 	if err := f.c.Call(ctxTimeout(t), "test.echo", nil, &echo); err != nil || echo.From != "desk" {
 		t.Fatalf("a method through bus.Client: %+v %v", echo, err)
 	}
-	if err := h.notifyBus("desk", "hub.event", map[string]any{"x": 1}); err != nil {
-		t.Fatal(err)
-	}
-	if e := f.event(t, "hub.event "); e != `hub.event {"x":1}` {
-		t.Fatalf("event %q", e)
-	}
+	requireNoError(t, h.notifyBus("desk", "hub.event", map[string]any{"x": 1}))
+	requireEqual(t, f.event(t, "hub.event "), `hub.event {"x":1}`, "event")
 	if err := h.callBus(ctx, "desk", "echo", map[string]any{"a": true}, &out); err != nil || out.Got["a"] != true {
 		t.Fatalf("echo through bus.Client: %+v %v", out, err)
 	}
@@ -513,9 +462,7 @@ func TestBusPing(t *testing.T) {
 	h.bus.pingEvery, h.bus.pingTimeout = 40*time.Millisecond, 100*time.Millisecond
 	tok := busToken(t, h, "assistant", "")
 	f := startService(t, srv, tok, "manager.hello", map[string]any{"id": "assistant"})
-	if err := f.c.Wait(ctxTimeout(t)); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, f.c.Wait(ctxTimeout(t)))
 	time.Sleep(600 * time.Millisecond) // many pings
 	if n := f.count.Load(); n != 1 || len(h.busRoster()) != 1 {
 		t.Fatalf("%d handshakes, roster %+v", n, h.busRoster())
@@ -525,22 +472,16 @@ func TestBusPing(t *testing.T) {
 	deaf := busToken(t, h, "deaf", "")
 	ctx := ctxTimeout(t)
 	ws, err := bus.Dial(ctx, srv.URL, deaf, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	defer ws.CloseNow()
-	if err := ws.Write(ctx, websocket.MessageText, []byte(`{"id":"s1","method":"manager.hello","params":{"id":"deaf"}}`)); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, ws.Write(ctx, websocket.MessageText, []byte(`{"id":"s1","method":"manager.hello","params":{"id":"deaf"}}`)))
 	if _, msg, err := ws.Read(ctx); err != nil || !strings.Contains(string(msg), `"result"`) {
 		t.Fatalf("hello answer %s %v", msg, err)
 	}
 	eventually(t, 5*time.Second, "the deaf service dropped", func() bool {
 		return h.busConnOf("deaf") == nil
 	})
-	if h.busConnOf("assistant") == nil {
-		t.Fatal("the answering service was dropped too")
-	}
+	requireThat(t, h.busConnOf("assistant") != nil, "the answering service was dropped too")
 }
 
 // bus.Client comes back after the hub drops it; the hub's shutdown closes the connections as going away and takes
@@ -549,18 +490,14 @@ func TestBusClientReconnectsAndShutdown(t *testing.T) {
 	h, srv, _ := newBusHub(t)
 	tok := busToken(t, h, "assistant", "")
 	f := startService(t, srv, tok, "manager.hello", map[string]any{"id": "assistant"})
-	if err := f.c.Wait(ctxTimeout(t)); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, f.c.Wait(ctxTimeout(t)))
 	h.busHangUp("assistant", websocket.StatusGoingAway, "test")
 	eventually(t, 5*time.Second, "a second handshake", func() bool { return f.count.Load() == 2 && h.busConnOf("assistant") != nil })
 
 	r := dialRawBus(t, srv, tok)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := h.stopWebSockets(ctx); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, h.stopWebSockets(ctx))
 	r.closedWith(t, websocket.StatusGoingAway)
 	if _, err := bus.Dial(ctx, srv.URL, tok, nil); err == nil || errors.Is(err, bus.ErrRejected) {
 		t.Fatalf("dialing a stopping hub: %v", err)
@@ -576,4 +513,85 @@ func TestBusFromTheInternet(t *testing.T) {
 	requireCode(t, securityRequest(mux, "GET", bus.Path, "jb_wrong", "", "198.51.100.1:1", true), 401, "")
 	requireCode(t, securityRequest(mux, "GET", bus.Path, "jb_wrong", "", "198.51.100.1:1", true), 429, "rate_limited")
 	requireCode(t, securityRequest(mux, "GET", bus.Path, "jb_wrong", "", "127.0.0.1:1", false), 401, "")
+}
+
+func requireNoError(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requireThat(t *testing.T, ok bool, format string, args ...any) {
+	t.Helper()
+	if !ok {
+		t.Fatalf(format, args...)
+	}
+}
+
+func checkThat(t *testing.T, ok bool, format string, args ...any) {
+	t.Helper()
+	if !ok {
+		t.Errorf(format, args...)
+	}
+}
+
+func requireEqual[T comparable](t *testing.T, got, want T, what string) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("%s: got %v, want %v", what, got, want)
+	}
+}
+
+func checkEqual[T comparable](t *testing.T, got, want T, what string) {
+	t.Helper()
+	if got != want {
+		t.Errorf("%s: got %v, want %v", what, got, want)
+	}
+}
+
+func receiveWithin[T any](t *testing.T, ch <-chan T, limit time.Duration, what string) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(limit):
+		t.Fatalf("%s (timeout %v)", what, limit)
+	}
+	panic("unreachable")
+}
+
+func wantDialError(t *testing.T, ctx context.Context, address, token string, want error) {
+	t.Helper()
+	conn, err := bus.Dial(ctx, address, token, nil)
+	if conn != nil {
+		defer conn.CloseNow()
+	}
+	requireThat(t, errors.Is(err, want), "bus dial: %v, want %v", err, want)
+}
+
+func testRPCPair(t *testing.T, onHub, onRemote rpc.Handler, remoteEvent rpc.EventHandler) (*rpc.Peer, *rpc.Peer) {
+	t.Helper()
+	near, far := net.Pipe()
+	hub, remote := rpc.New("h", near), rpc.New("r", far)
+	hub.OnRequest, remote.OnRequest, remote.OnEvent = onHub, onRemote, remoteEvent
+	var workers sync.WaitGroup
+	workers.Go(func() { _ = hub.Serve(t.Context(), near) })
+	workers.Go(func() { _ = remote.Serve(t.Context(), far) })
+	t.Cleanup(func() {
+		near.Close()
+		far.Close()
+		workers.Wait()
+	})
+	return hub, remote
+}
+
+// resultError discards a return value when a test checks only the operation's failure.
+func resultError[T any](_ T, err error) error { return err }
+
+func requireErrorIs(t *testing.T, err, target error) {
+	t.Helper()
+	if !errors.Is(err, target) {
+		t.Fatalf("got %v, want %v", err, target)
+	}
 }

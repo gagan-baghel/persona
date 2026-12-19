@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -35,7 +37,7 @@ func requireLegacyNeedsYou(t *testing.T, s *Service, id string) Todo {
 func legacyPastQuestion(t *testing.T, s *Service, id string, reversible bool) acceptAsk {
 	t.Helper()
 	ctx := context.Background()
-	args := map[string]any{
+	args := map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 		"verdict": reviewNeedsUser, "why_owner": "only_owner_knows", "reason": "Which rollout should be used?",
 		"recommend": "Option A", "cost_of_waiting": "The rollout stays pending",
 		"options": []map[string]string{
@@ -141,10 +143,10 @@ func TestLegacyOwnerPriorityRestatementBuildsARealDecision(t *testing.T) {
 	before := legacyOwnerPark(t, s, task.ID)
 	s.superviseWatch(ctx, time.Now())
 	requireLegacyNeedsYou(t, s, task.ID)
-	if _, err := reviewErr(s, task.ID, map[string]any{"verdict": reviewNeedsUser, "reason": before.Reason}); err == nil {
+	if _, err := reviewErr(s, task.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": reviewNeedsUser, "reason": before.Reason}); err == nil {
 		t.Fatal("migration weakened admission to let an incomplete new decision through")
 	}
-	args := map[string]any{
+	args := map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 		"verdict": reviewNeedsUser, "why_owner": whyVisible, "reason": before.Reason,
 		"recommend": "Keep private", "cost_of_waiting": "The prepared update stays unpublished",
 		"options": []map[string]string{
@@ -265,7 +267,7 @@ func checkLegacyOwnerPriorityAcrossRestart(t *testing.T, when string, deliverBef
 		return strings.Count(strings.Join(hub.notices(), "\n"), "signal=park_decided")
 	}
 	database := &ledgerDown{DB: taskRecoveryDatabase(t)}
-	s, firstHub, task := newSupervisedServiceOn(t, database)
+	s, firstHub, task := newSupervisedServiceOn(t, overrideDB(database.DB, database))
 	// park_decided is immediate, so holdDigest alone does not keep it pending for the explicit sendDigest below (#13987).
 	quietDigest(s)
 	holdDigest(s)
@@ -290,7 +292,7 @@ func checkLegacyOwnerPriorityAcrossRestart(t *testing.T, when string, deliverBef
 	if before != wantBefore {
 		t.Fatalf("before restart: got %d park decision messages, want %d", before, wantBefore)
 	}
-	again, hub := restartedOn(t, database)
+	again, hub := restartedOn(t, overrideDB(database.DB, database))
 	holdDigest(again)
 	if err := again.ensureTodosLoaded(ctx); err != nil {
 		t.Fatal(err)
@@ -300,7 +302,7 @@ func checkLegacyOwnerPriorityAcrossRestart(t *testing.T, when string, deliverBef
 	if cur.Supervision.State == reviewNeedsUser || cur.Supervision.State == reviewParked || cur.DoneAt != nil {
 		t.Fatalf("a real stored owner answer was lost or re-asked: %+v", cur.Supervision)
 	}
-	decisions, err := database.ListTodoDecisions(ctx, task.ID, false)
+	decisions, err := database.DB.ListTodoDecisions(ctx, task.ID, false)
 	r := cur.Supervision.decidedPark()
 	if err != nil || len(decisions) != 1 || r == nil || r.Decided != decisions[0].ID {
 		t.Fatalf("missing or duplicated owner decision: %+v, review %+v, %v", decisions, r, err)
@@ -316,7 +318,7 @@ func checkLegacyOwnerPriorityAcrossRestart(t *testing.T, when string, deliverBef
 
 func TestLegacyOwnerPriorityRetriesWritesAndReloads(t *testing.T) {
 	database := &ledgerDown{DB: taskRecoveryDatabase(t)}
-	s, _, task := newSupervisedServiceOn(t, database)
+	s, _, task := newSupervisedServiceOn(t, overrideDB(database.DB, database))
 	holdDigest(s)
 	ctx := context.Background()
 	before := legacyOwnerPark(t, s, task.ID)
@@ -327,7 +329,7 @@ func TestLegacyOwnerPriorityRetriesWritesAndReloads(t *testing.T) {
 		t.Fatal("a failed migration published its state or consumed its restatement")
 	}
 	database.down.Store(false)
-	again, _ := restartedOn(t, database)
+	again, _ := restartedOn(t, overrideDB(database.DB, database))
 	holdDigest(again)
 	if err := again.ensureTodosLoaded(ctx); err != nil {
 		t.Fatal(err)
@@ -340,7 +342,7 @@ func TestLegacyOwnerPriorityRetriesWritesAndReloads(t *testing.T) {
 }
 
 type legacyDecisionReadDown struct {
-	*db.DB
+	DB   *db.DB
 	down atomic.Bool
 }
 
@@ -353,7 +355,7 @@ func (d *legacyDecisionReadDown) ListTodoDecisions(ctx context.Context, id strin
 
 func TestLegacyOwnerPriorityWaitsForDecisionLookupRecovery(t *testing.T) {
 	database := &legacyDecisionReadDown{DB: taskRecoveryDatabase(t)}
-	s, _, task := newSupervisedServiceOn(t, database)
+	s, _, task := newSupervisedServiceOn(t, overrideDB(database.DB, database))
 	holdDigest(s)
 	ctx := context.Background()
 	legacyOwnerPark(t, s, task.ID)
@@ -369,7 +371,7 @@ func TestLegacyOwnerPriorityWaitsForDecisionLookupRecovery(t *testing.T) {
 
 func TestLegacyOwnerPriorityDoesNotRestateUnknownStoredAnswer(t *testing.T) {
 	database := &legacyDecisionReadDown{DB: taskRecoveryDatabase(t)}
-	s, _, task := newSupervisedServiceOn(t, database)
+	s, _, task := newSupervisedServiceOn(t, overrideDB(database.DB, database))
 	holdDigest(s)
 	ctx := context.Background()
 	legacyOwnerPark(t, s, task.ID)

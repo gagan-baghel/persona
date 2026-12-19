@@ -5,19 +5,17 @@ import PersonaWire
 // MARK: - API
 
 extension APIClient {
-    /// Like `larkRaw`, but a failure keeps the Lark gateway's error code (`{"error":{"code":…}}`), which the reader needs to
-    /// tell "export forbidden" (→ read the JSON tree) from "format unsupported" (→ open in Feishu). `APIClient.request`
-    /// only keeps flat `{"error":"…"}` messages, so this does the GET itself.
+    /// Like `larkRaw`, with the gateway's nested error code for format fallback or the hub's flat error for lark-cli.
     func feishuDocsGet<T: Decodable>(_ path: String, query: [String: String] = [:], as: T.Type = T.self) async throws -> T {
         let path = "/api/v1/lark/raw/" + path
         var req = URLRequest(url: url(path, query: query), timeoutInterval: 60)
-        config.authorize(&req)
+        authorize(&req)
         req.setValue(LanguageStore.shared.launched, forHTTPHeaderField: "Accept-Language")
         for (name, value) in routing(path, query) { req.setValue(value, forHTTPHeaderField: name) }
         let (data, resp) = try await session.data(for: req, delegate: HubRedirects.shared)
         try CloudflareAccessError.check(resp, body: data, access: config.access)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else { throw FeishuDocsFailure(status: status, code: FeishuDocsFailure.code(from: data)) }
+        guard (200..<300).contains(status) else { throw FeishuDocsFailure.decode(status: status, from: data) }
         return try JSON.decoder.decode(T.self, from: data)
     }
 }

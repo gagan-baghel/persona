@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "approval_have_question",
+      "value": "有疑问"
+    },
+    {
+      "name": "approval_question_send",
+      "value": "提问"
+    },
+    {
+      "name": "approval_question_placeholder",
+      "value": "先提问，不会批准或拒绝…"
+    },
+    {
+      "name": "approval_question_pending_note",
+      "value": "助手回答期间，原审批会保持待处理。"
+    },
+    {
+      "name": "approval_question_sent",
+      "value": "问题已发送，原审批仍在等待处理。"
+    },
+    {
+      "name": "approval_question_too_long",
+      "value": "问题不能超过 1,000 个字符。"
+    },
+    {
+      "name": "approval_question_failed",
+      "value": "未能送达：{error}"
+    }
+  ]
+}

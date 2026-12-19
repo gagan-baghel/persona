@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_supervision_activity_role">\@督办巡检</string>
+    <string name="chat_supervision_activity_label">%1$s · %2$s</string>
+    <string name="chat_supervision_activity_status_model">%1$s · %2$s</string>
+    <string name="chat_supervision_activity_title">检查任务进度</string>
+    <string name="chat_supervision_activity_review">复核「%1$s」</string>
+    <string name="chat_supervision_estimate_due_minutes">到达预计检查时间（%1$d 分钟）</string>
+    <string name="chat_supervision_open_session">查看会话</string>
+    <string name="chat_supervision_section_evidence">证据</string>
+    <string name="chat_supervision_section_latest">Agent 最后一条消息</string>
+    <string name="chat_supervision_section_question">等待答复</string>
+    <string name="chat_supervision_section_report">Agent 汇报</string>
+    <string name="chat_supervision_signal_all_stopped">所有 Agent 都已停止</string>
+    <string name="chat_supervision_signal_ask">Agent 提出了问题</string>
+    <string name="chat_supervision_signal_check">定时检查</string>
+    <string name="chat_supervision_signal_decision_reply">你已回复 Agent</string>
+    <string name="chat_supervision_signal_estimate_due">到达预计检查时间</string>
+    <string name="chat_supervision_signal_failed">Agent 未能启动</string>
+    <string name="chat_supervision_signal_idle">Agent 停止时任务未完成</string>
+    <string name="chat_supervision_signal_inbox">收到与任务有关的新消息</string>
+    <string name="chat_supervision_signal_interrupted">Agent 工作被中断</string>
+    <string name="chat_supervision_signal_needs_you">等待答复</string>
+    <string name="chat_supervision_signal_no_progress">任务无进展</string>
+    <string name="chat_supervision_signal_orphaned">目前没有 Agent 在处理</string>
+    <string name="chat_supervision_signal_overdue">已超过约定时间</string>
+    <string name="chat_supervision_signal_park_decided">暂停期间收到决定</string>
+    <string name="chat_supervision_signal_parked_due">到了检查暂停任务的时间</string>
+    <string name="chat_supervision_signal_parked_summary">任务仍在暂停</string>
+    <string name="chat_supervision_signal_pr_conflict">拉取请求存在合并冲突</string>
+    <string name="chat_supervision_signal_pr_event">拉取请求有更新</string>
+    <string name="chat_supervision_signal_pr_merged">拉取请求已合并</string>
+    <string name="chat_supervision_signal_report">收到 Agent 汇报</string>
+    <string name="chat_supervision_signal_review">等待验收</string>
+    <string name="chat_supervision_signal_review_nudge">仍在等待验收</string>
+    <string name="chat_supervision_signal_stalled">近期没有进展</string>
+    <string name="chat_supervision_signal_started">Agent 已在重试后启动</string>
+    <string name="chat_supervision_signal_stuck">Agent 需要帮助</string>
+    <string name="chat_supervision_signal_timed_out">Agent 已因超时停止</string>
+    <string name="chat_supervision_signal_todo_ready">可以开始</string>
+    <string name="chat_supervision_signal_unjudged">Agent 已停止，结果待确认</string>
+    <string name="chat_supervision_signal_unknown">任务动态</string>
+    <string name="chat_supervision_source">来源对话</string>
+    <string name="chat_supervision_activity_processing">处理中</string>
+    <string name="chat_supervision_activity_handled">已处理</string>
+    <string name="chat_supervision_activity_stopped">处理已停止</string>
+    <plurals name="chat_supervision_activity_tasks">
+        <item quantity="other">督办 · %1$d 个任务</item>
+    </plurals>
+</resources>

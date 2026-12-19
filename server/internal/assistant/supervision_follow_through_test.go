@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -6,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -82,15 +86,15 @@ func TestScheduledDirectionListsUnassignedToDos(t *testing.T) {
 		s.todos.todos[item.ID] = &item
 	}
 	s.todos.mu.Unlock()
-	task := Task{ID: "direction-check", Title: "Patrol", Prompt: "Check the milestone list.", Repeat: repeatInterval,
+	task := schedule.Task{ID: "direction-check", Title: "Patrol", Prompt: "Check the milestone list.", Repeat: schedule.RepeatInterval,
 		EveryMinutes: 30, Enabled: true, SessionID: lead, MachineID: "server"}
 	setTasks(s, task)
-	run, err := s.runTask(task, now, now, true, false)
+	run, err := s.schedule().RunTask(task, now, now, true, false)
 	if err != nil || run.SessionID != lead {
 		t.Fatalf("send to direction: %+v %v", run, err)
 	}
 	text := f.lastSend(t)["text"].(string)
-	if !runAsk(text, task.Prompt) {
+	if !scheduledrun.RunAsk(text, task.Prompt) {
 		t.Fatalf("scheduled input no longer matches its run: %q", text)
 	}
 	for _, want := range []string{"Run a read-only shadow (todo_shadow)", "Check the results (todo_inherited)"} {
@@ -141,10 +145,10 @@ func TestDailyBriefingListsAgedIrreversibleDecisionsInMain(t *testing.T) {
 	s.accept.mu.Unlock()
 	s.todos.mu.Unlock()
 
-	task := Task{ID: "morning", Title: "Morning briefing", Prompt: "Summarize today's work.", Repeat: repeatDaily,
+	task := schedule.Task{ID: "morning", Title: "Morning briefing", Prompt: "Summarize today's work.", Repeat: schedule.RepeatDaily,
 		Time: "09:00", Enabled: true, Facts: true, MachineID: "server"}
 	setTasks(s, task)
-	run, err := s.runTask(task, now, now, true, false)
+	run, err := s.schedule().RunTask(task, now, now, true, false)
 	if err != nil || run.SessionID == "" || run.SessionID == "main" {
 		t.Fatalf("run the briefing in its own conversation: %+v %v", run, err)
 	}

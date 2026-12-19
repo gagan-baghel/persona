@@ -213,12 +213,12 @@ struct ConnectorSignInTests {
         #expect(ConnectorText.brand("example-notes") == nil)
 
         let tg = try c("telegram", "Telegram"), wx = try c("examplechat", "示例聊天"), other = try c("example-notes", "示例笔记")
-        #expect(ConnectorText.signInFooter(tg) == "API 凭据和登录状态加密存在 hub 上，只显示 api_id；退出登录时一起删掉。")
-        #expect(ConnectorText.signInFooter(wx) == "登录状态加密存在 hub 上，退出登录时删掉。")
-        #expect(ConnectorText.signInFooter(other) == "登录状态加密存在 hub 上，退出登录时删掉。")
+        #expect(ConnectorText.signInFooter(tg) == "API 凭据和登录状态加密存在 Persona 服务器上，只显示 api_id；退出登录时一起删掉。")
+        #expect(ConnectorText.signInFooter(wx) == "登录状态加密存在 Persona 服务器上，退出登录时删掉。")
+        #expect(ConnectorText.signInFooter(other) == "登录状态加密存在 Persona 服务器上，退出登录时删掉。")
 
         // Only Telegram's sign-out ends the session over there; the others' authorization stays and says so.
-        #expect(ConnectorText.logoutMessage(tg) == "hub 上存的 API 凭据和登录状态都会删掉，Telegram 那边这个设备会话也会结束。再用要重新登录。")
+        #expect(ConnectorText.logoutMessage(tg) == "Persona 服务器上存的 API 凭据和登录状态都会删掉，Telegram 那边这个设备会话也会结束。再用要重新登录。")
         for c in [wx, other, try c("github", "GitHub")] {
             #expect(ConnectorText.logoutMessage(c).contains("授权不会自动撤销"))
             #expect(!ConnectorText.logoutMessage(c).contains("Telegram"))

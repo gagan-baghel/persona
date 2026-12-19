@@ -33,6 +33,10 @@ func TestAssistantLaterMessagesKeepManagerDir(t *testing.T) {
 				t.Fatal(err)
 			}
 			n := f.n
+			t.Setenv("PERSONA_HOME", n.dir)
+			if _, err := nodeCall(t, n, "node.configure", map[string]any{"machine_id": "box", "manager_id": tc.manager}); err != nil {
+				t.Fatal(err)
+			}
 			dir := filepath.Join(identity.DataDir(n.home), identity.AssistantDirName(tc.manager))
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				t.Fatal(err)

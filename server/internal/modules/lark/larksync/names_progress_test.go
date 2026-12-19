@@ -21,8 +21,8 @@ func namesReq(f *fakeOpen, chatID string, senders ...string) larksyncwire.NameRe
 	return req
 }
 
-// The production timeout, reproduced: the limiter paces the IM family at 5 requests a second, so a round can read
-// only about five member pages a second of its budget. A sender on page 280 of a large group is out of reach of one
+// A large-group timeout: the limiter paces the IM family, so a round can read
+// only a limited number of member pages within its budget. A sender late in a large group is out of reach of one
 // round. Before rounds, the resolver returned context.DeadlineExceeded (a "timeout" the binding's health showed as
 // failing) and the next run started again at page 0, so it never got there. Now the round ends partial without an
 // error, saves where it stopped, and the next round resumes there: every page is read once, contact/v3 is asked once.
@@ -30,7 +30,7 @@ func TestResolveNamesResumesALargeGroupAcrossRounds(t *testing.T) {
 	clk := &fakeClock{t: testNow}
 	f := newFakeOpen(t, clk)
 	s := newTestSyncer(t, clk)
-	s.lim.rates[famIM] = familyRates[famIM] // the real pace: the budget, not the page count, is what runs out
+	s.lim.rates[famIM] = familyRates[famIM] // the standard pace: the budget, not the page count, is what runs out
 	b := binding(f, "primary~a1", larksyncwire.TierFull)
 	b.Budget = 30 * time.Second
 	pagedMembers(t, f, "oc_big", 300, map[string][2]int{"ou_far": {280, 3}})
@@ -160,10 +160,10 @@ func TestResolveNamesStalledPageResumesThere(t *testing.T) {
 	}
 }
 
-// The shape that timed out in production, reproduced with the real pace: two large groups (400 member pages each)
+// A large-group timeout reproduced at the standard pace: two large groups
 // whose unnamed senders left the group (no member list names them) and contact/v3 cannot see. Before rounds, every
-// run spent its 2 minutes re-reading the first group and part of the second and failed with context.DeadlineExceeded,
-// forever. Now each round is partial at worst, the lists are each read once in all, and the backfill completes.
+// run spent its time budget re-reading the first group and part of the second and failed with context.DeadlineExceeded.
+// Now each round is partial at worst, the lists are each read once in all, and the backfill completes.
 func TestResolveNamesCompletesTwoLargeGroupsOfLeftSenders(t *testing.T) {
 	clk := &fakeClock{t: testNow}
 	f := newFakeOpen(t, clk)

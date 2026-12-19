@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -6,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -18,10 +21,10 @@ func threeAliasChannel(keyFields string) string {
 
 // forgetCaches is a manager restart as far as the channel's key goes: nothing read is remembered.
 func forgetCaches(s *Service) {
-	s.execChannels.mu.Lock()
-	s.execChannels.at, s.execChannels.list = time.Time{}, nil
-	s.execChannels.mu.Unlock()
-	s.invalidateLauncherListCache("")
+	s.models().ExecChannelState().Mu.Lock()
+	s.models().ExecChannelState().At, s.models().ExecChannelState().List = time.Time{}, nil
+	s.models().ExecChannelState().Mu.Unlock()
+	s.models().InvalidateLauncherListCache("")
 }
 
 // A channel's key is the channel's: once it is entered, no pull on any computer, by any alias, before or after a
@@ -50,8 +53,8 @@ func TestChannelPullNeverAsksProvider(t *testing.T) {
 			}
 		}
 		// the manager's own calls (main chat, probe, quota, balance) open the key the same way
-		for _, l := range s.storedLaunchers(ctx) {
-			if k, err := s.openManagedKey(ctx, l, l.KeySealed, ""); err != nil || k != vaultChannelValue {
+		for _, l := range s.models().StoredLaunchers(ctx) {
+			if k, err := s.models().OpenManagedKey(ctx, l, l.KeySealed, ""); err != nil || k != vaultChannelValue {
 				t.Fatalf("round %d: the manager's own use of %s: %q %v", round, l.Name, k, err)
 			}
 		}
@@ -76,15 +79,15 @@ func TestFoldTempHubKeyLauncher(t *testing.T) {
 	if code, raw := launcherCall(t, mux, "POST", "/api/v1/launchers", `{"name":"gw-claude","base_url":"https://gw.example.com","model":"m1","api_key":"`+tempKey+`"}`); code != 200 {
 		t.Fatal(code, raw)
 	}
-	before, _ := s.managedNamed(ctx, "gw-claude")
+	before, _ := s.models().ManagedNamed(ctx, "gw-claude")
 	s.refs = nil // no provider extension at all
 	folded := strings.Replace(credChannel(""), `"bindings"`, `"replace_launchers":["gw-claude"],"bindings"`, 1)
 	code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw", folded)
-	if code != 200 || !strings.Contains(raw, `"key_source":"manual"`) || !strings.Contains(raw, `"key_fp_short":"`+s.channelKeyFingerprint(tempKey)+`"`) {
+	if code != 200 || !strings.Contains(raw, `"key_source":"manual"`) || !strings.Contains(raw, `"key_fp_short":"`+s.models().ChannelKeyFingerprint(tempKey)+`"`) {
 		t.Fatalf("fold = %d %s", code, raw)
 	}
-	after, ok := s.managedNamed(ctx, "gw-claude")
-	if !ok || after.channelAlias != "gw" || after.KeySealed != before.KeySealed {
+	after, ok := s.models().ManagedNamed(ctx, "gw-claude")
+	if !ok || after.ChannelAlias != "gw" || after.KeySealed != before.KeySealed {
 		t.Fatalf("the alias took another name or key: %+v", after)
 	}
 	for _, m := range []string{"mac", "sj-a", "win"} {
@@ -121,7 +124,7 @@ func TestFoldReferenceLauncherKeepsValue(t *testing.T) {
 	}
 	c := storedChannelNamed(t, s, "gw")
 	if openedKey(t, s, c.KeySealed) != vaultChannelValue || openedKey(t, s, c.KeyReferenceSealed) != extension.SealedReference(vaultChannelRef) ||
-		c.Credential == nil || c.Credential.Source != channelKeyReference || c.Credential.Provider != "example-vault" {
+		c.Credential == nil || c.Credential.Source != models.ChannelKeyReference || c.Credential.Provider != "example-vault" {
 		t.Fatalf("folded = %+v %+v", c, c.Credential)
 	}
 	vault.mu.Lock()
@@ -183,10 +186,10 @@ func TestRotateChannelKey(t *testing.T) {
 		t.Fatalf("rotate = %d %s", code, raw)
 	}
 	c := storedChannelNamed(t, s, "gw")
-	if openedKey(t, s, c.KeySealed) != vaultChannelValue || c.Credential == nil || c.Credential.Fingerprint != s.channelKeyFingerprint(vaultChannelValue) {
+	if openedKey(t, s, c.KeySealed) != vaultChannelValue || c.Credential == nil || c.Credential.Fingerprint != s.models().ChannelKeyFingerprint(vaultChannelValue) {
 		t.Fatalf("after the first rotation: %+v", c)
 	}
-	v, _ := s.channelCatalogView(context.Background())
+	v, _ := s.models().ChannelCatalogView(context.Background())
 	if v.Rollbacks[0].Action != "rotate" || v.Rollbacks[0].Channel != "gw" {
 		t.Fatalf("the rotation is a rollback point: %+v", v.Rollbacks[0])
 	}
@@ -194,7 +197,7 @@ func TestRotateChannelKey(t *testing.T) {
 	if code, raw := launcherCall(t, mux, "POST", "/api/v1/execution/channels/gw/rotate-key", ""); code != 200 || !strings.Contains(raw, `"changed":false`) {
 		t.Fatalf("rotate to the same value = %d %s", code, raw)
 	}
-	if same := storedChannelNamed(t, s, "gw"); same.rev() != c.rev() || same.KeySealed == "" {
+	if same := storedChannelNamed(t, s, "gw"); same.Rev() != c.Rev() || same.KeySealed == "" {
 		t.Fatalf("the same value moved the revision: %+v", same)
 	}
 
@@ -208,7 +211,7 @@ func TestRotateChannelKey(t *testing.T) {
 		t.Fatalf("rotate to a new value = %d %s", code, raw)
 	}
 	rotated := storedChannelNamed(t, s, "gw")
-	if vault.channelAsks != asks+1 || rotated.Credential.Fingerprint == c.Credential.Fingerprint || rotated.rev() == c.rev() {
+	if vault.channelAsks != asks+1 || rotated.Credential.Fingerprint == c.Credential.Fingerprint || rotated.Rev() == c.Rev() {
 		t.Fatalf("rotation: asks %d, %+v", vault.channelAsks-asks, rotated.Credential)
 	}
 	if l, err := pull(t, s, "sj-a", "gw-codex", nil); err != nil || l.APIKey != newValue {
@@ -227,7 +230,7 @@ func TestRotateChannelKey(t *testing.T) {
 	vault.away = nil
 	delete(vault.values, vaultChannelRef)
 	vault.mu.Unlock()
-	if code, raw := launcherCall(t, mux, "POST", "/api/v1/execution/channels/gw/rotate-key", ""); code != 409 || !strings.Contains(raw, `"secret_code":"not_found"`) {
+	if code, raw := launcherCall(t, mux, "POST", "/api/v1/execution/channels/gw/rotate-key", ""); code != 409 || !strings.Contains(raw, `"secret_code":"not_found"`) || !strings.Contains(raw, `"kept":true`) {
 		t.Fatalf("gone = %d %s", code, raw)
 	}
 	if after := storedChannelNamed(t, s, "gw"); after.KeySealed != rotated.KeySealed || after.Updated != rotated.Updated {

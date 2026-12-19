@@ -93,6 +93,7 @@ func TestHerdrStartTypesAShortLine(t *testing.T) {
 // herdr refuses the typed line (pane_send_failed): the start says the terminal was not ready, retryable with nothing
 // delivered, and closes the tab it made instead of leaving an empty shell behind (#2022).
 func TestHerdrStartThePaneRefusesClosesItsTab(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, home := herdrNode(t)
 	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
 	f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": "w1:p2"}})
@@ -124,6 +125,7 @@ func TestHerdrStartThePaneRefusesClosesItsTab(t *testing.T) {
 // A real shell sources the start file as if the command were typed: a launcher that is an alias or a function runs,
 // with the node's directory and without the assistant's environment, and the file is gone after.
 func TestStartFileInRealShells(t *testing.T) {
+	skipPOSIXOnWindows(t, "bash and zsh sourcing the start file with POSIX rc files")
 	defs := "ccf() { claude --model from-function \"$@\"; }\nalias ccv='claude --model from-alias'\n"
 	for _, sh := range []struct{ name, rc string }{{"bash", ".bashrc"}, {"zsh", ".zshrc"}} {
 		t.Run(sh.name, func(t *testing.T) {

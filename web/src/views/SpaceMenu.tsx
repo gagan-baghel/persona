@@ -1,5 +1,5 @@
 // The logical Agent space's menu, loaded when the user opens it.
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { flipSpaceMute, flipSpacePin } from "../lib/agent-actions";
 import { isSpaceMuted, unreadOf, type SpaceLike } from "../lib/agent-filter";
 import type { AgentMutes } from "../lib/agent-groups";
@@ -12,17 +12,27 @@ import { isSpacePinned, type AgentPins } from "../lib/pins";
 import { getState, refresh, refreshTodos, setSpacesSupported, useStore } from "../lib/store";
 import { findTodoForSpace, isLegacySpacesRouteError, unlinkSpaceFromTodo, type Todo } from "../lib/todos";
 import type { Machine, Session } from "../lib/types";
+import { usePublicUIPlacements } from "../lib/ui-placements-client";
 import { nodeActions, type MenuNode, type NodeActionDeps } from "../lib/node-actions";
 import { navigate } from "../lib/router";
 import { sameValue } from "../lib/stable-lines";
 import { Menu, toast, type MenuItem } from "../ui/atoms";
+import { NARROW, useMedia } from "../ui/media-query";
 import type { MenuAt } from "../ui/menu-model";
 import { NodeMenu } from "./NodeMenu";
+import {
+  PROJECTS_SPACE_LINK_TODO,
+  PROJECTS_SPACE_MUTE,
+  PROJECTS_SPACE_PIN,
+  PROJECTS_SPACE_UNLINK_TODO,
+  projectSpacesActions,
+} from "./spaces/spaces-actions-placements";
 import { t } from "../i18n";
 import { markAllSeenLabel } from "../lib/state-labels";
 import { refreshWorkspaceCatalog, useWorkspaceCatalog, type WorkspaceCatalogSnapshot } from "../lib/workspace-catalog";
 import { renamesRuntimeSpace, spaceWorktreeSources, worktreeActionKey } from "../lib/worktree-actions-context";
 import type { WorkspaceTarget } from "../lib/workspace-target";
+import { homeSession, spaceGroupLabel } from "../lib/space-name";
 
 export type SpaceMenuNoticeTone = "ok" | "error" | "info";
 
@@ -252,7 +262,10 @@ export function SpaceMenuView({
   if (nodeItems !== undefined || nodeDeps !== undefined) {
     const own = nodeItems !== undefined ? [...nodeItems] : nodeActions(node, nodeDeps!, { omit });
     const items = before.length && own.length ? [...before, { ...own[0], divider: true }, ...own.slice(1)] : [...before, ...own];
-    return <Menu key={menuKey} anchor={at.anchor ?? null} point={at.point} onClose={onClose} align="right" width={224} header={header} headerAsWritten items={items} />;
+    return (
+      /* projected space context menu host */
+      <Menu key={menuKey} anchor={at.anchor ?? null} point={at.point} onClose={onClose} align="right" width={224} header={header} headerAsWritten items={items} />
+    );
   }
   return <NodeMenu key={menuKey} node={node} at={at} onClose={onClose} header={header} before={before} omit={omit} />;
 }
@@ -316,6 +329,12 @@ export function SpaceMenu({
 }: SpaceMenuProps) {
   const allowCloseSpace = useFullDeviceAccess(byProject);
   const closeScope = byProject ? spaceCloseScope() : -1;
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(NARROW);
+  const spacesPlacement = useMemo(
+    () => projectSpacesActions(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
   const scopeDep = deps?.scopeKey;
   const readScope = useCallback(() => (typeof scopeDep === "function" ? scopeDep() : (scopeDep ?? "")), [scopeDep]);
   const scopeSubscribe = deps?.subscribeScopeKey && typeof scopeDep === "function" ? deps.subscribeScopeKey : noopSubscribe;
@@ -458,8 +477,9 @@ export function SpaceMenu({
 
     const supportSpaces = todosLoaded && todosSupported !== false && spacesSupported !== false;
     const linkedTodo = supportSpaces ? findTodoForSpace(todos, sp.machineId, sp.name) : undefined;
+    // never the computer's home space (My terminals): its node keeps it by its label (lib/space-name.ts)
     const canRenameSpace = Boolean(
-      first?.space_id && (!first.source_kind || (deps?.canRenameRuntimeSpace ?? renamesRuntimeSpace)(first, catalog)),
+      first?.space_id && !homeSession(first) && (!first.source_kind || (deps?.canRenameRuntimeSpace ?? renamesRuntimeSpace)(first, catalog)),
     );
 
     const notify = (message: string, tone: SpaceMenuNoticeTone) => {
@@ -469,162 +489,218 @@ export function SpaceMenu({
     const formatErr = (error: unknown) => (depsRef.current?.formatError ?? errorText)(error);
 
     const page = { name: "space" as const, mid: sp.machineId, space: sp.name };
-    const rawItems: MenuItem[] = [
-      ...(openPage && first?.space_id ? [{
-        key: "open",
-        label: t("agentmenus.open_space"),
-        icon: "layers" as const,
-        onSelect: () => {
-          if (!isMenuCurrent()) return;
-          (depsRef.current?.navigate ?? navigate)(page);
-        },
-      }] : []),
-      ...(unread.length ? [{
-        key: "seen",
-        label: markAllSeenLabel(unread.length),
-        icon: "check" as const,
-        onSelect: () => {
-          if (!isMenuCurrent()) return;
-          onMarkSeenRef.current(unread, sp.sessions);
-        },
-      }] : []),
-      ...(canRenameSpace && first ? [{
-        key: "rename",
-        label: t("agentmenus.rename_space"),
-        icon: "pencil" as const,
-        onSelect: () => {
-          if (!isMenuCurrent()) return;
-          onRenameRef.current(first);
-        },
-      }] : []),
-      ...(supportSpaces
-        ? linkedTodo
-          ? [
-              {
-                key: "relink-todo",
-                label: t("agentmenus.move_to_other_todo"),
-                icon: "todo" as const,
-                onSelect: () => {
-                  if (!isMenuCurrent()) return;
-                  onLinkTodoRef.current?.(sp);
-                },
+    const linkTodoVisible = spacesPlacement.visibility[PROJECTS_SPACE_LINK_TODO] !== "hidden";
+    const unlinkTodoVisible = spacesPlacement.visibility[PROJECTS_SPACE_UNLINK_TODO] !== "hidden";
+    const pinVisible = spacesPlacement.visibility[PROJECTS_SPACE_PIN] !== "hidden";
+    const muteVisible = spacesPlacement.visibility[PROJECTS_SPACE_MUTE] !== "hidden";
+
+    const todoItemsById: Partial<Record<typeof PROJECTS_SPACE_LINK_TODO | typeof PROJECTS_SPACE_UNLINK_TODO, MenuItem>> = {};
+    if (supportSpaces) {
+      if (linkedTodo) {
+        if (linkTodoVisible) {
+          todoItemsById[PROJECTS_SPACE_LINK_TODO] =
+            // projected space-link-todo relink row
+            {
+              key: "relink-todo",
+              label: t("agentmenus.move_to_other_todo"),
+              icon: "todo" as const,
+              onSelect: () => {
+                if (!isMenuCurrent()) return;
+                onLinkTodoRef.current?.(sp);
               },
-              {
-                key: "unlink-todo",
-                label: t("agentmenus.remove_from_todo"),
-                icon: "x" as const,
-                onSelect: async () => {
-                  if (!isMenuCurrent() || pendingUnlinkRef.current === capturedEpoch) return;
-                  pendingUnlinkRef.current = capturedEpoch;
-                  const useDefaultAuthScope = !hasCustomScope && depsRef.current?.unlinkSpaceFromTodo === undefined;
-                  const capturedOwner = useDefaultAuthScope ? credentialOwner() : "";
-                  const capturedManager = useDefaultAuthScope ? shownManager() : "";
-                  const isUnlinkCurrent = () =>
-                    isOpCurrent() && (!useDefaultAuthScope || (credentialOwner() === capturedOwner && shownManager() === capturedManager));
-                  try {
-                    await (depsRef.current?.unlinkSpaceFromTodo ?? unlinkSpaceFromTodo)(linkedTodo.id, sp.machineId, sp.name);
-                    if (!isUnlinkCurrent()) return;
-                    await (depsRef.current?.refreshTodos ?? refreshTodos)();
-                    if (!isUnlinkCurrent()) return;
-                    await (depsRef.current?.refresh ?? refresh)();
-                    if (!isUnlinkCurrent()) return;
-                    notify(t("agentmenus.removed_from_todo"), "ok");
-                  } catch (e) {
-                    if (!isUnlinkCurrent()) return;
-                    if ((depsRef.current?.isLegacySpacesRouteError ?? isLegacySpacesRouteError)(e)) {
-                      (depsRef.current?.setSpacesSupported ?? setSpacesSupported)(false);
-                    }
-                    notify(t("agentmenus.remove_failed", { error: formatErr(e) }), "error");
-                    try {
-                      void Promise.resolve((depsRef.current?.refreshTodos ?? refreshTodos)()).catch(() => {});
-                    } catch { /* non-blocking refresh */ }
-                  } finally {
-                    if (pendingUnlinkRef.current === capturedEpoch) pendingUnlinkRef.current = 0;
+            };
+        }
+        if (unlinkTodoVisible) {
+          todoItemsById[PROJECTS_SPACE_UNLINK_TODO] =
+            // projected space-unlink-todo row
+            {
+              key: "unlink-todo",
+              label: t("agentmenus.remove_from_todo"),
+              icon: "x" as const,
+              onSelect: async () => {
+                if (!isMenuCurrent() || pendingUnlinkRef.current === capturedEpoch) return;
+                pendingUnlinkRef.current = capturedEpoch;
+                const useDefaultAuthScope = !hasCustomScope && depsRef.current?.unlinkSpaceFromTodo === undefined;
+                const capturedOwner = useDefaultAuthScope ? credentialOwner() : "";
+                const capturedManager = useDefaultAuthScope ? shownManager() : "";
+                const isUnlinkCurrent = () =>
+                  isOpCurrent() && (!useDefaultAuthScope || (credentialOwner() === capturedOwner && shownManager() === capturedManager));
+                try {
+                  await (depsRef.current?.unlinkSpaceFromTodo ?? unlinkSpaceFromTodo)(linkedTodo.id, sp.machineId, sp.name);
+                  if (!isUnlinkCurrent()) return;
+                  await (depsRef.current?.refreshTodos ?? refreshTodos)();
+                  if (!isUnlinkCurrent()) return;
+                  await (depsRef.current?.refresh ?? refresh)();
+                  if (!isUnlinkCurrent()) return;
+                  notify(t("agentmenus.removed_from_todo"), "ok");
+                } catch (e) {
+                  if (!isUnlinkCurrent()) return;
+                  if ((depsRef.current?.isLegacySpacesRouteError ?? isLegacySpacesRouteError)(e)) {
+                    (depsRef.current?.setSpacesSupported ?? setSpacesSupported)(false);
                   }
-                },
+                  notify(t("agentmenus.remove_failed", { error: formatErr(e) }), "error");
+                  try {
+                    void Promise.resolve((depsRef.current?.refreshTodos ?? refreshTodos)()).catch(() => {});
+                  } catch { /* non-blocking refresh */ }
+                } finally {
+                  if (pendingUnlinkRef.current === capturedEpoch) pendingUnlinkRef.current = 0;
+                }
               },
-            ]
-          : [
-              {
-                key: "link-todo",
-                label: t("agentmenus.attach_to_todo"),
-                icon: "todo" as const,
-                onSelect: () => {
-                  if (!isMenuCurrent()) return;
-                  onLinkTodoRef.current?.(sp);
-                },
-              },
-            ]
-        : []),
-      {
-        key: "pin",
-        label: pinned ? t("agentmenus.unpin_space") : t("agentmenus.pin_space"),
-        icon: "pin",
-        onSelect: () => {
-          if (!isMenuCurrent() || pendingPinRef.current === capturedEpoch) return;
-          pendingPinRef.current = capturedEpoch;
-          const isCustomPin = Boolean(depsRef.current?.flipSpacePin);
-          const runPin = depsRef.current?.flipSpacePin ?? flipSpacePin;
-          void (async () => {
-            try {
-              await runPin(sp.machineId, sp.name);
-            } catch (e) {
-              if (isCustomPin && isOpCurrent()) {
-                notify(t("lib-agent-actions.save_failed", { error: formatErr(e) }), "error");
+            };
+        }
+      } else if (linkTodoVisible) {
+        todoItemsById[PROJECTS_SPACE_LINK_TODO] =
+          // projected space-link-todo row
+          {
+            key: "link-todo",
+            label: t("agentmenus.attach_to_todo"),
+            icon: "todo" as const,
+            onSelect: () => {
+              if (!isMenuCurrent()) return;
+              onLinkTodoRef.current?.(sp);
+            },
+          };
+      }
+    }
+    const orderedTodoItems: MenuItem[] = [];
+    for (const id of spacesPlacement.activeOrder) {
+      if (id === PROJECTS_SPACE_LINK_TODO || id === PROJECTS_SPACE_UNLINK_TODO) {
+        const item = todoItemsById[id];
+        if (item) orderedTodoItems.push(item);
+      }
+    }
+
+    const pinMuteItemsById: Partial<Record<typeof PROJECTS_SPACE_PIN | typeof PROJECTS_SPACE_MUTE, MenuItem>> = {};
+    if (pinVisible) {
+      pinMuteItemsById[PROJECTS_SPACE_PIN] =
+        // projected space-pin row
+        {
+          key: "pin",
+          label: pinned ? t("agentmenus.unpin_space") : t("agentmenus.pin_space"),
+          icon: "pin",
+          onSelect: () => {
+            if (!isMenuCurrent() || pendingPinRef.current === capturedEpoch) return;
+            pendingPinRef.current = capturedEpoch;
+            const isCustomPin = Boolean(depsRef.current?.flipSpacePin);
+            const runPin = depsRef.current?.flipSpacePin ?? flipSpacePin;
+            void (async () => {
+              try {
+                await runPin(sp.machineId, sp.name);
+              } catch (e) {
+                if (isCustomPin && isOpCurrent()) {
+                  notify(t("lib-agent-actions.save_failed", { error: formatErr(e) }), "error");
+                }
+              } finally {
+                if (pendingPinRef.current === capturedEpoch) pendingPinRef.current = 0;
               }
-            } finally {
-              if (pendingPinRef.current === capturedEpoch) pendingPinRef.current = 0;
-            }
-          })();
-        },
-      },
-      {
-        key: "mute",
-        label: muted ? t("agentmenus.unmute_space") : t("agentmenus.mute_space"),
-        icon: muted ? "bell" : "bellOff",
-        onSelect: () => {
-          if (!isMenuCurrent() || pendingMuteRef.current === capturedEpoch) return;
-          pendingMuteRef.current = capturedEpoch;
-          const isCustomMute = Boolean(depsRef.current?.flipSpaceMute);
-          const runMute = depsRef.current?.flipSpaceMute ?? flipSpaceMute;
-          void (async () => {
-            try {
-              await runMute(sp.machineId, sp.name);
-            } catch (e) {
-              if (isCustomMute && isOpCurrent()) {
-                notify(t("lib-agent-actions.save_failed", { error: formatErr(e) }), "error");
+            })();
+          },
+        };
+    }
+    if (muteVisible) {
+      pinMuteItemsById[PROJECTS_SPACE_MUTE] =
+        // projected space-mute row
+        {
+          key: "mute",
+          label: muted ? t("agentmenus.unmute_space") : t("agentmenus.mute_space"),
+          icon: muted ? "bell" : "bellOff",
+          onSelect: () => {
+            if (!isMenuCurrent() || pendingMuteRef.current === capturedEpoch) return;
+            pendingMuteRef.current = capturedEpoch;
+            const isCustomMute = Boolean(depsRef.current?.flipSpaceMute);
+            const runMute = depsRef.current?.flipSpaceMute ?? flipSpaceMute;
+            void (async () => {
+              try {
+                await runMute(sp.machineId, sp.name);
+              } catch (e) {
+                if (isCustomMute && isOpCurrent()) {
+                  notify(t("lib-agent-actions.save_failed", { error: formatErr(e) }), "error");
+                }
+              } finally {
+                if (pendingMuteRef.current === capturedEpoch) pendingMuteRef.current = 0;
               }
-            } finally {
-              if (pendingMuteRef.current === capturedEpoch) pendingMuteRef.current = 0;
-            }
-          })();
+            })();
+          },
+        };
+    }
+    const orderedPinMuteItems: MenuItem[] = [];
+    for (const id of spacesPlacement.activeOrder) {
+      if (id === PROJECTS_SPACE_PIN || id === PROJECTS_SPACE_MUTE) {
+        const item = pinMuteItemsById[id];
+        if (item) orderedPinMuteItems.push(item);
+      }
+    }
+
+    const rawItems: MenuItem[] = [
+      ...(openPage && first?.space_id ? [
+        // host-owned navigation row opening the space detail page
+        {
+          key: "open",
+          label: t("agentmenus.open_space"),
+          icon: "layers" as const,
+          onSelect: () => {
+            if (!isMenuCurrent()) return;
+            (depsRef.current?.navigate ?? navigate)(page);
+          },
         },
-      },
-      ...(first?.cwd ? [{
-        key: "new-worktree",
-        label: t("worktree-actions.new_child"),
-        icon: "git" as const,
-        divider: true,
-        disabled: !sources.length,
-        detail: sources.length ? undefined : t("agentmenus.worktree_source_unavailable"),
-        onSelect: () => (sources.length === 1 ? newWorktree(sources[0]) : undefined),
-        ...(sources.length > 1 ? {
-          children: sources.map((source) => ({
-            key: worktreeActionKey(source),
-            label: source.label || source.cwd,
-            detail: `${source.host} · ${source.cwd}`,
-            onSelect: () => newWorktree(source),
-          })),
-        } : {}),
-      }] : []),
+      ] : []),
+      ...(unread.length ? [
+        // host-owned mark-all-seen row for unread space agents
+        {
+          key: "seen",
+          label: markAllSeenLabel(unread.length),
+          icon: "check" as const,
+          onSelect: () => {
+            if (!isMenuCurrent()) return;
+            onMarkSeenRef.current(unread, sp.sessions);
+          },
+        },
+      ] : []),
+      ...(canRenameSpace && first ? [
+        // host-owned rename row for the logical agent space
+        {
+          key: "rename",
+          label: t("agentmenus.rename_space"),
+          icon: "pencil" as const,
+          onSelect: () => {
+            if (!isMenuCurrent()) return;
+            onRenameRef.current(first);
+          },
+        },
+      ] : []),
+      ...orderedTodoItems,
+      ...orderedPinMuteItems,
+      ...(first?.cwd ? [
+        // child worktree creation row owned by agents.launch-and-worktree-actions
+        {
+          key: "new-worktree",
+          label: t("worktree-actions.new_child"),
+          icon: "git" as const,
+          divider: true,
+          disabled: !sources.length,
+          detail: sources.length ? undefined : t("agentmenus.worktree_source_unavailable"),
+          onSelect: () => (sources.length === 1 ? newWorktree(sources[0]) : undefined),
+          ...(sources.length > 1 ? {
+            children: sources.map((source) => ({
+              key: worktreeActionKey(source),
+              label: source.label || source.cwd,
+              detail: `${source.host} · ${source.cwd}`,
+              onSelect: () => newWorktree(source),
+            })),
+          } : {}),
+        },
+      ] : []),
     ];
 
     const groupId = first?.space_id || first?.workspace_id;
     const closeTarget = allowCloseSpace && groupId ? groupCloseSpaceTarget(machines, sp.machineId, groupId, sp.name) : undefined;
-    if (closeTarget) rawItems.push({
-      key: "close-space", label: t("close-space.menu"), icon: "x", danger: true, divider: true,
-      onSelect: () => openCloseSpace(closeTarget, closeScope),
-    });
+    if (closeTarget) rawItems.push(
+      // close-space row owned by agents.launch-and-worktree-actions
+      {
+        key: "close-space", label: t("close-space.menu"), icon: "x", danger: true, divider: true,
+        onSelect: () => openCloseSpace(closeTarget, closeScope),
+      },
+    );
     const items = fenceMenuItems(rawItems, isMenuCurrent);
     const fencedFold = fold ? { ...fold, toggle: () => { if (isMenuCurrent()) fold.toggle(); } } : undefined;
     // A runtime's space (Paseo's project, a runtime's folder) is no terminal host's workspace: no herdr ID to copy.
@@ -633,7 +709,7 @@ export function SpaceMenu({
       mid: sp.machineId,
       online,
       host: first?.space_kind,
-      label: sp.name,
+      label: spaceGroupLabel(sp),
       workspaceId: first?.source_kind ? undefined : first?.workspace_id ?? first?.space_id,
       paneId: first?.pane_id,
       cwd: first?.cwd,
@@ -645,7 +721,7 @@ export function SpaceMenu({
       node,
       at: at ?? { anchor },
       onClose: () => { if (isMenuCurrent()) onCloseRef.current(); },
-      header: t("agentmenus.space_header", { name: sp.name }),
+      header: t("agentmenus.space_header", { name: spaceGroupLabel(sp) }),
       before: items,
       omit: SPACE_MENU_OMIT,
       menuKey: capturedEpoch,

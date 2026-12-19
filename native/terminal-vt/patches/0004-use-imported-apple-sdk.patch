@@ -1,0 +1,43 @@
+--- a/pkg/apple-sdk/build.zig
++++ b/pkg/apple-sdk/build.zig
+@@ -41,3 +41,4 @@
+ /// SDK installed on the system via `xcrun`. When cross-compiling from
+-/// a non-Darwin host, it falls back to Zig's bundled Darwin headers.
++/// a non-Darwin host, it uses the SDK set by PERSONA_TERMINAL_VT_APPLE_SDK
++/// if present, with Zig's bundled headers available as a macOS fallback.
+ pub fn pathsForTarget(b: *std.Build, target: std.Target) !Cache.Value {
+@@ -107,2 +108,28 @@
+         // Cross-compiling to Darwin from a non-Darwin host.
++        if (!builtin.target.os.tag.isDarwin() and target.os.tag.isDarwin()) {
++            if (b.graph.environ_map.get("PERSONA_TERMINAL_VT_APPLE_SDK")) |sdk| {
++                const include_dir = try std.fs.path.join(b.allocator, &.{ sdk, "usr", "include" });
++                const library_dir = try std.fs.path.join(b.allocator, &.{ sdk, "usr", "lib" });
++                const framework_dir = try std.fs.path.join(b.allocator, &.{ sdk, "System", "Library", "Frameworks" });
++                const libc: std.zig.LibCInstallation = .{
++                    .include_dir = include_dir,
++                    .sys_include_dir = include_dir,
++                    .crt_dir = library_dir,
++                    .darwin_sdk_dir = sdk,
++                };
++
++                var stream: std.Io.Writer.Allocating = .init(b.allocator);
++                defer stream.deinit();
++                try libc.render(&stream.writer);
++
++                gop.value_ptr.* = .{ .native = .{
++                    .libc = b.addWriteFiles().add("libc.txt", stream.written()),
++                    .framework = framework_dir,
++                    .system_include = include_dir,
++                    .library = library_dir,
++                } };
++                break :init;
++            }
++        }
++
+         // Zig only bundles macOS headers, so for other Apple platforms
+@@ -148,3 +175,4 @@
+ /// SDK installed on the system via `xcrun`. When cross-compiling from
+-/// a non-Darwin host, it falls back to Zig's bundled Darwin headers.
++/// a non-Darwin host, it uses the SDK set by PERSONA_TERMINAL_VT_APPLE_SDK
++/// if present, with Zig's bundled headers available as a macOS fallback.
+ pub fn addPaths(

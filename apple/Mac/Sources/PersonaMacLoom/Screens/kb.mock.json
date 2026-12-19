@@ -1,0 +1,85 @@
+{
+  "width": 760,
+  "height": 600,
+  "libraries": {
+    "hub.get": {
+      "sequence": [
+        {
+          "value": {
+            "items": [
+              {
+                "kind": "projects",
+                "id": "website-relaunch",
+                "name": "Website relaunch",
+                "one_line": "Two open questions",
+                "relevance": 3,
+                "updated": "2026-12-05T10:00:00Z"
+              },
+              {
+                "kind": "docs",
+                "id": "notes/2026 q4",
+                "name": "Q4 notes",
+                "one_line": "Planning",
+                "relevance": 1,
+                "updated": "2026-12-03T10:00:00Z"
+              }
+            ],
+            "tags": [
+              "web"
+            ]
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
+            "results": [
+              {
+                "entry": {
+                  "kind": "people",
+                  "id": "alex",
+                  "name": "Alex",
+                  "one_line": "Designer on the relaunch",
+                  "relevance": 2,
+                  "updated": "2026-12-04T10:00:00Z"
+                },
+                "count": 2,
+                "hits": [
+                  {
+                    "path": "people/alex.md",
+                    "line": "Designer on the relaunch"
+                  }
+                ]
+              }
+            ]
+          },
+          "delayMs": 2
+        }
+      ]
+    },
+    "app.openWeb": null,
+    "hub.query": "https%3A%2F%2Fexample.com"
+  },
+  "scenarios": {
+    "loaded": {
+      "actions": [
+        {
+          "handle": "appear"
+        },
+        {
+          "advance": 20
+        }
+      ]
+    },
+    "dark": {
+      "theme": "dark",
+      "actions": [
+        {
+          "handle": "appear"
+        },
+        {
+          "advance": 20
+        }
+      ]
+    }
+  }
+}

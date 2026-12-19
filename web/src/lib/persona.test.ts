@@ -61,8 +61,8 @@ describe("persona packages", () => {
     expect(dotFile(m, "needs_you")).toBe("dot/idle.png");
   });
 
-  it("puts the token and the rev in a file's address, each path part escaped", () => {
-    expect(personaFileURL({ id: "doudou", rev: "r 1" }, "dot/idle.png", "jd_x&y")).toBe("/api/v1/personas/doudou/dot/idle.png?rev=r%201&token=jd_x%26y");
+  it("puts the rev in a file's address without embedding any token, each path part escaped", () => {
+    expect(personaFileURL({ id: "doudou", rev: "r 1" }, "dot/idle.png", "jd_x&y")).toBe("/api/v1/personas/doudou/dot/idle.png?rev=r%201");
   });
 });
 

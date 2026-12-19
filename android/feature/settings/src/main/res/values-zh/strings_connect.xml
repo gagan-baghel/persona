@@ -36,7 +36,7 @@
     <string name="settings_pairing_next">下一步</string>
     <string name="settings_pairing_paste">粘贴链接</string>
     <string name="settings_pairing_back_to_scan">返回扫码配对</string>
-    <string name="settings_pairing_connect_body">装好 Hub 时屏幕上会出二维码；也可以在已连接的设备上打开设置中的「设备 › 连接新设备」（Apple 设备在「高级 › 设备与配对 › 设备」，网页端在「高级 › 设备」，Android 在「设备」），扫那里的码。</string>
+    <string name="settings_pairing_connect_body">装好 Hub 时屏幕上会出二维码；也可以在已连接的设备上打开设置中的「设备 › 连接新设备」（Apple 设备在「高级 › 设备与配对 › 设备」，网页端在「高级 › 设备」，Android 在「高级 › 设备」），扫那里的码。</string>
     <string name="settings_pairing_scan">扫码配对</string>
     <string name="settings_pairing_connect_push">没有 Google 服务也能收通知：通知走手机和 Hub 的常驻连接。</string>
     <string name="settings_pairing_saved_title">配对会保存什么</string>
@@ -141,6 +141,25 @@
     <string name="settings_hub_update_now_more">现在就更新…</string>
     <string name="settings_hub_update_version">版本</string>
     <string name="settings_hub_update_channel">渠道</string>
+    <string name="settings_hub_update_source">更新来源</string>
+    <string name="settings_hub_update_channel_picker_title">选择更新来源</string>
+    <string name="settings_hub_update_channel_release_desc">官方稳定发布版，适合日常使用。</string>
+    <string name="settings_hub_update_channel_beta_desc">抢先接收来自 Beta 渠道的预发布版本。</string>
+    <string name="settings_hub_update_channel_web_dev_desc">基于同一提交编译网页应用及各项服务。</string>
+    <string name="settings_hub_update_dev_setup">开发版更新需要一台在 Linux 或 macOS 上运行、并启动内置助手的 Persona 服务器。</string>
+    <string name="settings_hub_update_beta_scope">从 Beta 渠道接收预发布版本。选择「发布版」即可恢复稳定版更新；如需切换渠道，请等待当前进行中的更新完成。</string>
+    <string name="settings_hub_update_dev_scope">Persona 服务器会基于同一提交编译网页应用及各项服务。确认该提交后，独立助手将在空闲时自动更新；如果新版本启动失败，会自动恢复至上一版本。</string>
+    <string name="settings_hub_update_check_unavailable">当前更新来源暂不支持检查更新。</string>
+    <string name="settings_hub_update_source_unsupported">当前 Hub 版本暂不支持切换更新来源。</string>
+    <string name="settings_hub_update_cancel">取消更新</string>
+    <string name="settings_hub_update_cancel_title">取消更新</string>
+    <string name="settings_hub_update_keep_updating">继续更新</string>
+    <string name="settings_hub_update_cancel_confirm">你可以稍后重新开始。当前构建进度将丢失。</string>
+    <string name="settings_hub_update_cancelling">正在取消…</string>
+    <string name="settings_hub_update_stop_after_backup">将在备份完成后停止…</string>
+    <string name="settings_hub_update_cancel_failed">取消更新失败：%1$s</string>
+    <string name="settings_hub_update_cancel_unsupported">当前 Hub 版本暂不支持取消进行中的更新。</string>
+    <string name="settings_hub_update_record_cancelled">已取消</string>
     <string name="settings_hub_update_last_check">上次检查</string>
     <string name="settings_hub_update_unknown">未知</string>
     <string name="settings_hub_update_checking_more">正在检查…</string>
@@ -163,6 +182,8 @@
     <string name="settings_hub_update_start_failed">没能开始更新：%1$s</string>
     <string name="settings_hub_update_save_failed">保存失败：%1$s</string>
     <string name="settings_hub_update_channel_release">发布版</string>
+    <string name="settings_hub_update_channel_beta">Beta（预发布）</string>
+    <string name="settings_hub_update_channel_web_dev">Web 开发版</string>
     <string name="settings_hub_update_channel_dev">开发版</string>
     <string name="settings_hub_update_state_checking">正在检查</string>
     <string name="settings_hub_update_state_downloading">正在下载</string>
@@ -182,6 +203,24 @@
     <string name="settings_hub_update_cannot">这个 Hub 不会自己更新。</string>
     <string name="settings_hub_update_warning_bad">这一版上次装完起不来，已经回滚过；自动更新不会再装它。</string>
     <string name="settings_hub_update_warning_held">自动更新不会装这一版：%1$s。确认没问题可以手动更新。</string>
+    <string name="settings_hub_update_auto_paused_compat">自动更新已暂停：升级后部分旧版 App 将无法连接。建议先更新 App，或核对后手动升级。</string>
+    <string name="settings_hub_update_hard_blocked">升级安全检查未通过，已禁止安装此版本。</string>
+    <string name="settings_hub_update_client_online">在线</string>
+    <string name="settings_hub_update_client_offline_seen">离线 · %1$s</string>
+    <plurals name="settings_hub_update_affected_count">
+        <item quantity="other">有 %1$d 台设备需要先更新 App</item>
+    </plurals>
+    <plurals name="settings_hub_update_show_long_offline">
+        <item quantity="other">显示 %1$d 台长期离线设备</item>
+    </plurals>
+    <plurals name="settings_hub_update_hide_long_offline">
+        <item quantity="other">收起 %1$d 台长期离线设备</item>
+    </plurals>
+    <string name="settings_hub_update_compat_confirm_title">升级后，以下设备需要更新 App</string>
+    <string name="settings_hub_update_compat_confirm_body">新版 Hub 将不再支持这些 App。建议先更新 App，再升级 Hub。</string>
+    <string name="settings_hub_update_compat_confirm_footer">如果现在升级 Hub，这些设备需要更新 App 才能继续使用。</string>
+    <string name="settings_hub_update_compat_update_apps_first">先更新 App</string>
+    <string name="settings_hub_update_compat_upgrade_anyway">仍要升级 Hub</string>
     <string name="settings_hub_update_docker_plain">Docker 部署的 Hub 由新镜像更新：有新镜像时在 compose 文件所在的目录里运行</string>
     <string name="settings_hub_update_docker_env">在 Hub 所在的机器上，把 compose 文件旁边 .env 里的 PERSONA_IMAGE 改成：</string>
     <string name="settings_hub_update_docker_then">再在那个目录里运行：</string>
@@ -192,9 +231,34 @@
     <string name="settings_hub_update_footer">更新会等助手和所有 Agent 都空闲时再重启 Hub；新版本起不来会自动回到上一版。重启期间连接会断开一会儿。</string>
     <string name="settings_hub_update_auto_notice">Hub 会在空闲时自动更新。</string>
     <string name="settings_hub_update_auto_footer">开着时，有新版本就在助手和所有 Agent 都空闲时自己装上，装完推一条通知。</string>
+    <string name="settings_hub_update_hide_notice">隐藏服务器更新提示</string>
+    <string name="settings_hub_update_hide_notice_footer">在各端隐藏常规的新版本、新镜像及自动更新提示横幅。兼容性警告、进行中的更新和回滚提示仍会显示。</string>
     <string name="settings_hub_update_nodes_footer">Hub 更新后，各台电脑上的 personad 保持原来的版本，除非 hub.json 里开了 auto_update_nodes；要更新哪台，点进去选「重新部署」。</string>
     <string name="settings_hub_update_now_warning">不再等它们结束：会中断正在等 Hub 的操作（助手这一轮、正在上传的文件、终端连接）。herdr 里的 Agent 不受影响，Hub 起来后会自己连回来。</string>
     <string name="settings_hub_update_unsupported">这个 Hub 的版本太旧，不支持在 App 里查看和更新版本。在 Hub 所在的机器上用 install.sh 更新一次以后就可以了。</string>
+    <string name="settings_whats_new_title">更新日志</string>
+    <string name="settings_whats_new_open">查看更新日志</string>
+    <string name="settings_whats_new_auto_popup">升级后自动弹出更新日志</string>
+    <string name="settings_whats_new_disable_auto">不再自动弹出</string>
+    <string name="settings_whats_new_auto_disabled">已关闭自动弹出，可在「设置 › Hub 版本」重新开启。</string>
+    <string name="settings_whats_new_summary_pending">正在整理更新亮点…</string>
+    <string name="settings_whats_new_empty">暂无更新日志。</string>
+    <string name="settings_whats_new_recent_only">仅显示近期变更。</string>
+    <string name="settings_whats_new_try_it">试一试</string>
+    <string name="settings_whats_new_enabled">已开启 ✓</string>
+    <string name="settings_whats_new_undo">已开启 · 撤销</string>
+    <string name="settings_whats_new_open_settings">前往设置 →</string>
+    <string name="settings_whats_new_save_failed">未能保存设置，请重试。</string>
+    <string name="settings_whats_new_load_failed">未能加载更新日志。</string>
+    <string name="settings_whats_new_retry">重试</string>
+    <string name="settings_whats_new_features">新功能</string>
+    <string name="settings_whats_new_fixes">修复</string>
+    <string name="settings_whats_new_performance">性能优化</string>
+    <string name="settings_whats_new_improvements">体验改进</string>
+    <string name="settings_whats_new_other_changes">其他变更</string>
+    <string name="settings_whats_new_pull_request">GitHub 拉取请求 #%1$d</string>
+    <string name="settings_whats_new_show_all">显示全部 %1$d 项</string>
+    <string name="settings_whats_new_hide_all">收起</string>
 
     <!-- Engine -->
     <string name="settings_engine_title_pairing">选择引擎</string>
@@ -259,7 +323,7 @@
     <string name="settings_endpoint_reset_confirm">恢复</string>
     <string name="settings_endpoint_disable">停用</string>
     <string name="settings_endpoint_enable">重新启用</string>
-    <string name="settings_endpoint_copy">拷贝地址</string>
+    <string name="settings_endpoint_copy">复制地址</string>
     <string name="settings_endpoint_edit">编辑</string>
     <string name="settings_endpoint_note_manual">%1$s。%2$s。只保存在这台手机上。</string>
     <string name="settings_endpoint_note_fixed">%1$s。%2$s。不能编辑或删除，不想用可以停用。</string>

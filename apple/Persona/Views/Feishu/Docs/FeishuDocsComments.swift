@@ -16,6 +16,7 @@ struct FeishuDocsCommentsView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     @State private var model: FeishuDocsCommentsModel?
+    @State private var selection: TextSelection?
     @State private var resolved = false
     @FocusState private var focused: Bool
 
@@ -97,11 +98,11 @@ struct FeishuDocsCommentsView: View {
 
     @ViewBuilder private func composer(_ model: FeishuDocsCommentsModel) -> some View {
         @Bindable var model = model
-        LarkComposer(placeholder: placeholder(model.target), text: $model.draft, focused: $focused,
+        LarkComposer(placeholder: placeholder(model.target), text: $model.draft, selection: $selection, focused: $focused,
                      replyTo: replyBar(model.target), cancelReply: { model.target = .document },
                      quote: passageBar(model), boxID: "docComments.box", sendID: "docComments.send",
                      findPeople: { [model] q in try await model.people(q) }, mentions: $model.mentions) {
-            Task { await model.send() }
+            Task { await model.send(willClearDraft: { selection = nil }) }
         }
         .disabled(model.sending)
         .padding(.top, Theme.Space.s)
@@ -164,7 +165,7 @@ struct FeishuDocsThreadCard: View {
                     VStack(alignment: .leading, spacing: Theme.Space.xs) {
                         HStack(spacing: Theme.Space.sm) {
                             Text(r.author.name).font(Theme.Font.captionStrong).lineLimit(1)
-                            Text(FeishuTime.short(r.created)).font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1)
+                            Text(WhenText.text(of: r.created)).font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1)
                             if r.edited == true { Text("Edited").font(Theme.Font.label).foregroundStyle(.tertiary) }
                         }
                         Text(replyText(r)).font(Theme.Font.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)

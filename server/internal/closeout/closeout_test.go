@@ -129,12 +129,23 @@ func TestAskOf(t *testing.T) {
 	}
 }
 
+// raceEnabled: built with -race, where sync.Pool randomly drops entries (race_test.go).
+var raceEnabled bool
+
 // A reply with no closeout, most of them, costs AskOf nothing on top of its words (transcript.AskOf): no closeout is
 // parsed, so a reply that asks nothing allocates nothing (transcript's TestAskOfAllocations), and one that asks only
 // what reading its question takes.
 func TestAskOfAllocations(t *testing.T) {
 	report := strings.Repeat("The tests pass and the branch is pushed. ", 6)
 	for _, text := range []string{report, report + "Should I merge it now?"} {
+		if n := testing.AllocsPerRun(100, func() { WaitsOnNobody(text) }); n > 0 {
+			t.Errorf("WaitsOnNobody allocates %v times for %.40q… with no closeout", n, text)
+		}
+		if raceEnabled && transcript.AskOf(text) != "" {
+			// Under -race, regexp's sync.Pool randomly drops entries, making two AllocsPerRun calls noisy;
+			// WaitsOnNobody above already proves AskOf adds zero allocations on top of transcript.AskOf.
+			continue
+		}
 		words := testing.AllocsPerRun(100, func() { transcript.AskOf(text) })
 		if n := testing.AllocsPerRun(100, func() { AskOf(text) }); n > words {
 			t.Errorf("AskOf allocates %v times for %.40q…, its words alone %v", n, text, words)
@@ -179,6 +190,105 @@ func TestOptionalNextStep(t *testing.T) {
 			c, _, ok := Parse("<closeout status=\"" + tc.status + "\">\n" + tc.fields + "\n</closeout>")
 			if !ok || c.Next != tc.want {
 				t.Fatalf("next = %q, valid = %t", c.Next, ok)
+			}
+		})
+	}
+}
+
+func TestParseForWaitPreservesDeclarationBeyondDisplay(t *testing.T) {
+	waiting := strings.Repeat("Read the deployment evidence; ", 5) + "wait for commit " + strings.Repeat("a", 40)
+	for _, reply := range []string{
+		"<closeout status=\"blocked\">\nwaiting: " + waiting + "\n</closeout>",
+		"### Persona work report\n\n- Status: blocked\n- Merged: no\n- Deployed: no\n- Waiting: " + waiting + "\n---",
+	} {
+		display, _, ok := Parse(reply)
+		if !ok || display.Waiting == waiting || !strings.HasSuffix(display.Waiting, "…") {
+			t.Fatal("the display projection changed its length contract")
+		}
+		scheduled, _, ok := ParseForWait(reply)
+		if !ok || scheduled.Waiting != waiting {
+			t.Fatal("scheduling used the clipped display as authoritative input")
+		}
+	}
+}
+
+func TestParseAndStripIgnoreProseCloseoutMentions(t *testing.T) {
+	cases := []struct {
+		name         string
+		reply        string
+		wantOK       bool
+		wantStatus   proto.CloseoutStatus
+		wantDid      string
+		wantWaiting  string
+		wantStripped string
+	}{
+		{
+			name:         "bare closeout tag in prose before real closeout",
+			reply:        "Updated the parser to handle <closeout> tags.\n\n<closeout status=\"done\" merged=\"yes\" deployed=\"n/a\">\ndid: Fixed parser\nverified: go test\n</closeout>",
+			wantOK:       true,
+			wantStatus:   proto.CloseoutDone,
+			wantDid:      "Fixed parser",
+			wantStripped: "Updated the parser to handle <closeout> tags.",
+		},
+		{
+			name:         "unclosed tag prefix without angle bracket before real closeout",
+			reply:        "The stop hook scans for <closeout blocks.\n\n<closeout status=\"done\">\ndid: Fixed scanner\n</closeout>",
+			wantOK:       true,
+			wantStatus:   proto.CloseoutDone,
+			wantDid:      "Fixed scanner",
+			wantStripped: "The stop hook scans for <closeout blocks.",
+		},
+		{
+			name:         "unclosed tag prefix followed by arrow before real closeout",
+			reply:        "Mapped <closeout input -> parsed fields.\n\n<closeout status=\"done\">\ndid: Preserved arrow prose\n</closeout>",
+			wantOK:       true,
+			wantStatus:   proto.CloseoutDone,
+			wantDid:      "Preserved arrow prose",
+			wantStripped: "Mapped <closeout input -> parsed fields.",
+		},
+		{
+			name:         "unclosed valid opener in prose before real closeout",
+			reply:        "Example opener <closeout status=\"done\"> is shown here.\n\n<closeout status=\"blocked\" merged=\"no\" deployed=\"n/a\">\nwaiting: review approval\n</closeout>",
+			wantOK:       true,
+			wantStatus:   proto.CloseoutBlocked,
+			wantWaiting:  "review approval",
+			wantStripped: "Example opener <closeout status=\"done\"> is shown here.",
+		},
+		{
+			name:         "bare closeout tag inside valid closeout body",
+			reply:        "Done.\n\n<closeout status=\"done\">\ndid: Ignore bare <closeout> in prose\n</closeout>",
+			wantOK:       true,
+			wantStatus:   proto.CloseoutDone,
+			wantDid:      "Ignore bare <closeout> in prose",
+			wantStripped: "Done.",
+		},
+		{
+			name:         "invalid closeout without status stays visible",
+			reply:        "Kept text.\n<closeout merged=\"yes\">\ndid: not a closeout\n</closeout>",
+			wantOK:       false,
+			wantStripped: "Kept text.\n<closeout merged=\"yes\">\ndid: not a closeout\n</closeout>",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _, ok := Parse(tc.reply)
+			if ok != tc.wantOK {
+				t.Fatalf("Parse() ok = %v, want %v (closeout=%+v)", ok, tc.wantOK, c)
+			}
+			if tc.wantOK {
+				if c.Status != tc.wantStatus {
+					t.Errorf("Status = %q, want %q", c.Status, tc.wantStatus)
+				}
+				if tc.wantDid != "" && (len(c.Did) != 1 || c.Did[0] != tc.wantDid) {
+					t.Errorf("Did = %v, want [%q]", c.Did, tc.wantDid)
+				}
+				if c.Waiting != tc.wantWaiting {
+					t.Errorf("Waiting = %q, want %q", c.Waiting, tc.wantWaiting)
+				}
+			}
+			if got := Strip(tc.reply); got != tc.wantStripped {
+				t.Errorf("Strip() = %q, want %q", got, tc.wantStripped)
 			}
 		})
 	}

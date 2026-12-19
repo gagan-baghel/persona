@@ -88,16 +88,32 @@ background's change count is left as it is (a request neither spends nor resets 
 cooldown are cleared by a successful request, and a failed request records nothing. Requests for one session
 share one model call. Persona's own conversations are refused.
 
+**Named after a start in Claude's desktop app (#13728).** A session the `claude-desktop` launcher starts is seeded
+under its folder's name, never its first message (`docs/integrations/claude-integration.md`, "New sessions in the
+desktop app"). When the hub's `session.start_ended` carries it (`started`, an app's start), or the manager's own
+`session.start` made it (`agent_start`, `dispatch_start` and its other starts: `DesktopStartCalled`), the manager names
+it in the background from the start's first message or name hint (at most 2,000 characters), with the same prompt,
+model and validity check as the background pass
+(`NameFromDialogue`, `agentnaming/desktop_start_naming.go`); the dialogue is not read, so the seed's `/rename` line cannot
+name it. The start has already been answered, and it has no tab, so no tab name is asked for it
+(`agentTabNameStart`). The result is recorded as a requested name over the placeholder:
+it is published with `title_source: "auto"`, holds until the native title changes or the user renames the session,
+and nothing is typed into the session. It respects the automatic-naming switch. Reports of one start, and an
+**Auto Rename** request meanwhile, share one model call; a session already named or renamed by hand is not asked
+about again, and a rename in Claude during the call wins. When the model is not set up, fails, times out or returns
+an unusable name, the placeholder stays, the static reason is logged and kept as `last_failure`, and nothing retries
+on its own: **Auto Rename** names it from the dialogue later.
+
 The assistant-only `agent_autoname` tool is a narrow second entry to that same request, for an explicitly requested
 name in a Persona conversation. It accepts only an exact machine and full session id, never a URL, credential or
 arbitrary request. The usual assistant-source check applies, so a task Agent cannot call it. Every invocation asks
 for phone confirmation before the model call, including when the title was hand-written; declining or leaving the
 card unanswered changes nothing. The result is the same title or coded refusal in a text JSON object. The assistant
-tool is not a client dependency: iOS and other clients use the HTTP endpoint above (`agent_naming_tool.go`).
+tool is not a client dependency: iOS and other clients use the HTTP endpoint above (`agentnaming/agent_naming_tool.go`).
 
 The assistant-only read tool `agent_autoname_receipt` reads the calling conversation's existing `agent_autoname`
 permission records and one exact target's current naming snapshot, through the owning manager's existing stores
-(`agent_naming_receipt.go`). It takes an exact machine and full session id, with an optional bounded RFC3339 window
+(`agentnaming/agent_naming_receipt.go`). It takes an exact machine and full session id, with an optional bounded RFC3339 window
 `[since,before)` (at most 24 hours, 50 records per page, at most two pages). It never decorates the target's list, invokes a model,
 writes settings, answers a card, renames or publishes. A single card plus complete coverage returns only its id,
 status, `allow` and `resolved_at`; multiple cards return `ambiguous`; missing records, read errors or partial
@@ -121,7 +137,9 @@ lease precedes dispatch; failures back off from ten minutes and stop after three
 Each failed attempt logs its computer/session and a static reason code (for example `no_dialogue`,
 `model_call_failed`, `invalid_name`, `model_output_truncated` or `naming_timeout`), even if a subsequent title
 or settings recheck discards the result. `model_not_configured` (no model set up for Sorting) is logged once
-and not again until a naming call reaches a model (#10435); each session still records it. Provider error
+and not again until a naming call reaches a model (#10435); each session still records it. With Agent session names
+(`agent.naming`) switched off in Settings › Model configuration, nothing is tried: no lease, dialogue read, model call
+or failure, so switching it back on names sessions as before; a requested name answers `model_switched_off`. Provider error
 bodies, prompts and model replies never enter these logs. The ledger retains `last_failure` until a successful naming clears it; old silent failures have no
 recoverable reason. A deployed hub does not add missing provenance to old nodes: those nodes remain excluded
 until an explicitly authorized compatible node update reports it.
@@ -162,6 +180,13 @@ Relationship to unified states: `state` values **do not change** (old Apps displ
 
 "Unread" then remains only while triage is pending (a dozen or so seconds after a turn ends) or when the model cannot tell;
 what the triage found done and nobody has looked at yet waits under Just finished instead of folding away with the seen sessions.
+
+Besides the turn's triage, the same `work` object carries the conversation's unified child-work counts:
+`running`, `needs_you`, `failed` and `done_recent`. The manager aggregates task-plan todos whose origin is the
+conversation, native subagents, workflows, background work and child sessions; a finished unit stays in `done_recent`
+for 24 hours. A row with no triage state keeps `phase` empty and carries only these counts, and every count is omitted
+when zero, so older clients and hubs remain compatible. Clients use the same counts for managed tasks and for
+runtime-native background agents instead of special-casing assistant conversations.
 
 ## Responsibilities (in the manager since 2026-11-04)
 
@@ -234,7 +259,8 @@ Apply in order; on a match, do not call the model:
    - Use `turn_error_kind` when present; otherwise use the text:
    - A subscription's usage limit (`usage_limit`) → an `external` wait for its reset, or a card when the reset is not known ("Usage limits" below); never `transient`;
    - Transient (408, 429, 500, 502, 503, 504, 529, `overloaded`, `Connection error`, `Connection lost mid-response`, `timed out`, `socket hang up`, `ECONNRESET`, `ECONNREFUSED`, `fetch failed`, `no eligible upstream`, `upstream`) → `transient`, subject to the automatic continuation policy below;
-   - Other errors (`Failed to authenticate`, `OAuth token has expired`, `Invalid API key`, `Not logged in · Please run /login`—Claude Code's synthetic reply when not logged in—400 / 401 / 403 / 413, `invalid_request_error`, a prompt or context too long, selected model unavailable, `Request was aborted` after a user interrupt) → `blocked · user`, with a card "The model service needs your attention: <original text>" and options "Fixed, continue" / "Leave it for now". These words win when an error also has transient ones (`transientError`).
+   - Other errors (`Failed to authenticate`, `OAuth token has expired`, `Invalid API key`, `Not logged in · Please run /login`—Claude Code's synthetic reply when not logged in—400 / 401 / 403 / 413, `invalid_request_error`, a prompt or context too long, selected model unavailable, `Request was aborted` after a user interrupt) → `blocked · user`, with a card "The model service needs your attention: <original text>" and options "Fixed, continue" / "Leave it for now". These words win when an error also has transient ones (`models.TransientError`).
+   - The model service's bare generic 400 its runtime vouches for (`upstream_invalid_argument`) → `blocked · user` with its own card in the default tier; the autonomous tier runs bounded 1+1 automatic recovery first and falls back to that card if it still fails ("Upstream invalid argument" below).
 
    **Codex error types** (`transcript/codex_error.go`; `server_overloaded` in rollout and `serverOverloaded` in app-server mean the same thing):
 
@@ -266,7 +292,8 @@ Apply in order; on a match, do not call the model:
    (`taskAgentSettled`), so its receipt, judgment and supervision signal go out as for any stop. A closeout that waits
    on the agent's own work (`unblock: agent`, no `unblock`, or none at all) keeps rules 3 and 4.
 5. Structured closeout → settle the turn from the report ("Closeout" below).
-6. Plain-text terminal reply → fall back to the model.
+6. Plain-text terminal reply → fall back to the model. The model only classifies the stop: it opens no card
+   ("User decisions: cards").
 
 ### Model
 
@@ -278,7 +305,6 @@ Apply in order; on a match, do not call the model:
   ```json
   {"phase":"done|blocked|unsure", "on":"user|agent|external",
    "line":"At most 30 characters: conclusion or what it is waiting for",
-   "questions":[{"question":"…","header":"…","options":[{"label":"…","description":"…"}],"multi_select":false}],
    "link":{"url":"https://…","minutes":10},
    "wait":{"what":"What it is waiting for","then":"What to do afterward","check_minutes":10,"agent":"<short id>","risky":false},
    "artifacts":[{"kind":"pr|commit|doc|build|url|file","ref":"…"}]}
@@ -286,7 +312,7 @@ Apply in order; on a match, do not call the model:
 
 - Decision principles in the prompt:
   - An optional offer at the end such as "Would you also like me to…?" does not mean blocked. If the task is complete, it is `done`; include the offer in the conclusion.
-  - The model identifies unanswered requests for a user decision, information, or action. Arrangements, status reports, and acknowledgments are not questions. The hub keeps a non-empty `questions[].question` verbatim from the final reply, including requests without question punctuation. An authorization or login link can require user action on its own.
+  - The model may say a reply asks the user for a decision, information or action (`on: user`), but it copies no question: a reply's prose never becomes a card. The manager keeps no wait on the user from the model's verdict (`unsupportedUserWait`; the turn reads as unfinished) and drops any `questions` an older prompt's answer still carries. An authorization or login link is copied for the auth relay only.
   - **Pushing code, deploying / releasing, sending messages / comments to others, or merging / modifying someone else's MR / PR** still receives no automatic wake unless it is approved (see "Safety boundary"). Blocking automation does not invent a request for permission.
   - If uncertain whether the task is complete, use `unsure`, not `done`.
 
@@ -371,7 +397,7 @@ next: <optional on done: one short reply naming the proposed action in the owner
 A task whose result is a file — a report, a PDF, an image, an archive — must not have its content pasted into the reply: the conversation sees a clipped copy of the text (1500 characters in a quiet task's notice, 600 in the receipt, 24 KiB in a paged item), and a binary file cannot be pasted at all.
 
 - **Asking for it** (always, independent of the closeout switch): every task prompt ends with `prompts/agents/task_files.md` (started by `startTaskAgent` and `startTaskSuccessor`), which asks the Agent to write one `file: <absolute path>` line per file (at most five) in its final reply, and never to paste the file's content. A closeout may name the same file as `artifact: file <path>`.
-- **Copying it** (`server/internal/assistant/task_files.go`): when a task's turn ends, `taskTurnSettled` reads the whole final reply (the paged item again with `session.item` when the node cut it), takes the paths, and copies each from the Agent's computer to the computer of the conversation that hears of the task (`taskReceiver`: its supervisor, the reporting conversation that opened it, the main conversation for a quiet one, else its origin). It uses the same node RPCs as the user's attachments in the other direction: `file.chunk` (the node's path guard refuses credentials, iCloud and the hub's own secrets) and `file.upload` with `dest=file`, which lands in `uploads/files/<date>/` and is kept, not swept (`dest=terminal` when the node is older). The same computer copies nothing. Limits: explicit paths only, regular files, 50 MB each and 100 MB a turn, five a turn; a copy that fails says why in the notice and never fails the task. The copy is the same trust as the reply it comes with: an Agent can already name any file it can read, and the read guard is what stops a credential from coming along.
+- **Copying it** (`server/internal/assistant/task/taskfiles/task_files.go`): when a task's turn ends, `taskTurnSettled` reads the whole final reply (the paged item again with `session.item` when the node cut it), takes the paths, and copies each from the Agent's computer to the computer of the conversation that hears of the task (`Receiver`: its supervisor, the reporting conversation that opened it, the main conversation for a quiet one, else its origin). It uses the same node RPCs as the user's attachments in the other direction: `file.chunk` (the node's path guard refuses credentials, iCloud and the hub's own secrets) and `file.upload` with `dest=file`, which lands in `uploads/files/<date>/` and is kept, not swept (`dest=terminal` when the node is older). The same computer copies nothing. Limits: explicit paths only, regular files, 50 MB each and 100 MB a turn, five a turn; a copy that fails says why in the notice and never fails the task. The copy is the same trust as the reply it comes with: an Agent can already name any file it can read, and the read guard is what stops a credential from coming along.
 - **Telling the conversation**: the task notice (`prompts/assistant/task_notice.md`), the receipt body (`files`) and the supervision message (`prompts/assistant/supervise.md`) list the files by name and path on the conversation's computer, outside the text clip. The assistant is told to give the user the path in backticks and to read the file itself when it needs the content; never to ask the Agent to paste it or resend it in pieces.
 - **A file it did not hand over**: ask the Agent for it with `file: <path>` (its next reply carries the line, and the copy happens then) — never for the file's content, which would be clipped in the reply. An on-demand tool for pulling a path the Agent already named is a follow-up: it must free its prompt bytes from the assistant's instructions, which the size ratchet keeps from growing.
 - **Clients** need no change: the copy is on the conversation's computer, so the existing backticked-path links (web, iOS, Android) open it in the app's file viewer.
@@ -401,14 +427,22 @@ later without sending.
 - Automatic continuation is on by default, independent of the main switch, and uses no triage model (`transient_retry`, #3208).
   With the main switch off, the lists still show pending and stopped automatic retries.
 - Assistant conversations and managed Agents share the manager's durable retry scheduler (Refs #10444). Temporary network failures, timeouts, throttling and recoverable server errors allow up to four consecutive automatic continuations by default. Set a positive `agents.triage.max_retries` to change that limit. A launcher that health checks mark unusable stops the retries early. Authentication, permissions, invalid requests, missing models, usage limits, user decisions and repeated-tool-loop stops never enter this outage retry loop. Existing bounded unavailable-model, safeguards-refusal, gateway-quota and tool-search recovery keeps its own behavior.
+- For people running or supervising coding Agents, repeated rate limits without a known reset have a shorter budget
+  (#20987). Persona uses the existing throttling backoff and sends at most two automatic continuations in a row on the
+  same launcher. A smaller configured generic budget still applies. Other transient failures count toward the generic
+  budget and break the rate-limit streak. Quota waits with a reset time and explicit account-pool exhaustion keep their
+  own budgets. The stopped Agent shows a rate-limit status. Its supervisor or owner can choose a healthy alternative,
+  such as the current Coding default if it is a different, healthy launcher. The existing launcher-switch
+  authorization still applies.
 - For every session, explicit upstream account-pool exhaustion has a separate opt-in budget. Coding Agents, task-leader Agents and every Assistant conversation use the same policy: main chat, leader conversations, background supervision, side conversations, scheduled-task and health conversations, and meeting-room conversations including guests. Only main-chat, leader-conversation and background-supervision protected continuations re-resolve the configured launcher and model. Matching recognizes only these case-insensitive substrings: `no other eligible account`, `no eligible upstream`, `no other eligible upstream`, `upstream attempt budget is exhausted`, and `upstream attempt budget exhausted`. Unrecognized messages remain ordinary transient errors.
 - `agents.triage.account_exhaustion_max_retries` in the advanced manager configuration defaults to `0`, which sends no automatic continuation for this class. A positive value permits account-exhaustion continuations while the existing consecutive transient retry count (continuations already sent) is below that bound. Earlier ordinary transient sends therefore count if a later failure in the same sequence is account exhaustion, although ordinary transient failures themselves remain unbounded by this setting. Any turn that does not end in a transient error resets the count; a turn that does work and then ends in a transient error does not, and neither does a manual Continue. Resetting the setting to `0` restores the default and cancels a pending continuation at its due recheck. The current error and budget are checked both when scheduling and immediately before sending.
+- Host-side reachability failures—definitive DNS resolution errors (`no such host`, `ENOTFOUND`, `EAI_NONAME`, `EAI_NODATA`, `EAI_FAIL`, `nodename nor servname`, `name or service not known`, `could not resolve host`, `failed to lookup address information`, `dns error`, `nxdomain`, localized gateway DNS errors), unreachable networks/routes/sockets (`network is unreachable`, `network is down`, `no route to host`, `host is down`, `FailedToOpenSocket`), refused connections (`ECONNREFUSED`, `connection refused`), and local proxy connection failures (`proxyconnect`)—stop automatic continuation immediately (`modelretry.LocalNetworkFailure`), both at triage and at due-wake recheck, without switching an Assistant conversation to a backup launcher on an offline host. Explicit upstream HTTP 5xx/429 responses (such as HTTP 502 reporting an upstream connection refused), mid-stream disconnects, timeouts and temporary `EAI_AGAIN` blips remain auto-continuable.
 - When this policy stops a session, the session retains `blocked/transient`, the original model error and no wake or retry countdown. For a coding Agent, the Agents list leaves its wire `state` unread or idle, a linked to-do reads as interrupted and waiting for the user to continue it, and dispatch supervision writes its interrupted receipt with the original error and Continue rather than waiting for another retry (its notification still goes out). Manual Retry and explicit Continue are unchanged and are not blocked by the budget. Stopping uses the existing `transient_retry`-off state; it does not create a decision card when `decide` is on. Primary screens have no new setting.
 - **Persistent upstream 5xx / account-pool stall visibility** (#13372): a single non-pool-exhaustion `5xx` turn error keeps `turn_error_code` empty so ordinary transient retries run without noise. When a turn explicitly reports upstream account-pool exhaustion (`modelretry.AccountExhausted`) or a session accumulates `>= 2` consecutive upstream `5xx` failed turns with no substantive assistant work (reply or tool execution) in between, `turn_error_code` becomes `upstream_unavailable` while `turn_error_kind` stays transient and wire `state` stays `unread` / `idle`. Nodes compute the consecutive streak from Claude Code and Codex transcripts (including incremental `bgScan` across large request blobs and terminal rewind replay in `Tail.Settle`, surviving hub restarts), and the hub maintains a bounded 48-hour fallback over observed stopped rows for rolling upgrades and non-transcript sessions; any substantive assistant work or non-upstream outcome resets the streak immediately. Stalled rows surface in `Needs you` in the Assistant live snapshot (with distinct retrying vs stopped wording and the consecutive turn count when `>= 2`) and in `agents_list` (`active` and `needs_you`, labeled `上游不可用` with `· upstream_unavailable` and `attempts=N`), including external `herdr` `/loop` sessions.
 - Exponential backoff uses a 15-second base (`retry_base_seconds`), doubled per failed continuation. Throttling starts at four times the base. Equal jitter selects between half of the exponential ceiling and that ceiling, capped at 30 minutes. A normal turn resets the count.
 - Send `继续` ("Continue") into the existing session history, without resubmitting the original task or its completed tool calls. Every hub-generated transient or usage-limit continuation, including the default continuation sent with a launcher switch, carries `message_source.kind=auto-continue` and the existing persisted `message-source` context, so it is not mistaken for the owner's bare Continue. Manual Retry, explicit Continue and custom launcher-switch text remain unmarked. Due timestamps persist in `session_work`; waiting uses the existing manager tick, without a waiting execution subprocess. Old pending retries survive database loading and pruning.
 - Stop and a bare `/exit` or `/quit` retire the pending wake durably. The hub reports every known session's interrupt to the manager, and node guards reject known stop causes that forbid supervisor resume. New input, changed turns, queued input and pending interactions prevent automatic continuation. Concurrent ticks share a session claim. A stable `client_msg_id` and restored transcript receipt prevent repeating a delivered continuation; runtime tool history remains the authority for completed side effects.
-- Herdr can report a task Agent idle after passively observing its failed turn. For an Agent linked to an open to-do, that observation does not cancel its mechanical transient retry; it still cancels every other wake, and the ordinary-session behavior is unchanged.
+- Herdr can report a task Agent idle after passively observing its failed turn. For an Agent linked to an open to-do, that observation does not cancel its mechanical transient retry or its usage-limit continuation; a protected main, leader or background conversation's usage-limit continuation survives idle too. It still cancels every other wake, and the ordinary-session behavior is unchanged.
 - Retry IDs normalize turn timestamps to PostgreSQL microsecond precision before the first send. A manager crash after delivery but before acknowledgement therefore reuses the same ID after loading the pending row. Hub receipts in `sending` or `unknown` remain blocked across restarts; the scheduler retains the pending wake, but cannot infer delivery or automatically resolve an uncertain receipt.
 - `TestModelRetryProcessRestart` uses a disposable PostgreSQL database and separate test processes for Assistant and managed Agents: pending sends, delivery before acknowledgement, unknown delivery, process exit during sending, repeated concurrent due events and Stop followed by restart. `TestSendOnceProcessRestart` separately exercises production hub send guards with a fake RPC node. These probes do not exercise a real model provider or app UI.
 - The manager logs the attempt and delay when scheduling and sending. An attempt count is diagnostic only, never a reason to ask the user to continue.
@@ -432,7 +466,7 @@ later without sending.
   another kind do not use up the one continue.
 - Two agy processes running one conversation give two more variants: `expected pending tool step at index N, got status
   CORTEX_STEP_STATUS_DONE` (the other executor already ran the step) and `expected tool step at index N, got
-  CORTEX_STEP_TYPE_PLANNER_RESPONSE` (a planner response took its place). The companion and `desyncError` match every
+  CORTEX_STEP_TYPE_PLANNER_RESPONSE` (a planner response took its place). The companion and `turnrecovery.DesyncWords` match every
   `expected (pending )?tool step at index N, got status CORTEX_STEP_STATUS_* | got CORTEX_STEP_TYPE_*` under the same conditions,
   but only the cancelled variant names tools as not run: a step marked cancelled by one executor may have run in the other. For
   the other variants the continuation says some steps may have run twice or out of order and asks the Agent to check the actual
@@ -440,6 +474,59 @@ later without sending.
 - Starting a fresh `agy acp` is what revives a running conversation (agy 1.5.19 resumes conversations it reads as interrupted by a
   server restart). Besides deferring `agy models` refreshes while a turn runs, the companion never cold-starts a worker just to
   read quota while any conversation is natively running or a turn is busy; it reads quota from a live worker or waits.
+
+### Upstream invalid argument
+
+- The model service can answer a turn that planned tool calls with its bare generic HTTP 400: `INVALID_ARGUMENT (code 400):
+  Request contains an invalid argument.`, a provider error of `{"code": 400, "message": "Request contains an invalid
+  argument.", "status": "INVALID_ARGUMENT"}` with no `details` (no `ErrorInfo` reason, no `BadRequest` field violation). None
+  of the planned calls ran, and the same conversation usually goes on when asked again. The companion published every 4xx
+  as `turn_error_kind: "user"` (#11742) and the word `400` is permanent for `modelretry.Permanent`, so the card read as a
+  setup problem to fix and readiness could blame the model's setup.
+- The Antigravity companion (`integrations/antigravity/src/errors.ts`) marks only that bare shape `turn_error_kind:
+  "transient"` with `turn_error_code: "upstream_invalid_argument"`, on HTTP 400 alone: no reason, no field violation, a
+  provider message that is the generic one, and no other words. A reason or field violation (such as `INVALID_MEDIA`), a
+  provider message that says more, other words (a context or token limit, a picture, a sign-in, a cancel), another status,
+  a quota refusal and Verification Required all keep their classification. When it vouches for the turn as it does for a
+  desync, it appends the tool steps cancelled after the refusal: `(not run: name, name)`.
+- The hub (`upstreamInvalidArgument`, words in `assistant/turnrecovery`) keeps the structured code ahead of the text classes
+  and `modelretry.Permanent`; the same words without the code stay as before. Readiness ignores it, and it never selects a
+  backup launcher (`assistant.limit_fallbacks`): a handoff carries only a summary, so a call that already ran could run again.
+- The default tier never continues it by itself: `turnErrorTransient` is false for it, the triage stops on a
+  `blocked · user` card (`upstream_invalid_argument_stopped`, `upstream_invalid_argument_ask`), and a node outage does
+  not wake it.
+- Only the autonomous tier runs bounded automatic recovery (with `transient_retry` enabled): at most one continue on the
+  same model, then at most one continue on another healthy model of the same launcher (not in capacity cooldown, not out
+  of quota, never a custom typed-in row), passed as `model` on that single send only (`session_work.retries` persists
+  the count across restarts). The conversation's saved pick is never changed, and fixed-model conversations (the main
+  conversation, a direction's lead, the background supervisor, or a user-picked/pinned model) never switch model—they
+  stop after the first continue. Continuations use `agents/upstream_invalid_argument_continue`, marked `auto-continue`.
+  When the 1+1 bound is spent, or no healthy alternative model exists, the turn stops immediately and falls back to the
+  existing Switch model / Retry card (`blocked · user` with `upstream_invalid_argument_ask` for ordinary Agent
+  conversations, and the chat's `upstream_invalid_argument` card). Persona chats on the web show the code as its own
+  card with "Switch model" (the chat's own model panel) beside Retry, never model_route's "Fix it". An older client
+  does not know the code and shows its generic model-error card.
+
+### Placeholder-only turns of a supervised task (#18675)
+
+- A runtime can end a turn with nothing but a whole-reply stand-in (`transcript.ReplyPlaceholder`: "No response requested.",
+  "[no content]", "(no content)" and the like), typically after an interrupted tool call or session process interruption.
+  On a supervised to-do that is still open, judging such a turn left the task `unjudged` with its Agent idle.
+- `settleTurnReporting` (`server/internal/assistant/tasks_follow.go`) recognises it before the receipt and the judgment
+  (`placeholderTurn`, `server/internal/assistant/supervise_placeholder_resume.go`): the to-do is supervised and open, not
+  waiting for review, the owner, `user_check`, a declared wait or a park, not cut off or carrying a model error, its Agent
+  did not report done, blocked or a question, at least one criterion is not met, the turn is neither a native schedule nor a
+  side conversation, and its final written reply is a whole-reply placeholder (not clipped and not prose mentioning the
+  phrase). All non-superseded sibling Agents must be settled and the target must not be `working`, `needs_you` or queued.
+- Up to `placeholderResumeMost` (2) automatic resumes per streak of consecutive placeholder turns send
+  `agents/placeholder_reply_resume` once per turn (`session.send_once`, marked `auto-continue`) for live targets, or go
+  through the guarded `resumeAllowed` + `resumeAndSend` path for stopped targets. Transient delivery failures defer without
+  consuming the resume budget (and still escalate after bounded retries); refused stopped-session resumes advance the count
+  and escalate immediately so the task never stalls.
+- Once the budget is spent or recovery cannot proceed, the turn is recorded as exhausted on the turn ledger (`placeholder`)
+  and the supervisor is woken once with `interrupted` and the cause (`assistant-tasks.placeholder_reply_stall` /
+  `assistant-tasks.placeholder_reply_unresumable`). Any substantive turn in between, another session, closing, cancelling,
+  accepting or reopening the to-do clears/invalidates the streak, and `pruneTurns` removes closed tasks' entries.
 
 ### Usage limits: continue at the reset
 
@@ -457,15 +544,52 @@ A GitHub extension may opt into machine-readable polling with the read tool `git
 
 ### User decisions: cards
 
-- Persona creates a `question` interaction (`tool_name: persona_triage`, `summary` is `line`; the manager reports it in snapshot `interactions`, and the hub displays, pushes, and expires it accordingly), using the model's questions and options. The App, web, Android, Watch, Lark cards, Inbox's "Agents waiting for you", and main-chat task dock already render and answer them; no client changes needed.
+- A card that asks the user comes only from a structured ask ([assistant.md](assistant.md) "Cards come only from structured asks"). Here that is the manager's own rules about a stop it can name (`by: rule`): a model API error ("Fixed, continue"), a usage limit it cannot continue, a wait whose wakes ran out, and an Agent's structured closeout that stops on the user. The model's reading of a plain-text reply (`by: model`) never opens one, and neither does a sign-in link the model copied: the auth relay may use it ([auth-relay.md](../operations/auth-relay.md)), and the reply itself still shows the link. Until #22121 a model's `questions`, copied verbatim off the reply, became a card; such cards left by an older manager are retired when work loads (`retiredInferredCard`).
+- Persona creates a `question` interaction (`tool_name: persona_triage`, `summary` is `line`; the manager reports it in snapshot `interactions`, and the hub displays, pushes, and expires it accordingly). The App, web, Android, Watch, Lark cards, Inbox's "Agents waiting for you", and main-chat task dock already render and answer them; no client changes needed.
   Its push is `active`, like other questions: only blocking approvals are `time-sensitive` (#18008, `docs/server/server.md` "Push policy").
 - Normal selections (or typing an "Other answer") reach the manager through `manager.action`, which formats them as a message (`prompts/agents/answer.md`: `关于你上面的问题：Q → A`, "Regarding your question above: Q → A"), and sends it to that Agent with `session.send`.
-- Triage cards advertise `can_cancel:true`. Closing one commits its turn as deferred and clears its scheduled wakeup without sending an Agent message or interrupting the task. A model-generated single-choice option with `action:"defer"` has the same effect when selected; its label remains the answer stored in interaction history. Only options actually offered on the card carry this intent, not arbitrary free text. Legacy persisted pause labels have a narrow compatibility path.
+- Triage cards advertise `can_cancel:true`. Closing one commits its turn as deferred and clears its scheduled wakeup without sending an Agent message or interrupting the task. A single-choice option with `action:"defer"` has the same effect when selected; its label remains the answer stored in interaction history. Only options actually offered on the card carry this intent, not arbitrary free text. Legacy persisted pause labels have a narrow compatibility path.
 - A deferred turn stays quiet after refresh, reconnect, and manager restart; a genuinely new turn can ask a new question. Repeated owner snapshots replay the original terminal outcome instead of registering the same question again. Persistence failures remain retryable rather than acknowledging a durable close.
-- For authorization links (`link`), the auth relay goes first ([auth-relay.md](../operations/auth-relay.md)): when an extension's `auth_relay` contribution names the link and it was printed by the Agent's own command on one of your computers, the extension completes it with the account it is signed in with, the Agent is told to go on and no card goes up. Otherwise the card's first question contains the link and validity period (plus one line on why Persona didn't do it, when it tried), with options "Authorized, continue" / "Not now". Push as soon as triage finishes (15 seconds after the turn stops plus a second or two for the model), not after the 60-second "Completed" push delay.
 - Remove a card (without sending anything) when the Agent resumes work (you replied directly on the computer or in the App), a new turn starts, the session disappears, or 24 hours pass without an answer.
   - *A new turn* includes a later turn whose start Persona did not hear of: its triage replaces the session's earlier card, so a session has one card at a time.
   - *The session disappears* means it has been missing from its computer's list for 10 minutes while the computer is online and listing, or its computer refused an answer because it no longer has the session (#6709). The wait covers a node, an engine's bridge or the engine itself coming back and listing the session again. An engine away for longer takes its sessions' cards with it, and the turn's work line stays on the session for when it is back. Before #6709 a Paseo Agent's id moved with each fork Paseo made of its Claude session, and every API error left a card under an id nothing listed any more ([paseo.md](../integrations/paseo.md) "Session IDs").
+
+### Unanswered questions: go on with best judgment
+
+An Agent's question nobody answers keeps the Agent blocked: a supervised task's question parks with its supervisor
+(`docs/assistant/unified-entry.md` "Asks go to the supervisor first"), a Claude Code hook card goes back to the terminal
+after its 30 minutes, and the task is eventually stopped as stalled. For an ordinary question (which approach, which
+default, what to call something) the Agent can go on with its own judgment instead (#20507).
+
+- **Switch**: `assistant.question_timeout_minutes` (`persona_settings`, approved on the phone; `question_timeout_minutes`
+  in `GET/PUT /api/v1/assistant`), a whole number from 0 to 1440. **0, off, is the default**: going on without an answer
+  changes what the Agent does and costs its tokens. 30 is a reasonable value.
+- **What it does**: an Agent's question still unanswered that many minutes after it was asked is answered by the manager,
+  each question with `prompts/agents/question_timed_out.md` in the owner's language: nobody answered within N minutes, do
+  not wait, go on with your best judgment and state the assumption you made. The card closes with `answered_by:
+  "timeout"` and a `reason` (history `ended_by` `timeout`), so it is never the user's answer, allow or decision; a closed
+  channel card says nobody answered in time. An `ask_timed_out` work event records it (`GET /api/v1/agents/work/stats`
+  `actions`). The Agent's transcript shows the answer, and its next reply states the assumption.
+- **Only Agents' ordinary questions**: Claude Code's `AskUserQuestion` and Codex's `request_user_input`, whose answer
+  may be any text, waited on by their hook or runtime. Never: tool approvals, plans, terminal dialogs (a Codex TUI's
+  included), forms, passwords and MCP elicitations, the assistant's own `ask_user` and the manager's own cards, other
+  runtimes' questions, private cards, cards with a decision class (the six kinds, `card_layers.go`), questions a
+  supervisor escalated to the owner (`ask_escalate`) or the assistant left to the owner with context, ones the asker
+  said cannot be undone, and a question in a turn the owner started with no open task supervising its session
+  (`owner_turn_question`). A question whose turn cannot be read (a message typed in the terminal, a transcript not
+  read) is not known to be anyone else's: it waits, and is read again five minutes later. An ordinary question the
+  owner gets straight because of `assistant.agent_card_supervision` (`agent_cards_to_owner`,
+  `docs/assistant/unified-entry.md` "Agents' cards to the owner") is not one of their decisions by what it asks, and
+  goes on like the others.
+- **When**: the manager's card check (every 30 seconds) answers a question once `created_at` plus the setting has
+  passed, or one minute before the card's own deadline when that comes first, so a hook card is answered before it goes
+  back to the terminal; the message names the minutes it actually waited. Both times are kept with the card, and a
+  restart restores pending resumable cards with them, so the first check after a restart answers what came due
+  meanwhile. Turning the setting on applies to questions already waiting too.
+- **Answers first win**: the timeout claims the card the way any answer does (`resolve`, under the fleet lock). An
+  answer from the owner, a supervisor or the assistant that came first stays, and a later one finds the card answered.
+
+Code: `server/internal/assistant/ask_timeout.go`; tests `ask_timeout_test.go`.
 
 ## Repeated tool calls
 
@@ -477,29 +601,31 @@ A subscription's 5-hour or weekly usage limit (#1710) is no failure to report an
 
 - **Where the facts come from** (`proto.Session`: `turn_error_kind: "usage_limit"`, `turn_error_resets_at`, `turn_error_resumes`, `turn_error_after_work`): the agent's own record first (Claude Code's refused reply with `error: "rate_limit"` and `quotaLimits.resetsAt`; the reset of a Codex rollout's own rate-limit window), the words as the fallback for an older node or CLI (`transcript.UsageLimitText` / `UsageLimitReset`, completed on the session lists by `decorateLimit`): Claude Code's "You've hit your … limit · resets 4:20pm (Area/City)". Claude Code writes the time alone when the reset is at most 24 hours off: one not after the line is tomorrow's, except on a 5-hour limit's line, where a tomorrow more than 5 hours off means the reset that has just passed, so the limit is over (#9386). A time without a time zone is never read (Codex's "try again at 3:05 PM" is some machine's local time), and a subagent's limit line (`isSidechain`) says nothing of the session.
 - **Gateway quota waits** (#12095): the anchored error `Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at …` (optionally prefixed by `API Error:`) is also `usage_limit`. Its `HH:MM UTC` reset is placed relative to the error timestamp (tomorrow if that clock has passed); `YYYY-MM-DD HH:MM UTC` is read literally. Invalid/missing times give no reset. The capacity error `Request rejected (429) · upstream account capacity is temporarily unavailable` is `transient`, with no reset. Other gateway/API-key 429s keep their existing backoff policy.
+- **CLI quota lines**: agy's complete `RESOURCE_EXHAUSTED` / quota error is a `usage_limit` through the same CLI quota classification used by health checks. `Resets in 2h30m` and its other duration forms are anchored to the turn's timestamp, not the later time a hub happens to read the session. A non-quota CLI 429 stays transient throttling.
 - **An exited Agent** with either recognized gateway error gets node-owned stop provenance `usage_limit` or `transient_error` only when the node saw it running after that error and its original Persona terminal remains. History first found after the process or terminal disappeared stays unknown and owner-only. Closing or replacing that terminal also revokes a previously listed gateway resume. Existing `agent_send` with `resume: true`, `resume_why` and supervision may resume the same session on its original launcher and permission mode; it no longer requires the owner's terminal-page Resume. This does not enable plain sends or automatic relays to an exited Agent. Still-running Agents use the existing continuation policy below. Explicit user stops and exits always win; consuming resume permission prevents an old transcript error from authorizing another uncertain start.
 - **Triage** (a rule, before transient errors): with its reset known, `blocked · external` with `resets_at` and no `wait` (the error is the session's `turn_error`; an external wait with nothing named is one that ends by itself, as every client's list reads it); the line says when: "continues by itself at 16:20" when the CLI said so, else "resets at 16:20" (the user's time zone; with month and day, `01-02 16:20`, when the reset is on another day). Without a known reset: a card, "The subscription's usage limit is used up, and it didn't say when it resets: …", with options "Try again" / "Leave it". Never `transient`.
 - **The CLI goes on by itself** (Claude Code's "Usage limit reached · continuing automatically at …"): no wake and no card, also when its reset is not known (the line then says it goes on after the reset). Typing into the session would cancel its own continuation. Claude Code writes the notice once, at the first refused turn; the node keeps its word while nothing in the transcript's tail took it back (a message typed, a reply, its "Automatic continue …" notices), however far the wait's request lines push the notice out of the tail it reads.
 - **Otherwise Persona continues it** about a minute after the reset, spread over 30 seconds so that the agents of one account do not all start in the same second (`limitContinueAt`), with `prompts/agents/limit_continue.md`; event `limit_continued`. It is the `auto_continue` switch's, not `wake`'s: off (or turned off before the continuation went), the line stays and nothing is sent; the lists then name the line as the wait's `wait`, so they keep the session for the user instead of showing a wait that ends by itself. The apps show the continuation as one line ("Usage limit reset: Persona told it to go on", `injected` state `limit_continue`). None of a wait's other checks apply (risky next step, `check_minutes`): it goes on with what the limit stopped. Right before sending, the session is read again: when it now says it goes on by itself, nothing is sent; when its limit now resets later, the continuation moves to then.
 - **At most 3 continuations without a productive turn** (`maxLimitContinues`): a reset read too early is refused again at once. Then a card, "It was continued automatically 3 times after the usage limit reset, and hit the limit again each time", with options "Try again" / "Leave it"; the card keeps `resets_at`, so a turn refused again while it is up (a background task's report woke it) is the user's too. A turn that did some work before the limit refused it again (`turn_error_after_work`), or a later reset (the next window: the earlier reset was read right), starts the count again; an ordinary external wait never takes over a usage limit's count, nor the other way round.
-- **The user's actions cancel it** as any automatic action ("Avoid conflicting with manual user actions"): a message, looking at it in herdr, queued input, a pending card.
+- **The user's actions cancel it** as any automatic action ("Avoid conflicting with manual user actions"): a message, looking at it in herdr (apart from the mechanical waits above), queued input of the owner's own (the manager's relayed messages waiting for the turn to end are not), a pending card.
 - **Moving it to another provider instead of waiting** (`agent_switch`, #5973): when the user asks, the main conversation moves a Claude Code agent its limit stopped to another launcher on its computer and sends it `prompts/agents/limit_continue.md` there, at once ([claude-integration.md](../integrations/claude-integration.md) "Switching a running Agent to another provider"). It is now or not at all: a busy agent is refused with nothing typed and no switch left waiting. The continuation that was due is not sent afterwards: the agent's turn moved on, and `workGuard` drops the wake. Persona never switches on its own; agents_list marks the agents a limit stopped (`usage_limit`) and their launcher. `agents_switch` (#6008) does the same for many agents in one call: the ones a limit stopped are switched and continued, idle ones switched with nothing sent, busy ones queued until their turn ends, stopped ones Persona started pointed at the new launcher for their next Resume.
 - **No misleading notices while it waits** (`limitTakenUp`: the reset is known and at most 10 minutes past, and the CLI said it goes on by itself, or Persona's continuation or its card is set): no "Completed" or "Interrupted" push for the turn. The turn stays followed, so the end after the reset is the one pushed, timed from the turn's start. A task dispatched from the main chat gets no receipt meanwhile; it is looked at again when the wait is over, so a turn that did not go on after all (its continuation cancelled) still gets its "Interrupted" receipt. A limit nothing takes up (the switches off and a CLI that does not go on by itself, or no reset known) is told as the turn ends, as a usage limit ("Usage limit reached; continue it once the limit resets: …"), never as "the model service failed". For the main assistant, a task waiting for the reset reads as `usage_limit` in its snapshot, not `interrupted`. A sign-in that is gone ("Please run /login · …", "Login expired · …") is no usage limit: it reads as interrupted (`turn_error_code` `auth_failed` / `not_logged_in`), never as "Completed".
-- **Scheduled tasks** (`watchScheduledRun`): a run whose conversation stopped on a usage limit with a known reset, or on another terminal provider failure carrying a trustworthy future recovery time (structured reset metadata, `Retry-After`, explicit UTC/RFC 3339 availability times, or explicit `try again in ...` durations) once no in-conversation transient-recovery wake remains, is retried a minute or so after that recovery time instead of after 3 minutes; missing, malformed, or past recovery metadata keeps the 3-minute fallback. That wait is not cut by the watcher's 30 minutes, and `retryStillDue` decides at that time as before (a retry that fails again is not retried); a conversation that went on meanwhile (its turn is no longer the one the failure stopped) or has a pending transient-recovery wake is not retried, so what the run does is not done twice. A conversation that goes on by itself after a usage limit is not retried. The absolute retry deadline, failed run (including briefing occurrence `due`) and target turn are persisted before the wait and restored after a restart. The manager loads persisted conversation work before dispatching a restored retry. If that read fails, the retry stays pending for another check. A claimed retry whose dispatch outcome is unknown after a restart is not sent again: its original run records the unknown outcome and the ordinary failure notification explains it. The initial failure push is unchanged.
+- **Scheduled tasks** (`watchScheduledRun`): a run whose conversation stopped on a usage limit with a known reset, or on another terminal provider failure carrying a trustworthy future recovery time (structured reset metadata, `Retry-After`, explicit UTC/RFC 3339 availability times, or explicit `try again in ...` durations) once no in-conversation transient-recovery wake remains, is retried a minute or so after that recovery time instead of after 3 minutes; missing, malformed, or past recovery metadata keeps the 3-minute fallback. That wait is not cut by the watcher's 30 minutes, and `retryStillDue` decides at that time as before (a retry that fails again is not retried); a conversation that went on meanwhile (its turn is no longer the one the failure stopped) or has a pending transient-recovery wake is not retried, so what the run does is not done twice. A later row that is only another immediate usage-limit refusal, with no work before it and no runtime-owned continuation, is not the conversation going on; the retry still waits for the reset. A conversation that goes on by itself after a usage limit is not retried. The absolute retry deadline, failed run (including briefing occurrence `due`) and target turn are persisted before the wait and restored after a restart. The manager loads persisted conversation work before dispatching a restored retry. If that read fails, the retry stays pending for another check. A claimed retry whose dispatch outcome is unknown after a restart is not sent again: its original run records the unknown outcome and the ordinary failure notification explains it. The initial failure push is unchanged.
 - **Known limits**: the waits are kept in `session_work` like any wakeup and come back after a restart, but only for turns that ended within the last two days (a weekly limit can be longer). Scheduled-run retries and delayed task receipt rechecks use the manager's durable wait backlog and resume at their original deadlines, promptly when already overdue. Receipt rechecks are fenced to the same task-agent link and reopen generation; the durable turn ledger and stable receipt ID prevent duplicate completion when a recheck is replayed.
 
 ### Usage limits: a backup launcher
 
 An owner who relies on the assistant can name backup launchers (#14435): when a usage limit stops a conversation they depend on, it goes on with a backup at once instead of waiting for the reset, and comes back once the limit is over. Nobody taps anything; choosing the list is the owner's one confirmation.
 
-The same backup list applies to eligible conversations that stop after gateway timeouts, unreachable gateways or upstream failures. The switch can start once the retry budget runs out or the current launcher is known to be unusable. The failed turn keeps its stopped state, and the backup takes the first continuation with the conversation summary. With no quota reset time, the manager rechecks the original launcher after 15 minutes. A refused switch is attempted once for that failed turn, and a queued switch expires after 15 minutes or when the failed turn changes.
+The same backup list applies to eligible conversations that stop after gateway timeouts, unreachable gateways or upstream failures. The switch can start once the retry budget runs out or the current launcher is known to be unusable. A permanent model-route failure, including `Unknown model ID`, instead starts the same switch at once: retrying that model on that launcher cannot repair it. The failed turn keeps its stopped state, and the backup takes the first continuation with the conversation summary. With no quota reset time, the manager rechecks the original launcher after 15 minutes. A refused switch is attempted once for that failed turn, and a queued switch expires after 15 minutes or when the failed turn changes.
 
 - **The setting**: `assistant.limit_fallbacks` (`persona_settings` only, with its own phone card; `limit_fallback.go`): launcher names of the assistant's machine, first choice first, at most 8. Empty, the default, leaves everything above as it was.
-- **Which conversations**: Assistant conversations of the assistant's own space that are not a guest's or a reviewer's: the main conversation, the leaders and the background supervisor (the ones continued after a limit, #7824), and a side conversation whose stopped round was the owner's own message. Coding Agents (`agent_switch` above, on request), a space's conversations, and a side conversation's round a schedule or another conversation started wait for the reset as before.
+- **Which conversations**: Assistant conversations of the assistant's own space that are not a guest's or a reviewer's: the main conversation, the leaders and the background supervisor (the ones continued after a limit, #7824), and a side conversation whose stopped round was the owner's own message. That includes the first round of a conversation the owner opened (a new chat in the apps, their own Lark `/agent` or mention): its message goes with the start rather than as a send, so the start marks the round as the owner's (`availStartedBy` with `RoundOwner`), also when a limit refused it before the start answered (#31582). A guest's start, another extension's, a schedule's or a relay's is not marked. Coding Agents (`agent_switch` above, on request), a space's conversations, and a side conversation's round a schedule or another conversation started wait for the reset as before.
 - **When**: the turn that settled ended on a usage limit whose reset is known and at least 10 minutes away (`limitFallbackMinWait`; a sooner one is waited out, a switch would come straight back). No reset known: nothing moves, and the card above stays the way.
 - **Which launcher**: the first listed that is not the one it runs on, is not unusable by its health on that computer ([launcher-health.md](../server/launcher-health.md)), and the switch takes for the conversation (a registered engine; a supervision policy for a leader or the supervisor). It runs with that launcher's default model and effort; the permission mode carries over. None can: it waits for the reset, and the log names each one passed over and why.
 - **How it moves**: a one-item conversation-switch batch ([assistant.md](assistant.md) "Logical assistant conversations"), durable before anything starts, with the before-image, the epoch fence and the busy queue of any batch. It is a first-turn batch: the switch is done only when the backup takes its first input, which carries the summary of what went before; it is never accepted idle. That input is Persona's continuation (`prompts/agents/limit_fallback_continue.md`, the auto-continue source, its own `client_msg_id` so up to 5 tries are one message): go on with what the limit stopped. An input already waiting (the owner's message, a supervision message) goes first with the summary instead, and no continuation is sent. The apps show the continuation as one line ("Usage limit reached: Persona moved it to another launcher to go on", `injected` state `limit_fallback`). The continuation that was due at the reset is not sent: the turn moved on, and `workGuard` drops it.
-- **Back after the reset**: about a minute after it (`limitContinueAt`), a restore batch (the `restore_batch_id` of the fallback's) moves the conversation back to its exact saved machine, launcher, model, effort and permission mode. It is a first-turn batch too: the summary of the backup's work goes with the conversation's next input, usually the owner's next message. Until that input, a permission-mode change, a Resume or an answer-again is refused as busy and can be retried after it. While the original launcher's health still shows it unusable, the restore waits for that later reset (plus about a minute), or 15 more minutes when none is known (`limitFallbackRecheck`). If the node disconnects before the automatic restore starts, the manager keeps the return pending. Once the node reconnects it rechecks the conversation's current settings before starting the restore.
+- **A new conversation starts on a backup** (#31582): when the owner opens a conversation with no launcher, model, runtime or channel of their own and the launcher Model configuration gives it already shows unusable in its health (a usage limit before its reset, a failing gateway), it starts on the first launcher of the list that can take it, with that launcher's default model and effort, and the app shows a note saying so: it names a usage limit only when that is what the health shows, and otherwise just says the launcher is unavailable (`limitFallbackStartLauncher`). Nothing moves it back: it was never on the original, and it stays on its backup as after an explicit switch. The next new conversation reads the health again, so after the reset new ones start on the configured launcher. A launcher the owner picked stands even when limited, and starts that are not the owner's (guests, schedules, relays, other extensions) are left as they were. An Antigravity quota is per model and keeps its own start check.
+- **Back after the reset**: about a minute after it (`limitContinueAt`), a restore batch (the `restore_batch_id` of the fallback's) moves the conversation back to its exact saved machine, launcher, model, effort and permission mode. It is a first-turn batch too: the summary of the backup's work goes with the conversation's next input, usually the owner's next message. Until that input, a permission-mode change, a Resume or an answer-again is refused as busy and can be retried after it. While the original launcher's health still shows it unusable, the restore waits for that later reset (plus about a minute), or 15 more minutes when none is known (`convswitch.LimitFallbackRecheck`). If the node disconnects before the automatic restore starts, the manager keeps the return pending. Once the node reconnects it rechecks the conversation's current settings before starting the restore.
 - **Never over someone's choice**: the restore's fence leaves a conversation alone whose execution changed meanwhile (an explicit switch, a pick in its model menu): that choice stands, including a switch away and back to the same backup settings. If the limit resets before a queued fallback starts, Persona calls it off even when the conversation is idle on the next check. Each fallback and its restore stay in the switch state for 7 days.
 - **A limit soon after a return** (#14557): if the same launcher reaches its limit again less than an hour after an automatic return, the next return waits an hour past that limit's reset. Repeats wait two hours, then four, then six at most. Once an automatic return lasts an hour, a later limit starts with the usual timing. The manager records the repeat count with the fallback and uses the acceptance time of the return's first input, including across a restart.
 - **Known limits**: one level: while a conversation is on a backup, or about to be, it does not fall back again; a backup that meets its own limit waits for that reset, and the restore still comes at the first one. A quota fallback refused for a conversation is not tried again until its limit resets. The switch's summary is the source's own compaction summary when it has one, else the knowledge-processing model's: while that model is paused, by the same limit for example, the switch waits for it as any switch does, so knowledge processing on another provider keeps the fallback quick. Once moved, a conversation runs on the launcher and model of its current segment, as after any explicit switch, also after the restore: a later change of Model configuration › Main chat applies from the next new main chat, and the conversation's own model menu still changes it within the same engine.
@@ -682,6 +808,28 @@ Agent progress or a genuinely new source message can produce a new pending card 
 the same Inbox ref. The periodic handling sweep does not itself create draft cards;
 creation remains at `inbox_suggest` / `inbox_draft` submission.
 
+## Feed windows (#23048)
+
+A feed read without `since`, without `cursor` and without `before_clear=1` used to return the conversation's whole
+feed. A client that draws every card it receives, without clipping the feed to the history it has loaded, then stacks
+months of cards above its first page. The manager therefore bounds such a read unless the client declares that it
+clips the feed itself (`server/internal/assistant/feedwindow`):
+
+- A client that clips declares the feature `feed_full` in `X-Persona-Features`, the header every other client
+  capability uses. Its reads keep their meaning: without `since`, the whole feed. The web app (`CLIENT_FEATURES`),
+  the Apple apps (`APIClient.feed`) and the Android app (`HttpTasksApi.readFeed`) declare it.
+- An explicit `since`, a `cursor` or `before_clear=1` is honored as before, with or without the feature.
+- Any other read is bounded: it starts 24 hours before the request (`since` is set to that time, so `paginate=1`
+  pages and its `next_cursor` keep that window), and the first page adds every older card after the clear floor that
+  still asks something of the owner: a plan card whose plan is open (to approve or to start), a `task` or
+  `start_remedy` card whose to-do is not done, and a message card that has not been sent, dismissed or filed
+  (`db.FeedOpen`, `feedwindow.Open`). At most the newest 500 of them are added, in `(at, id)` order with the rest of
+  the page and never twice. `pending_plan_ids` and the views snapshot do not depend on the window, so Needs you keeps
+  every open plan and pending card; `plans` and `task_cards` follow the items returned.
+
+The rule is the same for every caller: there is no exception by client build or user agent. A client that has
+already loaded the whole feed keeps it in memory until the app restarts; the bound applies from its next cold read.
+
 ## Switches (requested 2026-11-05: all off by default)
 
 Triage calls a model after every stopped turn; continuation and wakeups also make the Agent run another turn on its own model. All consume the user's tokens. Therefore **everything defaults to off**,
@@ -691,7 +839,7 @@ Users enable them under **Settings › Session Triage**. The switches are stored
 | Switch | Controls | Whose tokens it uses |
 | --- | --- | --- |
 | `enabled` Session Triage | Main switch: triage after a turn stops, show what it is waiting for, and stop counting completed work as Unread | Triage model (**Settings › Model Settings › Session Triage**, `agent.triage`, defaults to the Inbox triage model) |
-| `decide` Create decision cards | Turn user decisions into "Needs you" cards | No extra tokens |
+| `decide` Create decision cards | Turn the manager's rule-based stops (model errors, usage limits, ended wakes, closeouts on the user) into "Needs you" cards; never a reply's prose | No extra tokens |
 | `auto_continue` Continue automatically on errors | Automatically send continuation once a subscription's usage limit resets | Agent's model (resumes the interrupted turn) |
 | `transient_retry` Continue after transient errors (#3208) | Automatically send continuation after transient model API errors ("Transient errors: automatic continuation") | Agent's model. **On by default**, independent of the main switch |
 | `wake` Scheduled wakeups | Wake Agents waiting for deployment / CI / another Agent so they check for themselves | Agent's model (one turn per wakeup) |
@@ -705,6 +853,21 @@ Users enable them under **Settings › Session Triage**. The switches are stored
 - A `GET` whose first read of the database fails answers `503` with an `error` in the request's language (Chinese, English or Japanese) saying why, instead of returning the defaults as if they were the saved switches (#4553). Failures are not cached: the next request reads again. Switches once read or saved stay cached in memory; `manager.json`'s initial values apply only when the database really has no setting. Triage itself still falls back to the defaults when its own read fails, and `PUT` saves as before.
 - `agents.triage` in the manager's `manager.json` (`docs/operations/config.md` ("manager.json"); in hub.json before 2026-11-06) retains limits: `max_retries` (consecutive automatic continuations, default 4), `retry_base_seconds` (default 15), `account_exhaustion_max_retries` (default 0; the all-conversation account-pool policy in "Transient errors: automatic continuation"), `max_wakes` (default 6), `settle_seconds` (default 15), and `just_finished_hours` (default 3).
   Hand edits take effect on manager restart (a hub restart for the built-in manager) or the next hello (a reconnect or `manager.updated`), as described by "Edits" in the configuration manual. Its triage switches are initial values only when settings have never been saved in the App (omitted means off). The manager reads this section itself and lays it over the hub's handshake reply (`assistantwire.Hello.Agents`); the hub no longer reads or sends it.
+
+## Custody: who answers for an Agent
+
+Every launch records the party that started an Agent in one table, `assistant_custody` (one row per Agent session: the
+parent, a conversation or another Agent, and how it was started), beside the records each launch path already kept: the
+subagent index (A2A, dispatch and `task_spawn` links) and a to-do's supervision. The domain package
+`server/internal/assistant/custody` turns those records into the chain an Agent's cards climb, nearest first: the Agents
+that started it, the conversation that dispatched it, the lead of that conversation's space, and the main conversation.
+The owner is never a level of the chain. A conversation covers only the Agents it started (and theirs); a space's lead
+covers every Agent of every conversation in its space; main covers all of them.
+
+The manager reads custody through one layer (`server/internal/assistant/custody_ledger.go`): an Agent an open to-do holds
+answers to the to-do's current supervisor (a supervisor moves without a custody write), then the stored row, then the
+subagent index, so Agents started before the table existed resolve the same way. An Agent no record names has no chain,
+and its cards stay where they go today. The table is additive: an older manager never reads it.
 
 ## Storage
 
@@ -768,14 +931,14 @@ Pre-launch baseline (evening of 2026-11-04, non-assistant sessions on the hub): 
 
 - Web (#1837): the list preview (`sessionPreview`: overview, Machines page, knowledge-base details, sidebar hover tooltip) switches to work state when the session is stopped and the hub has triaged it:
   "✓ Conclusion" for completed work, "What it is waiting for (wake in N minutes / retrying now)" for waits. Sessions the hub will wait for go into "Waiting" (`hubWaits`, `web/src/lib/work.ts`).
-  The switches are under **Settings › General › Session triage**, with a footer link to **Model settings › Session triage** to choose the model. Screenshots use a fake hub with `MOCK_WORK=1`.
+  The switches are under **Settings › Automation › Automatic Agent check-ins**, with a footer link to **Models & engines › Agent check-ins** to choose the model. Screenshots use a fake hub with `MOCK_WORK=1`.
   A subscription usage limit (`turn_error_kind` `usage_limit`) is not shown as Interrupted: task cards, agent rows and the chat say "Usage limit · resumes <time>" when the CLI or the hub will continue it, and "Usage limit · resets <time>" when nothing will (the user's time zone; the date as well when that is another day). An older hub that does not send the fields keeps the interrupted text. Screenshots use `MOCK_USAGE_LIMIT=1`.
 - Android (#1837): the Agents list and knowledge-base "Agents working on this project" rows use the same preview (`Session.workLine`, `WorkLine.kt` in `core:domain`). Sessions the hub waits for go into "Waiting";
-  **Settings › AI › Session triage** has the main switch, triage model (link to model settings), and three action switches.
+  **Settings › Automation › Session triage** has the main switch, triage model (link to model settings), and three action switches.
   Closeout (#3612, `docs/android/android.md` "Closeout, decisions and tasks nobody works on"): a stopped Agent's page has the closeout card above its transcript, with the hub's finding beside merged and deployed, and the reply is drawn without the block the card shows; a list row keeps its line and says "merged ✓", "not deployed" as facts under it, with a mark beside the title for a claim the hub found untrue and for a turn that is not finished; **Session triage** has the **Ask for a closeout** switch on a hub that sends it and **Ask for the status afterwards** (`closeout_ask`) beside it when the hub sends that field, both disabled while triage is off or a save is in flight.
 - iOS / Mac (#2895): Agents-list and space-page card previews (`Session.listPreview`) switch to the same line when the session is stopped and the hub has triaged it (`Session.workLine`, `apple/Shared/Models.swift`).
   Host-provided reasons for needing the user (botmux) and failure notices still take precedence. Sessions the hub waits for go into "Waiting", not collapsed into idle (`WorkState.hubWaits`, `Session.isWaiting`). Unit tests: `SessionWorkTests`.
-  **Settings › Session Triage** (below the assistant, `TriageSettingsView` / `TriageSettingsModel`) has the main switch, triage model (opens `agent.triage` in Model Settings), and three action switches (disabled when the main switch is off). Failed changes revert to the old value with an explanation; old hubs (404) report unsupported. Unit tests: `TriageSettingsTests`; DEBUG `-tab settings -openTriageSettings YES`.
+  **Settings › Automation & Safety › Session Triage** (`TriageSettingsView` / `TriageSettingsModel`) has the main switch, triage model (opens `agent.triage` in Model Settings), and three action switches (disabled when the main switch is off). Failed changes revert to the old value with an explanation; old hubs (404) report unsupported. Unit tests: `TriageSettingsTests`; DEBUG `-tab settings -openTriageSettings YES`.
 - iOS (#3612; iPad and Vision through the same views, not the frozen Mac app): a stopped Agent session's closeout is a card in its chat's header, above the transcript (`CloseoutCard`): the status, "The agent's own report", what changed, artifacts, merged and deployed each with the hub's finding (confirmed, contradicted in the caution color with the warning mark, or not checked), verified and still needs. While it shows, the last reply is drawn without its raw closeout record (`ChatLines.hidingCloseout`). List rows keep their line and add where the closeout stands ("merged ✓ · not deployed", "✗ says merged, isn't"; `Session.closeoutPreview`); a turn with an empty phase and a line shows that line. **Settings › Session Triage** has **Ask for a Closeout** (`closeout`; no row on a hub that does not name the switch), followed by **Ask for the Status Afterwards** (`closeout_ask`, #3616): a stopped → one question → report example, disabled only by the main switch rather than by `closeout`, and likewise hidden and unencoded when its field is absent. Details, tests and the DEBUG samples: `docs/apple/ios.md` ("Closeout, orphaned tasks and answerable decisions (#3612, #3618, #3804)").
 - Watch: list rows do not show last words; work previews are not displayed yet.
 

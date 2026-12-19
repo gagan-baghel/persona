@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -19,7 +21,7 @@ import (
 // renumberHub simulates a transcript whose history generation, items, and optional committed_to_seq evolve across an
 // active synthetic turn and its shorter exported transcript.
 type renumberHub struct {
-	*fakeHub
+	Hub            Hub
 	mu             sync.Mutex
 	history        string
 	items          []proto.Item
@@ -30,7 +32,7 @@ type renumberHub struct {
 	interrupted    int
 }
 
-func (h *renumberHub) DeviceCall(ctx context.Context, p assistantwire.DeviceCall) (json.RawMessage, error) {
+func (h *renumberHub) deviceCall(ctx context.Context, p assistantwire.DeviceCall) (json.RawMessage, error) {
 	if p.Method == "session.interrupt" {
 		h.mu.Lock()
 		h.interrupted++
@@ -38,7 +40,7 @@ func (h *renumberHub) DeviceCall(ctx context.Context, p assistantwire.DeviceCall
 		return json.Marshal(map[string]any{"ok": true})
 	}
 	if p.Method != DeviceSessionItems {
-		return h.fakeHub.DeviceCall(ctx, p)
+		return h.Hub.DeviceCall(ctx, p)
 	}
 	var a struct {
 		SessionID string `json:"session_id"`
@@ -47,7 +49,7 @@ func (h *renumberHub) DeviceCall(ctx context.Context, p assistantwire.DeviceCall
 	}
 	_ = json.Unmarshal(p.Params, &a)
 	if a.SessionID != "s1" {
-		return h.fakeHub.DeviceCall(ctx, p)
+		return h.Hub.DeviceCall(ctx, p)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -110,13 +112,13 @@ func (h *renumberHub) DeviceCall(ctx context.Context, p assistantwire.DeviceCall
 func renumberChannelService(t *testing.T, h *renumberHub, sendFn func(map[string]any) error) (*Service, *[]map[string]any) {
 	t.Helper()
 	var sent []map[string]any
-	h.answerApp(AppChannels, ChannelsList, func(json.RawMessage) (any, error) {
+	h.Hub.(*fakeHub).answerApp(AppChannels, ChannelsList, func(json.RawMessage) (any, error) {
 		return map[string]any{"channels": []channel.View{{
 			ID: "examplechat", Name: "Example Chat", Kind: channel.KindIM, Source: channel.SourcePlugin,
 			Installed: true, State: channel.StateConnected, Capabilities: channel.Capabilities{MaxText: 200},
 		}}}, nil
 	})
-	h.answerApp(AppChannels, ChannelsSend, func(p json.RawMessage) (any, error) {
+	h.Hub.(*fakeHub).answerApp(AppChannels, ChannelsSend, func(p json.RawMessage) (any, error) {
 		var m map[string]any
 		_ = json.Unmarshal(p, &m)
 		sent = append(sent, m)
@@ -127,13 +129,13 @@ func renumberChannelService(t *testing.T, h *renumberHub, sendFn func(map[string
 		}
 		return map[string]any{}, nil
 	})
-	h.answerNode(DeviceSessionSendOnce, func(string, json.RawMessage) (any, error) {
+	h.Hub.(*fakeHub).answerNode(DeviceSessionSendOnce, func(string, json.RawMessage) (any, error) {
 		return map[string]any{"ok": true, "queued": true}, nil
 	})
 	st := &memStore{}
-	h.settings = &Settings{MachineID: "server", Main: "s1"}
-	h.setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Assistant: true, Status: proto.StatusWorking})
-	s := withSettings(t, h.fakeHub, New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
+	h.Hub.(*fakeHub).settings = &Settings{MachineID: "server", Main: "s1"}
+	h.Hub.(*fakeHub).setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Assistant: true, Status: proto.StatusWorking})
+	s := withSettings(t, h.Hub.(*fakeHub), New(Options{Hub: &hubOver{Hub: h.Hub, deviceCall: h.deviceCall}, Store: func() Store { return st }, Logf: testLogf(t)}))
 	return s, &sent
 }
 
@@ -169,7 +171,7 @@ func TestChannelRunRecoversQueuedMessageAfterAgyExportShrinksSeq(t *testing.T) {
 		{ID: "i9", Seq: 9, Role: "user", Kind: proto.KindToolResult, Text: "ok"},
 		{ID: "i14", Seq: 14, Role: "assistant", Kind: proto.KindText, Text: "turn 1 draft"},
 	}
-	h := &renumberHub{fakeHub: newFakeHub().withMachine(), page: 4, history: "agy:s1:projected:live1", items: liveItems}
+	h := &renumberHub{Hub: newFakeHub().withMachine(), page: 4, history: "agy:s1:projected:live1", items: liveItems}
 	attempts := 0
 	s, sent := renumberChannelService(t, h, func(map[string]any) error {
 		attempts++
@@ -209,7 +211,7 @@ func TestChannelRunRecoversQueuedMessageAfterAgyExportShrinksSeq(t *testing.T) {
 		{ID: "i5", Seq: 5, Role: "assistant", Kind: proto.KindText, Text: "turn 1 exported reply"},
 	}
 	h.mu.Unlock()
-	h.setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Assistant: true, Status: proto.StatusDone})
+	h.Hub.(*fakeHub).setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Assistant: true, Status: proto.StatusDone})
 	s.checkChannelRun(r.ID)
 	if len(*sent) != 0 {
 		t.Fatalf("falsely answered with an older turn before queued message landed: %v", *sent)
@@ -250,7 +252,7 @@ func TestChannelRunRecoversQueuedMessageAfterAgyExportShrinksSeq(t *testing.T) {
 func TestChannelRunRecoversQueuedMessageWhenHistoryChangesAndSeqGrowsPastBase(t *testing.T) {
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	h := &renumberHub{
-		fakeHub: newFakeHub().withMachine(),
+		Hub:     newFakeHub().withMachine(),
 		page:    5,
 		history: "agy:s1:projected:export2",
 		items: []proto.Item{
@@ -268,7 +270,7 @@ func TestChannelRunRecoversQueuedMessageWhenHistoryChangesAndSeqGrowsPastBase(t 
 	}
 	s, sent := renumberChannelService(t, h, nil)
 	s.chans.now = func() time.Time { return now }
-	h.setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Assistant: true, Status: proto.StatusDone})
+	h.Hub.(*fakeHub).setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Assistant: true, Status: proto.StatusDone})
 	r := &channel.Run{
 		ID: "examplechat_m3", Channel: "examplechat", MachineID: "server", SessionID: "s1", ReplyTo: "m3",
 		Base: 8, BaseHistory: "agy:s1:projected:live1", MsgIDs: []string{"examplechat-m3"}, Probe: "queued prompt",
@@ -289,7 +291,7 @@ func TestChannelRunAnchorsToCommittedToSeqDuringActiveAgyTurn(t *testing.T) {
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	committed := 2
 	h := &renumberHub{
-		fakeHub:        newFakeHub().withMachine(),
+		Hub:            newFakeHub().withMachine(),
 		page:           50,
 		history:        "agy:s1:projected:live1",
 		committedToSeq: &committed,
@@ -333,7 +335,7 @@ func TestChannelRunAnchorsToCommittedToSeqDuringActiveAgyTurn(t *testing.T) {
 		{ID: "i4", Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "turn 1 reply"},
 	}
 	h.mu.Unlock()
-	h.setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Assistant: true, Status: proto.StatusDone})
+	h.Hub.(*fakeHub).setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Assistant: true, Status: proto.StatusDone})
 	s.checkChannelRun(r.ID)
 	if len(*sent) != 0 {
 		t.Fatalf("active turn 1 with same text falsely answered m4: %v", *sent)
@@ -366,7 +368,7 @@ func TestChannelRunAnchorsToCommittedToSeqDuringActiveAgyTurn(t *testing.T) {
 func TestChannelRunLocateAndRecallAfterSeqRenumber(t *testing.T) {
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	h := &renumberHub{
-		fakeHub: newFakeHub().withMachine(),
+		Hub:     newFakeHub().withMachine(),
 		page:    4,
 		history: "agy:s1:projected:export1",
 		items: []proto.Item{
@@ -416,7 +418,7 @@ func TestChannelRunLocateAndRecallAfterSeqRenumber(t *testing.T) {
 func TestChannelRunHeldAfterRenumberAdvancesBaseToNewHistory(t *testing.T) {
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	h := &renumberHub{
-		fakeHub: newFakeHub().withMachine(),
+		Hub:     newFakeHub().withMachine(),
 		page:    10,
 		history: "agy:s1:projected:export1",
 		items: []proto.Item{
@@ -428,7 +430,7 @@ func TestChannelRunHeldAfterRenumberAdvancesBaseToNewHistory(t *testing.T) {
 	}
 	s, sent := renumberChannelService(t, h, nil)
 	s.chans.now = func() time.Time { return now }
-	h.setSessions("server", proto.Session{
+	h.Hub.(*fakeHub).setSessions("server", proto.Session{
 		SessionID: "s1", MachineID: "server", Assistant: true, Status: proto.StatusDone,
 		Background: []proto.BackgroundTask{{ID: "bg-1", Kind: "shell"}},
 	})
@@ -457,7 +459,7 @@ func TestChannelRunHeldAfterRenumberAdvancesBaseToNewHistory(t *testing.T) {
 		proto.Item{ID: "i6", Seq: 6, Role: "assistant", Kind: proto.KindText, Text: "background work finished"},
 	)
 	h.mu.Unlock()
-	h.setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Assistant: true, Status: proto.StatusDone})
+	h.Hub.(*fakeHub).setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Assistant: true, Status: proto.StatusDone})
 	s.chans.mu.Lock()
 	r.Seen = true
 	s.chans.mu.Unlock()
@@ -521,7 +523,7 @@ func TestReadTurnRecoversSwitchedLogicalAgyRenumber(t *testing.T) {
 func TestChannelRunRecoversWhenClampedToSeqMatchesBaseButHistoryChanged(t *testing.T) {
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	h := &renumberHub{
-		fakeHub:    newFakeHub().withMachine(),
+		Hub:        newFakeHub().withMachine(),
 		page:       10,
 		history:    "logical:export1",
 		clampToSeq: true,
@@ -534,7 +536,7 @@ func TestChannelRunRecoversWhenClampedToSeqMatchesBaseButHistoryChanged(t *testi
 	}
 	s, sent := renumberChannelService(t, h, nil)
 	s.chans.now = func() time.Time { return now }
-	h.setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Assistant: true, Status: proto.StatusDone})
+	h.Hub.(*fakeHub).setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Assistant: true, Status: proto.StatusDone})
 	r := &channel.Run{
 		ID: "examplechat_m8", Channel: "examplechat", MachineID: "server", SessionID: "s1", ReplyTo: "m8",
 		Base: 14, BaseHistory: "logical:live1", MsgIDs: []string{"examplechat-m8"}, Probe: "queued",

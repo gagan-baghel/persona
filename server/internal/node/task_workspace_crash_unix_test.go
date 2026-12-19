@@ -3,7 +3,9 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,7 +36,7 @@ func TestBackendWorkspaceCrashHelper(t *testing.T) {
 func TestBackendWorkspaceKilledNodeKeepsCommandLockAndRecovers(t *testing.T) {
 	home := workspaceTemp(t)
 	remote := workspaceRemote(t, "trunk")
-	req := taskworkspace.Request{WorkspaceID: "ws_crash", OperationID: "op_crash", Plan: workspacePlan(t, home, repository.LayoutRoot, remote)}
+	req := taskworkspace.Request{WorkspaceID: "ws_crash", OperationID: "op_crash", Plan: workspacePlan(t, home, repository.LayoutRoot, remote), MirrorRepos: []string{"web"}}
 	dir := workspaceTemp(t)
 	input := filepath.Join(dir, "input.json")
 	raw, _ := json.Marshal(req)
@@ -100,6 +102,12 @@ exec "$PERSONA_WORKSPACE_REAL_GIT" "$@"
 	busy := workspaceCall(t, n, "prepare", req)
 	if busy.Error == nil || busy.Error.Code != "operation_busy" {
 		t.Fatal("restarted Node replayed while Git still owned the lock", busy)
+	}
+	removeCtx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	_, removeErr := n.localWorkspace().RepoMirrorRemoveRPC(removeCtx, repository.MirrorRemoveRequest{RepoID: "web"})
+	cancel()
+	if !errors.Is(removeErr, context.DeadlineExceeded) {
+		t.Fatalf("mirror removal passed the lock inherited by worktree add: %v", removeErr)
 	}
 	os.WriteFile(filepath.Join(req.Plan.RootPath, "keep.txt"), []byte("keep"), 0600)
 	os.WriteFile(release, nil, 0600)

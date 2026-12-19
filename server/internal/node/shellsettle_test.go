@@ -2,9 +2,11 @@ package node
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +16,104 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+func TestShellProgramRecognizesWindowsPaths(t *testing.T) {
+	for _, name := range []string{
+		"C:/Program Files/Git/bin/bash.exe",
+		`C:\Program Files\Git\usr\bin\bash.exe`,
+		"bash.exe", "BASH.EXE", "-bash", "/bin/sh", "PWSh.EXE",
+	} {
+		want := runtime.GOOS == "windows" || name == "-bash" || name == "/bin/sh"
+		if got := shellProgram(name); got != want {
+			t.Errorf("shellProgram(%q) on %s = %t, want %t", name, runtime.GOOS, got, want)
+		}
+	}
+	for _, name := range []string{"powershell.exe", "cmd.exe", "claude.exe", "bash.exe.bak", ""} {
+		if shellProgram(name) {
+			t.Errorf("%q was unexpectedly recognized as a shell", name)
+		}
+	}
+}
+
+func TestShellSettlesOnWindowsGitBash(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the foreground fixture reports a Windows executable")
+	}
+	n, f, _ := herdrNode(t)
+	watchShell(n)
+	f.setScreen("w1:p2", "bash$ ")
+	f.handle("pane.process_info", func(map[string]any) any {
+		return foreground([2]string{"bash.exe", "C:/Program Files/Git/bin/bash.exe"})
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	began := time.Now()
+	if err := n.settleShell(ctx, "w1:p2"); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(began); elapsed < shellQuietFor || elapsed >= 3*time.Second {
+		t.Fatalf("shell settled after %v", elapsed)
+	}
+	if len(f.trace("pane.process_info")) == 0 {
+		t.Fatal("shell settled without checking the foreground")
+	}
+}
+
+// A new Windows pane at its Windows PowerShell or cmd.exe prompt is a shell at rest once its screen is quiet, as a pwsh
+// or Git Bash pane is: herdr's default PowerShell pane no longer waits out shellSettleWait before a start types, and a
+// cmd.exe pane's refusal comes at once (#8107). Windows' paneShellProgram stands in on every OS; a program that is no
+// shell still holds the wait to its end.
+func TestShellSettlesOnWindowsPowerShellAndCmd(t *testing.T) {
+	old := paneShellProgram
+	paneShellProgram = windowsShellProgram
+	t.Cleanup(func() { paneShellProgram = old })
+	for _, tc := range []struct {
+		name, argv0, screen string
+		shell               bool
+	}{
+		{"powershell.exe", `C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe`, `PS C:\work> `, true},
+		{"POWERSHELL.EXE", `C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.EXE`, `PS C:\work> `, true},
+		{"cmd.exe", `C:\WINDOWS\system32\cmd.exe`, `C:\work>`, true},
+		{"node.exe", `C:\Program Files\nodejs\node.exe`, `> `, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, f, _ := herdrNode(t)
+			watchShell(n)
+			n.shellSettle, n.shellQuiet = 2*time.Second, 300*time.Millisecond
+			f.setScreen("w1:p2", tc.screen)
+			f.handle("pane.process_info", func(map[string]any) any {
+				return foreground([2]string{tc.name, tc.argv0})
+			})
+			began := time.Now()
+			if err := n.settleShell(context.Background(), "w1:p2"); err != nil {
+				t.Fatal(err)
+			}
+			elapsed := time.Since(began)
+			if tc.shell && (elapsed < n.shellQuiet || elapsed >= n.shellSettle) {
+				t.Errorf("%s at its prompt settled after %v, want once quiet (%v), before %v", tc.name, elapsed, n.shellQuiet, n.shellSettle)
+			}
+			if !tc.shell && elapsed < n.shellSettle {
+				t.Errorf("%s in front settled after %v, before the wait's end %v", tc.name, elapsed, n.shellSettle)
+			}
+		})
+	}
+}
+
+// Only Windows takes Windows PowerShell and cmd.exe for a pane's shell at rest; every platform takes the shared shells
+// and no other program.
+func TestPaneShellProgramByPlatform(t *testing.T) {
+	windows := runtime.GOOS == "windows"
+	for name, want := range map[string]bool{
+		"powershell.exe": windows, `C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe`: windows,
+		"cmd.exe": windows, "CMD.EXE": windows,
+		"pwsh": true, "/bin/bash": true, "-zsh": true,
+		"claude.exe": false, "node": false, "bash.exe.bak": false, "": false,
+	} {
+		if got := paneShellProgram(name); got != want {
+			t.Errorf("paneShellProgram(%q) on %s = %t, want %t", name, runtime.GOOS, got, want)
+		}
+	}
+}
 
 // The last lines a fresh shell's startup files leave on screen while they wait for a key, and prompts that do not.
 func TestShellQuestion(t *testing.T) {
@@ -186,6 +286,7 @@ func startData(t *testing.T, err error) map[string]string {
 // with shell_waiting, the question, the tab's last lines and where the tab is kept. The tab stays open, until it
 // expires; then it is closed.
 func TestStartLeavesAStartupQuestionAndKeepsTheTab(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	watchShell(n)
@@ -234,6 +335,7 @@ func TestStartLeavesAStartupQuestionAndKeepsTheTab(t *testing.T) {
 
 // A kept tab an agent came up in after all is not closed when its time is up.
 func TestKeptStartTabWithAnAgentStays(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	watchShell(n)
@@ -257,6 +359,7 @@ func TestKeptStartTabWithAnAgentStays(t *testing.T) {
 // A question that goes away (someone answered it, or it timed out by itself) is not a failed start: the line is typed
 // once the shell is back at its prompt.
 func TestStartTypesOnceTheQuestionIsAnswered(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	watchShell(n)
@@ -281,6 +384,7 @@ func TestStartTypesOnceTheQuestionIsAnswered(t *testing.T) {
 // nor is one whose prompt is being drawn again (powerlevel10k's instant prompt, then the real one). The start types once
 // only the shell is in front and the screen has stayed the same for a moment.
 func TestStartWaitsForTheShellToSettle(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	watchShell(n)
@@ -309,6 +413,7 @@ func TestStartWaitsForTheShellToSettle(t *testing.T) {
 
 // bash and fish at their prompts settle as zsh does, and fish gets its source line.
 func TestStartSettlesOnBashAndFish(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	for _, tc := range []struct{ shell, prompt, verb string }{
 		{"bash", "user@host:~/proj$ ", ". "},
 		{"fish", "user@host ~/proj> ", "source "},
@@ -339,6 +444,7 @@ func TestStartSettlesOnBashAndFish(t *testing.T) {
 // Something ate the typed line's head after all (a question the settle wait could not see): the shell's answer for
 // what was left ends the wait at once, the same line is typed again once the shell is at rest, and the start goes on.
 func TestStartTypesARejectedLineAgain(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	watchShell(n)
@@ -388,6 +494,7 @@ func TestStartTypesARejectedLineAgain(t *testing.T) {
 // A line the shell refuses twice ends the start with start_line_rejected and the shell's line, within seconds, and
 // closes the tab.
 func TestStartLineRejectedTwiceClosesTheTab(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	watchShell(n)

@@ -140,12 +140,11 @@ class LeaderConfirmTest {
     @Test fun unpinAsksFirstAndOnlyEndsOnTheSecondChoice() {
         show(listOf("lead-a"))
         openMenu("增长方向")
-        rule.onNodeWithText("取消常驻").performClick()
-        // The dialog says what moves: back to 最近, open tasks return to the main chat, nothing deleted.
+        rule.onNodeWithText("结束方向…").performClick()
+        // The dialog explains that the direction ends, history stays, and open tasks return to main chat.
         rule.onNode(isDialog()).assertExists()
-        rule.onNode(hasText("取消常驻？") and hasAnyAncestor(isDialog())).assertExists()
-        // The explanation lives in the dialog's body (the sidebar's own 最近 heading is outside the dialog).
-        rule.onNode(hasText("最近", substring = true) and hasAnyAncestor(isDialog())).assertExists()
+        rule.onNode(hasText("结束方向？") and hasAnyAncestor(isDialog())).assertExists()
+        rule.onNode(hasText("历史记录", substring = true) and hasAnyAncestor(isDialog())).assertExists()
         rule.onNode(hasText("主对话", substring = true) and hasAnyAncestor(isDialog())).assertExists()
         // Cancel calls nothing.
         rule.onNode(hasText("取消") and hasAnyAncestor(isDialog())).performClick()
@@ -153,8 +152,8 @@ class LeaderConfirmTest {
         assertEquals(emptyList<SessionKey>(), ended)
         // Reopen and confirm: the end call reaches the hub exactly once.
         openMenu("增长方向")
-        rule.onNodeWithText("取消常驻").performClick()
-        rule.onNode(hasText("取消常驻") and hasAnyAncestor(isDialog())).performClick()
+        rule.onNodeWithText("结束方向…").performClick()
+        rule.onNode(hasText("结束方向") and hasAnyAncestor(isDialog())).performClick()
         rule.waitForIdle()
         assertEquals(listOf(lead.key), ended)
         assertTrue(made.isEmpty())
@@ -163,14 +162,14 @@ class LeaderConfirmTest {
     @Test fun makeLeaderAsksFirstAndOnlyMakesOnTheSecondChoice() {
         show(emptyList())
         openMenu("周末安排")
-        rule.onNodeWithText("设为常驻").performClick()
-        rule.onNode(hasText("设为常驻？") and hasAnyAncestor(isDialog())).assertExists()
+        rule.onNodeWithText("设为方向…").performClick()
+        rule.onNode(hasText("设为方向？") and hasAnyAncestor(isDialog())).assertExists()
         rule.onNode(hasText("取消") and hasAnyAncestor(isDialog())).performClick()
         rule.waitForIdle()
         assertEquals(emptyList<SessionKey>(), made)
         openMenu("周末安排")
-        rule.onNodeWithText("设为常驻").performClick()
-        rule.onNode(hasText("设为常驻") and hasAnyAncestor(isDialog())).performClick()
+        rule.onNodeWithText("设为方向…").performClick()
+        rule.onNode(hasText("设为方向") and hasAnyAncestor(isDialog())).performClick()
         rule.waitForIdle()
         assertEquals(listOf(chat.key), made)
         assertTrue(ended.isEmpty())

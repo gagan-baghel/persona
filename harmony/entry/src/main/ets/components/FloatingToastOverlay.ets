@@ -45,7 +45,7 @@ export struct FloatingToastOverlay {
         Row({ space: 10 }) {
           Stack() {
             SymbolGlyph(this.iconFor(this.toasts.current.kind))
-              .fontSize(Tokens.interfaceFontVp(16, this.env.fontScale))
+              .fontSize(Tokens.cappedFontVp('bodyUi', this.env.fontScale, this.env.isCompactSlab))
               .fontColor([this.tintFor(this.toasts.current.kind)])
           }
           .width(28)
@@ -53,8 +53,10 @@ export struct FloatingToastOverlay {
           .borderRadius(Tokens.radiusCard)
           .backgroundColor(this.iconWellFor(this.toasts.current.kind))
           Text(this.toasts.current.message)
-            .fontSize(Tokens.typeSecondary)
-            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+            .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('secondary'))
+            .maxFontScale(Tokens.typeMaxScale('secondary'))
+            .fontFeature(Tokens.tabularNumerals)
             .fontWeight(FontWeight.Medium)
             .fontColor(Colors.ink)
             .maxLines(3)
@@ -62,11 +64,13 @@ export struct FloatingToastOverlay {
             .flexShrink(1)
           if (this.toasts.current.actionTitle && this.toasts.current.onAction) {
             Button(this.toasts.current.actionTitle, { type: ButtonType.Capsule })
-              .height(30)
-              .padding({ left: 11, right: 11 })
+              .constraintSize({ minHeight: 30 })
+              .padding({ left: 11, right: 11, top: 5, bottom: 5 })
               .responseRegion({ x: 0, y: -7, width: '100%', height: Tokens.controlBar })
-              .fontSize(Tokens.typeCaption)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+              .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
               .fontWeight(FontWeight.Bold)
               .fontColor(Colors.link)
               .backgroundColor(Colors.selection)
@@ -92,12 +96,14 @@ export struct FloatingToastOverlay {
       } else if (this.reconnecting) {
         Row({ space: Tokens.spaceS }) {
           WorkingArcSpinner({ diameter: 14, tint: Colors.working, surface: Color.Transparent, showCoreDot: false })
-          Text(tr('connecting'))
-            .fontSize(Tokens.typeCaption)
-            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+          Text(tr('work_live_reconnecting'))
+            .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
             .fontWeight(FontWeight.Medium)
             .fontColor(Colors.ink)
             .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .padding({ left: 14, right: 14, top: Tokens.spaceS, bottom: Tokens.spaceS })
         .backgroundColor(Colors.toastSurface)

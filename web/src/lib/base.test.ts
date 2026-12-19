@@ -39,6 +39,7 @@ describe("routes under a sub-path", () => {
     { name: "machines" },
     { name: "machine", mid: "laptop" },
     { name: "terminal", mid: "laptop", id: "pane:w1:p2" },
+    { name: "split" },
     { name: "settings" },
     { name: "extension", extension: "a b", ui: "c/d" },
   ];

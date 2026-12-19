@@ -6,7 +6,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { clearResume } from "../../lib/agent-resume";
-import { StoppedAgentLine } from "./StoppedAgentLine";
+import type { Session } from "../../lib/types";
+import { StoppedAgentLine } from "../shell/chat/StoppedAgentLine";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -60,5 +61,25 @@ describe("a stopped Agent's read-only line", () => {
     expect(url).toBe("/api/v1/sessions");
     expect(JSON.parse(String(init.body))).toEqual({ machine_id: "m1", resume_session_id: "s1" });
     expect(el.querySelector('[role="alert"]')!.textContent).toBe(t("chat-closed.resume_failed", { error: t("lib-api.computer_offline") }));
+  });
+
+  it("shows next-start permission and model controls for stopped Claude sessions, not Codex", () => {
+    const claudeStopped = {
+      machine_id: "m1",
+      session_id: "s1",
+      agent: "claude",
+      status: "offline",
+      state: "offline",
+      permission_mode: "default",
+      capabilities: { read: true, terminal: true },
+    } as Session;
+    act(() => root.render(<StoppedAgentLine mid="m1" sid="s1" onTerminal={onTerminal} session={claudeStopped} />));
+    expect(el.querySelector("[data-stopped-modes]")).not.toBeNull();
+    expect(el.querySelector('[data-testid="permission-picker"]')).not.toBeNull();
+    expect(el.querySelector("[data-model-pill]")).not.toBeNull();
+
+    const codexStopped = { ...claudeStopped, agent: "codex", source_kind: "codex_history" } as Session;
+    act(() => root.render(<StoppedAgentLine mid="m1" sid="s1" onTerminal={onTerminal} session={codexStopped} />));
+    expect(el.querySelector("[data-stopped-modes]")).toBeNull();
   });
 });

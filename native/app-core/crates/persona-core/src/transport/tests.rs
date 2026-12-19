@@ -96,7 +96,7 @@ impl Declared {
 }
 
 /// The keys of iOS's `Envelope` (apple/Shared/LiveConnection.swift) an `items` frame carries, as Swift declares them.
-const ENVELOPE: [(&str, Declared); 10] = [
+const ENVELOPE: [(&str, Declared); 11] = [
     ("type", Declared::Str),
     ("machine_id", Declared::Str),
     ("session_id", Declared::Str),
@@ -107,6 +107,7 @@ const ENVELOPE: [(&str, Declared); 10] = [
     ("history", Declared::Str),
     ("from_seq", Declared::Int),
     ("to_seq", Declared::Int),
+    ("committed_to_seq", Declared::Int),
 ];
 
 /// Envelope keys only other events use, of every declared shape (a string, a boolean, a whole number, a list, a map,
@@ -199,7 +200,7 @@ fn frame_wrong_types_on_envelope_keys() {
             Err(error) => assert_eq!(error.to_string(), format!("missing_key: {key}")),
         }
     }
-    assert_eq!(refusals, 51, "wrong values tried");
+    assert_eq!(refusals, 59, "wrong values tried");
 }
 
 // Other event types are not decoded as continuity events, but their shared Envelope is still checked first.
@@ -281,6 +282,33 @@ fn latest_page_keys() {
     assert_eq!(
         refused(decode_latest(br#"{"items":[],"has_more":false,"to_seq":"9"}"#)),
         "wrong_type: to_seq"
+    );
+    assert_eq!(
+        refused(decode_latest(
+            br#"{"items":[],"has_more":false,"committed_to_seq":"9"}"#
+        )),
+        "wrong_type: committed_to_seq"
+    );
+    let with_committed = decode_latest(br#"{"items":[],"has_more":false,"to_seq":12,"committed_to_seq":8}"#).unwrap();
+    assert_eq!(
+        (with_committed.to_seq, with_committed.committed_to_seq),
+        (Some(12), Some(8))
+    );
+    let newer_committed = decode_newer(br#"{"items":[],"from_seq":8,"to_seq":12,"committed_to_seq":8}"#).unwrap();
+    assert_eq!(
+        (
+            newer_committed.from_seq,
+            newer_committed.to_seq,
+            newer_committed.committed_to_seq
+        ),
+        (Some(8), Some(12), Some(8))
+    );
+    let frame_committed = items_frame(
+        r#"{"type":"items","machine_id":"m1","session_id":"s1","items":[],"to_seq":12,"committed_to_seq":8}"#,
+    );
+    assert_eq!(
+        (frame_committed.to_seq, frame_committed.committed_to_seq),
+        (Some(12), Some(8))
     );
     assert_eq!(
         refused(decode_latest(br#"{"items":[],"has_more":false,"history":1}"#)),

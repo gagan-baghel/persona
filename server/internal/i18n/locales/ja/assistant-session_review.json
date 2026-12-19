@@ -4,7 +4,7 @@
   "review_running": "このセッションではすでに独立レビューが実行されています。",
   "no_change": "このディレクトリーにはレビューする変更がありません。",
   "no_change_not_git": "このディレクトリーはGitリポジトリーではないため、レビューする変更がありません。",
-  "read_only_unsupported": "{agent}では強制的な読み取り専用レビューを開始できません。独立レビューにはClaude Codeのプランモードが必要です。",
+  "read_only_unsupported": "{agent}では強制的な読み取り専用レビューを開始できません。Claude Code、Codex、または companion 付きの Antigravity など、読み取り専用に対応したレビュアーを選んでください。",
   "not_supported": "このコンピューターでは独立レビューを開始できません。",
   "start_failed": "独立レビューを開始できませんでした：{error}",
   "store_failed": "レビューの状態を読み取りまたは保存できませんでした。もう一度試してください。",
@@ -13,6 +13,7 @@
   "review_complete": "レビュー完了",
   "finding_one": "1件の指摘",
   "findings": "{count}件の指摘",
+  "blocking": "{count}件ブロッキング",
   "send_to_agent": "Agentに送信",
   "dismiss": "閉じる"
 }

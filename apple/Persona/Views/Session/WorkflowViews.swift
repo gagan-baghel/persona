@@ -157,10 +157,9 @@ struct WorkflowCard: View {
             HStack(spacing: Theme.Space.s) {
                 WorkflowHead(run: run)
                 if opens {
-                    ThemedIcon(Theme.Icon.disclosure)
+                    DisclosureChevron(open: expanded)
                         .font(Theme.Font.labelStrong)
                         .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
             }
             if showsBody {
@@ -223,10 +222,9 @@ struct WorkflowEndedRow: View {
                 .fixedSize()
             if opens {
                 // The same › as the running card's, the phases' and the chat card's: turned down while open.
-                ThemedIcon(Theme.Icon.disclosure)
+                DisclosureChevron(open: expanded)
                     .font(Theme.Font.label)
                     .foregroundStyle(.tertiary)
-                    .rotationEffect(.degrees(expanded ? 90 : 0))
             }
         }
     }
@@ -539,10 +537,9 @@ struct WorkflowPhaseView: View {
                     .animation(reduceMotion ? nil : Theme.Motion.state, value: block.count)
             }
             if opens {
-                ThemedIcon(Theme.Icon.disclosure)
+                DisclosureChevron(open: isOpen)
                     .font(Theme.Font.label)
                     .foregroundStyle(.tertiary)
-                    .rotationEffect(.degrees(isOpen ? 90 : 0))
             }
         }
         .padding(.horizontal, Theme.Space.s)
@@ -575,13 +572,14 @@ struct WorkflowPhaseView: View {
                 note(String(localized: "\(r.unlisted) earlier ones not listed [Workflow Phase]"))
             }
             ForEach(r.rows.prefix(r.breakAt)) { a in row(a) }
+            // Show All N (every listed agent) where the quiet ones fold, Show Less at the end (3.10.1 `.all`, #23900).
             if r.folded > 0 {
-                more(String(localized: "\(r.folded) more [Workflow Phase]")) { all = true }
+                more(open: false) { all = true }
                     .accessibilityIdentifier("workflow.phase.more")
             }
             ForEach(r.rows.dropFirst(r.breakAt)) { a in row(a) }
             if fewer {
-                more(String(localized: "Show Fewer [Workflow Phase]")) { all = false }
+                more(open: true) { all = false }
                     .accessibilityIdentifier("workflow.phase.fewer")
             }
         }
@@ -605,14 +603,11 @@ struct WorkflowPhaseView: View {
     }
 
     /// 「还有 n 个」 and Show Fewer: the rows change with the phase's head held in place (`change`).
-    private func more(_ text: String, _ action: @escaping () -> Void) -> some View {
+    private func more(open: Bool, _ action: @escaping () -> Void) -> some View {
         Button {
             change(closing: false, unfolds: false, action)
         } label: {
-            Text(text)
-                .font(Theme.Font.labelStrong)
-                .foregroundStyle(Theme.accent)
-                .lineLimit(1)
+            DisclosureLabel(kind: .all(block.agents.count), open: open)
                 .fixedSize()
                 .padding(.leading, WorkflowAgentRow.labelLeading)
                 .padding(.vertical, Theme.Space.xs)

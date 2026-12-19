@@ -12,10 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -108,9 +110,11 @@ func TestScheduledPromptDeliveryThroughNode(t *testing.T) {
 	}
 	create := func(field, prompt string) string {
 		t.Helper()
-		var res struct{ Task assistant.Task }
+		var res struct{ Task schedule.Task }
+		// Recurring tasks default to quiet push=asked (#21152); request every-run pushes so a follow-up scheduled from
+		// this conversation continues in the same conversation instead of isolating out of a quiet task.
 		request(http.MethodPost, "/api/v1/assistant/tasks", map[string]any{
-			"title": "Review", "repeat": "daily", "time": "09:00", "enabled": true, "cwd": cwd, field: prompt,
+			"title": "Review", "repeat": "daily", "time": "09:00", "enabled": true, "cwd": cwd, "push": "", field: prompt,
 		}, &res)
 		if res.Task.ID == "" || res.Task.Prompt != prompt || res.Task.PromptSelections != (field == "structured_prompt") {
 			t.Fatalf("saved task lost prompt provenance: %+v", res.Task)
@@ -164,7 +168,7 @@ func TestScheduledPromptDeliveryThroughNode(t *testing.T) {
 	}); result.IsError {
 		t.Fatalf("schedule follow-up: %+v", result)
 	}
-	var list struct{ Followups []assistant.Task }
+	var list struct{ Followups []schedule.Task }
 	request(http.MethodGet, "/api/v1/assistant/followups", nil, &list)
 	if len(list.Followups) != 1 || list.Followups[0].Prompt != followupPrompt || list.Followups[0].PromptSelections {
 		t.Fatalf("tool did not save a literal follow-up: %+v", list)
@@ -289,7 +293,7 @@ func TestScheduledPromptFirstUseOfDefaultDirectory(t *testing.T) {
 	assertMissing(missing)
 	assertMissing(cwd)
 	type inputContext struct {
-		Execution assistant.TaskExecution
+		Execution schedule.TaskExecution
 		TaskInput bool `json:"task_input"`
 		Catalog   assistantskills.Catalog
 	}
@@ -321,7 +325,7 @@ func TestScheduledPromptFirstUseOfDefaultDirectory(t *testing.T) {
 	}
 	assertMissing(cwd)
 	prompt := fmt.Sprintf(`<persona-context kind="skill" ref="%s">fixture-review</persona-context>`, skill)
-	var saved struct{ Task assistant.Task }
+	var saved struct{ Task schedule.Task }
 	decode(call(http.MethodPost, "/api/v1/assistant/tasks", map[string]any{
 		"title": "Review", "repeat": "daily", "time": "09:00", "enabled": true,
 		"execution_machine_id": f.n.machineID, "structured_prompt": prompt,
@@ -373,7 +377,15 @@ func TestScheduledRunInALinkedDataDirectoryKeepsItsSelections(t *testing.T) {
 		launcherCache.codex, launcherCache.codexAliases, launcherCache.settings, launcherCache.scripts = codex, aliases, settings, scripts
 		launcherCache.Unlock()
 	})
-	linked := filepath.Join(t.TempDir(), "linked-data")
+	// The linked data path must stay short enough for the runner's AF_UNIX sockets
+	// (<dataDir>/run/runners/<conv>.gate is 108 chars max on Linux). t.TempDir() embeds the long test name and
+	// would push the unconditional runner gate socket past the limit once every conversation is runner-hosted.
+	linkRoot, err := os.MkdirTemp("/tmp", "sched-link-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(linkRoot) })
+	linked := filepath.Join(linkRoot, "linked-data")
 	if err := os.Symlink(f.n.dir, linked); err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +415,7 @@ func TestScheduledRunInALinkedDataDirectoryKeepsItsSelections(t *testing.T) {
 		}
 	}
 	var preview struct {
-		Execution assistant.TaskExecution
+		Execution schedule.TaskExecution
 		Catalog   assistantskills.Catalog
 	}
 	decode(call(http.MethodPost, "/api/v1/assistant/tasks/input-context", map[string]any{
@@ -426,7 +438,7 @@ func TestScheduledRunInALinkedDataDirectoryKeepsItsSelections(t *testing.T) {
 	writeFile(t, file, "Synthetic notes")
 	prompt := fmt.Sprintf(`<persona-context kind="skill" ref="%s">fixture-review</persona-context>`, skill) + "\n" +
 		fmt.Sprintf(`<persona-context kind="file" path="notes.txt" machine="%s" cwd="%s" launcher="claude">Notes</persona-context>`, f.n.machineID, cwd)
-	var saved struct{ Task assistant.Task }
+	var saved struct{ Task schedule.Task }
 	decode(call(http.MethodPost, "/api/v1/assistant/tasks", map[string]any{
 		"title": "Review", "repeat": "daily", "time": "09:00", "enabled": true,
 		"execution_machine_id": f.n.machineID, "structured_prompt": prompt,
@@ -491,10 +503,10 @@ func TestScheduledInboxSourceRefusesSelectedFilesWithoutChangingTask(t *testing.
 		service.ServeHTTP(rec, httptest.NewRequest(method, route, bytes.NewReader(raw)).WithContext(t.Context()))
 		return rec
 	}
-	getTask := func() assistant.Task {
+	getTask := func() schedule.Task {
 		t.Helper()
 		rec := call(http.MethodGet, "/api/v1/assistant/followups", nil)
-		var list struct{ Followups []assistant.Task }
+		var list struct{ Followups []schedule.Task }
 		if err := json.Unmarshal(rec.Body.Bytes(), &list); rec.Code != http.StatusOK || err != nil || len(list.Followups) != 1 {
 			t.Fatalf("follow-ups: %d %s (%v)", rec.Code, rec.Body, err)
 		}
@@ -547,6 +559,36 @@ func TestScheduledInboxSourceRefusesSelectedFilesWithoutChangingTask(t *testing.
 	}
 }
 
+type schedulePromptSettingsStore struct {
+	assistant.Store
+	mu       sync.Mutex
+	settings map[string]json.RawMessage
+}
+
+func (s *schedulePromptSettingsStore) Setting(_ context.Context, key string, out any) (bool, error) {
+	s.mu.Lock()
+	raw, ok := s.settings[key]
+	s.mu.Unlock()
+	if !ok {
+		return false, nil
+	}
+	return true, json.Unmarshal(raw, out)
+}
+
+func (s *schedulePromptSettingsStore) PutSetting(_ context.Context, key string, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.settings == nil {
+		s.settings = map[string]json.RawMessage{}
+	}
+	s.settings[key] = raw
+	s.mu.Unlock()
+	return nil
+}
+
 func TestScheduledRuntimeSourceRejectsFileSelection(t *testing.T) {
 	n, hub := runtimeNode(t)
 	n.machineID = "runtime-fixture"
@@ -560,7 +602,15 @@ func TestScheduledRuntimeSourceRejectsFileSelection(t *testing.T) {
 		}
 		return map[string]any{"ok": true}, nil
 	}
-	service := assistant.New(assistant.Options{Hub: schedulePromptHub{node: n}})
+	st := &schedulePromptSettingsStore{}
+	if err := st.PutSetting(t.Context(), "execution.discovered_opt_in", map[string]any{
+		"version":     1,
+		"initialized": true,
+		"enabled":     []map[string]any{{"machine": n.machineID, "launcher": "dsh", "enabled": true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service := assistant.New(assistant.Options{Hub: schedulePromptHub{node: n}, Store: func() assistant.Store { return st }})
 	source, err := service.Start(t.Context(), assistant.StartParams{Launcher: "dsh", MachineID: n.machineID,
 		Cwd: cwd, Text: "Review the notes later", Untitled: true})
 	if err != nil || source.SessionID != id {
@@ -620,10 +670,10 @@ func TestScheduledRuntimeSourceRejectsFileSelection(t *testing.T) {
 		service.ServeHTTP(w, req)
 		return w
 	}
-	getTask := func() assistant.Task {
+	getTask := func() schedule.Task {
 		t.Helper()
 		w := request(http.MethodGet, "/api/v1/assistant/followups", nil)
-		var list struct{ Followups []assistant.Task }
+		var list struct{ Followups []schedule.Task }
 		if err := json.Unmarshal(w.Body.Bytes(), &list); w.Code != 200 || err != nil || len(list.Followups) != 1 {
 			t.Fatalf("follow-ups: %d %s (%v)", w.Code, w.Body, err)
 		}

@@ -14,8 +14,8 @@ object InboxBar {
     const val DONE = "done"
     const val ALL = "all"
 
-    /** The choices in the bar's order; Collapsed ([NOISE]) has none of its own and shows under [ALL]. */
-    val CHOICES = listOf(ACTION, WORKING, FYI, DONE, ALL)
+    /** The choices in the bar's order. */
+    val CHOICES = listOf(ACTION, WORKING, FYI, NOISE, DONE, ALL)
 
     /** The open sections in the list's order. */
     private val OPEN = listOf(ACTION, WORKING, FYI, NOISE)
@@ -48,13 +48,14 @@ object InboxBar {
         val picked = choice(chosen)
         val rows = groups.associate { it.id to it.count }
         fun count(id: String) = rows[id] ?: 0
-        val narrowed = settings.source.isNotEmpty() || settings.kind.isNotEmpty()
+        val narrowed = settings.source.isNotEmpty() || settings.kind.isNotEmpty() || settings.folder.isNotEmpty()
         val searching = settings.query.isNotEmpty()
         val done = count(DONE) > 0 || (!narrowed && !searching && (doneDays ?: 0) > 0)
         val choices = buildList {
             add(Choice(ACTION, count(ACTION), Tone.Needs))
             if (count(WORKING) > 0 || picked == WORKING) add(Choice(WORKING, count(WORKING), Tone.Neutral))
             if (count(FYI) > 0 || picked == FYI) add(Choice(FYI, count(FYI), Tone.Neutral))
+            if (count(NOISE) > 0 || picked == NOISE) add(Choice(NOISE, count(NOISE), Tone.Neutral))
             if (done || picked == DONE) add(Choice(DONE, null, null))
             add(Choice(ALL, null, null))
         }
@@ -77,18 +78,17 @@ object InboxBar {
         return Bar(choices, shown, empty)
     }
 
-    /** Where the list goes for an item opened from outside it: its section, or All with Collapsed open. */
-    data class Landing(val choice: String, val openCollapsed: Boolean)
+    /** The section's choice for an item opened from outside the list. */
+    data class Landing(val choice: String)
 
     /**
-     * [item]'s [Landing]: Done for a done item, All with Collapsed open for a collapsed one, else its section.
+     * [item]'s [Landing]: Done for a done item, otherwise its own section's choice.
      * [working]: Persona has it in hand by an older hub's word (the AI twin drafting), which the list shows In progress too.
      */
     fun landing(item: InboxItem, working: Boolean = false): Landing = when {
-        item.isDone -> Landing(DONE, false)
-        working -> Landing(WORKING, false)
-        item.section == NOISE -> Landing(ALL, true)
-        else -> Landing(choice(item.section), false)
+        item.isDone -> Landing(DONE)
+        working -> Landing(WORKING)
+        else -> Landing(choice(item.section))
     }
 
     /** The choice shown ([chosen]) and the one a search set aside ([saved]), which clearing the search brings back. */
@@ -108,9 +108,11 @@ object InboxBar {
     fun picked(state: State, choice: String): State = state.copy(chosen = choice(choice))
 
     /**
-     * An item opened from outside the list: the list moves to where it is ([landing]). A list that already shows it (All,
-     * or the item's own choice) stays; Collapsed opening under All is the caller's ([Landing.openCollapsed]).
+     * A list on the item's choice stays. All stays too, unless Collapsed is folded there and the item belongs to it.
+     * A move keeps the choice a search set aside.
      */
-    fun landed(state: State, landing: Landing): State =
-        if (state.chosen == ALL || state.chosen == landing.choice) state else state.copy(chosen = landing.choice)
+    fun landed(state: State, landing: Landing, collapsedOpenOnAll: Boolean): State {
+        val staysOnAll = state.chosen == ALL && (landing.choice != NOISE || collapsedOpenOnAll)
+        return if (staysOnAll || state.chosen == landing.choice) state else state.copy(chosen = landing.choice)
+    }
 }

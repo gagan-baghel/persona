@@ -4,7 +4,7 @@
   "dialog_open_named": "电脑上开着对话框「{dialog}」，先处理它再发",
   "delivery_unknown": "暂未确认消息是否送达，可点「核对」查询。",
   "delivery_failed": "已确认发送失败",
-  "delivery_not_recorded": "中枢未查到这次发送，可以重发。",
+  "delivery_not_recorded": "Persona 服务器未查到这次发送，可以重发。",
   "delivery_check_failed": "暂时无法核对送达状态，消息已保留。请检查连接后再次核对。",
   "not_confirmed": "页面关闭前未能确认送达，重试不会重复发送",
   "not_confirmed_images": "页面关闭前未能确认送达，附带的图片也未保留",

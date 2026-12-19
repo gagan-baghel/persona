@@ -15,6 +15,21 @@
         "$description": "snappy's bounce (SwiftUI's default for .snappy); SwiftUI's spring(duration:bounce:): Compose takes dampingRatio = 1 - bounce and stiffness = (2π / duration)²"
       }
     },
+    "pressDown": {
+      "duration": {
+        "$type": "duration",
+        "$value": {
+          "value": 80,
+          "unit": "ms"
+        },
+        "$description": "Theme.Motion.pressDown: soft button compression on contact"
+      },
+      "curve": {
+        "$type": "string",
+        "$value": "easeOut",
+        "$description": "Theme.Motion.pressDown: Animation.easeOut"
+      }
+    },
     "layout": {
       "duration": {
         "$type": "duration",

@@ -22,9 +22,10 @@ func (h *Manager) subscriptionUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	lang := h.uiFallbackLang(ctx, in.Context.Locale)
-	if l := i18n.FromRequest(r); in.Context.Locale == "" && l != "" {
-		lang = l
+	// Older clients may send their system locale in the body. The request's UI language wins when supplied.
+	lang := i18n.FromRequest(r)
+	if !i18n.Valid(lang) {
+		lang = h.uiFallbackLang(ctx, in.Context.Locale)
 	}
 	loc := h.userLocation()
 	if in.Context.TZ != "" {

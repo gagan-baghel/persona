@@ -5,9 +5,7 @@ import "github.com/nwverse/persona/server/internal/proto"
 // mergeModelFallback uses the existing incremental scan: a session-scoped fallback can be far before the quick
 // tail, including on the first read after a node restart. A pending scan leaves the tail's evidence alone.
 func (n *Node) mergeModelFallback(path string, m *quickMeta) {
-	n.mu.Lock()
-	sc := n.bgScans[path]
-	n.mu.Unlock()
+	sc := n.backgroundScan(path)
 	if sc == nil {
 		return
 	}

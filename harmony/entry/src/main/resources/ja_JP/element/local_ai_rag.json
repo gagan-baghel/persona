@@ -1,0 +1,27 @@
+{
+  "string": [
+    { "name": "local_rag_ask_title", "value": "アーカイブに質問" },
+    { "name": "local_rag_ask_button", "value": "AI に質問" },
+    { "name": "local_rag_thinking", "value": "ローカル回答を生成中…" },
+    { "name": "local_rag_empty_answer", "value": "該当するローカルアーカイブが見つかりませんでした。" },
+    { "name": "local_rag_sources_label", "value": "参照元" },
+    { "name": "local_rag_engine_local_model", "value": "オンデバイス LLM" },
+    { "name": "local_rag_engine_rag_kit", "value": "RAG Kit" },
+    { "name": "local_rag_engine_extractive", "value": "ローカル抽出" },
+    { "name": "local_rag_redacted_badge", "value": "マスク済み ({count})" },
+    { "name": "local_vision_scope_photos", "value": "画像" },
+    { "name": "local_vision_search_placeholder", "value": "画像・ビジュアル記憶を検索" },
+    { "name": "local_vision_section_title", "value": "画像検索" },
+    { "name": "local_vision_count", "value": "{count} 件の画像" },
+    { "name": "local_vision_source_kit", "value": "Vision Kit" },
+    { "name": "local_vision_source_fallback", "value": "メタデータ" },
+    { "name": "local_vision_empty_title", "value": "一致する画像がありません" },
+    { "name": "local_vision_empty_hint", "value": "シーンの内容、ファイル名、会話タイトルで検索してみてください。" },
+    { "name": "local_vision_empty_prompt_title", "value": "セマンティック画像検索" },
+    { "name": "local_vision_empty_prompt_hint", "value": "端末内のキャッシュ画像をアップロードせずに検索します。" },
+    { "name": "local_ai_diagnostics_title", "value": "ローカル AI と Vault" },
+    { "name": "local_ai_diagnostics_summary", "value": "RAG: {rag} · 画像: {vision} · Vault: {vault}" },
+    { "name": "local_ai_vault_enclave", "value": "ConfidentialSpace" },
+    { "name": "local_ai_vault_asset_fallback", "value": "AssetStore" }
+  ]
+}

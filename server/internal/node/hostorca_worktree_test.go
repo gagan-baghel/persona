@@ -5,13 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/orcahost"
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/orcart"
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
 )
 
@@ -179,7 +180,7 @@ func TestOrcaWorktreeTerminalSurvivesARekey(t *testing.T) {
 	if w.o.Orphan("term_new") == "" {
 		t.Fatal("no terminal to orphan")
 	}
-	if got, err := h.terminal(t.Context(), "tab-new:leaf-new", true); err != nil || got.Handle != "term_new" {
+	if got, err := h.Terminal(t.Context(), "tab-new:leaf-new", true); err != nil || got.Handle != "term_new" {
 		t.Errorf("terminal(tab-new:leaf-new) = %+v, %v", got, err)
 	}
 }
@@ -249,9 +250,9 @@ func TestOrcaWorktreeRefusesABranchInUse(t *testing.T) {
 func TestOrcaWorktreeWhereOrcaPutIt(t *testing.T) {
 	w := orcaWorktreeNode(t)
 	w.dir, w.terminal = filepath.Join(w.home, "elsewhere", "proj"), false
-	saved := orcaWorktreeTerminalWait
-	orcaWorktreeTerminalWait = 100 * time.Millisecond
-	t.Cleanup(func() { orcaWorktreeTerminalWait = saved })
+	saved := orcahost.WorktreeTerminalWait
+	orcahost.WorktreeTerminalWait = 100 * time.Millisecond
+	t.Cleanup(func() { orcahost.WorktreeTerminalWait = saved })
 	res, err := request(t, w.n, "worktree.create", map[string]any{"workspace_id": w.src, "branch": "feat-y",
 		"path": filepath.Join(w.home, "orca", "workspaces", "proj", "feat-y")})
 	if err != nil {
@@ -494,35 +495,15 @@ func TestOrcaWorktreeDirectoryWorkspaceByItsID(t *testing.T) {
 // A real worktree whose path holds "::workspace:" in an earlier folder is still a real worktree: its id is
 // "<repo id>::<path>", with no "::workspace:<uuid>" after the path Orca returned, and it is the task's (#13391 review).
 func TestOrcaWorktreeWithWorkspaceInItsPathIsARealWorktree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows refuses a colon in a folder name, so no path there holds \"::workspace:\" (#33029)")
+	}
 	w := orcaWorktreeNode(t)
 	w.dir = mkdir(t, filepath.Join(w.home, "a::workspace:b", "proj"))
-	res, err := w.create(t, "feat-q")
-	if err != nil {
+	if res, err := w.create(t, "feat-q"); err != nil {
 		t.Fatalf("a real worktree was refused: %v", err)
-	}
-	dest := filepath.Join(w.dir, "feat-q")
-	if res["workspace_id"] != "repo1::"+dest || res["path"] != dest || res["branch"] != "feat-q" {
+	} else if dest := filepath.Join(w.dir, "feat-q"); res["workspace_id"] != "repo1::"+dest || res["path"] != dest || res["branch"] != "feat-q" {
 		t.Errorf("create = %v", res)
-	}
-}
-
-// Only Orca's own shape counts: "::workspace:" after the returned path but without a UUID after it is no
-// directory-level workspace, and neither is a workspace marker after some other path.
-func TestOrcaDirectoryWorkspaceIDShape(t *testing.T) {
-	const id = "eec1dd91-0000-4000-8000-000000000001"
-	for _, c := range []struct {
-		id, path string
-		want     bool
-	}{
-		{"repo1::/r/proj::workspace:" + id, "/r/proj", true},
-		{"repo1::/r/a::workspace:b/proj", "/r/a::workspace:b/proj", false},
-		{"repo1::/r/proj::workspace:not-a-uuid", "/r/proj", false},
-		{"repo1::/r/other::workspace:" + id, "/r/proj", false},
-		{"::/r/proj::workspace:" + id, "/r/proj", false},
-	} {
-		if got := orcaDirectoryWorkspace(&orcart.CreatedWorktree{ID: c.id, Path: c.path}, "/src"); got != c.want {
-			t.Errorf("orcaDirectoryWorkspace(%q, %q) = %v, want %v", c.id, c.path, got, c.want)
-		}
 	}
 }
 

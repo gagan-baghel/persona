@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_request_sender_elsewhere">请打开此对话选择发送身份后再允许。</string>
+    <string name="agents_request_voice_lint_elsewhere">请打开此对话核对并确认提醒后再允许发送。</string>
+    <string name="agents_request_error_sender_invalid">所选发送身份已失效或不可用，请打开对话重新选择后再试。</string>
+    <string name="agents_request_error_edited_text_invalid">编辑后的正文未通过校验，请检查后重新允许。</string>
+    <string name="agents_request_error_voice_lint_ack_required">请先在对话中勾选确认以上提醒，或修改消息内容后再允许发送。</string>
+    <string name="agents_request_error_approved_text_mismatch">审批内容与最新草稿不一致，未发送，请核对后重试。</string>
+    <string name="agents_request_error_invalid_edit_reason">当前操作不支持所选原因，请调整后重试。</string>
+</resources>

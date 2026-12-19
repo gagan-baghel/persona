@@ -21,7 +21,7 @@ func TestParsePSEnv(t *testing.T) {
 		"  104 /bin/zsh -c run CLAUDE_CONFIG_DIR=/p/c\n" + // a shell a claude started: not claude
 		"garbage\n")
 	want := map[int]procEnv{
-		101: {ConfigDir: "/p/a", Cmd: true, MCPConfig: "/h/.persona/mcp.json"},
+		101: {ConfigDir: "/p/a", Cmd: true, MCPConfig: "/h/.persona/mcp.json", Settings: "/p/a/settings.json"}, // its --settings (#22771)
 		102: {Cmd: true},
 		103: {ConfigDir: "/p/b", Cmd: true},
 	}

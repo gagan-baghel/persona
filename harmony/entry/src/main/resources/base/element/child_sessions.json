@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "request_from_subagent",
+      "value": "From subagent · {agent}"
+    },
+    {
+      "name": "request_from_worker",
+      "value": "From worker · {agent}"
+    },
+    {
+      "name": "request_from_side",
+      "value": "From side session · {agent}"
+    },
+    {
+      "name": "request_from_untitled",
+      "value": "Subagent task"
+    }
+  ]
+}

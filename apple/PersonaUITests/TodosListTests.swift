@@ -3,14 +3,17 @@ import XCTest
 /// The To-dos list's top (#3712) and its filter and sort (#3740) against the mock hub (`MOCK_TODO_LIST=1`): a merged row's
 /// "N related" opens the related to-dos under it, and a touch on it never opens the to-do; the filter button's menu picks
 /// This Week, which shows as a chip that clears it, with a line for what waits on the user outside the week.
-/// `TEST_RUNNER_PERSONA_TODOS_HUB=<mock URL>`; `TEST_RUNNER_PERSONA_SHOTS=<dir>` also saves the screens.
+/// `TEST_RUNNER_PERSONA_SHOTS=<dir>` also saves the screens. Two mocks, as their to-dos differ (`MOCK_TODO_CONCERNS`
+/// replaces the list's):
+/// - `PERSONA_TODOS_HUB` (`MOCK_MANAGERS=0 MOCK_TODO_LIST=1`): one assistant, so its to-dos' Agents are its own and the
+///   rows name them. With the mock's several managers the Agents run on a computer another manager manages while the
+///   to-dos are the default one's; the app lists one assistant's sessions (`sessions_manager`), so no row found its Agent.
+/// - `PERSONA_TODOS_CONCERNS_HUB` (`MOCK_MANAGERS=0 MOCK_TODO_LIST=1 MOCK_TODO_CONCERNS=1`): the concerns' rows.
 final class TodosListTests: XCTestCase {
     private var app: XCUIApplication!
 
     @MainActor func testRelatedOpensInPlaceAndTheFilterChipClears() throws {
-        guard let hub = ProcessInfo.processInfo.environment["PERSONA_TODOS_HUB"] else {
-            throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_TODO_LIST=1 (PERSONA_TODOS_HUB)")
-        }
+        let hub = try UITestHub.url("PERSONA_TODOS_HUB", flags: "MOCK_MANAGERS=0 MOCK_TODO_LIST=1")
         continueAfterFailure = false
         app = XCUIApplication()
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
@@ -53,9 +56,7 @@ final class TodosListTests: XCTestCase {
     /// plus the largest text size and saves top / accepted / bottom screenshots. The default checks the first case only.
     @MainActor func testConcernRowsStayVisibleAndLabelled() throws {
         let environment = ProcessInfo.processInfo.environment
-        guard let hub = environment["PERSONA_TODOS_HUB"] else {
-            throw XCTSkip("needs MOCK_MANAGERS=0 MOCK_TODO_LIST=1 MOCK_TODO_CONCERNS=1 (PERSONA_TODOS_HUB)")
-        }
+        let hub = try UITestHub.url("PERSONA_TODOS_CONCERNS_HUB", flags: "MOCK_MANAGERS=0 MOCK_TODO_LIST=1 MOCK_TODO_CONCERNS=1")
         continueAfterFailure = false
         let all: [(language: String, scheme: String, largest: Bool, tag: String, openState: String, accepted: String, args: [String])] = [
             ("zh-Hans", "light", false, "关注点", "未开始", "已验收", ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]),
@@ -123,9 +124,7 @@ final class TodosListTests: XCTestCase {
 
     /// The row names the Agent at work (#10904), with captures in light, dark and at the largest interface text size.
     @MainActor func testAgentMetadataLightDarkAndLargestText() throws {
-        guard let hub = ProcessInfo.processInfo.environment["PERSONA_TODOS_HUB"] else {
-            throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_TODO_LIST=1 (PERSONA_TODOS_HUB)")
-        }
+        let hub = try UITestHub.url("PERSONA_TODOS_HUB", flags: "MOCK_MANAGERS=0 MOCK_TODO_LIST=1")
         continueAfterFailure = false
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
         for (scheme, largest) in [("light", false), ("dark", false), ("light", true)] {

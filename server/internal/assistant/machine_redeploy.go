@@ -64,5 +64,7 @@ func (s *Service) toolMachineRedeploy(ctx context.Context, currentMachine string
 	if err := d.Redeploy(ctx, target.ID); err != nil {
 		return "", err
 	}
+	// A redeploy can change the node version and capabilities (#22242).
+	s.invalidateDevicesList()
 	return fmt.Sprintf("Redeploy of %s (%s) was successful.", target.Name, target.ID), nil
 }

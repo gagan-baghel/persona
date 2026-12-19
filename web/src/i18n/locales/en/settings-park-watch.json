@@ -1,0 +1,6 @@
+{
+  "title": "Command watches",
+  "auto_approve": "Approve command watches without asking",
+  "hint": "Off by default. When on, supervised Agents' watch commands run without review or approval cards, except commands Persona already forbids. Credential reads, destructive or privileged operations, redirection and shell pipelines stay refused. Applies to new and restored watches. Turn off to ask again.",
+  "unconfirmed": "The Persona server did not confirm the command-watch approval setting. Reload before trying again."
+}

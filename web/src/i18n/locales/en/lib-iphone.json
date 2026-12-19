@@ -32,7 +32,7 @@
   "prepare_failed": "Couldn't get this iPhone ready: {error}",
   "locked": "Locked: unlock it to let the assistant operate it",
   "waiting_consent": "Waiting for this iPhone to allow it",
-  "consent_hint": "An iPhone is operated only after it allows it: in Persona on that iPhone, open Settings › Connectors › This iPhone.",
+  "consent_hint": "An iPhone is operated only after it allows it: in Persona on that iPhone, open Settings › Devices & Persona Server › This iPhone.",
   "ready": "The assistant can operate it",
   "ready_wifi": "The assistant can operate it · connected over Wi‑Fi",
   "ready_cable": "The assistant can operate it · connected with a cable",

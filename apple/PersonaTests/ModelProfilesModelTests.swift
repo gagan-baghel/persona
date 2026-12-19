@@ -52,6 +52,144 @@ struct ModelProfilesModelTests {
         try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
+    @Test func collaborationRoleDraftNormalizesHandleAndRefusesOccupiedNames() {
+        var draft = CollaborationRoleDraft(id: nil, role: nil)
+        draft.primary = ModelExecutionCandidate(launcher: "local")
+        draft.handle = " @2nd_review "
+        #expect(draft.cleanedHandle == "2nd_review")
+        #expect(draft.validate(originalID: nil, role: nil, reservedHandles: []) == nil)
+        #expect(draft.validate(originalID: nil, role: nil, reservedHandles: ["2nd_review"]) == .taken)
+        #expect(draft.validate(originalID: "2nd_review", role: nil, reservedHandles: ["2nd_review"]) == nil)
+
+        draft.handle = "@supervise"
+        #expect(draft.validate(originalID: nil, role: nil, reservedHandles: []) == .taken)
+        draft.handle = "@Uppercase"
+        #expect(draft.validate(originalID: nil, role: nil, reservedHandles: []) == .handle)
+    }
+
+    @Test func collaborationRoleDraftKeepsServerBindingFieldsAndFallbackOrderWhenRenamed() throws {
+        let role = try JSON.decoder.decode(ModelRole.self, from: Data(#"""
+        {
+          "launcher": "local",
+          "candidates": [
+            {"launcher":"local","runtime":"local","channel":"strict","model":"primary","permission_mode":"plan"},
+            {"launcher":"local","model":"middle"},
+            {"launcher":"local","model":"last","speed":"fast"}
+          ]
+        }
+        """#.utf8))
+        var draft = CollaborationRoleDraft(id: "review", role: role)
+        draft.handle = "@quality"
+        draft.displayName = " Quality "
+        draft.moveFallback(draft.fallbacks[1].id, by: -1)
+        let update = draft.update(revision: 12, originalID: "review")
+        let payload = try decodeJSON(JSON.encoder.encode(update))
+        let candidates = try #require(payload["candidates"] as? [[String: Any]])
+        #expect(payload["revision"] as? Int == 12)
+        #expect(payload["previous_id"] as? String == "review")
+        #expect(payload["display_name"] as? String == "Quality")
+        #expect(candidates.compactMap { $0["model"] as? String } == ["primary", "last", "middle"])
+        #expect(candidates.first?["permission_mode"] as? String == "plan")
+    }
+
+    @Test func collaborationRolePolicyDecodesCanonicalizesAndLocksAReadonlyRole() throws {
+        let role = try JSON.decoder.decode(ModelRole.self, from: Data(#"""
+        {
+          "launcher": "local",
+          "candidate_policy": "ordered",
+          "delegation_mode": "always",
+          "readonly": true,
+          "candidates": [
+            {"launcher":"local","model":"primary","permission_mode":"auto"},
+            {"launcher":"local","model":"last","permission_mode":"plan"}
+          ]
+        }
+        """#.utf8))
+        #expect(role.fallbackPolicy == .ordered)
+        #expect(role.delegation == .always)
+        #expect(role.readonly)
+        var draft = CollaborationRoleDraft(id: "review", role: role)
+        #expect(draft.readonly && draft.delegationMode == .always && draft.candidatePolicy == .ordered)
+        #expect(draft.primary.permissionMode == nil, "a stale write mode is cleared when a read-only role opens")
+        draft.primary.permissionMode = "auto"
+        #expect(draft.validate(originalID: "review", role: role, reservedHandles: ["review"]) == .readonlyPermission)
+        let enabled = try #require(draft.diversityIssue)
+        #expect(enabled == .source)
+        draft.primary.permissionMode = "plan"
+        #expect(draft.validate(originalID: "review", role: role, reservedHandles: ["review"]) == nil)
+        let payload = try decodeJSON(JSON.encoder.encode(draft.update(revision: 9, originalID: "review")))
+        #expect(payload["candidate_policy"] as? String == "ordered")
+        #expect(payload["delegation_mode"] as? String == "always")
+        #expect(payload["readonly"] as? Bool == true)
+        var candidates = try #require(payload["candidates"] as? [[String: Any]])
+        #expect(candidates.first?["permission_mode"] as? String == "plan")
+        #expect(candidates.last?["permission_mode"] as? String == "plan", "a read-only fallback is kept")
+        draft.fallbacks[0].candidate.permissionMode = "bypassPermissions"
+        let cleared = try decodeJSON(JSON.encoder.encode(draft.update(revision: 9, originalID: "review")))
+        candidates = try #require(cleared["candidates"] as? [[String: Any]])
+        #expect(candidates.last?["permission_mode"] == nil, "a write fallback is cleared on save")
+
+        // Prefer is stored as the canonical empty string; pace is sent explicitly when there are fallbacks.
+        draft.readonly = false
+        draft.delegationMode = .prefer
+        draft.candidatePolicy = .pace
+        let canonical = try decodeJSON(JSON.encoder.encode(draft.update(revision: 9, originalID: "review")))
+        #expect(canonical["delegation_mode"] as? String == "")
+        #expect(canonical["candidate_policy"] as? String == "pace")
+        var single = CollaborationRoleDraft(id: "review", role: nil)
+        single.primary = ModelExecutionCandidate(launcher: "local")
+        single.delegationMode = .prefer
+        let singlePayload = try decodeJSON(JSON.encoder.encode(single.update(revision: 1, originalID: nil)))
+        #expect(singlePayload["candidate_policy"] == nil)
+        #expect(singlePayload["delegation_mode"] as? String == "")
+    }
+
+    @Test func fallbackDiversityIsAdvisoryAndModelProfileTiersKeepTheContract() throws {
+        #expect(ModelRolePolicy.fallbackDiversity([
+            .init(launcher: "a", model: "one"), .init(launcher: "a", model: "two"),
+        ]) == .source)
+        #expect(ModelRolePolicy.fallbackDiversity([
+            .init(launcher: "a", model: "one"), .init(launcher: "b", model: "one"),
+        ]) == .model)
+        #expect(ModelRolePolicy.fallbackDiversity([
+            .init(launcher: "a", model: "one"), .init(launcher: "b", model: "two"),
+        ]) == nil)
+        #expect(ModelRolePolicy.fallbackDiversity([.init(launcher: "a", model: "one")]) == nil)
+
+        let tier = ModelProfileTier(launcher: "local", model: "m", permissionMode: "plan",
+                                     candidatePolicy: "ordered", delegationMode: "always", readonly: true)
+        let decoded = try JSON.decoder.decode(ModelProfileTier.self, from: JSON.encoder.encode(tier))
+        #expect(decoded.candidatePolicy == "ordered")
+        #expect(decoded.delegationMode == "always")
+        #expect(decoded.readonly)
+        let canonical = ModelProfileTier(launcher: "local", model: "m", candidatePolicy: "pace", delegationMode: "prefer")
+        let payload = try decodeJSON(JSON.encoder.encode(canonical))
+        #expect(payload["candidate_policy"] == nil)
+        #expect(payload["delegation_mode"] == nil)
+        #expect(payload["readonly"] == nil)
+    }
+
+    @Test func collaborationRoleDraftRequiresAnExecutionBindingUnlessSupervisionInherits() throws {
+        let role = try JSON.decoder.decode(ModelRole.self, from: Data(#"""
+        {"launcher":"local","built_in":true,"inherited":true}
+        """#.utf8))
+        var draft = CollaborationRoleDraft(id: "supervise", role: role)
+        draft.primary = ModelExecutionCandidate()
+        #expect(draft.validate(originalID: "supervise", role: role, reservedHandles: ["supervise"]) == nil)
+        let payload = try decodeJSON(JSON.encoder.encode(draft.update(revision: 8, originalID: "supervise")))
+        #expect(payload["inherit"] as? Bool == true)
+        #expect(payload["previous_id"] == nil)
+
+        draft.inherit = false
+        #expect(draft.validate(originalID: "supervise", role: role, reservedHandles: ["supervise"]) == .runtime)
+        draft.primary = ModelExecutionCandidate(launcher: "local")
+        draft.fallbacks.append(.init(candidate: ModelExecutionCandidate()))
+        #expect(draft.validate(originalID: "supervise", role: role, reservedHandles: ["supervise"]) == .runtime)
+        draft.fallbacks.removeAll()
+        draft.description = "two\nlines"
+        #expect(draft.validate(originalID: "supervise", role: role, reservedHandles: ["supervise"]) == .description)
+    }
+
     // MARK: - Wire serialization & cross-version compatibility
 
     @Test func captureInputEmitsMinimalPayloadWithPinResolvedPreservingTiersAndOmittingBlankDescription() throws {
@@ -268,6 +406,60 @@ struct ModelProfilesModelTests {
         draft.tiers[0].model = "claude-sonnet-4-5"
         #expect(ModelProfilesLogic.draftProblems(draft).isEmpty)
         #expect(ModelProfilesLogic.isDraftDirty(draft, original: ModelProfilesLogic.profileToDraft(legacyProfile)))
+    }
+
+    @Test(arguments: ["minimal", "ultra"])
+    func codexEffortSurvivesProfileEditing(_ effort: String) throws {
+        let codex = ModelProvider(id: "launcher.work", name: "Work", kind: "launcher", agent: "codex")
+        let profile = ModelProfile(
+            id: "work",
+            name: "Work",
+            purposes: ["assistant": ModelBinding(effort: effort)],
+            launchers: ["work": ModelProfileLauncherModels(effort: effort)],
+            tiers: ["dev": ModelProfileTier(launcher: "work", effort: effort)]
+        )
+        let resolved = try JSON.decoder.decode([String: ResolvedBinding].self,
+                                               from: Data(#"{"assistant":{"provider":"launcher.work"}}"#.utf8))
+        var draft = ModelProfilesLogic.profileToDraft(profile)
+        #expect(ModelProfilesLogic.draftProblems(draft, providers: [codex], resolvedPurposes: resolved).isEmpty)
+        #expect(ModelProfilesLogic.draftProblems(draft).isEmpty)
+        let input = ModelProfilesLogic.draftToSaveInput(draft, revision: 4)
+        #expect(input.purposes?["assistant"]?.effort == effort)
+        #expect(input.launchers?["work"]?.effort == effort)
+        #expect(input.tiers?["dev"]?.effort == effort)
+
+        let claude = ModelProvider(id: codex.id, name: "Work", kind: "launcher", agent: "claude")
+        #expect(ModelProfilesLogic.draftProblems(draft, providers: [claude], resolvedPurposes: resolved).count == 2)
+        draft.purposes["assistant"]?.effort = "arbitrary"
+        draft.tiers[0].effort = "arbitrary"
+        #expect(ModelProfilesLogic.draftProblems(draft, providers: [codex], resolvedPurposes: resolved).count == 2)
+        #expect(ModelProfilesLogic.draftProblems(draft).count == 2)
+    }
+
+    @Test func profilePickerUsesCodexFallbackAndKeepsCatalogOrderAndCurrentValue() throws {
+        let provider = ModelProvider(id: "launcher.work", name: "Work", kind: "launcher", agent: "codex")
+        let agent = ModelProfilesLogic.effortAgent(providerID: provider.id, provider: provider)
+        let fallback = ModelProfilesLogic.defaultEffortLevels(agent: agent)
+        #expect(ModelConfigurationModel.filteredEffortLevels(for: nil, in: nil, resolved: nil, currentEffort: nil,
+                                                             fallbackEfforts: fallback) ==
+                ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"])
+        let json = #"{"agent":"codex","models":[{"id":"one","default":true,"efforts":["low","ultra"]}]}"#
+        let list = try JSON.decoder.decode(LauncherModels.self, from: Data(json.utf8))
+        #expect(ModelConfigurationModel.filteredEffortLevels(for: "one", in: list, resolved: nil, currentEffort: "minimal",
+                                                             fallbackEfforts: fallback) == ["low", "ultra", "minimal"])
+        let claude = ModelProfilesLogic.effortAgent(providerID: "launcher.claude", provider: nil)
+        #expect(ModelProfilesLogic.defaultEffortLevels(agent: claude) == ["low", "medium", "high", "xhigh", "max"])
+        #expect(ModelProfilesLogic.defaultEffortLevels(agent: nil) == ModelProfilesLogic.defaultEffortLevels(agent: claude))
+        let namedCodex = ModelProvider(id: "launcher.codex", name: "Alias", kind: "launcher", agent: "claude")
+        #expect(ModelProfilesLogic.effortAgent(providerID: namedCodex.id, provider: namedCodex) == "claude")
+        let api = ModelProvider(id: "launcher.api", name: "API", kind: "api", agent: "codex")
+        let apiAgent = ModelProfilesLogic.effortAgent(providerID: api.id, provider: api)
+        #expect(ModelProfilesLogic.defaultEffortLevels(agent: apiAgent, purposeKind: "api") ==
+                ModelProfilesLogic.defaultEffortLevels(agent: claude))
+        let messages = ModelProvider(id: "launcher.messages", name: "Messages", kind: "launcher", api: "messages", agent: "codex")
+        let messagesAgent = ModelProfilesLogic.effortAgent(providerID: messages.id, provider: messages, purposeKind: "api")
+        #expect(ModelProfilesLogic.defaultEffortLevels(agent: messagesAgent, purposeKind: "api") ==
+                ModelProfilesLogic.defaultEffortLevels(agent: claude))
     }
 
     // MARK: - ModelProfilesModel flows via FakeHub

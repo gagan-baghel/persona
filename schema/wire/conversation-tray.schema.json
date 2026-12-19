@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "conversation-tray.schema.json",
+  "title": "Conversation tray",
+  "description": "One conversation's tray: the entries above the Assistant's composer, the rows each lists in order, the top-level row each row folds under and the number each entry's capsule and tray header show, as the manager sorts them (#25810, docs/assistant/unified-entry.md). Clients draw it and count nothing themselves. Pinned by spec/fixtures/entries (expected.tray) and spec/fixtures/entries/tray; samples of whole trays in spec/fixtures/entries/tray/views.json.",
+  "x-out": {
+    "go": "server/internal/assistantwire/conversation_tray_gen.go",
+    "ts": "web/src/lib/conversation-tray-wire.ts",
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/ConversationTrayWire.swift",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/ConversationTrayWire.kt",
+    "arkts": "harmony/entry/src/main/ets/models/ConversationTrayWire.ets"
+  },
+  "x-guard": ["rust"],
+  "$defs": {
+    "ConversationTray": {
+      "description": "One conversation's tray. A tray with a new epoch replaces the one kept; within an epoch a lower rev loses to a higher one.",
+      "type": "object",
+      "required": ["epoch", "rev", "as_of", "entries"],
+      "properties": {
+        "epoch": {
+          "$ref": "#/$defs/ConversationTrayEpoch"
+        },
+        "rev": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Goes up with every change of the conversation's tray in this epoch."
+        },
+        "as_of": {
+          "type": "integer",
+          "minimum": 0,
+          "x-go-type": "int64",
+          "description": "When the manager sorted the tray, in Unix milliseconds: only to say how old a kept tray is, never a reason to draw it differently."
+        },
+        "entries": {
+          "$ref": "#/$defs/ConversationTrayEntries"
+        }
+      }
+    },
+    "ConversationTrayEpoch": {
+      "type": "string",
+      "x-id": "ConversationTrayEpoch",
+      "minLength": 1,
+      "description": "One run of the manager: a restart starts a new epoch, and its rev starts again. Opaque: only compared."
+    },
+    "ConversationTrayEntries": {
+      "description": "Each entry the manager sorts, by name. An entry the manager does not sort (a build from before it) is absent, which means unknown, never empty.",
+      "type": "object",
+      "properties": {
+        "running": {
+          "$ref": "#/$defs/ConversationTrayEntry",
+          "description": "In progress: n counts each group of related tasks with a counted row once, and each running Agent opened by hand once (#25173). Its shelved rows are folded under one line and never counted."
+        },
+        "verify": {
+          "$ref": "#/$defs/ConversationTrayEntry",
+          "description": "To verify: finished tasks waiting for the owner's optional check (user_check). n counts its rows."
+        },
+        "parked": {
+          "$ref": "#/$defs/ConversationTrayEntry",
+          "description": "Parked: explicit holds and ready review or merge waits. n counts each group once."
+        },
+        "review": {
+          "$ref": "#/$defs/ConversationTrayEntry",
+          "description": "Persona reviewing: tasks waiting for their supervisor's review with nothing of them running or asking. n counts its rows the To-dos page counts open."
+        },
+        "finished": {
+          "$ref": "#/$defs/ConversationTrayEntry",
+          "description": "Finished: what the conversation handed out that finished in the last 24 hours, newest finished first. n counts the rows nobody has opened since they finished (fresh)."
+        }
+      }
+    },
+    "ConversationTrayEntry": {
+      "description": "One entry: the number its capsule and tray header show, and its rows in the order the tray lists them.",
+      "type": "object",
+      "required": ["n"],
+      "properties": {
+        "n": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The number drawn. 0 draws no number."
+        },
+        "rows": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/ConversationTrayRow"
+          },
+          "description": "The rows, in order, at most 200; absent when none."
+        },
+        "shelved": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/ConversationTrayRow"
+          },
+          "description": "In progress only: the rows nobody worked on for 48 hours, folded under one line and never counted, at most 200; absent when none."
+        },
+        "more": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Rows rows and shelved leave out past their 200; absent when none. n still counts them."
+        }
+      }
+    },
+    "ConversationTrayRow": {
+      "description": "One row the entry lists.",
+      "type": "object",
+      "required": ["key"],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/ConversationTrayRowKey"
+        },
+        "root": {
+          "$ref": "#/$defs/ConversationTrayRowKey",
+          "description": "The top-level row this row folds under (a task's part_of ancestor the tray lists); absent for a top-level row."
+        },
+        "uncounted": {
+          "type": "boolean",
+          "description": "Listed but not counted: a task nobody started, or one the To-dos page does not count open. Absent when the row counts."
+        },
+        "fresh": {
+          "type": "boolean",
+          "description": "Finished only: nobody has opened it since it finished, so it is drawn as new. Absent when it was opened."
+        }
+      }
+    },
+    "ConversationTrayRowKey": {
+      "type": "string",
+      "x-id": "ConversationTrayRowKey",
+      "pattern": "^(task:.+|agent:[^/]+/.+|plan:.+|message:.+|card:.+)$",
+      "description": "A row as the shared fixtures key it: task:<to-do id>, agent:<machine>/<session> for an Agent opened by hand, plan:<plan id>, message:<feed item id>, card:<interaction id>."
+    }
+  }
+}

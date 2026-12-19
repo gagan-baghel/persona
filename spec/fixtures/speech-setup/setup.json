@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "meetings_need_a_key",
+      "expected": {
+        "setup": {
+          "meetings": {
+            "ready": false,
+            "offer": {
+              "extension": "volc",
+              "name": "Volcengine Speech",
+              "title": "Transcribe meetings with Volcengine",
+              "summary": "Add one Volcengine API key for more accurate meeting transcripts, even with Chinese and English mixed. New accounts get a free trial.",
+              "steps": [
+                {
+                  "title": "Turn on the speech service",
+                  "description": "Sign in to the Doubao Speech console, verify your identity, then click 一键开通 (Enable all) on the overview.",
+                  "url": "https://console.volcengine.com/speech/new",
+                  "link_label": "Open console"
+                },
+                {
+                  "title": "Copy the API key",
+                  "description": "On the API keys page, copy the default key.",
+                  "url": "https://console.volcengine.com/speech/new/setting/apikeys?projectName=default",
+                  "link_label": "Open"
+                },
+                {
+                  "title": "Paste it into Persona",
+                  "description": "Paste the key and save; meeting transcription turns on with it, and meeting audio then goes to Volcengine as it is recorded."
+                }
+              ],
+              "action": "Add API Key",
+              "asks_key": true,
+              "key_title": "Volcengine API Key",
+              "note": "Meeting audio goes to Volcengine as it is recorded; the hub deletes it once the minutes are written. You can turn it off in Volcengine Speech's settings."
+            }
+          },
+          "calls": {
+            "ready": true
+          }
+        }
+      }
+    },
+    {
+      "name": "key_saved_but_meetings_use_another_service",
+      "expected": {
+        "setup": {
+          "meetings": {
+            "ready": false,
+            "offer": {
+              "extension": "volc",
+              "name": "Volcengine Speech",
+              "title": "Transcribe meetings with Volcengine",
+              "summary": "Volcengine is set up. Turn it on to transcribe meetings with it.",
+              "steps": [],
+              "action": "Turn On",
+              "note": "Meeting audio goes to Volcengine as it is recorded; the hub deletes it once the minutes are written. You can turn it off in Volcengine Speech's settings."
+            }
+          },
+          "calls": {
+            "ready": false
+          }
+        }
+      }
+    },
+    {
+      "name": "both_ready",
+      "expected": {
+        "setup": {
+          "meetings": {
+            "ready": true
+          },
+          "calls": {
+            "ready": true
+          }
+        }
+      }
+    }
+  ]
+}

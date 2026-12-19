@@ -53,7 +53,7 @@ final class PerfAssistantTests: PerfTestCase {
     }
 
     @MainActor private func openStreaming() {
-        _ = launch(["-dev.openChat", "", "-openChatsFresh", "YES", "-tab", "assistant", "-openAssistant",
+        _ = launch(["-composerBaseline", "YES", "-probes", "NO", "-dev.openChat", "", "-openChatsFresh", "YES", "-tab", "assistant", "-openAssistant",
                 "server/b2e4d6f8-0000-4000-8000-000000000004"])
         sleep(4)
     }

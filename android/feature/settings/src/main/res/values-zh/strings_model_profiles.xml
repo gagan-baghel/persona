@@ -75,11 +75,13 @@
     <string name="settings_model_profiles_permission_plan">仅规划</string>
     <string name="settings_model_profiles_permission_auto">自动</string>
     <string name="settings_model_profiles_permission_bypass">完全权限（跳过确认）</string>
+    <string name="settings_model_profiles_effort_minimal">极低</string>
     <string name="settings_model_profiles_effort_low">低</string>
     <string name="settings_model_profiles_effort_medium">中</string>
     <string name="settings_model_profiles_effort_high">高</string>
     <string name="settings_model_profiles_effort_xhigh">极高</string>
     <string name="settings_model_profiles_effort_max">最高</string>
+    <string name="settings_model_profiles_effort_ultra">极高</string>
     <string name="settings_model_profiles_err_name">请输入方案名称（单行，最多 %1$d 个字符）。</string>
     <string name="settings_model_profiles_err_description">说明最多 %1$d 个字符。</string>
     <string name="settings_model_profiles_err_value">%1$s（%2$s）包含无效字符或过长。</string>

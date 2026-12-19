@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FOLD_SCROLL, moreBelow, scrollsAFold, scrollsBy } from "./fold-scroll";
+import { FOLD_SCROLL, foldFade, moreAbove, moreBelow, scrollsAFold, scrollsBy } from "./fold-scroll";
 
 describe("a fold that scrolls", () => {
   const top = { scrollTop: 0, clientHeight: 240, scrollHeight: 480 };
@@ -11,6 +11,18 @@ describe("a fold that scrolls", () => {
     expect(moreBelow(middle)).toBe(true);
     expect(moreBelow(end)).toBe(false);
     expect(moreBelow({ scrollTop: 0, clientHeight: 240, scrollHeight: 240 })).toBe(false);
+  });
+
+  // #22963: the fade follows where it is scrolled (the owner, 2026-12-05): its top only the bottom, the middle both, its
+  // end only the top, and none for a block that does not scroll
+  it("fades the edges with more past them, and none when it does not scroll", () => {
+    const fade = (b: typeof top) => foldFade(moreAbove(b), moreBelow(b));
+    expect(fade(top)).toBe("linear-gradient(180deg,black calc(100% - 28px),transparent)");
+    expect(fade(middle)).toBe("linear-gradient(180deg,transparent,black 28px,black calc(100% - 28px),transparent)");
+    expect(fade(end)).toBe("linear-gradient(180deg,transparent,black 28px)");
+    expect(fade({ scrollTop: 0, clientHeight: 240, scrollHeight: 240 })).toBeUndefined();
+    expect(moreAbove(top)).toBe(false);
+    expect(moreAbove(middle)).toBe(true);
   });
 
   it("takes the wheel until its top or end, then the chat scrolls on", () => {

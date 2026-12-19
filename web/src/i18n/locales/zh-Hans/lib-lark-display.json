@@ -1,8 +1,8 @@
 {
   "recalled": "消息已撤回",
   "recalled_kept": "{text} · 已撤回",
-  "not_logged_in": "hub 连接的飞书网关尚未登录飞书，请前往 hub 所在机器重新登录。",
-  "upgrade_read": "请先更新 hub 和飞书网关，以使用消息显示设置。",
+  "not_logged_in": "Persona 服务器连接的飞书网关尚未登录飞书，请前往运行 Persona 服务器的电脑重新登录。",
+  "upgrade_read": "请先更新 Persona 服务器和飞书网关，以使用消息显示设置。",
   "read_failed": "无法读取设置，请在恢复连接后重试。",
   "conflict": "设置或账号已发生变更，请重新加载后再修改。",
   "forbidden": "当前连接无权修改设置。",

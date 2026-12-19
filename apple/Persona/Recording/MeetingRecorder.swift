@@ -44,6 +44,8 @@ import UserNotifications
         MeetingLive.shared.start()
         // The segment length follows what the meeting being recorded may send (#3862 phase 2).
         RecordingSync.shared.onSegments = { MeetingRecorder.shared.followSegments($0) }
+        // An upload the hub answered `"stop": true` (#22551): the meeting ends here too (#22604).
+        RecordingSync.shared.onHubStopped = { MeetingRecorder.shared.stopFromHub($0) }
         // The room of every upload 200 of a room meeting (#3862).
         MeetingConversation.shared.start()
         // Meeting photos a relaunch left on their way (#3862 phase 3): they go on uploading.

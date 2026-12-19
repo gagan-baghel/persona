@@ -44,9 +44,20 @@ func TestNoKeyNoProof(t *testing.T) {
 }
 
 func TestBadHub(t *testing.T) {
-	for _, hub := range []string{"", "ftp://hub", "hub:18660", "http://"} {
+	for _, hub := range []string{
+		"", "ftp://hub", "hub:18660", "http://", "http://:18660", "http://hub:0", "http://hub:65536",
+		"http://user:secret@hub:18660", "http://hub:18660/base", "http://hub:18660?prefix=1",
+		"http://hub:18660#fragment",
+	} {
 		if _, err := Handler(Options{Hub: hub, Knows: func(string) bool { return true }}); err == nil {
 			t.Errorf("%q taken", hub)
+		}
+	}
+	for _, hub := range []string{
+		"http://hub:18660", "http://hub:9090/", "https://hub.example", "http://[2001:db8::1]:18660",
+	} {
+		if _, err := Handler(Options{Hub: hub, Knows: func(string) bool { return true }}); err != nil {
+			t.Errorf("%q: %v", hub, err)
 		}
 	}
 }
@@ -89,6 +100,14 @@ func TestClockSkewIsSaid(t *testing.T) {
 // relayDo is a request through the relay with the token pext_x (body: what to send, "" none).
 func relayDo(t *testing.T, relay, method, body string) (int, http.Header) {
 	t.Helper()
+	res := relayResponse(t, relay, method, body)
+	res.Body.Close()
+	return res.StatusCode, res.Header
+}
+
+// relayResponse sends a request through the relay with pext_x. The caller closes the response body.
+func relayResponse(t *testing.T, relay, method, body string) *http.Response {
+	t.Helper()
 	var rd io.Reader
 	if body != "" {
 		rd = strings.NewReader(body)
@@ -99,8 +118,7 @@ func relayDo(t *testing.T, relay, method, body string) (int, http.Header) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res.Body.Close()
-	return res.StatusCode, res.Header
+	return res
 }
 
 // While the manager is off the bus the relay answers 503 itself and sends nothing to the hub.
@@ -190,8 +208,9 @@ func TestReplayedIsSentAgainWithANewProof(t *testing.T) {
 
 // When the hub's auth layer refuses a token the relay knows (401, or 503 manager_offline, saying so in
 // extwire.HeaderAuthRefused), the relay holds its extensions' requests, answering 503 itself, until the manager's bus
-// connection is another one, or suspendMost passed; any other answer holds nothing, a 401 from further on included.
+// connection is another one, or suspendMost passed. It also replaces the 401 that started the hold with 503.
 func TestARefusalHoldsUntilTheNextConnection(t *testing.T) {
+	const hubRetryAfter = "12"
 	var mu sync.Mutex
 	hits := 0
 	answer := func(w http.ResponseWriter) {} // what the hub says now
@@ -207,16 +226,21 @@ func TestARefusalHoldsUntilTheNextConnection(t *testing.T) {
 		a(w)
 	}))
 	defer hub.Close()
-	say := func(status int, code string) {
+	say := func(status int, code string, refused ...string) {
 		mu.Lock()
 		defer mu.Unlock()
 		answer = func(w http.ResponseWriter) {
 			if status != 200 {
 				switch { // the hub's auth layer says it is its own refusal
 				case status == 401 && code == "invalid_token":
-					w.Header().Set(extwire.HeaderAuthRefused, extwire.RefusedToken)
+					mark := extwire.RefusedToken
+					if len(refused) > 0 {
+						mark = refused[0]
+					}
+					w.Header().Set(extwire.HeaderAuthRefused, mark)
 				case status == 503 && code == extwire.CodeManagerOffline:
 					w.Header().Set(extwire.HeaderAuthRefused, extwire.RefusedManagerOffline)
+					w.Header().Set("Retry-After", hubRetryAfter)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(status)
@@ -237,20 +261,32 @@ func TestARefusalHoldsUntilTheNextConnection(t *testing.T) {
 	relay := httptest.NewServer(h)
 	defer relay.Close()
 	set := func(f func()) { state.Lock(); f(); state.Unlock() }
-	expect := func(what string, want, wantHits int) {
+	expect := func(what string, want, wantHits int) (http.Header, string) {
 		t.Helper()
-		if code, _ := relayDo(t, relay.URL, "GET", ""); code != want || hitsNow() != wantHits {
-			t.Fatalf("%s: %d with %d requests at the hub, want %d with %d", what, code, hitsNow(), want, wantHits)
+		res := relayResponse(t, relay.URL, "GET", "")
+		defer res.Body.Close()
+		if hits := hitsNow(); res.StatusCode != want || hits != wantHits {
+			t.Fatalf("%s: %d with %d requests at the hub, want %d with %d", what, res.StatusCode, hits, want, wantHits)
 		}
+		return res.Header, codeOf(res)
 	}
 
 	for _, c := range []struct {
-		status int
-		code   string
-	}{{401, "invalid_token"}, {503, extwire.CodeManagerOffline}} {
-		say(c.status, c.code)
+		status  int
+		code    string
+		refused string
+	}{{401, "invalid_token", extwire.RefusedManagerOffline}, {503, extwire.CodeManagerOffline, extwire.RefusedManagerOffline}} {
+		say(c.status, c.code, c.refused)
 		base := hitsNow()
-		expect("the hub refuses", c.status, base+1)
+		header, code := expect("the away manager's refusal", http.StatusServiceUnavailable, base+1)
+		wantRetryAfter := "5"
+		if c.status == http.StatusServiceUnavailable {
+			wantRetryAfter = hubRetryAfter
+		}
+		if retryAfter := header.Get("Retry-After"); code != extwire.CodeManagerOffline || retryAfter != wantRetryAfter {
+			t.Fatalf("hub refusal %d: code %q, Retry-After %q, want %q and %q",
+				c.status, code, retryAfter, extwire.CodeManagerOffline, wantRetryAfter)
+		}
 		say(200, "")
 		expect("held on that connection", http.StatusServiceUnavailable, base+1)
 		expect("still held", http.StatusServiceUnavailable, base+1)
@@ -259,13 +295,26 @@ func TestARefusalHoldsUntilTheNextConnection(t *testing.T) {
 	}
 
 	// Past suspendMost, it tries again.
-	say(401, "invalid_token")
+	say(401, "invalid_token", extwire.RefusedManagerOffline)
 	base := hitsNow()
-	expect("refused once more", 401, base+1)
+	expect("refused once more", http.StatusServiceUnavailable, base+1)
 	say(200, "")
 	expect("held", http.StatusServiceUnavailable, base+1)
 	set(func() { now = now.Add(suspendMost) })
 	expect("tried again", 200, base+2)
+
+	// A plain token 401 is terminal (revocation), not a reason to rewrite it as 503. It still starts the hold on this
+	// connection, as the existing manager-lost suites expect.
+	say(401, "invalid_token", extwire.RefusedToken)
+	base = hitsNow()
+	header, code := expect("the token was revoked", http.StatusUnauthorized, base+1)
+	if code != "invalid_token" || header.Get("Retry-After") != "" {
+		t.Fatalf("a terminal token 401 became a retryable error: code %q, Retry-After %q", code, header.Get("Retry-After"))
+	}
+	say(200, "")
+	expect("the terminal refusal still held later requests", http.StatusServiceUnavailable, base+1)
+	set(func() { conn++ })
+	expect("another connection after the terminal refusal", 200, base+2)
 
 	// Another 503, a 403, a 401 of a token that went meanwhile (its extension stopped), or a 401 without the hub's
 	// word hold nothing.
@@ -291,9 +340,23 @@ func TestARefusalHoldsUntilTheNextConnection(t *testing.T) {
 	}
 }
 
-// A refusal that comes back after the manager reconnected is about the connection the request went on, not the new
-// one: it holds nothing.
+// A 401 refusal that comes back after a reconnect holds nothing on the new connection. An away-manager mark gets
+// 503; a plain token refusal (revocation) still passes through as 401.
 func TestARefusalFromBeforeAReconnectHoldsNothing(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		refused    string
+		wantStatus int
+	}{
+		{"away manager", extwire.RefusedManagerOffline, http.StatusServiceUnavailable},
+		{"terminal token", extwire.RefusedToken, http.StatusUnauthorized},
+	} {
+		t.Run(c.name, func(t *testing.T) { testARefusalFromBeforeAReconnect(t, c.refused, c.wantStatus) })
+	}
+}
+
+func testARefusalFromBeforeAReconnect(t *testing.T, refused string, wantStatus int) {
+	t.Helper()
 	var state sync.Mutex
 	conn := 1
 	var mu sync.Mutex
@@ -308,7 +371,7 @@ func TestARefusalFromBeforeAReconnectHoldsNothing(t *testing.T) {
 			state.Lock()
 			conn++
 			state.Unlock()
-			w.Header().Set(extwire.HeaderAuthRefused, extwire.RefusedToken)
+			w.Header().Set(extwire.HeaderAuthRefused, refused)
 			w.WriteHeader(http.StatusUnauthorized)
 		}
 	}))
@@ -320,8 +383,18 @@ func TestARefusalFromBeforeAReconnectHoldsNothing(t *testing.T) {
 	}
 	relay := httptest.NewServer(h)
 	defer relay.Close()
-	if code, _ := relayDo(t, relay.URL, "GET", ""); code != http.StatusUnauthorized {
-		t.Fatalf("the old connection's refusal: %d", code)
+	res := relayResponse(t, relay.URL, "GET", "")
+	defer res.Body.Close()
+	retryAfter := res.Header.Get("Retry-After")
+	if res.StatusCode != wantStatus {
+		t.Fatalf("the old connection's refusal: %d, want %d", res.StatusCode, wantStatus)
+	}
+	if wantStatus == http.StatusServiceUnavailable {
+		if code := codeOf(res); code != extwire.CodeManagerOffline || retryAfter != "5" {
+			t.Fatalf("the away-manager refusal: code %q, Retry-After %q", code, retryAfter)
+		}
+	} else if retryAfter != "" {
+		t.Fatalf("the terminal token refusal gained Retry-After %q", retryAfter)
 	}
 	if code, _ := relayDo(t, relay.URL, "GET", ""); code != 200 {
 		t.Fatalf("on the new connection: %d (held)", code)
@@ -402,5 +475,97 @@ func TestEscapedSlashDotSegmentsAreRefused(t *testing.T) {
 	defer mu.Unlock()
 	if len(seen) != 2 {
 		t.Fatalf("seen at hub: %v, want 2 allowed paths", seen)
+	}
+}
+
+// Listing Authorization in Connection must not let ReverseProxy's hop-by-hop stripping remove the
+// validated header, expose an unchecked ?token=, or sign a manager proof for another token.
+func TestConnectionCannotStripAuthorization(t *testing.T) {
+	const (
+		knownTok = "pext_known"
+		otherTok = "pext_other"
+		proofKey = "k"
+	)
+	var mu sync.Mutex
+	var gotAuth, gotProof, gotURI string
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/" {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		gotAuth = r.Header.Get("Authorization")
+		gotProof = r.Header.Get(extwire.HeaderManagerProof)
+		gotURI = r.URL.RequestURI()
+		mu.Unlock()
+	}))
+	defer hub.Close()
+	h, err := Handler(Options{
+		Hub:      hub.URL,
+		Manager:  "work",
+		ProofKey: proofKey,
+		Knows:    func(tok string) bool { return tok == knownTok },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := httptest.NewServer(h)
+	defer relay.Close()
+	client := &http.Client{Transport: &http.Transport{Proxy: nil}}
+
+	for _, tc := range []struct {
+		name       string
+		path       string
+		connection string
+		forbidden  string
+	}{
+		{
+			name:       "smuggled query token",
+			path:       "/api/v1/machines?token=" + otherTok,
+			connection: "Authorization",
+			forbidden:  otherTok,
+		},
+		{
+			name:       "lowercase comma-separated without query token",
+			path:       "/api/v1/machines",
+			connection: "keep-alive, authorization",
+			forbidden:  "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			gotAuth, gotProof, gotURI = "", "", ""
+			mu.Unlock()
+			req, err := http.NewRequest(http.MethodGet, relay.URL+tc.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+knownTok)
+			req.Header.Set("Connection", tc.connection)
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != http.StatusOK {
+				t.Fatalf("status %d, want 200", res.StatusCode)
+			}
+			mu.Lock()
+			auth, proofHdr, uri := gotAuth, gotProof, gotURI
+			mu.Unlock()
+			if auth != "Bearer "+knownTok {
+				t.Fatalf("hub saw Authorization=%q, want %q", auth, "Bearer "+knownTok)
+			}
+			proof, err := extwire.ParseProof(proofHdr)
+			if err != nil {
+				t.Fatalf("parse proof %q: %v", proofHdr, err)
+			}
+			if !proof.Valid(proofKey, http.MethodGet, uri, knownTok) {
+				t.Fatalf("proof does not vouch for validated token %q (uri=%q)", knownTok, uri)
+			}
+			if proof.Valid(proofKey, http.MethodGet, uri, tc.forbidden) {
+				t.Fatalf("proof vouched for unvalidated token %q", tc.forbidden)
+			}
+		})
 	}
 }

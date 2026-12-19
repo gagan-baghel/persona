@@ -14,6 +14,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/channelimages"
+	"github.com/nwverse/persona/server/internal/assistant/channelroute"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -29,8 +33,14 @@ import (
 // asked answered in text, pushes and the sync mirror.
 
 // channelSend sends text to channel id's owner: in pieces its messages hold, each once by its ref. To a channel that
-// sends pictures, an answer's or a push's pictures on lines of their own go with the last piece (channels_images.go).
+// sends pictures, an answer's or a push's pictures on lines of their own go with the last piece.
 func (s *Service) channelSend(ctx context.Context, id, ref, text, kind, replyTo string) error {
+	return s.channelSendFrom(ctx, id, channel.SendParams{Ref: ref, Text: text, Kind: kind, ReplyTo: replyTo}, "", proto.ToneCardRef{}, nil)
+}
+
+// channelSendFrom is channelSend for an answer of a conversation on machine, whose pictures may also be files there,
+// written with tone card card (the ledger row of a mention channel's answer names it).
+func (s *Service) channelSendFrom(ctx context.Context, id string, reply channel.SendParams, machine string, card proto.ToneCardRef, current func() bool) error {
 	v, ok, err := s.pluginChannelNow(ctx, id)
 	if err != nil {
 		return err
@@ -38,34 +48,31 @@ func (s *Service) channelSend(ctx context.Context, id, ref, text, kind, replyTo 
 	if !ok {
 		return fmt.Errorf("%w %s", errNoChannel, id)
 	}
-	text = strings.TrimSpace(text)
-	var images []channel.Blob
-	if v.Capabilities.ImagesOut && (kind == channel.OutAnswer || kind == channel.OutPush) {
-		text, images = s.channelImages(ctx, id, text)
-	}
-	if text == "" && len(images) == 0 {
-		return nil
-	}
-	pieces := channel.Split(text, v.Capabilities.MaxText)
-	for i, piece := range pieces {
-		p := channel.SendParams{Ref: ref, Text: piece, Kind: kind, ReplyTo: replyTo}
-		if len(pieces) > 1 {
-			p.Ref = fmt.Sprintf("%s#%d", ref, i)
+	collect := func(text string) (string, []channel.Blob) {
+		var local channelimages.Root
+		if reply.Kind == channel.OutAnswer && v.Kind != channel.KindMention {
+			local = s.channelLocalRoot(ctx, machine)
 		}
-		params := map[string]any{"channel": id, "ref": p.Ref, "text": p.Text, "kind": p.Kind, "reply_to": p.ReplyTo}
-		if i == len(pieces)-1 && len(images) > 0 {
-			params["images"] = images
+		return channelimages.Collect(ctx, id, text, s.lang(ctx), local, s.remoteImages, s.channelPicture, s.logf)
+	}
+	return channelroute.SendPieces(v, reply, card, collect, func(params map[string]any) error {
+		if current != nil && !current() {
+			return errChannelAdmissionChanged
 		}
 		err := s.appCall(ctx, AppChannels, ChannelsSend, params, nil)
 		var re *rpc.Error
 		if errors.As(err, &re) && re.Code == CodeCannotSend {
 			return cannotSendError{msg: strings.TrimSpace(re.Message)}
 		}
-		if err != nil {
-			return err
-		}
+		return err
+	})
+}
+
+func (s *Service) channelLocalRoot(ctx context.Context, machine string) channelimages.Root {
+	if d, ok := s.device(ctx, machine); ok && d.Kind == "local" {
+		return channelimages.NewRoot(s.assistantCwd(d), d.Home)
 	}
-	return nil
+	return channelimages.Root{}
 }
 
 // channelTell sends a line to channel id's owner, logging a failure (never the text).
@@ -89,12 +96,17 @@ func (e extensionSink) answer(ctx context.Context, r *channel.Run, answer, note 
 	if quiet {
 		return nil
 	}
-	text := strings.TrimSpace(strings.TrimSpace(answer) + "\n\n" + note)
+	text := channel.TrimAnswer(channel.TrimAnswer(answer) + "\n\n" + note)
 	ref := r.ID + ":" + fmt.Sprint(r.Base)
 	if r.Held && !r.HeldAt.IsZero() {
 		ref += ":" + fmt.Sprint(r.HeldAt.UnixNano())
 	}
-	err := e.s.channelSend(ctx, e.id, ref, text, channel.OutAnswer, r.ReplyTo)
+	machine := "" // files on its computer only in an answer the owner alone sees
+	if channel.PrivateReply(e.s.runExts(r, "public", "chat_kind", "chat", "chat_id", "thread", "topic_id", "reply_scope")) {
+		machine = r.MachineID
+	}
+	reply := channel.SendParams{Ref: ref, Text: text, Kind: channel.OutAnswer, ReplyTo: r.ReplyTo}
+	err := e.s.channelSendFrom(ctx, e.id, reply, machine, r.ToneCard, nil)
 	if errors.Is(err, errCannotSend) || errors.Is(err, errNoChannel) {
 		e.s.logf("channels: %s: an answer could not be sent: %v", e.id, err)
 		return nil
@@ -209,7 +221,7 @@ func (s *Service) handleChannelCommand(ctx context.Context, binding *threadBindi
 		}
 		return false, rest, nil // "/new help me…": the rest starts it
 	case "/stop", "/停":
-		rt, err := s.channelRoute(ctx, *binding, plugin())
+		rt, err := s.channelRoute(ctx, *binding, plugin(), channel.Message{})
 		if !s.threadBindingCurrent(*binding) {
 			return true, "", errChannelAdmissionChanged
 		}
@@ -255,7 +267,7 @@ func (s *Service) handleChannelCommand(ctx context.Context, binding *threadBindi
 func (s *Service) channelStatusText(ctx context.Context, binding threadBindingRef, v channel.View) string {
 	l := s.botLang(ctx)
 	where := i18n.T(l, "assistant-channels_plugin.main_chat")
-	if rt, err := s.channelRoute(ctx, binding, v); err == nil {
+	if rt, err := s.channelRoute(ctx, binding, v, channel.Message{}); err == nil {
 		switch {
 		case rt.isNew && !rt.main:
 			where = i18n.T(l, "assistant-channels_plugin.next_new_chat")
@@ -277,10 +289,10 @@ func (s *Service) channelStatusText(ctx context.Context, binding threadBindingRe
 // channelTarget is where channel id's messages go now.
 func (s *Service) channelTarget(ctx context.Context, id string) (resolvedTarget, error) {
 	v, _ := s.pluginChannel(ctx, id)
-	return s.channelTargetFor(ctx, id, v)
+	return s.channelTargetFor(ctx, id, v, channel.Message{})
 }
 
-func (s *Service) channelTargetFor(ctx context.Context, id string, v channel.View) (resolvedTarget, error) {
+func (s *Service) channelTargetFor(ctx context.Context, id string, v channel.View, m channel.Message) (resolvedTarget, error) {
 	c := &s.chans
 	c.mu.Lock()
 	s.loadChannelsLocked(ctx)
@@ -294,7 +306,7 @@ func (s *Service) channelTargetFor(ctx context.Context, id string, v channel.Vie
 	c.mu.Unlock()
 	switch t.Kind {
 	case channel.TargetNew:
-		return s.resolveBotTarget(ctx, botTarget{Kind: targetPersona})
+		return s.newChannelTarget(ctx, id, m)
 	case channel.TargetConversation:
 		d, ok := s.device(ctx, t.MachineID)
 		if !ok {
@@ -313,30 +325,31 @@ func (s *Service) channelTargetFor(ctx context.Context, id string, v channel.Vie
 
 // channelRoute is where the accepted message goes: its thread's conversation when the channel keeps one per thread
 // (a new one for the thread's first message, or when the thread's is gone), else the channel's target.
-func (s *Service) channelRoute(ctx context.Context, binding threadBindingRef, v channel.View) (resolvedTarget, error) {
+func (s *Service) channelRoute(ctx context.Context, binding threadBindingRef, v channel.View, m channel.Message) (resolvedTarget, error) {
 	if !binding.isThread() {
-		return s.channelTargetFor(ctx, binding.channel, v)
+		return s.channelTargetFor(ctx, binding.channel, v, m)
 	}
 	if t := s.lookupThreadBinding(binding); t != nil {
-		if d, ok := s.device(ctx, t.MachineID); ok {
+		sessionID := string(t.SessionID)
+		if d, ok := s.device(ctx, string(t.MachineID)); ok {
 			// Only a conversation its computer says is gone starts the thread over: one that can't be asked now is an
 			// error the owner is told, not a reason to lose the thread's history.
 			var res struct {
 				Session proto.Session `json:"session"`
 				OK      bool          `json:"ok"`
 			}
-			if err := s.call(ctx, d.ID, DeviceSessionGet, map[string]any{"session_id": t.SessionID}, &res); err != nil {
+			if err := s.call(ctx, d.ID, DeviceSessionGet, map[string]any{"session_id": sessionID}, &res); err != nil {
 				return resolvedTarget{}, err
 			}
 			if res.OK {
 				sess := res.Session
-				sess.SessionID, sess.MachineID = t.SessionID, d.ID
+				sess.SessionID, sess.MachineID = sessionID, d.ID
 				main := s.settings(ctx).Main
-				return resolvedTarget{machine: d.ID, machineName: d.Name, session: sess, label: conversationName(sess, main), main: t.SessionID == main}, nil
+				return resolvedTarget{machine: d.ID, machineName: d.Name, session: sess, label: conversationName(sess, main), main: sessionID == main}, nil
 			}
 		}
 	}
-	return s.resolveBotTarget(ctx, botTarget{Kind: targetPersona})
+	return s.newChannelTarget(ctx, binding.channel, m)
 }
 
 // forwardChannelMessage pins the destination and rendered input before any node
@@ -373,16 +386,25 @@ func (s *Service) prepareChannelTurn(ctx context.Context, binding threadBindingR
 		return nil, errors.New(i18n.T(s.botLang(ctx), "assistant-channels_plugin.mention_owner_required"))
 	}
 	caps := v.Capabilities.Normalized()
-	rt, err := s.channelRoute(ctx, binding, v)
+	rt, err := s.channelRoute(ctx, binding, v, m)
 	if err != nil {
 		return nil, err
 	}
 	hello := s.hello(ctx)
 	lang := i18n.Lang(hello.Locale)
-	in := prompts.ChannelMessage{Persona: true, Name: v.Name, Owner: strings.TrimSpace(hello.Owner), Plain: caps.Format == channel.FormatPlain,
-		Asks: caps.Asks != channel.AsksNone, ImagesOut: caps.ImagesOut, Public: v.Kind == channel.KindMention, Language: answerLanguage(hello.Locale),
-		Chat: m.Chat, Topic: m.Topic, Context: m.Context, Text: strings.TrimSpace(m.Text), Quote: m.Quote, Forward: m.Forward,
-		Unsupported: slices.Clone(m.Unsupported)}
+	// Files are offered where an answer's are read: in a private reply, from a conversation in the assistant directory (a
+	// new one starts there).
+	ext, root := m.PluginRunExt(v), s.channelLocalRoot(ctx, rt.machine)
+	local := caps.ImagesOut && channel.PrivateReply(ext) && root.Reads() && (rt.isNew || root.IsDir(rt.session.Cwd))
+	toneBlock, toneCard := s.tonecards().MentionBlock(ctx, v.Kind == channel.KindMention, v.ID, string(m.ChatKind), m.ChatID, m.ChatMembers)
+	in := prompts.ChannelMessage{Persona: true, Name: v.Name, Owner: strings.TrimSpace(hello.Owner), Assistant: hello.AssistantName, Plain: caps.Format == channel.FormatPlain,
+		Asks: caps.Asks != channel.AsksNone, ImagesOut: caps.ImagesOut, LocalImages: local, Public: v.Kind == channel.KindMention, Language: answerLanguage(hello.Locale),
+		Chat: m.Chat, Topic: m.Topic, Context: m.Context, Text: strings.TrimSpace(m.Text), Quote: m.Quote, Forward: m.Forward, Anchor: channelroute.AnchorID(id, m.ID),
+		Unsupported: slices.Clone(m.Unsupported), ToneCard: toneBlock}
+	if in.Public && !rt.isNew { // the main chat's card for the owner stays in its system layer: say it is not for this reply
+		_, owner, _ := s.toneSessionBlock(ctx, rt.machine, rt.session.SessionID, nil, false)
+		in.OwnerToneCard = owner != ""
+	}
 	var images []proto.Image
 	for _, img := range m.Images {
 		if len(images) >= channel.ImagesMost {
@@ -420,14 +442,20 @@ func (s *Service) prepareChannelTurn(ctx context.Context, binding threadBindingR
 		return nil, nil
 	}
 	text := prompts.RenderChannelMessage(in)
-	var ext map[string]string
-	if v.Kind == channel.KindMention {
-		ext = map[string]string{"chat": m.Chat, "thread": m.Topic, "public": "1"}
-	}
 	run := channel.Run{ID: id + "_" + m.ID, Channel: id, ReplyTo: m.ID, MachineID: rt.machine, TargetKind: channel.TargetConversation, Label: rt.label, Ext: ext,
-		Started: time.Now().UTC(), Probe: channel.Probe(in.Text, append(slices.Clone(in.Files), in.Forward, in.Quote)...)}
+		Started: time.Now().UTC(), Probe: channel.Probe(in.Text, append(slices.Clone(in.Files), in.Forward, in.Quote)...), ToneCard: toneCard}
 	if rt.isNew {
-		return &preparedChannelTurn{Run: run, Start: &channelFirstTurn{Text: text, Images: images, Main: rt.main, Public: v.Kind == channel.KindMention}}, nil
+		start := &channelFirstTurn{Text: text, Images: images, Main: rt.main, Public: v.Kind == channel.KindMention}
+		if !rt.main {
+			start.DefaultTags = m.DefaultTags
+			start.Pick = s.channelStartModel(ctx, id, rt.machine, strings.TrimSpace(m.Tier))
+		}
+		// larkx's /agent and self-mention share this one channel. Its separately opened, non-main conversations are
+		// the Lark /agent model purpose; an explicit target:main turn keeps the main chat's model (#25834).
+		if v.ID == "larkx" && !rt.main {
+			start.Purpose = models.PurposeLarkAgent
+		}
+		return &preparedChannelTurn{Run: run, Start: start}, nil
 	}
 	sid := rt.session.SessionID
 	run.SessionID = sid
@@ -445,7 +473,7 @@ func (s *Service) prepareChannelTurn(ctx context.Context, binding threadBindingR
 		return nil, errChannelAdmissionChanged
 	}
 	s.UserSpoke(ctx, SessionRef{MachineID: rt.machine, SessionID: sid}) // unarchived, and its title the user's to keep
-	params, err := s.SendParams(ctx, SendParams{MachineID: rt.machine, SessionID: sid, Params: p})
+	params, err := s.SendParams(ctx, SendParams{MachineID: rt.machine, SessionID: sid, Params: p, ChannelOwner: m.Owner == nil || *m.Owner})
 	if err != nil {
 		return nil, err
 	}
@@ -535,18 +563,17 @@ func (s *Service) uploadBytesInto(ctx context.Context, machine, name string, dat
 // textChannels are the connected IM plugin channels with their settings: what asks, pushes and the mirror go to.
 // Mention channels stay out of this proactive fan-out; only their own request/answer run uses the unified pipeline.
 func (s *Service) textChannels(ctx context.Context) []channel.View {
+	if err := s.ensureSettingsReadable(ctx); err != nil {
+		return nil
+	}
 	list, err := s.channelsNow(ctx)
 	if err != nil {
 		return nil
 	}
 	var out []channel.View
-	v2, err := s.integrationsV2On(ctx)
-	if err != nil {
-		return nil
-	}
 	for _, v := range list {
 		if v.Source == channel.SourcePlugin && v.Kind == channel.KindIM && v.State == channel.StateConnected {
-			out = append(out, s.filledChannel(ctx, v, v2))
+			out = append(out, s.filledChannel(ctx, v))
 		}
 	}
 	return out
@@ -564,12 +591,7 @@ func featureOn(v channel.View, id string) bool {
 // channelDrives: channel id drives this conversation — its target, or a run of it is on it.
 func (s *Service) channelDrives(ctx context.Context, id, machine, session string) bool {
 	for _, r := range s.channelRuns(id) {
-		if r.MachineID == machine && r.SessionID == session {
-			return true
-		}
-		// The hub's own approvals (mail_send) do not name the conversation: one on the assistant's machine while a
-		// run goes on is most likely that run's.
-		if session == "" && r.MachineID == machine {
+		if r.Drives(machine, session) {
 			return true
 		}
 	}
@@ -589,7 +611,7 @@ func (s *Service) channelInteraction(ix proto.Interaction) {
 	redacted, decided := false, false
 	redacts := func() bool { // decided once for every channel, and only when one needs it
 		if !decided {
-			redacted, decided = s.exitPolicy(ctx, interactionText(ix), ix.SessionID, s.ixSpace(ctx, ix)).Redact, true
+			redacted, decided = s.ixSensitive(ctx, ix), true
 		}
 		return redacted
 	}
@@ -645,12 +667,7 @@ func (s *Service) askInChannel(ctx context.Context, id string, ix proto.Interact
 	}
 	a := channel.NewAsk(id, ix, now)
 	text, answerable := channel.AskText(s.botLang(ctx), ix, a)
-	reply := ""
-	for _, r := range s.channelRuns(id) {
-		if r.MachineID == ix.MachineID && r.SessionID == ix.SessionID {
-			reply = r.ReplyTo
-		}
-	}
+	reply := channel.ApprovalReplyTo(s.channelRuns(id), ix.MachineID, ix.SessionID)
 	if err := s.channelSend(ctx, id, "ask:"+ix.ID, text, channel.OutAsk, reply); err != nil {
 		return // not asked there (nowhere to send to yet): the app has it
 	}
@@ -833,7 +850,7 @@ func (s *Service) channelAnswerAsk(ctx context.Context, binding threadBindingRef
 	if !a.CreatedAt.IsZero() {
 		expected = &a.CreatedAt
 	}
-	ok, err := s.resolveInteractionAt(ctx, id, a.ID, r, action, expected)
+	receipt, err := s.resolveInteractionAt(ctx, id, a.ID, r, action, expected)
 	sameOccurrence := func(x *channel.Ask) bool {
 		return x.ID == a.ID && x.CreatedAt.Equal(a.CreatedAt)
 	}
@@ -861,8 +878,8 @@ func (s *Service) channelAnswerAsk(ctx context.Context, binding threadBindingRef
 	switch {
 	case err != nil:
 		reply(i18n.T(l, "assistant-channels_plugin.answer_not_sent", i18n.Args{"error": clip(oneLine(err.Error()), 200)}))
-	case !ok:
-		reply(i18n.T(l, "assistant-channels_plugin.answered_elsewhere"))
+	case !receipt.OK:
+		reply(endedText(l, receipt.EndedKey(), "assistant-channels_plugin.answered_elsewhere"))
 	default:
 		reply(channel.Answered(l, r))
 	}
@@ -876,19 +893,18 @@ func (s *Service) channelAnswerAsk(ctx context.Context, binding threadBindingRef
 // hub handed over with that message or press there (the hub refuses one without it, or one of another channel):
 // false when it is no longer pending.
 func (s *Service) resolveInteraction(ctx context.Context, ch, id string, r proto.Resolution, action string) (bool, error) {
-	return s.resolveInteractionAt(ctx, ch, id, r, action, nil)
+	receipt, err := s.resolveInteractionAt(ctx, ch, id, r, action, nil)
+	return receipt.OK, err
 }
 
-func (s *Service) resolveInteractionAt(ctx context.Context, ch, id string, r proto.Resolution, action string, expected *time.Time) (bool, error) {
-	var res struct {
-		OK bool `json:"ok"`
-	}
+func (s *Service) resolveInteractionAt(ctx context.Context, ch, id string, r proto.Resolution, action string, expected *time.Time) (assistantwire.InteractionResolveReceipt, error) {
+	var res assistantwire.InteractionResolveReceipt
 	params := map[string]any{"interaction_id": id, "resolution": r, "action": action, "channel": ch}
 	if expected != nil {
 		params["created_at"] = expected.Format(time.RFC3339Nano)
 	}
 	err := s.appCall(ctx, AppInteractions, InteractionsResolve, params, &res)
-	return res.OK, err
+	return res, err
 }
 
 // clarifyInteraction sends a question through the channel's owner-action
@@ -929,6 +945,21 @@ func (s *Service) channelPush(machine, session, title, body string) {
 	_, _ = s.channelPushTo(context.Background(), machine, session, title, body, "", nil)
 }
 
+func (s *Service) channelsCopied(machine, session, title, body string) *pushgrade.CopyReport {
+	return s.channelsCopiedFor("", machine, session, title, body)
+}
+
+func (s *Service) channelsCopiedFor(notifID, machine, session, title, body string) *pushgrade.CopyReport {
+	report := pushgrade.NewCopyReport(2)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = s.feishuPushToldFor(ctx, notifID, machine, session, title, body, "", report)
+	}()
+	go func() { _, _ = s.channelPushTold(context.Background(), machine, session, title, body, "", nil, report) }()
+	return report
+}
+
 // channelPushTo is channelPush, each channel's send with its own channelSendTimeout from parent, for a push that may
 // be sent again when ref is set: it goes to every channel with ref and the channel's id (ref:id, which that channel
 // takes once: a program of several channels tells their copies apart), and to none that took is true of. It returns
@@ -939,24 +970,24 @@ func (s *Service) channelPushTo(parent context.Context, machine, session, title,
 }
 
 // channelPushTold is channelPushTo telling r which channels the push goes to and how each send went (notify_user's
-// answer, channels_copies.go).
+// answer, pushgrade/copies.go).
 func (s *Service) channelPushTold(parent context.Context, machine, session, title, body, ref string, took func(id string) bool,
-	r *copyReport) (map[string]error, error) {
+	r *pushgrade.CopyReport) (map[string]error, error) {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	if _, err := s.channelsNow(ctx); err != nil && !answered(err) {
-		r.going()
+		r.Going()
 		return nil, err
 	}
 	var to []string
-	var copies []pushCopy
+	var copies []pushgrade.Copy
 	for _, v := range s.textChannels(ctx) {
 		if v.Capabilities.Push && featureOn(v, channel.FeaturePushes) && (took == nil || !took(v.ID)) {
 			to = append(to, v.ID)
-			copies = append(copies, pushCopy{channel: v.ID, name: cmp.Or(v.Name, v.ID)})
+			copies = append(copies, pushgrade.Copy{Channel: v.ID, Name: cmp.Or(v.Name, v.ID)})
 		}
 	}
-	r.going(copies...)
+	r.Going(copies...)
 	text := strings.TrimSpace("🔔 " + title + "\n\n" + body)
 	var mu sync.Mutex
 	out := map[string]error{}
@@ -970,7 +1001,7 @@ func (s *Service) channelPushTold(parent context.Context, machine, session, titl
 		if err == nil {
 			s.markPushed(id, machine, session)
 		}
-		r.went(id, err)
+		r.Went(id, err)
 		mu.Lock()
 		out[id] = err
 		mu.Unlock()
@@ -1060,6 +1091,9 @@ func (s *Service) channelLastTurnOf(ctx context.Context, machine, session string
 	if err := s.call(ctx, machine, DeviceSessionItems, map[string]any{"session_id": session, "turns": 1, "lazy_images": true}, &res); err != nil {
 		return "", "", "", false
 	}
+	if channel.WatchedMirror(ctx, busTranscript{s: s, machine: machine, session: session}, res.Items, s.channelRuns(""), machine, session) {
+		return "", "", "", false
+	}
 	asked := ""
 	for _, it := range res.Items {
 		if it.Role == "user" && it.Kind == proto.KindText && asked == "" {
@@ -1088,7 +1122,7 @@ func (s *Service) isMainOn(ctx context.Context, machine, session string) bool {
 
 // taskOfConversation is the name of the scheduled task whose own conversation this is, or "".
 func (s *Service) taskOfConversation(ctx context.Context, machine, session string) string {
-	for _, t := range s.taskViews(ctx) {
+	for _, t := range s.schedule().TaskViews(ctx) {
 		if t.RunSessionID == session && t.RunMachineID == machine {
 			return t.Label
 		}

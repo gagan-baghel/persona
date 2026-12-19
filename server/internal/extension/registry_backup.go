@@ -20,6 +20,9 @@ import (
 // BackupsKept is how many snapshots of one extension's data are kept.
 const BackupsKept = 3
 
+// DataCacheDir is the top-level data entry reserved for rebuildable cache files and skipped by upgrade snapshots.
+const DataCacheDir = "cache"
+
 const backupSuffix = ".tar.gz"
 
 // StorageKeyOf is the stable key of extension id's directories and rows (its id when it is not installed).
@@ -45,9 +48,9 @@ func (r *Registry) Backups(id string) []string {
 	return out
 }
 
-// BackupData snapshots id's data directory (it is the data of version), keeps the newest BackupsKept and says where
-// the archive is and how many regular files it holds. Without a data directory there is nothing to keep: the path is
-// "" and there is no error. Nothing is left behind when it fails.
+// BackupData snapshots id's data directory for version, skipping DataCacheDir. It keeps the newest BackupsKept and
+// returns the archive path and its regular file count. Without a data directory it returns an empty path and no
+// error. Nothing is left behind when it fails.
 func (r *Registry) BackupData(id, version string) (path string, files int, err error) {
 	src := r.DataDir(id)
 	if info, err := os.Lstat(src); errors.Is(err, fs.ErrNotExist) {
@@ -90,9 +93,9 @@ func (r *Registry) pruneBackups(id string) {
 	}
 }
 
-// RestoreData puts id's data directory back as the archive at backup (one of BackupData's) has it. The directory is
-// replaced whole: what the newer version wrote goes. The program of id must not be running. An empty backup (there
-// was no data directory) removes the directory the newer version made.
+// RestoreData replaces id's data directory with the contents of backup, one of BackupData's archives. It tries to
+// carry over the current cache directory when the archive has no top-level cache entry. The program of id must be
+// stopped. An empty backup (there was no data directory) removes the directory the newer version made.
 func (r *Registry) RestoreData(id, backup string) error {
 	dst := r.DataDir(id)
 	parent := filepath.Dir(dst)
@@ -114,14 +117,38 @@ func (r *Registry) RestoreData(id, backup string) error {
 		return err
 	}
 	aside := staged + ".old"
-	if err := os.Rename(dst, aside); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	asideErr := os.Rename(dst, aside)
+	if asideErr != nil && !errors.Is(asideErr, fs.ErrNotExist) {
+		return asideErr
 	}
+	cacheMoved := asideErr == nil && moveDataCache(aside, staged)
 	if err := os.Rename(staged, dst); err != nil {
-		_ = os.Rename(aside, dst)
+		if cacheMoved {
+			moveDataCache(staged, aside)
+		}
+		if asideErr == nil {
+			return errors.Join(err, os.Rename(aside, dst))
+		}
 		return err
 	}
 	return os.RemoveAll(aside)
+}
+
+// moveDataCache carries over a real cache directory when the destination has no cache entry.
+func moveDataCache(from, to string) bool {
+	dst := filepath.Join(to, DataCacheDir)
+	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	if info, err := os.Lstat(from); err != nil || !info.IsDir() {
+		return false
+	}
+	src := filepath.Join(from, DataCacheDir)
+	if info, err := os.Lstat(src); err != nil || !info.IsDir() {
+		return false
+	}
+	// Cache is rebuildable. If this rename fails, continue with the data directory swap.
+	return os.Rename(src, dst) == nil
 }
 
 // safeVersion is version as part of a file name.
@@ -135,7 +162,7 @@ func safeVersion(v string) string {
 	}, v)
 }
 
-// writeTarGz writes the tree under root to w: directories, regular files and symbolic links (as links, not followed).
+// writeTarGz archives directories, regular files and symbolic links under root, excluding DataCacheDir at the top level.
 func writeTarGz(w io.Writer, root string) (files int, err error) {
 	gz := gzip.NewWriter(w)
 	tw := tar.NewWriter(gz)
@@ -146,6 +173,12 @@ func writeTarGz(w io.Writer, root string) (files int, err error) {
 		rel, err := filepath.Rel(root, path)
 		if err != nil || rel == "." {
 			return err
+		}
+		if rel == DataCacheDir {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		info, err := d.Info()
 		if err != nil {
@@ -196,8 +229,14 @@ func writeTarGz(w io.Writer, root string) (files int, err error) {
 	return files, err
 }
 
-// readTarGz unpacks the archive at path into the empty directory dst. Names that would leave dst are refused, and links
-// are made last, so that nothing is written through one.
+const (
+	backupMostBytes = 1 << 30 // unpacked backup byte cap (matching toolMostBytes)
+	backupMostFiles = 100000  // unpacked backup entry cap (matching toolMostFiles)
+)
+
+// readTarGz unpacks the archive at path into the empty directory dst. Names and symlink targets that would leave dst
+// are refused, extraction is bounded in bytes and entries, links are made last inside os.OpenRoot, and the gzip
+// CRC32/ISIZE trailer is verified before returning.
 func readTarGz(path, dst string) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -209,60 +248,123 @@ func readTarGz(path, dst string) error {
 		return err
 	}
 	defer gz.Close()
-	tr := tar.NewReader(gz)
-	type link struct{ at, to string }
+	b := &budget{maxBytes: backupMostBytes, maxFiles: backupMostFiles}
+	br := &boundedReader{r: gz, rem: tarStreamLimit(b)}
+	tr := tar.NewReader(br)
+	root, err := os.OpenRoot(dst)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	type link struct{ rel, to string }
 	var links []link
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
+			if br.exceeded {
+				return errStreamLimit
+			}
+			// tar.Reader stops at the two zero-block EOF marker before gzip.Reader hits EOF,
+			// so drain bounded trailing padding to force gzip CRC32/ISIZE trailer verification
+			// without allowing a post-EOF decompression bomb.
+			const maxTrailerPad = 1 << 20
+			n, derr := io.Copy(io.Discard, io.LimitReader(gz, maxTrailerPad+1))
+			if derr != nil {
+				return derr
+			}
+			if n > maxTrailerPad {
+				return errStreamLimit
+			}
+			if err := gz.Close(); err != nil {
+				return err
+			}
 			break
 		}
 		if err != nil {
+			if br.exceeded {
+				return errStreamLimit
+			}
 			return err
 		}
-		name := filepath.FromSlash(strings.TrimSuffix(hdr.Name, "/"))
-		if name == "" || !filepath.IsLocal(name) {
+		if hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeXHeader {
+			if err := b.take(hdr.Size); err != nil {
+				return err
+			}
+			continue
+		}
+		if strings.HasPrefix(hdr.Name, "/") {
 			return fmt.Errorf("backup entry %q leaves the data directory", hdr.Name)
 		}
-		at := filepath.Join(dst, name)
+		rel := strings.TrimSuffix(strings.TrimPrefix(hdr.Name, "./"), "/")
+		if !inside(rel) {
+			return fmt.Errorf("backup entry %q leaves the data directory", hdr.Name)
+		}
+		name := filepath.FromSlash(rel)
 		mode := fs.FileMode(hdr.Mode).Perm()
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(at, mode|0o700); err != nil {
+			if err := b.take(0); err != nil {
+				return err
+			}
+			if err := root.MkdirAll(name, mode|0o700); err != nil {
 				return err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
+			if err := b.take(hdr.Size); err != nil {
 				return err
 			}
-			out, err := os.OpenFile(at, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+			if dir := filepath.Dir(name); dir != "." {
+				if err := root.MkdirAll(dir, 0o700); err != nil {
+					return err
+				}
+			}
+			out, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 			if err != nil {
 				return err
 			}
-			_, err = io.Copy(out, tr)
+			n, err := io.Copy(out, io.LimitReader(tr, hdr.Size+1))
 			if cerr := out.Close(); err == nil {
 				err = cerr
 			}
 			if err != nil {
+				if br.exceeded {
+					return errStreamLimit
+				}
 				return err
 			}
+			if n != hdr.Size {
+				return fmt.Errorf("backup entry %q size mismatch", hdr.Name)
+			}
 		case tar.TypeSymlink:
-			links = append(links, link{at, hdr.Linkname})
+			if err := b.take(0); err != nil {
+				return err
+			}
+			if !linkInside(rel, hdr.Linkname) {
+				return fmt.Errorf("backup entry %q leaves the data directory", hdr.Name)
+			}
+			links = append(links, link{rel: name, to: hdr.Linkname})
 		default:
 			return fmt.Errorf("backup entry %q: unexpected type %c", hdr.Name, hdr.Typeflag)
 		}
 	}
 	for _, l := range links {
 		for _, other := range links { // a link under another link would be made through it
-			if strings.HasPrefix(l.at, other.at+string(filepath.Separator)) {
-				return fmt.Errorf("backup entry %q is under a link", l.at)
+			if strings.HasPrefix(l.rel, other.rel+string(filepath.Separator)) {
+				return fmt.Errorf("backup entry %q is under a link", l.rel)
 			}
 		}
-		if err := os.MkdirAll(filepath.Dir(l.at), 0o700); err != nil {
+		if dir := filepath.Dir(l.rel); dir != "." {
+			if err := root.MkdirAll(dir, 0o700); err != nil {
+				return err
+			}
+		}
+		if err := root.Symlink(l.to, l.rel); err != nil {
 			return err
 		}
-		if err := os.Symlink(l.to, l.at); err != nil {
-			return err
+	}
+	for _, l := range links {
+		if _, err := root.Stat(l.rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("backup entry %q leaves the data directory", filepath.ToSlash(l.rel))
 		}
 	}
 	return nil

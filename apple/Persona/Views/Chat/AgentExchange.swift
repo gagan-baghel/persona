@@ -1,3 +1,4 @@
+import PersonaKit
 import SwiftUI
 import PersonaWire
 
@@ -67,47 +68,36 @@ enum ChatNames {
     static let persona = "Persona"
 }
 
-/// Expand / Collapse under words that are folded: an exchange's (`ExchangeText`) and a long message's (`LineFold`).
+/// The shared fold (`DisclosureLabel`, 3.10.1) as the row under words that are folded: an exchange's (`ExchangeText`), a
+/// long message's (`LineFold`), your own long message's (`BubbleFold`), a pending card's (`CardFold`), a file list's.
 /// prefix: the accessibility identifiers, "<prefix>.expand" and "<prefix>.collapse".
+/// kind: its words, Show Full Text / Show Less unless the place folds a list (Show All N …).
 /// tint: the words' color (nil: the accent); a user bubble's link color in your own long message (`BubbleFold`).
-/// showMore: Show More / Show Less, the web's words for your own long message (#5676), whose row is the bubble's width
-/// and takes taps a space around it (the bubble's bottom padding), as a 44 pt target would.
-/// title: other words for it; a pending card's long command says Show All N Lines, as the chat's tool output does (`CardFold`).
+/// wide: the row is the width of what it folds (your own long message's bubble, #5676) and takes taps a space around it
+/// (the bubble's bottom padding), as a 44 pt target would.
+/// fullRow: the row itself is full width and 44 pt tall (inside card footers).
 struct FoldToggle: View {
     var open: Bool
     var prefix: String
+    var kind: DisclosureKind = .full
     var tint: Color? = nil
-    var showMore = false
-    /// When true, expands the tappable label itself to a full-width 44 pt row (e.g. inside card footers).
+    var wide = false
     var fullRow = false
-    var title: String? = nil
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: Theme.Space.xs) {
-                Text(words).lineLimit(1)
-                ThemedIcon(Theme.Icon.disclosure)
-                    .rotationEffect(.degrees(open ? -90 : 90))
-                    .accessibilityHidden(true)
-            }
-            .font(Theme.Font.captionStrong)
-            .foregroundStyle(tint ?? Theme.accent)
-            .padding(.horizontal, fullRow ? Theme.Space.s : Theme.Space.flush)
-            .frame(maxWidth: showMore || fullRow ? .infinity : nil, alignment: .leading)
-            .scaledFrame(minHeight: fullRow ? Theme.Size.tapTarget : nil)
-            // A bubble's Show More: the caption line and 16 pt around it, at least `Theme.Size.tapTarget` tall, with
-            // nothing laid out around it (what the bubble looks like stays as it is).
-            .contentShape(Rectangle().inset(by: showMore ? -Theme.Space.l : 0))
+            DisclosureLabel(kind: kind, open: open, tint: tint)
+                .padding(.horizontal, fullRow ? Theme.Space.s : Theme.Space.flush)
+                .frame(maxWidth: wide || fullRow ? .infinity : nil, alignment: .leading)
+                .scaledFrame(minHeight: fullRow ? Theme.Size.tapTarget : nil)
+                // A bubble's fold: the caption line and 16 pt around it, at least `Theme.Size.tapTarget` tall, with
+                // nothing laid out around it (what the bubble looks like stays as it is).
+                .contentShape(Rectangle().inset(by: wide ? -Theme.Space.l : 0))
         }
         .buttonStyle(.plain)
+        .accessibilityValue(open ? String(localized: "Expanded") : String(localized: "Collapsed [Readiness Card ee6046]"))
         .accessibilityIdentifier(prefix + (open ? ".collapse" : ".expand"))
-    }
-
-    private var words: String {
-        if let title { return title }
-        if showMore { return open ? String(localized: "Show Less [Bubble Fold]") : String(localized: "Show More [Bubble Fold]") }
-        return open ? String(localized: "Collapse") : String(localized: "Expand")
     }
 }
 
@@ -173,7 +163,7 @@ struct ExchangeText: View {
         memo(text) { raw in
             let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace,
                                                                   failurePolicy: .returnPartiallyParsedIfPossible)
-            var out = (try? AttributedString(markdown: withoutHeadingMarks(raw), options: options)) ?? AttributedString(raw)
+            var out = (try? AttributedString(markdown: SingleTildeEscape.apply(withoutHeadingMarks(raw)), options: options)) ?? AttributedString(raw)
             let plain = String(out.characters)
             guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return out }
             let ns = plain as NSString

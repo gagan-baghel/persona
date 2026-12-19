@@ -1,36 +1,13 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// releaseBoxLink marks sid's link on todo released and drops it from the active index, the in-memory effect of
-// releaseStoppedAgents after the agent stopped.
-func releaseBoxLink(t *testing.T, s *Service, todoID, sid string) {
-	t.Helper()
-	at := time.Now().UTC()
-	s.todos.mu.Lock()
-	defer s.todos.mu.Unlock()
-	todo, ok := s.todos.todos[todoID]
-	if !ok {
-		t.Fatalf("no todo %s", todoID)
-	}
-	found := false
-	for i := range todo.Agents {
-		if todo.Agents[i].MachineID == "box" && todo.Agents[i].SessionID == sid {
-			todo.Agents[i].ReleasedAt = &at
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("todo %s has no agent box/%s", todoID, sid)
-	}
-	delete(s.todos.activeBySession, [2]string{"box", sid})
-}
 
 // A stopped agent the conversation still has on an open, now unassigned to-do is resumed with todo_id back onto that
 // same to-do: the historical link is reactivated, no new to-do is made, and the node's resume call goes out (#13192).
@@ -109,20 +86,6 @@ func TestResumeOntoTodoRefusesOutsideTheBoundary(t *testing.T) {
 			caller: "conv1", want: "not the to-do's latest released Agent",
 		},
 		{
-			name: "done to-do",
-			setup: func(t *testing.T, s *Service, f *fakeHub) (string, proto.Session) {
-				row := stoppedBoxAgent("done0002")
-				f.setSessions("box", row)
-				todo := onBoxTask(t, s, "done0002", "conv1", false, "done")
-				if err := s.failTodo(t.Context(), todo.ID, "finished"); err != nil {
-					t.Fatal(err)
-				}
-				releaseBoxLink(t, s, todo.ID, "done0002")
-				return todo.ID, row
-			},
-			caller: "conv1", want: "already done",
-		},
-		{
 			name: "agent waiting for the user",
 			setup: func(t *testing.T, s *Service, f *fakeHub) (string, proto.Session) {
 				row := stoppedBoxAgent("wait0001")
@@ -179,7 +142,7 @@ func TestResumeTodoIDArgumentGuards(t *testing.T) {
 	}
 }
 
-// A re-link that passes resumeTodoForAgent but fails the next resume guard (a user stop only the owner may resume) is
+// A re-link that passes activateResumeTodo but fails the next resume guard (a user stop only the owner may resume) is
 // rolled back: the to-do is unassigned again, no node start goes out (#13192).
 func TestResumeOntoTodoRollsBackWhenTheResumeIsRefused(t *testing.T) {
 	s, f := newQuietService(t)

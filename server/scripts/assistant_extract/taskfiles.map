@@ -1,0 +1,76 @@
+# The task files' mappings (internal/assistant/task/taskfiles, #7891, #10511; docs/assistant/agent-work.md "Files a
+# task hands over"): the paths a task's Agent names in its final reply, their copies from the Agent's computer to the
+# computer of the conversation that hears of the task, what each task handed over so far, how a notice or a supervision
+# message lists them, and the turn's whole answer they are read from. task_files.go is in the to-do, task and
+# supervise shards that #19908 coordinates; the move was announced there 24 hours ahead. Replay it from server/ on the
+# commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set task_files.go -field zztaskfiles \
+#     -to internal/assistant/task/taskfiles \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/taskfiles.map rewrite
+# It runs without -tests: the root's task_files_test.go and task_cancel_untouched_test.go stay as they are and keep the
+# root's names, so no test-only name is exported by the tool.
+# The rewrite moves the file (git mv; the root then gets a new task_files.go, below), turns s.call and s.logf into the
+# base's Call and Logf and the Service methods below into Host methods, reads clip as textfmt.Clip and exports what the
+# rest of the package calls. Then the hand edits, which the move's commit lists:
+# - done.go, park_watch_route.go, quiet.go, supervise_accept_gaps.go, supervise_digest.go, supervise_events.go,
+#   supervise_review_next.go, task_cancel_untouched.go, tasks_follow.go and todos.go come back from the commit before
+#   the move (git checkout): they keep calling taskFilesNow, taskFilePaths, taskFilePrompts, taskReceiver,
+#   deliverTaskFiles, taskAnswer and lastTurnAnswer and naming taskFile, which stay in the root's new task_files.go,
+#   and todos.go keeps its taskFiles field of type taskFileBook, now an alias of the component's Book.
+# - The generated zztaskfiles_wire.go goes and becomes the root's task_files.go, so the root gains no file name: the
+#   alias taskFileBook; taskFile, now a type over the component's File with the methods local and prompt that
+#   task_files_test.go calls; taskFilesMost, which that test reads; the accessor s.taskFiles() (the component made on
+#   each use on &s.todos.taskFiles, so every use reads one book, on a Service a test builds as a literal too);
+#   taskFilesTask, which reads the four things the component takes of a Todo; the forwarders, with taskFilesOf and
+#   componentTaskFiles between the root's taskFile and the component's File; and the adapter taskFilesHost with the
+#   Service in a field.
+# - taskFile, a receipt's files (tasks_follow.go's receiptBody), moves under its name, with its fields, their order
+#   and their JSON tags unchanged, and the package names it File, an alias, for the root. Declared as an exported
+#   struct in taskfiles, an application package, it would be a new exported-field record for TestDomainLayers (the
+#   root keeps task_files.go, so git sees no rename to carry it along); declared in a contract package such as
+#   assistantwire, its Error field would be a new name for the wire types ratchet's bare-error count
+#   (scripts/ci/wire_types_ratchet.py). Under its own name the ratchet counts taskFile.Error once, as before the move.
+#   Its methods local and prompt become the functions Local and Prompt; taskFilesMost becomes Most.
+# - The Book holds its own lock and files: taskFilesNow and keepTaskFiles become the Book's Now and Keep, and the
+#   component's state is the Book the root hands to New (Component{host, book}), not a field of its own.
+# - Receiver, Deliver and copyTaskFiles take a Task (NewTask(id, origin, supervisor, quiet), unexported fields) instead
+#   of the root's Todo.
+# - The Host methods the tool writes over root types are narrowed: MachineHome answers the home of fleetMachine's
+#   machine ("" when there is none), MainConversation the settings' Main, Reporting whether reporterOf found a
+#   reporting conversation, and ReadFile readAttachment without its MIME type. The tool's host.go imported
+#   internal/assistant/task/platform; it is written by hand.
+# - taskfiles/host.go (the package doc, the layer, a Host that names the base's Call and Logf rather than embedding
+#   platform.Base, Task, NewTask, Component and New), the header comment's attachments.go (now
+#   internal/assistant/attachments) and the docs of the exported names.
+# - taskfiles/task_files_test.go (new) tests the component on a fake Host; taskfiles/rules_test.go runs the domain
+#   rules, as task/'s other packages do.
+#
+# What stays in the root, and why: task_files.go, the side described above, which keeps the file's name, so the text
+# that names it (todos.go, supervise_digest.go, quiet.go, docs/assistant/agent-work.md and others) stays valid; the
+# root's task_files_test.go and task_cancel_untouched_test.go, which run the task files through a whole Service. The
+# debt: the forwarders and taskFile under its root name, until the to-do and supervise files (#19908) call the
+# component themselves.
+
+# The Service members the component reaches through its Host (Call and Logf come from platform.map's base lines).
+host fleetMachine MachineHome
+host lastTurnItems LastTurnItems
+host readAttachment ReadFile
+host reporterOf Reporting
+host sameMachine SameMachine
+host settings MainConversation
+host uploadBytesInto UploadFile
+
+# Root objects: a shared package.
+ident clip textfmt.Clip github.com/nwverse/persona/server/internal/textfmt
+
+# The exported names of what the rest of the package uses.
+export taskFileBook Book
+export taskFilesMost Most
+export taskFilePaths Paths
+export taskFilePrompts Prompts
+export taskFilesNow Now
+export keepTaskFiles Keep
+export taskReceiver Receiver
+export deliverTaskFiles Deliver
+export taskAnswer Answer
+export lastTurnAnswer LastTurnAnswer

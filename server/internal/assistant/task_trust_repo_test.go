@@ -1,42 +1,18 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// repoMachine has the fake's machines answer worktree.status as a computer with two repositories: /code/app with its
-// worktrees under /wt/app, and /code/other with its worktrees under /wt/other. Any other folder is in no repository.
-// offline makes every machine unreachable while it is true.
-func repoMachine(f *fakeHub, offline *bool) {
-	f.answerNode("worktree.status", func(_ string, raw json.RawMessage) (any, error) {
-		if offline != nil && *offline {
-			return nil, apierr.ErrOffline
-		}
-		var in struct{ Cwd string }
-		_ = json.Unmarshal(raw, &in)
-		switch {
-		case in.Cwd == "/code/app" || in.Cwd == "/code/other":
-			return proto.WorktreeStatus{Path: in.Cwd, Branch: "main"}, nil
-		case strings.HasPrefix(in.Cwd, "/code/app/"): // a folder inside the main checkout
-			return proto.WorktreeStatus{Path: "/code/app", Branch: "main"}, nil
-		case strings.HasPrefix(in.Cwd, "/wt/app/"):
-			return proto.WorktreeStatus{Worktree: true, Path: in.Cwd, Root: "/code/app", Branch: "fix"}, nil
-		case strings.HasPrefix(in.Cwd, "/wt/other/"):
-			return proto.WorktreeStatus{Worktree: true, Path: in.Cwd, Root: "/code/other", Branch: "fix"}, nil
-		}
-		return proto.WorktreeStatus{}, nil
-	})
-}
 
 // resolvedTask is a task on box in cwd, with its repository as box says.
 func resolvedTask(s *Service, cwd string, readonly bool) PlanTask {
@@ -172,8 +148,6 @@ func TestTaskTrustUnresolvedRepositoryFallsBackToTheFolder(t *testing.T) {
 	}
 }
 
-var planIDPattern = regexp.MustCompile(`plan_[0-9a-f]+`)
-
 // End to end through task_plan and the card's remember box: the plan resolves each task's repository itself (what the
 // tool call says is ignored), Start keeps the repository's kind, and the next plan in another worktree of it starts at
 // once while one in another repository waits for Start. Start re-resolves after the card moved the task.
@@ -181,10 +155,12 @@ func TestTaskPlanRememberCoversTheRepositoryAcrossWorktrees(t *testing.T) {
 	ctx := context.Background()
 	st := &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}
 	s, f := newTaskServiceOn(t, st)
+	seedInteractiveTurn(t, s, f, s.mainMachine(ctx), "side1", "修登录崩溃")
 	repoMachine(f, nil)
 	plan := func(cwd string, extra map[string]any) string {
 		t.Helper()
-		task := map[string]any{"title": "修登录崩溃", "prompt": "修好并补测试", "machine": "box", "cwd": cwd,
+		// Each worktree's task is its own: one title for all of them would be one task planned again (#20861).
+		task := map[string]any{"title": "修登录崩溃 " + cwd, "prompt": "修好并补测试", "machine": "box", "cwd": cwd,
 			"permission": "bypassPermissions", "why": "这个仓库在 box 上"}
 		for k, v := range extra {
 			task[k] = v
@@ -244,7 +220,8 @@ func TestTaskPlanRememberCoversTheRepositoryAcrossWorktrees(t *testing.T) {
 // returns its id and what the tool said.
 func repoPlan(t *testing.T, s *Service, cwd string, extra map[string]any) (id, out string) {
 	t.Helper()
-	task := map[string]any{"title": "修登录崩溃", "prompt": "修好并补测试", "machine": "box", "cwd": cwd,
+	// Each worktree's task is its own: one title for all of them would be one task planned again (#20861).
+	task := map[string]any{"title": "修登录崩溃 " + cwd, "prompt": "修好并补测试", "machine": "box", "cwd": cwd,
 		"permission": "bypassPermissions", "why": "这个仓库在 box 上"}
 	for k, v := range extra {
 		task[k] = v
@@ -257,18 +234,13 @@ func repoPlan(t *testing.T, s *Service, cwd string, extra map[string]any) (id, o
 	return planIDPattern.FindString(out), out
 }
 
-func fakeStarts(f *fakeHub) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.starts)
-}
-
 // A plan made in repository A whose card picks an existing workspace in repository B: Start with "start these
 // directly" remembers B, the repository that runs, and saves it with the admitted cwd; A stays a kind that asks.
 func TestTaskTrustRemembersTheRepositoryOfTheExistingWorkspaceThatRuns(t *testing.T) {
 	ctx := context.Background()
 	st := &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}
 	s, f := newTaskServiceOn(t, st)
+	seedInteractiveTurn(t, s, f, s.mainMachine(ctx), "side1", "修登录崩溃")
 	repoMachine(f, nil)
 
 	id, out := repoPlan(t, s, "/wt/app/fix-a", nil)
@@ -282,7 +254,7 @@ func TestTaskTrustRemembersTheRepositoryOfTheExistingWorkspaceThatRuns(t *testin
 	if p.Tasks[0].Repo != "/code/other" {
 		t.Fatalf("Start named repository %q for a task that runs in /wt/other/fix-b", p.Tasks[0].Repo)
 	}
-	waitFor(t, "the task's agent", func() bool { return fakeStarts(f) == 1 })
+	waitFor(t, "the task's agent", func() bool { return startCount(f) == 1 })
 	if got := storedTrust(t, st.memStore); !slices.Equal(got, []string{"box|/code/other|edit"}) {
 		t.Fatalf("tasks.trust = %v, want only the repository that runs (/code/other)", got)
 	}
@@ -326,7 +298,7 @@ func TestTaskTrustRemembersTheRepositoryOfTheCheckoutMade(t *testing.T) {
 			if _, err := s.startPlan(ctx, id, nil, true); err != nil {
 				t.Fatal(err)
 			}
-			waitFor(t, "the task's agent", func() bool { return fakeStarts(f) == 1 })
+			waitFor(t, "the task's agent", func() bool { return startCount(f) == 1 })
 			if got := storedTrust(t, st.memStore); !slices.Equal(got, []string{tc.want}) {
 				t.Fatalf("tasks.trust = %v, want only %s", got, tc.want)
 			}

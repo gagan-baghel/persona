@@ -1,5 +1,3 @@
-# 内置 skill
+# Built-in skills
 
-每个子目录是一个随 personad 发布的 skill。只放 Persona 能再分发的（许可证允许、我们自己写的），并登记在 `embed.go` 的
-`Redistributable` 里（`TestBuiltinsAreRedistributable` 守着）。从别处拷来、不能再分发的（比如飞书网关的 skill）放用户自己的空间
-`~/.persona/skills/`（`docs/operations/hub-update.md`「Skills move out of the binary」），仓库里的副本在 `skills/`。
+Each subdirectory is a skill shipped with personad. Include only what Persona may redistribute (the license permits it, and we wrote it), and register it in `Redistributable` in `embed.go` (`TestBuiltinsAreRedistributable` enforces that). Skills copied from elsewhere that cannot be redistributed (for example a Lark gateway skill) live in the user's own space `~/.persona/skills/` (`docs/operations/hub-update.md`, "Skills move out of the binary"); the repository's copies are under `skills/`.

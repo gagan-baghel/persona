@@ -29,6 +29,37 @@ import (
 // how often the node looks. Tests shorten both.
 var workFirstWait, workFirstPoll = 10 * time.Second, 250 * time.Millisecond
 
+// cursorReadyWait bounds how long a Cursor start waits for its input box before typing the first message (tests
+// shorten it).
+var cursorReadyWait = 20 * time.Second
+
+// waitCursorReady waits until herdr no longer calls the new Cursor in pane unknown: it says idle once Cursor's input
+// box is up. herdr reports the agent about a second after its process shows, while Cursor is still drawing its
+// screen; a first message typed then stays in the box, never submitted (cursor-agent 2026.12.04, with or without
+// --trust or --force), and the check below cannot tell that draft from one the user is writing. Past cursorReadyWait
+// the message is typed anyway, as before.
+func (n *Node) waitCursorReady(ctx context.Context, pane string) {
+	deadline := time.Now().Add(cursorReadyWait)
+	for {
+		a, err := n.paneAgent(ctx, pane)
+		if err == nil && a.Agent == cursorAgent && a.AgentStatus != "" && a.AgentStatus != proto.StatusUnknown {
+			return
+		}
+		if errors.Is(err, host.ErrNoAgent) || err == nil && a.Agent != cursorAgent {
+			return // gone, or another agent: the first message's check says so
+		}
+		if time.Now().After(deadline) {
+			log.Printf("start in pane %s: Cursor not ready after %s, typing its first message anyway", pane, cursorReadyWait)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(workFirstPoll):
+		}
+	}
+}
+
 // workFirst is what the node saw of a typed first message.
 type workFirst int
 
@@ -43,7 +74,7 @@ const (
 // agent takes it (confirmWorkFirst). The start answers as before; messages sent to the session meanwhile wait for the
 // check (the typing lock, workAgentCalls), so one typed again cannot meet them. An error: the host refused the message.
 func (n *Node) workAgentFirst(ctx context.Context, pane, id, kind, prompt string) error {
-	unlock := n.typing.lock(id)
+	unlock := n.execution().Writes().Take(id)
 	since := time.Now()
 	if err := n.hostPrompt(ctx, pane, prompt); err != nil {
 		unlock()

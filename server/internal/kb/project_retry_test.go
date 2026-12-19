@@ -88,7 +88,7 @@ func TestRefreshProjectsForgetsProjectsNoLongerDirty(t *testing.T) {
 	dirtyProject(t, e, "a")
 	e.RefreshProjects(ctx, 3)
 	p, _ := e.Store.Project("a")
-	p.Dirty = false
+	p.Status = "merged" // a write cannot clear the mark itself: only a rewrite does (edit.go putEntity)
 	if err := e.Store.PutProject(p); err != nil {
 		t.Fatal(err)
 	}

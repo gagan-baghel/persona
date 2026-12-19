@@ -41,10 +41,14 @@ final class LaunchOntoChatListTests: XCTestCase {
         return app
     }
 
+    /// A back swipe from the leading edge to `to` of the width, at 100 points a second and held there before the finger
+    /// lifts, as a person drags and lets go. Not the named `.slow` speed: on the iOS 27 simulator a `.slow` drag let go
+    /// at 40%, or even 25%, was taken as a flick and the pop went through (#21433). At an explicit 100 or 50 points a
+    /// second the same 40% swipe was let go and the chat stayed.
     @MainActor private func swipe(_ app: XCUIApplication, to: CGFloat) {
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.5))
         start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.5)),
-                    withVelocity: .slow, thenHoldForDuration: 0.05)
+                    withVelocity: XCUIGestureVelocity(100), thenHoldForDuration: 0.6)
     }
 
     private func keep(_ shot: XCUIScreenshot, _ name: String) {

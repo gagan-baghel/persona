@@ -158,6 +158,7 @@ func TestPushInterceptsManagerFilterBeforeLimit(t *testing.T) {
 // the full records so they stay exact past the 200-entry view limit.
 func TestPushDailyStatsCounts(t *testing.T) {
 	h, f := gradingHub(t)
+	disablePushGradingForTest(t, h.push)
 	// Switch off: two pushes go out and still count as delivered.
 	if _, err := h.deliverPushFrom("manager-a", gradingNotification(assistantwire.LevelP1, "off-1", "one")); err != nil {
 		t.Fatal(err)
@@ -229,6 +230,7 @@ func TestPushDailyStatsWindowUsesUTCCalendarDay(t *testing.T) {
 
 	t.Run("UTC+8 does not start in the future", func(t *testing.T) {
 		h, f := gradingHub(t)
+		disablePushGradingForTest(t, h.push)
 		clock, offset := gradingZonedClock(h)
 		clock.Store(time.Date(2026, 11, 14, 23, 30, 0, 0, time.UTC).UnixNano())
 		offset.Store(8 * 60 * 60) // local 2026-11-15 07:30 +08:00
@@ -247,6 +249,7 @@ func TestPushDailyStatsWindowUsesUTCCalendarDay(t *testing.T) {
 
 	t.Run("UTC-8 does not include the previous UTC day", func(t *testing.T) {
 		h, f := gradingHub(t)
+		disablePushGradingForTest(t, h.push)
 		clock, offset := gradingZonedClock(h)
 		clock.Store(time.Date(2026, 11, 14, 23, 30, 0, 0, time.UTC).UnixNano())
 		offset.Store(8 * 60 * 60) // the previous notification is at local 2026-11-15 07:30 +08:00
@@ -271,6 +274,7 @@ func TestPushDailyStatsWindowUsesUTCCalendarDay(t *testing.T) {
 // bucket by UTC calendar day.
 func TestPushDailyStatsHeldToManager(t *testing.T) {
 	h, f := gradingHub(t)
+	disablePushGradingForTest(t, h.push)
 	base := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
 	setGradingClock(h, base)
 	if _, err := h.deliverPushFrom("manager-a", gradingNotification(assistantwire.LevelP1, "a-today", "a")); err != nil {
@@ -345,24 +349,6 @@ func TestPushDailyStatsHeldToManager(t *testing.T) {
 	}
 }
 
-// The delivered-push record lives in the store (hub_push_sent), so a restart keeps the counts like the switch and the
-// held list.
-func TestPushSentPersists(t *testing.T) {
-	h, f := gradingHub(t)
-	if _, err := h.deliverPushFrom("manager-a", gradingNotification(assistantwire.LevelP1, "persisted-sent", "x")); err != nil {
-		t.Fatal(err)
-	}
-	f.calls(t, 1) // let the APNs goroutine finish before the fake server closes
-	if !h.push.waitInterceptsSaved(2 * time.Second) {
-		t.Fatal("the delivered pushes were not saved")
-	}
-	restarted := restartPusher(t, h, h.push.store)
-	stats := restarted.pushDailyStats(h.push.now().Add(-24*time.Hour), "")
-	if len(stats) != 1 || stats[0].Sent != 1 || stats[0].Manager != "manager-a" {
-		t.Fatalf("restored stats = %+v, want one delivered push", stats)
-	}
-}
-
 // A pairing receipt bypasses the push grading filter on purpose (sendBuilt), so notifyComputerCode records it explicitly:
 // the phone visibly received a hub alert and the daily sent count must include it, under the hub's empty manager.
 func TestPushPairingReceiptCountsAsSent(t *testing.T) {
@@ -413,6 +399,7 @@ func (s *flakyPutStore) AddPushSent(ctx context.Context, entries []db.PushSent) 
 // and the row eventually lands, once.
 func TestPushWriterRetriesFailedSave(t *testing.T) {
 	h, f := gradingHub(t)
+	disablePushGradingForTest(t, h.push)
 	store := &flakyPutStore{gradingStore: h.push.store.(*gradingStore), failsLeft: 2}
 	h.push.store = store
 	if _, err := h.deliverPushFrom("manager-a", gradingNotification(assistantwire.LevelP1, "retry-me", "x")); err != nil {

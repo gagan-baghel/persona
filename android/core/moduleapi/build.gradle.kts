@@ -13,5 +13,6 @@ dependencies {
     api(project(":core:contracts"))
     api(libs.okhttp)
     api(libs.coroutines.core)
+    implementation(libs.androidx.lifecycle.compose)
     testImplementation(libs.junit)
 }

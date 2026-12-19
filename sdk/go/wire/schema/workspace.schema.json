@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "workspace.schema.json",
+  "title": "Scoped Workspace Collaboration",
+  "description": "Shared declarations and opening intents. No declaration, intent or reference grants access or starts a conversation.",
+  "$defs": {
+    "ConversationScopeID": {"type": "string", "x-id": "ConversationScopeID", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"},
+    "WorkspaceUIID": {"type": "string", "x-id": "WorkspaceUIID", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"},
+    "WorkspacePromptID": {"type": "string", "x-id": "WorkspacePromptID", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"},
+    "WorkspaceObjectRef": {
+      "description": "A stable opaque lookup key within the installation and scope. Never encode private content, names or credentials. Possession is not authorization.",
+      "type": "string", "x-id": "WorkspaceObjectRef", "pattern": "^obj_[0-9a-f]{4,64}$"
+    },
+    "WorkspaceContextRef": {
+      "description": "An expiring, immutable focus for one interaction on this object. Never a conversation key, instruction or credential.",
+      "type": "string", "x-id": "WorkspaceContextRef", "pattern": "^ctx_[0-9a-f]{4,64}$"
+    },
+    "WorkspaceOperation": {"type": "string", "x-enum": "closed", "enum": ["read", "propose_update"]},
+    "WorkspacePresentation": {"type": "string", "x-enum": "closed", "enum": ["adaptive", "panel", "sheet", "page"]},
+    "ConversationScope": {
+      "description": "An extension-local object type, its enabled UI contributions, optional quick prompts and maximum capabilities. The host may permit less.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ConversationScopeID"},
+        "ui": {"type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": {"$ref": "#/$defs/WorkspaceUIID"}},
+        "prompts": {"type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": {"$ref": "#/$defs/WorkspacePromptID"}},
+        "operations": {"type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": {"$ref": "#/$defs/WorkspaceOperation"}}
+      },
+      "required": ["id", "ui", "operations"]
+    },
+    "ConversationIntent": {
+      "description": "Ask the host to open an object. The host chooses presentation. A quick prompt suggests an editable draft, never a send.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "#/$defs/ConversationScopeID"},
+        "object_ref": {"$ref": "#/$defs/WorkspaceObjectRef"},
+        "context_ref": {"$ref": "#/$defs/WorkspaceContextRef"},
+        "prompt_id": {"$ref": "#/$defs/WorkspacePromptID"},
+        "presentation": {"$ref": "#/$defs/WorkspacePresentation"}
+      },
+      "required": ["scope", "object_ref"]
+    }
+  }
+}

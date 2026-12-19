@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -12,18 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// ownerSend is what the hub does with the owner's message to conversation id: UserSpoke, then SendParams.
-func ownerSend(t *testing.T, s *Service, id, text string) map[string]any {
-	t.Helper()
-	ctx := context.Background()
-	s.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: id})
-	params, err := s.SendParams(ctx, SendParams{MachineID: "server", SessionID: id, Params: map[string]any{"text": text}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return params
-}
-
 // seeStatus is the node's list showing conversation id in status.
 func seeStatus(s *Service, f *fakeHub, id, status string) {
 	row := proto.Session{SessionID: id, Assistant: true, Status: status}
@@ -33,14 +23,7 @@ func seeStatus(s *Service, f *fakeHub, id, status string) {
 }
 
 // ageRound makes conversation id's mark by older.
-func ageRound(s *Service, id string, by time.Duration) {
-	b := &s.preempt
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	m := b.rounds[id]
-	m.at = m.at.Add(-by)
-	b.rounds[id] = m
-}
+func ageRound(s *Service, id string, by time.Duration) { s.preempt.Age(id, by) }
 
 // scheduled is a scheduled follow-up's assistant.send to conversation id.
 func scheduled(t *testing.T, s *Service, id string) {
@@ -61,35 +44,6 @@ func preemptService(t *testing.T) (*Service, *fakeHub, string) {
 	}
 	seeStatus(s, f, sess.SessionID, proto.StatusIdle)
 	return s, f, sess.SessionID
-}
-
-// Which messages start a round the owner did not start (#4926).
-func TestBackgroundRoundKind(t *testing.T) {
-	notice := prompts.RenderTaskNotice(prompts.TaskNotice{Title: "Build", Machine: "server", State: "done", Text: "Built."})
-	wake := prompts.RenderAgentWake(prompts.AgentWake{Attempt: 1, Wait: "the build"})
-	limit := prompts.RenderAgentLimitContinue("")
-	fallback := prompts.RenderLimitFallbackContinue("English")
-	for _, tt := range []struct {
-		name, text string
-		source     *proto.MessageSource
-		want       string
-	}{
-		{"the owner's words", "what is the weather", nil, ""},
-		{"supervision", "check", &proto.MessageSource{Kind: proto.SourceSupervision}, proto.SourceSupervision},
-		{"another conversation", "hello", &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "c2"}, proto.SourceConversation},
-		{"scheduled task", "run", &proto.MessageSource{Kind: proto.SourcePatrol}, proto.SourcePatrol},
-		{"follow-up", "look again", &proto.MessageSource{Kind: proto.SourceFollowup}, proto.SourceFollowup},
-		{"task notice", notice, nil, roundNotice},
-		{"meeting batch", "words", &proto.MessageSource{Kind: proto.SourceMeeting}, ""},
-		// Persona going on with the owner's own work is no background round.
-		{"usage limit reset", limit, prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: limit}), ""},
-		{"wake", wake, prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: wake}), ""},
-		{"backup launcher", fallback, prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: fallback}), ""},
-	} {
-		if got := backgroundRoundKind(tt.text, tt.source); got != tt.want {
-			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
-		}
-	}
 }
 
 // The owner's message to a conversation on a round they did not start carries interject_background with the setting
@@ -243,7 +197,7 @@ func TestViewActionPreemptsBackgroundRound(t *testing.T) {
 		t.Fatal(err)
 	}
 	seeStatus(s, f, main, proto.StatusWorking)
-	params, err := s.viewActionParams(ctx, action)
+	params, err := s.viewsComp().ViewActionParams(ctx, action)
 	if err != nil || params["interject_background"] != true {
 		t.Fatalf("a view action in a background round: %v %v", params, err)
 	}
@@ -251,7 +205,7 @@ func TestViewActionPreemptsBackgroundRound(t *testing.T) {
 		t.Fatal("the owner acted and the conversation's pushes are still held")
 	}
 	seeStatus(s, f, main, proto.StatusIdle)
-	if params, err = s.viewActionParams(ctx, action); err != nil || params["interject_background"] != nil {
+	if params, err = s.viewsComp().ViewActionParams(ctx, action); err != nil || params["interject_background"] != nil {
 		t.Fatalf("a view action starting the owner's round: %v %v", params, err)
 	}
 	seeStatus(s, f, main, proto.StatusWorking)

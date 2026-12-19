@@ -28,7 +28,7 @@ class HubFailure(
     override val code: String? = null,
     val retryable: Boolean = true,
     override val delivered: String? = null,
-    val retryAfterSeconds: Long? = null,
+    override val retryAfterSeconds: Long? = null,
     cause: Throwable? = null,
     /** The input the hub refused (`field` of its error body) and its reason (`message`), when it names one. */
     val field: String? = null,
@@ -39,7 +39,7 @@ class HubFailure(
     val original: String? = null,
     val requestId: String? = null,
     /** Blocking terminal dialog title reported by the node or hub on a `dialog_open` refusal. */
-    val dialog: String? = null,
+    override val dialog: String? = null,
     /** Localized plain-language explanation written by the hub naming the computer, cause, and remedy. */
     val userMessage: String? = null,
     /** Target computer display name reported by the hub error body, when known. */
@@ -47,7 +47,13 @@ class HubFailure(
     override val todoId: String? = null,
     override val todoTitle: String? = null,
     override val todoUrl: String? = null,
+    override val recorded: Boolean = false,
+    /** Target Agent computer reported on a terminal refusal, when known. */
+    override val machineId: String? = null,
+    /** Target Agent session reported on a terminal refusal, when known. */
+    override val sessionId: String? = null,
 ) : IOException(message, cause), persona.core.contracts.api.HubCodedFailure {
+    override val rawBody: String? get() = body
     companion object {
         fun from(error: Throwable): HubFailure {
             if (error is HubFailure) return error
@@ -97,7 +103,8 @@ class HubFailure(
                 // (#4692). A 403 without a code (an old hub) still ends the pairing.
                 response.code == 403 && code != null -> HubError.Server
                 response.code == 401 || response.code == 403 -> HubError.PairingExpired
-                code == "incompatible" -> HubError.Incompatible
+                code == "incompatible" || code == persona.core.contracts.api.HubCompat.CodeAppTooOld ||
+                    code == persona.core.contracts.api.HubCompat.CodeHubTooOld -> HubError.Incompatible
                 response.code == 429 -> HubError.RateLimited
                 else -> HubError.Server
             }
@@ -107,10 +114,13 @@ class HubFailure(
                 kind, body?.error ?: "HTTP ${response.code}", response.code, code,
                 retryable = !terminal && (body?.retryable ?: (response.code >= 500 || response.code in setOf(408, 429))),
                 delivered = body?.delivered,
+                recorded = body?.recorded == true,
                 retryAfterSeconds = response.header("Retry-After")?.toLongOrNull()?.coerceAtLeast(0),
                 field = body?.field, detail = body?.message, body = raw, original = body?.detail,
                 requestId = response.header("X-Request-Id"),
                 dialog = body?.dialog?.trim()?.takeIf { it.isNotEmpty() },
+                machineId = body?.machineId?.trim()?.takeIf { it.isNotEmpty() },
+                sessionId = body?.sessionId?.trim()?.takeIf { it.isNotEmpty() },
                 userMessage = body?.userMessage?.trim()?.takeIf { it.isNotEmpty() },
                 machineName = body?.machineName?.trim()?.takeIf { it.isNotEmpty() },
                 todoId = body?.todoId?.trim()?.takeIf { it.isNotEmpty() },

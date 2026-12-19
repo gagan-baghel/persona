@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -158,7 +159,7 @@ func (s *Service) putSpaceRecording(ctx context.Context, rawID string, u recordi
 		return "", "", err
 	}
 	// One the knowledge base holds stays there (a later upload naming a track would make a second copy of it).
-	if e, err := s.kbGet(ctx); err == nil && e.HoldsRecording(id) {
+	if e, err := s.knowledge.Get(ctx); err == nil && e.HoldsRecording(id) {
 		return "", "", errSpaceRecordingInKB
 	}
 	st, ok := s.spaceRecordingStore()
@@ -314,8 +315,9 @@ func (s *Service) spaceRecordingsSweep(ctx context.Context) {
 	}
 }
 
-// codeRecordingDeleted: the recording was deleted here; the phone drops it instead of uploading it again.
-const codeRecordingDeleted = "recording_deleted"
+// codeRecordingDeleted: the recording was deleted here; the phone drops it instead of uploading it again (the
+// knowledge base's recording routes answer it too).
+const codeRecordingDeleted = knowledge.CodeRecordingDeleted
 
 // writeSpaceRecordingError answers an error of putSpaceRecording or deleteSpaceRecording.
 func writeSpaceRecordingError(w http.ResponseWriter, err error) {

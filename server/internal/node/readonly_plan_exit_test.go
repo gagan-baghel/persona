@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -21,7 +22,7 @@ func TestReadonlyPlanExitDenialKeepsClaudeReadOnly(t *testing.T) {
 		return proto.Resolution{Approve: &approve, Feedback: "This task is read-only. Return findings to your supervisor."}
 	}
 	out, _ := runPermissionHook(t, n, hookInput{HookEventName: "PermissionRequest", SessionID: decidedSession,
-		PermissionMode: "plan", ToolName: "ExitPlanMode", ToolInput: json.RawMessage(`{"plan":"Inspection complete."}`)})
+		PermissionMode: "plan", ToolName: "ExitPlanMode", ToolInput: hookwire.Payload(`{"plan":"Inspection complete."}`)})
 	raw, err := json.Marshal(out)
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +55,7 @@ func TestReadonlyReportAllowKeepsClaudeReadOnly(t *testing.T) {
 	}
 	args := json.RawMessage(`{"kind":"done","text":"Inspection complete."}`)
 	out, _ := runPermissionHook(t, n, hookInput{HookEventName: "PermissionRequest", SessionID: decidedSession,
-		PermissionMode: "plan", ToolName: "mcp__persona__report_to_supervisor", ToolInput: args})
+		PermissionMode: "plan", ToolName: "mcp__persona__report_to_supervisor", ToolInput: hookwire.Payload(args)})
 	raw, err := json.Marshal(out)
 	if err != nil {
 		t.Fatal(err)

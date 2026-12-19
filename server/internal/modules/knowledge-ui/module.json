@@ -1,8 +1,0 @@
-{
-  "$schema": "../../../../schema/module.schema.json",
-  "id": "knowledge-ui",
-  "api": 1,
-  "origin": "builtin",
-  "title": "Knowledge pages",
-  "feature": "module.knowledge-ui"
-}

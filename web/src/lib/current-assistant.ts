@@ -1,18 +1,15 @@
-// What the pages show once there are several assistants (docs/assistant/managers.md "Clients"): only the current one's
-// computers, agents, cards, inbox items and to-dos. The hub's lists stay whole (every item carries its `manager`), so a
-// link to another assistant's item still opens it; the pages filter what they list. With one assistant nothing is
-// filtered: an item without `manager`, or of a manager the roster doesn't know, is the default's (ownerIn).
+// What the pages show (docs/assistant/managers.md "Clients"). Computers and Agents use the visible roster. Merged data
+// such as Inbox items and to-dos can still belong to a hidden assistant, so those lists use the installed roster.
+// Links can open another assistant's item. An unstamped or unknown owner belongs to the default (ownerIn).
 import { useMemo } from "react";
 import { useChosenManager, useShownManager } from "./manager-choice";
-import { installedManagers, managerOf, multiManager, ownerIn, useRoster, type Manager, type ManagerList } from "./managers";
-import { useHideAgentIntroducedUnread } from "./agents-display";
-import { directoryVisibleCards, stateCounts, useAgentListStatus, useAgentSessions, useCounts, useFullAgentSessions, useServerAgentsBadge, type AgentList } from "./sessions";
+import { installedManagers, managerOf, multiManager, ownerIn, switcherShowsSeveral, useRoster, type Manager, type ManagerList } from "./managers";
+import { directoryVisibleCards, useAgentListStatus, useAgentSessions, useCounts, useFullAgentSessions, type AgentList } from "./sessions";
 import { useStore } from "./store";
-import { userCards } from "./supervisor-held";
 import type { Session } from "./types";
 
 export interface Scope {
-  /** More than one assistant is installed: the pages filter. */
+  /** Whether this list needs to be scoped to the current assistant. */
   several: boolean;
   /** The current assistant's id. */
   id: string;
@@ -22,32 +19,40 @@ export interface Scope {
   has: (manager: string | undefined) => boolean;
 }
 
+type ScopeMode = "visible" | "installed";
+
+function severalForScope(list: ManagerList | null, current: string, mode: ScopeMode): list is ManagerList {
+  // Settings can pick a non-default assistant directly, including the hidden built-in.
+  if (mode === "installed" || (list && current !== list.default)) return multiManager(list);
+  return switcherShowsSeveral(list);
+}
+
 /** The scope for roster and the current assistant. `picked`: the pick this browser kept, which counts before the roster
  *  is read (a reload): the pages list its things only, rather than every assistant's until the roster comes. */
-export function scopeOf(list: ManagerList | null, current: string, picked: string | null = null): Scope {
+export function scopeOf(list: ManagerList | null, current: string, picked: string | null = null, mode: ScopeMode = "visible"): Scope {
   if (!list && picked) return { several: true, id: picked, manager: null, has: (m) => m === picked };
-  if (!multiManager(list)) return { several: false, id: current, manager: null, has: () => true };
+  if (!severalForScope(list, current, mode)) return { several: false, id: current, manager: null, has: () => true };
   return { several: true, id: current, manager: managerOf(list, current), has: (m) => ownerIn(list, m) === current };
 }
 
 /** What a scope depends on: whether there are several assistants, the current one, the installed ones and the default
  *  (and the current one's name and state, which the inbox's dialogs show). A roster read again with only a count
  *  changed (`inbox_needs_you`, every `managers` push) keeps the scope, so the filtered lists stay the same arrays. */
-export function scopeKey(list: ManagerList | null, current: string, picked: string | null = null): string {
+export function scopeKey(list: ManagerList | null, current: string, picked: string | null = null, mode: ScopeMode = "visible"): string {
   if (!list) return picked ? `pick|${picked}` : `one|${current}`;
-  if (!multiManager(list)) return `one|${current}`;
+  if (!severalForScope(list, current, mode)) return `one|${current}`;
   const me = managerOf(list, current);
   return JSON.stringify(["several", current, installedManagers(list).map((m) => m.id), list.default, me?.name, me?.online]);
 }
 
 /** The current assistant's scope; the same object while scopeKey stays. */
-export function useScope(): Scope {
+export function useScope(mode: ScopeMode = "visible"): Scope {
   const roster = useRoster();
   const current = useShownManager();
   const picked = useChosenManager();
-  const key = scopeKey(roster, current, picked);
+  const key = scopeKey(roster, current, picked, mode);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the key is what the scope depends on
-  return useMemo(() => scopeOf(roster, current, picked), [key]);
+  return useMemo(() => scopeOf(roster, current, picked, mode), [key]);
 }
 
 /** `items` of the current assistant (by each one's `manager`); the same array with one assistant. */
@@ -56,8 +61,8 @@ export function scoped<T extends { manager?: string }>(items: T[], scope: Scope)
 }
 
 /** A list read from the store, of the current assistant only. */
-export function useScoped<T extends { manager?: string }>(items: T[]): T[] {
-  const scope = useScope();
+export function useScoped<T extends { manager?: string }>(items: T[], mode?: ScopeMode): T[] {
+  const scope = useScope(mode);
   return useMemo(() => scoped(items, scope), [items, scope]);
 }
 
@@ -68,12 +73,12 @@ export function useScopedMachines() {
 
 /** The current assistant's to-dos. */
 export function useScopedTodos() {
-  return useScoped(useStore((s) => s.todos));
+  return useScoped(useStore((s) => s.todos), "installed");
 }
 
 /** The current assistant's authoritative pending cards. Conversation views read the store directly so they can show copies. */
 export function useScopedInteractions() {
-  return useScoped(useStore((s) => directoryVisibleCards(s.interactions)));
+  return useScoped(useStore((s) => directoryVisibleCards(s.interactions)), "installed");
 }
 
 /** The agents the pages list: the current assistant's with several (from the complete list: the hub's first page
@@ -85,24 +90,13 @@ export function useScopedAgentSessions(): Session[] {
   return useMemo(() => (scope.several ? scoped(sessions, scope) : page), [scope, sessions, page]);
 }
 
-/** useCounts for the current assistant: its agents by state, and its pending cards. */
+/** Navigation's Agents badge for the current assistant. */
 export function useScopedCounts(): ReturnType<typeof useCounts> {
-  const scope = useScope();
-  const whole = useCounts();
-  const { sessions } = useFullAgentSessions(scope.several);
-  const allInteractions = useStore((s) => s.interactions);
-  const grading = useStore((s) => s.pushGrading);
-  const hideAgentIntroducedUnread = useHideAgentIntroducedUnread();
-  const interactions = userCards(useScopedInteractions()).length;
-  const serverBadge = useServerAgentsBadge(scope.id);
-  return useMemo(() => {
-    if (!scope.several) return whole;
-    const local = { ...stateCounts(scoped(sessions, scope), allInteractions, grading, hideAgentIntroducedUnread), interactions, quietCounted: false };
-    return serverBadge === undefined ? local : { ...local, needs: serverBadge, badge: serverBadge };
-  }, [scope, sessions, allInteractions, grading, hideAgentIntroducedUnread, interactions, whole, serverBadge]);
+  const scope = useScope("installed");
+  return useCounts(scope.several ? scope : undefined);
 }
 
-/** Whether the agents useScopedAgentSessions and useScopedCounts give are known, from where they come: with several
+/** Whether the rows from useScopedAgentSessions are known, from where they come: with several
  *  assistants the complete list ("loading" until it is read, "failed" while its read has failed, its `error`; it is read
  *  again every few seconds, and retryAgentList reads it at once, loading until the answer), else the Agents list's pages
  *  (useAgentListStatus). `whole`: they are every agent, so a page can count them by computer. */

@@ -54,6 +54,45 @@ export interface DesktopIslandState {
   readonly summary: string;
 }
 
+/** A call going on in the page (#21379): who it is with, in the user's language, and whether its microphone is off. */
+export interface DesktopLiveCall {
+  readonly name: string;
+  readonly muted: boolean;
+  /** When it started (epoch ms), for the island's clock (#21418); absent from pages before it. */
+  readonly since?: number;
+}
+
+/** A meeting the page records (#21379): its name and whether it is paused. */
+export interface DesktopLiveRecording {
+  readonly name: string;
+  readonly paused: boolean;
+}
+
+/** What the page keeps live and what it can start (#21379, docs/desktop/desktop.md "Calls and meetings"): the shell
+ *  keeps the computer awake while a call or a recording is live, offers their actions in the tray and asks before
+ *  quitting. `offers`: the tray's Call Persona and Start Meeting, while the page can act on them. */
+export interface DesktopLive {
+  readonly call?: DesktopLiveCall;
+  readonly recording?: DesktopLiveRecording;
+  readonly offers: { readonly call: boolean; readonly meeting: boolean };
+}
+
+/** A tray entry the page acts on. */
+export type DesktopLiveAction = "call" | "start-meeting" | "mute" | "unmute" | "hang-up" | "stop-recording" | "pause-recording" | "resume-recording";
+
+/** A call ringing in the page (#21403): its id, what the notification says and its buttons' words, in the user's
+ *  language. */
+export interface DesktopRing {
+  readonly id: string;
+  readonly title: string;
+  readonly body: string;
+  readonly answer: string;
+  readonly decline: string;
+}
+
+/** What the person did with a ringing call's notification: its Answer or Decline, or a click on it (open). */
+export type DesktopRingAction = "answer" | "decline" | "open";
+
 /** Window frame state for the macOS unified titlebar (#16607). */
 export interface DesktopWindowChrome {
   readonly unifiedTitlebar: boolean;
@@ -75,15 +114,143 @@ export type DesktopDictationEvent =
   | { readonly type: "done"; readonly text: string }
   | { readonly type: "error"; readonly code: DesktopDictationErrorCode; readonly message?: string };
 
+/** On-device meeting transcription error codes emitted by the macOS native helper. */
+export type DesktopMeetingTranscriptionErrorCode =
+  | "not-allowed"
+  | "speech-denied"
+  | "audio-capture"
+  | "model-unavailable"
+  | "unavailable"
+  | "failed";
+
+/** Streaming events from the macOS on-device meeting transcription helper (seconds relative to recording start). */
+export type DesktopMeetingTranscriptionEvent =
+  | { readonly type: "ready" }
+  | { readonly type: "level"; readonly rms: number }
+  | { readonly type: "interim"; readonly start: number; readonly end: number; readonly text: string }
+  | { readonly type: "line"; readonly start: number; readonly end: number; readonly text: string }
+  | { readonly type: "error"; readonly code: DesktopMeetingTranscriptionErrorCode; readonly message?: string }
+  | { readonly type: "ended" };
+
+/** Display modes supported by the detached Tier 1 WebContentsView host. */
+export type DesktopHtmlSandboxDisplayMode = "side_panel" | "fullscreen";
+
+/** Bounds of a detached Tier 1 HTML sandbox view in CSS pixels relative to the hub window's content area. */
+export interface DesktopHtmlSandboxBounds {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Input to open a detached Tier 1 HTML card inside the non-persistent memory partition. */
+export interface DesktopHtmlSandboxOpenOptions {
+  /** Caller-chosen unique identifier for this detached view. */
+  readonly id: string;
+  readonly displayMode: DesktopHtmlSandboxDisplayMode;
+  /** Self-contained HTML document rendered in the isolated partition. */
+  readonly html: string;
+  /** Per-instance nonce echoed on every bridge and lifecycle event from this view. */
+  readonly nonce: string;
+  readonly bounds: DesktopHtmlSandboxBounds;
+  readonly dark?: boolean;
+}
+
+/** Incremental update for an already open detached Tier 1 HTML view. */
+export interface DesktopHtmlSandboxUpdateOptions {
+  readonly id: string;
+  readonly html?: string;
+  readonly bounds?: DesktopHtmlSandboxBounds;
+  readonly displayMode?: DesktopHtmlSandboxDisplayMode;
+  readonly dark?: boolean;
+  readonly visible?: boolean;
+}
+
+export interface DesktopHtmlSandboxResult {
+  readonly ok: boolean;
+  readonly error?: string;
+}
+
+/** Bridge and lifecycle events emitted by a detached Tier 1 HTML view back to the hub renderer. */
+export type DesktopHtmlSandboxEvent =
+  | { readonly id: string; readonly nonce: string; readonly kind: "reply"; readonly text: string }
+  | { readonly id: string; readonly nonce: string; readonly kind: "open"; readonly url: string }
+  | { readonly id: string; readonly nonce: string; readonly kind: "resize"; readonly height: number }
+  | { readonly id: string; readonly nonce: string; readonly kind: "crashed"; readonly reason: string }
+  | { readonly id: string; readonly nonce: string; readonly kind: "closed" };
+
+/** Verification status of the Electron Tier 1 native HTML sandbox (ADR-2). */
+export interface DesktopHtmlSandboxStatus {
+  readonly mode: "electron-webrequest";
+  readonly verified: boolean;
+  /** Prefix for inline sandboxed iframe `name` attributes (complementing `about:srcdoc` detection). */
+  readonly frameMarker: string;
+  /** Non-persistent memory-only partition isolated from the hub's persistent session. */
+  readonly partition: "persona-assistant-html";
+}
+
+/** Electron Tier 1 native HTML sandbox capability and detached `side_panel` / `fullscreen` view lifecycle. */
+export interface DesktopHtmlSandbox extends DesktopHtmlSandboxStatus {
+  openDetached(options: DesktopHtmlSandboxOpenOptions): Promise<DesktopHtmlSandboxResult>;
+  updateDetached(options: DesktopHtmlSandboxUpdateOptions): Promise<DesktopHtmlSandboxResult>;
+  closeDetached(id?: string): Promise<void>;
+  onEvent(callback: (event: DesktopHtmlSandboxEvent) => void): () => void;
+}
+
+export interface DesktopTerminalLocalTarget {
+  /** The canonical ID of the machine running the terminal. */
+  machineId: string;
+  /** The exact Hub subscription ID, including the `pane:` prefix for a standalone pane. */
+  sessionId: string;
+  /** When supplied for a standalone pane, this must match the address after the `pane:` prefix. */
+  paneAddress?: string;
+}
+
+/** Output for the handle's session. Data is standard base64 of the VT bytes. */
+export interface DesktopTerminalLocalFrame {
+  epoch: string;
+  seq: number;
+  full: boolean;
+  cols: number;
+  rows: number;
+  data: string;
+}
+
+export interface DesktopTerminalLocal {
+  /** Reserves a Node socket. Use the nonce and machine ID for the existing Hub terminal authorization. */
+  prepare(target: DesktopTerminalLocalTarget): Promise<
+    | { ok: true; handle: string; nonce: string; machineId: string }
+    | { ok: false; reason: "not_local" | "unavailable" | "unsupported" | "denied" | "timeout" }
+  >;
+  /** The Hub's unpadded base64url SHA-256 commitment for this reservation. */
+  confirm(handle: string, commitment: string): Promise<
+    | { ok: true }
+    | { ok: false; reason: "mismatch" | "denied" | "closed" | "timeout" | "invalid_handle" }
+  >;
+  /** Waits for a bounded batch. A second outstanding read is refused without consuming the first read. */
+  read(handle: string): Promise<{ frames: DesktopTerminalLocalFrame[]; closed?: boolean; reason?: string }>;
+  /** Releases a handle. Repeated calls have no effect. */
+  close(handle: string): Promise<void>;
+}
+
 export interface DesktopBridge {
   dictationSupported?(): boolean;
   startDictation?(options?: { readonly lang?: string }): Promise<{ readonly ok: boolean; readonly error?: DesktopDictationErrorCode }>;
   stopDictation?(): void;
   cancelDictation?(): void;
   onDictationEvent?(callback: (event: DesktopDictationEvent) => void): () => void;
+  /** On-device meeting transcription helper on macOS; absent in older shells and non-macOS builds. */
+  meetingTranscribeSupported?(): boolean;
+  startMeetingTranscription?(options?: { readonly lang?: string }): Promise<{ readonly ok: boolean; readonly error?: DesktopMeetingTranscriptionErrorCode }>;
+  pauseMeetingTranscription?(paused: boolean): void;
+  stopMeetingTranscription?(): void;
+  cancelMeetingTranscription?(): void;
+  onMeetingTranscriptionEvent?(callback: (event: DesktopMeetingTranscriptionEvent) => void): () => void;
   readonly version: 1;
   readonly platform: string;
   readonly deviceName: string;
+  /** Triggered from the macOS View menu to locate the active conversation in the sidebar. Absent in older shells. */
+  onLocateInSidebar?(callback: () => void): () => void;
   notificationPermission(): string;
   setBadge(count: number): void;
   /** false keeps the existing browser notification fallback. */
@@ -115,4 +282,26 @@ export interface DesktopBridge {
   setSurfaceStyle?(style: DesktopSurfaceStyle): void;
   /** Syncs Electron nativeTheme.themeSource with the web theme so macOS vibrancy and window backing match (#16776). */
   setThemeSource?(theme: DesktopThemeSource): void;
+  /** What the page keeps live (#21379); the shell keeps the latest. Absent in shells before it. */
+  setLive?(live: DesktopLive): void;
+  /** The tray entries the user picked, for the page to act on. Absent in shells before it. */
+  onLiveAction?(callback: (action: DesktopLiveAction) => void): () => void;
+  /** The app shares the screen with the page's getDisplayMedia (#21411), and whether the system's sound comes with it
+   *  (Windows; macOS gives the picture only). Absent in shells before it, which share nothing. */
+  displayCapture?(): { readonly sound: boolean };
+  /** A call rings (#21403): a notification with Answer and Decline, the Dock bouncing (the taskbar flashing on Windows),
+   *  and the window shown in front without taking the keyboard. Absent in shells before it. */
+  ring?(ring: DesktopRing): void;
+  /** The call `id` stopped ringing (answered here or elsewhere, declined, missed): its notification and bounce go. */
+  stopRing?(id: string): void;
+  /** What the person did with a ringing call's notification, for the page to answer or decline as its own buttons do. */
+  onRingAction?(callback: (id: string, action: DesktopRingAction) => void): () => void;
+  /**
+   * Electron Tier 1 native HTML sandbox (ADR-2): exposed only when main-process `will-frame-navigate` and
+   * `webRequest.onBeforeRequest` guards are installed and verified. When absent (or `verified !== true`), the web
+   * renderer falls back automatically to Lane 2A.
+   */
+  readonly htmlSandbox?: DesktopHtmlSandbox;
+  /** Read-only terminal output for a local Node. Available on macOS shells that support the bridge. */
+  readonly terminalLocal?: DesktopTerminalLocal;
 }

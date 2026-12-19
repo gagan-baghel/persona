@@ -40,7 +40,12 @@ class ResidentConnectionTest {
     // Starting the service (boot, the app coming to the front) dropped a live connection: "Connecting" flashed and an
     // event resume in flight started over (#4139).
     @Test fun aLiveConnectionIsLeftAlone() {
-        for (state in listOf(ConnectionState.Online, ConnectionState.Updating)) {
+        for (state in listOf(
+            ConnectionState.Online,
+            ConnectionState.Updating,
+            ConnectionState.AppTooOld,
+            ConnectionState.HubTooOld,
+        )) {
             val connection = CountingConnection(state)
             ResidentConnection.resume(connection)
             assertEquals("$state", 0, connection.reconnects)

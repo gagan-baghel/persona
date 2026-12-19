@@ -55,10 +55,12 @@ vi.mock("../../lib/store", async (orig) => {
   return { ...m, useStore: <T,>(sel: (s: ReturnType<typeof m.getState>) => T) => m.useStore((s) => sel({ ...s, loaded: true })) };
 });
 
-import { resetInboxForTests, type InboxItem } from "../../lib/inbox";
+import { t } from "../../i18n";
+import { loadRoutedItem, reloadInbox, resetInboxForTests, setDone, type InboxItem } from "../../lib/inbox";
 import { getState } from "../../lib/store";
 import { resetMailForTests } from "../../lib/mail";
 import { Inbox } from "./Inbox";
+import { iconStroke } from "../../ui/icons";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -154,12 +156,43 @@ describe("inbox groups (#2059)", () => {
     expect(head("done", "month").textContent).toContain("1 个月前1");
   });
 
+  it("shows only the full list copy when a routed Done item later arrives open", async () => {
+    const folded = lark("folded", { status: "noise", now: "folded" });
+    calls.byId[folded.id] = folded;
+    await act(() => loadRoutedItem(folded.id, undefined));
+    await act(async () => { expect(await setDone(folded, true)).toBe(true); });
+    const rows = () => [...host.querySelectorAll('[data-item="folded"]')];
+    expect(rows().map((row) => row.closest("[data-section]")?.getAttribute("data-section"))).toEqual(["done"]);
+
+    calls.items.push(lark(folded.id, { manager: "assistant", title: "Newer list title" }));
+    await act(() => reloadInbox());
+    expect(rows().map((row) => row.closest("[data-section]")?.getAttribute("data-section"))).toEqual(["action"]);
+    expect(rows()[0].textContent).toContain("Newer list title");
+    await act(async () => root.render(<Inbox id={folded.id} onToggleSidebar={() => {}} />));
+    expect(host.querySelector("[data-item-title]")?.textContent).toContain("Newer list title");
+  });
+
+  it("still fetches the first Done page when history has only an open routed item", async () => {
+    act(() => root.unmount());
+    resetInboxForTests();
+    calls.list = [];
+    const folded = lark("folded", { status: "noise", now: "folded" });
+    calls.byId[folded.id] = folded;
+    await loadRoutedItem(folded.id, undefined);
+    root = createRoot(host);
+    act(() => root.render(<Inbox onToggleSidebar={() => {}} />));
+    await flush();
+    showAll();
+    expect(calls.list.some((c) => c.path.startsWith("/inbox/done?"))).toBe(true);
+    expect(groups("done")).toEqual(["just", "week", "month"]);
+  });
+
   it("draws the Jump to down arrow and still opens its groups menu", async () => {
     const jump = host.querySelector<HTMLButtonElement>('[data-section="done"] button[aria-haspopup="menu"]');
     expect(jump).not.toBeNull();
     const arrow = jump!.querySelector('svg[width="10"]');
     expect(arrow?.querySelector("path")?.getAttribute("d")).toBeTruthy();
-    expect(arrow?.getAttribute("stroke-width")).toBe("2.4");
+    expect(arrow?.getAttribute("stroke-width")).toBe(String(iconStroke(10)));
     await click(jump);
     expect(document.querySelector('[role="menu"]')).not.toBeNull();
     expect([...document.querySelectorAll('[role="menuitem"]')].some(item => item.textContent?.includes("7 天前"))).toBe(true);
@@ -185,7 +218,7 @@ describe("inbox groups (#2059)", () => {
     act(() => root.render(<Inbox onToggleSidebar={() => {}} />));
     await flush();
     expect(groups("action")[0]).toBe("agents");
-    expect(head("action", "agents").textContent).toContain("等待你的 Agent1");
+    expect(head("action", "agents").textContent).toContain(`${t("lib-inbox-groups.group_agents")}1`);
     Object.assign(getState(), { interactions: [] });
   });
 
@@ -269,6 +302,34 @@ describe("Done's day counts from the hub (#2969)", () => {
     expect(ask.get("before_id")).toBeTruthy(); // where the first page ended
     await allRows();
     expect(head("done", "week").querySelectorAll("[data-item]").length).toBe(151);
+    expect(button("加载更早消息")).toBeUndefined();
+  });
+
+  it("opens a sole old Done group without a heading and retries and pages from its button", async () => {
+    calls.items = [lark("open")];
+    calls.history = Array.from({ length: 101 }, (_, i) => lark(`old-${String(i).padStart(3, "0")}`, { done_at: ago(40), done_by: "user" }));
+    calls.days = true;
+    calls.historyStatus = 500;
+    await remount();
+    expect(historyAsks()).toHaveLength(0);
+
+    await click(host.querySelector('[data-bar-choice="done"]'));
+    expect(groups("done")).toEqual([]);
+    expect(historyAsks()).toHaveLength(1);
+    expect(historyAsks()[0].get("before")).toBe(midnight(29).toISOString());
+    expect(host.querySelector('[data-section="done"]')?.textContent).toContain("not found");
+
+    calls.historyStatus = 200;
+    await click(button("加载更早消息"));
+    expect(historyAsks()).toHaveLength(2);
+    expect(historyAsks()[1].get("before_id")).toBeNull();
+    await allRows();
+    expect(host.querySelectorAll('[data-section="done"] [data-item]')).toHaveLength(100);
+    expect(host.querySelector('[data-item="old-100"]')).not.toBeNull();
+    expect(host.querySelector('[data-section="done"]')?.textContent).not.toContain("not found");
+    await click(button("加载更早消息"));
+    expect(historyAsks()).toHaveLength(3);
+    expect(historyAsks()[2].get("before_id")).toBe("old-001");
     expect(button("加载更早消息")).toBeUndefined();
   });
 

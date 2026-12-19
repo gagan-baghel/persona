@@ -63,7 +63,7 @@ class InboxLineSectionTest {
         val repository = FakeRepository(InboxLineage(InboxParentRef("inbox", "current"), current,
             listOf(InboxLineAncestor(InboxParentRef("inbox", "parent"), parent), InboxLineAncestor(InboxParentRef("inbox", "raw-gone")))))
         show(repository, current)
-        rule.onNodeWithText("已不在收件箱里", substring = true).assertExists()
+        rule.onNodeWithText("已不在收件箱中", substring = true).assertExists()
         rule.onNodeWithText("raw-gone").assertDoesNotExist()
         rule.onNodeWithText("Parent", substring = true).performClick()
         assertEquals(InboxEventRoute("parent"), opened.last())
@@ -84,7 +84,7 @@ class InboxLineSectionTest {
         assertEquals(null, landing.pending)
         landing.drawn = 1
         rule.onNodeWithText("Parent", substring = true).performClick()
-        assertEquals(persona.core.domain.inbox.InboxBar.Landing("done", false), landing.pending)
+        assertEquals(persona.core.domain.inbox.InboxBar.Landing("done"), landing.pending)
     }
 
     @Test fun unlinkTargetsThePairSLowerItemRefreshesAndShowsTheExactSuccessWords() {
@@ -100,7 +100,7 @@ class InboxLineSectionTest {
         assertEquals("current", repository.parentWrites.single().first.hubItemId)
         assertEquals(null, repository.parentWrites.single().second)
         assertEquals(2, repository.lineCalls)
-        assertEquals("已标为不是同一件事", feedback.notices.single().message)
+        assertEquals("已标记为不同事项", feedback.notices.single().message)
         assertEquals(FeedbackStyle.Success, feedback.notices.single().style)
         rule.onNodeWithText("线索").assertDoesNotExist()
     }

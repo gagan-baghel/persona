@@ -67,7 +67,7 @@ describe("SideChatDialog", () => {
     await act(async () => root.render(<SideChatDialog session={session} open onClose={closed} />));
     await type("Why Friday?");
     await submit();
-    await reply(forks()[0], 409, { code: "side_unsupported", error: "personad on this computer is too old for side chats" });
+    await reply(forks()[0], 409, { code: "side_unsupported", error: "Persona on this computer is too old for side chats" });
     expect(closed).not.toHaveBeenCalled();
     expect(document.querySelector<HTMLTextAreaElement>("[role=dialog] textarea")!.value).toBe("Why Friday?");
     await submit();

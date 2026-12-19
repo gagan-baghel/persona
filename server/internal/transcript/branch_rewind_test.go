@@ -261,3 +261,73 @@ func TestBranchPointsPersonaContextReplacedItemID(t *testing.T) {
 		t.Fatalf("unexpected PlanRewind for u5#2: %+v", plan)
 	}
 }
+
+func TestBranchSubtreeColdBranchAndWithdrawnPreserved(t *testing.T) {
+	old := windowBytes
+	windowBytes = 512
+	t.Cleanup(func() { windowBytes = old })
+
+	l := &tline{}
+	l.user("u1", "", "Keep prompt", 1)
+	l.reply("a1", "u1", "Keep reply", 2)
+	l.user("u2", "a1", "Abandoned start", 3)
+	l.reply("a2", "u2", "Abandoned reply", 4)
+	l.user("u2w", "a2", "Taken back inside branch", 5)
+	l.user("u2b", "a2", "Resent inside branch", 6)
+	l.reply("a2b", "u2b", "Resent branch reply", 7)
+	for i := 0; i < 80; i++ {
+		l.add(`{"type":"unknown","text":"` + strings.Repeat("filler ", 30) + `"}`)
+	}
+	l.user("u3", "a1", "Active replacement", 8)
+	l.reply("a3", "u3", "Active reply", 9)
+
+	path := writeLines(t, l)
+	checkSubtree := func(label string, sub []proto.Item) {
+		t.Helper()
+		wantIDs := []string{"u2#0", "a2#0", "u2w#0", "u2b#0", "a2b#0"}
+		if len(sub) != len(wantIDs) {
+			t.Fatalf("%s: got %d items, want %d: %+v", label, len(sub), len(wantIDs), sub)
+		}
+		for i, it := range sub {
+			if it.ID != wantIDs[i] {
+				t.Fatalf("%s: item[%d].ID=%q, want %q", label, i, it.ID, wantIDs[i])
+			}
+			wantWithdrawn := uuidOf(it.ID) == "u2w"
+			if it.Withdrawn != wantWithdrawn {
+				t.Fatalf("%s: item %s Withdrawn=%v, want %v", label, it.ID, it.Withdrawn, wantWithdrawn)
+			}
+		}
+	}
+
+	// Case 1: Fresh cold file (no cold scan run yet); BranchSubtree must load older windows before checking roots.
+	f1 := NewFile(path)
+	if _, _, err := f1.RefreshSpan(); err != nil || f1.base <= 7 {
+		t.Fatalf("cold fixture f1: base=%d err=%v", f1.base, err)
+	}
+	sub1, partial1, err := f1.BranchSubtree("u2", false)
+	if err != nil || partial1 {
+		t.Fatalf("cold BranchSubtree without scan: err=%v partial=%v", err, partial1)
+	}
+	checkSubtree("cold-loadOlder", sub1)
+	if _, _, err := f1.BranchSubtree("missing-root", false); err == nil {
+		t.Fatalf("expected error for nonexistent branch root")
+	}
+
+	// Case 2: Cold file with cold tree already installed by CompactUserInputs; BranchSubtree must reuse it without backfilling pages.
+	f2 := NewFile(path)
+	if _, _, err := f2.RefreshSpan(); err != nil || f2.base <= 7 {
+		t.Fatalf("cold fixture f2: base=%d err=%v", f2.base, err)
+	}
+	baseBefore := f2.base
+	if _, err := f2.CompactUserInputs(t.Context(), 0); err != nil {
+		t.Fatalf("CompactUserInputs: %v", err)
+	}
+	sub2, partial2, err := f2.BranchSubtree("u2", false)
+	if err != nil || partial2 {
+		t.Fatalf("cold BranchSubtree after cold scan: err=%v partial=%v", err, partial2)
+	}
+	checkSubtree("cold-with-scan", sub2)
+	if f2.base != baseBefore {
+		t.Fatalf("BranchSubtree with cold tree backfilled pages: base=%d, want %d", f2.base, baseBefore)
+	}
+}

@@ -110,7 +110,7 @@ import Testing
         }
         let m = make(hub)
         await m.load()
-        #expect(m.on == nil && m.loadError == "读不到这台电脑的设置：连不上 hub")
+        #expect(m.on == nil && m.loadError == "读不到这台电脑的设置：连不上 Persona 服务器")
         fail = false
         await m.load()
         #expect(m.on == true && m.loadError == nil)
@@ -119,7 +119,7 @@ import Testing
     @Test func notConnectedToItsHubSaysSo() async {
         let m = make(FakeHub(), api: { _ in nil })
         await m.load()
-        #expect(m.loadError == "还没连上这台电脑所在的 hub" && m.on == nil)
+        #expect(m.loadError == "还没连上这台电脑所在的 Persona 服务器" && m.on == nil)
     }
 
     @Test func aCancelledReadSaysNothing() async {

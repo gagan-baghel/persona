@@ -36,6 +36,13 @@ class FileContentProperty(
     override fun asArguments(): List<String> = listOf("-D$property=${file.singleFile.absolutePath}")
 }
 
+/** Lets host tests use the same System.loadLibrary call as Android, with the built library as a task input. */
+class NativeLibraryPath(
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) val library: FileCollection,
+) : CommandLineArgumentProvider {
+    override fun asArguments(): List<String> = listOf("-Djava.library.path=${library.singleFile.parent}")
+}
+
 /** `<name>=<absolute path>` (a processor argument) for a directory whose contents, not its location, are the input. */
 class RelativeDirectoryArgument(
     @get:Input val name: String,

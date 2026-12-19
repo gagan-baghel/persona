@@ -1,11 +1,16 @@
 package hub
 
 import (
-	"cmp"
-	"encoding/base64"
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
-	"strings"
+	"net/url"
+	"slices"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/inboxdelta"
 )
 
 // The merged GET /api/v1/inbox?since=<cursor> (#4740, docs/protocol/protocol.md "Inbox delta"). The cursor the apps
@@ -16,49 +21,14 @@ import (
 // answered as without `since`: the whole list, no cursor, so the app asks the same way again. Items and removed ids
 // are stamped with their manager, as the merge stamps items (writeMerged); items are localized there too.
 
-const inboxCursorPrefix = "m1."
-
-// inboxCursors reads a merged cursor: each manager's own by manager id; nil for "" and for anything else.
-func inboxCursors(s string) map[string]string {
-	rest, ok := strings.CutPrefix(s, inboxCursorPrefix)
-	if !ok {
-		return nil
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(rest)
-	if err != nil {
-		return nil
-	}
-	var pairs [][2]string
-	if json.Unmarshal(raw, &pairs) != nil {
-		return nil
-	}
-	out := make(map[string]string, len(pairs))
-	for _, p := range pairs {
-		out[p[0]] = p[1]
-	}
-	return out
-}
-
-// inboxCursor is the merged cursor of the managers' cursors, in the managers' order.
-func inboxCursor(ids, cursors []string) string {
-	pairs := make([][2]string, len(ids))
-	for i := range ids {
-		pairs[i] = [2]string{ids[i], cursors[i]}
-	}
-	raw, _ := json.Marshal(pairs)
-	return inboxCursorPrefix + base64.RawURLEncoding.EncodeToString(raw)
-}
-
-// inboxSinceHead is what a manager's answer to `since` says besides its items.
-type inboxSinceHead struct {
-	Cursor  string            `json:"cursor"`
-	Delta   bool              `json:"delta"`
-	Removed []json.RawMessage `json:"removed"`
+func inboxOmitsFolded(q url.Values) bool {
+	return q.Get("scope") == "" && q.Get("folded") == "omit"
 }
 
 // sinceAsked says whether r is a merged inbox request with `since`: no manager named, not an extension's, no body.
 func sinceAsked(r *http.Request) bool {
-	if r.Method != http.MethodGet || r.ContentLength != 0 || !r.URL.Query().Has("since") {
+	q := r.URL.Query()
+	if r.Method != http.MethodGet || r.ContentLength != 0 || !q.Has("since") || q.Get("source") != "" || q.Get("source_label") != "" {
 		return false
 	}
 	named, err := impliedManager(r)
@@ -86,77 +56,108 @@ func sinceSet(r *http.Request, since *string) *http.Request {
 }
 
 // answerSince writes the merged answer of ids to r; false, having written nothing, when it is to be answered as
-// without `since` (a manager failed, or knows no cursors).
+// without `since` (a manager was unavailable, or knows no cursors). A malformed bus gzip reply answers 502.
 func answerSince(w http.ResponseWriter, r *http.Request, key string, ids []string, ask func(w http.ResponseWriter, r *http.Request, id string)) bool {
-	held := inboxCursors(r.URL.Query().Get("since"))
-	askOne := func(id, since string) (listAnswer, inboxSinceHead, bool) {
-		bw := newBufferedWriter()
-		ask(bw, sinceSet(r, &since), id)
-		a := listAnswer{id: id, status: cmp.Or(bw.status, http.StatusOK), header: bw.header, body: bw.body.Bytes(), localize: bw.localize}
-		var head inboxSinceHead
-		if !a.ok() || json.Unmarshal(a.body, &head) != nil || head.Cursor == "" {
-			return a, head, false
+	q := r.URL.Query()
+	omitFolded := inboxOmitsFolded(q)
+	held := inboxdelta.Split(q.Get("since"), omitFolded, ids)
+	// An older Hub forwards the empty cursor on a cold read. Preserve the explicit
+	// zero only for a single manager, so a merged list cannot hide a partial peer.
+	if q.Has("first") {
+		if len(ids) == 1 && q.Get("first") == "50" && q.Get("since") == "0" && q.Get("sources") == "all" && q.Get("scope") == "" && !omitFolded && q.Get("chain") == "" {
+			held = map[string]string{ids[0]: "0"}
+		} else {
+			q.Del("first")
+			r = withBody(r, nil)
+			r.URL.RawQuery = q.Encode()
 		}
-		return a, head, true
 	}
+	started := time.Now()
+	var relay time.Duration
 	answers := make([]listAnswer, len(ids))
-	heads := make([]inboxSinceHead, len(ids))
-	delta := true
-	for i, id := range ids {
-		a, head, ok := askOne(id, held[id])
-		if !ok {
+	var bw *bufferedWriter
+	heads, delta := inboxdelta.Collect(ids, held, func(i int, since string) (assistantwire.InboxSinceHead, bool) {
+		id := ids[i]
+		bw = newBufferedWriter()
+		start := time.Now()
+		ask(bw, sinceSet(r, &since), id)
+		relay += time.Since(start)
+		a := bw.listAnswer(id)
+		var head assistantwire.InboxSinceHead
+		if !a.ok() || json.Unmarshal(a.sinceMetadata(key), &head) != nil || head.Cursor == "" {
+			return head, false
+		}
+		if head.Partial {
+			if len(ids) != 1 || since != "0" || q.Get("first") != "50" || head.Delta {
+				return head, false
+			}
+			if a.localize != nil {
+				a.localize.slot.initial = true
+			}
+		}
+		answers[i] = a
+		return head, true
+	})
+	if heads == nil {
+		return bw.writeBusDecodeFailure(w)
+	}
+	stamp := func(top map[string]json.RawMessage) {
+		inboxdelta.Stamp(top, ids, heads, omitFolded, delta)
+	}
+	set := inboxStoredSourceMerge(key, answers)
+	base, out := mergeScanned(key, answers, set, func(members []jsonMember) []jsonMember {
+		// Stamp only localized metadata. Rows already have the same escaping
+		// as json.Marshal, so never encode the list a second time.
+		top := make(map[string]json.RawMessage, len(members))
+		for _, m := range members {
+			top[string(m.key)] = m.val
+		}
+		stamp(top)
+		raw, err := json.Marshal(top)
+		if err != nil {
+			return nil
+		}
+		sorted, _, _ := jsonMembers(raw, 0, nil)
+		return sorted
+	})
+	if base == nil {
+		// Unusual keys or list shapes need the original decoding semantics.
+		merged := newBufferedWriter()
+		writeDecoded(merged, key, answers, set)
+		var top map[string]json.RawMessage
+		if merged.status != http.StatusOK || json.Unmarshal(merged.body.Bytes(), &top) != nil || top == nil {
 			return false
 		}
-		answers[i], heads[i] = a, head
-		delta = delta && head.Delta
-	}
-	if !delta {
-		for i, id := range ids {
-			if !heads[i].Delta {
-				continue
-			}
-			a, head, ok := askOne(id, "")
-			if !ok {
-				return false
-			}
-			answers[i], heads[i] = a, head
+		stamp(top)
+		raw, err := json.Marshal(top)
+		if err != nil {
+			return false
 		}
-	}
-	merged := newBufferedWriter()
-	writeMerged(merged, key, answers)
-	var top map[string]json.RawMessage
-	if cmp.Or(merged.status, http.StatusOK) != http.StatusOK || json.Unmarshal(merged.body.Bytes(), &top) != nil {
+		out = append(raw, '\n')
+	} else if base.status != http.StatusOK {
 		return false
 	}
-	cursors := make([]string, len(ids))
-	for i := range heads {
-		cursors[i] = heads[i].Cursor
-	}
-	top["cursor"], _ = json.Marshal(inboxCursor(ids, cursors))
-	delete(top, "delta")
-	delete(top, "removed")
-	if delta {
-		top["delta"] = json.RawMessage("true")
-		removed := []json.RawMessage{}
-		for i, id := range ids {
-			for _, rm := range heads[i].Removed {
-				var o map[string]json.RawMessage
-				if json.Unmarshal(rm, &o) != nil {
-					continue
-				}
-				o["manager"], _ = json.Marshal(id)
-				b, _ := json.Marshal(o)
-				removed = append(removed, b)
-			}
+	if len(answers) == 1 {
+		for _, v := range answers[0].header.Values("Server-Timing") {
+			w.Header().Add("Server-Timing", v)
 		}
-		top["removed"], _ = json.Marshal(removed)
 	}
-	out, err := json.Marshal(top)
-	if err != nil {
-		return false
-	}
+	w.Header().Add("Server-Timing", fmt.Sprintf("inbox_relay;dur=%.3f, inbox_merge;dur=%.3f", float64(relay.Microseconds())/1000, float64((time.Since(started)-relay).Microseconds())/1000))
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(append(out, '\n'))
+	_, _ = w.Write(out)
 	return true
+}
+
+// sinceMetadata leaves out the rows when the scan preserves the head.
+// A struct decoder folds case, so e.g. CURSOR and cursor must be read
+// in their original order, before the scan's key sort.
+func (a *listAnswer) sinceMetadata(key string) []byte {
+	s, use := a.rawScan(key)
+	if use != scanMerge || slices.ContainsFunc(s.members, func(m jsonMember) bool {
+		return bytes.ContainsAny(m.key, "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	}) {
+		return a.body
+	}
+	return s.topJSON()
 }

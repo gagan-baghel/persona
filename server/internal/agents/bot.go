@@ -273,6 +273,9 @@ func (s *BotSource) MarkRead(_ context.Context, key string) error {
 }
 
 func botCallError(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return &Error{Status: http.StatusBadGateway, Msg: "agents: bot request canceled", cause: context.Canceled}
+	}
 	var re *rpc.Error
 	code := ""
 	if errors.As(err, &re) {
@@ -287,7 +290,12 @@ func botCallError(err error) error {
 		return fail(http.StatusConflict, "agents: bot refused the operation")
 	case "unknown":
 		return fail(http.StatusBadGateway, "agents: bot outcome is unknown; retry only with the same clientId")
+	case "timeout":
+		return &Error{Status: http.StatusBadGateway, Msg: "agents: bot timed out", cause: context.DeadlineExceeded}
 	default:
+		if errors.Is(err, context.DeadlineExceeded) {
+			return &Error{Status: http.StatusBadGateway, Msg: "agents: bot timed out", cause: context.DeadlineExceeded}
+		}
 		return fail(http.StatusBadGateway, "agents: bot is unavailable")
 	}
 }

@@ -131,8 +131,8 @@ export function useFetch<T = unknown>(input: string | null, options: FetchOption
     setResult({ status: "loading" });
     try {
       const response = await owner.fetch(input, { ...options.init, signal });
-      if (signal.aborted) return;
-      if (!response.ok) throw new Error(`fetch status ${response.status}`);
+      if (signal.aborted) { await response.body?.cancel?.().catch(() => {}); return; }
+      if (!response.ok) { await response.body?.cancel?.().catch(() => {}); throw new Error(`fetch status ${response.status}`); }
       const data = options.decode ? await options.decode(response) : await response.json() as T;
       if (!signal.aborted) setResult({ status: "success", data });
     } catch (error) {

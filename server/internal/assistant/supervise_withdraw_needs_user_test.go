@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -15,19 +17,6 @@ import (
 // docs decision rights: only six kinds of things go to the user; the rest is the supervisor's): the task is accepted
 // and closed, nothing new reaches the user, the hub is told the to-do is over (its next push may ring), and its
 // decision card ends neutral, never as the user's choice. The push already on the phone stays: it carries no card id.
-
-// toldResolved reports whether the assistant told the hub that card id is over (EventFleetResolved).
-func toldResolved(f *fakeHub, id string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, e := range f.told {
-		var r assistantwire.FleetResolved
-		if e.event == assistantwire.EventFleetResolved && json.Unmarshal(e.params, &r) == nil && r.ID == id {
-			return true
-		}
-	}
-	return false
-}
 
 // withdrawArgs is a supervisor's withdrawal of its own needs_user.
 func withdrawArgs() map[string]any {
@@ -223,11 +212,12 @@ func TestSupervisorWithdrawalRespectsOwnerActivity(t *testing.T) {
 	}
 	agent := before.Agents[0]
 	setTaskViewer(t, s, agent.MachineID, agent.SessionID, true)
+	s.rememberSessionActivity(t.Context(), agent.MachineID, agent.SessionID)
 	args := withdrawArgs()
 	args["todo_id"] = todo.ID
 	args["checks"] = completeReviewChecks(before)
 	if _, err := runJSON(t, s, "conv1", "task_review", args); err == nil || !strings.Contains(err.Error(), "cannot be closed") {
-		t.Fatalf("withdrawal with an active viewer: %v", err)
+		t.Fatalf("withdrawal after a recent owner message: %v", err)
 	}
 	after := todoNow(s, todo.ID)
 	if after.DoneAt != nil || after.Supervision.Waits == nil || len(after.Supervision.Reviews) != len(before.Supervision.Reviews) ||
@@ -240,7 +230,7 @@ func TestSupervisorWithdrawalRespectsOwnerActivity(t *testing.T) {
 // (EventFleetResolved todo-ask:<id>) so any delivered phone notification is recalled (#13916).
 func TestTodoCloseDeleteAndOutsideWithdrawTellHubResolved(t *testing.T) {
 	t.Run("direct close", func(t *testing.T) {
-		s, f, todo, _, _ := setupNeedsUserTaskWithLark(t, nil)
+		s, f, todo, _, _ := newNeedsUserTaskWithLark(t, nil)
 		done := true
 		if _, err := s.editTodo(context.Background(), todo.ID, db.TodoEdit{Done: &done}); err != nil {
 			t.Fatal(err)
@@ -250,7 +240,7 @@ func TestTodoCloseDeleteAndOutsideWithdrawTellHubResolved(t *testing.T) {
 		}
 	})
 	t.Run("delete", func(t *testing.T) {
-		s, f, todo, _, _ := setupNeedsUserTaskWithLark(t, nil)
+		s, f, todo, _, _ := newNeedsUserTaskWithLark(t, nil)
 		if err := s.deleteTodo(context.Background(), todo.ID); err != nil {
 			t.Fatal(err)
 		}

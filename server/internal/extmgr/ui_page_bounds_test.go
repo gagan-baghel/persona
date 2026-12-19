@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/extwire"
 )
 
@@ -28,6 +29,9 @@ type quotaPageProcess struct{}
 func (quotaPageProcess) Call(context.Context, string, any, any) error { return nil }
 func (quotaPageProcess) Hold() func()                                 { return func() {} }
 func (quotaPageProcess) Generation() uint64                           { return 1 }
+func (quotaPageProcess) Result() (extension.InitializeResult, bool) {
+	return extension.InitializeResult{}, false
+}
 
 func TestPageSessionConfiguredExtensionAndRuntimeTotals(t *testing.T) {
 	for _, limit := range []PageSessionLimits{{Extension: 1}, {Runtime: 1}} {
@@ -57,7 +61,8 @@ func TestPageSourceProcessGenerationReplacement(t *testing.T) {
 	// The injected Node program exits; the real Proc independently starts a new
 	// process generation. Old opaque session/event IDs cannot bind to that run.
 	_ = process.Call(t.Context(), "test.restart", nil, nil)
-	pageAwait(t, func() bool { return process.Generation() > run })
+	// The host restarts the program after RestartFirst, and the new run then has ReadyWithin to start (#22511).
+	pageAwaitWithin(t, host.RestartFirst+host.ReadyWithin, func() bool { return process.Generation() > run })
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
 	if err := process.Call(ctx, "ping", nil, nil); err != nil {

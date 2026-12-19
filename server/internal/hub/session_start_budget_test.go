@@ -64,8 +64,8 @@ func TestSessionStartBudgetMatchesNodeStartup(t *testing.T) {
 				if in.AgentType != want {
 					t.Errorf("node agent_type = %q, want %q", in.AgentType, want)
 				}
-				if wantAsync := startsAsync(tc.async, "", launcher, want); in.Async != wantAsync {
-					t.Errorf("node async = %v, want %v", in.Async, wantAsync)
+				if in.Async != tc.short {
+					t.Errorf("node async = %v, want %v", in.Async, tc.short)
 				}
 				if launcher == "pi" && tc.omitPrompt && in.Prompt != "" {
 					t.Errorf("promptless Pi request carried prompt %q", in.Prompt)
@@ -97,7 +97,7 @@ func TestSessionStartBudgetMatchesNodeStartup(t *testing.T) {
 			if want == "" {
 				want = tc.configured
 			}
-			budget := startBudget(startsAsync(tc.async, "", launcher, want))
+			budget := startBudget(assistantwire.CanStartAsync(tc.async, "", launcher, want))
 			min, max := 60*time.Second, 101*time.Second
 			if tc.short {
 				min, max = 10*time.Second, 16*time.Second

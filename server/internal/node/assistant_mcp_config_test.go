@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Deliberately contains JSON escapes, whitespace, spaces and non-ASCII path components.
@@ -206,6 +208,7 @@ func TestAssistantMCPFileProcessExit(t *testing.T) {
 			execution := modelExecution{}
 			if end == "launcher-failure" {
 				launcher = "false"
+				f.n.setManaged([]proto.ManagedLauncher{{Name: launcher}})
 			}
 			p, err := f.n.spawnClaude("11111111-2222-3333-4444-555555555555", t.TempDir(), launcher, false, false, execution)
 			if err != nil {

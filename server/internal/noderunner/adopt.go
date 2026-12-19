@@ -31,7 +31,7 @@ func Locate(ctx context.Context, dataDir, conv string, pid int, start string) (r
 	if err != nil {
 		return m, err
 	}
-	if m.Conv != conv || m.Socket != socket || m.PID != pid || m.StartTime != start || !(osproc.ProcIdentity{Start: start}).StillIs(pid) {
+	if m.Conv != conv || m.Socket != socket || m.PID != pid || !(osproc.ProcIdentity{Start: m.StartTime}).Matches(osproc.ProcIdentity{Start: start}) || !(osproc.ProcIdentity{Start: start}).StillIs(pid) {
 		return m, ErrRunnerReplaced
 	}
 	if !answered(ctx, socket) {
@@ -79,20 +79,24 @@ func ReleaseGate(ctx context.Context, dataDir, conv string) error {
 // end, and then removes only this runner's own names once its exact identity is gone.
 func Settle(m runnerproto.Metadata) {
 	if m.ChildPID > 1 && m.ChildStartTime != "" && (osproc.ProcIdentity{Start: m.ChildStartTime}).StillIs(m.ChildPID) {
-		_ = osproc.StopGroup(m.ChildPID, true)
+		_ = osproc.StopSession(m.ChildPID, true)
 	}
 	if m.PID < 2 || !waitGone(context.Background(), osproc.ProcIdentity{Start: m.StartTime}, m.PID, 10*time.Second) {
 		return
 	}
-	socket, meta, err := paths(filepath.Dir(filepath.Dir(filepath.Dir(m.Socket))), m.Conv)
-	if err != nil || socket != m.Socket {
-		return
-	}
+	// Every name of the conversation shares the socket's directory (the conventional run/runners root or the
+	// recorded private root for an over-long data directory). Verify the metadata still names this exact
+	// runner before removing anything.
+	root := filepath.Dir(m.Socket)
+	meta := filepath.Join(root, m.Conv+".json")
 	current, err := ReadMetadata(meta)
 	if err != nil || current.PID != m.PID || current.StartTime != m.StartTime {
 		return
 	}
-	_ = os.Remove(socket)
+	_ = os.Remove(m.Socket)
 	_ = os.Remove(meta)
-	_ = os.RemoveAll(filepath.Join(filepath.Dir(socket), m.Conv+".events"))
+	_ = os.RemoveAll(filepath.Join(root, m.Conv+".events"))
+	_ = os.Remove(filepath.Join(root, m.Conv+".ended"))
+	_ = os.Remove(filepath.Join(root, m.Conv+".gate"))
+	_ = os.Remove(m.Socket + ".boot")
 }

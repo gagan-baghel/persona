@@ -2,13 +2,24 @@ import Foundation
 import Testing
 @testable import Persona
 
-/// Settings home is the registry's core rows and one Advanced row; Settings › Advanced has the rest, under the same three
-/// scopes (#13395, docs/design/DESIGN_SYSTEM.md 4.1.1). Every row the home had before keeps exactly one home.
+enum SettingsIntegrationSearchTerms {
+    static let legacyIDs: Set<String> = ["channels", "connectors", "inbox-sources", "plugins"]
+
+    static var queries: [String] {
+        switch AppLanguage.resolve(Bundle.main.preferredLocalizations.first) {
+        case "zh-Hans": ["渠道", "连接器", "扩展", "插件", "收件箱来源"]
+        case "ja": ["チャネル", "コネクタ", "拡張機能", "プラグイン", "受信トレイソース"]
+        default: ["channels", "connectors", "extensions", "plugins", "inbox sources"]
+        }
+    }
+}
+
+/// The legacy catalog supplies the visionOS home and its Advanced page. The iOS home has its own registry.
 @MainActor
 struct SettingsRegistryTests {
-    /// Every row Settings home had before #13395, by catalog id, in its order then.
+    /// Settings home rows from before #13395, with the legacy domain rows now represented by Integrations.
     private static let formerHome = [
-        "models", "assistant", "channels", "connectors", "inbox-sources", "plugins", "knowledgeSelection", "meetings", "agents", "computers",
+        "models", "assistant", "integrations", "knowledgeSelection", "meetings", "agents", "computers",
         "appearance", "language", "notifications", "live-screen", "translation", "storage", "health", "alarms", "phoneData", "about",
         "hubs", "hub", "managers", "persona", "devices",
     ]
@@ -61,10 +72,21 @@ struct SettingsRegistryTests {
         }
     }
 
+    @Test func legacyDomainsAreOnlyDiscoverableThroughIntegrations() {
+        let legacyIDs = SettingsIntegrationSearchTerms.legacyIDs
+        #expect(legacyIDs.isDisjoint(with: SettingsCatalog.advanced))
+        #expect(legacyIDs.isDisjoint(with: SettingsCatalog.entries.map(\.id)))
+        for query in SettingsIntegrationSearchTerms.queries {
+            let results = SettingsCatalog.search(query)
+            #expect(results.contains { $0.page == .integrations }, "\(query)")
+            #expect(legacyIDs.isDisjoint(with: results.map(\.id)), "\(query)")
+        }
+    }
+
     /// The rows keep the identifiers they had on Settings home, which UI tests and people's automations find them by.
     @Test func rowsKeepTheirIdentifiers() {
         let ids = Dictionary(uniqueKeysWithValues: SettingsCatalog.entries.map { ($0.id, $0.rowID) })
-        let expected = ["models": "settings-models", "connectors": "settings.connectors", "computers": "settings-machines",
+        let expected = ["models": "settings-models", "integrations": "settings-integrations", "computers": "settings-machines",
                         "hubs": "settings.hubs", "hub": "settings.hub", "managers": "settings.managers", "devices": "settings-pairing",
                         "persona": "settings-persona", "appearance": "settings-appearance", "agents": "settings-agents",
                         "knowledgeSelection": "settings-knowledge-selection", "phoneData": "settings-phone-data"]
@@ -107,7 +129,13 @@ struct SettingsRegistryTests {
         #expect(SettingsCatalog.rows(.core, in: .device, model).map(\.id) == ["notifications", "about"])
     }
 
-    /// Settings home uses the registry except for its declared Templates and More Settings sections. Between its marks,
+    @Test func iosOpensTheNewSettingsHomeDirectly() throws {
+        let source = try String(contentsOf: Self.settingsView, encoding: .utf8)
+        let homes = #"#if os\(iOS\)\s+SettingsV2Home\(search: \$search, showPair: \$showPair\)\s+#else\s+legacySettingsList\s+#endif"#
+        #expect(source.range(of: homes, options: .regularExpression) != nil)
+    }
+
+    /// The visionOS home uses the registry except for its Templates and More Settings sections. Between its marks,
     /// only those two custom links are allowed; every other row comes from the registry, except the demo's two buttons.
     @Test func homeDrawsOnlyTheRegistrysRows() throws {
         let source = try String(contentsOf: Self.settingsView, encoding: .utf8)

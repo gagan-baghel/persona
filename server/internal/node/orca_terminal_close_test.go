@@ -207,9 +207,10 @@ func TestOrcaRekeyedTerminalNeedsLiveProof(t *testing.T) {
 			key := host.ParsePane(f.owner.Pane).ID
 			switch scenario {
 			case "no creation record":
-				f.h.mu.Lock()
-				delete(f.h.made, key)
-				f.h.mu.Unlock()
+				f.h = newOrcaHost(&orcart.Client{MetaPath: f.o.MetaPath})
+				f.h.scan = f.procs.scan
+				f.idleShell()
+				f.n.hosts = host.NewRegistry(f.h)
 			case "busy shell":
 				f.o.SetProcess(f.owner.Handle, orcarttest.ShellWithJobs(42))
 			case "changed incarnation":
@@ -332,7 +333,7 @@ func (f orcaCloseFixture) typed() []string {
 func (f orcaCloseFixture) task(t *testing.T, pid int) devicewire.TaskTerminal {
 	t.Helper()
 	l := host.ParsePane(f.owner.Pane).ID
-	term, err := f.h.terminal(t.Context(), l, true)
+	term, err := f.h.Terminal(t.Context(), l, true)
 	if err != nil {
 		t.Fatal(err)
 	}

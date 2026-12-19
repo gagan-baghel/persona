@@ -1,11 +1,11 @@
 // Search in chat's folded work (#6281, docs/design/proposals/assistant-search.md section 8): while the panel is open, the
-// steps of the folds loaded in the chat are fetched (lib/chat-search.ts fetchFoldsForSearch, the pages a fold's own
+// steps of the folds loaded in the chat are fetched (lib/chat-search-history.ts fetchFoldsForSearch, the pages a fold's own
 // opening reads) and searched with the rest. Kept apart from the transcript: putting them in it would open the folds
 // (useTranscript's apply), which only going to a hit does. Kept while the chat stays the same (session and history);
 // a later go fetches only the folds not in yet, within what is left of the budget.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, sessionPath } from "../../lib/api";
-import { fetchFoldsForSearch, FOLD_SEARCH_BUDGET, foldItemsSize } from "../../lib/chat-search";
+import { fetchFoldsForSearch, FOLD_SEARCH_BUDGET, foldItemsSize } from "../../lib/chat-search-history";
 import type { Item, ItemsPage } from "../../lib/types";
 
 export interface FoldSearch {

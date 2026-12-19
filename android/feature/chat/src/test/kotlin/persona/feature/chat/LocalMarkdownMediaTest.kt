@@ -159,6 +159,43 @@ class LocalMarkdownMediaTest {
     }
 
     @Test
+    fun `legacy image request uses the image budget and maps transport overflow before caching`() = runTest {
+        var requested = false
+        val files = object : SessionFiles by FakeSessionFiles(onDownload = { _, _, _, _ -> throw UnsupportedOperationException() }) {
+            override suspend fun boundedFile(machineId: String, cwd: String, path: String,
+                budget: persona.core.contracts.api.InlineFileBudget, preview: Boolean): SessionFileContent {
+                assertFalse(preview)
+                assertEquals(20 * 1024 * 1024, budget.maxBytes)
+                requested = true
+                throw persona.core.contracts.api.InlineFileTooLarge()
+            }
+        }
+        val loader = LocalMarkdownImages(files, "hub", "machine", "/w", tempDir)
+        assertTrue(runCatching { loader.bytes("a.png") }.exceptionOrNull() is LocalImageDecodeException)
+        assertTrue(requested)
+        assertTrue(tempDir.walk().none { it.isFile })
+    }
+
+    @Test
+    fun `oversized download is discarded and a smaller retry succeeds`() = runTest {
+        var oversized = true
+        val files = FakeSessionFiles(onDownload = { _, _, _, into ->
+            if (oversized) java.io.RandomAccessFile(into, "rw").use { it.setLength(20L * 1024 * 1024 + 1) }
+            else into.writeBytes(byteArrayOf(42))
+            1L
+        })
+        val loader = LocalMarkdownImages(files, "hub", "machine", "/repo", tempDir)
+        assertTrue(runCatching { loader.bytes("chart.png") }.exceptionOrNull() is LocalImageDecodeException)
+        assertTrue(tempDir.walk().none { it.isFile })
+        oversized = false
+        assertArrayEquals(byteArrayOf(42), loader.bytes("chart.png"))
+        LocalMarkdownImages.clearCaches()
+        val cached = tempDir.walk().single { it.isFile }
+        java.io.RandomAccessFile(cached, "rw").use { it.setLength(20L * 1024 * 1024 + 1) }
+        assertArrayEquals(byteArrayOf(42), loader.bytes("chart.png"))
+    }
+
+    @Test
     fun `LocalMarkdownImages falls back to SessionFiles file base64 when download is unsupported`() = runTest {
         val raw = byteArrayOf(1, 2, 3, 4)
         val b64 = Base64.getEncoder().encodeToString(raw)

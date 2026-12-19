@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { currentLanguage, initI18n } from "../i18n";
 import { ApiError } from "./api";
 import {
-  actUI, applyBadge, askText, barSpans, blocks, chartExtent, compactNumber, composeText, edgeLabels, extensionSettingsIntent, extensionTrackRoute, fieldValues, inboxItemPlace, inboxSourceItem, isHttps, isUnsupported, labelWidth, linear, niceTicks, numberProblem, outcome,
-  percent, placesOf, pointText, readView, refreshDelay, renderUI, seriesColors, stackedShare, submitValues, thinLabels, toneOf, uiContext, uiIcon, uiPlaces, UI_VERSION, type UIPlace, type UIView,
+  actUI, applyBadge, askText, composeText, extensionSettingsIntent, extensionTrackRoute, fieldValues, inboxItemPlace, inboxSourceItem, isUnsupported, outcome,
+  placesOf, readView, refreshDelay, renderUI, submitValues, toneOf, uiContext, uiIcon, uiPlaces, UI_VERSION, type UIPlace, type UIView,
 } from "./extension-ui";
+import {
+  barSpans, blocks, chartExtent, compactNumber, edgeLabels, isHttps, labelWidth, linear, niceTicks, numberProblem, percent, pointText, seriesColors,
+  stackedShare, thinLabels,
+} from "./extension-ui-presentation";
 
 // The hub's features as the extension routes read them (lib/extension-api.ts): a hub with the new routes, unless a test
 // says otherwise.
@@ -121,8 +126,8 @@ describe("声明式 UI 的接口", () => {
     expect(isUnsupported(err)).toBe(true);
     const ctx = (c?: object) => JSON.stringify(uiContext(c));
     expect(calls).toEqual([
-      "GET /api/v1/extensions/-/ui?placement=launcher_section&launcher=work+cc&machine=mac+1",
-      "GET /api/v1/extensions/-/ui?placement=plugin_page",
+      "GET /api/v1/extensions/-/ui?placement=launcher_section&launcher=work+cc&machine=mac+1&platform=web",
+      "GET /api/v1/extensions/-/ui?placement=plugin_page&platform=web",
       `POST /api/v1/extensions/a%20b/-/ui/home {"context":${ctx()}}`,
       `POST /api/v1/extensions/p/-/ui/panel {"context":${ctx({ launcher: "work" })},"state":"tab=1"}`,
       `POST /api/v1/extensions/p/-/ui/home {"context":${ctx()},"state":"tab=1","action":"save","values":{"note":"x"}}`,
@@ -175,25 +180,42 @@ describe("UI 版本 2：上下文", () => {
   it("says where it is drawn, for whom: time zone, language, platform, version", () => {
     vi.stubGlobal("navigator", { language: "zh-CN" });
     const c = uiContext({ machine: "m1", size: "compact" });
-    expect(c).toMatchObject({ platform: "web", ui_version: UI_VERSION, locale: "zh-CN", machine: "m1", size: "compact" });
-    expect(UI_VERSION).toBe(13);
+    expect(c).toMatchObject({ platform: "web", ui_version: UI_VERSION, locale: currentLanguage(), machine: "m1", size: "compact" });
+    expect(UI_VERSION).toBe(18);
     expect(c.tz).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
     expect(uiContext()).not.toHaveProperty("launcher");
     expect(uiContext({ launcher: "work" }).launcher).toBe("work");
   });
-  it("reports platform desktop inside the Electron desktop app (#13020)", async () => {
+  it("sends the app language instead of navigator.language in context.locale", async () => {
+    const prev = currentLanguage();
+    vi.stubGlobal("navigator", { language: "zh-CN" });
+    try {
+      await initI18n("en");
+      expect(uiContext().locale).toBe("en");
+    } finally {
+      await initI18n(prev);
+    }
+  });
+  it("negotiates the Web platform inside Electron and preserves the legacy render context (#13020)", async () => {
     vi.stubGlobal("window", { personaDesktop: {} });
     expect(uiContext().platform).toBe("desktop");
+    const urls: string[] = [];
     const bodies: string[] = [];
+    const platforms: (string | null)[] = [];
     vi.stubGlobal("localStorage", { getItem: () => "t", setItem: () => {}, removeItem: () => {} });
-    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      urls.push(url);
       bodies.push(String(init.body ?? ""));
-      return new Response(JSON.stringify({ view }));
+      platforms.push(new Headers(init.headers).get("X-Persona-Client"));
+      return new Response(JSON.stringify({ view, ui: [{ extension: "example", id: "primary", placement: "nav_page", title: "Primary" }] }));
     });
     await renderUI("-pages", "pg_1a2b3c4d5e6f7081");
     await actUI("-pages", "pg_1a2b3c4d5e6f7081", "persona.overview", { values: { overview: "true" } });
+    expect(await uiPlaces("nav_page")).toEqual([{ extension: "example", id: "primary", placement: "nav_page", title: "Primary" }]);
     expect(JSON.parse(bodies[0]).context.platform).toBe("desktop");
     expect(JSON.parse(bodies[1]).context.platform).toBe("desktop");
+    expect(urls[2]).toContain("placement=nav_page&platform=web");
+    expect(platforms).toEqual(["web/1", "web/1", "web/1"]);
   });
   it("lists every slot without a placement, asking with pages_overview=1 for Overview cards (#13020)", async () => {
     const urls: string[] = [];
@@ -203,9 +225,9 @@ describe("UI 版本 2：上下文", () => {
     expect(await uiPlaces("overview_card")).toEqual([]);
     expect(await uiPlaces("nav_page")).toEqual([]);
     expect(urls).toEqual([
-      "/api/v1/extensions/-/ui?pages_overview=1",
-      "/api/v1/extensions/-/ui?placement=overview_card&pages_overview=1",
-      "/api/v1/extensions/-/ui?placement=nav_page",
+      "/api/v1/extensions/-/ui?pages_overview=1&platform=web",
+      "/api/v1/extensions/-/ui?placement=overview_card&pages_overview=1&platform=web",
+      "/api/v1/extensions/-/ui?placement=nav_page&platform=web",
     ]);
   });
 });
@@ -334,7 +356,7 @@ describe("收件箱条目（inbox_item）", () => {
     expect([err.status, err.code, isUnsupported(err)]).toEqual([403, "forbidden", false]);
     const ctx = JSON.stringify(uiContext({ item: "examplechat:1" }));
     expect(calls.slice(0, 3)).toEqual([
-      "GET /api/v1/extensions/-/ui?placement=inbox_item",
+      "GET /api/v1/extensions/-/ui?placement=inbox_item&platform=web",
       `POST /api/v1/extensions/chat/-/ui/event {"context":${ctx}}`,
       `POST /api/v1/extensions/chat/-/ui/event {"context":${ctx},"action":"done"}`,
     ]);

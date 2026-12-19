@@ -1,0 +1,1 @@
+- In `text_only`, reply in plain text and omit `view_show`, `view_update`, and `context_view`. Use `ask_user` for ordinary questions and keep the dedicated plan and tool approvals.

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,10 +18,8 @@ import (
 
 func runAtBackoffCap(t *testing.T, c Config, o Options) chan Status {
 	t.Helper()
-	o.Path = filepath.Join(t.TempDir(), "link.json")
-	if err := Update(o.Path, func(saved *Config) error { *saved = c; return nil }); err != nil {
-		t.Fatal(err)
-	}
+	o.Path = newConfigPath(t)
+	saveTestConfig(t, o.Path, c)
 	statuses := make(chan Status, 32)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -46,21 +43,16 @@ func TestActiveLinkReconnectsWhenTheDirectHubComesBack(t *testing.T) {
 	direct := newGatedDirectListener(t, hub.target, false)
 	c := Config{Machine: "laptop", FP: hub.pin, Token: "jd_ssh", Endpoints: []Endpoint{{URL: direct.url, Kind: "lan"}}}
 	statuses := runAtBackoffCap(t, c, Options{})
-	waiting := waitFor(t, statuses, func(s Status) bool { return s.State == "waiting" })
-	if left := time.Until(*waiting.Retry); left < 29*time.Second || left > time.Minute {
-		t.Fatalf("first wait has %s left, want the jittered cap", left)
-	}
+	waiting := waitFor(t, statuses, inState("waiting"))
+	left := time.Until(*waiting.Retry)
+	requireThat(t, left >= 29*time.Second && left <= time.Minute, "first wait has %s left, want the jittered cap", left)
 	waitCondition(t, 5*time.Second, "a failed link dial, the baseline probe, and the first periodic probe", func() bool {
 		return direct.attempts.Load() >= 3
 	})
 	back := time.Now()
 	direct.allowed.Store(true)
-	select {
-	case <-hub.links:
-	case <-time.After(5 * time.Second):
-		t.Fatal("link did not reconnect within 5 seconds of direct recovery")
-	}
-	s := waitFor(t, statuses, func(s Status) bool { return s.State == "connected" })
+	receiveWithin(t, hub.links, 5*time.Second, "link did not reconnect within 5 seconds of direct recovery")
+	s := waitFor(t, statuses, inState("connected"))
 	if s.Address != direct.url || !s.Since.Before(waiting.Retry.Add(-20*time.Second)) {
 		t.Fatalf("connected at %s after %s over %s, initial retry was %s", s.Since, time.Since(back), s.Address, waiting.Retry)
 	}
@@ -73,9 +65,7 @@ func TestActiveLinkOnlyProbesWhileTheHubStaysDown(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == healthPath && strings.HasPrefix(r.UserAgent(), "Go-http-client/"):
-			if r.Method != http.MethodGet || r.Header.Get("Authorization") != "" {
-				t.Error("health probe must be an unauthenticated GET")
-			}
+			checkThat(t, r.Method == http.MethodGet && r.Header.Get("Authorization") == "", "health probe must be an unauthenticated GET")
 			probes.Add(1)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"ok":true}`))
@@ -91,22 +81,14 @@ func TestActiveLinkOnlyProbesWhileTheHubStaysDown(t *testing.T) {
 	c := Config{Machine: "laptop", FP: pinOf(srv), Token: "jd_test", Endpoints: []Endpoint{{URL: srv.URL}},
 		SSH: &SSH{Server: "hub.example.com", Target: srv.Listener.Addr().String()}}
 	statuses := runAtBackoffCap(t, c, Options{Check: check, SSHBin: ssh.bin})
-	waitFor(t, statuses, func(s Status) bool { return s.State == "waiting" })
+	waitFor(t, statuses, inState("waiting"))
 	waitCondition(t, 7*time.Second, "baseline and two periodic probes", func() bool { return probes.Load() >= 3 })
-	if n := tries.Load(); n != 1 {
-		t.Fatalf("got %d full attempts during one wait, want 1", n)
-	}
-	if n := len(ssh.runs()); n != 1 {
-		t.Fatalf("got %d SSH logins across the first attempt and backoff probes, want 1", n)
-	}
+	requireEqual(t, tries.Load(), 1)
+	requireEqual(t, len(ssh.runs()), 1)
 	check <- struct{}{}
-	waitFor(t, statuses, func(s Status) bool { return s.State == "waiting" })
-	if n := tries.Load(); n != 2 {
-		t.Fatalf("got %d full attempts after Check, want 2", n)
-	}
-	if n := len(ssh.runs()); n != 2 {
-		t.Fatalf("got %d SSH logins after Check, want 2", n)
-	}
+	waitFor(t, statuses, inState("waiting"))
+	requireEqual(t, tries.Load(), 2)
+	requireEqual(t, len(ssh.runs()), 2)
 }
 
 func TestWaitKeepsItsDeadlineUnlessTheHubRecovers(t *testing.T) {
@@ -159,10 +141,7 @@ func TestActiveLinkKeepsSpecialWaits(t *testing.T) {
 			probe := make(chan struct{}, 1)
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == healthPath && strings.HasPrefix(r.UserAgent(), "Go-http-client/") {
-					select {
-					case probe <- struct{}{}:
-					default:
-					}
+					trySend(probe, struct{}{})
 					w.WriteHeader(http.StatusServiceUnavailable)
 					return
 				}
@@ -204,9 +183,7 @@ func TestActiveLinkKeepsSpecialWaits(t *testing.T) {
 func TestCredentialRefusalInsideJoinedRouteErrors(t *testing.T) {
 	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		err := errors.Join(&httpError{status: http.StatusBadGateway}, &httpError{status: code})
-		if !errors.Is(err, errCredentialRefused) {
-			t.Errorf("HTTP %d was hidden by another route's error", code)
-		}
+		checkThat(t, errors.Is(err, errCredentialRefused), "HTTP %d was hidden by another route's error", code)
 	}
 }
 
@@ -239,7 +216,7 @@ func TestRetryWaitHonorsRateLimitsInJoinedRouteErrors(t *testing.T) {
 func TestWaitCanStillWakeWhileAProbeIsRunning(t *testing.T) {
 	for _, trigger := range []string{"context", "Check", "Redial", "link.json"} {
 		t.Run(trigger, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "link.json")
+			path := newConfigPath(t)
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
@@ -266,16 +243,13 @@ func TestWaitCanStillWakeWhileAProbeIsRunning(t *testing.T) {
 				case "Redial":
 					redial <- struct{}{}
 				case "link.json":
-					if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
-						t.Fatal(err)
-					}
+					requireNoError(t, os.WriteFile(path, []byte(`{}`), 0o600))
 					want = pairCheck
 				}
 				<-done
 				<-canceled
-				if took := time.Since(start); took != want {
-					t.Fatalf("wait and probe ended after %s, want %s", took, want)
-				}
+				took := time.Since(start)
+				requireThat(t, took == want, "wait and probe ended after %s, want %s", took, want)
 			})
 		})
 	}
@@ -297,9 +271,8 @@ func TestHubProbeStripsEndpointCredentials(t *testing.T) {
 	t.Cleanup(srv.Close)
 	endpoint := strings.Replace(srv.URL, "https://", "https://user:pass@", 1)
 	c := &Config{FP: pinOf(srv), Proxy: ProxyOff, Endpoints: []Endpoint{{URL: endpoint}}}
-	if probe := hubProbe(c); probe == nil || !probe(t.Context()) {
-		t.Fatal("probe did not receive a successful unauthenticated health response")
-	}
+	probe := hubProbe(c)
+	requireThat(t, probe != nil && probe(t.Context()), "probe did not receive a successful unauthenticated health response")
 }
 
 func TestHubProbeThroughProxy(t *testing.T) {
@@ -307,30 +280,55 @@ func TestHubProbeThroughProxy(t *testing.T) {
 	proxy := newConnectProxy(t, hub.target, nil)
 	c := &Config{FP: hub.pin, Proxy: proxy.url, Endpoints: []Endpoint{{URL: unroutable + "/hub"}}}
 	probe := hubProbe(c)
-	if probe == nil {
-		t.Fatal("no probe for the configured routes")
-	}
+	requireThat(t, probe != nil, "no probe for the configured routes")
 	proxy.reset.Store(true) // CONNECT succeeds, but the hub's TLS handshake fails.
-	if probe(t.Context()) {
-		t.Fatal("a proxy that resets the tunnel counted as reachable")
-	}
+	requireThat(t, !probe(t.Context()), "a proxy that resets the tunnel counted as reachable")
 	proxy.reset.Store(false)
-	if !probe(t.Context()) {
-		t.Fatal("hub health did not answer through the proxy")
+	requireThat(t, probe(t.Context()), "hub health did not answer through the proxy")
+	requireThat(t, len(proxy.asked()) >= 2, "health checks did not use the configured proxy")
+}
+
+func TestHubProbeIncludesLaterBatchesInBaseline(t *testing.T) {
+	hub := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == healthPath {
+			fmt.Fprint(w, `{"ok":true}`)
+			return
+		}
+		<-r.Context().Done()
+	}))
+	defer hub.Close()
+	cfg := Config{FP: pinOf(hub), Proxy: ProxyOff}
+	for i := range maxParallelDials {
+		cfg.Endpoints = append(cfg.Endpoints, Endpoint{URL: fmt.Sprintf("%s/slow/%d", hub.URL, i)})
 	}
-	if len(proxy.asked()) < 2 {
-		t.Fatal("health checks did not use the configured proxy")
-	}
+	cfg.Endpoints = append(cfg.Endpoints, Endpoint{URL: hub.URL})
+	requireThat(t, hubProbe(&cfg)(t.Context()), "a continuously healthy route was counted as initially down")
+}
+
+func TestBackoffSamplesQueuedRouteBeforeItRecovers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var samples []time.Duration // only the lane probing route 33 writes here
+		reach := scheduleProbes(maxParallelDials+1, func(ctx context.Context, i int) bool {
+			if i != maxParallelDials {
+				<-ctx.Done()
+				return false
+			}
+			at := time.Since(start)
+			samples = append(samples, at)
+			return at >= 900*time.Millisecond
+		})
+		Options{}.waitWithProbe(t.Context(), time.Minute, fileStamp{}, reach)
+		if len(samples) != 2 || samples[0] >= 900*time.Millisecond || time.Since(start) > probeEvery+stagger {
+			t.Fatalf("route 33 sampled at %v, retry after %s", samples, time.Since(start))
+		}
+	})
 }
 
 func TestHubProbeSkipsSSHOnlyRoutes(t *testing.T) {
 	c := &Config{SSH: &SSH{Server: "hub.example.com", Target: "127.0.0.1:443"}}
-	if hubProbe(c) != nil {
-		t.Fatal("an SSH-only configuration enabled a probe")
-	}
+	requireThat(t, hubProbe(c) == nil, "an SSH-only configuration enabled a probe")
 	c.SSH.Always = true
 	c.Endpoints = []Endpoint{{URL: "https://hub.example.com"}}
-	if hubProbe(c) != nil {
-		t.Fatal("Always use SSH enabled a probe despite requiring the SSH route")
-	}
+	requireThat(t, hubProbe(c) == nil, "Always use SSH enabled a probe despite requiring the SSH route")
 }

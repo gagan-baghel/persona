@@ -40,13 +40,13 @@ export function ComputerSection({ mid, computer, online, manager }: { mid: strin
   return (
     <section data-testid="computer-section">
       <div className="mb-2.5 flex min-h-7 items-center gap-2 px-1">
-        <h2 className="text-[13px] font-medium text-ink">{t("machines-computersection.title")}</h2>
+        <h2 className="text-meta font-medium text-ink">{t("machines-computersection.title")}</h2>
       </div>
       <div className="overflow-hidden rounded-card bg-surface shadow-card" style={{ animation: `fade-up 420ms ${EASE} both` }}>
         <div className="flex items-center gap-3 px-4 py-3">
           <div className="min-w-0 flex-1">
-            <div className="truncate text-[13px] text-ink">{t("machines-computersection.allow")}</div>
-            <div className="mt-0.5 truncate text-[11.5px] text-ink-3">
+            <div className="truncate text-meta text-ink">{t("machines-computersection.allow")}</div>
+            <div className="mt-0.5 truncate text-submeta text-ink-3">
               {t(shown.backend === "lcu" ? "machines-computersection.allow_detail_lcu" : "machines-computersection.allow_detail")}
             </div>
           </div>
@@ -58,7 +58,7 @@ export function ComputerSection({ mid, computer, online, manager }: { mid: strin
             {v.kind === "offline" && <Line text={t("machines-computersection.offline")} />}
             {v.kind === "running" && (
               <>
-                <p className="flex items-center gap-2 text-[12.5px] text-ink-2" role="status">
+                <p className="flex items-center gap-2 text-tree-row text-ink-2" role="status">
                   <Spinner />
                   {v.text}
                 </p>
@@ -68,7 +68,7 @@ export function ComputerSection({ mid, computer, online, manager }: { mid: strin
             {v.kind === "install" && (
               <>
                 <Line text={v.text} />
-                <p className="text-[11.5px] leading-relaxed text-ink-3">
+                <p className="text-submeta leading-relaxed text-ink-3">
                   {t(shown.backend === "lcu" ? "machines-computersection.install_detail_lcu" : "machines-computersection.install_detail")}
                 </p>
                 {action(
@@ -94,8 +94,8 @@ export function ComputerSection({ mid, computer, online, manager }: { mid: strin
             )}
             {v.kind === "ready" && <Line text={v.text} ok />}
             {v.kind === "unknown" && <Line text={v.text} />}
-            {v.kind !== "offline" && !sharing && <p className="text-[11.5px] leading-relaxed text-ink-3">{NO_SCREEN_SHARING}</p>}
-            {allowing && sharing && <p className="text-[11.5px] leading-relaxed text-ink-3">{t("machines-computersection.allow_from_here")}</p>}
+            {v.kind !== "offline" && !sharing && <p className="text-submeta leading-relaxed text-ink-3">{NO_SCREEN_SHARING}</p>}
+            {allowing && sharing && <p className="text-submeta leading-relaxed text-ink-3">{t("machines-computersection.allow_from_here")}</p>}
           </div>
         )}
         <AllowedComputerApps mid={mid} manager={manager} />
@@ -121,7 +121,7 @@ export function ComputerSection({ mid, computer, online, manager }: { mid: strin
           </>
         }
       >
-        <p className="text-[12.5px] leading-relaxed text-ink-2">
+        <p className="text-tree-row leading-relaxed text-ink-2">
           {t(shown.backend === "lcu" ? "machines-computersection.install_confirm_lcu" : "machines-computersection.install_confirm")}
         </p>
       </Dialog>
@@ -131,7 +131,7 @@ export function ComputerSection({ mid, computer, online, manager }: { mid: strin
 
 function Line({ text, ok }: { text: string; ok?: boolean }) {
   return (
-    <p className="flex items-start gap-2 text-[12.5px]" role="status">
+    <p className="flex items-start gap-2 text-tree-row" role="status">
       <span className={cx("mt-[3px] flex size-3.5 shrink-0 items-center justify-center rounded-full", ok ? "bg-green-tint text-green" : "bg-orange-tint text-orange")}>
         <Icon name={ok ? "check" : "info"} size={9} stroke={2.8} />
       </span>

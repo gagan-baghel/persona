@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -53,7 +55,7 @@ func TestOwnerInstructionKeepsLatestPerSession(t *testing.T) {
 	second := first.Add(-time.Minute)
 	long := strings.Repeat("x", ownerInstructionExcerptMax+50)
 	if !v.recordOwnerInstruction("box", "s1", assistantwire.OwnerInputApp, "m1", "first", first) ||
-		!v.recordOwnerInstruction("box", "s1", assistantwire.OwnerInputTerminal, "m2", long, second) ||
+		!v.recordOwnerInstruction("box", "s1", assistantwire.OwnerInputApp, "m2", long, second) ||
 		!v.recordOwnerInstruction("box", "s2", assistantwire.OwnerInputApp, "m3", "other session", first) {
 		t.Fatal("owner instructions were not recorded")
 	}
@@ -62,7 +64,7 @@ func TestOwnerInstructionKeepsLatestPerSession(t *testing.T) {
 	}
 	work := v.ownerSessionWork("box", "s1")
 	if work == nil || work.Instruction == nil || work.Instruction.Excerpt != long[:ownerInstructionExcerptMax]+"…" ||
-		!work.Instruction.At.Equal(second) || work.Instruction.Source != assistantwire.OwnerInputTerminal ||
+		!work.Instruction.At.Equal(second) || work.Instruction.Source != assistantwire.OwnerInputApp ||
 		work.Instruction.ClientMsgID != "m2" || !work.Instruction.NeedsReport {
 		t.Fatalf("latest clipped instruction = %+v", work)
 	}
@@ -78,7 +80,7 @@ func TestOwnerInstructionRedeliveryDoesNotRearmAfterAssignment(t *testing.T) {
 		redeliveredAt             time.Time
 	}{
 		{name: "app message id", source: assistantwire.OwnerInputApp, clientMsgID: "m1"},
-		{name: "terminal without an id", source: assistantwire.OwnerInputTerminal},
+		{name: "app without an id", source: assistantwire.OwnerInputApp},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := &Supervision{}
@@ -279,5 +281,23 @@ func TestTodoSupervisionPersistsOwnerWork(t *testing.T) {
 	rows, err := database.ListTodoSupervision(ctx)
 	if err != nil || len(rows) != 1 || !strings.Contains(string(rows[0].OwnerWork), "keep this instruction") {
 		t.Fatalf("owner work after reload: %+v (%v)", rows, err)
+	}
+}
+
+// Only the owner's own app proves the owner wrote the text (#22055): the Agent-message route is open to every full
+// device, so what it delivers is not an owner instruction, and neither is an older hub's "terminal" for that route.
+func TestOnlyTheAppsSendIsAnOwnerInstruction(t *testing.T) {
+	for _, source := range []string{assistantwire.InputAgentMessage, assistantwire.OwnerInputTerminal, "", "runtime", "user"} {
+		v := &Supervision{}
+		if v.recordOwnerInstruction("box", "s1", source, "m1", "Park the check.", time.Now().UTC()) {
+			t.Errorf("source %q was recorded as an owner instruction", source)
+		}
+		if len(v.OwnerWork) != 0 {
+			t.Errorf("source %q left owner work %+v", source, v.OwnerWork)
+		}
+	}
+	v := &Supervision{}
+	if !v.recordOwnerInstruction("box", "s1", assistantwire.OwnerInputApp, "m1", "Park the check.", time.Now().UTC()) {
+		t.Fatal("the app's own send was not recorded")
 	}
 }

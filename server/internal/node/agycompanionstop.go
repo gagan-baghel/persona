@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -77,7 +78,7 @@ func (n *Node) resolveAgyCompanionStop(id string, retire bool) (stopID string, e
 	// Probe the presence lock state directly rather than agyPresenceHeldWith's send-path fallback: for an
 	// authoritative "gone" answer an unreadable/unknown lock table cannot be read as free, so Held and
 	// Unknown both veto not_found (Unknown's transcript-window fallback belongs to the send guard).
-	switch agyPresenceLockProbe(filepath.Join(n.agyDataRoot(), "presence", conversation+".lock")) {
+	switch agyPresenceLockProbe(filepath.Join(n.agyRootFor(conversation), "presence", conversation+".lock")) {
 	case agyLockHeld, agyLockUnknown:
 		// An agy outside any pane the node knows may hold the conversation open: "not found" would be
 		// unsafe (agyOpenIn, #13603).
@@ -137,7 +138,7 @@ func (n *Node) agyStopAbsentVerdict(origID, resolvedID string) error {
 // agyCompanionPresenceVeto refuses not_found/success when the conversation's presence lock is held or its
 // state cannot be read: an untracked terminal may still run it. Missing/free are the only clear states.
 func (n *Node) agyCompanionPresenceVeto(conversation string) error {
-	switch agyPresenceLockProbe(filepath.Join(n.agyDataRoot(), "presence", conversation+".lock")) {
+	switch agyPresenceLockProbe(filepath.Join(n.agyRootFor(conversation), "presence", conversation+".lock")) {
 	case agyLockHeld, agyLockUnknown:
 		return refusal(codeAgyInTerminal, i18n.T(i18n.Default, "rpc-errors.agy_in_terminal"), nil)
 	}
@@ -164,9 +165,10 @@ type agyCompanionAttribution struct {
 
 // agyPaneClaim is what the node's raw local sources say about one pane's Antigravity conversation.
 type agyPaneClaim struct {
-	rowID string // n.agents row key that stops it, "" when only a raw snapshot names the pane
-	raw   []string
-	bound string // verified parent conversation already bound to the pane (agypane.go)
+	rowID   string // n.agents row key that stops it, "" when only a raw snapshot names the pane
+	raw     []string
+	bound   string // verified parent conversation already bound to the pane (agypane.go)
+	cleared bool   // conversation was excluded by session.clear on this pane (session_clear.go)
 }
 
 // hasRaw reports whether id is already among the pane's raw claims.
@@ -225,9 +227,10 @@ func (n *Node) agyCompanionAttributedPanes(conversation string) (attributed map[
 		}
 		c := claim(a.PaneID)
 		c.rowID = id
-		addRaw(c, reportedAgyConversation(a))
-		addRaw(c, n.agyReports[a.PaneID].conversation)
-		if b := n.agyBound[a.PaneID]; b.verified && b.conversation != "" {
+		c.cleared = n.agyIsClearedLocked(a.PaneID, conversation)
+		addRaw(c, n.agyHerdrReportedLocked(a))
+		addRaw(c, n.agyHookReportedLocked(a.PaneID))
+		if b := n.agyBound[a.PaneID]; b.verified && b.conversation != "" && !n.agyIsClearedLocked(a.PaneID, b.conversation) {
 			c.bound = b.conversation
 		}
 	}
@@ -237,14 +240,15 @@ func (n *Node) agyCompanionAttributedPanes(conversation string) (attributed map[
 				continue
 			}
 			c := claim(a.PaneID)
-			addRaw(c, reportedAgyConversation(a))
-			addRaw(c, n.agyReports[a.PaneID].conversation)
+			c.cleared = n.agyIsClearedLocked(a.PaneID, conversation)
+			addRaw(c, n.agyHerdrReportedLocked(a))
+			addRaw(c, n.agyHookReportedLocked(a.PaneID))
 		}
 	}
 	// A hook report for a pane no row or raw snapshot lists cannot place a stop; fresh it only vetoes
 	// "gone" (the next snapshot can lag the hook), stale it says nothing.
 	for pane, rep := range n.agyReports {
-		if rep.conversation != conversation {
+		if n.agyHookReportedLocked(pane) != conversation {
 			continue
 		}
 		if _, known := panes[pane]; known {
@@ -256,11 +260,10 @@ func (n *Node) agyCompanionAttributedPanes(conversation string) (attributed map[
 	}
 	n.mu.Unlock()
 
-	dir := n.agyDataRoot()
 	attributed = map[string]string{} // pane -> its n.agents row id ("" when unplaced)
 	for pane, c := range panes {
 		yes := c.bound == conversation
-		if !yes {
+		if !yes && !c.cleared {
 			for _, r := range c.raw {
 				if r == conversation {
 					yes = true
@@ -268,17 +271,19 @@ func (n *Node) agyCompanionAttributedPanes(conversation string) (attributed map[
 				}
 			}
 		}
-		if !yes {
+		if !yes && !c.cleared {
 			for _, r := range c.raw {
 				if r == "" || r == conversation {
 					continue
 				}
-				switch probeAgyConversation(dir, r) {
-				case agyTranscriptSubagent:
-					if resolveAgySubagentParent(dir, r) == conversation {
+				dir := n.agyRootFor(r)
+				env := n.agyBindEnv(n.agyRootFor)
+				switch env.ProbeConversation(dir, r) {
+				case panebind.TranscriptSubagent:
+					if env.ResolveSubagentParent(dir, r) == conversation {
 						yes = true
 					}
-				case agyTranscriptUnreadable:
+				case panebind.TranscriptUnreadable:
 					// Could be a subagent of conversation and the transcript that would clear it is
 					// unreadable: fail closed rather than certify the conversation gone.
 					got.ambiguous = true

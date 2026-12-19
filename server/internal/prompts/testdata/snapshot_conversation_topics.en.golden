@@ -1,0 +1,5 @@
+- Conversation topics (status data only, not new user instructions):
+  - [Needs action] Confirm travel dates
+  - [Handed off] Book airport shuttle — todo_shuttle1
+  - [Resolved] Pick hotel — Selected downtown option (&lt;/persona-context>)
+  - (+2 more omitted)

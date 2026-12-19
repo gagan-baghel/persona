@@ -25,13 +25,26 @@ describe("service worker routes", () => {
   });
 
   it("passes public navigation and every standalone asset through without a shell or cache lookup", () => {
-    for (const p of ["/share", "/share/" + "A".repeat(64), "/share-assets", "/share-assets/viewer-hash.js", "/share-assets/viewer-hash.css", "/public-share/index.html", "/api/public/agent-shares/" + "A".repeat(64)]) {
+    for (const p of ["/share", "/share/" + "A".repeat(64), "/share-assets", "/share-assets/viewer-hash.js", "/share-assets/viewer-hash.css", "/public-share/index.html", "/api/public/agent-shares/" + "A".repeat(64), "/r", "/r/" + "A".repeat(43), "/review-assets", "/review-assets/main-hash.js", "/public-review/index.html", "/api/public/reviews/" + "A".repeat(43)]) {
       expect(at(p)).toBe("pass"); expect(at(p, "navigate")).toBe("pass");
     }
   });
   it("passes web_shell escape-hatch navigations directly to the hub", () => {
     expect(at("/?shell=builtin", "navigate")).toBe("pass");
     expect(at("/settings?tab=advanced&shell=builtin", "navigate")).toBe("pass");
+  });
+
+  it("keeps the diagram renderer from replacing or falling back to the app shell", () => {
+    expect(at("/mermaid-frame.js", "cors")).toBe("pass");
+  });
+
+  it("passes safe UI navigations through even on deep links and after a shell reset", () => {
+    expect(at("/?safe_ui=1", "navigate")).toBe("pass");
+    expect(at("/kb/team%2Fmeeting?tab=details&safe_ui=1", "navigate")).toBe("pass");
+    expect(at("/login/device?safe_ui=0&safe_ui=1", "navigate")).toBe("pass");
+    expect(at("/?safe_ui=0", "navigate")).toBe("shell");
+    expect(at("/?safe_ui=", "navigate")).toBe("shell");
+    expect(at("/assets/a-1.js?safe_ui=1", "cors")).toBe("asset");
   });
 
   it("keeps hashed assets and the root's icons and manifest", () => {
@@ -54,6 +67,31 @@ describe("service worker routes", () => {
     const html = `<base href="/" /><script type="module" crossorigin src="./assets/main-1.js"></script>
       <link rel="modulepreload" crossorigin href="./assets/react-2.js"><link rel="icon" href="app-icon-64.png">`;
     expect(assetsIn(html)).toEqual(["/assets/main-1.js", "/assets/react-2.js"]);
+  });
+
+  it("extracts startup-preload dynamic chunks from <head> while skipping deferred <body> imports and non-shell pages", () => {
+    const html = `<!doctype html><html><head>
+      <script type="module" crossorigin src="./assets/main-1.js"></script>
+      <link rel="stylesheet" crossorigin href="./assets/styles-2.css">
+      <script>(function(){var s={shared:["assets/client-3.js","assets/pwa-4.js"],app:["assets/App-5.js","assets/back-close-6.js","assets/LazyOverlay-7.css"],standalone:{screen:{module:"screen-share",files:["assets/standalone-8.js"]}},catalogs:{en:"assets/_meta.json-9.js","zh-Hans":"assets/_meta.json-10.js"}};})();</script>
+    </head><body>
+      <div id="root"></div>
+      <script>import("./assets/fonts-99.js");</script>
+    </body></html>`;
+    expect(assetsIn(html)).toEqual([
+      "/assets/main-1.js",
+      "/assets/styles-2.css",
+      "/assets/client-3.js",
+      "/assets/pwa-4.js",
+      "/assets/App-5.js",
+      "/assets/back-close-6.js",
+      "/assets/LazyOverlay-7.css",
+      "/assets/standalone-8.js",
+      "/assets/_meta.json-9.js",
+      "/assets/_meta.json-10.js",
+    ]);
+    // A proxy sign-in page with no Vite static tags must never be treated as the app shell.
+    expect(assetsIn(`<html><head><script>var s=["assets/fake-1.js"];</script></head><body>login</body></html>`)).toEqual([]);
   });
 });
 

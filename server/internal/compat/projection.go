@@ -3,6 +3,7 @@ package compat
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"strings"
 )
 
@@ -34,20 +35,27 @@ func Projects(raw []byte) bool {
 
 // project is raw decoded with what ProjectJSON renames renamed, and whether anything was.
 func project(raw []byte) (any, bool) {
-	if !bytes.Contains(raw, []byte("persona")) {
-		return nil, false
-	}
-	// Large session lists contain the canonical boolean key, but usually no
-	// aliasable scalar. Avoid decoding those snapshots solely for that key.
-	if !bytes.Contains(raw, []byte("persona-")) && !bytes.Contains(raw, []byte("persona://")) &&
-		!bytes.Contains(raw, []byte("target_kind")) && !bytes.Contains(raw, []byte("tool_name")) &&
-		!bytes.Contains(raw, []byte(`"type":"look"`)) {
-		return nil, false
+	if !bytes.Contains(raw, []byte(`\u`)) {
+		if !bytes.Contains(raw, []byte("persona")) {
+			return nil, false
+		}
+		// Large session lists contain the canonical boolean key, but usually no
+		// aliasable scalar. Avoid decoding those snapshots solely for that key.
+		// Every rename below needs one of these four in raw unless it is escaped
+		// (a look rename too: LegacyLook renames only persona-* names), so a
+		// "type" member alone, which every pushed message has, is no reason to decode.
+		if !bytes.Contains(raw, []byte("persona-")) && !bytes.Contains(raw, []byte("persona://")) &&
+			!bytes.Contains(raw, []byte("target_kind")) && !bytes.Contains(raw, []byte("tool_name")) {
+			return nil, false
+		}
 	}
 	var value any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	if decoder.Decode(&value) != nil {
+		return nil, false
+	}
+	if _, err := decoder.Token(); err != io.EOF {
 		return nil, false
 	}
 	changed := false

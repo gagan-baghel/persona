@@ -42,7 +42,7 @@ describe("the composer's file tiles slot", () => {
     const staticImport = (from: string) => new RegExp(`^import[^;]*from\\s+["']${from}["']`, "m");
     expect(read("./FileTiles.tsx")).not.toMatch(staticImport("\\./FileTilesBody"));
     expect(read("./FileTiles.tsx")).toMatch(/lazyPage\(\(\) => import\("\.\/FileTilesBody"\)\.then\(\(m\) => m\.FileTiles\)\)/);
-    expect(read("./Composer.tsx")).not.toMatch(staticImport("\\./FileTilesBody"));
+    expect(read("../shell/chat/Composer.tsx")).not.toMatch(staticImport("\\.\\./\\.\\./chat/FileTilesBody"));
   });
 
   it("loads nothing while the message has no file, and draws the tiles once it has one", async () => {
@@ -62,5 +62,14 @@ describe("the composer's file tiles slot", () => {
     await act(async () => root.render(<FileTiles draftKey="k" files={[file("ready")]} />));
     expect(host.querySelectorAll("[data-remove]")).toHaveLength(1);
     expect(body.loads).toBe(1);
+  });
+
+  it("routes a released failed file to reselection instead of retrying the missing Blob", async () => {
+    const onReselect = vi.fn();
+    const failed = { ...file("failed"), needsFile: true };
+    await act(async () => root.render(<FileTiles draftKey="k" files={[failed]} onReselect={onReselect} />));
+    await settle(() => host.children.length === 1);
+    await act(async () => host.querySelector("button")!.click());
+    expect(onReselect).toHaveBeenCalledWith("failed");
   });
 });

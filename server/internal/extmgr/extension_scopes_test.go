@@ -102,7 +102,7 @@ func TestExtensionScopedToken(t *testing.T) {
 	if b, _ := json.Marshal(got["scopes"]); string(b) != `["kb.read","extensions.call:other"]` {
 		t.Fatalf("scopes: %s", b)
 	}
-	if got["url"] != hubLocalURL(h.cfg.Listen) || got["manager"] != "" || got["init_manager"] != "" {
+	if got["url"] != hubDirectURL(h.cfg.Listen) || got["manager"] != "" || got["init_manager"] != "" {
 		t.Fatalf("the built-in manager's extension reaches the hub on this machine, and is told no manager: %v", got)
 	}
 	if got["config"] != `{"example":"before-rpc"}` {

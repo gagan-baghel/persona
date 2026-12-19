@@ -383,9 +383,9 @@ struct FleetLockScreen: View {
             }
             if stale {
                 EmptyView()
-            } else if let act = state.firstActionable {
+            } else if let act = state.lockScreenAction(stale: stale) {
                 // Allow / Approve need Face ID first (authenticationRequired); Deny works locked.
-                FleetRow(item: act, showTitle: state.details)
+                FleetRow(item: act, showTitle: true)
                 FleetActionRow(item: act)
             } else if state.details {
                 ForEach(state.items.prefix(FleetLiveActivity.rows)) { FleetRow(item: $0, showTitle: true) }

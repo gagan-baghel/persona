@@ -91,7 +91,12 @@ export interface TodoWaitLabels {
 
 const DOT_SEPARATOR = '\u00A0· ';
 const SHORT_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const SHORT_WEEKDAYS_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function isZhLocale(locale?: string): boolean {
+  return typeof locale === 'string' && locale.trim().toLowerCase().startsWith('zh');
+}
 
 function trimmed(raw: string | undefined): string | undefined {
   if (typeof raw !== 'string') return undefined;
@@ -120,14 +125,20 @@ function localDayIndex(ms: number): number {
   return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000);
 }
 
-export function formatShortMoment(dateMs: number, nowMs: number): string {
+export function formatShortMoment(dateMs: number, nowMs: number, locale: string = 'en'): string {
   const d = new Date(dateMs);
   const now = new Date(nowMs);
   const hhmm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
   const dayDiff = Math.abs(localDayIndex(dateMs) - localDayIndex(nowMs));
+  const zh = isZhLocale(locale);
   if (dayDiff === 0) return hhmm;
   if (dayDiff <= 6) {
-    return `${SHORT_WEEKDAYS[d.getDay()]} ${hhmm}`;
+    const weekday = zh ? SHORT_WEEKDAYS_ZH[d.getDay()] : SHORT_WEEKDAYS[d.getDay()];
+    return `${weekday} ${hhmm}`;
+  }
+  if (zh) {
+    const monthDay = `${d.getMonth() + 1}月${d.getDate()}日`;
+    return d.getFullYear() !== now.getFullYear() ? `${d.getFullYear()}年${monthDay}` : monthDay;
   }
   const monthDay = `${SHORT_MONTHS[d.getMonth()]} ${d.getDate()}`;
   if (d.getFullYear() !== now.getFullYear()) {
@@ -136,10 +147,17 @@ export function formatShortMoment(dateMs: number, nowMs: number): string {
   return monthDay;
 }
 
-export function formatFullMoment(dateMs: number, nowMs: number): string {
+export function formatFullMoment(dateMs: number, nowMs: number, locale: string = 'en'): string {
   const d = new Date(dateMs);
   const now = new Date(nowMs);
   const hhmm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  if (isZhLocale(locale)) {
+    const monthDay = `${d.getMonth() + 1}月${d.getDate()}日 ${SHORT_WEEKDAYS_ZH[d.getDay()]}`;
+    if (d.getFullYear() !== now.getFullYear()) {
+      return `${d.getFullYear()}年${monthDay}, ${hhmm}`;
+    }
+    return `${monthDay}, ${hhmm}`;
+  }
   const base = `${SHORT_WEEKDAYS[d.getDay()]}, ${SHORT_MONTHS[d.getMonth()]} ${d.getDate()}`;
   if (d.getFullYear() !== now.getFullYear()) {
     return `${base}, ${d.getFullYear()}, ${hhmm}`;
@@ -193,7 +211,7 @@ function formatTemplate(template: string, token: string, value: string): string 
   return template.replace(token, value);
 }
 
-export function rowSummary(wait: TodoWaitInput, nowMs: number, labels?: TodoWaitLabels): TodoWaitRowSummary {
+export function rowSummary(wait: TodoWaitInput, nowMs: number, labels?: TodoWaitLabels, locale: string = 'en'): TodoWaitRowSummary {
   const kind = effectiveKind(wait);
   const target = trimmed(wait.waiting_on);
   const reason = trimmed(wait.reason);
@@ -251,7 +269,7 @@ export function rowSummary(wait: TodoWaitInput, nowMs: number, labels?: TodoWait
   let isDue = false;
 
   if (wakeMs !== undefined) {
-    const formatted = formatShortMoment(wakeMs, nowMs);
+    const formatted = formatShortMoment(wakeMs, nowMs, locale);
     timed = true;
     if (kind === 'usage_limit') {
       timing = labels?.backAt ? formatTemplate(labels.backAt, '{time}', formatted) : `Back ${formatted}`;
@@ -259,7 +277,7 @@ export function rowSummary(wait: TodoWaitInput, nowMs: number, labels?: TodoWait
       timing = labels?.wakesAt ? formatTemplate(labels.wakesAt, '{time}', formatted) : `Wakes ${formatted}`;
     }
   } else if (untilMs !== undefined) {
-    const formatted = formatShortMoment(untilMs, nowMs);
+    const formatted = formatShortMoment(untilMs, nowMs, locale);
     timed = true;
     if (untilMs <= nowMs) {
       isDue = true;
@@ -270,7 +288,7 @@ export function rowSummary(wait: TodoWaitInput, nowMs: number, labels?: TodoWait
   } else if (trimmed(wait.wake_condition)) {
     timing = trimmed(wait.wake_condition);
   } else if (sinceMs !== undefined) {
-    const formatted = formatShortMoment(sinceMs, nowMs);
+    const formatted = formatShortMoment(sinceMs, nowMs, locale);
     timed = true;
     timing = labels?.sinceAt ? formatTemplate(labels.sinceAt, '{time}', formatted) : `Since ${formatted}`;
   }
@@ -278,7 +296,7 @@ export function rowSummary(wait: TodoWaitInput, nowMs: number, labels?: TodoWait
   return { lead, timing, timed, isDue };
 }
 
-function buildContact(raw: TodoWaitContactShape | undefined, nowMs: number): TodoWaitDetailContact | undefined {
+function buildContact(raw: TodoWaitContactShape | undefined, nowMs: number, locale: string = 'en'): TodoWaitDetailContact | undefined {
   if (!raw) return undefined;
   const channel = trimmed(raw.channel);
   if (!channel) return undefined;
@@ -286,25 +304,25 @@ function buildContact(raw: TodoWaitContactShape | undefined, nowMs: number): Tod
   return {
     channel,
     sender: trimmed(raw.sender),
-    sentAtText: sentMs !== undefined ? formatFullMoment(sentMs, nowMs) : undefined,
+    sentAtText: sentMs !== undefined ? formatFullMoment(sentMs, nowMs, locale) : undefined,
     request: trimmed(raw.request),
     url: safeHttpUrl(raw.url)
   };
 }
 
-export function detailLines(wait: TodoWaitInput, nowMs: number, labels?: TodoWaitLabels): TodoWaitDetailModel {
+export function detailLines(wait: TodoWaitInput, nowMs: number, labels?: TodoWaitLabels, locale: string = 'en'): TodoWaitDetailModel {
   const kind = effectiveKind(wait);
   const wakeMs = parseTimestampMs(wait.wake_at);
   const untilMs = parseTimestampMs(wait.until);
   const sinceMs = parseTimestampMs(wait.since);
 
-  const wakeAtText = wakeMs !== undefined ? formatFullMoment(wakeMs, nowMs) : undefined;
+  const wakeAtText = wakeMs !== undefined ? formatFullMoment(wakeMs, nowMs, locale) : undefined;
   const showSeparateUntil = untilMs !== undefined && (wakeMs === undefined || Math.abs(wakeMs - untilMs) >= 1000);
-  const untilText = showSeparateUntil && untilMs !== undefined ? formatFullMoment(untilMs, nowMs) : undefined;
+  const untilText = showSeparateUntil && untilMs !== undefined ? formatFullMoment(untilMs, nowMs, locale) : undefined;
   const untilIsDue = untilMs !== undefined ? untilMs <= nowMs : false;
-  const sinceText = sinceMs !== undefined ? formatFullMoment(sinceMs, nowMs) : undefined;
+  const sinceText = sinceMs !== undefined ? formatFullMoment(sinceMs, nowMs, locale) : undefined;
 
-  const contact = buildContact(wait.contact, nowMs);
+  const contact = buildContact(wait.contact, nowMs, locale);
   const sourceURL = safeHttpUrl(wait.url);
   const dedupedSourceURL = sourceURL && sourceURL === contact?.url ? undefined : sourceURL;
   const sep = labels?.itemSeparator || ', ';

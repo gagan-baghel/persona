@@ -8,10 +8,12 @@ export type XiaoYiDestination =
   | 'knowledge'
   | 'health'
   | 'inbox'
+  | 'inbox_history'
   | 'recording'
   | 'dictate'
   | 'search'
   | 'settings_xiaoyi'
+  | 'watches'
   | 'share';
 
 export interface XiaoYiRoute {
@@ -24,6 +26,7 @@ export interface XiaoYiRoute {
   text: string;
   title: string;
   url: string;
+  focus: string;
 }
 
 const MAX_URI_LENGTH: number = 16384;
@@ -40,10 +43,12 @@ const ALLOWED_DESTINATIONS: readonly XiaoYiDestination[] = [
   'knowledge',
   'health',
   'inbox',
+  'inbox_history',
   'recording',
   'dictate',
   'search',
   'settings_xiaoyi',
+  'watches',
   'share'
 ];
 
@@ -58,8 +63,10 @@ function hasAnyControlChars(value: string): boolean {
 function normalizeDestination(raw: string): XiaoYiDestination | undefined {
   const lowered = raw.trim().toLowerCase();
   if (lowered === 'todo') return 'todos';
+  if (lowered === 'notifications' || lowered === 'inbox_history' || lowered === 'inbox-history') return 'inbox_history';
   if (lowered === 'recordings' || lowered === 'meeting') return 'recording';
   if (lowered === 'xiaoyi' || lowered === 'phone_xiaoyi') return 'settings_xiaoyi';
+  if (lowered === 'assistant_watches' || lowered === 'watch') return 'watches';
   for (let i = 0; i < ALLOWED_DESTINATIONS.length; i++) {
     if (ALLOWED_DESTINATIONS[i] === lowered) return ALLOWED_DESTINATIONS[i];
   }
@@ -128,7 +135,8 @@ export function createXiaoYiRoute(dest: XiaoYiDestination): XiaoYiRoute {
     autoStart: false,
     text: '',
     title: '',
-    url: ''
+    url: '',
+    focus: ''
   };
 }
 
@@ -143,19 +151,35 @@ export function parseXiaoYiUri(uri: string): XiaoYiRoute | undefined {
   const params = parseQueryParams(match[3] || '');
   if (!params) return undefined;
 
-  const pathDest = (match[2] || '').replace(/^\/+|\/+$/g, '');
+  const pathTrimmed = (match[2] || '').replace(/^\/+|\/+$/g, '');
+  const pathSegments = pathTrimmed ? pathTrimmed.split('/') : [];
+  let pathDest = pathTrimmed;
+  let pathFocus = '';
+  if (pathSegments[0]?.toLowerCase() === 'notifications' && pathSegments.length <= 2) {
+    pathDest = 'notifications';
+    if (pathSegments[1]) {
+      const decodedFocus = decodeQueryValue(pathSegments[1]);
+      if (decodedFocus === undefined) return undefined;
+      pathFocus = decodedFocus;
+    }
+  }
   const rawDest = params.get('dest') || pathDest || 'assistant';
-  const dest = normalizeDestination(rawDest);
+  let dest = normalizeDestination(rawDest);
+  if (dest === 'inbox' && (params.get('view') || '').trim().toLowerCase() === 'history') {
+    dest = 'inbox_history';
+  }
   if (!dest) return undefined;
 
   const rawProfile = params.get('profile') || '';
   const rawManager = params.get('manager') || '';
   const rawMachine = params.get('machine') || '';
   const rawSession = params.get('session') || '';
+  const rawFocus = params.get('focus') || pathFocus;
   if ((rawProfile && !sanitizeId(rawProfile)) ||
     (rawManager && !sanitizeId(rawManager)) ||
     (rawMachine && !sanitizeId(rawMachine)) ||
-    (rawSession && !sanitizeId(rawSession))) {
+    (rawSession && !sanitizeId(rawSession)) ||
+    (rawFocus && !sanitizeId(rawFocus))) {
     return undefined;
   }
 
@@ -168,6 +192,7 @@ export function parseXiaoYiUri(uri: string): XiaoYiRoute | undefined {
   route.text = sanitizeText(params.get('text') || '', MAX_TEXT_LENGTH);
   route.title = sanitizeText(params.get('title') || '', MAX_TITLE_LENGTH);
   route.url = sanitizeHttpUrl(params.get('url') || '');
+  route.focus = sanitizeId(rawFocus);
 
   if (route.dest === 'session' && (!route.machine || !route.session)) return undefined;
   return route;
@@ -212,6 +237,7 @@ export function parseXiaoYiWant(uri: string, parameters?: Record<string, Object>
   route.text = sanitizeText(readParamString(parameters, 'text'), MAX_TEXT_LENGTH);
   route.title = sanitizeText(readParamString(parameters, 'title'), MAX_TITLE_LENGTH);
   route.url = sanitizeHttpUrl(readParamString(parameters, 'url'));
+  route.focus = sanitizeId(readParamString(parameters, 'focus'));
   if (route.dest === 'session' && (!route.machine || !route.session)) return undefined;
   return route;
 }
@@ -223,6 +249,7 @@ export function buildXiaoYiRouteUri(route: XiaoYiRoute): string {
   if (route.manager) parts.push('manager=' + encodeURIComponent(sanitizeId(route.manager)));
   if (route.machine) parts.push('machine=' + encodeURIComponent(sanitizeId(route.machine)));
   if (route.session) parts.push('session=' + encodeURIComponent(sanitizeId(route.session)));
+  if (route.focus) parts.push('focus=' + encodeURIComponent(sanitizeId(route.focus)));
   if (route.autoStart) parts.push('autoStart=1');
   if (route.title) parts.push('title=' + encodeURIComponent(sanitizeText(route.title, MAX_TITLE_LENGTH)));
   if (route.url) {

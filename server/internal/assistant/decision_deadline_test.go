@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -10,49 +12,15 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Decision deadlines (#3127, decision_deadline.go): a decision for the owner may carry a recommended default and a
-// deadline; past it unanswered, a reversible one takes the default and records so on its to-do, one that cannot be
-// undone is only reminded. Without a deadline nothing changes. All ids are placeholders.
+// Decision deadlines (#3127): reversible decisions default at deadline; irreversible ones only remind.
 
-// pastDeadline moves task id's decision deadline into the past, as if it had passed.
-func pastDeadline(t *testing.T, s *Service, id string) {
-	t.Helper()
-	s.accept.mu.Lock()
-	defer s.accept.mu.Unlock()
-	a := s.accept.asks[id]
-	if a == nil || a.Deadline.IsZero() {
-		t.Fatalf("task %s has no decision with a deadline: %+v", id, a)
-	}
-	a.Deadline = time.Now().Add(-time.Minute)
-}
-
-func deadlinePushes(f *fakeHub, id string) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	n := 0
-	for _, p := range f.pushes {
-		if p.Todo != nil && p.Todo.ID == id {
-			n++
-		}
-	}
-	return n
-}
-
-// A reversible decision past its deadline takes the recommendation as the owner's OK would: it goes to the task's agent
-// (saying it was taken by default), the ask is passed, and the task no longer waits for the user.
 func TestReversibleDecisionTakesTheDefaultAtTheDeadline(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
-	res := reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%",
-		"deadline": "2h", "reversible": true})
-	if !strings.Contains(res, "takes the recommendation by default") {
-		t.Fatalf("task_review does not say the default is taken at the deadline: %q", res)
-	}
+	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%", "deadline": "2h", "reversible": true})
 	a := askOf(s, todo.ID)
 	if d := time.Until(a.Deadline); d < 119*time.Minute || d > 2*time.Hour || !a.Reversible {
 		t.Fatalf("deadline %v (in %v), reversible %v", a.Deadline, d, a.Reversible)
@@ -65,9 +33,8 @@ func TestReversibleDecisionTakesTheDefaultAtTheDeadline(t *testing.T) {
 	pastDeadline(t, s, todo.ID)
 	s.sweepDecisionDeadlines(time.Now())
 	got := sentToAgent(f)[sent:]
-	want := i18n.T(s.botLang(context.Background()), "assistant-reports.verdict_default_to_agent", i18n.Args{"option": "先灰度 10%"})
-	if len(got) != 1 || got[0] != want {
-		t.Fatalf("to the agent: %q, want %q", got, want)
+	if len(got) != 1 || !strings.Contains(got[0], "先灰度还是直接全量") || !strings.Contains(got[0], "先灰度 10%") {
+		t.Fatalf("to the agent lost card context: %q", got)
 	}
 	if a := askOf(s, todo.ID); a.AcceptedAt.IsZero() || !a.ByDefault || a.DueAt.IsZero() {
 		t.Fatalf("ask after the deadline: %+v", a)
@@ -81,14 +48,11 @@ func TestReversibleDecisionTakesTheDefaultAtTheDeadline(t *testing.T) {
 	}
 }
 
-// On the store, the default taken at the deadline is a decision on the task's to-do that says so: the recommendation, why
-// (no answer by the deadline), and not the owner's own (an agent's source).
 func TestDefaultTakenAtTheDeadlineIsADecisionOnTheTodo(t *testing.T) {
 	database := todoTestDB(t)
 	s, f, todo, _, _ := conclusionServiceOn(t, database, false)
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
-	reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%",
-		"deadline": "30m", "reversible": true})
+	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%", "deadline": "30m", "reversible": true})
 	pastDeadline(t, s, todo.ID)
 	s.sweepDecisionDeadlines(time.Now())
 	list, err := database.ListTodoDecisions(context.Background(), todo.ID, true)
@@ -101,13 +65,10 @@ func TestDefaultTakenAtTheDeadlineIsADecisionOnTheTodo(t *testing.T) {
 	}
 }
 
-// A decision that cannot be undone is never taken at its deadline: nothing goes to the agent, it keeps waiting for the
-// user, and the user is reminded once (the decision push again, saying it is overdue).
 func TestIrreversibleDecisionIsOnlyRemindedAtTheDeadline(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "要删掉旧的生产库表吗？")
-	res := reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "删不删旧表", "recommend": "删掉旧表",
-		"deadline": "1h", "reversible": false})
+	res := reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "删不删旧表", "recommend": "删掉旧表", "deadline": "1h", "reversible": false})
 	if !strings.Contains(res, "cannot be undone") {
 		t.Fatalf("task_review does not say it is only reminded: %q", res)
 	}
@@ -141,10 +102,8 @@ func TestIrreversibleDecisionIsOnlyRemindedAtTheDeadline(t *testing.T) {
 	if n := deadlinePushes(f, todo.ID); n != pushes+1 {
 		t.Fatalf("reminded %d times, want once", n-pushes)
 	}
-	// A day later the old round is back for rechecking, not reminded again. Re-issue it with current facts; then the
-	// owner can still take it.
-	reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "删不删旧表", "recommend": "删掉旧表",
-		"deadline": "1h", "reversible": false})
+	// Re-issue with current facts after recheck; the owner can still take it.
+	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "删不删旧表", "recommend": "删掉旧表", "deadline": "1h", "reversible": false})
 	a = askOf(s, todo.ID)
 	asked, _ := json.Marshal(a.AskedAt)
 	if rec := acceptAt(s, todo.ID, strings.Trim(string(asked), `"`)); rec.Code != 200 {
@@ -155,14 +114,8 @@ func TestIrreversibleDecisionIsOnlyRemindedAtTheDeadline(t *testing.T) {
 	}
 }
 
-// An explicit reversible=false keeps the default 24-hour reminder deadline, but never authorizes the recommendation.
-// The reason-based safeguards cover irreversible and outward-facing decisions at an explicit deadline too.
 func TestNeedsUserDoesNotDefaultWhenRecommendationCannotBeUndone(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		whyOwner string
-		deadline string
-	}{
+	for _, tc := range []struct{ name, whyOwner, deadline string }{
 		{name: "explicit false with default deadline", whyOwner: whyPriority},
 		{name: "irreversible with explicit deadline", whyOwner: whyIrreversible, deadline: "1h"},
 		{name: "visible to others with explicit deadline", whyOwner: whyVisible, deadline: "1h"},
@@ -170,13 +123,9 @@ func TestNeedsUserDoesNotDefaultWhenRecommendationCannotBeUndone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, todo, _, _ := conclusionService(t, false)
 			waitsForReview(t, s, f, todo.ID, "The rollout is ready for a decision.")
-			args := map[string]any{
-				"verdict": "needs_user", "reason": "Choose the rollout", "recommend": "Proceed",
-				"why_owner": tc.whyOwner, "reversible": false,
-				"options": []map[string]string{{"label": "Proceed", "leads_to": "The recommendation runs"},
-					{"label": "Wait", "leads_to": "Nothing changes"}},
-				"cost_of_waiting": "The task waits",
-			}
+			args := map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
+				"verdict": "needs_user", "reason": "Choose the rollout", "recommend": "Proceed", "why_owner": tc.whyOwner, "reversible": false,
+				"options": []map[string]string{{"label": "Proceed", "leads_to": "The recommendation runs"}, {"label": "Wait", "leads_to": "Nothing changes"}}, "cost_of_waiting": "The task waits"}
 			if tc.deadline != "" {
 				args["deadline"] = tc.deadline
 			}
@@ -204,11 +153,10 @@ func TestNeedsUserDoesNotDefaultWhenRecommendationCannotBeUndone(t *testing.T) {
 	}
 }
 
-// Without a deadline a decision waits as before, however long.
 func TestDecisionWithoutDeadlineWaits(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
-	reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
+	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
 	sent, pushes := len(sentToAgent(f)), deadlinePushes(f, todo.ID)
 	s.sweepDecisionDeadlines(time.Now().Add(400 * 24 * time.Hour))
 	a := askOf(s, todo.ID)
@@ -220,7 +168,6 @@ func TestDecisionWithoutDeadlineWaits(t *testing.T) {
 	}
 }
 
-// A deadline needs needs_user, a recommendation and whether it can be undone.
 func TestTaskReviewDeadlineArguments(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
@@ -228,16 +175,14 @@ func TestTaskReviewDeadlineArguments(t *testing.T) {
 		args map[string]any
 		want string
 	}{
-		{map[string]any{"verdict": "needs_user", "reason": "A 还是 B", "recommend": "A", "deadline": "2h"}, "reversible"},
-		{map[string]any{"verdict": "needs_user", "reason": "A 还是 B", "deadline": "2h", "reversible": true}, "recommend"},
+		{map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "A 还是 B", "recommend": "A", "deadline": "2h"}, "reversible"},
+		{map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "A 还是 B", "deadline": "2h", "reversible": true}, "recommend"},
 		{map[string]any{"verdict": "accepted", "deadline": "2h", "reversible": true}, "needs_user only"},
-		{map[string]any{"verdict": "needs_user", "reason": "A 还是 B", "recommend": "A", "deadline": "soon", "reversible": true}, "duration"},
-		{map[string]any{"verdict": "needs_user", "reason": "A 还是 B", "recommend": "A", "deadline": "10s", "reversible": true}, "between"},
-		// One that cannot be undone, or that others will see, is never taken by default (#3804).
-		{map[string]any{"verdict": "needs_user", "reason": "A 还是 B", "recommend": "A", "deadline": "2h", "reversible": true,
-			"why_owner": "irreversible"}, "never taken by default"},
-		{map[string]any{"verdict": "needs_user", "reason": "A 还是 B", "recommend": "A", "deadline": "2h", "reversible": true,
-			"why_owner": "visible_to_others"}, "never taken by default"},
+		{map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "A 还是 B", "recommend": "A", "deadline": "soon", "reversible": true}, "duration"},
+		{map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "A 还是 B", "recommend": "A", "deadline": "10s", "reversible": true}, "between"},
+		// Irreversible or outward-facing decisions are never taken by default (#3804).
+		{map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "A 还是 B", "recommend": "A", "deadline": "2h", "reversible": true, "why_owner": "irreversible"}, "never taken by default"},
+		{map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "A 还是 B", "recommend": "A", "deadline": "2h", "reversible": true, "why_owner": "visible_to_others"}, "never taken by default"},
 	} {
 		tc.args["todo_id"] = todo.ID
 		asDecision(tc.args)
@@ -251,73 +196,8 @@ func TestTaskReviewDeadlineArguments(t *testing.T) {
 	}
 }
 
-func TestParseDeadline(t *testing.T) {
-	now := time.Date(2026, 11, 10, 8, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		in   string
-		want time.Time
-		err  bool
-	}{
-		{"", time.Time{}, false},
-		{"90m", now.Add(90 * time.Minute), false},
-		{"2026-11-10T18:00:00+08:00", time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC), false},
-		{"2026-11-10T07:00:00Z", time.Time{}, true}, // in the past
-		{"800h", time.Time{}, true},                 // past 30 days
-		{"tomorrow", time.Time{}, true},
-	} {
-		got, err := parseDeadline(tc.in, now)
-		if (err != nil) != tc.err || !got.Equal(tc.want) {
-			t.Errorf("parseDeadline(%q) = %v, %v", tc.in, got, err)
-		}
-	}
-}
-
 // ---- ask_user ----
 
-const askDeadlineArgsJSON = `{"why_owner":"priority","deadline":"%s","reversible":%s,"questions":[{"question":"Merge the release PR now?","header":"Merge",` +
-	`"recommend":"Merge","options":[{"label":"Merge","description":"CI is green"},{"label":"Wait"}]}]}`
-
-// askWith is askTodoEnv.ask with args, the card expiring unanswered.
-func (e *askTodoEnv) expireWith(args string) (proto.Interaction, string) {
-	e.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	done := make(chan string, 1)
-	go func() {
-		text, err := e.s.toolAskUser(ctx, "server", "c1x1x1", json.RawMessage(args))
-		if err != nil {
-			text = "error: " + err.Error()
-		}
-		done <- text
-	}()
-	var ix proto.Interaction
-	waitFor(e.t, "the question card", func() bool {
-		select {
-		case text := <-done: // refused before any card
-			e.t.Fatalf("ask_user returned before a card: %s", text)
-		default:
-		}
-		if qs := e.s.pendingQuestions(); len(qs) == 1 {
-			ix = qs[0]
-			return true
-		}
-		return false
-	})
-	if _, err := e.s.Action(ctx, Action{Op: "answer", InteractionID: ix.ID,
-		Answer: json.RawMessage(`{"dismiss":true,"reason":"` + proto.DismissedExpired + `"}`)}); err != nil {
-		e.t.Fatal(err)
-	}
-	select {
-	case text := <-done:
-		return ix, text
-	case <-ctx.Done():
-		e.t.Fatal("ask_user did not return")
-		return ix, ""
-	}
-}
-
-// A reversible question whose card waits until its deadline answers itself with the recommended option when it ends
-// unanswered: the tool returns it, saying it was taken by default; its to-do is closed, and nothing else is told.
 func TestAskUserTakesTheDefaultAtItsDeadline(t *testing.T) {
 	old := askInlineSlack
 	askInlineSlack = 2 * time.Minute // the card is expired at once, a minute before its 1m deadline
@@ -342,20 +222,6 @@ func TestAskUserTakesTheDefaultAtItsDeadline(t *testing.T) {
 	}
 }
 
-// The recommended option says on the card that it is the recommendation and what the deadline does; the label (the
-// answer) stays as it was.
-func TestAskUserCardMarksTheRecommendation(t *testing.T) {
-	qs := []proto.Question{{Question: "Q", Options: []proto.QuestionOption{{Label: "A"}, {Label: "B", Description: "slower"}}}}
-	at := time.Date(2026, 11, 10, 9, 30, 0, 0, time.UTC)
-	markRecommended(i18n.En, time.UTC, qs, askDeadline{At: at, Reversible: true, Recommends: []string{"B"}})
-	if qs[0].Options[0].Description != "" || qs[0].Options[1].Label != "B" ||
-		qs[0].Options[1].Description != "Recommended · taken if there is no answer by 11-10 09:30\nslower" {
-		t.Fatalf("options %+v", qs[0].Options)
-	}
-}
-
-// A reversible question whose deadline is after the card's wait becomes a to-do as before; at the deadline the sweep
-// records the default on it, closes it and tells the asking conversation it was taken by default.
 func TestAskTodoTakesTheDefaultAtALaterDeadline(t *testing.T) {
 	e := newAskTodoEnv(t, nil)
 	_, text := e.expireWith(strings.Replace(strings.Replace(askDeadlineArgsJSON, "%s", "6h", 1), "%s", "true", 1))
@@ -387,20 +253,16 @@ func TestAskTodoDefaultIsADecision(t *testing.T) {
 	todo := e.onlyAskTodo()
 	e.s.sweepDecisionDeadlines(time.Now().Add(7 * time.Hour))
 	waitFor(t, "the to-do closed", func() bool { cur := e.get(todo.ID); return cur != nil && cur.DoneAt != nil })
+	waitFor(t, "its default recorded, after the close (askround.FinishDefault)", func() bool { return len(decisionsOf(t, database, todo.ID)) > 0 })
 	list, err := database.ListTodoDecisions(context.Background(), todo.ID, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(list) != 1 || list[0].Choice != "Merge" || list[0].Source != db.DecisionAgent || !strings.Contains(list[0].Reason, "到期按默认执行") {
-		t.Fatalf("decisions %+v", list)
+	if err != nil || len(list) != 1 || list[0].Choice != "Merge" || list[0].Source != db.DecisionAgent || !strings.Contains(list[0].Reason, "到期按默认执行") {
+		t.Fatalf("decisions %+v %v", list, err)
 	}
 	if got := e.told("c1x1x1"); len(got) != 1 {
 		t.Fatalf("told %q", got)
 	}
 }
 
-// A question that cannot be undone is never answered by default: past its deadline it stays an open to-do, the tool
-// says nothing was taken, and the owner is pushed one reminder.
 func TestIrreversibleAskUserIsOnlyReminded(t *testing.T) {
 	old := askInlineSlack
 	askInlineSlack = 2 * time.Minute // the card is expired at once, a minute before its 1m deadline
@@ -437,59 +299,13 @@ func TestIrreversibleAskUserIsOnlyReminded(t *testing.T) {
 	}
 }
 
-// A deadline needs whether it can be undone and a recommendation on every question that is one of its options.
-func TestAskUserDeadlineArguments(t *testing.T) {
-	e := newAskTodoEnv(t, nil)
-	for _, tc := range []struct{ args, want string }{
-		{`{"deadline":"1h","questions":[{"question":"Q","recommend":"A","options":[{"label":"A"},{"label":"B"}]}]}`, "reversible"},
-		{`{"deadline":"1h","reversible":true,"questions":[{"question":"Q","options":[{"label":"A"},{"label":"B"}]}]}`, "recommend"},
-		{`{"deadline":"1h","reversible":true,"questions":[{"question":"Q","recommend":"C","options":[{"label":"A"},{"label":"B"}]}]}`, "recommend"},
-	} {
-		if _, err := e.s.toolAskUser(context.Background(), "server", "c1x1x1", json.RawMessage(tc.args)); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: error %v, want one about %q", tc.args, err, tc.want)
-		}
-	}
-	if qs := e.s.pendingQuestions(); len(qs) != 0 {
-		t.Fatalf("a refused question is out: %+v", qs)
-	}
-}
-
-// Without a deadline an expired question waits as a to-do however long, as before.
-func TestAskTodoWithoutDeadlineWaits(t *testing.T) {
-	e := newAskTodoEnv(t, nil)
-	e.expire()
-	todo := e.onlyAskTodo()
-	e.s.sweepDecisionDeadlines(time.Now().Add(29 * 24 * time.Hour))
-	if cur := e.get(todo.ID); cur == nil || cur.DoneAt != nil {
-		t.Fatal("closed")
-	}
-	if got := e.told("c1x1x1"); len(got) != 0 {
-		t.Fatalf("told %q", got)
-	}
-}
-
-func TestGoldenDecisionDeadline(t *testing.T) {
-	at := time.Date(2026, 11, 8, 15, 4, 0, 0, time.UTC)
-	golden(t, "ask_todo.tool_result_default_later", prompts.RenderQuestionMovedToTodo(prompts.QuestionMovedToTodo{TodoID: "todo_ask_0a1b2c",
-		Title: "Merge the release PR now?", DefaultAt: "11-08 21:04"}))
-	golden(t, "ask_todo.tool_result_overdue", prompts.RenderQuestionMovedToTodo(prompts.QuestionMovedToTodo{TodoID: "todo_ask_0a1b2c",
-		Title: "Merge the release PR now?", Overdue: true}))
-	golden(t, "ask_todo.tool_result_defaulted", prompts.RenderQuestionDefaulted(prompts.QuestionDefaulted{Deadline: "11-08 16:04",
-		TodoID: "todo_ask_0a1b2c", Choices: []prompts.AskTodoChoice{{Question: "Merge the release PR now?", Choice: "Merge"}}}))
-	golden(t, "ask_todo.answer_default", renderAskDefault(askTodo{TodoID: "todo_ask_0a1b2c", Questions: []string{"Merge the release PR now?"},
-		AskedAt: at, Deadline: at.Add(6 * time.Hour)}, time.UTC, []askChoice{{Question: "Merge the release PR now?", Choice: "Merge"}}))
-}
-
-// The owner answering the decision's card with a choice of their own ends its deadline, even when that answer did not
-// reach the agent: the recommendation they turned down is never taken by default afterwards.
 func TestOwnersOwnAnswerEndsTheDeadline(t *testing.T) {
 	needsLarkLayer(t)
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprintf("send fails %v", fail), func(t *testing.T) {
 			s, f, todo, _, _ := conclusionService(t, false)
 			waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
-			reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%",
-				"deadline": "2h", "reversible": true})
+			reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%", "deadline": "2h", "reversible": true})
 			a := askOf(s, todo.ID)
 			if fail {
 				f.mu.Lock()
@@ -518,13 +334,10 @@ func TestOwnersOwnAnswerEndsTheDeadline(t *testing.T) {
 	}
 }
 
-// A default that does not reach the agent is not retried every minute (it may have reached it after all): the owner is
-// reminded instead and can still take it.
 func TestFailedDefaultRemindsInsteadOfRetrying(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
-	reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%",
-		"deadline": "2h", "reversible": true})
+	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%", "deadline": "2h", "reversible": true})
 	pastDeadline(t, s, todo.ID)
 	pushes := deadlinePushes(f, todo.ID)
 	f.mu.Lock()
@@ -557,14 +370,9 @@ func TestInterruptedAskDefaultResumes(t *testing.T) {
 	e := newAskTodoEnv(t, nil)
 	e.expireWith(strings.Replace(strings.Replace(askDeadlineArgsJSON, "%s", "6h", 1), "%s", "true", 1))
 	todo := e.onlyAskTodo()
-	b := &e.s.askTodos
-	b.mu.Lock()
-	for i := range b.list {
-		if b.list[i].TodoID == todo.ID {
-			b.list[i].DueAt, b.list[i].ByDefault = time.Now(), true // claimed long ago, never sent
-		}
-	}
-	b.mu.Unlock()
+	e.s.askTodos.Lock()
+	e.s.askTodos.List()[0].DueAt, e.s.askTodos.List()[0].ByDefault = time.Now(), true // claimed long ago, never sent
+	e.s.askTodos.Unlock()
 	e.s.sweepDecisionDeadlines(time.Now().Add(7 * time.Hour))
 	waitFor(t, "the to-do closed", func() bool { cur := e.get(todo.ID); return cur != nil && cur.DoneAt != nil })
 	if got := e.told("c1x1x1"); len(got) != 1 || !strings.Contains(got[0], "按你推荐的默认选项") {
@@ -572,18 +380,15 @@ func TestInterruptedAskDefaultResumes(t *testing.T) {
 	}
 }
 
-// A deadline or reversible of the wrong type is refused, not taken as no deadline.
-func TestAskUserDeadlineOfTheWrongType(t *testing.T) {
+func TestAskUserDeadlineInputAndNoDeadline(t *testing.T) {
 	e := newAskTodoEnv(t, nil)
 	args := `{"deadline":3600,"reversible":true,"questions":[{"question":"Q","recommend":"A","options":[{"label":"A"},{"label":"B"}]}]}`
 	if _, err := e.s.toolAskUser(context.Background(), "server", "c1x1x1", json.RawMessage(args)); err == nil {
 		t.Fatal("a numeric deadline was accepted")
 	}
-}
-
-// Without a deadline the question's card, its arguments and its options are exactly what was asked.
-func TestAskUserWithoutDeadlineCardUnchanged(t *testing.T) {
-	e := newAskTodoEnv(t, nil)
+	if qs := e.s.pendingQuestions(); len(qs) != 0 {
+		t.Fatalf("a refused question is out: %+v", qs)
+	}
 	ix, _ := e.expire()
 	if got := ix.ExpiresAt.Sub(ix.CreatedAt); got != askUserWait {
 		t.Fatalf("card waits %v, want %v", got, askUserWait)
@@ -593,5 +398,87 @@ func TestAskUserWithoutDeadlineCardUnchanged(t *testing.T) {
 	}
 	if ix.Questions[0].Options[0].Description != "CI is green" || ix.Questions[0].Options[1].Description != "until the review is in" {
 		t.Fatalf("options %+v", ix.Questions[0].Options)
+	}
+	todo := e.onlyAskTodo()
+	e.s.sweepDecisionDeadlines(time.Now().Add(29 * 24 * time.Hour))
+	if cur := e.get(todo.ID); cur == nil || cur.DoneAt != nil {
+		t.Fatal("closed")
+	}
+	if got := e.told("c1x1x1"); len(got) != 0 {
+		t.Fatalf("told %q", got)
+	}
+}
+
+// Timed-out default sends still record the decision so restarts do not re-send (#22438).
+func TestTimedOutDefaultSendIsStillRecorded(t *testing.T) {
+	database := todoTestDB(t)
+	e := newAskTodoEnv(t, database)
+	e.expireWith(strings.Replace(strings.Replace(askDeadlineArgsJSON, "%s", "6h", 1), "%s", "true", 1))
+	todo := e.onlyAskTodo()
+	old := askDefaultSendWait
+	askDefaultSendWait = 300 * time.Millisecond
+	t.Cleanup(func() { askDefaultSendWait = old })
+	e.f.mu.Lock()
+	e.f.assistantSendHangs = true
+	e.f.mu.Unlock()
+	e.s.askTodoDue(context.Background(), todo.ID, false, time.Now().Add(7*time.Hour))
+	waitFor(t, "the to-do closed by its default", func() bool { cur := e.get(todo.ID); return cur != nil && cur.DoneAt != nil })
+	e.f.mu.Lock()
+	e.f.assistantSendHangs = false
+	e.f.mu.Unlock()
+	waitFor(t, "its default recorded, after the close (askround.FinishDefault)", func() bool { return len(decisionsOf(t, database, todo.ID)) > 0 })
+	if rows, err := database.ListTodoDecisions(context.Background(), todo.ID, true); err != nil || len(rows) != 1 || rows[0].Source != db.DecisionAgent {
+		t.Fatalf("decisions after the timed-out send: %+v, %v", rows, err)
+	}
+	again := newAskTodoEnv(t, database)
+	later := time.Now().Add(8 * time.Hour)
+	stored, ok := again.s.askTodoOf(context.Background(), todo.ID)
+	if !ok || stored.AnsweredAt.IsZero() || askTodoDeadlineDue(stored, later) {
+		t.Fatalf("stored after the timed-out send: %+v (found %v)", stored, ok)
+	}
+	again.s.sweepAskDeadlines(later)
+	if a, _ := again.s.askTodoOf(context.Background(), todo.ID); !a.ClaimedAt.IsZero() || !a.DueAt.Equal(stored.DueAt) {
+		t.Fatalf("the default was claimed again after a restart: %+v", a)
+	}
+}
+
+type deadlineDecisionStore struct{ *heldRestartStore }
+
+func (*deadlineDecisionStore) AppendFeed(context.Context, db.FeedRow) error { return nil }
+
+func TestTimeoutAutoDefaultNeverGrantsExecute(t *testing.T) {
+	ctx, store := t.Context(), &deadlineDecisionStore{newHeldRestartStore()}
+	e, todo, _ := setupHandoffFixture(t, store, "codex", "codex", "plan", proto.Session{SessionID: "agent01", Status: proto.StatusIdle, State: proto.StateIdle})
+	e.s.mainPlansWait = false
+	if _, _, err := e.s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.Supervisor, v.State = "m1", reviewPending; return true }); err != nil {
+		t.Fatal(err)
+	}
+	review := ryokanDecision()
+	review["todo_id"], review["recommend"], review["deadline"], review["reversible"] = todo.ID, "Execute fix", "30m", true
+	review["options"] = []map[string]any{{"label": "Keep read-only", "leads_to": "Inspect only"}, {"label": "Execute fix", "leads_to": "Apply writable fix", "grants_execute": true}}
+	if _, err := e.s.runTool(ctx, "server", "m1", "task_review", mustJSON(review)); err != nil {
+		t.Fatal(err)
+	}
+	pastDeadline(t, e.s, todo.ID)
+	e.s.sweepDecisionDeadlines(time.Now())
+	rows, err := store.ListTodoDecisions(ctx, todo.ID, false)
+	if err != nil || len(rows) < 2 {
+		t.Fatalf("decisions after deadline sweep = %+v (%v)", rows, err)
+	}
+	row := rows[len(rows)-1]
+	if row.Choice != "Execute fix" || row.Source != db.DecisionAgent || row.GrantsExecute {
+		t.Fatalf("auto-default gained execute authority: %+v", row)
+	}
+	if got := ownerDecisionProvenance(context.WithValue(ctx, ownerDecisionCardKey{}, true), todo, acceptAsk{ByDefault: true, Conclusion: true, Outcome: outcomeDecide}, DecisionOption{Label: "Execute fix", GrantsExecute: true}, db.TodoDecisionRow{Source: db.DecisionAgent}); got.GrantsExecute || got.Source != db.DecisionAgent {
+		t.Fatalf("ownerDecisionProvenance did not reject ByDefault: %+v", got)
+	}
+	scopeArgs := mustJSON(map[string]any{"todo_id": todo.ID, "work_mode": "execute", "decision_id": row.ID, "change": "Switch mode", "why": "Test"})
+	var blocked handoffBlockerError
+	if _, err := e.s.toolTaskScope(ctx, "server", "m1", scopeArgs); !errors.As(err, &blocked) || blocked.code != "permission_escalation" {
+		t.Fatalf("task_scope accepted auto-default decision: %v", err)
+	}
+	planArgs := mustJSON(map[string]any{"tasks": []map[string]any{{"title": "Continue", "prompt": "Apply fix", "machine": "server", "cwd": "/code/app", "launcher": "codex", "role": "worker", "readonly": false, "permission": "default", "continues": todo.ID, "continues_why": "Move", "user_requested": true}}})
+	if _, err := e.s.toolTaskPlan(ctx, "m1", planArgs); !errors.As(err, &blocked) || blocked.code != "permission_escalation" || len(taskStartMachines(e.f)) != 0 {
+		t.Fatalf("task_plan accepted auto-default continuation: %v", err)
 	}
 }

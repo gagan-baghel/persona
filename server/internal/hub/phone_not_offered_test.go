@@ -9,10 +9,9 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-// The 2026-11-28 report: Persona open on the iPhone, phone_device_info answered by it, and every phone_health_summary
-// answered "not connected and did not wake up" after a 20-second wait. The connected app did not offer the Health
-// tools (Apple Health off there), and an older registration of the same iPhone, under its push id from before a
-// reinstall, still listed them and drew the wake.
+// Regression: a connected app that does not offer the Health tools (Apple Health off there), while an older
+// registration of the same phone, under its push id from before a reinstall, still lists them. A call must not wait
+// for a wake and answer "not connected"; the connected app is not called offline.
 func TestAConnectedPhoneWithoutTheToolIsNotCalledOffline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, _, sink := primaryPhoneHub(t, "phone_device_info")

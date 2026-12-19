@@ -6,12 +6,20 @@ function utcStamp(ms: number): string {
   return new Date(ms).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
 }
 
+function revisionStamp(entry: CalendarEntry): number {
+  const updated = Date.parse(entry.updatedAt);
+  if (Number.isFinite(updated)) return updated;
+  const created = Date.parse(entry.createdAt);
+  if (Number.isFinite(created)) return created;
+  return Number.isFinite(entry.start) ? entry.start : 0;
+}
+
 // RFC 5545 TEXT uses a backslash for punctuation and newlines. Other control characters
 // (except tab) cannot appear in a content line.
 function summary(title: string): string {
   // File and image links can carry credentials and private host, machine, session and path names.
   const safeTitle = title.replace(/(?:https?:\/\/|\/)[^\s<>"]+/gi, url =>
-    url.includes("/api/v1/") && /[?&]token=/i.test(url) ? "…" : url);
+    url.includes("/api/v1/") && /[?&](?:token|sig)=/i.test(url) ? "…" : url);
   return safeTitle.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
     .replace(/\\/g, "\\\\").replace(/\r\n|[\r\n]/g, "\\n").replace(/[,;]/g, "\\$&");
 }
@@ -41,7 +49,7 @@ export function deadlineCalendar(entries: readonly CalendarEntry[], hub: string)
     lines.push(
       "BEGIN:VEVENT",
       `UID:${fingerprint(identity)}@todos.persona.invalid`,
-      `DTSTAMP:${utcStamp(Date.parse(entry.updatedAt))}`,
+      `DTSTAMP:${utcStamp(revisionStamp(entry))}`,
       entry.dueDate ? `DTSTART;VALUE=DATE:${entry.dueDate.replaceAll("-", "")}` : `DTSTART:${utcStamp(entry.start)}`,
       fold(`SUMMARY:${summary(entry.title)}`),
       "TRANSP:TRANSPARENT",

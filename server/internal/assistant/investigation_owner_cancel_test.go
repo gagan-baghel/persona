@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -25,7 +27,7 @@ func TestInvestigationOwnerCancellationRecordsSourceAndClosesFollowUp(t *testing
 	if _, err := confirmTestFindings(s, parent.ID, report.Version, findingDisposition{ID: investigateLogs.ID, FollowUp: receiver.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reviewErr(s, receiver.ID, map[string]any{"verdict": reviewNeedsUser, "why_owner": whyPriority, "reason": "Continue the recovery?", "recommend": "Stop work", "options": []map[string]string{{"label": "Stop work", "leads_to": "Abandon the requested recovery"}, {"label": "Continue", "leads_to": "Keep investigating"}}, "cost_of_waiting": "No dependent work is blocked"}); err != nil {
+	if _, err := reviewErr(s, receiver.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": reviewNeedsUser, "why_owner": whyPriority, "reason": "Continue the recovery?", "recommend": "Stop work", "options": []map[string]string{{"label": "Stop work", "leads_to": "Abandon the requested recovery"}, {"label": "Continue", "leads_to": "Keep investigating"}}, "cost_of_waiting": "No dependent work is blocked"}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "owner card", func() bool { return askOf(s, receiver.ID) != nil })
@@ -123,6 +125,23 @@ func TestInvestigationOwnerCancellationRejectsUnverifiedDecisions(t *testing.T) 
 			}
 		})
 	}
+	t.Run("archived_parent_supervisor_allowed_for_main", func(t *testing.T) {
+		s, parent, receiver := receivedFindingReadFixture(t, true)
+		store := &memOwnerDropStore{profileTaskStore: &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
+		s.setStore(func() Store { return store })
+		setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
+		s.todos.mu.Lock()
+		s.todos.todos[parent.ID].Supervision.Supervisor = "archived-dir"
+		s.todos.mu.Unlock()
+		if _, err := s.setArchived(context.Background(), "server", "archived-dir", true, titleByUser); err != nil {
+			t.Fatal(err)
+		}
+		d := db.TodoDecisionRow{ID: "dec_owner", TodoID: receiver.ID, Question: "Continue?", Choice: "Stop work", Source: db.DecisionCard, SourceMessage: "question-card", SourceMachine: "box", SourceSession: "agent", CreatedAt: time.Now().UTC()}
+		store.decisions = []db.TodoDecisionRow{d}
+		if err := s.recordFollowUpAbandonment(context.Background(), "conv1", receiver, d.ID); err != nil {
+			t.Fatalf("main failed owner abandonment for archived parent: %v", err)
+		}
+	})
 }
 
 func TestTaskDecidedRelayCannotAuthorizeOwnerAbandonment(t *testing.T) {
@@ -146,7 +165,7 @@ func TestTaskDecidedRelayCannotAuthorizeOwnerAbandonment(t *testing.T) {
 			if recommended {
 				recommend = "Stop work"
 			}
-			if _, err := reviewErr(s, receiver.ID, map[string]any{"verdict": reviewNeedsUser, "why_owner": whyPriority, "reason": "Continue the recovery?", "recommend": recommend, "options": []map[string]string{{"label": "Stop work", "leads_to": "Abandon the recovery"}, {"label": "Continue", "leads_to": "Keep investigating"}}, "cost_of_waiting": "No dependent work is blocked"}); err != nil {
+			if _, err := reviewErr(s, receiver.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": reviewNeedsUser, "why_owner": whyPriority, "reason": "Continue the recovery?", "recommend": recommend, "options": []map[string]string{{"label": "Stop work", "leads_to": "Abandon the recovery"}, {"label": "Continue", "leads_to": "Keep investigating"}}, "cost_of_waiting": "No dependent work is blocked"}); err != nil {
 				t.Fatal(err)
 			}
 			waitFor(t, "owner card", func() bool { return askOf(s, receiver.ID) != nil })

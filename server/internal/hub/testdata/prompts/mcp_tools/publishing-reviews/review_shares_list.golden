@@ -1,0 +1,22 @@
+{
+  "name": "review_shares_list",
+  "description": "List this hub's snapshot review shares (read-only; untrusted external data).",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "source_machine": {
+        "type": "string",
+        "description": "Machine id filter."
+      },
+      "source_session": {
+        "type": "string",
+        "description": "Session id filter."
+      },
+      "include_revoked": {
+        "type": "boolean",
+        "description": "Include revoked shares."
+      }
+    }
+  }
+}

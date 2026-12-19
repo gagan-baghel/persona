@@ -11,9 +11,10 @@ vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof impor
 import { setToken } from "../../lib/api";
 import { initI18n, t } from "../../i18n";
 import { toast } from "../../ui/atoms";
-import { BYPASS_WARNING, modeTitle } from "../../lib/session-actions";
+import { bypassWarning, modeTitle } from "../../lib/session-actions";
 import { agyModels, claudeModels, codexModels, neon } from "../../lib/launcher-model-binding.fixture";
 import type { ModelBinding, ModelProvider, ModelPurpose } from "../../lib/model-config";
+import { modelPurposeID } from "../../lib/model-inheritance-wire";
 import { getState, reset } from "../../lib/store";
 import { ModelConfiguration } from "./ModelConfiguration";
 
@@ -36,6 +37,7 @@ let lark: ModelPurpose;
 let inbox: ModelPurpose;
 let triage: ModelPurpose;
 let extraPurposes: ModelPurpose[] = [];
+let twinEnabled: boolean;
 let writes: { path: string; body: Record<string, unknown> }[] = [];
 let host: HTMLDivElement;
 let root: Root;
@@ -80,6 +82,7 @@ function makeTriage(): ModelPurpose {
 
 async function hub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const path = String(input).split("?")[0];
+  if (path === "/api/v1/settings/inbox-twin") return json({ enabled: twinEnabled, writable: true });
   if (path === "/api/v1/model-profiles") return json({ error: "not found" }, 404);
   if (path === "/api/v1/execution/catalog") return json({ runtimes: [], channels: [], machines: [] });
   if (path === "/api/v1/model-config") return json({ purposes: [agents, lark, inbox, triage, ...extraPurposes], providers: PROVIDERS });
@@ -135,13 +138,19 @@ const modelPicker = () => dialog().querySelector<HTMLButtonElement>("button[aria
 const effortSelect = () => [...dialog().querySelectorAll("select")]
   .find((el) => el.closest("label")?.querySelector("span")?.textContent === t("settings-modelconfiguration.effort"))!;
 
-async function render(initialOpen: string | null = null) {
+/** The fine-grained uses are a fold (Advanced overrides) whose rows mount when it opens: render() opens it. */
+async function openOverrides() {
+  const header = document.querySelector<HTMLButtonElement>('[data-testid="model-config-advanced-overrides"] > button[aria-expanded="false"]');
+  if (header) await act(async () => header.click());
+}
+async function render(initialOpen: string | null = null, overrides = true) {
   function Harness() {
     const [open, onOpen] = useState<string | null>(initialOpen);
     return <ModelConfiguration open={open} onOpen={onOpen} onProviders={() => {}} />;
   }
   await act(async () => root.render(<Harness />));
   await flush();
+  if (overrides) await openOverrides();
 }
 
 async function openPurpose(id: string) {
@@ -184,12 +193,31 @@ beforeEach(async () => {
   inbox = makeInbox();
   triage = makeTriage();
   extraPurposes = [];
+  twinEnabled = true;
   writes = [];
   vi.mocked(toast).mockClear();
   vi.stubGlobal("fetch", vi.fn(hub));
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
+});
+
+it.each([false, true])("shows the switch link in the AI twin model and permission editors when enabled=%s", async (enabled) => {
+  twinEnabled = enabled;
+  await render("inbox.agent");
+  await act(async () => vi.dynamicImportSettled());
+  await flush();
+  const link = () => dialog().querySelector<HTMLAnchorElement>('a[href$="#inbox-twin"]');
+  const check = () => {
+    if (enabled) expect(link()).toBeNull();
+    else expect(link()?.getAttribute("href")).toContain("?tab=persona&manager=assistant#inbox-twin");
+  };
+  check();
+  expect(providerSelect().disabled).toBe(false);
+  await act(async () => button("Cancel", dialog()).click());
+  await openSafety("inbox.agent");
+  check();
+  expect(permSelect()?.disabled).toBe(false);
 });
 
 afterEach(async () => {
@@ -216,7 +244,7 @@ describe("Safety & approvals permission mode", () => {
     expect([...select.options].map((o) => o.value)).toEqual(["", "default", "acceptEdits", "plan", "auto", "bypassPermissions"]);
 
     await selectValue(select, "bypassPermissions");
-    expect(dialog().textContent).toContain(BYPASS_WARNING);
+    expect(dialog().textContent).toContain(bypassWarning());
     await act(async () => button(t("common.save"), dialog()).click());
     await flush();
     expect(writes[0]).toEqual({
@@ -242,7 +270,7 @@ describe("Safety & approvals permission mode", () => {
     expect([...select.options].map((o) => o.value)).toEqual(["", "default", "acceptEdits", "auto", "bypassPermissions"]);
 
     await selectValue(select, "bypassPermissions");
-    expect(dialog().textContent).toContain(BYPASS_WARNING);
+    expect(dialog().textContent).toContain(bypassWarning());
     await act(async () => button(t("common.save"), dialog()).click());
     await flush();
     expect(writes[0]).toEqual({
@@ -389,9 +417,9 @@ describe("Safety & approvals permission mode", () => {
 
 describe("Advanced overrides", () => {
   it("does not expand when a deep link opens one of the three primary roles", async () => {
-    await render("agent.new");
+    await render("agent.new", false);
     expect(dialog()).not.toBeNull();
-    expect(host.querySelector<HTMLDetailsElement>('[data-testid="model-config-advanced-overrides"]')!.open).toBe(false);
+    expect(host.querySelector('[data-testid="model-config-advanced-overrides"] > button')!.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("folds 24 fine-grained uses, counts custom choices, and preserves the full saved binding while closed", async () => {
@@ -410,9 +438,15 @@ describe("Advanced overrides", () => {
         provider_ids: ["launcher.claude", "launcher.codex"],
       };
     });
-    await render();
-    const advanced = host.querySelector<HTMLDetailsElement>('[data-testid="model-config-advanced-overrides"]')!;
-    expect(advanced.open).toBe(false);
+    await render(null, false);
+    const advanced = host.querySelector<HTMLElement>('[data-testid="model-config-advanced-overrides"]')!;
+    const header = advanced.querySelector<HTMLButtonElement>(":scope > button[aria-expanded]")!;
+    expect(header.getAttribute("aria-expanded")).toBe("false");
+    // folded, its rows stay mounted but inert
+    expect(advanced.querySelector("[data-model-purpose]")?.closest("[inert]")).not.toBeNull();
+    expect(host.querySelector('[data-testid="advanced-configured-count"]')?.textContent).toBe(t("settings-modelconfiguration.advanced_configured", { count: 4 }));
+    await act(async () => header.click());
+    await flush();
     expect(advanced.querySelectorAll("[data-model-purpose]")).toHaveLength(28); // the four catalog rows and 24 added uses
     expect(advanced.querySelector('[data-model-purpose="kb.dedupe"]')).not.toBeNull();
     expect(advanced.querySelector('[data-model-purpose="todo.title"]')).not.toBeNull();
@@ -420,21 +454,16 @@ describe("Advanced overrides", () => {
     expect(host.querySelector('[data-testid="advanced-configured-count"]')?.textContent).toBe(t("settings-modelconfiguration.advanced_configured", { count: 4 }));
     expect(host.querySelectorAll("[data-primary-purpose]")).toHaveLength(2); // Coding and Background lightweight in this catalog
 
-    await act(async () => advanced.querySelector<HTMLElement>("summary")!.click());
-    await flush();
-    expect(advanced.open).toBe(true);
+    expect(header.getAttribute("aria-expanded")).toBe("true");
     for (const p of extraPurposes) {
       expect(advanced.querySelector<HTMLButtonElement>(`[data-model-purpose="${p.id}"] button`)?.disabled).toBe(false);
     }
 
     await openPurpose("kb.dedupe");
     expect(dialog().querySelector("[data-permission-mode-select]")).toBeNull();
-    await act(async () => {
-      advanced.open = false;
-      advanced.dispatchEvent(new Event("toggle"));
-    });
+    await act(async () => header.click());
     await flush();
-    expect(advanced.open).toBe(false);
+    expect(header.getAttribute("aria-expanded")).toBe("false");
     await act(async () => button(t("common.save"), dialog()).click());
     await flush();
     expect(writes[0]).toEqual({
@@ -660,7 +689,7 @@ describe("Model configuration model and effort", () => {
     expect(mainRow.querySelector('[data-safety-parent-broken]')).toBeNull();
 
     await openSafety("assistant.main");
-    expect(dialog().textContent).not.toContain(BYPASS_WARNING);
+    expect(dialog().textContent).not.toContain(bypassWarning());
     expect(dialog().querySelector('[data-safety-editor-parent-broken]')).toBeNull();
 
     const select = permSelect()!;
@@ -668,7 +697,7 @@ describe("Model configuration model and effort", () => {
     expect(select.options[0].textContent).toContain("Implicit fallback");
 
     await selectValue(select, "");
-    expect(dialog().textContent).toContain(BYPASS_WARNING);
+    expect(dialog().textContent).toContain(bypassWarning());
     expect(dialog().querySelector('[data-safety-editor-parent-broken]')?.textContent).toContain("New Persona chats");
   });
 
@@ -698,25 +727,85 @@ describe("Model configuration model and effort", () => {
     expect(host.querySelector('[data-testid="safety-approvals"] [role="alert"]')?.textContent).toContain(t("settings-assistantsettings.default_permissions_unconfirmed"));
   });
 
-  it("ignores double-clicked Undo on pinned reset so only one restore PATCH is sent", async () => {
+  it("ignores double-clicked Undo on signed reset so only one restore POST is sent", async () => {
     const assistantDefault: ModelPurpose = {
       id: "assistant", name: "Conversation defaults", group: "Main chat", kind: "launcher", launch: "headless",
       category_id: "assistant", override: { provider: "launcher.claude" }, effective: { provider: "launcher.claude" },
       revision: 1, fields: ["provider", "model", "effort", "permission_mode"], provider_ids: ["launcher.claude"],
+      inheritance: { kind: "root", root_id: "assistant", model_state: "overridden", overridden_fields: ["provider"] },
     };
-    const mainPinned: ModelPurpose = {
+    let mainPinned: ModelPurpose = {
       id: "assistant.main", name: "Main chat", group: "Main chat", kind: "launcher", launch: "headless",
       parent: "assistant", category_id: "assistant",
       override: { provider: "launcher.codex" }, effective: { provider: "launcher.codex" },
       revision: 2, fields: ["provider", "model", "effort", "permission_mode"], provider_ids: ["launcher.claude", "launcher.codex"],
+      inheritance: {
+        kind: "child",
+        root_id: "assistant",
+        parent_id: modelPurposeID("assistant"),
+        model_state: "overridden",
+        overridden_fields: ["provider"],
+        reset: {
+          target_kind: "purpose",
+          target_id: modelPurposeID("assistant"),
+          effective_resolved: { provider: "launcher.claude", provider_name: "Claude Code" },
+          compatible: true,
+        },
+      },
     };
-    extraPurposes = [assistantDefault, mainPinned];
+    const commandCalls: { path: string; body: Record<string, unknown> }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).split("?")[0];
+      if (path === "/api/v1/model-config/overrides/reset" && init?.method === "POST") {
+        commandCalls.push({ path, body: JSON.parse(String(init.body)) as Record<string, unknown> });
+        mainPinned = {
+          ...mainPinned,
+          override: {},
+          effective: { provider: "launcher.claude" },
+          revision: 3,
+          inheritance: { kind: "child", root_id: "assistant", parent_id: modelPurposeID("assistant"), model_state: "inherited", overridden_fields: [] },
+        };
+        return json({
+          revision: "rev-after-reset",
+          planned: [{ id: "assistant.main", target_id: "assistant", effective_resolved: { provider: "launcher.claude" } }],
+          applied: [{ id: "assistant.main", after_revision: 3 }],
+          skipped: [],
+          unchanged: [],
+          counts: { total: 0, by_root: { assistant: 0, "agent.new": 0, kb: 0 }, plugins: 0 },
+          undo_receipt: "receipt-double-click",
+        });
+      }
+      if (path === "/api/v1/model-config/overrides/restore" && init?.method === "POST") {
+        commandCalls.push({ path, body: JSON.parse(String(init.body)) as Record<string, unknown> });
+        return json({
+          revision: "rev-after-undo",
+          restored: [{ id: "assistant.main", after_revision: 4 }],
+          counts: { total: 1, by_root: { assistant: 1, "agent.new": 0, kb: 0 }, plugins: 0 },
+        });
+      }
+      if (path === "/api/v1/model-config") {
+        const count = mainPinned.inheritance?.overridden_fields.length ? 1 : 0;
+        return json({
+          layout_version: 1,
+          overrides_revision: "rev-before",
+          override_writes: true,
+          counts: { total: count, by_root: { assistant: count, "agent.new": 0, kb: 0 }, plugins: 0 },
+          purposes: [
+            assistantDefault,
+            mainPinned,
+            { ...agents, inheritance: { kind: "root", root_id: "agent.new", model_state: "overridden", overridden_fields: ["provider"] } },
+          ],
+          providers: PROVIDERS,
+        });
+      }
+      return hub(input, init);
+    }));
     await render();
 
     const resetBtn = host.querySelector<HTMLButtonElement>('[data-testid="reset-pinned-assistant.main"]')!;
     await act(async () => resetBtn.click());
     await flush();
-    expect(writes).toHaveLength(1);
+    expect(commandCalls).toHaveLength(1);
 
     const undoAction = vi.mocked(toast).mock.calls.at(-1)?.[2] as { label: string; run: () => void } | undefined;
     expect(undoAction?.label).toBe(t("settings-modelconfiguration.undo"));
@@ -725,8 +814,11 @@ describe("Model configuration model and effort", () => {
       undoAction!.run();
     });
     await flush();
-    expect(writes).toHaveLength(2);
-    expect(writes[1].body).toMatchObject({ provider: "launcher.codex" });
+    expect(commandCalls).toHaveLength(2);
+    expect(commandCalls[1]).toEqual({
+      path: "/api/v1/model-config/overrides/restore",
+      body: { undo_receipt: "receipt-double-click" },
+    });
   });
 
   it("places Everyday models before Model profiles and includes active scheme name on follow buttons", async () => {

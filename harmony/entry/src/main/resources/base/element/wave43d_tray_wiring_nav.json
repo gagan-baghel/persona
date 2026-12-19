@@ -1,0 +1,15 @@
+{
+  "string": [
+    { "name": "chat_tray_verify", "value": "To verify" },
+    { "name": "chat_tray_parked", "value": "Waiting" },
+    { "name": "chat_tray_review", "value": "Persona reviewing" },
+    { "name": "chat_tray_empty_verify", "value": "Nothing waiting for your verification" },
+    { "name": "chat_tray_empty_parked", "value": "No tasks waiting" },
+    { "name": "chat_tray_empty_review", "value": "Nothing waiting for Persona to review" },
+    { "name": "sidebar_enter_fullscreen", "value": "Full screen" },
+    { "name": "sidebar_exit_fullscreen", "value": "Exit full screen" },
+    { "name": "progress_sorting_fallback", "value": "Sorting…" },
+    { "name": "progress_sort_button", "value": "Sort" },
+    { "name": "progress_undo_action", "value": "Undo" }
+  ]
+}

@@ -22,7 +22,7 @@ final class ComposerDraftBehaviorTests: XCTestCase {
         app.launchPinned()
         XCTAssertTrue(field.waitForExistence(timeout: 20), app.debugDescription)
         app.terminate()
-        app.launchArguments += ["-app.tab", "assistant", "-tab", "assistant", "-probes", "YES", "-holdChromeOpen", "YES",
+        app.launchArguments += ["-app.tab", "assistant", "-tab", "assistant", "-probes", "YES", "-probeComposerWholeLines", "YES", "-holdChromeOpen", "YES",
                                 "-openAssistant", "server/b2e4d6f8-0000-4000-8000-000000000001"]
         if ProcessInfo.processInfo.environment["PERSONA_LARGE_TYPE"] == "1" {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]

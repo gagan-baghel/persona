@@ -16,7 +16,7 @@
   "no_todo": "这个空间还没有关联待办。",
   "link_todo": "关联到待办",
   "relink_todo": "改挂",
-  "todos_unsupported": "当前 hub 暂不支持将空间关联到待办。",
+  "todos_unsupported": "当前 Persona 服务器暂不支持将空间关联到待办。",
   "recent": "最近（未运行）",
   "gone_title": "找不到这个空间",
   "gone_detail": "「{name}」在 {machine} 上暂无 Agent，可能已关闭或已重命名。",

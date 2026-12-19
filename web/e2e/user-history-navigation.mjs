@@ -110,7 +110,7 @@ async function verifyContextWindow({ page, run, shot, previewRequested, showPrev
   await row.waitFor({ state: "attached" });
   assert.deepEqual(run.aroundReads, [target.seq]);
   const pane = await chat.boundingBox();
-  await page.mouse.move(pane.x + pane.width * 0.75, pane.y + pane.height / 2);
+  await page.mouse.move(pane.x + pane.width * 0.25, pane.y + pane.height / 2); // off the right-hand rail and its leftward card
   await page.waitForFunction(id => {
     const chat = document.querySelector("[data-chat-scroll]");
     const row = chat.querySelector(`[data-line="seg:${id}"]`)?.firstElementChild;
@@ -135,8 +135,8 @@ async function verifyContextWindow({ page, run, shot, previewRequested, showPrev
 
 try {
   browser = await chromium.launch({ channel: "chrome", executablePath: process.env.CHROME_BIN, headless: true, ignoreDefaultArgs: ["--hide-scrollbars"] });
-  const cases = mode === "cancel" ? interruptedJumps :
-    (compatibility ? ["wide"] : ["wide", "narrow"]).flatMap(size => ["light", "dark"].map(theme => ({ theme, size })));
+  // A phone-width pane has no gutter for the rail (#26432), so this rail-driven flow runs in a wide window only.
+  const cases = mode === "cancel" ? interruptedJumps : ["light", "dark"].map(theme => ({ theme, size: "wide" }));
   for (const { theme, size, source, action } of cases) {
     const name = `${size}-${theme}${action ? "-" + action.toLowerCase().replaceAll(" ", "-") : ""}`;
     const run = { name, serverTotal: COUNT, olderReads: 0, afterReads: 0, previews: [], aroundReads: [], pageErrors: [], screenshots: [] };
@@ -356,7 +356,7 @@ try {
     assert.ok((await page.locator("[data-nav-preview-excerpt]").textContent()).startsWith(`Answer ${firstOrdinal}.`));
     if (conversation === "main") assert.ok(await page.locator("[data-nav-preview-state]").textContent(), "The loaded question shows its state");
     await shot("loaded-preview");
-    await page.mouse.move(box.x + box.width * 0.7, box.y + box.height / 2);
+    await page.mouse.move(box.x + box.width * 0.3, box.y + box.height / 2); // off the right-hand rail and its leftward card
     await rail.blur();
     await page.waitForFunction(() => !document.querySelector("[data-nav-preview]"));
     if (COUNT > 50) {

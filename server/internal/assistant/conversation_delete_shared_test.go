@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -10,32 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/db"
 )
-
-// Service-to-child handover can overlap. Separate service caches and DB handles
-// must not turn a permanent deletion back into a visible conversation.
-func sharedDeletionServices(t *testing.T) (*Service, *Service, *db.DB) {
-	t.Helper()
-	ctx := context.Background()
-	first := todoTestDB(t)
-	if err := first.PurgeSearch(ctx); err != nil {
-		t.Fatal(err)
-	}
-	second, err := db.Open(ctx, os.Getenv("PERSONA_TEST_DATABASE_URL"), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(second.Close)
-	f := healthHub()
-	f.settings = &Settings{MachineID: "server", Main: "main-0000-0000"}
-	f.sessions["server"][1].Title = "shared-private-title"
-	blue, green := newServiceOn(t, f, first), newServiceOn(t, f, second)
-	for _, s := range []*Service{blue, green} {
-		if err := s.conversationAvailable(ctx, "server", "work-0000-0000"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return blue, green, first
-}
 
 func TestDeletedConversationOrdersExistingIndexTransaction(t *testing.T) {
 	_, green, oldDB := sharedDeletionServices(t)

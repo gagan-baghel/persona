@@ -4,10 +4,14 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 GATE = ROOT / "scripts/ci/desktop-release-gate.sh"
@@ -26,7 +30,7 @@ class DesktopReleaseGateTests(unittest.TestCase):
             output, summary = Path(directory, "output"), Path(directory, "summary")
             env = {"PATH": os.environ["PATH"], "RELEASE_TAG": tag, "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)}
             env.update({f"HAS_{name}": "true" for name in present})
-            result = subprocess.run(["bash", str(GATE)], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
+            result = subprocess.run([host_bash.bash(), str(GATE)], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             values = dict(line.split("=", 1) for line in output.read_text().splitlines())
             return values, summary.read_text()
@@ -107,7 +111,7 @@ class DesktopReleaseGateTests(unittest.TestCase):
 
 class DesktopPackageScriptTests(unittest.TestCase):
     def package(self, **env):
-        return subprocess.run(["bash", str(PACKAGE), "win"], cwd=ROOT, env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True, check=False)
+        return subprocess.run([host_bash.bash(), str(PACKAGE), "win"], cwd=ROOT, env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True, check=False)
 
     def test_a_release_build_refuses_to_fall_back_to_unsigned(self):
         result = self.package(PERSONA_DESKTOP_REQUIRE_SIGNING="1")
@@ -267,7 +271,7 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
                     expected[path.name] = f"Developer ID signed {program} {architecture}".encode()
                     path.write_bytes(expected[path.name])
                     Path(str(path) + ".gz").write_bytes(gzip.compress(b"stale ad-hoc bytes"))
-            result = subprocess.run(["bash", "-eu", "-o", "pipefail", "-c", compress], cwd=root,
+            result = subprocess.run([host_bash.bash(), "-eu", "-o", "pipefail", "-c", compress], cwd=root,
                                     capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             for name, contents in expected.items():

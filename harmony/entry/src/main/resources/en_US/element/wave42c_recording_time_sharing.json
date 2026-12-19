@@ -1,0 +1,112 @@
+{
+  "string": [
+    {
+      "name": "recording_minutes_failed",
+      "value": "Couldn’t write the minutes. Try regenerating them."
+    },
+    {
+      "name": "recording_minutes_failed_truncated",
+      "value": "Couldn’t write the minutes because the reply exceeded its length limit. Try regenerating them."
+    },
+    {
+      "name": "recording_minutes_failed_timeout",
+      "value": "Couldn’t write the minutes because the model took too long repeatedly. Try regenerating them."
+    },
+    {
+      "name": "recording_minutes_failed_refused",
+      "value": "Couldn’t write the minutes because the model declined the request. Try regenerating them."
+    },
+    {
+      "name": "recording_minutes_failed_unusable",
+      "value": "Couldn’t write the minutes because the model’s reply couldn’t be used. Try regenerating them."
+    },
+    {
+      "name": "recording_minutes_earlier_failed",
+      "value": "These are the earlier minutes. {reason}"
+    },
+    {
+      "name": "recording_minutes_materials_truncated",
+      "value": "Shared materials were trimmed to fit the minutes. Open the originals for the full text."
+    },
+    {
+      "name": "recording_minutes_regenerate",
+      "value": "Regenerate"
+    },
+    {
+      "name": "share_copyable_link_prompt",
+      "value": "Get a copyable link while keeping any link you already shared."
+    },
+    {
+      "name": "share_link_unrecoverable_notice",
+      "value": "Couldn't retrieve a copy of this link. Your previously shared links were kept."
+    },
+    {
+      "name": "share_refusal_source_unsupported",
+      "value": "This kind of conversation can't be shared."
+    },
+    {
+      "name": "share_refusal_source_limit",
+      "value": "This conversation exceeds secure sharing limits."
+    },
+    {
+      "name": "share_refusal_node_outdated",
+      "value": "Persona on this computer needs an update."
+    },
+    {
+      "name": "share_refusal_machine_offline",
+      "value": "This computer is currently unavailable."
+    },
+    {
+      "name": "share_refusal_mesh_machine_unsupported",
+      "value": "Sharing isn't available yet for computers connected through another hub."
+    },
+    {
+      "name": "share_refusal_manager_unsupported",
+      "value": "This assistant doesn't support sharing yet."
+    },
+    {
+      "name": "share_refusal_preview_required",
+      "value": "Prepare and review a fresh preview, then acknowledge it."
+    },
+    {
+      "name": "share_guidance_source_unsupported_title",
+      "value": "Can't share this conversation"
+    },
+    {
+      "name": "share_guidance_source_limit_title",
+      "value": "Conversation too large to share"
+    },
+    {
+      "name": "share_guidance_node_outdated_title",
+      "value": "Persona needs an update"
+    },
+    {
+      "name": "share_guidance_machine_offline_title",
+      "value": "Computer unavailable"
+    },
+    {
+      "name": "share_guidance_mesh_unsupported_title",
+      "value": "Connected through another hub"
+    },
+    {
+      "name": "share_guidance_manager_unsupported_title",
+      "value": "Assistant can't share yet"
+    },
+    {
+      "name": "share_guidance_link_unrecoverable_title",
+      "value": "Couldn't retrieve copyable link"
+    },
+    {
+      "name": "share_guidance_preview_required_title",
+      "value": "Review a fresh preview"
+    },
+    {
+      "name": "inbox_source_label_default",
+      "value": "Label"
+    },
+    {
+      "name": "phone_strip_more",
+      "value": "More"
+    }
+  ]
+}

@@ -20,7 +20,7 @@ func (p *pageCheck) checkV10(e *Component) error {
 	return CheckGraph(e)
 }
 
-// CheckGraph holds a graph to UI version 10's checks the schema cannot say, so a conformance test can check a view it
+// CheckGraph holds a graph to the semantic checks the schema cannot express, so a conformance test can check a view it
 // did not decode through CheckView.
 func CheckGraph(e *Component) error {
 	ids := make(map[string]bool, len(e.Nodes))
@@ -111,7 +111,7 @@ func CheckGraph(e *Component) error {
 	if graphHasCycle(e.Nodes, e.Edges) {
 		return errors.New("a cycle")
 	}
-	return nil
+	return checkGraphV15(e, ids, pairs)
 }
 
 // graphHasCycle says whether following the edges from any node comes back to it (Kahn's order: nodes left over are

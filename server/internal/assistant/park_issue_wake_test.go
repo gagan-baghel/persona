@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -17,7 +19,7 @@ func TestParkOnAnIssueIsWokenWhenItCloses(t *testing.T) {
 	now := time.Now()
 	evidence := testParkEvidence("external_event", "the maintainers", parkedIssue, "The maintainers close the issue")
 	if _, err := reviewErr(s, todo.ID, map[string]any{"verdict": "parked", "reason": "Waiting for the maintainers to close the issue",
-		"waiting_on": parkExternalEvent, "until": "7d", "evidence": evidence}); err != nil {
+		"waiting_on": parkExternalEvent, "evidence": evidence}); err != nil {
 		t.Fatal(err)
 	}
 	forge := &fakeForge{issueState: "open"}
@@ -60,7 +62,10 @@ func TestOpenIssueRefusalNamesTheWaysOut(t *testing.T) {
 	if err == nil {
 		t.Fatal("an open delivery issue was accepted")
 	}
-	for _, want := range []string{"is still open", "ask its maintainer to close it", "role to reference", "todo_repository_links_set"} {
+	if strings.Contains(err.Error(), "reference") || strings.Contains(err.Error(), "todo_repository_links_set") {
+		t.Fatalf("the refusal recommends revoking a delivery obligation: %v", err)
+	}
+	for _, want := range []string{"is still open", "ask its maintainer to verify closure", "retry task_review"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal lacks %q: %v", want, err)
 		}

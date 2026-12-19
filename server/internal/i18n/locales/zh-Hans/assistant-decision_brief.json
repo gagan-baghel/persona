@@ -1,0 +1,5 @@
+{
+  "prior": "此前决定：{text}",
+  "changed": "新情况：{text}",
+  "none_recorded": "此前没有决定记录。"
+}

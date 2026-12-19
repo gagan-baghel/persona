@@ -18,6 +18,7 @@ Pitfalls hit while integrating DSH (`docs/integrations/dsh.md`) and node's runti
 - **Machines without herdr never used to push the session list**: `pollAgents` did a straight `continue` when the host (herdr) didn't respond, so runtime sessions (and everything except the assistant) were listed only once, on connect.
   Now a herdr failure still builds the list and pushes changes.
 - **A runtime must record the connection before `runtime.hello` returns** (the SDK already does this): node may call in (`session.watch`) right after it answers hello, and whatever the callback pushes needs somewhere to go.
+- **Runtime registration and socket reachability answer different questions** (#28491). A built-in companion can spend time probing its native runtime before `runtime.hello`. Its startup timeout can advance the existing socket health check. The check decides whether the socket path needs repair, and registration determines instance readiness. Verify new dial diagnostics by running the rebuilt Antigravity companion and reading `runner-agyc-*.log` to cover packaging and stderr forwarding.
 - **`dsh web` started from an Agent's shell can't use DSH's own sandbox** (macOS doesn't allow sandbox-exec inside sandbox-exec), so every bash tool call reports
   `SANDBOX_UNAVAILABLE`. The end-to-end script gives the test instance a "no sandbox, but ask for approval" preset (`sandbox: danger-full-access, approval: ask`).
 - **The fake model gets eaten by title generation**: after the first message, DSH's web profile uses the same provider to generate a title. When scripting a turn with `llm-mock-server`,
@@ -72,3 +73,4 @@ Pitfalls hit while integrating DSH (`docs/integrations/dsh.md`) and node's runti
   opencode companion skipped `main()` and exited 0 without a word, and the node started it again every minute. Compare
   `realpathSync(process.argv[1])` with `realpathSync(fileURLToPath(import.meta.url))`, returning false when `argv[1]` has no file. A test that
   starts the script through a symlinked directory catches it; one that starts it from the checkout passes unless the checkout's own path has a symlink.
+- Built-in companion supervision must check external package hashes both before startup and during hello registration; otherwise a legacy LaunchAgent can permanently occupy the slot or reconnect after takeover. Persist stable Node.js symlink paths in hooks, never resolved Homebrew Cellar version paths.

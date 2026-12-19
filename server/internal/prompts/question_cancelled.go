@@ -3,6 +3,16 @@ package prompts
 // RenderQuestionCancelled reports a closed question without inventing an answer.
 func RenderQuestionCancelled() string { return render("agents/question_cancelled", nil) }
 
+// QuestionTimedOut is the answer an Agent's question gets when nobody answered it within the owner's question timeout
+// (assistant.question_timeout_minutes, docs/assistant/agent-work.md "Unanswered questions: go on with best judgment"):
+// go on with its best judgment and state the assumption it made.
+type QuestionTimedOut struct {
+	Language string // Owner language; empty is Chinese.
+	Minutes  int    // how long the question waited
+}
+
+func RenderQuestionTimedOut(q QuestionTimedOut) string { return render("agents/question_timed_out", q) }
+
 // RenderQuestionUserSpoke tells ask_user's caller why a waiting question was withdrawn: the user wrote in the conversation.
 func RenderQuestionUserSpoke() string { return render("agents/question_user_spoke", nil) }
 

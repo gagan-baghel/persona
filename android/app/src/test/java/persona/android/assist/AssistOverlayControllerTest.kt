@@ -84,6 +84,7 @@ class AssistOverlayControllerTest {
         val sentWithScreen = mutableListOf<Triple<String, ComposerAttachment, ChatLinkContext?>>()
         val persistedChoices = mutableListOf<DigitalAssistantModelChoice>()
         val persistedSelections = mutableListOf<AssistOverlaySelection>()
+        val recordedRecents = mutableListOf<DigitalAssistantModelChoice>()
         var modelSwitchFailure: Exception? = null
         var createConversationFailure: Exception? = null
         var nextCreatedSession: SessionKey = SessionKey("machine-1", "created-1")
@@ -103,6 +104,7 @@ class AssistOverlayControllerTest {
                 ),
             ),
         )
+        var effortSpecsResponse: Map<AssistModelMetaKey, AssistModelEffortSpec> = emptyMap()
         val publishedDrafts = mutableListOf<PublishedDraft>()
         val launchedTargets = mutableListOf<SessionKey?>()
         var wakeCount = 0
@@ -152,9 +154,17 @@ class AssistOverlayControllerTest {
                 catalogLoads++
                 catalogResponse
             },
+            loadOverlayModelCatalog = {
+                catalogLoads++
+                AssistOverlayModelCatalogPayload(
+                    catalog = catalogResponse,
+                    effortSpecs = effortSpecsResponse,
+                )
+            },
             onPersistDefaultModel = { persistedChoices += DigitalAssistantModelChoice() },
             onPersistModelChoice = { persistedChoices += it },
             onPersistSelection = { persistedSelections += it },
+            onRecordRecentModel = { recordedRecents += it },
             publishDraftForFullApp = { id, shot, ctx, text, target ->
                 publishedDrafts += PublishedDraft(id, shot, ctx, text, target)
             },
@@ -747,6 +757,8 @@ class AssistOverlayControllerTest {
         assertEquals(AssistHubStatus.Connecting, mapConnectionStateToHubStatus(ConnectionState.Connecting, hasBinding = true))
         assertEquals(AssistHubStatus.Offline, mapConnectionStateToHubStatus(ConnectionState.WaitingForNetwork, hasBinding = true))
         assertEquals(AssistHubStatus.Offline, mapConnectionStateToHubStatus(ConnectionState.Revoked, hasBinding = true))
+        assertEquals(AssistHubStatus.Offline, mapConnectionStateToHubStatus(ConnectionState.AppTooOld, hasBinding = true))
+        assertEquals(AssistHubStatus.Offline, mapConnectionStateToHubStatus(ConnectionState.HubTooOld, hasBinding = true))
     }
 
     @Test
@@ -1761,6 +1773,62 @@ class AssistOverlayControllerTest {
     }
 
     @Test
+    fun selectOverlayConversationsPrioritizesEligibleConversationPinsWithoutExposingExcludedChats() {
+        val now = Instant.parse("2026-12-13T12:00:00Z")
+        val eligiblePin = Session(
+            machineId = "m1",
+            sessionId = "pin-user",
+            title = "Pinned User Chat",
+            origin = "user",
+            updatedAt = now.minusSeconds(3600).toString(),
+        )
+        val taskPin = Session(
+            machineId = "m1",
+            sessionId = "pin-task",
+            title = "Pinned Scheduled Task",
+            origin = "task",
+            updatedAt = now.minusSeconds(60).toString(),
+        )
+        val spawnedPin = Session(
+            machineId = "m1",
+            sessionId = "pin-spawned",
+            title = "Pinned Spawned Chat",
+            origin = "spawned",
+            updatedAt = now.minusSeconds(60).toString(),
+        )
+        val bgPin = Session(
+            machineId = "m1",
+            sessionId = "bg-1",
+            title = "Background Supervisor",
+            origin = "user",
+            updatedAt = now.minusSeconds(60).toString(),
+        )
+        val archivedPin = Session(
+            machineId = "m1",
+            sessionId = "pin-arch",
+            title = "Archived Pin",
+            origin = "user",
+            archived = true,
+            updatedAt = now.minusSeconds(60).toString(),
+        )
+        val snapshot = AssistantSnapshot(
+            mainSession = SessionKey("m1", "main-1"),
+            conversations = listOf(eligiblePin, taskPin, spawnedPin, bgPin, archivedPin),
+            backgroundSupervisor = "bg-1",
+            conversationPins = listOf(
+                persona.core.contracts.api.ConversationPin("pin-task", "m1"),
+                persona.core.contracts.api.ConversationPin("pin-spawned", "m1"),
+                persona.core.contracts.api.ConversationPin("bg-1", "m1"),
+                persona.core.contracts.api.ConversationPin("pin-arch", "m1"),
+                persona.core.contracts.api.ConversationPin("pin-user", "m1"),
+            ),
+            conversationPinsSupported = true,
+        )
+        val options = selectOverlayConversations(snapshot, emptyList(), pinned = emptySet(), now = now)
+        assertEquals(listOf("pin-user"), options.map { it.key.sessionId })
+    }
+
+    @Test
     fun newlyCreatedConversationOutsideTopFiveStaysBoundAndUpdatesTitleWithoutDisappearing() = runTest {
         val topFive = (1..MAX_OVERLAY_CONVERSATIONS).map { i ->
             AssistConversationOption(
@@ -2586,5 +2654,274 @@ class AssistOverlayControllerTest {
         )
         val eligible = collectEligibleOverlayConversationKeys(snapshot, emptyList())
         assertEquals(activeSessions.mapTo(HashSet()) { it.key }, eligible)
+    }
+
+    @Test
+    fun overlayTurns_replyingRowHoldsUntilTheHubWorksOnTheMessage_andTheCardKeepsItsTurnsThroughTransientEmpties() = runTest {
+        val createdKey = SessionKey("machine-1", "overlay-replying-steady")
+        val harness = Harness(this).apply {
+            nextCreatedSession = createdKey
+        }
+        val controller = harness.controller
+        controller.onHubUpdate(AssistHubSnapshot(status = AssistHubStatus.Ready, mainSession = mainKey))
+        controller.beginSession(supportsScreenshot = false)
+        controller.selectNewConversation()
+        controller.updateDraftText("What is this page about?")
+        controller.send()
+        runCurrent()
+        assertTrue(controller.state.value.awaitingReply)
+        val sentClientId = controller.state.value.turns.single().id.removePrefix("pending:")
+        val userEcho = Item(id = "u-1", seq = 1, role = "user", kind = "text", text = "What is this page about?", clientMsgId = sentClientId)
+        fun frame(working: Boolean, vararg items: Item, streaming: Set<String> = emptySet()) = controller.onHubUpdate(
+            AssistHubSnapshot(
+                status = AssistHubStatus.Ready,
+                mainSession = mainKey,
+                activeSession = createdKey,
+                activeWorking = working,
+                outbox = emptyList(),
+                chatSnapshot = ChatSnapshot(items = items.toList(), loading = false, streamingItemIds = streaming),
+            ),
+        )
+
+        // The session list lags the transcript: frame after frame with the message in and the hub not yet working.
+        repeat(3) {
+            frame(working = false, userEcho)
+            assertEquals(listOf("u-1"), controller.state.value.turns.map { it.id })
+            assertTrue("the replying row must not blink off before the reply starts", controller.state.value.awaitingReply)
+        }
+        frame(working = true, userEcho)
+        assertTrue(controller.state.value.awaitingReply)
+
+        // A snapshot without the transcript keeps the card's turns and its replying row.
+        controller.onHubUpdate(
+            AssistHubSnapshot(status = AssistHubStatus.Ready, mainSession = mainKey, activeSession = createdKey, activeWorking = true, chatSnapshot = null),
+        )
+        assertEquals(listOf("u-1"), controller.state.value.turns.map { it.id })
+        assertTrue(controller.state.value.awaitingReply)
+
+        val reply = Item(id = "a-1", seq = 2, role = "assistant", kind = "text", text = "# Post-quantum")
+        frame(working = true, userEcho, reply, streaming = setOf("a-1"))
+        assertEquals(listOf("u-1", "a-1"), controller.state.value.turns.map { it.id })
+        assertFalse(controller.state.value.awaitingReply)
+
+        controller.endSession()
+        runCurrent()
+    }
+
+    @Test
+    fun overlayTurns_hubWorkedOnTheMessageAndStoppedWithoutAReply_replyingRowEnds() {
+        val sent = listOf(SentOverlayTurn(clientMessageId = "c-1", displayText = "Hi", hasScreenAttachment = false, ackedByServer = true))
+        val hub = AssistHubSnapshot(
+            status = AssistHubStatus.Ready,
+            mainSession = mainKey,
+            activeWorking = false,
+            chatSnapshot = ChatSnapshot(items = listOf(Item(id = "u-1", seq = 1, role = "user", kind = "text", text = "Hi", clientMsgId = "c-1"))),
+        )
+        val before = projectOverlayTurns(hub, sent, baselineItemIds = emptySet(), confirmedClientIds = setOf("c-1"))
+        assertTrue("not yet seen working: still replying", before.awaitingReply)
+        assertNull(before.workingClientId)
+        val working = projectOverlayTurns(hub.copy(activeWorking = true), sent, baselineItemIds = emptySet(), confirmedClientIds = setOf("c-1"))
+        assertEquals("c-1", working.workingClientId)
+        val after = projectOverlayTurns(
+            hub, sent, baselineItemIds = emptySet(), confirmedClientIds = setOf("c-1"), workingSeenClientIds = setOf("c-1"),
+        )
+        assertFalse("worked on and idle again: no reply is coming", after.awaitingReply)
+    }
+
+    @Test
+    fun matchModelChoiceInCatalogUpgradesLegacyMissingEffortAndPreservesExplicitEffort() {
+        val catalog = DigitalAssistantModelCatalog(
+            groups = listOf(
+                DigitalAssistantModelGroup(
+                    launcher = "agy",
+                    title = "Antigravity",
+                    options = listOf(
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("agy", "gemini-4-neon-low", effort = "low"),
+                            modelLabel = "Gemini 4 Neon (Low)",
+                            launcherLabel = "Antigravity",
+                        ),
+                    ),
+                ),
+                DigitalAssistantModelGroup(
+                    launcher = "claude",
+                    title = "Claude Code",
+                    options = listOf(
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("claude", "claude-opus-5-5", effort = "high"),
+                            modelLabel = "Opus 5.5",
+                            launcherLabel = "Claude Code",
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val legacyPersisted = DigitalAssistantModelChoice(
+            pick = ModelPick("agy", "gemini-4-neon-low", effort = null),
+            modelLabel = "gemini-4-neon-low",
+            launcherLabel = "agy",
+        )
+        val upgraded = matchModelChoiceInCatalog(legacyPersisted, catalog)
+        assertEquals(
+            DigitalAssistantModelChoice(
+                pick = ModelPick("agy", "gemini-4-neon-low", effort = "low"),
+                modelLabel = "Gemini 4 Neon (Low)",
+                launcherLabel = "Antigravity",
+            ),
+            upgraded,
+        )
+
+        val explicitEffort = DigitalAssistantModelChoice(
+            pick = ModelPick("claude", "claude-opus-5-5", effort = "xhigh"),
+            modelLabel = "Opus 5.5",
+            launcherLabel = "Claude Code",
+        )
+        val preserved = matchModelChoiceInCatalog(explicitEffort, catalog)
+        assertEquals(ModelPick("claude", "claude-opus-5-5", effort = "xhigh"), preserved?.pick)
+
+        // Remote existing conversation picks stay untouched so opening an existing chat never triggers a spurious PUT.
+        val resolvedRemote = resolveModelChoiceForPick(ModelPick("agy", "gemini-4-neon-low", effort = null), catalog)
+        assertEquals(ModelPick("agy", "gemini-4-neon-low", effort = null), resolvedRemote.pick)
+    }
+
+    @Test
+    fun newChatAndMainSendForwardAgyLowEffortPickEndToEnd() = runTest {
+        val agyLowPick = ModelPick(launcher = "agy", model = "gemini-4-neon-low", effort = "low")
+        val agyLowChoice = DigitalAssistantModelChoice(
+            pick = agyLowPick,
+            modelLabel = "Gemini 4 Neon (Low)",
+            launcherLabel = "Antigravity",
+        )
+        val harness = Harness(
+            scope = this,
+            initialSelection = AssistOverlaySelection(
+                target = AssistTargetConversation.NewChat,
+                targetModelChoice = agyLowChoice,
+            ),
+        )
+        harness.catalogResponse = DigitalAssistantModelCatalog(
+            groups = listOf(
+                DigitalAssistantModelGroup(
+                    launcher = "agy",
+                    title = "Antigravity",
+                    options = listOf(
+                        DigitalAssistantModelOption(
+                            pick = agyLowPick,
+                            modelLabel = "Gemini 4 Neon (Low)",
+                            launcherLabel = "Antigravity",
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        harness.controller.beginSession(supportsScreenshot = false)
+        harness.controller.onHubUpdate(
+            AssistHubSnapshot(status = AssistHubStatus.Ready, mainSession = mainKey, conversationsLoaded = true),
+        )
+        runCurrent()
+
+        harness.controller.updateDraftText("Quick check with low thinking")
+        harness.controller.send()
+        runCurrent()
+
+        assertEquals(listOf(agyLowPick), harness.createdNewConversations)
+
+        harness.controller.selectMainConversation()
+        harness.controller.selectModel(agyLowChoice)
+        harness.controller.updateDraftText("Main turn with low thinking")
+        harness.controller.send()
+        runCurrent()
+
+        assertEquals(agyLowPick, harness.preparedModels.last().pick)
+
+        harness.controller.endSession()
+        runCurrent()
+    }
+
+    @Test
+    fun selectModelEffortKeepsPickerOpenRecordsRecentAndSanitizesUnsupportedEffortFromCatalog() = runTest {
+        val pilotPickWithStaleEffort = ModelPick("opencode", "opencode-go/pilot-no-effort", effort = "high")
+        val staleChoice = DigitalAssistantModelChoice(
+            pick = pilotPickWithStaleEffort,
+            modelLabel = "Pilot",
+            launcherLabel = "OpenCode",
+        )
+        val harness = Harness(
+            scope = this,
+            initialModelChoice = staleChoice,
+        )
+        harness.catalogResponse = DigitalAssistantModelCatalog(
+            groups = listOf(
+                DigitalAssistantModelGroup(
+                    launcher = "opencode",
+                    title = "OpenCode",
+                    options = listOf(
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("opencode", "opencode-go/pilot-no-effort"),
+                            modelLabel = "opencode-go/pilot-no-effort",
+                            launcherLabel = "OpenCode",
+                        ),
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("opencode", "google-ai-plan/gemini-4-neon", effort = "medium"),
+                            modelLabel = "google-ai-plan/gemini-4-neon",
+                            launcherLabel = "OpenCode",
+                        ),
+                    ),
+                ),
+            ),
+        )
+        harness.effortSpecsResponse = mapOf(
+            AssistModelMetaKey("opencode", "opencode-go/pilot-no-effort") to AssistModelEffortSpec(
+                efforts = emptyList(),
+                explicitNoEfforts = true,
+            ),
+            AssistModelMetaKey("opencode", "google-ai-plan/gemini-4-neon") to AssistModelEffortSpec(
+                efforts = listOf("low", "medium", "high", "xhigh"),
+                defaultEffort = "medium",
+            ),
+        )
+
+        harness.controller.beginSession(supportsScreenshot = false)
+        harness.controller.onHubUpdate(
+            AssistHubSnapshot(status = AssistHubStatus.Ready, mainSession = mainKey, conversationsLoaded = true),
+        )
+        harness.controller.toggleModelPicker()
+        runCurrent()
+
+        // Loaded catalog explicitly declares no efforts for pilot model -> stale effort stripped immediately.
+        assertEquals(
+            ModelPick("opencode", "opencode-go/pilot-no-effort", effort = null),
+            harness.controller.state.value.modelChoice.pick,
+        )
+
+        // Selecting a multi-effort model keeping picker open records recent & keeps picker visible for effort pick.
+        val neonMedium = DigitalAssistantModelChoice(
+            pick = ModelPick("opencode", "google-ai-plan/gemini-4-neon", effort = "medium"),
+            modelLabel = "Gemini 4 Neon",
+            launcherLabel = "OpenCode",
+        )
+        harness.controller.selectModelKeepingPickerOpen(neonMedium)
+        assertTrue(harness.controller.state.value.modelPickerOpen)
+        assertEquals(neonMedium, harness.controller.state.value.modelChoice)
+        assertEquals(listOf(neonMedium), harness.controller.state.value.recentModels)
+
+        // Switching thinking effort updates immediately, keeps picker open, deduplicates recent, and forwards on send.
+        val neonHigh = neonMedium.copy(pick = neonMedium.pick!!.copy(effort = "high"))
+        harness.controller.selectModelEffort(neonHigh)
+        assertTrue(harness.controller.state.value.modelPickerOpen)
+        assertEquals(neonHigh, harness.controller.state.value.modelChoice)
+        assertEquals(listOf(neonHigh), harness.controller.state.value.recentModels)
+        assertEquals(listOf(neonMedium, neonHigh), harness.recordedRecents)
+
+        harness.controller.updateDraftText("Reason deeply about this")
+        harness.controller.send()
+        runCurrent()
+        assertFalse(harness.controller.state.value.modelPickerOpen)
+        assertEquals(ModelPick("opencode", "google-ai-plan/gemini-4-neon", effort = "high"), harness.preparedModels.last().pick)
+
+        harness.controller.endSession()
+        runCurrent()
     }
 }

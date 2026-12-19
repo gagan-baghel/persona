@@ -110,6 +110,15 @@ func SyncAndroid(ctx context.Context, client *http.Client, base, dir string) (An
 	if err := r.check(); err != nil {
 		return AndroidNone, nil, err
 	}
+	apkBase := base
+	if githubBetaRepo(base) != "" {
+		// The GitHub beta-channel release holds only pointer indexes; APKs live
+		// on the immutable versioned prerelease tag named by android.json.
+		apkBase = BetaAndroidReleaseBase(base, &r)
+		if apkBase == "" {
+			return AndroidNone, nil, errors.New("android.json: beta release has no valid beta version")
+		}
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return AndroidNone, &r, err
 	}
@@ -137,7 +146,7 @@ func SyncAndroid(ctx context.Context, client *http.Client, base, dir string) (An
 	}
 
 	apk := filepath.Join(dir, r.SHA256+".apk")
-	if err := fetchFile(ctx, client, base+"/"+r.Name, apk, File{Name: r.Name, Size: r.Size, SHA256: r.SHA256}); err != nil {
+	if err := fetchFile(ctx, client, apkBase+"/"+r.Name, apk, File{Name: r.Name, Size: r.Size, SHA256: r.SHA256}); err != nil {
 		if errors.Is(err, errNotFound) {
 			err = fmt.Errorf("android.json lists %s, which the release does not have", r.Name)
 		}

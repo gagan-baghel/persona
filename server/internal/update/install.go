@@ -91,7 +91,7 @@ type Pending struct {
 	Target      string                `json:"target"` // the binary the hub runs
 	Prev        string                `json:"prev"`   // the one to go back to
 	Started     time.Time             `json:"started"`
-	Online      []string              `json:"online"` // the machines connected before the restart: they must come back
+	Online      []string              `json:"online"` // previously connected Nodes; only ordinary updates wait for them
 	Starts      int                   `json:"starts"` // how many times the new version started (crash loops)
 	Auto        bool                  `json:"auto"`
 	PID         int                   `json:"pid"`        // the hub's process
@@ -102,8 +102,17 @@ type Pending struct {
 	Backup      *DevelopmentBackup    `json:"backup,omitempty"`
 	Web         string                `json:"web,omitempty"`
 	WebPrev     string                `json:"web_prev,omitempty"`
+	// ControlledAttempt binds rollback to the install journal that this switch prepared.
+	ControlledAttempt string `json:"controlled_attempt,omitempty"`
+	// ControlledReady means all candidate programs are in place and may be admitted as a standby.
+	ControlledReady bool `json:"controlled_ready,omitempty"`
 	// RecoveryReady means every program preimage was saved before any live replacement.
 	RecoveryReady bool `json:"recovery_ready,omitempty"`
+	// InstallComplete means all program replacements completed. In the development journal it is also the
+	// confirmation receipt: only claiming a complete pending record can put it there.
+	InstallComplete bool `json:"install_complete,omitempty"`
+	// HubPreflight is the validated candidate declaration, carried across restart for package publication.
+	HubPreflight json.RawMessage `json:"hub_preflight,omitempty"`
 	// Programs are the programs swapped with the hub (persona-hub and persona-manager): going back puts them back too.
 	Programs []Swapped `json:"programs,omitempty"`
 	// Run is the program the hub goes on as, when it is not Target: the persona-hub swapped with personad, for a hub
@@ -214,6 +223,17 @@ func Dir() string {
 
 func PendingPath(dir string) string    { return filepath.Join(dir, "pending.json") }
 func RolledBackPath(dir string) string { return filepath.Join(dir, "rolledback.json") }
+
+// HasPendingRecovery protects the saved preimages, including while the watchdog owns the record.
+func HasPendingRecovery(dir string) bool {
+	path := PendingPath(dir)
+	for _, marker := range []string{path, claimedPath(path)} {
+		if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
 
 // Load reads a marker; ok is false when there is none.
 func Load(path string, v any) (bool, error) {

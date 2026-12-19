@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "mesh_via_badge_member",
+      "value": "Mesh Member (via)"
+    },
+    {
+      "name": "mesh_via_qr_included",
+      "value": "Includes {count} Mesh Member (via) fallback route(s)"
+    },
+    {
+      "name": "mesh_via_route_note",
+      "value": "Mesh member routes forward requests to the primary Hub using system TLS trust."
+    }
+  ]
+}

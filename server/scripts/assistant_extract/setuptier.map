@@ -1,0 +1,47 @@
+# The weekly setup block's tier line (#5805) moved into the availability component (internal/assistant/availability,
+# #7891): the tier below the background supervisor's model on its provider (tierBelow), what the provider calls a
+# model (tierModelName), what the supervisor's purpose runs on and the tier below it (setupTierOf, now the component's
+# SupervisorTier) and the count of its settled and reopened acceptances (setupTierCount). The component already reads
+# the supervision's reviews and has Models() in its Host, so the tier joins it with no new Host method;
+# availability.map is the component's first move (#24055). Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set setup_suggest_tier.go -field zzsetuptier \
+#     -to internal/assistant/availability \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/setuptier.map rewrite
+# It runs without -tests: the root's tests that name a set's name are edited by hand (below), so no test-only name is
+# exported. The component exists, so its host.go is left as it is by the tool. The set has no Service field of its
+# own, so the codemod adds none; it writes a zzsetuptier_wire.go adapter, which the hand edits drop. Then the hand
+# edits, which the move's commit lists:
+# - availability/setup_suggest_tier.go: the set's availability.X lose their qualifier (the package is availability
+#   now) and the self-import goes. setupTierOf becomes the component's SupervisorTier(ctx, background): the root
+#   reads its settings and hands over whether an already configured background supervisor other than main is on, so
+#   the Host takes no Settings and no BackgroundOn; it answers the model id and the two models' names, and the
+#   supervisorTier type goes (its lower id was never read). setupTierCount becomes SetupTierCount and answers the
+#   settled and reopened counts, not the root's setupNumber. setupTier goes back to the root (below). The comments
+#   name the root's setupQuietFor and setupLookback as the root's, and the file's opening comment says which side
+#   does what and that only the root's suggests reads the two thresholds.
+# - availability/host.go: the package doc names the tier line, and Models' count of uses.
+# - setup_suggest_tier.go (the root's, which keeps its name: docs/assistant/assistant.md cites it): the codemod moved
+#   the file whole, so the root writes its side anew in place of zzsetuptier_wire.go. It holds setupTierMin and
+#   setupTierReopenedIn as aliases of the component's constants, so setup_suggest.go and the root's tests read them
+#   by their old names, and setupTier, the line's number, which reads the settings, asks s.availability() for the
+#   tier and counts ev.reviews with SetupTierCount.
+# - setup_suggest.go comes back from the commit before the move (git checkout): it keeps calling s.setupTier and
+#   reading the two thresholds by their old names. Three of its comments name the component's SetupTierCount,
+#   SupervisorTier and tierModelName.
+# - setup_suggest_tier_test.go (the root's, which the run without -tests leaves out): two tests need no root
+#   production code but for one line, TestTierBelowNeedsATierThatIsNotTheSmallest and
+#   TestSetupTierCountIsReopenedOverSettled; they move into availability/setup_suggest_tier_test.go with copies of
+#   tierLadder, tierReviews and tierEvents (the root's block tests keep theirs). The count test's root line judged its
+#   count with the block's suggests; the root's TestSetupTierThresholds judges the same two numbers ("enough, two in
+#   twenty", whose row now names the moved test), and SetupTierCount answers no model, so the check of the
+#   setupNumber's model id goes. The block test's check of a model the provider's record gives no name moves into the
+#   component's TestTierModelNameIsTheProvidersElseTheID.
+#
+# What stays in the root, and why: setupTier, which builds the block's setupNumber from its setupEvidence and reads
+# the settings (backgroundOn); the block itself (setup_suggest.go), which judges and words every line; and the root's
+# tests of the line through the whole Service (the models' binding and stored launchers, the settings, the block's
+# book and wording).
+
+# What the rest of the package uses of the set, under the component's names.
+export setupTierMin SetupTierMin
+export setupTierReopenedIn SetupTierReopenedIn

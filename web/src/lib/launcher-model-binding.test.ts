@@ -85,4 +85,68 @@ describe("launcher model and effort bindings", () => {
     expect(state.pickModel(model)).toEqual({ model });
     expect(state.pickEffort("medium")).toEqual({ effort: "medium" });
   });
+
+  describe("purpose effort fields", () => {
+    const preserveEmpty = { keepEffortField: true, preserveEmptyEffort: true } as const;
+
+    it("does not rewrite a consistent variant whose saved effort matches its suffix", () => {
+      const state = launcherBindingState(agyModels, { model: `${neon}-medium`, effort: "medium" }, {}, { keepEffortField: true });
+      expect(state.legacy).toBeUndefined();
+      expect(state.value).toBe("medium");
+    });
+
+    it("canonicalizes a conflicting legacy effort while keeping the concrete level field", () => {
+      const state = launcherBindingState(agyModels, { model: `${neon}-medium`, effort: "high" }, {}, { keepEffortField: true });
+      expect(state.legacy).toEqual({ model: `${neon}-high`, effort: "high" });
+      expect(state.model).toBe(`${neon}-high`);
+    });
+
+    it("keeps an empty effort untouched instead of materializing the variant recommended level", () => {
+      const state = launcherBindingState(agyModels, { model: `${neon}-medium`, effort: "" }, {}, preserveEmpty);
+      expect(state.legacy).toBeUndefined();
+      expect(state.value).toBe("");
+      expect(state.defaultEffort).toBeUndefined();
+      // The model id still follows the existing sibling rule (the saved suffix level is medium),
+      // but the effort stays empty instead of becoming the picked sibling's default.
+      expect(state.pickModel(`${neon}-high`)).toEqual({ model: `${neon}-medium`, effort: "" });
+    });
+
+    it.each(["off", "none"])("preserves the explicit %s token through display and model picks", (token) => {
+      const state = launcherBindingState(agyModels, { model: `${neon}-medium`, effort: token }, {}, preserveEmpty);
+      expect(state.legacy).toBeUndefined();
+      expect(state.value).toBe(token);
+      expect(state.defaultEffort).toBeUndefined();
+      expect(state.pickModel(`${neon}-high`)).toMatchObject({ effort: token });
+    });
+
+    it("materializes the level only when the user explicitly chooses one", () => {
+      const state = launcherBindingState(agyModels, { model: `${neon}-medium`, effort: "medium" }, {}, { keepEffortField: true });
+      expect(state.pickEffort("low")).toEqual({ model: `${neon}-low`, effort: "low" });
+      const high = launcherBindingState(agyModels, { model: `${neon}-medium`, effort: "high" }, {}, { keepEffortField: true });
+      expect(high.pickModel(`${neon}-high`)).toEqual({ model: `${neon}-high`, effort: "high" });
+    });
+
+    it("clears the carried level when switching from a variant to a plain model", () => {
+      const state = launcherBindingState(agyModels, { model: `${neon}-medium`, effort: "medium" }, {}, { keepEffortField: true });
+      expect(state.pickModel("gemini-4-flash")).toEqual({ model: "gemini-4-flash", effort: "" });
+    });
+
+    it("does not switch model or fill a default when an allow-off effort is cleared", () => {
+      const state = launcherBindingState(agyModels, { model: `${neon}-high`, effort: "high" }, {}, preserveEmpty);
+      expect(state.pickEffort("")).toEqual({ effort: "" });
+      expect(state.pickEffort("off")).toEqual({ effort: "off" });
+    });
+
+    it("keeps the recommended level when a non-allow-off purpose clears effort on an explicit variant", () => {
+      const state = launcherBindingState(agyModels, { model: `${neon}-medium`, effort: "high" }, {}, { keepEffortField: true });
+      expect(state.pickEffort("")).toEqual({ model: `${neon}-medium`, effort: "medium" });
+    });
+
+    it("keeps the suffix-only patch shape when the new options are absent", () => {
+      const state = launcherBindingState(agyModels, { model: `${neon}-medium`, effort: "high" });
+      expect(state.legacy).toEqual({ model: `${neon}-high`, effort: "" });
+      expect(state.pickModel("gemini-4-flash")).toEqual({ model: "gemini-4-flash" });
+      expect(state.pickEffort("low")).toEqual({ model: `${neon}-low`, effort: "" });
+    });
+  });
 });

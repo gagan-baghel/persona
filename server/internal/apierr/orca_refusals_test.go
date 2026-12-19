@@ -48,6 +48,16 @@ func TestOrcaPathRefusalsSpeakTheClientsLanguage(t *testing.T) {
 			key: "pane_foreground_unreadable", args: i18n.Args{"detail": "ps: exit status 1"}, detail: "ps: exit status 1"},
 		{code: "close_not_in_terminal", key: "close_not_in_terminal"},
 		{code: "agent_busy", data: `{"delivered":"none","reason":"terminal_changed"}`, key: "agent_busy_terminal_changed"},
+		// What a stopped Agent's terminal holds now (node/close_occupant.go, #22965); an unknown occupant keeps the plain words.
+		{code: "agent_busy", data: `{"reason":"terminal_changed","occupant":"agent","program":"Claude Code","title":"Crash analysis","folder":"app","working":false,"close_token":"t1"}`,
+			key: "agent_busy_terminal_agent", args: i18n.Args{"program": "Claude Code", "title": "Crash analysis", "folder": "app"}},
+		{code: "agent_busy", data: `{"reason":"terminal_changed","occupant":"agent","program":"Codex","title":"Fix tests","folder":"app","working":true,"close_token":"t2"}`,
+			key: "agent_busy_terminal_agent_working", args: i18n.Args{"program": "Codex", "title": "Fix tests", "folder": "app"}},
+		{code: "agent_busy", data: `{"reason":"terminal_changed","occupant":"command","program":"vim","folder":"app","close_token":"t3"}`,
+			key: "agent_busy_terminal_command", args: i18n.Args{"program": "vim", "folder": "app"}},
+		{code: "agent_busy", data: `{"reason":"terminal_changed","occupant":"shell","folder":"app","close_token":"t4"}`,
+			key: "agent_busy_terminal_shell", args: i18n.Args{"folder": "app"}},
+		{code: "agent_busy", data: `{"reason":"terminal_changed","occupant":"elsewhere"}`, key: "agent_busy_terminal_changed"},
 		{code: "not_running", data: `{"delivered":"none","reason":"directory_gone"}`, key: "not_running_directory_gone"},
 		{code: "not_running", data: `{"delivered":"none","reason":"resume_timeout","seconds":30,"detail":"$ pi --session"}`,
 			key: "not_running_resume_timeout", args: i18n.Args{"seconds": 30}, detail: "$ pi --session"},
@@ -82,6 +92,11 @@ func TestOrcaPathRefusalsSpeakTheClientsLanguage(t *testing.T) {
 			}
 			if detail := tc.detail; body["detail"] != detail && (detail != "" || body["detail"] != words) {
 				t.Errorf("%s %s %s: detail %v", tc.code, tc.data, lang, body["detail"])
+			}
+			var sent map[string]any
+			_ = json.Unmarshal(data, &sent)
+			if token, ok := sent["close_token"]; ok && body["close_token"] != token {
+				t.Errorf("%s %s %s: close_token not passed through: %v", tc.code, tc.data, lang, body)
 			}
 		}
 		// A request without a language keeps the node's words, as before.

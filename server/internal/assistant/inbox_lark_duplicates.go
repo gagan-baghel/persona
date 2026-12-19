@@ -4,9 +4,8 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/assistant/inboxread"
 )
 
 type larkMentionKey struct {
@@ -84,65 +83,26 @@ func (d inboxLarkDuplicates) link(it *InboxItem) {
 }
 
 const (
-	larkCurrentMessages = "\n\nCurrent messages (new activity):\n"
-	larkBackground      = "\n\nBackground history (context only, not new requests):\n"
+	larkCurrentMessages = inboxread.LarkCurrentMessages
+	larkBackground      = inboxread.LarkBackground
 )
 
-var larkContextMessageLine = lazyre.New(`(?m)^\[\d{4}-\d\d-\d\dT[^\]\n]+\] `)
+var larkContextMessageLine = inboxread.LarkContextMessageLine
 
 func larkMentionMatchKey(it *InboxItem) (larkMentionKey, bool) {
-	var key larkMentionKey
-	if it.Connector == nil || it.Kind != "mention" || it.Last == "" ||
-		it.UpdatedAt.IsZero() || it.Title == "" || it.Sender == "" {
-		return key, false
+	if it.Connector == nil {
+		return larkMentionKey{}, false
 	}
+	tags := make([][3]string, 0, len(it.Connector.Tags))
 	for _, tag := range it.Connector.Tags {
-		if tag.Key == "chat" && tag.Value != "" && tag.Value != tag.Name && tag.Name == it.Title {
-			key.chat = tag.Name
-		}
-		if tag.Key == "sender" && tag.Value != "" && tag.Value != tag.Name && tag.Name == it.Sender {
-			key.sender = tag.Name
-		}
+		tags = append(tags, [3]string{tag.Key, tag.Name, tag.Value})
 	}
-	if key.chat == "" || key.sender == "" {
-		return key, false
-	}
-	key.minute = it.UpdatedAt.UTC().Truncate(time.Minute)
-	body := it.Preview
-	if it.Source == "larkcli" {
-		// Legacy CLI rows only keep the first line in Preview. Read the single
-		// current message and ignore older context, which can contain the same text.
-		_, current, ok := strings.Cut(it.Context, larkCurrentMessages)
-		if !ok {
-			return larkMentionKey{}, false
-		}
-		current, _, _ = strings.Cut(current, larkBackground)
-		header := "[" + it.UpdatedAt.Format(time.RFC3339) + "] " + it.Sender
-		body, ok = strings.CutPrefix(current, header+"（@了我）: ") // i18n-ignore: stored source marker
-		if !ok || larkContextMessageLine.MatchString(body) {
-			return larkMentionKey{}, false
-		}
-		firstLine, _, _ := strings.Cut(body, "\n")
-		if strings.TrimSpace(firstLine) != it.Preview {
-			return larkMentionKey{}, false
-		}
-	} else if !strings.HasSuffix(strings.TrimSpace(it.Context), strings.TrimSpace(body)) {
-		// An independently clipped preview is insufficient evidence.
+	matched, ok := inboxread.MatchLarkMention(it.Source, it.Kind, it.Title, it.Sender, it.Last, it.Preview,
+		it.Context, it.UpdatedAt, tags)
+	if !ok {
 		return larkMentionKey{}, false
 	}
-	body = strings.ReplaceAll(body, "\r\n", "\n")
-	first, rest, multiline := strings.Cut(strings.TrimSpace(body), "\n")
-	// The CLI renders a named emoji, while the other source can report a
-	// generic emoji placeholder. Limit this to the observed trailing alias.
-	if text, ok := strings.CutSuffix(first, "[害羞]"); ok { // i18n-ignore: source data
-		first = text + "[表情]" // i18n-ignore: source data
-	}
-	if utf8.RuneCountInString(first) < 24 || strings.Contains(body, "…") {
-		return larkMentionKey{}, false
-	}
-	key.body = first
-	if multiline {
-		key.body += "\n" + rest
-	}
-	return key, true
+	parts := strings.SplitN(matched, "\x00", 4)
+	minute, _ := time.Parse(time.RFC3339, parts[2])
+	return larkMentionKey{chat: parts[0], sender: parts[1], minute: minute, body: parts[3]}, true
 }

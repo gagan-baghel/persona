@@ -162,14 +162,14 @@ struct TabSwitchLayoutTests {
 
     /// The choice is Settings › Appearance › Sidebar's, this device's own: picking Separate is written at once and read
     /// back by a new reader of the same defaults, as the app's root after a relaunch; nothing picked stays Merged on the
-    /// open Duo and Separate on its outer display (#4206's default, unchanged).
+    /// open Duo (#4206's default, unchanged) and is the Tab Bar layout on its outer display, as on any phone (#24480).
     @Test func theChoiceIsKept() throws {
         let suite = "persona.tests.tab-switch.\(UUID().uuidString)"
         let store = try #require(UserDefaults(suiteName: suite))
         defer { store.removePersistentDomain(forName: suite) }
         @StoredValue(NavigationLayout.key, store: store) var picked = ""
         #expect(NavigationLayout.effective(picked: picked, regular: true) == .sidebar) // the open Duo: Merged
-        #expect(NavigationLayout.effective(picked: picked, regular: false) == .separate) // its outer display
+        #expect(NavigationLayout.effective(picked: picked, regular: false) == .tabs) // its outer display
         picked = NavigationLayout.separate.rawValue
         #expect(store.string(forKey: NavigationLayout.key) == "separate")
         let relaunched = try #require(UserDefaults(suiteName: suite))

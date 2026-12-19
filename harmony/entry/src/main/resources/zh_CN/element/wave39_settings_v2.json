@@ -1,0 +1,212 @@
+{
+  "string": [
+    {
+      "name": "settings_v2_group_preferences",
+      "value": "偏好设置"
+    },
+    {
+      "name": "settings_v2_group_intelligence",
+      "value": "智能"
+    },
+    {
+      "name": "settings_v2_group_capabilities",
+      "value": "能力"
+    },
+    {
+      "name": "settings_v2_group_system",
+      "value": "系统"
+    },
+    {
+      "name": "settings_v2_cat_general",
+      "value": "常规"
+    },
+    {
+      "name": "settings_v2_cat_appearance",
+      "value": "外观"
+    },
+    {
+      "name": "settings_v2_cat_notifications",
+      "value": "通知"
+    },
+    {
+      "name": "settings_v2_cat_assistant",
+      "value": "助手"
+    },
+    {
+      "name": "settings_v2_cat_memory",
+      "value": "记忆"
+    },
+    {
+      "name": "settings_v2_cat_knowledge",
+      "value": "知识库"
+    },
+    {
+      "name": "settings_v2_cat_automation",
+      "value": "自动化"
+    },
+    {
+      "name": "settings_v2_cat_safety",
+      "value": "安全"
+    },
+    {
+      "name": "settings_v2_cat_models",
+      "value": "模型"
+    },
+    {
+      "name": "settings_v2_cat_agents",
+      "value": "Agent"
+    },
+    {
+      "name": "settings_v2_cat_integrations",
+      "value": "集成与扩展"
+    },
+    {
+      "name": "settings_v2_cat_modules",
+      "value": "模块"
+    },
+    {
+      "name": "settings_v2_cat_devices",
+      "value": "设备"
+    },
+    {
+      "name": "settings_v2_cat_hub",
+      "value": "Hub"
+    },
+    {
+      "name": "settings_v2_cat_labs",
+      "value": "实验室"
+    },
+    {
+      "name": "settings_v2_hint_general",
+      "value": "语言、翻译、启动页与存储空间"
+    },
+    {
+      "name": "settings_v2_hint_appearance",
+      "value": "主题色、界面风格、深浅模式与列表样式"
+    },
+    {
+      "name": "settings_v2_hint_notifications",
+      "value": "系统通知、加急来电与推送提醒"
+    },
+    {
+      "name": "settings_v2_hint_assistant",
+      "value": "助手资料、头像、多助手切换与小艺"
+    },
+    {
+      "name": "settings_v2_hint_memory",
+      "value": "长期记忆、常用提示词与每周回顾"
+    },
+    {
+      "name": "settings_v2_hint_knowledge",
+      "value": "知识库整理、范围与保留策略"
+    },
+    {
+      "name": "settings_v2_hint_automation",
+      "value": "定时任务、会话分流、跟进与持续关注"
+    },
+    {
+      "name": "settings_v2_hint_safety",
+      "value": "默认权限、审批确认、代发记录与隐私"
+    },
+    {
+      "name": "settings_v2_hint_models",
+      "value": "模型配置、供应商与启动器"
+    },
+    {
+      "name": "settings_v2_hint_agents",
+      "value": "Agent 偏好、隐藏目录与 CLI 引擎"
+    },
+    {
+      "name": "settings_v2_hint_integrations",
+      "value": "频道、连接器、收件箱来源与扩展"
+    },
+    {
+      "name": "settings_v2_hint_modules",
+      "value": "会议、实时画面、健康报告与闹钟"
+    },
+    {
+      "name": "settings_v2_hint_devices",
+      "value": "电脑、已登录设备、配对与连接诊断"
+    },
+    {
+      "name": "settings_v2_hint_hub",
+      "value": "Hub 连接状态、版本更新与 SSH 隧道"
+    },
+    {
+      "name": "settings_v2_hint_labs",
+      "value": "可随时关闭回退的实验性功能"
+    },
+    {
+      "name": "settings_v2_search_placeholder",
+      "value": "搜索设置"
+    },
+    {
+      "name": "settings_v2_search_a11y",
+      "value": "搜索设置"
+    },
+    {
+      "name": "settings_v2_clear_search",
+      "value": "清除搜索"
+    },
+    {
+      "name": "settings_v2_modified_only",
+      "value": "仅看已修改"
+    },
+    {
+      "name": "settings_v2_show_all",
+      "value": "显示全部"
+    },
+    {
+      "name": "settings_v2_no_modified",
+      "value": "暂无已修改的设置"
+    },
+    {
+      "name": "settings_v2_modified_badge",
+      "value": "已修改"
+    },
+    {
+      "name": "settings_v2_categories_section",
+      "value": "分类"
+    },
+    {
+      "name": "settings_v2_settings_section",
+      "value": "设置"
+    },
+    {
+      "name": "settings_v2_no_results",
+      "value": "未找到匹配的设置"
+    },
+    {
+      "name": "settings_v2_connected",
+      "value": "已连接"
+    },
+    {
+      "name": "settings_v2_applies_to_assistant",
+      "value": "仅应用于当前助手。"
+    },
+    {
+      "name": "settings_v2_applies_to_named_assistant",
+      "value": "仅应用于 {name}。可在上方切换其他助手进行配置。"
+    },
+    {
+      "name": "settings_v2_scope_offline",
+      "value": "离线 — 助手范围的设置将在恢复连接后生效。"
+    },
+    {
+      "name": "settings_v2_scope_configuring",
+      "value": "当前助手设置范围"
+    },
+    {
+      "name": "settings_v2_entry_count",
+      "value": "{count} 项"
+    },
+    {
+      "name": "settings_v2_unpaired_hint",
+      "value": "配对 Hub 后可同步助手、模型和电脑；下方的本机偏好设置现在即可使用。"
+    },
+    {
+      "name": "settings_v2_demo_hint",
+      "value": "当前处于本地体验模式，本机偏好可直接调整；连接真实 Hub 后可管理助手与电脑。"
+    }
+  ]
+}

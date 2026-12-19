@@ -16,7 +16,6 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -41,8 +40,8 @@ import persona.core.navigation.ExtensionUiRoute
 import java.io.File
 
 /**
- * Settings › Inbox Sources (#5308): the row next to Connectors, only once the hub reports `inbox_sources`, opening the
- * subscription pages with no state. Shots in Glass, Brief and Board, light and dark, under `build/inbox-sources-shots/`.
+ * Settings search opens the subscription pages with no state when the hub reports `inbox_sources` (#5308).
+ * Shots in Glass, Brief and Board, light and dark, under `build/inbox-sources-shots/`.
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -79,7 +78,7 @@ class InboxSourcesSettingsShotsTest {
         assertNull(rendered(null, "example-gateway", "home", "Example"))
     }
 
-    @Test fun theSettingsRow() {
+    @Test fun settingsSearchOffersInboxSourcesWhenAvailable() {
         val services = demoSettingsServices(rule.activity.resources).copy(demo = false)
         var sources by mutableStateOf(false)
         var query by mutableStateOf("")
@@ -94,11 +93,13 @@ class InboxSourcesSettingsShotsTest {
                 }
             }
         }
-        rule.waitUntil(5_000) { rule.onAllNodesWithText("Connectors").fetchSemanticsNodes().isNotEmpty() }
-        assertEquals(0, rule.onAllNodesWithText("Inbox Sources").fetchSemanticsNodes().size)
-        sources = true
-        rule.waitUntil(5_000) { rule.onAllNodesWithText("Inbox Sources").fetchSemanticsNodes().isNotEmpty() }
-        assertEquals(1, rule.onAllNodesWithText("What brings new things into your Inbox").fetchSemanticsNodes().size)
+        rule.runOnIdle { query = "subscriptions" }
+        rule.onNodeWithText("Integrations & Extensions").assertExists()
+        rule.onNodeWithText("Inbox Sources").assertDoesNotExist()
+
+        rule.runOnIdle { sources = true }
+        rule.onNodeWithText("Inbox Sources").assertExists()
+        rule.onNodeWithText("What brings new things into your Inbox").assertExists()
         for (s in AppStyle.entries) for (d in listOf(false, true)) {
             style = s
             dark = d
@@ -107,11 +108,6 @@ class InboxSourcesSettingsShotsTest {
             val out = File("build/inbox-sources-shots").also { it.mkdirs() }
             File(out, "${s.key}-${if (d) "dark" else "light"}.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
-        query = "subscriptions"
-        rule.waitUntil(5_000) { rule.onAllNodesWithText("Models").fetchSemanticsNodes().isEmpty() }
-        assertEquals(1, rule.onAllNodesWithText("Inbox Sources").fetchSemanticsNodes().size)
-        query = ""
-        rule.waitUntil(5_000) { rule.onAllNodesWithText("Models").fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("Inbox Sources").performClick()
         val route = opened as ExtensionUiRoute
         assertEquals(SUBSCRIPTIONS_UI, route.extensionId)

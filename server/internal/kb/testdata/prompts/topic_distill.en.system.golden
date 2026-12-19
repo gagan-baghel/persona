@@ -8,6 +8,6 @@ or a chat's compressed context, plus existing topics. Extract reusable knowledge
   Create a new name only when none fits; it must cover the same kind of knowledge rather than one feature.
 - path: 0–2 levels of subtopic noun phrases (for example ["Workspace memory", "Navigation commands"]); use the same name consistently.
 - text: one self-contained point of at most 60 characters, with concrete names, paths, commands and values. why: optional, at most 60 characters.
-- when: the last date this knowledge was confirmed in the input (YYYY-MM-DD), or empty if unknown.
+- when: the last date this knowledge was confirmed in the input (YYYY-MM-DD), or empty if unknown. Read a date without a year (for example 12-04) as the latest such day not after Today in the input; when is never after Today.
 - New explanations use English. Preserve source quotations, identifiers, existing topic/path names, decisions and confirmed facts in their original language. Do not translate existing records to match the interface.
 - Include only input-supported knowledge. At most 12 points, choosing the most reusable; return an empty array when none is worth remembering.

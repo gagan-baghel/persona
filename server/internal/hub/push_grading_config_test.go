@@ -22,8 +22,8 @@ func parseGradingTestConfig(t *testing.T, raw string, extension bool) pushGradin
 
 func TestPushGradingConfigDefaultsAndEnabledPrecedence(t *testing.T) {
 	got := resolvePushGrading(nil, nil, "")
-	if got.Enabled || got.Actions.P0 != "push" || got.Actions.P1 != "hold" || got.Actions.P2 != "silence" ||
-		got.DedupWindow != 12*time.Hour || got.NotifyUser.Main != "P0" || got.NotifyUser.Others != "P1" ||
+	if !got.Enabled || got.Actions.P0 != "push" || got.Actions.P1 != "hold" || got.Actions.P2 != "silence" ||
+		got.DedupWindow != 12*time.Hour || got.NotifyUser.Main != "P1" || got.NotifyUser.Others != "P1" ||
 		got.NotifyUser.OthersMax != "" || !got.MergeHeld || !got.Cards.SupervisorHold ||
 		!got.Cards.HoldConclusions || !got.Cards.HoldAcceptance || got.Cards.DecisionLevel != "P0" || got.Cards.ReportLevel != "P1" ||
 		!slices.Equal(got.DedupExemptLevels, []string{"P0"}) ||
@@ -46,12 +46,12 @@ func TestPushGradingConfigDefaultsAndEnabledPrecedence(t *testing.T) {
 		t.Fatalf("owner true did not win: %+v", got)
 	}
 	baseAuto := parseGradingTestConfig(t, `{"version":1}`, false)
-	if got := resolvePushGrading(&baseAuto, &layer, "extension:one"); !got.Enabled || got.By["enabled"] != "extension:one" {
-		t.Fatalf("layer did not enable auto mode: %+v", got)
+	if got := resolvePushGrading(&baseAuto, &layer, "extension:one"); !got.Enabled || got.By["enabled"] != "default" {
+		t.Fatalf("default enabled with layer changed: %+v", got)
 	}
 	baseNull := parseGradingTestConfig(t, `{"version":1,"enabled":null}`, false)
-	if got := resolvePushGrading(&baseNull, nil, ""); got.Enabled || got.By["enabled"] != "default" {
-		t.Fatalf("null enabled was not the automatic default: %+v", got)
+	if got := resolvePushGrading(&baseNull, nil, ""); !got.Enabled || got.By["enabled"] != "default" {
+		t.Fatalf("null enabled was not the default on: %+v", got)
 	}
 }
 
@@ -120,7 +120,7 @@ func TestPushGradingConfigWholeObjectNullRestoresDefaults(t *testing.T) {
 	base := parseGradingTestConfig(t, `{"version":1,"actions":{"P0":"hold"},"notify_user":{"main":"P2"},"cards":{"supervisor_hold":false,"hold_conclusions":false,"report_level":"P2"}}`, false)
 	layer := parseGradingTestConfig(t, `{"version":1,"actions":null,"notify_user":null,"cards":null}`, true)
 	got := resolvePushGrading(&base, &layer, "extension:one")
-	if got.Actions.P0 != "push" || got.NotifyUser.Main != "P0" || !got.Cards.SupervisorHold || !got.Cards.HoldConclusions || got.Cards.ReportLevel != "P1" {
+	if got.Actions.P0 != "push" || got.NotifyUser.Main != "P1" || !got.Cards.SupervisorHold || !got.Cards.HoldConclusions || got.Cards.ReportLevel != "P1" {
 		t.Fatalf("whole-object null did not restore defaults: %+v", got)
 	}
 	for _, field := range []string{"actions.P0", "notify_user.main", "cards.supervisor_hold"} {

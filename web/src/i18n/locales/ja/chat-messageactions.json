@@ -4,6 +4,11 @@
   "translating": "翻訳中…",
   "show_original": "原文を表示",
   "translation_failed": "翻訳に失敗しました。もう一度お試しください。",
+  "stop_translating": "翻訳を停止",
+  "translation_display": "訳文の表示",
+  "translation_bilingual": "原文と訳文",
+  "translation_only": "訳文のみ",
+  "translation_same": "この返信はすでに表示言語で書かれています。",
   "select_text": "テキストを選択",
   "quote": "引用",
   "me": "自分",
@@ -21,5 +26,6 @@
   "cut_short": "この返信は完了しませんでした。内容は参考情報としてご覧ください。",
   "save_as_prompt": "プロンプトとして保存…",
   "pick": "複数選択",
+  "share_image": "画像として共有",
   "scroll_to_top": "このメッセージの先頭へ移動"
 }

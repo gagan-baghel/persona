@@ -227,6 +227,8 @@ internal fun ConnectionState.label(): String = stringResource(when (this) {
     ConnectionState.NeedsLocalNetworkPermission -> R.string.settings_connection_needs_local_network
     ConnectionState.CertificateMismatch -> R.string.settings_connection_certificate_changed
     ConnectionState.Revoked -> R.string.settings_connection_revoked
+    ConnectionState.AppTooOld -> R.string.settings_connection_app_too_old
+    ConnectionState.HubTooOld -> R.string.settings_connection_hub_too_old
 })
 
 /** The result of "Checklist"'s cellular test, kept as a code (older builds kept the sentence itself). */

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -7,17 +9,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func waitFleetOrder(t *testing.T, s *Service) {
-	t.Helper()
-	done := make(chan struct{})
-	s.inOrder(func() { close(done) })
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("fleet event queue did not drain")
-	}
-}
 
 func TestToolLoopWorkingAfterOfflineAndDone(t *testing.T) {
 	for _, tc := range []struct {

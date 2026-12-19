@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -12,84 +14,11 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-const artifactPR = "https://github.com/example/project/pull/7"
-
-func artifactTask(t *testing.T, s *Service, f *fakeHub) Todo {
-	t.Helper()
-	todo := agentTask(t, s, f)
-	a := todo.Agents[0]
-	s.workStarted(t.Context(), a.MachineID, a.SessionID, a.LinkedAt)
-	return todo
-}
-
 func artifactCreationProof(f *fakeHub, todo Todo, urls ...string) {
 	f.setItems(artifactCreationItems(todo, urls...)...)
-}
-
-func artifactTurnAt(todo Todo) time.Time {
-	at := todo.Agents[0].LinkedAt
-	for _, agent := range todo.Agents {
-		if agent.LinkedAt.After(at) {
-			at = agent.LinkedAt
-		}
-	}
-	return at.Add(time.Second)
-}
-
-func artifactReportProof(f *fakeHub, todo Todo, text string, urls ...string) proto.Item {
-	reply := proto.Item{Role: "assistant", Kind: proto.KindText, Text: text, TS: artifactTurnAt(todo)}
-	f.setItems(append(artifactCreationItems(todo, urls...), reply)...)
-	return reply
-}
-
-func artifactCreationItems(todo Todo, urls ...string) []proto.Item {
-	items := []proto.Item{}
-	at := artifactTurnAt(todo).Add(-time.Second)
-	for i, url := range urls {
-		items = append(items, proto.Item{ID: fmt.Sprint("created-", i), Role: "user", Kind: proto.KindToolResult,
-			TS: at.Add(time.Millisecond), Outcome: &proto.ToolOutcome{
-				Status: proto.OutcomeOK, Git: &proto.OutcomeGit{PR: &proto.OutcomePR{URL: url, Action: "created"}}}})
-	}
-	items = append(items, proto.Item{Kind: proto.KindNotice, TS: artifactTurnAt(todo)})
-	return items
-}
-
-func artifactWork(todo Todo) db.SessionWork {
-	a := todo.Agents[0]
-	return db.SessionWork{MachineID: a.MachineID, SessionID: a.SessionID, TurnAt: artifactTurnAt(todo),
-		Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, By: "rule",
-			Artifacts: []proto.WorkArtifact{{Kind: "pr", Ref: artifactPR + "#issuecomment-1"},
-				{Kind: "pr", Ref: "https://github.com/example/project/pull/8"}}}}
-}
-
-func savedArtifactURLs(t *testing.T, st todoRepositoryStore, id string) (repository.TaskSet, []string) {
-	t.Helper()
-	set, err := st.TodoRepositories(t.Context(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	urls := []string{}
-	for _, row := range set.Repositories {
-		for _, link := range row.Links {
-			urls = append(urls, link.CanonicalURL)
-		}
-	}
-	slices.Sort(urls)
-	return set, urls
-}
-
-func artifactInboxItem(s *Service, id, url string) *InboxItem {
-	it := &InboxItem{ID: id, Source: "github", Kind: KindMention, Title: "Review update", Sender: "maintainer",
-		Last: id, Count: 1, Preview: "Please check the reported failure.", UpdatedAt: time.Now(),
-		Connector: &InboxConnector{Thread: "example/project#7", URL: url}}
-	s.inbox.mu.Lock()
-	s.inbox.items[id] = it
-	s.inbox.mu.Unlock()
-	return it
 }
 
 func TestTaskRepositoryArtifactsRouteFeedbackToExistingAgent(t *testing.T) {
@@ -121,7 +50,10 @@ func TestTaskRepositoryArtifactsRouteFeedbackToExistingAgent(t *testing.T) {
 			case "work artifacts":
 				s.putWork(t.Context(), work)
 			case "scheduled triage artifacts":
-				if !s.putTriageWork(work, 0) {
+				s.work.mu.Lock()
+				gen := s.work.generation[[2]string{work.MachineID, work.SessionID}]
+				s.work.mu.Unlock()
+				if !s.putTriageWork(work, gen) {
 					t.Fatal("triage did not commit its artifacts")
 				}
 			}
@@ -183,7 +115,7 @@ func TestTaskRepositoryArtifactsStayOnCurrentTask(t *testing.T) {
 			case "older turn":
 				work.TurnAt = todo.Agents[0].LinkedAt.Add(-time.Second)
 			case "retired":
-				work.Work.RetiredAt = &now
+				work.Work.RetiredAt = now
 			default:
 				s.todos.mu.Lock()
 				row := s.todos.todos[todo.ID]
@@ -206,8 +138,8 @@ func TestTaskRepositoryArtifactsStayOnCurrentTask(t *testing.T) {
 }
 
 type artifactImportStore struct {
-	*repositorystore.Store
-	fail atomic.Bool
+	Store *repositorystore.Store
+	fail  atomic.Bool
 }
 
 func (st *artifactImportStore) ImportTodoRepositoryLinks(ctx context.Context, id string, urls []string, source string) (repository.TaskSet, bool, error) {
@@ -219,32 +151,32 @@ func (st *artifactImportStore) ImportTodoRepositoryLinks(ctx context.Context, id
 
 func TestTaskRepositoryArtifactsRetryAfterReloadWithoutResurrectingRemovedLinks(t *testing.T) {
 	st := &artifactImportStore{Store: repositorystore.New(todoTestDB(t))}
-	s, f := newQuietServiceOn(t, st)
+	s, f := newQuietServiceOn(t, overrideRepos(st.Store, st))
 	todo := artifactTask(t, s, f)
 	artifactCreationProof(f, todo, artifactPR, "https://github.com/example/project/pull/8")
 	st.fail.Store(true)
 	s.putWork(t.Context(), artifactWork(todo))
-	if _, urls := savedArtifactURLs(t, st, todo.ID); len(urls) != 0 {
+	if _, urls := savedArtifactURLs(t, st.Store, todo.ID); len(urls) != 0 {
 		t.Fatal("failed import changed associations", urls)
 	}
 	st.fail.Store(false)
-	next, nextHub := newQuietServiceOn(t, st)
+	next, nextHub := newQuietServiceOn(t, overrideRepos(st.Store, st))
 	artifactCreationProof(nextHub, todo, artifactPR, "https://github.com/example/project/pull/8")
 	if err := next.ensureTodosLoaded(t.Context()); err != nil || !next.loadWork(t.Context()) {
 		t.Fatal("reload failed", err)
 	}
 	next.linkInboxTaskURLs(t.Context())
-	set, urls := savedArtifactURLs(t, st, todo.ID)
+	set, urls := savedArtifactURLs(t, st.Store, todo.ID)
 	if !slices.Contains(urls, artifactPR) {
 		t.Fatal("durable Agent artifacts were not recovered", set)
 	}
-	removed, err := st.SetTodoRepositories(t.Context(), todo.ID, repository.SetInput{
+	removed, err := st.Store.SetTodoRepositories(t.Context(), todo.ID, repository.SetInput{
 		ExpectedRevision: &set.Revision, ExpectedCatalogRevision: new(int64), Repositories: []repository.TaskInput{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	next.linkInboxTaskURLs(t.Context())
-	set, urls = savedArtifactURLs(t, st, todo.ID)
+	set, urls = savedArtifactURLs(t, st.Store, todo.ID)
 	if set.Revision != removed.Revision || len(urls) != 0 {
 		t.Fatal("artifact replay resurrected a removed link", set)
 	}

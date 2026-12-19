@@ -74,7 +74,7 @@ func LocalCatalog(roots []Root) ([]Entry, error) {
 			if name == "" {
 				name = dir.Name()
 			}
-			out = append(out, Entry{Name: name, Description: description(header), Source: root.Source, Path: real})
+			out = append(out, Entry{Name: name, Description: description(header), Source: root.Source, Path: real, Directory: filepath.Dir(file)})
 			if len(out) >= 512 {
 				return out, nil // callers label local inventories as bounded, not exhaustive
 			}

@@ -3,6 +3,7 @@ package transcript
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -68,6 +69,36 @@ func TestPersonaPeerWordsAndStop(t *testing.T) {
 	}
 	if !meta.TurnOpen || !meta.LastPromptAt.IsZero() {
 		t.Fatalf("stop: turn open %v, prompt at %v", meta.TurnOpen, meta.LastPromptAt)
+	}
+}
+
+// Someone else's words Persona relayed (the relay head, node/claudepeer.go peerVoice, #25790) read as theirs: under
+// the sender's name when the head names one, as Persona's otherwise, never as the user's; a Stop the owner did not
+// press reads as stopped by Persona, not from the phone. Queued, the sender's name is on them too.
+func TestPersonaPeerRelay(t *testing.T) {
+	line := func(sender, words string) []byte {
+		body := prompts.RenderPeerRelay(prompts.PeerRelay{Language: "English", Sender: sender, Text: words})
+		b, _ := json.Marshal(map[string]any{"type": "user", "isMeta": true, "uuid": "00000000-0000-4000-8000-000000000003",
+			"timestamp": "2026-12-08T03:15:28Z", "message": map[string]any{"role": "user", "content": "x"},
+			"origin": map[string]any{"kind": "peer", "from": "unknown", "name": "Persona", "body": body}, "sessionId": "s"})
+		return b
+	}
+	for _, tc := range []struct{ sender, words, from, text string }{
+		{"Lead", "check CI", "Lead", "check CI"},
+		{"", "check CI", PersonaPeer, "check CI"},
+		{"", prompts.PeerRelayStop(), PersonaPeer, StoppedByPersona},
+		{"", prompts.PeerStop(), PersonaPeer, prompts.PeerStop()}, // the owner's Stop text under the relay head is no phone Stop
+	} {
+		items := ParseLine(1, line(tc.sender, tc.words), &Meta{})
+		if len(items) != 1 || items[0].Role != "user" || items[0].From != tc.from || items[0].Text != strings.TrimSpace(tc.text) {
+			t.Errorf("%q from %q: %+v", tc.words, tc.sender, items)
+		}
+	}
+	queued := "<cross-session-message from-name=\"Persona\">\n" + prompts.RenderPeerRelay(prompts.PeerRelay{Sender: "Lead", Text: "and then this"}) + "\n</cross-session-message>"
+	op, _ := json.Marshal(map[string]any{"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-12-08T03:15:31Z", "content": queued, "sessionId": "s"})
+	meta := &Meta{}
+	if ParseLine(1, op, meta); !slices.Equal(meta.Queue, []string{"【来自 Lead】and then this"}) { // i18n-ignore: applyQueue's sender mark
+		t.Fatalf("queue %q", meta.Queue)
 	}
 }
 

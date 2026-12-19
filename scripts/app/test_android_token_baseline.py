@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from android_token_baseline import baseline_of, count, lowerable, regressions, scan, wildcard_material3
+from android_token_baseline import CATEGORIES, RULE_HINTS, baseline_of, count, lowerable, regressions, scan, wildcard_material3
 
 
 class TokenBaselineTest(unittest.TestCase):
@@ -23,6 +23,28 @@ class TokenBaselineTest(unittest.TestCase):
         ''')
         self.assertEqual({k: {'hardcoded': 1, 'token': 1} for k in ('color', 'font', 'dp')}, {k: counts[k] for k in ('color', 'font', 'dp')})
 
+    def test_expands_aliased_dp_sp_extensions_and_handles_trailing_quotes_in_raw_strings(self):
+        aliased = '''
+            import androidx.compose.ui.unit.dp as myDp
+            import androidx.compose.ui.unit.sp as mySp
+            val pad = 16.myDp
+            val size = 14.5f.mySp
+            val spaced = 8 . myDp
+            val myDp = 1
+        '''
+        counts = count(aliased)
+        self.assertEqual(2, counts['dp']['hardcoded'])
+        self.assertEqual(1, counts['font']['hardcoded'])
+
+        raw_with_trailing_quote = '''
+            val quoted = """say "hi""""
+            val pad = 16.dp
+            val c = Color(0xFF112233)
+        '''
+        raw_counts = count(raw_with_trailing_quote)
+        self.assertEqual(1, raw_counts['dp']['hardcoded'])
+        self.assertEqual(1, raw_counts['color']['hardcoded'])
+
     def test_only_canonical_persona_names_count_as_design_tokens(self):
         canonical = '''
             import persona.core.designsystem.PersonaTheme as Theme
@@ -39,7 +61,7 @@ class TokenBaselineTest(unittest.TestCase):
         self.assertEqual(2, counts['dp']['token'])
         former = ('jar' + 'vis').capitalize()
         retired_symbols = f'{former}Theme.palette.ink {former}Typography.body {former}Theme.shapes.card'
-        self.assertEqual({key: {'hardcoded': 0, 'token': 0} for key in ('color', 'font', 'dp', 'material3', 'icon')}, count(retired_symbols))
+        self.assertEqual({key: {'hardcoded': 0, 'token': 0} for key in CATEGORIES}, count(retired_symbols))
 
     def test_new_file_or_category_cannot_spend_another_files_reduction(self):
         baseline = baseline_of({'version': 2, 'files': {'a.kt': count('1.dp 2.dp'), 'b.kt': count('Text("ok")')}})
@@ -95,6 +117,65 @@ class TokenBaselineTest(unittest.TestCase):
         '''
         self.assertEqual({'hardcoded': 2, 'token': 1}, count(page)['icon'])
         self.assertEqual({'hardcoded': 0, 'token': 1}, count(page, pages=False)['icon'])  # the design system draws glyphs
+
+    def test_design_system_bypasses_count_in_pages(self):
+        page = '''
+            import androidx.compose.ui.window.Dialog
+            import androidx.compose.ui.window.DialogProperties
+            import androidx.compose.foundation.isSystemInDarkTheme
+            // Modifier.alpha(0.5f) if (PersonaTheme.style == AppStyle.Glass) Dialog(onDismissRequest = {}) {}
+            val note = "Modifier.alpha(0.5f) isSystemInDarkTheme()"
+            fun page(dim: Boolean) {
+                Box(Modifier.alpha(if (dim) 0.4f else 1f))
+                Box(Modifier
+                    .padding(4.dp)
+                    .alpha(0.5f))
+                Box(Modifier.stableAlpha(0.5f))
+                val tint = palette.ink.copy(alpha = 0.5f)
+                if (PersonaTheme.style == AppStyle.Glass) Spacer()
+                val brief = AppStyle.Brief != PersonaTheme.style
+                when (PersonaTheme.style) { AppStyle.Board -> Unit else -> Unit }
+                val label = PersonaTheme.style.label
+                remember(PersonaTheme.style) { 1 }
+                Dialog(onDismissRequest = {}, properties = DialogProperties()) { }
+                androidx.compose.ui.window.Dialog(onDismissRequest = {}) { }
+                JDialog(onDismiss = {}) { }
+                val dark = isSystemInDarkTheme()
+                val app = appDarkTheme()
+            }
+        '''
+        counts = count(page)
+        self.assertEqual({'alpha': 2, 'style': 3, 'dialog': 2, 'material_icons': 0, 'dark_theme': 1, 'focus_owner': 0},
+                         {key: counts[key]['hardcoded'] for key in RULE_HINTS})
+        inside = count(page, pages=False)  # the design system wraps these
+        self.assertEqual(0, sum(inside[key]['hardcoded'] for key in RULE_HINTS))
+        aliased = count('import androidx.compose.ui.window.Dialog as Window\nfun f() { Window(onDismissRequest = {}) {} }')
+        self.assertEqual(1, aliased['dialog']['hardcoded'])
+        wildcard = count('import androidx.compose.ui.window.*\nfun f() { Dialog(onDismissRequest = {}) {} ; Popup {} }')
+        self.assertEqual(1, wildcard['dialog']['hardcoded'])
+        self.assertEqual(0, count('fun f() { Dialog(onDismissRequest = {}) {} }')['dialog']['hardcoded'])  # someone else's Dialog
+
+    def test_material_icons_and_focus_owner_count_everywhere(self):
+        source = '''
+            import androidx.compose.material.icons.Icons
+            import androidx.compose.material.icons.filled.Add
+            import androidx.compose.ui.focus.FocusOwner
+            // androidx.compose.material.icons.Icons in a comment
+            val icon = Icons.Filled.Add
+            val owner = LocalFocusManager.current as FocusOwner
+        '''
+        for pages in (True, False):
+            counts = count(source, pages)
+            self.assertEqual(2, counts['material_icons']['hardcoded'])
+            self.assertEqual(2, counts['focus_owner']['hardcoded'])
+
+    def test_a_rule_regression_names_the_fix(self):
+        baseline = baseline_of({'version': 2, 'files': {'a.kt': count('val a = Modifier.alpha(0.5f)')}})
+        self.assertEqual({'version': 2, 'files': {'a.kt': {'alpha': 1}}}, baseline)
+        self.assertEqual([], regressions({'files': {'a.kt': count('Modifier.alpha(1f)')}}, baseline))
+        failures = regressions({'files': {'a.kt': count('Modifier.alpha(1f).alpha(0.5f)')}}, baseline)
+        self.assertEqual(1, len(failures))
+        self.assertIn('stableAlpha', failures[0])
 
     def test_scan_covers_every_module_but_tests_and_generated_tokens(self):
         with tempfile.TemporaryDirectory() as tmp:

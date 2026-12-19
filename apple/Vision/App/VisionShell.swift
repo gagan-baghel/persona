@@ -11,7 +11,7 @@ private struct VisionShell: ViewModifier {
 
     func body(content: Content) -> some View {
         // The tab badges' numbers (AppModel.badges): published only when one changes, so a push does not redraw this.
-        let waiting = model.badges.assistant + model.badges.agents
+        let waiting = (model.badges.assistant ?? 0) + (model.badges.agents ?? 0)
         content
             .ornament(visibility: waiting > 0 ? .visible : .hidden, attachmentAnchor: .scene(.bottom), contentAlignment: .top) {
                 NeedsYouOrnament(waiting: waiting)

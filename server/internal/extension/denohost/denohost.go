@@ -90,31 +90,64 @@ func InstallAdapter(root string) (string, error) {
 		return "", errors.New("trusted adapter directory must not be a symlink")
 	}
 	p := filepath.Join(dir, "adapter.mjs")
-	if st, err := os.Lstat(p); err == nil {
-		if !st.Mode().IsRegular() || st.Size() != int64(len(adapter)) {
-			return "", errors.New("trusted adapter is not a bounded regular file")
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
+	if err := verifyAdapter(p, h); err == nil {
+		return p, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	f, err := os.CreateTemp(dir, ".adapter.mjs.tmp-*")
+	if err != nil {
+		return "", err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err := f.Write(adapter); err != nil {
+		_ = f.Close()
+		return "", err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return "", err
+	}
+	if err := f.Chmod(0o400); err != nil {
+		_ = f.Close()
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Link(tmp, p); err != nil {
+		if !errors.Is(err, os.ErrExist) {
 			return "", err
 		}
-		if sha256.Sum256(b) != h {
-			return "", errors.New("trusted adapter integrity mismatch")
+		if err := verifyAdapter(p, h); err != nil {
+			return "", err
 		}
 		return p, nil
-	} else if !os.IsNotExist(err) {
-		return "", err
 	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o400)
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return p, nil
+}
+
+func verifyAdapter(p string, expected [sha256.Size]byte) error {
+	st, err := os.Lstat(p)
 	if err != nil {
-		return "", err
+		return err
 	}
-	_, err = f.Write(adapter)
-	closeErr := f.Close()
+	if !st.Mode().IsRegular() || st.Size() != int64(len(adapter)) {
+		return errors.New("trusted adapter is not a bounded regular file")
+	}
+	b, err := os.ReadFile(p)
 	if err != nil {
-		return "", err
+		return err
 	}
-	return p, closeErr
+	if sha256.Sum256(b) != expected {
+		return errors.New("trusted adapter integrity mismatch")
+	}
+	return nil
 }
 
 func Args(bundle, adapter, proxy string) []string {

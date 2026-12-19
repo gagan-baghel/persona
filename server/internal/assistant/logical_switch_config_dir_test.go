@@ -1,10 +1,14 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -16,45 +20,17 @@ func TestConversationSwitchPreparesClaudeInAssistantProfile(t *testing.T) {
 		configDir string
 		want      any
 	}{
-		{
-			name:      "claude legacy profile",
-			launcher:  "claude",
-			engine:    "claude",
-			configDir: assistantConfigDirLegacy,
-			want:      assistantConfigDirLegacy,
-		},
-		{
-			name:      "claude runtime omits profile",
-			launcher:  "claude-runtime",
-			engine:    "claude|runtime:runtime-other",
-			configDir: assistantConfigDirLegacy,
-		},
-		{
-			name:      "codex omits profile",
-			launcher:  "fallback",
-			engine:    "codex",
-			configDir: assistantConfigDirLegacy,
-		},
-		{
-			name:      "antigravity omits profile",
-			launcher:  "agy",
-			engine:    "agy",
-			configDir: assistantConfigDirLegacy,
-		},
-		{
-			name:      "claude default profile",
-			launcher:  "claude",
-			engine:    "claude",
-			configDir: "",
-		},
+		{name: "claude legacy profile", launcher: "claude", engine: "claude", configDir: models.AssistantConfigDirLegacy, want: models.AssistantConfigDirLegacy},
+		{name: "claude runtime omits profile", launcher: "claude-runtime", engine: "claude|runtime:runtime-other", configDir: models.AssistantConfigDirLegacy},
+		{name: "codex omits profile", launcher: "fallback", engine: "codex", configDir: models.AssistantConfigDirLegacy},
+		{name: "antigravity omits profile", launcher: "agy", engine: "agy", configDir: models.AssistantConfigDirLegacy},
+		{name: "claude default profile", launcher: "claude", engine: "claude"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newConversationSwitchTestRig(t)
 			setModel(t, r.s, "assistant", ModelBinding{ConfigDir: tc.configDir})
-			r.f.answerNode("assistant.segment.check", func(_ string, raw json.RawMessage) (any, error) {
-				var p map[string]any
-				_ = json.Unmarshal(raw, &p)
+			r.f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
 				return segmentTarget{Registered: true, Engine: tc.engine, SupervisionPolicy: true, Prepare: true}, nil
 			})
 
@@ -72,6 +48,25 @@ func TestConversationSwitchPreparesClaudeInAssistantProfile(t *testing.T) {
 	}
 }
 
+func TestConversationSwitchRechecksBindingAfterTargetProbe(t *testing.T) {
+	r, ctx := newConversationSwitchTestRig(t), t.Context()
+	binding, err := r.s.models().ReadBinding(ctx, "assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.f.answerNodeLoopback("assistant.segment.check", func(string, json.RawMessage) (any, error) {
+		setModel(t, r.s, "assistant", ModelBinding{ConfigDir: models.AssistantConfigDirLegacy})
+		return segmentTarget{Registered: true, Engine: "claude", SupervisionPolicy: true, Prepare: true}, nil
+	})
+	p := logicalSwitchRequest{OperationID: "stale-binding", ExpectedEpoch: 1, MachineID: "server", Launcher: "claude", Model: "new-model"}
+	if _, err := r.s.beginLogicalSwitchWithBinding(ctx, "server", "fresh-chat", p, &binding); !errors.Is(err, models.ErrModelConflict) {
+		t.Fatalf("switch after binding change: %v", err)
+	}
+	if sw, err := r.d.ConversationSwitch(ctx, "server", "fresh-chat", p.OperationID); err != nil || sw != nil {
+		t.Fatalf("unexpected switch record: %+v %v", sw, err)
+	}
+}
+
 func TestConversationSwitchPreservesExplicitConfigDir(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -82,16 +77,14 @@ func TestConversationSwitchPreservesExplicitConfigDir(t *testing.T) {
 		request  string
 		want     string
 	}{
-		{name: "explicit legacy beside default binding", op: "explicit-config-legacy", launcher: "claude", engine: "claude", request: assistantConfigDirLegacy, want: assistantConfigDirLegacy},
-		{name: "explicit default beside legacy binding", op: "explicit-config-default", binding: assistantConfigDirLegacy, launcher: "claude", engine: "claude", request: "default", want: "default"},
-		{name: "runtime drops explicit profile", op: "explicit-config-runtime", launcher: "claude-runtime", engine: "claude|runtime:runtime-other", request: assistantConfigDirLegacy},
+		{name: "explicit legacy beside default binding", op: "explicit-config-legacy", launcher: "claude", engine: "claude", request: models.AssistantConfigDirLegacy, want: models.AssistantConfigDirLegacy},
+		{name: "explicit default beside legacy binding", op: "explicit-config-default", binding: models.AssistantConfigDirLegacy, launcher: "claude", engine: "claude", request: "default", want: "default"},
+		{name: "runtime drops explicit profile", op: "explicit-config-runtime", launcher: "claude-runtime", engine: "claude|runtime:runtime-other", request: models.AssistantConfigDirLegacy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newConversationSwitchTestRig(t)
 			setModel(t, r.s, "assistant", ModelBinding{ConfigDir: tc.binding})
-			r.f.answerNode("assistant.segment.check", func(_ string, raw json.RawMessage) (any, error) {
-				var p map[string]any
-				_ = json.Unmarshal(raw, &p)
+			r.f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
 				return segmentTarget{Registered: true, Engine: tc.engine, SupervisionPolicy: true, Prepare: true}, nil
 			})
 
@@ -120,7 +113,7 @@ func TestConversationSwitchPreservesExplicitConfigDir(t *testing.T) {
 func TestZeroTurnRecoveryCarriesClaudeProfile(t *testing.T) {
 	rig := setupZeroTurnPlaceholderRig(t, 6, "not_found", false)
 	ctx := t.Context()
-	setModel(t, rig.s, "assistant", ModelBinding{ConfigDir: assistantConfigDirLegacy})
+	setModel(t, rig.s, "assistant", ModelBinding{ConfigDir: models.AssistantConfigDirLegacy})
 	conv, err := rig.d.LogicalConversation(ctx, "server", "side-chat")
 	if err != nil {
 		t.Fatal(err)
@@ -141,15 +134,15 @@ func TestZeroTurnRecoveryCarriesClaudeProfile(t *testing.T) {
 	if err := json.Unmarshal(next.Switch.Request, &request); err != nil {
 		t.Fatal(err)
 	}
-	if request.ConfigDir != assistantConfigDirLegacy {
-		t.Fatalf("recovery config_dir = %q, want %q", request.ConfigDir, assistantConfigDirLegacy)
+	if request.ConfigDir != models.AssistantConfigDirLegacy {
+		t.Fatalf("recovery config_dir = %q, want %q", request.ConfigDir, models.AssistantConfigDirLegacy)
 	}
 }
 
 func TestConversationSwitchReplayUsesStoredClaudeProfile(t *testing.T) {
 	r := newConversationSwitchTestRig(t)
 	ctx := t.Context()
-	setModel(t, r.s, "assistant", ModelBinding{ConfigDir: assistantConfigDirLegacy})
+	setModel(t, r.s, "assistant", ModelBinding{ConfigDir: models.AssistantConfigDirLegacy})
 	p := logicalSwitchRequest{
 		OperationID:   "replay-config-dir",
 		ExpectedEpoch: 1,
@@ -171,14 +164,14 @@ func TestConversationSwitchReplayUsesStoredClaudeProfile(t *testing.T) {
 	if err := json.Unmarshal(sw.Request, &stored); err != nil {
 		t.Fatal(err)
 	}
-	if stored.ConfigDir != assistantConfigDirLegacy {
-		t.Fatalf("stored config_dir = %q, want %q", stored.ConfigDir, assistantConfigDirLegacy)
+	if stored.ConfigDir != models.AssistantConfigDirLegacy {
+		t.Fatalf("stored config_dir = %q, want %q", stored.ConfigDir, models.AssistantConfigDirLegacy)
 	}
 }
 
 func TestConversationSwitchReplayKeepsClaudeProfileWithoutASecondPrepare(t *testing.T) {
 	r := newConversationSwitchTestRig(t)
-	setModel(t, r.s, "assistant", ModelBinding{ConfigDir: assistantConfigDirLegacy})
+	setModel(t, r.s, "assistant", ModelBinding{ConfigDir: models.AssistantConfigDirLegacy})
 	r.f.answerNode("assistant.segment.check", func(_ string, raw json.RawMessage) (any, error) {
 		var p map[string]any
 		_ = json.Unmarshal(raw, &p)
@@ -198,7 +191,7 @@ func TestConversationSwitchReplayKeepsClaudeProfileWithoutASecondPrepare(t *test
 	report := conversationSwitchTestDrive(t, restarted, started.BatchID, map[string]string{"busy-chat": "switched"})
 	item := conversationSwitchTestItemFor(t, report, "busy-chat")
 	prepare := conversationSwitchTestPreparationFor(t, r, item)
-	if prepare["config_dir"] != assistantConfigDirLegacy {
+	if prepare["config_dir"] != models.AssistantConfigDirLegacy {
 		t.Fatalf("replayed prepare config_dir = %v; params=%+v", prepare["config_dir"], prepare)
 	}
 	if got := len(conversationSwitchTestPreparations(r)); got != 1 {

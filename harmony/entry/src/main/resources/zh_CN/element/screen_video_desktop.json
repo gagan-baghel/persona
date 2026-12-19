@@ -1,0 +1,16 @@
+{
+  "string": [
+    { "name": "screen_video_start_button", "value": "视频" },
+    { "name": "screen_video_stop_button", "value": "停止视频" },
+    { "name": "screen_video_retry", "value": "重试" },
+    { "name": "screen_video_stop", "value": "停止" },
+    { "name": "screen_video_fallback_lost", "value": "视频已停止，暂时改用 VNC 显示。" },
+    { "name": "screen_video_fallback_locked", "value": "这台 Mac 已锁定，解锁前暂时显示 VNC。" },
+    { "name": "screen_video_fallback_permission", "value": "这台 Mac 尚未允许视频画面。请在「系统设置 › 隐私与安全性 › 录屏与系统录音」中开启 Persona Screen。" },
+    { "name": "screen_video_fallback_permission_asking", "value": "这台 Mac 将弹出权限提示：请点击「打开系统设置」，然后开启 Persona Screen。" },
+    { "name": "screen_video_fallback_busy", "value": "已有两台设备正在观看这台 Mac 的视频，暂时显示 VNC。" },
+    { "name": "screen_video_fallback_unavailable", "value": "当前无法使用硬件视频，改用 VNC 显示。" },
+    { "name": "screen_video_fallback_decoder", "value": "视频解码失败，暂时改用 VNC 显示。" },
+    { "name": "screen_video_fallback_silent", "value": "视频长时间未收到画面，暂时改用 VNC 显示。" }
+  ]
+}

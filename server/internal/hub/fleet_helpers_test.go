@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // What the manager tells the hub of the nodes, as the hub's own tests play it (fleet_link.go): a machine's list as
@@ -26,7 +27,7 @@ func reportSessions(h *Hub, m *Machine, list ...proto.Session) {
 	for i := range list {
 		list[i].MachineID = m.cfg.ID
 	}
-	h.takeFleetSessions(assistantwire.FleetSessions{MachineID: m.cfg.ID, Sessions: list})
+	h.takeFleetSessions(assistantwire.FleetSessions{MachineID: wireids.MachineID(m.cfg.ID), Sessions: list})
 }
 
 // reportInteraction is the manager's fleet.interaction.
@@ -39,13 +40,13 @@ func reportInteraction(t *testing.T, h *Hub, ix proto.Interaction) {
 // reportResolved is the manager's fleet.interaction_resolved.
 func reportResolved(t *testing.T, h *Hub, id, by string) {
 	t.Helper()
-	b, _ := json.Marshal(assistantwire.FleetResolved{ID: id, AnsweredBy: by})
+	b, _ := json.Marshal(assistantwire.FleetResolved{ID: assistantwire.FleetResolvedID(id), AnsweredBy: by})
 	busEvents[assistantwire.EventFleetResolved](h, nil, b)
 }
 
 func reportResolvedAt(t *testing.T, h *Hub, id string, at time.Time) {
 	t.Helper()
-	b, _ := json.Marshal(assistantwire.FleetResolved{ID: id, CreatedAt: at})
+	b, _ := json.Marshal(assistantwire.FleetResolved{ID: assistantwire.FleetResolvedID(id), CreatedAt: at})
 	busEvents[assistantwire.EventFleetResolved](h, nil, b)
 }
 
@@ -97,7 +98,7 @@ func playManagerAsks(h *Hub) {
 			q.mu.Lock()
 			delete(q.waits, ix.ID)
 			q.mu.Unlock()
-			b, _ := json.Marshal(assistantwire.FleetResolved{ID: ix.ID})
+			b, _ := json.Marshal(assistantwire.FleetResolved{ID: assistantwire.FleetResolvedID(ix.ID)})
 			busEvents[assistantwire.EventFleetResolved](h, nil, b)
 		}()
 		wait := time.Until(ix.ExpiresAt)
@@ -145,7 +146,7 @@ func (h *Hub) mcpTools(assistant bool) []proto.Tool {
 	if !assistant {
 		for _, n := range []string{
 			"resource_status", "resource_acquire", "resource_get", "resource_renew", "resource_release", "resource_cancel",
-			"report_to_supervisor", "todo_decisions", "todo_decision_add", "todo_bind_thread",
+			"report_to_supervisor", "todo_decisions", "todo_decision_add", "todo_bind_thread", "todo_visual",
 		} { // the agent tools the manager lists (assistant mcpTools and AgentTools)
 			t := prompts.Tool(n)
 			tools = append(tools, proto.Tool{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema})

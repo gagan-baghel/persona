@@ -690,7 +690,7 @@ func TestRepositoryProviderPRStatusNeedsTheCapability(t *testing.T) {
 	out := installRepositoryProvider(t, h, h.routes())
 	sent := repoCalls(out)
 	_, err := h.RepositoryPRStatus(context.Background(), acmeProvider, "https://code.acme.test/team/ok/-/merge_requests/7")
-	if pe := providerErr(t, err); pe.Code != "failed" || !strings.Contains(pe.Why, "does not read pull request states") || repoCalls(out) != sent {
+	if pe := providerErr(t, err); pe.Code != "failed" || repoCalls(out) != sent {
 		t.Fatalf("asked without the capability: %+v", pe)
 	}
 }

@@ -156,7 +156,7 @@ func TestMeetingRoutesWithoutKnowledgeBase(t *testing.T) {
 	m.f.mu.Lock()
 	m.f.hello.KB = &KBSettings{Off: true}
 	m.f.mu.Unlock()
-	wantCode(t, m.do("POST", livePath(meetingRec), "", strings.Repeat(" ", maxLiveBody+1), http.StatusServiceUnavailable), "kb_disabled")
+	wantCode(t, m.doInProcess("POST", livePath(meetingRec), strings.Repeat(" ", maxLiveBody+1), http.StatusServiceUnavailable), "kb_disabled")
 	wantCode(t, m.do("POST", "/api/v1/recordings/"+meetingRec+"/ask", "", `{}`, http.StatusServiceUnavailable), "kb_disabled")
 }
 

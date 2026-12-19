@@ -132,7 +132,7 @@ results, never in the tools' descriptions or the assistant's prompt (`iphoneSetu
 
 The call helper (`iphoneCall`) checks again, on every call, that the extension is on, the computer is on, online and has the
 program `iphone`, and the iPhone is allowed there (a target picked a moment earlier can be stale). A failure is an `*rpc.Error` whose data is
-`{"sent": "no" | "unknown"}` (`proto.IPhoneSent`):
+`{"sent": "no" | "unknown"}` (`proto.IPhoneErrorData`):
 
 - `no`: nothing reached the iPhone (the extension off, the computer off or offline, the iPhone not allowed, a node too old, or
   the node's own word). The model is told so; trying again once that changed is safe.

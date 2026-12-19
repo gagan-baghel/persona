@@ -47,10 +47,41 @@ struct ModelConfigurationView: View {
     @Environment(AppModel.self) private var app
     @State private var page = ModelConfigurationModel()
     @State private var profiles = ModelProfilesModel()
+    @State private var switchAll = ModelSwitchAllModel()
     @State private var advancedExpanded = false
     @State private var editing: ModelPurposeRoute?
+    @State private var editingCollaborationRole: CollaborationRoleEditSession?
+    #if DEBUG
+    @State private var debugRoleOpened = false
+    #endif
     @State private var selectedProfile: ModelProfileSheetRoute?
     @State private var creatingProfile = false
+
+    private var showsCollaborationRoles: Bool {
+        showsAdvancedProviders && owner == .current && app.collaborationRolesEnabled
+    }
+
+    private var collaborationRoleScope: AssistantSettingsRequestScope? {
+        guard showsCollaborationRoles else { return nil }
+        return AssistantSettingsRequestScope(group: app.hub?.group ?? "", manager: app.assistantManagerID ?? app.assistantConfig?.manager)
+    }
+
+    #if DEBUG
+    /// `-openCollaborationRole <handle>`: opens that role's editor for screenshots once the catalog is loaded.
+    private func openCollaborationRoleIfAsked() {
+        guard !debugRoleOpened, showsCollaborationRoles,
+              let id = UserDefaults.standard.string(forKey: "openCollaborationRole"),
+              let catalog = app.modelRoles.catalog, let role = catalog.roles[id] else { return }
+        debugRoleOpened = true
+        editingCollaborationRole = CollaborationRoleEditSession(
+            originalID: id,
+            role: role,
+            revision: catalog.revision,
+            configuredDefault: catalog.supportsRoleDispatch ? id == catalog.defaultRole : nil,
+            reservedHandles: Set(catalog.roles.keys).union(catalog.roles.values.flatMap(\.aliases))
+        )
+    }
+    #endif
 
     var body: some View {
         SettingsForm {
@@ -65,14 +96,35 @@ struct ModelConfigurationView: View {
             }
             if !page.purposes.isEmpty {
                 Section {
-                    ForEach(page.effectiveOverviewItems) { entry in
+                    ForEach(page.effectiveOverviewItems(roleCatalog: showsCollaborationRoles ? app.modelRoles.catalog : nil)) { entry in
                         overviewRow(entry)
                     }
                     overviewPresetsRow
                 } header: {
-                    Text("Running right now")
+                    if showsCollaborationRoles {
+                        Text("Daily models")
+                    } else {
+                        Text("Running right now")
+                    }
                 }
                 .accessibilityIdentifier("model-effective-overview")
+            }
+            if page.switchAllSupported && !switchAll.unavailable {
+                Section {
+                    switchAllEntryRow
+                } footer: {
+                    if let pinned = switchAll.pinnedEntrySummary {
+                        Text(pinned)
+                            .accessibilityIdentifier("switch-all-pinned-count")
+                    }
+                }
+            }
+            if page.switchAllSupported && !switchAll.unavailable,
+               switchAll.applied != nil || switchAll.undone || switchAll.undoError != nil {
+                switchAllFeedbackSection
+            }
+            if showsCollaborationRoles {
+                CollaborationRolesSection(roles: app.modelRoles, providers: page.providers, editing: $editingCollaborationRole)
             }
             ModelProfilesSection(
                 profiles: profiles,
@@ -100,7 +152,7 @@ struct ModelConfigurationView: View {
             }
             if !page.categories.isEmpty || showsAdvancedProviders {
                 Section {
-                    DisclosureGroup(isExpanded: $advancedExpanded) {
+                    DisclosureSection(isExpanded: $advancedExpanded) {
                         if !page.categories.isEmpty {
                             VStack(alignment: .leading, spacing: Theme.Space.l) {
                                 ForEach(page.categories) { category in
@@ -120,11 +172,17 @@ struct ModelConfigurationView: View {
                             }
                             .lineLimit(1)
                             .accessibilityIdentifier("settings-model-providers")
+                            NavigationLink(value: DiscoveredToolsRoute()) {
+                                SettingsRow(title: String(localized: "Discovered local tools"), symbol: Theme.Icon.machines, tint: Theme.ai)
+                            }
+                            .lineLimit(1)
+                            .accessibilityIdentifier("settings-discovered-tools")
                         }
                     } label: {
+                        // On the label: on the whole section it would replace the scope's and the providers row's own.
                         Text("Advanced").font(Theme.Font.body).lineLimit(1)
+                            .accessibilityIdentifier("model-config-advanced")
                     }
-                    .accessibilityIdentifier("model-config-advanced")
                 } footer: {
                     Text("Manage connections and keys. Choose how a model runs inside each use's advanced settings.")
                 }
@@ -133,6 +191,29 @@ struct ModelConfigurationView: View {
         .themedPage()
         .detailTitle(showsAdvancedProviders ? String(localized: "Models") : String(localized: "Model Settings [Launcher Model Picker 8cbcf7]"))
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: collaborationRoleScope) {
+            if collaborationRoleScope != nil { await app.modelRoles.load() }
+        }
+        .onChange(of: collaborationRoleScope) { _, _ in editingCollaborationRole = nil }
+        .onChange(of: owner) { _, nextOwner in
+            switchAll.owner = nextOwner
+            switchAll.revisionProvider = { page.overridesRevision }
+            switchAll.catalogReloader = { await reloadModelSettings() }
+            Task { await reloadModelSettings() }
+        }
+        #if DEBUG
+        .onChange(of: app.modelRoles.catalog, initial: true) { _, _ in openCollaborationRoleIfAsked() }
+        #endif
+        .sheet(item: $editingCollaborationRole) { session in
+            CollaborationRoleEditor(
+                session: session, roles: app.modelRoles, providers: page.providers, api: collaborationRoleScope?.api(app),
+                onClose: { editingCollaborationRole = nil },
+                onChanged: {
+                    editingCollaborationRole = nil
+                    await reloadModelSettings()
+                }
+            )
+        }
         .sheet(item: $selectedProfile) { route in
             ModelProfileSheet(
                 profileID: route.id,
@@ -154,14 +235,94 @@ struct ModelConfigurationView: View {
         .task {
             page.owner = owner
             profiles.owner = owner
-            async let configLoad: Void = page.load()
-            async let profilesLoad: ModelProfilesCatalog? = profiles.load()
-            _ = await (configLoad, profilesLoad)
+            switchAll.owner = owner
+            switchAll.revisionProvider = { page.overridesRevision }
+            switchAll.catalogReloader = { await reloadModelSettings() }
+            await reloadModelSettings()
         }
         .refreshable {
-            async let configLoad: Void = page.load()
-            async let profilesLoad: ModelProfilesCatalog? = profiles.load()
-            _ = await (configLoad, profilesLoad)
+            async let settings: Void = reloadModelSettings()
+            if showsCollaborationRoles { await app.modelRoles.load(force: true) }
+            await settings
+        }
+    }
+
+    private func reloadModelSettings() async {
+        async let configLoad: Void = page.load()
+        async let profilesLoad: ModelProfilesCatalog? = profiles.load()
+        _ = await (configLoad, profilesLoad)
+        if page.switchAllSupported && !switchAll.unavailable {
+            await switchAll.loadPinCounts()
+        }
+    }
+
+    private var switchAllEntryRow: some View {
+        NavigationLink {
+            ModelSwitchAllView(model: switchAll)
+        } label: {
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                Text("Switch all models… [Switch All]")
+                    .font(Theme.Font.body)
+                    .lineLimit(1)
+                Text("Move every default to another model source in one step. [Switch All]")
+                    .font(Theme.Font.label)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            .padding(.vertical, Theme.Space.xxs)
+        }
+        .accessibilityIdentifier("switch-all-open")
+    }
+
+    @ViewBuilder private var switchAllFeedbackSection: some View {
+        Section {
+            if let applied = switchAll.applied {
+                NoticeBanner(
+                    text: String(localized: "Switched \(applied.changes.count). [Switch All]"),
+                    tone: .neutral,
+                    lineLimit: nil
+                ) {
+                    if applied.undoReceipt != nil {
+                        Button {
+                            Haptics.tap()
+                            Task {
+                                if await switchAll.runUndo() {
+                                    Haptics.success()
+                                    app.toast = Toast(String(localized: "Switch undone. [Switch All]"), style: .success)
+                                } else {
+                                    Haptics.error()
+                                }
+                            }
+                        } label: {
+                            if switchAll.busy == .undo {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("Undo [Switch All]").buttonLabelLine()
+                            }
+                        }
+                        .disabled(switchAll.busy != nil)
+                        .accessibilityIdentifier("switch-all-undo")
+                    }
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .accessibilityIdentifier("switch-all-done")
+            } else if switchAll.undone {
+                NoticeBanner(
+                    text: String(localized: "Switch undone. [Switch All]"),
+                    tone: .neutral,
+                    lineLimit: nil
+                )
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .accessibilityIdentifier("switch-all-undone")
+            }
+            if let undoError = switchAll.undoError {
+                NoticeBanner(text: undoError, tone: .danger, lineLimit: nil)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .accessibilityIdentifier("switch-all-undo-error")
+            }
         }
     }
 
@@ -515,11 +676,11 @@ struct ModelPurposeEditorView: View {
                 }
                 .disabled(page.saving || page.loading)
                 Section {
-                    DisclosureGroup(isExpanded: $advancedExpanded) {
+                    DisclosureSection(isExpanded: $advancedExpanded) {
                         if purpose.supports("provider") { providerPicker }
                         if !page.runtimes.isEmpty { runtimePicker }
                         if let source = purpose.inheritedFrom, !source.isEmpty {
-                            LabeledContent("Inherited From", value: page.isAgentsOverride ? String(localized: "Agents") : source)
+                            LabeledContent("Inherited From", value: page.isAgentsOverride ? String(localized: "Agents") : page.isLarkAgent ? String(localized: "Conversation defaults") : source)
                         }
                         Text(advancedExplanation).font(Theme.Font.caption).foregroundStyle(.secondary)
                     } label: {
@@ -581,8 +742,10 @@ struct ModelPurposeEditorView: View {
     private var advancedExplanation: String {
         page.isMainChatOverride
             ? String(localized: "Only applies to the background supervisor, the conversation that follows up tasks for the main chat. Empty fields follow Main Chat. Changing the provider clears the previous model and thinking effort. Choose Follow Main Chat and save to clear the independent settings.")
-            : page.isLarkAgent
+            : page.isLarkAgent && page.isAgentsOverride // a hub from before #25947: Lark /agent still follows Agents
             ? String(localized: "Only applies to Lark /agent, not other Agents. Empty fields follow Agents. Changing the provider clears the previous model and thinking effort. Choose Follow Agents and save to clear the independent settings.")
+            : page.isLarkAgent
+            ? String(localized: "Only applies to Lark /agent requests started by the trigger prefix or self-mention, not the main chat or scheduled tasks. Empty fields follow Conversation defaults. Changing the provider clears the previous model and thinking effort. Choose Follow Conversation defaults and save to clear the independent settings.")
             : page.isAgentsOverride
             ? String(localized: "Only applies to the Inbox's AI twin, not other Agents. Empty fields follow Agents. Changing the provider clears the previous model and thinking effort. Choose Follow Agents and save to clear the independent settings.")
             : String(localized: "Every use in this category uses this setting. Leave fields empty to keep the current default. Changing the provider clears the previous model and reasoning effort. Custom model IDs must be supported by the provider.")
@@ -729,7 +892,7 @@ struct ModelPurposeEditorView: View {
         Picker("Model Providers", selection: Binding(get: { page.draft.provider ?? "" }, set: { page.chooseProvider($0) })) {
             Text(page.followLabel ?? String(localized: "Default [Model Configuration View a44f9f]")).tag("")
             ForEach(page.candidates) { provider in
-                Text(provider.name).tag(provider.id)
+                Text(page.providerOptionLabels[provider.id] ?? provider.name).tag(provider.id)
             }
             if let id = page.draft.provider, !page.candidates.contains(where: { $0.id == id }) {
                 Text("\(id) (current) [Model Configuration View ebda83]").tag(id)

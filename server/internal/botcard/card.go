@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
@@ -68,15 +69,9 @@ func (c *Card) Note(s string) *Card {
 	return c
 }
 
-// Collapsible adds a folded panel: title on its header, md inside.
+// Collapsible adds a folded panel with a border and expand arrow: title on its header, md inside.
 func (c *Card) Collapsible(title, md string) *Card {
-	if strings.TrimSpace(md) == "" {
-		return c
-	}
-	c.Body.Elements = append(c.Body.Elements, map[string]any{"tag": "collapsible_panel", "expanded": false,
-		"header":   map[string]any{"title": map[string]any{"tag": "markdown", "content": title}},
-		"elements": []any{map[string]any{"tag": "markdown", "content": md}}})
-	return c
+	return c.Panel(title, false, md)
 }
 
 func (c *Card) HR() *Card {
@@ -176,9 +171,18 @@ func (c *Card) Link(label, u string) *Card { return c.addLink(linkItem{label, u,
 func (c *Card) PageLink(label, u string) *Card { return c.addLink(linkItem{label, u, SidebarURL(u)}) }
 
 func (c *Card) addLink(it linkItem) *Card {
-	if it.label = strings.TrimSpace(it.label); it.label == "" || !linkOK(it.url) {
+	norm, ok := normalizeOpenURL(it.url)
+	if it.label = strings.TrimSpace(it.label); it.label == "" || !ok {
 		return c
 	}
+	if it.pc == "" || it.pc == it.url {
+		it.pc = norm
+	} else if normPC, okPC := normalizeOpenURL(it.pc); okPC {
+		it.pc = normPC
+	} else {
+		it.pc = norm
+	}
+	it.url = norm
 	if i := c.linkRowAt(); i >= 0 {
 		items, _ := linkRowItems(c.Body.Elements[i])
 		for _, x := range items {
@@ -357,6 +361,114 @@ func (c *Card) JSON() string {
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(c)
 	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// StripLinkButtons removes open_url link buttons (and any column / column_set left empty by their removal) from a
+// rendered Card JSON 2.0 payload while preserving prose Markdown, tables, panels, headers, notes, and callback
+// buttons. It returns (cardJSON, false) when the card contains no open_url buttons or cannot be parsed.
+func StripLinkButtons(cardJSON string) (string, bool) {
+	var root map[string]any
+	if err := json.Unmarshal([]byte(cardJSON), &root); err != nil {
+		return cardJSON, false
+	}
+	body, ok := root["body"].(map[string]any)
+	if !ok {
+		return cardJSON, false
+	}
+	els, ok := body["elements"].([]any)
+	if !ok || len(els) == 0 {
+		return cardJSON, false
+	}
+	next, changed := stripLinkButtonsInElements(els)
+	if !changed {
+		return cardJSON, false
+	}
+	body["elements"] = next
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(root); err != nil {
+		return cardJSON, false
+	}
+	return strings.TrimSuffix(b.String(), "\n"), true
+}
+
+func stripLinkButtonsInElements(els []any) ([]any, bool) {
+	changed := false
+	out := make([]any, 0, len(els))
+	for _, raw := range els {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			out = append(out, raw)
+			continue
+		}
+		if isOpenURLButton(m) {
+			changed = true
+			continue
+		}
+		switch m["tag"] {
+		case "column_set":
+			cols, _ := m["columns"].([]any)
+			keptCols := make([]any, 0, len(cols))
+			setChanged := false
+			for _, rawCol := range cols {
+				col, ok := rawCol.(map[string]any)
+				if !ok {
+					keptCols = append(keptCols, rawCol)
+					continue
+				}
+				colEls, _ := col["elements"].([]any)
+				keptEls, colChanged := stripLinkButtonsInElements(colEls)
+				if colChanged {
+					setChanged = true
+				}
+				if len(keptEls) == 0 && len(colEls) > 0 {
+					setChanged = true
+					continue
+				}
+				if colChanged {
+					col["elements"] = keptEls
+				}
+				keptCols = append(keptCols, col)
+			}
+			if setChanged {
+				changed = true
+				if len(keptCols) == 0 {
+					continue
+				}
+				m["columns"] = keptCols
+			}
+		case "collapsible_panel", "form":
+			if sub, ok := m["elements"].([]any); ok {
+				keptSub, subChanged := stripLinkButtonsInElements(sub)
+				if subChanged {
+					changed = true
+					m["elements"] = keptSub
+				}
+			}
+		}
+		out = append(out, m)
+	}
+	return out, changed
+}
+
+func isOpenURLButton(m map[string]any) bool {
+	if m["tag"] != "button" {
+		return false
+	}
+	if _, ok := m["multi_url"]; ok {
+		return true
+	}
+	if _, ok := m["url"]; ok {
+		return true
+	}
+	behs, _ := m["behaviors"].([]any)
+	for _, raw := range behs {
+		if b, ok := raw.(map[string]any); ok && b["type"] == "open_url" {
+			return true
+		}
+	}
+	return false
 }
 
 // Raw is the card as a callback's new card (CardResponse.Card).
@@ -608,4 +720,66 @@ func clipRunes(s string, n int) string {
 func MarkdownLinkOK(u string) bool {
 	p, err := url.Parse(u)
 	return err == nil && u != "" && (p.Scheme == "http" || p.Scheme == "https") && p.Host != "" && !strings.ContainsAny(u, "() \t\r\n")
+}
+
+// ClosedOutcomeApplied reports whether how represents an applied/answered outcome rather than a terminal
+// non-applied state (expired, withdrawn, stale, not_applied, caller_gone, failed, or generic ended).
+func ClosedOutcomeApplied(l i18n.Lang, how string) bool {
+	for _, key := range []string{
+		"assistant-answered.ended_stale",
+		"assistant-answered.ended_not_applied",
+		"assistant-answered.ended_caller_gone",
+		"assistant-answered.ended_failed",
+		"assistant-feishu_cards.card_expired",
+		"assistant-feishu_cards.card_withdrawn",
+		"assistant-channels.ended",
+	} {
+		if how == i18n.T(l, key) {
+			return false
+		}
+	}
+	return true
+}
+
+// ClosedOutcomeMarkdown formats a closed interaction card's outcome line without a checkmark for non-applied states.
+func ClosedOutcomeMarkdown(l i18n.Lang, how string) string {
+	escaped := EscapeMarkdown(how)
+	if !ClosedOutcomeApplied(l, how) {
+		return "**" + escaped + "**"
+	}
+	return "**✓ " + escaped + "**"
+}
+
+// ClosedOutcomeNote formats the plain-text fallback reply when a closed card edit fails.
+func ClosedOutcomeNote(l i18n.Lang, how string) string {
+	if !ClosedOutcomeApplied(l, how) {
+		return how
+	}
+	return "✓ " + how
+}
+
+// EndedKey returns reason when non-empty, otherwise status, for ended copy and toast classification.
+func EndedKey(status, reason string) string {
+	if reason != "" {
+		return reason
+	}
+	return status
+}
+
+// EndedToastType picks the toast kind for a non-applied resolve receipt (never "success").
+func EndedToastType(key string) string {
+	switch key {
+	case "stale", "not_applied", "caller_gone", "failed", "expired", "cancelled":
+		return "warning"
+	}
+	return "info"
+}
+
+// IsFinalInteractionStatus reports whether status is a terminal InteractionsGet status.
+func IsFinalInteractionStatus(status string) bool {
+	switch status {
+	case "resolved", "dismissed", "expired", "cancelled", "stale", "failed":
+		return true
+	}
+	return false
 }

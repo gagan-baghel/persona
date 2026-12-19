@@ -74,18 +74,22 @@ class ClearContextTest {
     @Test fun theMenuOffersItOnTheMainConversationWhenTheHubDoes() {
         show(Hub(), features = setOf(CompactFeature, NewMainFeature, ClearMainFeature))
         menu()
-        rule.onNodeWithText("Compact context").assertExists()
         rule.onNodeWithText("Clear context").assertExists()
         rule.onNodeWithText("New main chat").assertExists()
+        rule.onNodeWithText("Developer").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Compact context").assertExists()
     }
 
     @Test fun aHubWithoutTheFeatureShowsNoClearContext() {
         val hub = Hub()
         show(hub, features = setOf(CompactFeature, NewMainFeature))
         menu()
-        rule.onNodeWithText("Compact context").assertExists()
         rule.onAllNodesWithText("Clear context").assertCountEquals(0)
         rule.onAllNodesWithText("composer-clear").assertCountEquals(0)
+        rule.onNodeWithText("Developer").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Compact context").assertExists()
     }
 
     @Test fun anotherConversationHasNone() {
@@ -99,6 +103,8 @@ class ClearContextTest {
         val hub = Hub()
         show(hub, features = setOf(CompactFeature, NewMainFeature, ClearMainFeature), open = side)
         menu()
+        rule.onNodeWithText("Developer").performClick()
+        rule.waitForIdle()
         rule.onNodeWithText("Compact context").performClick()
         rule.waitForIdle()
         rule.runOnIdle { assertEquals(listOf(side.key), hub.compacted) }
@@ -106,6 +112,8 @@ class ClearContextTest {
         menu()
         rule.onAllNodesWithText("Clear context").assertCountEquals(0)
         rule.onAllNodesWithText("New main chat").assertCountEquals(0)
+        rule.onNodeWithText("Developer").performClick()
+        rule.waitForIdle()
         rule.onNodeWithText("Compact context").assertIsNotEnabled()
     }
 

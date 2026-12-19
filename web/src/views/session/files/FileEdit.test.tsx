@@ -189,6 +189,8 @@ describe("FileEdit", () => {
       let finishSave!: (r: Response) => void;
       vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { finishSave = resolve; })));
       await act(async () => { button(t("files-editor.save"))!.click(); });
+      // the save hashes the text (crypto.subtle, off the microtask queue) before it sends: wait for the request
+      await appears(() => typeof finishSave === "function");
       outerKeyDown.mockClear();
       sendEsc();
       expect(document.body.textContent).not.toContain(t("files-editor.discard_title"));

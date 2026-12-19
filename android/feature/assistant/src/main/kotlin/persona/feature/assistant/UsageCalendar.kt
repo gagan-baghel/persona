@@ -97,19 +97,18 @@ internal fun UsageCalendarCard(
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun UsageDaySummary(days: UsageDays, selected: UsageDay?, zone: ZoneId) {
-    val locale = currentLocale
     Box(Modifier.testTag("usage-card-summary")) {
         if (selected == null) {
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                 verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-                Text(stringResource(R.string.assistant_usage_today, compactTokens(days.days.lastOrNull()?.total ?: 0, locale)),
+                Text(stringResource(R.string.assistant_usage_today, compactTokens(days.days.lastOrNull()?.total ?: 0)),
                     style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink, maxLines = 1)
-                Text(stringResource(R.string.assistant_usage_last_30, compactTokens(days.days.takeLast(30).sumOf { it.total }, locale)),
+                Text(stringResource(R.string.assistant_usage_last_30, compactTokens(days.days.takeLast(30).sumOf { it.total })),
                     style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 1)
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-                Text(stringResource(R.string.assistant_usage_day, formatDay(selected.date, zone), compactTokens(selected.total, locale)),
+                Text(stringResource(R.string.assistant_usage_day, formatDay(selected.date, zone), compactTokens(selected.total)),
                     style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink)
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m),
                     verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
@@ -125,7 +124,7 @@ private fun UsageDaySummary(days: UsageDays, selected: UsageDay?, zone: ZoneId) 
 
 @Composable
 private fun UsageKindText(label: Int, value: Long, modifier: Modifier = Modifier) {
-    Text("${stringResource(label)} ${compactTokens(value, currentLocale)}", modifier,
+    Text("${stringResource(label)} ${compactTokens(value)}", modifier,
         style = PersonaTheme.type.micro, color = PersonaTheme.palette.ink2, maxLines = 2)
 }
 
@@ -212,9 +211,8 @@ private fun UsageDayCell(
     zone: ZoneId,
     onSelect: (String) -> Unit,
 ) {
-    val locale = currentLocale
     val description = stringResource(R.string.assistant_usage_token_description,
-        formatDay(day.date, zone), LocalizedFormats.number(day.total, locale))
+        formatDay(day.date, zone), persona.core.contracts.TokenFormat.count(day.total))
     val palette = PersonaTheme.palette
     val borderColor = when {
         selected -> palette.accent
@@ -368,9 +366,9 @@ internal fun UsageCalendarPage(api: UsageHistoryApi?, onBack: () -> Unit, listSt
         if (days != null) {
             item("summary") {
                 val stats = listOf(
-                    JStat(stringResource(R.string.assistant_usage_today_label), compactTokens(days.days.lastOrNull()?.total ?: 0, currentLocale)),
-                    JStat(stringResource(R.string.assistant_usage_last_7), compactTokens(days.days.takeLast(7).sumOf { it.total }, currentLocale)),
-                    JStat(stringResource(R.string.assistant_usage_last_30_label), compactTokens(days.days.takeLast(30).sumOf { it.total }, currentLocale)),
+                    JStat(stringResource(R.string.assistant_usage_today_label), compactTokens(days.days.lastOrNull()?.total ?: 0)),
+                    JStat(stringResource(R.string.assistant_usage_last_7), compactTokens(days.days.takeLast(7).sumOf { it.total })),
+                    JStat(stringResource(R.string.assistant_usage_last_30_label), compactTokens(days.days.takeLast(30).sumOf { it.total })),
                 )
                 val rows = if (LocalDensity.current.fontScale > 1f) stats.chunked(2) else listOf(stats)
                 Column(Modifier.padding(bottom = Tokens.Space.m), verticalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
@@ -391,7 +389,7 @@ internal fun UsageCalendarPage(api: UsageHistoryApi?, onBack: () -> Unit, listSt
                     item("computer-$index") {
                         JGroupItem(GroupPosition.of(index, hours.machines.size)) {
                             JRow(machine.name.ifBlank { stringResource(R.string.assistant_usage_unknown_machine) },
-                                value = compactTokens(machine.total, currentLocale))
+                                value = compactTokens(machine.total))
                         }
                     }
                 }
@@ -415,7 +413,7 @@ internal fun UsageCalendarPage(api: UsageHistoryApi?, onBack: () -> Unit, listSt
                 kinds.forEachIndexed { index, (label, value) ->
                     item("kind-$label") {
                         JGroupItem(GroupPosition.of(index, kinds.size)) {
-                            JRow(stringResource(label), value = compactTokens(value, currentLocale))
+                            JRow(stringResource(label), value = compactTokens(value))
                         }
                     }
                 }
@@ -429,14 +427,14 @@ private fun UsageAgentRow(share: UsageAgentShare, largest: Long) {
     val mark = usageAgentMark(share.agent)
     val name = mark?.name ?: stringResource(R.string.assistant_usage_before_agent_split)
     val total = share.total
-    val spoken = stringResource(R.string.assistant_usage_token_description, name, LocalizedFormats.number(total, currentLocale))
+    val spoken = stringResource(R.string.assistant_usage_token_description, name, persona.core.contracts.TokenFormat.count(total))
     JRow(Modifier.clearAndSetSemantics { contentDescription = spoken }) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
                 if (mark != null) JAgentMark(mark)
                 Text(name, Modifier.weight(1f), style = PersonaTheme.type.body,
                     color = if (mark == null) PersonaTheme.palette.ink2 else PersonaTheme.palette.ink)
-                Text(compactTokens(total, currentLocale), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2, maxLines = 1)
+                Text(compactTokens(total), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2, maxLines = 1)
             }
             JLinearProgress((total.toDouble() / largest).toFloat())
         }
@@ -461,7 +459,7 @@ private fun UsageHourlyGrid(history: UsageHours) {
                     val description = stringResource(R.string.assistant_usage_hour_description,
                         formatDay(hour.date, zone, full = false),
                         LocalizedFormats.format24(Instant.ofEpochSecond(hour.t), LocalizedFormats.TIME_24, currentLocale, zone),
-                        LocalizedFormats.number(hour.total, currentLocale))
+                        persona.core.contracts.TokenFormat.count(hour.total))
                     Box(Modifier.size(UsageCalendarTokens.hourlyCell).clip(RoundedCornerShape(UsageCalendarTokens.corner))
                         .background(heatColor(steps.getValue(hour.t)))
                         .semantics { contentDescription = description })
@@ -476,7 +474,7 @@ internal fun usageZone(raw: String): ZoneId = raw.takeIf { it.isNotBlank() }
     ?: ZoneId.systemDefault()
 
 @Composable
-internal fun compactTokens(value: Long, locale: java.util.Locale): String = ChartMath.compact(value.toDouble(), locale)
+internal fun compactTokens(value: Long): String = persona.core.contracts.TokenFormat.count(value)
 
 @Composable
 private fun formatDay(date: String, zone: ZoneId, full: Boolean = true): String {

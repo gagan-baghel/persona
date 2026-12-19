@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 // Against a working claude pane with a message queued (it changes the session: the queue goes in now):
@@ -25,7 +26,7 @@ func TestLiveSendQueuedNow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hint, keys := sendNowOffer(text)
+	hint, keys := nodekit.SendNowOffer(text)
 	t.Logf("hint %q, keys %q", hint, keys)
 	if err := n.sendQueuedNow(context.Background(), "live"); err != nil {
 		t.Fatalf("send now: %v", err)

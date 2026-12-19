@@ -94,7 +94,7 @@ func containsAnyText(t string, list []string) bool {
 // ready" would be, a card the triage made of it is taken back to a wait, and the trace kept. False: nothing is
 // approved; the caller neither wakes a risky step nor opens a card of its own (#3290).
 func (s *Service) approveByTask(ctx context.Context, k [2]string, w *proto.WorkState, wake bool) bool {
-	if !wake || w.Phase != proto.WorkBlocked || w.Wait == "" || w.Link != nil || w.ResetsAt != nil || !risky(w.Then) {
+	if !wake || w.Phase != proto.WorkBlocked || w.Wait == "" || w.Link != nil || !w.ResetsAt.IsZero() || !risky(w.Then) {
 		return false
 	}
 	switch w.On {

@@ -145,8 +145,18 @@ export async function serveSite(request, env) {
 
   // Cloudflare's 404-page handling is Chinese by default. Replace only that body, keeping the missing URL and status.
   const language = info.english ? "en" : rememberedLanguage(request) || acceptLanguage(request.headers.get("accept-language"));
-  const notFound = await errorAsset(request, env, localizedPath("/404.html", language));
-  if (notFound.status !== 200) return responseWith(response, { headers: vary(response) });
+  let notFound;
+  try {
+    notFound = await errorAsset(request, env, localizedPath("/404.html", language));
+  } catch (err) {
+    await response.body?.cancel?.().catch(() => {});
+    throw err;
+  }
+  if (notFound.status !== 200) {
+    await notFound.body?.cancel?.().catch(() => {});
+    return responseWith(response, { headers: vary(response) });
+  }
+  await response.body?.cancel?.().catch(() => {});
   const headers = vary(notFound);
   return responseWith(notFound, { status: 404, headers });
 }

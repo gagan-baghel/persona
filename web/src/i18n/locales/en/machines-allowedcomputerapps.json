@@ -12,6 +12,6 @@
   "confirm_detail": "If app approval is enabled, Persona will ask again the next time it needs this app or screen. Removing this record does not change that setting or stop an operation already in progress.",
   "refresh": "Refresh",
   "retry": "Retry",
-  "owner_changed": "This computer changed assistants. Refresh the machine page before trying again.",
-  "revoke_unsupported": "This hub version cannot safely revoke saved approvals. You can view them; update the hub to revoke them."
+  "owner_changed": "This computer changed assistants. Refresh the computer's page before trying again.",
+  "revoke_unsupported": "This version of the Persona server cannot safely revoke saved approvals. You can view them; update the Persona server to revoke them."
 }

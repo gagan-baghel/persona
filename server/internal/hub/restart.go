@@ -45,9 +45,13 @@ func (h *Hub) beginStop() {
 		}
 	}
 	// The machines as the managers report them, for the next hub process (devices_warm.go); each manager hands its
-	// own to its next process apart (internal/devices warm.go). A Store call already under way may finish after the
+	// own to its next process apart (internal/devices warm.go), with where it read each node's events: the hub only
+	// relays the nodes' bytes, so the next manager, not the hub, asks each node for what came after (devices replay.go). A Store call already under way may finish after the
 	// deadline, but the stop caller does not wait for it and no new machine-entries write starts after it.
 	h.shutdown.step(h, "machine handover", func(ctx context.Context) error {
+		if h.quiesce.switching.Load() {
+			ctx = withQuiesceHeld(ctx)
+		}
 		h.saveDevicesWarm(ctx)
 		h.saveMachineEntries(ctx) // and what each one has, each machine last seen as of now (machine_entries.go)
 		return nil

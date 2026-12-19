@@ -18,11 +18,20 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/noderunner/runnerproto"
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 func TestRunnerChild(t *testing.T) {
 	if os.Getenv("PERSONA_RUNNER_TEST_CHILD") != "1" {
 		return
+	}
+	if codeStr := os.Getenv("PERSONA_RUNNER_TEST_EXIT"); codeStr != "" {
+		code, err := strconv.Atoi(codeStr)
+		if err != nil {
+			os.Exit(8)
+		}
+		fmt.Fprintln(os.Stdout, "exiting")
+		os.Exit(code)
 	}
 	sc := bufio.NewScanner(os.Stdin)
 	for sc.Scan() {
@@ -65,6 +74,18 @@ func TestRunnerChild(t *testing.T) {
 }
 func startHost(t *testing.T, orphan time.Duration) (runnerproto.Metadata, <-chan error, context.CancelFunc) {
 	t.Helper()
+	return startHostCommand(t, orphan, []string{os.Args[0], "-test.run=^TestRunnerChild$"})
+}
+
+// startHostCommand is startHost with command as the hosted child.
+func startHostCommand(t *testing.T, orphan time.Duration, command []string) (runnerproto.Metadata, <-chan error, context.CancelFunc) {
+	t.Helper()
+	return startHostOptions(t, Options{command: command, orphanTimeout: orphan})
+}
+
+// startHostOptions runs a host with o in a directory of its own, as conversation "test".
+func startHostOptions(t *testing.T, o Options) (runnerproto.Metadata, <-chan error, context.CancelFunc) {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "nr-")
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +96,8 @@ func startHost(t *testing.T, orphan time.Duration) (runnerproto.Metadata, <-chan
 	t.Cleanup(cancel)
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, Options{dataDir: dir, conv: "test", command: []string{os.Args[0], "-test.run=^TestRunnerChild$"}, orphanTimeout: orphan})
+		o.dataDir, o.conv = dir, "test"
+		done <- Run(ctx, o)
 	}()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
@@ -310,21 +332,11 @@ func TestMalformedHandshake(t *testing.T) {
 	cancel()
 	waitExit(t, done)
 }
-func TestConfigDefaultsAndPaths(t *testing.T) {
-	var c runnerproto.Config
-	if e := json.Unmarshal([]byte(`{}`), &c); e != nil || c.RunnerHost {
-		t.Fatal("runner hosting must default off")
-	}
+func TestPathsRejectUnsafeIDs(t *testing.T) {
 	for _, id := range []string{"../x", "", "a/b", "a.b"} {
 		if _, _, e := paths(t.TempDir(), id); e == nil {
 			t.Fatal("unsafe id", id)
 		}
-	}
-}
-
-func TestDisabledLaunchHasNoSideEffects(t *testing.T) {
-	if cmd, err := Start(runnerproto.Config{}, "missing", "missing", "missing", "test", []string{"missing"}); cmd != nil || !errors.Is(err, ErrDisabled) {
-		t.Fatalf("disabled launch: %v %v", cmd, err)
 	}
 }
 
@@ -548,4 +560,46 @@ func TestRunnerLargeClaudeLineRoundTrip(t *testing.T) {
 	}
 	cancel()
 	waitExit(t, done)
+}
+
+func TestStopAfterChildCompletePreservesExitError(t *testing.T) {
+	// Exercise Run when stop (context cancellation) races with an already-completed
+	// non-zero child before the select loop consumes <-exited.
+	for i := range 32 {
+		dir, err := os.MkdirTemp("", "nr-stop-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		o := Options{
+			dataDir:     dir,
+			conv:        "stoprace",
+			command:     []string{os.Args[0], "-test.run=^TestRunnerChild$"},
+			environment: append(os.Environ(), "PERSONA_RUNNER_TEST_CHILD=1", "PERSONA_RUNNER_TEST_EXIT=42"),
+			ready: func(m runnerproto.Metadata) error {
+				id := osproc.ProcIdentity{Start: m.ChildStartTime}
+				tick := time.NewTicker(5 * time.Millisecond)
+				defer tick.Stop()
+				deadline := time.NewTimer(5 * time.Second)
+				defer deadline.Stop()
+				for id.StillIs(m.ChildPID) {
+					select {
+					case <-tick.C:
+					case <-deadline.C:
+						cancel()
+						return errors.New("child exit timeout")
+					}
+				}
+				cancel()
+				return nil
+			},
+		}
+		err = Run(ctx, o)
+		cancel()
+		_ = os.RemoveAll(dir)
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 42 {
+			t.Fatalf("trial %d: Run returned %v, want exit code 42", i, err)
+		}
+	}
 }

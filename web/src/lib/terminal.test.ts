@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   AWAIT_FULL_MS,
   DEFAULT_SHORTCUTS,
+  SHELL_SHORTCUTS,
   FrameOrder,
   NO_MODIFIERS,
   type Modifiers,
@@ -13,6 +14,7 @@ import {
   decodeShortcuts,
   encodeKey,
   fontLoadQuery,
+  headerShift,
   historyAnchor,
   historyEnd,
   POLL_FAST_FOR_MS,
@@ -312,10 +314,30 @@ describe("saved commands", () => {
     expect(decodeShortcuts("[1]")).toEqual(DEFAULT_SHORTCUTS);
   });
 
+  it("gives the Terminal page a shell's defaults for a list nobody edited, and an edited list as it is", () => {
+    expect(decodeShortcuts(null, SHELL_SHORTCUTS)).toEqual(SHELL_SHORTCUTS);
+    expect(decodeShortcuts("{", SHELL_SHORTCUTS)).toEqual(SHELL_SHORTCUTS);
+    expect(SHELL_SHORTCUTS.some((s) => s.startsWith("/"))).toBe(false); // no Claude Code command in a shell
+    expect(decodeShortcuts('["/compact","make"]', SHELL_SHORTCUTS)).toEqual(["/compact", "make"]);
+    expect(decodeShortcuts("[]", SHELL_SHORTCUTS)).toEqual([]);
+    // a copy: the editor never changes the defaults themselves
+    expect(decodeShortcuts(null, SHELL_SHORTCUTS)).not.toBe(SHELL_SHORTCUTS);
+  });
+
   it("moves a command up or down within the list", () => {
     expect(moveShortcut(["a", "b", "c"], 1, -1)).toEqual(["b", "a", "c"]);
     expect(moveShortcut(["a", "b", "c"], 1, 1)).toEqual(["a", "c", "b"]);
     expect(moveShortcut(["a", "b"], 0, -1)).toEqual(["a", "b"]);
+  });
+
+  it("keeps the list under a header's button inside a narrow window", () => {
+    // wide: right under the button, its right edges lined up
+    expect(headerShift(1234, 340, 1280)).toBe(0);
+    // 360 px: the button's right edge 46 px from the window's (header padding, the ⋯), the list 336 wide
+    expect(headerShift(314, 336, 360)).toBe(34);
+    expect(314 + 34 - 336).toBe(12); // its left edge 12 px in
+    // never past the window's right edge, even with no room either way
+    expect(headerShift(340, 400, 360)).toBe(8);
   });
 });
 

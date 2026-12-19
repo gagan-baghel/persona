@@ -5,7 +5,7 @@ import { Tokens } from '../design/Tokens';
 import { ClientModel } from '../models/ClientModel';
 import { SessionComposerModes } from '../models/SessionComposerModes';
 import { SessionHeaderPermissions } from '../models/SessionHeaderPermissions';
-import { nativeEnvironment } from '../platform/NativeEnvironment';
+import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 import { Motion } from '../design/Motion';
 import { Haptics } from '../platform/Haptics';
 
@@ -15,6 +15,7 @@ export struct SessionHeaderPermissionChip {
   @Require @Param permission: SessionHeaderPermissions;
   @Local private command: SessionComposerModes = new SessionComposerModes();
   @Local private opened: boolean = false;
+  @Local private env: NativeEnvironment = nativeEnvironment;
   @Event onMenuChange:(open:boolean) => void=() => {};
   @Monitor('opened') menuChanged():void { this.onMenuChange(this.opened); }
   private mounted: boolean = false;
@@ -84,10 +85,10 @@ export struct SessionHeaderPermissionChip {
             .animation(Motion.state(nativeEnvironment.reduceMotion))
         } else Rect().width('100%').height('100%').radius(28).fill(Colors.control)
         if (this.command.saving) LoadingProgress().width(16).height(16)
-        else SymbolGlyph(this.icon(this.permission.current)).fontSize(Tokens.interfaceFontVp(15,nativeEnvironment.fontScale)).fontColor([this.tint()])
-      }.height(30*Math.min(nativeEnvironment.fontScale,1.32))
-        .width(Math.max(35,35*Math.min(nativeEnvironment.fontScale,1.32)))
-    }.width(Math.max(44,35*Math.min(nativeEnvironment.fontScale,1.32))).height(44).padding(0).backgroundColor(Color.Transparent)
+        else SymbolGlyph(this.icon(this.permission.current)).fontSize(Tokens.cappedFontVp('secondary', this.env.fontScale, this.env.isCompactSlab)).fontColor([this.tint()])
+      }.height(30 * Math.min(this.env.fontScale, 1.32))
+        .width(Math.max(35, 35 * Math.min(this.env.fontScale, 1.32)))
+    }.constraintSize({ minWidth: Math.max(44, 35 * Math.min(this.env.fontScale, 1.32)), minHeight: 44 }).padding(0).backgroundColor(Color.Transparent)
       .accessibilityText(this.label()).accessibilityDescription(this.permission.pending ? tr('header_permission_pending') : '')
       .enabled(!this.command.saving).onClick(() => {
         Haptics.selection();

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/modelhttp"
 )
 
 // An older hub still names a runtime (assistant.warm, assistant.send, session.send, a guest's start and a meeting's
@@ -187,7 +189,7 @@ func TestAssistantResumesAnAgentSDKConversationPastAClaudeWrapper(t *testing.T) 
 			switch c.wrapper {
 			case "alias":
 				writeFile(t, filepath.Join(n.home, ".zshrc"), `alias claude='CLAUDE_CONFIG_DIR=`+shellQuote(own)+` claude'`+"\n")
-				if got := n.assistantLauncherProfile(context.Background(), "claude"); !sameScopePath(got, own) {
+				if got, err := n.assistantLauncherProfile(context.Background(), "claude"); err != nil || !sameScopePath(got, own) {
 					t.Fatalf("the claude alias's own profile %q, want %q", got, own)
 				}
 			case "function": // the probe's own claude stands in for it: no profile of its own is seen
@@ -266,24 +268,29 @@ func TestStartedOnAgentSDK(t *testing.T) {
 	}
 }
 
-// A CLI conversation's execution fingerprint is the one a node before #9799 computed for it (golden), so a node update
-// does not restart the conversations it runs; a runtime of "cli" counted as none there.
+// A CLI conversation's execution fingerprint stays stable across node updates for the same effective model source
+// (#9799, #30223): an omitted model_source and an explicit default role ("main", with or without a session ID) hash to
+// the same golden bytes, and a runtime of "cli" counts as none.
 func TestCLIExecutionFingerprintIsUnchanged(t *testing.T) {
 	n, _ := testNode(t)
 	for _, c := range []struct {
 		m    modelExecution
 		want string
 	}{
-		{modelExecution{}, "5544069c813ca3c85cbaad795109f79164da3209f4af64a29c0def96499ce994"},
+		{modelExecution{}, "13d25c78122512014fa137bee37bdb12945a3a753cb125e1974518a657c15507"},
 		{modelExecution{Model: "claude-opus-4-1", Effort: "high", UseEffort: true, Fingerprint: "binding-1", IsMain: true,
 			FollowsSetting: true, MainCompactWindow: 400000, SupervisionInstructions: "role"},
-			"8d6a7d05620513ee720dfb253343240b789761f6c142b6878c189b5f56d3b3fd"},
-		// what an older node computed for {Model, Fingerprint, Runtime: "cli"}
-		{modelExecution{Model: "claude-opus-4-1", Fingerprint: "binding-1"}, "5c300fcdd50cbc8adced417983961abdc858273c17bee69eb73debdff7fccc65"},
+			"4862f577c042236eb813ddd2905d6cf0470d872c4893c9e531267570145faee2"},
+		// what a node with the canonical effective model source computes for {Model, Fingerprint, Runtime: "cli"}
+		{modelExecution{Model: "claude-opus-4-1", Fingerprint: "binding-1"}, "93f6f5d8bd9de955ef371033e7af54c3e28431d98abc2f015a43cff88e969e80"},
 	} {
-		if got := n.executionFingerprint("claude", c.m); got != c.want {
-			raw, _ := json.Marshal(c.m)
-			t.Errorf("%s: fingerprint %s, want %s", raw, got, c.want)
+		for _, src := range []modelhttp.Source{{}, {Role: "main"}, {Role: "main", Session: "session-1"}} {
+			m := c.m
+			m.Source = src
+			if got := n.executionFingerprint("claude", m); got != c.want {
+				raw, _ := json.Marshal(m)
+				t.Errorf("%s: fingerprint %s, want %s", raw, got, c.want)
+			}
 		}
 	}
 }

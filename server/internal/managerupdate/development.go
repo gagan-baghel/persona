@@ -12,14 +12,18 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/secretkey"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
 // Each independent manager uses private images. Its service entry point may
 // also run the Hub or another manager, so it stays the known-good launcher.
 type DevelopmentImage struct {
-	Target devicewire.DevelopmentTarget `json:"target"`
-	SHA256 string                       `json:"sha256"`
+	Target         devicewire.DevelopmentTarget `json:"target"`
+	SHA256         string                       `json:"sha256"`
+	FromGeneration int64                        `json:"from_generation,omitempty"`
+	ActiveDatabase string                       `json:"active_database,omitempty"`
+	CheckedChain   bool                         `json:"checked_chain,omitempty"`
 }
 
 func (i *DevelopmentImage) Error() string { return "restart manager on " + i.Target.Version }
@@ -69,11 +73,33 @@ type developmentState struct {
 	Launcher string            `json:"launcher"`
 	Current  *DevelopmentImage `json:"current,omitempty"`
 	Previous *DevelopmentImage `json:"previous,omitempty"`
-	// Set before launch. An interrupted/failed trial cannot request itself again.
+	// A worker that ran and failed is skipped on subsequent offers.
 	Tried string `json:"tried,omitempty"`
+	// The installed launcher only dispatches workers after a breaking migration. The previous worker cannot serve.
+	RequiresCurrent bool `json:"requires_current,omitempty"`
 }
 
 func developmentStatePath(dir string) string { return filepath.Join(developmentDir(dir), "state.json") }
+
+const developmentRetryDelay = 20 * time.Second
+
+type developmentRetry struct {
+	SHA256 string    `json:"sha256"`
+	Until  time.Time `json:"until"`
+}
+
+func developmentRetryPath(dir string) string { return filepath.Join(developmentDir(dir), "retry.json") }
+
+func (i *DevelopmentImage) retryDeferred(dir string, now time.Time) (bool, error) {
+	var retry developmentRetry
+	ok, err := update.Load(developmentRetryPath(dir), &retry)
+	return ok && retry.SHA256 == i.SHA256 && now.Before(retry.Until), err
+}
+
+// The serving worker and its supervisor share the deadline. Neither needs to edit the other's program state.
+func (i *DevelopmentImage) deferRetry(dir string) error {
+	return update.Save(developmentRetryPath(dir), developmentRetry{i.SHA256, time.Now().Add(developmentRetryDelay)})
+}
 
 func DevelopmentTried(dir string, t devicewire.DevelopmentTarget) (bool, error) {
 	var s developmentState
@@ -129,9 +155,8 @@ func DevelopmentReady(dir string, build update.Build, t devicewire.DevelopmentTa
 }
 
 // RunDevelopment normally runs the installed manager in process. Once it asks
-// for a development image, this process supervises the trial. Only a readiness
-// receipt advances Current. Losing the supervisor during a trial therefore
-// leaves service restart pointed at the previous binary.
+// for a development image, this process supervises the trial. Only readiness advances Current. After an interrupted
+// controlled trial, the install journal decides whether the previous program may start.
 func RunDevelopment(ctx context.Context, dir string, build update.Build, log io.Writer, run func(context.Context) error, args ...string) error {
 	if work := workerDirectory(dir, build); work != "" {
 		// The supervisor holds the write end of stdin. Its abrupt exit must
@@ -152,7 +177,8 @@ func RunDevelopment(ctx context.Context, dir string, build update.Build, log io.
 		}
 		return err
 	}
-	if len(args) == 0 {
+	standalone := len(args) == 0
+	if standalone {
 		args = []string{"manager", "run", "--dir", dir}
 	}
 	// The manager points PERSONA_HOME at its own data during run. A worker
@@ -164,12 +190,26 @@ func RunDevelopment(ctx context.Context, dir string, build update.Build, log io.
 	if err != nil {
 		return err
 	}
-	launcher := fmt.Sprintf("%s/%d/%s", build.Version, build.Number, build.Commit)
-	if !found || s.Launcher != launcher {
+	launcher := launcherIdentity(build)
+	if standalone {
+		env = append(env, chainLauncherEnv+"="+launcher)
+	}
+	if !found || (s.Launcher != launcher && !s.RequiresCurrent) {
 		s = developmentState{Launcher: launcher}
 	}
+	var recovering bool
+	if standalone {
+		var installedCandidate bool
+		recovering, installedCandidate, err = developmentRecoveryPending(dir, build)
+		if err != nil {
+			return err
+		}
+		if installedCandidate {
+			return run(ctx) // the launchd guardian, rather than the package supervisor, owns this switch
+		}
+	}
 	var next *DevelopmentImage
-	if s.Current == nil {
+	if s.Current == nil && !s.RequiresCurrent && !recovering {
 		err := run(ctx)
 		if !errors.As(err, &next) {
 			return err
@@ -185,54 +225,119 @@ func RunDevelopment(ctx context.Context, dir string, build update.Build, log io.
 	if found, err = update.Load(statePath, &s); err != nil {
 		return err
 	}
-	if !found || s.Launcher != launcher {
+	if !found || (s.Launcher != launcher && !s.RequiresCurrent) {
 		s = developmentState{Launcher: launcher}
 	}
-	if next != nil && (s.Tried == next.Target.Version || s.Current != nil && s.Current.Target == next.Target) {
-		next = nil
+	if standalone && recovering {
+		if err := recoverDevelopmentCutover(dir, s); err != nil {
+			return err
+		}
 	}
 	for ctx.Err() == nil {
+		if next != nil && (s.Tried == next.Target.Version || s.Current != nil && s.Current.Target == next.Target) {
+			next = nil
+		}
 		trial := next != nil
 		image := s.Current
+		var cutover managerCutover
 		if trial {
 			image, next = next, nil
-			s.Tried = image.Target.Version
-			if err := update.Save(statePath, s); err != nil {
-				return err
+			if standalone && image.FromGeneration != 0 {
+				cutover, err = prepareDevelopmentCutover(ctx, dir, build, &s, image)
+				if err != nil {
+					if cutover.active() {
+						if fenceErr := cutover.rollbackUnconfirmed(); fenceErr != nil {
+							return errors.Join(err, fenceErr)
+						}
+					}
+					if ctx.Err() == nil {
+						err = errors.Join(err, image.deferRetry(dir))
+					}
+					fmt.Fprintf(log, "manager update: controlled cutover of %s could not start: %v\n", image.Target.Version, err)
+					continue
+				}
 			}
 		} else if image == nil {
+			if s.RequiresCurrent {
+				return managerInstallState(dir).ManagerRecoveryError()
+			}
 			err := run(ctx)
 			if !errors.As(err, &next) {
 				return err
 			}
 			continue
 		}
-		next, err = runDevelopmentImage(ctx, dir, image, log, trial, func() error {
+		startWait := 90 * time.Second
+		if cutover.active() {
+			startWait = controlledStartupWait
+		}
+		var promoted, workerFailed bool
+		next, workerFailed, err = runDevelopmentImage(ctx, dir, image, log, trial, startWait, func() error {
+			if err := cutover.confirmable(); err != nil {
+				return err
+			}
 			before := s
 			s.Previous, s.Current, s.Tried = s.Current, image, ""
+			if cutover.active() {
+				s.Previous, s.RequiresCurrent = nil, true
+			}
 			if err := update.Save(statePath, s); err != nil {
 				s = before
 				return err
 			}
+			if cutover.active() {
+				if err := secretkey.SyncDir(filepath.Dir(statePath)); err != nil {
+					return err
+				}
+			}
+			if err := cutover.resolve(); err != nil {
+				return err
+			}
+			promoted = true
 			if old := before.Previous; old != nil && validManagerBuild(old.Target) && old.Target != image.Target && (before.Current == nil || old.Target != before.Current.Target) {
 				_ = os.RemoveAll(filepath.Dir(old.binary(dir)))
 			}
 			return nil
 		}, env, args)
+		var fenceErr error
+		if cutover.active() {
+			// A stopped backup or writer check can fail before commit. Only a worker that
+			// reached the migration boundary can blacklist a controlled trial.
+			workerFailed = workerFailed && cutover.crossedCommitBoundary()
+			fenceErr = cutover.rollbackUnconfirmed()
+			if fenceErr == nil && ctx.Err() == nil {
+				err = errors.Join(err, image.deferRetry(dir))
+			}
+		}
+		if trial && !promoted && workerFailed && ctx.Err() == nil {
+			s.Tried = image.Target.Version
+			if saveErr := update.Save(statePath, s); saveErr != nil {
+				return errors.Join(err, fenceErr, saveErr)
+			}
+		}
+		if fenceErr != nil {
+			return errors.Join(err, fenceErr)
+		}
 		if ctx.Err() != nil {
 			break
 		}
 		if errors.Is(err, ErrReloadLauncher) {
 			return err
 		}
-		if trial && s.Tried == image.Target.Version {
-			fmt.Fprintf(log, "manager update: %s failed startup, returning to the previous program: %v\n", image.Target.Version, err)
+		if trial && !promoted {
+			fmt.Fprintf(log, "manager update: %s could not become ready, returning to the previous program: %v\n", image.Target.Version, err)
 			next = nil
 			continue
 		}
 		if err != nil && s.Current != nil && s.Current.Target == image.Target {
+			if s.RequiresCurrent && s.Previous == nil {
+				return errors.Join(err, managerInstallState(dir).ManagerRecoveryError())
+			}
 			// An already promoted image can later disappear, be damaged, or fail to restart.
-			s.Tried, s.Current, s.Previous = image.Target.Version, s.Previous, nil
+			if workerFailed {
+				s.Tried = image.Target.Version
+			}
+			s.Current, s.Previous = s.Previous, nil
 			if saveErr := update.Save(statePath, s); saveErr != nil {
 				return errors.Join(err, saveErr)
 			}
@@ -247,13 +352,14 @@ func RunDevelopment(ctx context.Context, dir string, build update.Build, log io.
 	return ctx.Err()
 }
 
-func runDevelopmentImage(ctx context.Context, dir string, image *DevelopmentImage, log io.Writer, trial bool, promote func() error, env, args []string) (*DevelopmentImage, error) {
+// The failure flag identifies a worker that exited or missed readiness after cmd.Start succeeded.
+func runDevelopmentImage(ctx context.Context, dir string, image *DevelopmentImage, log io.Writer, trial bool, startWait time.Duration, promote func() error, env, args []string) (*DevelopmentImage, bool, error) {
 	if err := image.check(dir); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	work, err := os.MkdirTemp(developmentDir(dir), "worker-")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer os.RemoveAll(work)
 	child, stop := context.WithCancel(ctx)
@@ -261,7 +367,7 @@ func runDevelopmentImage(ctx context.Context, dir string, image *DevelopmentImag
 	cmd := exec.CommandContext(child, image.binary(dir), args...)
 	reader, writer, err := os.Pipe()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer writer.Close()
 	cmd.Stdin = reader
@@ -271,7 +377,7 @@ func runDevelopmentImage(ctx context.Context, dir string, image *DevelopmentImag
 	cmd.WaitDelay = 10 * time.Second
 	if err := cmd.Start(); err != nil {
 		reader.Close()
-		return nil, err
+		return nil, false, err
 	}
 	reader.Close()
 	done := make(chan error, 1)
@@ -284,40 +390,40 @@ func runDevelopmentImage(ctx context.Context, dir string, image *DevelopmentImag
 		}
 		tick := time.NewTicker(250 * time.Millisecond)
 		defer tick.Stop()
-		timeout := time.NewTimer(90 * time.Second)
+		timeout := time.NewTimer(startWait)
 		defer timeout.Stop()
 		for !ready() {
 			select {
 			case err := <-done:
-				return nil, errors.Join(errors.New("manager exited before readiness"), err)
+				return nil, true, errors.Join(errors.New("manager exited before readiness"), err)
 			case <-ctx.Done():
 				stop()
 				<-done
-				return nil, ctx.Err()
+				return nil, false, ctx.Err()
 			case <-timeout.C:
 				stop()
 				<-done
-				return nil, errors.New("manager startup timed out")
+				return nil, true, errors.New("manager startup timed out")
 			case <-tick.C:
 			}
 		}
 		if err := promote(); err != nil {
 			stop()
 			<-done
-			return nil, err
+			return nil, false, err
 		}
 	}
 	if err := <-done; err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	var reload bool
 	if found, err := update.Load(filepath.Join(work, "reload.json"), &reload); found && reload && err == nil {
-		return nil, ErrReloadLauncher
+		return nil, false, ErrReloadLauncher
 	}
 	var next DevelopmentImage
 	found, err := update.Load(filepath.Join(work, "next.json"), &next)
 	if !found || err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return &next, next.check(dir)
+	return &next, false, next.check(dir)
 }

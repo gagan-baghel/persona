@@ -1,6 +1,6 @@
 // "Daily sync to your knowledge base" (lib/lark-sync.ts): which Feishu / Lark accounts Persona reads every day, through
 // which bot's app, and how each one is doing. Both Lark settings surfaces mount it after the "read Lark as you" section:
-// the legacy dialog (FeishuBot.tsx) and the integration page (integrations/FeishuBotSection.tsx). A hub without the sync
+// the Feishu integration detail (integrations/FeishuBotSection.tsx). A hub without the sync
 // (an older one, or one without the Lark module) sends no view, and the section draws nothing.
 //
 // Adding an account is two steps on this page, like the chat bot's own setup above it: (1) an app that may read as the

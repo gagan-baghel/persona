@@ -21,6 +21,13 @@ export interface HiddenAgentDirsState { rules: HiddenAgentDirRule[]; home?: stri
 /** The pattern as saved: trimmed, without trailing slashes, but never less than one character ("//" is "/", not blank). */
 const cleanPattern = (input: string) => input.trim().replace(/(.)\/+$/, "$1");
 
+function normalizeState(v: unknown): HiddenAgentDirsState {
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new TypeError("invalid response");
+  const obj = v as Partial<HiddenAgentDirsState>;
+  if (obj.rules != null && !Array.isArray(obj.rules)) throw new TypeError("invalid response");
+  return { rules: obj.rules ?? [], home: typeof obj.home === "string" ? obj.home : undefined };
+}
+
 /** Why a typed folder cannot be added ("" = it can): the server's rules, said before the round trip. */
 export function hiddenPatternError(input: string, rules: HiddenAgentDirRule[]): string {
   const p = cleanPattern(input);
@@ -48,15 +55,24 @@ export function HiddenAgentDirs() {
   // so its answer or rollback is dropped and it does not keep this view locked.
   const view = useRef(0);
   useEffect(() => {
-    if (!machine) return;
-    let dead = false;
+    setInput("");
+  }, [machine]);
+  useEffect(() => {
     view.current++;
     saving.current = false;
     setBusy(false);
     setState(null);
     setError("");
-    api<HiddenAgentDirsState>(endpoint).then((v) => { if (!dead) setState({ rules: v.rules ?? [], home: v.home }); }).catch((e) => { if (!dead) setError(errorText(e)); });
-    return () => { dead = true; };
+    if (!machine) return;
+    let dead = false;
+    api<HiddenAgentDirsState>(endpoint)
+      .then((v) => { if (!dead) setState(normalizeState(v)); })
+      .catch((e) => { if (!dead) setError(errorText(e)); });
+    return () => {
+      dead = true;
+      view.current++;
+      saving.current = false;
+    };
   }, [endpoint, machine, reload]);
   // Every save sends the whole list: a second one sent before the first lands would be built from the old list.
   const save = async (rules: HiddenAgentDirRule[]) => {
@@ -71,7 +87,7 @@ export function HiddenAgentDirs() {
     try {
       const v = await api<HiddenAgentDirsState>(endpoint, { method: "PUT", json: { rules } });
       if (!current()) return false;
-      setState({ rules: v.rules ?? [], home: v.home });
+      setState(normalizeState(v));
       return true;
     } catch (e) {
       if (!current()) return false;
@@ -82,9 +98,12 @@ export function HiddenAgentDirs() {
   };
   const typed = state ? hiddenPatternError(input, state.rules) : "";
   const add = async () => {
-    const pattern = cleanPattern(input);
+    const submitted = input;
+    const pattern = cleanPattern(submitted);
     if (!state || !pattern || typed || saving.current) return;
-    if (await save([...state.rules, { pattern, enabled: true, action }])) setInput("");
+    if (await save([...state.rules, { pattern, enabled: true, action }])) {
+      setInput((cur) => (cur === submitted ? "" : cur));
+    }
   };
   if (!machines.length) return null;
   return <Group title={t("hidden-agent-dirs.title")} footer={t("hidden-agent-dirs.footer")}>

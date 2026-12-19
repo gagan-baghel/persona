@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { cardState, focusedCard, focusedFirst, requestRoute } from "./card-focus";
+import { describe, expect, it, vi } from "vitest";
+import { cardState, focusedCard, focusedCardKey, focusedFirst, requestRoute } from "./card-focus";
 
 describe("card focus", () => {
   const cards = [{ id: "a" }, { id: "b" }, { id: "c" }];
@@ -11,10 +11,26 @@ describe("card focus", () => {
     expect(focusedFirst(cards, "gone")).toBe(cards);
     expect(focusedFirst(cards, undefined)).toBe(cards);
   });
-  it("reads the card only from the entry that carries it", () => {
-    expect(focusedCard(cardState("b"))).toBe("b");
+  it("reads the card only from the entry that carries it and issues distinct keys per click", () => {
+    const first = cardState("b");
+    const second = cardState("b");
+    expect(focusedCard(first)).toBe("b");
+    expect(focusedCardKey(first)).not.toBe(focusedCardKey(second));
+    expect(focusedCardKey({ card: "b" })).toBe("b");
     expect(focusedCard(null)).toBeUndefined();
+    expect(focusedCardKey(null)).toBeUndefined();
     expect(focusedCard({ overlay: "x" })).toBeUndefined();
+  });
+
+  it("advances cardSeq past a preserved history.state.cardSeq after a page reload", () => {
+    vi.stubGlobal("history", { state: { card: "b", cardSeq: 999 } });
+    try {
+      const next = cardState("b");
+      expect(next.cardSeq).toBe(1000);
+      expect(focusedCardKey(next)).not.toBe(focusedCardKey({ card: "b", cardSeq: 999 }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("opens a card where it is answered: its session, a child's parent, a worker's own link (its lead's Team, #5180)", () => {

@@ -7,7 +7,7 @@ final class HealthHomeUITests: XCTestCase {
 
     @MainActor private func launch(scheme: String = "light", largest: Bool = false,
                                    activity: String = "full", bottom: Bool = false, trends: String = "sample") throws -> XCUIApplication {
-        guard let hub = env["PERSONA_HEALTH_HUB"] else { throw XCTSkip("needs PERSONA_HEALTH_HUB pointing to a local mock") }
+        let hub = try UITestHub.url("PERSONA_HEALTH_HUB")
         continueAfterFailure = false
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
         let app = XCUIApplication()
@@ -21,8 +21,13 @@ final class HealthHomeUITests: XCTestCase {
         for label in ["Allow", "允许", "OK", "好"] where springboard.buttons[label].waitForExistence(timeout: 1) {
             springboard.buttons[label].tap()
         }
-        let ready = bottom ? "health-privacy" : "health-today"
-        XCTAssertTrue(app.descendants(matching: .any)[ready].waitForExistence(timeout: 20), app.debugDescription)
+        let ready = app.descendants(matching: .any)[bottom ? "health-privacy" : "health-today"]
+        // `-showHealthBottom` scrolls to the privacy note once, a moment after the page loads; on the longest layout
+        // (dark, the largest size, the trends and items still coming in) that once can stop short of it: the rest by hand.
+        if bottom, !ready.waitForExistence(timeout: 20) {
+            for _ in 0..<6 where !ready.exists { app.swipeUp() }
+        }
+        XCTAssertTrue(ready.waitForExistence(timeout: bottom ? 5 : 20), app.debugDescription)
         return app
     }
 
@@ -77,13 +82,17 @@ final class HealthHomeUITests: XCTestCase {
         app.terminate()
     }
 
-    /// The app caps interface text in its window; the system's accessibility category still decides the layout.
-    @MainActor func testAccessibilityWaterActionsUseFullWidth() throws {
+    /// The interface stops growing at xxxLarge (DESIGN_SYSTEM.md "Dynamic Type"): at the largest accessibility size the two
+    /// water actions keep their one row, as at the default size, and shrink their one-line titles instead of stacking
+    /// (`HealthTodaySection.waterActions`).
+    @MainActor func testLargestTextKeepsTheWaterActionsOnOneRow() throws {
         for scheme in ["light", "dark"] {
             let app = try launch(scheme: scheme, largest: true)
             let first = app.buttons["health-log-water"], second = app.buttons["health-log-water-amount"]
-            XCTAssertGreaterThan(second.frame.minY, first.frame.maxY, "accessibility sizes stack the two water actions")
+            XCTAssertEqual(first.frame.minY, second.frame.minY, accuracy: 1, "the two water actions share a row at the largest size")
+            XCTAssertEqual(first.frame.height, second.frame.height, accuracy: 1)
             XCTAssertEqual(first.frame.width, second.frame.width, accuracy: 1)
+            XCTAssertLessThanOrEqual(first.frame.maxX, second.frame.minX + 1, "the two water actions overlap")
             XCTAssertFalse(first.label.contains("\n"))
             XCTAssertFalse(second.label.contains("\n"))
             try shot(app, "health-top-\(scheme)-largest")
@@ -92,6 +101,8 @@ final class HealthHomeUITests: XCTestCase {
     }
 
     @MainActor func testOldHubShowsUpdateHint() throws {
+        // hub-undeclared: PERSONA_HEALTH_OLD_HUB no scripts/mock switch makes a hub without health_intake
+        // (MOCK_HEALTH_ITEMS=off still shows today), so the nightly UI run leaves this test out.
         guard let hub = env["PERSONA_HEALTH_OLD_HUB"] else { throw XCTSkip("needs a local mock without health_intake") }
         let app = XCUIApplication()
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
@@ -123,7 +134,11 @@ final class HealthHomeUITests: XCTestCase {
             if button == "health-log-water-amount" { try shot(app, "health-water-amount") }
             let submit = alert.buttons["记录"]
             XCTAssertTrue(submit.isEnabled)
+            // Typing raised the keyboard and the alert slides up with it: tapped while it moves, the tap missed the button
+            // and the alert stayed (docs/lessons/testing.md). Tapped once it stands still, and it has to close.
+            submit.waitUntilStill()
             submit.tap()
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 5), "the \(unit) alert stayed after Log")
             expectation(for: NSPredicate { _, _ in (ring.value as? String) != before }, evaluatedWith: nil)
             waitForExpectations(timeout: 10)
             let undo = app.buttons["toast-action"]

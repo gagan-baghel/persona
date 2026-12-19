@@ -35,6 +35,7 @@ import persona.core.domain.rewind.BranchView
 import persona.core.domain.rewind.BranchViewState
 import persona.core.domain.rewind.EditBlockReason
 import persona.core.domain.rewind.Rewind
+import persona.core.domain.rewind.RewindConfirmNotice
 import persona.core.domain.rewind.RewindEligibility
 import persona.core.domain.rewind.SelectedBranch
 
@@ -121,10 +122,9 @@ internal class InPlaceEditController(
     }
 
     /** Opens the inline bubble editor on [target], leaving any unsent bottom-composer draft untouched. */
-    fun begin(target: MessageTarget, hasImages: Boolean) {
+    fun begin(target: MessageTarget, hasImages: Boolean, assistant: Boolean = currentSession()?.assistant == true) {
         if (active?.phase is InPlaceEditPhase.Updating) return
         val items = currentItems()
-        val session = currentSession()
         completedOverlay = null
         active = InPlaceEditSession(
             itemId = target.id,
@@ -134,7 +134,7 @@ internal class InPlaceEditController(
             startedHistory = currentHistory(),
             laterTurns = Rewind.laterTurnsAfter(items, target.id),
             hasItemsAfter = Rewind.hasItemsAfter(items, target.id),
-            assistant = session?.assistant == true,
+            assistant = assistant,
         )
     }
 
@@ -163,7 +163,7 @@ internal class InPlaceEditController(
         if (overlay != null) {
             val historyMoved = overlay.historyAtSend != null && history != null && history != overlay.historyAtSend
             val itemGone = items.none { it.id == overlay.itemId }
-            val textMatched = items.any { it.role == "user" && it.text?.trim() == overlay.text.trim() && it.id != overlay.itemId }
+            val textMatched = items.any { !it.withdrawn && it.role == "user" && it.text?.trim() == overlay.text.trim() && it.id != overlay.itemId }
             if (historyMoved || itemGone || textMatched) {
                 completedOverlay = null
             }
@@ -253,7 +253,7 @@ internal class InPlaceEditController(
 
             // Legacy terminal Claude (without explicit capabilities.rewind) needs a brief settle window and clear_draft
             // fallback when the node could not clear Claude's own input box.
-            val legacyTerminalClaude = !session.assistant && session.capabilities?.rewind != true
+            val legacyTerminalClaude = !updatingSession.assistant && session.capabilities?.rewind != true
             val clearDraft = if (legacyTerminalClaude && !rewindResult.inputCleared) target.prompt else null
             if (legacyTerminalClaude && legacyClaudeDelayMillis > 0L) {
                 delay(legacyClaudeDelayMillis)
@@ -503,6 +503,8 @@ internal fun rememberChatPageFeedAndBranches(
     snapshot: persona.core.contracts.api.ChatSnapshot,
     readOnly: Boolean,
     localSending: Boolean,
+    localQueued: Boolean,
+    assistant: Boolean,
     composer: ChatComposerState,
     res: Resources,
     scope: CoroutineScope,
@@ -520,6 +522,8 @@ internal fun rememberChatPageFeedAndBranches(
         taskCards = taskFeeds.cards,
         readOnly = readOnly,
         localSending = localSending,
+        localQueued = localQueued,
+        assistant = assistant,
         composer = composer,
         res = res,
         scope = scope,
@@ -539,6 +543,8 @@ internal fun rememberChatPageRewindEdit(
     taskCards: Map<String, List<persona.core.contracts.AssistantTaskCard>> = emptyMap(),
     readOnly: Boolean,
     localSending: Boolean,
+    localQueued: Boolean,
+    assistant: Boolean,
     composer: ChatComposerState,
     res: Resources,
     scope: CoroutineScope,
@@ -591,6 +597,7 @@ internal fun rememberChatPageRewindEdit(
             items = branchView.visibleItems,
             liveText = if (branchView.viewingHistory) emptyMap() else snapshot.liveText,
             streamingItemIds = if (branchView.viewingHistory) emptySet() else snapshot.streamingItemIds,
+            canonicalItemIds = if (branchView.viewingHistory) emptyMap() else snapshot.canonicalItemIds,
             hasOlder = if (branchView.viewingHistory) false else snapshot.hasOlder,
         )
     }
@@ -599,6 +606,8 @@ internal fun rememberChatPageRewindEdit(
         snapshot.items,
         readOnly,
         localSending,
+        localQueued,
+        assistant,
         branchView.viewingHistory,
         actionsService != null,
     ) {
@@ -621,6 +630,8 @@ internal fun rememberChatPageRewindEdit(
                     item = item,
                     readOnly = readOnly,
                     localSending = localSending,
+                    localQueued = localQueued,
+                    assistant = assistant,
                     hasImages = target.hasImages,
                     imageOnly = target.imageOnly,
                 )
@@ -642,7 +653,9 @@ internal fun rememberChatPageRewindEdit(
             val eligibility = eligibilityOf(target)
             when {
                 eligibility == null -> composer.edit(target.editText)
-                eligibility.canEditInPlace -> inPlaceEdit.begin(target, hasImages = target.hasImages)
+                eligibility.canEditInPlace -> inPlaceEdit.begin(
+                    target, hasImages = target.hasImages, assistant = eligibility.confirmNotice == RewindConfirmNotice.AssistantBaseline,
+                )
                 eligibility.isEditAsNew -> composer.edit(target.editText)
                 else -> Unit
             }

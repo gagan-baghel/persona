@@ -4,10 +4,10 @@ import { credentialOwner, errorText, getToken, subscribeCredentialOwner } from "
 import { getExtensionMarketSettings, setExtensionMarketSettings, validMirrorURL, type ExtensionMarketSettings } from "../../lib/extension-market-settings";
 import { Button, Loading } from "../../ui/atoms";
 import { ConfigurationManager } from "./ConfigurationManager";
-import { Group, Row, settingsInputClass } from "./SettingsParts";
+import { Group, Row, settingsInputClass, SettingMetaBadge } from "./SettingsParts";
 
-/** Independent of the hub's updater: older hubs and failed update reads must not hide download settings. */
-export function ExtensionDownloadMirrors() {
+/** The market and its mirrors use the same assistant, including when a link names another assistant. */
+export function ExtensionDownloadMirrors({ manager }: { manager?: string }) {
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   const storageVersion = useRef(0);
   const [storageGeneration, setStorageGeneration] = useState(0);
@@ -22,7 +22,7 @@ export function ExtensionDownloadMirrors() {
     return () => window.removeEventListener("storage", storage);
   }, []);
   const isStorageGenerationCurrent = useCallback(() => storageVersion.current === storageGeneration, [storageGeneration]);
-  return <ConfigurationManager pick title={t("settings-hubsettings.mirror_manager")} rowLabel={t("settings-hubsettings.mirror_manager_row")} hint={t("settings-hubsettings.mirror_manager_hint")} hideSingle>
+  return <ConfigurationManager manager={manager}>
     {(manager) => <MirrorEditor key={`${owner}/${manager}/${storageGeneration}`} manager={manager} owner={owner} isStorageGenerationCurrent={isStorageGenerationCurrent} />}
   </ConfigurationManager>;
 }
@@ -99,7 +99,7 @@ function MirrorEditor({ manager, owner, isStorageGenerationCurrent }: { manager:
   const dirty = !!saved && !!value && (value.registry_mirror !== saved.registry_mirror || value.catalog_mirror !== saved.catalog_mirror);
   const disabled = loading || saving || !saved || !!readError;
 
-  return <Group anchor="mirrors" title={t("settings-hubsettings.mirrors")} footer={t("settings-hubsettings.mirror_security")}>
+  return <Group anchor="mirrors" title={t("settings-hubsettings.mirrors")} right={<SettingMetaBadge kind="assistant" />} footer={t("settings-hubsettings.mirror_security")}>
     <p className="px-4 py-3 text-[12.5px] leading-relaxed text-ink-3">{t("settings-hubsettings.mirror_scope")}</p>
     {loading && <Loading />}
     {readError && <div className="flex items-center gap-3 px-4 py-3">

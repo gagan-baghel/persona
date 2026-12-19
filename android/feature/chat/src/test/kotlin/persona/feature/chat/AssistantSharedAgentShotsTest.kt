@@ -106,8 +106,8 @@ class AssistantSharedAgentShotsTest {
                 PersonaTheme(style = style, darkTheme = dark, reduceMotion = true) {
                     Column(Modifier.width(400.dp).background(PersonaTheme.palette.background).testTag("shared-agent-trays")) {
                         val host = AssistantTaskHost(tasks, "main", sessions, { it }, {}, { throw it }, {}, pending = listOf(request))
-                        AssistantTrays(host, tray, listOf(request), emptyList(), emptyList(), { 400.dp }, busy = false, enabled = true,
-                            onApprove = { batch -> approved += batch.map { it.first.id } }, onReview = {}, onSend = {}, onSchedule = {})
+                        AssistantTrays(host, tray, listOf(request), emptyList(), { 400.dp }, busy = false, enabled = true,
+                            onApprove = { batch -> approved += batch.map { it.first.id } }, onReview = {}, onSend = {})
                     }
                 }
             }
@@ -142,7 +142,7 @@ class AssistantSharedAgentShotsTest {
         rule.onNodeWithTag("assistant-needs-task-release").assertDoesNotExist()
         // Its own review still needs the owner, with no duplicate Agent approval.
         sessions = listOf(shared)
-        api.rows = todos.map { if (it.id == "tests") it.copy(supervision = Supervision(state = "pending_review")) else it }
+        api.rows = todos.map { if (it.id == "tests") it.copy(supervision = Supervision(state = "user_check")) else it }
         tasks.reloadTodos(); settle()
         badge("needs", 2); badge("running", 1)
         rule.onNodeWithTag("assistant-review-todo:tests").assertIsDisplayed()
@@ -187,8 +187,8 @@ class AssistantSharedAgentShotsTest {
             CompositionLocalProvider(LocalConfiguration provides configuration) {
                 PersonaTheme(style = style, darkTheme = dark, reduceMotion = true) {
                     Column(Modifier.width(400.dp).background(PersonaTheme.palette.background).testTag("shared-agent-trays")) {
-                        AssistantTrays(host, tray, emptyList(), emptyList(), emptyList(), { 400.dp }, busy = false, enabled = true,
-                            onApprove = {}, onReview = {}, onSend = {}, onSchedule = {})
+                        AssistantTrays(host, tray, emptyList(), emptyList(), { 400.dp }, busy = false, enabled = true,
+                            onApprove = {}, onReview = {}, onSend = {})
                     }
                 }
             }

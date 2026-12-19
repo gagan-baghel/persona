@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "schedule_tags_all",
+      "value": "全部任务"
+    },
+    {
+      "name": "schedule_tag_input",
+      "value": "输入标签"
+    },
+    {
+      "name": "schedule_tag_add",
+      "value": "添加标签"
+    },
+    {
+      "name": "schedule_tags_too_many",
+      "value": "每个任务最多添加 16 个标签。"
+    },
+    {
+      "name": "schedule_tag_too_long",
+      "value": "每个标签最多 64 个字符。"
+    },
+    {
+      "name": "schedule_tags_changed",
+      "value": "编辑期间标签已更改。请重新打开任务，查看最新标签。"
+    }
+  ]
+}

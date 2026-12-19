@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -14,38 +15,16 @@ const FeedKindBrief = "brief"
 // Ports is the bundle of narrow core ports the host hands to loaded modules through Host.
 // Each field is as narrow as its callers need and may be nil when the host is created without runtime services.
 type Ports struct {
-	Tasks    TaskPort
-	Todos    TodoPort
-	Inbox    InboxPort
-	Later    LaterPort
-	Schedule SchedulePort
-	Feed     FeedPort
-	Delivery DeliveryPort
-	DayRecap DayRecapPort
-	Prompts  PromptPort
-	// WeeklyReview is the weekly-review module's (weekly_review.go).
-	WeeklyReview WeeklyReviewPort
+	Tasks   TaskPort
+	Todos   TodoPort
+	Prompts PromptPort
+	// OwnerUtterances is the queue of the owner's own words and its triage (owner_utterances.go).
+	OwnerUtterances OwnerUtterancePort
 }
 
-// TaskPort reads task/board/direction/metric state and weekly setup suggestions from the core.
+// TaskPort reports whether the workspace has a live inventory.
 type TaskPort interface {
-	BotLang(ctx context.Context) string
-	WebBase(ctx context.Context) string
-	Location(ctx context.Context) *time.Location
 	FleetReady() bool
-	FeishuPushesOn(ctx context.Context) bool
-	BoardRows(ctx context.Context, lang, web string, now time.Time) []BriefBoardRow
-	AskCopy(todoID, lang string) (BriefAsk, bool)
-	TodayFinished(ctx context.Context, since time.Time, loc *time.Location) []BriefDone
-	TodayFailures(ctx context.Context, since time.Time, loc *time.Location) ([]BriefFailure, int)
-	NorthStar(ctx context.Context, now time.Time, loc *time.Location, lang string) BriefNorthStar
-	Confirmations(ctx context.Context, now time.Time, loc *time.Location, lang string) BriefConfirmations
-	Leaders(ctx context.Context, now time.Time) []BriefLeader
-	Directions(ctx context.Context, now time.Time, lang, web string) ([]BriefDirection, []BriefDisabledRoutine)
-	Captures(ctx context.Context, lang string, since time.Time) []string
-	TaskBriefDigest(ctx context.Context, now time.Time, loc *time.Location, markTold bool) (open, done []BriefTask)
-	SetupFor(ctx context.Context, now time.Time, loc *time.Location, lang, web string) *BriefSetup
-	SetupTold(setup *BriefSetup, at time.Time)
 }
 
 // TodoPort is the module boundary of the shared to-do ledger.
@@ -53,53 +32,13 @@ type TodoPort interface {
 	// InventoryLoaded reports whether the manager has loaded its to-dos, including an empty inventory.
 	InventoryLoaded() bool
 	Personal() PersonalTodoPort
-	OpenProgressTodos(ctx context.Context) []BriefTodoProgress
+	WorkspaceBoard(ctx context.Context, query WorkspaceBoardQuery) (*WorkspaceBoard, error)
+	// WorkspaceHistory reports whether the module can issue a cursor from the last row of the page.
+	WorkspaceHistory(ctx context.Context, query WorkspaceHistoryQuery) (page WorkspaceHistoryPage, more bool, err error)
+	WorkspaceConfig() WorkspaceConfigPort
+	WorkspaceOrchestration() WorkspaceOrchestrationPort
+	WorkspaceGovernance() WorkspaceGovernancePort
 	TodoTitle(id string) (string, bool)
-	StalePRFollowups(ctx context.Context, at time.Time, lang string) []BriefPRFollowup
-	DeferredSupervision(ctx context.Context, at time.Time) []BriefDeferredSupervision
-	SupervisionBriefed(ctx context.Context, ids []string, at time.Time)
-}
-
-// InboxPort reads open follow-up Inbox signals for the model-only briefing sections.
-type InboxPort interface {
-	FollowingSignals(ctx context.Context) []BriefInboxSignal
-}
-
-// LaterPort reads deferred questions and marks a question handled when its button is pressed.
-type LaterPort interface {
-	Handle(ctx context.Context, id string) (bool, error)
-	Rows(ctx context.Context, lang, web string, now time.Time, limit int) ([]BriefBoardRow, int)
-}
-
-// DayRecapPort reads today's all-day recordings and recaps for the evening routine.
-type DayRecapPort interface {
-	TodaysRecordings(ctx context.Context, now time.Time, loc *time.Location) []BriefDayRecording
-}
-
-// SchedulePort exposes narrow schedule checks, fallback receipt persistence and retry scheduling.
-type SchedulePort interface {
-	// MorningFactsDue says whether the morning routine with facts on is enabled, daily, has a valid HH:MM time and
-	// runs on weekday (1 = Monday … 7 = Sunday).
-	MorningFactsDue(ctx context.Context, weekday int) bool
-	// ClaimFallbackReceipt persists key before any fallback channel sends; false when already claimed or persistence fails.
-	ClaimFallbackReceipt(ctx context.Context, key string) bool
-	// ResolveFallbackTarget resolves the conversation and device for a pre-delivery fallback.
-	ResolveFallbackTarget(ctx context.Context, task BriefTaskInfo, run BriefScheduleRun) (sessionID, machineID, machineName string, ok bool)
-	// RetryNotStarted schedules the automatic one-shot retry for a failed Facts/Report routine start.
-	RetryNotStarted(taskID string, failed BriefScheduleRun)
-}
-
-// FeedPort writes feed items into an assistant conversation.
-type FeedPort interface {
-	Append(ctx context.Context, session, kind, ref string, body any) error
-	AppendOnce(ctx context.Context, id, session, kind, ref string, body any) error
-}
-
-// DeliveryPort posts briefing mirrors, delivers fallbacks and notifies acceptance holds when a briefing reaches the owner.
-type DeliveryPort interface {
-	PostMirror(ctx context.Context, to assistantwire.LarkMirror, lang string, cards []*assistantwire.BotCard, fallbacks []string, key string, sent func())
-	SendFallback(ctx context.Context, req BriefFallbackSend)
-	MarkListed(f *BriefSnapshot)
 }
 
 // BriefCardPage pairs a physical card with its own plain-text substitute.
@@ -108,50 +47,10 @@ type BriefCardPage struct {
 	Fallback string
 }
 
-// PromptPort renders briefing prompts, counts runes, formats board rows and stages, strips context tags and translates i18n keys.
+// PromptPort supplies tool definitions and localized text.
 type PromptPort interface {
-	RenderBriefFacts(BriefFacts) string
-	RenderNorthStarFacts(lines []string) string
-	BriefDayRunes(day *BriefDay) int
-	BoardRowMarkdown(lang string, n int, row BriefBoardRow) string
-	OpenStageBar(lang, stage string) string
-	BoardRowPlain(lang string, n int, row BriefBoardRow) string
+	ToolPrompt(name string) (description string, schema ToolSchema)
 	Translate(lang, key string, args map[string]any) string
-	StripContext(text string) string
-}
-
-// ScheduleFactsRunner is the briefing module's runtime lifecycle for scheduled routines with facts or reports.
-type ScheduleFactsRunner interface {
-	// RenderCards builds the delivery pages, complete plain notification and IDs with visible Accept buttons.
-	RenderCards(f *BriefSnapshot, label, answer, header, openLabel, openURL string) ([]BriefCardPage, string, []string)
-	// PostMirror sends rendered pages through DeliveryPort, preserving their order, fallbacks, key and completion callback.
-	PostMirror(ctx context.Context, to assistantwire.LarkMirror, lang string, pages []BriefCardPage, key string, sent func())
-	Start(ctx context.Context, task BriefTaskInfo, now time.Time) string
-	StartReport(ctx context.Context, task BriefTaskInfo, now time.Time) string
-	Sent(BriefScheduleRun)
-	HasSession(session string) bool
-	IsFailure(session, asked string, cut bool) bool
-	Claim(session, asked, turn string, cut bool) (run *BriefRun, claimed bool)
-	Push(session, lang string, report bool) string
-	Reached(session string)
-	Fallback(ctx context.Context, run BriefScheduleRun, task BriefTaskInfo, device BriefDevice)
-	NotStarted(ctx context.Context, task BriefTaskInfo, failed BriefScheduleRun, retry bool)
-	Grace(ctx context.Context, local time.Time, start int) int
-
-	// Pure/point-in-time helpers exposed for core card rendering and integration tests.
-	FactsAt(ctx context.Context, now time.Time, self string) *BriefSnapshot
-	ModelText(f *BriefSnapshot) string
-	CountsIn(f *BriefSnapshot, lang string) string
-	Body(f *BriefSnapshot, title string) BriefBody
-	Day(ctx context.Context, now time.Time, loc *time.Location) *BriefDay
-	Following(items []BriefInboxSignal, now time.Time, loc *time.Location) (waiting, due []BriefFollow)
-	BoundDay(d *BriefDay)
-
-	// Retained-run inspection and test hooks (thread-safe).
-	SessionRun(session string) *BriefRun
-	SetSessionRun(session string, run *BriefRun)
-	SetTaskRun(taskID string, run *BriefRun)
-	TaskRunCount() int
 }
 
 // ---- Neutral briefing prompt types (aliased by internal/prompts/assistant.go) ----
@@ -159,6 +58,8 @@ type ScheduleFactsRunner interface {
 // BriefFacts are the facts of a morning or evening routine's run, as the model is given them (assistant/routine_facts):
 // the lines are ready to read; the totals count more than the lines when the lists were cut.
 type BriefFacts struct {
+	Language                   string
+	TopicProgress              []string
 	DeferredSupervisionHeading string
 	DeferredSupervision        []string
 
@@ -245,6 +146,8 @@ type BriefCriterion struct{ Criterion, State, Change string }
 
 // BriefLeader is one direction in the briefing's facts.
 type BriefLeader struct {
+	ID                       wireids.ConversationID
+	SpaceSlug                string
 	Name                     string
 	Open, Waiting, Stuck     int
 	Reached, Doing, NeedsYou string
@@ -264,6 +167,7 @@ type BriefLeader struct {
 
 // BriefDirection is one direction's open-work count and deterministic wait rows.
 type BriefDirection struct {
+	Scope, SpaceSlug           string
 	ID, Name, Link             string
 	Owner                      bool
 	Open, Active, Undispatched int
@@ -323,6 +227,7 @@ type BriefBoardRow struct {
 
 // BriefAsk is the briefing's read-only view of an acceptance ask for a to-do.
 type BriefAsk struct {
+	Links         []proto.TodoCardLink
 	Changed       string
 	Conclusion    bool
 	Outcome       string
@@ -374,6 +279,7 @@ type BriefNorthStar struct {
 	Attempts               int      `json:"attempts"`
 	OK                     int      `json:"ok"`
 	HasStore               bool     `json:"-"`
+	Attention              bool     `json:"-"` // unreadable metrics or meaningful annotations outside the headline counts
 }
 
 // BriefConfirmationCount matches db.ConfirmationCount on the wire.
@@ -512,7 +418,11 @@ type BriefDeferredSupervision struct {
 
 // BriefSnapshot is what one run of a routine with facts on says, as it was when the run started.
 type BriefSnapshot struct {
-	DeferredSupervision []BriefDeferredSupervision
+	SummarySections         []string
+	WaitingRows, AcceptRows int
+	TopicProgress           []assistantwire.ConversationTopicProgress
+	DeferredSupervision     []BriefDeferredSupervision
+	SourceSync              []string
 
 	Contributions     []RoutineContribution
 	At                time.Time
@@ -547,6 +457,9 @@ type BriefSnapshot struct {
 	Day               *BriefDay
 	Setup             *BriefSetup
 	Captures          []string
+	// Overview is the server-owned read-only digest for the card renderer; nil when unavailable.
+	Overview       *assistantwire.OverviewDigest
+	OverviewCharts bool
 }
 
 // BriefRun is one retained routine snapshot, kept until its turn is mirrored and pushed.
@@ -600,11 +513,12 @@ type BriefFallbackSend struct {
 	Facts  *BriefSnapshot
 }
 
-// ---- Wire JSON payload of a `brief` chat feed item (byte-identical to historical briefBody) ----
+// ---- Wire JSON payload of a `brief` chat feed item (existing fields retain their historical encoding) ----
 
 // BriefBody is a `brief` item's JSON body.
 type BriefBody struct {
-	DeferredSupervision []BriefDeferredSupervision `json:"deferred_supervision,omitempty"`
+	TopicProgress       []assistantwire.ConversationTopicProgress `json:"topic_progress,omitempty"`
+	DeferredSupervision []BriefDeferredSupervision                `json:"deferred_supervision,omitempty"`
 
 	Contributions    []RoutineContribution  `json:"contributions,omitempty"`
 	NorthStar        BriefBodyNorthStar     `json:"north_star"`
@@ -658,7 +572,8 @@ type BriefBodyRow struct {
 	MachineID string    `json:"machine_id,omitempty"`
 	SessionID string    `json:"session_id,omitempty"`
 
-	EvidenceLink string `json:"evidence_link,omitempty"`
+	EvidenceLink string               `json:"evidence_link,omitempty"`
+	Links        []proto.TodoCardLink `json:"links,omitempty"`
 }
 
 // BriefBodyDone is a task closed in the window in a `brief` item.

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -29,10 +30,12 @@ type taskReviewDismissal struct {
 type taskReviewDismissalBook struct {
 	// actions serializes dismiss/Undo/accept for one task, including its network send.
 	// Take it before accept.mu or todos.mu. Never hold mu while acquiring those locks.
-	actions cardLocks
-	mu      sync.Mutex // only load, map reads and persistence; never a network send
-	loaded  bool
-	byTodo  map[string]taskReviewDismissal
+	actions     cardLocks
+	mu          sync.Mutex // only load, map reads and persistence; never a network send
+	loaded      bool
+	byTodo      map[string]taskReviewDismissal
+	laterLoaded bool
+	laterByTodo map[string]assistantwire.TodoDecisionLater
 }
 
 func currentDecisionReview(t Todo) *decisionReview {
@@ -130,6 +133,10 @@ func (s *Service) listDecisionReviews(ctx context.Context, list []listedTodo) er
 	if err := s.loadTaskReviewDismissalsLocked(ctx); err != nil {
 		return err
 	}
+	if err := s.loadDecisionLatersLocked(ctx); err != nil {
+		return err
+	}
+	now := s.todoViewNow()
 	for i := range list {
 		r := currentDecisionReview(list[i].Todo)
 		if r != nil {
@@ -137,6 +144,9 @@ func (s *Service) listDecisionReviews(ctx context.Context, list []listedTodo) er
 				r.DismissalID = d.DismissalID
 			}
 			list[i].DecisionReview = r
+		}
+		if later := b.laterByTodo[list[i].ID]; later.LaterUntil.After(now) && later.RoundAt.Equal(decisionLaterRound(list[i])) {
+			list[i].DecisionLater = &later
 		}
 	}
 	return nil
@@ -222,8 +232,8 @@ func (s *Service) changeDecisionDismissalLocked(ctx context.Context, id string, 
 }
 
 func (s *Service) taskReviewDismissalRoutes() {
-	register := func(path string, undo bool) {
-		s.handle("POST /api/v1/todos/{id}/"+path, func(w http.ResponseWriter, r *http.Request) {
+	register := func(path, task string, undo bool) {
+		s.handleTodoAndTask("POST /api/v1/todos/{id}/"+path, task, func(w http.ResponseWriter, r *http.Request) {
 			if !fullRole(r) {
 				apierr.Write(w, http.StatusForbidden, i18n.ErrEnglish("http-status.forbidden"))
 				return
@@ -240,6 +250,10 @@ func (s *Service) taskReviewDismissalRoutes() {
 				apierr.Write(w, http.StatusBadRequest, i18n.ErrEnglish("assistant-tasks.decision_review_fields"))
 				return
 			}
+			var preHash string
+			if !undo {
+				preHash, _ = s.secondOpinionDecisionSnapshot(r.Context(), r.PathValue("id"))
+			}
 			state, err := s.changeDecisionDismissal(r.Context(), r.PathValue("id"), at, in.DismissalID, undo)
 			if err != nil {
 				status := http.StatusConflict
@@ -249,10 +263,13 @@ func (s *Service) taskReviewDismissalRoutes() {
 				apierr.Write(w, status, err)
 				return
 			}
+			if !undo {
+				s.recordSecondOpinionDecisionOutcome(r.Context(), r.PathValue("id"), assistantwire.SecondOpinionActionRejected, preHash)
+			}
 			s.askChanged(r.Context())
 			apierr.WriteJSON(w, state)
 		})
 	}
-	register("decision-dismiss", false)
-	register("decision-undo-dismiss", true)
+	register("decision-dismiss", assistantwire.RouteTaskDecisionDismiss, false)
+	register("decision-undo-dismiss", assistantwire.RouteTaskDecisionUndoDismiss, true)
 }

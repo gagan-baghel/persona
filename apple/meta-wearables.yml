@@ -9,9 +9,23 @@
 packages:
   MWDAT:
     url: https://github.com/facebook/meta-wearables-dat-ios
-    exactVersion: 1.0.1 # pinned: a new SDK release is taken on purpose, not by the next package resolve
+    exactVersion: 1.1.0 # pinned: a new SDK release is taken on purpose, not by the next package resolve
 targets:
   Persona:
+    # Changing the package graph alone can leave an incremental build using the previous
+    # canImport result. Tie the app's Swift compilation to the same opt-in as its SDK.
+    settings:
+      base:
+        OTHER_SWIFT_FLAGS: "$(inherited) -DPERSONA_META_WEARABLES"
+    # The SDK streams the camera over the glasses' Wi-Fi hotspot: Meta's iOS guide and CameraAccess sample sign the app
+    # with HotspotConfiguration and Wi-Fi information. Signed into the generated opt-in copy (scripts/persona_config.py
+    # app_entitlements writes the same keys), so the tracked Persona.entitlements is not rewritten; the App ID needs
+    # HOT_SPOT and ACCESS_WIFI_INFORMATION first (scripts/release/asc_signing.py adds them with the switch on).
+    entitlements:
+      path: PersonaOptIn.entitlements
+      properties:
+        com.apple.developer.networking.HotspotConfiguration: true
+        com.apple.developer.networking.wifi-info: true
     dependencies:
       - package: MWDAT
         product: MWDATCore
@@ -26,8 +40,9 @@ targets:
         script: |
           plist="$TARGET_BUILD_DIR/$INFOPLIST_PATH"
           plutil -type MWDAT "$plist" >/dev/null 2>&1 || plutil -insert MWDAT -dictionary "$plist"
-          # The URL the Meta AI app calls back to; CFBundleURLSchemes in project.yml already registers persona://.
-          plutil -replace MWDAT.AppLinkURLScheme -string "persona://" "$plist"
+          # The URL the Meta AI app calls back to (config.json app.meta_wearables.callback_url): persona://, which
+          # CFBundleURLSchemes in project.yml registers, or a release channel's https Universal Link.
+          plutil -replace MWDAT.AppLinkURLScheme -string "${PERSONA_META_CALLBACK_URL:-persona://}" "$plist"
           plutil -replace MWDAT.MetaAppID -string "$PERSONA_META_APP_ID" "$plist"
           plutil -replace MWDAT.ClientToken -string "$PERSONA_META_CLIENT_TOKEN" "$plist"
           plutil -replace MWDAT.TeamID -string "$DEVELOPMENT_TEAM" "$plist"

@@ -23,6 +23,7 @@
   "tile_on": "オン",
   "control_range": "{title}（{min}–{max}{unit}）",
   "closing_price": "終値",
+  "chart_no_data": "表示できるデータがありません",
   "field_detail": "{label}（{detail}）",
   "comma_separated": "{label}（複数はカンマ区切り）",
   "image_newer": "画像：{alt}（新しいバージョンのアプリで表示してください）",

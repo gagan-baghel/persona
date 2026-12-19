@@ -1,4 +1,4 @@
-use persona_core::sort::{project, Input};
+use persona_core::sort::{Input, project};
 use serde_json::json;
 
 #[test]
@@ -16,11 +16,28 @@ fn unread_filter_respects_opt_in_hide_agent_introduced() {
             "settings": {"grouping": "state", "quick": quick, "include_filter_counts": true, "hide_agent_introduced_unread": hide}
         })).expect("input")
     };
-    let (off, on, needs) = (project(&make("unread", false)), project(&make("unread", true)), project(&make("needsYou", true)));
+    let (off, on, needs) = (
+        project(&make("unread", false)),
+        project(&make("unread", true)),
+        project(&make("needsYou", true)),
+    );
     let (fc_off, fc_on) = (off.filter_counts.unwrap(), on.filter_counts.unwrap());
-    assert_eq!((fc_off.unread, fc_off.agent_introduced_unread, off.counts.unread - off.counts.agent_introduced_unread), (2, 1, on.counts.unread));
+    assert_eq!(
+        (
+            fc_off.unread,
+            fc_off.agent_introduced_unread,
+            off.counts.unread - off.counts.agent_introduced_unread
+        ),
+        (2, 1, on.counts.unread)
+    );
     assert_eq!(off.unread_shown, ["m1/u1", "m1/a1"]);
-    assert_eq!((fc_on.unread, fc_on.agent_introduced_unread, fc_on.needs_you), (1, 1, 1));
+    assert_eq!(
+        (fc_on.unread, fc_on.agent_introduced_unread, fc_on.needs_you),
+        (1, 1, 1)
+    );
     assert_eq!(on.unread_shown, ["m1/u1"]);
-    assert_eq!(needs.groups.iter().flat_map(|g| g.rows.iter()).collect::<Vec<_>>(), vec!["m1/a2"]);
+    assert_eq!(
+        needs.groups.iter().flat_map(|g| g.rows.iter()).collect::<Vec<_>>(),
+        vec!["m1/a2"]
+    );
 }

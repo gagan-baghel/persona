@@ -62,6 +62,7 @@ node <Persona repository>/integrations/dsh/companion.mjs --dsh <DSH installation
 - Use DSH's own session storage (`@deepseek-ai/dsh-session-persistence-jsonl`, loaded from the DSH given by `--dsh`) **read-only** to list recent sessions in `$DSH_HOME/sessions`
   (the same 7-day / 80-session limits as the plugin, excluding subagents and archived sessions), taking title and last line from DSH's projection cache and marking all `offline`. Pagination reads session logs with the same mapping (`map.js`)
   and `history` as the plugin, so the phone shows the same chat before and after takeover. It writes nothing in `DSH_HOME` (`storages/*.json` lacks cross-process locking; a second writer would corrupt it).
+- **Session history (`caps.history`, #24036)**: the companion's `dsh-files` runtime implements `listHistory` over the same read-only persistence inventory without the recent-list window, so `sessions.history` can page older DSH sessions; subagents and parent sessions stay excluded. Unlike `listSessions`, the history window **includes** the ids in `workspace.json.global.archivedSessionIds` and marks each row `archived: true`, so archived DSH conversations stay reachable through history and the hub's history-read grant; the live list keeps hiding them. Real file/header timestamps are preserved, and a failed disk enumeration answers `complete: false`.
 - While connected, the plugin also lists those sessions; node prefers the running one (`prefer_running`), relegating companion rows to the fallback.
 - **Send to an offline session**: the companion runs `--wake` once (the configured way to start DSH on this computer, such as `launchctl kickstart gui/<uid>/<service-name>` or `systemctl --user start <service>`;
   the command should return quickly and is not repeated within a minute), then **hands the message back** to node (`handover`). Node waits for the plugin to list that session as running, or asks the plugin whether it has it, then hands the message to the plugin to send,
@@ -205,7 +206,7 @@ Offline sessions listed by the companion (when DSH is not running) omit subagent
 
 ## Verification
 
-- `go test ./internal/node -run 'TestRuntime|TestPollAgentsPublishesWithoutHerdr|TestLauncherModelsKnowsRuntimeLaunchers'`, `./internal/assistant -run TestRuntimeLauncherKeepsItsSource`
+- `go test ./internal/node -run 'TestRuntime|TestPollAgentsPublishesWithoutHerdr|TestLauncherModelsKnowsRuntimeLaunchers'`, `./internal/assistant/models -run TestRuntimeLauncherKeepsItsSource`
   (the DSH launcher keeps its `dsh` source in the new-chat picker and is not listed under Settings › Models).
 - `cd integrations/dsh && npm test`: mapping, pagination, sending, watch continuity, streaming, authorization / questions / plans / late answers, reconnection; archiving and closing, hello / card ids after renaming,
   phone-tool registration and calls (`dsh.test.js`); companion offline lists, pagination, wakeup and handover, rejection of old nodes (`files.test.js`).

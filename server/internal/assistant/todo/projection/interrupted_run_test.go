@@ -41,7 +41,6 @@ func TestInterruptedRunSkipsArchivedOrDeletedSession(t *testing.T) {
 
 			t.Run("canonical working line", func(t *testing.T) {
 				canonical := f
-				canonical.TodosV2 = true
 				canonical.Canonical = &assistantwire.TodoDisplayState{Section: "working", Lifecycle: "open", ExecutionState: "running"}
 				canonical.Agents = append(canonical.Agents, Agent{MachineID: "box", SessionID: "running", LinkedAt: at(hours(-5))})
 				canonical.Sessions = append(canonical.Sessions, proto.Session{

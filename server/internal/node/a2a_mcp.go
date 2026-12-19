@@ -25,6 +25,13 @@ func (rh *RuntimeHost) a2aMCPToken(h *runtimeConn, params json.RawMessage) (any,
 	if h.isDaemon() || h.id() == "" || json.Unmarshal(params, &p) != nil || !runtimeIDRe.MatchString(p.SessionID) {
 		return nil, errors.New("A2A MCP requires a local runtime and a session ID")
 	}
+	n := rh.current()
+	if n == nil {
+		return nil, errors.New("A2A MCP is temporarily unavailable")
+	}
+	if err := n.allowRuntimeToken(p.SessionID); err != nil {
+		return nil, err
+	}
 	token, err := a2aMCPDigest(h.id(), p.SessionID)
 	if err != nil {
 		return nil, errors.New("A2A MCP authorization is unavailable")
@@ -68,7 +75,15 @@ func (n *Node) scopedA2AMCP(ctx context.Context, req sockRequest) any {
 	if h == nil || n.peer == nil || h.isDaemon() || owner != h && (known || !list) {
 		return unavailable()
 	}
-	guest := req.Guest || n.guestOf(req.SessionID) != nil
+	if err := n.awaitStateLoaded(ctx); err != nil {
+		return unavailable()
+	}
+	isGuest, _, _, _, _ := n.guestSessionInfo(req.SessionID, "")
+	guest := req.Guest || isGuest
+	if guest {
+		// Guest sessions never expose owner A2A MCP tools or call owner A2A endpoints.
+		return unavailable()
+	}
 	if list {
 		// During startup, the Manager can list declarations from machine enrollment.
 		session := req.SessionID
@@ -79,20 +94,35 @@ func (n *Node) scopedA2AMCP(ctx context.Context, req sockRequest) any {
 		if err != nil || res.Error != "" {
 			return map[string]any{"error": "A2A is temporarily unavailable"}
 		}
-		tools := slices.DeleteFunc(res.Tools, func(t proto.Tool) bool { return !assistantwire.IsA2ATool(t.Name) })
+		tools := slices.DeleteFunc(res.Tools, func(t proto.Tool) bool {
+			return !assistantwire.IsA2ATool(t.Name) && t.Name != assistantwire.ExpandEventTool
+		})
 		if tools == nil {
 			tools = []proto.Tool{}
 		}
 		return map[string]any{"tools": tools, "session": session, "revision": res.Revision, "unchanged": res.Unchanged}
 	}
-	if !assistantwire.IsA2ATool(req.Name) {
+	if !assistantwire.IsA2ATool(req.Name) && req.Name != assistantwire.ExpandEventTool {
 		return proto.TextResult("This MCP server exposes only A2A tools", true)
 	}
 	meta := map[string]any{"session_id": req.SessionID, "guest": guest, "name": req.Name, "args": req.Args}
+	if req.Name == assistantwire.ExpandEventTool {
+		meta["verified_event_caller"] = true
+	}
 	var res proto.ToolResult
 	if err := n.peer.Call(ctx, "mcp.call", meta, &res); err != nil {
 		return proto.TextResult("A2A is temporarily unavailable", true)
 	}
 	n.toolViews.stripResult(req.SessionID, req.Name, &res)
 	return res
+}
+
+func (n *Node) allowRuntimeToken(id string) error {
+	if n.state != nil && !n.recordsLoaded() {
+		return errors.New("A2A MCP is temporarily unavailable")
+	}
+	if guest, _, _, _, _ := n.guestSessionInfo(id, ""); guest {
+		return errors.New("A2A MCP is not available in guest sessions")
+	}
+	return nil
 }

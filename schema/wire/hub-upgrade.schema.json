@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hub-upgrade.schema.json",
+  "title": "Hub controlled update status",
+  "description": "The upgrade member of Hub update HTTP responses and hub_update events. Device details are restricted to full-access HTTP responses.",
+  "x-out": {
+    "go": "server/internal/proto/hub_upgrade_gen.go",
+    "ts": "web/src/lib/hub-upgrade-wire.ts",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/HubUpgradeWire.kt"
+  },
+  "x-guard": ["swift"],
+  "$defs": {
+    "HubUpgradeEpoch": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$",
+      "x-id": "HubUpgradeEpoch",
+      "description": "The Hub updater's random status epoch. Revisions are comparable within an epoch."
+    },
+    "HubUpgradeCandidateID": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$",
+      "x-id": "HubUpgradeCandidateID",
+      "description": "Opaque identity of the selected artifact and source. A different selection gets a new identity."
+    },
+    "HubUpgradeAttemptID": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$",
+      "x-id": "HubUpgradeAttemptID",
+      "description": "Opaque install attempt identity. The same ID is reconstructed from the local attempt record."
+    },
+    "HubUpgradeCategory": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["db", "extension", "client", "api_mcp", "config"]
+    },
+    "HubUpgradeSeverity": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["blocking", "warning", "info"]
+    },
+    "HubUpgradeCode": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["check_required", "database_incompatible", "extension_incompatible", "client_incompatible",
+        "api_mcp_change", "configuration_incompatible", "topology_unsupported", "backup_unavailable"]
+    },
+    "HubUpgradeAffected": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "Logical object or set of objects affected by the finding.",
+      "enum": ["hub_database", "manager_database", "extensions", "initiating_client", "active_clients",
+        "offline_clients", "hub_api", "mcp_tools", "configuration"]
+    },
+    "HubUpgradeNextStep": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "A structured action key for the client to localize.",
+      "enum": ["review_update", "update_extension", "update_client", "review_api_mcp",
+        "review_configuration", "check_backup", "inspect_local_recovery"]
+    },
+    "HubUpgradeCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["category", "severity", "code", "next_step"],
+      "properties": {
+        "category": {"$ref": "#/$defs/HubUpgradeCategory"},
+        "severity": {"$ref": "#/$defs/HubUpgradeSeverity"},
+        "code": {"$ref": "#/$defs/HubUpgradeCode"},
+        "affected": {"type": "array", "items": {"$ref": "#/$defs/HubUpgradeAffected"}},
+        "next_step": {"$ref": "#/$defs/HubUpgradeNextStep"}
+      }
+    },
+    "HubUpgradePhase": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["backing_up", "switching", "may_commit", "confirming", "recovery_blocked"]
+    },
+    "HubUpgradeAttempt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["phase"],
+      "properties": {
+        "id": {"$ref": "#/$defs/HubUpgradeAttemptID"},
+        "phase": {"$ref": "#/$defs/HubUpgradePhase"},
+        "percent": {"type": "integer", "minimum": 0, "maximum": 100, "x-go-pointer": true},
+        "next_step": {"$ref": "#/$defs/HubUpgradeNextStep"}
+      }
+    },
+    "HubUpgradeRisk": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "A hard block forbids installation. A client warning pauses automatic installation and requires explicit confirmation, not just can_update.",
+      "enum": ["client_compat_warning", "hard_block"]
+    },
+    "HubUpgradeClient": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "One incompatible app, from a live connection or its last observation. Full-access HTTP only.",
+      "required": ["online", "previously_incompatible", "collapsed"],
+      "properties": {
+        "name": {"type": "string"},
+        "platform": {"type": "string"},
+        "version": {"type": "string"},
+        "build": {"type": "string"},
+        "online": {"type": "boolean"},
+        "last_seen": {"type": "string"},
+        "previously_incompatible": {"type": "boolean"},
+        "collapsed": {"type": "boolean"}
+      }
+    },
+    "HubUpgradeStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["epoch", "revision"],
+      "properties": {
+        "epoch": {"$ref": "#/$defs/HubUpgradeEpoch"},
+        "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "candidate_id": {"$ref": "#/$defs/HubUpgradeCandidateID"},
+        "risk": {"$ref": "#/$defs/HubUpgradeRisk"},
+        "newly_incompatible_count": {"type": "integer", "minimum": 0},
+        "previously_incompatible_count": {"type": "integer", "minimum": 0},
+        "affected_clients": {"type": "array", "items": {"$ref": "#/$defs/HubUpgradeClient"}},
+        "checks": {"type": "array", "items": {"$ref": "#/$defs/HubUpgradeCheck"}},
+        "attempt": {"$ref": "#/$defs/HubUpgradeAttempt"}
+      }
+    }
+  }
+}

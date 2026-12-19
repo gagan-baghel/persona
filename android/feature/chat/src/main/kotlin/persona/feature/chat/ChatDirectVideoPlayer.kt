@@ -263,7 +263,7 @@ internal fun ChatDirectVideoPlayer(
 
     fun applyVolume(mp: MediaPlayer?, muted: Boolean) {
         val vol = if (muted) 0f else 1f
-        runCatching { mp?.setVolume(vol, vol) }
+        val _ = runCatching { mp?.setVolume(vol, vol) }
     }
 
     fun togglePlayPause() {
@@ -323,7 +323,7 @@ internal fun ChatDirectVideoPlayer(
                 videoViewRef?.let { vv ->
                     if (state.isPlaying) {
                         state.resumePositionMs = runCatching { vv.currentPosition }.getOrDefault(state.positionMs).coerceAtLeast(0)
-                        runCatching { vv.pause() }
+                        val _ = runCatching { vv.pause() }
                         state.isPlaying = false
                     }
                 }
@@ -422,7 +422,7 @@ internal fun ChatDirectVideoPlayer(
                             if (state.isPrepared) {
                                 state.resumePositionMs = runCatching { vv.currentPosition }.getOrDefault(state.positionMs).coerceAtLeast(0)
                             }
-                            runCatching { vv.stopPlayback() }
+                            val _ = runCatching { vv.stopPlayback() }
                         }
                         if (videoViewRef === vv) videoViewRef = null
                         mediaPlayerRef = null
@@ -495,7 +495,7 @@ internal fun ChatDirectVideoPlayer(
                         val targetMs = scrubPositionMs
                         videoViewRef?.let { vv ->
                             if (state.isPrepared) {
-                                runCatching { vv.seekTo(targetMs) }
+                                val _ = runCatching { vv.seekTo(targetMs) }
                             }
                         }
                         state.positionMs = targetMs

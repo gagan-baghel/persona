@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
 import { api, ApiError, credentialOwner, errorText, invalidateInFlightGets, subscribeCredentialOwner } from "../../lib/api";
-import { MANAGER_HEADER, onDefaultManager, onManagerChoice } from "../../lib/manager-choice";
+import { MANAGER_HEADER, onDefaultManager, onManagerChoice, useShownManager } from "../../lib/manager-choice";
 import { modelPurpose, providerAgent, type ModelConfigurationBody, type ModelProvider, type ModelPurpose } from "../../lib/model-config";
-import { modelConfiguration, permissionModesForLauncher, permissionModesForProvider, saveModelPurpose, supportsField } from "../../lib/model-config-execution";
-import { BYPASS_MODE, BYPASS_WARNING, listedModeOption, modeTitle, PERMISSION_MODES } from "../../lib/session-actions";
-import { Button, Dialog, Loading, toast } from "../../ui/atoms";
+import { modelInheritanceConfiguration, permissionModesForLauncher, permissionModesForProvider, saveModelPurpose, supportsField } from "../../lib/model-config-execution";
+import { BYPASS_MODE, bypassWarning, listedModeOption, modeTitle, permissionModes } from "../../lib/session-actions";
+import { Button, Dialog, Loading, Switch, toast } from "../../ui/atoms";
+import { onDemand } from "../../lib/on-demand";
+import { getState, onHubEvent, patchAssistant } from "../../lib/store";
 import { Group, Row } from "./SettingsParts";
 
 let managerGeneration = 0;
+const twinNotice = onDemand(() => import("../inbox/InboxTwinNotice"));
 onManagerChoice(() => { managerGeneration++; });
 onDefaultManager(() => { managerGeneration++; });
 const profileContext = () => JSON.stringify([credentialOwner(), managerGeneration]);
@@ -37,7 +40,7 @@ function permissionModesForSafety(p: ModelPurpose, chosen: ModelProvider | undef
   if (p.kind !== "launcher" || !supportsField(p, "permission_mode")) return [];
   // Match the hub: Claude always has all five; a narrowed advertised list does not remove any of them.
   if (agent === "claude") return permissionModesForLauncher(undefined, agent);
-  if (p.id === "inbox.agent" && agent === "traex") return permissionModesForProvider(p, chosen, agent);
+  if (agent === "traex") return permissionModesForProvider(p, chosen, agent);
   // The generic picker hides a one-item list because no choice is needed there. This dedicated editor still offers
   // that sole mode, plus Use default, so a new explicit choice can be saved and an old one cleared.
   if (chosen?.permission_modes?.length === 1) return chosen.permission_modes.map(listedModeOption);
@@ -57,7 +60,7 @@ function SafetyApprovalsForContext({ manager, owner, context }: { manager?: stri
     if (fresh) invalidateInFlightGets("/model-config");
     if (!current()) return false;
     try {
-      const next = await modelConfiguration(manager);
+      const next = await modelInheritanceConfiguration(manager);
       if (!current() || at !== loads.current) return false;
       setData(next);
       setError("");
@@ -153,13 +156,19 @@ function SafetyApprovalsForContext({ manager, owner, context }: { manager?: stri
                 onChange={(event) => void saveGlobalDefault(event.target.value)}
               >
                 <option value="" disabled>{t("settings-modelconfiguration.global_default_unset")}</option>
-                {PERMISSION_MODES.map((mode) => (
+                {permissionModes().map((mode) => (
                   <option key={mode.id} value={mode.id}>{mode.title}</option>
                 ))}
               </select>
             </Row>
           </div>
         )}
+        {manager && <>
+          <ApprovalSwitch manager={manager} isCurrent={current} field="approval_plain_explain"
+            label={t("approval-action.setting_title")} hint={t("approval-action.setting_hint")} />
+          <ApprovalSwitch manager={manager} isCurrent={current} field="auto_approve_reversible_settings"
+            label={t("settings-modelconfiguration.reversible_settings_title")} hint={t("settings-modelconfiguration.reversible_settings_hint")} />
+        </>}
         {data && editable.length === 0 && (
           <p className="px-4 py-3 text-label text-ink-3">{t("settings-modelconfiguration.safety_approvals_empty")}</p>
         )}
@@ -212,6 +221,60 @@ function SafetyApprovalsForContext({ manager, owner, context }: { manager?: stri
   );
 }
 
+type ApprovalField = "approval_plain_explain" | "auto_approve_reversible_settings";
+type ApprovalPreference = { manager?: string } & Partial<Record<ApprovalField, boolean>>;
+
+function ApprovalSwitch({ manager, isCurrent, field, label, hint }: {
+  manager: string; isCurrent: () => boolean; field: ApprovalField; label: string; hint: string;
+}) {
+  const [on, setOn] = useState<boolean>();
+  const [draft, setDraft] = useState<boolean>();
+  const headers = { [MANAGER_HEADER]: manager };
+  const confirmed = (value: boolean) => {
+    setOn(value);
+    if (getState().assistant?.manager === manager) patchAssistant({ [field]: value });
+  };
+  useEffect(() => {
+    let controller: AbortController | undefined;
+    const load = () => {
+      controller?.abort();
+      const request = new AbortController();
+      controller = request;
+      void api<ApprovalPreference>("/assistant", { headers, signal: request.signal }).then(profile => {
+        const value = profile[field];
+        if (!request.signal.aborted && isCurrent() && profile.manager === manager && typeof value === "boolean") {
+          confirmed(value);
+        }
+      }).catch(() => {});
+    };
+    load();
+    const stop = onHubEvent("assistant_settings", (event) => {
+      if (event.manager === manager) load();
+    });
+    return () => { stop(); controller?.abort(); };
+  }, [manager, field]);
+  if (on === undefined) return null;
+  const save = async (value: boolean) => {
+    if (draft !== undefined || !isCurrent()) return;
+    setDraft(value);
+    try {
+      const result = await api<ApprovalPreference>("/assistant", { method: "PUT", headers, json: { [field]: value } });
+      if (!isCurrent()) return;
+      if (result.manager !== manager || result[field] !== value) {
+        throw new Error(t("settings-assistantsettings.default_permissions_unconfirmed"));
+      }
+      confirmed(value);
+    } catch (error) {
+      if (isCurrent()) toast(errorText(error), "error");
+    } finally {
+      setDraft(undefined);
+    }
+  };
+  return <Row label={label} hint={hint} wrapHint>
+    <Switch on={draft ?? on} onChange={value => void save(value)} disabled={draft !== undefined} label={label} />
+  </Row>;
+}
+
 function SafetyPurposeEditor({ manager, purpose: p, purposes, providers, defaultPermissionMode, onChanged, isCurrent, onClose }: {
   manager?: string;
   purpose: ModelPurpose;
@@ -222,6 +285,8 @@ function SafetyPurposeEditor({ manager, purpose: p, purposes, providers, default
   isCurrent: () => boolean;
   onClose: () => void;
 }) {
+  const shown = useShownManager();
+  const Notice = twinNotice.useModule(p.id === "inbox.agent")?.InboxTwinNotice;
   const [draft, setDraft] = useState(() => {
     const saved = p.override?.permission_mode ?? "";
     return p.id === "inbox.agent" && saved === "plan" ? "" : saved;
@@ -287,6 +352,7 @@ function SafetyPurposeEditor({ manager, purpose: p, purposes, providers, default
       <span className="flex-1" />
       <Button tone="primary" busy={busy} disabled={!canSave} onClick={() => void save()}>{t("common.save")}</Button>
     </>}>
+      {p.id === "inbox.agent" && Notice && <Notice manager={manager ?? shown} onNavigate={onClose} className="mb-3" />}
       <label className="block">
         <span className="mb-1 block text-label font-medium text-ink-2">{t("settings-modelconfiguration.permission_mode")}</span>
         <select
@@ -303,7 +369,7 @@ function SafetyPurposeEditor({ manager, purpose: p, purposes, providers, default
         </select>
         <span className={`mt-1 block text-submeta ${effectiveIsBypass ? "text-red" : "text-ink-3"}`}>
           {effectiveIsBypass
-            ? BYPASS_WARNING
+            ? bypassWarning()
             : modes.find((mode) => mode.id === draft)?.detail ?? t(p.id === "inbox.agent" ? "settings-modelconfiguration.permission_mode_hint_inbox" : "settings-modelconfiguration.permission_mode_hint")}
         </span>
       </label>

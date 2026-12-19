@@ -13,7 +13,7 @@ import (
 
 func mergeZone(t testing.TB) *time.Location {
 	t.Helper()
-	l, err := time.LoadLocation("Asia/Shanghai")
+	l, err := time.LoadLocation("Etc/GMT-8")
 	if err != nil {
 		t.Skip("no zone data")
 	}

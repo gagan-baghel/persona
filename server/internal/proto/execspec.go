@@ -267,14 +267,41 @@ const ModelPolicyPassthrough ModelPolicyMode = "passthrough"
 // Valid reports whether m is one of the modes.
 func (m ModelPolicyMode) Valid() bool { return m == ModelPolicyFixed || m == ModelPolicyPassthrough }
 
-// ModelDiscover is where the hub reads a channel's models from on explicit refresh or save.
+// ModelDiscover is where the hub reads a channel's models from on request, on save or hourly.
 type ModelDiscover struct {
 	// Path is the upstream's model list path ("/v1/models").
 	Path string `json:"path"`
 	// Protocol is the protocol the list is read over.
 	Protocol WireProtocol `json:"protocol,omitempty"`
-	// Refresh is "save" to discover on save, or "manual" (the default); never polled per turn.
+	// Refresh is "manual" (default), "save" or "hourly" (on save and in the background).
 	Refresh string `json:"refresh,omitempty"`
+	// Include, when set, keeps only the listed models whose id matches one of these patterns ("*" is any run of
+	// characters, "?" one character, case-insensitive, matched against the whole id including a vendor prefix).
+	Include []string `json:"include,omitempty"`
+	// Exclude skips the listed models whose id matches one of these patterns, after Include.
+	Exclude []string `json:"exclude,omitempty"`
+	// Efforts are the thinking levels given to a discovered model that neither the upstream nor the built-in
+	// catalog says anything about; empty: such a model stays without levels.
+	Efforts []string `json:"efforts,omitempty"`
+	// DefaultEffort is the default level that goes with Efforts; empty: none. It is one of Efforts.
+	DefaultEffort string `json:"default_effort,omitempty"`
+}
+
+// DiscoveryReport is what the last successful discovery kept of what the upstream listed (read-only, set by the hub).
+type DiscoveryReport struct {
+	// Listed is how many distinct valid model ids the upstream listed.
+	Listed int `json:"listed"`
+	// Filtered is how many of them Include / Exclude skipped.
+	Filtered int `json:"filtered,omitempty"`
+	// Kept is how many of them the channel now lists.
+	Kept int `json:"kept"`
+	// OverLimit is how many models were left out because the channel lists at most Limit (models the owner added
+	// by hand are kept first, then the ones the upstream lists, in its order).
+	OverLimit int `json:"over_limit,omitempty"`
+	// Limit is the most models one channel lists.
+	Limit int `json:"limit"`
+	// Filled is how many kept models took their thinking levels from the built-in catalog or the channel's defaults.
+	Filled int `json:"filled,omitempty"`
 }
 
 // ModelPolicy is how a channel declares its models.
@@ -285,6 +312,8 @@ type ModelPolicy struct {
 	Mode ModelPolicyMode `json:"mode"`
 	// Discover, when set, is where the model list is read from.
 	Discover *ModelDiscover `json:"discover,omitempty"`
+	// LastDiscovery is what the last successful discovery kept (read-only, like DiscoveredAt); nil before one.
+	LastDiscovery *DiscoveryReport `json:"last_discovery,omitempty"`
 }
 
 // EffectiveModelPolicy is the mode a channel with policy p and models runs under: p's own, else passthrough for a
@@ -349,6 +378,8 @@ func ModelFamily(m ChannelModel, id string) string {
 
 // ChannelModel is one model a channel offers, by its canonical id.
 type ChannelModel struct {
+	// OwnedBy is the upstream's reported model owner for display only.
+	OwnedBy string `json:"owned_by,omitempty"`
 	// Canonical is the canonical model id (no effort suffix).
 	Canonical string `json:"canonical"`
 	// Name is how people read it; empty: Canonical.
@@ -556,6 +587,12 @@ type ChannelConfig struct {
 	// Aliases (read-only) are the launcher names the hub gives the channel's runtimes and direct APIs, for older
 	// clients, older computers and `personad launch <alias>`.
 	Aliases []LauncherAlias `json:"aliases,omitempty"`
+	// RuntimeSettings are the launch settings of the runtimes and direct APIs it runs (ChannelRuntimeSettings): a view
+	// lists one for each that runs; a save changes only the ones it names, and of those only the fields it names.
+	RuntimeSettings []ChannelRuntimeSettings `json:"runtime_settings,omitempty"`
+	// RemovedModels (read-only) are models its model discovery lists that the owner removed from Models: a refresh
+	// leaves them out until a save offers one again by sending it in Models.
+	RemovedModels []ChannelModel `json:"removed_models,omitempty"`
 	// ReplaceLaunchers (write-only): managed launchers folded into this channel by this save, each of a runtime that
 	// speaks one of its protocols, or a direct API it serves; their key and scope seed the channel's when it has none,
 	// and the launchers themselves go, their names living on as the aliases of their runtimes.
@@ -571,6 +608,43 @@ type ChannelConfig struct {
 	Rev string `json:"rev,omitempty"`
 	// Updated is when it was last saved.
 	Updated time.Time `json:"updated,omitzero"`
+}
+
+// ChannelRuntimeSettings are the launch settings of one runtime (or direct API) a managed channel runs: what its
+// launcher alias starts with (docs/assistant/execution-spec.md "Runtime settings"). The fields are
+// ManagedLauncher's of the same names. A view names every field that is set. A save changes only the fields it
+// names: one left out (an older client) keeps what is stored, and "", 0, false or [] clears it.
+type ChannelRuntimeSettings struct {
+	// Runtime is the runtime ("claude", "codex"); empty for a direct API.
+	Runtime string `json:"runtime,omitempty"`
+	// API is the direct API ("messages", "responses", "chat"); empty for a runtime.
+	API string `json:"api,omitempty"`
+	// Alias (read-only) is the launcher name it runs under.
+	Alias string `json:"alias,omitempty"`
+	// Model is the default model; empty: the runtime's own.
+	Model *string `json:"model,omitempty"`
+	// Effort is the default thinking level; empty: the model's.
+	Effort *string `json:"effort,omitempty"`
+	// SmallModel is Claude Code's model for background requests (ANTHROPIC_SMALL_FAST_MODEL).
+	SmallModel *string `json:"small_model,omitempty"`
+	// SubagentModel is the model of Claude Code's subagents (CLAUDE_CODE_SUBAGENT_MODEL); SubagentForce makes it win
+	// over a subagent's own model (CLAUDE_CODE_SUBAGENT_MODEL_FORCE).
+	SubagentModel *string      `json:"subagent_model,omitempty"`
+	SubagentForce OptionalBool `json:"subagent_force,omitempty"`
+	// OpusModel, SonnetModel, HaikuModel and FableModel are the model of each Claude Code tier
+	// (ANTHROPIC_DEFAULT_*_MODEL); empty: the default model.
+	OpusModel   *string `json:"opus_model,omitempty"`
+	SonnetModel *string `json:"sonnet_model,omitempty"`
+	HaikuModel  *string `json:"haiku_model,omitempty"`
+	FableModel  *string `json:"fable_model,omitempty"`
+	// CompactWindow is Claude Code's auto-compact window (CLAUDE_CODE_AUTO_COMPACT_WINDOW) and MaxContext its context
+	// size (CLAUDE_CODE_MAX_CONTEXT_TOKENS), in tokens; 0: from the default model's context window.
+	CompactWindow *int `json:"compact_window,omitempty"`
+	MaxContext    *int `json:"max_context,omitempty"`
+	// DisableOneMillionSuffix keeps model ids bare: no "[1m]" marker, for a gateway that does not route it.
+	DisableOneMillionSuffix OptionalBool `json:"disable_one_million_suffix,omitempty"`
+	// Args go before the caller's arguments, each starting with "-".
+	Args *[]string `json:"args,omitempty"`
 }
 
 // ChannelRevision is one point of the channel ledger a rollback returns to.

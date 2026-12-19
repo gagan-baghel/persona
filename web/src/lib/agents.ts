@@ -3,7 +3,8 @@ import { storedValue, storeValue } from "./compatibility";
 // "<source>:<sessionKey>" and bridge keys contain "/", so the whole id is percent-encoded in paths.
 import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
-import { api, errorText, invalidateInFlightGets } from "./api";
+import { api, credentialOwner, errorText, invalidateInFlightGets } from "./api";
+import { afterFirstMessages, isFirstScreenGateOpen } from "./first-screen-gate";
 import { SessionList, compareListIds } from "./session-list";
 import type { MarkedAgent } from "./agent-kind";
 import { toast } from "../ui/atoms";
@@ -269,7 +270,7 @@ export async function restoreAgentSession(s: Pick<AgentSession, "id" | "title">,
 
 // ── pure helpers (tested) ───────────────────────────────
 
-const PROVIDER_LABEL: Record<string, string> = { grok_bot: "Grok Bot", muse: "Muse", muse2api: "Muse", cue: "Cue", dots: "Dots", claude_duet: "Claude Duet", gemini_tasks: "Gemini", groq: "Groq" };
+const PROVIDER_LABEL: Record<string, string> = { grok_bot: "Grok Bot", muse: "Muse", muse2api: "Muse", cue: "Cue", dots: "Dots", claude_duet: "Claude Duet", gemini_tasks: "Gemini", gemini_app: "Gemini for Mac", groq: "Groq" };
 export function providerLabel(p: string): string {
   if (p === "bot") return t("lib-agents.bot");
   return PROVIDER_LABEL[p] ?? (p || t("lib-agents.other"));
@@ -277,7 +278,7 @@ export function providerLabel(p: string): string {
 
 // The agent mark (ui/AgentMark.tsx) a provider's product is drawn with, only where the provider is that product's own
 // agent. Dots and Grok Bot are different products: they draw their labels' letters, never ChatGPT's or Grok's marks.
-const PROVIDER_MARK: Record<string, MarkedAgent> = { claude_duet: "claude", gemini_tasks: "gemini" };
+const PROVIDER_MARK: Record<string, MarkedAgent> = { claude_duet: "claude", gemini_tasks: "gemini", gemini_app: "gemini" };
 
 /** The `agent` to hand AgentMark for a provider: its product's mark, else its label, whose first letter is drawn ("" would
  *  be Claude Code's). */
@@ -335,7 +336,48 @@ export function mergeMessages(a: AgentMessage[], b: AgentMessage[]): AgentMessag
   return [...m.values()].sort((x, y) => x.position - y.position || x.createTimeMs - y.createTimeMs);
 }
 
-export type BlockView = { kind: "text"; text: string } | { kind: "reaction"; emoji: string } | { kind: "tool"; name: string; detail: string } | { kind: "raw"; json: string };
+export type BlockView =
+  | { kind: "text"; text: string }
+  | { kind: "reaction"; emoji: string }
+  | { kind: "tool"; name: string; detail: string }
+  | { kind: "attachment"; name: string; image: boolean; url: string | null }
+  | { kind: "raw"; json: string };
+
+/** An attachment's `url` when it is an absolute https:// address with a host and no credentials, else null: a
+ *  `javascript:`, `data:`, `file:`, plain `http:` or relative value is never loaded or linked. */
+export function safeAttachmentURL(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" || !u.hostname || u.username || u.password) return null;
+  return u.href;
+}
+
+/** Whether an attachment's `kind` names an image: "image" or a MIME type under image/. */
+export function isImageAttachmentKind(kind: unknown): boolean {
+  if (typeof kind !== "string") return false;
+  const k = kind.trim().toLowerCase();
+  return k === "image" || k.startsWith("image/");
+}
+
+/** The name an attachment shows: the last part of its `name` (a source may send a whole path on its computer, which is
+ *  never shown), else of its safe URL's path, else "". Control characters are dropped and the result is capped. */
+export function attachmentName(name: unknown, url: string | null): string {
+  const base = (s: string) => s.split(/[\\/]/).filter(Boolean).pop() ?? "";
+  const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 200);
+  const own = typeof name === "string" ? clean(base(name)) : "";
+  if (own) return own;
+  if (!url) return "";
+  try {
+    return clean(base(decodeURIComponent(new URL(url).pathname)));
+  } catch {
+    return clean(base(new URL(url).pathname));
+  }
+}
 
 export function blockView(b: AgentBlock): BlockView {
   if (b.type === "text" && typeof b.text === "string") return { kind: "text", text: b.text };
@@ -343,6 +385,10 @@ export function blockView(b: AgentBlock): BlockView {
   if (b.type === "tool-call" || b.type === "tool_call") {
     const { type: _t, name, ...rest } = b;
     return { kind: "tool", name: String(name ?? "tool"), detail: Object.keys(rest).length ? JSON.stringify(rest, null, 2) : "" };
+  }
+  if (b.type === "attachment") {
+    const url = safeAttachmentURL(b.url);
+    return { kind: "attachment", name: attachmentName(b.name, url), image: isImageAttachmentKind(b.kind), url };
   }
   return { kind: "raw", json: JSON.stringify(b, null, 2) };
 }
@@ -458,6 +504,22 @@ export function refreshAgentSessions(withSources = true): Promise<void> {
     });
   inflight = pull;
   return pull;
+}
+
+// One cold read per login, even if the socket reconnects before the transcript settles.
+let deferredHello: { gen: number; owner: string } | undefined;
+export function refreshAgentSessionsOnHello(): void {
+  if (isFirstScreenGateOpen()) {
+    void refreshAgentSessions();
+    return;
+  }
+  const gen = listGen;
+  const owner = credentialOwner();
+  if (deferredHello?.gen === gen && deferredHello.owner === owner) return;
+  deferredHello = { gen, owner };
+  void afterFirstMessages().then(() => {
+    if (gen === listGen && owner === credentialOwner()) void refreshAgentSessions();
+  });
 }
 
 // Called by the WebSocket handler: re-pull the list, and tell open sessions which ids moved (empty = all).
@@ -647,7 +709,7 @@ const readLocal = (): AgentPrefs => {
     return emptyPrefs();
   }
 };
-let prefs: AgentPrefs = typeof localStorage === "undefined" ? emptyPrefs() : readLocal();
+let prefs: AgentPrefs = readLocal();
 let hubPrefs = true;
 const prefListeners = new Set<() => void>();
 const emitPrefs = (p: AgentPrefs) => {

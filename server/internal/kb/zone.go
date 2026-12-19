@@ -158,8 +158,9 @@ func (s *Store) settleChatLocked(id string) (bool, error) {
 	if err != nil {
 		hasLedger = false // one that does not read stays as it is (pruning keeps such a chat's lines longest)
 	}
-	moved := retentionLedger{Version: 1, Rule: ledger.Rule}
-	both := retentionLedger{Version: 1, Rule: ledger.Rule, Lines: map[string]map[string]string{}}
+	// The final baseline advances from the generation installed before the swap.
+	moved := retentionLedger{Version: 1, Gen: ledger.Gen + 1, Rule: ledger.Rule}
+	both := retentionLedger{Version: 1, Gen: ledger.Gen, Rule: ledger.Rule, Lines: map[string]map[string]string{}}
 	for d, keys := range ledger.Lines {
 		both.Lines[d] = map[string]string{}
 		for k, r := range keys {
@@ -179,7 +180,7 @@ func (s *Store) settleChatLocked(id string) (bool, error) {
 		}
 	}
 	if hasLedger {
-		if err := writeJSON(s.ledgerPath(id), both); err != nil {
+		if err := s.writeLedgerBaseline(id, both); err != nil {
 			return false, err
 		}
 	}
@@ -206,7 +207,7 @@ func (s *Store) settleChatLocked(id string) (bool, error) {
 	}
 	_ = os.RemoveAll(old)
 	if hasLedger {
-		if err := writeJSON(s.ledgerPath(id), moved); err != nil {
+		if err := s.writeLedgerBaseline(id, moved); err != nil {
 			return true, err
 		}
 	}
@@ -286,7 +287,8 @@ func logHeader(zone *time.Location) string {
 }
 
 // settleLogLocked moves a project's timeline into the archive's zone if its header names another one. It runs before
-// every append and read, so it reads only the header; the whole timeline only when it moves it.
+// appends and reads, so it reads only the header; the whole timeline only when it moves it.
+// The caller holds both archive locks.
 func (s *Store) settleLogLocked(slug string) (bool, error) {
 	if s.readOnly {
 		return false, nil
@@ -318,17 +320,31 @@ func (s *Store) settleLogLocked(slug string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	var lines []string
-	for _, l := range strings.Split(string(raw), "\n") {
+	var next strings.Builder
+	next.WriteString(logHeader(to))
+	entryStarts := map[int64]int64{0: 0}
+	entryEnds := map[int64]int64{0: 0}
+	var oldEnd int64
+	for _, stored := range strings.SplitAfter(string(raw), "\n") {
+		oldStart := oldEnd
+		oldEnd += int64(len(stored))
+		l := strings.TrimSuffix(stored, "\n")
 		if !strings.HasPrefix(l, "- ") {
 			continue
 		}
 		if at, err := time.ParseInLocation("2006-01-02 15:04", safeSlice(l, 2, 18), from); err == nil {
 			l = "- " + at.In(to).Format("2006-01-02 15:04") + l[18:]
 		}
-		lines = append(lines, l)
+		entryStarts[oldStart] = int64(next.Len())
+		next.WriteString(l)
+		next.WriteByte('\n')
+		entryEnds[oldEnd] = int64(next.Len())
 	}
-	return true, s.writeLogLocked(slug, lines)
+	rewritten := []byte(next.String())
+	if err := s.rezoneProjectCoverage(slug, raw, rewritten, entryStarts, entryEnds); err != nil {
+		return false, err
+	}
+	return true, archiveWrite(p, rewritten)
 }
 
 // firstLine is the first line of the file at p without its "\n" (the whole file when it has none), read without the rest.

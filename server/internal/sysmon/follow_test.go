@@ -26,6 +26,7 @@ func TestFollowClearsOnExit(t *testing.T) {
 		{"first row skipped in every run", func(l string) bool { return l == "1" }, "sh", print12,
 			[]string{"2", "stopped", "2", "stopped"}},
 		{"cannot start", nil, "persona-sysmon-no-such-command", nil, []string{"stopped", "stopped"}},
+		{"unreadable output", nil, "sh", []string{"-c", `printf '%70000s\n' x; exec sleep 30`}, []string{"stopped", "stopped"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())

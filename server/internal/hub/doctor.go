@@ -421,7 +421,7 @@ func doctorLoopback(cfg *Config, port string) func(ctx context.Context, path str
 				err = reqErr
 				continue
 			}
-			req.Header.Set("Authorization", "Bearer "+cfg.Token)
+			req.Header = managerconf.CLIHubHeaders(req.URL.Path, cfg.Token)
 			if resp, err = client.Do(req); err == nil {
 				return resp, nil
 			}
@@ -454,8 +454,27 @@ func (d *doctorReport) pushRoutes(ctx context.Context, get func(context.Context,
 		d.problem(item, i18n.T(l, "hub-doctor.push_http", i18n.Args{"status": resp.StatusCode}))
 		return
 	}
+	// #28466 made the direct/relay choice per device (a topic-specific apns.json can route other topics via relay), so
+	// the summary follows the devices' actual routes instead of the hub-wide key flag (#28602). Devices that neither
+	// route direct nor relay (no token, failed registration) leave the flag-based wording as the fallback.
+	directN, relayN := 0, 0
+	for _, dev := range body.Devices {
+		switch dev.Push.Route {
+		case pushDirect:
+			directN++
+		case pushRelay:
+			relayN++
+		}
+	}
 	way := i18n.T(l, "hub-doctor.push_way_relay")
-	if body.Direct {
+	switch {
+	case directN > 0 && relayN > 0:
+		way = i18n.T(l, "hub-doctor.push_way_mixed")
+	case directN > 0:
+		way = i18n.T(l, "hub-doctor.push_way_direct")
+	case relayN > 0 && body.Direct:
+		way = i18n.T(l, "hub-doctor.push_way_relay_devices")
+	case body.Direct:
 		way = i18n.T(l, "hub-doctor.push_way_direct")
 	}
 	defer d.webPushRoutes(body.Web)

@@ -133,6 +133,10 @@ data class TodoBoardEntry(
     @SerialName("folded_count") val foldedCount: Int? = null,
     @SerialName("child_summary") val childSummary: TodoChildSummary? = null,
     @SerialName("parent_title") val parentTitle: String? = null,
+    /**
+     * The visible open parent in the same direction, supplied by the Task Workspace tree query.
+     */
+    @SerialName("part_of") val partOf: TodoID? = null,
 )
 
 /**
@@ -230,8 +234,73 @@ data class TodoBoardCounts(
 )
 
 /**
- * The complete v2 board, even when the list carries only a bounded closed window. Older managers omit project_groups
- * and pending_decisions. An empty array means the manager supplied the field.
+ * A due bucket of the open to-dos, in display order: overdue, due today in the owner's time zone, and later (a later
+ * day, or no due date). A value this app does not know decodes to Unknown with the raw value, and encodes back as it
+ * came.
+ */
+@Serializable(with = TodoBoardDueKeySerializer::class)
+sealed interface TodoBoardDueKey {
+    val raw: String
+
+    data object Overdue : TodoBoardDueKey { override val raw: String = "overdue" }
+    data object DueToday : TodoBoardDueKey { override val raw: String = "due_today" }
+    data object Later : TodoBoardDueKey { override val raw: String = "later" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : TodoBoardDueKey
+
+    companion object {
+        val ALL: List<TodoBoardDueKey> = listOf(TodoBoardDueKey.Overdue, TodoBoardDueKey.DueToday, TodoBoardDueKey.Later)
+
+        fun of(raw: String): TodoBoardDueKey = when (raw) {
+            "overdue" -> TodoBoardDueKey.Overdue
+            "due_today" -> TodoBoardDueKey.DueToday
+            "later" -> TodoBoardDueKey.Later
+            else -> TodoBoardDueKey.Unknown(raw)
+        }
+    }
+}
+
+object TodoBoardDueKeySerializer : KSerializer<TodoBoardDueKey> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.TodoBoardDueKey", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): TodoBoardDueKey {
+        val raw = decoder.decodeString()
+        val value = TodoBoardDueKey.of(raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: TodoBoardDueKey) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+/**
+ * One due bucket, its to-dos in the manager's order. Due groups fold nothing, so visible_count equals total_count.
+ */
+@Serializable
+data class TodoBoardDueGroup(
+    val key: TodoBoardDueKey = TodoBoardDueKey.Unknown(""),
+    @SerialName("total_count") val totalCount: Int = 0,
+    @SerialName("visible_count") val visibleCount: Int = 0,
+    @SerialName("todo_ids") val todoIds: List<TodoID> = emptyList(),
+)
+
+/**
+ * The open to-dos by when they are due (#19376): every bucket in order, each open to-do in exactly one. next_boundary
+ * is the next moment a to-do changes bucket, absent when none will; zone is the owner's time zone the days were read
+ * in, absent when unknown.
+ */
+@Serializable
+data class TodoBoardDue(
+    val groups: List<TodoBoardDueGroup> = emptyList(),
+    @SerialName("next_boundary") val nextBoundary: String? = null,
+    val zone: String? = null,
+)
+
+/**
+ * The complete v2 board, even when the list carries only a bounded closed window. Older managers omit project_groups,
+ * pending_decisions and due. An empty array means the manager supplied the field.
  */
 @Serializable
 data class TodoBoardProjection(
@@ -239,6 +308,7 @@ data class TodoBoardProjection(
     @SerialName("direction_groups") val directionGroups: List<TodoBoardDirectionGroup> = emptyList(),
     @SerialName("project_groups") val projectGroups: List<TodoBoardProjectGroup>? = null,
     @SerialName("pending_decisions") val pendingDecisions: List<TodoPendingDecision>? = null,
+    val due: TodoBoardDue? = null,
     @SerialName("sidebar_tree") val sidebarTree: List<TodoBoardSidebarNode> = emptyList(),
     val counts: TodoBoardCounts = TodoBoardCounts(),
 )
@@ -536,6 +606,12 @@ data class TodoDecisionOption(
     val id: TodoDecisionOptionID? = null,
     val label: String = "",
     @SerialName("leads_to") val leadsTo: String = "",
+    @SerialName("grants_execute") val grantsExecute: Boolean? = null,
+    /**
+     * The owner's explicit option confirms an external deployment or release is live; used as an owner-attested
+     * deployment proof for the delivery gate.
+     */
+    @SerialName("attests_delivery") val attestsDelivery: Boolean? = null,
 )
 
 @Serializable
@@ -547,6 +623,57 @@ data class TodoDecisionOrigin(
     val message: String? = null,
     @SerialName("by_assistant") val byAssistant: Boolean? = null,
     @SerialName("started_by") val startedBy: String? = null,
+)
+
+/**
+ * The authenticated kind of the caller that raised a decision outside a supervisor. A value this app does not know
+ * decodes to Unknown with the raw value, and encodes back as it came.
+ */
+@Serializable(with = TodoDecisionOutsideKindSerializer::class)
+sealed interface TodoDecisionOutsideKind {
+    val raw: String
+
+    data object Script : TodoDecisionOutsideKind { override val raw: String = "script" }
+    data object Extension : TodoDecisionOutsideKind { override val raw: String = "extension" }
+    data object App : TodoDecisionOutsideKind { override val raw: String = "app" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : TodoDecisionOutsideKind
+
+    companion object {
+        val ALL: List<TodoDecisionOutsideKind> = listOf(TodoDecisionOutsideKind.Script, TodoDecisionOutsideKind.Extension, TodoDecisionOutsideKind.App)
+
+        fun of(raw: String): TodoDecisionOutsideKind = when (raw) {
+            "script" -> TodoDecisionOutsideKind.Script
+            "extension" -> TodoDecisionOutsideKind.Extension
+            "app" -> TodoDecisionOutsideKind.App
+            else -> TodoDecisionOutsideKind.Unknown(raw)
+        }
+    }
+}
+
+object TodoDecisionOutsideKindSerializer : KSerializer<TodoDecisionOutsideKind> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.TodoDecisionOutsideKind", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): TodoDecisionOutsideKind {
+        val raw = decoder.decodeString()
+        val value = TodoDecisionOutsideKind.of(raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: TodoDecisionOutsideKind) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+/**
+ * The caller that raised a decision outside a supervisor (an extension, a script on a connected computer, an app), as
+ * the hub authenticated it; never text from the caller's request.
+ */
+@Serializable
+data class TodoDecisionOutside(
+    val kind: TodoDecisionOutsideKind = TodoDecisionOutsideKind.Unknown(""),
+    val name: String = "",
 )
 
 @Serializable
@@ -635,16 +762,47 @@ data class TodoDecisionAsk(
     val verdict: String = "",
     val summary: String? = null,
     val recommend: String? = null,
+    /**
+     * blocked: the owner answered this round and the answer is recorded, but the Agent's computer refused it before
+     * anything was typed (a dialog in its terminal). The round stays open until it is answered again, which resends
+     * the recorded answer (#25490). Absent otherwise.
+     */
+    val delivery: String? = null,
+    /**
+     * With delivery blocked: the answer recorded for this round (an option's label, or the owner's words).
+     */
+    val chosen: String? = null,
     val link: String? = null,
+    val links: List<TodoCardLink>? = null,
     @SerialName("asked_at") val askedAt: String = "",
     val risk: String? = null,
     @SerialName("resume_terminal") val resumeTerminal: TodoDecisionTerminal? = null,
     @SerialName("terminal_option") val terminalOption: String? = null,
     val question: String? = null,
+    /**
+     * A decision's question in one sentence, the words its card leads with. Absent from an older manager: clients
+     * draw question.
+     */
+    val headline: String? = null,
+    /**
+     * The rest of a decision's question (the headline's overflow, the reason, the evidence), without the follow-up
+     * preview or the visual evidence; absent when the headline says it all.
+     */
+    val detail: String? = null,
+    /**
+     * What choosing an option sends as a one-shot bot message, and where, in the words question appends; absent when
+     * no option sends one.
+     */
+    @SerialName("follow_up_preview") val followUpPreview: String? = null,
     @SerialName("why_owner") val whyOwner: String? = null,
     val options: List<TodoDecisionOption>? = null,
     @SerialName("cost_of_waiting") val costOfWaiting: String? = null,
     val from: TodoDecisionOrigin? = null,
+    /**
+     * Who raised a decision outside a supervisor; such a decision has no from, and its stands is the background its
+     * caller gave.
+     */
+    val outside: TodoDecisionOutside? = null,
     val stands: String? = null,
     val background: String? = null,
     val deadline: String? = null,
@@ -653,6 +811,12 @@ data class TodoDecisionAsk(
     val response: String? = null,
     val suggestion: TodoDecisionRuleSuggestion? = null,
     @SerialName("for_briefing") val forBriefing: Boolean? = null,
+    /**
+     * The ask's card class (answer for a decision; none for any other ask) and its secondary actions in the order a
+     * client draws them (#24104, spec/fixtures/card-actions); the fixed answers stay in responses. Absent from a hub
+     * before #24104.
+     */
+    val card: PendingCard? = null,
 )
 
 /**
@@ -812,7 +976,7 @@ data class TodoWriteSummary(
 
 /**
  * The optional v2 augmentation on PATCH, seen and DELETE replies. A count delta applies only to its named base
- * revision.
+ * revision. still_running is the owner-close notice (#25811), not part of the delta.
  */
 @Serializable
 data class TodoWriteDelta(
@@ -820,4 +984,27 @@ data class TodoWriteDelta(
     val counts: TodoBoardCounts? = null,
     @SerialName("base_count_revision") val baseCountRevision: String? = null,
     @SerialName("count_revision") val countRevision: String? = null,
+    /**
+     * On a PATCH that marked the to-do done from an app: what its Agent still runs (#25811).
+     */
+    @SerialName("still_running") val stillRunning: TodoStillRunning? = null,
+)
+
+/**
+ * The owner's explicit, round-bound confirmation that an external deployment target the hub cannot inspect is live.
+ * Written only from an owner card answer.
+ */
+@Serializable
+data class TodoOwnerAttestation(
+    @SerialName("decision_id") val decisionId: String? = null,
+    @SerialName("ask_id") val askId: String = "",
+    @SerialName("option_label") val optionLabel: String = "",
+    @SerialName("why_owner") val whyOwner: String? = null,
+    @SerialName("completion_mode") val completionMode: String = "",
+    val gate: String = "",
+    @SerialName("delivery_prs") val deliveryPrs: List<String>? = null,
+    @SerialName("delivery_issues") val deliveryIssues: List<String>? = null,
+    @SerialName("pr_heads") val prHeads: Map<String, String>? = null,
+    @SerialName("repo_revision") val repoRevision: Int? = null,
+    @SerialName("attested_at") val attestedAt: String? = null,
 )

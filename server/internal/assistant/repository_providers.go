@@ -12,11 +12,10 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
-// Repository providers (docs/extensions/repository-providers.md): GitHub and GitLab work offline as before; an
-// extension's repository_providers contribution answers for the hosts it claims (s.repoExt, the extensions' manager).
-// A provider is never asked inside a store transaction or under todos.writing, and the calls of one request share one
+// Built-ins, node adapters, and extensions share the repository registry. A request's provider calls share one
 // repository.CheckTimeout budget.
 
 // The extensions' manager is what SetExtensions picks the providers up from, by assertion: a change to either side
@@ -26,30 +25,22 @@ var _ interface {
 	Started() <-chan struct{}
 } = (*extmgr.Manager)(nil)
 
-// repositoryRegistry routes an address to its provider; without the extensions only the built-ins answer.
 func (s *Service) repositoryRegistry() repository.Registry {
-	return repository.Registry{Extensions: s.repoExt}
+	return repository.Registry{Extensions: s.repoExt, NodeAdapters: s.nodeRepositoryAdapters()}
 }
 
-// repositoryProviders are the built-ins, then the extensions' providers by name and id.
-func (s *Service) repositoryProviders() []repository.ProviderInfo {
-	out := repository.Builtins()
-	if s.repoExt == nil {
-		return out
-	}
-	ext := slices.Clone(s.repoExt.RepositoryProviders())
-	slices.SortStableFunc(ext, func(a, b repository.ProviderInfo) int {
+// repositoryProviders puts the built-ins first and sorts custom sources by name and id.
+func (s *Service) repositoryProviders(ctx context.Context) []repository.ProviderInfo {
+	out := s.repositoryRegistry().Providers(ctx)
+	slices.SortStableFunc(out[len(repository.Builtins()):], func(a, b repository.ProviderInfo) int {
 		return cmp.Or(strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
 	})
-	return append(out, ext...)
+	return out
 }
 
-// repositoryProvider is an installed extension provider by id (on or off; no call).
-func (s *Service) repositoryProvider(id string) (repository.ProviderInfo, bool) {
-	if s.repoExt == nil {
-		return repository.ProviderInfo{}, false
-	}
-	return s.repoExt.RepositoryProvider(id)
+// repositoryProvider is a known custom provider by id, including offline providers.
+func (s *Service) repositoryProvider(ctx context.Context, id string) (repository.ProviderInfo, bool) {
+	return s.repositoryRegistry().ProviderByID(ctx, id)
 }
 
 type providerBudgetKey struct{}
@@ -90,6 +81,12 @@ func providerProblem(err error, provider, saved string) *repository.ProviderErro
 	default:
 		out = repository.ProviderError{Code: "failed", Why: err.Error()}
 	}
+	if id, node := repositorywire.SplitNodeAdapterProvider(provider); node {
+		out.SourceKind = repositorywire.ProviderSourceNodeAdapter
+		if out.Provider == "" || out.Provider == id {
+			out.Provider = cmp.Or(saved, id)
+		}
+	}
 	if out.Provider == "" {
 		out.Provider = saved
 	}
@@ -119,36 +116,51 @@ func providerCode(pe *repository.ProviderError) string {
 	return "provider_failed"
 }
 
+// providerMessageCode uses computer-specific guidance while keeping the existing API error codes.
+func providerMessageCode(pe *repository.ProviderError, code string) string {
+	if pe.SourceKind == repositorywire.ProviderSourceNodeAdapter {
+		switch code {
+		case "no_provider", "provider_off", "provider_not_signed_in":
+			return "node_" + code
+		}
+	}
+	return code
+}
+
 // providerArgs are a provider error's text placeholders.
 func providerArgs(pe *repository.ProviderError) i18n.Args {
 	return i18n.Args{"provider": pe.Provider, "why": pe.Why}
 }
 
-func (s *Service) repositorySaveBinding(ctx context.Context, in repositorySaveRequest, id string) (RepositoryBinding, error) {
+func (s *Service) repositorySaveBinding(ctx context.Context, in repositorySaveRequest, id string, checkNode bool) (RepositoryBinding, error) {
 	switch in.SaveMode {
 	case repositorySaveReference:
 		return in.referenceBinding()
 	case "":
-		return s.repositoryBinding(ctx, in.repositoryInput, id)
+		return s.repositoryBinding(ctx, in.repositoryInput, id, checkNode)
 	default:
 		return RepositoryBinding{}, repositoryProblem("metadata")
 	}
 }
 
-// repositoryBinding is a catalog input normalized by its provider: the built-ins offline as before (binding), an
-// extension's address through it (repo.parse). A PUT that sends back a saved extension repository's own address keeps
-// that identity without asking anyone, so its details stay editable while the provider is off or gone.
-func (s *Service) repositoryBinding(ctx context.Context, in repositoryInput, id string) (RepositoryBinding, error) {
+// repositoryBinding normalizes a catalog input. A PUT with a saved custom repository's own address keeps its identity
+// offline. A new node binding on the save path normalizes and verifies access in one call.
+func (s *Service) repositoryBinding(ctx context.Context, in repositoryInput, id string, checkNode bool) (RepositoryBinding, error) {
 	if saved, ok := s.savedProviderRepository(ctx, in, id); ok {
 		out := RepositoryBinding{Identity: saved.Identity, ProviderName: saved.ProviderName}
 		if in.CloneURL != nil {
 			if *in.CloneURL == "" || *in.CloneURL != saved.CloneURL {
-				if err := s.providersReady(ctx, saved.Provider, saved.ProviderName); err != nil {
-					return out, err
+				if repository.IsExtensionProvider(saved.Provider) {
+					if err := s.providersReady(ctx, saved.Provider, saved.ProviderName); err != nil {
+						return out, err
+					}
 				}
-				info, ok := s.repositoryProvider(saved.Provider)
+				info, ok := s.repositoryProvider(ctx, saved.Provider)
 				if !ok {
 					return out, noProvider(saved.Provider, saved.ProviderName)
+				}
+				if repositorywire.IsNodeAdapterProvider(saved.Provider) && info.State != repository.ProviderAvailable {
+					return out, providerProblem(&repository.ProviderError{Code: "provider_off"}, saved.Provider, saved.ProviderName)
 				}
 				if repository.CheckProviderClone(info, *in.CloneURL) != nil {
 					return out, repositoryProblem("remote")
@@ -158,29 +170,43 @@ func (s *Service) repositoryBinding(ctx context.Context, in repositoryInput, id 
 		}
 		return in.details(out)
 	}
-	if providerAddress(in) {
-		// Right after a restart the providers are not listed yet: wait for them rather than call one missing.
+	if repository.IsExtensionProvider(in.Provider) {
 		if err := s.providersReady(ctx, in.Provider, ""); err != nil {
 			return RepositoryBinding{}, err
 		}
 	}
 	registry := s.repositoryRegistry()
-	info, extension, err := registry.Provider(in.URL, in.Provider)
+	call, cancel := providerCall(ctx)
+	defer cancel()
+	lookup := registry
+	starting := in.Provider == "" && providerAddress(in) && !s.providersListed()
+	if starting {
+		lookup.Extensions = nil
+	}
+	info, custom, err := lookup.Provider(call, in.URL, in.Provider)
+	if starting && (!custom || info.State != repository.ProviderAvailable) && err == nil {
+		if err := s.providersReady(ctx, "", ""); err != nil {
+			return RepositoryBinding{}, err
+		}
+		info, custom, err = registry.Provider(call, in.URL, "")
+	}
 	if err != nil {
 		return RepositoryBinding{}, catalogProviderError(err, in.Provider, "")
 	}
-	if !extension {
+	if !custom {
 		return in.binding()
 	}
-	call, cancel := providerCall(ctx)
-	parsed, err := registry.Parse(call, in.URL, info.ID)
-	cancel()
+	checked := checkNode && repositorywire.IsNodeAdapterProvider(info.ID)
+	parsed, err := registry.ParseProvider(call, info, in.URL, checked)
 	if err != nil {
 		return RepositoryBinding{}, catalogProviderError(err, info.ID, info.Name)
 	}
 	// A repository saved before its extension was renamed keeps the identity it was saved with.
 	out := RepositoryBinding{Identity: s.catalogIdentity(ctx, id, parsed.Identity), ProviderName: cmp.Or(parsed.ProviderName, info.Name),
 		CloneURL: parsed.CloneURL}
+	if checked {
+		out.VerifiedAt = time.Now().UTC()
+	}
 	if in.CloneURL != nil {
 		if repository.CheckProviderClone(info, *in.CloneURL) != nil {
 			return out, repositoryProblem("remote")
@@ -193,10 +219,10 @@ func (s *Service) repositoryBinding(ctx context.Context, in repositoryInput, id 
 	return in.details(out)
 }
 
-// providerAddress: in names an extension provider, or an address on a host no built-in owns (one a provider may claim).
+// providerAddress reports whether a custom provider may take the input.
 func providerAddress(in repositoryInput) bool {
 	if in.Provider != "" {
-		return repository.IsExtensionProvider(in.Provider)
+		return repository.IsCustomProvider(in.Provider)
 	}
 	host, ok := repository.RemoteHost(in.URL)
 	return ok && !slices.Contains(repository.BuiltinHosts, host)
@@ -254,9 +280,7 @@ func catalogProviderError(err error, provider, saved string) error {
 	return providerProblem(err, provider, saved)
 }
 
-// savedProviderRepository is the saved extension repository a PUT of id sends back unchanged (its canonical address,
-// and its provider, under the id it was saved with or its extension's current one, or none). Built-in addresses never
-// match, so their path is the one it always was.
+// savedProviderRepository returns a saved custom repository when a PUT retains its canonical address and provider.
 func (s *Service) savedProviderRepository(ctx context.Context, in repositoryInput, id string) (RepositoryBinding, bool) {
 	if id == "" || in.Provider == repository.GitHub || in.Provider == repository.GitLab {
 		return RepositoryBinding{}, false
@@ -270,21 +294,18 @@ func (s *Service) savedProviderRepository(ctx context.Context, in repositoryInpu
 	}
 	for _, saved := range doc.Repositories {
 		if saved.ID == id {
-			return saved, repository.IsExtensionProvider(saved.Provider) && in.URL == saved.CanonicalURL &&
+			return saved, repository.IsCustomProvider(saved.Provider) && in.URL == saved.CanonicalURL &&
 				(in.Provider == "" || s.sameProvider(in.Provider, saved.Provider))
 		}
 	}
 	return RepositoryBinding{}, false
 }
 
-// checkProviderRepository asks an extension provider whether its repository exists (repo.check).
+// checkProviderRepository verifies access through a custom provider.
 func (s *Service) checkProviderRepository(ctx context.Context, id repository.Identity) error {
-	if s.repoExt == nil {
-		return noProvider(id.Provider, "")
-	}
 	call, cancel := providerCall(ctx)
 	defer cancel()
-	if err := s.repoExt.RepositoryCheck(call, id); err != nil {
+	if err := s.repositoryRegistry().Check(call, id); err != nil {
 		return providerProblem(err, id.Provider, "")
 	}
 	return nil

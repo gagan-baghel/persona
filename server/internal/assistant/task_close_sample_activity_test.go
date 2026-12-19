@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -11,7 +13,7 @@ import (
 func TestPassingJudgeCheckCannotCloseAnActiveTask(t *testing.T) {
 	ctx := context.Background()
 	st := &reviewActivityStore{DB: todoTestDB(t)}
-	s, f, todo := newSupervisedServiceOn(t, st)
+	s, f, todo := newSupervisedServiceOn(t, overrideDB(st.DB, st))
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	sampleAt(t, s, 0)
 	agent := todo.Agents[0]
@@ -37,11 +39,11 @@ func TestPassingJudgeCheckCannotCloseAnActiveTask(t *testing.T) {
 	if after.DoneAt != nil || after.Supervision.State != reviewPending || len(after.Supervision.Reviews) != 0 {
 		t.Fatalf("passing checks must leave the task open for its supervisor: %+v", after)
 	}
-	setTaskViewer(t, s, agent.MachineID, agent.SessionID, true)
+	s.rememberSessionActivity(ctx, agent.MachineID, agent.SessionID)
 	if _, err := reviewErr(s, todo.ID, map[string]any{
 		"verdict": "accepted", "checks": completeReviewChecks(todo),
 	}); err == nil {
-		t.Fatal("the supervisor accepted while the owner was viewing the Agent")
+		t.Fatal("the supervisor accepted after a recent owner message")
 	}
 	if current := todoNow(s, todo.ID); current.DoneAt != nil || len(current.Supervision.Reviews) != 0 {
 		t.Fatalf("refused review changed the task: %+v", current)

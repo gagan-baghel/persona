@@ -1,0 +1,45 @@
+# Every name Persona's telemetry may send (server/internal/telemetry/allowlist.go). Anything else is
+# dropped before it leaves. Regenerate: go test ./internal/telemetry -run TestAllowlistFile -update
+
+[resource]
+service.name enum persona-hub|persona-manager|persona-node
+service.version token
+deployment.environment.name token
+service.instance.id id
+
+[attributes]
+http.response.status_code int
+http.route route
+persona.bus.direction enum in|out
+persona.bus.kind enum event|method|reply
+persona.bus.name token
+persona.client.platform enum android|harmony|ios|macos|unknown|visionos|watchos|web
+persona.extension.id token
+persona.extension.method route
+persona.extension.outcome enum error|ok
+persona.send.outcome enum failed|ok|unfinished
+persona.traffic.action token
+persona.traffic.event token
+persona.web.measure enum dom_ready|inp|lcp|load|long_frame|ttfb
+
+[metrics]
+persona.extension.calls counter {call} persona.extension.id persona.extension.method persona.extension.outcome
+persona.extension.duration histogram ms persona.extension.id persona.extension.method persona.extension.outcome
+persona.hub.body.size counter By http.route http.response.status_code persona.client.platform persona.traffic.event persona.traffic.action
+persona.hub.bus.frames counter {frame} persona.bus.direction persona.bus.kind persona.bus.name
+persona.hub.bus.size counter By persona.bus.direction persona.bus.kind persona.bus.name
+persona.hub.request.time counter ms http.route http.response.status_code persona.client.platform persona.traffic.event persona.traffic.action
+persona.hub.requests counter {request} http.route http.response.status_code persona.client.platform persona.traffic.event persona.traffic.action
+persona.message.execution histogram ms
+persona.message.feedback histogram ms
+persona.turn.first_token histogram ms
+persona.web.layout_shift histogram 1
+persona.web.timing histogram ms persona.web.measure
+
+[spans]
+<METHOD> <route>
+message.admission
+message.deliver
+message.prepare
+message.processing
+message.send

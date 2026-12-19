@@ -36,7 +36,7 @@
     <string name="settings_pairing_next">次へ</string>
     <string name="settings_pairing_paste">リンクを貼り付け</string>
     <string name="settings_pairing_back_to_scan">スキャンに戻る</string>
-    <string name="settings_pairing_connect_body">ハブをインストールすると画面に QR コードが表示されます。接続済みのデバイスで設定から「デバイス › 新しいデバイスを接続」（Apple デバイスでは「詳細設定 › デバイスとペアリング › デバイス」、Web では「詳細 › デバイス」、Android では「デバイス」）を開き、そこに出るコードを読み取ることもできます。</string>
+    <string name="settings_pairing_connect_body">ハブをインストールすると画面に QR コードが表示されます。接続済みのデバイスで設定から「デバイス › 新しいデバイスを接続」（Apple デバイスでは「詳細設定 › デバイスとペアリング › デバイス」、Web では「詳細 › デバイス」、Android では「詳細 › デバイス」）を開き、そこに出るコードを読み取ることもできます。</string>
     <string name="settings_pairing_scan">スキャンしてペアリング</string>
     <string name="settings_pairing_connect_push">Googleサービスがなくても通知を受け取れます。通知はスマートフォンとハブの常時接続で届きます。</string>
     <string name="settings_pairing_saved_title">ペアリングで保存されるもの</string>
@@ -141,6 +141,25 @@
     <string name="settings_hub_update_now_more">今すぐ更新…</string>
     <string name="settings_hub_update_version">バージョン</string>
     <string name="settings_hub_update_channel">チャネル</string>
+    <string name="settings_hub_update_source">更新元</string>
+    <string name="settings_hub_update_channel_picker_title">更新元を選択</string>
+    <string name="settings_hub_update_channel_release_desc">公式の安定版リリースです。通常利用におすすめです。</string>
+    <string name="settings_hub_update_channel_beta_desc">Betaチャンネルのプレリリースをいち早く受け取ります。</string>
+    <string name="settings_hub_update_channel_web_dev_desc">同じコミットから Web アプリと各サービスをビルドします。</string>
+    <string name="settings_hub_update_dev_setup">開発版の更新には、内蔵アシスタントを起動するLinux/macOSの Persona サーバーが必要です。</string>
+    <string name="settings_hub_update_beta_scope">Betaチャンネルからプレリリースを受け取ります。「リリース版」を選ぶと安定版の更新に戻ります。実行中の更新が終わるまでチャンネルは切り替えられません。</string>
+    <string name="settings_hub_update_dev_scope">Persona サーバーは同じコミットから Web アプリと各サービスをビルドします。確認後、独立したアシスタントは待機中に更新し、起動に失敗した場合は以前のバージョンに戻します。</string>
+    <string name="settings_hub_update_check_unavailable">この更新元ではアップデートを確認できません。</string>
+    <string name="settings_hub_update_source_unsupported">このハブのバージョンでは更新元の切り替えに対応していません。</string>
+    <string name="settings_hub_update_cancel">更新をキャンセル</string>
+    <string name="settings_hub_update_cancel_title">更新をキャンセル</string>
+    <string name="settings_hub_update_keep_updating">更新を続ける</string>
+    <string name="settings_hub_update_cancel_confirm">後でもう一度開始できます。ビルドの進捗は失われます。</string>
+    <string name="settings_hub_update_cancelling">キャンセル中…</string>
+    <string name="settings_hub_update_stop_after_backup">バックアップが完了したら停止します…</string>
+    <string name="settings_hub_update_cancel_failed">更新をキャンセルできませんでした：%1$s</string>
+    <string name="settings_hub_update_cancel_unsupported">このハブのバージョンでは進行中の更新のキャンセルに対応していません。</string>
+    <string name="settings_hub_update_record_cancelled">キャンセル済み</string>
     <string name="settings_hub_update_last_check">前回の確認</string>
     <string name="settings_hub_update_unknown">不明</string>
     <string name="settings_hub_update_checking_more">確認中…</string>
@@ -163,6 +182,8 @@
     <string name="settings_hub_update_start_failed">更新を開始できませんでした：%1$s</string>
     <string name="settings_hub_update_save_failed">保存に失敗しました：%1$s</string>
     <string name="settings_hub_update_channel_release">リリース版</string>
+    <string name="settings_hub_update_channel_beta">Beta（プレリリース）</string>
+    <string name="settings_hub_update_channel_web_dev">Web開発版</string>
     <string name="settings_hub_update_channel_dev">開発版</string>
     <string name="settings_hub_update_state_checking">確認中</string>
     <string name="settings_hub_update_state_downloading">ダウンロード中</string>
@@ -182,6 +203,24 @@
     <string name="settings_hub_update_cannot">このハブは自動では更新されません。</string>
     <string name="settings_hub_update_warning_bad">このバージョンは前回インストール後に起動できず、ロールバックしました。自動更新では再インストールしません。</string>
     <string name="settings_hub_update_warning_held">自動更新ではこのバージョンをインストールしません：%1$s。問題がなければ手動で更新できます。</string>
+    <string name="settings_hub_update_auto_paused_compat">古いアプリが切断されるため、自動更新を一時停止しました。先にアプリを更新するか、確認のうえ手動で更新してください。</string>
+    <string name="settings_hub_update_hard_blocked">安全チェックにより、このアップデートはインストールできません。</string>
+    <string name="settings_hub_update_client_online">オンライン</string>
+    <string name="settings_hub_update_client_offline_seen">オフライン · %1$s</string>
+    <plurals name="settings_hub_update_affected_count">
+        <item quantity="other">%1$d台の端末でアプリの更新が必要です</item>
+    </plurals>
+    <plurals name="settings_hub_update_show_long_offline">
+        <item quantity="other">長期間オフラインの端末%1$d台を表示</item>
+    </plurals>
+    <plurals name="settings_hub_update_hide_long_offline">
+        <item quantity="other">長期間オフラインの端末%1$d台を隠す</item>
+    </plurals>
+    <string name="settings_hub_update_compat_confirm_title">アップグレード前にアプリの更新が必要です</string>
+    <string name="settings_hub_update_compat_confirm_body">新しいハブはこのアプリに対応しません。先にアプリを更新することをおすすめします。</string>
+    <string name="settings_hub_update_compat_confirm_footer">このままハブをアップグレードすると、これらの端末はアプリを更新するまで再接続できません。</string>
+    <string name="settings_hub_update_compat_update_apps_first">先にアプリを更新</string>
+    <string name="settings_hub_update_compat_upgrade_anyway">それでも更新</string>
     <string name="settings_hub_update_docker_plain">Dockerで動かしているハブは新しいイメージで更新します。新しいイメージがあれば、composeファイルのあるディレクトリで次を実行します</string>
     <string name="settings_hub_update_docker_env">ハブのマシンで、composeファイルの隣にある.envのPERSONA_IMAGEを次に変更します：</string>
     <string name="settings_hub_update_docker_then">続けてそのディレクトリで実行します：</string>
@@ -192,9 +231,34 @@
     <string name="settings_hub_update_footer">更新はアシスタントとすべてのエージェントがアイドルになってからハブを再起動します。新しいバージョンが起動しない場合は自動で前のバージョンに戻ります。再起動中は接続がしばらく切れます。</string>
     <string name="settings_hub_update_auto_notice">ハブはアイドル時に自動で更新されます。</string>
     <string name="settings_hub_update_auto_footer">オンにすると、新しいバージョンがあればアシスタントとすべてのエージェントがアイドルのときに自動でインストールし、完了後に通知します。</string>
+    <string name="settings_hub_update_hide_notice">サーバー更新の通知を隠す</string>
+    <string name="settings_hub_update_hide_notice_footer">各クライアントで通常の新バージョン・新しいイメージ・自動更新の通知バナーを非表示にします。互換性の警告、進行中の更新、ロールバック通知は引き続き表示されます。</string>
     <string name="settings_hub_update_nodes_footer">ハブを更新しても、各コンピューターのpersonadは元のバージョンのままです（hub.jsonでauto_update_nodesがオンの場合を除く）。更新するには、開いて「再デプロイ」してください。</string>
     <string name="settings_hub_update_now_warning">終了を待たずに更新します。ハブを待っている操作（アシスタントの応答、アップロード中のファイル、ターミナル接続）は中断されます。herdrのエージェントには影響せず、ハブが起動すると自動で再接続します。</string>
     <string name="settings_hub_update_unsupported">このハブのバージョンは古いため、アプリでバージョンの確認や更新ができません。ハブのマシンでinstall.shを使って一度更新すると使えるようになります。</string>
+    <string name="settings_whats_new_title">更新情報</string>
+    <string name="settings_whats_new_open">更新情報を見る</string>
+    <string name="settings_whats_new_auto_popup">アップデート後に更新情報を表示</string>
+    <string name="settings_whats_new_disable_auto">自動で表示しない</string>
+    <string name="settings_whats_new_auto_disabled">自動表示をオフにしました。「設定 › ハブのバージョン」で戻せます。</string>
+    <string name="settings_whats_new_summary_pending">主な変更点をまとめています…</string>
+    <string name="settings_whats_new_empty">更新情報はありません。</string>
+    <string name="settings_whats_new_recent_only">最近の変更を表示しています。</string>
+    <string name="settings_whats_new_try_it">試してみる</string>
+    <string name="settings_whats_new_enabled">有効 ✓</string>
+    <string name="settings_whats_new_undo">有効 · 元に戻す</string>
+    <string name="settings_whats_new_open_settings">設定を開く →</string>
+    <string name="settings_whats_new_save_failed">設定を保存できませんでした。もう一度お試しください。</string>
+    <string name="settings_whats_new_load_failed">更新情報を読み込めませんでした。</string>
+    <string name="settings_whats_new_retry">再試行</string>
+    <string name="settings_whats_new_features">新機能</string>
+    <string name="settings_whats_new_fixes">修正</string>
+    <string name="settings_whats_new_performance">パフォーマンス</string>
+    <string name="settings_whats_new_improvements">改善</string>
+    <string name="settings_whats_new_other_changes">その他の変更</string>
+    <string name="settings_whats_new_pull_request">GitHub プルリクエスト #%1$d</string>
+    <string name="settings_whats_new_show_all">すべて表示（%1$d件）</string>
+    <string name="settings_whats_new_hide_all">折りたたむ</string>
 
     <!-- Engine -->
     <string name="settings_engine_title_pairing">エンジンを選択</string>

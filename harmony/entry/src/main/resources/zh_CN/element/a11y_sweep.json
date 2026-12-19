@@ -1,0 +1,40 @@
+{
+  "string": [
+    {
+      "name": "a11y_todo_label",
+      "value": "待办"
+    },
+    {
+      "name": "a11y_decrease_daily_cap",
+      "value": "减少每日呼叫上限"
+    },
+    {
+      "name": "a11y_increase_daily_cap",
+      "value": "增加每日呼叫上限"
+    },
+    {
+      "name": "a11y_decrease_hour",
+      "value": "减少小时"
+    },
+    {
+      "name": "a11y_increase_hour",
+      "value": "增加小时"
+    },
+    {
+      "name": "a11y_decrease_minute",
+      "value": "减少分钟"
+    },
+    {
+      "name": "a11y_increase_minute",
+      "value": "增加分钟"
+    },
+    {
+      "name": "a11y_decrease_day_of_month",
+      "value": "减少每月日期"
+    },
+    {
+      "name": "a11y_increase_day_of_month",
+      "value": "增加每月日期"
+    }
+  ]
+}

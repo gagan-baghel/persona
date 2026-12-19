@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 知识库主题策划管理文案（对齐 Web KnowledgeTopics 与主题详情编辑）。 -->
+<resources>
+    <string name="knowledge_ui_topics_curation_title">知识点整理</string>
+    <string name="knowledge_ui_topics_curation_switch">按主题整理知识点</string>
+    <string name="knowledge_ui_topics_curation_footer">Persona 会在后台使用知识库模型，从项目时间线与会话中提炼可长期复用的知识（如概念、决策、操作方法、注意事项与事实），并按主题归类。关闭后将停止整理新知识点，已整理好的主题会完整保留。</string>
+    <string name="knowledge_ui_topics_curation_load_failed">无法读取此设置：%1$s</string>
+    <string name="knowledge_ui_topics_curation_save_failed">保存失败：%1$s</string>
+    <string name="knowledge_ui_topics_open_map">打开知识导图</string>
+    <string name="knowledge_ui_topics_aliases">别名</string>
+    <string name="knowledge_ui_topics_aliases_placeholder">用逗号分隔</string>
+    <string name="knowledge_ui_topics_pending_curation">有新知识点等待合并到此主题</string>
+    <string name="knowledge_ui_topics_edit_title">编辑 %1$s</string>
+    <string name="knowledge_ui_topics_name">主题名称</string>
+    <string name="knowledge_ui_topics_name_placeholder">输入主题名称</string>
+    <string name="knowledge_ui_topics_note">一句话说明</string>
+    <string name="knowledge_ui_topics_note_placeholder">用一句话说明这个主题</string>
+    <string name="knowledge_ui_topics_locked_hint">手动修改的名称、说明、别名和标签会被锁定，不会被自动主题整理覆盖。</string>
+</resources>

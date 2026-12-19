@@ -24,13 +24,8 @@ struct ExtensionWidgetProvider: AppIntentTimelineProvider {
     typealias Entry = ExtensionWidgetEntry
 
     nonisolated func recommendations() -> [AppIntentRecommendation<Intent>] {
-        let supported = Set(ExtensionSystemWidget.families.map(ExtensionSystemWidget.family))
-        return ExtensionSurfaceStore.shared.read().groups.sorted { $0.key < $1.key }.flatMap { group, state in
-            state.widgets.filter { !supported.isDisjoint(with: $0.families) }.map { place in
-                let entity = ExtensionWidgetEntity(id: ExtensionSurfaceKey(group: group, owner: place.extension, contribution: place.id).id,
-                                                   title: place.title, source: state.credential.name + " · " + (place.extensionName ?? place.extension))
-                return AppIntentRecommendation(intent: Intent(widget: entity), description: Text(verbatim: entity.title + " · " + entity.source))
-            }
+        ExtensionSurfaceDirectory.widgetChoices(in: ExtensionSurfaceStore.shared.read()).map { entity in
+            AppIntentRecommendation(intent: Intent(widget: entity), description: Text(verbatim: entity.title + " · " + entity.source))
         }
     }
 
@@ -42,7 +37,7 @@ struct ExtensionWidgetProvider: AppIntentTimelineProvider {
     }
     nonisolated func timeline(for configuration: Intent, in context: Context) async -> Timeline<Entry> {
         let family = ExtensionSystemWidget.family(context.family)
-        if let id = configuration.widget?.id, let key = ExtensionSurfaceKey(id: id),
+        if let family, let id = configuration.widget?.id, let key = ExtensionSurfaceKey(id: id),
            let group = ExtensionSurfaceStore.shared.read().groups[key.group] {
             let client = ExtensionSurfaceClient(credential: group.credential)
             // A successful empty catalog removes revoked/disabled contributions before consulting offline content.
@@ -64,9 +59,9 @@ struct ExtensionWidgetProvider: AppIntentTimelineProvider {
         return Timeline(entries: entries, policy: .after(due))
     }
 
-    private nonisolated func cached(_ configuration: Intent, family: String) -> Entry {
+    private nonisolated func cached(_ configuration: Intent, family: String?) -> Entry {
         let snapshot = ExtensionSurfaceStore.shared.read()
-        guard let id = configuration.widget?.id, let key = ExtensionSurfaceKey(id: id),
+        guard let family, let id = configuration.widget?.id, let key = ExtensionSurfaceKey(id: id),
               let group = snapshot.groups[key.group] else {
             return Entry(date: .now, cache: nil, title: interfaceText("Choose an extension widget"), stale: false)
         }
@@ -102,7 +97,9 @@ struct ExtensionSystemWidget: Widget {
         [.systemSmall, .systemMedium, .systemLarge, .accessoryCircular, .accessoryRectangular, .accessoryInline]
         #endif
     }
-    nonisolated static func family(_ family: WidgetFamily) -> String {
+    nonisolated static let supportedFamilies = Set(families.compactMap(family))
+
+    nonisolated static func family(_ family: WidgetFamily) -> String? {
         switch family {
         #if !os(watchOS)
         case .systemSmall: "small"
@@ -112,8 +109,9 @@ struct ExtensionSystemWidget: Widget {
         #if !os(visionOS)
         case .accessoryCircular: "accessory_circular"
         case .accessoryInline: "accessory_inline"
+        case .accessoryRectangular: "accessory_rectangular"
         #endif
-        default: "accessory_rectangular"
+        default: nil
         }
     }
     nonisolated static var syncHint: String {
@@ -134,8 +132,8 @@ private struct ExtensionWidgetEntryView: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: ExtensionSurfaceTokens.compactSpacing) {
-            if let cache = entry.cache {
-                ExtensionSurfaceView(view: cache.answer.view, family: ExtensionSystemWidget.family(family))
+            if let cache = entry.cache, let name = ExtensionSystemWidget.family(family) {
+                ExtensionSurfaceView(view: cache.answer.view, family: name)
                 if entry.needsSync, showsDetails {
                     Text(verbatim: ExtensionSystemWidget.syncHint)
                         .font(ExtensionSurfaceTokens.label).foregroundStyle(ExtensionSurfaceTokens.secondaryInk).lineLimit(2)
@@ -165,8 +163,9 @@ nonisolated enum ExtensionWidgetReconciliation {
         return infos.compactMap { info in
             guard info.kind == ExtensionSystemWidget.kind,
                   let intent = info.widgetConfigurationIntent(of: ExtensionWidgetConfiguration.self),
-                  let id = intent.widget?.id, let key = ExtensionSurfaceKey(id: id) else { return nil }
-            return (key, ExtensionSystemWidget.family(info.family))
+                  let id = intent.widget?.id, let key = ExtensionSurfaceKey(id: id),
+                  let family = ExtensionSystemWidget.family(info.family) else { return nil }
+            return (key, family)
         }
     }
     static func reportConfigurations(group: String? = nil) async {

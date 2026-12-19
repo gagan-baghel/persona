@@ -69,7 +69,7 @@ func TestOutsideClaudeListedLive(t *testing.T) {
 		t.Errorf("SDK claude listed live: %+v", s)
 	}
 	_ = os.Remove(filepath.Join(home, ".claude", "sessions", strconv.Itoa(os.Getpid())+".json"))
-	writeClaudeProc(t, home, 999999, map[string]any{"sessionId": sidA, "cwd": home, "kind": "interactive", "entrypoint": "cli", "status": "busy"})
+	writeClaudeProc(t, home, deadPID, map[string]any{"sessionId": sidA, "cwd": home, "kind": "interactive", "entrypoint": "cli", "status": "busy"})
 	if s, ok := byID(listSessions(t, n))[sidA]; ok && s.Status != proto.StatusOffline {
 		t.Errorf("exited claude listed live: %+v", s)
 	}
@@ -588,7 +588,15 @@ func TestOutsideClaudeModesRefused(t *testing.T) {
 		}
 	}
 	_ = os.Remove(filepath.Join(home, ".claude", "sessions", strconv.Itoa(os.Getpid())+".json"))
-	if _, err := request(t, n, "session.modes", map[string]any{"session_id": sidA, "permission_mode": "plan"}); !isRefusal(err, proto.CodeModesNotRunning) {
+	// Once closed outside, a transcript-backed Claude session saves its mode for next start instead of failing.
+	ans, err := request(t, n, "session.modes", map[string]any{"session_id": sidA, "permission_mode": "plan"})
+	if err != nil {
+		t.Errorf("stopped transcript session: %v", err)
+	} else if str(ans["applied"]) != "resume" {
+		t.Errorf("stopped transcript session applied = %q, want resume", str(ans["applied"]))
+	}
+	// An unknown session with no transcript or state still returns modes_not_running.
+	if _, err := request(t, n, "session.modes", map[string]any{"session_id": sidB, "permission_mode": "plan"}); !isRefusal(err, proto.CodeModesNotRunning) {
 		t.Errorf("not running: %v", err)
 	}
 }

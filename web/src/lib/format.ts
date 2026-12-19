@@ -2,10 +2,12 @@ import { parseAgentPhase, type AgentPhase, type AgentView } from "./agent-view-w
 import { inferAgentView } from "./legacy-agent-view";
 import type { AgentState, StatusMarkState, Interaction, Session, SessionCapabilities } from "./types";
 import { formatDate, formatRelative, t } from "../i18n";
-import { normalizeTraeCliName, sessionAgentName } from "./agent-kind";
+import { agentId, normalizeTraeCliName, sessionAgent, sessionAgentName } from "./agent-kind";
+import { lookupActiveDescriptor } from "./driver-store";
 import { usageLimitLabel } from "./usage-limit";
 import { workLine } from "./work";
 import { closeoutLine, closeoutSuffix, shownCloseout } from "./closeout";
+import { isMeaningfulTime } from "./times";
 
 // Missing session metadata is not permission to write. A native row (no source_kind) that carries capabilities is held
 // to them, as every other source is: a stopped Agent's row says read and terminal only (#4754). A native row without
@@ -18,13 +20,25 @@ export function sessionCan(s: Session | undefined, operation: keyof SessionCapab
   return s.capabilities?.[operation] === true;
 }
 
-/** Rename (#6294): the node's `capabilities.rename` where it says (a runtime's session, which has no terminal), else as
- *  before: a row that can send and is the user's own Agent or a Persona conversation (no other source). */
-export function sessionCanRename(s: Session | undefined): boolean {
+export function sessionHasRenameTab(s: Pick<Session, "assistant" | "slot_id" | "tab_id">): boolean {
+  return !s.assistant && Boolean(s.slot_id || s.tab_id);
+}
+
+/** Whether the session's own title can be changed. Terminal agents need a supported CLI rename command. */
+export function sessionHasRenameTitle(s: Session | undefined): boolean {
   if (!s) return false;
+  if (s.assistant) return true;
+  if (s.source_kind === "runtime") return s.capabilities?.rename === true;
+  const agent = agentId(sessionAgent(s).agent);
+  return agent === "claude" || agent === "codex";
+}
+
+/** Respect the node's rename capability when present and offer the action only if there's a name to edit. */
+export function sessionCanRename(s: Session | undefined): boolean {
+  if (!s || !(sessionHasRenameTab(s) || sessionHasRenameTitle(s))) return false;
   const said = s.capabilities?.rename;
   if (typeof said === "boolean") return said;
-  return sessionCan(s, "send") && (Boolean(s.assistant) || !s.source_kind);
+  return (s.assistant || !s.source_kind) && sessionCan(s, "send");
 }
 
 /** A stopped Agent (#4754, docs/integrations/engines.md "Agents run in a terminal"): an Agent of a terminal engine that is
@@ -39,17 +53,47 @@ export function isStoppedAgent(s: Session | undefined): boolean {
   return Boolean(c && c.read === true && c.terminal === true && !c.send);
 }
 
-/** A script request explicitly outside a session has no session-source approval
- *  policy. A nonempty session id still requires its real session metadata. */
-export function interactionCanAnswer(ix: Pick<Interaction, "session_id">, session: Session | undefined): boolean {
-  return ix.session_id === "" || sessionCan(session, "approve");
+export function needsAnswer(ix: Pick<Interaction, "answer_delivery" | "question_source_unavailable">): boolean {
+  return !ix.question_source_unavailable && ix.answer_delivery !== "queued" && ix.answer_delivery !== "unconfirmed";
+}
+
+type AnswerTarget = Pick<Interaction, "session_id"> & Partial<Pick<Interaction,
+  "machine_id" | "kind" | "agent" | "tool_name" | "questions" | "terminal_only" | "question_source_unavailable">>;
+
+/** Whether an interaction is a driver's native async question (`request_user_input_async`), resolved via capability ->
+ *  driver descriptor -> legacy Codex predicate. */
+export function isNativeAsyncQuestion(
+  ix: Partial<Pick<Interaction, "kind" | "agent" | "tool_name">>,
+  session?: Pick<Session, "machine_id" | "agent" | "launcher" | "source_kind" | "driver" | "capabilities">,
+): boolean {
+  if (ix.kind !== "question" || ix.tool_name !== "request_user_input_async") return false;
+  if (typeof session?.capabilities?.native_async_question === "boolean") return session.capabilities.native_async_question;
+  const live = lookupActiveDescriptor(session ? { ...session, agent: ix.agent || session.agent } : ix.agent);
+  if (live) {
+    const kinds = live.behaviors?.transcript_kinds;
+    return live.protocol === "app-server" || Boolean(kinds?.includes("codex-rollout") || kinds?.includes("codex-sqlite"));
+  }
+  return ix.agent === "codex";
+}
+
+/** Desktop Codex (and compatible drivers advertising native async questions) can receive an async answer through its
+ *  message route even when it has no approval channel. */
+export function interactionCanAnswer(ix: AnswerTarget, session: Session | undefined): boolean {
+  if (ix.terminal_only || ix.question_source_unavailable) return false;
+  const native = isNativeAsyncQuestion(ix, session);
+  if (native && (session?.is_subagent || session?.parent_thread_id || session?.source_kind === "identity_conflict")) return false;
+  if (ix.session_id === "" || sessionCan(session, "approve")) return true;
+  return Boolean(session?.capabilities?.answer_questions && sessionCan(session, "send")
+    && ix.machine_id === session.machine_id && ix.session_id === session.session_id
+    && native && ix.questions?.length);
 }
 
 /** Why this page can't answer a card (#7497), as iOS (#6868) and Android (`approvalBlockedReason`) say it: null when it
  *  can; "attach" when linking the session live would let it (a Codex thread Persona hasn't joined yet); else "computer",
  *  an unknown session included. */
-export function answerBlock(ix: Pick<Interaction, "session_id">, session: Session | undefined): "attach" | "computer" | null {
+export function answerBlock(ix: AnswerTarget, session: Session | undefined): "attach" | "computer" | null {
   if (interactionCanAnswer(ix, session)) return null;
+  if (ix.terminal_only || ix.question_source_unavailable) return "computer";
   return sessionCan(session, "attach") ? "attach" : "computer";
 }
 
@@ -75,14 +119,26 @@ export function sourceSubtitle(s?: Session): string {
   return t("lib-format.read_only", { source: label + detail, reason: reason || t("lib-format.read_only_default_reason") });
 }
 
+/** Clipboard only. Keep session_id for routing, including when a pane changes conversations. */
+export function copyableSessionId(s: Session): string {
+  if (s.agent !== "agy") return s.session_id;
+  // The server's ConversationID names the first alias for a bound pane and the row itself otherwise.
+  const id = (s.pane_id && s.aliases?.[0]) || s.session_id;
+  const native = id.replace(/^agy-/, "");
+  return isUUID(native) ? native : s.session_id;
+}
+
 /** The command that resumes the session in a terminal; none ("") for a runtime's session, which its runtime keeps: a
  *  Paseo provider such as Grok has no such command, an id of the runtime's making (`paseo-…`) is no Claude session's,
  *  and a Claude Code conversation Paseo runs would get a second writer (#8142). */
 export function resumeCommand(s: Session): string {
   if (s.source_kind === "runtime") return "";
   const codex = s.agent === "codex" || s.source_kind === "codex_app_server" || s.source_kind === "codex_history";
-  const command = codex ? "codex resume" : s.agent === "traex" ? "traex resume" : "claude --resume";
-  const resume = `${command} ${s.source_thread_id || s.session_id}`;
+  const agy = s.agent === "agy";
+  const id = agy ? copyableSessionId(s) : s.source_thread_id || s.session_id;
+  if (agy && !isUUID(id)) return "";
+  const command = agy ? "agy --conversation" : codex ? "codex resume" : s.agent === "traex" ? "traex resume" : "claude --resume";
+  const resume = `${command} ${id}`;
   // Without a folder `cd  && …` would resume in the home folder instead.
   return s.cwd ? `cd ${shellPath(s.cwd)} && ${resume}` : resume;
 }
@@ -100,7 +156,7 @@ export function sessionMenuActions(s: Session): string[] {
   return [
     ...(sessionCan(s, "attach") ? ["attach"] : []),
     ...(stateOf(s) === "working" && foreground && sessionCan(s, "interrupt") ? ["stop"] : []),
-    ...(sessionCan(s, "terminal") ? ["resume"] : []),
+    ...(sessionCan(s, "terminal") && resumeCommand(s) ? ["resume"] : []),
     ...(!s.assistant && activityOf(s) !== "offline" && sessionCan(s, "close") ? ["close"] : []),
   ];
 }
@@ -237,7 +293,7 @@ type SessionNameFields = Pick<Session, "title" | "cwd" | "assistant" | "slot_nam
 
 export function herdrTabName(s: SessionNameFields): string {
   const kind = s.space_kind || s.host;
-  if (s.assistant || !(s.slot_id || s.tab_id) || (kind && kind !== "herdr" && kind !== "herdr-core")) return "";
+  if (!sessionHasRenameTab(s) || (kind && kind !== "herdr" && kind !== "herdr-core")) return "";
   return s.slot_name?.trim() || "";
 }
 
@@ -344,11 +400,12 @@ export function clock(iso?: string): string {
   return t("lib-format.date_time", { date: formatDate(d, { month: "short", day: "numeric" }), time: hm });
 }
 
-/** 18:20 today, "Yesterday", "Wed" within the week, "Oct 28" this year, else 2025-10-28 (LarkTime.short). */
+/** 18:20 today, "Yesterday", "Wed" within the week, "Oct 28" this year, else 2025-10-28 (LarkTime.short). "" for no
+ *  real time (lib/times.ts): the same floor `when` holds, so a row given the Apple reference date's zero (2001-01-01, a
+ *  logical conversation rewound by a 0-step segment, #25251/#25258) reads no pseudo-date here either. */
 export function shortTime(iso?: string, now = new Date()): string {
-  if (!iso) return "";
+  if (!iso || !isMeaningfulTime(iso, now.getTime())) return "";
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime()) || d.getFullYear() < 2000) return "";
   const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const days = Math.round((day(now) - day(d)) / 86400_000);
   if (days <= 0) return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
@@ -356,6 +413,58 @@ export function shortTime(iso?: string, now = new Date()): string {
   if (now.getTime() - d.getTime() < 6 * 86400_000) return formatDate(d, { weekday: "short" });
   if (d.getFullYear() === now.getFullYear()) return formatDate(d, { month: "short", day: "numeric" });
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** How a past moment is written by the one time rule (docs/design/DESIGN_SYSTEM.md "5.8 Times", #23234), before
+ *  words: within today (the local calendar day) "just now" under 45 seconds, else whole minutes, else whole hours
+ *  (each rounded to the nearest, a unit stepping up once it reaches the next, hours stopping at 23); before today its
+ *  date, with the year when that is another year. A moment ahead of now (another computer's clock) is "just now". Days
+ *  split by the calendar, not by 24 hours: yesterday afternoon and yesterday early morning read the same date. Future
+ *  moments (deadlines, next runs) and durations are not this rule's. The cases are spec/fixtures/time-rule/cases.json. */
+export type WhenForm =
+  | { form: "just_now" }
+  | { form: "minutes" | "hours"; count: number }
+  | { form: "date"; showsYear: boolean };
+
+export function whenForm(at: number, now: number): WhenForm {
+  const s = (now - at) / 1000;
+  if (s < 45) return { form: "just_now" };
+  const a = new Date(at);
+  const n = new Date(now);
+  if (a.toDateString() !== n.toDateString()) return { form: "date", showsYear: a.getFullYear() !== n.getFullYear() };
+  const minutes = Math.round(s / 60);
+  if (minutes < 60) return { form: "minutes", count: minutes };
+  return { form: "hours", count: Math.min(23, Math.round(s / 3600)) };
+}
+
+/** A past moment in words by the one time rule (whenForm): "Just now", "18 minutes ago", "3 hours ago", "Dec 4",
+ *  "Dec 30, 2025". "" when there is no real time: not a time at all, Go's zero time "0001-01-01T00:00:00Z", the Unix
+ *  epoch sentinel, or the Apple reference date's zero ("2001-01-01T00:00:00Z"). `isMeaningfulTime` decides (lib/times.ts),
+ *  with the floor every one of those falls under. The exact time goes in its hover text and spoken label (whenExact). */
+function validWhenMs(iso: string | undefined, now: number): number {
+  return isMeaningfulTime(iso, now) ? Date.parse(iso) : NaN;
+}
+
+export function when(iso?: string, now = Date.now()): string {
+  const at = validWhenMs(iso, now);
+  if (!Number.isFinite(at)) return "";
+  const w = whenForm(at, now);
+  switch (w.form) {
+    case "just_now":
+      return t("lib-format.just_now");
+    case "minutes":
+      return t("lib-format.minutes_ago", { count: w.count });
+    case "hours":
+      return t("lib-format.hours_ago", { count: w.count });
+    case "date":
+      return formatDate(at, w.showsYear ? { year: "numeric", month: "short", day: "numeric" } : { month: "short", day: "numeric" });
+  }
+}
+
+/** The exact moment behind `when`, for its hover text and spoken label: "Dec 4, 2026, 14:41". */
+export function whenExact(iso?: string): string {
+  const at = validWhenMs(iso, Date.now());
+  return Number.isFinite(at) ? formatDate(at, { dateStyle: "medium", timeStyle: "short" }) : "";
 }
 
 /** "512 B", "1.5 KB", "250 MB". The unit and the decimal follow the figure as it is shown, after rounding, as the

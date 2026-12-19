@@ -9,10 +9,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 import persona.core.contracts.api.*
+import persona.platform.notify.ExtensionNotificationChannels
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -130,15 +132,50 @@ internal fun NotificationPreferences(
     available: Boolean,
     desktops: List<persona.core.contracts.HubDesktop> = emptyList(),
     onDesktops: (() -> Unit)? = null,
+    pushGrading: PushGradingApi? = null,
+    assistantManagement: AssistantManagement? = null,
+    assistant: CurrentAssistant = currentAssistant(),
+    assistantRepository: AssistantRepository? = null,
+    onNavigate: ((androidx.navigation3.runtime.NavKey) -> Unit)? = null,
+    /** The paired hub's extension API (#13402): the Extension alerts category list and its contribution toggles. */
+    extensions: ExtensionManagement? = null,
 ): LazyListScope.() -> Unit {
     val state by controller.state.collectAsState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val resources = LocalResources.current
+    val hubFeatures = LocalHubFeatures.current
+    // Extension alerts (#13402): one owner-wide mute switch per declared category, gated by the hub feature and a
+    // non-empty list. This page loads one selected/paired hub's list, so the hook only upserts that hub's channels
+    // (create/rename/importance, never delete). Deleting absent ext.* channels is reserved for the resident
+    // all-hub union coordinator (ExtensionChannelUnionTracker.deletionUnionIfAuthorized in HubService); calling
+    // sync here with one hub's list could delete another connected hub's channels when Settings opens.
+    val alerts = remember(extensions, resources) {
+        ExtensionAlertsState(
+            extensions = extensions,
+            res = resources,
+            onLoaded = { categories ->
+                ExtensionNotificationChannels.upsert(context.applicationContext, categories)
+            },
+        )
+    }
+    val alertsUi by alerts.state.collectAsState()
+    val pushGradingHost = rememberPushGradingHost(
+        available = available,
+        pushGradingApi = pushGrading,
+        fallbackDeviceSettings = controller.api,
+        assistantManagement = assistantManagement,
+        assistant = assistant,
+        assistantRepository = assistantRepository,
+        onNavigate = onNavigate,
+    )
     LaunchedEffect(controller) {
         if (available) {
             controller.loadPreferences()
-            controller.loadLowDistraction()
         }
+    }
+    LaunchedEffect(alerts, hubFeatures, available) {
+        if (available) alerts.load(hubFeatures)
     }
     // The system's switch for the whole app (iOS: "Notifications are off" first): read again whenever the page comes back.
     var systemOff by remember { mutableStateOf(false) }
@@ -201,21 +238,72 @@ internal fun NotificationPreferences(
             // Older hubs still expose signed-in computers even when phone muting preferences are unavailable.
             DesktopPresenceRow(desktops, muted = false, selected = false, position = GroupPosition.Single, onClick = onDesktops)
         }
-        // The hub's switch, for every device (#8157): after this phone's own rows.
-        val lowDistraction = state.lowDistraction?.takeIf { available }
-        if (lowDistraction != null) item("low-distraction") {
-            Column(Modifier.padding(top = Tokens.Space.m)) {
-                JGroupItem(GroupPosition.Single) {
-                    JSwitchRow(stringResource(R.string.settings_notify_low_distraction), lowDistraction, { scope.launch { controller.saveLowDistraction(it) } },
-                        subtitle = stringResource(R.string.settings_notify_low_distraction_subtitle), enabled = enabled)
-                }
-                SettingsCaption(stringResource(R.string.settings_notify_low_distraction_footer), Modifier.padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.s))
-            }
-        }
+        urgentCallRingItems(pushGradingHost, available)
+        // The hub's push grading switch, held pushes browser, and attention mode: after this phone's own rows.
+        pushGradingItems(pushGradingHost, available)
+        // Extension alerts (#13402): the last section, owner-wide like push grading; renders nothing without the
+        // hub feature or a non-empty category list.
+        extensionAlertsItems(alerts, alertsUi, hubFeatures, enabled, scope)
         if (available && state.preferences == null) item {
             Action(stringResource(if (state.busy) R.string.settings_reading else R.string.settings_retry_read), enabled = !state.busy) { scope.launch { controller.loadPreferences() } }
         }
         if (state.busy && state.preferences != null) item { SettingsCaption(stringResource(R.string.settings_saving)) }
+    }
+}
+
+/**
+ * Settings › Notifications › Extension alerts (#13402, design sections 9 and 14): the final section, after the
+ * hub-wide push grading rows because the mute holds for every device. One [JSwitchRow] per category with the
+ * server-localized title and the extension name beneath; the switch is enabled only when the category allows
+ * disabling and this device has full owner credentials (plus the per-row in-flight guard). When a row is dimmed for
+ * a stable reason — a read-only extension (`can_disable=false`, set by the server when the extension is read-only
+ * from configuration or has an identity problem, never because a category is required), a write in flight
+ * ("Saving…"), or a scoped credential — the secondary line appends the localized plain-language reason so owners can
+ * tell why the switch cannot be used. The section renders nothing when the hub lacks `extension_notify_categories`
+ * or the loaded list is empty. A refused toggle is reverted by [ExtensionAlertsState] and its composed message is
+ * drawn here as a failed inline status above the footer.
+ */
+private fun LazyListScope.extensionAlertsItems(
+    alerts: ExtensionAlertsState,
+    ui: ExtensionAlertsUiState,
+    features: Set<String>,
+    pageEnabled: Boolean,
+    scope: kotlinx.coroutines.CoroutineScope,
+) {
+    if (!alerts.showsSection(features)) return
+    item("extension-alerts-title") {
+        JSectionHeader(stringResource(R.string.settings_extension_alerts_title))
+    }
+    itemsIndexed(ui.categories, key = { _, category ->
+        "extension-alert-${category.extension.raw}-${category.id.raw}"
+    }) { index, category ->
+        JGroupItem(GroupPosition.of(index, ui.categories.size)) {
+            val checked = ui.categories.firstOrNull {
+                it.extension == category.extension && it.id == category.id
+            }?.enabled ?: category.enabled
+            val extensionLabel = category.extensionName.ifBlank { category.extension.raw }
+            // Keep the extension name and append the plain reason for a dimmed row; the reason must never ellipsize.
+            val reason = alerts.disabledReason(category)
+            val subtitle = if (reason == null) extensionLabel
+                else stringResource(R.string.settings_extension_alerts_row_subtitle, extensionLabel, reason)
+            JSwitchRow(
+                title = category.title.ifBlank { category.id.raw },
+                checked = checked,
+                onCheckedChange = { on -> scope.launch { alerts.toggle(category, on, features) } },
+                subtitle = subtitle,
+                subtitleLines = Int.MAX_VALUE,
+                enabled = pageEnabled && alerts.canToggle(category, features),
+            )
+        }
+    }
+    item("extension-alerts-footer") {
+        Column(
+            Modifier.padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.s),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+        ) {
+            ui.error?.let { error -> JInlineStatus(error, tone = InlineTone.Failed) }
+            SettingsCaption(stringResource(R.string.settings_extension_alerts_footer))
+        }
     }
 }
 

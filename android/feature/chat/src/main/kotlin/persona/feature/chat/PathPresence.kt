@@ -62,8 +62,9 @@ internal class PathPresence(
     /** What is known of a path: file, dir, denied, missing; null while unknown or unanswered. */
     fun kind(path: String): String? = known[path]?.kind
 
-    /** A path to link: there as a file or a folder, or in one macOS keeps from the node (opening it says what to do). */
-    fun linkable(path: String): Boolean = kind(path).let { it == "file" || it == "dir" || it == "denied" }
+    /** A path to link: there as a file or a folder, or in one macOS keeps from the node (opening it says what to do),
+     *  and not a device namespace path an older node still reports as `file` (#26648, port of web #26553). */
+    fun linkable(path: String): Boolean = canLinkPath(path, kind(path))
 
     companion object {
         const val WAIT_MS = 60L
@@ -71,8 +72,34 @@ internal class PathPresence(
 
         fun lifetime(kind: String?): Long = when (kind) {
             "file", "dir", "denied" -> 30 * 60_000L
+            "device", "other" -> 30 * 60_000L
             "missing" -> 2 * 60_000L
             else -> 60_000L
         }
     }
+}
+
+/**
+ * Device namespaces are not files the files pane can open: `/dev/vda1` is a block device, and turning it into a
+ * chip labelled with its basename ("vda1") rewrites the text and opens nothing useful (UX review D8, #26553).
+ * Newer nodes report kind `device`/`other`; the prefix guard also covers an older node that still classifies a
+ * device as `file` during a rolling upgrade, and Windows device paths (`\\.\PhysicalDrive0`, `\\?\…`).
+ * Mirrors `isDeviceNamespacePath` in web `lib/path-presence.ts`.
+ */
+internal fun isDeviceNamespacePath(path: String): Boolean =
+    path == "/dev" ||
+        path.startsWith("/dev/") ||
+        path.startsWith("\\\\.\\") ||
+        path.startsWith("\\\\?\\")
+
+/**
+ * The link gate the message renderers use, mirroring web `canLinkPath`: a path the machine reports as a file,
+ * folder or kept-from-owner folder, and not a device node misreported as a file by an older node. Directories
+ * under `/dev` (e.g. `/dev`, `/dev/shm`) are real folders and stay linkable; the prefix fallback applies to
+ * file-like entries only. The new node-reported `device`/`other` kinds fail the kind gate outright.
+ */
+internal fun canLinkPath(path: String, kind: String?): Boolean {
+    if (kind != "file" && kind != "dir" && kind != "denied") return false
+    if (kind == "dir") return true
+    return !isDeviceNamespacePath(path)
 }

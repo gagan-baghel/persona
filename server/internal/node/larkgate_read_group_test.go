@@ -23,53 +23,6 @@ var larkReadGroupCommands = []struct{ name, command string }{
 	{"one file", `lark-cli im +messages-resources-download --message-id om_3 --file-key file_v3_y --type file --output=lark-im-resources/file_v3_y`},
 }
 
-// The download's own risk, as lark-cli 1.0.91 prints it ("write", or none when it cannot be asked): a read for the gate
-// only when --output names a plain file in lark-im-resources/. lark-cli overwrites an existing file and takes a dotfile
-// name, and without --output the file is named by the sender, so anything else stays a write; a high-risk rating too.
-func TestLarkCLIResourceDownloadIsRead(t *testing.T) {
-	const dl = `lark-cli im +messages-resources-download --message-id om_1 --file-key img_v3_x --type image`
-	for _, risk := range []string{"write", ""} {
-		for _, out := range []string{" --output lark-im-resources/img_v3_x.jpg", " --output=lark-im-resources/a-b_c.v2.png",
-			" --output lark-im-resources/x.png --as user --format json --json", " -q .ok --output lark-im-resources/x.png"} {
-			v := classifyLark(dl+out, nil, "", func([]string) string { return risk })
-			if len(v.calls) != 1 || v.calls[0].Risk != "read" || v.cliWrite {
-				t.Fatalf("risk %q, %q: verdict = %+v", risk, out, v)
-			}
-		}
-		for _, out := range []string{"", " --output img.png", " --output .zshrc", " --output lark-im-resources/.zshrc",
-			" --output lark-im-resources/../.zshrc", " --output lark-im-resources/a/b.png", " --output ../lark-im-resources/x.png",
-			" --output lark-im-resources/", " --output lark-im-resources/x.png --output .bashrc", " --output lark-im-resources/x.png --output",
-			// Every --output must be safe, not only the one pflag keeps.
-			" --output x.png --output lark-im-resources/x.png", " --output=.zshrc --output lark-im-resources/x.png",
-			// lark-cli 1.0.91 has no -o here and rejects it, but a word the gate cannot prove safe keeps the download a write.
-			" --output lark-im-resources/safe -o ~/.zshrc", " --output lark-im-resources/safe -o=.zshrc",
-			" --output lark-im-resources/safe -o.zshrc", " -o .zshrc --output lark-im-resources/safe",
-			" --output lark-im-resources/safe --outpu .zshrc", " --output lark-im-resources/safe --output-dir .",
-			" --output lark-im-resources/safe -- .zshrc", " --output lark-im-resources/safe stray",
-			" --output lark-im-resources/safe -qo .zshrc", " --output lark-im-resources/safe --unknown x"} {
-			v := classifyLark(dl+out, nil, "", func([]string) string { return risk })
-			if len(v.calls) != 1 || v.calls[0].Risk == "read" || !v.cliWrite {
-				t.Fatalf("risk %q, %q: verdict = %+v, want a write", risk, out, v)
-			}
-		}
-	}
-	v := classifyLark(dl+" --output lark-im-resources/x.png", nil, "", func([]string) string { return "high-risk-write" })
-	if len(v.calls) != 1 || v.calls[0].Risk != "high-risk-write" {
-		t.Fatalf("a high-risk rating: verdict = %+v", v)
-	}
-	// Other downloads and the writes next to it stay writes.
-	for _, cmd := range []string{
-		`lark-cli drive +download --file-token AAA --output lark-im-resources/x`,
-		`lark-cli im +messages-send --chat-id oc_1 --text hi`,
-		`lark-cli im +messages-resources-upload --file a.png`,
-	} {
-		v := classifyLark(cmd, nil, "", func([]string) string { return "write" })
-		if len(v.calls) != 1 || v.calls[0].Risk != "write" || !v.cliWrite {
-			t.Fatalf("%s: verdict = %+v", cmd, v)
-		}
-	}
-}
-
 // In the assistant's bypass mode the commands run without a card.
 func TestLarkReadGroupCommandsBypass(t *testing.T) {
 	for _, tc := range larkReadGroupCommands {
@@ -88,9 +41,9 @@ func TestLarkReadGroupCommandsDefaultMode(t *testing.T) {
 			cwd := t.TempDir()
 			p, c, _ := newFakeCodex(t, n, cwd)
 			p.id, c.threadID = testThread, testThread
-			n.procs[testThread] = p
-			n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
-			n.larkCfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
+			n.processes.Register(testThread, "", p)
+			n.setPolicy(olCfg(), time.Now().Add(time.Hour))
+			n.editPolicy(func(c *proto.AssistantLark) { c.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"} })
 			n.larkRisks = map[string]string{"\x00im +messages-resources-download": "write", "\x00im +chat-messages-list": "read",
 				"\x00im +threads-messages-list": "read"}
 			n.noteModes(testThread, "default", "")

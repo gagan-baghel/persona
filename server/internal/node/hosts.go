@@ -163,6 +163,43 @@ func (n *Node) dialogScreen(ctx context.Context, pane string) (string, error) {
 	return text, err
 }
 
+// cardScreen is the screen a newer hub makes a screen card from (session.screen's "dialog"): dialogScreen's bottom
+// rows, unless they start inside a permission prompt's command and the pane shows the whole prompt (wholePrompt):
+// then the prompt from its top rule, so the card shows the whole command and its revision covers it (#23323). Only
+// such a prompt costs the second read.
+func (n *Node) cardScreen(ctx context.Context, pane string) (string, error) {
+	text, err := n.dialogScreen(ctx, pane)
+	if err != nil {
+		return text, err
+	}
+	if d := screen.ParseDialog(text); d != nil && d.CommandCut {
+		if whole, ok := n.wholePrompt(ctx, pane); ok {
+			return whole, nil
+		}
+	}
+	return text, nil
+}
+
+// dialogRead is the read a screen card is made from: cardScreen for a newer hub's card, dialogScreen for an older
+// hub's (its card holds the bottom rows' revision, which the answer checks as before).
+func (n *Node) dialogRead(card bool) func(context.Context, string) (string, error) {
+	if card {
+		return n.cardScreen
+	}
+	return n.dialogScreen
+}
+
+// wholePrompt is the permission prompt on pane read from its top rule (screen.DialogRead), when the whole visible
+// pane shows all of it; ok is false when it does not (a prompt taller than the pane) or the pane cannot be read whole
+// (herdr's 8 KB, #6039): the bottom rows stand, as before.
+func (n *Node) wholePrompt(ctx context.Context, pane string) (string, bool) {
+	text, err := n.readPane(ctx, pane, "visible", screen.DialogPaneLines)
+	if err != nil {
+		return "", false
+	}
+	return screen.DialogRead(text)
+}
+
 // errDialogCut: dialogScreen sees a dialog at the bottom of the screen but cannot read all of it (#6318). It is
 // herdr.ErrTruncated to callers that only ask whether the screen could be read; the answers say what to do.
 var errDialogCut = fmt.Errorf("the dialog is taller than the rows herdr can send: %w", herdr.ErrTruncated)

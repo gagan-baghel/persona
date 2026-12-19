@@ -12,21 +12,46 @@ enum class HubCompat {
     AppTooOld;
 
     companion object {
+        /** The protocol level this client implements. */
+        const val ClientProtocol = 2
+        /** The lowest hub protocol this client supports (kept at 1 for N-1 hub compatibility). */
         const val MinHubProtocol = 1
+        const val ClientProtocolHeader = "X-Persona-Client-Protocol"
+        const val MinHubProtocolHeader = "X-Persona-Min-Hub-Protocol"
+        const val AppBuildHeader = "X-Persona-App-Build"
+        const val CodeAppTooOld = "app_too_old"
+        const val CodeHubTooOld = "hub_too_old"
 
         /** What a hub's hello says; no hello yet (it went by before the page was there, or none came) says nothing. */
         fun of(hello: persona.core.contracts.Hello?, appBuild: Long, connected: Boolean = true): HubCompat =
-            if (hello == null) Ok else of(hello.protocol, hello.minAppBuild, appBuild, connected)
+            if (hello == null) Ok else of(hello.protocol, hello.minAppBuild, appBuild, connected, hello.minClientProtocol)
 
-        fun of(protocolVersion: Int?, minAppBuild: Int?, appBuild: Long, connected: Boolean = true): HubCompat {
-            if (!connected) return Ok
+        fun of(
+            protocolVersion: Int?,
+            minAppBuild: Int?,
+            appBuild: Long,
+            connected: Boolean = true,
+            minClientProtocol: Int? = null,
+        ): HubCompat {
+            if (minClientProtocol != null && minClientProtocol > ClientProtocol) {
+                return AppTooOld
+            }
             if (minAppBuild != null && minAppBuild > 0 && appBuild > 0 && appBuild < minAppBuild) {
                 return AppTooOld
             }
-            if ((protocolVersion ?: 0) < MinHubProtocol) {
+            if (protocolVersion != null && protocolVersion < MinHubProtocol) {
+                return HubTooOld
+            }
+            if (connected && protocolVersion == null) {
                 return HubTooOld
             }
             return Ok
+        }
+
+        fun fromErrorCode(code: String?): HubCompat? = when (code) {
+            CodeAppTooOld -> AppTooOld
+            CodeHubTooOld -> HubTooOld
+            else -> null
         }
     }
 }
@@ -41,6 +66,7 @@ sealed interface HubNotice {
     data class Updating(val what: CoreText) : HubNotice
     data class RolledBack(val why: String, val build: Long) : HubNotice
     data object AutoOn : HubNotice
+    data class AutoPaused(val version: String, val build: Long) : HubNotice
     data class Available(val version: String, val build: Long) : HubNotice
     data class NewImage(val version: String) : HubNotice
 
@@ -51,6 +77,7 @@ sealed interface HubNotice {
         get() = when (this) {
             HubTooOld -> "hubTooOld"
             is RolledBack -> "rolledBack:$build"
+            is AutoPaused -> "autoPaused:$build"
             is Available -> "build:$build"
             is NewImage -> "image:$version"
             AppTooOld, is Updating, AutoOn -> null
@@ -75,9 +102,13 @@ sealed interface HubNotice {
 
             if (status.working) {
                 val what = when (status.state) {
+                    "resolving" -> CoreText.of(Key.HubChecking)
+                    "building" -> CoreText.of(Key.HubBuilding)
+                    "backing_up" -> CoreText.of(Key.HubBackingUp)
+                    "applying_backup" -> CoreText.of(Key.HubApplyingBackup)
                     "downloading" -> CoreText.of(Key.HubDownloading)
                     "waiting_idle" -> if (status.busy.isEmpty()) CoreText.of(Key.HubWaitingIdle) else CoreText.of(Key.HubWaitingBusy, status.busy.size)
-                    "restarting" -> CoreText.of(Key.HubRestarting)
+                    "installing", "restarting" -> CoreText.of(Key.HubRestarting)
                     "confirming" -> CoreText.of(Key.HubConfirming)
                     else -> CoreText.plain(status.state)
                 }
@@ -86,6 +117,7 @@ sealed interface HubNotice {
             if (status.state == "rolled_back" && !status.error.isNullOrBlank() && status.latest?.build != null) {
                 out.add(RolledBack(status.error, status.latest.build))
             }
+            if (status.hideUpdateNotice == true) return out
             if (status.autoNotice) {
                 out.add(AutoOn)
             }
@@ -93,7 +125,9 @@ sealed interface HubNotice {
             if (latest != null && latest.newer) {
                 if (status.channel == "docker") {
                     out.add(NewImage(latest.version))
-                } else if (status.canUpdate && (!status.auto || latest.held != null) && !latest.bad) {
+                } else if (status.canUpdate && status.isAutoPausedForClientCompat && !latest.bad) {
+                    out.add(AutoPaused(latest.version, latest.build))
+                } else if (status.canUpdate && !status.isHardBlocked && (!status.auto || latest.held != null) && !latest.bad) {
                     out.add(Available(latest.version, latest.build))
                 }
             }
@@ -106,6 +140,7 @@ sealed interface HubNotice {
             is Updating -> CoreText.of(Key.HubUpdating, notice.what)
             is RolledBack -> CoreText.plain(notice.why)
             AutoOn -> CoreText.of(Key.HubAutoOn)
+            is AutoPaused -> CoreText.of(Key.HubAutoPaused, notice.version)
             is Available -> CoreText.of(Key.HubAvailable, notice.version)
             is NewImage -> CoreText.of(Key.HubNewImage, notice.version)
         }

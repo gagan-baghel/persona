@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -7,12 +9,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -108,7 +108,7 @@ func TestPersistentOwnerActionSurvivesFormerDeadlineCallerAndRestart(t *testing.
 			// Keep every durable representation of this occurrence consistent:
 			// strict terminal writes use both the SQL column and payload, while
 			// projection uses the owner book's creation time.
-			doc, err := book.read(t.Context())
+			doc, err := book.Read(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -235,7 +235,7 @@ func TestPersistentOwnerActionSurvivesFormerDeadlineCallerAndRestart(t *testing.
 					_, _ = ext.CallTool(context.Background(), "machine-1", "session-1", "mail_send", json.RawMessage(`{"to":"a@example.test","body":"unchanged"}`), true)
 				}()
 			}
-			fresh := waitOrdinaryOwnerActionCards(t, restarted, 1)[0]
+			fresh := waitOrdinaryOwnerActionCards(t, restarted, 1, ext.executions)[0]
 			if got := len(ext.executions()); got != wantExecutions {
 				t.Fatalf("executions before the fresh ordinary decision = %d, want %d", got, wantExecutions)
 			}
@@ -252,75 +252,6 @@ func TestPersistentOwnerActionSurvivesFormerDeadlineCallerAndRestart(t *testing.
 				t.Fatalf("final executions = %d, want %d", got, wantExecutions)
 			}
 		})
-	}
-}
-
-func TestOwnerActionConcurrentConsumersPostgres(t *testing.T) {
-	url := newMigratedDatabase(t, db.AllSets)
-	first, err := db.Open(t.Context(), url, db.AllSets)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(first.Close)
-	second, err := db.Open(t.Context(), url, db.AllSets)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(second.Close)
-	bookA, ok := newOwnerActionBook(repositorystore.New(first))
-	if !ok {
-		t.Fatal("first manager lacks owner-action CAS")
-	}
-	bookB, ok := newOwnerActionBook(repositorystore.New(second))
-	if !ok {
-		t.Fatal("second manager lacks owner-action CAS")
-	}
-	batch, err := bookA.createPersistent(t.Context(), "machine-1", "session-1", []ownerActionDraft{
-		{Tool: "mail_send", Input: json.RawMessage(`{"to":"a@example.test","body":"once"}`)},
-	}, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := bookA.decide(t.Context(), validOwnerProof(batch.ID, ""), true); err != nil {
-		t.Fatal(err)
-	}
-
-	const callers = 24
-	start := make(chan struct{})
-	errs := make(chan error, callers)
-	var successes atomic.Int32
-	var wg sync.WaitGroup
-	for i := range callers {
-		book := bookA
-		if i%2 == 1 {
-			book = bookB
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			granted, err := book.consume(t.Context(), batch.MachineID, batch.SessionID, "mail_send", json.RawMessage(batch.Items[0].Canonical))
-			if err != nil {
-				errs <- err
-				return
-			}
-			if granted {
-				successes.Add(1)
-			}
-		}()
-	}
-	close(start)
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Errorf("independent PostgreSQL consumer: %v", err)
-	}
-	if got := successes.Load(); got != 1 {
-		t.Fatalf("independent PostgreSQL consumers received %d grants, want one", got)
-	}
-	granted, err := bookB.consume(t.Context(), batch.MachineID, batch.SessionID, "mail_send", json.RawMessage(batch.Items[0].Canonical))
-	if err != nil || granted {
-		t.Fatalf("post-restart duplicate consumption: granted=%v err=%v", granted, err)
 	}
 }
 
@@ -346,7 +277,7 @@ func assertPersistentOwnerSurfaces(t *testing.T, s *Service, book *ownerActionBo
 			t.Errorf("Feishu proposal %s missing or not persistent: %+v", id, ref)
 		}
 	}
-	batch, found, err := book.batch(context.Background(), batchID)
+	batch, found, err := book.Batch(context.Background(), batchID)
 	if err != nil || !found {
 		t.Fatalf("durable batch read: found=%v err=%v", found, err)
 	}

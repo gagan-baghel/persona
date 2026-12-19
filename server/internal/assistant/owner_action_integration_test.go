@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -12,71 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// ownerActionConnector executes through the same AskCard boundary as the real
-// extensions. The side effect is only an in-memory record in this test.
-type ownerActionConnector struct {
-	guestExt
-	svc  *Service
-	mu   sync.Mutex
-	sent []string
-}
-
-func (e *ownerActionConnector) ConnectorTool(name string) bool {
-	return name == "mail_send" || e.guestExt.ConnectorTool(name)
-}
-
-func (e *ownerActionConnector) ToolAccess(name string) (bool, bool) {
-	if name == "mail_send" {
-		return true, false
-	}
-	return e.guestExt.ToolAccess(name)
-}
-
-func (e *ownerActionConnector) CallTool(ctx context.Context, machine, session, name string, args json.RawMessage, assistant bool) (proto.ToolResult, bool) {
-	if name != "mail_send" {
-		return e.guestExt.CallTool(ctx, machine, session, name, args, assistant)
-	}
-	r, err := e.svc.AskCard(ctx, proto.Interaction{MachineID: machine, SessionID: session, Kind: proto.IxPermission,
-		ToolName: name, ToolInput: args, Summary: "send this exact message"})
-	if err != nil {
-		return proto.TextResult(err.Error(), true), true
-	}
-	if r.Allow == nil || !*r.Allow {
-		return proto.TextResult("not approved", true), true
-	}
-	e.mu.Lock()
-	e.sent = append(e.sent, string(args))
-	e.mu.Unlock()
-	return proto.TextResult("sent", false), true
-}
-
-func (e *ownerActionConnector) executions() []string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return append([]string(nil), e.sent...)
-}
-
-func ownerActionPoll(t *testing.T, timeout time.Duration, check func() bool) bool {
-	t.Helper()
-	timer := time.NewTimer(timeout)
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer timer.Stop()
-	defer ticker.Stop()
-	for {
-		if check() {
-			return true
-		}
-		select {
-		case <-t.Context().Done():
-			t.Fatalf("owner-action poll: %v", t.Context().Err())
-			return false
-		case <-timer.C:
-			return check()
-		case <-ticker.C:
-		}
-	}
-}
-
 func waitOwnerActionCards(t *testing.T, s *Service, count int) []proto.Interaction {
 	t.Helper()
 	var cards []proto.Interaction
@@ -90,7 +27,7 @@ func waitOwnerActionCards(t *testing.T, s *Service, count int) []proto.Interacti
 	return nil
 }
 
-func waitOrdinaryOwnerActionCards(t *testing.T, s *Service, count int) []proto.Interaction {
+func waitOrdinaryOwnerActionCards(t *testing.T, s *Service, count int, executions func() []string) []proto.Interaction {
 	t.Helper()
 	var ordinary []proto.Interaction
 	if ownerActionPoll(t, 3*time.Second, func() bool {
@@ -104,7 +41,7 @@ func waitOrdinaryOwnerActionCards(t *testing.T, s *Service, count int) []proto.I
 	}) {
 		return ordinary
 	}
-	t.Fatalf("ordinary pending cards = %+v, want %d", s.pendingInteractions(), count)
+	t.Fatalf("ordinary pending cards = %+v, want %d (connector executions so far: %d)", s.pendingInteractions(), count, len(executions()))
 	return nil
 }
 
@@ -245,7 +182,7 @@ func TestOwnerActionPrepareReplyAndConnectorExecuteExactlyOnce(t *testing.T) {
 	if instruction.err != nil {
 		t.Fatal(instruction.err)
 	}
-	batch, found, err := book.batch(context.Background(), batchIX.ApprovalBatchID)
+	batch, found, err := book.Batch(context.Background(), batchIX.ApprovalBatchID)
 	if err != nil || !found || len(batch.Items) != 3 {
 		t.Fatalf("approved batch: found=%v items=%d err=%v", found, len(batch.Items), err)
 	}
@@ -349,7 +286,7 @@ func TestOwnerActionNegativeCasesGetFreshCardAndExecuteNothing(t *testing.T) {
 				defer close(called)
 				_, _ = ext.CallTool(context.Background(), "machine-1", "session-1", "mail_send", json.RawMessage(tc.callInput), true)
 			}()
-			fresh := waitOrdinaryOwnerActionCards(t, s, 1)[0]
+			fresh := waitOrdinaryOwnerActionCards(t, s, 1, ext.executions)[0]
 			if fresh.OwnerProposal || fresh.ToolName != "mail_send" {
 				t.Fatalf("negative case did not get an ordinary fresh card: %+v", fresh)
 			}
@@ -410,7 +347,7 @@ func TestOwnerActionConcurrentConnectorCallsExecuteOnce(t *testing.T) {
 			_, _ = ext.CallTool(context.Background(), "machine-1", "session-1", "mail_send", json.RawMessage(`{"to":"a@example.test","body":"once"}`), true)
 		}()
 	}
-	fresh := waitOrdinaryOwnerActionCards(t, s, callers-1)
+	fresh := waitOrdinaryOwnerActionCards(t, s, callers-1, ext.executions)
 	if got := len(ext.executions()); got != 1 {
 		t.Fatalf("concurrent calls executed %d times before fresh decisions, want 1", got)
 	}

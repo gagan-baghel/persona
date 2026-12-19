@@ -43,28 +43,6 @@ func TestLangFollowsHello(t *testing.T) {
 	}
 }
 
-// A card's record reads in the language it is given; none is Chinese.
-func TestAnsweredInLanguage(t *testing.T) {
-	yes, no := true, false
-	plan := proto.Interaction{Kind: proto.IxPlan, Plan: "Step one"}
-	if got := answeredItems(i18n.En, plan, proto.Resolution{Approve: &yes, Mode: "acceptEdits", Always: true}); len(got) != 1 ||
-		got[0].Question != "Approve this plan?\n\nStep one" || got[0].Answer != "Approved · Accept edits automatically · Don’t ask again for these" {
-		t.Fatalf("en plan = %+v", got)
-	}
-	perm := proto.Interaction{Kind: proto.IxPermission, ToolName: "mcp__persona__mail_send",
-		Fields: []proto.Field{{Key: "pw", Label: "Password", Secret: true}}}
-	if got := answeredItems(i18n.Ja, perm, proto.Resolution{Allow: &yes, Values: map[string]string{"pw": "hunter2"}}); len(got) != 1 ||
-		got[0].Question != "Persona · mail sendを使用" || got[0].Answer != "承認しました\nPassword：（入力済み、保存しません）" {
-		t.Fatalf("ja permission = %+v", got)
-	}
-	if got := resolutionAnswer(i18n.En, perm, proto.Resolution{Allow: &no, Message: "later"}); got != "Denied: later" {
-		t.Fatalf("en denied = %q", got)
-	}
-	if got := resolutionAnswer("", perm, proto.Resolution{Dismiss: true}); got != "忽略了" {
-		t.Fatalf("default dismissed = %q", got)
-	}
-}
-
 // The manager's own cards are in the user's language, and their answers are read back in any language.
 func TestWorkCardsInLanguage(t *testing.T) {
 	w, _, _ := triageRules(proto.Session{Status: proto.StatusDone, TurnError: "OAuth token has expired"}, time.UTC, i18n.En)

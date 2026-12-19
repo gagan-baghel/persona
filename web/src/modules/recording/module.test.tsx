@@ -245,6 +245,30 @@ describe("the recording module", () => {
 
   it("refuses a second module that claims the same knowledge kind", () => {
     registerModule(recording);
-    expect(() => registerModule({ ...recording, id: "recording-two" })).toThrow(/knowledge kind "recordings"/);
+    expect(() => registerModule({ ...recording, id: "recording-two", routes: [], navItems: [] })).toThrow(/knowledge kind "recordings"/);
+  });
+
+  it("shows Delete on a finished recording detail and hides it when a live meeting room is active", async () => {
+    registerModule(counted());
+    await open("recordings", id);
+    expect(host.querySelector('[data-testid="recording-delete"]')).not.toBeNull();
+
+    // An active meeting room reported through RecordingDetail suppresses Delete immediately.
+    const liveID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      if (url.endsWith(`/kb/recordings/${liveID}`)) {
+        return Promise.resolve(new Response(JSON.stringify({
+          detail: {
+            kind: "recordings",
+            id: liveID,
+            path: `recordings/${liveID}`,
+            meta: { title: "Live bot call", kind: "meeting", device: "lark", started_at: "2026-11-10T09:00:00Z", complete: false, room: { state: "ready" } },
+          },
+        }), { headers: { "Content-Type": "application/json" } }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({ photos: [] }), { headers: { "Content-Type": "application/json" } }));
+    }));
+    await open("recordings", liveID);
+    expect(host.querySelector('[data-testid="recording-delete"]')).toBeNull();
   });
 });

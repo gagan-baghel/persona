@@ -143,13 +143,16 @@ class ChatBottomOverscrollTest {
         styleState: () -> AppStyle,
         items: List<Item> = history(),
         composer: ChatComposerState = ChatComposerState(),
+        showTopBar: Boolean = key != assistantKey,
+        transcript: MutableStateFlow<ChatSnapshot> = MutableStateFlow(ChatSnapshot(loading = false, items = items)),
+        sessionState: String = "idle",
+        waitForAnchorText: String? = items.last().text.orEmpty().take(18),
     ) {
-        val transcript = MutableStateFlow(ChatSnapshot(loading = false, items = items))
         val sessions = object : SessionsRepository {
             override val machines = MutableStateFlow(listOf(Machine(agentKey.machineId, "Computer A", online = true)))
             override val sessions = MutableStateFlow(listOf(
-                Session(agentKey.machineId, agentKey.sessionId, title = "Fix the importer retry", agent = "claude", status = "idle", state = "idle"),
-                Session(assistantKey.machineId, assistantKey.sessionId, title = "Persona", assistant = true, status = "idle", state = "idle"),
+                Session(agentKey.machineId, agentKey.sessionId, title = "Fix the importer retry", agent = "claude", status = "idle", state = sessionState),
+                Session(assistantKey.machineId, assistantKey.sessionId, title = "Persona", assistant = true, status = "idle", state = sessionState),
             ))
             override suspend fun refresh() = Unit
         }
@@ -182,14 +185,15 @@ class ChatBottomOverscrollTest {
                             chrome = ChatChromeBindings(renamer = renamer),
                             renderStyle = renderStyle,
                             composerState = composer,
-                            showTopBar = key != assistantKey,
+                            showTopBar = showTopBar,
                         )
                     }
                 }
             }
         }
-        val anchorText = items.last().text.orEmpty().take(18)
-        rule.waitUntil(15_000) { rule.onAllNodesWithText(anchorText, substring = true).fetchSemanticsNodes().isNotEmpty() }
+        if (waitForAnchorText != null) {
+            rule.waitUntil(15_000) { rule.onAllNodesWithText(waitForAnchorText, substring = true).fetchSemanticsNodes().isNotEmpty() }
+        }
         settle()
     }
 
@@ -202,7 +206,15 @@ class ChatBottomOverscrollTest {
         hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
     )
 
-    private fun jumpNode() = rule.onNode(hasContentDescription("Jump to latest", substring = true, ignoreCase = true))
+    private fun jumpNode() = rule.onNode(
+        hasContentDescription("Jump to latest", substring = true, ignoreCase = true) or
+            hasContentDescription("new message", substring = true, ignoreCase = true),
+    )
+
+    private fun jumpNodes() = rule.onAllNodes(
+        hasContentDescription("Jump to latest", substring = true, ignoreCase = true) or
+            hasContentDescription("new message", substring = true, ignoreCase = true),
+    )
 
     @Test fun bottomOverscrollKeepsFollowingAndDismissesKeyboardInAssistantChat() =
         assertBottomOverscrollAcrossStyles(assistantKey)
@@ -250,7 +262,8 @@ class ChatBottomOverscrollTest {
 
     @Test fun jumpToLatestFloatsAboveComposerWithoutShrinkingTranscriptAcrossStyles() {
         var style by mutableStateOf(AppStyle.Glass)
-        mountChat(agentKey, { style })
+        // A swipe can expand the Agent header. Use an embedded reader to measure just the footer.
+        mountChat(agentKey, { style }, showTopBar = false)
         val minTouchPx = with(rule.density) { Tokens.MinTouch.android.toPx() }
 
         for (each in AppStyle.entries) {
@@ -306,7 +319,7 @@ class ChatBottomOverscrollTest {
 
     @Test fun planPillAndJumpToLatestShareTheFooterWithoutCollidingAcrossStyles() {
         var style by mutableStateOf(AppStyle.Glass)
-        mountChat(agentKey, { style }, items = plannedHistory())
+        mountChat(agentKey, { style }, items = plannedHistory(), showTopBar = false)
 
         for (each in AppStyle.entries) {
             style = each
@@ -542,6 +555,173 @@ class ChatBottomOverscrollTest {
             jumpNode().assertDoesNotExist()
             assertEquals("the latest row is followed after the release", "newest" to 0, rule.runOnIdle { readingAnchor(state) })
         }
+    }
+
+    @Test fun frozenChatWithWithheldRepliesStepsThroughNewMessagesInsteadOfJumpingToBottom() {
+        val base = history()
+        val transcript = MutableStateFlow(ChatSnapshot(loading = false, items = base, lastSeenMessageId = base.last().id))
+        mountChat(assistantKey, { AppStyle.Glass }, items = base, transcript = transcript)
+
+        // Scroll slightly upward to freeze the transcript near Message number 30.
+        chatListNode().performTouchInput {
+            swipeDown(startY = top + height * 0.35f, endY = top + height * 0.55f, durationMillis = 300)
+        }
+        settle()
+        jumpNode().assertIsDisplayed()
+
+        // Two tall assistant replies (separate turns) arrive while frozen.
+        val firstUser = Item("u31", 31, role = "user", kind = "text", text = "Follow-up prompt one", ts = "2026-11-12T01:31:00Z")
+        val firstNew = Item(
+            id = "m31",
+            seq = 32,
+            role = "assistant",
+            kind = "text",
+            text = "First new reply\n\n" + List(26) { "Paragraph $it of the first newly arrived assistant message." }.joinToString("\n"),
+            ts = "2026-11-12T01:31:05Z",
+        )
+        val secondUser = Item("u32", 33, role = "user", kind = "text", text = "Follow-up prompt two", ts = "2026-11-12T01:32:00Z")
+        val secondNew = Item(
+            id = "m32",
+            seq = 34,
+            role = "assistant",
+            kind = "text",
+            text = "Second new reply\n\n" + List(26) { "Paragraph $it of the second newly arrived assistant message." }.joinToString("\n"),
+            ts = "2026-11-12T01:32:05Z",
+        )
+        transcript.value = ChatSnapshot(
+            loading = false,
+            items = base + listOf(firstUser, firstNew, secondUser, secondNew),
+            lastSeenMessageId = base.last().id,
+        )
+        rule.waitUntil(5_000) {
+            rule.onAllNodes(hasContentDescription("2", substring = true)).fetchSemanticsNodes().isNotEmpty()
+        }
+        settle()
+
+        // Scroll slightly downward to touch the frozen boundary: must NOT skip straight to Second new reply.
+        chatListNode().performTouchInput {
+            swipeUp(startY = bottom - height * 0.3f, endY = bottom - height * 0.5f, durationMillis = 600)
+        }
+        settle()
+        jumpNode().assertIsDisplayed()
+        assertTrue(
+            "must not jump straight to the end of the second new message",
+            rule.onAllNodesWithText("Paragraph 25 of the second", substring = true).fetchSemanticsNodes().isEmpty(),
+        )
+
+        // Continue gently scrolling until the first new message is in view and badge drops to 1.
+        var sawFirstNew = false
+        for (step in 0 until 8) {
+            if (rule.onAllNodesWithText("First new reply", substring = true).fetchSemanticsNodes().isNotEmpty()) {
+                sawFirstNew = true
+                break
+            }
+            chatListNode().performTouchInput {
+                swipeUp(startY = bottom - height * 0.3f, endY = bottom - height * 0.5f, durationMillis = 600)
+            }
+            settle()
+        }
+        assertTrue("user can read the first new message by scrolling down", sawFirstNew)
+        rule.waitUntil(5_000) {
+            rule.onAllNodes(hasContentDescription("1", substring = true)).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Continue scrolling to the true bottom of the second new message -> JumpToLatest disappears.
+        for (step in 0 until 16) {
+            if (jumpNodes().fetchSemanticsNodes().isEmpty()) {
+                break
+            }
+            chatListNode().performTouchInput {
+                swipeUp(startY = bottom - height * 0.2f, endY = top + height * 0.2f, durationMillis = 200)
+            }
+            settle()
+        }
+        jumpNode().assertDoesNotExist()
+        rule.onNodeWithText("Paragraph 25 of the second", substring = true).assertIsDisplayed()
+    }
+
+    @Test fun tappingJumpToLatestWithWithheldRepliesJumpsDirectlyToBottom() {
+        val base = history()
+        val transcript = MutableStateFlow(ChatSnapshot(loading = false, items = base, lastSeenMessageId = base.last().id))
+        mountChat(assistantKey, { AppStyle.Glass }, items = base, transcript = transcript)
+
+        chatListNode().performTouchInput {
+            swipeDown(startY = top + height * 0.25f, endY = bottom - height * 0.2f, durationMillis = 300)
+        }
+        settle()
+        jumpNode().assertIsDisplayed()
+
+        val firstNew = Item("m31", 31, role = "assistant", kind = "text",
+            text = "First withheld reply\n" + List(10) { "Body line $it." }.joinToString("\n"), ts = "2026-11-12T01:31:00Z")
+        val secondNew = Item("m32", 32, role = "assistant", kind = "text",
+            text = "Second withheld reply tail marker", ts = "2026-11-12T01:32:00Z")
+        transcript.value = ChatSnapshot(loading = false, items = base + listOf(firstNew, secondNew), lastSeenMessageId = base.last().id)
+        rule.waitUntil(5_000) {
+            rule.onAllNodes(hasContentDescription("2", substring = true)).fetchSemanticsNodes().isNotEmpty()
+        }
+        settle()
+
+        jumpNode().performTouchInput { click() }
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText("Second withheld reply tail marker", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        settle()
+        jumpNode().assertDoesNotExist()
+    }
+
+    @Test fun unreadEntryFrozenChatRevealsLaterArrivalsWithoutJumpingToBottom() {
+        val base = (1..26).map { seq ->
+            Item(
+                id = "m$seq",
+                seq = seq,
+                role = if (seq % 2 == 1) "user" else "assistant",
+                kind = "text",
+                text = when (seq) {
+                    25 -> "User prompt before unread reply"
+                    26 -> "Initial unread reply\n" + List(18) { "Unread line $it" }.joinToString("\n")
+                    else -> "Earlier message $seq with enough lines to make the chat scrollable."
+                },
+                ts = "2026-11-12T01:%02d:00Z".format(seq),
+            )
+        }
+        val transcript = MutableStateFlow(ChatSnapshot(loading = false, items = base, lastSeenMessageId = "m26"))
+        mountChat(
+            assistantKey,
+            { AppStyle.Glass },
+            items = base,
+            transcript = transcript,
+            sessionState = "unread",
+            waitForAnchorText = "User prompt before unread reply",
+        )
+        jumpNode().assertIsDisplayed()
+
+        // Two more replies (separate turns) arrive while the user is reading the initial unread reply.
+        val lateUser1 = Item("u27", 27, role = "user", kind = "text", text = "Later prompt one", ts = "2026-11-12T01:27:00Z")
+        val late1 = Item("m27", 28, role = "assistant", kind = "text",
+            text = "Late reply one\n" + List(20) { "Late one line $it" }.joinToString("\n"), ts = "2026-11-12T01:27:05Z")
+        val lateUser2 = Item("u28", 29, role = "user", kind = "text", text = "Later prompt two", ts = "2026-11-12T01:28:00Z")
+        val late2 = Item("m28", 30, role = "assistant", kind = "text",
+            text = "Late reply two\n" + List(20) { "Late two line $it" }.joinToString("\n"), ts = "2026-11-12T01:28:05Z")
+        transcript.value = ChatSnapshot(
+            loading = false,
+            items = base + listOf(lateUser1, late1, lateUser2, late2),
+            lastSeenMessageId = "m26",
+        )
+        rule.waitUntil(5_000) {
+            rule.onAllNodes(hasContentDescription("2", substring = true)).fetchSemanticsNodes().isNotEmpty()
+        }
+        settle()
+
+        // Scroll slightly down past Initial unread reply: must not jump to the tail of Late reply two.
+        chatListNode().performTouchInput {
+            swipeUp(startY = bottom - height * 0.3f, endY = bottom - height * 0.5f, durationMillis = 600)
+        }
+        settle()
+        jumpNode().assertIsDisplayed()
+        assertTrue(
+            "unread entry frozen scroll must not jump to the end of Late reply two",
+            rule.onAllNodesWithText("Late two line 19", substring = true).fetchSemanticsNodes().isEmpty(),
+        )
     }
 
     private fun readingAnchor(state: ChatListState): Pair<Any, Int> {

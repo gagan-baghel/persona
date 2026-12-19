@@ -63,7 +63,7 @@ class HttpExtensionOperationsTest {
         assertEquals("DELETE /api/v1/extensions/example-notes/-/?async=1&keep_data=1 ", body(server))
         server.enqueue(MockResponse().setResponseCode(202).setBody("""{"operation":$op}"""))
         api.startUninstall("example-notes", keepData = false)
-        assertEquals("DELETE /api/v1/extensions/example-notes/-/?async=1 ", body(server))
+        assertEquals("DELETE /api/v1/extensions/example-notes/-/?async=1&keep_data=0 ", body(server))
         // #5611: agreed to switch off its dependents, the removal in steps goes on with cascade.
         server.enqueue(MockResponse().setResponseCode(202).setBody("""{"operation":$op}"""))
         api.startUninstall("example-notes", keepData = true, cascade = true)
@@ -113,7 +113,7 @@ class HttpExtensionOperationsTest {
         // An older hub says nothing of members.
         server.enqueue(MockResponse().setBody("""{"ok":true}"""))
         assertEquals(null, api.uninstall("example-pack", keepData = false, members = true).removedMembers)
-        assertEquals("DELETE /api/v1/extensions/example-pack/-/?members=1 ", body(server))
+        assertEquals("DELETE /api/v1/extensions/example-pack/-/?keep_data=0&members=1 ", body(server))
         server.enqueue(MockResponse().setResponseCode(202).setBody("""{"operation":${op.replace("\"kind\":\"install\"", "\"kind\":\"uninstall\"")}}"""))
         api.startUninstall("example-pack", keepData = true, cascade = true, members = true)
         assertEquals("DELETE /api/v1/extensions/example-pack/-/?async=1&keep_data=1&cascade=1&members=1 ", body(server))

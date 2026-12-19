@@ -258,11 +258,109 @@ class ChatListTest {
         assertTrue(movedAwayFromBottom(0, 33, anchorIndex = 0, anchorOffset = 0))
         assertTrue(movedAwayFromBottom(1, 0, anchorIndex = 0, anchorOffset = 0))
 
+        assertFalse(movedTowardBottom(0, 0, anchorIndex = 0, anchorOffset = 0))
+        assertFalse(movedTowardBottom(0, 20, anchorIndex = 0, anchorOffset = 10))
+        assertFalse(movedTowardBottom(1, 0, anchorIndex = 0, anchorOffset = 100))
+        assertTrue(movedTowardBottom(0, 4, anchorIndex = 0, anchorOffset = 10))
+        assertTrue(movedTowardBottom(0, 100, anchorIndex = 1, anchorOffset = 0))
+
         // Auto-return accepts !canScrollBackward or small settle offset at index 0.
         assertTrue(isAtBottom(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 0, canScrollBackward = false, returnTolerancePx = returnPx))
         assertTrue(isAtBottom(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 2, canScrollBackward = true, returnTolerancePx = returnPx))
         assertTrue(isAtBottom(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = returnPx, canScrollBackward = true, returnTolerancePx = returnPx))
         assertFalse(isAtBottom(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = returnPx + 1, canScrollBackward = true, returnTolerancePx = returnPx))
         assertFalse(isAtBottom(firstVisibleItemIndex = 1, firstVisibleItemScrollOffset = 0, canScrollBackward = true, returnTolerancePx = returnPx))
+    }
+
+    @Test fun hasWithheldAndAdvanceAdmitNewerItemsWhileStayingFrozenAndCountingBelowViewport() {
+        val window = ChatListWindow<Message>({ it.id }, compareBy { it.seq }, { it.incoming })
+        val first = Message("m1", 10, text = "original-1")
+        val last = Message("m2", 20, text = "original-2")
+        val initial = listOf(first, last)
+        assertFalse(window.hasWithheld(initial))
+        assertFalse(window.advance(initial))
+
+        window.freeze(initial)
+        assertFalse(window.hasWithheld(initial))
+        assertFalse(window.advance(initial))
+
+        val old = Message("m0", 5, text = "older")
+        val new1 = Message("m3", 30, text = "new-1")
+        val new2 = Message("m4", 40, text = "new-2")
+        val live = listOf(old, first.copy(text = "edited-1"), last.copy(text = "edited-2"), new1, new2)
+        assertTrue(window.hasWithheld(live))
+        assertEquals(listOf(old, first, last), window.items(live))
+        assertEquals(2, window.newMessageCount(live, below = last))
+
+        // Advance admits the newly arrived items while keeping the window frozen and preserving existing rows.
+        assertTrue(window.advance(live))
+        assertTrue(window.isFrozen)
+        assertFalse(window.hasWithheld(live))
+        assertEquals(listOf(old, first, last, new1, new2), window.items(live))
+        assertEquals("original-1", window.items(live)[1].text)
+        assertEquals("original-2", window.items(live)[2].text)
+        assertEquals(2, window.newMessageCount(live, below = last))
+        assertEquals(1, window.newMessageCount(live, below = new1))
+        assertEquals(0, window.newMessageCount(live, below = new2))
+        assertFalse(window.advance(live))
+
+        // Further arrivals stay withheld until the next advance or follow.
+        val new3 = Message("m5", 50, text = "new-3")
+        val liveWithMore = live + new3
+        assertTrue(window.hasWithheld(liveWithMore))
+        assertEquals(listOf(old, first, last, new1, new2), window.items(liveWithMore))
+        assertEquals(3, window.newMessageCount(liveWithMore, below = last))
+        assertEquals(1, window.newMessageCount(liveWithMore, below = new2))
+
+        // Duplicate IDs whose newer occurrence exceeds the boundary still advance the boundary without looping.
+        val liveWithDup = liveWithMore + Message("m1", 60, text = "dup-newer")
+        assertTrue(window.hasWithheld(liveWithDup))
+        assertTrue(window.advance(liveWithDup))
+        assertFalse(window.hasWithheld(liveWithDup))
+    }
+
+    @Test fun backgroundItemsDoesNotBlockHasWithheldOrAdvance() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val workerRef = AtomicReference<Thread?>(null)
+        val workerError = AtomicReference<Throwable?>(null)
+        val window = ChatListWindow<Message>(
+            { message ->
+                if (Thread.currentThread() === workerRef.get()) {
+                    entered.countDown()
+                    assertTrue(release.await(5, TimeUnit.SECONDS))
+                }
+                message.id
+            },
+            compareBy { it.seq },
+            { it.incoming },
+        )
+        val first = Message("m1", 10)
+        val last = Message("m2", 20)
+        val newer = Message("m3", 30)
+        val live = listOf(first, last, newer)
+        window.freeze(listOf(first, last))
+
+        val worker = Thread {
+            try {
+                assertEquals(listOf(first, last), window.items(live))
+            } catch (t: Throwable) {
+                workerError.set(t)
+            }
+        }
+        workerRef.set(worker)
+        worker.start()
+        try {
+            assertTrue("background items() did not enter mergeLock", entered.await(5, TimeUnit.SECONDS))
+            assertTrue(window.hasWithheld(live))
+            assertTrue(window.advance(live))
+            assertTrue(window.isFrozen)
+            assertFalse(window.hasWithheld(live))
+        } finally {
+            release.countDown()
+            worker.join(5_000)
+        }
+        assertFalse("worker thread did not finish", worker.isAlive)
+        assertNull(workerError.get())
     }
 }

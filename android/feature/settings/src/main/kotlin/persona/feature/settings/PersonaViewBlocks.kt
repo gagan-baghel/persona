@@ -156,7 +156,8 @@ object PersonaViewBlocks {
         remember(block, words) { parse(language, code, words) }?.let { PersonaViewBlock(it) }
     }, block = { key, raw, complete -> AssistantBlock(key, raw, complete) }, live = { id -> AssistantLiveCard(id) },
         picture = { language, raw, complete, index -> AssistantPictureBlock(language, raw, complete, index) },
-        toolView = { view -> PersonaViewBlock(remember(view) { quiet(view) }) })
+        toolView = { view -> PersonaViewBlock(remember(view) { quiet(view) }) },
+        contextView = { view, fallback, modifier -> ReadOnlyExtensionEvidence(view, fallback, modifier) })
 
     private data class Block(val language: String, val code: String)
 }

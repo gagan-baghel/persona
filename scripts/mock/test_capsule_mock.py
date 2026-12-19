@@ -10,6 +10,7 @@ import time
 import unittest
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import mock_process
 
 
 class CapsuleMockTests(unittest.TestCase):
@@ -26,12 +27,7 @@ class CapsuleMockTests(unittest.TestCase):
                                    env=dict(env, PORT=str(port)), stdout=log, stderr=log)
 
         def stop():
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
+            mock_process.stop(process)
             log.close()
         self.addCleanup(stop)
         for _ in range(100):

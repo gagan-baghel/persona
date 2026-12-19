@@ -5,9 +5,17 @@
 
 export const TALK_LIFT_DISTANCE: number = 56;
 export const TALK_EDIT_OFFSET: number = 44;
-export const TALK_TAP_SLOP: number = 14;
+export const TALK_TAP_SLOP: number = 16;
+export const TALK_FIELD_HOLD_DELAY_MS: number = 220;
 export const TALK_PREVIEW_MAX_LINES: number = 3;
 export const MAX_TALK_DRAFT_LENGTH: number = 100000;
+
+export type ComposerFieldPressStage = 'idle' | 'pressed' | 'holding' | 'spent';
+export interface ComposerFieldPressOutcome {
+  readonly kind: 'none' | 'tap' | 'release' | 'abandon';
+  readonly dx: number;
+  readonly dy: number;
+}
 
 export type TalkCapsulePhase = 'idle' | 'holding' | 'canceling' | 'edit_on_release' | 'unavailable';
 export type TalkReleaseZone = 'release-send' | 'slide-up-cancel' | 'slide-up-right-edit';
@@ -205,5 +213,92 @@ export class TalkCapsuleStateMachine {
     this.dx = 0;
     this.dy = 0;
     this.heard = '';
+  }
+}
+
+/**
+ * Pure touch state machine for the collapsed unfocused composer field (`#25814`):
+ * - touch-down enters `pressed` (`pressedLook = true`),
+ * - drifting outside `TALK_TAP_SLOP` before hold becomes `spent` (`pressedLook = false`),
+ * - holding `TALK_FIELD_HOLD_DELAY_MS` inside slop enters `holding` with origin reset to the hold point,
+ * - quick lift inside slop returns `'tap'` so only genuine taps focus the field,
+ * - lift while holding returns `'release'`, system cancellation returns `'abandon'`.
+ */
+export class ComposerFieldPress {
+  stage: ComposerFieldPressStage = 'idle';
+  dx: number = 0;
+  dy: number = 0;
+  private originX: number = 0;
+  private originY: number = 0;
+
+  get pressedLook(): boolean {
+    return this.stage === 'pressed';
+  }
+
+  begin(x: number = 0, y: number = 0): void {
+    this.stage = 'pressed';
+    this.originX = clampFinite(x);
+    this.originY = clampFinite(y);
+    this.dx = 0;
+    this.dy = 0;
+  }
+
+  move(x: number, y: number): boolean {
+    const relX = clampFinite(x) - this.originX;
+    const relY = clampFinite(y) - this.originY;
+    this.dx = relX;
+    this.dy = relY;
+    if (this.stage === 'pressed' && !withinTalkTapSlop(relX, relY)) {
+      this.stage = 'spent';
+      return true;
+    }
+    return false;
+  }
+
+  hold(x: number, y: number): boolean {
+    if (this.stage !== 'pressed') return false;
+    const relX = clampFinite(x) - this.originX;
+    const relY = clampFinite(y) - this.originY;
+    if (!withinTalkTapSlop(relX, relY)) {
+      this.stage = 'spent';
+      return false;
+    }
+    this.originX = clampFinite(x);
+    this.originY = clampFinite(y);
+    this.dx = 0;
+    this.dy = 0;
+    this.stage = 'holding';
+    return true;
+  }
+
+  up(x: number, y: number): ComposerFieldPressOutcome {
+    const relX = clampFinite(x) - this.originX;
+    const relY = clampFinite(y) - this.originY;
+    this.dx = relX;
+    this.dy = relY;
+    let outcome: ComposerFieldPressOutcome = { kind: 'none', dx: 0, dy: 0 };
+    if (this.stage === 'pressed' && withinTalkTapSlop(relX, relY)) {
+      outcome = { kind: 'tap', dx: relX, dy: relY };
+    } else if (this.stage === 'holding') {
+      outcome = { kind: 'release', dx: relX, dy: relY };
+    }
+    this.reset();
+    return outcome;
+  }
+
+  cancel(): ComposerFieldPressOutcome {
+    const outcome: ComposerFieldPressOutcome = this.stage === 'holding'
+      ? { kind: 'abandon', dx: this.dx, dy: this.dy }
+      : { kind: 'none', dx: 0, dy: 0 };
+    this.reset();
+    return outcome;
+  }
+
+  reset(): void {
+    this.stage = 'idle';
+    this.originX = 0;
+    this.originY = 0;
+    this.dx = 0;
+    this.dy = 0;
   }
 }

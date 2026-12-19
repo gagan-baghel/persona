@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phonetools_todo_calendar_section">待办日历</string>
+    <string name="phonetools_todo_calendar_events_title">在待办日历中显示本机日程</string>
+    <string name="phonetools_todo_calendar_events_detail">本机系统日历中的日程将以只读方式叠加显示在待办日历中，仅在本机读取，不会上传至中枢，也不会写回系统日历。</string>
+    <string name="phonetools_todo_calendar_events_denied">请在系统设置中授予日历读取权限，以便在待办日历中显示本机日程。</string>
+</resources>

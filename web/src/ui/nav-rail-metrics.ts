@@ -1,4 +1,5 @@
-// Shared geometry and timing for the chat's left-gutter user-input navigator.
+// Shared geometry and timing for the chat's gutter user-input navigator. It shows only where the gutter beside the
+// centered transcript holds edgeGap + width + contentGap; narrower panes hide it (#26432).
 export const NAV_RAIL_METRICS = {
   padding: 24,
   activeOffset: 40,
@@ -22,10 +23,6 @@ export const NAV_RAIL_METRICS = {
   currentHoverHeight: 3,
   tickInset: 8,
   minHeight: 36,
-  compactMinWidth: 320,
-  compactMaxWidth: 480,
-  compactMinTicks: 16,
-  compactEdge: 4,
   wheelHoldMs: 160,
   previewWidth: 360,
   previewGap: 12,

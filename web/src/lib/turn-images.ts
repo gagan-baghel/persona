@@ -54,7 +54,7 @@ function labelOf(source: TurnImage["source"], tool: string, path: string | undef
 function fromFold(f: FoldImage, machine?: string): TurnImage {
   const where = f.machine || machine;
   const item: Item | undefined = f.item_id
-    ? { id: f.item_id, seq: 0, role: "user", kind: "image", tool_use_id: f.tool_use_id, image: { mime: f.mime ?? "image/png", lazy: true, size: f.size, width: f.width, height: f.height } }
+    ? { id: f.item_id, seq: 0, role: "user", kind: "image", tool_use_id: f.tool_use_id, image: { mime: f.mime ?? "image/png", lazy: true, size: f.size, width: f.width, height: f.height, version: f.version, source_machine: f.source_machine } }
     : undefined;
   return { key: f.item_id ? `i:${f.item_id}` : `r:${f.tool_use_id}:${f.path ?? ""}`, item, path: f.path, source: f.source, label: labelOf(f.source, f.tool, f.path, where), width: f.width, height: f.height };
 }

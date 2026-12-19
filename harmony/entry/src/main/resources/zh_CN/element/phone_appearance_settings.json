@@ -14,7 +14,7 @@
     },
     {
       "name": "phone_look_layout",
-      "value": "Agents 列表布局"
+      "value": "Agent 列表布局"
     },
     {
       "name": "phone_look_scheme",
@@ -42,7 +42,7 @@
     },
     {
       "name": "phone_look_layout_header",
-      "value": "Agents 列表"
+      "value": "Agent 列表"
     },
     {
       "name": "phone_look_sample_ask",
@@ -178,11 +178,11 @@
     },
     {
       "name": "phone_look_navigation_separate_note",
-      "value": "助手和 Agents 各占一页，可在屏幕顶部切换。"
+      "value": "助手和 Agent 各占一页，可在屏幕顶部切换。"
     },
     {
       "name": "phone_look_navigation_merged_note",
-      "value": "主对话、页面、Persona 对话和 Agents 都放在同一个侧边栏。从左侧滑动即可打开。"
+      "value": "主对话、页面、Persona 对话和 Agent 都放在同一个侧边栏。从左侧滑动即可打开。"
     },
     {
       "name": "phone_look_text_size",
@@ -239,6 +239,22 @@
     {
       "name": "phone_look_navigation_footer",
       "value": "只影响这台设备，选择后立即生效。"
+    },
+    {
+      "name": "phone_look_sidebar_conversation_tree",
+      "value": "侧栏展开对话任务与 Agent"
+    },
+    {
+      "name": "phone_look_sidebar_conversation_tree_hint",
+      "value": "开启后，主对话与未置顶对话也会在侧栏显示进度环，并可原位展开任务与 Agent。默认关闭，仅保存在此设备。"
+    },
+    {
+      "name": "phone_look_sidebar_conversation_tree_preview_task",
+      "value": "选个集合时间"
+    },
+    {
+      "name": "phone_look_sidebar_conversation_tree_preview_agent",
+      "value": "查天气预报"
     },
     {
       "name": "phone_look_glow",

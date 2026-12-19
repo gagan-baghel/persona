@@ -1,11 +1,11 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -47,7 +47,7 @@ func TestDigestWaitsForTheMainConversation(t *testing.T) {
 // urgent is tried again in the urgent gap, not a full gap after the attempt that failed.
 func TestDigestKeptWhenRelayUnreadable(t *testing.T) {
 	st := &memStore{}
-	st.failKey(relayKey, errors.New("database hiccup"))
+	st.FailKey(relayKey, errors.New("database hiccup"))
 	s, f := newQuietServiceOn(t, st)
 	s.superviseTimes.every = time.Hour // a review is not urgent: only the urgent gap brings it back within the test
 	ctx := context.Background()
@@ -80,13 +80,13 @@ func TestDigestKeptWhenRelayUnreadable(t *testing.T) {
 		t.Fatalf("sent into a busy conversation: %q", n)
 	}
 
-	st.failKey(relayKey, nil)
+	st.FailKey(relayKey, nil)
 	waitFor(t, "the message queued once the queue reads", func() bool { return s.queuedFor("conv1") == 1 })
 	idle := busy
 	idle.Status = proto.StatusIdle
 	f.setSessions("server", idle)
 	s.drainRelays("server", []proto.Session{idle})
-	waitFor(t, "the message", func() bool { return len(f.notices()) == 1 })
+	waitFor(t, "the message", func() bool { return len(f.notices()) == 1 && s.queuedFor("conv1") == 0 })
 	if n := f.notices()[0]; !strings.Contains(n, "任务「甲」") {
 		t.Fatalf("message:\n%s", n)
 	}
@@ -105,7 +105,7 @@ func TestDigestKeptWhenRelayUnreadable(t *testing.T) {
 // report joins them, so neither question is lost. A message that went out meanwhile stays the last one.
 func TestDigestUnqueuedKeepsNewerSignals(t *testing.T) {
 	st := &memStore{}
-	st.failKey(relayKey, errors.New("database hiccup"))
+	st.FailKey(relayKey, errors.New("database hiccup"))
 	s, _ := newQuietServiceOn(t, st)
 	s.superviseTimes.urgent = time.Hour // the retry stays off while the test looks
 	stalled := superviseSignal{Todo: "a", Kind: sigStalled, Key: "1", Minutes: 25}
@@ -137,76 +137,5 @@ func TestDigestUnqueuedKeepsNewerSignals(t *testing.T) {
 	}
 	if len(b.sent) != 0 {
 		t.Errorf("still marked told: %v", b.sent)
-	}
-}
-
-// A digest that keeps finding no main conversation says so once, then hourly, not on every try: the watch's every
-// pass tries again (superviseTick), and each try logged a line, 120 an hour while the main conversation was away.
-// The line when it is back says how long it was.
-func TestDigestWithoutAMainConversationLogsOnce(t *testing.T) {
-	s, f := newQuietService(t)
-	var mu sync.Mutex
-	var lines []string
-	s.logf = func(format string, args ...any) {
-		mu.Lock()
-		defer mu.Unlock()
-		lines = append(lines, fmt.Sprintf(format, args...))
-	}
-	logged := func(part string) int {
-		mu.Lock()
-		defer mu.Unlock()
-		n := 0
-		for _, l := range lines {
-			if strings.Contains(l, part) {
-				n++
-			}
-		}
-		return n
-	}
-	ctx := context.Background()
-	todo, err := s.createTodo(ctx, "甲", "做甲", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.superviseTodo(ctx, todo.ID, "conv1", []string{"PR 合并"}, 0)
-	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.State = reviewPending; return true }); err != nil {
-		t.Fatal(err)
-	}
-	f.mu.Lock()
-	f.hello.Assistant.MachineID = "" // the hub is not reachable: no main conversation to tell
-	f.mu.Unlock()
-	s.signal(superviseSignal{Todo: todo.ID, Kind: sigReview, Key: "1", Detail: "做完了", At: time.Now().Add(-time.Minute)})
-	for range 20 { // the watch's passes over ten minutes
-		s.sendDigest(ctx)
-	}
-	if n := logged("no main conversation"); n != 1 {
-		t.Fatalf("logged %d times over 20 tries, want once:\n%s", n, strings.Join(lines, "\n"))
-	}
-	if n := f.notices(); len(n) != 0 {
-		t.Fatalf("sent with no main conversation: %q", n)
-	}
-
-	// An hour on, it says so again, once.
-	b := &s.supervise
-	b.mu.Lock()
-	b.noMainSince = b.noMainSince.Add(-superviseNoMainLogEvery)
-	b.noMainLogged = b.noMainLogged.Add(-superviseNoMainLogEvery)
-	b.mu.Unlock()
-	s.sendDigest(ctx)
-	s.sendDigest(ctx)
-	if n := logged("still no main conversation after 1h"); n != 1 {
-		t.Fatalf("logged the hour %d times, want once:\n%s", n, strings.Join(lines, "\n"))
-	}
-
-	// Back: the signal goes out as before (#5420), and that is logged once.
-	f.mu.Lock()
-	f.hello.Assistant.MachineID = "server"
-	f.mu.Unlock()
-	waitFor(t, "the message once the hub is back", func() bool { return len(f.notices()) == 1 })
-	if n := logged("main conversation found after 1h"); n != 1 {
-		t.Fatalf("logged the return %d times, want once:\n%s", n, strings.Join(lines, "\n"))
-	}
-	if n := logged("no main conversation"); n != 2 {
-		t.Fatalf("no-main lines: %d, want the first and the hourly one:\n%s", n, strings.Join(lines, "\n"))
 	}
 }

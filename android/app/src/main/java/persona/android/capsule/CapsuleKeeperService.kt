@@ -6,12 +6,14 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import persona.platform.notify.Notify
+import persona.platform.phonetools.control.PrivacySafePauseStore
 
 /**
  * Keeps the capsule resident the way floating assistants do: the system binds an enabled accessibility service and
@@ -27,9 +29,11 @@ class CapsuleKeeperService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        CapsuleKeeper.attach(this)
         CapsuleKeeper.connected(true)
         CapsuleKeeper.wanted(this, true)
         CapsuleKeeperReminder.clear(this)
+        PrivacySafePauseStore.onAccessibilityServiceConnected(this)
         // Turning the keeper on is the user's request to stay connected, so it also clears an earlier stop.
         Notify.userInteraction(this)
         if (!registered) {
@@ -57,22 +61,49 @@ class CapsuleKeeperService : AccessibilityService() {
 
     private fun release() {
         if (registered) { val _ = runCatching { unregisterReceiver(unlocked) }; registered = false }
+        CapsuleKeeper.detach(this)
         CapsuleKeeper.connected(false)
+        PrivacySafePauseStore.onAccessibilityServiceDisconnected()
     }
 }
 
 object CapsuleKeeper {
     private val live = MutableStateFlow(false)
+    @Volatile private var activeInstance: CapsuleKeeperService? = null
     /** Bound by the system in this process right now. */
     val running = live.asStateFlow()
     internal fun connected(value: Boolean) { live.value = value }
+    internal fun attach(service: CapsuleKeeperService) { activeInstance = service }
+    internal fun detach(service: CapsuleKeeperService) { if (activeInstance === service) activeInstance = null }
+
+    internal var disableSelfInvoker: (AccessibilityService) -> Unit = { service ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            service.disableSelf()
+        }
+    }
+
+    /** Calls official AccessibilityService.disableSelf() when API >= 24 and an instance is live. */
+    fun requestDisableSelf(): Boolean {
+        val service = activeInstance ?: return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        return runCatching {
+            disableSelfInvoker(service)
+            true
+        }.getOrDefault(false)
+    }
+
+    internal fun setInstanceForTest(service: CapsuleKeeperService?) {
+        activeInstance = service
+        live.value = service != null
+    }
 
     /** Turned on in the system's accessibility settings (it may not be bound yet). */
-    fun enabled(context: Context): Boolean {
-        val component = ComponentName(context, CapsuleKeeperService::class.java)
-        val list = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
-        return list.split(':').any { ComponentName.unflattenFromString(it) == component }
-    }
+    fun enabled(context: Context): Boolean =
+        PrivacySafePauseStore.isAccessibilityServiceEnabled(
+            context = context,
+            component = ComponentName(context, CapsuleKeeperService::class.java),
+            liveBound = live.value,
+        )
 
     fun settingsIntent(): Intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
@@ -86,6 +117,7 @@ object CapsuleKeeper {
      * `adb shell pm grant <package> android.permission.WRITE_SECURE_SETTINGS`; it survives updates).
      */
     fun restore(context: Context): Boolean {
+        if (PrivacySafePauseStore.isPaused(context)) return false
         if (enabled(context)) return true
         if (context.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return false
         return runCatching {
@@ -100,6 +132,10 @@ object CapsuleKeeper {
 
     /** After an update or at start: the keeper the user wanted is back on, by itself or through a reminder. */
     fun recover(context: Context) {
+        if (PrivacySafePauseStore.isPaused(context)) {
+            CapsuleKeeperReminder.clear(context)
+            return
+        }
         if (!wanted(context) || enabled(context)) return
         if (!restore(context)) CapsuleKeeperReminder.show(context)
     }

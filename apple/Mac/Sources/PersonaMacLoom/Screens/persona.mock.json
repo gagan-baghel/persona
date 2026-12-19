@@ -1,0 +1,130 @@
+{
+  "width": 900,
+  "height": 640,
+  "libraries": {
+    "app.savedPromptDraft": "Review the plan.",
+    "app.selectPromptConversation": null,
+    "hub.clientID": "c-1",
+    "hub.followUpSteer": null,
+    "hub.get": {
+      "sequence": [
+        {
+          "value": {
+            "sessions": [
+              {
+                "machine_id": "hub",
+                "session_id": "main-1",
+                "title": "Persona",
+                "assistant": true,
+                "state": "idle"
+              },
+              {
+                "machine_id": "hub",
+                "session_id": "main-2",
+                "title": "Trip planning",
+                "assistant": true,
+                "state": "idle"
+              },
+              {
+                "machine_id": "laptop",
+                "session_id": "s-2",
+                "title": "Fix the build",
+                "assistant": false,
+                "state": "working"
+              }
+            ]
+          },
+          "delayMs": 5
+        },
+        {
+          "value": {
+            "items": [
+              {
+                "id": "i1",
+                "seq": 1,
+                "ts": "2026-12-06T09:00:00Z",
+                "role": "user",
+                "kind": "text",
+                "text": "What is on today?"
+              },
+              {
+                "id": "fold:i2",
+                "seq": 2,
+                "ts": "2026-12-06T09:00:02Z",
+                "role": "assistant",
+                "kind": "fold",
+                "fold": {
+                  "items": 3,
+                  "tools": 1,
+                  "thoughts": 1,
+                  "errors": 0,
+                  "tool_names": [
+                    "calendar_events"
+                  ],
+                  "until": "2026-12-06T09:00:04Z",
+                  "through_seq": 4,
+                  "through_id": "i4",
+                  "changes": []
+                }
+              },
+              {
+                "id": "i5",
+                "seq": 5,
+                "ts": "2026-12-06T09:00:05Z",
+                "role": "assistant",
+                "kind": "text",
+                "text": "Two meetings and one task waiting for you."
+              }
+            ],
+            "has_more": false
+          },
+          "delayMs": 5
+        },
+        {
+          "value": {
+            "items": [],
+            "has_more": false
+          },
+          "delayMs": 5
+        },
+        {
+          "value": {
+            "items": [],
+            "has_more": false
+          },
+          "delayMs": 5
+        }
+      ]
+    },
+    "hub.post": {
+      "value": {
+        "ok": true
+      },
+      "delayMs": 5
+    },
+    "hub.watch": null
+  },
+  "scenarios": {
+    "loaded": {
+      "actions": [
+        {
+          "handle": "appear"
+        },
+        {
+          "advance": 50
+        }
+      ]
+    },
+    "dark": {
+      "theme": "dark",
+      "actions": [
+        {
+          "handle": "appear"
+        },
+        {
+          "advance": 50
+        }
+      ]
+    }
+  }
+}

@@ -3,13 +3,18 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 PR = ROOT / ".github/workflows/release-pr.yml"
+IOS_RELEASE = ROOT / ".github/workflows/ios-release.yml"
 PUBLISH = ROOT / ".github/workflows/release-publish.yml"
 SCHEDULE = ROOT / ".github/workflows/release-schedule.yml"
 
@@ -17,6 +22,7 @@ SCHEDULE = ROOT / ".github/workflows/release-schedule.yml"
 class ReleaseWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.pr = yaml.load(PR.read_text(), Loader=yaml.BaseLoader)
+        self.ios_release = yaml.load(IOS_RELEASE.read_text(), Loader=yaml.BaseLoader)
         self.publish = yaml.load(PUBLISH.read_text(), Loader=yaml.BaseLoader)
 
     def test_only_explicit_admin_same_repository_release_prs_run(self):
@@ -45,7 +51,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(upload["if"], "always()")
         self.assertIn("unverified artifacts are diagnostic only", str(jobs["cli-web"]))
         self.assertEqual(jobs["android"]["steps"][2]["with"]["packages"], "platform-tools")
-        self.assertEqual(jobs["cli-web"]["steps"][5]["env"]["NODE_OPTIONS"], "--max-old-space-size=4096")
+        # The December typed-web graph outgrew 4096 MB (beta.2 run 47659820187 tsc OOM, #24594);
+        # every release-path web build shares the 8192 MB old-space cap.
+        self.assertEqual(jobs["cli-web"]["steps"][5]["env"]["NODE_OPTIONS"], "--max-old-space-size=8192")
         self.assertIn('--receipt "$RUNNER_TEMP/android-receipt.json"', str(jobs["android"]))
         self.assertEqual(jobs["android"]["steps"][4]["with"]["path"], "${{ runner.temp }}/release-plan")
         self.assertIn('RUNNER_TEMP', str(jobs["android"]))
@@ -73,11 +81,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
         })
         for failed in ("failure", "skipped", "cancelled"):
             with self.subTest(platform_result=failed):
-                result = subprocess.run(["bash", "-c", gate["run"]],
+                result = subprocess.run([host_bash.bash(), "-c", gate["run"]],
                                         env=dict(os.environ, CLI_WEB=failed, ANDROID="success", APPLE="success", WINDOWS="success"),
                                         capture_output=True, text=True, timeout=10)
                 self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(subprocess.run(["bash", "-c", gate["run"]],
+        self.assertEqual(subprocess.run([host_bash.bash(), "-c", gate["run"]],
                                         env=dict(os.environ, CLI_WEB="success", ANDROID="success", APPLE="success", WINDOWS="success"),
                                         capture_output=True, text=True, timeout=10).returncode, 0)
         self.assertIn('test "$result" = success', verify_script)
@@ -114,7 +122,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 python.write_text('#!/bin/sh\nprintf called > bind-called\nexit "${BIND_EXIT:-0}"\n')
                 python.chmod(0o755)
                 env = dict(os.environ, PATH=str(commands) + os.pathsep + os.environ["PATH"])
-                result = subprocess.run(["bash", "-c", script], cwd=root, env=env,
+                result = subprocess.run([host_bash.bash(), "-c", script], cwd=root, env=env,
                                         capture_output=True, text=True, timeout=20)
                 if missing:
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -123,7 +131,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual((root / "release/downloads/install.sh").read_text(), "rendered installer")
                 self.assertTrue((root / "bind-called").exists())
-                failed = subprocess.run(["bash", "-c", script], cwd=root, env=dict(env, BIND_EXIT="37"),
+                failed = subprocess.run([host_bash.bash(), "-c", script], cwd=root, env=dict(env, BIND_EXIT="37"),
                                         capture_output=True, text=True, timeout=20)
                 self.assertEqual(failed.returncode, 37)
                 self.assertIn("unverified artifacts are diagnostic only", failed.stderr)
@@ -158,6 +166,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('subprocess.run(["security", "list-keychains", "-d", "user", "-s", sys.argv[1], *paths], check=True)', script)
         self.assertIn('security list-keychains -d user | grep -F "$PERSONA_SIGNING_KEYCHAIN"', script)
         self.assertNotIn('security list-keychains -d user -s "$PERSONA_SIGNING_KEYCHAIN" $existing', script)
+
+    def test_both_apple_release_jobs_pass_the_push_relay_to_the_release_config(self):
+        # The hosted TestFlight build shipped an empty PersonaPushRelay because no protected value reached
+        # ci_release_config.py (#25892); release.sh refuses one, so a job that drops it fails before the archive.
+        for name, job in (("release-pr", self.pr["jobs"]["apple"]),
+                          ("ios-release", self.ios_release["jobs"]["ios-testflight-release"])):
+            with self.subTest(workflow=name):
+                self.assertEqual(job["environment"], "persona-release")
+                prepare = next(step for step in job["steps"]
+                               if "ci_release_config.py apple" in step.get("run", ""))
+                self.assertEqual(prepare["env"]["PERSONA_PUSH_RELAY"], "${{ secrets.PERSONA_PUSH_RELAY }}")
+                self.assertNotIn("PERSONA_RELEASE_WITHOUT_PUSH_RELAY", str(job))
 
     def test_apple_archive_stages_exact_source_and_resolved_input(self):
         text = PR.read_text()
@@ -321,7 +341,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                                 "[ \"$1\" = ls-remote ] || exit 2\n"
                                 "case \"$REFS\" in *\"$4\"*) exit 0 ;; *) exit 1 ;; esac\n")
                 fake.chmod(0o755)
-                result = subprocess.run(["bash", "-c", fragment], cwd=fixture,
+                result = subprocess.run([host_bash.bash(), "-c", fragment], cwd=fixture,
                                         env=dict(os.environ, PATH=str(fixture) + os.pathsep + os.environ["PATH"],
                                                  branch="release/0.10.0", REFS=refs, REPOSITORY="nwverse/persona"), capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -352,7 +372,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 env = {"PATH": str(fixture) + os.pathsep + os.environ["PATH"], "PYTHON_ARGV_LOG": str(argv_log),
                        "REPOSITORY": "nwverse/persona", "CHANNEL": "beta", "stable": "v0.9.1",
                        "commit": "c" * 40, "previous": "d" * 40}
-                result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + fragment], cwd=fixture, env=env,
+                result = subprocess.run([host_bash.bash(), "-c", "set -euo pipefail\n" + fragment], cwd=fixture, env=env,
                                         capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(argv_log.read_text().splitlines(), prefix + expected)
@@ -448,7 +468,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     **present_flags,
                 }
                 result = subprocess.run(
-                    ["bash", "-c", gate_step["run"]],
+                    [host_bash.bash(), "-c", gate_step["run"]],
                     cwd=ROOT,
                     env=env,
                     capture_output=True,
@@ -596,8 +616,133 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('git merge-base --is-ancestor "$COMMIT" "$MERGE_COMMIT"', publish_text)
         self.assertIn('verify-artifacts --plan release/plan.json --commit "$COMMIT" --merge-commit "$MERGE_COMMIT"', publish_text)
 
+    def test_ios_testflight_release_workflows_use_xcode_27_for_duo_sdk(self):
+        self.assertEqual(self.pr["jobs"]["cli-web"]["runs-on"], "macos-latest")
+        cases = (
+            ("release-pr.yml", self.pr["jobs"]["apple"], "Archive, export and upload the formal iPhone/Watch build"),
+            (
+                "ios-release.yml",
+                self.ios_release["jobs"]["ios-testflight-release"],
+                "Archive, export and upload the formal iPhone/Watch build to TestFlight",
+            ),
+        )
+        for workflow_name, job, archive_step_name in cases:
+            with self.subTest(workflow=workflow_name):
+                self.assertEqual(job["runs-on"], "xcode-27")
+                steps = job["steps"]
+                select_step = next(
+                    step for step in steps if step.get("name") == "Select and verify Xcode 27 for native iPhone Duo SDK"
+                )
+                archive_step = next(step for step in steps if step.get("name") == archive_step_name)
+                self.assertLess(steps.index(select_step), steps.index(archive_step))
+                script = select_step["run"]
+                self.assertIn("/Applications/Xcode_27.2.app/Contents/Developer", script)
+                self.assertIn("/Applications/Xcode.app/Contents/Developer", script)
+                self.assertIn('sudo xcode-select --switch "$DEVELOPER_DIR"', script)
+                self.assertIn('printf \'DEVELOPER_DIR=%s\\n\' "$DEVELOPER_DIR" >> "$GITHUB_ENV"', script)
+
+                for fake_version, should_pass in (
+                    ("Xcode 27.2\nBuild version 27B52", True),
+                    ("Xcode 26.3\nBuild version 26C123", False),
+                ):
+                    with self.subTest(workflow=workflow_name, version=fake_version.splitlines()[0]), tempfile.TemporaryDirectory() as directory:
+                        root = Path(directory)
+                        bin_dir = root / "bin"
+                        bin_dir.mkdir()
+                        sudo_log = root / "sudo.log"
+                        github_env = root / "github.env"
+                        (bin_dir / "sudo").write_text(
+                            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SUDO_LOG\"\n"
+                        )
+                        (bin_dir / "sudo").chmod(0o755)
+                        (bin_dir / "xcodebuild").write_text(
+                            "#!/bin/sh\nprintf '%s\\n' \"$FAKE_XCODE_VERSION\"\n"
+                        )
+                        (bin_dir / "xcodebuild").chmod(0o755)
+                        env = {
+                            "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+                            "SUDO_LOG": str(sudo_log),
+                            "GITHUB_ENV": str(github_env),
+                            "FAKE_XCODE_VERSION": fake_version,
+                        }
+                        result = subprocess.run(
+                            [host_bash.bash(), "-c", script],
+                            cwd=root,
+                            env=env,
+                            capture_output=True,
+                            text=True,
+                            timeout=10,
+                        )
+                        if should_pass:
+                            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                            self.assertIn("xcode-select --switch ", sudo_log.read_text())
+                            self.assertRegex(github_env.read_text(), r"^DEVELOPER_DIR=/Applications/Xcode(_27\.2)?\.app/Contents/Developer$")
+                        else:
+                            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                            self.assertIn("Expected Xcode 27.x", result.stderr)
+
+        # Verify ci_release_config.prepare_apple + persona_config.env preserves the selected DEVELOPER_DIR.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            probe = subprocess.run(
+                [
+                    "python3",
+                    "-c",
+                    (
+                        "import json, os, sys; from pathlib import Path; "
+                        "sys.path.insert(0, 'scripts'); sys.path.insert(0, 'scripts/operations'); "
+                        "import ci_release_config, persona_config; "
+                        "cfg_path = ci_release_config.prepare_apple(Path(sys.argv[1]), {"
+                        "'GITHUB_REPOSITORY': 'nwverse/persona', 'PERSONA_APPLE_API_KEY': 'k', "
+                        "'PERSONA_APPLE_API_KEY_ID': 'kid', 'PERSONA_APPLE_API_ISSUER': 'iss', "
+                        "'PERSONA_APPLE_APP_ID': '1', 'PERSONA_APPLE_TEAM_ID': 'T', "
+                        "'PERSONA_APP_BUNDLE_ID': 'org.example.app', "
+                        "'PERSONA_TESTFLIGHT_FEEDBACK_EMAIL': 'me@example.com', "
+                        "'PERSONA_TESTFLIGHT_EXTERNAL_JSON': '{}', "
+                        "'PERSONA_PUSH_RELAY': 'https://relay.example.com/relay'}); "
+                        "cfg = json.loads(cfg_path.read_text()); "
+                        "assert cfg['xcode'] == ''; "
+                        "os.environ['DEVELOPER_DIR'] = '/Applications/Xcode_27.2.app/Contents/Developer'; "
+                        "out = persona_config.env(cfg); "
+                        "assert 'DEVELOPER_DIR' not in out"
+                    ),
+                    str(root),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
+
+    def test_ios_evidence_captures_upload_table_and_authoritative_checkout(self):
+        # The closure must not depend on re-downloading a full job log after
+        # the run: the upload output is teed into the evidence artifact and
+        # merged into ios-testflight.json (#34601).
+        steps = self.ios_release["jobs"]["ios-testflight-release"]["steps"]
+        upload = next(s for s in steps if s.get("name") == "Archive, export and upload the formal iPhone/Watch build to TestFlight")
+        self.assertIn("tee release-evidence/asc-upload.log", upload["run"])
+        self.assertIn("pipefail", upload["run"])
+        record = next(s for s in steps if s.get("name") == "Record the store verification evidence")
+        run = record["run"]
+        self.assertIn("ios_upload_evidence", run)
+        self.assertIn("merge_into_evidence", run)
+        # The checkout is inputs.source_ref, which may predate the new helper;
+        # enrichment must degrade to the raw log instead of failing an
+        # already-uploaded build's evidence step (ma-review P2 on #34606).
+        self.assertIn("except ImportError", run)
+        self.assertIn("asc-upload.log", run)
+        # GITHUB_SHA is the dispatch-ref head and can be newer than the pinned
+        # source_ref; record the actual checkout HEAD as authoritative.
+        self.assertIn("git', 'rev-parse', 'HEAD'", run)
+        self.assertIn("checkout_sha", run)
+        artifact = next(s for s in steps if s.get("uses") == "actions/upload-artifact@v4"
+                        and "ios-testflight-evidence" in str(s.get("with", {}).get("name", "")))
+        paths = artifact["with"]["path"]
+        self.assertIn("release-evidence/asc-upload.log", paths)
+
     def test_workflows_lint(self):
-        result = subprocess.run(["actionlint", str(PR), str(PUBLISH), str(SCHEDULE)], capture_output=True, text=True)
+        result = subprocess.run(["actionlint", str(PR), str(IOS_RELEASE), str(PUBLISH), str(SCHEDULE)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 

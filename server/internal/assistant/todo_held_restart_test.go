@@ -1,160 +1,21 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// heldRestartStore is an in-memory Store + todoStore so manager restarts can be exercised
-// deterministically without Postgres while sharing todos, agents, decisions, and settings.
-type heldRestartStore struct {
-	*memStore
-	todoStore
-	mu        sync.Mutex
-	todos     map[string]db.TodoRow
-	agents    []db.TodoAgentRow
-	decisions []db.TodoDecisionRow
-}
-
-func newHeldRestartStore() *heldRestartStore {
-	return &heldRestartStore{
-		memStore: &memStore{},
-		todos:    map[string]db.TodoRow{},
-	}
-}
-
-func (s *heldRestartStore) ListTodos(context.Context) ([]db.TodoRow, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]db.TodoRow, 0, len(s.todos))
-	for _, r := range s.todos {
-		out = append(out, r)
-	}
-	return out, nil
-}
-
-func (s *heldRestartStore) ListAllTodoSpaces(context.Context) ([]db.TodoSpaceRow, error) {
-	return nil, nil
-}
-
-func (s *heldRestartStore) ListAllTodoAgents(context.Context) ([]db.TodoAgentRow, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.agents), nil
-}
-
-func (s *heldRestartStore) ListTodoThreads(context.Context) (map[string]db.TodoThread, error) {
-	return map[string]db.TodoThread{}, nil
-}
-
-func (s *heldRestartStore) ListTodoSources(context.Context) (map[string]db.TodoSource, error) {
-	return map[string]db.TodoSource{}, nil
-}
-
-func (s *heldRestartStore) CreateTodo(_ context.Context, r db.TodoRow) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.todos[r.ID] = r
-	return nil
-}
-
-func (s *heldRestartStore) EditTodo(_ context.Context, id string, edit db.TodoEdit, updatedAt time.Time) (*db.TodoRow, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r, ok := s.todos[id]
-	if !ok {
-		return nil, nil
-	}
-	if edit.Title != nil {
-		r.Title = *edit.Title
-	}
-	if edit.Notes != nil {
-		r.Notes = *edit.Notes
-	}
-	if edit.Done != nil {
-		if *edit.Done {
-			t := updatedAt
-			r.DoneAt = &t
-		} else {
-			r.DoneAt = nil
-		}
-	}
-	r.UpdatedAt = updatedAt
-	s.todos[id] = r
-	cp := r
-	return &cp, nil
-}
-
-func (s *heldRestartStore) DeleteTodo(_ context.Context, id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.todos, id)
-	s.agents = slices.DeleteFunc(s.agents, func(a db.TodoAgentRow) bool { return a.TodoID == id })
-	return nil
-}
-
-func (s *heldRestartStore) LinkTodoAgentWithSource(_ context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, linkedAt time.Time, _ ...*db.TodoRun) ([]string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.agents = append(s.agents, db.TodoAgentRow{
-		TodoID:     todoID,
-		MachineID:  machineID,
-		SessionID:  sessionID,
-		LinkedAt:   linkedAt,
-		Title:      title,
-		Cwd:        cwd,
-		Agent:      agent,
-		StartError: startError,
-		Source:     source,
-		Via:        via,
-	})
-	return nil, nil
-}
-
-func (s *heldRestartStore) UpdateTodoAgentSnapshot(_ context.Context, machineID, sessionID, title, startError string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.agents {
-		if s.agents[i].MachineID == machineID && s.agents[i].SessionID == sessionID {
-			if title != "" {
-				s.agents[i].Title = title
-			}
-			s.agents[i].StartError = startError
-		}
-	}
-	return nil
-}
-
-func (s *heldRestartStore) InsertTodoDecision(_ context.Context, r db.TodoDecisionRow) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.decisions = append(s.decisions, r)
-	return true, nil
-}
-
-func (s *heldRestartStore) ListTodoDecisions(_ context.Context, todoID string, _ bool) ([]db.TodoDecisionRow, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []db.TodoDecisionRow
-	for _, d := range s.decisions {
-		if d.TodoID == todoID {
-			out = append(out, d)
-		}
-	}
-	return out, nil
-}
 
 // Item 14 of #12216: held todo.changed events (created, updated, deleted) survive a manager restart,
 // are delivered once their verdict becomes todoShown, are dropped once todoHidden, and do not replay
@@ -180,12 +41,12 @@ func TestHeldTodoChangedSurvivesManagerRestart(t *testing.T) {
 
 			// Now make three untold changes (unlisted runs with no saved cwd): created, updated, deleted.
 			created := e.create("New untold task")
-			e.must("PUT", "/api/v1/todos/"+created.ID+"/agents/server/u_create", "")
+			e.linkUnlisted(created.ID, "server", "u_create")
 
-			e.must("PUT", "/api/v1/todos/"+updated.ID+"/agents/server/u_update", "")
+			e.linkUnlisted(updated.ID, "server", "u_update")
 			e.must("PATCH", "/api/v1/todos/"+updated.ID, `{"title":"Renamed after untold"}`)
 
-			e.must("PUT", "/api/v1/todos/"+deleted.ID+"/agents/server/u_delete", "")
+			e.linkUnlisted(deleted.ID, "server", "u_delete")
 			e.must("DELETE", "/api/v1/todos/"+deleted.ID, "")
 
 			if got := e.settle(); len(got) != 0 {
@@ -280,7 +141,7 @@ func TestHeldTodoDecisionAndLeaderReportSurviveManagerRestart(t *testing.T) {
 			e.sessions("server", scopeListed()...)
 
 			td := e.create("Confirm the schedule")
-			e.must("PUT", "/api/v1/todos/"+td.ID+"/agents/server/u_dec", "")
+			e.linkUnlisted(td.ID, "server", "u_dec")
 			if got := e.settle(); len(got) != 0 {
 				t.Fatalf("initial settle while untold = %+v, want none", got)
 			}
@@ -396,9 +257,9 @@ func TestHeldOutcomeLineSurvivesManagerRestart(t *testing.T) {
 					Hub:   f,
 					Store: func() Store { return st },
 					Logf:  testLogf(t),
-					KB:    &KBOptions{Dir: kbDir},
+					KB:    &knowledge.Options{Dir: kbDir},
 				}))
-				t.Cleanup(s.kbEnd)
+				t.Cleanup(s.knowledge.End)
 				return s
 			}
 
@@ -433,7 +294,7 @@ func TestHeldOutcomeLineSurvivesManagerRestart(t *testing.T) {
 			}
 
 			// Restart manager over the same store and KB directory (close old KB lock first, as a real restart does).
-			s1.kbEnd()
+			s1.knowledge.End()
 			f2 := newFakeHub().withMachine()
 			f2.setSessions("box", proto.Session{SessionID: "s1", Title: "Fix login", Cwd: "/code/weather/ios"})
 			f2.setSessions("server") // still unlisted
@@ -470,7 +331,7 @@ func TestHeldOutcomeLineSurvivesManagerRestart(t *testing.T) {
 			if _, err := st.Setting(ctx, outcomeLinesHeldKey, &persisted); err != nil || len(persisted) != 0 {
 				t.Fatalf("persisted outcome lines after resolve = (%v, %+v), want empty", err, persisted)
 			}
-			s2.kbEnd()
+			s2.knowledge.End()
 			f3 := newFakeHub().withMachine()
 			f3.setSessions("server", conv1)
 			s3 := newSvc(f3)
@@ -524,7 +385,7 @@ func TestNewHoldBeforeRecoveryPreservesPersistedEntries(t *testing.T) {
 	e1.sessions("server", scopeListed()...)
 
 	td := e1.create("Keep earlier held notice")
-	e1.must("PUT", "/api/v1/todos/"+td.ID+"/agents/server/u_early", "")
+	e1.linkUnlisted(td.ID, "server", "u_early")
 	_ = e1.settle()
 	if w := e1.do("POST", "/api/v1/todos/"+td.ID+"/decisions", `{"question":"Earlier?","choice":"A","source":"manual"}`); w.Code != http.StatusOK {
 		t.Fatalf("earlier decision: %d", w.Code)
@@ -591,7 +452,7 @@ func TestHeldTodoDeletedBetweenFlushesSurvivesManagerRestart(t *testing.T) {
 			}
 
 			// First flush holds the untold update (Known=true, Was="Known before untold", Gone=nil).
-			e.must("PUT", "/api/v1/todos/"+td.ID+"/agents/server/u_between", "")
+			e.linkUnlisted(td.ID, "server", "u_between")
 			e.must("PATCH", "/api/v1/todos/"+td.ID, `{"title":"Renamed while untold"}`)
 			if got := e.settle(); len(got) != 0 {
 				t.Fatalf("told while untold = %+v, want none", got)

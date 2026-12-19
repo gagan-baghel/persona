@@ -23,6 +23,8 @@ func TestDirectionCommandsDispatch(t *testing.T) {
 	}{
 		{command: "create-direction", usage: "usage: personad create-direction <name> --project <slug>"},
 		{command: "write-progress", usage: "usage: personad write-progress <direction-id>"},
+		{command: "file-session", usage: "usage: personad file-session [--machine <machine-id>] --session <session-id>"},
+		{command: "quiet-send", usage: "usage: personad quiet-send <conversation-id> --text <msg|->"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestDirectionCommandsDispatch$")

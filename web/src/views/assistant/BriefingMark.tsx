@@ -2,8 +2,7 @@
 // said it can wait, so nothing was pushed for it and it comes with the next briefing; the to-do's ask says
 // `for_briefing` meanwhile. Without the mark a held decision looks like any other in Needs you, and the owner cannot
 // tell why it did not ring. On the decision's card the mark has its meaning written out beside it (a touch screen has
-// no hover); a to-do's ask line carries its own quiet mark (views/TodoAsk AskLine: a To-dos row, a task's card, the task
-// panel's banner) and the to-do's page writes it out (views/Todos HeldForBriefing).
+// no hover). A task panel's ask line carries its own mark (views/TodoAsk AskLine).
 import { t } from "../../i18n";
 import { Icon } from "../../ui/icons";
 

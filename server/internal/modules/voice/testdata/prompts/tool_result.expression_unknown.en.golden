@@ -1,0 +1,1 @@
+There is no such expression. The ones there are: smile, thinking, nod. If one of them is what the user asked for, call avatar_expression with it; otherwise tell the user so in a few words.

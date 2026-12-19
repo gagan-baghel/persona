@@ -127,9 +127,8 @@ struct InboxTests {
         #expect(running.agentDraft == nil && !running.agentWorking)
     }
 
-    /// Without the Lark extension (no `lark` in the hub's features) the native readers have nothing to read:
-    /// Feishu documents and company-feed posts are ordinary web pages in the link sheet (#1530).
-    @Test func feishuLinksWithoutTheExtensionAreWebPages() throws {
+    /// Without either reader capability, Feishu links open as ordinary web pages.
+    @Test func feishuLinksWithoutReaderCapabilitiesAreWebPages() throws {
         let doc = try #require(URL(string: "https://open.feishu.cn/docx/ExampleDocument"))
         let post = try #require(URL(string: "https://applink.larkoffice.com/client/moments/detail?postId=7000000000000000001"))
         #expect(FeishuLinks.route(doc, lark: .none) == nil)
@@ -143,6 +142,49 @@ struct InboxTests {
         // From the hub's hello.
         #expect(FeishuLinks.route(post, lark: LarkFeatures(hub: ["tls", "lark", "lark_moments"])) == .momentsPost(id: "7000000000000000001"))
         #expect(FeishuLinks.route(doc, lark: LarkFeatures(hub: ["tls", "connectors"])) == nil)
+    }
+
+    @Test func larkDocumentCapabilitiesFromHello() {
+        let docsOnly = LarkFeatures(hub: ["lark_docs"])
+        #expect(!docsOnly.chats && docsOnly.docs && docsOnly.docsOnly)
+        #expect(!docsOnly.moments && !docsOnly.docComments)
+
+        let fullReaderFeatures: [Set<String>] = [["lark", "lark_docs"], ["lark"], [], ["lark_attachments"]]
+        for flags in fullReaderFeatures {
+            let lark = LarkFeatures(hub: flags)
+            #expect(lark.chats && lark.docs && !lark.docsOnly, "Features: \(flags)")
+        }
+        #expect(LarkFeatures.all.docs)
+        #expect(!LarkFeatures.none.docs)
+        #expect(!LarkFeatures(hub: ["tls"]).docs)
+    }
+
+    @Test func docsOnlyRoutesExactlyTheLinksTheHubReads() throws {
+        let lark = LarkFeatures(hub: ["lark_docs"])
+        for link in ["https://xxx.feishu.cn/docx/Doc123", "https://larksuite.com/wiki/Wiki123/",
+                     "http://team.larkoffice.com/wiki/Doc9?from=share#share-block"] {
+            let url = try #require(URL(string: link))
+            #expect(FeishuLinks.hubReadable(url))
+            #expect(FeishuLinks.route(url, lark: lark, manager: "m-2") == .doc(url: link, title: nil, manager: "m-2"))
+        }
+
+        let gateway = LarkFeatures(hub: ["lark"])
+        for path in ["sheets/AbC", "base/AbC", "docs/AbC", "mindnotes/AbC", "file/AbC", "slides/AbC"] {
+            let url = try #require(URL(string: "https://xxx.feishu.cn/" + path))
+            #expect(FeishuLinks.target(url, lark: lark) == .sheet)
+            #expect(FeishuLinks.route(url, lark: gateway) == .doc(url: url.absoluteString, title: nil))
+        }
+
+        for link in ["https://xxx.feishu.cn/docx/AbC/extra", "https://feishu.cn/docx/", "https://feishu.cn/docx/Ab_C",
+                     "https://feishu.cn/docx/%41bC", "https://example.com/docx/AbC", "https://notfeishu.cn/docx/AbC",
+                     "lark://feishu.cn/wiki/AbC"] {
+            let url = try #require(URL(string: link))
+            #expect(FeishuLinks.route(url, lark: lark) == nil, "Link: \(link)")
+        }
+        var withUser = try #require(URLComponents(string: "https://feishu.cn/wiki/AbC"))
+        withUser.user = "sample"
+        let url = try #require(withUser.url)
+        #expect(FeishuLinks.route(url, lark: lark) == nil)
     }
 
     @Test func feishuLinkTargets() throws {

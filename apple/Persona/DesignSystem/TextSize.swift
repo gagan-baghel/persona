@@ -103,8 +103,10 @@ extension View {
     /// A square a finger hits (`Theme.Size.tapTarget`): larger with the text like `scaledFrame`, never smaller than the
     /// token, which `scaledFrame` alone takes under 44 pt at Small and the system's smaller sizes. For a small control
     /// whose hit area is wider than what it draws (the delete button in an uploaded avatar's corner).
-    func tapTargetFrame(alignment: Alignment = .center) -> some View {
-        scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget, alignment: alignment)
+    /// `drawn`: a control drawn larger than the token at the default text size (the Sidebar layout's round foot
+    /// buttons, `Theme.Size.avatarL`) is that size, scaled, and still never under the token.
+    func tapTargetFrame(drawn: CGFloat = Theme.Size.tapTarget, alignment: Alignment = .center) -> some View {
+        scaledFrame(width: drawn, height: drawn, alignment: alignment)
             .frame(minWidth: Theme.Size.tapTarget, minHeight: Theme.Size.tapTarget, alignment: alignment)
     }
 

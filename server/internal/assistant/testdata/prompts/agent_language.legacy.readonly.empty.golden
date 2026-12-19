@@ -1,3 +1,3 @@
 <rendered-prompt>
-本任务只读：不改项目文件、不提交、不对外写入
+本任务只读：不改项目文件、不提交、不对外写入；向监督者做内部汇报（report_to_supervisor）是允许的，不算对外写入。
 </rendered-prompt>

@@ -157,7 +157,7 @@ function rawArray(raws) {
 function batchFor(fixture) {
   const input = fixture.input;
   return {items_json: rawArray(rawItems(fixture)), history: input.history ?? null, from_seq: input.from_seq ?? null,
-    to_seq: input.to_seq ?? null, backlog: input.backlog === true, has_more: input.has_more ?? null, more_after: input.more_after === true};
+    to_seq: input.to_seq ?? null, committed_to_seq: input.committed_to_seq ?? null, backlog: input.backlog === true, has_more: input.has_more ?? null, more_after: input.more_after === true};
 }
 function handBuiltAction(fixture, chat) {
   const batch = batchFor(fixture);
@@ -166,7 +166,7 @@ function handBuiltAction(fixture, chat) {
     case 'newer': return {kind: 'chat', chat, event: {kind: 'after', batch: {...batch, backlog: false}}};
     case 'frame': return {kind: 'chat', chat, event: {kind: 'pushed', batch}};
     case 'reloaded': return {kind: 'chat', chat, event: {kind: 'reloaded', items_json: batch.items_json,
-      history: batch.history, to_seq: batch.to_seq, has_more: batch.has_more === true}};
+      history: batch.history, to_seq: batch.to_seq, committed_to_seq: batch.committed_to_seq, has_more: batch.has_more === true}};
     case 'older': return {kind: 'chat', chat, event: {kind: 'older', items_json: batch.items_json, has_more: batch.has_more === true}};
     case 'range': return {kind: 'chat', chat, event: {kind: 'range', items_json: batch.items_json, more: fixture.input.more === true}};
     default: throw new Error('unknown payload kind: ' + fixture.kind);

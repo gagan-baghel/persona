@@ -18,3 +18,13 @@ it("draws only the theme's picture, smallest sharp size first, and swaps it with
   document.documentElement.classList.remove("dark");
   act(() => root.unmount());
 });
+
+it("respects an explicit look override and look={null} default override", () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  act(() => root.render(<AppMark size={40} radius={10} look={{ light: "/light.png", dark: "/dark.png" }} />));
+  expect(host.querySelector("img")?.getAttribute("src")).toBe("/light.png");
+  act(() => root.render(<AppMark size={40} radius={10} look={null} />));
+  expect(host.querySelector("img")?.getAttribute("src")).toBe("/app-icon.png");
+  act(() => root.unmount());
+});

@@ -3,9 +3,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../i18n";
-import { fromLine, matches, type InboxFilter, type InboxItem } from "./inbox";
-import { nowText, rowMeta } from "./inbox-now";
+import { type InboxFilter, type InboxItem } from "./inbox";
+import { matches } from "./inbox-list";
+import { followWaitTarget, fromLine, nowText, rowMeta } from "./inbox-now";
 import { handOffContext, sourceLine } from "./inbox-page";
+import { taskID } from "./task-core-wire";
 
 const LANGS = ["en", "zh-Hans", "ja"] as const;
 type Lang = (typeof LANGS)[number];
@@ -78,6 +80,12 @@ for (const lang of LANGS) {
       });
     }
 
+    it("labels automatically archived noise", async () => {
+      await initI18n(lang);
+      const words = { en: "Archived after inactivity", "zh-Hans": "因长时间无更新已归档", ja: "更新がないためアーカイブ済み" };
+      expect(nowText(item({ now: "done_aged_out", done_by: "aged_out", done_at: "2026-12-05T00:00:00Z" }))).toBe(words[lang]);
+    });
+
     it("uses the local clock today, tomorrow, and a date farther ahead", async () => {
       await initI18n(lang);
       vi.useFakeTimers();
@@ -87,6 +95,98 @@ for (const lang of LANGS) {
       expect(waiting(1)).toBe(waitingAt(lang, "09:05"));
       expect(waiting(2)).toBe(waitingAt(lang, `${tomorrow[lang]} 09:05`));
       expect(waiting(3)).toBe(waitingAt(lang, `${{ en: "Jan 3", "zh-Hans": "1月3日", ja: "1月3日" }[lang]} 09:05`));
+    });
+
+    it("formats explicit task and external_entity follow targets with fallback check_at while keeping counterparty/unknown unchanged", async () => {
+      await initI18n(lang);
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 0, 1, 12));
+      const tomorrowAt = new Date(2026, 0, 2, 9, 5).toISOString();
+      const time = `${tomorrow[lang]} 09:05`;
+
+      const taskLinked = item({
+        now: "waiting",
+        linked_tasks: [{ id: taskID("task-101"), title: "Ship OAuth fix", phase: "working", via: "link", link_state: "confirmed" }],
+        follow: { target_kind: "task", task_id: " task-101 ", who: "OAuth work", check_at: tomorrowAt, next: "Share PR link" },
+      });
+      expect(nowText(taskLinked)).toBe({
+        en: `Waiting on task: Ship OAuth fix · fallback check ${time}: Share PR link`,
+        "zh-Hans": `等待任务：Ship OAuth fix · ${time} 兜底检查：Share PR link`,
+        ja: `タスク待ち：Ship OAuth fix · ${time}に予備確認：Share PR link`,
+      }[lang]);
+
+      const taskNextNoCheckAt = item({
+        now: "waiting",
+        linked_tasks: [{ id: taskID("task-101"), title: "Ship OAuth fix", phase: "working", via: "link", link_state: "confirmed" }],
+        follow: { target_kind: "task", task_id: "task-101", next: "Share PR link" },
+      });
+      expect(nowText(taskNextNoCheckAt)).toBe({
+        en: "Waiting on task: Ship OAuth fix · Share PR link",
+        "zh-Hans": "等待任务：Ship OAuth fix · Share PR link",
+        ja: "タスク待ち：Ship OAuth fix · Share PR link",
+      }[lang]);
+
+      const taskWhoFallback = item({
+        now: "waiting",
+        follow: { target_kind: "task", task_id: "task-202", who: "Build pipeline" },
+      });
+      expect(nowText(taskWhoFallback)).toBe({
+        en: "Waiting on task: Build pipeline",
+        "zh-Hans": "等待任务：Build pipeline",
+        ja: "タスク待ち：Build pipeline",
+      }[lang]);
+
+      const taskIdFallback = item({
+        now: "waiting",
+        follow: { target_kind: "task", task_id: "task-303", check_at: "not-a-date" },
+      });
+      expect(nowText(taskIdFallback)).toBe({
+        en: "Waiting on task: task-303",
+        "zh-Hans": "等待任务：task-303",
+        ja: "タスク待ち：task-303",
+      }[lang]);
+
+      const externalNamed = item({
+        now: "waiting",
+        follow: { target_kind: "external_entity", external_ref: "github:pr/org/repo#88", who: "PR #88 CI", check_at: tomorrowAt, next: "Merge PR" },
+      });
+      expect(nowText(externalNamed)).toBe({
+        en: `Waiting on external update: PR #88 CI · fallback check ${time}: Merge PR`,
+        "zh-Hans": `等待外部进展：PR #88 CI · ${time} 兜底检查：Merge PR`,
+        ja: `外部の進展待ち：PR #88 CI · ${time}に予備確認：Merge PR`,
+      }[lang]);
+
+      const externalNextNoCheckAt = item({
+        now: "waiting",
+        follow: { target_kind: "external_entity", external_ref: "github:pr/org/repo#88", who: "PR #88 CI", next: "Merge PR" },
+      });
+      expect(nowText(externalNextNoCheckAt)).toBe({
+        en: "Waiting on external update: PR #88 CI · Merge PR",
+        "zh-Hans": "等待外部进展：PR #88 CI · Merge PR",
+        ja: "外部の進展待ち：PR #88 CI · Merge PR",
+      }[lang]);
+
+      const externalRefFallback = item({
+        now: "waiting",
+        follow: { target_kind: "external_entity", external_ref: "  github:pr/org/repo#99  " },
+      });
+      expect(nowText(externalRefFallback)).toBe({
+        en: "Waiting on external update: github:pr/org/repo#99",
+        "zh-Hans": "等待外部进展：github:pr/org/repo#99",
+        ja: "外部の進展待ち：github:pr/org/repo#99",
+      }[lang]);
+
+      for (const follow of [
+        { target_kind: "counterparty" as const, who: "Alex", check_at: tomorrowAt },
+        { who: "Alex", check_at: tomorrowAt },
+        { target_kind: "future_target" as const, who: "Alex", check_at: tomorrowAt },
+        { target_kind: "task" as const, task_id: "   ", who: "Alex", check_at: tomorrowAt },
+        { target_kind: "external_entity" as const, external_ref: "  ", who: "Alex", check_at: tomorrowAt },
+      ]) {
+        const current = item({ now: "waiting", follow });
+        expect(followWaitTarget(current)).toBeUndefined();
+        expect(nowText(current)).toBe(waitingAt(lang, time));
+      }
     });
   });
 

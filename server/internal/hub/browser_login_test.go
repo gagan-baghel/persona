@@ -255,7 +255,11 @@ func TestBrowserLoginTransport(t *testing.T) {
 			f := newBrowserFixture(t)
 			f.h.admin.gateways = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("fd00::1")} }
 			f.h.cfg.Security.TrustedCIDRs = tc.trusted
-			hdr := map[string]string{"X-Forwarded-Proto": tc.proto}
+			hdr := map[string]string{"Origin": "https://example.com", "Sec-Fetch-Site": "same-origin"}
+			if tc.proto != "" {
+				hdr["X-Forwarded-Proto"] = tc.proto
+				hdr["X-Forwarded-Host"] = "example.com"
+			}
 			w := browserReq(f.mux, "start", "", `{"name":"Browser"}`, tc.remote, tc.tls, hdr)
 			if w.Code != tc.want {
 				t.Fatalf("start: %d %s", w.Code, w.Body)
@@ -279,8 +283,14 @@ func TestBrowserLoginTransport(t *testing.T) {
 		})
 	}
 	f := newBrowserFixture(t)
-	if w := browserReq(f.mux, "start", "", `{"name":"Browser"}`, "127.0.0.1:1", false, map[string]string{"Origin": "https://untrusted.example"}); w.Code != 403 {
+	var logs bytes.Buffer
+	f.h.logger = log.New(&logs, "", 0)
+	headers := map[string]string{"Origin": "https://untrusted.example", "X-Forwarded-Host": "untrusted.example"}
+	if w := browserReq(f.mux, "start", "", `{"name":"Browser"}`, "127.0.0.1:1", false, headers); w.Code != 403 {
 		t.Fatalf("cross-origin request accepted: %d", w.Code)
+	}
+	if !strings.Contains(logs.String(), "reason=origin_mismatch") || strings.Contains(logs.String(), "untrusted.example") {
+		t.Fatal("expected a redacted refusal reason")
 	}
 }
 
@@ -296,8 +306,8 @@ func TestBrowserLoginNetwork(t *testing.T) {
 		{"internet claiming a LAN address", "198.51.100.7:1", map[string]string{"X-Forwarded-For": "fd00::5"}, true, "internet"},
 		{"LAN", "[fd00::20]:1", nil, false, "lan"},
 		{"this machine", "127.0.0.1:1", nil, false, "lan"},
-		{"proxy on this machine", "127.0.0.1:1", map[string]string{"X-Forwarded-For": "198.51.100.7"}, false, "unknown"},
-		{"LAN proxy", "[fd00::2]:1", map[string]string{"X-Forwarded-Proto": "https"}, false, "unknown"},
+		{"proxy on this machine", "127.0.0.1:1", map[string]string{"X-Forwarded-For": "198.51.100.7"}, false, "internet"},
+		{"LAN proxy", "[fd00::2]:1", map[string]string{"X-Forwarded-Proto": "https"}, false, "internet"},
 		{"container gateway", "[fd00::1]:1", map[string]string{}, false, "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -476,4 +486,48 @@ func TestBrowserLoginReplacesThePreviousWebCredential(t *testing.T) {
 		t.Fatalf("new credential unusable: %d", code)
 	}
 	browserCall(t, mux, "start", "", map[string]any{"name": "Browser", "replaces": strings.Repeat("x", 65)}, 400)
+}
+
+func TestBrowserLoginAllowsExtensionOriginsOnHandshakeOnly(t *testing.T) {
+	f := newBrowserFixture(t)
+	for _, origin := range []string{
+		"chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+		"moz-extension://12345678-1234-1234-1234-1234567890ab",
+		"safari-web-extension://A1B2C3D4-E5F6-7890-ABCD-EF1234567890",
+	} {
+		t.Run(origin, func(t *testing.T) {
+			hdr := map[string]string{"Origin": origin, "Sec-Fetch-Site": "cross-site"}
+			w := browserReq(f.mux, "start", "", `{"name":"Persona Browser Extension"}`, "127.0.0.1:1", false, hdr)
+			if w.Code != 200 {
+				t.Fatalf("start from %s: %d %s", origin, w.Code, w.Body)
+			}
+			var c map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &c); err != nil {
+				t.Fatalf("decode start: %v", err)
+			}
+			pollBody := `{"id":"` + c["id"].(string) + `","secret":"` + c["secret"].(string) + `"}`
+			if w := browserReq(f.mux, "poll", "", pollBody, "127.0.0.1:1", false, hdr); w.Code != 200 {
+				t.Fatalf("poll from %s: %d %s", origin, w.Code, w.Body)
+			}
+			// Approve stays strict: cross-origin extension calls to approve are rejected.
+			approveBody := `{"id":"` + c["id"].(string) + `","hub":"` + f.h.hubID() + `","allow":true,"show_number":true}`
+			if w := browserReq(f.mux, "approve", f.phone["token"].(string), approveBody, "127.0.0.1:1", false, hdr); w.Code != 403 {
+				t.Fatalf("approve from extension origin should be rejected: %d %s", w.Code, w.Body)
+			}
+			// Phone approves (no Origin), then extension confirms with the two-digit number.
+			num := f.allow(t, c)
+			confirmBody := `{"id":"` + c["id"].(string) + `","secret":"` + c["secret"].(string) + `","number":"` + num + `"}`
+			cw := browserReq(f.mux, "confirm", "", confirmBody, "127.0.0.1:1", false, hdr)
+			if cw.Code != 200 {
+				t.Fatalf("confirm from %s: %d %s", origin, cw.Code, cw.Body)
+			}
+			var issued map[string]any
+			if err := json.Unmarshal(cw.Body.Bytes(), &issued); err != nil {
+				t.Fatalf("decode confirm: %v", err)
+			}
+			if issued["state"] != "approved" || issued["token"] == "" || issued["id"] == "" {
+				t.Fatalf("unexpected confirm payload: %v", issued)
+			}
+		})
+	}
 }

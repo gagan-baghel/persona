@@ -67,6 +67,33 @@ class GlassInboxAlignmentTest {
         assertTrue(clicked)
     }
 
+    @Test fun projectInboxAgentRowKeepsPermissionAndScreenCommandsVerbatim() {
+        val permission = InboxInteraction(
+            id = "ix_perm",
+            machineId = "mac",
+            sessionId = "s1",
+            createdAt = "2026-11-22T05:16:00Z",
+            sessionTitle = "Folder audit",
+            summary = "# check find . -not -path '*/.*'",
+            title = "Wants to use Bash",
+            kind = "permission",
+            askLine = "# check find . -not -path '*/.*'",
+        )
+        val screen = permission.copy(
+            id = "ix_screen",
+            kind = "screen",
+            askLine = "Run `ls *.go`?",
+        )
+        assertEquals(
+            "# check find . -not -path '*/.*'",
+            projectInboxAgentRow(permission, "Mac Studio", "5m", "Permission").ask,
+        )
+        assertEquals(
+            "Run `ls *.go`?",
+            projectInboxAgentRow(screen, "Mac Studio", "5m", "Terminal").ask,
+        )
+    }
+
     @Test fun glassFilterStripTogglesSourcesAndKindsWithoutSelectedTabSemantics() {
         var source = ""
         var kind = ""

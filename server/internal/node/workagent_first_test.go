@@ -378,3 +378,52 @@ func TestWorkAgentFirstRecognizesDialogOpen(t *testing.T) {
 		}
 	})
 }
+
+// herdr reports a new Cursor (unknown) before its input box is up, and a message typed then stays in the box: the
+// start types the first message only once herdr calls Cursor idle.
+func TestCursorFirstMessageWaitsForItsInputBox(t *testing.T) {
+	var gets, getsAtPrompt atomic.Int32
+	x := newWorkFirstFixture(t, cursorAgent, func(submissions int, home string) any {
+		status := proto.StatusUnknown
+		switch {
+		case submissions >= 1:
+			status = proto.StatusWorking
+		case gets.Add(1) > 4:
+			status = proto.StatusIdle
+		}
+		return map[string]any{"agent": agentOf(cursorAgent, "", status, "w1:p2", "w1:t2", "w1", home, cursorAgent)}
+	})
+	x.f.after(func(c herdrCall) {
+		if c.Method == "agent.prompt" {
+			getsAtPrompt.Store(gets.Load())
+		}
+	})
+	id := x.start(t, cursorAgent)
+	if got := getsAtPrompt.Load(); got <= 4 {
+		t.Errorf("typed after %d looks, while herdr still said unknown", got)
+	}
+	if got := x.submissions.Load(); got != 1 {
+		t.Errorf("submitted %d times, want 1", got)
+	}
+	if p, ok := x.n.lostFirst.get(id); ok {
+		t.Errorf("listed as lost: %q", p.why)
+	}
+}
+
+// A Cursor herdr never calls anything but unknown: the first message is typed anyway once cursorReadyWait is over.
+func TestCursorFirstMessageTypedAfterTheReadyWait(t *testing.T) {
+	old := cursorReadyWait
+	cursorReadyWait = 50 * time.Millisecond
+	t.Cleanup(func() { cursorReadyWait = old })
+	x := newWorkFirstFixture(t, cursorAgent, func(submissions int, home string) any {
+		status := proto.StatusUnknown
+		if submissions >= 1 {
+			status = proto.StatusWorking
+		}
+		return map[string]any{"agent": agentOf(cursorAgent, "", status, "w1:p2", "w1:t2", "w1", home, cursorAgent)}
+	})
+	x.start(t, cursorAgent)
+	if got := x.submissions.Load(); got != 1 {
+		t.Errorf("submitted %d times, want 1", got)
+	}
+}

@@ -8,10 +8,24 @@
     "ID": {"description": "A module id: lower case, words joined by -.", "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 40},
     "Name": {"description": "A name a slot knows (a key, a route pattern, a tool, a template, a kind).", "type": "string", "minLength": 1, "maxLength": 200},
     "Names": {"type": "array", "items": {"$ref": "#/$defs/Name"}, "uniqueItems": true},
+    "HostTarget": {
+      "description": "The existing catalog resource this built-in module belongs to, as declared by the host.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": {"type": "string", "enum": ["service", "extension", "connector"]},
+        "id": {"$ref": "#/$defs/Name"}
+      }
+    },
     "Module": {
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "api", "origin"],
+      "anyOf": [
+        {"properties": {"origin": {"const": "builtin"}}},
+        {"not": {"required": ["host_target"]}}
+      ],
       "properties": {
         "$schema": {"description": "The path of this schema, for editors.", "type": "string"},
         "id": {"$ref": "#/$defs/ID"},
@@ -19,6 +33,10 @@
         "origin": {"description": "builtin: compiled into the app or the manager; extension: installed at run time.", "type": "string", "enum": ["builtin", "extension"]},
         "default": {"description": "Whether the module is loaded when the modules setting names it in neither enabled nor disabled (omitted means on).", "type": "string", "enum": ["on", "off"]},
         "title": {"description": "A short English label for logs and settings; clients localize by id.", "type": "string", "maxLength": 80},
+        "categories": {"description": "Open catalog category ids, with the primary category first.", "type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{1,31}$"}, "uniqueItems": true},
+        "tier": {"description": "The module's presentation tier in the capability catalog.", "type": "string", "enum": ["featured", "advanced"]},
+        "host_target": {"$ref": "#/$defs/HostTarget"},
+        "hot_reload": {"description": "Whether module changes can take effect in the running manager. Omitted means false.", "type": "boolean"},
         "needs": {"description": "Module ids that must be loaded for this one to load.", "type": "array", "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true},
         "wants": {"description": "Module ids this one uses when they are loaded.", "type": "array", "items": {"$ref": "#/$defs/ID"}, "uniqueItems": true},
         "feature": {"description": "The wire feature flag announced while the module is loaded: module.<id>. The reserved modules marker lets clients distinguish an older hub from one with every module off.", "type": "string", "pattern": "^module\\.[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 47},

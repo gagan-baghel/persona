@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("./error-reports", async (original) => ({ ...(await original<typeof import("./error-reports")>()), requestCrumb: vi.fn() }));
+vi.mock("./error-hook", async (original) => ({ ...(await original<typeof import("./error-hook")>()), requestCrumb: vi.fn() }));
 vi.mock("./edge-auth", async (original) => ({ ...(await original<typeof import("./edge-auth")>()), reloadForSignIn: vi.fn() }));
 
 import { api } from "./api";
 import { reloadForSignIn } from "./edge-auth";
-import { requestCrumb } from "./error-reports";
+import { requestCrumb } from "./error-hook";
 
 afterEach(() => {
   vi.unstubAllGlobals();

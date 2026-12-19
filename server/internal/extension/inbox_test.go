@@ -90,8 +90,8 @@ func TestCanEnable(t *testing.T) {
 	refuse := errors.New("not now")
 	var asked []string
 	allowed := false
-	r.CanEnable = func(_ context.Context, source string, m *Manifest) error {
-		asked = append(asked, source+" "+m.Version)
+	r.CanEnable = func(_ context.Context, rec Record, m *Manifest) error {
+		asked = append(asked, rec.Source+" "+rec.Origin+" "+m.Version)
 		if allowed {
 			return nil
 		}
@@ -140,7 +140,7 @@ func TestCanEnable(t *testing.T) {
 	if _, err := r.Rollback(ctx, "example-notes", "cli"); err != nil || len(asked) != n {
 		t.Fatalf("rollback: %v, asked %v", err, asked[n:])
 	}
-	if !strings.HasPrefix(asked[0], SourceInstalled+" ") {
+	if len(asked) == 0 || !strings.HasPrefix(asked[0], SourceInstalled+" dir:"+pkg+" ") {
 		t.Fatalf("asked %v", asked)
 	}
 }

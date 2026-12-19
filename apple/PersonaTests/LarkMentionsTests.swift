@@ -34,6 +34,24 @@ struct LarkMentionsTests {
         #expect(LarkMentions.inserting(tom, into: "@小周 一起 @") == "@小周 一起 @Tom ")
     }
 
+    // MARK: After a pick (#25865)
+
+    @Test func theTextAPickLeftHasNoAtBeingTypedWhereverTheCursorIsReported() {
+        let left = LarkMentions.insert(zhou, into: "周六 @小").text // 「周六 @小周 」
+        #expect(LarkMentions.typing(in: left, cursor: nil, settled: left) == nil)
+        // The field reported the cursor back inside the name it replaced (typed through the Chinese keyboard).
+        #expect(LarkMentions.typing(in: left, cursor: 5, settled: nil)?.query == "小", "the rule alone reopens the lookup")
+        #expect(LarkMentions.typing(in: left, cursor: 5, settled: left) == nil)
+        #expect(LarkMentions.typing(in: left, cursor: 6, settled: left) == nil)
+    }
+
+    @Test func anyChangeAfterAPickBringsTheLookupBack() {
+        let left = LarkMentions.inserting(tom, into: "@To") // "@Tom "
+        #expect(LarkMentions.typing(in: left + "@", cursor: nil, settled: left)?.query == "", "another @ opens it again")
+        #expect(LarkMentions.typing(in: "@To", cursor: nil, settled: left)?.query == "To", "a deleted name typed again")
+        #expect(LarkMentions.typing(in: "", cursor: nil, settled: left) == nil)
+    }
+
     // MARK: The cursor in the middle
 
     @Test func anAtBeforeTheCursorIsLookedUpWhateverFollows() {

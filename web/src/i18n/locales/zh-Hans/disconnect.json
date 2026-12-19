@@ -1,9 +1,9 @@
 {
   "failed_title": "未能撤销此浏览器的访问权限",
-  "failed_body": "hub 未能撤销此浏览器的 token。如果你选择仍然退出，该 token 在 hub 上仍会保持有效，直到你在「设置 › 高级 › 设备」中手动将其撤销。",
+  "failed_body": "Persona 服务器未能撤销此浏览器 token。强行退出后该 token 仍有效，需在「设置 › 高级 › 设备」中手动撤销。",
   "sign_out_anyway": "仍然退出",
   "retry": "重试",
   "nothing_title": "没有可撤销的 token",
-  "nothing_body": "此浏览器使用的是 hub 自身的 token，或这台 hub 不为浏览器单独签发 token，因此没有专属 token 需要撤销。退出登录只会清除此浏览器中保存的登录状态。",
+  "nothing_body": "当前浏览器没有独立的待撤销 token，退出登录仅清除本浏览器登录状态。",
   "sign_out": "退出登录"
 }

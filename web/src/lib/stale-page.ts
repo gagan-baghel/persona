@@ -78,6 +78,11 @@ export class RevWatch {
   heard(rev: number | undefined, now: number): void {
     if (rev === undefined || rev === this.rev) return;
     this.rev = rev;
+    this.markUnread(now);
+  }
+
+  /** The latest page request may predate the revision already known when the chat opened. */
+  markUnread(now: number): void {
     this.moves++;
     this.movedAt = now;
   }
@@ -95,6 +100,11 @@ export class RevWatch {
   /** The rev moved since the newest read that came back was sent. */
   get unread(): boolean {
     return this.moves > this.read;
+  }
+
+  /** The latest revision heard, if any. */
+  get value(): number | undefined {
+    return this.rev ?? undefined;
   }
 }
 

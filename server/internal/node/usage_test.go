@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/tokenuse"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 func claudeReply(ts time.Time, id, model string, in, write1h, read, out int) string {
@@ -34,11 +35,11 @@ func testUsagePath(t *testing.T, path string) usagePath {
 	return usagePath{path, st, testUsageAdapter(path)}
 }
 
-func testUsageAdapter(path string) usageAdapter {
+func testUsageAdapter(path string) usagemeterlocal.UsageSource {
 	if strings.HasPrefix(filepath.Base(path), "rollout-") {
-		return codexUsage{tokenuse.Codex, (*Node).meteredCodexHomes}
+		return usagemeterlocal.Codex{}
 	}
-	return claudeUsage{}
+	return usagemeterlocal.Claude{}
 }
 
 func TestUsageMeterClaude(t *testing.T) {
@@ -96,15 +97,19 @@ func TestUsageMeterCodex(t *testing.T) {
 		return line("event_msg", fmt.Sprintf(`{"type":"token_count","info":{"total_token_usage":{"total_tokens":%d},`+
 			`"last_token_usage":{"input_tokens":%d,"cached_input_tokens":%d,"output_tokens":%d}}}`, total, in, cached, out))
 	}
-	body := line("turn_context", `{"model":"gpt-6-codex"}`) + count(1000, 900, 800, 100) +
+	body := line("session_meta", `{"id":"0199a213-81c0-7800-8aa1-bbab2a035a54"}`) +
+		line("turn_context", `{"model":"gpt-6-codex"}`) + count(1000, 900, 800, 100) +
 		count(1000, 900, 800, 100) + // repeated with a rate limit update
 		line("event_msg", `{"type":"token_count","info":null}`) + count(1500, 450, 400, 50)
-	p := filepath.Join(t.TempDir(), "rollout-2026-10-29T10-00-00-0199a213-81c0-7800-8aa1-bbab2a035a53.jsonl")
+	dir := usageMkdir(t, t.TempDir(), "sessions")
+	p := filepath.Join(dir, "rollout-2026-10-29T10-00-00-0199a213-81c0-7800-8aa1-bbab2a035a53.jsonl")
 	os.WriteFile(p, []byte(body), 0o600)
 	m := newUsageMeter()
+	m.sessions, m.legacyCodex = true, t.TempDir()
 	scanFile(t, m, p, now.Add(-time.Hour))
+	id := codexSourceID(canonicalCodexHome(filepath.Dir(dir), ""), "0199a213-81c0-7800-8aa1-bbab2a035a54", m.legacyCodex)
 	b := m.buckets[usageKey{now.Unix() / 60 * 60, "gpt-6-codex", "", tokenuse.Codex, ""}]
-	if b == nil || b.Requests != 2 || b.Input != 150 || b.CacheRead != 1200 || b.Output != 150 {
+	if b == nil || b.Requests != 2 || b.Input != 150 || b.CacheRead != 1200 || b.Output != 150 || b.Sessions[id].Requests != 2 {
 		t.Fatalf("codex bucket = %+v", b)
 	}
 }
@@ -271,7 +276,7 @@ func TestUsageSession(t *testing.T) {
 		"/h/.claude/projects/-p/0f1e/subagents/workflows/wf_9c/agent-a2.jsonl":                                 "0f1e",
 		"/h/.codex/sessions/2026/10/29/rollout-2026-10-29T10-00-00-0199a213-81c0-7800-8aa1-bbab2a035a53.jsonl": "0199a213-81c0-7800-8aa1-bbab2a035a53",
 	} {
-		if got := testUsageAdapter(path).session(path); got != want {
+		if got := testUsageAdapter(path).Session(path); got != want {
 			t.Errorf("session(%s) = %q, want %q", path, got, want)
 		}
 	}
@@ -289,12 +294,22 @@ func TestUsageMeterCountsARequestAtItsMost(t *testing.T) {
 	os.WriteFile(orig, []byte(grow+apiError), 0o600)
 	os.WriteFile(fork, []byte(grow), 0o600)
 	m := newUsageMeter()
+	m.sessions = true
 	scanFile(t, m, orig, now.Add(-time.Hour))
 	scanFile(t, m, fork, now.Add(-time.Hour))
 	if len(m.buckets) != 1 {
 		t.Fatalf("buckets %+v, want the request's minute only", m.buckets)
 	}
-	if b := m.buckets[usageKey{now.Unix() / 60 * 60, "claude-opus-5-5", "", tokenuse.Claude, ""}]; b == nil || b.Requests != 1 || b.Output != 9 || b.Input != 2 || b.CacheRead != 100 {
+	if b := m.buckets[usageKey{now.Unix() / 60 * 60, "claude-opus-5-5", "", tokenuse.Claude, ""}]; b == nil || b.Requests != 1 || b.Output != 9 || b.Input != 2 || b.CacheRead != 100 || len(b.Sessions) != 1 || b.Sessions["s1"].Output != 9 {
 		t.Fatalf("bucket = %+v, want one request at its most", b)
 	}
+}
+
+func testSource(n *Node, agent string) usagemeterlocal.UsageSource {
+	for _, src := range n.usageAdapters() {
+		if src.Agent() == agent {
+			return src
+		}
+	}
+	panic("missing usage source: " + agent)
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Calls that cost milliseconds each time a view redraws, or that are never right, may not grow in the Apple sources
 (docs/apple/performance.md, "Automated checks"): localization lookups with an explicit locale (P4), frame-rate
-timelines that never pause (P9) and `UserDefaults.synchronize()` (P2).
+timelines that never pause (P9), `UserDefaults.synchronize()` (P2) and formatters created outside a `static`
+(P4). Every `NSCache` also sets a bound (P11), with no baseline.
 
 This is a ratchet: each file has a committed count per pattern (apple_perf_baseline.json) that may stay the same or go
 down, never up, and a file with no entry starts at zero. A call that is known to be fine does not count when its line
@@ -41,9 +42,20 @@ PATTERNS = {
     # P7: a view's frame in the window changes on every frame its page slides (the shell's strip, a sheet, a drag), so
     # state written from one is written, and its readers drawn, on each of them (#5438).
     "window-frame": re.compile(r"\.\s*frame\s*\(\s*in\s*:\s*\.global\s*\)"),
+    # P4: a Foundation formatter is expensive to create; keep one in a `static let` (or use a FormatStyle). One created
+    # on a `static let` / `static var` line, or in the closure that initializes one, does not count (STATIC_AROUND).
+    "formatter-instance": re.compile(r"\b(?:DateFormatter|NumberFormatter|ByteCountFormatter|ISO8601DateFormatter|"
+                                     r"DateComponentsFormatter|RelativeDateTimeFormatter|MeasurementFormatter)\s*\(\s*\)"),
     # P9: a frame-rate timeline that never pauses.
     "unpaused-animation": re.compile(r"\bTimelineView\s*\(\s*\.animation(?:\s*\((?![^()\n]*\bpaused\s*:)[^()\n]*\))?\s*\)"),
 }
+
+STATIC_AROUND = re.compile(r"\b(?:static|lazy)\s+(?:let|var)\b")
+STATIC_LOOKBACK = 3  # lines above a formatter still taken as its static initializer closure
+
+# P11: every NSCache sets totalCostLimit or countLimit, on the property or in the closure that creates it.
+CACHE_DECL = re.compile(r"\b(?:let|var)\s+(\w+)\s*(?::\s*NSCache\s*<[^=\n]*>\s*)?=\s*(\{|NSCache\s*<)")
+CACHE_LIMIT = re.compile(r"\.\s*(?:totalCostLimit|countLimit)\s*=")
 
 # Test targets and tooling: they run on purpose where they run and ship nothing.
 SKIP_PARTS = {"PersonaTests", "PersonaUITests", "PersonaWatchTests", "Tests", "verify"}
@@ -67,9 +79,32 @@ def calls(src):
     for rule, pattern in PATTERNS.items():
         for m in pattern.finditer(code):
             line = code.count("\n", 0, m.start()) + 1
-            if not ESCAPE.search(raw[line - 1]):
-                found.append((rule, line))
+            if ESCAPE.search(raw[line - 1]):
+                continue
+            if rule == "formatter-instance" and any(
+                    STATIC_AROUND.search(row) for row in code.splitlines()[max(0, line - 1 - STATIC_LOOKBACK):line]):
+                continue
+            found.append((rule, line))
     return sorted(found, key=lambda x: (x[1], x[0]))
+
+
+def unbounded_caches(src):
+    """(name, line) for each NSCache property that never gets a totalCostLimit or countLimit."""
+    code = blank_comments(src)
+    out = []
+    for m in CACHE_DECL.finditer(code):
+        name, start = m.group(1), m.group(2)
+        if start == "{":
+            body_end = code.find("}()", m.end())
+            body = code[m.end():body_end if body_end >= 0 else len(code)]
+            if "NSCache" not in code[m.start():m.end()] + body[:200]:
+                continue  # a closure that makes something else
+            if CACHE_LIMIT.search(body):
+                continue
+        if re.search(rf"\b{re.escape(name)}\s*{CACHE_LIMIT.pattern}", code):
+            continue
+        out.append((name, code.count("\n", 0, m.start()) + 1))
+    return out
 
 
 def swift_files():
@@ -86,8 +121,8 @@ def scan():
     for rel in swift_files():
         found = calls((ROOT / rel).read_text(encoding="utf-8", errors="replace"))
         if found:
-            counts[str(rel)] = dict(sorted(Counter(rule for rule, _ in found).items()))
-            sites += [f"{rel}:{line} {rule}" for rule, line in found]
+            counts[rel.as_posix()] = dict(sorted(Counter(rule for rule, _ in found).items()))
+            sites += [f"{rel.as_posix()}:{line} {rule}" for rule, line in found]
     return dict(sorted(counts.items())), sites
 
 
@@ -126,12 +161,28 @@ class ApplePerfPatternTests(unittest.TestCase):
     def test_no_file_grows_its_counted_calls(self):
         counts, _ = scan()
         grown, shrunk = compare(counts, load_baseline())
-        self.assertEqual(grown, [], "a per-call localization lookup, a read of a window frame, an unpaused animation "
-                         "timeline or a UserDefaults.synchronize() was added (docs/apple/performance.md, rules P2, P4, "
-                         "P7, P9): cache the lookup per locale, measure in the page's own space or keep the frame "
-                         "unobserved, pause the timeline, drop the call, or mark a verified one `// perf-ok: <reason>`")
+        self.assertEqual(grown, [], "a per-call localization lookup, a formatter created outside a static, a read of a "
+                         "window frame, an unpaused animation timeline or a UserDefaults.synchronize() was added "
+                         "(docs/apple/performance.md, rules P2, P4, P7, P9): cache the lookup per locale, keep the "
+                         "formatter in a `static let` or use a FormatStyle, measure in the page's own space or keep the "
+                         "frame unobserved, pause the timeline, drop the call, or mark a verified one `// perf-ok: <reason>`")
         self.assertEqual(shrunk, [], "fewer counted calls than the baseline: run "
                          "python3 scripts/test/test_apple_perf_patterns.py --update and commit the baseline")
+
+    def test_every_nscache_is_bounded(self):
+        found = [f"{rel}:{line} {name}" for rel in swift_files()
+                 for name, line in unbounded_caches((ROOT / rel).read_text(encoding="utf-8", errors="replace"))]
+        self.assertEqual(found, [], "an NSCache without a bound (docs/apple/performance.md, rule P11): set its "
+                         "totalCostLimit (with a cost per object) or countLimit")
+
+    def test_what_is_a_bounded_cache(self):
+        self.assertEqual(unbounded_caches("private let images = NSCache<NSString, UIImage>()"), [("images", 1)])
+        self.assertEqual(unbounded_caches("let images = NSCache<NSString, UIImage>()\ninit() { images.countLimit = 6 }"), [])
+        self.assertEqual(unbounded_caches("static let c: NSCache<NSString, UIImage> = {\n let c = NSCache<NSString, UIImage>()\n"
+                                          " c.totalCostLimit = 96 << 20\n return c\n}()"), [])
+        self.assertEqual(unbounded_caches("static let c: NSCache<NSString, UIImage> = {\n let c = NSCache<NSString, UIImage>()\n"
+                                          " return c\n}()"), [("c", 1), ("c", 2)])
+        self.assertEqual(unbounded_caches("let x = { 1 }()\n// let c = NSCache<A, B>()"), [])
 
     def test_what_counts(self):
         self.assertEqual(calls("UserDefaults.standard.synchronize()"), [("defaults-synchronize", 1)])
@@ -151,6 +202,11 @@ class ApplePerfPatternTests(unittest.TestCase):
         self.assertEqual(calls('let s = String(localized: "Done")'), [])
         self.assertEqual(calls('let s = interfaceText("Done") // perf-ok: resolved once per locale, StateName.text'), [])
         self.assertEqual(calls('let s = interfaceText("Done") // perf-ok:'), [("localized-lookup", 1)])
+        self.assertEqual(calls("var body: some View { let f = DateFormatter()\n Text(f.string(from: d)) }"), [("formatter-instance", 1)])
+        self.assertEqual(calls("let f = ISO8601DateFormatter() // perf-ok: once per import"), [])
+        self.assertEqual(calls("private static let day = DateFormatter()"), [])
+        self.assertEqual(calls("static let short: DateFormatter = {\n    let f = DateFormatter()\n    f.dateStyle = .short\n    return f\n}()"), [])
+        self.assertEqual(calls("let n = NumberFormatter.localizedString(from: 3, number: .decimal)"), [])
 
     def test_thread_dependent_calls_belong_to_the_isolation_lint(self):
         # Counted by scripts/test/isolation-lint.sh from the isolation of the code around them, not here; what counts
@@ -158,7 +214,8 @@ class ApplePerfPatternTests(unittest.TestCase):
         self.assertEqual(calls("let r = PHAsset.fetchAssets(with: o)\nlet d = try Data(contentsOf: url)\n"
                                "let i = UIImage(data: d)\nSecItemCopyMatching(q as CFDictionary, &out)\n"
                                "try fm.contentsOfDirectory(at: u, includingPropertiesForKeys: nil)"), [])
-        self.assertEqual(set(PATTERNS), {"defaults-synchronize", "localized-lookup", "unpaused-animation", "window-frame"})
+        self.assertEqual(set(PATTERNS), {"defaults-synchronize", "formatter-instance", "localized-lookup",
+                                          "unpaused-animation", "window-frame"})
 
     def test_compare(self):
         self.assertEqual(compare({"a": {"x": 2}}, {"a": {"x": 1}}), (["a: x 1 -> 2"], []))

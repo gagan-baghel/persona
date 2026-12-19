@@ -241,6 +241,10 @@ func parseCommentBlockExcerpt(lines []string) string {
 		if i < len(lines) && strings.HasPrefix(lines[i], "File: ") {
 			fileLoc = strings.TrimSpace(strings.TrimPrefix(lines[i], "File: "))
 			i++
+			// The optional anchor is metadata only in the slot immediately after the file location.
+			if i < len(lines) && strings.HasPrefix(lines[i], "Markdown anchor: ") {
+				i++
+			}
 		}
 		if note := textfmt.OneLine(strings.Join(lines[i:], "\n")); note != "" {
 			return note

@@ -157,20 +157,68 @@ func (h *Manager) toAssistantSince(method string, params any, since time.Time) e
 	return h.callAssistantWaiting(method, params, nil, since.Add(wait), 20*time.Second)
 }
 
-// callAssistantWaiting calls the assistant until deadline: while it is not connected it waits, a call cut off or out
-// of time (each one at most per) goes again.
+var (
+	// assistantOfflinePollWait is the sleep between checks while waiting for the assistant to come up.
+	assistantOfflinePollWait = 100 * time.Millisecond
+	// assistantRetryWait is the backoff before retrying a failed assistant call within its deadline.
+	assistantRetryWait = 200 * time.Millisecond
+)
+
+// assistantCallNotDelivered reports errors that prove the assistant did not accept or begin executing the call,
+// so retrying within the remaining deadline is safe even for non-idempotent actions such as feishu.card_action.
+func assistantCallNotDelivered(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errAssistantOffline) || errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten) {
+		return true
+	}
+	var re *rpc.Error
+	return errors.As(err, &re) && (re.Code == bus.CodeStaleConnection || re.Code == assistantwire.CodeTryAgain)
+}
+
+// callAssistantWaiting calls the assistant until deadline: while it is not connected it waits, and a call that
+// was not delivered retries within the remaining budget (never exceeding deadline). Idempotent methods also retry
+// after an in-flight cut-off or timeout; non-idempotent feishu.card_action never blind-retries once dispatched.
 func (h *Manager) callAssistantWaiting(method string, params, out any, deadline time.Time, per time.Duration) error {
+	return h.callAssistantWaitingCtx(context.Background(), method, params, out, deadline, per)
+}
+
+func (h *Manager) callAssistantWaitingCtx(ctx context.Context, method string, params, out any, deadline time.Time, per time.Duration) error {
+	retryInDoubt := method != assistantwire.MethodFeishuAction
+	waitSleep := func(d time.Duration) error {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return rpc.NotSent(ctx.Err())
+		case <-timer.C:
+			return nil
+		}
+	}
 	for {
-		if !h.assistantUp() {
-			if time.Now().After(deadline) {
-				return errAssistantOffline
-			}
-			time.Sleep(100 * time.Millisecond)
-			continue
+		if err := ctx.Err(); err != nil {
+			return rpc.NotSent(err)
 		}
 		left := time.Until(deadline)
-		ctx, cancel := context.WithTimeout(context.Background(), max(min(per, left), time.Second))
-		err := h.callAssistant(ctx, method, params, out)
+		if !h.assistantUp() {
+			if left <= assistantOfflinePollWait {
+				return errAssistantOffline
+			}
+			if err := waitSleep(assistantOfflinePollWait); err != nil {
+				return err
+			}
+			continue
+		}
+		if left <= 0 {
+			return errAssistantOffline
+		}
+		timeout := left
+		if per > 0 && per < timeout {
+			timeout = per
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+		err := h.callAssistant(attemptCtx, method, params, out)
 		cancel()
 		var re *rpc.Error
 		switch {
@@ -178,9 +226,23 @@ func (h *Manager) callAssistantWaiting(method string, params, out any, deadline 
 			return nil
 		case errors.As(err, &re) && re.Code != bus.CodeStaleConnection && re.Code != assistantwire.CodeTryAgain:
 			return err // the assistant's answer: it refused this one
-		case time.Now().After(deadline):
+		case ctx.Err() != nil:
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return ctx.Err()
+			}
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) && assistantCallNotDelivered(err) {
+				return errAssistantOffline
+			}
+			return err
+		case !retryInDoubt && !assistantCallNotDelivered(err):
+			return err // already dispatched (e.g. in-flight deadline exceeded): never blind-retry
+		}
+		left = time.Until(deadline)
+		if left <= assistantRetryWait {
 			return errAssistantOffline
 		}
-		time.Sleep(200 * time.Millisecond)
+		if err := waitSleep(assistantRetryWait); err != nil {
+			return err
+		}
 	}
 }

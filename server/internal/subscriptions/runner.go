@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 )
 
 // The runner's limits (docs/extensions/subscriptions.md "Running").
@@ -317,6 +318,7 @@ func (s *Service) execute(ctx context.Context, sub Subscription, asked bool, sta
 		trigger = TriggerRetry
 	}
 	if !s.readAllowed(ctx, sub) {
+		next.syncReconnectSince = time.Time{}
 		// Provider capability is a per-subscription authorization boundary. Do not turn one unsupported source into a
 		// global connector outage, and do not reach its catalog or body pull.
 		next.RunState, next.Error = StateNotConnected, &Problem{CodeNotConnected, "The source is paused by private-chat visibility."}
@@ -327,7 +329,12 @@ func (s *Service) execute(ctx context.Context, sub Subscription, asked bool, sta
 	}
 	c, ok := s.o.Connectors.Find(ctx, sub.Connector)
 	if !ok || !c.ready() {
-		// Not a failure and not a run: it resumes by itself once the connector can be called.
+		if ok && c.Enabled && c.LoginRefused && next.syncReconnectSince.IsZero() {
+			next.syncReconnectSince = start
+		}
+		// This is not a run or a failure for the retry circuit. From the
+		// alert's point of view the due read could not happen.
+		next.observeSyncFailure(sub, start)
 		next.RunState, next.Error = StateNotConnected, &Problem{CodeNotConnected, "The connector cannot be reached now."}
 		n := s.nextRun(next, start, false)
 		next.NextRunAt = &n
@@ -339,6 +346,7 @@ func (s *Service) execute(ctx context.Context, sub Subscription, asked bool, sta
 		p := catalogProblem(err)
 		if p.Code == CodeNotConnected {
 			next.RunState, next.Error = StateNotConnected, p
+			next.observeSyncFailure(sub, start)
 			n := s.nextRun(next, start, false)
 			next.NextRunAt = &n
 			_, ok := s.commit(ctx, sub, next, nil, nil, start, false)
@@ -354,7 +362,11 @@ func (s *Service) execute(ctx context.Context, sub Subscription, asked bool, sta
 	next.SourceMin, next.MaxCallsPerHour = intOr(src.MinIntervalSeconds), intOr(src.MaxCallsPerHour)
 	if fp := fingerprint(tool); fp != sub.ToolFingerprint {
 		// The tool changed: carry on only while the recipe's arguments still fit it.
-		args, err := fillArgs(sub.Recipe.Args, vars(start, s.o.Location()))
+		cont := sub.Continuation
+		if checkContinuation(sub.Recipe, cont) != nil {
+			cont = nil
+		}
+		args, err := fillPullArgs(sub.Recipe, start, s.o.Location(), cont)
 		if err == nil {
 			err = checkArgs(tool.InputSchema, args)
 		}
@@ -393,10 +405,12 @@ func (s *Service) execute(ctx context.Context, sub Subscription, asked bool, sta
 			}
 			s.mu.Unlock()
 			next.RunState, next.Error, next.PausedUntil, next.NextRunAt = StateRateLimited, pl.problem, &until, &until
+			next.observeSyncFailure(sub, start)
 			_, ok := s.commit(ctx, sub, next, nil, &Run{At: start, MS: ms, Trigger: trigger, Error: pl.problem}, start, true)
 			return ok
 		case pl.connError:
 			next.RunState, next.Error = StateNotConnected, pl.problem
+			next.observeSyncFailure(sub, start)
 			n := s.nextRun(next, start, false)
 			next.NextRunAt = &n
 			_, ok := s.commit(ctx, sub, next, nil, nil, start, false)
@@ -501,6 +515,8 @@ func (s *Service) execute(ctx context.Context, sub Subscription, asked bool, sta
 	// Only the terminal page ends the Inbox's catch-up: it must include every page of the original window.
 	caughtUp := false
 	if pl.continuation == nil {
+		next.syncReconnectSince = time.Time{}
+		next.syncFailure = connectorwire.SyncHealth{}
 		if from := inboxFrom(next); from != nil && (next.InboxCatchup == nil || next.InboxCatchup.Before(*from)) {
 			next.InboxCatchup, caughtUp = &start, true
 		}
@@ -586,6 +602,7 @@ func (s *Service) restarted(next Subscription) Subscription {
 func (s *Service) failed(ctx context.Context, sub, next Subscription, p *Problem, trigger string, start time.Time, ms int64) bool {
 	next.RunState, next.Error = StateFailing, p
 	next.FailCount = sub.FailCount + 1
+	next.observeSyncFailure(sub, start)
 	if sub.FailingSince == nil {
 		next.FailingSince = &start
 	}
@@ -617,6 +634,7 @@ func (s *Service) shapeMiss(ctx context.Context, sub, next Subscription, p *Prob
 // needsRecipe pauses sub until its recipe is changed: it is not run again by itself.
 func (s *Service) needsRecipe(ctx context.Context, sub, next Subscription, p *Problem, trigger string, start time.Time) bool {
 	next.RunState, next.Error, next.NextRunAt = StateNeedsRecipe, p, nil
+	next.observeSyncFailure(sub, start)
 	s.o.Logf("subscription %s: needs a new recipe (%s)", sub.ID, p.Code)
 	_, ok := s.commit(ctx, sub, next, nil, &Run{At: start, Trigger: trigger, Error: p}, start, true)
 	return ok
@@ -680,4 +698,80 @@ func nextDaily(hhmm string, now time.Time, loc *time.Location) time.Time {
 		t = time.Date(l.Year(), l.Month(), l.Day()+1, h, m, 0, 0, loc)
 	}
 	return t.UTC()
+}
+
+// observeSyncFailure keeps provider unavailability and rate limits in the
+// alert window without changing their existing retry or UI semantics.
+func (sub *Subscription) observeSyncFailure(prior Subscription, at time.Time) {
+	interval := sub.syncInterval()
+	code := connectorwire.SyncReadFailed
+	if sub.RunState == StateRateLimited {
+		code = connectorwire.SyncReadRateLimited
+	}
+	if sub.syncFailure.LastAttemptAt.IsZero() && prior.FailingSince != nil && prior.LastRunAt != nil {
+		sub.syncFailure = connectorwire.SyncHealth{State: connectorwire.SyncPartial, FailureSince: *prior.FailingSince,
+			LastAttemptAt: *prior.LastRunAt, Failures: prior.FailCount}
+	}
+	first := !sub.syncFailure.ActiveFailure()
+	sub.syncFailure = sub.syncFailure.Observe(at, interval, code)
+	// Run Now before today's slot cannot shorten a daily source's grace.
+	if interval == 0 && first && prior.NextRunAt != nil && prior.NextRunAt.After(at) {
+		sub.syncFailure.FailureSince = *prior.NextRunAt
+	}
+}
+
+func (sub Subscription) syncInterval() time.Duration {
+	if sub.DailyAt != "" {
+		return 0
+	}
+	return time.Duration(max(sub.IntervalSeconds, floorOf(sub.Recipe.Mode, sub.SourceMin))) * time.Second
+}
+
+// SyncHealth projects the last persisted pull and its failure window without copying provider detail.
+func (sub Subscription) SyncHealth() *connectorwire.SyncHealth {
+	return sub.SyncHealthAt(time.Now())
+}
+
+// SyncHealthAt uses the caller's clock when evaluating a persisted observation.
+func (sub Subscription) SyncHealthAt(at time.Time) *connectorwire.SyncHealth {
+	h := &connectorwire.SyncHealth{Stage: connectorwire.SyncSubscription, LastP0At: sub.lastSyncP0At, LastP1At: sub.lastSyncP1At}
+	if !on(sub) {
+		h.State = connectorwire.SyncDisabled
+		return h
+	}
+	if sub.LastOKAt != nil {
+		h.LastSuccessAt = *sub.LastOKAt
+	}
+	if !sub.syncReconnectSince.IsZero() {
+		observed := h.Observe(sub.syncReconnectSince, 0, connectorwire.SyncReadLoginRefused)
+		return &observed
+	}
+	if sub.syncFailure.ActiveFailure() {
+		h.State, h.Code = sub.syncFailure.State, sub.syncFailure.Code
+		h.FailureSince, h.Failures = sub.syncFailure.FailureSince, sub.syncFailure.Failures
+		h.LastAttemptAt, h.Sustained = sub.syncFailure.LastAttemptAt, sub.syncFailure.Sustained
+		return new(h.WithElapsed(at, sub.syncInterval()))
+	}
+	if sub.LastRunAt == nil {
+		return nil
+	}
+	h.LastAttemptAt = *sub.LastRunAt
+	switch sub.RunState {
+	case "", StateOK:
+		h.State = connectorwire.SyncHealthy
+	case StateRateLimited:
+		h.State, h.Code = connectorwire.SyncPartial, connectorwire.SyncReadRateLimited
+	case StateFailing, StateNeedsRecipe, StateNotConnected:
+		h.State, h.Code = connectorwire.SyncPartial, connectorwire.SyncReadFailed
+	default:
+		return nil
+	}
+	if h.Code != "" && sub.FailingSince != nil {
+		h.FailureSince, h.Failures = *sub.FailingSince, sub.FailCount
+		if sub.syncInterval() == 0 {
+			// A daily source is overdue from the first scheduled run that actually failed.
+			h.Sustained = true
+		}
+	}
+	return new(h.WithElapsed(at, sub.syncInterval()))
 }

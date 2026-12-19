@@ -1,6 +1,6 @@
 // Picking messages at once (#3838, #9469; iOS MessagePick.swift): the message menu's Select messages, or Forward to's
 // Select messages…, makes it with that message picked and hands it to the chat (ChatView), which holds it while it picks.
-// Each message with a Forward then has a checkbox over it (views/chat/Picking.tsx PickRow), and a bar in the composer's
+// Each message with a Forward then has a checkbox over it (views/shell/chat/Picking.tsx PickRow), and a bar in the composer's
 // place (PickBar) says how many are picked, offers Include questions when it means something, and forwards, copies or
 // exports them as a picture; Cancel drops it, leaving the chat as it was. Read with useSyncExternalStore where it shows:
 // a pick draws that message's checkbox and the bar again, not the chat. Include questions (#9469): each picked reply

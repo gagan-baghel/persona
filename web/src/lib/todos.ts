@@ -1,9 +1,11 @@
+import type { TodoGoalReview } from "./criterion-evidence-wire";
+import type { DeliveryVerification } from "./delivery-verification";
 import { formatDate, t } from "../i18n";
 import { currentHeaders, noteItemManager, stampedHeaders } from "./manager-choice";
 import { acceptanceStands, decisionDismissed, linkedParkInteraction, linkedParkOwnerAsk, parkInteractionID, reviewState, type Supervision } from "./supervision";
 import type { LineageStep, TaskBrief } from "./brief";
 import type { TodoPrimaryWait, TodoWait } from "./todo-wait-wire";
-import type { TodoSummary } from "./todo-view-wire";
+import type { TodoSummary, TodoStillRunning } from "./todo-view-wire";
 import type {
   RepoGate as TodoRepoGate,
   TodoActiveBlocker,
@@ -19,13 +21,16 @@ import { parseAPIError, retryable, unrecoverableError } from "./api-errors";
 import { activityOf, stateOf } from "./format";
 import { foldedState } from "./child-sessions";
 import { foldRows, homeKey } from "./folded-rows";
-import { splitAgentSessions, type AgentGroup, type AgentMutes } from "./agent-groups";
+import { todoSessionOrder, splitAgentSessions, type AgentGroup, type AgentMutes } from "./agent-groups";
 import { supervisorHeld } from "./supervisor-held";
 import type { AgentState, Interaction, Machine, Question, Session } from "./types";
 import type { Route } from "./router";
 import { byTime } from "./times";
 import { serverWaitReason, stateName, waitName } from "./state-labels";
 import { usageLimitAgent } from "./usage-limit";
+
+/** Number of closed rows per manager in the web's initial list projection. */
+export const TODO_LIST_CLOSED_LIMIT = "20";
 
 export type TodoAgentSource = "manual" | "space" | "spawned" | "chat";
 
@@ -126,7 +131,37 @@ export interface TaskResultReport {
   reason?: string;
 }
 
+/** One `after` prerequisite to-do resolved at read time by the hub with its current title and completion state. */
+export interface PlanTaskPrerequisite {
+  todo_id: string;
+  title?: string;
+  done: boolean;
+}
+
+export type TodoDecisionLaterReceipt = string & { readonly __brand: "TodoDecisionLaterReceipt" };
+
+export interface TodoDecisionLater {
+  round_at: string;
+  later_until: string;
+  receipt: TodoDecisionLaterReceipt;
+}
+
+type DecisionRound = Pick<Todo, "ask" | "decision_review">;
+
+export function laterRound(todo: DecisionRound): string | undefined {
+  if (!todo.decision_review?.dismissal_id) return todo.ask?.asked_at ?? todo.decision_review?.review_at;
+}
+
+export function activeDecisionLater(todo: DecisionRound & Pick<Todo, "decision_later">): TodoDecisionLater | undefined {
+  if (todo.decision_later?.round_at === laterRound(todo)) return todo.decision_later;
+}
+
 export interface Todo {
+  start_waiting?: boolean;
+  /** Server-classified goal review; null clears it after a formal scope change. Older hubs omit it. */
+  goal_review?: TodoGoalReview | null;
+  category_id?: string;
+  category_source?: "auto_rule" | "auto_ai" | "manual";
   /** The current Agent result's reporting status, supplied by the hub. */
   result_report?: TaskResultReport;
   /** Hub projection on list and detail reads. Older hubs omit it. */
@@ -136,6 +171,8 @@ export interface Todo {
   id: string;
   title: string;
   notes?: string;
+  /** First nonblank line on the list projection. */
+  notes_preview?: string;
   /** The manager that owns this to-do on a multi-manager hub. */
   manager?: string;
   /** When it is due (#1683, docs/assistant/todos.md "Due date, reminder, priority"): a moment, or a day ("YYYY-MM-DD",
@@ -152,10 +189,16 @@ export interface Todo {
   /** The to-do whose request this one is a piece of, and the pieces it waits for (docs/assistant/todos.md "Requests in
    *  pieces"); unset for a to-do that is no piece and from hubs without them. */
   part_of?: string;
+  /** #31238: another open task already carrying this task's remaining work; the hub records it via task_review. */
+  covered_by?: string;
+  /** Server-resolved title of the covered_by target, when the projection resolves it. */
+  covered_by_title?: string;
   /** Server-resolved parent title, also available when the parent is outside the list window. */
   parent_title?: string;
   /** The direction (leader conversation) this to-do is grouped under (#14704); unset for none. */
   direction_id?: string;
+  /** Optional originating conversation linked to this to-do (1:N, supporting cross-direction rooms). */
+  conversation_id?: string;
   /** Server-resolved effective direction ID under todos_v2 (#16939); unset when ungrouped or on older hubs. */
   effective_direction_id?: string;
   /** Server-resolved effective direction display name under todos_v2 (#16939); unset when ungrouped or on older hubs. */
@@ -163,6 +206,8 @@ export interface Todo {
   after?: string[];
   /** Unmet prerequisite to-do IDs for a strict piece; an empty list means none, omission keeps legacy behavior. */
   prerequisite_blockers?: string[];
+  /** Server-resolved `after` prerequisite to-dos with current titles and completion status; omitted when none. */
+  prerequisites?: PlanTaskPrerequisite[];
   done_at?: string | null;
   created_at: string;
   updated_at: string;
@@ -198,6 +243,8 @@ export interface Todo {
   start_error?: string;
   /** The main conversation supervises it (#3124): what done means and where its review stands (lib/supervision.ts). */
   supervision?: Supervision;
+  /** Compact collaboration-role stage state while the Labs switch is on; absent off, for older hubs and when none runs. */
+  role_pipeline?: import("./task-core-wire").RolePipelineSummary;
   /** How far the work got (`plan` / `develop` / `review` / `merge` / `deploy` / `verify`, #2776); unset on hubs that
    * don't send it, and unknown values draw nothing (lib/todo-stage.ts). */
   stage?: string;
@@ -214,6 +261,8 @@ export interface Todo {
   other_prs?: PRFacts[];
   /** How far its finished work went out; short of live, where it is held and who can unhold it (docs/assistant/todos.md "Delivery"). */
   delivery?: TodoDelivery;
+  /** Task-level delivery closeout override; when present it wins over the assistant-wide setting. */
+  delivery_gate?: string;
   /** The hub's latest automatic completion check of its work, while still current (#3180, docs/assistant/todos.md
    *  "Automatic completion"); unset before one, after a reopen or a new turn, and from hubs without it. */
   check?: TodoCheck;
@@ -226,6 +275,13 @@ export interface Todo {
   ask?: TodoAsk;
   /** Current task-review decision, including a receipt-scoped dismissal; absent on older hubs. */
   decision_review?: { review_at: string; dismissal_id?: string };
+  /** Observation-only lifecycle projection from the same LifecycleRows source as the Overview digest. Read
+   *  model only: these clocks/state never close a to-do; absent on older hubs or stores without the projection. */
+  lifecycle_state?: string;
+  review_at?: string | null;
+  expires_at?: string | null;
+  last_reviewed_at?: string | null;
+  decision_later?: TodoDecisionLater;
   /** Nobody is working on it (#3618, docs/assistant/todos.md "Nobody is working on this"): every agent of this open
    *  to-do is gone and nothing brings one back. `reason`: `error` (closed after a model error), `offline` (its computer
    *  is not connected) or `closed`; `since` is when the hub first saw it. Unset otherwise, and from hubs before it. */
@@ -239,7 +295,7 @@ export interface Todo {
   restored_at?: string | null;
   someday_until?: string | null;
   /** The hub's view of the row (#10226, docs/assistant/todo-status-sop.md "The hub's view"): read only behind
-   *  Developing Persona's switches for now (features/todos/model). Unset from managers without `todo_view`. */
+   *  Developing Persona's switches for now (features/tasks/todo-view-gates.ts). Unset from managers without `todo_view`. */
   view?: TodoSummary;
   /** Server-computed weakest-link Target Repo delivery gate summary, populated only when todos_v2 === true (#15699). */
   repo_gate?: TodoRepoGate;
@@ -249,14 +305,41 @@ export interface Todo {
   child_summary?: TodoChildSummary;
 }
 
+/** The Web's two item types, including explicit aliases accepted on reads. */
+export function explicitTodoItemType(itemType: Todo["item_type"]): "personal" | "task" | undefined {
+  switch (itemType) {
+    case "personal":
+    case "quick":
+    case "concern":
+      return "personal";
+    case "task":
+    case "goal":
+      return "task";
+  }
+}
+
+/** The hub's item type wins, followed by its audience and the task fields sent by older hubs. */
+export function isAgentTask(todo: Pick<Todo, "item_type" | "audience" | "agents" | "supervision" | "origin" | "plan_id" | "brief" | "start_error">): boolean {
+  const explicit = explicitTodoItemType(todo.item_type);
+  if (explicit) return explicit === "task";
+  if (todo.audience === "autonomous") return true;
+  if (todo.audience === "human") return false;
+  return Boolean(todo.agents?.length || todo.supervision || todo.origin || todo.plan_id || todo.brief || todo.start_error);
+}
+
 /** Whether this closed to-do was cancelled, including the legacy supervision-only representation. */
 export function isCancelled(todo: Pick<Todo, "cancelled_at" | "done_at" | "done_by" | "supervision">): boolean {
   return Boolean(todo.cancelled_at) || todo.done_by === "cancelled" || (todo.done_by === "review" && reviewState(todo) === "cancelled");
 }
 
-/** Match the hub's closed cursor window, where a failed start is still open for retry. */
+/** Whether the hub's view marks this failed start as superseded by another to-do (#21809). */
+export function isSupersededFailedStart(todo: Pick<Todo, "view">): boolean {
+  return todo.view?.reason === "superseded" || todo.view?.line?.key === "superseded";
+}
+
+/** Match the hub's closed cursor window, where a failed start is still open for retry unless superseded. */
 export function isClosedForHistory(todo: Todo): boolean {
-  return Boolean(todo.done_at) && (!todo.start_error || isCancelled(todo));
+  return (Boolean(todo.done_at) && (!todo.start_error || isCancelled(todo))) || isSupersededFailedStart(todo);
 }
 
 /** "Nobody is working on this" and why ("closed after an error"), for an open to-do the hub found orphaned; undefined
@@ -276,6 +359,21 @@ export function orphanedLine(todo: Pick<Todo, "orphaned" | "done_at">): { lead: 
 export interface TodoAsk extends TodoDecisionAsk {
   /** An expired ask_user's original form. Answer it on the to-do, not its expired interaction. */
   questions?: Question[];
+  /** The conversation whose ask_user card expired into this todo (#1617); homes it in that conversation's Needs-you
+   *  tray without making it an origin task. Absent on every other ask. */
+  ask_conversation?: string;
+  /** Sanitized visual evidence supplied with a needs_user decision. */
+  visual_evidence?: {
+    screenshots?: {
+      label?: string;
+      caption?: string;
+      img_key?: string;
+      preview_url?: string;
+      image_url?: string;
+      /** The server deterministically rejected this image (outside roots, unreadable, too large, wrong type). */
+      unavailable?: boolean;
+    }[];
+  };
 }
 
 /** The fixed answers of a decision the web app knows (`TodoAsk.responses`); views/assistant/DecisionRow lists them. */
@@ -308,7 +406,7 @@ export function personalVerificationAsk(todo: Todo): TodoAsk | undefined {
 /** The open decision a supervisor raised for the owner through task_review. */
 export function taskReviewDecisionAsk(todo: Todo): TodoAsk | undefined {
   const ask = openAsk(todo);
-  return !todo.done_at && reviewState(todo) === "needs_user" && !decisionDismissed(todo) &&
+  return !todo.done_at && !activeDecisionLater(todo) && reviewState(todo) === "needs_user" && !decisionDismissed(todo) &&
     ask?.outcome === "decide" && !ask.questions?.length ? ask : undefined;
 }
 
@@ -348,6 +446,7 @@ export interface TodoCheck {
   reason?: string;
   at: string;
   work_since?: string;
+  delivery_verification?: DeliveryVerification;
 }
 
 /** Why a stopped task is still open, from its completion check (#3180): the reason ("" when the judge gave none) while
@@ -375,7 +474,7 @@ export function heldForSupervisor(todo: Todo): boolean {
   return heldDelivery(todo)?.unblock === "supervisor";
 }
 
-export type TodoStatus = "done" | "needs_you" | "interrupted" | "usage_limit" | "unread" | "working" | "waiting" | "follow_up" | "not_started" | "failed";
+export type TodoStatus = "done" | "needs_you" | "interrupted" | "usage_limit" | "unread" | "working" | "waiting" | "follow_up" | "not_started" | "queued" | "failed";
 
 /** Where a status sorts, as the task board orders its sections (lib/task-board.ts): what the user must act on first —
  *  Needs you, Awaiting review (rank 2, see todoRank), Failed to start — then Working, Finished, Stopped, Done (#4896). */
@@ -386,14 +485,15 @@ export const TODO_STATUS_RANK: Record<TodoStatus, number> = {
   failed: 3,
   working: 4,
   waiting: 4.5, // under way like Working, its agent between rounds (#3274)
+  queued: 4.75,
   not_started: 5,
   unread: 6,
   follow_up: 7,
   done: 8,
 };
 
-/** A status's tone. `attention` is the accessible amber for items that need the owner (`needs_you` and owner waits
- *  in lib/todo-wait-reason.ts todoLook, #11090). */
+/** A status's tone. `attention` is the cross-client Needs-you blue for items that need the owner (`needs_you` and owner
+ *  waits in lib/todo-wait-reason.ts todoLook, #11090). */
 export type TodoTone = "red" | "green" | "amber" | "idle" | "off" | "attention";
 
 /** The text color of a status's tone (TODO_STATUS_INFO, todoLook), as the Tasks page and the overview draw it. */
@@ -403,7 +503,7 @@ export const TODO_TONE_CLASS: Record<TodoTone, string> = {
   amber: "text-orange",
   idle: "text-ink-3",
   off: "text-ink-3",
-  attention: "text-attention",
+  attention: "text-status-needs-ink",
 };
 
 /** A task that waits for the user's review while nothing of it runs or asks, so it is the user's rather than just stopped
@@ -432,6 +532,7 @@ export const TODO_STATUS_INFO: Record<TodoStatus, { label: string; tone: TodoTon
   waiting: { label: waitName("unknown"), tone: "idle" },
   follow_up: { label: stateName("follow_up"), tone: "idle" },
   not_started: { label: stateName("not_started"), tone: "off" },
+  queued: { label: stateName("queued"), tone: "idle" },
   failed: { label: stateName("failed"), tone: "red" },
 };
 
@@ -475,7 +576,7 @@ export function acceptedAtRest(todo: Todo, status: TodoStatus): boolean {
 /** An undismissed decision only the owner can move reads Waiting for you, consistently with triage and the snapshot (#5732). */
 export function waitsForOwner(todo: Todo): boolean {
   const outcome = openAsk(todo)?.outcome;
-  return !todo.done_at && !decisionDismissed(todo) && (reviewState(todo) === "needs_user" || outcome === "decide" || outcome === "cannot");
+  return !todo.done_at && !activeDecisionLater(todo) && !decisionDismissed(todo) && (reviewState(todo) === "needs_user" || outcome === "decide" || outcome === "cannot");
 }
 
 /** The status a row draws its tone and mark from: Done for an accepted task at rest, else its own. */
@@ -569,7 +670,7 @@ export function todoStatusLabel(todo: Todo, status: TodoStatus, now = Date.now()
   if (isCancelled(todo)) return t("lib-todos.review_cancelled");
   if (!todo.done_at && todo.supervision?.state === "user_check") return t("assistant-tasks.review_user_check");
   if (acceptedAtRest(todo, status)) return t("lib-todos.review_done");
-  if (waitsForOwner(todo)) return t("work-entry.pending");
+  if (waitsForOwner(todo)) return stateName("needs_you");
   if (awaitsReview(todo, status)) return t("assistant-tasks.review_pending");
   if (status === "done" && isReviewDone(todo)) return todo.supervision?.state === "cancelled" ? t("lib-todos.review_cancelled") : t("lib-todos.review_done");
   if (!todo.done_at && todo.wait != null && (status === "not_started" || status === "follow_up")) {
@@ -679,11 +780,12 @@ export function todoStatus(todo: Todo, lookup?: SessionLookup): TodoStatus {
   if (linked) return "needs_you";
   // With no pending-card list, use the manager's view; a supplied list, including an empty one after resolution, wins.
   if (linkedID && !lookup?.interaction && ownerAsk) return "needs_you";
+  if (todo.view?.reason === "queued") return "queued";
   const active = (todo.agents ?? []).filter((a) => !a.released_at);
   if (active.length === 0) {
     if (todo.child_summary && todo.child_summary.working > 0) return "working";
+    if (todo.view?.section === "working" && todo.view.reason !== "starting") return "working";
     if (todo.view?.steps && todo.view.steps.total > 0) {
-      if (todo.view.section === "working" || todo.view.phase === "working") return "working";
       if (todo.view.section === "waiting" || todo.view.phase === "waiting") return "waiting";
     }
     return responsibleOf(todo) ? "follow_up" : "not_started";
@@ -782,7 +884,7 @@ export function interruptedAgent(s?: Session): boolean {
 /** The hub's own word on a turn that had no output at all (#10187): `no_output` (the model service answered nothing) or
  *  `stopped` (Persona's Stop interrupted it with its conversation). Not a model API error: its turn_error is a sentence
  *  in the user's language, said as it is. */
-const SILENT_TURN_KINDS: ReadonlySet<string> = new Set(["no_output", "stopped"]);
+const SILENT_TURN_KINDS: ReadonlySet<string> = new Set(["no_output", "stopped", "user_stopped"]);
 
 /** Why the model service cut the agent off (#1516), in words, and whether "Continue" can help (a login or a bad request is
  *  not fixed by going on); undefined when it was not cut off. A turn with no output says the hub's sentence for it. */
@@ -911,25 +1013,6 @@ export function mostUrgentAgent(
   return best;
 }
 
-function byDate(a: Session, b: Session): number {
-  const at = (s: Session) => (stateOf(s) === "working" ? s.state_since || s.updated_at : s.updated_at) ?? "";
-  const diff = byTime(at(b), at(a));
-  if (diff !== 0) return diff;
-  return a.session_id.localeCompare(b.session_id) || a.machine_id.localeCompare(b.machine_id);
-}
-
-function sessionRank(s: Session, mutes: AgentMutes): number {
-  const state = activityOf(s);
-  const waiting = ["idle", "unknown"].includes(state) && Boolean(s.loop || s.background?.length || s.subagents?.some((a) => a.running));
-  const isMuted = mutes.sessions.includes(`${s.machine_id}/${s.session_id}`) || Boolean(s.space_name && mutes.spaces.includes(`${s.machine_id}/${s.space_name}`));
-  if (state === "needs_you") return 0;
-  if (isMuted && (state === "working" || state === "unread" || waiting)) return 4;
-  if (state === "unread") return 1;
-  if (state === "working") return 2;
-  if (waiting) return 3;
-  return 5;
-}
-
 /**
  * Pure function for the Agents sidebar's "By to-do" grouping:
  * - one segment per unfinished todo with attached agents; the header is the todo's title and status, clicking it opens the todo
@@ -969,12 +1052,7 @@ export function buildTodoAgentGroups(
   }
   const assignedSessionKeys = new Set(homeOf.keys());
   const groups: AgentGroup[] = [];
-  const byRank = compareSessions ?? ((a: Session, b: Session) => {
-    const rA = sessionRank(a, mutes);
-    const rB = sessionRank(b, mutes);
-    if (rA !== rB) return rA - rB;
-    return byDate(a, b);
-  });
+  const byRank = compareSessions ?? todoSessionOrder(mutes);
 
   for (const todo of openTodos) {
     // in the todo's agents order, then the sessions on it by their own todo only
@@ -1036,57 +1114,6 @@ export interface TodoDecision {
   created_at: string;
   /** Completion time for an outcome written by Persona, which may be recorded later. */
   phase_completed_at?: string;
-}
-
-/** How a to-do's Decisions list is shown (#6447, docs/assistant/todos.md "Decision records"): the first few, the
- *  default each time a to-do opens; every one; or none, folded under its title. */
-export type DecisionsView = "first" | "all" | "folded";
-/** How many decisions the list shows before Show all. */
-export const DECISIONS_FIRST = 5;
-
-/** What `view` shows of `list` (the current decisions, or the full history), in its order. */
-export function shownDecisions<T>(list: readonly T[], view: DecisionsView): T[] {
-  if (view === "folded") return [];
-  return view === "first" ? list.slice(0, DECISIONS_FIRST) : [...list];
-}
-
-/** The decisions d may be marked as replacing: earlier ones (list order) that are in effect, not d itself. */
-export function supersedeCandidates(d: TodoDecision, all: TodoDecision[]): TodoDecision[] {
-  const at = all.findIndex((x) => x.id === d.id);
-  return all.slice(0, Math.max(at, 0)).filter((x) => !x.superseded_by && x.id !== d.supersedes_id);
-}
-
-/** Every decision of a todo, oldest first, superseded ones included (`superseded_by` set). */
-export async function fetchTodoDecisions(todoId: string): Promise<TodoDecision[]> {
-  const r = await api<{ decisions: TodoDecision[] }>(`/todos/${enc(todoId)}/decisions?all=1`);
-  return r.decisions ?? [];
-}
-
-export async function addTodoDecision(
-  todoId: string,
-  d: { question: string; choice: string; reason?: string; supersedes_id?: string },
-): Promise<TodoDecision> {
-  const r = await api<{ decision: TodoDecision }>(`/todos/${enc(todoId)}/decisions`, {
-    method: "POST",
-    json: { question: d.question.trim(), choice: d.choice.trim(), reason: d.reason?.trim() || undefined, supersedes_id: d.supersedes_id || undefined },
-  });
-  return r.decision;
-}
-
-export function reportConcern(todoId: string, report: string): Promise<{ todo: Todo; closed: boolean }> {
-  return api(`/todos/${enc(todoId)}/decisions`, {
-    method: "POST",
-    json: { source: "reported", choice: report.trim() },
-  });
-}
-
-/** Marks decision `id` as replacing the earlier `supersedesId` ("" undoes it). */
-export async function setDecisionSupersedes(todoId: string, id: string, supersedesId: string): Promise<TodoDecision> {
-  const r = await api<{ decision: TodoDecision }>(`/todos/${enc(todoId)}/decisions/${enc(id)}`, {
-    method: "PATCH",
-    json: { supersedes_id: supersedesId },
-  });
-  return r.decision;
 }
 
 /** One explicit item sent to POST /api/v1/todos/decisions/batch (#15698). */
@@ -1179,21 +1206,6 @@ export interface TodoCausalTraceResponse {
   count: number;
 }
 
-/** Fetch on-demand read-only causal audit trace for a to-do; only call when todos_v2 === true (#16433). */
-export async function fetchTodoCausalTrace(id: string, signal?: AbortSignal): Promise<TodoCausalTraceResponse> {
-  const res = await api<TodoCausalTraceResponse>(`/todos/${enc(id)}/trace`, {
-    headers: currentHeaders(),
-    signal,
-  });
-  const events = Array.isArray(res?.events) ? res.events : [];
-  return {
-    todo_id: typeof res?.todo_id === "string" ? res.todo_id : id,
-    title: typeof res?.title === "string" ? res.title : "",
-    events,
-    count: typeof res?.count === "number" ? res.count : events.length,
-  };
-}
-
 // ── API helpers ──────────────────────────────────────────────
 
 /** A new to-do; `due` makes it due at a moment or on a day (one made on the calendar, #2029). */
@@ -1271,13 +1283,18 @@ export function confirmedTodoWrite<T extends TodoWriteDelta & { todo?: Todo }>(r
 }
 
 export async function updateTodo(id: string, patch: TodoPatch, manager?: string): Promise<Todo> {
+  return (await updateTodoReply(id, patch, manager)).todo;
+}
+
+/** updateTodo with what the task's Agent still runs when the owner's Done closed it (#25811, lib/still-running.ts). */
+export async function updateTodoReply(id: string, patch: TodoPatch, manager?: string): Promise<{ todo: Todo; stillRunning?: TodoStillRunning | null }> {
   const owner = credentialOwner();
   const r = await api<TodoWriteDelta & { todo: Todo }>(`/todos/${enc(id)}`, {
     method: "PATCH",
     ...(manager && { headers: stampedHeaders(manager) }),
     json: patch,
   });
-  return confirmedTodoWrite(r, owner, manager);
+  return { todo: confirmedTodoWrite(r, owner, manager), stillRunning: r?.still_running };
 }
 
 /** Clears `seen_at` and persists server-side `AutoSeenUndone` anti-rebound protection (#14658, #16100). */
@@ -1290,24 +1307,6 @@ export async function unseeTodo(id: string, manager?: string): Promise<Todo | un
   return confirmedTodoWrite(r, owner, manager);
 }
 
-/** Adds an external PR blocker edge to an open to-do under todos_v2 (#16198, #16199). */
-export async function addTodoExternalPRBlocker(id: string, targetRef: string): Promise<TodoActiveBlocker> {
-  const r = await api<{ blocker: TodoActiveBlocker }>(`/todos/${enc(id)}/blockers`, {
-    method: "POST",
-    headers: currentHeaders(),
-    json: { kind: "external_pr", target_ref: targetRef.trim() },
-  });
-  return r.blocker;
-}
-
-/** Cancels an active blocker edge on a to-do under todos_v2 (#16198, #16199). */
-export async function cancelTodoBlocker(id: string, blockerId: string): Promise<void> {
-  await api<{ ok?: boolean }>(`/todos/${enc(id)}/blockers/${enc(blockerId)}`, {
-    method: "DELETE",
-    headers: currentHeaders(),
-  });
-}
-
 export async function deleteTodo(id: string, manager?: string): Promise<void> {
   const owner = credentialOwner();
   const reply = await api<TodoWriteDelta & { ok: boolean }>(`/todos/${enc(id)}`, { method: "DELETE", ...(manager && { headers: stampedHeaders(manager) }) });
@@ -1317,11 +1316,21 @@ export async function deleteTodo(id: string, manager?: string): Promise<void> {
 }
 
 export async function linkAgentToTodo(todoId: string, mid: string, sid: string): Promise<void> {
-  await api(`/todos/${enc(todoId)}/agents/${enc(mid)}/${enc(sid)}`, { method: "PUT" });
+  const id = enc(todoId);
+  // Dynamic import keeps the route-negotiation helper (and its protocol-match tables) out of the first-screen graph:
+  // this binding runs only from link/unlink dialogs and menus, never at startup.
+  const { apiTaskTwin, taskOwnerHeaders } = await import("./task-twin");
+  await apiTaskTwin(`/tasks/${id}/agents/${enc(mid)}/${enc(sid)}`, `/todos/${id}/agents/${enc(mid)}/${enc(sid)}`, {
+    method: "PUT", headers: taskOwnerHeaders(id),
+  });
 }
 
 export async function unlinkAgentFromTodo(todoId: string, mid: string, sid: string): Promise<void> {
-  await api(`/todos/${enc(todoId)}/agents/${enc(mid)}/${enc(sid)}`, { method: "DELETE" });
+  const id = enc(todoId);
+  const { apiTaskTwin, taskOwnerHeaders } = await import("./task-twin");
+  await apiTaskTwin(`/tasks/${id}/agents/${enc(mid)}/${enc(sid)}`, `/todos/${id}/agents/${enc(mid)}/${enc(sid)}`, {
+    method: "DELETE", headers: taskOwnerHeaders(id),
+  });
 }
 
 export async function linkSpaceToTodo(
@@ -1329,13 +1338,21 @@ export async function linkSpaceToTodo(
   mid: string,
   space: string,
 ): Promise<{ ok: boolean; linked: number }> {
-  return await api<{ ok: boolean; linked: number }>(`/todos/${enc(todoId)}/spaces/${enc(mid)}/${enc(space)}`, {
+  const id = enc(todoId);
+  const { apiTaskTwin, taskOwnerHeaders } = await import("./task-twin");
+  return await apiTaskTwin<{ ok: boolean; linked: number }>(`/tasks/${id}/spaces/${enc(mid)}/${enc(space)}`, `/todos/${id}/spaces/${enc(mid)}/${enc(space)}`, {
     method: "PUT",
+    headers: taskOwnerHeaders(id),
   });
 }
 
 export async function unlinkSpaceFromTodo(todoId: string, mid: string, space: string): Promise<void> {
-  await api(`/todos/${enc(todoId)}/spaces/${enc(mid)}/${enc(space)}`, { method: "DELETE" });
+  const id = enc(todoId);
+  const { apiTaskTwin, taskOwnerHeaders } = await import("./task-twin");
+  await apiTaskTwin(`/tasks/${id}/spaces/${enc(mid)}/${enc(space)}`, `/todos/${id}/spaces/${enc(mid)}/${enc(space)}`, {
+    method: "DELETE",
+    headers: taskOwnerHeaders(id),
+  });
 }
 
 /**

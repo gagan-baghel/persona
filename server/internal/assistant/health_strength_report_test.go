@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -10,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/healthhost"
@@ -77,7 +80,7 @@ func TestStrengthWorkoutReceiptLinksBothOrdersAndOtherActivities(t *testing.T) {
 		if first {
 			add()
 		}
-		if err := s.acceptWorkout(ctx, v); err != nil {
+		if err := s.workouts().AcceptForTest(ctx, v); err != nil {
 			t.Fatal(err)
 		}
 		if !first {
@@ -87,13 +90,13 @@ func TestStrengthWorkoutReceiptLinksBothOrdersAndOtherActivities(t *testing.T) {
 		if err != nil || len(rows) != 1 || rows[0].ID != strengthReportTestID("locker-"+v.ID) {
 			t.Fatal("arrival order failed", first, rows, err)
 		}
-		if err := s.acceptWorkout(ctx, v); err != nil {
+		if err := s.workouts().AcceptForTest(ctx, v); err != nil {
 			t.Fatal(err)
 		}
 	}
 	running := sampleWorkout()
 	running.ID = strengthReportTestID("running-no-strength")
-	if err := s.acceptWorkout(ctx, running); err != nil {
+	if err := s.workouts().AcceptForTest(ctx, running); err != nil {
 		t.Fatal(err)
 	}
 	if w, err := d.HealthStrengthWorkout(ctx, running.ID); w != nil || err != nil {
@@ -102,7 +105,7 @@ func TestStrengthWorkoutReceiptLinksBothOrdersAndOtherActivities(t *testing.T) {
 	fault := &workoutReportFault{Layer: s.healthMod, fail: true}
 	s.healthMod = fault
 	v.ID = strengthReportTestID("failed-strength-receive")
-	if err := s.acceptWorkout(ctx, v); err == nil {
+	if err := s.workouts().AcceptForTest(ctx, v); err == nil {
 		t.Fatal("failed strength receive acknowledged")
 	}
 	if _, ok := taskByID(s, "workout-"+v.ID); ok {
@@ -110,7 +113,7 @@ func TestStrengthWorkoutReceiptLinksBothOrdersAndOtherActivities(t *testing.T) {
 	}
 	s.healthMod = nil
 	v.ID = strengthReportTestID("absent-strength-receive")
-	if err := s.acceptWorkout(ctx, v); err != nil {
+	if err := s.workouts().AcceptForTest(ctx, v); err != nil {
 		t.Fatal("absent module blocked ordinary report", err)
 	}
 	if fault.received != 1 {
@@ -134,7 +137,7 @@ func TestStrengthWorkoutTaskAssemblesAtExecutionAndFallsBack(t *testing.T) {
 	v := sampleWorkout()
 	v.ID = strengthReportTestID("run-report-workout")
 	v.Activity = assistantwire.WorkoutActivityStrength
-	if err := s.acceptWorkout(ctx, v); err != nil {
+	if err := s.workouts().AcceptForTest(ctx, v); err != nil {
 		t.Fatal(err)
 	}
 	task, ok := taskByID(s, "workout-"+v.ID)
@@ -145,7 +148,7 @@ func TestStrengthWorkoutTaskAssemblesAtExecutionAndFallsBack(t *testing.T) {
 	if _, err := d.HealthStrengthSetAdd(ctx, []assistantwire.StrengthSet{{ID: strengthReportTestID("just-before-run"), ExerciseID: e.ID, Weight: 47.5, Reps: 9, At: v.End.Add(-time.Minute)}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.runTask(task, time.Now(), time.Now(), true, false); err != nil {
+	if _, err := s.schedule().RunTask(task, time.Now(), time.Now(), true, false); err != nil {
 		t.Fatal(err)
 	}
 	text, _ := f.lastSend(t)["text"].(string)
@@ -158,7 +161,7 @@ func TestStrengthWorkoutTaskAssemblesAtExecutionAndFallsBack(t *testing.T) {
 	}
 	fault := &workoutReportFault{Layer: s.healthMod, fail: true}
 	s.healthMod = fault
-	fallback, day := s.workoutPromptNow(ctx, task)
+	fallback, day := s.workouts().PromptNow(ctx, task)
 	if day != "" {
 		t.Fatal("failed assembly selected a training day")
 	}
@@ -172,7 +175,7 @@ func TestStrengthWorkoutTaskAssemblesAtExecutionAndFallsBack(t *testing.T) {
 		}
 		task.ID = "fallback-" + randomHex(4)
 		setTasks(s, task)
-		if _, err := s.runTask(task, time.Now(), time.Now(), true, true); err != nil {
+		if _, err := s.schedule().RunTask(task, time.Now(), time.Now(), true, true); err != nil {
 			t.Fatal(err)
 		}
 		text, _ = f.lastSend(t)["text"].(string)
@@ -182,8 +185,8 @@ func TestStrengthWorkoutTaskAssemblesAtExecutionAndFallsBack(t *testing.T) {
 	}
 	running := sampleWorkout()
 	raw, _ := json.Marshal(running)
-	plain := Task{Space: SpaceHealth, WorkoutID: running.ID, Prompt: string(raw)}
-	if got, day := s.workoutPromptNow(ctx, plain); got.Prompt != plain.Prompt || day != "" {
+	plain := schedule.Task{Space: SpaceHealth, WorkoutID: running.ID, Prompt: string(raw)}
+	if got, day := s.workouts().PromptNow(ctx, plain); got.Prompt != plain.Prompt || day != "" {
 		t.Fatal("ordinary report changed")
 	}
 }
@@ -194,7 +197,7 @@ func TestStrengthWorkoutAbsentModuleKeepsStoredReport(t *testing.T) {
 	v := sampleWorkout()
 	v.ID = strengthReportTestID("absent-module-report")
 	v.Activity = assistantwire.WorkoutActivityStrength
-	if err := s.acceptWorkout(context.Background(), v); err != nil {
+	if err := s.workouts().AcceptForTest(context.Background(), v); err != nil {
 		t.Fatal(err)
 	}
 	task, ok := taskByID(s, "workout-"+v.ID)
@@ -202,7 +205,7 @@ func TestStrengthWorkoutAbsentModuleKeepsStoredReport(t *testing.T) {
 		t.Fatal("missing legacy task")
 	}
 	stored := task.Prompt
-	if _, err := s.runTask(task, time.Now(), time.Now(), true, false); err != nil {
+	if _, err := s.schedule().RunTask(task, time.Now(), time.Now(), true, false); err != nil {
 		t.Fatal(err)
 	}
 	text, _ := f.lastSend(t)["text"].(string)

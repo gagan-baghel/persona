@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -102,9 +103,9 @@ fun PersonaFace(
 ) {
     val store = LocalPersonaStore.current
     if (pack != null && store != null) {
-        // Keyed on the package only: the last state's frames stay up while the next state's load, instead of the built-in.
-        val frames = remember(pack.id, pack.rev) { mutableStateOf<PersonaFrames?>(null) }
-        LaunchedEffect(pack.id, pack.rev, state) { store.frames(pack, state)?.let { frames.value = it } }
+        val pixels = with(LocalDensity.current) { size.roundToPx() }
+        val frames = remember(store, pack.id, pack.rev, state, pixels) { mutableStateOf<PersonaFrames?>(null) }
+        LaunchedEffect(frames) { frames.value = store.frames(pack, state, pixels) }
         frames.value?.let { PackFace(it, modifier.size(size)); return }
     }
     val palette = PersonaTheme.palette

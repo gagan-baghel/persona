@@ -115,7 +115,9 @@ func TestExtensionAgentSource(t *testing.T) {
 		_, out := call(t, mux, "GET", "/api/v1/agents", master, "")
 		srcs, _ := out["sources"].([]any)
 		for _, s := range srcs {
-			if m := s.(map[string]any); m["source"] == "examplebot" && m["enabled"] == true && len(m["accounts"].([]any)) == 1 {
+			// The status names the extension contributing it: the apps open its own account page from a conversation.
+			if m := s.(map[string]any); m["source"] == "examplebot" && m["extension"] == "example-agents" && m["enabled"] == true &&
+				len(m["accounts"].([]any)) == 1 {
 				return true
 			}
 		}

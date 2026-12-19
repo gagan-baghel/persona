@@ -33,6 +33,7 @@ type hub struct {
 	closed  chan struct{}
 
 	manifest *wire.Manifest // what refuses goes by; nil refuses nothing
+	config   json.RawMessage
 	answers  map[string]func(params json.RawMessage) (any, error)
 	secrets  map[string][]byte // by contribution
 	events   []Event
@@ -130,7 +131,7 @@ func (h *hub) answer(f frame) {
 func (h *hub) result(method string, params json.RawMessage) (any, error) {
 	h.mu.Lock()
 	f := h.answers[method]
-	m := h.manifest
+	m, config := h.manifest, h.config
 	h.mu.Unlock()
 	call, described := wire.Calls[method]
 	ns, _, _ := strings.Cut(method, ".")
@@ -144,7 +145,7 @@ func (h *hub) result(method string, params json.RawMessage) (any, error) {
 		return struct{}{}, nil // another extension point's: the test answers it with Answer
 	}
 	// What the real hub refuses before it answers: another extension's contribution, a scope not granted.
-	if err := refuses(m, method, params); err != nil {
+	if err := refuses(m, config, method, params); err != nil {
 		return nil, err
 	}
 	res, err := h.answerOf(f, method, params)
@@ -219,6 +220,10 @@ func (h *hub) answerOf(f func(json.RawMessage) (any, error), method string, para
 		h.mu.Unlock()
 	}
 	switch {
+	case method == "review.run":
+		return nil, &ext.Error{Code: "review_unavailable", Message: "exttest: no reviewer here (answer it with Host.Answer)"}
+	case method == "machines.usage_snapshot":
+		return nil, &ext.Error{Code: "usage_unavailable", Message: "exttest: no local usage here (answer it with Host.Answer)"}
 	case strings.HasPrefix(method, "kb."):
 		return nil, &ext.Error{Code: wire.KBErrorCodeKbUnavailable, Message: "exttest: no knowledge base here (answer " + method + " with Host.Answer)"}
 	case method == ext.ConnectorNamespace+".credentials.gh_token":
@@ -234,7 +239,7 @@ func (h *hub) answerOf(f func(json.RawMessage) (any, error), method string, para
 // (permission_denied, data {scope}), a sent.record for a connector that does not declare sends_as_user
 // (permission_denied) or with a target that is not an object or no text (invalid_params), the knowledge base's connector calls of a connector without archive
 // (no_capability).
-func refuses(m *wire.Manifest, method string, params json.RawMessage) error {
+func refuses(m *wire.Manifest, config json.RawMessage, method string, params json.RawMessage) error {
 	if m == nil {
 		return nil
 	}
@@ -253,13 +258,49 @@ func refuses(m *wire.Manifest, method string, params json.RawMessage) error {
 	}
 	c := ext.Contribution(params)
 	switch ns, rest, _ := strings.Cut(method, "."); ns {
+	case "review":
+		var request wire.ReviewRunParams
+		if rest != "run" || len(params) > 64<<10 || wire.ValidateParams(method, params) != nil || json.Unmarshal(params, &request) != nil || len(request.Instructions) > 8192 || strings.TrimSpace(request.Instructions) == "" {
+			return &ext.Error{Code: "invalid_params", Message: "invalid review request"}
+		}
+		if !slices.Contains(perms.Hub, "review.run") {
+			return denied("review.run")
+		}
+	case "machines":
+		if rest == "usage_snapshot" {
+			var request wire.MachineUsageParams
+			if len(params) > 256 || wire.ValidateParams(method, params) != nil || json.Unmarshal(params, &request) != nil {
+				return &ext.Error{Code: "invalid_params", Message: "invalid machine usage request"}
+			}
+			var settings struct {
+				Machine wire.UsageMachineID `json:"usage_machine"`
+			}
+			if !slices.Contains(perms.Hub, "machines.usage.read") || json.Unmarshal(config, &settings) != nil || settings.Machine != request.MachineID {
+				return denied("machines.usage.read")
+			}
+		}
+	case "activity":
+		var request wire.ActivityReadParams
+		if rest != "read" || json.Unmarshal(params, &request) != nil || !request.Selector.Valid() {
+			return &ext.Error{Code: "invalid_params", Message: "invalid activity request"}
+		}
+		if scope := "activity.read:" + string(request.Selector); !slices.Contains(perms.Hub, scope) {
+			return denied(scope)
+		}
 	case "kb":
 		scope := "kb.read"
-		if rest == "update" {
+		namedOnly := false
+		switch rest {
+		case "update", "put_recording", "put_doc":
 			scope = "kb.write"
+		case "put_speaker_turns", "read_recording_audio", "ack_recording_audio", "regenerate_recap":
+			// These scopes have the same name as their RPC and are never implied by the legacy grant.
+			scope, namedOnly = method, true
 		}
-		// hub_api is the legacy full grant only without scopes (the hub's FullHub).
-		if !(perms.HubAPI && len(perms.Hub) == 0) && !slices.Contains(perms.Hub, scope) {
+		// hub_api is the legacy full grant only without scopes (the hub's FullHub); named-only scopes still need
+		// their exact permission.
+		legacyFull := perms.HubAPI && len(perms.Hub) == 0 && !namedOnly
+		if !legacyFull && !slices.Contains(perms.Hub, scope) {
 			return denied(scope)
 		}
 	case "assistant":

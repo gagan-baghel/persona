@@ -1,5 +1,12 @@
 {
   "start_code_launcher_terminal": "{launcher} can't start in this computer's terminal",
   "start_code_worktree_path_taken": "A workspace from an earlier try is still in the way",
-  "retry_launcher_unsupported": "This hub can't start it on another launcher yet. Update Persona on the hub, or Retry."
+  "start_code_directory_missing": "The folder isn't on {machine}",
+  "start_code_directory_missing_unnamed": "The folder isn't on that computer",
+  "start_code_signed_out": "{agent} isn't signed in on {machine}",
+  "start_code_signed_out_unnamed": "{agent} isn't signed in on that computer",
+  "start_help_directory_missing": "Ask Persona to start it in a folder that's on that computer, or on another computer.",
+  "start_help_signed_out": "Sign in on that computer, or use another launcher.",
+  "start_help_launcher_missing": "Use another launcher, or set this one up on that computer.",
+  "retry_launcher_unsupported": "This Persona server can't start it on another launcher yet. Update the Persona server, or Retry."
 }

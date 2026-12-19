@@ -84,7 +84,7 @@ internal data class NewProviderDraft(
 )
 
 /**
- * Where "New model provider" is on a hub with built-in presets (docs/assistant/onboarding.md 4.3 "Three paths" B): [Pick] a provider, paste its
+ * Where "New model provider" is on a hub with built-in presets (docs/assistant/onboarding.md 4.3 "Three routes" B): [Pick] a provider, paste its
  * [Key] (tested by itself) and see what now runs on it ([Done]); a gateway typed in is the [Form]. An older hub opens on the
  * [Form] with its "Fill in" / "From extension" switch.
  */

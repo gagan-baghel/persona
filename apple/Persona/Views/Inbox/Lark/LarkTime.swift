@@ -22,9 +22,12 @@ struct LarkNameTag: View {
     }
 }
 
-/// Feishu's time tiers and list times, used by the inbox rows, the doc reader and the chat's time separators.
+/// Feishu's time tiers, for the time separators inside a chat (`LarkChatLayout.dayLabel`) and the steps of an Inbox
+/// item's processing chain (`short`), which keep their clock times (`docs/design/DESIGN_SYSTEM.md` "5.8 Times", the
+/// owner's choice of 2026-12-08). A list's times say when something happened through `WhenText` instead.
 nonisolated enum LarkTime {
-    /// How far back a time is, as Feishu tiers it: the list and the chat's separators word each tier their own way.
+    /// How far back a time is, as Feishu tiers it: the chain's steps and the chat's separators word each tier their
+    /// own way.
     enum Tier: Equatable { case today, yesterday, thisWeek, thisYear, older }
 
     /// Today, yesterday, two to six days back (a weekday), earlier this year, or before that. Days are calendar
@@ -39,7 +42,7 @@ nonisolated enum LarkTime {
         }
     }
 
-    /// Feishu's feed times: 05:59, Yesterday, Wednesday, Oct 21, 2025/10/21.
+    /// Feishu's feed times: 05:59, Yesterday, Wednesday, Oct 21, 2025/10/21. Only the processing chain's steps use it.
     static func short(_ d: Date?, now: Date = AppClock.now, calendar: Calendar = .current) -> String {
         guard let d, d.isMeaningful else { return "" }
         return switch tier(of: d, now: now, calendar: calendar) {

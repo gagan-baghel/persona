@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -17,8 +18,7 @@ import (
 
 func (s *Service) readTaskTimeline(w http.ResponseWriter, r *http.Request) {
 	ctx, id := r.Context(), r.PathValue("id")
-	if err := s.ensureTodosLoaded(ctx); err != nil {
-		apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+	if !s.todosReadable(ctx, w) {
 		return
 	}
 	t, found := s.todoNow(id)
@@ -29,18 +29,27 @@ func (s *Service) readTaskTimeline(w http.ResponseWriter, r *http.Request) {
 	if !s.extensionTaskAllowed(w, r, t, nil) {
 		return
 	}
-	t = s.withBrief(t)
-	feed, err := s.todoFeed(ctx, id, r.Header.Get(RoleHeader) == roleExtension)
+	result, err := s.taskTimeline(ctx, t, fullRole(r), r.Header.Get(RoleHeader) == roleExtension)
 	if err != nil {
 		s.logf("task %s: lifecycle feed: %v", id, err)
 		apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
 		return
 	}
+	apierr.WriteJSON(w, result)
+}
+
+func (s *Service) taskTimeline(ctx context.Context, t Todo, includeLineage, forExtension bool) (assistantwire.TaskTimeline, error) {
+	id := t.ID
+	t = s.withBrief(t)
+	feed, err := s.todoFeed(ctx, id, forExtension)
+	if err != nil {
+		return assistantwire.TaskTimeline{}, err
+	}
 	result := assistantwire.TaskTimeline{
 		ID: assistantwire.TaskID(id), Manager: s.taskManagerID(), Events: []assistantwire.TaskLifecycleEvent{},
 	}
 	var predecessor string
-	if fullRole(r) {
+	if includeLineage {
 		for _, step := range t.Lineage {
 			if step.Current {
 				predecessor = step.Continues
@@ -108,5 +117,5 @@ func (s *Service) readTaskTimeline(w http.ResponseWriter, r *http.Request) {
 		record(events.KindClosed(), *t.DoneAt)
 	}
 	slices.SortStableFunc(result.Events, func(a, b assistantwire.TaskLifecycleEvent) int { return a.At.Compare(b.At) })
-	apierr.WriteJSON(w, result)
+	return result, nil
 }

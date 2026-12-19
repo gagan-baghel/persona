@@ -114,6 +114,10 @@ func TestNodeUpdateRelayInvalidRequestsNeverReachNode(t *testing.T) {
 		{`{} {}`, "commit", 400},
 		{`{"command":"exec"}`, "commit", 400},
 		{`{"manager_id":"assistant","machine_uid":"uid","executable":"relative","os":"darwin","arch":"arm64"}`, "begin", 400},
+		{`{"manager_id":"assistant","machine_uid":"uid","executable":"/opt/persona/bin/personad","os":"windows","arch":"amd64"}`, "begin", 400},
+		{`{"manager_id":"assistant","machine_uid":"uid","executable":"C:personad.exe","os":"windows","arch":"amd64"}`, "begin", 400},
+		{`{"manager_id":"assistant","machine_uid":"uid","executable":"\\personad.exe","os":"windows","arch":"amd64"}`, "begin", 400},
+		{`{"manager_id":"assistant","machine_uid":"uid","executable":"C:\\Program Files\\persona\\personad.exe","os":"darwin","arch":"arm64"}`, "begin", 400},
 	}
 	for _, test := range tests {
 		r := httptest.NewRequest("POST", "/api/v1/machines/m1/node-update/"+test.action, strings.NewReader(test.body))
@@ -128,6 +132,95 @@ func TestNodeUpdateRelayInvalidRequestsNeverReachNode(t *testing.T) {
 	}
 	if got := tn.await(t, 0); len(got) != 0 {
 		t.Fatalf("invalid request reached node: %v", got)
+	}
+}
+
+func TestNodeUpdateRelayWindowsNodeOnAnyHubOS(t *testing.T) {
+	h := newTestHub(t)
+	h.bus.idents = &memIdents{}
+	h.cfg.Machines = []MachineConfig{{ID: "mw", Name: "mw", Kind: "local"}}
+	srv := httptest.NewServer(h.routes())
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() {
+		for _, c := range h.stopBus() {
+			_ = c.ws.CloseNow()
+		}
+	})
+	var mu sync.Mutex
+	info := proto.NodeInfo{
+		MachineUID:   "uid-win",
+		Executable:   `C:\Program Files\persona\personad.exe`,
+		OS:           "windows",
+		Arch:         "amd64",
+		NodeUpdate:   true,
+		Capabilities: []string{nodeproto.NodeUpdate},
+	}
+	var methods []string
+	a := connectGuardManager(t, h, srv.URL, assistantwire.AssistantID, func(method string, raw json.RawMessage) (any, error) {
+		if method != devicewire.MethodCall && method != devicewire.MethodReadCall {
+			return map[string]any{}, nil
+		}
+		var call devicewire.NodeCall
+		if err := json.Unmarshal(raw, &call); err != nil {
+			return nil, err
+		}
+		if call.Method != "node.info" && !strings.HasPrefix(call.Method, "node.update.") {
+			return map[string]any{}, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		methods = append(methods, call.Method)
+		if call.Method == "node.info" {
+			return info, nil
+		}
+		return map[string]any{"accepted": true}, nil
+	})
+	a.report(t, devicewire.State{Machine: proto.Machine{ID: "mw", Name: "mw"}, Connected: true})
+	eventually(t, 5*time.Second, "mw", func() bool { return h.localMachine("mw") != nil && h.localMachine("mw").isOnline() })
+
+	body := `{"manager_id":"assistant","machine_uid":"uid-win","executable":"C:\\Program Files\\persona\\personad.exe","os":"windows","arch":"amd64","params":{"id":"tx"}}`
+	r := httptest.NewRequest("POST", "/api/v1/machines/mw/node-update/commit", strings.NewReader(body))
+	r.SetPathValue("mid", "mw")
+	r.SetPathValue("action", "commit")
+	r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{Role: roleFull}))
+	w := httptest.NewRecorder()
+	h.nodeUpdateRelay(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("windows node relay returned %d: %s", w.Code, w.Body.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(methods) < 2 || methods[len(methods)-1] != "node.update.commit" {
+		t.Fatalf("expected node.update.commit call, got %v", methods)
+	}
+}
+
+func TestNodeExecutableAbs(t *testing.T) {
+	tests := []struct {
+		targetOS   string
+		executable string
+		want       bool
+	}{
+		{"windows", `C:\Program Files\persona\personad.exe`, true},
+		{"windows", `c:/persona/personad.exe`, true},
+		{"windows", `\\fileserver\persona\personad.exe`, true},
+		{"windows", `\\?\C:\Program Files\persona\personad.exe`, true},
+		{"windows", "/opt/persona/bin/personad", false},
+		{"windows", `C:personad.exe`, false},
+		{"windows", `\personad.exe`, false},
+		{"windows", `\\fileserver`, false},
+		{"windows", "relative.exe", false},
+		{"windows", "", false},
+		{"darwin", "/opt/persona/bin/personad", true},
+		{"linux", "/usr/local/bin/personad", true},
+		{"darwin", `C:\Program Files\persona\personad.exe`, false},
+		{"linux", "relative", false},
+		{"linux", "", false},
+	}
+	for _, tc := range tests {
+		if got := nodeExecutableAbs(tc.targetOS, tc.executable); got != tc.want {
+			t.Errorf("nodeExecutableAbs(%q, %q) = %v, want %v", tc.targetOS, tc.executable, got, tc.want)
+		}
 	}
 }
 

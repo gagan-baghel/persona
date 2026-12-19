@@ -1,7 +1,7 @@
 {
   "sidebar": "サイドバー",
   "title": "ボット",
-  "subtitle": "ハブにリンクされたボット",
+  "subtitle": "Persona サーバーにリンクされたボット",
   "search_placeholder": "チャットを検索",
   "no_match": "一致するチャットはありません",
   "empty": "ボットのチャットはまだありません",
@@ -23,5 +23,7 @@
   "no_detail": "詳細はありません",
   "composer_placeholder": "このエージェントにメッセージ（Enterで送信、Shift+Enterで改行）",
   "send": "送信",
-  "restore": "元に戻す"
+  "restore": "元に戻す",
+  "attachment": "添付ファイル",
+  "open_image": "{name} を開く"
 }

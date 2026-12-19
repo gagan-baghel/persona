@@ -152,4 +152,56 @@ describe("TopologyZonesCard", () => {
       project_routes: [{ id: "route", match: "repo", zone: "zone" }],
     });
   });
+
+  it("blocks duplicate concurrent zone saves and suppresses post-unmount toast/reload", async () => {
+    let resolvePut!: (res: Response) => void;
+    let putCount = 0;
+    let getCount = 0;
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "GET" && url.endsWith("/execution/topology")) {
+        getCount += 1;
+        return json(topology);
+      }
+      if (method === "PUT" && url.endsWith("/execution/topology")) {
+        putCount += 1;
+        return new Promise<Response>((resolve) => {
+          resolvePut = resolve;
+        });
+      }
+      return json({ ok: true });
+    }));
+
+    await renderCard();
+    expect(getCount).toBe(1);
+
+    // Open Add form, fill name, and trigger two clicks in the same tick before busy state re-renders.
+    await act(async () => { button(t("execution-pools.zones_add"))!.click(); });
+    const input = nameInput()!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, "Lab");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const saveBtn = button(t("execution.channel_save"))!;
+    const deleteBtn = button(t("execution-pools.pool_delete"))!;
+    await act(async () => {
+      saveBtn.click();
+      saveBtn.click();
+      deleteBtn.click();
+    });
+    expect(putCount).toBe(1);
+
+    // Unmount while PUT is in flight; resolving with 409 afterward must neither toast nor trigger a reload GET.
+    act(() => root.unmount());
+    await act(async () => {
+      resolvePut(json({ error: "revision changed" }, 409));
+    });
+    await flush();
+
+    expect(toast).not.toHaveBeenCalled();
+    expect(getCount).toBe(1);
+  });
 });

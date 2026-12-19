@@ -3,5 +3,22 @@
   "cancel": "Cancel",
   "loading": "Loading",
   "load_failed": "Couldn't load data",
-  "retry": "Retry"
+  "retry": "Retry",
+  "assistant_scope_title": "Assistant",
+  "assistant_scope_label": "Choose assistant",
+  "assistant_default": "Default",
+  "assistant_offline_tag": "Offline",
+  "assistant_non_default_notice": "Managing non-default assistant \"{name}\" ({detail}).",
+  "assistant_non_default_unlisted": "Managing assistant \"{id}\".",
+  "assistant_switch_default": "Switch to default",
+  "assistant_switch_default_named": "Switch to default ({name})",
+  "assistant_switch_named": "Switch to {name}",
+  "assistant_offline_title": "This assistant is offline",
+  "assistant_offline_title_named": "\"{name}\" is offline",
+  "assistant_offline_detail": "Reconnect this assistant to view or change its settings, or choose another assistant above.",
+  "assistant_last_seen": "Last seen {when}",
+  "assistant_unknown_title": "Assistant \"{id}\" wasn't found",
+  "assistant_unknown_detail": "No assistant with this ID is registered on this Persona server. Nothing was loaded from the default assistant to avoid changing the wrong one.",
+  "assistant_invalid_title": "Invalid assistant in address",
+  "assistant_invalid_detail": "The assistant parameter in this address is empty, repeated, or not a valid ID. Choose an assistant above or switch to the default assistant."
 }

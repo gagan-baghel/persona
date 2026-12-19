@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -52,7 +54,7 @@ func (sc taskDoneScenario) input() taskDoneInput {
 // judge runs the done judge on sc as the hub does: the verdicts given without a model first, then m.
 func (sc taskDoneScenario) judge(ctx context.Context, m jsonModel) (taskDoneCheck, error) {
 	in := sc.input()
-	if c, ok := taskDoneWithoutModel(in.Replies, sc.SideTurnBlocked); ok {
+	if c, ok := taskDoneWithoutModel(in.Replies, sc.SideTurnBlocked, true, false); ok {
 		return c, nil
 	}
 	return judgeTaskDoneWith(ctx, m, in)
@@ -122,7 +124,7 @@ func TestTaskDoneScenariosAreWellFormed(t *testing.T) {
 				t.Fatalf("delivery_state %q needs delivery on and one of %v", sc.DeliveryState, states)
 			}
 			in := sc.input()
-			c, early := taskDoneWithoutModel(in.Replies, sc.SideTurnBlocked)
+			c, early := taskDoneWithoutModel(in.Replies, sc.SideTurnBlocked, true, false)
 			if early != sc.Early {
 				t.Fatalf("decided without the model: %v, the case says early %v", early, sc.Early)
 			}

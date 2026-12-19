@@ -1,3 +1,4 @@
+import type { LocalStarOverlayEntry } from '../core/TimelineHighlights';
 import {
   boundStarredInput,
   buildStarredIndexMap,
@@ -39,7 +40,10 @@ export class StarredStore {
   @Trace pendingRevision: number = 0;
 
   private indexMap: Map<string, string> = new Map();
+  private seqMap: Map<string, number> = new Map();
   private pendingKeys: Set<string> = new Set();
+  private pendingOps: Map<string, 'add' | 'remove'> = new Map();
+  private pendingSeqs: Map<string, number> = new Map();
   private boundScope: string = '';
   private boundGeneration: number = -1;
   private boundOffered: boolean = false;
@@ -72,7 +76,10 @@ export class StarredStore {
       this.canWrite = false;
       this.snapshots = [];
       this.indexMap = new Map();
+      this.seqMap = new Map();
       this.pendingKeys.clear();
+      this.pendingOps.clear();
+      this.pendingSeqs.clear();
       this.loadedIndexForScope = false;
       this.state = offered ? 'idle' : 'unsupported';
       this.indexRevision++;
@@ -117,6 +124,7 @@ export class StarredStore {
     this.pageSeq++;
     this.canWrite = false;
     this.indexMap = new Map();
+    this.seqMap = new Map();
     this.snapshots = [];
     this.state = 'unsupported';
     this.indexRevision++;
@@ -142,6 +150,13 @@ export class StarredStore {
       const parsed = parseStarredIndexResponse(result);
       this.canWrite = parsed.canWrite;
       this.indexMap = buildStarredIndexMap(parsed.refs);
+      const nextSeqs = new Map<string, number>();
+      for (const ref of parsed.refs) {
+        if (typeof ref.seq === 'number' && Number.isSafeInteger(ref.seq) && ref.seq > 0) {
+          nextSeqs.set(starSourceKey(ref), ref.seq);
+        }
+      }
+      this.seqMap = nextSeqs;
       if (this.state === 'unsupported') this.state = 'idle';
       this.indexRevision++;
     } catch (error) {
@@ -234,6 +249,44 @@ export class StarredStore {
     return starredRefId(this.indexMap, source);
   }
 
+  sessionStarOverlayEntries(model: ClientModel, machineId: string, sessionId: string): LocalStarOverlayEntry[] {
+    if (model.scope() !== this.boundScope || model.connectionGeneration() !== this.boundGeneration) return [];
+    const _idxRev = this.indexRevision;
+    const _pendRev = this.pendingRevision;
+    const entries: LocalStarOverlayEntry[] = [];
+    const seenKeys = new Set<string>();
+    const parseEntry = (rawKey: string, id: string | undefined, pending: 'add' | 'remove' | undefined) => {
+      try {
+        const parsed = JSON.parse(rawKey) as Object;
+        if (!Array.isArray(parsed) || parsed.length < 5) return;
+        const arr = parsed as Object[];
+        const m = typeof arr[0] === 'string' ? arr[0] : '';
+        const s = typeof arr[1] === 'string' ? arr[1] : '';
+        const itemId = typeof arr[2] === 'string' ? arr[2] : '';
+        const proof = typeof arr[4] === 'string' ? arr[4] : '';
+        if (m !== machineId || s !== sessionId || !itemId) return;
+        const seq = this.pendingSeqs.get(rawKey) ?? this.seqMap.get(rawKey);
+        entries.push({
+          itemId: itemId,
+          proof: proof,
+          seq: seq,
+          pending: pending,
+          id: id
+        });
+      } catch (_) {}
+    };
+    this.pendingOps.forEach((op, rawKey) => {
+      seenKeys.add(rawKey);
+      parseEntry(rawKey, this.indexMap.get(rawKey), op);
+    });
+    this.indexMap.forEach((id, rawKey) => {
+      if (!seenKeys.has(rawKey)) {
+        parseEntry(rawKey, id, undefined);
+      }
+    });
+    return entries;
+  }
+
   async add(model: ClientModel, draft: StarredSnapshot): Promise<boolean> {
     this.configureIfNeeded(model);
     const epoch = this.scopeEpoch;
@@ -252,6 +305,10 @@ export class StarredStore {
     const generation = model.connectionGeneration();
     const scope = model.scope();
     this.pendingKeys.add(key);
+    this.pendingOps.set(key, 'add');
+    if (typeof draft.seq === 'number' && Number.isSafeInteger(draft.seq) && draft.seq > 0) {
+      this.pendingSeqs.set(key, draft.seq);
+    }
     this.pendingRevision++;
 
     try {
@@ -271,8 +328,18 @@ export class StarredStore {
       this.indexSeq++;
       this.pageSeq++;
       const nextMap = new Map(this.indexMap);
-      nextMap.set(starSourceKey(saved), saved.id);
+      const savedKey = starSourceKey(saved);
+      nextMap.set(savedKey, saved.id);
       this.indexMap = nextMap;
+      if (typeof saved.seq === 'number' && Number.isSafeInteger(saved.seq) && saved.seq > 0) {
+        const nextSeqs = new Map(this.seqMap);
+        nextSeqs.set(savedKey, saved.seq);
+        this.seqMap = nextSeqs;
+      } else if (typeof draft.seq === 'number' && Number.isSafeInteger(draft.seq) && draft.seq > 0) {
+        const nextSeqs = new Map(this.seqMap);
+        nextSeqs.set(savedKey, draft.seq);
+        this.seqMap = nextSeqs;
+      }
       if (this.readers > 0 && !this.snapshots.some((item: StarredSnapshot) => item.id === saved.id)) {
         this.snapshots = [saved, ...this.snapshots];
       }
@@ -290,6 +357,8 @@ export class StarredStore {
     } finally {
       if (epoch === this.scopeEpoch) {
         this.pendingKeys.delete(key);
+        this.pendingOps.delete(key);
+        this.pendingSeqs.delete(key);
         this.pendingRevision++;
       }
     }
@@ -315,6 +384,10 @@ export class StarredStore {
     const generation = model.connectionGeneration();
     const scope = model.scope();
     this.pendingKeys.add(key);
+    this.pendingOps.set(key, 'remove');
+    if (typeof source.seq === 'number' && Number.isSafeInteger(source.seq) && source.seq > 0) {
+      this.pendingSeqs.set(key, source.seq);
+    }
     this.pendingRevision++;
 
     try {
@@ -332,6 +405,11 @@ export class StarredStore {
         const nextMap = new Map(this.indexMap);
         nextMap.delete(key);
         this.indexMap = nextMap;
+        if (this.seqMap.has(key)) {
+          const nextSeqs = new Map(this.seqMap);
+          nextSeqs.delete(key);
+          this.seqMap = nextSeqs;
+        }
       }
       this.snapshots = this.snapshots.filter((item: StarredSnapshot) => item.id !== id);
       this.indexRevision++;
@@ -358,6 +436,8 @@ export class StarredStore {
     } finally {
       if (epoch === this.scopeEpoch) {
         this.pendingKeys.delete(key);
+        this.pendingOps.delete(key);
+        this.pendingSeqs.delete(key);
         this.pendingRevision++;
       }
     }

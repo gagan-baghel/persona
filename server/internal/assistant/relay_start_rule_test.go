@@ -1,8 +1,9 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -11,19 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// relayedPlan is task_plan's arguments for one task on box the model marks user_requested: writable unless over says
-// otherwise.
-func relayedPlan(over map[string]any) string {
-	task := map[string]any{"title": "Fix the export", "prompt": "The export drops the old format: fix it and add a test",
-		"role": "worker", "machine": "box", "cwd": "/code/app", "readonly": false, "permission": "bypassPermissions", "user_requested": true,
-		"why": "the repository is on box", "done_when": []string{"the export keeps the old format"}, "expect_minutes": 30}
-	for k, v := range over {
-		task[k] = v
-	}
-	raw, _ := json.Marshal(map[string]any{"tasks": []any{task}})
-	return string(raw)
-}
 
 // newStartRuleHarness is the dispatch harness on st, a database that keeps and starts task plans (nil: a new one),
 // with the computer box for tasks.
@@ -37,59 +25,10 @@ func newStartRuleHarness(t *testing.T, st Store) *dispatchPolicyHarness {
 	return d
 }
 
-// startsSoFar counts the agents started so far.
-func (d *dispatchPolicyHarness) startsSoFar() int {
-	d.f.mu.Lock()
-	defer d.f.mu.Unlock()
-	return len(d.f.starts)
-}
-
-// handOver hands the owner's quoted words from the main conversation to the lead, which takes them in at once; the
-// lead's transcript then ends with them.
-func (d *dispatchPolicyHarness) handOver(t *testing.T) {
-	t.Helper()
-	d.f.setItems(ownerItem("m-owner", quotedWords))
-	d.send(t, d.mainID, d.leaderID, `"text":"please fix the export","quote":"latest"`)
-	d.f.setItems(received(t, d.f, d.mainID))
-}
-
-// startedPlanOf keeps a started plan of conversation conv with one writable task in cwd on box: a kind the owner
-// let that conversation start.
-func (d *dispatchPolicyHarness) startedPlanOf(t *testing.T, conv, cwd string) {
-	t.Helper()
-	now := time.Now().UTC()
-	p := &TaskPlan{ID: "plan_" + randomHex(6), Conversation: conv, State: planStarted, CreatedAt: now, UpdatedAt: now,
-		Tasks: []PlanTask{{Title: "Earlier work", Prompt: "earlier", Machine: "box", Cwd: cwd}}}
-	if err := d.s.savePlan(context.Background(), p); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // taskReport is the item a task's report leaves in a conversation: Persona's own input, not the owner's.
 func taskReport() proto.Item {
 	return proto.Item{ID: "n1", Seq: 3, Role: "user", Kind: proto.KindText, Text: "🔔 task done: the export audit",
 		Source: &proto.MessageSource{Kind: proto.SourceSupervision}}
-}
-
-// planIn plans relayedPlan(over) in conversation id and says whether it started at once (the agent started) or waits
-// for Start (none did).
-func (d *dispatchPolicyHarness) planIn(t *testing.T, id string, over map[string]any) bool {
-	t.Helper()
-	before := d.startsSoFar()
-	res := d.tool(t, id, "task_plan", relayedPlan(over))
-	out := res.Content[0].Text
-	if res.IsError {
-		t.Fatalf("task_plan: %s", out)
-	}
-	if waitsForStart(out) {
-		waitFor(t, "the start reservation to settle", func() bool { return d.s.taskStarting.Load() == 0 })
-		if n := d.startsSoFar() - before; n != 0 {
-			t.Fatalf("%d agents started on a plan that waits", n)
-		}
-		return false
-	}
-	waitFor(t, "the agent to start", func() bool { return d.startsSoFar() == before+1 })
-	return true
 }
 
 // A direction's lead that a hand-over of the owner's quoted words went into (#11699) used to wait for the owner's Start
@@ -168,11 +107,12 @@ func TestALeadAHandoverWentIntoStartsItsPlans(t *testing.T) {
 			drainRelayTest(t, d.s, d.idle(d.leaderID))
 			d.f.setItems(received(t, d.f, d.mainID))
 		}, nil, false, true},
+		// A relay into a non-lead side conversation carries no verified handover or direct owner turn, so it waits for Start.
 		{"quoted words to a conversation that is no lead", "side", func(d *dispatchPolicyHarness, t *testing.T) {
 			d.f.setItems(ownerItem("m-owner", quotedWords))
 			d.send(t, d.mainID, d.sideID, `"text":"please fix the export","quote":"latest"`)
 			d.f.setItems(received(t, d.f, d.mainID))
-		}, nil, false, true},
+		}, nil, false, false},
 		{"the main conversation, after the lead handed it the words", "main", func(d *dispatchPolicyHarness, t *testing.T) {
 			d.handOver(t)
 			d.send(t, d.leaderID, d.mainID, `"text":"done; and the import needs the same","quote":"latest"`)
@@ -264,12 +204,10 @@ func TestTheLeadsMarkSurvivesARestartDuringTheSend(t *testing.T) {
 		if p["session_id"] != d.leaderID {
 			return
 		}
-		st.memStore.mu.Lock()
 		during = map[string][]byte{}
-		for k, v := range st.memStore.vals {
+		for k, v := range st.memStore.RawPrefix("") {
 			during[k] = slices.Clone(v)
 		}
-		st.memStore.mu.Unlock()
 	}
 	d.f.mu.Unlock()
 	refuseSendsTo(d.f, d.leaderID, context.DeadlineExceeded) // the manager stops before any answer comes
@@ -278,7 +216,7 @@ func TestTheLeadsMarkSurvivesARestartDuringTheSend(t *testing.T) {
 	if during == nil {
 		t.Fatal("no send to the lead")
 	}
-	restarted := newStartRuleHarness(t, planUpdateStore{&planMemStore{memStore: &memStore{vals: during}, plans: map[string]db.TaskPlanRow{}}})
+	restarted := newStartRuleHarness(t, planUpdateStore{&planMemStore{memStore: memStoreOf(during), plans: map[string]db.TaskPlanRow{}}})
 	stopHolds(t, restarted.s)
 	if !restarted.s.handedOver(restarted.leaderID) {
 		t.Fatal("after a restart during the send the lead's mark was gone")
@@ -367,7 +305,7 @@ func TestAContinuationStartsTheCurrentRelayedWordsAtOnce(t *testing.T) {
 	}
 }
 
-// The live case of decision rights (plan_8e309c4bf9d2): a lead marked by an earlier hand-over of the owner's words
+// The decision-rights case: a lead marked by an earlier hand-over of the owner's words
 // plans one writable task, not asked for in so many words, in a place new to it. It starts at once: no card, no push.
 func TestAMarkedLeadsOwnWritablePlanStartsWithoutAPush(t *testing.T) {
 	d := newStartRuleHarness(t, nil)
@@ -384,21 +322,6 @@ func TestAMarkedLeadsOwnWritablePlanStartsWithoutAPush(t *testing.T) {
 	if got := d.f.pushed(); len(got) != pushed {
 		t.Fatalf("the lead's plan was pushed: %+v", got[pushed:])
 	}
-}
-
-// markHandedOver puts the hand-over mark of #11699 on conversation id directly, as a hand-over sent into it would.
-func (d *dispatchPolicyHarness) markHandedOver(t *testing.T, id string) {
-	t.Helper()
-	b := &d.s.relays
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !d.s.relayLocked(context.Background()) {
-		t.Fatal("the relay state did not load")
-	}
-	if b.st.Handed == nil {
-		b.st.Handed = map[string]time.Time{}
-	}
-	b.st.Handed[id] = time.Now().UTC()
 }
 
 // What still waits for the owner's Start with the hand-over mark on: an ordinary conversation's writable plan (it is not

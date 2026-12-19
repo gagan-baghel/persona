@@ -65,7 +65,9 @@ fun replyUsageMillis(lines: List<ChatLine>): Map<String, Long> {
     val pending = mutableListOf<Long>()
     for (line in lines) when (line) {
         is ChatLine.Row -> when {
-            line.row.isUserInput -> pending.clear()
+            line.row.isUserInput ||
+                line.row.item?.compaction?.isStandalone == true ||
+                line.row.item?.isCompactionCommand() == true -> pending.clear()
             line.row.type == "reply" -> {
                 val id = line.row.item?.id
                 if (id != null && pending.size == 1) out[id] = pending[0]
@@ -87,12 +89,17 @@ private fun readingOrder(items: List<Item>): List<Item> =
         .thenBy { blockPart(it.value.id) }
         .thenBy { it.index }).map { it.value }
 
+private fun hasCompactionNotice(items: List<Item>): Boolean = items.any {
+    it.kind == "notice" && it.task == null && it.wake != true &&
+        (it.compact != null || it.text == CompactedNotice || it.text == ContinuedNotice || it.text == CompactCommandNotice)
+}
+
 private fun split(items: List<Item>): List<Seg> {
     val attached = attachedAgentNotices(items)
     val out = mutableListOf<Seg>()
     var cur: Seg? = null
-    for (it in items) {
-        if (it.id in attached || viewFeedbackOnly(it)) continue
+    fun consume(it: Item) {
+        if (it.id in attached || viewFeedbackOnly(it)) return
         if (isUserMessage(it)) {
             val entry = it.id.substringBefore('#')
             val open = cur
@@ -104,7 +111,7 @@ private fun split(items: List<Item>): List<Seg> {
                 out += seg
                 cur = seg
             }
-            continue
+            return
         }
         // What woke the idle agent starts an exchange, as in the chat's lines (buildBlocks, #9140): its tokens and the
         // work it woke count there, not under the answer of the turn before it.
@@ -113,6 +120,17 @@ private fun split(items: List<Item>): List<Seg> {
         val own = itemUsage(it, reports = false)
         if (own.isNotEmpty()) seg.entries.addAll(own)
         if (it.role == "assistant" && it.kind == "text" && !it.text.isNullOrBlank()) seg.answerId = it.id
+    }
+    if (hasCompactionNotice(items)) {
+        for (line in foldCompactions(items.map(::LineItem))) {
+            if (line.compaction?.isStandalone == true || line.isCompactionCommand()) {
+                cur = null
+                continue
+            }
+            consume(line.item)
+        }
+    } else {
+        for (it in items) consume(it)
     }
     for (seg in out) {
         val at = seg.items.filter { !isTurnInterrupt(it) }.maxOfOrNull { it.seq } ?: Int.MIN_VALUE

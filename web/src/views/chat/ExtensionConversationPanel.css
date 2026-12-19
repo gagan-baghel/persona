@@ -1,0 +1,514 @@
+/* Lazy-loaded stylesheet for ExtensionConversationPanel (0 B in first-screen CSS).
+   All colors, radii, typography and shadows read Persona's shared CSS tokens from styles.css. */
+
+.ext-collab-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  background: var(--page);
+  color: var(--ink);
+}
+
+.ext-collab-sheet-handle {
+  display: none;
+}
+
+/* ── Context scope summary bar ─────────────────────────── */
+.ext-collab-scope {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--inset);
+}
+
+.ext-collab-scope-trigger {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-width: 0;
+  min-height: 2.375rem;
+  padding: 0.4375rem 0.75rem;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 150ms var(--ease-out-strong), color 150ms var(--ease-out-strong);
+}
+
+.ext-collab-scope-trigger:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.ext-collab-scope-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.ext-collab-scope-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--ink-3);
+}
+
+.ext-collab-scope-summary {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-label);
+  line-height: 1.35;
+}
+
+.ext-collab-scope-focus {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.ext-collab-scope-sep {
+  margin: 0 0.375rem;
+  color: var(--ink-3);
+}
+
+.ext-collab-scope-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.ext-collab-scope-chevron {
+  display: inline-flex;
+  align-items: center;
+  transition: transform 180ms var(--ease-out-strong);
+}
+
+.ext-collab-scope-chevron[data-open="true"] {
+  transform: rotate(180deg);
+}
+
+.ext-collab-scope-details {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem 0.75rem;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  font-size: var(--text-label);
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.ext-collab-scope-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.ext-collab-scope-label {
+  font-size: var(--text-label);
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.ext-collab-scope-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.ext-collab-scope-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0.125rem 0.5rem;
+  border-radius: 9999px;
+  background: var(--field);
+  color: var(--ink);
+  font-size: var(--text-submeta);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.ext-collab-scope-chip-muted {
+  background: transparent;
+  box-shadow: var(--shadow-hairline);
+  color: var(--ink-3);
+}
+
+.ext-collab-scope-note {
+  margin: 0;
+  padding-top: 0.25rem;
+  border-top: 1px solid var(--line);
+  font-size: var(--text-submeta);
+  color: var(--ink-3);
+}
+
+/* ── Archived banner over embedded ChatView ────────────── */
+.ext-collab-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  flex-shrink: 0;
+  padding: 0.625rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.ext-collab-banner-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  min-width: 0;
+}
+
+.ext-collab-banner-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  flex: 1 1 12rem;
+  min-width: 0;
+  font-size: var(--text-tree-row);
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.ext-collab-banner-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  margin-top: 0.125rem;
+  color: var(--ink-3);
+}
+
+/* Avoid duplicating ChatView's agent-oriented archived notice beneath the everyday-user archived banner. */
+[data-extension-conversation-panel][data-binding-status="archived"] [data-archived-notice] {
+  display: none;
+}
+
+/* ── Embedded ChatView host ────────────────────────────── */
+.ext-collab-chat-host {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ext-collab-chat-loading {
+  display: flex;
+  flex: 1 1 0%;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem;
+}
+
+/* ── Scrollable non-bound body (unbound / invalidated / unsupported) ── */
+.ext-collab-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 1rem;
+  gap: 0.875rem;
+}
+
+.ext-collab-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  margin: auto 0;
+  padding: 1.25rem 0.5rem;
+  gap: 0.75rem;
+}
+
+.ext-collab-medallion {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.ext-collab-medallion-warn {
+  background: var(--orange-tint);
+  color: var(--orange);
+  box-shadow: none;
+}
+
+.ext-collab-medallion-error {
+  background: var(--red-tint);
+  color: var(--red);
+  box-shadow: var(--shadow-hairline);
+}
+
+.ext-collab-state-title {
+  margin: 0;
+  font-size: var(--text-card-title);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink);
+}
+
+.ext-collab-state-body {
+  margin: 0;
+  max-width: 24rem;
+  font-size: var(--text-meta);
+  line-height: 1.55;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+/* Suggested prompt starter card */
+.ext-collab-suggestion {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.375rem;
+  width: 100%;
+  max-width: 24rem;
+  margin-top: 0.25rem;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ext-collab-suggestion:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ext-collab-suggestion-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.ext-collab-suggestion-cta {
+  color: var(--accent-ink);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ext-collab-suggestion-text {
+  margin: 0;
+  font-size: var(--text-meta);
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+/* Structured state card (invalidated / unsupported / error) */
+.ext-collab-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+
+.ext-collab-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.ext-collab-card-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  flex: 1 1 0%;
+}
+
+.ext-collab-card-reason {
+  margin: 0.125rem 0 0;
+  font-size: var(--text-label);
+  line-height: 1.45;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+.ext-collab-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* Inline feedback strip */
+.ext-collab-feedback {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.5rem 0.625rem;
+  border-radius: var(--radius-control);
+  background: var(--inset);
+  box-shadow: var(--shadow-hairline);
+  font-size: var(--text-label);
+  line-height: 1.45;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.ext-collab-feedback[data-tone="error"] {
+  background: var(--red-tint);
+  color: var(--red);
+}
+
+.ext-collab-feedback-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  margin-top: 0.125rem;
+}
+
+/* ── Sticky bottom draft composer dock ─────────────────── */
+.ext-collab-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  flex-shrink: 0;
+  border-top: 1px solid var(--line);
+  background: var(--page);
+  padding: 0.625rem 0.75rem 0.75rem;
+}
+
+.ext-collab-dock-note {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0 0.125rem;
+  font-size: var(--text-submeta);
+  color: var(--ink-3);
+}
+
+.ext-collab-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  border: 1px solid var(--line);
+  padding: 0.625rem 0.75rem;
+  transition: border-color 150ms var(--ease-out-strong), box-shadow 150ms var(--ease-out-strong);
+}
+
+.ext-collab-composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.ext-collab-textarea {
+  width: 100%;
+  min-width: 0;
+  resize: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  outline: none;
+}
+
+.ext-collab-textarea::placeholder {
+  color: var(--ink-3);
+}
+
+.ext-collab-composer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+  padding-top: 0.375rem;
+  border-top: 1px solid var(--line);
+}
+
+.ext-collab-composer-status {
+  flex: 1 1 9rem;
+  min-width: 0;
+  font-size: var(--text-submeta);
+  line-height: 1.35;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+/* Narrow / mobile sheet presentation (max-lg: < 1024px, matching NARROW / PHONE). */
+@media (max-width: 1023px) {
+  [data-side-panel][data-panel-kind="extension-conversation"] {
+    padding-top: env(safe-area-inset-top, 0px);
+    border-top-left-radius: var(--radius-card);
+    border-top-right-radius: var(--radius-card);
+    overflow-x: hidden;
+  }
+
+  .ext-collab-sheet-handle {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    flex-shrink: 0;
+    padding: 0.5rem 0 0.125rem;
+  }
+
+  .ext-collab-sheet-handle-bar {
+    width: 2.25rem;
+    height: 0.25rem;
+    border-radius: 9999px;
+    background: var(--line-strong);
+  }
+
+  /* Keep bottom composer clear of home indicator when soft keyboard is down; flush above keyboard when data-kb is active. */
+  :root:not([data-kb]) .ext-collab-dock {
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ext-collab-scope-trigger,
+  .ext-collab-scope-chevron,
+  .ext-collab-composer {
+    transition: none;
+  }
+}

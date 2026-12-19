@@ -1,18 +1,18 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"math/rand/v2"
 	"os"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
-	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -51,15 +51,15 @@ func readAttentionCases(t *testing.T) []attentionCase {
 	return f.Cases
 }
 
-// fixtureInputs are a case's agents as fleetInputs makes them, muted by the push's rule (mutedAs), and its cards, every
-// one told (the web app gets a card only once the apps are told of it).
-func fixtureInputs(t *testing.T, c attentionCase) ([]fleetInput, []proto.Interaction, map[string]bool) {
+// fixtureInputs are a case's agents as fleetlive's fleetInputs makes them, muted by the push's rule (mutedAs), and its
+// cards, every one told (the web app gets a card only once the apps are told of it).
+func fixtureInputs(t *testing.T, c attentionCase) ([]fleetlive.Input, []proto.Interaction, map[string]bool) {
 	s := newFleetTestNoStore(t).s
 	setMutes(s, c.Input.Mutes)
-	var agents []fleetInput
+	var agents []fleetlive.Input
 	for i := range c.Input.Sessions {
 		sess := &c.Input.Sessions[i]
-		agents = append(agents, fleetInput{Machine: "Mac", Session: sess, Muted: s.mutedAs(sess.MachineID, sess.SessionID, sess.SpaceName)})
+		agents = append(agents, fleetlive.Input{Machine: "Mac", Session: sess, Muted: s.mutedAs(sess.MachineID, sess.SessionID, sess.SpaceName)})
 	}
 	return agents, c.Input.Interactions, allTold(c.Input.Interactions)
 }
@@ -79,7 +79,7 @@ func TestLinkAttentionFollowsTheSharedFixtures(t *testing.T) {
 	for _, c := range readAttentionCases(t) {
 		t.Run(c.Name, func(t *testing.T) {
 			agents, ixs, told := fixtureInputs(t, c)
-			got := linkAttention("en", agents, ixs, told)
+			got := fleetlive.LinkAttention("en", agents, ixs, told)
 			if got.NeedsYou != c.Expected.NeedsYou || got.More != c.Expected.More || got.Rev != "" || got.WebURL != "" {
 				t.Fatalf("needs_you %d more %d rev %q web %q; want %d %d", got.NeedsYou, got.More, got.Rev, got.WebURL,
 					c.Expected.NeedsYou, c.Expected.More)
@@ -112,152 +112,17 @@ func TestLiveActivityKeepsItsOwnCount(t *testing.T) {
 		return cases[i]
 	}
 	agents, ixs, _ := fixtureInputs(t, named("badge_rules"))
-	agents = slices.DeleteFunc(agents, func(a fleetInput) bool { return a.Session.Quiet }) // as fleetInputs does
-	st := buildFleet(agents, ixs)
+	agents = slices.DeleteFunc(agents, func(a fleetlive.Input) bool { return a.Session.Quiet }) // as fleetlive's fleetInputs does
+	st := fleetlive.BuildFleet(agents, ixs)
 	var ids []string
 	for _, it := range st.Items {
-		ids = append(ids, it.ID)
+		ids = append(ids, string(it.ID))
 	}
 	if st.NeedsYou != 7 || strings.Join(ids, " ") != "mac/s-perm mac/s-assistant mac/s-looking" {
 		t.Fatalf("Live Activity: needs you %d, items %v", st.NeedsYou, ids)
 	}
-	if agents, ixs, _ := fixtureInputs(t, named("codex_subagent_counts")); buildFleet(agents, ixs).NeedsYou != 0 {
+	if agents, ixs, _ := fixtureInputs(t, named("codex_subagent_counts")); fleetlive.BuildFleet(agents, ixs).NeedsYou != 0 {
 		t.Fatal("Live Activity counts a Codex sub-agent")
-	}
-}
-
-// Twenty items at most, the rest counted in more; the texts clipped; the largest summary far below what a post and
-// the link take.
-func TestLinkAttentionCapsAndClips(t *testing.T) {
-	long := strings.Repeat("<", 300) // escaped in JSON: the most bytes a rune can cost there
-	var agents []fleetInput
-	var ixs []proto.Interaction
-	at := time.Date(2026, 11, 9, 7, 0, 0, 123456789, time.UTC)
-	for i := range 23 {
-		sid := fmt.Sprintf("%064d", i)
-		agents = append(agents, fleetInput{Machine: long, Session: &proto.Session{MachineID: strings.Repeat("m", 64), SessionID: sid,
-			State: proto.StateNeedsYou, Title: long, SpaceName: long, SlotName: long}})
-		ixs = append(ixs, proto.Interaction{ID: strings.Repeat("i", 60) + fmt.Sprint(i), MachineID: strings.Repeat("m", 64), SessionID: sid,
-			Kind: proto.IxQuestion, CreatedAt: at, Questions: []proto.Question{{Question: long}}})
-	}
-	a := linkAttention("en", agents, ixs, allTold(ixs))
-	if a.NeedsYou != 23 || a.More != 3 || len(a.Items) != link.AttentionMaxItems {
-		t.Fatalf("needs_you %d more %d items %d", a.NeedsYou, a.More, len(a.Items))
-	}
-	it := a.Items[0]
-	if utf8.RuneCountInString(it.Title) != linkTextMax || utf8.RuneCountInString(it.Place) != linkTextMax ||
-		utf8.RuneCountInString(it.Detail) != linkDetailMax || !strings.HasSuffix(it.Title, "…") || it.Since != "2026-11-09T07:00:00Z" {
-		t.Fatalf("item %+v", it)
-	}
-	exact := strings.Repeat("t", linkTextMax)
-	if it := linkAttention("en", []fleetInput{{Machine: "Mac", Session: &proto.Session{MachineID: "mac", SessionID: "s",
-		Title: exact, State: proto.StateNeedsYou}}}, nil, nil).Items[0]; it.Title != exact {
-		t.Fatalf("a title of exactly %d runes was cut: %q", linkTextMax, it.Title)
-	}
-	a.Rev, a.WebURL = strings.Repeat("f", 16), "https://hub.example.com/"+strings.Repeat("p", 200)
-	b, _ := json.Marshal(link.Message{Type: "attention", Attention: &a})
-	if len(b) >= link.AttentionBodyMax || len(b) >= 1<<20 {
-		t.Fatalf("the largest summary is %d bytes: over the post cap %d or the link's read limit", len(b), link.AttentionBodyMax)
-	}
-}
-
-// The newest first: past the cap the oldest go to more, so an agent that just started waiting is always listed and
-// Persona Link can notify it. A card's time counts, else when the agent went "Needs you".
-func TestLinkAttentionKeepsTheNewest(t *testing.T) {
-	at := time.Date(2026, 11, 9, 7, 0, 0, 0, time.UTC)
-	var agents []fleetInput
-	var ixs []proto.Interaction
-	for i := range 22 { // cards oldest first, as the fleet keeps them
-		sid := fmt.Sprintf("s-%02d", i)
-		agents = append(agents, fleetInput{Machine: "Mac", Session: &proto.Session{MachineID: "mac", SessionID: sid, State: proto.StateNeedsYou}})
-		ixs = append(ixs, proto.Interaction{ID: "ix-" + sid, MachineID: "mac", SessionID: sid, Kind: proto.IxPermission, OutwardWrite: true,
-			CreatedAt: at.Add(time.Duration(i) * time.Minute)})
-	}
-	agents = append(agents, fleetInput{Machine: "Mac", Session: &proto.Session{MachineID: "mac", SessionID: "s-dialog",
-		State: proto.StateNeedsYou, StateSince: at.Add(time.Hour)}}) // a terminal dialog newer than every card
-	a := linkAttention("en", agents, ixs, allTold(ixs))
-	var got []string
-	for _, it := range a.Items {
-		got = append(got, it.SessionID)
-	}
-	if a.NeedsYou != 23 || a.More != 3 || len(got) != link.AttentionMaxItems || got[0] != "s-dialog" || got[1] != "s-21" ||
-		got[19] != "s-03" || slices.Contains(got, "s-02") || a.Items[0].Since != "2026-11-09T08:00:00Z" {
-		t.Fatalf("needs_you %d more %d items %v", a.NeedsYou, a.More, got)
-	}
-}
-
-// fleetInputs reads the sessions, then the cards. A card answered in between leaves a row that counts a card no
-// longer read: listed as the web badge counts it, but not notified, as no terminal dialog waits there. A card raised in
-// between and not decided on yet does not notify either. The Live Activity shows the first as a dialog, as it did.
-func TestLinkAttentionCardsReadApartFromTheirRows(t *testing.T) {
-	answered := []fleetInput{{Machine: "Mac", Session: &proto.Session{MachineID: "mac", SessionID: "s-1", State: proto.StateNeedsYou,
-		PendingInteractions: 1}}}
-	if a := linkAttention("en", answered, nil, nil); a.NeedsYou != 1 || a.Items[0].Kind != proto.IxScreen || a.Items[0].Notify {
-		t.Fatalf("a card answered between the reads: %+v", a)
-	}
-	if st := buildFleet(answered, nil); st.NeedsYou != 1 || st.Items[0].Kind != proto.IxScreen {
-		t.Fatalf("Live Activity %+v", st)
-	}
-	raised := []fleetInput{{Machine: "Mac", Session: &proto.Session{MachineID: "mac", SessionID: "s-1", State: proto.StateNeedsYou}}}
-	ixs := []proto.Interaction{{ID: "ix-1", MachineID: "mac", SessionID: "s-1", Kind: proto.IxPermission, OutwardWrite: true, CreatedAt: time.Now()}}
-	if a := linkAttention("en", raised, ixs, nil); a.NeedsYou != 1 || a.Items[0].InteractionID != "ix-1" || a.Items[0].Notify {
-		t.Fatalf("a card raised between the reads: %+v", a)
-	}
-}
-
-// The card that stands for an agent is its oldest one handed to the user, whatever came before it; only an agent
-// with none is listed by a card it does not notify for (one being decided on), and it notifies once one is handed.
-func TestLinkAttentionStandsByTheHandedCard(t *testing.T) {
-	at := time.Date(2026, 11, 9, 7, 0, 0, 0, time.UTC)
-	agents := []fleetInput{{Machine: "Mac", Session: &proto.Session{MachineID: "mac", SessionID: "s-1", State: proto.StateNeedsYou}}}
-	deciding := proto.Interaction{ID: "ix-deciding", MachineID: "mac", SessionID: "s-1", Kind: proto.IxQuestion, CreatedAt: at, Delegating: true}
-	undecided := proto.Interaction{ID: "ix-undecided", MachineID: "mac", SessionID: "s-1", Kind: proto.IxPlan, CreatedAt: at.Add(time.Minute)}
-	handed := proto.Interaction{ID: "ix-handed", MachineID: "mac", SessionID: "s-1", Kind: proto.IxPermission, OutwardWrite: true, CreatedAt: at.Add(2 * time.Minute)}
-	for _, tc := range []struct {
-		ixs    []proto.Interaction
-		told   map[string]bool
-		stands string
-		since  string
-		notify bool
-	}{
-		{[]proto.Interaction{deciding, undecided, handed}, map[string]bool{"ix-deciding": true, "ix-handed": true}, "ix-handed", "07:02", true},
-		{[]proto.Interaction{deciding, undecided}, map[string]bool{"ix-deciding": true}, "ix-deciding", "07:00", false},
-		{[]proto.Interaction{undecided}, nil, "ix-undecided", "07:01", false},
-		{[]proto.Interaction{undecided}, map[string]bool{"ix-undecided": true}, "ix-undecided", "07:01", true},
-	} {
-		a := linkAttention("en", agents, tc.ixs, tc.told)
-		it := a.Items[0]
-		if a.NeedsYou != 1 || it.InteractionID != tc.stands || it.Since != "2026-11-09T"+tc.since+":00Z" || it.Notify != tc.notify {
-			t.Errorf("cards %v told %v: %+v; want %s since %s notify %v", len(tc.ixs), tc.told, it, tc.stands, tc.since, tc.notify)
-		}
-	}
-}
-
-// The same agents and cards read in any order give the same summary, so a look that changes nothing sends nothing: cards
-// of the same time stand by id, items of the same time go by machine and session.
-func TestLinkAttentionSameInAnyOrder(t *testing.T) {
-	at := time.Date(2026, 11, 9, 7, 0, 0, 0, time.UTC)
-	var agents []fleetInput
-	var ixs []proto.Interaction
-	for i := range 23 {
-		sid := fmt.Sprintf("s-%02d", i)
-		agents = append(agents, fleetInput{Machine: "Mac", Session: &proto.Session{MachineID: "mac", SessionID: sid, State: proto.StateNeedsYou}})
-		for j := range 2 { // two cards of the same time each
-			ixs = append(ixs, proto.Interaction{ID: fmt.Sprintf("ix-%s-%d", sid, j), MachineID: "mac", SessionID: sid, Kind: proto.IxPermission, OutwardWrite: true, CreatedAt: at})
-		}
-	}
-	want := linkAttention("en", agents, ixs, allTold(ixs))
-	if want.More != 3 || want.Items[0].InteractionID != "ix-s-00-0" {
-		t.Fatalf("summary %+v", want)
-	}
-	rng := rand.New(rand.NewPCG(1, 2))
-	for range 20 {
-		a, x := slices.Clone(agents), slices.Clone(ixs)
-		rng.Shuffle(len(a), func(i, j int) { a[i], a[j] = a[j], a[i] })
-		rng.Shuffle(len(x), func(i, j int) { x[i], x[j] = x[j], x[i] })
-		if got := linkAttention("en", a, x, allTold(ixs)); !reflect.DeepEqual(got, want) {
-			t.Fatalf("another order gave another summary:\n%+v\nwant\n%+v", got, want)
-		}
 	}
 }
 
@@ -269,8 +134,8 @@ func TestLinkAttentionOfTheFleetsInputs(t *testing.T) {
 	ft.d.setSessions("mac", []proto.Session{{SessionID: "s-1", Cwd: "/home/user/project", Title: "Fix the login redirect",
 		Status: proto.StatusIdle, UpdatedAt: time.Now()}})
 	summary := func() link.Attention {
-		agents, ixs, told := s.fleetInputs()
-		return linkAttention("en", agents, ixs, told)
+		agents, ixs, told := s.fleetLive().FleetInputs()
+		return fleetlive.LinkAttention("en", agents, ixs, told)
 	}
 	if a := summary(); a.NeedsYou != 0 || a.Items == nil {
 		t.Fatalf("before a card %+v; want an empty list", a)
@@ -297,23 +162,8 @@ func TestLinkAttentionOfTheFleetsInputs(t *testing.T) {
 	}
 }
 
-// gatedMem is the fleet's in-memory store whose interaction writes wait for gate (or their deadline): a slow database.
-type gatedMem struct {
-	*fleetMem
-	gate chan struct{}
-}
-
-func (m *gatedMem) InsertInteraction(ctx context.Context, ix proto.Interaction) error {
-	select {
-	case <-m.gate:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	return m.fleetMem.InsertInteraction(ctx, ix)
-}
-
 // attentionFlow is a manager whose interaction writes wait for gate and whose assistant decides on a question when
-// told (decided), with liveLoop telling its devices (d) the summary, and one blocked agent on "mac" (s1).
+// told (decided), with the live loop telling its devices (d) the summary, and one blocked agent on "mac" (s1).
 type attentionFlow struct {
 	s       *Service
 	d       *fleetDevs
@@ -325,13 +175,21 @@ func newAttentionFlow(t *testing.T, delegate bool) *attentionFlow {
 	t.Helper()
 	f, d := newFakeHub(), newFleetDevs()
 	d.add("mac", "Mac")
-	st := &gatedMem{fleetMem: newFleetMem(), gate: make(chan struct{})}
+	m, gate := newFleetMem(), make(chan struct{})
+	st := &fleetOver{fleetMem: m, insertInteraction: func(ctx context.Context, ix proto.Interaction) error {
+		select { // the store's interaction writes wait for gate (or their deadline): a slow database
+		case <-gate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return m.InsertInteraction(ctx, ix)
+	}}
 	s := New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), Devices: d})
 	f.hello.Agents.Delegate.Enabled = &delegate
 	list := []proto.Session{{SessionID: "s1", Title: "修登录", Cwd: "/code/app", Status: proto.StatusBlocked, UpdatedAt: time.Now().UTC()}}
 	d.setSessions("mac", list)
 	f.setSessions("mac", list...)
-	af := &attentionFlow{s: s, d: d, gate: st.gate, decided: make(chan DelegateResult)}
+	af := &attentionFlow{s: s, d: d, gate: gate, decided: make(chan DelegateResult)}
 	s.delegateHook = func(ctx context.Context, _ DelegateParams) (DelegateResult, error) {
 		select {
 		case r := <-af.decided:
@@ -341,8 +199,9 @@ func newAttentionFlow(t *testing.T, delegate bool) *attentionFlow {
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go s.liveLoop(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); s.fleetLive().Loop(ctx) }()
+	t.Cleanup(func() { cancel(); <-done }) // the loop ends with the test: a bubble may leave none running
 	return af
 }
 
@@ -354,14 +213,14 @@ func (af *attentionFlow) raise(t *testing.T, ix proto.Interaction) {
 	waitUntil(t, func() bool { _, ok := af.s.pendingIx(ix.ID); return ok })
 }
 
-// now has liveLoop look now and returns how the summary it hands over lists card id.
+// now has the live loop look now and returns how the summary it hands over lists card id.
 func (af *attentionFlow) now(t *testing.T, id string) link.AttentionItem {
 	t.Helper()
-	before := len(af.d.handedAttention())
-	af.s.liveChanged(true)
+	before := len(handedAttention(af.d))
+	af.s.fleetLive().LiveChanged(true)
 	var it link.AttentionItem
 	waitUntil(t, func() bool {
-		all := af.d.handedAttention()
+		all := handedAttention(af.d)
 		if len(all) <= before || len(all[len(all)-1].Items) != 1 {
 			return false
 		}
@@ -375,11 +234,11 @@ func (af *attentionFlow) now(t *testing.T, id string) link.AttentionItem {
 func (af *attentionFlow) notifiedBy(t *testing.T, from int) {
 	t.Helper()
 	waitUntil(t, func() bool {
-		all := af.d.handedAttention()
+		all := handedAttention(af.d)
 		a := all[len(all)-1]
 		return len(a.Items) == 1 && a.Items[0].Notify
 	})
-	for i, a := range af.d.handedAttention()[:from] {
+	for i, a := range handedAttention(af.d)[:from] {
 		if len(a.Items) > 0 && a.Items[0].Notify {
 			t.Fatalf("summary %d notified too early: %+v", i, a)
 		}
@@ -387,57 +246,54 @@ func (af *attentionFlow) notifiedBy(t *testing.T, from int) {
 }
 
 // A question goes the whole way a hook's card goes (waitInteraction: registered, recorded, announced, handed to the
-// assistant, handed to the user) with liveLoop telling the devices all along: Persona Link's summary lists it from the
-// start but notifies it only once it is the user's, as the phone is pushed only then. Before announce decided (the
+// assistant, handed to the user) with the live loop telling the devices all along: Persona Link's summary lists it from
+// the start but notifies it only once it is the user's, as the phone is pushed only then. Before announce decided (the
 // database write is slow) and while the assistant decides, it does not notify.
 func TestLinkAttentionNotifiesOnlyOnceTheQuestionIsTheUsers(t *testing.T) {
-	af := newAttentionFlow(t, true)
-	af.raise(t, delegateQuestion("q1"))
-	if it := af.now(t, "q1"); it.Notify {
-		t.Fatalf("notifies before announce decided on it: %+v", it)
-	}
-	close(af.gate) // the write goes through: announce hands the question to the assistant
-	waitUntil(t, func() bool { ix, ok := af.s.pendingIx("q1"); return ok && ix.Delegating })
-	if it := af.now(t, "q1"); it.Notify {
-		t.Fatalf("notifies while the assistant decides: %+v", it)
-	}
-	from := len(af.d.handedAttention())
-	af.decided <- DelegateResult{} // the assistant leaves it to the user: tell pushes it
-	af.notifiedBy(t, from)
+	synctest.Test(t, func(t *testing.T) { // The live loop's coalescing passes on the bubble's clock
+		af := newAttentionFlow(t, true)
+		af.raise(t, delegateQuestion("q1"))
+		if it := af.now(t, "q1"); it.Notify {
+			t.Fatalf("notifies before announce decided on it: %+v", it)
+		}
+		close(af.gate) // the write goes through: announce hands the question to the assistant
+		waitUntil(t, func() bool { ix, ok := af.s.pendingIx("q1"); return ok && ix.Delegating })
+		if it := af.now(t, "q1"); it.Notify {
+			t.Fatalf("notifies while the assistant decides: %+v", it)
+		}
+		from := len(handedAttention(af.d))
+		af.decided <- DelegateResult{} // the assistant leaves it to the user: tell pushes it
+		af.notifiedBy(t, from)
+	})
 }
 
 // A permission card is not the assistant's to decide: it notifies as soon as announce tells the apps of it (and the
 // phone is pushed), not while it is still being recorded.
 func TestLinkAttentionNotifiesACardOnceAnnounced(t *testing.T) {
-	af := newAttentionFlow(t, false)
-	ix := proto.Interaction{ID: "p1", MachineID: "mac", SessionID: "s1", Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", Summary: "npm test",
-		CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour).UTC()}
-	af.raise(t, ix)
-	if it := af.now(t, "p1"); it.Notify {
-		t.Fatalf("notifies before announce decided on it: %+v", it)
-	}
-	from := len(af.d.handedAttention())
-	close(af.gate)
-	af.notifiedBy(t, from)
+	synctest.Test(t, func(t *testing.T) { // The live loop's coalescing passes on the bubble's clock
+		af := newAttentionFlow(t, false)
+		ix := proto.Interaction{ID: "p1", MachineID: "mac", SessionID: "s1", Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", Summary: "npm test",
+			CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour).UTC()}
+		af.raise(t, ix)
+		if it := af.now(t, "p1"); it.Notify {
+			t.Fatalf("notifies before announce decided on it: %+v", it)
+		}
+		from := len(handedAttention(af.d))
+		close(af.gate)
+		af.notifiedBy(t, from)
+	})
 }
 
-// startAttention runs s's liveLoop until the test ends: its devices keep every summary it hands over.
-func startAttention(t *testing.T, s *Service) {
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go s.liveLoop(ctx)
-}
-
-// lookAt has s's liveLoop look twice and returns how the second summary handed to d lists session sid (false: not
+// lookAt has s's the live loop look twice and returns how the second summary handed to d lists session sid (false: not
 // listed): one worked out after whatever the test did last.
 func lookAt(t *testing.T, s *Service, d *fleetDevs, sid string) (link.AttentionItem, bool) {
 	t.Helper()
 	var a link.Attention
 	for range 2 {
-		before := len(d.handedAttention())
-		s.liveChanged(true)
+		before := len(handedAttention(d))
+		s.fleetLive().LiveChanged(true)
 		waitUntil(t, func() bool {
-			all := d.handedAttention()
+			all := handedAttention(d)
 			if len(all) <= before {
 				return false
 			}
@@ -453,9 +309,19 @@ func lookAt(t *testing.T, s *Service, d *fleetDevs, sid string) (link.AttentionI
 	return link.AttentionItem{}, false
 }
 
+// startAttentionIn is startAttention in a synctest bubble, where the live loop's 100 ms settle and the windows a test
+// waits out pass on the bubble's clock. That clock stops when the test returns: the cleanup waits for the live loop to
+// end.
+func startAttentionIn(t *testing.T, s *Service) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.fleetLive().Loop(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+}
+
 // notifiedSoFar: some summary handed to d so far notified session sid.
 func notifiedSoFar(d *fleetDevs, sid string) bool {
-	for _, a := range d.handedAttention() {
+	for _, a := range handedAttention(d) {
 		for _, it := range a.Items {
 			if it.SessionID == sid && it.Notify {
 				return true
@@ -479,53 +345,57 @@ func pushCount(f *fakeHub) int {
 // A screen card that never rang (its dialog not drawn yet), detached and back inside its window: back, it is still
 // not the user's, so no summary notifies it until it rings at the window's end, once, as the phone is pushed.
 func TestLinkAttentionScreenCardBackBeforeItRang(t *testing.T) {
-	ft, _ := noDialogPlaceholder(t, "  ✢ Percolating…\n", 20*time.Millisecond, 1500*time.Millisecond)
-	s := ft.s
-	startAttention(t, s)
-	if it, ok := lookAt(t, s, ft.d, "s1"); !ok || it.Notify {
-		t.Fatalf("the placeholder %+v (listed %v)", it, ok)
-	}
-	s.NodeDetached("mac")
-	if back, _ := waitCards(s, 1, 2*time.Second); len(back) != 1 || back["scr_mac_s1"] == "" {
-		t.Fatalf("the placeholder did not come back: %v", back)
-	}
-	if it, ok := lookAt(t, s, ft.d, "s1"); !ok || it.InteractionID != "scr_mac_s1" || it.Notify {
-		t.Fatalf("back before it rang %+v (listed %v)", it, ok)
-	}
-	if n := pushCount(ft.f); n != 0 || notifiedSoFar(ft.d, "s1") {
-		t.Fatalf("before the window's end: %d pushes, notified %v", n, notifiedSoFar(ft.d, "s1"))
-	}
-	if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, 3*time.Second); len(pushes) != 1 {
-		t.Fatalf("the back placeholder never rang: %d pushes", len(pushes))
-	}
-	waitUntil(t, func() bool { it, ok := lookAt(t, s, ft.d, "s1"); return ok && it.Notify })
-	if n := len(ft.pushesOf(assistantwire.NotifyInput, 2, 300*time.Millisecond)); n != 1 {
-		t.Fatalf("pushed %d times", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ft, _ := noDialogPlaceholder(t, "  ✢ Percolating…\n", 20*time.Millisecond, 1500*time.Millisecond)
+		s := ft.s
+		startAttentionIn(t, s)
+		if it, ok := lookAt(t, s, ft.d, "s1"); !ok || it.Notify {
+			t.Fatalf("the placeholder %+v (listed %v)", it, ok)
+		}
+		s.NodeDetached("mac")
+		if back, _ := waitCards(s, 1, 2*time.Second); len(back) != 1 || back["scr_mac_s1"] == "" {
+			t.Fatalf("the placeholder did not come back: %v", back)
+		}
+		if it, ok := lookAt(t, s, ft.d, "s1"); !ok || it.InteractionID != "scr_mac_s1" || it.Notify {
+			t.Fatalf("back before it rang %+v (listed %v)", it, ok)
+		}
+		if n := pushCount(ft.f); n != 0 || notifiedSoFar(ft.d, "s1") {
+			t.Fatalf("before the window's end: %d pushes, notified %v", n, notifiedSoFar(ft.d, "s1"))
+		}
+		if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, 3*time.Second); len(pushes) != 1 {
+			t.Fatalf("the back placeholder never rang: %d pushes", len(pushes))
+		}
+		waitUntil(t, func() bool { it, ok := lookAt(t, s, ft.d, "s1"); return ok && it.Notify })
+		if n := len(ft.pushesOf(assistantwire.NotifyInput, 2, 300*time.Millisecond)); n != 1 {
+			t.Fatalf("pushed %d times", n)
+		}
+	})
 }
 
 // A screen card that rang, detached and back: its predecessor's ring is carried, so it stays the user's and notifies
 // on, with no second push.
 func TestLinkAttentionScreenCardBackAfterItRang(t *testing.T) {
-	ft, _ := noDialogPlaceholder(t, "  ✢ Percolating…\n", 20*time.Millisecond, 300*time.Millisecond)
-	s := ft.s
-	if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, 2*time.Second); len(pushes) != 1 {
-		t.Fatalf("the placeholder did not ring at its window's end: %d pushes", len(pushes))
-	}
-	startAttention(t, s)
-	if it, ok := lookAt(t, s, ft.d, "s1"); !ok || !it.Notify {
-		t.Fatalf("rang, not notified %+v (listed %v)", it, ok)
-	}
-	s.NodeDetached("mac")
-	if back, _ := waitCards(s, 1, 2*time.Second); len(back) != 1 || back["scr_mac_s1"] == "" {
-		t.Fatalf("the placeholder did not come back: %v", back)
-	}
-	if it, ok := lookAt(t, s, ft.d, "s1"); !ok || it.InteractionID != "scr_mac_s1" || !it.Notify {
-		t.Fatalf("back after it rang %+v (listed %v)", it, ok)
-	}
-	if n := len(ft.pushesOf(assistantwire.NotifyInput, 2, 300*time.Millisecond)); n != 1 {
-		t.Fatalf("pushed %d times", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ft, _ := noDialogPlaceholder(t, "  ✢ Percolating…\n", 20*time.Millisecond, 300*time.Millisecond)
+		s := ft.s
+		if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, 2*time.Second); len(pushes) != 1 {
+			t.Fatalf("the placeholder did not ring at its window's end: %d pushes", len(pushes))
+		}
+		startAttentionIn(t, s)
+		if it, ok := lookAt(t, s, ft.d, "s1"); !ok || !it.Notify {
+			t.Fatalf("rang, not notified %+v (listed %v)", it, ok)
+		}
+		s.NodeDetached("mac")
+		if back, _ := waitCards(s, 1, 2*time.Second); len(back) != 1 || back["scr_mac_s1"] == "" {
+			t.Fatalf("the placeholder did not come back: %v", back)
+		}
+		if it, ok := lookAt(t, s, ft.d, "s1"); !ok || it.InteractionID != "scr_mac_s1" || !it.Notify {
+			t.Fatalf("back after it rang %+v (listed %v)", it, ok)
+		}
+		if n := len(ft.pushesOf(assistantwire.NotifyInput, 2, 300*time.Millisecond)); n != 1 {
+			t.Fatalf("pushed %d times", n)
+		}
+	})
 }
 
 // A Codex card listed again by a reconnected node: nothing says it rang before (codexAnnounced is noted before it is
@@ -533,19 +403,21 @@ func TestLinkAttentionScreenCardBackAfterItRang(t *testing.T) {
 // hands it to the user, as the phone is pushed then.
 func TestLinkAttentionCodexCardListedAgain(t *testing.T) {
 	codexQ := proto.Interaction{ID: "cxq_1", MachineID: "mac", SessionID: "s1", Kind: proto.IxQuestion, Agent: "codex",
-		Questions: []proto.Question{{Question: "用哪个分支？"}}, ExpiresAt: time.Now().Add(time.Hour)}
-	t.Run("pushed before", func(t *testing.T) {
+		Questions: []proto.Question{{Question: "用哪个分支？"}}}
+	runBubble(t, "pushed before", func(t *testing.T) {
+		q := codexQ // a copy: its expiry is on the subtest's synctest clock
+		q.ExpiresAt = time.Now().Add(time.Hour)
 		ft, _ := newCardFleet(t, false)
 		s := ft.s
 		ft.d.setSessions("mac", []proto.Session{{SessionID: "s1", Agent: "codex", Status: proto.StatusBlocked}})
-		startAttention(t, s)
-		listCodex(s, codexQ)
+		startAttentionIn(t, s)
+		listCodex(s, q)
 		if n := len(ft.pushesOf(assistantwire.NotifyInput, 1, time.Second)); n != 1 {
 			t.Fatalf("%d pushes", n)
 		}
 		waitUntil(t, func() bool { it, ok := lookAt(t, s, ft.d, "s1"); return ok && it.Notify })
 		s.NodeDetached("mac")
-		listCodex(s, codexQ)
+		listCodex(s, q)
 		if it, ok := lookAt(t, s, ft.d, "s1"); !ok || it.InteractionID != "cxq_1" || it.Notify {
 			t.Fatalf("listed again %+v (listed %v)", it, ok)
 		}
@@ -553,7 +425,9 @@ func TestLinkAttentionCodexCardListedAgain(t *testing.T) {
 			t.Fatalf("pushed %d times", n)
 		}
 	})
-	t.Run("before the assistant", func(t *testing.T) {
+	runBubble(t, "before the assistant", func(t *testing.T) {
+		q := codexQ // a copy: its expiry is on the subtest's synctest clock
+		q.ExpiresAt = time.Now().Add(time.Hour)
 		ft, _ := newCardFleet(t, false)
 		s := ft.s
 		on := true
@@ -568,11 +442,11 @@ func TestLinkAttentionCodexCardListedAgain(t *testing.T) {
 			}
 		}
 		ft.d.setSessions("mac", []proto.Session{{SessionID: "s1", Agent: "codex", Status: proto.StatusBlocked}})
-		startAttention(t, s)
-		listCodex(s, codexQ)
+		startAttentionIn(t, s)
+		listCodex(s, q)
 		waitUntil(t, func() bool { ix, ok := s.pendingIx("cxq_1"); return ok && ix.Delegating })
 		s.NodeDetached("mac")
-		listCodex(s, codexQ)
+		listCodex(s, q)
 		if it, ok := lookAt(t, s, ft.d, "s1"); !ok || it.InteractionID != "cxq_1" || it.Notify {
 			t.Fatalf("listed again while the assistant decides %+v (listed %v)", it, ok)
 		}
@@ -585,22 +459,6 @@ func TestLinkAttentionCodexCardListedAgain(t *testing.T) {
 		}
 		waitUntil(t, func() bool { it, ok := lookAt(t, s, ft.d, "s1"); return ok && it.Notify })
 	})
-}
-
-// writtenGate is the fleet's in-memory store whose interaction writes land at once but return only through gate (or
-// their deadline): the manager stops between recording a card and announcing it.
-type writtenGate struct {
-	*fleetMem
-	gate chan struct{}
-}
-
-func (m *writtenGate) InsertInteraction(ctx context.Context, ix proto.Interaction) error {
-	err := m.fleetMem.InsertInteraction(ctx, ix)
-	select {
-	case <-m.gate:
-	case <-ctx.Done():
-	}
-	return err
 }
 
 // A manager that starts again takes back the resumable cards the last one left, but nothing it reads says whether one
@@ -635,11 +493,21 @@ func TestLinkAttentionAfterAManagerRestart(t *testing.T) {
 			d.add("mac", "Mac")
 			d.setSessions("mac", []proto.Session{{SessionID: "s1", Title: "修登录", Cwd: "/code/app", Status: proto.StatusBlocked,
 				UpdatedAt: time.Now().UTC()}})
-			st := &writtenGate{fleetMem: newFleetMem(), gate: make(chan struct{})}
+			// The store's interaction writes land at once but return only through gate (or their deadline): the
+			// manager stops between recording a card and announcing it.
+			m, gate := newFleetMem(), make(chan struct{})
+			st := &fleetOver{fleetMem: m, insertInteraction: func(ctx context.Context, ix proto.Interaction) error {
+				err := m.InsertInteraction(ctx, ix)
+				select {
+				case <-gate:
+				case <-ctx.Done():
+				}
+				return err
+			}}
 			if tc.held {
-				defer close(st.gate)
+				defer close(gate)
 			} else {
-				close(st.gate)
+				close(gate)
 			}
 			s := New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), Devices: d})
 			f.hello.Agents.Delegate.Enabled = &tc.delegate
@@ -658,8 +526,8 @@ func TestLinkAttentionAfterAManagerRestart(t *testing.T) {
 			s2 := New(Options{Hub: f2, Store: func() Store { return rst }, Logf: testLogf(t), Devices: d})
 			s2.FleetUp(context.Background())
 			summary := func() link.AttentionItem {
-				agents, ixs, told := s2.fleetInputs()
-				a := linkAttention("en", agents, ixs, told)
+				agents, ixs, told := s2.fleetLive().FleetInputs()
+				a := fleetlive.LinkAttention("en", agents, ixs, told)
 				if len(a.Items) != 1 {
 					t.Fatalf("after the restart %+v", a)
 				}
@@ -679,69 +547,53 @@ func TestLinkAttentionAfterAManagerRestart(t *testing.T) {
 	}
 }
 
-// The list is the badge's by the same rows: a card read after a row that said working or idle (fleetInputs reads the
-// rows, then the cards) is not listed until its row says "Needs you", announced or not. The Live Activity keeps its
-// own rule and shows the card.
-func TestLinkAttentionCountsByTheRow(t *testing.T) {
-	ixs := []proto.Interaction{{ID: "ix-1", MachineID: "mac", SessionID: "s-1", Kind: proto.IxPermission, OutwardWrite: true, CreatedAt: time.Now()}}
-	for _, state := range []string{proto.StateWorking, proto.StateIdle} {
-		agents := []fleetInput{{Machine: "Mac", Session: &proto.Session{MachineID: "mac", SessionID: "s-1", State: state}}}
-		for _, told := range []map[string]bool{nil, {"ix-1": true}} {
-			if a := linkAttention("en", agents, ixs, told); a.NeedsYou != 0 || len(a.Items) != 0 {
-				t.Errorf("row %s, told %v: %+v", state, told, a)
-			}
-		}
-		if st := buildFleet(agents, ixs); st.NeedsYou != 1 {
-			t.Errorf("Live Activity, row %s: %+v", state, st)
-		}
-	}
-}
-
 // A dialog card that rang, read back half drawn (a card matched only by its session: not the user's), detached again
 // still half drawn and back by its own id: what it takes over from its own detach is that it was not the user's, not
 // that a ring went out for its session. No summary notifies it, and the phone is not pushed again, until the dialog is
 // drawn and the card that rang comes back.
 func TestLinkAttentionHalfDrawnCardBackTwice(t *testing.T) {
-	ft, n := newCardFleet(t, false)
-	s := ft.s
-	shortScreenUpgrade(s)
-	startAttention(t, s)
-	n.setScreen(pickModel)
-	blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
-	got, _ := waitCards(s, 1, 2*time.Second)
-	if len(got) != 1 || len(ft.pushesOf(assistantwire.NotifyInput, 1, time.Second)) != 1 {
-		t.Fatalf("the dialog's card: %v", got)
-	}
-	var dialog string
-	for id := range got {
-		dialog = id
-	}
-	n.setScreen("  ✢ Percolating…\n")
-	from := len(ft.d.handedAttention())
-	for range 2 {
-		s.NodeDetached("mac")
-		if back, _ := waitCards(s, 1, 2*time.Second); len(back) != 1 || back["scr_mac_s1"] == "" {
-			t.Fatalf("the half-drawn card did not come back: %v", back)
+	synctest.Test(t, func(t *testing.T) {
+		ft, n := newCardFleet(t, false)
+		s := ft.s
+		shortScreenUpgrade(s)
+		startAttentionIn(t, s)
+		n.setScreen(pickModel)
+		blockSession(ft, proto.Session{SessionID: "s1", Agent: "claude"})
+		got, _ := waitCards(s, 1, 2*time.Second)
+		if len(got) != 1 || len(ft.pushesOf(assistantwire.NotifyInput, 1, time.Second)) != 1 {
+			t.Fatalf("the dialog's card: %v", got)
 		}
-		if it, ok := lookAt(t, s, ft.d, "s1"); !ok || it.InteractionID != "scr_mac_s1" || it.Notify {
-			t.Fatalf("the half-drawn card back %+v (listed %v)", it, ok)
+		var dialog string
+		for id := range got {
+			dialog = id
 		}
-	}
-	for i, a := range ft.d.handedAttention()[from:] {
-		for _, it := range a.Items {
-			if it.Notify {
-				t.Fatalf("summary %d notified the half-drawn card: %+v", i, it)
+		n.setScreen("  ✢ Percolating…\n")
+		from := len(handedAttention(ft.d))
+		for range 2 {
+			s.NodeDetached("mac")
+			if back, _ := waitCards(s, 1, 2*time.Second); len(back) != 1 || back["scr_mac_s1"] == "" {
+				t.Fatalf("the half-drawn card did not come back: %v", back)
+			}
+			if it, ok := lookAt(t, s, ft.d, "s1"); !ok || it.InteractionID != "scr_mac_s1" || it.Notify {
+				t.Fatalf("the half-drawn card back %+v (listed %v)", it, ok)
 			}
 		}
-	}
-	if n := pushCount(ft.f); n != 1 {
-		t.Fatalf("pushed %d times", n)
-	}
-	n.setScreen(pickModel) // drawn: the card that rang is back by its own id
-	waitUntil(t, func() bool { it, ok := lookAt(t, s, ft.d, "s1"); return ok && it.InteractionID == dialog && it.Notify })
-	if n := len(ft.pushesOf(assistantwire.NotifyInput, 2, 300*time.Millisecond)); n != 1 {
-		t.Fatalf("pushed %d times", n)
-	}
+		for i, a := range handedAttention(ft.d)[from:] {
+			for _, it := range a.Items {
+				if it.Notify {
+					t.Fatalf("summary %d notified the half-drawn card: %+v", i, it)
+				}
+			}
+		}
+		if n := pushCount(ft.f); n != 1 {
+			t.Fatalf("pushed %d times", n)
+		}
+		n.setScreen(pickModel) // drawn: the card that rang is back by its own id
+		waitUntil(t, func() bool { it, ok := lookAt(t, s, ft.d, "s1"); return ok && it.InteractionID == dialog && it.Notify })
+		if n := len(ft.pushesOf(assistantwire.NotifyInput, 2, 300*time.Millisecond)); n != 1 {
+			t.Fatalf("pushed %d times", n)
+		}
+	})
 }
 
 // A dialog card detached while its record is still being written (it is set to ring, but has not): back by its own id,

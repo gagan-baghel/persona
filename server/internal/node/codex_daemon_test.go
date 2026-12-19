@@ -218,6 +218,95 @@ func TestCodexDaemonAsyncAnswer(t *testing.T) {
 	}
 }
 
+func TestCodexDaemonBusyAnswerSteersWithoutQueueOrTerminal(t *testing.T) {
+	for _, mode := range []string{"steer", "explicit interrupt"} {
+		t.Run(mode, func(t *testing.T) {
+			n, f, c, _ := daemonPane(t)
+			method := "turn/steer"
+			if mode == "explicit interrupt" {
+				method = "turn/start"
+			}
+			old := codexPoll
+			codexPoll = 10 * time.Millisecond
+			t.Cleanup(func() { codexPoll = old })
+			day := time.Now()
+			dir := filepath.Join(n.home, ".codex", "sessions", day.Format("2006"), day.Format("01"), day.Format("02"))
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "rollout-2026-11-02T10-00-00-"+remoteRaw+".jsonl")
+			meta := strings.Replace(cxMeta, cxID, remoteRaw, 1)
+			if err := os.WriteFile(path, []byte(cxToday(meta+"\n"+cxAsyncCall+"\n"+`{"type":"event_msg","payload":{"type":"task_started","turn_id":"busy-turn"}}`)+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			n.registerCodex(filepath.Join(n.home, ".codex"), remoteRaw, path)
+			n.joinCodexPanes(context.Background())
+			waitFor(t, "joined", func() bool { return n.codexJoined(remoteRaw) })
+			c.mu.Lock()
+			thread := c.threads[remoteRaw]
+			thread.status, thread.turn = proto.StatusWorking, "busy-turn"
+			c.threads[remoteRaw] = thread
+			c.mu.Unlock()
+			cards := n.codexCardsNow(context.Background(), "")
+			if len(cards) != 1 || !cards[0].ask.Async {
+				t.Fatalf("cards %+v", cards)
+			}
+			if mode == "explicit interrupt" {
+				f.mu.Lock()
+				f.response = func(name string, _ map[string]any) (any, bool) {
+					if name != "turn/interrupt" {
+						return nil, false
+					}
+					c.mu.Lock()
+					thread := c.threads[remoteRaw]
+					thread.status, thread.turn = proto.StatusIdle, ""
+					c.threads[remoteRaw] = thread
+					c.mu.Unlock()
+					appendLine(t, path, `{"type":"event_msg","payload":{"type":"turn_aborted"}}`)
+					return map[string]any{}, true
+				}
+				f.mu.Unlock()
+			}
+			go func() { // the app-server records the reply as the user's message
+				waitFor(t, "native answer submission", func() bool { return len(f.sent(method)) > 0 })
+				if s := f.sent(method); len(s) > 0 {
+					appendLine(t, path, cxUserLine(inputText(s[0])))
+				}
+			}()
+			resolution := proto.Resolution{Answers: map[string]string{"Which color should the banner be?": "Blue"}}
+			if mode == "explicit interrupt" {
+				resolution.Action = "interrupt_and_deliver"
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if !cards[0].ix.CanAnswerWorking {
+				t.Fatal("joined async card cannot answer while working")
+			}
+			err := n.codexAnswerAtDelivery(ctx, remoteRaw, cards[0].ix.ID, cards[0].ix.CreatedAt, resolution, true, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := transcript.CodexReplyMessage([]transcript.CodexReply{{QuestionItemID: transcript.QuestionItemID("call_a1", 0), Question: "Which color should the banner be?", Answer: "Blue"}})
+			if got := inputText(f.sent(method)[0]); got != want {
+				t.Errorf("sent %q, want %q", got, want)
+			}
+
+			wantInterrupt, wantStart, wantSteer := 0, 0, 1
+			if mode == "explicit interrupt" {
+				wantInterrupt, wantStart, wantSteer = 1, 1, 0
+			}
+			if f.count("thread/queue/add") != 0 || f.count("turn/start") != wantStart || f.count("turn/interrupt") != wantInterrupt || f.count("turn/steer") != wantSteer {
+				t.Fatal("answer queued, restarted or interrupted the turn")
+			}
+			_ = n.codexAnswerAtDelivery(ctx, remoteRaw, cards[0].ix.ID, cards[0].ix.CreatedAt, resolution, true, true)
+			if f.count(method) != 1 {
+				t.Fatal("duplicate answer delivery")
+			}
+
+		})
+	}
+}
+
 // 0.163's control sockets are aliases: only the target Codex itself computes is followed.
 func TestCodexSocketPathAlias(t *testing.T) {
 	dir := t.TempDir()

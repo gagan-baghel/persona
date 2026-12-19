@@ -4,6 +4,11 @@
   "translating": "Translating…",
   "show_original": "Show original",
   "translation_failed": "Translation failed. Please try again.",
+  "stop_translating": "Stop translating",
+  "translation_display": "Show translation as",
+  "translation_bilingual": "Original and translation",
+  "translation_only": "Translation only",
+  "translation_same": "This reply is already in your language.",
   "select_text": "Select text",
   "quote": "Quote",
   "me": "me",
@@ -21,5 +26,6 @@
   "cut_short": "This reply did not complete. Its content is for reference only.",
   "save_as_prompt": "Save as Prompt…",
   "pick": "Select messages",
+  "share_image": "Share as image",
   "scroll_to_top": "Scroll to top of message"
 }

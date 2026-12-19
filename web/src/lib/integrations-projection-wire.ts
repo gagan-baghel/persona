@@ -97,8 +97,8 @@ export function parseIntegrationState(raw: string): IntegrationState | UnknownIn
   return unknown;
 }
 
-export type IntegrationReason = "read_failed" | "not_connected" | "runtime_error" | "managed_elsewhere" | "rate_limited" | "incompatible";
-export const INTEGRATION_REASONS: readonly IntegrationReason[] = ["read_failed", "not_connected", "runtime_error", "managed_elsewhere", "rate_limited", "incompatible"];
+export type IntegrationReason = "read_failed" | "not_connected" | "runtime_error" | "managed_elsewhere" | "rate_limited" | "incompatible" | "not_configured" | "signed_out" | "no_permission";
+export const INTEGRATION_REASONS: readonly IntegrationReason[] = ["read_failed", "not_connected", "runtime_error", "managed_elsewhere", "rate_limited", "incompatible", "not_configured", "signed_out", "no_permission"];
 
 /** A IntegrationReason this app does not know, kept as it came. */
 export interface UnknownIntegrationReason {

@@ -11,7 +11,7 @@ to a different regular one right after, and passes only when the same process is
     scripts/app/android_settings_window_flip.py -s emulator-5604 --mock-port 19001 --rounds 8 --page --out /tmp/flip
 
 Needs a tablet or open-foldable display (at least 600dp wide) and a free local port for the mock hub. Restores the
-physical display and stops its mock hub. The samples are few: report the round count with the result, never a rate.
+original display overrides and stops its mock hub. The samples are few: report the round count with the result, never a rate.
 Every display change is read back; an ADB failure, a display mismatch or a cleanup timeout cannot produce a PASS.
 """
 import argparse
@@ -86,28 +86,32 @@ class Device:
         self.shell("input", "tap", str(x), str(y))
 
 
+def display_overrides(size_output, density_output):
+    size = re.search(r"Override size: (\d+x\d+)", size_output)
+    density = re.search(r"Override density: (\d+)", density_output)
+    return (size[1] if size else None, density[1] if density else None)
+
+
 def parse_display(size_output, density_output, physical=False):
     """Read physical values, or the active override when one is present."""
-    physical_size = re.search(r"Physical size: (\d+)x(\d+)", size_output)
+    physical_size = re.search(r"Physical size: (\d+x\d+)", size_output)
     physical_density = re.search(r"Physical density: (\d+)", density_output)
     if physical_size is None or physical_density is None:
         raise FlipFailure("cannot read the physical display size and density")
-    override_size = None if physical else re.search(r"Override size: (\d+)x(\d+)", size_output)
-    override_density = None if physical else re.search(r"Override density: (\d+)", density_output)
-    size = override_size or physical_size
-    density = override_density or physical_density
-    return int(size.group(1)), int(size.group(2)), int(density.group(1))
+    override_size, override_density = (None, None) if physical else display_overrides(size_output, density_output)
+    width, height = map(int, (override_size or physical_size[1]).split("x"))
+    return width, height, int(override_density or physical_density[1])
 
 
-def display(device):
-    return parse_display(device.shell("wm", "size"), device.shell("wm", "density"), physical=True)
+def read_display(device):
+    return device.shell("wm", "size"), device.shell("wm", "density")
 
 
 def verify_display(device, size, density):
     expected = re.fullmatch(r"(\d+)x(\d+)", size)
     if expected is None:
         raise FlipFailure("invalid expected display size %r" % size)
-    actual = parse_display(device.shell("wm", "size"), device.shell("wm", "density"))
+    actual = parse_display(*read_display(device))
     wanted = (int(expected.group(1)), int(expected.group(2)), density)
     if actual != wanted:
         raise FlipFailure("display readback is %dx%d at %ddpi, expected %dx%d at %ddpi" % (*actual, *wanted))
@@ -142,7 +146,7 @@ def stop_mock(mock):
     raise FlipTimeout("mock hub ignored SIGTERM and was killed")
 
 
-def cleanup(device, mock, mock_log, port, reverse_added, size, density):
+def cleanup(device, mock, mock_log, port, reverse_added, overrides):
     """Attempt every owned cleanup even when an earlier one fails, then report all failures together."""
     errors = []
     timed_out = False
@@ -155,7 +159,16 @@ def cleanup(device, mock, mock_log, port, reverse_added, size, density):
             timed_out = timed_out or isinstance(error, FlipTimeout)
             errors.append(str(error))
 
-    attempt(lambda: reset_display(device, size, density))
+    def verify_overrides():
+        display_output = read_display(device)
+        parse_display(*display_output, physical=True)
+        if display_overrides(*display_output) != overrides:
+            raise FlipFailure("display overrides did not return to the initial values")
+
+    size, density = overrides
+    attempt(lambda: device.shell("wm", "size", size or "reset"))
+    attempt(lambda: device.shell("wm", "density", density or "reset"))
+    attempt(verify_overrides)
     if reverse_added:
         attempt(lambda: device.run("reverse", "--remove", "tcp:%d" % port))
     if mock is not None:
@@ -177,7 +190,9 @@ def execute(args):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     device = Device(args.serial)
-    width, height, density = display(device)
+    display_output = read_display(device)
+    overrides = display_overrides(*display_output)
+    width, height, density = parse_display(*display_output, physical=True)
     if density <= 0 or width * 160 / density < 600:
         raise FlipFailure("this display is narrower than 600dp: nothing to cross")
     # A display that halves its pixels and then its density: 1280x800dp -> 600x450dp (compact) -> 1200x900dp, as `wm size`
@@ -239,7 +254,7 @@ def execute(args):
         primary = error
     finally:
         try:
-            cleanup(device, mock, mock_log, args.mock_port, reverse_added, original, density)
+            cleanup(device, mock, mock_log, args.mock_port, reverse_added, overrides)
         except Exception as error:
             cleanup_failure = error
 

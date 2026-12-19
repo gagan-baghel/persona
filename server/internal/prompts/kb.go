@@ -1,6 +1,7 @@
 package prompts
 
 import (
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/kbwire"
@@ -11,14 +12,36 @@ import (
 // choose the recording's language first; other calls use the owner's current language.
 // Original source content and existing names remain in their recorded language.
 type KBOwner struct {
-	Owner    string
-	Language string
-	Speakers bool
+	Owner        string
+	Language     string
+	Speakers     bool
+	MeSpeaker    string // anonymous speaker id (for example "S2") marked as the owner, when known
+	Artifacts    bool
+	Online       bool
+	PersonaSpoke bool // true when Persona itself spoke in the meeting (〔Persona〕 lines)
+	Merge        bool // set by RenderKBMinutesMerge: the merged minutes of a long meeting (kb/minutes_card's topic budget)
 }
 
 func RenderKBCompress(o KBOwner) string { return render("kb/compress", o) }
-func RenderKBProject(o KBOwner) string  { return render("kb/project", o) }
-func RenderKBItems(o KBOwner) string    { return render("kb/items", o) }
+func RenderKBProject(o KBOwner) string {
+	o.Owner = displayOwner(o.Language, o.Owner)
+	return render("kb/project", o)
+}
+func RenderKBItems(o KBOwner) string { return render("kb/items", o) }
+
+func displayOwner(language, owner string) string {
+	if owner = strings.TrimSpace(owner); owner != "" {
+		return owner
+	}
+	switch language {
+	case "English":
+		return "the owner"
+	case "日本語":
+		return "オーナー"
+	default:
+		return "档案主人"
+	}
+}
 
 // RenderKBRecording is the system prompt for summarizing a recording's transcript (kb/recording).
 func RenderKBRecording(o KBOwner) string { return render("kb/recording", o) }
@@ -63,6 +86,7 @@ type KBProjectChat struct {
 // KBProjectInput is a project's file, timeline, bounded direction memory and chats (kb/project_input).
 type KBProjectInput struct {
 	Language   string // Instruction language; source fields remain unchanged.
+	Owner      string
 	Pinned     string
 	Name, Kind string
 	Aliases    []string
@@ -82,21 +106,21 @@ type KBProjectMemory struct {
 }
 
 type KBProjectMemoryOutcome struct {
-	ID, Text, When, Verification string
-	Links                        []string
-	Unaccepted                   bool
+	ID, Text, When, Verification, By string
+	Links                            []string
+	Unaccepted                       bool
 }
 
 // KBProjectMemoryDecision carries a result only when its durable record ID identifies an outcome in the bounded input.
 type KBProjectMemoryDecision struct {
 	ID, Question, Choice, Reason, Result string
-	When, Verification                   string
+	When, Verification, By               string
 	Unaccepted                           bool
 }
 
 type KBProjectMemoryPitfall struct {
-	Text, When, Verification string
-	Unaccepted               bool
+	Text, When, Verification, By string
+	Unaccepted                   bool
 }
 
 // KBMoment is a Moments post put before a model: who, when, how many comments, its text clipped, and (when judged
@@ -140,7 +164,10 @@ func RenderKBMomentsLinkInput(in KBMomentsLinkInput) string {
 	return render("kb/moments_link_input", in)
 }
 
-func RenderKBProjectInput(in KBProjectInput) string { return render("kb/project_input", in) }
+func RenderKBProjectInput(in KBProjectInput) string {
+	in.Owner = displayOwner(in.Language, in.Owner)
+	return render("kb/project_input", in)
+}
 
 // KBItem is one document, meeting or event to tag.
 type KBItem struct {
@@ -196,16 +223,20 @@ func RenderKBRecordingTitleInput(in KBRecordingTitleInput) string {
 func RenderKBMinutes(o KBOwner) string { return render("kb/minutes", o) }
 
 // RenderKBMinutesMerge is the system prompt merging the parts' notes of a long meeting into its minutes
-// (kb/minutes_merge).
-func RenderKBMinutesMerge(o KBOwner) string { return render("kb/minutes_merge", o) }
+// (kb/minutes_merge), with the merged card's topic budget (Merge).
+func RenderKBMinutesMerge(o KBOwner) string {
+	o.Merge = true
+	return render("kb/minutes_merge", o)
+}
 
 // KBMinutesInput is a meeting recording to make minutes of (kb/minutes_input, kb/minutes_meeting): times in the user's
 // zone; Title the user's or the calendar's; Meeting the knowledge base's calendar item; Attendees and Location the
-// phone calendar's. Part of Parts (both 1 for a transcript read at once); Transcript is that part's numbered lines,
-// the meeting's photos ("[P3] … photo: …", their words only) among them.
+// phone calendar's; Participants who the meeting platform says joined (Attendees empty then, #28751). Part of Parts
+// (both 1 for a transcript read at once); Transcript is that part's numbered lines, the meeting's photos ("[P3] …
+// photo: …", their words only) among them.
 type KBMinutesInput struct {
 	Pinned, Title, Meeting, Location, Weekday, Language string
-	Attendees                                           []string
+	Attendees, Participants                             []string
 	Start, End                                          time.Time
 	Minutes                                             int
 	Part, Parts                                         int
@@ -218,7 +249,7 @@ func RenderKBMinutesInput(in KBMinutesInput) string { return render("kb/minutes_
 // By and DueDate as the part said; Topic the title of the part's topic a point or decision is in ("" none, #6563);
 // Speaker is the anonymous speaker marker of Line when a timeline is present ("" otherwise, #17674).
 type KBMinutesNote struct {
-	Line, Photo                            int
+	Line, Photo, Artifact                  int
 	Text, Who, By, DueDate, Topic, Speaker string
 }
 

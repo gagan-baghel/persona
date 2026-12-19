@@ -8,7 +8,7 @@ import Testing
 /// builds the buttons in. They used to sit behind `#if compiler(>=6.4)`, which every Xcode 26 toolchain failed.
 @MainActor struct CarPlayVoiceButtonsTests {
     private static let carPlay = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .appending(path: "Persona/CarPlay")
+        .appending(path: "Modules/Voice/CarPlay")
 
     private static func button(_ title: String) -> CPButton {
         let button = CPButton(image: UIImage(), handler: { @Sendable _ in })

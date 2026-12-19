@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import persona.core.contracts.ModelPick as WireModelPick
 import persona.core.contracts.Session
 import persona.core.contracts.SessionCapabilities
 import persona.core.contracts.SessionInfo
@@ -25,19 +26,19 @@ class ChatSessionInfoTest {
         section.title to section.rows.associate { it.label to it.value }
     }
 
-    // Token counts use the language's compact unit, as the compaction divider does (#4137).
-    @Test fun tokensCountInTenThousandsInChinese() {
+    // Token counts use the same units in every language, as the compaction divider does.
+    @Test fun tokensUseSharedUnitsInChinese() {
         assertEquals("950", formatTokens(950, res))
-        assertEquals("9500", formatTokens(9_500, res))
-        assertEquals("1.2 万", formatTokens(12_345, res))
-        assertEquals("120 万", formatTokens(1_200_000, res))
+        assertEquals("9.5K", formatTokens(9_500, res))
+        assertEquals("12.3K", formatTokens(12_345, res))
+        assertEquals("1.2M", formatTokens(1_200_000, res))
     }
 
     @Config(qualifiers = "ja")
-    @Test fun tokensCountInTenThousandsInJapanese() {
+    @Test fun tokensUseSharedUnitsInJapanese() {
         assertEquals("950", formatTokens(950, res))
-        assertEquals("4.8万", formatTokens(48_200, res))
-        assertEquals("120万", formatTokens(1_200_000, res))
+        assertEquals("48.2K", formatTokens(48_200, res))
+        assertEquals("1.2M", formatTokens(1_200_000, res))
     }
 
     @Config(qualifiers = "en")
@@ -45,7 +46,7 @@ class ChatSessionInfoTest {
         assertEquals("950", formatTokens(950, res))
         assertEquals("12.3K", formatTokens(12_345, res))
         assertEquals("500K", formatTokens(500_000, res))
-        assertEquals("999.9K", formatTokens(999_949, res))
+        assertEquals("1M", formatTokens(999_949, res))
         assertEquals("1M", formatTokens(999_950, res))
         assertEquals("1.2M", formatTokens(1_200_000, res))
     }
@@ -57,17 +58,17 @@ class ChatSessionInfoTest {
             contextTokens = 48_200, outputTokens = 12_800, turns = 6, compactions = 0, gitBranch = "main",
             startedAt = "2026-11-01T02:00:00Z")
         val all = rows(session, info)
-        assertEquals("claude-opus-5", all.getValue("运行")["模型"])
+        assertEquals("claude-opus-5", all.getValue("运行")["实际回答的模型"])
         assertEquals("2.1.320", all.getValue("运行")["Claude Code"])
         assertEquals("允许编辑", all.getValue("运行")["权限"])
         assertEquals("很高", all.getValue("运行")["思考强度"])
-        assertEquals("4.8 万 tokens", all.getValue("用量")["上下文"])
+        assertEquals("上下文 48.2K", all.getValue("用量")["上下文"])
         assertFalse("压缩" in all.getValue("用量"))
         assertEquals("6 轮", all.getValue("用量")["对话"])
         assertEquals("11月1日 10:00", all.getValue("用量")["开始"])
         assertEquals("main", all.getValue("位置")["分支"])
-        assertEquals("cd -- '/home/me/code/shop' && claude --resume 's1'", all.getValue("拷贝")["恢复命令"])
-        assertEquals("s1", all.getValue("拷贝")["session id"])
+        assertEquals("cd -- '/home/me/code/shop' && claude --resume 's1'", all.getValue("复制")["恢复命令"])
+        assertEquals("s1", all.getValue("复制")["session id"])
         // Unknown counts and fields read as nothing rather than inventing them.
         val sparse = rows(session.copy(launcher = null), SessionInfo(sessionId = "s1", compactions = 2))
         assertEquals("2 次", sparse.getValue("用量")["压缩"])
@@ -81,10 +82,10 @@ class ChatSessionInfoTest {
             capabilities = SessionCapabilities(read = true, send = true, terminal = true))
         val all = rows(codex, SessionInfo(sessionId = "c0de-opaque", version = "0.153.0"))
         assertEquals("0.153.0", all.getValue("运行")["Codex"])
-        assertEquals("cd -- '/srv/deploy' && codex resume '019a-thread'", all.getValue("拷贝")["恢复命令"])
+        assertEquals("cd -- '/srv/deploy' && codex resume '019a-thread'", all.getValue("复制")["恢复命令"])
         val runtime = Session(machineId = "m", sessionId = "session-1", agent = "dsh", agentLabelHint = "DSH", sourceKind = "runtime",
             capabilities = SessionCapabilities(read = true, send = true))
-        val copied = rows(runtime, SessionInfo(sessionId = "session-1")).getValue("拷贝")
+        val copied = rows(runtime, SessionInfo(sessionId = "session-1")).getValue("复制")
         assertFalse("恢复命令" in copied)
         assertTrue("session id" in copied)
     }
@@ -115,8 +116,8 @@ class ChatSessionInfoTest {
         assertEquals("Agent SDK", run(assistant.copy(runtime = "agentsdk"))["How it runs"])
         assertEquals("Fell back to CLI: Node.js 22+ not found",
             run(assistant.copy(runtime = "agentsdk", runtimeFallback = " Node.js 22+ not found "))["How it runs"])
-        // Its place: after the launcher, before the agent's version.
-        assertEquals(listOf("Model", "Launcher", "How it runs", "Claude Code"),
+        // Its place: after the launcher and answered-by model, before the agent's version.
+        assertEquals(listOf("Launcher", "Answered by", "How it runs", "Claude Code"),
             sessionInfoSections(res, assistant.copy(runtime = "agentsdk"), info, zone).first().rows.map { it.label }.take(4))
 
         val codex = Session(machineId = "m", sessionId = "s1", agent = "codex", codexRoute = "app_server")
@@ -130,13 +131,43 @@ class ChatSessionInfoTest {
         assertNull(run(codex.copy(codexRoute = null))["Connect"])
 
         val left = usage(Session(machineId = "m", sessionId = "s1", contextTokens = 172_000, contextWindow = 200_000))
-        assertEquals(listOf("Context", "Context remaining"), left.map { it.label }.take(2))
-        assertEquals("14% left", left[1].value)
-        assertEquals(ContextUsage(86, 172_000, 200_000), left[1].usage)
-        assertTrue(left[1].usage!!.warns)
-        assertEquals("172K / 200K", left[1].usage!!.detail)
+        assertEquals("Context 172K · 86%", left[0].label)
+        assertEquals("14% left", left[0].value)
+        assertEquals(ContextUsage(86, 172_000, 200_000), left[0].usage)
+        assertTrue(left[0].usage!!.warns)
+        assertEquals("172K / 200K", left[0].usage!!.detail)
         // A window the node does not know draws nothing.
         assertFalse(usage(Session(machineId = "m", sessionId = "s1", contextTokens = 48_000)).any { it.usage != null })
+    }
+
+    @Config(qualifiers = "en")
+    @Test fun sessionInfoShowsFullModelChainAndContextMeterFormat() {
+        val session = Session(
+            machineId = "m",
+            sessionId = "s1",
+            launcher = "work",
+            model = "passthrough/gw/claude-haiku-4-5-20251001",
+            requestedModel = "seed-ultrafast[1m]",
+            modelPick = WireModelPick(launcher = "work", model = "seed-ultrafast[1m]", channel = "team-gw"),
+            effort = "auto",
+            contextTokens = 31_800,
+            contextWindow = 500_000,
+        )
+        val info = SessionInfo(
+            sessionId = "s1",
+            launcher = "work",
+            model = "passthrough/gw/claude-haiku-4-5-20251001",
+            effort = "auto",
+            contextTokens = 31_800,
+        )
+        val run = rows(session, info).getValue("Run")
+        assertEquals("Seed Ultrafast (seed-ultrafast[1m])", run["Picked model"])
+        assertEquals("work · team-gw", run["Launcher"])
+        assertEquals("passthrough/gw/claude-haiku-4-5-20251001", run["Answered by"])
+        assertNull("auto effort is not displayed", run["Thinking effort"])
+        assertEquals("500K tokens", run["Context window"])
+        assertEquals("Context 31.8K", formatContextMeter(res, 31_800, null))
+        assertEquals("Context 31.8K · 6%", formatContextMeter(res, 31_800, 500_000))
     }
 
     /** iOS `ContextUsageTests`: the share, the warning from 80% used, and the short numbers. */
@@ -149,7 +180,7 @@ class ChatSessionInfoTest {
         assertNull(ContextUsage.of(48_000, null))
         assertNull(ContextUsage.of(0, 200_000))
         assertNull(ContextUsage.of(null, null))
-        assertEquals(listOf("172K", "1M", "1.3M", "800", "999", "999K", "1M", "1M", "2M"),
+        assertEquals(listOf("172K", "1M", "1.26M", "800", "999", "999K", "1M", "1M", "1.96M"),
             listOf<Long>(172_000, 1_000_000, 1_260_000, 800, 999, 999_499, 999_500, 999_600, 1_960_000).map(ContextUsage::short))
     }
 

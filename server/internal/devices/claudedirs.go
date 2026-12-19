@@ -30,13 +30,19 @@ func (m *Machine) blockedClaudeDirs(ctx context.Context) []string {
 	return out
 }
 
-// blockedClaudeDirsParam is node.configure's claude_dirs_blocked: never null, which the node reads as "leave the
-// patterns as they are", so lifting the last pattern would leave its directory blocked there.
+// blockedClaudeDirsParam is node.configure's claude_dirs_blocked: [] when none are blocked (clears the node's
+// patterns when lifting the last one), nil (null on the wire) when the store read failed (the node keeps its
+// persisted patterns).
 func (m *Machine) blockedClaudeDirsParam(ctx context.Context) []string {
-	if out := m.blockedClaudeDirs(ctx); out != nil {
-		return out
+	out, err := m.readBlockedClaudeDirs(ctx)
+	if err != nil {
+		m.d.logf("[%s] blocked claude dirs for the node: %v (the node keeps its blocked directories)", m.cfg.ID, err)
+		return nil
 	}
-	return []string{}
+	if out == nil {
+		return []string{}
+	}
+	return out
 }
 
 // readBlockedClaudeDirs is blockedClaudeDirs with the read error, for the writers that must not act on a list they
@@ -142,19 +148,21 @@ func (m *Machine) usageWindows() bool { return m.cfg.UsageWindows == nil || *m.c
 
 // configureNode hands the node its config directories, whether it lists botmux's sessions and whether its Claude starts
 // stream their replies (live_replies.go), before the first session list. Older nodes do not know node.configure; they keep looking in ~/.claude only.
-// hub is the hub's part (devices.connected: Codex settings, the sends it remembers; nil while it is not
-// connected: it is done again when it is), then, when own, the manager's own (Options.NodeCalls: the managed launchers
-// with their keys; not on a machine the hub says is another manager's now).
-func (m *Machine) configureNode(ctx context.Context, peer *rpc.Peer, hub *devicewire.ConnectedReply, own bool) {
+// hub carries the feature and settings snapshot from devices.connected and the owning manager's configuration.
+func (m *Machine) configureNode(ctx context.Context, peer *rpc.Peer, hub *devicewire.ConnectedReply, own bool) error {
 	dirs, configured := m.claudeDirsParams(ctx)
-	params := map[string]any{"machine_id": m.cfg.ID, "claude_dirs": dirs, "claude_config_dirs": configured,
+	params := map[string]any{"machine_id": m.cfg.ID, "manager_id": nil, "claude_dirs": dirs, "claude_config_dirs": configured,
 		"claude_dirs_blocked": m.blockedClaudeDirsParam(ctx), "agent_dirs_blocked": m.blockedAgentDirsParam(ctx),
-		"herdr_sessions_blocked": m.blockedHerdrSessionsParam(ctx),
-		"botmux":                 m.botmux(ctx), "claude_start_dir": m.cfg.ClaudeStartDir,
+		"herdr_sessions_blocked": m.blockedHerdrSessionsParam(ctx), "codex_dirs_blocked": m.blockedCodexDirsParam(ctx),
+		"botmux": m.botmux(ctx), "claude_start_dir": m.cfg.ClaudeStartDir,
 		"herdr_autostart": m.herdrAutostart(ctx), "herdr_autoinstall": m.cfg.HerdrAutoinstall, "claude_global_hooks": m.cfg.ClaudeGlobalHooks,
-		"usage_windows": m.usageWindows(), "claude_live_replies": m.liveReplies(ctx), "extra_path": m.extraPath()}
+		"usage_windows": m.usageWindows(), "claude_live_replies": m.liveReplies(ctx),
+		"live_replies": m.liveRepliesByEngine(ctx), "extra_path": m.extraPath()}
+	if own {
+		params["manager_id"] = m.d.opts.ManagerID
+	}
 	if m.d.config().PrivateNetwork {
-		params["private_network"] = true // office network mode: the node stops its tailcat endpoint (node/tailcat.go)
+		params["private_network"] = true // office network mode: the node stops its tailcat endpoint (node/netdiag/tailcat.go)
 	}
 	// The sessions it lists however quiet are the assistant's to say (its profile); before it said, the node keeps
 	// what it has.
@@ -176,7 +184,12 @@ func (m *Machine) configureNode(ctx context.Context, peer *rpc.Peer, hub *device
 	if _, ok := params["hub_features"]; !ok {
 		params["hub_features"] = []string{}
 	}
-	m.configureWithPersonaSessionFilter(ctx, peer, params)
+	return m.configureWithPersonaSessionFilter(ctx, peer, params)
+}
+
+// callAfterNodeConfigure sends the hub's retained echoes and the owning manager's launchers after configuration.
+// These calls have their own deadlines and leave live feature configuration free to proceed.
+func (m *Machine) callAfterNodeConfigure(ctx context.Context, peer *rpc.Peer, hub *devicewire.ConnectedReply, own bool) {
 	var calls []devicewire.NodeCall
 	if hub != nil {
 		calls = hub.Calls
@@ -189,14 +202,16 @@ func (m *Machine) configureNode(ctx context.Context, peer *rpc.Peer, hub *device
 		if len(p) == 0 {
 			p = json.RawMessage(`{}`)
 		}
-		err := peer.Call(ctx, c.Method, p, nil)
+		cctx, cancel := context.WithTimeout(ctx, initialNodeCallWait)
+		err := peer.Call(cctx, c.Method, p, nil)
 		if f := c.Fallback; err != nil && f != nil && strings.Contains(err.Error(), "unknown method") {
 			if len(f.Params) == 0 {
 				f.Params = json.RawMessage(`{}`)
 			}
-			err = peer.Call(ctx, f.Method, f.Params, nil)
+			err = peer.Call(cctx, f.Method, f.Params, nil)
 		}
-		if err != nil {
+		cancel()
+		if err != nil && ctx.Err() == nil {
 			m.d.logf("[%s] %s: %v", m.cfg.ID, c.Method, err)
 		}
 	}
@@ -276,7 +291,7 @@ func (m *Machine) setBlockedClaudeDirs(ctx context.Context, patterns []string) e
 	patterns = proto.CleanClaudeDirPatterns(patterns)
 	for _, p := range patterns {
 		if !proto.ValidClaudeDirPattern(p) {
-			return fmt.Errorf("%w %q: a path or glob starting with / or ~/", errBadPattern, p)
+			return fmt.Errorf("%w %q: a path or glob starting with / or ~/ (on Windows also a drive or share: C:\\…, \\\\server\\share\\…)", errBadPattern, p)
 		}
 	}
 	if err := m.storeBlockedClaudeDirs(ctx, patterns); err != nil {
@@ -323,7 +338,7 @@ func (m *Machine) reconfigureClaudeDirs(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	// botmux too: this can come between the connection and its own node.configure, and the session list that follows
-	// must not be the node's first word on it (an older hub's, node/hostbotmux.go useBotmux).
+	// must not be the node's first word on it (an older hub's, node/hostbotmux_bridge.go useBotmux).
 	dirs, configured := m.claudeDirsParams(ctx)
 	if err := m.call(ctx, "node.configure", map[string]any{"claude_dirs": dirs, "claude_config_dirs": configured,
 		"claude_dirs_blocked": m.blockedClaudeDirsParam(ctx), "agent_dirs_blocked": m.blockedAgentDirsParam(ctx),
@@ -333,11 +348,12 @@ func (m *Machine) reconfigureClaudeDirs(ctx context.Context) {
 		return
 	}
 	var list struct {
-		Sessions []proto.Session `json:"sessions"`
+		Sessions   []proto.Session `json:"sessions"`
+		Incomplete bool            `json:"incomplete"`
 	}
 	snapshot := new(sessionSnapshot)
 	if err := m.callWithSnapshot(ctx, "sessions.list", map[string]any{}, &list, snapshot); err == nil {
-		m.acceptSessionsList(snapshot, list.Sessions, true)
+		m.acceptSessionsListWithCompleteness(snapshot, list.Sessions, !list.Incomplete, true)
 	}
 }
 

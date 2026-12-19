@@ -5,5 +5,5 @@
   "err_bad_cookies": "读不懂要导入的 cookie",
   "err_no_cookies": "没有要导入的 cookie",
   "err_which_sites": "清除哪些网站？",
-  "err_outdated": "这台电脑上的 personad 太旧，还不会导入 cookie：重新部署它"
+  "err_outdated": "这台电脑上的 Persona 太旧，还不会导入 cookie：重新部署它"
 }

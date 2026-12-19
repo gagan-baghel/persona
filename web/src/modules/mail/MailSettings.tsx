@@ -2,7 +2,7 @@ import type { ModuleMailboxInboxSwitchProps } from "../../core/module-host";
 import type { MailSettingsProps } from "../../lib/mail";
 import { useEffect, useId, useRef, useState } from "react";
 import { currentAssistant, ownedAssistant, type ScopedAssistantClient } from "../../lib/scoped-assistant-api";
-import { useScopedAssistant } from "../../views/settings/integrations/useScopedAssistant";
+import { useScopedAssistant } from "../../lib/useScopedAssistant";
 import { clientIDError, EMPTY_MAIL_FORM, MAIL_KINDS, mailAccountLine, mailCodeGuide, mailErrors, mailProviderBadge, mailRequest, signsInOnPhone, type MailForm, type MicrosoftConfig } from "./account-form";
 import { mailSummary, type MailAccount } from "../../lib/agent-settings";
 import { t } from "../../i18n";
@@ -45,6 +45,15 @@ function MailAccounts({
   };
 
   const read = useRef(0);
+  const alive = useRef(true);
+  const deletingRef = useRef<string | null>(null);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      deletingRef.current = null;
+    };
+  }, []);
   const load = async () => {
     const n = ++read.current;
     try {
@@ -65,16 +74,23 @@ function MailAccounts({
   useEffect(() => onAccountsChange?.({ accounts, error }), [accounts, error, onAccountsChange]);
 
   const remove = async (a: MailAccount) => {
+    if (deletingRef.current) return;
+    deletingRef.current = a.id;
     setDeleting(a.id);
     try {
       await client.request(`/mail/accounts/${enc(a.id)}`, { method: "DELETE" });
+      if (!alive.current) return;
       toast(t("settings-connectors.mail_deleted", { email: a.email }), "ok");
       setConfirm(null);
       await load();
     } catch (e) {
+      if (!alive.current) return;
       toast(t("settings-connectors.delete_failed", { error: errorText(e) }), "error");
     } finally {
-      setDeleting(null);
+      if (alive.current && deletingRef.current === a.id) {
+        deletingRef.current = null;
+        setDeleting(null);
+      }
     }
   };
 
@@ -155,26 +171,41 @@ export function MailInboxSwitch({ manager, grouped }: ModuleMailboxInboxSwitchPr
   const { client } = useScopedAssistant(manager ? ownedAssistant(manager) : currentAssistant, "connector", "mail");
   const [mail, setMail] = useState<HubConnector | null>(null);
   const [busy, setBusy] = useState(false);
+  const epoch = useRef(0);
+  const busyRef = useRef(false);
   useEffect(() => {
-    let alive = true;
+    const gen = ++epoch.current;
+    busyRef.current = false;
+    setBusy(false);
     setMail(null);
     listConnectors(true, client).then(
-      (list) => alive && setMail(connectorOf(list, "mail", client.managerId) ?? null),
+      (list) => gen === epoch.current && setMail(connectorOf(list, "mail", client.managerId) ?? null),
       () => {}, // an older hub, or none to say: no switch
     );
-    return () => void (alive = false);
+    return () => {
+      epoch.current++;
+      busyRef.current = false;
+    };
   }, [client]);
   if (mail?.inbox == null) return null;
   const title = t("settings-hubconnector.to_inbox");
   const change = async (v: boolean) => {
+    if (busyRef.current) return;
+    const gen = epoch.current;
+    busyRef.current = true;
     setBusy(true);
     try {
       const c = await setConnector("mail", { inbox: v }, mail.manager, client);
+      if (gen !== epoch.current) return;
       setMail((current) => current === mail ? { ...mail, inbox: c.inbox ?? v } : current);
     } catch (e) {
+      if (gen !== epoch.current) return;
       toast(t("settings-connectors.mail_inbox_failed", { error: errorText(e) }), "error");
     } finally {
-      setBusy(false);
+      if (gen === epoch.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
   const row = (
@@ -187,7 +218,7 @@ export function MailInboxSwitch({ manager, grouped }: ModuleMailboxInboxSwitchPr
   return grouped ? <Group>{row}</Group> : row;
 }
 
-const fieldClass = "h-9 w-full rounded-control bg-field px-3 text-[13px] text-ink outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
+const fieldClass = "h-9 w-full rounded-control bg-field px-3 text-meta text-ink outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
 
 // "Add mail account" (iOS AddMailAccountView): Lark or any IMAP server with a password / app password; the hub logs in to IMAP and SMTP
 // before it saves, so a wrong password comes back as an error here and nothing is stored.
@@ -200,15 +231,25 @@ function AddMail({ open, onClose, onAdded, client }: { client: ScopedAssistantCl
   // false: this hub has no Google OAuth client, so Gmail goes in with an app password. An older hub (no such route)
   // or a failed read: as before, Gmail on the phone.
   const [googleSignIn, setGoogleSignIn] = useState(true);
+  const epoch = useRef(0);
+  const busyRef = useRef(false);
   useEffect(() => {
+    const gen = ++epoch.current;
+    busyRef.current = false;
+    setBusy(false);
     if (open) {
       setF(EMPTY_MAIL_FORM);
       setTried(false);
       setError("");
+      setGoogleSignIn(true);
       client.request<{ configured: boolean }>("/mail/oauth/google/config")
-        .then((r) => setGoogleSignIn(r.configured !== false))
-        .catch(() => setGoogleSignIn(true));
+        .then((r) => { if (gen === epoch.current) setGoogleSignIn(r.configured !== false); })
+        .catch(() => { if (gen === epoch.current) setGoogleSignIn(true); });
     }
+    return () => {
+      epoch.current++;
+      busyRef.current = false;
+    };
   }, [client, open]);
 
   const gmailAppPassword = f.kind === "gmail" && !googleSignIn;
@@ -219,23 +260,31 @@ function AddMail({ open, onClose, onAdded, client }: { client: ScopedAssistantCl
   const set = (k: keyof MailForm) => (e: React.ChangeEvent<HTMLInputElement>) => setF((x) => ({ ...x, [k]: e.target.value }));
 
   const save = async () => {
+    if (busyRef.current) return;
     setTried(true);
     if (!req || Object.keys(errors).length) return;
+    const gen = epoch.current;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       await client.request("/mail/accounts", { method: "POST", json: req });
+      if (gen !== epoch.current) return;
       onAdded(req.email);
     } catch (e) {
+      if (gen !== epoch.current) return;
       setError(errorText(e));
     } finally {
-      setBusy(false);
+      if (gen === epoch.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
 
   const field = (k: keyof MailForm, label: string, opts: { placeholder?: string; type?: string; mono?: boolean; auto?: string } = {}) => (
     <label className="block min-w-0">
-      <span className="mb-1 block text-[12px] font-medium text-ink-2">{label}</span>
+      <span className="mb-1 block text-label font-medium text-ink-2">{label}</span>
       <input
         value={f[k]}
         onChange={set(k)}
@@ -248,7 +297,7 @@ function AddMail({ open, onClose, onAdded, client }: { client: ScopedAssistantCl
         aria-describedby={shown[k] ? `${errorId}-${k}` : undefined}
         className={cx(fieldClass, opts.mono && "font-mono", shown[k] ? "shadow-[inset_0_0_0_1px_var(--red)]" : "shadow-inset-field")}
       />
-      {shown[k] && <span id={`${errorId}-${k}`} className="mt-1 block text-[11px] text-red">{shown[k]}</span>}
+      {shown[k] && <span id={`${errorId}-${k}`} className="mt-1 block text-submeta text-red">{shown[k]}</span>}
     </label>
   );
 
@@ -291,7 +340,7 @@ function AddMail({ open, onClose, onAdded, client }: { client: ScopedAssistantCl
           ))}
         </div>
 
-        <p data-initial-sync-scope="mail" className="rounded-control bg-inset px-3 py-2.5 text-xs leading-relaxed text-ink-2 shadow-hairline">
+        <p data-initial-sync-scope="mail" className="rounded-control bg-inset px-3 py-2.5 text-meta leading-relaxed text-ink-2 shadow-hairline">
           {t("settings-connectors.mail_initial_sync")}
         </p>
 
@@ -314,31 +363,31 @@ function AddMail({ open, onClose, onAdded, client }: { client: ScopedAssistantCl
             {field("email", gmailAppPassword ? t("settings-connectors.gmail_address") : t("settings-connectors.email"), { placeholder: "me@example.com", type: "email", auto: "email" })}
             {field("password", t(f.kind === "feishu" ? "settings-connectors.password_lark" : gmailAppPassword ? "settings-connectors.gmail_app_password" : "settings-connectors.password"), { type: "password", auto: "new-password" })}
             {guide ? (
-              <div className="flex flex-col items-start gap-1.5 text-[11.5px] leading-relaxed text-ink-3">
+              <div className="flex flex-col items-start gap-1.5 text-submeta leading-relaxed text-ink-3">
                 <p>{t(guide.provider === "qq" ? "settings-connectors.qq_code_steps" : "settings-connectors.netease_code_steps")}</p>
                 <a href={guide.webMail} target="_blank" rel="noopener noreferrer" className="whitespace-nowrap font-medium text-accent-ink hover:underline">
                   {t(guide.provider === "qq" ? "settings-connectors.qq_open_web" : "settings-connectors.netease_open_web")}
                 </a>
               </div>
             ) : (
-              <p className="text-[11.5px] leading-relaxed text-ink-3">
+              <p className="text-submeta leading-relaxed text-ink-3">
                 {t(f.kind === "feishu" ? "settings-connectors.lark_hint" : gmailAppPassword ? "settings-connectors.gmail_app_password_hint" : "settings-connectors.imap_hint")}
               </p>
             )}
             {f.kind === "imap" && (
               <fieldset className="flex flex-col gap-3 rounded-[10px] bg-inset p-3 shadow-hairline">
                 <legend className="sr-only">{t("settings-connectors.servers")}</legend>
-                <p className="text-[12px] font-medium text-ink-2">{t("settings-connectors.servers_optional")}</p>
+                <p className="text-label font-medium text-ink-2">{t("settings-connectors.servers_optional")}</p>
                 <div className="grid grid-cols-[1fr_88px] gap-2">
                   {field("imapHost", t("settings-connectors.imap_server"), { placeholder: "imap.example.com", mono: true })}
                   {field("imapPort", t("settings-connectors.port"), { placeholder: "993", mono: true })}
                   {field("smtpHost", t("settings-connectors.smtp_server"), { placeholder: "smtp.example.com", mono: true })}
                   {field("smtpPort", t("settings-connectors.port"), { placeholder: "465", mono: true })}
                 </div>
-                <p className="text-[11px] text-ink-3">{t("settings-connectors.smtp_tls")}</p>
+                <p className="text-submeta text-ink-3">{t("settings-connectors.smtp_tls")}</p>
               </fieldset>
             )}
-            {error && <p className="rounded-[8px] bg-red-tint px-2.5 py-1.5 text-[12px] break-words text-red">{t("settings-connectors.add_failed", { error })}</p>}
+            {error && <p className="rounded-[8px] bg-red-tint px-2.5 py-1.5 text-meta break-words text-red">{t("settings-connectors.add_failed", { error })}</p>}
             <button type="submit" hidden />
           </form>
         )}
@@ -352,7 +401,7 @@ function Note({ title, body }: { title: string; body: string }) {
   return (
     <div className="flex gap-3 rounded-[10px] bg-inset px-3.5 py-3 shadow-hairline">
       <Icon name="info" size={15} className="mt-0.5 shrink-0 text-ink-3" />
-      <div className="text-[12.5px] leading-relaxed text-ink-2">
+      <div className="text-meta leading-relaxed text-ink-2">
         <p className="font-medium text-ink">{title}</p>
         <p className="mt-1">{body}</p>
       </div>
@@ -368,6 +417,7 @@ const OUTLOOK_STEPS = [1, 2, 3, 4, 5, 6].map((n) => `settings-connectors.outlook
  * register and the field. The sign-in itself stays on the phone.
  */
 export function OutlookClient({ client }: { client?: ScopedAssistantClient } = {}) {
+  const clientKey = client?.key ?? "";
   const request = client?.request ?? api;
   const [config, setConfig] = useState<MicrosoftConfig | null>(null);
   const [failed, setFailed] = useState("");
@@ -377,29 +427,62 @@ export function OutlookClient({ client }: { client?: ScopedAssistantClient } = {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const problemId = useId();
+  const epoch = useRef(0);
+  const busyRef = useRef(false);
   useEffect(() => {
-    request<MicrosoftConfig>("/mail/oauth/microsoft/config").then(setConfig, (e) => setFailed(errorText(e)));
-  }, [request]);
+    const gen = ++epoch.current;
+    busyRef.current = false;
+    setConfig(null);
+    setFailed("");
+    setEditing(false);
+    setId("");
+    setTried(false);
+    setBusy(false);
+    setError("");
+    request<MicrosoftConfig>("/mail/oauth/microsoft/config").then(
+      (c) => {
+        if (gen !== epoch.current) return;
+        setConfig(c);
+        setFailed("");
+      },
+      (e) => {
+        if (gen !== epoch.current) return;
+        setFailed(errorText(e));
+      },
+    );
+    return () => {
+      epoch.current++;
+      busyRef.current = false;
+    };
+  }, [clientKey, request]);
 
   const problem = tried ? clientIDError(id) : "";
   const save = async () => {
+    if (busyRef.current) return;
     setTried(true);
     if (clientIDError(id)) return;
+    const gen = epoch.current;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       const c = await request<MicrosoftConfig>("/mail/oauth/microsoft/config", { method: "PUT", json: { client_id: id.trim() } });
+      if (gen !== epoch.current) return;
       setConfig(c);
       setEditing(false);
       toast(t("settings-connectors.client_id_saved"), "ok");
     } catch (e) {
+      if (gen !== epoch.current) return;
       setError(t("settings-connectors.client_id_save_failed", { error: errorText(e) }));
     } finally {
-      setBusy(false);
+      if (gen === epoch.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
 
-  if (failed) return <p className="rounded-[8px] bg-red-tint px-2.5 py-1.5 text-[12px] break-words text-red">{t("settings-connectors.outlook_config_failed", { error: failed })}</p>;
+  if (failed) return <p className="rounded-[8px] bg-red-tint px-2.5 py-1.5 text-meta break-words text-red">{t("settings-connectors.outlook_config_failed", { error: failed })}</p>;
   if (!config) return <div className="flex justify-center py-2"><Spinner /></div>;
   if (config.configured && !editing) {
     const source = config.source === "config" ? t("settings-connectors.outlook_source_config") : config.source === "app" ? t("settings-connectors.outlook_source_app") : "";
@@ -407,11 +490,11 @@ export function OutlookClient({ client }: { client?: ScopedAssistantClient } = {
       <div className="flex items-center gap-3 rounded-[10px] bg-inset px-3.5 py-2.5 shadow-hairline">
         <Icon name="check" size={14} stroke={2.4} className="shrink-0 text-green" />
         <div className="min-w-0 flex-1">
-          <p className="text-[12.5px] leading-snug text-ink">{t("settings-connectors.outlook_ready")}</p>
-          <p className="mt-0.5 truncate font-mono text-[11px] text-ink-3" title={config.client_id}>
+          <p className="text-meta leading-snug text-ink">{t("settings-connectors.outlook_ready")}</p>
+          <p className="mt-0.5 truncate font-mono text-submeta text-ink-3" title={config.client_id}>
             {config.client_id}
           </p>
-          {source && <p className="mt-0.5 truncate text-[11px] text-ink-3">{source}</p>}
+          {source && <p className="mt-0.5 truncate text-submeta text-ink-3">{source}</p>}
         </div>
         <Button tone="quiet" onClick={() => (setId(config.client_id ?? ""), setTried(false), setError(""), setEditing(true))}>
           {t("settings-connectors.outlook_change")}
@@ -428,21 +511,21 @@ export function OutlookClient({ client }: { client?: ScopedAssistantClient } = {
       }}
     >
       <div>
-        <p className="text-[12px] font-medium text-ink-2">{t("settings-connectors.outlook_register_title")}</p>
-        <p className="mt-1 text-[11.5px] leading-relaxed text-ink-3">{t("settings-connectors.outlook_register_intro")}</p>
-        <ol className="mt-1 list-decimal pl-5 text-[11.5px] leading-relaxed text-ink-3">
+        <p className="text-label font-medium text-ink-2">{t("settings-connectors.outlook_register_title")}</p>
+        <p className="mt-1 text-submeta leading-relaxed text-ink-3">{t("settings-connectors.outlook_register_intro")}</p>
+        <ol className="mt-1 list-decimal pl-5 text-submeta leading-relaxed text-ink-3">
           {OUTLOOK_STEPS.map((k) => <li key={k}>{t(k)}</li>)}
         </ol>
       </div>
       <div className="min-w-0">
-        <span className="mb-1 block text-[12px] font-medium text-ink-2">{t("settings-connectors.redirect_uri")}</span>
+        <span className="mb-1 block text-label font-medium text-ink-2">{t("settings-connectors.redirect_uri")}</span>
         <div className="flex items-center gap-1">
-          <code className="h-9 min-w-0 flex-1 truncate rounded-control bg-field px-3 font-mono text-[12.5px] leading-9 text-ink shadow-inset-field select-all">{config.redirect_uri}</code>
+          <code className="h-9 min-w-0 flex-1 truncate rounded-control bg-field px-3 font-mono text-meta leading-9 text-ink shadow-inset-field select-all">{config.redirect_uri}</code>
           <IconButton icon="copy" label={t("settings-connectors.copy_redirect")} onClick={() => void copyText(config.redirect_uri)} />
         </div>
       </div>
       <label className="block min-w-0">
-        <span className="mb-1 block text-[12px] font-medium text-ink-2">{t("settings-connectors.client_id")}</span>
+        <span className="mb-1 block text-label font-medium text-ink-2">{t("settings-connectors.client_id")}</span>
         <input
           value={id}
           onChange={(e) => setId(e.target.value)}
@@ -454,9 +537,9 @@ export function OutlookClient({ client }: { client?: ScopedAssistantClient } = {
           aria-describedby={problem ? problemId : undefined}
           className={cx(fieldClass, "font-mono", problem ? "shadow-[inset_0_0_0_1px_var(--red)]" : "shadow-inset-field")}
         />
-        {problem && <span id={problemId} className="mt-1 block text-[11px] text-red">{problem}</span>}
+        {problem && <span id={problemId} className="mt-1 block text-submeta text-red">{problem}</span>}
       </label>
-      {error && <p className="rounded-[8px] bg-red-tint px-2.5 py-1.5 text-[12px] break-words text-red">{error}</p>}
+      {error && <p className="rounded-[8px] bg-red-tint px-2.5 py-1.5 text-meta break-words text-red">{error}</p>}
       <div className="flex justify-end gap-2">
         {config.configured && (
           <Button tone="quiet" disabled={busy} onClick={() => setEditing(false)}>

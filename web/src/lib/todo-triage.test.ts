@@ -2,8 +2,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Interaction, Session } from "./types";
 import { acceptedAtRest, makeSessionLookup, shownStatus, todoRank, todoStatus, todoStatusLabel, type Todo } from "./todos";
+import { stateName } from "./state-labels";
 import { checkCount, checklist, decisionDismissed, reviewBadge, type Supervision } from "./supervision";
-import { finishedAt, FOLDED_SECTIONS, lastActivity, relatedKeys, sectionStartsFolded, SHELVE_AFTER_MS, supersededFailedStarts, todoBucket, TRIAGE_SECTIONS, triage, triageTodos, waitingForMerge } from "./todo-triage";
+import { countsAsOpen, finishedAt, FOLDED_SECTIONS, lastActivity, ownerNeeds, relatedKeys, sectionStartsFolded, SHELVE_AFTER_MS, supersededFailedStarts, supersededFailedStartTargets, todoBucket, TRIAGE_SECTIONS, triage, triageTodos, waitingForMerge, workIdentityKeys } from "./todo-triage";
 import { seenCanFile } from "./todo-details";
 import { resetRestoredCache, restoreTodo } from "./todo-restore";
 
@@ -186,7 +187,7 @@ describe("triage (docs/assistant/todo-status-sop.md, decision table)", () => {
     expect(at(td)).toMatchObject({ section: "waiting", rule: "owner_decides" });
     expect(acceptedAtRest(td, status)).toBe(false);
     expect(shownStatus(td, status)).toBe("needs_you");
-    expect(todoStatusLabel(td, status)).toBe("待处理");
+    expect(todoStatusLabel(td, status)).toBe(stateName("needs_you"));
     expect(todoRank(td, status)).toBe(0);
   });
 
@@ -265,15 +266,20 @@ describe("triage (docs/assistant/todo-status-sop.md, decision table)", () => {
     expect(seenCanFile(row)).toBe(want);
   });
 
-  it("a finished turn seen since it last moved is Done, unless its PR is open", () => {
+  it("a finished turn seen since it last moved waits in Check and close, unless its PR is open", () => {
     // the unseen session last moved an hour ago
-    expect(at(todo("t", { agents: [agent("unseen")], seen_at: hoursAgo(0.5) }))).toMatchObject({ section: "done", rule: "seen" });
+    expect(at(todo("t", { agents: [agent("unseen")], seen_at: hoursAgo(0.5) }))).toMatchObject({ section: "check", rule: "seen" });
     expect(at(todo("t", { agents: [agent("unseen")], seen_at: hoursAgo(2) }))).toMatchObject({ section: "just_done", rule: "finished_unseen" });
     const url = "https://example.com/pull/1";
     expect(at(todo("t", { agents: [agent("unseen")], seen_at: hoursAgo(0.5), pr_url: url, stage: "review", pr_status: { url, state: "open", draft: false, review: "pending", checks: "none", conflicts: false, checked_at: new Date(NOW).toISOString() } }))).toMatchObject({ section: "parked", rule: "pr_open" });
-    // seen, it is no longer open work: every count reads it the same way
-    expect(todoBucket(todo("t", { agents: [agent("unseen")], seen_at: hoursAgo(0.5) }), lookup, NOW)).toBe("closed");
+    // seen, nobody closed it: still open work, and every count reads it the same way (#19378)
+    const seen = todo("t", { agents: [agent("unseen")], seen_at: hoursAgo(0.5) });
+    expect(todoBucket(seen, lookup, NOW)).toBe("open");
+    expect(countsAsOpen(seen, at(seen))).toBe(true);
     expect(todoBucket(todo("t", { agents: [agent("unseen")] }), lookup, NOW)).toBe("open");
+    // 48 hours without a move: shelved, as any task
+    expect(triage(seen, lookup, NOW + SHELVE_AFTER_MS)).toMatchObject({ section: "shelved", rule: "stale" });
+    expect(todoBucket(seen, lookup, NOW + SHELVE_AFTER_MS)).toBe("shelved");
   });
 
   it("legacy PR hints do not claim waiting for merge without fresh PR facts", () => {
@@ -392,7 +398,7 @@ describe("triageTodos", () => {
   });
 
   it("lists the unfinished sections open above Just finished, Shelved and Done folded with Done last (#5707)", () => {
-    expect(TRIAGE_SECTIONS).toEqual(["waiting", "working", "parked", "other", "just_done", "shelved", "done", "cancelled"]);
+    expect(TRIAGE_SECTIONS).toEqual(["waiting", "working", "parked", "other", "just_done", "check", "shelved", "done", "cancelled"]);
     expect([...FOLDED_SECTIONS]).toEqual(["shelved", "done", "cancelled"]);
     expect(sectionStartsFolded("done", [{ last: NOW - 3600_000, lead: {} }], NOW)).toBe(false);
     expect(sectionStartsFolded("done", [{ last: NOW - 25 * 3600_000, lead: {} }], NOW)).toBe(true);
@@ -410,7 +416,7 @@ describe("triageTodos", () => {
     expect(sectionStartsFolded("done", [{ last: NOW - 3600_000, lead: { done_at: hoursAgo(1), done_by: "review" } }], NOW)).toBe(true);
   });
 
-  it("unfinished to-dos lead a row and come before Just finished; seen ones are Done", () => {
+  it("unfinished to-dos lead a row and come before Just finished; seen ones wait in Check and close", () => {
     const look = makeSessionLookup([session("unseen", "unread"), session("unseen2", "unread"), session("idle", "idle", 2)]);
     const list = [
       todo("fix", { title: "Fix #512 crash on launch", agents: [agent("unseen")] }),
@@ -422,8 +428,9 @@ describe("triageTodos", () => {
     const r = triageTodos(list, look, NOW);
     expect(r.sections.other.map((g) => g.members.map((m) => m.id))).toEqual([["test", "fix"]]);
     expect(r.sections.just_done).toHaveLength(0);
-    expect(r.sections.done.map((g) => g.lead.id)).toEqual(["speed", "logs", "notes"]);
-    expect([r.open, r.shelved, r.finished]).toEqual([2, 0, 3]);
+    expect(r.sections.check.map((g) => g.lead.id)).toEqual(["speed"]);
+    expect(r.sections.done.map((g) => g.lead.id)).toEqual(["logs", "notes"]);
+    expect([r.open, r.shelved, r.finished]).toEqual([3, 0, 2]);
   });
 
   it("counts cancelled separately from open and finished", () => {
@@ -530,6 +537,140 @@ describe("triageTodos", () => {
 
   it("related keys ignore case, spaces, punctuation and a PR link's trailing slash", () => {
     expect(relatedKeys(todo("a", { title: "Fix: the  Widget!", pr_url: "https://Example.com/pull/3/" }))).toEqual(["pr:https://example.com/pull/3", "title:fixthewidget"]);
+  });
+});
+
+describe("superseded failed starts aligned with server projection (#21809)", () => {
+  const lookup = makeSessionLookup([session("run", "working"), session("idle", "idle", 2)]);
+
+  it("extracts workIdentityKeys from pr_url, issue ref, and normalized title (>= 6 code points) while omitting plan_id", () => {
+    const td = todo("a", {
+      title: "Fix #412 login timeout!",
+      pr_url: "https://Example.com/org/repo/pull/99/",
+      plan_id: "plan-shared",
+    });
+    expect(workIdentityKeys(td)).toEqual([
+      "pr:https://example.com/org/repo/pull/99",
+      "issue:412",
+      "title:fix412logintimeout",
+    ]);
+    expect(relatedKeys(td)).toContain("plan:plan-shared");
+    // Short titles (< 6 code points after stripping punctuation/spaces) omit title: key.
+    expect(workIdentityKeys(todo("short", { title: "Do it!", plan_id: "p1" }))).toEqual([]);
+    expect(workIdentityKeys(todo("six", { title: "Test it!", plan_id: "p1" }))).toEqual(["title:testit"]);
+  });
+
+  it.each([
+    [
+      "matching PR URL",
+      todo("failed-pr", { title: "Initial PR run", pr_url: "https://Example.com/org/repo/pull/77/", plan_id: "batch-1", start_error: "machine offline", done_at: hoursAgo(1) }),
+      todo("active-pr", { title: "Retry PR run", pr_url: "https://example.com/org/repo/pull/77", agents: [agent("run")] }),
+    ],
+    [
+      "matching issue number",
+      todo("failed-issue", { title: "Investigate #412 failure", plan_id: "batch-1", start_error: "machine offline", done_at: hoursAgo(1) }),
+      todo("active-issue", { title: "Fix #412 properly", agents: [agent("run")] }),
+    ],
+    [
+      "matching normalized title",
+      todo("failed-title", { title: "Migrate billing webhook!", plan_id: "batch-1", start_error: "machine offline", done_at: hoursAgo(1) }),
+      todo("active-title", { title: "migrate billing webhook", agents: [agent("run")] }),
+    ],
+  ])("supersedes a failed start immediately when an active replacement matches by %s", (_kind, failed, active) => {
+    const unrelatedFailed = todo("sibling-failed", {
+      title: "Unrelated sibling in same batch",
+      plan_id: "batch-1",
+      start_error: "machine offline",
+      done_at: hoursAgo(1),
+    });
+    const list = [failed, active, unrelatedFailed];
+
+    const targets = supersededFailedStartTargets(list, NOW);
+    expect(targets.get(failed.id)).toEqual({ id: active.id, title: active.title });
+    expect(targets.has(unrelatedFailed.id)).toBe(false);
+    expect([...supersededFailedStarts(list, NOW)]).toEqual([failed.id]);
+
+    const res = triageTodos(list, lookup, NOW);
+    expect(res.sections.working.map((g) => g.lead.id)).toEqual([active.id]);
+    expect(res.sections.done.map((g) => g.lead.id)).toEqual([failed.id]);
+    expect(res.sections.done[0]!.triage.get(failed.id)?.rule).toBe("superseded");
+    expect(res.sections.waiting.map((g) => g.lead.id)).toEqual([unrelatedFailed.id]);
+    // Open count = active + unrelatedFailed; badge = unrelatedFailed only.
+    expect(res.open).toBe(2);
+    expect(res.finished).toBe(1);
+    const needs = ownerNeeds(list, lookup, NOW);
+    expect(needs.has(failed.id)).toBe(false);
+    expect(needs.get(unrelatedFailed.id)).toBe("failed_start");
+  });
+
+  it("never lets an active sibling in the same plan_id mask an unrelated failed start", () => {
+    const activeSibling = todo("sib-ok", { title: "Build frontend bundle", plan_id: "multi-plan", agents: [agent("run")] });
+    const failedSibling = todo("sib-fail", { title: "Run database migration", plan_id: "multi-plan", start_error: "launcher missing", done_at: hoursAgo(1) });
+    const list = [activeSibling, failedSibling];
+    expect(supersededFailedStartTargets(list, NOW).size).toBe(0);
+    const res = triageTodos(list, lookup, NOW);
+    expect(res.sections.working.map((g) => g.lead.id)).toEqual(["sib-ok"]);
+    expect(res.sections.waiting.map((g) => g.lead.id)).toEqual(["sib-fail"]);
+    expect(ownerNeeds(list, lookup, NOW).get("sib-fail")).toBe("failed_start");
+  });
+
+  it("handles canonical start_failed without done_at without merging superseded and waiting rows", () => {
+    const active = todo("active", { title: "Fix #808 parser crash", agents: [agent("run")] });
+    const superseded = todo("sup-no-done", { title: "#808 parser crash", plan_id: "batch-2", start_error: "rpc timeout", done_at: null });
+    const waiting = todo("wait-no-done", { title: "Unrelated cleanup", plan_id: "batch-2", start_error: "rpc timeout", done_at: null });
+    const list = [active, superseded, waiting];
+    const res = triageTodos(list, lookup, NOW);
+    expect(res.sections.working.map((g) => g.members.map((m) => m.id))).toEqual([["active"]]);
+    expect(res.sections.done.map((g) => g.members.map((m) => m.id))).toEqual([["sup-no-done"]]);
+    expect(res.sections.waiting.map((g) => g.members.map((m) => m.id))).toEqual([["wait-no-done"]]);
+    expect(res.open).toBe(2);
+    expect(countsAsOpen(superseded, res.sections.done[0]!.triage.get("sup-no-done")!)).toBe(false);
+  });
+
+  it("never lets cancelled to-dos, other failed starts, or open concerns supersede a failed start", () => {
+    const failed = todo("f1", { title: "Fix #901 sync bug", start_error: "offline", done_at: hoursAgo(2) });
+    const cancelledByDoneBy = todo("c1", { title: "Fix #901 sync bug", done_at: hoursAgo(1), done_by: "cancelled" });
+    const cancelledByAt = todo("c2", { title: "Fix #901 sync bug", cancelled_at: hoursAgo(1) });
+    const cancelledByView = todo("c3", { title: "Fix #901 sync bug", view: { phase: "done", section: "done", reason: "canceled", rank: 9 } });
+    const otherFailed = todo("f2", { title: "Fix #901 sync bug", start_error: "timeout", done_at: hoursAgo(1) });
+    const openConcern = todo("concern-open", { title: "Fix #901 sync bug", kind: "concern" });
+
+    expect(supersededFailedStartTargets([failed, cancelledByDoneBy, cancelledByAt, cancelledByView, otherFailed, openConcern], NOW).size).toBe(0);
+
+    // A cancelled failed start is itself never marked superseded.
+    const cancelledFailed = todo("f-cancel", { title: "Fix #901 sync bug", start_error: "offline", done_at: hoursAgo(2), done_by: "cancelled" });
+    const active = todo("active", { title: "Fix #901 sync bug", agents: [agent("run")] });
+    expect(supersededFailedStartTargets([cancelledFailed, active], NOW).size).toBe(0);
+
+    // A closed concern CAN supersede.
+    const closedConcern = todo("concern-closed", { title: "Fix #901 sync bug", kind: "concern", done_at: hoursAgo(1) });
+    expect(supersededFailedStartTargets([failed, closedConcern], NOW).get("f1")).toEqual({ id: "concern-closed", title: closedConcern.title });
+  });
+
+  it("excludes active someday deferrals until their defer window expires", () => {
+    const failed = todo("f-someday", { title: "Upgrade build toolchain", start_error: "offline", done_at: hoursAgo(2) });
+    const deferred = todo("someday-later", { title: "Upgrade build toolchain", someday_until: new Date(NOW + 3600_000).toISOString() });
+    const viewSomeday = todo("someday-view", { title: "Upgrade build toolchain", view: { phase: "someday", section: "someday", reason: "deferred", rank: 6 } });
+
+    expect(supersededFailedStartTargets([failed, deferred], NOW).size).toBe(0);
+    expect(supersededFailedStartTargets([failed, viewSomeday], NOW).size).toBe(0);
+    // Once now reaches someday_until, the replacement is active and supersedes.
+    expect(supersededFailedStartTargets([failed, deferred], NOW + 3600_000).get("f-someday")).toEqual({ id: deferred.id, title: deferred.title });
+  });
+
+  it("picks the best covering replacement deterministically (newer updated_at > finished over open > smaller id)", () => {
+    const failed = todo("f-tie", { title: "Ship #777 telemetry", start_error: "offline", done_at: hoursAgo(5) });
+    const older = todo("a-older", { title: "Ship #777 telemetry", updated_at: hoursAgo(3), done_at: hoursAgo(3) });
+    const newerOpen = todo("b-open", { title: "Ship #777 telemetry", updated_at: hoursAgo(1) });
+    const newerDone = todo("c-done", { title: "Ship #777 telemetry", updated_at: hoursAgo(1), done_at: hoursAgo(1) });
+
+    // Newer beats older.
+    expect(supersededFailedStartTargets([failed, older, newerOpen], NOW).get("f-tie")?.id).toBe("b-open");
+    // On equal updated_at, finished beats open.
+    expect(supersededFailedStartTargets([failed, newerOpen, newerDone], NOW).get("f-tie")?.id).toBe("c-done");
+    // On equal updated_at and same completion state, smaller id wins.
+    const twinDone = todo("a-done", { title: "Ship #777 telemetry", updated_at: hoursAgo(1), done_at: hoursAgo(1) });
+    expect(supersededFailedStartTargets([failed, newerDone, twinDone], NOW).get("f-tie")?.id).toBe("a-done");
   });
 });
 

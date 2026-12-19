@@ -29,11 +29,12 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import ProxyHandler, Request, build_opener
+import mock_process
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SCHEMA = "todo-view.schema.json"
-DOC = json.loads((ROOT / "schema" / "wire" / SCHEMA).read_text())
+DOC = json.loads((ROOT / "schema" / "wire" / SCHEMA).read_text(encoding="utf-8"))
 TODOS_JS = ROOT / "docs" / "design" / "prototypes" / "todos" / "data" / "todos.js"
 OPENER = build_opener(ProxyHandler({}))  # loopback, never through a proxy the shell names
 
@@ -76,12 +77,7 @@ class Hub:
         return self.log.read().decode(errors="replace")[-2000:]
 
     def stop(self):
-        self.process.terminate()
-        try:
-            self.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait(timeout=5)
+        mock_process.stop(self.process)
         self.log.close()
 
     def call(self, path, method="GET", body=None, headers=None):
@@ -191,7 +187,7 @@ def prototype():
               'process.stdout.write(JSON.stringify({expected: D.expected, todos: D.todos.map((t) =>'
               '({id: t.id, section: t.section, project: t.project, title: t.title}))}));')
     out = subprocess.run([shutil.which("node"), "-e", script, str(TODOS_JS)], capture_output=True, text=True,
-                         timeout=60, check=True)
+                         encoding="utf-8", timeout=60, check=True)
     return json.loads(out.stdout)
 
 

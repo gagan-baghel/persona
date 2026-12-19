@@ -5,25 +5,32 @@ package hubcli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/nwverse/persona/server/internal/clitext"
 	"github.com/nwverse/persona/server/internal/hub"
+	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
+	"github.com/nwverse/persona/server/internal/upgrade"
 )
 
 // Usage is the hub's commands, as `personad hub …` (clitext.Named puts the program's name in).
 const Usage = `  personad hub [run]        run the hub (config ~/.persona/hub.json); behind its edge on Linux and macOS, which
                            holds the ports and switches to a new binary with no restart (docs/operations/hub-restart.md "Blue-green switching")
-  personad hub switch [--binary <path>] [--prev <path>] [--timeout 8m] [--hub-only] | --status
+  personad hub switch [--binary <path>] [--prev <path>] [--timeout 8m] [--hub-only] | --to <slot> [--timeout 8m] [--hub-only] | --hold | --unhold | --status
                            have the running edge start <path> (default: the program the hub runs now, personad or
-                           persona-hub) and switch to it once it is up, waiting at most --timeout; --status only says what
-                           serves now; exit 0 switched, 1 it did not (the hub serves on), 3 no edge here (restart the service instead)
+                           persona-hub) and switch to it once it is up, waiting at most --timeout; in external-slots mode,
+                           --to <slot> activates a registered standby slot, --hold queues new connections ahead of stopping
+                           the old container, and --unhold resumes routing; --status only says what serves now; exit 0
+                           switched, 1 it did not (the hub serves on), 3 no edge here (restart the service instead)
                            --hub-only skips requesting an idle reload of this hub's resident node
   personad hub setup [--yes] [--listen :18660] [--tls :18662] [--outside] [--no-service | --manager-service] [--json]
                     [--lang en|zh-Hans|ja]
@@ -49,7 +56,11 @@ const Usage = `  personad hub [run]        run the hub (config ~/.persona/hub.js
                            show it, or set it in hub.json (taken at the hub's next start: personad hub switch)
   personad hub manager-code a one-time code that binds the built-in manager's own service to this hub
                            (service mode; persona-manager join --builtin, docs/assistant/managers.md)
-  personad hub assistant-token  print a new bus token for an assistant run elsewhere (hub.json assistant.external)`
+  personad hub assistant-token  print a new bus token for an assistant run elsewhere (hub.json assistant.external)
+  personad hub component-token <id> [name]
+                           issue or rotate a component bus token and print it
+  personad hub carrier-token [id] [name]
+                           issue or rotate a carrier bus token and print it (default ID: carrier)`
 
 // Word is how the hub's commands are typed after the program's name in what they print: "hub " for personad
 // (`personad hub run`), "" for persona-hub (`persona-hub run`), which sets it.
@@ -59,6 +70,10 @@ var Word = "hub "
 // own, written with its name (so what it says about personad stays personad). Empty: the hub's commands as
 // `personad hub …`, with the program's name in (helpText).
 var Help string
+
+func init() {
+	hub.RegisterLiveNodeModuleFeature("module.engines-extra")
+}
 
 func helpText() string {
 	if Help != "" {
@@ -88,18 +103,81 @@ func Hub(ctx context.Context, build update.Build, args []string) error {
 			return clitext.UsageError("usage: " + clitext.CommandName() + " " + Word + "[run]")
 		}
 		return hub.Serve(ctx, build)
-	case "slot": // the hub as its edge runs it (hub_edge.go): not for people
-		if len(rest) > 0 {
+	case "edge": // standalone external-slots edge container (deploy/docker/compose.yaml)
+		edgeUsage := "usage: " + clitext.CommandName() + " " + Word + "edge --external-slots"
+		fs := flag.NewFlagSet(Word+"edge", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		external := fs.Bool("external-slots", false, "accept externally registered slots over the control socket")
+		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Println(edgeUsage)
+				return nil
+			}
+			return clitext.UsageError(edgeUsage)
+		}
+		if fs.NArg() > 0 || !*external {
+			return clitext.UsageError(edgeUsage)
+		}
+		return hub.ServeExternalEdge(ctx, build)
+	case "slot": // the hub as its edge runs it (hub_edge.go), or an externally registered container slot (--register)
+		if len(rest) == 0 {
+			return hub.RunSlot(ctx, build)
+		}
+		slotUsage := "usage: " + clitext.CommandName() + " " + Word + "slot [--register --slot <name> [--standby]]"
+		fs := flag.NewFlagSet(Word+"slot", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		register := fs.Bool("register", false, "register with an external-slots edge over the control socket")
+		slotName := fs.String("slot", "", "slot name to register (default PERSONA_HUB_SLOT)")
+		standby := fs.Bool("standby", false, "register as standby even if no active slot is serving")
+		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Println(slotUsage)
+				return nil
+			}
+			return clitext.UsageError(slotUsage)
+		}
+		if fs.NArg() > 0 {
 			return noArguments("slot")
 		}
-		return hub.RunSlot(ctx, build)
+		if !*register {
+			return clitext.UsageError(slotUsage)
+		}
+		name := *slotName
+		if name == "" {
+			name = os.Getenv(hubedge.EnvSlot)
+		}
+		if name == "" {
+			return clitext.UsageError(clitext.CommandName() + " " + Word + "slot --register requires --slot <name>")
+		}
+		return hub.RunRegisteredSlot(ctx, build, name, *standby)
+	case "preflight": // verified candidate used by the Hub updater
+		if len(rest) == 1 && rest[0] == "--export" {
+			policy, err := upgrade.PublishedHubPolicy()
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(struct {
+				Protocol          int             `json:"protocol"`
+				MinClientProtocol int             `json:"min_client_protocol"`
+				MinAppBuild       int             `json:"min_app_build"`
+				HubPreflight      json.RawMessage `json:"hub_preflight"`
+			}{proto.Protocol, proto.MinClientProtocol, proto.MinAppBuild, policy})
+		}
+		if len(rest) != 0 && (len(rest) != 1 || rest[0] != upgrade.PreflightDatabaseLedgerArg) {
+			return noArguments(sub)
+		}
+		return upgrade.ServeHubPreflight(ctx, os.Stdin, os.Stdout, build.Number)
 	case "switch":
 		return runHubSwitch(rest)
 	case "publish-packages": // deploy.sh passes its verified build directory
 		if len(rest) != 1 {
 			return usageError("hub publish-packages requires one staging directory")
 		}
-		return update.PublishPackages(rest[0], identity.NodeBinaryDir(), build)
+		preflight, err := upgrade.PublishedHubPolicy()
+		if err != nil {
+			return err
+		}
+		return update.PublishPackages(rest[0], identity.NodeBinaryDir(), build, preflight)
 	case "sync-local-node": // deploy.sh can restart a Hub without an edge
 		if len(rest) != 0 {
 			return noArguments(sub)
@@ -109,7 +187,7 @@ func Hub(ctx context.Context, build update.Build, args []string) error {
 		if len(rest) != 0 {
 			return noArguments("doctor")
 		}
-		return hub.Doctor(ctx, os.Stdout)
+		return doctor(ctx, os.Stdout)
 	case "pair":
 		return pair(ctx, rest)
 	case "setup": // docs/assistant/onboarding.md 4.1
@@ -134,8 +212,20 @@ func Hub(ctx context.Context, build update.Build, args []string) error {
 			return noArguments("assistant-token")
 		}
 		return hub.AssistantToken(ctx, os.Stdout)
+	case "component-token", "carrier-token":
+		return peerToken(ctx, sub, rest, os.Stdout, hub.PeerToken)
 	}
 	return clitext.UsageError(fmt.Sprintf("unknown %scommand %q\n%s", Word, sub, helpText()))
+}
+
+func doctor(ctx context.Context, out io.Writer) error {
+	if err := hub.Doctor(ctx, out); err != nil {
+		return err
+	}
+	if st, err := hubedge.Status(hub.ControlPath()); err == nil && st.EdgeReplaced {
+		fmt.Fprintln(out, i18n.T(i18n.Terminal(), "hub-cli.edge_replaced"))
+	}
+	return nil
 }
 
 // noArguments is the usage mistake of arguments after a command that takes none.

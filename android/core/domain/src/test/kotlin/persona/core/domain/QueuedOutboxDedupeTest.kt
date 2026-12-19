@@ -145,6 +145,14 @@ class QueuedOutboxDedupeTest {
         )
     }
 
+    @Test fun photoOnlyQueueMatchesTheSameWindowsPath() {
+        val prefix = "Please look at the image\n\n<attached_images>\n"
+        val photo = """C:\Temp\photo.jpg"""
+        val sent = "$prefix$photo\n</attached_images>"
+        assertTrue(matchesQueuedOutboxText("${prefix}path: $photo\n</attached_images>", sent))
+        assertFalse(matchesQueuedOutboxText("${prefix}path: C:/Temp/other.jpg\n</attached_images>", sent))
+    }
+
     @Test fun fileAndContextAttachmentsRequireMatchingAttachmentsAndSupportLegacyTags() {
         val fileA = outbox(
             "file-a",

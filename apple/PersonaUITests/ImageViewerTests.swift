@@ -18,13 +18,81 @@ final class ImageViewerTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    @MainActor private func open(_ extra: [String] = []) -> XCUIApplication {
+    @MainActor private func open(_ extra: [String] = [], picture: String = "2") -> XCUIApplication {
         let app = XCUIApplication()
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
-        app.launchArguments = ["-pairURL", pair, "-tab", "dev", "-openSession", blog, "-openViewedImage", "2"] + extra
+        app.launchArguments = ["-pairURL", pair, "-tab", "dev", "-openSession", blog, "-openViewedImage", picture] + extra
         app.launchPinned()
         XCTAssertTrue(app.buttons["viewer-close"].waitForExistence(timeout: 30), "the viewer did not open:\n\(app.debugDescription)")
         return app
+    }
+
+    /// Run with MOCK_TURN_IMAGES=original and TEST_RUNNER_PERSONA_VIEWER_ORIGINAL=1.
+    @MainActor func testOriginalAndFilePreviewInLightAppearance() async throws {
+        try await originalAndFilePreview("light")
+    }
+
+    @MainActor func testOriginalAndFilePreviewInDarkAppearance() async throws {
+        try await originalAndFilePreview("dark")
+    }
+
+    @MainActor private func originalAndFilePreview(_ appearance: String) async throws {
+        guard ProcessInfo.processInfo.environment["PERSONA_VIEWER_ORIGINAL"] == "1" else {
+            throw XCTSkip("needs the mock hub with MOCK_TURN_IMAGES=original")
+        }
+        try await mock("viewer-original")
+        let app = open(["-ui.scheme", appearance, "-showSameIcon", "YES"], picture: "1")
+        let title = app.descendants(matching: .any)["viewer-title"]
+        let image = app.descendants(matching: .any)["viewer-page-0"]
+        XCTAssertTrue(image.waitForExistence(timeout: 10), "show the thumbnail while the original is gated")
+        XCTAssertTrue(title.label.contains("120×80"))
+        attachShot(app, name: "\(appearance)-thumbnail")
+        app.buttons["viewer-info-button"].tap()
+        XCTAssertTrue(app.staticTexts["120×80"].waitForExistence(timeout: 5))
+        try await mock("viewer-original?ready=1")
+        XCTAssertTrue(app.staticTexts["1920×1280"].waitForExistence(timeout: 8), "open Info should update with the original")
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.25)).tap()
+        XCTAssertTrue(title.label.contains("1920×1280"), "the title should show the original dimensions")
+        attachShot(app, name: "\(appearance)-viewer")
+        app.buttons["viewer-more"].tap()
+        app.buttons["在文件页打开"].tap()
+        let file = app.descendants(matching: .any)["file-image"]
+        XCTAssertTrue(file.waitForExistence(timeout: 15))
+        attachShot(app, name: "\(appearance)-file-open")
+        try await mock("say?text=Updated%20sample&stream=1&steps=6&ms=250")
+        // No screen interaction while the mock hub pushes a reply.
+        let disappeared = file.waitForNonExistence(timeout: 2)
+        attachShot(app, name: "\(appearance)-file-after-stream")
+        XCTAssertFalse(disappeared, "the file preview dismissed without a tap")
+        file.tap()
+        let zoomClose = app.buttons["file-zoom-close"]
+        let zoomOpened = waitUntil { zoomClose.isHittable }
+        if !zoomOpened { attachShot(app, name: "\(appearance)-zoom-diagnostic") }
+        XCTAssertTrue(zoomOpened, "file zoom must be visible and closable:\n\(app.debugDescription)")
+        let close = app.buttons["viewer-close"]
+        XCTAssertFalse(close.isHittable, "the covered viewer must not take touches")
+        zoomClose.tap()
+        XCTAssertTrue(file.waitForExistence(timeout: 5), "leaving image zoom returns to the file")
+        app.buttons["file-close"].tap()
+        XCTAssertTrue(waitUntil { close.isHittable }, "leaving the file returns to the chat image")
+    }
+
+    @MainActor func testMissingOriginalKeepsItsThumbnail() async throws {
+        guard ProcessInfo.processInfo.environment["PERSONA_VIEWER_ORIGINAL"] == "1" else {
+            throw XCTSkip("needs the mock hub with MOCK_TURN_IMAGES=original")
+        }
+        let app = open(picture: "2")
+        let preview = app.descendants(matching: .any)["viewer-page-1"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        XCTAssertFalse(preview.waitForNonExistence(timeout: 2))
+        XCTAssertTrue(app.descendants(matching: .any)["viewer-title"].label.contains("120×80"))
+        XCTAssertFalse(app.descendants(matching: .any)["viewer-not-loaded-1"].exists)
+    }
+
+    private func mock(_ route: String) async throws {
+        let url = try XCTUnwrap(URL(string: "\(hub)/mock/\(route)"))
+        let (_, response) = try await URLSession.shared.data(from: url)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
     }
 
     @MainActor func testBarsFitTheScreen() throws {
@@ -63,6 +131,24 @@ final class ImageViewerTests: XCTestCase {
         XCTAssertTrue(waitUntil { app.descendants(matching: .any)["viewer-title"].label.contains("1 / 5") })
         middle.press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
         XCTAssertTrue(close.waitForNonExistence(timeout: 5), "a pull down did not close the viewer")
+    }
+
+    @MainActor func testShortPullRestoresTheBarsAtTheSamePicture() throws {
+        let app = open(Self.fresh)
+        HomeScreen.dismissIconNote()
+        let close = app.buttons["viewer-close"]
+        let page = app.descendants(matching: .any)["viewer-page-1"]
+        XCTAssertTrue(page.waitForExistence(timeout: 20))
+        XCTAssertTrue(waitUntil { close.isHittable })
+
+        let middle = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 70)),
+                     withVelocity: .slow, thenHoldForDuration: 0.2)
+
+        let title = app.descendants(matching: .any)["viewer-title"]
+        XCTAssertTrue(waitUntil { close.isHittable && title.label.contains("2 / 5") })
+        app.buttons["第 3 张"].tap()
+        XCTAssertTrue(waitUntil { title.label.contains("3 / 5") })
     }
 
     /// Swiping between pictures always ends on a whole page (#5678): quick flicks, slow drags, drags let go halfway

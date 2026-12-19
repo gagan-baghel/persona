@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "mention_quote_direction",
+      "value": "工作方向：{title}"
+    },
+    {
+      "name": "mention_direction_chip",
+      "value": "方向 · {title}"
+    },
+    {
+      "name": "mention_remove_reference",
+      "value": "移除{title}"
+    }
+  ]
+}

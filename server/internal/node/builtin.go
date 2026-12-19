@@ -6,49 +6,66 @@ package node
 // in node.info's builtin_programs asks them over plugin.node.call {id, method, params}; one from before asks by their
 // old names (computer.<method>, browser.<method>, and for imessage connector.<method>), which stay. Both go through
 // builtinCall: the same code answers either way.
+//
+// A built-in id in builtinHandoffs may instead be taken over by an installed package of the same id (#16271): the
+// node announces it in node.info's builtin_handoffs, plugin.node.start accepts that id, and while the package runs
+// with a live lease the calls go to it (plugins_run.go's callHandoff); otherwise the code below answers as before.
+// The package is a child of the node, so it runs under the macOS privacy grant the node already has (privacy_env.go).
+// Only imessage is handed off; cua, ego and iphone never are.
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/imessagewire"
+	"github.com/nwverse/persona/server/internal/node/computerport"
+	"github.com/nwverse/persona/server/internal/node/imessageport"
 	"github.com/nwverse/persona/server/internal/node/iphoneport"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// builtinPrograms are the built-in programs' ids (node.info's builtin_programs) and the prefix of their old method
-// names that legacyBuiltinCall answers ("" for imessage: its old names, connector.*, have a case of their own in
-// handle, and its methods keep those names over plugin.node.call, as the connector protocol has them; "" for iphone too:
-// it came after builtin_programs, so a node that has it is never asked by an old name).
-var builtinPrograms = map[string]string{"cua": "computer.", "ego": "browser.", "imessage": "", "iphone": ""}
+// builtinHandoffs are the built-in program ids an installed package of the same id may take over (#16271). A package
+// of one of these ids is allowed through plugin.node.start and answers calls while it runs; the built-in stays the
+// fallback (and the only answer on a build without the reader). cua, ego and iphone are never added.
+var builtinHandoffs = map[string]bool{imessagewire.ID: true}
 
-// builtinProgramIDs is builtin_programs, in a fixed order.
+// builtinHandoffsInfo is node.info's builtin_handoffs, in a fixed order. It is the same on every build, including
+// persona_without_imessage and persona_core_only: a node built without the reader still lets the official package
+// supply Messages through the hand-off.
+func builtinHandoffsInfo() []string { return []string{imessagewire.ID} }
+
+// builtinProgramIDs lists the reserved slots in announcement order.
 var builtinProgramIDs = []string{"cua", "ego", "imessage", "iphone"}
 
-// builtinProgramsInfo is builtin_programs as node.info says them: iphone only when the build has the phone-extra
-// module (internal/node/iphoneport) and the hub has not switched it off (modules.go), so a hub offers no phone control on a computer without it. Its id stays reserved
-// (builtinPrograms): no extension's package takes it.
+// Only advertise available readers. A trimmed node still supports package
+// handoff, and the reserved IDs keep their N-1 RPC routing.
 func builtinProgramsInfo() []string {
-	if iphoneport.Get(nodeModules()) != nil {
-		return builtinProgramIDs
-	}
+	enabled := nodeModules()
 	out := make([]string, 0, len(builtinProgramIDs))
 	for _, id := range builtinProgramIDs {
-		if id != "iphone" {
-			out = append(out, id)
+		if id == "cua" && cuaBridgeFor(enabled) == nil ||
+			id == "ego" && computerport.Browser(enabled) == nil ||
+			id == imessagewire.ID && imessageport.Serve(enabled) == nil ||
+			id == "iphone" && iphoneport.Get(enabled) == nil {
+			continue
 		}
+		out = append(out, id)
 	}
 	return out
 }
 
-// errNoBuiltinMethod is a method the built-in program does not have.
-var errNoBuiltinMethod = errors.New("no such method")
+// errNoBuiltinMethod is the shared port sentinel: the module adapter translates its own "no such method" to
+// computerport.ErrNoBuiltinMethod, so errors.Is survives the port boundary and callBuiltin maps it to
+// CodeUnknownMethod exactly as before.
+var errNoBuiltinMethod = computerport.ErrNoBuiltinMethod
 
-// builtinCall answers method of the built-in program id (cua: status, call, install, grant, cancel, clipboard, cursor,
+// iphoneBridgeFor returns the active phone-extra bridge; tests may override it.
+var iphoneBridgeFor = iphoneport.Get
+
+// builtinCall answers method of the built-in program id (cua: status, call, inspect, install, grant, cancel, clipboard, cursor,
 // nolock, lock; ego: status, install, open, cancel, call, cookies.list, cookies.import, cookies.clear; iphone: status,
 // call, pair, forget, cancel).
 // lcuCaller runs one computer.call on LCU, with the node's elicitations going to Persona's confirmation cards (lcu_mcp.go).
@@ -57,85 +74,77 @@ type lcuCaller func(ctx context.Context, params json.RawMessage) (*proto.Compute
 func builtinCall(ctx context.Context, id, method string, params json.RawMessage, lcu lcuCaller) (any, error) {
 	switch id {
 	case "cua":
-		backend := computerBackend(params) // the plugin's "Control backend": cua, lcu, or auto (lcu_status.go)
+		bridge := cuaBridgeFor(nodeModules()) // the computer-use module's CUA/LCU bridge (computerport); none: unavailable
+		if bridge == nil {
+			return nil, errCuaUnavailable
+		}
 		switch method {
-		case "status": // Cua Driver or LCU on this Mac, asked only while the user has it on (computer.go)
-			return computerStatusFor(ctx, backend), nil
-		case "call":
-			if useLCU(backend) {
-				if lcu == nil {
-					return nil, errors.New("LCU 还没连上 hub，确认卡片发不出去")
-				}
-				return lcu(ctx, params)
-			}
-			return computerCall(ctx, params)
+		case "status": // Cua Driver or LCU on this Mac, asked only while the user has it on (nodecua/lcu_status.go)
+			return bridge.Status(ctx, params), nil
+		case "call": // routing cua vs LCU happens in the module; lcu is this connection's peer-bound caller
+			return bridge.Call(ctx, params, lcu)
+		case "inspect": // Cua Driver only; the LCU backend answers "no such method" through the port sentinel
+			return bridge.Inspect(ctx, params)
 		case "install", "grant": // background jobs; their state comes back with status
-			if backend == "lcu" && method == "grant" {
-				return nil, fmt.Errorf("LCU 用 ChatGPT 应用自己的权限，第一次使用时在这台 Mac 上允许，不用单独授权")
-			}
-			run := installCua
-			if method == "grant" {
-				run = grantCua
-			} else if backend == "lcu" {
-				run = installLCU
-			}
-			if err := startJob(method, run); err != nil {
-				return nil, err
-			}
-			return computerStatusFor(ctx, backend), nil
+			return bridge.Install(ctx, params, method)
 		case "cancel":
-			cancelJob()
-			return computerStatusFor(ctx, backend), nil
+			return bridge.Cancel(ctx, params), nil
 		case "clipboard": // the live screen's clipboard: text RFB cannot carry (Chinese), and reading it (clipboard.go)
-			return macClipboard(ctx, params)
+			return bridge.Clipboard(ctx, params)
 		case "cursor": // "Show the agent's cursor": Cua Driver's daemon with or without its cursor overlay (cua_extras.go)
-			return setCursor(ctx, params)
+			return bridge.Cursor(ctx, params)
 		case "nolock": // "Don't auto-lock while the extension is on", said again by the hub every few minutes (awake.go)
-			var p struct {
-				On bool `json:"on"`
-			}
-			_ = json.Unmarshal(params, &p)
-			noLock.set(p.On)
-			return map[string]any{"held": noLock.held()}, nil
+			return bridge.NoLock(ctx, params)
 		case "lock": // "Lock" from the app, after a one-tap unlock (awake.go)
-			if err := lockScreen(ctx); err != nil {
-				return nil, err
-			}
-			return computerStatusFor(ctx, backend), nil
+			return bridge.Lock(ctx, params)
 		}
 	case "ego":
+		bridge := browserBridgeFor(nodeModules()) // the computer-use module's bridge (internal/node/computerport); none: unavailable
+		if bridge == nil {
+			return nil, errBrowserUnavailable
+		}
 		switch method {
-		case "status": // ego lite on this Mac, asked only while the user has the extension on (browser.go)
-			return browserStatus(ctx), nil
-		case "install", "open": // background jobs; their state comes back with status
-			run := installEgo
-			if method == "open" {
-				run = openEgo
-			}
-			if err := egoJob.start(method, run, nil); err != nil {
+		case "status": // ego lite on this Mac, asked only while the user has the extension on (nodebrowser)
+			return enrichBrowserStatus(ctx, bridge.Status(ctx)), nil
+		case "install": // background job; its state comes back with status
+			b, err := bridge.Install(ctx)
+			if err != nil {
 				return nil, err
 			}
-			return browserStatus(ctx), nil
+			return enrichBrowserStatus(ctx, b), nil
+		case "open": // background job; its state comes back with status
+			b, err := bridge.Open(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return enrichBrowserStatus(ctx, b), nil
 		case "cancel":
-			egoJob.cancelInstall()
-			return browserStatus(ctx), nil
+			return enrichBrowserStatus(ctx, bridge.Cancel(ctx)), nil
 		case "call":
-			return browserCall(ctx, params)
+			return bridge.Call(ctx, params)
 		case "download_info":
-			return browserDownloadInfo(params)
+			return bridge.DownloadInfo(params)
 		case "download_chunk":
-			return browserDownloadChunk(params)
-		case "cookies.list", "cookies.import", "cookies.clear": // sign-ins in ego's profile (browser_cookies.go)
-			return browserCookies(ctx, "browser."+method, params)
+			return bridge.DownloadChunk(params)
+		case "cookies.list":
+			return bridge.CookiesList(ctx, params)
+		case "cookies.import":
+			return bridge.CookiesImport(ctx, params)
+		case "cookies.clear":
+			return bridge.CookiesClear(ctx, params)
 		}
 	case "iphone":
-		iphone := iphoneport.Get(nodeModules()) // the phone-extra module's (internal/node/iphoneport); none: no such method
+		iphone := iphoneBridgeFor(nodeModules()) // the phone-extra module's (internal/node/iphoneport); none: no such method
 		if iphone == nil {
 			break
 		}
 		switch method {
 		case "status": // the iPhones this computer reaches, asked only while the user has the extension on
-			return iphone.Status(ctx), nil
+			var req proto.IPhoneStatusRequest
+			if len(params) > 0 {
+				_ = json.Unmarshal(params, &req)
+			}
+			return iphone.Status(ctx, req), nil
 		case "call":
 			return iphone.Call(ctx, params)
 		case "pair", "forget", "prepare": // background jobs; their state comes back with status
@@ -144,7 +153,7 @@ func builtinCall(ctx context.Context, id, method string, params json.RawMessage,
 			return iphone.Install(ctx, params)
 		case "cancel":
 			iphone.Cancel()
-			return iphone.Status(ctx), nil
+			return iphone.Status(ctx, proto.IPhoneStatusRequest{}), nil
 		}
 	case "imessage":
 		switch method {
@@ -153,24 +162,6 @@ func builtinCall(ctx context.Context, id, method string, params json.RawMessage,
 		}
 	}
 	return nil, errNoBuiltinMethod
-}
-
-// legacyBuiltinCall answers a built-in program's method by its old name (computer.status, browser.call…), for a hub
-// from before builtin_programs; a name it does not have is an unknown method, as it was.
-func legacyBuiltinCall(ctx context.Context, method string, params json.RawMessage, lcu lcuCaller) (any, error) {
-	for id, prefix := range builtinPrograms {
-		if prefix == "" {
-			continue
-		}
-		if short, ok := strings.CutPrefix(method, prefix); ok {
-			out, err := builtinCall(ctx, id, short, params, lcu)
-			if errors.Is(err, errNoBuiltinMethod) {
-				return nil, fmt.Errorf("unknown method %s", method)
-			}
-			return out, err
-		}
-	}
-	return nil, fmt.Errorf("unknown method %s", method)
 }
 
 // callBuiltin is plugin.node.call for a built-in program: its answer as the JSON a program's would be.

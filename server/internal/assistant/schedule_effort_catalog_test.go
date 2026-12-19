@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -10,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -39,7 +42,7 @@ func scheduledCatalogFixture(t *testing.T, assistantEfforts []string) (*Service,
 		}}, nil
 	})
 	// Visiting New Agent before the scheduled run must not select that catalog or cache partition.
-	if !s.launcherModelSet(t.Context(), "server", "shared")["engine-model"] {
+	if !s.models().LauncherModelSet(t.Context(), "server", "shared")["engine-model"] {
 		t.Fatal("Agent catalog was not primed")
 	}
 	return s, f
@@ -52,7 +55,7 @@ func TestScheduledAssistantUsesExecutionCatalog(t *testing.T) {
 				s, f := scheduledCatalogFixture(t, []string{"low", "medium", "high", "xhigh", "max"})
 				binding := ModelBinding{Provider: "launcher.shared", Model: model, Effort: "xhigh"}
 				setModel(t, s, "assistant", binding)
-				task := Task{ID: "report", Title: "Report", Prompt: "Give the report", Repeat: repeatOnce, At: time.Now(), Enabled: true}
+				task := schedule.Task{ID: "report", Title: "Report", Prompt: "Give the report", Repeat: schedule.RepeatOnce, At: time.Now(), Enabled: true}
 				if entry == "workout" {
 					v := sampleWorkout()
 					raw, _ := json.Marshal(v)
@@ -78,14 +81,14 @@ func TestScheduledAssistantUsesExecutionCatalog(t *testing.T) {
 					task, _ = taskByID(s, task.ID)
 				}
 				if entry == "retry" || entry == "edit" {
-					if _, err := s.runTask(task, task.At, time.Now(), entry == "edit", entry == "retry"); err != nil {
+					if _, err := s.schedule().RunTask(task, task.At, time.Now(), entry == "edit", entry == "retry"); err != nil {
 						t.Fatalf("retry refused before dispatch: %v", err)
 					}
 				} else {
-					s.runDue(t.Context(), time.Now().Add(time.Second))
+					s.schedule().RunDue(t.Context(), time.Now().Add(time.Second))
 				}
 				runs := waitRuns(t, s, 1)
-				if len(runs) != 1 || runs[0].RefID != task.ID || runs[0].Status != runOK || f.sent() != 1 {
+				if len(runs) != 1 || runs[0].RefID != task.ID || runs[0].Status != schedule.RunOK || f.sent() != 1 {
 					t.Fatalf("scheduled dispatch: runs=%+v sends=%d", runs, f.sent())
 				}
 				got := f.lastSend(t)
@@ -96,7 +99,7 @@ func TestScheduledAssistantUsesExecutionCatalog(t *testing.T) {
 				if got["launcher"] != "shared" || got["effort"] != "xhigh" || wantModel != "" && got["model"] != wantModel || wantModel == "" && got["model"] != nil {
 					t.Fatalf("requested binding changed: %v", got)
 				}
-				if current, err := s.resolveModel(t.Context(), "assistant"); err != nil || current != binding {
+				if current, err := s.models().ResolveModel(t.Context(), "assistant"); err != nil || current != binding {
 					t.Fatalf("Main binding changed: %+v %v", current, err)
 				}
 			})
@@ -115,7 +118,7 @@ func TestScheduledForwardingCheckUsesAssistantPurpose(t *testing.T) {
 		return map[string]string{"agent": "claude"}, nil
 	})
 	setModel(t, s, "assistant", ModelBinding{Provider: "launcher.shared", Model: "shell-model", Effort: "xhigh"})
-	setTasks(s, Task{ID: "report", Prompt: "Report", Repeat: repeatInterval, EveryMinutes: 30, Enabled: true})
+	setTasks(s, schedule.Task{ID: "report", Prompt: "Report", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true})
 	if _, err := runNow(t, s, "report"); err != nil {
 		t.Fatal(err)
 	}
@@ -126,9 +129,9 @@ func TestScheduledProviderOverrideKeepsItsOwnDefaults(t *testing.T) {
 	f.mu.Lock()
 	f.launcherList = append(f.launcherList, proto.Launcher{Name: "other", Source: "zshrc", Agent: "claude"})
 	f.mu.Unlock()
-	s.invalidateLauncherListCache("server")
+	s.models().InvalidateLauncherListCache("server")
 	setModel(t, s, "assistant", ModelBinding{Provider: "launcher.shared", Model: "shell-model", Effort: "xhigh"})
-	setTasks(s, Task{ID: "report", Prompt: "Report", Repeat: repeatInterval, EveryMinutes: 30, Enabled: true})
+	setTasks(s, schedule.Task{ID: "report", Prompt: "Report", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true})
 	setModel(t, s, "task.report", ModelBinding{Provider: "launcher.other"})
 	if _, err := runNow(t, s, "report"); err != nil {
 		t.Fatal(err)
@@ -153,23 +156,23 @@ func TestScheduledConfigurationFailureIsNotRetried(t *testing.T) {
 				setSettings(t, s, func(v *Settings) { v.Main = "main" })
 				setModel(t, s, "assistant", ModelBinding{Provider: "launcher.shared", Effort: "xhigh"})
 				s.runRetry = time.Minute
-				task := Task{ID: "report", Title: "Report", Prompt: "Report", Repeat: repeatOnce, Enabled: true, At: time.Now(), Facts: kind == "facts", Report: kind == "report"}
+				task := schedule.Task{ID: "report", Title: "Report", Prompt: "Report", Repeat: schedule.RepeatOnce, Enabled: true, At: time.Now(), Facts: kind == "facts", Report: kind == "report"}
 				if task.Facts || task.Report {
-					task.Repeat, task.EveryMinutes = repeatInterval, 30
+					task.Repeat, task.EveryMinutes = schedule.RepeatInterval, 30
 				}
 				if kind == "workout" {
-					if err := s.acceptWorkout(t.Context(), sampleWorkout()); err != nil {
+					if err := s.workouts().AcceptForTest(t.Context(), sampleWorkout()); err != nil {
 						t.Fatal(err)
 					}
 				} else {
 					setTasks(s, task)
 				}
-				s.runDue(t.Context(), time.Now().Add(time.Second))
+				s.schedule().RunDue(t.Context(), time.Now().Add(time.Second))
 				synctest.Wait()
 				time.Sleep(2 * s.runRetry) // sleep-ok: advances synctest's virtual clock beyond the retry deadline
 				synctest.Wait()
 				runs := waitRuns(t, s, 1)
-				if len(runs) != 1 || runs[0].Status != runFailed || runs[0].Retried || runs[0].SessionID != "" || f.sent() != 0 {
+				if len(runs) != 1 || runs[0].Status != schedule.RunFailed || runs[0].Retried || runs[0].SessionID != "" || f.sent() != 0 {
 					t.Fatalf("configuration failure created another attempt: runs=%+v sends=%d", runs, f.sent())
 				}
 				if task.Facts || task.Report {
@@ -197,13 +200,13 @@ func TestScheduledTransientFailureStillRetries(t *testing.T) {
 		failure := i18n.Err("assistant-models.err_effort_unsupported").Error()
 		f.failAssistant = errors.New(failure)
 		s.runRetry = time.Minute
-		setTasks(s, Task{ID: "report", Prompt: "Report", Repeat: repeatOnce, Enabled: true, At: time.Now()})
-		s.runDue(context.Background(), time.Now().Add(time.Second))
+		setTasks(s, schedule.Task{ID: "report", Prompt: "Report", Repeat: schedule.RepeatOnce, Enabled: true, At: time.Now()})
+		s.schedule().RunDue(context.Background(), time.Now().Add(time.Second))
 		synctest.Wait()
 		time.Sleep(2 * s.runRetry) // sleep-ok: advances synctest's virtual clock through the permitted retry
 		synctest.Wait()
 		runs := waitRuns(t, s, 2)
-		if len(runs) != 2 || !runs[1].Retried || slices.ContainsFunc(runs, func(r ScheduleRun) bool { return r.Error != failure }) {
+		if len(runs) != 2 || !runs[1].Retried || slices.ContainsFunc(runs, func(r schedule.ScheduleRun) bool { return r.Error != failure }) {
 			t.Fatalf("transient attempts: %+v", runs)
 		}
 	})

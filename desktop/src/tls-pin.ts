@@ -13,10 +13,11 @@ export interface CertificateVerifyRequest {
 
 const PIN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
-/** Normalize hostnames from URLs or Chromium callbacks (strip IPv6 brackets and lowercase). */
+/** Normalize hostnames from URLs or Chromium callbacks (strip IPv6 brackets, lowercase, and drop trailing DNS dots). */
 function normalizeHostname(hostname: string): string {
   const trimmed = hostname.trim().toLowerCase();
-  return trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+  const bare = trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+  return bare.replace(/\.+$/, "");
 }
 
 /** Validate an unpadded base64url SHA-256 SPKI fingerprint (43 characters). */
@@ -46,7 +47,7 @@ function effectivePort(url: URL): string {
 function parsePinnedOrigin(pin: HubPin): URL | undefined {
   try {
     const parsed = new URL(pin.origin);
-    return parsed.protocol === "https:" && parsed.hostname ? parsed : undefined;
+    return parsed.protocol === "https:" && normalizeHostname(parsed.hostname) ? parsed : undefined;
   } catch {
     return undefined;
   }
@@ -57,7 +58,8 @@ function parsePinnedOrigin(pin: HubPin): URL | undefined {
  * callback cannot apply the pin to another port or plaintext scheme on the same hostname.
  */
 export function allowPinnedSessionRequest(rawURL: string, pin: HubPin | undefined): boolean {
-  if (!pin || !isValidPin(pin.fp)) return true;
+  if (!pin) return true;
+  if (!isValidPin(pin.fp)) return false;
   const pinned = parsePinnedOrigin(pin);
   if (!pinned) return false;
   let target: URL;
@@ -84,7 +86,8 @@ export function verifyPinnedCertificate(
   request: CertificateVerifyRequest,
   pin: HubPin | undefined,
 ): number {
-  if (!pin || !isValidPin(pin.fp)) return -3;
+  if (!pin) return -3;
+  if (!isValidPin(pin.fp)) return -2;
   const pinned = parsePinnedOrigin(pin);
   if (!pinned) return -2;
   if (normalizeHostname(request.hostname) !== normalizeHostname(pinned.hostname)) return -3;

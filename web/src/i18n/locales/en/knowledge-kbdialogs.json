@@ -9,7 +9,7 @@
   "project_kind": "Project type",
   "status": "Status",
   "project_status": "Project status",
-  "locked_hint": "Tags you set by hand are locked; the hub won't overwrite them when it compacts later.",
+  "locked_hint": "Tags you set by hand are locked; the Persona server won't overwrite them when it compacts later.",
   "prev_day": "Previous day",
   "next_day": "Next day",
   "message_count_one": "{count} message",

@@ -39,7 +39,7 @@
   "access_0": "No access",
   "words_short": "Owner: {owner} · Everyone else: {others}",
   "words_long": "Owner: {owner} · Group: {group} · Everyone else: {others}",
-  "update_hub": "Update the hub to see more details, such as when it was created and who can open it.",
+  "update_hub": "Update the Persona server to see more details, such as when it was created and who can open it.",
   "update_node": "Update Persona on {name} to see more details, such as when it was created and who can open it.",
   "missing": "It isn’t there anymore, or it can’t be read from here.",
   "kind_link_folder": "Link to a folder",

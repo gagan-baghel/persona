@@ -7,7 +7,9 @@ Each phase builds the server programs with the requested edition's tags, starts 
 a loopback-only persona-hub in its own temporary HOME and PERSONA_HOME, then runs CoreOnlyHubLiveTest in the default
 Android app build. The test pairs through HubPairingClient, receives a device credential, opens the production WebSocket
 connection, reads core APIs and applies the real hello to ModuleRegistry. The core-only phase expects every carried
-module and Recording/Lark/Mail off; the full control expects them on. No emulator, private hub or private configuration
+module and Recording/Lark/Mail off; the full control is a fresh default hub, so every built-in module is loaded except
+the manifest-declared opt-in ids (`smoke.opt_in_ids()`, `default: "off"`; the two Tasks Kernel modules also stay off
+until that setting is enabled), matching `core-only-smoke.py --full`. No emulator, private hub or private configuration
 is used. Prints one PASS / FAIL / TIMEOUT verdict. Needs Go, Docker (DOCKER names another client), JDK 21 and the
 Android SDK used by Gradle.
 """
@@ -16,6 +18,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import signal
@@ -29,6 +32,46 @@ _spec = importlib.util.spec_from_file_location("core_only_smoke", ROOT / "script
 smoke = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(smoke)
 Failed, TimedOut, check = smoke.Failed, smoke.TimedOut, smoke.check
+
+_REGISTER_STANDARD_RE = re.compile(
+    r"builtinext\.RegisterStandard\(\s*builtinext\.StandardExtension\{([^}]*)\}\s*\)",
+    re.S,
+)
+_STANDARD_MODULE_LITERAL_RE = re.compile(r'\bModule:\s*"([a-z0-9-]+)"')
+_ENABLED_BY_DEFAULT_TRUE_RE = re.compile(r"\bEnabledByDefault:\s*true\b")
+
+
+def default_off_standard_extension_ids():
+    """Built-in standard extensions in server/internal/modules/all whose EnabledByDefault is false/omitted (#30447)."""
+    files = smoke.root_files("internal/modules/all")
+    calls = sum(text.count("builtinext.RegisterStandard(") for _, text in files)
+    parsed = 0
+    off = set()
+    for build_module, text in files:
+        for match in _REGISTER_STANDARD_RE.finditer(text):
+            parsed += 1
+            body = match.group(1)
+            if _ENABLED_BY_DEFAULT_TRUE_RE.search(body):
+                continue
+            literal = _STANDARD_MODULE_LITERAL_RE.search(body)
+            module_id = literal.group(1) if literal else build_module
+            check(bool(module_id), "RegisterStandard without a resolvable module id in server/internal/modules/all")
+            off.add(module_id)
+    check(calls == parsed,
+          f"server/internal/modules/all: {calls} RegisterStandard calls, {parsed} read: update the pattern")
+    return sorted(off)
+
+
+def default_off_module_ids():
+    """Modules that stay off on a fresh default hub: manifest opt-in ids plus default-off standard extensions
+    that do not still have a default-on built-in module manifest."""
+    opt_in = set(smoke.opt_in_ids())
+    active_builtin = set()
+    for manifest in (ROOT / "server/internal/modules").glob("*/module.json"):
+        data = json.loads(manifest.read_text())
+        if data.get("default") != "off":
+            active_builtin.add(data["id"])
+    return sorted(opt_in | (set(default_off_standard_extension_ids()) - active_builtin))
 
 
 def start_hub(bindir, home, work, log):
@@ -58,9 +101,10 @@ def run_gradle(android, fixture, home, timeout):
     check(result.returncode == 0, f"Android CoreOnlyHubLiveTest exited {result.returncode}")
 
 
-def validate_proof(proof, edition, run_id):
+def validate_proof(proof, edition, run_id, default_off_modules=None):
     """Bind the Android result to this run and make both the off and on assertions non-vacuous."""
     full = edition == "full"
+    default_off = set(default_off_module_ids() if default_off_modules is None else default_off_modules)
     check(proof.get("schema") == 1 and proof.get("run_id") == run_id and proof.get("edition") == edition,
           "the Android proof does not belong to this hub phase")
     check(proof.get("device_credential_issued") is True and proof.get("current_device_confirmed") is True,
@@ -74,16 +118,34 @@ def validate_proof(proof, edition, run_id):
     carried = proof.get("carried_modules") or []
     active = proof.get("active_modules") or []
     check(carried, f"{edition}: the app carried no modules, so the check would be vacuous")
-    check(active == (carried if full else []), f"{edition}: carried {carried}, active {active}")
+    expected_active = sorted(module for module in carried if module not in default_off) if full else []
+    check(not full or expected_active,
+          f"{edition}: no default-on carried modules to verify (carried={carried}, default_off={sorted(default_off)})")
+    check(active == expected_active,
+          f"{edition}: carried {carried}, default_off {sorted(default_off)}, active {active}, want {expected_active}")
     expected_hub = {module: full for module in ("recording", "lark", "mail")}
     check(proof.get("hub_modules") == expected_hub,
           f"{edition}: hub modules {proof.get('hub_modules')}, want {expected_hub}")
     pages = proof.get("unregistered_module_debug_pages", -1)
-    check(pages > 0 if not full else pages == 0, f"{edition}: unregistered module debug pages {pages}")
+    active_unregistered = proof.get("unregistered_active_module_debug_pages", 0 if full else pages)
+    expected_inactive_pages = proof.get("inactive_module_debug_pages")
+    if not full:
+        check(pages > 0, f"{edition}: unregistered module debug pages {pages}")
+    else:
+        check(active_unregistered == 0,
+              f"{edition}: active carried modules left unregistered debug pages: {active_unregistered}")
+        if expected_inactive_pages is not None:
+            check(pages == expected_inactive_pages,
+                  f"{edition}: unregistered module debug pages {pages}, want {expected_inactive_pages}")
+        elif any(module in default_off for module in carried):
+            check(pages > 0, f"{edition}: default-off carried modules had no unregistered debug pages")
+        else:
+            check(pages == 0, f"{edition}: unregistered module debug pages {pages}")
     flags = set(proof.get("module_flags") or [])
     check("modules" in flags, f"{edition}: the proof lacks the modules marker")
     for module in set(carried) | set(expected_hub):
-        check((f"module.{module}" in flags) == full, f"{edition}: module.{module} has the wrong live flag")
+        expected_flag = full and module not in default_off
+        check((f"module.{module}" in flags) == expected_flag, f"{edition}: module.{module} has the wrong live flag")
 
 
 def run_phase(parent, android, edition, run_id, keep, gradle_timeout):
@@ -106,9 +168,19 @@ def run_phase(parent, android, edition, run_id, keep, gradle_timeout):
         hub = start_hub(bindir, home, work, log)
         loaded = smoke.wait_ready(hub, base, log, 0)
         check((len(loaded) > 0) == (edition == "full"), f"{edition}: manager modules loaded: {loaded}")
-        module_ids = smoke.module_ids()
-        check((set(loaded) == set(module_ids)) if edition == "full" else not loaded,
-              f"{edition}: manager modules differ from the build manifest: {loaded}")
+        manifest_ids = smoke.module_ids()
+        opt_in_ids = set(smoke.opt_in_ids())
+        if edition == "full":
+            # A fresh sandbox hub has no modules settings row: every built-in module loads except the
+            # manifest-declared opt-in ids (module.json "default": "off"; the Tasks Kernel pair stays off
+            # until that setting is enabled). This is the same oracle core-only-smoke.py --full applies.
+            expected_modules = sorted(set(manifest_ids) - opt_in_ids)
+            check(set(loaded) == set(expected_modules),
+                  f"{edition}: manager modules differ from the default manifest; "
+                  f"opt-in (off on a fresh hub)={sorted(opt_in_ids)}; loaded={loaded}")
+        else:
+            expected_modules = []
+            check(not loaded, f"{edition}: core-only hub loaded modules: {loaded}")
 
         # A read-only health check proves the generated fixture names this sandbox before Android makes its auth write.
         status, body = smoke.http(base + "/api/v1/health")
@@ -122,21 +194,24 @@ def run_phase(parent, android, edition, run_id, keep, gradle_timeout):
               f"{edition}: the sandbox configuration points somewhere else")
         features = set(health.get("features") or [])
         check("modules" in features, f"{edition}: health lacks the modules marker")
-        for module in module_ids:
-            check((f"module.{module}" in features) == (edition == "full"),
+        for module in manifest_ids:
+            expected_flag = edition == "full" and module in expected_modules
+            check((f"module.{module}" in features) == expected_flag,
                   f"{edition}: health has the wrong flag for module.{module}")
         print(f"{edition}: confirmed disposable loopback hub {base}, hub_id={hub_id}, "
               f"modules loaded: {', '.join(loaded) or 'none'}; Android pairing may proceed", flush=True)
 
+        default_off = default_off_module_ids()
         fixture = work / "fixture.json"
         fixture.write_text(json.dumps({"schema": 1, "run_id": run_id, "edition": edition, "base_url": base,
-                                      "hub_id": hub_id, "pairing_token": pairing_token, "confirmed_loopback": True}))
+                                      "hub_id": hub_id, "pairing_token": pairing_token, "confirmed_loopback": True,
+                                      "default_off_modules": default_off}))
         fixture.chmod(0o600)
         run_gradle(android, fixture, home, gradle_timeout)
         proof_path = work / "android-proof.json"
         check(proof_path.is_file(), f"{edition}: Android wrote no proof")
         proof = json.loads(proof_path.read_text())
-        validate_proof(proof, edition, run_id)
+        validate_proof(proof, edition, run_id, default_off_modules=default_off)
         smoke.stop_hub(hub, bindir)
         hub = None
         print(f"{edition}: Android proof {json.dumps(proof, sort_keys=True)}", flush=True)

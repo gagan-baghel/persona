@@ -10,7 +10,7 @@ import (
 )
 
 var contractHeaders = []string{"X-Persona-Client", "X-Persona-Op-Id", "X-Persona-CSRF",
-	hdrPeerTTL, hdrPeerSource, hdrPeerNode, hdrPeerFrom}
+	hdrPeerTTL, hdrPeerSource, hdrPeerNode, hdrPeerTunnel, hdrPeerClient, hdrPeerFrom}
 
 // compatibilityRequests normalizes names before authentication and receipt
 // admission. Conflicting aliases cannot be used to present two different facts

@@ -65,7 +65,7 @@ function boolean(event: FixtureEvent, key: string): boolean | null {
 }
 function batch(event: FixtureEvent): WireBatch {
   return {items_json: JSON.stringify(event.items || []), history: text(event, 'history'),
-    from_seq: number(event, 'from_seq'), to_seq: number(event, 'to_seq'), backlog: event.backlog === true,
+    from_seq: number(event, 'from_seq'), to_seq: number(event, 'to_seq'), committed_to_seq: null, backlog: event.backlog === true,
     has_more: boolean(event, 'has_more'), more_after: event.more_after === true};
 }
 function eventAction(event: FixtureEvent, chat: string): Action {
@@ -76,7 +76,7 @@ function eventAction(event: FixtureEvent, chat: string): Action {
   else if (event.kind === 'ws_items') eventValue = {kind: 'pushed', batch: batch(event)};
   else if (event.kind === 'http_after') eventValue = {kind: 'after', batch: batch(event)};
   else if (event.kind === 'http_reload') eventValue = {kind: 'reloaded', items_json: JSON.stringify(event.items || []),
-    history: text(event, 'history'), to_seq: number(event, 'to_seq'), has_more: event.has_more === true};
+    history: text(event, 'history'), to_seq: number(event, 'to_seq'), committed_to_seq: null, has_more: event.has_more === true};
   else if (event.kind === 'http_older') eventValue = {kind: 'older', items_json: JSON.stringify(event.items || []), has_more: event.has_more === true};
   else if (event.kind === 'http_range') eventValue = {kind: 'range', fold_id: null, items_json: JSON.stringify(event.items || []), more: event.more === true};
   else if (event.kind === 'reconnect') eventValue = {kind: 'reconnected'};
@@ -213,7 +213,7 @@ export default function nativeCoreTests(): void {
         const list: string[] = [];
         await drainCore(handle, chat, list, effects, [], 'open repeated item');
         const batch: WireBatch = {items_json: '[{"id":"1#0","seq":1,"role":"assistant","kind":"text","text":"newest"}]',
-          history: 'h', from_seq: 0, to_seq: 1, backlog: false, has_more: null, more_after: false};
+          history: 'h', from_seq: 0, to_seq: 1, committed_to_seq: null, backlog: false, has_more: null, more_after: false};
         expect(native.coreDispatch(handle, encodeAction({kind: 'chat', chat, event: {kind: 'pushed', batch}}))).assertTrue();
         const patch: ChatPatch = (await drainCore(handle, chat, list, effects, [], 'update repeated item')).patch;
         expect(patch.ops.length).assertEqual(1);

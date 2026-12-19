@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Interaction, Session } from "./types";
 import { makeSessionLookup, type Todo } from "./todos";
 import type { TodoSummary } from "./todo-view-wire";
-import { ownerBadge, ownerNeeds, triage, triageTodos, waitsOnOwner } from "./todo-triage";
+import { ownerBadge, ownerNeeds, triage, triageTodos, viewWaitsOnOwner, waitsOnOwner } from "./todo-triage";
 
 const NOW = Date.parse("2026-11-10T12:00:00Z");
 const hoursAgo = (h: number) => new Date(NOW - h * 3600_000).toISOString();
@@ -185,6 +185,22 @@ describe("the badge's rules", () => {
     // an outside decision has its own answer home: never carried
     expect(counted([personal("goal", { view: v("needs_you") }), task("todo_od_1", { part_of: "goal", view: v("needs_you") })]).sort()).toEqual(["goal", "todo_od_1"]);
     expect(counted([task("q", { quiet: true, view: v("needs_you") })])).toEqual([]);
+  });
+
+  it("distinguishes an unseen completion from a supervisor's request for a decision", () => {
+    const finished = task("finished", {
+      done_at: hoursAgo(1),
+      done_by: "review",
+      supervision: { supervisor: "conv", state: "accepted" },
+      view: { phase: "needs_you", section: "needs_you", reason: "finished_unseen", rank: 0 },
+    });
+    const decision = task("decision", {
+      supervision: { supervisor: "conv", state: "needs_user" },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 1 },
+    });
+    expect(viewWaitsOnOwner(finished)).toBeNull();
+    expect(viewWaitsOnOwner(decision)).toBe("owner_decides");
+    expect(ownerNeeds([finished, decision], lookup, NOW)).toEqual(new Map([["decision", "owner_decides"]]));
   });
 
   it("leaves quiet tasks out, while a quiet piece's Agent still carries its goal", () => {

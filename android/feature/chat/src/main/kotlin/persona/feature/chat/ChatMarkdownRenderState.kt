@@ -1,53 +1,59 @@
 package persona.feature.chat
 
-import com.mikepenz.markdown.model.ReferenceLinkHandler
-import com.mikepenz.markdown.model.ReferenceLinkHandlerImpl
-import com.mikepenz.markdown.model.State as MarkdownResult
-import com.mikepenz.markdown.model.StreamingMarkdownState
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.conflate
 
-/** A parse and the renderer inputs whose identity can be reused by the next tail parse. */
-internal data class ChatMarkdownRenderState(
-    val result: MarkdownResult,
-    val whole: Boolean,
-    val stable: StableChatMarkdownRender?,
+/** Immutable inputs for the visible Markdown blocks. The settled prefix keeps its block instances on each append. */
+internal class ChatMarkdownRenderState(
+    val blocks: List<ChatMarkdownBlock>,
+    val settledCount: Int = 0,
+    val whole: Boolean = true,
+    val failed: Boolean = false,
 )
+
+private data class MarkdownInput(val source: String, val streaming: Boolean?)
+private data class RenderedMarkdown(val input: MarkdownInput, val state: ChatMarkdownRenderState)
+internal val LocalHoldWholeReply = compositionLocalOf { false }
 
 /**
- * [content] is the settled source prefix. [state] retains identity while [ChatMarkdownStream] advances its tail;
- * the composable applies each new result to it on the UI thread with [update].
+ * Retain the last rendered blocks while compiling a delta. Conflate updates while a parse runs and sample the newest
+ * source on the next frame before the next streaming parse. Settlement and ordinary edits need no frame delay.
  */
-internal data class StableChatMarkdownRender(
-    val content: String,
-    val boundary: Int,
-    val stableCount: Int,
-    val state: ParsedStreamingMarkdownState,
-)
-
-/** The cache's settled split adapted to mikepenz's stable-AST-plus-tail renderer. */
-internal class ParsedStreamingMarkdownState : StreamingMarkdownState {
-    private val source = StringBuilder()
-    private val snapshots = MutableStateFlow(StreamingMarkdownState.Snapshot(emptyList(), emptyList()))
-    private val linkValues = MutableStateFlow<Map<String, String>>(emptyMap())
-    private var handler: ReferenceLinkHandler = ReferenceLinkHandlerImpl()
-
-    override val content: CharSequence get() = source
-    override val snapshot: StateFlow<StreamingMarkdownState.Snapshot> = snapshots
-    override val links: StateFlow<Map<String, String>> = linkValues
-    override val referenceLinkHandler: ReferenceLinkHandler get() = handler
-
-    override suspend fun append(text: String): StreamingMarkdownState.Snapshot =
-        throw UnsupportedOperationException("The Markdown cache supplies complete parse results")
-
-    fun update(result: MarkdownResult, stableCount: Int) {
-        val success = result as? MarkdownResult.Success ?: return
-        source.setLength(0)
-        source.append(success.content)
-        handler = success.referenceLinkHandler
-        snapshots.value = StreamingMarkdownState.Snapshot(
-            success.node.children.take(stableCount),
-            success.node.children.drop(stableCount),
-        )
+@Composable
+internal fun rememberChatMarkdownRenderState(
+    cache: ChatMarkdownCache,
+    id: String,
+    source: String,
+    streaming: Boolean?,
+    requireCurrentMode: Boolean = false,
+): ChatMarkdownRenderState? {
+    val input = MarkdownInput(source, streaming)
+    val latest = rememberUpdatedState(input)
+    val held = rememberUpdatedState(LocalHoldWholeReply.current)
+    val render = remember(cache, id) {
+        val cached = cache.cachedRenderState(id, source, streaming.takeIf { requireCurrentMode })
+        val first = cached ?: cache.firstRenderStateNow(id, source, streaming)
+        mutableStateOf(first?.let { RenderedMarkdown(input, it) })
     }
+    LaunchedEffect(cache, id) {
+        var parsed: MarkdownInput? = null
+        snapshotFlow { latest.value to held.value }.conflate().collect { (emitted, holding) ->
+            if (holding || emitted == parsed) return@collect
+            if (emitted.streaming == true) withFrameNanos { }
+            val next = latest.value
+            if (held.value || next == parsed) return@collect
+            val result = cache.parseRenderState(id, next.source, next.streaming)
+            if (held.value) return@collect
+            if (latest.value.streaming == next.streaming) render.value = RenderedMarkdown(next, result)
+            parsed = next
+        }
+    }
+    return render.value?.takeIf { !requireCurrentMode || it.input.streaming == streaming }?.state
 }

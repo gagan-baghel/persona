@@ -42,7 +42,7 @@ vi.mock("../../lib/store", async (original) => {
   };
 });
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
-import { Extensions } from "./Extensions";
+import { IntegrationDetail } from "../../test/legacy-integration-detail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -71,7 +71,7 @@ describe("an extension's page that starts the operation listener", () => {
     // reinstalled outside an operation after an uninstall that ended five minutes ago, upgraded before that
     hub.ops = [op("op-old-uninstall", "uninstall", 5), op("op-old-upgrade", "upgrade", 8)];
     const onOpen = vi.fn();
-    act(() => root.render(<Extensions open="example-ext" onOpen={onOpen} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-ext", manager: "assistant" }} onUninstalled={onOpen} />));
     await flush();
     expect(hub.detailReads).toBe(1);
 

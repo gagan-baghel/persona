@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // By machine folds what has nothing going on as the phone's list does (iOS ChatsView agentRows / expandedIdle): a busy
-// space's idle rows behind "N more idle", the quiet spaces under Idle spaces, and either opened for this visit only.
+// space's idle rows behind "N more idle", the quiet spaces under Idle spaces; either one opened or folded by hand stays
+// so in this browser, across reloads (2026-12-02: it was for one visit only).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +15,7 @@ import { t } from "../i18n";
 import { resetAgentListFilters } from "../lib/agent-list-filters";
 import { refresh, reset } from "../lib/store";
 import type { Machine, Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -78,7 +79,7 @@ afterEach(() => {
 });
 
 describe("按机器 folds what has nothing going on", () => {
-  it("keeps a busy space's idle rows and the quiet spaces behind one line, opened for this visit only", async () => {
+  it("keeps a busy space's idle rows and the quiet spaces behind one line, and remembers opening them in this browser", async () => {
     localStorage.setItem("persona.agentGrouping", "machine");
     const placed = (id: string, space: string, state: "working" | "idle", slot: number): Session => ({
       machine_id: "mac", session_id: id, title: `title-${id}`, cwd: `/${space}`, status: state, state,
@@ -115,8 +116,9 @@ describe("按机器 folds what has nothing going on", () => {
     expect(row("a3")).not.toBeNull();
     expect(fold()?.textContent).toContain(t("sidebar.hide_idle", { count: 2 }));
     expect(row("b1")).not.toBeNull();
-    // nothing kept in the browser: the next load starts folded again
-    expect(Object.keys(localStorage).filter((k) => k.startsWith("fold:") && k.includes("idle"))).toEqual([]);
+    // kept in this browser, so the next load opens them too; nothing goes to the hub
+    const kept = () => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith("fold:idle:")).map((k) => [k, localStorage.getItem(k)]));
+    expect(Object.values(kept())).toEqual(["1", "1"]);
 
     // drawn again in the same visit (another page and back), what was opened stays open
     act(() => root.unmount());
@@ -127,7 +129,9 @@ describe("按机器 folds what has nothing going on", () => {
 
     await act(async () => fold()!.click());
     await flush();
-    expect(row("a2")).toBeNull();
+    // they fold away with the sidebar's fold motion (no jump): out of reach at once, dropped once folded
+    expect(row("a2")?.closest("[inert]")).toBeTruthy();
     expect(fold()?.textContent).toContain(t("sidebar.more_idle", { count: 2 }));
+    expect(Object.values(kept()).sort()).toEqual(["0", "1"]); // folded again by hand: kept folded
   });
 });

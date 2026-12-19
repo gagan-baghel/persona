@@ -4,6 +4,8 @@
 // LarkReactionPicker / LarkProfileSheet).
 import { useEffect, useRef, useState } from "react";
 import { errorText } from "../../lib/api";
+import { fileOpenRoutePath, onDownloadLinkClick, signURL, useSignedURL } from "../../lib/url-sign";
+import { SignedImg } from "../../ui/SignedImg";
 import { safeWebURL } from "../../lib/format";
 import { withToken, type LarkPart } from "../../lib/inbox";
 import { emojiLabel } from "../../lib/inbox-page";
@@ -34,7 +36,7 @@ export function FilePart({ p }: { p: LarkPart }) {
     <>
       <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-control bg-accent-tint text-[10px] font-semibold text-accent-ink">{ext || <Icon name="clip" size={15} />}</span>
       <span className="min-w-0 flex-1">
-        <span className="line-clamp-2 block text-[12.5px] font-medium break-all text-ink">{name}</span>
+        <span className="line-clamp-2 block text-tree-row font-medium break-all text-ink">{name}</span>
         <span className="block text-[11px] text-ink-3">{gone ? t("inbox-larkthread.file_gone") : size}</span>
       </span>
       {href && !gone && <Icon name="download" size={14} className="shrink-0 text-ink-3" />}
@@ -43,7 +45,13 @@ export function FilePart({ p }: { p: LarkPart }) {
   const box = "flex w-[260px] max-w-full items-center gap-2.5 rounded-card bg-surface px-3 py-2.5 shadow-card";
   if (!href || gone) return <span className={cx(box, "opacity-70")}>{body}</span>;
   return (
-    <a href={href} download={name} title={t("inbox-larkthread.download_file", { name })} className={cx(box, "transition-colors hover:bg-hover")}>
+    <a
+      href={fileOpenRoutePath(href, { download: true, name })}
+      download={name}
+      onClick={(e) => onDownloadLinkClick(e, href, name)}
+      title={t("inbox-larkthread.download_file", { name })}
+      className={cx(box, "transition-colors hover:bg-hover")}
+    >
       {body}
     </a>
   );
@@ -56,13 +64,33 @@ export function VoicePart({ p }: { p: LarkPart }) {
   const src = safeAudioPath ? withToken(withManager(safeAudioPath, manager)) : undefined;
   const ms = Number(p.metadata?.duration ?? 0);
   const audio = useRef<HTMLAudioElement | null>(null);
+  const alive = useRef(true);
   const [playing, setPlaying] = useState(false);
   const [loading, setLoading] = useState(false);
-  useEffect(() => () => audio.current?.pause(), []);
-  const toggle = () => {
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      audio.current?.pause();
+    };
+  }, []);
+  const toggle = async () => {
     if (!src) return;
     if (!audio.current) {
-      const a = new Audio(src);
+      setLoading(true);
+      let signed = "";
+      try {
+        signed = await signURL(src, { fresh: true });
+      } catch {
+        signed = "";
+      }
+      if (!alive.current) return;
+      if (!signed) {
+        setLoading(false);
+        toast(t("inbox-larkthread.play_failed"), "error");
+        return;
+      }
+      const a = new Audio(signed);
       a.onplaying = () => {
         setLoading(false);
         setPlaying(true);
@@ -98,7 +126,7 @@ export function VoicePart({ p }: { p: LarkPart }) {
           <span key={i} className={cx("w-[3px] rounded-full", playing ? "bg-accent" : "bg-ink-3/50")} style={{ height: [8, 14, 10, 18, 12, 6][i % 6] }} />
         ))}
       </span>
-      <span className="text-[12px] text-ink-3 tabular-nums">{duration(ms) || t("inbox-larkthread.voice")}</span>
+      <span className="text-label text-ink-3 tabular-nums">{duration(ms) || t("inbox-larkthread.voice")}</span>
     </button>
   );
 }
@@ -112,14 +140,23 @@ export function VideoPart({ p }: { p: LarkPart }) {
   const safePosterPath = typeof meta.posterUrl === "string" ? safeApiPath(meta.posterUrl) : undefined;
   const poster = safePosterPath ? withToken(withManager(safePosterPath, manager)) : undefined;
   const [playing, setPlaying] = useState(false);
+  const signedSrc = useSignedURL(playing ? src : undefined);
+  const signedPoster = useSignedURL(poster);
   const w = Number(meta.posterWidth) || 16;
   const h = Number(meta.posterHeight) || 9;
   const ratio = { aspectRatio: `${w} / ${h}` };
   if (playing && src) {
+    if (!signedSrc) {
+      return (
+        <div className="flex max-h-80 w-[320px] max-w-full items-center justify-center rounded-control bg-black shadow-hairline" style={ratio}>
+          <Spinner size={18} />
+        </div>
+      );
+    }
     return (
       <video
-        src={src}
-        poster={poster}
+        src={signedSrc}
+        poster={signedPoster}
         controls
         autoPlay
         onError={() => toast(t("inbox-larkthread.play_failed"), "error")}
@@ -138,13 +175,13 @@ export function VideoPart({ p }: { p: LarkPart }) {
       className="relative w-[320px] max-w-full overflow-hidden rounded-control bg-black shadow-hairline"
       style={ratio}
     >
-      {poster && <img src={poster} alt="" loading="lazy" className="absolute inset-0 size-full object-cover" />}
+      {poster && <SignedImg src={poster} alt="" loading="lazy" className="absolute inset-0 size-full object-cover" />}
       <span className="absolute inset-0 flex items-center justify-center">
         <span className="flex size-12 items-center justify-center rounded-full bg-black/45 text-white">
           <Icon name="play" size={20} />
         </span>
       </span>
-      {len && <span className="absolute right-2 bottom-2 rounded-full bg-black/50 px-1.5 py-px text-[11px] font-medium text-white tabular-nums">{len}</span>}
+      {len && <span className="selection-inverted absolute right-2 bottom-2 rounded-full bg-black/50 px-1.5 py-px text-[11px] font-medium text-white tabular-nums">{len}</span>}
     </button>
   );
 }
@@ -169,7 +206,7 @@ function CardButtonIcon({ icon }: { icon: NonNullable<CardButton["icon"]> }) {
   const name = cardIconName(icon.token);
   if (name) return <Icon name={name as IconName} size={13} className="shrink-0" />;
   const src = icon.image?.startsWith("/api/") ? withToken(withManager(icon.image, manager)) : icon.image;
-  if (src) return <img src={src} alt="" className="size-3.5 shrink-0 object-contain" />;
+  if (src) return <SignedImg src={src} alt="" className="size-3.5 shrink-0 object-contain" />;
   return <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current opacity-60" />;
 }
 
@@ -238,7 +275,7 @@ export function CardButtons({ buttons, messageID, account, onDone }: { buttons: 
             aria-label={b.label ? undefined : name}
             title={b.label ? undefined : name}
             className={cx(
-              "inline-flex h-8 max-w-full items-center gap-1 rounded-chip text-[12.5px] font-medium whitespace-nowrap transition-[background-color,filter] disabled:opacity-50",
+              "inline-flex h-8 max-w-full items-center gap-1 rounded-chip text-tree-row font-medium whitespace-nowrap transition-[background-color,filter] disabled:opacity-50",
               b.label ? "px-3" : "px-2.5",
               BUTTON_TONE[b.kind] ?? "bg-surface text-ink shadow-btn enabled:hover:bg-hover",
             )}
@@ -314,7 +351,7 @@ export function EmojiImage({ name, size, catalog }: { name: string; size: number
   const e = catalog?.emojis[name.toLowerCase()];
   const safeEmojiPath = e?.url ? safeApiPath(e.url) : undefined;
   const src = safeEmojiPath ? withToken(withManager(safeEmojiPath, manager)) : safeWebURL(e?.url, true);
-  if (src) return <img src={src} alt={e?.label || name} width={size} height={size} className="shrink-0 object-contain" style={{ width: size, height: size }} />;
+  if (src) return <SignedImg src={src} alt={e?.label || name} width={size} height={size} className="shrink-0 object-contain" style={{ width: size, height: size }} />;
   // The catalogue is still loading (its fetch only starts once reactions draw): reserve a neutral dot instead of
   // flashing the raw "[key]" text, which made the reaction row jump when the picture replaced it.
   if (!catalog) return <span aria-hidden className="inline-block shrink-0 rounded-full bg-field" style={{ width: size, height: size }} />;
@@ -332,7 +369,7 @@ export function Reactions({ reactions, onToggle, readOnly = false }: { reactions
         const label = catalog?.emojis[r.key.toLowerCase()]?.label || r.key;
         const title = who ? t("inbox-larkthread.reacted_by", { names: who, emoji: label }) : label;
         const className = cx(
-          "flex h-6 items-center gap-1 rounded-full px-2 text-[11.5px] font-medium whitespace-nowrap tabular-nums transition-colors",
+          "flex h-6 items-center gap-1 rounded-full px-2 text-submeta font-medium whitespace-nowrap tabular-nums transition-colors",
           r.mine ? "bg-accent-tint text-accent-ink shadow-[inset_0_0_0_1px_var(--color-accent)]" : "bg-field text-ink-2 enabled:hover:bg-hover",
         );
         const content = <><EmojiImage name={r.key} size={16} catalog={catalog} />{r.count}</>;
@@ -398,12 +435,12 @@ export function ReactionPicker({ mine, onPick, onClose }: { mine: Set<string>; o
           {keys.length > 0 && <div className="grid grid-cols-7 gap-1">{keys.map((k) => cell(k, 28))}</div>}
           {(catalog?.groups ?? []).map((g) => (
             <div key={g.title}>
-              <p className="mb-1 text-[11.5px] font-medium text-ink-3">{g.title}</p>
+              <p className="mb-1 text-submeta font-medium text-ink-3">{g.title}</p>
               <div className="grid grid-cols-7 gap-1">{g.keys.map((k) => cell(k, 24))}</div>
             </div>
           ))}
-          {catalog && !catalog.groups.length && !keys.length && <p className="py-4 text-center text-[12.5px] text-ink-3">{t("inbox-larkthread.reactions_empty")}</p>}
-          {failed && <p className="text-[12px] text-red">{t("inbox-larkthread.reactions_failed")}</p>}
+          {catalog && !catalog.groups.length && !keys.length && <p className="py-4 text-center text-tree-row text-ink-3">{t("inbox-larkthread.reactions_empty")}</p>}
+          {failed && <p className="text-label text-red">{t("inbox-larkthread.reactions_failed")}</p>}
         </div>
       )}
     </Dialog>
@@ -479,31 +516,31 @@ export function ProfileDialog({
         <div className="min-w-0 flex-1">
           <p className="flex items-center gap-1.5">
             <span className="truncate text-[16px] font-semibold text-ink">{name}</span>
-            {bot && <span className="shrink-0 rounded-chip bg-field px-1 text-[10px] text-ink-3">{t("inbox-larkthread.bot")}</span>}
-            {p?.relation?.external && <span className="shrink-0 rounded-chip bg-orange-tint px-1 text-[10px] text-orange">{t("inbox-larkthread.external")}</span>}
+            {bot && <span className="shrink-0 rounded-chip bg-field px-1 text-label text-ink-3">{t("inbox-larkthread.bot")}</span>}
+            {p?.relation?.external && <span className="shrink-0 rounded-chip bg-orange-tint px-1 text-label text-orange">{t("inbox-larkthread.external")}</span>}
           </p>
-          {subtitle && <p className="truncate text-[12px] text-ink-3">{subtitle}</p>}
-          {p?.customStatus?.title && <p className="mt-0.5 truncate text-[12px] text-ink-2">{p.customStatus.title}</p>}
+          {subtitle && <p className="truncate text-label text-ink-3">{subtitle}</p>}
+          {p?.customStatus?.title && <p className="mt-0.5 truncate text-label text-ink-2">{p.customStatus.title}</p>}
         </div>
       </div>
       {!p && !error && <div className="pt-3"><Loading /></div>}
       {error && (
         <div className="flex items-center gap-2 pt-3">
-          <p className="min-w-0 flex-1 text-[12.5px] text-red">{t("inbox-larkthread.profile_failed", { error })}</p>
+          <p className="min-w-0 flex-1 text-meta text-red">{t("inbox-larkthread.profile_failed", { error })}</p>
           <Button tone="quiet" icon="retry" onClick={() => setRound((n) => n + 1)}>{t("inbox-larkthread.retry")}</Button>
         </div>
       )}
-      {p?.description && <p className="mt-3 text-[12.5px] leading-relaxed whitespace-pre-wrap text-ink-2">{p.description}</p>}
+      {p?.description && <p className="mt-3 text-meta leading-relaxed whitespace-pre-wrap text-ink-2">{p.description}</p>}
       {(rows.length > 0 || p?.relation?.tenantName) && (
         <dl className="mt-3 divide-y divide-line rounded-card bg-inset px-3 shadow-hairline">
           {p?.relation?.tenantName && (
-            <div className="flex gap-3 py-2 text-[12.5px]">
+            <div className="flex gap-3 py-2 text-meta">
               <dt className="w-16 shrink-0 text-ink-3">{t("inbox-larkthread.field_tenant")}</dt>
               <dd className="min-w-0 flex-1 break-words text-ink">{p.relation.tenantName}</dd>
             </div>
           )}
           {rows.map((r, i) => (
-            <div key={i} className="flex gap-3 py-2 text-[12.5px]">
+            <div key={i} className="flex gap-3 py-2 text-meta">
               <dt className="w-16 shrink-0 text-ink-3">{r.label}</dt>
               <dd className="min-w-0 flex-1 break-words text-ink">
                 {r.url ? <a href={r.url} target="_blank" rel="noopener noreferrer" className="text-accent-ink hover:underline">{r.value}</a> : r.value}

@@ -1,5 +1,6 @@
 {
   "verb_edit": "Edited",
+  "open_side": "Open in side panel",
   "verb_create": "Created",
   "verb_run": "Ran",
   "verb_read": "Read",
@@ -36,9 +37,13 @@
   "verb_read_mcp_resource": "Read MCP resource",
   "verb_skill": "Used skill",
   "status_running": "In progress",
+  "status_awaiting_approval": "Waiting for approval",
   "status_error": "Error",
   "status_done": "Done",
+  "verb_denied": "Denied",
   "no_content": "No content",
   "diff_skipped_one": "{count} line omitted",
-  "diff_skipped_other": "{count} lines omitted"
+  "diff_skipped_other": "{count} lines omitted",
+  "borrow_chip": "One-time · {space}",
+  "borrow_note": "One-time, read-only borrow of your {space} space for this answer only. Not saved to memory, the knowledge base or search."
 }

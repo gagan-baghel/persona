@@ -1,0 +1,19 @@
+{
+  "string": [
+    { "name": "pushkit_diag_title", "value": "PushKit Diagnostics" },
+    { "name": "pushkit_diag_status_label", "value": "Status" },
+    { "name": "pushkit_diag_status_registered", "value": "Registered" },
+    { "name": "pushkit_diag_status_token_ready", "value": "Token ready (local)" },
+    { "name": "pushkit_diag_status_unavailable", "value": "Unavailable" },
+    { "name": "pushkit_diag_status_idle", "value": "Idle" },
+    { "name": "pushkit_diag_token_preview", "value": "Token: {masked} · FP {fingerprint} · {length} chars · {messages} msgs" },
+    { "name": "pushkit_diag_no_token", "value": "No local PushKit token yet. Tap Inspect Token to check on-device status." },
+    { "name": "pushkit_diag_privacy_note", "value": "Stays on device — never uploaded to Hub or written to logs." },
+    { "name": "pushkit_diag_inspect_button", "value": "Inspect Token" },
+    { "name": "pushkit_diag_inspecting_button", "value": "Inspecting…" },
+    { "name": "pushkit_diag_copy_button", "value": "Copy Token" },
+    { "name": "pushkit_diag_copied_toast", "value": "PushKit token copied to clipboard" },
+    { "name": "pushkit_diag_no_token_toast", "value": "No local PushKit token available to copy" },
+    { "name": "pushkit_diag_copy_failed_toast", "value": "Could not copy PushKit token" }
+  ]
+}

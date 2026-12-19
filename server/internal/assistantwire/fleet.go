@@ -1,10 +1,12 @@
 package assistantwire
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // What comes from the nodes is the manager's (docs/server/machines.md "Who handles computer events"): it creates and answers the
@@ -15,8 +17,11 @@ import (
 
 // Manager → hub, one way.
 const (
-	// EventFleetSessions is a machine's session list as the apps get it (FleetSessions): after every change.
+	// EventFleetSessions is a machine's whole session list as the apps get it (FleetSessions).
 	EventFleetSessions = "fleet.sessions"
+	// EventFleetSessionsPatch is the change to a machine's last list (FleetSessionsPatch), sent to a hub whose
+	// hello says SessionsPatch.
+	EventFleetSessionsPatch = "fleet.sessions_patch"
 	// EventFleetArchived is a machine's archived rows (FleetArchived), to a hub whose hello says Hello.ArchivedApart:
 	// the rows of the machine's list that are archived (proto.Session.Archived, not the assistant's), which the apps
 	// never see. EventFleetSessions then leaves them out. Told when they change, and once per machine after each
@@ -35,6 +40,8 @@ const (
 
 // Hub → manager, one way.
 const (
+	// EventFleetSessionsResync asks for a machine's whole list after a patch did not apply.
+	EventFleetSessionsResync = "fleet.sessions_resync"
 	// EventClients is what the hub's connected apps can take now (Clients), after every change.
 	EventClients = "fleet.clients"
 	// EventMutes is the muted spaces / agents (FleetMutes), the hub's: once after each handshake (on the manager's
@@ -43,6 +50,10 @@ const (
 	// EventPins is the pinned spaces / agents (FleetPins), the hub's: once after each handshake (on the manager's
 	// first word: they are in the hello's answer too, Hello.Pins) and whenever the user changes them (#18806).
 	EventPins = "fleet.pins"
+	// EventDeletedSessions is the hub's session deletion notes (FleetDeletedSessions, settings sessions.deleted):
+	// once after each handshake (on the manager's first word: they are in the hello's answer too, Hello.DeletedSessions)
+	// and whenever the owner deletes a session or machine ownership changes (#21216).
+	EventDeletedSessions = "fleet.deleted_sessions"
 	// EventSeen: an app looked at a session (its WebSocket's seen) (FleetSeen).
 	EventSeen = "fleet.seen"
 	// EventInteractionSeen: an app displayed a pending interaction card to the user (FleetInteractionSeen).
@@ -92,9 +103,61 @@ var (
 	FleetApprovalDiscardMethod = buswire.Method[FleetApprovalDiscard, FleetApprovalDiscardResult]{Name: MethodFleetApprovalDiscard}
 )
 
+// FleetApprovalDiscardStatus is the terminal status of a discarded prepared approval.
+// A value this side does not know keeps its raw string and is not Valid.
+type FleetApprovalDiscardStatus string
+
+const (
+	FleetApprovalDiscardStatusApproved  FleetApprovalDiscardStatus = "approved"
+	FleetApprovalDiscardStatusCancelled FleetApprovalDiscardStatus = "cancelled"
+	FleetApprovalDiscardStatusCovered   FleetApprovalDiscardStatus = "covered"
+	FleetApprovalDiscardStatusDenied    FleetApprovalDiscardStatus = "denied"
+	FleetApprovalDiscardStatusDismissed FleetApprovalDiscardStatus = "dismissed"
+	FleetApprovalDiscardStatusExpired   FleetApprovalDiscardStatus = "expired"
+	FleetApprovalDiscardStatusFailed    FleetApprovalDiscardStatus = "failed"
+	FleetApprovalDiscardStatusReplaced  FleetApprovalDiscardStatus = "replaced"
+	FleetApprovalDiscardStatusResolved  FleetApprovalDiscardStatus = "resolved"
+	FleetApprovalDiscardStatusStale     FleetApprovalDiscardStatus = "stale"
+)
+
+// FleetApprovalDiscardStatuses are the values of FleetApprovalDiscardStatus, in order.
+var FleetApprovalDiscardStatuses = []FleetApprovalDiscardStatus{
+	FleetApprovalDiscardStatusApproved,
+	FleetApprovalDiscardStatusCancelled,
+	FleetApprovalDiscardStatusCovered,
+	FleetApprovalDiscardStatusDenied,
+	FleetApprovalDiscardStatusDismissed,
+	FleetApprovalDiscardStatusExpired,
+	FleetApprovalDiscardStatusFailed,
+	FleetApprovalDiscardStatusReplaced,
+	FleetApprovalDiscardStatusResolved,
+	FleetApprovalDiscardStatusStale,
+}
+
+// Valid reports whether s is one of FleetApprovalDiscardStatuses.
+func (s FleetApprovalDiscardStatus) Valid() bool {
+	switch s {
+	case FleetApprovalDiscardStatusApproved,
+		FleetApprovalDiscardStatusCancelled,
+		FleetApprovalDiscardStatusCovered,
+		FleetApprovalDiscardStatusDenied,
+		FleetApprovalDiscardStatusDismissed,
+		FleetApprovalDiscardStatusExpired,
+		FleetApprovalDiscardStatusFailed,
+		FleetApprovalDiscardStatusReplaced,
+		FleetApprovalDiscardStatusResolved,
+		FleetApprovalDiscardStatusStale:
+		return true
+	}
+	return false
+}
+
 type FleetApprovalApply struct {
-	InteractionID string           `json:"interaction_id"`
-	Resolution    proto.Resolution `json:"resolution"`
+	InteractionID wireids.InteractionID `json:"interaction_id"`
+	Resolution    proto.Resolution      `json:"resolution"`
+	// Autonomous is set only by a manager whose orchestration_policy is "autonomous"
+	// for a trusted internal session chain applying a non-sensitive hub setting without a card.
+	Autonomous bool `json:"autonomous,omitempty"`
 }
 
 type FleetApprovalApplyResult struct {
@@ -103,8 +166,8 @@ type FleetApprovalApplyResult struct {
 }
 
 type FleetApprovalDiscard struct {
-	InteractionID string `json:"interaction_id"`
-	Status        string `json:"status"`
+	InteractionID wireids.InteractionID      `json:"interaction_id"`
+	Status        FleetApprovalDiscardStatus `json:"status"`
 }
 type FleetApprovalDiscardResult struct {
 	OK bool `json:"ok"`
@@ -118,10 +181,40 @@ const ElicitationHeader = "X-Persona-Elicitation"
 // the Agents list on the machine in the manager's order (CapabilitySessionsSpaceOrder), none when no Agent there runs;
 // an older manager sends none.
 type FleetSessions struct {
-	MachineID string          `json:"machine_id"`
-	Sessions  []proto.Session `json:"sessions"`
-	Muted     []string        `json:"muted,omitempty"`
-	Spaces    []FleetSpace    `json:"spaces,omitempty"`
+	MachineID wireids.MachineID `json:"machine_id"`
+	Sessions  []proto.Session   `json:"sessions"`
+	Muted     []string          `json:"muted,omitempty"`
+	Spaces    []FleetSpace      `json:"spaces,omitempty"`
+}
+
+// FleetSessionsEnvelopeBytes is the size of the bus event line around FleetSessions params. A patch must rebuild
+// a list that fits in the same bus budget as a whole event.
+const FleetSessionsEnvelopeBytes = len("{\"event\":\"" + EventFleetSessions + "\",\"params\":}\n")
+
+// FleetSessionsPatch counts patches since the last whole list in Base (zero for the first patch). Rows contains
+// the original JSON of changed or new rows. Order, when present, replaces the whole order and drops unlisted ids.
+// Muted and Spaces replace their whole fields when present, with an empty array clearing the field.
+type FleetSessionsPatch struct {
+	MachineID wireids.MachineID                     `json:"machine_id"`
+	Base      *int                                  `json:"base"`
+	Rows      map[wireids.SessionID]FleetSessionRow `json:"rows"`
+	Order     *[]wireids.SessionID                  `json:"order,omitempty"`
+	Muted     *[]string                             `json:"muted,omitempty"`
+	Spaces    *[]FleetSpace                         `json:"spaces,omitempty"`
+}
+
+// FleetSessionRow is one row of a FleetSessions list (a proto.Session) as the manager encoded it. The hub splices it
+// into the list it keeps without decoding it, so its bytes reach the apps unchanged.
+type FleetSessionRow json.RawMessage
+
+func (v FleetSessionRow) MarshalJSON() ([]byte, error) { return json.RawMessage(v).MarshalJSON() }
+func (v *FleetSessionRow) UnmarshalJSON(raw []byte) error {
+	return (*json.RawMessage)(v).UnmarshalJSON(raw)
+}
+
+// FleetSessionsResync is EventFleetSessionsResync's params.
+type FleetSessionsResync struct {
+	MachineID wireids.MachineID `json:"machine_id"`
 }
 
 // FleetSpace is one space of a machine's Agents list where the manager ordered it (docs/protocol/agent-states.md
@@ -136,8 +229,8 @@ type FleetSpace struct {
 
 // FleetArchived is EventFleetArchived's params: all of the machine's archived rows, replacing the ones told before.
 type FleetArchived struct {
-	MachineID string          `json:"machine_id"`
-	Sessions  []proto.Session `json:"sessions"`
+	MachineID wireids.MachineID `json:"machine_id"`
+	Sessions  []proto.Session   `json:"sessions"`
 }
 
 // FleetInteraction is EventFleetInteraction's params.
@@ -151,10 +244,13 @@ type FleetInteraction struct {
 // It is occurrence metadata, never authorization; older peers omit or ignore it.
 const InteractionCreatedAtHeader = "X-Persona-Interaction-Created-At"
 
+// FleetResolvedID identifies an interaction that is over on the fleet wire.
+type FleetResolvedID string
+
 // FleetResolved is EventFleetResolved's params; AnsweredBy says the assistant answered it, Reason why and Answers
 // with what (docs/assistant/assistant.md "Assistant answers questions first").
 type FleetResolved struct {
-	ID             string            `json:"id"`
+	ID             FleetResolvedID   `json:"id"`
 	CreatedAt      time.Time         `json:"created_at,omitempty"`
 	AnsweredBy     string            `json:"answered_by,omitempty"`
 	Reason         string            `json:"reason,omitempty"`
@@ -187,17 +283,32 @@ type Clients struct {
 	ElicitationPush bool `json:"elicitation_push"`
 	// AppOnline: at least one full user app (iOS, macOS, Android, web) is connected to the hub.
 	AppOnline bool `json:"app_online,omitempty"`
+	// DesktopActive: the owner is currently active at a computer (a connected desktop app or active Persona Link presence).
+	DesktopActive bool `json:"desktop_active,omitempty"`
 }
 
 // FleetSeen is EventSeen's params.
 type FleetSeen struct {
-	MachineID string `json:"machine_id"`
-	SessionID string `json:"session_id"`
+	MachineID wireids.MachineID `json:"machine_id"`
+	SessionID wireids.SessionID `json:"session_id"`
+	// Manual: the user pressed Mark as read, not an app that marks what it opens (#7356); only these count while
+	// Manual mark as read is on.
+	Manual bool `json:"manual,omitempty"`
+	// ObservedAt is the server-issued session updated_at of the turn the client observed (optional; zero when absent).
+	ObservedAt time.Time `json:"observed_at,omitzero"`
+}
+
+// ObservedAtTime returns p.ObservedAt stripped of monotonic readings, or the zero time when absent.
+func (p FleetSeen) ObservedAtTime() time.Time {
+	if p.ObservedAt.IsZero() {
+		return time.Time{}
+	}
+	return p.ObservedAt.Round(0)
 }
 
 // FleetInteractionSeen is EventInteractionSeen's params.
 type FleetInteractionSeen struct {
-	InteractionID string `json:"interaction_id"`
+	InteractionID wireids.InteractionID `json:"interaction_id"`
 }
 
 // The kinds of push the manager asks the hub for (Notification.Kind besides NotifyPush).
@@ -216,12 +327,35 @@ const (
 	NotifyDecide = "decide"
 )
 
+// FleetPhase is the Live Activity phase. The empty value means there is nothing to show.
+// A value this side does not know keeps its raw string and is not Valid.
+type FleetPhase string
+
+const (
+	FleetPhaseIdle     FleetPhase = ""
+	FleetPhaseNeedsYou FleetPhase = "needsYou"
+	FleetPhaseWorking  FleetPhase = "working"
+	FleetPhaseDone     FleetPhase = "done"
+)
+
+// FleetPhases are the values of FleetPhase, in order.
+var FleetPhases = []FleetPhase{FleetPhaseIdle, FleetPhaseNeedsYou, FleetPhaseWorking, FleetPhaseDone}
+
+// Valid reports whether p is one of FleetPhases.
+func (p FleetPhase) Valid() bool {
+	switch p {
+	case FleetPhaseIdle, FleetPhaseNeedsYou, FleetPhaseWorking, FleetPhaseDone:
+		return true
+	}
+	return false
+}
+
 // FleetState is the Live Activity's ContentState, field for field (apple/Shared/FleetState.swift). Times
 // are Unix seconds: ActivityKit decodes pushed JSON with a default JSONDecoder, which would read a Date as seconds
 // since 2001. The manager works out what it shows; the hub fills in each device's part (Details, Left, Right, Stats,
 // Look) when it pushes.
 type FleetState struct {
-	Phase    string      `json:"phase"` // needsYou | working | done | "" (nothing to show)
+	Phase    FleetPhase  `json:"phase"` // needsYou | working | done | "" (nothing to show)
 	NeedsYou int         `json:"needsYou"`
 	Working  int         `json:"working"`
 	Unread   int         `json:"unread"`
@@ -258,21 +392,59 @@ type FleetStats struct {
 	Loads    []FleetLoad `json:"loads,omitempty"`
 }
 
+// FleetLoadID identifies a machine load row on the fleet wire.
+type FleetLoadID string
+
 // FleetLoad is a machine's 1-minute load average over its cores, in percent (rounded to 10: the tenth of a core the
 // apps print, so 150 is "1.5 per core").
 type FleetLoad struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Percent int    `json:"percent"`
+	ID      FleetLoadID `json:"id"`
+	Name    string      `json:"name"`
+	Percent int         `json:"percent"`
+}
+
+// FleetItemID identifies a Live Activity item. It is also the item's deep link.
+type FleetItemID string
+
+// FleetItemKind is the closed set of item kinds shown by the Live Activity.
+// A value this side does not know keeps its raw string and is not Valid.
+type FleetItemKind string
+
+const (
+	FleetItemKindPermission FleetItemKind = "permission"
+	FleetItemKindPlan       FleetItemKind = "plan"
+	FleetItemKindQuestion   FleetItemKind = "question"
+	FleetItemKindScreen     FleetItemKind = "screen"
+	FleetItemKindWorking    FleetItemKind = "working"
+	FleetItemKindUnread     FleetItemKind = "unread"
+)
+
+// FleetItemKinds are the values of FleetItemKind, in order.
+var FleetItemKinds = []FleetItemKind{
+	FleetItemKindPermission,
+	FleetItemKindPlan,
+	FleetItemKindQuestion,
+	FleetItemKindScreen,
+	FleetItemKindWorking,
+	FleetItemKindUnread,
+}
+
+// Valid reports whether k is one of FleetItemKinds.
+func (k FleetItemKind) Valid() bool {
+	switch k {
+	case FleetItemKindPermission, FleetItemKindPlan, FleetItemKindQuestion, FleetItemKindScreen, FleetItemKindWorking, FleetItemKindUnread:
+		return true
+	}
+	return false
 }
 
 // FleetItem is one agent the activity lists.
 type FleetItem struct {
-	ID     string `json:"id"` // machine/session, also the deep link
-	Title  string `json:"title"`
-	Place  string `json:"place"`
-	Kind   string `json:"kind"` // permission | plan | question | screen | working | unread
-	Detail string `json:"detail"`
+	ID     FleetItemID   `json:"id"` // machine/session, also the deep link
+	Title  string        `json:"title"`
+	Place  string        `json:"place"`
+	Kind   FleetItemKind `json:"kind"` // permission | plan | question | screen | working | unread
+	Detail string        `json:"detail"`
 	// Background: a working item whose turn ended while its background work runs (#2935, Session.BackgroundWorking);
 	// Detail then says what runs ("parity-audit · Verify · 169/185"). Older apps ignore it and show it working.
 	Background bool `json:"background,omitempty"`
@@ -308,12 +480,15 @@ type UsageSummary struct {
 	Hourly []int64 `json:"hourly,omitempty"`
 }
 
+// MachineUsageID identifies a machine's usage row.
+type MachineUsageID string
+
 // MachineUsage is one machine's share and load; Load is the 1-minute load average over its cores, 0 when unknown.
 type MachineUsage struct {
-	ID     string  `json:"id"`
-	TPM    int64   `json:"tpm"`
-	Tokens int64   `json:"tokens"`
-	Load   float64 `json:"load"`
+	ID     MachineUsageID `json:"id"`
+	TPM    int64          `json:"tpm"`
+	Tokens int64          `json:"tokens"`
+	Load   float64        `json:"load"`
 }
 
 // FleetMutes is fleet.mutes' params. The hub keeps the mutes (its settings; GET / PUT /api/v1/mutes); the manager
@@ -342,4 +517,23 @@ type FleetPins struct {
 type Pins struct {
 	Spaces   []string `json:"spaces"`
 	Sessions []string `json:"sessions"`
+}
+
+// FleetDeletedSessions is fleet.deleted_sessions' params. The hub keeps sessions.deleted (its settings;
+// DELETE /api/v1/sessions/{mid}/{sid}); the manager reads it to hide deleted sessions from manager-side visibility (#21216).
+type FleetDeletedSessions struct {
+	// Deleted are the hub's deletion notes now; nil from a hub before they came with the event (the manager keeps the ones it had).
+	Deleted *DeletedSessions `json:"deleted,omitempty"`
+}
+
+// DeletedSessions is the set of hub session deletion notes for a manager's owned machines (#21216).
+type DeletedSessions struct {
+	Sessions []DeletedSession `json:"sessions"`
+}
+
+// DeletedSession is one hub deletion note: when the owner deleted an offline Agent conversation from the Agents list (#21216).
+type DeletedSession struct {
+	MachineID wireids.MachineID `json:"machine_id"`
+	SessionID wireids.SessionID `json:"session_id"`
+	DeletedAt time.Time         `json:"deleted_at"`
 }

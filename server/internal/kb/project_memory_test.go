@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func projectMemoryEngine(t *testing.T, dir string) *Engine {
@@ -340,5 +341,153 @@ func TestProjectMemoryBatchRepairsTornTailBeforeRetry(t *testing.T) {
 	}
 	if string(after) != string(before) {
 		t.Fatalf("completed retry appended another batch:\nbefore %q\nafter %q", before, after)
+	}
+}
+
+func TestProjectMemoryForDispatchHonorsSupersedesOnOutcomeAndPitfall(t *testing.T) {
+	e := projectMemoryEngine(t, t.TempDir())
+	putMemoryProject(t, e, "persona")
+	records := []ProjectMemoryRecord{
+		{ID: "t1/a1/1/0/pitfall/1", TodoID: "t1", Type: ProjectMemoryPitfall, Conclusion: "Watch lock ordering", Verification: ProjectMemoryAgentReported, RecordedAt: "2026-12-08T01:00:00Z"},
+		{ID: "t1/a1/1/0", TodoID: "t1", Type: ProjectMemoryOutcome, Conclusion: "Fixed deadlock", Verification: ProjectMemoryAgentReported, RecordedAt: "2026-12-08T01:00:00Z"},
+		{ID: "accepted:t1:2026-12-08T02:00:00Z/promote/pitfall/1", TodoID: "t1", Type: ProjectMemoryPitfall, Conclusion: "Watch lock ordering", Verification: ProjectMemoryAccepted, SupersedesID: "t1/a1/1/0/pitfall/1", RecordedAt: "2026-12-08T02:00:00Z"},
+		{ID: "accepted:t1:2026-12-08T02:00:00Z", TodoID: "t1", Type: ProjectMemoryOutcome, Conclusion: "Fixed deadlock", Verification: ProjectMemoryAccepted, SupersedesID: "t1/a1/1/0", RecordedAt: "2026-12-08T02:00:00Z"},
+	}
+	if err := e.AppendProjectMemoryBatch("persona", records); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := e.ProjectMemoryForDispatch("persona", 5, 5, 3)
+	if !ok {
+		t.Fatal("ProjectMemoryForDispatch returned ok=false")
+	}
+	if len(got.Outcomes) != 1 || got.Outcomes[0].Verification != ProjectMemoryAccepted {
+		t.Fatalf("Outcomes = %+v, want 1 accepted outcome (superseded agent_reported omitted)", got.Outcomes)
+	}
+	if len(got.Pitfalls) != 1 || got.Pitfalls[0].Verification != ProjectMemoryAccepted {
+		t.Fatalf("Pitfalls = %+v, want 1 accepted pitfall (superseded agent_reported omitted)", got.Pitfalls)
+	}
+}
+
+func TestSettleAcceptedProjectMemoryPromotesIdempotentlyAndPreservesConflicts(t *testing.T) {
+	dir := t.TempDir()
+	e := projectMemoryEngine(t, dir)
+	putMemoryProject(t, e, "persona")
+	path := e.Store.Path(KindProject, "persona", "memory.jsonl")
+
+	// Seed agent_reported worker records for todo-1 plus an unrelated conflicting decision for todo-2.
+	seed := []ProjectMemoryRecord{
+		{ID: "todo-2/a2/1/0/decision/1", TodoID: "todo-2", Agent: "a2", Type: ProjectMemoryDecision, Question: "Cache store", Decision: "Redis", Reason: "Shared", Verification: ProjectMemoryAgentReported, RecordedAt: "2026-12-08T00:30:00Z"},
+		{ID: "todo-1/a1/1/0/decision/1", TodoID: "todo-1", Agent: "a1", Turn: 1, ItemIndex: 0, Type: ProjectMemoryDecision, Question: "Cache store", Decision: "In-memory", Reason: "Zero latency", Verification: ProjectMemoryAgentReported, RecordedAt: "2026-12-08T01:00:00Z"},
+		{ID: "todo-1/a1/1/0/pitfall/1", TodoID: "todo-1", Agent: "a1", Turn: 1, ItemIndex: 0, Type: ProjectMemoryPitfall, Conclusion: "Avoid holding mu across RPC", Verification: ProjectMemoryAgentReported, RecordedAt: "2026-12-08T01:00:00Z"},
+		{ID: "todo-1/a1/1/0", TodoID: "todo-1", Agent: "a1", Turn: 1, ItemIndex: 0, Type: ProjectMemoryOutcome, Conclusion: "Implemented in-memory cache", Links: []string{"https://example.com/pr/1"}, Verification: ProjectMemoryAgentReported, RecordedAt: "2026-12-08T01:00:00Z"},
+	}
+	if err := e.AppendProjectMemoryBatch("persona", seed); err != nil {
+		t.Fatal(err)
+	}
+	beforeRaw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doneAt := time.Date(2026, 12, 8, 2, 0, 0, 0, time.UTC)
+	in := NewAcceptedProjectMemoryInput("todo-1", "a1", doneAt, "Verified in-memory cache with race tests",
+		[]string{"https://example.com/pr/2", "https://example.com/pr/1"}, nil)
+	in.recordedAt = doneAt
+	if err := e.SettleAcceptedProjectMemory("persona", in); err != nil {
+		t.Fatal(err)
+	}
+	afterRaw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Append-only: original bytes must remain an exact prefix.
+	if !strings.HasPrefix(string(afterRaw), string(beforeRaw)) {
+		t.Fatalf("SettleAcceptedProjectMemory rewrote existing JSONL prefix")
+	}
+
+	// Replaying after reopening Engine must be a byte-identical no-op.
+	e2 := projectMemoryEngine(t, dir)
+	if err := e2.SettleAcceptedProjectMemory("persona", in); err != nil {
+		t.Fatal(err)
+	}
+	replayRaw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(replayRaw) != string(afterRaw) {
+		t.Fatalf("replay appended duplicate settlement lines")
+	}
+
+	disp, ok := e2.ProjectMemoryForDispatch("persona", 5, 5, 3)
+	if !ok {
+		t.Fatal("ProjectMemoryForDispatch returned ok=false")
+	}
+	if len(disp.Outcomes) != 1 || disp.Outcomes[0].Verification != ProjectMemoryAccepted || disp.Outcomes[0].Agent != "a1" ||
+		disp.Outcomes[0].Conclusion != "Verified in-memory cache with race tests" ||
+		!slices.Equal(disp.Outcomes[0].Links, []string{"https://example.com/pr/2", "https://example.com/pr/1"}) {
+		t.Fatalf("Outcomes = %+v", disp.Outcomes)
+	}
+	// todo-1's decision is promoted to accepted; todo-2's conflicting decision stays distinct & intact.
+	if len(disp.Decisions) != 2 || disp.Decisions[0].TodoID != "todo-1" || disp.Decisions[0].Verification != ProjectMemoryAccepted ||
+		disp.Decisions[1].TodoID != "todo-2" || disp.Decisions[1].Verification != ProjectMemoryAgentReported {
+		t.Fatalf("Decisions = %+v", disp.Decisions)
+	}
+	if len(disp.Pitfalls) != 1 || disp.Pitfalls[0].Verification != ProjectMemoryAccepted || disp.Pitfalls[0].Conclusion != "Avoid holding mu across RPC" {
+		t.Fatalf("Pitfalls = %+v", disp.Pitfalls)
+	}
+
+	// Direct accepted settlement when no worker records existed for todo-3.
+	done3 := time.Date(2026, 12, 8, 3, 0, 0, 0, time.UTC)
+	in3 := NewAcceptedProjectMemoryInput("todo-3", "a3", done3, "Shipped retry guard", nil, []string{"Reset backoff after success"})
+	in3.AddDecision("Backoff", "Exponential", "Avoid storms")
+	in3.recordedAt = done3
+	if err := e2.SettleAcceptedProjectMemory("persona", in3); err != nil {
+		t.Fatal(err)
+	}
+	disp3, _ := e2.ProjectMemoryForDispatch("persona", 5, 5, 3)
+	if len(disp3.Outcomes) != 2 || disp3.Outcomes[0].TodoID != "todo-3" || disp3.Outcomes[0].Verification != ProjectMemoryAccepted {
+		t.Fatalf("todo-3 outcome = %+v", disp3.Outcomes)
+	}
+	if len(disp3.Decisions) != 3 || disp3.Decisions[0].TodoID != "todo-3" || disp3.Decisions[0].Verification != ProjectMemoryAccepted || disp3.Decisions[0].Decision != "Exponential" ||
+		disp3.Decisions[0].Question != "Backoff" || disp3.Decisions[0].Reason != "Avoid storms" || disp3.Decisions[0].Agent != "a3" {
+		t.Fatalf("todo-3 decisions = %+v", disp3.Decisions)
+	}
+	if len(disp3.Pitfalls) != 2 || disp3.Pitfalls[0].TodoID != "todo-3" || disp3.Pitfalls[0].Verification != ProjectMemoryAccepted {
+		t.Fatalf("todo-3 pitfalls = %+v", disp3.Pitfalls)
+	}
+}
+
+func TestFormatLeaderKBMemoryDeterministicAndBounded(t *testing.T) {
+	mem := ProjectMemoryDispatch{
+		Decisions: []ProjectMemoryRecord{
+			{ID: "d1", Question: "Auth mode", Decision: "Strict", Reason: "Fail closed", Verification: ProjectMemoryAccepted},
+			{ID: "d2", Question: "Auth mode", Decision: "Strict", Reason: "Fail closed", Verification: ProjectMemoryAccepted}, // duplicate line deduped
+		},
+		Pitfalls: []ProjectMemoryRecord{
+			{ID: "p1", Conclusion: "Check empty cwd before resolving", Verification: ProjectMemoryAgentReported},
+		},
+	}
+	lessons := []ProjectMemoryRecord{
+		{ID: "l1", Kind: LessonRepeatedMistake, Conclusion: "Run -race on all store tests", Seen: 3},
+	}
+	a := FormatLeaderKBMemory("persona", mem, lessons, 1536)
+	b := FormatLeaderKBMemory("persona", mem, lessons, 1536)
+	if !reflect.DeepEqual(a, b) || len(a) != 3 {
+		t.Fatalf("FormatLeaderKBMemory non-deterministic or wrong count: a=%+v b=%+v", a, b)
+	}
+	if !strings.Contains(a[0].Text(), "[decision|accepted] Auth mode -> Strict (reason: Fail closed)") ||
+		!strings.Contains(a[1].Text(), "[pitfall|agent_reported] Check empty cwd") ||
+		!strings.Contains(a[2].Text(), "[lesson:repeated_mistake] Run -race on all store tests (seen 3x)") ||
+		a[0].Source() != "project/persona/memory.jsonl#d1" || a[2].Source() != "project/persona/memory.jsonl#l1" {
+		t.Fatalf("unexpected formatted entries: %+v", a)
+	}
+	// Strict byte bound check.
+	capped := FormatLeaderKBMemory("persona", mem, lessons, 90)
+	total := 0
+	for _, e := range capped {
+		total += len(e.Text())
+	}
+	if total == 0 || total > 90 {
+		t.Fatalf("byte budget violated: total=%d capped=%+v", total, capped)
 	}
 }

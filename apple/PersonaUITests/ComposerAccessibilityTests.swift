@@ -36,20 +36,24 @@ final class ComposerAccessibilityTests: XCTestCase {
         let send = app.buttons["shell-composer-send"].firstMatch
         let stop = app.buttons["shell-composer-stop"].firstMatch
         let mic = app.buttons["shell-composer-mic"].firstMatch
+        let voice = app.buttons["shell-composer-voice"].firstMatch
         let field = app.descendants(matching: .any)["shell-composer-field"].firstMatch
         guard plus.waitForExistence(timeout: 15) else {
             attachScreen("no + (\(what))")
             return XCTFail("no + (\(what))\n\(composerTree())")
         }
         attachScreen(what)
-        XCTAssertTrue(send.exists || stop.exists || mic.exists, "no send, interrupt or dictation control (\(what))\n\(composerTree())")
+        XCTAssertTrue(send.exists || stop.exists || mic.exists || voice.exists, "no send, interrupt or speech control (\(what))\n\(composerTree())")
         XCTAssertTrue(field.exists, "no input field (\(what))\n\(composerTree())")
         XCTAssertTrue(plus.isHittable, "+ is not hittable (\(what))")
 
         plus.tap()
-        XCTAssertTrue(app.buttons["照片"].waitForExistence(timeout: 5), "the + menu did not open (\(what))")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap() // closes the menu
-        XCTAssertTrue(app.buttons["照片"].waitForNonExistence(timeout: 5), "the + menu stayed open (\(what))")
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let photos = app.buttons[phone ? "attach-tab-media" : "照片"]
+        XCTAssertTrue(photos.waitForExistence(timeout: 5), "the + control did not open (\(what))")
+        if phone { app.buttons["attach-close"].tap() }
+        else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap() }
+        XCTAssertTrue(photos.waitForNonExistence(timeout: 5), "the + control stayed open (\(what))")
 
         guard field.exists else { return }
         // At the end of what is there: a tap in the middle put the cursor before a draft an earlier run left, and the

@@ -1,13 +1,16 @@
 package persona.feature.assistant
 
 import persona.core.contracts.Interaction
+import persona.core.contracts.JsonCodec
 import persona.core.contracts.Question
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.designsystem.icons.PhIcons
 import persona.core.domain.inbox.InboxItem
 import persona.core.domain.sort.AgentPreferences
+import persona.core.domain.sort.needsYouRows
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -29,6 +32,20 @@ class NeedsYouTest {
 
     private fun request(id: String, session: String, kind: String = "plan", title: String? = null, cwd: String? = null) =
         Interaction(id, machineId = "m", sessionId = session, sessionTitle = title, cwd = cwd, kind = kind)
+
+    @Test fun bothNeedsYouProjectionsCarryEvidenceOnlyFromTheShownQuestion() {
+        val evidence = JsonCodec.parseToJsonElement("""{"fallback":"The timing test is complete.","sections":[]}""")
+        val question = request("question", "first", kind = "question").copy(contextView = evidence)
+        val plan = request("plan", "second").copy(contextView = evidence)
+        val requests = listOf(question, plan)
+        val legacy = needsYou(requests, emptyList(), AgentPreferences(), emptyList()).lines
+        val bySession = needsYouBySession(needsYouRows(requests, emptyList()), emptyList(), emptyList())
+        for (lines in listOf(legacy, bySession)) {
+            val cards = lines.filterIsInstance<NeedsYouLine.Agent>().associateBy { it.requestId }
+            assertEquals(evidence, cards.getValue("question").contextView)
+            assertNull(cards.getValue("plan").contextView)
+        }
+    }
 
     private fun message(id: String, updated: String, tier: String? = "action", done: String? = null, lark: Boolean = true,
                         title: String = "标题 $id", summary: String? = null, preview: String = "预览 $id") =

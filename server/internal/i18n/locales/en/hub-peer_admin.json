@@ -3,7 +3,7 @@
   "needs_port": "The address needs a port: host:port",
   "bad_port": "Invalid port",
   "status": "It answered {status}",
-  "not_a_hub": "That isn’t a Persona hub",
+  "not_a_hub": "That isn’t a Persona server",
   "unreachable": "Can’t connect: {err}",
-  "not_in_group": "This hub isn’t in a group"
+  "not_in_group": "This server isn’t in a group"
 }

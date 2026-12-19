@@ -10,17 +10,23 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/botcard"
+	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 )
 
 // Client makes the app's REST calls with a tenant access token it keeps fresh.
 type Client struct {
 	appID, appSecret string
-	domain           string
-	http             *http.Client
+	// tokens, when set, supplies the tenant tokens and the long connection's address instead of appSecret (then "").
+	tokens botcard.TokenSource
+	domain string
+	http   *http.Client
 
 	mu         sync.Mutex
 	token      string
@@ -32,6 +38,12 @@ type Client struct {
 
 func New(appID, appSecret, domain string) *Client {
 	return &Client{appID: appID, appSecret: appSecret, domain: ResolveDomain(domain), http: &http.Client{Timeout: 30 * time.Second}}
+}
+
+// NewWithTokens is a client of the app whose tokens come from tokens instead of the app secret: it never holds or sends
+// one, and a failure of tokens fails the call (docs/extensions/lark-token-providers.md).
+func NewWithTokens(appID string, tokens botcard.TokenSource, domain string) *Client {
+	return &Client{appID: appID, tokens: tokens, domain: ResolveDomain(domain), http: &http.Client{Timeout: 30 * time.Second}}
 }
 
 // WithHTTP replaces the HTTP client (tests).
@@ -90,8 +102,22 @@ func (c *Client) tenantToken(ctx context.Context, fresh bool) (string, error) {
 	}
 }
 
+// finalTokenError is a token failure the token source says asking again soon cannot fix (an extension that is missing,
+// refused, answered something unusable or is over its rate): a call stops at it instead of retrying with backoff.
+type finalTokenError interface{ FinalToken() bool }
+
 // fetchTenantToken performs HTTP outside the cache lock using the refreshing caller's context.
 func (c *Client) fetchTenantToken(ctx context.Context) (string, time.Time, error) {
+	if c.tokens != nil {
+		token, lifetime, err := c.tokens.TenantToken(ctx)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if token == "" {
+			return "", time.Time{}, &APIError{Op: "token", Msg: "the token source answered no token"}
+		}
+		return token, time.Now().Add(max(lifetime-300*time.Second, 60*time.Second)), nil
+	}
 	body, _ := json.Marshal(map[string]string{"app_id": c.appID, "app_secret": c.appSecret})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.domain+"/open-apis/auth/v3/tenant_access_token/internal", bytes.NewReader(body))
 	if err != nil {
@@ -109,7 +135,7 @@ func (c *Client) fetchTenantToken(ctx context.Context) (string, time.Time, error
 		Token  string `json:"tenant_access_token"`
 		Expire int    `json:"expire"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := decodeBoundedJSON(resp.Body, controlResponseLimit, &out); err != nil {
 		return "", time.Time{}, fmt.Errorf("feishu token: HTTP %d: %w", resp.StatusCode, err)
 	}
 	if out.Code != 0 || out.Token == "" {
@@ -117,6 +143,60 @@ func (c *Client) fetchTenantToken(ctx context.Context) (string, time.Time, error
 	}
 	return out.Token, time.Now().Add(time.Duration(max(out.Expire-300, 60)) * time.Second), nil
 }
+
+const controlResponseLimit = 1 << 20
+
+// decodeBoundedJSON rejects an over-limit body, including a valid JSON prefix followed by padding.
+func decodeBoundedJSON(r io.Reader, limit int64, out any) error {
+	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(raw)) > limit {
+		return fmt.Errorf("JSON response exceeds %d bytes", limit)
+	}
+	return json.Unmarshal(raw, out)
+}
+
+// HTTPStatusError records a Feishu HTTP status failure without carrying any response body or credentials: the
+// operation, the status (HTTPStatus) and the decode error behind it, if any (Unwrap).
+type HTTPStatusError struct {
+	op     string
+	status int
+	err    error
+}
+
+// NewHTTPStatusError is op's failure with HTTP status, wrapping err (nil when there is none).
+func NewHTTPStatusError(op string, status int, err error) *HTTPStatusError {
+	return &HTTPStatusError{op: op, status: status, err: err}
+}
+
+func (e *HTTPStatusError) Error() string {
+	if e.err != nil {
+		return fmt.Sprintf("feishu %s: HTTP %d: %v", e.op, e.status, e.err)
+	}
+	return fmt.Sprintf("feishu %s: HTTP %d", e.op, e.status)
+}
+
+func (e *HTTPStatusError) Unwrap() error   { return e.err }
+func (e *HTTPStatusError) HTTPStatus() int { return e.status }
+
+// MissingRealtimeEndpointError reports that GET /open-apis/vc/v1/realtime/endpoint succeeded without a
+// recognized WebSocket URL field. ResponseKeys holds only sanitized top-level JSON key names, never field values.
+type MissingRealtimeEndpointError struct {
+	keys []string
+}
+
+// NewMissingRealtimeEndpointError is the failure of a response whose top-level keys were keys (sanitized names only).
+func NewMissingRealtimeEndpointError(keys []string) *MissingRealtimeEndpointError {
+	return &MissingRealtimeEndpointError{keys: keys}
+}
+
+func (e *MissingRealtimeEndpointError) Error() string {
+	return "feishu realtime endpoint: response did not contain websocket_url"
+}
+
+func (e *MissingRealtimeEndpointError) ResponseKeys() []string { return e.keys }
 
 const (
 	codeRateLimited     = 99991400         // the open platform's rate-limit body code
@@ -154,6 +234,13 @@ func (c *Client) callRetry(ctx context.Context, op, method, path string, in, out
 }
 
 func (c *Client) callBody(ctx context.Context, op, method, path string, payload []byte, contentType string, out any, idempotent bool) error {
+	return c.callBodyAs(ctx, c.tenantToken, true, op, method, path, payload, contentType, out, idempotent)
+}
+
+// callBodyAs is callBody with the access token token gives (the app's tenant token, or a user's). refreshable says a
+// token Feishu refuses may be fetched fresh and the call made again (the tenant token); a user's token handed in as it
+// is is not, so a refusal is not sent a second time with the same token.
+func (c *Client) callBodyAs(ctx context.Context, token func(context.Context, bool) (string, error), refreshable bool, op, method, path string, payload []byte, contentType string, out any, idempotent bool) error {
 	var lastErr error
 	giveUp := func() error {
 		if e := ctx.Err(); e != nil {
@@ -164,8 +251,12 @@ func (c *Client) callBody(ctx context.Context, op, method, path string, payload 
 	refreshed := false             // a forced refresh is allowed once, independently of transient attempts
 	forcedFresh, waits := false, 0 // forcedFresh makes the next token fetch bypass the cache (after a tokenGone answer); waits counts backoff slots used
 	for attempt := 0; attempt < callMaxAttempts; attempt++ {
-		tok, err := c.tenantToken(ctx, forcedFresh)
+		tok, err := token(ctx, forcedFresh)
 		if err != nil {
+			var final finalTokenError
+			if errors.As(err, &final) && final.FinalToken() {
+				return err // asking the token source again in a moment cannot change its answer
+			}
 			// Idempotent endpoint and unsent body: keep forcedFresh on failure so a forced fetch retries, never replays the stale token.
 			lastErr = err
 			if !c.waitRetry(ctx, attempt, waits, 0) {
@@ -215,17 +306,17 @@ func (c *Client) callBody(ctx context.Context, op, method, path string, payload 
 				after = retryWait(resp.Header, resp.StatusCode, env.Code)
 				switch {
 				case jerr != nil: // a gateway's HTML page on 429/5xx is transient; other non-JSON answers fail at once
-					lastErr = fmt.Errorf("feishu %s: HTTP %d: %w", op, resp.StatusCode, jerr)
+					lastErr = NewHTTPStatusError(op, resp.StatusCode, jerr)
 					retry = resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
 				case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 					if env.Code != 0 { // a parseable body on 429/5xx still means the request did not land
 						lastErr = &APIError{Op: op, Code: env.Code, Msg: env.Msg}
 					} else {
-						lastErr = fmt.Errorf("feishu %s: HTTP %d", op, resp.StatusCode)
+						lastErr = NewHTTPStatusError(op, resp.StatusCode, nil)
 					}
 					retry = true
 				case env.Code != 0:
-					if tokenGone(env.Code) && !refreshed && attempt+1 < callMaxAttempts {
+					if refreshable && tokenGone(env.Code) && !refreshed && attempt+1 < callMaxAttempts {
 						refreshed, forcedFresh = true, true
 						continue // one fresh token, one immediate retry, no backoff slot spent
 					}
@@ -236,7 +327,7 @@ func (c *Client) callBody(ctx context.Context, op, method, path string, payload 
 				case resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices:
 					// A gateway's JSON may omit code or report zero despite rejecting the request.
 					// Keep its body out of the error and never decode it as a successful receipt.
-					lastErr = fmt.Errorf("feishu %s: HTTP %d", op, resp.StatusCode)
+					lastErr = NewHTTPStatusError(op, resp.StatusCode, nil)
 				case out == nil:
 					return nil
 				case len(env.Data) > 0 && string(env.Data) != "null":
@@ -416,6 +507,19 @@ func (c *Client) Pins(ctx context.Context, chatID string) ([]Pin, error) {
 	return all, nil
 }
 
+// ChatKind is a chat's chat_mode ("group", "topic", "p2p") and group_message_type ("chat", "thread"), read with
+// GET /open-apis/im/v1/chats/:chat_id (needs im:chat:readonly, or the bot being in the chat).
+func (c *Client) ChatKind(ctx context.Context, chatID string) (chatMode, groupMessageType string, err error) {
+	var out struct {
+		ChatMode         string `json:"chat_mode"`
+		GroupMessageType string `json:"group_message_type"`
+	}
+	if err := c.call(ctx, "chat", http.MethodGet, "/open-apis/im/v1/chats/"+url.PathEscape(chatID), nil, &out); err != nil {
+		return "", "", err
+	}
+	return out.ChatMode, out.GroupMessageType, nil
+}
+
 // Recall withdraws a message the bot sent.
 func (c *Client) Recall(ctx context.Context, messageID string) error {
 	return c.call(ctx, "recall", http.MethodDelete, "/open-apis/im/v1/messages/"+url.PathEscape(messageID), nil, nil)
@@ -521,4 +625,655 @@ func (c *Client) resourceOnce(ctx context.Context, u, tok string, limit int64) (
 		return nil, "", false, 0, fmt.Errorf("%w: larger than %d MB", ErrTooLarge, limit>>20)
 	}
 	return b, resp.Header.Get("Content-Type"), false, 0, nil
+}
+
+// --- video conferencing (VC) bot meeting APIs ---
+
+const (
+	codeMeetingNotExist    = 121005 // transient invite->join race: retry up to meetingJoinMaxAttempts
+	codeMeetingNotFound    = 131006 // meeting already ended / not found on leave: treat as success
+	codeBotNotInMeeting    = 121104 // bot not in meeting on leave: treat as success
+	codeMeetingEnded       = 20001  // bots/events sentinel when the meeting has ended
+	meetingJoinMaxAttempts = 4
+	meetingJoinRetryWait   = 1500 * time.Millisecond
+)
+
+// BotJoin joins a live meeting by meeting number (join_type 1), echoing back callID from the invite event when
+// supplied, and returns the live meeting_id required by BotEvents, MeetingGet, RealtimeEndpoint and BotLeave.
+// Code 121005 (transient invite-to-join race) is retried up to 4 attempts, 1.5s apart; other errors fail fast.
+func (c *Client) BotJoin(ctx context.Context, meetingNo, callID string) (string, error) {
+	meetingNo = strings.TrimSpace(meetingNo)
+	if meetingNo == "" {
+		return "", errors.New("feishu bot join: meeting_no is required")
+	}
+	in := map[string]any{
+		"join_identify": map[string]string{"meeting_no": meetingNo},
+		"join_type":     1,
+	}
+	if cid := strings.TrimSpace(callID); cid != "" {
+		in["call_id"] = cid
+	}
+	var lastErr error
+	for attempt := 1; attempt <= meetingJoinMaxAttempts; attempt++ {
+		var out struct {
+			MeetingID string `json:"meeting_id"`
+			ID        string `json:"id"`
+			Meeting   struct {
+				ID string `json:"id"`
+			} `json:"meeting"`
+		}
+		err := c.call(ctx, "bot join", http.MethodPost, "/open-apis/vc/v1/bots/join", in, &out)
+		if err == nil {
+			id := firstNonEmptyString(out.MeetingID, out.Meeting.ID, out.ID)
+			if id == "" {
+				return "", errors.New("feishu bot join: response did not contain meeting_id")
+			}
+			return id, nil
+		}
+		lastErr = err
+		if errorCode(err) == codeMeetingNotExist && attempt < meetingJoinMaxAttempts {
+			if sleepErr := callSleep(ctx, meetingJoinRetryWait); sleepErr != nil {
+				return "", sleepErr
+			}
+			continue
+		}
+		return "", err
+	}
+	return "", lastErr
+}
+
+// BotLeave removes the bot from a meeting. Codes 131006 (meeting not found / already ended) and 121104 (bot not in
+// meeting) are treated as benign success.
+func (c *Client) BotLeave(ctx context.Context, meetingID string) error {
+	meetingID = strings.TrimSpace(meetingID)
+	if meetingID == "" {
+		return errors.New("feishu bot leave: meeting_id is required")
+	}
+	err := c.call(ctx, "bot leave", http.MethodPost, "/open-apis/vc/v1/bots/leave", map[string]string{"meeting_id": meetingID}, nil)
+	if err == nil {
+		return nil
+	}
+	if isBenignLeaveError(err) {
+		return nil
+	}
+	return err
+}
+
+func isBenignLeaveError(err error) bool {
+	switch errorCode(err) {
+	case codeMeetingNotFound, codeBotNotInMeeting:
+		return true
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	msg := strings.ToLower(apiErr.Msg)
+	return strings.Contains(msg, "not in meeting") ||
+		(strings.Contains(msg, "meeting") && (strings.Contains(msg, "not found") || strings.Contains(msg, "ended"))) ||
+		(strings.Contains(msg, "not") && strings.Contains(msg, "participant")) ||
+		strings.Contains(apiErr.Msg, "已结束") // i18n-ignore: third-party Feishu error text
+}
+
+// BotEvents polls one page of in-meeting events from GET /open-apis/vc/v1/bots/events.
+// It accepts both the top-level event_type shape seen live and the documented payload.activity_event_type shape.
+// When Feishu reports code 20001 or "meeting has ended", it returns an error matching larkmeetingwire.ErrMeetingEnded.
+func (c *Client) BotEvents(ctx context.Context, meetingID, pageToken string, pageSize int) (larkmeetingwire.EventsPage, error) {
+	meetingID = strings.TrimSpace(meetingID)
+	if meetingID == "" {
+		return larkmeetingwire.EventsPage{}, errors.New("feishu bot events: meeting_id is required")
+	}
+	q := url.Values{"meeting_id": {meetingID}}
+	if tok := strings.TrimSpace(pageToken); tok != "" {
+		q.Set("page_token", tok)
+	}
+	if pageSize > 0 {
+		q.Set("page_size", strconv.Itoa(pageSize))
+	}
+	var raw json.RawMessage
+	err := c.call(ctx, "bot events", http.MethodGet, "/open-apis/vc/v1/bots/events?"+q.Encode(), nil, &raw)
+	if err != nil {
+		if isMeetingEndedAPIError(err) {
+			return larkmeetingwire.EventsPage{Ended: true}, fmt.Errorf("%w: %w", larkmeetingwire.ErrMeetingEnded, err)
+		}
+		return larkmeetingwire.EventsPage{}, err
+	}
+	return parseMeetingEventsPage(raw)
+}
+
+func isMeetingEndedAPIError(err error) bool {
+	if errorCode(err) == codeMeetingEnded {
+		return true
+	}
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && larkmeetingwire.IsMeetingEndedMessage(apiErr.Msg)
+}
+
+// MeetingGet reads a meeting's status (3 = ended), topic, and participants from GET /open-apis/vc/v1/meetings/{id}.
+func (c *Client) MeetingGet(ctx context.Context, meetingID string) (larkmeetingwire.MeetingInfo, error) {
+	meetingID = strings.TrimSpace(meetingID)
+	if meetingID == "" {
+		return larkmeetingwire.MeetingInfo{}, errors.New("feishu meeting get: meeting_id is required")
+	}
+	var out struct {
+		Meeting *rawMeetingDetail `json:"meeting"`
+		rawMeetingDetail
+	}
+	path := "/open-apis/vc/v1/meetings/" + url.PathEscape(meetingID) + "?with_participants=true&user_id_type=open_id"
+	if err := c.call(ctx, "meeting get", http.MethodGet, path, nil, &out); err != nil {
+		return larkmeetingwire.MeetingInfo{}, err
+	}
+	d := out.rawMeetingDetail
+	if out.Meeting != nil {
+		d = *out.Meeting
+		if len(d.Participants) == 0 && len(out.rawMeetingDetail.Participants) > 0 {
+			d.Participants = out.rawMeetingDetail.Participants
+		}
+		if d.ParticipantCount.int64() == 0 && out.rawMeetingDetail.ParticipantCount.int64() > 0 {
+			d.ParticipantCount = out.rawMeetingDetail.ParticipantCount
+		}
+	}
+	participants := make([]larkmeetingwire.MeetingParticipant, 0, len(d.Participants))
+	for _, p := range d.Participants {
+		name := firstNonEmptyString(p.UserName, p.Name)
+		oid := p.openID()
+		if name == "" && oid == "" {
+			continue
+		}
+		participants = append(participants, larkmeetingwire.MeetingParticipant{
+			UserName:  name,
+			OpenID:    larkmeetingwire.OpenID(oid),
+			UserType:  int(p.UserType.int64()),
+			Status:    larkmeetingwire.ParticipantStatus(p.Status.int64()),
+			JoinTime:  firstNonZeroInt64(p.JoinTime.int64(), p.FirstJoinTime.int64()),
+			LeaveTime: firstNonZeroInt64(p.LeaveTime.int64(), p.FinalLeaveTime.int64()),
+		})
+	}
+	return larkmeetingwire.MeetingInfo{
+		MeetingID:        larkmeetingwire.MeetingID(firstNonEmptyString(d.ID, d.MeetingID, meetingID)),
+		MeetingNo:        strings.TrimSpace(d.MeetingNo),
+		Topic:            strings.TrimSpace(d.Topic),
+		Status:           larkmeetingwire.MeetingStatus(d.Status.int64()),
+		StartTime:        d.StartTime.int64(),
+		EndTime:          d.EndTime.int64(),
+		ParticipantCount: int(d.ParticipantCount.int64()),
+		Participants:     participants,
+	}, nil
+}
+
+// RealtimeEndpoint fetches the pre-authenticated realtime WebSocket endpoint for a live meeting from
+// GET /open-apis/vc/v1/realtime/endpoint. The returned RealtimeEndpoint redacts itself when formatted or marshaled;
+// callers must never log WebSocketURL().
+func (c *Client) RealtimeEndpoint(ctx context.Context, meetingID string) (larkmeetingwire.RealtimeEndpoint, error) {
+	meetingID = strings.TrimSpace(meetingID)
+	if meetingID == "" {
+		return larkmeetingwire.RealtimeEndpoint{}, errors.New("feishu realtime endpoint: meeting_id is required")
+	}
+	return c.realtimeEndpoint(ctx, meetingID, c.tenantToken, true)
+}
+
+// RealtimeEndpointAsUser is RealtimeEndpoint asked as a user (the owner, through their user access token) instead of
+// as the app: Feishu refuses some meetings' live audio to the app's identity (121005) that it opens to a person who
+// may see the meeting. A refused user token is not refreshed here: the error carries its code (botcard.TokenGone),
+// and the caller asks its grant for a fresh token. Neither the token nor the URL is ever in an error.
+func (c *Client) RealtimeEndpointAsUser(ctx context.Context, meetingID, userToken string) (larkmeetingwire.RealtimeEndpoint, error) {
+	meetingID, userToken = strings.TrimSpace(meetingID), strings.TrimSpace(userToken)
+	if meetingID == "" {
+		return larkmeetingwire.RealtimeEndpoint{}, errors.New("feishu realtime endpoint: meeting_id is required")
+	}
+	if userToken == "" {
+		return larkmeetingwire.RealtimeEndpoint{}, errors.New("feishu realtime endpoint: a user token is required")
+	}
+	return c.realtimeEndpoint(ctx, meetingID, func(context.Context, bool) (string, error) { return userToken, nil }, false)
+}
+
+func (c *Client) realtimeEndpoint(ctx context.Context, meetingID string, token func(context.Context, bool) (string, error), refreshable bool) (larkmeetingwire.RealtimeEndpoint, error) {
+	var rawData json.RawMessage
+	path := "/open-apis/vc/v1/realtime/endpoint?meeting_id=" + url.QueryEscape(meetingID)
+	if err := c.callBodyAs(ctx, token, refreshable, "realtime endpoint", http.MethodGet, path, nil, "", &rawData, true); err != nil {
+		return larkmeetingwire.RealtimeEndpoint{}, err
+	}
+	var out struct {
+		WebsocketURL      string `json:"websocket_url"`
+		WebsocketURLCamel string `json:"websocketUrl"`
+		WSURL             string `json:"ws_url"`
+		URL               string `json:"url"`
+	}
+	if len(rawData) > 0 && string(rawData) != "null" {
+		if err := json.Unmarshal(rawData, &out); err != nil {
+			return larkmeetingwire.RealtimeEndpoint{}, err
+		}
+	}
+	wsURL := firstNonEmptyString(out.WebsocketURL, out.WebsocketURLCamel, out.WSURL, out.URL)
+	if wsURL == "" {
+		return larkmeetingwire.RealtimeEndpoint{}, NewMissingRealtimeEndpointError(safeTopLevelKeys(rawData))
+	}
+	return larkmeetingwire.NewRealtimeEndpoint(wsURL), nil
+}
+
+// safeTopLevelKeys extracts up to 12 sorted top-level JSON object key names (never values), keeping only safe
+// identifier characters so diagnostics cannot leak tokens or URLs even if an upstream puts data in a key.
+func safeTopLevelKeys(raw json.RawMessage) []string {
+	var obj map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &obj) != nil || len(obj) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		if isSafeDiagnosticKey(k) {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	if len(keys) > 12 {
+		keys = keys[:12]
+	}
+	return keys
+}
+
+func isSafeDiagnosticKey(k string) bool {
+	if k == "" || len(k) > 48 {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		ch := k[i]
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+type rawMeetingDetail struct {
+	ID               string                  `json:"id"`
+	MeetingID        string                  `json:"meeting_id"`
+	MeetingNo        string                  `json:"meeting_no"`
+	Topic            string                  `json:"topic"`
+	Status           flexInt64               `json:"status"`
+	StartTime        flexInt64               `json:"start_time"`
+	EndTime          flexInt64               `json:"end_time"`
+	ParticipantCount flexInt64               `json:"participant_count"`
+	Participants     []rawMeetingParticipant `json:"participants"`
+}
+
+type rawMeetingParticipant struct {
+	ID             flexID    `json:"id"`
+	OpenID         string    `json:"open_id"`
+	UserName       string    `json:"user_name"`
+	Name           string    `json:"name"`
+	UserType       flexInt64 `json:"user_type"`
+	Status         flexInt64 `json:"status"`
+	JoinTime       flexInt64 `json:"join_time"`
+	FirstJoinTime  flexInt64 `json:"first_join_time"`
+	LeaveTime      flexInt64 `json:"leave_time"`
+	FinalLeaveTime flexInt64 `json:"final_leave_time"`
+}
+
+func (p rawMeetingParticipant) openID() string {
+	return firstNonEmptyString(p.ID.value, p.OpenID)
+}
+
+type rawMeetingUser struct {
+	ID       flexID `json:"id"`
+	OpenID   string `json:"open_id"`
+	UserName string `json:"user_name"`
+	Name     string `json:"name"`
+}
+
+func (u rawMeetingUser) openID() string {
+	return firstNonEmptyString(u.ID.value, u.OpenID)
+}
+
+type rawMeetingEventPayload struct {
+	ActivityEventType      string `json:"activity_event_type"`
+	TranscriptReceivedItem []struct {
+		Speaker     rawMeetingUser `json:"speaker"`
+		Text        string         `json:"text"`
+		StartTimeMs flexInt64      `json:"start_time_ms"`
+		EndTimeMs   flexInt64      `json:"end_time_ms"`
+		SentenceID  string         `json:"sentence_id"`
+	} `json:"transcript_received_items"`
+	ChatReceivedItems []struct {
+		Sender      rawMeetingUser              `json:"sender"`
+		Operator    rawMeetingUser              `json:"operator"`
+		Text        string                      `json:"text"`
+		Content     string                      `json:"content"`
+		Time        flexInt64                   `json:"time"`
+		TimeMs      flexInt64                   `json:"time_ms"`
+		CreateTime  flexInt64                   `json:"create_time"`
+		MsgID       string                      `json:"msg_id"`
+		MessageID   string                      `json:"message_id"`
+		ItemID      larkmeetingwire.MessageID   `json:"item_id"`
+		MessageType flexString                  `json:"message_type"`
+		MsgType     flexString                  `json:"msg_type"`
+		ImageKey    larkmeetingwire.ResourceKey `json:"image_key"`
+		FileKey     larkmeetingwire.ResourceKey `json:"file_key"`
+		FileName    string                      `json:"file_name"`
+		URL         string                      `json:"url"`
+	} `json:"chat_received_items"`
+	MagicShareStartedItems []rawMagicShareItem          `json:"magic_share_started_items"`
+	MagicShareEndedItems   []rawMagicShareItem          `json:"magic_share_ended_items"`
+	ParticipantJoinedItems []rawParticipantActivityItem `json:"participant_joined_items"`
+	ParticipantLeftItems   []rawParticipantActivityItem `json:"participant_left_items"`
+}
+
+type rawMagicShareItem struct {
+	ShareID    string                     `json:"share_id"`
+	Title      string                     `json:"title"`
+	URL        string                     `json:"url"`
+	ObjType    larkmeetingwire.DocObjType `json:"obj_type"`
+	FileToken  larkmeetingwire.DocToken   `json:"file_token"`
+	Sharer     rawMeetingUser             `json:"sharer"`
+	Operator   rawMeetingUser             `json:"operator"`
+	User       rawMeetingUser             `json:"user"`
+	StartTime  flexInt64                  `json:"start_time"`
+	EndTime    flexInt64                  `json:"end_time"`
+	CreateTime flexInt64                  `json:"create_time"`
+	Time       flexInt64                  `json:"time"`
+	TimeMs     flexInt64                  `json:"time_ms"`
+	ShareDoc   struct {
+		Title     string                     `json:"title"`
+		URL       string                     `json:"url"`
+		ObjType   larkmeetingwire.DocObjType `json:"obj_type"`
+		Type      larkmeetingwire.DocObjType `json:"type"`
+		FileToken larkmeetingwire.DocToken   `json:"file_token"`
+		Token     larkmeetingwire.DocToken   `json:"token"`
+	} `json:"share_doc"`
+}
+
+type rawParticipantActivityItem struct {
+	Participant rawMeetingUser `json:"participant"`
+	User        rawMeetingUser `json:"user"`
+	ID          flexID         `json:"id"`
+	UserName    string         `json:"user_name"`
+	EventID     string         `json:"event_id"`
+	ItemID      string         `json:"item_id"`
+	TimeMs      flexInt64      `json:"time_ms"`
+	Time        flexInt64      `json:"time"`
+	CreateTime  flexInt64      `json:"create_time"`
+	JoinTime    flexInt64      `json:"join_time"`
+	LeaveTime   flexInt64      `json:"leave_time"`
+}
+
+func (p rawMeetingEventPayload) hasItems() bool {
+	return len(p.TranscriptReceivedItem) > 0 ||
+		len(p.ChatReceivedItems) > 0 ||
+		len(p.MagicShareStartedItems) > 0 ||
+		len(p.MagicShareEndedItems) > 0 ||
+		len(p.ParticipantJoinedItems) > 0 ||
+		len(p.ParticipantLeftItems) > 0
+}
+
+type rawMeetingEvent struct {
+	EventID           string                  `json:"event_id"`
+	EventType         string                  `json:"event_type"`
+	ActivityEventType string                  `json:"activity_event_type"`
+	TimeMs            flexInt64               `json:"time_ms"`
+	CreateTime        flexInt64               `json:"create_time"`
+	Time              flexInt64               `json:"time"`
+	Payload           *rawMeetingEventPayload `json:"payload"`
+	rawMeetingEventPayload
+}
+
+func parseMeetingEventsPage(raw json.RawMessage) (larkmeetingwire.EventsPage, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return larkmeetingwire.EventsPage{}, nil
+	}
+	var data struct {
+		Meeting struct {
+			Status flexString `json:"status"`
+		} `json:"meeting"`
+		Status    flexString        `json:"status"`
+		PageToken string            `json:"page_token"`
+		HasMore   bool              `json:"has_more"`
+		Events    []rawMeetingEvent `json:"events"`
+		Items     []rawMeetingEvent `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return larkmeetingwire.EventsPage{}, fmt.Errorf("feishu bot events: %w", err)
+	}
+	events := data.Events
+	if len(events) == 0 && len(data.Items) > 0 {
+		events = data.Items
+	}
+	page := larkmeetingwire.EventsPage{
+		PageToken: strings.TrimSpace(data.PageToken),
+		HasMore:   data.HasMore,
+	}
+	for _, ev := range events {
+		payload := ev.rawMeetingEventPayload
+		if ev.Payload != nil && (ev.Payload.hasItems() || ev.Payload.ActivityEventType != "") {
+			payload = *ev.Payload
+		}
+		evType := firstNonEmptyString(payload.ActivityEventType, ev.EventType, ev.ActivityEventType)
+		switch evType {
+		case "transcript_received":
+			for _, it := range payload.TranscriptReceivedItem {
+				text := strings.TrimSpace(it.Text)
+				if text == "" {
+					continue
+				}
+				page.Transcripts = append(page.Transcripts, larkmeetingwire.TranscriptItem{
+					Speaker:       firstNonEmptyString(it.Speaker.UserName, it.Speaker.Name),
+					SpeakerOpenID: larkmeetingwire.OpenID(it.Speaker.openID()),
+					Text:          text,
+					StartTimeMs:   it.StartTimeMs.int64(),
+					EndTimeMs:     it.EndTimeMs.int64(),
+					SentenceID:    larkmeetingwire.SentenceID(strings.TrimSpace(it.SentenceID)),
+				})
+			}
+		case "chat_received":
+			for _, it := range payload.ChatReceivedItems {
+				msgType := normalizeChatMsgType(it.MessageType.value, it.MsgType.value)
+				if msgType == "reaction" {
+					continue
+				}
+				parsed := parseMeetingChatPayload(firstNonEmptyString(it.Text, it.Content), string(it.ImageKey), string(it.FileKey), it.FileName, it.URL, msgType)
+				if parsed.text == "" && parsed.imageKey == "" && parsed.fileKey == "" && len(parsed.links) == 0 {
+					continue
+				}
+				page.Chats = append(page.Chats, larkmeetingwire.ChatItem{
+					Sender:       firstNonEmptyString(it.Sender.UserName, it.Sender.Name, it.Operator.UserName, it.Operator.Name),
+					SenderOpenID: larkmeetingwire.OpenID(firstNonEmptyString(it.Sender.openID(), it.Operator.openID())),
+					MsgType:      parsed.msgType,
+					Text:         parsed.text,
+					ImageKey:     parsed.imageKey,
+					FileKey:      parsed.fileKey,
+					FileName:     parsed.fileName,
+					Links:        parsed.links,
+					TimeMs:       firstNonZeroInt64(it.TimeMs.int64(), it.CreateTime.int64(), it.Time.int64()),
+					MessageID:    larkmeetingwire.MessageID(firstNonEmptyString(it.MsgID, it.MessageID, string(it.ItemID))),
+				})
+			}
+		case "magic_share_started":
+			for _, it := range payload.MagicShareStartedItems {
+				shareURL := firstNonEmptyString(it.ShareDoc.URL, it.URL)
+				if shareURL == "" {
+					continue
+				}
+				page.Shares = append(page.Shares, larkmeetingwire.ShareItem{
+					Action:         larkmeetingwire.ShareStarted,
+					ShareID:        larkmeetingwire.ShareID(strings.TrimSpace(it.ShareID)),
+					Title:          firstNonEmptyString(it.ShareDoc.Title, it.Title),
+					URL:            shareURL,
+					ObjType:        larkmeetingwire.DocObjType(strings.ToLower(firstNonEmptyString(string(it.ShareDoc.ObjType), string(it.ShareDoc.Type), string(it.ObjType)))),
+					FileToken:      larkmeetingwire.DocToken(firstNonEmptyString(string(it.ShareDoc.FileToken), string(it.ShareDoc.Token), string(it.FileToken))),
+					SharedBy:       firstNonEmptyString(it.Sharer.UserName, it.Sharer.Name, it.Operator.UserName, it.Operator.Name, it.User.UserName, it.User.Name),
+					SharedByOpenID: larkmeetingwire.OpenID(firstNonEmptyString(it.Sharer.openID(), it.Operator.openID(), it.User.openID())),
+					TimeMs:         firstNonZeroInt64(it.TimeMs.int64(), it.StartTime.int64(), it.CreateTime.int64(), it.Time.int64()),
+				})
+			}
+		case "magic_share_ended":
+			for _, it := range payload.MagicShareEndedItems {
+				shareURL := firstNonEmptyString(it.ShareDoc.URL, it.URL)
+				shareID := strings.TrimSpace(it.ShareID)
+				if shareURL == "" && shareID == "" {
+					continue
+				}
+				page.Shares = append(page.Shares, larkmeetingwire.ShareItem{
+					Action:         larkmeetingwire.ShareEnded,
+					ShareID:        larkmeetingwire.ShareID(shareID),
+					Title:          firstNonEmptyString(it.ShareDoc.Title, it.Title),
+					URL:            shareURL,
+					ObjType:        larkmeetingwire.DocObjType(strings.ToLower(firstNonEmptyString(string(it.ShareDoc.ObjType), string(it.ShareDoc.Type), string(it.ObjType)))),
+					FileToken:      larkmeetingwire.DocToken(firstNonEmptyString(string(it.ShareDoc.FileToken), string(it.ShareDoc.Token), string(it.FileToken))),
+					SharedBy:       firstNonEmptyString(it.Sharer.UserName, it.Sharer.Name, it.Operator.UserName, it.Operator.Name, it.User.UserName, it.User.Name),
+					SharedByOpenID: larkmeetingwire.OpenID(firstNonEmptyString(it.Sharer.openID(), it.Operator.openID(), it.User.openID())),
+					TimeMs:         firstNonZeroInt64(it.TimeMs.int64(), it.EndTime.int64(), it.CreateTime.int64(), it.Time.int64()),
+				})
+			}
+		case "participant_joined":
+			for _, it := range payload.ParticipantJoinedItems {
+				name := firstNonEmptyString(it.Participant.UserName, it.Participant.Name, it.User.UserName, it.User.Name, it.UserName)
+				oid := firstNonEmptyString(it.Participant.openID(), it.User.openID(), it.ID.value)
+				if name == "" && oid == "" {
+					continue
+				}
+				page.Participants = append(page.Participants, larkmeetingwire.ParticipantEvent{
+					Action:   larkmeetingwire.ParticipantJoined,
+					UserName: name,
+					OpenID:   larkmeetingwire.OpenID(oid),
+					EventID:  larkmeetingwire.EventID(firstNonEmptyString(it.EventID, it.ItemID, ev.EventID)),
+					TimeMs:   firstNonZeroInt64(it.TimeMs.int64(), it.JoinTime.int64(), it.CreateTime.int64(), it.Time.int64(), ev.TimeMs.int64(), ev.CreateTime.int64(), ev.Time.int64()),
+				})
+			}
+		case "participant_left":
+			for _, it := range payload.ParticipantLeftItems {
+				name := firstNonEmptyString(it.Participant.UserName, it.Participant.Name, it.User.UserName, it.User.Name, it.UserName)
+				oid := firstNonEmptyString(it.Participant.openID(), it.User.openID(), it.ID.value)
+				if name == "" && oid == "" {
+					continue
+				}
+				page.Participants = append(page.Participants, larkmeetingwire.ParticipantEvent{
+					Action:   larkmeetingwire.ParticipantLeft,
+					UserName: name,
+					OpenID:   larkmeetingwire.OpenID(oid),
+					EventID:  larkmeetingwire.EventID(firstNonEmptyString(it.EventID, it.ItemID, ev.EventID)),
+					TimeMs:   firstNonZeroInt64(it.TimeMs.int64(), it.LeaveTime.int64(), it.CreateTime.int64(), it.Time.int64(), ev.TimeMs.int64(), ev.CreateTime.int64(), ev.Time.int64()),
+				})
+			}
+		case "participant_meeting_ended", "meeting_ended":
+			page.Ended = true
+		}
+	}
+	if status := firstNonEmptyString(data.Meeting.Status.value, data.Status.value); larkmeetingwire.IsEndedStatus(status) {
+		page.Ended = true
+	}
+	return page, nil
+}
+
+// flexInt64 unmarshals either a JSON number or a decimal JSON string into an int64.
+type flexInt64 struct {
+	value int64
+}
+
+func (f *flexInt64) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || string(b) == "null" || string(b) == `""` {
+		f.value = 0
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			f.value = 0
+			return nil
+		}
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return nil
+		}
+		f.value = n
+		return nil
+	}
+	var n int64
+	if err := json.Unmarshal(b, &n); err == nil {
+		f.value = n
+		return nil
+	}
+	var fl float64
+	if err := json.Unmarshal(b, &fl); err == nil {
+		f.value = int64(fl)
+	}
+	return nil
+}
+
+func (f flexInt64) int64() int64 { return f.value }
+
+// flexString unmarshals either a JSON string or a JSON integer into a string.
+type flexString struct {
+	value string
+}
+
+func (f *flexString) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || string(b) == "null" {
+		f.value = ""
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		f.value = strings.TrimSpace(s)
+		return nil
+	}
+	var n int64
+	if err := json.Unmarshal(b, &n); err == nil {
+		f.value = strconv.FormatInt(n, 10)
+		return nil
+	}
+	return nil
+}
+
+// flexID unmarshals either a plain JSON string ("ou_...") or a nested {"open_id": "ou_..."} object.
+type flexID struct {
+	value string
+}
+
+func (f *flexID) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || string(b) == "null" {
+		f.value = ""
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		f.value = strings.TrimSpace(s)
+		return nil
+	}
+	var obj struct {
+		OpenID string `json:"open_id"`
+		ID     string `json:"id"`
+	}
+	if err := json.Unmarshal(b, &obj); err == nil {
+		f.value = firstNonEmptyString(obj.OpenID, obj.ID)
+	}
+	return nil
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func firstNonZeroInt64(values ...int64) int64 {
+	for _, v := range values {
+		if v != 0 {
+			return v
+		}
+	}
+	return 0
 }

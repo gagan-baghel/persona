@@ -1,0 +1,1 @@
+- `text_only` の返信はプレーンテキストのみ。`view_show` / `view_update`・`context_view` は使わない。通常の質問には `ask_user`、計画とツールの承認には専用フローを使う。

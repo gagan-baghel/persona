@@ -54,7 +54,7 @@ final class ScreenDrawerTests: XCTestCase {
     /// From a machine page pushed in the new shell's pages (#1604): the screen came up nowhere there (a cover from the
     /// root was swallowed while a page was presented); in a window of its own it comes up over it, and closes back to it.
     @MainActor func testVNCFromTheShellsMachinePage() throws {
-        let app = try launch(["-newAssistant", "YES", "-openShellPage", "machines"])
+        let app = try launch(["-newAssistant", "YES", "-openShellPage", "machines", "-openResourcesSection", "computers"])
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "MacBook")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 30), "no MacBook on the machines page:\n\(app.debugDescription)")
         row.tap()

@@ -32,11 +32,10 @@ func (h *Manager) domainTrackKinds() []domainTrackKind {
 	}
 	var out []domainTrackKind
 	for _, p := range h.extensions.reg.List() {
-		if !p.Record.Enabled || p.Manifest == nil {
-			continue
-		}
-		for _, item := range p.Manifest.TrackKinds() {
-			out = append(out, domainTrackKind{TrackKindItem: item, Extension: p.Record.ID})
+		if p.Record.Enabled && p.Manifest != nil {
+			for _, item := range p.Manifest.TrackKinds() {
+				out = append(out, domainTrackKind{TrackKindItem: item, Extension: p.Record.ID})
+			}
 		}
 	}
 	return out
@@ -45,5 +44,8 @@ func (h *Manager) domainTrackKinds() []domainTrackKind {
 // DomainTrackKindsJSON is the small in-process seam used by the assistant: each kind with the extension that
 // contributes it.
 func (h *Manager) DomainTrackKindsJSON(context.Context) (json.RawMessage, error) {
+	if !h.startedNow() {
+		return nil, errAssistantOffline
+	}
 	return json.Marshal(h.domainTrackKinds())
 }

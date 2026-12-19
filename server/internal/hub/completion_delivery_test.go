@@ -13,6 +13,7 @@ import (
 // both phone transports. The APNs relay and devices are local test endpoints.
 func TestChildCompletionDelivery(t *testing.T) {
 	h, relay, privateKey := relayHub(t)
+	disablePushGradingForTest(t, h.push)
 	h.cfg.Notify.DoneDelaySeconds = 1
 	if err := h.push.setPrefs("phone", NotifyPrefs{Input: true, Done: DoneAlways}); err != nil {
 		t.Fatal(err)

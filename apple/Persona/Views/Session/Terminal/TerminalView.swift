@@ -3,6 +3,18 @@ import PersonaKit
 import SwiftUI
 import UIKit
 
+nonisolated enum TerminalRowDamage: Equatable, Sendable {
+    case full
+    case partial(Set<Int>)
+    case none
+}
+
+nonisolated struct TerminalLiveDamage: Equatable, Sendable {
+    var generation: UInt64
+    /// Row indices are relative to the live viewport.
+    var rows: TerminalRowDamage
+}
+
 /// What the terminal view shows: rows of cells (scrollback pages above, the live screen below) and the cursor.
 struct TerminalContent: Equatable {
     var rows: [TermRow] = []
@@ -12,10 +24,28 @@ struct TerminalContent: Equatable {
     var cursor: (row: Int, col: Int)?
     /// Where the live screen starts in `rows` (history above it): a tap is a click at a cell of the screen.
     var screenStart = 0
+    /// Rows loaded above the screen. Scrollback captured from live frames grows below what the user is reading.
+    var olderRows = 0
+    var liveDamage: TerminalLiveDamage?
 
     static func == (a: TerminalContent, b: TerminalContent) -> Bool {
-        a.cols == b.cols && a.cursor?.row == b.cursor?.row && a.cursor?.col == b.cursor?.col && a.screenStart == b.screenStart
-            && a.rows == b.rows
+        a.liveDamage == b.liveDamage && a.cols == b.cols && a.cursor?.row == b.cursor?.row && a.cursor?.col == b.cursor?.col
+            && a.screenStart == b.screenStart && a.olderRows == b.olderRows && a.rows == b.rows
+    }
+
+    /// Nil means the entire canvas needs refreshing. A delta can only describe the change from its immediate predecessor.
+    func dirtyRows(after previous: TerminalContent) -> Set<Int>? {
+        guard rows.count == previous.rows.count, cols == previous.cols, screenStart == previous.screenStart,
+              olderRows == previous.olderRows, let liveDamage, let previousDamage = previous.liveDamage,
+              liveDamage.generation == previousDamage.generation &+ 1 else { return nil }
+        switch liveDamage.rows {
+        case .full: return nil
+        case .none: return []
+        case .partial(let dirtyRows):
+            // A snapshot can have more live rows than the view keeps after trimming trailing blanks.
+            let liveCount = rows.count - screenStart
+            return Set(dirtyRows.lazy.filter { $0 >= 0 && $0 < liveCount }.map { screenStart + $0 })
+        }
     }
 }
 
@@ -145,7 +175,7 @@ final class TerminalScrollView: UIScrollView, UIScrollViewDelegate, UIEditMenuIn
         var line: Int; var col: Int
         static func < (a: CellPoint, b: CellPoint) -> Bool { a.line < b.line || (a.line == b.line && a.col < b.col) }
     }
-    private struct CacheKey: Hashable { var row: Int; var from: Int; var to: Int }
+    private struct CacheKey: Hashable { var row: Int; var from: Int; var to: Int; var indent: Int }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -203,40 +233,64 @@ final class TerminalScrollView: UIScrollView, UIScrollViewDelegate, UIEditMenuIn
     func update(content new: TerminalContent, wrap: Bool, fontSize: CGFloat, font: TerminalFont, theme: TerminalTheme, dark: Bool) {
         let styleChanged = wrap != self.wrap || fontSize != self.fontSize || font != self.font || theme.id != self.theme.id || dark != self.dark
         guard first || styleChanged || new != content else { return }
-        if styleChanged || new.rows.count != content.rows.count {
+        let viewport = CGRect(origin: contentOffset, size: bounds.size)
+        let dirtyRows = first || styleChanged || viewport != canvas.frame ? nil : new.dirtyRows(after: content)
+        let cursorMoved = new.cursor?.row != content.cursor?.row || new.cursor?.col != content.cursor?.col
+        if dirtyRows?.isEmpty == true, !cursorMoved {
+            content = new
+            return
+        }
+        let previousOverlays = dirtyRows == nil ? [] : overlayRects()
+        if styleChanged || new.rows.count != content.rows.count || new.screenStart != content.screenStart {
             cache.removeAll(keepingCapacity: true)
+        } else if let dirtyRows {
+            for row in dirtyRows { invalidate(row: row) }
         } else {
-            // Only rows that changed are drawn again.
             for i in new.rows.indices where new.rows[i] != content.rows[i] { invalidate(row: i) }
         }
         if fontSize != self.fontSize || font != self.font || first { metrics = CellMetrics(size: fontSize, font: font) }
         let fromEnd = contentSize.height - contentOffset.y
         let atEnd = isAtEnd
-        // Rows added under what is read (the scrollback grows) keep it where it is; pages added above, from the end.
-        let grewBelow = !content.rows.isEmpty && new.rows.count > content.rows.count && new.rows.first == content.rows.first
+        // A loaded page can start with the same row as the previous top. Track above-screen insertions separately.
+        let grewBelow = !content.rows.isEmpty && new.olderRows == content.olderRows && (
+            new.screenStart > content.screenStart || (new.rows.count > content.rows.count && new.rows.first == content.rows.first)
+        )
         let top = contentOffset.y
         self.wrap = wrap; self.fontSize = fontSize; self.font = font; self.theme = theme; self.dark = dark
         content = new
-        backgroundColor = UIColor(hex: theme.side(dark).background)
-        indicatorStyle = theme.side(dark).isDark ? .white : .black
-        if keyboardAppearance != (theme.side(dark).isDark ? .dark : .light) {
-            keyboardAppearance = theme.side(dark).isDark ? .dark : .light
-            if isFirstResponder { reloadInputViews() }
+        if styleChanged || first {
+            let side = theme.side(dark)
+            backgroundColor = UIColor(hex: side.background)
+            indicatorStyle = side.isDark ? .white : .black
+            let appearance: UIKeyboardAppearance = side.isDark ? .dark : .light
+            if keyboardAppearance != appearance {
+                keyboardAppearance = appearance
+                if isFirstResponder { reloadInputViews() }
+            }
         }
-        relayout()
+        let layoutChanged = relayout()
         let maxY = max(0, contentSize.height - bounds.height)
+        let nextY: CGFloat
         if first || atEnd {
-            contentOffset.y = maxY
+            nextY = maxY
         } else if grewBelow {
-            contentOffset.y = min(top, maxY)
+            nextY = min(top, maxY)
         } else {
-            contentOffset.y = min(max(0, contentSize.height - fromEnd), maxY) // pages added above keep what you read in place
+            nextY = min(max(0, contentSize.height - fromEnd), maxY) // pages added above keep what you read in place
         }
+        if contentOffset.y != nextY { contentOffset.y = nextY }
         first = false
         accessibilityValue = content.rows.suffix(12).map(TerminalGrid.plain).joined(separator: "\n")
         reportGrid()
         placeMarked()
-        canvas.setNeedsDisplay()
+        guard let dirtyRows, !layoutChanged, viewport == CGRect(origin: contentOffset, size: bounds.size) else {
+            canvas.setNeedsDisplay()
+            return
+        }
+        if let rect = TerminalCanvasDamage.rect(rows: dirtyRows, lines: lines, frame: viewport, top: inset.top,
+                                               lineHeight: metrics.cell.height, overlays: previousOverlays + overlayRects()) {
+            canvas.setNeedsDisplay(rect)
+        }
     }
 
     /// The grid that fits, when it changed (not while SwiftUI is updating: the feed it goes to is observed).
@@ -285,7 +339,7 @@ final class TerminalScrollView: UIScrollView, UIScrollViewDelegate, UIEditMenuIn
     }
 
     private func invalidate(row: Int) {
-        for k in cache.keys where k.row == row { cache[k] = nil }
+        for key in cache.keys where key.row == row { cache[key] = nil }
     }
 
     override func layoutSubviews() {
@@ -299,7 +353,11 @@ final class TerminalScrollView: UIScrollView, UIScrollViewDelegate, UIEditMenuIn
             reportGrid()
             placeMarked()
         }
-        canvas.frame = CGRect(origin: contentOffset, size: bounds.size)
+        let frame = CGRect(origin: contentOffset, size: bounds.size)
+        if canvas.frame != frame {
+            canvas.frame = frame
+            canvas.setNeedsDisplay()
+        }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -308,17 +366,20 @@ final class TerminalScrollView: UIScrollView, UIScrollViewDelegate, UIEditMenuIn
     }
 
     /// Cuts rows into display lines and sizes the scrollable area.
-    private func relayout() {
+    @discardableResult private func relayout() -> Bool {
         laidOutWidth = bounds.width
         let perLine = max(10, Int((bounds.width - inset.left - inset.right) / metrics.cell.width))
         let out = lineLayout.lines(content.rows, cursor: content.cursor, perLine: perLine, wrap: wrap)
         defer { placeHandles() }
         maxCells = out.reduce(content.cols) { max($0, $1.to + $1.indent) }
-        if out != lines { selection = nil }
+        // Break positions and trailing trim can change even at an unchanged total line count.
+        let changed = out != lines
+        if changed { selection = nil }
         lines = out
         let width = wrap ? bounds.width : max(bounds.width, CGFloat(maxCells) * metrics.cell.width + inset.left + inset.right)
         let size = CGSize(width: width, height: CGFloat(lines.count) * metrics.cell.height + inset.top + inset.bottom)
         if contentSize != size { contentSize = size }
+        return changed
     }
 
     // MARK: Drawing
@@ -331,20 +392,42 @@ final class TerminalScrollView: UIScrollView, UIScrollViewDelegate, UIEditMenuIn
         return cells
     }
 
-    fileprivate func draw(in ctx: CGContext, visible: CGRect) {
+    private func overlayRects() -> [CGRect] {
+        var rects: [CGRect] = []
+        if content.cursor != nil { rects.append(cursorRect()) }
+        if let selection {
+            let a = min(selection.anchor, selection.focus), b = max(selection.anchor, selection.focus)
+            if lines.indices.contains(a.line), lines.indices.contains(b.line) {
+                let h = metrics.cell.height, w = metrics.cell.width
+                let y = inset.top + CGFloat(a.line) * h
+                if a.line == b.line {
+                    rects.append(CGRect(x: inset.left + CGFloat(a.col + lines[a.line].indent) * w, y: y,
+                                        width: CGFloat(b.col - a.col + 1) * w, height: h))
+                } else {
+                    rects.append(CGRect(x: contentOffset.x, y: y, width: bounds.width, height: CGFloat(b.line - a.line + 1) * h))
+                }
+            }
+        }
+        if !markedLabel.isHidden { rects.append(markedLabel.frame) }
+        return rects
+    }
+
+    fileprivate func draw(in ctx: CGContext, frame: CGRect, rect: CGRect) {
+        let dirty = rect.offsetBy(dx: frame.minX, dy: frame.minY).intersection(frame)
+        guard !dirty.isEmpty else { return }
         let side = theme.side(dark)
         let h = metrics.cell.height, w = metrics.cell.width
-        let firstLine = max(0, Int((visible.minY - inset.top) / h))
-        let lastLine = min(lines.count - 1, Int((visible.maxY - inset.top) / h))
-        guard firstLine <= lastLine else { return }
+        let dirtyLines = TerminalCanvasDamage.lineIndices(in: dirty, top: inset.top, lineHeight: h, count: lines.count)
+        guard !dirtyLines.isEmpty else { return }
         ctx.saveGState()
-        ctx.translateBy(x: -visible.minX, y: -visible.minY)
+        ctx.clip(to: rect)
+        ctx.translateBy(x: -frame.minX, y: -frame.minY)
         ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
         let sel = selection.map { ($0.anchor < $0.focus ? $0.anchor : $0.focus, $0.anchor < $0.focus ? $0.focus : $0.anchor) }
-        for i in firstLine...lastLine {
+        for i in dirtyLines {
             let line = lines[i]
             let origin = CGPoint(x: inset.left, y: inset.top + CGFloat(i) * h)
-            let key = CacheKey(row: line.row, from: line.from, to: line.to)
+            let key = CacheKey(row: line.row, from: line.from, to: line.to, indent: line.indent)
             let render = cache[key] ?? {
                 let row = content.rows[line.row]
                 let r = line.indent == 0
@@ -653,13 +736,37 @@ final class TerminalScrollView: UIScrollView, UIScrollViewDelegate, UIEditMenuIn
     }
 }
 
+/// Converts logical rows into the canvas's visible line rectangles.
+nonisolated enum TerminalCanvasDamage {
+    static func lineIndices(in rect: CGRect, top: CGFloat, lineHeight: CGFloat, count: Int) -> Range<Int> {
+        guard !rect.isEmpty else { return 0..<0 }
+        let first = max(0, Int(floor((rect.minY - top) / lineHeight)))
+        let end = min(count, Int(ceil((rect.maxY - top) / lineHeight)))
+        return first..<max(first, end)
+    }
+
+    static func rect(rows: Set<Int>, lines: [DisplayLine], frame: CGRect, top: CGFloat,
+                     lineHeight: CGFloat, overlays: [CGRect]) -> CGRect? {
+        var dirty = CGRect.null
+        if !rows.isEmpty {
+            for index in lineIndices(in: frame, top: top, lineHeight: lineHeight, count: lines.count) where rows.contains(lines[index].row) {
+                let rowRect = CGRect(x: frame.minX, y: top + CGFloat(index) * lineHeight, width: frame.width, height: lineHeight)
+                dirty = dirty.union(rowRect.intersection(frame))
+            }
+        }
+        for overlay in overlays { dirty = dirty.union(overlay.intersection(frame)) }
+        guard !dirty.isEmpty else { return nil }
+        return dirty.offsetBy(dx: -frame.minX, dy: -frame.minY)
+    }
+}
+
 /// The visible window of the scroll view: it moves with the scroll position and draws only the lines in it.
 final class TerminalCanvas: UIView {
     weak var host: TerminalScrollView?
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        host?.draw(in: ctx, visible: frame)
+        host?.draw(in: ctx, frame: frame, rect: rect)
     }
 }
 

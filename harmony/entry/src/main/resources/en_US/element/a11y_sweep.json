@@ -1,0 +1,40 @@
+{
+  "string": [
+    {
+      "name": "a11y_todo_label",
+      "value": "To-do"
+    },
+    {
+      "name": "a11y_decrease_daily_cap",
+      "value": "Decrease daily call cap"
+    },
+    {
+      "name": "a11y_increase_daily_cap",
+      "value": "Increase daily call cap"
+    },
+    {
+      "name": "a11y_decrease_hour",
+      "value": "Decrease hour"
+    },
+    {
+      "name": "a11y_increase_hour",
+      "value": "Increase hour"
+    },
+    {
+      "name": "a11y_decrease_minute",
+      "value": "Decrease minute"
+    },
+    {
+      "name": "a11y_increase_minute",
+      "value": "Increase minute"
+    },
+    {
+      "name": "a11y_decrease_day_of_month",
+      "value": "Decrease day of month"
+    },
+    {
+      "name": "a11y_increase_day_of_month",
+      "value": "Increase day of month"
+    }
+  ]
+}

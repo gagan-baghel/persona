@@ -8,9 +8,18 @@
 //   show may be older than what they answer. One that came meanwhile is run once they are done.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { errorText } from "../../lib/api";
+import { confirmedDefaultManager, defaultManager, onDefaultManager } from "../../lib/manager-choice";
 import { hubHas, onHubEvent, useStore } from "../../lib/store";
 import { ITEMS_EVENT } from "./items";
 import { deleteEntry, INTAKE_EVENT, INTAKE_FEATURE, postEntry, ratioOf, readToday, type IntakeDraft, type IntakeEntry, type IntakeKind, type IntakeToday, type IntakeTotals } from "./intake";
+
+/** Thrown when a queued intake write is aborted before dispatch because the settled default manager changed. */
+export class StaleIntakeScopeError extends Error {
+  constructor() {
+    super("default manager changed");
+    this.name = "StaleIntakeScopeError";
+  }
+}
 
 /** What a cup of water is until the hub has answered one: its default (cup_ml). */
 const DEFAULT_CUP_ML = 250;
@@ -49,6 +58,7 @@ export function useHealthIntake(): HealthIntake {
   const [error, setError] = useState("");
   const cup = useRef(DEFAULT_CUP_ML);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const scope = useRef(0);
   const writing = useRef(0);
   const wrote = useRef(0);
   const read = useRef(0);
@@ -65,10 +75,11 @@ export function useHealthIntake(): HealthIntake {
       stale.current = true;
       return;
     }
+    const myScope = scope.current;
     const epoch = wrote.current;
     const sequence = ++read.current;
     const accept = () => {
-      if (!alive.current || sequence !== read.current) return false;
+      if (!alive.current || scope.current !== myScope || sequence !== read.current) return false;
       if (writing.current > 0 || wrote.current !== epoch) {
         // A write invalidated this read. If it already settled, there is no later drain to consume stale.
         stale.current = true;
@@ -102,7 +113,25 @@ export function useHealthIntake(): HealthIntake {
     void load();
     // the hub says a record was added or undone (here or elsewhere), or what Health tracks changed (the protocol's
     // "Health items" reads intake again with it); a hello is a hub back from away or with another feature set
-    const stops = [onHubEvent(INTAKE_EVENT, () => void load()), onHubEvent(ITEMS_EVENT, () => void load()), onHubEvent("hello", () => void load())];
+    const stops = [
+      onHubEvent(INTAKE_EVENT, () => void load()),
+      onHubEvent(ITEMS_EVENT, () => void load()),
+      onHubEvent("hello", () => void load()),
+      onDefaultManager((was) => {
+        if (!was.settled) return;
+        scope.current++;
+        read.current++;
+        writing.current = 0;
+        wrote.current = 0;
+        stale.current = false;
+        cup.current = DEFAULT_CUP_ML;
+        queue.current = Promise.resolve();
+        setServer(null);
+        setPending([]);
+        setError("");
+        void load();
+      }),
+    ];
     // a page left open across midnight, or in a tab the socket missed: back in view, read the day again
     const visible = () => { if (document.visibilityState === "visible") void load(); };
     document.addEventListener("visibilitychange", visible);
@@ -115,13 +144,20 @@ export function useHealthIntake(): HealthIntake {
 
   /** One write, after the ones before it; `local` is on the rings until it is answered. */
   const write = useCallback(<T extends { today: IntakeTotals }>(local: Pending, send: () => Promise<T>): Promise<T> => {
+    const myScope = scope.current;
+    const myDefault = confirmedDefaultManager();
+    const isStale = () => scope.current !== myScope || (myDefault !== undefined && defaultManager() !== myDefault);
     setPending((p) => [...p, local]);
     wrote.current++;
     writing.current++;
-    const run = queue.current.then(send);
+    const run = queue.current.then(() => {
+      if (isStale()) throw new StaleIntakeScopeError();
+      return send();
+    });
     queue.current = run.catch(() => undefined);
     return run.then(
       (r) => {
+        if (isStale()) return r;
         // the hub's total replaces the local sum for this kind; the other kind's is untouched by it
         writing.current--;
         if (alive.current) {
@@ -132,6 +168,7 @@ export function useHealthIntake(): HealthIntake {
         return r;
       },
       (e) => {
+        if (isStale()) throw e;
         writing.current--;
         if (alive.current) setPending((p) => p.filter((x) => x.key !== local.key));
         settled();
@@ -141,10 +178,20 @@ export function useHealthIntake(): HealthIntake {
   }, [settled]);
 
   const log = useCallback(async (draft: IntakeDraft) => {
+    const myScope = scope.current;
+    const myDefault = confirmedDefaultManager();
     const delta = draft.amount ?? (draft.kind === "water" ? cup.current : 0);
     const r = await write({ key: draft.id, kind: draft.kind, delta }, () => postEntry(draft));
     // a cup the user did not size: the hub's answer says what its cup is, for the next one's local sum
-    if (draft.kind === "water" && draft.amount === undefined && r.entry.amount > 0) cup.current = r.entry.amount;
+    if (
+      scope.current === myScope &&
+      (myDefault === undefined || defaultManager() === myDefault) &&
+      draft.kind === "water" &&
+      draft.amount === undefined &&
+      r.entry.amount > 0
+    ) {
+      cup.current = r.entry.amount;
+    }
     return r.entry;
   }, [write]);
 

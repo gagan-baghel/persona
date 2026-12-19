@@ -2,6 +2,10 @@
   "account_unknown": "The mail account \"{account}\" isn't connected to this assistant any more.",
   "search_incomplete": "Couldn't load mail from every account. Check the accounts and try again.",
   "unreachable": "Couldn't reach this mailbox, even after reconnecting once. Try again later.",
+  "send_approval_required": "Sending this email requires your approval.",
+  "send_attachments": "Include {files} in the email to {recipients}?",
+  "attachments_declined": "The attachments were not approved. No email was sent.",
+  "send_unknown": "Delivery is uncertain. Check your Sent folder before sending again. Message-ID {id}",
   "move_invalid": "Choose a message with its mailbox and UID validity, and provide one destination.",
   "move_same_mailbox": "Choose a different mailbox for this message.",
   "move_mailbox_missing": "Couldn't find one of the mailboxes for this move.",
@@ -15,5 +19,11 @@
   "move_unknown": "The mail server did not confirm whether the move was applied. Refresh both mailboxes and check where the message is before trying again.",
   "move_approval_required": "The move requires your approval.",
   "move_no_subject": "No subject",
-  "move_summary": "Move an email in {account} from {source} to {target}\nSubject: {subject}"
+  "move_summary": "Move an email in {account} from {source} to {target}\nSubject: {subject}",
+  "move_unknown_sender": "Unknown sender",
+  "move_batch_summary_one": "Move 1 email in {account} from {source} to {target}",
+  "move_batch_summary": "Move {count} emails in {account} from {source} to {target}",
+  "move_batch_summary_one_skipped": "Move 1 email in {account} from {source} to {target} ({missing} missing skipped)",
+  "move_batch_summary_skipped": "Move {count} emails in {account} from {source} to {target} ({missing} missing skipped)",
+  "move_batch_more": "... and {count} more"
 }

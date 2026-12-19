@@ -138,6 +138,10 @@ func TestProcLocksHasDevIno(t *testing.T) {
 			if got := procLocksHasDevIno([]byte(tc.table), tc.major, tc.minor, tc.ino); got != tc.want {
 				t.Fatalf("procLocksHasDevIno(%q, %d, %d, %d) = %v, want %v", tc.table, tc.major, tc.minor, tc.ino, got, tc.want)
 			}
+			// The sweep's one read of the table agrees (#21257).
+			if got := procLocksHeld([]byte(tc.table))[lockedFile{tc.major, tc.minor, tc.ino}]; got != tc.want {
+				t.Fatalf("procLocksHeld(%q) has %d:%d:%d = %v, want %v", tc.table, tc.major, tc.minor, tc.ino, got, tc.want)
+			}
 		})
 	}
 }
@@ -240,7 +244,7 @@ func TestAgyPresenceHeldFallback(t *testing.T) {
 // A herdr-core terminal running agy is an agy pane whose conversation is the presence lock its agy holds (#13603).
 func TestHerdrCoreAgyTerminal(t *testing.T) {
 	old := agyPresenceOf
-	agyPresenceOf = func(pid int) string {
+	agyPresenceOf = func(_ context.Context, pid int) string {
 		if pid == 42 {
 			return agyTestID
 		}
@@ -332,6 +336,10 @@ func TestAgyCompanionRowRefusedWhileATerminalHoldsIt(t *testing.T) {
 		}
 		if _, _, isHeld := n.agyOpenCall("session.items", acpRow); isHeld {
 			t.Error("a read was refused")
+		}
+		// Opening the chat marks it seen, which drives nothing (#22517).
+		if _, err := request(t, n, "session.seen", map[string]any{"session_id": acpRow}); err != nil {
+			t.Errorf("session.seen while a terminal holds the conversation: %v", err)
 		}
 		if _, _, isHeld := n.agyOpenCall("session.send", "agy-"+agyOtherTestID); isHeld {
 			t.Error("another conversation was refused")
@@ -597,7 +605,7 @@ func TestHerdrAgyPanePresenceMergesCompanionRow(t *testing.T) {
 
 	oldPresence := agyPresenceOf
 	presencePIDs := map[int]string{4242: agyTestID}
-	agyPresenceOf = func(pid int) string { return presencePIDs[pid] }
+	agyPresenceOf = func(_ context.Context, pid int) string { return presencePIDs[pid] }
 	t.Cleanup(func() { agyPresenceOf = oldPresence })
 
 	f.reply("pane.process_info", map[string]any{
@@ -675,7 +683,7 @@ func TestOrcaAgyPanePresenceMergesCompanionRow(t *testing.T) {
 `)
 	oldPresence := agyPresenceOf
 	presencePIDs := map[int]string{4242: agyTestID}
-	agyPresenceOf = func(pid int) string { return presencePIDs[pid] }
+	agyPresenceOf = func(_ context.Context, pid int) string { return presencePIDs[pid] }
 	t.Cleanup(func() { agyPresenceOf = oldPresence })
 
 	o.SetTerminals(orcaTerm("term_1", "tab1", "leaf1", ""))
@@ -717,5 +725,88 @@ func TestOrcaAgyPanePresenceMergesCompanionRow(t *testing.T) {
 	_ = n.refreshHosts(t.Context())
 	if got := n.agyConversation(paneRow, paneID); got != "" {
 		t.Fatalf("ambiguous presence locks bound to %q, want empty", got)
+	}
+}
+
+// Read-only session.echo_status inspects the node's own echo records without driving agy, so a terminal-held
+// Antigravity conversation must return its echo state (both directly and over a leased runtime route) instead of
+// refusing with agy_in_terminal.
+func TestAgyTerminalHeldAllowsEchoStatus(t *testing.T) {
+	n, _, _ := herdrNode(t)
+	dir := t.TempDir()
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", dir)
+	acpRow := "agy-" + agyTestID
+	targetLock := writeAgyPresenceFile(t, dir, agyTestID)
+	withAgyPresenceHooks(t, func(path string) agyLockState {
+		if path == targetLock {
+			return agyLockHeld
+		}
+		return agyLockMissing
+	}, nil)
+
+	n.runtimes = newRuntimeRegistry()
+	companion := n.runtimes.add(nil)
+	companion.ready, companion.hello.Runtime, companion.hello.Agent = true, agyAgent, agyAgent
+	n.runtimes.setSessions(companion, []proto.Session{{SessionID: acpRow, Agent: agyAgent, Status: proto.StatusIdle}})
+
+	n.echoes.expect(echoRecord{
+		SessionID:   acpRow,
+		ClientMsgID: "m-seen",
+		Text:        "hello",
+		SentAt:      time.Now(),
+		Line:        "1#0",
+		In:          echoInRuntime,
+	})
+
+	if _, _, isHeld := n.agyOpenCall(proto.MethodSessionEchoStatus, acpRow); isHeld {
+		t.Fatal("agyOpenCall treated read-only session.echo_status as a driving call")
+	}
+
+	got, err := request(t, n, proto.MethodSessionEchoStatus, map[string]any{
+		"session_id":    acpRow,
+		"client_msg_id": "m-seen",
+	})
+	if err != nil {
+		t.Fatalf("session.echo_status (seen) failed while terminal holds conversation: %v", err)
+	}
+	if got["state"] != string(proto.EchoSeen) {
+		t.Fatalf("session.echo_status (seen) state = %v, want %q", got["state"], proto.EchoSeen)
+	}
+
+	gotUnknown, err := request(t, n, proto.MethodSessionEchoStatus, map[string]any{
+		"session_id":    acpRow,
+		"client_msg_id": "m-missing",
+	})
+	if err != nil {
+		t.Fatalf("session.echo_status (unknown) failed while terminal holds conversation: %v", err)
+	}
+	if gotUnknown["state"] != string(proto.EchoUnknown) {
+		t.Fatalf("session.echo_status (unknown) state = %v, want %q", gotUnknown["state"], proto.EchoUnknown)
+	}
+
+	// Leased runtime route exercises the same agyOpenCall guard (node.go) before runtimeHandle.
+	rawParams, err := json.Marshal(map[string]any{
+		"session_id":    acpRow,
+		"client_msg_id": "m-seen",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	routeCtx := withSessionRoute(t.Context(), proto.SessionRouteRef{
+		Kind: proto.SessionRouteRuntime,
+		ID:   runtimeRouteID(agyAgent, acpRow),
+	})
+	routed, err := n.handle(routeCtx, proto.MethodSessionEchoStatus, rawParams)
+	if err != nil {
+		t.Fatalf("routed session.echo_status failed while terminal holds conversation: %v", err)
+	}
+	status, ok := routed.(proto.SessionEchoStatus)
+	if !ok || status.State != proto.EchoSeen {
+		t.Fatalf("routed session.echo_status = %#v, want EchoSeen", routed)
+	}
+
+	// Driving calls remain refused with agy_in_terminal while the terminal holds the conversation.
+	if _, err := request(t, n, "session.send", map[string]any{"session_id": acpRow, "text": "x", "client_msg_id": "c-drive"}); refusalCode(err) != codeAgyInTerminal {
+		t.Fatalf("session.send while held = %v, want %s", err, codeAgyInTerminal)
 	}
 }

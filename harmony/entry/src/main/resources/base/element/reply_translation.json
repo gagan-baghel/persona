@@ -1,0 +1,140 @@
+{
+  "string": [
+    {
+      "name": "reply_translate",
+      "value": "Translate"
+    },
+    {
+      "name": "reply_translate_show_original",
+      "value": "Show Original"
+    },
+    {
+      "name": "reply_translate_stop",
+      "value": "Stop Translating"
+    },
+    {
+      "name": "reply_translate_mode_bilingual",
+      "value": "Bilingual"
+    },
+    {
+      "name": "reply_translate_mode_translation",
+      "value": "Translation Only"
+    },
+    {
+      "name": "reply_translate_mode_menu",
+      "value": "Translation display mode"
+    },
+    {
+      "name": "reply_translate_read_aloud",
+      "value": "Read Translation"
+    },
+    {
+      "name": "reply_translate_stop_reading",
+      "value": "Stop Reading Translation"
+    },
+    {
+      "name": "reply_translate_nothing",
+      "value": "Nothing to translate in this reply"
+    },
+    {
+      "name": "reply_translate_busy",
+      "value": "Translation model is busy; retrying…"
+    },
+    {
+      "name": "reply_translate_quota",
+      "value": "Translation quota reached"
+    },
+    {
+      "name": "reply_translate_refused",
+      "value": "Translation model declined this request"
+    },
+    {
+      "name": "reply_translate_gone",
+      "value": "Translation session expired"
+    },
+    {
+      "name": "reply_translate_failed",
+      "value": "Translation failed"
+    },
+    {
+      "name": "reply_translate_in_progress",
+      "value": "Translating…"
+    },
+    {
+      "name": "settings_translation_auto",
+      "value": "Auto-Translate"
+    },
+    {
+      "name": "settings_translation_model",
+      "value": "Translation Model"
+    },
+    {
+      "name": "settings_translation_footer",
+      "value": "Content not in the target language is translated automatically, and you can switch back to the original anytime. Translation uses the translation model in Model Configuration."
+    },
+    {
+      "name": "settings_translation_default_model",
+      "value": "Default assistant model"
+    },
+    {
+      "name": "settings_translation_default_note",
+      "value": "Translation uses the model of the default assistant “{name}”, not the current assistant's."
+    },
+    {
+      "name": "settings_translation_replies_header",
+      "value": "Translating Replies"
+    },
+    {
+      "name": "settings_translation_reply_mode_label",
+      "value": "Show Translation As"
+    },
+    {
+      "name": "settings_translation_replies_footer",
+      "value": "Translate under a reply shows each paragraph's translation under it, or only the translation. The menu beside Translate switches it on any reply."
+    },
+    {
+      "name": "settings_translation_target_language",
+      "value": "Target Language"
+    },
+    {
+      "name": "settings_translation_what_header",
+      "value": "What to Translate"
+    },
+    {
+      "name": "settings_translation_mail",
+      "value": "Auto-Translate Mail"
+    },
+    {
+      "name": "settings_translation_what_footer",
+      "value": "New mail not in your target language is translated using these device preferences."
+    },
+    {
+      "name": "settings_translation_subtitle_off",
+      "value": "Off"
+    },
+    {
+      "name": "settings_translation_offline_note",
+      "value": "Connect to a Hub to sync automatic translation preferences to this device."
+    },
+    {
+      "name": "hub_compat_app_too_old",
+      "value": "Please update Persona to keep working with this Hub."
+    },
+    {
+      "name": "hub_compat_hub_too_old",
+      "value": "This Hub is running an older protocol. Update it when ready."
+    },
+    {
+      "name": "hub_compat_update_hub",
+      "value": "Update Hub"
+    },
+    {
+      "name": "hub_compat_dismiss",
+      "value": "Dismiss"
+    },
+    {
+      "name": "chat_undelivered_queued_default",
+      "value": "Waiting for your computer to finish the current turn"
+    }
+  ]
+}

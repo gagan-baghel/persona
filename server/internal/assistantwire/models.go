@@ -42,6 +42,15 @@ type ConfiguredLauncher struct {
 	AgentType string `json:"agent_type,omitempty"`
 }
 
+// GatewayModelSyncState is the sync state reported with a managed provider's gateway catalog.
+type GatewayModelSyncState string
+
+const (
+	GatewayModelSyncing GatewayModelSyncState = "syncing"
+	GatewayModelReady   GatewayModelSyncState = "ready"
+	GatewayModelFailed  GatewayModelSyncState = "failed"
+)
+
 // The node's launcher methods the assistant calls (docs/protocol/protocol.md "hub ↔ node").
 const (
 	DeviceLaunchersZshrc      = "launchers.zshrc"       // {} → {aliases: [{alias, env, args, command, file}]}: the claude aliases of ~/.zshrc, ~/.bashrc and ~/.bash_aliases with their env (keys too)
@@ -59,7 +68,7 @@ const (
 // EventModelUsed: ModelUsed, one way, hub → manager: something an app picked a model for went through with it (#1644):
 // a new Agent's start (POST /api/v1/sessions with model), a running session's switch (…/modes with model), a message
 // to one of the assistant's conversations sent with a model picked in its chip. The manager remembers an id the
-// launcher's own /model list does not have (assistant/models_custom.go); an older manager ignores it.
+// launcher's own /model list does not have (assistant/models/models_custom.go); an older manager ignores it.
 const EventModelUsed = "models.used"
 
 // ModelUsed is models.used's params: Launcher is the launcher name it ran with on MachineID.
@@ -171,12 +180,52 @@ const CodeNoLauncher = "no_launcher"
 // CodeNoGateway: models.launcher_http's launcher has no gateway address of its own (it uses the official API).
 const CodeNoGateway = "no_gateway"
 
+const (
+	ModelOverrideResetPath        = "/api/v1/model-config/overrides/reset"
+	ModelOverrideRestorePath      = "/api/v1/model-config/overrides/restore"
+	RouteModelOverrideReset       = "POST " + ModelOverrideResetPath
+	RouteModelOverrideRestore     = "POST " + ModelOverrideRestorePath
+	ModelOverrideResetBodyMax     = 4096
+	ModelOverrideRestoreBodyMax   = 4 << 20
+	CapabilityModelOverrideWrites = "model_override_writes_v1"
+)
+
+// Switch all models (model-switch-all.schema.json, docs/assistant/model-config.md "Switch all models").
+const (
+	ModelSwitchAllPath          = "/api/v1/model-config/switch-all"
+	ModelSwitchSourcesPath      = "/api/v1/model-config/switch-sources"
+	ModelConversationPicksPath  = "/api/v1/model-config/conversation-picks"
+	RouteModelSwitchAll         = "POST " + ModelSwitchAllPath
+	RouteModelSwitchSources     = "GET " + ModelSwitchSourcesPath
+	RouteModelConversationPicks = "GET " + ModelConversationPicksPath
+	ModelSwitchAllBodyMax       = 4096
+	CapabilityModelSwitchAll    = "model_switch_all_v1"
+)
+
+// Direction pins (models/direction_pins.go): a direction lead's own model, kept out of Switch all models.
+const (
+	ModelDirectionPinsPath       = "/api/v1/model-config/direction-pins"
+	RouteModelDirectionPins      = "GET " + ModelDirectionPinsPath
+	RouteModelDirectionPinPut    = "PUT " + ModelDirectionPinsPath + "/{direction}"
+	RouteModelDirectionPinDelete = "DELETE " + ModelDirectionPinsPath + "/{direction}"
+)
+
 // modelRoutes are the model configuration's routes the assistant answers (models_routes.go,
 // models_launchers_routes.go there).
 var modelRoutes = []string{
 	"GET /api/v1/model-config",
+	RouteModelOverrideReset,
+	RouteModelOverrideRestore,
+	RouteModelSwitchAll,
+	RouteModelSwitchSources,
+	RouteModelConversationPicks,
+	RouteModelDirectionPins,
+	RouteModelDirectionPinPut,
+	RouteModelDirectionPinDelete,
 	"GET /api/v1/model-config/health",
 	"PUT /api/v1/model-config/purpose-fallbacks",
+	"GET /api/v1/model-config/terminal-cooldown",
+	"PUT /api/v1/model-config/terminal-cooldown",
 	"GET /api/v1/model-config/purposes/{id}",
 	"GET /api/v1/model-config/providers/{id}/models",
 	"PATCH /api/v1/model-config/purposes/{id}",
@@ -209,6 +258,7 @@ var modelRoutes = []string{
 	"POST /api/v1/assistant/conversations/{id}/model/restore",
 	"GET /api/v1/launchers",
 	"GET /api/v1/launchers/presets",
+	"POST /api/v1/launchers/api-risk", // metadata-only risk preview, relayed like provider checks
 	"POST /api/v1/launchers/test",
 	"POST /api/v1/launchers/discover",
 	"POST /api/v1/launchers/catalog",
@@ -220,16 +270,23 @@ var modelRoutes = []string{
 	"PUT /api/v1/launchers/{name}",
 	"DELETE /api/v1/launchers/{name}",
 	"POST /api/v1/launchers/{name}/check",
-	"POST /api/v1/launchers/{name}/refresh-key", // ask a key's provider extension again (launcher_secrets.go)
+	"POST /api/v1/launchers/{name}/refresh-key",    // ask a key's provider extension again (launcher_secrets.go)
+	"POST /api/v1/launchers/{name}/refresh-models", // reconcile a saved provider with its gateway's catalog
 	"GET /api/v1/launchers/health",
 	"POST /api/v1/launchers/health/check",
+	"POST /api/v1/launchers/health/quota/check",
 	"POST /api/v1/launchers/{name}/restore",
 	"GET /api/v1/launchers/{name}/uses", // what still names it, for the hide confirmation (#4661)
 	"GET /api/v1/launchers/{name}/quota",
+	"GET /api/v1/launchers/quotas", // every gateway's quota at once, merged by gateway and key (#29464)
 	"GET /api/v1/machines/{mid}/launchers",
 	"GET /api/v1/machines/{mid}/launchers/{name}/models",
 	"GET /api/v1/machines/{mid}/launchers/{name}/start-options",
 	"DELETE /api/v1/machines/{mid}/launchers/{name}/models/custom", // ?model=: forget a typed id (#1644)
+	"GET /api/v1/model-roles",
+	"PUT /api/v1/model-roles/{id}",
+	"DELETE /api/v1/model-roles/{id}",
+
 	// Model profiles (model_profiles.go there, docs/assistant/model-profiles.md).
 	"GET /api/v1/model-profiles",
 	"GET /api/v1/model-profiles/{id}/candidates",

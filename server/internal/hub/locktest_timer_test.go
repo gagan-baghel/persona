@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // lockTestCountingStore keeps scheduled tests in memory and counts the dispatcher's queries.
@@ -69,6 +70,7 @@ func (s *lockTestCountingStore) counts() (due, next int) {
 }
 
 func TestLockTestDispatcherSleepsWhenIdleAndWakesOnSchedule(t *testing.T) {
+	testkit.Slow(t, "watches the dispatcher sleep for 5 s of real time")
 	store := &lockTestCountingStore{attempted: map[string]time.Time{}}
 	h := &Hub{store: store, clients: map[*client]struct{}{}, logger: log.New(io.Discard, "", 0)}
 	stop, err := h.startLockTests(context.Background())

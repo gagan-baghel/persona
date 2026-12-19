@@ -27,6 +27,11 @@ func TestDevExtension(t *testing.T) {
 	if code, out := call(t, mux, "POST", "/api/v1/extensions/-/dev", master, `{"dir": "relative/path"}`); code != 400 {
 		t.Fatalf("a relative dir: %d %v", code, out)
 	}
+	// An explicit null config is not an object and stays a 400: the CLI normalizes a missing extension.dev.json to
+	// {} instead (#23175); the server's validation remains strict.
+	if code, out := call(t, mux, "POST", "/api/v1/extensions/-/dev", master, `{"dir": "`+dir+`", "config": null}`); code != 400 {
+		t.Fatalf("a null config must be rejected as not an object: %d %v", code, out)
+	}
 	code, out := call(t, mux, "POST", "/api/v1/extensions/-/dev", master, body)
 	if code != 200 || out["source"] != "dev" || out["enabled"] != true {
 		t.Fatalf("dev: %d %v", code, out)

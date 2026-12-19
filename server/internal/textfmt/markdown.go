@@ -12,12 +12,11 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
 )
 
-var plainParser = goldmark.New(goldmark.WithExtensions(extension.GFM)).Parser()
+var plainParser = goldmark.New(goldmark.WithExtensions(GFM())).Parser()
 
 // What a clip can leave behind with nothing to pair with: emphasis and strike-through runs, backticks.
 var danglingMarks = lazyre.New("\\*{2,}|_{2,}|~{2,}|`+")
@@ -26,11 +25,47 @@ type plainOptions struct {
 	dropDangling bool
 	htmlWords    bool
 	proseOnly    bool
+	literalCards bool
 }
 
 // PlainMarkdown is md without its markup, for places that show text as it is (a push, a one-line preview): a line per
 // block, emphasis and code without their marks, a link as its text. Marks a clip left unpaired are dropped too.
 func PlainMarkdown(md string) string { return plain(md, plainOptions{dropDangling: true}) }
+
+// PlainDisplayMarkdown projects Markdown as text, treating Persona card fences as ordinary code blocks.
+func PlainDisplayMarkdown(md string) string { return plain(md, plainOptions{literalCards: true}) }
+
+// InlineCodeParagraph returns the displayed wording of a plain paragraph with
+// inline code. Other Markdown constructs, including links, retain their source
+// spelling so they cannot make different prompts compare equal.
+func InlineCodeParagraph(md string) string {
+	if !strings.Contains(md, "`") {
+		return md
+	}
+	src := []byte(md)
+	doc := plainParser.Parse(text.NewReader(src))
+	paragraph, ok := doc.FirstChild().(*ast.Paragraph)
+	if !ok || paragraph.NextSibling() != nil {
+		return md
+	}
+	var out strings.Builder
+	for n := paragraph.FirstChild(); n != nil; n = n.NextSibling() {
+		switch t := n.(type) {
+		case *ast.Text:
+			out.Write(t.Value(src))
+			if t.SoftLineBreak() || t.HardLineBreak() {
+				out.WriteByte('\n')
+			}
+		case *ast.CodeSpan:
+			for piece := t.FirstChild(); piece != nil; piece = piece.NextSibling() {
+				out.Write(piece.(*ast.Text).Value(src))
+			}
+		default:
+			return md
+		}
+	}
+	return out.String()
+}
 
 // MarkdownProse keeps the prose and inline code of a reply for navigation excerpts. It skips code blocks and images.
 func MarkdownProse(md string) string {
@@ -150,7 +185,7 @@ func htmlText(block string, hidden *string) string {
 // plain is md as plain text; dropDangling also drops emphasis marks and backticks left over after the parse, which a
 // clip leaves unpaired but which in an uncut text are its content (__init__.py, a**b).
 func plain(md string, opts plainOptions) string {
-	if !opts.proseOnly {
+	if !opts.proseOnly && !opts.literalCards {
 		md = wire.AssistantCardText(md)
 	}
 	src := []byte(md)

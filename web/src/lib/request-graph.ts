@@ -17,7 +17,7 @@
 // the owner's own words quoted under it when they say something else ("Go ahead" is the owner's words, not a heading):
 // the brief keeps them, else a request to-do's notes do, on a line like `用户原话（…）：…` / `Your words: …`.
 import { foldedState } from "./child-sessions";
-import type { DirectionAgent, DirectionTask, DirectionTree } from "./direction-tree";
+import { conversationDirections, type DirectionAgent, type DirectionTask, type DirectionTree } from "./direction-tree";
 import type { PlanTask, TaskPlan } from "./feed";
 import { reviewState } from "./supervision";
 import { acceptedAtRest, interruption, isAutoDone, isCancelled, openAsk, taskNow, todoStatus, type SessionLookup, type Todo, type TodoStatus } from "./todos";
@@ -246,9 +246,9 @@ export function placement(todos: readonly Todo[]): Placement {
   return p;
 }
 
-/** The direction tree's task for a to-do, wherever it is filed. */
+/** The direction tree's task for a to-do, in either the classic grouping or its conversation home. */
 function directionTask(tree: DirectionTree | null | undefined, todoId: string): DirectionTask | undefined {
-  for (const d of tree?.directions ?? []) {
+  for (const d of [...(tree?.directions ?? []), ...conversationDirections(tree)]) {
     const hit = d.tasks?.find((td) => td.id === todoId);
     if (hit) return hit;
   }
@@ -480,7 +480,7 @@ export function notesWords(notes: string | undefined | null): string {
   return "";
 }
 
-/** The owner's own words for a to-do: as its brief keeps them (the hub's record), else as its notes quote them. */
+/** List rows carry the quote in the brief. Legacy full rows can also quote it in their notes. */
 export function ownerWords(todo: Pick<Todo, "brief" | "notes">): string {
   return todo.brief?.request?.text?.trim() || notesWords(todo.notes);
 }
@@ -521,7 +521,7 @@ function todoNode(todo: Todo, data: GraphData, title?: string): GraphNode {
   const text = state === "failed" ? todo.start_error ?? ""
     : state === "cancelled" ? todo.cancelled_reason || todo.done_reason || ""
     : state === "needs_you" ? ask?.question?.trim() || ask?.verdict?.trim() || asking?.asks?.trim() || cut?.reason || ""
-    : state === "review" ? ask?.verdict?.trim() || todo.supervision?.progress?.line || "" : "";
+    : state === "review" ? ask?.verdict?.trim() || todo.supervision?.progress?.line || todo.supervision?.progress?.text || "" : "";
   const working = sessions.filter((s) => foldedState(s) === "working").map((s) => ms(s.state_since)).filter((v): v is number => v !== undefined);
   const since = state === "working" ? (working.length ? Math.min(...working) : undefined)
     : state === "needs_you" ? ms(ask?.asked_at) ?? ms(asking?.state_since)

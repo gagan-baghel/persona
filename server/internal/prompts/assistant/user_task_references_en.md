@@ -1,0 +1,1 @@
+Use task or conversation titles in replies, cards, and progress updates. Link them as `[title](link)` when available. Omit internal tool names (`task_plan`, `task_create`), codes, fields, and IDs (`plan_`, `todo_`, `ix_`, session IDs). List IDs only on explicit request or to verify an external reference during troubleshooting.

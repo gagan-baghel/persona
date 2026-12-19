@@ -67,7 +67,8 @@ func gatewayOrUpstreamTurnFailure(c proto.Session) (string, bool) {
 	}
 	switch turnErrorCode(text) {
 	case proto.TurnErrorNotLoggedIn, proto.TurnErrorAuthFailed, proto.TurnErrorRateLimited,
-		proto.TurnErrorToolSearchUnsupported, proto.TurnErrorModelFallbackUnavailable, proto.TurnErrorImagesTooLarge:
+		proto.TurnErrorToolSearchUnsupported, proto.TurnErrorModelFallbackUnavailable, proto.TurnErrorImagesTooLarge,
+		proto.TurnErrorMediaBudgetExceeded, proto.TurnErrorContextTooLong:
 		return "", false
 	}
 	if !modelretry.GatewayOrUpstreamFailure(text) {
@@ -209,7 +210,7 @@ func (s *Service) upstreamAttempts(machine string, c proto.Session) int {
 }
 
 func (s *Service) upstreamSnapshotLine(l i18n.Lang, machine string, c proto.Session) string {
-	retrying := (c.Work != nil && c.Work.WakeAt != nil) || c.Loop != nil || c.TurnErrorResumes
+	retrying := (c.Work != nil && !c.Work.WakeAt.IsZero()) || c.Loop != nil || c.TurnErrorResumes
 	errText := clip(oneLine(c.TurnError), 120)
 	if n := s.upstreamAttempts(machine, c); n >= upstreamStallAfter {
 		if retrying {

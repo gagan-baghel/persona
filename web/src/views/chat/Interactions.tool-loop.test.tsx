@@ -14,6 +14,7 @@ vi.mock("../../lib/ops", () => ({
   }),
 }));
 import { InteractionCard } from "./Interactions";
+import { t } from "../../i18n";
 import { apiOp } from "../../lib/ops";
 import { getState } from "../../lib/store";
 import type { Interaction, Session } from "../../lib/types";
@@ -50,14 +51,29 @@ describe("tool loop card", () => {
     expect(calls).toEqual([{ path: "/interactions/loop%3A1/resolve", body: { answers: { [question]: label } } }]);
   });
 
+  it("offers Skip in its ⋯ where the hub declares it, and sends a cancel (#24222)", async () => {
+    await act(async () => root.render(<InteractionCard ix={{ ...ix, can_cancel: true, card: { card_class: "answer", actions: [{ key: "skip" }] } }} />));
+    act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-chatview.more_actions")}"]`)!.click());
+    const skip = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.startsWith(t("chat-interactions.decision_skip_label")));
+    expect(skip).toBeDefined();
+    await act(async () => skip!.click());
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ path: "/interactions/loop%3A1/resolve", body: { cancel: true } });
+  });
+
+  it("offers no ⋯ without the hub's declaration, as before", async () => {
+    await act(async () => root.render(<InteractionCard ix={{ ...ix, can_cancel: true }} />));
+    expect(host.querySelector(`button[aria-label="${t("chat-chatview.more_actions")}"]`)).toBeNull();
+  });
+
   it("admits only one answer while the request is pending", async () => {
     let finish!: (value: unknown) => void;
     vi.mocked(apiOp).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }) as ReturnType<typeof apiOp>);
     await act(async () => root.render(<InteractionCard ix={ix} />));
-    const buttons = [...host.querySelectorAll("button")];
-    await act(async () => { buttons[0].click(); buttons[1].click(); });
+    const options = [0, 1].map((i) => host.querySelector<HTMLButtonElement>(`[data-testid="tool-loop-option-${i}"]`)!);
+    await act(async () => { options[0].click(); options[1].click(); });
     expect(apiOp).toHaveBeenCalledTimes(1);
-    expect(buttons.every((button) => button.disabled)).toBe(true);
+    expect(options.every((button) => button.disabled)).toBe(true);
     await act(async () => finish({}));
   });
 

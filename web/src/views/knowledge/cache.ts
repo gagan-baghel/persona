@@ -11,7 +11,8 @@ import { chosenManager } from "../../lib/manager-choice";
 /** Whose knowledge base a key is of: the picked assistant, "" for the default (whose requests name none). */
 const scope = () => chosenManager() ?? "";
 
-const entries = new Map<string, KBEntry>();
+/** Current assistant scope key shared by Knowledge caches and pending mutations. */
+export const currentKBScope = scope;
 
 export function remember(list: (KBEntry | undefined | null)[] | null | undefined) {
   for (const e of list ?? []) if (e) entries.set(`${scope()}|${e.kind}/${e.id}`, e);
@@ -21,7 +22,6 @@ export function known(kind: string, id: string): KBEntry | undefined {
   return entries.get(`${scope()}|${kind}/${id}`);
 }
 
-export const lists = new Map<string, KBList>();
 export const listKey = (kind: string, tag?: string) => `${scope()}|${kind}|${tag ?? ""}`;
 /** The key of a search's results in `searches`. */
 export const searchKey = (q: string) => `${scope()}|${q}`;
@@ -34,7 +34,7 @@ export const SEARCHES_KEPT = 30;
 class Recent<V> {
   private readonly map = new Map<string, V>();
 
-  constructor(private readonly limit: number) {}
+  constructor(private readonly limit: number, private readonly accepts?: (value: V) => boolean) {}
 
   get size() {
     return this.map.size;
@@ -48,14 +48,63 @@ class Recent<V> {
 
   set(key: string, value: V) {
     this.map.delete(key);
+    if (this.accepts && !this.accepts(value)) return this;
     this.map.set(key, value);
     if (this.map.size > this.limit) this.map.delete(this.map.keys().next().value!);
     return this;
   }
 
+  delete(key: string): boolean {
+    return this.map.delete(key);
+  }
+
   clear() {
     this.map.clear();
   }
+
+  [Symbol.iterator]() {
+    return [...this.map].values();
+  }
 }
 
+const ENTRY_LIMIT = 1024;
+const entries = new Recent<KBEntry>(ENTRY_LIMIT);
+export const lists = new Recent<KBList>(30, list => (list.items?.length ?? 0) <= ENTRY_LIMIT && (list.tags?.length ?? 0) <= ENTRY_LIMIT);
 export const searches = new Recent<KBResult[]>(SEARCHES_KEPT);
+
+/** Drops a deleted recording from cached entries, meeting/recording lists and searches for `targetScope`. */
+export function forgetRecording(id: string, targetScope = scope()) {
+  const lower = id.toLowerCase();
+  const entryPrefix = `${targetScope}|recordings/`;
+  for (const [k, v] of entries) {
+    if (k.startsWith(entryPrefix) && v.id.toLowerCase() === lower) entries.delete(k);
+  }
+  const meetingsPrefix = `${targetScope}|meetings|`;
+  const recordingsPrefix = `${targetScope}|recordings|`;
+  for (const [k, v] of lists) {
+    if (!k.startsWith(meetingsPrefix) && !k.startsWith(recordingsPrefix)) continue;
+    const items = v.items ?? [];
+    let changed = false;
+    const next: KBEntry[] = [];
+    for (const item of items) {
+      if (item.kind === "recordings" && item.id.toLowerCase() === lower) {
+        changed = true;
+        // Deleting a recording merged over an imported meeting leaves the imported meeting intact.
+        if (
+          k.startsWith(meetingsPrefix)
+          && item.imported
+          && !items.some((other) => other.kind === item.imported!.kind && other.id === item.imported!.id)
+        ) {
+          next.push(item.imported);
+        }
+      } else {
+        next.push(item);
+      }
+    }
+    if (changed) lists.set(k, { ...v, items: next });
+  }
+  const searchPrefix = `${targetScope}|`;
+  for (const [k] of searches) {
+    if (k.startsWith(searchPrefix)) searches.delete(k);
+  }
+}

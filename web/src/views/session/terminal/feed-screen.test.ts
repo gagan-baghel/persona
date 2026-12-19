@@ -15,9 +15,11 @@ const hub = vi.hoisted(() => ({
 }));
 
 vi.mock("../../../lib/store", () => ({
+  onAppSocket: () => () => {},
   getState: () => ({ features: hub.features, conn: hub.conn, machines: hub.machines }),
   getSession: () => undefined,
   isOpen: () => hub.open,
+  appSocketReady: () => hub.open,
   send: (msg: Record<string, unknown>) => {
     if (hub.open) hub.sent.push(msg);
   },
@@ -311,14 +313,14 @@ describe("a terminal read by screen (#19343)", () => {
       emit("terminal_control", { state: "fitted", cols: 46, rows: 30 });
       hub.sent = [];
       feed.setWants(false);
-      expect(hub.sent).toEqual([{ type: "terminal_subscribe", machine_id: "m1", session_id: SID }]); // no control: the hub gives the size back
+      expect(hub.sent).toEqual([{ type: "terminal_subscribe", machine_id: "m1", session_id: SID, pace: "mobile" }]); // no control: the hub gives the size back
       expect(feed.snapshot().typing).toBe(false);
       unsupported(); // the hub's word that follows
       expect(feed.snapshot().control).toBe("off");
 
       hub.sent = [];
       feed.setWants(true);
-      expect(subscribes()).toEqual([{ type: "terminal_subscribe", machine_id: "m1", session_id: SID, control: { cols: 46, rows: 30 }, fit: true }]);
+      expect(subscribes()).toEqual([{ type: "terminal_subscribe", machine_id: "m1", session_id: SID, pace: "mobile", control: { cols: 46, rows: 30 }, fit: true }]);
       expect(feed.snapshot().control).toBe("starting");
       emit("terminal_control", { state: "fitted", cols: 46, rows: 30 });
       expect(feed.snapshot().typing).toBe(true);
@@ -332,7 +334,7 @@ describe("a terminal read by screen (#19343)", () => {
       expect(hub.sent).toEqual([{ type: "terminal_unsubscribe", machine_id: "m1", session_id: SID }]);
       hub.sent = [];
       window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })); // back from the back-forward cache
-      expect(subscribes()).toEqual([{ type: "terminal_subscribe", machine_id: "m1", session_id: SID, control: { cols: 46, rows: 30 }, fit: true }]);
+      expect(subscribes()).toEqual([{ type: "terminal_subscribe", machine_id: "m1", session_id: SID, pace: "mobile", control: { cols: 46, rows: 30 }, fit: true }]);
       emit("terminal_control", { state: "fitted", cols: 46, rows: 30 });
       hub.sent = [];
       feed.dispose();
@@ -344,7 +346,7 @@ describe("a terminal read by screen (#19343)", () => {
       emit("terminal_control", { state: "fitted", cols: 46, rows: 30 });
       hub.sent = [];
       emit("hello", {});
-      expect(subscribes()).toEqual([{ type: "terminal_subscribe", machine_id: "m1", session_id: SID, control: { cols: 46, rows: 30 }, fit: true }]);
+      expect(subscribes()).toEqual([{ type: "terminal_subscribe", machine_id: "m1", session_id: SID, pace: "mobile", control: { cols: 46, rows: 30 }, fit: true }]);
       expect(feed.snapshot().control).toBe("starting");
     });
 
@@ -360,7 +362,7 @@ describe("a terminal read by screen (#19343)", () => {
       expect(subscribes()).toEqual([]);
 
       feed.takeOver(); // the banner's Take control
-      expect(subscribes()).toEqual([{ type: "terminal_subscribe", machine_id: "m1", session_id: SID, control: { cols: 46, rows: 30 }, fit: true, takeover: true }]);
+      expect(subscribes()).toEqual([{ type: "terminal_subscribe", machine_id: "m1", session_id: SID, pace: "mobile", control: { cols: 46, rows: 30 }, fit: true, takeover: true }]);
     });
 
     it("in the page's words when the hub gives none", async () => {
@@ -378,7 +380,7 @@ describe("a terminal read by screen (#19343)", () => {
       expect(feed.snapshot().mode).toBe("poll");
       hub.sent = [];
       feed.takeOver();
-      expect(subscribes()).toEqual([{ type: "terminal_subscribe", machine_id: "m1", session_id: SID, control: { cols: 46, rows: 30 }, fit: true, takeover: true }]);
+      expect(subscribes()).toEqual([{ type: "terminal_subscribe", machine_id: "m1", session_id: SID, pace: "mobile", control: { cols: 46, rows: 30 }, fit: true, takeover: true }]);
       emit("terminal_control", { state: "fitted", cols: 46, rows: 30 });
       expect(feed.snapshot().control).toBe("fitted");
     });

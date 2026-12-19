@@ -39,6 +39,15 @@ func RenderLeaderProjectMemory(d LeaderProjectMemory) string {
 	return render("assistant/snapshot_leader_memory", d)
 }
 
+// RenderLeaderKBMemory renders the bounded project memory.jsonl decisions, pitfalls, and fresh lessons section for a
+// direction leader; empty when there are no entries.
+func RenderLeaderKBMemory(d LeaderProjectMemory) string {
+	if len(d.Entries) == 0 {
+		return ""
+	}
+	return render("assistant/snapshot_leader_kb_memory", d)
+}
+
 // RenderLeaderDecisions renders the scoped active user decisions section for a leader conversation.
 func RenderLeaderDecisions(d StandingMemory) string {
 	if len(d.Entries) == 0 {

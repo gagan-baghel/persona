@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_put_in_terminal">ターミナルへ</string>
+    <string name="chat_put_in_terminal_title">このコマンドをコンピューターのターミナルに入れます。Enter キーを押すまで実行されません。</string>
+    <string name="chat_put_in_terminal_empty">このブロックにはコマンドがありません。</string>
+    <string name="chat_put_in_terminal_too_long">長すぎるため（16 KB 超）ターミナルに入れられません。代わりにコピーできます。</string>
+    <string name="chat_put_in_terminal_choose">まず一度ターミナルを開いてコンピューターを選んでください。以後、コマンドは最後に使ったターミナルに入ります。</string>
+    <string name="chat_put_in_terminal_open_terminal">ターミナルを開く</string>
+    <string name="chat_put_in_terminal_offline">%1$s はオフラインです。代わりにコマンドをコピーできます。</string>
+    <string name="chat_put_in_terminal_unable">%1$s ではターミナルを保持できません。代わりにコマンドをコピーできます。</string>
+    <string name="chat_put_in_terminal_unable_outdated">%1$s の Persona を更新すると、そこのターミナルにコマンドを入れられます。今回はコピーできます。</string>
+    <string name="chat_put_in_terminal_lines">このコマンドは複数行あり、%1$s のシェルでは届いた行から実行されるおそれがあります。代わりにコピーできます。</string>
+    <string name="chat_put_in_terminal_failed">%1$s でターミナルを開けませんでした: %2$s</string>
+    <string name="chat_put_in_terminal_forbidden">このデバイスにはターミナルを開くためのフルアクセス権限がありません。</string>
+    <string name="chat_put_in_terminal_ready">%1$s のターミナルの準備ができました。</string>
+    <string name="chat_put_in_terminal_open">開く</string>
+    <string name="chat_put_in_terminal_retry">再試行</string>
+    <string name="chat_put_in_terminal_timeout">%1$s のターミナルの準備が間に合いませんでした。代わりにコマンドをコピーしました。準備ができたら貼り付けてください。</string>
+</resources>

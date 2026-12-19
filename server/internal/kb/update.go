@@ -1,12 +1,14 @@
 package kb
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -46,6 +48,12 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 		return 0, err
 	}
 	sel, ret, facts := e.selection(), e.Retention(), ChatFactsOf(src.Name(), sc)
+	// A chat-domain source (a connector declaring chat history, or a built-in chat module) gets the unified
+	// unknown-kind rule: an empty/unknown kind normalizes to group instead of bypassing the selection. Non-chat
+	// sources (mail, issues, subscriptions) do not implement ChatDomainSource and keep their domain kinds outside.
+	if cd, ok := src.(ChatDomainSource); ok && cd.ChatDomain() {
+		facts.ChatDomain = true
+	}
 	selecting := sel != nil && facts.Selected()
 	unchanged := func() (int, error) {
 		if exists {
@@ -63,7 +71,7 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 		if !sel.ReadChat(ret, facts).Read {
 			return unchanged()
 		}
-		if span = sel.MineContext(); span > 0 {
+		if span = sel.MineContext(facts.Source); span > 0 {
 			if win, err = e.Store.mineWindow(c.ID, src.Name(), sc.ID); err != nil {
 				return 0, err
 			}
@@ -79,6 +87,8 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 	var dups map[string]time.Time
 	// repairs: already-received larksync messages arriving with a resolved SenderName to backfill pre-#15486 "?:" lines.
 	var repairs []SourceMessage
+	// reactionUpdates: already-archived messages arriving with updated emoji reactions to refresh their continuation line in place.
+	var reactionUpdates []SourceMessage
 	for _, m := range msgs {
 		if err := ctx.Err(); err != nil {
 			return 0, err
@@ -87,6 +97,11 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 			if exists && syncSource(src) && !m.Mine && strings.TrimSpace(m.SenderName) != "" {
 				if lr, hasLine := r.Lines[m.ID]; hasLine && !lr.Mine && lr.Hash != "" {
 					repairs = append(repairs, m)
+				}
+			}
+			if exists && (m.ReactionsUpdated || len(m.Reactions) > 0) {
+				if lr, hasLine := r.Lines[m.ID]; hasLine && lr.Hash != "" {
+					reactionUpdates = append(reactionUpdates, m)
 				}
 			}
 			continue
@@ -170,6 +185,11 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 			c.Name = sc.Name
 		}
 	}
+	if len(reactionUpdates) > 0 {
+		if err := e.updateMessageReactions(src, sc, cut, reactionUpdates); err != nil {
+			return 0, err
+		}
+	}
 	if len(lines) == 0 {
 		if err := saveWindow(); err != nil {
 			return 0, err
@@ -195,16 +215,17 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 	if err := attributeChat(c, src); err != nil {
 		return 0, err
 	}
-	for id, at := range dups {
-		r.IDs[id] = at
-	}
+	entries := messageReceiptEntries{IDs: dups}
 	for i, m := range kept {
 		if m.ID != "" {
-			r.IDs[m.ID] = m.At
-			if r.Lines == nil {
-				r.Lines = map[string]messageReceiptLine{}
+			if entries.IDs == nil {
+				entries.IDs = map[string]time.Time{}
 			}
-			r.Lines[m.ID] = messageReceiptLine{Hash: receiptLineHash(lines[i].Line), Mine: m.Mine}
+			if entries.Lines == nil {
+				entries.Lines = map[string]messageReceiptLine{}
+			}
+			entries.IDs[m.ID] = m.At
+			entries.Lines[m.ID] = messageReceiptLine{Hash: receiptLineHash(lines[i].Line), Mine: m.Mine}
 		}
 		e.notePerson(c, src.Name(), m)
 		c.Mine = c.Mine || m.Mine
@@ -225,7 +246,7 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 		usual = sel.UsualRule(ret, facts)
 		c.Rule = usual
 	}
-	if err := e.Store.commitIngest(c, lines, r, selecting, usual); err != nil {
+	if err := e.Store.commitIngest(c, lines, archiveDelta[messageReceiptEntries]{Gen: r.Gen, Entries: entries}, selecting, usual); err != nil {
 		return 0, err
 	}
 	if stateChanged {
@@ -251,10 +272,9 @@ func (e *Engine) receiveOnly(src Source, sc SourceChat, cut time.Time, dups map[
 	if err := attributeChat(c, src); err != nil {
 		return err
 	}
-	for id, at := range dups {
-		r.IDs[id] = at
-	}
-	return e.Store.commitIngest(c, nil, r, false, "")
+	return e.Store.commitIngest(c, nil, archiveDelta[messageReceiptEntries]{
+		Gen: r.Gen, Entries: messageReceiptEntries{IDs: dups},
+	}, false, "")
 }
 
 // Defined in the contract package kbwire (docs/server/architecture.md "Contract packages"); the old names stay.
@@ -313,6 +333,10 @@ func (e *Engine) Get(kind, id string, recentChars int) (*Detail, error) {
 	}
 	if err != nil {
 		return nil, ErrNotFound
+	}
+	raw = withoutReplayMetadata(raw)
+	if kind == KindChat || kind == KindPerson {
+		raw = sanitizeMetaCommunicationStyle(omitStyleDreamMetadata(raw))
 	}
 	d.Meta = raw
 	if kind == KindDoc {
@@ -382,6 +406,14 @@ func (e *Engine) Get(kind, id string, recentChars int) (*Detail, error) {
 	}
 	if kind == KindTopic {
 		d.Points = e.Store.TopicPoints(id)
+		// The fingerprint is of what this answer shows, so edits made from it are checked against it (topic_organize.go).
+		var t Topic
+		if json.Unmarshal(d.Meta, &t) == nil {
+			d.Fingerprint = organizeFingerprint(&t, d.Points)
+		}
+		if b := e.TopicBatches(d.ID); len(b) > 0 {
+			d.Organizing = b
+		}
 	}
 	if kind == KindPerson {
 		if all := e.Store.profiles(SafeID(id)); len(all) > 0 {
@@ -473,7 +505,7 @@ func tagUpdate(u Update, t *Tagging) {
 }
 
 // projectUpdate keeps fields that the project branch can apply, for locking and attribution too.
-func (e *Engine) projectUpdate(u Update) Update {
+func (e *Engine) projectUpdate(u Update, keyed bool) Update {
 	if u.Kind != "short" && u.Kind != "long" {
 		u.Kind = ""
 	}
@@ -487,6 +519,9 @@ func (e *Engine) projectUpdate(u Update) Update {
 		u.Relevance = nil
 	}
 	u.Projects, u.RemoveProjects = nil, nil
+	if keyed {
+		return u
+	}
 	var chats []string
 	for _, id := range u.Chats {
 		if _, ok := e.Store.Chat(id); ok {
@@ -501,13 +536,15 @@ func (e *Engine) projectUpdate(u Update) Update {
 // not exist (id = name or slug). Locked fields it touches become the user's: an extension's provenance on them goes.
 // The links it removes stay out of automatic writes (exclude.go); a removal locks its lists as lock says.
 func (e *Engine) Apply(kind, id string, u Update) (string, error) {
-	return e.applyUser(kind, id, UserUpdate{Update: u})
+	return e.ApplyUser(kind, id, UserUpdate{Update: u})
 }
 
-// applyUser is Apply with the fields only the user sends: lock_lists and allow_*.
-func (e *Engine) applyUser(kind, id string, uu UserUpdate) (string, error) {
-	if e.Store.ReadOnly() {
-		return "", ErrReadOnly
+func (e *Engine) applyUserFields(kind, id string, uu UserUpdate) (string, error) {
+	if err := validateEntityInit(kind, id, uu); err != nil {
+		return "", err
+	}
+	if uu.Refresh && kind != KindProject {
+		return "", errors.New("refresh applies to projects")
 	}
 	uu = stripAllow(kind, uu)
 	u := stripUnsupported(kind, uu.Update) // what the kind does not use is neither applied nor locked (Unsupported says it)
@@ -516,32 +553,52 @@ func (e *Engine) applyUser(kind, id string, uu UserUpdate) (string, error) {
 	}
 	profile := u.Profile
 	u.Profile = nil
-	e.Store.applyMu.Lock()
-	defer e.Store.applyMu.Unlock()
-	uu.Update = u
 	var tree treeEdit
 	if kind == KindProject {
-		if err := e.projectSourceUpdate(id, &uu); err != nil {
-			return "", err
+		if !uu.replayPrimaryApplied {
+			if err := e.projectSourceUpdate(id, &uu); err != nil {
+				return "", err
+			}
+			var err error
+			if tree, err = e.projectTreeUpdate(id, uu); err != nil {
+				return "", err
+			}
 		}
-		var err error
-		if tree, err = e.projectTreeUpdate(id, uu); err != nil {
-			return "", err
-		}
-		u = e.projectUpdate(u)
+		u = e.projectUpdate(u, uu.OpID != "")
+	} else if kind == KindTopic {
+		uu.Milestones, uu.Milestone = nil, nil // a topic's parent is checked and written with the topic (topic_tree.go)
 	} else {
 		uu.Parent, uu.Milestones, uu.Milestone = nil, nil, nil
 	}
+	if kind == KindPerson && uu.createsEntity() && !uu.replayPrimaryApplied {
+		if u.Status != "" && u.Status != "active" && u.Status != "ignored" && u.Status != "self" {
+			return "", fmt.Errorf("unknown person status %q", u.Status)
+		}
+		if err := e.ensureUserPerson(id, uu); err != nil {
+			return "", err
+		}
+		u.Name = oneLine(uu.Name)
+	}
 	uu.Update = u
+	if uu.OpID != "" {
+		uu.replayTree = tree
+		uu.Profile = profile
+	}
 	out, err := e.apply(kind, id, uu, userEdit(uu), UserWriter)
 	if err == nil && u.MergeInto == "" {
-		err = e.claim(kind, out, u, "", nil, nil)
+		if uu.OpID == "" {
+			err = e.claim(kind, out, u, "", nil, nil)
+		} else {
+			err = e.claimUserReplay(kind, out, u, uu.OpID)
+		}
 	}
-	if err == nil && kind == KindProject {
+	if err == nil && kind == KindProject && uu.OpID == "" {
 		err = e.writeTree(out, tree)
 	}
-	if err == nil && profile != nil {
+	if err == nil && profile != nil && uu.OpID == "" {
 		_, err = e.putProfile(out, UserWriter, profile)
+	} else if err == nil && kind == KindPerson {
+		err = e.writePersonSummary(out)
 	}
 	return out, err
 }
@@ -553,13 +610,18 @@ func (e *Engine) putProfile(pid, writer string, p *PersonProfile) (*PersonProfil
 	if err != nil {
 		return before, err
 	}
-	e.WritePersonSummary(pid)
-	return before, nil
+	return before, e.writePersonSummary(pid)
 }
 
 func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer string) (string, error) {
 	u := uu.Update
 	now := time.Now().UTC()
+	replay := replayMetadataEdit{opID: uu.OpID, step: replayPrimary, receipt: uu.replayReceipt}
+	linkReplay := replayMetadataEdit{opID: uu.OpID, step: replayLink}
+	keyed := uu.OpID != ""
+	if keyed {
+		replay.ownedFields = UpdateFields(u)
+	}
 	switch kind {
 	case KindProject:
 		if u.MergeInto != "" {
@@ -574,24 +636,14 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 			if from == nil || to == nil {
 				return "", ErrNotFound
 			}
-			if err := e.mergeProjects(to.Slug, from.Slug, "手动合并", true); err != nil {
+			if err := e.mergeProjects(to.Slug, from.Slug, "手动合并", true, writer == UserWriter && !uu.NotOwner); err != nil {
 				return "", err
 			}
 			return to.Slug, nil
 		}
-		p, ok := e.Store.Project(id)
-		if !ok {
-			p = e.FindProject(id)
-		}
-		if p == nil {
-			name := u.Name
-			if name == "" {
-				name = id
-			}
-			if Slug(name) == "" {
-				return "", errors.New("a project needs a name")
-			}
-			p = &Project{Slug: Slug(name), Name: name, Kind: "short", Status: "active", Created: now}
+		p, err := e.projectForUpdate(id, uu, now)
+		if err != nil {
+			return "", err
 		}
 		if uu.ProjectMode != nil {
 			p.Mode = *uu.ProjectMode
@@ -624,23 +676,29 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 		protectUpdate(u, &p.Tagging, le)
 		p.Aliases = addUnique(p.Aliases, u.Aliases...)
 		p.Dirs = addUnique(p.Dirs, u.Dirs...)
-		p.People = addUnique(p.People, u.People...)
-		le.linked(&p.Tagging, "people", u.People...)
+		if !keyed {
+			p.People = addUnique(p.People, u.People...)
+			le.linked(&p.Tagging, "people", u.People...)
+		}
 		for _, pid := range u.People {
-			_, _, err := e.Store.updatePerson(pid, true, nil, func(person *Person) bool {
+			person, _, err := e.Store.updatePerson(pid, true, nil, func(person *Person) bool {
 				person.Projects = addUnique(person.Projects, p.Slug)
 				if u.Lock == nil || *u.Lock {
 					person.LockedFields = addUnique(person.LockedFields, "projects")
 				}
 				le.linked(&person.Tagging, "projects", p.Slug)
 				return true
-			})
+			}, linkReplay)
 			if err != nil {
 				return "", err
 			}
+			if keyed && person != nil && slices.Contains(person.Projects, p.Slug) {
+				p.People = addUnique(p.People, person.ID)
+				le.linked(&p.Tagging, "people", person.ID)
+			}
 		}
 		for _, cid := range u.Chats {
-			c, ok, err := e.Store.editChat(cid, func(c *Chat) {
+			c, ok, err := e.Store.editChatAs(cid, true, func(c *Chat) {
 				c.Projects = addUnique(c.Projects, p.Slug)
 				if le.user { // an extension's link does not lift what the user held
 					c.HeldOffProjects = false
@@ -649,61 +707,162 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 					c.LockedFields = addUnique(c.LockedFields, "projects")
 				}
 				le.linked(&c.Tagging, "projects", p.Slug)
-			})
+			}, linkReplay)
 			if err != nil {
 				return "", err
 			}
-			if ok {
+			if ok && (!keyed || slices.Contains(c.Projects, p.Slug)) {
 				p.Chats = addUnique(p.Chats, c.ID)
 				le.linked(&p.Tagging, "chats", c.ID)
 				p.People = addUnique(p.People, taggingKept(&p.Tagging, "people", c.People)...) // not the people the user took off it
 			}
 		}
-		if u.Log != "" {
+		if u.Log != "" && !uu.replayPrimaryApplied {
 			src := u.Source
 			if src == "" {
 				src = "Persona"
 			}
-			if err := e.Store.AppendLog(p.Slug, now, src, u.Log); err != nil {
+			if err := e.Store.appendProjectLog(p.Slug, now, src, u.Log, uu.OpID); err != nil {
 				return "", err
 			}
 			if u.Summary == "" {
-				p.Dirty = true
+				p.markDirty()
 			}
 		}
+		if uu.Refresh {
+			// Asked for by the owner or the assistant: the next round rewrites the summary, past the cooldown (pacing.go).
+			p.askRewrite()
+		}
 		p.Aliases = removeStrings(p.Aliases, u.RemoveAliases)
-		p.People = removeStrings(p.People, u.RemovePeople)
-		p.Chats = removeStrings(p.Chats, u.RemoveChats)
-		le.removed(&p.Tagging, "people", e.existing(KindPerson, u.RemovePeople)...)
-		le.removed(&p.Tagging, "chats", e.existing(KindChat, u.RemoveChats)...)
-		le.allowed(&p.Tagging, "people", "chats")
-		p.Updated = now
-		if err := e.Store.putEntity(KindProject, p.Slug, p, &p.Tagging, true); err != nil {
+		if keyed {
+			if uu.hasTreeEdit() {
+				tree := treeFields{Parent: p.Parent, Milestones: p.Milestones, LockedFields: p.LockedFields}
+				uu.replayTree.apply(&tree)
+				p.Parent, p.Milestones, p.LockedFields = tree.Parent, tree.Milestones, tree.LockedFields
+			}
+			if err := e.unlink(KindProject, p.Slug, u, le); err != nil {
+				return "", err
+			}
+			if uu.replayPrimaryApplied {
+				return p.Slug, nil
+			}
+		}
+		removedPeople, err := e.removalTargets(le, KindPerson, "projects", p.Slug, u.RemovePeople)
+		if err != nil {
 			return "", err
 		}
+		removedChats, err := e.removalTargets(le, KindChat, "projects", p.Slug, u.RemoveChats)
+		if err != nil {
+			return "", err
+		}
+		p.People = removeStrings(p.People, removedPeople.ids)
+		p.Chats = removeStrings(p.Chats, removedChats.ids)
+		le.removed(&p.Tagging, "people", removedPeople.existing...)
+		le.removed(&p.Tagging, "chats", removedChats.existing...)
+		le.allowed(&p.Tagging, "people", "chats")
+		p.Updated = now
 		if u.Summary != "" {
+			if writer == UserWriter {
+				p.SummaryOrigin = OriginHuman
+			} else {
+				p.SummaryOrigin = OriginAgent
+			}
+		}
+		replay.summary = u.Summary
+		if err := e.Store.putEntity(KindProject, p.Slug, p, &p.Tagging, true, replay); err != nil {
+			return "", err
+		}
+		if !keyed && u.Summary != "" {
 			if err := e.Store.putSummary(KindProject, p.Slug, u.Summary, true, writer); err != nil {
 				return "", err
 			}
 		}
-		if err := e.unlink(KindProject, p.Slug, u, le); err != nil {
-			return "", err
+		if !keyed {
+			if err := e.unlink(KindProject, p.Slug, u, le); err != nil {
+				return "", err
+			}
 		}
 		e.index(KindProject, p.Slug, p.Name, p.Tagging, p.OneLine, p.Updated)
 		return p.Slug, nil
 	case KindChat:
 		var linked []*Project
-		for _, slug := range u.Projects {
-			if pr, ok := e.Store.Project(slug); ok {
-				linked = append(linked, pr)
+		if !keyed {
+			for _, slug := range u.Projects {
+				if pr, ok := e.Store.Project(slug); ok {
+					linked = append(linked, pr)
+				}
 			}
 		}
+		writeLinks := func(chatID string) error {
+			updateProject := func(pr *Project) error {
+				pr.Chats = addUnique(pr.Chats, chatID)
+				if u.Lock == nil || *u.Lock {
+					pr.LockedFields = addUnique(pr.LockedFields, "chats")
+				}
+				le.linked(&pr.Tagging, "chats", chatID)
+				return e.Store.putEntity(KindProject, pr.Slug, pr, &pr.Tagging, true, linkReplay)
+			}
+			if keyed {
+				return e.Store.updateLinkedProjects(u.Projects, true, func(pr *Project) error {
+					if err := updateProject(pr); err != nil {
+						return err
+					}
+					if slices.Contains(pr.Chats, chatID) {
+						linked = append(linked, pr)
+					}
+					return nil
+				})
+			}
+			for _, pr := range linked {
+				if err := updateProject(pr); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if keyed {
+			chat, found, err := e.Store.ChatStrict(id)
+			if err != nil {
+				return "", err
+			}
+			if !found {
+				return "", ErrNotFound
+			}
+			if err := writeLinks(chat.ID); err != nil {
+				return "", err
+			}
+			if err := e.unlink(KindChat, chat.ID, u, le); err != nil {
+				return "", err
+			}
+			if uu.replayPrimaryApplied {
+				return chat.ID, nil
+			}
+		}
+		removedPeople, err := e.removalTargets(le, KindPerson, "chats", id, u.RemovePeople)
+		if err != nil {
+			return "", err
+		}
+		removedProjects, err := e.removalTargets(le, KindProject, "chats", id, u.RemoveProjects)
+		if err != nil {
+			return "", err
+		}
+		replay.summary = u.Summary
 		// The chat is read again under chatMu and only the user's fields change: what an ingest wrote meanwhile stays.
-		c, ok, err := e.Store.editChat(id, func(c *Chat) {
+		c, ok, err := e.Store.editChatAs(id, true, func(c *Chat) {
 			tagUpdate(u, &c.Tagging)
 			protectUpdate(u, &c.Tagging, le)
 			if u.Name != "" {
 				c.Name = u.Name
+			}
+			if u.CommunicationStyle != nil {
+				c.CommunicationStyle = SanitizeCommunicationStyle(*u.CommunicationStyle)
+			}
+			if u.Summary != "" {
+				if writer == UserWriter {
+					c.SummaryOrigin = OriginHuman
+				} else {
+					c.SummaryOrigin = OriginAgent
+				}
 			}
 			for _, pr := range linked {
 				c.Projects = addUnique(c.Projects, pr.Slug)
@@ -712,38 +871,33 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 			if le.user && (len(linked) > 0 || len(le.allow["projects"]) > 0) { // the user's own link, not an extension's
 				c.HeldOffProjects = false
 			}
-			c.People = removeStrings(c.People, u.RemovePeople)
-			c.Projects = removeStrings(c.Projects, u.RemoveProjects)
-			if le.user && le.lockLists && len(u.RemoveProjects) > 0 && len(c.Projects) == 0 {
+			c.People = removeStrings(c.People, removedPeople.ids)
+			c.Projects = removeStrings(c.Projects, removedProjects.ids)
+			if le.user && le.lockLists && len(removedProjects.ids) > 0 && len(c.Projects) == 0 {
 				c.HeldOffProjects = true // took off every project and held the list: compression links it to none
 			}
-			le.removed(&c.Tagging, "people", e.existing(KindPerson, u.RemovePeople)...)
-			le.removed(&c.Tagging, "projects", e.existing(KindProject, u.RemoveProjects)...)
+			le.removed(&c.Tagging, "people", removedPeople.existing...)
+			le.removed(&c.Tagging, "projects", removedProjects.existing...)
 			le.allowed(&c.Tagging, "people", "projects")
-		})
+		}, replay)
 		if err != nil {
 			return "", err
 		}
 		if !ok {
 			return "", ErrNotFound
 		}
-		for _, pr := range linked {
-			pr.Chats = addUnique(pr.Chats, c.ID)
-			if u.Lock == nil || *u.Lock {
-				pr.LockedFields = addUnique(pr.LockedFields, "chats")
-			}
-			le.linked(&pr.Tagging, "chats", c.ID)
-			if err := e.Store.putEntity(KindProject, pr.Slug, pr, &pr.Tagging, true); err != nil {
+		if !keyed {
+			if err := writeLinks(c.ID); err != nil {
 				return "", err
 			}
-		}
-		if u.Summary != "" {
-			if err := e.Store.putSummary(KindChat, c.ID, u.Summary, true); err != nil {
+			if u.Summary != "" {
+				if err := e.Store.putSummary(KindChat, c.ID, u.Summary, true); err != nil {
+					return "", err
+				}
+			}
+			if err := e.unlink(KindChat, c.ID, u, le); err != nil {
 				return "", err
 			}
-		}
-		if err := e.unlink(KindChat, c.ID, u, le); err != nil {
-			return "", err
 		}
 		e.index(KindChat, c.ID, c.Name, c.Tagging, c.OneLine, c.LastAt)
 		return c.ID, nil
@@ -751,57 +905,113 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 		if u.Status != "" && u.Status != "active" && u.Status != "ignored" && u.Status != "self" {
 			return "", fmt.Errorf("unknown person status %q", u.Status)
 		}
-		p, ok := e.Store.Person(id)
+		p, ok, err := e.Store.personForUpdate(id, keyed)
+		if err != nil {
+			return "", err
+		}
 		if !ok {
 			return "", ErrNotFound
 		}
 		var linked []string
-		for _, slug := range u.Projects {
-			if pr, ok := e.Store.Project(slug); ok {
+		if err := e.Store.updateLinkedProjects(u.Projects, keyed, func(pr *Project) error {
+			pr.People = addUnique(pr.People, p.ID)
+			if u.Lock == nil || *u.Lock {
+				pr.LockedFields = addUnique(pr.LockedFields, "people")
+			}
+			le.linked(&pr.Tagging, "people", p.ID)
+			if err := e.Store.putEntity(KindProject, pr.Slug, pr, &pr.Tagging, true, linkReplay); err != nil {
+				return err
+			}
+			if !keyed || slices.Contains(pr.People, p.ID) {
 				linked = append(linked, pr.Slug)
-				pr.People = addUnique(pr.People, p.ID)
+			}
+			return nil
+		}); err != nil {
+			return "", err
+		}
+		var linkedChats []string
+		for _, cid := range u.Chats {
+			chat, found, err := e.Store.editChatAs(cid, true, func(c *Chat) {
+				c.People = addUnique(c.People, p.ID)
 				if u.Lock == nil || *u.Lock {
-					pr.LockedFields = addUnique(pr.LockedFields, "people")
+					c.LockedFields = addUnique(c.LockedFields, "people")
 				}
-				le.linked(&pr.Tagging, "people", p.ID)
-				if err := e.Store.putEntity(KindProject, pr.Slug, pr, &pr.Tagging, true); err != nil {
+				le.linked(&c.Tagging, "people", p.ID)
+			}, linkReplay)
+			if err != nil {
+				return "", err
+			}
+			if found && (!keyed || slices.Contains(chat.People, p.ID)) {
+				linkedChats = append(linkedChats, chat.ID)
+			}
+		}
+		if keyed {
+			if uu.Profile != nil {
+				profileReplay := replayMetadataEdit{opID: uu.OpID, step: replayProfile}
+				if _, err := e.Store.putProfile(id, UserWriter, uu.Profile, now, profileReplay); err != nil {
 					return "", err
 				}
 			}
+			if err := e.unlink(KindPerson, p.ID, u, le); err != nil {
+				return "", err
+			}
+			if uu.replayPrimaryApplied {
+				return p.ID, nil
+			}
+		}
+		removedChats, err := e.removalTargets(le, KindChat, "people", p.ID, u.RemoveChats)
+		if err != nil {
+			return "", err
+		}
+		removedProjects, err := e.removalTargets(le, KindProject, "people", p.ID, u.RemoveProjects)
+		if err != nil {
+			return "", err
 		}
 		// Changed on the person as read again under personMu: what the pipeline linked meanwhile stays.
-		p, _, err := e.Store.updatePerson(id, true, nil, func(p *Person) bool {
+		p, _, err = e.Store.updatePerson(id, true, nil, func(p *Person) bool {
 			tagUpdate(u, &p.Tagging)
 			protectUpdate(u, &p.Tagging, le)
+			if uu.createsEntity() && u.Name != "" {
+				p.Name = u.Name
+			}
 			if u.Note != "" {
 				p.Note = oneLine(u.Note)
+			}
+			if u.CommunicationStyle != nil {
+				p.CommunicationStyle = SanitizeCommunicationStyle(*u.CommunicationStyle)
 			}
 			if u.Status != "" {
 				p.Status = u.Status
 			}
 			p.Projects = addUnique(p.Projects, linked...)
 			le.linked(&p.Tagging, "projects", linked...)
-			p.Chats = removeStrings(p.Chats, u.RemoveChats)
-			p.Projects = removeStrings(p.Projects, u.RemoveProjects)
-			le.removed(&p.Tagging, "chats", e.existing(KindChat, u.RemoveChats)...)
-			le.removed(&p.Tagging, "projects", e.existing(KindProject, u.RemoveProjects)...)
+			p.Chats = addUnique(p.Chats, linkedChats...)
+			le.linked(&p.Tagging, "chats", linkedChats...)
+			p.Chats = removeStrings(p.Chats, removedChats.ids)
+			p.Projects = removeStrings(p.Projects, removedProjects.ids)
+			le.removed(&p.Tagging, "chats", removedChats.existing...)
+			le.removed(&p.Tagging, "projects", removedProjects.existing...)
 			le.allowed(&p.Tagging, "chats", "projects")
 			return true
-		})
+		}, replay)
 		if err != nil {
 			return "", err
 		}
 		if p == nil {
 			return "", ErrNotFound // forgotten meanwhile
 		}
-		if err := e.unlink(KindPerson, p.ID, u, le); err != nil {
-			return "", err
+		if !keyed {
+			if err := e.unlink(KindPerson, p.ID, u, le); err != nil {
+				return "", err
+			}
 		}
-		e.WritePersonSummary(p.ID)
 		e.index(KindPerson, p.ID, p.Name, p.Tagging, p.Note, p.LastSeen)
 		return p.ID, nil
 	case KindDoc, KindMeeting, KindEvent:
-		it, ok := e.Store.Item(kind, id)
+		it, ok, err := e.Store.itemForUpdate(kind, id, keyed)
+		if err != nil {
+			return "", err
+		}
 		if !ok {
 			return "", ErrNotFound
 		}
@@ -810,32 +1020,48 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 		if u.Note != "" {
 			it.Note = oneLine(u.Note)
 		}
-		for _, slug := range u.Projects {
-			if pr, ok := e.Store.Project(slug); ok {
-				it.Projects = addUnique(it.Projects, pr.Slug)
-				pr.Items = addUnique(pr.Items, kind+"/"+SafeID(it.ID))
-				if u.Lock == nil || *u.Lock {
-					pr.LockedFields = addUnique(pr.LockedFields, "items")
-				}
-				le.linked(&it.Tagging, "projects", pr.Slug)
-				le.linked(&pr.Tagging, "items", kind+"/"+SafeID(it.ID))
-				if err := e.Store.putEntity(KindProject, pr.Slug, pr, &pr.Tagging, true); err != nil {
-					return "", err
-				}
+		if err := e.Store.updateLinkedProjects(u.Projects, keyed, func(pr *Project) error {
+			ref := kind + "/" + SafeID(it.ID)
+			pr.Items = addUnique(pr.Items, ref)
+			if u.Lock == nil || *u.Lock {
+				pr.LockedFields = addUnique(pr.LockedFields, "items")
 			}
-		}
-		it.Projects = removeStrings(it.Projects, u.RemoveProjects)
-		le.removed(&it.Tagging, "projects", e.existing(KindProject, u.RemoveProjects)...)
-		le.allowed(&it.Tagging, "projects")
-		if err := e.Store.putEntity(kind, it.ID, it, &it.Tagging, true); err != nil {
+			le.linked(&pr.Tagging, "items", ref)
+			if err := e.Store.putEntity(KindProject, pr.Slug, pr, &pr.Tagging, true, linkReplay); err != nil {
+				return err
+			}
+			if !keyed || slices.Contains(pr.Items, ref) {
+				it.Projects = addUnique(it.Projects, pr.Slug)
+				le.linked(&it.Tagging, "projects", pr.Slug)
+			}
+			return nil
+		}); err != nil {
 			return "", err
 		}
-		if err := e.unlink(kind, it.ID, u, le); err != nil {
+		if keyed {
+			if err := e.unlink(kind, it.ID, u, le); err != nil || uu.replayPrimaryApplied {
+				return it.ID, err
+			}
+		}
+		removedProjects, err := e.removalTargets(le, KindProject, "items", kind+"/"+SafeID(it.ID), u.RemoveProjects)
+		if err != nil {
+			return "", err
+		}
+		it.Projects = removeStrings(it.Projects, removedProjects.ids)
+		le.removed(&it.Tagging, "projects", removedProjects.existing...)
+		le.allowed(&it.Tagging, "projects")
+		if err := e.putUserItem(kind, it.ID, it, &it.Tagging, u, le, replay); err != nil {
 			return "", err
 		}
 		e.index(kind, it.ID, it.Title, it.Tagging, it.Note, it.At)
 		return it.ID, nil
 	case KindTopic:
+		if uu.replayPrimaryApplied {
+			return id, nil
+		}
+		if writer == UserWriter {
+			e.Store.noteUserTopicEdit(e.now()) // a pass that rearranges topics waits while the user is at it (TopicEditedByUserAt)
+		}
 		// The curation owns the points (topics.go); by hand the name, the one line, aliases, tags and pinned facts,
 		// which the merge reads and never overwrites.
 		if u.Summary != "" {
@@ -845,7 +1071,20 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 		defer e.Store.topicMu.Unlock()
 		t, ok := e.Store.Topic(id)
 		if !ok {
-			return "", ErrNotFound
+			if !uu.createsEntity() {
+				return "", ErrNotFound
+			}
+			t = &Topic{Slug: id, Name: id, Created: now, Updated: now}
+		}
+		if uu.Parent != nil { // the user's word: checked against the topics as they are now, then locked
+			parent, err := e.Store.topicParent(t.Slug, *uu.Parent)
+			if err != nil {
+				return "", err
+			}
+			t.Parent = parent
+			t.LockedFields = addUnique(t.LockedFields, "parent")
+			slices.Sort(t.LockedFields)
+			delete(t.Provenance, "parent") // the user takes over an organizing extension's hold (topic_organize.go)
 		}
 		tagUpdate(u, &t.Tagging)
 		protectUpdate(u, &t.Tagging, le)
@@ -856,10 +1095,17 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 			t.Note = oneLine(u.Note)
 		}
 		t.Aliases = removeStrings(addUnique(t.Aliases, u.Aliases...), u.RemoveAliases)
-		if err := e.Store.putEntity(KindTopic, t.Slug, t, &t.Tagging, true); err != nil {
+		if keyed && (u.Name != "" || u.Note != "") {
+			f, err := e.Store.topicFile(t.Slug)
+			if err != nil {
+				return "", err
+			}
+			replay.summary = topicSummary(t, f.Points)
+		}
+		if err := e.Store.putEntity(KindTopic, t.Slug, t, &t.Tagging, true, replay); err != nil {
 			return "", err
 		}
-		if u.Name != "" || u.Note != "" {
+		if !keyed && (u.Name != "" || u.Note != "") {
 			f, err := e.Store.topicFile(t.Slug)
 			if err != nil {
 				return "", err
@@ -879,38 +1125,89 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 		if !ok {
 			return "", ErrNotFound
 		}
-		if uu.ExpectedPinned != nil && r.Pinned != *uu.ExpectedPinned {
+		if !uu.replayPrimaryApplied && uu.ExpectedPinned != nil && r.Pinned != *uu.ExpectedPinned {
 			return "", ErrConflict
 		}
 		tagUpdate(u, &r.Tagging)
 		protectUpdate(u, &r.Tagging, le)
-		for _, slug := range u.Projects {
-			if pr, ok := e.Store.Project(slug); ok {
-				r.Projects = addUnique(r.Projects, pr.Slug)
-				pr.Items = addUnique(pr.Items, kind+"/"+string(r.ID))
-				if u.Lock == nil || *u.Lock {
-					pr.LockedFields = addUnique(pr.LockedFields, "items")
-				}
-				le.linked(&r.Tagging, "projects", pr.Slug)
-				le.linked(&pr.Tagging, "items", kind+"/"+string(r.ID))
-				if err := e.Store.putEntity(KindProject, pr.Slug, pr, &pr.Tagging, true); err != nil {
-					return "", err
-				}
+		if err := e.Store.updateLinkedProjects(u.Projects, keyed, func(pr *Project) error {
+			ref := kind + "/" + string(r.ID)
+			pr.Items = addUnique(pr.Items, ref)
+			if u.Lock == nil || *u.Lock {
+				pr.LockedFields = addUnique(pr.LockedFields, "items")
 			}
-		}
-		r.Projects = removeStrings(r.Projects, u.RemoveProjects)
-		le.removed(&r.Tagging, "projects", e.existing(KindProject, u.RemoveProjects)...)
-		le.allowed(&r.Tagging, "projects")
-		if err := e.Store.putEntity(kind, string(r.ID), r, &r.Tagging, true); err != nil {
+			le.linked(&pr.Tagging, "items", ref)
+			if err := e.Store.putEntity(KindProject, pr.Slug, pr, &pr.Tagging, true, linkReplay); err != nil {
+				return err
+			}
+			if !keyed || slices.Contains(pr.Items, ref) {
+				r.Projects = addUnique(r.Projects, pr.Slug)
+				le.linked(&r.Tagging, "projects", pr.Slug)
+			}
+			return nil
+		}); err != nil {
 			return "", err
 		}
-		if err := e.unlink(kind, string(r.ID), u, le); err != nil {
+		if keyed {
+			if err := e.unlink(kind, string(r.ID), u, le); err != nil || uu.replayPrimaryApplied {
+				return string(r.ID), err
+			}
+		}
+		removedProjects, err := e.removalTargets(le, KindProject, "items", kind+"/"+string(r.ID), u.RemoveProjects)
+		if err != nil {
+			return "", err
+		}
+		r.Projects = removeStrings(r.Projects, removedProjects.ids)
+		le.removed(&r.Tagging, "projects", removedProjects.existing...)
+		le.allowed(&r.Tagging, "projects")
+		if err := e.putUserItem(kind, string(r.ID), r, &r.Tagging, u, le, replay); err != nil {
 			return "", err
 		}
 		e.index(kind, string(r.ID), r.Name, r.Tagging, r.OneLine, r.StartedAt)
 		return string(r.ID), nil
 	}
 	return "", fmt.Errorf("unknown kind %q", kind)
+}
+
+func (e *Engine) putUserItem(kind, id string, value any, tagging *Tagging, update Update, links linkEdit, replay replayMetadataEdit) error {
+	if err := e.Store.putEntity(kind, id, value, tagging, true, replay); err != nil {
+		return err
+	}
+	if replay.opID == "" {
+		return e.unlink(kind, id, update, links)
+	}
+	return nil
+}
+
+func (e *Engine) projectForUpdate(id string, update UserUpdate, now time.Time) (*Project, error) {
+	name := cmp.Or(update.Name, id)
+	if target := update.projectTarget; target != nil {
+		project, ok, err := e.Store.ProjectStrict(target.Slug)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			if project.Slug != target.Slug {
+				return nil, ErrReplayCorruptReceipt
+			}
+			return project, nil
+		}
+		if target.MustExist {
+			return nil, ErrNotFound
+		}
+		return &Project{Slug: target.Slug, Name: name, Kind: "short", Status: "active", Created: now}, nil
+	}
+	if project, ok := e.Store.Project(id); ok {
+		return project, nil
+	}
+	if project := e.FindProject(id); project != nil {
+		return project, nil
+	}
+	slug := Slug(name)
+	if slug == "" {
+		return nil, errors.New("a project needs a name")
+	}
+	return &Project{Slug: slug, Name: name, Kind: "short", Status: "active", Created: now}, nil
 }
 
 // ProjectsForDir returns the projects whose code directories contain dir on machine (Agents working there).

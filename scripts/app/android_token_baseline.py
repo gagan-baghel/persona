@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Count Android token adoption and reject hard-coded values, and Material 3 components in pages, above a reviewed baseline."""
+"""Count Android token adoption and reject hard-coded values, Material 3 components and other design-system bypasses in pages above a reviewed baseline."""
 import argparse
 import json
 import re
@@ -7,7 +7,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE = ROOT / 'android/core/designsystem/tools/token-baseline.json'
-CATEGORIES = ('color', 'font', 'dp', 'material3', 'icon')
+# Rules with no token side: each counts a design-system bypass (docs/android/android-design.md, section 2.3).
+RULES = ('alpha', 'style', 'dialog', 'material_icons', 'dark_theme', 'focus_owner')
+CATEGORIES = ('color', 'font', 'dp', 'material3', 'icon') + RULES
+# What each rule category means, printed with a regression.
+RULE_HINTS = {
+    'alpha': 'Modifier.alpha in a page; use Modifier.stableAlpha (a layer that never comes and goes)',
+    'style': 'a page branches on PersonaTheme.style; style-dependent behavior belongs in a design-system component',
+    'dialog': 'a page calls Compose Dialog; use JFullScreen, JDialog or JSheet',
+    'material_icons': 'material-icons; icons come from PersonaIcons (pages) or PhIcons (the design system)',
+    'dark_theme': 'a page reads isSystemInDarkTheme(); use appDarkTheme(), which follows the in-app appearance',
+    'focus_owner': 'Compose FocusOwner is internal; use the public focus APIs',
+}
 # Production Kotlin of every app module; build-logic holds Gradle plugins, not app code.
 MODULE_GROUPS = ('app', 'core', 'feature', 'module', 'platform')
 DESIGN_SYSTEM = 'android/core/designsystem/'
@@ -65,7 +76,12 @@ def code_only(source):
                     i += 1
         elif source.startswith('"""', i):
             end = source.find('"""', i + 3)
-            i = len(source) if end < 0 else end + 3
+            if end < 0:
+                i = len(source)
+            else:
+                i = end + 3
+                while i < len(source) and source[i] == '"':
+                    i += 1
         elif source[i] in '\"\'':
             quote = source[i]
             i += 1
@@ -98,6 +114,11 @@ def material3_names(code):
 def count(source, pages=True):
     """Counts per category; `pages` is False in the design system, where Material 3 components are allowed."""
     code = code_only(source)
+    with_imports = code  # for the names a file may not even import
+    # The names Compose's window Dialog goes by in this file (an alias or a wildcard import included).
+    dialogs = {alias or 'Dialog' for alias in re.findall(r'^\s*import\s+androidx\.compose\.ui\.window\.Dialog(?:\s+as\s+(\w+))?\s*$', code, re.M)}
+    if re.search(r'^\s*import\s+androidx\.compose\.ui\.window\.\*', code, re.M):
+        dialogs.add('Dialog')
     imports = re.findall(r'^\s*import\s+([\w.]+)(?:\s+as\s+(\w+))?\s*$', code, re.M)
     denied = material3_names(code) if pages else set()
     code = re.sub(r'^\s*(?:import|package)\s+[^\n]+', '', code, flags=re.M)
@@ -106,14 +127,20 @@ def count(source, pages=True):
         name = alias or path.rsplit('.', 1)[-1]
         if 'designsystem.' in path:
             replacement = path.split('designsystem.', 1)[1]
+            pattern = rf'(?<![\w.]){re.escape(name)}\b'
+            sub = replacement
         elif '.Color' in path:
             replacement = 'Color' + path.split('.Color', 1)[1]
+            pattern = rf'(?<![\w.]){re.escape(name)}\b'
+            sub = replacement
         elif alias and path.endswith(('.dp', '.sp')):
             replacement = path.rsplit('.', 1)[-1]
+            pattern = rf'(\.\s*){re.escape(name)}\b'
+            sub = r'\1' + replacement
         else:
             continue
         if name != replacement:
-            code = re.sub(rf'(?<![\w.]){re.escape(name)}\b', replacement, code)
+            code = re.sub(pattern, sub, code)
     code = re.sub(r'\s*\.\s*', '.', code)
     counts = {category: {
         'hardcoded': len(re.findall(PATTERNS[category], code)),
@@ -127,6 +154,21 @@ def count(source, pages=True):
     # Icons by meaning (#4209): pages name what an icon means (PersonaIcons), not which glyph draws it (PhIcons).
     counts['icon'] = {'hardcoded': len(re.findall(r'\bPhIcons\.[A-Z]\w*', code)) if pages else 0,
                       'token': len(re.findall(r'\bPersonaIcons\.\w+', code))}
+    rules = {
+        # Modifier.stableAlpha only: alpha(1f) drops its layer, and removing it after clip + background loses the fill.
+        'alpha': len(re.findall(r'\.alpha\(', code)) if pages else 0,
+        # A comparison or a `when` on the style; reading it (a label, a remember key) is fine.
+        'style': len(re.findall(r'\bPersonaTheme\.style\s*[!=]=|[!=]=\s*PersonaTheme\.style\b|\bwhen\s*\(\s*PersonaTheme\.style\s*\)',
+                                code)) if pages else 0,
+        'dialog': sum(len(re.findall(rf'(?<![\w.]){name}(?=\s*[({{])', code)) for name in dialogs)
+                  + len(re.findall(r'\bandroidx\.compose\.ui\.window\.Dialog(?=\s*[({])', code)) if pages else 0,
+        # Imports count here, the design system included: material-icons is not a dependency.
+        'material_icons': len(re.findall(r'\bandroidx\.compose\.material\.icons\b', with_imports)),
+        'dark_theme': len(re.findall(r'\bisSystemInDarkTheme\s*\(', code)) if pages else 0,
+        'focus_owner': len(re.findall(r'\bFocusOwner\b', with_imports)),
+    }
+    for category, value in rules.items():
+        counts[category] = {'hardcoded': value, 'token': 0}
     return counts
 
 
@@ -190,7 +232,8 @@ def regressions(current, baseline):
             limit = baseline['files'].get(path, {}).get(category, 0)
             actual = counts[category]['hardcoded']
             if actual > limit:
-                failures.append(f'{path}: {actual} hard-coded {category}, baseline {limit}')
+                hint = f' ({RULE_HINTS[category]})' if category in RULE_HINTS else ''
+                failures.append(f'{path}: {actual} hard-coded {category}, baseline {limit}{hint}')
     return failures
 
 
@@ -238,6 +281,10 @@ def main():
                 continue
             if category == 'icon':
                 parts.append(f"icons by glyph {values['hardcoded']} / by meaning {values['token']}")
+                continue
+            if category in RULES:
+                if values['hardcoded']:
+                    parts.append(f"{category} {values['hardcoded']}")
                 continue
             ratio = values['token_ratio']
             rate = 'unused' if ratio is None else f'{ratio:.1%}'

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Session, Workflow, WorkflowAgent } from "./types";
 import {
+  activeBackgroundCommands,
   backgroundCommandLine,
   backgroundWaitLine,
+  heldBackgroundCommands,
   agentDetail,
   agentElapsed,
   agentRunState,
@@ -314,6 +316,19 @@ describe("backgroundCommandLine (#7341)", () => {
   const s = session({ background_working: true, state_since: "2026-11-05T12:00:00Z",
     background: [first, { id: "b2", kind: "monitor", description: "tail the log", started_at: "2026-11-05T13:02:00Z" }, { id: "b3", kind: "agent" }] });
 
+  it("keeps daemons in the panel and off the command and wait lines", () => {
+    const daemon = { id: "cron", kind: "monitor", daemon: true, description: "Recurring check" };
+    const only = { ...s, background: [daemon] };
+    expect(otherBackground(only)).toEqual([daemon]);
+    expect(backgroundCount(only)).toBe(1);
+    expect(activeBackgroundCommands(only)).toEqual([]);
+    expect(backgroundCommandLine(only)).toBeNull();
+    expect(backgroundWaitLine({ ...only, background_waiting: true })).toBeNull();
+    const mixed = { ...s, background: [daemon, first] };
+    expect(backgroundCommandLine(mixed)).toEqual({ what: "make release", more: 0, since: first.started_at });
+    expect(backgroundWaitLine({ ...mixed, background_waiting: true })).toEqual({ what: "make release", more: 0, since: s.state_since });
+  });
+
   it("uses the first shell or Monitor, one command line, N more and that command's own start", () => {
     expect(backgroundCommandLine(s)).toEqual({ what: "make release", more: 1, since: first.started_at });
     expect(backgroundCommandLine({ ...s, background: [{ ...first, description: "Package the release" }] })).toEqual({ what: "Package the release", more: 0, since: first.started_at });
@@ -394,5 +409,62 @@ describe("the run's task card (#5030)", () => {
     // a running run whose counts have none done or running yet
     const none: Workflow = { ...run, agents_started: 4, agents_done: 0, agents_running: 0, agents: [] };
     expect(workflowStrip(none).cells.map((c) => c.state)).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+  });
+});
+
+describe("heldBackgroundCommands", () => {
+  const ready = {
+    state: "working" as const,
+    backgroundEnded: false,
+    streaming: false,
+    outgoing: false,
+    awaiting: false,
+    replyFinished: true,
+  };
+
+  const baseSession: Session = {
+    machine_id: "hub",
+    session_id: "c1",
+    title: "Chat",
+    cwd: "/tmp/repo",
+    status: "working",
+    state: "working",
+    background: [
+      { id: "bg-shell", kind: "shell", command: "npm run dev", started_at: "2026-12-02T10:00:00Z" },
+      { id: "bg-mon", kind: "monitor", command: "tail -f app.log", status: "running", started_at: "2026-12-02T10:01:00Z" },
+      { id: "bg-done", kind: "shell", command: "ls", status: "completed", started_at: "2026-12-02T09:50:00Z" },
+      { id: "bg-ended-at", kind: "shell", command: "sleep 1", status: "running", ended_at: "2026-12-02T10:02:00Z", started_at: "2026-12-02T09:51:00Z" },
+      { id: "bg-killed", kind: "monitor", command: "watch", status: "killed", started_at: "2026-12-02T09:52:00Z" },
+      { id: "bg-loop", kind: "loop", command: "/loop check", status: "running", started_at: "2026-12-02T09:53:00Z" },
+    ],
+  } as Session;
+
+  it("returns running shell and monitor background tasks after the reply finishes", () => {
+    expect(activeBackgroundCommands(baseSession).map((t) => t.id)).toEqual(["bg-shell", "bg-mon"]);
+    expect(activeBackgroundCommands(undefined)).toEqual([]);
+    expect(heldBackgroundCommands(baseSession, ready).map((t) => t.id)).toEqual(["bg-shell", "bg-mon"]);
+  });
+
+  it("filters every terminal status cleanly", () => {
+    const s = {
+      ...baseSession,
+      background: (["completed", "ended", "done", "failed", "killed", "stopped"] as const).map((status, i) => ({
+        id: `t-${i}`,
+        kind: "shell" as const,
+        command: `cmd ${i}`,
+        status,
+      })),
+    } as Session;
+    expect(heldBackgroundCommands(s, ready)).toEqual([]);
+  });
+
+  it("returns empty when the session is missing or turn gates are not met", () => {
+    expect(heldBackgroundCommands(undefined, ready)).toEqual([]);
+    expect(heldBackgroundCommands(baseSession, { ...ready, state: "idle" })).toEqual([]);
+    expect(heldBackgroundCommands(baseSession, { ...ready, backgroundEnded: true })).toEqual([]);
+    expect(heldBackgroundCommands(baseSession, { ...ready, streaming: true })).toEqual([]);
+    expect(heldBackgroundCommands(baseSession, { ...ready, outgoing: true })).toEqual([]);
+    expect(heldBackgroundCommands(baseSession, { ...ready, awaiting: true })).toEqual([]);
+    expect(heldBackgroundCommands(baseSession, { ...ready, replyFinished: false })).toEqual([]);
   });
 });

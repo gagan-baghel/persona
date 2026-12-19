@@ -11,6 +11,54 @@ type LarkRule struct {
 	Action string         `json:"action"`
 }
 
+// CommandGateAction is the verdict of an operator-defined assistant.command_gate rule.
+type CommandGateAction string
+
+const (
+	CommandGateActionAllow   CommandGateAction = "allow"
+	CommandGateActionConfirm CommandGateAction = "confirm"
+	CommandGateActionDeny    CommandGateAction = "deny"
+)
+
+// Valid reports whether a is a supported CommandGateAction value.
+func (a CommandGateAction) Valid() bool {
+	switch a {
+	case CommandGateActionAllow, CommandGateActionConfirm, CommandGateActionDeny:
+		return true
+	default:
+		return false
+	}
+}
+
+// CommandGateRule is one operator-defined Bash command rule in manager.json assistant.command_gate.rules.
+// Rules are evaluated in order; the first matching rule wins. All specified match criteria within a rule
+// are AND-combined.
+type CommandGateRule struct {
+	Name        string            `json:"name,omitempty"`
+	Executable  string            `json:"executable,omitempty"`
+	Executables []string          `json:"executables,omitempty"`
+	Prefix      []string          `json:"prefix,omitempty"`
+	PathGlob    string            `json:"path_glob,omitempty"`
+	Regex       string            `json:"regex,omitempty"`
+	Modes       []string          `json:"modes,omitempty"`
+	Action      CommandGateAction `json:"action"`
+	Reason      string            `json:"reason,omitempty"`
+}
+
+// CommandGatePolicy holds opt-in, file-only operator overrides for the assistant's Bash command gate.
+// Every flag defaults to false and Rules defaults to empty (strictest behavior). Hard redlines (outward writes,
+// credential paths, explicit deny/confirm connector rules, and Inbox mutation/outbound boundaries) are never
+// relaxed by custom allow rules. (Full access itself lets an owner's local, non-Inbox conversation through without
+// cards, #25228; explicit custom deny/confirm entries in Rules still take precedence over Full access.)
+type CommandGatePolicy struct {
+	AllowLocalDownloadPaths     bool `json:"allow_local_download_paths,omitempty"`
+	RelaxNonGatedBypassScripts  bool `json:"relax_non_gated_bypass_scripts,omitempty"`
+	AllowInboxLocalReadOnlyBash bool `json:"allow_inbox_local_readonly_bash,omitempty"`
+	// Rules are ordered operator-defined rules for local Bash commands in owner, local, non-space, non-remote,
+	// non-guest, non-Inbox Assistant conversations. Omitted on the wire when empty.
+	Rules []CommandGateRule `json:"rules,omitempty"`
+}
+
 // AssistantLark is what the assistant's machine needs to gate its skills' Feishu commands: the write gate's extra
 // rules, lark-cli and the plugins' command gates. Sent by the hub to the assistant's node only; never written to disk
 // or logs. (It no longer carries the Lark gateway's base and token: that is an extension's now, which supplies its own gate
@@ -24,6 +72,20 @@ type AssistantLark struct {
 	Gates []CommandGate `json:"gates,omitempty"`
 	// MCPServers are the extensions' MCP servers for the assistant (mcp_servers, docs/extensions/extensions.md "MCP servers").
 	MCPServers []AssistantMCPServer `json:"mcp_servers,omitempty"`
+	// Policy holds opt-in, file-only operator overrides from manager.json. Omitted on the wire when all flags are false.
+	Policy        CommandGatePolicy      `json:"policy,omitzero"`
+	WriteBoundary AssistantWriteBoundary `json:"write_boundary,omitzero"`
+	// OutboundVoiceGate propagates the active outbound voice gate mode ("advisory" or "strict") to nodes.
+	// Omitted on the wire when "off" or unset so default behavior stays unchanged.
+	OutboundVoiceGate OutboundVoiceGateMode `json:"outbound_voice_gate,omitempty"`
+	// ApprovalInlinePreview controls whether outward message approval cards render an inline target and body
+	// preview on the first screen. Unset (omitted) shows it; only "off" hides it.
+	ApprovalInlinePreview ApprovalInlinePreview `json:"approval_inline_preview,omitempty"`
+	// ApprovalInlinePreviewMaxChars caps the inline preview body length in runes. Zero uses the node default (8000).
+	ApprovalInlinePreviewMaxChars int `json:"approval_inline_preview_max_chars,omitempty"`
+	// AutoMemoryOff: manager.json's assistant.auto_memory is false, so the node starts the conversations in the
+	// assistant's own directory without the shared memory (#31570). Omitted (false) keeps it.
+	AutoMemoryOff bool `json:"auto_memory_off,omitempty"`
 }
 
 // AssistantMCPServer is one extension's MCP server for the Claude assistant: a command line on its machine, its tools
@@ -99,4 +161,70 @@ type GateTool struct {
 type LarkCLI struct {
 	Bin     string `json:"bin,omitempty"`
 	Profile string `json:"profile,omitempty"`
+}
+
+// ApprovalInlinePreview is AssistantLark.ApprovalInlinePreview, a closed set: the owner's switch for the inline
+// target and body preview on outward message approval cards. The zero value is unset, the default: the preview is
+// shown. A node reads a value it does not know as unset too, so only an explicit off ever hides the preview.
+type ApprovalInlinePreview string
+
+const (
+	ApprovalInlinePreviewOn  ApprovalInlinePreview = "on"
+	ApprovalInlinePreviewOff ApprovalInlinePreview = "off"
+)
+
+// Valid: one of the set (unset is not).
+func (p ApprovalInlinePreview) Valid() bool {
+	return p == ApprovalInlinePreviewOn || p == ApprovalInlinePreviewOff
+}
+
+// Shown reports whether approval cards render the inline preview: every value but off, unset included.
+func (p ApprovalInlinePreview) Shown() bool { return p != ApprovalInlinePreviewOff }
+
+// ApprovalInlinePreviewOf is the wire value of the owner's saved switch; nil (never set) stays unset.
+func ApprovalInlinePreviewOf(on *bool) ApprovalInlinePreview {
+	switch {
+	case on == nil:
+		return ""
+	case *on:
+		return ApprovalInlinePreviewOn
+	default:
+		return ApprovalInlinePreviewOff
+	}
+}
+
+// ApprovalInlinePreviewMaxChars returns the effective preview body cap; unset or invalid settings use 8000 runes.
+func ApprovalInlinePreviewMaxChars(value *int) int {
+	if value != nil && *value >= 200 && *value <= 16000 {
+		return *value
+	}
+	return 8000
+}
+
+// ValidApprovalInlinePreviewMaxChars accepts an omitted value, a default reset, or a supported body cap.
+func ValidApprovalInlinePreviewMaxChars(value *int) bool {
+	return value == nil || *value == 0 || (*value >= 200 && *value <= 16000)
+}
+
+// NormalizeApprovalInlinePreviewMaxChars copies a supplied cap, representing a default reset as nil.
+func NormalizeApprovalInlinePreviewMaxChars(value *int) *int {
+	if value == nil || *value == 0 {
+		return nil
+	}
+	n := *value
+	return &n
+}
+
+// WithAutoMemoryOff is cfg with manager.json's assistant.auto_memory switch (AutoMemoryOff).
+func (cfg AssistantLark) WithAutoMemoryOff(off bool) AssistantLark {
+	cfg.AutoMemoryOff = off
+	return cfg
+}
+
+// WithApprovalSettings applies the manager's authoritative gate and preview settings to a node configuration.
+func (cfg AssistantLark) WithApprovalSettings(policy CommandGatePolicy, voice OutboundVoiceGateMode, preview *bool, maxChars *int) AssistantLark {
+	cfg.Policy, cfg.OutboundVoiceGate = policy, voice
+	cfg.ApprovalInlinePreview = ApprovalInlinePreviewOf(preview)
+	cfg.ApprovalInlinePreviewMaxChars = ApprovalInlinePreviewMaxChars(maxChars)
+	return cfg
 }

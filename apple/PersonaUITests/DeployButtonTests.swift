@@ -14,13 +14,17 @@ final class DeployButtonTests: XCTestCase {
         app.launchArguments = ["-pairURL", pair, "-tab", "settings", "-openMachines", "YES", "-dev.openChat", ""]
         app.launchPinned()
         let deploy = app.buttons["重新部署"]
+        // The cards sit under Resources' summary tiles (#23628) in a lazy grid: Mac Studio's is made once it is near
+        // the screen.
+        _ = app.buttons["resources.tile.computers"].waitForExistence(timeout: 15)
+        for _ in 0..<4 where !deploy.waitForExistence(timeout: 3) { app.swipeUp() }
         XCTAssertTrue(deploy.waitForExistence(timeout: 15), "no 重新部署:\n\(app.debugDescription)")
         if !deploy.isHittable { app.swipeUp() }
         try? app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "/tmp/deploy-before.png"))
         deploy.tap()
         XCTAssertTrue(app.buttons["正在部署"].waitForExistence(timeout: 5), "no progress after the tap:\n\(app.debugDescription)")
         try? app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "/tmp/deploy-during.png"))
-        XCTAssertTrue(app.navigationBars["机器"].exists || app.staticTexts["机器"].exists, "the tap opened the machine instead")
+        XCTAssertTrue(app.navigationBars["资源"].exists || app.staticTexts["资源"].exists, "the tap opened the machine instead")
         let warning = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "不是同一次部署")).firstMatch
         XCTAssertTrue(app.buttons["正在部署"].waitForNonExistence(timeout: 15), "still deploying")
         XCTAssertFalse(warning.exists, "the warning stayed after the deploy")

@@ -13,7 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The hub's answer when the conversation's last reply drew a view that failed its check (assistant/context_view_errors.go).
+// The hub's answer when the conversation's last reply drew a view that failed its check (assistant/views/view_errors.go).
 var viewErrorsAnswer = map[string]any{
 	"text":                "- 现在：测试时间",
 	"view_errors":         "<persona-view-errors>\nexample problem\n</persona-view-errors>",
@@ -39,7 +39,7 @@ func viewErrorsClaude(t *testing.T, n *Node, stdin interface {
 	p := &assistantProc{id: testThread, agent: "claude", launcher: "claude", cwd: t.TempDir(), stdin: stdin, cmd: &exec.Cmd{}, exited: make(chan struct{}), born: time.Now(),
 		lastActive: time.Now(), canBypass: true, mode: proto.ModeBypass, fingerprint: n.executionFingerprint("claude", modelExecution{})}
 	n.mu.Lock()
-	n.procs[testThread] = p
+	n.processes.Register(testThread, "", p)
 	n.mu.Unlock()
 	n.state.put(testThread, sessionState{Launcher: "claude", Cwd: p.cwd, StartedAt: time.Now().UTC()})
 	return p
@@ -115,7 +115,7 @@ func TestViewErrorsGoWithACodexTurnAndAreAckedAfterIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.mu.Lock()
-	n.procs[testThread] = p
+	n.processes.Register(testThread, "", p)
 	n.mu.Unlock()
 	n.state.put(testThread, sessionState{Launcher: launcher, Cwd: cwd, StartedAt: time.Now().UTC()})
 

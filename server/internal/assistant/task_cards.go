@@ -6,38 +6,26 @@ import (
 	"sort"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// TaskCard is a stable rendering slot for a task's plan, progress and completion.
-// The feed remains an immutable audit log. These are upserts for the events in
-// this response, not a replacement list; an empty page never deletes a card.
-type TaskCard struct {
-	ID        string    `json:"id"`
-	TodoID    string    `json:"todo_id,omitempty"`
-	PlanID    string    `json:"plan_id,omitempty"`
-	Index     *int      `json:"index,omitempty"`
-	At        time.Time `json:"at"`
-	UpdatedAt time.Time `json:"updated_at"`
-	State     string    `json:"state"`
-	// Reason is why the card is in its current state when the hub knows: an admission-gate queue's waiting reason.
-	// Clients that do not render it yet simply ignore the field.
-	Reason    string `json:"reason,omitempty"`
-	ReceiptID string `json:"receipt_id,omitempty"`
-	ReportID  string `json:"report_id,omitempty"`
-}
+type TaskCard = assistantwire.TaskCard
 
 // taskCards projects only task-related feed events. A since page may not contain
 // the original plan, so resolve its durable todo binding in one batch rather than
 // giving a later receipt another identity. Failed reads leave the projection null
 // and preserve the existing feed response and the client's last known cards.
-func (s *Service) taskCards(ctx context.Context, items []FeedItem, feedPlans map[string]*TaskPlan) ([]TaskCard, error) {
+func (s *Service) taskCards(ctx context.Context, items []FeedItem, feedPlans map[string]*TaskPlan, activeTodos ...string) ([]TaskCard, error) {
 	plans := make(map[string]*TaskPlan, len(feedPlans))
 	for id, p := range feedPlans {
 		plans[id] = p
 	}
 	planRefs, todoRefs := map[string]bool{}, map[string]bool{}
+	for _, id := range activeTodos {
+		todoRefs[id] = true
+	}
 	for _, it := range items {
 		switch it.Kind {
 		case feedPlan:
@@ -130,6 +118,9 @@ func (s *Service) taskCards(ctx context.Context, items []FeedItem, feedPlans map
 			continue
 		}
 		for index, task := range p.Tasks {
+			if task.Skipped {
+				continue
+			}
 			if !feedHasPlan(items, id) && !todoRefs[task.TodoID] {
 				continue
 			}
@@ -141,14 +132,23 @@ func (s *Service) taskCards(ctx context.Context, items []FeedItem, feedPlans map
 				TodoID: task.TodoID, At: p.CreatedAt, UpdatedAt: p.UpdatedAt, State: "not_started"}
 			if p.State == planDismissed {
 				card.State = "cancelled"
-			} else if p.State == planStarted {
+			} else if p.State == planStarted && !task.Placement.isPending() {
 				card.State = "working"
 			}
-			if task.Error != "" {
+			if task.Error != "" || task.Placement.isFailed() {
 				card.State = "failed"
+				if card.Reason == "" && task.Placement.isFailed() {
+					card.Reason = firstNonEmpty(task.Placement.Error, task.Placement.Reason)
+				}
 			}
 			if t, ok := todos[task.TodoID]; ok {
 				taskCardState(&card, t, agentsFor(t))
+				if task.Queue == nil && task.Placement.isFailed() && card.State == "not_started" {
+					card.State = "failed"
+					if card.Reason == "" {
+						card.Reason = firstNonEmpty(task.Placement.Error, task.Placement.Reason)
+					}
+				}
 			}
 			// A task parked by the admission gate has no agent yet, so the todo alone reads "not started": show it as
 			// waiting (the hub will retry it) with the gate's reason (#6909).

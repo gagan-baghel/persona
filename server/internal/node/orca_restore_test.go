@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // A reboot stops orcad and its terminal daemon, and Orca 1.4.277 takes no command from Persona to bring an Agent back
@@ -20,6 +21,7 @@ import (
 // once Orca has brought it back bare, it runs in that tab off its launcher, and the next message after a switch back to
 // that launcher quits it and starts it there again in the same terminal, with Persona's command.
 func TestOrcaAfterARebootAPersonaAgentIsShownAsItIs(t *testing.T) {
+	testkit.Slow(t, "waits out the 1.5 s Orca process table cache at each step")
 	withOrcaShell(t, "-zsh")
 	n, _, o, procs, home := orcaNode(t)
 	withLoginShellConfigDir(t, "", true)
@@ -46,21 +48,22 @@ func TestOrcaAfterARebootAPersonaAgentIsShownAsItIs(t *testing.T) {
 			return maps.Clone(running)
 		}
 	}
-	was := processAlive
-	processAlive = func(pid int, _ string) bool {
+	t.Cleanup(swapProcessAlive(func(pid int, _ string) bool {
 		mu.Lock()
 		defer mu.Unlock()
 		_, ok := running[pid]
 		return ok
-	}
-	t.Cleanup(func() { processAlive = was })
+	}))
 	rescan()
 	// What the Orca host keeps from its last look goes, as it would in the time a reboot and reopening a tab take.
 	forget := func() {
 		h := n.hosts.Get(host.Orca).(*orcaHost)
 		h.mu.Lock()
-		h.view, h.viewAt, h.procsAt = nil, time.Time{}, time.Time{}
+		h.procsAt = time.Time{}
 		h.mu.Unlock()
+		if _, err := h.Snapshot(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// Orca lists none of its kept tabs: the session is interrupted, stopped by the restart.

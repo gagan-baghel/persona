@@ -96,12 +96,13 @@ func TestPathGuardManagerDirEdges(t *testing.T) {
 	if err := os.Remove(filepath.Join(mgr, "tls")); err != nil {
 		t.Fatal(err)
 	}
-	// A path that is not there, climbing into iCloud Drive once cleaned: nothing there is opened.
+	// A path that is not there, climbing into iCloud Drive once cleaned: nothing there is opened. It is refused for the
+	// climb itself (#23852), not for what its name would reach (iCloud Drive, secret.key).
 	if err := os.Symlink("nope/../../Library/Mobile Documents/notes/secret.key", filepath.Join(home, "code", "l")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := n.realPath(filepath.Join(home, "code", "l")); errors.Is(err, errOffLimits) {
-		t.Errorf("a missing path that climbs was looked behind: %v", err)
+	if _, err := n.realPath(filepath.Join(home, "code", "l")); !errors.Is(err, errClimbsMissing) || errors.Is(err, errICloud) {
+		t.Errorf("a missing path that climbs: %v; want it refused for the climb without looking behind it", err)
 	}
 	// A path in it that is not there (a Git panel reading a commit's file gone from the working tree) is refused by
 	// name too.

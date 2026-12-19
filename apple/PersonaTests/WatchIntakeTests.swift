@@ -85,7 +85,7 @@ import PersonaWire
             transport: { await response($0, water: 1000) }, now: now.addingTimeInterval(3))
         #expect(!upgraded.needsHubUpdate && upgraded.reading?.water.today == 1000)
         #expect(try Data(contentsOf: extensionFile) == before)
-        #expect(String(localized: "Update the hub [Home Widgets]", locale: .init(identifier: "zh-Hans")) == "需要更新 hub")
+        #expect(String(localized: "Update the hub [Home Widgets]", locale: .init(identifier: "zh-Hans")) == "需要更新 Persona 服务器")
     }
 
     @Test func aSuccessfulReloadReadsAgainEvenWithinFifteenMinutes() async throws {

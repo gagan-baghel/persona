@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 // The composer's permission picker (#5324, cindy's, after #5584's menu): a bare chip with the mode's symbol, cindy's name
-// and a chevron; Full access in red. Its menu offers the modes the agent can switch to without Plan mode (the + panel's
-// check row), each with its symbol, its description on hover, the current one checked; Full access asks again (#1379).
-// A mode not known yet is named by no value (#5756).
+// and a chevron. Chip and checked row share one icon and tone (#27077): Full access is a calm neutral warning glyph at
+// rest and red only while pending or confirming. Its menu offers the modes the agent can switch to without Plan mode
+// (the + panel's check row), each with its symbol, its description on hover, the current one checked; Full access asks
+// again (#1379). A mode not known yet is named by no value (#5756).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -23,10 +24,13 @@ vi.mock("../../ui/confirm", () => ({ askConfirm }));
 
 import { PermissionPicker, usePlanMode, type PlanMode } from "./PermissionPicker";
 import { requestPermissionPicker } from "../../lib/permissions-command";
-import { PERMISSION_MODES, switchableModes } from "../../lib/session-actions";
+import { permissionModes, switchableModes } from "../../lib/session-actions";
 import type { Session } from "../../lib/types";
 import { t } from "../../i18n";
 import { Icon } from "../../ui/icons";
+
+/** What an icon draws inside its <svg>, as the library renders it. */
+const drawn = (name: string) => renderToStaticMarkup(<Icon name={name} />).replace(/^<svg[^>]*>|<\/svg>$/g, "");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -60,14 +64,14 @@ const chip = () => host.querySelector<HTMLButtonElement>('[data-testid="permissi
 const open = () => act(() => chip().click());
 const rows = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitemradio"]')];
 const panel = () => document.querySelector<HTMLElement>('[role="menu"]')!;
-const label = (id: string) => PERMISSION_MODES.find((m) => m.id === id)!.title;
+const label = (id: string) => permissionModes().find((m) => m.id === id)!.title;
 
 describe("the chip (#5324)", () => {
   it("names each mode in cindy's words, with its symbol and a chevron (the assistant's default: its symbol alone), and says what it does on hover", () => {
-    expect(PERMISSION_MODES.map((m) => m.title)).toEqual([
+    expect(permissionModes().map((m) => m.title)).toEqual([
       t("lib-session-actions.mode_default"), t("lib-session-actions.mode_accept_edits"), t("lib-session-actions.mode_plan"), t("lib-session-actions.mode_auto"), t("lib-session-actions.mode_bypass_permissions"),
     ]);
-    for (const m of PERMISSION_MODES) {
+    for (const m of permissionModes()) {
       const html = renderToStaticMarkup(<PermissionPicker session={{ ...session, permission_mode: m.id }} assistant />);
       expect(html).toContain(`aria-label="${t("chat-sessiondialogs.header_mode", { mode: m.title })}"`);
       expect(html).toContain(`title="${m.id === "bypassPermissions" ? t("lib-session-actions.bypass_warning") : m.detail}"`);
@@ -91,12 +95,16 @@ describe("the chip (#5324)", () => {
     expect(odd).toContain(`aria-label="${t("chat-sessiondialogs.header_mode", { mode: "dontAsk" })}"`);
   });
 
-  it("is bare until hovered, tints Full access red, and keeps its symbol in a very narrow box", () => {
+  it("is bare until hovered, renders Full access as a calm neutral badge with tooltip, and highlights red only when action is pending", () => {
     const cls = chip().className.split(/\s+/);
     expect(cls).toEqual(expect.arrayContaining(["h-[30px]", "rounded-full", "border-transparent", "hover:border-line-strong", "hover:bg-hover", "min-w-0", "text-ink"]));
     expect(cls).not.toContain("bg-field");
     const bypass = renderToStaticMarkup(<PermissionPicker session={{ ...session, permission_mode: "bypassPermissions" }} assistant />);
-    expect(bypass).toMatch(/data-testid="permission-picker"[^>]*class="[^"]*text-red/);
+    expect(bypass).toMatch(/data-testid="permission-picker"[^>]*class="[^"]*bg-field/);
+    expect(bypass).not.toMatch(/data-testid="permission-picker"[^>]*class="[^"]*text-red/);
+    expect(bypass).toContain(`title="${t("lib-session-actions.bypass_warning")}"`);
+    const pending = renderToStaticMarkup(<PermissionPicker session={{ ...session, permission_mode: "default", bypass_pending: true }} assistant />);
+    expect(pending).toMatch(/data-testid="permission-picker"[^>]*class="[^"]*text-red/);
     const words = chip().querySelector("span")!;
     expect(words.className).toContain("truncate");
     expect(words.className).toContain("@max-[300px]/composer:hidden");
@@ -220,24 +228,108 @@ describe("Full access on a running agent (#1379)", () => {
     expect(row.textContent).toContain(t("lib-session-actions.mode_bypass_permissions_detail"));
   });
 
-  it("is offered in red when the node says it can reach it, and asks again before switching", async () => {
+  it("keeps the offered Full access row calm at rest and turns it red only in its ask state, then switches on the second choice", async () => {
     show(agent({ bypass_available: true }));
     expect(rows()).toHaveLength(4);
     const row = bypassRow()!;
-    expect(row.className).toContain("text-red");
+    // merely opening the menu: the unchecked offer is neutral, not red (#27077)
+    expect(row.className).not.toContain("text-red");
+    expect(row.className).not.toContain("text-mode-acts");
     await act(async () => row.click());
     expect(api).not.toHaveBeenCalled();
+    // the row has turned into its allow-Full-access question and is red in that asking state
+    const asking = bypassRow()!;
+    expect(asking.className).toContain("text-red");
     expect(panel().textContent).toContain(t("chat-sessiondialogs.bypass_confirm"));
     expect(panel().textContent).toContain(t("lib-session-actions.bypass_warning"));
     await act(async () => bypassRow()!.click());
     expect(api).toHaveBeenCalledWith(expect.stringContaining("/modes"), { method: "POST", timeout: 95_000, json: { permission_mode: "bypassPermissions" } });
   });
 
-  it("is the checked row, in red, while the agent runs in it, so it can be switched away and back", () => {
+  it("does not paint the leave-Full-access confirmation red (#27077)", async () => {
+    // in Full access with no way back: switching to Default asks to leave, but that question is not the red allow ask
+    show(agent({ permission_mode: "bypassPermissions" }));
+    const leaveRow = rows().find((r) => r.textContent?.includes(label("default")))!;
+    await act(async () => leaveRow.click());
+    expect(panel().textContent).toContain(t("chat-sessiondialogs.leave_bypass_confirm", { mode: label("default") }));
+    const askingRow = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitemradio"]')].find((r) => r.className.includes("bg-red-tint"))!;
+    expect(askingRow).toBeTruthy();
+    expect(askingRow.className).not.toContain("text-red");
+  });
+
+  it("is the checked row, calm neutral with the same warning glyph as the chip while the agent runs in it (#27077)", () => {
     show(agent({ permission_mode: "bypassPermissions" }));
     expect(rows()).toHaveLength(4);
-    expect(bypassRow()!.getAttribute("aria-checked")).toBe("true");
-    expect(bypassRow()!.className).toContain("text-red");
+    const row = bypassRow()!;
+    expect(row.getAttribute("aria-checked")).toBe("true");
+    // the checked current mode is calm, not red: red is only the pending wait or the confirmation ask
+    expect(row.className).not.toContain("text-red");
+    expect(chip().className).not.toContain("text-red");
+    expect(row.querySelector("svg")!.innerHTML).toBe(chip().querySelector("svg")!.innerHTML);
+    expect(row.querySelector("svg")!.innerHTML).toBe(drawn("warning")); // the warning triangle, not the shield
+  });
+});
+
+// #27077: one mode, one look. The chip's glyph and its checked menu row's glyph must be the same for every mode, so the
+// two surfaces cannot drift again. The `/permissions` menu is used because the chip's own menu leaves Plan mode to the
+// + panel and therefore has no checked Plan row.
+describe("chip and checked row share one mapping (#27077)", () => {
+  const key = "m/parity";
+  const sessionFor = (permission_mode: string, extra: Partial<Session> = {}) =>
+    ({ machine_id: "m", session_id: "parity", agent: "claude", status: "idle", state: "idle", pane_id: "w1:p1", bypass_available: true, permission_mode, ...extra }) as unknown as Session;
+  const showAll = (s: Session) => {
+    act(() => root.unmount());
+    root = createRoot(host);
+    act(() => root.render(<PermissionPicker session={s} />));
+    act(() => void requestPermissionPicker(key));
+  };
+  const glyph = (el: Element) => el.querySelector("svg")!.innerHTML;
+  // semantic tone from the class contract (surface tokens differ: the chip uses text-ink-2 for calm Full access, the
+  // menu icon uses text-ink-3; the parity is the tone, not the literal class)
+  const toneOf = (el: Element): "danger" | "accent" | "neutral" =>
+    el.classList.contains("text-red") ? "danger" : el.classList.contains("text-mode-acts") ? "accent" : "neutral";
+
+  it("uses the identical glyph and the same semantic tone in the chip and the checked row for all five modes", () => {
+    for (const mode of ["default", "acceptEdits", "plan", "auto", "bypassPermissions"]) {
+      showAll(sessionFor(mode));
+      const checked = rows().find((r) => r.getAttribute("aria-checked") === "true");
+      expect(checked, `a checked row for ${mode}`).toBeTruthy();
+      expect(glyph(checked!), `chip vs checked row glyph for ${mode}`).toBe(glyph(chip()));
+      expect(toneOf(checked!), `chip vs checked row tone for ${mode}`).toBe(toneOf(chip()));
+    }
+    // Auto is the one accent mode on both surfaces
+    showAll(sessionFor("auto"));
+    expect(toneOf(chip())).toBe("accent");
+    expect(toneOf(rows().find((r) => r.getAttribute("aria-checked") === "true")!)).toBe("accent");
+  });
+
+  it("gives an unknown non-empty mode the generic info glyph, never the shield, on the chip and menu (#27077)", () => {
+    for (const mode of ["dontAsk", "someFutureMode"]) {
+      showAll(sessionFor(mode));
+      const icon = chip().querySelector("svg")!;
+      expect(icon.innerHTML).toBe(drawn("info")); // the info glyph
+      expect(icon.innerHTML).not.toBe(drawn("shield")); // not the shield
+      expect(chip().getAttribute("data-mode")).toBe(mode);
+      // the menu lists the known switchable modes; none of their glyphs is the shield for a non-listed session
+      const menuHtml = panel().innerHTML;
+      expect(menuHtml).not.toContain(drawn("shield"));
+    }
+  });
+
+  it("keeps the shield only for a listed session's Launcher default and gives Full access the warning glyph", () => {
+    const grok = (permission_mode?: string) =>
+      ({ machine_id: "m", session_id: "parity", agent: "paseo", source_kind: "runtime", status: "idle", permission_mode,
+        capabilities: { read: true, send: true, modes: false, permission_modes: ["default", "bypassPermissions"] } }) as unknown as Session;
+    showAll(grok());
+    const defaultRow = rows().find((r) => r.getAttribute("aria-checked") === "true")!;
+    expect(glyph(defaultRow)).toBe(glyph(chip()));
+    // the shield path is the launcher-default symbol
+    expect(glyph(chip())).toContain(drawn("shield"));
+    showAll(grok("bypassPermissions"));
+    const bypassRow = rows().find((r) => r.getAttribute("aria-checked") === "true")!;
+    expect(glyph(bypassRow)).toBe(glyph(chip()));
+    expect(glyph(chip())).toContain(drawn("warning"));
+    expect(glyph(chip())).not.toContain(drawn("shield"));
   });
 });
 
@@ -413,10 +505,12 @@ describe("a session that lists its modes (#8261)", () => {
     expect(api).toHaveBeenLastCalledWith(expect.stringContaining("/sessions/mac/g1/modes"), expect.objectContaining({ json: { permission_mode: "bypassPermissions" } }));
   });
 
-  it("in Full access: the chip says so in red", () => {
+  it("in Full access: renders a calm neutral badge with tooltip", () => {
     act(() => root.render(<PermissionPicker session={grok("bypassPermissions")} />));
     expect(chip().textContent).toBe(t("lib-session-actions.mode_bypass_permissions"));
-    expect(chip().className).toContain("text-red");
+    expect(chip().className).toContain("bg-field");
+    expect(chip().className).not.toContain("text-red");
+    expect(chip().getAttribute("title")).toBe(t("lib-session-actions.bypass_warning"));
   });
 
   it("opens its listed-modes menu when invoked via /permissions", () => {

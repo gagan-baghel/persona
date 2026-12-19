@@ -1,5 +1,7 @@
 package persona.core.contracts
 
+import persona.core.contracts.generated.PendingCard
+import persona.core.contracts.generated.TodoCardLink
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -17,6 +19,11 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
 import persona.core.contracts.generated.TodoDecisionOption
 import persona.core.contracts.generated.TodoCounts
+import persona.core.contracts.generated.TodoBoardProjection
+import persona.core.contracts.generated.TodoChildSummary
+import persona.core.contracts.generated.TodoClosedCursor
+import persona.core.contracts.generated.TodoSharedBlocker
+import persona.core.contracts.generated.TodoID
 import persona.core.contracts.generated.TodoSummary
 import persona.core.contracts.generated.TodoWait
 
@@ -36,6 +43,8 @@ data class PlanTask(
     val readonly: Boolean? = null,
     val why: String? = null,
     @SerialName("todo_id") val todoId: String? = null,
+    /** Hub to-do write high-water mark when this task acquired [todoId]; absent from older hubs. */
+    @SerialName("todo_write_seq") val todoWriteSeq: Long? = null,
     val error: String? = null,
     /** Why the start failed; its arguments carry a launcher name or a terminal question. */
     @SerialName("error_code") val errorCode: String? = null,
@@ -47,6 +56,13 @@ data class PlanTask(
     /** The hub-owned brief Start confirms; decoded for the card, never sent back by PlanTaskSerializer. */
     val brief: TaskBrief? = null,
     val queue: TaskStartQueue? = null,
+    /** Optional reasoning effort override carried by planned tasks and second-opinion drafts. */
+    val effort: String? = null,
+    /** The hub's resolved launch, available before the session appears. */
+    val resolved: TaskResolvedLaunch? = null,
+    /** Candidate chosen by hubs that publish dispatch metadata. */
+    val dispatch: TaskDispatch? = null,
+    val prerequisites: List<TaskPrerequisite>? = null,
 ) {
     val placementWait get() = queue?.takeIf { it.key == "pending_placement" }?.reason?.takeIf(String::isNotBlank)
     /** The directory's last part: how the user names a project. */
@@ -54,7 +70,27 @@ data class PlanTask(
 }
 
 @Serializable
+data class TaskPrerequisite(
+    @SerialName("todo_id") val todoId: TodoID,
+    val title: String = "",
+    val done: Boolean,
+)
+
+@Serializable
 data class TaskStartQueue(val key: String? = null, val reason: String = "")
+
+@Serializable
+data class TaskResolvedLaunch(
+    val agent: String? = null,
+    val runtime: String? = null,
+    @SerialName("legacy_launcher") val legacyLauncher: String? = null,
+    val preset: String? = null,
+    @SerialName("requested_preset") val requestedPreset: String? = null,
+    @SerialName("preset_display_name") val presetDisplayName: String? = null,
+)
+
+@Serializable
+data class TaskDispatch(val tier: String? = null, val launcher: String? = null)
 
 @KeepGeneratedSerializer
 @Serializable(with = TaskPlanSerializer::class)
@@ -85,6 +121,8 @@ data class FeedItem(
     @WireEnum("plan", "task", "answered", "receipt", "review", "report", "routed", "today", "brief", "message", "view", "notice", "conclusion", "unknown")
     val kind: String = "unknown",
     val ref: String? = null,
+    /** To-do write high-water mark on a live task/plan item; absent from older hubs and persisted reads. */
+    @SerialName("todo_write_seq") val todoWriteSeq: Long? = null,
     val body: JsonElement? = null,
     /** Anchor transcript item id when projected alongside branch history (#18238); absent on older hubs. */
     @SerialName("after_item_id") val afterItemId: String? = null,
@@ -201,6 +239,17 @@ data class TodoLineageStep(
     val current: Boolean = false,
 )
 
+/** An external responsible party recorded on a to-do (`responsible` on GET /api/v1/todos, #12712). */
+@KeepGeneratedSerializer
+@Serializable(with = TodoResponsibleSerializer::class)
+data class TodoResponsible(
+    @WireEnum("session", "person", "unknown")
+    val kind: String = "unknown",
+    val name: String = "",
+    @SerialName("machine_id") val machineId: String? = null,
+    @SerialName("session_id") val sessionId: String? = null,
+)
+
 /** A todo (docs/assistant/todos.md); a task is one whose [origin] is an assistant conversation. */
 @KeepGeneratedSerializer
 @Serializable(with = TodoSerializer::class)
@@ -281,6 +330,19 @@ data class Todo(
     @WireTime @SerialName("someday_until") val somedayUntil: String? = null,
     /** Server-computed view summary (`view` on GET /api/v1/todos); null from older hubs or without `todo_view`. */
     val view: TodoSummary? = null,
+    /** Private images attached when this to-do was created (`images` on GET /api/v1/todos, #11084); metadata only. */
+    val images: List<TodoImage> = emptyList(),
+    /** Optional knowledge-base project slug (`project` on GET /api/v1/todos, #2581); null when unassigned. */
+    val project: String? = null,
+    /** Optional external responsible party (`responsible` on GET /api/v1/todos, #12712); null when none. */
+    val responsible: TodoResponsible? = null,
+    /** Parent goal title populated under `todos_v2` (`parent_title` on GET /api/v1/todos); null on older hubs. */
+    @SerialName("parent_title") val parentTitle: String? = null,
+    /** Server-computed direct child summary under `todos_v2` (`child_summary` on GET /api/v1/todos); null on older hubs. */
+    @SerialName("child_summary") val childSummary: TodoChildSummary? = null,
+    /** Server-classified item kind (`"task"` or `"personal"` on GET /api/v1/todos, #26743); null on older hubs. */
+    @SerialName("item_type") val itemType: String? = null,
+    val prerequisites: List<TaskPrerequisite>? = null,
 ) {
     val isDone: Boolean get() = doneAt != null
     /** Closed by cancellation, including the legacy supervision-only representation; never counted as completed (#5732). */
@@ -313,6 +375,9 @@ data class Todo(
         is TodoDue.At -> copy(dueAt = due.at.toString(), dueDate = null)
         is TodoDue.Day -> copy(dueAt = null, dueDate = due.day.toString())
     }
+
+    /** The to-do with both `due_at` and `due_date` cleared, matching `PATCH /api/v1/todos/{id}` `{due_at: null}`. */
+    fun withoutDue(): Todo = copy(dueAt = null, dueDate = null)
 }
 
 /** A to-do's due date as `PATCH /api/v1/todos/{id}` sets it: a moment (`due_at`) or a day in the user's time zone (`due_date`). */
@@ -370,6 +435,20 @@ data class TodoAsk(
     val suggestion: RuleSuggestion? = null,
     val summary: String? = null,
     val link: String? = null,
+    val links: List<TodoCardLink>? = null,
+    val headline: String? = null,
+    val detail: String? = null,
+    /**
+     * `blocked`: the owner answered this round and the answer is recorded, but the Agent's computer refused it before
+     * anything was typed (a dialog in its terminal). Absent otherwise (#25490).
+     */
+    val delivery: String? = null,
+    /** With `delivery == "blocked"`: the recorded answer verbatim (an option's label, or the owner's words). */
+    val chosen: String? = null,
+    @SerialName("resume_terminal") val resumeTerminal: persona.core.contracts.generated.TodoDecisionTerminal? = null,
+    @SerialName("terminal_option") val terminalOption: String? = null,
+    /** The hub-declared secondary actions (#24104, schema/wire/card-actions); the menu reads ask_in_direction's target. */
+    val card: PendingCard? = null,
 )
 
 /** Fresh observed facts for one PR of a task (#7935); older hubs omit them. */
@@ -383,6 +462,7 @@ data class TodoPRStatus(
     val checks: String = "",
     val conflicts: Boolean = false,
     @WireTime @SerialName("checked_at") val checkedAt: String? = null,
+    val title: String? = null,
 )
 
 /**
@@ -437,6 +517,14 @@ data class TaskReview(
  * out), what done means, how long it should take, and its review: [state] "" while it goes on, then pending_review,
  * rework ([round] counts them), needs_user, accepted or cancelled.
  */
+/** Durable acceptance recheck waiting on the assigned supervisor after a changed delivery. */
+@Serializable
+data class AcceptanceRecheck(
+    val reason: String = "delivery",
+    @WireTime @SerialName("requested_at") val requestedAt: String? = null,
+    val queued: Boolean = false,
+)
+
 @KeepGeneratedSerializer
 @Serializable(with = SupervisionSerializer::class)
 data class Supervision(
@@ -451,7 +539,16 @@ data class Supervision(
     @WireTime @SerialName("pending_since") val pendingSince: String? = null,
     /** The agent's explicit report; missing counts never imply a percentage. */
     val progress: TaskProgress? = null,
-)
+    /** Latest automatic independent code review run attached to this supervised task. */
+    @SerialName("auto_review") val autoReview: AutoReview? = null,
+    /** List-row indicator that an automatic independent review is currently running. */
+    @SerialName("auto_review_running") val autoReviewRunning: Boolean = false,
+    /** Durable acceptance recheck request waiting on the assigned supervisor. */
+    @SerialName("acceptance_recheck") val acceptanceRecheck: AcceptanceRecheck? = null,
+) {
+    /** True when either the compact list-row flag or the full [autoReview] record indicates an active run. */
+    val isAutoReviewRunning: Boolean get() = autoReviewRunning || autoReview?.isRunning == true
+}
 
 /**
  * A supervised task's agent's latest report: [text] is its own words in one line, [line] the hub's one-sentence paraphrase
@@ -566,23 +663,37 @@ fun todoHandOffPrompt(title: String, notes: String, instruction: String): String
 
 @KeepGeneratedSerializer
 @Serializable(with = TodosResponseSerializer::class)
-data class TodosResponse(val todos: List<Todo> = emptyList())
+data class TodosResponse(
+    val todos: List<Todo> = emptyList(),
+    @SerialName("todo_write_seq") val todoWriteSeq: Long? = null,
+)
 
-/**
- * Streaming wire envelope for `GET /api/v1/todos` (complete or paginated with `?limit`/`?cursor`).
- * Uses the generated serializer so the whole payload is never materialized into a `JsonObject` DOM;
- * each [Todo] element still decodes through [TodoSerializer].
- */
 /** Hub hello capability announcing every manager attaches server-authoritative `view` and `counts` to to-do reads. */
 const val TODO_VIEW_FEATURE = "todo_view"
 
+/**
+ * Streaming wire envelope for `GET /api/v1/todos` (complete, bounded by closed rows, or paginated).
+ * Uses the generated serializer so the whole payload is never materialized into a `JsonObject` DOM;
+ * each [Todo] element still decodes through [TodoSerializer].
+ */
 @Serializable
 data class TodosPageResponse(
     val todos: List<Todo> = emptyList(),
     val counts: TodoCounts? = null,
+    val board: TodoBoardProjection? = null,
+    @SerialName("boards_by_manager") val boardsByManager: Map<String, TodoBoardProjection>? = null,
     @SerialName("next_cursor") val nextCursor: String? = null,
     @SerialName("has_more") val hasMore: Boolean? = null,
+    @SerialName("shared_blockers") val sharedBlockers: List<TodoSharedBlocker>? = null,
+    @SerialName("closed_cursors") val closedCursors: Map<String, TodoClosedCursor>? = null,
+    @SerialName("closed_next_cursor") val closedNextCursor: String? = null,
+    @SerialName("closed_has_more") val closedHasMore: Boolean? = null,
+    @SerialName("todo_write_seq") val todoWriteSeq: Long? = null,
 )
+
+/** A single to-do's row, streamed without decoding the detail's rounds and results. */
+@Serializable
+data class TodoItemRead(val todo: Todo? = null)
 
 /** A lifecycle card's stable identity; incremental feeds upsert these without replacing the held set. */
 @Serializable
@@ -616,6 +727,8 @@ data class FeedResponse(
     @SerialName("task_cards") val taskCards: List<AssistantTaskCard>? = null,
     /** Stable pagination: null on older hubs, empty at EOF, otherwise an opaque continuation cursor. */
     @SerialName("next_cursor") val nextCursor: String? = null,
+    /** The conversation's server-sorted tray (#25810); null from an older hub or manager without it. */
+    val tray: persona.core.contracts.generated.ConversationTray? = null,
 ) {
     companion object {
         /**
@@ -634,6 +747,15 @@ class TodosEvent : ServerEvent
 @KeepGeneratedSerializer
 @Serializable(with = AssistantFeedEventSerializer::class)
 data class AssistantFeedEvent(val conversation: String = "", val item: FeedItem, val manager: String? = null) : ServerEvent
+
+/** The conversation's server-sorted tray changed (`{"type":"assistant_tray","conversation":"<id>","tray":{...}}`, #25810). */
+@KeepGeneratedSerializer
+@Serializable(with = AssistantTrayEventSerializer::class)
+data class AssistantTrayEvent(
+    val conversation: String = "",
+    val tray: persona.core.contracts.generated.ConversationTray? = null,
+    val manager: String? = null,
+) : ServerEvent
 
 @KeepGeneratedSerializer
 @Serializable(with = TaskPlanEventSerializer::class)
@@ -654,8 +776,19 @@ data class AssistantViewActionEvent(val conversation: String = "", val action: J
 @Serializable(with = AssistantViewBlockEventSerializer::class)
 data class AssistantViewBlockEvent(val conversation: String = "", val key: String = "") : ServerEvent
 
+/** Hub-relayed stream protocol 2 (`assistant_surface_stream`) frame for incremental UI v14 cards. */
+@KeepGeneratedSerializer
+@Serializable(with = AssistantSurfaceStreamEventSerializer::class)
+data class AssistantSurfaceStreamEvent(
+    val conversation: String = "",
+    @SerialName("surface_id") val surfaceId: String = "",
+    val readonly: Boolean = true,
+    val frame: persona.core.contracts.generated.ExtensionSurfaceStreamFrame? = null,
+) : ServerEvent
+
 object PlanTaskSerializer : WireSerializer<PlanTask>(PlanTask.generatedSerializer()) {
-    override fun serialize(encoder: Encoder, value: PlanTask) = super.serialize(encoder, value.copy(brief = null, queue = null))
+    override fun serialize(encoder: Encoder, value: PlanTask) =
+        super.serialize(encoder, value.copy(brief = null, queue = null, resolved = null, dispatch = null, todoWriteSeq = null, prerequisites = null))
 }
 object TaskPlanSerializer : WireSerializer<TaskPlan>(TaskPlan.generatedSerializer())
 object FeedItemSerializer : WireSerializer<FeedItem>(FeedItem.generatedSerializer())
@@ -663,6 +796,7 @@ object TodoSpaceSerializer : WireSerializer<TodoSpace>(TodoSpace.generatedSerial
 object TodoAgentSerializer : WireSerializer<TodoAgent>(TodoAgent.generatedSerializer())
 object TodoLineageStepSerializer : WireSerializer<TodoLineageStep>(TodoLineageStep.generatedSerializer())
 object TodoPRStatusSerializer : WireSerializer<TodoPRStatus>(TodoPRStatus.generatedSerializer())
+object TodoResponsibleSerializer : WireSerializer<TodoResponsible>(TodoResponsible.generatedSerializer())
 object TodoSerializer : WireSerializer<Todo>(Todo.generatedSerializer())
 object ReviewCheckSerializer : WireSerializer<ReviewCheck>(ReviewCheck.generatedSerializer())
 object TaskReviewSerializer : WireSerializer<TaskReview>(TaskReview.generatedSerializer())
@@ -673,7 +807,9 @@ object TodosResponseSerializer : WireSerializer<TodosResponse>(TodosResponse.gen
 object FeedResponseSerializer : WireSerializer<FeedResponse>(FeedResponse.generatedSerializer())
 object TodosEventSerializer : WireSerializer<TodosEvent>(TodosEvent.generatedSerializer())
 object AssistantFeedEventSerializer : WireSerializer<AssistantFeedEvent>(AssistantFeedEvent.generatedSerializer())
+object AssistantTrayEventSerializer : WireSerializer<AssistantTrayEvent>(AssistantTrayEvent.generatedSerializer())
 object TaskPlanEventSerializer : WireSerializer<TaskPlanEvent>(TaskPlanEvent.generatedSerializer())
 object AssistantViewEventSerializer : WireSerializer<AssistantViewEvent>(AssistantViewEvent.generatedSerializer())
 object AssistantViewActionEventSerializer : WireSerializer<AssistantViewActionEvent>(AssistantViewActionEvent.generatedSerializer())
 object AssistantViewBlockEventSerializer : WireSerializer<AssistantViewBlockEvent>(AssistantViewBlockEvent.generatedSerializer())
+object AssistantSurfaceStreamEventSerializer : WireSerializer<AssistantSurfaceStreamEvent>(AssistantSurfaceStreamEvent.generatedSerializer())

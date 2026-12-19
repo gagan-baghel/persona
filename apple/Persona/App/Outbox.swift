@@ -43,6 +43,7 @@ extension AppModel {
     /// up fails after `OutboxWait.connectedLimit`.
     @discardableResult
     func settleSend(_ key: SessionKey, _ id: UUID, _ outcome: SendOutcome) -> SendOutcome? {
+        guard !isDeletedConversation(key) else { return nil }
         let store = chat(key)
         // Echo can remove the pending bubble before the HTTP response. Its acknowledgement must not disappear.
         store.settleSendFeedback(id, state: outcome.state)
@@ -166,6 +167,12 @@ extension AppModel {
                     }
                     while isLive(group), outboxCanFlush(key, store),
                           let i = store.pending.firstIndex(where: { $0.state == .waiting }) {
+                        #if canImport(PersonaAgentSwitch)
+                        if store.pending[i].waitsForSwitch == true {
+                            guard await prepareWaitingSwitchMessage(key, at: i) else { break }
+                            continue
+                        }
+                        #endif
                         if store.pending[i].refused == true, let effort = store.pending[i].requiredEffort {
                             if latest(key)?.effort != effort {
                                 // The refusal may have arrived before the node's session update. Keep that receipt
@@ -183,6 +190,9 @@ extension AppModel {
                             }
                             store.pending[i].id = UUID()
                             store.pending[i].refused = nil
+                            #if canImport(PersonaAgentSwitch)
+                            rebindSwitchIntentForRotatedID(&store.pending[i])
+                            #endif
                             saveOutbox()
                         }
                         store.pending[i].state = .sending
@@ -239,8 +249,9 @@ extension AppModel {
     }
 
     private func outboxCanFlush(_ key: SessionKey, _ store: ChatStore) -> Bool {
-        guard store.pending.contains(where: { $0.state == .waiting }),
-              effortRequests[key] == nil, latest(key)?.pendingEffort == nil else { return false }
+        guard let firstWaiting = store.pending.first(where: { $0.state == .waiting }),
+              effortRequests[key] == nil, latest(key)?.pendingEffort == nil,
+              !agentSwitch.blocksOutboxFlush(for: key, firstWaitingID: firstWaiting.id) else { return false }
         return !store.pending.contains { $0.state == .sending && $0.requiredEffort != nil }
     }
 
@@ -251,11 +262,13 @@ extension AppModel {
     static let sentWait: TimeInterval = 60 + 90 * 10
 
     func saveOutbox() {
-        outboxWriter.run { [weak self] in // one write at a time, the latest last
-            guard let self else { return }
-            let list = self.chats.flatMap { key, store in store.pending.map { OutboxEntry(key: key, message: $0) } }
-            StateCache.save(Self.outboxName, list, in: self.stateFolder)
-        }
+        outboxWriter.run { [weak self] in self?.writeOutbox() }
+    }
+
+    /// The first dispatch and debounced saves must reach disk in order, even for a large outbox.
+    func writeOutbox() {
+        let list = chats.flatMap { key, store in store.pending.map { OutboxEntry(key: key, message: $0) } }
+        StateCache.saveIfChanged(Self.outboxName, list, in: stateFolder)
     }
 
     /// At launch: what was still going out comes back as waiting (a resend carries the same id, so one that did
@@ -265,6 +278,7 @@ extension AppModel {
     /// the items that arrive from now on, and it showed twice until its wait ran out.
     func restoreOutbox() {
         for e in StateCache.load(Self.outboxName, as: [OutboxEntry].self, in: stateFolder) ?? [] {
+            guard !isDeletedConversation(e.key) else { continue }
             var msg = e.message
             switch msg.state {
             case .failed: // a failed one stays failed, the user decides

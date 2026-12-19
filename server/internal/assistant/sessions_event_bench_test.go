@@ -3,7 +3,6 @@ package assistant
 import (
 	"encoding/json"
 	"fmt"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -35,43 +34,6 @@ func sessionsChangedOf() (*Service, []byte) {
 	params, _ := json.Marshal(map[string]any{"sessions": list})
 	d.setSessions("mac", list)
 	return s, params
-}
-
-// The manager keeps of each list only what it reads again (#2472): about 995 KB an event measured, where copies of the
-// previous list, the reply reminders' rows and the herdr marks' list made it 1.92 MB. Each row's view (Session.view,
-// #15397) adds about 57 KB: its bytes in the list told (about 60 a row) and the Agents list it is decided over;
-// 1,052 KB measured.
-func TestSessionsChangedEventKeepsLittle(t *testing.T) {
-	if raceEnabled {
-		t.Skip("race instrumentation allocates")
-	}
-	if !isolated(t) {
-		return
-	}
-	s, params := sessionsChangedOf()
-	// NodeEvent queues SessionsChanged. Reuse the same marker so both samples include
-	// all preceding callbacks without allocating a barrier inside the measured window.
-	done := make(chan struct{})
-	mark := func() { done <- struct{}{} }
-	drain := func() {
-		s.inOrder(mark)
-		<-done
-	}
-	s.NodeEvent("mac", "sessions.changed", params)
-	drain()
-	const runs = 200
-	runtime.GC()
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	for range runs {
-		s.NodeEvent("mac", "sessions.changed", params)
-	}
-	drain()
-	runtime.ReadMemStats(&after)
-	per := (after.TotalAlloc - before.TotalAlloc) / runs
-	if per > 1085000 {
-		t.Fatalf("one sessions.changed allocated %d bytes, want at most 1085000", per)
-	}
 }
 
 // A sessions.changed for a machine the devices do not have is decoded from the event, as before; one they have is
@@ -155,29 +117,6 @@ func BenchmarkDecoratedSession(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		s.decoratedSession("mac", sid)
-	}
-}
-
-// A finished turn's push decorates only its own row, not its machine's whole list (#2472): about 680 bytes a lookup
-// measured, where decorating the 50 sessions was 85.7 KB.
-func TestDecoratedSessionDecoratesOneRow(t *testing.T) {
-	if raceEnabled {
-		t.Skip("race instrumentation allocates")
-	}
-	if !isolated(t) {
-		return
-	}
-	s, sid := decoratedOf(t)
-	const runs = 2000
-	runtime.GC()
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	for range runs {
-		s.decoratedSession("mac", sid)
-	}
-	runtime.ReadMemStats(&after)
-	if per := (after.TotalAlloc - before.TotalAlloc) / runs; per > 700 {
-		t.Fatalf("one decorated session allocated %d bytes, want at most 700", per)
 	}
 }
 

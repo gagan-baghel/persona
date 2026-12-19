@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -8,7 +10,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -20,26 +21,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// replyLedger is a store with the sent-as-user ledger, read as the manager's Postgres reads it for an archive day.
-type replyLedger struct {
-	*memStore
-	mu   sync.Mutex
-	rows []db.SentAsUser
-}
-
-func (l *replyLedger) SentAsUsersForArchive(_ context.Context, connector string, since, until time.Time) ([]db.SentAsUser, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	var out []db.SentAsUser
-	for _, r := range l.rows {
-		if r.Connector == connector && !r.At.Before(since) && r.At.Before(until) {
-			out = append(out, r)
-		}
-	}
-	slices.SortStableFunc(out, func(a, b db.SentAsUser) int { return a.At.Compare(b.At) })
-	return out, nil
-}
 
 const (
 	replyChat      = "feed-ops"   // the chat the tests' conversations write into
@@ -76,15 +57,6 @@ func (h *chatReplyHarness) list(convs ...proto.Session) {
 
 func replyConv(id string) proto.Session {
 	return proto.Session{SessionID: id, MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-}
-
-func replyJSON(t *testing.T, v any) json.RawMessage {
-	t.Helper()
-	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
 }
 
 // wrote records a message conversation session of machine wrote into chat feed as the user at at, through the node's
@@ -502,7 +474,7 @@ func TestChatReplyMutedChatsSetting(t *testing.T) {
 	h.wrote(t, "server", "conv-a", replyOtherChat, now.Add(-30*time.Minute))
 
 	// List includes the per-chat mute key.
-	if listed := settingsTool(h.s, `{}`); listed.IsError || !strings.Contains(listed.Content[0].Text, chatReplyMutedChatsKey) {
+	if listed := settingsTool(h.s, `{"action":"list","query":"`+chatReplyMutedChatsKey+`"}`); listed.IsError || !strings.Contains(listed.Content[0].Text, chatReplyMutedChatsKey) {
 		t.Fatalf("list missing %s: %+v", chatReplyMutedChatsKey, listed)
 	}
 
@@ -525,7 +497,7 @@ func TestChatReplyMutedChatsSetting(t *testing.T) {
 	// Declining the add card changes nothing.
 	answerPhoneSettingsCard(t, h.s, false, func(q proto.Interaction) {
 		want := i18n.T(i18n.Default, "assistant-settings_tool.change_chat_reply_relay_muted_add", i18n.Args{"title": "On-call", "chat": replyChat})
-		if q.Summary != want {
+		if cardChange(q.Summary) != want {
 			t.Errorf("card summary = %q, want %q", q.Summary, want)
 		}
 	})
@@ -593,7 +565,7 @@ func TestChatReplyMutedChatsSetting(t *testing.T) {
 	}
 	answerPhoneSettingsCard(t, h.s, true, func(q proto.Interaction) {
 		want := i18n.T(i18n.Default, "assistant-settings_tool.change_chat_reply_relay_muted_remove", i18n.Args{"title": "On-call", "chat": replyChat})
-		if q.Summary != want {
+		if cardChange(q.Summary) != want {
 			t.Errorf("remove card summary = %q, want %q", q.Summary, want)
 		}
 	})
@@ -701,8 +673,8 @@ func TestChatReplyAutoStopOnOwnerTakeover(t *testing.T) {
 			}}, nil
 		})
 		h.round(migratedConnectorID, replyBatch(replyChat, KindDM, peerAt, "m2"))
-		if q := h.queued("conv-a"); len(q) != 0 {
-			t.Fatalf("expected queued chat_reply dropped on owner takeover, got %+v", q)
+		if q := h.queued("conv-a"); len(q) != 1 || q[0].Chat != nil || !strings.Contains(q[0].Text, "todo_complete") {
+			t.Fatalf("expected only the owner-takeover notice queued (the chat_reply dropped), got %+v", q)
 		}
 		if told := h.told("conv-a"); len(told) != 0 {
 			t.Fatalf("expected no relayed message after takeover: %q", told)
@@ -914,27 +886,27 @@ func TestChatReplyAutoStopOnOwnerTakeover(t *testing.T) {
 		h := newChatReplyHarness(t, replyConv("conv-a"))
 		now := time.Now()
 		raw, _ := json.Marshal(map[string]time.Time{replyChat: now.Add(-20 * time.Minute)})
-		h.st.setRawSetting(chatReplyTakeoverKey, raw)
-		h.st.failKey(chatReplyTakeoverKey, errors.New("transient read error"))
+		h.st.SetRaw(chatReplyTakeoverKey, raw)
+		h.st.FailKey(chatReplyTakeoverKey, errors.New("transient read error"))
 
 		h.wrote(t, "server", "conv-a", replyChat, now.Add(-30*time.Minute)).MessageRef = "m-a"
 		h.wrote(t, "server", "conv-a", replyOtherChat, now.Add(-30*time.Minute)).MessageRef = "m-b"
 
 		// While load fails, recording a takeover on replyOtherChat stays dirty in memory and must not overwrite replyChat in DB.
 		h.s.recordChatReplyTakeover(context.Background(), replyOtherChat, now.Add(-5*time.Minute), now)
-		if savedRaw, ok := h.st.rawSetting(chatReplyTakeoverKey); !ok || !strings.Contains(string(savedRaw), replyChat) {
+		if savedRaw, ok := h.st.Raw(chatReplyTakeoverKey); !ok || !strings.Contains(string(savedRaw), replyChat) {
 			t.Fatalf("persisted takeover overwritten during load failure: ok=%v raw=%s", ok, savedRaw)
 		}
 
 		// Once DB read recovers, next check loads replyChat AND merges/flushes both takeovers.
-		h.st.failKey(chatReplyTakeoverKey, nil)
+		h.st.FailKey(chatReplyTakeoverKey, nil)
 		if !h.s.chatReplyTakenOver(context.Background(), replyChat, now.Add(-30*time.Minute), now) {
 			t.Fatal("expected persisted takeover to recover after transient read error")
 		}
 		if !h.s.chatReplyTakenOver(context.Background(), replyOtherChat, now.Add(-30*time.Minute), now) {
 			t.Fatal("expected dirty in-memory takeover to remain stopped after reload")
 		}
-		savedRaw, ok := h.st.rawSetting(chatReplyTakeoverKey)
+		savedRaw, ok := h.st.Raw(chatReplyTakeoverKey)
 		if !ok || !strings.Contains(string(savedRaw), replyChat) || !strings.Contains(string(savedRaw), replyOtherChat) {
 			t.Fatalf("expected merged takeovers persisted after recovery, got ok=%v raw=%s", ok, savedRaw)
 		}

@@ -7,7 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 // Antigravity CLI (agy) settings in ~/.gemini/antigravity-cli/settings.json, and Oh My Pi (omp) settings in
@@ -24,12 +27,11 @@ var agySettings = []ClaudeSetting{
 	{Key: "showFeedbackSurvey", Title: "显示反馈问卷", Detail: "在终端里偶尔弹出反馈调查", Type: "bool", Default: true},
 }
 
-func (n *Node) agyDataRoot() string {
-	if dir := os.Getenv("ANTIGRAVITY_CLI_CONFIG_DIR"); dir != "" {
-		return dir
-	}
-	return filepath.Join(n.home, ".gemini", "antigravity-cli")
-}
+func (n *Node) agyDataRoot() string { return agyDataRootIn(n.home) }
+
+// agyDataRootIn is the agy CLI data directory (its sign-in and conversations) for home: $ANTIGRAVITY_CLI_CONFIG_DIR,
+// else ~/.gemini/antigravity-cli, as the companion resolves its own.
+func agyDataRootIn(home string) string { return usagemeterlocal.AgyDataRoot(home) }
 
 func (n *Node) agyDesktopDataRoot() string {
 	if dir := os.Getenv("ANTIGRAVITY_APP_DATA_DIR"); dir != "" {
@@ -199,10 +201,65 @@ func (n *Node) setOmpSetting(key string, value any) error {
 	return writeConfigFile(path, []byte(text), 0o600)
 }
 
+// yamlStripComment removes a trailing `# ...` comment from a YAML value while preserving `#` inside single- or
+// double-quoted scalars.
+func yamlStripComment(s string) string {
+	s = strings.Trim(s, " \t\r")
+	if s == "" || s[0] == '#' {
+		return ""
+	}
+	switch s[0] {
+	case '"':
+		for i := 1; i < len(s); i++ {
+			if s[i] == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if s[i] == '"' {
+				rest := strings.TrimLeft(s[i+1:], " \t")
+				if rest == "" || rest[0] == '#' {
+					return s[:i+1]
+				}
+				return s
+			}
+		}
+		return s
+	case '\'':
+		for i := 1; i < len(s); i++ {
+			if s[i] == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					continue
+				}
+				rest := strings.TrimLeft(s[i+1:], " \t")
+				if rest == "" || rest[0] == '#' {
+					return s[:i+1]
+				}
+				return s
+			}
+		}
+		return s
+	default:
+		for i := 1; i < len(s); i++ {
+			if s[i] == '#' && (s[i-1] == ' ' || s[i-1] == '\t') {
+				return strings.TrimRight(s[:i], " \t")
+			}
+		}
+		return s
+	}
+}
+
 // yamlLine splits a `key: value` line into its indent, key and value, with a trailing comment removed from the value
-// (`computer: # desktop` is a section header). ok is false for blank lines, comments and lines without a key.
+// (`computer: # desktop` is a section header). ok is false for blank lines, comments, tab-indented lines, and lines
+// without a mapping key.
 func yamlLine(line string) (indent int, k, v string, ok bool) {
-	trimmed := strings.TrimSpace(line)
+	line = strings.TrimSuffix(line, "\r")
+	indent = len(line) - len(strings.TrimLeft(line, " "))
+	rest := line[indent:]
+	if strings.HasPrefix(rest, "\t") {
+		return 0, "", "", false
+	}
+	trimmed := strings.TrimSpace(rest)
 	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 		return 0, "", "", false
 	}
@@ -210,13 +267,14 @@ func yamlLine(line string) (indent int, k, v string, ok bool) {
 	if !ok {
 		return 0, "", "", false
 	}
-	v = strings.TrimSpace(v)
-	if strings.HasPrefix(v, "#") {
-		v = ""
-	} else if i := strings.Index(v, " #"); i >= 0 {
-		v = strings.TrimSpace(v[:i])
+	if v != "" && v[0] != ' ' && v[0] != '\t' {
+		return 0, "", "", false
 	}
-	return len(line) - len(strings.TrimLeft(line, " ")), strings.TrimSpace(k), v, true
+	k = strings.TrimSpace(k)
+	if k == "" {
+		return 0, "", "", false
+	}
+	return indent, k, yamlStripComment(v), true
 }
 
 func yamlSimpleParse(text string) map[string]any {
@@ -232,6 +290,9 @@ func yamlSimpleParse(text string) map[string]any {
 			section, childIndent = "", 0
 			if v == "" {
 				section = k
+				continue
+			}
+			if v == "{}" {
 				continue
 			}
 			if parsed, ok := yamlScalar(v); ok {
@@ -254,18 +315,84 @@ func yamlSimpleParse(text string) map[string]any {
 	return out
 }
 
-func yamlScalar(raw string) (any, bool) {
-	if i := strings.Index(raw, " #"); i >= 0 {
-		raw = strings.TrimSpace(raw[:i])
+func yamlUnquoteDouble(raw string) (string, bool) {
+	inner := raw[1 : len(raw)-1]
+	var b strings.Builder
+	b.Grow(len(inner))
+	for i := 0; i < len(inner); i++ {
+		if inner[i] != '\\' || i+1 >= len(inner) {
+			b.WriteByte(inner[i])
+			continue
+		}
+		i++
+		switch inner[i] {
+		case '\\':
+			b.WriteByte('\\')
+		case '"':
+			b.WriteByte('"')
+		case '/':
+			b.WriteByte('/')
+		case 'n':
+			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
+		case 't':
+			b.WriteByte('\t')
+		case 'b':
+			b.WriteByte('\b')
+		case 'f':
+			b.WriteByte('\f')
+		case 'a':
+			b.WriteByte('\a')
+		case 'v':
+			b.WriteByte('\v')
+		case '0':
+			b.WriteByte(0)
+		case 'e':
+			b.WriteByte(0x1b)
+		case ' ':
+			b.WriteByte(' ')
+		case 'x', 'u', 'U':
+			n := 2
+			if inner[i] == 'u' {
+				n = 4
+			} else if inner[i] == 'U' {
+				n = 8
+			}
+			if i+n < len(inner) {
+				if cp, err := strconv.ParseUint(inner[i+1:i+1+n], 16, 32); err == nil {
+					if inner[i] == 'x' {
+						b.WriteByte(byte(cp))
+					} else {
+						b.WriteRune(rune(cp))
+					}
+					i += n
+					continue
+				}
+			}
+			b.WriteByte('\\')
+			b.WriteByte(inner[i])
+		default:
+			b.WriteByte('\\')
+			b.WriteByte(inner[i])
+		}
 	}
+	return b.String(), true
+}
+
+func yamlScalar(raw string) (any, bool) {
+	raw = yamlStripComment(raw)
 	switch raw {
 	case "true":
 		return true, true
 	case "false":
 		return false, true
 	}
-	if len(raw) >= 2 && ((raw[0] == '"' && raw[len(raw)-1] == '"') || (raw[0] == '\'' && raw[len(raw)-1] == '\'')) {
-		return raw[1 : len(raw)-1], true
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		return yamlUnquoteDouble(raw)
+	}
+	if len(raw) >= 2 && raw[0] == '\'' && raw[len(raw)-1] == '\'' {
+		return strings.ReplaceAll(raw[1:len(raw)-1], "''", "'"), true
 	}
 	return raw, raw != ""
 }
@@ -278,7 +405,9 @@ func yamlFormatScalar(v any) string {
 		}
 		return "false"
 	case string:
-		if strings.ContainsAny(x, ":#{}[]&*!|>'\"%@`") || strings.TrimSpace(x) != x {
+		lower := strings.ToLower(x)
+		if x == "" || lower == "true" || lower == "false" || lower == "null" || x == "~" ||
+			strings.ContainsAny(x, ":#{}[]&*!|>'\"%@`\\\n\r\t") || strings.TrimSpace(x) != x {
 			return fmt.Sprintf("%q", x)
 		}
 		return x
@@ -288,38 +417,56 @@ func yamlFormatScalar(v any) string {
 }
 
 func yamlSimpleSet(text, key string, value any) string {
-	lines := strings.Split(text, "\n")
+	eol := "\n"
+	if strings.Contains(text, "\r\n") {
+		eol = "\r\n"
+	}
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	if len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
+	}
+	joinLines := func(ls []string) string {
+		return strings.Join(ls, eol) + eol
 	}
 	remove := value == nil || value == ""
 	parent, child, nested := strings.Cut(key, ".")
 	if !nested {
-		prefix := key + ":"
 		for i, line := range lines {
-			if len(line)-len(strings.TrimLeft(line, " ")) == 0 && strings.HasPrefix(strings.TrimSpace(line), prefix) {
+			if indent, k, _, ok := yamlLine(line); ok && indent == 0 && k == key {
 				if remove {
 					lines = append(lines[:i], lines[i+1:]...)
 				} else {
 					lines[i] = key + ": " + yamlFormatScalar(value)
 				}
-				return strings.Join(lines, "\n") + "\n"
+				return joinLines(lines)
 			}
 		}
 		if !remove {
 			lines = append(lines, key+": "+yamlFormatScalar(value))
 		}
-		return strings.Join(lines, "\n") + "\n"
+		return joinLines(lines)
 	}
 
 	secIdx := -1
+	secFlowEmpty := false
 	for i, line := range lines {
-		if indent, k, v, ok := yamlLine(line); ok && indent == 0 && k == parent && v == "" {
+		if indent, k, v, ok := yamlLine(line); ok && indent == 0 && k == parent && (v == "" || v == "{}") {
 			secIdx = i
+			secFlowEmpty = v == "{}"
 			break
 		}
 	}
 	if secIdx >= 0 {
+		if secFlowEmpty {
+			if remove {
+				return joinLines(lines)
+			}
+			lines[secIdx] = parent + ":"
+			next := append([]string{}, lines[:secIdx+1]...)
+			next = append(next, "  "+child+": "+yamlFormatScalar(value))
+			next = append(next, lines[secIdx+1:]...)
+			return joinLines(next)
+		}
 		endIdx := len(lines)
 		childIndent := 0 // the section's own indent, so a 4-space block stays 4-space
 		for j := secIdx + 1; j < len(lines); j++ {
@@ -340,7 +487,7 @@ func yamlSimpleSet(text, key string, value any) string {
 				} else {
 					lines[j] = strings.Repeat(" ", indent) + child + ": " + yamlFormatScalar(value)
 				}
-				return strings.Join(lines, "\n") + "\n"
+				return joinLines(lines)
 			}
 		}
 		if childIndent == 0 {
@@ -352,10 +499,10 @@ func yamlSimpleSet(text, key string, value any) string {
 			next = append(next, lines[endIdx:]...)
 			lines = next
 		}
-		return strings.Join(lines, "\n") + "\n"
+		return joinLines(lines)
 	}
 	if !remove {
 		lines = append(lines, parent+":", "  "+child+": "+yamlFormatScalar(value))
 	}
-	return strings.Join(lines, "\n") + "\n"
+	return joinLines(lines)
 }

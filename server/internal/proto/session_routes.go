@@ -168,3 +168,18 @@ func (s *Session) SetExternalTurn(external bool) {
 	h.ExternalTurn = external
 	s.setHierarchy(h)
 }
+
+// GoalTurn reports whether the latest Codex turn was the thread goal's own continuation.
+func (s *Session) GoalTurn() bool {
+	return s.Hierarchy != nil && s.Hierarchy.GoalTurn
+}
+
+// SetGoalTurn records goal-continuation attribution without mutating shared row copies.
+func (s *Session) SetGoalTurn(goal bool) {
+	if s.GoalTurn() == goal {
+		return
+	}
+	h := s.hierarchy()
+	h.GoalTurn = goal
+	s.setHierarchy(h)
+}

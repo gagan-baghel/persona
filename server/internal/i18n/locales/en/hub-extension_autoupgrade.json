@@ -2,7 +2,7 @@
   "bundle_confirmation": "Dependencies or pack members changed and need confirmation together",
   "busy_extension": "The extension is in use",
   "busy_assistant": "The assistant is working",
-  "no_package": "No package for this hub ({platform})",
+  "no_package": "No package for this Persona server ({platform})",
   "skipped": "This version didn’t start last time, so the previous version was restored",
   "skipped_by_user": "You rolled back from this version, so it won’t be installed automatically. Update by hand to install it",
   "paused_disabled": "Paused while the extension is off; your setting applies again when you turn it on",

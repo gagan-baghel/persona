@@ -377,16 +377,30 @@ func (d *Devices) usageProjects(ctx context.Context, now time.Time) (devicewire.
 	if err != nil {
 		return devicewire.UsageProjects{}, err
 	}
+	// each range by agent (#29451): the days' rows by agent, as GET /usage/hours reads its agents (the spans by
+	// directory carry no agent without the detail a project's breakdown asks for)
+	byAgent, _, err := d.usageSpans(ctx, bounds, db.UsageByAgent)
+	if err != nil {
+		return devicewire.UsageProjects{}, err
+	}
 	out := devicewire.UsageProjects{Zone: loc.String(), Stored: stored}
+	machineName := func(id string) string {
+		if m := d.machineByID(id); m != nil {
+			return m.cfg.Name
+		}
+		return ""
+	}
 	for _, days := range devicewire.UsageProjectRanges {
 		r := devicewire.UsageProjectRange{Days: days, Projects: []devicewire.UsageProject{}}
 		sums := map[string]*projectSum{}
+		machines, agents := partSums{}, partSums{}
 		for _, s := range spans {
 			if !inRange(s.Span, days) {
 				continue
 			}
 			t := dirSpanTokens(s)
 			addTokens(&r.Total, t)
+			machines.add(s.Machine, t)
 			key, res, ok := dirs.projectOf(s.Machine, s.Dir)
 			if key == "" {
 				addTokens(&r.NotSplit, t)
@@ -407,7 +421,17 @@ func (d *Devices) usageProjects(ctx context.Context, now time.Time) (devicewire.
 		slices.SortFunc(r.Projects, func(a, b devicewire.UsageProject) int {
 			return cmp.Or(cmp.Compare(tokensTotal(b.Tokens), tokensTotal(a.Tokens)), cmp.Compare(a.Key, b.Key))
 		})
+		for _, s := range byAgent {
+			if inRange(s.Span, days) {
+				agents.add(s.Agent, spanUsageTokens(s))
+			}
+		}
+		// the same range by machine and by agent (#29451): what the Resources page's one range picker needs
+		r.Machines, r.Agents = machines.sorted(machineName), agents.sorted(nil)
 		out.Ranges = append(out.Ranges, r)
+	}
+	if err := d.addModels(ctx, &out, bounds, now); err != nil {
+		return devicewire.UsageProjects{}, err
 	}
 	return out, nil
 }

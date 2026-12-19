@@ -150,15 +150,18 @@ export function regionWeekStart(region: string | undefined): number {
 }
 
 export function startOfWeek(ms: number, first: number): number {
-  const day = startOfDay(ms);
-  const back = (new Date(day).getDay() - first + 7) % 7;
-  return addDays(day, -back);
+  const d = new Date(ms);
+  const back = (d.getDay() - first + 7) % 7;
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - back).getTime();
 }
 
 /** The days a mode shows around anchor: the day; its week; the weeks its month touches, whole; its year's days. */
 export function calendarDays(mode: CalendarMode, anchor: number, first: number): number[] {
   const day = startOfDay(anchor);
-  const run = (from: number, n: number) => Array.from({ length: n }, (_, i) => addDays(from, i));
+  const run = (from: number, n: number) => {
+    const s = new Date(from);
+    return Array.from({ length: n }, (_, i) => new Date(s.getFullYear(), s.getMonth(), s.getDate() + i).getTime());
+  };
   if (mode === "day") return [day];
   if (mode === "week") return run(startOfWeek(day, first), 7);
   const d = new Date(day);
@@ -256,23 +259,144 @@ export function lanes(timed: readonly CalendarEntry[], minutes: number): Placed[
   });
 }
 
-/** One line on the axis (#18857, as the system Calendar draws reminders): the first of the entries whose lines would
- * overlap, which stands for all of them (`folded`, itself first). */
-export interface AxisRow {
-  entry: CalendarEntry;
-  folded: CalendarEntry[];
+/** The day's and the week's axis (#27121, docs/assistant/todos.md "Calendar"), in px: every timed entry is a line of its
+ * own in its hour, an hour is as tall as the most lines any day shown has in it, and a run of hours with nothing due on
+ * any of those days is one thin band until opened. The hour of the moment is never a band. */
+export const AXIS = {
+  /** A line, and the step from one line to the next in an hour. */
+  line: 24,
+  step: 26,
+  /** The room above an hour's first line, and under its last. */
+  pad: 3,
+  /** An hour at the least: one with a line, or one opened from a band. */
+  hour: 40,
+  /** A run of empty hours. */
+  band: 20,
+  /** The moment's room in its hour, between the lines due before it and those after. */
+  nowGap: 10,
+  /** Lines an hour shows before its last one becomes "N more to-dos" (until it is opened). */
+  lines: 6,
+} as const;
+
+/** A stretch of the axis: one hour, or a run of empty hours drawn as a band; `from` the first hour, `to` the one after. */
+export interface AxisSegment {
+  from: number;
+  to: number;
+  band: boolean;
+  top: number;
+  height: number;
 }
 
-/** Lines that would overlap fold into the first one's: a line is `minutes` long from its start (or until its end when
- * that is later), and takes every entry that starts before it ends. */
-export function foldRows(timed: readonly CalendarEntry[], minutes: number): AxisRow[] {
-  const rows: AxisRow[] = [];
-  for (const e of [...timed].sort(drawOrder)) {
-    const row = rows[rows.length - 1];
-    if (row && e.start < blockEnd(row.entry, minutes)) row.folded.push(e);
-    else rows.push({ entry: e, folded: [e] });
+/** A day's part of the axis: each line shown at its top edge, and in each hour whose lines don't all fit the ones left
+ * out, under "N more to-dos" at `top`. */
+export interface AxisColumn {
+  lines: { entry: CalendarEntry; top: number }[];
+  more: { hour: number; top: number; hidden: CalendarEntry[] }[];
+}
+
+/** The axis of the days shown: its stretches top to bottom, its height, each day's lines, and the moment's line when one
+ * of the days is today (the week draws it faint on the others). */
+export interface AxisPlan {
+  segments: AxisSegment[];
+  height: number;
+  columns: AxisColumn[];
+  now?: number;
+}
+
+/** The hour of day an entry's line goes in: its clock hour (minutesInto), within the day. */
+function hourOf(e: CalendarEntry, day: number): number {
+  return Math.min(23, Math.max(0, Math.floor(minutesInto(e.start, day) / 60)));
+}
+
+/** Lays out the axis of `days` (#27121). `open`: hours opened from a band; `full`: hours showing all their lines. In the
+ * moment's hour the lines due before it stack above its line and the rest below; the line sits at its share of the
+ * hour, moved only as far as those lines need. */
+export function planAxis(
+  days: readonly number[],
+  timed: readonly CalendarEntry[],
+  now: number,
+  opts: { open?: ReadonlySet<number>; full?: ReadonlySet<number> } = {},
+): AxisPlan {
+  const { open, full } = opts;
+  const today = days.find((d) => sameDay(d, now));
+  const nowAt = today === undefined ? undefined : minutesInto(now, today);
+  const nowHour = nowAt === undefined ? undefined : Math.min(23, Math.max(0, Math.floor(nowAt / 60)));
+  // per day and hour: the lines shown (before and after the moment in its hour) and those left for "N more"
+  const hours = days.map((d) => {
+    const by: CalendarEntry[][] = Array.from({ length: 24 }, () => []);
+    for (const e of entriesOn(d, timed)) if (!e.allDay) by[hourOf(e, d)].push(e);
+    return by.map((list, h) => {
+      const fits = list.length <= AXIS.lines || Boolean(full?.has(h));
+      const shown = fits ? list : list.slice(0, AXIS.lines - 1);
+      const before = h === nowHour && nowAt !== undefined ? shown.filter((e) => minutesInto(e.start, d) < nowAt) : [];
+      return { before, after: shown.slice(before.length), hidden: fits ? [] : list.slice(AXIS.lines - 1) };
+    });
+  });
+  const most = (h: number, n: (x: (typeof hours)[number][number]) => number) => Math.max(0, ...hours.map((day) => n(day[h])));
+  const above = nowHour === undefined ? 0 : most(nowHour, (x) => x.before.length);
+  const below = nowHour === undefined ? 0 : most(nowHour, (x) => x.after.length + (x.hidden.length ? 1 : 0));
+  const slots = (h: number) => (h === nowHour ? above + below : most(h, (x) => x.before.length + x.after.length + (x.hidden.length ? 1 : 0)));
+  const empty = (h: number) => h !== nowHour && !open?.has(h) && slots(h) === 0;
+
+  const segments: AxisSegment[] = [];
+  let top = 0;
+  for (let h = 0; h < 24; ) {
+    if (empty(h)) {
+      let to = h + 1;
+      while (to < 24 && empty(to)) to++;
+      segments.push({ from: h, to, band: true, top, height: AXIS.band });
+      top += AXIS.band;
+      h = to;
+      continue;
+    }
+    const height = Math.max(AXIS.hour, 2 * AXIS.pad + AXIS.step * slots(h)) + (h === nowHour ? AXIS.nowGap : 0);
+    segments.push({ from: h, to: h + 1, band: false, top, height });
+    top += height;
+    h++;
   }
-  return rows;
+
+  let nowY: number | undefined;
+  if (nowHour !== undefined && nowAt !== undefined) {
+    const seg = segments.find((s) => s.from === nowHour)!;
+    const highest = seg.top + AXIS.pad + AXIS.step * above + AXIS.nowGap / 2;
+    const lowest = seg.top + seg.height - AXIS.pad - AXIS.step * below - AXIS.nowGap / 2;
+    nowY = Math.min(Math.max(seg.top + ((nowAt - nowHour * 60) / 60) * seg.height, highest), lowest);
+  }
+
+  const columns = hours.map((day) => {
+    const column: AxisColumn = { lines: [], more: [] };
+    for (const seg of segments) {
+      if (seg.band) continue;
+      const { before, after, hidden } = day[seg.from];
+      let y = seg.top + AXIS.pad;
+      for (const entry of before) {
+        column.lines.push({ entry, top: y });
+        y += AXIS.step;
+      }
+      if (seg.from === nowHour && nowY !== undefined) y = nowY + AXIS.nowGap / 2;
+      for (const entry of after) {
+        column.lines.push({ entry, top: y });
+        y += AXIS.step;
+      }
+      if (hidden.length) column.more.push({ hour: seg.from, top: y, hidden });
+    }
+    return column;
+  });
+  return { segments, height: top, columns, now: nowY };
+}
+
+/** Where `minutes` into the day is on the axis, in px: its share of its hour's height, or of its band's. */
+export function axisY(plan: Pick<AxisPlan, "segments">, minutes: number): number {
+  const seg = plan.segments.find((s) => minutes < s.to * 60) ?? plan.segments[plan.segments.length - 1];
+  const share = (minutes - seg.from * 60) / ((seg.to - seg.from) * 60);
+  return seg.top + Math.min(Math.max(share, 0), 1) * seg.height;
+}
+
+/** The minutes into the day a point `y` px down the axis stands for: axisY the other way. */
+export function axisMinutes(plan: Pick<AxisPlan, "segments">, y: number): number {
+  const seg = plan.segments.find((s) => y < s.top + s.height) ?? plan.segments[plan.segments.length - 1];
+  const share = Math.min(Math.max((y - seg.top) / seg.height, 0), 1);
+  return seg.from * 60 + share * (seg.to - seg.from) * 60;
 }
 
 /** The moment a click `minutes` into day means: snapped down to `snap` minutes, within the day. */
@@ -337,7 +461,7 @@ export function firstHour(days: readonly number[], timed: readonly CalendarEntry
     hours.push(sameDay(back, now) ? new Date(back).getHours() : 0);
   }
   const shown = timed.filter((e) => days.some((d) => sameDay(e.start, d)));
-  if (shown.length) hours.push(Math.max(0, new Date(Math.min(...shown.map((e) => e.start))).getHours() - 1));
+  if (shown.length) hours.push(Math.max(0, Math.min(...shown.map((e) => new Date(e.start).getHours())) - 1));
   return hours.length ? Math.min(...hours) : MORNING;
 }
 

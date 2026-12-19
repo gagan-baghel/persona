@@ -1,0 +1,53 @@
+{
+  "name": "Volcengine 音声",
+  "description": "Volcengine（Doubao Speech）のアカウントで、会議を Persona サーバーで文字起こしし、Persona が会議に参加するときは回答を読み上げます。API Key を貼り付けて「会議の文字起こしに使う」をオンにしてください。",
+  "configuration": {
+    "read_answers": {
+      "title": "回答を読み上げる",
+      "description": "Persona が会議に参加するとき、回答を下の声で読み上げます。オフのときやエラーのときは iPhone の声で読み上げます。"
+    },
+    "voice": {
+      "title": "声",
+      "choices": {
+        "zh_female_vv_uranus_bigtts": "Vivi（女性・多言語）",
+        "zh_female_xiaohe_uranus_bigtts": "小何（女性）",
+        "zh_male_m191_uranus_bigtts": "雲舟（男性）",
+        "zh_male_taocheng_uranus_bigtts": "小天（男性）",
+        "zh_female_qingxinnvsheng_uranus_bigtts": "清新（女性）",
+        "zh_female_shuangkuaisisi_uranus_bigtts": "思思（女性）"
+      }
+    },
+    "advanced": {
+      "title": "詳細設定",
+      "properties": {
+        "asr_model": {
+          "title": "認識モデル",
+          "description": "Doubao Speech コンソールで該当するモデルを有効にしておく必要があります。",
+          "choices": {
+            "volc.seedasr.sauc.duration": "Doubao 2.0、時間課金（既定）",
+            "volc.seedasr.sauc.concurrent": "Doubao 2.0、同時接続数課金",
+            "volc.bigasr.sauc.duration": "1.0、時間課金",
+            "volc.bigasr.sauc.concurrent": "1.0、同時接続数課金"
+          }
+        },
+        "voice_id": {
+          "title": "その他の声の ID",
+          "description": "Doubao Speech コンソールの「音色库」からコピーした声の ID。入力すると上の声の代わりに使います。"
+        },
+        "app_id": {
+          "title": "App ID（旧コンソール）",
+          "description": "旧コンソールの App ID と Access Token を使う場合だけ入力します。そのとき上の API Key 欄には Access Token を入れます。"
+        }
+      }
+    }
+  },
+  "secrets": {
+    "key": {
+      "title": "API Key",
+      "description": "Doubao Speech コンソールの「API Key管理」でコピーしてください。保存時に認識と合成を一度テストします。"
+    }
+  },
+  "ui": {
+    "status": "接続とテスト"
+  }
+}

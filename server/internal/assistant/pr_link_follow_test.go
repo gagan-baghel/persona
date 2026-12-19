@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_repo_pr
+
 package assistant
 
 import (
@@ -10,22 +12,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 )
-
-// newLinkedDeliveryTask is a supervised task whose stage names no PR: its delivery PRs are only repository links.
-func newLinkedDeliveryTask(t *testing.T, links ...repository.TaskLink) (*Service, *fakeHub, *todoReadyRepoStore, Todo) {
-	t.Helper()
-	st := &todoReadyRepoStore{memStore: &memStore{}}
-	s, f := newQuietServiceOn(t, st)
-	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-	ctx := context.Background()
-	task, err := s.createTodo(ctx, "Fix the approval reminder", "Ship the reminder fix.", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.superviseTodo(ctx, task.ID, "conv1", []string{"The fix is merged and running."}, 0)
-	st.setRepo(task.ID, repository.TaskSet{TodoID: task.ID, Repositories: []repository.TaskRepository{{Links: links}}})
-	return s, f, st, todoNow(s, task.ID)
-}
 
 // A delivery PR that is only a repository link (the stage named a branch, not the PR) is polled like a stage PR; a
 // reference link is not (#14049).

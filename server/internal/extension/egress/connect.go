@@ -183,8 +183,18 @@ func (p *Proxy) prepareConnect(ctx context.Context, near net.Conn, plan *connect
 	var first, reply connectRead
 	select {
 	case reply = <-response:
-		_ = near.SetReadDeadline(time.Now())
-		first = <-hello
+		if len(reply.data) > 0 {
+			_ = near.SetReadDeadline(time.Now())
+			first = <-hello
+		} else {
+			first = <-hello
+			if first.tls {
+				_ = near.SetReadDeadline(time.Time{})
+				done := make(chan connectRead, 1)
+				done <- reply
+				return p.tryConnect(ctx, near, plan, first.data, done, budget)
+			}
+		}
 	case first = <-hello:
 		if first.tls {
 			_ = near.SetReadDeadline(time.Time{})
@@ -205,6 +215,24 @@ func (p *Proxy) tryConnect(ctx context.Context, near net.Conn, plan *connectPlan
 	targets := append([]string{target}, plan.remaining...)
 	var failed dialErrors
 	for i, target := range targets {
+		if i == 0 {
+			select {
+			case reply := <-response:
+				if len(reply.data) == 0 {
+					_ = far.Close()
+					failed = append(failed, fmt.Errorf("%s: closed before response: %w", target, reply.err))
+					if ctx.Err() != nil {
+						return near, nil, fmt.Errorf("TLS first response failed: %w; %w", ctx.Err(), failed)
+					}
+					continue
+				}
+				// Server already sent a byte; preserve it for the write+commit path below.
+				ch := make(chan connectRead, 1)
+				ch <- reply
+				response = ch
+			default:
+			}
+		}
 		deadline := time.Now().Add(budget)
 		if i > 0 {
 			actx, cancel := context.WithDeadline(ctx, deadline)

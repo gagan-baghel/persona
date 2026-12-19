@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/botcard"
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
 )
 
@@ -48,9 +49,10 @@ func isReadableTextFile(title string) bool {
 type docCandidate struct {
 	objToken, objType string
 	title, url        string
-	alias             string // a wiki node token
-	edited            int64  // last edit, seconds
-	metaFailCode      int    // non-zero when drive/v1/metas/batch_query returned this token in failed_list
+	alias             string   // a wiki node token
+	edited            int64    // last edit, seconds
+	metaFailCode      int      // non-zero when drive/v1/metas/batch_query returned this token in failed_list
+	signals           []string // kbwire.Signal* from the discovery path
 }
 
 // consider reads a listed or linked document (considerDoc). A listing (Drive, wiki, search) refused one kind of
@@ -63,13 +65,13 @@ func (r *run) consider(ctx context.Context, resource, entry string, c docCandida
 		return r.considerDoc(ctx, resource, entry, c)
 	}
 	if err := r.scopeSkipped[c.objType]; err != nil {
-		r.deferForScope(c, err)
+		r.deferForScope(entry, c, err)
 		return nil
 	}
 	err := r.considerDoc(ctx, resource, entry, c)
 	if e := asSyncError(err); e != nil && e.Kind == larksyncwire.ErrKindScope {
 		r.scopeSkipped[c.objType] = err
-		r.deferForScope(c, err)
+		r.deferForScope(entry, c, err)
 		return nil
 	}
 	return err
@@ -88,6 +90,7 @@ func (r *run) considerDoc(ctx context.Context, resource, entry string, c docCand
 		r.docOrder = append(r.docOrder, key)
 	}
 	st.merge(c)
+	sigs := kbwire.CanonicalSignals(c.signals)
 	rev := c.edited
 	var metaErr error
 	if c.objType == "docx" {
@@ -109,7 +112,7 @@ func (r *run) considerDoc(ctx context.Context, resource, entry string, c docCand
 		rev = st.metaRev
 	}
 	if st.fetched && st.doc.Revision >= rev {
-		st.sightings = append(st.sightings, sighting{resource: resource, ref: r.ref(entry), revision: st.doc.Revision})
+		st.sightings = append(st.sightings, sighting{resource: resource, ref: r.ref(entry), revision: st.doc.Revision, signals: sigs})
 		return nil
 	}
 	if err := r.lookup(ctx, key); err != nil {
@@ -117,10 +120,11 @@ func (r *run) considerDoc(ctx context.Context, resource, entry string, c docCand
 	}
 	known := r.known[key]
 	retryingStub := known.ok && known.rec.Revision == 0 && known.rec.BodyHash == ""
-	if !retryingStub {
+	promoted := known.ok && signalPromoted(known.rec.Sources, entry, sigs)
+	if !retryingStub && !promoted {
 		switch larksyncwire.Decide(known.rec, known.ok, rev, "") {
 		case larksyncwire.DecideSame, larksyncwire.DecideStale:
-			st.sightings = append(st.sightings, sighting{resource: resource, ref: r.ref(entry), revision: rev})
+			st.sightings = append(st.sightings, sighting{resource: resource, ref: r.ref(entry), revision: rev, signals: sigs})
 			return nil
 		}
 	}
@@ -158,7 +162,7 @@ func (r *run) considerDoc(ctx context.Context, resource, entry string, c docCand
 		st.doc.Title = cmpString(st.doc.URL, c.objToken)
 	}
 	st.setContent(rev, body, note, c.edited)
-	st.sightings = append(st.sightings, sighting{resource: resource, ref: r.ref(entry), revision: rev})
+	st.sightings = append(st.sightings, sighting{resource: resource, ref: r.ref(entry), revision: rev, signals: sigs})
 	r.findMinuteLeads(resource, entry, body)
 	return nil
 }
@@ -529,13 +533,14 @@ func (r *run) readMinute(ctx context.Context, resource, key string, l minuteLead
 type linkedCandidate struct {
 	docCandidate
 	resource string
-	entry    string
+	entries  []string
 }
 
 type driveDocMeta struct {
 	docType string
 	title   string
 	url     string
+	ownerID string
 	edited  int64
 }
 
@@ -565,6 +570,7 @@ func (r *run) batchDocMeta(ctx context.Context, direct []linkedCandidate, indice
 				Title            string `json:"title"`
 				LatestModifyTime string `json:"latest_modify_time"`
 				URL              string `json:"url"`
+				OwnerID          string `json:"owner_id"`
 			} `json:"metas"`
 			FailedList []struct {
 				Token string `json:"token"`
@@ -590,6 +596,7 @@ func (r *run) batchDocMeta(ctx context.Context, direct []linkedCandidate, indice
 				docType: strings.ToLower(strings.TrimSpace(m.DocType)),
 				title:   m.Title,
 				url:     m.URL,
+				ownerID: strings.TrimSpace(m.OwnerID),
 				edited:  parseUnix(m.LatestModifyTime),
 			}
 		}
@@ -604,7 +611,7 @@ func (r *run) batchDocMeta(ctx context.Context, direct []linkedCandidate, indice
 
 // recordUnreadableDoc records a revision-0 stub with an explanatory Note for a linked document or wiki node that could
 // not be read, so the reason is persisted without blocking the run and a later readable revision can replace it.
-func (r *run) recordUnreadableDoc(resource, entry, token, objType, alias, u, note string) {
+func (r *run) recordUnreadableDoc(resource, entry, token, objType, alias, u, note string, signals ...string) {
 	key := larksyncwire.KeyDoc + token
 	st := r.docs[key]
 	if st == nil {
@@ -626,7 +633,21 @@ func (r *run) recordUnreadableDoc(resource, entry, token, objType, alias, u, not
 	if !st.fetched {
 		st.setContent(0, "", note, 0)
 	}
-	st.sightings = append(st.sightings, sighting{resource: resource, ref: r.ref(entry), revision: max(st.doc.Revision, 0)})
+	st.sightings = append(st.sightings, sighting{
+		resource: resource,
+		ref:      r.ref(entry),
+		revision: max(st.doc.Revision, 0),
+		signals:  kbwire.CanonicalSignals(signals),
+	})
+}
+
+func (r *run) recordUnreadableEntries(resource string, entries []string, token, objType, alias, u, note string, signals ...string) {
+	if len(entries) == 0 {
+		entries = []string{larksyncwire.EntryMessage}
+	}
+	for _, entry := range entries {
+		r.recordUnreadableDoc(resource, entry, token, objType, alias, u, note, signals...)
+	}
 }
 
 // findMessageLeads collects both cloud document / wiki links and minutes links found in a synced message.

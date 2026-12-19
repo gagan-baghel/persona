@@ -284,7 +284,7 @@ private nonisolated struct BackgroundRouteKey: Hashable, Sendable {
 }
 
 extension AppModel {
-    // MARK: Tunnels to the hub (docs/operations/network.md「Connecting to hub through SSH」「经 App 内隧道连 hub」)
+    // MARK: Tunnels to the hub (docs/operations/network.md「Connecting to hub through SSH」「Connecting to hub through an in-app tunnel」)
 
     /// The group's tunnels ready to use, each paired hub's SSH one, then its local proxy, then its in-app one.
     func hubTunnels(_ group: String) -> [HubTunnel] {
@@ -368,7 +368,7 @@ extension AppModel {
                     return tried
                 }
                 defer { warming?.cancel() }
-                let asked = await HubRoute.answeringTried(candidates, check: routeCheck)
+                let asked = await selectDirectRoute(group, candidates)
                 attemptTried(group, asked.tried, since: attemptStart)
                 guard !Task.isCancelled else { return nil }
                 direct = asked.winner
@@ -400,10 +400,10 @@ extension AppModel {
     /// tunnel's, and a cancelled pick's answers are not the next attempt's. `.cancelled` when cancelled meanwhile.
     func restoreRace(_ group: String, _ recovery: HubTunnelRecovery, _ candidates: [HubRoute.Candidate], since attemptStart: Date,
                      tunnel: @escaping @MainActor () async -> Bool) async -> HubTunnelRecovery.Result {
-        let check = routeCheck, asked = Asked()
+        let asked = Asked()
         // `pick` waits for its direct side, cancelled or not, before it returns: `asked` is complete by then.
         let result = await recovery.pick(direct: {
-            let r = await HubRoute.answeringTried(candidates, check: check)
+            let r = await self.selectDirectRoute(group, candidates)
             asked.tried = r.tried
             return r.winner
         }, tunnel: tunnel)
@@ -425,7 +425,7 @@ extension AppModel {
         t.watchDirect(answers: { [weak self] in
             guard let self else { return false }
             let start = Date()
-            let asked = await HubRoute.answeringTried(HubRoute.candidates(self.registry, group: group), check: self.routeCheck)
+            let asked = await self.selectDirectRoute(group, HubRoute.candidates(self.registry, group: group))
             self.tried(group, asked.tried, since: start)
             return asked.winner != nil
         }, moveBack: { [weak self] in self?.link(group)?.live.reroute() })
@@ -587,7 +587,7 @@ extension AppModel {
                         }
                     }
                     backgroundRoutes[key] = route
-                    let picker = live.route
+                    let picker = live.route ?? routePicker(group)
                     route.start { [weak self] in
                         guard let self else { return nil }
                         if let picker { return await picker() }

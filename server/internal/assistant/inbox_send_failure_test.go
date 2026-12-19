@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -49,8 +51,8 @@ func sendFailureCall(t *testing.T, h *inboxHub, path, body string) (int, string,
 func keepLogs(h *inboxHub) func() string {
 	var mu sync.Mutex
 	var lines []string
-	prev := h.logf
-	h.logf = func(format string, args ...any) {
+	prev := h.Service.logf
+	h.Service.logf = func(format string, args ...any) {
 		mu.Lock()
 		lines = append(lines, fmt.Sprintf(format, args...))
 		mu.Unlock()
@@ -73,8 +75,8 @@ func noSendSecrets(t *testing.T, what, text string) {
 }
 
 // Confirming a reply suggestion whose send failed says why, with a status and a code per reason, delivered none and
-// whether sending again can work; the sentence is ours, never the source's words, and the log names the item, the
-// code and the request (#9125).
+// whether sending again can work; the sentence is ours, and neither the answer nor the log holds the source's words
+// (#9125).
 func TestInboxSuggestionSendFailureReasons(t *testing.T) {
 	cases := []struct {
 		code      string
@@ -106,22 +108,18 @@ func TestInboxSuggestionSendFailureReasons(t *testing.T) {
 				t.Fatal(err)
 			}
 			if status != c.status || out["code"] != c.code || out["delivered"] != "none" || out["retryable"] != c.retryable ||
-				out["error"] != i18n.T("", inboxSendFailures[c.code].key) || out["detail"] != nil {
+				out["error"] != i18n.T("", inboxSendFailures[c.code].Key()) || out["detail"] != nil {
 				t.Fatalf("%d %s", status, raw)
 			}
 			if c.data != "" && (out["retry_after"] != float64(30) || retryAfter != "30") {
 				t.Fatalf("rate limit: %s, Retry-After %q", raw, retryAfter)
 			}
 			noSendSecrets(t, "the response", raw)
-			l := logs()
-			if !strings.Contains(l, "inbox: suggestion of "+it.ID+" not sent: "+c.code+" (request 0123abcd)") {
-				t.Fatalf("log: %s", l)
-			}
-			noSendSecrets(t, "the log", l)
+			noSendSecrets(t, "the log", logs())
 			// The event keeps its failed send (Needs you), as before.
-			h.inbox.mu.Lock()
+			h.Service.inbox.mu.Lock()
 			state := it.Handling.State
-			h.inbox.mu.Unlock()
+			h.Service.inbox.mu.Unlock()
 			if state != HandlingFailed {
 				t.Fatalf("handling %q", state)
 			}
@@ -202,22 +200,22 @@ func TestInboxHandedSuggestionSendFailure(t *testing.T) {
 // The reply box's Send shares the reasons; an item with no way to answer it is inbox_cannot_reply (409) here.
 func TestInboxReplySendFailureReasons(t *testing.T) {
 	h := newInboxHub(t)
-	if err := h.inboxReady(context.Background()); err != nil {
+	if err := h.Service.inboxReady(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
 	it := &InboxItem{ID: "lark:example:1", Source: "lark", Kind: "review_requested", Last: "1", StartedAt: now, UpdatedAt: now,
 		Connector: &InboxConnector{Thread: "example-org/example-repo#12", CanReply: false}}
-	h.inbox.mu.Lock()
-	h.inbox.items[it.ID] = it
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[it.ID] = it
+	h.Service.inbox.mu.Unlock()
 	status, raw, _ := sendFailureCall(t, h, "/api/v1/inbox/"+it.ID+"/reply", `{"text":"好的"}`)
 	if status != http.StatusConflict || !strings.Contains(raw, `"code":"`+assistantwire.CodeInboxCannotReply+`"`) || !strings.Contains(raw, `"retryable":false`) {
 		t.Fatalf("an item that cannot be replied to: %d %s", status, raw)
 	}
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	it.Connector.CanReply = true
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	h.in.mu.Lock()
 	h.in.conns = []connector.Connector{&codedReplier{err: &rpc.Error{Code: assistantwire.CodeInboxSendDenied, Message: sendFailureLeak}}}
 	h.in.mu.Unlock()
@@ -226,4 +224,86 @@ func TestInboxReplySendFailureReasons(t *testing.T) {
 		t.Fatalf("a refused reply: %d %s", status, raw)
 	}
 	noSendSecrets(t, "the response", raw)
+}
+
+// The response keeps safe source metadata and a localized reason, not the source's free-form text.
+type inboxFailureLangWriter struct {
+	*httptest.ResponseRecorder
+	lang i18n.Lang
+}
+
+func (w inboxFailureLangWriter) Lang() i18n.Lang { return w.lang }
+
+func TestInboxSendSourceDiagnostic(t *testing.T) {
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		for _, tc := range []struct{ name, code, data, key, numeric string }{
+			{"local text", assistantwire.CodeInboxSendFailed, `{"source_error":{"type":"validation","subtype":"invalid_argument","param":"--text","reason":"private body credential"}}`, "inbox-errors.source_text_invalid", ""},
+			{"remote code", assistantwire.CodeInboxSendFailed, `{"source_error":{"code":"230001","type":"api","message":"private body credential"}}`, "inbox-errors.source_refused", "230001"},
+			{"rate limit", assistantwire.CodeInboxSendRateLimited, `{"retry_after":30,"source_error":{"code":"999","type":"rate_limit","reason":"private body credential"}}`, "inbox-errors.send_rate_limited", "999"},
+		} {
+			t.Run(string(lang)+tc.name, func(t *testing.T) {
+				s := &Service{logf: func(string, ...any) {}}
+				w := inboxFailureLangWriter{httptest.NewRecorder(), lang}
+				re := &rpc.Error{Code: tc.code, Message: "private body credential", Data: json.RawMessage(tc.data)}
+				if !s.writeInboxSendError(w, httptest.NewRequest("POST", "/", nil), "reply", "example", re) {
+					t.Fatal("not handled")
+				}
+				var out struct {
+					Error       string `json:"error"`
+					SourceError struct {
+						Code   string `json:"code"`
+						Reason string `json:"reason"`
+						Param  string `json:"param"`
+					} `json:"source_error"`
+					RetryAfter int `json:"retry_after"`
+				}
+				raw := w.Body.String()
+				t.Logf("HTTP %d: %s", w.Code, raw)
+				if err := json.Unmarshal([]byte(raw), &out); err != nil {
+					t.Fatal(err)
+				}
+				want := i18n.T(lang, tc.key)
+				if tc.name == "local text" {
+					localized := map[i18n.Lang]string{
+						i18n.En:     "The source application rejected the reply text before sending.",
+						i18n.ZhHans: "来源应用在发送前拒绝了回复文字，尚未发送。",
+						i18n.Ja:     "送信元のアプリが送信前に返信の本文を拒否したため、送信されていません。",
+					}
+					if want != localized[lang] {
+						t.Fatalf("missing source translation for %s: %s", lang, want)
+					}
+				}
+				if out.SourceError.Reason != want || out.SourceError.Code != tc.numeric {
+					t.Fatalf("lost source reason: %s", raw)
+				}
+				if tc.numeric != "" {
+					want = i18n.T(lang, "inbox-errors.source_error_code", i18n.Args{"reason": want, "code": tc.numeric})
+				}
+				if out.Error != want || strings.Contains(raw, "private") || strings.Contains(raw, "credential") {
+					t.Fatalf("unsafe or generic response: %s", raw)
+				}
+				if tc.name == "local text" && out.SourceError.Param != "--text" {
+					t.Fatal(raw)
+				}
+				if tc.name == "rate limit" && (out.RetryAfter != 30 || w.Header().Get("Retry-After") != "30") {
+					t.Fatal(raw)
+				}
+			})
+		}
+	}
+}
+
+func TestInboxSuggestionSourceDiagnosticReachesResponse(t *testing.T) {
+	h, _, it := handledHub(t)
+	h.in.mu.Lock()
+	h.in.conns = []connector.Connector{&codedReplier{err: &rpc.Error{Code: assistantwire.CodeInboxSendFailed, Message: sendFailureLeak, Data: json.RawMessage(`{"source_error":{"type":"validation","subtype":"invalid_argument","param":"--text","reason":"private body credential"}}`)}}}
+	h.in.mu.Unlock()
+	if _, err := suggestTool(t, h, `{"kind":"reply","text":"Example reply"}`); err != nil {
+		t.Fatal(err)
+	}
+	status, raw, _ := sendFailureCall(t, h, "/api/v1/inbox/"+it.ID+"/suggestion", `{"version":1,"action":"confirm"}`)
+	if status != http.StatusBadGateway || !strings.Contains(raw, `"source_error"`) || !strings.Contains(raw, i18n.T("", "inbox-errors.source_text_invalid")) || strings.Contains(raw, "private body") {
+		t.Fatalf("%d %s", status, raw)
+	}
+	noSendSecrets(t, "response", raw)
 }

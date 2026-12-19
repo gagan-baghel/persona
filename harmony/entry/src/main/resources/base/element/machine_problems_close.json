@@ -1,0 +1,31 @@
+{
+  "string": [
+    { "name": "machine_problem_processes", "value": "Too many processes" },
+    { "name": "machine_problem_open_files", "value": "Too many open files" },
+    { "name": "machine_alert_with_value", "value": "{title} · {value}" },
+    { "name": "machine_alert_disk_free", "value": "Disk almost full · {size} free" },
+    { "name": "machine_of_limit", "value": "{used} of {limit}" },
+    { "name": "machine_limit_open", "value": "Show why and what to do" },
+    { "name": "machine_problem_open_storage", "value": "Show storage usage" },
+    { "name": "machine_limit_critical_prefix", "value": "Critical: {title}" },
+    { "name": "machine_limit_warning_prefix", "value": "Warning: {title}" },
+    { "name": "machine_limit_part_what", "value": "What's wrong" },
+    { "name": "machine_limit_part_why", "value": "Why" },
+    { "name": "machine_limit_part_do", "value": "What you can do" },
+    { "name": "machine_limit_processes_figure", "value": "Processes" },
+    { "name": "machine_limit_open_files_figure", "value": "Files Persona has open" },
+    { "name": "machine_limit_culprit", "value": "{culprit} holds {count} processes that ended but were never cleaned up." },
+    { "name": "machine_limit_processes_why", "value": "Every program the computer's user runs, Agents and their tools included, counts toward a limit set for that user (or for the service Persona runs as). At the limit nothing new can start: Agents fail to start, and commands inside them fail." },
+    { "name": "machine_limit_open_files_why", "value": "Persona on this computer keeps a file open for every terminal, connection and log, up to a limit. At the limit it can't open more: new Agents and terminals fail." },
+    { "name": "machine_limit_refused", "value": "Persona doesn't start new Agents here until this is resolved." },
+    { "name": "machine_limit_processes_do", "value": "Quit programs you don't need, or restart the computer. If it keeps happening, raise the limit for that user or service." },
+    { "name": "machine_limit_processes_do_culprit", "value": "Quit {culprit} (or restart the computer) to free its ended processes. If it keeps happening, update {culprit} or raise the limit for that user or service." },
+    { "name": "machine_limit_open_files_do", "value": "Restart Persona on this computer." },
+    { "name": "occupied_close_anyway", "value": "Close This Terminal Anyway" },
+    { "name": "occupied_close_consequence_agent", "value": "Closing it anyway quits that conversation and closes its terminal. Its chat history stays on the computer." },
+    { "name": "occupied_close_consequence_command", "value": "Closing it anyway stops {program} and closes its terminal. Anything it hasn't saved is lost." },
+    { "name": "occupied_close_consequence_command_unnamed", "value": "Closing it anyway stops the running program and closes its terminal. Anything it hasn't saved is lost." },
+    { "name": "occupied_close_consequence_shell", "value": "Closing it anyway closes that idle command line. Nothing runs in it." },
+    { "name": "occupied_close_plain_refusal", "value": "That terminal changed or is in use. Check it on the computer." }
+  ]
+}

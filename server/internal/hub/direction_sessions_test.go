@@ -62,28 +62,26 @@ func TestDirectionSessionsFollowTheDefaultManager(t *testing.T) {
 	}
 }
 
-func TestDirectionSessionRoutesAndFullCredentialScopes(t *testing.T) {
-	patterns := []string{
-		"PUT /api/v1/assistant/sessions/{mid}/{sid}/direction",
-		"GET /api/v1/assistant/directions/{id}",
+func TestDirectionSessionRoutesAndScopes(t *testing.T) {
+	wantScopes := map[string]string{
+		"PUT /api/v1/assistant/sessions/{mid}/{sid}/direction": extwire.ScopeLeadersWrite,
+		"GET /api/v1/assistant/directions/{id}":                extwire.ScopeLeadersRead,
 	}
 	registered := routePatterns(t)
-	for _, pattern := range patterns {
-		if !slices.Contains(registered, pattern) {
-			t.Errorf("assistantwire.Routes does not relay %s", pattern)
-		}
-		if scope := extwire.RouteScopes[pattern]; scope != "" {
-			t.Errorf("%s must require full credentials, got extension scope %q", pattern, scope)
-		}
-	}
 	data, err := os.ReadFile("testdata/route_scopes.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, pattern := range patterns {
-		line := fmt.Sprintf("%-20s %s", "-", pattern)
+	for pattern, wantScope := range wantScopes {
+		if !slices.Contains(registered, pattern) {
+			t.Errorf("assistantwire.Routes does not relay %s", pattern)
+		}
+		if scope := extwire.RouteScopes[pattern]; scope != wantScope {
+			t.Errorf("%s scope = %q, want %q", pattern, scope, wantScope)
+		}
+		line := fmt.Sprintf("%-20s %s", wantScope, pattern)
 		if !strings.Contains(string(data), line) {
-			t.Errorf("route_scopes.txt lacks full-credentials-only row %q", line)
+			t.Errorf("route_scopes.txt lacks row %q", line)
 		}
 	}
 }
@@ -112,7 +110,7 @@ func TestDirectionSessionRoutesRelayToTheManager(t *testing.T) {
 			cancel()
 			t.Fatal(err)
 		}
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := http.DefaultClient.Do(req)
 		cancel()
 		if err != nil {
@@ -172,8 +170,7 @@ func TestDirectionFilingIgnoresSessionComputerOwnershipWhenSelectingManager(t *t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req, _ := http.NewRequest(http.MethodPut, srv.URL+tc.path, strings.NewReader(`{"direction":"conv_lead_a"}`))
-			req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-			req.Header.Set("Content-Type", "application/json")
+			req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 			for key, value := range tc.header {
 				req.Header.Set(key, value)
 			}
@@ -205,5 +202,39 @@ func TestDirectionFilingIgnoresSessionComputerOwnershipWhenSelectingManager(t *t
 			default:
 			}
 		})
+	}
+}
+
+func TestDirectionSessionRoutesEnforceExtensionScopes(t *testing.T) {
+	h := newTestHub(t)
+	mux := h.routes()
+	tokens := extTokensOf(t, h)
+
+	readOnly := tokens.issue("ext-read", "Ext Read", []string{extwire.ScopeLeadersRead})
+	writeOnly := tokens.issue("ext-write", "Ext Write", []string{extwire.ScopeLeadersWrite})
+	none := tokens.issue("ext-none", "Ext None", nil)
+
+	// Without scope, both routes return 403 permission_denied naming the required scope.
+	if status, body := call(t, mux, http.MethodGet, "/api/v1/assistant/directions/conv_lead_a", none, ""); status != http.StatusForbidden || body["code"] != "permission_denied" || body["scope"] != extwire.ScopeLeadersRead {
+		t.Fatalf("unscoped GET direction: %d %v", status, body)
+	}
+	if status, body := call(t, mux, http.MethodPut, "/api/v1/assistant/sessions/mac/chat-a/direction", none, `{"direction":"conv_lead_a"}`); status != http.StatusForbidden || body["code"] != "permission_denied" || body["scope"] != extwire.ScopeLeadersWrite {
+		t.Fatalf("unscoped PUT filing: %d %v", status, body)
+	}
+
+	// Cross-scope isolation: leaders.read does not open filing; leaders.write does not open direction read.
+	if status, body := call(t, mux, http.MethodPut, "/api/v1/assistant/sessions/mac/chat-a/direction", readOnly, `{"direction":"conv_lead_a"}`); status != http.StatusForbidden || body["code"] != "permission_denied" || body["scope"] != extwire.ScopeLeadersWrite {
+		t.Fatalf("leaders.read on PUT filing: %d %v", status, body)
+	}
+	if status, body := call(t, mux, http.MethodGet, "/api/v1/assistant/directions/conv_lead_a", writeOnly, ""); status != http.StatusForbidden || body["code"] != "permission_denied" || body["scope"] != extwire.ScopeLeadersRead {
+		t.Fatalf("leaders.write on GET direction: %d %v", status, body)
+	}
+
+	// Matching scopes pass authorization (reaching relay / manager rather than 403 permission_denied).
+	if status, body := call(t, mux, http.MethodGet, "/api/v1/assistant/directions/conv_lead_a", readOnly, ""); status == http.StatusForbidden && body["code"] == "permission_denied" {
+		t.Fatalf("leaders.read was refused on GET direction: %d %v", status, body)
+	}
+	if status, body := call(t, mux, http.MethodPut, "/api/v1/assistant/sessions/mac/chat-a/direction", writeOnly, `{"direction":"conv_lead_a"}`); status == http.StatusForbidden && body["code"] == "permission_denied" {
+		t.Fatalf("leaders.write was refused on PUT filing: %d %v", status, body)
 	}
 }

@@ -15,6 +15,10 @@ describe("how a source is doing", () => {
     expect(ok.tone).toBe("green");
     expect(ok.detail).toContain("12 个账号");
     expect(ok.detail).toContain("31 个窗口");
+    const okNoSeen = sourceStatus(source({ status: { ok_at: "2026-11-05T09:58:00Z" } }), true, NOW);
+    expect(okNoSeen.tone).toBe("green");
+    expect(okNoSeen.detail?.startsWith(" · ")).toBe(false);
+    expect(okNoSeen.detail).toContain("读取");
     const failing = sourceStatus(source({ status: { ok_at: "2026-11-05T08:00:00Z", error: "unauthorized" } }), true, NOW);
     expect(failing.tone).toBe("red");
     expect(failing.detail).toContain("Key 错误或已过期");
@@ -76,11 +80,27 @@ describe("the form", () => {
   it("takes an http(s) address without credentials", () => {
     expect(validUrl("https://gateway.example.com")).toBe(true);
     expect(validUrl(" http://192.0.2.5:8080/base ")).toBe(true);
-    for (const bad of ["", "gateway.example.com", "ftp://gateway.example.com", "https://me:pw@gateway.example.com", "https://"]) expect(validUrl(bad)).toBe(false);
+    expect(validUrl("https://gateway.example.com/@org/usage")).toBe(true);
+    for (const bad of [
+      "",
+      "gateway.example.com",
+      "ftp://gateway.example.com",
+      "https://me:pw@gateway.example.com",
+      "https://@gateway.example.com",
+      "https://:@gateway.example.com",
+      "https:///gateway.example.com",
+      "https://gateway.example.com/a b",
+      `https://gateway.example.com/${"a".repeat(500)}`,
+      "https://",
+    ])
+      expect(validUrl(bad), bad).toBe(false);
   });
   it("compares addresses as the hub keeps them", () => {
     expect(normalUrl("https://gateway.example.com/?a=1#x")).toBe("https://gateway.example.com");
+    expect(normalUrl("HTTPS://Gateway.Example.com:443/v1///?a=1#x")).toBe("https://Gateway.Example.com:443/v1");
     expect(needsKeyAgain({ url: "https://gateway.example.com", type: "relay" }, { url: "https://gateway.example.com/", type: "relay" })).toBe(false);
+    expect(needsKeyAgain({ url: "https://gateway.example.com", type: "relay" }, { url: "https://gateway.example.com:443", type: "relay" })).toBe(true);
+    expect(needsKeyAgain({ url: "https://gateway.example.com", type: "relay" }, { url: "https://Gateway.Example.com", type: "relay" })).toBe(true);
     expect(needsKeyAgain({ url: "https://gateway.example.com", type: "relay" }, { url: "https://other.example.com", type: "relay" })).toBe(true);
     expect(needsKeyAgain({ url: "https://gateway.example.com", type: "relay" }, { url: "https://gateway.example.com", type: "generic" })).toBe(true);
   });

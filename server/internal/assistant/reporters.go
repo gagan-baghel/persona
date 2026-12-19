@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -102,6 +103,19 @@ func (s *Service) reporterOf(ctx context.Context, sid string) (string, bool) {
 		return "", false
 	}
 	return r.MachineID, true
+}
+
+func (s *Service) isReporterChecked(ctx context.Context, sid string) (bool, error) {
+	if sid == "" {
+		return false, nil
+	}
+	s.reporters.mu.Lock()
+	defer s.reporters.mu.Unlock()
+	if !s.reportersLocked(ctx) {
+		return false, errors.New("task reporters unavailable")
+	}
+	r, ok := s.reporters.m[sid]
+	return ok && time.Since(r.At) <= reporterKeep, nil
 }
 
 // reporterStopped: reporting conversation sid was stopped and the user has not talked in it since.
@@ -457,42 +471,85 @@ func (s *Service) dropQueuedNotices(conversation string) int {
 	return s.dropQueuedTool(conversation, noticeTool)
 }
 
-func (s *Service) dropQueuedSupervision(conversation string) int {
-	return s.dropQueuedTool(conversation, superviseTool)
-}
-
 // dropQueuedTool takes queued messages of one tool off conversation's relay queue (one going in right now stays).
 func (s *Service) dropQueuedTool(conversation, tool string) int {
+	return s.dropQueued(conversation, func(m relayMsg) bool { return m.Tool == tool })
+}
+
+// dropQueued takes the queued messages drop picks off conversation's relay queue (one going in right now stays) and
+// says how many went.
+func (s *Service) dropQueued(conversation string, drop func(relayMsg) bool) int {
+	return len(s.takeQueued(conversation, false, false, drop))
+}
+
+func (s *Service) takeQueued(conversation string, durable, reserve bool, drop func(relayMsg) bool) []relayMsg {
 	b := &s.relays
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !s.relayLocked(context.Background()) {
-		return 0
+		return nil
 	}
 	q := b.st.Queue[conversation]
-	kept := make([]relayMsg, 0, len(q))
-	for i, m := range q {
-		if m.Tool != tool || i == 0 && b.draining[conversation] {
-			kept = append(kept, m)
-		}
-	}
-	n := len(q) - len(kept)
-	if n == 0 {
-		return 0
+	taken, kept := relaypriority.SelectConvInTurn(q, b.draining[conversation], durable, drop)
+	if reserve || len(taken) == 0 {
+		return taken
 	}
 	if len(kept) == 0 {
 		delete(b.st.Queue, conversation)
 	} else {
 		b.st.Queue[conversation] = kept
 	}
+	if !durable {
+		s.saveRelayBestEffortLocked()
+	} else if s.saveRelayLocked() != nil {
+		b.st.Queue[conversation] = q
+		return nil
+	}
+	return taken
+}
+
+// restoreQueued puts card-routed relays removed by takeQueued back onto conversation's queue when a merged assistant
+// wake fails without delivery, avoiding duplicates if an identical relay is already queued.
+func (s *Service) restoreQueued(conversation string, msgs []relayMsg) bool {
+	if conversation == "" || len(msgs) == 0 {
+		return false
+	}
+	b := &s.relays
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !s.relayLocked(context.Background()) {
+		return false
+	}
+	if b.st.Queue == nil {
+		b.st.Queue = map[string][]relayMsg{}
+	}
+	q := b.st.Queue[conversation]
+	added := false
+	for _, m := range msgs {
+		dup := false
+		for _, cur := range q {
+			if cur.CardRouted == m.CardRouted && cur.Card == m.Card && cur.At.Equal(m.At) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			q = append(q, m)
+			added = true
+		}
+	}
+	if !added {
+		return false
+	}
+	b.st.Queue[conversation] = q
 	s.saveRelayBestEffortLocked()
-	return n
+	return true
 }
 
 // UserStopped: the user stopped a conversation's turn in an app. A reporting one is stopped with what it handed out,
 // as the plugin's /stop does (the plugin sees it in GET /api/v1/assistant/reporters and says so in Feishu).
 func (s *Service) UserStopped(ctx context.Context, r SessionRef) {
-	s.retireTodoWork([2]string{r.MachineID, r.SessionID})
+	s.retireTodoWork(false, [2]string{r.MachineID, r.SessionID})
 	if _, ok := s.reporterOf(ctx, r.SessionID); !ok {
 		return
 	}

@@ -1,0 +1,36 @@
+#!/usr/bin/python3
+"""Observe quiescence around the real snapshot dump and optionally fail it."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+def observe(boundary):
+    # The Hub and built-in Manager stop together. The independent Manager
+    # has its own cutover and stops only its own database.
+    databases = "'external'" if os.environ["PGDATABASE"] == "external" else "'hub', 'hub_manager'"
+    result = subprocess.check_output([os.environ["DRILL_PG_BIN"] + "/psql", "-XAtw", "-c", f"""
+        SELECT count(*) FROM pg_stat_activity WHERE datname IN ({databases})
+        AND (application_name LIKE 'persona-hub%' OR application_name LIKE 'persona-manager%')
+    """], text=True).strip()
+    attempt = Path(os.environ["PERSONA_HOME"]) / "controlled-upgrade/attempt.json"
+    quiesced = json.loads(attempt.read_text())["phase"] == "quiesced"
+    journal = Path(os.environ["DRILL_DUMPS"])
+    offset = journal.with_name("postgres.log").stat().st_size
+    with journal.open("a") as log:
+        print(os.environ["PGDATABASE"], boundary, result, offset, file=log)
+    return result == "0" and quiesced
+
+
+command = [os.environ["DRILL_PG_BIN"] + "/pg_dump", *sys.argv[1:]]
+if not any(arg.startswith("--snapshot=") for arg in sys.argv[1:]):
+    if Path(os.environ["DRILL_DUMPS"] + ".fail").exists():
+        Path(os.environ["DRILL_DUMPS"]).write_text("required Web backup refused")
+        sys.exit(17)
+    os.execv(command[0], command)
+if not observe("before") or Path(os.environ["DRILL_DUMPS"] + ".fail").exists():
+    sys.exit(17)
+status = subprocess.run(command).returncode
+sys.exit(status if observe("after") else 18)

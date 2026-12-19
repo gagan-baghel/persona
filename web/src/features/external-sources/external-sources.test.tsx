@@ -3,17 +3,16 @@ import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
-import { type InboxItem } from "../../lib/inbox";
+import { resetInboxForTests, type InboxItem } from "../../lib/inbox";
 import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
 import { resetRoster, setRoster } from "../../lib/managers";
 import { parse } from "../../lib/router";
 import { getState } from "../../lib/store";
-import { TodosView } from "../../views/Todos";
 import { InboxDetail } from "../../views/inbox/InboxDetail";
-import { ChannelPage } from "../../views/settings/Channels";
-import { IntegrationDetail } from "../../views/settings/IntegrationDetail";
+import { IntegrationDetail } from "../../test/legacy-integration-detail";
 import { SourcesUI } from "../../views/subscriptions/SourcesUI";
 import { normalizeExternalBindingSummary, readExternalPolicy, saveExternalPolicy, type BindingInput, type BindingMatch, type ExternalBinding, type ExternalPolicy, type ExternalRef } from "./api";
+import { DirectionDetail } from "./DirectionDetail";
 import { ExternalSourceSettings } from "./ExternalSourceSettings";
 import { referenceDraft, referenceInput, type ReferenceDraft } from "./draft";
 import { ReferenceFields } from "./ReferenceFields";
@@ -26,7 +25,6 @@ const chat = { kind: "chat", id: "chat/Launch" };
 const thread = { kind: "thread", id: "topic/42" };
 const ref: ExternalRef = { provider: "lark", channel: "2", container: chat, item: thread };
 const repositoryRef = { provider: "github", container: { kind: "repository", id: "example/web" }, item: { kind: "pull_request", id: "7" } };
-const issueRef = { ...repositoryRef, item: { kind: "issue", id: "14" } };
 const channel = { provider: "lark", channel: "2" };
 const inherited = {
   policy: { mode: "digest", digest_interval_minutes: 60, action_role: "fyi", new_item_policy: "ask_owner", pre_filter: { keywords: ["release"] } },
@@ -36,7 +34,7 @@ const inherited = {
 const inboxItem: InboxItem = {
   id: "launch-item", manager: assistant, source: "lark", kind: "mention", account: "2", account_name: "Lark",
   title: "Launch topic", where: "Launch group", preview: "The launch checklist is ready.", count: 1,
-  external_path: [ref, { ...channel, container: chat }, channel],
+  external_path: [ref, { ...channel, container: chat }, channel], status: "noise", now: "folded",
 };
 const initialBinding: ExternalBinding = {
   id: "connection-1", external_ref: { ...channel, container: { kind: "chat", id: "chat/Work" } },
@@ -76,6 +74,7 @@ let refuseNextSave: boolean;
 const ok = (data: unknown, status = 200) => Response.json(data, { status });
 
 beforeEach(async () => {
+  resetInboxForTests();
   await initI18n("en");
   resetManagerChoice();
   setRoster({ default: assistant, managers: [
@@ -104,7 +103,7 @@ beforeEach(async () => {
     const externalRef = JSON.parse(query.get("external_ref") ?? "null") as ExternalRef | null;
     switch (path) {
       case "/assistant/leaders": return ok({ leaders: [direction] });
-      case "/inbox": return ok({ items: [inboxItem] });
+      case "/inbox": return query.has("folded") ? ok({ items: [], cursor: "attention" }) : ok({ items: [inboxItem], cursor: "full" });
       case "/channels/feishu": return ok(channelDetail);
       case "/assistant/external-source-bindings":
         if (method === "POST") {
@@ -131,19 +130,6 @@ beforeEach(async () => {
       case "/assistant/external-source-policies":
         if (method === "PUT") policy = body;
         return ok({ external_ref: externalRef, policy });
-      case "/todos/launch-todo/repositories":
-        return ok({ schema_version: 1, manager: assistant, todo_id: todo.id, revision: 1, repositories: [
-          { repo_id: "web", requested_ref: { kind: "default" }, catalog_state: "current",
-            source_snapshot: {
-              identity: { provider: "github", instance_url: "https://github.com", path: "example/web", canonical_url: "https://github.com/example/web" },
-              clone_url: "https://github.com/example/web", catalog_revision: 1, transport_origin: "canonical_default",
-            },
-            links: [
-              { ...repositoryRef.item, number: "7", title: "Improve the sign-in flow", canonical_url: "https://github.com/example/web/pull/7" },
-              { ...issueRef.item, number: "14", title: "Review release checklist", canonical_url: "https://github.com/example/web/issues/14", role: "reference" },
-            ],
-          },
-        ] });
       default:
         if (path.startsWith("/assistant/external-source-bindings/") && method === "DELETE") {
           bindings = bindings.filter((b) => b.id !== path.split("/").at(-1));
@@ -221,51 +207,6 @@ const toggleAdvanced = async (kind: "policy" | "reference") => {
 };
 
 describe("external sources in work and Inbox", () => {
-  it.each([false, true])("shows one work section with explicit bindings and the saved PR and issue for todos_v2=%s", async (todosV2) => {
-    Object.assign(getState(), { assistant: { manager: assistant, todos_v2: todosV2 } });
-    bindings = [{ ...initialBinding, policy: { pre_filter: { keywords: ["release"] } } }, directionBinding];
-    await render(<TodosView selectedId={todo.id} />);
-    const section = await vi.waitFor(() => {
-      const section = host.querySelector<HTMLElement>('section[aria-label="External sources"]');
-      expect(section).toBeTruthy();
-      return section!;
-    });
-    await wait(() => {
-      expect(section.textContent).toContain("chat/Work");
-      const links = [...section.querySelectorAll<HTMLAnchorElement>("a")];
-      expect(links.filter((link) => link.href.endsWith("/pull/7"))).toHaveLength(1);
-      expect(links.filter((link) => link.href.endsWith("/issues/14"))).toHaveLength(1);
-    });
-    expect(request("/external-source-bindings", "GET")?.query.get("target_kind")).toBe("todo");
-    await click("Edit", section);
-    await wait(() => expect(dialog().textContent).toContain("Channel default"));
-    expect(advanced("reference").getAttribute("aria-expanded")).toBe("false");
-    expect(advanced("policy").getAttribute("aria-expanded")).toBe("false");
-    expect(advanced("policy").textContent).toContain("Configured");
-    await fill("Responsibility", "owner");
-    await click("Save", dialog());
-    expect(request("/connection-1", "PUT")?.body).toEqual({ ...initialBinding, id: undefined,
-      policy: { action_role: "owner", pre_filter: { keywords: ["release"] } } });
-  });
-
-  it("draws a to-do's empty source list as a \"+\" chip on the classic page that opens the binding dialog, its linked work as a section", async () => {
-    bindings = [directionBinding];
-    await render(<TodosView selectedId={todo.id} />);
-    const chip = await vi.waitFor(() => {
-      const chip = host.querySelector<HTMLButtonElement>("[data-testid=todo-add-chip-source]");
-      expect(chip).toBeTruthy();
-      return chip!;
-    });
-    expect(chip.textContent).toBe("Source");
-    expect(chip.closest("[data-testid=todo-detail-add-chips]")).toBeTruthy();
-    expect(document.getElementById(chip.getAttribute("aria-describedby")!)?.textContent).toBe("Connect external source");
-    const section = host.querySelector<HTMLElement>('section[aria-label="External sources"]')!;
-    await wait(() => expect(section.querySelector("[data-todo-repositories]")?.textContent).toContain("Improve the sign-in flow"));
-    expect(section.textContent).not.toContain("No source connections yet");
-    await act(async () => chip.click());
-    await wait(() => expect(dialog().textContent).toContain("Connect external source"));
-  });
-
   it("keeps blank manual-source fields visible and opens the source ID only when its scope needs it", async () => {
     const drafts: ReferenceDraft[] = [];
     await render(<ManualReference onChange={(draft) => drafts.push(draft)} />);
@@ -283,7 +224,8 @@ describe("external sources in work and Inbox", () => {
   });
 
   it("opens a direction detail, confirms removal, and re-reads the binding list", async () => {
-    await render(<TodosView directionId={direction.id} manager={assistant} />);
+    await render(<DirectionDetail id={direction.id} manager={assistant} />);
+    await act(async () => { await vi.dynamicImportSettled(); });
     await wait(() => expect(host.querySelector("h1")?.textContent).toBe(direction.name));
     await click("Disconnect");
     expect(dialog().textContent).toContain("Future updates will stop using this connection.");
@@ -296,7 +238,7 @@ describe("external sources in work and Inbox", () => {
   });
 
   it("offers the same policy schema in Inbox, keeps the draft on refusal, and saves the selected canonical scope", async () => {
-    await render(<TodosView directionId={direction.id} />);
+    await render(<DirectionDetail id={direction.id} />);
     await click("Connect external source");
     await wait(() => expect(dialog().textContent).toContain("Forwarding"));
     const workOptions = policyOptions();
@@ -372,8 +314,7 @@ describe("external sources in work and Inbox", () => {
 
 describe("external sources in Settings", () => {
   it.each([
-    ["legacy Channels", () => <ChannelPage id="feishu" onBack={() => {}} onSettings={() => {}} />],
-    ["unified Integration detail", () => <IntegrationDetail integrationsV2 target={{ kind: "builtin", id: "chat-fixture", channelId: "feishu", connectorId: null, manager: "assistant" }} />],
+    ["unified Integration detail", () => <IntegrationDetail target={{ kind: "builtin", id: "chat-fixture", channelId: "feishu", connectorId: null, manager: "assistant" }} />],
     ["legacy Sources", () => <SourcesUI title="Sources" />],
     ["unified Data Flow", () => <SourcesUI title="Data Flow" initialView="graph" />],
   ] as const)("edits only channel defaults and links to work in %s", async (_name, view) => {

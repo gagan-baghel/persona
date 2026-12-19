@@ -1,5 +1,5 @@
 {
-  "hub_upgrade": "Update the hub to use pinned messages: open Hub in Settings and check for updates.",
+  "hub_upgrade": "Update the Persona server to use pinned messages: open Persona server in Settings and check for updates.",
   "account_changed": "The Lark account changed. Reopen the chat.",
   "result_unknown": "Couldn't confirm the result. Reload the pin list to check; it won't retry on its own.",
   "page_incomplete": "The pin list didn't fully load. Reload it.",
@@ -8,7 +8,7 @@
   "fallback_image": "[Image]",
   "fallback_file": "[File]",
   "fallback_message": "Message",
-  "not_logged_in": "The hub's Lark gateway isn't signed in to Lark",
+  "not_logged_in": "The Persona server's Lark gateway isn't signed in to Lark",
   "load_failed": "Couldn't load pinned messages: {error}",
   "recalled_kept": "{text} · Recalled"
 }

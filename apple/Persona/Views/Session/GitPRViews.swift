@@ -1,3 +1,4 @@
+import PersonaKit
 import SwiftUI
 
 /// The branch's pull request in the Git tab (#7014): one row with its number and title, its state, checks and open
@@ -166,7 +167,8 @@ struct GitPRSheet: View {
             .toolbar {
                 if let p = pr.answer?.pr, let u = URL(string: p.url) {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button { link = LinkTarget(url: u) } label: { ThemedIcon(Theme.Icon.openExternal) }
+                        Button { link = LinkTarget(url: u) } label: { ToolbarIcon(Theme.Icon.openExternal) }
+                            .tint(.primary)
                             .accessibilityLabel(Text("Open on GitHub"))
                             .accessibilityIdentifier("git.pr.github")
                     }
@@ -264,7 +266,7 @@ struct GitPRSheet: View {
                     VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                         HStack(spacing: Theme.Space.xs) {
                             Text(verbatim: "@\(c.author)").font(Theme.Font.labelStrong)
-                            if let at = c.at { Text("· " + Fmt.relative(at)).font(Theme.Font.label).foregroundStyle(.secondary) }
+                            if let at = c.at { Text("· " + WhenText.text(of: at)).font(Theme.Font.label).foregroundStyle(.secondary) }
                         }
                         .lineLimit(1)
                         Text(Self.markdown(c.body)).font(Theme.Font.secondary).textSelection(.enabled).readingContent()
@@ -274,11 +276,12 @@ struct GitPRSheet: View {
             .lineLimit(unfolded.contains(i) ? nil : 6)
             HStack(spacing: Theme.Space.s) {
                 if th.comments.count > 1 || th.comments.contains(where: { $0.body.count > 240 }) {
-                    Button { if unfolded.contains(i) { unfolded.remove(i) } else { unfolded.insert(i) } } label: {
-                        Text(unfolded.contains(i) ? "Show Less" : "Show All").lineLimit(1)
+                    // The thread cut to six lines: the shared fold's Full Text (3.10.1 `.full`, #23900).
+                    DisclosureButton(kind: .full, open: unfolded.contains(i), identifier: "git-pr.thread.fold") {
+                        withAnimation(Theme.Motion.standard) {
+                            if unfolded.contains(i) { unfolded.remove(i) } else { unfolded.insert(i) }
+                        }
                     }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: Theme.Space.s)
                 if commentKey != nil {
@@ -390,7 +393,7 @@ struct GitPRSheet: View {
     }
 
     private static func markdown(_ s: String) -> AttributedString {
-        (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
+        (try? AttributedString(markdown: SingleTildeEscape.apply(s), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
     }
 }
 

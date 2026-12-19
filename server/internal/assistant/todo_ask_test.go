@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -19,42 +21,6 @@ import (
 // The to-do waiting for the owner carries its open ask (#2056): what the briefing's `accept[]` row says of it, so the apps
 // can show the recommendation and take it with POST /api/v1/todos/{id}/accept.
 
-// listedTodos is GET /api/v1/todos as the apps read it: each to-do as JSON, by id.
-func listedTodos(t *testing.T, s *Service) map[string]map[string]any {
-	t.Helper()
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/todos", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/todos: %d %s", rec.Code, rec.Body.String())
-	}
-	var out struct {
-		Todos []map[string]any `json:"todos"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatal(err)
-	}
-	byID := map[string]map[string]any{}
-	for _, x := range out.Todos {
-		id, _ := x["id"].(string)
-		byID[id] = x
-	}
-	return byID
-}
-
-// listedAsk is the `ask` of to-do id in GET /api/v1/todos (nil: none).
-func listedAsk(t *testing.T, s *Service, id string) map[string]any {
-	t.Helper()
-	x, ok := listedTodos(t, s)[id]
-	if !ok {
-		t.Fatalf("to-do %s is not listed", id)
-	}
-	ask, _ := x["ask"].(map[string]any)
-	if _, there := x["ask"]; there && ask == nil {
-		t.Fatalf("to-do %s: ask %v", id, x["ask"])
-	}
-	return ask
-}
-
 // acceptAt presses OK for to-do id with asked_at as a client read it.
 func acceptAt(s *Service, id, askedAt string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
@@ -71,7 +37,7 @@ func TestTodoListCarriesTheDecisionWaiting(t *testing.T) {
 	if ask := listedAsk(t, s, todo.ID); ask != nil {
 		t.Fatalf("an ask before any conclusion: %v", ask)
 	}
-	reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
+	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
 	ask := listedAsk(t, s, todo.ID)
 	asked := askOf(s, todo.ID).AskedAt
 	if ask == nil || ask["outcome"] != "decide" || ask["verdict"] != "🤔 要你拍板：先灰度还是直接全量" || ask["recommend"] != "先灰度 10%" {
@@ -109,7 +75,7 @@ func TestTodoGetReportsTheCurrentPendingDecision(t *testing.T) {
 	if got := get(); strings.Contains(got, pending) {
 		t.Fatalf("pending decision before task_review: %s", got)
 	}
-	reviewTask(t, s, todo.ID, map[string]any{
+	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 		"verdict": "needs_user", "reason": "How should the release proceed?", "recommend": "Try a staged rollout",
 		"options": []DecisionOption{{Label: "Try a staged rollout", LeadsTo: "Check a small group first"}, {Label: "Wait for verification", LeadsTo: "Keep the current release"}},
 	})
@@ -158,7 +124,7 @@ func TestTodoListCarriesAConclusionWithoutRecommendation(t *testing.T) {
 func TestTodoAskEndsWhenTheReviewMovesOn(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
-	reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
+	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
 	if listedAsk(t, s, todo.ID) == nil {
 		t.Fatal("no ask while the decision waits")
 	}
@@ -197,7 +163,7 @@ func TestDirectCompletionEndsDecisionWithoutSending(t *testing.T) {
 				}
 				e.s.superviseTodo(ctx, todo.ID, "conv1", nil, 0)
 				if tc.recommend != "" {
-					reviewTask(t, e.s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "Choose a rollout", "recommend": tc.recommend})
+					reviewTask(t, e.s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "Choose a rollout", "recommend": tc.recommend})
 				} else {
 					legacyDecision(t, e.s, todo.ID, "Choose a rollout")
 				}
@@ -222,7 +188,7 @@ func TestDirectCompletionEndsDecisionWithoutSending(t *testing.T) {
 						t.Fatal("the completed task is still on the pending board")
 					}
 				}
-				todosTold(t, e.s)
+				todosToldNow(t, e.s)
 				if e.todoOf("box", "s1") != "" || !strings.Contains(e.f.eventTypes(), "todos") {
 					t.Fatal("completion did not clear session decoration and notify clients")
 				}
@@ -280,47 +246,20 @@ func TestDirectCompletionEndsDecisionWithoutSending(t *testing.T) {
 func TestTodoAskChangesTellTheApps(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "查了，做不了")
-	todosEvents := func() int {
-		todosTold(t, s)
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		n := 0
-		for _, e := range f.events {
-			if e == "todos" {
-				n++
-			}
-		}
-		return n
-	}
-	before := todosEvents()
+	e := &todoEnv{t: t, s: s, f: f}
+	before := todosEvents(e)
 	s.askConclusion(t.Context(), todoNow(s, todo.ID), conclusionInput{Outcome: outcomeCannot, Reason: "对方接口不对外开放"})
-	if todosEvents() == before {
+	if todosEvents(e) == before {
 		t.Fatal("no todos event once the ask is kept")
 	}
 	at, _ := listedAsk(t, s, todo.ID)["asked_at"].(string)
-	before = todosEvents()
+	before = todosEvents(e)
 	if rec := acceptAt(s, todo.ID, at); rec.Code != http.StatusOK {
 		t.Fatalf("OK: %d %s", rec.Code, rec.Body.String())
 	}
-	if todosEvents() == before {
+	if todosEvents(e) == before {
 		t.Fatal("no todos event once the ask is taken")
 	}
-}
-
-// decidePushes are the "decide" pushes asked of the hub, as JSON (what goes over the bus).
-func decidePushes(t *testing.T, f *fakeHub) []map[string]any {
-	t.Helper()
-	var out []map[string]any
-	for _, n := range f.pushed() {
-		if n.Kind != "decide" {
-			continue
-		}
-		raw, _ := json.Marshal(n)
-		var m map[string]any
-		_ = json.Unmarshal(raw, &m)
-		out = append(out, m)
-	}
-	return out
 }
 
 // A decision with a recommendation is pushed once as a "decide" push: the to-do, the round's asked_at (what OK sends to
@@ -328,7 +267,7 @@ func decidePushes(t *testing.T, f *fakeHub) []map[string]any {
 func TestDecisionPushCarriesTheTodoAndItsRound(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
-	reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
+	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
 	pushes := decidePushes(t, f)
 	if len(pushes) != 1 {
 		t.Fatalf("%d decide pushes: %v", len(pushes), f.pushed())
@@ -431,7 +370,7 @@ func TestDecisionWithoutRecommendationIsNotPushedForOK(t *testing.T) {
 func TestOKOfAnEarlierRoundTakesNothing(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
-	reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
+	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
 	pushes := decidePushes(t, f)
 	if len(pushes) != 1 {
 		t.Fatalf("%d decide pushes", len(pushes))
@@ -441,7 +380,7 @@ func TestOKOfAnEarlierRoundTakesNothing(t *testing.T) {
 	waitFor(t, "the clock to advance past the first decision", func() bool {
 		return time.Now().UTC().After(firstAt)
 	})
-	reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "灰度比例定多少", "recommend": "灰度 5%"})
+	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "灰度比例定多少", "recommend": "灰度 5%"})
 	pushes = decidePushes(t, f)
 	if len(pushes) != 2 {
 		t.Fatalf("%d decide pushes", len(pushes))
@@ -465,35 +404,33 @@ func TestOKOfAnEarlierRoundTakesNothing(t *testing.T) {
 	}
 }
 
-// With the Lark bot off the decision is pushed all the same. The hub taking a push does not say any phone shows its OK,
-// so the supervisor still asks them as before, and is told OK on the push may take it first.
+// With the Lark bot off the decision is pushed all the same, with no card. The hub taking a push does not say any phone
+// shows its OK, so the supervisor still asks them as before, and is told OK on the push may take it first
+// (testdata/prompts/tool_results/task_review.golden).
 func TestDecisionWithoutTheBotIsPushedAndTheSupervisorStillAsks(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
-	res := reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
+	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
 	if len(decidePushes(t, f)) != 1 {
 		t.Fatalf("no decide push with the bot off: %v", f.pushed())
 	}
-	if !strings.Contains(res, "Ask them") || !strings.Contains(res, "review it again once they decide") ||
-		!strings.Contains(res, "A push with your recommendation also went to their phone") || strings.Contains(res, "Don't ask them again") {
-		t.Fatalf("answer: %s", res)
+	if a := askOf(s, todo.ID); a == nil || a.MessageID != "" {
+		t.Fatalf("ask %+v, want one without a card", a)
 	}
 }
 
-// With the bot on, the card and the push both go, once each, and the supervisor hears of both.
+// With the bot on, the card and the push both go, once each, and the supervisor hears of both
+// (testdata/prompts/tool_results/task_review.golden).
 func TestDecisionWithTheBotIsCardedAndPushedOnce(t *testing.T) {
 	needsLarkLayer(t)
 	s, f, todo, posts, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
-	res := reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
+	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
 	if n := len(cardsWith(posts(), "拍板：")); n != 1 {
 		t.Fatalf("%d decision cards", n)
 	}
 	if n := len(decidePushes(t, f)); n != 1 {
 		t.Fatalf("%d decide pushes", n)
-	}
-	if !strings.Contains(res, "Don't ask them again") || !strings.Contains(res, "went to their phone") {
-		t.Fatalf("answer: %s", res)
 	}
 }
 
@@ -502,7 +439,7 @@ func TestDecisionOfAMutedConversationIsNotPushed(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	setMutes(s, Pins{Sessions: []string{"server/" + todo.Origin}})
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
-	reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
+	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
 	if pushes := decidePushes(t, f); len(pushes) != 0 {
 		t.Fatalf("decide pushes for a muted conversation: %v", pushes)
 	}
@@ -685,7 +622,7 @@ func TestTodoListExposesValidAskLinkAndFiltersSelfAndUnsafeLinks(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "Ready for MR review.")
 	const mrURL = "https://gitlab.example.com/team/app/-/merge_requests/1468"
-	reviewTask(t, s, todo.ID, map[string]any{
+	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 		"verdict":   "needs_user",
 		"reason":    "Approve assigning reviewers on MR !1468?",
 		"recommend": "Assign reviewers",

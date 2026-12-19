@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -8,61 +10,6 @@ import (
 	"testing"
 	"time"
 )
-
-const personReplyContactURL = "https://applink.feishu.cn/client/thread/open?open_chat_id=oc_example&open_thread_id=omt_example&thread_position=1"
-
-func personReplyParkAt(now time.Time) time.Time {
-	return now.UTC().Truncate(time.Second).Add(-5 * time.Minute)
-}
-
-// These raw JSON fixtures are shared with the PostgreSQL entrypoint tests. Keep provider observations as maps so
-// removing the production wire types still leaves this test compiling and failing at its behavior assertions.
-func personReplyParkArgs(now time.Time) map[string]any {
-	sent := now.UTC().Truncate(time.Second).Add(-10 * time.Minute)
-	return map[string]any{
-		"verdict": "parked", "reason": "Waiting for the named reviewer to reply", "waiting_on": "someone_else", "until": "3d",
-		"evidence": map[string]any{
-			"kind": "person_reply", "next_actor": "external", "target": "ou_peer", "wake": "The named reviewer replies in the topic",
-			"contact": map[string]any{"channel": "Feishu topic", "url": personReplyContactURL, "sender": "task supervisor",
-				"sent_at": sent.Format(time.RFC3339), "request": "Please reply with the requested decision.", "status": "sent"},
-			"reply": map[string]any{"source": "larkcli", "brand": "feishu", "app_id": "cli_example", "account_open_id": "ou_owner",
-				"person_open_id": "ou_peer", "chat_id": "oc_example", "thread_id": "omt_example", "request_message_id": "om_request"},
-		},
-	}
-}
-
-func personReplyObservation(now time.Time) map[string]any {
-	base := now.UTC().Truncate(time.Second)
-	watch := map[string]any{"source": "larkcli", "brand": "feishu", "app_id": "cli_example", "account_open_id": "ou_owner",
-		"person_open_id": "ou_peer", "chat_id": "oc_example", "thread_id": "omt_example", "request_message_id": "om_request"}
-	return map[string]any{
-		"watch": watch,
-		"request": map[string]any{"id": "om_request", "sender_id": "ou_owner", "sender_type": "user", "id_type": "open_id",
-			"chat_id": "oc_example", "thread_id": "omt_example", "url": "https://applink.feishu.cn/client/thread/open?thread_position=1&open_thread_id=omt_example&open_chat_id=oc_example",
-			"at": base.Add(-10 * time.Minute).Format(time.RFC3339), "before": base.Add(-10*time.Minute + time.Second).Format(time.RFC3339)},
-		"reply": map[string]any{"id": "om_reply", "sender_id": "ou_peer", "sender_type": "user", "id_type": "open_id",
-			"chat_id": "oc_example", "thread_id": "omt_example", "at": base.Add(-2 * time.Minute).Format(time.RFC3339),
-			"before": base.Add(-2*time.Minute + time.Second).Format(time.RFC3339)},
-		"checked_at": base.Format(time.RFC3339),
-	}
-}
-
-func parkPersonReply(t *testing.T, s *Service, todo Todo, now time.Time) {
-	t.Helper()
-	if _, err := reviewErr(s, todo.ID, personReplyParkArgs(now)); err != nil {
-		t.Fatalf("park person reply task: %v", err)
-	}
-	if _, _, err := s.updateSupervision(context.Background(), todo.ID, func(v *Supervision) bool {
-		p := v.parking()
-		if p == nil || len(v.Reviews) == 0 {
-			return false
-		}
-		v.Reviews[len(v.Reviews)-1].At = personReplyParkAt(now)
-		return true
-	}); err != nil {
-		t.Fatalf("set deterministic park time: %v", err)
-	}
-}
 
 func personReplyPendingKinds(s *Service, id string) []string { return pendingKinds(s, id) }
 

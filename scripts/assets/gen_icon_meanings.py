@@ -65,12 +65,12 @@ def main(argv=None):
     text = render(load())
     if args.check:
         if not KOTLIN.is_file() or KOTLIN.read_text(encoding="utf-8") != text:
-            print(f"stale: {KOTLIN.relative_to(ROOT)}; run python3 scripts/assets/gen_icon_meanings.py", file=sys.stderr)
+            print(f"stale: {KOTLIN.relative_to(ROOT).as_posix()}; run python3 scripts/assets/gen_icon_meanings.py", file=sys.stderr)
             return 1
         print(f"PersonaIcons.kt is current ({len(load())} meanings)")
         return 0
     KOTLIN.write_text(text, encoding="utf-8")
-    print(f"wrote {KOTLIN.relative_to(ROOT)}")
+    print(f"wrote {KOTLIN.relative_to(ROOT).as_posix()}")
     return 0
 
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bareModel, markModelChanges, modelIdentity, replyModel, replyModelName } from "./model-change";
+import { bareModel, effectiveRequestedModel, markModelChanges, modelIdentity, replyModel, replyModelName, resolveAgyEffortVariant } from "./model-change";
 import { chatLines, type ChatLine } from "./turns";
 import type { Item } from "./types";
 
@@ -17,18 +17,19 @@ function marks(lines: ChatLine[]): string[] {
 }
 
 describe("replyModelName", () => {
-  it("names Claude's models as Claude Code does and keeps other ids readable", () => {
+  it("names every model for people, without its context-window marker (#26534)", () => {
     expect(replyModelName(OPUS)).toBe("Opus 5.5");
     expect(replyModelName(SONNET)).toBe("Sonnet 4.5");
-    expect(replyModelName("claude-opus-5-5[1m]")).toBe("Opus 5.5 1M");
+    expect(replyModelName("claude-opus-5-5[1m]")).toBe("Opus 5.5");
     expect(replyModelName("gpt-6.1-sol")).toBe("GPT-6.1 Sol"); // as the model lists name a raw GPT id
-    expect(replyModelName("glm-5.1")).toBe("glm-5.1");
+    expect(replyModelName("glm-5.1")).toBe("GLM 5.1");
+    expect(replyModelName("model_api/seed-serving-dev-test-20261128")).toBe("Seed Serving Dev Test");
   });
 
   it("reads through a gateway's, Bedrock's and Vertex's way of writing an id", () => {
     expect(replyModelName("us.anthropic.claude-sonnet-4-5-20250929-v1:0")).toBe("Sonnet 4.5");
     expect(replyModelName("claude-sonnet-4-5@20250929")).toBe("Sonnet 4.5");
-    expect(replyModelName("vendor/glm-5.1")).toBe("glm-5.1");
+    expect(replyModelName("vendor/glm-5.1")).toBe("GLM 5.1");
     expect(replyModelName("openrouter/anthropic/claude-opus-5-5")).toBe("Opus 5.5");
   });
 });
@@ -152,5 +153,119 @@ describe("model change divider placement", () => {
     const lines = chatLines([user(1, "first"), said(2, OPUS), user(3, "second"), said(4, OPUS)]);
     const again = markModelChanges(lines);
     expect(again.every((l, i) => l === lines[i])).toBe(true);
+  });
+});
+
+describe("an upstream refusal's fallback and the model divider (#23233)", () => {
+  const FALLBACK = "claude-opus-5";
+  const refused = (seq: number, extra: Record<string, unknown> = {}): Item =>
+    ({ id: `n${seq}#0`, seq, role: "system", kind: "notice", text: "refused", model_refusal: { subtype: "model_refusal_fallback", original_model: OPUS, fallback_model: FALLBACK, category: "frontier_llm", scope: "session", ...extra } }) as Item;
+  const notice = (lines: ChatLine[]) => lines.find((l) => l.kind === "notice") as Extract<ChatLine, { kind: "notice" }>;
+
+  it("puts the refusal's reason on the exchange's divider when it names the same switch, and marks the notice drawn there", () => {
+    const lines = markModelChanges(chatLines([user(1, "first"), said(2, OPUS), user(3, "second"), refused(4), said(5, FALLBACK)]));
+    const seg = lines.filter((l) => l.kind === "segment")[1];
+    expect(seg.kind === "segment" && seg.seg.modelChange).toEqual({ from: OPUS, to: FALLBACK, refusal: { category: "frontier_llm" } });
+    expect(notice(lines).onDivider).toBe(true);
+  });
+
+  it("without such a divider the notice is the switch's mark: the next reply on its model gets none", () => {
+    // the fallback's own reply names no model (an error the runtime wrote), so the exchange has no divider of its own
+    const lines = markModelChanges(chatLines([user(1, "first"), said(2, OPUS), user(3, "second"), refused(4), said(5), user(6, "third"), said(7, FALLBACK)]));
+    expect(notice(lines).onDivider).toBeUndefined();
+    expect(marks(lines)).toEqual(["first", "second", "notice", "third"]);
+  });
+
+  it("keeps a divider whose switch is another than the refusal's, with no reason, and the notice its own line", () => {
+    const lines = markModelChanges(chatLines([user(1, "first"), said(2, OPUS), user(3, "second"), refused(4, { fallback_model: "claude-haiku-5-5" }), said(5, SONNET)]));
+    const seg = lines.filter((l) => l.kind === "segment")[1];
+    expect(seg.kind === "segment" && seg.seg.modelChange).toEqual({ from: OPUS, to: SONNET });
+    expect(notice(lines).onDivider).toBeUndefined();
+  });
+
+  it("leaves a refusal without a switch alone", () => {
+    const lines = markModelChanges(chatLines([user(1, "first"), said(2, OPUS), refused(3, { subtype: "model_refusal", fallback_model: undefined })]));
+    expect(notice(lines).onDivider).toBeUndefined();
+    expect(marks(lines)).toEqual(["first", "notice"]);
+  });
+});
+
+describe("Antigravity folded variant effort resolution", () => {
+  it("resolveAgyEffortVariant rewrites suffixed variants and preserves [1m], while skipping orchestrators and invalid efforts", () => {
+    expect(resolveAgyEffortVariant("gemini-test-neon-medium", "xhigh")).toBe("gemini-test-neon-xhigh");
+    expect(resolveAgyEffortVariant("gemini-test-neon-medium[1m]", "xhigh")).toBe("gemini-test-neon-xhigh[1m]");
+    expect(resolveAgyEffortVariant("GEMINI-TEST-NEON-MEDIUM", "XHIGH")).toBe("GEMINI-TEST-NEON-xhigh");
+    expect(resolveAgyEffortVariant("gemini-test-neon-xhigh", "xhigh")).toBe("gemini-test-neon-xhigh");
+    expect(resolveAgyEffortVariant("gemini-test-neon-medium", "auto")).toBeUndefined();
+    expect(resolveAgyEffortVariant("gemini-test-neon-medium", "")).toBeUndefined();
+    expect(resolveAgyEffortVariant("gemini-test-neon-medium", "minimal")).toBeUndefined();
+    expect(resolveAgyEffortVariant("gemini-pro-orchestrator-neon", "xhigh")).toBeUndefined();
+    expect(resolveAgyEffortVariant("gemini-test-neon", "xhigh")).toBeUndefined();
+  });
+
+  it("effectiveRequestedModel resolves legacy misaligned agy picks while strictly preserving real downgrades", () => {
+    // Legacy persisted misaligned pick (medium + xhigh) answering with xhigh -> effective asked is xhigh.
+    expect(effectiveRequestedModel({
+      agent: "agy",
+      launcher: "agy",
+      model: "gemini-test-neon-xhigh",
+      requested_model: "gemini-test-neon-medium",
+      model_pick: { launcher: "agy", model: "gemini-test-neon-medium", effort: "xhigh" },
+    })).toBe("gemini-test-neon-xhigh");
+
+    // Real downgrade on a legacy misaligned row (asked xhigh via pick.effort, answered medium) -> STILL resolves to xhigh!
+    expect(effectiveRequestedModel({
+      agent: "agy",
+      launcher: "agy",
+      model: "gemini-test-neon-medium",
+      requested_model: "gemini-test-neon-medium",
+      model_pick: { launcher: "agy", model: "gemini-test-neon-medium", effort: "xhigh" },
+    })).toBe("gemini-test-neon-xhigh");
+
+    // Real downgrade on a clean variant pick (asked xhigh, answered medium with no pick.effort) -> stays xhigh!
+    expect(effectiveRequestedModel({
+      agent: "agy",
+      launcher: "agy",
+      model: "gemini-test-neon-medium",
+      requested_model: "gemini-test-neon-xhigh",
+      model_pick: { launcher: "agy", model: "gemini-test-neon-xhigh" },
+    })).toBe("gemini-test-neon-xhigh");
+
+    // Pick already changed for the next turn (different from requested_model) -> must not rewrite prior requested_model.
+    expect(effectiveRequestedModel({
+      agent: "agy",
+      launcher: "agy",
+      model: "gemini-test-carbon-high",
+      requested_model: "gemini-test-carbon-high",
+      model_pick: { launcher: "agy", model: "gemini-test-neon-medium", effort: "xhigh" },
+    })).toBe("gemini-test-carbon-high");
+
+    // Folded canonical base pick ("gemini-test-neon" + "xhigh") resolves for both match and downgrade.
+    expect(effectiveRequestedModel({
+      agent: "claude",
+      model: "gemini-test-neon-xhigh",
+      requested_model: "gemini-test-neon",
+      model_pick: { launcher: "", runtime: "claude", channel: "gw", model: "gemini-test-neon", effort: "xhigh" },
+    })).toBe("gemini-test-neon-xhigh");
+    expect(effectiveRequestedModel({
+      agent: "claude",
+      model: "gemini-test-neon-medium",
+      requested_model: "gemini-test-neon",
+      model_pick: { launcher: "", runtime: "claude", channel: "gw", model: "gemini-test-neon", effort: "xhigh" },
+    })).toBe("gemini-test-neon-xhigh");
+
+    // Empty requested_model (launcher default) stays empty; non-variant Claude stays untouched.
+    expect(effectiveRequestedModel({
+      agent: "agy",
+      model: "gemini-test-neon-xhigh",
+      requested_model: "",
+      model_pick: { launcher: "agy", model: "gemini-test-neon-medium", effort: "xhigh" },
+    })).toBe("");
+    expect(effectiveRequestedModel({
+      agent: "claude",
+      model: OPUS,
+      requested_model: OPUS,
+      model_pick: { launcher: "claude", model: OPUS, effort: "high" },
+    })).toBe(OPUS);
   });
 });

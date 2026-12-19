@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -37,13 +39,13 @@ func TestInboxGroupEventsDoneDMCountCap(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _ := admitHub(t, nil)
 			addGroupCandidate(h, "candidate", "Example", time.Now().Add(-time.Hour), tc.done)
-			it := h.inbox.items["candidate"]
+			it := h.Service.inbox.items["candidate"]
 			it.Kind, it.Tier, it.Count = tc.kind, tc.tier, tc.count
 			if tc.merged {
 				it.MergedInto = "survivor"
 			}
 
-			ids := groupCandidateIDs(h.groupEvents("lark", "chat:F1", ""))
+			ids := groupCandidateIDs(h.Service.groupEvents("lark", "chat:F1", ""))
 			if got := slices.Contains(ids, "candidate"); got != tc.want {
 				t.Fatalf("candidate listed = %v, want %v; candidates %v", got, tc.want, ids)
 			}
@@ -59,7 +61,7 @@ func TestInboxGroupEventsDoneDMCountCapKeepsLimits(t *testing.T) {
 	for i := 0; i < groupOpenMax; i++ {
 		id := fmt.Sprintf("open-%02d", i)
 		addGroupCandidate(h, id, "Example", now.Add(-time.Duration(i)*time.Minute), false)
-		it := h.inbox.items[id]
+		it := h.Service.inbox.items[id]
 		it.Kind, it.Count = KindDM, groupDoneCountMax+i
 		want = append(want, id)
 	}
@@ -67,20 +69,20 @@ func TestInboxGroupEventsDoneDMCountCapKeepsLimits(t *testing.T) {
 		id := fmt.Sprintf("done-%02d", i)
 		at := now.Add(-time.Hour - time.Duration(i)*time.Minute)
 		addGroupCandidate(h, id, "Example", at, true)
-		it := h.inbox.items[id]
+		it := h.Service.inbox.items[id]
 		it.Kind, it.Count = KindDM, groupDoneCountMax+i
 		if i < groupDoneMax {
 			want = append(want, id)
 		}
 	}
 	addGroupCandidate(h, "stale", "Example", now, true)
-	stale := h.inbox.items["stale"]
+	stale := h.Service.inbox.items["stale"]
 	stale.Kind, stale.Count = KindDM, groupDoneCountMax
 	stale.UpdatedAt = now.Add(time.Minute) // Activity cannot retain an event whose filing is outside the window.
 	doneAt := now.Add(-groupDoneFor - time.Hour)
 	stale.DoneAt = &doneAt
 
-	got := groupCandidateIDs(h.groupEvents("lark", "chat:F1", ""))
+	got := groupCandidateIDs(h.Service.groupEvents("lark", "chat:F1", ""))
 	if !slices.Equal(got, want) {
 		t.Fatalf("candidates %v, want %v", got, want)
 	}
@@ -104,7 +106,7 @@ func TestInboxGroupModelReopensDoneDMAtOrAboveCountCap(t *testing.T) {
 			done.DoneAt, done.Count, done.Read = &doneAt, tc.count, true
 
 			seen := map[string]groupEvent{}
-			for _, event := range h.groupEvents("lark", "chat:F1", "") {
+			for _, event := range h.Service.groupEvents("lark", "chat:F1", "") {
 				seen[event.ID] = event
 			}
 			if _, ok := seen[done.ID]; !ok {
@@ -119,7 +121,7 @@ func TestInboxGroupModelReopensDoneDMAtOrAboveCountCap(t *testing.T) {
 			if err != nil {
 				t.Fatalf("model answer rejected: %v", err)
 			}
-			h.writeGroup(context.Background(), sourceOf(g), *g.batch, plan)
+			h.Service.writeGroup(context.Background(), sourceOf(g), *g.batch, plan)
 
 			if len(g.appends) != 1 || g.appends[0].Event != done.ID || g.appends[0].Continues != "" ||
 				!slices.Equal(g.appends[0].Messages, []string{"m1060", "m1061"}) {
@@ -134,8 +136,8 @@ func TestInboxGroupModelReopensDoneDMAtOrAboveCountCap(t *testing.T) {
 			if len(kinds) < 2 || kinds[0] != ChainReceived || kinds[1] != ChainReopened {
 				t.Fatalf("chain %v", kinds)
 			}
-			if len(h.inbox.items) != 2 || h.inbox.items["lark:F1:1060"] != nil {
-				t.Fatalf("the model answer opened another event: %v", h.inbox.items)
+			if len(h.Service.inbox.items) != 2 || h.Service.inbox.items["lark:F1:1060"] != nil {
+				t.Fatalf("the model answer opened another event: %v", h.Service.inbox.items)
 			}
 		})
 	}
@@ -152,14 +154,14 @@ func TestInboxGroupDMFallbackNewReopensDoneAtCountCap(t *testing.T) {
 	done.Summary, done.Reason, done.TriagedBy = "Original summary", "Original reason", "model"
 	title := done.Title
 
-	candidates := groupCandidateIDs(h.groupEvents("lark", "chat:F1", ""))
+	candidates := groupCandidateIDs(h.Service.groupEvents("lark", "chat:F1", ""))
 	if !slices.Contains(candidates, done.ID) {
 		t.Fatalf("done direct-chat candidate %s is missing: %v", done.ID, candidates)
 	}
 	plan := &groupPlan{fallbackCandidates: candidates, events: []plannedEvent{{
 		messages: []string{"m1060", "m1061"}, title: "Structural title", tier: TierAction,
 	}}}
-	h.writeGroup(context.Background(), sourceOf(g), *g.batch, plan)
+	h.Service.writeGroup(context.Background(), sourceOf(g), *g.batch, plan)
 
 	if len(plan.events) != 1 || plan.events[0].existing != done.ID || !plan.events[0].dmJoined {
 		t.Fatalf("rewritten plan %+v", plan)
@@ -176,7 +178,53 @@ func TestInboxGroupDMFallbackNewReopensDoneAtCountCap(t *testing.T) {
 	if len(kinds) < 2 || kinds[0] != ChainReceived || kinds[1] != ChainReopened {
 		t.Fatalf("chain %v", kinds)
 	}
-	if open.Count != 1 || open.Last != "1051" || len(h.inbox.items) != 2 || h.inbox.items["lark:F1:1060"] != nil {
-		t.Fatalf("the fallback rewrite touched another event: open %+v, items %v", open, h.inbox.items)
+	if open.Count != 1 || open.Last != "1051" || len(h.Service.inbox.items) != 2 || h.Service.inbox.items["lark:F1:1060"] != nil {
+		t.Fatalf("the fallback rewrite touched another event: open %+v, items %v", open, h.Service.inbox.items)
+	}
+}
+
+// The complete fallback path must offer and reopen a recent high-count direct-chat event. Against the pre-fix
+// predicate this fails before the append: the done event is withheld from group.fallback and the remaining open event
+// becomes joinDMFallback's target instead.
+func TestInboxGroupDMFallbackReopensDoneAtAndAboveCountCap(t *testing.T) {
+	for _, count := range []int{groupDoneCountMax, groupDoneCountMax + 25} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			g, h, open, done := groupDMJoinFixture(t, connector.GroupFallbackResult{New: []connector.GroupNew{{
+				Key: "follow-up", Messages: []string{"m1060", "m1061"}, RuleTier: connector.TierAction,
+			}}})
+			now := time.Now()
+			open.UpdatedAt = now.Add(-time.Hour)
+			done.UpdatedAt = now.Add(-30 * time.Minute)
+			doneAt := done.UpdatedAt
+			done.DoneAt, done.DoneBy, done.Count, done.Read = &doneAt, "user", count, true
+
+			h.collectInbox(context.Background(), roundPoll)
+			h.waitGrouping()
+
+			if len(g.fallbacks) != 1 {
+				t.Fatalf("fallback calls = %d, want 1", len(g.fallbacks))
+			}
+			offered := false
+			for _, event := range g.fallbacks[0].Events {
+				offered = offered || event.ID == done.ID && event.Done
+			}
+			if !offered {
+				t.Errorf("done direct-chat event %s was not offered to fallback: %+v", done.ID, g.fallbacks[0].Events)
+			}
+			if len(g.appends) != 1 || g.appends[0].Event != done.ID ||
+				!slices.Equal(g.appends[0].Messages, []string{"m1060", "m1061"}) {
+				t.Fatalf("appends = %+v, want both messages appended to %s", g.appends, done.ID)
+			}
+			if !done.open() || done.DoneBy != "" || done.Read || done.Count != count+2 || done.Last != "1061" ||
+				done.Tier != TierAction {
+				t.Fatalf("reopened done event = %+v", done)
+			}
+			if open.Count != 1 || open.Last != "1051" || len(h.Service.inbox.items) != 2 || h.Service.inbox.items["lark:F1:1060"] != nil {
+				t.Fatalf("fallback touched another event: open = %+v, items = %v", open, h.Service.inbox.items)
+			}
+			if kinds := chainKinds(done); len(kinds) < 2 || kinds[0] != ChainReceived || kinds[1] != ChainReopened {
+				t.Fatalf("done event chain = %v", kinds)
+			}
+		})
 	}
 }

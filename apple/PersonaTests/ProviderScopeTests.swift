@@ -39,7 +39,12 @@ struct ProviderScopeTests {
         #expect(l.share == "selected" && l.scopeMachines == ["agentbox", "studio"] && l.delivery == "push" && l.ownService == "use")
         #expect(l.keyMachines == ["agentbox"] && l.legacyScope == nil && l.agent == "codex")
         let f = try #require(ProviderScopeForm(view: l))
-        #expect(f.share == .selected && f.machines == ["agentbox", "studio"] && f.work.isEmpty && f.delivery == .push && f.ownService == .use)
+        #expect(f.share == .selected && f.machines == ["agentbox", "studio"] && f.delivery == .push && f.ownService == .use)
+
+        let all = try Self.stored(#","share":"all","scope_machines":["office"]"#)
+        let allForm = try #require(ProviderScopeForm(view: all))
+        #expect(allForm.machines.isEmpty && allForm.scopeMachines.isEmpty)
+        #expect(allForm.fields(old: all, machines: Self.machines, kind: "launcher").scopeMachines == nil)
 
         let old = try Self.stored()
         #expect(old.share == nil && old.keyMachines == nil && ProviderScopeForm(view: old) == nil)
@@ -141,21 +146,19 @@ struct ProviderScopeTests {
         #expect(bodies[1]["machine_keys"] == nil)
     }
 
-    @Test func allComputersOffersTheWorkOnesAndKeysForTheRest() {
+    @Test func allComputersTreatLegacyWorkTrustAsPersonal() {
         var f = ProviderScopeForm()
-        #expect(ProviderScopeForm.addableWork(Self.machines, added: []) == ["office"])
         // Pending computers are not offered, unless already chosen.
         #expect(ProviderScopeForm.choosable(Self.machines, chosen: []) == ["agentbox", "studio", "office"])
         #expect(ProviderScopeForm.choosable(Self.machines, chosen: ["newbie", "gone"]) == ["agentbox", "studio", "newbie", "office", "gone"])
-        #expect(f.keyMachines(Self.machines) == ["agentbox", "studio"])
-        f.toggle("office", work: true)
-        #expect(f.scopeMachines == ["office"] && f.keyMachines(Self.machines) == ["agentbox", "studio", "office"])
+        #expect(f.keyMachines(Self.machines) == ["agentbox", "studio", "office"])
+        #expect(f.scopeMachines.isEmpty)
         f.share = .none
         #expect(f.scopeMachines.isEmpty && f.keyMachines(Self.machines).isEmpty)
-        // The POST of a new one: the work computer goes with all, which is the default and is left out.
+        // All is the default: no obsolete work-only list goes with a POST.
         f.share = .all
         let fields = f.fields(old: nil, machines: Self.machines, kind: "launcher")
-        #expect(fields.share == nil && fields.scopeMachines == ["office"] && fields.delivery == nil && fields.ownService == nil)
+        #expect(fields.share == nil && fields.scopeMachines == nil && fields.delivery == nil && fields.ownService == nil)
     }
 
     @Test func assignAndDirectAPIDefaultToUse() {
@@ -177,12 +180,22 @@ struct ProviderScopeTests {
             bodies.append(try JSON.decoder.decode(JSONValue.self, from: req.body ?? Data()).object ?? [:])
             return Data(#"{"ok":true}"#.utf8)
         }
-        let e = try Self.stored(#","share":"all","delivery":"push","own_service":"use","legacy_scope":true"#)
+        let e = try Self.stored(#","share":"all","scope_machines":["office"],"delivery":"push","own_service":"use","legacy_scope":true"#)
         let w = wizard(hub, existing: e)
         #expect(await w.save())
         #expect(Self.scopeKeys.allSatisfy { bodies[0][$0] == nil })
+        // Unrelated edits keep the legacy all-scope list stored; only the edited field goes in the PUT.
+        w.scope.delivery = .onDemand
+        #expect(await w.save())
+        #expect(bodies[1]["delivery"]?.string == "on_demand" && bodies[1]["share"] == nil &&
+                bodies[1]["scope_machines"] == nil && bodies[1]["own_service"] == nil)
+        w.scope.delivery = .push
+        w.scope.ownService = .skip
+        #expect(await w.save())
+        #expect(bodies[2]["own_service"]?.string == "skip" && bodies[2]["share"] == nil &&
+                bodies[2]["scope_machines"] == nil && bodies[2]["delivery"] == nil)
         let explicit = try Self.stored(#","share":"all","delivery":"push","own_service":"use""#)
-        #expect(ProviderScopeForm.summary(e, name: { $0 }) != ProviderScopeForm.summary(explicit, name: { $0 }))
+        #expect(ProviderScopeForm.summary(e, name: { $0 }) == ProviderScopeForm.summary(explicit, name: { $0 }))
         let selected = try Self.stored(#","share":"selected","scope_machines":["agentbox"],"delivery":"on_demand","own_service":"skip""#)
         let only = ProviderScopeForm.summary(selected, name: { _ in "agentbox-name" })
         #expect(only.contains("agentbox-name") && only.components(separatedBy: " · ").count == 3)

@@ -93,8 +93,8 @@ final class LongPendingCardTests: XCTestCase {
                                          "empty room under the fold (\(frames), \(name), \(look))")
             }
             // The card ends above the composer.
-            let field = app.descendants(matching: .any)
-                .matching(NSPredicate(format: "placeholderValue BEGINSWITH %@ OR placeholderValue BEGINSWITH %@", "给", "补充说明")).firstMatch
+            // By its field: unfocused and empty it shows 「可按住 …」 over its placeholder since #25814.
+            let field = app.descendants(matching: .any)["shell-composer-field"].firstMatch
             if field.exists { XCTAssertLessThanOrEqual(cards.frame.maxY, field.frame.minY + 1, "the card ends above the composer (\(name), \(look))") }
             // Its height holds still (no cap moving every frame, #1580).
             let heights = (0..<4).map { _ -> CGFloat in usleep(200_000); return cards.frame.height }

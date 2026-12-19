@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 var (
@@ -47,9 +48,11 @@ type simClient struct {
 	items    map[string]proto.Item
 	received int // items received, all batches (duplicates included)
 	stream   []proto.Item
-	lossless bool // never lost a push: stream must equal the file
-	fills    int
-	reloads  int
+	// streamHistory: the token of the last push stream took
+	streamHistory string
+	lossless      bool // never lost a push: stream must equal the file
+	fills         int
+	reloads       int
 }
 
 type gap int
@@ -359,7 +362,14 @@ func simulate(t *testing.T, src string, seed int64) (res simResult) {
 			res.Dropped++
 			return
 		}
-		c.stream = append(c.stream, items...)
+		if c.streamHistory != "" && sp.History != c.streamHistory {
+			// The token moved without a rewrite (a message withdrawn, a branch gone back over): the client starts over
+			// and reads what the file holds now; every push after must go on from exactly that.
+			c.stream, _, _ = r.f.Page(0, 1<<30)
+		} else {
+			c.stream = append(c.stream, items...)
+		}
+		c.streamHistory = sp.History
 		r.settle(c, c.apply(items, sp, true, false))
 	}
 	off := 0
@@ -680,15 +690,11 @@ func windowedOne(p string, w int64) (res windowResult) {
 
 // The same simulation on the repository's own transcripts (testdata), in every run: random pieces, lost pushes, a
 // late client from a stale cache, random fill pages, rewrites and a node restart, under fixed seeds. Every run must
-// end with exactly the cold read's items (#1073).
+// end with exactly the cold read's items (#1073). Four seeds a transcript in every run, twenty more with the slow tests.
 func TestContinuityConvergesOnFixtures(t *testing.T) {
 	files, err := filepath.Glob("testdata/*.jsonl")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no transcripts in testdata: %v", err)
-	}
-	seeds := 24
-	if testing.Short() {
-		seeds = 4
 	}
 	// and one long enough that a client catching up from far behind meets the hub's cap (8 pages of 500): the rest
 	// comes only by following more_after
@@ -697,18 +703,29 @@ func TestContinuityConvergesOnFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 	files = append(files, long)
-	for i, p := range files {
-		n := seeds
-		if p == long {
-			n = max(2, seeds/3)
+	// seedsOf is how many seeds a transcript has when the others have n: the long one a third, at least two.
+	seedsOf := func(p string, n int) int {
+		if p != long || n == 0 {
+			return n
 		}
-		for s := 1; s <= n; s++ {
-			seed := int64(s)*7919 + int64(i)
-			if res := simulate(t, p, seed); len(res.Fails) > 0 {
-				t.Errorf("%s, seed %d: %s", filepath.Base(p), seed, strings.Join(res.Fails, "; "))
+		return max(2, n/3)
+	}
+	// simulateSeeds runs each transcript's seeds past the first `from` up to the first `to`.
+	simulateSeeds := func(t *testing.T, from, to int) {
+		for i, p := range files {
+			for s := seedsOf(p, from) + 1; s <= seedsOf(p, to); s++ {
+				seed := int64(s)*7919 + int64(i)
+				if res := simulate(t, p, seed); len(res.Fails) > 0 {
+					t.Errorf("%s, seed %d: %s", filepath.Base(p), seed, strings.Join(res.Fails, "; "))
+				}
 			}
 		}
 	}
+	simulateSeeds(t, 0, 4)
+	t.Run("twenty more seeds", func(t *testing.T) {
+		testkit.Slow(t, "twenty more seeds of the whole simulation on every transcript")
+		simulateSeeds(t, 4, 24)
+	})
 }
 
 // longTranscript is a made-up Claude Code transcript of `turns` question-and-answer turns, each ending with its

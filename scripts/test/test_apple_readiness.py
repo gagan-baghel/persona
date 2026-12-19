@@ -15,6 +15,9 @@ import yaml
 import test_sim_boot
 from test_sim_boot import FAKE_XCRUN, NEW, PHONE, ROOT, WATCH
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 # The fakes run the real CI scripts with the interpreter running these tests: the system's /usr/bin/python3 can be older
 # than the scripts need (Debian 11 ships 3.7), and on a Mac it is Xcode's stub (test_apple_ci.py does the same).
 PYTHON = sys.executable
@@ -347,7 +350,7 @@ class AppleReadinessTests(unittest.TestCase):
         helpers += source[source.index("result() {"):source.index('\n  fi', source.index("\ntest_batch() {")) + 8]
         if regression_only:
             helpers += source[source.index("test_batch() {"):source.index('\nif [ "$LANE" = all ]')]
-        settings = source.index('  if [ "$LANE" = ios18 ]; then',
+        settings = source.index('  if [ "$LANE" = ios18 ] || [ "$LANE" = ios-terminal ]; then',
                                 source.index('if [ "$LANE" != packages ] && [ "$LANE" != ios-build ] && [ "$LANE" != ios-core-only ]; then'))
         helpers += source[settings:source.index('  IOS_COMMON=(', settings)]
         helpers += source[source.index('  IOS_COMMON=(', settings):source.index('  # Explicit fixture-only exclusions', settings)]
@@ -394,14 +397,16 @@ TEST_SIGNING=(CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manu
                    FAKE=str(self.root))
         env.update(options)
         # A short injected deadline belongs to the readiness/probe only, not to
-        # build/simulator setup that must start it on slower Darwin hosts.
+        # build/simulator setup that must start it on slower Darwin hosts. The cases
+        # that test the deadline set their own; 30 s, not 10, keeps a loaded Mac's
+        # readiness step (2-6 s here, more while other builds run) inside it (#28077).
         if "TEST_STEP_TIMEOUT" not in options:
-            env["TEST_STEP_TIMEOUT"] = "10"
+            env["TEST_STEP_TIMEOUT"] = "30"
         env.setdefault("FULL_RESULT_SUITE", "TypeScaleTests,IconVocabularyTests,TokenRatchetTests,StyleSpecTests")
         # The injected readiness/probe deadline stays short. Stop-aware final
         # evidence collection also detects a parent shell that exited before its
         # trap could publish observer.stop, so the fixture needs no extra budget.
-        result = subprocess.run(["bash", "-c", shell], cwd=ROOT, env=env,
+        result = subprocess.run([host_bash.bash(), "-c", shell], cwd=ROOT, env=env,
                                 capture_output=True, text=True, timeout=90)
         calls = self.root / "xcode-calls.jsonl"
         return result, [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
@@ -683,7 +688,7 @@ test_batch ios-unit 'iOS offline unit and design/token tests' 1800 \
             with self.subTest(lane=lane):
                 artifacts = self.root / ('artifacts-' + lane)
                 env = dict(os.environ, PATH=str(self.fixture.bin) + os.pathsep + os.environ['PATH'], LANE=lane)
-                result = subprocess.run(['bash', '-c', shell, '--', str(ROOT), str(self.output), str(artifacts)],
+                result = subprocess.run([host_bash.bash(), '-c', shell, '--', str(ROOT), str(self.output), str(artifacts)],
                                         cwd=ROOT, env=env, capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 65, result.stdout + result.stderr)
                 self.assertEqual((artifacts / 'ios-unit.log').read_text(), 'synthetic test failure\n')

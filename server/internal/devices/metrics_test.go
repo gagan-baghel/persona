@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -11,7 +13,9 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
 
 func pts(ts ...int64) []proto.MetricPoint {
@@ -75,6 +79,28 @@ func TestMetricsBook(t *testing.T) {
 	d.onSystem("m1", &proto.System{OS: "linux", Distro: "ubuntu"})
 	if s := d.metrics.system("m1"); s == nil || s.Distro != "ubuntu" {
 		t.Fatalf("system = %+v", s)
+	}
+}
+
+func TestGPUMetricsOnlyInLatestSample(t *testing.T) {
+	d := New(Options{Store: &metricsMemStore{memStore: newMemStore()}})
+	d.onMetrics("m1", []byte(`{"sample":{"t":1000,"gpus":[{"index":0,"name":"NVIDIA GPU","utilization_percent":0,"memory_total_bytes":8589934592}]}}`))
+	latest := d.metrics.now("m1", time.Unix(1000, 0))
+	if latest == nil || len(latest.GPUs) != 1 {
+		t.Fatalf("latest = %+v", latest)
+	}
+	card := latest.GPUs[0]
+	if card.UtilizationPercent == nil || *card.UtilizationPercent != 0 || card.MemoryUsedBytes != nil ||
+		card.MemoryTotalBytes == nil || *card.MemoryTotalBytes != 8<<30 {
+		t.Fatalf("GPU metrics did not preserve measured and unavailable values: %+v", card)
+	}
+	select {
+	case queued := <-d.metricWrites:
+		if len(queued.Sample.GPUs) != 0 {
+			t.Fatalf("live GPU readings queued for storage: %+v", queued)
+		}
+	default:
+		t.Fatal("no metrics sample queued for storage")
 	}
 }
 
@@ -250,7 +276,7 @@ func TestUsageAndMetricsForgetARemovedMachine(t *testing.T) {
 	ids := func() []string {
 		var out []string
 		for _, m := range d.Usage().Machines {
-			out = append(out, m.ID)
+			out = append(out, string(m.ID))
 		}
 		return out
 	}
@@ -320,7 +346,7 @@ func newCancelledOnCleanup(t *testing.T) *Devices {
 func usageIDs(d *Devices) []string {
 	var out []string
 	for _, m := range d.Usage().Machines {
-		out = append(out, m.ID)
+		out = append(out, string(m.ID))
 	}
 	return out
 }
@@ -431,4 +457,107 @@ func TestTheReportCarriesEachEntry(t *testing.T) {
 	if len(got) != 2 || got["one"] != string(entry("one")) || got["two"] != string(entry("two")) {
 		t.Fatalf("entries: %v", got)
 	}
+}
+
+func TestMachineResourcesOutdatedByPackageSource(t *testing.T) {
+	const (
+		hub = "0.9.5-202612041000"
+		old = "0.9.1-202611190505"
+	)
+	plat := otherOS + "-" + otherArch
+	ctx := context.Background()
+
+	attachNode := func(d *Devices, version string, protoVer int) *Machine {
+		m := newMachine(d, MachineConfig{ID: "box", Name: "box", Kind: "ssh", SSHHost: "box.invalid"})
+		d.addEntry(m)
+		m.mu.Lock()
+		m.online = true
+		m.info = proto.NodeInfo{
+			OS: otherOS, Arch: otherArch, Version: version, Program: nodeproto.ProgramPersonad,
+			Protocol: protoVer, ProtocolMin: nodeproto.MinManagerVersion, Capabilities: nodeproto.Announced,
+		}
+		m.mu.Unlock()
+		return m
+	}
+
+	t.Run("hub build reports outdated false and node_pinned false", func(t *testing.T) {
+		current := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, hub)
+		d, dir, _ := packageDevices(t, hub, "")
+		local := filepath.Join(dir, "personad-"+plat)
+		copyLocalNodeBuild(t, current, local)
+		if err := os.WriteFile(local+".version", []byte(hub+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonad); err != nil || pkg.Fallback || pkg.Pinned || pkg.Version != hub {
+			t.Fatalf("hub build lookup: %+v %v", pkg, err)
+		}
+		attachNode(d, hub, nodeproto.Version)
+		mach, _, outdated := d.MachineResources("box")
+		if mach == nil || mach.NodePinned || mach.NodeMismatch || outdated == nil || *outdated {
+			t.Fatalf("hub build MachineResources: machine=%+v outdated=%v, want pinned=false mismatch=false outdated=false", mach, outdated)
+		}
+	})
+
+	t.Run("release fallback reports outdated false and node_pinned false", func(t *testing.T) {
+		site := newFakeRelease(t)
+		site.publish(t, old, overlapping(old, 202611190505), true, map[string]string{
+			"personad-" + plat: updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, old),
+		})
+		d, _, _ := packageDevices(t, hub, site.srv.URL)
+		if pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonad); err != nil || !pkg.Fallback || pkg.Pinned || pkg.Version != old {
+			t.Fatalf("release fallback lookup: %+v %v", pkg, err)
+		}
+		attachNode(d, old, nodeproto.Version)
+		mach, _, outdated := d.MachineResources("box")
+		if mach == nil || mach.NodePinned || mach.NodeMismatch || outdated == nil || *outdated {
+			t.Fatalf("release fallback MachineResources: machine=%+v outdated=%v, want pinned=false mismatch=false outdated=false", mach, outdated)
+		}
+	})
+
+	t.Run("pinned local sidecar reports node_pinned true and outdated nil", func(t *testing.T) {
+		stale := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, old)
+		d, dir, _ := packageDevices(t, hub, "")
+		local := filepath.Join(dir, "personad-"+plat)
+		copyLocalNodeBuild(t, stale, local)
+		if err := os.WriteFile(local+".version", []byte(old+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonad); err != nil || !pkg.Fallback || !pkg.Pinned || pkg.Version != old {
+			t.Fatalf("pinned local lookup: %+v %v", pkg, err)
+		}
+		m := attachNode(d, old, nodeproto.Version)
+		mach, _, outdated := d.MachineResources("box")
+		if mach == nil || !mach.NodePinned || mach.NodeMismatch || outdated != nil {
+			t.Fatalf("pinned local MachineResources: machine=%+v outdated=%v, want pinned=true mismatch=false outdated=nil", mach, outdated)
+		}
+
+		// Protocol-incompatible node still reports outdated=true even when its platform has a local pin.
+		m.mu.Lock()
+		m.info.Capabilities = nil
+		m.mu.Unlock()
+		mach, _, outdated = d.MachineResources("box")
+		if mach == nil || !mach.NodePinned || mach.NodeIncompatible != incompatibleNodeOld || outdated == nil || !*outdated {
+			t.Fatalf("incompatible pinned node: machine=%+v outdated=%v, want pinned=true incompatible=%s outdated=true", mach, outdated, incompatibleNodeOld)
+		}
+
+		// Node already running the hub version keeps its own version (no downgrade), so it is not pinned and up to date.
+		m.mu.Lock()
+		m.info.Version = hub
+		m.info.Capabilities = nodeproto.Announced
+		m.mu.Unlock()
+		mach, _, outdated = d.MachineResources("box")
+		if mach == nil || mach.NodePinned || mach.NodeMismatch || outdated == nil || *outdated {
+			t.Fatalf("hub-version node beside local pin: machine=%+v outdated=%v, want pinned=false mismatch=false outdated=false", mach, outdated)
+		}
+
+		// Offline machine does not report node_pinned or outdated.
+		m.mu.Lock()
+		m.info.Version = old
+		m.online = false
+		m.mu.Unlock()
+		mach, _, outdated = d.MachineResources("box")
+		if mach == nil || mach.NodePinned || outdated != nil {
+			t.Fatalf("offline pinned node: machine=%+v outdated=%v, want pinned=false outdated=nil", mach, outdated)
+		}
+	})
 }

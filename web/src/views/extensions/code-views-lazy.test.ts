@@ -21,7 +21,10 @@ describe("the first screen's extension files", () => {
 
   it("ExtensionSlots loads the extension page on demand", () => {
     const source = read("./ExtensionSlots.tsx");
+    // the cards and the sections (ExtensionPlaces.tsx, loaded with their pages) draw ExtensionSlots' ExtensionUI
+    const places = read("./ExtensionPlaces.tsx");
     expect(staticImports(source)).not.toContain("../settings/ExtensionView");
+    expect(staticImports(places)).not.toContain("../settings/ExtensionView");
     expect(source).toMatch(/import\(\s*["']\.\.\/settings\/ExtensionView["']\s*\)/);
     // The page, a card and a section each wait under their own Suspense with the Loading fallback, not App's.
     // The owner boundary used to be an <OwnerScope> directly inside all three blocks. #18681 moved the scope into
@@ -29,7 +32,7 @@ describe("the first screen's extension files", () => {
     // owner and assistant manager); #18702/#18712 then dropped the redundant outer wrappers on the page and the card,
     // while the machine section keeps its explicit OwnerScope.
     const boundaries = [
-      ...source.matchAll(
+      ...(source + places).matchAll(
         /<Suspense fallback=\{<Loading \/>\}>\s*(?:<OwnerScope extension=\{[^}]+\}>\s*)?<ExtensionUI\b[\s\S]*?<\/Suspense>/g,
       ),
     ].map((match) => match[0]);

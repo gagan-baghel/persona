@@ -13,7 +13,7 @@ it("shows an agent's latest words on one line without their Markdown (#10939)", 
 });
 
 it("draws no second line without latest words", () => {
-  expect(renderToStaticMarkup(<AgentRow s={session()} />)).not.toContain("truncate text-[12px]");
+  expect(renderToStaticMarkup(<AgentRow s={session()} />)).not.toContain("truncate text-label");
 });
 
 it("links the attached to-do separately from the session", () => {
@@ -21,4 +21,28 @@ it("links the attached to-do separately from the session", () => {
   expect(html).toMatch(/href="\/s\/mac\/s1".*?<\/a>.*?href="\/todos\?id=task-a"/s);
   expect(html).toContain("Check the build");
   expect(renderToStaticMarkup(<AgentRow s={session()} />)).not.toContain('href="/todos');
+});
+
+// Review finding 10 / G15: the computer row shows one name; the mono meta only adds a tab identity or runtime kind.
+it("does not repeat the title as the mono tab meta when the tab name equals the title", () => {
+  const html = renderToStaticMarkup(
+    <AgentRow s={session({ title: "Same name", slot_id: "t1", slot_name: "Same name", agent: "claude" })} />,
+  );
+  expect(html.match(/Same name/g)).toHaveLength(1);
+  expect(html).not.toContain("font-mono");
+});
+
+it("shows a differing tab name in the mono meta alongside the title", () => {
+  const html = renderToStaticMarkup(
+    <AgentRow s={session({ title: "Displayed title", slot_id: "t1", slot_name: "Tab label", agent: "claude" })} />,
+  );
+  expect(html).toContain("Displayed title");
+  expect(html).toContain("Tab label");
+});
+
+it("renders a numeric tab as #index together with the runtime kind", () => {
+  const html = renderToStaticMarkup(
+    <AgentRow s={session({ title: "Fix the build", slot_id: "t2", slot_name: "2", agent: "codex" })} />,
+  );
+  expect(html).toContain("#2 · Codex");
 });

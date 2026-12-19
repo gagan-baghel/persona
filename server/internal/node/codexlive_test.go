@@ -53,6 +53,7 @@ func TestLiveCodexCards(t *testing.T) {
 	}{
 		{"async", (*liveCodex).caseAsync},
 		{"async-busy", (*liveCodex).caseAsyncBusy},
+		{"async-busy-custom", (*liveCodex).caseAsyncBusyCustom},
 		{"async-draft", (*liveCodex).caseAsyncDraft},
 		{"async-pane", (*liveCodex).caseAsyncPane},
 		{"async-at-computer", (*liveCodex).caseAsyncAtComputer},
@@ -123,7 +124,7 @@ type liveOptions struct {
 func liveCodexNode(c *herdr.Client) *Node {
 	home, _ := os.UserHomeDir()
 	return &Node{home: home, hosts: herdrHosts(c), agents: map[string]host.Agent{}, paths: map[string]string{}, panes: map[string]string{},
-		files: map[string]*transcript.File{}, procs: map[string]*assistantProc{}, watches: map[string]*watch{},
+		files: map[string]*transcript.File{}, watches: map[string]*watch{},
 		state: &stateFile{Sessions: map[string]sessionState{}}}
 }
 
@@ -424,8 +425,10 @@ func (lc *liveCodex) caseAsync(n int) error {
 	return lc.noCards(5 * time.Second)
 }
 
-// A draft at the computer: refused with it untouched; once it is cleared the answer goes in.
-func (lc *liveCodex) caseAsyncBusy(_ int) error {
+// Native choices and custom answers arrive without waiting for the running turn.
+func (lc *liveCodex) caseAsyncBusy(_ int) error       { return lc.caseAsyncBusyAnswer("Pear") }
+func (lc *liveCodex) caseAsyncBusyCustom(_ int) error { return lc.caseAsyncBusyAnswer("Golden kiwi") }
+func (lc *liveCodex) caseAsyncBusyAnswer(choice string) error {
 	prompt := "Use request_user_input_async to ask me which fruit to use (options Apple, Pear, Plum). " +
 		"Then immediately run sleep 30 as a shell command with a 30 second yield. Wait for it to finish and end the turn."
 	if err := lc.type_(prompt); err != nil {
@@ -443,24 +446,23 @@ func (lc *liveCodex) caseAsyncBusy(_ int) error {
 	}
 	off := lc.size()
 	began := time.Now()
-	if err := lc.n.codexAnswerAtMode(bg, lc.id, c.ix.ID, c.ix.CreatedAt, answer(c, "Pear"), true); code(err) != proto.CodexAnswerBusy {
-		return fmt.Errorf("busy answer: %v (%s)", err, code(err))
-	}
-	lc.t.Logf("LIVE busy question refused before typing in %s", time.Since(began))
-	if err := lc.idle(90 * time.Second); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(bg, 45*time.Second)
+	lc.t.Logf("native preflight screen:\n%s", lc.plain())
+	ctx, cancel := context.WithTimeout(bg, 12*time.Second)
 	defer cancel()
-	began = time.Now()
-	if err := lc.n.codexAnswerAtMode(ctx, lc.id, c.ix.ID, c.ix.CreatedAt, answer(c, "Pear"), true); err != nil {
-		return fmt.Errorf("idle answer: %w", err)
+	if err := lc.n.codexAnswerAtDelivery(ctx, lc.id, c.ix.ID, c.ix.CreatedAt, answer(c, choice), true, true); err != nil {
+		return fmt.Errorf("busy native answer: %w; screen:\n%s", err, lc.plain())
 	}
-	lc.t.Logf("LIVE idle answer confirmed in %s", time.Since(began))
-	if err := lc.rolloutAfter(off, time.Second, "send_user_message_question_reply", "Pear", c.ask.CallID); err != nil {
+	lc.t.Logf("LIVE busy native answer confirmed in %s; screen:\n%s", time.Since(began), lc.plain())
+	if !codexWorking(lc.plain()) {
+		return fmt.Errorf("turn ended before native receipt")
+	}
+	if err := lc.rolloutAfter(off, time.Second, "send_user_message_question_reply", choice, c.ask.CallID); err != nil {
 		return err
 	}
-	return lc.noCards(5 * time.Second)
+	if err := lc.noCards(5 * time.Second); err != nil {
+		return err
+	}
+	return lc.idle(90 * time.Second)
 }
 
 func (lc *liveCodex) caseAsyncDraft(n int) error {

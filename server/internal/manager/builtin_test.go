@@ -67,6 +67,7 @@ func builtinJoins() http.Handler {
 // keys as they were, 0600. Another manager's code, a hub that still starts the built-in manager, a refusal from far
 // away: configuration errors, nothing written.
 func TestJoinBuiltin(t *testing.T) {
+	assumeManagerDatabaseCompatible(t)
 	home := isolate(t)
 	data := filepath.Join(home, ".persona")
 	srv := builtinHub(t)
@@ -181,7 +182,7 @@ func TestRunBuiltinOneAtATime(t *testing.T) {
 	if err := os.MkdirAll(managerconf.DefaultDir(data), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := lockFile(filepath.Join(managerconf.DefaultDir(data), builtinLock)); err != nil {
+	if err := lockFile(managerconf.BuiltinServiceLock(data)); err != nil {
 		t.Fatal(err)
 	}
 	err := RunBuiltin(context.Background(), update.Build{}, &strings.Builder{})

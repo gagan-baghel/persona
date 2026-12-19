@@ -7,10 +7,12 @@ const source = (path: string) => readFileSync(new URL(path, import.meta.url), "u
 
 describe("sidebar layers", () => {
   it("keeps the sidebar rows column isolated and renders the usage popover as a fixed high-z overlay", () => {
-    const rows = source("./Sidebar.tsx").match(/<div ref=\{nav\} data-sidebar-rows[^\n]*?className="([^"]*)"/);
+    const rows = source("./shell/navigation/Sidebar.tsx").match(/<div ref=\{nav\} data-sidebar-rows[^\n]*?className="([^"]*)"/);
     expect(rows?.[1].split(/\s+/)).toContain("isolate");
     const popover = source("./UsagePopover.tsx");
     expect(popover).toMatch(/role="dialog"[\s\S]*?className="[^"]*\bfixed\b[^"]*\bz-50\b/);
-    expect(popover).toContain("createPortal(dialog, document.body)");
+    // Pin the portal contract (the popover tree is portaled into document.body), not the local variable name:
+    // #23726 renamed the portal tree binding from `dialog` to `tree` and this exact-string pin went red on main.
+    expect(popover).toMatch(/createPortal\(\s*[A-Za-z_$][\w$]*\s*,\s*document\.body\s*\)/);
   });
 });

@@ -82,6 +82,11 @@ async function click(el: HTMLElement | null | undefined) {
   expect(el).toBeTruthy();
   await act(async () => { el!.click(); });
 }
+/** Filters and View are folds whose controls mount when they open. */
+const openPanel = async (key: string) => {
+  const header = [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].find((el) => el.textContent === read(key))!;
+  if (header.getAttribute("aria-expanded") === "false") await act(async () => { header.click(); });
+};
 const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((el) => el.textContent === label);
 const choose = (field: string, index = 0) =>
   [...[...host.querySelectorAll("fieldset")].find((f) => f.querySelector("legend")?.textContent === read(field))!.querySelectorAll("input")][index];
@@ -122,8 +127,9 @@ describe("WorkSessionBrowser", () => {
 
   it("keeps filter ORs and ANDs in the Hub query, shows no matches and can reset", async () => {
     await act(async () => root.render(<WorkSessionBrowser />));
-    const details = host.querySelector("details")!;
-    await act(async () => { details.open = true; details.dispatchEvent(new Event("toggle")); });
+    const filters = [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].find((b) => b.textContent === read("filters"))!;
+    await act(async () => { filters.click(); });
+    expect(filters.getAttribute("aria-expanded")).toBe("true");
     await click(choose("device"));
     await click(choose("device", 1));
     await click(choose("project"));
@@ -151,6 +157,7 @@ describe("WorkSessionBrowser", () => {
 
   it("builds distinct ordered groups from server IDs and restores the view after remounting", async () => {
     await act(async () => root.render(<WorkSessionBrowser />));
+    await openPanel("view");
     const selects = () => [...host.querySelectorAll("select")];
     await change(selects()[0], "project");
     expect(selects()[1].querySelector<HTMLOptionElement>("option[value=project]")?.disabled).toBe(true);
@@ -164,6 +171,7 @@ describe("WorkSessionBrowser", () => {
     expect(currentPage().get("group_by")).toBe("project,harness");
     expect(currentPage().get("sort")).toBe("created");
     expect(currentPage().get("direction")).toBe("asc");
+    await openPanel("view");
     await change(selects()[2], "device");
     await click(host.querySelector<HTMLElement>(`[aria-label="${t("work-session-browser.move_up", { name: read("device") })}"]`));
     expect(currentPage().get("group_by")).toBe("project,device,harness");

@@ -54,18 +54,10 @@ struct LauncherBlockedHelp: View {
                     }
                     if let detail = block.detail {
                         VStack(alignment: .leading, spacing: Theme.Space.s) {
-                            // A toggle like ReadinessCard's, not a DisclosureGroup: its chevron ignores the tint and
-                            // reads as a heavy navigation link next to a gray label.
-                            Button {
+                            // The launcher's raw error is the Original (3.10.1 `.raw`, as ReadinessCard's, #23900).
+                            DisclosureButton(kind: .raw, open: showDetail, identifier: "launcherHelp.details") {
                                 withAnimation(Theme.Motion.state) { showDetail.toggle() }
-                            } label: {
-                                Label("Details [Readiness Card 979a33]", systemImage: showDetail ? Theme.Icon.collapse : Theme.Icon.expand)
-                                    .font(Theme.Font.secondaryStrong).lineLimit(1)
                             }
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(.secondary)
-                            .accessibilityValue(showDetail ? Text("Expanded") : Text("Collapsed [Readiness Card ee6046]"))
-                            .accessibilityIdentifier("launcherHelp.details")
                             if showDetail {
                                 Text(detail).font(Theme.Font.code).lineHeight(.code).foregroundStyle(.secondary).textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)

@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { ApiError, credentialOwner, enc, errorText, isTransient } from "../../lib/api";
-import { sendRouted } from "../../lib/feed";
+import { reconcileTodoAnswerRow } from "../../lib/accept-brief";
+import { answerTaken, recordedRefusal } from "../../lib/answer-taken";
+import { preloadRoutedAnswer, sendRoutedAnswer } from "../../lib/feed";
 import { useComposition } from "../../lib/ime";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
 import { apiOp } from "../../lib/ops";
@@ -75,6 +77,13 @@ export function decisionReplyTarget(
   return undefined;
 }
 
+/** What the reply says of an answer the hub took (#25289): on its way while recorded and not yet with the Agent, recorded
+ *  for the supervisor when no Agent could take it, else recorded as the Agent's. */
+function answerReceipt(taken: "accepted" | "recorded" | "pending"): string {
+  if (taken === "pending") return t("assistant-brief.recorded_pending_delivery");
+  return t(taken === "recorded" ? "assistant-brief.recorded_not_delivered" : "assistant-decisionrow.answer_recorded");
+}
+
 /** The inline custom-instruction composer shared by a decision row and the to-do's own card. */
 export function DecisionReply({
   id,
@@ -88,6 +97,8 @@ export function DecisionReply({
   onActiveChange,
   onFocus,
   onAnswered,
+  autoFocus = false,
+  onClose,
 }: {
   id: string;
   todo: ReplyTodo;
@@ -100,6 +111,10 @@ export function DecisionReply({
   onActiveChange?: (active: boolean) => void;
   onFocus?: () => void;
   onAnswered?: () => void;
+  /** Opened on request (#23364): the field takes the focus as it appears. */
+  autoFocus?: boolean;
+  /** Escape on an empty field puts it away again; absent where the field is always there. */
+  onClose?: () => void;
 }) {
   const ime = useComposition();
   const fieldRef = useRef<HTMLTextAreaElement>(null);
@@ -141,6 +156,10 @@ export function DecisionReply({
   }, [onBusyChange, onUncertainChange, onActiveChange, onAnswered]);
 
   useLayoutEffect(() => {
+    if (autoFocus) fieldRef.current?.focus();
+  }, [autoFocus]);
+
+  useLayoutEffect(() => {
     activeEpoch.current = scope.epoch;
     return () => {
       activeEpoch.current = 0;
@@ -161,6 +180,11 @@ export function DecisionReply({
     onActiveChangeRef.current?.(active);
   }, [active]);
   useLayoutEffect(() => () => onActiveChangeRef.current?.(false), []);
+
+  const routed = "conversation" in target;
+  useEffect(() => {
+    if (routed) void preloadRoutedAnswer();
+  }, [routed]);
 
   // Keep the focused input inside the scroll viewport after releasing sticky positioning.
   useEffect(() => {
@@ -224,22 +248,26 @@ export function DecisionReply({
         if (!isCurrent()) return;
         settled = true;
         if (ownedLock.current?.seq === runSeq) ownedLock.current.settled = true;
-        setReceipt(t(result.delivered === "none" ? "assistant-brief.recorded_not_delivered" : "assistant-decisionrow.answer_recorded"));
+        setReceipt(answerReceipt(answerTaken(result.delivered)));
         onAnsweredRef.current?.();
         void refreshTodos();
       } else {
-        await sendRouted(target.conversation, text, { todoId: todo.id, askedAt: ask.asked_at, manager: todo.manager });
+        const delivered = await sendRoutedAnswer(target.conversation, text, { todoId: todo.id, askedAt: ask.asked_at, manager: todo.manager });
         if (!isCurrent()) return;
         settled = true;
         if (ownedLock.current?.seq === runSeq) ownedLock.current.settled = true;
-        setReceipt(t("assistant-decisionrow.answer_recorded"));
+        setReceipt(answerReceipt(answerTaken(delivered)));
         onAnsweredRef.current?.();
       }
     } catch (e) {
       if (!isCurrent()) return;
-      if (e instanceof ApiError && e.code === "ask_stale") {
+      if (recordedRefusal(e)) { // kept, refused before anything was typed: not a failed answer; sending again resends it
+        setError(t("assistant-brief.recorded_refused"));
+      } else if (e instanceof ApiError && (e.code === "ask_stale" || e.status === 409 && (!e.code || e.code === "conflict"))) {
         settled = true;
         if (ownedLock.current?.seq === runSeq) ownedLock.current.settled = true;
+        const row = e.body?.todo as Todo | undefined;
+        if (row) reconcileTodoAnswerRow(row, todo.id, todo.manager);
         setReceipt(t("assistant-brief.handled"));
         onAnsweredRef.current?.();
         void refreshTodos();
@@ -313,6 +341,8 @@ export function DecisionReply({
               e.stopPropagation();
               e.nativeEvent.stopPropagation();
               e.currentTarget.blur();
+              // nothing typed: the field goes away again, as it was opened on request (#23364)
+              if (!draft && onClose) onClose();
               return;
             }
             if (e.key === "Enter" && ((!e.shiftKey && !e.altKey) || e.metaKey || e.ctrlKey)) {
@@ -324,7 +354,7 @@ export function DecisionReply({
         />
         <Button
           tone={text ? "primary" : "secondary"}
-          className="touch-hit shrink-0"
+          className="touch-hit shrink-0 max-sm:min-h-11 @max-md/decision:min-h-11"
           busy={busy}
           disabled={!text || disabled || uncertain}
           type="submit"

@@ -1,0 +1,51 @@
+# The conversation attention's component mappings (internal/assistant/convattention, #7891): the main conversation's
+# silent-round unread cache (persona_settings assistant.conversation_attention.v2), the bounded scan of its tail that
+# classifies a finished revision off the node's read loop, and the main row's decoration from the cached verdict.
+# Replay it from server/ on the commit before the move, after the preparation commit (put the root's side in
+# convattention_wire.go, ask whether the assistant has its own device layer through nodeLayer, and take the row
+# decoration no production code calls, decorateMainConversationAttention and the two functions under it, out of
+# conversation_attention.go into conversation_attention_test.go):
+#   go run ./scripts/assistant_extract -set conversation_attention.go -state convAttention \
+#     -field zzconvattention -to internal/assistant/convattention \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/convattention.map rewrite
+# Without -tests: the root's tests are hand edits (below), so the rewrite exports only what production code uses.
+# Then the hand edits, which the move's commit lists: s.zzconvattention.X becomes s.conversationAttention().X
+# (convattention_wire.go makes the component on first use, in the Service's own convAttention field, whose type becomes
+# the atomic pointer convAttentionComponentRef, so the move adds no field and service.go changes that one line); the
+# generated zzconvattention_wire.go folds into convattention_wire.go, whose adapter answers SettingsMainRoute itself
+# (the preparation's root method settingsMainRoute goes) and embeds platform.SessionLookup; convattention/host.go (the
+# package doc, the layer, the Host over platform.Base and platform.SessionLookup, Component and New); the doc comments
+# of the exported names (ScanPages, MainRoute with its named results, Refresh, Candidate, Apply), and the comments that
+# named a moved name; convattention/hooks.go (what the root's tests that run the scan through the whole Service read: a
+# revision's cached verdict and its type); supervise_owner_result.go (#19908's lane) comes back from the commit before
+# the move and reads the root's one-line forwarder conversationAttentionScan; the tests that need no Service move into
+# the component on the platform's fake base (conversation_attention_test.go whole, with the row decoration as a method
+# of the tests; the scan tests of conversation_attention_scope_test.go; fleet_states_test.go's
+# TestMainCardAfterSilentRound; the compaction check of conversation_attention_readloop_test.go's decoration); the
+# root's tests that stay read the verdict through the hooks and look for the scan's frame under its new name
+# (convattention.(*Component).runConversationAttention).
+#
+# What stays in the root, and why: convattention_wire.go (the accessor, the Host, the forwarder), the fan-out of
+# conversation_fanout.go (it reaches the relay book's types), and the tests that run the scan through the whole
+# Service's session lists (conversation_attention_readloop_test.go, conversation_attention_scope_test.go's
+# TestMainConversationAttentionPrecomputedOnSessionList) on the hooks, and conversation_attention_scope_test.go's
+# TestMainConversationWaitingCountAndExactItems, which counts the main row's waiting cards through the root's
+# inventory decoration and the fleet's interactions.
+
+# The main conversation's row as its node lists it: platform.SessionLookup, which the Host embeds beside platform.Base.
+base nodeSession NodeSession
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host nodeLayer NodeLayer
+host publishSessions PublishSessions
+host settingsMainRoute SettingsMainRoute
+
+# A finished turn the app has seen (fleet.go forwards fleetstate.SeenFinishedTurn).
+ident seenFinishedTurn fleetstate.SeenFinishedTurn github.com/nwverse/persona/server/internal/assistant/fleetstate
+
+# The exported names of what the rest of the package uses.
+export applyMainConversationAttention Apply
+export conversationAttentionScan ScanPages
+export mainConversationAttentionCandidate Candidate
+export mainConversationRoute MainRoute
+export refreshMainConversationAttention Refresh

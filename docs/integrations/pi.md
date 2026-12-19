@@ -147,6 +147,7 @@ Persona's own health check runs `pi -p … --no-session` in an empty temporary d
 - **seq** is the entry's position in the session file (starting at 1). pi is append-only, so it is stable and increasing.
 - **Branches**: pi sessions are trees (“Edit from here” creates a branch). A page contains only entries on the current branch; `history` = session ID + the entry where the branch leaves file order.
   It stays unchanged for appends, changes when switching branches, and makes the app refetch the whole page rather than stitch two branches together.
+- **Session history (`caps.history`, #24036)**: the host implements `listHistory` over pi's full on-disk `SessionManager.listAll()` catalog (not the live list's 7-day / 80-session window), merged with the current process's live sessions. Windowing, ordering and cursors use the shared `rt.history` helper; each row keeps the session file's real mtime as `updated_at`. The extension host and the pi-web companion both advertise the cap.
 - Sending: while the session waits in `ask_user`, the message is the answer to the question. Otherwise, while the session is running, `pi.sendUserMessage(…, {deliverAs: "steer"})` inserts it into the current turn, read after the step under way, and the send answers `queued` (the manager says "queued", not "sent"); when idle, it starts a new turn.
 - Interrupt: inside pi-web through pi-web's own Stop (`POST /api/agent/<id> {type: "abort"}`: it also cancels the dialogs extensions have open and takes back what was queued for the turn), elsewhere `ctx.abort()`; `ask_user` gives up on the turn's abort signal. The interrupt then waits up to 10 seconds for `agent_settled` and answers `settled`, or fails with `interrupt_timeout` (#8097). Rename uses `pi.setSessionName`.
   A given `client_msg_id` is sent only once.
@@ -166,9 +167,9 @@ usage, cache warming's `usage` entries and the compaction and branch summaries' 
 
 ## Validation
 
-- `cd integrations/pi && npm test`: mapping, lists, pagination, sending (steer, images), interrupting, renaming, push continuity and branches, the companion's disk listing and pi-web APIs,
+- `cd integrations/pi && npm test`: mapping, lists, pagination, sending (steer, images), interrupting, renaming, push continuity and branches, live model catalogs and session model/thinking changes, scoped-model priority, unsupported effort and permission refusals, busy mode changes, the pi-web default-only catalog, the companion's disk listing and pi-web APIs,
   approval (phone / local dialog / block if nobody answers), `ask_user`, pane reporting in herdr, recording the host, `resume_argv`, and “herdr sessions are not handed to pi-web.”
-- node: `server/internal/node/pi_test.go` (fake herdr): one herdr session row, call routing, recognizing sessions from the extension's pane, missing extensions, resuming in herdr, and rejecting when herdr is absent.
+- node: `server/internal/node/pi_test.go` (fake herdr and runtime): one herdr session row, call routing, recognizing sessions from the extension's pane, missing extensions, resuming in herdr, rejecting when herdr is absent, and serving pi models without taking over shell starts.
 - End-to-end (`DSH_CHECKOUT` is used only for its fake model service):
   - All three use the SDK's common acceptance tests (`runtime-sdk/testing/conformance.mjs`: text turns, approval, denial with a reason, questions, token-by-token output, interrupting, continuous pushes).
   - `node integrations/pi/e2e/herdr.mjs`: pi TUI in real herdr (a separate named session, configuration in a temporary directory, herdr pi integration installed), real `personad node`, and the companion:
@@ -190,11 +191,20 @@ user message text; closing the execution session revokes its hooks. Tools verify
 the actual session context on every call.
 
 The pi-web launcher advertises one default model row. Choosing it sends no model
-or effort override: this adapter keeps the model selected inside pi. It refuses
-unsupported explicit model/effort choices and permission modes before releasing
-input; it supports default approvals and bypassPermissions. No permission upgrade
-is inferred during a logical conversation switch. Unit contracts use fake pi
-extension APIs and a fake web backend, without a provider call.
+or effort override, so pi keeps the model selected inside the new session. A live
+pi session can change models and thinking levels from Persona; the catalog comes
+from the session's scoped models when available, and otherwise from pi's model
+registry. Thinking levels are Persona's low, medium, high, xhigh and max; the
+last two appear only when that model explicitly supports them. A terminal pi can
+provide the live catalog for the `pi` launcher, while new starts still follow the
+terminal's shell path.
+
+Permission mode `default` leaves pi's own approval behavior in place. The existing
+pi-web Assistant path also accepts `bypassPermissions` for Assistant sessions.
+Other permission modes, including `plan`, are unsupported for pi sessions. No
+permission upgrade is inferred during a logical conversation switch. Unit
+contracts use fake pi extension APIs and a fake web backend, without a provider
+call.
 
 Native shell actions still obey Persona command gates in bypassPermissions. The
 adapter reads current tool rules for the actual session, rejects matching shell

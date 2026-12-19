@@ -97,8 +97,9 @@ func TestStopAnOutsideClaudeThroughItsInbox(t *testing.T) {
 	if _, err := request(t, n, "session.interrupt", map[string]any{"session_id": sidA}); err != nil {
 		t.Fatalf("interrupt: %v", err)
 	}
-	if pr, content := inboxPriority(t, inbox, 0); pr != "now" || !strings.Contains(content, prompts.PeerStop()) ||
-		!strings.HasPrefix(content, `<cross-session-message from-name="Persona">`) {
+	// Not the owner's Stop (a manager's session.interrupt): it says Persona asked, never that the user pressed it (#25790).
+	if pr, content := inboxPriority(t, inbox, 0); pr != "now" || !strings.Contains(content, prompts.PeerRelayStop()) ||
+		strings.Contains(content, prompts.PeerStop()) || !strings.HasPrefix(content, `<cross-session-message from-name="Persona">`) {
 		t.Fatalf("stop went at %q: %q", pr, content)
 	}
 	for _, c := range f.trace() {

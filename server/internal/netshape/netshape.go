@@ -1,16 +1,9 @@
-// Package netshape is an in-process connection shaped like a slow link, for tests and debug tools: what a real
-// network does to a protocol (head-of-line blocking, round trips, back-pressure) without root or the system's traffic
-// control.
-//
-// Each direction is a bottleneck: writes go into a queue of at most Config.Queue bytes and wait while it is full, the
-// way a TCP sender waits on its buffer; bytes leave the queue one after another at Config.Rate; each can be read
-// Config.Delay after it left. The receiving end holds at most Config.Queue bytes that have arrived and not been read:
-// past that the bottleneck stops sending, so a reader that stops reading stops the writer too. Order is kept and
-// nothing is lost. A design like internal/modules/screen-share/vncbench's shaped transport, around no real connection.
+// Package netshape simulates a rate-limited, delayed, backpressured link in memory.
 package netshape
 
 import (
 	"io"
+	"math"
 	"net"
 	"os"
 	"sync"
@@ -31,27 +24,45 @@ const DefaultQueue = 64 << 10
 // tick is about how long a piece the bottleneck sends at a time takes at its rate: timers in pieces, not per byte.
 const tick = 4 * time.Millisecond
 
-// maxFlight bounds the bytes on the way at Rate 0, where nothing else does while Delay holds them back.
+// maxFlight bounds unpaced traffic and is the minimum window for a paced link.
 const maxFlight = 16 << 20
 
-// Pipe is a connection whose end a's writes reach end b shaped by ab, and b's reach a shaped by ba. Each direction
-// runs one goroutine: closing both ends stops both, and each Close returns once its incoming direction has stopped.
-// Deadlines work as net.Conn's do; the addresses are placeholders.
+// Pipe connects two independently shaped directions and releases their pumps on close.
 func Pipe(ab, ba Config) (a, b net.Conn) {
-	toB, toA := newLink(ab), newLink(ba)
+	toB, toA := newLink(ab, flightWindow(ab)), newLink(ba, flightWindow(ba))
 	return &conn{in: toA, out: toB, local: "a", remote: "b"}, &conn{in: toB, out: toA, local: "b", remote: "a"}
+}
+
+func flightWindow(cfg Config) int {
+	if !(cfg.Rate > 0) || math.IsInf(cfg.Rate, 1) {
+		return maxFlight
+	}
+	// Allow one bandwidth-delay product, a piece being serialized and the receiver's queue.
+	queue := cfg.Queue
+	if queue <= 0 {
+		queue = DefaultQueue
+	}
+	window := math.Ceil(cfg.Rate*(max(0, cfg.Delay).Seconds()+tick.Seconds())) + float64(queue)
+	if window >= float64(math.MaxInt) {
+		return math.MaxInt
+	}
+	return max(maxFlight, int(window))
 }
 
 // link is one direction: its writing end's queue at the bottleneck, and what left it on the way to the reading end.
 type link struct {
-	cfg Config
-	wmu sync.Mutex // one Write at a time, so that concurrent writes do not interleave
+	cfg         Config
+	flightLimit int
+	wmu         sync.Mutex // one Write at a time, so that concurrent writes do not interleave
 
 	mu      sync.Mutex
-	changed chan struct{} // closed and replaced whenever what follows changes (signal)
+	cond    sync.Cond
 	queue   []byte        // waiting at the bottleneck
 	transit []segment     // left it, in order, each readable from its time
-	flight  int           // bytes in transit
+	flight  int           // emitted bytes, including those admitted to the receiver
+	ready   int           // admitted, unread receiver bytes (at most Queue)
+	pending int           // first transit segment still awaiting admission
+	readOff int           // bytes consumed from the first segment
 	free    time.Time     // when the bottleneck has sent the last piece it took
 	wclosed bool          // the writing end closed: the reader gets io.EOF once everything has arrived
 	rclosed bool          // the reading end closed: what was on its way is dropped, and writes fail
@@ -61,44 +72,64 @@ type link struct {
 }
 
 type segment struct {
-	b  []byte
-	at time.Time // when it has arrived
+	b        []byte
+	at       time.Time // end of propagation, earliest receiver admission
+	admitted int       // prefix that has entered the receive queue
 }
 
-func newLink(cfg Config) *link {
+func newLink(cfg Config, flightLimit int) *link {
 	if cfg.Queue <= 0 {
 		cfg.Queue = DefaultQueue
 	}
-	l := &link{cfg: cfg, changed: make(chan struct{}), pumped: make(chan struct{})}
+	if !(cfg.Rate > 0) || math.IsInf(cfg.Rate, 1) {
+		cfg.Rate = 0
+	}
+	cfg.Delay = max(0, cfg.Delay)
+	l := &link{cfg: cfg, flightLimit: flightLimit, pumped: make(chan struct{})}
+	l.cond.L = &l.mu
 	go l.pump()
 	return l
 }
 
-// signal wakes whoever waits on l. l.mu is held.
-func (l *link) signal() {
-	close(l.changed)
-	l.changed = make(chan struct{})
+func pacedChunkSize(rate float64) int {
+	n := rate * tick.Seconds()
+	if !(n >= 1) {
+		return 1
+	}
+	if n >= float64(math.MaxInt) {
+		return math.MaxInt
+	}
+	return int(n)
 }
 
-// wait lets go of l.mu until l changes or until passes (zero: no limit), then takes it again.
+func pacedDuration(bytes int, rate float64) time.Duration {
+	ns := float64(bytes) / rate * float64(time.Second)
+	if !(ns > 0) {
+		return 0
+	}
+	const maxDur = float64(math.MaxInt64 / 2)
+	if ns >= maxDur {
+		return time.Duration(math.MaxInt64 / 2)
+	}
+	return time.Duration(ns)
+}
+
+// wait releases l.mu until a state change or a deadline. The timer takes the
+// same lock so its broadcast cannot race ahead of Wait releasing it.
 func (l *link) wait(until time.Time) {
-	ch := l.changed
-	l.mu.Unlock()
-	defer l.mu.Lock()
-	if until.IsZero() {
-		<-ch
-		return
+	if !until.IsZero() {
+		d := time.Until(until)
+		if d <= 0 {
+			return
+		}
+		timer := time.AfterFunc(d, func() {
+			l.mu.Lock()
+			l.cond.Broadcast()
+			l.mu.Unlock()
+		})
+		defer timer.Stop()
 	}
-	d := time.Until(until)
-	if d <= 0 {
-		return
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ch:
-	case <-t.C:
-	}
+	l.cond.Wait()
 }
 
 // earliest is the earlier of two times, a zero one being none.
@@ -109,39 +140,40 @@ func earliest(a, b time.Time) time.Time {
 	return a
 }
 
-// arrived is how many bytes have arrived by now and are not read yet. l.mu is held.
-func (l *link) arrived(now time.Time) int {
-	n := 0
-	for _, s := range l.transit {
+// admit advances the receiver cursor through due bytes up to the queue limit.
+func (l *link) admit(now time.Time) {
+	for l.ready < l.cfg.Queue && l.pending < len(l.transit) {
+		s := &l.transit[l.pending]
 		if s.at.After(now) {
 			break
 		}
-		n += len(s.b)
+		n := min(l.cfg.Queue-l.ready, len(s.b)-s.admitted)
+		s.admitted += n
+		l.ready += n
+		if s.admitted == len(s.b) {
+			l.pending++
+		}
 	}
-	return n
 }
 
-// full: the reader holds all it may, or at Rate 0 maxFlight bytes are on the way. l.mu is held.
-func (l *link) full(now time.Time) bool {
-	return l.arrived(now) >= l.cfg.Queue || l.cfg.Rate <= 0 && l.flight >= maxFlight
-}
-
-// pump moves the queue through the bottleneck, a piece at a time, until the writing end has closed and the queue is
-// empty or the reading end has closed.
+// pump serializes the send queue at the configured rate until close.
 func (l *link) pump() {
 	defer close(l.pumped)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	idle := true // nothing sent yet
 	for {
-		for !l.rclosed && (len(l.queue) == 0 && !l.wclosed || len(l.queue) > 0 && l.full(time.Now())) {
-			l.wait(time.Time{}) // nothing to send, or the reader holds all it may
-			idle = true
-		}
-		if l.rclosed || len(l.queue) == 0 {
+		if l.rclosed || len(l.queue) == 0 && l.wclosed {
 			return
 		}
 		now := time.Now()
+		l.admit(now)
+		room := min(l.cfg.Queue-l.ready, l.flightLimit-l.flight)
+		if len(l.queue) == 0 || room == 0 {
+			l.wait(time.Time{})
+			idle = true
+			continue
+		}
 		if l.cfg.Rate <= 0 || idle && l.free.Before(now) {
 			l.free = now // nothing to wait for, or the link was idle: the next piece starts now
 		}
@@ -150,25 +182,25 @@ func (l *link) pump() {
 			l.wait(l.free) // still sending the last piece
 			continue
 		}
-		// Busy since the last piece: this one starts when that one ended, even if the timer woke late, so lateness
-		// never adds up to a lower rate.
-		k := len(l.queue)
+		// Use the prior completion time so late timer wakes do not lower the configured rate.
+		k := min(len(l.queue), room)
 		if l.cfg.Rate > 0 {
-			k = min(k, max(1, int(l.cfg.Rate*tick.Seconds())))
+			k = min(k, pacedChunkSize(l.cfg.Rate))
+			l.free = l.free.Add(pacedDuration(k, l.cfg.Rate))
 		}
-		piece := append([]byte(nil), l.queue[:k]...)
-		if k == len(l.queue) {
-			l.queue = l.queue[:0]
-		} else {
-			l.queue = l.queue[k:]
-		}
-		if l.cfg.Rate > 0 {
-			l.free = l.free.Add(time.Duration(float64(k) / l.cfg.Rate * float64(time.Second)))
-		}
-		l.transit = append(l.transit, segment{b: piece, at: l.free.Add(l.cfg.Delay)})
-		l.flight += k
-		l.signal()
+		l.emit(k, l.free.Add(l.cfg.Delay))
+		l.cond.Broadcast()
 	}
+}
+
+// Transfer disjoint, owned storage. Subsequent appends cannot overwrite an emitted byte.
+func (l *link) emit(n int, at time.Time) {
+	l.transit = append(l.transit, segment{b: l.queue[:n:n], at: at})
+	l.queue = l.queue[n:]
+	if cap(l.queue) == 0 {
+		l.queue = nil
+	}
+	l.flight += n
 }
 
 func (l *link) write(b []byte) (int, error) {
@@ -191,8 +223,12 @@ func (l *link) write(b []byte) (int, error) {
 		if room := l.cfg.Queue - len(l.queue); room > 0 {
 			k := min(room, len(b)-n)
 			l.queue = append(l.queue, b[n:n+k]...)
+			if l.cfg.Rate == 0 && l.cfg.Delay == 0 && l.flight == 0 {
+				// An idle, unpaced link delivers immediately without a pump handoff.
+				l.emit(min(len(l.queue), l.flightLimit), time.Time{})
+			}
 			n += k
-			l.signal()
+			l.cond.Broadcast()
 			if n == len(b) {
 				return n, nil
 			}
@@ -215,19 +251,30 @@ func (l *link) read(b []byte) (int, error) {
 		case len(b) == 0:
 			return 0, nil
 		}
-		n := 0
-		for n < len(b) && len(l.transit) > 0 && !l.transit[0].at.After(now) {
-			s := &l.transit[0]
-			c := copy(b[n:], s.b)
-			n += c
-			l.flight -= c
-			if s.b = s.b[c:]; len(s.b) == 0 {
-				l.transit[0] = segment{}
-				l.transit = l.transit[1:]
+		l.admit(now)
+		if n := min(len(b), l.ready); n > 0 {
+			for off := 0; off < n; {
+				s := &l.transit[0]
+				c := copy(b[off:n], s.b[l.readOff:])
+				off += c
+				l.readOff += c
+				if l.readOff == len(s.b) {
+					if len(l.queue) == 0 && cap(l.queue) < cap(s.b) && cap(s.b) <= DefaultQueue {
+						l.queue = s.b[:0]
+					}
+					*s = segment{}
+					if len(l.transit) == 1 {
+						l.transit = l.transit[:0]
+					} else {
+						l.transit = l.transit[1:]
+					}
+					l.readOff = 0
+					l.pending--
+				}
 			}
-		}
-		if n > 0 {
-			l.signal() // room at the receiver
+			l.ready -= n
+			l.flight -= n
+			l.cond.Broadcast()
 			return n, nil
 		}
 		if len(l.transit) == 0 && len(l.queue) == 0 && l.wclosed {
@@ -245,7 +292,7 @@ func (l *link) read(b []byte) (int, error) {
 func (l *link) closeWriter() {
 	l.mu.Lock()
 	l.wclosed = true
-	l.signal()
+	l.cond.Broadcast()
 	l.mu.Unlock()
 }
 
@@ -253,8 +300,9 @@ func (l *link) closeWriter() {
 func (l *link) closeReader() {
 	l.mu.Lock()
 	l.rclosed = true
-	l.queue, l.transit, l.flight = nil, nil, 0
-	l.signal()
+	l.queue, l.transit = nil, nil
+	l.flight, l.ready, l.pending, l.readOff = 0, 0, 0, 0
+	l.cond.Broadcast()
 	l.mu.Unlock()
 	<-l.pumped
 }
@@ -268,8 +316,13 @@ type conn struct {
 func (c *conn) Read(b []byte) (int, error)  { return c.in.read(b) }
 func (c *conn) Write(b []byte) (int, error) { return c.out.write(b) }
 
-// Close ends both directions at this end: the other end reads what was written here before io.EOF, and its writes
-// fail. A second Close answers net.ErrClosed.
+// CloseWrite lets the peer read queued bytes through EOF while the reverse direction stays open.
+func (c *conn) CloseWrite() error {
+	c.out.closeWriter()
+	return nil
+}
+
+// Close drains outbound bytes, drops incoming bytes and returns net.ErrClosed on repeat.
 func (c *conn) Close() error {
 	if !c.closed.CompareAndSwap(false, true) {
 		return net.ErrClosed
@@ -287,21 +340,16 @@ func (c *conn) SetDeadline(t time.Time) error {
 	return c.SetWriteDeadline(t)
 }
 
-func (c *conn) SetReadDeadline(t time.Time) error {
-	c.in.mu.Lock()
-	c.in.rdl = t
-	c.in.signal()
-	c.in.mu.Unlock()
+func (l *link) setDeadline(deadline *time.Time, t time.Time) error {
+	l.mu.Lock()
+	*deadline = t
+	l.cond.Broadcast()
+	l.mu.Unlock()
 	return nil
 }
 
-func (c *conn) SetWriteDeadline(t time.Time) error {
-	c.out.mu.Lock()
-	c.out.wdl = t
-	c.out.signal()
-	c.out.mu.Unlock()
-	return nil
-}
+func (c *conn) SetReadDeadline(t time.Time) error  { return c.in.setDeadline(&c.in.rdl, t) }
+func (c *conn) SetWriteDeadline(t time.Time) error { return c.out.setDeadline(&c.out.wdl, t) }
 
 type addr string
 

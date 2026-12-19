@@ -57,7 +57,7 @@ func TestFullOfUnknownIDLoadsNothing(t *testing.T) {
 			if !errors.Is(err, ErrSourceChanged) {
 				t.Fatalf("Full(%q): %v", id, err)
 			}
-		} else if err == nil || err.Error() != "no item "+id {
+		} else if err == nil || errors.Is(err, ErrSourceChanged) {
 			t.Fatalf("Full(%q): %v", id, err)
 		}
 		if f.base != base || len(f.items) != items {

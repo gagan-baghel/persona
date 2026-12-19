@@ -5,7 +5,7 @@
   "warn_signed_out": "Not signed in ({title}). Sign in from the extension’s details",
   "warn_expired": "Sign-in expired ({title}). Sign in again from the extension’s details",
   "invalid_callback_url": "Invalid loopback callback URL: only http://127.0.0.1:<port>/..., http://localhost:<port>/..., or http://[::1]:<port>/... without credentials or fragments is allowed",
-  "loopback_only": "Hub loopback OAuth is only available when accessing the hub over localhost/127.0.0.1",
+  "loopback_only": "Loopback OAuth on the Persona server is only available when accessing the Persona server over localhost/127.0.0.1",
   "loopback_unsupported": "This extension does not declare loopback OAuth sign-in",
   "loopback_busy": "Too many sign-in sessions are active. Try again shortly",
   "loopback_invalid_prompt": "The extension returned an incomplete loopback OAuth prompt",

@@ -3,8 +3,12 @@ package persona.feature.settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -21,24 +25,35 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.AndroidUriHandler
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.launch
 import persona.core.contracts.api.ExtensionViewItem
+import persona.core.contracts.api.KnowledgeKind
+import persona.core.contracts.api.VisualAnswersDensity
+import persona.core.contracts.generated.ExtensionViewActionKind
 import persona.core.designsystem.GroupPosition
-import persona.core.designsystem.JActionSheet
 import persona.core.designsystem.JAction
+import persona.core.designsystem.JActionSheet
+import persona.core.designsystem.JButton
+import persona.core.designsystem.JButtonKind
+import persona.core.designsystem.JButtonSize
 import persona.core.designsystem.JDialog
+import persona.core.designsystem.JFullScreen
 import persona.core.designsystem.JGroupItem
 import persona.core.designsystem.JIcon
+import persona.core.designsystem.JIconButton
 import persona.core.designsystem.JTextButton
 import persona.core.designsystem.LocalAppFeedback
 import persona.core.designsystem.LocalAssistantCards
+import persona.core.designsystem.LocalAssistantVisualSettings
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
-import persona.core.designsystem.rowPadding
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
+import persona.core.designsystem.rowPadding
 import persona.core.domain.views.AssistantAction
 import persona.core.domain.views.AssistantCard
 import persona.core.domain.views.AssistantCards
@@ -46,10 +61,13 @@ import persona.core.domain.views.AssistantFences
 import persona.core.domain.views.AssistantOpen
 import persona.core.domain.views.AssistantOpenTarget
 import persona.core.domain.views.CardOutcome
+import persona.core.domain.views.StreamingSurface
+import persona.core.domain.views.SurfaceStreamState
+import persona.core.domain.views.ViewExpr
 
 // An assistant's card in its conversation (docs/assistant/assistant-views.md, #2022): the extensions' renderer with the
-// assistant's actions — reply (once per card, with the version the user saw), open in the app, push / pop its pages —
-// its answer from the hub's store, and its fallback whenever it cannot be drawn.
+// assistant's actions — reply (once per card, with the version the user saw), open in the app, push / pop its pages,
+// zero-roundtrip local `set` (UI v14) — its answer from the hub's store, and its fallback whenever it cannot be drawn.
 
 /** A ```persona-view block of a reply under its key: the card when it is a whole one, else its words. */
 @Composable
@@ -69,7 +87,7 @@ internal fun AssistantBlock(key: String, raw: String, complete: Boolean, modifie
 /**
  * A reply's card block in a picture (Share as a picture, #7261): a ```persona-view as [AssistantBlock] draws it, outside
  * any conversation so nothing on it answers, its replies drawn as they look; one with an HTML page, which only runs live,
- * is its fallback. A ```persona-card is drawn as always, or its placeholder: never its JSON.
+ * is its fallback. UI v14 native primitives draw directly at their initial model snapshot.
  */
 @Composable
 internal fun AssistantPictureBlock(language: String, raw: String, complete: Boolean, index: Int, modifier: Modifier = Modifier) {
@@ -92,22 +110,54 @@ internal fun AssistantPictureBlock(language: String, raw: String, complete: Bool
     }
 }
 
-/** A live card of the conversation (a feed `view` item): the hub's latest version of it, redrawn in place. */
+/** A live card of the conversation (a feed `view` item or an active stream protocol 2 surface): redrawn in place. */
 @Composable
 internal fun AssistantLiveCard(id: String, modifier: Modifier = Modifier) {
     val host = LocalAssistantCards.current ?: return
     val all by host.store.state.collectAsState()
-    val live = all[host.conversation]?.views?.get(id) ?: return
-    val card = remember(live.id, live.version) { AssistantCards.parse(live.view) }
-    if (card == null) AssistantFallback(remember(live.view) { AssistantFences.fallback(live.view.toString()) }, modifier)
-    else AssistantViewCard(id, live.version, card, live = true, modifier = modifier)
+    val conv = all[host.conversation] ?: return
+    val live = conv.views[id]
+    if (live != null) {
+        val card = remember(live.id, live.version) { AssistantCards.parse(live.view) }
+        if (card == null) AssistantFallback(remember(live.view) { AssistantFences.fallback(live.view.toString()) }, modifier)
+        else AssistantViewCard(id, live.version, card, live = true, modifier = modifier)
+        return
+    }
+    val surface = conv.surfaces[id] ?: return
+    AssistantStreamingSurface(surface, modifier)
+}
+
+/** Incremental UI v14 stream protocol 2 surface: progressive rendering with persistent actions locked before `surface_commit`. */
+@Composable
+internal fun AssistantStreamingSurface(surface: StreamingSurface, modifier: Modifier = Modifier) {
+    val card = surface.card
+    if (surface.state == SurfaceStreamState.Aborted || card == null) {
+        AssistantFallback(surface.fallback, modifier)
+        return
+    }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+        AssistantViewCard(
+            key = surface.viewKey ?: surface.surfaceId,
+            version = surface.version.coerceAtLeast(1L),
+            card = card,
+            live = surface.registered,
+            streamingReadOnly = surface.readOnly,
+        )
+        if (surface.state == SurfaceStreamState.Streaming) {
+            Text(
+                stringResource(R.string.settings_card_streaming),
+                style = PersonaTheme.type.micro,
+                color = PersonaTheme.palette.ink3,
+            )
+        }
+    }
 }
 
 /** A card's plain words, where it cannot be drawn (still coming in, broken, or one this app refuses). */
 @Composable
 internal fun AssistantFallback(text: String?, modifier: Modifier = Modifier) {
-    JGroupItem(GroupPosition.Single, modifier) {
-        Text(text ?: stringResource(R.string.settings_card_placeholder), Modifier.fillMaxWidth().padding(horizontal = rowPadding, vertical = Tokens.Space.m),
+    JGroupItem(GroupPosition.Single, modifier, separate = true) {
+        Text(text ?: stringResource(R.string.settings_card_placeholder), Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.l, vertical = Tokens.Space.m),
             style = PersonaTheme.type.body, color = PersonaTheme.palette.ink2)
     }
 }
@@ -116,12 +166,126 @@ internal fun AssistantFallback(text: String?, modifier: Modifier = Modifier) {
 private data class Confirming(val item: ExtensionViewItem, val action: AssistantAction, val values: Map<String, String>, val version: Long)
 
 /**
- * The card [key] at [version]. Its page stack and the fields typed in stay while a live card is replaced (a page or a
- * field that is gone goes with it); what the hub recorded is what shows once it is answered.
+ * The card [key] at [version]. Its page stack, local reactive `View.model` edits, and fields typed in stay while a live
+ * card is updated; what the hub recorded is what shows once it is answered.
  */
 @Composable
-internal fun AssistantViewCard(key: String, version: Long, card: AssistantCard, live: Boolean, modifier: Modifier = Modifier,
-    picture: Boolean = false) {
+internal fun AssistantViewCard(
+    key: String,
+    version: Long,
+    card: AssistantCard,
+    live: Boolean,
+    modifier: Modifier = Modifier,
+    picture: Boolean = false,
+    streamingReadOnly: Boolean = false,
+) {
+    val visualSettings = LocalAssistantVisualSettings.current
+    if (!picture && visualSettings.density == VisualAnswersDensity.TextOnly) {
+        AssistantFallback(card.fallback, modifier)
+        return
+    }
+    var compactExpanded by rememberSaveable(key) { mutableStateOf(false) }
+    if (!picture && visualSettings.density == VisualAnswersDensity.Compact && card.hasComplexVisual && !compactExpanded) {
+        CompactVisualCardSummary(
+            title = card.root.title,
+            fallback = card.fallback,
+            onExpand = { compactExpanded = true },
+            modifier = modifier,
+        )
+        return
+    }
+    var fullScreen by rememberSaveable(key) { mutableStateOf(false) }
+    val canFullScreen = !picture && (card.displayMode == "fullscreen" || card.displayMode == "side_panel")
+
+    AssistantViewCardBody(
+        key = key,
+        version = version,
+        card = card,
+        live = live,
+        modifier = modifier,
+        picture = picture,
+        streamingReadOnly = streamingReadOnly,
+        compactCollapsible = !picture && visualSettings.density == VisualAnswersDensity.Compact && card.hasComplexVisual && compactExpanded,
+        onCollapseCompact = { compactExpanded = false },
+        onExpandFullScreen = if (canFullScreen && !fullScreen) ({ fullScreen = true }) else null,
+    )
+
+    if (fullScreen) {
+        JFullScreen(onDismiss = { fullScreen = false }) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = rowPadding, vertical = Tokens.Space.s),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        card.root.title?.takeIf { it.isNotBlank() } ?: stringResource(R.string.settings_card_visual_badge),
+                        Modifier.weight(1f),
+                        style = PersonaTheme.type.headline,
+                        color = PersonaTheme.palette.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    JIconButton(PersonaIcons.close, stringResource(R.string.settings_card_close_fullscreen), { fullScreen = false })
+                }
+                Column(
+                    Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = rowPadding, vertical = Tokens.Space.s),
+                ) {
+                    AssistantViewCardBody(
+                        key = key,
+                        version = version,
+                        card = card,
+                        live = live,
+                        picture = picture,
+                        streamingReadOnly = streamingReadOnly,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactVisualCardSummary(
+    title: String?,
+    fallback: String,
+    onExpand: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = PersonaTheme.palette
+    val type = PersonaTheme.type
+    JGroupItem(GroupPosition.Single, modifier, separate = true) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.l, vertical = Tokens.Space.m),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+        ) {
+            if (!title.isNullOrBlank()) {
+                Text(title, style = type.headline, color = palette.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Text(fallback, style = type.body, color = palette.ink2, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            JButton(
+                stringResource(R.string.settings_card_expand),
+                onExpand,
+                kind = JButtonKind.Quiet,
+                size = JButtonSize.Small,
+                icon = PersonaIcons.expandMessage,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AssistantViewCardBody(
+    key: String,
+    version: Long,
+    card: AssistantCard,
+    live: Boolean,
+    modifier: Modifier = Modifier,
+    picture: Boolean = false,
+    streamingReadOnly: Boolean = false,
+    compactCollapsible: Boolean = false,
+    onCollapseCompact: () -> Unit = {},
+    onExpandFullScreen: (() -> Unit)? = null,
+) {
     val host = LocalAssistantCards.current
     val feedback = LocalAppFeedback.current
     val uri = LocalUriHandler.current
@@ -142,7 +306,7 @@ internal fun AssistantViewCard(key: String, version: Long, card: AssistantCard, 
             CardOutcome.Busy -> feedback?.notice(busyText)
             CardOutcome.Unsupported -> feedback?.notice(cannotAnswerText)
             is CardOutcome.Failed -> feedback?.notice(outcome.message ?: notSentText)
-            CardOutcome.Recorded, is CardOutcome.Open -> Unit
+            CardOutcome.Recorded, CardOutcome.Handled, is CardOutcome.Open -> Unit
         }
     }
     val all = host?.store?.state?.collectAsState()?.value
@@ -151,44 +315,69 @@ internal fun AssistantViewCard(key: String, version: Long, card: AssistantCard, 
     val busyKeys = host?.actions?.busy?.collectAsState()?.value.orEmpty()
     val busy = host != null && host.actions.busyKey(host.conversation, key) in busyKeys
     // A reply's block takes answers only once the hub registered it from a trusted transcript; a live card is the hub's.
-    val registered = live || cards?.blocks?.contains(key) == true
-    // Only a hub that says it takes cards' answers (its hello's assistant_views) is sent one: on an older hub, or with
-    // cards switched off, the card draws and nothing answers.
+    val registered = (live && !streamingReadOnly) || cards?.blocks?.contains(key) == true
     val features = host?.actions?.features?.collectAsState()?.value.orEmpty()
     val hubAnswers = host?.actions?.answers(features) == true
-    val locked = host == null || !host.interactive || !hubAnswers || !registered || answer != null
+    val locked = streamingReadOnly || host == null || !host.interactive || !hubAnswers || !registered || answer != null
     var pushed by rememberSaveable(key) { mutableStateOf(listOf<String>()) }
-    // A page a newer version took away goes, and the pages above it.
     val stack = pushed.takeWhile { it in card.pages }
     val pageName = stack.lastOrNull()
-    val page = card.page(pageName) ?: card.root
+    var localModel by remember(key, version, card.model) { mutableStateOf(card.model) }
     val edits = remember(key) { mutableStateMapOf<String, String>() }
+    val liveModel = card.page(pageName)?.bindFields(localModel, edits) ?: localModel
+    val resolvedPage = remember(card, pageName, liveModel) { card.resolvePage(pageName, liveModel) }
     var confirming by remember(key) { mutableStateOf<Confirming?>(null) }
     var choosing by remember(key) { mutableStateOf<ExtensionViewItem?>(null) }
     var sending by remember(key) { mutableStateOf<String?>(null) }
     val currentVersion by rememberUpdatedState(version)
-    // The card changed under an open confirm: what the user was about to confirm is not what is there now.
     LaunchedEffect(version) {
         if (confirming != null && confirming?.version != version) {
             confirming = null
             feedback?.notice(changedText)
         }
     }
-    // In a picture nothing answers, yet its replies and fields are drawn as the chat draws a card that can still be answered.
     val shownLocked = locked && !picture
-    val presented = remember(page, card, answer, shownLocked, words) { AssistantCardPresentation.page(page, card, answer, shownLocked, words) }
-    val initial = remember(page) { ExtensionViewText.fields(page) + card.searchValues(page) }
+    val presented = remember(resolvedPage, card, answer, shownLocked, words) {
+        AssistantCardPresentation.page(resolvedPage, card, answer, shownLocked, words)
+    }
+    val initial = remember(resolvedPage) { ExtensionViewText.fields(resolvedPage) + card.searchValues(resolvedPage) }
     val values = initial + edits.filterKeys { it in initial }
-    val state = ExtensionViewState(view = presented, values = values, acting = sending.takeIf { busy })
+    val state = ExtensionViewState(view = presented, values = values, acting = sending.takeIf { busy }, visibilityModel = liveModel)
 
+    fun openInAppUri(targetUrl: String) {
+        // Assistant card links always open inside the app (ChatLinkHost / shell navigation), never the external browser.
+        if (uri is AndroidUriHandler) {
+            feedback?.notice(unsupportedText)
+            return
+        }
+        val _ = runCatching { uri.openUri(targetUrl) }.onFailure { feedback?.notice(unsupportedText) }
+    }
     fun open(url: String) {
         when (val target = AssistantOpen.target(url)) {
-            is AssistantOpenTarget.Web -> { val _ = runCatching { uri.openUri(target.url) } }
-            is AssistantOpenTarget.Session -> {
-                val _ = runCatching { uri.openUri("persona://session/${segment(target.machine)}/${segment(target.session)}") }
+            is AssistantOpenTarget.Web -> openInAppUri(target.url)
+            is AssistantOpenTarget.Session -> openInAppUri("persona://session/${segment(target.machine)}/${segment(target.session)}")
+            is AssistantOpenTarget.Task -> openInAppUri("persona://task/${segment(target.id)}")
+            is AssistantOpenTarget.Knowledge -> {
+                val parts = target.path.split('/')
+                val kind = parts.firstOrNull()?.let(KnowledgeKind::fromWire)
+                when {
+                    kind == null -> feedback?.notice(unsupportedText)
+                    parts.size == 1 -> openInAppUri("persona://open/kb/${segment(kind.wire)}")
+                    else -> openInAppUri("persona://kb/${segment(kind.wire)}/${parts.drop(1).joinToString("/") { segment(it) }}")
+                }
+            }
+            is AssistantOpenTarget.File -> {
+                val opener = host?.openFile
+                if (opener != null) opener(target.machine, target.path)
+                else feedback?.notice(unsupportedText)
+            }
+            is AssistantOpenTarget.Terminal -> {
+                val _ = runCatching { uri.openUri("persona://open/machines/${segment(target.machine)}/terminal") }
+            }
+            is AssistantOpenTarget.ExtensionTerminal -> {
+                val _ = runCatching { uri.openUri("persona://open/extension/${segment(target.extension)}/terminal/${segment(target.target)}") }
             }
             null -> feedback?.notice(badLinkText)
-            else -> feedback?.notice(unsupportedText)
         }
     }
     fun send(action: AssistantAction, sent: Map<String, String>, confirmed: Boolean, seen: Long) {
@@ -205,39 +394,57 @@ internal fun AssistantViewCard(key: String, version: Long, card: AssistantCard, 
             feedback?.notice(if (answer != null) answeredText else cannotAnswerText)
             return
         }
-        if (action.confirm != null) confirming = Confirming(item, action, sent, version)
-        else send(action, sent, confirmed = false, seen = version)
+        val bound = ViewExpr.evalActionValues(action.boundValues, liveModel)
+        val merged = sent + bound
+        if (action.confirm != null) confirming = Confirming(item, action, merged, version)
+        else send(action, merged, confirmed = false, seen = version)
     }
     fun press(item: ExtensionViewItem, id: String) {
         val action = card.actions[id] ?: return
+        val setMap = action.set
+        val pushPage = action.push
+        val openUrl = action.open
         when {
-            action.push != null -> if (stack.size < AssistantCards.MostDepth) pushed = stack + action.push!!
-            action.pop -> pushed = stack.dropLast(1)
-            action.open != null -> if (action.confirm != null) confirming = Confirming(item, action, emptyMap(), version) else open(action.open!!)
+            !setMap.isNullOrEmpty() -> if (!picture) {
+                localModel = ViewExpr.applySet(localModel, setMap)
+            }
+            pushPage != null -> if (!streamingReadOnly && stack.size < AssistantCards.MostDepth) pushed = stack + pushPage
+            action.pop -> if (!streamingReadOnly) pushed = stack.dropLast(1)
+            openUrl != null -> {
+                if (streamingReadOnly) {
+                    feedback?.notice(cannotAnswerText)
+                } else if (action.confirm != null || AssistantOpen.requiresConfirmation(openUrl)) {
+                    confirming = Confirming(item, action, emptyMap(), version)
+                } else {
+                    open(openUrl)
+                }
+            }
             action.reply != null -> reply(item, action, card.fields(action).associateWith { values[it].orEmpty() })
         }
     }
-    // An HTML page's two calls, after the user confirmed them: a reply is the card's one answer (as a declared one is),
-    // a link opens only while the card is still the version it was asked from.
-    val bridge = host?.takeIf { it.actions.bridges(features) }?.let { h ->
+    // HTML pages run only where the hub advertises `assistant_html_bridge` and not in offscreen picture mode.
+    val htmlEnabled = host != null && host.actions.bridges(features) && !picture
+    // An HTML page's two calls, after the user confirmed them natively: reply shares the card's one answer with
+    // declarative replies; open validates at the confirmed card version and opens inside the app without locking replies.
+    val bridge = if (htmlEnabled && host.interactive && registered && !streamingReadOnly) {
         HtmlBridgeHost(
             reply = if (locked || busy) null else { componentKey, text ->
-                say(h.actions.html(h.conversation, key, componentKey, pageName, version, text = text))
+                say(host.actions.html(host.conversation, key, componentKey, pageName, version, text = text))
             },
             open = { componentKey, url ->
-                val seen = version
-                when (val outcome = h.actions.html(h.conversation, key, componentKey, pageName, seen, url = url)) {
+                val seen = currentVersion
+                when (val outcome = host.actions.html(host.conversation, key, componentKey, pageName, seen, url = url)) {
                     is CardOutcome.Open -> if (seen == currentVersion) open(outcome.url) else feedback?.notice(changedText)
                     else -> say(outcome)
                 }
             },
         )
-    }
+    } else null
     val handle = ExtensionViewHandle(
         press = { item, a -> press(item, a.id) },
         edit = { name, value -> if (!locked) edits[name] = value },
         choose = { if (!locked) choosing = it },
-        open = { url -> if (ExtensionViewText.isHttps(url)) { val _ = runCatching { uri.openUri(url) } } },
+        open = { url -> if (!streamingReadOnly && ExtensionViewText.isHttps(url)) openInAppUri(url) },
         segment = { item, value ->
             val action = item.action?.id?.let { card.actions[it] }
             if (action?.reply != null && !locked) {
@@ -245,11 +452,9 @@ internal fun AssistantViewCard(key: String, version: Long, card: AssistantCard, 
                 reply(item, action, card.fields(action).associateWith { name -> if (name == item.name) value else values[name].orEmpty() })
             }
         },
-        // Typing in the search box only keeps the words: they go with the page's submit or filter, never on a pause
-        // (a card is answered once).
         search = { query -> if (!locked) edits[AssistantCard.SearchField] = query },
         filter = { value ->
-            val f = page.filter
+            val f = resolvedPage.filter
             val action = f?.action?.id?.let { card.actions[it] }
             if (f != null && action?.reply != null && !locked) {
                 edits[f.name] = value
@@ -258,15 +463,33 @@ internal fun AssistantViewCard(key: String, version: Long, card: AssistantCard, 
             }
         },
     )
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-        if (pageName != null) Row(verticalAlignment = Alignment.CenterVertically) {
-            JTextButton(stringResource(R.string.settings_card_back), { pushed = stack.dropLast(1) }, icon = PhIcons.CaretLeft)
+    val reactiveState = ReactiveViewModelState(
+        model = liveModel,
+        onBind = { bind, value -> if (!picture) localModel = ViewExpr.applyControlBind(localModel, bind, value) },
+        interactive = !picture,
+    )
+    val unifiedV35 = remember(card, resolvedPage) { isUnifiedV35Card(card, resolvedPage) }
+    val searchAction = resolvedPage.search?.action?.id?.let { card.actions[it] }?.takeIf { it.reply != null }
+    val searchLabel = stringResource(R.string.settings_card_search)
+    val cardInner: @Composable () -> Unit = {
+        if (pageName != null || onExpandFullScreen != null || compactCollapsible) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                if (pageName != null) {
+                    JTextButton(stringResource(R.string.settings_card_back), { pushed = stack.dropLast(1) }, icon = PhIcons.CaretLeft)
+                } else {
+                    Row {}
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs), verticalAlignment = Alignment.CenterVertically) {
+                    if (compactCollapsible) {
+                        JTextButton(stringResource(R.string.settings_card_collapse), onCollapseCompact)
+                    }
+                    if (onExpandFullScreen != null) {
+                        JIconButton(PersonaIcons.expandMessage, stringResource(R.string.settings_card_fullscreen), onExpandFullScreen)
+                    }
+                }
+            }
         }
-        val searchAction = page.search?.action?.id?.let { card.actions[it] }?.takeIf { it.reply != null }
-        val searchLabel = stringResource(R.string.settings_card_search)
         if (AssistantCardPresentation.searchable(presented)) key(pageName) {
-            // The search is the card's answer like any reply: sent on one tap of "Search" with what the box holds, never
-            // on a pause in typing.
             ExtensionSearchBar(presented, state, handle, submit = searchAction?.let { action ->
                 SearchSubmit(searchLabel, sending = busy && sending == action.id) { query ->
                     edits[AssistantCard.SearchField] = query
@@ -275,7 +498,12 @@ internal fun AssistantViewCard(key: String, version: Long, card: AssistantCard, 
                 }
             })
         }
-        CompositionLocalProvider(LocalViewHtml provides { item, m -> AssistantHtmlItem(item, card, m, bridge) }) {
+        CompositionLocalProvider(
+            LocalViewHtml provides { item, m -> AssistantHtmlItem(item, card, m, bridge) },
+            LocalReactiveViewModel provides reactiveState,
+            LocalIntelligentCardSurface provides unifiedV35,
+            LocalExtensionCard provides (LocalExtensionCard.current || unifiedV35),
+        ) {
             ExtensionViewColumn(state, handle)
         }
         AssistantCardPresentation.status(answer)?.let { status ->
@@ -285,12 +513,22 @@ internal fun AssistantViewCard(key: String, version: Long, card: AssistantCard, 
                 AssistantCardStatus.Failed -> answer?.error?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.settings_card_failed_reason, it) }
                     ?: stringResource(R.string.settings_card_failed)
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-                JIcon(if (status == AssistantCardStatus.Failed) PhIcons.WarningCircle else PhIcons.CheckCircle, null,
-                    size = Tokens.Space.l, tint = PersonaTheme.palette.ink3)
-                Text(text, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                    JIcon(if (status == AssistantCardStatus.Failed) PhIcons.WarningCircle else PhIcons.CheckCircle, null,
+                        size = Tokens.Space.l, tint = PersonaTheme.palette.ink3)
+                    Text(text, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (answer?.kind == ExtensionViewActionKind.HTML && !answer.text.isNullOrBlank()) {
+                    Text(answer.text.orEmpty(), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink)
+                }
             }
         }
+    }
+    if (unifiedV35) {
+        IntelligentCardContainer(modifier) { cardInner() }
+    } else {
+        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) { cardInner() }
     }
     confirming?.let { c ->
         val res = androidx.compose.ui.platform.LocalResources.current
@@ -299,7 +537,8 @@ internal fun AssistantViewCard(key: String, version: Long, card: AssistantCard, 
         JDialog({ confirming = null }, title = ExtensionViewText.confirmTitle(res, c.item), text = words,
             confirm = ExtensionViewText.confirmLabel(res, c.item) to {
                 confirming = null
-                if (c.action.open != null) open(c.action.open!!) else send(c.action, c.values, confirmed = true, seen = c.version)
+                val openUrl = c.action.open
+                if (openUrl != null) open(openUrl) else send(c.action, c.values, confirmed = true, seen = c.version)
             }, destructive = c.item.role == "destructive")
     }
     choosing?.let { item ->

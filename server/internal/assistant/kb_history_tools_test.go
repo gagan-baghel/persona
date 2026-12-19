@@ -3,12 +3,15 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/notifylog"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -48,11 +51,38 @@ func runHistoryTool(t *testing.T, s *Service, name, args string) string {
 // storedSelection is the selection the assistant keeps now.
 func storedSelection(t *testing.T, s *Service) *kb.Selection {
 	t.Helper()
-	sel, err := s.kbSelection(context.Background())
+	sel, err := s.knowledge.Selection(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	return sel
+}
+
+func TestHistoryStopNotification(t *testing.T) {
+	for _, mode := range []string{"sent", "held", "failed"} {
+		t.Run(mode, func(t *testing.T) {
+			s, hub := newQuietServiceOn(t, &memStore{})
+			switch mode {
+			case "failed":
+				hub.failNotify = 1
+			case "held":
+				hub.notifyResult = NotifyResult{OK: true, Held: true, Reason: "ln_p1_held"}
+			}
+			(knowledgeHost{s: s}).HistoryNotice(t.Context(), "Import paused", "Review the plan")
+			if pushes := hub.pushed(); mode != "failed" && (len(pushes) != 1 || pushes[0].Body != "Review the plan" || pushes[0].Link != "/kb") {
+				t.Fatal("missing push")
+			}
+			var saved struct {
+				Items []assistantwire.NotificationRecord
+			}
+			if ok, err := s.store().Setting(t.Context(), notifylog.LogSettingKey, &saved); !ok || err != nil {
+				t.Fatalf("saved notice: %v, %v", ok, err)
+			}
+			if entries := saved.Items; len(entries) != 1 || entries[0].Source != cardKBHistory || entries[0].DeliveryFailed != (mode == "failed") || (entries[0].DeliveryReason != "") != (mode == "failed") || entries[0].Held != (mode == "held") || entries[0].Body != "Review the plan" {
+				t.Errorf("unexpected history notification: %+v", entries)
+			}
+		})
+	}
 }
 
 // The tools: listing makes the plan (nothing approved, nothing run) grouped by what the selection reads; set changes
@@ -187,8 +217,12 @@ func TestHistoryTools(t *testing.T) {
 	fh.answerApp(AppConnectors, assistantwire.ConnectorsHistoryChats, func(json.RawMessage) (any, error) {
 		return assistantwire.HistoryChatsResult{Chats: append(renamed, connectorwire.HistoryChat{ID: "d2", Name: "Direct Two", Kind: "dm"})}, nil
 	})
+	pushes := len(fh.pushed())
 	out = runHistoryTool(t, s, "kb_history_plan", `{"source":"chat"}`)
 	p, _, _ = loadHistoryPlanErr(t, data, "chat")
+	if got := fh.pushed(); len(got) != pushes+1 || got[pushes].Title != i18n.T(l, "assistant-kb_history.plan_changed_title") {
+		t.Fatal("missing plan review push")
+	}
 	if p.ApprovedAt != nil || !strings.Contains(out, i18n.T(l, "assistant-kb_history.plan_changed", i18n.Args{"count": 1})) {
 		t.Fatalf("approval after new chats: %s", out)
 	}
@@ -268,41 +302,6 @@ func TestHistoryToolsOff(t *testing.T) {
 	}
 }
 
-// kb.history in manager.json: off unless enabled, sources in the order written, profiles and overrides read.
-func TestHistoryConfigFromManagerJSON(t *testing.T) {
-	var c ownConfig
-	raw := `{"kb":{"history":{"enabled":true,"sources":{"zeta":{"profile":"standard","needs_search_index":false,"interval_seconds":[4,9]},"alpha":{"page_limit":5,"quiet_hours":2}}}}}`
-	if err := json.Unmarshal([]byte(raw), &c); err != nil {
-		t.Fatal(err)
-	}
-	h := c.over(Hello{}).KB.History
-	if !h.On() || len(h.Sources) != 2 || h.Sources[0].Name != "zeta" || h.Sources[1].Name != "alpha" {
-		t.Fatalf("history %+v", h)
-	}
-	// The paces the profiles and overrides give are the knowledge-ui module's (kbhistory.TestPaceFromManagerJSON).
-	if h.Sources[0].SearchIndexNeeded() || !h.Sources[1].SearchIndexNeeded() {
-		t.Fatalf("needs_search_index %+v", h.Sources)
-	}
-	back, err := json.Marshal(h)
-	if err != nil || !strings.HasPrefix(string(back), `{"enabled":true,"sources":{"zeta":`) {
-		t.Fatalf("written back %s %v", back, err)
-	}
-	for _, off := range []string{`{"kb":{}}`, `{"kb":{"history":{"sources":{"x":{}}}}}`} {
-		var c ownConfig
-		if err := json.Unmarshal([]byte(off), &c); err != nil {
-			t.Fatal(err)
-		}
-		if c.over(Hello{}).KB.History.On() {
-			t.Fatalf("%s is on", off)
-		}
-	}
-	for _, bad := range []string{`{"batch_calls":[9,3]}`, `{"interval_seconds":-5}`, `{"rest_minutes":[-1,3]}`, `{"slow_factor":-2}`} {
-		if err := json.Unmarshal([]byte(`{"kb":{"history":{"sources":{"x":`+bad+`}}}}`), &c); err == nil {
-			t.Fatalf("%s was taken", bad)
-		}
-	}
-}
-
 // While the selection cannot be read (and never was since a restart), the tools neither list by it, approve by it nor
 // change it: they say to try again, and the plan and the document stay as they are.
 func TestHistoryToolsWaitForTheSelection(t *testing.T) {
@@ -325,8 +324,7 @@ func TestHistoryToolsWaitForTheSelection(t *testing.T) {
 	st.mu.Lock()
 	st.down = true
 	st.mu.Unlock()
-	s.kb.selection.cur.Store(nil)
-	s.kb.selection.failedAt.Store(0)
+	s.knowledge.ForgetSelection()
 	want := i18n.T(l, "assistant-kb_history.selection_unavailable")
 	for _, call := range [][2]string{{"kb_history_resume", `{"source":"chat"}`}, {"kb_history_plan", `{"source":"chat"}`},
 		{"kb_history_plan", `{"source":"chat","set":[{"chat":"g1","read":true,"store":true}]}`}} {
@@ -337,14 +335,15 @@ func TestHistoryToolsWaitForTheSelection(t *testing.T) {
 	if p, ok, _ := loadHistoryPlanErr(t, data, "chat"); !ok || p.ApprovedAt != nil {
 		t.Fatalf("plan %+v", p)
 	}
-	if ok, _ := st.memStore.Setting(context.Background(), kbSelectionKey, &json.RawMessage{}); ok {
+	if ok, _ := st.memStore.Setting(context.Background(), knowledge.SelectionKey, &json.RawMessage{}); ok {
 		t.Fatal("the selection was stored")
 	}
 }
 
 // A source that waits for the search index (needs_search_index, the default) waits until the knowledge base has
-// one: status and resume say so until the index lane (kb_lanes.go) has built it, and no longer afterwards. Without
-// the lane, or with an index that failed a check, the import would write into an archive search cannot keep up with.
+// one: status and resume say so until it is built (by the index lane, the component's kb_lanes.go:
+// TestKBIndexLaneRunsWhenThereIsSomethingToDo there), and no longer afterwards. Without it, or with an index that
+// failed a check, the import would write into an archive search cannot keep up with.
 func TestHistoryWaitsForTheSearchIndexTheLaneBuilds(t *testing.T) {
 	needsKnowledgeUIModule(t)
 	cfg := &assistantwire.KBHistory{Enabled: true, Sources: []assistantwire.KBHistorySource{{Name: "chat"}}}
@@ -365,18 +364,11 @@ func TestHistoryWaitsForTheSearchIndexTheLaneBuilds(t *testing.T) {
 		t.Fatalf("resume before the index:\n%s", out)
 	}
 
-	var lane *kbLane
-	for _, k := range s.kbLaneSet(&kbRounds{}).lanes {
-		if k.name == "index" {
-			lane = k
-		}
+	if _, err := e.UpdateSearchIndex(ctx); err != nil { // what the index lane runs (its tests are the component's)
+		t.Fatal(err)
 	}
-	if lane == nil {
-		t.Fatal("the knowledge base has no index lane")
-	}
-	s.kbRunLane(ctx, e, lane)
 	if !e.Store.SearchIndexReady() || !historyIndexedNow(s, data) {
-		t.Fatal("no search index after the index lane ran")
+		t.Fatal("no search index after the index was built")
 	}
 	if out := runHistoryTool(t, s, "kb_history_status", `{}`); strings.Contains(out, waits) || strings.Contains(out, state) {
 		t.Fatalf("status with the index:\n%s", out)
@@ -396,4 +388,101 @@ func readAllLogs(t *testing.T, data string) string {
 		b.Write(raw)
 	}
 	return b.String()
+}
+
+func selectionCall(t *testing.T, s *Service, method, path, body, role string) *httptest.ResponseRecorder {
+	t.Helper()
+	return boardCall(s, method, path, body, role)
+}
+
+// The candidates are the source's chats with ids, names, kinds and flags, each with its per-item setting and what
+// the selection reads of it. A renamed chat keeps its setting by id, and the setting takes the new name.
+func TestKBSelectionCandidates(t *testing.T) {
+	needsKnowledgeUIModule(t)
+	chats := []connectorwire.HistoryChat{{ID: "d1", Name: "Direct One", Kind: "dm", Estimate: 10},
+		{ID: "g1", Name: "Group One", Kind: "group", Muted: true, Estimate: 900},
+		{ID: "p1", Name: "Posts", Kind: "group", Source: "posts", Collapsed: true}}
+	s, fh, _ := historyToolService(t, nil, chats)
+	sel := kb.Defaults()
+	sel.Items = []kb.SelectionItem{{Source: "chat", Kind: kb.ItemChat, ID: "g1", Name: "Old Name", Read: true, Store: true},
+		{Source: "posts", Kind: kb.ItemChat, ID: "p1", Name: "Posts", Read: false}}
+	if _, err := s.knowledge.PutKBSelection(context.Background(), sel); err != nil {
+		t.Fatal(err)
+	}
+	if w := selectionCall(t, s, "GET", "/api/v1/kb/selection/candidates", "", roleFull); w.Code != 400 {
+		t.Fatalf("without a source: HTTP %d", w.Code)
+	}
+	if w := selectionCall(t, s, "GET", "/api/v1/kb/selection/candidates?source=other", "", roleFull); w.Code != 404 {
+		t.Fatalf("a source without history: HTTP %d %s", w.Code, w.Body)
+	}
+	w := selectionCall(t, s, "GET", "/api/v1/kb/selection/candidates?source=chat", "", roleFull)
+	if w.Code != 200 {
+		t.Fatalf("HTTP %d %s", w.Code, w.Body)
+	}
+	var out selectionCandidatesBody
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	by := map[string]selectionCandidateBody{}
+	for _, c := range out.Chats {
+		by[c.ID] = c
+	}
+	if out.Source != "chat" || out.Cached || len(out.Chats) != 3 || out.Chats[0].ID != "g1" {
+		t.Fatalf("candidates %+v", out)
+	}
+	if d := by["d1"]; d.Name != "Direct One" || d.Kind != "dm" || d.Source != "chat" || d.Item != nil || d.Read != "whole" || d.Days != 365 {
+		t.Fatalf("d1 %+v", d)
+	}
+	if g := by["g1"]; !g.Muted || g.Item == nil || !g.Item.Store || g.Read != "whole" {
+		t.Fatalf("g1 %+v", g)
+	}
+	if p := by["p1"]; p.Source != "posts" || !p.Collapsed || p.Item == nil || p.Read != "none" {
+		t.Fatalf("p1 %+v", p)
+	}
+	// The name the source lists now replaces the one the setting had; the setting itself stays.
+	if it := storedSelection(t, s).Item("chat", kb.ItemChat, "g1"); it == nil || it.Name != "Group One" || !it.Store {
+		t.Fatalf("g1's setting after the list %+v", it)
+	}
+	if by["g1"].Item.Name != "Group One" {
+		t.Fatalf("candidate's item %+v", by["g1"].Item)
+	}
+	if n := len(fh.appParams(AppConnectors, assistantwire.ConnectorsHistory)); n != 0 {
+		t.Fatalf("listing read %d pages", n)
+	}
+}
+
+// While the import is stopped, the candidates come from the plan's list without asking the source.
+func TestKBSelectionCandidatesWhileStopped(t *testing.T) {
+	needsKnowledgeUIModule(t)
+	s, fh, data := historyToolService(t, nil, []connectorwire.HistoryChat{{ID: "d1", Name: "Direct One", Kind: "dm"}})
+	saveHistoryPlan(t, data, historyPlanFile{Source: "chat", Chats: []historyPlanChat{{ID: "d1", Name: "Direct One", Kind: "dm"}}})
+	writeHistoryStop(t, data, historyStopFile{By: "tool"})
+	w := selectionCall(t, s, "GET", "/api/v1/kb/selection/candidates?source=chat", "", roleFull)
+	var out selectionCandidatesBody
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != 200 || !out.Cached || len(out.Chats) != 1 {
+		t.Fatalf("HTTP %d %s", w.Code, w.Body)
+	}
+	if n := len(fh.appParams(AppConnectors, assistantwire.ConnectorsHistoryChats)); n != 0 {
+		t.Fatalf("asked the source %d times while stopped", n)
+	}
+}
+
+// selectionCandidatesBody is GET /api/v1/kb/selection/candidates' answer, as a client reads it.
+type selectionCandidatesBody struct {
+	Source string                   `json:"source"`
+	Cached bool                     `json:"cached"`
+	Chats  []selectionCandidateBody `json:"chats"`
+}
+
+// selectionCandidateBody is one chat of selectionCandidatesBody.
+type selectionCandidateBody struct {
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	Kind      string            `json:"kind"`
+	Source    string            `json:"source"`
+	Muted     bool              `json:"muted"`
+	Collapsed bool              `json:"collapsed"`
+	Item      *kb.SelectionItem `json:"item"`
+	Read      string            `json:"read"`
+	Days      int               `json:"days"`
 }

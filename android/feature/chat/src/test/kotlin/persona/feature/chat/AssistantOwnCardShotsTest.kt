@@ -88,6 +88,10 @@ class AssistantOwnCardShotsTest {
         rule.waitForIdle()
         rule.onNode(hasText("允许") and hasClickAction()).performClick()
         rule.waitForIdle()
+        // ssh connects to another computer: proportional confirmation requires a second tap (#26541).
+        assertEquals(0, sent.size)
+        rule.onNodeWithTag("permission-confirm-submit").performClick()
+        rule.waitForIdle()
         assertEquals(1, sent.size)
         assertEquals(true, sent.single().allow)
         rule.onNodeWithText("在等你批准", useUnmergedTree = true).assertDoesNotExist()

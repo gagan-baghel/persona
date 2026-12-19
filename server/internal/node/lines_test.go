@@ -3,11 +3,30 @@ package node
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
 )
+
+type midScanShrinkReader struct {
+	upper  []byte
+	lower  []byte
+	upper0 int64
+}
+
+func (r *midScanShrinkReader) ReadAt(p []byte, off int64) (int, error) {
+	if off >= r.upper0 {
+		n := copy(p, r.upper)
+		if n < len(p) {
+			return n, io.EOF
+		}
+		return n, nil
+	}
+	n := copy(p, r.lower)
+	return n, io.EOF
+}
 
 // linesBackWant is what eachLineBack must give for data[lo:hi]: its complete lines shorter than maxLine (with their
 // newline), trimmed, the last one first, and where the complete lines end.
@@ -80,6 +99,52 @@ func TestEachLineBackStops(t *testing.T) {
 	}
 	if end := eachLineBack(bytes.NewReader(data), 0, 3, usageMaxLine, func([]byte) bool { t.Fatal("a line without its newline"); return true }); end != 0 {
 		t.Fatalf("no complete line: end %d", end)
+	}
+}
+
+func TestEachLineBackShortReadAt(t *testing.T) {
+	// Prime backBufs with stale lines from a larger file, then scan a shorter file with stale hi.
+	stale := []byte("alpha\nstale-secret-line-1\nstale-secret-line-2\nstale-secret-line-3\n")
+	eachLineBack(bytes.NewReader(stale), 0, int64(len(stale)), usageMaxLine, func([]byte) bool { return true })
+
+	short := []byte("real-one\nreal-two\npart")
+	var got []string
+	end := eachLineBack(bytes.NewReader(short), 0, int64(len(stale)), usageMaxLine, func(line []byte) bool {
+		got = append(got, string(line))
+		return true
+	})
+	wantEnd := int64(len("real-one\nreal-two\n"))
+	if end != wantEnd || !slices.Equal(got, []string{"real-two", "real-one"}) {
+		t.Fatalf("short ReadAt leaked stale pool bytes: end=%d (want %d), lines=%q", end, wantEnd, got)
+	}
+
+	// File shrinks across chunk boundaries (hi > actualSize across multiple backChunk blocks).
+	multi := []byte("first\nsecond\n")
+	got = nil
+	end = eachLineBack(bytes.NewReader(multi), 0, int64(2*backChunk+128), usageMaxLine, func(line []byte) bool {
+		got = append(got, string(line))
+		return true
+	})
+	if end != int64(len(multi)) || !slices.Equal(got, []string{"second", "first"}) {
+		t.Fatalf("multi-chunk shrink: end=%d (want %d), lines=%q", end, len(multi), got)
+	}
+
+	// File shrinks mid-scan after an upper chunk already delivered lines: stop without splicing stale pool bytes.
+	upper := make([]byte, backChunk)
+	copy(upper, "carry-tail\ntop-line\n")
+	shrinking := &midScanShrinkReader{
+		upper:  upper,
+		lower:  []byte("lower-partial"),
+		upper0: backChunk,
+	}
+	got = nil
+	end = eachLineBack(shrinking, 0, int64(2*backChunk), usageMaxLine, func(line []byte) bool {
+		got = append(got, string(line))
+		return true
+	})
+	wantMidEnd := int64(backChunk + len("carry-tail\ntop-line\n"))
+	if end != wantMidEnd || !slices.Equal(got, []string{"top-line"}) {
+		t.Fatalf("mid-scan shrink: end=%d (want %d), lines=%q", end, wantMidEnd, got)
 	}
 }
 

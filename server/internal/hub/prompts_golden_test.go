@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -127,7 +128,16 @@ func normalSnapshot(t *testing.T, s string) string {
 }
 
 func snapshotHub(t *testing.T, full bool) *Hub {
+	t.Helper()
+	return snapshotHubOn(t, full, nil)
+}
+
+func snapshotHubOn(t *testing.T, full bool, store Store) *Hub {
+	t.Helper()
 	h := newTestHub(t)
+	if store != nil {
+		h.store = store
+	}
 	h.cfg.PublicURL = "http://hub.example.com:18660" // the default names this machine, and it shows in the links
 	putAssistantSettings(t, h, assistant.Settings{Timezone: "Asia/Shanghai"})
 	goldenMachines(h)
@@ -161,11 +171,11 @@ func snapshotHub(t *testing.T, full bool) *Hub {
 	goldenKB(t, h)
 	at := time.Date(2099, 1, 2, 1, 30, 0, 0, time.UTC)
 	seedTasks(t, h, // the assistant's, which it reports to the hub
-		assistant.Task{ID: "a", Title: "看 CI", Repeat: "once", At: at, Enabled: true},
-		assistant.Task{ID: "b", Prompt: "巡检一下各台电脑上的 Agent 有没有卡住的，这句话会被截断", Repeat: "interval", EveryMinutes: 30, At: at, Enabled: true},
-		assistant.Task{ID: "c", Title: "早报", Repeat: "daily", Time: "09:00", Enabled: true},
-		assistant.Task{ID: "d", Title: "停了的", Repeat: "once", At: at, Enabled: false},
-		assistant.Task{ID: "e", Repeat: "interval", EveryMinutes: 120, At: at, Enabled: true, Prompt: "x"},
+		schedule.Task{ID: "a", Title: "看 CI", Repeat: "once", At: at, Enabled: true},
+		schedule.Task{ID: "b", Prompt: "巡检一下各台电脑上的 Agent 有没有卡住的，这句话会被截断", Repeat: "interval", EveryMinutes: 30, At: at, Enabled: true},
+		schedule.Task{ID: "c", Title: "早报", Repeat: "daily", Time: "09:00", Enabled: true},
+		schedule.Task{ID: "d", Title: "停了的", Repeat: "once", At: at, Enabled: false},
+		schedule.Task{ID: "e", Repeat: "interval", EveryMinutes: 120, At: at, Enabled: true, Prompt: "x"},
 	)
 	connectAssistant(t, h)
 	return h
@@ -190,12 +200,15 @@ func TestGoldenAssistantSnapshot(t *testing.T) {
 func TestGoldenAssistantContextMain(t *testing.T) {
 	store := testDB(t)
 	ctx := context.Background()
-	if err := store.PutSetting(ctx, "assistant", assistant.Settings{Main: "main-session", Timezone: "Asia/Shanghai"}); err != nil {
-		t.Fatal(err)
+	clearAssistantSettings(store)
+	if list, err := store.ListTodos(ctx); err == nil {
+		for _, r := range list {
+			_ = store.DeleteTodo(ctx, r.ID)
+		}
 	}
-	t.Cleanup(func() { _ = store.PutSetting(ctx, "assistant", nil) })
-	h := snapshotHub(t, false)
-	h.store = store
+	t.Cleanup(func() { clearAssistantSettings(store) })
+	h := snapshotHubOn(t, false, store)
+	putAssistantSettings(t, h, assistant.Settings{Main: "main-session", Timezone: "Asia/Shanghai"})
 	setManagerJSON(t, h, "assistant.owner", "示例用户")
 	raw, _ := json.Marshal(map[string]string{"session_id": "main-session"})
 	res, err := nodeAsks(ctx, h.byID["server"], "assistant.context", raw)
@@ -253,6 +266,9 @@ func TestGoldenChannelMessage(t *testing.T) {
 		// The same for a public mention on a plain channel that sends pictures (review of #12158).
 		golden(t, "channel_mention_message.images_out."+l.name, prompts.RenderChannelMessage(prompts.ChannelMessage{Persona: true,
 			Name: "Example Chat", Public: true, Plain: true, ImagesOut: true, Language: l.language, Text: "Show me the chart"}))
+		// A conversation on the manager's own computer may also name a file in its working directory (#14462).
+		golden(t, "channel_message.images_out_local."+l.name, prompts.RenderChannelMessage(prompts.ChannelMessage{Persona: true,
+			Name: "WeChat", Plain: true, Asks: true, ImagesOut: true, LocalImages: true, Language: l.language, Text: "Show me the chart"}))
 	}
 }
 
@@ -335,6 +351,17 @@ func TestTodoOutcomeGolden(t *testing.T) {
 			{Machine: "box", Cwd: "/code/weather/ios", Text: "修好了，PR https://github.com/example/weather/pull/12 已合并。"},
 			{Machine: "laptop", Text: "测试补好了。"},
 		}}))
+	// The done report and the review that accepted the task, read with the replies (#25023), in each language.
+	for _, c := range []struct{ name, language string }{{"legacy", ""}, {"en", "English"}, {"ja", "日本語"}} {
+		golden(t, "todo_outcome_input.review."+c.name, prompts.RenderTodoOutcomeInput(prompts.TodoOutcomeInput{Language: c.language,
+			Title: "修登录页横屏崩溃", Replies: []prompts.TodoOutcomeReply{{Machine: "box", Cwd: "/code/weather/ios", Text: "修好了。"}},
+			Report: "PR https://github.com/example/weather/pull/12 merged; the live check passed.",
+			Review: &prompts.TodoOutcomeReview{Note: "Merged and verified.", Checks: []prompts.TodoOutcomeCheck{
+				{Criterion: "PR merged", Evidence: "pull/12 merged"}, {Criterion: "Live check", Evidence: "login page renders in landscape"},
+			}}}))
+	}
+	golden(t, "todo_outcome_input.review_note_only", prompts.RenderTodoOutcomeInput(prompts.TodoOutcomeInput{Title: "修登录页横屏崩溃",
+		Review: &prompts.TodoOutcomeReview{Note: "Merged and verified."}}))
 }
 
 // The project background a new agent gets (todo/project, #2820): the one line and two outcomes; nothing without either.
@@ -428,12 +455,11 @@ func TestTodoDecisionsGolden(t *testing.T) {
 }
 
 // A node's assistant.context reads and acks the view errors of its own machine only: the hub names the machine from
-// the connection, not from what the node sent (assistant/context_view_errors.go).
+// the connection, not from what the node sent (assistant/views/view_errors.go).
 func TestAssistantContextViewErrorsAreTheConnectionsMachine(t *testing.T) {
 	store := testDB(t)
 	ctx := context.Background()
-	h := snapshotHub(t, false)
-	h.store = store
+	h := snapshotHubOn(t, false, store)
 	helloChanged(t, h)
 	conv := "view-errors-hub-" + randomHex(4)
 	if err := store.RecordAssistantViewErrors(ctx, conv, "server", "item-a", []string{"fallback: include a plain text summary of the card"}, time.Now().UTC()); err != nil {

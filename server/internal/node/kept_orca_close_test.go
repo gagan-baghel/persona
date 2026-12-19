@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/orcart"
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
 )
 
@@ -21,13 +20,12 @@ func TestOrcaKeptCloseRechecksAfterLookup(t *testing.T) {
 			t.Run(fmt.Sprintf("stale=%v/async=%v", stale, async), func(t *testing.T) {
 				n, h, o, c, root := keptOrcaStart(t, true)
 				until, _ := isKept(n, c.Pane.String())
-				h.mu.Lock()
-				original := h.made[c.Pane.ID]
-				h.terms = nil // make the first close look up its terminal
+				original, _ := h.Created(c.Pane.ID)
 				if stale {
-					h.terms = map[string]orcart.Terminal{c.Pane.ID: original}
+					if _, err := h.Terminal(t.Context(), c.Pane.ID, true); err != nil {
+						t.Fatal(err)
+					}
 				}
-				h.mu.Unlock()
 				handle := original.Handle
 				if stale {
 					handle = "term_recovered"
@@ -108,10 +106,9 @@ func TestOrcaKeptCloseRechecksCachedTerminal(t *testing.T) {
 				t.Fatalf("claim: %v", err)
 			}
 			defer claim.release()
-			h.mu.Lock()
-			original := h.made[created.Pane.ID]
-			h.terms = map[string]orcart.Terminal{created.Pane.ID: original}
-			h.mu.Unlock()
+			if _, err := h.Terminal(t.Context(), created.Pane.ID, true); err != nil {
+				t.Fatal(err)
+			}
 			if inventory {
 				n.mu.Lock()
 				n.agents[sidA] = host.Agent{Agent: "claude", PaneID: created.Pane.String()}
@@ -129,9 +126,7 @@ func TestOrcaKeptCloseRechecksCachedTerminal(t *testing.T) {
 			if got := o.Count("terminal.list"); got != listed {
 				t.Errorf("cached close unexpectedly listed terminals: %d, was %d", got, listed)
 			}
-			h.mu.Lock()
-			_, tracked := h.made[created.Pane.ID]
-			h.mu.Unlock()
+			_, tracked := h.Created(created.Pane.ID)
 			if !tracked {
 				t.Error("a refused close removed creation tracking")
 			}
@@ -144,10 +139,9 @@ func TestOrcaKeptCloseRechecksCachedTerminal(t *testing.T) {
 func TestOrcaKeptCloseFailureReleasesClaim(t *testing.T) {
 	n, h, o, created, _ := keptOrcaStart(t, true)
 	until, _ := isKept(n, created.Pane.String())
-	h.mu.Lock()
-	original := h.made[created.Pane.ID]
-	h.terms = map[string]orcart.Terminal{created.Pane.ID: original}
-	h.mu.Unlock()
+	if _, err := h.Terminal(t.Context(), created.Pane.ID, true); err != nil {
+		t.Fatal(err)
+	}
 	claim, err := n.claimKeptTab(created.Pane.String())
 	if err != nil || claim == nil {
 		t.Fatalf("claim: %v", err)
@@ -163,9 +157,7 @@ func TestOrcaKeptCloseFailureReleasesClaim(t *testing.T) {
 	if got := o.Count("terminal.create"); got != 1 {
 		t.Fatalf("failed close created another tab: %d", got)
 	}
-	h.mu.Lock()
-	_, tracked := h.made[created.Pane.ID]
-	h.mu.Unlock()
+	_, tracked := h.Created(created.Pane.ID)
 	if !tracked {
 		t.Error("failed close removed creation tracking")
 	}
@@ -183,9 +175,7 @@ func TestOrcaKeptCloseFailureReleasesClaim(t *testing.T) {
 	n.mu.Lock()
 	_, kept := n.keptStarts[created.Pane.String()]
 	n.mu.Unlock()
-	h.mu.Lock()
-	_, tracked = h.made[created.Pane.ID]
-	h.mu.Unlock()
+	_, tracked = h.Created(created.Pane.ID)
 	if kept || tracked || o.Count("terminal.close") != 1 {
 		t.Errorf("successful later close did not drop the tab: kept %v, tracked %v, closes %v", kept, tracked, o.Trace("terminal.close"))
 	}

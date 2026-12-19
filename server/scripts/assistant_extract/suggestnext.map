@@ -1,0 +1,46 @@
+# The next-message suggestion's mappings (internal/assistant/suggestnext, #7891): when a turn ends, the next step the
+# agent's final work report offers, or for an opted-in chat an app has open, one line the small model proposes; kept per
+# session until a new turn or a message takes it away, and shown on the session lists with the fill-only treatment of a
+# risky suggestion. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -set suggest_next.go -state nextSug \
+#     -field zzsuggestnext -to internal/assistant/suggestnext \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/suggestnext.map rewrite
+# It runs without -tests: the root's suggest_next_test.go is edited by hand (below), so no test-only name is exported.
+# Then the hand edits, which the move's commit lists:
+# - fleet_sessions.go and service.go come back from the commit before the move (git checkout), and keep the root's
+#   names, which suggestnext_wire.go forwards: suggestDrop, suggestTurnEnded, hubSuggestions and decorateSuggestion.
+#   service.go changes only its field's line: nextSug's type becomes suggestNextRef, the atomic pointer the accessor
+#   s.suggestNext() fills on first use, so the Service gains no field.
+# - The generated zzsuggestnext_wire.go becomes suggestnext_wire.go: the accessor, the adapter suggestNextHost over
+#   platform.Base, and the four forwarders. decorateSuggestion hands Decorate the root's risky (agents_work_turns.go),
+#   whose words the work agents share, as a func value, so the word list is not copied.
+# - The Host is narrowed to the component's own questions: NextSuggestionsOn (the settings' switch, so Settings stays
+#   out of the Host; the set's nextSuggestionsOn goes), SessionWatched (the hub's watches; the set's sessionWatched and
+#   the book's watched knob, which no test set, go), TurnFailed (fleet.go's latestTurnError), LastTurn (done.go's
+#   splitLastTurn), FullItem (channels_answer.go's busTranscript.Full) and DeliveryCloseout (pr_number_ref.go). The
+#   root's helpers stay where they are: no copy leaves the root.
+# - suggestedReply is Reply, with its fields unexported; suggestCallTimeout, which no test changes, is a constant.
+# - reportedNextStep's receiver is c, as every other method's (the replay keeps s there, because the parsed record was
+#   named c; it is rec now).
+# - suggestnext/host.go (the package doc, the layer, the Host's docs, Component and New); doc comments on the exported
+#   names; hooks.go (what the root's tests reach: the call-end knob the book had, and the reported step).
+# - The tests: TestSuggestionTurnsCap, TestCleanSuggestion and TestDecorateSuggestionMarksRisky move into
+#   suggestnext/suggest_next_test.go, with a risky of their own; TestSuggestionRisky stays in the root, through
+#   decorateSuggestion, because it reads the root's risky words.
+#
+# What stays in the root, and why: suggestnext_wire.go (the accessor, the Host and the forwarders); the root's tests in
+# suggest_next_test.go, which run the suggestion through a whole Service (the fleet's fake hub, its session lists and
+# model, the settings, the transcripts) and reach it through s.suggestNext() and hooks.go. The debt: the four
+# forwarders, until fleet_sessions.go and service.go call s.suggestNext() themselves; and the comments that still name
+# suggest_next.go on service.go's userSpokeMessage line, fleet_sessions.go's turnEndSeen line, profile.go's
+# NextSuggestions field and the header of harmony/entry/src/main/ets/core/NextSuggestions.ts.
+
+# Root objects: shared packages, and the root's helper the component asks its Host for.
+ident answerLanguage answerlang.Of github.com/nwverse/persona/server/internal/assistant/answerlang
+ident deliveryCloseout c.host.DeliveryCloseout
+
+# The exported names of what the rest of the package uses.
+export decorateSuggestion Decorate
+export hubSuggestions Suggestions
+export suggestDrop Drop
+export suggestTurnEnded TurnEnded

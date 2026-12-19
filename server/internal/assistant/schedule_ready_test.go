@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -7,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/readiness"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -15,18 +20,18 @@ import (
 func readyStore(t *testing.T) Store {
 	t.Helper()
 	st := scheduleStore(t)
-	if err := st.PutSetting(context.Background(), readinessKey, nil); err != nil {
+	if err := st.PutSetting(context.Background(), readiness.RecordKey, nil); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = st.PutSetting(context.Background(), readinessKey, nil) })
+	t.Cleanup(func() { _ = st.PutSetting(context.Background(), readiness.RecordKey, nil) })
 	return st
 }
 
 // storedWaiting is the readiness record's RoutinesWaiting as Postgres has it.
 func storedWaiting(t *testing.T, st Store) *time.Time {
 	t.Helper()
-	var rec readinessRecord
-	if _, err := st.Setting(context.Background(), readinessKey, &rec); err != nil {
+	var rec readiness.Record
+	if _, err := st.Setting(context.Background(), readiness.RecordKey, &rec); err != nil {
 		t.Fatal(err)
 	}
 	return rec.RoutinesWaiting
@@ -51,18 +56,18 @@ func notices(t *testing.T, s *Service, conversation string) []string {
 	return out
 }
 
-func lastRunOf(t *testing.T, s *Service, id string) ScheduleRun {
+func lastRunOf(t *testing.T, s *Service, id string) schedule.ScheduleRun {
 	t.Helper()
-	sc := s.loadSchedule(context.Background())
-	sc.mu.Lock()
-	defer sc.mu.Unlock()
-	for i := len(sc.runs) - 1; i >= 0; i-- {
-		if sc.runs[i].RefID == id {
-			return sc.runs[i]
+	sc := s.schedule().LoadSchedule(context.Background())
+	sc.Mu.Lock()
+	defer sc.Mu.Unlock()
+	for i := len(sc.Runs) - 1; i >= 0; i-- {
+		if sc.Runs[i].RefID == id {
+			return sc.Runs[i]
 		}
 	}
-	t.Fatalf("no run of %s in %+v", id, sc.runs)
-	return ScheduleRun{}
+	t.Fatalf("no run of %s in %+v", id, sc.Runs)
+	return schedule.ScheduleRun{}
 }
 
 // A new hub with no computer yet: the morning briefing that comes due is skipped and recorded in plain words, nothing is pushed or
@@ -78,11 +83,11 @@ func TestRoutineWaitsUntilTheMainConversationIsReady(t *testing.T) {
 	f := newFakeHub()
 	f.settings = &Settings{Timezone: loc.String(), Main: main}
 	s := newServiceOn(t, f, st)
-	setTasks(s, Task{ID: "morning", Title: "早报", Prompt: "x", Repeat: repeatDaily, Time: "09:00", Weekdays: []int{1, 2, 3, 4, 5},
+	setTasks(s, schedule.Task{ID: "morning", Title: "早报", Prompt: "x", Repeat: schedule.RepeatDaily, Time: "09:00", Weekdays: []int{1, 2, 3, 4, 5},
 		Enabled: true, LastRun: day(0).Add(-72 * time.Hour)})
 	for d := range 4 {
-		s.runDue(ctx, day(d))
-		s.sched.inflight.Wait()
+		s.schedule().RunDue(ctx, day(d))
+		s.schedule().SchedState().Inflight.Wait()
 		if p := f.pushed(); len(p) != 0 {
 			t.Fatalf("not-ready skip %d pushes nothing: %+v", d+1, p)
 		}
@@ -90,10 +95,10 @@ func TestRoutineWaitsUntilTheMainConversationIsReady(t *testing.T) {
 			t.Fatalf("not-ready skip %d is marked without telling a streak: %+v", d+1, r)
 		}
 	}
-	if r := lastRunOf(t, s, "morning"); r.Status != runSkipped || r.Error != "还没接好电脑或模型，这次跳过" {
+	if r := lastRunOf(t, s, "morning"); r.Status != schedule.RunSkipped || r.Error != "还没接好电脑或模型，这次跳过" {
 		t.Fatalf("with no computer the run is skipped: %+v", r)
 	}
-	if tk, _ := taskByID(s, "morning"); tk.LastStatus != runSkipped || !tk.Enabled {
+	if tk, _ := taskByID(s, "morning"); tk.LastStatus != schedule.RunSkipped || !tk.Enabled {
 		t.Fatalf("the task stays on, its last run skipped: %+v", tk)
 	}
 	if p := f.pushed(); len(p) != 0 {
@@ -113,9 +118,9 @@ func TestRoutineWaitsUntilTheMainConversationIsReady(t *testing.T) {
 	if r := lastRunOf(t, s2, "morning"); !r.NotReady {
 		t.Fatalf("the not-ready marker survives a restart: %+v", r)
 	}
-	s2.runDue(ctx, day(4))
-	s2.sched.inflight.Wait()
-	if r := lastRunOf(t, s2, "morning"); r.Status != runOK || r.SessionID == "" || r.NotReady {
+	s2.schedule().RunDue(ctx, day(4))
+	s2.schedule().SchedState().Inflight.Wait()
+	if r := lastRunOf(t, s2, "morning"); r.Status != schedule.RunOK || r.SessionID == "" || r.NotReady {
 		t.Fatalf("ready, the run goes: %+v", r)
 	}
 	if len(f2.sends) != 1 {
@@ -127,8 +132,8 @@ func TestRoutineWaitsUntilTheMainConversationIsReady(t *testing.T) {
 	if storedWaiting(t, st) != nil {
 		t.Fatal("the mark is cleared")
 	}
-	s2.runDue(ctx, day(7))
-	s2.sched.inflight.Wait()
+	s2.schedule().RunDue(ctx, day(7))
+	s2.schedule().SchedState().Inflight.Wait()
 	if n := notices(t, s2, main); len(n) != 1 || len(f2.sends) != 2 {
 		t.Fatalf("the next run says nothing again: %v, sent %d", n, len(f2.sends))
 	}
@@ -148,10 +153,10 @@ func TestRoutineOnAWorkingSetupRunsAsBefore(t *testing.T) {
 	f := readyHub()
 	f.settings = &Settings{Timezone: loc.String(), Main: main}
 	s := newServiceOn(t, f, st)
-	setTasks(s, Task{ID: "morning", Title: "早报", Prompt: "x", Repeat: repeatDaily, Time: "09:00", Enabled: true, LastRun: at.Add(-24 * time.Hour)})
-	s.runDue(ctx, at)
-	s.sched.inflight.Wait()
-	if r := lastRunOf(t, s, "morning"); r.Status != runOK || len(f.sends) != 1 {
+	setTasks(s, schedule.Task{ID: "morning", Title: "早报", Prompt: "x", Repeat: schedule.RepeatDaily, Time: "09:00", Enabled: true, LastRun: at.Add(-24 * time.Hour)})
+	s.schedule().RunDue(ctx, at)
+	s.schedule().SchedState().Inflight.Wait()
+	if r := lastRunOf(t, s, "morning"); r.Status != schedule.RunOK || len(f.sends) != 1 {
 		t.Fatalf("run %+v, sent %v", r, f.sends)
 	}
 	if n := notices(t, s, main); len(n) != 0 || storedWaiting(t, st) != nil {
@@ -179,18 +184,18 @@ func TestRoutineNotReadySkipsNeverPush(t *testing.T) {
 			s := newServiceOn(t, f, st)
 			if scenario == "invalid_key" {
 				f.checks = map[string]proto.LauncherCheck{"server/claude": {Error: "Invalid API key"}}
-				if r := getReadiness(t, s, "probe=1", "en"); readinessStep(t, r, StepModel).Code != proto.TurnErrorAuthFailed {
+				if r := getReadiness(t, s, "probe=1", "en"); readinessStep(t, r, readiness.StepModel).Code != proto.TurnErrorAuthFailed {
 					t.Fatalf("expected a cached authentication failure: %+v", r)
 				}
 			}
 			checks := len(f.checked)
 			at := time.Date(2026, 11, 2, 9, 1, 0, 0, time.UTC)
-			setTasks(s, Task{ID: "morning", Title: "Morning brief", Prompt: "x", Repeat: repeatDaily, Time: "09:00", Enabled: true,
+			setTasks(s, schedule.Task{ID: "morning", Title: "Morning brief", Prompt: "x", Repeat: schedule.RepeatDaily, Time: "09:00", Enabled: true,
 				LastRun: at.Add(-24 * time.Hour)})
 			for d := range 4 {
-				s.runDue(ctx, at.AddDate(0, 0, d))
-				s.sched.inflight.Wait()
-				if r := lastRunOf(t, s, "morning"); r.Status != runSkipped || !r.NotReady || r.StreakTold ||
+				s.schedule().RunDue(ctx, at.AddDate(0, 0, d))
+				s.schedule().SchedState().Inflight.Wait()
+				if r := lastRunOf(t, s, "morning"); r.Status != schedule.RunSkipped || !r.NotReady || r.StreakTold ||
 					r.Error != i18n.T(s.lang(ctx), "assistant-schedule.not_ready_skipped") {
 					t.Fatalf("not-ready skip %d: %+v", d+1, r)
 				}
@@ -226,31 +231,22 @@ func TestRoutineWaitsOnlyForWhatItNeeds(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 11, 2, 9, 1, 0, 0, time.UTC)
 	setTasks(s,
-		Task{ID: "fu", Title: "跟进", Prompt: "y", Repeat: repeatInterval, EveryMinutes: 30, At: at.Add(-30 * time.Second), Enabled: true, MachineID: "laptop", SessionID: "c1"},
-		Task{ID: "own", Title: "巡检", Prompt: "w", Repeat: repeatInterval, EveryMinutes: 30, At: at.Add(-30 * time.Second), Enabled: true})
-	s.runDue(ctx, at)
-	s.sched.inflight.Wait()
-	if r := lastRunOf(t, s, "fu"); r.Status != runOK || r.SessionID != "c1" {
+		schedule.Task{ID: "fu", Title: "跟进", Prompt: "y", Repeat: schedule.RepeatInterval, EveryMinutes: 30, At: at.Add(-30 * time.Second), Enabled: true, MachineID: "laptop", SessionID: "c1"},
+		schedule.Task{ID: "own", Title: "巡检", Prompt: "w", Repeat: schedule.RepeatInterval, EveryMinutes: 30, At: at.Add(-30 * time.Second), Enabled: true})
+	s.schedule().RunDue(ctx, at)
+	s.schedule().SchedState().Inflight.Wait()
+	if r := lastRunOf(t, s, "fu"); r.Status != schedule.RunOK || r.SessionID != "c1" {
 		t.Fatalf("the follow-up on the other computer goes: %+v", r)
 	}
-	if r := lastRunOf(t, s, "own"); r.Status != runSkipped || r.Error != "还没接好电脑或模型，这次跳过" {
+	if r := lastRunOf(t, s, "own"); r.Status != schedule.RunSkipped || r.Error != "还没接好电脑或模型，这次跳过" {
 		t.Fatalf("the task's own conversation waits for the assistant's computer: %+v", r)
 	}
-	if s.readinessRecordNow(ctx).RoutinesWaiting != nil {
+	if s.readiness().RecordNow(ctx).RoutinesWaiting != nil {
 		t.Fatal("a computer that is only asleep marks no wait: its waking is not news")
 	}
 	own, _ := taskByID(s, "own")
-	if _, err := s.runTask(own, at, at, true, false); err == nil || lastRunOf(t, s, "own").Status != runFailed || len(f.sends) != 1 {
+	if _, err := s.schedule().RunTask(own, at, at, true, false); err == nil || lastRunOf(t, s, "own").Status != schedule.RunFailed || len(f.sends) != 1 {
 		t.Fatalf("Run now reports the offline computer without sending: %v %+v", err, lastRunOf(t, s, "own"))
-	}
-}
-
-// The defaults a new hub starts with stay as they were: the weekday morning briefing at 09:00 on, the evening one off.
-func TestDefaultRoutinesUnchanged(t *testing.T) {
-	r := defaultRoutines("zh-Hans")
-	if len(r) != 2 || r[0].ID != "morning" || !r[0].Enabled || r[0].Time != "09:00" || !slices.Equal(r[0].Weekdays, []int{1, 2, 3, 4, 5}) ||
-		r[1].ID != "evening" || r[1].Enabled {
-		t.Fatalf("defaults %+v", r)
 	}
 }
 
@@ -264,13 +260,13 @@ func TestOneOffIsNotHeldBack(t *testing.T) {
 	f.settings = &Settings{Timezone: "UTC", Main: "main-" + randomHex(6)}
 	f.auth = map[string]proto.ClaudeAuthStatus{"server/claude": {State: proto.ClaudeNotLoggedIn, AuthMethod: "none"}}
 	s := newServiceOn(t, f, st)
-	if r := s.readiness(ctx, false, readinessWaitGet); r.Mode == ReadinessFull {
+	if r := s.readiness().Assess(ctx, false, readiness.WaitGet); r.Mode == readiness.ReadinessFull {
 		t.Fatalf("signed out is not ready: %+v", r)
 	}
-	setTasks(s, Task{ID: "fu_meet", Title: "提醒开会", Prompt: "提醒我开会", Repeat: repeatOnce, At: at.Add(-30 * time.Second), Enabled: true})
-	s.runDue(ctx, at)
-	s.sched.inflight.Wait()
-	if r := lastRunOf(t, s, "fu_meet"); r.Status == runSkipped || len(f.sends) != 1 {
+	setTasks(s, schedule.Task{ID: "fu_meet", Title: "提醒开会", Prompt: "提醒我开会", Repeat: schedule.RepeatOnce, At: at.Add(-30 * time.Second), Enabled: true})
+	s.schedule().RunDue(ctx, at)
+	s.schedule().SchedState().Inflight.Wait()
+	if r := lastRunOf(t, s, "fu_meet"); r.Status == schedule.RunSkipped || len(f.sends) != 1 {
 		t.Fatalf("the one-off is sent: %+v, sent %v", r, f.sends)
 	}
 	if storedWaiting(t, st) != nil {
@@ -287,16 +283,16 @@ func TestRoutineGoesOnceANewerHealthCheckAnswers(t *testing.T) {
 	f.auth = map[string]proto.ClaudeAuthStatus{"server/claude": {State: proto.ClaudeLoggedIn, AuthMethod: "api_key"}}
 	ctx := context.Background()
 	at := time.Date(2026, 11, 2, 9, 1, 0, 0, s.location(ctx))
-	setTasks(s, Task{ID: "morning", Title: "早报", Prompt: "x", Repeat: repeatDaily, Time: "09:00", Enabled: true, LastRun: at.Add(-24 * time.Hour)})
-	s.runDue(ctx, at)
-	s.sched.inflight.Wait()
-	if r := lastRunOf(t, s, "morning"); r.Status != runSkipped || r.Error != "还没接好电脑或模型，这次跳过" || len(f.sends) != 0 {
+	setTasks(s, schedule.Task{ID: "morning", Title: "早报", Prompt: "x", Repeat: schedule.RepeatDaily, Time: "09:00", Enabled: true, LastRun: at.Add(-24 * time.Hour)})
+	s.schedule().RunDue(ctx, at)
+	s.schedule().SchedState().Inflight.Wait()
+	if r := lastRunOf(t, s, "morning"); r.Status != schedule.RunSkipped || r.Error != "还没接好电脑或模型，这次跳过" || len(f.sends) != 0 {
 		t.Fatalf("the old not-logged-in turn holds it: %+v", r)
 	}
-	s.recordHealth(ctx, "server", s.launcherNow(ctx), healthResult{ok: true, model: "m", source: "check"})
-	s.runDue(ctx, at.Add(24*time.Hour))
-	s.sched.inflight.Wait()
-	if r := lastRunOf(t, s, "morning"); r.Status != runOK || len(f.sends) != 1 {
+	s.models().RecordHealth(ctx, "server", s.launcherNow(ctx), models.HealthResult{Ok: true, Model: "m", Source: "check"})
+	s.schedule().RunDue(ctx, at.Add(24*time.Hour))
+	s.schedule().SchedState().Inflight.Wait()
+	if r := lastRunOf(t, s, "morning"); r.Status != schedule.RunOK || len(f.sends) != 1 {
 		t.Fatalf("the newer health check lets it go: %+v, sent %v", r, f.sends)
 	}
 }
@@ -309,23 +305,23 @@ func TestRoutineOnMainChatsLauncherDoesNotWaitOnThePicksFailure(t *testing.T) {
 	_, s, _ := readyMachine(t, proto.Session{SessionID: "m1", Assistant: true, Launcher: "gw", Model: "vendor/m2", State: proto.StateIdle,
 		LastText: routeText, UpdatedAt: time.Now().Add(-time.Minute)})
 	ctx := context.Background()
-	putLaunchers(t, s, storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "gw", BaseURL: "https://gw.example", Model: "m1"}})
+	putLaunchers(t, s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "gw", BaseURL: "https://gw.example", Model: "m1"}})
 	setModel(t, s, "assistant", ModelBinding{Provider: "launcher.claude", Model: "model-a"})
-	morning := Task{ID: "morning", Title: "早报", Prompt: "x", Repeat: repeatDaily, Time: "09:00", Enabled: true}
-	gwJob := Task{ID: "gwjob", Title: "巡检", Prompt: "y", Repeat: repeatDaily, Time: "10:00", Enabled: true}
+	morning := schedule.Task{ID: "morning", Title: "早报", Prompt: "x", Repeat: schedule.RepeatDaily, Time: "09:00", Enabled: true}
+	gwJob := schedule.Task{ID: "gwjob", Title: "巡检", Prompt: "y", Repeat: schedule.RepeatDaily, Time: "10:00", Enabled: true}
 	setTasks(s, morning, gwJob)
 	setModel(t, s, "task.gwjob", ModelBinding{Provider: "launcher.gw", Model: "vendor/m2"})
-	if err := s.setModelPick(ctx, "m1", &modelPick{MachineID: "server", Launcher: "gw", Model: "vendor/m2", At: time.Now()}); err != nil {
+	if err := s.models().SetModelPick(ctx, "m1", &models.ModelPick{MachineID: "server", Launcher: "gw", Model: "vendor/m2", At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	r := s.readiness(ctx, false, readinessWaitGet)
-	if m := readinessStep(t, r, StepModel); r.Mode != ReadinessSetup || m.Code != proto.TurnErrorModelRoute || m.Launcher != "gw" || r.Launcher != "claude" {
+	r := s.readiness().Assess(ctx, false, readiness.WaitGet)
+	if m := readinessStep(t, r, readiness.StepModel); r.Mode != readiness.ReadinessSetup || m.Code != proto.TurnErrorModelRoute || m.Launcher != "gw" || r.Launcher != "claude" {
 		t.Fatalf("the pick's failed turn: %s %s %+v", r.Mode, r.Launcher, m)
 	}
 	if ok, st := s.readyFor(ctx, morning, r); !ok {
 		t.Fatalf("a routine on Main chat's launcher waits on the pick's failure: %+v", st)
 	}
-	if ok, st := s.readyFor(ctx, gwJob, r); ok || st.ID != StepModel {
+	if ok, st := s.readyFor(ctx, gwJob, r); ok || st.ID != readiness.StepModel {
 		t.Fatalf("a routine on the pick's launcher goes: %+v", st)
 	}
 }

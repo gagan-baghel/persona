@@ -1,16 +1,16 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,31 +63,11 @@ func BenchmarkFeedPlans(b *testing.B) {
 	}
 }
 
-// countingPlans counts the plan reads that reach the database; with failBatch set, the batch read fails.
-type countingPlans struct {
-	*db.DB
-	one, batch atomic.Int64
-	failBatch  atomic.Bool
-}
-
-func (c *countingPlans) TaskPlan(ctx context.Context, id string) (*db.TaskPlanRow, error) {
-	c.one.Add(1)
-	return c.DB.TaskPlan(ctx, id)
-}
-
-func (c *countingPlans) TaskPlansByID(ctx context.Context, ids []string) ([]db.TaskPlanRow, error) {
-	c.batch.Add(1)
-	if c.failBatch.Load() {
-		return nil, errors.New("connection reset")
-	}
-	return c.DB.TaskPlansByID(ctx, ids)
-}
-
 // A feed's plans come from one read however many plan cards it has (one read per card was a round trip each), and
 // they are the plans loadPlan reads; a card whose plan is gone has none, and when the read fails the cards still come.
 func TestFeedReadsPlansInOneQuery(t *testing.T) {
 	st := &countingPlans{DB: todoTestDB(t)}
-	s := newServiceOn(t, newFakeHub(), st)
+	s := newServiceOn(t, newFakeHub(), overrideDB(st.DB, st))
 	ctx := context.Background()
 	conversation, ids := seedFeedPlans(t, s, 20)
 	// The first plan's card once more, and a card whose plan is gone.
@@ -134,5 +114,70 @@ func TestFeedReadsPlansInOneQuery(t *testing.T) {
 	items, plans, err := s.feed(ctx, conversation, time.Time{})
 	if err != nil || len(items) != len(ids)+2 || len(plans) != 0 {
 		t.Fatalf("failed plan read: %d items, %d plans, %v", len(items), len(plans), err)
+	}
+}
+
+func TestFeedPlanReferencesKeepEmbeddedFallback(t *testing.T) {
+	s, _ := newTaskService(t)
+	ctx := t.Context()
+	at := time.Now().UTC().Add(-time.Minute)
+	const conversation = "plan-ref-chat"
+	snapshot := func(id, conv string) *TaskPlan {
+		return &TaskPlan{ID: id, Conversation: conv, State: planDismissed, CreatedAt: at, UpdatedAt: at,
+			Tasks: []PlanTask{{Title: "Check the build"}}}
+	}
+	for _, plan := range []*TaskPlan{snapshot("local", conversation), snapshot("other", "another-chat")} {
+		if err := s.savePlan(ctx, plan); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, ref := range []string{"local", "gone", "other"} {
+		embedded := snapshot(ref, conversation)
+		if ref == "local" {
+			embedded = nil // The presentation step leaves this body's other fields alone.
+		}
+		if _, err := s.appendFeedAt(ctx, conversation, feedPlan, ref,
+			map[string]any{"plan": embedded, "note": "Keep this field"}, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.appendFeedAt(ctx, conversation, feedNotice, "local", map[string]any{"plan": "Notice data"}, at); err != nil {
+		t.Fatal(err)
+	}
+
+	since := at.Add(-time.Second).Format(time.RFC3339Nano)
+	for _, query := range []string{"plans=ref", "plans=ref&paginate=1", "plans=ref&since=" + since} {
+		t.Run(query, func(t *testing.T) {
+			w := request(s, http.MethodGet, "/api/v1/assistant/conversations/"+conversation+"/feed?"+query, "")
+			var out struct {
+				Items []FeedItem           `json:"items"`
+				Plans map[string]*TaskPlan `json:"plans"`
+			}
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil || len(out.Items) != 4 {
+				t.Fatalf("feed: %d %s", w.Code, w.Body)
+			}
+			if out.Plans["gone"] != nil || out.Plans["other"] == nil || out.Plans["other"].Conversation != "another-chat" ||
+				out.Plans["local"] == nil || out.Plans["local"].Conversation != conversation {
+				t.Fatalf("unexpected plan index: %+v", out.Plans)
+			}
+			for _, item := range out.Items {
+				switch {
+				case item.Kind == feedNotice:
+					if string(item.Body) != `{"plan":"Notice data"}` {
+						t.Fatalf("notice lost its body: %s", item.Body)
+					}
+				case item.Ref == "local":
+					if string(item.Body) != `{"note":"Keep this field"}` {
+						t.Fatalf("want the other body fields of the local plan, got %s", item.Body)
+					}
+				default:
+					var body struct{ Plan *TaskPlan }
+					if json.Unmarshal(item.Body, &body) != nil || body.Plan == nil ||
+						body.Plan.ID != item.Ref || body.Plan.Conversation != conversation {
+						t.Fatalf("plan %s lost its embedded fallback: %s", item.Ref, item.Body)
+					}
+				}
+			}
+		})
 	}
 }

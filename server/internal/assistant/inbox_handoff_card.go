@@ -3,6 +3,8 @@ package assistant
 import (
 	"context"
 	"slices"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // A hand-off conversation's write-back as a card in that conversation (#5932, docs/assistant/inbox.md "Item actions"):
@@ -19,17 +21,18 @@ const feedInboxSuggestion = "inbox_suggestion"
 
 // handoffCard is what the card shows: the suggestion and enough of the item to draw it without the item.
 type handoffCard struct {
-	Version  int            `json:"version"`
-	Kind     string         `json:"kind"`              // reply | conclusion
-	Outcome  string         `json:"outcome,omitempty"` // a conclusion's: fyi | done
-	Text     string         `json:"text"`
-	Mentions []InboxMention `json:"mentions,omitempty"`
-	Note     string         `json:"note,omitempty"`
-	Recap    string         `json:"recap,omitempty"`
-	Title    string         `json:"title"`
-	Source   string         `json:"source"`
-	Account  string         `json:"account,omitempty"`
-	Sender   string         `json:"sender,omitempty"`
+	Version  int                `json:"version"`
+	Kind     string             `json:"kind"`              // reply | conclusion
+	Outcome  string             `json:"outcome,omitempty"` // a conclusion's: fyi | done
+	Text     string             `json:"text"`
+	Mentions []InboxMention     `json:"mentions,omitempty"`
+	Note     string             `json:"note,omitempty"`
+	Recap    string             `json:"recap,omitempty"`
+	Title    string             `json:"title"`
+	Source   string             `json:"source"`
+	Account  string             `json:"account,omitempty"`
+	Sender   string             `json:"sender,omitempty"`
+	Card     *proto.PendingCard `json:"card,omitempty"` // what it asks (#24104); its buttons: the suggestion's offers
 }
 
 // handoffCardOf is the card for suggestion g handed in from a conversation the item was handed to, with a
@@ -45,7 +48,7 @@ func handoffCardOf(it *InboxItem, g *InboxSuggestion, outcome string) *handoffCa
 		return nil
 	}
 	return &handoffCard{Version: g.Version, Kind: g.Kind, Outcome: outcome, Text: g.Text, Mentions: slices.Clone(g.Mentions),
-		Note: g.Note, Recap: it.Recap, Title: clip(oneLine(it.Title), 200), Source: it.Source, Account: it.AccountName, Sender: it.Sender}
+		Note: g.Note, Recap: it.Recap, Title: clip(oneLine(it.Title), 200), Source: it.Source, Account: it.AccountName, Sender: it.Sender, Card: proto.WriteBackCard()}
 }
 
 // postHandoffCard puts the card for item itemID into the conversation it came from. A failure is only logged: the

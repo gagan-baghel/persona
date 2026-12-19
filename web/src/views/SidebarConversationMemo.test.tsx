@@ -24,7 +24,7 @@ vi.mock("../lib/drafts", async (load) => {
 import { t } from "../i18n";
 import { connect, flushPushes, getState, refresh, reset, upsertSession } from "../lib/store";
 import type { Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -88,7 +88,6 @@ const hubPush = (msg: Record<string, unknown>) => {
 
 beforeEach(() => {
   localStorage.clear();
-  localStorage.setItem("assistant.pinned", '["pinned"]');
   draftReads.clear();
   vi.stubGlobal("WebSocket", FakeSocket);
   vi.stubGlobal("fetch", vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify(answers[new URL(url, "http://x").pathname] ?? {}), { headers: { "Content-Type": "application/json" } }))));

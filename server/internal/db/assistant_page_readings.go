@@ -32,6 +32,7 @@ type AssistantPageReadingRow struct {
 	ByKind    string
 	ByMachine string
 	BySession string
+	ByRunID   string
 	At        time.Time
 }
 
@@ -45,14 +46,15 @@ type NewAssistantPageReading struct {
 	ByKind    string
 	ByMachine string
 	BySession string
+	ByRunID   string
 	At        time.Time
 }
 
-const assistantPageReadingColumns = `id, page_id, reading, alert_text, note, by_kind, by_machine, by_session, at`
+const assistantPageReadingColumns = `id, page_id, reading, alert_text, note, by_kind, by_machine, by_session, by_run_id, at`
 
 func scanAssistantPageReading(row pgx.Row) (*AssistantPageReadingRow, error) {
 	var r AssistantPageReadingRow
-	err := row.Scan(&r.ID, &r.PageID, &r.Reading, &r.AlertText, &r.Note, &r.ByKind, &r.ByMachine, &r.BySession, &r.At)
+	err := row.Scan(&r.ID, &r.PageID, &r.Reading, &r.AlertText, &r.Note, &r.ByKind, &r.ByMachine, &r.BySession, &r.ByRunID, &r.At)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -122,6 +124,7 @@ func (d *DB) AddAssistantPageReading(ctx context.Context, r NewAssistantPageRead
 		if p.Paused {
 			return ErrAssistantPagePaused
 		}
+		r.At = pageContentWriteTime(ctx, p, r.At)
 		start, n := p.WritesWindowStart, p.WritesWindowN
 		if !r.At.Before(start.Add(assistantPageWriteWindow)) {
 			start, n = r.At, 0
@@ -137,26 +140,33 @@ func (d *DB) AddAssistantPageReading(ctx context.Context, r NewAssistantPageRead
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO assistant_page_readings (page_id, reading, alert_text, note, by_kind,
-			by_machine, by_session, at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			r.PageID, []byte(r.Reading), r.AlertText, r.Note, r.ByKind, r.ByMachine, r.BySession, r.At); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `DELETE FROM assistant_page_readings WHERE page_id = $1 AND id NOT IN (
-			SELECT id FROM assistant_page_readings WHERE page_id = $1 ORDER BY at DESC, id DESC LIMIT $2)`,
-			r.PageID, AssistantPageReadingsKept); err != nil {
+		if err := insertPageReading(ctx, tx, r); err != nil {
 			return err
 		}
 		row, err := scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET writes_window_start = $2,
+			refresh_asked_at = NULL, refresh_device = '', refresh_id = NULL,
 			writes_window_n = $3, updated_at = $4, content_at = $4 WHERE id = $1 RETURNING `+assistantPageColumns,
 			r.PageID, start, n+1, r.At), true)
 		if err != nil {
 			return err
 		}
+		row.ClearedRefresh = p.RefreshMark()
 		page, prev = row, before
 		return nil
 	})
 	return page, prev, err
+}
+
+func insertPageReading(ctx context.Context, tx pgx.Tx, reading NewAssistantPageReading) error {
+	if _, err := tx.Exec(ctx, `INSERT INTO assistant_page_readings (page_id, reading, alert_text, note, by_kind,
+		by_machine, by_session, by_run_id, at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		reading.PageID, []byte(reading.Reading), reading.AlertText, reading.Note, reading.ByKind, reading.ByMachine, reading.BySession, reading.ByRunID, reading.At); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM assistant_page_readings WHERE page_id = $1 AND id NOT IN (
+		SELECT id FROM assistant_page_readings WHERE page_id = $1 ORDER BY at DESC, id DESC LIMIT $2)`,
+		reading.PageID, AssistantPageReadingsKept)
+	return err
 }
 
 // AssistantPageReadings returns a page's latest limit readings, newest first (at most AssistantPageReadingsKept;
@@ -165,7 +175,11 @@ func (d *DB) AssistantPageReadings(ctx context.Context, pageID string, limit int
 	if limit < 1 || limit > AssistantPageReadingsKept {
 		limit = AssistantPageReadingsKept
 	}
-	return collectAssistantPageReadings(d.pool.Query(ctx, `SELECT `+assistantPageReadingColumns+`
+	query := d.pool.Query
+	if tx, ok := ctx.Value(pageSlotTxKey{}).(pgx.Tx); ok {
+		query = tx.Query
+	}
+	return collectAssistantPageReadings(query(ctx, `SELECT `+assistantPageReadingColumns+`
 		FROM assistant_page_readings WHERE page_id = $1 ORDER BY at DESC, id DESC LIMIT $2`, pageID, limit))
 }
 

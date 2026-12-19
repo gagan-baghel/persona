@@ -5,17 +5,37 @@ import { accessibility } from '@kit.AccessibilityKit';
 import { classifyFoldPosture, widthClassFromBreakpoint } from '../core/FoldPosture';
 import type { FoldPostureKind } from '../core/FoldPosture';
 
+class ViewerSystemBars {
+  layoutFull: boolean;
+  status: boolean;
+  indicator: boolean;
+  constructor(win: window.Window) {
+    const properties = win.getWindowProperties();
+    this.layoutFull = properties.isLayoutFullScreen;
+    this.status = !properties.isFullScreen;
+    this.indicator = !this.layoutFull || win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR).bottomRect.height > 0;
+  }
+}
+
 /** Native application configuration, shared by workspace and detached views. */
 @ObservedV2
 export class NativeEnvironment {
   @Trace foreground: boolean = true;
+  private watchingMotion: boolean = false;
+  private motionChanged: (value: boolean) => void = (value: boolean): void => { this.observedMotion = value; };
   @Trace dark: boolean = false;
   @Trace fontScale: number = 1;
   @Trace safeBottomPx: number = 0;
   @Trace safeTopPx: number = 0;
   @Trace keyboardHeightPx: number = 0;
+  @Trace activeTextInputCount: number = 0;
+  @Trace keyboardAnimDurationMs: number = 0;
+  @Trace keyboardAnimCurve: number = -1;
+  @Trace keyboardAnimParams: number[] = [];
+  @Trace keyboardTargetHeightPx: number = 0;
   @Trace windowWidthPx: number = 0;
   @Trace windowHeightPx: number = 0;
+  @Trace windowWidthVp: number = 0;
   @Trace isFullScreen: boolean = false;
   @Trace isFoldable: boolean = false;
   @Trace foldStatus: number = 0;
@@ -26,34 +46,153 @@ export class NativeEnvironment {
   private lastHeightVp: number = 0;
   private lastWidthBreakpoint: number = -1;
   private windowRef: window.Window | undefined;
+  private viewerBars: ViewerSystemBars | undefined;
+  private viewerRevision: number = 0;
+  private barWork: Promise<void> = Promise.resolve();
   private keyboardChanged: ((height: number) => void) | undefined;
+  private keyboardWillShowListener: ((info: window.KeyboardInfo) => void) | undefined;
+  private keyboardWillHideListener: ((info: window.KeyboardInfo) => void) | undefined;
   private sizeChanged: (size: window.Size) => void = (_size: window.Size): void => this.refreshWindow();
   private rectChanged: (event: window.RectChangeOptions) => void = (_event: window.RectChangeOptions): void => this.refreshWindow();
   private avoidChanged: (event: window.AvoidAreaOptions) => void = (_event: window.AvoidAreaOptions): void => this.refreshWindow();
   private foldStatusListener: ((status: display.FoldStatus) => void) | undefined;
   private foldModeListener: ((mode: display.FoldDisplayMode) => void) | undefined;
 
-  get reduceMotion(): boolean {
-    try { return accessibility.isAnimationReduceEnabledSync(); } catch (_) { return false; }
+  viewingOrientation(): window.Orientation {
+    const rect = this.windowRef?.getWindowProperties().windowRect;
+    return rect && rect.width > rect.height ? window.Orientation.LANDSCAPE : window.Orientation.PORTRAIT;
   }
 
+  setComputerImmersive(shown: boolean): void {
+    const win = this.windowRef;
+    if (!win) return;
+    if (shown && !this.viewerBars) {
+      try { this.viewerBars = new ViewerSystemBars(win); } catch (_) { return; }
+    }
+    const previous = this.viewerBars;
+    if (!previous) return;
+    const revision = ++this.viewerRevision;
+    this.barWork = this.barWork.then(async (): Promise<void> => {
+      if (this.windowRef !== win || this.viewerRevision !== revision) return;
+      await win.setWindowLayoutFullScreen(shown || previous.layoutFull).catch(() => {});
+      if (this.windowRef !== win || this.viewerRevision !== revision) return;
+      await Promise.all([
+        win.setSpecificSystemBarEnabled('status', !shown && previous.status, false).catch(() => {}),
+        win.setSpecificSystemBarEnabled('navigationIndicator', !shown && previous.indicator, false).catch(() => {})
+      ]);
+      if (!shown && this.viewerRevision === revision) this.viewerBars = undefined;
+    }).catch(() => {});
+  }
+
+  @Trace private observedMotion: boolean | undefined = undefined;
+  constructor() {
+    this.initWindowWidthVp();
+  }
+
+  private initWindowWidthVp(): void {
+    try {
+      const screen = display.getDefaultDisplaySync();
+      const density = Number.isFinite(screen.densityPixels) && screen.densityPixels > 0 ? screen.densityPixels : 0;
+      const widthPx = Number.isFinite(screen.width) && screen.width > 0 ? screen.width : 0;
+      if (density > 0 && widthPx > 0) {
+        this.windowWidthVp = widthPx / density;
+      }
+    } catch (_) {}
+  }
+
+  get hasActiveTextInput(): boolean {
+    return this.activeTextInputCount > 0 || this.keyboardHeightPx > 0;
+  }
+
+  enterTextInput(): void {
+    this.activeTextInputCount++;
+  }
+
+  leaveTextInput(): void {
+    if (this.activeTextInputCount > 0) {
+      this.activeTextInputCount--;
+    }
+  }
+
+  @Computed get isCompactSlab(): boolean {
+    return this.windowWidthVp > 0 && this.windowWidthVp <= 380;
+  }
+
+  get reduceMotion(): boolean {
+    if (this.observedMotion !== undefined) return this.observedMotion;
+    try { return accessibility.isAnimationReduceEnabledSync(); } catch (_) { return false; }
+  }
   bindWindow(value: window.Window): void {
     this.unbindWindow(); this.windowRef = value;
+    try {
+      this.observedMotion = accessibility.isAnimationReduceEnabledSync();
+      accessibility.onAnimationReduceStateChange(this.motionChanged);
+      this.watchingMotion = true;
+    } catch (_) { /* Older system versions use the native animation scale. */ }
     value.on('windowSizeChange', this.sizeChanged);
     value.on('windowRectChange', this.rectChanged);
     value.on('avoidAreaChange', this.avoidChanged);
     const changed = (height: number): void => { if (this.windowRef === value && this.keyboardChanged === changed) this.keyboardHeightPx = Number.isFinite(height) ? Math.max(0, height) : 0; };
     this.keyboardChanged = changed; value.on('keyboardHeightChange', changed);
+    const willShow = (info: window.KeyboardInfo): void => {
+      if (this.windowRef !== value || this.keyboardWillShowListener !== willShow) return;
+      this.applyKeyboardInfo(info);
+    };
+    const willHide = (info: window.KeyboardInfo): void => {
+      if (this.windowRef !== value || this.keyboardWillHideListener !== willHide) return;
+      this.applyKeyboardInfo(info);
+    };
+    try {
+      this.keyboardWillShowListener = willShow;
+      this.keyboardWillHideListener = willHide;
+      value.on('keyboardWillShow', willShow);
+      value.on('keyboardWillHide', willHide);
+    } catch (_) {
+      this.keyboardWillShowListener = undefined;
+      this.keyboardWillHideListener = undefined;
+    }
     this.bindFoldListeners();
     this.refreshWindow();
     this.refreshFoldCapability();
   }
+  private applyKeyboardInfo(info: window.KeyboardInfo): void {
+    const height = Number.isFinite(info?.endRect?.height) ? Math.max(0, info.endRect.height) : 0;
+    this.keyboardTargetHeightPx = height;
+    if (info?.animated === false) {
+      this.keyboardAnimDurationMs = 0;
+      this.keyboardAnimCurve = -1;
+      this.keyboardAnimParams = [];
+      return;
+    }
+    const config = info?.config;
+    const dur = config?.duration;
+    const curve = config?.curve;
+    const param = config?.param;
+    this.keyboardAnimDurationMs = typeof dur === 'number' && Number.isFinite(dur) ? dur : 0;
+    this.keyboardAnimCurve = typeof curve === 'number' && Number.isFinite(curve) ? curve : -1;
+    this.keyboardAnimParams = Array.isArray(param)
+      ? param.filter((n: number) => typeof n === 'number' && Number.isFinite(n))
+      : [];
+  }
   unbindWindow(): void {
-    const value = this.windowRef, keyboard = this.keyboardChanged; this.windowRef = undefined; this.keyboardChanged = undefined;
-    this.keyboardHeightPx = 0; this.isFullScreen = false; this.windowHeightPx = 0;
+    if (this.watchingMotion) {
+      try { accessibility.offAnimationReduceStateChange(this.motionChanged); } catch (_) {}
+      this.watchingMotion = false; this.observedMotion = undefined;
+    }
+    this.viewerRevision++;
+    this.viewerBars = undefined;
+    const value = this.windowRef, keyboard = this.keyboardChanged;
+    const willShow = this.keyboardWillShowListener, willHide = this.keyboardWillHideListener;
+    this.windowRef = undefined; this.keyboardChanged = undefined;
+    this.keyboardWillShowListener = undefined; this.keyboardWillHideListener = undefined;
+    this.keyboardHeightPx = 0; this.keyboardTargetHeightPx = 0;
+    this.keyboardAnimDurationMs = 0; this.keyboardAnimCurve = -1; this.keyboardAnimParams = [];
+    this.isFullScreen = false; this.windowHeightPx = 0;
     this.unbindFoldListeners();
     if (!value) return;
     try { value.off('windowSizeChange', this.sizeChanged); value.off('windowRectChange', this.rectChanged); value.off('avoidAreaChange', this.avoidChanged); if (keyboard) value.off('keyboardHeightChange', keyboard); } catch (_) {}
+    try { if (willShow) value.off('keyboardWillShow', willShow); } catch (_) {}
+    try { if (willHide) value.off('keyboardWillHide', willHide); } catch (_) {}
   }
   private bindFoldListeners(): void {
     try {
@@ -98,6 +237,12 @@ export class NativeEnvironment {
       }
       this.windowWidthPx = nextWidth;
       this.windowHeightPx = nextHeight;
+      if (nextWidth > 0) {
+        const density = this.displayDensity();
+        if (density > 0) {
+          this.windowWidthVp = nextWidth / density;
+        }
+      }
       this.safeTopPx = this.windowRef.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM).topRect?.height || 0;
       this.isFullScreen = this.windowRef.getWindowStatus() === window.WindowStatusType.FULL_SCREEN;
       this.syncPosture();
@@ -155,6 +300,9 @@ export class NativeEnvironment {
     if (widthBreakpoint >= 0) this.lastWidthBreakpoint = widthBreakpoint;
     const density = this.displayDensity();
     const fallbackWidth = widthVp > 0 ? widthVp : (this.lastWidthVp > 0 ? this.lastWidthVp : (this.windowWidthPx > 0 ? this.windowWidthPx / density : 0));
+    if (fallbackWidth > 0) {
+      this.windowWidthVp = fallbackWidth;
+    }
     const fallbackHeight = heightVp > 0 ? heightVp : (this.lastHeightVp > 0 ? this.lastHeightVp : (this.windowHeightPx > 0 ? this.windowHeightPx / density : 0));
     const inferredBreakpoint = fallbackWidth >= 1440 ? 4 : fallbackWidth >= 840 ? 3 : fallbackWidth >= 600 ? 2 : fallbackWidth >= 320 ? 1 : 0;
     const resolvedBreakpoint = widthBreakpoint >= 0 ? widthBreakpoint : (this.lastWidthBreakpoint >= 0 ? this.lastWidthBreakpoint : (fallbackWidth > 0 ? inferredBreakpoint : 1));

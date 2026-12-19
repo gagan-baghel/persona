@@ -27,7 +27,10 @@ func TestGitLabReview(t *testing.T) {
 		name, body, token, want, code string
 		status                        int
 		terminalAt                    time.Time
+		draft, draftKnown             bool
 	}{
+		{name: "open draft", body: answer("opened", `,"draft":true`), want: "open", draft: true, draftKnown: true},
+		{name: "ready", body: answer("opened", `,"draft":false`), want: "open", draftKnown: true},
 		{name: "opened", body: answer("opened", `,"merge_commit_sha":null`), want: "open"},
 		{name: "locked is still being merged", body: answer("locked", ""), want: "open"},
 		{name: "closed", body: answer("closed", `,"closed_at":"2026-01-02T03:04:05Z"`), want: "closed", terminalAt: terminalAt},
@@ -61,7 +64,7 @@ func TestGitLabReview(t *testing.T) {
 				if !errors.As(err, &ce) || ce.Code != tc.code {
 					t.Fatalf("%+v %v, want %s", got, err, tc.code)
 				}
-			case err != nil || got.State != tc.want:
+			case err != nil || got.State != tc.want || got.Draft != tc.draft || got.DraftKnown != tc.draftKnown:
 				t.Fatalf("%+v %v, want %s", got, err, tc.want)
 			case tc.want == "merged" && got.MergeCommit == "":
 				t.Fatalf("merged without its commit: %+v", got)

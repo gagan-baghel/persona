@@ -4,12 +4,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -17,19 +21,16 @@ import (
 	"github.com/nwverse/persona/server/internal/link"
 )
 
-// slowConnector is a connector whose info answers status, once the test lets it (release); asked is closed when the
-// request is in.
 type slowConnector struct {
-	srv     *httptest.Server
-	fp      string
-	asked   chan struct{}
-	release chan struct{}
+	srv            *httptest.Server
+	fp             string
+	asked, release chan struct{}
 }
 
 func newSlowConnector(t *testing.T, status int) *slowConnector {
 	t.Helper()
 	sc := &slowConnector{asked: make(chan struct{}), release: make(chan struct{})}
-	sc.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	sc.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(sc.asked)
 		<-sc.release
 		w.WriteHeader(status)
@@ -45,25 +46,21 @@ func newSlowConnector(t *testing.T, status int) *slowConnector {
 	return sc
 }
 
-// serviceMachine is a service computer reached at sc, paired (pairing gen 1) with token.
 func serviceMachine(t *testing.T, sc *slowConnector, token string) *Machine {
 	t.Helper()
 	return serviceMachineAt(t, sc.srv, sc.fp, token)
 }
 
-// serviceMachineAt is a service computer whose connector is srv, pinned to fp, paired (pairing gen 1) with token.
 func serviceMachineAt(t *testing.T, srv *httptest.Server, fp, token string) *Machine {
 	t.Helper()
 	d := newTestDevices(t)
-	m := newMachine(d, MachineConfig{ID: "example-service", Name: "Example service", Kind: kindService,
-		Address: strings.TrimPrefix(srv.URL, "https://")})
+	m := newMachine(d, MachineConfig{ID: "example-service", Name: "Example service", Kind: kindService, Address: strings.TrimPrefix(srv.URL, "https://")})
 	d.addEntry(m)
 	m.svc = serviceState{pairGen: 1, cred: &connectorCred{fp: fp, token: token}}
 	return m
 }
 
-// probeWhile reads m's connector info and does meanwhile while the connector holds the answer.
-func probeWhile(t *testing.T, m *Machine, sc *slowConnector, meanwhile func()) {
+func probeWhile(t *testing.T, m *Machine, sc *slowConnector, meanwhile func()) serviceState {
 	t.Helper()
 	done := make(chan struct{})
 	go func() {
@@ -76,356 +73,322 @@ func probeWhile(t *testing.T, m *Machine, sc *slowConnector, meanwhile func()) {
 	meanwhile()
 	close(sc.release)
 	<-done
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.svc
 }
 
-// A probe that was out when the connector ended the stream with 4002 (paired with another hub) answers too late to
-// count: the machine still says to pair it again (TestCenterServiceConnector lost "Pair again" that way under load).
 func TestServiceProbeAfterRevokeKeepsPairAgain(t *testing.T) {
 	sc := newSlowConnector(t, http.StatusOK)
 	m := serviceMachine(t, sc, "jc_old")
-	probeWhile(t, m, sc, func() { m.serviceInvalidated(1) })
-	m.mu.Lock()
-	st := m.svc
-	m.mu.Unlock()
+	st := probeWhile(t, m, sc, func() { m.serviceInvalidated(1) })
 	if !st.invalid || st.ok || st.err != errConnectorInvalid {
-		t.Fatalf("the late answer overwrote the revocation: invalid=%v ok=%v err=%q", st.invalid, st.ok, st.err)
+		t.Fatalf("late answer overwrote revocation: %+v", st)
 	}
 	if ok, _ := m.serviceReachable(); ok {
-		t.Fatal("reachable with a revoked credential")
+		t.Fatal("reachable with revoked credential")
 	}
 }
 
-// A probe with the old credential that the connector refuses after the computer was paired again here does not drop
-// the new credential or hold the connector off for connectorRefusedWait.
-func TestServiceProbeRefusedAfterRepairKeepsNewCredential(t *testing.T) {
-	sc := newSlowConnector(t, http.StatusUnauthorized)
-	m := serviceMachine(t, sc, "jc_old")
-	fresh := &connectorCred{fp: sc.fp, token: "jc_new"}
-	probeWhile(t, m, sc, func() {
-		m.mu.Lock()
-		m.svc = serviceState{pairGen: m.svc.pairGen + 1, cred: fresh} // what PairConnector does
-		m.mu.Unlock()
+func TestServiceProbeRefusalsAndRepair(t *testing.T) {
+	t.Run("refused_after_repair_keeps_new_credential", func(t *testing.T) {
+		sc := newSlowConnector(t, http.StatusUnauthorized)
+		m := serviceMachine(t, sc, "jc_old")
+		fresh := &connectorCred{fp: sc.fp, token: "jc_new"}
+		st := probeWhile(t, m, sc, func() {
+			m.mu.Lock()
+			m.svc = serviceState{pairGen: m.svc.pairGen + 1, cred: fresh}
+			m.mu.Unlock()
+		})
+		if st.cred != fresh || !st.wait.IsZero() || st.err != "" || !st.probed.IsZero() {
+			t.Fatalf("old refusal hit new pairing: %+v", st)
+		}
+		if ok, _ := m.serviceReachable(); !ok {
+			t.Fatal("new pairing held off")
+		}
 	})
-	m.mu.Lock()
-	st := m.svc
-	m.mu.Unlock()
-	if st.cred != fresh || !st.wait.IsZero() || st.err != "" || !st.probed.IsZero() {
-		t.Fatalf("the old credential's refusal hit the new pairing: cred=%v wait=%v err=%q probed=%v", st.cred, st.wait, st.err, st.probed)
-	}
-	if ok, _ := m.serviceReachable(); !ok {
-		t.Fatal("the new pairing is held off")
-	}
-}
-
-// The same refusal without a new pairing is the connector not knowing the credential: dropped, held off, said so.
-func TestServiceProbeRefusedDropsCredential(t *testing.T) {
-	sc := newSlowConnector(t, http.StatusUnauthorized)
-	m := serviceMachine(t, sc, "jc_old")
-	probeWhile(t, m, sc, func() {})
-	m.mu.Lock()
-	st := m.svc
-	m.mu.Unlock()
-	if st.cred != nil || time.Until(st.wait) < connectorRefusedWait/2 || st.ok || !strings.Contains(st.err, "不认") {
-		t.Fatalf("refused: cred=%v wait=%v ok=%v err=%q", st.cred, st.wait, st.ok, st.err)
-	}
-}
-
-// revokingConnector is a connector that accepts one stream and ends it with 4002 "credential replaced" once the test
-// lets it (revoke), as the connector does to the old credential's streams when it is paired again.
-type revokingConnector struct {
-	srv    *httptest.Server
-	fp     string
-	revoke chan struct{}
-	done   chan struct{}
-}
-
-func newRevokingConnector(t *testing.T) *revokingConnector {
-	t.Helper()
-	rc := &revokingConnector{revoke: make(chan struct{}), done: make(chan struct{})}
-	rc.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != connectorStreamPath {
-			http.NotFound(w, r)
-			return
+	t.Run("refused_without_repair_drops_credential", func(t *testing.T) {
+		sc := newSlowConnector(t, http.StatusUnauthorized)
+		m := serviceMachine(t, sc, "jc_old")
+		st := probeWhile(t, m, sc, func() {})
+		if st.cred != nil || time.Until(st.wait) < connectorRefusedWait/2 || st.ok || !strings.Contains(st.err, "不认") {
+			t.Fatalf("refused: %+v", st)
 		}
-		defer close(rc.done)
-		conn, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		<-rc.revoke
-		_ = conn.Close(connectorRevoked, "credential replaced")
-	}))
-	t.Cleanup(rc.srv.Close)
-	sum := sha256.Sum256(rc.srv.Certificate().RawSubjectPublicKeyInfo)
-	rc.fp = base64.RawURLEncoding.EncodeToString(sum[:])
-	return rc
-}
-
-// revokedStream opens a stream to rc with m's pairing gen 1 credential, does meanwhile, has rc end it with 4002 and
-// reads it to the end. It returns the stream's lastErr.
-func revokedStream(t *testing.T, m *Machine, rc *revokingConnector, meanwhile func()) string {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	p, err := m.dialService(ctx)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer p.close()
-	meanwhile()
-	close(rc.revoke)
-	if _, err := io.Copy(io.Discard, p.r); websocket.CloseStatus(err) != connectorRevoked {
-		t.Fatalf("stream ended with %v, want close %d", err, connectorRevoked)
-	}
-	<-rc.done
-	return p.lastErr()
-}
-
-func revokingMachine(t *testing.T, rc *revokingConnector) *Machine {
-	t.Helper()
-	d := newTestDevices(t)
-	m := newMachine(d, MachineConfig{ID: "example-service", Name: "Example service", Kind: kindService,
-		Address: strings.TrimPrefix(rc.srv.URL, "https://")})
-	d.addEntry(m)
-	m.svc = serviceState{pairGen: 1, cred: &connectorCred{fp: rc.fp, token: "jc_old"}}
-	return m
-}
-
-// The connector ends the old credential's streams with 4002 when it is paired again, here too. A close read after
-// PairConnector moved on is of the old pairing: the computer just paired is not marked "Pair again" and keeps its new
-// credential.
-func TestServiceStaleStreamRevokeKeepsNewPairing(t *testing.T) {
-	rc := newRevokingConnector(t)
-	m := revokingMachine(t, rc)
-	fresh := &connectorCred{fp: rc.fp, token: "jc_new"}
-	msg := revokedStream(t, m, rc, func() {
-		m.mu.Lock()
-		m.svc = serviceState{pairGen: m.svc.pairGen + 1, cred: fresh} // what PairConnector does
-		m.mu.Unlock()
 	})
-	m.mu.Lock()
-	st := m.svc
-	m.mu.Unlock()
-	if st.invalid || st.cred != fresh || st.err != "" {
-		t.Fatalf("the old stream's 4002 hit the new pairing: invalid=%v cred=%v err=%q", st.invalid, st.cred, st.err)
-	}
-	if msg == errConnectorInvalid {
-		t.Fatalf("the old stream reports %q", msg)
-	}
-	if ok, _ := m.serviceReachable(); !ok {
-		t.Fatal("the new pairing is not reachable")
-	}
-}
-
-// The same 4002 without a new pairing is the connector paired with another hub: pair it again here.
-func TestServiceStreamRevokeMarksPairAgain(t *testing.T) {
-	rc := newRevokingConnector(t)
-	m := revokingMachine(t, rc)
-	msg := revokedStream(t, m, rc, func() {})
-	m.mu.Lock()
-	st := m.svc
-	m.mu.Unlock()
-	if !st.invalid || st.ok || st.cred != nil || st.err != errConnectorInvalid {
-		t.Fatalf("4002 not taken: invalid=%v ok=%v cred=%v err=%q", st.invalid, st.ok, st.cred, st.err)
-	}
-	if msg != errConnectorInvalid {
-		t.Fatalf("stream lastErr %q, want %q", msg, errConnectorInvalid)
-	}
-	if ok, _ := m.serviceReachable(); ok {
-		t.Fatal("reachable with a revoked credential")
-	}
-}
-
-// credMachine is a service computer at pairing gen 1 with no kept credential; the hub holds token for it.
-func credMachine(t *testing.T, token string) (*Machine, *fakeHost) {
-	t.Helper()
-	d := newTestDevices(t)
-	fh := d.opts.Hub.(*fakeHost)
-	fh.creds = map[string]devicewire.ConnectorCred{"example-service": {MachineID: "example-service", FP: "fp-old", Token: token}}
-	m := newMachine(d, MachineConfig{ID: "example-service", Name: "Example service", Kind: kindService, Address: "127.0.0.1:1"})
-	d.addEntry(m)
-	m.svc = serviceState{pairGen: 1}
-	return m, fh
-}
-
-// A credential the hub handed over for the old pairing, answered after the computer was paired again here, does not
-// replace the new one: the next request would be refused with 401 and hold the new pairing off.
-func TestConnectorCredFetchedBeforeRepairKeepsNewCredential(t *testing.T) {
-	m, fh := credMachine(t, "jc_old")
-	fresh := &connectorCred{fp: "fp-new", token: "jc_new"}
-	fh.credCall = func() {
-		m.mu.Lock()
-		m.svc = serviceState{pairGen: m.svc.pairGen + 1, cred: fresh} // what PairConnector does
-		m.mu.Unlock()
-	}
-	got, gen, err := m.connectorCred(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.mu.Lock()
-	kept := m.svc.cred
-	m.mu.Unlock()
-	if kept != fresh || got.token != "jc_new" || gen != 2 {
-		t.Fatalf("the old pairing's credential won: kept=%v returned=%v gen=%d", kept, got, gen)
-	}
-}
-
-// A fetch that was out when the connector ended a stream with 4002 does not put a credential back.
-func TestConnectorCredFetchedBeforeRevokeStaysDropped(t *testing.T) {
-	m, fh := credMachine(t, "jc_old")
-	fh.credCall = func() { m.serviceInvalidated(1) }
-	if got, _, err := m.connectorCred(context.Background()); err == nil {
-		t.Fatalf("a revoked connector's credential was handed out: %v", got)
-	}
-	m.mu.Lock()
-	st := m.svc
-	m.mu.Unlock()
-	if st.cred != nil || !st.invalid {
-		t.Fatalf("the revocation was undone: cred=%v invalid=%v", st.cred, st.invalid)
-	}
-}
-
-// Without a pairing meanwhile, what the hub hands over is kept: the secret crosses the bus once.
-func TestConnectorCredFetchedIsKept(t *testing.T) {
-	m, fh := credMachine(t, "jc_old")
-	calls := 0
-	fh.credCall = func() { calls++ }
-	for i := 0; i < 2; i++ {
-		got, gen, err := m.connectorCred(context.Background())
-		if err != nil || got.token != "jc_old" || gen != 1 {
-			t.Fatalf("fetch %d: %v gen=%d %v", i, got, gen, err)
+	t.Run("repair_during_fetch_probe_refused_or_ok", func(t *testing.T) {
+		for _, status := range []int{http.StatusUnauthorized, http.StatusOK} {
+			sc := newSlowConnector(t, status)
+			m := serviceMachine(t, sc, "jc_old")
+			fresh := repairDuringFetch(t, m, sc)
+			st := probeWhile(t, m, sc, func() {})
+			if status == http.StatusUnauthorized {
+				if st.pairGen != 2 || st.cred != nil || time.Until(st.wait) < connectorRefusedWait/2 || st.ok || !strings.Contains(st.err, "不认") {
+					t.Fatalf("new pairing refusal ignored: %+v", st)
+				}
+			} else if st.pairGen != 2 || st.cred != fresh || !st.ok || st.err != "" || st.version != "test-connector" {
+				t.Fatalf("new pairing answer dropped: %+v", st)
+			}
 		}
-	}
-	m.mu.Lock()
-	kept := m.svc.cred
-	m.mu.Unlock()
-	if kept == nil || kept.token != "jc_old" || calls != 1 {
-		t.Fatalf("not kept: cred=%v hub calls=%d", kept, calls)
-	}
-}
-
-// A stream dialed with the credential of a pairing made while its fetch was out belongs to that pairing: a 4002 on it
-// is the new pairing revoked, so pair again.
-func TestServiceStreamOfRepairDuringFetchRevokeMarksPairAgain(t *testing.T) {
-	rc := newRevokingConnector(t)
-	m := revokingMachine(t, rc)
-	m.svc.cred = nil // fetched from the hub on dial
-	fh := m.d.opts.Hub.(*fakeHost)
-	fh.creds = map[string]devicewire.ConnectorCred{"example-service": {MachineID: "example-service", FP: rc.fp, Token: "jc_old"}}
-	fresh := &connectorCred{fp: rc.fp, token: "jc_new"}
-	fh.credCall = func() {
+	})
+	t.Run("repair_during_fetch_dial_refused", func(t *testing.T) {
+		sc := newSlowConnector(t, http.StatusUnauthorized)
+		m := serviceMachine(t, sc, "jc_old")
+		repairDuringFetch(t, m, sc)
+		close(sc.release)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if p, err := m.dialService(ctx); err == nil {
+			p.close()
+			t.Fatal("dial with refused credential succeeded")
+		}
 		m.mu.Lock()
-		m.svc = serviceState{pairGen: m.svc.pairGen + 1, cred: fresh} // what PairConnector does
+		st := m.svc
 		m.mu.Unlock()
-	}
-	msg := revokedStream(t, m, rc, func() {})
-	m.mu.Lock()
-	st := m.svc
-	m.mu.Unlock()
-	if !st.invalid || st.cred != nil || st.err != errConnectorInvalid {
-		t.Fatalf("the new pairing's 4002 was ignored: invalid=%v cred=%v err=%q", st.invalid, st.cred, st.err)
-	}
-	if msg != errConnectorInvalid {
-		t.Fatalf("stream lastErr %q, want %q", msg, errConnectorInvalid)
-	}
+		if st.pairGen != 2 || st.cred != nil || time.Until(st.wait) < connectorRefusedWait/2 || !strings.Contains(st.err, "不认") {
+			t.Fatalf("new pairing refusal ignored: %+v", st)
+		}
+	})
 }
 
-// repairDuringFetch makes m (reached at sc) fetch its credential from the hub, and has the computer paired again here
-// while that fetch is out. It returns the new pairing's credential, which connectorCred hands over at pairing gen 2.
 func repairDuringFetch(t *testing.T, m *Machine, sc *slowConnector) *connectorCred {
 	t.Helper()
-	m.svc.cred = nil // fetched from the hub
+	m.svc.cred = nil
 	fh := m.d.opts.Hub.(*fakeHost)
 	fh.creds = map[string]devicewire.ConnectorCred{"example-service": {MachineID: "example-service", FP: sc.fp, Token: "jc_old"}}
 	fresh := &connectorCred{fp: sc.fp, token: "jc_new"}
 	fh.credCall = func() {
 		m.mu.Lock()
-		m.svc = serviceState{pairGen: m.svc.pairGen + 1, cred: fresh} // what PairConnector does
+		m.svc = serviceState{pairGen: m.svc.pairGen + 1, cred: fresh}
 		m.mu.Unlock()
 	}
 	return fresh
 }
 
-// A probe made with the credential of a pairing made while its fetch was out speaks for that pairing: a 401 drops the
-// new credential and holds the connector off.
-func TestServiceProbeOfRepairDuringFetchRefusedDropsCredential(t *testing.T) {
-	sc := newSlowConnector(t, http.StatusUnauthorized)
-	m := serviceMachine(t, sc, "jc_old")
-	repairDuringFetch(t, m, sc)
-	probeWhile(t, m, sc, func() {})
-	m.mu.Lock()
-	st := m.svc
-	m.mu.Unlock()
-	if st.pairGen != 2 || st.cred != nil || time.Until(st.wait) < connectorRefusedWait/2 || st.ok || !strings.Contains(st.err, "不认") {
-		t.Fatalf("the new pairing's refusal was ignored: gen=%d cred=%v wait=%v ok=%v err=%q", st.pairGen, st.cred, st.wait, st.ok, st.err)
+func TestServiceStreamRevokeScenarios(t *testing.T) {
+	runRevoke := func(t *testing.T, setup func(*Machine, string) *connectorCred, meanwhile func(*Machine, *connectorCred)) (serviceState, string, *Machine) {
+		t.Helper()
+		revoke, done := make(chan struct{}), make(chan struct{})
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != link.ConnectorStreamPath {
+				http.NotFound(w, r)
+				return
+			}
+			defer close(done)
+			if conn, err := websocket.Accept(w, r, nil); err == nil {
+				<-revoke
+				_ = conn.Close(link.CloseRevoked, "credential replaced")
+			}
+		}))
+		t.Cleanup(srv.Close)
+		fp := link.Pin(srv.Certificate())
+		m := serviceMachineAt(t, srv, fp, "jc_old")
+		fresh := setup(m, fp)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		p, err := m.dialService(ctx)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		defer p.close()
+		meanwhile(m, fresh)
+		close(revoke)
+		if _, err := io.Copy(io.Discard, p.r); websocket.CloseStatus(err) != link.CloseRevoked {
+			t.Fatalf("stream ended with %v, want close %d", err, link.CloseRevoked)
+		}
+		<-done
+		m.mu.Lock()
+		st := m.svc
+		m.mu.Unlock()
+		return st, p.lastErr(), m
+	}
+
+	t.Run("stale_stream_keeps_new_pairing", func(t *testing.T) {
+		fresh := &connectorCred{fp: "replacement-key", token: "jc_new"}
+		st, msg, m := runRevoke(t,
+			func(*Machine, string) *connectorCred { return fresh },
+			func(m *Machine, fresh *connectorCred) {
+				m.mu.Lock()
+				m.svc = serviceState{pairGen: m.svc.pairGen + 1, cred: fresh}
+				m.mu.Unlock()
+			})
+		if st.invalid || st.cred != fresh || st.err != "" || msg == errConnectorInvalid {
+			t.Fatalf("old stream 4002 hit new pairing: st=%+v msg=%q", st, msg)
+		}
+		if ok, _ := m.serviceReachable(); !ok {
+			t.Fatal("new pairing not reachable")
+		}
+	})
+	t.Run("current_stream_marks_pair_again", func(t *testing.T) {
+		st, msg, m := runRevoke(t, func(*Machine, string) *connectorCred { return nil }, func(*Machine, *connectorCred) {})
+		if !st.invalid || st.ok || st.cred != nil || st.err != errConnectorInvalid || msg != errConnectorInvalid {
+			t.Fatalf("4002 not taken: st=%+v msg=%q", st, msg)
+		}
+		if ok, _ := m.serviceReachable(); ok {
+			t.Fatal("reachable with revoked credential")
+		}
+	})
+	t.Run("repair_during_fetch_marks_pair_again", func(t *testing.T) {
+		st, msg, _ := runRevoke(t, func(m *Machine, fp string) *connectorCred {
+			m.svc.cred = nil
+			fh := m.d.opts.Hub.(*fakeHost)
+			fh.creds = map[string]devicewire.ConnectorCred{"example-service": {MachineID: "example-service", FP: fp, Token: "jc_old"}}
+			fresh := &connectorCred{fp: fp, token: "jc_new"}
+			fh.credCall = func() {
+				m.mu.Lock()
+				m.svc = serviceState{pairGen: m.svc.pairGen + 1, cred: fresh}
+				m.mu.Unlock()
+			}
+			return fresh
+		}, func(*Machine, *connectorCred) {})
+		if !st.invalid || st.cred != nil || st.err != errConnectorInvalid || msg != errConnectorInvalid {
+			t.Fatalf("new pairing 4002 ignored: st=%+v msg=%q", st, msg)
+		}
+	})
+}
+
+func TestServiceProbeCommitsOnlyCurrentResult(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusUnauthorized, http.StatusTooManyRequests} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			first, release := make(chan struct{}), make(chan struct{})
+			finish := sync.OnceFunc(func() { close(release) })
+			var calls atomic.Int32
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if calls.Add(1) == 1 {
+					close(first)
+					<-release
+					w.WriteHeader(status)
+					_, _ = io.WriteString(w, `{"version":"old"}`)
+				} else {
+					_, _ = io.WriteString(w, `{"version":"current"}`)
+				}
+			}))
+			defer srv.Close()
+			defer finish()
+			m := serviceMachineAt(t, srv, link.Pin(srv.Certificate()), "token")
+			done := make(chan struct{})
+			go func() { m.probeService(t.Context()); close(done) }()
+			<-first
+			m.probeService(t.Context())
+			current := m.svc
+			finish()
+			<-done
+			if m.svc != current || !current.ok || current.version != "current" || current.cred == nil || !current.wait.IsZero() {
+				t.Fatalf("late %d changed the newer probe: before %+v, after %+v", status, current, m.svc)
+			}
+		})
 	}
 }
 
-// The same probe answered: the new pairing is reachable.
-func TestServiceProbeOfRepairDuringFetchAnswers(t *testing.T) {
-	sc := newSlowConnector(t, http.StatusOK)
-	m := serviceMachine(t, sc, "jc_old")
-	fresh := repairDuringFetch(t, m, sc)
-	probeWhile(t, m, sc, func() {})
-	m.mu.Lock()
-	st := m.svc
-	m.mu.Unlock()
-	if st.pairGen != 2 || st.cred != fresh || !st.ok || st.err != "" || st.version != "test-connector" {
-		t.Fatalf("the new pairing's answer was dropped: gen=%d cred=%v ok=%v err=%q version=%q", st.pairGen, st.cred, st.ok, st.err, st.version)
+func TestServiceVersionRequiresDecodedInfo(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{"version":"partial","features":42}`, "cached"},
+		{`{"version":"decoded","machine":"other"}`, "decoded"},
+	} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, tc.body) }))
+		m := serviceMachineAt(t, srv, link.Pin(srv.Certificate()), "token")
+		m.svc.version = "cached"
+		m.probeService(t.Context())
+		srv.Close()
+		if m.svc.ok || m.svc.version != tc.want {
+			t.Errorf("%s: version %q, ok %t", tc.body, m.svc.version, m.svc.ok)
+		}
 	}
 }
 
-// A stream dial made with the credential of a pairing made while its fetch was out that the connector refuses with 401
-// drops the new credential and holds the connector off with the reason.
-func TestServiceDialOfRepairDuringFetchRefusedDropsCredential(t *testing.T) {
-	sc := newSlowConnector(t, http.StatusUnauthorized)
-	m := serviceMachine(t, sc, "jc_old")
-	repairDuringFetch(t, m, sc)
-	close(sc.release) // answer at once
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if p, err := m.dialService(ctx); err == nil {
-		p.close()
-		t.Fatal("dial with a refused credential succeeded")
-	}
-	m.mu.Lock()
-	st := m.svc
-	m.mu.Unlock()
-	if st.pairGen != 2 || st.cred != nil || time.Until(st.wait) < connectorRefusedWait/2 || !strings.Contains(st.err, "不认") {
-		t.Fatalf("the new pairing's refusal was ignored: gen=%d cred=%v wait=%v err=%q", st.pairGen, st.cred, st.wait, st.err)
+func TestServiceKeepaliveStopsOnFirstMiss(t *testing.T) {
+	for _, cause := range []error{context.DeadlineExceeded, io.ErrClosedPipe} {
+		synctest.Test(t, func(t *testing.T) {
+			start, calls := time.Now(), 0
+			want := time.Second
+			err := connectorKeepalive(t.Context(), time.Second, 5*time.Second, func(ctx context.Context) error {
+				calls++
+				if cause == context.DeadlineExceeded {
+					<-ctx.Done()
+					want += 5 * time.Second
+				}
+				return cause
+			})
+			if calls != 1 || time.Since(start) != want || !errors.Is(err, cause) || !strings.Contains(err.Error(), "connector: no pong within 5s:") {
+				t.Fatalf("pings %d, elapsed %s, error %v", calls, time.Since(start), err)
+			}
+		})
 	}
 }
 
-// The stream dial tells the connector the hub's heartbeat (hub.json link) in link.PingHeader, and says nothing when
-// the hub sets none: the connector keeps its own then, as an older one always does.
+func TestServiceConnectorPortAndRetryAfter(t *testing.T) {
+	if validHostPort("node:000443") || !validHostPort("node:00443") {
+		t.Error("typed connector port disagrees with pairing link")
+	}
+	if _, err := connectorTransport("", "socks5://proxy"); err == nil {
+		t.Error("accepted a SOCKS proxy without a port")
+	}
+	if got := retryAfterOf(&http.Response{Header: http.Header{"Retry-After": {"7200"}}}); got != 2*time.Hour {
+		t.Errorf("Retry-After 7200 returned %s", got)
+	}
+}
+
+func TestConnectorCredFetchRaces(t *testing.T) {
+	newCredMachine := func(t *testing.T) (*Machine, *fakeHost) {
+		d := newTestDevices(t)
+		fh := d.opts.Hub.(*fakeHost)
+		fh.creds = map[string]devicewire.ConnectorCred{"example-service": {MachineID: "example-service", FP: "fp-old", Token: "jc_old"}}
+		m := newMachine(d, MachineConfig{ID: "example-service", Name: "Example service", Kind: kindService, Address: "127.0.0.1:1"})
+		d.addEntry(m)
+		m.svc = serviceState{pairGen: 1}
+		return m, fh
+	}
+	t.Run("repair_keeps_new", func(t *testing.T) {
+		m, fh := newCredMachine(t)
+		fresh := &connectorCred{fp: "fp-new", token: "jc_new"}
+		fh.credCall = func() {
+			m.mu.Lock()
+			m.svc = serviceState{pairGen: m.svc.pairGen + 1, cred: fresh}
+			m.mu.Unlock()
+		}
+		got, gen, err := m.connectorCred(context.Background())
+		if err != nil || m.svc.cred != fresh || got.token != "jc_new" || gen != 2 {
+			t.Fatalf("got=%v gen=%d err=%v kept=%v", got, gen, err, m.svc.cred)
+		}
+	})
+	t.Run("revoke_stays_dropped", func(t *testing.T) {
+		m, fh := newCredMachine(t)
+		fh.credCall = func() { m.serviceInvalidated(1) }
+		if got, _, err := m.connectorCred(context.Background()); err == nil || m.svc.cred != nil || !m.svc.invalid {
+			t.Fatalf("revocation undone: got=%v err=%v st=%+v", got, err, m.svc)
+		}
+	})
+	t.Run("cached_after_first_fetch", func(t *testing.T) {
+		m, fh := newCredMachine(t)
+		calls := 0
+		fh.credCall = func() { calls++ }
+		for i := range 2 {
+			if got, gen, err := m.connectorCred(context.Background()); err != nil || got.token != "jc_old" || gen != 1 {
+				t.Fatalf("fetch %d: %v gen=%d %v", i, got, gen, err)
+			}
+		}
+		if m.svc.cred == nil || m.svc.cred.token != "jc_old" || calls != 1 {
+			t.Fatalf("not kept: cred=%v calls=%d", m.svc.cred, calls)
+		}
+	})
+}
+
 func TestServiceDialTellsTheConnectorTheHeartbeat(t *testing.T) {
 	got := make(chan string, 1)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got <- r.Header.Get(link.PingHeader)
-		conn, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
+		if conn, err := websocket.Accept(w, r, nil); err == nil {
+			_ = conn.Close(websocket.StatusNormalClosure, "")
 		}
-		_ = conn.Close(websocket.StatusNormalClosure, "")
 	}))
 	t.Cleanup(srv.Close)
-	sum := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
-	d := newTestDevices(t)
-	m := newMachine(d, MachineConfig{ID: "example-service", Name: "Example service", Kind: kindService,
-		Address: strings.TrimPrefix(srv.URL, "https://")})
-	d.addEntry(m)
-	m.svc = serviceState{pairGen: 1, cred: &connectorCred{fp: base64.RawURLEncoding.EncodeToString(sum[:]), token: "jc_x"}}
+	m := serviceMachineAt(t, srv, link.Pin(srv.Certificate()), "jc_x")
 	for _, tc := range []struct {
 		pingMS, timeoutMS int
 		want              string
-	}{
-		{0, 0, ""},
-		{30000, 90000, "30000 90000"},
-		{-1, 5000, ""}, // nothing usable: as none
-	} {
-		d.mu.Lock()
-		d.cfg.LinkPingMS, d.cfg.LinkPingTimeoutMS = tc.pingMS, tc.timeoutMS
-		d.mu.Unlock()
+	}{{0, 0, ""}, {30000, 90000, "30000 90000"}, {-1, 5000, ""}} {
+		m.d.mu.Lock()
+		m.d.cfg.LinkPingMS, m.d.cfg.LinkPingTimeoutMS = tc.pingMS, tc.timeoutMS
+		m.d.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		p, err := m.dialService(ctx)
 		cancel()
@@ -434,32 +397,23 @@ func TestServiceDialTellsTheConnectorTheHeartbeat(t *testing.T) {
 		}
 		p.close()
 		if h := <-got; h != tc.want {
-			t.Errorf("hub's %d / %d ms: header %q, want %q", tc.pingMS, tc.timeoutMS, h, tc.want)
+			t.Errorf("%d/%d ms: header %q, want %q", tc.pingMS, tc.timeoutMS, h, tc.want)
 		}
 	}
 }
 
-// A connector whose resident node is down already says so and how its OS runs it; the machine's page says it once,
-// and about that computer, not "This machine" (on the hub's page that reads as the hub, #4080).
 func TestConnectorNodeUnavailableSaidOnce(t *testing.T) {
-	answer := func(message string) string {
+	for _, tc := range []struct{ in, want string }{
+		{link.NodeDownSelf + link.NodeDownMarker + "（/tmp/node-attach.sock 连不上）：persona-link node install（systemd 用户服务）", "这台电脑的" + link.NodeDownMarker + "（/tmp/node-attach.sock 连不上）：persona-link node install（systemd 用户服务）"},
+		{"node down", "这台电脑的" + link.NodeDownMarker + "：node down"},
+		{"node 那边：" + link.NodeDownMarker, "node 那边：" + link.NodeDownMarker},
+		{"", "这台电脑的" + link.NodeDownMarker},
+	} {
 		rec := httptest.NewRecorder()
 		rec.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = io.WriteString(rec, `{"error":"node_unavailable","message":`+strconv.Quote(message)+`}`)
-		return connectorError(rec.Result()).Error()
-	}
-	now := link.NodeDownSelf + link.NodeDownMarker + "（/tmp/node-attach.sock 连不上）：persona-link node install（systemd 用户服务）"
-	if got, want := answer(now), "这台电脑的"+link.NodeDownMarker+"（/tmp/node-attach.sock 连不上）：persona-link node install（systemd 用户服务）"; got != want {
-		t.Fatalf("got %q, want %q", got, want)
-	}
-	// An older connector's own words follow the hub's sentence, which the hub still reads as node_service_down.
-	if got := answer("node down"); got != "这台电脑的"+link.NodeDownMarker+"：node down" {
-		t.Fatalf("older connector: %q", got)
-	}
-	if got := answer("node 那边：" + link.NodeDownMarker); got != "node 那边："+link.NodeDownMarker { // already says it
-		t.Fatalf("marker inside: %q", got)
-	}
-	if got := answer(""); got != "这台电脑的"+link.NodeDownMarker {
-		t.Fatalf("no message: %q", got)
+		_, _ = io.WriteString(rec, `{"error":"node_unavailable","message":`+strconv.Quote(tc.in)+`}`)
+		if got := connectorError(rec.Result()).Error(); got != tc.want {
+			t.Fatalf("in=%q: got %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

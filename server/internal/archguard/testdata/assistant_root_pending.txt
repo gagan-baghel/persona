@@ -1,0 +1,41 @@
+# Allowances of the assistant root ratchet (docs/server/architecture.md "The assistant root package"): one row
+# "<key> <ref> <name>" per file or Service field a PR open the day the ratchet landed adds to server/internal/assistant
+# (ref its number), or that an issue reserved (issue-N). A row raises its key's limit by one only while its name is in
+# the tree. Rows come off: python3 scripts/test/assistant_root_pending.py fold --write. The only row added later is one
+# a PR numbered at most the cutoff (the highest number the day the ratchet landed) was granted on request in #7891,
+# or one the owner granted in an issue comment: a fourth column grant-<issue>-<comment id> names
+# https://github.com/nwverse/persona/issues/<issue>#issuecomment-<comment id>.
+# Written by `pending --write` on 2026-12-04; drafts idle more than 14 days left out.
+cutoff 22588
+src_files 15068 concern_matters.go
+src_files 16716 desktop_start_naming.go
+src_files 12964 feishu_menu.go
+src_files 16183 front_doors.go
+src_files 15068 header_card.go
+src_files 4512 inbox_reclass.go
+src_files 22162 logical_subagents.go
+src_files 21270 model_price_reference.go
+src_files issue-22393 ownerwords_wire.go
+src_files 21300 relay_batch.go
+src_files 15068 todo_confirm.go
+test_files 19080 ask_todo_asker_close_test.go
+test_files 15068 concern_matters_test.go
+test_files 16716 desktop_start_naming_test.go
+test_files 4862 dispatch_eval_test.go
+test_files 12506 feishu_agent_done_fold_test.go
+test_files 12505 feishu_callback_budget_test.go
+test_files 12505 feishu_fast_lost_press_repro_test.go
+test_files 12964 feishu_menu_test.go
+test_files 16738 feishu_menu_test.go
+test_files 16183 front_doors_test.go
+test_files 15068 header_card_test.go
+test_files 4512 inbox_reclass_test.go
+test_files 22162 logical_subagents_test.go
+test_files 21270 model_price_reference_test.go
+test_files 21300 relay_batch_compat_fix_test.go
+test_files 21300 relay_batch_recovery_fix_test.go
+test_files 21300 relay_batch_replace_fix_test.go
+test_files 21300 relay_batch_test.go
+service_fields 15068 concerns
+service_fields issue-22393 ownerwords
+service_fields 21270 refPrices

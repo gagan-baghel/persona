@@ -17,6 +17,8 @@ func TestNodePaths(t *testing.T) {
 		{`C:\`, true, `C:\`},
 		{`C:/`, true, `C:\`},
 		{`\\server\share\me\code\`, true, `\\server\share\me\code`},
+		{`\\server\share\\me`, true, `\\server\share\me`},
+		{`\\server\share//me`, true, `\\server\share\me`},
 		{`\\server\share`, true, `\\server\share`},
 		{`\\server\share\`, true, `\\server\share`},
 		{`\\server/share/me`, true, `\\server\share\me`},
@@ -27,6 +29,13 @@ func TestNodePaths(t *testing.T) {
 		{`\\server`, false, `\\server`},
 		{`\\server\`, false, `\\server\`},
 		{`\\\share\x`, false, `\\\share\x`},
+		{`\\server\\share`, false, `\\server\\share`},
+		{`\\server\\sub\dir`, false, `\\server\\sub\dir`},
+		{`\\server\/share`, false, `\\server\/share`},
+		{`\\server\.`, false, `\\server\.`},
+		{`\\server\..\other`, false, `\\server\..\other`},
+		{`\\.\pipe\docker_engine`, false, `\\.\pipe\docker_engine`},
+		{`\\..\share\x`, false, `\\..\share\x`},
 		{`/home/me/code/`, true, "/home/me/code"},
 		{`/home/me/a\b`, true, `/home/me/a\b`}, // a backslash in a Unix name
 		{`C:code`, false, "C:code"},            // relative to the drive's current directory

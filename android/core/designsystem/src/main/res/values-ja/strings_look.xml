@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="designsystem_tone_default">デフォルト</string>
+    <string name="designsystem_tone_graphite">グラファイト</string>
+    <string name="designsystem_tone_slate">スレート</string>
+    <string name="designsystem_tone_warm">ウォーム</string>
+    <string name="designsystem_tone_midnight">ミッドナイト</string>
+    <string name="designsystem_tone_oled">OLED</string>
+    <string name="designsystem_tone_forest">フォレスト</string>
+    <string name="designsystem_tone_lavender">ラベンダー</string>
+    <string name="designsystem_tone_paper">紙と墨</string>
+    <string name="designsystem_color_indigo">インディゴ</string>
+    <string name="designsystem_color_rose">ローズ</string>
+    <string name="designsystem_color_green">グリーン</string>
+    <string name="designsystem_text_size_small">小</string>
+    <string name="designsystem_text_size_standard">標準</string>
+    <string name="designsystem_text_size_large">大</string>
+    <string name="designsystem_turn_loading_icon_auto">自動</string>
+    <string name="designsystem_turn_loading_icon_persona">アバター</string>
+    <string name="designsystem_turn_loading_icon_arc">アーク</string>
+    <string name="designsystem_turn_loading_icon_ring">リング</string>
+    <string name="designsystem_turn_loading_icon_grid">ピクセル</string>
+    <string name="designsystem_turn_loading_icon_pulse">パルス</string>
+    <string name="designsystem_turn_loading_surface_plain">なし</string>
+    <string name="designsystem_turn_loading_surface_capsule">カプセル</string>
+    <string name="designsystem_turn_loading_surface_glow">ウォーム</string>
+</resources>

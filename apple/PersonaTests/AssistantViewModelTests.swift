@@ -107,6 +107,57 @@ struct AssistantViewModelTests {
         _ = await model.perform(AssistantViewModel.actions(card)[0])
         #expect(model.selected("submit") && model.attempt == nil && model.values["task"] == "已选结果")
     }
+    /// The progress card's sort (#25910): the hub takes it with no answer record (`{"ok": true}`, nil here), so the card
+    /// keeps nothing locked and the button can be pressed again (the hub draws the card again meanwhile).
+    @Test func anActionTakenWithoutARecordLocksNothing() async {
+        var sent: [AssistantViewSubmission] = []
+        let sort = ExtensionAction(id: "sort", reply: "帮我整理待归类的 3 条")
+        let card = ExtensionView(sections: [ExtensionSection(items: [.button(ExtensionButtonComponent(title: "让 Persona 整理这 3 条", action: sort))])])
+        let model = AssistantViewModel(key: "view_progress", scope: scope, view: card, store: AssistantViewsStore(),
+            deps: .init(send: { input in sent.append(input); return nil }))
+        #expect(await model.perform(sort).error == nil)
+        #expect(sent.map(\.action) == ["sort"] && model.attempt == nil && model.record == nil && model.isEnabled(sort))
+        _ = await model.perform(sort)
+        #expect(sent.count == 2, "still answerable")
+    }
+
+    /// A sort the hub could not hand to the main chat (503 hand_off_failed): the hub's words, and the card as it was,
+    /// not held as a submission whose result is unknown.
+    @Test func aFailedHandOffSaysTheHubsWordsAndKeepsTheButton() async {
+        let sort = ExtensionAction(id: "sort", reply: "帮我整理待归类的 3 条")
+        let card = ExtensionView(sections: [ExtensionSection(items: [.button(ExtensionButtonComponent(title: "让 Persona 整理这 3 条", action: sort))])])
+        let model = AssistantViewModel(key: "view_progress", scope: scope, view: card, store: AssistantViewsStore(),
+            deps: .init(send: { _ in throw APIError(status: 503, message: "没能交给主对话", fields: ["code": "hand_off_failed"]) }))
+        let outcome = await model.perform(sort)
+        #expect(outcome.error == "没能交给主对话")
+        #expect(model.attempt == nil && model.isEnabled(sort))
+    }
+
+    /// A row's menu actions on a pushed page (a sort record's Undo, #25910) are sent, with the page they are on, after
+    /// their confirm; before, the menu was drawn but its press sent nothing.
+    @Test func aRowMenuActionIsSentWithItsPageAfterItsConfirm() async {
+        var sent: [AssistantViewSubmission] = []
+        let push = ExtensionAction(id: "record", push: ExtensionPush(page: "sort_record"))
+        let undo = ExtensionAction(id: "undo:e1", confirm: "这件任务会关掉，它的话回到待归类。", reply: "撤销「整理会议纪要」")
+        let undoPlain = ExtensionAction(id: "undo:e2", reply: "撤销「问一下报销进度」")
+        let record = ExtensionView(sections: [ExtensionSection(items: [
+            .row(ExtensionRowComponent(title: "整理会议纪要", actions: [ExtensionRowAction(title: "撤销", action: undo)])),
+            .row(ExtensionRowComponent(title: "问一下报销进度", actions: [ExtensionRowAction(title: "撤销", action: undoPlain)]))
+        ])])
+        let card = ExtensionView(sections: [ExtensionSection(items: [.row(ExtensionRowComponent(title: "Persona 整理了 2 条", action: push))])],
+                                 pages: ["sort_record": record])
+        let model = AssistantViewModel(key: "view_progress", scope: scope, view: card, store: AssistantViewsStore(),
+            deps: .init(send: { input in sent.append(input); return nil }))
+        _ = await model.perform(push)
+        #expect(model.page == "sort_record" && AssistantViewModel.actions(model.view).contains(undo))
+        _ = await model.perform(undo)
+        #expect(sent.isEmpty && model.pending?.action == undo, "asked first")
+        _ = await model.confirm()
+        #expect(sent.map(\.action) == ["undo:e1"] && sent.first?.page == "sort_record" && sent.first?.confirmed == true)
+        _ = await model.perform(undoPlain)
+        #expect(sent.map(\.action) == ["undo:e1", "undo:e2"] && sent.last?.confirmed == false)
+    }
+
     @Test func graphNodeActionsNavigateInsideTheAssistantCard() async {
         let push = ExtensionAction(id: "node-details", push: ExtensionPush(page: "details"))
         let graph = ExtensionGraphComponent(key: "work", nodes: [

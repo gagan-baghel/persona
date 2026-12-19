@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -36,7 +37,9 @@ func (w Write) Bind(ctx context.Context, r db.TodoBlockerRow) (*db.TodoBlockerRo
 	return db.ScanTodoBlocker(w.tx.QueryRow(ctx, `INSERT INTO todo_blockers
 		(id, todo_id, kind, target_ref, condition_json, legacy_after, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
-		ON CONFLICT (todo_id, kind, (CASE WHEN kind = 'pr_merged' THEN lower(rtrim(target_ref, '/')) ELSE target_ref END))
+		ON CONFLICT (todo_id,
+			(CASE WHEN kind IN ('external_pr', 'pr_merged') THEN 'pr_merged' ELSE kind END),
+			(CASE WHEN kind IN ('external_pr', 'pr_merged') THEN lower(rtrim(target_ref, '/')) ELSE target_ref END))
 			WHERE state <> 'cancelled'
 		DO UPDATE SET legacy_after = todo_blockers.legacy_after OR EXCLUDED.legacy_after
 		RETURNING `+db.TodoBlockerColumns,
@@ -101,7 +104,7 @@ func (w Write) checkDependency(ctx context.Context, owner, target string) error 
 // Remove cancels an active binding. An explicitly detached, previously satisfied binding leaves the graph.
 func (w Write) Remove(ctx context.Context, edge db.TodoBlockerRow, wake bool) (*db.TodoBlockerRow, error) {
 	if edge.State == db.TodoBlockerStateSatisfied {
-		_, err := w.tx.Exec(ctx, `DELETE FROM todo_blockers WHERE id = $1 AND state = 'satisfied' AND edge_epoch = $2`,
+		_, err := w.tx.Exec(ctx, `DELETE FROM todo_blockers WHERE id = $1 AND state IN ('satisfied', 'resolved') AND edge_epoch = $2`,
 			edge.ID, edge.EdgeEpoch)
 		return nil, err
 	}
@@ -152,6 +155,23 @@ func (w Write) finish(ctx context.Context, edge db.TodoBlockerRow, next BlockerS
 		WHERE id = $1 AND state = $6 AND edge_epoch = $7
 		  AND ($2 <> 'satisfied' OR ($4 >= created_at AND (edge_epoch = 1 OR $4 >= updated_at)))
 		RETURNING `+db.TodoBlockerColumns, edge.ID, next.name, w.at, observed, wake, from.name, edge.EdgeEpoch)))
+}
+
+// ResolvedTodoIDs returns every todo with a newly satisfied row, sorted and deduplicated by the map keys.
+func ResolvedTodoIDs(latest map[string]db.TodoBlockerRow) []string {
+	return slices.Sorted(maps.Keys(latest))
+}
+
+// ResolutionKey identifies one satisfied blocker observation and its graph epoch.
+func ResolutionKey(row db.TodoBlockerRow) string {
+	if row.ResolvedAt == nil {
+		return ""
+	}
+	key := row.ID + "@" + row.ResolvedAt.UTC().Format(time.RFC3339Nano)
+	if row.EdgeEpoch > 1 {
+		key += fmt.Sprintf("/%d", row.EdgeEpoch)
+	}
+	return key
 }
 
 // ProjectAfter refreshes the v1 field when a relation command changes a bound legacy dependency.

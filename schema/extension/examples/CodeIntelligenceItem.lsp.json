@@ -1,0 +1,1 @@
+{"id": "lsp", "name": "Code navigation (LSP)", "capabilities": ["definition", "implementation", "references", "hover", "symbols"], "languages": ["go", "typescript"]}

@@ -16,6 +16,20 @@ struct SecretHandoffForm: View {
             Text(lead(request))
                 .font(Theme.Font.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if request.isAppFill, !request.appID.isEmpty {
+                Text(verbatim: request.appID)
+                    .font(Theme.Font.code)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("secret-handoff.app-id")
+            }
+            if let starts = starts(request) {
+                Text(verbatim: starts)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("secret-handoff.launcher")
+            }
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 ForEach(request.variables) { v in
                     VStack(alignment: .leading, spacing: Theme.Space.xxs) {
@@ -29,7 +43,7 @@ struct SecretHandoffForm: View {
                     .accessibilityIdentifier("secret-handoff.variable")
                 }
             }
-            if !request.cwd.isEmpty || !request.prompt.isEmpty {
+            if !request.isFill, !request.cwd.isEmpty || !request.prompt.isEmpty {
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                     if !request.cwd.isEmpty {
                         Text(verbatim: request.cwd).font(Theme.Font.code).lineLimit(1).truncationMode(.middle)
@@ -77,13 +91,35 @@ struct SecretHandoffForm: View {
         .padding(.bottom, Theme.Space.xxs)
     }
 
-    /// Who gets the values, where, and for how long.
+    /// Who gets the values, where, and for how long; for a browser fill which website, for an app's fill which app (#20352).
     private func lead(_ r: SecretHandoffRequest) -> String {
         if r.isStore { return interaction.summary ?? "" }
+        if r.isAppFill {
+            return r.machine.isEmpty ? String(localized: "These go into the app “\(r.app)”:")
+                : String(localized: "\(r.machine) fills these into the app “\(r.app)”:")
+        }
+        if r.isFill {
+            return r.machine.isEmpty ? String(localized: "The browser fills these into \(r.site):")
+                : String(localized: "The browser on \(r.machine) fills these into \(r.site):")
+        }
         return switch (r.agent.isEmpty, r.machine.isEmpty) {
         case (false, false): String(localized: "“\(r.agent)” on \(r.machine) gets these for this run only:")
         case (true, false): String(localized: "An Agent on \(r.machine) gets these for this run only:")
         default: String(localized: "An Agent gets these for this run only:")
+        }
+    }
+
+    /// What an Agent's hand-off starts through, as it is (#20563): a script's path, a shell function or alias, a
+    /// provider, or claude; nil for a fill or a card that does not say.
+    private func starts(_ r: SecretHandoffRequest) -> String? {
+        guard !r.isFill, let kind = r.launcherKind else { return nil }
+        return switch kind {
+        case .script: String(localized: "Starts: \(r.launcher)")
+        case .function: String(localized: "Starts: shell function \(r.launcher)")
+        case .alias: String(localized: "Starts: shell alias \(r.launcher)")
+        case .shell: String(localized: "Starts: \(r.launcher) from the shell")
+        case .provider: String(localized: "Starts: \(r.launcher)")
+        case .claude: String(localized: "Starts: claude")
         }
     }
 

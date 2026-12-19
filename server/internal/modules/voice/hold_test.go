@@ -6,6 +6,8 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -622,5 +624,113 @@ func TestHoldIgnored(t *testing.T) {
 		a.until(ofType("ready"))
 		a.until(linkIn(linkPaused))
 		up.find(t, 0, "its start", isStart)
+	})
+}
+
+// Putting a call on hold while a wake dial is failing or waiting in wakeBackoff stops further retries,
+// returns the call to linkPaused without failing it, drops waking audio while keeping lines typed on hold,
+// and resets the wake failure budget for the subsequent hold-off wake.
+func TestHoldStopsFailingWake(t *testing.T) {
+	t.Run("while connecting", func(t *testing.T) {
+		setVar(t, &pauseAfter, time.Hour)
+		setVar(t, &wakeBackoff, 20*time.Millisecond)
+		hub := agentHub(t)
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var startOnce, releaseOnce sync.Once
+		t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+		var held atomic.Bool
+		var onHoldDials atomic.Int32
+		up := newSessionsUp(t, false, func(n int) bool {
+			if n == 1 {
+				startOnce.Do(func() { close(started) })
+				<-release
+				return true
+			}
+			if held.Load() {
+				onHoldDials.Add(1)
+				return true
+			}
+			// After hold-off, refuse the first two attempts (n=2, 3) and accept the third (n=4)
+			// to verify the failure counter was reset when the prior wake paused on hold.
+			return n == 2 || n == 3
+		})
+		pl := testPlugin(t, liveProvider(up.fakeUpstream), hub.server(t))
+		a := dialApp(t, pl, boundStart("a1", nil))
+		a.until(ofType("ready"))
+		a.send(hold(true))
+		a.until(linkIn(linkPaused))
+
+		a.send(hold(false))
+		a.until(linkIn(linkWaking))
+		<-started
+		// Audio sent while waking before the second hold must be discarded when the wake pauses on hold.
+		if err := a.c.Write(t.Context(), websocket.MessageBinary, tone(320, 3000)); err != nil {
+			t.Fatal(err)
+		}
+		held.Store(true)
+		a.send(hold(true))
+		a.send(map[string]any{"type": "text", "text": "数字是几"})
+		a.until(finalLine("user", "数字是几")) // ensures readApp processed the waking audio, hold(true), and typed line
+		releaseOnce.Do(func() { close(release) })
+
+		a.until(linkIn(linkPaused))
+		if a.got("error") {
+			t.Fatal("failed a held call while stopping a wake")
+		}
+		if n := onHoldDials.Load(); n != 0 {
+			t.Fatalf("%d wake retries dialed while on hold", n)
+		}
+		if n := up.count(); n != 2 {
+			t.Fatalf("got %d upstream sessions while held, want 2", n)
+		}
+
+		held.Store(false)
+		a.send(hold(false))
+		a.until(linkIn(linkWaking))
+		a.until(linkIn(linkLive))
+		up.find(t, 4, "the line typed on hold", func(f map[string]any) bool {
+			return f["type"] == "session.commentary.append" && f["delegation_id"] == nil && content(f) == "数字是几"
+		})
+		if err := a.c.Write(t.Context(), websocket.MessageBinary, tone(320, 2000)); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "live audio after hold-off", func() bool {
+			amps, _ := up.audio(4)
+			return slices.Contains(amps, 2000)
+		})
+		if amps, _ := up.audio(4); slices.Contains(amps, 3000) {
+			t.Fatal("stale waking audio from before hold was replayed to the woken session")
+		}
+	})
+
+	t.Run("during backoff", func(t *testing.T) {
+		setVar(t, &pauseAfter, time.Hour)
+		setVar(t, &wakeBackoff, time.Hour)
+		hub := agentHub(t)
+		up := newSessionsUp(t, false, func(n int) bool { return n == 1 })
+		pl := testPlugin(t, liveProvider(up.fakeUpstream), hub.server(t))
+		logs := captureLog(t, pl)
+		a := dialApp(t, pl, boundStart("a1", nil))
+		a.until(ofType("ready"))
+		a.send(hold(true))
+		a.until(linkIn(linkPaused))
+
+		a.send(hold(false))
+		a.until(linkIn(linkWaking))
+		logs.wait("call 1: wake (1 of 3) failed:")
+
+		a.send(hold(true))
+		a.until(linkIn(linkPaused))
+		if n := up.count(); n != 2 {
+			t.Fatalf("got %d upstream sessions while held during backoff, want 2", n)
+		}
+
+		a.send(hold(false))
+		a.until(linkIn(linkWaking))
+		a.until(linkIn(linkLive))
+		if n := up.count(); n != 3 {
+			t.Fatalf("got %d upstream sessions after hold-off, want 3", n)
+		}
 	})
 }

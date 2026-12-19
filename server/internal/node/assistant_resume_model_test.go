@@ -78,3 +78,84 @@ func TestAssistantResumeModel(t *testing.T) {
 		})
 	}
 }
+
+func TestResumeModelOfPrecedenceAndUnset(t *testing.T) {
+	setup := func(t *testing.T, rc string) (*Node, string, string) {
+		t.Helper()
+		fakeClaudeHome(t, "exit 0\n")
+		for _, k := range append([]string{"CLAUDE_CONFIG_DIR"}, claudeModelVars...) {
+			t.Setenv(k, "")
+		}
+		managed, managedDirs := claudeManagedSettings, claudeManagedSettingsDirs
+		claudeManagedSettings, claudeManagedSettingsDirs = nil, nil
+		t.Cleanup(func() { claudeManagedSettings, claudeManagedSettingsDirs = managed, managedDirs })
+		if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".zshrc"), []byte(rc+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		n := codexTestNode(t)
+		n.home = os.Getenv("HOME")
+		n.dir = t.TempDir()
+		cwd := t.TempDir()
+		profile := n.defaultClaudeDir()
+		return n, cwd, profile
+	}
+	writeJSON := func(t *testing.T, path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("launcher unset clears shell model env", func(t *testing.T) {
+		rc := "export ANTHROPIC_MODEL=shell-gateway\nfunction clean { unset ANTHROPIC_MODEL; command claude \"$@\"; }\n"
+		n, cwd, profile := setup(t, rc)
+		writeJSON(t, filepath.Join(profile, "settings.json"), `{"model":"sonnet"}`)
+		got, ok := n.resumeModelOf("clean", cwd, "", profile)
+		if !ok || got != "sonnet" {
+			t.Fatalf("resumeModelOf = (%q, %v), want (%q, true)", got, ok, "sonnet")
+		}
+	})
+
+	t.Run("project settings env wins over user empty override", func(t *testing.T) {
+		n, cwd, profile := setup(t, "")
+		writeJSON(t, filepath.Join(cwd, ".claude", "settings.json"), `{"env":{"ANTHROPIC_MODEL":"project-gateway"}}`)
+		writeJSON(t, filepath.Join(profile, "settings.json"), `{"env":{"ANTHROPIC_MODEL":""}}`)
+		got, ok := n.resumeModelOf("claude", cwd, "", profile)
+		if !ok || got != "" {
+			t.Fatalf("resumeModelOf = (%q, %v), want (%q, true)", got, ok, "")
+		}
+	})
+
+	t.Run("higher settings empty env clears user and shell model env", func(t *testing.T) {
+		n, cwd, profile := setup(t, "export ANTHROPIC_MODEL=shell-gateway")
+		writeJSON(t, filepath.Join(cwd, ".claude", "settings.local.json"), `{"env":{"ANTHROPIC_MODEL":""}}`)
+		writeJSON(t, filepath.Join(profile, "settings.json"), `{"env":{"ANTHROPIC_MODEL":"user-gateway"}}`)
+		got, ok := n.resumeModelOf("claude", cwd, "", profile)
+		if !ok || got != "default" {
+			t.Fatalf("resumeModelOf = (%q, %v), want (%q, true)", got, ok, "default")
+		}
+	})
+
+	t.Run("managed drop-ins override base file in reverse alphabetical order", func(t *testing.T) {
+		n, cwd, profile := setup(t, "")
+		managedRoot := t.TempDir()
+		baseFile := filepath.Join(managedRoot, "managed-settings.json")
+		dropInDir := filepath.Join(managedRoot, "managed-settings.d")
+		writeJSON(t, baseFile, `{"model":"haiku","env":{"ANTHROPIC_MODEL":"base-gateway"}}`)
+		writeJSON(t, filepath.Join(dropInDir, "10-first.json"), `{"model":"sonnet","env":{"ANTHROPIC_MODEL":"first-gateway"}}`)
+		writeJSON(t, filepath.Join(dropInDir, "20-second.json"), `{"model":"opus","env":{"ANTHROPIC_MODEL":""}}`)
+		writeJSON(t, filepath.Join(dropInDir, ".99-hidden.json"), `{"model":"haiku","env":{"ANTHROPIC_MODEL":"hidden-gateway"}}`)
+		if err := os.MkdirAll(filepath.Join(dropInDir, "99-dir.json"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		claudeManagedSettings = []string{baseFile}
+		claudeManagedSettingsDirs = []string{dropInDir}
+		got, ok := n.resumeModelOf("claude", cwd, "", profile)
+		if !ok || got != "opus" {
+			t.Fatalf("resumeModelOf = (%q, %v), want (%q, true)", got, ok, "opus")
+		}
+	})
+}

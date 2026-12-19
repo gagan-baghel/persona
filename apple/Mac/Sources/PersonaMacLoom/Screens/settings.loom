@@ -1,0 +1,338 @@
+title "Settings"
+meta width = 760
+meta height = 640
+import app
+
+state settings = ["launchAtLogin": false, "island": false, "notifications": true, "closeToMenuBar": true, "dictation": false,
+                  "dictationPaste": true, "dictationKey": "rightOption", "dictationLanguage": "auto", "conversationTree": false, "hub": "", "device": ""]
+state permissions = ["microphone": "", "speech": "", "accessibility": false]
+state placements = ["status": "loading", "visibility": "pinned", "hasOverride": false, "canRetry": false, "feedback": ""]
+state secondaryLayout = []
+state openLayoutRegion = ""
+state savedPromptLayout = ["status": "loading", "assistant": "", "generation": 0, "prompts": []]
+let placementChoices = ["pinned", "more", "hidden"]
+let dictationKeys = ["rightOption", "rightCommand", "function"]
+let dictationLanguages = ["auto", "en-US", "zh-CN", "ja-JP"]
+state error = ""
+state confirmSignOut = false
+
+on appear() {
+    try {
+        settings = await app.settings()
+        permissions = await app.dictationPermissions()
+        error = ""
+    } catch err {
+        error = str(err)
+    }
+}
+
+exclusive on grant(kind) {
+    try {
+        permissions = await app.requestDictationPermission(kind)
+    } catch err {
+        error = str(err)
+    }
+}
+
+exclusive on change(name, value) {
+    try {
+        settings = await app.setSetting(name, value)
+        error = ""
+    } catch err {
+        error = str(err)
+    }
+}
+
+exclusive on editPlacement(choice) {
+    if placements.status == "ready" || (choice == "retry" && placements.canRetry) {
+        let result = await app.editTerminalPlacement(choice)
+    }
+}
+
+exclusive on editSecondaryPlacement(region, id, choice) {
+    let result = await app.editSecondaryPlacement(region, id, choice)
+}
+
+func placementStatus() = placements.status == "ready" ? placements.feedback : placements.status
+func savedPromptStatus() = savedPromptLayout.status == "ready" ? savedPromptLayout.feedback ?? "" : savedPromptLayout.status
+
+exclusive on editSavedPrompt(id, choice, generation) {
+    let result = await app.editSavedPromptPlacement(id, choice, generation)
+}
+
+exclusive on signOut() {
+    try {
+        let r = await app.signOut()
+        confirmSignOut = false
+    } catch err {
+        error = str(err)
+    }
+}
+
+component PermissionRow(title, granted, kind) {
+    HStack(spacing: 10) {
+        Text(title).grow()
+        if granted {
+            Pill(text: l10n("Dictation.Granted"), tone: "green").id("granted-\(kind)")
+        } else {
+            Button(l10n("Dictation.Grant")) { emit("grant", kind) }.id("grant-\(kind)")
+        }
+    }.padding(h: 14, v: 10)
+}
+
+component SwitchRow(title, subtitle = "", on, name) {
+    HStack(spacing: 10) {
+        VStack(spacing: 2, alignment: .leading) {
+            Text(title)
+            if subtitle != "" { Text(subtitle).font(.caption).color(.secondary) }
+        }.grow()
+        Toggle(value: on).onTap { emit("change", name, !on) }.accessibilityLabel(title).id("switch-\(name)")
+    }.padding(h: 14, v: 10)
+}
+
+component ConversationTreePreview(expanded, selected) {
+    VStack(spacing: 4, alignment: .leading) {
+        HStack(spacing: 6) {
+            Text(expanded ? l10n("Appearance.On") : l10n("Appearance.Off")).font(.caption).bold().grow()
+            if selected { Image("checkmark").frame(width: 10, height: 10).color(.accent) }
+        }
+        HStack(spacing: 6) {
+            if expanded { Image("chevron.down").frame(width: 8, height: 8).color(.secondary) }
+            ZStack {
+                if expanded {
+                    PersonaAvatar()
+                    Circle().border(.accent, width: 1).frame(width: 20, height: 20)
+                } else {
+                    Image("bubble.left.and.bubble.right").frame(width: 12, height: 12).color(.secondary)
+                }
+            }.frame(width: 20, height: 20)
+            Text(l10n("Sidebar.MainChat")).font(.caption).lineLimit(1).grow()
+        }
+        if expanded {
+            Text(l10n("Appearance.PreviewMeetup")).font(.caption).color(.secondary).lineLimit(1).padding(leading: 20)
+            Text(l10n("Appearance.PreviewForecast")).font(.caption).color(.secondary).lineLimit(1).padding(leading: 20)
+        }
+        Spacer()
+    }.padding(8).fillWidth().frame(minHeight: 80).background(.surface).border(selected ? .accent : .clear, width: 1)
+        .cornerRadius(7).accessibilityValue(selected ? l10n("Appearance.Selected") : "")
+}
+
+component DirectionBadgePreview(shown, selected) {
+    VStack(spacing: 4, alignment: .leading) {
+        HStack(spacing: 6) {
+            Text(shown ? l10n("Layout.Shown") : l10n("Layout.hidden")).font(.caption).bold().grow()
+            if selected { Image("checkmark").frame(width: 10, height: 10).color(.accent) }
+        }
+        HStack(spacing: 6) {
+            Image(shown ? "arrow.triangle.turn.up.right.diamond" : "pin").frame(width: 12, height: 12).color(.secondary)
+            Text(l10n("Layout.DirectionBadgePreviewPinned")).font(.caption).lineLimit(1).grow()
+        }
+        HStack(spacing: 6) {
+            Image(shown ? "arrow.triangle.turn.up.right.diamond" : "bubble.left").frame(width: 12, height: 12).color(.secondary)
+            Text(l10n("Layout.DirectionBadgePreviewRecent")).font(.caption).lineLimit(1).grow()
+        }
+        Spacer()
+    }.padding(8).fillWidth().frame(minHeight: 74).background(.surface).border(selected ? .accent : .clear, width: 1)
+        .cornerRadius(7).accessibilityValue(selected ? l10n("Appearance.Selected") : "")
+        .id(shown ? "direction-badge-preview-shown" : "direction-badge-preview-hidden")
+}
+
+ZStack {
+    Page(title: l10n("Nav.Settings")) {
+        if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
+        ScrollView {
+            VStack(spacing: 0, alignment: .leading) {
+                SectionTitle(text: l10n("Settings.Hub"))
+                Card {
+                    Row(title: l10n("Settings.HubAddress"), trailing: settings.hub ?? "").id("hub")
+                    Row(title: l10n("Settings.Device"), trailing: settings.device ?? "").id("device")
+                    HStack {
+                        Spacer()
+                        Button(l10n("Settings.SignOut")) { confirmSignOut = true }.background(.red).color(.white).id("sign-out")
+                    }.padding(h: 14, v: 10)
+                }
+                SectionTitle(text: l10n("Settings.ThisMac"))
+                Card {
+                    SwitchRow(title: l10n("Settings.LaunchAtLogin"), on: settings.launchAtLogin == true, name: "launchAtLogin")
+                    SwitchRow(title: l10n("Settings.CloseToMenuBar"), subtitle: l10n("Settings.CloseToMenuBarNote"), on: settings.closeToMenuBar == true, name: "closeToMenuBar")
+                    SwitchRow(title: l10n("Settings.Notifications"), on: settings.notifications == true, name: "notifications")
+                    SwitchRow(title: l10n("Settings.Island"), subtitle: l10n("Settings.IslandNote"), on: settings.island == true, name: "island")
+                }
+                SectionTitle(text: l10n("Appearance.Title"))
+                Card {
+                    Row(title: l10n("Appearance.IconsNavigation"))
+                    SwitchRow(title: l10n("Appearance.ConversationTree"), subtitle: l10n("Appearance.ConversationTreeNote"),
+                              on: settings.conversationTree == true, name: "conversationTree")
+                    HStack(spacing: 10) {
+                        ConversationTreePreview(expanded: false, selected: settings.conversationTree != true)
+                        ConversationTreePreview(expanded: true, selected: settings.conversationTree == true)
+                    }.padding(h: 14, bottom: 10)
+                }
+                SectionTitle(text: l10n("Layout.Title"))
+                Card {
+                    Row(title: l10n("Layout.Header"))
+
+                    HStack(spacing: 10) {
+                        Text(l10n("Layout.Terminal")).grow()
+                        Segments(titles: [l10n("Layout.pinned"), l10n("Layout.more"), l10n("Layout.hidden")],
+                                 selected: indexOf(placementChoices, placements.visibility))
+                            .onChange { emit("editPlacement", placementChoices[newValue]) }
+                            .disabled(placements.status != "ready").accessibilityLabel(l10n("Layout.Terminal"))
+                            .frame(width: 300).id("terminal-placement")
+                    }.padding(h: 14, v: 8)
+                    HStack(spacing: 10) {
+                        Text(l10n("Layout.Scope")).font(.caption).color(.secondary).grow()
+                        Button(l10n("Layout.Restore")) { emit("editPlacement", "restore") }
+                            .disabled(placements.status != "ready" || !placements.hasOverride).id("restore-placement")
+                    }.padding(h: 14, v: 8)
+                    if placementStatus() != "" {
+                        Row(title: l10n("Layout.\(placementStatus())")).id("placement-status")
+                    }
+                    if placements.canRetry {
+                        HStack {
+                            Spacer()
+                            Button(l10n("Layout.Retry")) { emit("editPlacement", "retry") }.id("retry-placement")
+                        }.padding(h: 14, v: 8)
+                    }
+                }
+                Card {
+                    Row(title: l10n("Layout.MessageBlocks"))
+                    Row(title: l10n("Layout.AssistantReply"), subtitle: l10n("Layout.AlwaysShown")).id("message-block-answer")
+                }
+                for region in slice(secondaryLayout, 0, 3) key region.id {
+                    Card {
+                        HStack(spacing: 10) {
+                            Text(l10n(region.title)).grow()
+                            Button(l10n(openLayoutRegion == region.id ? "Layout.Done" : "Layout.Customize")) {
+                                openLayoutRegion = openLayoutRegion == region.id ? "" : region.id
+                            }.id("layout-region-\(region.id)")
+                        }.padding(h: 14, v: 10)
+                        if openLayoutRegion == region.id {
+                            for action in slice(region.actions, 0, 2) key action.id {
+                                let actionUnavailable = action.available == false
+                                HStack(spacing: 10) {
+                                    Text(l10n("Layout.Secondary.\(action.id)")).grow()
+                                    if action.visibility == "default" {
+                                        Text(l10n("Layout.Default")).font(.caption).color(.secondary)
+                                    }
+                                    let choices = action.allowsMore == false ? ["pinned", "hidden"] : placementChoices
+                                    let titles = action.allowsMore == false ? [l10n("Layout.ShowPrompt"), l10n("Layout.Hide")]
+                                        : [l10n("Layout.ShowPrompt"), l10n("Layout.MoveToMore"), l10n("Layout.Hide")]
+                                    Segments(titles: titles, selected: indexOf(choices, action.visibility))
+                                        .onChange { emit("editSecondaryPlacement", region.id, action.id, choices[newValue]) }
+                                        .disabled(action.status != "ready" || actionUnavailable).accessibilityLabel(l10n("Layout.Secondary.\(action.id)"))
+                                        .frame(width: 300).id("placement-\(action.id)")
+                                }.padding(h: 14, v: 8)
+                                if actionUnavailable && (action.unavailableReason ?? "") != "" {
+                                    Text(l10n(action.unavailableReason)).font(.caption).color(.secondary)
+                                        .padding(h: 14, bottom: 8).id("placement-unavailable-\(action.id)")
+                                }
+                                if action.id == "core/navigation.conversation-row-direction-badge" {
+                                    HStack(spacing: 10) {
+                                        DirectionBadgePreview(shown: false, selected: !actionUnavailable && action.visibility != "pinned")
+                                        DirectionBadgePreview(shown: true, selected: !actionUnavailable && action.visibility == "pinned")
+                                    }.padding(h: 14, bottom: 10).id("direction-badge-preview")
+                                }
+                            }
+                            if (region.status == "ready" ? region.feedback : region.status) != "" {
+                                Row(title: l10n("Layout.\(region.status == "ready" ? region.feedback : region.status)")).id("secondary-layout-status")
+                            }
+                            HStack(spacing: 10) {
+                                Text(l10n("Layout.Scope")).font(.caption).color(.secondary).grow()
+                                if region.canRetry {
+                                    Button(l10n("Layout.Retry")) { emit("editSecondaryPlacement", region.id, "", "retry") }
+                                }
+                                Button(l10n("Layout.RestoreAll")) { emit("editSecondaryPlacement", region.id, "", "restore") }
+                                    .disabled(region.status != "ready" || !region.hasOverride || region.available == false).id("restore-\(region.id)")
+                            }.padding(h: 14, v: 8)
+                        }
+                    }
+                }
+                SectionTitle(text: l10n("Layout.SavedPrompts"))
+                Card {
+                    Text(savedPromptLayout.assistant == "" ? l10n("Layout.PromptScope") : l10n("Layout.NamedPromptScope", savedPromptLayout.assistant))
+                        .font(.caption).color(.secondary).padding(h: 14, v: 8).id("saved-prompt-scope")
+                    for prompt in slice(savedPromptLayout.prompts, 0, 100) key prompt.id {
+                        HStack(spacing: 10) {
+                            Text(prompt.name).lineLimit(1).grow()
+                            Segments(titles: [l10n("Layout.ShowPrompt"), l10n("Layout.more"), l10n("Layout.hidden")],
+                                     selected: indexOf(placementChoices, prompt.visibility))
+                                .onChange { emit("editSavedPrompt", prompt.id, placementChoices[newValue], savedPromptLayout.generation) }
+                                .disabled(prompt.status != "ready").accessibilityLabel(prompt.name)
+                                .frame(width: 300).id("prompt-placement-\(prompt.id)")
+                        }.padding(h: 14, v: 8)
+                        if prompt.hasOverride {
+                            HStack {
+                                Spacer()
+                                Button(l10n("Layout.Restore")) { emit("editSavedPrompt", prompt.id, "restore", savedPromptLayout.generation) }
+                                    .disabled(prompt.status != "ready").id("restore-prompt-\(prompt.id)")
+                            }.padding(h: 14, v: 8)
+                        }
+                    }
+                    if savedPromptStatus() != "" {
+                        Row(title: l10n("Layout.\(savedPromptStatus())")).id("saved-prompt-status")
+                    } else if count(savedPromptLayout.prompts) == 0 {
+                        Row(title: l10n("Layout.NoSavedPrompts"))
+                    } else {
+                        Text(l10n("Layout.FindPrompts")).font(.caption).color(.secondary).padding(h: 14, v: 8)
+                    }
+                    if savedPromptLayout.hasOverride == true {
+                        HStack {
+                            Spacer()
+                            Button(l10n("Layout.RestoreAll")) { emit("editSavedPrompt", "", "restoreAll", savedPromptLayout.generation) }
+                                .disabled(savedPromptLayout.status != "ready").id("restore-saved-prompt-layout")
+                        }.padding(h: 14, v: 8)
+                    }
+                    if savedPromptLayout.canRetry {
+                        HStack {
+                            Spacer()
+                            Button(l10n("Layout.Retry")) { emit("editSavedPrompt", "", "retry", savedPromptLayout.generation) }
+                                .id("retry-prompt-placement")
+                        }.padding(h: 14, v: 8)
+                    }
+                }
+                SectionTitle(text: l10n("Dictation.Section"))
+                Card {
+                    SwitchRow(title: l10n("Dictation.Enable"), subtitle: l10n("Dictation.EnableNote"), on: settings.dictation == true, name: "dictation")
+                    if settings.dictation == true {
+                        HStack(spacing: 10) {
+                            Text(l10n("Dictation.Key")).grow()
+                            Segments(titles: [l10n("Dictation.Key.rightOption"), l10n("Dictation.Key.rightCommand"), l10n("Dictation.Key.function")],
+                                     selected: max(0, indexOf(dictationKeys, settings.dictationKey ?? "rightOption")))
+                                .onChange { emit("change", "dictationKey", dictationKeys[newValue]) }.frame(width: 300).id("dictation-key")
+                        }.padding(h: 14, v: 8)
+                        HStack(spacing: 10) {
+                            Text(l10n("Dictation.Language")).grow()
+                            Segments(titles: [l10n("Dictation.Language.auto"), "English", "中文", "日本語"],
+                                     selected: max(0, indexOf(dictationLanguages, settings.dictationLanguage ?? "auto")))
+                                .onChange { emit("change", "dictationLanguage", dictationLanguages[newValue]) }.frame(width: 300).id("dictation-language")
+                        }.padding(h: 14, v: 8)
+                        SwitchRow(title: l10n("Dictation.Paste"), subtitle: l10n("Dictation.PasteNote"), on: settings.dictationPaste == true, name: "dictationPaste")
+                        PermissionRow(title: l10n("Dictation.Microphone"), granted: permissions.microphone == "granted", kind: "microphone")
+                        PermissionRow(title: l10n("Dictation.Speech"), granted: permissions.speech == "granted", kind: "speech")
+                        PermissionRow(title: l10n("Dictation.Accessibility"), granted: permissions.accessibility == true, kind: "accessibility")
+                        Text(l10n("Dictation.PrivacyNote")).font(.caption).color(.secondary).padding(h: 14, v: 8).id("dictation-privacy")
+                    }
+                }
+                SectionTitle(text: l10n("Settings.More"))
+                Card {
+                    Row(title: l10n("Settings.Advanced"), subtitle: l10n("Settings.AdvancedNote")).onTap { app.openWeb("/settings") }.id("advanced")
+                }
+            }.padding(bottom: 20)
+        }.grow()
+    }
+    if confirmSignOut {
+        ZStack {
+            Rect().fill(.overlay).fillWidth().fillHeight().onTap { confirmSignOut = false }
+            VStack(spacing: 12, alignment: .leading) {
+                Text(l10n("Settings.SignOutTitle")).font(.headline)
+                Text(l10n("Settings.SignOutBody")).color(.secondary)
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button(l10n("Common.Cancel")) { confirmSignOut = false }.id("cancel-sign-out")
+                    Button(l10n("Settings.SignOut")) { emit("signOut") }.background(.red).color(.white).id("confirm-sign-out")
+                }
+            }.padding(20).frame(width: 360).background(.card).cornerRadius(12)
+        }.aboveNatives().id("sign-out-dialog")
+    }
+}

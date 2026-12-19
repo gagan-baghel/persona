@@ -1,0 +1,200 @@
+{
+  "string": [
+    {
+      "name": "summary_entry_title",
+      "value": "汇总"
+    },
+    {
+      "name": "summary_entry_new",
+      "value": "有新情况"
+    },
+    {
+      "name": "summary_open_title",
+      "value": "打开「{title}」"
+    },
+    {
+      "name": "summary_empty",
+      "value": "还没有汇总。"
+    },
+    {
+      "name": "share_transport_http_warning",
+      "value": "当前连接未经过 HTTPS 加密。确认要通过明文 HTTP 发送可分享的会话内容。"
+    },
+    {
+      "name": "share_claim_candidate_title",
+      "value": "认领此会话后即可分享"
+    },
+    {
+      "name": "share_claim_candidate_body",
+      "value": "此会话由助手代你开启，点击下方按钮将其归属到你的名下即可创建分享链接。"
+    },
+    {
+      "name": "share_claim_candidate_action",
+      "value": "认领会话"
+    },
+    {
+      "name": "share_claim_primary_hub_notice",
+      "value": "仅中心 hub 支持认领会话，请前往中心 hub 认领后再分享。"
+    },
+    {
+      "name": "share_claim_conflict_notice",
+      "value": "认领期间会话已发生变化，请重试。"
+    },
+    {
+      "name": "share_summary_heading",
+      "value": "分享概览"
+    },
+    {
+      "name": "share_summary_range",
+      "value": "{start} – {end}"
+    },
+    {
+      "name": "share_summary_recent_heading",
+      "value": "最新消息"
+    },
+    {
+      "name": "share_privacy_notice_compact",
+      "value": "凭据会自动隐藏，图片和附件不会包含在内。"
+    },
+    {
+      "name": "share_privacy_notice_with_tools",
+      "value": "凭据会自动隐藏，图片、附件和工具输出不会包含在内。"
+    },
+    {
+      "name": "share_open_at_heading",
+      "value": "打开位置"
+    },
+    {
+      "name": "share_open_at_start",
+      "value": "从头开始"
+    },
+    {
+      "name": "share_open_at_latest",
+      "value": "最新消息"
+    },
+    {
+      "name": "share_open_at_hint",
+      "value": "选择查看者打开分享链接时默认定位到的位置。"
+    },
+    {
+      "name": "share_preview_sheet_title",
+      "value": "分享预览"
+    },
+    {
+      "name": "share_preview_load_older",
+      "value": "加载更早的消息"
+    },
+    {
+      "name": "share_preview_loading_older",
+      "value": "正在加载更早的消息…"
+    },
+    {
+      "name": "share_preview_empty",
+      "value": "当前没有可预览的消息。"
+    },
+    {
+      "name": "share_created_recoverable_notice",
+      "value": "现在即可复制此链接，之后也可随时在「已有链接」中再次复制，直到到期或撤销。"
+    },
+    {
+      "name": "share_get_copyable_link",
+      "value": "获取可复制链接"
+    },
+    {
+      "name": "share_getting_copyable_link",
+      "value": "正在获取可复制链接…"
+    },
+    {
+      "name": "share_legacy_recovery_notice",
+      "value": "此分享创建于支持找回链接之前。一键获取可复制链接后，旧链接在到期或撤销前仍可继续使用。"
+    },
+    {
+      "name": "share_copyable_link_ready_notice",
+      "value": "可复制链接已就绪，旧链接在到期或撤销前仍可继续使用。"
+    },
+    {
+      "name": "share_action_share",
+      "value": "分享"
+    },
+    {
+      "name": "share_omissions_intro",
+      "value": "以下记录不会包含在分享链接中："
+    },
+    {
+      "name": "share_omit_unsupported_content",
+      "value": "暂不支持的记录类型（如搜索卡片或子任务事件）"
+    },
+    {
+      "name": "share_omit_count_item",
+      "value": "{label} ({count})"
+    },
+    {
+      "name": "share_edit_heading",
+      "value": "编辑分享链接"
+    },
+    {
+      "name": "share_save_action",
+      "value": "保存修改"
+    },
+    {
+      "name": "share_saving_action",
+      "value": "保存中…"
+    },
+    {
+      "name": "share_saved_toast",
+      "value": "分享链接已更新。"
+    },
+    {
+      "name": "share_remove_selected_action",
+      "value": "移除所选 {count} 条"
+    },
+    {
+      "name": "share_sealed_messages_heading",
+      "value": "已封存消息（{count}）"
+    },
+    {
+      "name": "share_load_more_messages",
+      "value": "加载更多消息"
+    },
+    {
+      "name": "share_replace_mode_hint",
+      "value": "修改所选消息范围将替换当前分享集合。"
+    },
+    {
+      "name": "share_replace_selection_action",
+      "value": "替换所选范围…"
+    },
+    {
+      "name": "share_paused_cleared_notice",
+      "value": "对话已通过 /clear 清空，后续分享已暂停。已封存的历史消息会继续保留；开启「包含后续消息」并保存即可恢复。"
+    },
+    {
+      "name": "share_paused_rewound_notice",
+      "value": "对话已被编辑、回退或变更，后续分享已暂停。已封存的历史消息会继续保留；开启「包含后续消息」并保存即可恢复。"
+    },
+    {
+      "name": "share_paused_other_notice",
+      "value": "来源已变更或已达上限。已封存的历史消息会继续保留；开启「包含后续消息」并保存即可恢复。"
+    },
+    {
+      "name": "share_stale_refresh_notice",
+      "value": "分享设置已在其他地方更新或快照已过期，请刷新后重试。"
+    },
+    {
+      "name": "share_role_you",
+      "value": "你"
+    },
+    {
+      "name": "share_role_assistant",
+      "value": "助手"
+    },
+    {
+      "name": "share_role_system",
+      "value": "系统"
+    },
+    {
+      "name": "share_existing_links_heading",
+      "value": "已有链接"
+    }
+  ]
+}

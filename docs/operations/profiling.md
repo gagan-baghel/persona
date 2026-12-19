@@ -67,3 +67,40 @@ The files hold function names, source file paths of the build, call stacks and c
 memory per call site); `.goroutines.txt` lists stacks without argument values. They hold no messages, tokens or other
 data the process handles. They are written readable by your user alone (0600); keep them on the machine or share them
 only with maintainers.
+
+## Manager bus traffic
+
+Manager bus traffic summaries are off by default. Set `PERSONA_BUS_STATS=1` in the hub's environment and restart it to
+log `bus traffic minute=…` lines. Each line gives the manager ID, connection generation, direction from the hub, and
+RPC method or event for a UTC minute. Replies use the request's method with `:resp` and unmatched replies use
+`unknown:resp`. The count, total bytes and largest envelope measure serialized RPC messages before WebSocket compression,
+excluding transport headers. The hub includes route templates and known device operations where available. The summaries
+contain only metadata. Remove the variable and restart the hub to turn them off.
+
+## Memory guard
+
+The manager (`persona-manager assistant`, `personad assistant`) also guards its own memory, always on
+(`server/internal/memguard`, #23433). A runaway manager used to fill its container until the kernel's OOM killer acted,
+and it killed every extension first: they carry a 512 MiB `GOMEMLIMIT` and a higher OOM priority
+(`server/internal/extmgr/extension_resources.go`), the manager had neither.
+
+- **Soft memory limit.** At start, when `GOMEMLIMIT` is not set, the manager sets Go's soft memory limit to 60% of its
+  cgroup's memory limit (cgroup v2 `memory.max`, v1 `memory.limit_in_bytes`, the tightest on the way up from its own
+  cgroup), never below 256 MiB unless that is over 90% of the cgroup's limit. Without a cgroup limit (a Mac, a host
+  without one) it sets none. One log line says what it set and why (`memguard: soft memory limit …`). A soft limit turns
+  a growing heap into garbage-collection work; a heap that really outgrows the limit still runs out.
+- **Snapshots.** Once a minute it reads the Go runtime's own metrics. When the memory in use (what the soft limit counts)
+  passes 75% of the soft limit (half the cgroup's limit without one), it writes a heap profile and its goroutines' stacks
+  to `logs/diagnostics/` in the runtime home, named `<UTC time>-assistant-<pid>.heap.pprof` and `.goroutines.txt`, at
+  most once every 10 minutes, keeping the newest 5 snapshots, and logs one line with the sizes, the goroutine count and
+  the snapshot's name. Read them as above: `go tool pprof -top -sample_index=inuse_space <file>.heap.pprof`.
+
+The files hold what the profiles above hold, nothing else; nothing listens on a port. The environment of the manager
+tunes it, each value a non-negative integer where 0 turns that part off:
+
+| Variable | Default | What it sets |
+| --- | --- | --- |
+| `GOMEMLIMIT` | unset | Go's own; when set, the manager keeps it and sets no limit of its own |
+| `PERSONA_MANAGER_MEMORY_MB` | unset | the soft limit in MiB instead of a share of the cgroup's limit |
+| `PERSONA_MANAGER_MEMORY_PERCENT` | `60` | the share of the cgroup's limit (at most 95) |
+| `PERSONA_MANAGER_SNAPSHOT_MB` | 75% of the soft limit | the memory in use, in MiB, past which a snapshot is written |

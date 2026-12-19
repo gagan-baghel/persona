@@ -1,11 +1,12 @@
 package extmgr
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -206,52 +207,32 @@ func TestExtensionAPIFeaturesDropReservedPrefix(t *testing.T) {
 	}
 }
 
-// officialVolcPackage stages a packaged volc in an official market of the test (the built-in's manifest, its program
-// the test binary's volc fixture) and returns the market's id. The caller hands the built-in off with handoffVolc.
-func officialVolcPackage(t *testing.T, h *Manager, phone string, built *extension.Extension) string {
+func officialVolcPackage(t *testing.T, h *Manager, phone string) string {
 	t.Helper()
-	m := *built.Manifest
-	m.Version = "2.0.0"
-	rt := *m.Runtime
-	rt.Command = extension.Command{Path: "bin/speech"}
-	rt.Args = nil
-	m.Runtime = &rt
+	program := needsVolcModule(t)
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
+	binary := filepath.Join(dir, "volc")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "../../cmd/volc")
+	build.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("standalone build: %v: %s", err, output)
+	}
+	manifest, err := exec.CommandContext(t.Context(), binary, "manifest").Output()
+	if err != nil || !bytes.Equal(manifest, program.Manifest) {
+		t.Fatalf("standalone manifest differs: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, extension.ManifestFile), manifest, 0644); err != nil {
 		t.Fatal(err)
 	}
-	self, err := os.Executable()
-	if err != nil {
+	if err := os.Mkdir(filepath.Join(dir, extension.L10nDir), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "bin", "speech"), []byte(fmt.Sprintf("#!/bin/sh\nexec %q volc 2.0.0 \"$@\"\n", self)), 0o755); err != nil {
-		t.Fatal(err)
+	for lang, locale := range program.Locales {
+		if err := os.WriteFile(filepath.Join(dir, extension.L10nDir, lang+".json"), locale, 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	b, err := json.Marshal(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, extension.ManifestFile), b, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	pkg := tarDir(t, dir)
-	key := newMarketKey(t)
-	useOfficialMarket(t, "github:example/plugins", key.text)
-	ix, err := json.Marshal(map[string]any{"market_version": 1, "name": "Official", "extensions": []any{marketEntry(t, dir, "release:v1/speech.tar.gz", pkg)}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	gh := &fakeGitHub{release: "v1", files: map[string][]byte{extension.IndexFile: key.sign(ix)}, assets: map[string][]byte{"speech.tar.gz": pkg}}
-	srv := httptest.NewTLSServer(gh)
-	t.Cleanup(srv.Close)
-	gh.storage = srv.URL
-	h.extensions.markets.client, h.extensions.markets.githubAPI = srv.Client(), srv.URL
-	markets := marketList(t, h, phone)
-	if len(markets) != 1 {
-		t.Fatalf("markets: %+v", markets)
-	}
-	waitMarketsRead(t, h)
-	return markets[0]["id"].(string)
+	return stageOfficialVolc(t, h, phone, dir)
 }
 
 // handoffVolc upgrades the built-in volc to the official market's package (preview, then confirm).
@@ -274,7 +255,7 @@ func handoffVolc(t *testing.T, h *Manager, phone, mid, id string) {
 // rollback returns the built-in or an uninstall removes the package.
 func TestReportModulesFollowRegistry(t *testing.T) {
 	ctx := context.Background()
-	v := needsVolcModule(t)
+	needsVolcModule(t)
 	m := volcModule(t)
 	h, phone, _ := marketHub(t)
 	reg := h.extensions.reg
@@ -285,80 +266,76 @@ func TestReportModulesFollowRegistry(t *testing.T) {
 			t.Fatalf("%s: report modules = %+v, want %+v", step, got, want)
 		}
 	}
-	built := reg.SnapshotExact(v.ExtensionID)
+	built := reg.SnapshotExact(volcSpeechID)
 	if built == nil || built.Record.Source != extension.SourceBuiltin {
 		t.Fatalf("built-in volc: %+v", built)
 	}
 	modules("built-in")
-	if err := h.store.(*marketTestStore).PutExtension(ctx, built.Record); err != nil {
+	if err := reg.SetEnabled(ctx, volcSpeechID, false, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	h.extensions = newExtensionsWith(h.cfg.dir, nil, h.logf, h.modules())
-	h.extensions.sandboxes.noDefault = true
-	h.attachExtensions(ctx)
-	reg = h.extensions.reg
-	mid := officialVolcPackage(t, h, phone, built)
+	reg = restartExtensions(h)
+	h.extensions.sandboxes.noDefault = false
+	mid := officialVolcPackage(t, h, phone)
 	modules("built-in, official package offered")
 
-	handoffVolc(t, h, phone, mid, v.ExtensionID)
-	cur := reg.SnapshotExact(v.ExtensionID)
+	handoffVolc(t, h, phone, mid, volcSpeechID)
+	cur := reg.SnapshotExact(volcSpeechID)
 	if cur == nil || cur.Record.Source != extension.SourceInstalled || !cur.Record.BuiltinPredecessor {
 		t.Fatalf("after handoff: %+v", cur)
 	}
 	modules("installed, disabled", extwire.ModuleProvider{ID: "volc", On: cur.Record.Enabled})
-	if err := reg.SetEnabled(ctx, v.ExtensionID, true, "test"); err != nil {
+	if err := reg.SetEnabled(ctx, volcSpeechID, true, "test"); err != nil {
 		t.Fatal(err)
 	}
 	modules("installed, enabled", extwire.ModuleProvider{ID: "volc", On: true})
 	for _, c := range m.Contributions {
 		point, cid, _ := strings.Cut(c, "/")
-		if err := reg.SetContribution(ctx, v.ExtensionID, point, cid, false, "test"); err != nil {
+		if err := reg.SetContribution(ctx, volcSpeechID, point, cid, false, "test"); err != nil {
 			t.Fatal(err)
 		}
 		modules(c+" off", extwire.ModuleProvider{ID: "volc", On: false})
-		if err := reg.SetContribution(ctx, v.ExtensionID, point, cid, true, "test"); err != nil {
+		if err := reg.SetContribution(ctx, volcSpeechID, point, cid, true, "test"); err != nil {
 			t.Fatal(err)
 		}
 		modules(c+" on again", extwire.ModuleProvider{ID: "volc", On: true})
 	}
-	saved := h.opts.Modules
-	h.opts.Modules = moduleswitch.Off("volc")
+	saved := h.modules()
+	h.SyncModules(moduleswitch.Off("volc"))
 	modules("modules setting off", extwire.ModuleProvider{ID: "volc", On: false})
-	h.opts.Modules = saved
+	h.SyncModules(saved)
 
 	// A restart: the registry and the markets are read from the store again.
-	h.extensions = newExtensionsWith(h.cfg.dir, nil, h.logf, h.modules())
-	h.extensions.sandboxes.noDefault = true
-	h.attachExtensions(ctx)
-	reg = h.extensions.reg
+	reg = restartExtensions(h)
+	h.extensions.sandboxes.noDefault = false
 	reloadMarkets(h)
 	modules("after a restart", extwire.ModuleProvider{ID: "volc", On: true})
-	if err := reg.SetEnabled(ctx, v.ExtensionID, false, "test"); err != nil {
+	if err := reg.SetEnabled(ctx, volcSpeechID, false, "test"); err != nil {
 		t.Fatal(err)
 	}
 	modules("disabled after a restart", extwire.ModuleProvider{ID: "volc", On: false})
-	if err := reg.SetEnabled(ctx, v.ExtensionID, true, "test"); err != nil {
+	if err := reg.SetEnabled(ctx, volcSpeechID, true, "test"); err != nil {
 		t.Fatal(err)
 	}
 
 	// Rollback returns the built-in: no installed provider any more.
-	if code, rolled := call(t, h.routes(), "POST", "/api/v1/extensions/"+v.ExtensionID+"/-/rollback", phone, `{}`); code != 200 {
+	if code, rolled := call(t, h.routes(), "POST", "/api/v1/extensions/"+volcSpeechID+"/-/rollback", phone, `{}`); code != 200 {
 		t.Fatalf("rollback %d %+v", code, rolled)
 	}
-	if cur := reg.SnapshotExact(v.ExtensionID); cur == nil || cur.Record.Source != extension.SourceBuiltin {
+	if cur := reg.SnapshotExact(volcSpeechID); cur == nil || cur.Record.Source != extension.SourceBuiltin {
 		t.Fatalf("after rollback: %+v", cur)
 	}
 	modules("rolled back to the built-in")
 
 	// Handed off again, then uninstalled: the built-in comes back, and so does no module in the report.
-	handoffVolc(t, h, phone, mid, v.ExtensionID)
+	handoffVolc(t, h, phone, mid, volcSpeechID)
 	if got := h.report().Modules; len(got) != 1 || got[0].ID != "volc" {
 		t.Fatalf("handed off again: %+v", got)
 	}
-	if err := reg.Uninstall(ctx, v.ExtensionID, true, "test"); err != nil {
+	if err := reg.Uninstall(ctx, volcSpeechID, true, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if cur := reg.SnapshotExact(v.ExtensionID); cur == nil || cur.Record.Source != extension.SourceBuiltin {
+	if cur := reg.SnapshotExact(volcSpeechID); cur == nil || cur.Record.Source != extension.SourceBuiltin {
 		t.Fatalf("after uninstall: %+v", cur)
 	}
 	modules("uninstalled")

@@ -1,49 +1,24 @@
+//go:build !assistant_shard || assistant_launcher
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"regexp"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // A new Agent's launcher on the computer it starts on (#2640, launcher_fit.go).
-
-// launcherFitHub: Model configuration › Agents runs "gateway", which only box has (a ~/.zshrc function there); l4 has
-// Claude Code and a launcher of its own; the hub machine's list can't be read.
-func launcherFitHub(t *testing.T) (*Service, *fakeHub) {
-	t.Helper()
-	f := newFakeHub().withMachine()
-	f.sessions["l4"], f.sessions["box"] = nil, nil
-	f.devices = []Device{
-		{ID: "server", Name: "server", Home: "/home/me", Online: true, Reachable: true},
-		{ID: "l4", Name: "l4", Home: "/home/me", Online: true, Reachable: true, ClaudeVersion: "2.1.0"},
-		{ID: "box", Name: "box", Home: "/Users/me", Online: true, Reachable: true, ClaudeVersion: "2.1.0"},
-	}
-	f.zshrc = map[string][]proto.Launcher{
-		"l4":  {{Name: "other", Source: "zshrc"}},
-		"box": {{Name: "gateway", Source: "zshrc"}},
-	}
-	s := newServiceOn(t, f, &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}) // plans and settings
-	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.gateway", Model: "gw-model", Effort: "high"})
-	return s, f
-}
-
-func planID(t *testing.T, res string) string {
-	t.Helper()
-	id := regexp.MustCompile(`plan_[0-9a-f]+`).FindString(res)
-	if id == "" {
-		t.Fatalf("no plan in %q", res)
-	}
-	return id
-}
 
 func scopedLauncherFitHub(t *testing.T) (*Service, *fakeHub) {
 	t.Helper()
@@ -82,7 +57,7 @@ func TestScopedManagedDefaultIsSwappedForTask(t *testing.T) {
 
 func TestScopedManagedExplicitStartIsRefused(t *testing.T) {
 	s, f := scopedLauncherFitHub(t)
-	saveTier(t, s, "strong", ModelTier{Launcher: "managed", Model: "managed-model"})
+	saveTier(t, s, "strong", models.ModelTier{Launcher: "managed", Model: "managed-model"})
 	for _, tc := range []struct {
 		key, value string
 	}{
@@ -112,7 +87,7 @@ func TestScopedManagedExplicitStartIsRefused(t *testing.T) {
 func TestScopedManagedLauncherAvailability(t *testing.T) {
 	s, f := scopedLauncherFitHub(t)
 	ctx := t.Context()
-	saveTier(t, s, "strong", ModelTier{Candidates: []TierCandidate{{Launcher: "managed"}, {Launcher: "claude"}}})
+	saveTier(t, s, "strong", models.ModelTier{Candidates: []models.TierCandidate{{Launcher: "managed"}, {Launcher: "claude"}}})
 	for _, tc := range []struct {
 		name string
 		list []proto.Launcher
@@ -125,36 +100,36 @@ func TestScopedManagedLauncherAvailability(t *testing.T) {
 			f.mu.Lock()
 			f.zshrc["l4"] = tc.list
 			f.mu.Unlock()
-			if available, reason, agent := s.availabilityOn("l4").check(ctx, "managed"); available || reason == "" || agent != "" {
+			if available, reason, agent := s.models().AvailabilityOn("l4").Check(ctx, "managed"); available || reason == "" || agent != "" {
 				t.Errorf("l4 tier candidate = %v, %q, %q", available, reason, agent)
 			}
-			pick, err := s.pickTierCandidate(ctx, "strong", tierFacts{Machine: "l4"})
-			if err != nil || pick.Tier.Launcher != "claude" || pick.Reason != tierReasonUnavailable {
+			pick, err := s.models().PickTierCandidate(ctx, "strong", models.TierFacts{Machine: "l4"})
+			if err != nil || pick.Tier.Launcher != "claude" || pick.Reason != models.TierReasonUnavailable {
 				t.Errorf("l4 tier pick = %+v, %v", pick, err)
 			}
-			if names, _, err := s.healthLaunchers(ctx, "l4"); err != nil || slices.Contains(names, "managed") {
+			if names, _, err := s.models().HealthLaunchers(ctx, "l4"); err != nil || slices.Contains(names, "managed") {
 				t.Errorf("l4 health launcher list = %v, %v", names, err)
 			}
-			if s.launcherOn(ctx, "l4", "managed") {
+			if s.models().LauncherOn(ctx, "l4", "managed") {
 				t.Error("l4 can receive a health detour for the scoped launcher")
 			}
-			if _, got := s.probeLauncherHealth(ctx, "l4", "managed"); got {
+			if _, got := s.models().ProbeLauncherHealth(ctx, "l4", "managed"); got {
 				t.Error("l4 returned a health probe for the out-of-scope launcher")
 			}
 			p := newPlacement("l4", "fixed")
 			params := map[string]any{"launcher": "managed", "model": "managed-model"}
 			m, _ := s.device(ctx, "l4")
-			note, _, err := s.fitLauncher(context.WithValue(ctx, placementKey{}, p), m, startPick{}, params)
+			note, _, err := s.models().FitLauncher(context.WithValue(ctx, placementKey{}, p), m, models.StartPick{}, params)
 			if err != nil || params["launcher"] != "claude" || note == "" ||
 				!slices.ContainsFunc(p.candidate("l4").Hits, func(h placementHit) bool { return h.Key == "launcher_missing" && h.Args["launcher"] == "managed" }) {
 				t.Errorf("l4 default fit = %v, note %q, error %v, placement %+v", params, note, err, p.Candidates)
 			}
 		})
 	}
-	if available, reason, agent := s.availabilityOn("box").check(ctx, "managed"); !available || reason != "" || agent != "claude" {
+	if available, reason, agent := s.models().AvailabilityOn("box").Check(ctx, "managed"); !available || reason != "" || agent != "claude" {
 		t.Errorf("box tier candidate = %v, %q, %q", available, reason, agent)
 	}
-	if names, _, err := s.healthLaunchers(ctx, "box"); err != nil || !slices.Contains(names, "managed") {
+	if names, _, err := s.models().HealthLaunchers(ctx, "box"); err != nil || !slices.Contains(names, "managed") {
 		t.Errorf("box health launcher list = %v, %v", names, err)
 	}
 }
@@ -165,7 +140,7 @@ func TestDefaultLauncherTheComputerLacksIsSwappedAndSaid(t *testing.T) {
 	s, f := launcherFitHub(t)
 	ctx := context.Background()
 	// The first try, before this fix, failed in the terminal: a record that would hold the default there.
-	s.recordHealth(ctx, "l4", "gateway", healthResult{err: "zsh:1: command not found: gateway", source: healthSourceStart, kind: errKindNotInTerminal})
+	s.models().RecordHealth(ctx, "l4", "gateway", models.HealthResult{Err: "zsh:1: command not found: gateway", Source: models.HealthSourceStart, Kind: models.ErrKindNotInTerminal})
 	res, err := s.toolTaskPlan(ctx, "conv9", json.RawMessage(`{"tasks":[{"title":"Ping","permission":"bypassPermissions","prompt":"Reply with pong","machine":"l4","cwd":"~/code/app","why":"A quick check"}]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -232,7 +207,7 @@ func TestDefaultLauncherTheComputerLacksIsSwappedAndSaid(t *testing.T) {
 func TestExplicitTierLauncherTheComputerLacksIsRefused(t *testing.T) {
 	s, f := launcherFitHub(t)
 	ctx := context.Background()
-	saveTier(t, s, "strong", ModelTier{Launcher: "gateway", Model: "gw-big", Effort: "max"})
+	saveTier(t, s, "strong", models.ModelTier{Launcher: "gateway", Model: "gw-big", Effort: "max"})
 	// agent_start (the direct MCP path): no agent starts, the refusal says what l4 has.
 	_, err := s.runTool(ctx, "server", "conv9", "agent_start", json.RawMessage(`{"machine":"l4","cwd":"/home/me/code","prompt":"Reply with pong","tier":"strong"}`))
 	if err == nil || !strings.Contains(err.Error(), "gateway") || !strings.Contains(err.Error(), "claude, other") ||
@@ -245,7 +220,7 @@ func TestExplicitTierLauncherTheComputerLacksIsRefused(t *testing.T) {
 	// New Agent in the apps: the same coded refusal as a launcher the computer lacks.
 	_, err = s.AgentStartParams(ctx, AgentStartParams{MachineID: "l4", Params: map[string]any{"tier": "strong"}, Lang: "en"})
 	var re *rpc.Error
-	if !errors.As(err, &re) || re.Code != CodeBadRequest || !strings.Contains(re.Message, "Launcher gateway isn’t on l4") ||
+	if !errors.As(err, &re) || re.Code != proto.CodeLauncherMissing || !strings.Contains(re.Message, "Launcher gateway isn’t on l4") ||
 		!strings.Contains(re.Message, "claude, other") {
 		t.Fatalf("new agent: %v", err)
 	}
@@ -262,7 +237,7 @@ func TestExplicitTierWithItsLauncherPresentPreservesThePreset(t *testing.T) {
 	f.mu.Lock()
 	f.zshrc["box"] = []proto.Launcher{{Name: "gateway", Source: "zshrc", Agent: "codex"}}
 	f.mu.Unlock()
-	saveTier(t, s, "strong", ModelTier{Launcher: "gateway", Model: "gw-big", Effort: "max", Speed: "fast"})
+	saveTier(t, s, "strong", models.ModelTier{Launcher: "gateway", Model: "gw-big", Effort: "max", Speed: "fast"})
 	out, err := s.runTool(ctx, "server", "conv9", "agent_start", json.RawMessage(`{"machine":"box","cwd":"/Users/me/code","prompt":"Reply with pong","tier":"strong"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -288,7 +263,7 @@ func TestExplicitTierWithItsLauncherPresentPreservesThePreset(t *testing.T) {
 func TestNamedLauncherKeepsPrecedenceOverATier(t *testing.T) {
 	s, f := launcherFitHub(t)
 	ctx := context.Background()
-	saveTier(t, s, "strong", ModelTier{Launcher: "gateway", Model: "gw-big", Effort: "max"})
+	saveTier(t, s, "strong", models.ModelTier{Launcher: "gateway", Model: "gw-big", Effort: "max"})
 	// l4 has claude, not the tier's gateway: claude is named explicitly and runs, the tier contributes nothing.
 	if _, err := s.runTool(ctx, "server", "conv9", "agent_start", json.RawMessage(
 		`{"machine":"l4","cwd":"/home/me/code","prompt":"Reply with pong","launcher":"claude","tier":"strong"}`)); err != nil {
@@ -302,7 +277,7 @@ func TestNamedLauncherKeepsPrecedenceOverATier(t *testing.T) {
 func TestTaskPlanTierLauncherTheComputerLacksIsRefused(t *testing.T) {
 	s, f := launcherFitHub(t)
 	ctx := context.Background()
-	saveTier(t, s, "standard", ModelTier{Launcher: "gateway", Model: "gw-big", Effort: "max"})
+	saveTier(t, s, "standard", models.ModelTier{Launcher: "gateway", Model: "gw-big", Effort: "max"})
 	_, err := s.toolTaskPlan(ctx, "conv9", json.RawMessage(`{"tasks":[{"title":"Ping","permission":"bypassPermissions","prompt":"Reply with pong","machine":"l4","cwd":"~/code/app","tier":"standard"}]}`))
 	if err == nil || !strings.Contains(err.Error(), "task 1: ") || !strings.Contains(err.Error(), "gateway") ||
 		!strings.Contains(err.Error(), "claude, other") {
@@ -320,7 +295,7 @@ func TestTaskPlanTierWithItsLauncherPresentKeepsThePreset(t *testing.T) {
 	f.mu.Lock()
 	f.zshrc["box"] = []proto.Launcher{{Name: "gateway", Source: "zshrc", Agent: "codex"}}
 	f.mu.Unlock()
-	saveTier(t, s, "standard", ModelTier{Launcher: "gateway", Model: "gw-big", Effort: "max", Speed: "fast"})
+	saveTier(t, s, "standard", models.ModelTier{Launcher: "gateway", Model: "gw-big", Effort: "max", Speed: "fast"})
 	res, err := s.toolTaskPlan(ctx, "conv9", json.RawMessage(`{"tasks":[{"title":"Ping","permission":"bypassPermissions","prompt":"Reply with pong","machine":"box","cwd":"~/code/app","tier":"standard"}]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -347,7 +322,7 @@ func TestTaskPlanTierWithItsLauncherPresentKeepsThePreset(t *testing.T) {
 func TestExplicitTierRefusedAtDispatchWhenLauncherDisappears(t *testing.T) {
 	s, f := launcherFitHub(t)
 	ctx := context.Background()
-	saveTier(t, s, "standard", ModelTier{Launcher: "gateway", Model: "gw-big", Effort: "max"})
+	saveTier(t, s, "standard", models.ModelTier{Launcher: "gateway", Model: "gw-big", Effort: "max"})
 	res, err := s.toolTaskPlan(ctx, "conv9", json.RawMessage(`{"tasks":[{"title":"Ping","permission":"bypassPermissions","prompt":"Reply with pong","machine":"box","cwd":"~/code/app","tier":"standard"}]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -356,7 +331,7 @@ func TestExplicitTierRefusedAtDispatchWhenLauncherDisappears(t *testing.T) {
 	f.mu.Lock()
 	f.zshrc["box"] = []proto.Launcher{{Name: "claude", Source: "zshrc"}}
 	f.mu.Unlock()
-	s.invalidateLauncherListCache("box")
+	s.models().InvalidateLauncherListCache("box")
 	if _, err := s.startPlan(ctx, id, nil, false); err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +347,7 @@ func TestExplicitTierRefusedAtDispatchWhenLauncherDisappears(t *testing.T) {
 func TestExplicitTierOnAnUnreadableLauncherListIsNotRefused(t *testing.T) {
 	s, f := launcherFitHub(t)
 	ctx := context.Background()
-	saveTier(t, s, "standard", ModelTier{Launcher: "gateway", Model: "gw-big", Effort: "max"})
+	saveTier(t, s, "standard", models.ModelTier{Launcher: "gateway", Model: "gw-big", Effort: "max"})
 	res, err := s.toolTaskPlan(ctx, "conv9", json.RawMessage(`{"tasks":[{"title":"Ping","permission":"bypassPermissions","prompt":"Reply with pong","machine":"server","cwd":"~/code/app","why":"A quick check","tier":"standard"}]}`))
 	if err != nil {
 		t.Fatalf("refused on a guess: %v", err)
@@ -425,7 +400,7 @@ func TestNamedLauncherTheComputerLacksIsRefused(t *testing.T) {
 	}
 	_, err = s.AgentStartParams(ctx, AgentStartParams{MachineID: "l4", Params: map[string]any{"launcher": "gateway"}, Lang: "en"})
 	var re *rpc.Error
-	if !errors.As(err, &re) || re.Code != CodeBadRequest || !strings.Contains(re.Message, "Launcher gateway isn’t on l4") || !strings.Contains(re.Message, "claude, other") {
+	if !errors.As(err, &re) || re.Code != proto.CodeLauncherMissing || !strings.Contains(re.Message, "Launcher gateway isn’t on l4") || !strings.Contains(re.Message, "claude, other") {
 		t.Fatalf("new agent: %v", err)
 	}
 	// Where it is, it runs; so do claude and a managed launcher everywhere.
@@ -526,126 +501,218 @@ func TestDispatchSwapsWhenThePreviewCouldNotTell(t *testing.T) {
 	})
 }
 
-func TestLauncherInstead(t *testing.T) {
-	runtime := proto.Launcher{Name: "dsh", Source: "dsh"}
-	codex := proto.Launcher{Name: "codex", Agent: "codex", Source: "zshrc"}
-	codexApp := proto.Launcher{Name: "codex-app", Agent: "codex", Source: "codex_app"}
-	for _, c := range []struct {
-		m    Device
-		list []proto.Launcher
-		want string
-	}{
-		{Device{ClaudeVersion: "2.1.0"}, []proto.Launcher{codex}, "claude"},
-		{Device{}, []proto.Launcher{{Name: "claude", Source: "zshrc"}, codex}, "claude"},
-		{Device{}, []proto.Launcher{runtime, codex}, "codex"}, // no Claude Code there: the first that takes a prompt
-		{Device{}, []proto.Launcher{runtime}, "claude"},
-		{Device{}, nil, "claude"},
-		// the Codex App's launcher is only ever an explicit pick: a default gives way to plain codex, never to it (#10437)
-		{Device{}, []proto.Launcher{codexApp, codex}, "codex"},
-		{Device{}, []proto.Launcher{codexApp}, "claude"},
-	} {
-		if got := launcherInstead(c.m, c.list); got != c.want {
-			t.Errorf("launcherInstead(%+v, %v) = %q, want %q", c.m, c.list, got, c.want)
-		}
-	}
-	if got := strings.Join(launcherNamesOn(Device{ClaudeVersion: "2.1.0"}, []proto.Launcher{codex, {Name: "claude"}}), ", "); got != "claude, codex" {
-		t.Errorf("names: %s", got)
-	}
-}
+// A new Agent on a computer whose engine is Paseo, which runs only its own providers (#8140, launcher_fit_engine.go).
 
-// unset: a start param that says nothing (absent, or "" as the node takes it).
-func unset(v any) bool {
-	s, _ := v.(string)
-	return s == ""
-}
-
-// saveTier makes a model profile with tier name in use.
-func saveTier(t *testing.T, s *Service, name string, tier ModelTier) {
-	t.Helper()
+// A task on pbox whose launcher Paseo does not have runs on Paseo's provider of the same kind: the card names it and its
+// why says so before anything starts; the model the default named is the shell codex's, which codex-cpa does not offer,
+// so it runs codex-cpa's own, while the effort goes with it (Paseo lowers one its model lacks, and says so).
+func TestTaskOnPaseoGetsAProviderOfTheSameKind(t *testing.T) {
+	s, f := paseoFitHub(t)
 	ctx := context.Background()
-	ps := modelProfiles{Revision: 1, Profiles: []ModelProfile{{ID: "p", Name: "P", Tiers: map[string]ModelTier{name: tier}}}}
-	if err := s.store().PutSetting(ctx, modelProfilesKey, ps); err != nil {
+	res, err := s.toolTaskPlan(ctx, "conv9", json.RawMessage(`{"tasks":[{"title":"Ping","permission":"bypassPermissions","prompt":"Reply with pong","machine":"pbox","cwd":"~/code/app","why":"A quick check"}]}`))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.store().PutSetting(ctx, modelProfileStateKey, modelProfileState{Active: "p"}); err != nil {
+	id := planID(t, res)
+	p, err := s.loadPlan(ctx, id)
+	if err != nil {
 		t.Fatal(err)
 	}
-}
-
-// todoIDOfPlan is the todo the first task of started plan id became.
-func todoIDOfPlan(t *testing.T, s *Service, id string) string {
-	t.Helper()
-	p, err := s.loadPlan(context.Background(), id)
-	if err != nil || p.Tasks[0].TodoID == "" {
-		t.Fatalf("plan %s: %+v %v", id, p, err)
+	task := p.Tasks[0]
+	if task.Launcher != "codex-cpa" || task.Model != "" || task.Effort != "xhigh" || !strings.HasPrefix(task.Why, "A quick check (") ||
+		!containsAll(task.Why, "Paseo", "pbox", "“codex”", "“codex-cpa”", "gpt-6") {
+		t.Fatalf("the card does not show what runs: %+v", task)
 	}
-	return p.Tasks[0].TodoID
+	if _, err := s.startPlan(ctx, id, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the start", func() bool { return len(startsOf(f)) == 1 })
+	if st := startsOf(f)[0]; st["launcher"] != "codex-cpa" || st["model"] != nil || st["effort"] != "xhigh" {
+		t.Fatalf("started with %v", st)
+	}
+
+	// agent_start says so on its answer; one Paseo has (krcc, its own provider of the shell's name) runs as named.
+	out, err := s.runTool(ctx, "server", "conv9", "agent_start", json.RawMessage(`{"machine":"pbox","cwd":"/home/me/code","prompt":"Reply with pong"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := startsOf(f)[1]; st["launcher"] != "codex-cpa" || !strings.Contains(out, "Note: ") || !strings.Contains(out, "codex-cpa") {
+		t.Fatalf("agent_start: %v\n%s", st, out)
+	}
+	out, err = s.runTool(ctx, "server", "conv9", "agent_start", json.RawMessage(`{"machine":"pbox","cwd":"/home/me/code","prompt":"Reply with pong","launcher":"krcc"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := startsOf(f)[2]; st["launcher"] != "krcc" || strings.Contains(out, "Note: ") {
+		t.Fatalf("krcc: %v\n%s", st, out)
+	}
+
+	// Plain claude (Claude Code's default): Paseo's first Claude Code provider, said.
+	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.claude"})
+	params, err := s.AgentStartParams(ctx, AgentStartParams{MachineID: "pbox", Params: map[string]any{"cwd": "/home/me/code"}})
+	if err != nil || params["launcher"] != "claude-sub" {
+		t.Fatalf("new agent with claude: %v %v", params, err)
+	}
 }
 
-func TestFitLauncherPrefersConfiguredDefaultFamily(t *testing.T) {
+// None of that kind on pbox: the task, agent_start and New Agent are refused with the reason, nothing starts, and no
+// other kind of agent runs in its place.
+func TestNoProviderOfTheKindOnPaseoIsRefused(t *testing.T) {
+	s, f := paseoFitHub(t)
 	ctx := context.Background()
-	f := newFakeHub().withMachine()
-	f.sessions["mac"], f.sessions["linux"] = nil, nil
-	f.devices = []Device{
-		{ID: "mac", Name: "mac", Home: "/Users/me", Online: true, Reachable: true, ClaudeVersion: "2.1.0"},
-		{ID: "linux", Name: "linux", Home: "/home/me", Online: true, Reachable: true, ClaudeVersion: "2.1.0"},
+	_, err := s.runTool(ctx, "server", "conv9", "agent_start", json.RawMessage(`{"machine":"pbox","cwd":"/home/me/code","prompt":"Reply","launcher":"traex"}`))
+	if err == nil || !containsAll(err.Error(), "Paseo", "pbox", "traex", "claude-sub, codex-cpa, krcc", "no agent was started") {
+		t.Fatalf("agent_start: %v", err)
 	}
-	f.zshrc = map[string][]proto.Launcher{
-		"mac": {
-			{Name: "agy", Agent: "agy", Source: "agy", Assistant: true},
-			{Name: "claude", Agent: "claude", Source: "builtin"},
-			{Name: claudeDesktopLauncher, Agent: "claude", Source: proto.SourceClaudeDesktop},
-		},
-		"linux": {
-			{Name: "agy", Agent: "agy", Source: "agy", Assistant: true},
-			{Name: "claude", Agent: "claude", Source: "builtin"},
-			{Name: "custom-wrap", Source: "zshrc"},
-		},
+	_, err = s.AgentStartParams(ctx, AgentStartParams{MachineID: "pbox", Params: map[string]any{"cwd": "/home/me/code", "launcher": "traex"}})
+	if err == nil {
+		t.Fatal("New Agent with traex was not refused")
 	}
-	s := newServiceOn(t, f, &memStore{})
-	putLaunchers(t, s, storedLauncher{
-		ManagedLauncher: proto.ManagedLauncher{Name: "cc-work", Agent: "claude", Model: "sonnet"},
-		Share:           "selected",
-		ScopeMachines:   []string{"linux"},
-	})
+	if len(startsOf(f)) != 0 {
+		t.Fatalf("started %v", startsOf(f))
+	}
+}
 
-	t.Run("managed Claude launcher out of scope falls back to plain claude before agy", func(t *testing.T) {
-		params := map[string]any{"launcher": "cc-work", "model": "sonnet"}
-		note, agent, err := s.fitLauncher(ctx, f.devices[0], startPick{}, params)
-		if err != nil {
-			t.Fatalf("fitLauncher: %v", err)
-		}
-		if params["launcher"] != "claude" || agent.agent != "claude" || note == "" {
-			t.Fatalf("got launcher=%v agent=%+v note=%q, want claude", params["launcher"], agent, note)
-		}
+// What the engine ran in place of what was asked (a race the card could not see, or an effort the model lacks) comes
+// back with the session: the task names what runs and says so, agent_start's answer too, and the health and use of
+// the launcher that ran are recorded under it.
+func TestEngineSaysWhatItRanInstead(t *testing.T) {
+	s, f := paseoFitHub(t)
+	ctx := context.Background()
+	f.startReply = func(params map[string]any, sess *proto.Session) *proto.StartInstead {
+		sess.Launcher, sess.Effort = "codex-cpa", "high"
+		return &proto.StartInstead{Effort: "xhigh"}
+	}
+	res, err := s.toolTaskPlan(ctx, "conv9", json.RawMessage(`{"tasks":[{"title":"Ping","permission":"bypassPermissions","prompt":"Reply with pong","machine":"pbox","cwd":"~/code/app","why":"A quick check"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := planID(t, res)
+	if _, err := s.startPlan(ctx, id, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the why updated", func() bool {
+		p, err := s.loadPlan(ctx, id)
+		return err == nil && strings.Contains(p.Tasks[0].Why, "xhigh") && p.Tasks[0].Effort == "high"
 	})
+	out, err := s.runTool(ctx, "server", "conv9", "agent_start", json.RawMessage(`{"machine":"pbox","cwd":"/home/me/code","prompt":"Reply","launcher":"codex-cpa","effort":"xhigh"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsAll(out, "Note: ", "“codex-cpa”", "xhigh", " high") {
+		t.Fatalf("agent_start's answer: %s", out)
+	}
+}
 
-	t.Run("claude-desktop fallback prefers plain claude before agy", func(t *testing.T) {
-		params := map[string]any{"launcher": claudeDesktopLauncher}
-		_, _, err := s.fitLauncher(ctx, f.devices[0], startPick{}, params)
-		if err != nil {
-			t.Fatalf("fitLauncher claude-desktop: %v", err)
+// New Agent's list on pbox is Paseo's providers alone: no provider kept in Persona, no plain claude, no launcher of the
+// login shell's. The main chat's menu lists the computer's own, which the assistant runs on its command line.
+func TestNewAgentListOnPaseoIsItsProviders(t *testing.T) {
+	s, f := paseoFitHub(t)
+	ctx := context.Background()
+	putLaunchers(t, s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "deepseek-gw", BaseURL: "https://gw.example", Model: "m"}})
+	names := func(query string) []string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/machines/pbox/launchers"+query, nil)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req.WithContext(ctx))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", query, w.Code, w.Body)
 		}
-		if params["launcher"] != "claude" {
-			t.Fatalf("fitLauncher claude-desktop launcher=%v, want claude", params["launcher"])
+		var body struct {
+			Launchers []struct {
+				Name string `json:"name"`
+			} `json:"launchers"`
 		}
-		got := s.desktopDefaultHere(ctx, f.devices[0], map[string]any{"provider": claudeDesktopLauncher}, []ConfiguredLauncher{
-			{Launcher: proto.Launcher{Name: "agy", Agent: "agy", Source: "agy"}},
-			{Launcher: proto.Launcher{Name: "claude", Agent: "claude", Source: "builtin"}},
-		})
-		if got["provider"] != "claude" {
-			t.Fatalf("desktopDefaultHere=%v, want claude", got["provider"])
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		var out []string
+		for _, l := range body.Launchers {
+			out = append(out, l.Name)
 		}
-	})
+		return out
+	}
+	if got := names(""); !slices.Equal(got, []string{"claude-sub", "codex-cpa", "krcc"}) {
+		t.Fatalf("New Agent on pbox lists %v", got)
+	}
+	query := "?purpose=assistant&host=paseo"
+	live := names(query)
+	if slices.Contains(live, "claude-sub") || !slices.Contains(live, "krcc") ||
+		!slices.Contains(live, "claude") || !slices.Contains(live, "deepseek-gw") {
+		t.Fatalf("the main chat's machine-wide menu lists %v", live)
+	}
+	_ = s.models().ZshrcLaunchers(ctx, true)
+	old := models.LauncherSyncTimeout
+	models.LauncherSyncTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { models.LauncherSyncTimeout = old })
+	f.mu.Lock()
+	f.slowLaunchers = map[string]bool{"pbox": true}
+	f.mu.Unlock()
+	if got := names(query); !slices.Equal(got, live) {
+		t.Fatalf("the main chat's menu during a shell timeout lists %v, want %v", got, live)
+	}
+	if f.agents != 0 {
+		t.Fatal("listing started something")
+	}
+}
 
-	t.Run("unknown custom wrapper without agent metadata still falls back via launcherInstead", func(t *testing.T) {
-		params := map[string]any{"launcher": "mystery-wrap"}
-		_, _, err := s.fitLauncher(ctx, f.devices[1], startPick{}, params)
-		if err != nil {
-			t.Fatalf("fitLauncher unknown wrapper: %v", err)
-		}
-		if params["launcher"] != "agy" {
-			t.Fatalf("unknown wrapper fallback launcher=%v, want agy", params["launcher"])
-		}
-	})
+// Where the node does not answer for the engine host (an older node, or Paseo away), the start goes on as before: the
+// computer's list holds it, and the engine itself refuses what it cannot run.
+func TestPaseoListUnansweredKeepsTheOldRule(t *testing.T) {
+	s, f := paseoFitHub(t)
+	f.hostLaunchers = nil
+	params, err := s.AgentStartParams(context.Background(), AgentStartParams{MachineID: "pbox", Params: map[string]any{"cwd": "/home/me/code", "launcher": "krcc"}})
+	if err != nil || params["launcher"] != "krcc" {
+		t.Fatalf("%v %v", params, err)
+	}
+	// The engine's own refusal of a launcher it has no provider of the kind of is the request's, not a broken launcher.
+	refused := &rpc.Error{Code: proto.CodeLauncherKindMissing, Message: "Paseo has no provider traex"}
+	if !models.StartRefused(refused) {
+		t.Fatal("a launcher_kind_missing refusal would count against the launcher's health")
+	}
+	if !errors.As(error(refused), new(*rpc.Error)) {
+		t.Fatal("not an rpc error")
+	}
+}
+
+func TestFitRequiredPoolLauncher(t *testing.T) {
+	s, f, _ := modelService(t)
+	f.sessions["box"] = nil
+	f.devices = []Device{{ID: "box", Name: "Box", Online: true, Engine: proto.EnginePaseo}}
+	f.hostLaunchers = map[string][]proto.Launcher{"box": {{Name: "codex-cpa", Agent: "codex", Source: "paseo"}}}
+	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.codex"})
+	start := func(params map[string]any) (map[string]any, error) {
+		return s.AgentStartParams(t.Context(), AgentStartParams{MachineID: "box", Params: params, Lang: "en"})
+	}
+	if p, err := start(map[string]any{"launcher": "codex", "require_launcher": true}); err == nil || !containsAll(err.Error(), "codex", "Box") {
+		t.Errorf("missing required launcher: params %v, err %v", p, err)
+	}
+	if p, err := start(map[string]any{"launcher": "codex"}); err != nil || p["launcher"] != "codex-cpa" {
+		t.Errorf("ordinary start: params %v, err %v", p, err)
+	}
+	if p, err := start(map[string]any{"launcher": "codex-cpa", "require_launcher": true}); err != nil || p["launcher"] != "codex-cpa" {
+		t.Errorf("available required launcher: params %v, err %v", p, err)
+	}
+	// A default that is missing from a terminal host must also respect the exact-launcher flag.
+	f.launcherList = []proto.Launcher{{Name: "other", Source: "zshrc"}}
+	params := map[string]any{"launcher": "missing", "require_launcher": true}
+	if _, _, err := s.models().FitLauncher(t.Context(), Device{ID: "box"}, models.StartPick{}, params); err == nil || params["launcher"] != "missing" {
+		t.Errorf("required terminal launcher: params %v, err %v", params, err)
+	}
+}
+
+// A task from a pool holds the pool's launcher as a pool start over HTTP does: no provider of the same kind runs in
+// its place (#18442).
+func TestFitTaskLauncherKeepsThePoolsLauncher(t *testing.T) {
+	s, f, _ := modelService(t)
+	f.sessions["box"] = nil
+	f.devices = []Device{{ID: "box", Name: "Box", Online: true, Engine: proto.EnginePaseo}}
+	f.hostLaunchers = map[string][]proto.Launcher{"box": {{Name: "codex-cpa", Agent: "codex", Source: "paseo"}}}
+	m := f.devices[0]
+	fromPool := map[string]any{"launcher": "codex"}
+	if _, err := s.fitTaskLauncher(t.Context(), &PlanTask{Pool: "coding"}, m, models.StartPick{}, fromPool); err == nil || fromPool["launcher"] != "codex" {
+		t.Errorf("pool task: params %v, err %v", fromPool, err)
+	}
+	plain := map[string]any{"launcher": "codex"}
+	if _, err := s.fitTaskLauncher(t.Context(), &PlanTask{}, m, models.StartPick{}, plain); err != nil || plain["launcher"] != "codex-cpa" {
+		t.Errorf("task without a pool: params %v, err %v", plain, err)
+	}
 }

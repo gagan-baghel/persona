@@ -1,8 +1,8 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
-	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -67,6 +67,7 @@ func TestTaskAgentSettledWithLeftOverShells(t *testing.T) {
 		plain, onEarly bool // settled without a done report, and with one
 	}{
 		{"nothing left", bg(proto.StateUnread), true, true},
+		{"daemon only", bg(proto.StateUnread, proto.BackgroundTask{Kind: "shell", Daemon: true}), true, true},
 		{"stalled shell, downgraded", with(bg(proto.StateUnread, started), func(c *proto.Session) { c.BackgroundStalledSince = stalled }), true, true},
 		{"stalled shell, raw row", with(bg("", started), func(c *proto.Session) { c.BackgroundStalledSince = stalled }), true, true},
 		{"a running shell", bg(proto.StateWorking, started), false, false},
@@ -148,64 +149,6 @@ func TestTaskReportedDoneIsTheRoundsOwn(t *testing.T) {
 	}
 }
 
-// Regression (#16418 review): Agent A's done report must not settle a second Agent linked later without a supervision
-// update, nor a later turn of Agent A itself.
-func TestDoneReportDoesNotSettleAnotherAgentOrNewTurn(t *testing.T) {
-	t.Run("relinked second Agent", func(t *testing.T) {
-		s, f, todo := newSupervisedService(t)
-		ctx := context.Background()
-		listedDecorated(t, s, f, turnRow(proto.StatusWorking, 1, ""))
-		args, _ := json.Marshal(map[string]any{"kind": "done", "text": "Agent A finished"})
-		if res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", args); res.IsError {
-			t.Fatalf("report: %+v", res)
-		}
-		agentA := turnRow(proto.StatusDone, 2, "done")
-		waitFor(t, "Agent A done report", func() bool {
-			_, ok := taskReportedDone(todoNow(s, todo.ID), agentA)
-			return ok
-		})
-		// Link Agent B to the same to-do without updating Supervision.UpdatedAt.
-		if err := s.linkTodoAgent(ctx, todo.ID, "box", "s2", "agent B", "", "claude"); err != nil {
-			t.Fatalf("link Agent B: %v", err)
-		}
-		cur := todoNow(s, todo.ID)
-		if cur.Supervision.Progress != nil {
-			t.Fatalf("linking another Agent should clear the prior done report, got %+v", cur.Supervision.Progress)
-		}
-		agentB := proto.Session{MachineID: "box", SessionID: "s2", Status: proto.StatusDone, State: proto.StateWorking, BackgroundWorking: true,
-			Background: []proto.BackgroundTask{{ID: "b2", Kind: "shell", MovedFromForeground: true}}}
-		if taskAgentSettledIn(cur, []proto.Session{agentA, agentB}, agentB) {
-			t.Fatal("Agent B must not settle using Agent A's cleared done report")
-		}
-	})
-
-	t.Run("new turn on same Agent", func(t *testing.T) {
-		s, f, todo := newSupervisedService(t)
-		ctx := context.Background()
-		listedDecorated(t, s, f, turnRow(proto.StatusWorking, 1, ""))
-		args, _ := json.Marshal(map[string]any{"kind": "done", "text": "Turn 1 finished"})
-		if res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", args); res.IsError {
-			t.Fatalf("report: %+v", res)
-		}
-		agentA := turnRow(proto.StatusDone, 2, "done")
-		waitFor(t, "Turn 1 done report", func() bool {
-			_, ok := taskReportedDone(todoNow(s, todo.ID), agentA)
-			return ok
-		})
-		// Turn 2 starts on the same Agent without a supervision update.
-		s.turnStartedObserved(ctx, SessionRef{MachineID: "box", SessionID: "s1"}, true, startRow{Rev: 3})
-		if got := todoNow(s, todo.ID).Supervision.Progress; got != nil {
-			t.Fatalf("new turn should clear prior done report, got %+v", got)
-		}
-		turn2Ended := turnRow(proto.StatusDone, 4, "waiting on shell")
-		turn2Ended.State, turn2Ended.BackgroundWorking = proto.StateWorking, true
-		turn2Ended.Background = []proto.BackgroundTask{{ID: "b2", Kind: "shell", MovedFromForeground: true}}
-		if taskAgentSettledIn(todoNow(s, todo.ID), []proto.Session{turn2Ended}, turn2Ended) {
-			t.Fatal("Turn 2 must not settle using Turn 1's done report")
-		}
-	})
-}
-
 // decoratedRow is what the manager's session list says of row (the manager decorates the node's rows; the fake
 // answers sessions.list with them, as the hub's own list does).
 func decoratedRow(t *testing.T, s *Service, row proto.Session) proto.Session {
@@ -233,8 +176,8 @@ func listedDecorated(t *testing.T, s *Service, f *fakeHub, row proto.Session) pr
 // finished its work and its turn closed, and the command sat there. While the node has not judged it, the Agent is
 // Working and the task waits, as before. Once the node marks it stalled, the row is no longer Working and the
 // supervision sweep settles the closed turn: one receipt, one judgment, one supervision message, pending review.
-func TestStalledBackgroundShellLetsTheSweepSettleTheTurn(t *testing.T) {
-	s, f, todo := newSupervisedService(t)
+func TestStalledBackgroundShellLetsTheSweepSettleTheTurn(t *testing.T) { turnBubble(t, stalledShell) }
+func stalledShell(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 	sweeps(t, s, todo.ID, 1) // the manager's sweep has run: the turns' ledger is kept from here on
 	shell := proto.BackgroundTask{ID: "b1", Kind: "shell", Description: "cmp only.json | head -2", MovedFromForeground: true,
 		StartedAt: time.Now().Add(-10 * time.Minute)}
@@ -267,51 +210,4 @@ func TestStalledBackgroundShellLetsTheSweepSettleTheTurn(t *testing.T) {
 	}
 	sweeps(t, s, todo.ID, 2)
 	stillTurns(t, "after later sweeps", oneEach, s, todo.ID, f)
-}
-
-// A task Agent that reported the task done (report_to_supervisor) and ended its turn with only a moved-from-foreground
-// command left settles at once (#16418), without waiting for the node's grace: its row is still Working (background),
-// but the report says the work is over. A command it started itself and that still runs keeps it waiting.
-func TestDoneReportSettlesWithMovedShellLeft(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		shell   proto.BackgroundTask
-		settles bool
-	}{
-		{"moved from the foreground", proto.BackgroundTask{ID: "b1", Kind: "shell", MovedFromForeground: true}, true},
-		{"started in the background, still running", proto.BackgroundTask{ID: "b2", Kind: "shell", Command: "go test ./..."}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, f, todo := newSupervisedService(t)
-			ctx := context.Background()
-			sweeps(t, s, todo.ID, 1) // the turns' ledger is kept from here on
-			listedDecorated(t, s, f, turnRow(proto.StatusWorking, 1, ""))
-			args, _ := json.Marshal(map[string]any{"kind": "done", "text": "Login crash fixed; PR merged",
-				"evidence": []string{"PR 合并到 master: https://github.com/o/r/pull/901"}})
-			if res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", args); res.IsError {
-				t.Fatalf("report: %+v", res)
-			}
-			waitFor(t, "the done report", func() bool {
-				_, ok := taskReportedDone(todoNow(s, todo.ID), turnRow(proto.StatusDone, 2, ""))
-				return ok
-			})
-			reply := "修好了，PR https://github.com/o/r/pull/901 已合并"
-			f.setItems(turnPage("turn-1", reply, true)...)
-			ended := turnRow(proto.StatusDone, 2, reply)
-			ended.State, ended.Background = "", []proto.BackgroundTask{tc.shell}
-			if d := listedDecorated(t, s, f, ended); d.State != proto.StateWorking || !d.BackgroundWorking {
-				t.Fatalf("a shell left keeps the row Working (background): %s %v", d.State, d.BackgroundWorking)
-			}
-			sweeps(t, s, todo.ID, 2)
-			if !tc.settles {
-				// Only the report's own message to the supervisor: no receipt, no judgment.
-				stillTurns(t, "a running shell after the report", turnCounts{0, 0, 1}, s, todo.ID, f)
-				return
-			}
-			wantTurns(t, "the done report settles the turn", oneEach, s, todo.ID, f)
-			if now := todoNow(s, todo.ID); now.Supervision.State != reviewPending {
-				t.Fatalf("not waiting for review: %+v", now.Supervision)
-			}
-		})
-	}
 }

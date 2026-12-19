@@ -18,7 +18,7 @@ work. An agent writing "done" in its reply does not finish anything; its turn en
 | PR / delivery | `pr_status` facts and `pr_url` on the to-do, plus delivery lifecycle (`docs/assistant/todos.md`, "Delivery") | fresh matching PR facts (checked within 15 minutes), PR open and non-draft; merged and closed are terminal PR observations |
 | Review verdict | The latest `task_review` in the to-do's supervision (`docs/assistant/unified-entry.md`) | `accepted`, `rework`, `needs_user`, `cancelled`, pending review |
 | Ask | The to-do's `ask` (`docs/assistant/todos.md`, "Waiting for the owner") | a decision, "cannot be done", "done", "please verify" |
-| Last activity | The latest of: the to-do's created, updated, reopened and done times; its supervision's update, last report and last review; its delivery and ask times; each linked agent's session update; a restore from Shelved | a moment |
+| Last activity | The latest of: the to-do's created, updated, reopened and done times; its supervision's update, last report and last review; its delivery and ask times; each linked agent's session update; a restore from Inactive | a moment |
 
 ## Sections
 
@@ -32,9 +32,10 @@ then the folded ones, Done and Cancelled last. The same order decides which memb
 | Waiting for merge | open | Fresh facts match its PR URL; the PR is open and non-draft, no agent is active and no owner decision is pending. Show the PR link and review/check/conflict blockers, or that it awaits a maintainer |
 | Parked (web) | open | An explicitly parked task whose wait has not expired; it is unfinished, even if its last agent turn was seen |
 | Other open | open | Open, recently active, none of the above (an agent stopped and seen, a reminder of the user's own) |
-| Delivered · awaiting review | open | Worth a look: an unaccepted delivery, unseen turn, pending review or done / please-verify ask, or a closed concern whose completion is less than 24 hours old and unseen. An unaccepted `live` delivery stays here and open indefinitely, even after being seen; it never ages into Done or Shelved |
-| Inactive (web; Shelved on native clients) | folded | No activity for 48 hours and nothing running (see "Shelving"); not an explicit parked verdict |
-| Done | folded by default | Non-cancelled closed (apart from that fresh unseen closed concern), accepted or superseded work immediately; an ordinary unsupervised finished turn seen since it last moved. Unaccepted `live` work never enters this section merely through age or Seen |
+| Delivered · awaiting review | open | Worth a look: an unaccepted delivery, unseen turn, pending review or done / please-verify ask, or a closed concern whose completion is less than 24 hours old and unseen. An unaccepted `live` delivery stays here and open indefinitely, even after being seen; it never ages into Done or Inactive |
+| Check and close | open | A finished turn the owner has seen on a to-do nobody closed (rule 9a, #19378): drawn with the ordinary empty tick, so the owner ticks it when the work really is done; counted open |
+| Inactive | folded | No activity for 48 hours and nothing running (see "Shelving"); not an explicit parked verdict |
+| Done | folded by default | Non-cancelled closed (apart from that fresh unseen closed concern), accepted or superseded work immediately. Nothing open enters it through Seen: a finished turn the owner has seen waits in Check and close (#19378), and unaccepted `live` work never enters it merely through age or Seen |
 | Cancelled | folded by default | Cancelled work, with its cancellation reason; never counted as Done |
 
 In the status list, a Done group led by a fresh (less than 24 hours old) accepted or owner-ticked outcome, and a fresh
@@ -47,9 +48,9 @@ The first rule that holds wins.
 
 | # | Rule | Condition | Section |
 | :--- | :--- | :--- | :--- |
-| 0 | `cancelled` | The API cancellation projection or a legacy cancelled supervision state | Cancelled, with its reason; this wins over closed, accepted and agent states |
+| 0 | `cancelled` | The API cancellation projection or a legacy cancelled supervision state, including a failed start its supervisor cancelled after it failed before #5322 closed such a start at the review (read so, not backfilled; #24264) | Cancelled, with its reason; this wins over closed, accepted, superseded and agent states |
 | 1 | `failed_start` | The task's agent never started (`start_error`) | Waiting for you; Done once 48 hours passed |
-| 1a | `superseded` | Rule 1, and its row (see "Related to-dos") has a to-do that really finished: closed without a start error (#3713) | Done immediately, behind that to-do in the row, never leading it |
+| 1a | `superseded` | Rule 1, and a related non-cancelled, non-failed-start to-do covers the work: either an active/open replacement matching on work identity (PR URL, issue number or normalized title, never `plan_id` alone so multi-task siblings stay independent) or a finished to-do in the closed row (#3713, #21809) | Done immediately, behind that to-do in the row, never leading it |
 | 2 | `agent_asks` | An agent waits on the owner (question, approval, plan) or was cut off by a model error | Waiting for you |
 | 3 | `owner_decides` | Open, and the review says `user_check` (personal verification) or `needs_user`, or its ask is a decision or "cannot be done" | Waiting for you |
 | 4 | `agent_running` | An agent is working or starting | Working |
@@ -59,8 +60,8 @@ The first rule that holds wins.
 | 7 | `finished_unseen` | `delivery.state` is `live`, but the task has not been accepted | Delivered · awaiting review, open until main-chat acceptance or explicit user completion; no 24-hour or 48-hour timeout, including after Seen |
 | 8 | `finished_unseen` | An agent finished a turn nobody has seen, the review is pending, or its ask says done / please verify; either not seen or acceptance is still required | Delivered · awaiting review |
 | 9 | `pr_open` | Fresh facts of one of its PRs (`pr_status` matching `pr_url`, or an earlier PR in `other_prs`, #7935) say open and non-draft; no active agent or owner decision, and not accepted or delivered (rules 6 and 7 keep their finished semantics whatever its PR facts say; an open concern, which those rules skip, still waits for merge). Stale, absent or mismatched facts do not imply waiting for merge; merged/closed facts suppress legacy `delivery.state=pr` | Parked (merge wait) on the web; Waiting for merge on other clients |
-| 9a | `seen` | Rule 8's signals, seen by the owner since it last moved (see "Seen"), with no supervisor and no pending acceptance; an open PR takes precedence | Done |
-| 10 | `stale` | Shelvable (see "Shelving") and no activity for 48 hours | Shelved |
+| 9a | `seen` | Rule 8's signals, seen by the owner since it last moved (see "Seen"), with no supervisor and no pending acceptance; an open PR takes precedence, and so does rule 10: a shelvable task with no activity for 48 hours goes to Inactive | Check and close, open until the owner ticks it (#19378; before, Done with an empty tick) |
+| 10 | `stale` | Shelvable (see "Shelving") and no activity for 48 hours | Inactive |
 | 11 | `rest` | Anything else | Other open |
 
 **Open concerns** (`kind = "concern"`, `done_at` unset, #3582) follow that table with these exceptions:
@@ -70,8 +71,8 @@ The first rule that holds wins.
 - A failed start older than 48 hours is Other open by rule `rest`, never Done.
 - Rules 6 (`accepted`) and 7 (`finished_unseen` for delivery) never apply.
 - Rules 8 (`finished_unseen`) and 9 (`pr_open`) apply unchanged.
-- Rule 9a (`seen`) never applies: a finished turn the owner has seen leaves the concern in Other open, not Done.
-- Rule 10 (`stale`) never applies: an open concern is never Shelved, however long nothing happens.
+- Rule 9a (`seen`) never applies: a finished turn the owner has seen leaves the concern in Other open, not Check and close.
+- Rule 10 (`stale`) never applies: an open concern never moves to Inactive, however long nothing happens.
 - Otherwise it is Other open by rule `rest`.
 
 A closed concern (`done_at` set) follows rule 5 with its one visibility exception: while the completion is less than 24
@@ -216,11 +217,11 @@ receipt, not delivery acceptance:
 - **Got it** on an ordinary, unsupervised Just finished row (a small button at the end of its status line, under the time, #6578, #7148; on iOS
   a compact accent `Chip` and a leading swipe action) marks it seen. On iOS the chip shares the status line when it fits;
   otherwise `ViewThatFits` puts it at the right of the next line, with the status's wrapping unchanged, through the
-  xxxLarge interface-text cap (#6813). The row goes to Done at once, before the hub answers; a toast says so with
-  **Undo**, which takes the mark off. A failed write puts the row back and says why. A supervised task or unaccepted
-  delivery does not offer this action: Seen cannot accept it, so a button that says it moved to Done would be false.
-- **Opening it** counts too: the iPhone and Android mark it seen when its page opens (the list behind has it in Done on the way
-  back); the web when the page leaves it (another to-do, the list, another page), so its row does not move while it is
+  xxxLarge interface-text cap (#6813). The row goes to Check and close at once, before the hub answers; a toast says so
+  with **Undo**, which takes the mark off. A failed write puts the row back and says why. A supervised task or unaccepted
+  delivery does not offer this action: Seen cannot accept it, so a button that says it moved on would be false.
+- **Opening it** counts too: the iPhone and Android mark it seen when its page opens (the list behind has it in Check and
+  close on the way back); the web when the page leaves it (another to-do, the list, another page), so its row does not move while it is
   read. Nothing is said about it. The Mac (frozen) does neither and files what another device marked.
 - **In the Assistant's tray** (#10922) opening a row of its Finished entry marks the task seen on every client, and
   the row stays there, as Done, until 24 hours after the task finished: seeing a task changes only whether it is new
@@ -231,15 +232,20 @@ receipt, not delivery acceptance:
 - For rule 8, a to-do is **seen** when `seen_at` is at or after its last activity. Anything that happens after the mark (a
   reopen, a new turn, a review) clears that relationship for the new activity. Seen never overrides explicit closure or
   acceptance, and never closes a task itself.
-- An ordinary finished turn seen (rule 9a) is filed under Done even though the to-do is not closed: the owner has looked,
-  and it no longer counts as open. A confirmed open PR that waits on a maintainer keeps its to-do open in Waiting for merge. A supervised task, pending
-  review or unaccepted `live` delivery stays open and awaiting review.
+- An ordinary finished turn seen (rule 9a) is filed under **Check and close** (zh-Hans 待你确认完成, ja 完了の確認待ち;
+  #19378): the owner has looked, but nobody closed the to-do, so it stays open, counts as open everywhere open work is
+  counted (the header, `todoBucket` and the Assistant's In progress, the hub's counts and its snapshot) and keeps the
+  ordinary empty tick, which closes it. It shelves like any task once 48 hours pass without a move (rule 10). Before
+  #19378 it was filed under Done, where its empty tick and its Agent's state word ("Finished, unread") said the work
+  was finished when the to-do was not. A confirmed open PR that waits on a maintainer keeps its to-do open in Waiting
+  for merge. A supervised task, pending review or unaccepted `live` delivery stays open and awaiting review.
 - Checks: the shared cases (`*_seen*`, `supervised_finished_unseen_seen_stays_awaiting_review`,
-  `unfinished_before_just_finished_and_seen_in_done`), `server/internal/assistant/todo_seen_test.go`,
-  `web/src/views/Todos.seen.test.tsx`, `apple/PersonaTests/TodoTriageTests.swift` and `TodosLogicTests.swift`. In a
-  browser and the simulator against the mock hub (`MOCK_TODO_LIST=1`; `MOCK_TODO_SEEN=off` is a hub without it):
-  `node web/e2e/todo-seen.mjs <web URL> [--phase before|after] [--shots <dir>]` and the UI test `TodoSeenTests`
-  (`TEST_RUNNER_PERSONA_TODOS_HUB`, `TEST_RUNNER_PERSONA_SHOTS`).
+  `unfinished_before_just_finished_and_seen_to_check`), `server/internal/assistant/todo_seen_test.go`,
+  `apple/PersonaTests/TodoTriageTests.swift` and `TodosLogicTests.swift`. The `TodoSeenTests` simulator suite uses the
+  mock hub (`MOCK_TODO_LIST=1`, `MOCK_TODO_SEEN=off` for a hub without seen marks) with
+  `TEST_RUNNER_PERSONA_TODOS_HUB` and `TEST_RUNNER_PERSONA_SHOTS`. The old Web page had its own
+  seen-mark unit test (`Todos.seen.test.tsx`) and browser check (`todo-seen.mjs`), both removed with it in
+  #27863.
 
 ## Header count
 
@@ -247,9 +253,10 @@ The web's header reads "N open · N parked · N inactive · N done · N cancelle
 Android lists have no such line (#3712): it said again what the sections say, so each section's title carries the number of
 to-dos its rows list (a merged row's related ones too), in the section's state color, and the counts follow a search and the
 list's filter (#3740). **Open** counts to-dos that are not closed or accepted,
-and not shelved: Waiting on you, Working, Parked (including merge waits on the web), Other open, and Just finished rows still open (a finished turn
+and not shelved: Waiting on you, Working, Parked (including merge waits on the web), Other open, Check and close, and Just finished rows still open (a finished turn
 is not a closed to-do; only a review or the user closes it). A supervised task, pending review or unaccepted `live` delivery
-stays open and awaiting review after Seen; an ordinary unsupervised finished turn files under Done once seen.
+stays open and awaiting review after Seen; an ordinary unsupervised finished turn files under Check and close once seen,
+still open.
 **Parked**, **inactive**, **done** and **cancelled** count the to-dos in their respective sections as their titles
 do (a merged row's related to-dos under the row's section), so the header and each section's title say the same number;
 what closed in the last 24 hours and was not seen yet is under Just finished and counted there, not as done. Cancelled
@@ -279,8 +286,8 @@ ahead. The user's own to-dos without agents (reminders, errands), ones due later
 shelve themselves. The last case remains open under Delivered · awaiting review until it is accepted or explicitly closed.
 An open concern never shelves either: it waits for its report, however long.
 
-- Shelved to-dos are folded under **Inactive** on web (**Shelved** on native clients), not counted as open, and not changed on the hub: nothing is deleted, closed
-  or released. Any new activity (an agent working, a report, a review, an edit) takes it out again at once.
+- Shelved to-dos are folded under **Inactive**, not counted as open, and not changed on the hub: nothing is deleted, closed or released.
+  Any new activity (an agent working, a report, a review, an edit) takes it out again at once.
 - **Restore** on a shelved row counts as activity now: the to-do goes back to its section and shelves again only after
   another 48 hours without a move. The restore is kept in this browser (`localStorage`, `persona.todos.restored`);
   another browser or device still shows it shelved until it moves. The hub now stores restores too (`restored_at`,
@@ -373,9 +380,9 @@ Every client follows this document with its own copy of the rules, each with the
 
 | Client | Rules | Tests | Page |
 | :--- | :--- | :--- | :--- |
-| Web | `web/src/lib/todo-triage.ts` | `web/src/lib/todo-triage.test.ts`, `web/src/lib/todo-triage-fixture.test.ts` | `web/src/views/Todos.tsx` |
+| Web | `web/src/lib/todo-triage.ts` | `web/src/lib/todo-triage.test.ts`, `web/src/lib/todo-triage-fixture.test.ts` | Former To-dos page (`Todos.tsx`, removed in #27863) |
 | iOS / Mac | `apple/Shared/TodoTriage.swift` (`TodoTriageLogic`) | `apple/PersonaTests/TodoTriageTests.swift`, `apple/PersonaTests/TodoTriageFixtureTests.swift` | `apple/Persona/Views/Todos/TodosView.swift` |
-| Android | `android/core/domain/src/main/kotlin/persona/core/domain/tasks/TodoTriage.kt` | `android/core/domain/src/test/kotlin/persona/core/domain/tasks/TodoTriageTest.kt`, `TodoTriageFixtureTest.kt` | `android/feature/agents/src/main/kotlin/persona/feature/agents/TodosScreen.kt` |
+| Android | `android/core/domain/src/main/kotlin/persona/core/domain/tasks/TodoTriage.kt` | `android/core/domain/src/test/kotlin/persona/core/domain/tasks/TodoTriageTest.kt`, `TodoTriageFixtureTest.kt` | `android/feature/agents/src/main/kotlin/persona/feature/agents/taskskernel/PersonalTodosScreen.kt` (the legacy `TodosScreen.kt` page was removed in #34278 PR-4) |
 | Hub | `server/internal/assistant/todo_triage.go` | `server/internal/assistant/todo_triage_test.go` | none: it tells when a leader's task is stuck (#3483) |
 
 The shared cases in `spec/fixtures/triage` are read by all four implementations: the web app, Apple and Android fixture
@@ -383,7 +390,8 @@ suites, and the hub. A rule change adds or changes a case there first; copying i
 is not a substitute for replaying the fixture. The hub, web and Android replay every concern case. Until Apple's native
 concern follow-up, its fixture suite replays every non-concern case and keeps the documented compatibility behavior.
 
-A change to an existing rule changes all of them in the same PR. Native differences: iOS / Mac keep restores in the device's
+A change to an existing rule changes all of them in the same PR. Check and close (#19378) is in all four clients:
+the hub, the web, Apple and Android (#21616, #21778). Native differences: iOS / Mac keep restores in the device's
 `UserDefaults` (`todos.restored`) and Android in its local preferences, as the web keeps them per browser; the iOS list
 has no Status | Folder switch (it had no folder view), and the Mac shows a merged row's members as a disclosure under the
 lead. The iOS list draws a row's "N related" inside the lead's row, under its words (Android's card already had it). iOS and
@@ -403,7 +411,8 @@ redesign changes them:
 - **A failed start stays open**: Needs you for 48 hours after the failure, then To do with the Inactive mark, never
   Done, though `done_at` stays stored (rule 1). One whose work finished in a related to-do is closed (rule 1a).
 - **Rule 9a**: finished work the owner has seen stays in Just finished for 24 hours after `seen_at`, then is a To do to
-  tick (`finished_seen`), never Done while it is open. Finished work nobody has seen stays in Just finished however
+  tick (`finished_seen`), never Done while it is open. Where the web draws from the view, that To do is in Check and
+  close (with the Inactive mark, Inactive), the section rule 9a files it in since #19378. Finished work nobody has seen stays in Just finished however
   long, accepted and deployed work included (this table's rules 6 and 7).
 - **Parked is Waiting**, on the hub too (this table's rule 5a, until now the web's alone) and above finished work; an
   open PR and a usage limit wait there with it.
@@ -453,7 +462,7 @@ No client draws from `view` by default yet: the clients switch to it in stage 2,
 row without one. Until then every client, and the hub's own triage for the direction tree and leader reports
 (`todo_triage.go`), follows the rules above. The web's Developing Persona shadow compares the two on real data and
 records what the decided differences (the list above, Steps rolling up and Someday;
-`web/src/features/todos/model/view-legacy.ts` `BY_DESIGN`) do not explain (`docs/web/web.md` "Developing Persona").
+`web/src/features/tasks/todo-view-legacy.ts` `BY_DESIGN`) do not explain (`docs/web/web.md` "Developing Persona").
 
 ## The to-do's timeline (#10465)
 
@@ -467,9 +476,11 @@ shapes are `TodoTimeline`, `TodoResult` and `TodoRecap` in `schema/wire/todo-vie
 
 In stage 2 the manager derives it, with no migration, from the stores it already keeps: the conversation feed's items
 about the to-do (the owner's instructions, relays, receipts, answered cards, reviews, reports), its decisions, its
-supervision ledger, its brief's request and log, and its runs' links and sessions. The rules live in
-`server/internal/assistant/todo/timeline`, pure as the projection is, and the shared cases in
-`spec/fixtures/todo-rounds` pin them; its README says what each entry is read from, the round rules and every line key.
+supervision ledger, its brief's request and log, and its runs' links and sessions. The rules for pairing entries and
+grouping rounds live in `server/internal/assistant/todo/timeline`. Its `timelinewire` package describes the stored
+rows and its `history` adapter reads them and builds the client responses. The shared cases in
+`spec/fixtures/todo-rounds` pin the results. Their README describes the source of each entry, the round rules and
+every line key.
 The paper shows the latest two rounds that are not Background ones, so a day's supervision never pushes the round that
 asks the owner off it.
 Receipts and relayed messages written since #10465 name their run; an older receipt goes to the one run on its

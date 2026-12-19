@@ -1,0 +1,37 @@
+<resources>
+    <string name="chat_collaboration_title">Collaboration</string>
+    <string name="chat_collaboration_started">%1$s · Started</string>
+    <string name="chat_collaboration_trace">Dispatch details</string>
+    <string name="chat_collaboration_running">%1$s · Working</string>
+    <string name="chat_collaboration_done">%1$s · Completed</string>
+    <string name="chat_collaboration_failed">%1$s · Failed</string>
+    <string name="chat_collaboration_stopped">%1$s · Stopped</string>
+    <string name="chat_handoff_from">From %1$s</string>
+    <string name="chat_handoff_to">To %1$s</string>
+    <string name="chat_handoff_budget">%1$s of %2$s tokens kept (%3$s reserved)</string>
+    <string name="chat_handoff_pending">Waiting for delivery</string>
+    <string name="chat_handoff_accepted">Handoff delivered</string>
+    <string name="chat_handoff_rejected">Handoff rejected</string>
+    <string name="chat_handoff_unknown">Delivery could not be confirmed</string>
+    <string name="chat_handoff_delivered_at">Delivered %1$s</string>
+    <string name="chat_handoff_sources">Source messages</string>
+    <string name="chat_handoff_range">Messages %1$d–%2$d</string>
+    <string name="chat_handoff_range_omitted">Messages %1$d–%2$d · Omitted</string>
+    <string name="chat_handoff_range_truncated">Messages %1$d–%2$d · Shortened</string>
+    <string name="chat_handoff_more">Load more messages</string>
+    <string name="chat_handoff_unavailable">Handoff details are unavailable.</string>
+    <string name="chat_handoff_source_unavailable">These messages are unavailable.</string>
+    <string name="chat_handoff_refresh">Check delivery</string>
+    <string name="chat_handoff_choose_role">Rerun with a role</string>
+    <string name="chat_handoff_choose_engine">Switch engine</string>
+    <string name="chat_handoff_choose_target">Choose a target</string>
+    <string name="chat_handoff_no_targets">No choices available.</string>
+    <string name="chat_handoff_preview">Preview handoff</string>
+    <string name="chat_handoff_confirm_rerun">Start rerun</string>
+    <string name="chat_handoff_confirm_engine">Confirm engine switch</string>
+    <string name="chat_handoff_requested">Request received</string>
+    <plurals name="chat_handoff_omitted">
+        <item quantity="one">%1$s item omitted</item>
+        <item quantity="other">%1$s items omitted</item>
+    </plurals>
+</resources>

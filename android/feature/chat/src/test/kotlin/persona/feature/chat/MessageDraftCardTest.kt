@@ -74,7 +74,7 @@ class MessageDraftCardTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     @After fun close() = scope.cancel()
 
-    private val original = FeedItem("draft-one", "conversation", "2026-11-11T09:00:00Z", "message", "source-one", buildJsonObject {
+    private val original = FeedItem("draft-one", "conversation", "2026-11-11T09:00:00Z", "message", "source-one", body = buildJsonObject {
         put("sender", "Example sender"); put("chat", "Release discussion")
         put("text", "How is the task going?"); put("draft", "The fix is ready for review.")
     })
@@ -171,6 +171,10 @@ class MessageDraftCardTest {
             images += output.readBytes()
         }
         images.chunked(2).forEach { assertFalse("dark/light component images must differ", it[0].contentEquals(it[1])) }
+        // Unified read-only draft card across every style: open Edit before editing text.
+        rule.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+        rule.onNodeWithTag("assistant-draft-edit-draft-one").performClick()
+        rule.mainClock.advanceTimeBy(500)
         rule.onNode(hasSetTextAction()).performTextReplacement("An edited draft must not become the version token")
         rule.onNodeWithTag("assistant-draft-dismiss-draft-one").performClick()
         rule.mainClock.advanceTimeBy(500)
@@ -203,13 +207,13 @@ class MessageDraftCardTest {
 
     @Test @Config(qualifiers = "en-w400dp-h1200dp-xhdpi")
     fun englishLargeText() = scenario("en", "Don't handle", "Undo", "Draft dismissed; nothing was sent", textScale = 2f)
-    @Test fun chineseLargeText() = scenario("zh", "不处理", "撤销", "已选择不处理，草稿没有发送", textScale = 2f)
+    @Test fun chineseLargeText() = scenario("zh", "不处理", "撤销", "已设为不处理，草稿未发送", textScale = 2f)
     @Test @Config(qualifiers = "ja-w400dp-h1200dp-xhdpi")
-    fun japaneseLargeText() = scenario("ja", "対応しない", "元に戻す", "対応を見送りました。下書きは送信していません。", textScale = 2f)
+    fun japaneseLargeText() = scenario("ja", "対応しない", "元に戻す", "対応を見送りました。下書きは送信していません", textScale = 2f)
 
-    @Test fun chinese() = scenario("zh", "不处理", "撤销", "已选择不处理，草稿没有发送")
+    @Test fun chinese() = scenario("zh", "不处理", "撤销", "已设为不处理，草稿未发送")
     @Test @Config(qualifiers = "en-w400dp-h1200dp-xhdpi")
     fun english() = scenario("en", "Don't handle", "Undo", "Draft dismissed; nothing was sent")
     @Test @Config(qualifiers = "ja-w400dp-h1200dp-xhdpi")
-    fun japanese() = scenario("ja", "対応しない", "元に戻す", "対応を見送りました。下書きは送信していません。")
+    fun japanese() = scenario("ja", "対応しない", "元に戻す", "対応を見送りました。下書きは送信していません")
 }

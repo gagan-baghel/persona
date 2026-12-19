@@ -1,0 +1,51 @@
+{
+  "ModelInheritanceCatalog": [
+    {
+      "layout_version": 1,
+      "overrides_revision": "catalog-before",
+      "counts": {"total": 2, "by_root": {"assistant": 2, "agent.new": 0, "kb": 0}, "plugins": 0},
+      "override_writes": true
+    }
+  ],
+  "ModelOverrideResetRequest": [
+    {"scope": {"kind": "all"}, "expected_revision": "catalog-before", "dry_run": true},
+    {"scope": {"kind": "root", "id": "assistant"}, "expected_revision": "catalog-before", "dry_run": false},
+    {"scope": {"kind": "purpose", "id": "assistant.supervise"}, "expected_revision": "catalog-before", "dry_run": false},
+    {"scope": {"kind": "plugins"}, "expected_revision": "catalog-before", "dry_run": false}
+  ],
+  "ModelOverrideResetResult": [
+    {
+      "revision": "catalog-after",
+      "planned": [
+        {
+          "id": "assistant.supervise",
+          "target_id": "assistant",
+          "effective_resolved": {"provider": "launcher.agy"},
+          "reason_code": "supervision_defaults",
+          "reason": "The supervision role's speed and fallbacks will also return to their defaults."
+        }
+      ],
+      "applied": [{"id": "assistant.supervise", "after_revision": 4}],
+      "skipped": [
+        {
+          "id": "meeting.room",
+          "code": "meeting_guest_isolation_required",
+          "reason": "The inherited launcher cannot isolate meeting guests."
+        }
+      ],
+      "unchanged": [],
+      "counts": {"total": 1, "by_root": {"assistant": 1, "agent.new": 0, "kb": 0}, "plugins": 0},
+      "undo_receipt": "opaque-receipt"
+    }
+  ],
+  "ModelOverrideRestoreRequest": [
+    {"undo_receipt": "opaque-receipt"}
+  ],
+  "ModelOverrideRestoreResult": [
+    {
+      "revision": "catalog-restored",
+      "restored": [{"id": "assistant.supervise", "after_revision": 5}],
+      "counts": {"total": 2, "by_root": {"assistant": 2, "agent.new": 0, "kb": 0}, "plugins": 0}
+    }
+  ]
+}

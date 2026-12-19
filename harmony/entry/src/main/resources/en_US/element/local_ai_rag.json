@@ -1,0 +1,27 @@
+{
+  "string": [
+    { "name": "local_rag_ask_title", "value": "Ask Archive" },
+    { "name": "local_rag_ask_button", "value": "Ask AI" },
+    { "name": "local_rag_thinking", "value": "Synthesizing local answer…" },
+    { "name": "local_rag_empty_answer", "value": "No matching local archive excerpts found for this question." },
+    { "name": "local_rag_sources_label", "value": "Sources" },
+    { "name": "local_rag_engine_local_model", "value": "On-device LLM" },
+    { "name": "local_rag_engine_rag_kit", "value": "RAG Kit" },
+    { "name": "local_rag_engine_extractive", "value": "Local Extractive" },
+    { "name": "local_rag_redacted_badge", "value": "Redacted ({count})" },
+    { "name": "local_vision_scope_photos", "value": "Photos" },
+    { "name": "local_vision_search_placeholder", "value": "Search photos & visual memory" },
+    { "name": "local_vision_section_title", "value": "Visual Search" },
+    { "name": "local_vision_count", "value": "{count} photos" },
+    { "name": "local_vision_source_kit", "value": "Vision Kit" },
+    { "name": "local_vision_source_fallback", "value": "Metadata" },
+    { "name": "local_vision_empty_title", "value": "No matching photos" },
+    { "name": "local_vision_empty_hint", "value": "Try describing the scene, file name, or conversation title." },
+    { "name": "local_vision_empty_prompt_title", "value": "Semantic Image Search" },
+    { "name": "local_vision_empty_prompt_hint", "value": "Search cached conversation images on-device without uploading data." },
+    { "name": "local_ai_diagnostics_title", "value": "Local AI & Vault" },
+    { "name": "local_ai_diagnostics_summary", "value": "RAG: {rag} · Vision: {vision} · Vault: {vault}" },
+    { "name": "local_ai_vault_enclave", "value": "ConfidentialSpace" },
+    { "name": "local_ai_vault_asset_fallback", "value": "AssetStore" }
+  ]
+}

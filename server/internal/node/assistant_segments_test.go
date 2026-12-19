@@ -171,6 +171,100 @@ func TestSegmentCheckKeepsRuntimeIdentitySeparateWithoutStartingItsCLI(t *testin
 	}
 }
 
+func TestSegmentCheckResolvesDiscoveredShellWrappersAndFailsClosed(t *testing.T) {
+	n, _ := runtimeNode(t)
+	now := time.Now()
+
+	launcherCache.Lock()
+	prevAt := launcherCache.at
+	prevList := launcherCache.list
+	prevCodex := launcherCache.codex
+	launcherCache.at = now
+	launcherCache.list = []proto.Launcher{
+		{Name: "shell-claude-wrap", Source: "zshrc"},
+		{Name: "shell-codex-wrap", Source: "zshrc", Agent: "codex"},
+		{Name: "shell-pi-wrap", Source: "zshrc", Agent: "pi"},
+	}
+	launcherCache.codex = map[string][]string{
+		"shell-codex-wrap": {"codex", "--profile", "work"},
+	}
+	launcherCache.Unlock()
+	t.Cleanup(func() {
+		launcherCache.Lock()
+		launcherCache.at = prevAt
+		launcherCache.list = prevList
+		launcherCache.codex = prevCodex
+		launcherCache.Unlock()
+	})
+
+	probeCache.Lock()
+	prevProbeAt := map[string]time.Time{}
+	prevProbeGot := map[string]proto.LauncherDetail{}
+	for _, name := range []string{"shell-claude-wrap", "shell-codex-wrap", "shell-pi-wrap", "shell-cursor-probed", "unregistered-unknown"} {
+		if at, ok := probeCache.at[name]; ok {
+			prevProbeAt[name] = at
+			prevProbeGot[name] = probeCache.got[name]
+		}
+		probeCache.at[name] = now
+		probeCache.got[name] = proto.LauncherDetail{Error: "probe failed"}
+	}
+	probeCache.got["shell-cursor-probed"] = proto.LauncherDetail{Agent: "cursor"}
+	probeCache.Unlock()
+	t.Cleanup(func() {
+		probeCache.Lock()
+		for _, name := range []string{"shell-claude-wrap", "shell-codex-wrap", "shell-pi-wrap", "shell-cursor-probed", "unregistered-unknown"} {
+			if at, ok := prevProbeAt[name]; ok {
+				probeCache.at[name] = at
+				probeCache.got[name] = prevProbeGot[name]
+			} else {
+				delete(probeCache.at, name)
+				delete(probeCache.got, name)
+			}
+		}
+		probeCache.Unlock()
+	})
+
+	for _, tc := range []struct {
+		name       string
+		launcher   string
+		wantEngine string
+		wantPolicy bool
+		wantErr    bool
+	}{
+		{name: "discovered claude shell wrapper with failed probe", launcher: "shell-claude-wrap", wantEngine: "claude", wantPolicy: true},
+		{name: "discovered codex shell alias with failed probe", launcher: "shell-codex-wrap", wantEngine: "codex", wantPolicy: true},
+		{name: "discovered unsupported agent wrapper stays refused", launcher: "shell-pi-wrap", wantErr: true},
+		{name: "probed unsupported agent stays refused", launcher: "shell-cursor-probed", wantErr: true},
+		{name: "unrecognized launcher fails closed", launcher: "unregistered-unknown", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := nodeCall(t, n, "assistant.segment.check", map[string]any{"launcher": tc.launcher})
+			if tc.wantErr {
+				var refused *rpc.Error
+				if !errors.As(err, &refused) || refused.Code != "unknown_engine" {
+					t.Fatalf("assistant.segment.check(%q) = %s, %v; want unknown_engine", tc.launcher, raw, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("assistant.segment.check(%q): %v", tc.launcher, err)
+			}
+			var target struct {
+				Engine      string `json:"engine"`
+				Registered  bool   `json:"registered"`
+				Supervision bool   `json:"supervision_policy"`
+				Prepare     bool   `json:"prepare"`
+			}
+			if err := json.Unmarshal(raw, &target); err != nil {
+				t.Fatalf("decode target: %s: %v", raw, err)
+			}
+			if target.Engine != tc.wantEngine || !target.Registered || target.Supervision != tc.wantPolicy || !target.Prepare {
+				t.Fatalf("target = %+v, want engine=%q registered=true supervision=%v prepare=true", target, tc.wantEngine, tc.wantPolicy)
+			}
+		})
+	}
+}
+
 func segmentInputAcceptedRPC(t *testing.T, n *Node, sessionID, clientMsgID string) bool {
 	t.Helper()
 	raw, err := nodeCall(t, n, "assistant.segment.input", map[string]any{"session_id": sessionID, "client_msg_id": clientMsgID})

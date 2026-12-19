@@ -119,6 +119,8 @@ lost alerts and Live Activity updates. Live Activity pushes carry `aps.timestamp
 ## App
 
 - The build config `app.push_relay` (`config.json`, e.g. `https://<relay domain>/relay`) goes into Info.plist's `PersonaPushRelay`; when empty, the App doesn't register with a relay.
+  A TestFlight / App Store build must have it (#25892): a phone that installs a build without it reports no relay, the hub replaces its push registration with that, and every hub without `apns.json` stops pushing to it.
+  `scripts/release/release.sh` runs `scripts/release/check_push_relay.py` on the config before the archive and on the archived Info.plist after it; the hosted release jobs pass it from the `persona-release` environment's `PERSONA_PUSH_RELAY` (`docs/operations/release.md`).
 - After getting the APNs device token: make sure a push key exists → register with the relay for a grant (cached in the keychain per device token; re-registered when the token changes) →
   report `apns_token`, `push_key`, `relay_url`, `relay_grant` together to the hub.
 - Notification Service Extension `PersonaNotify`: if `e` is present, decrypt it and swap in the title / subtitle / body / category (the notification's buttons) / thread / interruption level / userInfo;
@@ -226,7 +228,7 @@ never on the command line, and never print the values. Delete the temporary file
 - Registering an invalid device token: 400; a topic not on the allowed list: 403.
 - Registering with the correct topic and a test token: 200, grant not printed; a push without a grant: 401.
 - A valid grant with invalid ciphertext: 400, nothing sent to APNs. Don't use a real device token in tests, to avoid sending notifications by mistake.
-- `app.push_relay` is filled in `config.json`, the notification extension's provisioning profile is valid, the archived `PersonaPushRelay` points to the website's `/relay`,
+- `app.push_relay` is filled in `config.json`, the notification extension's provisioning profile is valid, the archived `PersonaPushRelay` points to the website's `/relay` (`release.sh` refuses an archive whose value is empty or differs from the config),
   and the App's and extension's shared push keychain group both pass `entitlements.py check`.
 - After installing the new TestFlight build, verify ordinary notification decryption and Live Activities on a hub without its own APNs key; a simulator health check doesn't replace acceptance on a real device.
 

@@ -13,25 +13,17 @@ Needs the fake hub with MOCK_FILES_LIVE=1, a running web page against it, and Pl
 
 Prints one line per check and a verdict; exits 1 on the first failure. --shots saves light / dark / narrow screenshots.
 """
-import argparse
-import json
 import os
-import time
-import urllib.request
+from pathlib import Path
+import sys
 
 from playwright.sync_api import expect, sync_playwright
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from web_e2e_common import call, fresh, hub_json, ok, parse_args, until  # noqa: E402
+
 MID, SID = "macbook", "a1f3c2d4-0000-4000-8000-000000000001"  # a chat whose folder is /Users/me/code/weather
 CWD = "/Users/me/code/weather"
-
-
-def ok(msg):
-    print("ok  ", msg, flush=True)
-
-
-def hub_json(hub, path):
-    with urllib.request.urlopen(hub + path) as r:
-        return json.load(r)
 
 
 def watched(hub):
@@ -43,28 +35,12 @@ def watched(hub):
 
 def sync_state(hub, token):
     """(ahead, behind) of the session folder's Git status as the fake hub answers it now."""
-    req = urllib.request.Request(f"{hub}/api/v1/machines/{MID}/git/status?cwd={CWD}", headers={"Authorization": f"Bearer {token}"})
-    with urllib.request.urlopen(req) as r:
-        st = json.load(r)
+    st = call(hub, token, "GET", f"/api/v1/machines/{MID}/git/status?cwd={CWD}")
     return st["ahead"], st["behind"]
 
 
 def wait_for(fn, what, seconds=5):
-    end = time.time() + seconds
-    while time.time() < end:
-        got = fn()
-        if got:
-            return got
-        time.sleep(0.1)
-    raise AssertionError("timed out waiting for " + what)
-
-
-def fresh(browser, token, viewport, scheme="light"):
-    ctx = browser.new_context(viewport=viewport, color_scheme=scheme, device_scale_factor=2, locale="zh-CN")
-    ctx.add_init_script(f"localStorage.setItem('persona.token', {token!r}); localStorage.setItem('persona.theme', {scheme!r})")
-    page = ctx.new_page()
-    page.set_default_timeout(10000)
-    return ctx, page
+    return until(fn, what, seconds=seconds, interval=0.1)
 
 
 def item(page, name):
@@ -255,14 +231,7 @@ def dark_shots(browser, base, hub, token, shots):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("base")
-    ap.add_argument("--hub", required=True)
-    ap.add_argument("--token", default="mock")
-    ap.add_argument("--shots")
-    a = ap.parse_args()
-    if a.shots:
-        os.makedirs(a.shots, exist_ok=True)
+    a = parse_args()
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=os.environ.get("PERSONA_E2E_CHROMIUM") or None)
         try:

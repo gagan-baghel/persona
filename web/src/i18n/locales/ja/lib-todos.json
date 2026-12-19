@@ -5,6 +5,7 @@
   "unassigned": "ToDo なし",
   "unassigned_hint": "どのToDoにも関連付けられていないエージェントです。ターミナルで自分で開いたものや、Larkやスマートフォンなどほかの場所から開始されたものです。行を右クリック（または行末の ⋯）›「ToDoに関連付け…」で関連付けられます。",
   "context_title": "ToDo · {title}",
+  "context_title_task": "タスク · {title}",
   "decision_manual": "手動で記録",
   "decision_agent_question": "エージェントの質問で回答",
   "decision_in_question": "「{title}」の質問で回答",
@@ -25,9 +26,8 @@
   "orphaned": "誰も作業していません",
   "orphaned_error": "エラー後に終了",
   "orphaned_closed": "終了済み",
-  "orphaned_offline": "パソコンがオフライン",
-  "create_unconfirmed": "ハブが作成を確認していません。もう一度作成する前に結果を確認してください。",
-  "images_not_saved": "ハブに画像が保存されませんでした。下書きは残っています。もう一度お試しください。",
-  "images_cleanup_failed": "画像のないToDoが作成され、削除できませんでした。下書きは残っています。ToDo一覧を確認してください。",
-  "images_unsupported": "このハブはToDoの画像に対応していません。すべてのアシスタントを更新してから追加してください。"
+  "orphaned_offline": "コンピューターがオフライン",
+  "create_unconfirmed": "Persona サーバーが作成を確認していません。もう一度作成する前に結果を確認してください。",
+  "images_not_saved": "Persona サーバーに画像が保存されませんでした。下書きは残っています。もう一度お試しください。",
+  "images_cleanup_failed": "Persona サーバーが画像のないToDoを作成し、削除できませんでした。下書きは残っています。ToDo一覧を確認してください。"
 }

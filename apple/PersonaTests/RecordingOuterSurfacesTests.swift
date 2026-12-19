@@ -24,8 +24,9 @@ import Testing
         #expect(!MeetingRecorder.changesOffered(.off))
     }
 
-    @Test func theQuickActionMenuLeavesStartMeetingOut() {
-        #expect(QuickAction.offered(recording: .on) == QuickAction.allCases)
+    @Test func quickActionsKeepTheirOrderAndRespectBothChoices() {
+        #expect(QuickAction.offered(recording: .on) == [.meetingRecording, .newConversation, .inbox])
+        #expect(QuickAction.offered(recording: .off, hidden: [.inbox]) == [.newConversation])
         #expect(QuickAction.offered(recording: .off) == [.newConversation, .inbox])
     }
 

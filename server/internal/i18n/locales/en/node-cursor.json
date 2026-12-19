@@ -1,0 +1,9 @@
+{
+  "approval_always": "Add this command to Cursor's allowlist",
+  "approval_changed": "The approval on the computer has changed (it may have been answered there). Nothing was pressed.",
+  "approval_no_choice": "Choose allow or deny for this approval.",
+  "approval_no_option": "This approval has no matching option.",
+  "approval_still_open": "Pressed \"{option}\", but the approval is still on the computer. Check it there.",
+  "pane_unlinked": "Persona hasn't found this Cursor conversation yet. It appears here once Cursor starts its first turn; meanwhile you can send messages and see the terminal.",
+  "pane_unread": "Persona doesn't read {agent}'s conversation yet. From your phone you can send messages and see the terminal."
+}

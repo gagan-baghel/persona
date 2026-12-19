@@ -1,5 +1,12 @@
 {
   "start_code_launcher_terminal": "{launcher} 无法在这台电脑的终端中启动",
   "start_code_worktree_path_taken": "上次启动失败遗留的工作区目录仍被占用",
-  "retry_launcher_unsupported": "当前 hub 暂不支持切换启动器重试。请先更新 hub 上的 Persona，或直接重试。"
+  "start_code_directory_missing": "{machine} 上没有这个文件夹",
+  "start_code_directory_missing_unnamed": "那台电脑上没有这个文件夹",
+  "start_code_signed_out": "{machine} 上的 {agent} 还没登录",
+  "start_code_signed_out_unnamed": "那台电脑上的 {agent} 还没登录",
+  "start_help_directory_missing": "让 Persona 换一个那台电脑上有的文件夹，或者换一台电脑再启动。",
+  "start_help_signed_out": "在那台电脑上登录，或者换一个启动器。",
+  "start_help_launcher_missing": "换一个启动器，或者在那台电脑上把这个启动器配好。",
+  "retry_launcher_unsupported": "当前 Persona 服务器暂不支持切换启动器重试。请先更新 Persona 服务器，或直接重试。"
 }

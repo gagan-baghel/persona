@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -63,7 +63,7 @@ func TestLogicalHistoryAfterSeqWithTurnsPreservesCursorAcrossNonItemRecords(t *t
 		})
 
 		after := 10
-		page, err := s.logicalHistoryPage(ctx, d, c, historyParams{After: &after, Turns: 2, LazyImages: true})
+		page, err := s.logicalHistory().Page(ctx, d, c, historyParams{After: &after, Turns: 2, LazyImages: true})
 		if err != nil {
 			t.Fatalf("forward catch-up failed: %v", err)
 		}
@@ -78,14 +78,14 @@ func TestLogicalHistoryAfterSeqWithTurnsPreservesCursorAcrossNonItemRecords(t *t
 		}
 
 		// Non-strict newest pages omit from_seq while preserving has_more=true; strict reads retain from_seq=16.
-		back, err := s.logicalHistoryPage(ctx, d, c, historyParams{Turns: 2, LazyImages: true})
+		back, err := s.logicalHistory().Page(ctx, d, c, historyParams{Turns: 2, LazyImages: true})
 		if err != nil {
 			t.Fatalf("backward turns page failed: %v", err)
 		}
 		if back.FromSeq != nil || back.ToSeq == nil || *back.ToSeq != 18 || back.HasMore == nil || !*back.HasMore || back.Partial {
 			t.Fatalf("backward turns page should omit from_seq and report has_more=true: %+v", back)
 		}
-		strictBack, err := s.logicalHistoryPage(ctx, d, c, historyParams{Turns: 2, LazyImages: true, Strict: true})
+		strictBack, err := s.logicalHistory().Page(ctx, d, c, historyParams{Turns: 2, LazyImages: true, Strict: true})
 		if err != nil {
 			t.Fatalf("strict backward turns page failed: %v", err)
 		}
@@ -120,7 +120,7 @@ func TestLogicalHistoryAfterSeqWithTurnsPreservesCursorAcrossNonItemRecords(t *t
 		c := activatePair(t, d)
 		// seq 2 is a non-item line in segment 1; after_seq=1 + turns=2 must keep from_seq=1 and include segment 2.
 		after := 1
-		page, err := s.logicalHistoryPage(ctx, d, c, historyParams{After: &after, Turns: 2, LazyImages: true})
+		page, err := s.logicalHistory().Page(ctx, d, c, historyParams{After: &after, Turns: 2, LazyImages: true})
 		if err != nil {
 			t.Fatalf("multi-segment forward catch-up failed: %v", err)
 		}
@@ -180,13 +180,13 @@ func TestDurableHistoryTurnsSliceChecksIncompleteOnlyInFinalWindow(t *testing.T)
 		t.Fatalf("non-lazy 2-turn window failed DB hit or mislabeled partial: %+v", nonLazy)
 	}
 
-	// Including turn 1 (which holds the incomplete image & clipped text) must still report partial=true.
+	// Including turn 1 keeps complete coverage and marks its incomplete image and text individually.
 	allThree := readHistory(t, s, "main-chat", map[string]any{"turns": 3, "fold_work": true, "lazy_images": true})
-	if !allThree.Partial || len(allThree.Items) != 7 {
-		t.Fatalf("window containing incomplete items must report partial=true: %+v", allThree)
+	if allThree.Partial || len(allThree.Items) != 7 || allThree.Items[1].Stored == nil || allThree.Items[1].Stored.Complete || allThree.Items[2].Stored == nil || allThree.Items[2].Stored.Complete {
+		t.Fatalf("complete coverage must preserve per-item incompleteness: %+v", allThree)
 	}
 
-	// An incomplete item inside the latest 2 turns must report partial=true.
+	// An incomplete item inside the latest 2 turns must not make the page partial.
 	itemsWithRecentLazy := append(slices.Clone(items),
 		proto.Item{ID: "u4#0", Seq: 7, Role: "user", Kind: proto.KindText, Text: "recent question with photo"},
 		proto.Item{ID: "u4#1", Seq: 7, Role: "user", Kind: proto.KindImage, Image: &proto.Image{Mime: "image/png", Lazy: true}},
@@ -199,8 +199,8 @@ func TestDurableHistoryTurnsSliceChecksIncompleteOnlyInFinalWindow(t *testing.T)
 		t.Fatal(err)
 	}
 	recentIncomplete := readHistory(t, s, "lead-chat", map[string]any{"turns": 2, "fold_work": true, "lazy_images": true})
-	if !recentIncomplete.Partial || len(recentIncomplete.Items) != 5 || recentIncomplete.Items[0].ID != "u3#0" {
-		t.Fatalf("latest 2 turns with incomplete image must report partial=true: %+v", recentIncomplete)
+	if recentIncomplete.Partial || len(recentIncomplete.Items) != 5 || recentIncomplete.Items[0].ID != "u3#0" || recentIncomplete.Items[3].Stored == nil || recentIncomplete.Items[3].Stored.Complete {
+		t.Fatalf("latest 2 turns must retain complete coverage and the incomplete image: %+v", recentIncomplete)
 	}
 
 	// Coverage gap ([2, 6] without [0, 2]) must still report partial=true even when returned items are complete.
@@ -326,7 +326,7 @@ func TestDurableHistoryUserInputsServedFromDBWhenFreshAndComplete(t *testing.T) 
 		// Lazy user image: complete=false in DB only because Image.Data is empty, metadata is intact.
 		{ID: "u2#0", Seq: 5, Role: "user", Kind: proto.KindImage, Image: &proto.Image{Mime: "image/png", Lazy: true}},
 		// Oversized tool_result truncated in DB: does not affect user input index.
-		{ID: "tr#0", Seq: 6, Role: "user", Kind: proto.KindToolResult, ToolUseID: "t1", Text: strings.Repeat("x", conversationlog.MaxItemBytes+100)},
+		{ID: "tr#0", Seq: 6, Role: "user", Kind: proto.KindToolResult, ToolUseID: "t1", Text: strings.Repeat("x", logwire.MaxItemBytes+100)},
 		{ID: "a2#0", Seq: 7, Role: "assistant", Kind: proto.KindText, Text: "Saw the photo."},
 	}
 	if err := database.PutConversationPage(ctx, db.ConversationPage{

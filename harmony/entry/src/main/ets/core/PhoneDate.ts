@@ -1,10 +1,16 @@
+import {
+  formatWhen,
+  isMeaningfulTime,
+  MEANINGFUL_SINCE_MS
+} from './TimeRule.ts';
+
 function local24HourTime(date: Date): string {
   return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
 }
 
 /** Fmt.relative on iPhone compares local calendar days after the minute range. */
 export function relativeActivityDate(at: number, now: number, locale: string, justNow: string, minutesAgo: string, yesterday: string, clockStyle: string = ''): string {
-  if (!Number.isFinite(at) || at <= 946684800000) return '';
+  if (!isMeaningfulTime(at, now)) return '';
   const seconds = (now - at) / 1000;
   if (seconds < 45) return justNow;
   if (seconds < 3600) return minutesAgo.replace('{n}', String(Math.max(1, Math.floor(seconds / 60))));
@@ -24,7 +30,7 @@ export function relativeActivityDate(at: number, now: number, locale: string, ju
 
 /** A due date always names its weekday. Whole-day deadlines keep their local calendar date. */
 export function phoneDueDate(at: number, now: number, locale: string, timed: boolean): string {
-  if (!Number.isFinite(at)) return '';
+  if (!Number.isFinite(at) || at < MEANINGFUL_SINCE_MS) return '';
   const date = new Date(at);
   const options: Intl.DateTimeFormatOptions = {weekday: 'short', month: 'short', day: 'numeric'};
   if (date.getFullYear() !== new Date(now).getFullYear()) options.year = 'numeric';
@@ -34,13 +40,23 @@ export function phoneDueDate(at: number, now: number, locale: string, timed: boo
 
 /** Match the compact plan line's calendar day, abbreviated weekday and the user's local time. */
 export function phoneTodoPlanDate(at: number, now: number, locale: string, timed: boolean): string {
-  if (!Number.isFinite(at)) return '';
+  if (!Number.isFinite(at) || at < MEANINGFUL_SINCE_MS) return '';
   if (!/^zh(?:-|_|$)/i.test(locale)) return phoneDueDate(at, now, locale, timed);
   const date = new Date(at);
   const day = new Intl.DateTimeFormat(locale, {month: 'short', day: 'numeric',
     year: date.getFullYear() === new Date(now).getFullYear() ? undefined : 'numeric'}).format(date);
   const weekday = new Intl.DateTimeFormat(locale, {weekday: 'short'}).format(date);
   return day + ' ' + weekday + (timed ? ' ' + local24HourTime(date) : '');
+}
+
+/** Canonical Design System 5.8 list timestamp helper ("Just now", minutes/hours today, calendar date before today). */
+export function phoneWhenText(
+  atIsoOrMs: string | number,
+  nowIsoOrMs: string | number = Date.now(),
+  locale: string = 'en',
+  timeZone?: string
+): string {
+  return formatWhen(atIsoOrMs, nowIsoOrMs, locale, timeZone);
 }
 
 /** Elapsed time for a live exchange, starting at its transcript input or wake. */

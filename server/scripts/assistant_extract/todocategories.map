@@ -1,0 +1,73 @@
+# Smart Categories' mappings (internal/assistant/todo/categories, #7891; step 8 of the move plan on #19908, its first
+# PR): the to-do categories' catalog in the manager's settings, the rules that file a to-do after each committed change,
+# the opt-in model queue for a to-do no rule matched, and the owner's routes under /api/v1/todos/ (docs/assistant/
+# todos.md "Smart Categories").
+# Replay it from server/ on the commit before the move, after cherry-picking the two commits before it (the codemod's
+# fix for a target under internal/assistant/todo, which holds no Go package; and the preparation, which reads a to-do
+# for its category through categorizedTodo and puts the to-do's side in todocategories_wire.go):
+#   go run ./scripts/assistant_extract -export-members \
+#     -set todo_categories.go,todo_category_model.go,todo_category_routes.go \
+#     -state categories -field zzcategories -to internal/assistant/todo/categories \
+#     -base github.com/nwverse/persona/server/internal/assistant/platform.Base \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/todocategories.map rewrite
+# Without -tests: the root's todo_categories_test.go is edited by hand (below), so no test-only name is exported.
+# Then the hand edits, which the move's commit lists:
+# - The files that call the root's names come back from the commit before the move (git checkout): todos.go,
+#   todo_view_routes.go, todo_plan.go, todo_repositories.go, todo_source.go, todo_titles.go, todo_topology_write.go
+#   and inbox_todo.go (#19908's lane and its neighbours), modules_personal_todos.go and
+#   modules_personal_todo_delegate.go (the rest of step 8), and taskroutes_wire.go. They keep calling
+#   categoryAfterTodoWrite, forgetLocalTodoCategory, readTodoCategorySettings and todoCategoryRoutes, which
+#   todocategories_wire.go forwards.
+# - service.go: the Service field zzcategories becomes todoCategoriesComponent atomic.Pointer[categories.Component],
+#   beside the other components' pointers, so the field count stays; todocategories_wire.go's todoCategories() makes
+#   the component on first use, for a Service a test builds as a literal too, and s.zzcategories.X becomes
+#   s.todoCategories().X.
+# - The generated zzcategories_wire.go folds into todocategories_wire.go: the adapter todoCategoriesHost over
+#   platform.Base and platform.Routes (the map's Handle), whose TodoNow answers what the preparation's
+#   categorizedTodoNow did, so that Service method goes; and the four forwarders.
+# - categories/host.go (the package doc, the layer, the Host over platform.Base and platform.Routes with its docs,
+#   Component and New); categories/shared.go (the copies the ident lines below name, each naming its source);
+#   categories/hooks.go (UseClassifier, QueueIdle and AskModel, for the root's tests); the doc comments of Catalog,
+#   Projection, ForgetLocal and Routes; and the aliases' comment, which no longer names the root.
+# - The tests: TestTodoCategoryRulePrecedence moves into categories/precedence_test.go (it needs only the rule
+#   engine, todocategory.NewSignals in place of the root's newTodoCategorySignals); the root's other category tests set
+#   the classifier, wait for the queue and ask the model through the hooks. categories/rules_test.go runs the domain
+#   rules. The component's own tests on the platform's fake base come in the next commit.
+# - A later commit names learnTodoCategory's receiver c, as on the component's other methods, and its loop's local
+#   entry: the codemod keeps the root's receiver s there, because that loop declares a local c.
+#
+# What stays in the root, and why: the to-do's side (todocategories_wire.go): the signals a to-do's rules match, read
+# from the to-do book's Todo, the Inbox item it came from and its repositories, and the categories the to-do lists and
+# details show (listedTodo, Todo); and the root's category tests (todo_categories_test.go), which drive the categories
+# through the to-do routes, the stores and the fake hub's models. The debt: the four forwarders, until the files of
+# #19908's lane call s.todoCategories() themselves. The rest of step 8 stays too: the Personal To-dos port
+# (modules_personal_todos.go, modules_personal_todo_delegate.go, modules_personal_todo_handoff.go) reads and writes the
+# to-do book's Todo rows under its locks, and the Reminders import (todo_imports.go) keeps its batch lock and its
+# storeless links in todos.go's book.
+
+# The Service members the categories reach through their Host, under the names it gives them.
+host categorizedTodoNow TodoNow
+host ensureTodosLoaded EnsureTodosLoaded
+host models Models
+host todoCategoriesChanged CategoriesChanged
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# Root objects: the request's role is requestrole's rule and an unconfigured model is the ai package's; randomHex
+# (service.go), clipRunesTo (text.go) and purposeTriage (inbox_hub.go) are copies in categories/shared.go under the
+# same names.
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident modelUnconfigured ai.IsNotConfigured github.com/nwverse/persona/server/internal/ai
+ident randomHex randomHex
+ident clipRunesTo clipRunesTo
+ident purposeTriage purposeTriage
+
+# What the rest of the package uses of the set, under the component's names.
+export categorizedTodo Todo
+export categoryAfterTodoWrite AfterTodoWrite
+export forgetLocalTodoCategory ForgetLocal
+export readTodoCategorySettings Catalog
+export todoCategoriesNeverSaved NeverSaved
+export todoCategoryProjection Projection
+export todoCategoryRoutes Routes

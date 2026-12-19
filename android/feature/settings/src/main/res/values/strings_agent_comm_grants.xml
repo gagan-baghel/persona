@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_agent_comm_section_title">Outward messages &amp; Agent communication</string>
+    <string name="settings_agent_comm_switch_title">Allow Agents to communicate on your behalf</string>
+    <string name="settings_agent_comm_switch_hint">Off by default. Lets Agents use owner-confirmed, exact-session communication grants authorized in the main chat (no purchase, delete, or approval actions). Changing this setting requires one confirmation on your phone.</string>
+    <string name="settings_agent_comm_pending_notice">Waiting for your permission card confirmation. No setting changes until you approve.</string>
+    <string name="settings_agent_comm_check_status">Check status</string>
+    <string name="settings_agent_comm_saved_notice">Approved setting synced from the Persona server.</string>
+    <string name="settings_agent_comm_declined_notice">Not approved. Nothing changed.</string>
+    <string name="settings_agent_comm_failed_notice">Couldn\'t verify this setting. Refresh and try again.</string>
+    <string name="settings_agent_comm_unsupported_notice">This Persona server doesn\'t support Agent communication settings yet.</string>
+    <string name="settings_agent_comm_grants_section_title">Standing authorizations</string>
+    <string name="settings_agent_comm_message_place">%1$s · %2$s · %3$s</string>
+    <string name="settings_agent_comm_message_revoke_message">Persona will stop automatic messages for %1$s (%2$s, %3$s). Messages already sent aren\'t recalled.</string>
+</resources>

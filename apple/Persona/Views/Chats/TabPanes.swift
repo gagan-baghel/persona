@@ -161,12 +161,4 @@ nonisolated enum TabPanes {
         guard let role else { return s.slotLabel ?? s.displayTitle }
         return [s.slotLabel, role.name].compactMap { $0 }.joined(separator: " · ")
     }
-
-    /// The agents of `list` in the same tab as `s` (itself included), in pane order; just `[s]` outside a tab.
-    static func tabMates(of s: Session, in list: [Session]) -> [Session] {
-        guard tabKey(s) != nil else { return [s] }
-        var mates = list.filter { sameSlot($0, s) }
-        if !mates.contains(where: { $0.key == s.key }) { mates.append(s) }
-        return mates.sorted(by: inPaneOrder)
-    }
 }

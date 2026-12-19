@@ -100,6 +100,9 @@ nonisolated struct AssistantTaskChats: Equatable, Sendable {
     /// What is known of the page `api` reads.
     func known(on api: APIClient?) -> AssistantTaskChats { api.flatMap { byPage[Self.page($0)] } ?? .none }
 
+    /// Whether the page `api` reads has been read (the sidebar reads it while it is out; Forward To when it is not yet).
+    func hasRead(on api: APIClient?) -> Bool { api.flatMap { byPage[Self.page($0)] } != nil }
+
     func update(tasks: [APIClient.ScheduledTask], runs: [APIClient.ScheduleRun], on api: APIClient) {
         let next = AssistantTaskChats(tasks: tasks, runs: runs)
         if next != byPage[Self.page(api)] { byPage[Self.page(api)] = next }

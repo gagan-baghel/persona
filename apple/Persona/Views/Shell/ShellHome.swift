@@ -20,13 +20,22 @@ struct ShellHome: View {
     @Binding var mode: String
     @Binding var effort: String
     var openInbox: (InboxItem) -> Void
+    var onTokenUsage: (() -> Void)? = nil
     var resend: () -> Void = {}
     var delete: () -> Void = {}
+    /// The composer's phone icon opens the conversation for a call (docs/assistant/voice.md 6.14).
+    var call: StarterCall? = nil
     var send: (String, [ImagePayload]) -> Void
     @State private var room = NeedsRoom()
     @State private var route: ReadinessRoute?
     /// The composer's @ list is open (#2319): Needs You steps aside for it.
     @State private var mentionOpen = false
+    /// The page the @ list opens over: no more than 40% of it, nor more than it leaves besides the top bar and the
+    /// footer (`MentionMenu.cap`).
+    @State private var listRoom = PageMentionRoom()
+
+    /// A start under way on Persona's page (a call's too, `AssistantStarts`): nothing else starts until it settles.
+    private var starting: Bool { model.assistantStarts.busy(model.api?.group ?? "") }
 
     /// How far the welcome fades out over Needs You and the composer, rather than being cut off at their edge.
     fileprivate static let fade = Theme.Space.xl
@@ -42,7 +51,7 @@ struct ShellHome: View {
     var body: some View {
         ScrollView {
             if let pending {
-                FirstMessagePending(pending: pending, name: model.assistantShownName, shell: true, resend: resend, delete: delete)
+                FirstMessagePending(pending: pending, name: model.assistantShownName, shell: true, resendable: !starting, resend: resend, delete: delete)
                     // The page's height inside its margins, the message at its bottom (a long one runs up out of it, as the
                     // chat shows its newest end).
                     .containerRelativeFrame(.vertical, alignment: .bottom)
@@ -53,7 +62,8 @@ struct ShellHome: View {
             } else {
                 VStack(alignment: .leading, spacing: Theme.Space.xl) {
                     // Its errors stay over the composer, where the send was.
-                    AssistantWelcome(send: send, openHelp: { route = .help($0, machine: nil) }, cardRows: 2)
+                    AssistantWelcome(send: send, openHelp: { route = .help($0, machine: nil) }, onTokenUsage: onTokenUsage, cardRows: 2)
+                        .disabled(starting) // its suggestions start a conversation too
                 }
                 .padding(.horizontal, Theme.Space.l)
                 .frame(maxWidth: ChatView.readableWidth)
@@ -76,6 +86,7 @@ struct ShellHome: View {
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room.error = $0 }
                     }
                     VStack(spacing: Theme.Space.m) {
+                        TabBarNotice() // where the navigation went, the first time the places are along the foot (#24480)
                         PushHealthNotice(group: model.hub?.group ?? "")
                         ReadinessHomeCard(route: $route)
                     }
@@ -85,14 +96,22 @@ struct ShellHome: View {
                 if pending == nil, !mentionOpen, !cleared {
                     ShellNeedsYou(maxHeight: room.needs(withError: shownError != nil, top: AssistantTopBar.room(railEdge)), openInbox: openInbox).shellScaled()
                 }
+                // A call's start holds the page (the call was hung up, or minimised): say why it waits (#31254).
+                if StarterOpeningLine.shows(starting: starting, pending: pending != nil, call: call, voice: model.voice) {
+                    StarterOpeningLine()
+                }
                 if let m = model.assistantManagerOffline { ManagerOfflineNote(manager: m) }
-                StarterComposer(disabled: pending != nil || model.assistantManagerOffline != nil, shell: StarterComposer.ShellModes(launcher: $launcher, launcherModel: $launcherModel, mode: $mode, effort: $effort),
-                                gate: model.readinessGate(route: $route), offersClear: cleared && pending == nil, send: send)
+                StarterComposer(disabled: pending != nil || starting || model.assistantManagerOffline != nil, shell: StarterComposer.ShellModes(launcher: $launcher, launcherModel: $launcherModel, mode: $mode, effort: $effort),
+                                gate: model.readinessGate(route: $route), offersClear: cleared && pending == nil, call: call, send: send)
+                    .environment(\.mentionRoom, listRoom)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room.composerAtRest($0, typeSize: typeSize) }
                     .onPreferenceChange(MentionMenuOpen.self) { open in withAnimation(Theme.Motion.standard) { mentionOpen = open } }
             }
             .padding(.horizontal, Theme.Space.m)
             .padding(.bottom, Theme.Space.s)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                if abs(listRoom.mentionFooter - h) >= 1 { listRoom.mentionFooter = h }
+            }
             .frame(maxWidth: ChatView.readableWidth)
             .frame(maxWidth: .infinity)
             // The welcome reaches down here: back what needs the user and the field with the page, or the cards read
@@ -107,7 +126,11 @@ struct ShellHome: View {
             .background(Theme.pageBackground.ignoresSafeArea(edges: .bottom))
         }
         .keepsHeightUnderUndockedKeyboard() // the composer stays at the bottom under a floating keyboard (#2565)
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { room.pageAtRest($0) }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            room.pageAtRest(size)
+            if abs(listRoom.mentionPage - size.height) >= 1 { listRoom.mentionPage = size.height }
+        }
+        .onChange(of: AssistantTopBar.room(railEdge), initial: true) { _, top in listRoom.mentionReserved = top }
         .navigationTitle(model.assistantShownName)
         .task(id: launcher) { if pending == nil { await model.warmAssistant(launcher: launcher) } }
         .modifier(ReadinessRefresh())
@@ -117,8 +140,9 @@ struct ShellHome: View {
 
 /// How tall Needs You may be on the new conversation page: what is left between the end of the welcome's first two rows of
 /// things to ask and the composer (2026-11-02, #283: on iPhone Duo's outer screen three rows and the composer took half of the
-/// screen and cut the suggestions in two). It shows as many rows as fit there, at least one. No limit until it is all
-/// measured.
+/// screen and cut the suggestions in two). It shows as many rows as fit there; with no room for a row and its "N more"
+/// line, one line: the first row with the rest as a "+N" at its end (#28095: under the tab bar the room went below a row
+/// and its line at the default text size). No limit until it is all measured.
 private struct NeedsRoom {
     /// The page's height with the keyboard down: the most it has been at this width. The keyboard makes the whole page
     /// shorter (not its safe area: `ignoresSafeArea(.keyboard)` does not get the height back), and typing must not take
@@ -174,6 +198,27 @@ private struct AtMostHeight: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         subviews.first?.place(at: bounds.origin, proposal: offer(width: bounds.width))
+    }
+}
+
+/// Over the new conversation's composer while a call's start holds Persona's page and nothing else says so (#31254): the
+/// call was hung up, minimised, or its "Calling…" row went, and the hub is still opening the conversation. The composer,
+/// the suggestions, Resend and the phone icon wait until it settles; the line is the chat's own typing line, so it
+/// reads as the page working, not as an error.
+struct StarterOpeningLine: View {
+    /// Whether the page shows it: a start holds the page and no first message stands in for it, and no "Calling…" row
+    /// (the iPad's voice chat dialing from the page) already says the conversation is opening.
+    static func shows(starting: Bool, pending: Bool, call: StarterCall?, voice: (any ConversationVoice)?) -> Bool {
+        guard starting, !pending else { return false }
+        guard let call, let voice else { return true }
+        return voice.starterDialing(page: call.page) == nil
+    }
+
+    var body: some View {
+        TypingIndicator(text: String(localized: "Opening the conversation…"))
+            .padding(.horizontal, Theme.Space.s)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("starter-opening")
     }
 }
 
@@ -263,24 +308,33 @@ struct ShellNeedsYou: View {
                     list(all, shown: 3)
                     list(all, shown: 2)
                     list(all, shown: 1)
+                    // No room for a row and the line under it over the things to ask (the tab bar under the
+                    // composer, large text, a notice): one line, where a row and "N more" took two (#28095). The
+                    // first row with the rest folded into a "+N" at its end, so what waits stays one tap away; the
+                    // last is drawn whole when nothing fits.
+                    list(all, shown: 1, folded: true)
                 }
             }
         }
     }
 
-    /// Its own height whatever it is offered: with no room even for one row, the last one is drawn whole, not squeezed.
-    private func list(_ all: [Line], shown: Int) -> some View {
+    /// Its own height whatever it is offered: `body` picks the first that fits. `folded` is one line: the first row
+    /// with the rest as a "+N" at its end; BeautifulUI's card, which has no such row, shows its count line alone.
+    private func list(_ all: [Line], shown: Int, folded: Bool = false) -> some View {
         Group {
-            if AppStyle.current.usesBeautifulUI { beautiful(all, shown: shown) } else { plain(all, shown: shown) }
+            if AppStyle.current.usesBeautifulUI { beautiful(all, shown: folded ? (all.count == 1 ? 1 : 0) : shown) }
+            else { plain(all, shown: shown, folded: folded) }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
 
     /// The line for what is not shown: how many are left and where they are. The inbox holds only its own: once agents
     /// are among them it says Needs You, and with only agents left it opens Agents.
-    private func more(_ hidden: ArraySlice<Line>) -> (text: String, open: () -> Void) {
+    /// With none shown above it, it is the count alone ("3 need you").
+    private func more(_ hidden: ArraySlice<Line>, noneShown: Bool = false) -> (text: String, open: () -> Void) {
         let agents = hidden.filter { if case .agent = $0 { true } else { false } }.count
-        let text = agents > 0 ? String(localized: "\(hidden.count) more need you") : String(localized: "\(hidden.count) more in Inbox")
+        let text = noneShown ? StateName.count(.needsYou, hidden.count)
+            : agents > 0 ? String(localized: "\(hidden.count) more need you") : String(localized: "\(hidden.count) more in Inbox")
         return (text, { [model] in model.selectedTab = agents == hidden.count ? .chats : .mail })
     }
 
@@ -289,7 +343,7 @@ struct ShellNeedsYou: View {
         BUIListSection(StateName.needsYou.text, count: all.count) {
             ForEach(all.prefix(shown)) { line in beautifulRow(line) }
             if all.count > shown {
-                let rest = more(all.dropFirst(shown))
+                let rest = more(all.dropFirst(shown), noneShown: shown == 0)
                 Button(action: rest.open) {
                     BUIListRow(rest.text, accessory: .disclosure) {
                         IconTile(Theme.Icon.inbox, tint: Color.secondary)
@@ -337,11 +391,31 @@ struct ShellNeedsYou: View {
 
     private func oneLine(_ s: String) -> String { s.replacingOccurrences(of: "\n", with: " ") }
 
-    private func plain(_ all: [Line], shown: Int) -> some View {
+    private func plain(_ all: [Line], shown: Int, folded: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(all.prefix(shown)) { line in row(line) }
-            if all.count > shown {
-                let rest = more(all.dropFirst(shown))
+            if folded, shown == 1, let first = all.first, all.count > 1 {
+                let rest = more(all.dropFirst())
+                HStack(spacing: Theme.Space.flush) {
+                    row(first)
+                    Button(action: rest.open) {
+                        Text(verbatim: "+" + (all.count - 1).formatted())
+                            .font(Theme.Font.body)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, Theme.Space.s)
+                            .padding(.trailing, Theme.Space.l)
+                            .scaledFrame(minHeight: Theme.Size.box56)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(rest.text)
+                    .accessibilityIdentifier("shell-needs-more")
+                }
+            } else {
+                ForEach(all.prefix(shown)) { line in row(line) }
+            }
+            if !folded, all.count > shown {
+                let rest = more(all.dropFirst(shown), noneShown: shown == 0)
                 Button(action: rest.open) {
                     HStack(spacing: Theme.Space.m) {
                         ThemedIcon(Theme.Icon.inbox)
@@ -454,12 +528,19 @@ struct ShellDestinations: ViewModifier {
     var agentRoutes = true
     @StateObject private var accounts = InboxAccountState()
     @State private var pusher = SplitPush()
+    @Environment(\.foldNavigation) private var foldNav
+    @Environment(\.builtTree) private var builtTree
+    @Environment(\.shownTree) private var shownTree
 
     /// The explicit closure from Assistant, or this destination's own path in the unified Sidebar layout.
     private var routeChat: ((InboxChatRoute) -> Void)? {
         if let inboxChat { return inboxChat }
         guard enabled else { return nil }
-        return { path.append($0) }
+        return { route in
+            path.append(route)
+            foldNav?.recordAssistantAgent(key: route.key, manager: route.manager, depth: path.count,
+                                          tree: builtTree, shown: shownTree)
+        }
     }
 
     private var splitPush: SplitPush {
@@ -512,6 +593,10 @@ struct ShellDestinations: ViewModifier {
                         TodoDetailView(todoID: r.id, openDetail: { (route: TodoDetailRoute) in path.append(route) })
                             .modifier(InboxDestinationEnvironment(chat: chat, openFeishu: openFeishu))
                     }
+                    .navigationDestination(for: MachineListRoute.self) { r in
+                        MachinesView(initialSection: r.section)
+                            .modifier(InboxDestinationEnvironment(chat: chat, openFeishu: openFeishu))
+                    }
                     .navigationDestination(for: MachineDetailRoute.self) { r in
                         MachineDetailView(ref: r.ref)
                             .modifier(InboxDestinationEnvironment(chat: chat, openFeishu: openFeishu))
@@ -522,6 +607,10 @@ struct ShellDestinations: ViewModifier {
                     }
                     .navigationDestination(for: TerminalsRoute.self) { r in
                         TerminalsView(only: r.machine)
+                            .modifier(InboxDestinationEnvironment(chat: chat, openFeishu: openFeishu))
+                    }
+                    .navigationDestination(for: HomeTerminalRoute.self) { r in
+                        HomeTerminalView(initialMachine: r.machine, initialTerminal: r.terminal)
                             .modifier(InboxDestinationEnvironment(chat: chat, openFeishu: openFeishu))
                     }
                     .navigationDestination(for: SessionKey.self) { key in
@@ -547,6 +636,7 @@ struct ShellDestinations: ViewModifier {
     /// A place's page: pushed here, or drawn as the Sidebar layout's root (#8359, `AssistantView.sidebarRootPage`).
     @ViewBuilder static func place(_ route: ShellRoute, path: Binding<NavigationPath>, accounts: InboxAccountState) -> some View {
         switch route {
+        case .overview: OverviewView(onNavigate: { OverviewNavigation.perform($0, path: path) })
         case .inbox: InboxPage(path: path, accountState: accounts, embedded: true)
         case .todos:
             #if os(iOS)
@@ -555,6 +645,8 @@ struct ShellDestinations: ViewModifier {
             TodosView(openDetail: { (route: TodoDetailRoute) in path.wrappedValue.append(route) })
             #endif
         case .machines: MachinesView()
+        case .health: HealthPlacePage()
+        case .terminal: HomeTerminalView()
         case .extensionPage(let r): ExtensionNavPage(route: r)
         case .profile: AssistantProfileView()
         case .routines: AssistantRoutinesView()
@@ -568,6 +660,7 @@ struct ShellDestinations: ViewModifier {
             #else
             KnowledgeView() // the Mac records nothing: its Knowledge lists the hub's recordings
             #endif
+        case .publishedPages: PublishedPagesView()
         }
     }
 }

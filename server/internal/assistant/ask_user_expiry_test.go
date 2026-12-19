@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -5,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -21,8 +22,6 @@ import (
 // unless set (assistantwire.NudgeAfterDefault), and a card that is gone is never nudged (the lark module's nudge.go), so the card
 // has to outlive the default wait. The user writing in the conversation takes a waiting question back.
 // All ids are placeholders.
-
-const askUserArgs = `{"why_owner":"priority","questions":[{"question":"Push it to beta?","options":[{"label":"Yes"},{"label":"No"}]}]}`
 
 // askUserCard has the main conversation ask with ask_user on s and returns the card it put up, as the real tool made it.
 // The ask is withdrawn when the test ends.
@@ -64,77 +63,6 @@ func TestAskUserCardOutlivesTheDefaultNudge(t *testing.T) {
 func TestAskUserWaitFitsTheMCPServersCap(t *testing.T) {
 	if margin := mcpserver.CallTimeout - askUserWait; margin < 5*time.Minute {
 		t.Errorf("ask_user waits %v but personad mcp ends a tool call after %v: raise mcpserver.CallTimeout with it", askUserWait, mcpserver.CallTimeout)
-	}
-}
-
-// askRig is a manager with the Lark bot paired and its interaction history kept (fleetMem), as nudgeRig sets up
-// the rest. closed() is what the bot's card updates said so far.
-type askRig struct {
-	*nudgeRig
-	s      *Service
-	mem    *fleetMem
-	closed func() string
-}
-
-func newAskRig(t *testing.T) *askRig {
-	t.Helper()
-	r := newNudgeRig(t)
-	mem := newFleetMem()
-	s := withSettings(t, r.f, New(Options{Hub: r.f, Store: func() Store { return mem }, Logf: testLogf(t), Devices: hookDevs{r.d, r}}))
-	s.fleet.interactions = map[string]*pending{}
-	s.setLarkNow(func() time.Time { return r.now })
-	var mu sync.Mutex
-	updates := []string{}
-	r.f.answerApp(AppFeishu, FeishuUpdateCard, func(p json.RawMessage) (any, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		updates = append(updates, string(p))
-		return map[string]any{}, nil
-	})
-	return &askRig{nudgeRig: r, s: s, mem: mem, closed: func() string {
-		mu.Lock()
-		defer mu.Unlock()
-		return strings.Join(updates, "\n")
-	}}
-}
-
-// ask has the conversation ask with ask_user and waits until its card is on the queue, with its Lark card posted in
-// the owner's DM (the bot's record is kept as postInteractionCard would). The result of the tool call comes on done.
-func (a *askRig) ask(t *testing.T) (ix proto.Interaction, done chan string) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	done = make(chan string, 1)
-	t.Cleanup(cancel)
-	go func() {
-		text, err := a.s.toolAskUser(ctx, "mac", "s1", json.RawMessage(askUserArgs))
-		if err != nil {
-			text = "error: " + err.Error()
-		}
-		done <- text
-	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if qs := a.s.pendingQuestions(); len(qs) == 1 {
-			ix = qs[0]
-			if _, up := a.s.pendingIx(ix.ID); up {
-				keepChatCard(a.s, ix.ID, &botCard{MessageID: "om_" + ix.ID, Thread: "om_run", Ix: ix, At: a.now})
-				return ix, done
-			}
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatal("ask_user put up no card on the queue")
-	return ix, done
-}
-
-func (a *askRig) result(t *testing.T, done chan string) string {
-	t.Helper()
-	select {
-	case text := <-done:
-		return text
-	case <-time.After(5 * time.Second):
-		t.Fatal("the ask_user call did not return")
-		return ""
 	}
 }
 

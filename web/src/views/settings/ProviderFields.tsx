@@ -104,7 +104,7 @@ export function SecretField({ label, value, onChange, hint, error, placeholder, 
 
 /** A model provider's key, or a secret provider's reference in its place (docs/extensions/secret-providers.md "Launcher
  *  keys"): a "Use a reference" switch over the field where the hub takes references (`onByReference`), the reference in
- *  plain text, and what a stored reference names. As an extension's secret does (settings/Extensions.tsx). */
+ *  plain text, and what a stored reference names. The extension secret dialog uses the same presentation. */
 export function KeyField({ label, value, onChange, hint, error, placeholder, byReference, onByReference, stored, field }: {
   label: React.ReactNode;
   value: string;

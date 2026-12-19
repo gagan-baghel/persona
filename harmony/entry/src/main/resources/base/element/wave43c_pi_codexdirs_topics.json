@@ -1,0 +1,172 @@
+{
+  "string": [
+    {
+      "name": "pi_effort_default_mode_required",
+      "value": "Live thinking level changes in Pi require Default permission mode."
+    },
+    {
+      "name": "pi_mode_busy",
+      "value": "Pi is busy right now. Try switching again once it finishes."
+    },
+    {
+      "name": "pi_session_not_running",
+      "value": "This Pi session is not running."
+    },
+    {
+      "name": "pi_mode_unsupported",
+      "value": "This Pi session does not support that option."
+    },
+    {
+      "name": "pi_mode_invalid",
+      "value": "Invalid model or thinking effort selection for Pi."
+    },
+    {
+      "name": "codex_dirs_manage",
+      "value": "Blocked Codex Folders"
+    },
+    {
+      "name": "codex_dirs_title",
+      "value": "Blocked Codex Folders"
+    },
+    {
+      "name": "codex_dirs_summary",
+      "value": "Keep selected CODEX_HOME folders out of discovery and session history on this computer. The default ~/.codex folder stays protected."
+    },
+    {
+      "name": "codex_dirs_offline_cached",
+      "value": "This computer is offline. Showing the last known Codex folders."
+    },
+    {
+      "name": "codex_dirs_discovered_heading",
+      "value": "Codex folders on this computer"
+    },
+    {
+      "name": "codex_dirs_empty",
+      "value": "No custom Codex folders found on this computer."
+    },
+    {
+      "name": "codex_dirs_default_badge",
+      "value": "Default"
+    },
+    {
+      "name": "codex_dirs_default_note",
+      "value": "Default Codex home (~/.codex) is never blocked."
+    },
+    {
+      "name": "codex_dirs_default_protected",
+      "value": "The default ~/.codex folder cannot be blocked."
+    },
+    {
+      "name": "codex_dirs_block",
+      "value": "Block"
+    },
+    {
+      "name": "codex_dirs_unblock",
+      "value": "Unblock"
+    },
+    {
+      "name": "codex_dirs_blocked_badge",
+      "value": "Blocked"
+    },
+    {
+      "name": "codex_dirs_blocked_by",
+      "value": "Blocked by {pattern}"
+    },
+    {
+      "name": "codex_dirs_running",
+      "value": "{count} running"
+    },
+    {
+      "name": "codex_dirs_sessions",
+      "value": "{count} sessions"
+    },
+    {
+      "name": "codex_dirs_add_heading",
+      "value": "Add block pattern"
+    },
+    {
+      "name": "codex_dirs_pattern_placeholder",
+      "value": "~/workspaces_*/**/codex-home"
+    },
+    {
+      "name": "codex_dirs_add_action",
+      "value": "Add"
+    },
+    {
+      "name": "codex_dirs_pattern_hint",
+      "value": "Use a path starting with ~/, /, or a folder glob like *workspaces*. Recursive ** segments are supported."
+    },
+    {
+      "name": "codex_dirs_pattern_prefix",
+      "value": "Pattern must start with ~/, /, or *."
+    },
+    {
+      "name": "codex_dirs_pattern_catch_all",
+      "value": "Pattern is too broad and would block every folder."
+    },
+    {
+      "name": "codex_dirs_pattern_syntax",
+      "value": "Pattern contains invalid glob syntax."
+    },
+    {
+      "name": "codex_dirs_pattern_duplicate",
+      "value": "That block pattern is already listed."
+    },
+    {
+      "name": "codex_dirs_pattern_too_long",
+      "value": "Pattern is too long."
+    },
+    {
+      "name": "codex_dirs_invalid_pattern",
+      "value": "Invalid Codex directory pattern."
+    },
+    {
+      "name": "codex_dirs_rules_heading",
+      "value": "Configured block rules"
+    },
+    {
+      "name": "codex_dirs_rule_matches",
+      "value": "Matches {count} folders"
+    },
+    {
+      "name": "codex_dirs_saved",
+      "value": "Blocked Codex folders updated."
+    },
+    {
+      "name": "codex_dirs_rules_updated",
+      "value": "Block rules updated."
+    },
+    {
+      "name": "codex_dirs_read_only",
+      "value": "Full device permission is required to edit blocked Codex folders."
+    },
+    {
+      "name": "codex_dirs_unavailable",
+      "value": "Couldn't load Codex folders for this computer."
+    },
+    {
+      "name": "start_defaults_scope_direction_project",
+      "value": "Matched default for this direction & project: {value}"
+    },
+    {
+      "name": "start_defaults_scope_direction",
+      "value": "Matched default for this direction: {value}"
+    },
+    {
+      "name": "start_defaults_scope_project",
+      "value": "Matched default for this project: {value}"
+    },
+    {
+      "name": "start_defaults_scope_global",
+      "value": "Default policy: {value}"
+    },
+    {
+      "name": "start_defaults_context_summary",
+      "value": "Start default: {value}"
+    },
+    {
+      "name": "topics_resolve_note_required",
+      "value": "Enter a brief resolution note (up to 240 characters) before resolving."
+    }
+  ]
+}

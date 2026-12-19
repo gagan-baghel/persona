@@ -11,8 +11,80 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
+
+func TestDeleteSessionUnanswerableClaudeBg(t *testing.T) {
+	base := proto.Session{SessionID: "claude-bg", Cwd: "/code/app", SourceKind: proto.SourceClaudeBg,
+		Status: proto.StatusBlocked, State: proto.StateNeedsYou, UpdatedAt: time.Now().UTC().Add(-time.Hour)}
+	for _, tc := range []struct {
+		name   string
+		change func(*proto.Session)
+		want   int
+	}{
+		{"no capabilities", func(*proto.Session) {}, http.StatusOK},
+		{"no terminal or approval", func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{} }, http.StatusOK},
+		{"ordinary blocked", func(s *proto.Session) { s.SourceKind = "" }, http.StatusConflict},
+		{"other source blocked", func(s *proto.Session) { s.SourceKind = proto.SourceRuntime }, http.StatusConflict},
+		{"approval", func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{Approve: true} }, http.StatusConflict},
+		{"terminal", func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{Terminal: true} }, http.StatusConflict},
+		{"pending interaction", func(s *proto.Session) { s.PendingInteractions = 1 }, http.StatusConflict},
+		{"starting", func(s *proto.Session) { s.Starting = true }, http.StatusConflict},
+		{"working", func(s *proto.Session) { s.Status = proto.StatusWorking }, http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHub(t)
+			h.store = &settingsStore{vals: map[string][]byte{}}
+			m := newMachine(h, MachineConfig{ID: "desk"})
+			registerMachine(h, m)
+			row := base
+			tc.change(&row)
+			editSessions(m, func([]proto.Session) []proto.Session { return []proto.Session{row} })
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodDelete, "/api/v1/sessions/desk/"+row.SessionID, nil)
+			r.SetPathValue("sid", row.SessionID)
+			h.deleteSession(w, r, m)
+			if w.Code != tc.want {
+				t.Fatalf("delete: %d %s, want %d", w.Code, w.Body, tc.want)
+			}
+			at, deleted := h.deletedAt("desk")[row.ConversationID()]
+			if tc.want != http.StatusOK {
+				if deleted {
+					t.Fatal("refused deletion wrote a tombstone")
+				}
+				return
+			}
+			if !deleted {
+				t.Fatal("successful deletion did not write a tombstone")
+			}
+			for range 2 {
+				editSessions(m, func([]proto.Session) []proto.Session { return []proto.Session{row} })
+				if got := h.shown("desk", h.decorated(m)); len(got) != 0 {
+					t.Fatalf("unchanged blocked poll revived deletion: %+v", got)
+				}
+			}
+			restarted := newTestHub(t)
+			restarted.store = h.store
+			if got := restarted.shown("desk", h.decorated(m)); len(got) != 0 {
+				t.Fatalf("restart revived deletion: %+v", got)
+			}
+			for _, activity := range []string{"working", "timestamp"} {
+				active := row
+				if activity == "working" {
+					active.Status, active.State = proto.StatusWorking, proto.StateWorking
+				} else {
+					active.UpdatedAt = at.Add(time.Second)
+				}
+				editSessions(m, func([]proto.Session) []proto.Session { return []proto.Session{active} })
+				if got := h.shown("desk", h.decorated(m)); len(got) != 1 {
+					t.Fatalf("%s activity did not revive deletion: %+v", activity, got)
+				}
+			}
+		})
+	}
+}
 
 // Deleting a conversation takes an offline one out of what the apps get (the list, the pushes), kept across a
 // restart; a running one, the assistant's and an unknown one can't be deleted; used again, it is listed again.
@@ -123,6 +195,88 @@ func TestDeleteSessions(t *testing.T) {
 	})
 	if got := listed(); !strings.Contains(got, "old-0007") || strings.Contains(got, "fail-0008") {
 		t.Fatalf("a session used again is back: %s", got)
+	}
+}
+
+// A deletion made on a terminal row survives a Hub restart and follows the
+// conversation to its companion row or a new pane. The old pane can be reused.
+func TestAgyDeleteFollowsConversation(t *testing.T) {
+	h := newTestHub(t)
+	h.store = &settingsStore{vals: map[string][]byte{}}
+	const machine = "desk"
+	m := newMachine(h, MachineConfig{ID: machine})
+	registerMachine(h, m)
+	pane := proto.Session{MachineID: machine, SessionID: "agy-w1-p1", PaneID: "w1:p1", Agent: "agy",
+		Title: "Notes", Cwd: "/work", Status: proto.StatusIdle}
+	const conversation = "agy-conversation-c"
+	pane.SetAliases([]string{conversation})
+	editSessions(m, func([]proto.Session) []proto.Session { return []proto.Session{pane} })
+	srv := httptest.NewServer(h.routes())
+	defer srv.Close()
+	if code, body := ownershipGet(t, h, srv, http.MethodDelete, "/api/v1/sessions/desk/"+pane.SessionID, nil); code != http.StatusOK {
+		t.Fatalf("delete: %d %v", code, body)
+	}
+
+	restarted := newTestHub(t)
+	restarted.store = h.store
+	own := pane
+	own.SessionID, own.PaneID, own.Status = conversation, "", proto.StatusDone
+	own.SetAliases(nil) // the restarted node has no memory of the pane
+	own.UpdatedAt = time.Now().UTC().Add(-time.Hour)
+	reused := pane // same name and workspace, different conversation
+	reused.SetAliases([]string{"agy-conversation-d"})
+	reused.UpdatedAt = own.UpdatedAt
+	m, _ = historyNode(t, restarted, machine, nodeHistory(historyRows(t, historywire.SourceRuntime, own, reused)))
+	editSessions(m, func([]proto.Session) []proto.Session { return []proto.Session{own, reused} })
+	restarted.bus.idents = &memIdents{}
+	after := httptest.NewServer(restarted.routes())
+	defer after.Close()
+	manager := connectGuardManager(t, restarted, after.URL, assistantwire.AssistantID, func(method string, _ json.RawMessage) (any, error) {
+		if method != assistantwire.MethodHTTP {
+			return nil, fmt.Errorf("unexpected manager call %s", method)
+		}
+		rows := []proto.Session{own, reused}
+		for i := range rows {
+			rows[i].Archived = true
+		}
+		body, err := json.Marshal(map[string]any{"sessions": rows})
+		return assistantwire.HTTPResponse{Status: http.StatusOK, Body: body}, err
+	})
+	archiveManagerCapability(t, manager, true)
+	for _, path := range []string{"/api/v1/sessions", "/api/v1/sessions/archived?machine_id=desk",
+		"/api/v1/sessions?include_inactive=1&since=" + own.UpdatedAt.Add(-time.Hour).Format(time.RFC3339Nano)} {
+		code, body := ownershipGet(t, restarted, after, http.MethodGet, path, nil)
+		rows := archiveReplyRows(t, body)
+		if code != http.StatusOK || len(rows) != 1 || rows[0].SessionID != reused.SessionID {
+			t.Errorf("%s: %d, listed %q, want only %s", path, code, ids(rows), reused.SessionID)
+		}
+	}
+	if restarted.publicSessionForControl(m, own.SessionID) || !restarted.publicSessionForControl(m, reused.SessionID) {
+		t.Error("extension controls must allow only the new conversation")
+	}
+	newPane := pane
+	newPane.SessionID, newPane.PaneID = "agy-w2-p2", "w2:p2"
+	if got := restarted.shown(machine, []proto.Session{newPane}); len(got) != 0 {
+		t.Errorf("same conversation in a new pane is visible: %s", ids(got))
+	}
+	if got := restarted.shown("laptop", []proto.Session{own}); len(got) != 1 {
+		t.Error("deletion hid the conversation ID on another machine")
+	}
+	own.UpdatedAt = time.Now().Add(time.Second)
+	if got := restarted.shown(machine, []proto.Session{own}); len(got) != 1 {
+		t.Error("a new turn in the original conversation must restore it")
+	}
+}
+
+func TestAgyDeleteWithoutKnownConversation(t *testing.T) {
+	pane := proto.Session{SessionID: "agy-w1-p1", Agent: "agy", PaneID: "w1:p1", Status: proto.StatusIdle}
+	deleted := map[string]time.Time{pane.SessionID: time.Now()}
+	if !sessionHiddenByDeletion(pane, deleted) {
+		t.Error("a pane without aliases still uses its exact ID")
+	}
+	pane.SetAliases([]string{"agy-conversation-d"})
+	if sessionHiddenByDeletion(pane, deleted) {
+		t.Error("a legacy pane deletion cannot identify the conversation now in that pane")
 	}
 }
 

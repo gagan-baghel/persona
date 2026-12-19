@@ -18,8 +18,9 @@ vi.mock("../../lib/store", async (orig) => {
   };
 });
 
-const { initI18n } = await import("../../i18n");
-const { resetTodosV2StateForTest, todosV2LabsSource } = await import("../../lib/labs-todos-v2");
+const { initI18n, t } = await import("../../i18n");
+const { ApiError } = await import("../../lib/api");
+const { readTaskAttentionSettings, resetTodosV2StateForTest } = await import("../../lib/settings/task-attention");
 const { chooseManager } = await import("../../lib/manager-choice");
 const { TodosV2AttentionPrefs } = await import("./TodosV2AttentionPrefs");
 
@@ -62,9 +63,9 @@ afterEach(async () => {
 });
 
 describe("TodosV2AttentionPrefs quiet hours & digest window (#16433)", () => {
-  it("renders nothing and fires zero requests when todos_v2 is false", async () => {
-    apiMock.mockResolvedValueOnce({ manager: "primary", todos_v2: false });
-    await todosV2LabsSource("primary").read();
+  it.each([{}, { todos_v2: false }])("shows all six preferences without a Labs opt-in: %j", async (profile) => {
+    apiMock.mockResolvedValueOnce({ manager: "primary", ...profile });
+    await readTaskAttentionSettings("primary");
     apiMock.mockClear();
 
     await act(async () => {
@@ -72,8 +73,30 @@ describe("TodosV2AttentionPrefs quiet hours & digest window (#16433)", () => {
     });
     await flush();
 
-    expect(host.querySelector("[data-todos-v2-attention-prefs]")).toBeNull();
+    expect(host.querySelectorAll("[data-todos-v2-pref]")).toHaveLength(6);
     expect(apiMock).not.toHaveBeenCalled();
+  });
+
+  it("shows the refreshed Manager value after a conflict with a previous Labs edit", async () => {
+    const settings = { manager: "primary", todos_v2: true, todos_v2_digest_window_minutes: 0 };
+    apiMock.mockResolvedValueOnce(settings);
+    await readTaskAttentionSettings("primary");
+    await act(async () => root.render(<TodosV2AttentionPrefs manager="primary" />));
+    const row = host.querySelector('[data-todos-v2-pref="todos_v2_digest_window_minutes"]')!;
+    const label = (minutes: number) => t("settings-labs.todos_v2_minutes", { minutes });
+    const choice = (minutes: number) => [...row.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+      .find((button) => button.textContent === label(minutes))!;
+
+    apiMock.mockResolvedValueOnce({ ...settings, todos_v2_digest_window_minutes: 60 });
+    await act(async () => choice(60).click());
+    expect(row.querySelector('[aria-checked="true"]')?.textContent).toBe(label(60));
+
+    apiMock.mockRejectedValueOnce(new ApiError(409, "Settings changed", { code: "configuration_conflict" }));
+    apiMock.mockResolvedValueOnce({ ...settings, todos_v2_digest_window_minutes: 30 });
+    await act(async () => choice(120).click());
+
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Settings changed");
+    expect(row.querySelector('[aria-checked="true"]')?.textContent).toBe(label(30));
   });
 
   it("validates quiet hours client-side, saves valid overnight range, clears it, and updates digest window", async () => {
@@ -83,7 +106,7 @@ describe("TodosV2AttentionPrefs quiet hours & digest window (#16433)", () => {
       todos_v2_quiet_hours: "",
       todos_v2_digest_window_minutes: 0,
     });
-    await todosV2LabsSource("primary").read();
+    await readTaskAttentionSettings("primary");
     apiMock.mockClear();
 
     await act(async () => {
@@ -174,5 +197,34 @@ describe("TodosV2AttentionPrefs quiet hours & digest window (#16433)", () => {
       expect(fs.className).not.toContain("shrink-0");
       expect(fs.parentElement?.className).toContain("flex-wrap");
     }
+  });
+
+  it("ignores rapid concurrent clicks before React flushes saving state", async () => {
+    const settings = { manager: "primary", todos_v2: true, todos_v2_digest_window_minutes: 0, todos_v2_fold_children: false };
+    apiMock.mockResolvedValueOnce(settings);
+    await readTaskAttentionSettings("primary");
+    apiMock.mockClear();
+
+    await act(async () => root.render(<TodosV2AttentionPrefs manager="primary" />));
+    await flush();
+
+    let resolveSave!: (v: unknown) => void;
+    apiMock.mockImplementationOnce(() => new Promise((r) => { resolveSave = r; }));
+    const digestRow = host.querySelector('[data-todos-v2-pref="todos_v2_digest_window_minutes"]')!;
+    const btn60 = [...digestRow.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("60m"))!;
+    const foldSwitch = host.querySelector<HTMLButtonElement>('[data-todos-v2-pref="todos_v2_fold_children"] [role="switch"]')!;
+
+    await act(async () => {
+      btn60.click();
+      foldSwitch.click();
+    });
+    expect(apiMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveSave({ ...settings, todos_v2_digest_window_minutes: 60 });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(host.querySelector('[data-todos-v2-pref="todos_v2_digest_window_minutes"] [aria-checked="true"]')?.textContent).toContain("60m");
   });
 });

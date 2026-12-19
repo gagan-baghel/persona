@@ -33,27 +33,27 @@ class InboxTriageTest {
     }
 
     @Test fun oneSourceIsNamed() {
-        assertEquals(InboxTriageBanner("有 3 条飞书消息在等分拣：还没配分拣模型", configure = true),
+        assertEquals(InboxTriageBanner("有 3 条飞书消息在等分拣：尚未配置分拣模型", configure = true),
             InboxTriageText.banner(res, triage("unconfigured", 3, null, lark)))
         // A source without a name says only how many.
-        assertEquals("有 3 条消息在等分拣：还没配分拣模型", InboxTriageText.banner(res, triage("unconfigured", 3, null, lark.copy(name = " ")))?.text)
+        assertEquals("有 3 条消息在等分拣：尚未配置分拣模型", InboxTriageText.banner(res, triage("unconfigured", 3, null, lark.copy(name = " ")))?.text)
     }
 
     @Test fun severalSourcesAreNot() {
-        assertEquals(InboxTriageBanner("有 5 条消息在等分拣：新消息太多，正在排队", configure = false),
+        assertEquals(InboxTriageBanner("有 5 条消息在等分拣：新消息较多，正在排队处理", configure = false),
             InboxTriageText.banner(res, triage("behind", 5, null, chat, lark.copy(state = "behind"))))
         // A source with nothing waiting does not count: the one that waits is named.
-        assertEquals("有 2 条示例聊天消息在等分拣：新消息太多，正在排队",
+        assertEquals("有 2 条示例聊天消息在等分拣：新消息较多，正在排队处理",
             InboxTriageText.banner(res, triage("behind", 2, null, chat, lark.copy(waiting = 0)))?.text)
         // No sources listed: how many, without a name.
-        assertEquals("有 4 条消息在等分拣：分拣模型出错了", InboxTriageText.banner(res, triage("error", 4))?.text)
+        assertEquals("有 4 条消息在等分拣：分拣模型运行出错", InboxTriageText.banner(res, triage("error", 4))?.text)
     }
 
     @Test fun theHubsReasonWinsElseTheStatesWords() {
         assertEquals("有 3 条飞书消息在等分拣：模型没有额度",
             InboxTriageText.banner(res, triage("error", 3, "  模型没有额度 ", lark.copy(state = "error")))?.text)
-        mapOf("unconfigured" to "还没配分拣模型", "paused" to "分拣模型暂停了", "error" to "分拣模型出错了",
-            "timeout" to "分拣模型太慢了", "behind" to "新消息太多，正在排队").forEach { (state, words) ->
+        mapOf("unconfigured" to "尚未配置分拣模型", "paused" to "分拣模型已暂停", "error" to "分拣模型运行出错",
+            "timeout" to "分拣模型响应过慢", "behind" to "新消息较多，正在排队处理").forEach { (state, words) ->
             assertEquals(state, "有 1 条消息在等分拣：$words", InboxTriageText.banner(res, triage(state, 1, ""))?.text)
         }
         // A state this app does not know, without a reason: only how many wait.

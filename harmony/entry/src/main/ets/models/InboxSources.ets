@@ -1,6 +1,101 @@
 import { ClientModel } from './ClientModel';
 import { Wire } from './Wire';
 import { segment } from './HubRepository';
+import { HARMONY_VIEW_UI_VERSION } from '../core/SurfaceStream';
+
+const INBOX_SOURCE_OPTIONS_ENDPOINT: string = '/api/v1/inbox/sources';
+
+export interface InboxSourceVisibility {
+  lark: boolean;
+  mail: boolean;
+}
+
+/** Canonical wire option parsed from `GET /api/v1/inbox/sources` (`source_options`). */
+export class InboxSourceChoiceEntry {
+  source: string;
+  sourceLabel: string;
+  name: string;
+
+  constructor(source: string, sourceLabel: string = '', name: string = '') {
+    this.source = (source || '').trim();
+    this.sourceLabel = (sourceLabel || '').trim();
+    this.name = (name || '').trim();
+  }
+
+  key(): string {
+    return this.source + '\u0000' + this.sourceLabel;
+  }
+
+  displayLabel(): string {
+    return this.name || this.sourceLabel || this.source;
+  }
+
+  matches(source: string, sourceLabel: string = ''): boolean {
+    return this.source === (source || '').trim() && this.sourceLabel === (sourceLabel || '').trim();
+  }
+}
+
+/** Core-computed retained item presence parsed from `stored_sources` (`presence.json`). */
+export class InboxStoredSourcesState {
+  known: boolean;
+  lark: boolean;
+  mail: boolean;
+
+  constructor(known: boolean, lark: boolean, mail: boolean) {
+    this.known = known;
+    this.lark = lark;
+    this.mail = mail;
+  }
+}
+
+/** Parses `source_options` items while retaining entries with omitted `source_label` or `name`. */
+function parseInboxSourceChoiceEntries(raw: Record<string, Object> | undefined): InboxSourceChoiceEntry[] {
+  if (!raw) return [];
+  const rows = Wire.rows(raw, 'source_options');
+  const out: InboxSourceChoiceEntry[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const entry = new InboxSourceChoiceEntry(
+      Wire.text(row, 'source'),
+      Wire.text(row, 'source_label'),
+      Wire.text(row, 'name')
+    );
+    if (!entry.source) continue;
+    const dedupeKey = entry.key();
+    if (!seen.has(dedupeKey)) {
+      seen.add(dedupeKey);
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
+/** Parses `stored_sources` field; omitted/null defaults to `known: false` (preserving older-hub visibility). */
+function parseInboxStoredSourcesState(raw: Record<string, Object> | undefined): InboxStoredSourcesState {
+  if (!raw || !Wire.has(raw, 'stored_sources')) {
+    return new InboxStoredSourcesState(false, true, true);
+  }
+  const inner = raw['stored_sources'];
+  if (!inner || typeof inner !== 'object' || Array.isArray(inner)) {
+    return new InboxStoredSourcesState(false, true, true);
+  }
+  const obj = inner as Record<string, Object>;
+  return new InboxStoredSourcesState(true, Wire.bool(obj, 'lark'), Wire.bool(obj, 'mail'));
+}
+
+/** Combines live connector offers and `stored_sources` presence matching `spec/fixtures/inbox-sources/presence.json`. */
+export function inboxStoredSourceVisibility(
+  offers: InboxSourceVisibility,
+  stored: InboxStoredSourcesState
+): InboxSourceVisibility {
+  if (!stored.known) {
+    return { lark: true, mail: true };
+  }
+  return {
+    lark: Boolean(offers.lark || stored.lark),
+    mail: Boolean(offers.mail || stored.mail)
+  };
+}
 
 export class InboxSourcesFrame {
   serial:number;
@@ -48,9 +143,20 @@ export class InboxSourcesGraph {
   @Trace selected: string = '';
   @Trace loading: boolean = false;
   @Trace error: string = '';
+  @Trace sourceOptions: InboxSourceChoiceEntry[] = [];
+  @Trace storedSources: InboxStoredSourcesState = new InboxStoredSourcesState(false, true, true);
   private revision: number = 0;
 
-  clear():void { this.revision++; this.data={}; this.selected=''; this.filter='all'; this.loading=false; this.error=''; }
+  clear():void {
+    this.revision++;
+    this.data={};
+    this.selected='';
+    this.filter='all';
+    this.loading=false;
+    this.error='';
+    this.sourceOptions=[];
+    this.storedSources = new InboxStoredSourcesState(false, true, true);
+  }
   sources():Record<string,Object>[] { return Wire.rows(this.data,'sources'); }
   item(kind:string,id:string):Record<string,Object> {
     return Wire.rows(this.data,kind).find((entry:Record<string,Object>)=>Wire.text(entry,'id')===id) || {};
@@ -82,12 +188,37 @@ export class InboxSourcesGraph {
     this.loading=true;
     try {
       const manager=model.profile.manager, suffix=manager ? '&manager='+segment(manager) : '';
-      const next=await model.repo().call('/api/v1/subscriptions/-/graph?ui_version=6'+suffix);
+      const next=await model.repo().call('/api/v1/subscriptions/-/graph?ui_version='+String(HARMONY_VIEW_UI_VERSION)+suffix);
       if (!current()) return;
       this.data=next;
+      if (Wire.has(next, 'stored_sources')) {
+        this.storedSources = parseInboxStoredSourcesState(next);
+      }
       if (this.selected && !this.sources().some((source:Record<string,Object>)=>Wire.text(source,'id')===this.selected)) this.selected='';
     } catch (failure) {
       if (current() && !Object.keys(this.data).length) this.error='failed';
     } finally { if (current()) this.loading=false; }
+  }
+
+  async loadSourceOptions(model: ClientModel): Promise<InboxSourceChoiceEntry[]> {
+    const revision = this.revision;
+    const generation = model.connectionGeneration();
+    const scope = model.scope();
+    const current = (): boolean => revision === this.revision && model.owns(generation, scope);
+    if (!model.connected) return [];
+    try {
+      const manager = model.profile.manager;
+      const suffix = manager ? '?manager=' + segment(manager) : '';
+      const raw = await model.repo().call(INBOX_SOURCE_OPTIONS_ENDPOINT + suffix);
+      if (!current()) return [];
+      const parsed = parseInboxSourceChoiceEntries(raw);
+      this.sourceOptions = parsed;
+      if (Wire.has(raw, 'stored_sources')) {
+        this.storedSources = parseInboxStoredSourcesState(raw);
+      }
+      return parsed;
+    } catch (_) {
+      return [];
+    }
   }
 }

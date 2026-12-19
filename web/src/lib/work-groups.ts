@@ -1,11 +1,14 @@
 // One compact execution summary per exchange on every conversation style (#2602).
-// The latest assistant text occupies one replace-in-place slot while running; the final text stays there when done.
+// The latest assistant text occupies one replace-in-place slot while collapsed; the final text stays there when done.
 // Older text and every tool/thinking step remain available inside the manually opened summary: opened, it is cindy's
 // timeline (#5155, messageWorkGroups.ts createCompletedWorkGroup): the narration in order, each run of work between two
 // pieces of it an inner summary of its own. Compaction boundaries and unloaded history gaps retain their behavior.
 
 import { t } from "../i18n";
 import { isChildSessionStep } from "./child-cards";
+import { collaborationReceipt, normalizeRoleHandle } from "./collaboration-role-reads";
+import { readPersonaToolCall } from "./persona-tool-call";
+import type { PlanSnapshot } from "./plan-snapshot-wire";
 import { toolLabel, type Step } from "./turns";
 import type { Item } from "./types";
 
@@ -41,6 +44,11 @@ interface WorkGroupOptions {
   streaming?: boolean;
   /** Stable conversational exchange identity, independent of which text/tool/fold is currently first. */
   identity?: string;
+  /** The exchange ended in an interruption. */
+  interrupted?: boolean;
+  /** Read the tail group's disclosure state when deciding where to show interleaved narration. */
+  isOpen?: (group: WorkGroupNode) => boolean;
+  collaborationRoles?: boolean;
 }
 
 /** History that was never loaded between two steps: further apart than this, they do not share a group. */
@@ -48,9 +56,46 @@ const HISTORY_GAP_MS = 30 * 60 * 1000;
 
 const AGENT_TOOLS = new Set(["Task", "Agent"]);
 const PLAN_TOOLS = new Set(["TodoWrite"]);
+/** Claude Code's task tools: each call adds or edits one item, or reads them all back. No call holds the list: the hub
+ *  sends it with each result that changed it (Item.plan_snapshot, #29553). */
+const TASK_TOOLS = new Set(["TaskCreate", "TaskUpdate", "TaskList"]);
+
+export function collaborationCall(use: Pick<Item, "tool_name" | "tool_input">) {
+  const { bareName: tool, input } = readPersonaToolCall(use);
+  if (tool !== "task_spawn" && tool !== "agent_start" && tool !== "task_plan") return;
+  let args = input ?? {};
+  if (tool === "task_plan") {
+    if (!Array.isArray(args.tasks) || args.tasks.length !== 1) return;
+    const task: unknown = args.tasks[0];
+    if (!task || typeof task !== "object" || Array.isArray(task)) return;
+    args = task as Record<string, unknown>;
+  }
+  return { tool, args, handle: normalizeRoleHandle(args.tier ?? args.role) ?? "" };
+}
+
+/** The requested role, empty when the call did not specify one. */
+export function collaborationHandle(use: Pick<Item, "tool_name" | "tool_input">): string | undefined {
+  return collaborationCall(use)?.handle;
+}
+
+export const isCollaborationStep = (s: Step): s is ToolStep => s.kind === "tool" && collaborationHandle(s.use) !== undefined;
+
+/** A successful spawn stands for its launched child. Dispatch attempts stay with the execution trace. */
+const isStandaloneCollaboration = (s: Step): s is ToolStep =>
+  s.kind === "tool" && Boolean(s.result && !s.result.is_error) && readPersonaToolCall(s.use).bareName === "task_spawn";
+
+/** Match a child session to the exact launch already shown in its parent's transcript. */
+export function spawnedChild(step: Step, mid: string, sid: string): step is ToolStep {
+  if (!isStandaloneCollaboration(step)) return false;
+  const receipt = collaborationReceipt(step.result?.text);
+  return receipt?.machine_id === mid && receipt.session_id === sid;
+}
 
 export const isAgentStep = (s: Step): boolean => s.kind === "tool" && AGENT_TOOLS.has(s.use.tool_name ?? "");
-export const isPlanStep = (s: Step): boolean => s.kind === "tool" && PLAN_TOOLS.has(s.use.tool_name ?? "");
+const isTodoWriteStep = (s: Step): s is ToolStep => s.kind === "tool" && PLAN_TOOLS.has(s.use.tool_name ?? "");
+export const isTaskStep = (s: Step): s is ToolStep => s.kind === "tool" && TASK_TOOLS.has(s.use.tool_name ?? "");
+/** A call that writes the agent's plan: a TodoWrite, or a task call. */
+export const isPlanStep = (s: Step): boolean => isTodoWriteStep(s) || isTaskStep(s);
 /** Claude Code's Workflow call (#3434): its run's card where the hub lists the run, else the row it always was. */
 export const isWorkflowStep = (s: Step): s is ToolStep => s.kind === "tool" && s.use.tool_name === "Workflow";
 /** A tool call drawn as an action row (not a subagent card, not a plan card, not a workflow's call). */
@@ -101,6 +146,8 @@ function anchorKey(run: Step[]): string {
   return `${it.seq}.${first.kind === "fold" ? 0 : (it.id.split("#")[1] ?? 0)}`;
 }
 
+export const turnWorkId = (identity: string): string => `work-turn-${identity}`;
+
 function createGroup(run: Step[], next: Step | undefined, live: boolean, prevBoundary: number | null): WorkGroupNode {
   const first = anchorStep(run);
   const anchor = stepStart(first);
@@ -129,9 +176,8 @@ function createGroup(run: Step[], next: Step | undefined, live: boolean, prevBou
 /** cindy's createCompletedWorkGroup: a summary whose steps hold intermediate narration opens to that narration in order,
  *  each maximal run of other steps between two pieces of it an inner group (its clock from the narration before it, or
  *  the turn's start, to the narration after it, else its latest end). Null without narration: the steps stay direct.
- *  A trailing answer stays in the slot and ends the last run. Interleaved progress also appears here at its original
- *  position as a clock boundary, but stays only in the latest-text slot until newer words supersede it. */
-function timeline(work: Step[], answer: Step | undefined, turnStart: number | null, live: boolean, latestText?: Step): WorkNode[] | null {
+ *  A trailing answer stays in the slot and ends the last run. Hoisted narration still defines a clock boundary. */
+function timeline(work: Step[], answer: Step | undefined, turnStart: number | null, live: boolean, hoisted?: Step): WorkNode[] | null {
   if (!work.some(isAnswer)) return null;
   const out: WorkNode[] = [];
   let run: Step[] = [];
@@ -148,7 +194,7 @@ function timeline(work: Step[], answer: Step | undefined, turnStart: number | nu
       continue;
     }
     flush(s, false);
-    if (s !== latestText) out.push({ kind: "step", step: s });
+    if (s !== hoisted) out.push({ kind: "step", step: s });
     prev = stepStart(s);
   }
   flush(answer, live && !answer);
@@ -162,27 +208,35 @@ function timeline(work: Step[], answer: Step | undefined, turnStart: number | nu
 
 /** One summary plus one text slot, irrespective of tool kind, text length or Markdown shape.
  *  A streamed text segment supersedes the persisted text, but the persisted words remain inspectable in the summary. */
-function groupTurn(items: Step[], turnStart: number | null, live: boolean, streaming: boolean, identity?: string): WorkNode[] {
+function groupTurn(items: Step[], turnStart: number | null, { live, streaming, identity, interrupted, isOpen, collaborationRoles }: WorkGroupOptions): WorkNode[] {
+  const children = collaborationRoles ? new Set(items.filter(isStandaloneCollaboration)) : undefined;
   let latest = -1;
   items.forEach((s, i) => isAnswer(s) && (latest = i));
-  // a visualization after the words is the response itself, not work that came after it
-  const interleaved = latest >= 0 && items.slice(latest + 1).some((s) => s.kind !== "text" && !isVisualizationStep(s));
+  // A visualization or child card after the words is separate from the execution trace.
+  const interleaved = latest >= 0 && items.slice(latest + 1).some((s) => s.kind !== "text" && !isVisualizationStep(s) && !(s.kind === "tool" && children?.has(s)));
   const work: Step[] = [];
   const kept: WorkNode[] = [];
+  let groupAt: number | undefined;
   for (let i = 0; i < items.length; i++) {
     const s = items[i];
     if (i === latest && !interleaved) continue;
-    if (isCompactStep(s) || isVisualizationStep(s)) kept.push({ kind: "step", step: s });
-    else work.push(s);
+    if (isCompactStep(s) || isVisualizationStep(s) || (s.kind === "tool" && children?.has(s))) {
+      kept.push({ kind: "step", step: s });
+    } else {
+      groupAt ??= kept.length;
+      work.push(s);
+    }
   }
   const answer = latest >= 0 ? items[latest] : undefined;
   const retired = streaming && !interleaved ? answer : undefined;
   const group = work.length ? createGroup(work, answer, live, turnStart) : retired ? createGroup([retired], undefined, live, turnStart) : undefined;
+  if (group && identity) group.id = turnWorkId(identity);
+  const inTimeline = interleaved && (live || interrupted) && group && isOpen?.(group);
+  const tail = streaming || inTimeline ? undefined : answer;
   if (group) {
     // the latest text ends the last run when nothing but words came after it
     const answered = interleaved ? undefined : answer;
-    const children = timeline(work, answered, turnStart, live, streaming ? undefined : answer);
-    if (identity) group.id = `work-turn-${identity}`;
+    const children = timeline(work, answered, turnStart, live, tail);
     if (children) {
       group.children = children;
       group.clock = "exchange";
@@ -200,7 +254,10 @@ function groupTurn(items: Step[], turnStart: number | null, live: boolean, strea
     const end = items.reduce((latest, s) => Math.max(latest, stepEnd(s) ?? latest), group.startedAt);
     group.durationMs = Math.max(0, end - group.startedAt);
   }
-  return [...(group ? [group] : []), ...kept, ...(answer && !streaming ? [{ kind: "step" as const, step: answer }] : [])];
+  // Child cards keep their order around the first ordinary work step while the turn has one work disclosure.
+  if (group) kept.splice(children?.size ? groupAt ?? kept.length : 0, 0, group);
+  if (tail) kept.push({ kind: "step", step: tail });
+  return kept;
 }
 
 /** A thought without words (Claude Code writes most of them so) says nothing: it is no step of the work, as in cindy
@@ -215,7 +272,7 @@ export function workBlocks(steps: Step[], opts: WorkGroupOptions): WorkNode[] {
   let prevEnd = turnStart;
   const flush = (activeTail: boolean) => {
     if (!turn.length) return;
-    out.push(...groupTurn(turn, turnStart, activeTail && opts.live, activeTail && Boolean(opts.streaming), activeTail ? opts.identity : undefined));
+    out.push(...groupTurn(turn, turnStart, activeTail ? opts : { live: false, collaborationRoles: opts.collaborationRoles }));
     turn = [];
   };
   for (const s of steps) {
@@ -240,17 +297,45 @@ export function workBlocks(steps: Step[], opts: WorkGroupOptions): WorkNode[] {
   return out;
 }
 
-/** A TodoWrite that can be its exchange's plan card: the tool took it (a refused one did not change the plan, #5602)
- *  and it lists two or more items (cindy draws no card for a list of one). The one rule for the card and the pill. */
-export const isPlanList = (s: Step): s is ToolStep => isPlanStep(s) && !(s as ToolStep).result?.is_error && planTodos(s as ToolStep).length >= 2;
-
-/** The step of an exchange that draws its plan card: its latest plan list, "" for none (cindy draws one card per plan,
- *  where its latest list was written). Its other plan updates stay in the summary as ordinary rows, each inspectable
- *  (super rule 2; cindy drops them). */
-export function planCardStep(steps: Step[]): string {
-  for (let i = steps.length - 1; i >= 0; i--) if (isPlanList(steps[i])) return steps[i].id;
-  return "";
+/** A plan as the chat's card and pill draw it: its items, and how far along it is (`done` of `total`). `step`: the
+ *  number of the step it is on, when only the counts say (an older node's Session.plan); else the pill counts it from
+ *  the items (planProgress). */
+export interface PlanList {
+  todos: Todo[];
+  done: number;
+  total: number;
+  step?: number;
 }
+
+/** The plan as the hub counted it right after this step's call changed it (Item.plan_snapshot, #29553): a TodoWrite's and a
+ *  task call's alike, from the whole transcript, the same list and counts as Session.plan. Undefined for a call that
+ *  changed nothing (refused, failed, an unknown task, no result yet), and from an older hub. */
+export const hubPlan = (s: Step): PlanSnapshot | undefined => (s.kind === "tool" && isPlanStep(s) ? s.result?.plan_snapshot : undefined);
+
+/** The hub's plan as the chat draws it, with the hub's counts: an item shows its subject, else its active form. */
+export function hubPlanList(plan: PlanSnapshot): PlanList {
+  const todos = plan.items.flatMap((it): Todo[] => {
+    const content = it.subject || it.active_form || "";
+    const status = it.status === "completed" || it.status === "in_progress" ? it.status : "pending";
+    return content ? [{ content, status, ...(it.active_form ? { activeForm: it.active_form } : {}) }] : [];
+  });
+  return { todos, done: plan.done, total: plan.total };
+}
+
+/** The plan a step's call left: the hub's (hubPlan); from an older hub, a TodoWrite's own list, which the tool took (a
+ *  refused one did not change the plan, #5602). A task call holds one item, not the list, so from an older hub it has
+ *  none and stays a row: the client does not fold the calls into a list (docs/architecture/evolution-guide.md, "A
+ *  strongly typed core"). */
+export function stepPlan(s: Step): PlanList | undefined {
+  const hub = hubPlan(s);
+  if (hub) return hubPlanList(hub);
+  if (!isTodoWriteStep(s) || s.result?.is_error) return undefined;
+  const todos = planTodos(s);
+  return { todos, done: todos.filter((todo) => todo.status === "completed").length, total: todos.length };
+}
+
+/** A plan of two or more items, which draws the header's chip and the pill (cindy draws none for a list of one). */
+export const isPlanOfTwo = (plan: PlanList | undefined): plan is PlanList => !!plan && plan.total >= 2 && plan.todos.length > 0;
 
 export interface Todo {
   content: string;
@@ -398,6 +483,20 @@ export function groupTitle(g: WorkGroupNode): string {
   return ex ? `${base} · ${ex}` : base;
 }
 
+/** A finished nested run whose own children are only thinking steps (no tool, text or nested group).
+ *  Such a run is already a single-line thought row inside the opened trace; giving it the duration
+ *  title ("Worked for 1s") produces a redundant collapsible wrapper directly under a live "Working…"
+ *  capsule (#20097). Live groups keep the live "Working…" label and are excluded. */
+export function isThinkingOnlyGroup(g: WorkGroupNode): boolean {
+  if (g.live || g.children.length === 0) return false;
+  return g.children.every((c) => c.kind === "step" && c.step.kind === "thinking");
+}
+
+/** Non-duration heading for a thinking-only nested run; reuses the Thinking card's trilingual label. */
+export function thinkingOnlyTitle(): string {
+  return t("chat-thinkingcard.thinking");
+}
+
 /** Action kinds in first-seen order; file actions count distinct known paths, other kinds count calls.
  * Unknown tools keep their existing localized label. Only the first three kinds enter the compact header. */
 export function actionSummary(g: WorkGroupNode): { text: string; icon: string | null } {
@@ -405,7 +504,7 @@ export function actionSummary(g: WorkGroupNode): { text: string; icon: string | 
   for (const child of g.children) {
     if (child.kind !== "step" || child.step.kind !== "tool") continue;
     const use = child.step.use;
-    const name = use.tool_name ?? "";
+    const { name = "", input } = readPersonaToolCall(use);
     const kind = name === "Read" ? "read" : ["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(name) ? "edit" : ["Bash", "exec_command", "shell", "PowerShell"].includes(name) ? "run" : ["Grep", "Glob", "WebSearch"].includes(name) ? "search" : name;
     let entry = kinds.get(kind);
     if (!entry) {
@@ -413,7 +512,7 @@ export function actionSummary(g: WorkGroupNode): { text: string; icon: string | 
       entry = { count: 0, paths: new Set(), icon: known ? (kind === "edit" ? "write" : kind === "run" ? "terminal" : kind) : "tool", ...(known ? { key: `lib-work-groups.actions_${kind}` } : { label: toolLabel(name) }) };
       kinds.set(kind, entry);
     }
-    const path = (use.tool_input as Record<string, unknown> | undefined)?.file_path;
+    const path = input?.file_path;
     if ((kind === "read" || kind === "edit") && typeof path === "string" && path) {
       if (entry.paths.has(path)) continue;
       entry.paths.add(path);
@@ -423,5 +522,3 @@ export function actionSummary(g: WorkGroupNode): { text: string; icon: string | 
   const shown = [...kinds.values()].slice(0, 3);
   return { text: shown.map((k) => (k.key ? t(k.key, { count: k.count }) : k.label)).join(" · "), icon: shown[0]?.icon ?? null };
 }
-
-export { liveActionLabel } from "./live-action";

@@ -1,5 +1,5 @@
-// UI version 12 (#14730): vector `map` component on an extension nav_page, compact overview_card,
-// and assistant inline tool_views in a real browser against mock_hub.py.
+// UI version 12 (#14730): `map` component on an extension nav_page, compact overview_card, and assistant inline
+// tool_views in a real browser against mock_hub.py, over the mock's base map tiles (#20774).
 //
 // Start the mock with MOCK_EXTENSIONS=1 MOCK_EXTENSION_MAP=1 and Vite preview pointing at it:
 //   node web/e2e/extension-map.mjs <loopback web URL> <artifact directory> [Chromium executable]
@@ -37,6 +37,10 @@ async function openPage({ width, height, theme, at = PAGE, waitForSelector = "[d
   }, [theme]);
   await context.route("**/*", (route) => (new URL(route.request().url()).origin === new URL(root).origin ? route.continue() : route.abort()));
   const p = await context.newPage();
+  p.tilesServed = 0;
+  p.on("response", (r) => {
+    if (/\/api\/v1\/map-tiles\/\d+\/\d+\/\d+/.test(r.url()) && r.status() === 200) p.tilesServed++;
+  });
   await p.goto(`${root}/?token=mock`);
   await p.waitForFunction(() => localStorage.getItem("persona.token"));
   await p.goto(root + at);
@@ -57,6 +61,13 @@ try {
     const resetInitiallyDisabled = await p.locator('button[aria-label="Reset view"]').isDisabled();
     check(`1440 ${theme}: nav_page renders 3 markers, 2 routes, reset disabled`, markerCount === 3 && routeLines === 2 && resetInitiallyDisabled, { markerCount, routeLines, resetInitiallyDisabled });
     check(`1440 ${theme}: HTTPS link preserved`, linkHref === "https://maps.example.com/route?id=commute", linkHref);
+    await p.waitForFunction(() => document.querySelectorAll("[data-map-tiles] image").length > 0, null, { timeout: 15_000 }).catch(() => {});
+    await p.waitForFunction(() => performance.getEntriesByType("resource").some((e) => e.name.includes("/api/v1/map-tiles/")), null, { timeout: 15_000 }).catch(() => {});
+    const tileImages = await p.locator("[data-map-tiles] image").count();
+    const attribution = await p.locator("[data-map-attribution]").first().textContent().catch(() => null);
+    const gridLines = await p.locator("[data-map-svg] line").count();
+    check(`1440 ${theme}: base map tiles under the routes, its attribution, no grid`,
+      tileImages > 0 && p.tilesServed > 0 && attribution === "© Example Tiles" && gridLines === 0, { tileImages, tilesServed: p.tilesServed, attribution, gridLines });
     await p.screenshot({ path: join(shots, `map-page-1440-${theme}.png`) });
 
     // Switch route tabs

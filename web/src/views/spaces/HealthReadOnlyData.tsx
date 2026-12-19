@@ -2,6 +2,7 @@
 // parsing helpers with the enabled module: no module chunk, catalog, upload, edit or delete path is reached here.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, enc, errorText, fileDownloadURL } from "../../lib/api";
+import { fileOpenRoutePath } from "../../lib/url-sign";
 import { bytes } from "../../lib/format";
 import { healthReportsPath, type HealthReport } from "../../lib/health-reports";
 import { memoryEntries, type MemoryEntry, type MemoryFile } from "../../lib/memory";
@@ -10,7 +11,7 @@ import { Button, Dialog, Loading } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { Markdown } from "../../ui/Markdown";
 import { SectionTitle } from "../assistant/parts";
-import { t } from "../../i18n";
+import { formatDate, t } from "../../i18n";
 
 export function HealthReadOnlyData({ mid, unavailable = "" }: { mid?: string; unavailable?: string }) {
   return (
@@ -54,7 +55,7 @@ function ReadOnlyReports({ mid, unavailable }: { mid?: string; unavailable: stri
                   <span className="block truncate text-meta font-medium text-ink">{r.title}</span>
                   <span className="block truncate text-label text-ink-3">{r.record_path ? t("spaces.report_recorded") : t("spaces.report_unrecorded")} · {bytes(r.size)}</span>
                 </span>
-                <span className="shrink-0 text-submeta text-ink-3 tabular-nums">{new Date(r.modified_at).toLocaleDateString(undefined, { year: "numeric", month: "numeric", day: "numeric" })}</span>
+                <span className="shrink-0 text-submeta text-ink-3 tabular-nums">{formatDate(r.modified_at, { year: "numeric", month: "numeric", day: "numeric" })}</span>
               </button>
             ))}
           </div>
@@ -86,7 +87,7 @@ function ReadOnlyReportDialog({ mid, report, onClose }: { mid: string; report: H
         <>
           <span className="flex-1" />
           <Button tone="quiet" onClick={onClose}>{t("spaces.close")}</Button>
-          {report.path && <Button tone="primary" href={fileDownloadURL(mid, report.path, undefined, { inline: true })}>{t("spaces.report_open")}</Button>}
+          {report.path && <Button tone="primary" href={fileOpenRoutePath(fileDownloadURL(mid, report.path, undefined, { inline: true }))}>{t("spaces.report_open")}</Button>}
         </>
       }
     >

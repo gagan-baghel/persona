@@ -273,7 +273,7 @@ final class LocalProxies {
     /// The loopback port each hub's forward had: the next one takes it again when it is free, so addresses handed out
     /// (a page open in the in-app browser) stay good.
     @ObservationIgnored private var ports: [String: Int] = [:]
-    @ObservationIgnored private var directWatch: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private let directWatch = DirectWayWatcher()
 
     /// The forward for a hub, up: the one there is when it goes the same way, else a new one; either way the proxy is
     /// asked for the hub once first, so a proxy that stopped working is not taken. Routes the hub's requests through it.
@@ -345,7 +345,7 @@ final class LocalProxies {
 
     /// The hub's forward stops and its route goes (only its own: another way may have routed the hub since).
     private func drop(_ id: String, forget: Bool) {
-        directWatch.removeValue(forKey: id)?.cancel()
+        directWatch.cancel(id)
         routed.remove(id)
         if forget { recent.remove(id) }
         states[id] = nil
@@ -362,26 +362,15 @@ final class LocalProxies {
 
     /// Whether the direct way is being asked again for this hub (a group that went through its proxy only because
     /// the direct way did not answer).
-    func watchesDirect(_ id: String) -> Bool { directWatch[id] != nil }
+    func watchesDirect(_ id: String) -> Bool { directWatch.isWatching(id) }
 
     /// While a group goes through a proxy only because the hub's own addresses did not answer: ask them again every
     /// so often and move back once one does (`answers`; `moveBack` reconnects, and picking the way again closes the
     /// forward).
     func watchDirect(_ id: String, every: Duration = HubWay.recheck, answers: @escaping @MainActor () async -> Bool,
                      moveBack: @escaping @MainActor () -> Void) {
-        guard directWatch[id] == nil else { return }
-        directWatch[id] = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: every)
-                guard let self, !Task.isCancelled, self.routed.contains(id) else { break }
-                if await answers() {
-                    self.directWatch[id] = nil
-                    moveBack()
-                    return
-                }
-            }
-            self?.directWatch[id] = nil
-        }
+        directWatch.watch(id, every: every, isRouted: { [weak self] in self?.routed.contains(id) == true },
+                          answers: answers, moveBack: moveBack)
     }
 
     /// The hub answers through `route` (Test Connection and Save): the proxy asked for the hub's address once, then

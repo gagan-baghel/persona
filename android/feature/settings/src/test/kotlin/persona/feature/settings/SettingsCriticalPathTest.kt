@@ -8,6 +8,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SettingsCriticalPathTest {
+    @Test fun appPairingLinkKeepsSafeAlternatesAndDeduplicatesAddresses() {
+        val lan = listOf(192, 168, 1, 50).joinToString(".")
+        val linkLocal = listOf(169, 254, 1, 50).joinToString(".")
+        val primary = "https://hub.example.com"
+        val alternates = listOf(
+            "https://fallback.example.com/persona", "https://FALLBACK.example.com:443/persona/",
+            "http://studio.local:18660", "http://$lan:18660", "$primary:443/",
+            "http://public.example.com:18660", "http://127.0.0.1:18660",
+            "https://[::1]:18662", "https://127.0.0.01:18662", "http://$linkLocal:18660", "https://[fe80::1]:18662",
+            "https://user@hub.example.com", "https://hub.example.com?token=fixture",
+        )
+        val link = "persona://pair?url=$primary&token=fixture&hub=example-hub" +
+            alternates.joinToString("") { "&alt=" + java.net.URLEncoder.encode(it, Charsets.UTF_8.name()) }
+        val request = PairingInput.parse(link)
+        assertEquals(primary, request.url)
+        assertEquals(listOf(alternates[0], alternates[2], alternates[3]), request.alt)
+    }
+
     @Test fun pairingMetadataAndInvalidInput() {
         val request = PairingInput.parse("persona://pair?url=https%3A%2F%2Fexample.com&token=example-token&hub=example-hub&fp=$fingerprint&tls=443&alt=https%3A%2F%2Fexample.com%3A8443&alt=https%3A%2F%2F%5B2001%3Adb8%3A%3A1%5D")
         assertEquals("https://example.com", request.url)

@@ -149,7 +149,10 @@ export class DevRecorder implements DevSink {
   private pageSince: number;
   private buffer: DevLine[] = [];
   private noted = new Set<string>();
-  private writing: Promise<void> = Promise.resolve();
+  private writing?: Promise<void>;
+  private nextWrite?: Promise<void>;
+  private bufferedChars = 0;
+  private dropped = 0;
 
   constructor(
     readonly store: DevStore,
@@ -266,10 +269,32 @@ export class DevRecorder implements DevSink {
 
   /** Writes what is buffered; resolves once written (an export or a size waits for it). */
   flush(): Promise<void> {
+    if (!this.buffer.length && !this.dropped) return this.writing ?? Promise.resolve();
+    if (this.writing) {
+      return this.nextWrite ??= this.writing.then(() => {
+        this.nextWrite = undefined;
+        return this.flush();
+      });
+    }
+    const batch = this.takeBatch();
+    this.writing = Promise.resolve()
+      .then(() => this.store.append(batch))
+      .then(() => this.store.trim(this.now()))
+      .catch(() => {})
+      .finally(() => { this.writing = undefined; });
+    return this.writing;
+  }
+
+  private takeBatch(): DevLine[] {
     const batch = this.buffer;
     this.buffer = [];
-    if (batch.length) this.writing = this.writing.then(() => this.store.append(batch)).then(() => this.store.trim(this.now())).catch(() => {});
-    return this.writing;
+    this.bufferedChars = 0;
+    if (this.dropped) {
+      const at = this.now();
+      batch.push({ at, cat: "event", text: line(at, "dropped", { lines: this.dropped }) });
+      this.dropped = 0;
+    }
+    return batch;
   }
 
   // ── lines ──
@@ -279,6 +304,12 @@ export class DevRecorder implements DevSink {
   }
 
   private push(l: DevLine) {
+    if (this.buffer.length >= BUFFER_LIMIT || this.bufferedChars + l.text.length > MAX_BYTES) {
+      this.dropped++;
+      void this.flush();
+      return;
+    }
+    this.bufferedChars += l.text.length;
     this.buffer.push(l);
     if (this.buffer.length >= BUFFER_LIMIT) void this.flush();
   }
@@ -486,10 +517,10 @@ export function startDevMode(): DevRecorder {
   console.error = wrap("error");
   console.warn = wrap("warn");
   const freezes = startFreezeWatch({ enabled: () => true, report: (hit) => (recorder.report(freezeReport(hit)), true) });
-  // the To-dos view's shadow (#10226, features/todos/model/view-shadow.ts): a chunk of its own, comparing while the hub
+  // the To-dos view's shadow (#10226, features/tasks/todo-view-shadow.ts): a chunk of its own, comparing while the hub
   // sends `view`; its lines go to whichever recorder runs
   let shadow: (() => void) | null | undefined;
-  void import("../features/todos/model/view-shadow")
+  void import("../features/tasks/todo-view-shadow")
     .then((m) => {
       if (shadow === undefined) shadow = m.startViewShadow({ note: (kind, fields) => devRecorder()?.note(kind, fields) });
     })

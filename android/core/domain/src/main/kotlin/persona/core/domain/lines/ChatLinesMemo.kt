@@ -28,6 +28,7 @@ class ChatLinesMemo {
     /** [hasCompactions] of the chat the parts are from: whether each part folds depends on the whole chat. */
     private var compacting = false
     private var openWork: Set<String> = emptySet()
+    private var collaborationRoles = false
     /** The part each tool id of the kept parts is in; each is in one only. */
     private val owners = HashMap<String, Int>()
     /** Old notices may carry only task_id; the launch receipt provides their tool binding across turn cuts. */
@@ -58,10 +59,11 @@ class ChatLinesMemo {
             Part(part, buildBlocks(buildLineRows(foldCompactions(part, compacting))))
         }
         for ((k, part) in added.withIndex()) part.items.forEach { item -> item.toolId?.let { owners[it] = kept + k } }
-        val redraw = options.openWork != openWork
+        val redraw = options.openWork != openWork || options.collaborationRoles != collaborationRoles
         parts = parts.subList(0, kept) + added
         this.compacting = compacting
         openWork = options.openWork
+        collaborationRoles = options.collaborationRoles
         reused = start
 
         val blocks = parts.flatMap { it.blocks }

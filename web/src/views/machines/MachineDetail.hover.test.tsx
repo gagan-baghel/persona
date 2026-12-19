@@ -4,8 +4,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DetailMetrics } from "../../lib/machine-detail";
+import type { DetailMetrics, GPUMetric } from "../../lib/machine-detail";
 import type { Machine } from "../../lib/types";
+import { t } from "../../i18n";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
@@ -14,7 +15,11 @@ vi.hoisted(() => {
   g.localStorage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) };
 });
 
-const fake = vi.hoisted(() => ({ machines: [] as Machine[] }));
+const fake = vi.hoisted(() => ({
+  machines: [] as Machine[],
+  gpus: undefined as GPUMetric[] | undefined,
+  emptyHistory: false,
+}));
 // How often each part renders, counted through a helper only it calls, once a render.
 const renders = vi.hoisted(() => ({ page: 0, monitor: 0, tiles: 0 }));
 vi.mock("../../lib/store", async (importOriginal) => {
@@ -50,8 +55,8 @@ function metrics(range: keyof typeof RANGES): DetailMetrics {
     machine_id: "box",
     online: true,
     system: { cores: 4, memory: 8e9 },
-    latest: { t: now, cpu: 40, cores: [10, 20, 30, 40], load: 1.2, mem_used: 4e9, mem_total: 8e9, net_rx: 1e5, net_tx: 2e4, disk_used: 1e11, disk_total: 5e11 },
-    points: Array.from({ length: 360 }, (_, i) => ({ t: now - (360 - i) * step, cpu: 30 + 20 * Math.sin(i / 9), mem: 4e9, rx: 1e5, tx: 2e4, load: 1 + Math.sin(i / 11) })),
+    latest: { t: now, cpu: 40, cores: [10, 20, 30, 40], load: 1.2, mem_used: 4e9, mem_total: 8e9, net_rx: 1e5, net_tx: 2e4, disk_used: 1e11, disk_total: 5e11, gpus: fake.gpus },
+    points: fake.emptyHistory ? [] : Array.from({ length: 360 }, (_, i) => ({ t: now - (360 - i) * step, cpu: 30 + 20 * Math.sin(i / 9), mem: 4e9, rx: 1e5, tx: 2e4, load: 1 + Math.sin(i / 11) })),
   };
 }
 
@@ -69,6 +74,8 @@ const move = (svg: SVGSVGElement, x: number) =>
   });
 
 beforeEach(async () => {
+  fake.gpus = undefined;
+  fake.emptyHistory = false;
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(WIDTH);
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: PLOT, bottom: 152, width: PLOT, height: 152, x: 0, y: 0, toJSON() {} } as DOMRect);
@@ -137,5 +144,49 @@ describe("MachineDetail load (#12519)", () => {
     expect(host.textContent).toContain("1.20");
     expect(host.textContent).toContain("每核 0.3");
     expect(host.querySelector("[data-testid=load-definition]")?.textContent).toMatch(/^负载指过去 1 分钟内正在运行及等待 CPU 的平均线程数/);
+  });
+});
+
+describe("MachineDetail GPU readings", () => {
+  function gpuCards() {
+    const heading = [...host.querySelectorAll("h3")].find((h) => h.textContent === t("machines-machinedetail.gpu"));
+    return heading ? [...heading.parentElement!.querySelectorAll("li")] : [];
+  }
+
+  async function refreshMetrics() {
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await flush();
+  }
+
+  it("renders separate cards and preserves zeros without chart history", async () => {
+    fake.emptyHistory = true;
+    fake.gpus = [
+      { index: 0, name: "NVIDIA RTX A6000", utilization_percent: 0, memory_used_bytes: 0, memory_total_bytes: 48 * 1024 ** 3 },
+      { index: 1, name: "NVIDIA RTX A6000", utilization_percent: 72 },
+    ];
+    await refreshMetrics();
+
+    expect(charts()).toHaveLength(0);
+    const [idle, busy] = gpuCards();
+    expect(gpuCards()).toHaveLength(2);
+    expect(idle.textContent).toContain("GPU 0");
+    expect([...idle.querySelectorAll("dd")].map((metric) => metric.textContent)).toEqual(["0%", "0 B / 48.0 GB"]);
+    expect(busy.textContent).toContain("GPU 1");
+    expect([...busy.querySelectorAll("dd")].map((metric) => metric.textContent)).toEqual(["72%", "—"]);
+
+    fake.emptyHistory = false;
+    await refreshMetrics();
+    expect(charts()).toHaveLength(4);
+    expect(gpuCards()).toHaveLength(2);
+  });
+
+  it("hides the section for older hubs and for an empty refresh", async () => {
+    expect(gpuCards()).toHaveLength(0);
+    fake.gpus = [{ index: 0, name: "NVIDIA RTX A6000", utilization_percent: 20 }];
+    await refreshMetrics();
+    expect(gpuCards()).toHaveLength(1);
+    fake.gpus = [];
+    await refreshMetrics();
+    expect(gpuCards()).toHaveLength(0);
   });
 });

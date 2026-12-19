@@ -44,6 +44,9 @@ type SecretStageParams struct {
 	Check  bool   `json:"check,omitempty"`
 	KeyID  string `json:"key_id,omitempty"`
 	Sealed []byte `json:"sealed,omitempty"` // SealSecretEnv's result, base64 in JSON
+	// Fill stages a browser call's values (SealSecretFill's result) for its secrets instead (browserfill.go): a ticket
+	// only browser.call takes, never a start; asked of a node that announces nodeproto.BrowserSecretFill.
+	Fill bool `json:"fill,omitempty"`
 }
 
 // SecretStageResult is secret.stage's answer: to a check, the key (base64 of an uncompressed P-256 point) and its id;
@@ -61,6 +64,18 @@ func secretStageInfo(keyID string) []byte { return []byte("persona secret stage 
 // SealSecretEnv seals env to the node's one-time key (key, keyID from a secret.stage check): HPKE base mode,
 // DHKEM(P-256, HKDF-SHA256) + HKDF-SHA256 + AES-256-GCM. The JSON it encrypts is zeroed before it returns.
 func SealSecretEnv(key, keyID string, env []SecretEnvVar) ([]byte, error) {
+	plain, err := json.Marshal(env)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(plain)
+	return sealToStageKey(key, secretStageInfo(keyID), plain)
+}
+
+// sealToStageKey seals plain to a node's one-time stage key (key, base64 of its public half) for the use info names:
+// HPKE base mode, DHKEM(P-256, HKDF-SHA256) + HKDF-SHA256 + AES-256-GCM. An Agent's hand-off and a browser call's fills
+// (browserfill.go) seal here; neither is ever stored.
+func sealToStageKey(key string, info, plain []byte) ([]byte, error) {
 	raw, err := base64.StdEncoding.DecodeString(key)
 	if err != nil {
 		return nil, fmt.Errorf("stage key: %w", err)
@@ -73,21 +88,21 @@ func SealSecretEnv(key, keyID string, env []SecretEnvVar) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	plain, err := json.Marshal(env)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(plain)
-	return hpke.Seal(pk, hpke.HKDFSHA256(), hpke.AES256GCM(), secretStageInfo(keyID), plain)
+	return hpke.Seal(pk, hpke.HKDFSHA256(), hpke.AES256GCM(), info, plain)
 }
 
-// OpenSecretEnv is SealSecretEnv's inverse, on the node with the key's private half.
-func OpenSecretEnv(priv *ecdh.PrivateKey, keyID string, sealed []byte) ([]SecretEnvVar, error) {
+// openFromStageKey is sealToStageKey's inverse, on the node with the key's private half.
+func openFromStageKey(priv *ecdh.PrivateKey, info, sealed []byte) ([]byte, error) {
 	k, err := hpke.NewDHKEMPrivateKey(priv)
 	if err != nil {
 		return nil, err
 	}
-	plain, err := hpke.Open(k, hpke.HKDFSHA256(), hpke.AES256GCM(), secretStageInfo(keyID), sealed)
+	return hpke.Open(k, hpke.HKDFSHA256(), hpke.AES256GCM(), info, sealed)
+}
+
+// OpenSecretEnv is SealSecretEnv's inverse, on the node with the key's private half.
+func OpenSecretEnv(priv *ecdh.PrivateKey, keyID string, sealed []byte) ([]SecretEnvVar, error) {
+	plain, err := openFromStageKey(priv, secretStageInfo(keyID), sealed)
 	if err != nil {
 		return nil, errors.New("the hand-off does not open with this key")
 	}

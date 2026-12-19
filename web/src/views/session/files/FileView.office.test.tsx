@@ -2,6 +2,7 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { mockUrlSignResponse } from "../../../test/url-sign-fixture";
 import { connectModuleHub, registerModule, resetModulesForTest } from "../../../core/module-host";
 import { forgetModuleSwitches, setModuleSwitchedOff } from "../../../core/module-switch";
 import { initI18n, t } from "../../../i18n";
@@ -29,6 +30,7 @@ function Folder() {
 
 beforeEach(async () => {
   localStorage.clear();
+  localStorage.setItem("persona.token", "tok-office");
   forgetModuleSwitches();
   resetModulesForTest();
   features = ["modules", "module.office"];
@@ -41,9 +43,12 @@ beforeEach(async () => {
   if (office) {
     registerModule({ ...office, locales: { en: () => { catalog(); return office.locales!.en(); } }, load: () => { chunk(); return office.load(); } });
   }
-  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+  vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input, "http://localhost");
-    requested.push(url.pathname);
+    if (url.pathname === "/api/v1/auth/url-sign") {
+      return Response.json(mockUrlSignResponse(init));
+    }
+    if (url.pathname.startsWith("/api/v1/machines/")) requested.push(url.pathname);
     const path = url.searchParams.get("path");
     const body = url.pathname.endsWith("/convert") ? { path: "/preview.pdf" } : path === "/work"
       ? { path, name: "work", is_dir: true, entries: names }
@@ -83,7 +88,7 @@ it.each(coreOnly ? ["core-only build"] : ["hub off", "local switch off"])("%s li
     expect(host.textContent).toContain(name);
     expect(host.textContent).toContain("No preview");
     await act(async () => button("Download").click());
-    expect(downloads.at(-1)).toEqual([name, `/work/${name}`]);
+    await vi.waitFor(() => expect(downloads.at(-1)).toEqual([name, `/work/${name}`]));
   }
   expect(requested.every((url) => url.endsWith("/file"))).toBe(true);
   expect(chunk).not.toHaveBeenCalled();

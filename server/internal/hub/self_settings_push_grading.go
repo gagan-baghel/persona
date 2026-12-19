@@ -17,11 +17,12 @@ const pushGradingSelfSettingKey = "notifications.low_distraction"
 func (h *Hub) pushGradingSelfSetting() selfSetting {
 	return selfSetting{key: pushGradingSelfSettingKey, title: i18n.T(h.userLang(), "hub-self_settings_lnmode.title"),
 		about: "low-distraction mode for every device of the owner (Settings › Notifications; the hub's push grading switch, " +
-			"GET /api/v1/push/ln-mode). Off (the default): every push as before. On: only what needs the owner rings " +
-			"(questions, plan and tool approvals, decisions only they can make, their reminders, main-conversation notices); " +
-			"task results, \"Please verify\" asks, task progress, other conversations' notify_user and failures wait for the " +
-			"briefing and the Held pushes list, and finished Agent turns are silent. Ask the owner before proposing it; never " +
-			"turn it on just to quiet one task",
+			"GET /api/v1/push/ln-mode). On (the default): only what needs the owner rings " +
+			"(questions, plan and tool approvals, decisions only they can make, owner-subscribed or owner-requested reminders, " +
+			"and P0 alerts); routine progress/work updates (including unrequested main-conversation notify_user), task results, " +
+			"\"Please verify\" asks, and failures wait in the notification list / briefing / Held pushes, and finished Agent " +
+			"turns are silent. Off: only the decision-rights gate runs for notify_user/phone_notify while other pushes deliver " +
+			"without grading. Ask the owner before proposing a change; never toggle it just to quiet one task",
 		value: "true or false",
 		get:   func(context.Context) (string, error) { return fmt.Sprint(h.push.pushGradingOn()), nil },
 		set:   h.setPushGradingSelf}

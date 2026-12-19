@@ -7,7 +7,7 @@ import { chosenManager, stampedHeaders } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
 import { Button, Loading } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { settingsHref } from "../../lib/settings-href";
+import { integrationHref } from "../../lib/settings-href";
 
 type Setup = { name: string; missing: string[]; manager?: string };
 
@@ -47,7 +47,7 @@ export function ExtensionSetupNotice({ check, extension, manager, children }: {
   }, [check, extension, manager]);
   if (!check || setup === null) return children;
   if (!setup) return <Loading />;
-  const settings = settingsHref("extensions", setup.manager ? `${extension}@${setup.manager}` : extension, false);
+  const settings = integrationHref({ kind: "extension", id: extension }, setup.manager);
   return (
     <section className="flex flex-col items-center gap-3 rounded-card bg-surface px-6 py-8 text-center shadow-card">
       <span className="flex size-9 items-center justify-center rounded-control bg-field text-ink-2">

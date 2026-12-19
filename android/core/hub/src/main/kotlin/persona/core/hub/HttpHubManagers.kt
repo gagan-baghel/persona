@@ -4,6 +4,7 @@ import persona.core.contracts.JsonCodec
 import persona.core.contracts.api.HubManager
 import persona.core.contracts.api.HubManagers
 import persona.core.contracts.api.ManagerCode
+import persona.core.contracts.api.ManagerRestartResult
 import persona.core.contracts.api.ManagerRoster
 import persona.core.contracts.api.ManagersUnsupported
 import kotlinx.serialization.KSerializer
@@ -46,6 +47,9 @@ class HttpHubManagers internal constructor(
     override suspend fun setHide(id: String, hide: Boolean) { call(path(id), "PATCH", buildJsonObject { put("hide", hide) }) }
 
     override suspend fun delete(id: String) { call(path(id), "DELETE") }
+
+    override suspend fun restart(id: String): ManagerRestartResult =
+        read(call(path(id, "restart"), "POST", JsonObject(emptyMap())), ManagerRestartResult.serializer())
 
     /** `{manager}`: the manager as it is now. */
     private fun manager(body: String): HubManager = decode {

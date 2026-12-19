@@ -1,57 +1,14 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 )
-
-// Keep the placement policy goldens independent of random IDs, wall time and locale.
-// Candidate order, filter keys, sort inputs and the winning target are observable decisions.
-func checkPlacementGolden(t *testing.T, p *placement, want string) {
-	t.Helper()
-	if p == nil {
-		t.Fatal("missing placement")
-	}
-	var got strings.Builder
-	fmt.Fprintf(&got, "v%d %s %s -> %s (%s)", p.PolicyVersion, p.Mode, p.Requested, p.Choice, p.ReasonKey)
-	for _, c := range p.Candidates {
-		fmt.Fprintf(&got, " | %s", c.Machine)
-		for _, h := range c.Hits {
-			fmt.Fprintf(&got, " %s", h.Key)
-		}
-		if c.LoadPerCore != nil {
-			fmt.Fprintf(&got, " load=%g free=%d", *c.LoadPerCore, *c.FreeBytes)
-		}
-		if c.HealthRank != nil {
-			fmt.Fprintf(&got, " health=%d", *c.HealthRank)
-		}
-	}
-	if got.String() != want {
-		t.Fatalf("placement:\n got %s\nwant %s", got.String(), want)
-	}
-}
-
-// The test store keeps placement rows under their IDs. A reconciliation must
-// finish the row written at bind, so a second row is also a test failure.
-func onlyStoredPlacement(t *testing.T, store settingsPrefixStore) placement {
-	t.Helper()
-	records, err := store.SettingsPrefix(context.Background(), "placement.")
-	if err != nil || len(records) != 1 {
-		t.Fatalf("got %d placement records, %v", len(records), err)
-	}
-	var p placement
-	for key, raw := range records {
-		if err := json.Unmarshal(raw, &p); err != nil || key != "placement."+p.ID {
-			t.Fatalf("invalid placement %s: %s, %v", key, raw, err)
-		}
-	}
-	return p
-}
 
 func TestPlacementFixedAndFlexible(t *testing.T) {
 	for _, policy := range []string{machineFixed, machineFlexible} {

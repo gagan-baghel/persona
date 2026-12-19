@@ -10,9 +10,8 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// The connector's own settings, its inbox's settling, the computers it depends on and where its sign-in comes from:
-// what the hub's own GitHub connector does in process, for a program that takes its place (connector.
-// MigratableConnectors). Each goes to the program only when its manifest declares it (connector.As).
+// Settings, settlement, machine events and sign-in sources go to the
+// program only when its manifest declares the capability (connector.As).
 
 // Options are the settings as the program last gave them (or as the hub last set them, before it ran).
 func (c *Conn) Options() json.RawMessage {
@@ -44,19 +43,30 @@ func (c *Conn) StageOptions(raw json.RawMessage) (json.RawMessage, func(), func(
 	ctx := c.life()
 	gen := c.optionsGeneration()
 	before := c.Options()
+	var accepted json.RawMessage
+	var linkGen uint64
+	var sent bool
+	skipSend := false
 	if before == nil {
 		var old serve.OptionsResult
 		err := c.call(ctx, serve.MOptionsGet, struct{}{}, &old)
-		if err != nil && !errors.Is(err, errNotRunning) && ctx.Err() == nil {
+		if errors.Is(err, errNotRunning) || (err != nil && ctx.Err() != nil) {
+			accepted = raw
+			skipSend = true
+		} else if err != nil {
+			c.optionsEdit.Unlock()
+			return nil, nil, nil, err
+		} else {
+			before = old.Options
+		}
+	}
+	if !skipSend {
+		var err error
+		accepted, linkGen, sent, err = c.sendOptions(ctx, raw)
+		if err != nil {
 			c.optionsEdit.Unlock()
 			return nil, nil, nil, err
 		}
-		before = old.Options
-	}
-	accepted, linkGen, sent, err := c.sendOptions(ctx, raw)
-	if err != nil {
-		c.optionsEdit.Unlock()
-		return nil, nil, nil, err
 	}
 	publish := func() {
 		c.keepOptions(accepted, sent && ctx.Err() == nil, gen, linkGen)
@@ -67,10 +77,16 @@ func (c *Conn) StageOptions(raw json.RawMessage) (json.RawMessage, func(), func(
 		if !sent {
 			return nil
 		}
-		_, restoredLinkGen, restored, err := c.sendOptions(ctx, before)
+		restoreCtx := c.life()
+		restoreGen := c.optionsGeneration()
+		if len(before) == 0 {
+			c.keepOptions(nil, false, restoreGen, 0)
+			return nil
+		}
+		_, restoredLinkGen, restored, err := c.sendOptions(restoreCtx, before)
 		// A failed restore leaves the old options pending for startup replay
 		// or the next refresh of this program.
-		c.keepOptions(before, restored && err == nil && ctx.Err() == nil, gen, restoredLinkGen)
+		c.keepOptions(before, restored && err == nil && restoreCtx.Err() == nil, restoreGen, restoredLinkGen)
 		return err
 	}
 	return accepted, publish, discard, nil
@@ -233,18 +249,36 @@ func (c *Conn) Auth(ctx context.Context) (serve.AuthView, error) {
 // SetAuth gives the program the user's choice of where its sign-in comes from (auth.set), and again at each start;
 // one not running gets it when it starts (the view is then the choice alone).
 func (c *Conn) SetAuth(ctx context.Context, a serve.AuthSource) (serve.AuthView, error) {
-	c.mu.Lock()
-	c.auth = &a
-	c.mu.Unlock()
+	c.optionsEdit.Lock()
+	defer c.optionsEdit.Unlock()
+	gen := c.optionsGeneration()
+	var linkGen uint64
+	if l := c.cfg.Link; l != nil {
+		linkGen = l.Proc.Generation()
+	}
 	var v serve.AuthView
 	err := c.call(ctx, serve.MAuthSet, a, &v)
 	if errors.Is(err, errNotRunning) {
 		c.mu.Lock()
+		c.auth = &a
 		c.sent, c.sentLinkGen = false, 0
 		c.mu.Unlock()
 		return serve.AuthView{Source: a.Source, Machine: a.Machine}, nil
 	}
-	return v, err
+	if err != nil {
+		return v, err
+	}
+	c.mu.Lock()
+	c.auth = &a
+	same := gen == c.gen
+	if same && c.cfg.Link != nil {
+		same = linkGen != 0 && c.cfg.Link.Proc.Generation() == linkGen
+	}
+	if !same {
+		c.sent, c.sentLinkGen = false, 0
+	}
+	c.mu.Unlock()
+	return v, nil
 }
 
 // ghToken answers credentials.gh_token through Config.GhToken; the token goes to the program only, never a log.

@@ -3,7 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
-import { conversationTopicsBarShown, setConversationTopicsBarShown } from "../../lib/conversation-topics-bar";
+import { uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope } from "../../lib/ui-placements-wire";
+import type { DisplayLayout } from "../display-placement-edits";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => {
   const state = { features: [] as string[] };
   return {
     state,
+    patch: vi.fn(),
     fetchConversationTopics: vi.fn(),
     setFeatures(next: string[]) {
       state.features = next;
@@ -24,6 +26,7 @@ const mocks = vi.hoisted(() => {
   };
 });
 
+vi.mock("../../lib/ui-placements-client", () => ({ patchPublicUIPlacements: mocks.patch }));
 vi.mock("../../lib/store", () => ({
   hubHas: (features: string[], feature: string) => features.includes(feature),
   onHubEvent: () => () => {},
@@ -46,6 +49,7 @@ import { ConversationTopicsSlot } from "./ConversationTopicsSlot";
 
 let host: HTMLDivElement;
 let root: Root;
+const storageKey = "persona.conversation-topics-bar";
 
 const readyBoardResponse = {
   capability: "available" as const,
@@ -73,9 +77,9 @@ const readyBoardResponse = {
 beforeEach(async () => {
   await initI18n("en");
   localStorage.clear();
-  setConversationTopicsBarShown(true);
-  mocks.state.features = [];
+  mocks.state.features = ["conversation_topics"];
   mocks.fetchConversationTopics.mockReset();
+  mocks.fetchConversationTopics.mockResolvedValue(readyBoardResponse);
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -84,59 +88,78 @@ beforeEach(async () => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
-  localStorage.clear();
-  setConversationTopicsBarShown(true);
 });
 
-async function flush() {
-  for (let i = 0; i < 6; i++) {
-    await act(async () => {
-      await Promise.resolve();
-    });
-  }
+async function renderSlot(sid = "chat-1", layout?: DisplayLayout) {
+  await act(async () => {
+    root.render(
+      <ConversationTopicsSlot
+        layout={layout}
+        key={sid}
+        sid={sid}
+        mid="m1"
+        onJumpToItem={vi.fn()}
+        onOpenTodo={vi.fn()}
+      />,
+    );
+  });
+  await act(async () => { await vi.dynamicImportSettled(); });
 }
 
 describe("ConversationTopicsSlot", () => {
-  it("stays completely absent and makes no request when the hub does not advertise conversation_topics", async () => {
-    mocks.state.features = ["sessions_list"];
+  it("mounts a pinned bar without a local opt-in and hides it in the same compact scope", async () => {
+    const region_id = uIPlacementRegionID("core/conversation.chrome");
+    const id = uIPlacementID("core/conversation.topics-bar");
+    const baseline = [{ scope: uIPlacementScope("global"), region_id, entries: [{ id, binding: { hosts: ["web"] }, visibility: "pinned" as const }] }];
+    const layout: DisplayLayout = {
+      formFactor: "compact",
+      base: {
+        layout: { owner: { kind: "hub_public", hub_scope: "test", manager_id: uIPlacementManagerID("default") }, revision: uIPlacementRevision("first"), baseline, overrides: [] },
+        recommendation: { digest: "digest", baseline },
+      },
+    };
+    localStorage.setItem(storageKey, "0");
+    mocks.patch.mockResolvedValue({ status: "saved", revision: "second" });
+    await renderSlot("chat-1", layout);
     await act(async () => {
-      root.render(
-        <ConversationTopicsSlot
-          sid="chat-1"
-          mid="m1"
-          onJumpToItem={vi.fn()}
-          onOpenTodo={vi.fn()}
-        />,
-      );
+      host.querySelector<HTMLButtonElement>('[data-testid="topics-bar-hide"]')!.click();
+      await vi.dynamicImportSettled();
     });
-    await flush();
+    expect(mocks.patch).toHaveBeenCalledWith({ ...layout, operations: [{ op: "set_visibility", target: { region_id, id }, visibility: "hidden" }] });
+    expect(localStorage.getItem(storageKey)).toBeNull();
+  });
+
+  it("stays unmounted when enabled but the hub does not advertise conversation_topics", async () => {
+    localStorage.setItem(storageKey, "true");
+    mocks.state.features = ["sessions_list"];
+    await renderSlot();
     expect(host.innerHTML).toBe("");
     expect(mocks.fetchConversationTopics).not.toHaveBeenCalled();
   });
 
-  it("defaults to shown, hides immediately via the Hide button, persists false, and skips /topics fetches when hidden", async () => {
-    expect(conversationTopicsBarShown()).toBe(true);
-    expect(localStorage.getItem("persona.conversation-topics-bar")).toBeNull();
+  it.each([null, "invalid", "false", "0"])("stays unmounted with stored preference %j", async (stored) => {
+    if (stored !== null) localStorage.setItem(storageKey, stored);
+    await renderSlot();
+    expect(host.innerHTML).toBe("");
+    expect(mocks.fetchConversationTopics).not.toHaveBeenCalled();
+  });
 
-    // Non-false / invalid localStorage values also fall back to shown (true).
-    localStorage.setItem("persona.conversation-topics-bar", "invalid");
-    expect(conversationTopicsBarShown()).toBe(true);
-    localStorage.removeItem("persona.conversation-topics-bar");
-
-    mocks.state.features = ["conversation_topics"];
-    mocks.fetchConversationTopics.mockResolvedValue(readyBoardResponse);
-    await act(async () => {
-      root.render(
-        <ConversationTopicsSlot
-          sid="chat-1"
-          mid="m1"
-          onJumpToItem={vi.fn()}
-          onOpenTodo={vi.fn()}
-        />,
-      );
+  it("stays unmounted when browser storage is blocked", async () => {
+    const storage = vi.spyOn(window, "localStorage", "get").mockImplementation(() => {
+      throw new DOMException("The operation is insecure.", "SecurityError");
     });
-    await act(async () => { await import("./ConversationTopicsBar"); });
-    await flush();
+    try {
+      await renderSlot();
+      expect(host.innerHTML).toBe("");
+      expect(mocks.fetchConversationTopics).not.toHaveBeenCalled();
+    } finally {
+      storage.mockRestore();
+    }
+  });
+
+  it.each(["true", "1"])("mounts for stored preference %j and returns to the default when hidden", async (stored) => {
+    localStorage.setItem(storageKey, stored);
+    await renderSlot();
     expect(host.querySelector('[data-conversation-topics-bar="ready"]')).not.toBeNull();
     expect(mocks.fetchConversationTopics).toHaveBeenCalledTimes(1);
 
@@ -146,88 +169,50 @@ describe("ConversationTopicsSlot", () => {
     await act(async () => {
       hideBtn!.click();
     });
-    await flush();
-    expect(conversationTopicsBarShown()).toBe(false);
-    expect(localStorage.getItem("persona.conversation-topics-bar")).toBe("false");
+    expect(localStorage.getItem(storageKey)).toBeNull();
     expect(host.innerHTML).toBe("");
 
     // Remounting while hidden stays unmounted and makes zero /topics requests.
     mocks.fetchConversationTopics.mockClear();
-    await act(async () => {
-      root.render(
-        <ConversationTopicsSlot
-          sid="chat-2"
-          mid="m1"
-          onJumpToItem={vi.fn()}
-          onOpenTodo={vi.fn()}
-        />,
-      );
-    });
-    await flush();
+    await renderSlot("chat-2");
     expect(host.innerHTML).toBe("");
     expect(mocks.fetchConversationTopics).not.toHaveBeenCalled();
   });
 
-  it("reacts to cross-tab storage changes and falls back to unavailable if the feature drops while enabled", async () => {
-    mocks.state.features = ["conversation_topics"];
-    mocks.fetchConversationTopics.mockResolvedValue(readyBoardResponse);
-    await act(async () => {
-      root.render(
-        <ConversationTopicsSlot
-          sid="chat-1"
-          mid="m1"
-          onJumpToItem={vi.fn()}
-          onOpenTodo={vi.fn()}
-        />,
-      );
-    });
-    await act(async () => { await import("./ConversationTopicsBar"); });
-    await flush();
-    expect(host.querySelector('[data-conversation-topics-bar="ready"]')).not.toBeNull();
-
-    // Hide from another tab via storage event ("0" and "false" both disable)
-    localStorage.setItem("persona.conversation-topics-bar", "0");
-    await act(async () => {
-      dispatchEvent(new StorageEvent("storage", { key: "persona.conversation-topics-bar" }));
-    });
-    await flush();
-    expect(conversationTopicsBarShown()).toBe(false);
+  it("mounts and unmounts when another tab enables and removes the preference", async () => {
+    await renderSlot();
     expect(host.innerHTML).toBe("");
 
-    // Re-enable from another tab via storage event
-    localStorage.removeItem("persona.conversation-topics-bar");
+    localStorage.setItem(storageKey, "true");
     await act(async () => {
-      dispatchEvent(new StorageEvent("storage", { key: "persona.conversation-topics-bar" }));
+      dispatchEvent(new StorageEvent("storage", { key: storageKey, newValue: "true" }));
     });
-    await flush();
-    expect(conversationTopicsBarShown()).toBe(true);
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(host.querySelector('[data-conversation-topics-bar="ready"]')).not.toBeNull();
 
-    // Rolling-upgrade feature drop while enabled transitions to unavailable
-    mocks.state.features = ["sessions_list"];
+    localStorage.removeItem(storageKey);
     await act(async () => {
-      root.render(
-        <ConversationTopicsSlot
-          sid="chat-1"
-          mid="m1"
-          onJumpToItem={vi.fn()}
-          onOpenTodo={vi.fn()}
-        />,
-      );
+      dispatchEvent(new StorageEvent("storage", { key: storageKey, oldValue: "true" }));
     });
-    await flush();
+    expect(host.innerHTML).toBe("");
+  });
+
+  it("shows the unavailable state when the hub feature drops while enabled and can still be hidden", async () => {
+    localStorage.setItem(storageKey, "true");
+    await renderSlot();
+    expect(host.querySelector('[data-conversation-topics-bar="ready"]')).not.toBeNull();
+    mocks.state.features = ["sessions_list"];
+    await renderSlot();
     const unavailable = host.querySelector('[data-conversation-topics-bar="unavailable"]');
     expect(unavailable).not.toBeNull();
     expect(unavailable?.textContent).not.toMatch(/\b0\b/);
 
-    // Hide button also works in unavailable state
     const hideBtn = host.querySelector<HTMLButtonElement>('[data-testid="topics-bar-hide"]');
     expect(hideBtn).not.toBeNull();
     await act(async () => {
       hideBtn!.click();
     });
-    await flush();
     expect(host.innerHTML).toBe("");
-    expect(localStorage.getItem("persona.conversation-topics-bar")).toBe("false");
+    expect(localStorage.getItem(storageKey)).toBeNull();
   });
 });

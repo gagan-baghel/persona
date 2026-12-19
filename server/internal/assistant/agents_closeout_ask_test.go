@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -13,35 +15,6 @@ import (
 
 // The status question (agents_closeout_ask.go): one message to an agent nobody supervises whose turn did work and
 // ended without a closeout.
-
-const askReply = "改了重试的逻辑，先到这。"
-
-// askService has the triage and the status question on, and a turn on box that edited a file and ended with reply.
-func askService(t *testing.T) (*Service, *fakeHub) {
-	t.Helper()
-	s, f := workService(t)
-	s.work.switches = &TriageSwitches{Enabled: true, CloseoutAsk: true}
-	f.triage = `{"phase":"","line":""}` // unsure
-	workedTurn(f, askReply)
-	return s, f
-}
-
-// workedTurn makes the fake's latest turn one that edited a file and ended with reply.
-func workedTurn(f *fakeHub, reply string) {
-	f.setItems(proto.Item{Kind: proto.KindText, Role: "user", Text: "把重试改成退避"},
-		proto.Item{Kind: proto.KindToolUse, Role: "assistant", ToolName: "Edit"},
-		proto.Item{Kind: proto.KindText, Role: "assistant", Text: reply})
-}
-
-// justStopped is stopped with a turn that ended ago before now (a status question is not sent for an old turn).
-func justStopped(id, last string, ago time.Duration) proto.Session {
-	c := stopped(id, last)
-	c.UpdatedAt = time.Now().Add(-ago).UTC().Truncate(time.Second)
-	c.StartedByPersona = true // only an agent Persona started is asked
-	return c
-}
-
-func askTick(s *Service) { s.workTick(context.Background(), time.Now().Add(time.Second)) }
 
 // askTickNoBackfill is askTick with the tick's backfill pass not due. A case that moves the session on to a later turn
 // makes that transcript look like a turn that ended unseen, so the tick also triages it in a background goroutine
@@ -74,7 +47,7 @@ func TestCloseoutAskOnce(t *testing.T) {
 	c := justStopped("s1", askReply, time.Minute)
 	f.setSessions("box", c)
 	triage(t, s, "s1")
-	if e := entryOf(t, s, "s1"); e.WakeAt == nil || e.Work.CloseoutAsk != closeoutAskPending || e.Work.WakeAt != nil {
+	if e := entryOf(t, s, "s1"); e.WakeAt == nil || e.Work.CloseoutAsk != closeoutAskPending || !e.Work.WakeAt.IsZero() {
 		t.Fatalf("not scheduled: %+v", e)
 	}
 	if got := f.sentToAgents(); len(got) != 0 {
@@ -168,9 +141,9 @@ func TestCloseoutAskOnlyWhenDue(t *testing.T) {
 			f.triage = `{"phase":"done","line":"提了 PR","artifacts":[{"kind":"pr","ref":"https://github.com/example/app/pull/12"}]}`
 		},
 		"waits": func(_ *Service, f *fakeHub, c *proto.Session) {
-			workedTurn(f, "A 还是 B？")
-			c.LastText = "A 还是 B？"
-			f.triage = `{"phase":"blocked","on":"user","line":"选哪个","questions":[{"question":"A 还是 B？","options":[{"label":"A"},{"label":"B"}]}]}`
+			workedTurn(f, "CI 还在跑，过了再说")
+			c.LastText = "CI 还在跑，过了再说"
+			f.triage = `{"phase":"blocked","on":"external","line":"等 CI","wait":{"what":"CI 通过","check_minutes":5}}`
 		},
 		"supervised": func(s *Service, _ *fakeHub, _ *proto.Session) {
 			putTodo(s, Todo{ID: "todo_x", Title: "任务", Supervision: &Supervision{Supervisor: "conv-main"},
@@ -210,7 +183,7 @@ func TestCloseoutAskDoneWithoutEvidence(t *testing.T) {
 	putTodo(s, Todo{ID: "todo_x", Title: "任务", Agents: []TodoAgent{{MachineID: "box", SessionID: "s1"}}})
 	f.setSessions("box", justStopped("s1", askReply, time.Minute))
 	triage(t, s, "s1")
-	if w, ok := reportOf(t, s, "s1"); !ok || w.Phase != proto.WorkDone || w.WakeAt != nil || w.CloseoutAsk != "" {
+	if w, ok := reportOf(t, s, "s1"); !ok || w.Phase != proto.WorkDone || !w.WakeAt.IsZero() || w.CloseoutAsk != "" {
 		t.Fatalf("the apps are told %+v", w)
 	}
 	askTick(s)

@@ -1,0 +1,11 @@
+{
+  "manifest_version": 1, "id": "qa-lists", "name": "Lists", "version": "1.0.0",
+  "runtime": {"command": "bin/lists"}, "engines": {"extension_protocol": 1},
+  "contributes": {
+    "ui": [{"id": "lists", "title": "Lists", "placement": "extension_page"}],
+    "prompts": [{"id": "review-list", "kind": "quick", "title": "Review", "text": "Review this list."}]
+  },
+  "conversation_scopes": [
+    {"id": "checklist", "ui": ["lists"], "prompts": ["review-list"], "operations": ["read", "propose_update"]}
+  ]
+}

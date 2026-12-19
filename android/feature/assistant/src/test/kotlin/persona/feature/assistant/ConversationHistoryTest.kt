@@ -122,7 +122,7 @@ class ConversationHistoryTest {
         rule.onNode(hasText(first.title) and hasClickAction()).performTouchInput { longClick() }
         // what it last said, as prose, and when, above the items
         rule.onNodeWithText("行程已经排好了：周五出发。").assertExists()
-        val labels = listOf("设为常驻", "重命名…", "归档", "拷贝会话 ID", "拷贝诊断", "结束…")
+        val labels = listOf("设为方向…", "重命名…", "归档", "复制会话 ID", "复制诊断信息", "结束…")
         val tops = labels.map { rule.onNode(hasText(it) and hasAnyAncestor(isDialog())).fetchSemanticsNode().boundsInRoot.top }
         assertEquals("iOS's order", tops.sorted(), tops)
         assertTrue("the preview is above the items",
@@ -131,8 +131,8 @@ class ConversationHistoryTest {
 
     @Test fun copyDiagnosticsCopiesTheStructure() {
         show()
-        rule.onAllNodesWithContentDescription("对话操作")[1].performClick()
-        rule.onNodeWithText("拷贝诊断").performClick()
+        rule.onAllNodesWithContentDescription("对话操作")[0].performClick()
+        rule.onNodeWithText("复制诊断信息").performClick()
         rule.waitForIdle()
         val clipboard = rule.activity.getSystemService(android.content.ClipboardManager::class.java)
         val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
@@ -142,9 +142,9 @@ class ConversationHistoryTest {
 
     @Test fun theMainConversationCopiesButIsNotRenamedOrArchived() {
         show()
-        menuOf(0)
-        rule.onNodeWithText("拷贝会话 ID").assertExists()
-        rule.onNodeWithText("拷贝诊断").assertExists()
+        rule.onNodeWithTag("sidebar-header-main").performTouchInput { longClick() }
+        rule.onNodeWithText("复制会话 ID").assertExists()
+        rule.onNodeWithText("复制诊断信息").assertExists()
         rule.onAllNodesWithText("重命名…").assertCountEquals(0)
         rule.onAllNodesWithText("归档").assertCountEquals(0)
     }
@@ -157,7 +157,7 @@ class ConversationHistoryTest {
         rule.onAllNodesWithText(first.title).assertCountEquals(0)
         assertTrue(notices.toString(), "已归档" to FeedbackStyle.Success in notices)
         // The main conversation has no swipe: nothing more is archived.
-        rule.onNode(hasText("主对话") and hasClickAction()).performTouchInput { swipeLeft() }
+        rule.onNodeWithTag("sidebar-header-main").performTouchInput { swipeLeft() }
         rule.waitForIdle()
         assertEquals(listOf(first.key), hub.archived)
     }
@@ -185,7 +185,7 @@ class ConversationHistoryTest {
     @Test fun archivingCountsTheChatUnderArchived() {
         val hub = show()
         rule.onAllNodesWithText("已归档", substring = true).assertCountEquals(0)
-        menuOf(1)
+        menuOf(0)
         rule.onNodeWithText("归档").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("已归档（1）").performScrollTo().assertExists()
@@ -225,9 +225,11 @@ class ConversationHistoryTest {
         assertEquals("any other title is drawn as it is", emptyList<Pair<Int, Int>>(), other)
     }
 
-    @Test fun archivedRowsDrawTheTitleWholeInBrief() = assertEquals(emptyList<Pair<Int, Int>>(), archivedSpans(AppStyle.Brief).first)
+    @Test fun archivedRowsQuietTheDayAndKindInBrief() =
+        assertEquals(listOf(0 to "1101 | 修复 | ".length), archivedSpans(AppStyle.Brief).first)
 
-    @Test fun archivedRowsDrawTheTitleWholeInBoard() = assertEquals(emptyList<Pair<Int, Int>>(), archivedSpans(AppStyle.Board).first)
+    @Test fun archivedRowsQuietTheDayAndKindInBoard() =
+        assertEquals(listOf(0 to "1101 | 修复 | ".length), archivedSpans(AppStyle.Board).first)
 
     // The history says when as iOS does (`Fmt.relative`): minutes ago, not the date and time (#4339 C12).
     @Test fun theHistorySaysWhenAsIOSDoes() {

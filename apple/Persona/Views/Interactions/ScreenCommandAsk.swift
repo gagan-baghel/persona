@@ -156,16 +156,11 @@ struct ScreenCommandAskBody: View {
         }
     }
 
+    /// Claude Code's own words under the plain warning: the shared fold's Original (3.10.1 `.raw`, #23900).
     private var originalButton: some View {
-        Button {
+        DisclosureButton(kind: .raw, open: showsOriginal, identifier: "screen-warning-original") {
             withAnimation(Theme.Motion.standard) { showsOriginal.toggle() }
-        } label: {
-            Text(showsOriginal ? String(localized: "Hide Original") : String(localized: "Show Original")).lineLimit(1)
         }
-        .font(Theme.Font.captionMedium)
-        .buttonStyle(.plain)
-        .foregroundStyle(Theme.accent)
-        .accessibilityIdentifier("screen-warning-original")
     }
 }
 

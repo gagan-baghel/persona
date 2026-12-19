@@ -25,10 +25,16 @@ private struct HubLinkSheetPage: View {
     var close: () -> Void
 
     var body: some View {
-        switch page {
-        case .todo(let id): TodoDetailView(todoID: id).sheetDone(close)
-        case .knowledge(let entry): KnowledgeDetailView(entry: entry).sheetDone(close)
-        case .machine(let ref): MachineDetailView(ref: ref).sheetDone(close)
+        page.destination.sheetDone(close)
+    }
+}
+
+extension HubLinkSheet {
+    @ViewBuilder var destination: some View {
+        switch self {
+        case .todo(let id): TodoDetailView(todoID: id)
+        case .knowledge(let entry): KnowledgeDetailView(entry: entry)
+        case .machine(let ref): MachineDetailView(ref: ref)
         }
     }
 }

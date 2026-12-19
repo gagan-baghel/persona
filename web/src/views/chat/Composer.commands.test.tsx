@@ -4,10 +4,13 @@
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../i18n";
+import { addFiles, getComposerFiles, removeFile } from "../../lib/composer-files";
+import { addQuote, getQuotes, setQuotes } from "../../lib/drafts";
 import { loadPages } from "../../lib/lazy-page";
 import { onModelPicker } from "../../lib/model-switch";
 import { onPermissionPicker } from "../../lib/permissions-command";
-import { Composer, type Outgoing } from "./Composer";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -136,5 +139,124 @@ describe("the send button with a picker command", () => {
     expect(onSend).not.toHaveBeenCalled();
     expect(editor()).toBeNull();
     expect(box().value).toBe("");
+  });
+});
+
+describe("confirming /clear from the slash palette", () => {
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+  const button = (label: "Confirm" | "Cancel") => {
+    const text = t(label === "Confirm" ? "chat-composeroverlays.confirm_ok" : "common.cancel");
+    return [...dialog()!.querySelectorAll("button")].find((el) => el.textContent?.trim() === text)!;
+  };
+
+  async function pickClear() {
+    type(box(), "/c");
+    const clear = [...host.querySelectorAll<HTMLElement>('[data-slash-palette] [role="option"]')]
+      .find((el) => el.textContent === "clear");
+    expect(clear).toBeDefined();
+    await tap(clear!);
+    await act(async () => { await vi.waitFor(() => expect(dialog()).not.toBeNull()); });
+  }
+
+  it("sends exactly one standalone command only after confirmation", async () => {
+    const onSend = vi.fn(async (_m: Outgoing) => true);
+    mount({ onSend });
+    await pickClear();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box().value).toBe("/c");
+    const confirm = button("Confirm");
+    await act(async () => { confirm.click(); confirm.click(); });
+    expect(onSend.mock.calls).toEqual([[{ text: "/clear", images: [] }]]);
+    expect(dialog()).toBeNull();
+    expect(box().value).toBe("");
+  });
+
+  it.each(["Cancel", "Escape"])("keeps the draft and sends nothing on %s", async (dismiss) => {
+    const onSend = vi.fn(async (_m: Outgoing) => true);
+    mount({ onSend });
+    await pickClear();
+    if (dismiss === "Cancel") await tap(button(dismiss));
+    else act(() => dialog()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    expect(dialog()).toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box().value).toBe("/c");
+  });
+
+  it.each(["", "next message"])("restores a rejected command and keeps the next draft %j", async (next) => {
+    let rejectSend!: (accepted: boolean) => void;
+    const onSend = vi.fn((_m: Outgoing) => new Promise<boolean>((resolve) => { rejectSend = resolve; }));
+    mount({ onSend });
+    await pickClear();
+    await tap(button("Confirm"));
+    expect(box().value).toBe("");
+    if (next) type(box(), next);
+    await act(async () => rejectSend(false));
+    expect(box().value).toBe(next ? `/clear\n${next}` : "/clear");
+  });
+
+  it("discards a confirmation when the composer switches conversations", async () => {
+    const firstSend = vi.fn(async (_m: Outgoing) => true);
+    const secondSend = vi.fn(async (_m: Outgoing) => true);
+    mount({ onSend: firstSend });
+    await pickClear();
+    const staleButton = button("Confirm");
+    mount({ draftKey: "other-commands", onSend: secondSend });
+    await tap(staleButton);
+    expect(dialog()).toBeNull();
+    expect(firstSend).not.toHaveBeenCalled();
+    expect(secondSend).not.toHaveBeenCalled();
+    expect(box().value).toBe("");
+  });
+
+  it.each<Partial<ComponentProps<typeof Composer>>>([
+    { commands: [] }, { working: true }, { needsYou: true }, { disabled: true }, { loadingDraft: true }, { blocked: { label: "Blocked" } },
+  ])("keeps the draft when eligibility changes to %j", async (props) => {
+    const onSend = vi.fn(async (_m: Outgoing) => true);
+    mount({ onSend });
+    await pickClear();
+    mount({ onSend, ...props });
+    await tap(button("Confirm"));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box().value).toBe("/c");
+  });
+
+  it("keeps text that replaced the draft while the dialog was open", async () => {
+    const onSend = vi.fn(async (_m: Outgoing) => true);
+    mount({ onSend });
+    await pickClear();
+    type(box(), "New draft");
+    await tap(button("Confirm"));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box().value).toBe("New draft");
+  });
+
+  it("keeps a quote added before confirmation", async () => {
+    const onSend = vi.fn(async (_m: Outgoing) => true);
+    mount({ onSend });
+    await pickClear();
+    act(() => addQuote(KEY, { text: "Keep this quote", from: "Agent" }));
+    cleanups.push(() => setQuotes(KEY, []));
+    await tap(button("Confirm"));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box().value).toBe("/clear");
+    expect(getQuotes(KEY).list.map((quote) => quote.text)).toEqual(["Keep this quote"]);
+  });
+
+  it("fills the command and keeps a pending upload", async () => {
+    const files = await import("../../lib/file-ops");
+    const upload = vi.spyOn(files, "uploadAttachment").mockImplementation((_mid, _file, opts) =>
+      new Promise((_resolve, reject) => opts?.signal?.addEventListener("abort", () => reject(opts.signal?.reason), { once: true })));
+    cleanups.push(() => upload.mockRestore());
+    const onSend = vi.fn(async (_m: Outgoing) => true);
+    mount({ onSend });
+    await pickClear();
+    await act(async () => { addFiles(KEY, "test-machine", [new File(["attachment"], "notes.txt")]); });
+    const [file] = getComposerFiles(KEY);
+    cleanups.push(() => removeFile(KEY, file.id));
+    expect(file.state).toBe("uploading");
+    await tap(button("Confirm"));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box().value).toBe("/clear");
+    expect(getComposerFiles(KEY)).toEqual([file]);
   });
 });

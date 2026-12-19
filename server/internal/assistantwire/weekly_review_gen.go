@@ -289,17 +289,20 @@ func (v *WeeklyReviewMeetingState) UnmarshalJSON(data []byte) error {
 // when the review is read (RFC 3339 starts, soonest first), whatever the state, so a booked meeting can be moved and
 // a declined one booked after all: none overlaps a timed to-do (other than the meeting's own) or the owner's quiet
 // hours. Once booked, at is the time its to-do says now (moving the to-do on the calendar moves the meeting) and
-// todo_id that to-do; deleting the to-do offers times again. minutes is how long it lasts.
+// todo_id that to-do; deleting the to-do offers times again. minutes is how long it lasts. call is what came of the
+// booked time's call once it has come (#19127): only for the time booked now, so moving the to-do starts afresh.
 type WeeklyReviewMeeting struct {
 	State   WeeklyReviewMeetingState `json:"state"`
 	Slots   []string                 `json:"slots,omitempty"`
 	At      string                   `json:"at,omitempty"`
 	TodoID  wireids.TodoID           `json:"todo_id,omitempty"`
 	Minutes int                      `json:"minutes"`
+	Call    WeeklyReviewMeetingCall  `json:"call,omitempty"`
 }
 
 // WeeklyReviewMeetingChoice: what the owner picked for a review's meeting: slot, one of the offered times (at);
-// document, the document only; skip, no meeting this week. Closed: a newer choice decodes as unknown.
+// document, the document only; skip, no meeting this week; call, ring now for the booked meeting (Call me now,
+// #19127). Closed: a newer choice decodes as unknown.
 // A value this side does not know keeps its raw string and is not Valid.
 type WeeklyReviewMeetingChoice string
 
@@ -307,15 +310,16 @@ const (
 	WeeklyReviewMeetingChoiceSlot     WeeklyReviewMeetingChoice = "slot"
 	WeeklyReviewMeetingChoiceDocument WeeklyReviewMeetingChoice = "document"
 	WeeklyReviewMeetingChoiceSkip     WeeklyReviewMeetingChoice = "skip"
+	WeeklyReviewMeetingChoiceCall     WeeklyReviewMeetingChoice = "call"
 )
 
 // WeeklyReviewMeetingChoices are the values of WeeklyReviewMeetingChoice, in order.
-var WeeklyReviewMeetingChoices = []WeeklyReviewMeetingChoice{WeeklyReviewMeetingChoiceSlot, WeeklyReviewMeetingChoiceDocument, WeeklyReviewMeetingChoiceSkip}
+var WeeklyReviewMeetingChoices = []WeeklyReviewMeetingChoice{WeeklyReviewMeetingChoiceSlot, WeeklyReviewMeetingChoiceDocument, WeeklyReviewMeetingChoiceSkip, WeeklyReviewMeetingChoiceCall}
 
 // Valid reports whether v is one of WeeklyReviewMeetingChoices.
 func (v WeeklyReviewMeetingChoice) Valid() bool {
 	switch v {
-	case WeeklyReviewMeetingChoiceSlot, WeeklyReviewMeetingChoiceDocument, WeeklyReviewMeetingChoiceSkip:
+	case WeeklyReviewMeetingChoiceSlot, WeeklyReviewMeetingChoiceDocument, WeeklyReviewMeetingChoiceSkip, WeeklyReviewMeetingChoiceCall:
 		return true
 	}
 	return false
@@ -330,6 +334,47 @@ func (v *WeeklyReviewMeetingChoice) UnmarshalJSON(data []byte) error {
 	*v = WeeklyReviewMeetingChoice(raw)
 	if !v.Valid() && WeeklyReviewWireUnknownEnum != nil {
 		WeeklyReviewWireUnknownEnum("WeeklyReviewMeetingChoice", raw)
+	}
+	return nil
+}
+
+// WeeklyReviewMeetingCall: what came of a booked meeting's call (#19127): ringing, Persona is calling the owner's
+// iPhone; answered, the call is on; missed, nobody answered or the owner declined (no second ring: a notification
+// offers Call me now); ended, the meeting was held and its to-do is done; notified, no ring, a notification said the
+// time had come (the owner chose notifications only, the time fell in quiet hours, or no iPhone could ring). Closed:
+// a newer state decodes as unknown.
+// A value this side does not know keeps its raw string and is not Valid.
+type WeeklyReviewMeetingCall string
+
+const (
+	WeeklyReviewMeetingCallRinging  WeeklyReviewMeetingCall = "ringing"
+	WeeklyReviewMeetingCallAnswered WeeklyReviewMeetingCall = "answered"
+	WeeklyReviewMeetingCallMissed   WeeklyReviewMeetingCall = "missed"
+	WeeklyReviewMeetingCallEnded    WeeklyReviewMeetingCall = "ended"
+	WeeklyReviewMeetingCallNotified WeeklyReviewMeetingCall = "notified"
+)
+
+// WeeklyReviewMeetingCalls are the values of WeeklyReviewMeetingCall, in order.
+var WeeklyReviewMeetingCalls = []WeeklyReviewMeetingCall{WeeklyReviewMeetingCallRinging, WeeklyReviewMeetingCallAnswered, WeeklyReviewMeetingCallMissed, WeeklyReviewMeetingCallEnded, WeeklyReviewMeetingCallNotified}
+
+// Valid reports whether v is one of WeeklyReviewMeetingCalls.
+func (v WeeklyReviewMeetingCall) Valid() bool {
+	switch v {
+	case WeeklyReviewMeetingCallRinging, WeeklyReviewMeetingCallAnswered, WeeklyReviewMeetingCallMissed, WeeklyReviewMeetingCallEnded, WeeklyReviewMeetingCallNotified:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to WeeklyReviewWireUnknownEnum.
+func (v *WeeklyReviewMeetingCall) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = WeeklyReviewMeetingCall(raw)
+	if !v.Valid() && WeeklyReviewWireUnknownEnum != nil {
+		WeeklyReviewWireUnknownEnum("WeeklyReviewMeetingCall", raw)
 	}
 	return nil
 }
@@ -359,8 +404,8 @@ type WeeklyReviewList struct {
 
 // WeeklyReviewSettings: GET and PUT /api/v1/weekly-review/settings, and the persona_settings value
 // assistant.weekly_review: whether the review is prepared on its own each week, on which weekday (1 Monday … 7
-// Sunday) and at what local time (HH:MM), and which sources it reads. A review asked for by hand is prepared whatever
-// enabled says.
+// Sunday) and at what local time (HH:MM), which sources it reads and, call, how the owner is told a booked meeting
+// has come (absent from a module before #19127: ring). A review asked for by hand is prepared whatever enabled says.
 type WeeklyReviewSettings struct {
 	Enabled bool   `json:"enabled"`
 	Weekday int    `json:"weekday"`
@@ -368,6 +413,42 @@ type WeeklyReviewSettings struct {
 	// Each source's switch, true when the review may read it; every source named. A client that knows fewer sources may
 	// send only those: the others keep their stored value.
 	Sources WeeklyReviewSettingsSources `json:"sources"`
+	Call    WeeklyReviewCallMode        `json:"call,omitempty"`
+}
+
+// WeeklyReviewCallMode: how the owner is told a booked review meeting has come (#19127): ring, Persona calls their
+// iPhone at that time; notify, a notification only. Closed: a newer mode decodes as unknown.
+// A value this side does not know keeps its raw string and is not Valid.
+type WeeklyReviewCallMode string
+
+const (
+	WeeklyReviewCallModeRing   WeeklyReviewCallMode = "ring"
+	WeeklyReviewCallModeNotify WeeklyReviewCallMode = "notify"
+)
+
+// WeeklyReviewCallModes are the values of WeeklyReviewCallMode, in order.
+var WeeklyReviewCallModes = []WeeklyReviewCallMode{WeeklyReviewCallModeRing, WeeklyReviewCallModeNotify}
+
+// Valid reports whether v is one of WeeklyReviewCallModes.
+func (v WeeklyReviewCallMode) Valid() bool {
+	switch v {
+	case WeeklyReviewCallModeRing, WeeklyReviewCallModeNotify:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to WeeklyReviewWireUnknownEnum.
+func (v *WeeklyReviewCallMode) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = WeeklyReviewCallMode(raw)
+	if !v.Valid() && WeeklyReviewWireUnknownEnum != nil {
+		WeeklyReviewWireUnknownEnum("WeeklyReviewCallMode", raw)
+	}
+	return nil
 }
 
 // WeeklyReviewSettingsSources: one field for each WeeklyReviewSource of WeeklyReviewSettings.sources.

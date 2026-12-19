@@ -3,6 +3,7 @@ package domainrules
 import (
 	"go/ast"
 	"go/token"
+	"strings"
 )
 
 // A Count is one shrink-only count of an application package: how many of a habit the domain model replaces its
@@ -100,6 +101,62 @@ func Ratchets(pkgs []*Pkg, idx Index) ([]Count, error) {
 		}
 	}
 	return out, nil
+}
+
+// A Struct is a struct type a production file declares, as the moves read it (Base.exports).
+type Struct struct {
+	Name   string
+	Local  bool   // declared in a function
+	Record bool   // an exported name with an exported field: the shape app-exported-record counts
+	Fields string // its fields' names (an embedded one's type name), first letters lowered, sorted, joined by spaces
+}
+
+// structs is the struct types the production files of pkgs that keep selects declare, a function's included (an
+// alias declares none), by file (its path under the root). It parses the files.
+func structs(pkgs []*Pkg, keep func(rel string) bool) (map[string][]Struct, error) {
+	out := map[string][]Struct{}
+	for _, p := range pkgs {
+		for _, f := range p.Files {
+			if f.Test || !keep(f.Rel) {
+				continue
+			}
+			if err := f.parse(); err != nil {
+				return nil, err
+			}
+			top := map[*ast.TypeSpec]bool{}
+			for _, d := range f.ast.Decls {
+				if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.TYPE {
+					for _, spec := range gd.Specs {
+						top[spec.(*ast.TypeSpec)] = true
+					}
+				}
+			}
+			var types []Struct
+			ast.Inspect(f.ast, func(n ast.Node) bool {
+				if x, ok := n.(*ast.TypeSpec); ok && x.Assign == 0 {
+					if st, ok := x.Type.(*ast.StructType); ok {
+						types = append(types, Struct{Name: x.Name.Name, Local: !top[x],
+							Record: exported(x.Name.Name) && exportedField(st), Fields: structFields(st)})
+					}
+				}
+				return true
+			})
+			out[f.Rel] = types
+		}
+	}
+	return out, nil
+}
+
+// structFields is a struct type's fields as a Struct names them.
+func structFields(st *ast.StructType) string {
+	var names []string
+	for _, f := range st.Fields.List {
+		for _, n := range fieldNames(f) {
+			names = append(names, lower(n))
+		}
+	}
+	sortStrings(names)
+	return strings.Join(names, " ")
 }
 
 // exportedField says whether a struct type has an exported field, an embedded exported type included.

@@ -1,6 +1,7 @@
 // Settings › Notifications › Browser notifications (#18024): the closed-page delivery status and test that belong to the
 // unified switch in NotificationSettings. This component deliberately has no switch of its own. The browser subscribes
 // when that switch turns on where Web Push is supported; elsewhere these rows explain the local-only fallback (#7459).
+import { useEffect, useRef, useState } from "react";
 import { formatDate, t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { sendTestPush, type WebPushState, type WebPushSupport } from "../../lib/web-push";
@@ -38,13 +39,29 @@ export function webPushHint(support: WebPushSupport, s: WebPushState, permission
 export function WebPushSettings({ active, support, state: s, permission }: { active: boolean; support: WebPushSupport; state: WebPushState; permission: Permission }) {
   const on = !!s.status?.subscribed;
   const usable = support === "ok" && s.loaded && !s.hubMissing;
+  const [testing, setTesting] = useState(false);
+  const mountedRef = useRef(true);
+  const testingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const test = async () => {
+    if (testingRef.current || s.working) return;
+    testingRef.current = true;
+    setTesting(true);
     try {
       await sendTestPush();
+      if (!mountedRef.current) return;
       toast(t("settings-notifications.webpush_test_sent"));
     } catch (e) {
+      if (!mountedRef.current) return;
       toast(t("settings-notifications.webpush_test_failed", { error: errorText(e) }), "error");
+    } finally {
+      testingRef.current = false;
+      if (mountedRef.current) setTesting(false);
     }
   };
 
@@ -56,7 +73,7 @@ export function WebPushSettings({ active, support, state: s, permission }: { act
       </Row>
       {on && usable && (
         <Row label={t("settings-notifications.webpush_test_label")} hint={t("settings-notifications.webpush_test_hint")} wrapHint>
-          <Button tone="secondary" onClick={() => void test()} disabled={s.working} busy={s.working}>
+          <Button tone="secondary" onClick={() => void test()} disabled={s.working || testing} busy={s.working || testing}>
             {t("settings-notifications.webpush_test")}
           </Button>
         </Row>

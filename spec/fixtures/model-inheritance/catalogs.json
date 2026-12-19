@@ -1,0 +1,1744 @@
+{
+  "legacy": {
+    "default_permission_mode": "",
+    "providers": [
+      {
+        "api": "messages",
+        "has_key": true,
+        "id": "launcher.screening",
+        "kind": "api",
+        "model": "claude-sonnet-5-5",
+        "name": "screening",
+        "source": "persona"
+      },
+      {
+        "agent": "agy",
+        "id": "launcher.shared",
+        "kind": "launcher",
+        "machines": ["server", "inbox"],
+        "name": "shared",
+        "source": "path"
+      },
+      {
+        "agent": "claude",
+        "id": "launcher.claude",
+        "kind": "launcher",
+        "machines": ["server"],
+        "name": "Claude Code default",
+        "source": "builtin"
+      },
+      {
+        "id": "plugin.fixture-voice",
+        "kind": "plugin",
+        "model": "speech-default",
+        "models": [
+          {"id": "speech-default"},
+          {"id": "speech-custom"}
+        ],
+        "name": "Fixture voice"
+      },
+      {
+        "id": "plugin.other-voice",
+        "kind": "plugin",
+        "model": "speech-default",
+        "models": [
+          {"id": "speech-default"}
+        ],
+        "name": "Other voice"
+      }
+    ],
+    "purposes": [
+      {
+        "category_id": "assistant",
+        "config_dirs": ["private", "legacy"],
+        "effective": {
+          "model": "gemini-pro-orchestrator",
+          "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+          "provider": "launcher.shared"
+        },
+        "fields": ["provider", "model", "effort", "permission_mode", "config_dir"],
+        "group": "Default models",
+        "id": "assistant",
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "server",
+        "name": "Conversation defaults",
+        "override": {
+          "model": "gemini-pro-orchestrator",
+          "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+          "provider": "launcher.shared"
+        },
+        "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 2,
+        "uses": [
+          {"name": "Chatting with the current avatar"},
+          {"name": "Scheduled tasks"},
+          {"name": "In-meeting conversation"},
+          {"name": "Lark /agent"}
+        ]
+      },
+      {
+        "category_id": "agent.new",
+        "effective": {"permission_mode": "acceptEdits", "provider": "launcher.unseen"},
+        "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Default models",
+        "id": "agent.new",
+        "kind": "launcher",
+        "launch": "engine",
+        "name": "Agents",
+        "override": {"permission_mode": "acceptEdits", "provider": "launcher.unseen"},
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2,
+        "uses": [
+          {"name": "New agents"},
+          {"name": "AI twin runs"}
+        ]
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Default models",
+        "id": "kb",
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Processing",
+        "override": {"provider": "launcher.screening"},
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2,
+        "uses": [
+          {"name": "Drafting replies"},
+          {"name": "Organizing knowledge and compressing chats"},
+          {"name": "Organizing projects and extracting items"},
+          {"name": "Chat titles, agent tab names, todo titles and meeting titles"},
+          {"name": "Meeting minutes"},
+          {"name": "Meeting answers when the in-meeting conversation can't run"}
+        ]
+      },
+      {
+        "category_id": "inbox.triage",
+        "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Default models",
+        "id": "inbox.triage",
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Sorting",
+        "override": {"provider": "launcher.screening"},
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3,
+        "uses": [
+          {"name": "Inbox sorting and summaries"},
+          {"name": "Judging importance"},
+          {"name": "Deciding whether to reply or hand to an agent"}
+        ]
+      },
+      {
+        "category_id": "agent.delegate",
+        "effective": {"effort": "high", "model": "claude-opus-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Default models",
+        "id": "agent.delegate",
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Answering agents' questions",
+        "override": {"effort": "high"},
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3,
+        "uses": [
+          {"name": "Deciding whether to answer an agent's question for you"}
+        ]
+      },
+      {
+        "category_id": "translate",
+        "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Default models",
+        "id": "translate",
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Text and mail translation",
+        "override": {"model": "claude-sonnet-5-5"},
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3,
+        "uses": [
+          {"name": "Text and mail translation"}
+        ]
+      },
+      {
+        "category_id": "agent.new",
+        "effective": {"provider": "launcher.claude"},
+        "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Agents",
+        "id": "inbox.agent",
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "inbox",
+        "name": "AI twin runs",
+        "override": {"provider": "launcher.claude"},
+        "parent": "agent.new",
+        "provider_ids": ["launcher.screening", "launcher.shared"],
+        "revision": 3
+      },
+      {
+        "category_id": "assistant",
+        "effective": {"model": "gemini-lark", "permission_mode": "acceptEdits", "provider": "launcher.shared"},
+        "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Agents",
+        "id": "lark.agent",
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "server",
+        "name": "Lark /agent",
+        "override": {"model": "gemini-lark"},
+        "parent": "assistant",
+        "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "assistant",
+        "effective": {
+          "model": "gemini-pro-orchestrator",
+          "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+          "provider": "launcher.shared"
+        },
+        "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Agents",
+        "id": "larkx.guest",
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "server",
+        "name": "Private-chat guest research",
+        "override": {},
+        "parent": "assistant",
+        "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 0
+      },
+      {
+        "category_id": "assistant",
+        "effective": {
+          "model": "gemini-pro-orchestrator",
+          "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+          "provider": "launcher.shared"
+        },
+        "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Main chat",
+        "id": "assistant.supervise",
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "server",
+        "name": "Background supervisor",
+        "override": {},
+        "parent": "assistant",
+        "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "assistant",
+        "effective": {"provider": "launcher.claude"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Main chat",
+        "id": "meeting.room",
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "server",
+        "name": "In-meeting conversation",
+        "override": {"provider": "launcher.claude"},
+        "parent": "assistant",
+        "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-minutes", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Processing",
+        "id": "meeting.minutes",
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Meeting minutes",
+        "override": {"model": "claude-minutes"},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "assistant",
+        "effective": {
+          "model": "gemini-pro-orchestrator",
+          "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+          "provider": "launcher.shared"
+        },
+        "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Main chat",
+        "id": "assistant.main",
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "server",
+        "name": "Main chat",
+        "override": {"model": "gemini-pro-orchestrator"},
+        "parent": "assistant",
+        "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "review.code",
+        "effective": {"provider": "launcher.claude"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Agents",
+        "id": "review.code",
+        "kind": "launcher",
+        "launch": "engine",
+        "name": "Code review",
+        "override": {"provider": "launcher.claude"},
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3,
+        "uses": [
+          {"name": "Independent code reviews of Agent sessions"}
+        ]
+      },
+      {
+        "category_id": "review.plan",
+        "effective": {},
+        "fields": ["provider", "model"],
+        "group": "Agents",
+        "id": "review.plan",
+        "kind": "api",
+        "name": "Plan & decision review",
+        "override": {},
+        "provider_ids": ["launcher.screening"],
+        "revision": 0,
+        "uses": [
+          {"name": "Independent second opinions on task plans and decisions"}
+        ]
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Extensions",
+        "id": "extension.stored-example",
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Example extension",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3
+      }
+    ]
+  },
+  "inheritance": {
+    "counts": {
+      "by_root": {"agent.new": 1, "assistant": 5, "kb": 5},
+      "plugins": 1,
+      "total": 11
+    },
+    "default_permission_mode": "",
+    "layout_version": 1,
+    "overrides_revision": "fixture-revision",
+    "providers": [
+      {
+        "api": "messages",
+        "has_key": true,
+        "id": "launcher.screening",
+        "kind": "api",
+        "model": "claude-sonnet-5-5",
+        "name": "screening",
+        "source": "persona"
+      },
+      {
+        "agent": "agy",
+        "id": "launcher.shared",
+        "kind": "launcher",
+        "machines": ["server", "inbox"],
+        "name": "shared",
+        "source": "path"
+      },
+      {
+        "agent": "claude",
+        "id": "launcher.claude",
+        "kind": "launcher",
+        "machines": ["server"],
+        "name": "Claude Code default",
+        "source": "builtin"
+      },
+      {
+        "id": "plugin.fixture-voice",
+        "kind": "plugin",
+        "model": "speech-default",
+        "models": [
+          {"id": "speech-default"},
+          {"id": "speech-custom"}
+        ],
+        "name": "Fixture voice"
+      },
+      {
+        "id": "plugin.other-voice",
+        "kind": "plugin",
+        "model": "speech-default",
+        "models": [
+          {"id": "speech-default"}
+        ],
+        "name": "Other voice"
+      }
+    ],
+    "purposes": [
+      {
+        "category_id": "assistant",
+        "config_dirs": ["private", "legacy"],
+        "effective": {
+          "model": "gemini-pro-orchestrator",
+          "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+          "provider": "launcher.shared"
+        },
+        "fields": ["provider", "model", "effort", "permission_mode", "config_dir"],
+        "group": "Default models",
+        "id": "assistant",
+        "inheritance": {
+          "kind": "root",
+          "model_state": "overridden",
+          "overridden_fields": ["provider", "model", "orchestrator"],
+          "root_id": "assistant"
+        },
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "server",
+        "name": "Conversation defaults",
+        "override": {
+          "model": "gemini-pro-orchestrator",
+          "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+          "provider": "launcher.shared"
+        },
+        "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 2,
+        "uses": [
+          {"name": "Chatting with the current avatar"},
+          {"name": "Scheduled tasks"},
+          {"name": "In-meeting conversation"},
+          {"name": "Lark /agent"}
+        ]
+      },
+      {
+        "category_id": "agent.new",
+        "effective": {"permission_mode": "acceptEdits", "provider": "launcher.unseen"},
+        "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Default models",
+        "id": "agent.new",
+        "inheritance": {
+          "kind": "root",
+          "model_state": "overridden",
+          "overridden_fields": ["provider"],
+          "root_id": "agent.new"
+        },
+        "kind": "launcher",
+        "launch": "engine",
+        "name": "Agents",
+        "override": {"permission_mode": "acceptEdits", "provider": "launcher.unseen"},
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2,
+        "uses": [
+          {"name": "New agents"},
+          {"name": "AI twin runs"}
+        ]
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Default models",
+        "id": "kb",
+        "inheritance": {
+          "kind": "root",
+          "model_state": "overridden",
+          "overridden_fields": ["provider"],
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Processing",
+        "override": {"provider": "launcher.screening"},
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2,
+        "uses": [
+          {"name": "Drafting replies"},
+          {"name": "Organizing knowledge and compressing chats"},
+          {"name": "Organizing projects and extracting items"},
+          {"name": "Chat titles, agent tab names, todo titles and meeting titles"},
+          {"name": "Meeting minutes"},
+          {"name": "Meeting answers when the in-meeting conversation can't run"}
+        ]
+      },
+      {
+        "category_id": "inbox.triage",
+        "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Default models",
+        "id": "inbox.triage",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "overridden",
+          "overridden_fields": ["provider"],
+          "parent_id": "kb",
+          "reset": {
+            "compatible": true,
+            "effective_resolved": {
+              "effort": "off",
+              "model": "claude-sonnet-5-5",
+              "model_name": "Sonnet 5.5",
+              "provider": "launcher.screening",
+              "provider_name": "screening"
+            },
+            "target_id": "kb",
+            "target_kind": "purpose"
+          },
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Sorting",
+        "override": {"provider": "launcher.screening"},
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3,
+        "uses": [
+          {"name": "Inbox sorting and summaries"},
+          {"name": "Judging importance"},
+          {"name": "Deciding whether to reply or hand to an agent"}
+        ]
+      },
+      {
+        "category_id": "agent.delegate",
+        "effective": {"effort": "high", "model": "claude-opus-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Default models",
+        "id": "agent.delegate",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "overridden",
+          "overridden_fields": ["effort"],
+          "parent_id": "inbox.triage",
+          "reset": {
+            "compatible": true,
+            "effective_resolved": {
+              "effort": "medium",
+              "model": "claude-opus-5-5",
+              "model_name": "Opus 5.5",
+              "provider": "launcher.screening",
+              "provider_name": "screening"
+            },
+            "target_id": "inbox.triage",
+            "target_kind": "purpose"
+          },
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Answering agents' questions",
+        "override": {"effort": "high"},
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3,
+        "uses": [
+          {"name": "Deciding whether to answer an agent's question for you"}
+        ]
+      },
+      {
+        "category_id": "translate",
+        "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Default models",
+        "id": "translate",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "overridden",
+          "overridden_fields": ["model"],
+          "parent_id": "inbox.triage",
+          "reset": {
+            "compatible": true,
+            "effective_resolved": {
+              "effort": "off",
+              "model": "claude-haiku-custom",
+              "provider": "launcher.screening",
+              "provider_name": "screening"
+            },
+            "target_id": "inbox.triage",
+            "target_kind": "purpose"
+          },
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Text and mail translation",
+        "override": {"model": "claude-sonnet-5-5"},
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3,
+        "uses": [
+          {"name": "Text and mail translation"}
+        ]
+      },
+      {
+        "category_id": "agent.new",
+        "effective": {"provider": "launcher.claude"},
+        "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Agents",
+        "id": "inbox.agent",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "overridden",
+          "overridden_fields": ["provider"],
+          "parent_id": "agent.new",
+          "reset": {
+            "compatible": null,
+            "effective_resolved": {"provider": "launcher.unseen", "provider_name": "launcher.unseen"},
+            "reason": "Persona has no saved information confirming that the default can run on this computer.",
+            "reason_code": "capability_unknown",
+            "target_id": "agent.new",
+            "target_kind": "purpose"
+          },
+          "root_id": "agent.new"
+        },
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "inbox",
+        "name": "AI twin runs",
+        "override": {"provider": "launcher.claude"},
+        "parent": "agent.new",
+        "provider_ids": ["launcher.screening", "launcher.shared"],
+        "revision": 3
+      },
+      {
+        "category_id": "assistant",
+        "effective": {"model": "gemini-lark", "permission_mode": "acceptEdits", "provider": "launcher.shared"},
+        "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Agents",
+        "id": "lark.agent",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "overridden",
+          "overridden_fields": ["model"],
+          "parent_id": "assistant",
+          "reset": {
+            "compatible": false,
+            "effective_resolved": {
+              "model": "gemini-pro-orchestrator",
+              "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+              "provider": "launcher.shared",
+              "provider_name": "shared"
+            },
+            "reason": "The default cannot run Lark /agent in the background on its assigned computer.",
+            "reason_code": "lark_launcher_unsupported",
+            "target_id": "assistant",
+            "target_kind": "purpose"
+          },
+          "root_id": "assistant"
+        },
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "server",
+        "name": "Lark /agent",
+        "override": {"model": "gemini-lark"},
+        "parent": "assistant",
+        "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "assistant",
+        "effective": {
+          "model": "gemini-pro-orchestrator",
+          "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+          "provider": "launcher.shared"
+        },
+        "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Agents",
+        "id": "larkx.guest",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "assistant",
+          "root_id": "assistant"
+        },
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "server",
+        "name": "Private-chat guest research",
+        "override": {},
+        "parent": "assistant",
+        "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 0
+      },
+      {
+        "category_id": "assistant",
+        "effective": {
+          "model": "gemini-pro-orchestrator",
+          "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+          "provider": "launcher.shared"
+        },
+        "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Main chat",
+        "id": "assistant.supervise",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "assistant",
+          "root_id": "assistant"
+        },
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "server",
+        "name": "Background supervisor",
+        "override": {},
+        "parent": "assistant",
+        "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "assistant",
+        "effective": {"provider": "launcher.claude"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Main chat",
+        "id": "meeting.room",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "overridden",
+          "overridden_fields": ["provider"],
+          "parent_id": "assistant",
+          "reset": {
+            "compatible": false,
+            "effective_resolved": {
+              "model": "gemini-pro-orchestrator",
+              "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+              "provider": "launcher.shared",
+              "provider_name": "shared"
+            },
+            "reason": "The default cannot keep meeting guests isolated. Choose Claude Code, a Messages connection, or a launcher that supports guest isolation.",
+            "reason_code": "meeting_guest_isolation_required",
+            "target_id": "assistant",
+            "target_kind": "purpose"
+          },
+          "root_id": "assistant"
+        },
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "server",
+        "name": "In-meeting conversation",
+        "override": {"provider": "launcher.claude"},
+        "parent": "assistant",
+        "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-minutes", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Processing",
+        "id": "meeting.minutes",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "overridden",
+          "overridden_fields": ["model"],
+          "parent_id": "kb",
+          "reset": {
+            "compatible": true,
+            "effective_resolved": {
+              "effort": "medium",
+              "model": "claude-sonnet-5-5",
+              "model_name": "Sonnet 5.5",
+              "provider": "launcher.screening",
+              "provider_name": "screening"
+            },
+            "target_id": "kb",
+            "target_kind": "purpose"
+          },
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Meeting minutes",
+        "override": {"model": "claude-minutes"},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "assistant",
+        "effective": {
+          "model": "gemini-pro-orchestrator",
+          "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+          "provider": "launcher.shared"
+        },
+        "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Main chat",
+        "id": "assistant.main",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "overridden",
+          "overridden_fields": ["model"],
+          "parent_id": "assistant",
+          "reset": {
+            "compatible": false,
+            "effective_resolved": {
+              "model": "gemini-pro-orchestrator",
+              "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+              "provider": "launcher.shared",
+              "provider_name": "shared"
+            },
+            "reason": "The default cannot run this conversation in the background on its assigned computer.",
+            "reason_code": "headless_launcher_unsupported",
+            "target_id": "assistant",
+            "target_kind": "purpose"
+          },
+          "root_id": "assistant"
+        },
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "server",
+        "name": "Main chat",
+        "override": {"model": "gemini-pro-orchestrator"},
+        "parent": "assistant",
+        "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "review.code",
+        "effective": {"provider": "launcher.claude"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Agents",
+        "id": "review.code",
+        "inheritance": {
+          "kind": "independent",
+          "model_state": "overridden",
+          "overridden_fields": ["provider"]
+        },
+        "kind": "launcher",
+        "launch": "engine",
+        "name": "Code review",
+        "override": {"provider": "launcher.claude"},
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3,
+        "uses": [
+          {"name": "Independent code reviews of Agent sessions"}
+        ]
+      },
+      {
+        "category_id": "review.plan",
+        "effective": {},
+        "fields": ["provider", "model"],
+        "group": "Agents",
+        "id": "review.plan",
+        "inheritance": {
+          "kind": "independent",
+          "model_state": "disabled",
+          "overridden_fields": []
+        },
+        "kind": "api",
+        "name": "Plan & decision review",
+        "override": {},
+        "provider_ids": ["launcher.screening"],
+        "revision": 0,
+        "uses": [
+          {"name": "Independent second opinions on task plans and decisions"}
+        ]
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Extensions",
+        "id": "extension.stored-example",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Example extension",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "inbox.triage",
+        "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Sorting",
+        "id": "inbox.judge",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "inbox.triage",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "AI twin judge",
+        "override": {},
+        "parent": "inbox.triage",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "inbox.triage",
+        "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Sorting",
+        "id": "agent.triage",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "inbox.triage",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Session triage",
+        "override": {},
+        "parent": "inbox.triage",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "inbox.triage",
+        "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Sorting",
+        "id": "info.tag",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "inbox.triage",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Information tagging",
+        "override": {},
+        "parent": "inbox.triage",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "inbox.triage",
+        "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Sorting",
+        "id": "capture.sort",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "inbox.triage",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Quick capture sorting",
+        "override": {},
+        "parent": "inbox.triage",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "inbox.triage",
+        "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Sorting",
+        "id": "timeline.importance",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "inbox.triage",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Timeline important turns",
+        "override": {},
+        "parent": "inbox.triage",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "inbox.triage",
+        "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Sorting",
+        "id": "assistant.organize",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "inbox.triage",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Organize chats",
+        "override": {},
+        "parent": "inbox.triage",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "inbox.triage",
+        "effective": {"effort": "high", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Sorting",
+        "id": "owner_words.triage",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "overridden",
+          "overridden_fields": ["effort"],
+          "parent_id": "inbox.triage",
+          "reset": {
+            "compatible": true,
+            "effective_resolved": {
+              "effort": "off",
+              "model": "claude-sonnet-5-5",
+              "model_name": "Sonnet 5.5",
+              "provider": "launcher.screening",
+              "provider_name": "screening"
+            },
+            "target_id": "inbox.triage",
+            "target_kind": "purpose"
+          },
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Sorting your messages into tasks",
+        "override": {"effort": "high"},
+        "parent": "inbox.triage",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "category_id": "inbox.triage",
+        "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Sorting",
+        "id": "inbox.triage.item",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "inbox.triage",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Sorting one item",
+        "override": {},
+        "parent": "inbox.triage",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 0
+      },
+      {
+        "can_disable": true,
+        "category_id": "inbox.triage",
+        "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Sorting",
+        "id": "inbox.triage.group",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "inbox.triage",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Grouping messages into events",
+        "override": {},
+        "parent": "inbox.triage",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 0
+      },
+      {
+        "can_disable": true,
+        "category_id": "inbox.triage",
+        "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Sorting",
+        "id": "inbox.triage.recheck",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "inbox.triage",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Checking if handled elsewhere",
+        "override": {},
+        "parent": "inbox.triage",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 0
+      },
+      {
+        "can_disable": true,
+        "category_id": "inbox.triage",
+        "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Sorting",
+        "id": "inbox.triage.promise",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "inbox.triage",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Spotting your promised follow-ups",
+        "override": {},
+        "parent": "inbox.triage",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 0
+      },
+      {
+        "can_disable": true,
+        "category_id": "inbox.triage",
+        "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Sorting",
+        "id": "inbox.triage.title",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "inbox.triage",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Merged item titles",
+        "override": {},
+        "parent": "inbox.triage",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 0
+      },
+      {
+        "category_id": "inbox.triage",
+        "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Sorting",
+        "id": "inbox.triage.route",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "inbox.triage",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Routing outside updates",
+        "override": {},
+        "parent": "inbox.triage",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 0
+      },
+      {
+        "can_disable": true,
+        "category_id": "inbox.triage",
+        "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Sorting",
+        "id": "agent.naming",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "inbox.triage",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Agent session names",
+        "override": {},
+        "parent": "inbox.triage",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 0
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Processing",
+        "id": "owner_words.progress_read",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Reading Agents’ work for the progress card",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Processing",
+        "id": "inbox.draft",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Draft replies",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Processing",
+        "id": "kb.compress",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Chat compression and tagging",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Processing",
+        "id": "kb.project",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Project file rewrite",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Processing",
+        "id": "kb.dedupe",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Project deduplication",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Processing",
+        "id": "kb.items",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Item extraction and tagging",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Processing",
+        "id": "kb.moments",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Moments links",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Processing",
+        "id": "kb.topics",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Knowledge points by topic",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Processing",
+        "id": "assistant.title",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Chat titles",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Processing",
+        "id": "assistant.route",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "New agent supervision",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Processing",
+        "id": "agent.title",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Agent tab names",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Processing",
+        "id": "todo.title",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Todo titles",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Processing",
+        "id": "meeting.title",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Meeting titles",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Processing",
+        "id": "subscription.recipe",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Subscription recipes",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Processing",
+        "id": "meeting.answer",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Answers in attended meetings",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": [],
+        "group": "Processing",
+        "id": "suggest.next",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Next-message suggestions",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 2
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Processing",
+        "id": "outbound.compose",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Outbound message composition",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 0
+      },
+      {
+        "category_id": "assistant",
+        "effective": {
+          "model": "gemini-pro-orchestrator",
+          "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+          "provider": "launcher.shared"
+        },
+        "fields": [],
+        "group": "Main chat",
+        "id": "schedule",
+        "inheritance": {
+          "kind": "read_only",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "assistant",
+          "root_id": "assistant"
+        },
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "server",
+        "name": "Scheduled tasks",
+        "override": {},
+        "parent": "assistant",
+        "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 2
+      },
+      {
+        "category_id": "assistant",
+        "effective": {
+          "model": "gemini-pro-orchestrator",
+          "orchestrator": {"executor": "gemini-executor", "planner": "gemini-other"},
+          "provider": "launcher.shared"
+        },
+        "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Main chat",
+        "id": "owner_words.progress",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "overridden",
+          "overridden_fields": ["orchestrator"],
+          "parent_id": "assistant",
+          "reset": {
+            "compatible": false,
+            "effective_resolved": {
+              "model": "gemini-pro-orchestrator",
+              "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+              "provider": "launcher.shared",
+              "provider_name": "shared"
+            },
+            "reason": "The default cannot run this conversation in the background on its assigned computer.",
+            "reason_code": "headless_launcher_unsupported",
+            "target_id": "assistant",
+            "target_kind": "purpose"
+          },
+          "root_id": "assistant"
+        },
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "server",
+        "name": "Telling you how your matters went",
+        "override": {
+          "orchestrator": {"planner": "gemini-other"}
+        },
+        "parent": "assistant",
+        "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 3
+      },
+      {
+        "effective": {"model": "speech-custom", "provider": "plugin.fixture-voice"},
+        "fields": ["provider", "model"],
+        "group": "Extensions",
+        "id": "plugin.fixture-voice",
+        "inheritance": {
+          "kind": "independent",
+          "model_state": "overridden",
+          "overridden_fields": ["model"],
+          "reset": {
+            "compatible": true,
+            "effective_resolved": {"model": "speech-default", "provider": "plugin.fixture-voice", "provider_name": "Fixture voice"},
+            "target_id": "plugin.fixture-voice",
+            "target_kind": "plugin_default"
+          }
+        },
+        "kind": "plugin",
+        "name": "Fixture voice",
+        "override": {"model": "speech-custom"},
+        "provider_ids": ["plugin.fixture-voice"],
+        "revision": 3
+      },
+      {
+        "effective": {"model": "speech-default", "provider": "plugin.other-voice"},
+        "fields": ["provider", "model"],
+        "group": "Extensions",
+        "id": "plugin.other-voice",
+        "inheritance": {
+          "kind": "independent",
+          "model_state": "default",
+          "overridden_fields": []
+        },
+        "kind": "plugin",
+        "name": "Other voice",
+        "override": {},
+        "provider_ids": ["plugin.other-voice"],
+        "revision": 0
+      },
+      {
+        "category_id": "assistant",
+        "effective": {"model": "gemini-morning", "provider": "launcher.shared"},
+        "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Main chat",
+        "id": "task.morning",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "overridden",
+          "overridden_fields": ["model"],
+          "parent_id": "assistant",
+          "reset": {
+            "compatible": false,
+            "effective_resolved": {
+              "model": "gemini-pro-orchestrator",
+              "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+              "provider": "launcher.shared",
+              "provider_name": "shared"
+            },
+            "reason": "The default cannot run this conversation in the background on its assigned computer.",
+            "reason_code": "headless_launcher_unsupported",
+            "target_id": "assistant",
+            "target_kind": "purpose"
+          },
+          "root_id": "assistant"
+        },
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "server",
+        "name": "早报",
+        "override": {"model": "gemini-morning"},
+        "parent": "assistant",
+        "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 3
+      }
+    ]
+  },
+  "detail": {
+    "default_permission_mode": "",
+    "providers": [
+      {
+        "api": "messages",
+        "has_key": true,
+        "id": "launcher.screening",
+        "kind": "api",
+        "model": "claude-sonnet-5-5",
+        "name": "screening",
+        "source": "persona"
+      },
+      {
+        "agent": "agy",
+        "id": "launcher.shared",
+        "kind": "launcher",
+        "machines": ["server", "inbox"],
+        "name": "shared",
+        "source": "path"
+      },
+      {
+        "agent": "claude",
+        "id": "launcher.claude",
+        "kind": "launcher",
+        "machines": ["server"],
+        "name": "Claude Code default",
+        "source": "builtin"
+      },
+      {
+        "id": "plugin.fixture-voice",
+        "kind": "plugin",
+        "model": "speech-default",
+        "models": [
+          {"id": "speech-default"},
+          {"id": "speech-custom"}
+        ],
+        "name": "Fixture voice"
+      },
+      {
+        "id": "plugin.other-voice",
+        "kind": "plugin",
+        "model": "speech-default",
+        "models": [
+          {"id": "speech-default"}
+        ],
+        "name": "Other voice"
+      }
+    ],
+    "purpose": {
+      "category_id": "inbox.triage",
+      "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+      "fields": [],
+      "group": "Sorting",
+      "id": "inbox.judge",
+      "inheritance": {
+        "kind": "read_only",
+        "model_state": "inherited",
+        "overridden_fields": [],
+        "parent_id": "inbox.triage",
+        "root_id": "kb"
+      },
+      "kind": "api",
+      "machine_id": "server",
+      "name": "AI twin judge",
+      "override": {},
+      "parent": "inbox.triage",
+      "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+      "revision": 3
+    }
+  }
+}

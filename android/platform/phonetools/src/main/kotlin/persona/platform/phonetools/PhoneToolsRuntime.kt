@@ -6,6 +6,8 @@ import persona.core.contracts.api.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Semaphore
+import persona.platform.phonetools.control.PhoneControlRuntime
+import persona.platform.phonetools.control.shell.PrivilegedShellController
 
 /**
  * Owned by the paired hub scope, never by a settings screen or an Activity.
@@ -15,6 +17,15 @@ import kotlinx.coroutines.sync.Semaphore
  * flood of calls still applies back-pressure to the transport queue. A confirmed write whose local execution
  * has started is no longer killed by the enabled / permission / visibility watcher: it must produce a definite
  * result or failure, which is then delivered via [PhoneToolResultOutbox] if the socket cannot take it.
+ *
+ * Registration follows iOS and the hub's contract: `register_phone` replaces this device's tool table on the hub, so
+ * the runtime announces every enabled, permitted tool for as long as the socket lives and never shrinks the list
+ * because Persona left the screen. A foreground-only tool called then is refused with "open Persona, then retry".
+ * Only [close] (unpairing, automation) clears the table.
+ *
+ * Foreground has two parts: the app's activities ([setForeground]) and the digital assistant overlay
+ * ([setOverlayForeground]). Either lets foreground-only tools run; only the activities host the in-app confirmation
+ * dialog, so [PhoneConfirmations] follows them alone and an overlay over another app still gets the notification card.
  */
 class PhoneToolsRuntime(
     context: Context, hubScope: HubScope, private val deviceId: String,
@@ -28,20 +39,45 @@ class PhoneToolsRuntime(
      * system providers. Defaults to the real `AndroidPhoneTools.execute`. */
     executeOverride: (suspend (String, kotlinx.serialization.json.JsonObject) -> PhoneToolResult)? = null,
     prepareConfirmationOverride: (suspend (String, kotlinx.serialization.json.JsonObject) -> PhonePreparedConfirmation)? = null,
+    /** The pairing's device relay transport; remote screen control registers `phone_control` on it. */
+    relayTransport: DeviceRelayTransport? = null,
+    /** Called with true while a remote screen control task needs the hub connection kept alive, false after. */
+    onControlKeepAliveChanged: (Boolean) -> Unit = {},
+    /** Optional privileged shell controller injected by the app; dormant until explicitly gated on. */
+    privilegedShell: PrivilegedShellController = PrivilegedShellController.NoOp,
 ) : AutoCloseable {
     private val job = SupervisorJob(parentScope.coroutineContext[Job])
     private val scope = CoroutineScope(parentScope.coroutineContext + job + Dispatchers.Main.immediate)
     val settings = PhoneToolSettings(context.applicationContext, hubScope, scope)
     val permissions = PhonePermissions(context.applicationContext)
     val confirmations = PhoneConfirmations(context.applicationContext)
-    private val visibility = MutableStateFlow(false)
+    /** Remote screen control (Settings › Connectors › This phone › Remote control); off by default. */
+    val control = PhoneControlRuntime(
+        context = context.applicationContext,
+        deviceId = deviceId,
+        settings = settings,
+        connection = connection,
+        transport = relayTransport,
+        parentScope = scope,
+        automation = automation,
+        deviceName = deviceName,
+        onKeepAliveLeaseChanged = onControlKeepAliveChanged,
+        privilegedShell = privilegedShell,
+    )
+    /** An activity of the app is started (process lifecycle at least STARTED). */
+    private val activityForeground = MutableStateFlow(false)
+    /** The digital assistant overlay is open over an unlocked screen. */
+    private val overlayForeground = MutableStateFlow(false)
     private val resident = MutableStateFlow(false)
     private val permissionRevision = MutableStateFlow(0)
-    private val backend = AndroidPhoneTools(context) { visibility.value }
+    /** What foreground-only tools need: the user can see Persona, in the app or in the assistant overlay. */
+    private fun interactiveForeground() = activityForeground.value || overlayForeground.value
+    private val interactive = combine(activityForeground, overlayForeground) { activity, overlay -> activity || overlay }
+    private val backend = AndroidPhoneTools(context, ::interactiveForeground)
     private val outbox = PhoneToolResultOutbox()
     private val inFlight = Semaphore(MAX_IN_FLIGHT)
-    private fun available() = !automation && connection.currentHello.value != null && (visibility.value || resident.value)
-    val registry = PhoneToolRegistry({ settings.enabled.value }, ::available, { visibility.value }, permissions::allowed,
+    private fun available() = !automation && connection.currentHello.value != null
+    val registry = PhoneToolRegistry({ settings.enabled.value }, ::available, ::interactiveForeground, permissions::allowed,
         confirmations::confirm, executeOverride ?: backend::execute, prepareConfirmationOverride ?: backend::prepareConfirmation)
 
     init {
@@ -49,19 +85,28 @@ class PhoneToolsRuntime(
         scope.launch {
             connection.currentHello.collectLatest { hello ->
                 transport.discardPending()
-                if (hello == null) {
-                    transport.register(deviceId, deviceName, simulator, emptyList())
-                    return@collectLatest
-                }
+                // No socket: nothing can be sent, and the hub keeps the table it has. An empty list here would delete
+                // the user's tools whenever the connection blinks.
+                if (hello == null) return@collectLatest
                 // Reconnected: results held while the socket was down go out first, in their original order.
                 // The hub matches them by call_id whatever connection they arrive on and decides whether it
                 // still waits; nothing here re-executes a tool.
                 outbox.flush { callId, result -> transport.result(callId, result) }
                 coroutineScope {
                     launch {
-                        combine(settings.enabled, visibility, resident, permissionRevision) { _, _, _, _ -> registry.enabledSpecs() }
-                            .distinctUntilChanged()
-                            .collectLatest { specs -> registerWithRetry(specs) }
+                        // What the hub confirmed on this socket. Only an accepted send counts, so a list whose
+                        // attempts all failed is sent again on the next trigger (a permission refresh, a foreground
+                        // change, the connection state) instead of being remembered as sent.
+                        var confirmed: List<PhoneToolSpec>? = null
+                        val triggers = combine(activityForeground, overlayForeground, resident, permissionRevision, connection.state) {
+                                _, _, _, _, _ -> Unit
+                        }
+                        // settings.stored emits only after DataStore read the file: no empty list before that.
+                        combine(settings.stored, triggers) { sources, _ -> registry.enabledSpecs(sources) }
+                            .collectLatest { specs ->
+                                if (specs == confirmed) return@collectLatest
+                                if (registerWithRetry(specs)) confirmed = specs
+                            }
                     }
                     transport.calls.collect { call ->
                         // Acquire the permit *inside* the collector, before launching: the transport channel
@@ -77,7 +122,7 @@ class PhoneToolsRuntime(
                                 coroutineScope {
                                     val execution = async { registry.call(call) }
                                     val watcher = launch {
-                                        combine(visibility, resident, settings.enabled, permissionRevision, registry.writesInFlight) {
+                                        combine(interactive, resident, settings.enabled, permissionRevision, registry.writesInFlight) {
                                                 visible, _, _, _, writes -> visible to writes
                                         }.collect { (visible, writes) ->
                                             // A confirmed write whose local execute has started must finish on
@@ -111,22 +156,33 @@ class PhoneToolsRuntime(
             }
         }
     }
-    /** Feed application foreground state, not the visibility of the settings destination. */
-    fun setForeground(value: Boolean) { visibility.value = value; confirmations.setForeground(value); refreshPermissions() }
+    /**
+     * Feed application (activity) foreground state, not the visibility of the settings destination. Confirmations
+     * follow this alone: only the app's activities show the in-app confirmation dialog.
+     */
+    fun setForeground(value: Boolean) { activityForeground.value = value; confirmations.setForeground(value); refreshPermissions() }
+    /**
+     * Feed whether the digital assistant overlay is open over an unlocked screen. Foreground-only tools may run, but
+     * confirmations keep going to a notification: the overlay does not host the confirmation dialog.
+     */
+    fun setOverlayForeground(value: Boolean) { overlayForeground.value = value; refreshPermissions() }
     /** True only while the shared foreground service is actually keeping this connection alive. */
-    fun setResidentConnection(value: Boolean) { resident.value = value }
-    fun refreshPermissions() { permissionRevision.value += 1 }
+    fun setResidentConnection(value: Boolean) { resident.value = value; control.setResidentConnection(value) }
+    fun refreshPermissions() { permissionRevision.value += 1; control.refreshPermissions() }
     override fun close() {
+        control.close()
         transport.register(deviceId, deviceName, simulator, emptyList())
         confirmations.close(); outbox.close(); job.cancel(); transport.discardPending()
     }
 
-    private suspend fun registerWithRetry(specs: List<PhoneToolSpec>) {
-        if (transport.register(deviceId, deviceName, simulator, specs)) return
+    /** Sends [specs] with bounded backoff; true once a send was accepted. */
+    private suspend fun registerWithRetry(specs: List<PhoneToolSpec>): Boolean {
+        if (transport.register(deviceId, deviceName, simulator, specs)) return true
         for (backoffMs in REGISTER_RETRY_BACKOFF_MILLIS) {
             delay(backoffMs)
-            if (transport.register(deviceId, deviceName, simulator, specs)) return
+            if (transport.register(deviceId, deviceName, simulator, specs)) return true
         }
+        return false
     }
 
     private companion object {

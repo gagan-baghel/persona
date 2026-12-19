@@ -1,5 +1,6 @@
 // Reads a bounded byte range for the iWork preview, including older servers that ignore Range.
 import { fileDownloadURL } from "../../../lib/api";
+import { fetchWithAuth } from "../../../lib/url-sign";
 import { base64Bytes, type FileContent } from "../../../lib/files";
 import type { ReadRange } from "../../../lib/zip-range";
 
@@ -7,16 +8,20 @@ const MAX_RANGE = (64 << 20) + 30 + 1024; // maximum compressed entry plus local
 const MAX_FULL_RESPONSE = 100 << 20; // do not download an arbitrarily large file when Range is ignored
 
 export function rangeReader(mid: string, f: FileContent, cwd: string | undefined, signal: AbortSignal): ReadRange {
-  if (!f.stream && typeof f.data === "string") {
-    const all = base64Bytes(f.data);
-    return async (s, e) => all.slice(s, e);
-  }
   return async (s, e) => {
+    signal.throwIfAborted();
     if (!Number.isSafeInteger(f.size) || f.size < 0 || !Number.isSafeInteger(s) || !Number.isSafeInteger(e) || s < 0 || e < s || e > f.size || e - s > MAX_RANGE) {
       throw new Error("Invalid file range");
     }
     if (s === e) return new Uint8Array();
-    const res = await fetch(fileDownloadURL(mid, f.path, cwd), { headers: { Range: `bytes=${s}-${e - 1}` }, signal });
+    if (!f.stream && typeof f.data === "string") {
+      const group = Math.floor(s / 3);
+      const decoded = base64Bytes(f.data.slice(group * 4, Math.ceil(e / 3) * 4));
+      const start = s % 3;
+      if (decoded.length < start + e - s) throw new Error("File range response is too short");
+      return decoded.subarray(start, start + e - s);
+    }
+    const res = await fetchWithAuth(fileDownloadURL(mid, f.path, cwd), { headers: { Range: `bytes=${s}-${e - 1}` }, signal });
     const declared = res.headers.get("Content-Length");
     const range = res.headers.get("Content-Range");
     const expected = res.status === 206 ? e - s : f.size;

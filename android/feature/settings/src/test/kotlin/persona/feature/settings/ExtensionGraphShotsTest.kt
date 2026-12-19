@@ -38,6 +38,8 @@ import persona.core.contracts.generated.ExtensionBadge
 import persona.core.contracts.generated.ExtensionGauge
 import persona.core.contracts.generated.ExtensionGraphEdge
 import persona.core.contracts.generated.ExtensionGraphNode
+import persona.core.contracts.generated.ExtensionGraphStep
+import persona.core.contracts.generated.ExtensionGraphStepEdge
 import persona.core.contracts.generated.ExtensionPush
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.PersonaTheme
@@ -117,6 +119,42 @@ class ExtensionGraphShotsTest {
             style = nextStyle
             dark = nextDark
             capture("GraphFullScreen", nextStyle, nextDark, "graph-full-screen")
+        }
+    }
+
+    @Test fun walkthroughDrawsTheSemanticEdgeToneInEveryStyleAndTheme() {
+        var style by mutableStateOf(AppStyle.Glass)
+        var dark by mutableStateOf(false)
+        var tone by mutableStateOf<String?>(null)
+        rule.setContent {
+            PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
+                val walkthrough = ExtensionViewItem(
+                    type = "graph", key = "walkthrough", direction = "down",
+                    nodes = listOf(ExtensionGraphNode("draft", "Draft"), ExtensionGraphNode("review", "Review")),
+                    edges = listOf(ExtensionGraphEdge("draft", "review", label = "Needs review", tone = tone)),
+                    steps = listOf(ExtensionGraphStep(
+                        "Review the draft", "Confirm the revised plan before sharing it.", listOf("review"),
+                        listOf(ExtensionGraphStepEdge("draft", "review")),
+                    )),
+                )
+                Box(Modifier.testTag("shot").width(400.dp).background(PersonaTheme.palette.background)) {
+                    ExtensionGraph(walkthrough, state, handle, compact = true, allowFullScreen = false)
+                }
+            }
+        }
+        rule.onNodeWithTag("graph-step-next").performClick()
+        for (nextStyle in AppStyle.entries) for (nextDark in listOf(false, true)) {
+            style = nextStyle
+            dark = nextDark
+            tone = null
+            val neutral = rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap()
+            tone = "caution"
+            val annotated = rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap()
+            assertTrue("The edge tone must change rendered pixels", !annotated.sameAs(neutral))
+            System.getenv("PERSONA_ANDROID_V15_SHOTS")?.let { directory ->
+                val name = "graph-walkthrough-${nextStyle.name.lowercase()}-${if (nextDark) "dark" else "light"}.png"
+                File(directory, name).outputStream().use { annotated.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
         }
     }
 

@@ -1,0 +1,15 @@
+{
+  "width": 900,
+  "height": 640,
+  "state": {"params": {"mid": "laptop", "id": "s-1"}, "live": false},
+  "libraries": {
+    "hub.clientID": "c-1",
+    "hub.get": {"value": {"text": "$ npm test\n\n PASS  src/app.test.ts\n Tests: 12 passed"}, "delayMs": 2},
+    "hub.post": {"value": {"ok": true}, "delayMs": 2},
+    "app.openWeb": null
+  },
+  "scenarios": {
+    "loaded": {"actions": [{"handle": "refresh"}, {"advance": 20}]},
+    "dark": {"theme": "dark", "actions": [{"handle": "refresh"}, {"advance": 20}]}
+  }
+}

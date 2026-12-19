@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { managerHeaderFor } from "./manager-choice";
-import { loadOlderClosed } from "../features/todos/closed-history";
+import { loadOlderClosed } from "../features/tasks/closed-history";
 import { todoID } from "./ids-wire";
 import { applyMachine, dropAnswered, endInteraction, getState, hubHas, larkOn, putTodo, refresh, refreshAssistant, refreshTodos, reset, setSpacesSupported } from "./store";
 import type { TodoBoardProjection } from "./todo-board-wire";
@@ -88,7 +88,7 @@ describe("待办 store 与 404 兼容 (C2)", () => {
   });
 
   it("loads older closed rows only through the advertised cursor and the named manager (#15683)", async () => {
-    const recent = Array.from({ length: 50 }, (_, i) => ({
+    const recent = Array.from({ length: 20 }, (_, i) => ({
       id: `todo-${i}`,
       title: `待办 ${i}`,
       created_at: `2026-11-24T10:${String(59 - i).padStart(2, "0")}:00Z`,
@@ -137,11 +137,11 @@ describe("待办 store 与 404 兼容 (C2)", () => {
     vi.stubGlobal("fetch", fetch);
 
     await refreshTodos();
-    expect(requested).toEqual(["/api/v1/todos?closed_limit=50"]);
-    expect(getState().todos).toHaveLength(50);
+    expect(requested).toEqual(["/api/v1/todos?closed_limit=20&fields=list"]);
+    expect(getState().todos).toHaveLength(20);
 
     await loadOlderClosed();
-    expect(requested).toEqual(["/api/v1/todos?closed_limit=50", "/api/v1/todos?limit=50&cursor=closed-1"]);
+    expect(requested).toEqual(["/api/v1/todos?closed_limit=20&fields=list", "/api/v1/todos?limit=50&cursor=closed-1&fields=list"]);
     expect(managers).toEqual([null, "assistant"]);
     expect(getState().todos.map((t) => t.id)).toContain("todo-older");
     expect(getState().todos.map((t) => t.id)).toContain("todo-cancelled");
@@ -279,14 +279,14 @@ describe("待办 store 与 404 兼容 (C2)", () => {
     expect(getState().todos.map((t) => t.id)).toEqual(["older-a"]);
     expect(getState().closedCursors.a).toEqual({ next_cursor: "", has_more: false });
     expect(getState().closedCursors.b).toEqual({ next_cursor: "b1", has_more: true });
-    expect(getState().closedError).not.toBeNull();
+    expect(getState().closedErrors).toEqual({ b: { cursor: "b1", message: expect.any(String) } });
 
     failB = false;
     await loadOlderClosed();
     expect(getState().todos.map((t) => t.id)).toEqual(["older-a", "older-b"]);
     expect(getState().closedCursors.a).toEqual({ next_cursor: "", has_more: false });
     expect(getState().closedCursors.b).toEqual({ next_cursor: "", has_more: false });
-    expect(getState().closedError).toBeNull();
+    expect(getState().closedErrors).toEqual({});
   });
 
   it("continues with healthy managers when an earlier manager's history read fails", async () => {
@@ -321,12 +321,12 @@ describe("待办 store 与 404 兼容 (C2)", () => {
     expect(getState().todos.map((todo) => todo.id)).toEqual(["older-b"]);
     expect(getState().closedCursors.a).toEqual({ next_cursor: "a1", has_more: true });
     expect(getState().closedCursors.b).toEqual({ next_cursor: "", has_more: false });
-    expect(getState().closedError).not.toBeNull();
+    expect(getState().closedErrors).toEqual({ a: { cursor: "a1", message: expect.any(String) } });
 
     failA = false;
     await loadOlderClosed();
     expect(getState().todos.map((todo) => todo.id)).toEqual(["older-b", "older-a"]);
-    expect(getState().closedError).toBeNull();
+    expect(getState().closedErrors).toEqual({});
   });
 
   it("advances one closed history page at a time when each page contains rows", async () => {
@@ -812,5 +812,48 @@ describe("the hub withdrawing an answered card (#4877)", () => {
     const ix = { id: "ix_a", machine_id: "m", session_id: "s", kind: "permission" } as const;
     endInteraction("ix_a", { ix, resolution: { allow: true }, already: true });
     expect(getState().answered.ix_a?.withdrawn).toBe(true);
+  });
+});
+
+describe("lookUpTaskAgents bounded concurrency", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    reset();
+  });
+
+  it("looks up missing task agents concurrently with cap 4 rather than strictly sequentially", async () => {
+    reset();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const resolvers: Array<() => void> = [];
+    vi.stubGlobal("localStorage", { getItem: () => "mock-token", setItem: () => {}, removeItem: () => {} });
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      const path = new URL(url, "http://x").pathname;
+      if (path === "/api/v1/todos") {
+        const agents = Array.from({ length: 6 }, (_, i) => ({ machine_id: "m1", session_id: `ag-${i}`, title: `Agent ${i}`, linked_at: "2026-12-06T00:00:00Z" }));
+        return Promise.resolve(new Response(JSON.stringify({ todos: [{ id: "td-1", title: "Parent", created_at: "2026-12-06T00:00:00Z", updated_at: "2026-12-06T00:00:00Z", agents }] }), { headers: { "Content-Type": "application/json" } }));
+      }
+      if (path === "/api/v1/sessions") {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        const sid = new URL(url, "http://x").searchParams.get("session_id")!;
+        return new Promise<Response>((resolve) => {
+          resolvers.push(() => {
+            inFlight -= 1;
+            resolve(new Response(JSON.stringify({ sessions: [{ machine_id: "m1", session_id: sid, title: sid, status: "idle", state: "idle", cwd: "" }] }), { headers: { "Content-Type": "application/json" } }));
+          });
+        });
+      }
+      return Promise.resolve(new Response("{}", { headers: { "Content-Type": "application/json" } }));
+    }));
+    getState().features = ["sessions_list", "sessions_lookup"];
+    await refreshTodos();
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+    while (resolvers.length) resolvers.shift()!();
+    await new Promise((r) => setTimeout(r, 10));
+    while (resolvers.length) resolvers.shift()!();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(Object.keys(getState().taskRows).length).toBe(6);
   });
 });

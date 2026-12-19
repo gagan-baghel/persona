@@ -59,3 +59,22 @@ func TestSnippetMatchesOld(t *testing.T) {
 		}
 	}
 }
+
+func TestApprovalContextText(t *testing.T) {
+	if got := approvalContextText(""); got != "" {
+		t.Fatalf("empty context must stay empty, got %q", got)
+	}
+	got := approvalContextText("先定位重启明细表并读记录。")
+	if got != "先定位重启明细表并读记录。" {
+		t.Fatalf("short context changed: %q", got)
+	}
+	long := strings.Repeat("界", approvalContextMaxRunes+50)
+	got = approvalContextText(long)
+	if r := []rune(got); len(r) != approvalContextMaxRunes+1 || r[len(r)-1] != '…' {
+		t.Fatalf("context must cut at %d runes plus ellipsis, got %d runes", approvalContextMaxRunes, len(r))
+	}
+	// Whitespace is collapsed like the preview snippet.
+	if got := approvalContextText("a\n\n  b\t c"); got != "a b c" {
+		t.Fatalf("whitespace not normalized: %q", got)
+	}
+}

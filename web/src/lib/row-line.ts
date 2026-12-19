@@ -5,7 +5,7 @@ import { t } from "../i18n";
 import { sessionPreview, viewOf } from "./format";
 import { usageLimitClock, usageLimitLabel } from "./usage-limit";
 import { replyAsk } from "./agent-groups";
-import { interactionAsk } from "./inbox";
+import { interactionAskLine } from "./inbox";
 import { plainMarkdown } from "./plain-markdown";
 import { waitsForFirstMessage } from "./codex-waiting";
 import type { Interaction, Session } from "./types";
@@ -86,7 +86,7 @@ export function rowLine(s: Session, ix?: Interaction, awaiting = false, finished
   if (st !== "needs_you" && reason?.kind !== "unseen" && !finished) return undefined;
   if (st === "needs_you" && ix) {
     const kicker = interactionKicker(ix);
-    const text = plainMarkdown(interactionAsk(ix)).slice(0, MAX);
+    const text = interactionAskLine(ix).slice(0, MAX);
     return text ? { lead: t("todos.kicker_line", { kicker }), text } : { lead: kicker, text: "" };
   }
   const text = plainMarkdown(sessionPreview(s)).slice(0, MAX);

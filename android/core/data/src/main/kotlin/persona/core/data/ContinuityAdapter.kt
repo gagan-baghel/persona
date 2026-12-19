@@ -14,14 +14,21 @@ interface ContinuityAdapter {
         val covered: Int = 0,
         val hasMore: Boolean? = null,
         val loadedOnce: Boolean = false,
+        /**
+         * The persisted watermark while a live synthetic projection inflates [covered]; null when [covered] is
+         * committed, or when the adapter does not report it.
+         */
+        val committedToSeq: Int? = null,
     ) {
         val firstSeq: Int? get() = items.minOfOrNull { it.seq }
+        /** What may be written to the disk cache (see [committedSnapshot]). */
+        fun cacheSnapshot(): CachedChat = committedSnapshot(items, history, covered, hasMore, committedToSeq)
     }
 
     data class Batch(
         val items: List<Item>, val history: String? = null, val fromSeq: Int? = null,
         val toSeq: Int? = null, val backlog: Boolean = false, val hasMore: Boolean? = null,
-        val moreAfter: Boolean = false,
+        val moreAfter: Boolean = false, val committedToSeq: Int? = null,
     )
 
     sealed interface Input {
@@ -29,7 +36,13 @@ interface ContinuityAdapter {
         data class Push(val batch: Batch) : Input
         data class Latest(val batch: Batch) : Input
         data class After(val batch: Batch) : Input
-        data class Reload(val items: List<Item>, val history: String?, val toSeq: Int?, val hasMore: Boolean) : Input
+        data class Reload(
+            val items: List<Item>,
+            val history: String?,
+            val toSeq: Int?,
+            val hasMore: Boolean,
+            val committedToSeq: Int? = null,
+        ) : Input
         data class Older(val items: List<Item>, val hasMore: Boolean) : Input
         data class OpenFold(val id: String) : Input
         data class Range(val items: List<Item>, val more: Boolean = false, val foldId: String? = null) : Input
@@ -63,6 +76,11 @@ interface ContinuityAdapter {
     val parallelFolds: Boolean get() = false
     /** Null means queued: the frame delivers the applied view through the adapter's callback. */
     suspend fun accept(input: Input, operation: Long? = null): Applied?
+    /**
+     * Keeps about [limit] of the newest items of a chat nobody is looking at ([ContinuityReducer.trimOlder], #21189);
+     * false when it kept everything, as an adapter that cannot trim always does.
+     */
+    fun trimOlder(limit: Int): Boolean = false
     fun close() {}
 }
 
@@ -78,8 +96,11 @@ internal val ContinuityAdapter.Input.isFillResponse: Boolean get() =
 class KotlinContinuityAdapter(private val chat: String) : ContinuityAdapter {
     private val reducer = ContinuityReducer()
     private val sync = ContinuitySync(reducer)
-    override val state get() = ContinuityAdapter.State(reducer.items, reducer.history, reducer.covered, reducer.hasMore, reducer.loadedOnce)
+    override val state get() = ContinuityAdapter.State(reducer.items, reducer.history, reducer.covered, reducer.hasMore,
+        reducer.loadedOnce, reducer.committedToSeq)
     override val behind get() = sync.behind
+    // Not while an older page or a fold's range is on its way: it would land below the kept window and leave a hole.
+    override fun trimOlder(limit: Int) = !sync.reachingBack && reducer.trimOlder(limit)
 
     override suspend fun accept(input: ContinuityAdapter.Input, operation: Long?): ContinuityAdapter.Applied {
         var gap = Gap.None
@@ -92,22 +113,22 @@ class KotlinContinuityAdapter(private val chat: String) : ContinuityAdapter {
             }
             is ContinuityAdapter.Input.Push -> {
                 val b = input.batch
-                gap = reducer.apply(b.items, b.history, b.fromSeq, b.toSeq, b.backlog, b.hasMore, b.moreAfter)
+                gap = reducer.apply(b.items, b.history, b.fromSeq, b.toSeq, b.backlog, b.hasMore, b.moreAfter, b.committedToSeq)
                 sync.settle(gap)
             }
             is ContinuityAdapter.Input.Latest -> {
                 val b = input.batch
-                reducer.latest(b.items, b.history, b.toSeq, b.hasMore)
+                reducer.latest(b.items, b.history, b.toSeq, b.hasMore, b.committedToSeq)
                 emptyList()
             }
             is ContinuityAdapter.Input.After -> {
                 val b = input.batch
-                val result = sync.after(b.items, b.history, b.fromSeq, b.toSeq, b.moreAfter)
+                val result = sync.after(b.items, b.history, b.fromSeq, b.toSeq, b.moreAfter, b.committedToSeq)
                 gap = result.gap
                 result.actions
             }
             is ContinuityAdapter.Input.Reload -> {
-                sync.reload(input.items, input.history, input.toSeq, input.hasMore)
+                sync.reload(input.items, input.history, input.toSeq, input.hasMore, input.committedToSeq)
                 emptyList()
             }
             is ContinuityAdapter.Input.Older -> { sync.older(input.items, input.hasMore); emptyList() }

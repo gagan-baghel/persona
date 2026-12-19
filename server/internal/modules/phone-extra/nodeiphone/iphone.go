@@ -224,6 +224,12 @@ const (
 
 // Status is what this computer has of iPhones now (proto.IPhone; Enabled and each Allowed are the manager's).
 func Status(ctx context.Context) proto.IPhone {
+	return StatusWith(ctx, proto.IPhoneStatusRequest{})
+}
+
+// StatusWith is Status with optional request options (e.g. Fresh to wake parked or backed-off paired sessions
+// and refresh live device_info).
+func StatusWith(ctx context.Context, req proto.IPhoneStatusRequest) proto.IPhone {
 	p := proto.IPhone{Devices: []proto.IPhoneDevice{}}
 	p.Installed, p.Version = iphones.Bridge(ctx)
 	present := iphones.DDIPresent()
@@ -238,7 +244,7 @@ func Status(ctx context.Context) proto.IPhone {
 			wg.Add(1)
 			go func() { // each iPhone answers on its own session, at the same time
 				defer wg.Done()
-				p.Devices[i] = iphoneProbeDevice(ctx, l, false)
+				p.Devices[i] = iphoneProbeDevice(ctx, l, req.Fresh)
 			}()
 		}
 		wg.Wait()
@@ -313,9 +319,16 @@ func iphoneProbeDevice(ctx context.Context, l iphoneLink, fresh bool) proto.IPho
 		return d
 	case !l.Paired:
 		return d
+	case l.State == "idle" && !fresh && !l.USB && l.ErrorCode != "":
+		// Already tried and parked after a failure: surface the last failure on passive status reads
+		// instead of endlessly re-triggering a new 10-minute connect cycle (#22224).
+		// A device physically plugged in over USB (l.USB) or an explicit fresh probe still wakes it (#23013).
+		d.Note, d.Code = iphoneNote(l.ErrorCode), iphoneCode(l.ErrorCode)
+		return d
 	case l.State == "idle":
-		// Asked about while the extension is on: its session starts, so the next look finds it connected. Starting it
-		// sends nothing to the iPhone but the session's own checks.
+		// Asked about while the extension is on (first time, plugged in over USB, or an explicit active probe):
+		// start its session so the next look finds it connected. Starting it sends nothing to the iPhone
+		// but the session's own checks.
 		_ = iphones.Connect(l.ID)
 		d.Note, d.Code = iphoneNoteConnecting, "connecting"
 		return d
@@ -323,6 +336,12 @@ func iphoneProbeDevice(ctx context.Context, l iphoneLink, fresh bool) proto.IPho
 		d.Note, d.Code = iphoneNoteConnecting, "connecting"
 		return d
 	case l.State != "connected": // backoff after a failure
+		if fresh {
+			// Explicit refresh: wake the backoff timer immediately instead of waiting out the backoff delay (#23013).
+			_ = iphones.Connect(l.ID)
+			d.Note, d.Code = iphoneNoteConnecting, "connecting"
+			return d
+		}
 		d.Note, d.Code = iphoneNote(l.ErrorCode), iphoneCode(l.ErrorCode)
 		return d
 	}

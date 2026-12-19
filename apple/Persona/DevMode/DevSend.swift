@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Send to Agent (Settings › About › Export Diagnostics, #9460, docs/operations/developing-persona.md "Send to Agent"):
 /// the package goes into a chat the way a picked file does. The targets are Forward To's (`ForwardTargets`, its rows):
-/// Persona's main chat, the recent ones, each computer's Agents, with search. Picking one opens that chat with the zip
+/// Persona's main chat, then Persona's chats and the Agents in the app's own order (#28723), with search. Picking one opens that chat with the zip
 /// as a file card over its box (uploading to the computer the chat runs on) and a note in the box; the owner sends it.
 struct DevSendSheet: View {
     @Environment(AppModel.self) private var model
@@ -14,7 +14,7 @@ struct DevSendSheet: View {
     var picked: (ForwardTarget) -> Void
     @State private var query = ""
     @State private var sessions: [Session] = []
-    @State private var recents: [SessionKey] = []
+    @State private var lists = ForwardTargets.Lists()
     @State private var sections: [ForwardTargets.Section] = []
 
     private var group: String { model.hub?.group ?? "" }
@@ -26,10 +26,9 @@ struct DevSendSheet: View {
     private var from: SessionKey { SessionKey(group: group, machineID: "", sessionID: "") }
 
     private func list() {
-        let machines = model.machines.filter { $0.group == group }.map { (ref: $0.ref, name: $0.name) }
-        sections = ForwardTargets.sections(sessions, from: from, recents: recents, main: main, machines: machines, query: query) {
-            model.machine($0)?.online == true
-        }
+        sections = ForwardTargets.sections(sessions, from: from, main: main, persona: lists.persona, rest: lists.rest, agents: lists.agents,
+                                           machines: lists.machines, query: query, online: { model.machine($0)?.online == true },
+                                           ordered: lists.ordered, title: lists.title)
     }
 
     var body: some View {
@@ -57,16 +56,16 @@ struct DevSendSheet: View {
                 ForEach(sections) { section in
                     Section {
                         ForEach(section.sessions) { s in
-                            let machine = section.kind != .machine && !s.assistant ? (model.machine(s.machineRef)?.name ?? s.machineID) : nil
-                            Button { pick(.session(s.key)) } label: { ForwardSessionRow(session: s, machine: machine) }
+                            // an Agent names its computer unless its section is that computer's
+                            let name = model.machine(s.machineRef)?.title ?? s.machineID
+                            let machine = s.assistant || section.title == name ? nil : name
+                            Button { pick(.session(s.key)) } label: {
+                                ForwardSessionRow(session: s, title: s.assistant ? lists.title(s) : nil, machine: machine)
+                            }
                                 .accessibilityIdentifier("dev-send.session." + s.sessionID)
                         }
                     } header: {
-                        switch section.kind {
-                        case .recent: Text("Recent")
-                        case .machine: Text(verbatim: section.title)
-                        case .results: EmptyView()
-                        }
+                        if !section.title.isEmpty { Text(verbatim: section.title) }
                     }
                 }
                 if !query.isEmpty && sections.isEmpty {
@@ -85,7 +84,15 @@ struct DevSendSheet: View {
         .presentationDragIndicator(.visible)
         .onAppear {
             sessions = model.sessionsNow
-            recents = ForwardMemory(group: group).sessions
+            lists = ForwardTargets.lists(model, group: group)
+            list()
+        }
+        .task {
+            // the scheduled tasks' chats Recent leaves out, read once if the sidebar has not since launch (#28723)
+            guard !AssistantTaskChatsStore.shared.hasRead(on: model.api) else { return }
+            await AssistantTaskChatsStore.shared.refresh(model.api)
+            guard !Task.isCancelled else { return }
+            lists = ForwardTargets.lists(model, group: group)
             list()
         }
         .onChange(of: query) { list() }
@@ -104,7 +111,6 @@ extension AppModel {
     /// on), writes `note` into the box unless it holds words already, and opens the chat focused. Persona with no main
     /// conversation yet: the new conversation's box.
     func attachDiagnostics(_ zip: URL, note: String, to target: ForwardTarget, group: String) {
-        ForwardMemory(group: group).remember(target)
         switch target {
         case .newAgent:
             return

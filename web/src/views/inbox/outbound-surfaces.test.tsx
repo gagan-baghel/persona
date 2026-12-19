@@ -323,6 +323,73 @@ describe("Surface 1: InboxEvent TextSuggestion outbound sender picker", () => {
     expect(host.querySelector("[data-sender-unavailable-reason]")?.textContent).toBe(disabledBotOpt.unavailable_reason);
     expect(buttonByText(t("lib-inbox-events.send"), host)?.disabled).toBe(true);
   });
+
+  it("renders plain-text mention hint from /senders and updates BoundMentions live with unified boundaries during edit", async () => {
+    const item = imItem({
+      suggestion: {
+        version: 2,
+        kind: "reply",
+        text: "Hi @Alice, please check",
+        mentions: [{ id: "7000000000000000001", name: "Alice" }],
+      },
+    });
+    const botWithHint = {
+      ...botOpt,
+      hint: "Sent as plain text via lark-cli (no real mention): @Alice.",
+    };
+    await seedInbox([item]);
+    apiMock.fn.mockImplementation(async (path, init) => {
+      apiMock.calls.push({ path, method: init?.method, json: init?.json, headers: init?.headers });
+      if (path === "/inbox/lark:7001:100/senders?version=2") {
+        return { options: [botWithHint, userOpt], default_sender: botWithHint.key };
+      }
+      if (path === "/inbox/lark:7001:100/suggestion") {
+        return { ...item, suggestion: undefined };
+      }
+      return {};
+    });
+
+    await act(async () => root.render(<SuggestionCard item={item} suggestion={item.suggestion!} />));
+    await flush();
+
+    // Plain-text degradation hint from /senders is visible and BoundMentions shows @Alice.
+    expect(host.querySelector("[data-sender-hint]")?.textContent).toBe(botWithHint.hint);
+    expect(host.querySelector('[data-testid="bound-mentions"] [data-mention-id="7000000000000000001"]')?.textContent).toBe("@Alice");
+
+    // Enter edit mode: editing to cc@Alice hides BoundMentions; editing to 请@Alice今天看下 restores it.
+    await act(async () => buttonByText(t("inbox-inboxevent.edit"), host)!.click());
+    await flush();
+    const editor = host.querySelector<HTMLTextAreaElement>("[data-suggestion-editor]")!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+
+    act(() => {
+      setter.call(editor, "cc@Alice please check");
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="bound-mentions"]')).toBeNull();
+
+    act(() => {
+      setter.call(editor, "请@Alice今天看下");
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="bound-mentions"] [data-mention-id="7000000000000000001"]')?.textContent).toBe("@Alice");
+
+    // Switch to Personal sender and confirm edited draft -> submits edited text + selected_sender.
+    await act(async () => radioByKey(userOpt.key, host)!.click());
+    await flush();
+    expect(host.querySelector("[data-sender-hint]")).toBeNull();
+    await act(async () => buttonByText(t("lib-inbox-events.send"), host)!.click());
+    await flush();
+    const post = apiMock.calls.find((c) => c.path === "/inbox/lark:7001:100/suggestion");
+    expect(post?.json).toMatchObject({
+      version: 2,
+      action: "confirm",
+      text: "请@Alice今天看下",
+      selected_sender: userOpt.key,
+    });
+  });
 });
 
 describe("Surface 2: InboxDialogs DraftDialog unified sender picker", () => {
@@ -571,8 +638,8 @@ describe("Surface 3b: MessageDraft task draft card outbound sender picker", () =
     await flush();
     expect(sendersCount).toBe(2);
     expect(buttonByText(t("assistant-task-actions.send"), host)?.disabled).toBe(true);
-    expect(buttonByText(t("assistant-task-actions.later"), host)?.disabled).toBe(false);
-    expect(buttonByText(t("assistant-task-actions.dismiss_draft"), host)?.disabled).toBe(false);
+    // Later and Don't handle are in the card's ⋯ (#23314), which stays usable
+    expect(host.querySelector<HTMLButtonElement>(`button[aria-label="${t("assistant-task-actions.more_actions")}"]`)?.disabled).toBe(false);
 
     // Switch to Personal -> Send succeeds with selected_sender and fresh client_id.
     await act(async () => radioByKey(userOpt.key, host)!.click());

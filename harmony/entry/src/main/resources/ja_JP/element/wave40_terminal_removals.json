@@ -1,0 +1,788 @@
+{
+  "string": [
+    {
+      "name": "home_terminal_title",
+      "value": "ターミナル"
+    },
+    {
+      "name": "home_terminal_my_terminals",
+      "value": "マイターミナル"
+    },
+    {
+      "name": "home_terminal_new_shell",
+      "value": "新しいシェル"
+    },
+    {
+      "name": "home_terminal_reopen_last",
+      "value": "前回のシェルを再開"
+    },
+    {
+      "name": "home_terminal_empty_title",
+      "value": "ホームシェルがありません"
+    },
+    {
+      "name": "home_terminal_empty_body",
+      "value": "ホームスペースでシェルを開いてコマンドを実行できます。"
+    },
+    {
+      "name": "home_terminal_shell_default",
+      "value": "シェル"
+    },
+    {
+      "name": "home_terminal_no_computer",
+      "value": "この Hub に接続されたコンピュータがありません。"
+    },
+    {
+      "name": "home_terminal_offline",
+      "value": "このコンピュータは現在オフラインです。"
+    },
+    {
+      "name": "home_terminal_node_outdated",
+      "value": "ターミナルを開くにはこのコンピュータの Persona を更新してください。"
+    },
+    {
+      "name": "home_terminal_no_engine",
+      "value": "このコンピュータのターミナルサービスが利用できません。"
+    },
+    {
+      "name": "home_terminal_other_engine",
+      "value": "このエンジンではターミナルタブがサポートされていません。"
+    },
+    {
+      "name": "home_terminal_unsupported",
+      "value": "ホームターミナルを使うには Persona Hub を更新してください。"
+    },
+    {
+      "name": "home_terminal_unavailable_detail",
+      "value": "コンピュータとノードサービスがオンラインか確認してください。"
+    },
+    {
+      "name": "home_terminal_open_failed",
+      "value": "ターミナルセッションを開けませんでした。"
+    },
+    {
+      "name": "home_terminal_close_running_body",
+      "value": "{name} を閉じますか？実行中のコマンドは停止します。"
+    },
+    {
+      "name": "home_terminal_saved_commands",
+      "value": "保存済みコマンド"
+    },
+    {
+      "name": "home_terminal_command_title_hint",
+      "value": "コマンド名"
+    },
+    {
+      "name": "home_terminal_command_text_hint",
+      "value": "コマンド（例: git status）"
+    },
+    {
+      "name": "home_terminal_command_staged",
+      "value": "選択中のコマンド: {cmd}"
+    },
+    {
+      "name": "home_terminal_all_terminals",
+      "value": "すべてのターミナル"
+    },
+    {
+      "name": "terminals_close_tab",
+      "value": "タブを閉じる"
+    },
+    {
+      "name": "terminals_close_confirm_action",
+      "value": "閉じる"
+    },
+    {
+      "name": "terminals_rename_placeholder",
+      "value": "タブ名"
+    },
+    {
+      "name": "bg_stall_quiet_min",
+      "value": "バックグラウンドコマンドが {n} 分間停止中"
+    },
+    {
+      "name": "bg_stall_quiet_hr",
+      "value": "バックグラウンドコマンドが {n} 時間停止中"
+    },
+    {
+      "name": "bg_stall_quiet_days",
+      "value": "バックグラウンドコマンドが {n} 日間停止中"
+    },
+    {
+      "name": "removal_danger_zone",
+      "value": "危険な操作"
+    },
+    {
+      "name": "removal_remove_machine_title",
+      "value": "コンピュータを削除しますか？"
+    },
+    {
+      "name": "removal_remove_machine_body",
+      "value": "この Hub から {name} を削除しますか？認証情報は無効化され、進行中のセッションは切断されます。"
+    },
+    {
+      "name": "removal_remove_machine_action",
+      "value": "コンピュータを削除"
+    },
+    {
+      "name": "removal_remove_machine_hint",
+      "value": "コンピュータを削除すると、再ペアリングするまで Hub へのアクセスが無効になります。"
+    },
+    {
+      "name": "removal_hub_protected",
+      "value": "Hub ホストコンピュータはここから削除できません。"
+    },
+    {
+      "name": "removal_link_switch_in_progress",
+      "value": "接続の切り替え処理中のため削除できません。"
+    },
+    {
+      "name": "removal_machine_restart_required",
+      "value": "コンピュータを削除しました。完了するには Hub を再起動してください。"
+    },
+    {
+      "name": "removal_machine_removed_toast",
+      "value": "{name} を削除しました。"
+    },
+    {
+      "name": "removal_machine_failed",
+      "value": "コンピュータを削除できませんでした。"
+    },
+    {
+      "name": "removal_delete_conversation_title",
+      "value": "会話を完全に削除しますか？"
+    },
+    {
+      "name": "removal_delete_conversation_body",
+      "value": "「{name}」を完全に削除しますか？この操作は元に戻せません。"
+    },
+    {
+      "name": "removal_delete_conversation_action",
+      "value": "完全に削除"
+    },
+    {
+      "name": "conversation_deleted_toast",
+      "value": "会話を削除しました。"
+    },
+    {
+      "name": "conversation_deleted_notice",
+      "value": "この会話はすでに削除されています。"
+    },
+    {
+      "name": "conversation_delete_busy",
+      "value": "処理中のため、完了してから削除してください。"
+    },
+    {
+      "name": "conversation_delete_protected",
+      "value": "この会話は保護されているため削除できません。"
+    },
+    {
+      "name": "conversation_delete_failed",
+      "value": "会話を削除できませんでした。"
+    },
+    {
+      "name": "integrations_hosted_connectors",
+      "value": "ホストされたコネクタ"
+    },
+    {
+      "name": "demo_mode_banner_text",
+      "value": "デモモード — サンプルデータ"
+    },
+    {
+      "name": "demo_mode_exit",
+      "value": "終了"
+    },
+    {
+      "name": "agent_share_title",
+      "value": "セッションを共有"
+    },
+    {
+      "name": "assistant_share_title",
+      "value": "会話を共有"
+    },
+    {
+      "name": "share_created_heading",
+      "value": "共有リンクの準備完了"
+    },
+    {
+      "name": "share_created_once_notice",
+      "value": "今すぐこのリンクをコピーしてください。セキュリティのため一度だけ表示されます。"
+    },
+    {
+      "name": "share_copy_link",
+      "value": "リンクをコピー"
+    },
+    {
+      "name": "share_link_copied",
+      "value": "リンクをコピーしました。"
+    },
+    {
+      "name": "share_claim_title",
+      "value": "セッションの所有権を確認"
+    },
+    {
+      "name": "share_claim_body",
+      "value": "共有リンクを作成する前に、これらのメッセージが自分のセッションであることを確認して所有権を確定してください。"
+    },
+    {
+      "name": "share_claim_action",
+      "value": "所有権を確定"
+    },
+    {
+      "name": "share_claim_preview_heading",
+      "value": "確認するメッセージ"
+    },
+    {
+      "name": "share_claim_confirm_label",
+      "value": "これらのメッセージが自分のセッションのものであることを確認します。"
+    },
+    {
+      "name": "share_claim_confirmed_toast",
+      "value": "所有権を確認しました。"
+    },
+    {
+      "name": "share_omissions_heading",
+      "value": "共有リンクから除外された内容"
+    },
+    {
+      "name": "share_automated_summary_warning",
+      "value": "自動要約が含まれています。共有前に内容をご確認ください。"
+    },
+    {
+      "name": "share_selection_heading",
+      "value": "含めるメッセージ"
+    },
+    {
+      "name": "share_mode_all",
+      "value": "すべてのメッセージ"
+    },
+    {
+      "name": "share_mode_from",
+      "value": "指定メッセージ以降"
+    },
+    {
+      "name": "share_mode_individual",
+      "value": "メッセージを選択"
+    },
+    {
+      "name": "share_lifetime_heading",
+      "value": "有効期限"
+    },
+    {
+      "name": "share_days_1",
+      "value": "1 日"
+    },
+    {
+      "name": "share_days_3",
+      "value": "3 日"
+    },
+    {
+      "name": "share_days_7",
+      "value": "7 日"
+    },
+    {
+      "name": "share_days_30",
+      "value": "30 日"
+    },
+    {
+      "name": "share_include_future",
+      "value": "今後の返信も含める"
+    },
+    {
+      "name": "share_show_tools",
+      "value": "ツール詳細を表示"
+    },
+    {
+      "name": "share_http_risk_ack",
+      "value": "この Hub が HTTPS ではなく HTTP を使用していることを理解した上で共有します。"
+    },
+    {
+      "name": "share_preview_action",
+      "value": "プレビュー"
+    },
+    {
+      "name": "share_create_action",
+      "value": "共有リンクを作成"
+    },
+    {
+      "name": "share_preview_summary",
+      "value": "{selected} 件含まれる・{omitted} 件除外"
+    },
+    {
+      "name": "share_new_link_action",
+      "value": "新しい共有リンク"
+    },
+    {
+      "name": "share_list_empty_title",
+      "value": "共有リンクはありません"
+    },
+    {
+      "name": "share_list_empty_body",
+      "value": "このセッションの読み取り専用リンクを作成できます。"
+    },
+    {
+      "name": "share_item_messages",
+      "value": "{count} 件のメッセージ"
+    },
+    {
+      "name": "share_status_active",
+      "value": "有効"
+    },
+    {
+      "name": "share_status_revoked",
+      "value": "失効済み"
+    },
+    {
+      "name": "share_status_expired",
+      "value": "期限切れ"
+    },
+    {
+      "name": "share_pub_live",
+      "value": "ライブ更新"
+    },
+    {
+      "name": "share_pub_paused",
+      "value": "一時停止"
+    },
+    {
+      "name": "share_pub_frozen",
+      "value": "スナップショット"
+    },
+    {
+      "name": "share_revoke_action",
+      "value": "リンクを無効化"
+    },
+    {
+      "name": "share_revoke_confirm_title",
+      "value": "共有リンクを無効化しますか？"
+    },
+    {
+      "name": "share_revoke_confirm_body",
+      "value": "無効化すると、このリンクを知っている人も閲覧できなくなります。"
+    },
+    {
+      "name": "share_revoked_toast",
+      "value": "共有リンクを無効化しました。"
+    },
+    {
+      "name": "share_guidance_ownership_unbound_title",
+      "value": "所有権が未紐付けです"
+    },
+    {
+      "name": "share_guidance_ownership_unbound_body",
+      "value": "デバイス登録前やアシスタントが作成したセッションは所有権の確定が必要です。"
+    },
+    {
+      "name": "share_guidance_ownership_unbound_hint",
+      "value": "Hub 管理 › 共有 › セッションの取得を開いてください。"
+    },
+    {
+      "name": "share_guidance_enrollment_title",
+      "value": "デバイス登録が必要です"
+    },
+    {
+      "name": "share_guidance_enrollment_body",
+      "value": "共有リンクを作成するには先に Hub 管理でこのデバイスを登録してください。"
+    },
+    {
+      "name": "share_guidance_enrollment_hint",
+      "value": "Hub 管理 › デバイスを開いてください。"
+    },
+    {
+      "name": "share_guidance_manager_unbound_title",
+      "value": "アシスタント所有権が未紐付けです"
+    },
+    {
+      "name": "share_guidance_manager_unbound_body",
+      "value": "会話を共有する前に Hub 管理でこのアシスタントの所有権を設定してください。"
+    },
+    {
+      "name": "share_guidance_empty_filter_title",
+      "value": "共有可能なメッセージがありません"
+    },
+    {
+      "name": "share_guidance_empty_filter_body",
+      "value": "この会話のすべてのメッセージがプライバシー規則で除外されました。"
+    },
+    {
+      "name": "share_guidance_outdated_title",
+      "value": "Hub の更新が必要です"
+    },
+    {
+      "name": "share_guidance_outdated_body",
+      "value": "お使いの Persona Hub はこの共有機能をまだサポートしていません。"
+    },
+    {
+      "name": "share_guidance_not_owner_title",
+      "value": "所有者ではありません"
+    },
+    {
+      "name": "share_guidance_not_owner_body",
+      "value": "このセッションの所有者のみがリンクを共有・管理できます。"
+    },
+    {
+      "name": "share_guidance_archived_title",
+      "value": "会話は共有できません"
+    },
+    {
+      "name": "share_guidance_archived_body",
+      "value": "アーカイブ済みまたは消去された会話は共有できません。"
+    },
+    {
+      "name": "share_guidance_unavailable_title",
+      "value": "共有できません"
+    },
+    {
+      "name": "share_guidance_unavailable_body",
+      "value": "Hub で共有権限を確認できませんでした。後ほど再試行してください。"
+    },
+    {
+      "name": "share_omit_unknown_provenance",
+      "value": "不明なソース"
+    },
+    {
+      "name": "share_omit_unfinished_turn",
+      "value": "未完了のターン"
+    },
+    {
+      "name": "share_omit_unassociated_execution",
+      "value": "未関連の実行"
+    },
+    {
+      "name": "share_omit_component_incomplete",
+      "value": "不完全な項目"
+    },
+    {
+      "name": "share_omit_component_limit",
+      "value": "上限超過項目"
+    },
+    {
+      "name": "share_omit_context_snapshot",
+      "value": "コンテキスト"
+    },
+    {
+      "name": "share_omit_forwarded_content",
+      "value": "転送内容"
+    },
+    {
+      "name": "share_omit_relayed_turn",
+      "value": "中継メッセージ"
+    },
+    {
+      "name": "share_omit_tool_output",
+      "value": "ツール出力"
+    },
+    {
+      "name": "share_omit_unattended_turn",
+      "value": "無人実行ターン"
+    },
+    {
+      "name": "share_omit_compaction_summary",
+      "value": "圧縮サマリー"
+    },
+    {
+      "name": "share_omit_card_or_approval",
+      "value": "承認カード"
+    },
+    {
+      "name": "share_omit_delegation_brief",
+      "value": "委任ブリーフ"
+    },
+    {
+      "name": "share_omit_incomplete_or_unclosed",
+      "value": "未終了ブロック"
+    },
+    {
+      "name": "share_omit_filtered",
+      "value": "除外された項目"
+    },
+    {
+      "name": "web_publish_title",
+      "value": "公開ページ"
+    },
+    {
+      "name": "web_publish_owner_enrollment_title",
+      "value": "このデバイスには承認が必要です"
+    },
+    {
+      "name": "web_publish_owner_enrollment",
+      "value": "このサーバーには複数の所有者がいるため、公開ページの管理には新しいデバイスごとに承認が必要です。管理者に「サーバー管理 › デバイス」でこのデバイスを許可してもらい、「再試行」をタップしてください。"
+    },
+    {
+      "name": "web_publish_disabled_title",
+      "value": "ウェブ公開は無効です"
+    },
+    {
+      "name": "web_publish_disabled_body",
+      "value": "ページをホスト・管理するには Hub 設定でウェブ公開を有効にしてください。"
+    },
+    {
+      "name": "web_publish_draft_review",
+      "value": "公開ドラフトの確認"
+    },
+    {
+      "name": "web_publish_untitled",
+      "value": "無題のページ"
+    },
+    {
+      "name": "web_publish_files_meta",
+      "value": "{count} ファイル・{size}"
+    },
+    {
+      "name": "web_publish_views_count",
+      "value": "{count} 回閲覧"
+    },
+    {
+      "name": "web_publish_net_offline",
+      "value": "オフライン"
+    },
+    {
+      "name": "web_publish_net_standard",
+      "value": "標準ネットワーク"
+    },
+    {
+      "name": "web_publish_net_open",
+      "value": "オープンネットワーク"
+    },
+    {
+      "name": "web_publish_net_unknown",
+      "value": "標準"
+    },
+    {
+      "name": "web_publish_warning_secret",
+      "value": "シークレットらしき内容が検出されました。"
+    },
+    {
+      "name": "web_publish_life_1d",
+      "value": "1 日"
+    },
+    {
+      "name": "web_publish_life_7d",
+      "value": "7 日"
+    },
+    {
+      "name": "web_publish_life_30d",
+      "value": "30 日"
+    },
+    {
+      "name": "web_publish_life_long_term",
+      "value": "長期"
+    },
+    {
+      "name": "web_publish_auto_update_optin",
+      "value": "このセッションからの自動更新を許可"
+    },
+    {
+      "name": "web_publish_decline_action",
+      "value": "却下"
+    },
+    {
+      "name": "web_publish_confirm_action",
+      "value": "公開する"
+    },
+    {
+      "name": "web_publish_published_toast",
+      "value": "ページを公開しました。"
+    },
+    {
+      "name": "web_publish_paused_notice",
+      "value": "Hub 管理者によってウェブ公開が一時停止されています。"
+    },
+    {
+      "name": "web_publish_search_placeholder",
+      "value": "ページ・セッション・コンピュータを検索"
+    },
+    {
+      "name": "web_publish_upload_action",
+      "value": "アップロード"
+    },
+    {
+      "name": "web_publish_summary_hint",
+      "value": "概要（任意）"
+    },
+    {
+      "name": "web_publish_choose_bundle",
+      "value": ".html または .zip を選択"
+    },
+    {
+      "name": "web_publish_unsupported_bundle",
+      "value": ".html または .zip ファイルを選択してください。"
+    },
+    {
+      "name": "web_publish_filter_all",
+      "value": "すべて"
+    },
+    {
+      "name": "web_publish_filter_active",
+      "value": "公開中"
+    },
+    {
+      "name": "web_publish_filter_expired",
+      "value": "期限切れ"
+    },
+    {
+      "name": "web_publish_filter_revoked",
+      "value": "失効済み"
+    },
+    {
+      "name": "web_publish_status_active",
+      "value": "公開中"
+    },
+    {
+      "name": "web_publish_status_expired",
+      "value": "期限切れ"
+    },
+    {
+      "name": "web_publish_status_revoked",
+      "value": "失効済み"
+    },
+    {
+      "name": "web_publish_pending_drafts",
+      "value": "保留中のドラフト"
+    },
+    {
+      "name": "web_publish_versions_heading",
+      "value": "バージョン履歴"
+    },
+    {
+      "name": "web_publish_versions_action",
+      "value": "履歴"
+    },
+    {
+      "name": "web_publish_restore_action",
+      "value": "復元"
+    },
+    {
+      "name": "web_publish_restored_toast",
+      "value": "バージョンを復元しました。"
+    },
+    {
+      "name": "web_publish_empty_title",
+      "value": "公開ページはありません"
+    },
+    {
+      "name": "web_publish_empty_body",
+      "value": "HTML/ZIP をアップロードするか、アシスタントに作成を依頼してください。"
+    },
+    {
+      "name": "web_publish_auto_update_on",
+      "value": "自動更新が有効"
+    },
+    {
+      "name": "web_publish_turn_off_auto",
+      "value": "オフにする"
+    },
+    {
+      "name": "web_publish_revoke_action",
+      "value": "公開停止"
+    },
+    {
+      "name": "web_publish_revoke_title",
+      "value": "ページを非公開にしますか？"
+    },
+    {
+      "name": "web_publish_revoke_body",
+      "value": "「{name}」を非公開にしますか？後から再公開または完全削除できます。"
+    },
+    {
+      "name": "web_publish_revoked_toast",
+      "value": "ページを非公開にしました。"
+    },
+    {
+      "name": "web_publish_republish_action",
+      "value": "再公開"
+    },
+    {
+      "name": "web_publish_perm_delete_action",
+      "value": "完全に削除"
+    },
+    {
+      "name": "web_publish_perm_delete_title",
+      "value": "ページを完全に削除しますか？"
+    },
+    {
+      "name": "web_publish_perm_delete_body",
+      "value": "「{name}」を完全に削除しますか？すべての履歴が消去され、同じリンクは二度と公開できません。"
+    },
+    {
+      "name": "web_publish_perm_delete_second_title",
+      "value": "完全削除の最終確認"
+    },
+    {
+      "name": "web_publish_perm_delete_second_body",
+      "value": "「{name}」の削除は取り消せません。"
+    },
+    {
+      "name": "web_publish_perm_delete_confirm_verb",
+      "value": "完全に削除する"
+    },
+    {
+      "name": "web_publish_perm_deleted_toast",
+      "value": "ページを完全に削除しました。"
+    },
+    {
+      "name": "web_publish_origin_drafted",
+      "value": "{computer} の Agent {session} が作成"
+    },
+    {
+      "name": "web_publish_origin_published",
+      "value": "{computer} の Agent {session} が公開"
+    },
+    {
+      "name": "web_publish_origin_rejected",
+      "value": "安全な公開オリジン外のリンクをブロックしました。"
+    },
+    {
+      "name": "web_publish_draft_changed",
+      "value": "ドラフトが Hub で更新されました。最新版を再読み込みしました。"
+    },
+    {
+      "name": "web_publish_revision_conflict",
+      "value": "ページが他で更新されました。最新状態を確認してください。"
+    },
+    {
+      "name": "web_publish_link_key_unavailable",
+      "value": "このセッションではリンクを復号できません。"
+    },
+    {
+      "name": "web_publish_not_revoked",
+      "value": "完全削除する前にページを非公開にしてください。"
+    },
+    {
+      "name": "web_publish_disabled",
+      "value": "ウェブ公開は現在無効です。"
+    },
+    {
+      "name": "web_publish_not_found",
+      "value": "ページが見つかりませんでした。"
+    },
+    {
+      "name": "web_publish_action_failed",
+      "value": "ウェブ公開操作に失敗しました。"
+    },
+    {
+      "name": "hub_update_source_label",
+      "value": "アップデートソース"
+    },
+    {
+      "name": "hub_source_release",
+      "value": "リリース版"
+    },
+    {
+      "name": "hub_source_beta",
+      "value": "ベータ版"
+    },
+    {
+      "name": "hub_source_web_dev",
+      "value": "Web 開発版"
+    },
+    {
+      "name": "hub_update_cancel",
+      "value": "更新をキャンセル"
+    },
+    {
+      "name": "hub_update_cancelling",
+      "value": "キャンセル中…"
+    }
+  ]
+}

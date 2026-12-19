@@ -1,5 +1,5 @@
 {
-  "hub_unreachable": "无法连接到 hub",
+  "hub_unreachable": "无法连接到 Persona 服务器",
   "load_failed": "终端加载失败，请刷新页面后重试。",
   "not_running_in": "此会话未在 {engine} 中运行",
   "watch_only_computer": "这台电脑仅支持查看，不支持接管。",
@@ -16,10 +16,6 @@
   "switched_during_upload": "上传期间终端已切换，已取消粘贴。",
   "released_during_upload": "上传期间终端接管已结束，已取消粘贴。",
   "watch_only_chosen": "仅查看模式：电脑上的另一个程序正在使用此终端",
-  "webgl_lost": "GPU 渲染已中断，此终端已切换回标准渲染。后续新打开的终端也会使用标准渲染，你可以在「设置 › 实验室」中重新启用 WebGL。",
-  "webgl_lost_unsaved": "GPU 渲染已中断，此终端已切换回标准渲染。由于无法在此浏览器中保存「标准」设置，新打开的终端可能仍会尝试使用 WebGL。",
-  "webgl_unavailable": "当前浏览器不支持 WebGL，此终端已改用标准渲染，「设置 › 实验室」也已重置为标准渲染。",
-  "webgl_unavailable_unsaved": "当前浏览器不支持 WebGL，此终端已改用标准渲染，但无法在此浏览器中保存「标准」设置。",
   "older_failed": "无法加载更早的输出：{error}",
   "keys_not_sent": "输入的内容没有送到终端：{error}",
   "taken_back": "电脑前有人收回了这个终端"

@@ -93,17 +93,13 @@ test('watched >10MB session survives cold listSessions scans over >64MiB, reuses
   const fetchedItem = await node.peer.call('session.item', { session_id: hotSid, item_id: userItem.id })
   assert.deepEqual(fetchedItem, userItem)
 
-  // Unwatch releases protection so cache remains strictly bounded under >64MiB of new watched sessions
   await node.peer.call('session.unwatch', { session_id: hotSid })
   for (const cid of coldIds) {
-    await node.peer.call('session.watch', { session_id: `agy-${cid}` })
-    await node.peer.call('session.items', { session_id: `agy-${cid}`, limit: 5 })
+    const ordinary = makeLargeTranscript(agyDir, cid, { targetBytes: 11 * 1024 * 1024, stepCount: 222 })
+    await readTranscriptAsync(ordinary.brainDir, true)
   }
   const hotEvicted = await readTranscriptAsync(hot.brainDir, true)
-  assert.ok(hotEvicted.steps !== hotBefore.steps, 'unwatched session should be evictable once >64MiB of other watched sessions fill the bounded cache')
-  for (const cid of coldIds) {
-    await node.peer.call('session.unwatch', { session_id: `agy-${cid}` })
-  }
+  assert.notEqual(hotEvicted.steps, hotBefore.steps, 'unwatch puts the snapshot back under the ordinary 64 MiB budget')
 })
 
 test('cold >12MB transcript read and mapping yields event loop so concurrent session.unwatch is not head-of-line blocked', async (t) => {

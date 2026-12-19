@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/publicshare"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -78,7 +81,10 @@ func TestShareTrustedRelayAndAnonymousCenterDispatch(t *testing.T) {
 		captured = append(captured, req)
 		kind := mode
 		mu.Unlock()
-		res := assistantwire.HTTPResponse{Status: 200, Body: []byte(`{"revision":1,"content_version":1,"messages":[],"next_cursor":null}`), ShareAuthority: &route.Authority, Header: map[string][]string{"Set-Cookie": {"synthetic=private"}, "Location": {"https://example.test/"}, "WWW-Authenticate": {"Bearer"}, "X-Private": {"synthetic"}}}
+		res := assistantwire.HTTPResponse{Status: 200, Body: []byte(`{"revision":1,"content_version":1,"title":"Synthetic Share Title <demo>","messages":[],"next_cursor":null}`), ShareAuthority: &route.Authority, Header: map[string][]string{"Set-Cookie": {"synthetic=private"}, "Location": {"https://example.test/"}, "WWW-Authenticate": {"Bearer"}, "X-Private": {"synthetic"}}}
+		if strings.Contains(req.Query, "meta=1") {
+			res.Body = []byte(`{"title":"Synthetic Share Title <demo>"}`)
+		}
 		if kind == "missing-authority" {
 			res.ShareAuthority = nil
 		}
@@ -104,11 +110,7 @@ func TestShareTrustedRelayAndAnonymousCenterDispatch(t *testing.T) {
 	request := func(method, target, body string, authenticated bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, target, strings.NewReader(body))
 		r.RemoteAddr = "127.0.0.1:12345"
-		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set(ManagerHeader, devicesOwner)
-		r.Header.Set("Cookie", "synthetic=private")
-		r.Header.Set(assistantwire.AdminHeader, "1")
-		r.Header.Set("X-Persona-Caller", "forged")
+		r.Header = http.Header{"Content-Type": {"application/json"}, ManagerHeader: {devicesOwner}, "Cookie": {"synthetic=private"}, assistantwire.AdminHeader: {"1"}, "X-Persona-Caller": {"forged"}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		if authenticated {
 			r.Header.Set("Authorization", "Bearer "+deviceToken)
 		}
@@ -178,8 +180,44 @@ func TestShareTrustedRelayAndAnonymousCenterDispatch(t *testing.T) {
 	if w.Code != 403 && w.Code != 401 {
 		t.Fatal("cached revoked credential admitted")
 	}
+	w = request("GET", "http://share.example.test:18661/api/public/agent-shares/"+token, "", false)
+	if w.Code != 200 {
+		t.Fatalf("anonymous public relay (before page check): %d", w.Code)
+	}
+	// Serving /share/{token} injects escaped Open Graph / Twitter title metadata without message content.
+	shareDir := filepath.Join(h.cfg.dir, "web", "public-share")
+	if err = os.MkdirAll(shareDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(shareDir, "index.html"), []byte(`<!doctype html><html><head><meta name="referrer" content="no-referrer" /><meta name="robots" content="noindex, noarchive" /><title>Persona</title></head><body><main id="viewer"></main></body></html>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w = request("GET", "http://share.example.test:18661/share/"+token, "", false)
+	if w.Code != 200 {
+		t.Fatalf("share HTML page: %d", w.Code)
+	}
+	pageHTML := w.Body.String()
+	if !strings.Contains(pageHTML, `<title>Synthetic Share Title &lt;demo&gt; — Persona</title>`) ||
+		!strings.Contains(pageHTML, `<meta property="og:title" content="Synthetic Share Title &lt;demo&gt;" />`) ||
+		!strings.Contains(pageHTML, `<meta name="twitter:title" content="Synthetic Share Title &lt;demo&gt;" />`) ||
+		!strings.Contains(pageHTML, `<meta name="robots" content="noindex, noarchive" />`) ||
+		!strings.Contains(pageHTML, `<meta name="referrer" content="no-referrer" />`) {
+		t.Fatalf("share page missing expected OG/security meta: %s", pageHTML)
+	}
+	if w.Header().Get("Content-Security-Policy") != publicshare.ShareCSP ||
+		w.Header().Get("X-Robots-Tag") != "noindex, noarchive, nofollow" ||
+		w.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("share page headers altered: %v", w.Header())
+	}
 	if err = store.RetireShareMachine(ctx, issuer, machine); err != nil {
 		t.Fatal(err)
+	}
+	w = request("GET", "http://share.example.test:18661/share/"+token, "", false)
+	if w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "Synthetic Share Title") ||
+		!strings.Contains(w.Header().Get("Content-Type"), "text/html") ||
+		!strings.Contains(w.Body.String(), "<title>Link unavailable — Persona</title>") ||
+		strings.Contains(w.Body.String(), "Read-only snapshot") {
+		t.Fatalf("retired share should return branded 404 HTML without leaked title: %d %s", w.Code, w.Body.String())
 	}
 	w = request("GET", "http://share.example.test:18661/api/public/agent-shares/"+token, "", false)
 	if w.Code != 404 {
@@ -377,10 +415,7 @@ func shareCreationHTTPReceiptIntegration(t *testing.T, mode string) {
 	}
 	r := httptest.NewRequest("POST", "/api/v1/sessions", strings.NewReader(string(body)))
 	r.RemoteAddr = "127.0.0.1:12345"
-	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set(ManagerHeader, devicesOwner)
-	r.Header.Set("Authorization", "Bearer "+token)
-	r.Header.Set("X-Persona-Caller", "forged")
+	r.Header = http.Header{"Content-Type": {"application/json"}, ManagerHeader: {devicesOwner}, "Authorization": {"Bearer " + token}, "X-Persona-Caller": {"forged"}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	w := httptest.NewRecorder()
 	h.routes().ServeHTTP(w, r)
 	if w.Code != 200 {
@@ -406,7 +441,7 @@ func shareCreationHTTPReceiptIntegration(t *testing.T, mode string) {
 	case <-time.After(time.Second):
 		t.Fatal("start envelope absent")
 	}
-	if call.Method != method || call.Caller == nil || call.Caller.Kind != "device" || call.Caller.OwnerSubject != subject.Subject || call.Caller.CredentialID != credential || call.Caller.BindingRevision != 1 || call.Caller.Issuer != issuer || call.Authority == nil || *call.Authority != route.Authority {
+	if call.Method != method || call.Caller == nil || call.Caller.Kind != devicewire.CallerKindDevice || call.Caller.OwnerSubject != subject.Subject || string(call.Caller.CredentialID) != credential || call.Caller.BindingRevision != 1 || call.Caller.Issuer != issuer || call.Authority == nil || *call.Authority != route.Authority {
 		t.Fatal("trusted caller or routing authority mismatch")
 	}
 	var o observation

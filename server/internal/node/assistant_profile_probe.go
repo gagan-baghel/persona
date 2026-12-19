@@ -27,8 +27,8 @@ import (
 // keptProbe is that probe, one per launcher and arguments, shared by all of them. The checks themselves still run on
 // every message, on a probe at most profileProbeFresh old. The probe is taken again at once when what it depends on
 // changes (shellStamp): a launcher edited in ~/.zshrc to set another config directory is refused on the very next
-// message, as before. A failed probe is kept only profileProbeRetry, so a shell that was slow once is not taken for a
-// launcher that sets nothing for long. Callers asking at the same time share one shell (the hub's model list and a
+// message, as before. Failed probes are not kept: the next caller can retry a transient failure. Callers asking at
+// the same time share one shell (the hub's model list and a
 // message, the profile and agent checks of one start), which runs to its end even when the caller that started it gives
 // up, so what it found is kept for the next one.
 //
@@ -38,7 +38,6 @@ import (
 // file is seen at once either way. A renewal that fails leaves the kept probe as it was, to age out.
 var (
 	profileProbeFresh = 10 * time.Minute
-	profileProbeRetry = time.Minute
 	// profileProbeSettle: a file written this recently may be written again within one timestamp tick at the same
 	// size, which its stamp would not tell apart (docs/lessons/agents.md, #5659): until then every message probes.
 	profileProbeSettle = 2 * time.Second
@@ -76,12 +75,15 @@ func keptProbeKey(home, launcher string, args []string) string {
 // keptProbe caches the launcher probe, or just the login shell environment when launcher is empty. The Probe is
 // shared: read it, never change it. ctx bounds only the wait: the shell is not stopped with it.
 func (n *Node) keptProbe(ctx context.Context, launcher string, args ...string) (Probe, error) {
+	if err := ctx.Err(); err != nil {
+		return Probe{}, err
+	}
 	key := keptProbeKey(n.home, launcher, args)
 	stamp, settled := shellStamp(n.home, launcher)
 	now := time.Now()
 	profileProbes.Lock()
 	c, hit := profileProbes.got[key]
-	if hit && settled && c.stamp == stamp && now.Sub(c.at) < profileProbeFresh && (c.err == nil || now.Sub(c.at) < profileProbeRetry) {
+	if hit && settled && c.stamp == stamp && c.err == nil && now.Sub(c.at) < profileProbeFresh {
 		c.used = now
 		profileProbes.got[key] = c
 		profileProbes.Unlock()
@@ -115,7 +117,7 @@ func (n *Node) takeProbe(ctx context.Context, key, stamp, launcher string, args 
 	}
 	now := time.Now()
 	k := profileProbe{at: now, stamp: stamp, probe: p, err: err, used: now, home: n.home, launcher: launcher, args: args}
-	if err != nil && renewal {
+	if err != nil {
 		return k
 	}
 	profileProbes.Lock()
@@ -186,11 +188,13 @@ func (n *Node) renewKeptProbes(ctx context.Context) int {
 	return renewed
 }
 
-// launcherProfileEnv is the environment the probe saw launcher set for the agent (Probe.Env), false when the probe
-// failed. The map is shared: read it, never change it.
-func (n *Node) launcherProfileEnv(ctx context.Context, launcher string) (map[string]string, bool) {
+// launcherProfileEnv returns the environment the probe saw launcher set for the agent (Probe.Env), or its failure. The map is shared: read it, never change it.
+func (n *Node) launcherProfileEnv(ctx context.Context, launcher string) (map[string]string, error) {
 	p, err := n.keptProbe(ctx, launcher)
-	return p.Env, err == nil
+	if err != nil {
+		return nil, fmt.Errorf("launcher %q probe did not answer; refusing to select a profile or start a session: %w", launcher, err)
+	}
+	return p.Env, nil
 }
 
 // shellStamp is what a launcher probe depends on besides the launcher's name, so a change to any of it is seen at once:

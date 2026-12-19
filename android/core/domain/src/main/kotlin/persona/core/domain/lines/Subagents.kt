@@ -8,7 +8,6 @@ import persona.core.contracts.Item
 import persona.core.contracts.Subagent
 import java.time.Duration
 import java.time.Instant
-import java.util.Locale
 
 /** A subagent's status word on its task card (the web's `AgentStatus`): Running, Completed, Failed or Stopped. */
 enum class SubagentStatus { Running, Completed, Failed, Stopped }
@@ -140,15 +139,8 @@ object Subagents {
         return if (chars.size <= max) String(chars, 0, chars.size) else String(chars, 0, max - 1) + "…"
     }
 
-    /** "23.4k", "950", "1.2M": tokens as every task card writes them, in every language (web `compactTokens`). */
-    fun tokens(count: Long): String {
-        val v = count.coerceAtLeast(0)
-        if (v < 1000) return v.toString()
-        for ((div, unit) in listOf(1e3 to "k", 1e6 to "M", 1e9 to "B")) {
-            if (v / div < 999.95 || unit == "B") return String.format(Locale.ROOT, "%.1f%s", v / div, unit)
-        }
-        return v.toString()
-    }
+    /** Token counts use the shared format on every card. */
+    fun tokens(count: Long): String = persona.core.contracts.TokenFormat.count(count)
 
     /**
      * An open work line's lines with the subagents its subagents launched (and theirs), each a card of its own, flat, by when

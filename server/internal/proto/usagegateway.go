@@ -48,12 +48,47 @@ type GatewayAccount struct {
 	Reason        string          `json:"reason"`
 	CooldownUntil *time.Time      `json:"cooldown_until"`
 	Windows       []GatewayWindow `json:"windows"`
+	// ModelAvailability is the gateway's answer for individual models on this account. It is empty when the gateway
+	// gave no per-model answer (an older gateway, or a compact list without model state): consumers then keep the
+	// account-level semantics. A non-empty list is a model roster; a requested model with no entry is not known to be
+	// selectable, never assumed available.
+	ModelAvailability []GatewayModelAvailability `json:"model_availability,omitempty"`
 	// CheckedAt is when the gateway last read the account's numbers; Cached: it answered from its store.
 	CheckedAt *time.Time `json:"checked_at"`
 	Cached    bool       `json:"cached"`
 	// Stale: the numbers may be old (the gateway said so, could not read them just now, has only its summary of a
 	// disabled account, or the source's last read failed).
 	Stale bool `json:"stale"`
+}
+
+// GatewayModelSelectable is whether the gateway says an account can be chosen for one model: yes, no or unknown.
+type GatewayModelSelectable string
+
+// GatewayModelState is the gateway's state for one model on an account: available, cooldown, exhausted, restricted,
+// unsupported, unavailable or unknown.
+type GatewayModelState string
+
+// GatewayModelCapability is whether the account offers one model: supported, unsupported or unknown.
+type GatewayModelCapability string
+
+// GatewayModelAvailability is one model's answer for a gateway account. Zero values mean the gateway did not report
+// that part; they are not "yes" or "available". CooldownUntil, AvailableAt and CheckedAt are zero when unreported.
+// Only short status/reason tokens and model ids are carried over, never the gateway's free text.
+type GatewayModelAvailability struct {
+	Model      string                 `json:"model"`
+	Selectable GatewayModelSelectable `json:"selectable,omitempty"`
+	State      GatewayModelState      `json:"state,omitempty"`
+	Capability GatewayModelCapability `json:"capability,omitempty"`
+	Reason     string                 `json:"reason,omitempty"`
+	// CooldownUntil is when a model-level hold ends; AvailableAt is when the gateway says the model can be tried
+	// again. Either may be later than the account-level cooldown.
+	CooldownUntil time.Time `json:"cooldown_until,omitzero"`
+	AvailableAt   time.Time `json:"available_at,omitzero"`
+	CheckedAt     time.Time `json:"checked_at,omitzero"`
+	Stale         bool      `json:"stale,omitempty"`
+	// PublicModels are the public model ids that route to this answer (for example a base name and its effort
+	// variants), when the gateway reports them. Matching an alias is the only base-name/variant inference made.
+	PublicModels []string `json:"public_models,omitempty"`
 }
 
 // GatewayWindow is one stored quota window, of any kind the gateway has (five_hour, weekly, monthly, kiro_bonus,

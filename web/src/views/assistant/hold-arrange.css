@@ -1,0 +1,24 @@
+/* A conversation row held to be moved (hold-arrange.ts): loaded with the drag, never on the first screen. */
+html[data-arranging],
+html[data-arranging] * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+[data-arrange-lifted] {
+  opacity: 0.5;
+}
+
+/* where it lands: above the row under the pointer when it moves up, below when it moves down */
+[data-arrange-over="before"] {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+[data-arrange-over="after"] {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+/* a group's capsule it would join (#25940) */
+[data-arrange-over="into"] {
+  box-shadow: 0 0 0 2px var(--accent);
+}

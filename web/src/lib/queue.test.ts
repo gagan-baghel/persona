@@ -1,8 +1,9 @@
 // A queued message read apart for its row and for "Pull back to edit" (#3032). Every queue text here is made up, in the
 // shapes Claude Code keeps them (server/internal/transcript/testdata/claude-queued-images.jsonl, node keepImagePaths).
 import { describe, expect, it } from "vitest";
+import { withQuoteBlock } from "./drafts";
 import { contextXML, withContexts } from "./links";
-import { parseQueued, queuedDraft, queuedMarks } from "./queue";
+import { parseQueued, queuedDraft, queuedMarks, queuedQuotes } from "./queue";
 
 const A = "/Users/me/.persona/uploads/2026-11-10/aaaa1111.jpg";
 const B = "/Users/me/.persona/uploads/2026-11-10/bbbb2222.jpg";
@@ -81,5 +82,37 @@ describe("queuedMarks", () => {
       { kind: "context", count: 1 },
     ]);
     expect(queuedMarks(parseQueued("just words"))).toEqual([]);
+  });
+});
+
+describe("queuedQuotes (#27291)", () => {
+  const comments = [
+    { text: "Release notes draft (due Monday 18:00)", comment: { body: "Put the owner and the date on my to-dos" } },
+    { text: "Benchmark sign-up: second week", comment: { body: "Take our part of the doc" } },
+  ];
+
+  it("reads the comment blocks a message leads with as its sent bubble does, apart from the words after them", () => {
+    const raw = withQuoteBlock(comments, "Remind me on Friday");
+    const { quotes, rest } = queuedQuotes(parseQueued(raw).text);
+    expect(rest).toBe("Remind me on Friday");
+    expect(quotes.map((q) => [q.text, q.comment?.body])).toEqual([
+      ["Release notes draft (due Monday 18:00)", "Put the owner and the date on my to-dos"],
+      ["Benchmark sign-up: second week", "Take our part of the doc"],
+    ]);
+  });
+
+  it("takes a plain quote before the comments, and a message of quotes alone has no words", () => {
+    const raw = withQuoteBlock([{ text: "Move Wednesday's meeting to Thursday" }, comments[0]], "");
+    const { quotes, rest } = queuedQuotes(parseQueued(raw).text);
+    expect(rest).toBe("");
+    expect(quotes.map((q) => [q.text, Boolean(q.comment)])).toEqual([
+      ["Move Wednesday's meeting to Thursday", false],
+      ["Release notes draft (due Monday 18:00)", true],
+    ]);
+  });
+
+  it("leaves words that do not start with a quote as they are", () => {
+    expect(queuedQuotes("first line\n> a quote later")).toEqual({ quotes: [], rest: "first line\n> a quote later" });
+    expect(queuedQuotes("")).toEqual({ quotes: [], rest: "" });
   });
 });

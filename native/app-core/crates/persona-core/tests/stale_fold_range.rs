@@ -52,6 +52,7 @@ fn stale_response_after_fold_change(
         history: Some("h".into()),
         from_seq: None,
         to_seq: Some(5),
+        committed_to_seq: None,
         backlog: true,
         has_more: Some(false),
         more_after: false,

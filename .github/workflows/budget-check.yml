@@ -1,0 +1,38 @@
+name: Dist budget
+
+# PR-time counterpart of the release orchestrator's TestDistBudget preflight.
+# The budget constant is a measured ceiling over the bytes Generate writes from
+# integrations/; packed runtime growth that is not accompanied by the measured
+# accounting raise (issue -> PR, as in #26419/#26592) must fail at PR time,
+# not at the next release dispatch. See issue #26617.
+on:
+  pull_request:
+    paths:
+      - 'integrations/**'
+      - 'server/internal/runtimepkg/**'
+      - 'scripts/ci/dist_budget_check.sh'
+      - '.github/workflows/budget-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dist-budget-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dist-budget:
+    name: TestDistBudget measured ceiling
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - name: Run releasecheck TestDistBudget
+        run: bash scripts/ci/dist_budget_check.sh

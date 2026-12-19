@@ -31,6 +31,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -55,6 +56,9 @@ import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.TasksApi
 import persona.core.designsystem.AppStyle
+import persona.core.designsystem.FeedbackGate
+import persona.core.designsystem.FeedbackNotice
+import persona.core.designsystem.LocalAppFeedback
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
 import persona.core.domain.tasks.AgentHandoff
@@ -86,7 +90,7 @@ class QuietTasksUiTest {
     private val waiting = Todo("limit", "Wait out the limit", origin = "main", createdAt = at, updatedAt = at,
         agents = listOf(TodoAgent("desk", "limit", linkedAt = at)))
     private val finished = Todo("done", "Rename the button", origin = "main", doneAt = at, createdAt = at, updatedAt = at)
-    private val receipt = FeedItem("receipt", "main", at, "receipt", "done", buildJsonObject { put("summary", "Renamed the button") })
+    private val receipt = FeedItem("receipt", "main", at, "receipt", "done", body = buildJsonObject { put("summary", "Renamed the button") })
     private val handoffs = listOf(
         AgentHandoff("cut", "Rewrite the intro", HandoffWake.Created, machineId = "desk", sessionId = "cut", todoId = "cut"),
         AgentHandoff("failed", "Publish the notes", HandoffWake.Created, todoId = "failed", failure = "rpc: connection closed"),
@@ -121,8 +125,8 @@ class QuietTasksUiTest {
         override suspend fun inboxReply(itemId: String, text: String, card: String?) = Unit
     }
 
-    private fun ready(): Pair<Api, AssistantTaskHost> {
-        val api = Api(listOf(failed, interrupted, waiting, finished), listOf(receipt))
+    private fun ready(extra: List<Todo> = emptyList()): Pair<Api, AssistantTaskHost> {
+        val api = Api(listOf(failed, interrupted, waiting, finished) + extra, listOf(receipt))
         val store = TasksStore(api, Connection(), scope)
         store.reloadTodos()
         store.load("main")
@@ -158,8 +162,8 @@ class QuietTasksUiTest {
                 Text(explanation, Modifier.testTag("invalid-two-line-control").width(200.dp),
                     style = PersonaTheme.type.caption, maxLines = 2)
                 Column(Modifier.testTag("invalid-shot").background(PersonaTheme.palette.background)) {
-                    AssistantTrays(host, tray, emptyList(), emptyList(), emptyList(), { 900.dp }, busy = false, enabled = true,
-                        onApprove = {}, onReview = {}, onSend = {}, onSchedule = {})
+                    AssistantTrays(host, tray, emptyList(), emptyList(), { 900.dp }, busy = false, enabled = true,
+                        onApprove = {}, onReview = {}, onSend = {})
                 }
             }
         }
@@ -196,8 +200,8 @@ class QuietTasksUiTest {
         val tray = AssistantTrayState().also { it.expanded = AssistantTray.NeedsYou }
         rule.setContent {
             PersonaTheme(reduceMotion = true) {
-                AssistantTrays(host, tray, emptyList(), emptyList(), emptyList(), { 900.dp }, busy = false, enabled = true,
-                    onApprove = {}, onReview = {}, onSend = {}, onSchedule = {})
+                AssistantTrays(host, tray, emptyList(), emptyList(), { 900.dp }, busy = false, enabled = true,
+                    onApprove = {}, onReview = {}, onSend = {})
             }
         }
         rule.onNodeWithText("Didn't start: The connection to this computer dropped", substring = true).assertDoesNotExist()
@@ -242,8 +246,64 @@ class QuietTasksUiTest {
     private var style by mutableStateOf(AppStyle.Glass)
     private var dark by mutableStateOf(false)
 
+    private val seen = finished.copy(id = "seen", title = "Review notes", seenAt = Instant.now().toString())
+
+    @Test fun clearSeenAndRemoveOnlyHideVisibleCompletionsWithUndo() {
+        val (api, host) = ready(listOf(seen, seen.copy(id = "second", title = "Fix typo")))
+        val tray = AssistantTrayState().also { it.expanded = AssistantTray.Finished }
+        val feedback = FeedbackGate({ ConnectionState.WaitingForNetwork }) { error("unexpected failure") }
+        val notices = mutableListOf<FeedbackNotice>()
+        scope.launch { feedback.notices.collect { notices.add(it) } }
+        rule.setContent {
+            PersonaTheme(style = style, darkTheme = dark, reduceMotion = true) {
+                CompositionLocalProvider(LocalAppFeedback provides feedback) {
+                    AssistantTrays(host, tray, emptyList(), emptyList(), { 700.dp }, busy = false, enabled = true,
+                        onApprove = {}, onReview = {}, onSend = {})
+                }
+            }
+        }
+        val badge = rule.onNodeWithTag("assistant-entry-finished")
+        badge.assert(hasText("3"))
+        rule.onNodeWithText("Clear seen").assertIsDisplayed().performClick()
+        rule.onNodeWithText("Clear seen").assertDoesNotExist()
+        rule.onNodeWithText("Review notes").assertDoesNotExist()
+        rule.onNodeWithText("Fix typo").assertDoesNotExist()
+        rule.onNodeWithText("1 item").assertIsDisplayed()
+        badge.assert(hasText("1"))
+        rule.runOnIdle {
+            assertEquals("Seen tasks cleared from Finished", notices.single().message)
+            assertEquals("Undo", notices.single().action?.label)
+            checkNotNull(notices.single().action).run()
+        }
+        rule.onNodeWithText("3 items").assertIsDisplayed()
+        rule.onNodeWithText("Clear seen").performClick()
+        rule.onNodeWithContentDescription("Remove \"Rename the button\" from Finished").performClick()
+        rule.onNodeWithText("Nothing finished in the last 24 hours").assertIsDisplayed()
+        rule.onNodeWithText("0 items").assertIsDisplayed()
+        badge.assertIsDisplayed()
+        rule.onNodeWithTag("assistant-tray-close").performClick()
+        badge.assertDoesNotExist()
+        rule.runOnIdle {
+            assertNull(host.sheet.value)
+            assertTrue(api.seen.isEmpty() && api.removed.isEmpty())
+            assertEquals(api.rows.size, host.tasks.todos.value.size)
+            assertEquals("Removed \"Rename the button\" from Finished. The task is kept in To-dos.", notices.last().message)
+            checkNotNull(notices.last().action).run()
+        }
+        badge.assert(hasText("1")).performClick()
+        rule.onNodeWithTag("assistant-finished-row-new").assertIsDisplayed()
+        rule.onNodeWithText("Clear seen").assertDoesNotExist()
+        rule.runOnIdle {
+            val newer = Instant.now().minusSeconds(5).toString()
+            api.rows = api.rows.map { if (it.id == seen.id) it.copy(doneAt = newer, updatedAt = newer) else it }
+            host.tasks.reloadTodos()
+        }
+        rule.onNodeWithText("Review notes").assertIsDisplayed()
+        badge.assert(hasText("2"))
+    }
+
     @Test fun shotsInEveryStyleLightAndDark() {
-        val (_, host) = ready()
+        val (_, host) = ready(listOf(seen))
         val needs = AssistantTrayState().also { it.expanded = AssistantTray.NeedsYou }
         val running = AssistantTrayState().also { it.expanded = AssistantTray.Running }
         val finishedTray = AssistantTrayState().also { it.expanded = AssistantTray.Finished }
@@ -253,12 +313,12 @@ class QuietTasksUiTest {
                     Column(Modifier.testTag("shot").width(400.dp).background(PersonaTheme.palette.background).padding(Tokens.Space.m),
                         verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
                         AgentHandoffCards(handoffs, host)
-                        AssistantTrays(host, needs, emptyList(), emptyList(), emptyList(), { 700.dp }, busy = false, enabled = true,
-                            onApprove = {}, onReview = {}, onSend = {}, onSchedule = {})
-                        AssistantTrays(host, running, emptyList(), emptyList(), emptyList(), { 700.dp }, busy = false, enabled = true,
-                            onApprove = {}, onReview = {}, onSend = {}, onSchedule = {})
-                        AssistantTrays(host, finishedTray, emptyList(), emptyList(), emptyList(), { 700.dp }, busy = false, enabled = true,
-                            onApprove = {}, onReview = {}, onSend = {}, onSchedule = {})
+                        AssistantTrays(host, needs, emptyList(), emptyList(), { 700.dp }, busy = false, enabled = true,
+                            onApprove = {}, onReview = {}, onSend = {})
+                        AssistantTrays(host, running, emptyList(), emptyList(), { 700.dp }, busy = false, enabled = true,
+                            onApprove = {}, onReview = {}, onSend = {})
+                        AssistantTrays(host, finishedTray, emptyList(), emptyList(), { 700.dp }, busy = false, enabled = true,
+                            onApprove = {}, onReview = {}, onSend = {})
                     }
                 }
             }

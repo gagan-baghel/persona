@@ -140,7 +140,6 @@ class ChatActivityShotsTest {
     private fun everyStyle(style: AppStyle, dark: Boolean) {
         page(style, dark)
         shot("activity-page-${name(style, dark)}")
-        if (style != AppStyle.Glass) return
         val list = rule.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
         list.performTouchInput { swipeDown() }
         rule.waitForIdle()

@@ -52,6 +52,7 @@
           "version": "d45aefe6809ea192",
           "now": "confirm_reply",
           "status": "action",
+          "mentioned": true,
           "handling": {
             "owner": "manager",
             "state": "done",
@@ -68,7 +69,8 @@
               "confirm",
               "edit",
               "reject",
-              "instruct"
+              "instruct",
+              "later"
             ]
           },
           "chain": [
@@ -371,6 +373,7 @@
           "folder_by": "user",
           "status": "action",
           "urgent": true,
+          "mentioned": true,
           "recap": "The example waits for a confirmation.",
           "handling": {
             "owner": "manager",
@@ -403,7 +406,8 @@
               "confirm",
               "edit",
               "reject",
-              "instruct"
+              "instruct",
+              "later"
             ]
           },
           "suggestion_attempts": [

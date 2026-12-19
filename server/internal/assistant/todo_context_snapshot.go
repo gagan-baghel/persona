@@ -1,58 +1,27 @@
 package assistant
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"maps"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/todohandoff"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/textfmt"
-	"github.com/nwverse/persona/server/internal/transcript"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 const (
-	todoHandoffMaxRunes          = 12000
 	todoHandoffTranscriptLimit   = 200
 	todoHandoffTranscriptTimeout = 10 * time.Second
 	todoHandoffDiffTimeout       = 15 * time.Second
 )
-
-var (
-	todoHandoffReminderRe = lazyre.New(`(?s)<system-reminder\b[^>]*>.*?</system-reminder>`)
-	todoHandoffDataURIRe  = lazyre.New(`data:image/[\w.+-]+;base64,[A-Za-z0-9+/=]+`)
-	todoHandoffPatchRe    = lazyre.New(`(?m)^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$`)
-	todoHandoffExitRe     = lazyre.New(`(?i)\bexit(?:ed)?(?:\s+code)?[:\s]+(-?\d+)`)
-	todoHandoffFailRe     = lazyre.New(`\bFAIL\s+(\S+)`)
-)
-
-type todoHandoffRenderLevel struct {
-	requestCap  int
-	decisionCap int
-	turnCount   int
-	turnCap     int
-	fileCap     int
-	cmdCap      int
-	diffFileCap int
-}
-
-var todoHandoffRenderLevels = []todoHandoffRenderLevel{
-	{requestCap: 1200, decisionCap: 20, turnCount: 8, turnCap: 600, fileCap: 25, cmdCap: 12, diffFileCap: 40},
-	{requestCap: 800, decisionCap: 15, turnCount: 6, turnCap: 400, fileCap: 18, cmdCap: 8, diffFileCap: 25},
-	{requestCap: 400, decisionCap: 10, turnCount: 4, turnCap: 240, fileCap: 12, cmdCap: 6, diffFileCap: 15},
-	{requestCap: 240, decisionCap: 6, turnCount: 2, turnCap: 160, fileCap: 8, cmdCap: 4, diffFileCap: 10},
-	{requestCap: 160, decisionCap: 4, turnCount: 1, turnCap: 120, fileCap: 5, cmdCap: 3, diffFileCap: 5},
-}
 
 type todoHandoffBuildInput struct {
 	todo           Todo
@@ -61,9 +30,16 @@ type todoHandoffBuildInput struct {
 	targetMachine  string
 	targetLauncher string
 	targetAgent    string
+	targetModel    string
+	targetTier     string
 	targetCwd      string
+	prompt         string
+	context        string
+	continuesWhy   string
 	operationID    string
-	supersedesID   string
+	supersedesID   assistantwire.TodoHandoffID
+	rerun          bool
+	refresh        bool
 }
 
 func handoffBriefRevision(brief *TaskBrief) string {
@@ -77,15 +53,16 @@ func handoffBriefRevision(brief *TaskBrief) string {
 // enrich the brief and decisions when available, and record gaps otherwise.
 func (s *Service) buildTodoContextHandoff(ctx context.Context, in todoHandoffBuildInput) TodoContextHandoff {
 	now := time.Now().UTC()
+	compact := s.collaborationRolesEnabled(ctx)
 	h := TodoContextHandoff{
-		ID:             "handoff_" + randomHex(8),
-		OperationID:    in.operationID,
-		TodoID:         in.todo.ID,
-		SourceMachine:  in.source.agent.MachineID,
-		SourceSession:  in.source.agent.SessionID,
+		ID:             assistantwire.TodoHandoffID("handoff_" + randomHex(8)),
+		OperationID:    assistantwire.TodoHandoffOperationID(in.operationID),
+		TodoID:         wireids.TodoID(in.todo.ID),
+		SourceMachine:  wireids.MachineID(in.source.agent.MachineID),
+		SourceSession:  wireids.SessionID(in.source.agent.SessionID),
 		SourceLauncher: in.source.launcher(),
 		SourceAgent:    in.source.agentKind(),
-		TargetMachine:  in.targetMachine,
+		TargetMachine:  wireids.MachineID(in.targetMachine),
 		TargetLauncher: in.targetLauncher,
 		TargetAgent:    in.targetAgent,
 		BriefRevision:  handoffBriefRevision(in.brief),
@@ -96,34 +73,80 @@ func (s *Service) buildTodoContextHandoff(ctx context.Context, in todoHandoffBui
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
-	data := prompts.TodoContextHandoff{
-		HandoffID: h.ID, OperationID: h.OperationID, TodoID: h.TodoID,
-		TodoTitle: clip(oneLine(in.todo.Title), 140),
-		Strategy:  h.Strategy, Generator: h.Generator, SupersedesID: h.SupersedesID,
-		SourceMachine: h.SourceMachine, SourceSession: h.SourceSession, SourceLauncher: h.SourceLauncher, SourceAgent: h.SourceAgent,
-		TargetMachine: h.TargetMachine, TargetLauncher: h.TargetLauncher, TargetAgent: h.TargetAgent,
-		BriefRevision: h.BriefRevision, KnownFailure: clip(oneLine(in.source.session.TurnError), 240),
-		DiffScope: proto.ReviewUncommitted,
+	if compact {
+		h.Generator = handoffGeneratorDeterministicV2
+		h.TodoHandoffMetadata = assistantwire.TodoHandoffMetadata{SourceModel: in.source.model(), SourceTier: in.source.tier, TargetModel: in.targetModel, TargetTier: in.targetTier}
 	}
+	if in.rerun {
+		h.Strategy, h.Summary = handoffStrategyOriginalRerun, in.prompt
+		h.SourceRanges, h.MissingSources = []HandoffSourceRange{}, []HandoffGap{}
+		return h
+	}
+	if in.refresh {
+		h.Strategy = handoffStrategySameProfileRefresh
+	}
+	data := todohandoff.NewPrompt(h, in.todo.Title, in.source.session.TurnError)
+	data.ContinuationReason = clip(oneLine(in.continuesWhy), 300)
 	goal := in.todo.Title
 	if brief := in.brief; brief != nil {
-		goal, data.Criteria, data.OutOfBounds = brief.Goal, brief.Criteria, brief.OutOfBounds
+		goal = brief.Goal
+		data.OutOfBounds = brief.OutOfBounds
+		if !in.refresh {
+			// A same-profile refresh keeps the same to-do and brief, and the target task prompt already carries
+			// the current criteria, so repeating them here would duplicate the contract. Bounds are not in that
+			// prompt, so they stay in the handoff.
+			data.Criteria = brief.Criteria
+		}
 		if brief.Request != nil {
 			data.Request = strings.TrimSpace(brief.Request.Text)
 		}
 	} else {
-		h.MissingSources = append(h.MissingSources, HandoffGap{"brief", "no task brief is recorded for this to-do"})
+		h.MissingSources = append(h.MissingSources, HandoffGap{Source: "brief", Reason: "no task brief is recorded for this to-do"})
 	}
 	data.Goal = clip(oneLine(goal), 300)
 	data.Decisions = s.readHandoffDecisions(ctx, &h)
-	s.enrichHandoffTranscript(ctx, &h, &data)
-	s.enrichHandoffWorkspace(ctx, &h, &data, cmp.Or(in.targetMachine, h.SourceMachine), cmp.Or(in.targetCwd, in.source.cwd()))
-	for _, gap := range h.MissingSources {
-		data.MissingSources = append(data.MissingSources, prompts.TodoContextGap(gap))
+	transcriptTruncated, seqs := s.enrichHandoffTranscript(ctx, &h, &data)
+	turns := data.RecentTurns
+	initialPrompt, initialSource, remainingTurns, preserveOpening := todohandoff.ResolveInitialPrompt(
+		in.todo.Notes, h.TodoID.String(), h.SourceMachine.String(), h.SourceSession.String(), turns, transcriptTruncated,
+	)
+	initialSeq := 0
+	if len(turns) > len(remainingTurns) {
+		initialSeq = turns[0].Seq
 	}
-	h.Summary = renderHandoffSnapshot(data)
-	h.SourceRanges, h.MissingSources = nonNilSlice(h.SourceRanges), nonNilSlice(h.MissingSources)
-	return h
+	if compact && initialPrompt == "" && transcriptTruncated && len(h.SourceRanges) > 0 {
+		initialPrompt, initialSeq = s.handoffOpeningPrompt(ctx, h.SourceRanges[0])
+		if initialPrompt != "" {
+			initialSource = todohandoff.TranscriptSourceHint(h.SourceMachine.String(), h.SourceSession.String())
+		}
+	}
+	data.InitialPrompt = initialPrompt
+	data.RecentTurns = remainingTurns
+	s.enrichHandoffWorkspace(ctx, &h, &data, cmp.Or(in.targetMachine, h.SourceMachine.String()), cmp.Or(in.targetCwd, in.source.cwd()))
+	options := todohandoff.LegacySnapshotOptions()
+	if compact {
+		options = todohandoff.NewSnapshotOptions(s.handoffTargetTokenCap(ctx, in.targetLauncher, in.targetModel), in.prompt, in.context, seqs, initialSeq)
+	}
+	return todohandoff.RenderRecord(h, data, initialSource, preserveOpening, options)
+}
+
+func (s *Service) handoffTargetTokenCap(ctx context.Context, launcher, model string) int {
+	managed, _ := s.models().ManagedNamed(ctx, launcher)
+	model = cmp.Or(model, managed.Model)
+	row, _ := models.CatalogModel(model)
+	modelWindow := row.ContextWindow
+	for _, providerModel := range managed.Models {
+		if providerModel.ID == model && providerModel.ContextWindow > 0 {
+			modelWindow = providerModel.ContextWindow
+			break
+		}
+	}
+	for _, window := range []int{managed.MaxContext, managed.CompactWindow} {
+		if window > 0 && (modelWindow <= 0 || window < modelWindow) {
+			modelWindow = window
+		}
+	}
+	return modelWindow
 }
 
 func (s *Service) readHandoffDecisions(ctx context.Context, h *TodoContextHandoff) []prompts.TodoContextDecision {
@@ -132,81 +155,59 @@ func (s *Service) readHandoffDecisions(ctx context.Context, h *TodoContextHandof
 		return nil
 	}
 	var rows []db.TodoDecisionRow
-	for _, id := range s.continuationTodos(h.TodoID) {
+	for _, id := range s.continuationTodos(h.TodoID.String()) {
 		part, err := st.ListTodoDecisions(ctx, id, false)
 		if err != nil {
 			h.MissingSources = append(h.MissingSources, HandoffGap{
-				"decisions", fmt.Sprintf("could not read decisions for %s: %s", id, clip(oneLine(err.Error()), 120)),
+				Source: "decisions", Reason: fmt.Sprintf("could not read decisions for %s: %s", id, clip(oneLine(err.Error()), 120)),
 			})
 			continue
 		}
 		rows = append(rows, part...)
 	}
-	slices.SortFunc(rows, func(a, b db.TodoDecisionRow) int {
-		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
-	})
-	decisions := make([]prompts.TodoContextDecision, 0, len(rows))
-	for _, r := range rows {
-		by := "user"
-		if r.Source == db.DecisionAgent || r.Source == db.DecisionOutcome {
-			by = "agent"
-		}
-		decisions = append(decisions, prompts.TodoContextDecision{
-			By: by, Question: clip(oneLine(r.Question), 160), Choice: clip(oneLine(r.Choice), 200), Reason: clip(oneLine(r.Reason), 160),
-		})
-	}
-	return decisions
+	return todohandoff.DecisionSummary(rows)
 }
 
-func (s *Service) enrichHandoffTranscript(ctx context.Context, h *TodoContextHandoff, data *prompts.TodoContextHandoff) {
+func (s *Service) enrichHandoffTranscript(ctx context.Context, h *TodoContextHandoff, data *prompts.TodoContextHandoff) (bool, []int) {
 	if h.SourceMachine == "" || h.SourceSession == "" {
-		h.MissingSources = append(h.MissingSources, HandoffGap{"transcript", "no predecessor session was linked to this to-do"})
-		return
+		h.MissingSources = append(h.MissingSources, HandoffGap{Source: "transcript", Reason: "no predecessor session was linked to this to-do"})
+		return true, nil
 	}
 	read, cancel := context.WithTimeout(ctx, todoHandoffTranscriptTimeout)
 	defer cancel()
 	var page struct {
 		Items   []proto.Item `json:"items"`
 		HasMore bool         `json:"has_more"`
+		History string       `json:"history"`
 	}
-	err := s.call(read, h.SourceMachine, DeviceSessionItems, map[string]any{
-		"session_id": h.SourceSession, "limit": todoHandoffTranscriptLimit, "lazy_images": true,
+	err := s.call(read, h.SourceMachine.String(), DeviceSessionItems, map[string]any{
+		"session_id": h.SourceSession.String(), "limit": todoHandoffTranscriptLimit, "lazy_images": true,
 	}, &page)
-	if err != nil {
-		h.MissingSources = append(h.MissingSources, HandoffGap{
-			"transcript", fmt.Sprintf("could not read predecessor transcript %s/%s: %s", h.SourceMachine, short(h.SourceSession), clip(oneLine(err.Error()), 120)),
-		})
-		return
+	return todohandoff.AddTranscript(h, data, page.Items, page.HasMore, page.History, err)
+}
+
+// Read the opening turn separately when the recent page starts late and no task notes survived.
+func (s *Service) handoffOpeningPrompt(ctx context.Context, source HandoffSourceRange) (string, int) {
+	if source.FromSeq < 2 {
+		return "", 0
 	}
-	if len(page.Items) == 0 {
-		h.MissingSources = append(h.MissingSources, HandoffGap{
-			"transcript", fmt.Sprintf("predecessor transcript %s/%s had no readable items", h.SourceMachine, short(h.SourceSession)),
-		})
-		return
+	read, cancel := context.WithTimeout(ctx, todoHandoffTranscriptTimeout)
+	defer cancel()
+	var first struct {
+		Items   []proto.Item `json:"items"`
+		History string       `json:"history"`
 	}
-	r := HandoffSourceRange{
-		MachineID: h.SourceMachine, SessionID: h.SourceSession, Agent: h.SourceAgent,
-		FromSeq: page.Items[0].Seq, ToSeq: page.Items[len(page.Items)-1].Seq, ItemCount: len(page.Items), Truncated: page.HasMore,
+	if err := s.call(read, source.MachineID.String(), DeviceSessionItems, map[string]any{
+		"session_id": source.SessionID.String(), "from_seq": 1, "through_seq": min(source.FromSeq-1, 40), "lazy_images": true,
+	}, &first); err != nil || source.History != "" && first.History != source.History {
+		return "", 0
 	}
-	for _, item := range page.Items {
-		if item.Seq > 0 && (r.FromSeq == 0 || item.Seq < r.FromSeq) {
-			r.FromSeq = item.Seq
-		}
-		r.ToSeq = max(r.ToSeq, item.Seq)
-	}
-	h.SourceRanges = append(h.SourceRanges, r)
-	data.SourceRanges = append(data.SourceRanges, prompts.TodoContextSourceRange(r))
-	if page.HasMore {
-		h.MissingSources = append(h.MissingSources, HandoffGap{
-			"transcript", fmt.Sprintf("earlier transcript items before seq %d were omitted (capped at latest %d items)", r.FromSeq, r.ItemCount),
-		})
-	}
-	data.Files, data.Commands, data.Failed, data.RecentTurns = extractTodoHandoffTranscript(page.Items)
+	return todohandoff.OpeningPrompt(first.Items, source.FromSeq)
 }
 
 func (s *Service) enrichHandoffWorkspace(ctx context.Context, h *TodoContextHandoff, data *prompts.TodoContextHandoff, machine, cwd string) {
 	if machine == "" || cwd == "" {
-		h.MissingSources = append(h.MissingSources, HandoffGap{"git_diff", "no workspace directory is recorded for this to-do"})
+		h.MissingSources = append(h.MissingSources, HandoffGap{Source: "git_diff", Reason: "no workspace directory is recorded for this to-do"})
 		return
 	}
 	read, cancel := context.WithTimeout(ctx, todoHandoffDiffTimeout)
@@ -214,228 +215,78 @@ func (s *Service) enrichHandoffWorkspace(ctx context.Context, h *TodoContextHand
 	var rev proto.GitReview
 	if err := s.call(read, machine, "git.review", proto.GitReviewRequest{Cwd: cwd, Scope: proto.ReviewUncommitted}, &rev); err != nil {
 		h.MissingSources = append(h.MissingSources, HandoffGap{
-			"git_diff", fmt.Sprintf("could not read workspace diff at %s on %s: %s", cwd, machine, clip(oneLine(err.Error()), 120)),
+			Source: "git_diff", Reason: fmt.Sprintf("could not read workspace diff at %s on %s: %s", cwd, machine, clip(oneLine(err.Error()), 120)),
 		})
 		return
 	}
-	h.DiffRef = &HandoffDiffRef{
-		Scope: cmp.Or(rev.Scope, proto.ReviewUncommitted), Root: rev.Root, FileCount: len(rev.Files), Truncated: rev.Truncated,
-		BaseHash: rev.Base.Hash, BaseShort: rev.Base.Short, BaseRef: rev.Base.Ref,
-	}
-	if rev.Head != nil {
-		h.DiffRef.HeadHash, h.DiffRef.HeadShort, h.DiffRef.Branch = rev.Head.Hash, rev.Head.Short, rev.Head.Branch
-		data.DiffHead, data.DiffBranch = cmp.Or(rev.Head.Short, rev.Head.Hash), rev.Head.Branch
-	}
-	data.DiffBase = handoffDiffBase(rev.Base)
-	for _, f := range rev.Files {
-		path := f.Path
-		if f.OldPath != "" && f.OldPath != f.Path {
-			path = f.OldPath + " -> " + path
+	todohandoff.AddWorkspace(h, data, rev)
+}
+
+func (s *Service) todoRerunPrompt(ctx context.Context, todo Todo) (string, error) {
+	if todo.PlanID != "" {
+		plan, err := s.loadPlan(ctx, todo.PlanID)
+		if err != nil && !errors.Is(err, errPlanNotFound) {
+			return "", err
 		}
-		line := f.Status + " " + path
+		if plan != nil && plan.State == planStarted {
+			var original string
+			for _, task := range plan.Tasks {
+				// A later takeover can retire TodoID. The original reservation still names the same to-do.
+				if task.Continues == "" && task.ReuseTodo == "" && (task.TodoID == todo.ID || task.ReservedTodoID == todo.ID) &&
+					strings.TrimSpace(task.Prompt) != "" {
+					if original != "" {
+						return "", nil
+					}
+					original = task.Prompt
+				}
+			}
+			if original != "" {
+				return original, nil
+			}
+		}
+	}
+	return s.archivedTodoRerunPrompt(ctx, todo), nil
+}
+
+// A linked session can predate its to-do or have been reused. Its first input qualifies only when
+// task-scoped words independently match the exact, complete opening. Never substitute a later turn.
+func (s *Service) archivedTodoRerunPrompt(ctx context.Context, todo Todo) string {
+	var first TodoAgent
+	ambiguous := false
+	for _, agent := range todo.Agents {
+		if agent.MachineID == "" || agent.SessionID == "" || agent.StartError != "" || agent.LinkedAt.IsZero() {
+			continue
+		}
 		switch {
-		case f.Refused:
-			line += " [refused]"
-		case f.Binary:
-			line += " [binary]"
-		case f.Added > 0 || f.Deleted > 0:
-			line += fmt.Sprintf(" (+%d/-%d)", f.Added, f.Deleted)
-		}
-		data.DiffFiles = append(data.DiffFiles, line)
-	}
-	data.DiffTruncated = rev.Truncated
-	if rev.Truncated {
-		h.MissingSources = append(h.MissingSources, HandoffGap{
-			"git_diff", fmt.Sprintf("workspace diff was truncated at %d files", len(rev.Files)),
-		})
-	}
-}
-
-func handoffDiffBase(base proto.GitReviewBase) string {
-	switch {
-	case base.Empty:
-		return "empty tree"
-	case base.Short != "":
-		return base.Short + " (" + cmp.Or(base.Ref, "HEAD") + ")"
-	case base.Hash != "":
-		return clip(base.Hash, 12) + " (HEAD)"
-	default:
-		return "HEAD"
-	}
-}
-
-func renderHandoffSnapshot(data prompts.TodoContextHandoff) string {
-	var rendered string
-	for _, level := range todoHandoffRenderLevels {
-		part := data
-		part.Request = clip(data.Request, level.requestCap)
-		part.Decisions = tailSlice(data.Decisions, level.decisionCap)
-		part.Files = tailSlice(data.Files, level.fileCap)
-		part.Commands = tailSlice(data.Commands, level.cmdCap)
-		part.Failed = tailSlice(data.Failed, level.cmdCap)
-		part.RecentTurns = clipTurns(tailSlice(data.RecentTurns, level.turnCount), level.turnCap)
-		part.DiffFiles = tailSlice(data.DiffFiles, level.diffFileCap)
-		part.DiffTruncated = data.DiffTruncated || len(part.DiffFiles) < len(data.DiffFiles)
-		rendered = prompts.RenderTodoContextHandoff(part)
-		if utf8.RuneCountInString(rendered) <= todoHandoffMaxRunes {
-			return rendered
+		case first.SessionID == "" || agent.LinkedAt.Before(first.LinkedAt):
+			first, ambiguous = agent, false
+		case agent.LinkedAt.Equal(first.LinkedAt):
+			ambiguous = true
 		}
 	}
-	const marker = "\n[truncated]\n== End of to-do context handoff; the task prompt follows =="
-	return textfmt.Cut(rendered, todoHandoffMaxRunes-utf8.RuneCountInString(marker)) + marker
-}
-
-func tailSlice[T any](s []T, maxLen int) []T {
-	if len(s) <= maxLen {
-		return s
+	if first.SessionID == "" || ambiguous {
+		return ""
 	}
-	return s[len(s)-maxLen:]
-}
-
-func clipTurns(turns []prompts.TodoContextTurn, maxRunes int) []prompts.TodoContextTurn {
-	out := make([]prompts.TodoContextTurn, 0, len(turns))
-	for _, t := range turns {
-		out = append(out, prompts.TodoContextTurn{Speaker: t.Speaker, Text: clip(t.Text, maxRunes)})
+	read, cancel := context.WithTimeout(ctx, todoHandoffTranscriptTimeout)
+	defer cancel()
+	var opening historyPage
+	if err := s.physicalHistoryCall(read, first.MachineID, DeviceSessionItems, map[string]any{
+		"session_id": first.SessionID, "from_seq": 1, "through_seq": 2, "lazy_images": true,
+	}, &opening); err != nil {
+		return ""
 	}
-	return out
-}
-
-func extractTodoHandoffTranscript(items []proto.Item) (files, commands, failed []string, turns []prompts.TodoContextTurn) {
-	fileSeen := map[string]bool{}
-	cmdIdx := map[string]int{}
-	fileTools := map[string]bool{
-		"Edit": true, "Write": true, "MultiEdit": true, "NotebookEdit": true,
-		"apply_patch": true, "str_replace_editor": true,
+	original := todohandoff.CompleteOriginalInput(opening.Items, intValue(opening.ClearFloorSeq))
+	text := strings.TrimSpace(original)
+	if text == "" {
+		return ""
 	}
-	cmdTools := map[string]bool{
-		"Bash": true, "shell": true, "exec_command": true, "local_shell": true,
+	if text == strings.TrimSpace(todo.Notes) {
+		return original
 	}
-	for _, it := range items {
-		switch {
-		case it.Role == "user" && it.Kind == proto.KindText:
-			txt := strings.TrimSpace(cleanTodoHandoffText(transcript.StripInjected(it.Text)))
-			if txt == "" {
-				continue
-			}
-			speaker := "user"
-			if it.From != "" {
-				speaker = "agent:" + clip(oneLine(it.From), 40)
-			} else if prompts.ParseInjected(it.Text) != nil {
-				speaker = "persona"
-			}
-			turns = append(turns, prompts.TodoContextTurn{Speaker: speaker, Text: txt})
-		case it.Role == "assistant" && it.Kind == proto.KindText:
-			txt := strings.TrimSpace(cleanTodoHandoffText(it.Text))
-			if txt == "" {
-				continue
-			}
-			turns = append(turns, prompts.TodoContextTurn{Speaker: "assistant", Text: txt})
-		case it.Role == "assistant" && it.Kind == proto.KindToolUse && (fileTools[it.ToolName] || cmdTools[it.ToolName]):
-			var input map[string]any
-			if json.Unmarshal(it.ToolInput, &input) != nil {
-				continue
-			}
-			if fileTools[it.ToolName] {
-				for _, key := range []string{"file_path", "path", "notebook_path"} {
-					if p, _ := input[key].(string); p != "" && !fileSeen[p] {
-						fileSeen[p] = true
-						files = append(files, clip(oneLine(p), 200))
-					}
-				}
-				if it.ToolName == "apply_patch" {
-					for _, key := range slices.Sorted(maps.Keys(input)) {
-						if s, ok := input[key].(string); ok {
-							for _, m := range todoHandoffPatchRe.FindAllStringSubmatch(s, -1) {
-								p := strings.TrimSpace(m[1])
-								if p != "" && !fileSeen[p] {
-									fileSeen[p] = true
-									files = append(files, clip(oneLine(p), 200))
-								}
-							}
-						}
-					}
-				}
-			} else if cmdTools[it.ToolName] {
-				cmd := extractCommandInput(input)
-				if cmd == "" {
-					continue
-				}
-				if it.ToolUseID != "" {
-					cmdIdx[it.ToolUseID] = len(commands)
-				}
-				commands = append(commands, clip(oneLine(cmd), 140))
-			}
-		case it.Kind == proto.KindToolResult && it.ToolUseID != "":
-			idx, ok := cmdIdx[it.ToolUseID]
-			if !ok {
-				continue
-			}
-			isErr := it.IsError || (it.Outcome != nil && it.Outcome.Status == proto.OutcomeFailed)
-			exitCode := 0
-			hasExit := false
-			if it.Outcome != nil && it.Outcome.ExitCode != nil {
-				exitCode, hasExit = *it.Outcome.ExitCode, true
-				if exitCode != 0 {
-					isErr = true
-				}
-			} else if m := todoHandoffExitRe.FindStringSubmatch(it.Text); m != nil {
-				if n, err := strconv.Atoi(m[1]); err == nil {
-					exitCode, hasExit = n, true
-					if n != 0 {
-						isErr = true
-					}
-				}
-			}
-			if hasExit {
-				commands[idx] = fmt.Sprintf("%s (exit %d)", commands[idx], exitCode)
-			} else if isErr {
-				commands[idx] += " (failed)"
-			}
-			if isErr {
-				if m := todoHandoffFailRe.FindStringSubmatch(it.Text); m != nil {
-					failed = append(failed, clip(oneLine(commands[idx]+" -> FAIL "+m[1]), 180))
-				} else {
-					failed = append(failed, commands[idx])
-				}
-			}
-		}
-	}
-	return files, commands, failed, turns
-}
-
-func cleanTodoHandoffText(s string) string {
-	if strings.Contains(s, "<system-reminder") {
-		s = todoHandoffReminderRe.ReplaceAllString(s, "")
-	}
-	if strings.Contains(s, ";base64,") {
-		s = todoHandoffDataURIRe.ReplaceAllString(s, "[image]")
-	}
-	var b bytes.Buffer
-	for _, line := range strings.Split(s, "\n") {
-		if b.Len() > 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString(strings.TrimRight(line, " \t\r"))
-	}
-	return strings.TrimSpace(b.String())
-}
-
-func extractCommandInput(input map[string]any) string {
-	for _, key := range []string{"command", "cmd"} {
-		switch v := input[key].(type) {
-		case string:
-			return v
-		case []any:
-			var argv []string
-			for _, a := range v {
-				if s, ok := a.(string); ok {
-					argv = append(argv, s)
-				}
-			}
-			if len(argv) == 3 && (argv[1] == "-lc" || argv[1] == "-c") {
-				return argv[2]
-			}
-			return strings.Join(argv, " ")
+	if brief, ok := s.briefOfTodo(todo.ID); ok && brief.StartedBy == briefByOwner && brief.Request != nil {
+		req := brief.Request
+		if !req.Truncated && !req.Part && req.MessageID != "" && req.Conversation != "" && text == strings.TrimSpace(req.Text) {
+			return original
 		}
 	}
 	return ""

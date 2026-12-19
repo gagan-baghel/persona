@@ -32,7 +32,7 @@ export function shownChats(entries: string[], current: string, exists: (key: str
 /** One list per hub: a hub served under a sub-path of an origin another one shares keeps its own. */
 export const recentChatsKey = (base = BASE) => (base ? `persona.recentChats.${base}` : "persona.recentChats");
 
-export function loadRecentChats(store: Storage = localStorage): string[] {
+export function loadRecentChats(store?: Storage): string[] {
   try {
     const raw = storedValue(recentChatsKey(), store);
     const list: unknown = raw ? JSON.parse(raw) : [];
@@ -60,7 +60,7 @@ function publish(next: Snapshot) {
  * The page now shows `key` (an Agent's or a Persona conversation), or no conversation (""): an opened one goes first
  * in the list and becomes the current one, which ⌘K leaves out.
  */
-export function noteChatShown(key: string, store: Storage = localStorage) {
+export function noteChatShown(key: string, store?: Storage) {
   const now = read();
   if (!key) {
     if (now.current) publish({ ...now, current: "" });

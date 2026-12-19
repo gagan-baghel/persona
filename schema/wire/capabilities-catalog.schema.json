@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "capabilities-catalog.schema.json",
+  "title": "Assistant capability catalog",
+  "description": "Responses for GET /api/v1/assistant/capabilities and GET /api/v1/assistant/capabilities/{kind}/{id}, scoped to one manager.",
+  "x-decode": "strict",
+  "x-out": {
+    "go": "server/internal/assistantwire/capabilities_catalog_gen.go",
+    "ts": "web/src/lib/capabilities-catalog-wire.ts",
+    "swift": "apple/Packages/PersonaIntegrations/Sources/PersonaIntegrations/CapabilitiesCatalogWire.swift",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/CapabilitiesCatalogWire.kt"
+  },
+  "x-guard": ["arkts", "rust"],
+  "$defs": {
+    "IntegrationCategoryID": { "type": "string", "x-id": "IntegrationCategoryID" },
+    "IntegrationCategoryMeta": {
+      "type": "object",
+      "required": ["id", "label", "order", "count"],
+      "properties": {
+        "id": { "$ref": "#/$defs/IntegrationCategoryID" },
+        "label": { "type": "string", "description": "The category label in the requested language." },
+        "order": { "type": "integer", "minimum": 0 },
+        "count": { "type": "integer", "minimum": 0, "description": "Catalog items assigned to this category, each counted once." },
+        "icon": { "type": "string", "description": "An optional icon name. Clients use a generic icon for unknown names." }
+      }
+    },
+    "CapabilityManagerID": { "type": "string", "x-id": "CapabilityManagerID" },
+    "CapabilityResourceID": { "type": "string", "x-id": "CapabilityResourceID" },
+    "CapabilityKind": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["builtin_module", "service", "extension", "channel", "connector", "push_source", "subscription"]
+    },
+    "CapabilityRef": {
+      "type": "object",
+      "required": ["manager", "kind", "id"],
+      "properties": {
+        "manager": { "$ref": "#/$defs/CapabilityManagerID" },
+        "kind": { "$ref": "#/$defs/CapabilityKind" },
+        "id": { "$ref": "#/$defs/CapabilityResourceID" }
+      }
+    },
+    "CapabilityOrigin": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["builtin_module", "builtin_service", "builtin_extension", "installed_extension", "configured_extension", "standalone_channel", "standalone_connector", "standalone_push_source", "standalone_subscription"]
+    },
+    "CapabilityTier": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["featured", "advanced"]
+    },
+    "CapabilityState": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["available", "module_off", "needs_setup", "disabled", "read_only", "unavailable"]
+    },
+    "CapabilityAvailabilityReason": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["read_failed", "not_connected", "runtime_error", "managed_elsewhere", "rate_limited", "incompatible", "not_configured", "signed_out", "no_permission"]
+    },
+    "CapabilityAvailability": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": { "$ref": "#/$defs/CapabilityState" },
+        "reason": { "$ref": "#/$defs/CapabilityAvailabilityReason" }
+      }
+    },
+    "CapabilityEffectiveStatus": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["ready", "disabled", "restart_required", "permission_required", "setup_required", "device_offline", "unavailable"]
+    },
+    "CapabilityReasonCode": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["disabled", "restart_required", "module_load_failed", "no_permission", "not_configured", "signed_out", "device_offline", "missing_dependency", "not_connected", "runtime_error", "read_failed", "owner_unverified", "rate_limited", "incompatible"]
+    },
+    "CapabilityReasonText": { "type": "string", "x-text": "CapabilityReasonText" },
+    "CapabilityNextAction": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["none", "enable", "restart", "grant_permission", "configure", "connect_device", "install", "inspect_error", "retry_later"]
+    },
+    "CapabilityEffectiveState": {
+      "type": "object",
+      "description": "Current executability on the selected manager. A suggested action never grants access or changes settings.",
+      "required": ["usable", "state", "next_action"],
+      "properties": {
+        "usable": { "type": "boolean" },
+        "state": { "$ref": "#/$defs/CapabilityEffectiveStatus" },
+        "reason_code": { "$ref": "#/$defs/CapabilityReasonCode", "description": "Primary blocker, omitted when ready." },
+        "reason": { "$ref": "#/$defs/CapabilityReasonText", "description": "Explanation in the requested language, omitted when ready." },
+        "next_action": { "$ref": "#/$defs/CapabilityNextAction" }
+      }
+    },
+    "CapabilityModuleID": { "type": "string", "x-id": "CapabilityModuleID" },
+    "CapabilityLifecycleReason": { "type": "string", "x-text": "CapabilityLifecycleReason" },
+    "CapabilityModuleLifecycle": {
+      "type": "object",
+      "description": "The manager's read-only module state, including for built-in modules attached to an existing resource.",
+      "required": ["module_id", "enabled", "loaded", "compiled", "restart_required", "hot_reload"],
+      "properties": {
+        "module_id": { "$ref": "#/$defs/CapabilityModuleID" },
+        "enabled": { "type": "boolean", "description": "The saved module setting." },
+        "loaded": { "type": "boolean", "description": "Whether the module is effective in the running manager." },
+        "compiled": { "type": "boolean", "description": "Whether the built-in module is present in this build. An installed provider can supply it independently." },
+        "restart_required": { "type": "boolean", "description": "Whether restarting the manager will apply the saved setting for this module." },
+        "hot_reload": { "type": "boolean", "description": "Whether the manager supports applying changes to this module while running." },
+        "reason": { "$ref": "#/$defs/CapabilityLifecycleReason", "description": "Optional explanation in the requested language." }
+      }
+    },
+    "CapabilityContributionPointID": { "type": "string", "x-id": "CapabilityContributionPointID" },
+    "CapabilityContribution": {
+      "type": "object",
+      "description": "Read-only summary of what is declared at a contribution point. The declaration does not describe current access or availability.",
+      "required": ["point", "count"],
+      "properties": {
+        "point": { "$ref": "#/$defs/CapabilityContributionPointID" },
+        "count": { "type": "integer", "minimum": 1, "description": "Number of declared contributions at this point." },
+        "names": { "type": "array", "items": { "type": "string" }, "description": "Public contribution names in a detail response when available." }
+      }
+    },
+    "CapabilityRelationshipIssue": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["ambiguous_owner", "owner_conflict", "owner_missing", "owner_unavailable"]
+    },
+    "CapabilityCatalogItem": {
+      "type": "object",
+      "required": ["ref", "name", "origin", "categories", "tier", "availability"],
+      "properties": {
+        "ref": { "$ref": "#/$defs/CapabilityRef" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "origin": { "$ref": "#/$defs/CapabilityOrigin" },
+        "categories": { "type": "array", "items": { "$ref": "#/$defs/IntegrationCategoryID" }, "minItems": 1, "uniqueItems": true, "description": "Category IDs in primary-first order." },
+        "tier": { "$ref": "#/$defs/CapabilityTier" },
+        "availability": { "$ref": "#/$defs/CapabilityAvailability" },
+        "relationship_issue": { "$ref": "#/$defs/CapabilityRelationshipIssue" },
+        "module_lifecycle": { "$ref": "#/$defs/CapabilityModuleLifecycle" },
+        "effective": { "$ref": "#/$defs/CapabilityEffectiveState", "description": "Absent on older managers." },
+        "contributions": { "type": "array", "items": { "$ref": "#/$defs/CapabilityContribution" } }
+      }
+    },
+    "CapabilityCatalog": {
+      "type": "object",
+      "required": ["categories", "items", "total"],
+      "properties": {
+        "categories": { "type": "array", "items": { "$ref": "#/$defs/IntegrationCategoryMeta" } },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/CapabilityCatalogItem" } },
+        "total": { "type": "integer", "minimum": 0, "description": "Total catalog items, counted once even when assigned to multiple categories." }
+      }
+    },
+    "CapabilitySectionKind": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["connection", "routing", "configuration"]
+    },
+    "CapabilitySectionEdit": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["settings", "read_only"]
+    },
+    "CapabilitySection": {
+      "type": "object",
+      "required": ["kind", "ref", "availability", "edit"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/CapabilitySectionKind" },
+        "ref": { "$ref": "#/$defs/CapabilityRef" },
+        "availability": { "$ref": "#/$defs/CapabilityAvailability" },
+        "edit": { "$ref": "#/$defs/CapabilitySectionEdit", "description": "Whether the section can be changed through its domain settings." },
+        "credentials_edit": { "$ref": "#/$defs/CapabilitySectionEdit", "description": "When present, the credential access if it is distinct from the section's other settings." }
+      }
+    },
+    "CapabilityDetail": {
+      "type": "object",
+      "required": ["item", "sections"],
+      "properties": {
+        "item": { "$ref": "#/$defs/CapabilityCatalogItem" },
+        "sections": { "type": "array", "items": { "$ref": "#/$defs/CapabilitySection" } }
+      }
+    }
+  }
+}

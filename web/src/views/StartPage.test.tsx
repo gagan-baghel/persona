@@ -2,7 +2,7 @@
 // The start page in the drawn app (#9071): the sidebar gives way to the main chat when the page this load opened on is
 // not there once the hub has said which pages there are, and Settings › General › Start page lists the pages, saves a
 // choice to the hub and says why a chosen page does not open.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../ui/atoms", async (original) => ({ ...(await original<typeof import("../ui/atoms")>()), toast: vi.fn() }));
 import { toast } from "../ui/atoms";
 import { ApiError, errorText } from "../lib/api";
@@ -103,8 +103,6 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-// Each test imports the sidebar (or the settings group) afresh (resetModules): cold, under a full parallel run, the first
-// took more than vitest's 5 s, so the describes allow 30 s, as SidebarCollapse.test.tsx does.
 /** A fresh load with `stored` as this browser's copy: opened as the app opens, then `ui` drawn and the hub's hello. */
 async function open(stored: string | undefined, ui: "sidebar" | "settings", features = ["extensions", "extension_ui_slots"]) {
   if (stored !== undefined) localStorage.setItem("persona.startPage", stored);
@@ -118,7 +116,7 @@ async function open(stored: string | undefined, ui: "sidebar" | "settings", feat
   page.openStartPage();
   const node =
     ui === "sidebar"
-      ? createElement((await import("./Sidebar")).Sidebar, { route: router.parse(location.pathname), onSearch() {}, onNewAgent() {} })
+      ? createElement((await import("./shell/navigation/Sidebar")).Sidebar, { route: router.parse(location.pathname), onSearch() {}, onNewAgent() {} })
       : createElement((await import("./settings/StartPage")).StartPageGroup);
   const root = createRoot(host);
   act(() => root.render(node));
@@ -137,7 +135,21 @@ async function open(stored: string | undefined, ui: "sidebar" | "settings", feat
   return { act, page, router, store, hello, flush };
 }
 
-describe("opening on a page that is not there", { timeout: 30_000 }, () => {
+// Cold-transform the i18n/StartPage/Sidebar graph outside the per-test 5s budget (docs/lessons/testing.md); each test still resets modules and re-imports.
+beforeAll(async () => {
+  await Promise.all([
+    import("../i18n"),
+    import("react"),
+    import("react-dom/client"),
+    import("../lib/start-page"),
+    import("../lib/store"),
+    import("../lib/router"),
+    import("./shell/navigation/Sidebar"),
+    import("./settings/StartPage"),
+  ]);
+}, 60_000);
+
+describe("opening on a page that is not there", () => {
   it("gives way to the main chat once the hub lists the extension pages without it", async () => {
     places = [otherPlace];
     const { hello } = await open(TODAY, "sidebar");
@@ -224,7 +236,7 @@ describe("opening on a page that is not there", { timeout: 30_000 }, () => {
   });
 });
 
-describe("Settings › General › Start page", { timeout: 30_000 }, () => {
+describe("Settings › General › Start page", () => {
   const select = () => host.querySelector<HTMLSelectElement>("select")!;
   const options = () => [...select().options].map((o) => ({ value: o.value, text: o.textContent, disabled: o.disabled }));
 
@@ -281,6 +293,6 @@ describe("Settings › General › Start page", { timeout: 30_000 }, () => {
     navigation = "missing";
     const { hello } = await open(undefined, "settings");
     await hello();
-    expect(host.textContent).toContain("仅保存在当前浏览器中");
+    expect(host.textContent).toContain("仅保存在当前浏览器；此 Persona 服务器暂不支持跨设备同步。");
   });
 });

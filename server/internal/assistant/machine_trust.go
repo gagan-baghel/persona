@@ -161,7 +161,7 @@ func (s *Service) trustChanged(ctx context.Context, before, now []string) {
 	go func() { // off the hub's event loop: a node's answer can take seconds
 		ctx := context.WithoutCancel(ctx)
 		for _, id := range added {
-			s.pushManaged(ctx, id)
+			s.models().PushManaged(ctx, id)
 		}
 	}()
 }

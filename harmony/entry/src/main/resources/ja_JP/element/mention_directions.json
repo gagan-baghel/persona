@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "mention_quote_direction",
+      "value": "方向：{title}"
+    },
+    {
+      "name": "mention_direction_chip",
+      "value": "方向 · {title}"
+    },
+    {
+      "name": "mention_remove_reference",
+      "value": "{title}を削除"
+    }
+  ]
+}

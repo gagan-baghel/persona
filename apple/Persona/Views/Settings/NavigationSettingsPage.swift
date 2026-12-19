@@ -26,6 +26,24 @@ struct NavigationSettingsPage: View {
                     if picked.isEmpty { Text("Until you pick one: Merged where the sidebar fits beside the page (iPad, an open iPhone Duo), Separate on a phone.") }
                 }
             }
+            #if canImport(PersonaNavigationSchedules)
+            Section {
+                NavigationLink(value: SettingsPage.sidebarPages) {
+                    SettingsRow(
+                        title: String(localized: "Sidebar Pages", defaultValue: "Sidebar Pages", comment: "Settings row opening the sidebar page order and visibility editor"),
+                        symbol: Theme.Icon.listView,
+                        tint: Theme.Hue.teal,
+                        look: .oneLine
+                    )
+                }
+                .settingsListRow(SettingsPage.sidebarPages)
+                .accessibilityHint("Arrange pages and find hidden shortcuts.")
+                .accessibilityIdentifier("settings-sidebar-pages")
+                .bareListRow()
+            } footer: {
+                Text("Arrange page order and visibility in the sidebar. Saved changes sync across your devices.")
+            }
+            #endif
         }
         .themedGroupedPage()
         .detailTitle(String(localized: "Sidebar [Appearance]"))

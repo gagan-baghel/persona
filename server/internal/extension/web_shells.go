@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -143,13 +142,23 @@ func walkWebShellFiles(ws WebShellItem, root string, load bool) (map[string][]by
 	if err != nil || relDir == "." || !inside(filepath.ToSlash(relDir)) {
 		return nil, fmt.Errorf("web_shell %s: dir %s escapes the package", ws.ID, ws.Dir)
 	}
-	fi, err := os.Stat(dirResolved)
-	if err != nil || !fi.IsDir() {
+	dir, err := os.OpenRoot(dirResolved)
+	if err != nil {
 		return nil, fmt.Errorf("web_shell %s: dir %s is not a directory", ws.ID, ws.Dir)
 	}
-
-	var files map[string][]byte
+	defer dir.Close()
+	var open func(string) (*os.File, error)
 	if load {
+		open = func(name string) (*os.File, error) { return dir.Open(filepath.FromSlash(name)) }
+	}
+	return walkStaticWebFiles("web_shell "+string(ws.ID), dir.FS(), open)
+}
+
+// The shell and surface share the bundle shape and budgets. A nil opener checks
+// directory entries and sizes without reading content.
+func walkStaticWebFiles(label string, site fs.FS, open func(string) (*os.File, error)) (map[string][]byte, error) {
+	var files map[string][]byte
+	if open != nil {
 		files = map[string][]byte{}
 	}
 	var total int64
@@ -157,40 +166,27 @@ func walkWebShellFiles(ws WebShellItem, root string, load bool) (map[string][]by
 	count := 0
 	hasIndex := false
 
-	err = filepath.WalkDir(dirResolved, func(p string, d fs.DirEntry, walkErr error) error {
+	err := fs.WalkDir(site, ".", func(name string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if p == dirResolved {
+		if name == "." {
 			return nil
 		}
-		rel, err := filepath.Rel(dirResolved, p)
-		if err != nil {
-			return err
+		if !inside(name) {
+			return fmt.Errorf("%s: %s is not a package path", label, name)
 		}
-		slash := filepath.ToSlash(rel)
-		for _, seg := range strings.Split(slash, "/") {
-			if strings.HasPrefix(seg, ".") {
-				return fmt.Errorf("web_shell %s: %s: hidden paths are not allowed", ws.ID, slash)
-			}
+		if strings.HasPrefix(d.Name(), ".") {
+			return fmt.Errorf("%s: %s: hidden paths are not allowed", label, name)
 		}
-		// Reject symlinks anywhere in the bundle to keep bundles hermetic and escape-proof.
-		if d.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("web_shell %s: %s: symlinks are not allowed", ws.ID, slash)
-		}
-		resolved, err := filepath.EvalSymlinks(p)
-		if err != nil {
-			return err
-		}
-		relFromRoot, err := filepath.Rel(rootResolved, resolved)
-		if err != nil || relFromRoot == "." || !inside(filepath.ToSlash(relFromRoot)) {
-			return fmt.Errorf("web_shell %s: %s escapes the package", ws.ID, slash)
+		if d.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%s: %s: symlinks are not allowed", label, name)
 		}
 		if d.IsDir() {
 			return nil
 		}
 		if !d.Type().IsRegular() {
-			return fmt.Errorf("web_shell %s: %s: non-regular file", ws.ID, slash)
+			return fmt.Errorf("%s: %s: non-regular file", label, name)
 		}
 		info, err := d.Info()
 		if err != nil {
@@ -198,47 +194,27 @@ func walkWebShellFiles(ws WebShellItem, root string, load bool) (map[string][]by
 		}
 		size := info.Size()
 		if size > WebShellMaxFile {
-			return fmt.Errorf("web_shell %s: %s exceeds %d bytes", ws.ID, slash, WebShellMaxFile)
+			return fmt.Errorf("%s: %s exceeds %d bytes", label, name, WebShellMaxFile)
 		}
 		count++
 		if count > WebShellMaxFiles {
-			return fmt.Errorf("web_shell %s: exceeds %d files", ws.ID, WebShellMaxFiles)
+			return fmt.Errorf("%s: exceeds %d files", label, WebShellMaxFiles)
 		}
 		total += size
 		if total > WebShellMaxTotal {
-			return fmt.Errorf("web_shell %s: exceeds %d bytes total", ws.ID, WebShellMaxTotal)
+			return fmt.Errorf("%s: exceeds %d bytes total", label, WebShellMaxTotal)
 		}
-		clean := path.Clean(slash)
-		if clean == "index.html" {
-			hasIndex = true
-		}
-		if load {
-			f, err := os.Open(resolved)
+		hasIndex = hasIndex || name == "index.html"
+		if open != nil {
+			b, err := readStaticWebFile(open, name)
 			if err != nil {
-				return err
-			}
-			fInfo, statErr := f.Stat()
-			if statErr != nil {
-				_ = f.Close()
-				return statErr
-			}
-			if !fInfo.Mode().IsRegular() {
-				_ = f.Close()
-				return fmt.Errorf("web_shell %s: %s: non-regular file", ws.ID, slash)
-			}
-			b, readErr := io.ReadAll(io.LimitReader(f, WebShellMaxFile+1))
-			_ = f.Close()
-			if readErr != nil {
-				return readErr
-			}
-			if int64(len(b)) > WebShellMaxFile {
-				return fmt.Errorf("web_shell %s: %s exceeds %d bytes", ws.ID, slash, WebShellMaxFile)
+				return fmt.Errorf("%s: %s: %w", label, name, err)
 			}
 			readTotal += int64(len(b))
 			if readTotal > WebShellMaxTotal {
-				return fmt.Errorf("web_shell %s: exceeds %d bytes total", ws.ID, WebShellMaxTotal)
+				return fmt.Errorf("%s: exceeds %d bytes total", label, WebShellMaxTotal)
 			}
-			files[clean] = b
+			files[name] = b
 		}
 		return nil
 	})
@@ -246,7 +222,27 @@ func walkWebShellFiles(ws WebShellItem, root string, load bool) (map[string][]by
 		return nil, err
 	}
 	if !hasIndex {
-		return nil, fmt.Errorf("web_shell %s: %s/index.html is missing", ws.ID, ws.Dir)
+		return nil, fmt.Errorf("%s: index.html is missing", label)
 	}
 	return files, nil
+}
+
+func readStaticWebFile(open func(string) (*os.File, error), name string) ([]byte, error) {
+	f, err := open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("non-regular file")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, WebShellMaxFile+1))
+	if int64(len(b)) > WebShellMaxFile {
+		return nil, fmt.Errorf("exceeds %d bytes", WebShellMaxFile)
+	}
+	return b, err
 }

@@ -22,7 +22,7 @@ func TestCompactRecoveryNativeHookSharesDeliveryCheckpoint(t *testing.T) {
 				}
 				return contextAnswer{RecoveryID: p.RecoveryID, Recovery: "native recovery block"}, nil
 			})
-			n.procs[sid] = &assistantProc{id: sid, agent: "claude"}
+			n.processes.Register(sid, "", &assistantProc{id: sid, agent: "claude"})
 			n.state.put(sid, sessionState{Launcher: "claude", Cwd: "/example"})
 			if boundaryFirst {
 				n.contextCompacted(sid)
@@ -56,7 +56,7 @@ func TestCompactRecoveryNativeHookScopeAndTimeout(t *testing.T) {
 	const sid = "11111111-2222-3333-4444-555555555555"
 	release := make(chan struct{})
 	n, asked := closeoutHookNode(t, func(string, json.RawMessage) (any, error) { <-release; return contextAnswer{}, nil })
-	n.procs[sid] = &assistantProc{id: sid, agent: "claude"}
+	n.processes.Register(sid, "", &assistantProc{id: sid, agent: "claude"})
 	n.state.put(sid, sessionState{Launcher: "claude", Cwd: "/example"})
 	in := startHook(sid)
 	in.Source = "compact"

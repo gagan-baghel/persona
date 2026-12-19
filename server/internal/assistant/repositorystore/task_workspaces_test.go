@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
@@ -165,6 +166,18 @@ func TestBackendWorkspaceUseCleanupCompletionAndReprepare(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if r.Repositories[0].Origin != repositorywire.WorkspaceOriginLegacyPrivate {
+		t.Fatalf("old Node receipt lost its private store provenance: %+v", r.Repositories[0])
+	}
+	// Read a row written by an earlier Manager, which never wrote an origin.
+	var storedOp string
+	if err := d.QueryRow(ctx, `UPDATE task_workspace_operations SET record=record #- '{repositories,0,origin}' WHERE operation_id=$1 RETURNING operation_id`, r.OperationID).Scan(&storedOp); err != nil {
+		t.Fatal(err)
+	}
+	prior, err := d.TaskWorkspace(ctx, "backend", storedOp)
+	if err != nil || prior == nil || prior.Repositories[0].Origin != repositorywire.WorkspaceOriginLegacyPrivate || prior.InputDigest != r.InputDigest {
+		t.Fatalf("legacy operation = %+v, %v; want origin and the original input digest", prior, err)
+	}
 	r, err = d.MutateTaskWorkspace(ctx, "backend", r.OperationID, r.Revision, "acquire", "session_example")
 	if err != nil {
 		t.Fatal(err)
@@ -257,6 +270,20 @@ func TestBackendWorkspaceFailedCorrectionKeepsNodeOwner(t *testing.T) {
 }
 
 func TestBackendWorkspaceReplacesCancelledHeadAfterRelease(t *testing.T) {
+	t.Run("same_machine_new_path", func(t *testing.T) {
+		testBackendWorkspaceReplacesCancelledHead(t, func(source *workspacenaming.Source) {
+			source.Rules.TaskDirectoryTemplate += "-next"
+		}, false)
+	})
+	t.Run("cross_machine_same_path", func(t *testing.T) {
+		testBackendWorkspaceReplacesCancelledHead(t, func(source *workspacenaming.Source) {
+			source.MachineID = "other-computer"
+		}, true)
+	})
+}
+
+func testBackendWorkspaceReplacesCancelledHead(t *testing.T, change func(*workspacenaming.Source), samePath bool) {
+	t.Helper()
 	d := backendDB(t)
 	ctx := t.Context()
 	empty := func(source *workspacenaming.Source) {
@@ -282,10 +309,13 @@ func TestBackendWorkspaceReplacesCancelledHeadAfterRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	backendPlan(t, d, "operation_next", func(source *workspacenaming.Source) {
+	nextPlan := backendPlan(t, d, "operation_next", func(source *workspacenaming.Source) {
 		empty(source)
-		source.Rules.TaskDirectoryTemplate += "-next"
+		change(source)
 	})
+	if (nextPlan.RootPath == old.Plan.RootPath) != samePath {
+		t.Fatalf("unexpected old and new paths: %q and %q", old.Plan.RootPath, nextPlan.RootPath)
+	}
 	if _, err := d.BeginTaskWorkspace(ctx, "backend", "operation_next", "assistant", old); err == nil {
 		t.Fatal("replaced a cancelled workspace with an outstanding use")
 	}
@@ -300,7 +330,35 @@ func TestBackendWorkspaceReplacesCancelledHeadAfterRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next.WorkspaceID == old.WorkspaceID || next.Plan.RootPath == old.Plan.RootPath || next.PreviousOperationID != "" {
+	if next.WorkspaceID == old.WorkspaceID || next.Plan.Digest != nextPlan.Digest || next.PreviousOperationID != "" || next.State != "preparing" {
 		t.Fatalf("replacement did not get an independent workspace: %+v", next)
+	}
+	head, err := d.TaskWorkspace(ctx, "backend", "")
+	if err != nil || head == nil || head.OperationID != next.OperationID {
+		t.Fatalf("head = %+v, %v; want %q", head, err, next.OperationID)
+	}
+	retired, err := d.TaskWorkspace(ctx, "backend", old.OperationID)
+	if err != nil || retired == nil || retired.State != "cancelled" || retired.Revision != released.Revision+1 ||
+		retired.WorkspaceID != old.WorkspaceID || retired.Plan.Digest != old.Plan.Digest || retired.Cleanup != nil {
+		t.Fatalf("retired workspace lost its receipt: %+v, %v", retired, err)
+	}
+	ready = *next
+	ready.State, ready.NodeOperationID = "ready", next.OperationID
+	if _, err := d.SaveTaskWorkspaceResult(ctx, "backend", next.OperationID, next.Revision, ready); err != nil {
+		t.Fatal(err)
+	}
+	closed := time.Now().UTC()
+	if _, err := d.UpdateTodo(ctx, "backend", nil, nil, new(true), closed); err != nil {
+		t.Fatal(err)
+	}
+	window := taskworkspace.ReclaimWindow{Setting: taskworkspace.RetentionSetting{Since: closed.Add(-time.Hour)}, Cutoff: closed.Add(time.Second)}
+	candidates, err := d.ReclaimCandidates(ctx, "assistant", window)
+	if err != nil || len(candidates) != 2 {
+		t.Fatalf("reclaim lost an independent physical workspace: %+v %v", candidates, err)
+	}
+	first, _ := candidates[0].Snapshot()
+	second, _ := candidates[1].Snapshot()
+	if first.OperationID != next.OperationID || second.OperationID != retired.OperationID {
+		t.Fatalf("reclaim candidates = %s, %s", first.OperationID, second.OperationID)
 	}
 }

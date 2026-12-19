@@ -7,6 +7,8 @@
     <string name="notify_connection_local_network">Local network permission needed</string>
     <string name="notify_connection_certificate">The hub\'s certificate changed</string>
     <string name="notify_connection_revoked">Pairing is no longer valid</string>
+    <string name="notify_connection_app_too_old">App update required</string>
+    <string name="notify_connection_hub_too_old">Hub update required</string>
     <string name="notify_result_expired_title">Expired. Handle it in the terminal</string>
     <string name="notify_result_expired_detail">Open the terminal to handle it.</string>
     <string name="notify_result_gone_title">Handled on the computer</string>

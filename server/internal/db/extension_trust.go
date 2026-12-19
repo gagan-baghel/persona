@@ -77,13 +77,20 @@ func extensionTrusts(ctx context.Context, q rowQuerier, extension string) (map[s
 
 // ForgetExtensionTrust drops extension's trust and grants (it was removed).
 func (d *DB) ForgetExtensionTrust(ctx context.Context, extension string) error {
-	return d.withExtensionTrustWrite(ctx, extension, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM assistant_extension_grants WHERE extension_id = $1`, extension); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `DELETE FROM assistant_extension_trust WHERE extension_id = $1`, extension)
-		return err
+	return d.Transaction(ctx, func(tx pgx.Tx) error {
+		return forgetExtensionTrust(ctx, tx, extension)
 	})
+}
+
+func forgetExtensionTrust(ctx context.Context, tx pgx.Tx, extension string) error {
+	if err := lockExtensionTrust(ctx, tx, extension); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM assistant_extension_grants WHERE extension_id = $1`, extension); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM assistant_extension_trust WHERE extension_id = $1`, extension)
+	return err
 }
 
 // ReplaceExtensionTrust checks the revision under the same lock as writes. Legacy clients with no revision can
@@ -130,7 +137,10 @@ func (d *DB) commitExtensionTrust(ctx context.Context, extension, by string, edi
 		return ExtensionTrust{}, errors.New("extension trust: no extension")
 	}
 	var state ExtensionTrust
-	err := d.withExtensionTrustWrite(ctx, extension, func(tx pgx.Tx) error {
+	err := d.Transaction(ctx, func(tx pgx.Tx) error {
+		if err := lockExtensionTrust(ctx, tx, extension); err != nil {
+			return err
+		}
 		all, err := extensionTrusts(ctx, tx, extension)
 		if err != nil {
 			return err
@@ -171,11 +181,7 @@ func (d *DB) commitExtensionTrust(ctx context.Context, extension, by string, edi
 }
 
 // Serialize all writers, including first edits and removal where there may be no trust row to lock.
-func (d *DB) withExtensionTrustWrite(ctx context.Context, extension string, write func(pgx.Tx) error) error {
-	return d.Transaction(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "extension_trust:"+extension); err != nil {
-			return err
-		}
-		return write(tx)
-	})
+func lockExtensionTrust(ctx context.Context, tx pgx.Tx, extension string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "extension_trust:"+extension)
+	return err
 }

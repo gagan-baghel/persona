@@ -19,13 +19,13 @@ func (n *Node) liveSwitch(ctx context.Context, p *assistantProc, launcher string
 		return false
 	}
 	p.mu.Lock()
-	before, key := p.model, p.procKey
+	before, key, fp := p.model, p.procKey, p.fingerprint
 	agent, tui := p.agent, p.tui
 	claude := agent == "claude" && !tui && p.cx == nil
 	codex := agent == "codex" && p.cx != nil
 	working := p.workingLocked()
 	p.mu.Unlock()
-	if sameTurn(before, execution) {
+	if sameTurn(before, execution) && (fp == "" || fp == n.executionFingerprint(launcher, execution)) {
 		return false
 	}
 	if working {
@@ -82,5 +82,20 @@ func (n *Node) liveSwitch(ctx context.Context, p *assistantProc, launcher string
 
 // sameTurn: a and b run the same turn key (the model and effort a turn is sent with).
 func sameTurn(a, b modelExecution) bool {
-	return a.Model == b.Model && a.Effort == b.Effort && a.UseEffort == b.UseEffort
+	return a.Model == b.Model && a.UseEffort == b.UseEffort &&
+		turnEffort(a) == turnEffort(b) && foldedSpecEffort(a) == foldedSpecEffort(b)
+}
+
+func turnEffort(m modelExecution) string {
+	if m.Effort == effortAuto && foldedSpecEffort(m) == "" {
+		return ""
+	}
+	return m.Effort
+}
+
+func foldedSpecEffort(m modelExecution) string {
+	if m.Exec != nil && m.Exec.WireEffort == "" {
+		return m.Exec.Spec.Effort
+	}
+	return ""
 }

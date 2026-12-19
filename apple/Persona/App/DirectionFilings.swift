@@ -197,10 +197,11 @@ import Observation
         return Self.stripped(tree)
     }
 
-    /// The tree without its filed sessions.
+    /// Clear only the pinned sessions moved to their own observable boxes. The sidebar draws the secretary and
+    /// ordinary conversation sessions from their tree homes.
     nonisolated static func stripped(_ tree: DirectionTree) -> DirectionTree {
         var t = tree
-        for i in t.directions.indices { t.directions[i].sessions = [] }
+        for i in t.directions.indices where !t.directions[i].secretary { t.directions[i].sessions = [] }
         return t
     }
 

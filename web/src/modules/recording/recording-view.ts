@@ -3,11 +3,20 @@
 // what its metadata says of its meeting (room, follow-up, private mark, photos), all read defensively. Moved from
 // lib/kb.ts with the recording module (#13407), so none of it loads with the first screen.
 import { formatDate, t } from "../../i18n";
-import { knownZone, wallClock, type DayRecapEntry, type DayRecapGap, type KBSegment, type MeetingConversation, type MeetingRoom, type RecordingPhoto } from "../../lib/kb";
+import { knownZone, wallClock, type DayRecapEntry, type DayRecapGap, type KBSegment, type MeetingConversation, type MeetingRoom, type MinutesReference, type RecordingArtifact, type RecordingPhoto } from "../../lib/kb";
 import { isValidSpeakerId } from "../../lib/recording-speakers";
 
 function str(v: unknown): string | undefined {
   return typeof v === "string" ? v : undefined;
+}
+
+function nonBlank(v: unknown): string | undefined {
+  return typeof v === "string" && v.trim() ? v.trim() : undefined;
+}
+
+function nonNegNumber(v: unknown): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -18,6 +27,75 @@ export function citedPhoto(item: { photo?: unknown }): number | undefined {
   return Number.isInteger(item.photo) && (item.photo as number) > 0 ? (item.photo as number) : undefined;
 }
 
+/** The shared meeting artifact a minutes item cites (`"artifact": n`), when it names one. */
+export function citedArtifact(item: { artifact?: unknown }): number | undefined {
+  return Number.isInteger(item.artifact) && (item.artifact as number) > 0 ? (item.artifact as number) : undefined;
+}
+
+/** `GET …/artifacts`'s list read defensively, oldest first. */
+export function recordingArtifacts(v: unknown): RecordingArtifact[] {
+  const raw = v && typeof v === "object" && !Array.isArray(v) ? (v as { artifacts?: unknown }).artifacts : undefined;
+  if (!Array.isArray(raw)) return [];
+  const out: RecordingArtifact[] = [];
+  for (const x of raw as Record<string, unknown>[]) {
+    const id = x && typeof x === "object" ? nonBlank(x.id) : undefined;
+    if (!x || typeof x !== "object" || !Number.isInteger(x.n) || (x.n as number) <= 0 || !id) continue;
+    const opt = (k: "shared_at" | "ended_at" | "sharer" | "share_id" | "title" | "url" | "content" | "caption" | "note" | "unreadable_reason" | "mime") => {
+      const s = nonBlank(x[k]);
+      return s ? { [k]: s } : {};
+    };
+    out.push({
+      n: x.n as number,
+      id,
+      kind: nonBlank(x.kind) ?? "doc",
+      source: nonBlank(x.source) ?? "magic_share",
+      at: typeof x.at === "number" && Number.isFinite(x.at) ? Math.max(0, x.at) : 0,
+      ...opt("shared_at"),
+      ...opt("ended_at"),
+      ...opt("sharer"),
+      ...opt("share_id"),
+      ...opt("title"),
+      ...opt("url"),
+      ...opt("content"),
+      ...opt("caption"),
+      ...opt("note"),
+      ...opt("unreadable_reason"),
+      has_image: x.has_image === true,
+      ...opt("mime"),
+      ...(nonNegNumber(x.width) > 0 ? { width: nonNegNumber(x.width) } : {}),
+      ...(nonNegNumber(x.height) > 0 ? { height: nonNegNumber(x.height) } : {}),
+      cited: x.cited === true,
+      added_at: str(x.added_at) ?? "",
+    });
+  }
+  return out.sort((a, b) => a.n - b.n);
+}
+
+/** `minutes.references` read defensively, in artifact number order. */
+export function minutesReferences(v: unknown): MinutesReference[] {
+  if (!Array.isArray(v)) return [];
+  const out: MinutesReference[] = [];
+  for (const x of v as Record<string, unknown>[]) {
+    if (!x || typeof x !== "object" || !Number.isInteger(x.n) || (x.n as number) <= 0) continue;
+    const title = nonBlank(x.title);
+    const url = nonBlank(x.url);
+    const sharer = nonBlank(x.sharer);
+    const reason = nonBlank(x.unreadable_reason);
+    out.push({
+      n: x.n as number,
+      kind: nonBlank(x.kind) ?? "doc",
+      ...(title ? { title } : {}),
+      ...(url ? { url } : {}),
+      ...(sharer ? { sharer } : {}),
+      at: typeof x.at === "number" && Number.isFinite(x.at) ? Math.max(0, x.at) : 0,
+      ...(x.cited === true ? { cited: true } : {}),
+      has_image: x.has_image === true,
+      ...(reason ? { unreadable_reason: reason } : {}),
+    });
+  }
+  return out.sort((a, b) => a.n - b.n);
+}
+
 /** `GET …/photos`'s list read defensively, oldest first: entries without a positive whole `n` or a string `id` are left
  *  out, blank texts read as absent. */
 export function recordingPhotos(v: unknown): RecordingPhoto[] {
@@ -25,11 +103,12 @@ export function recordingPhotos(v: unknown): RecordingPhoto[] {
   if (!Array.isArray(raw)) return [];
   const out: RecordingPhoto[] = [];
   for (const x of raw as Record<string, unknown>[]) {
-    if (!x || typeof x !== "object" || !Number.isInteger(x.n) || (x.n as number) <= 0 || typeof x.id !== "string" || !x.id) continue;
+    const id = x && typeof x === "object" ? nonBlank(x.id) : undefined;
+    if (!x || typeof x !== "object" || !Number.isInteger(x.n) || (x.n as number) <= 0 || !id) continue;
     const words = (k: "text" | "caption" | "note") => (typeof x[k] === "string" && (x[k] as string).trim() ? { [k]: (x[k] as string).trim() } : {});
     out.push({
-      n: x.n as number, id: x.id, at: typeof x.at === "number" && Number.isFinite(x.at) ? Math.max(0, x.at) : 0,
-      mime: str(x.mime) ?? "", width: Number(x.width) || 0, height: Number(x.height) || 0,
+      n: x.n as number, id, at: typeof x.at === "number" && Number.isFinite(x.at) ? Math.max(0, x.at) : 0,
+      mime: str(x.mime) ?? "", width: nonNegNumber(x.width), height: nonNegNumber(x.height),
       ...words("text"), ...words("caption"), ...words("note"),
       cited: x.cited === true, forwarded: x.forwarded === true, added_at: str(x.added_at) ?? "",
     });
@@ -59,16 +138,18 @@ export function meetingMeta(meta?: Record<string, unknown> | null): MeetingMeta 
 export function meetingRoom(v: unknown): MeetingRoom | undefined {
   if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
   const r = v as Record<string, unknown>;
-  if (typeof r.state !== "string") return undefined;
-  return { state: r.state, ...meetingConversation(r), ...(typeof r.problem === "string" && r.problem ? { problem: r.problem } : {}) };
+  const state = nonBlank(r.state);
+  if (!state) return undefined;
+  const problem = nonBlank(r.problem);
+  return { state, ...meetingConversation(r), ...(problem ? { problem } : {}) };
 }
 
 /** A conversation's ids, both non-empty strings, or nothing. */
 export function meetingConversation(v: unknown): MeetingConversation | undefined {
   if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
   const r = v as Record<string, unknown>;
-  return typeof r.machine_id === "string" && r.machine_id && typeof r.session_id === "string" && r.session_id
-    ? { machine_id: r.machine_id, session_id: r.session_id } : undefined;
+  const machineId = nonBlank(r.machine_id), sessionId = nonBlank(r.session_id);
+  return machineId && sessionId ? { machine_id: machineId, session_id: sessionId } : undefined;
 }
 
 /** Whether a recording is a meeting as #2981 counts them (`kind: meeting` or minutes asked for): only those take the
@@ -110,9 +191,12 @@ export interface RecordingView {
 /** Wall-clock time shared by minutes, recap and transcript, in `tz` when given (else local); offsets when the start is
  *  unknown. */
 export function recordingClock(startedAt: string | undefined, seconds: number, tz?: string): string {
+  const offset = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
   const start = Date.parse(startedAt ?? "");
-  if (!Number.isFinite(start)) return formatSeconds(seconds);
-  const c = wallClock(new Date(start + seconds * 1000), tz);
+  if (!Number.isFinite(start)) return formatSeconds(offset);
+  const d = new Date(start + offset * 1000);
+  if (Number.isNaN(d.getTime())) return formatSeconds(offset);
+  const c = wallClock(d, tz);
   return `${pad(c.h)}:${pad(c.m)}:${pad(c.s)}`;
 }
 
@@ -128,6 +212,16 @@ export function transcriptTarget(lines: RecordingView["lines"], seconds: number)
 }
 
 /** A recording's facts and transcript (meta.json and the detail's segments); null for the other kinds. */
+/** Display name for a recording's capture device: phone, watch, and Feishu meeting bot keep their own names;
+ *  computer and any unknown device render as computer. */
+export function recordingDeviceLabel(device?: string): string {
+  if (device === "watch") return t("recording.device_watch");
+  if (device === "phone") return t("recording.device_phone");
+  if (device === "lark") return t("recording.device_lark");
+  return t("recording.meet_device_computer");
+}
+
+/** Projects a recording detail response into the view model shown by RecordingDetail. */
 export function recordingView(kind: string, meta?: Record<string, unknown> | null, segments?: KBSegment[] | null): RecordingView | null {
   if (kind !== "recordings") return null;
   const started = str(meta?.started_at);
@@ -141,7 +235,7 @@ export function recordingView(kind: string, meta?: Record<string, unknown> | nul
   // Detail refreshes can briefly pair new retention metadata with an older segment list.
   for (const s of trimmedAt ? [] : segments ?? []) {
     if (s?.echo === true) continue; // Persona's echo is not the meeting's: hidden, as the phone hides it
-    const sec = Number(s?.start) || 0;
+    const sec = nonNegNumber(s?.start);
     if (typeof s?.text === "string" && s.text.trim()) {
       const speaker = isValidSpeakerId(s.speaker) ? s.speaker : undefined;
       const speakerUnsure = speaker && s.speaker_unsure === true ? true : undefined;
@@ -159,22 +253,22 @@ export function recordingView(kind: string, meta?: Record<string, unknown> | nul
   }
   const marks = Array.isArray(meta?.bookmarks) ? (meta.bookmarks as { at?: unknown; label?: unknown }[]) : [];
   for (const b of marks) {
-    const sec = Number(b?.at) || 0;
+    const sec = nonNegNumber(b?.at);
     at.push({ sec, line: { seconds: sec, clock: clock(sec), text: typeof b?.label === "string" ? b.label.trim() : "", bookmark: true } });
   }
   at.sort((x, y) => x.sec - y.sec); // stable: a bookmark after the segment that starts with it
   const lines = at.map((x) => x.line);
   const secs = Number(meta?.duration);
-  const device = str(meta?.device) === "watch" ? t("recording.device_watch") : t("recording.device_phone");
+  const device = recordingDeviceLabel(str(meta?.device));
   const role = str(meta?.attendance);
   const attending = meta?.attending_session as { machine_id?: unknown; session_id?: unknown } | null | undefined;
-  const machineId = str(attending?.machine_id), sessionId = str(attending?.session_id);
+  const machineId = nonBlank(attending?.machine_id), sessionId = nonBlank(attending?.session_id);
   const part = meta?.part;
   return {
     startedAt: Number.isFinite(t0) ? started : undefined,
     duration: Number.isFinite(secs) && secs > 0 ? durationLabel(secs) : undefined,
     device,
-    language: str(meta?.language) || undefined,
+    language: nonBlank(meta?.language),
     partial: meta?.complete !== true,
     lines,
     ...(role === "listener" || role === "participant" ? { attendance: role } : {}),
@@ -193,15 +287,19 @@ export type DayPart = "morning" | "afternoon" | "evening";
  *  evening; undefined when the start is unknown. */
 export function dayPart(startedAt: string | undefined, seconds: number, tz?: string): DayPart | undefined {
   const start = Date.parse(startedAt ?? "");
-  if (!Number.isFinite(start)) return undefined;
-  const { h } = wallClock(new Date(start + seconds * 1000), tz);
+  if (!Number.isFinite(start) || !Number.isFinite(seconds)) return undefined;
+  const d = new Date(start + Math.max(0, seconds) * 1000);
+  if (Number.isNaN(d.getTime())) return undefined;
+  const { h } = wallClock(d, tz);
   return h < 12 ? "morning" : h < 18 ? "afternoon" : "evening";
 }
 
 /** "09:41", the clock a recap's ranges are in; offsets when the start is unknown. */
 export function dayClock(startedAt: string | undefined, seconds: number, tz?: string): string {
   const clock = recordingClock(startedAt, seconds, tz);
-  return Number.isFinite(Date.parse(startedAt ?? "")) ? clock.slice(0, 5) : clock;
+  const offset = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+  const start = Date.parse(startedAt ?? "");
+  return Number.isFinite(start) && !Number.isNaN(new Date(start + offset * 1000).getTime()) ? clock.slice(0, 5) : clock;
 }
 
 export interface RecapGroup<E extends DayRecapEntry = DayRecapEntry> {
@@ -242,7 +340,7 @@ export function minutesKeptUntil(startedAt: string | undefined, days: unknown): 
 
 /** 3733 → "1 h 2 min"; 200 → "3 min 20 s"; 42 → "42 s" (in Chinese). */
 export function durationLabel(secs: number): string {
-  const s = Math.round(secs);
+  const s = Number.isFinite(secs) && secs > 0 ? Math.round(secs) : 0;
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   if (h > 0) return t("recording.duration_hours", { h, m });
@@ -252,7 +350,7 @@ export function durationLabel(secs: number): string {
 
 /** Seconds from the start as "1:02:03" / "2:03", when the start time is unknown. */
 function formatSeconds(sec: number): string {
-  const s = Math.max(0, Math.floor(sec));
+  const s = Number.isFinite(sec) && sec > 0 ? Math.floor(sec) : 0;
   const h = Math.floor(s / 3600);
   return h > 0 ? `${h}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}` : `${Math.floor(s / 60)}:${pad(s % 60)}`;
 }

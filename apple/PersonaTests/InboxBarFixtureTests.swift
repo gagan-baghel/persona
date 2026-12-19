@@ -3,9 +3,9 @@ import Testing
 @testable import Persona
 import PersonaWire
 
-/// Replays the section bar's shared cases (#9053, docs/assistant/inbox.md "Section bar"): spec/fixtures/inbox/bar.json,
-/// bar_landing.json and bar_search.json, which the web app and Android replay too. The items go through the projection
-/// and filters the Inbox page draws from (`InboxProjection`, `InboxBar.waiting`, `InboxBar.Rows`).
+/// Replays the section bar's shared cases (#9053, docs/assistant/inbox.md "Section bar") in `bar.json`, `bar_landing.json`
+/// and `bar_search.json` under `spec/fixtures/inbox`. The items go through the projection and filters the Inbox page
+/// draws from (`InboxProjection`, `InboxBar.waiting`, `InboxBar.Rows`).
 @MainActor
 struct InboxBarFixtureTests {
     private static let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -118,7 +118,6 @@ struct InboxBarFixtureTests {
 
         struct Expected: Decodable {
             var choice: String
-            var open_collapsed: Bool
         }
     }
 
@@ -128,8 +127,7 @@ struct InboxBarFixtureTests {
         #expect(!fixture.cases.isEmpty)
         for c in fixture.cases {
             let landing = InboxBar.landing(c.input.item)
-            #expect(landing.choice.rawValue == c.expected.choice, "\(c.name): choice \(landing.choice)")
-            #expect(landing.openCollapsed == c.expected.open_collapsed, "\(c.name): open collapsed")
+            #expect(landing.rawValue == c.expected.choice, "\(c.name): choice \(landing)")
         }
     }
 

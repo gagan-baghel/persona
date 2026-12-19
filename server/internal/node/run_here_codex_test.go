@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -30,8 +31,12 @@ func codexHereNode(t *testing.T) (*Node, *fakeHerdr, string) {
 	withCodexWaits(t)
 	withCodexLaunchers(t, map[string][]string{"codex": {"codex"}})
 	n, f, cwd := actionNode(t)
+	name, argv0 := "zsh", "-zsh"
+	if runtime.GOOS == "windows" {
+		name, argv0 = "pwsh.exe", "pwsh.exe"
+	}
 	f.reply("pane.process_info", map[string]any{"process_info": map[string]any{"foreground_processes": []any{
-		map[string]any{"pid": 1, "name": "zsh", "argv0": "-zsh"}}}})
+		map[string]any{"pid": 1, "name": name, "argv0": argv0}}}})
 	f.setScreen("w1:p2", codexHereHistory)
 	return n, f, cwd
 }
@@ -56,12 +61,12 @@ func codexHereLayout(cwd string) map[string]any {
 
 // startFileOf is the start file a typed codex-start line names, read before the start removes it.
 func startFileOf(t *testing.T, line string) (codexStartFile, bool) {
-	m := startFileRE.FindStringSubmatch(line)
-	if m == nil {
+	path := codexStartFilePath(line)
+	if path == "" {
 		return codexStartFile{}, false
 	}
 	var file codexStartFile
-	b, err := os.ReadFile(m[1])
+	b, err := os.ReadFile(path)
 	if err != nil || json.Unmarshal(b, &file) != nil {
 		return codexStartFile{}, false
 	}

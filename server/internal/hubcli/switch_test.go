@@ -12,7 +12,18 @@ import (
 
 	"github.com/nwverse/persona/server/internal/hub"
 	"github.com/nwverse/persona/server/internal/hubedge"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
+
+func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == "upgrade" && os.Args[2] == "check" {
+		if err := Upgrade(context.Background(), os.Args[2:], os.Stdout); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 // fakeEdge answers on the hub's control socket as an edge whose active slot runs slot ("": nothing serves), and sends
 // the binary each switch asks for.
@@ -45,9 +56,9 @@ func fakeEdge(t *testing.T, slot string, result ...hubedge.Msg) <-chan string {
 				if m.T == hubedge.MsgSwitch {
 					asked <- m.Binary
 					r = hubedge.Msg{T: hubedge.MsgDone, OK: true, Version: "v2", Build: 2}
-					if len(result) > 0 {
-						r = result[0]
-					}
+				}
+				if len(result) > 0 && result[0].T == r.T {
+					r = result[0]
 				}
 				_ = json.NewEncoder(c).Encode(r)
 			}
@@ -57,7 +68,25 @@ func fakeEdge(t *testing.T, slot string, result ...hubedge.Msg) <-chan string {
 	return asked
 }
 
+func TestDoctorReportsOnlyAReplacedEdge(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		fakeEdge(t, "/bin/personad", hubedge.Msg{T: hubedge.MsgStatus, EdgeReplaced: replaced})
+		var out strings.Builder
+		if err := doctor(t.Context(), &out); err != nil {
+			t.Fatal(err)
+		}
+		message := i18n.T(i18n.Terminal(), "hub-cli.edge_replaced")
+		if strings.Contains(out.String(), message) != replaced {
+			t.Fatalf("edge replaced=%t, report:\n%s", replaced, out.String())
+		}
+	}
+}
+
 func TestSwitchSyncsLocalNodeOnlyAfterSuccessfulTakeover(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "personad")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf 'direct_start\\n'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -70,7 +99,7 @@ func TestSwitchSyncsLocalNodeOnlyAfterSuccessfulTakeover(t *testing.T) {
 		{name: "failed takeover"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fakeEdge(t, "/bin/personad", hubedge.Msg{T: hubedge.MsgDone, OK: tc.ok, Version: "v2", Build: 2, Reason: "failed"})
+			fakeEdge(t, binary, hubedge.Msg{T: hubedge.MsgDone, OK: tc.ok, Version: "v2", Build: 2, Reason: "failed"})
 			calls := 0
 			err := runHubSwitchWith(tc.args, func(_ context.Context, version string, build int64) error {
 				calls++
@@ -92,7 +121,7 @@ func TestSwitchSyncsLocalNodeOnlyAfterSuccessfulTakeover(t *testing.T) {
 func TestSwitchKeepsTheProgramTheHubRuns(t *testing.T) {
 	bin := t.TempDir()
 	for _, name := range []string{"personad", "personad.prev", "persona-hub", "persona-hub.prev"} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nprintf 'direct_start\\n'\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -128,6 +157,7 @@ func TestSwitchKeepsTheProgramTheHubRuns(t *testing.T) {
 // With nothing serving there is no program to go on with: the switch names the server binary, this one when it is not
 // persona-hub. A real edge only takes such a switch once a slot is up again; while it backs off it refuses any.
 func TestSwitchWithNothingServing(t *testing.T) {
+	t.Setenv("PERSONA_DATABASE_URL", "")
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -150,6 +180,22 @@ func TestSwitchWithNothingServing(t *testing.T) {
 	}
 }
 
+func TestSwitchRefusesCutoverBeforeAnOlderEdgeCanStartIt(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "personad")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf 'requires_controlled_update: use controlled update\\n'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	asked := fakeEdge(t, binary)
+	if err := runHubSwitch(nil); err == nil || !strings.Contains(err.Error(), "requires_controlled_update") {
+		t.Fatalf("cutover candidate was not refused: %v", err)
+	}
+	select {
+	case b := <-asked:
+		t.Fatalf("the older Edge was asked to start %s", b)
+	default:
+	}
+}
+
 // --status only says what serves now: with --binary, --prev or --timeout it refuses (exit 1 through main, as the other
 // mistakes of hub switch; hub-systemd.sh reads any other code as "no edge") instead of printing the status and
 // dropping them, before it asks the edge anything.
@@ -167,5 +213,82 @@ func TestSwitchStatusTakesNoOtherFlags(t *testing.T) {
 	case b := <-asked:
 		t.Fatalf("a status asked the edge to switch to %s", b)
 	default:
+	}
+}
+
+func TestSwitchExternalSlotsHoldUnholdAndTarget(t *testing.T) {
+	root, err := os.MkdirTemp("", "pswe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	t.Setenv("PERSONA_HOME", root)
+	if err := os.MkdirAll(filepath.Dir(hub.ControlPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", hub.ControlPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	gotMsgs := make(chan hubedge.Msg, 8)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var m hubedge.Msg
+			if json.NewDecoder(c).Decode(&m) == nil {
+				if m.T != hubedge.MsgStatus {
+					gotMsgs <- m
+				}
+				var r hubedge.Msg
+				switch m.T {
+				case hubedge.MsgStatus:
+					r = hubedge.Msg{
+						T: hubedge.MsgStatus, Proto: hubedge.Proto, Version: "v1", Build: 1, Slot: "blue",
+						ExternalSlots: true, StandbySlots: map[string]string{"green": "standby"},
+					}
+				case hubedge.MsgHold, hubedge.MsgUnhold:
+					r = hubedge.Msg{T: hubedge.MsgDone, OK: true, Slot: "blue", Version: "v1", Build: 1}
+				case hubedge.MsgSwitch:
+					r = hubedge.Msg{T: hubedge.MsgDone, OK: true, Slot: m.TargetSlot, Version: "v2", Build: 2}
+				}
+				_ = json.NewEncoder(c).Encode(r)
+			}
+			_ = c.Close()
+		}
+	}()
+
+	for _, bad := range [][]string{
+		{"--hold", "--unhold"},
+		{"--hold", "--to", "green"},
+		{"--to", "green", "--binary", "/bin/personad"},
+	} {
+		if err := runHubSwitch(bad); err == nil {
+			t.Errorf("args %q: expected error", bad)
+		}
+	}
+	if err := runHubSwitch([]string{"--hold"}); err != nil {
+		t.Fatalf("--hold: %v", err)
+	}
+	if m := <-gotMsgs; m.T != hubedge.MsgHold {
+		t.Fatalf("got %+v, want MsgHold", m)
+	}
+	if err := runHubSwitch([]string{"--unhold"}); err != nil {
+		t.Fatalf("--unhold: %v", err)
+	}
+	if m := <-gotMsgs; m.T != hubedge.MsgUnhold {
+		t.Fatalf("got %+v, want MsgUnhold", m)
+	}
+	if err := runHubSwitchWith([]string{"--to", "green", "--hub-only"}, func(context.Context, string, int64) error {
+		t.Error("unexpected syncNode with --hub-only")
+		return nil
+	}); err != nil {
+		t.Fatalf("--to green: %v", err)
+	}
+	if m := <-gotMsgs; m.T != hubedge.MsgSwitch || m.TargetSlot != "green" {
+		t.Fatalf("got %+v, want MsgSwitch TargetSlot=green", m)
 	}
 }

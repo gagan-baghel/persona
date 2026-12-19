@@ -16,8 +16,8 @@ import { closePanel, getPanel } from "../lib/panel";
 import { useRoute } from "../lib/router";
 import { refresh, reset } from "../lib/store";
 import type { Machine, Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
-import { SidebarRail } from "./SidebarRail";
+import { Sidebar } from "./shell/navigation/Sidebar";
+import { SidebarRail } from "./shell/navigation/SidebarRail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -98,7 +98,7 @@ describe("the sidebar on an Agent's page opened from inside a page (#12055)", ()
     history.replaceState({ handoff: { path: "/" } }, "", "/s/mac/s1");
     await show();
     expect(agentRow("s1").getAttribute("aria-current")).toBeNull();
-    expect(lit()).toEqual(["/"]);
+    expect(lit()).toEqual(["/persona"]); // the main chat row links to /persona (a new tab opens it, not the Start page)
   });
 
   it("keeps the first page lit through an Agent opened from that Agent's page", async () => {
@@ -153,18 +153,18 @@ describe("Main Chat in the sidebar, set to Full page (#13164)", () => {
     await show();
     act(() => openAgent("mac", "s1"));
     await flush();
-    expect(lit()).toEqual(["/"]);
+    expect(lit()).toEqual(["/persona"]); // the main chat row links to /persona (a new tab opens it, not the Start page)
     // another place: an Agent picked in the sidebar, a root
     await pick(agentRow("s2"));
     expect(lit()).toEqual(["/s/mac/s2"]);
     await pick(mainRow());
     expect(location.pathname).toBe("/s/mac/s1");
     expect(handoffFrom()).toEqual({ path: "/" });
-    expect(lit()).toEqual(["/"]);
+    expect(lit()).toEqual(["/persona"]); // the main chat row links to /persona (a new tab opens it, not the Start page)
     await back();
     await flush();
     expect(location.pathname).toBe("/");
-    expect(lit()).toEqual(["/"]);
+    expect(lit()).toEqual(["/persona"]); // the main chat row links to /persona (a new tab opens it, not the Start page)
     // Back to the conversation dropped it: from another place Main Chat is the bare conversation
     await pick(agentRow("s2"));
     await pick(mainRow());
@@ -178,7 +178,7 @@ describe("Main Chat in the sidebar, set to Full page (#13164)", () => {
     await flush();
     await pick(mainRow());
     expect(location.pathname).toBe("/");
-    expect(lit()).toEqual(["/"]);
+    expect(lit()).toEqual(["/persona"]); // the main chat row links to /persona (a new tab opens it, not the Start page)
     await pick(agentRow("s2"));
     await pick(mainRow());
     expect(location.pathname).toBe("/");

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="machines_persona_filter_chip_label">Persona sessions only</string>
+    <plurals name="machines_persona_filter_hidden">
+        <item quantity="one">%d hidden</item>
+        <item quantity="other">%d hidden</item>
+    </plurals>
+    <string name="machines_persona_filter_chip_off">Turn off the Persona-only session filter</string>
+    <string name="machines_notice_persona_filter_failed">Couldn’t save session visibility: %1$s</string>
+</resources>

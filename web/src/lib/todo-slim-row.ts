@@ -2,11 +2,11 @@
 // Strictly used inside `todos_v2 === true` branches; legacy mode never calls these.
 
 import { t } from "../i18n";
-import { primaryWaitMatchesPR } from "../features/todos/primary-wait";
-import { shouldShowRowRepoGate } from "../features/todos/repo-gate";
+import { primaryWaitMatchesPR } from "../features/tasks/primary-wait";
+import { shouldShowRowRepoGate } from "../features/tasks/repo-gate";
 import { serverWaitReason, waitName, waitSummary } from "./state-labels";
 import { parkedLine } from "./supervision";
-import { cancellationReason } from "./todo-details";
+import { cancellationReason, supersededSummary } from "./todo-details";
 import { isAgentTask } from "./todo-list-filter";
 import { isRawTodoId } from "./todo-shared-blockers";
 import { openMergePRs, type OwnerNeed, type TriageSection } from "./todo-triage";
@@ -88,6 +88,11 @@ export function sectionStartsFoldedV2(section: TriageSection): boolean {
   return section === "parked" || section === "shelved" || section === "done" || section === "cancelled";
 }
 
+/** The canonical hub keeps completed work in Needs you until the owner sees it. */
+export function isDeliveredUnseen(todo: Pick<Todo, "view">): boolean {
+  return todo.view?.section === "needs_you" && todo.view.reason === "finished_unseen";
+}
+
 /**
  * Under todos_v2 (#14830), plain personal to-dos render as a single lightweight line (checkbox + title + due date),
  * visually distinct from AI-backed work goals and tasks.
@@ -100,7 +105,7 @@ export function isPersonalSlimRow(
     effectiveSection?: TriageSection;
   },
 ): boolean {
-  if (todo.primary_wait || todo.wait != null || isAgentTask(todo)) return false;
+  if (isDeliveredUnseen(todo) || todo.primary_wait || todo.wait != null || isAgentTask(todo)) return false;
   if (options.hasGoalSummary || options.hasParentGoal) return false;
   if (options.effectiveSection === "parked" || options.effectiveSection === "shelved") return false;
   if (
@@ -162,7 +167,7 @@ function isPrerequisiteWait(todo: Todo, wait: TodoWait, resolvedFromTodo: boolea
 function prBlockerCue(wait: TodoWait): { tone: SlimCueTone; label: string } | undefined {
   const blockers = wait.pr_blockers;
   if (!blockers?.length) return undefined;
-  // Severity aligned with server/internal/assistant/todo_repo_gate.go: ci > conflict > changes.
+  // Severity aligned with server/internal/assistant/task/gates/repo_gate.go: ci > conflict > changes.
   if (blockers.includes("checks_failing") || (blockers as readonly string[]).includes("checks_failed")) {
     return { tone: "red", label: t("todos.slim_pr_ci_failed") };
   }
@@ -322,14 +327,30 @@ export function slimSecondaryCue(
     now?: number;
     line1PrURL?: string;
     todosById?: ReadonlyMap<string, Pick<Todo, "id" | "title">>;
+    superseded?: boolean;
+    supersededById?: string;
+    supersededByTitle?: string;
   },
 ): SlimSecondaryCue | null {
+  if (isDeliveredUnseen(todo)) {
+    return { tone: "muted", text: t("todos.completed_unread"), testId: "todo-slim-cue" };
+  }
   if (options.failedOpen) {
     return {
       tone: "red",
       text: t("todos.start_failed", { error: todo.start_error ?? "" }),
       testId: "todo-start-failed",
     };
+  }
+  const sup = supersededSummary(todo, {
+    superseded: options.superseded,
+    target: options.supersededById || options.supersededByTitle
+      ? { id: options.supersededById, title: options.supersededByTitle }
+      : undefined,
+    todosById: options.todosById,
+  });
+  if (sup) {
+    return { tone: "muted", text: sup.text, testId: "todo-superseded" };
   }
 
   const ask = openAsk(todo);

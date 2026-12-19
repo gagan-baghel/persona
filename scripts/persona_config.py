@@ -82,6 +82,8 @@ def env(cfg: dict) -> dict:
         "PERSONA_HOMEKIT": "YES" if opted_in(cfg, "app.homekit") else "NO",
         # Meta glasses (docs/apple/meta-glasses.md): the project.yml include that adds the Meta Wearables SDK is on only for YES.
         "PERSONA_META_WEARABLES": "YES" if get(cfg, "app.meta_wearables.enabled", False) is True else "NO",
+        # With an https callback_url (a release channel's Universal Link), meta-wearables-applinks.yml adds Associated Domains.
+        "PERSONA_META_UNIVERSAL_LINK": "YES" if meta_link_host(cfg) else "NO",
         # Siri calls (docs/apple/siri.md "Calling Persona"): the project.yml include that adds the SiriKit extension is on
         # only for YES (app.siri_calls; its entitlement is in OPT_IN, its App IDs in asc_signing.py).
         "PERSONA_SIRI_CALLS": "YES" if opted_in(cfg, "app.siri_calls") else "NO",
@@ -185,16 +187,55 @@ def opted_in(cfg: dict, switch: str) -> bool:
     return get(cfg, switch, False) is True
 
 
+# Meta glasses (app.meta_wearables.enabled, docs/apple/meta-glasses.md): the Wearables SDK streams the camera over the
+# glasses' Wi-Fi hotspot, which needs these two (Meta's iOS integration guide and its CameraAccess sample). Kept out of
+# OPT_IN because the switch is nested; with an https callback_url the app also signs Associated Domains for its host.
+META_ENTITLEMENTS = ("com.apple.developer.networking.HotspotConfiguration", "com.apple.developer.networking.wifi-info")
+ASSOCIATED_DOMAINS = "com.apple.developer.associated-domains"
+# Where the Meta AI app calls back by default: the scheme project.yml's CFBundleURLSchemes registers (Developer Mode).
+META_DEFAULT_CALLBACK = "persona://"
+
+
+def meta_callback_url(cfg: dict) -> str:
+    """`app.meta_wearables.callback_url`, written to the built Info.plist's MWDAT.AppLinkURLScheme: `persona://` (the
+    default, enough in Developer Mode) or, for a Wearables Developer Center release channel, an https Universal Link whose
+    host serves the apple-app-site-association file (docs/apple/meta-glasses.md "Callback URL")."""
+    value = get(cfg, "app.meta_wearables.callback_url", "")
+    # Read only with the glasses on: a build without them never sees the value, so it cannot stop one.
+    if value in ("", None) or not opted_in(cfg, "app.meta_wearables.enabled"):
+        return META_DEFAULT_CALLBACK
+    if isinstance(value, str):
+        value = value.strip()
+        if value == META_DEFAULT_CALLBACK or re.fullmatch(
+                r"https://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(/[^\s?#@]*)?", value):
+            return value
+    sys.exit("app.meta_wearables.callback_url must be persona:// or an https:// URL with a host and no user, port, query "
+             "or fragment: the Universal Link the Meta AI app calls back to (docs/apple/meta-glasses.md)")
+
+
+def meta_link_host(cfg: dict) -> str:
+    """The Universal Link host to sign into Associated Domains; empty unless the glasses are on with an https callback."""
+    if not opted_in(cfg, "app.meta_wearables.enabled"):
+        return ""
+    url = meta_callback_url(cfg)
+    return url[len("https://"):].split("/", 1)[0].lower() if url.startswith("https://") else ""
+
+
 def app_entitlements(cfg: dict) -> str:
     # Opt-in: an App ID without the capability cannot sign its entitlement, so signing without them must keep working.
     # Returns the path relative to apple/.
     added = [key for switch, key in OPT_IN.items() if opted_in(cfg, switch)]
-    if not added:
+    if opted_in(cfg, "app.meta_wearables.enabled"):
+        added += META_ENTITLEMENTS
+    host = meta_link_host(cfg)
+    if not added and not host:
         return APP_ENTITLEMENTS
     with open(os.path.join(ROOT, "apple", APP_ENTITLEMENTS), "rb") as f:
         entitlements = plistlib.load(f)
     for key in added:
         entitlements[key] = True
+    if host:
+        entitlements[ASSOCIATED_DOMAINS] = ["applinks:" + host]
     write_if_changed(os.path.join(ROOT, "apple", OPT_IN_ENTITLEMENTS), plistlib.dumps(entitlements))
     return OPT_IN_ENTITLEMENTS
 
@@ -241,13 +282,17 @@ def xcconfig(cfg: dict):
         # Meta Wearables (docs/apple/meta-glasses.md): 0 means Developer Mode (no attestation), as Meta's docs say.
         f.write("PERSONA_META_APP_ID = %s\n" % (str(get(cfg, "app.meta_wearables.app_id", "") or "") or "0"))
         f.write("PERSONA_META_CLIENT_TOKEN = %s\n" % (get(cfg, "app.meta_wearables.client_token", "") or ""))
-        # The in-app tunnel core (docs/operations/network.md"Connect to the hub through an in-app tunnel"): linked into device builds only when set.
+        # The Meta AI app's callback (MWDAT.AppLinkURLScheme) and, for an https one, the host Associated Domains names.
+        f.write("PERSONA_META_CALLBACK_URL = %s\n" % meta_callback_url(cfg).replace("//", "/$()/"))
+        f.write("PERSONA_META_LINK_HOST = %s\n" % meta_link_host(cfg))
+        # The in-app tunnel core (docs/operations/network.md"Connecting to hub through an in-app tunnel"): linked into device builds only when set.
         include, ldflags = tunnel_core(cfg)
         f.write("PERSONA_TUNNEL_INCLUDE = %s\n" % include)
         f.write("PERSONA_TUNNEL_LDFLAGS = %s\n" % ldflags)
         # Existing Xcode projects can consume the generated carrier names without changing account identities.
         for suffix in ("BUNDLE_ID", "APP_GROUP", "PUSH_RELAY", "APP_ENTITLEMENTS", "GETTING_STARTED_URL",
-                       "META_APP_ID", "META_CLIENT_TOKEN", "TUNNEL_INCLUDE", "TUNNEL_LDFLAGS"):
+                       "META_APP_ID", "META_CLIENT_TOKEN", "META_CALLBACK_URL", "META_LINK_HOST",
+                       "TUNNEL_INCLUDE", "TUNNEL_LDFLAGS"):
             f.write(LEGACY_PREFIX + suffix + " = $(PERSONA_" + suffix + ")\n")
         write_if_changed(out, f.getvalue().encode())
 

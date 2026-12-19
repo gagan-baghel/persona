@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -5,12 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -20,65 +21,13 @@ import (
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
 
-type workspaceCallDeadlineHub struct {
-	Hub
-	observe func(context.Context, DeviceCall)
-}
-
-func (h workspaceCallDeadlineHub) DeviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
-	h.observe(ctx, call)
-	return h.Hub.DeviceCall(ctx, call)
-}
-
-func TestBackendWorkspaceCallAllowsColdFetchAndPreservesTimeoutCode(t *testing.T) {
-	f := newFakeHub().withMachine()
-	s := newKBService(t, f)
-	req := taskworkspace.Request{WorkspaceID: "ws_timeout", OperationID: "op_timeout"}
-	req.Plan.Source.MachineID = "server"
-	req.Plan.Source.Repositories.Repositories = []repositorywire.PreparationRepository{{RepoID: "first"}, {RepoID: "second"}}
-	f.answerNode(taskworkspace.MethodPrefix+"prepare", func(string, json.RawMessage) (any, error) {
-		return taskworkspace.Record{
-			WorkspaceID: req.WorkspaceID, OperationID: req.OperationID, State: "failed",
-			Error: taskworkspace.Failure("source_fetch_timeout", "source", req.OperationID, "second", ""),
-		}, nil
-	})
-	f.answerNode(taskworkspace.MethodPrefix+"inspect", func(string, json.RawMessage) (any, error) {
-		return taskworkspace.Record{WorkspaceID: req.WorkspaceID}, nil
-	})
-	setHub(s, workspaceCallDeadlineHub{Hub: f, observe: func(ctx context.Context, call DeviceCall) {
-		deadline, ok := ctx.Deadline()
-		if !ok {
-			t.Errorf("%s has no deadline", call.Method)
-			return
-		}
-		left := time.Until(deadline)
-		switch call.Method {
-		case taskworkspace.MethodPrefix + "prepare":
-			if left <= 20*time.Minute {
-				t.Errorf("prepare budget %v cannot cover two sequential cold fetches", left)
-			}
-		case taskworkspace.MethodPrefix + "inspect":
-			if left > 5*time.Minute {
-				t.Errorf("inspect budget increased to %v", left)
-			}
-		}
-	}})
-	got, err := s.backendWorkspaceCall(t.Context(), "prepare", req)
-	if err != nil || got.Error == nil || got.Error.Code != "source_fetch_timeout" || !slices.Contains(got.Error.Actions, "retry") {
-		t.Fatalf("prepare = %+v, %v; want retryable fetch timeout", got, err)
-	}
-	if _, err := s.backendWorkspaceCall(t.Context(), "inspect", req); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // Interleave another Manager call after registration, before the first prepare reaches Node.
 type heldWorkspacePrepareHub struct {
-	Hub
+	Hub           Hub
 	beforePrepare func()
 }
 
-func (h *heldWorkspacePrepareHub) DeviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+func (h *heldWorkspacePrepareHub) deviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
 	if call.Method == "task.workspace.prepare" && h.beforePrepare != nil {
 		before := h.beforePrepare
 		h.beforePrepare = nil
@@ -88,11 +37,8 @@ func (h *heldWorkspacePrepareHub) DeviceCall(ctx context.Context, call DeviceCal
 }
 
 func TestBackendWorkspaceManagerRecoveryAndLegacyCompatibility(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
+	var err error
 	f := newFakeHub()
 	f.sessions["box"] = nil
 	f.sessions["first-box"] = nil
@@ -197,7 +143,7 @@ func TestBackendWorkspaceManagerRecoveryAndLegacyCompatibility(t *testing.T) {
 	}
 	s, _ := repositoryService(t, database)
 	transport := &heldWorkspacePrepareHub{Hub: f}
-	setHub(s, transport)
+	setHub(s, &hubOver{Hub: f, deviceCall: transport.deviceCall})
 	w := placeDo(s, "", "POST", repoBase, `{"url":"https://github.com/example/web"}`)
 	var catalog struct{ Repository RepositoryBinding }
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &catalog) != nil {
@@ -216,42 +162,42 @@ func TestBackendWorkspaceManagerRecoveryAndLegacyCompatibility(t *testing.T) {
 		t.Fatal("readonly created resources", w.Code, w.Body)
 	}
 	never := namingRequest{OperationID: "op_never_sent", MachineID: "first-box", Layout: "root", SelectedRepoIDs: []string{catalog.Repository.ID}}
-	if err = s.ensureBackendWorkspacePlan(t.Context(), id, never); err != nil {
+	if err = s.managedWorkspace().EnsurePlan(t.Context(), id, never.intent()); err != nil {
 		t.Fatal(err)
 	}
 	var next namingRequest
 	if err = json.Unmarshal([]byte(input), &next); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.ensureBackendWorkspacePlan(t.Context(), id, next); err != nil {
+	if err = s.managedWorkspace().EnsurePlan(t.Context(), id, next.intent()); err != nil {
 		t.Fatal(err)
 	}
 	transport.beforePrepare = func() {
 		// An older Node's not_found conveys no durable proof that a late
 		// request cannot still arrive. Neither handoff nor removal is confirmed.
-		canceled, err := s.CancelBackendWorkspace(t.Context(), id, never.OperationID)
+		canceled, err := s.managedWorkspace().Cancel(t.Context(), id, never.OperationID)
 		if err != nil || canceled.Error == nil || canceled.Error.Code != "not_found" || canceled.NodeOperationID != "" {
 			t.Fatal("unconfirmed cancellation", canceled, err)
 		}
-		held, err := s.PrepareBackendWorkspace(t.Context(), id, next.OperationID)
+		held, err := s.managedWorkspace().Prepare(t.Context(), id, next.OperationID)
 		if err != nil || held.OperationID != never.OperationID || held.Error == nil || held.Error.Code != "not_found" {
 			t.Fatal("new operation overtook unconfirmed cancellation", held, err)
 		}
-		clean, err := s.CleanupBackendWorkspace(t.Context(), id, never.OperationID, false, false)
+		clean, err := s.managedWorkspace().Cleanup(t.Context(), id, never.OperationID, false, false)
 		if err != nil || clean.State == "removed" || clean.Cleanup != nil || clean.Error == nil || clean.Error.Code != "not_found" {
 			t.Fatal("unconfirmed cleanup", clean, err)
 		}
 		missingReceipt = false
-		canceled, err = s.CancelBackendWorkspace(t.Context(), id, never.OperationID)
+		canceled, err = s.managedWorkspace().Cancel(t.Context(), id, never.OperationID)
 		if err != nil || canceled.Error != nil || canceled.NodeOperationID != never.OperationID {
 			t.Fatal("missing durable cancellation", canceled, err)
 		}
-		clean, err = s.CleanupBackendWorkspace(t.Context(), id, never.OperationID, false, false)
+		clean, err = s.managedWorkspace().Cleanup(t.Context(), id, never.OperationID, false, false)
 		if err != nil || clean.Error != nil || clean.State != "removed" || clean.Cleanup == nil || !clean.Cleanup.Removed {
 			t.Fatal("missing removal receipt", clean, err)
 		}
 	}
-	lateFirst, err := s.PrepareBackendWorkspace(t.Context(), id, never.OperationID)
+	lateFirst, err := s.managedWorkspace().Prepare(t.Context(), id, never.OperationID)
 	if err != nil || lateFirst.State != "removed" || lateFirst.Error != nil || firstBox == nil || firstBox.State != "removed" || created != 0 {
 		t.Fatal("late prepare revived an unused workspace", lateFirst, err)
 	}
@@ -262,9 +208,9 @@ func TestBackendWorkspaceManagerRecoveryAndLegacyCompatibility(t *testing.T) {
 	}
 	restarted := newKBServiceOn(t, f, s.store())
 	restartTransport := &heldWorkspacePrepareHub{Hub: f}
-	setHub(restarted, restartTransport)
-	view, err := restarted.InspectBackendWorkspace(t.Context(), id, "op_example")
-	if err != nil || view.Observation == nil || view.Observation.State != "ready" {
+	setHub(restarted, &hubOver{Hub: f, deviceCall: restartTransport.deviceCall})
+	view, err := restarted.managedWorkspace().Inspect(t.Context(), id, "op_example")
+	if err != nil || view.Observation() == nil || view.Observation().State != "ready" {
 		t.Fatal(view, err)
 	}
 	w = placeDo(restarted, "", "POST", base+"/prepare", `{"operation_id":"op_example"}`)
@@ -319,7 +265,7 @@ func TestBackendWorkspaceManagerRecoveryAndLegacyCompatibility(t *testing.T) {
 		task.admissionRelease()
 	}
 
-	if _, err := restarted.AcquireBackendWorkspace(t.Context(), id, ready.OperationID, "launch_other"); err == nil {
+	if _, err := restarted.managedWorkspace().Acquire(t.Context(), id, ready.OperationID, "launch_other"); err == nil {
 		t.Fatal("concurrent launch claimed a live workspace")
 	}
 	restarted.releaseUnusedBackendStart(t.Context(), &task) // the fixture's engine confirms release
@@ -327,7 +273,7 @@ func TestBackendWorkspaceManagerRecoveryAndLegacyCompatibility(t *testing.T) {
 	// Manager has saved the cancellation, but the Node never received it. A
 	// correction must cancel the old owner before asking the Node to adopt it.
 	dropCancel = true
-	old, err := restarted.CancelBackendWorkspace(t.Context(), id, ready.OperationID)
+	old, err := restarted.managedWorkspace().Cancel(t.Context(), id, ready.OperationID)
 	if err != nil || old.State != "cancelled" || old.Error == nil || old.Error.Code != "operation_unknown" || physical.State != "ready" {
 		t.Fatal("lost cancellation", old, physical, err)
 	}
@@ -351,21 +297,21 @@ func TestBackendWorkspaceManagerRecoveryAndLegacyCompatibility(t *testing.T) {
 	if got, _ := restarted.todoNow(id); got.Stage != stage {
 		t.Fatal("preparation changed task stage", got)
 	}
-	use, err := restarted.AcquireBackendWorkspace(t.Context(), id, corrected.OperationID, "session_example")
+	use, err := restarted.managedWorkspace().Acquire(t.Context(), id, corrected.OperationID, "session_example")
 	if err != nil || use.State != "ready" {
 		t.Fatal(use, err)
 	}
-	if _, err = restarted.CleanupBackendWorkspace(t.Context(), id, corrected.OperationID, false, false); err == nil {
+	if _, err = restarted.managedWorkspace().Cleanup(t.Context(), id, corrected.OperationID, false, false); err == nil {
 		t.Fatal("cleanup ignored use")
 	}
-	if _, err = restarted.ReleaseBackendWorkspace(t.Context(), id, corrected.OperationID, "session_example"); err != nil {
+	if _, err = restarted.managedWorkspace().Release(t.Context(), id, corrected.OperationID, "session_example"); err != nil {
 		t.Fatal(err)
 	}
-	removed, err := restarted.CleanupBackendWorkspace(t.Context(), id, corrected.OperationID, false, false)
+	removed, err := restarted.managedWorkspace().Cleanup(t.Context(), id, corrected.OperationID, false, false)
 	if err != nil || removed.State != "removed" || !removed.Cleanup.Removed {
 		t.Fatal(removed, err)
 	}
-	late, err := restarted.PrepareBackendWorkspace(t.Context(), id, corrected.OperationID)
+	late, err := restarted.managedWorkspace().Prepare(t.Context(), id, corrected.OperationID)
 	if err != nil || late.State != "removed" || created != 2 {
 		t.Fatal("removed operation revived", late, err)
 	}
@@ -379,7 +325,7 @@ func TestBackendWorkspaceManagerRecoveryAndLegacyCompatibility(t *testing.T) {
 			current := created.Todo.ID
 			in := next
 			in.OperationID = "op_late_" + action
-			if err := restarted.ensureBackendWorkspacePlan(t.Context(), current, in); err != nil {
+			if err := restarted.managedWorkspace().EnsurePlan(t.Context(), current, in.intent()); err != nil {
 				t.Fatal(err)
 			}
 			physical = nil
@@ -389,7 +335,7 @@ func TestBackendWorkspaceManagerRecoveryAndLegacyCompatibility(t *testing.T) {
 					if done.Code != 200 {
 						t.Fatal(done.Code, done.Body)
 					}
-				} else if _, err := restarted.CancelBackendWorkspace(t.Context(), current, in.OperationID); err != nil {
+				} else if _, err := restarted.managedWorkspace().Cancel(t.Context(), current, in.OperationID); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -397,11 +343,7 @@ func TestBackendWorkspaceManagerRecoveryAndLegacyCompatibility(t *testing.T) {
 			if err := restarted.admitBackendTask(t.Context(), &task); err == nil || task.backendRequest != nil || dispatched != 1 {
 				t.Fatal("late preparation authorized launch", task, err)
 			}
-			stored, _, err := restarted.backendWorkspace(t.Context(), current, in.OperationID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			r, err := stored.TaskWorkspace(t.Context(), current, in.OperationID)
+			r, err := restarted.managedWorkspace().TaskWorkspace(t.Context(), current, in.OperationID)
 			if err != nil || r.State != "cancelled" {
 				t.Fatal("late ready changed task intent", r, err)
 			}
@@ -417,10 +359,10 @@ func TestBackendWorkspaceManagerRecoveryAndLegacyCompatibility(t *testing.T) {
 		in := next
 		in.OperationID = "op_manual"
 		in.Layout = "container"
-		if err := restarted.ensureBackendWorkspacePlan(t.Context(), id, in); err != nil {
+		if err := restarted.managedWorkspace().EnsurePlan(t.Context(), id, in.intent()); err != nil {
 			t.Fatal(err)
 		}
-		naming, err := restarted.store().(workspaceNamingStore).WorkspaceNamingPlanForSave(t.Context(), id, in.OperationID)
+		naming, err := restarted.store().(managedworkspace.PlanStore).WorkspaceNamingPlanForSave(t.Context(), id, in.OperationID)
 		if err != nil || naming == nil || len(naming.Repositories) != 1 {
 			t.Fatalf("missing container repository: %v, %v", naming, err)
 		}
@@ -494,5 +436,61 @@ func TestBackendWorkspaceManagerRecoveryAndLegacyCompatibility(t *testing.T) {
 	output, err := restarted.toolTodoWorkspace(t.Context(), "box", "self", json.RawMessage(fmt.Sprintf(`{"id":%q,"action":"inspect"}`, id)))
 	if err != nil || !strings.Contains(output, "workspace") {
 		t.Fatal(output, err)
+	}
+}
+
+func TestTodoWorkspaceRequiresOperationIDForCancelAndCleanup(t *testing.T) {
+	ctx := t.Context()
+	st := newContainerWorkspaceMemStore()
+	h := newWorkspaceTestHarness(t, st)
+	h.f.setLocale("en")
+	for _, method := range []string{"inspect", "cancel", "cleanup"} {
+		h.f.answerNode(taskworkspace.MethodPrefix+method, func(string, json.RawMessage) (any, error) {
+			t.Errorf("missing operation ID called node %s", method)
+			return nil, errors.New("unexpected node call")
+		})
+	}
+	todo, err := h.s.createTodo(ctx, "Review workspace input", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const op = "op_explicit"
+	for _, withHead := range []bool{false, true} {
+		if withHead {
+			source := workspacenaming.Source{Manager: h.s.managerIdentity(), TodoID: todo.ID, Title: todo.Title,
+				MachineID: "box", PlannedAt: time.Now(), Layout: repositorywire.LayoutContainer, Rules: workspacenaming.Defaults()}
+			source.Repositories, err = repositorywire.Snapshot(source.Manager, source.TodoID, 0, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			preview := workspacenaming.Resolve(source, workspacenaming.NodeContext{Home: "/home/example"})
+			if preview.Plan == nil {
+				t.Fatal(preview.Diagnostics)
+			}
+			if _, err := st.SaveWorkspaceNamingPlan(ctx, todo.ID, op, 0, *preview.Plan); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.BeginTaskWorkspace(ctx, todo.ID, op, h.s.managerIdentity()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, action := range []string{"cancel", "cleanup"} {
+			args := json.RawMessage(fmt.Sprintf(`{"id":%q,"action":%q}`, todo.ID, action))
+			result, err := h.s.toolTodoWorkspace(ctx, "box", "", args)
+			problem, ok := errors.AsType[*taskworkspace.Problem](err)
+			if result != "" || !ok || problem.Code != "invalid_input" || !strings.Contains(err.Error(), "Supply operation_id") {
+				t.Fatalf("%s with head=%v got %q, %v", action, withHead, result, err)
+			}
+			if withHead && (problem.OperationID != op || !strings.Contains(err.Error(), op)) {
+				t.Fatalf("%s omitted the current operation ID: %v", action, err)
+			}
+			if !withHead && !strings.Contains(err.Error(), "no current workspace operation") {
+				t.Fatalf("%s omitted the missing workspace explanation: %v", action, err)
+			}
+		}
+	}
+	head, err := st.TaskWorkspace(ctx, todo.ID, "")
+	if err != nil || head == nil || head.State != "preparing" || head.Revision != 1 {
+		t.Fatalf("missing operation ID changed the head: %+v, %v", head, err)
 	}
 }

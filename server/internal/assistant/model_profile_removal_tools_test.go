@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_models
+
 package assistant
 
 import (
@@ -7,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -16,11 +19,11 @@ func setUpProfileRemovalTools(t *testing.T, s *Service, f *fakeHub, st *downStor
 	f.hello.Locale = "en"
 	f.mu.Unlock()
 	storeProfiles(t, st,
-		ModelProfile{ID: "other", Name: "Other"},
-		ModelProfile{ID: "daily", Name: "Daily",
+		models.ModelProfile{ID: "other", Name: "Other"},
+		models.ModelProfile{ID: "daily", Name: "Daily",
 			Purposes:  map[string]ModelBinding{"agent.new": {Provider: "launcher.gw", Model: "profile-agent"}},
-			Launchers: map[string]LauncherModels{"gw": {Model: profileValue("profile-main")}}})
-	if _, err := s.applyModelProfile(context.Background(), "daily", ProfileActor{Kind: "hub"}); err != nil {
+			Launchers: map[string]models.LauncherModels{"gw": {Model: models.ProfileValue("profile-main")}}})
+	if _, err := s.models().ApplyModelProfile(context.Background(), "daily", models.ProfileActor{Kind: "hub"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -56,7 +59,7 @@ func TestModelProfileRemovalMCPPhoneApproval(t *testing.T) {
 				t.Fatal("declining confirmation changed settings")
 			}
 			approved := runManagedProfileTool(t, s, tc.tool, args, true, checkCard, nil)
-			var v ModelProfilesView
+			var v models.ModelProfilesView
 			if text := managedToolText(t, approved); json.Unmarshal([]byte(text), &v) != nil ||
 				v.Active != "" || len(v.Profiles) != tc.profiles || len(v.Rollbacks) != tc.rollbacks ||
 				len(v.Events) != 2 || v.Events[0].Action != tc.action || v.Events[0].By.Kind != "assistant" {
@@ -64,7 +67,7 @@ func TestModelProfileRemovalMCPPhoneApproval(t *testing.T) {
 			}
 			after := managedBusinessSnapshot(t, s, st)
 			for key, value := range before {
-				if key != modelProfilesKey && key != modelProfileStateKey && after[key] != value {
+				if key != models.ModelProfilesKey && key != models.ModelProfileStateKey && after[key] != value {
 					t.Fatalf("approved profile removal changed live setting %q", key)
 				}
 			}
@@ -113,7 +116,7 @@ func TestModelProfileRemovalMCPRejectsStaleApproval(t *testing.T) {
 	setUpProfileRemovalTools(t, s, f, st)
 	items := []map[string]any{ownerBuiltinInput("model_profile_clear", map[string]any{})}
 	batch, _, _ := prepareOwnerBuiltins(t, s, book, items, true)
-	if _, err := s.saveModelProfile(context.Background(), nil, "later", ProfileActor{Kind: "hub"}, func(p *ModelProfile, _ bool) error {
+	if _, err := s.models().SaveModelProfile(context.Background(), nil, "later", models.ProfileActor{Kind: "hub"}, func(p *models.ModelProfile, _ bool) error {
 		p.Name = "Saved after the card"
 		return nil
 	}); err != nil {
@@ -132,7 +135,7 @@ func TestModelProfileDeactivateMCPChecksActiveID(t *testing.T) {
 	s, f, st, book := ownerBuiltinService(t)
 	setUpProfileRemovalTools(t, s, f, st)
 	ctx := context.Background()
-	if _, err := s.saveModelProfile(ctx, nil, "other", ProfileActor{Kind: "hub"}, func(p *ModelProfile, _ bool) error {
+	if _, err := s.models().SaveModelProfile(ctx, nil, "other", models.ProfileActor{Kind: "hub"}, func(p *models.ModelProfile, _ bool) error {
 		p.Name = "Daily"
 		return nil
 	}); err != nil {
@@ -140,7 +143,7 @@ func TestModelProfileDeactivateMCPChecksActiveID(t *testing.T) {
 	}
 	items := []map[string]any{ownerBuiltinInput("model_profile_deactivate", map[string]any{})}
 	batch, _, _ := prepareOwnerBuiltins(t, s, book, items, true)
-	if _, err := s.applyModelProfile(ctx, "other", ProfileActor{Kind: "hub"}); err != nil {
+	if _, err := s.models().ApplyModelProfile(ctx, "other", models.ProfileActor{Kind: "hub"}); err != nil {
 		t.Fatal(err)
 	}
 	before := managedBusinessSnapshot(t, s, st)

@@ -4,10 +4,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Session } from "../../../lib/types";
 const fake = vi.hoisted(() => ({ session: undefined as Session | undefined, online: true, post: vi.fn(async () => ({})), copy: vi.fn(), notify: vi.fn(), close: vi.fn(), closeAgent: undefined as undefined | { onSelect: () => void; disabled?: boolean } }));
+// since #29559 PaneActions loads ui-placements-client, which subscribes to these when it loads; no test sends one
 vi.mock("../../../lib/store", () => ({
   getSession: (_mid: string, sid: string) => sid === "s1" ? fake.session : undefined,
   useStore: (read: (s: unknown) => unknown) => read({ machines: [{ id: "m1", online: fake.online }], sessions: { m1: fake.session ? [fake.session] : [] } }),
   refresh: vi.fn(async () => {}),
+  onUIPlacementMessage: () => () => {},
+  onHubEvent: () => () => {},
+  onAppSocket: () => () => {},
 }));
 vi.mock("../../../lib/node-actions", async (original) => ({
   ...await original<typeof import("../../../lib/node-actions")>(),

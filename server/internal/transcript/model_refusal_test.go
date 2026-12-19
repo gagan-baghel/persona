@@ -201,3 +201,43 @@ func TestObserveModelFallbackMatchesFullParse(t *testing.T) {
 		}
 	}
 }
+
+// A refusal fallback is answered only by a real reply from its fallback model after the record (#24015); a newer
+// refusal record starts unanswered again, and the marker-only scan agrees with the full parser.
+func TestModelRefusalFallbackAnswered(t *testing.T) {
+	const prompt = `{"type":"user","message":{"role":"user","content":"Another sample"}}`
+	const synthetic = `{"type":"assistant","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"Interrupted"}]}}`
+	const fallbackReply = `{"type":"assistant","message":{"role":"assistant","model":"fallback-model","content":[{"type":"text","text":"An answer"}]}}`
+	const turnEnd = `{"type":"system","subtype":"turn_duration","durationMs":1000}`
+	answered := func(m *Meta) bool { return m.ModelFallback != nil && m.ModelFallback.FallbackAnswered }
+
+	var full, observed Meta
+	step := func(n int, line string, want bool) {
+		t.Helper()
+		ParseLine(n, []byte(line), &full)
+		observed.ObserveModelFallback([]byte(line))
+		if answered(&full) != want {
+			t.Fatalf("line %d: answered = %v, want %v (%+v)", n, answered(&full), want, full.ModelFallback)
+		}
+		if string(marshal(t, observed.ModelFallback)) != string(marshal(t, full.ModelFallback)) {
+			t.Fatalf("line %d: observed %+v, full %+v", n, observed.ModelFallback, full.ModelFallback)
+		}
+	}
+	step(1, refusalFallbackLine, false)
+	step(2, synthetic, false) // Claude Code's own line is no reply from the fallback model
+	step(3, fallbackReply, true)
+	step(4, turnEnd, true)
+	step(5, prompt, true) // a session-scoped fallback outlasts the turn, and so does the evidence
+	step(6, fallbackReply, true)
+	step(7, refusalFallbackLine, false) // a newer refusal is pending again
+	step(8, fallbackReply, true)
+
+	// The answered value is a copy: a reader holding the unanswered one never sees it change.
+	var m Meta
+	ParseLine(1, []byte(refusalFallbackLine), &m)
+	before := m.ModelFallback
+	ParseLine(2, []byte(fallbackReply), &m)
+	if before.FallbackAnswered || !m.ModelFallback.FallbackAnswered {
+		t.Fatalf("answered changed the held value in place: before %+v, now %+v", before, m.ModelFallback)
+	}
+}

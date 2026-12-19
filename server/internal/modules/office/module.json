@@ -4,5 +4,8 @@
   "api": 1,
   "origin": "builtin",
   "title": "Office files",
+  "categories": ["skills_tools"],
+  "tier": "featured",
+  "hot_reload": false,
   "feature": "module.office"
 }

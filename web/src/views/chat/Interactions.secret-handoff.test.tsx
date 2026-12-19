@@ -6,7 +6,7 @@
 // refused before a request. A no goes from anywhere. The hub is faked (apiOp).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
@@ -17,7 +17,7 @@ vi.mock("../../lib/ops", () => ({
     return {};
   }),
 }));
-import { InteractionCard } from "./Interactions";
+import { InteractionCard, preloadInteractionCards } from "./Interactions";
 import { setToken } from "../../lib/api";
 import { answerCard } from "../../lib/card-answer";
 import { NOTE_MESSAGE, planClick } from "../../lib/notification-answer";
@@ -26,6 +26,8 @@ import { getState } from "../../lib/store";
 import type { Interaction, Session } from "../../lib/types";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+// The hand-off card loads with the first such permission (SecretCards.tsx): in before the cards are drawn.
+beforeAll(() => preloadInteractionCards());
 
 let host: HTMLDivElement;
 let root: Root;
@@ -77,6 +79,57 @@ describe("the hand-off card", () => {
     expect(host.querySelector("[data-handoff-prompt]")?.textContent).toBe("Fix the release CI");
     expect(text).not.toContain("op://");
     expect(host.querySelectorAll("[data-handoff-variable]")).toHaveLength(2);
+  });
+
+  it("names a browser fill's website, and no directory or script (#20352)", async () => {
+    await render(card({
+      id: "ix_fill",
+      tool_input: {
+        variables: [{ name: "password", provider: "onepassword", provider_name: "1Password", title: "Example Login › password" }],
+        agent: "浏览器", machine_name: "MacBook", cwd: "https://login.example.com", prompt: "await page.fill(\"@3\", {secret: …});", site: "login.example.com",
+      },
+    }));
+    const text = host.textContent ?? "";
+    expect(text).toContain("把密码填进网站？");
+    expect(text).toContain("MacBook 上的浏览器要把这些填进 login.example.com：");
+    expect(text).toContain("1Password › Example Login › password");
+    expect(host.querySelector("[data-handoff-cwd]")).toBeNull();
+    expect(host.querySelector("[data-handoff-prompt]")).toBeNull();
+    expect(host.querySelector("[data-handoff-launcher]")).toBeNull();
+  });
+
+  it("names an app's fill and its bundle id, not an Agent (#20352)", async () => {
+    await render(card({
+      id: "ix_fill_app",
+      tool_input: {
+        variables: [{ name: "password", provider: "onepassword", provider_name: "1Password", title: "Example Login › password" }],
+        agent: "Example Sign In", machine_name: "MacBook", app: "Example Sign In", app_id: "com.example.signin",
+      },
+    }));
+    const text = host.textContent ?? "";
+    expect(text).toContain("把密码填进 App？");
+    expect(text).toContain("MacBook 要把这些填进 App「Example Sign In」：");
+    expect(host.querySelector("[data-handoff-app-id]")?.textContent).toBe("com.example.signin");
+    expect(text).not.toContain("提供给 Agent");
+    expect(host.querySelector("[data-handoff-launcher]")).toBeNull();
+    expect(host.querySelector("[data-handoff-cwd]")).toBeNull();
+  });
+
+  it("says what an Agent starts through, as it is (#20563)", async () => {
+    for (const [kind, launcher, want] of [
+      ["script", "~/.local/bin/claude-work", "启动：~/.local/bin/claude-work"],
+      ["function", "ca", "启动：shell 函数 ca"],
+      ["alias", "cb", "启动：shell 别名 cb"],
+      ["shell", "cc", "启动：shell 里的 cc"],
+      ["provider", "gateway", "启动：gateway"],
+      ["claude", "claude", "启动：claude"],
+    ]) {
+      await render(card({ id: `ix_${kind}`, tool_input: { ...card().tool_input, launcher, launcher_kind: kind } }));
+      expect(host.querySelector("[data-handoff-launcher]")?.textContent).toBe(want);
+      expect(host.querySelector("[data-handoff-cwd]")?.textContent).toBe("/code/app");
+    }
+    await render(card({ id: "ix_unknown", tool_input: { ...card().tool_input, launcher: "x", launcher_kind: "rocket" } }));
+    expect(host.querySelector("[data-handoff-launcher]")).toBeNull();
   });
 
   it("approves only from its buttons, with the card's feature on that request", async () => {

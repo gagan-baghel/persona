@@ -1,0 +1,163 @@
+<resources>
+    <!-- Settings › Skills: Context Budget, Tool Surface, Capability Pinning & Managed MCP (#28440) -->
+    <string name="assistant_cap_budget_title">Always-Loaded Context Budget</string>
+    <string name="assistant_cap_budget_pct">%1$d%%</string>
+    <string name="assistant_cap_budget_caption">Recommended always-loaded schema budget</string>
+    <string name="assistant_cap_budget_weighted">Weighted startup bytes</string>
+    <string name="assistant_cap_budget_over">Above recommended budget — consider loading rarely used tools on demand.</string>
+    <string name="assistant_cap_totals_calls">%1$d calls (%2$d direct · %3$d on demand)</string>
+    <string name="assistant_cap_budget_projection_title">Runtime Budgets</string>
+    <string name="assistant_cap_budget_live">Budget declared by the active client.</string>
+    <string name="assistant_cap_budget_reference">Reference budgets for new connections.</string>
+    <string name="assistant_cap_budget_client_antigravity">Antigravity</string>
+    <string name="assistant_cap_budget_client_claude_code">Claude Code</string>
+    <string name="assistant_cap_budget_client_codex">Codex</string>
+    <string name="assistant_cap_budget_client_unknown">Other runtime</string>
+    <string name="assistant_cap_budget_profile">%1$s · %2$s at startup · %3$s startup limit · %4$s search limit</string>
+    <string name="assistant_cap_budget_projected_spare">Projected space for discovery: %1$s available</string>
+    <string name="assistant_cap_budget_last_advertised">Last advertised: %1$s used · %2$s remaining · %3$d promoted</string>
+
+    <string name="assistant_cap_aggregate_badge">Cross-scene</string>
+    <string name="assistant_cap_aggregate_title">Across every scene</string>
+    <string name="assistant_cap_aggregate_caption">Read-only totals from all conversations</string>
+    <string name="assistant_cap_aggregate_stats">%1$d calls · %2$d direct · %3$d on demand · %4$s errors · %5$s avg</string>
+    <string name="assistant_cap_aggregate_hint">This overview is read-only. Choose a specific scene to view its budget and change loading or visibility.</string>
+    <string name="assistant_cap_aggregate_edit_main">Edit Main chat</string>
+
+    <string name="assistant_cap_surface_title">Compact Assistant tools</string>
+    <string name="assistant_cap_surface_hint">Load common tools first and discover advanced tools when needed.</string>
+    <string name="assistant_cap_surface_scope_main">Applies to the main chat.</string>
+    <string name="assistant_cap_surface_scope_directions">Applies to the main chat and direction chats.</string>
+    <string name="assistant_cap_surface_active">%1$s is active.</string>
+    <string name="assistant_cap_surface_compact">Compact tool loading</string>
+    <string name="assistant_cap_surface_legacy">Standard tool loading</string>
+    <string name="assistant_cap_surface_paused">Loading all tools is on, so compact loading is paused.</string>
+    <string name="assistant_cap_surface_file">Managed by the server configuration file.</string>
+    <string name="assistant_cap_surface_confirm_title">Change Assistant tool loading?</string>
+    <string name="assistant_cap_surface_confirm_action">Change</string>
+    <string name="assistant_cap_surface_confirm_compact">Start with common tools and discover advanced tools as needed.</string>
+    <string name="assistant_cap_surface_confirm_legacy">Restore standard tool loading.</string>
+    <string name="assistant_cap_surface_conflict">The setting changed elsewhere. Refreshed to the latest server value.</string>
+    <string name="assistant_cap_surface_save_failed">Could not change tool loading. Try again.</string>
+
+    <string name="assistant_cap_window_7d">7 days</string>
+    <string name="assistant_cap_window_30d">30 days</string>
+    <string name="assistant_cap_scene_main">Main chat</string>
+    <string name="assistant_cap_scene_leader">Leader</string>
+    <string name="assistant_cap_scene_ordinary">Ordinary chat</string>
+    <string name="assistant_cap_scene_space">Space</string>
+    <string name="assistant_cap_scene_all">All scenes</string>
+
+    <string name="assistant_cap_reset_defaults">Reset defaults</string>
+    <string name="assistant_cap_reset_defaults_count">Reset defaults (%1$d)</string>
+    <string name="assistant_cap_reset_title">Reset all pinned overrides?</string>
+    <string name="assistant_cap_reset_text">This clears every manual always-load and on-demand override across scenes and restores default loading.</string>
+    <string name="assistant_cap_reset_confirm">Reset all</string>
+    <string name="assistant_cap_reset_done">Restored default loading policy.</string>
+
+    <string name="assistant_cap_tab_tools">Persona Tools</string>
+    <string name="assistant_cap_tab_mcp">External MCP</string>
+    <string name="assistant_cap_tools_search_placeholder">Filter tools</string>
+    <string name="assistant_cap_tools_empty">No matching tools in this view.</string>
+    <string name="assistant_cap_tools_unsupported">This Persona server does not support capability usage analytics or pinning yet. Update the server to unlock these controls.</string>
+    <string name="assistant_cap_tools_load_failed">Couldn\'t load capability usage. Try again.</string>
+    <string name="assistant_cap_forbidden">Only full-access devices can manage capabilities.</string>
+
+    <string name="assistant_cap_source_persona">Persona</string>
+    <string name="assistant_cap_source_extension">Extension</string>
+    <string name="assistant_cap_source_phone">Phone</string>
+    <string name="assistant_cap_source_external_mcp">MCP</string>
+    <string name="assistant_cap_source_skill">Skill</string>
+    <string name="assistant_cap_source_cli">CLI</string>
+    <string name="assistant_cap_source_unknown">Other</string>
+
+    <string name="assistant_cap_state_eager">Always loaded</string>
+    <string name="assistant_cap_state_folded">On demand</string>
+    <string name="assistant_cap_state_excluded">Scene excluded</string>
+    <string name="assistant_cap_state_aggregate">Cross-scene</string>
+    <string name="assistant_cap_state_unknown">Other</string>
+
+    <string name="assistant_cap_recommend_pin">Suggest always-loaded</string>
+    <string name="assistant_cap_recommend_fold">Suggest on-demand</string>
+    <string name="assistant_cap_disabled_badge">Disabled</string>
+    <string name="assistant_cap_sensitive_locked_hint">High-sensitivity tool — stays on demand and cannot be pinned.</string>
+    <string name="assistant_cap_metric_calls">%1$d calls (%2$d direct · %3$d on demand)</string>
+    <string name="assistant_cap_metric_rates">Fold %1$s · Error %2$s · %3$s</string>
+    <string name="assistant_cap_metric_calls_short">%1$d calls</string>
+    <string name="assistant_cap_metric_error_rate">Error %1$s</string>
+    <string name="assistant_cap_tool_enabled_label">Enabled for this scene</string>
+    <string name="assistant_cap_pin_default">Default</string>
+    <string name="assistant_cap_pin_pinned">Always</string>
+    <string name="assistant_cap_pin_folded">Fold</string>
+    <string name="assistant_cap_detail_default_policy">Default policy: %1$s</string>
+    <string name="assistant_cap_detail_avg_duration">Avg duration: %1$s</string>
+    <string name="assistant_cap_reason_default">Follows the default for this conversation.</string>
+    <string name="assistant_cap_reason_required">Required when this conversation starts.</string>
+    <string name="assistant_cap_reason_pinned">Your setting keeps this tool always loaded.</string>
+    <string name="assistant_cap_reason_folded">Your setting loads this tool on demand.</string>
+    <string name="assistant_cap_reason_budget">Loaded on demand to stay within the startup budget.</string>
+    <string name="assistant_cap_reason_locked">Restricted by safety policy.</string>
+    <string name="assistant_cap_reason_visibility">Turned off in role visibility settings.</string>
+
+    <string name="assistant_cap_mcp_add">Add MCP Server</string>
+    <string name="assistant_cap_mcp_search_placeholder">Filter MCP servers</string>
+    <string name="assistant_cap_mcp_empty">No managed MCP servers configured yet.</string>
+    <string name="assistant_cap_mcp_unsupported">This Persona server does not support external MCP server management yet. Update the server to unlock these controls.</string>
+    <string name="assistant_cap_mcp_load_failed">Couldn\'t load MCP servers. Try again.</string>
+    <string name="assistant_cap_mcp_extensions_unavailable">Extension MCP catalog is currently unavailable; custom servers remain editable.</string>
+    <string name="assistant_cap_mcp_source_custom">Custom</string>
+    <string name="assistant_cap_mcp_source_extension">Extension</string>
+    <string name="assistant_cap_mcp_source_extension_id">Extension · %1$s</string>
+    <string name="assistant_cap_mcp_transport_stdio">Stdio</string>
+    <string name="assistant_cap_mcp_transport_http">HTTP</string>
+    <string name="assistant_cap_mcp_transport_unknown">Other</string>
+    <string name="assistant_cap_mcp_secrets_saved">Secrets saved</string>
+    <string name="assistant_cap_mcp_extension_readonly_note">Managed by extension; only loading mode can be changed.</string>
+    <string name="assistant_cap_mcp_enabled_label">Enabled</string>
+    <string name="assistant_cap_mcp_edit">Edit</string>
+    <string name="assistant_cap_mcp_delete">Delete</string>
+    <string name="assistant_cap_mcp_delete_title">Delete MCP server “%1$s”?</string>
+    <string name="assistant_cap_mcp_delete_text">This removes the server configuration and its saved secrets from this assistant.</string>
+    <string name="assistant_cap_mcp_delete_confirm">Delete</string>
+
+    <string name="assistant_cap_mcp_dialog_add">Add Custom MCP Server</string>
+    <string name="assistant_cap_mcp_dialog_edit">Edit %1$s</string>
+    <string name="assistant_cap_mcp_create">Create</string>
+    <string name="assistant_cap_mcp_save">Save</string>
+    <string name="assistant_cap_mcp_field_name">Server name</string>
+    <string name="assistant_cap_mcp_name_placeholder">my-mcp-server</string>
+    <string name="assistant_cap_mcp_field_transport">Transport</string>
+    <string name="assistant_cap_mcp_field_command">Command</string>
+    <string name="assistant_cap_mcp_command_placeholder">npx</string>
+    <string name="assistant_cap_mcp_field_args">Arguments (one per line)</string>
+    <string name="assistant_cap_mcp_args_placeholder">-y\n@modelcontextprotocol/server-filesystem</string>
+    <string name="assistant_cap_mcp_args_keep_placeholder">Leave blank to keep existing arguments</string>
+    <string name="assistant_cap_mcp_field_url">Server URL</string>
+    <string name="assistant_cap_mcp_url_placeholder">https://mcp.example.com/sse</string>
+    <string name="assistant_cap_mcp_keep_current">Current: %1$s (leave blank to keep)</string>
+    <string name="assistant_cap_mcp_http_hint">Use an http:// or https:// URL without embedded credentials. HTTP servers do not use stdio commands or environment variables.</string>
+    <string name="assistant_cap_mcp_field_env">Environment variables &amp; secrets</string>
+    <string name="assistant_cap_mcp_env_add">Add variable</string>
+    <string name="assistant_cap_mcp_env_hint">Saved secrets are never shown. Leave blank to keep a saved value, enter a new value to replace it, or mark a key to delete on save.</string>
+    <string name="assistant_cap_mcp_env_leave_blank">Saved — leave blank to keep</string>
+    <string name="assistant_cap_mcp_env_will_delete">Will be deleted on save</string>
+    <string name="assistant_cap_mcp_env_keep">Keep</string>
+    <string name="assistant_cap_mcp_env_key_label">Variable name</string>
+    <string name="assistant_cap_mcp_env_key_placeholder">API_TOKEN</string>
+    <string name="assistant_cap_mcp_env_value_label">Value or secret</string>
+    <string name="assistant_cap_mcp_field_pin">Loading mode</string>
+
+    <string name="assistant_cap_mcp_err_name">Enter a valid server name (letters, digits, dots, hyphens; no __ or reserved Persona names).</string>
+    <string name="assistant_cap_mcp_err_command">Command is required for stdio transport.</string>
+    <string name="assistant_cap_mcp_err_url">Enter a valid http:// or https:// URL without embedded credentials.</string>
+    <string name="assistant_cap_mcp_err_env_key">Invalid environment variable name: %1$s</string>
+    <string name="assistant_cap_mcp_save_failed">Couldn\'t save MCP server. Check the fields and try again.</string>
+
+    <string name="assistant_cap_local_skills_header">Installed Skills</string>
+    <string name="assistant_cap_bytes_b">%1$d B</string>
+    <string name="assistant_cap_bytes_kb">%1$.1f KB</string>
+    <string name="assistant_cap_bytes_mb">%1$.1f MB</string>
+    <string name="assistant_cap_duration_none">—</string>
+    <string name="assistant_cap_duration_ms">%1$d ms</string>
+    <string name="assistant_cap_duration_s">%1$.1f s</string>
+</resources>

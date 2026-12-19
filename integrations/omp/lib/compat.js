@@ -9,7 +9,9 @@ import { join } from 'node:path'
 export function agentDir(env = process.env) {
   const dir = typeof env.PI_CODING_AGENT_DIR === 'string' ? env.PI_CODING_AGENT_DIR.trim() : ''
   if (dir === '~') return homedir()
-  if (dir.startsWith('~/') || dir.startsWith('~\\')) return join(homedir(), dir.slice(2))
+  if (dir.startsWith('~/') || dir.startsWith('~\\')) {
+    return join(homedir(), ...dir.slice(2).split(/[\\/]+/).filter(Boolean))
+  }
   return dir || join(homedir(), '.omp', 'agent')
 }
 

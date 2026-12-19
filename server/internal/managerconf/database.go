@@ -3,6 +3,7 @@ package managerconf
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -13,6 +14,9 @@ import (
 // DatabaseMovedKey is manager.json's record that the built-in manager's data moved into its own database: until it is
 // there, the shared database stays the one in use (a move that did not finish is done again at the next start).
 const DatabaseMovedKey = "moved_to_own_database"
+
+// BuiltinServiceLock is held for the lifetime of the built-in Manager service and its supervised workers.
+func BuiltinServiceLock(home string) string { return filepath.Join(DefaultDir(home), ".service.lock") }
 
 // OwnDatabase is the built-in manager's own database as its manager.json has it.
 type OwnDatabase struct {

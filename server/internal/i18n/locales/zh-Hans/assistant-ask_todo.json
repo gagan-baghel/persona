@@ -10,6 +10,14 @@
   "option_recommended_default": "推荐 · {when} 前没回复就按这个执行",
   "option_recommended_irreversible": "推荐 · 截止 {when}（撤不回，到期不会自动执行）",
   "followup_title": "查看 Persona 未处理的卡片回答",
+  "followup_title_question": "Persona 未处理你的回答：{question}",
   "followup_reviewed": "已查看",
-  "followup_details": "打开对话核对原回答，并告诉 Persona 接下来怎么做。{link}"
+  "followup_chat": "对话：{chat}",
+  "followup_chat_unnamed": "新对话",
+  "followup_question": "原问题：{question}",
+  "followup_answer": "你的回答：{answer}",
+  "followup_reason_no_reply": "原因：重试一次后，对话仍没有回复，也没有执行操作。",
+  "followup_reason_read_only": "原因：重试一次后，对话只查看了信息，既没有执行操作，也没有回复你。",
+  "followup_reason_reply_error": "原因：重试一次后，对话的回复异常中断，未能完成处理。",
+  "followup_details": "请打开对话确认是否还需要处理，并告诉 Persona 接下来怎么做。确认后可点「已查看」关闭此待办。"
 }

@@ -1,0 +1,68 @@
+⏺ I'll fix the section titles and the bar height, rebuild the page and take one screenshot per section.
+
+  Rebuild the page and snap one PNG per section
+  ⎿  $ cd ./site && python3 - <<'EOF'
+     … +35 lines
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ Rebuild the page and snap one PNG per section
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ cd ./site && python3 - <<'EOF'
+ │ import json
+ │ from pathlib import Path
+ │ data = json.loads(Path('sections.json').read_text())
+ │ for s in data:
+ │     s['title'] = s['title'].strip()
+ │     s['slug'] = s['title'].lower().replace(' ', '-')
+ │ Path('sections.json').write_text(json.dumps(data, indent=2) + '\n')
+ │ print(len(data), 'sections')
+ │ EOF
+ │ python3 - <<'EOF'
+ │ import re
+ │ from pathlib import Path
+ │ page = Path('style.css')
+ │ css = page.read_text()
+ │ css = re.sub(r'--bar-height: \d+px', '--bar-height: 44px', css)
+ │ page.write_text(css)
+ │ EOF
+ │ from pathlib import Path
+ │ page = Path('build.py')
+ │ text = page.read_text()
+ │ old = '''    top = f'<div class="bar"><span>9:41</span></div>' '''
+ │ new = '''    top = f'<div class="bar"><span>9:41</span><span></span></div>' '''
+ │ assert text.count(old) == 1
+ │ page.write_text(text.replace(old, new))
+ │ EOF
+ │ python3 build.py && cat > snap.mjs <<'EOF'
+ │ // Example: one PNG per section. Run from the site folder: node snap.mjs <html> <outdir>
+ │ import fs from "node:fs";
+ │ import { chromium } from "playwright-core";
+ │ const [html, out] = process.argv.slice(2);
+ │ const browser = await chromium.launch();
+ │ const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+ │ await page.goto("file://" + html);
+ │ fs.mkdirSync(out, { recursive: true });
+ │ let i = 0;
+ │ for (const s of await page.$$("section")) {
+ │   i += 1;
+ │   await s.screenshot({ path: `${out}/${String(i).padStart(2, "0")}.png` });
+ │ }
+ │ await browser.close();
+ │ console.log("SNAP: " + i + " sections");
+ │ EOF
+ │ mkdir -p ./out && node snap.mjs ./index.html ./out 2>&1 | tail -2
+ │ ls ./out
+ │ echo done
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ │ Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal.
+ │ Read the command, and don't go ahead if you can't tell what it does.
+ ⚠ Claude Code will automatically block this request in 1:58, to avoid holding up an unattended session
+
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+
+ Esc to cancel · Tab to amend · ctrl+x r to report unwanted prompt

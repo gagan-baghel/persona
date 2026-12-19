@@ -1,6 +1,6 @@
 {
   "pick_machine": "请至少选择一台电脑",
-  "summary_none": "仅限 hub",
+  "summary_none": "仅限 Persona 服务器",
   "summary_selected_none": "未选择电脑",
   "summary_all": "所有电脑",
   "summary_push": "每台本地保存",

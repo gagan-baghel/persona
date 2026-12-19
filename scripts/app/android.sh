@@ -370,7 +370,9 @@ MOCK_PY
 import json, os, sys, urllib.parse, urllib.request
 base = sys.argv[1]
 def get(path):
-    with urllib.request.urlopen(base + path, timeout=5) as response:
+    req = urllib.request.Request(base + path, headers={'X-Persona-Client': 'android-shots/1',
+                                                       'X-Persona-Client-Protocol': '2', 'X-Persona-Min-Hub-Protocol': '1'})
+    with urllib.request.urlopen(req, timeout=5) as response:
         return json.load(response)
 sessions = get('/api/v1/sessions')
 if isinstance(sessions, dict): sessions = sessions['sessions']

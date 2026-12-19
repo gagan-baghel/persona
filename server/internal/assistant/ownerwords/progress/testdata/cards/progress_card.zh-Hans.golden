@@ -1,0 +1,277 @@
+{
+  "title": "各件事的进展",
+  "sections": [
+    {
+      "key": "status",
+      "items": [
+        {
+          "type": "text",
+          "text": "正在读 2 件任务…",
+          "style": "caption"
+        }
+      ]
+    },
+    {
+      "key": "decide",
+      "title": "等你拍板",
+      "items": [
+        {
+          "type": "row",
+          "title": "Merge the login fix (PR #1234) now?",
+          "subtitle": "选项：Merge now / Wait for review",
+          "action": {
+            "id": "a1",
+            "open": "persona://session/mac-hub/progress-1"
+          }
+        }
+      ],
+      "icon": "bell",
+      "icon_color": "blue"
+    },
+    {
+      "key": "unanswered",
+      "title": "你的话还没人回",
+      "items": [
+        {
+          "type": "row",
+          "title": "“and add a test for the redirect”",
+          "subtitle": "Fix the login redirect · No test added yet; the Agent did not take it up.",
+          "action": {
+            "id": "a2",
+            "open": "persona://session/mac-1/agent-1"
+          }
+        }
+      ],
+      "icon": "chat",
+      "icon_color": "orange"
+    },
+    {
+      "key": "done_for_review",
+      "title": "做完了，等你看",
+      "items": [
+        {
+          "type": "row",
+          "title": "Write the API docs",
+          "subtitle": "Done; waits for you to read docs/api/export.md.",
+          "action": {
+            "id": "a3",
+            "open": "persona://task/todo_docs"
+          }
+        }
+      ],
+      "icon": "check",
+      "icon_color": "green"
+    },
+    {
+      "key": "working",
+      "title": "进行中",
+      "items": [
+        {
+          "type": "row",
+          "title": "Make CI green again",
+          "subtitle": "quarantine TestExportRetry or rewrite it",
+          "badge": {
+            "text": "卡住了",
+            "tone": "caution"
+          },
+          "action": {
+            "id": "a4",
+            "open": "persona://task/todo_ci"
+          }
+        }
+      ],
+      "icon": "clock",
+      "icon_color": "gray"
+    },
+    {
+      "key": "confirm",
+      "title": "新任务和不确定的归类",
+      "items": [
+        {
+          "type": "button",
+          "title": "让 Persona 整理这 3 条",
+          "action": {
+            "id": "sort",
+            "reply": "帮我整理待归类的 3 条"
+          }
+        },
+        {
+          "type": "row",
+          "title": "Write the release notes for 2.3",
+          "badge": {
+            "text": "新任务",
+            "color": "purple"
+          },
+          "action": {
+            "id": "a5",
+            "open": "persona://task/todo_notes"
+          }
+        },
+        {
+          "type": "row",
+          "title": "Book a dentist appointment",
+          "subtitle": "来自你的 2 句话；你点了才会建成任务",
+          "badge": {
+            "text": "建议新建",
+            "color": "purple"
+          },
+          "action": {
+            "id": "a6",
+            "open": "persona://session/mac-hub/main-1"
+          }
+        },
+        {
+          "type": "row",
+          "title": "“the logout too?”",
+          "subtitle": "不确定这句属于哪件任务",
+          "action": {
+            "id": "a7",
+            "open": "persona://session/mac-hub/main-1"
+          }
+        },
+        {
+          "type": "button",
+          "title": "查看并确认",
+          "action": {
+            "id": "a8",
+            "push": {
+              "page": "confirm",
+              "title": "确认"
+            }
+          }
+        }
+      ],
+      "icon": "tag",
+      "icon_color": "purple"
+    }
+  ],
+  "fallback": "各件事的进展\n正在读 2 件任务…\n等你拍板: 1\n你的话还没人回: 1\n做完了，等你看: 1\n进行中: 1\n新任务和不确定的归类: 3",
+  "pages": {
+    "confirm": {
+      "title": "确认",
+      "sections": [
+        {
+          "items": [
+            {
+              "type": "text",
+              "text": "把想要的建议建成任务，保留新任务或者指出哪些不是任务；把每句不确定的话放到它该去的地方。",
+              "style": "caption"
+            },
+            {
+              "type": "field",
+              "label": "Write the release notes for 2.3",
+              "value": "keep",
+              "name": "task:todo_notes",
+              "kind": "choice",
+              "choices": [
+                {
+                  "value": "keep",
+                  "title": "保留"
+                },
+                {
+                  "value": "not_task",
+                  "title": "不是任务"
+                }
+              ]
+            },
+            {
+              "type": "field",
+              "label": "Book a dentist appointment",
+              "value": "skip",
+              "name": "suggest:5",
+              "kind": "choice",
+              "choices": [
+                {
+                  "value": "skip",
+                  "title": "先不管"
+                },
+                {
+                  "value": "add",
+                  "title": "建成任务"
+                },
+                {
+                  "value": "not_task",
+                  "title": "不是任务"
+                }
+              ]
+            },
+            {
+              "type": "field",
+              "label": "“the logout too?”",
+              "value": "skip",
+              "name": "line:4",
+              "kind": "choice",
+              "choices": [
+                {
+                  "value": "skip",
+                  "title": "先不管"
+                },
+                {
+                  "value": "not_task",
+                  "title": "不是任务"
+                },
+                {
+                  "value": "new",
+                  "title": "新建一件任务"
+                },
+                {
+                  "value": "task:todo_ci",
+                  "title": "Make CI green again"
+                },
+                {
+                  "value": "task:todo_docs",
+                  "title": "Write the API docs"
+                },
+                {
+                  "value": "task:todo_idle",
+                  "title": "Rename the settings page"
+                },
+                {
+                  "value": "task:todo_login",
+                  "title": "Fix the login redirect"
+                },
+                {
+                  "value": "task:todo_notes",
+                  "title": "Write the release notes for 2.3"
+                }
+              ]
+            },
+            {
+              "type": "button",
+              "title": "应用",
+              "action": {
+                "id": "apply",
+                "submit": true,
+                "reply": "已按我的选择处理。"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "counts": [
+    {
+      "label": "等你拍板",
+      "count": 1,
+      "color": "blue"
+    },
+    {
+      "label": "没人回",
+      "count": 1,
+      "color": "orange"
+    },
+    {
+      "label": "做完了",
+      "count": 1,
+      "color": "green"
+    },
+    {
+      "label": "待归类",
+      "count": 3,
+      "color": "purple"
+    }
+  ],
+  "entry_count": 4,
+  "needs_look": true
+}

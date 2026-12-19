@@ -6,6 +6,7 @@ package kb
 import (
 	"encoding/json"
 	"os"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
@@ -79,11 +80,39 @@ func (e *Engine) dayDetail(id string, meta []byte) ([]byte, []byte) {
 			}
 		}
 	}
+	meta = e.dayAudioMeta(id, meta)
 	raw, err := os.ReadFile(e.Store.path(KindRecording, id, recapFile))
 	if err != nil || !json.Valid(raw) {
 		return meta, nil
 	}
 	return meta, raw
+}
+
+// dayAudioMeta projects the active day-audio staging state onto detail.meta without writing meta.json. The deadline
+// marker remains the authority for whether the window is live; the optional completion fields come from the audio
+// index. Closing or expiring the window makes all three fields disappear.
+func (e *Engine) dayAudioMeta(id string, meta []byte) []byte {
+	staging, err := e.Store.readDayAudioState(recordingwire.ID(id), e.now())
+	if err != nil || staging.Until.IsZero() {
+		return meta
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(meta, &fields) != nil || fields == nil {
+		return meta
+	}
+	complete, _ := json.Marshal(staging.UploadComplete)
+	until, _ := json.Marshal(staging.Until.UTC().Format(time.RFC3339Nano))
+	fields["audio_upload_complete"] = complete
+	fields["audio_until"] = until
+	if staging.UploadComplete && !staging.SealedAt.IsZero() {
+		sealed, _ := json.Marshal(staging.SealedAt.UTC().Format(time.RFC3339Nano))
+		fields["audio_sealed_at"] = sealed
+	}
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return meta
+	}
+	return out
 }
 
 // Re-exported from recordingwire.

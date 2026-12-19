@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_cards_views
+
 package assistant
 
 import (
@@ -18,52 +20,69 @@ import (
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
-// TestAllAssistantPushesTagCardSource guards every non-test push/deliver call site in internal/assistant
-// so no new untagged owner push can quietly slip into card ledger category 0.
+// TestAllAssistantPushesTagCardSource guards every non-test push/deliver call site in internal/assistant and in the
+// models, views, schedule, urgentcall and memorymerge components (internal/assistant/<component>, which push through
+// their Host, #23574, #23800, #23799, #28063; memorymerge's Host has platform.Base's Push, #7891) so no new untagged
+// owner push can quietly slip into card ledger category 0.
 func TestAllAssistantPushesTagCardSource(t *testing.T) {
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatal(err)
-	}
 	fset := token.NewFileSet()
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		f, err := parser.ParseFile(fset, filepath.Join(".", name), nil, 0)
+	for _, dir := range []string{".", "models", "views", "schedule", "urgentcall", "memorymerge"} {
+		entries, err := os.ReadDir(dir)
 		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
+			t.Fatal(err)
 		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
+		for _, entry := range entries {
+			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".go") && !strings.HasSuffix(entry.Name(), "_test.go") {
+				checkPushesTagCardSource(t, fset, filepath.Join(dir, entry.Name()))
 			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			pos := fset.Position(call.Pos())
-			switch sel.Sel.Name {
-			case "push", "pushResult":
-				// Service.push(ctx, n) / pushResult(ctx, n) always take 2 arguments (excluding
-				// Service.push itself in service.go and unrelated 1-arg helpers like r.push(kind)).
-				if name == "service.go" || len(call.Args) != 2 {
-					return true
-				}
-				if !isWithCardExpr(call.Args[0]) {
-					t.Errorf("%s:%d: %s call must tag its ledger source with withCard(ctx, ...)", name, pos.Line, sel.Sel.Name)
-				}
-			case "deliver":
-				// Service.deliver is allowed only for NotifyDone (which deliverCard maps to agent_done).
-				if len(call.Args) == 0 || !isNotifyDoneExpr(call.Args[0]) {
-					t.Errorf("%s:%d: deliver call must use deliverCard(source, ...) unless Notification.Kind is assistantwire.NotifyDone", name, pos.Line)
-				}
-			}
-			return true
-		})
+		}
 	}
+}
+
+// checkPushesTagCardSource is TestAllAssistantPushesTagCardSource on one file.
+func checkPushesTagCardSource(t *testing.T, fset *token.FileSet, name string) {
+	t.Helper()
+	f, err := parser.ParseFile(fset, name, nil, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", name, err)
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		pos := fset.Position(call.Pos())
+		switch sel.Sel.Name {
+		case "push", "pushResult", "Push":
+			// Service.push(ctx, n) / pushResult(ctx, n) and a component's c.host.Push(ctx, n) always take 2
+			// arguments (excluding Service.push itself in service.go, the platform.Base forwarder Push in
+			// platform_host.go that hands on its caller's ctx, unrelated 1-arg helpers like r.push(kind), and a
+			// Push that is no Host's, heap.Push).
+			if name == "service.go" || name == "platform_host.go" || len(call.Args) != 2 ||
+				sel.Sel.Name == "Push" && !isHostExpr(sel.X) {
+				return true
+			}
+			if !isWithCardExpr(call.Args[0]) {
+				t.Errorf("%s:%d: %s call must tag its ledger source with withCard(ctx, ...)", name, pos.Line, sel.Sel.Name)
+			}
+		case "deliver":
+			// Service.deliver is allowed only for NotifyDone (which deliverCard maps to agent_done).
+			if len(call.Args) == 0 || !isNotifyDoneExpr(call.Args[0]) {
+				t.Errorf("%s:%d: deliver call must use deliverCard(source, ...) unless Notification.Kind is assistantwire.NotifyDone", name, pos.Line)
+			}
+		}
+		return true
+	})
+}
+
+// isHostExpr says whether expr is a component's Host: c.host.
+func isHostExpr(expr ast.Expr) bool {
+	sel, ok := expr.(*ast.SelectorExpr)
+	return ok && sel.Sel.Name == "host"
 }
 
 func isWithCardExpr(expr ast.Expr) bool {
@@ -97,15 +116,9 @@ func isNotifyDoneExpr(expr ast.Expr) bool {
 	return false
 }
 
-func todayLedgerTally(t *testing.T, s *Service) cardTally {
-	t.Helper()
-	ctx := context.Background()
-	return tallyCards(s.cardsOn(ctx, time.Now().In(s.location(ctx)).Format(time.DateOnly)))
-}
-
 // TestUntaggedFixesSideHandoverAndHealthTell proves the two previously untagged push sites
 // produce zero category-0 ledger entries: sideHandoverNotice no longer pushes to the owner
-// (feed notice + internal relay only), and healthTellRound tags its failure as category 6.
+// (feed notice + internal relay only), and Tell Health's round tags its failure as category 6 (healthtell_wire.go).
 func TestUntaggedFixesSideHandoverAndHealthTell(t *testing.T) {
 	t.Run("side_handover_no_owner_push", func(t *testing.T) {
 		s, f := newQuietService(t)
@@ -130,17 +143,17 @@ func TestUntaggedFixesSideHandoverAndHealthTell(t *testing.T) {
 	t.Run("health_tell_failure_counts_as_in_person", func(t *testing.T) {
 		s, f, st := healthTellService(t)
 		_ = tellHealth(t, s, "failure-ledger", "private note")
-		st.rows[0].CreatedAt = time.Now().Add(-25 * time.Hour)
-		s.healthTellRound(t.Context(), st)
+		st.Rows[0].CreatedAt = time.Now().Add(-25 * time.Hour)
+		s.healthTell().TellRound(t.Context(), st)
 		if len(f.pushed()) != 1 {
 			t.Fatalf("expected 1 health failure push, got %d", len(f.pushed()))
 		}
 		tally := todayLedgerTally(t, s)
 		if tally.ByKind[cardCatNone] != 0 {
-			t.Fatalf("healthTellRound recorded category-0 bugs: %+v", tally.Bugs)
+			t.Fatalf("TellRound recorded category-0 bugs: %+v", tally.Bugs)
 		}
 		if tally.ByKind[cardCatInPerson] != 1 || tally.BySource[cardCatInPerson][cardHealthTellFailed] != 1 {
-			t.Fatalf("healthTellRound ledger = %+v, want 1 health_tell_failed in category 6", tally)
+			t.Fatalf("TellRound ledger = %+v, want 1 health_tell_failed in category 6", tally)
 		}
 	})
 }
@@ -150,7 +163,9 @@ func TestUntaggedFixesSideHandoverAndHealthTell(t *testing.T) {
 // settings skip pushing, and the card ledger records 0 "none of the six" entries.
 func TestPersonaSettingsDecisionClassesAndZeroBugs(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
-	ctx := context.Background()
+	e.f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Update setting"})
+	ctx := t.Context()
+	setSettings(t, e.s, func(v *Settings) { v.Main = "other" })
 
 	cases := []struct {
 		key      string
@@ -158,10 +173,10 @@ func TestPersonaSettingsDecisionClassesAndZeroBugs(t *testing.T) {
 		wantSrc  string
 		wantKind int
 	}{
-		{"assistant.delivery_gate", "live", cardSettingsDirection, cardCatDirection},
+		{"assistant.review_sample_percent", 99, cardSettingsDirection, cardCatDirection},
 		{"assistant.notes", "Prefer concise answers.", cardSettingsOwnerKnows, cardCatOwnerKnows},
 		{"assistant.outbound_identity", "user", cardSettingsOutward, cardCatOutward},
-		{"assistant.machine_fallback_minutes", 30, cardSettingsMoney, cardCatMoney},
+		{"assistant.meeting_transcription_default", "hub", cardSettingsMoney, cardCatMoney},
 		{"assistant.recording_audio_days", 7, cardSettingsIrreversible, cardCatIrreversible},
 	}
 
@@ -227,7 +242,7 @@ func TestPersonaSettingsDecisionClassesAndZeroBugs(t *testing.T) {
 		t.Fatalf("standing message grant class = %q, want %q", standingClass, proto.DecisionOutward)
 	}
 
-	// Already-authorized reversible setting with AutoApproveReversibleSettings on sends zero pushes.
+	e.s.originSet(ctx, "server", "conv1", OriginUser, "", "")
 	beforePushes := len(e.f.pushed())
 	e.f.hello.Assistant.AutoApproveReversibleSettings = true
 	revArgs, _ := json.Marshal(map[string]any{"action": "set", "key": "assistant.main_background_folded", "value": true})
@@ -255,19 +270,27 @@ func TestPersonaSettingsDecisionClassesAndZeroBugs(t *testing.T) {
 // 3. An expired owner ask_user retains its owner decision source on overdue deadline reminders (0 category-0).
 func TestAskUserPrivateInternalAndOverdueDeadline(t *testing.T) {
 	t.Run("private_internal_ask_user_rejected_and_suppressed", func(t *testing.T) {
-		e := newRouteEnv(t, nil, true)
-		e.s.justMeSent("server", "conv1")
-		e.s.justMeStarted("server", "conv1", true, false)
-
 		args := json.RawMessage(`{"decision_scope":"internal","questions":[{"question":"Which flag?","options":[{"label":"A"},{"label":"B"}]}]}`)
-		if _, err := e.s.toolAskUser(context.Background(), "server", "conv1", args); err == nil {
-			t.Fatal("private internal ask_user was not rejected by toolAskUser")
-		}
-		if len(e.f.pushed()) != 0 {
-			t.Fatalf("rejected private internal ask_user pushed %d times", len(e.f.pushed()))
-		}
+		// Just me is the recording module's: where the build leaves it out no turn is private, and the tool would
+		// route the question and wait for its answer. The check below on a private card runs in every build.
+		t.Run("tool_rejects_during_just_me", func(t *testing.T) {
+			needsRecordingModule(t)
+			e := newRouteEnv(t, nil, true)
+			e.s.justMeSent("server", "conv1")
+			e.s.justMeStarted("server", "conv1", true, false)
+			if !e.s.justMeNow("server", "conv1") {
+				t.Fatal("fixture did not activate Just me turn")
+			}
+			if _, err := e.s.toolAskUser(context.Background(), "server", "conv1", args); err == nil {
+				t.Fatal("private internal ask_user was not rejected by toolAskUser")
+			}
+			if len(e.f.pushed()) != 0 {
+				t.Fatalf("rejected private internal ask_user pushed %d times", len(e.f.pushed()))
+			}
+		})
 
 		// Defense-in-depth: even if a private internal ask_user reaches announce, handNonOwnerCard closes it without pushing.
+		e := newRouteEnv(t, nil, true)
 		now := time.Now().UTC()
 		ix := proto.Interaction{
 			ID: "ix_private_internal_ask", MachineID: "server", SessionID: "conv1",
@@ -351,11 +374,12 @@ func TestAskEscalateWhyOwnerSplitsLedgerCategories(t *testing.T) {
 				return p != nil && p.route != nil
 			})
 			raw, _ := json.Marshal(map[string]any{
-				"todo_id":   e.todo.ID,
-				"reason":    "Needs owner decision",
-				"recommend": "A",
-				"why_owner": tc.whyOwner,
-				"p0":        true,
+				"todo_id":        e.todo.ID,
+				"reason":         "Needs owner decision",
+				"recommend":      "A",
+				"why_owner":      tc.whyOwner,
+				"p0":             true,
+				"prior_decision": "none", "new_context": "new case",
 			})
 			if _, err := e.s.toolAskEscalate(context.Background(), "lead1", raw); err != nil {
 				t.Fatalf("toolAskEscalate(%s): %v", tc.whyOwner, err)
@@ -377,16 +401,15 @@ func TestAskEscalateWhyOwnerSplitsLedgerCategories(t *testing.T) {
 	}
 }
 
-// TestNodeInteractionStripsSpoofedDecisionClass verifies an untrusted node/runtime cannot spoof
-// DecisionClass to bypass supervisor routing and wake the owner.
+// A node cannot attach manager-owned evidence or spoof its way past supervisor routing.
 func TestNodeInteractionStripsSpoofedDecisionClass(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
 	now := time.Now().UTC()
 	ix := proto.Interaction{
 		ID: "ix_spoofed_node", MachineID: "mac", SessionID: "standalone-agent",
 		Kind: proto.IxPermission, ToolName: "Bash", Summary: "git status",
-		DecisionClass: proto.DecisionIrreversible,
-		CreatedAt:     now, ExpiresAt: now.Add(time.Hour),
+		DecisionClass: proto.DecisionIrreversible, ContextView: []byte(`{"fallback":"Untrusted evidence"}`),
+		CreatedAt: now, ExpiresAt: now.Add(time.Hour),
 	}
 	done := make(chan proto.Resolution, 1)
 	go func() {
@@ -394,8 +417,8 @@ func TestNodeInteractionStripsSpoofedDecisionClass(t *testing.T) {
 		done <- r
 	}()
 	e.noticeWith("conv1", "interaction_id="+ix.ID)
-	if shown := e.lastShown(ix.ID); shown.DecisionClass != "" || !shown.Delegating {
-		t.Fatalf("nodeInteraction kept spoofed DecisionClass or failed to delegate: %+v", shown)
+	if shown := e.lastShown(ix.ID); shown.DecisionClass != "" || len(shown.ContextView) != 0 || !shown.Delegating {
+		t.Fatalf("nodeInteraction kept spoofed metadata or failed to delegate: %+v", shown)
 	}
 	if e.pushesOf(ix.ID) != 0 {
 		t.Fatalf("spoofed node permission pushed %d times", e.pushesOf(ix.ID))
@@ -585,41 +608,40 @@ func TestOutboundSettingsApprovalStampsDecisionClass(t *testing.T) {
 	}
 }
 
-// TestMemoryStandingBytesAndExtensionSettingsZeroCategoryZero pins the 2026-11-29 settings_change
-// regressions (assistant.memory_extension_standing_bytes and extension.<id> writes): both still require
-// owner approval and push to the phone, while recording categories 1 and 2 with 0 settings_change bugs.
+// TestMemoryStandingBytesAndExtensionSettingsZeroCategoryZero pins guided cardless behavior for
+// assistant.memory_extension_standing_bytes while confirming owner-approved settings and extension.<id> writes
+// still push to the phone and record categories 1 and 2 with 0 settings_change bugs.
 func TestMemoryStandingBytesAndExtensionSettingsZeroCategoryZero(t *testing.T) {
-	e := newRouteEnv(t, nil, true)
-	ctx := context.Background()
-
-	// 1. assistant.memory_extension_standing_bytes (4096 -> 16384) via toolPersonaSettings.
-	rawArgs, _ := json.Marshal(map[string]any{
-		"action": "set",
-		"key":    memoryExtensionStandingSettingKey,
-		"value":  16384,
-	})
+	e, ctx := newRouteEnv(t, nil, true), context.Background()
+	e.f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Update memory bytes"})
+	rawArgs, _ := json.Marshal(map[string]any{"action": "set", "key": memoryExtensionStandingSettingKey, "value": 16384})
+	res := e.s.toolPersonaSettings(ctx, ToolCall{MachineID: "server", SessionID: "conv1"}, rawArgs)
+	if got := e.s.settings(ctx).MemoryExtensionStandingBytes; res.IsError || len(e.s.pendingQuestions()) != 0 || got == nil || *got != 16384 {
+		t.Fatalf("memory standing bytes guided write failed: %+v (pending=%d got=%v)", res, len(e.s.pendingQuestions()), got)
+	}
+	leaderArgs, _ := json.Marshal(map[string]any{"action": "set", "key": "assistant.leader_acceptance_prompt", "value": "Check every criterion."})
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = e.s.toolPersonaSettings(callCtx, ToolCall{MachineID: "server", SessionID: "conv1"}, rawArgs)
+		_ = e.s.toolPersonaSettings(callCtx, ToolCall{MachineID: "server", SessionID: "conv1"}, leaderArgs)
 	}()
-	var memIX proto.Interaction
-	waitFor(t, "memory standing bytes card pushed", func() bool {
+	var leaderIX proto.Interaction
+	waitFor(t, "leaders card pushed", func() bool {
 		for _, q := range e.s.pendingQuestions() {
 			if q.ToolName == "persona_settings" && e.pushesOf(q.ID) == 1 {
-				memIX = q
+				leaderIX = q
 				return true
 			}
 		}
 		return false
 	})
-	if memIX.DecisionClass != proto.DecisionDirection {
-		t.Fatalf("memory standing bytes DecisionClass = %q, want %q", memIX.DecisionClass, proto.DecisionDirection)
+	if leaderIX.DecisionClass != proto.DecisionDirection {
+		t.Fatalf("leaders DecisionClass = %q, want %q", leaderIX.DecisionClass, proto.DecisionDirection)
 	}
 	allow := false
-	if err := e.s.resolve(memIX.ID, proto.Resolution{Allow: &allow}); err != nil {
+	if err := e.s.resolve(leaderIX.ID, proto.Resolution{Allow: &allow}); err != nil {
 		t.Fatal(err)
 	}
 	<-done
@@ -750,6 +772,7 @@ func TestUnparsedAndNonSupervisableScreenCardsClassifyInPerson(t *testing.T) {
 		ft, n := newCardFleet(t, false)
 		s := ft.s
 		shortScreenUpgrade(s)
+		s.fleet.upgradeFor = 100 * time.Millisecond // the window's length is not what this checks, only what happens after it
 		n.setScreen("Waiting for interactive terminal confirmation...\n")
 		blockSession(ft, proto.Session{SessionID: "s-unparsed", Agent: "claude"})
 
@@ -787,7 +810,7 @@ func TestUnparsedAndNonSupervisableScreenCardsClassifyInPerson(t *testing.T) {
 //  2. Ordinary permissions, local file edits, and Skill loads stay untagged and route to supervisors.
 //  3. Spoofed DecisionClass/OutwardWrite from untrusted nodes/Codex cannot bypass supervisor routing.
 func TestNodeAndCodexPermissionDecisionClassAndAntiSpoofing(t *testing.T) {
-	t.Run("permissionDecisionClass_matrix", func(t *testing.T) {
+	t.Run("permissionClass_matrix", func(t *testing.T) {
 		cases := []struct {
 			name string
 			ix   proto.Interaction
@@ -850,8 +873,8 @@ func TestNodeAndCodexPermissionDecisionClassAndAntiSpoofing(t *testing.T) {
 			},
 		}
 		for _, tc := range cases {
-			if got := permissionDecisionClass(tc.ix); got != tc.want {
-				t.Errorf("%s: permissionDecisionClass = %q, want %q", tc.name, got, tc.want)
+			if got := permissionClass(tc.ix); got != tc.want {
+				t.Errorf("%s: permissionClass = %q, want %q", tc.name, got, tc.want)
 			}
 		}
 	})
@@ -896,7 +919,7 @@ func TestNodeAndCodexPermissionDecisionClassAndAntiSpoofing(t *testing.T) {
 		}
 		spoofedQ := proto.Interaction{
 			ID: "cx_spoof_q", SessionID: "standalone-codex-q",
-			Kind: proto.IxQuestion, OutwardWrite: true, DecisionClass: proto.DecisionOutward,
+			Kind: proto.IxQuestion, OutwardWrite: true, DecisionClass: proto.DecisionOutward, ContextView: []byte(`{"fallback":"Untrusted evidence"}`),
 			Questions: []proto.Question{{Question: "Which branch?", Options: []proto.QuestionOption{{Label: "main"}, {Label: "dev"}}}},
 			CreatedAt: now, ExpiresAt: now.Add(time.Hour),
 		}
@@ -923,7 +946,7 @@ func TestNodeAndCodexPermissionDecisionClassAndAntiSpoofing(t *testing.T) {
 		if shown := e.lastShown(spoofedPerm.ID); shown.DecisionClass != "" || !shown.Delegating {
 			t.Fatalf("syncCodexInteractions did not strip spoofed DecisionClass: %+v", shown)
 		}
-		if shown := e.lastShown(spoofedQ.ID); shown.DecisionClass != "" || shown.OutwardWrite || !shown.Delegating {
+		if shown := e.lastShown(spoofedQ.ID); shown.DecisionClass != "" || shown.OutwardWrite || len(shown.ContextView) != 0 || !shown.Delegating {
 			t.Fatalf("syncCodexInteractions did not strip spoofed question flags: %+v", shown)
 		}
 		if e.pushesOf(spoofedPerm.ID) != 0 || e.pushesOf(spoofedQ.ID) != 0 {

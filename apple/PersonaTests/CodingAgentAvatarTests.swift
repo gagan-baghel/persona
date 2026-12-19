@@ -161,4 +161,14 @@ struct CodingAgentAvatarTests {
         #expect(abs(CodingAgentAvatar.badgeSide(for: 48) - 16) < 0.01)
         #expect(CodingAgentAvatar.badgeOffset(for: 48) == 2.5)
     }
+
+    @Test func antigravityDesktopKeepsOwnMarkAcrossGeminiModel() {
+        let labeled = CodingAgentIdentity(Self.session(#","agent":"antigravity-desktop","agent_label":"Antigravity Desktop","model":"gemini-4-neon-xhigh""#))
+        #expect(labeled.brand == Theme.Brand.agy)
+        #expect(labeled.name == "Antigravity Desktop")
+
+        let unlabeled = CodingAgentIdentity(Self.session(#","agent":"antigravity-desktop","model":"gemini-4-neon-xhigh""#))
+        #expect(unlabeled.brand == Theme.Brand.agy)
+        #expect(unlabeled.name == "Antigravity Desktop")
+    }
 }

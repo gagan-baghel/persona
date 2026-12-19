@@ -1,0 +1,27 @@
+{
+  "string": [
+    { "name": "supervision_device_lark", "value": "Feishu meeting bot" },
+    { "name": "recording_meta_section", "value": "Recording details" },
+    { "name": "recording_meta_device", "value": "Recorded by" },
+    { "name": "recording_meta_started", "value": "Started" },
+    { "name": "recording_meta_duration", "value": "Duration" },
+    { "name": "recording_artifacts_title", "value": "Shared material" },
+    { "name": "recording_artifacts_trimmed", "value": "The transcript has expired. Only the shared materials kept with the minutes remain." },
+    { "name": "recording_artifact_label", "value": "Material {n}" },
+    { "name": "recording_artifact_open_image", "value": "View shared image {n}" },
+    { "name": "recording_artifact_source_magic_share", "value": "Magic Share" },
+    { "name": "recording_artifact_source_chat", "value": "Meeting chat" },
+    { "name": "recording_artifact_cited", "value": "Cited in minutes" },
+    { "name": "recording_artifact_excerpt", "value": "Document excerpt" },
+    { "name": "recording_artifact_unreadable", "value": "Content unavailable: {reason}" },
+    { "name": "recording_artifact_jump", "value": "Go to referenced material: {title}" },
+    { "name": "recording_artifact_image_failed", "value": "Couldn't load this image" },
+    { "name": "recording_minutes_references", "value": "Referenced material" },
+    { "name": "recording_minutes_conclusions", "value": "Core conclusions" },
+    { "name": "recording_minutes_points", "value": "Key points" },
+    { "name": "recording_minutes_decisions", "value": "Decisions" },
+    { "name": "recording_minutes_open", "value": "Open questions" },
+    { "name": "recording_minutes_decision_badge", "value": "Decision" },
+    { "name": "recording_minutes_actions", "value": "Action items" }
+  ]
+}

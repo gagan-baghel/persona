@@ -409,6 +409,7 @@ fn a_byte_payload_and_a_hand_built_event_agree() {
             history: case.input["history"].as_str().map(str::to_owned),
             from_seq: case.input["from_seq"].as_i64(),
             to_seq: case.input["to_seq"].as_i64(),
+            committed_to_seq: case.input["committed_to_seq"].as_i64(),
             backlog: case.input["backlog"].as_bool().unwrap_or(false),
             has_more: case.input["has_more"].as_bool(),
             more_after: case.input["more_after"].as_bool().unwrap_or(false),

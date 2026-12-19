@@ -1,4 +1,7 @@
 {
+  "node_no_provider": "当前没有在线电脑配置 {provider}。已保存的链接仍可查看。",
+  "node_provider_off": "{provider} 当前不可用。已配置此来源的电脑上线后即可添加链接。",
+  "node_provider_not_signed_in": "请在提供 {provider} 的电脑上登录此仓库来源，再重试。",
   "invalid": "无法读取仓库信息。请检查目录名、来源引用和 Issue/PR 链接；已保留输入。",
   "limit": "最多关联 20 个仓库，每仓最多 50 个链接。",
   "readonly": "此设备只能查看仓库关联。",
@@ -9,6 +12,7 @@
   "duplicate_repo": "每个仓库只能选择一次。",
   "duplicate_alias": "请为各仓库选择不同的目录名。",
   "duplicate_link": "此 Issue 或 PR 已关联。",
+  "link_role": "仓库链接的角色为交付物（delivery）或参考（reference）。请选择其中一项。",
   "link_repository_mismatch": "请使用属于此仓库的 Issue 或 PR 链接。",
   "no_provider": "{provider} 没有安装。已保存的链接会保留；到「设置 › 扩展」安装后才能添加新链接。",
   "provider_off": "{provider} 已关闭或没在运行。已保存的链接会保留；到「设置 › 扩展」打开后才能添加新链接。",

@@ -14,11 +14,15 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,6 +31,9 @@ import org.robolectric.annotation.Config
 import persona.core.contracts.Hello
 import persona.core.contracts.SavedPromptsEvent
 import persona.core.contracts.ServerEvent
+import persona.core.contracts.UIPlacementEditor
+import persona.core.contracts.UIPlacementEditorState
+import persona.core.contracts.UIPlacementSnapshot
 import persona.core.contracts.api.AssistantManagerChoice
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.HubConnection
@@ -68,6 +75,7 @@ class SavedPromptsHostTest {
         val home = Prompts("Home list")
         val work = Prompts("Work list")
         val other = Prompts("Next hub list")
+        val placementScopes = mutableListOf<CoroutineScope>()
         AssistantManagerChoice.choose(first.id, null, "home")
         val app = ApplicationProvider.getApplicationContext<Application>()
         Shadows.shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(app, ComponentActivity::class.java))
@@ -77,6 +85,13 @@ class SavedPromptsHostTest {
                     val active = hub.value
                     SavedPromptsHost(active, active.id, { manager ->
                         if (active === next) other else if (manager == "work") work else home
+                    }, createPlacements = { scope ->
+                        placementScopes += scope
+                        object : UIPlacementEditor {
+                            override val state = MutableStateFlow(UIPlacementEditorState())
+                            override fun refresh() = Unit
+                            override suspend fun edit(preview: UIPlacementSnapshot, change: persona.core.contracts.UIPlacementEdit) = error("Unexpected edit")
+                        }
                     }) {
                         Column { LocalSavedPrompts.current.forEach { Text(it.name) } }
                     }
@@ -107,10 +122,18 @@ class SavedPromptsHostTest {
                 first.currentHello.value = SocketHello(2, Hello(hubId = first.id))
             }
             compose.onNodeWithText("Reconnected work list").assertIsDisplayed()
-            compose.runOnIdle { hub.value = next }
+            compose.runOnIdle {
+                assertTrue(placementScopes.single().isActive)
+                hub.value = next
+            }
             compose.onNodeWithText("Reconnected work list").assertDoesNotExist()
             compose.runOnIdle { AssistantManagerChoice.choose(next.id, null, "home") }
             compose.onNodeWithText("Next hub list").assertIsDisplayed()
+            compose.runOnIdle {
+                assertEquals(2, placementScopes.size)
+                assertFalse(placementScopes.first().isActive)
+                assertTrue(placementScopes.last().isActive)
+            }
         }
     }
 }

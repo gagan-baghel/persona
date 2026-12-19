@@ -1,6 +1,381 @@
 import PersonaKit
 import SwiftUI
 
+/// The same dispatch calls that Hub history retains outside its pre-folded work ranges.
+nonisolated struct CollaborationCall: Sendable {
+    let call: ToolCall
+    let handle: String?
+    let receipt: Receipt?
+    let title: String?
+    let request: String?
+    let modelID: String?
+
+    /// The model as a person reads it; resolved on the main actor, where the catalog is.
+    @MainActor var modelName: String? { modelID.map(replyModelName) }
+
+    init(_ call: ToolCall, handle: String) {
+        self.call = call
+        let receipt = Receipt(call)
+        self.receipt = receipt
+        self.handle = handle.isEmpty ? Self.handle(in: receipt?.launch?.preset) : handle
+        let nestedTask = call.input["tasks"]?.array?.first
+        request = call.input["prompt"]?.string ?? nestedTask?["prompt"]?.string
+        title = call.input["title"]?.string ?? nestedTask?["title"]?.string
+        modelID = receipt?.launch?.actualModel ?? receipt?.launch?.model ?? call.input["model"]?.string
+    }
+
+    /// The tool this attempt called: `task_spawn`, `agent_start` or a single-task `task_plan`.
+    var tool: String { ToolPresentation.baseName(call.name) }
+
+    /// A successful spawn stands for its launched child and stays a card of its own. Dispatch attempts (a plan, an
+    /// Agent start, a failed spawn) stay with the execution trace, as Web's `isStandaloneCollaboration`.
+    var isStandalone: Bool { Self.isStandalone(call) }
+
+    static func isStandalone(_ call: ToolCall) -> Bool {
+        guard handle(call) != nil else { return false }
+        return ToolPresentation.baseName(call.name) == "task_spawn" && call.result != nil && call.result?.isError != true
+    }
+
+    /// An empty handle means a task spawn where the hub chose the collaborator.
+    static func handle(_ call: ToolCall) -> String? {
+        let name = call.name
+        let tool = ToolPresentation.baseName(name)
+        guard tool == name || PersonaToolNames.isPersona(name) else { return nil }
+        switch tool {
+        case "task_spawn": return handle(in: call.input["tier"]?.string ?? call.input["role"]?.string) ?? ""
+        case "agent_start": return handle(in: call.input["tier"]?.string ?? call.input["role"]?.string)
+        case "task_plan":
+            guard let tasks = call.input["tasks"]?.array, tasks.count == 1 else { return nil }
+            return handle(in: tasks.first?["tier"]?.string ?? tasks.first?["role"]?.string)
+        default: return nil
+        }
+    }
+
+    /// The Agent that ran the role, recorded on the launch: the same source a handoff card names.
+    @MainActor var engineName: String? {
+        guard let launch = receipt?.launch else { return nil }
+        let raw = [launch.agent, launch.runtime, launch.legacyLauncher].compactMap {
+            let trimmed = $0?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        }.first
+        return raw.map(AssistantModelChoice.otherEngineName)
+    }
+
+    /// The role's display name: the name recorded on the launch first, then the owning Assistant's catalog, then the
+    /// handle for a role the catalog does not know; nil for an attempt with no role identity.
+    func displayName(catalog: ModelRoles?) -> String? {
+        if let recorded = receipt?.launch?.presetDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines), !recorded.isEmpty {
+            return recorded
+        }
+        if let handle, let role = catalog?.roles[handle] {
+            let name = role.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty { return name }
+        }
+        return handle.map { "@" + $0 }
+    }
+
+    private static func handle(in raw: String?) -> String? {
+        guard let raw else { return nil }
+        let handle = (raw.hasPrefix("@") ? String(raw.dropFirst()) : raw).lowercased()
+        guard !handle.isEmpty, handle.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 }) else { return nil }
+        return handle
+    }
+
+    nonisolated struct Receipt: Decodable, Sendable {
+        struct Launch: Decodable, Sendable {
+            var preset: String?
+            var presetDisplayName: String?
+            var model: String?
+            var actualModel: String?
+            var agent: String?
+            var runtime: String?
+            var legacyLauncher: String?
+            var speed: String?
+
+            enum CodingKeys: String, CodingKey {
+                case preset, model, speed, agent, runtime
+                case presetDisplayName = "preset_display_name"
+                case actualModel = "actual_model"
+                case legacyLauncher = "legacy_launcher"
+            }
+        }
+
+        var sessionID: String
+        var machineID: String?
+        var launch: Launch?
+
+        enum CodingKeys: String, CodingKey {
+            case sessionID = "session_id", machineID = "machine_id", launch
+        }
+
+        init?(_ call: ToolCall) {
+            guard !call.isError, let text = call.result?.text, text.first(where: { !$0.isWhitespace }) == "{" else { return nil }
+            guard let receipt = try? JSONDecoder().decode(Self.self, from: Data(text.utf8)), !receipt.sessionID.isEmpty else { return nil }
+            self = receipt
+        }
+
+        func target(relativeTo parent: SessionKey) -> SessionKey {
+            SessionKey(group: parent.group, machineID: machineID ?? parent.machineID, sessionID: sessionID)
+        }
+    }
+}
+
+/// How a role card and a dispatch row read a child: its own session while there is one, its receipt and notices after.
+nonisolated enum CollaborationRoleStatus: Equatable, Sendable {
+    case running, needsYou, done, failed, stopped
+
+    static func of(_ call: ToolCall, tasks: TaskIndex, agent: Subagent?, child: Session?) -> Self {
+        if let child {
+            if child.state == .needsYou || child.status == .blocked { return .needsYou }
+            if child.status.isActive || child.state == .working { return .running }
+            if child.wasInterrupted { return .stopped }
+        }
+        switch SubagentCardStatus.of(call, tasks: tasks, agent: agent) {
+        case .running: return .running
+        case .done: return .done
+        case .failed: return .failed
+        case .stopped: return .stopped
+        }
+    }
+
+    var text: String {
+        switch self {
+        case .running: String(localized: "Running")
+        case .needsYou: StateName.todoNeedsYou
+        case .done: String(localized: "Done")
+        case .failed: String(localized: "Failed")
+        case .stopped: String(localized: "Stopped")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .running: Theme.Icon.working
+        case .needsYou: Theme.Icon.needsYou
+        case .done: Theme.Icon.success
+        case .failed: Theme.Icon.error
+        case .stopped: Theme.Icon.interrupt
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .running: Theme.accent
+        case .needsYou: Theme.needsYou
+        case .done: .secondary
+        case .failed: Theme.danger
+        case .stopped: .secondary
+        }
+    }
+}
+
+/// A successful `task_spawn` child, as the Web's role activity card: the same card surface, mark, title, role chip and
+/// status as the supervision card, opening to the request, the launch and the child's reports. Dispatch attempts stay in
+/// the work summary (`CollaborationTraceRow`); this card always stands for the child itself.
+struct CollaborationRoleLine: View {
+    var collaboration: CollaborationCall
+    var parent: SessionKey
+    var pinKey: String
+    @Environment(AppModel.self) private var model
+    @Environment(\.taskIndex) private var tasks
+    @Environment(\.subagentsByCall) private var agents
+    @Environment(\.chatPin) private var pin
+    @Environment(\.fullPageExport) private var exporting
+    @State private var open = false
+    @State private var unfold = Unfolding()
+
+    private var call: ToolCall { collaboration.call }
+
+    var body: some View {
+        let target = collaboration.receipt?.target(relativeTo: parent)
+        let child = target.flatMap { model.session($0) }
+        let subagent = call.use.toolUseID.flatMap { agents[$0] }
+        let status = CollaborationRoleStatus.of(call, tasks: tasks, agent: subagent, child: child)
+        let role = collaboration.displayName(catalog: model.modelRoles.catalog)
+        let name = role ?? String(localized: "Collaborator [Collaboration Role Line]")
+        let title = cardTitle(child: child)
+        let binding = [collaboration.engineName, collaboration.modelName].compactMap { $0 }.joined(separator: " · ")
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                Haptics.tap()
+                toggleInPlace(pin, pinKey, animation: Theme.Motion.state, unfold: $unfold, closing: open) { open.toggle() }
+            } label: {
+                CollaborationRoleHeader(status: status, title: title, role: name, binding: binding, open: open)
+                    .padding(.horizontal, Theme.Space.m)
+                    .padding(.vertical, Theme.Space.s)
+                    .tapTargetHeight(alignment: .leading)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .chatPinned(pinKey)
+            .accessibilityIdentifier("chat.collaboration-role.\(collaboration.handle ?? "")")
+            .accessibilityValue(open ? String(localized: "Expanded") : String(localized: "Collapsed"))
+            if open {
+                Divider()
+                detail(target: target)
+                    .padding(Theme.Space.m)
+                    .unfolding(unfold)
+            }
+        }
+        .background(Theme.card, in: .rect(cornerRadius: Theme.Radius.card))
+        .clipShape(.rect(cornerRadius: Theme.Radius.card))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.Radius.card)
+                .strokeBorder(Theme.cardStroke, lineWidth: Theme.Size.hairline)
+                .allowsHitTesting(false)
+        }
+        .task(id: collaboration.handle) {
+            if model.modelRoles.catalog == nil, model.collaborationRolesEnabled { await model.modelRoles.load() }
+        }
+    }
+
+    /// The call's own title, then the child's, then the request: one line, as the Web card's title.
+    private func cardTitle(child: Session?) -> String {
+        for value in [collaboration.title, child?.title, collaboration.request] {
+            let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return String(localized: "Untitled task [Collaboration Role Line]")
+    }
+
+    private func detail(target: SessionKey?) -> some View {
+        CollaborationRoleDetails(collaboration: collaboration, target: target, title: cardTitle(child: nil))
+    }
+}
+
+/// The shared row of a role card: the state mark, the title with the role chip and model, the state word and the
+/// chevron. `titleRow` is the card; the quiet dispatch row uses the same content in a lighter container.
+struct CollaborationRoleHeader: View {
+    var status: CollaborationRoleStatus
+    var title: String
+    var role: String
+    var binding: String
+    var open: Bool
+
+    var body: some View {
+        HStack(spacing: Theme.Space.s) {
+            ThemedIcon(status.symbol).foregroundStyle(status.tint).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                Text(title).font(Theme.Font.secondaryStrong).lineLimit(1)
+                HStack(spacing: Theme.Space.xs) {
+                    Chip(text: role, shrinks: true, compact: true)
+                    if !binding.isEmpty {
+                        Text(binding).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+            }
+            Spacer(minLength: Theme.Space.xs)
+            Text(status.text).font(Theme.Font.caption).foregroundStyle(status.tint).lineLimit(1)
+            DisclosureChevron(open: open).accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// What a role card and a dispatch row open to: the request, the launch model and the child's reports.
+struct CollaborationRoleDetails: View {
+    var collaboration: CollaborationCall
+    var target: SessionKey?
+    var title: String
+    @Environment(AppModel.self) private var model
+    @Environment(\.taskIndex) private var tasks
+    @Environment(\.fullPageExport) private var exporting
+
+    private var call: ToolCall { collaboration.call }
+
+    var body: some View {
+        let receipt = collaboration.receipt
+        let reports = SubagentResult.reports(call, tasks: tasks)
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            if let request = collaboration.request?.trimmingCharacters(in: .whitespacesAndNewlines), !request.isEmpty,
+               request != title {
+                Text(verbatim: request).font(Theme.Font.secondary).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            if let modelName = collaboration.modelName, !modelName.isEmpty {
+                Text(verbatim: modelName).font(Theme.Font.caption).foregroundStyle(.secondary)
+            }
+            ForEach(reports) { report in
+                if receipt == nil || report.id != call.result?.id { result(report) }
+            }
+            if reports.isEmpty, let response = call.result, receipt == nil { result(response) }
+            if let target, !exporting {
+                Button { model.openLinked(target, item: nil) } label: {
+                    Label("View Subagent", systemImage: Theme.Icon.open)
+                        .font(Theme.Font.labelStrong)
+                        .lineLimit(1)
+                        .tapTargetHeight()
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.accent)
+            }
+        }
+    }
+
+    private func result(_ item: Item) -> some View {
+        ResultBlock(text: item.cutText, isError: item.isError == true, cut: item.fullSize.map { (item.id, $0) }, outcome: item.outcome)
+    }
+}
+
+/// A dispatch attempt (`task_plan`, `agent_start`, a failed `task_spawn`) inside the work summary: the Web's quiet
+/// disclosure row. It stays collapsed until opened and uses the same role, state and details as the card.
+struct CollaborationTraceRow: View {
+    var collaboration: CollaborationCall
+    var parent: SessionKey
+    /// Its place among the open work line's steps: the first one rounds the card's top, later ones draw the hairline.
+    var first: Bool
+    @Environment(AppModel.self) private var model
+    @Environment(\.taskIndex) private var tasks
+    @Environment(\.subagentsByCall) private var agents
+    @State private var open = false
+
+    private var call: ToolCall { collaboration.call }
+
+    var body: some View {
+        let target = collaboration.receipt?.target(relativeTo: parent)
+        let child = target.flatMap { model.session($0) }
+        let subagent = call.use.toolUseID.flatMap { agents[$0] }
+        let status = CollaborationRoleStatus.of(call, tasks: tasks, agent: subagent, child: child)
+        let role = collaboration.displayName(catalog: model.modelRoles.catalog)
+            ?? String(localized: "Collaborator [Collaboration Role Line]")
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                Haptics.tap()
+                withAnimation(Theme.Motion.state) { open.toggle() }
+            } label: {
+                HStack(spacing: Theme.Space.s) {
+                    ThemedIcon(status.symbol).font(Theme.Font.label).foregroundStyle(status.tint).accessibilityHidden(true)
+                    Text(role).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                    if let title = collaboration.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                        Text(title).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: Theme.Space.xs)
+                    Text(status.text).font(Theme.Font.caption).foregroundStyle(status.tint).lineLimit(1)
+                    DisclosureChevron(open: open).accessibilityHidden(true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Theme.Space.s)
+                .padding(.vertical, Theme.Space.xs)
+                .tapTargetHeight(alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat.collaboration-trace.\(collaboration.handle ?? "")")
+            .accessibilityValue(open ? String(localized: "Expanded") : String(localized: "Collapsed"))
+            if open {
+                CollaborationRoleDetails(collaboration: collaboration, target: target,
+                                         title: collaboration.title ?? "")
+                    .padding(.horizontal, Theme.Space.s)
+                    .padding(.bottom, Theme.Space.s)
+            }
+        }
+        .task(id: collaboration.handle) {
+            if model.modelRoles.catalog == nil, model.collaborationRolesEnabled { await model.modelRoles.load() }
+        }
+        .workStepSlice(WorkStepSlice(first: first))
+    }
+}
+
 /// The subagents of the chat's session by the call that launched them (`tool_use_id`), for their cards
 /// (`SubagentCard`): set by the chat, each running or not as its own lines tell it (`Subagent.running(in:)`).
 extension EnvironmentValues {
@@ -244,10 +619,9 @@ struct SubagentCard: View {
                     .contentTransition(.opacity)
             }
             Spacer(minLength: Theme.Space.xs)
-            ThemedIcon(Theme.Icon.disclosure)
+            DisclosureChevron(open: open)
                 .font(Theme.Font.labelStrong)
                 .foregroundStyle(.tertiary)
-                .rotationEffect(.degrees(open ? 90 : 0))
                 .padding(.top, Theme.Space.xxs)
         }
         .padding(.vertical, WorkCardSlice.timeline ? Theme.Space.s : Theme.Space.m)

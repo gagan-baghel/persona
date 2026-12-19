@@ -4,6 +4,7 @@ import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { HttpFailure } from '../platform/HubTransport';
 import { LocalStore } from '../platform/LocalStore';
+import { Haptics } from '../platform/Haptics';
 import type { HubRepository } from './HubRepository';
 import { Wire } from './Wire';
 import type { ClientModel } from './ClientModel';
@@ -12,7 +13,9 @@ import { chooseDeviceLookAvatarFile, deviceLookPackageJSON, deviceLookPalette, p
   DEVICE_LOOK_MAX_AVATAR_BYTES, DEVICE_LOOK_MAX_PACKAGE_BYTES,
   type DeviceLookPackage, type DeviceLookPackageColors, type DeviceLookPalette } from '../core/DeviceLook';
 
+const HIDDEN_CHAT_TOOLS_KEY: string = 'ui.hiddenChatTools';
 const STORAGE_KEY: string = 'device-look';
+const SIDEBAR_CONVERSATION_TREE_KEY: string = 'ui.sidebarConversationTree';
 const BUILTIN_ID: string = 'persona';
 const BUILTIN_KEY: string = 'builtin:persona';
 const MAX_AVATAR_BYTES: number = DEVICE_LOOK_MAX_AVATAR_BYTES;
@@ -55,8 +58,11 @@ export class DeviceLook {
   @Trace private agentRowStyle:string='avatar';
   @Trace private agentCompactList:boolean=false;
   @Trace phoneNavigation: string = 'separate';
+  @Trace hiddenChatTools: string[] = [];
   @Trace composerGlow: boolean = false;
   @Trace returnSends: boolean = false;
+  @Trace hapticsEnabled: boolean = true;
+  @Trace sidebarConversationTreeEnabled: boolean = false;
   @Trace avatars: DeviceLookAvatar[] = [new DeviceLookAvatar(BUILTIN_ID, 'Mochi')];
   @Trace busy: boolean = false;
   @Trace error: string = '';
@@ -73,6 +79,9 @@ export class DeviceLook {
   private fileSequence: number = 0;
   private changeHandler: (() => void) | undefined = undefined;
   private initializing: Promise<void> | undefined;
+  private savedSidebarConversationTree: boolean = false;
+  private sidebarConversationTreeRevision: number = 0;
+  private sidebarConversationTreeListeners: Set<(enabled: boolean) => void> = new Set();
 
   get avatarId(): string { return this.selectedAvatar.id; }
   get avatarKey(): string { return this.selectedAvatar.optionKey(); }
@@ -98,8 +107,14 @@ export class DeviceLook {
     this.storage = store;
     try { fileIo.statSync(this.cacheRoot); } catch (_) { fileIo.mkdirSync(this.cacheRoot, true); }
     await this.restore();
+    this.hiddenChatTools = await store.get(HIDDEN_CHAT_TOOLS_KEY)
+      .then((raw: string) => Wire.strings(Wire.parse(raw), 'hidden')).catch((): string[] => []);
     this.composerGlow = await store.get('ui.composerGlow').catch(() => '') === 'true';
     this.returnSends = await store.get('ui.returnSends').catch(() => '') === 'true';
+    this.hapticsEnabled = (await store.get('ui.hapticsEnabled').catch(() => '')) !== 'false';
+    Haptics.setEnabled(this.hapticsEnabled);
+    this.savedSidebarConversationTree = (await store.get(SIDEBAR_CONVERSATION_TREE_KEY).catch(() => '')) === 'true';
+    this.publishSidebarConversationTree(this.savedSidebarConversationTree);
   }
 
   /** Binds to the current Hub. An older Hub uses its documented `/personas` list after `/looks` returns 404. */
@@ -255,26 +270,103 @@ export class DeviceLook {
     return this.commitSelection(undefined,undefined,undefined,undefined,display);
   }
 
-  async setChatInteraction(key: string, value: boolean): Promise<boolean> {
-    if (!this.ready || (key!=='ui.composerGlow' && key!=='ui.returnSends')) return false;
+  async setHapticsEnabled(on: boolean): Promise<boolean> {
+    return this.setChatInteraction('ui.hapticsEnabled', on);
+  }
+
+  subscribeSidebarConversationTree(listener: (enabled: boolean) => void): () => void {
+    this.sidebarConversationTreeListeners.add(listener);
+    return (): void => { this.sidebarConversationTreeListeners.delete(listener); };
+  }
+
+  async setSidebarConversationTreeEnabled(enabled: boolean): Promise<boolean> {
+    const store = this.storage;
+    if (!this.ready || !store) return false;
+    const revision = ++this.sidebarConversationTreeRevision;
     const task = this.commitTail.then(async (): Promise<boolean> => {
-      const store=this.storage;
-      if (!store) return false;
-      const glow=key==='ui.composerGlow';
-      const prior=glow ? this.composerGlow : this.returnSends;
-      if (prior===value) return true;
-      if (glow) this.composerGlow=value; else this.returnSends=value;
+      if (enabled === this.savedSidebarConversationTree) return true;
       try {
-        await store.put(key,String(value));
-        this.error='';
+        await store.put(SIDEBAR_CONVERSATION_TREE_KEY, String(enabled));
+        this.savedSidebarConversationTree = enabled;
+        this.error = '';
         return true;
       } catch (_) {
-        if (glow) this.composerGlow=prior; else this.returnSends=prior;
-        this.error='device_look_storage_failed';
+        if (revision === this.sidebarConversationTreeRevision) {
+          this.publishSidebarConversationTree(this.savedSidebarConversationTree);
+          this.error = 'device_look_storage_failed';
+        }
         return false;
       }
     });
-    this.commitTail=task.then(() => {}).catch(() => {});
+    this.commitTail = task.then(() => {}).catch(() => {});
+    this.publishSidebarConversationTree(enabled);
+    return task;
+  }
+
+  private publishSidebarConversationTree(enabled: boolean): void {
+    if (enabled === this.sidebarConversationTreeEnabled) return;
+    this.sidebarConversationTreeEnabled = enabled;
+    this.sidebarConversationTreeListeners.forEach((listener: (enabled: boolean) => void) => listener(enabled));
+  }
+
+  async setChatToolVisible(id: string, visible: boolean): Promise<boolean> {
+    if (!this.ready) return false;
+    const task = this.commitTail.then(async (): Promise<boolean> => {
+      if (!this.storage) return false;
+      const prior = this.hiddenChatTools;
+      const hidden = prior.filter((key: string) => key !== id);
+      if (!visible) hidden.push(id);
+      this.hiddenChatTools = hidden;
+      try {
+        await this.storage.put(HIDDEN_CHAT_TOOLS_KEY, JSON.stringify({ hidden }));
+        this.error = '';
+        return true;
+      } catch (_) {
+        this.hiddenChatTools = prior;
+        this.error = 'device_look_storage_failed';
+        return false;
+      }
+    });
+    this.commitTail = task.then(() => {}).catch(() => {});
+    return task;
+  }
+
+  async setChatInteraction(key: string, value: boolean): Promise<boolean> {
+    if (!this.ready || (key !== 'ui.composerGlow' && key !== 'ui.returnSends' && key !== 'ui.hapticsEnabled')) return false;
+    const task = this.commitTail.then(async (): Promise<boolean> => {
+      const store = this.storage;
+      if (!store) return false;
+      const prior = key === 'ui.composerGlow'
+        ? this.composerGlow
+        : key === 'ui.returnSends'
+          ? this.returnSends
+          : this.hapticsEnabled;
+      if (prior === value) {
+        if (key === 'ui.hapticsEnabled') Haptics.setEnabled(value);
+        return true;
+      }
+      if (key === 'ui.composerGlow') this.composerGlow = value;
+      else if (key === 'ui.returnSends') this.returnSends = value;
+      else {
+        this.hapticsEnabled = value;
+        Haptics.setEnabled(value);
+      }
+      try {
+        await store.put(key, String(value));
+        this.error = '';
+        return true;
+      } catch (_) {
+        if (key === 'ui.composerGlow') this.composerGlow = prior;
+        else if (key === 'ui.returnSends') this.returnSends = prior;
+        else {
+          this.hapticsEnabled = prior;
+          Haptics.setEnabled(prior);
+        }
+        this.error = 'device_look_storage_failed';
+        return false;
+      }
+    });
+    this.commitTail = task.then(() => {}).catch(() => {});
     return task;
   }
 

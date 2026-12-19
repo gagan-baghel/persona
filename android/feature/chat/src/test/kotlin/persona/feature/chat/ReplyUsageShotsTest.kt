@@ -146,7 +146,7 @@ class ReplyUsageShotsTest {
         }
         rule.waitForIdle()
         assertEquals("价值 $0.12", worth)
-        assertEquals("23.4k tokens", tokens)
+        assertEquals("23.4K tokens", tokens)
         assertEquals("约 $0.09", approx)
         assertEquals("本轮明细", details.first())
         assertEquals("本轮 token 价值：$0.12", details[1])
@@ -155,7 +155,7 @@ class ReplyUsageShotsTest {
         rule.onNodeWithText(approx).assertIsDisplayed()
         rule.onNodeWithText(details.first()).assertIsDisplayed()
         rule.onNodeWithText(details[1]).assertIsDisplayed()
-        rule.onNodeWithText("这条回复约 $0.09，按公开价格估算").assertIsDisplayed()
+        rule.onNodeWithText("本条回复费用约 $0.09（按公开价格估算）").assertIsDisplayed()
         for (s in AppStyle.entries) for (d in listOf(false, true)) {
             style = s
             dark = d

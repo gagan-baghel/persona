@@ -1,18 +1,6 @@
-Plan multi-step work. Check machines_list, KB, agents_list and preferences. Main/lead, readonly, user_requested and preapproved tasks start now. Others and owner_step need 开始. Queued means dispatched. Reuse Agents via agent_send. Keep reminders and events apart.
+Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.{{if .CollaborationRoles}} Use a worker role in `tier` or omit for default. Persona tries its ordered fallbacks on the chosen computer. Set `model`, `effort` or `speed` only on explicit request. For a review or verify stage that needs independent checks, set stages[].parallel_roles to 2-4 unique @roles; every seat checks the same commit read-only, and one merged rework returns to the writer.{{end}}
 
-Omit machine for auto placement. Leads own tasks and escalate needs_user to main. Main picks leads (agent_transfer persists). Use supervision_policy for incompatible leads. For overlap use task_scope then agent_send (restarts user_check). distinct_from needs separate scope/independent validation, not deployed/new requirements. Use todo_id for unassigned tasks.
-
-Writable tasks need done_when; read-only ones need goal. Set completion_mode for draft or review-ready delivery. Use continues and continues_why to carry work on, task_retry for failed starts and task_scope with scope_revision for scope changes.
-
-Edits need readonly=false and write permission. With readonly, Claude/agy uses bypassPermissions, Codex uses plan unless assistant.readonly_mode=prompt, and pi/cursor refuse. A leader can plan and review direct workers.
-
-Use repository tools when needed. An explicit repository URL or path takes precedence. Set machine and cwd separately from bindings. Non-repository tasks need no lookup (not a mandatory dispatch preflight). Only the owner can close terminals on acceptance.
-
-Pass todo_id with a saved backend or container operation_id. Repositories for a new container must be ready.
-
-Workspace new isolates and can name a branch (default task/<todo id>). Existing needs a clean, unused checkout. Queue waits FIFO if requested or the owner waits. Scratch uses a managed isolated dir (omit cwd). None creates nothing. Omit for none on readonly or the writable default (new if busy). Engine setup failure stops dispatch. Acceptance keeps workspaces. Respect org read-only refusals.
-
-`wait_seconds` observes up to 50 seconds after dispatch. Inline observation: `completed` (this input's `reply`), `question` (pending `interaction_id`), or `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`. It records known input and session ids and never answers questions, accepts tasks, resends or cancels work. Normal supervision and `task_review` apply. Older nodes may time out instead of an unrelated reply. Only an immediately dispatchable single task waits.{{template "shared/mcp_language" .}}
+wait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit: normal receipt. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -23,12 +11,15 @@ Workspace new isolates and can name a branch (default task/<todo id>). Existing 
   "properties": {
     "wait_seconds": {
       "type": "integer",
-      "minimum": 0,
-      "description": "0/omitted: normal receipt"
+      "minimum": 0
     },
     "supervisor": {
       "type": "string",
-      "description": "optional leader id (assistant.leaders), selected by main; omitted: planning lead or main"
+      "description": "leader; omit=self"
+    },
+    "preview_parents": {
+      "type": "boolean",
+      "description": "candidates+evidence"
     },
     "tasks": {
       "type": "array",
@@ -45,72 +36,73 @@ Workspace new isolates and can name a branch (default task/<todo id>). Existing 
           "why"
         ],
         "properties": {
+          "read_scopes": {{template "shared/read_scopes_schema" .}},
           "title": {
             "type": "string",
-            "description": "{{if eq .Lang "en"}}Card title in English, under 20 characters.{{else if eq .Lang "ja"}}カードに表示する日本語のタイトル（20文字未満）。{{else}}Card title in Chinese, under 20 characters.{{end}}"
+            "description": "{{if eq .Lang "en"}}English ≤19 chars{{else if eq .Lang "ja"}}カードに表示する日本語のタイトル（20文字未満）。{{else}}Chinese ≤19 chars{{end}}"
           },
-          "context": {"type": "string", "description": "extra facts; no project background"},
+          "context": {"type": "string"},
           "prompt": {
-            "type": "string",
-            "description": "goal, bounds and facts; manager adds context, criteria and rules"
+            "type": "string"
           },
+          "agent_notes": {{template "shared/agent_notes_schema" .}},
           "skip_project_memory": {
             "type": "boolean",
-            "description": "default false; true skips project/direction memory in prompt"
+            "description": "default false; no project/direction memory in prompt"
           },
-          "pool": {
+{{if .ExecutionPools}}          "pool": {
             "type": "string",
-            "description": "pool id or alias; it picks the computer"
+            "description": "id/alias"
           },
-          "machine": {
+{{end}}          "machine": {
             "type": "string",
-            "description": "Machine id."
+            "description": "omit=auto"
           },
           "machine_policy": {
             "type": "string",
             "enum": ["fixed", "flexible"],
-            "description": "fixed (default) or flexible (health-based moves for portable work)"
+            "description": "default fixed; flexible=overflow"
           },
           "placement_constraints": {
             "type": "object",
             "additionalProperties": false,
-            "description": "Optional auto-placement constraints when machine is omitted.",
             "properties": {
               "os": {"type": "string", "enum": ["linux", "darwin", "windows"]},
               "capabilities": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
-              "require_hub": {"type": "boolean", "description": "default false (excludes hub)"},
+              "require_hub": {"type": "boolean"},
               "workload": {"type": "string", "enum": ["light", "standard", "heavy"]},
               "candidate_machines": {"type": "array", "maxItems": 32, "items": {"type": "string"}}
             }
           },
           "cwd": {
             "type": "string",
-            "description": "Abs or ~/ dir; omit for scratch/backend/container."
+            "description": "{{if eq .Lang "ja"}}絶対パスか ~/（Space は省略可）{{else}}abs/~/; Space opt.{{end}}"
           },
           "workspace": {
             "type": ["string", "object"],
-            "description": "policy; existing: path/id",
             "oneOf": [
               { "type": "string", "enum": ["new", "none", "scratch"] },
+              { "type": "object", "required": ["none"], "additionalProperties": false, "properties": { "none": { "type": "boolean", "const": true } } },
+              { "type": "object", "required": ["scratch"], "additionalProperties": false, "properties": { "scratch": { "type": "boolean", "const": true } } },
               { "type": "object", "required": ["backend"], "additionalProperties": false, "properties": { "backend": { "type": "object", "required": ["operation_id"], "additionalProperties": false, "properties": { "operation_id": { "type": "string", "minLength": 1 }, "host": { "type": "string" } } } } },
               { "type": "object", "required": ["container"], "additionalProperties": false, "properties": { "container": { "type": "object", "additionalProperties": false, "properties": { "selected_repo_ids": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "operation_id": { "type": "string", "minLength": 1 }, "host": { "type": "string" } } } } },
               { "type": "object", "required": ["existing"], "additionalProperties": false, "properties": { "existing": { "type": "string", "minLength": 1 }, "queue": { "type": "boolean" } } },
               { "type": "object", "required": ["new"], "additionalProperties": false, "properties": { "new": { "type": "object", "additionalProperties": false, "properties": { "branch": { "type": "string" } } } } }
             ]
           },
-          "launcher": {
-            "type": "string",
-            "description": "listed launcher; omit for Coding default"
+          "runtime": {"type": "string"},
+{{if not .CollaborationRoles}}          "channel": {"type": "string"},
+{{end}}          "capability": {"type": "string", "enum": ["readonly", "plan", "workspace", "full"]},
+{{if not .CollaborationRoles}}          "launcher": {
+            "type": "string"
           },
-          "host": {
-            "type": "string",
-            "description": "agy (companion) or enabled engine"
+{{end}}          "host": {
+            "type": "string"
           },
           "model": {
-            "type": "string",
-            "description": "model id/alias; empty: launcher default"
+            "type": "string"
           },
-          "model_aliases": {"type":"object","description":"Claude Code IDs: sonnet_model, haiku_model, opus_model, fable_model, subagent_model.","additionalProperties":{"type":"string"}},
+          "model_aliases": {"type":"object","description":"Claude Code ids","additionalProperties":{"type":"string"}},
           "permission": {
             "type": "string",
             "enum": [
@@ -119,41 +111,45 @@ Workspace new isolates and can name a branch (default task/<todo id>). Existing 
               "plan",
               "auto",
               "bypassPermissions"
-            ],
-            "description": "mode; empty: writable default; TRAE/omp take none"
+            ]
           },
           "role": {
             "type": "string",
             "enum": ["worker", "leader"],
-            "description": "worker or leader (starts/reviews direct workers)"
+            "description": "leader starts/reviews workers"
           },
+{{if .CollaborationRoles}}
+          "role_pipeline": {"type": "object", "description": "Handoff on one deliverable. Use listed @roles. enabled:true, stages[{role,kind,prompt,parallel_roles?}] (parallel_roles: 2-4 unique read-only @roles for review/verify)"},
+{{end}}
           "ultracode": {
             "type": "boolean",
-            "description": "large tasks only (Claude Code 2.1.284+ multi-agent); small: false; never in prompt/title"
+            "description": "large tasks; not in prompt"
           },
-          "multi_issue_report": {"type":"boolean","description":"Only for a report investigating several issues; requires a findings list before park or close."},
+          "agy_mode": {
+            "type": "string",
+            "enum": ["boost", "goal", "teamwork"]
+          },
+          "multi_issue_report": {"type":"boolean","description":"needs findings"},
           "readonly": {
-            "type": "boolean",
-            "description": "true only for read-only tasks; false for authorized edits. Adds「本任务只读：不改项目文件、不提交、不对外写入」when true"
+            "type": "boolean"
           },
           "work_mode": {
             "type": "string",
             "enum": ["execute", "research", "coordinate"],
-            "description": "New task only. Defaults to research for readonly and execute otherwise."
+            "description": "How the task is carried out. You MUST set \"research\" for every writable acceptance, review, investigation or research ticket testing or referencing another PR (must not report delivery_pr); \"coordinate\" for coordination. Omitted defaults to \"execute\" (only for implementation tickets producing this task's own delivery PR). The server does not infer the role from the prompt, so undeclared tickets keep execute and may be asked for delivery_pr."
           },
           "completion_mode": {
             "type": "string",
-            "enum": ["inherit", "draft", "ready", "landed", "verified"],
-            "description": "New task. Inherit uses assistant settings. Draft is a draft artifact, ready is for review, landed is merged or published, verified is confirmed live."
+            "enum": ["inherit", "draft", "ready", "landed", "verified"]
           },
           "user_requested": {
             "type": "boolean",
-            "description": "True only if user's latest message asked for it."
+            "description": "if user's last message asked"
           },
-          "owner_step": {"type": "string", "enum": ["money", "outward", "irreversible"], "description": "money, outward speech, or unagreed irreversible step"},
+          "owner_step": {"type": "string", "enum": ["money", "outward", "irreversible"]},
           "why": {
             "type": "string",
-            "description": "{{if eq .Lang "en"}}One-line reason in English for the machine, directory and model.{{else if eq .Lang "ja"}}コンピュータ、ディレクトリ、モデルを選ぶ理由を日本語で一行に記述します。{{else}}Chinese one-line reason for machine, directory and model.{{end}}"
+            "description": "{{if eq .Lang "en"}}English: dir/model{{else if eq .Lang "ja"}}ディレクトリ・モデルの理由（日本語）。{{else}}Chinese: dir/model{{end}}"
           },
           "done_when": {
             "type": "array",
@@ -161,11 +157,11 @@ Workspace new isolates and can name a branch (default task/<todo id>). Existing 
             "items": {
               "type": "string"
             },
-            "description": "{{if eq .Lang "en"}}Checkable acceptance results in English, one per entry, shared with the Agent. Nonempty for writable tasks; ignored with continues.{{else if eq .Lang "ja"}}Agent に伝える確認可能な完了条件を日本語で一項目ずつ記述します。書き込み可能なタスクは一つ以上必須です。continues 指定時は無視されます。{{else}}Chinese checkable acceptance results told to Agent, one per entry. Nonempty for writable tasks; ignored with continues.{{end}}"
+            "description": "{{if eq .Lang "ja"}}検証可能な完了条件（日本語）。{{else}}Checkable ({{if eq .Lang "en"}}English{{else}}Chinese{{end}});{{end}} only guided writes require"
           },
           "goal": {
             "type": "string",
-            "description": "{{if eq .Lang "en"}}Owner's one-line outcome in English. Required for read-only tasks; writable tasks default to the title.{{else if eq .Lang "ja"}}ユーザーが得る結果を日本語で一行に記述します。読み取り専用タスクでは必須です。書き込み可能なタスクで省略した場合はタイトルを使います。{{else}}Owner's one-line Chinese outcome. Required read-only; writable defaults to title.{{end}}"
+            "description": "{{if eq .Lang "en"}}English outcome; readonly{{else if eq .Lang "ja"}}得られる結果（日本語）。読み取り専用タスクは必須。{{else}}Chinese outcome; readonly{{end}}"
           },
           "out_of_bounds": {
             "type": "array",
@@ -173,20 +169,19 @@ Workspace new isolates and can name a branch (default task/<todo id>). Existing 
             "items": {
               "type": "string"
             },
-            "description": "{{if eq .Lang "en"}}Optional forbidden actions or areas in English, one per entry.{{else if eq .Lang "ja"}}任意の禁止事項や対象外の範囲を日本語で一項目ずつ記述します。{{else}}Optional forbidden actions/areas, in Chinese, one per entry.{{end}}"
+            "description": "{{if eq .Lang "en"}}Forbidden (English){{else if eq .Lang "ja"}}禁止事項・対象外（日本語）。{{else}}Forbidden (Chinese){{end}}"
           },
-          "due": {"type": "string", "description": "as todo_create; omit: kept/auto"},
+          "due": {"type": "string", "description": "RFC3339/2h/3d"},
           "continues": {
             "type": "string",
-            "description": "Original todo id (needs continues_why); reuses todo/brief, stops prior Agents, reopens if closed."
+            "description": "prior todo+continues_why"
           },
           "scope_revision": {
             "type": "string",
-            "description": "With continues after scope change: exact task_scope scope_revision."
+            "description": "scope rev"
           },
           "continues_why": {
-            "type": "string",
-            "description": "With continues: one-line replacement reason."
+            "type": "string"
           },
           "distinct_from": {
             "type": "array",
@@ -207,72 +202,68 @@ Workspace new isolates and can name a branch (default task/<todo id>). Existing 
                 }
               }
             },
-            "description": "new tasks only: explain each conflicting open todo. Reasons stay in the brief"
+            "description": "per open todo: why"
           },
           "started_why": {
             "type": "string",
-            "description": "Non-owner-requested start reason saved in brief."
+            "description": "why unrequested"
           },
           "attachments": {
             "type": "array",
             "maxItems": 8,
             "items": {
               "type": "string"
-            },
-            "description": "Abs paths of chat files (Claude/app); copied with updated mentions."
+            }
           },
           "expect_minutes": {
             "type": "integer",
-            "minimum": 0,
-            "description": "Optional minutes override (0/omit: auto or 60m)."
+            "minimum": 0
           },
           "project": {
             "type": "string",
-            "description": "Existing kb_list projects slug/name; no near-duplicates."
+            "description": "existing kb project"
           },
           "audience": {
             "type": "string",
+            "description": "autonomous: caller; human: owner",
             "enum": [
               "human",
               "autonomous"
-            ],
-            "description": "Optional to-do audience."
+            ]
           },
           "direction_id": {
-            "type": "string",
-            "description": "Direction id."
+            "type": "string"
           },
           "part_of": {
             "type": "string",
-            "description": "Request todo this is a piece of."
+            "description": "matter root; own acceptance"
           },
           "after": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "With part_of: prerequisite pieces."
+            "description": "start prereqs only"
           },
           "todo_id": {
             "type": "string",
-            "description": "Caller's open/failed-start todo with no live Agent; equals continues if both set."
+            "description": "own todo, no live Agent"
           },
           "inbox_item": {
             "type": "string",
-            "description": "Inbox ID or 'none' to skip. Omit for strong-match inference outside continuations. Never files or replies."
+            "description": "Inbox id/none"
           },
           "tier": {
             "type": "string",
-            "description": "Agent preset from 模型档位; explicit launcher/model/effort/speed override."
+            "description": "{{if .CollaborationRoles}}Worker collaboration role handle. Omit to use the default role.{{else}}preset; launcher/model/effort/speed win{{end}}"
           },
           "speed": {
             "type": "string",
             "enum": ["standard", "fast", "ultrafast"],
-            "description": "new-start speed; standard/omitted: default; Codex: fast/ultrafast; Claude Code: fast"
+            "description": "standard/fast/ultrafast speed"
           },
           "effort": {
-            "type": "string",
-            "description": "Explicit effort; omit for tier/purpose default."
+            "type": "string"
           }
         }
       }

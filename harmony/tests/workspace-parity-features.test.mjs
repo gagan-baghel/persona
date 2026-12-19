@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { resolveArkTSImport } from './support/arkts-import.mjs';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { testFixture } from './support/test-resources.mjs';
 
@@ -16,8 +17,9 @@ registerHooks({
       return { url: 'wp:repo', shortCircuit: true };
     }
     if (specifier === '@kit.ArkTS') return { url: 'wp:arkts', shortCircuit: true };
+    if (specifier === '../core/DemoRichMediaFixtures') return { url: new URL('../core/DemoRichMediaFixtures.ts', context.parentURL).href, shortCircuit: true };
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
-      return { url: new URL(specifier.endsWith('.ets') ? specifier : specifier + '.ets', context.parentURL).href, shortCircuit: true };
+      return resolveArkTSImport(specifier, context.parentURL);
     }
     return next(specifier, context);
   },
@@ -240,6 +242,21 @@ test('TodoWaitText handles all wait kinds, PR blockers, overdue highlight, and s
   assert.equal(parked.kindTitle, 'Parked');
   assert.equal(parked.sourceURL, undefined, 'deduplicates sourceURL matching contact.url');
   assert.equal(parked.contact.url, 'https://example.com/msg/1');
+
+  const satNowMs = new Date(2026, 10, 28, 10, 0, 0).getTime();
+  const friSinceIso = new Date(2026, 10, 27, 16, 0, 0).toISOString();
+  const zhSince = rowSummary(
+    { kind: 'person_reply', waiting_on: 'Alex', since: friSinceIso },
+    satNowMs,
+    { sinceAt: '始于 {time}', waitingOnTarget: '等待 {target}' },
+    'zh-CN'
+  );
+  assert.equal(zhSince.timing, '始于 周五 16:00');
+  const enSince = rowSummary(
+    { kind: 'person_reply', waiting_on: 'Alex', since: friSinceIso },
+    satNowMs
+  );
+  assert.equal(enSince.timing, 'Since Fri 16:00');
 });
 
 test('TodoWorkspace decodes wait payloads and surfaces matching Done to-dos under a distinct Done section during search', () => {

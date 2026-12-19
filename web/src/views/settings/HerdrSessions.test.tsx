@@ -35,18 +35,20 @@ const initial: HerdrSessionsState = {
   live: true,
 };
 
-async function show(state: HerdrSessionsState = initial) {
+const header = () => host.querySelector<HTMLButtonElement>("#settings-herdr-sessions > button[aria-expanded]")!;
+/** Renders the section with its first answer, and opens its fold (whose rows mount when it opens) unless `open` is false. */
+async function show(state: HerdrSessionsState = initial, open = true) {
   await act(async () => root.render(<HerdrSessions />));
   await act(async () => calls[0].resolve(state));
+  if (open) await act(async () => header().click());
 }
 
 describe("HerdrSessions", () => {
   it("loads detected named sessions and blocks or unblocks one", async () => {
-    await show();
-    const disclosure = host.querySelector<HTMLDetailsElement>("#settings-herdr-sessions")!;
-    expect(disclosure.open).toBe(false);
-    expect(disclosure.querySelector("summary")?.textContent).toBe(t("herdr-sessions.title"));
-    disclosure.open = true;
+    await show(initial, false);
+    expect(header().getAttribute("aria-expanded")).toBe("false");
+    expect(header().textContent).toBe(t("herdr-sessions.title"));
+    await act(async () => header().click());
     expect(calls[0].path).toBe("/machines/computer/herdr/sessions");
     expect(host.textContent).toContain("agent");
     expect(host.textContent).toContain(t("herdr-sessions.running_visible"));
@@ -120,5 +122,51 @@ describe("HerdrSessions", () => {
     await act(async () => calls.at(-1)!.resolve({ sessions: [], blocked: [], live: false }));
     expect(host.textContent).toContain(t("herdr-sessions.empty"));
     expect(host.textContent).toContain(t("herdr-sessions.offline_note"));
+  });
+
+  it("clears draft input on computer switch, preserves concurrent edits during add, fences empty-machines/unmount, and rejects malformed replies", async () => {
+    await show();
+    const getInput = () => host.querySelector<HTMLInputElement>(`input[aria-label="${t("herdr-sessions.session")}"]`)!;
+    const setVal = (value: string) => act(async () => {
+      const el = getInput();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const addBtn = () => [...host.querySelectorAll<HTMLButtonElement>("button")].at(-1)!;
+
+    // Draft input typed for one computer is cleared when switching to another.
+    await setVal("draft-computer");
+    const select = host.querySelector<HTMLSelectElement>("select")!;
+    await act(async () => { select.value = "other"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => calls.at(-1)!.resolve({ sessions: [], blocked: [], live: true }));
+    expect(getInput().value).toBe("");
+
+    // Typing a new name while add() PUT is in flight is not clobbered when PUT resolves.
+    await setVal("worker-1");
+    await act(async () => addBtn().click());
+    const addCall = calls.at(-1)!;
+    await setVal("worker-2");
+    await act(async () => addCall.resolve({ sessions: [], blocked: ["worker-1"], live: true }));
+    expect(getInput().value).toBe("worker-2");
+
+    // Malformed PUT reply (non-array blocked) rolls back cleanly instead of crashing render.
+    const removeBtn = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("herdr-sessions.remove"))!;
+    await act(async () => removeBtn().click());
+    await act(async () => calls.at(-1)!.resolve({ sessions: [], blocked: "bad", live: true }));
+    expect(host.textContent).toContain("worker-1");
+    expect(host.textContent).toContain(t("herdr-sessions.retry"));
+
+    // Leaving all machines while a PUT is in flight invalidates that PUT so it cannot leak back.
+    await act(async () => removeBtn().click());
+    const stalePut = calls.at(-1)!;
+    scope.machines = [];
+    await act(async () => root.render(<HerdrSessions />));
+    await act(async () => stalePut.reject(new Error("stale-herdr-err")));
+    scope.machines = [bothMachines[1]];
+    await act(async () => root.render(<HerdrSessions />));
+    await act(async () => header().click());
+    expect(host.textContent).not.toContain("stale-herdr-err");
+    await act(async () => calls.at(-1)!.resolve({ sessions: [], blocked: ["worker-1"], live: true }));
+    expect(removeBtn().disabled).toBe(false);
   });
 });

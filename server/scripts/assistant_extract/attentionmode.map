@@ -1,0 +1,71 @@
+# The attention mode's mappings (internal/assistant/attentionmode, #7891, #13503): the mode the user sets for a while
+# (fragment, immersive, quiet) under the assistant.attention setting, its cache, its end by itself, the mode in force
+# the hub reads in the profile, whether immersive mode lets a task's question wait, and GET and PUT
+# /api/v1/assistant/attention. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set attention.go -state attention -field zzattentionmode \
+#     -to internal/assistant/attentionmode \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/attentionmode.map rewrite
+# It runs without -tests: the root's attention_test.go and notify_decision_gate_test.go keep their tests that run the
+# mode through the whole Service (the fake hub's profile, the low-distraction switch, phone_notify) and are edited by
+# hand (below), so no test-only name is exported by the tool.
+# The rewrite moves the file (git mv; the root then gets a new attention.go, below), turns s.store(), s.logf and
+# s.handle into Host methods, reads the role with requestrole.Full and the body with reqbody, makes the Service's
+# attention field the component's state and exports what the rest of the package calls. Then the hand edits, which
+# the move's commit lists:
+# - agent_control.go, notifygate_wire.go, profile.go, push_quiet.go, service.go and service_run.go come back from the
+#   commit before the move (git checkout): they keep calling attentionDefersQuestion, attentionNow, attentionProfile,
+#   attentionRoutes and attentionLoop, which become one-line forwarders in the root's new attention.go, and service.go
+#   keeps its attention field of type attentionClock, now an alias of the component's Clock, so its aligned block is
+#   not touched and the Service gains no field.
+# - The generated zzattentionmode_wire.go becomes the root's attention.go, so the root gains no file name: the alias,
+#   the accessor s.attentionMode() (the component made on each use on &s.attention, so every use reads one cache, on a
+#   Service a test builds as a literal too), the forwarders, and the adapter attentionmodeHost with the Service in a
+#   field.
+# - The component's state is the Clock the root hands to New (Component{host, clock}), not a field of its own:
+#   attentionClock is exported as Clock and c := &s.attention reads c := s.clock.
+# - DefersQuestion takes the two conversations of the task it reads (origin, supervisor) instead of the root's Todo,
+#   which the root's forwarder attentionDefersQuestion reads; todoTrack and questionInFocus take them the same way.
+# - Host.Settings, which the tool writes for s.settings(ctx).MachineID, becomes Host.SelfMachine, so Settings stays
+#   out of the Host. The Host embeds platform.Routes for Handle and names Store and Logf itself rather than embedding
+#   platform.Base.
+# - userOnly (extension_trust.go) is copied into shared.go, as notifylog's is.
+# - attentionDefersQuestions had no caller but a root test, which reads the mode itself now: it is deleted, not moved.
+# - attentionmode/host.go (the package doc, the layer, the Host, Component and New); attentionmode/hooks.go: the
+#   mode's clock (setAttentionClockForTest's body), a stored write, the stored mode and one turn of the loop, which
+#   only the root's TestAttentionRoutes and TestPhoneNotifyQuietModeForwardsServerHush take, as the methods
+#   UseModeClock, PutMode, StoredMode and EndIfDue; the doc comments of Clock and Routes.
+# - The root's attention_test.go: TestNewAttentionValidates, TestQuestionInFocus and TestAttentionStaleReadKeepsTheWrite
+#   need no root code and move into attentionmode/attention_test.go (the focus test with the supervisor's id instead
+#   of a Todo), and setAttentionClockForTest goes; TestAttentionRoutes reads the clock, the end and the stored mode
+#   through s.attentionMode() and the hooks. notify_decision_gate_test.go sets the clock and stores the mode through
+#   the hooks.
+# - attentionmode/attention_test.go (new) also tests the mode on a fake Host: the routes, the stored key, the profile,
+#   the end by the system, the cache, the refusals, the focus read through the Host, the loop, and the line logged
+#   for an end the store refuses. They call the component's own names, not the hooks.
+# - docs/server/server.md "Attention modes" names the package's attention.go and Loop, and the Attention row of
+#   docs/architecture/overview.md links it beside the root's attention.go.
+#
+# What stays in the root, and why: attention.go, the side described above, which keeps the file's name, so the text
+# that names it (agent_control.go, push_quiet.go, service.go, service_run.go, docs/architecture/overview.md) stays
+# valid; and the route tests in attention_test.go (above). The debt: the forwarders, until agent_control.go (the to-do
+# cluster's, #19908), profile.go, push_quiet.go, notifygate_wire.go, service.go and service_run.go call the component
+# themselves.
+
+# The routes: platform.Routes, which the Host embeds.
+base handle Handle
+
+# The Service members the component reaches through its Host.
+host publishSoon PublishSoon
+host selfSpace SelfSpace
+host trackKnown TrackKnown
+
+# Root objects: a shared package, or a copy in shared.go that names the root's file.
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident userOnly userOnly
+
+# The exported names of what the rest of the package uses.
+export attentionNow Now
+export attentionProfile Profile
+export attentionDefersQuestion DefersQuestion
+export attentionLoop Loop
+export attentionRoutes Routes

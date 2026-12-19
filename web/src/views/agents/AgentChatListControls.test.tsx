@@ -25,8 +25,8 @@ import { getAgentListFilters, filterAgentList, resetAgentListFilters } from "../
 import { closePalette, getPalette } from "../../lib/palette";
 import { getState, reset, savePins, upsertSession } from "../../lib/store";
 import type { Machine, Session } from "../../lib/types";
-import { AgentsList, Sidebar } from "../Sidebar";
-import { preloadAgentFilterMenu } from "./AgentChatListControls";
+import { AgentsList, Sidebar } from "../shell/navigation/Sidebar";
+import { chatListParts, preloadAgentFilterMenu } from "./AgentFilterEntry";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -68,7 +68,8 @@ const sessions: Session[] = [
 let host: HTMLDivElement;
 let root: Root;
 
-beforeAll(async () => { await preloadAgentFilterMenu(); });
+// the menu, and the chat-list rows, chips and filter rules it opens, as loaded chunks (both load on intent in the app)
+beforeAll(async () => { await Promise.all([preloadAgentFilterMenu(), chatListParts.load()]); });
 
 beforeEach(() => {
   localStorage.clear();
@@ -106,10 +107,15 @@ const menuRow = (label: string) =>
     el.textContent?.includes(label),
   );
 
+/** The title row's ⋯, which holds the Filter (2026-12-02) and carries its count. */
+const listMenu = () => document.querySelector<HTMLButtonElement>('[data-sidebar-agents-controls] [data-testid="agents-list-menu"]')!;
+
+/** Opens the ⋯ and chooses its Filter row: the Filter's menu opens at the ⋯. */
 async function openFilterMenu() {
   await act(async () => {
-    document.querySelector<HTMLButtonElement>('[data-testid="agent-filter-button"]')!.click();
+    listMenu().click();
   });
+  await chooseRow(t("lib-agent-filter.filter"));
 }
 
 async function chooseRow(label: string) {
@@ -131,18 +137,23 @@ function seed() {
 }
 
 describe("Agents list Filter menu (#4397) on the title row, the search in ⌘K (#6589)", () => {
-  it("has no search row: the Filter button sits on the title row, and nothing is between the quick filters and the list", async () => {
+  it("has no search row: the Filter is a row of the title row's ⋯, and nothing is between the quick filters and the list", async () => {
     seed();
     await act(async () => {
       root.render(<AgentsList route={{ name: "agent-list" }} onNewAgent={() => {}} />);
     });
     expect(host.querySelector("input")).toBeNull();
     expect(host.querySelector('[data-testid="agent-dimension-filter-bar"]')).toBeNull();
-    const button = host.querySelector<HTMLElement>('[data-sidebar-agents-controls] [data-testid="agent-filter-button"]')!;
+    expect(host.querySelector('[data-testid="agent-filter-button"]')).toBeNull();
+    const button = listMenu();
     expect(button).not.toBeNull();
-    // beside the title row's other menu button, nothing counted yet
+    // the title row's ⋯, nothing counted yet, its Filter row first
     expect(button.closest(".group\\/sec")).not.toBeNull();
     expect(button.textContent).toBe("");
+    await act(async () => button.click());
+    expect(document.querySelector('[role="menu"] [role="menuitem"]')?.textContent).toBe(t("lib-agent-filter.filter"));
+    await act(async () => button.click());
+    expect(document.querySelector('[role="menu"]')).toBeNull();
     expect(host.querySelector('[data-testid="agent-filter-chips"]')).toBeNull();
     expect(host.querySelector('[data-testid="scoped-filter-strip"]')).toBeNull();
     expect(host.querySelector('[data-testid="search-as-code-plan"]')).toBeNull();
@@ -174,7 +185,8 @@ describe("Agents list Filter menu (#4397) on the title row, the search in ⌘K (
     expect([...host.querySelectorAll<HTMLElement>('[data-testid="agent-chatlist-row"]')].map((r) => r.getAttribute("data-session-id"))).toEqual(["s1"]);
     const strip = host.querySelector<HTMLElement>('[data-testid="scoped-filter-strip"]')!;
     expect(strip.textContent).toContain(`${t("lib-agent-filter.filter_machine")}: Cloud Dev`);
-    expect(host.querySelector('[data-testid="agent-filter-button"]')!.textContent).toBe("1");
+    expect(listMenu().textContent).toBe("1");
+    expect(listMenu().className).toContain("text-accent");
 
     // the chip's × removes it, and the strip goes with the last one
     await act(async () => {
@@ -204,7 +216,7 @@ describe("Agents list Filter menu (#4397) on the title row, the search in ⌘K (
     expect(updatedRows[0].getAttribute("data-session-id")).toBe("s1");
     expect(updatedRows[0].getAttribute("data-pinned")).toBe("true");
   });
-  it("narrows by the query ⌘K put on the list: a chip that reopens ⌘K, counted on the button, cleared by × or Reset", async () => {
+  it("narrows by the query ⌘K put on the list: a chip that reopens ⌘K, counted on the ⋯, cleared by × or Reset", async () => {
     seed();
     localStorage.setItem("persona.agentChatList", "1");
     await act(async () => {
@@ -216,7 +228,7 @@ describe("Agents list Filter menu (#4397) on the title row, the search in ⌘K (
     // the list's operators, as its own field took them
     await act(async () => filterAgentList("machine:gcp"));
     expect(rows()).toEqual(["s1"]);
-    const button = () => host.querySelector<HTMLElement>('[data-testid="agent-filter-button"]')!;
+    const button = listMenu;
     expect(button().textContent).toBe("1");
     const chip = host.querySelector<HTMLElement>('[data-chip="query"]')!;
     expect(chip.textContent).toBe(`${t("lib-agent-filter.query_chip")}: machine:gcp`);
@@ -260,21 +272,21 @@ describe("Agents list Filter menu (#4397) on the title row, the search in ⌘K (
   });
 
   // #11511: 4 px apart, each button's centred 44 px touch-hit square overlapped the next, and the later one took the
-  // earlier one's taps (the right of Filter opened ⋯, the right of ⋯ opened New agent): on a touch screen each is a real
-  // 44 px box, as the fold-all button is
-  it("gives Filter, ⋯ and + a 44 px box of their own on a touch screen", async () => {
+  // earlier one's taps (the right of ⋯ opened New agent): on a touch screen each is a real 44 px box. Filter and fold all
+  // are rows of the ⋯ since 2026-12-02, so the row ends in ⋯ and +.
+  it("gives ⋯ and + a 44 px box of their own on a touch screen, with no Filter or fold-all button beside them", async () => {
     seed();
     getState().features = ["agent_session_archives"];
     await act(async () => {
       root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />);
     });
-    const row = host.querySelector<HTMLElement>('[data-sidebar-agents-controls] [data-testid="agent-filter-button"]')!.parentElement!;
+    const row = listMenu().parentElement!;
     const classes = (label: string) => row.querySelector<HTMLElement>(`:scope > button[aria-label^="${label}"]`)!.className.split(/\s+/);
-    expect(classes(t("lib-agent-filter.filter"))).toEqual(expect.arrayContaining(["[@media(pointer:coarse)]:h-11", "[@media(pointer:coarse)]:min-w-11"]));
+    expect(row.querySelector(`:scope > button[aria-label^="${t("lib-agent-filter.filter")}"]`)).toBeNull();
+    expect(row.querySelector('[data-testid="agents-fold-all"]')).toBeNull();
     expect(classes(t("sidebar.list_menu"))).toContain("[@media(pointer:coarse)]:size-11");
     expect(classes(t("sidebar.new_agent"))).toContain("[@media(pointer:coarse)]:size-11");
     // Pointer-sized controls keep a 28 px box and a transparent 32 px hit area.
-    expect(classes(t("lib-agent-filter.filter"))).toEqual(expect.arrayContaining(["h-5", "min-w-5"]));
     expect(classes(t("sidebar.list_menu"))).toEqual(expect.arrayContaining(["size-7", "before:absolute", "before:-inset-0.5", "before:content-['']"]));
   });
 });

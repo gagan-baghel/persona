@@ -194,18 +194,18 @@ class NoHomePageShotsTest {
         fun openList() {
             rule.onNodeWithContentDescription("Chats").performClick()
             rule.waitForIdle()
-            rule.onAllNodesWithContentDescription("Chat actions").assertCountEquals(2)
+            rule.onAllNodesWithContentDescription("Chat actions").assertCountEquals(1)
         }
         fun capture(name: String) = captureAllWindows(name, "archive-end-shots")
         for (s in AppStyle.entries) for (d in listOf(false, true)) {
             style = s; dark = d
             reset()
             openList()
-            rule.onAllNodesWithContentDescription("Chat actions")[1].performClick()
+            rule.onAllNodesWithContentDescription("Chat actions")[0].performClick()
             rule.onNodeWithText("Archive").performClick()
             rule.waitUntil(5_000) { hub.archived == listOf(side) }
             rule.waitForIdle()
-            rule.onAllNodesWithContentDescription("Chat actions").assertCountEquals(1)
+            rule.onAllNodesWithContentDescription("Chat actions").assertCountEquals(0)
             rule.onNodeWithText("Archived (1)").assertExists()
             rule.onNodeWithText("Archived").assertExists()
             rule.onAllNodesWithText("Trip plan").assertCountEquals(1)
@@ -220,22 +220,22 @@ class NoHomePageShotsTest {
 
             reset()
             openList()
-            rule.onAllNodesWithContentDescription("Chat actions")[1].performClick()
+            rule.onAllNodesWithContentDescription("Chat actions")[0].performClick()
             rule.onNodeWithText("End…").performClick()
             rule.onNodeWithText("End chat").performClick()
             rule.waitUntil(5_000) { hub.ended == listOf(side) }
             rule.waitForIdle()
-            rule.onAllNodesWithContentDescription("Chat actions").assertCountEquals(1)
+            rule.onAllNodesWithContentDescription("Chat actions").assertCountEquals(0)
             rule.onAllNodesWithText("Trip plan").assertCountEquals(0)
             rule.onAllNodesWithText("Main chat").assertCountEquals(1)
-            rule.onNodeWithText("Main conversation").assertExists()
+            rule.onNodeWithTag("sidebar-header-main").assertExists()
             rule.onNodeWithText("What's on my calendar today?").assertExists()
             rule.onNodeWithText("Two meetings: design review at 10:00 and a 1:1 at 15:30.").assertExists()
             rule.onAllNodesWithText("Archived (1)").assertCountEquals(0)
             capture("archive-end-$name-3-end-list")
             back()
             rule.onAllNodesWithText("Main chat").assertCountEquals(1)
-            rule.onNodeWithText("Main conversation").assertDoesNotExist()
+            rule.onNodeWithTag("sidebar-header-main").assertDoesNotExist()
             rule.onNodeWithText("What's on my calendar today?").assertExists()
             capture("archive-end-$name-4-end-main")
         }

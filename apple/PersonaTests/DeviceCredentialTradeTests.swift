@@ -3,7 +3,7 @@ import PersonaWire
 import Testing
 @testable import Persona
 
-/// After pairing, the device trades the pairing token for its own (docs/protocol/protocol.md「临时配对」), and the hub drops the
+/// After pairing, the device trades the pairing token for its own (docs/protocol/protocol.md「Temporary pairing」), and the hub drops the
 /// pairing token a couple of minutes later. Every socket on it has to move to the device token, whatever address or route
 /// it took, or the app sits on 401 and Connecting… for good (#2766).
 @MainActor

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -22,9 +23,9 @@ func TestAssistantBypassDefaultPostgres(t *testing.T) {
 		}
 	}
 	now := time.Now()
-	task := Task{ID: "routine", Title: "Read status", Prompt: "Read local status", Repeat: repeatOnce, Enabled: true}
+	task := schedule.Task{ID: "routine", Title: "Read status", Prompt: "Read local status", Repeat: schedule.RepeatOnce, Enabled: true}
 	setTasks(s, task)
-	_, err := s.runTask(task, now, now, true, false)
+	_, err := s.schedule().RunTask(task, now, now, true, false)
 	if err != nil || f.sends[len(f.sends)-1]["permission_mode"] != proto.ModeBypass {
 		t.Fatalf("scheduled start mode: %v %v", f.sends, err)
 	}

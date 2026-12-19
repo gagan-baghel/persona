@@ -54,6 +54,7 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://local.invalid");
     if (url.pathname.endsWith("/fs")) return Promise.resolve(Response.json({ entries: [] }));
+    if (url.pathname === "/api/v1/auth/tokens") return Promise.resolve(Response.json({ current: "dev_a" }));
     if (url.pathname === "/api/v1/machines") return Promise.resolve(Response.json({ machines: [] }));
     return new Promise<Response>((resolve) => calls.push({
       path: url.pathname,

@@ -1,33 +1,48 @@
 /// <reference types="node" />
-// Settings draws the Extensions and Connectors pages from chunks of their own, loaded when one is opened or its sidebar
-// row is pointed at or focused (Settings.tsx, lazyPage). What only those pages draw (the market, an extension's sign-in
-// and settings, the hub's connectors, the Lark bot, the sent-message rules) stays with them: a static import of any of
-// it from another module would put it back into the Settings chunk, which every Settings page loads.
-import { readdirSync, readFileSync, statSync } from "node:fs";
+// Settings loads Integrations on demand. Its detail and market routes have their own loading boundaries.
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const root = new URL("../../", import.meta.url);
+const retiredPages = ["Extensions", "Channels", "Connectors", "HubConnector", "FeishuBot", "ChannelResource"];
 // each module, and the modules allowed to import it statically (admin/ is an entry of its own)
 const pages: Record<string, string[]> = {
-  Extensions: ["views/settings/IntegrationDetail.tsx"],
-  Connectors: ["views/settings/IntegrationDetail.tsx", "views/settings/integrations/BuiltinDetails.tsx"],
+  SettingsV2Entry: [],
+  BrowserExtensionCard: [],
+  AdmissionSettingsPage: [],
   IntegrationDetail: [],
   Integrations: [],
-  ExtensionMarket: ["views/settings/Extensions.tsx", "views/settings/IntegrationDetail.tsx", "admin/pages/Extensions.tsx"],
-  ExtensionAuth: ["views/settings/Extensions.tsx", "views/settings/IntegrationDetail.tsx"],
-  ExtensionSettingsPage: ["views/settings/Extensions.tsx", "views/settings/IntegrationDetail.tsx"],
+  ExtensionMarket: ["admin/pages/Extensions.tsx"],
+  ExtensionAuth: ["views/settings/IntegrationDetail.tsx"],
+  ExtensionSettingsPage: ["views/settings/IntegrationDetail.tsx"],
+  ExtensionAccess: ["views/settings/IntegrationDetail.tsx"],
+  ExtensionConfiguration: ["views/settings/IntegrationDetail.tsx"],
+  ExtensionPack: ["views/settings/IntegrationDetail.tsx", "views/settings/ExtensionMarket.tsx"],
   ExtensionOperation: ["views/settings/ExtensionMarket.tsx"],
-  HubConnector: [
-    "views/settings/Extensions.tsx",
-    "views/settings/Connectors.tsx",
-    "views/settings/FeishuBot.tsx",
+  ChannelControls: [
     "views/settings/IntegrationDetail.tsx",
-    "views/settings/integrations/BuiltinDetails.tsx",
+    "views/settings/integrations/ChannelSection.tsx",
     "views/settings/integrations/FeishuBotSection.tsx",
-    "views/settings/integrations/ConnectorSection.tsx",
   ],
-  FeishuBot: ["views/settings/Connectors.tsx", "views/settings/integrations/FeishuBotSection.tsx"],
-  SentSettings: ["views/settings/Connectors.tsx", "views/settings/Integrations.tsx"],
+  ConnectorControls: [
+    "views/settings/integrations/BuiltinDetails.tsx",
+    "views/settings/integrations/ConnectorSection.tsx",
+    "views/settings/integrations/FeishuBotSection.tsx",
+  ],
+  ConnectorSignIn: [
+    "views/settings/integrations/BuiltinDetails.tsx",
+    "views/settings/integrations/ConnectorControls.tsx",
+    "views/settings/integrations/ConnectorSection.tsx",
+    "views/settings/integrations/FeishuBotSection.tsx",
+  ],
+  FeishuBotControls: ["views/settings/integrations/FeishuBotSection.tsx"],
+  FeishuBotSection: ["views/settings/IntegrationDetail.tsx"],
+  LarkGatewaySettings: ["views/settings/integrations/BuiltinDetails.tsx"],
+  MailBridge: ["views/settings/integrations/BuiltinDetails.tsx"],
+  useIMessageSettings: ["views/settings/IntegrationDetail.tsx", "views/settings/integrations/BuiltinDetails.tsx"],
+  SentSettings: ["views/settings/Integrations.tsx"],
   SentChatRules: ["views/settings/SentSettings.tsx"],
 };
 
@@ -35,50 +50,75 @@ function sources(dir: URL): string[] {
   return readdirSync(dir).flatMap((name) => {
     const u = new URL(name, dir);
     if (statSync(u).isDirectory()) return sources(new URL(name + "/", dir));
-    return /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name) ? [u.pathname] : [];
+    return /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name) ? [fileURLToPath(u)] : []; // the OS's own path (a URL's pathname is "/C:/…" with "%20" on Windows, #32505)
   });
 }
 
-describe("the Extensions and Connectors pages boundary", () => {
+describe("Settings loading boundaries", () => {
   it("imports what only those pages draw from those pages alone", () => {
-    const base = new URL(root).pathname;
+    const base = fileURLToPath(root);
+    const checks = Object.entries(pages).map(([name, allowed]) => ({
+      name,
+      allowed,
+      staticImport: new RegExp(`^(?:import|export)\\s+(?!type\\b)[^;]*from\\s+["'](?:\\.{1,2}/)+(?:views/)?(?:settings(?:-v2)?/)?(?:integrations/)?${name}["']`, "m"),
+    }));
+    const violations: string[] = [];
     for (const file of sources(root)) {
-      const rel = file.slice(base.length);
+      const rel = relative(base, file).split(sep).join("/"); // with "/" on every OS, as `pages` is written
       const text = readFileSync(file, "utf8");
-      for (const [name, allowed] of Object.entries(pages)) {
-        if (allowed.includes(rel)) continue;
-        const staticImport = new RegExp(`^import\\s+(?!type\\b)[^;]*from\\s+["'](?:\\.{1,2}/)+(?:views/)?(?:settings/)?${name}["']`, "m");
-        expect(text, `${rel} imports ${name}`).not.toMatch(staticImport);
+      for (const { name, allowed, staticImport } of checks) {
+        if (!allowed.includes(rel) && staticImport.test(text)) violations.push(`${rel} imports ${name}`);
       }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it("keeps the retired Settings pages absent", () => {
+    for (const name of retiredPages) {
+      expect(existsSync(new URL(`./${name}.tsx`, import.meta.url)), name).toBe(false);
     }
   });
 
-  it("draws both pages in Settings through lazyPage", () => {
-    const settings = readFileSync(new URL("../Settings.tsx", import.meta.url), "utf8");
-    expect(settings).toMatch(/const Extensions = lazyPage\(\(\) => import\("\.\/settings\/Extensions"\)\.then\(\(m\) => m\.Extensions\)\)/);
-    expect(settings).toMatch(/const Connectors = lazyPage\(\(\) => import\("\.\/settings\/Connectors"\)\.then\(\(m\) => m\.Connectors\)\)/);
-    expect(settings).toMatch(/const Integrations = lazyPage\(\(\) => import\("\.\/settings\/Integrations"\)\.then\(\(m\) => m\.Integrations\)\)/);
-    // the pages render through these in Settings.navigation / Settings.groups tests (loadPages)
+  it("loads Integrations from Settings and its detail from the catalog on demand", () => {
+    const settings = readFileSync(new URL("../settings-v2/SystemIntegrationsPages.tsx", import.meta.url), "utf8");
+    expect(settings).toContain('const Integrations = lazyPage(() => import("../settings/Integrations").then((m) => m.Integrations))');
+    const integrations = readFileSync(new URL("./Integrations.tsx", import.meta.url), "utf8");
+    expect(integrations).toContain('const IntegrationDetail = lazyPage(() => import("./IntegrationDetail").then((m) => m.IntegrationDetail))');
   });
 
-  it("lazily loads SourcesUI in Settings and Integrations without statically importing SourcesUI or SourcesGraph", () => {
-    const settings = readFileSync(new URL("../Settings.tsx", import.meta.url), "utf8");
+  it("loads extension UI when a launcher's extension sections mount", () => {
+    const providers = readFileSync(new URL("./ModelProviders.tsx", import.meta.url), "utf8");
+    expect(providers).not.toMatch(/^import\s+[^;]*from\s+["']\.\/ExtensionView["']/m);
+    expect(providers).toContain('lazyPage(() => import("./ExtensionView").then((m) => m.LauncherExtensionSections))');
+  });
+
+  it("loads the browser extension card on demand in Devices", () => {
+    const devices = readFileSync(new URL("./Devices.tsx", import.meta.url), "utf8");
+    expect(devices).toContain('lazyPage(() => import("./BrowserExtensionCard").then((m) => m.BrowserExtensionCard), { listed: false })');
+  });
+
+  it("loads the catalog, market item, and market management only through lazy routes", () => {
     const integrations = readFileSync(new URL("./Integrations.tsx", import.meta.url), "utf8");
-    const detail = readFileSync(new URL("./IntegrationDetail.tsx", import.meta.url), "utf8");
-    const staticSources = /^import\s+(?!type\b)[^;]*from\s+["'][^"']*subscriptions\/Sources(?:UI|Graph)["']/m;
-    expect(settings).not.toMatch(staticSources);
-    expect(integrations).not.toMatch(staticSources);
-    expect(detail).not.toMatch(staticSources);
-    expect(settings).toMatch(/lazyPage\(\(\) => import\("\.\/subscriptions\/SourcesUI"\)\.then\(\(m\) => m\.SourcesUI\)\)/);
-    expect(integrations).toMatch(/lazyPage\(\(\) => import\("\.\.\/subscriptions\/SourcesUI"\)\.then\(\(m\) => m\.SourcesUI\)\)/);
+    for (const name of ["MarketCatalog", "MarketItem", "Markets"]) {
+      expect(integrations).toContain(`const ${name} = lazyPage(() => import("./ExtensionMarket").then((m) => m.${name}));`);
+    }
+  });
+
+  it("keeps the Sources renderer and graph on demand in every host", () => {
+    const loader = readFileSync(new URL("../subscriptions/lazy-sources.ts", import.meta.url), "utf8");
+    expect(loader).toMatch(/lazyPage\(\(\) => import\("\.\/SourcesUI"\)/);
+    for (const path of ["../settings-v2/SystemIntegrationsPages.tsx", "./Integrations.tsx", "./IntegrationDetail.tsx", "./integrations/IntegrationsFlow.tsx", "../subscriptions/SubscriptionsPage.tsx"]) {
+      const source = readFileSync(new URL(path, import.meta.url), "utf8");
+      expect(source, path).not.toMatch(/^import\s+(?!type\b)[^;]*from\s+["'][^"']*\/Sources(?:UI|Graph)["']/m);
+    }
   });
 
   it("keeps Labs and its forms off the sidebar's import path", () => {
-    const settings = readFileSync(new URL("../Settings.tsx", import.meta.url), "utf8");
-    expect(settings).toMatch(/const LabsSettings = lazyPage\(\(\) => import\("\.\/settings\/Labs"\)/);
+    const settings = readFileSync(new URL("../settings-v2/SystemIntegrationsPages.tsx", import.meta.url), "utf8");
+    expect(settings).toContain('const LabsSettings = lazyPage(() => import("../settings/Labs")');
     for (const path of ["views/SidebarParts.tsx", "lib/labs-catalog.ts", "lib/labs-seen.ts"]) {
       const source = readFileSync(new URL(path, root), "utf8");
-      expect(source, path).not.toMatch(/^import\s+(?!type\b)[^;]*from\s+["'][^"']*\/(?:Labs|ConfigurationForm|labs-seen-write|labs-(?:terminal|todos-v2|integrations-v2|timeline-highlights|agents-highlights))["']/m);
+      expect(source, path).not.toMatch(/^import\s+(?!type\b)[^;]*from\s+["'][^"']*\/(?:Labs|ConfigurationForm|labs-seen-write|labs-(?:terminal|todos-v2|integrations-v2|timeline-highlights|collaboration-roles|agents-highlights))["']/m);
     }
   });
 });

@@ -114,6 +114,21 @@ struct ConfirmationDialogRuleTests {
             """)
     }
 
+    /// A literal title is looked up in the catalog: each of the shared rule's overloads for a title already in words
+    /// (`some StringProtocol`) is disfavored, as SwiftUI's `Text(_: some StringProtocol)` is, so Swift picks the
+    /// `LocalizedStringKey` one for a literal. Without it every literal title showed its English key in every language.
+    @Test func aLiteralTitleIsLookedUp() throws {
+        let rule = try String(contentsOf: Self.apple.appending(path: "Persona/DesignSystem/WindowTextSize.swift"), encoding: .utf8)
+        let lines = rule.components(separatedBy: "\n")
+        let takesWords = lines.indices.filter { lines[$0].range(of: #"func \w+<S: StringProtocol"#, options: .regularExpression) != nil }
+        let favored = takesWords.filter { $0 == 0 || lines[$0 - 1].trimmingCharacters(in: .whitespaces) != "@_disfavoredOverload" }
+        #expect(takesWords.count >= 4, "the shared rule's overloads for a title in words are not where this reads them")
+        #expect(favored.isEmpty, """
+            mark these @_disfavoredOverload, or a literal title is drawn as its English key: \
+            WindowTextSize.swift lines \(favored.map { String($0 + 1) }.joined(separator: ", "))
+            """)
+    }
+
     @Test func findsCallsButNotDeclarationsCommentsOrStrings() {
         let sample = [
             #".confirmationDialog("#,

@@ -68,7 +68,7 @@ func (p Profile) render(src []byte, size int) (*Image, error) {
 	if err != nil || passed != nil {
 		return passed, err
 	}
-	return encode(pic, size)
+	return encode(pic, size, p.Lossless)
 }
 
 // decode is src decoded and upright under p, or, for a HEIC or AVIF p passes, src as it is (passed).
@@ -118,7 +118,7 @@ func fit(src []byte, most int) (*Image, error) {
 		return passed, nil
 	}
 	for _, size := range slices.Backward(Pictures.Sizes) {
-		img, err := encode(pic, size)
+		img, err := encode(pic, size, false)
 		if err != nil {
 			return nil, err
 		}
@@ -129,8 +129,9 @@ func fit(src []byte, most int) (*Image, error) {
 	return nil, fail(CodeTooLarge, http.StatusRequestEntityTooLarge, "no size of it fits in %d bytes", most)
 }
 
-// encode fits pic into size × size (never enlarging): JPEG when the source is opaque, PNG to keep transparency.
-func encode(pic image.Image, size int) (*Image, error) {
+// encode fits pic into size × size (never enlarging): JPEG when the source is opaque, PNG to keep transparency, and
+// PNG for every one when lossless.
+func encode(pic image.Image, size int, lossless bool) (*Image, error) {
 	o, ok := pic.(interface{ Opaque() bool })
 	opaque := ok && o.Opaque() // of the source: scaling may leave an edge pixel a hair short of opaque
 	b := pic.Bounds()
@@ -146,7 +147,7 @@ func encode(pic image.Image, size int) (*Image, error) {
 		pic = dst
 	}
 	var buf bytes.Buffer
-	if opaque {
+	if opaque && !lossless {
 		if err := jpeg.Encode(&buf, pic, &jpeg.Options{Quality: 82}); err != nil {
 			return nil, fail(CodeBadImage, http.StatusUnprocessableEntity, "encode: %v", err)
 		}

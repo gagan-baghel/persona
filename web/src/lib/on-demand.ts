@@ -45,9 +45,10 @@ export function onDemand<M>(importer: () => Promise<M>): OnDemand<M> {
     },
     useModule: (wanted = true) => {
       const current = useSyncExternalStore(subscribe, snapshot, snapshot);
+      // Recheck on a later render if the previous request failed. Pending requests share the same promise.
       useEffect(() => {
         if (wanted && !current) start();
-      }, [wanted, current]);
+      });
       return current;
     },
   };

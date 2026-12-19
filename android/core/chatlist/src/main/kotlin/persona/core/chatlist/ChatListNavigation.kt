@@ -11,6 +11,7 @@ fun ChatListState.readingPosition(): ChatReadingPosition {
 /** The owner freezes its transcript alongside this position. */
 fun ChatListState.holdPosition() {
     epoch++
+    clearReveal()
     dragged = false
     restored = true
     position = position.copy(followsEnd = false)

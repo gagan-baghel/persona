@@ -3,5 +3,5 @@
   "templates": "规则模板",
   "replace_title": "使用「{title}」替换当前规则草稿？",
   "replace": "替换草稿",
-  "replace_body": "模板来自「{extension}」。此操作仅替换输入框中的草稿，不会自动保存，需点击保存后才会在 hub 上生效。"
+  "replace_body": "模板来自「{extension}」。此操作仅替换输入框中的草稿，不会自动保存，需点击保存后才会在 Persona 服务器上生效。"
 }

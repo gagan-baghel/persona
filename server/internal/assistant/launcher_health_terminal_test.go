@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_launcher
+
 package assistant
 
 import (
@@ -9,17 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// terminalRefusal is the node's refusal of a start whose new tab's shell had no launcher (node/shellmiss.go, #1642).
-func terminalRefusal(code, launcher string) *rpc.Error {
-	data, _ := json.Marshal(map[string]string{"delivered": "none", "launcher": launcher, "missing": launcher, "kind": "not_found",
-		"where": "terminal", "pane_shell": "bash", "launcher_shell": "zsh", "rc_file": "~/.zshrc", "line": "bash: " + launcher + ": command not found"})
-	return &rpc.Error{Code: code, Message: "the new tab's shell (bash) has no command " + launcher, Data: data}
-}
 
 func checkedNow(f *fakeHub) []string {
 	f.mu.Lock()
@@ -37,22 +33,22 @@ func TestLauncherHealthNotInTerminal(t *testing.T) {
 	f.repairRes = &proto.LauncherRepair{OK: true}
 	ctx := context.Background()
 
-	s.recordStartFailure(ctx, "l4", "work", terminalRefusal(proto.CodeLauncherMissing, "work"))
+	s.models().RecordStartFailure(ctx, "l4", "work", terminalRefusal(proto.CodeLauncherMissing, "work"))
 	// It stays pickable, with its record: only a real start clears this one, so hiding it would leave no way to make
 	// that start, and the clients gray it out with the reason.
 	var picker struct {
-		Launchers []launcherWithHealth `json:"launchers"`
+		Launchers []models.LauncherWithHealth `json:"launchers"`
 	}
 	if err := json.Unmarshal(getJSON(t, s, "/api/v1/machines/l4/launchers"), &picker); err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(picker.Launchers, func(l launcherWithHealth) bool { return l.Name == "work" })
-	if i < 0 || picker.Launchers[i].Health == nil || picker.Launchers[i].Health.State != healthBlocked ||
-		picker.Launchers[i].Health.Kind != errKindNotInTerminal {
+	i := slices.IndexFunc(picker.Launchers, func(l models.LauncherWithHealth) bool { return l.Name == "work" })
+	if i < 0 || picker.Launchers[i].Health == nil || picker.Launchers[i].Health.State != models.HealthBlocked ||
+		picker.Launchers[i].Health.Kind != models.ErrKindNotInTerminal {
 		t.Fatalf("the picker hid a launcher only a start can clear, or lost its reason: %+v", picker.Launchers)
 	}
 	r := healthState(s, "l4", "work")
-	if r.State != healthBlocked || r.Kind != errKindNotInTerminal || r.Source != healthSourceStart ||
+	if r.State != models.HealthBlocked || r.Kind != models.ErrKindNotInTerminal || r.Source != models.HealthSourceStart ||
 		!strings.Contains(r.BlockedReason, "terminal") || !strings.Contains(r.Error, "has no command work") {
 		t.Fatalf("recorded %+v", r)
 	}
@@ -61,7 +57,7 @@ func TestLauncherHealthNotInTerminal(t *testing.T) {
 		t.Fatalf("checked in the login shell after a terminal failure: %v", got)
 	}
 
-	s.healthRound(ctx, true)
+	s.models().HealthRound(ctx, true)
 	if got := checkedNow(f); strings.Contains(strings.Join(got, " "), "l4/work") {
 		t.Errorf("a round checked it: %v", got)
 	}
@@ -72,32 +68,32 @@ func TestLauncherHealthNotInTerminal(t *testing.T) {
 		t.Errorf("repaired: %d repairs, %d repair agents", repairs, starts)
 	}
 	postJSON(t, s, "/api/v1/launchers/health/check?machine=l4&launcher=work") // the check passes in the login shell
-	if r := healthState(s, "l4", "work"); r.State != healthBlocked || r.Kind != errKindNotInTerminal {
+	if r := healthState(s, "l4", "work"); r.State != models.HealthBlocked || r.Kind != models.ErrKindNotInTerminal {
 		t.Fatalf("a passing check cleared it: %+v", r)
 	}
-	if alt, note, moved := s.healthDetour(ctx, Device{ID: "l4", Home: "/home/me"}, "work"); !moved || alt.ID == "l4" ||
-		!strings.Contains(note, errKindNotInTerminal) {
+	if alt, note, moved := s.models().HealthDetour(ctx, Device{ID: "l4", Home: "/home/me"}, "work"); !moved || alt.ID == "l4" ||
+		!strings.Contains(note, models.ErrKindNotInTerminal) {
 		t.Errorf("not moved: %s %q %v", alt.ID, note, moved)
 	}
 
-	s.recordStartSuccess(ctx, "box", "work") // elsewhere: nothing to clear
-	s.recordStartSuccess(ctx, "l4", "work")
-	if r := healthState(s, "l4", "work"); r.State != healthOK || r.Kind != "" || r.Source != healthSourceStart {
+	s.models().RecordStartSuccess(ctx, "box", "work") // elsewhere: nothing to clear
+	s.models().RecordStartSuccess(ctx, "l4", "work")
+	if r := healthState(s, "l4", "work"); r.State != models.HealthOK || r.Kind != "" || r.Source != models.HealthSourceStart {
 		t.Fatalf("a start that worked did not clear it: %+v", r)
 	}
 	// A missing claude in the terminal is the same class; a start that works does not clear any other failure.
-	s.recordStartFailure(ctx, "l4", "work", terminalRefusal(proto.CodeClaudeMissing, "work"))
-	if r := healthState(s, "l4", "work"); r.Kind != errKindNotInTerminal {
+	s.models().RecordStartFailure(ctx, "l4", "work", terminalRefusal(proto.CodeClaudeMissing, "work"))
+	if r := healthState(s, "l4", "work"); r.Kind != models.ErrKindNotInTerminal {
 		t.Errorf("claude missing in the terminal: %+v", r)
 	}
-	s.recordHealth(ctx, "box", "work", healthResult{err: "API Error: 401 invalid api key", source: healthSourceCheck})
-	s.recordStartSuccess(ctx, "box", "work")
-	if r := healthState(s, "box", "work"); r.State == healthOK || r.Kind != errKindAuth {
+	s.models().RecordHealth(ctx, "box", "work", models.HealthResult{Err: "API Error: 401 invalid api key", Source: models.HealthSourceCheck})
+	s.models().RecordStartSuccess(ctx, "box", "work")
+	if r := healthState(s, "box", "work"); r.State == models.HealthOK || r.Kind != models.ErrKindAuth {
 		t.Errorf("a start cleared an auth failure: %+v", r)
 	}
 	// The same codes without where (the headless assistant's) are no terminal's.
 	plain := &rpc.Error{Code: proto.CodeLauncherMissing, Message: "zsh:1: command not found: work", Data: json.RawMessage(`{"launcher":"work"}`)}
-	if terminalMissing(plain) || !terminalMissing(terminalRefusal(proto.CodeLauncherMissing, "work")) {
+	if models.TerminalMissing(plain) || !models.TerminalMissing(terminalRefusal(proto.CodeLauncherMissing, "work")) {
 		t.Error("terminalMissing")
 	}
 }
@@ -110,12 +106,12 @@ func TestLauncherHealthRecordsAppStarts(t *testing.T) {
 	ctx := context.Background()
 
 	r := terminalRefusal(proto.CodeLauncherMissing, "work")
-	s.StartEnded(ctx, StartEnded{MachineID: "l4", Launcher: "work", Error: r.Message, Code: r.Code, Data: r.Data})
-	if h := healthState(s, "l4", "work"); h.Kind != errKindNotInTerminal || h.State != healthBlocked {
+	s.models().StartEnded(ctx, StartEnded{MachineID: "l4", Launcher: "work", Error: r.Message, Code: r.Code, Data: r.Data})
+	if h := healthState(s, "l4", "work"); h.Kind != models.ErrKindNotInTerminal || h.State != models.HealthBlocked {
 		t.Fatalf("a failed app start: %+v", h)
 	}
-	s.StartEnded(ctx, StartEnded{MachineID: "l4", Launcher: "work", OK: true})
-	if h := healthState(s, "l4", "work"); h.State != healthOK {
+	s.models().StartEnded(ctx, StartEnded{MachineID: "l4", Launcher: "work", OK: true})
+	if h := healthState(s, "l4", "work"); h.State != models.HealthOK {
 		t.Fatalf("a start that worked: %+v", h)
 	}
 	// A successful follow-up can clear the failed start as soon as it is recorded. Read both states in order.
@@ -134,52 +130,52 @@ func TestLauncherHealthRecordsAppStarts(t *testing.T) {
 			return ctx.Err()
 		}
 	}
-	s.StartEnded(ctx, StartEnded{MachineID: "box", Error: "claude exited before showing its input box"})
+	s.models().StartEnded(ctx, StartEnded{MachineID: "box", Error: "claude exited before showing its input box"})
 	<-checking
-	if h := healthState(s, "box", "claude"); h.State != healthFailing || h.Source != healthSourceStart {
+	if h := healthState(s, "box", "claude"); h.State != models.HealthFailing || h.Source != models.HealthSourceStart {
 		t.Fatalf("an app start of claude that failed: %+v", h)
 	}
 	close(release)
 	f.checkWait = nil
 	waitFor(t, "the passing recheck of the failed app start", func() bool {
 		checked := healthState(s, "box", "claude")
-		return checked.State == healthOK && checked.Source == healthSourceCheck
+		return checked.State == models.HealthOK && checked.Source == models.HealthSourceCheck
 	})
-	s.StartEnded(ctx, StartEnded{MachineID: "server", Launcher: "work", Error: "directory /nope does not exist"})
-	if _, ok := s.launcherHealth(ctx, "server", "work"); ok {
+	s.models().StartEnded(ctx, StartEnded{MachineID: "server", Launcher: "work", Error: "directory /nope does not exist"})
+	if _, ok := s.models().LauncherHealth(ctx, "server", "work"); ok {
 		t.Fatal("a refused request counted")
 	}
 
 	// Answered at once: starting, then failed with the refusal's code.
 	starting := proto.Session{SessionID: "a1", Launcher: "work", Starting: true, Status: proto.StatusIdle}
-	s.followStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{starting}})
-	if h := healthState(s, "l4", "work"); h.State != healthOK {
+	s.models().FollowStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{starting}})
+	if h := healthState(s, "l4", "work"); h.State != models.HealthOK {
 		t.Fatalf("a start still starting counted: %+v", h)
 	}
 	failed := proto.Session{SessionID: "a1", Launcher: "work", Status: proto.StatusOffline, StartError: r.Message,
 		StartErrorCode: r.Code, StartErrorArgs: map[string]string{"launcher": "work", "where": "terminal", "pane_shell": "bash"},
 		UpdatedAt: time.Now().UTC()}
 	for range 3 { // listed for a while
-		s.followStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{failed}})
+		s.models().FollowStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{failed}})
 	}
-	if h := healthState(s, "l4", "work"); h.Kind != errKindNotInTerminal || h.Fails != 1 {
+	if h := healthState(s, "l4", "work"); h.Kind != models.ErrKindNotInTerminal || h.Fails != 1 {
 		t.Fatalf("a failed async start: %+v", h)
 	}
 	// Another failure, listed with an updated_at an hour behind the manager's clock (the node's clock is behind):
 	// counted all the same, whatever the record's checked_at.
 	behind := failed
 	behind.SessionID, behind.UpdatedAt = "a0", time.Now().Add(-time.Hour)
-	s.followStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{behind, failed}})
+	s.models().FollowStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{behind, failed}})
 	if h := healthState(s, "l4", "work"); h.Fails != 2 {
 		t.Fatalf("a failure whose node clock is behind: %+v", h)
 	}
 	// Another start, which comes up: the terminal runs it now.
 	again := starting
 	again.SessionID = "a2"
-	s.followStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{again}})
+	s.models().FollowStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{again}})
 	up := proto.Session{SessionID: "a2", Launcher: "work", Status: proto.StatusIdle}
-	s.followStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{up}})
-	if h := healthState(s, "l4", "work"); h.State != healthOK {
+	s.models().FollowStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{up}})
+	if h := healthState(s, "l4", "work"); h.State != models.HealthOK {
 		t.Fatalf("a start that came up did not clear it: %+v", h)
 	}
 }
@@ -193,16 +189,16 @@ func TestLauncherHealthLeavesSwitchesOut(t *testing.T) {
 	ctx := context.Background()
 	// a launcher whose starts did not run in the terminal: a start that works is what clears it
 	r := terminalRefusal(proto.CodeLauncherMissing, "work")
-	s.StartEnded(ctx, StartEnded{MachineID: "l4", Launcher: "work", Error: r.Message, Code: r.Code, Data: r.Data})
-	if h := healthState(s, "l4", "work"); h.Kind != errKindNotInTerminal || h.State != healthBlocked {
+	s.models().StartEnded(ctx, StartEnded{MachineID: "l4", Launcher: "work", Error: r.Message, Code: r.Code, Data: r.Data})
+	if h := healthState(s, "l4", "work"); h.Kind != models.ErrKindNotInTerminal || h.State != models.HealthBlocked {
 		t.Fatalf("a failed start: %+v", h)
 	}
 	switching := proto.Session{SessionID: "a1", Launcher: "work", Starting: true, Status: proto.StatusIdle,
-		PendingSwitch: &proto.PendingSwitch{Launcher: "work", At: time.Now()}}
-	s.followStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{switching}})
+		SessionPending: &proto.SessionPending{PendingSwitch: &proto.PendingSwitch{Launcher: "work", At: time.Now()}}}
+	s.models().FollowStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{switching}})
 	back := proto.Session{SessionID: "a1", Launcher: "claude", Status: proto.StatusIdle}
-	s.followStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{back}})
-	if h := healthState(s, "l4", "work"); h.State != healthBlocked {
+	s.models().FollowStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{back}})
+	if h := healthState(s, "l4", "work"); h.State != models.HealthBlocked {
 		t.Fatalf("a switch counted as a start that worked: %+v", h)
 	}
 }
@@ -217,17 +213,17 @@ func TestLauncherHealthCountsAnAppStartOnceAcrossARestart(t *testing.T) {
 	failed := proto.Session{SessionID: "a1", Launcher: "work", Status: proto.StatusOffline, StartError: r.Message,
 		StartErrorCode: r.Code, StartErrorArgs: map[string]string{"launcher": "work", "where": "terminal", "pane_shell": "bash"},
 		UpdatedAt: time.Now().Add(-time.Hour).UTC()}
-	s.followStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{failed}})
-	if h := healthState(s, "l4", "work"); h.Kind != errKindNotInTerminal || h.Fails != 1 {
+	s.models().FollowStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{failed}})
+	if h := healthState(s, "l4", "work"); h.Kind != models.ErrKindNotInTerminal || h.Fails != 1 {
 		t.Fatalf("a failed async start: %+v", h)
 	}
-	s.StartEnded(ctx, StartEnded{MachineID: "l4", Launcher: "work", OK: true}) // the user fixed the rc file
+	s.models().StartEnded(ctx, StartEnded{MachineID: "l4", Launcher: "work", OK: true}) // the user fixed the rc file
 	// A restart: what memory had is gone, the store keeps the rest.
-	s.health.mu.Lock()
-	s.health.loaded, s.health.recs, s.health.repairs, s.health.counted, s.health.starting = false, nil, nil, nil, nil
-	s.health.mu.Unlock()
-	s.followStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{failed}})
-	if h := healthState(s, "l4", "work"); h.State != healthOK {
+	s.models().HealthState().Mu.Lock()
+	s.models().HealthState().Loaded, s.models().HealthState().Recs, s.models().HealthState().Repairs, s.models().HealthState().Counted, s.models().HealthState().Starting = false, nil, nil, nil, nil
+	s.models().HealthState().Mu.Unlock()
+	s.models().FollowStarts(ctx, DeviceSessions{MachineID: "l4", Sessions: []proto.Session{failed}})
+	if h := healthState(s, "l4", "work"); h.State != models.HealthOK {
 		t.Fatalf("counted again after a restart: %+v", h)
 	}
 }
@@ -259,7 +255,7 @@ func TestTaskStartKeepsTheTerminalRefusal(t *testing.T) {
 		task.ErrorArgs["delivered"] != "" || !strings.Contains(task.Error, "has no command work") {
 		t.Errorf("task %+v", task)
 	}
-	code, args := codedStartRefusal(errors.New("boom"))
+	code, args := models.CodedStartRefusal(errors.New("boom"))
 	if code != "" || args != nil {
 		t.Errorf("a plain error: %q %v", code, args)
 	}
@@ -307,21 +303,4 @@ func TestTodoAgentKeepsTheWordedStartError(t *testing.T) {
 			return err == nil && len(agents) == 1 && strings.Contains(agents[0].StartError, "终端标签页（bash）")
 		})
 	})
-}
-
-// A failed start's start_error in the apps' lists is the hub's sentence for its code, in the user's language and
-// naming the machine; one without a code stays the node's text.
-func TestStartErrorTextWordsTheCode(t *testing.T) {
-	sess := proto.Session{StartError: "the new tab's shell (bash) has no command work", StartErrorCode: proto.CodeLauncherMissing,
-		StartErrorArgs: map[string]string{"launcher": "work", "where": "terminal", "pane_shell": "bash", "launcher_shell": "zsh", "rc_file": "~/.zshrc"}}
-	if got := startErrorText("en", "Lab box", sess); !strings.Contains(got, "new terminal tabs on Lab box (bash) has no command “work”") {
-		t.Errorf("en: %q", got)
-	}
-	if got := startErrorText("ja", "Lab box", sess); !strings.Contains(got, "Lab box の新しいターミナルタブ（bash）には「work」") {
-		t.Errorf("ja: %q", got)
-	}
-	sess.StartErrorCode = "something_else"
-	if got := startErrorText("en", "Lab box", sess); got != sess.StartError {
-		t.Errorf("an unknown code: %q", got)
-	}
 }

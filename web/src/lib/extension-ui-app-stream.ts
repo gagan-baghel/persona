@@ -1,7 +1,7 @@
 // One owner-bound page on the existing authenticated app socket. No automatic write retries.
 import { credentialOwner } from "./api";
 import { safeWebURL } from "./format";
-import { composeText, extensionTrackRoute } from "./extension-ui";
+import { composeText, extensionTrackRoute, isPhoneSettingsURL } from "./extension-ui";
 import { appSocketReady, getState, onAppSocket, onPrivateUIStream, send } from "./store";
 import { decodeStreamEnvelope, ExtensionUIStreamSession, NATIVE_STREAM_COMPONENTS, STREAM_LIMITS, same, type StreamPageOptions } from "./extension-ui-stream";
 import type { Action, UIStreamActionResult, UIStreamEvent, UIStreamReceipt, UIStreamRequest } from "./extension-wire";
@@ -10,7 +10,7 @@ import { canTryUIStream } from "./extension-ui-stream-gate";
 export type NativePagePermission = Interaction & { manager?: string };
 
 export { canTryUIStream } from "./extension-ui-stream-gate";
-type Waiting = { request: UIStreamRequest; action?: Action; resolve: (accepted?: boolean) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout>; receipt?: UIStreamReceipt };
+type Waiting = { request: UIStreamRequest; action?: Action; resolve: (accepted?: boolean) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout>; receipt?: UIStreamReceipt; departed?: boolean };
 export interface AppStreamChannel {
   send(request: UIStreamRequest): void;
   frames(listener: (raw: string) => void): () => void;
@@ -18,6 +18,7 @@ export interface AppStreamChannel {
   connected(): boolean;
 }
 export class AppUIStreamPage {
+  private static readonly pages = new Set<AppUIStreamPage>();
   readonly session: ExtensionUIStreamSession;
   private waiting = new Map<string, Waiting>();
   private receipts = new Map<string, UIStreamReceipt>();
@@ -28,6 +29,7 @@ export class AppUIStreamPage {
     private effect: (result: UIStreamActionResult, event: UIStreamEvent) => void, private failed: (error: Error, fallback: boolean) => void) {
     this.session = new ExtensionUIStreamSession({ ...options, transport: { send: (request) => this.deliver(request) } });
     this.session.setConnected(channel.connected());
+    AppUIStreamPage.pages.add(this);
     this.off = [channel.frames((raw) => this.receive(raw)), channel.connection((connected) => {
       this.session.setConnected(connected);
       if (!connected) this.rejectAll(new Error("App socket disconnected"));
@@ -74,6 +76,13 @@ export class AppUIStreamPage {
     if (error) pending.reject(error); else pending.resolve(accepted);
   }
   private rejectAll(error: Error) { for (const id of this.waiting.keys()) this.settle(id, error); }
+  private soleManagerRequest() {
+    if (this.waiting.size !== 1) return;
+    for (const page of AppUIStreamPage.pages) {
+      if (page !== this && page.manager === this.manager && page.waiting.size) return;
+    }
+    return this.waiting.values().next().value?.request;
+  }
   private identity(receipt: Pick<UIStreamReceipt, "session" | "epoch" | "event_id">) { return JSON.stringify([receipt.session, receipt.epoch, receipt.event_id]); }
   readResult = async (event: Readonly<UIStreamEvent>) => {
     const receipt = this.receipts.get(this.identity(event));
@@ -105,7 +114,7 @@ export class AppUIStreamPage {
         if (r.result?.open_url) {
           // The hub authorizes quick prompts and space-conversation navigation against the owner.
           // Apply the same narrow navigation parser as HTTP outcomes; other URLs stay credential-free https.
-          if (!composeText(r.result.open_url) && !extensionTrackRoute(r.result.open_url) && !safeWebURL(r.result.open_url, true)) {
+          if (!isPhoneSettingsURL(r.result.open_url) && !composeText(r.result.open_url) && !extensionTrackRoute(r.result.open_url) && !safeWebURL(r.result.open_url, true)) {
             throw new Error("Unsafe receipt URL");
           }
         }
@@ -113,6 +122,14 @@ export class AppUIStreamPage {
         if (old && !same(old, r)) throw new Error("Conflicting receipt replay");
         pending!.receipt = r; this.flush();
       } else if (frame.kind === "error") {
+        if (!current && frame.error.code === "invalid") {
+          const open = frame.request_id ? pending?.request : this.soleManagerRequest();
+          if (open?.request === "open" && open.context.conversation_presentations) {
+            this.settle(open.request_id);
+            this.session.retryOpenWithoutConversation();
+            return;
+          }
+        }
         if (!pending) return;
         const error = new Error(frame.error.message || frame.error.code);
         this.settle(frame.request_id, error);
@@ -138,6 +155,15 @@ export class AppUIStreamPage {
       this.session.refresh();
     }
   }
+  discardPendingEffects() {
+    for (const pending of this.waiting.values()) pending.departed = true;
+    this.presentations = [];
+  }
+  private invalidated = false;
+  invalidate() {
+    this.invalidated = true;
+    this.flush();
+  }
   private flushing = false;
   private flush() {
     if (this.flushing || this.disposed) return;
@@ -152,7 +178,7 @@ export class AppUIStreamPage {
         if (!this.receipts.has(key)) {
           if (this.receipts.size >= 256) this.receipts.delete(this.receipts.keys().next().value!);
           this.receipts.set(key, r); // Mark before presentation, including reentrant navigation.
-          if (r.status === "accepted" && r.result && pending.request.request === "event") this.presentations.push({ receipt: r, event: pending.request.interaction });
+          if (!pending.departed && r.status === "accepted" && r.result && pending.request.request === "event") this.presentations.push({ receipt: r, event: pending.request.interaction });
           else if (r.status !== "accepted") this.failed(new Error(r.status), false);
         }
         // A consumed ambiguous callback is settled, never transformed into a fresh action.
@@ -164,10 +190,15 @@ export class AppUIStreamPage {
         if (this.disposed) break;
         if (presentation.receipt.session === snapshot.session && presentation.receipt.epoch === snapshot.epoch) this.effect(presentation.receipt.result!, presentation.event);
       }
+      if (this.invalidated && !this.disposed && this.session.getState().pending === 0) {
+        this.invalidated = false;
+        this.session.refresh();
+      }
     } finally { this.flushing = false; }
   }
   dispose() {
     if (this.disposed) return;
+    AppUIStreamPage.pages.delete(this);
     // An open may still allocate after its navigation page unmounts. Reap that correlated snapshot,
     // not an unrelated owner's session, before dropping the bounded cleanup subscription.
     const opening = new Set([...this.waiting.values()].filter((p) => p.request.request === "open").map((p) => p.request.request_id));

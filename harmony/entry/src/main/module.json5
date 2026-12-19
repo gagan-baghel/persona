@@ -5,7 +5,9 @@
     "description": "$string:module_desc",
     "mainElement": "EntryAbility",
     "deviceTypes": [
-      "phone"
+      "phone",
+      "tablet",
+      "2in1"
     ],
     "deliveryWithInstall": true,
     "installationFree": false,
@@ -21,6 +23,12 @@
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
         "continuable": true,
+        "backgroundModes": [
+          "audioRecording",
+          "audioPlayback",
+          "voip",
+          "dataTransfer"
+        ],
         "supportWindowMode": [
           "fullscreen",
           "split",
@@ -69,6 +77,11 @@
                 "type": "text/uri-list"
               }
             ]
+          },
+          {
+            "actions": [
+              "action.ohos.push.listener"
+            ]
           }
         ],
         "orientation": "auto_rotation_unspecified",
@@ -113,6 +126,88 @@
             "resource": "$profile:form_config"
           }
         ]
+      },
+      {
+        "name": "PersonaLiveViewCardAbility",
+        "srcEntry": "./ets/liveview/PersonaLiveViewCardAbility.ets",
+        "type": "liveViewCard",
+        "description": "$string:live_view_card_ability_desc",
+        "exported": false
+      },
+      {
+        "name": "PersonaLiveViewLockScreenAbility",
+        "srcEntry": "./ets/liveview/PersonaLiveViewLockScreenAbility.ets",
+        "type": "liveViewLockScreen",
+        "description": "$string:xy2_lockscreen_ability_desc",
+        "exported": false
+      },
+      {
+        "name": "PersonaLiveFormExtensionAbility",
+        "srcEntry": "./ets/formability/PersonaLiveFormExtensionAbility.ets",
+        "type": "liveForm",
+        "description": "$string:xy2_liveform_ability_desc",
+        "exported": false
+      },
+      {
+        "name": "PersonaRemoteNotificationAbility",
+        "srcEntry": "./ets/push/PersonaRemoteNotificationAbility.ets",
+        "type": "remoteNotification",
+        "description": "$string:remote_notification_ability_desc",
+        "exported": false
+      },
+      {
+        "name": "PersonaWorkSchedulerAbility",
+        "srcEntry": "./ets/workscheduler/PersonaWorkSchedulerAbility.ets",
+        "type": "workScheduler",
+        "description": "$string:work_scheduler_ability_desc",
+        "exported": false
+      },
+      {
+        "name": "PersonaShareExtensionAbility",
+        "srcEntry": "./ets/shareability/PersonaShareExtensionAbility.ets",
+        "type": "share",
+        "description": "$string:share_extension_ability_desc",
+        "icon": "$media:layered_image",
+        "label": "$string:share_extension_ability_label",
+        "exported": true,
+        "skills": [
+          {
+            "actions": [
+              "ohos.want.action.sendData"
+            ],
+            "uris": [
+              {
+                "scheme": "file",
+                "utd": "general.plain-text",
+                "maxFileSupported": 5
+              },
+              {
+                "scheme": "file",
+                "utd": "general.hyperlink",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.image",
+                "maxFileSupported": 5
+              },
+              {
+                "scheme": "file",
+                "utd": "general.file",
+                "maxFileSupported": 5
+              },
+              {
+                "type": "text/plain"
+              },
+              {
+                "type": "text/uri-list"
+              },
+              {
+                "type": "image/*"
+              }
+            ]
+          }
+        ]
       }
     ],
     "skillProfiles": [
@@ -153,6 +248,9 @@
       },
       {
         "name": "ohos.permission.DETECT_GESTURE"
+      },
+      {
+        "name": "ohos.permission.STYLUS_FRAME_BOOST"
       },
       {
         "name": "ohos.permission.CAMERA",
@@ -225,6 +323,29 @@
       {
         "name": "ohos.permission.READ_PASTEBOARD",
         "reason": "$string:clipboard_reason",
+        "usedScene": {
+          "abilities": [
+            "EntryAbility"
+          ],
+          "when": "inuse"
+        }
+      },
+      {
+        "name": "ohos.permission.READ_IMAGEVIDEO",
+        "reason": "$string:photos_reason",
+        "usedScene": {
+          "abilities": [
+            "EntryAbility"
+          ],
+          "when": "inuse"
+        }
+      },
+      {
+        "name": "ohos.permission.ACCESS_BIOMETRIC"
+      },
+      {
+        "name": "ohos.permission.FLOAT_VIEW",
+        "reason": "$string:float_view_reason",
         "usedScene": {
           "abilities": [
             "EntryAbility"

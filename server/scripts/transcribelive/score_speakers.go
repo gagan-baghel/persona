@@ -168,12 +168,17 @@ type labelTally struct {
 }
 
 func (t *labelTally) add(tl *speakerTimeline, spanStart, spanEnd float64, truthVoice string, mixed bool) {
+	voice, outcome := tl.labelSpan(spanStart, spanEnd)
+	t.addOutcome(voice, outcome, truthVoice, mixed)
+}
+
+// addOutcome counts one sentence whose label is voice with outcome, said by truthVoice (or by more than one: mixed).
+func (t *labelTally) addOutcome(voice string, outcome int, truthVoice string, mixed bool) {
 	t.n++
 	if mixed {
 		t.mixed++
 		return
 	}
-	voice, outcome := tl.labelSpan(spanStart, spanEnd)
 	switch outcome {
 	case outcomeUnlabelled:
 		t.unlabelled++

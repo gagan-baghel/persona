@@ -34,16 +34,6 @@ var (
 	_ repository.ReviewReader = (*Manager)(nil)
 )
 
-// startedNow says whether Run has started everything, without waiting for it.
-func (h *Manager) startedNow() bool {
-	select {
-	case <-h.started:
-		return true
-	default:
-		return false
-	}
-}
-
 // RepositoryProviders are the installed repository_providers contributions, on or off; none before startup.
 func (h *Manager) RepositoryProviders() []repository.ProviderInfo {
 	if !h.startedNow() || h.extensions == nil {

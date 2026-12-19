@@ -163,7 +163,7 @@ export function DocCommentsView({ url, model, writes, resolved, onResolved, onBa
       <div className="flex min-h-0 flex-1 flex-col" style={{ animation: `fade-in 160ms ease-out both` }}>
         <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-3">
           <IconButton icon="arrowLeft" label={t("link-doccomments.back")} onClick={onBack} />
-          <span className="text-[13px] font-semibold text-ink">{t("link-doccomments.title")}</span>
+          <span className="text-meta font-semibold text-ink">{t("link-doccomments.title")}</span>
           <span className="flex-1" />
           <Segmented
             label={t("link-doccomments.status")}
@@ -213,7 +213,7 @@ function ThreadCard({ thread, writes, replying, resolving, onReply, onResolve }:
           <Icon name="read" size={11} /> {t("link-doccomments.whole")}
         </div>
       ) : (
-        <blockquote className="mb-2 line-clamp-2 border-l-2 border-line-strong pl-2 text-[12px] leading-[1.55] text-ink-3">{thread.quote}</blockquote>
+        <blockquote className="mb-2 line-clamp-2 border-l-2 border-line-strong pl-2 text-label leading-[1.55] text-ink-3">{thread.quote}</blockquote>
       )}
       <div className="flex flex-col gap-2.5">
         {thread.replies.map((r) => (
@@ -245,12 +245,12 @@ function Reply({ reply }: { reply: DocReply }) {
         {[...reply.author.name][0] ?? "?"}
       </span>
       <div className="min-w-0 flex-1">
-        <div className="text-[12px] text-ink-3">
+        <div className="text-label text-ink-3">
           <span className="font-medium text-ink-2">{reply.author.name}</span>
           {when && <> · {when}</>}
           {reply.edited && <> · {t("link-doccomments.edited")}</>}
         </div>
-        <div className="text-[13px] leading-[1.6] whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
+        <div className="text-meta leading-[1.6] whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
           {reply.content.map((s, i) => {
             if (s.kind === "mention") {
               return (
@@ -333,7 +333,7 @@ function CommentBox({ url, model, box, focus }: { url: string; model: DocComment
       {line && (
         <div className="mb-2 flex items-center gap-2 rounded-[8px] bg-field py-1 pr-1 pl-2.5" style={{ animation: `fade-up 180ms ${EASE} both` }}>
           <Icon name={target.kind === "thread" ? "chat" : "quote"} size={13} className="shrink-0 text-ink-3" />
-          <div className="min-w-0 flex-1 truncate text-[12px] text-ink-2">
+          <div className="min-w-0 flex-1 truncate text-label text-ink-2">
             <span className="font-medium text-ink">{line.label}</span>
             {line.text && <span className="text-ink-3">{t("link-doccomments.target_text", { text: line.text })}</span>}
           </div>

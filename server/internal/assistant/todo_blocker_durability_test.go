@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -12,9 +14,7 @@ func TestTodoBlockerReceiptReplaysAfterCommitPostgres(t *testing.T) {
 	s, f := newQuietServiceTimed(t, st, heldSuperviseTimings())
 	item := createRequestAndPiece(t, s, "conv1", "Wait for review", "", "", nil)
 	const pr = "https://github.com/example/app/pull/102"
-	if _, err := s.AddTodoBlocker(ctx, item.ID, todoBlockerKindPRMerged, pr, ""); err != nil {
-		t.Fatal(err)
-	}
+	mustAddTodoBlocker(t, ctx, s, item.ID, todoBlockerKindPRMerged, pr, "")
 	fact := todoBlockerPRFact{URL: pr, State: "merged", Merged: true, CheckedAt: time.Now()}
 	s.blockerReconcile.mu.Lock()
 	now := time.Now()

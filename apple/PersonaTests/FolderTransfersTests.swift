@@ -367,7 +367,7 @@ struct FolderTransfersTests {
         #expect(FolderTransfers.message(e("read_only"), name: "a.txt")?.contains("home") == true)
         #expect(FolderTransfers.message(e("too_large"), name: "a.txt")?.contains("2 GB") == true)
         #expect(FolderTransfers.message(APIError(status: 409, message: "MacBook 上的 personad 太旧", fields: ["code": "node_outdated"]), name: "a") == "MacBook 上的 personad 太旧")
-        #expect(FolderTransfers.message(APIError(status: 400, message: "unknown dest"), name: "a")?.contains("hub 版本太旧") == true)
+        #expect(FolderTransfers.message(APIError(status: 400, message: "unknown dest"), name: "a")?.contains("Persona 服务器版本太旧") == true)
         #expect(FolderTransfers.message(CancellationError(), name: "a") == nil)
     }
 

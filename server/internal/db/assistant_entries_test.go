@@ -11,7 +11,7 @@ import (
 )
 
 func ledgerFixture(id string) proto.AssistantEntry {
-	return proto.AssistantEntry{ID: id, Type: "rule", Text: "Use the configured review workflow.", Quote: "Use the configured review workflow.",
+	return proto.AssistantEntry{ID: proto.AssistantEntryID(id), Type: "rule", Text: "Use the configured review workflow.", Quote: "Use the configured review workflow.",
 		Source: proto.AssistantEntrySource{Machine: "computer-a", Session: "session-example", Message: "message-example"}, Scope: proto.AssistantEntryScope{Executor: "system"},
 		By: "user", Trust: "user_verbatim", Status: "active"}
 }
@@ -35,7 +35,7 @@ func TestAssistantEntriesPaginationAndFilters(t *testing.T) {
 	a.Scope.Machine = []string{"computer-a"}
 	a.Scope.Project = []string{"project-example"}
 	future := time.Now().Add(time.Hour)
-	a.ExpiresAt = &future
+	a.ExpiresAt = future
 	a = add(a)
 	if replay, err := d.AppendAssistantEntry(ctx, a); err != nil || !replay.At.Equal(a.At) {
 		t.Fatalf("expiry replay: %+v %v", replay, err)
@@ -51,7 +51,7 @@ func TestAssistantEntriesPaginationAndFilters(t *testing.T) {
 	add(c)
 	past := time.Now().Add(-time.Hour)
 	expired := ledgerFixture("entry-expired")
-	expired.ExpiresAt = &past
+	expired.ExpiresAt = past
 	add(expired)
 	page := func(p proto.AssistantEntriesParams, personal bool) proto.AssistantEntriesResult {
 		t.Helper()
@@ -94,7 +94,7 @@ func TestAssistantEntriesPaginationAndFilters(t *testing.T) {
 	n2 := newest(proto.AssistantEntriesParams{Limit: 2, After: n1.After})
 	var newestIDs []string
 	for _, e := range append(n1.Entries, n2.Entries...) {
-		newestIDs = append(newestIDs, e.ID)
+		newestIDs = append(newestIDs, string(e.ID))
 	}
 	if !reflect.DeepEqual(newestIDs, []string{"entry-later", "entry-c", "entry-b", "entry-a"}) || !n1.HasMore || n2.HasMore {
 		t.Fatalf("newest first: %v (%+v, %+v)", newestIDs, n1, n2)
@@ -122,7 +122,7 @@ func TestAssistantEntriesPaginationAndFilters(t *testing.T) {
 			out := page(tc.p, tc.personal)
 			ids := []string{}
 			for _, e := range out.Entries {
-				ids = append(ids, e.ID)
+				ids = append(ids, string(e.ID))
 			}
 			if !reflect.DeepEqual(ids, tc.want) {
 				t.Fatalf("got %v, want %v", ids, tc.want)
@@ -142,10 +142,10 @@ func TestAssistantEntriesPaginationAndFilters(t *testing.T) {
 			t.Errorf("missing %s", field)
 		}
 	}
-	if !reflect.DeepEqual(original.RelayedVia, []string{"session-relay"}) || original.ExpiresAt == nil || !original.ExpiresAt.Equal(future) {
+	if !reflect.DeepEqual(original.RelayedVia, []string{"session-relay"}) || original.ExpiresAt.IsZero() || !original.ExpiresAt.Equal(future) {
 		t.Fatalf("round trip: %+v", original)
 	}
-	for _, p := range []proto.AssistantEntriesParams{{After: "invalid"}, {By: "automation"}, {Trust: "trusted"}, {Status: "deleted"}, {Limit: 201}, {Scope: &proto.AssistantEntryScopeFilter{Executor: "other"}}} {
+	for _, p := range []proto.AssistantEntriesParams{{After: "invalid"}, {By: "automation!"}, {Trust: "trusted"}, {Status: "deleted"}, {Limit: 201}, {Scope: &proto.AssistantEntryScopeFilter{Executor: "other"}}} {
 		if _, err := d.ListAssistantEntries(ctx, p, true); err == nil {
 			t.Errorf("accepted %+v", p)
 		}
@@ -163,7 +163,7 @@ func TestAssistantEntriesImmutableDecisionsAndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := d.AssistantEntry(ctx, e.ID)
+	got, err := d.AssistantEntry(ctx, string(e.ID))
 	if err != nil || !reflect.DeepEqual(got.Decision, e.Decision) {
 		t.Fatalf("decision: %+v %v", got, err)
 	}
@@ -182,7 +182,7 @@ func TestAssistantEntriesImmutableDecisionsAndLifecycle(t *testing.T) {
 		t.Fatal("conflicting id accepted")
 	}
 	replacement := ledgerFixture("entry-replacement")
-	replacement.Supersedes = e.ID
+	replacement.Supersedes = string(e.ID)
 	if _, err := d.AppendAssistantEntry(ctx, replacement); err != nil {
 		t.Fatal(err)
 	}
@@ -190,13 +190,13 @@ func TestAssistantEntriesImmutableDecisionsAndLifecycle(t *testing.T) {
 	if err != nil || len(list.Entries) != 1 || list.Entries[0].ID != e.ID {
 		t.Fatalf("superseded: %+v %v", list, err)
 	}
-	untouched, _ := d.AssistantEntry(ctx, e.ID)
+	untouched, _ := d.AssistantEntry(ctx, string(e.ID))
 	if !reflect.DeepEqual(untouched, original) {
 		t.Fatal("original changed")
 	}
 	wrong := replacement
 	wrong.ID = "entry-correction"
-	wrong.Supersedes = replacement.ID
+	wrong.Supersedes = string(replacement.ID)
 	wrong.Status = "wrong"
 	if _, err := d.AppendAssistantEntry(ctx, wrong); err != nil {
 		t.Fatal(err)
@@ -216,7 +216,7 @@ func TestAssistantEntriesImmutableDecisionsAndLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	leak := ledgerFixture("entry-declassified")
-	leak.Supersedes = private.ID
+	leak.Supersedes = string(private.ID)
 	if _, err := d.AppendAssistantEntry(ctx, leak); err == nil {
 		t.Fatal("personal declassification accepted")
 	}

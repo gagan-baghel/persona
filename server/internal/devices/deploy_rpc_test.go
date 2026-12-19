@@ -481,7 +481,7 @@ func TestLinkedDeployStopsStaleDesiredVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.nodeUpdateConnected(context.Background(), m.peer, m.info)
-	if s := m.snapshot(); s.Deploying || !strings.Contains(s.DeployError, "hub 版本已变化") {
+	if s := m.snapshot(); s.Deploying || !strings.Contains(s.DeployError, "Persona 服务器版本已变化") {
 		t.Fatalf("snapshot: %+v", s)
 	}
 	n.mu.Lock()

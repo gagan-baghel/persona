@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -7,12 +9,15 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestTriageKeepsGroundedNaturalRequests(t *testing.T) {
+// A request the Agent wrote in its reply stays in the reply: even when the model copies it out as a question, the
+// manager opens no card and records no wait on the user (#22121). Only structured asks put a card in front of the user.
+func TestTriageNaturalRequestsStayInTheReply(t *testing.T) {
 	for _, tc := range []struct {
 		lang, reply, request string
 	}{
@@ -23,9 +28,9 @@ func TestTriageKeepsGroundedNaturalRequests(t *testing.T) {
 		for _, todosV2 := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/todos_v2=%t", tc.lang, todosV2), func(t *testing.T) {
 				s, f := workService(t)
-				setSettings(t, s, func(cfg *Settings) { cfg.TodosV2 = boolPtr(todosV2) })
-				out, err := json.Marshal(triageOut{Phase: proto.WorkBlocked, On: proto.WaitUser,
-					Questions: []proto.Question{{Question: tc.request}}})
+				setSettings(t, s, func(cfg *Settings) { cfg.TodosV2 = models.BoolPtr(todosV2) })
+				out, err := json.Marshal(map[string]any{"phase": proto.WorkBlocked, "on": proto.WaitUser,
+					"questions": []proto.Question{{Question: tc.request}}})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -35,9 +40,11 @@ func TestTriageKeepsGroundedNaturalRequests(t *testing.T) {
 				if n := len(triageCalls(f)); n != 1 {
 					t.Fatalf("model calls = %d, want 1", n)
 				}
-				cards := s.workCards()
-				if len(cards) != 1 || len(cards[0].Questions) != 1 || cards[0].Questions[0].Question != tc.request {
-					t.Fatalf("cards = %+v, want one asking %q", cards, tc.request)
+				if cards := s.workCards(); len(cards) != 0 {
+					t.Fatalf("cards = %+v, want none for a request in the reply", cards)
+				}
+				if w := entryOf(t, s, "s1").Work; w.On == proto.WaitUser || len(w.Questions) != 0 || w.InteractionID != "" {
+					t.Fatalf("work = %+v, want no wait on the user", w)
 				}
 			})
 		}
@@ -72,7 +79,9 @@ func TestTriageStructuredInteractionSkipsModel(t *testing.T) {
 func TestTriageNonUserClassificationsDoNotCreateQuestionCards(t *testing.T) {
 	const reply = "The preview is ready."
 	for _, tc := range []struct {
-		name, answer, phase, on string
+		name, answer string
+		phase        proto.WorkPhase
+		on           string
 	}{
 		{"done", `{"phase":"done","on":"user","questions":[{"question":"The preview is ready."}]}`, proto.WorkDone, ""},
 		{"external", `{"phase":"blocked","on":"external","questions":[{"question":"The preview is ready."}]}`, proto.WorkBlocked, proto.WaitExternal},

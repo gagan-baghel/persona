@@ -1,9 +1,19 @@
 {
   "copy_code": "复制代码",
+  "copy_quote": "复制引用",
   "copy": "复制",
   "copy_table": "复制表格",
+  "share_image": "分享为图片",
   "quote_more": "展开全部",
   "quote_less": "收起",
+  "outward_image": "图片：{host}",
   "toggle_wrap": "切换自动换行",
-  "wrap": "换行"
+  "wrap": "换行",
+  "embed_streaming": "生成完成后加载内嵌视图…",
+  "embed_click_to_load": "点击加载内嵌视图",
+  "embed_open_file": "在文件面板中打开",
+  "embed_loading": "正在加载内嵌视图…",
+  "embed_load_failed": "无法加载内嵌视图",
+  "embed_not_found": "文件不存在",
+  "embed_retry": "重试"
 }

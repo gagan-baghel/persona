@@ -2,6 +2,7 @@ package persona.platform.shortcuts
 
 import android.appwidget.AppWidgetManager
 import android.content.Context
+import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
@@ -13,6 +14,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowBroadcastReceiver
 import org.xmlpull.v1.XmlPullParser
 import persona.core.contracts.Direction
 import persona.core.contracts.DirectionAgent
@@ -81,6 +85,7 @@ class ConversationWidgetSelectionTest {
     }
 
     @Test
+    @Config(shadows = [ShadowGlanceWidgetDeletion::class])
     fun receiversCleanUpOnDeletedAndMigrateOnRestored() {
         val bindingA = ConversationWidgetBinding("hub-a", "m1", "s1", "Alpha", ConversationWidgetKind.Assistant)
         val bindingB = ConversationWidgetBinding("hub-a", "m1", "s2", "Beta", ConversationWidgetKind.Agent)
@@ -100,6 +105,13 @@ class ConversationWidgetSelectionTest {
         assertEquals(bindingB, ConversationWidgetPrefs.read(context, 302, "hub-a"))
         askReceiver.onDeleted(context, intArrayOf(302))
         assertNull(ConversationWidgetPrefs.read(context, 302, "hub-a"))
+    }
+
+    @Implements(GlanceAppWidgetReceiver::class, isInAndroidSdk = false)
+    class ShadowGlanceWidgetDeletion : ShadowBroadcastReceiver() {
+        @Implementation protected fun onDeleted(context: Context, appWidgetIds: IntArray) {
+            // Direct callbacks have no broadcast PendingResult for Glance's asynchronous cleanup.
+        }
     }
 
     @Test
@@ -349,7 +361,35 @@ class ConversationWidgetSelectionTest {
         )
         assertNotNull(offline.main)
         assertTrue(offline.leaders.isEmpty())
+        assertTrue(offline.pinned.isEmpty())
         assertTrue(offline.others.isEmpty())
+
+        // Ordinary pinned conversations appear in their own section without exposing background/archived/space chats.
+        val bgSession = Session(machineId = "m1", sessionId = "bg-1", title = "Background", assistant = true)
+        val spaceSession = Session(machineId = "m1", sessionId = "sp-1", title = "Health", space = "health", assistant = true)
+        val pinnedAssistant = assistant.copy(
+            conversations = listOf(leaderSession, otherAssistant, archivedSession, bgSession, spaceSession),
+            backgroundSupervisor = "bg-1",
+            conversationPins = listOf(
+                persona.core.contracts.api.ConversationPin("chat-2", "m1"),
+                persona.core.contracts.api.ConversationPin("bg-1", "m1"),
+                persona.core.contracts.api.ConversationPin("old-1", "m1"),
+                persona.core.contracts.api.ConversationPin("sp-1", "m1"),
+            ),
+            conversationPinsSupported = true,
+        )
+        val withPins = ConversationWidgetPickerModel.build(
+            assistant = pinnedAssistant,
+            sessions = listOf(leaderSession, otherAssistant, otherAgent, archivedSession, bgSession, spaceSession),
+            currentBinding = null,
+            mainChatTitle = "Main chat",
+            mainChatSubtitle = "Primary conversation",
+            directionFallbackTitle = "Untitled",
+        )
+        assertEquals(listOf("Android Quality"), withPins.leaders.map { it.title })
+        assertEquals(listOf("Travel Plan"), withPins.pinned.map { it.title })
+        assertTrue("Pinned chat must not duplicate in others", withPins.others.none { it.title == "Travel Plan" })
+        assertTrue("Background supervisor must not appear in pinned", withPins.pinned.none { it.title == "Background" })
     }
 
     @Test

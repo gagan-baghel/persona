@@ -7,15 +7,23 @@
 // "Loading" or why it could not read them and "Retry". A hub with no such route (404) is older than the triage: it says so,
 // without a "Retry" that could not help (iOS / Android do the same).
 // "Remind when seen, unanswered" (#5096) is rule-based and spends no tokens: on unless the hub says false, and not tied to the main switch.
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { tRich } from "../../i18n/rich";
 import { api, ApiError, errorText } from "../../lib/api";
 import type { TriageSwitches } from "../../lib/types";
 import { Button, Loading, toast } from "../../ui/atoms";
-import { Group, Row, Switch } from "./SettingsParts";
+import { CompactRowHints, Group, Row, Switch } from "./SettingsParts";
+import { TriageExample } from "./TriageExamples";
+
+const FOLLOW_UP = ["decide", "auto_continue", "wake", "tool_loop", "closeout", "closeout_ask"] as const;
 
 const OFF: TriageSwitches = { enabled: false, auto_continue: false, wake: false, decide: false };
+
+function isTriageSwitches(v: unknown): v is TriageSwitches {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v)
+    && typeof (v as TriageSwitches).enabled === "boolean";
+}
 
 // the hub's default wait before Remind When Seen, Unanswered (assistant/agents_reply.go), when it does not send its own
 const REPLY_REMINDER_MINUTES = 30;
@@ -31,12 +39,30 @@ export function TriageSettings({ onModel }: { onModel?: () => void }) {
   const [unsupported, setUnsupported] = useState(false);
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
+  const followUpId = useId();
+  const reminderId = useId();
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let dead = false;
     setError("");
     api<TriageSwitches>("/agents/triage")
-      .then((r) => !dead && setSw({ ...OFF, ...r }))
+      .then((r) => {
+        if (dead) return;
+        if (!isTriageSwitches(r)) {
+          setError(errorText(new ApiError(502, "", {}, false)));
+          return;
+        }
+        setSw({ ...OFF, ...r });
+      })
       .catch((e) => {
         if (dead) return;
         if (e instanceof ApiError && e.status === 404) setUnsupported(true);
@@ -48,20 +74,27 @@ export function TriageSettings({ onModel }: { onModel?: () => void }) {
   }, [reload]);
 
   const change = async (next: TriageSwitches) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     const before = sw;
     setSw(next);
     setBusy(true);
     try {
-      setSw({ ...OFF, ...(await api<TriageSwitches>("/agents/triage", { method: "PUT", json: next })) });
+      const reply = await api<TriageSwitches>("/agents/triage", { method: "PUT", json: next });
+      if (!mountedRef.current) return;
+      if (!isTriageSwitches(reply)) throw new ApiError(502, "", {}, false);
+      setSw({ ...OFF, ...reply });
     } catch (e) {
+      if (!mountedRef.current) return;
       setSw(before);
       toast(t("settings-triagesettings.save_failed", { error: errorText(e) }), "error");
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
-  const flip = (k: "enabled" | "auto_continue" | "wake" | "decide" | "tool_loop" | "closeout" | "closeout_ask" | "reply_reminder") => (on: boolean) => sw && change({ ...sw, [k]: on });
-  const off = !sw?.enabled;
+  const flip = (k: "enabled" | "reply_reminder" | (typeof FOLLOW_UP)[number]) => (on: boolean) => sw && change({ ...sw, [k]: on });
+  const reminderMinutes = sw?.reply_reminder_minutes || REPLY_REMINDER_MINUTES;
 
   return (
     <Group
@@ -97,35 +130,38 @@ export function TriageSettings({ onModel }: { onModel?: () => void }) {
           </div>
         )
       ) : (
-        <>
-          <Row label={t("settings-triagesettings.title")} hint={t("settings-triagesettings.enabled_hint")}>
-            <Switch on={sw.enabled} onChange={flip("enabled")} disabled={busy} label={t("settings-triagesettings.title")} />
-          </Row>
-          <Row anchor="triage-decide" label={t("settings-triagesettings.decide")} hint={t("settings-triagesettings.decide_hint")}>
-            <Switch on={sw.decide} onChange={flip("decide")} disabled={busy || off} label={t("settings-triagesettings.decide")} />
-          </Row>
-          <Row anchor="triage-auto-continue" label={t("settings-triagesettings.auto_continue")} hint={t("settings-triagesettings.auto_continue_hint")}>
-            <Switch on={sw.auto_continue} onChange={flip("auto_continue")} disabled={busy || off} label={t("settings-triagesettings.auto_continue")} />
-          </Row>
-          <Row anchor="triage-wake" label={t("settings-triagesettings.wake")} hint={t("settings-triagesettings.wake_hint")}>
-            <Switch on={sw.wake} onChange={flip("wake")} disabled={busy || off} label={t("settings-triagesettings.wake")} />
-          </Row>
-          <Row anchor="triage-tool-loop" label={t("settings-triagesettings.tool_loop")} hint={t("settings-triagesettings.tool_loop_hint")} wrapHint>
-            <Switch on={sw.tool_loop === true} onChange={flip("tool_loop")} disabled={busy || off} label={t("settings-triagesettings.tool_loop")} />
-          </Row>
-          {/* Ask for a closeout (#3612): off when the hub does not send it, like tool_loop */}
-          <Row anchor="triage-closeout" label={t("settings-triagesettings.closeout")} hint={t("settings-triagesettings.closeout_hint")} wrapHint>
-            <Switch on={sw.closeout === true} onChange={flip("closeout")} disabled={busy || off} label={t("settings-triagesettings.closeout")} />
-          </Row>
-          {/* Ask for the status afterwards (#3616): off when the hub does not send it, like closeout */}
-          <Row anchor="triage-closeout-ask" label={t("settings-triagesettings.closeout_ask")} hint={t("settings-triagesettings.closeout_ask_hint")} wrapHint>
-            <Switch on={sw.closeout_ask === true} onChange={flip("closeout_ask")} disabled={busy || off} label={t("settings-triagesettings.closeout_ask")} />
-          </Row>
-          {/* no model call, so it works with the triage off */}
-          <Row anchor="triage-reply-reminder" label={t("settings-triagesettings.reply_reminder")} hint={t("settings-triagesettings.reply_reminder_hint", { minutes: sw.reply_reminder_minutes || REPLY_REMINDER_MINUTES })}>
-            <Switch on={replyReminderOn(sw)} onChange={flip("reply_reminder")} disabled={busy} label={t("settings-triagesettings.reply_reminder")} />
-          </Row>
-        </>
+        <CompactRowHints.Provider value={false}>
+          <div>
+            <Row label={t("settings-triagesettings.title")} hint={t("settings-triagesettings.enabled_hint")} wrapLabel wrapHint>
+              <Switch on={sw.enabled} onChange={flip("enabled")} disabled={busy} label={t("settings-triagesettings.title")} />
+            </Row>
+            <TriageExample kind="enabled" active={sw.enabled} />
+          </div>
+          <div role="group" aria-labelledby={followUpId}>
+            <h3 id={followUpId} className="bg-inset px-4 py-2 text-label font-medium text-ink-2">{t("settings-triage.when_enabled")}</h3>
+            <div className="divide-y divide-line">
+              {FOLLOW_UP.map((field) => {
+                const label = t(`settings-triagesettings.${field}`);
+                const on = sw[field] === true;
+                return (
+                  <div key={field}>
+                    <Row anchor={`triage-${field.replaceAll("_", "-")}`} label={label} hint={t(`settings-triagesettings.${field}_hint`)} wrapLabel wrapHint>
+                      <Switch on={on} onChange={flip(field)} disabled={busy || !sw.enabled} label={label} />
+                    </Row>
+                    <TriageExample kind={field} active={sw.enabled && on} />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          <div role="group" aria-labelledby={reminderId}>
+            <h3 id={reminderId} className="bg-inset px-4 py-2 text-label font-medium text-ink-2">{t("settings-triage.independent")}</h3>
+            <Row anchor="triage-reply-reminder" label={t("settings-triagesettings.reply_reminder")} hint={t("settings-triagesettings.reply_reminder_hint", { minutes: reminderMinutes })} wrapLabel wrapHint>
+              <Switch on={replyReminderOn(sw)} onChange={flip("reply_reminder")} disabled={busy} label={t("settings-triagesettings.reply_reminder")} />
+            </Row>
+            <TriageExample kind="reply_reminder" active={replyReminderOn(sw)} minutes={reminderMinutes} />
+          </div>
+        </CompactRowHints.Provider>
       )}
     </Group>
   );

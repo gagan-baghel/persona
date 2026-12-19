@@ -6,7 +6,8 @@
 // list, the failures in plain words) are plain functions for the tests; the page is settings/SentSettings.tsx.
 import type { ChatRuleState } from "./sent-chat-rules";
 import { formatDate, t } from "../i18n";
-import { api, ApiError, errorText } from "./api";
+import { ApiError, errorText } from "./api";
+import type { ScopedAssistantClient } from "./scoped-assistant-api";
 
 // ── wire types ───────────────────────────────────────────
 
@@ -122,14 +123,14 @@ export function sentPage(raw: unknown): SentPage {
   return { items, next: typeof r.next === "number" ? r.next : null };
 }
 
-export async function listSent(o: { before?: number | null; limit?: number; connector?: string | null; signal?: AbortSignal } = {}): Promise<SentPage> {
-  return sentPage(await api<unknown>(sentPath(o), { signal: o.signal }));
+export async function listSent(client: ScopedAssistantClient, o: { before?: number | null; limit?: number; connector?: string | null; signal?: AbortSignal } = {}): Promise<SentPage> {
+  return sentPage(await client.read(sentPath(o), { signal: o.signal, fresh: true }));
 }
 
 /** `POST /connectors/sent/{id}/recall`: the user agreed in the page's own confirm step, so `confirm: true` (the hub shows no
  *  card). The row as the ledger has it afterwards. No timeout: the hub may take about 40 seconds. */
-export async function recallSent(id: number): Promise<SentItem | null> {
-  return row(object(await api<unknown>(`/connectors/sent/${id}/recall`, { method: "POST", json: { confirm: true } })).item);
+export async function recallSent(client: ScopedAssistantClient, id: number): Promise<SentItem | null> {
+  return row(object(await client.request(`/connectors/sent/${id}/recall`, { method: "POST", json: { confirm: true } })).item);
 }
 
 /** Why a recall did not happen, in plain words; a code this page does not know says what the hub said. */

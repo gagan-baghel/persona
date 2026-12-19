@@ -62,8 +62,10 @@ data class TermSpace(
     val abilities: HostAbilities = HostAbilities.fallback(host),
     /** A Git worktree can be created from this workspace (`PaneHost.worktree`). */
     val canWorktree: Boolean = false,
+    /** True strictly when wire `workspaces[].role == "home"` (never inferred from a label like `~`). */
+    val isHome: Boolean = false,
 ) {
-    val canRename: Boolean get() = abilities.rename
+    val canRename: Boolean get() = !isHome && abilities.rename
     val canGit: Boolean get() = abilities.git
     /** Workspace ids are the host's own: a machine with two hosts can list the same one twice, so the page keys by both. */
     val key: String get() = "$host/$id"
@@ -75,6 +77,7 @@ internal fun tabItemKey(machineId: String, space: TermSpace, tab: TermTab) = "ta
 /** "New tab"'s in-flight marker: the workspace on its machine and host. */
 internal fun openingKey(machineId: String, space: TermSpace) = "$machineId\n${space.key}"
 internal fun homeOpeningKey(machineId: String, kind: String) = "$machineId\n$kind"
+internal fun homeSpaceOpeningKey(machineId: String) = "$machineId\n__home__"
 internal fun paneItemKey(machineId: String, space: TermSpace, pane: TermPane) = "pane-$machineId-${space.host}/${pane.pane}"
 
 /** The host that opens a home-directory terminal when this computer has no workspace yet. */
@@ -107,7 +110,7 @@ fun terminalTree(machineId: String, response: PanesResponse?, sessions: List<Ses
                     abilities)
             }.filter { it.panes.isNotEmpty() }
             if (tabs.isEmpty() && !host.newTab) continue
-            out += TermSpace(space.id, host.kind, space.label.ifEmpty { space.id }, space.branch.orEmpty(), host.newTab, tabs, abilities, host.worktree)
+            out += TermSpace(space.id, host.kind, space.label.ifEmpty { space.id }, space.branch.orEmpty(), host.newTab, tabs, abilities, host.worktree, isHome = space.isHome)
         }
     }
     return out

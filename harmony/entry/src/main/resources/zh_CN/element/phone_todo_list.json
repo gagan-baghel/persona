@@ -99,6 +99,10 @@
     {
       "name": "phone_todo_review_ongoing",
       "value": "督办中"
+    },
+    {
+      "name": "phone_todo_review_recheck_waiting",
+      "value": "已退回主管复核"
     }
   ]
 }

@@ -1,7 +1,4 @@
-// Loopback HTTP MCP proxy owned by the opencode runtime (mirrors integrations/grok/lib/mcp.js).
-// Exposes Persona's MCP tools (via `rt.tools` / `rt.callTool` over `~/.persona/runtime.sock`) to opencode sessions
-// without ever passing hub credentials to opencode. Each session (or directory binding) gets its own URL path and
-// requires a random per-process Bearer token checked in constant time.
+// Loopback HTTP MCP proxy owned by the opencode runtime: exposes Persona MCP tools per session without passing hub credentials.
 
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -10,19 +7,12 @@ const MAX_BODY_BYTES = 2 * 1024 * 1024
 
 export { shellWordsRe, extractShellGates, matchShellGate } from '../../runtime-sdk/lib/shell-gates.js'
 
-/**
- * Create a loopback HTTP MCP server bound to `127.0.0.1:0`.
- * @param {{
- *   tools: (binding: any) => Promise<any[]>,
- *   call: (binding: any, name: string, args: Record<string, any>) => Promise<any>,
- *   log?: (msg: string) => void,
- * }} handlers
- */
 export function createMcpProxy({ tools, call, log = () => {} }) {
   const token = randomBytes(32).toString('hex')
   const expectedAuth = Buffer.from(`Bearer ${token}`)
   const routes = new Map() // pathname -> binding object
   let starting
+  let abortStarting
   let closed = false
 
   const server = createServer(async (req, res) => {
@@ -57,17 +47,24 @@ export function createMcpProxy({ tools, call, log = () => {} }) {
         size += chunk.length
         if (size > MAX_BODY_BYTES) {
           res.writeHead(413).end()
+          req.destroy()
           return
         }
         chunks.push(chunk)
       }
-      // Retirement can revoke/replace the binding while a slow request body
-      // is arriving. Possession of the former URL is no longer authority.
       if (closed || routes.get(pathname) !== binding) {
         res.writeHead(404).end()
         return
       }
       const msg = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32600, message: 'Invalid Request' },
+        }))
+        return
+      }
       if (msg.id === undefined) {
         res.writeHead(202).end()
         return
@@ -92,7 +89,8 @@ export function createMcpProxy({ tools, call, log = () => {} }) {
         }
       } else if (msg.method === 'tools/call') {
         const name = typeof msg.params?.name === 'string' ? msg.params.name : ''
-        const args = msg.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {}
+        const rawArgs = msg.params?.arguments
+        const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {}
         const value = await call(binding, name, args)
         result = {
           content: (Array.isArray(value?.content) ? value.content : []).map((b) => (
@@ -128,15 +126,42 @@ export function createMcpProxy({ tools, call, log = () => {} }) {
   async function ensureListening() {
     if (closed) throw new Error('MCP proxy closed')
     starting ??= new Promise((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(0, '127.0.0.1', () => {
-        server.off('error', reject)
+      let settled = false
+      const settle = (fn, value) => {
+        if (settled) return
+        settled = true
+        abortStarting = undefined
+        fn(value)
+      }
+      const onError = (err) => {
+        server.off('listening', onListening)
+        if (!settled) starting = undefined
+        settle(reject, closed ? new Error('MCP proxy closed') : err)
+      }
+      const onListening = () => {
+        server.off('error', onError)
         server.unref?.()
-        resolve()
-      })
+        if (closed) {
+          try { server.closeAllConnections?.() } catch {}
+          try { server.close() } catch {}
+          settle(reject, new Error('MCP proxy closed'))
+          return
+        }
+        settle(resolve)
+      }
+      abortStarting = () => {
+        starting = undefined
+        settle(reject, new Error('MCP proxy closed'))
+      }
+      server.once('error', onError)
+      server.once('listening', onListening)
+      server.listen(0, '127.0.0.1')
     })
     await starting
-    return server.address().port
+    if (closed) throw new Error('MCP proxy closed')
+    const addr = server.address()
+    if (!addr || typeof addr === 'string') throw new Error('MCP proxy closed')
+    return addr.port
   }
 
   function makeEndpoint(port, pathname) {
@@ -148,10 +173,6 @@ export function createMcpProxy({ tools, call, log = () => {} }) {
   }
 
   return {
-    /**
-     * Allocate a route before a session ID exists (ACP `session/new` connects to `mcpServers` during creation).
-     * Call `bind(session)` once `sessionId` is known, and `release()` when the session closes or creation fails.
-     */
     async allocate(initial = {}) {
       const port = await ensureListening()
       const pathname = `/mcp/${randomUUID()}`
@@ -169,12 +190,11 @@ export function createMcpProxy({ tools, call, log = () => {} }) {
           if (typeof session?.assistant === 'boolean') binding.assistant = session.assistant
         },
         release() {
-          routes.delete(pathname)
+          if (routes.get(pathname) === binding) routes.delete(pathname)
         },
       }
     },
 
-    /** Bind a route for a known session (ACP `session/load` or plugin per-session/directory). */
     async forSession(session) {
       const port = await ensureListening()
       const key = encodeURIComponent(String(session?.id || randomUUID()))
@@ -188,7 +208,7 @@ export function createMcpProxy({ tools, call, log = () => {} }) {
         acpServer: { type: 'http', name: 'persona', url: ep.url, headers: ep.headers },
         remoteConfig: { type: 'remote', url: ep.url, headers: ep.headersObject },
         release() {
-          routes.delete(pathname)
+          if (routes.get(pathname) === binding) routes.delete(pathname)
         },
       }
     },
@@ -196,6 +216,7 @@ export function createMcpProxy({ tools, call, log = () => {} }) {
     stop() {
       closed = true
       routes.clear()
+      abortStarting?.()
       try { server.closeAllConnections?.() } catch {}
       try { server.close() } catch {}
     },

@@ -1,0 +1,4 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/QuotaCard">
+    <include layout="@layout/quota_header" />
+    <include layout="@layout/quota_compact" />
+</LinearLayout>

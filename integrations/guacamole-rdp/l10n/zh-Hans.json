@@ -1,0 +1,11 @@
+{
+  "name": "Guacamole 远程桌面",
+  "description": "通过 Apache Guacamole 打开已配置电脑的远程桌面。",
+  "ui": {
+    "guacamole-rdp": "远程桌面"
+  },
+  "desktop": {
+    "open": "打开远程桌面",
+    "offline": "这台电脑已离线。"
+  }
+}

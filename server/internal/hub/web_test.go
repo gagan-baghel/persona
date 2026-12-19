@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"archive/zip"
 	"bytes"
 	"io/fs"
 	"maps"
@@ -66,6 +67,58 @@ func TestWebAppServesFilesAndFallsBackToIndex(t *testing.T) {
 		if w.Code != 404 {
 			t.Fatalf("no web dir: %d", w.Code)
 		}
+	}
+}
+
+func TestWebAppServesBrowserExtensionZipWithoutSPAFallback(t *testing.T) {
+	const filename = "browser-extension.zip"
+	index := []byte("<html>app</html>")
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	member, err := writer.Create("manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := member.Write([]byte(`{"manifest_version":3}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"disk", "embedded"} {
+		t.Run(source, func(t *testing.T) {
+			dir := t.TempDir()
+			var site fs.FS
+			if source == "disk" {
+				if err := os.WriteFile(filepath.Join(dir, "index.html"), index, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				site = fstest.MapFS{"index.html": {Data: index}}
+			}
+			get := func(p string) *httptest.ResponseRecorder {
+				w := httptest.NewRecorder()
+				webFrom(dir, site).ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
+				return w
+			}
+			if w := get("/" + filename); w.Code != http.StatusNotFound {
+				t.Fatalf("missing download: %d %q", w.Code, w.Body)
+			}
+			if w := get("/settings/devices"); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), index) {
+				t.Fatalf("SPA fallback: %d %q", w.Code, w.Body)
+			}
+			if source == "disk" {
+				if err := os.WriteFile(filepath.Join(dir, filename), archive.Bytes(), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				site.(fstest.MapFS)[filename] = &fstest.MapFile{Data: archive.Bytes()}
+			}
+			if w := get("/" + filename); w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/zip" ||
+				w.Header().Get("Cache-Control") != "no-cache" || !bytes.Equal(w.Body.Bytes(), archive.Bytes()) {
+				t.Fatalf("download: %d %v (%d bytes)", w.Code, w.Header(), w.Body.Len())
+			}
+		})
 	}
 }
 

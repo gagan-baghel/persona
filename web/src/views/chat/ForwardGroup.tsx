@@ -24,11 +24,11 @@ export function ForwardGroupBar({ forwards, onRemove }: { forwards: readonly Pic
   return (
     <Bar heading={heading} title={[heading, ...lines].join("\n")} route={forwards.find((f) => f.route)?.route} remove={onRemove && { label: t("chat-forwardto.remove_group"), run: onRemove }} group={forwards.length}>
       {lines.slice(0, GROUP_LINES).map((l, i) => (
-        <span key={i} className="line-clamp-1 text-xs leading-[1.5] text-ink-2 [overflow-wrap:anywhere]">
+        <span key={i} className="line-clamp-1 max-w-full text-tree-row leading-[1.5] text-ink-2 [overflow-wrap:anywhere]">
           {l}
         </span>
       ))}
-      {more > 0 && <span className="text-[11.5px] text-ink-3">{t("chat-forwardto.more", { count: more })}</span>}
+      {more > 0 && <span className="text-submeta text-ink-3">{t("chat-forwardto.more", { count: more })}</span>}
     </Bar>
   );
 }

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -21,7 +23,7 @@ func TestOutboundPromiseConcurrentPreparedUpdateOrdering(t *testing.T) {
 				Ext: map[string]string{"chat": "oc_example", "thread": "omt_example"}}
 			send := func(path, text, id string) error {
 				if path == "inbox" {
-					_, err := h.replyInboxDo(ctx, it.ID, text, id, false, false)
+					_, err := h.Service.replyInboxDo(ctx, it.ID, text, id, false, false)
 					return err
 				}
 				return (feishuSink{h.Service}).answer(ctx, r, text, "", time.Second, true, false, channel.EndDone)
@@ -75,14 +77,14 @@ func TestOutboundPromiseConcurrentPreparedUpdateOrdering(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("old send did not reach the provider")
 			}
-			pending := outwardReceipts(t, h.store())
+			pending := outwardReceipts(t, h.Service.store())
 			if len(pending) != 2 || pending[1].PreparedAt.IsZero() || !pending[1].SentAt.IsZero() {
 				t.Fatalf("missing persisted, unconfirmed old update: %+v", pending)
 			}
 			if err := send(newPath, "I'll post an update within 3 hours.", "newer-promise"); err != nil {
 				t.Fatal(err)
 			}
-			before := outwardReceipts(t, h.store())
+			before := outwardReceipts(t, h.Service.store())
 			if len(before) != 3 || !before[2].Promise || before[2].SentAt.IsZero() ||
 				!before[1].PreparedAt.Before(before[2].SentAt) || !before[2].FulfilledAt.IsZero() ||
 				before[1].Reply.Topic != before[2].Reply.Topic {
@@ -97,14 +99,14 @@ func TestOutboundPromiseConcurrentPreparedUpdateOrdering(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("old send did not complete")
 			}
-			got := outwardReceipts(t, h.store())
+			got := outwardReceipts(t, h.Service.store())
 			if len(got) != 3 || !got[1].SentAt.After(got[2].SentAt) || !got[2].FulfilledAt.IsZero() {
 				t.Fatalf("earlier-prepared update fulfilled a newer promise on late success: %+v", got)
 			}
 			if err := send(oldPath, "Here are the current results.", "fresh-update"); err != nil {
 				t.Fatal(err)
 			}
-			got = outwardReceipts(t, h.store())
+			got = outwardReceipts(t, h.Service.store())
 			if len(got) != 4 || got[2].FulfilledAt.IsZero() || !got[3].PreparedAt.After(got[2].SentAt) {
 				t.Fatalf("fresh cross-path update did not fulfill the newer promise: %+v", got)
 			}

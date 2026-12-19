@@ -20,8 +20,16 @@ nonisolated enum HubPage: Equatable, Hashable, Sendable {
     case inbox
     /// One Inbox item (`/inbox/<id>`); `manager`: the assistant whose item it is, nil for the current one.
     case inboxItem(id: String, manager: String?)
+    /// The Inbox's History tab (`/inbox?view=history`, #22964), at the record `focus` (`&focus=`) when one is named; the
+    /// former Notifications page's `/notifications` and `/notifications/<id>` too. This app's own: not in the route
+    /// table every client follows (spec/fixtures/deep-links) until the other clients read it.
+    case inboxHistory(focus: String?)
     /// The to-do list (`/todos`).
     case todos
+    #if os(iOS)
+    /// The To-dos calendar opened by a Home Screen widget.
+    case todosCalendar
+    #endif
     /// The knowledge base (`/kb`), at one kind of its entries (`/kb/<kind>`).
     case knowledge(kind: String?)
     /// One knowledge entry (`/kb/<kind>/<id>`); meetings and recordings are kinds.
@@ -30,6 +38,8 @@ nonisolated enum HubPage: Equatable, Hashable, Sendable {
     case machines
     /// One computer (`/machines/<id>`).
     case machine(id: String)
+    /// One computer's native terminal subview (`/machines/<id>/terminal`).
+    case machineTerminal(id: String)
     /// Settings (`/settings`), at a tab (`?tab=`) and its item (the tab's own key) when the link names them.
     case settings(tab: String?, item: String?)
     /// A page an extension draws (`/extension/<extension>/<ui>`), in `state` when the link gives one.
@@ -88,6 +98,8 @@ nonisolated enum HubPageLink {
             found = .settings(tab: "extensions", item: parts[1])
         case "extension" where parts.count == 2:
             found = .extensionPage(extension: parts[0], ui: parts[1], state: value("state", in: query))
+        case "terminal" where parts.count == 1 && parts[0] != "." && parts[0] != "..":
+            found = .machineTerminal(id: parts[0])
         default:
             found = nil
         }
@@ -136,7 +148,11 @@ nonisolated enum HubPageLink {
         case "agents" where p.count == 1, "a" where p.count == 1:
             return .agents
         case "inbox" where p.count == 1:
-            return .inbox
+            return value("view", in: query) == "history" ? .inboxHistory(focus: value("focus", in: query)) : .inbox
+        case "notifications" where p.count == 1:
+            return .inboxHistory(focus: nil)
+        case "notifications" where p.count == 2 && !p[1].isEmpty:
+            return .inboxHistory(focus: p[1])
         case "inbox" where p.count == 2:
             return .inboxItem(id: p[1], manager: value("manager", in: query))
         case "todos":
@@ -155,6 +171,8 @@ nonisolated enum HubPageLink {
             return .machines
         case "machines" where p.count == 2:
             return .machine(id: p[1])
+        case "machines" where p.count == 3 && p[2] == "terminal" && !p[1].isEmpty:
+            return .machineTerminal(id: p[1])
         case "settings" where p == ["settings", "sent"]:
             return .settings(tab: "connectors", item: sentSettings)
         case "settings" where p.count == 1:

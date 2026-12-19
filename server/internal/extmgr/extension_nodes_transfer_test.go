@@ -155,7 +155,10 @@ func TestNodePackageLeaseRetries(t *testing.T) {
 		begins, commits := 0, 0
 		fail := true
 		m := &Machine{cfg: MachineConfig{ID: "box"}, online: true, info: proto.NodeInfo{OS: "linux", Arch: "amd64"}}
-		m.peer = packageCaller{call: func(_ context.Context, method string, params, out any) error {
+		m.peer = packageCaller{call: func(callCtx context.Context, method string, params, out any) error {
+			if err := callCtx.Err(); err != nil {
+				return err
+			}
 			switch method {
 			case "plugin.node.put.begin":
 				begins++
@@ -187,6 +190,86 @@ func TestNodePackageLeaseRetries(t *testing.T) {
 		synctest.Wait()
 		if begins != 2 || commits != 1 {
 			t.Fatalf("stable connection never retried: begins=%d commits=%d", begins, commits)
+		}
+	})
+}
+
+func TestNodePackageLeaseRetryOutlivesRenewTimeout(t *testing.T) {
+	h, _ := extensionTestHub(t)
+	reg := h.extensions.reg
+	ctx := t.Context()
+	pv, err := reg.Preview(ctx, "dir:"+helperPackage(t), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Install(ctx, pv.ID, pv.Digest, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.SetSecret(ctx, "example-helper", "api_key", "example", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.SetSecret(ctx, "example-helper", "hub_only", "example", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.SetConfig(ctx, "example-helper", json.RawMessage(`{"computers":["box"]}`), "test"); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		begins, commits := 0, 0
+		fail := true
+		slow := false
+		m := &Machine{cfg: MachineConfig{ID: "box"}, online: true, info: proto.NodeInfo{OS: "linux", Arch: "amd64"}}
+		m.peer = packageCaller{call: func(callCtx context.Context, method string, params, out any) error {
+			if err := callCtx.Err(); err != nil {
+				return err
+			}
+			switch method {
+			case "plugin.node.put.begin":
+				begins++
+				return json.Unmarshal([]byte(`{"upload_id":"upload"}`), out)
+			case "plugin.node.put.chunk":
+				if fail {
+					return errors.New("connection lost")
+				}
+				if slow {
+					// Package uploads can take longer than extensionRenewTimeout (10s).
+					timer := time.NewTimer(extensionRenewTimeout + 5*time.Second)
+					defer timer.Stop()
+					select {
+					case <-callCtx.Done():
+						return callCtx.Err()
+					case <-timer.C:
+					}
+				}
+			case "plugin.node.put.commit":
+				commits++
+			}
+			return nil
+		}}
+		h.fleetMu.Lock()
+		h.machines = append(h.machines, m)
+		h.byID[m.cfg.ID] = m
+		h.fleetMu.Unlock()
+		if err := h.syncExtensionNodes(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+		if begins != 1 || commits != 0 {
+			t.Fatalf("expected initial upload failure: begins=%d commits=%d", begins, commits)
+		}
+		fail, slow = false, true
+		h.renewExtensionLeases(ctx)
+		// Advance past extensionRenewTimeout so the slow chunk upload completes if not bound to renew's timeout.
+		timer := time.NewTimer(extensionLeaseEvery)
+		<-timer.C
+		h.renewExtensionLeases(ctx)
+		synctest.Wait()
+		uploadTimer := time.NewTimer(extensionRenewTimeout + 10*time.Second)
+		<-uploadTimer.C
+		synctest.Wait()
+		if begins != 2 || commits != 1 {
+			t.Fatalf("lease-triggered retry should survive renew return and timeout: begins=%d commits=%d", begins, commits)
 		}
 	})
 }

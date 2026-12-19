@@ -243,7 +243,8 @@ export function BriefResultExtras({ dropped, alsoDone }: { dropped: BriefCriteri
 /** A lineage step's line under its title: who and where, then from when to when. */
 function StepLine({ step, machine }: { step: LineageStep; machine: string }) {
   const who = step.agent && machine ? t("assistant-taskbrief.lineage_on", { agent: step.agent, machine }) : step.agent || machine;
-  const when = step.ended ? t("assistant-taskbrief.lineage_period", { from: formatDate(step.started), to: formatDate(step.ended) }) : t("assistant-taskbrief.lineage_since", { from: formatDate(step.started) });
+  const from = step.started ? formatDate(step.started) : undefined;
+  const when = from ? (step.ended ? t("assistant-taskbrief.lineage_period", { from, to: formatDate(step.ended) }) : t("assistant-taskbrief.lineage_since", { from })) : undefined;
   return <span className="text-[12px] text-ink-3">{[who, when].filter(Boolean).join(t("assistant-taskbrief.separator"))}</span>;
 }
 
@@ -303,8 +304,8 @@ export function TaskBriefHistory({ todo, onOpenTodo }: { todo: Todo; onOpenTodo?
                 <span aria-hidden className="mt-px flex size-[18px] shrink-0 items-center justify-center rounded-full bg-field text-[11px] font-bold text-ink-2 tabular-nums">{i + 1}</span>
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5 select-text [overflow-wrap:anywhere]">
                   <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                    {!step.current && onOpenTodo ? (
-                      <button type="button" data-open-todo={step.todo_id} onClick={() => onOpenTodo(step.todo_id)} className="min-w-0 truncate text-left text-accent-ink hover:underline">
+                    {!step.current && onOpenTodo && step.todo_id ? (
+                      <button type="button" data-open-todo={step.todo_id} onClick={() => onOpenTodo(step.todo_id!)} className="min-w-0 truncate text-left text-accent-ink hover:underline">
                         {step.title || t("assistant-taskbrief.lineage_untitled")}
                       </button>
                     ) : (

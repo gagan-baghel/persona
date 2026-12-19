@@ -72,6 +72,7 @@ func StartWith(t testing.TB, manifest []byte, run Run, adjust func(*wire.Initial
 	g := init.Granted // the host refuses by what is granted, as the hub does
 	h.mu.Lock()
 	h.manifest = &wire.Manifest{ID: m.ID, Contributes: m.Contributes, Permissions: &g}
+	h.config = slices.Clone(init.Config)
 	h.mu.Unlock()
 	if err := host.call(wire.MethodInitialize, init, &host.Init); err != nil {
 		t.Fatalf("initialize: %v", err)

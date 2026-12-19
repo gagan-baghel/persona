@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { createServer as createSocksServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { AgyAcpClient } from '../lib/acp.js'
-import { gatewayModelNames, geminiKeyMode, redactLog, served } from '../lib/provider.js'
+import { gatewayModelNames, geminiKeyMode, proxyUrlFor, redactLog, served } from '../lib/provider.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 
 const FAKE = fileURLToPath(new URL('./fake-acp-gemini-key.mjs', import.meta.url))
@@ -192,4 +193,217 @@ test('gatewayModelNames routes HTTP and HTTPS requests through HTTP(S)_PROXY and
   })
   assert.deepEqual([...direct].sort(), ['gateway-only-model', 'gemini-3.8-flash', 'gemini-4-neon'])
   assert.equal(proxied.length, before, 'loopback target in NO_PROXY must not hit HTTP_PROXY')
+})
+
+
+test('ALL_PROXY accepts socks5h and preserves protocol-specific proxy precedence', () => {
+  for (const target of ['http://gateway.example.test', 'https://gateway.example.test']) {
+    const url = new URL(target)
+    for (const key of ['ALL_PROXY', 'all_proxy']) {
+      const proxy = proxyUrlFor(url, { [key]: 'socks5h://user:pass@127.0.0.1:1080' })
+      assert.equal(proxy.protocol, 'socks5h:')
+      assert.equal(proxy.hostname, '127.0.0.1')
+      assert.equal(proxy.port, '1080')
+      assert.equal(proxy.username, 'user')
+      assert.equal(proxy.password, 'pass')
+    }
+    for (const protocol of ['http', 'https', 'socks5', 'socks5h']) {
+      assert.equal(proxyUrlFor(url, { ALL_PROXY: `${protocol}://127.0.0.1:1080` }).protocol, `${protocol}:`)
+    }
+    const specific = url.protocol === 'https:' ? 'https_proxy' : 'http_proxy'
+    assert.equal(proxyUrlFor(url, { [specific]: 'http://127.0.0.1:8080', ALL_PROXY: 'socks5h://127.0.0.1:1080' }).port, '8080')
+    assert.equal(proxyUrlFor(url, { all_proxy: 'socks5h://127.0.0.1:1081', ALL_PROXY: 'socks5h://127.0.0.1:1080' }).port, '1081')
+    assert.equal(proxyUrlFor(url, { ALL_PROXY: 'socks4://127.0.0.1:1080' }), null)
+    assert.equal(proxyUrlFor(url, { ALL_PROXY: 'http://[' }), null)
+  }
+})
+
+test('ALL_PROXY honors no_proxy hostnames, ports, wildcards and IP ranges', () => {
+  for (const [target, bypass, matches] of [
+    ['https://gateway.example.test', '*', true],
+    ['https://gateway.example.test', '.example.test', true],
+    ['https://gateway.example.test', '*.example.test', true],
+    ['https://gateway.example.test', 'GATEWAY.EXAMPLE.TEST:443', true],
+    ['https://gateway.example.test', 'gateway.example.test:80', false],
+    ['https://gateway.example.test', 'other.example.test', false],
+    ['http://127.0.0.1:8080', '127.0.0.0/8', true],
+    ['http://127.0.0.1:8080', '127.0.0.1:8081', false],
+    ['https://[::1]', '[::1]:443', true],
+    ['https://[2001:db8::1]', '2001:db8::/32', true],
+  ]) {
+    for (const key of ['no_proxy', 'NO_PROXY']) {
+      assert.equal(proxyUrlFor(new URL(target), { ALL_PROXY: 'socks5h://127.0.0.1:1080', [key]: bypass }) === null, matches, `${target}: ${key}=${bypass}`)
+    }
+  }
+})
+
+// A loopback SOCKS server hands each accepted tunnel to a local HTTP server without destination DNS or networking.
+async function socksGateway(t, { authenticated = false, tls = false, stalled = false } = {}) {
+  const greetings = [], credentials = [], connects = [], requests = [], sockets = new Set()
+  const http = createServer((req, res) => {
+    requests.push({ path: req.url, key: req.headers['x-goog-api-key'] })
+    res.end(JSON.stringify({ models: [{ name: 'models/gemini-test', supportedGenerationMethods: ['generateContent'] }] }))
+  })
+  let helloResolve, closeResolve
+  const clientHello = new Promise(resolve => { helloResolve = resolve })
+  const closed = new Promise(resolve => { closeResolve = resolve })
+  const server = createSocksServer(socket => {
+    sockets.add(socket)
+    socket.on('close', () => { sockets.delete(socket); closeResolve() })
+    socket.on('error', () => {})
+    let buffer = Buffer.alloc(0), stage = 'greeting'
+    const onData = chunk => {
+      buffer = Buffer.concat([buffer, chunk])
+      if (stage === 'greeting') {
+        if (buffer.length < 3) return
+        greetings.push([...buffer.subarray(0, 3)])
+        buffer = buffer.subarray(3)
+        if (stalled) { helloResolve(); return }
+        stage = authenticated ? 'auth' : 'connect'
+        socket.write(Buffer.from([5]))
+        setImmediate(() => socket.write(Buffer.from([authenticated ? 2 : 0])))
+      }
+      if (stage === 'auth') {
+        if (buffer.length < 2 || buffer.length < 3 + buffer[1]) return
+        const userLength = buffer[1], passLength = buffer[2 + userLength], length = 3 + userLength + passLength
+        if (buffer.length < length) return
+        assert.equal(buffer[0], 1)
+        credentials.push([buffer.subarray(2, 2 + userLength).toString(), buffer.subarray(3 + userLength, length).toString()])
+        buffer = buffer.subarray(length)
+        stage = 'connect'
+        socket.write(Buffer.from([1]))
+        setImmediate(() => socket.write(Buffer.from([0])))
+      }
+      if (stage !== 'connect' || buffer.length < 5) return
+      const type = buffer[3], offset = type === 3 ? 5 : 4
+      const length = type === 1 ? 4 : type === 4 ? 16 : buffer[4]
+      if (buffer.length < offset + length + 2) return
+      assert.deepEqual([...buffer.subarray(0, 3)], [5, 1, 0])
+      connects.push({ type, address: buffer.subarray(offset, offset + length).toString(type === 3 ? 'utf8' : 'hex'), port: buffer.readUInt16BE(offset + length) })
+      socket.removeListener('data', onData)
+      socket.pause()
+      socket.write(Buffer.from([5, 0, 0, 1]))
+      setImmediate(() => {
+        socket.write(Buffer.from([127, 0, 0, 1, 0, 0]))
+        if (tls) {
+          socket.once('data', chunk => { helloResolve(chunk); socket.destroy() })
+        } else {
+          http.emit('connection', socket)
+        }
+        socket.resume()
+      })
+    }
+    socket.on('data', onData)
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { for (const socket of sockets) socket.destroy(); server.close() })
+  return { base: `socks5h://${authenticated ? 'user%20name:pass%3Aword@' : ''}127.0.0.1:${server.address().port}`, greetings, credentials, connects, requests, clientHello, closed }
+}
+
+test('ALL_PROXY SOCKS tunnels handle fragmented replies, domain names, IPv4, IPv6 and credentials', async t => {
+  for (const [target, type, address, authenticated] of [
+    ['http://gateway.example.test:8080', 3, 'gateway.example.test', false],
+    ['http://127.0.0.1:8080', 1, '7f000001', false],
+    ['http://[2001:db8::1]:8080', 4, '20010db8000000000000000000000001', false],
+    ['http://gateway.example.test:8080', 3, 'gateway.example.test', true],
+  ]) {
+    await t.test(`${target}, authenticated=${authenticated}`, async t => {
+      const proxy = await socksGateway(t, { authenticated })
+      const names = await gatewayModelNames({ env: { GOOGLE_GEMINI_BASE_URL: target, GEMINI_API_KEY: KEY, ALL_PROXY: type === 3 ? proxy.base : proxy.base.replace('socks5h:', 'socks5:') }, timeout: 2000 })
+      assert.deepEqual([...names], ['gemini-test'])
+      assert.deepEqual(proxy.greetings, [[5, 1, authenticated ? 2 : 0]])
+      assert.deepEqual(proxy.credentials, authenticated ? [['user name', 'pass:word']] : [])
+      assert.deepEqual(proxy.connects, [{ type, address, port: 8080 }])
+      assert.deepEqual(proxy.requests, [{ path: '/v1beta/models?pageSize=1000', key: KEY }])
+    })
+  }
+})
+
+test('ALL_PROXY bypass reaches the direct gateway without a SOCKS connection', async t => {
+  const g = await gateway(t), proxy = await socksGateway(t)
+  const names = await gatewayModelNames({ env: { GOOGLE_GEMINI_BASE_URL: g.base, GEMINI_API_KEY: KEY, ALL_PROXY: proxy.base, no_proxy: '127.0.0.0/8' } })
+  assert.equal(names.size, 3)
+  assert.deepEqual(proxy.greetings, [])
+})
+
+test('HTTPS over SOCKS starts TLS within the tunnel and redacts failure details', { timeout: 5000 }, async t => {
+  const proxy = await socksGateway(t, { tls: true })
+  await assert.rejects(gatewayModelNames({ env: { GOOGLE_GEMINI_BASE_URL: 'https://gateway.example.test', GEMINI_API_KEY: KEY, ALL_PROXY: proxy.base }, timeout: 2000 }), err => {
+    assert.match(err.message, /model list failed/)
+    assert.ok(!err.message.includes(KEY) && !err.message.includes('gateway.example.test') && !err.message.includes(proxy.base))
+    return true
+  })
+  assert.deepEqual(proxy.connects, [{ type: 3, address: 'gateway.example.test', port: 443 }])
+  assert.equal((await proxy.clientHello)[0], 22, 'TLS handshake must use the accepted SOCKS socket')
+})
+
+test('SOCKS handshake cancellation closes the proxy socket', { timeout: 5000 }, async t => {
+  const proxy = await socksGateway(t, { stalled: true })
+  const controller = new AbortController()
+  const pending = gatewayModelNames({ env: { GOOGLE_GEMINI_BASE_URL: 'https://gateway.example.test', GEMINI_API_KEY: KEY, ALL_PROXY: proxy.base }, signal: controller.signal, timeout: 2000 })
+  await proxy.clientHello
+  controller.abort()
+  await assert.rejects(pending, /model list failed/)
+  await proxy.closed
+})
+
+test('gatewayModelNames keeps both concrete model name and baseModelId and skips blank ids', async () => {
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      models: [
+        {
+          name: 'models/gemini-2.5-pro-preview-05-06',
+          baseModelId: 'gemini-2.5-pro',
+          supportedGenerationMethods: ['generateContent', 'countTokens'],
+        },
+        {
+          name: 'models/gemini-2.5-flash-001',
+          baseModelId: '   ',
+          supportedGenerationMethods: ['streamGenerateContent'],
+        },
+        {
+          name: 'models/text-embedding-004',
+          baseModelId: 'text-embedding',
+          supportedGenerationMethods: ['embedContent'],
+        },
+      ],
+    }),
+  })
+  const names = await gatewayModelNames({
+    env: { GOOGLE_GEMINI_BASE_URL: 'https://gateway.example.test', GEMINI_API_KEY: KEY },
+    fetchImpl,
+  })
+  assert.deepEqual(
+    [...names].sort(),
+    ['gemini-2.5-flash-001', 'gemini-2.5-pro', 'gemini-2.5-pro-preview-05-06'],
+  )
+  assert.equal(served(names, 'gemini-2.5-pro-preview-05-06'), true)
+  assert.equal(served(names, 'gemini-2.5-pro-preview-05-06-high'), true)
+  assert.equal(served(names, 'gemini-2.5-pro-high'), true)
+  assert.equal(served(names, 'gemini-2.5-flash-001'), true)
+  assert.equal(served(names, 'text-embedding-004'), false)
+})
+
+test('proxyUrlFor ignores whitespace-only env vars when falling back to uppercase or ALL_PROXY', () => {
+  const httpsUrl = new URL('https://gateway.example.test')
+  const httpUrl = new URL('http://gateway.example.test')
+
+  assert.equal(
+    proxyUrlFor(httpsUrl, { https_proxy: '   ', HTTPS_PROXY: 'http://127.0.0.1:8080' })?.port,
+    '8080',
+  )
+  assert.equal(
+    proxyUrlFor(httpsUrl, { https_proxy: '  ', HTTPS_PROXY: '\t', all_proxy: '  ', ALL_PROXY: 'socks5h://127.0.0.1:1080' })?.protocol,
+    'socks5h:',
+  )
+  assert.equal(
+    proxyUrlFor(httpUrl, { http_proxy: '   ', HTTP_PROXY: 'http://127.0.0.1:8081' })?.port,
+    '8081',
+  )
+  assert.equal(
+    proxyUrlFor(httpsUrl, { HTTPS_PROXY: 'http://127.0.0.1:8080', no_proxy: '   ', NO_PROXY: 'gateway.example.test' }),
+    null,
+  )
 })

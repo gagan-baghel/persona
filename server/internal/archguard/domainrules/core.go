@@ -430,9 +430,10 @@ func unwrapParam(e ast.Expr) ast.Expr {
 	}
 }
 
-// knownInterfaces are standard-library interfaces and callback func types (by full import path and name) that no core
-// declares and an adapter may not hand out or take inside a contract's type; TestContractExternalInterfacesListed pins
-// that every external interface or named func type referenced by a real contract, db or prompts type is listed here.
+// knownInterfaces are standard-library and external interfaces and callback func types (by full import path and name)
+// that no core declares and an adapter may not hand out or take inside a contract's, db's or prompts' type;
+// TestContractExternalInterfacesListed pins that every external interface or named func type referenced by a real
+// contract, db or prompts type is listed here.
 var knownInterfaces = map[string]bool{
 	"container/heap.Interface":   true,
 	"context.Context":            true,
@@ -455,6 +456,7 @@ var knownInterfaces = map[string]bool{
 	"fmt.Scanner":                true,
 	"fmt.State":                  true,
 	"fmt.Stringer":               true,
+	"github.com/jackc/pgx/v5.Tx": true,
 	"hash.Hash":                  true,
 	"hash.Hash32":                true,
 	"hash.Hash64":                true,

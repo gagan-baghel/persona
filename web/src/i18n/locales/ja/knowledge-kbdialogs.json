@@ -9,7 +9,7 @@
   "project_kind": "プロジェクトの種類",
   "status": "状態",
   "project_status": "プロジェクトの状態",
-  "locked_hint": "手動で付けたタグはロックされ、今後ハブが圧縮するときも上書きされません。",
+  "locked_hint": "手動で付けたタグはロックされ、今後 Persona サーバーが圧縮するときも上書きされません。",
   "prev_day": "前日",
   "next_day": "翌日",
   "message_count_other": "{count}件のメッセージ",

@@ -10,6 +10,7 @@ import {
   setQualityChoice,
   setStatsShown,
   statsShown,
+  videoAdvertised,
   type ScreenStats,
 } from "./video";
 
@@ -74,10 +75,13 @@ describe("the latency segments the overlay draws", () => {
   });
 
   it("keeps a zero segment but drops a missing one", () => {
-    const some: ScreenStats = { mode: "video", captureMs: 0, networkMs: 6 };
+    const some: ScreenStats = { mode: "video", captureMs: 0, encodeMs: Number.NaN, networkMs: 6, decodeMs: -2 };
     expect(latencySegments(some)).toEqual([
       { key: "capture", ms: 0 },
       { key: "network", ms: 6 },
     ]);
+    expect(videoAdvertised({ version: 1 })).toBe(true);
+    expect(videoAdvertised({ version: Number.POSITIVE_INFINITY })).toBe(false);
+    expect(videoAdvertised([1])).toBe(false);
   });
 });

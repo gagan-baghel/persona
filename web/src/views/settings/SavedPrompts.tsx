@@ -2,7 +2,7 @@
 // in the order every chat's "/" list shows them. Add, change (SavedPromptDialog), move up or down, delete (confirmed in
 // the row, RowConfirm). The list is lib/saved-prompts.ts's, the one the composers read, so a change shows in an open chat
 // at once and on another device through the hub's assistant_saved_prompts.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { deleteSavedPrompt, moveSavedPrompt, reloadSavedPrompts, SAVED_PROMPTS_MAX, useSavedPrompts, type SavedPrompt } from "../../lib/saved-prompts";
@@ -22,18 +22,44 @@ export function SavedPrompts() {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  const actionIdRef = useRef(0);
+  const managerRef = useRef(list.manager);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      busyRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (managerRef.current === list.manager) return;
+    managerRef.current = list.manager;
+    actionIdRef.current++;
+    busyRef.current = false;
+    setBusy(null);
+    setDeleting(null);
+    setEditing(null);
+  }, [list.manager]);
   const ready = list.status === "ready";
   const full = list.prompts.length >= SAVED_PROMPTS_MAX;
   const edit = (prompt: SavedPrompt | null) => setEditing((e) => ({ prompt, n: (e?.n ?? 0) + 1, open: true }));
-  const act = async (key: string, run: () => Promise<void>) => {
-    if (busy) return;
+  const act = async (key: string, run: (isCurrent: () => boolean) => Promise<void>) => {
+    if (busy || busyRef.current || !mountedRef.current) return;
+    const token = ++actionIdRef.current;
+    busyRef.current = true;
+    const isCurrent = () => mountedRef.current && actionIdRef.current === token;
     setBusy(key);
     try {
-      await run();
+      await run(isCurrent);
     } catch (e) {
-      toast(errorText(e), "error");
+      if (isCurrent()) toast(errorText(e), "error");
     } finally {
-      setBusy(null);
+      if (actionIdRef.current === token) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(null);
+      }
     }
   };
 
@@ -53,7 +79,7 @@ export function SavedPrompts() {
         {list.status === "loading" && <div className="px-4 py-3"><Loading /></div>}
         {list.status === "failed" && <RowFailed text={list.error} retry={text("retry")} onRetry={() => void reloadSavedPrompts()} />}
         {list.status === "unsupported" && <SettingsHint>{text("unsupported")}</SettingsHint>}
-        {ready && list.error && <SettingsHint alert>{list.error}</SettingsHint>}
+        {ready && list.error && <RowFailed text={list.error} retry={text("retry")} onRetry={() => void reloadSavedPrompts()} />}
         {ready && list.prompts.length === 0 && (
           <div className="flex flex-col items-center gap-2 px-6 py-8 text-center" data-testid="saved-prompts-empty">
             <span className="flex size-9 items-center justify-center rounded-card bg-inset text-ink-2 shadow-hairline">
@@ -78,8 +104,9 @@ export function SavedPrompts() {
                   busy={busy === `delete:${p.id}`}
                   onCancel={() => setDeleting(null)}
                   onConfirm={() =>
-                    void act(`delete:${p.id}`, async () => {
+                    void act(`delete:${p.id}`, async (isCurrent) => {
                       await deleteSavedPrompt(p.id);
+                      if (!isCurrent()) return;
                       setDeleting(null);
                       toast(text("deleted", { name: p.name }), "info");
                     })

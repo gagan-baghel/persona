@@ -300,3 +300,49 @@ func TestAdoptPushSentSettingAfterSwitchBack(t *testing.T) {
 		t.Fatalf("rows = %q (%v), want each push once", sentKeys(got), err)
 	}
 }
+
+func TestPushSentOutcomeUpdateAndDefaults(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if err := d.AddPushSent(ctx, []PushSent{
+		{ID: "push-outcome-1", At: now, Level: "P0", RelatedKey: "rk-1", Manager: "assistant"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.PushSentAfter(ctx, now.Add(-time.Minute), 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("PushSentAfter = %+v, %v", rows, err)
+	}
+	if rows[0].Outcome != PushOutcomePending || rows[0].AcceptedCount != 0 || rows[0].RefusedCount != 0 || rows[0].UnknownCount != 0 || rows[0].LastErrorSummary != "" {
+		t.Fatalf("default outcome row = %+v, want pending with zero counts", rows[0])
+	}
+
+	if err := d.UpdatePushSentOutcome(ctx, PushSentOutcome{
+		PushID:           "push-outcome-1",
+		Outcome:          PushOutcomeRefused,
+		AcceptedCount:    0,
+		RefusedCount:     2,
+		UnknownCount:     0,
+		LastErrorSummary: "APNs 410 Unregistered",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = d.PushSentAfter(ctx, now.Add(-time.Minute), 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("PushSentAfter after update = %+v, %v", rows, err)
+	}
+	if rows[0].Outcome != PushOutcomeRefused || rows[0].AcceptedCount != 0 || rows[0].RefusedCount != 2 || rows[0].UnknownCount != 0 || rows[0].LastErrorSummary != "APNs 410 Unregistered" {
+		t.Fatalf("updated row = %+v, want refused (0/2/0, APNs 410 Unregistered)", rows[0])
+	}
+
+	// Updating a pruned/missing push_id is a no-op; invalid inputs fail cleanly.
+	if err := d.UpdatePushSentOutcome(ctx, PushSentOutcome{PushID: "push-missing", Outcome: PushOutcomeUnknown, UnknownCount: 1}); err != nil {
+		t.Fatalf("missing push_id update returned error: %v", err)
+	}
+	if err := d.UpdatePushSentOutcome(ctx, PushSentOutcome{Outcome: PushOutcomeAccepted}); err == nil {
+		t.Fatal("empty push_id update should fail")
+	}
+	if err := d.UpdatePushSentOutcome(ctx, PushSentOutcome{PushID: "push-outcome-1", Outcome: PushOutcomeAccepted, AcceptedCount: -1}); err == nil {
+		t.Fatal("negative count update should fail")
+	}
+}

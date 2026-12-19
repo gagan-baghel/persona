@@ -1,12 +1,14 @@
 // Interactive editor for a ModelProfile (name, description, purpose bindings, managed launcher overrides,
 // and Agent presets/tiers). Lazy-loaded from ModelProfiles so it stays out of Settings' initial chunk.
 import { useEffect, useMemo, useRef, useState } from "react";
+import { agentId } from "../../lib/agent-kind";
+import { RouteAxisFields } from "../../ui/RouteAxisFields";
 import { t } from "../../i18n";
 import { api } from "../../lib/api";
 import { launcherBindingState, useCanonicalLauncherBinding } from "../../lib/launcher-model-binding";
 import { takesEffort } from "../../lib/launcher-models";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
-import { providerAgent, type ModelBinding, type ModelProvider, type ModelPurpose, type ResolvedBinding } from "../../lib/model-config";
+import type { ModelBinding, ModelProvider, ModelPurpose, ResolvedBinding } from "../../lib/model-config";
 import { chooseProvider, effortOffered, modelConfiguration, resolvedEffortFallback, resolvedModelDisplay, resolvedProviderDisplay } from "../../lib/model-config-execution";
 import { OrchestratorPickers } from "./OrchestratorPickers";
 import { formatOrchestratorSummary, isOrchestratorModelId, resolveOrchestratorRoleDefaults } from "../../lib/orchestrator-models";
@@ -14,6 +16,10 @@ import {
   draftToProfileInput,
   isProfileDraftDirty,
   profileDraftProblems,
+  profileDraftTierCount,
+  profileLauncherAgent,
+  profileLauncherEfforts,
+  profilePurposeEfforts,
   profileToDraft,
   type CandidateDraftEntry,
   type LauncherDraftEntry,
@@ -36,9 +42,10 @@ import {
   type ModelProfileSaveInput,
 } from "../../lib/model-profiles";
 import { namedLauncher, namesFromProviders, providerIdNote, providerLabel, providerTitle, type Named } from "../../lib/provider-names";
-import { EFFORT_LEVELS, type ProviderView } from "../../lib/providers";
+import type { ProviderView } from "../../lib/providers";
 import { effortTitle } from "../../lib/session-actions";
 import { Button, cx, Switch } from "../../ui/atoms";
+import { DisclosureSection } from "../../ui/DisclosureSection";
 import { useAnyBlocked } from "../../lib/execution";
 import { ExecutionCheck } from "../execution/ExecutionCheck";
 import {
@@ -94,6 +101,7 @@ export function ModelProfileEditor({
   syncKey = 0,
   purposes: propPurposes,
   providers: propProviders,
+  rolesSupported,
   busy,
   saving,
   savingAndApplying,
@@ -113,6 +121,7 @@ export function ModelProfileEditor({
   syncKey?: number;
   purposes?: ModelPurpose[];
   providers?: ModelProvider[];
+  rolesSupported?: boolean;
   busy: boolean;
   saving?: boolean;
   savingAndApplying?: boolean;
@@ -245,11 +254,14 @@ export function ModelProfileEditor({
       .filter((l) => !used.has(l.name));
   }, [managedLaunchers, providers, draft.launchers]);
 
-  const problems = useMemo(() => profileDraftProblems(draft, launcherKinds, providers, purposes), [draft, launcherKinds, providers, purposes]);
+  const managedAgents = useMemo(() => new Map(managedLaunchers.map(({ name, agent }) => [name, agent])), [managedLaunchers]);
+  const problems = useMemo(() => profileDraftProblems(draft, launcherKinds, providers, purposes, managedAgents),
+    [draft, launcherKinds, providers, purposes, managedAgents]);
   const dirty = useMemo(() => isProfileDraftDirty(draft, initialDraft), [draft, initialDraft]);
   // a candidate whose four dimensions the hub blocks (views/execution/ExecutionCheck.tsx) keeps the preset from saving
   const execBlocked = useAnyBlocked(PROFILE_EXECUTION_SCOPE);
   const canSave = !busy && !conflict && problems.length === 0 && !execBlocked;
+  const tierCount = profileDraftTierCount(draft);
 
   const updatePurpose = (id: string, patch: Partial<PurposeDraftEntry>) => {
     setDraft((prev) => ({
@@ -290,7 +302,7 @@ export function ModelProfileEditor({
   };
 
   const addTier = () => {
-    if (draft.tiers.length >= MAX_MODEL_TIERS) return;
+    if (tierCount >= MAX_MODEL_TIERS) return;
     const defaultLauncher =
       launcherProviders[0]?.id.slice("launcher.".length) ??
       managedLaunchers.find((l) => l.kind !== "api")?.name ??
@@ -353,7 +365,7 @@ export function ModelProfileEditor({
       <div className="flex flex-col gap-2 rounded-control bg-inset px-3 py-2.5 text-label leading-relaxed text-ink-2">
         <p>
           {profile.active
-            ? t("settings-modelprofiles.save_note_active")
+            ? t(rolesSupported ? "settings-collaborationroles.profile_save_active" : "settings-modelprofiles.save_note_active")
             : t("settings-modelprofiles.save_note_inactive")}
         </p>
         {onCapture && (
@@ -496,22 +508,22 @@ export function ModelProfileEditor({
         <div className="flex items-start justify-between gap-2">
           <div>
             <h3 className="text-label font-semibold text-ink-2">
-              {t("settings-modelprofiles.tiers")} ({draft.tiers.length}/{MAX_MODEL_TIERS})
+              {t(rolesSupported ? "settings-collaborationroles.title" : "settings-modelprofiles.tiers")} ({tierCount}/{MAX_MODEL_TIERS})
             </h3>
-            <p className="mt-0.5 text-submeta text-ink-3">{t("settings-modelprofiles.tiers_hint")}</p>
+            <p className="mt-0.5 text-submeta text-ink-3">{t(rolesSupported ? "settings-collaborationroles.profile_hint" : "settings-modelprofiles.tiers_hint")}</p>
           </div>
           <Button
             tone="secondary"
             size="sm"
             className="whitespace-nowrap"
-            disabled={busy || draft.tiers.length >= MAX_MODEL_TIERS}
+            disabled={busy || tierCount >= MAX_MODEL_TIERS}
             onClick={addTier}
           >
-            {t("settings-modelprofiles.add_tier")}
+            {t(rolesSupported ? "settings-collaborationroles.add" : "settings-modelprofiles.add_tier")}
           </Button>
         </div>
         {draft.tiers.length === 0 ? (
-          <p className="text-label text-ink-3">{t("settings-modelprofiles.no_tiers")}</p>
+          <p className="text-label text-ink-3">{t(rolesSupported ? "settings-collaborationroles.profile_empty" : "settings-modelprofiles.no_tiers")}</p>
         ) : (
           <div className="flex flex-col gap-2.5">
             {draft.tiers.map((tier) => (
@@ -642,28 +654,39 @@ function PurposeBindingCard({
   const chosen = providers.find((v) => v.id === runsOn);
   const effectiveProvider = providers.find((v) => v.id === purpose.effective?.provider);
   const isDirectApi = chosen?.kind === "api";
-  const listProvider = entry.included && chosen?.kind === "launcher" ? chosen.id : "";
+  const listProvider = entry.included && runsOn.startsWith("launcher.") && (!chosen || chosen.kind === "launcher") ? runsOn : "";
   const { list: launcherList, reload: reloadLauncher, hasPicker } = useLauncherModels(listProvider, {
     manager,
     machine: purpose.machine_id,
   });
   const apiModels = useDiscoveredApiModels(entry.included && expanded && isDirectApi ? chosen : undefined, manager);
   const effortAllowed = effortOffered(purpose, chosen, effectiveProvider, false, chatEffortKnown);
-  const chosenAgent = launcherList.list?.agent || providerAgent(chosen, runsOn);
+  const chosenAgent = profileLauncherAgent(runsOn, launcherList.list?.agent || chosen?.agent);
   const sameResolvedProvider = !entry.provider || entry.provider === resolved?.provider;
   const followed: ModelBinding = {
     model: (runsOn === inherited.provider ? inherited.model : undefined) || chosen?.model || (sameResolvedProvider ? resolved?.model : undefined),
     effort: (runsOn === inherited.provider ? inherited.effort : undefined) || chosen?.effort || (sameResolvedProvider ? resolved?.effort : undefined),
   };
-  const resolvedDefaultEffort = resolvedEffortFallback(
-    followed.effort,
-    sameResolvedProvider ? resolved : undefined,
-    launcherList.list?.local_default,
-  );
   const allowOff = purpose.kind === "api" || id === "inbox.triage";
+  // For allow-off purposes with no saved effort, the hub resolution (often "off" for agent.delegate)
+  // is the truthful follow-default label. An inherited/provider effort must not make an empty choice
+  // look like a concrete variant level.
+  const resolvedEffort = sameResolvedProvider ? resolved?.effort?.trim() : undefined;
+  const resolvedDefaultEffort = allowOff && !entry.effort && resolvedEffort
+    ? resolvedEffort
+    : resolvedEffortFallback(
+        followed.effort,
+        sameResolvedProvider ? resolved : undefined,
+        launcherList.list?.local_default,
+      );
+  const allowed = profilePurposeEfforts(purpose.kind, chosen, chosenAgent);
   const binding = launcherBindingState(launcherList.list, entry, followed, {
-    allowed: allowOff ? ["off", ...EFFORT_LEVELS] : EFFORT_LEVELS,
-    allowUnknown: allowOff || takesEffort(chosenAgent, chosen) || chosenAgent === "codex",
+    allowed: allowOff ? ["off", ...allowed] : allowed,
+    allowUnknown: allowOff || takesEffort(chosenAgent ?? "claude", chosen),
+    // Purpose bindings keep the chosen level as its own field and leave empty/off untouched;
+    // launcher overrides and tier candidates intentionally keep the suffix-only normalization.
+    keepEffortField: true,
+    preserveEmptyEffort: allowOff,
   });
   useCanonicalLauncherBinding(binding.legacy, onChange);
 
@@ -815,7 +838,7 @@ function PurposeBindingCard({
             />
           )}
 
-          {effortAllowed && !isOrch && (
+          {(effortAllowed || entry.effort) && !isOrch && (
             <ProfileEffortSelect
               chosen={chosen}
               launcherBinding={binding}
@@ -891,7 +914,10 @@ function LauncherOverrideCard({
     onChange(next);
   };
 
-  const binding = launcherBindingState(launcherList.list, entry, { model: managed?.model || provider?.model });
+  const chosenAgent = profileLauncherAgent(providerId, launcherList.list?.agent || managed?.agent || provider?.agent);
+  const binding = launcherBindingState(launcherList.list, entry, { model: managed?.model || provider?.model }, {
+    allowed: profileLauncherEfforts(chosenAgent),
+  });
   useCanonicalLauncherBinding(binding.legacy, applyBindingPatch);
   const explicitVariant = Boolean(entry.model && binding.folded);
   const effortValue = !explicitVariant && entry.effort === undefined ? UNSET_EFFORT : binding.value;
@@ -985,11 +1011,8 @@ function LauncherOverrideCard({
             {!binding.choices.length && <span className="mt-1 block text-submeta text-ink-3">{t("settings-modelconfiguration.api_effort_unsupported")}</span>}
           </label>
 
-          <details open={hasExtraFields}>
-            <summary className="cursor-pointer text-label font-medium text-ink-2">
-              {t("settings-modelprofiles.more_launcher_fields")}
-            </summary>
-            <div className="mt-2.5 flex flex-col gap-3">
+          <DisclosureSection data-launcher-extra-fields defaultOpen={hasExtraFields} bodyClassName="mt-2.5 flex flex-col gap-3"
+            headerClassName="flex w-full min-w-0 items-center gap-2 text-label font-medium text-ink-2" header={t("settings-modelprofiles.more_launcher_fields")}>
               {LAUNCHER_EXTRA_MODEL_FIELDS.map((field) => {
                 const val = entry[field];
                 const isClearing = val === "";
@@ -1033,8 +1056,7 @@ function LauncherOverrideCard({
                   </div>
                 );
               })}
-            </div>
-          </details>
+          </DisclosureSection>
         </>
       )}
     </div>
@@ -1089,11 +1111,11 @@ function TierEditorCard({
   const launcherOptions = useMemo(() => {
     const opts = launcherProviders.map((p) => {
       const id = p.id.slice("launcher.".length);
-      return { id, label: providerLabel(namedLauncher(id, providerNames)) };
+      return { id, label: providerLabel(namedLauncher(id, providerNames)), title: providerTitle(namedLauncher(id, providerNames)), engine: agentId(p.agent) };
     });
     if (!opts.some((o) => o.id === "claude")) {
       const claudeProvider = providers.find((p) => p.id === "launcher.claude");
-      if (claudeProvider) opts.unshift({ id: "claude", label: claudeProvider.name });
+      if (claudeProvider) opts.unshift({ id: "claude", label: claudeProvider.name, title: claudeProvider.name, engine: "claude" });
     }
     return opts;
   }, [launcherProviders, providers, providerNames]);
@@ -1256,7 +1278,7 @@ function TierCandidateCard({
   index: number;
   total: number;
   providers: ModelProvider[];
-  launcherOptions: { id: string; label: string }[];
+  launcherOptions: { id: string; label: string; title?: string; engine?: string }[];
   providerNames: Named[];
   statusDays?: number;
   status?: ModelProfileCandidateStatus;
@@ -1268,6 +1290,7 @@ function TierCandidateCard({
   onMoveDown: () => void;
   onRemove: () => void;
 }) {
+  const axisSources = useMemo(() => launcherOptions.map((o) => ({ id: o.id, name: o.title ?? o.label, engine: o.engine })), [launcherOptions]);
   const providerId = candidate.launcher.trim() ? `launcher.${candidate.launcher.trim()}` : "";
   const chosenProvider = providers.find((p) => p.id === providerId);
   const { list: launcherList, reload: reloadLauncher, hasPicker } = useLauncherModels(providerId, { manager });
@@ -1279,7 +1302,7 @@ function TierCandidateCard({
         ? t("settings-modelprofiles.tier_speed_ultrafast")
         : t("settings-modelprofiles.tier_speed_default");
 
-  const chosenAgent = launcherList.list?.agent || providerAgent(chosenProvider, providerId);
+  const chosenAgent = profileLauncherAgent(providerId, launcherList.list?.agent || chosenProvider?.agent);
   const sameTierProvider = resolved?.provider === providerId;
   const followed = {
     model: chosenProvider?.model || (sameTierProvider ? resolved?.model : undefined),
@@ -1291,7 +1314,8 @@ function TierCandidateCard({
     launcherList.list?.local_default,
   );
   const binding = launcherBindingState(launcherList.list, candidate, followed, {
-    allowUnknown: takesEffort(chosenAgent, chosenProvider) || chosenAgent === "codex",
+    allowed: profileLauncherEfforts(chosenAgent),
+    allowUnknown: takesEffort(chosenAgent ?? "claude", chosenProvider),
   });
   useCanonicalLauncherBinding(binding.legacy, onChange);
 
@@ -1378,32 +1402,24 @@ function TierCandidateCard({
         </div>
       )}
 
-      <label className="block">
+      {/* four-dimension picker: engine and channel as two dimensions; the model and effort fields follow */}
+      <div className="block" role="group" aria-label={t("settings-modelprofiles.tier_launcher")}>
         <span className="mb-1 block text-label font-medium text-ink-2">
           {t("settings-modelprofiles.tier_launcher")}
         </span>
-        <select
-          aria-label={t("settings-modelprofiles.tier_launcher")}
-          className={pickerInputClass}
+        <RouteAxisFields
+          sources={axisSources}
           value={candidate.launcher}
           disabled={busy}
-          onChange={(e) => {
-            const nextLauncher = e.target.value;
+          onChange={(nextLauncher) => {
             if (nextLauncher === candidate.launcher) return;
             onChange({ launcher: nextLauncher, model: "", effort: "", orchestrator: undefined, speed: "", originalModel: undefined, runtime: "", channel: "" });
           }}
-        >
-          <option value="">{t("settings-modelprofiles.tier_launcher_placeholder")}</option>
-          {candidate.launcher && !launcherOptions.some((o) => o.id === candidate.launcher) && (
-            <option value={candidate.launcher}>{providerLabel(namedLauncher(candidate.launcher, providerNames))}</option>
-          )}
-          {launcherOptions.map((o) => (
-            <option key={o.id} value={o.id}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-      </label>
+        />
+        {candidate.launcher && !launcherOptions.some((o) => o.id === candidate.launcher) && (
+          <p className="mt-1 text-submeta text-ink-3">{providerLabel(namedLauncher(candidate.launcher, providerNames))}</p>
+        )}
+      </div>
 
       <ExecutionCheck
         machine=""

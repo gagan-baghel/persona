@@ -66,9 +66,23 @@ extension APIClient {
     }
 
     /// The user agreed to the preview: the operation it came from goes on to install (or upgrade) it.
-    func agreeExtensionInstall(_ id: String, preview: ExtensionPreview) async throws -> ExtensionOperation {
-        let path = preview.upgrade == true ? extensionPath("/\(id)/-/upgrade") : extensionPath("/-/install")
-        return try Self.operation(try await request("POST", path, body: ExtensionInstallRequest(preview: preview, background: true), timeout: 60))
+    func agreeExtensionInstall(_ id: String, preview: ExtensionPreview, discardRetained: Bool = false) async throws -> ExtensionOperation {
+        let upgrade = preview.upgrade == true
+        let path = upgrade ? extensionPath("/\(id)/-/upgrade") : extensionPath("/-/install")
+        return try Self.operation(try await request(
+            "POST", path,
+            body: ExtensionInstallRequest(preview: preview, background: true, discardRetained: upgrade ? false : discardRetained),
+            timeout: 60))
+    }
+
+    /// Starts a stepped uninstall (`async=1`), explicitly sending `keep_data=1` or `keep_data=0`.
+    func startUninstallExtension(_ id: String, keepData: Bool = true, cascade: Bool = false, members: Bool = false) async throws -> ExtensionOperation {
+        try Self.operation(try await request("DELETE", extensionPath("/\(id)/-/"), query: [
+            "async": "1",
+            "keep_data": keepData ? "1" : "0",
+            "cascade": cascade ? "1" : "",
+            "members": members ? "1" : "",
+        ], timeout: 60))
     }
 
     private static func operation(_ data: Data) throws -> ExtensionOperation {
@@ -101,6 +115,10 @@ extension APIClient {
 
     /// By operation id, namespaced by its non-default manager (each manager numbers its own).
     private(set) var operations: [String: ExtensionOperation] = [:]
+    /// The `keep_data` intent chosen by this app for uninstall operations, keyed by operation storage key.
+    @ObservationIgnored private var uninstallKeepDataByOp: [String: Bool] = [:]
+    /// Latest `keep_data` intent chosen by this app for an extension's uninstall, used while hub-assigned ops stream in.
+    @ObservationIgnored private var uninstallKeepDataByExtension: [String: Bool] = [:]
     @ObservationIgnored private var lastHub: String?
     @ObservationIgnored private let deps: Deps
 
@@ -162,12 +180,21 @@ extension APIClient {
         }
     }
 
+    /// The `keep_data` choice recorded by this client for `op`, if known (nil for operations started elsewhere).
+    func keepData(for op: ExtensionOperation) -> Bool? {
+        guard op.kind == .uninstall else { return nil }
+        let storageKey = key(op.id, manager: op.manager)
+        if let recorded = uninstallKeepDataByOp[storageKey] { return recorded }
+        return uninstallKeepDataByExtension[key(op.extensionID, manager: op.manager)]
+    }
+
     /// Put away: the hub forgets one that ended, cancels one that waits for consent or still checks. `manager`: whose
     /// operation it is (nil: the default's).
     func dismiss(_ id: String, manager: String? = nil) async {
         let storageKey = key(id, manager: manager)
         guard let op = operations[storageKey] else { return }
         operations[storageKey] = nil
+        uninstallKeepDataByOp[storageKey] = nil
         if !op.isLocal { try? await deps.api()?.manager(manager).deleteExtensionOperation(id) }
     }
 
@@ -204,11 +231,27 @@ extension APIClient {
     }
 
     /// The user agreed: the operation installs and the result is how it ended.
-    func agree(_ id: String, preview: ExtensionPreview, manager: String? = nil) async throws -> ExtensionOperation {
-        var op = try await api(manager).agreeExtensionInstall(id, preview: preview)
+    func agree(_ id: String, preview: ExtensionPreview, discardRetained: Bool = false, manager: String? = nil) async throws -> ExtensionOperation {
+        var op = try await api(manager).agreeExtensionInstall(id, preview: preview, discardRetained: discardRetained)
         op.manager = manager
         received(op)
         return await follow(op.id, manager: manager) { !$0.isRunning }
+    }
+
+    /// Starts a stepped uninstall (`async=1`), explicitly sending `keep_data=1` or `keep_data=0`, and follows until settled.
+    func startUninstall(_ id: String, keepData: Bool = true, cascade: Bool = false, members: Bool = false, manager: String? = nil) async throws -> ExtensionOperation {
+        uninstallKeepDataByExtension[key(id, manager: manager)] = keepData
+        var op = try await api(manager).startUninstallExtension(id, keepData: keepData, cascade: cascade, members: members)
+        op.manager = manager
+        uninstallKeepDataByOp[key(op.id, manager: manager)] = keepData
+        received(op)
+        return await follow(op.id, manager: manager) { !$0.isRunning }
+    }
+
+    /// Explicitly purges retained data for an uninstalled extension via `DELETE /api/v1/extensions/{id}/-/?keep_data=0` (#30916).
+    @discardableResult
+    func purgeRetainedData(_ id: String, manager: String? = nil) async throws -> ExtensionRemovalResult {
+        try await api(manager).uninstallExtension(id, keepData: false, cascade: false, members: false)
     }
 
     /// Starts a failed one again; the result once it waits for consent again or ended (a new operation).
@@ -233,7 +276,7 @@ extension APIClient {
 
     /// Installs or upgrades with the preview agreed to, as the hub answers when it is done; a local operation says
     /// what is going on meanwhile. The result is how it ended.
-    func installWithoutSteps(_ id: String, name: String?, preview: ExtensionPreview, manager: String? = nil) async -> ExtensionOperation {
+    func installWithoutSteps(_ id: String, name: String?, preview: ExtensionPreview, discardRetained: Bool = false, manager: String? = nil) async -> ExtensionOperation {
         let upgrade = preview.upgrade == true
         var local = ExtensionOperation(id: Self.localID(), kind: upgrade ? .upgrade : .install, extensionID: id, name: name,
                                        version: preview.manifest.version, from: preview.from, market: preview.market,
@@ -242,7 +285,11 @@ extension APIClient {
         received(local)
         do {
             let api = try api(manager)
-            if upgrade { _ = try await api.upgradeExtension(id, preview: preview) } else { _ = try await api.installExtension(preview: preview) }
+            if upgrade {
+                _ = try await api.upgradeExtension(id, preview: preview)
+            } else {
+                _ = try await api.installExtension(preview: preview, discardRetained: discardRetained)
+            }
             return finish(local, error: nil)
         } catch {
             return finish(local, error: error)
@@ -251,18 +298,26 @@ extension APIClient {
 
     /// Removes, as the hub answers when it is done (a hub with operations pushes the steps meanwhile; an older one
     /// gets a local operation). A refusal before anything started (has_dependents) is thrown for the caller to ask.
-    func uninstall(_ id: String, name: String?, cascade: Bool, members: Bool, manager: String? = nil) async throws -> ExtensionRemovalResult {
+    func uninstall(_ id: String, name: String?, keepData: Bool = true, cascade: Bool, members: Bool, manager: String? = nil) async throws -> ExtensionRemovalResult {
+        uninstallKeepDataByExtension[key(id, manager: manager)] = keepData
         var local = stepped ? nil : ExtensionOperation(id: Self.localID(), kind: .uninstall, extensionID: id, name: name,
                                                        startedAt: .now, updatedAt: .now)
         local?.manager = manager
-        if let local { received(local) }
+        if let local {
+            uninstallKeepDataByOp[key(local.id, manager: local.manager)] = keepData
+            received(local)
+        }
         do {
             let api = try api(manager)
-            let result = try await api.uninstallExtension(id, cascade: cascade, members: members)
+            let result = try await api.uninstallExtension(id, keepData: keepData, cascade: cascade, members: members)
             if let local { _ = finish(local, error: nil) }
             return result
         } catch let e as APIError where e.code == "has_dependents" {
-            if let local { operations[key(local.id, manager: local.manager)] = nil }
+            if let local {
+                let storageKey = key(local.id, manager: local.manager)
+                operations[storageKey] = nil
+                uninstallKeepDataByOp[storageKey] = nil
+            }
             throw e
         } catch {
             if let local { _ = finish(local, error: error) }
@@ -318,7 +373,11 @@ extension APIClient {
     private func resetIfAnotherHub() {
         let hub = deps.hub()
         guard hub != lastHub else { return }
-        if lastHub != nil { operations = [:] }
+        if lastHub != nil {
+            operations = [:]
+            uninstallKeepDataByOp = [:]
+            uninstallKeepDataByExtension = [:]
+        }
         lastHub = hub
     }
 
@@ -341,7 +400,7 @@ enum ExtensionOperationText {
     }
 
     /// A step's name; one this app does not know shows as its id.
-    static func step(_ id: String, kind: ExtensionOperation.Kind) -> String {
+    static func step(_ id: String, kind: ExtensionOperation.Kind, keepData: Bool? = nil) -> String {
         switch id {
         case "download": String(localized: "Download package")
         case "verify": String(localized: "Verify checksum")
@@ -353,7 +412,12 @@ enum ExtensionOperationText {
         case "start": String(localized: "On [Herdr Notice 56410f]")
         case "nodes": String(localized: "Sync to computers")
         case "stop": String(localized: "Stop extension")
-        case "remove": String(localized: "Delete files and records")
+        case "remove":
+            switch keepData {
+            case true: String(localized: "Remove extension and keep data")
+            case false: String(localized: "Delete extension, data and backups")
+            case nil: String(localized: "Remove extension")
+            }
         default: id
         }
     }
@@ -443,10 +507,16 @@ enum ExtensionOperationText {
     }
 
     /// What an older hub is doing while the request is out (no steps of its own).
-    static func waitingNote(_ kind: ExtensionOperation.Kind) -> String {
+    static func waitingNote(_ kind: ExtensionOperation.Kind, keepData: Bool? = nil) -> String {
         switch kind {
-        case .install, .upgrade: String(localized: "The hub is downloading, verifying, unpacking and starting it; a large extension takes a minute or two. You can leave this page and come back to it.")
-        case .uninstall: String(localized: "The hub is stopping it and deleting its files and data. You can leave this page and come back to it.")
+        case .install, .upgrade:
+            String(localized: "The hub is downloading, verifying, unpacking and starting it; a large extension takes a minute or two. You can leave this page and come back to it.")
+        case .uninstall:
+            if keepData == false {
+                String(localized: "The hub is stopping it and permanently deleting its data and backups. You can leave this page and come back to it.")
+            } else {
+                String(localized: "The hub is stopping it and removing the extension while keeping its data and safe preferences. You can leave this page and come back to it.")
+            }
         }
     }
 

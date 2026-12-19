@@ -4,9 +4,16 @@ In Claude Desktop, background sessions and terminals outside Persona's engines, 
 messages as typed input. The peer inbox identifies them as coming from another session. See
 `docs/integrations/claude-integration.md`, "Owner input through the Persona plugin".
 
+In Claude Desktop, background sessions and terminals outside Persona's engines, this plugin delivers the owner's
+messages as typed input. The peer inbox identifies them as coming from another session. See
+`docs/integrations/claude-integration.md`, "Owner input through the Persona plugin".
+
 The plugin polls the local node for messages, Stop, session model and effort choices, and authorized permission,
 plan and question cards. It reports the main loop's effort for Desktop sessions and its compaction for pane-less
 sessions. It reads only its manifest and stays quiet when the node is unavailable.
+
+On a computer with managed settings, Claude Code's `cc-plugin-sec-default` guard can pass every `classic.*` event over
+the user-tier plugin. While bridging is paused, Persona directs the user to approve on the computer.
 
 ## Packaging
 
@@ -25,7 +32,7 @@ sessions. It reads only its manifest and stays quiet when the node is unavailabl
   `/reload-plugins` in a running session (or its next start), picks the new version up. A user-scope plugin installed
   from a terminal also loads in the local sessions Claude's desktop app starts.
 - Files: `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `hooks/hooks.json`, `hooks/register.ts`,
-  `hooks/bridge.ts`; `tests/` is for `claude plugin test` only. A node in standby (Persona Link while its manager is
+  `hooks/bridge.ts`, `hooks/slash-commands.ts`; `tests/` is for `claude plugin test` only. A node in standby (Persona Link while its manager is
   away) or an older node gives no HTTP answer; the plugin backs off and tries again.
 - Needs a Claude Code with function hooks and `$.prompt.submit`'s `asUser` (measured on 2.1.291, 2.1.299 and 2.1.308).
   An older Claude Code does not load the module; the node then keeps using the peer inbox.
@@ -37,7 +44,7 @@ Try it in one session without installing anything: `claude --plugin-dir integrat
 
 The plugin talks HTTP/1.1 to the node's own socket, the one hooks and `personad ask` use: `$PERSONA_HOME/node.sock`
 when `PERSONA_HOME` is set (resolved as the node resolves it), else `~/.persona/node.sock`
-(`%USERPROFILE%\.persona\node.sock` on Windows). The node tells HTTP from its JSON-line requests by the first line.
+(`%USERPROFILE%\.persona\run\sock\node.sock` on Windows, inside the DACL-isolated socket directory, falling back to `%USERPROFILE%\.persona\node.sock` during N/N-1 rolling upgrades). The node tells HTTP from its JSON-line requests by the first line.
 Every request carries the session id from `$.session.id()`. The node answers only the claude process that has that
 session open: it asks the system for the process id at the socket's other end (`SO_PEERCRED`, `LOCAL_PEERPID`,
 `SIO_AF_UNIX_GETPEERPID`) and looks it up in Claude Code's `sessions/<pid>.json`. Any other process, or a request for
@@ -46,7 +53,7 @@ another session, gets `403`.
 `POST /claude-plugin/v1/poll`
 
 ```json
-{"session_id": "<uuid>", "plugin_version": "0.3.3", "engine_version": "2.1.331", "capabilities": ["busy_input", "interrupt", "settings", "permissions"], "classic_passed_over": true, "wait_ms": 25000}
+{"session_id": "<uuid>", "plugin_version": "0.3.4", "engine_version": "2.1.331", "capabilities": ["busy_input", "interrupt", "settings", "permissions"], "classic_passed_over": true, "wait_ms": 25000}
 ```
 
 - Held until work comes or `wait_ms` passes (at most 25 s; Claude Code's fetch gives up at 30 s), then asked
@@ -64,10 +71,9 @@ another session, gets `403`.
   named level. An applied `auto` choice remains automatic. A timestamped `reset: true` clears the observation on reload
   or session change. Subagent steps do not update it. The node uses the observation while the same session and process are
   live, and compares it with transcript evidence and newer session choices. A machine default is never a readback.
-- `classic_passed_over: true` is sent after a main-loop turn used tools but no `classic.PreToolUse` arrived.
-  Claude Code's managed-settings guard can do that to every `classic.*` hook in a user-tier plugin. The node then
-  returns no `permissions: true` for that session, refuses direct `/permission` calls with `passthrough`, withdraws any
-  active plugin card and leaves `clq_` question cards alone. Approve on the computer or start a session in a Persona terminal. The field is omitted while classic hooks reach the plugin.
+- `classic_passed_over: true` reports two consecutive turns missing hooks for tools that emit them. The next
+  `classic.PreToolUse` triggers a poll without the flag. While the flag is set, the node withdraws active plugin
+  cards and returns `passthrough` for `/permission`. Transcript question cards (`clq_`) remain available.
 - `403 {"error": "not_this_session"}`: the caller is not the claude that has this session open. `404`, or an answer
   that is not HTTP: a node without this protocol. The plugin backs off (up to a minute) and tries again.
 
@@ -93,10 +99,19 @@ another session, gets `403`.
 ```
 
 - Only called after `/poll` authorizes `permissions: true`, the plugin has not reported `classic_passed_over`, and after
-  giving fast local command hooks (`next(e)`) a 500 ms grace window. Pairs `tool_use_id` from `classic.PreToolUse`.
+  giving fast local command hooks (`next(e)`) a 1 s grace window. Pairs `tool_use_id` from `classic.PreToolUse`.
+  During a poll outage, new requests can retry with the last authorization for up to 2 minutes.
 - `200`: `{"action": "renew"}` (keep renewing with the same `req_id` under the 30 s fetch cap),
   `{"action": "decide", "decision": {"behavior": "allow" | "deny", ...}}`, or `{"action": "passthrough"}` (fall back
   to the computer UI).
+
+`POST /claude-plugin/v1/elicitation`
+
+- The plugin uses this route for `classic.Elicitation` when `/poll` grants `permissions: true` and advertises
+  `elicitation: true`. It preserves the MCP server name, message, and form schema or URL and elicitation ID.
+- The request uses the same `session_id`, `req_id`, and `wait_ms` fields and renewal behavior as `/permission`.
+- A `decide` response carries `decision.hookSpecificOutput` with `hookEventName: "Elicitation"` and an action of
+  `accept`, `decline`, or `cancel`. Form acceptance also carries `content`. Passthrough leaves the request to Claude Code.
 
 `POST /claude-plugin/v1/permission-done`
 
@@ -115,6 +130,10 @@ another session, gets `403`.
 
 `submitted: false` with a `reason` (`late`, `invalid`, `command`, `dropped`, `failed`) when the plugin did not submit it.
 The plugin submits a message only before its `deadline_ms`; after that the node may send it through the inbox instead.
+Safe slash commands (`/compact`, `/clear`, `/model`, `/effort`, with optional arguments, and custom skill names) require
+native owner input. Command names start with an ASCII letter and then use letters, digits, `_`, `-`, or `:`.
+Interactive and unsupported built-ins are blocked by the policy in `hooks/slash-commands.ts`, checked against the node
+by a parity test. Commands are refused when plugin delivery is unavailable; they never fall back to the peer inbox.
 The 250 ms settle window only releases the poll loop. A submission still pending then sends no final ack until its real
 result arrives; the node can independently confirm its queue/prompt line. The timer therefore never turns a later
 rejection or `drop` into an earlier success.

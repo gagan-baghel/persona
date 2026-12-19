@@ -170,7 +170,7 @@ private fun picture(file: File?): Picture {
 }
 
 /** A document read whole is kept to this size; past it the page says to open the versions instead. */
-private const val MaxDocumentBytes = 64L shl 20
+internal const val MaxDocumentBytes = 64L shl 20
 
 private fun units(ext: String, file: File, names: UnitNames): List<DocUnit> {
     if (file.length() > MaxDocumentBytes) throw CompareFailure(R.string.files_compare_too_big_file)

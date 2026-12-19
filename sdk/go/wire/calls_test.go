@@ -141,6 +141,43 @@ func TestValidateReadsNullsAsTheHub(t *testing.T) {
 	}
 }
 
+func TestValidateChannelReceiveDefaults(t *testing.T) {
+	examples := []struct {
+		name, fields string
+		valid        bool
+	}{
+		{"legacy", "", true},
+		{"direct", `,"chat_id":"oc_dm","chat_kind":"direct"`, true},
+		{"group", `,"chat_id":"oc_group","chat_kind":"group"`, true},
+		{"topic", `,"chat_id":"oc_group","chat_kind":"topic","topic_id":"omt_1"`, true},
+		{"invalid chat kind", `,"chat_kind":"channel"`, false},
+		{"defaults", `,"default_tags":[" work ","","work"],"tier":"@fast"`, true},
+		{"empty defaults", `,"default_tags":[],"tier":""`, true},
+		{"tag limits", `,"default_tags":["` + strings.Repeat("界", 32) + `"` + strings.Repeat(`,"tag"`, 9) + `]`, true},
+		{"tags not an array", `,"default_tags":"work"`, false},
+		{"tag not a string", `,"default_tags":[1]`, false},
+		{"tag too long", `,"default_tags":["` + strings.Repeat("界", 33) + `"]`, false},
+		{"too many tags", `,"default_tags":["tag"` + strings.Repeat(`,"tag"`, 10) + `]`, false},
+		{"tier not a string", `,"tier":1`, false},
+		{"single computer", `,"machine_id":"worker-a"`, true},
+		{"candidate computers", `,"candidate_machines":["worker-a","worker-b"]`, true},
+		{"both computer hints", `,"machine_id":"worker-a","candidate_machines":[]`, true},
+		{"computer not a string", `,"machine_id":42`, false},
+		{"candidates not an array", `,"candidate_machines":"worker-a"`, false},
+		{"candidate not a string", `,"candidate_machines":[42]`, false},
+		{"candidate limit", `,"candidate_machines":["box"` + strings.Repeat(`,"box"`, 31) + `]`, true},
+		{"too many candidates", `,"candidate_machines":["box"` + strings.Repeat(`,"box"`, 32) + `]`, false},
+	}
+	for _, example := range examples {
+		t.Run(example.name, func(t *testing.T) {
+			raw := json.RawMessage(`{"contribution":"chat","message":{"id":"1","text":"hello","thread":"topic"` + example.fields + `}}`)
+			if err := ValidateParams("channel.receive", raw); (err == nil) != example.valid {
+				t.Fatalf("ValidateParams = %v, want valid = %t", err, example.valid)
+			}
+		})
+	}
+}
+
 // assistant.event's params are strict and bounded, as the hub holds them.
 func TestValidateAssistantEvent(t *testing.T) {
 	for _, ok := range []string{

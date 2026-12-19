@@ -14,8 +14,12 @@ vi.mock("../lib/current-assistant", async () => {
   const store = (await import("../lib/store")) as unknown as { useStore: <T>(select: (s: { machines: unknown[] }) => T) => T };
   return { useScopedMachines: () => store.useStore((s) => s.machines) };
 });
-vi.mock("../lib/store", () => ({ getState: () => state, useStore: (selector: (value: { machines: Machine[] }) => unknown) => selector(state), hubHas: () => false }));
+// since #29558 NewAgent's Add computer entry loads ui-placements-client, which subscribes to these when it loads; no test sends one
+vi.mock("../lib/store", () => ({ getState: () => state, useStore: (selector: (value: { machines: Machine[] }) => unknown) => selector(state), hubHas: () => false, onUIPlacementMessage: () => () => {}, onHubEvent: () => () => {}, onAppSocket: () => () => {} }));
 vi.mock("react-dom", async (original) => ({ ...(await original<typeof import("react-dom")>()), createPortal: (children: React.ReactNode) => children }));
+
+const launched = vi.hoisted(() => [] as Record<string, unknown>[]);
+vi.mock("../lib/new-agent", async (original) => ({ ...(await original<typeof import("../lib/new-agent")>()), launchAgent: (input: Record<string, unknown>) => { launched.push(input); return "local-absolute"; } }));
 
 import { NewAgent } from "./NewAgent";
 
@@ -53,7 +57,16 @@ let host: HTMLDivElement;
 let root: Root;
 let rootResponses: Record<string, { body: unknown; status?: number; defer?: boolean }>;
 let deferredRoots: Array<(response: Response) => void>;
-const tick = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+/** Advanced options are a fold whose fields mount when it opens: the folder field is in it. */
+async function openAdvanced() {
+  const header = document.querySelector<HTMLButtonElement>('[data-testid="new-agent-advanced"] > button[aria-expanded]');
+  if (header?.getAttribute("aria-expanded") === "false") await act(async () => header.click());
+}
+// each step leaves Advanced options open, as these tests work in its folder field
+const tick = async (ms = 0) => {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  await openAdvanced();
+};
 const field = () => [...host.querySelectorAll<HTMLInputElement>("input")].find((i) =>
   i.placeholder === t("newagent.folder_placeholder") || i.placeholder === t("newagent.folder_placeholder_windows"))!;
 async function typeFolder(value: string) {
@@ -67,7 +80,7 @@ const rows = () => folderRows().map((b) => b.querySelector("span")?.textContent 
 const breadcrumbButtons = () => [...host.querySelectorAll<HTMLButtonElement>("button[data-breadcrumb-path]")];
 const breadcrumbLabels = () => breadcrumbButtons().map((b) => b.textContent?.trim() ?? "");
 const toggle = () => host.querySelector<HTMLElement>('[data-testid="folder-view-toggle"]');
-const tab = (label: string) => [...(toggle()?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])].find((b) => b.textContent?.trim() === label);
+const tab = (label: string) => [...(toggle()?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? [])].find((b) => b.textContent?.trim() === label);
 const upButton = () => host.querySelector<HTMLButtonElement>(`[aria-label="${t("newagent.parent_folder")}"]`);
 const clearButton = () => host.querySelector<HTMLButtonElement>(`[aria-label="${t("newagent.clear_folder")}"]`);
 let opening = 0;
@@ -82,6 +95,7 @@ beforeEach(async () => {
   state.machines = [{ id: "computer", name: "Computer", online: true }];
   localStorage.clear();
   asked = [];
+  launched.length = 0;
   rootResponses = {};
   deferredRoots = [];
   recentList = [
@@ -135,19 +149,19 @@ describe("NewAgent breadcrumb path picker and Browse/Recent views (#14595)", () 
     expect(host.querySelector(`select[aria-label="${t("newagent.drive_selector")}"]`)).toBeNull();
     expect(breadcrumbLabels()).toEqual(["~"]);
     expect(rows()).toEqual(["notes", "code"]);
-    expect(tab(t("newagent.browse"))?.getAttribute("aria-selected")).toBe("true");
-    expect(tab(t("newagent.recent"))?.getAttribute("aria-selected")).toBe("false");
+    expect(tab(t("newagent.browse"))?.getAttribute("aria-checked")).toBe("true");
+    expect(tab(t("newagent.recent"))?.getAttribute("aria-checked")).toBe("false");
 
     // Switching to Recent shows primary folders ahead of worktree paths.
     await act(async () => tab(t("newagent.recent"))!.click());
-    expect(tab(t("newagent.recent"))?.getAttribute("aria-selected")).toBe("true");
+    expect(tab(t("newagent.recent"))?.getAttribute("aria-checked")).toBe("true");
     expect(rows()).toEqual(["recent-repo", "feat-1"]);
 
     // Clicking a recent row selects it and switches back to Browse at that folder.
     await act(async () => folderRows().find((b) => b.title === "/srv/work/recent-repo")!.click());
     await tick();
     expect(field().value).toBe("/srv/work/recent-repo");
-    expect(tab(t("newagent.browse"))?.getAttribute("aria-selected")).toBe("true");
+    expect(tab(t("newagent.browse"))?.getAttribute("aria-checked")).toBe("true");
     expect(breadcrumbLabels()).toEqual(["/", "srv", "work", "recent-repo"]);
     expect(rows()).toEqual(["docs"]);
   });
@@ -201,10 +215,10 @@ describe("NewAgent breadcrumb path picker and Browse/Recent views (#14595)", () 
 
   it("switches back to Browse when typing in the path input and clears cleanly with the clear button", async () => {
     await act(async () => tab(t("newagent.recent"))!.click());
-    expect(tab(t("newagent.recent"))?.getAttribute("aria-selected")).toBe("true");
+    expect(tab(t("newagent.recent"))?.getAttribute("aria-checked")).toBe("true");
 
     await typeFolder("/srv/work/");
-    expect(tab(t("newagent.browse"))?.getAttribute("aria-selected")).toBe("true");
+    expect(tab(t("newagent.browse"))?.getAttribute("aria-checked")).toBe("true");
     await tick(100);
     expect(asked).not.toContain("/srv/work/"); // not on every keystroke
     await tick(200);
@@ -409,4 +423,47 @@ describe("NewAgent folder list follows the folder field (#9452)", () => {
     await act(async () => breadcrumbButtons().find((button) => button.textContent === t("newagent.this_pc"))!.click());
     expect(host.textContent).toContain(t("newagent.drives_empty"));
   });
+});
+
+// Inbox supplies context but no directory; stale folder preferences must not
+// turn a display name into a session.start cwd.
+it("blocks a remembered display name and permits an absolute folder selection", async () => {
+  localStorage.setItem("new.cwd.computer", "sample-project");
+  await reopen();
+  const start = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === t("newagent.start"))!;
+  expect(start().disabled).toBe(true);
+  await act(async () => host.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true })));
+  expect(launched).toHaveLength(0);
+  expect(host.textContent).toContain(t("newagent.folder_absolute_required"));
+  await act(async () => folderRows().find((b) => b.textContent?.includes("code"))!.click());
+  await tick();
+  expect(field().value).toBe("/home/me/code");
+  expect(start().disabled).toBe(false);
+  await act(async () => start().click());
+  expect(launched).toHaveLength(1);
+  expect(launched[0].cwd).toBe("/home/me/code");
+});
+
+it("explains failed workspace discovery instead of treating a name as a path", async () => {
+  await tick();
+  expect(host.textContent).toContain(t("newagent.workspace_load_failed"));
+  await typeFolder("sample-project");
+  await tick(401);
+  const start = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === t("newagent.start"))!;
+  await act(async () => start.click());
+  expect(launched).toHaveLength(0);
+});
+
+it("sends the node-resolved absolute path for tilde input", async () => {
+  FOLDERS["~/code"] = FOLDERS["/home/me/code"];
+  try {
+    await typeFolder("~/code");
+    await tick(401);
+    const start = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === t("newagent.start"))!;
+    expect(start.disabled).toBe(false);
+    await act(async () => start.click());
+    expect(launched[0].cwd).toBe("/home/me/code");
+  } finally {
+    delete FOLDERS["~/code"];
+  }
 });

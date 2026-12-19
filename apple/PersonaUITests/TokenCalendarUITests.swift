@@ -1,7 +1,7 @@
 import XCTest
 
 /// The token calendar on the assistant's home (#9506): in the demo (DemoHub's made-up days and hours), the card is there
-/// where the computers' chips were, a tapped day shows its own tokens and kinds, the line opens Token Usage. Its
+/// where the computers' chips were, a tapped day shows its own tokens and kinds, the line opens Resources on Token Usage. Its
 /// attachments are the PR's screenshots, light and dark, and at the largest interface text size.
 final class TokenCalendarUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -23,6 +23,12 @@ final class TokenCalendarUITests: XCTestCase {
         a.name = "\(name) \(UITestStyle.name)"
         a.lifetime = .keepAlways
         add(a)
+    }
+
+    /// The line opens Resources on its Token Usage section (#21802; one section at a time since #23628).
+    @MainActor private func openedOnTokenUsage() -> Bool {
+        app.navigationBars["资源"].waitForExistence(timeout: 10)
+            && app.descendants(matching: .any)["resources.section.tokens"].firstMatch.waitForExistence(timeout: 10)
     }
 
     @MainActor private var card: XCUIElement { app.otherElements["token-calendar"].firstMatch }
@@ -62,12 +68,12 @@ final class TokenCalendarUITests: XCTestCase {
             launch(scheme)
             XCTAssertTrue(line.waitForExistence(timeout: 30), "\(scheme): no token calendar on the home")
             line.tap()
-            XCTAssertTrue(app.navigationBars["Token 用量"].waitForExistence(timeout: 10), "\(scheme): no Token Usage page")
+            XCTAssertTrue(openedOnTokenUsage(), "\(scheme): no Token Usage page")
             XCTAssertTrue(app.staticTexts["最近 7 天 · 每小时"].waitForExistence(timeout: 10), "\(scheme): no hours")
             shot("page \(scheme)")
             // By Project (#16530) sits under the totals: the computers are further down.
             let computers = app.staticTexts["按电脑 · 最近 7 天"]
-            for _ in 0..<4 where !computers.isHittable { app.swipeUp() }
+            for _ in 0..<8 where !computers.isHittable { app.swipeUp() }
             XCTAssertTrue(computers.waitForExistence(timeout: 5), "\(scheme): no computers")
             XCTAssertTrue(app.staticTexts["按类别 · 最近 7 天"].exists, "\(scheme): no kinds")
             shot("page lower \(scheme)")
@@ -106,16 +112,18 @@ final class TokenCalendarUITests: XCTestCase {
             launch(scheme)
             XCTAssertTrue(line.waitForExistence(timeout: 30), "\(scheme): no token calendar on the home")
             line.tap()
-            XCTAssertTrue(app.navigationBars["Token 用量"].waitForExistence(timeout: 10), "\(scheme): no Token Usage page")
+            XCTAssertTrue(openedOnTokenUsage(), "\(scheme): no Token Usage page")
             XCTAssertTrue(app.staticTexts["按项目"].waitForExistence(timeout: 10), "\(scheme): no By Project")
             XCTAssertTrue(app.staticTexts["开发"].exists && app.staticTexts["非开发"].exists, "\(scheme): the groups")
             let repo = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "acme/storefront")).firstMatch
             XCTAssertTrue(repo.waitForExistence(timeout: 5), "\(scheme): no project row")
+            for _ in 0..<4 where !repo.isHittable { app.swipeUp() }
             shot("projects \(scheme)")
             app.swipeUp()
             XCTAssertTrue(app.staticTexts["未区分（更新前）"].waitForExistence(timeout: 5), "\(scheme): no not-split row")
             shot("projects lower \(scheme)")
             app.swipeDown()
+            for _ in 0..<4 where !repo.isHittable { app.swipeUp() }
             repo.tap()
             XCTAssertTrue(app.navigationBars["acme/storefront"].waitForExistence(timeout: 10), "\(scheme): no project page")
             let dayLine = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "token")).firstMatch
@@ -164,9 +172,9 @@ final class TokenCalendarUITests: XCTestCase {
         launch("light", textSize: "UICTContentSizeCategoryXXXL")
         XCTAssertTrue(line.waitForExistence(timeout: 30), "no token calendar on the home")
         line.tap()
-        XCTAssertTrue(app.navigationBars["Token 用量"].waitForExistence(timeout: 10), "no Token Usage page")
+        XCTAssertTrue(openedOnTokenUsage(), "no Token Usage page")
         let heading = app.staticTexts["按 Agent · 最近 7 天"]
-        for _ in 0..<4 where !heading.isHittable { app.swipeUp() }
+        for _ in 0..<8 where !heading.isHittable { app.swipeUp() }
         XCTAssertTrue(heading.waitForExistence(timeout: 5), "no agents")
         let window = app.windows.firstMatch.frame
         // By Project (#16530) has a not-split row too, above: By Agent's is the last one.

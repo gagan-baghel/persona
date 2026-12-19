@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -20,27 +22,6 @@ import (
 
 // The "Can wait" section of the morning and evening briefings (briefing*.go, later.go): the questions Agents left for the
 // next briefing. All ids are placeholders.
-
-// later is a question of an Agent (session ag_<id>) on to-do todo, asked age ago, put into the queue.
-func (e *briefRunEnv) later(id, todo, text string, age time.Duration) {
-	e.t.Helper()
-	if _, ok := e.s.todos.todos[todo]; !ok {
-		e.s.todos.todos[todo] = &Todo{ID: todo, Title: todo, Origin: "conv1"}
-	}
-	if _, ok, _ := e.s.laterQueue(context.Background(), todo, "server", "ag_"+id, text, time.Now().Add(-age)); !ok {
-		e.t.Fatalf("question %s was not queued", id)
-	}
-}
-
-// later is the same for the facts-only tests.
-func (e *briefEnv) later(todo, text string, age time.Duration) laterAsk {
-	e.s.todos.todos[todo] = &Todo{ID: todo, Title: todo, Origin: "conv1"}
-	a, ok, _ := e.s.laterQueue(context.Background(), todo, "box", "ag1", text, e.clk.Now().Add(-age))
-	if !ok {
-		panic("not queued")
-	}
-	return a
-}
 
 // The facts list the queue like the board's rows: what was asked, who asked, how long ago, a link to the Agent's chat; the
 // longest waiting first.
@@ -200,11 +181,11 @@ func TestBriefItemCarriesTheQueue(t *testing.T) {
 
 // The push says how many can wait with the other counts.
 func TestBriefPushCountsQuestionsThatCanWait(t *testing.T) {
-	f := &briefFacts{Lang: string(i18n.ZhHans), Accept: make([]modapi.BriefBoardRow, 2), Later: make([]modapi.BriefBoardRow, 2), LaterTotal: 4}
+	f := &briefFacts{Lang: string(i18n.ZhHans), SummarySections: []string{"accept", "later"}, Accept: make([]modapi.BriefBoardRow, 2), Later: make([]modapi.BriefBoardRow, 2), LaterTotal: 4}
 	if got := briefRunnerForTest(t).CountsIn(f, string(i18n.ZhHans)); got != "待验收 2 · 可晚点答 4" {
 		t.Fatalf("counts: %q", got)
 	}
-	if got := briefRunnerForTest(t).CountsIn(&briefFacts{Lang: string(i18n.ZhHans), Later: make([]modapi.BriefBoardRow, 1), LaterTotal: 1}, string(i18n.ZhHans)); got != "可晚点答 1" {
+	if got := briefRunnerForTest(t).CountsIn(&briefFacts{Lang: string(i18n.ZhHans), SummarySections: []string{"later"}, Later: make([]modapi.BriefBoardRow, 1), LaterTotal: 1}, string(i18n.ZhHans)); got != "可晚点答 1" {
 		t.Fatalf("only a question that can wait: %q", got)
 	}
 }
@@ -302,15 +283,15 @@ func TestBriefLaterRouteOnAStoreFailure(t *testing.T) {
 		}
 	}
 
-	e.st.setFailPut(errors.New("database unavailable"))
+	e.st.FailPuts(errors.New("database unavailable"))
 	failed(e.s, "not written")
-	e.st.setFailPut(nil)
+	e.st.FailPuts(nil)
 
 	restarted := newBoardEnvOn(t, e.st) // its to-dos are in memory: the question's one is still open
 	restarted.s.todos.todos["todo_a"] = &Todo{ID: "todo_a", Title: "todo_a", Origin: "conv1"}
-	e.st.setFailSetting(errors.New("database unavailable"))
+	e.st.FailSettings(errors.New("database unavailable"))
 	failed(restarted.s, "not read")
-	e.st.setFailSetting(nil)
+	e.st.FailSettings(nil)
 
 	if code := post(restarted.s, a.ID); code != http.StatusOK {
 		t.Fatalf("the press after the store is back: %d", code)
@@ -338,7 +319,7 @@ func TestBriefRunPushSaysHowManyCanWait(t *testing.T) {
 		e.later("1", "todo_a", "新接口用 snake_case 还是 camelCase？", 30*time.Hour)
 		e.later("2", "todo_b", "图标要不要换？", time.Hour)
 	})
-	if got := e.s.briefPush(e.sess.SessionID, i18n.ZhHans, true); !strings.Contains(got, "可晚点答 2") {
+	if got, _, _ := e.s.retainedBriefingRunner().ClaimPush(e.sess.SessionID, string(i18n.ZhHans), true); !strings.Contains(got, "可晚点答 2") {
 		t.Fatalf("the push: %q", got)
 	}
 }

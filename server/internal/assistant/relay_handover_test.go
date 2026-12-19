@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -57,45 +59,6 @@ func pendingHandovers(s *Service) int {
 	return len(s.handovers.pending)
 }
 
-// setStatus shows conversation id with status in the harness's list, every other one idle.
-func (d *dispatchPolicyHarness) setStatus(id, status string) {
-	var list []proto.Session
-	for _, c := range []string{d.mainID, d.leaderID, d.bgID, d.patrolID, d.sideID} {
-		st := proto.StatusIdle
-		if c == id {
-			st = status
-		}
-		list = append(list, proto.Session{MachineID: "server", SessionID: c, Assistant: true, Status: st})
-	}
-	d.f.setSessions("server", list...)
-}
-
-// idle is conversation id as the harness lists it when it is idle.
-func (d *dispatchPolicyHarness) idle(id string) proto.Session {
-	return proto.Session{MachineID: "server", SessionID: id, Assistant: true, Status: proto.StatusIdle}
-}
-
-// send is conversation_send from → to with args (JSON members after id), which must be accepted; its result.
-func (d *dispatchPolicyHarness) send(t *testing.T, from, to, args string) string {
-	t.Helper()
-	res := d.tool(t, from, "conversation_send", `{"id":"`+to+`",`+args+`}`)
-	if res.IsError {
-		t.Fatalf("conversation_send %s → %s: %s", from, to, res.Content[0].Text)
-	}
-	return res.Content[0].Text
-}
-
-// handoverLogs are the log lines about hand-over id.
-func (d *dispatchPolicyHarness) handoverLogs(id string) []string {
-	var out []string
-	for _, line := range strings.Split(d.log(), "\n") {
-		if strings.HasPrefix(line, "hand-over "+id+" ") {
-			out = append(out, line)
-		}
-	}
-	return out
-}
-
 // A quoted conversation_send with a direction's lead on either end is one hand-over: from the main conversation to the
 // lead, and from the lead to the main conversation. A send without a quote, a quoted one between two conversations
 // neither of which is a lead, and one refused at once are none.
@@ -148,7 +111,7 @@ func TestHandoverEntriesAreMadeForQuotedSendsWithALead(t *testing.T) {
 
 // A hand-over goes queued → delivered → answered as its message waits, goes in, and the lead's first message back goes
 // into the asking conversation: sent at once (never queued), from the queue, and a try in doubt that is found in the
-// transcript later (queued until then). Each change is one log line.
+// transcript later (queued until then).
 func TestHandoverGoesQueuedDeliveredAnswered(t *testing.T) {
 	for _, way := range []string{"sent at once", "from the queue", "in doubt, found later"} {
 		t.Run(way, func(t *testing.T) {
@@ -160,6 +123,7 @@ func TestHandoverGoesQueuedDeliveredAnswered(t *testing.T) {
 			case "from the queue":
 				d.setStatus(d.leaderID, proto.StatusWorking)
 			case "in doubt, found later":
+				d.f.setLocale("en")
 				d.f.mu.Lock()
 				d.f.onAssistantSend = func(f *fakeHub, p map[string]any) {
 					if p["session_id"] == d.leaderID {
@@ -171,7 +135,6 @@ func TestHandoverGoesQueuedDeliveredAnswered(t *testing.T) {
 			}
 			out := d.send(t, d.mainID, d.leaderID, `"text":"take this one: the export fix","quote":"latest"`)
 			e := onlyHandover(t, d.s)
-			want := []string{"delivered"}
 			switch way {
 			case "sent at once":
 				if e.State != handoverDelivered {
@@ -183,9 +146,8 @@ func TestHandoverGoesQueuedDeliveredAnswered(t *testing.T) {
 				}
 				d.setStatus("", "")
 				drainRelayTest(t, d.s, d.idle(d.leaderID))
-				want = []string{"queued", "delivered"}
 			case "in doubt, found later":
-				if e.State != handoverQueued || !strings.Contains(out, "queued") {
+				if e.State != handoverQueued || !strings.Contains(out, "Waiting to confirm delivery") {
 					t.Fatalf("a try in doubt: %s (%s)", e.State, out)
 				}
 				drainRelayTest(t, d.s, d.idle(d.leaderID)) // not in the transcript yet: still in doubt
@@ -197,7 +159,6 @@ func TestHandoverGoesQueuedDeliveredAnswered(t *testing.T) {
 				d.f.mu.Unlock()
 				advanceRelayLook(t, d.s, d.leaderID, 1)
 				drainRelayTest(t, d.s, d.idle(d.leaderID))
-				want = []string{"queued", "delivered"}
 			}
 			if s := handoverState(d.s, e.ID); s != handoverDelivered || d.s.queuedFor(d.leaderID) != 0 {
 				t.Fatalf("gone in: %s, %d queued", s, d.s.queuedFor(d.leaderID))
@@ -206,16 +167,6 @@ func TestHandoverGoesQueuedDeliveredAnswered(t *testing.T) {
 			d.send(t, d.leaderID, d.mainID, `"text":"on it; the fix lands today"`)
 			if s := handoverState(d.s, e.ID); s != handoverAnswered {
 				t.Fatalf("after the lead's answer went in: %s", s)
-			}
-			want = append(want, "answered")
-			logs := d.handoverLogs(e.ID)
-			if len(logs) != len(want) {
-				t.Fatalf("log lines %q, want one per change %q", logs, want)
-			}
-			for i, w := range want {
-				if !strings.HasSuffix(logs[i], ": "+w) {
-					t.Errorf("log line %d is %q, want the change to %s", i, logs[i], w)
-				}
 			}
 		})
 	}
@@ -314,10 +265,6 @@ func TestAnAnswerWhileItsHandoverIsInDoubt(t *testing.T) {
 				drainRelayTest(t, d.s, d.idle(d.leaderID))
 				if s := handoverState(d.s, e.ID); s != handoverAnswered {
 					t.Fatalf("found by the look: %s", s)
-				}
-				logs := d.handoverLogs(e.ID)
-				if len(logs) != 4 || !strings.HasSuffix(logs[2], ": delivered") || !strings.HasSuffix(logs[3], ": answered") {
-					t.Fatalf("log lines %q", logs)
 				}
 			} else {
 				for looks := 0; looks < relayLookLimit; looks++ {
@@ -430,7 +377,7 @@ func TestAHandoverStateNeverGoesBack(t *testing.T) {
 func TestAGoneHandoverEndsBeforeItsMessageLeavesTheQueue(t *testing.T) {
 	ctx := context.Background()
 	st := &handoverOrderStore{memStore: &memStore{}}
-	s, f := newQuietServiceOn(t, st)
+	s, f := newQuietServiceOn(t, &memOver{memStore: st.memStore, putSetting: st.putSetting})
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })
 	f.mu.Lock()
 	f.known["lead1"] = true
@@ -451,13 +398,13 @@ func TestAGoneHandoverEndsBeforeItsMessageLeavesTheQueue(t *testing.T) {
 	}
 }
 
-// handoverOrderStore is memStore that notes, each time the relay queue is saved without the watched hand-over's message,
-// what the hand-overs saved before say of it.
+// handoverOrderStore is the memory store's putSetting, through a memOver: it notes, each time the relay queue is saved
+// without the watched hand-over's message, what the hand-overs saved before say of it.
 type handoverOrderStore struct {
-	*memStore
-	mu    sync.Mutex
-	id    string
-	saved []string
+	memStore *memStore
+	mu       sync.Mutex
+	id       string
+	saved    []string
 }
 
 func (o *handoverOrderStore) watch(id string) {
@@ -472,7 +419,7 @@ func (o *handoverOrderStore) seen() []string {
 	return slices.Clone(o.saved)
 }
 
-func (o *handoverOrderStore) PutSetting(ctx context.Context, key string, v any) error {
+func (o *handoverOrderStore) putSetting(ctx context.Context, key string, v any) error {
 	o.mu.Lock()
 	id := o.id
 	o.mu.Unlock()
@@ -641,10 +588,6 @@ func TestQueuedHandoverThatWillNotGoIsNotDelivered(t *testing.T) {
 				if line := d.f.sentTexts(d.mainID)[0]; !strings.Contains(line, "unheard_of") || strings.Contains(line, e.ID) {
 					t.Fatalf("the sender's line:\n%s", line)
 				}
-			}
-			drainSettled(t, d.s, d.idle(d.leaderID))
-			if logs := d.handoverLogs(e.ID); len(logs) != 2 || !strings.HasSuffix(logs[1], ": not_delivered ("+tc.code+")") {
-				t.Fatalf("log lines %q", logs)
 			}
 		})
 	}

@@ -1,23 +1,20 @@
 import { useMemo, useState } from "react";
-import { t } from "../../i18n";
+import { formatDate, t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { addFiles } from "../../lib/composer-files";
 import { devRecorder, startDevMode, webBuild } from "../../lib/dev-mode";
 import { buildPackage, DEV_CATEGORIES, thisDevice, type DevCategory } from "../../lib/dev-package";
 import { sendDraft } from "../../lib/drafts";
 import { bytes } from "../../lib/format";
-import { forwardSessions, PERSONA_TARGET, rememberForward, sessionTarget } from "../../lib/forward-memory";
-import { forwardSections, keyOf } from "../../lib/forward-targets";
+import { forwardBlocks, keyOf, targetTitle } from "../../lib/forward-targets";
 import { whenComposer } from "../../lib/links";
-import { machineWithHub } from "../../lib/mesh";
 import { navigate } from "../../lib/router";
 import { getState } from "../../lib/store";
 import type { Session } from "../../lib/types";
 import { Button, cx, Dialog, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { SearchField } from "../../ui/SearchField";
-import { conversationTitle } from "../assistant/conversations";
-import { FixedRow, heldSessions, Section, TargetRow } from "../chat/ForwardDialog";
+import { Block, FixedRow, heldSessions, rowMachine, sidebarOrderNow, TargetRow } from "../chat/ForwardDialog";
 
 type Target = { kind: "persona" } | { kind: "session"; s: Session };
 
@@ -30,7 +27,6 @@ const CATEGORY: Record<DevCategory, { title: string; hint: string }> = {
 /** Puts the package over the target's box as a picked file (uploading to the computer that chat runs on), the note in
  *  the box (before any words it holds), and opens the chat focused. Nothing is sent until the owner sends it. */
 function deliver(target: Target, file: File, note: string) {
-  rememberForward(target.kind === "persona" ? PERSONA_TARGET : sessionTarget(target.s.machine_id, target.s.session_id));
   const a = getState().assistant;
   const [key, mid] = target.kind === "persona"
     ? [a?.main ? `${a.machine_id}/${a.main}` : "persona-new", a?.machine_id ?? ""]
@@ -50,7 +46,7 @@ export function DevExportDialog({ since, size, onClose }: { since: string | null
   const [busy, setBusy] = useState<"send" | "download" | "">("");
   const [file, setFile] = useState<File | null>(null);
   const [query, setQuery] = useState("");
-  const when = since ? new Date(since).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "–";
+  const when = since ? formatDate(since, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "–";
   const device = useMemo(() => thisDevice(webBuild(), getState().version), []);
   const system = [device.browser, device.os && `${device.os}${device.os_version ? ` ${device.os_version}` : ""}`].filter(Boolean).join(" · ");
 
@@ -149,25 +145,25 @@ export function DevExportDialog({ since, size, onClose }: { since: string | null
   );
 }
 
-/** Send To: Persona's main chat, the recent targets and each computer's Agents, with search, as Forward to lists them. */
+/** Send To: Persona's main chat, then Persona's chats and the Agents in the sidebar's order, with search, as Forward to
+ *  lists them. */
 function SendTo({ file, since, query, setQuery, onClose, onBack }: { file: File; since: string; query: string; setQuery: (q: string) => void; onClose: () => void; onBack: () => void }) {
-  const held = useMemo(() => ({ sessions: heldSessions(), machines: getState().machines, assistant: getState().assistant, recents: forwardSessions() }), []);
+  const held = useMemo(() => ({ sessions: heldSessions(), machines: getState().machines, assistant: getState().assistant, order: sidebarOrderNow() }), []);
   const a = held.assistant;
   const main = a?.main ? `${a.machine_id}/${a.main}` : undefined;
-  const sections = useMemo(
+  const blocks = useMemo(
     () =>
-      forwardSections({
+      forwardBlocks({
         all: held.sessions,
         from: "",
-        recents: held.recents,
         main,
-        machines: held.machines.map((m) => ({ id: m.id, name: machineWithHub(m.id, held.machines) })),
+        ...held.order,
         query,
         online: (mid) => held.machines.find((m) => m.id === mid)?.online === true,
-        conversationTitle: (s) => conversationTitle(s),
       }),
     [held, main, query],
   );
+  const machineOf = rowMachine(held.machines);
   const pick = (target: Target) => {
     onClose();
     deliver(target, file, t("settings-devmode.note", { since }));
@@ -186,14 +182,14 @@ function SendTo({ file, since, query, setQuery, onClose, onBack }: { file: File;
         <SearchField value={query} onChange={setQuery} placeholder={t("chat-forwardto.search")} tone="inset" />
         <div className="-mx-1.5 flex flex-col">
           {!query.trim() && <FixedRow icon="spark" title="Persona" detail={t("chat-forwardto.main_chat")} busy={false} disabled={false} onClick={() => pick({ kind: "persona" })} id="persona" />}
-          {sections.map((sec) => (
-            <Section key={sec.id} section={sec}>
-              {sec.sessions.map((s) => (
-                <TargetRow key={keyOf(s)} s={s} machine={sec.kind === "machine" || s.assistant ? undefined : machineWithHub(s.machine_id, held.machines)} busy={false} disabled={false} onClick={() => pick({ kind: "session", s })} />
+          {blocks.map((block) => (
+            <Block key={block.id} block={block}>
+              {(group) => group.sessions.map((s) => (
+                <TargetRow key={keyOf(s)} s={s} title={targetTitle(s, held.order.conversationTitle)} machine={machineOf(s, group)} busy={false} disabled={false} onClick={() => pick({ kind: "session", s })} />
               ))}
-            </Section>
+            </Block>
           ))}
-          {query.trim() && !sections.length && <p className="px-2.5 py-6 text-center text-label text-ink-3">{t("chat-forwardto.no_match")}</p>}
+          {query.trim() && !blocks.length && <p className="px-2.5 py-6 text-center text-label text-ink-3">{t("chat-forwardto.no_match")}</p>}
         </div>
       </div>
     </Dialog>

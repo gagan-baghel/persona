@@ -162,10 +162,13 @@ func passwordProof(t *testing.T, client *adminClient, password, challenge string
 func TestPasswordLoginAdminCookies(t *testing.T) {
 	_, _, legacy, _ := passwordTestHub(t)
 	names := compat.AdminCookieNames(true)
-	if len(names) != 2 || names[0] != "persona_admin_tls" || names[0] == names[1] {
+	if len(names) != 3 || names[0] != "__Host-persona_admin" || names[1] != "persona_admin_tls" || names[2] == names[1] {
 		t.Fatalf("unexpected secure admin cookie names: %v", names)
 	}
 	passwordCall(t, legacy, "GET", "/api/v1/admin/password-login", nil, 200)
+	oldest := *legacy
+	oldest.cookie = &http.Cookie{Name: names[2], Value: legacy.cookie.Value}
+	passwordCall(t, &oldest, "GET", "/api/v1/admin/password-login", nil, 200)
 	current := *legacy
 	current.cookie = &http.Cookie{Name: names[0], Value: legacy.cookie.Value}
 	passwordCall(t, &current, "GET", "/api/v1/admin/password-login", nil, 200)
@@ -174,7 +177,7 @@ func TestPasswordLoginAdminCookies(t *testing.T) {
 		mixed.header = http.Header{"Cookie": {(&http.Cookie{Name: names[0], Value: invalid}).String()}}
 		passwordCall(t, &mixed, "GET", "/api/v1/admin/password-login", nil, 401)
 	}
-	current.header = http.Header{"Cookie": {(&http.Cookie{Name: names[1], Value: "invalid"}).String()}}
+	current.header = http.Header{"Cookie": {(&http.Cookie{Name: names[1], Value: "invalid"}).String() + "; " + (&http.Cookie{Name: names[2], Value: "invalid"}).String()}}
 	passwordCall(t, &current, "GET", "/api/v1/admin/password-login", nil, 200)
 }
 

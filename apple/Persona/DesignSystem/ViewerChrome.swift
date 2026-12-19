@@ -1,5 +1,33 @@
 import SwiftUI
 
+/// An icon-only action in a system toolbar or a viewer bar. Fit the styled symbol within an optical envelope while the
+/// bar supplies its own hit target. Thin or wide symbols need a different long edge from the compact close and add marks.
+struct ToolbarIcon: View {
+    private let symbol: String
+    var enabled = true
+
+    init(_ symbol: String, enabled: Bool = true) {
+        self.symbol = symbol
+        self.enabled = enabled
+    }
+
+    var body: some View {
+        ThemedIcon(symbol, fitted: true)
+            .scaledFrame(width: extent, height: extent)
+            .scaledFrame(width: Theme.Size.iconXS, height: Theme.Size.iconXS)
+            .foregroundStyle(enabled ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.tertiary))
+    }
+
+    private var extent: CGFloat {
+        switch symbol {
+        case Theme.Icon.close, Theme.Icon.add: Theme.Size.markM
+        case Theme.Icon.back: Theme.Size.markS
+        case Theme.Icon.more: Theme.Size.iconXS
+        default: Theme.Size.badge
+        }
+    }
+}
+
 /// A symbol in one of the viewer bars' round buttons or capsules (`ImageViewer`, the share card's preview
 /// `MessageShareSheet`): the same tap-sized square everywhere. `enabled: false` draws it dimmed, for a placeholder that
 /// is not a button yet (Share before the picture is in).
@@ -7,10 +35,7 @@ struct ViewerIcon: View {
     var symbol: String
     var enabled = true
     var body: some View {
-        ThemedIcon(symbol)
-            .font(Theme.Font.heading)
-            .fontWeight(.medium)
-            .foregroundStyle(enabled ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.tertiary))
+        ToolbarIcon(symbol, enabled: enabled)
             .scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
             .contentShape(.rect)
     }
@@ -71,6 +96,6 @@ struct ViewerBarSpacer: View {
 extension View {
     /// One of the viewer bars' round buttons: a plain button on the chrome's glass circle.
     func viewerRound() -> some View {
-        buttonStyle(.plain).chromeSurface(in: Circle())
+        buttonStyle(.plain).tint(.primary).chromeSurface(in: Circle())
     }
 }

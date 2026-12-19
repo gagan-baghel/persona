@@ -20,7 +20,7 @@ use the glasses' microphone as a recording input, and take a camera photo as cha
 
 Requirements and limitations:
 
-- The SDK is `https://github.com/facebook/meta-wearables-dat-ios` (SPM). From 1.0 onward it requires **Xcode 26.4+ / Swift 6.3+**, iOS 17.2+.
+- The SDK is `https://github.com/facebook/meta-wearables-dat-ios` (SPM). From 1.0 onward it requires **Xcode 26.4+ / Swift 6.3+**, iOS 17.2+. Persona pins **1.1.0** (`apple/meta-wearables.yml` and the resolved pin in `apple/Packages/PersonaSSH/Package.resolved` change together). 1.1.0's binary interfaces were produced by Swift 6.4 (1.0.1's by 6.3.3); that Xcode 26.4 builds against it has not been verified, so build the opt-in app once on the Xcode you release with after taking a new SDK.
 - Pair the glasses in the **Meta AI app** first. During development, enable Developer Mode in Meta AI; no Meta application needs to be created (`MetaAppID` of 0 skips validation).
   For distribution to others, create an app in Wearables Developer Center, obtain an App ID and Client Token, and deliver it to testers through its release channel.
 - The App first "registers" in Meta AI (switching to Meta AI and then back to Persona). Camera permission is also granted in Meta AI; both steps switch apps.
@@ -62,18 +62,54 @@ the glasses microphone is simply the same input option, with no separate impleme
 2. Use Xcode 26.4 or newer (`xcode` in the configuration). `persona_config.py env` exports `PERSONA_META_WEARABLES=YES`,
    so `xcodegen` merges `apple/meta-wearables.yml` into the project: SPM packages `MWDATCore`, `MWDATCamera`, and a post-build script that adds the Info.plist keys required by the SDK
    (`MWDAT`, `UISupportedExternalAccessoryProtocols`, Bluetooth / accessory background modes, Bluetooth and local-network usage descriptions, `NSBonjourServices`) to the built plist.
-   Callbacks use the App's already registered `persona://`.
+   The app also signs `com.apple.developer.networking.HotspotConfiguration` and `com.apple.developer.networking.wifi-info` (see "Entitlements and callback URL").
 3. When disabled: neither the package nor these keys is present, `MetaGlasses.isBuiltIn` is false, so the `glasses` module is off: "Glasses Photo" is absent from the menu, no URL is claimed and nothing runs at launch, and Xcode 26.0 can still build it.
 4. The post-build script merges these keys into the built Info.plist on every build, appending array entries only when absent. The tracked `apple/Persona/Resources/Info.plist` stays unchanged. `Package.resolved` carries the pinned Meta SDK even when the overlay is off, and `release.sh` disables automatic package-resolution rewrites, so enabling the overlay does not dirty the release worktree.
 
+### Entitlements and callback URL
+
+- **Wi-Fi hotspot**: the SDK streams the camera over the glasses' Wi-Fi hotspot. Meta's iOS integration guide requires
+  `com.apple.developer.networking.HotspotConfiguration`, and its CameraAccess sample also signs `com.apple.developer.networking.wifi-info`.
+  With the switch on, `persona_config.py` writes both into the generated `apple/PersonaOptIn.entitlements` and `meta-wearables.yml`
+  selects that file with the same properties, so the tracked `Persona.entitlements` never changes. The App ID needs HOT_SPOT and
+  ACCESS_WIFI_INFORMATION first: `scripts/release/asc_signing.py` adds them with the switch on, and `scripts/release/entitlements.py`
+  fails a build whose signature lacks a key its entitlements ask for. With the switch off, neither key is signed.
+- **Callback URL**: `app.meta_wearables.callback_url` becomes `MWDAT.AppLinkURLScheme` in the built Info.plist. The default `persona://`
+  (the scheme `CFBundleURLSchemes` registers) is what Developer Mode uses. For a Wearables Developer Center release channel Meta asks
+  for an https Universal Link: set `callback_url` to it, and `meta-wearables-applinks.yml` signs Associated Domains for its host
+  (`applinks:<host>`, ASSOCIATED_DOMAINS on the App ID). Serving the apple-app-site-association file on that host is the operator's own
+  setup. Any other value stops `persona_config.py`; the value is read only while the glasses are enabled.
+- **Background modes**: `bluetooth-central` (Meta's guide) and `bluetooth-peripheral` (Meta's CameraAccess sample) stay.
+  `external-accessory` and `UISupportedExternalAccessoryProtocols` / `com.meta.ar.wearable` are in neither current Meta source; they are
+  kept until a device build shows the link works without them, since removing them cannot be tested here.
+
 ### Code
 
-- `apple/Persona/Glasses/MetaGlasses.swift`: the real implementation is compiled only under `#if canImport(MWDATCore) && canImport(MWDATCamera)`; otherwise it is a stub.
-  At launch, call `Wearables.configure()`; in `onOpenURL`, hand it the URL first (it recognizes only callbacks containing `metaWearablesAction`). Sessions use `AutoDeviceSelector`.
-  Preview is `.raw` / 504×896 / 24 fps; photo capture uses the stable `stream.capturePhoto(format: .jpeg)`, falling back to the current preview frame if unavailable. Closing the page stops the session.
+- `apple/Persona/Glasses/MetaGlasses.swift`: the iOS implementation requires the `PERSONA_META_WEARABLES` Swift condition from `meta-wearables.yml`. The same opt-in adds the SDK and changes the compiler flags so an incremental build cannot reuse the previous stub or discover stale frameworks when switched off. Other builds use the stub.
+  At launch, call `Wearables.configure()`; in `onOpenURL`, hand it the URL first (it recognizes only callbacks containing `metaWearablesAction`)
+  through `handleUrl(_:onRegistrationRequest:)`: a registration the user started in Meta AI itself continues, where the plain `handleUrl(_:)` throws.
+  Each handled callback bumps `callbacksHandled`, which the sheet re-reads the camera permission on. Sessions use `AutoDeviceSelector`
+  (`createSession` throws `notRegistered` from SDK 1.1.0 on).
+- **Session state**: the session's `stateStream()` is subscribed before `start()` and raced against a 15-second deadline (no polling);
+  `.started` opens the camera, `.stopped` or the stream ending means the glasses are not there. Afterwards `statePublisher` drives
+  `paused` (the SDK pauses when the glasses are taken off or folded and resumes by itself; Persona never restarts a paused session) and
+  `.stopped` releases everything.
+- **Battery and heat**: the session's `device` reports `DeviceState`. A battery at or below 15 % and the thermal level `.severe` show a line
+  under the preview; `.critical` and above stop the session with "too hot". The camera stream's `StreamError` refusals (`thermalHot`,
+  `batteryLow` / `peakPowerLimit`, `hingesClosed`, `photoCaptureFailed`) are shown in plain words. Wearing (`donState`) and hinge state are
+  not read: their Swift spellings are not in a public reference yet.
+- **Preview backpressure**: preview is `.raw` / 504×896 / 24 fps. A frame is decoded (`makeUIImage()`) only after the previous one reached
+  the main actor, and not at all while a photo is being taken, so a busy main thread drops frames instead of queueing decodes.
+- **Photo**: the stable `stream.capturePhoto(format: .jpeg)`. When the glasses refuse the shutter the sheet says the photo didn't work;
+  it never silently attaches a low-resolution preview frame. The wait for the photo ends on the photo, the SDK's `photoCaptureFailed`
+  (after its own 10 seconds), Persona's 12-second deadline, a disconnect, or cancellation (`withTaskCancellationHandler`), so it never leaks.
+  Closing the page stops the session.
 - `apple/Persona/Glasses/GlassesCaptureSheet.swift`: not registered → "Connect Meta Glasses" (switches to Meta AI); no camera permission → "Allow" (also explains the app switch first);
-  ready → live preview + "Take Photo" → "Use This Photo" / "Retake". Using a photo adds it to the input bar just like a camera photo; it reaches the Agent only when Send is tapped.
-- The entry point is added only to the chat page's input bar (all three input bars). The assistant main-chat entry point will be added later.
+  ready → live preview + "Take Photo" (disabled while paused) → "Use This Photo" / "Retake". Coming back from Meta AI, the
+  `.active` scene phase and each callback re-read the permission, but while a step is still running only a grant is taken, so a stale read cannot reset it. Using a photo adds it to the input bar just like a camera photo; it reaches the Agent only when Send is tapped.
+- The entry point is the composer's +, through the module registry: the chat page's input bars and the assistant main chat
+  (`AssistantView` lists `Modules.registry.composerActions`). The module is `hubGated` like every other module; the hub announces
+  `glasses` by default (`ClientModules` in `server/internal/modapi/modapi.go`).
 - `apple/Persona/Glasses/GlassesModule.swift`: glasses are the pilot module (#13432; `docs/apple/ios.md`, "Modules"). The module
   registers the launch set-up, the callback URL and the composer's Glasses Photo with its sheet; the core reaches them only
   through `Modules.registry` and never names `MetaGlasses` or `GlassesCaptureSheet`. The module is on when the SDK is built in

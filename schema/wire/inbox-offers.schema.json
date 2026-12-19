@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "inbox-offers.schema.json",
   "title": "Inbox offers",
-  "description": "What an Inbox item offers the user now, decided once by the item's manager (#19151, docs/protocol/protocol.md \"Inbox API\", docs/assistant/inbox.md \"Item actions\"): whether it can be answered and drafted, the buttons of its suggestion card, and, on the item's own page, the hand-off presets in the request's language and the Agents it can be handed to. Every field is an addition: a manager from before it sends none of them, and a client then keeps its own rule.",
+  "description": "What an Inbox item offers the user now, decided once by the item's manager (#19151, docs/protocol/protocol.md \"Inbox API\", docs/assistant/inbox.md \"Item actions\"): its reply and draft affordances, suggestion buttons, and, on the item's own page, localized hand-off presets and available destinations. Older managers can omit offers.",
   "x-out": {
     "go": "server/internal/assistantwire/inbox_offers_gen.go",
     "ts": "web/src/lib/inbox-offers-wire.ts"
@@ -31,10 +31,10 @@
       }
     },
     "InboxSuggestionAction": {
-      "description": "A button of a suggestion card, as POST /api/v1/inbox/{id}/suggestion takes it: confirm (with text when edited), edit (opens the text before confirming), reject, instruct (a word back to the conversation).",
+      "description": "A button of a suggestion card, as POST /api/v1/inbox/{id}/suggestion takes it: confirm (with text when edited), edit (opens the text before confirming), reject, instruct (a word back to the conversation); and later (#24104), which puts the card aside where a conversation shows it, on that device only, and is never posted.",
       "type": "string",
       "x-enum": "closed",
-      "enum": ["confirm", "edit", "reject", "instruct"]
+      "enum": ["confirm", "edit", "reject", "instruct", "later"]
     },
     "InboxSuggestionOffers": {
       "description": "What a listed suggestion offers, written beside its other fields.",
@@ -75,6 +75,17 @@
         "active_at": { "type": "string", "format": "date-time", "description": "When the Agent last changed (the session's updated_at): the order, newest first." }
       }
     },
+    "InboxHandoffConversation": {
+      "description": "An existing Persona conversation that the item's manager can reach for a hand-off, excluding Main chat, the background supervisor and internal Inbox conversations.",
+      "type": "object",
+      "required": ["machine_id", "session_id", "title", "active_at"],
+      "properties": {
+        "machine_id": { "type": "string", "x-id": "MachineID" },
+        "session_id": { "type": "string", "x-id": "SessionID" },
+        "title": { "type": "string", "description": "The conversation's title, or empty when untitled." },
+        "active_at": { "type": "string", "format": "date-time", "description": "The session's updated_at, used to order conversations newest first." }
+      }
+    },
     "InboxHandoffOffers": {
       "description": "Where and how the item can be handed off, on GET /api/v1/inbox/{id} for the user's own devices.",
       "type": "object",
@@ -91,7 +102,18 @@
           "items": { "$ref": "#/$defs/InboxHandoffAgent" },
           "description": "The three Agents that can take it and changed last, newest first."
         },
-        "more": { "type": "integer", "minimum": 0, "description": "How many more Agents can take it beyond targets." }
+        "more": { "type": "integer", "minimum": 0, "description": "How many more Agents can take it beyond targets." },
+        "conversations": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/InboxHandoffConversation" },
+          "description": "Up to three eligible Persona conversations, newest first. GET with handoff_conversations=all returns all of them in the same order. Absent when none are offered or the manager predates conversation offers."
+        },
+        "more_conversations": {
+          "type": "integer",
+          "minimum": 0,
+          "x-go-pointer": true,
+          "description": "How many eligible Persona conversations are outside conversations. Zero when it lists them all."
+        }
       }
     }
   }

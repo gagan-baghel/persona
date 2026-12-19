@@ -8,7 +8,8 @@ extension PersonalAgentSession {
     }
 }
 
-/// A personal agent's avatar loaded with the hub's bearer auth through LarkMedia, or the title's first letter.
+/// A personal agent's avatar loaded with the hub's bearer auth through LarkMedia, else its provider's mark, else the
+/// title's first letter.
 struct PersonalAgentAvatar: View {
     let session: PersonalAgentSession
     var size: CGFloat = 32
@@ -21,6 +22,9 @@ struct PersonalAgentAvatar: View {
             Circle().fill(Color.secondary.opacity(0.15))
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
+            } else if let brand = PersonalAgentArrange.providerBrand(session.provider) {
+                // No avatar of its own: its product's mark (Gemini for gemini_app, #31778), as the web's account heading.
+                BrandMark(brand, side: size * 0.55).foregroundStyle(.secondary)
             } else {
                 Text(initial).font(.system(size: size * 0.45, weight: .medium)).foregroundStyle(.secondary)
             }

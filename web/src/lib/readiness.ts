@@ -3,9 +3,11 @@
 // composer with the first missing step, the send button saying what to do first, and example questions that open local
 // help. A coded refusal of a start or a send (5.2) becomes a card too, not a toast. On a hub without the feature
 // (`assistant_readiness`) nothing here shows and the page behaves as before.
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { t } from "../i18n";
-import { api, ApiError, errorText, invalidateInFlightGets, isAbort, pastHub } from "./api";
+import { api, ApiError, credentialOwner, errorText, invalidateInFlightGets, isAbort, onCredentialChange, pastHub, subscribeCredentialOwner } from "./api";
+import { isMainFirstScreenPending, whenFirstMessages } from "./first-screen-gate";
+import { onManagerChoice, shownManager } from "./manager-choice";
 import { navigate } from "./router";
 import { getState, hubHas, useStore } from "./store";
 
@@ -256,6 +258,10 @@ export interface TurnFix {
   detail: string;
   action: string;
   launcher?: string;
+  /** The action button's own words, where "Fix it" would say too little (switching a chat's model after one refusal). */
+  label?: string;
+  /** Retry stays offered beside the action: the error may pass on another try as well as on another model. */
+  retry?: boolean;
   onPickModel?: () => boolean;
   back?: { label: string; run: () => void };
   /** Back to the last setup the chat finished a turn on (…/model/restore): a Persona chat whose pick the hub keeps. */
@@ -286,6 +292,11 @@ export function turnErrorFix(code: string | undefined, launcher?: string): TurnF
       return { title: title("lib-readiness.turn_model_route"), detail: t("lib-readiness.turn_model_route_detail"), action: "pick_model", launcher: name };
     case "tool_search_unsupported":
       return { title: t("lib-readiness.turn_tool_search_unsupported"), detail: t("lib-readiness.turn_tool_search_unsupported_detail"), action: "retry" };
+    case "upstream_invalid_argument":
+      // The model service refused one request with its bare generic 400: nothing to set up, and no tier continues it by
+      // itself. Another model for this chat (its own panel), or simply another try; never model_route's card.
+      return { title: title("lib-readiness.turn_upstream_invalid_argument"), detail: t("lib-readiness.turn_upstream_invalid_argument_detail"),
+        action: "pick_model", launcher: name, label: t("lib-readiness.turn_upstream_invalid_argument_switch"), retry: true };
   }
   return null;
 }
@@ -311,8 +322,85 @@ let inflight: Promise<void> | null = null;
 // must not be overwritten by one sent before it).
 let asked = 0;
 let answered = 0;
+// Bumped on scope changes (assistant manager / credential) and resets so superseded in-flight answers never land.
+let epoch = 0;
+// Tracks the latest active "Try it" probe within the current epoch so overlapping probes cannot clobber each other.
+let probeSeq = 0;
+let activeProbe = 0;
 // true until this tick ends after a request is made: what a forced ask may still share
 let issuing = false;
+let watchingScope = false;
+let activeScope = "";
+
+const currentOwner = () => {
+  try {
+    return typeof credentialOwner === "function" ? credentialOwner() : "";
+  } catch {
+    return "";
+  }
+};
+const currentManager = () => {
+  try {
+    return typeof shownManager === "function" ? shownManager() : "";
+  } catch {
+    return "";
+  }
+};
+const currentScope = () => `${currentOwner()}\u0000${currentManager()}`;
+
+function clearReadiness() {
+  epoch++;
+  answered = asked;
+  activeProbe = 0;
+  issuing = false;
+  invalidateInFlightGets(READINESS_PATH);
+  inflight = null;
+  if (!rs.readiness && !rs.unsupported && !rs.probing && !rs.probeError && rs.at === 0 && !rs.tried) return;
+  rs = { readiness: null, unsupported: false, probing: false, probeError: "", at: 0, tried: false };
+  listeners.forEach((l) => l());
+}
+
+function syncScope() {
+  const next = currentScope();
+  if (next === activeScope) return;
+  activeScope = next;
+  clearReadiness();
+}
+
+function watchScope() {
+  if (watchingScope) return;
+  activeScope = currentScope();
+  watchingScope = true;
+  try {
+    if (typeof onCredentialChange === "function") onCredentialChange(syncScope);
+  } catch {
+    // partial ./api mocks in unit tests omit credential hooks
+  }
+  try {
+    if (typeof onManagerChoice === "function") onManagerChoice(syncScope);
+  } catch {
+    // partial ./manager-choice mocks in unit tests
+  }
+}
+
+function subscribeOwner(l: () => void) {
+  try {
+    if (typeof subscribeCredentialOwner === "function") return subscribeCredentialOwner(l);
+    if (typeof onCredentialChange === "function") return onCredentialChange(l);
+  } catch {
+    // partial ./api mocks in unit tests omit credential hooks
+  }
+  return () => {};
+}
+
+function subscribeManager(l: () => void) {
+  try {
+    if (typeof onManagerChoice === "function") return onManagerChoice(l);
+  } catch {
+    // partial ./manager-choice mocks in unit tests
+  }
+  return () => {};
+}
 
 function set(patch: Partial<ReadinessState>) {
   rs = { ...rs, ...patch };
@@ -336,17 +424,28 @@ export const PROBE_HUB_MS = 202_000;
  * the one in flight (each can hold a node self-check for seconds).
  */
 export function refreshReadiness(o: { force?: boolean; probe?: boolean; changed?: boolean } = {}): Promise<void> {
+  watchScope();
+  syncScope();
   if (!o.probe && !o.force && !o.changed && Date.now() - rs.at < FRESH_MS) return Promise.resolve();
   if (inflight && !o.probe && !o.changed && (!o.force || issuing)) return inflight;
-  if (o.probe) set({ probing: true, probeError: "" });
+  const myEpoch = epoch;
+  const myScope = activeScope;
+  const myProbe = o.probe ? ++probeSeq : 0;
+  if (o.probe) {
+    activeProbe = myProbe;
+    set({ probing: true, probeError: "" });
+  }
   if (!o.probe) {
     issuing = true;
-    queueMicrotask(() => (issuing = false));
+    queueMicrotask(() => {
+      if (epoch === myEpoch) issuing = false;
+    });
   }
   const mine = ++asked;
-  // a probe always lands: it is the only answer that carries "Try it"'s result, however long it took
-  const lands = () => (o.probe || mine > answered) && ((answered = Math.max(answered, mine)), true);
-  const p = (o.probe ? api<Readiness>(`${READINESS_PATH}?probe=1`, { timeout: pastHub(PROBE_HUB_MS) }) : api<Readiness>(READINESS_PATH, { dedupe: !o.force && !o.changed }))
+  const stillCurrent = () => myEpoch === epoch && myScope === currentScope();
+  // a probe lands while it remains the active probe in the current scope/epoch, even if a plain refresh answered meanwhile
+  const lands = () => stillCurrent() && (o.probe ? myProbe === activeProbe : mine > answered) && ((answered = Math.max(answered, mine)), true);
+  const p = (o.probe ? api<Readiness>(`${READINESS_PATH}?probe=1`, { timeout: pastHub(PROBE_HUB_MS), dedupe: false }) : api<Readiness>(READINESS_PATH, { dedupe: !o.force && !o.changed }))
     .then((r) => {
       // a newer answer replaces a failed try's words, as it replaces a try's result
       if (!lands()) return;
@@ -356,11 +455,11 @@ export function refreshReadiness(o: { force?: boolean; probe?: boolean; changed?
       // 404: an older hub; 503 assistant_offline and the rest: keep what was there, ask again next time
       if (e instanceof ApiError && e.status === 404 && lands()) set({ unsupported: true, readiness: null, at: Date.now() });
       // "Try it" ends in words either way: a try that got no answer says why, and an earlier try's result is not shown for it
-      else if (o.probe && !isAbort(e)) set({ probeError: errorText(e) || t("lib-api.hub_no_response") });
+      else if (o.probe && stillCurrent() && myProbe === activeProbe && !isAbort(e)) set({ probeError: errorText(e) || t("lib-api.hub_no_response") });
     })
     .finally(() => {
-      if (o.probe) set({ probing: false });
-      if (!rs.tried) set({ tried: true });
+      if (o.probe && stillCurrent() && myProbe === activeProbe) set({ probing: false });
+      if (stillCurrent() && !rs.tried) set({ tried: true });
       if (inflight === p) inflight = null;
     });
   if (!o.probe) inflight = p;
@@ -391,6 +490,7 @@ export function retryWhileBlocked(): () => void {
 }
 
 function subscribe(l: () => void) {
+  watchScope();
   listeners.add(l);
   return () => {
     listeners.delete(l);
@@ -409,6 +509,8 @@ export function readinessChanged(): Promise<void> {
 
 /** The first answer is still on its way (a hub with readiness that has not answered or failed yet). */
 export function readinessPending(): boolean {
+  watchScope();
+  syncScope();
   return hubHas(getState().features, READINESS_FEATURE) && !rs.unsupported && !rs.readiness && !rs.tried;
 }
 
@@ -420,6 +522,8 @@ export function readinessSettled(): Promise<void> {
 
 /** The readiness this page has now (null before the first answer or on a hub without it). */
 export function currentReadiness(): Readiness | null {
+  watchScope();
+  syncScope();
   return rs.unsupported ? null : rs.readiness;
 }
 
@@ -437,6 +541,12 @@ export function claudeMissing(r: Readiness | null | undefined): boolean {
 
 /** For tests: forget everything. */
 export function resetReadiness(r: Readiness | null = null) {
+  watchScope();
+  activeScope = currentScope();
+  epoch++;
+  answered = asked;
+  activeProbe = 0;
+  issuing = false;
   invalidateInFlightGets(READINESS_PATH);
   rs = { readiness: r, unsupported: false, probing: false, probeError: "", at: r ? Date.now() : 0, tried: !!r };
   inflight = null;
@@ -452,14 +562,23 @@ export function useReadiness(enabled = true): { readiness: Readiness | null; pro
   const supported = useStore((s) => hubHas(s.features, READINESS_FEATURE)) && enabled;
   // a computer confirmed (trust pending → omitted) changes the computer step as much as one coming online
   const machines = useStore((s) => s.machines.map((m) => `${m.id}:${m.online ? 1 : 0}:${m.trust ?? ""}`).join(","));
+  const manager = useSyncExternalStore(subscribeManager, currentManager, currentManager);
+  const owner = useSyncExternalStore(subscribeOwner, currentOwner, currentOwner);
+  const scope = `${owner}\u0000${manager}`;
   const s = useSyncExternalStore(subscribe, () => rs, () => rs);
+  const prev = useRef({ scope, machines, mounted: false });
+  useEffect(() => {
+    const scopeOnly = prev.current.mounted && prev.current.scope !== scope && prev.current.machines === machines;
+    prev.current = { scope, machines, mounted: true };
+    if (!supported) return;
+    return whenFirstMessages(() => { void refreshReadiness(scopeOnly ? {} : { force: true }); });
+  }, [supported, machines, scope]);
   useEffect(() => {
     if (!supported) return;
-    void refreshReadiness({ force: true });
-  }, [supported, machines]);
-  useEffect(() => {
-    if (!supported) return;
-    const on = () => document.visibilityState === "visible" && void refreshReadiness();
+    const on = () => {
+      if (isMainFirstScreenPending()) return;
+      if (document.visibilityState === "visible") void refreshReadiness();
+    };
     document.addEventListener("visibilitychange", on);
     window.addEventListener("focus", on);
     return () => {

@@ -2,8 +2,9 @@
 // (docs/protocol/protocol.md `/mutes`, `/modes`, `/rename`; iOS Pins.togglingMute, SessionModes).
 import { t } from "../i18n";
 import type { AgentMutes } from "./agent-groups";
-import { herdrTabName, sessionCan } from "./format";
-import type { Session } from "./types";
+import { lookupActiveDescriptor } from "./driver-store";
+import { sessionCan, sessionHasRenameTab, sessionHasRenameTitle } from "./format";
+import type { DriverDescriptorWire, Session } from "./types";
 
 export interface ModeOption {
   id: string;
@@ -11,46 +12,83 @@ export interface ModeOption {
   detail: string;
 }
 
-export const PERMISSION_MODES: ModeOption[] = [
-  { id: "default", title: t("lib-session-actions.mode_default"), detail: t("lib-session-actions.mode_default_detail") },
-  { id: "acceptEdits", title: t("lib-session-actions.mode_accept_edits"), detail: t("lib-session-actions.mode_accept_edits_detail") },
-  { id: "plan", title: t("lib-session-actions.mode_plan"), detail: t("lib-session-actions.mode_plan_detail") },
-  { id: "auto", title: t("lib-session-actions.mode_auto"), detail: t("lib-session-actions.mode_auto_detail") },
-  { id: "bypassPermissions", title: t("lib-session-actions.mode_bypass_permissions"), detail: t("lib-session-actions.mode_bypass_permissions_detail") },
+interface OptionSpec {
+  id: string;
+  titleKey: string;
+  detailKey: string;
+}
+
+// Only ids and catalog keys are fixed at module scope. Translate when an option is read: a catalog can arrive after
+// this module, and a module-scope t() result would permanently stay the key it returned before the entry existed.
+function option({ id, titleKey, detailKey }: OptionSpec): ModeOption {
+  return { id, title: t(titleKey), detail: t(detailKey) };
+}
+
+const PERMISSION_MODE_SPECS: OptionSpec[] = [
+  { id: "default", titleKey: "lib-session-actions.mode_default", detailKey: "lib-session-actions.mode_default_detail" },
+  { id: "acceptEdits", titleKey: "lib-session-actions.mode_accept_edits", detailKey: "lib-session-actions.mode_accept_edits_detail" },
+  { id: "plan", titleKey: "lib-session-actions.mode_plan", detailKey: "lib-session-actions.mode_plan_detail" },
+  { id: "auto", titleKey: "lib-session-actions.mode_auto", detailKey: "lib-session-actions.mode_auto_detail" },
+  { id: "bypassPermissions", titleKey: "lib-session-actions.mode_bypass_permissions", detailKey: "lib-session-actions.mode_bypass_permissions_detail" },
 ];
+
+export const PERMISSION_MODE_IDS: string[] = PERMISSION_MODE_SPECS.map((m) => m.id);
+
+export function permissionModes(): ModeOption[] {
+  return PERMISSION_MODE_SPECS.map((m) => option(m));
+}
 
 const commonEfforts = ["low", "medium", "high", "xhigh", "max"];
 
 // The tier names are shared. Each engine keeps its own descriptions.
-function effortOptionsFor(ids: string[], detailPrefix: string): ModeOption[] {
+function effortSpecs(ids: string[], detailPrefix: string): OptionSpec[] {
   return ids.map((id) => ({
     id,
-    title: t(`lib-session-actions.effort_${id}`),
-    detail: t(`lib-session-actions.${detailPrefix}_${id}_detail`),
+    titleKey: `lib-session-actions.effort_${id}`,
+    detailKey: `lib-session-actions.${detailPrefix}_${id}_detail`,
   }));
 }
 
-export const EFFORTS = effortOptionsFor(commonEfforts, "effort");
+const EFFORT_SPECS = effortSpecs(commonEfforts, "effort");
+const CODEX_EFFORT_SPECS = effortSpecs(["minimal", ...commonEfforts, "ultra"], "codex_effort");
 
+export const EFFORT_IDS: string[] = EFFORT_SPECS.map((e) => e.id);
 /** Codex's reasoning efforts (node/codex_effort.go). A thread offers those of its model in `Session.efforts`. */
-export const CODEX_EFFORTS = effortOptionsFor(["minimal", ...commonEfforts, "ultra"], "codex_effort");
+export const CODEX_EFFORT_IDS: string[] = CODEX_EFFORT_SPECS.map((e) => e.id);
 
-/** Modes a running session can switch to: "Allow all" is chosen only when it starts. */
-export const SWITCHABLE_MODES = PERMISSION_MODES.filter((m) => m.id !== "bypassPermissions");
+export function efforts(): ModeOption[] {
+  return EFFORT_SPECS.map((e) => option(e));
+}
+
+export function codexEfforts(): ModeOption[] {
+  return CODEX_EFFORT_SPECS.map((e) => option(e));
+}
 
 export const BYPASS_MODE = "bypassPermissions";
 
 /** What "Allow all" means, said in red where it is on (iOS's warning). */
-export const BYPASS_WARNING = t("lib-session-actions.bypass_warning");
+export function bypassWarning(): string {
+  return t("lib-session-actions.bypass_warning");
+}
 
 /** An assistant conversation (the main one too) switches to any mode, "Allow all" included: the hub restarts its
  * Claude with the new mode (#2416). So does an agent whose Claude was started with a flag that puts "Allow all" in
- * its mode cycle (`bypass`: Session.bypass_available, or it is in that mode now; #1379). Other agents keep
- * SWITCHABLE_MODES. */
-const ALL_MODES = PERMISSION_MODES.map((m) => (m.id === BYPASS_MODE ? { ...m, detail: t("lib-session-actions.mode_bypass_permissions_assistant_detail") } : m));
-
-export function switchableModes(assistant: boolean | undefined, agent?: string, bypass?: boolean): ModeOption[] {
-  return assistant || agent === "agy" || bypass ? ALL_MODES : SWITCHABLE_MODES;
+ * its mode cycle (`bypass`: Session.bypass_available, or it is in that mode now; #1379). Other agents omit it. */
+export function switchableModes(
+  assistant: boolean | undefined,
+  agent?: string,
+  bypass?: boolean,
+  driver?: DriverDescriptorWire,
+): ModeOption[] {
+  const live = lookupActiveDescriptor({ agent, driver });
+  const companion = live ? Boolean(live.dispatch?.companion) : agent === "agy";
+  const all = assistant || companion || bypass;
+  const declared = live ? (live.chat_permission_modes ?? (live.refuses_start_permission_modes ? [] : live.permission_modes)) : undefined;
+  return permissionModes()
+    .filter((m) => (!declared?.length || declared.includes(m.id)) && (all || m.id !== BYPASS_MODE))
+    .map((m) => m.id === BYPASS_MODE && all
+      ? { ...m, detail: t("lib-session-actions.mode_bypass_permissions_assistant_detail") }
+      : m);
 }
 
 /** Whether a running agent's Claude can be switched to "Allow all" (see switchableModes). */
@@ -58,12 +96,20 @@ export function canSwitchToBypass(s: Session): boolean {
   return Boolean(s.bypass_available || s.permission_mode === BYPASS_MODE);
 }
 
+export function permissionMode(id: string | undefined): ModeOption | undefined {
+  const spec = PERMISSION_MODE_SPECS.find((m) => m.id === id);
+  return spec ? option(spec) : undefined;
+}
+
 export function modeTitle(id?: string): string {
-  return id ? (PERMISSION_MODES.find((m) => m.id === id)?.title ?? id) : "";
+  return id ? (permissionMode(id)?.title ?? id) : "";
 }
 
 export function effortTitle(id?: string): string {
-  return id ? (CODEX_EFFORTS.find((m) => m.id === id)?.title ?? id) : "";
+  // "auto": no effort set, the model decides (#26534): the panel's "Default", never the raw word
+  if (id === "auto") return t("lib-session-actions.effort_auto");
+  const spec = id ? CODEX_EFFORT_SPECS.find((e) => e.id === id) : undefined;
+  return spec ? t(spec.titleKey) : (id ?? "");
 }
 
 /** The two chips (Claude Code's TUI bottom bar). The node says where they work (`capabilities.modes`, #1843): a runtime
@@ -74,13 +120,16 @@ export function effortTitle(id?: string): string {
 export function hasModes(s: Session | undefined): boolean {
   if (!s || s.assistant) return false;
   if (typeof s.capabilities?.modes === "boolean") return s.capabilities.modes;
-  if (s.source_kind) return s.agent === "agy";
-  return !s.agent || s.agent === "claude";
+  const live = lookupActiveDescriptor(s);
+  if (s.source_kind) return live ? Boolean(live.dispatch?.companion) : s.agent === "agy";
+  return live ? live.family?.toLowerCase() === "claude" : (!s.agent || s.agent === "claude");
 }
 
 /** A session's own approval, the first of the modes a session lists (`listedModesOf`): "Launcher default", not "Ask",
  *  since the agent's own settings may already approve everything (#8261). */
-export const LAUNCHER_DEFAULT: ModeOption = { id: "default", title: t("lib-session-actions.mode_launcher_default"), detail: t("lib-session-actions.mode_launcher_default_detail") };
+function launcherDefault(): ModeOption {
+  return { id: "default", title: t("lib-session-actions.mode_launcher_default"), detail: t("lib-session-actions.mode_launcher_default_detail") };
+}
 
 /** The permission modes the composer switches a session of an agent that is not Claude Code between (#8261, the node's
  *  `capabilities.permission_modes`): its own approval and Full access, on Paseo's Grok, OpenCode or Codex. Undefined with
@@ -99,9 +148,9 @@ export function listedModeNow(s: Session, listed: string[]): string {
 /** A listed mode's name and description: its own approval is "Launcher default", Full access says it can be switched
  *  back (a switch, unlike Claude Code's start-only Full access), the rest as Claude Code names them. */
 export function listedModeOption(id: string): ModeOption {
-  if (id === "default") return LAUNCHER_DEFAULT;
+  if (id === "default") return launcherDefault();
   if (id === BYPASS_MODE) return { id, title: t("lib-session-actions.mode_bypass_permissions"), detail: t("lib-session-actions.mode_bypass_listed_detail") };
-  return PERMISSION_MODES.find((m) => m.id === id) ?? { id, title: id, detail: "" };
+  return permissionMode(id) ?? { id, title: id, detail: "" };
 }
 
 /** Thinking effort for sessions with advertised levels and no permission menu. */
@@ -109,10 +158,16 @@ export function hasEffortOnly(s: Session | undefined): boolean {
   return Boolean(s && !s.assistant && !hasModes(s) && s.efforts?.length && sessionCan(s, "send"));
 }
 
-/** The effort menu's choices: the session's own levels when the node lists them, Claude Code's otherwise. */
+/** The effort menu's choices: the session's own levels when the node lists them, else live descriptor levels, else Claude Code's. */
 export function effortOptions(s: Session): ModeOption[] {
-  if (!s.efforts?.length) return EFFORTS;
-  return s.efforts.map((id) => CODEX_EFFORTS.find((m) => m.id === id) ?? { id, title: id, detail: "" });
+  const ids = s.efforts?.length
+    ? s.efforts
+    : lookupActiveDescriptor(s)?.effort_levels?.filter((id) => CODEX_EFFORT_IDS.includes(id));
+  if (!ids?.length) return efforts();
+  return ids.map((id) => {
+    const spec = CODEX_EFFORT_SPECS.find((e) => e.id === id);
+    return spec ? option(spec) : { id, title: id, detail: "" };
+  });
 }
 
 const key = (s: Pick<Session, "machine_id" | "session_id">) => `${s.machine_id}/${s.session_id}`;
@@ -134,19 +189,19 @@ export function toggleMute(s: Pick<Session, "machine_id" | "session_id" | "space
   return { spaces: m.spaces, sessions: spaceMuted ? sessions : [...sessions, k], allowed };
 }
 
-/** The rename request (iOS RenameSessionAlert): only what changed; the herdr tab only for an agent in a herdr pane.
- * Returns null when nothing changed. */
-export function renameBody(s: Session, tab: string, title: string, unified = false): { tab_name?: string; title?: string } | null {
-  const t = tab.trim(), n = title.trim();
-  if (unified) {
-    if (!t) return null;
-    const cli = s.agent ?? "claude";
-    const syncTitle = cli === "claude" || cli === "codex";
-    if (t === herdrTabName(s) && (!syncTitle || t === s.title)) return null;
-    return syncTitle ? { tab_name: t, title: t } : { tab_name: t };
-  }
+/** The one-name rename (UX review G15): the user types a single name and Persona writes it to every renameable target
+ *  the product owns — the engine tab (herdr/Orca/…) and, where the CLI supports it, the session name (Claude/Codex).
+ *  Returns null when the trimmed name is empty or already equals every target, so Save stays disabled / Enter closes. */
+export function renameUnifiedBody(s: Session, name: string): { tab_name?: string; title?: string } | null {
+  const n = name.trim();
+  if (!n) return null;
+  const hasTab = sessionHasRenameTab(s);
+  const hasTitle = sessionHasRenameTitle(s);
+  if (!hasTab && !hasTitle) return null;
   const body: { tab_name?: string; title?: string } = {};
-  if (!s.assistant && s.slot_id && t && t !== (s.slot_name ?? "")) body.tab_name = t;
-  if (n && n !== s.title) body.title = n;
+  // A target whose current name differs converges to the one typed name, even when the field opened on the other
+  // target's current value (the two underlying names had drifted apart).
+  if (hasTab && n !== (s.slot_name ?? "")) body.tab_name = n;
+  if (hasTitle && n !== s.title) body.title = n;
   return Object.keys(body).length ? body : null;
 }

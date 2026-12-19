@@ -15,7 +15,8 @@ final class ComposerWholeLinesTests: XCTestCase {
         XCUIDevice.shared.orientation = ProcessInfo.processInfo.environment["PERSONA_ORIENTATION"] == "landscape" ? .landscapeLeft : .portrait
         let app = XCUIApplication()
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
-        app.launchArguments = ["-pairURL", pair, "-app.tab", "assistant", "-tab", "assistant", "-showComposerPhoto", "YES", "-probes", "YES"]
+        app.launchArguments = ["-pairURL", pair, "-app.tab", "assistant", "-tab", "assistant", "-showComposerPhoto", "YES",
+                               "-probes", "YES", "-probeComposerWholeLines", "YES"]
         app.launchPinned()
         let field = app.descendants(matching: .any)["shell-composer-field"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 20), "no composer:\n\(app.debugDescription)")

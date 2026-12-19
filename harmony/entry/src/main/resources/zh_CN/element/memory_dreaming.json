@@ -1,0 +1,31 @@
+{
+  "string": [
+    { "name": "memory_dreaming_title", "value": "自动整理记忆" },
+    { "name": "memory_dreaming_hint", "value": "Persona 可以从主对话中整理长期偏好，并根据你在批准发送前所作的修改了解你的写作风格。" },
+    { "name": "memory_dreaming_footer", "value": "默认关闭。你可以在下方的历史记录中查看并撤销更改。" },
+    { "name": "memory_dreaming_status_on", "value": "已开启" },
+    { "name": "memory_dreaming_status_off", "value": "已关闭" },
+    { "name": "memory_dreaming_status_saving", "value": "保存中…" },
+    { "name": "memory_dreaming_unconfirmed", "value": "Hub 未确认记忆整理设置，请刷新后再试。" },
+    { "name": "memory_dreaming_badge", "value": "自动整理" },
+    { "name": "memory_cards_title", "value": "记忆卡片" },
+    { "name": "memory_cards_search", "value": "搜索记忆" },
+    { "name": "memory_cards_empty", "value": "没有匹配的记忆。" },
+    { "name": "memory_cat_all", "value": "全部" },
+    { "name": "memory_cat_user", "value": "用户" },
+    { "name": "memory_cat_feedback", "value": "反馈" },
+    { "name": "memory_cat_project", "value": "项目" },
+    { "name": "memory_cat_reference", "value": "参考" },
+    { "name": "memory_cat_uncategorized", "value": "未分类" },
+    { "name": "memory_cat_other", "value": "其他" },
+    { "name": "memory_card_title_label", "value": "标题" },
+    { "name": "memory_card_category_label", "value": "分类" },
+    { "name": "memory_card_body_label", "value": "内容" },
+    { "name": "memory_card_read_only", "value": "当前 Hub 版本不支持在此编辑该记忆卡片。" },
+    { "name": "memory_card_saved", "value": "记忆已保存" },
+    { "name": "memory_card_edit", "value": "编辑记忆" },
+    { "name": "memory_open_button", "value": "记忆" },
+    { "name": "memory_raw_editor_title", "value": "Markdown 编辑器" },
+    { "name": "phone_search_alias_memory", "value": "记忆 整理 偏好 笔记 卡片 memory dreaming" }
+  ]
+}

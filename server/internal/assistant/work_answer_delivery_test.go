@@ -14,17 +14,18 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type workAnswerDeliveryHub struct {
-	*fakeHub
+	Hub     Hub
 	mu      sync.Mutex
 	owners  []bool
 	ids     []string
 	failure error
 }
 
-func (h *workAnswerDeliveryHub) DeviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+func (h *workAnswerDeliveryHub) deviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
 	if call.Method == DeviceSessionSend {
 		var p struct {
 			ID string `json:"client_msg_id"`
@@ -39,27 +40,20 @@ func (h *workAnswerDeliveryHub) DeviceCall(ctx context.Context, call DeviceCall)
 			return nil, err
 		}
 	}
-	return h.fakeHub.DeviceCall(ctx, call)
-}
-
-type workAnswerDeliveryDevices struct {
-	Devices
-	hub *workAnswerDeliveryHub
-}
-
-func (d *workAnswerDeliveryDevices) CallNode(ctx context.Context, machine, method string, raw json.RawMessage) (json.RawMessage, error) {
-	if method == DeviceSessionSend {
-		return d.hub.DeviceCall(ctx, DeviceCall{Device: machine, Method: method, Params: raw})
-	}
-	return d.Devices.CallNode(ctx, machine, method, raw)
+	return h.Hub.DeviceCall(ctx, call)
 }
 
 func workAnswerDeliveryFixture(t *testing.T) (*fleetTest, *workAnswerDeliveryHub, proto.Interaction) {
 	t.Helper()
 	ft := newFleetTest(t)
-	h := &workAnswerDeliveryHub{fakeHub: ft.f}
-	ft.s.hub = h
-	ft.s.devs = &workAnswerDeliveryDevices{Devices: ft.d, hub: h}
+	h := &workAnswerDeliveryHub{Hub: ft.f}
+	ft.s.hub = &hubOver{Hub: ft.f, deviceCall: h.deviceCall}
+	ft.s.devs = &devicesOver{Devices: ft.d, callNode: func(ctx context.Context, machine, method string, raw json.RawMessage) (json.RawMessage, error) {
+		if method == DeviceSessionSend {
+			return h.deviceCall(ctx, DeviceCall{Device: machine, Method: method, Params: raw})
+		}
+		return ft.d.CallNode(ctx, machine, method, raw)
+	}}
 	now := time.Now().UTC()
 	row := proto.Session{SessionID: "s1", Agent: "claude", Status: proto.StatusIdle, UpdatedAt: now,
 		Capabilities: &proto.SessionCapabilities{Send: true, Read: true}}
@@ -67,7 +61,7 @@ func workAnswerDeliveryFixture(t *testing.T) (*fleetTest, *workAnswerDeliveryHub
 	ft.f.setSessions("mac", row)
 	w := proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser, TurnAt: now, Questions: []proto.Question{{Question: "Which color?", Options: []proto.QuestionOption{{Label: "Blue"}, {Label: "Green"}}}}}
 	ix := workCard("mac", row, w, "work_delivery")
-	w.InteractionID = ix.ID
+	w.InteractionID = wireids.InteractionID(ix.ID)
 	ft.s.work.mu.Lock()
 	ft.s.work.init()
 	ft.s.work.loaded = true
@@ -145,7 +139,8 @@ func TestWorkAnswerDeliveryStorageFailureRetriesSameMessage(t *testing.T) {
 	for _, answer := range []string{"Blue", "Green"} {
 		t.Run(answer, func(t *testing.T) {
 			ft, h, ix := workAnswerDeliveryFixture(t)
-			store := &questionFaultStore{fleetMem: ft.st, failFinish: true}
+			faults := &questionFaults{failFinish: true}
+			store := faults.store(ft.st)
 			ft.s.setStore(func() Store { return store })
 			if code := resolveWorkAnswerBus(t, ft, ix, true, "Blue"); code < 400 {
 				t.Fatalf("unsaved outcome acknowledged: %d", code)
@@ -153,9 +148,9 @@ func TestWorkAnswerDeliveryStorageFailureRetriesSameMessage(t *testing.T) {
 			if cards := ft.s.workCards(); len(cards) != 1 || cards[0].ID != ix.ID {
 				t.Fatalf("unsaved outcome lost card: %+v", cards)
 			}
-			store.mu.Lock()
-			store.failFinish = false
-			store.mu.Unlock()
+			faults.mu.Lock()
+			faults.failFinish = false
+			faults.mu.Unlock()
 			if code := resolveWorkAnswerBus(t, ft, ix, true, answer); code != http.StatusOK {
 				t.Fatalf("retry: %d", code)
 			}

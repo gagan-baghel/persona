@@ -11,7 +11,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -100,12 +99,13 @@ func (s *Recordings) handoffRoute(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, err)
 		return
 	}
-	m, rec, err := writersOf(e).MeetingRead(id)
+	store := followupOf(e)
+	m, rec, err := store.writers.MeetingRead(id)
 	if err != nil {
 		writeMeetingError(w, err)
 		return
 	}
-	minutes := writersOf(e).HasMinutes(string(rec.ID))
+	minutes := store.writers.HasMinutes(string(rec.ID))
 	transcript := in.Transcript && rec.Chars > 0 && !rec.Trimmed()
 	switch {
 	case meetingRunning(rec, m, time.Now()):
@@ -120,11 +120,11 @@ func (s *Recordings) handoffRoute(w http.ResponseWriter, r *http.Request) {
 	h := recordingwire.MeetingHandoff{ID: recordingwire.MeetingHandoffID(rand.Text()), At: time.Now().UTC(),
 		MachineID: wireids.MachineID(in.MachineID), SessionID: wireids.SessionID(in.SessionID),
 		Title: in.Title, Transcript: transcript, State: recordingwire.HandoffSent}
-	h.Problem = s.handoffSend(ctx, e, rec, recordingwire.SessionRef{MachineID: in.MachineID, SessionID: in.SessionID}, in.Text, transcript)
+	h.Problem = s.handoffSend(ctx, store, rec, recordingwire.SessionRef{MachineID: in.MachineID, SessionID: in.SessionID}, in.Text, transcript)
 	if h.Problem != "" {
 		h.State = recordingwire.HandoffFailed
 	}
-	if _, err := writersOf(e).MeetingUpdate(string(rec.ID), func(m *recordingwire.Meeting, _ recordingwire.Recording) error {
+	if _, err := store.writers.MeetingUpdate(string(rec.ID), func(m *recordingwire.Meeting, _ recordingwire.Recording) error {
 		m.AddHandoff(h)
 		return nil
 	}); err != nil {
@@ -136,7 +136,7 @@ func (s *Recordings) handoffRoute(w http.ResponseWriter, r *http.Request) {
 
 // handoffSend checks ref as an Agent that may take the meeting and sends it the hand-off's message; "" when it went,
 // else the problem.
-func (s *Recordings) handoffSend(ctx context.Context, e *kb.Engine, rec recordingwire.Recording, ref recordingwire.SessionRef, text string, transcript bool) string {
+func (s *Recordings) handoffSend(ctx context.Context, store followupStore, rec recordingwire.Recording, ref recordingwire.SessionRef, text string, transcript bool) string {
 	t, verdict := s.attendeeCheck(ctx, ref, time.Now())
 	switch {
 	case verdict == attendeeNotAllowed:
@@ -147,7 +147,7 @@ func (s *Recordings) handoffSend(ctx context.Context, e *kb.Engine, rec recordin
 		return handoffNotAgent
 	}
 	// attendeeBusy is a batch's word: a message of the owner's goes to a busy Agent as any other does.
-	msg := s.handoffText(ctx, e, rec, text, transcript)
+	msg := s.handoffText(ctx, store, rec, text, transcript)
 	if err := s.call(ctx, t.ref.MachineID, DeviceSessionSend, map[string]any{"session_id": t.ref.SessionID, "text": msg}, nil); err != nil {
 		s.logf("meeting %s: hand off to %s: %v", short(string(rec.ID)), short(t.ref.SessionID), err)
 		return handoffSendFailed
@@ -157,18 +157,18 @@ func (s *Recordings) handoffSend(ctx context.Context, e *kb.Engine, rec recordin
 
 // handoffText is the hand-off's message: the meeting's name, calendar title, start and minutes (its transcript too when
 // asked, within handoffTranscriptRunes) in a context block, then the owner's line.
-func (s *Recordings) handoffText(ctx context.Context, e *kb.Engine, rec recordingwire.Recording, text string, transcript bool) string {
+func (s *Recordings) handoffText(ctx context.Context, store followupStore, rec recordingwire.Recording, text string, transcript bool) string {
 	loc := s.location(ctx)
 	d := prompts.MeetingHandoff{Title: feedMeetingName(rec, loc), Started: rec.StartedAt.In(loc).Format("2006-01-02 15:04 MST"), Text: text}
 	if rec.Calendar != nil {
 		d.Calendar = oneLine(rec.Calendar.Title)
 	}
-	if mins, err := e.Store.ReadMinutes(string(rec.ID)); err == nil {
+	if mins, err := store.readMinutes(rec.ID); err == nil {
 		d.Minutes = strings.TrimSpace(mins.Markdown)
 	}
 	if transcript {
 		var lines []string
-		for _, sg := range recordingwire.MeetingLines(e.Store.RecordingSegments(string(rec.ID))) { // Persona's echo is not the meeting's
+		for _, sg := range recordingwire.MeetingLines(store.segments(rec.ID)) { // Persona's echo is not the meeting's
 			lines = append(lines, "["+meetingClock(sg.Start)+"] "+oneLine(sg.Text))
 		}
 		d.Transcript, d.Cut = cutMiddle(strings.Join(lines, "\n"), handoffTranscriptRunes)

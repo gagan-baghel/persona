@@ -17,8 +17,6 @@
   "command_runtime": "実行時間",
   "command_started": "開始時刻",
   "command": "コマンド",
-  "command_show_more": "コマンド全文を表示",
-  "command_show_less": "折りたたむ",
   "output": "出力",
   "output_lines": "{count} 行",
   "output_tail_lines": "最新 {count} 行",

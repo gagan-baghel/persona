@@ -14,19 +14,21 @@ import { feedCacheScope } from "./feed-cache";
 import { useChosenManager } from "./manager-choice";
 import { NAV_PAGES } from "./persona-nav";
 import { adoptOverview, getOverviewPrefs, isSection, keepSections, noteOverviewKept, noteSectionsLocal, onOverviewSaved, overviewChosen, overviewElsewhere, overviewKept, readOverview, sectionsLocal, type CardEntry, type SectionEntry } from "./overview-cards";
-import { adoptSidebarPrefs, chosen, getSidebarPrefs, onSidebarPrefsSaved } from "./sidebar-pages";
+import { adoptSidebarOmitted, adoptSidebarPrefs, chosen, getSidebarOmitted, getSidebarPrefs, onSidebarPrefsSaved, pageKey, readPrefs, type SidebarEdit } from "./sidebar-pages";
+import { getHiddenNavPages, hasSidebarVisibility, isProtectedNavPage, setNavPageHidden } from "./sidebar-display";
 import { isResumed } from "./reconnect";
 import { navigate, parse, type Route } from "./router";
 import { enabledNavItems } from "../core/module-host";
-import { onHubEvent, useStore } from "./store";
+import { getState, onHubEvent, useStore } from "./store";
 
 const KEY = "persona.startPage";
+export const savedStartPage = () => localStorage.getItem(KEY) ?? "";
 
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((l) => l());
 let current = "";
 try {
-  current = localStorage.getItem(KEY) ?? "";
+  current = savedStartPage();
 } catch {
   // storage off: the main chat
 }
@@ -86,9 +88,10 @@ export function openStartPage() {
 
 /** Whether the start page `key` is gone, `listed` saying whether the sidebar lists it now: undefined while that can't be
  *  told from the extension list, workflow board setting, or Starred index. */
-export function startPageGone(key: string, listed: boolean, known: { extensions: boolean; board: boolean; starred: boolean }): boolean | undefined {
+export function startPageGone(key: string, listed: boolean, known: { extensions: boolean; board: boolean; starred: boolean; published?: boolean }): boolean | undefined {
   if (listed) return false;
   if (key === "starred") return known.starred || undefined;
+  if (key === "published") return (known.published ?? true) || undefined;
   return (key.startsWith("p:") ? known.extensions : key !== "workspace-board" || known.board) ? true : undefined;
 }
 
@@ -107,13 +110,13 @@ export function useExtensionPagesKnown(manager?: string): boolean {
 
 /** In the sidebar's pages (useNavPages, always drawn): once it can be told whether the page this load opened on is there,
  *  one that is not opens the main chat in its place, unless the user has gone elsewhere since. */
-export function useStartPageCheck(listed: (key: string) => boolean, boardKnown: boolean, starredKnown: boolean, manager?: string) {
+export function useStartPageCheck(listed: (key: string) => boolean, boardKnown: boolean, starredKnown: boolean, manager?: string, publishedKnown = true) {
   const online = useStore((s) => s.conn === "online");
   const slots = useStore((s) => hasSlots(s.features));
   const extensionsLoaded = useExtensionPagesKnown(manager);
   useEffect(() => {
     if (!online || !opened) return;
-    const gone = startPageGone(opened.key, listed(opened.key), { extensions: extensionsLoaded || !slots, board: boardKnown, starred: starredKnown });
+    const gone = startPageGone(opened.key, listed(opened.key), { extensions: extensionsLoaded || !slots, board: boardKnown, starred: starredKnown, published: publishedKnown });
     if (gone === undefined) return;
     if (gone && location.pathname === opened.path) navigate({ name: "persona" }, true);
     opened = null;
@@ -139,28 +142,117 @@ export async function saveStartPage(key: string): Promise<unknown | undefined> {
   }
 }
 
-// The sidebar's arrangement (lib/sidebar-pages.ts) goes the same way: each change made here is sent; while one is on its
-// way the hub's pushes of it are not taken (an older one would undo a newer); one the hub did not take goes again at the
-// next hello instead of being replaced by the hub's.
-let sending = 0;
+export { hasSidebarVisibility };
+
+let omissionVersion = 0;
+
+export async function patchSidebarVisibility(op: "omit_page" | "restore_page", key: string): Promise<"unsupported" | "saved"> {
+  const scope = feedCacheScope();
+  if (helloScope !== scope || !hasSidebarVisibility(getState().features)) return "unsupported";
+  const page = pageKey(key);
+  if (!page || isProtectedNavPage(page)) throw new RangeError("Invalid sidebar page");
+  const version = ++omissionVersion;
+  const hello = helloOverview;
+  const result = await api<{ sidebar_omitted?: unknown }>("/navigation", { method: "PATCH", json: { op, page } });
+  if (!Array.isArray(result.sidebar_omitted)) throw new Error("Missing sidebar_omitted");
+  if (hello === helloOverview && scope === feedCacheScope()) {
+    for (const key of getHiddenNavPages()) if (pageKey(key) === page) setNavPageHidden(key, false);
+    if (version === omissionVersion) adoptSidebarOmitted(result.sidebar_omitted);
+  }
+  return "saved";
+}
+
+// Edits update this browser immediately; while a hello read is pending, replay their intent on its hub copy before
+// sending the complete arrangement. PUTs go in order, and failed edits remain for the next hello.
+let sending = false;
 let unsent = false;
-onSidebarPrefsSaved((pages) => {
-  if (synced === false) return; // this browser only
-  sending++;
-  api<{ pages?: unknown }>("/navigation", { method: "PUT", json: { pages } })
+let readingSidebar: SidebarEdit[] | null = null;
+let editsSidebar = 0;
+let pushedSidebar = 0;
+let pendingSidebar: SidebarEdit[] = [];
+let heardSidebar: unknown[] = [];
+let answeredSidebar: string[] = [];
+let looseSidebar = false;
+let scopeSidebar = feedCacheScope();
+let ownerSidebar = 0;
+function ownSidebar() {
+  const scope = feedCacheScope();
+  if (scope !== scopeSidebar) {
+    scopeSidebar = scope;
+    ownerSidebar++;
+    sending = unsent = false;
+    readingSidebar = null;
+    editsSidebar = pushedSidebar = 0;
+    pendingSidebar = [];
+    heardSidebar = [];
+    answeredSidebar = [];
+    looseSidebar = false;
+    synced = null;
+  }
+  return ownerSidebar;
+}
+const mergeSidebar = (v: unknown) => pendingSidebar.reduce((p, edit) => edit(p), readPrefs(v));
+function sendSidebar() {
+  const owner = ownSidebar();
+  if (synced === false || sending || readingSidebar) return;
+  sending = true;
+  const count = pendingSidebar.length;
+  const edits = ++editsSidebar;
+  const hello = helloOverview;
+  api<{ pages?: unknown }>("/navigation", { method: "PUT", json: { pages: getSidebarPrefs() } })
     .then(
       (r) => {
+        if (owner !== ownSidebar()) return;
         noteStartPageSynced();
-        unsent = false;
-        if (sending === 1 && r.pages) adoptSidebarPrefs(r.pages);
+        pendingSidebar.splice(0, count);
+        unsent = pendingSidebar.length > 0;
+        if (r.pages && hello === helloOverview) answeredSidebar.push(sidebarKey(r.pages));
+        else if (r.pages) looseSidebar = true;
+        if (edits === editsSidebar && !readingSidebar && r.pages) adoptSidebarPrefs(r.pages);
       },
       (e) => {
+        if (owner !== ownSidebar()) return;
         noteStartPageSynced(e);
         unsent = synced !== false;
       },
     )
-    .finally(() => sending--);
+    .finally(() => {
+      if (owner !== ownSidebar()) return;
+      sending = false;
+      settleSidebar();
+      if (edits !== editsSidebar && unsent) sendSidebar();
+    });
+}
+onSidebarPrefsSaved((_pages, edit) => {
+  ownSidebar();
+  editsSidebar++;
+  if (synced === false) return;
+  pendingSidebar.push(edit);
+  readingSidebar?.push(edit);
+  unsent = true;
+  sendSidebar();
 });
+
+// Match answers against ordered pushes, as Overview does, including fields newer clients preserve.
+const sidebarKey = (v: unknown) => JSON.stringify(readPrefs(v), (_key, value) =>
+  value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
+function settleSidebar() {
+  let next = 0;
+  let last = -1;
+  heardSidebar.forEach((p, i) => {
+    if (next < answeredSidebar.length && sidebarKey(p) === answeredSidebar[next]) {
+      next++;
+      last = i;
+    }
+  });
+  if (next < answeredSidebar.length) return;
+  const latest = heardSidebar.at(-1);
+  const take = last >= 0 || looseSidebar;
+  heardSidebar = [];
+  answeredSidebar = [];
+  looseSidebar = false;
+  if (take && latest) adoptSidebarPrefs(mergeSidebar(latest));
+}
 
 // Overview's cards and sections (lib/overview-cards.ts) go the same way, sent on their own. A default manager from
 // before the field answers a change of only them with its own 400 (OLD_MANAGER), or takes the PUT and leaves them out
@@ -317,6 +409,8 @@ function hubOverview(v: unknown[]) {
 // later hello or another sign-in overtook is left to that one, every field of it and any hand-over.
 onHubEvent("hello", (msg) => {
   helloScope = feedCacheScope();
+  ownSidebar();
+  getSidebarPrefs();
   if (isResumed(msg)) return;
   // what the hub pushed before it does not come again: its read stands for it; and another sign-in's work is over
   ownOverview();
@@ -325,18 +419,34 @@ onHubEvent("hello", (msg) => {
   const overtaken = () => hello !== helloOverview || scope !== feedCacheScope();
   heardOverview = [];
   answeredOverview = [];
+  heardSidebar = [];
+  answeredSidebar = [];
+  looseSidebar = false;
   const edits = sendingOverview ? -1 : editsOverview;
   const version = overviewVersion();
-  api<{ start?: string; pages?: unknown; overview?: unknown }>("/navigation", { dedupe: false }).then(
+  const sidebarEdits = editsSidebar;
+  const sidebarSending = sending;
+  const sidebarVersion = pushedSidebar;
+  const omissions = getSidebarOmitted();
+  readingSidebar = [...pendingSidebar]; // keep replay intent even if an earlier PUT is acknowledged during this read
+  api<{ start?: string; pages?: unknown; sidebar_omitted?: unknown; overview?: unknown }>("/navigation", { dedupe: false }).then(
     (r) => {
       if (overtaken()) return;
       noteStartPageSynced();
+      if (omissions === getSidebarOmitted()) adoptSidebarOmitted(r.sidebar_omitted);
       const handover: Record<string, unknown> = {};
       if (typeof r.start === "string") keepStartPage(r.start);
       else if (current) handover.start = current;
-      if (r.pages && !unsent) adoptSidebarPrefs(r.pages);
-      else if (chosen(getSidebarPrefs())) handover.pages = getSidebarPrefs();
-      if (Object.keys(handover).length) void api("/navigation", { method: "PUT", json: handover }).then(() => (unsent = false), () => {});
+      const replay = readingSidebar ?? [];
+      readingSidebar = null;
+      const freshSidebar = sidebarVersion === pushedSidebar;
+      if (r.pages && freshSidebar) {
+        if (pendingSidebar.length && (!sidebarSending || sidebarEdits !== editsSidebar)) {
+          adoptSidebarPrefs(replay.reduce((p, edit) => edit(p), readPrefs(r.pages)));
+        } else if (!sidebarSending && !unsent && sidebarEdits === editsSidebar) adoptSidebarPrefs(r.pages);
+      }
+      if (unsent || (!r.pages && !sidebarSending && freshSidebar && sidebarEdits === editsSidebar && chosen(getSidebarPrefs()))) sendSidebar();
+      if (Object.keys(handover).length) void api("/navigation", { method: "PUT", json: handover }).catch(() => {});
       // ours, unless a change of it did not reach the hub or one was on its way or made since this read began, or the
       // hub pushed one or another tab changed it meanwhile (newer than its answer, review of #9778, P1); else handed
       // over (only while nothing newer came: the hub has one then), or asked again where it was refused
@@ -346,12 +456,30 @@ onHubEvent("hello", (msg) => {
         if (sectionsLocal()) sendOverview(true, true); // an updated manager is handed the sections
       } else if (unsentOverview || overviewKept() === false || (fresh && overviewChosen())) sendOverview(true);
     },
-    (e) => void (overtaken() || noteStartPageSynced(e)), // the copies here stay
+    (e) => {
+      if (overtaken()) return;
+      noteStartPageSynced(e);
+      if (synced === false && omissions === getSidebarOmitted()) adoptSidebarOmitted([]);
+      readingSidebar = null;
+      if (unsent) sendSidebar();
+    },
   );
 });
 onHubEvent("navigation", (msg) => {
   if (typeof msg.start === "string") keepStartPage(msg.start);
-  if (msg.pages && !sending) adoptSidebarPrefs(msg.pages);
+  ownSidebar();
+  if (Array.isArray(msg.sidebar_omitted) && helloScope === feedCacheScope()) {
+    omissionVersion++;
+    adoptSidebarOmitted(msg.sidebar_omitted);
+  }
+  if (msg.pages && helloScope === feedCacheScope()) {
+    pushedSidebar++;
+    if (!sending && !answeredSidebar.length) adoptSidebarPrefs(mergeSidebar(msg.pages));
+    else {
+      heardSidebar.push(msg.pages);
+      if (!sending) settleSidebar();
+    }
+  }
   // not one the earlier sign-in's socket passed on before this one's hello
   if (Array.isArray(msg.overview) && helloScope === feedCacheScope()) {
     pushedOverview++;

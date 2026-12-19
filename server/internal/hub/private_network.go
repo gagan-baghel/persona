@@ -11,18 +11,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/hub/publicshare"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-// Office network mode (security.private_network_only, docs/operations/network.md "Office network mode"): the hub,
-// its computers and its phones work only inside the organization's own network, phones joining it over the
-// organization's VPN. The switch refuses a start with any setting that reaches past that network, refuses every request
-// from a public source whatever the firewall lets through, ignores the build's own update source, pushes only with the
-// hub's own APNs key and sealed to each phone, and tells the computers' nodes to stop tailcat.
-
-// privateNetworkOnly answers 403 private_network_only to a request from a public source. It is the outermost route
-// layer, before the sharing dispatcher and the plaintext rules: no route, health and pairing included, ever answers
-// the internet in this mode. A request a mesh member passed on carries the source the member judged (forwardedOf).
+// Check every route, including requests whose original source was classified by a mesh member.
 func (h *Hub) privateNetworkOnly(next http.Handler) http.Handler {
 	if !h.cfg.Security.PrivateNetworkOnly {
 		return next
@@ -36,14 +29,11 @@ func (h *Hub) privateNetworkOnly(next http.Handler) http.Handler {
 	})
 }
 
-// codePrivateNetworkOnly is the error code of a request privateNetworkOnly refused.
 const codePrivateNetworkOnly = "private_network_only"
 
-// errPrivateNetworkConflicts heads checkPrivateNetworkOnly's error.
 var errPrivateNetworkConflicts = errors.New("security.private_network_only is on, and hub.json reaches past the private network")
 
-// checkPrivateNetworkOnly is the start's check of the switch against the rest of hub.json: every setting that would
-// reach the internet is named in one error, and the hub does not start until they are gone.
+// Report all configuration settings that reach outside the private network.
 func (c *Config) checkPrivateNetworkOnly() error {
 	if !c.Security.PrivateNetworkOnly {
 		return nil
@@ -66,6 +56,9 @@ func (c *Config) checkPrivateNetworkOnly() error {
 	if c.Sharing != nil && strings.TrimSpace(c.Sharing.PublicOrigin) != "" {
 		conflicts = append(conflicts, "sharing.public_origin publishes shared sessions to viewers without credentials: remove it")
 	}
+	if c.Artifacts != nil && (strings.TrimSpace(c.Artifacts.PublicOrigin) != "" || len(c.Artifacts.AliasOrigins) > 0) {
+		conflicts = append(conflicts, "artifacts.public_origin publishes static web pages to viewers without credentials: remove it")
+	}
 	if c.Update.Development != nil {
 		conflicts = append(conflicts, "update.development fetches from github.com: remove it")
 	}
@@ -83,53 +76,44 @@ func (c *Config) checkPrivateNetworkOnly() error {
 	return fmt.Errorf("%w:\n- %s", errPrivateNetworkConflicts, strings.Join(conflicts, "\n- "))
 }
 
-// publicAddressIn is the IP literal in a URL, a host or a host:port when it is a public one (neither loopback,
-// private, link-local nor shared carrier space). Names are not resolved: the organization's DNS answers for them.
+// Classify literal addresses only. Internal DNS owns hostnames.
 func publicAddressIn(raw string) (netip.Addr, bool) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return netip.Addr{}, false
-	}
-	host := raw
-	if strings.Contains(raw, "://") {
-		u, err := url.Parse(raw)
+	host := strings.TrimSpace(raw)
+	if scheme, authority, absolute := strings.Cut(host, "://"); absolute {
+		if scheme == "http" || scheme == "https" {
+			if ap, err := netip.ParseAddrPort(authority); err == nil && ap.Addr().Zone() == "" {
+				return publicshare.PublicIP(ap.Addr())
+			}
+		}
+		u, err := url.Parse(host)
 		if err != nil {
 			return netip.Addr{}, false
 		}
 		host = u.Hostname()
-	} else if h, _, err := net.SplitHostPort(raw); err == nil {
-		host = h
+	} else {
+		if strings.HasPrefix(host, "[") || strings.Count(host, ":") == 1 {
+			if h, _, err := net.SplitHostPort(host); err == nil {
+				host = h
+			}
+		}
+		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	}
-	ip, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"))
-	if err != nil {
-		return netip.Addr{}, false
-	}
-	ip = ip.Unmap()
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || sharedCarrier.Contains(ip) {
-		return netip.Addr{}, false
-	}
-	return ip, true
+	ip, _ := netip.ParseAddr(host)
+	return publicshare.PublicIP(ip)
 }
 
-// sharedCarrier is 100.64.0.0/10 (RFC 6598), the range many VPNs hand out.
-var sharedCarrier = netip.MustParsePrefix("100.64.0.0/10")
-
-// errNoPushKey: office network mode has nothing to send a phone without a push key (an older app) but a content-free
-// alert; a background push carries data only, so it is not sent at all.
+// Background pushes require a device key. Alerts without a key carry only the fallback.
 var errNoPushKey = errors.New("office network mode: the phone registered no push key, so a background push is not sent")
 
-// sealedDirect is an office network mode push for APNs (Pusher.privateOnly): the envelope the relay builds
-// (relay.Server.envelope), a fallback alert in the phone's language that its notification service extension replaces
-// with the payload sealed to the phone's key in "e". APNs and Apple see neither title, body, category nor thread.
-// A phone with no key gets the fallback alone, and no background push.
+// APNs sees the localized fallback; the device decrypts the sealed payload.
 func (p *Pusher) sealedDirect(d Device, pushType string, payload map[string]any) ([]byte, error) {
 	var sealed string
 	if d.PushKey != "" {
-		s, err := p.sealFor(d, payload)
+		var err error
+		sealed, err = p.sealFor(d, payload)
 		if err != nil {
 			return nil, fmt.Errorf("seal: %w", err)
 		}
-		sealed = s
 	}
 	var out map[string]any
 	switch pushType {

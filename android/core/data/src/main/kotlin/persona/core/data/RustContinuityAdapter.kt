@@ -250,7 +250,9 @@ class RustContinuityAdapter(
             is ContinuityAdapter.Input.Push -> event(ChatEvent.Pushed(batch(input.batch)))
             is ContinuityAdapter.Input.Latest -> event(ChatEvent.Latest(batch(input.batch)))
             is ContinuityAdapter.Input.After -> event(ChatEvent.After(batch(input.batch)))
-            is ContinuityAdapter.Input.Reload -> event(ChatEvent.Reloaded(json(input.items), input.history, input.toSeq?.toLong(), input.hasMore))
+            is ContinuityAdapter.Input.Reload -> event(
+                ChatEvent.Reloaded(json(input.items), input.history, input.toSeq?.toLong(), input.committedToSeq?.toLong(), input.hasMore),
+            )
             is ContinuityAdapter.Input.Older -> event(ChatEvent.Older(json(input.items), input.hasMore))
             is ContinuityAdapter.Input.OpenFold -> event(ChatEvent.OpenFold(input.id))
             is ContinuityAdapter.Input.Range -> event(ChatEvent.Range(input.foldId, json(input.items), input.more))
@@ -346,7 +348,16 @@ class RustContinuityAdapter(
 
     private fun item(id: String, json: String) = JsonCodec.decodeFromString(Item.serializer(), json).also { check(it.id == id) }
     private fun json(items: List<Item>) = items.joinToString(",", "[", "]") { JsonCodec.encodeToString(Item.serializer(), it) }
-    private fun batch(b: ContinuityAdapter.Batch) = WireBatch(json(b.items), b.history, b.fromSeq?.toLong(), b.toSeq?.toLong(), b.backlog, b.hasMore, b.moreAfter)
+    private fun batch(b: ContinuityAdapter.Batch) = WireBatch(
+        json(b.items),
+        b.history,
+        b.fromSeq?.toLong(),
+        b.toSeq?.toLong(),
+        b.committedToSeq?.toLong(),
+        b.backlog,
+        b.hasMore,
+        b.moreAfter,
+    )
 
     private companion object { val ids = AtomicLong() }
 }

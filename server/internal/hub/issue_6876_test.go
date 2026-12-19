@@ -124,9 +124,9 @@ func issue6876RewindRequest(rn *rewindNode, lang i18n.Lang) *httptest.ResponseRe
 // each supported request language.
 func TestIssue6876RewindOldNodeErrorIsLocalized(t *testing.T) {
 	wantErrors := map[i18n.Lang]string{
-		i18n.En:     "personad on this computer is too old to rewind a session. Update it",
-		i18n.ZhHans: "这台机器上的 personad 太旧，还不会回退会话，需要重新部署",
-		i18n.Ja:     "このコンピュータの personad は古いため、セッションを巻き戻せません。更新してください",
+		i18n.En:     "Persona on this computer is too old to rewind a session. Update it",
+		i18n.ZhHans: "这台电脑上的 Persona 太旧，还不会回退会话，需要重新部署",
+		i18n.Ja:     "このコンピューターの Persona は古いため、セッションを巻き戻せません。更新してください",
 	}
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		t.Run(string(lang), func(t *testing.T) {

@@ -76,51 +76,66 @@ function Network({ machine }: { machine?: Machine }) {
 
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
   const seq = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const check = useCallback(
-    async (targetId: string, signal?: AbortSignal) => {
-      if (!targetId) return;
-      const mine = ++seq.current;
-      setBusy(true);
-      try {
-        const raw = await api<MachineNetworkReport>(`/machines/${enc(targetId)}/network`, {
-          signal,
-          timeout: pastHub(HUB_NETWORK_TIMEOUT_MS),
-        });
-        if (mine !== seq.current) return;
-        setLoad({
-          kind: "report",
-          report: {
-            checked_at: raw.checked_at,
-            interfaces: raw.interfaces ?? [],
-            proxy: raw.proxy ?? { active: false },
-            probes: raw.probes ?? [],
-          },
-        });
-      } catch (e) {
-        if (isAbort(e) || mine !== seq.current) return;
-        const why = classifyUnavailable(e);
-        setLoad(why ? { kind: "unavailable", why } : { kind: "error", text: errorText(e) });
-      } finally {
-        if (mine === seq.current) setBusy(false);
-      }
-    },
-    [],
-  );
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const check = useCallback(async (targetId: string) => {
+    if (!targetId) return;
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    const mine = ++seq.current;
+    setBusy(true);
+    try {
+      const raw = await api<MachineNetworkReport>(`/machines/${enc(targetId)}/network`, {
+        signal: ctrl.signal,
+        timeout: pastHub(HUB_NETWORK_TIMEOUT_MS),
+      });
+      if (!mountedRef.current || ctrl.signal.aborted || mine !== seq.current) return;
+      setLoad({
+        kind: "report",
+        report: {
+          checked_at: raw.checked_at,
+          interfaces: raw.interfaces ?? [],
+          proxy: raw.proxy ?? { active: false },
+          probes: raw.probes ?? [],
+        },
+      });
+    } catch (e) {
+      if (!mountedRef.current || ctrl.signal.aborted || isAbort(e) || mine !== seq.current) return;
+      const why = classifyUnavailable(e);
+      setLoad(why ? { kind: "unavailable", why } : { kind: "error", text: errorText(e) });
+    } finally {
+      if (abortRef.current === ctrl) abortRef.current = null;
+      if (mountedRef.current && mine === seq.current) setBusy(false);
+    }
+  }, []);
 
   // On-demand single check when opening the panel or switching computers; zero background polling.
   useEffect(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    seq.current++;
     if (!mid || !online) {
-      seq.current++;
       setLoad({ kind: "loading" });
       setBusy(false);
       return;
     }
     setLoad({ kind: "loading" });
-    const ctrl = new AbortController();
-    void check(mid, ctrl.signal);
-    return () => ctrl.abort();
+    void check(mid);
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      seq.current++;
+    };
   }, [mid, online, check]);
 
   if (!machine) return null;

@@ -13,7 +13,7 @@ vi.hoisted(() => {
 import { resetManagerChoice, settleRosterDefault } from "../lib/manager-choice";
 import { getWorkspaceBoardSetting, resetWorkspaceBoardSettingForTest } from "../lib/workspace-board-setting";
 import { AgentGroup } from "./settings/AgentGroup";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { WorkspaceBoard } from "./WorkspaceBoard";
 import { CATALOG_POLL_MS } from "../lib/workspace-catalog";
 
@@ -163,11 +163,11 @@ describe("when the hub can't give the switch or the board", () => {
     act(() => root.render(<><AgentGroup /><WorkspaceBoard /></>));
     await flush();
     // what to do once, in the title; the body only says why
-    const title = [...host.querySelectorAll("h2")].find((h) => h.textContent === "更新 hub 以使用工作流看板");
+    const title = [...host.querySelectorAll("h2")].find((h) => h.textContent === "更新 Persona 服务器以使用工作流看板");
     expect(title).toBeDefined();
-    expect(title!.nextElementSibling?.textContent).toBe("当前 hub 版本过旧，或尚未启用看板存储功能。");
+    expect(title!.nextElementSibling?.textContent).toBe("当前 Persona 服务器版本过旧，或尚未启用看板存储功能。");
     expect(host.textContent).not.toContain("暂不支持工作流看板");
-    expect(host.textContent).not.toContain("先更新 hub");
+    expect(host.textContent).not.toContain("先更新 Persona 服务器");
     expect(host.textContent).not.toContain("看板暂不可用");
     expect(buttons("重试")).toHaveLength(0); // retrying can't help
     // nothing that would change nothing: search, machine filter, archived, manual / auto, the auto view's promo
@@ -176,11 +176,11 @@ describe("when the hub can't give the switch or the board", () => {
     expect(buttons("已归档")).toHaveLength(0);
     expect(host.querySelector('[role="group"]')).toBeNull();
     expect(host.textContent).not.toContain("切换至自动模式");
-    const open = buttons("打开 hub 设置")[0]!;
+    const open = buttons("打开 Persona 服务器设置")[0]!;
     // Settings: no switch that can't move, and not "read-only device"
     expect(host.querySelector('button[role="switch"]')).toBeNull();
     expect(host.textContent).not.toContain("只读设备");
-    expect(host.textContent).toContain("当前 hub 版本暂不支持此开关");
+    expect(host.textContent).toContain("当前 Persona 服务器版本暂不支持此开关");
     act(() => open.click());
     expect(location.pathname + location.search).toBe("/settings?tab=hub");
   });
@@ -195,7 +195,7 @@ describe("when the hub can't give the switch or the board", () => {
     settleRosterDefault();
     act(() => root.render(<WorkspaceBoard />));
     await flush();
-    expect(host.textContent).not.toContain("更新 hub");
+    expect(host.textContent).not.toContain("更新 Persona 服务器");
     expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
     expect(host.textContent).toContain("看板暂不可用");
     expect(host.querySelector('input[aria-label="搜索工作空间"]')).not.toBeNull();

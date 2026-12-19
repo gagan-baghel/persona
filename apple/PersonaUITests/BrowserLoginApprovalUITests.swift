@@ -1,10 +1,10 @@
 import XCTest
 
-/// Settings › Devices › Scan Browser Sign-in Code (#10293) against scripts/mock/mock_hub.py (PERSONA_MOCK_HUB), each
-/// step opened with sample data (`-showBrowserLoginSample`): the entry, the request from the LAN, from the internet and
-/// forwarded, the number, how it ends, and that Decline closes the sheet. With PERSONA_SHOTS set it writes what it saw
-/// there (PERSONA_SHOTS_APPEARANCE names the appearance; PERSONA_SHOTS_SIZE, a content size category such as
-/// UICTContentSizeCategoryXXXL, launches at that text size).
+/// The browser sign-in scanner ("Scan to sign in on the web", #10293/#26595) against scripts/mock/mock_hub.py
+/// (PERSONA_MOCK_HUB), each step opened with sample data (`-showBrowserLoginSample`): the entry on Devices, the
+/// request from the LAN, from the internet and forwarded, the number, how it ends, and that Decline closes the sheet.
+/// With PERSONA_SHOTS set it writes what it saw there (PERSONA_SHOTS_APPEARANCE names the appearance;
+/// PERSONA_SHOTS_SIZE, a content size category such as UICTContentSizeCategoryXXXL, launches at that text size).
 final class BrowserLoginApprovalUITests: XCTestCase {
     private var hub: String!
 
@@ -56,7 +56,7 @@ final class BrowserLoginApprovalUITests: XCTestCase {
 
     @MainActor func testTheEntryIsOnDevices() throws {
         let app = launch("none", expect: "devices.scanBrowser")
-        XCTAssertTrue(element(app, "devices.scanBrowser").waitForExistence(timeout: 20), "no Scan Browser Sign-in Code on Devices")
+        XCTAssertTrue(element(app, "devices.scanBrowser").waitForExistence(timeout: 20), "no Scan to sign in on the web entry on Devices")
         try shot(app, "entry")
     }
 

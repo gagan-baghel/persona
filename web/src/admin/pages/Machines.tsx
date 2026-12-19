@@ -2,7 +2,7 @@
 // re-pairing a connector, reconnect, remove, switching an ssh computer to Persona Link (#10662, views/machines/LinkSwitch.tsx).
 // New computers come through the node service (docs/archive/operations/plan-hub-center.md 0,
 // 4): the computer dials the hub (kind link, a persona-link pairing link) or the hub dials the computer's connector
-// (kind service, the persona://connector link it prints). Both connect at once; removing waits for a restart.
+// (kind service, the persona://connector link it prints). Advanced setup uses an existing SSH alias on the hub.
 import { useEffect, useState } from "react";
 import { t } from "../../i18n";
 import { tRich } from "../../i18n/rich";
@@ -13,10 +13,11 @@ import { AdminIcon, type AdminIconName } from "../icons";
 import { linkSwitchRunning } from "../../lib/link-switch";
 import type { MachineLinkSwitch } from "../../lib/types";
 import { LinkSwitch } from "../../views/machines/LinkSwitch";
-import { canRemove, countdown, isLegacy, linuxInstallCommand, machineStatus, needsRepair, parseConnectorLink, pathRows, validHostPort, validMachineId, validProxy, viaLabel } from "../logic";
+import { SSHSetup } from "../../views/machines/SSHSetup";
+import { canRemove, countdown, isLegacy, linuxInstallCommand, machineStatus, needsRepair, parseConnectorLink, pathRows, removedNotice, validHostPort, validMachineId, validProxy, viaLabel } from "../logic";
 import { devDialog, navigate } from "../router";
 import { share, useShared } from "../store";
-import type { AdminMachine, LinkPair, MachinesView, MeshView, Restart } from "../types";
+import type { AddedMachine, AdminMachine, LinkPair, MachinesView, MeshView, RemovedMachine, Restart } from "../types";
 import { Card, CodeBlock, ConfirmButton, CopyValue, Dot, EmptyState, ErrorBox, Field, Loader, Notice, PageHeader, Segmented, Tag, useLoad, useVisiblePoll } from "../parts";
 
 const enc = encodeURIComponent;
@@ -38,6 +39,7 @@ export function Machines() {
   });
   const [pairing, setPairing] = useState<AdminMachine | null>(null);
   const [repairing, setRepairing] = useState<AdminMachine | null>(null);
+  const [sshOpen, setSSHOpen] = useState(false);
 
   // Dev only (screenshots): ?dialog=pair / repair opens it on the first computer it fits.
   const [devOpened, setDevOpened] = useState(false);
@@ -61,7 +63,18 @@ export function Machines() {
   return (
     <>
       <PageHeader title={t("admin-pages-machines.title")} subtitle={t("admin-pages-machines.subtitle")} />
-      <AddCard onPick={setAdding} noTLS={tls === null} />
+      <AddCard onPick={setAdding} noTLS={tls === null}>
+        {data?.ssh_setup && (
+          <SSHSetup open={sshOpen} onToggle={setSSHOpen} className="mt-3"
+            test={(host, signal) => adminApi("/machines/ssh/test", "POST", { ssh_host: host }, undefined, signal)}
+            add={(input, signal) => adminApi<AddedMachine>("/machines", "POST", { kind: "ssh", ...input }, undefined, signal)}
+            errorText={(e) => e instanceof AdminError && e.code === "invalid_ssh_host" ? e.message : errorText(e)}
+            onAdded={() => {
+              setSSHOpen(false);
+              changed();
+            }} />
+        )}
+      </AddCard>
       {!data ? (
         loading ? <Loader /> : <ErrorBox error={error} onRetry={reload} />
       ) : (
@@ -93,7 +106,7 @@ export function Machines() {
 }
 
 // AddCard is the page's lead: the two ways a computer joins, side by side.
-function AddCard({ onPick, noTLS }: { onPick: (w: AddWay) => void; noTLS: boolean }) {
+function AddCard({ onPick, noTLS, children }: { onPick: (w: AddWay) => void; noTLS: boolean; children?: React.ReactNode }) {
   const ways: { w: AddWay; icon: AdminIconName; title: string; fit: string; desc: string; note?: string }[] = [
     {
       w: "link",
@@ -114,7 +127,7 @@ function AddCard({ onPick, noTLS }: { onPick: (w: AddWay) => void; noTLS: boolea
   return (
     <section className="mb-6">
       <div className="mb-1.5 flex min-h-6 items-end px-1">
-        <h2 className="text-[12px] font-medium text-ink-3">{t("admin-pages-machines.add_computer")}</h2>
+        <h2 className="text-label font-medium text-ink-3">{t("admin-pages-machines.add_computer")}</h2>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         {ways.map((o) => (
@@ -132,13 +145,14 @@ function AddCard({ onPick, noTLS }: { onPick: (w: AddWay) => void; noTLS: boolea
                 <span className="text-[13.5px] font-semibold text-ink">{o.title}</span>
                 {o.note && <Tag tone="orange">{o.note}</Tag>}
               </span>
-              <span className="mt-0.5 block text-[12px] font-medium text-ink-2">{o.fit}</span>
-              <span className="mt-1 block text-[11.5px] leading-relaxed text-ink-3">{o.desc}</span>
+              <span className="mt-0.5 block text-label font-medium text-ink-2">{o.fit}</span>
+              <span className="mt-1 block text-submeta leading-relaxed text-ink-3">{o.desc}</span>
             </span>
             <AdminIcon name="chevronRight" size={15} className="mt-2.5 shrink-0 text-ink-3 transition-transform duration-150 group-hover:translate-x-0.5" />
           </button>
         ))}
       </div>
+      {children}
     </section>
   );
 }
@@ -163,11 +177,11 @@ function MachineRow({
   const st = machineStatus(m);
   const [busy, setBusy] = useState("");
   const active = m.state === "active";
-  const act = async (what: string, fn: () => Promise<{ restart?: Restart }>, ok: string) => {
+  const act = async (what: string, fn: () => Promise<RemovedMachine>, ok: string | ((r: RemovedMachine) => string)) => {
     setBusy(what);
     try {
       const r = await fn();
-      toast(ok, "ok");
+      toast(typeof ok === "function" ? ok(r) : ok, "ok");
       onChanged(r.restart);
     } catch (e) {
       toast(errorText(e), "error");
@@ -197,11 +211,11 @@ function MachineRow({
           ) : (
             <div className="flex min-w-0 items-center gap-2">
               <span className="truncate text-[13.5px] font-medium text-ink">{m.name || m.id}</span>
-              <span className="shrink-0 font-mono text-[11.5px] text-ink-3">{m.id}</span>
+              <span className="shrink-0 font-mono text-submeta text-ink-3">{m.id}</span>
               {renamable && <IconButton icon="write" label={t("admin-pages-machines.rename")} size={24} iconSize={12} onClick={() => setEditing(true)} />}
             </div>
           )}
-          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-ink-3">
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-submeta text-ink-3">
             <span className="flex items-center gap-1.5 whitespace-nowrap">
               <Dot tone={st.tone} />
               <span className={st.tone === "red" ? "text-red" : st.tone === "green" ? "text-green" : st.tone === "orange" ? "text-orange" : "text-ink-2"}>{st.label}</span>
@@ -242,8 +256,8 @@ function MachineRow({
             {m.node_mismatch && <Tag tone="orange" title={t("admin-pages-machines.version_mismatch_hint")}>{t("admin-pages-machines.version_mismatch")}</Tag>}
             {isLegacy(m) && <Tag title={LEGACY_TIP}>{t("admin-pages-machines.legacy_tag")}</Tag>}
           </div>
-          {member && <div className="mt-1 text-[11.5px] leading-relaxed text-ink-3">{t("admin-pages-machines.member_only", { member })}</div>}
-          {m.error && active && <div className="mt-1 text-[11.5px] leading-relaxed break-words text-red">{m.error}</div>}
+          {member && <div className="mt-1 text-submeta leading-relaxed text-ink-3">{t("admin-pages-machines.member_only", { member })}</div>}
+          {m.error && active && <div className="mt-1 text-submeta leading-relaxed break-words text-red">{m.error}</div>}
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {repair && active && (
@@ -271,7 +285,7 @@ function MachineRow({
               label={t("admin-pages-machines.delete")}
               confirm={t("admin-pages-machines.delete")}
               busy={busy === "delete"}
-              onConfirm={() => act("delete", () => adminApi(`/machines/${enc(m.id)}`, "DELETE"), m.state === "pending_add" ? t("admin-pages-machines.withdrawn") : t("admin-pages-machines.deleted"))}
+              onConfirm={() => act("delete", () => adminApi(`/machines/${enc(m.id)}`, "DELETE"), (r) => removedNotice(m, r))}
             />
           )}
         </div>
@@ -317,7 +331,7 @@ function RenameForm({ m, onDone }: { m: AdminMachine; onDone: (saved: boolean) =
         placeholder={m.id}
         aria-label={t("admin-pages-machines.rename_label", { id: m.id })}
         maxLength={40}
-        className="h-8 w-[220px] max-w-full rounded-control bg-inset px-2.5 text-[13px] text-ink shadow-hairline outline-none placeholder:text-ink-3 focus:shadow-[0_0_0_1px_var(--line-strong),0_0_0_3px_var(--accent-tint)]"
+        className="h-8 w-[220px] max-w-full rounded-control bg-inset px-2.5 text-meta text-ink shadow-hairline outline-none placeholder:text-ink-3 focus:shadow-[0_0_0_1px_var(--line-strong),0_0_0_3px_var(--accent-tint)]"
       />
       <Button tone="quiet" className="h-8" onClick={() => onDone(false)}>
         {t("common.cancel")}
@@ -325,7 +339,7 @@ function RenameForm({ m, onDone }: { m: AdminMachine; onDone: (saved: boolean) =
       <Button tone="primary" type="submit" className="h-8" busy={busy}>
         {t("common.save")}
       </Button>
-      <span className="w-full text-[11.5px] text-ink-3">{t("admin-pages-machines.rename_hint")}</span>
+      <span className="w-full text-submeta text-ink-3">{t("admin-pages-machines.rename_hint")}</span>
     </form>
   );
 }
@@ -335,7 +349,7 @@ function Paths({ rows }: { rows: ReturnType<typeof pathRows> }) {
   return (
     <div className="mt-2 ml-12 max-w-[560px] divide-y divide-line overflow-hidden rounded-control bg-inset shadow-hairline" role="list" aria-label={t("admin-pages-machines.paths")}>
       {rows.map((r) => (
-        <div key={r.key} role="listitem" className="px-2.5 py-1.5 text-[11.5px]">
+        <div key={r.key} role="listitem" className="px-2.5 py-1.5 text-submeta">
           <div className="flex items-center gap-2.5">
             <Dot tone={r.ok ? "green" : r.error ? "red" : "gray"} />
             <span className="w-[68px] shrink-0 whitespace-nowrap text-ink-2">{r.label}</span>
@@ -393,7 +407,7 @@ function MachineFields({
         <Field label={t("admin-pages-machines.name")} hint={t("admin-pages-machines.name_hint")} value={name} onChange={setName} placeholder={example.name} maxLength={40} />
       </div>
       <div>
-        <span className="mb-1 block text-[12px] font-medium text-ink-2">{t("admin-pages-machines.icon")}</span>
+        <span className="mb-1 block text-label font-medium text-ink-2">{t("admin-pages-machines.icon")}</span>
         <Segmented label={t("admin-pages-machines.icon")} value={icon} options={ICONS} onChange={setIcon} />
       </div>
     </>
@@ -461,7 +475,7 @@ function AddLink({ open, onClose, existing, onAdded }: { open: boolean; onClose:
         <PairPanel machine={added} onClose={close} />
       ) : (
         <form onSubmit={submit} className="space-y-3.5">
-          <p className="text-[12.5px] leading-relaxed text-ink-2">
+          <p className="text-meta leading-relaxed text-ink-2">
             {t("admin-pages-machines.add_link_body")}
           </p>
           <MachineFields example={{ id: "laptop", name: t("admin-pages-machines.icon_laptop") }} id={id} setId={setId} name={name} setName={setName} icon={icon} setIcon={setIcon} existing={existing} autoFocus />
@@ -505,17 +519,17 @@ function PairPanel({ machine, onClose }: { machine: AdminMachine; onClose: () =>
   if (error)
     return (
       <div className="flex flex-wrap items-center gap-3 py-3">
-        <p className="min-w-0 flex-1 text-[12.5px] text-red">{errorText(error)}</p>
+        <p className="min-w-0 flex-1 text-meta text-red">{errorText(error)}</p>
         <Button icon="retry" onClick={() => setRound((r) => r + 1)}>
           {t("admin-pages-machines.retry")}
         </Button>
       </div>
     );
-  if (!pair) return <div className="py-8 text-center text-[12.5px] text-ink-3">{t("admin-pages-machines.making_pair_link")}</div>;
+  if (!pair) return <div className="py-8 text-center text-meta text-ink-3">{t("admin-pages-machines.making_pair_link")}</div>;
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <p className="min-w-0 flex-1 text-[12.5px] leading-relaxed text-ink-2">
+        <p className="min-w-0 flex-1 text-meta leading-relaxed text-ink-2">
           {left
             ? tRich("admin-pages-machines.pair_left", { left: <span className="font-mono text-ink tabular-nums">{left}</span> })
             : tRich("admin-pages-machines.pair_expired", { expired: <span className="text-red">{t("admin-pages-machines.expired")}</span> })}
@@ -525,7 +539,7 @@ function PairPanel({ machine, onClose }: { machine: AdminMachine; onClose: () =>
         </Button>
       </div>
       <div className={cx("rounded-control bg-inset p-2.5 shadow-hairline transition-opacity", !left && "opacity-50")}>
-        <div className="mb-1 text-[11px] font-medium text-ink-3">{t("admin-pages-machines.pair_link")}</div>
+        <div className="mb-1 text-label font-medium text-ink-3">{t("admin-pages-machines.pair_link")}</div>
         <CopyValue value={pair.pair_url} label={t("admin-pages-machines.copy_pair_link")} />
       </div>
       <div>
@@ -539,7 +553,7 @@ function PairPanel({ machine, onClose }: { machine: AdminMachine; onClose: () =>
             { value: "windows", label: "Windows" },
           ]}
         />
-        <div className="mt-2.5 text-[12.5px] leading-relaxed text-ink-2" style={{ animation: "fade-in 160ms ease-out both" }} key={platform}>
+        <div className="mt-2.5 text-meta leading-relaxed text-ink-2" style={{ animation: "fade-in 160ms ease-out both" }} key={platform}>
           {platform === "mac" && (
             <ol className="list-decimal space-y-1 pl-4 marker:text-ink-3">
               <li>{t("admin-pages-machines.mac_step1")}</li>
@@ -551,13 +565,13 @@ function PairPanel({ machine, onClose }: { machine: AdminMachine; onClose: () =>
             <div className="space-y-2">
               <p>{t("admin-pages-machines.linux_body")}</p>
               <CodeBlock value={linuxInstallCommand(pair.pair_url)} copyLabel={t("admin-pages-machines.copy_command")} />
-              <p className="text-[11.5px] text-ink-3">{t("admin-pages-machines.linux_linger")}</p>
+              <p className="text-submeta text-ink-3">{t("admin-pages-machines.linux_linger")}</p>
             </div>
           )}
           {platform === "windows" && <p>{t("admin-pages-machines.windows_body")}</p>}
         </div>
       </div>
-      <p className="text-[11.5px] leading-relaxed text-ink-3">{t("admin-pages-machines.pair_link_warning")}</p>
+      <p className="text-submeta leading-relaxed text-ink-3">{t("admin-pages-machines.pair_link_warning")}</p>
     </div>
   );
 }
@@ -578,7 +592,7 @@ function ConnectorLinkField({ value, onChange, autoFocus }: { value: string; onC
     <div>
       <Field label={t("admin-pages-machines.pair_link")} value={value} onChange={onChange} placeholder="persona://connector?addr=…&fp=…&code=…" mono multiline autoFocus={autoFocus} error={bad ? t("admin-pages-machines.connector_link_invalid") : undefined} />
       {parsed && (
-        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11.5px] text-ink-3" style={{ animation: "fade-in 160ms ease-out both" }}>
+        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-submeta text-ink-3" style={{ animation: "fade-in 160ms ease-out both" }}>
           <span>
             {tRich("admin-pages-machines.address_value", {
               value: <span className="font-mono text-ink-2">{parsed.addrs.length ? parsed.addrs.join(t("admin-pages-machines.address_separator")) : t("admin-pages-machines.address_missing")}</span>,
@@ -665,10 +679,10 @@ function AddService({ open, onClose, existing, onAdded }: { open: boolean; onClo
             <AdminIcon name="check" size={17} stroke={2.4} />
           </span>
           <div className="min-w-0 flex-1">
-            <div className="text-[13.5px] font-medium text-ink">{t("admin-pages-machines.paired_with", { name: added.name || added.id })}</div>
-            <p className="mt-0.5 text-[12.5px] leading-relaxed text-ink-2">{t("admin-pages-machines.paired_connecting")}</p>
+            <div className="text-meta font-medium text-ink">{t("admin-pages-machines.paired_with", { name: added.name || added.id })}</div>
+            <p className="mt-0.5 text-meta leading-relaxed text-ink-2">{t("admin-pages-machines.paired_connecting")}</p>
             {added.address && (
-              <p className="mt-1.5 text-[11.5px] text-ink-3">
+              <p className="mt-1.5 text-submeta text-ink-3">
                 {tRich("admin-pages-machines.address_value", { value: <span className="font-mono text-ink-2">{added.address}</span> })}
                 {added.proxy && (
                   <>
@@ -683,16 +697,16 @@ function AddService({ open, onClose, existing, onAdded }: { open: boolean; onClo
       ) : (
         <form onSubmit={submit} className="space-y-3.5">
           <div>
-            <p className="mb-2 text-[12.5px] leading-relaxed text-ink-2">{t("admin-pages-machines.add_service_body")}</p>
+            <p className="mb-2 text-meta leading-relaxed text-ink-2">{t("admin-pages-machines.add_service_body")}</p>
             <CodeBlock value="persona-link pair --listen" copyLabel={t("admin-pages-machines.copy_command")} />
-            <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink-3">
+            <p className="mt-1.5 text-submeta leading-relaxed text-ink-3">
               {t("admin-pages-machines.add_service_note")}
             </p>
           </div>
           <ConnectorLinkField value={link} onChange={setLink} autoFocus />
           <MachineFields example={{ id: "example-workstation", name: t("admin-pages-machines.example_workstation") }} id={id} setId={setId} name={name} setName={setName} icon={icon} setIcon={setIcon} existing={existing} />
           <div>
-            <button type="button" onClick={() => setMore((v) => !v)} aria-expanded={more} className="flex items-center gap-1 text-[12px] font-medium whitespace-nowrap text-ink-2 hover:text-ink">
+            <button type="button" onClick={() => setMore((v) => !v)} aria-expanded={more} className="flex items-center gap-1 text-label font-medium whitespace-nowrap text-ink-2 hover:text-ink">
               <AdminIcon name="chevronRight" size={13} className="transition-transform duration-200" style={{ transform: more ? "rotate(90deg)" : undefined }} />
               {needAddress ? t("admin-pages-machines.address_and_proxy") : t("admin-pages-machines.address_and_proxy_optional")}
             </button>
@@ -711,7 +725,7 @@ function AddService({ open, onClose, existing, onAdded }: { open: boolean; onClo
               </div>
             </Collapse>
           </div>
-          {busy && <p className="text-[12.5px] text-ink-3">{t("admin-pages-machines.pairing_long")}</p>}
+          {busy && <p className="text-meta text-ink-3">{t("admin-pages-machines.pairing_long")}</p>}
           {error && <FormError text={error} />}
           <button type="submit" hidden />
         </form>
@@ -770,12 +784,12 @@ function RepairDialog({ machine, onClose, onDone }: { machine: AdminMachine | nu
       }
     >
       <form onSubmit={submit} className="space-y-3.5">
-        <p className="text-[12.5px] leading-relaxed text-ink-2">
-          {tRich("admin-pages-machines.repair_body", { command: <code className="font-mono text-[12px] text-ink">persona-link pair --listen</code> })}
+        <p className="text-meta leading-relaxed text-ink-2">
+          {tRich("admin-pages-machines.repair_body", { command: <code className="font-mono text-label text-ink">persona-link pair --listen</code> })}
         </p>
         <ConnectorLinkField value={link} onChange={setLink} autoFocus />
         <Field label={t("admin-pages-machines.address_optional")} hint={t("admin-pages-machines.repair_address_hint")} value={address} onChange={setAddress} placeholder={machine?.address || "192.0.2.30:18663"} mono error={addrErr || undefined} />
-        {busy && <p className="text-[12.5px] text-ink-3">{t("admin-pages-machines.pairing")}</p>}
+        {busy && <p className="text-meta text-ink-3">{t("admin-pages-machines.pairing")}</p>}
         {error && <FormError text={error} />}
         <button type="submit" hidden />
       </form>
@@ -785,7 +799,7 @@ function RepairDialog({ machine, onClose, onDone }: { machine: AdminMachine | nu
 
 function FormError({ text }: { text: string }) {
   return (
-    <div role="alert" className="flex items-start gap-2 rounded-control bg-red-tint px-3 py-2 text-[12.5px] leading-relaxed break-words text-red" style={{ animation: "fade-in 160ms ease-out both" }}>
+    <div role="alert" className="flex items-start gap-2 rounded-control bg-red-tint px-3 py-2 text-meta leading-relaxed break-words text-red" style={{ animation: "fade-in 160ms ease-out both" }}>
       <AdminIcon name="alert" size={14} className="mt-0.5 shrink-0" />
       <span className="min-w-0">{text}</span>
     </div>

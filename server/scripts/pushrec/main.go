@@ -19,10 +19,14 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nwverse/persona/server/internal/hubclient"
 	"github.com/nwverse/persona/server/internal/identity"
 )
 
@@ -93,6 +97,10 @@ func dialAddr(listen string) (string, error) {
 	if err != nil || port == "" {
 		return "", fmt.Errorf("no port in %q", listen)
 	}
+	p, err := strconv.Atoi(port)
+	if err != nil || p < 1 || p > 65535 {
+		return "", fmt.Errorf("invalid port in %q", listen)
+	}
 	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
 		host = "127.0.0.1"
 	}
@@ -112,15 +120,19 @@ func record(dur time.Duration, path string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), dur)
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(sigCtx, dur)
 	defer cancel()
 	start := time.Now()
 	n, size, err := capture(ctx, "ws://"+addr+"/api/v1/ws", token, out)
 	if cerr := out.Close(); err == nil && cerr != nil {
 		err = fmt.Errorf("write %s: %v", path, cerr)
 	}
-	if err != nil && n == 0 {
-		_ = os.Remove(path)
+	if err != nil {
+		if fi, statErr := os.Stat(path); n == 0 || (statErr == nil && fi.Size() == 0) {
+			_ = os.Remove(path)
+		}
 	}
 	var cut *cutShort
 	switch {
@@ -147,7 +159,7 @@ func (c *cutShort) Error() string { return c.err.Error() }
 // Its errors never quote the request, which holds the token, or a malformed message.
 func capture(ctx context.Context, url, token string, out io.Writer) (n, size int, err error) {
 	conn, resp, err := websocket.Dial(ctx, url,
-		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}})
+		&websocket.DialOptions{HTTPHeader: hubclient.Headers(token)})
 	if err != nil {
 		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 			return 0, 0, fmt.Errorf("the hub at %s refused the token (HTTP %d): hub.json's token is not the running hub's; restart the hub or fix hub.json", url, resp.StatusCode)
@@ -174,8 +186,12 @@ func capture(ctx context.Context, url, token string, out io.Writer) (n, size int
 			readErr = fmt.Errorf("push message %d is not valid JSON; recording stopped", n+1)
 			break
 		}
-		w.Write(line)
-		w.WriteByte('\n')
+		if _, err := w.Write(line); err != nil {
+			return n, size, fmt.Errorf("write the recording: %v", err)
+		}
+		if err := w.WriteByte('\n'); err != nil {
+			return n, size, fmt.Errorf("write the recording: %v", err)
+		}
 		n, size = n+1, size+len(data)
 	}
 	if err := w.Flush(); err != nil {

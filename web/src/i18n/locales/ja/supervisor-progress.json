@@ -1,0 +1,11 @@
+{
+  "title": "方向とスペースの作業状況",
+  "directions": "方向",
+  "spaces": "スペース",
+  "private_space": "非公開スペース",
+  "idle": "実行中の作業なし",
+  "reached": "完了",
+  "doing": "進行中",
+  "updated": "更新日時",
+  "link": "結果 {count} を表示"
+}

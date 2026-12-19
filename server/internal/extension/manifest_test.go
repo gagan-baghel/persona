@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -87,6 +88,76 @@ func TestConnectorConfirmAlways(t *testing.T) {
 	}
 }
 
+// write_policies are optional promises about exact write actions, kept as written; one for an action that sends or
+// touches credentials is refused (TestParseRefuses).
+func TestConnectorWritePolicies(t *testing.T) {
+	m, err := Parse(with(t, func(m map[string]any) {
+		c := m["contributes"].(map[string]any)["connectors"].([]any)[0].(map[string]any)
+		c["write_policies"] = []any{map[string]any{"action": "examplenotes_rule_upsert", "reversible": true, "resource_arg": "book", "ledger": "rulebook"}}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := m.Connectors()[0].WritePolicies
+	if len(got) != 1 || got[0].Action != "examplenotes_rule_upsert" || !got[0].Reversible || got[0].ResourceArg != "book" || got[0].Ledger != "rulebook" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestConnectorVisibleWriteMetadata(t *testing.T) {
+	m, err := Parse(with(t, func(m map[string]any) {
+		c := m["contributes"].(map[string]any)["connectors"].([]any)[0].(map[string]any)
+		c["visible_writes"] = []any{
+			map[string]any{
+				"action":              "examplenotes_comment",
+				"audience":            "human_external",
+				"format":              "markdown",
+				"visible_text_fields": []any{"body", "operations[].text"},
+			},
+		}
+		c["handle_prefixes"] = []any{"ch_", "usr_"}
+		c["autolinks"] = []any{"#"}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := m.Connectors()[0]
+	if len(conn.VisibleWrites) != 1 || conn.VisibleWrites[0].Action != "examplenotes_comment" ||
+		conn.VisibleWrites[0].Audience != "human_external" || conn.VisibleWrites[0].Format != "markdown" ||
+		len(conn.VisibleWrites[0].VisibleTextFields) != 2 {
+		t.Fatalf("VisibleWrites: %+v", conn.VisibleWrites)
+	}
+	if len(conn.HandlePrefixes) != 2 || conn.HandlePrefixes[0] != "ch_" || len(conn.Autolinks) != 1 || conn.Autolinks[0] != "#" {
+		t.Fatalf("HandlePrefixes=%v Autolinks=%v", conn.HandlePrefixes, conn.Autolinks)
+	}
+
+	// Refuse read_only in connector visible_writes and delimiter-less handle_prefixes in both Parse and schema validation.
+	for _, tc := range []struct {
+		name   string
+		mutate func(c map[string]any)
+	}{
+		{"read_only_write_action", func(c map[string]any) {
+			c["visible_writes"] = []any{map[string]any{"action": "examplenotes_comment", "audience": "read_only"}}
+		}},
+		{"delimiterless_handle_prefix", func(c map[string]any) {
+			c["handle_prefixes"] = []any{"in"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := with(t, func(m map[string]any) {
+				c := m["contributes"].(map[string]any)["connectors"].([]any)[0].(map[string]any)
+				tc.mutate(c)
+			})
+			if _, err := Parse(raw); err == nil {
+				t.Fatalf("Parse accepted invalid %s", tc.name)
+			}
+			if err := wire.ValidateJSON("Manifest", raw); err == nil {
+				t.Fatalf("schema ValidateJSON accepted invalid %s", tc.name)
+			}
+		})
+	}
+}
+
 func manifestEntryListForValidation(secret string) map[string]any {
 	return map[string]any{
 		"type": "array", "maxItems": 2,
@@ -134,6 +205,26 @@ func TestParseRefuses(t *testing.T) {
 		},
 		"confirm_always pattern": func(m map[string]any) {
 			m["contributes"] = map[string]any{"connectors": []any{map[string]any{"id": "ex", "name": "x", "capabilities": []any{"status"}, "confirm_always": []any{"ex_[send"}}}}
+		},
+		"write policy for a send": func(m map[string]any) {
+			m["contributes"] = map[string]any{"connectors": []any{map[string]any{"id": "ex", "name": "x", "capabilities": []any{"actions"},
+				"write_policies": []any{map[string]any{"action": "ex_message_send", "reversible": true}}}}}
+		},
+		"write policy for credentials": func(m map[string]any) {
+			m["contributes"] = map[string]any{"connectors": []any{map[string]any{"id": "ex", "name": "x", "capabilities": []any{"actions"},
+				"write_policies": []any{map[string]any{"action": "ex_token_update", "reversible": true}}}}}
+		},
+		"write policy pattern": func(m map[string]any) {
+			m["contributes"] = map[string]any{"connectors": []any{map[string]any{"id": "ex", "name": "x", "capabilities": []any{"actions"},
+				"write_policies": []any{map[string]any{"action": "ex_*"}}}}}
+		},
+		"write policy unknown field": func(m map[string]any) {
+			m["contributes"] = map[string]any{"connectors": []any{map[string]any{"id": "ex", "name": "x", "capabilities": []any{"actions"},
+				"write_policies": []any{map[string]any{"action": "ex_note_add", "scope": "all"}}}}}
+		},
+		"ledger without resource": func(m map[string]any) {
+			m["contributes"] = map[string]any{"connectors": []any{map[string]any{"id": "ex", "name": "x", "capabilities": []any{"actions"},
+				"write_policies": []any{map[string]any{"action": "ex_rule_upsert", "reversible": true, "ledger": "rulebook"}}}}}
 		},
 		"confirm_always empty": func(m map[string]any) {
 			m["contributes"] = map[string]any{"connectors": []any{map[string]any{"id": "ex", "name": "x", "capabilities": []any{"status"}, "confirm_always": []any{""}}}}
@@ -572,7 +663,7 @@ func TestUIAndEventsPoints(t *testing.T) {
 	if len(m.UIs()) != 2 || len(m.Topics()) != 2 {
 		t.Fatalf("%+v %v", m.UIs(), m.Topics())
 	}
-	if !strings.Contains(fmt.Sprint(Explain(m)), "收到 hub 的事件") {
+	if !strings.Contains(fmt.Sprint(Explain(m)), "收到 Persona 服务器的事件") {
 		t.Fatal("the events are explained")
 	}
 	if Digest(m) == Digest(mustParse(t)(with(t, func(m map[string]any) {
@@ -1054,7 +1145,7 @@ func TestManifestTags(t *testing.T) {
 			t.Errorf("tags %s: no error", bad)
 		}
 	}
-	packed, err := PackagedManifest([]byte(tagged))
+	packed, err := PackagedManifest([]byte(tagged), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1065,7 +1156,7 @@ func TestManifestTags(t *testing.T) {
 	if p, err := Parse(packed); err != nil || p.ID != m.ID || p.Tags != nil {
 		t.Fatalf("packaged reads back as %+v %v", p, err)
 	}
-	if same, _ := PackagedManifest([]byte(exampleManifest)); string(same) != exampleManifest {
+	if same, _ := PackagedManifest([]byte(exampleManifest), false); string(same) != exampleManifest {
 		t.Fatal("a manifest without tags is changed")
 	}
 }

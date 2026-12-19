@@ -22,13 +22,19 @@ final class ModelConfigurationTests: XCTestCase {
 
     @MainActor func testSettingsOpensModelsBeforeAdvancedProviders() {
         let app = launch()
-        let models = app.descendants(matching: .any)["settings-models"].firstMatch
+        let models = app.descendants(matching: .any)["settings-v2-category-models"].firstMatch
         XCTAssertTrue(models.waitForExistence(timeout: 10))
         for _ in 0..<4 where !models.isHittable { app.swipeUp() }
         XCTAssertFalse(app.descendants(matching: .any)["settings-model-providers"].exists)
         models.tap()
         XCTAssertTrue(app.descendants(matching: .any)["model-purpose-assistant"].waitForExistence(timeout: 10))
+        // Providers and Keys waits in the folded Advanced section at the bottom (#18799,
+        // docs/design/proposals/model-settings-ux.md "P2").
+        let advanced = app.descendants(matching: .any)["model-config-advanced"].firstMatch
+        for _ in 0..<4 where !advanced.isHittable { app.swipeUp() }
         let providers = app.descendants(matching: .any)["settings-model-providers"].firstMatch
+        XCTAssertFalse(providers.exists, "Providers and Keys is folded until Advanced opens.")
+        advanced.tap()
         for _ in 0..<4 where !providers.isHittable { app.swipeUp() }
         XCTAssertTrue(providers.exists)
         providers.tap()
@@ -50,15 +56,21 @@ final class ModelConfigurationTests: XCTestCase {
         XCTAssertFalse(app.searchFields.firstMatch.exists)
         let drafts = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "草拟回复"))
         XCTAssertFalse(drafts.firstMatch.exists)
-        let scope = app.buttons["model-config-scope"]
-        XCTAssertTrue(scope.exists)
-        scope.tap()
-        XCTAssertTrue(drafts.firstMatch.waitForExistence(timeout: 5))
+        // What each category covers is read-only, folded with Providers and Keys under Advanced (#18799).
+        let advanced = app.descendants(matching: .any)["model-config-advanced"].firstMatch
+        for _ in 0..<4 where !advanced.isHittable { app.swipeUp() }
+        let scope = app.descendants(matching: .any)["model-config-scope"].firstMatch
+        XCTAssertFalse(scope.exists)
+        advanced.tap()
+        XCTAssertTrue(scope.waitForExistence(timeout: 5))
+        for _ in 0..<4 where !drafts.firstMatch.isHittable { app.swipeUp() }
+        XCTAssertTrue(drafts.firstMatch.exists)
         XCTAssertFalse(app.buttons["草拟回复"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["model-purpose-inbox.draft"].exists)
         addShot(app, "expanded")
-        scope.tap()
-        XCTAssertFalse(drafts.firstMatch.exists)
+        for _ in 0..<4 where !advanced.isHittable { app.swipeDown() }
+        advanced.tap()
+        XCTAssertTrue(drafts.firstMatch.waitForNonExistence(timeout: 5))
         addShot(app, "collapsed")
     }
 

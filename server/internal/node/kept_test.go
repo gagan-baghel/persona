@@ -109,9 +109,10 @@ func TestAssistantConversationsOutlastOtherDirectories(t *testing.T) {
 	const mine = "dddddddd-0000-0000-0000-000000000005"
 	const legacy = "dddddddd-0000-0000-0000-000000000006"
 	const stale = "dddddddd-0000-0000-0000-000000000007"
-	write("-home-me--persona-assistant", mine, 3*time.Hour)
-	write("-data-home-me--persona-assistant", legacy, 2*24*time.Hour)
-	write("-home-me--persona-assistant", stale, 10*24*time.Hour) // still out: older than the offline window
+	own := projectName(filepath.Join(n.home, ".persona", "assistant"))
+	write(own, mine, 3*time.Hour)
+	write(projectName(filepath.Join(n.home, compat.StateDir, "assistant")), legacy, 2*24*time.Hour) // the former name (#1423)
+	write(own, stale, 10*24*time.Hour)                                                              // still out: older than the offline window
 	for i := 0; i < 85; i++ {
 		write("-tmp", fmt.Sprintf("eeeeeeee-0000-0000-0000-%012d", i), time.Duration(i+1)*time.Minute)
 	}
@@ -134,30 +135,67 @@ func TestAssistantConversationsOutlastOtherDirectories(t *testing.T) {
 	}
 }
 
-// The assistant's projects directory is told by its name: under ~/.persona or ~/.persona through any home, or this
-// node's own assistant directory however PERSONA_HOME puts it; a directory under the assistant's is not it.
+// The assistant's projects directory is told by its name, and only this node's own counts (#22961): its data
+// directory however PERSONA_HOME puts it, ~/.persona and the former state directory of its own home, each through a
+// symlinked home too (#1423). Another home's .persona/assistant is another Persona's; a directory under the
+// assistant's is not it.
 func TestIsAssistantProject(t *testing.T) {
-	n, _ := claudeHome(t)
+	real := t.TempDir()
+	home := filepath.Join(t.TempDir(), "me")
+	if err := os.Symlink(real, home); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PERSONA_HOME", "/opt/persona-state")
-	own := n.assistantProject()
-	if own != "-opt-persona-state-assistant" {
-		t.Fatalf("own assistant project %q", own)
+	n := &Node{home: home}
+	own := n.ownPersonaOf()
+	former := nonAlnum.ReplaceAllString(compat.StateDir, "-")
+	resolved, err := filepath.EvalSymlinks(real) // Claude Code names a project by its working directory with every link followed
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, r := projectName(home), projectName(resolved)
+	for base, want := range map[string]bool{
+		h + "--persona-assistant":                       true,
+		h + "--persona-assistant-m-0123456789ab":        true, // another manager's assistant directory
+		h + "--persona-health-m-0123456789ab":           true, // another manager's health space
+		h + "-" + former + "-assistant":                 true, // the former state directory (#1423)
+		h + "-" + former + "-assistant-m-a1b2c3":        true,
+		h + "-" + former + "-health":                    true,
+		h + "-" + former + "-health-m-a1b2c3":           true,
+		r + "--persona-assistant":                       true, // the same home through its link
+		r + "--persona-assistant-m-0123456789ab":        true,
+		r + "--persona-health":                          true,
+		r + "--persona-health-m-0123456789ab":           true,
+		"-opt-persona-state-assistant":                  true,
+		"-opt-persona-state-assistant-m-0123456789ab":   true,
+		"-opt-persona-state-health":                     true,
+		"-opt-persona-state-health-m-0123456789ab":      true,
+		h + "--persona-health":                          true, // the health space (docs/assistant/health.md)
+		h + "--persona-assistant-worklog-data":          false,
+		h + "--persona-assistant-m-0123456789ab-sub":    false, // subdirectory under another manager's assistant
+		h + "--persona-assistant-m-nothex":              false,
+		h + "--persona-health-notes":                    false,
+		h + "--persona-health-m-0123456789ab-notes":     false,
+		"-home-other--persona-assistant":                false, // another Persona's on this computer (#22961)
+		"-home-other--persona-assistant-m-0123456789ab": false,
+		"-tmp-dev-home--persona-assistant":              false,
+		"-home-other-" + former + "-assistant":          false,
+		"-tmp":                                          false,
+		"-src-assistant":                                false,
+	} {
+		if got := own.assistantProject(base); got != want {
+			t.Errorf("assistantProject(%q) = %v, want %v", base, got, want)
+		}
 	}
 	for base, want := range map[string]bool{
-		"-home-me--persona-assistant": true,
-		"-home-me-" + nonAlnum.ReplaceAllString(compat.StateDir, "-") + "-assistant": true, // the former state directory (#1423)
-		"-home-me-" + nonAlnum.ReplaceAllString(compat.StateDir, "-") + "-health":    true,
-		"-data-home-me--persona-assistant":                                           true,
-		"-opt-persona-state-assistant":                                               true,
-		"-home-me--persona-assistant-worklog-data":                                   false,
-		"-home-me--persona-health":                                                   true, // the health space (docs/assistant/health.md)
-		"-opt-persona-state-health":                                                  true,
-		"-home-me--persona-health-notes":                                             false,
-		"-tmp":                                                                       false,
-		"-src-assistant":                                                             false,
+		"-home-other--persona-assistant-m-0123456789ab": true,
+		"-home-other--persona-health-m-a1b2c3":          true,
+		"-home-other-" + former + "-assistant-m-a1b2c3": true,
+		"-home-other--persona-assistant-m-a1b2c3-sub":   false,
+		"-home-other--persona-assistant-m-xyz":          false,
 	} {
-		if got := isAssistantProject(base, own); got != want {
-			t.Errorf("isAssistantProject(%q) = %v, want %v", base, got, want)
+		if got := assistantShapedProject(base); got != want {
+			t.Errorf("assistantShapedProject(%q) = %v, want %v", base, got, want)
 		}
 	}
 }

@@ -8,10 +8,8 @@ Checks:
 """
 import importlib.util
 import json
-import os
 from pathlib import Path
 import sys
-import time
 import unittest
 import uuid
 
@@ -123,9 +121,8 @@ class MinutesDebatesFixtureTests(unittest.TestCase):
     def test_shared_fixture(self):
         cases = json.loads(FIXTURE.read_text(encoding="utf-8"))["cases"]
         self.assertGreaterEqual(len(cases), 12)
-        zone = os.environ.get("TZ")
-        os.environ["TZ"] = "Asia/Shanghai"
-        time.tzset()
+        zone = self.hub.MINUTES_ZONE
+        self.hub.MINUTES_ZONE = self.hub.zone_info("Asia/Shanghai")  # the fixture's clock times are the minutes' +08:00
         try:
             for c in cases:
                 with self.subTest(case=c["name"]):
@@ -137,11 +134,7 @@ class MinutesDebatesFixtureTests(unittest.TestCase):
                         got = self.hub.minutes_markdown(m, {"started_at": m["start"]}, m.get("language") or "zh-Hans", ov)
                         self.assertEqual(got, want["markdown"])
         finally:
-            if zone is None:
-                os.environ.pop("TZ", None)
-            else:
-                os.environ["TZ"] = zone
-            time.tzset()
+            self.hub.MINUTES_ZONE = zone
 
 
 if __name__ == "__main__":

@@ -18,6 +18,8 @@ type Child struct {
 	Argv, Env   []string
 	Cwd         string
 	CommandLine string
+	// Runtime names what the child is (claude, codex, ...); the host records it in its metadata.
+	Runtime string `json:",omitempty"`
 }
 type CacheControl struct {
 	Action  string

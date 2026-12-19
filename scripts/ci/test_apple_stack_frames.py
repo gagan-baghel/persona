@@ -5,8 +5,12 @@ baseline's shape. The scan of a real build runs in the apple lane (scripts/ci/ap
 """
 import json
 from pathlib import Path
+import struct
+import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import apple_stack_frames as frames
@@ -95,6 +99,90 @@ class BaselineTests(unittest.TestCase):
         for name, size in data.items():
             self.assertTrue(frames.is_view_function(name), name)
             self.assertGreater(size, frames.THRESHOLD, name)
+
+
+def _minimal_arm64_macho(text_addr, words):
+    text_bytes = b"".join(struct.pack("<I", w) for w in words)
+    cmd_size = 72 + 80
+    text_off = 32 + cmd_size
+    header = struct.pack(
+        "<IIIIIIII",
+        frames.MH_MAGIC_64,
+        frames.CPU_TYPE_ARM64,
+        0,
+        2,
+        1,
+        cmd_size,
+        0,
+        0,
+    )
+    seg = struct.pack(
+        "<II16sQQQQIIII",
+        frames.LC_SEGMENT_64,
+        cmd_size,
+        b"__TEXT".ljust(16, b"\0"),
+        text_addr,
+        len(text_bytes),
+        text_off,
+        len(text_bytes),
+        5,
+        5,
+        1,
+        0,
+    )
+    sect = struct.pack(
+        "<16s16sQQIIIIIIII",
+        b"__text".ljust(16, b"\0"),
+        b"__TEXT".ljust(16, b"\0"),
+        text_addr,
+        len(text_bytes),
+        text_off,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    )
+    return header + seg + sect + text_bytes
+
+
+class SymbolAndMachOTests(unittest.TestCase):
+    def test_same_address_alias_symbols_do_not_zero_out_frame_size(self):
+        text_addr = 0x100004000
+        # 100 KB frame at text_addr, followed by another function 4 instructions later.
+        words = [STP_FP_LR, sub_sp(0x19, True), sub_sp(0x10), BL, STP_FP_LR, sub_sp(0x20)]
+        macho = _minimal_arm64_macho(text_addr, words)
+        nm_output = "\n".join([
+            f"{text_addr:016x} T _$s7Persona10BigViewV4bodyQrvg",
+            f"{text_addr:016x} t _local_alias_at_same_addr",
+            f"{text_addr:016x} T _$s7Persona10BigViewV4body7SwiftUI4TextVvg",
+            f"{text_addr + 16:016x} T _next_symbol",
+        ]) + "\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "Persona.debug.dylib"
+            binary.write_bytes(macho)
+            completed = subprocess.CompletedProcess(["nm"], 0, stdout=nm_output, stderr="")
+            with mock.patch.object(frames.subprocess, "run", return_value=completed):
+                sizes = frames.functions(binary)
+        expected = (0x19 << 12) + 0x10
+        self.assertEqual(expected, sizes["_$s7Persona10BigViewV4bodyQrvg"])
+        self.assertEqual(expected, sizes["_$s7Persona10BigViewV4body7SwiftUI4TextVvg"])
+
+    def test_malformed_load_commands_raise_frame_error(self):
+        # Truncated load command: header declares ncmds=1, sizeofcmds=16, but payload is missing.
+        truncated = struct.pack("<IIIIIIII", frames.MH_MAGIC_64, frames.CPU_TYPE_ARM64, 0, 2, 1, 16, 0, 0)
+        with self.assertRaises(frames.FrameError):
+            frames.text_section(truncated)
+        # Zero-sized load command must fail cleanly instead of looping forever.
+        zero_cmd = struct.pack("<IIIIIIIIII", frames.MH_MAGIC_64, frames.CPU_TYPE_ARM64, 0, 2, 1, 8, 0, 0, 0, 0)
+        with self.assertRaises(frames.FrameError):
+            frames.text_section(zero_cmd)
+        # Section file range extending past EOF.
+        valid = bytearray(_minimal_arm64_macho(0x100004000, [STP_FP_LR]))
+        with self.assertRaises(frames.FrameError):
+            frames.text_section(bytes(valid[:-2]))
 
 
 if __name__ == "__main__":

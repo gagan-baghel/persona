@@ -9,6 +9,7 @@ import { join } from 'node:path'
 /** The Paseo home: PASEO_HOME, else ~/.paseo. */
 export function paseoHome(env = process.env) {
   const h = env.PASEO_HOME?.trim()
+  if (h === '~') return homedir()
   if (h) return h.startsWith('~/') ? join(homedir(), h.slice(2)) : h
   return join(homedir(), '.paseo')
 }
@@ -24,7 +25,7 @@ export function parseListen(listen) {
     const path = s.replace(/^unix:(\/\/)?/, '')
     return path.startsWith('/') ? { socketPath: path } : null
   }
-  const m = /^\[([^\]]+)\]:(\d+)$/.exec(s) ?? /^([^:\s/]+):(\d+)$/.exec(s)
+  const m = /^\[([^\s\]]+)\]:(\d+)$/.exec(s) ?? /^([^:\s/]+):(\d+)$/.exec(s)
   if (!m) return null
   const port = Number(m[2])
   if (!(port > 0 && port < 65536)) return null
@@ -42,12 +43,15 @@ export function daemonTarget(home = paseoHome()) {
   try {
     pidFile = JSON.parse(readFileSync(join(home, 'paseo.pid'), 'utf8'))
   } catch {}
-  const listen = typeof pidFile?.listen === 'string' && pidFile.listen ? pidFile.listen : undefined
+  const ok = pidFile !== null && typeof pidFile === 'object' && !Array.isArray(pidFile)
+  const listen = ok && typeof pidFile.listen === 'string' && pidFile.listen ? pidFile.listen : undefined
   const target = listen ? parseListen(listen) : undefined
   // A wildcard listen is reached on loopback.
   if (target?.host === '0.0.0.0') target.host = '127.0.0.1'
   if (target?.host === '::') target.host = '::1'
-  return { target: target ?? undefined, listen, pid: Number(pidFile?.pid) || undefined, serverId: pidFile?.serverId, running: pidFile !== undefined }
+  const pid = ok && Number.isSafeInteger(pidFile.pid) && pidFile.pid > 0 ? pidFile.pid : undefined
+  const serverId = ok && typeof pidFile.serverId === 'string' && pidFile.serverId ? pidFile.serverId : undefined
+  return { target: target ?? undefined, listen, pid, serverId, running: ok }
 }
 
 /** The daemon's local credential (43 base64url characters), or undefined. */

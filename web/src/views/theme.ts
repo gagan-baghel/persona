@@ -1,4 +1,5 @@
 import { storedValue, storeValue } from "../lib/compatibility";
+import { parseTheme, THEME_KEY } from "../lib/settings/appearance-prefs";
 import { useSyncExternalStore } from "react";
 
 export type Theme = "system" | "light" | "dark";
@@ -6,13 +7,12 @@ export type Theme = "system" | "light" | "dark";
 const listeners = new Set<() => void>();
 const media = matchMedia("(prefers-color-scheme: dark)");
 
-function current(): Theme {
-  const v = storedValue("persona.theme");
-  return v === "light" || v === "dark" ? v : "system";
+export function themePreference(): Theme {
+  return parseTheme(storedValue(THEME_KEY));
 }
 
 function apply(syncDesktop = false) {
-  const t = current();
+  const t = themePreference();
   document.documentElement.classList.toggle("dark", t === "dark" || (t === "system" && media.matches));
   // The browser's / installed app's bar (index.html's theme-color metas): the system's scheme, or the one picked here.
   document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((m) => {
@@ -27,13 +27,13 @@ media.addEventListener("change", () => apply(false));
 // show the theme it shows (they read the stored choice).
 if (typeof window !== "undefined")
   window.addEventListener("storage", (e) => {
-    if (e.key !== null && e.key !== "persona.theme") return;
+    if (e.key !== null && e.key !== THEME_KEY) return;
     apply(true);
     listeners.forEach((l) => l());
   });
 
 export function setTheme(t: Theme) {
-  storeValue("persona.theme", t);
+  storeValue(THEME_KEY, t);
   apply(true);
   listeners.forEach((l) => l());
 }
@@ -44,6 +44,6 @@ export function useTheme(): Theme {
       listeners.add(l);
       return () => listeners.delete(l);
     },
-    current,
+    themePreference,
   );
 }

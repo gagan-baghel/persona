@@ -1,0 +1,63 @@
+# The outbound text checks' mappings (internal/assistant/outboundtext): the @mention parsing and validation of an
+# outbound message (the wire text, the owner's editable text and the bindings between them), the display sanitizing of
+# remote metadata and owner notes, and the message size limits. The set uses no Service member, so it moves as a
+# library with no Host, no component and no Service field. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -tests -export-members -set outbound_mentions.go \
+#     -to internal/assistant/outboundtext -map scripts/assistant_extract/outboundtext.map rewrite
+# Then the hand edits: delete the outboundtext/host.go and outboundtext_wire.go it writes (a library has neither);
+# rename outboundtext/outbound_mentions.go to mentions.go and give it the package doc, the layer and doc comments on
+# Message and IsUnsafeBidiRune; give SanitizeOwnerDenyNote the bound as a parameter and point its root callers back at
+# the root's sanitizeOwnerDenyNote (below); name outboundtext.FindProseMentionHits in the comment on
+# scanInboxProseMentions (inbox_senders_api.go); and restore the two files #19908's lane owns with their forwarders
+# (below). Later commits of the same change, by hand: the message_send test cases that need no Service move into
+# outboundtext; the privacy screen's text rule moves (below); normalizeMentionUserID goes back to unexported, its
+# tests reading it through outboundtext/export_test.go; comments and failure messages name the new package.
+#
+# What stays in the root, and why. outbound_privacy.go keeps the privacy screen's setting and its model check: they
+# read the store, the models component, the log and the noInfoTag switch, and hand back the root's ownChange; only
+# their text rule moves (outboundtext.PrivacySignal, a later commit of the same change).
+#
+# The root forwarder the move keeps, for a file #19908's lane owns, so it compiles unchanged: parsedOutboundMessage
+# (self_check.go), in outbound_privacy.go. It goes when that file can name the package itself. supervise_drift.go now
+# calls outboundtext.SingleLine directly, so its former isUnsafeOutboundBidiRune forwarder is gone.
+
+# The bound of an owner's deny note is the root's clarify question bound (approval_clarify.go): SanitizeOwnerDenyNote
+# takes it as maxRunes, and the root keeps sanitizeOwnerDenyNote (outbound_privacy.go), which passes it. The rewrite
+# points the callers at outboundtext.SanitizeOwnerDenyNote; point them back at the root's: approval_resolve.go (and
+# drop the import the rewrite adds there), approval_one_shot.go and outbound_message_send_card_test.go.
+ident clarifyQuestionRunes maxRunes
+
+# The names the rest of the package reads the checks by.
+export maxOutboundMessageBytes MaxMessageBytes
+export maxOutboundMentions MaxMentions
+export maxOutboundMentionNameRunes MaxMentionNameRunes
+export maxOutboundChatTitleRunes MaxChatTitleRunes
+export maxOutboundReplyPreviewRunes MaxReplyPreviewRunes
+export outboundMention Mention
+export outboundMentionBinding Binding
+export parsedOutboundMessage Message
+export proseMentionCandidate ProseMentionCandidate
+export prepareOutboundMessage Prepare
+export applyEditedOutboundText ApplyEdit
+export preparedOutboundMentions PreparedMentions
+export survivingOutboundMentions SurvivingMentions
+export outboundMentionPreviewLabels PreviewLabels
+export annotateOutboundMentionHints AnnotateMentionHints
+export findProseMentionHits FindProseMentionHits
+export formatOutboundAtTag FormatAtTag
+export hasUnsafeOutboundDisplay HasUnsafeDisplay
+export sanitizeOutboundDisplay SanitizeDisplay
+export sanitizeOwnerDenyNote SanitizeOwnerDenyNote
+export isEmailLocalChar IsEmailLocalChar
+export isNumericMentionUserID IsNumericMentionUserID
+export isOutboundCJK IsCJK
+export isUnsafeOutboundBidiRune IsUnsafeBidiRune
+export mentionListContainsLabel MentionListContainsLabel
+export normalizeLarkCLIAtUserID NormalizeLarkCLIAtUserID
+export normalizeOutboundMentionUserID NormalizeMentionUserID
+export parseLarkCLIDegradedHint ParseLarkCLIDegradedHint
+export splitOutboundLines SplitLines
+export errOutboundMentionBad ErrMentionBad
+export errOutboundEditedEmpty ErrEditedEmpty
+export errOutboundEditedLimit ErrEditedLimit
+export errOutboundEditedUTF8 ErrEditedUTF8

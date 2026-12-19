@@ -56,11 +56,12 @@ it("closes a runtime with the close capability through the existing confirmation
   expect(completed).toHaveBeenCalledOnce();
 });
 
-it("dismisses the confirmation if the runtime went offline meanwhile", async () => {
+it("drops the Close button and says why if the runtime went offline meanwhile (#20731)", async () => {
   act(() => upsertSession({ ...session, status: "offline" }));
-  await confirm();
+  const dialog = document.querySelector("[role=dialog]")!;
+  expect([...dialog.querySelectorAll("button")].map((button) => button.textContent)).not.toContain("Close agent");
+  expect(dialog.textContent).toContain(t("close-agent.nothing_to_close"));
   expect(fetcher).not.toHaveBeenCalled();
-  expect(closed).toHaveBeenCalledOnce();
   expect(completed).not.toHaveBeenCalled();
 });
 

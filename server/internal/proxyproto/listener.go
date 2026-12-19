@@ -6,39 +6,27 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-// DefaultTimeout is how long a trusted upstream gets to send its header when Listener.Timeout is zero. A policy
-// value, not a measurement: proxies write the header together with, or right before, the client's first bytes.
+// DefaultTimeout bounds the first header from a trusted proxy.
 const DefaultTimeout = 5 * time.Second
 
-// ErrNoAddress: a trusted upstream relayed a connection without saying whose (v1 UNKNOWN, v2 PROXY with UNSPEC). The
-// spec lets a receiver use the connection's own address then, but that is the upstream's: for an upstream on this
-// machine, loopback, the very trust the header exists to take away from relayed connections. Refused instead.
+// ErrNoAddress refuses a relayed connection that would inherit the upstream’s address.
 var ErrNoAddress = errors.New("proxyproto: the header names no client address")
 
 // ErrLocalAddress is the refusal of a LOCAL header or loopback source when RejectLocal is set.
 var ErrLocalAddress = errors.New("proxyproto: LOCAL and loopback sources are refused on this listener")
 
-// Listener reads a PROXY protocol header first on every connection whose peer is in Trusted, and on no other.
-//
-//   - A connection from a trusted upstream must start with a valid header, or it is closed: were it served, anything
-//     that reaches the hub through the upstream without a header (a forward that bypasses the proxy, a proxy with the
-//     header switched off) would get the upstream's own address, loopback for one on this machine.
-//   - From anyone else a header is not read at all: those bytes are the connection's first, and a TLS or HTTP server
-//     rejects them as garbage. Nobody outside Trusted can name an address, and existing clients see no change.
-//
-// The header is read in the connection's first Read, Write or RemoteAddr call, in that connection's goroutine, under a
-// deadline (Timeout): Accept never waits for it, so a slow or silent upstream connection holds up no other.
+// Listener lazily requires a valid header from trusted peers and leaves other connections untouched.
 type Listener struct {
 	net.Listener
 	Trusted []netip.Prefix
 	Timeout time.Duration
 	// RejectLocal requires a client address that cannot confer loopback trust. It refuses v2 LOCAL and loopback sources.
 	RejectLocal bool
-	// Report, when set, hears once about each connection from a trusted upstream: its header, or why it was refused
-	// (err != nil; the connection is closed by then).
+	// Report receives one header or refusal per trusted connection.
 	Report func(peer netip.AddrPort, h Header, err error)
 }
 
@@ -48,33 +36,22 @@ func (l *Listener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	peer := addrPort(c.RemoteAddr())
-	if !peer.IsValid() || !l.trusts(peer.Addr()) {
+	t, ok := c.RemoteAddr().(*net.TCPAddr)
+	if !ok {
 		return c, nil
 	}
-	timeout := l.Timeout
-	if timeout <= 0 {
-		timeout = DefaultTimeout
-	}
-	return &Conn{Conn: c, peer: peer, timeout: timeout, rejectLocal: l.RejectLocal, report: l.Report}, nil
-}
-
-func (l *Listener) trusts(ip netip.Addr) bool {
-	for _, p := range l.Trusted {
-		if p.Contains(ip) {
-			return true
+	ap := t.AddrPort()
+	peer := netip.AddrPortFrom(ap.Addr().Unmap().WithZone(""), ap.Port())
+	for _, prefix := range l.Trusted {
+		if prefix.Contains(peer.Addr()) {
+			timeout := l.Timeout
+			if timeout <= 0 {
+				timeout = DefaultTimeout
+			}
+			return &Conn{Conn: c, peer: peer, timeout: timeout, rejectLocal: l.RejectLocal, report: l.Report}, nil
 		}
 	}
-	return false
-}
-
-func addrPort(a net.Addr) netip.AddrPort {
-	t, ok := a.(*net.TCPAddr)
-	if !ok {
-		return netip.AddrPort{}
-	}
-	ap := t.AddrPort()
-	return netip.AddrPortFrom(ap.Addr().Unmap().WithZone(""), ap.Port())
+	return c, nil
 }
 
 // Conn is a connection from a trusted upstream; RemoteAddr is the client its header names.
@@ -83,18 +60,61 @@ type Conn struct {
 	peer        netip.AddrPort
 	timeout     time.Duration
 	rejectLocal bool
+	relay       bool // the private slot socket reports both TCP endpoints from the edge
 	report      func(netip.AddrPort, Header, error)
 
-	once   sync.Once
-	header Header
-	remote net.Addr
-	err    error
+	once          sync.Once
+	header        Header
+	remote, local net.Addr
+	err           error
 
 	mu             sync.Mutex
-	rest           []byte    // read past the header along with it, handed out before the socket's
-	parsing        bool      // the header's own deadline is on the socket
-	headerDeadline time.Time // fixed limit while the header is being read
-	readDeadline   time.Time // the caller's, applied when the header is in
+	prefix         atomic.Pointer[bufio.Reader] // non-nil while read-ahead remains
+	headerDeadline time.Time                    // fixed limit while the header is being read
+	readDeadline   time.Time                    // the caller's, applied when the header is in
+}
+
+// NetConn returns the underlying transport without triggering a header read.
+func (c *Conn) NetConn() net.Conn { return c.Conn }
+
+// SetKeepAliveConfig forwards TCP tuning through the wrapper.
+func (c *Conn) SetKeepAliveConfig(config net.KeepAliveConfig) error {
+	if tcp, ok := c.Conn.(interface {
+		SetKeepAliveConfig(net.KeepAliveConfig) error
+	}); ok {
+		return tcp.SetKeepAliveConfig(config)
+	}
+	return nil
+}
+
+// WrapConn reads the mandatory slot header without marking a slot as a trusted TCP proxy.
+// A nonpositive timeout uses the private slot's two-second budget.
+func WrapConn(c net.Conn, timeout time.Duration) net.Conn {
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	return &relayConn{Conn{Conn: c, timeout: timeout, relay: true}}
+}
+
+// WrapRelay is the original name for WrapConn.
+func WrapRelay(c net.Conn, timeout time.Duration) net.Conn { return WrapConn(c, timeout) }
+
+type relayConn struct{ Conn }
+
+func tcpEndpoint(ap netip.AddrPort) *net.TCPAddr {
+	return net.TCPAddrFromAddrPort(netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()))
+}
+
+func (c *relayConn) LocalAddr() net.Addr {
+	c.once.Do(c.readHeader)
+	return c.local
+}
+
+func (c *relayConn) CloseWrite() error {
+	if cw, ok := c.NetConn().(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
 }
 
 // Header is the connection's PROXY header, once read (Read, Write or RemoteAddr), and why it was refused.
@@ -104,44 +124,38 @@ func (c *Conn) Header() (Header, error) {
 }
 
 func (c *Conn) readHeader() {
-	limit := time.Now().Add(c.timeout)
-	c.mu.Lock()
-	c.parsing = true
-	c.headerDeadline = limit
-	if !c.readDeadline.IsZero() && c.readDeadline.Before(limit) {
-		limit = c.readDeadline
-	}
-	_ = c.Conn.SetReadDeadline(limit)
-	c.mu.Unlock()
+	c.limitHeader(time.Now().Add(c.timeout))
 
-	br := bufio.NewReaderSize(c.Conn, 512)
+	br := headerReaders.Get().(*bufio.Reader)
+	br.Reset(c.Conn)
 	h, err := Read(br)
-	if err == nil && !h.Local && !h.Source.IsValid() {
+	if err == nil && !h.Source.IsValid() && (!h.Local || c.relay) {
 		err = ErrNoAddress
 	}
 	if err == nil && c.rejectLocal && (h.Local || h.Source.Addr().Unmap().IsLoopback()) {
 		err = ErrLocalAddress
 	}
 
-	c.mu.Lock()
-	c.parsing = false
-	_ = c.Conn.SetReadDeadline(c.readDeadline)
-	if err == nil && br.Buffered() > 0 {
-		c.rest, _ = br.Peek(br.Buffered())
+	c.limitHeader(time.Time{})
+	if err == nil && br.Buffered() != 0 {
+		c.prefix.Store(br)
+	} else {
+		putReader(br)
 	}
-	c.mu.Unlock()
-
-	c.remote = c.Conn.RemoteAddr()
+	if err == nil {
+		c.header = h
+	}
+	if c.relay {
+		c.remote, c.local = tcpEndpoint(c.header.Source), tcpEndpoint(c.header.Destination)
+	} else if err == nil && !h.Local && (!h.Source.Addr().Unmap().IsLoopback() || c.peer.Addr().IsLoopback()) {
+		// Only an on-host proxy can identify a client on this host’s loopback.
+		c.remote = net.TCPAddrFromAddrPort(h.Source)
+	} else {
+		c.remote = c.Conn.RemoteAddr()
+	}
 	if err != nil {
 		c.err = err
 		_ = c.Conn.Close()
-	} else {
-		c.header = h
-		if src := h.Source; !h.Local && (!src.Addr().Unmap().IsLoopback() || c.peer.Addr().IsLoopback()) {
-			// A loopback client is the upstream's own: this machine's only when the upstream is on it. From an
-			// upstream elsewhere it stays that upstream's address rather than gaining this machine's loopback trust.
-			c.remote = net.TCPAddrFromAddrPort(src)
-		}
 	}
 	if c.report != nil {
 		c.report(c.peer, h, err)
@@ -154,20 +168,21 @@ func (c *Conn) RemoteAddr() net.Addr {
 	return c.remote
 }
 
-// LocalAddr stays the socket's own, not the header's destination: that address is on the upstream's side (the
-// proxy's listener, possibly on another machine), while LocalAddr answers which of this machine's addresses the
-// connection arrived on (the hub uses it to tell a VPN interface: ingress.go). Keeping it can only make a relayed
-// connection count as less local, never more.
-func (c *Conn) LocalAddr() net.Addr { return c.Conn.LocalAddr() }
-
 func (c *Conn) Read(p []byte) (int, error) {
-	if _, err := c.Header(); err != nil {
-		return 0, err
+	c.once.Do(c.readHeader)
+	if c.err != nil {
+		return 0, c.err
+	}
+	if c.prefix.Load() == nil {
+		return c.Conn.Read(p)
 	}
 	c.mu.Lock()
-	if len(c.rest) > 0 {
-		n := copy(p, c.rest)
-		c.rest = c.rest[n:]
+	if br := c.prefix.Load(); br != nil {
+		n, _ := br.Read(p[:min(len(p), br.Buffered())])
+		if br.Buffered() == 0 {
+			c.prefix.Store(nil)
+			putReader(br)
+		}
 		c.mu.Unlock()
 		return n, nil
 	}
@@ -175,10 +190,18 @@ func (c *Conn) Read(p []byte) (int, error) {
 	return c.Conn.Read(p)
 }
 
+var headerReaders = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 512) }}
+
+func putReader(br *bufio.Reader) {
+	br.Reset(nil)
+	headerReaders.Put(br)
+}
+
 // Write waits for the header too: nothing goes out before it is known whom to.
 func (c *Conn) Write(p []byte) (int, error) {
-	if _, err := c.Header(); err != nil {
-		return 0, err
+	c.once.Do(c.readHeader)
+	if c.err != nil {
+		return 0, c.err
 	}
 	return c.Conn.Write(p)
 }
@@ -190,13 +213,25 @@ func (c *Conn) SetDeadline(t time.Time) error {
 	return c.Conn.SetWriteDeadline(t)
 }
 
-// SetReadDeadline applies to pending reads, including the header read, without extending the header's own limit.
-// A timed-out header still refuses and closes the connection; extending the deadline afterwards cannot retry it.
+// SetReadDeadline also bounds an in-progress header without extending its original limit.
 func (c *Conn) SetReadDeadline(t time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.readDeadline = t
-	if c.parsing && (t.IsZero() || c.headerDeadline.Before(t)) {
+	return c.applyReadDeadline()
+}
+
+func (c *Conn) limitHeader(limit time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.headerDeadline = limit
+	_ = c.applyReadDeadline()
+}
+
+// The earlier deadline owns a pending header read. Caller holds mu.
+func (c *Conn) applyReadDeadline() error {
+	t := c.readDeadline
+	if !c.headerDeadline.IsZero() && (t.IsZero() || c.headerDeadline.Before(t)) {
 		t = c.headerDeadline
 	}
 	return c.Conn.SetReadDeadline(t)

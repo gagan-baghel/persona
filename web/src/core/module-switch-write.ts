@@ -1,4 +1,4 @@
-// Writing this browser's module switch (Settings › General › Optional features, core/module-features.ts): loaded with
+// Writing this browser's module switch from an integration detail: loaded with
 // Settings rather than on the first screen, which only reads and subscribes to the switch (core/module-switch.ts).
 import { forgetModuleSwitches, MODULE_SWITCH_KEY, moduleSwitchedOff, readModuleSwitches } from "./module-switch";
 

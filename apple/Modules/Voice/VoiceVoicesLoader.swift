@@ -25,6 +25,8 @@ import Observation
     private(set) var state: State = .idle
 
     @ObservationIgnored let extensionID: String
+    /// The manager the extension runs on, which `/voices` names; nil for the default's (`VoiceConversation.manager`).
+    @ObservationIgnored let manager: String?
     /// The model the list is for (nil: the extension's default).
     @ObservationIgnored private(set) var model: String?
     @ObservationIgnored private let api: () -> APIClient?
@@ -36,8 +38,9 @@ import Observation
     /// Bumped by every ask and by `stop`: an answer that comes back after it is dropped.
     @ObservationIgnored private var generation = 0
 
-    init(extensionID: String, api: @escaping () -> APIClient?, clock: any VoiceClock = SystemVoiceClock()) {
+    init(extensionID: String, manager: String? = nil, api: @escaping () -> APIClient?, clock: any VoiceClock = SystemVoiceClock()) {
         self.extensionID = extensionID
+        self.manager = manager
         self.api = api
         self.clock = clock
     }
@@ -92,7 +95,7 @@ import Observation
         askedAt = clock.now
         // A stale list stays on screen while it is asked for again.
         if voices == nil, state != .loading { state = .loading }
-        let api = api()
+        let api = api()?.voiceManager(manager)
         let extensionID = extensionID
         let model = model
         task = Task { [weak self] in

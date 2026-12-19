@@ -1,0 +1,212 @@
+{
+  "string": [
+    {
+      "name": "settings_v2_group_preferences",
+      "value": "環境設定"
+    },
+    {
+      "name": "settings_v2_group_intelligence",
+      "value": "インテリジェンス"
+    },
+    {
+      "name": "settings_v2_group_capabilities",
+      "value": "機能"
+    },
+    {
+      "name": "settings_v2_group_system",
+      "value": "システム"
+    },
+    {
+      "name": "settings_v2_cat_general",
+      "value": "一般"
+    },
+    {
+      "name": "settings_v2_cat_appearance",
+      "value": "外観"
+    },
+    {
+      "name": "settings_v2_cat_notifications",
+      "value": "通知"
+    },
+    {
+      "name": "settings_v2_cat_assistant",
+      "value": "アシスタント"
+    },
+    {
+      "name": "settings_v2_cat_memory",
+      "value": "メモリ"
+    },
+    {
+      "name": "settings_v2_cat_knowledge",
+      "value": "ナレッジ"
+    },
+    {
+      "name": "settings_v2_cat_automation",
+      "value": "自動化"
+    },
+    {
+      "name": "settings_v2_cat_safety",
+      "value": "安全"
+    },
+    {
+      "name": "settings_v2_cat_models",
+      "value": "モデル"
+    },
+    {
+      "name": "settings_v2_cat_agents",
+      "value": "エージェント"
+    },
+    {
+      "name": "settings_v2_cat_integrations",
+      "value": "連携と拡張機能"
+    },
+    {
+      "name": "settings_v2_cat_modules",
+      "value": "モジュール"
+    },
+    {
+      "name": "settings_v2_cat_devices",
+      "value": "デバイス"
+    },
+    {
+      "name": "settings_v2_cat_hub",
+      "value": "Hub"
+    },
+    {
+      "name": "settings_v2_cat_labs",
+      "value": "ラボ"
+    },
+    {
+      "name": "settings_v2_hint_general",
+      "value": "言語、翻訳、スタートページ、ストレージ"
+    },
+    {
+      "name": "settings_v2_hint_appearance",
+      "value": "テーマ、スタイル、配色、一覧レイアウト"
+    },
+    {
+      "name": "settings_v2_hint_notifications",
+      "value": "通知、緊急コール、プッシュ通知"
+    },
+    {
+      "name": "settings_v2_hint_assistant",
+      "value": "プロフィール、アバター、複数アシスタント、XiaoYi"
+    },
+    {
+      "name": "settings_v2_hint_memory",
+      "value": "長期メモリ、保存済みプロンプト、週間レビュー"
+    },
+    {
+      "name": "settings_v2_hint_knowledge",
+      "value": "ナレッジ整理、取得範囲、保持期間"
+    },
+    {
+      "name": "settings_v2_hint_automation",
+      "value": "定期タスク、トリアージ、フォローアップ、監視"
+    },
+    {
+      "name": "settings_v2_hint_safety",
+      "value": "既定の権限、承認確認、代理送信記録、プライバシー"
+    },
+    {
+      "name": "settings_v2_hint_models",
+      "value": "モデル、プロバイダ、ランチャー"
+    },
+    {
+      "name": "settings_v2_hint_agents",
+      "value": "エージェント設定、非表示フォルダ、CLI エンジン"
+    },
+    {
+      "name": "settings_v2_hint_integrations",
+      "value": "チャネル、コネクタ、受信箱ソース、拡張機能"
+    },
+    {
+      "name": "settings_v2_hint_modules",
+      "value": "会議、ライブ画面、ヘルスレポート、アラーム"
+    },
+    {
+      "name": "settings_v2_hint_devices",
+      "value": "コンピュータ、ログイン済み端末、ペアリング、診断"
+    },
+    {
+      "name": "settings_v2_hint_hub",
+      "value": "Hub 接続状態、アップデート、SSH トンネル"
+    },
+    {
+      "name": "settings_v2_hint_labs",
+      "value": "いつでも元に戻せる実験的機能"
+    },
+    {
+      "name": "settings_v2_search_placeholder",
+      "value": "設定を検索"
+    },
+    {
+      "name": "settings_v2_search_a11y",
+      "value": "設定を検索"
+    },
+    {
+      "name": "settings_v2_clear_search",
+      "value": "検索をクリア"
+    },
+    {
+      "name": "settings_v2_modified_only",
+      "value": "変更済みのみ"
+    },
+    {
+      "name": "settings_v2_show_all",
+      "value": "すべて表示"
+    },
+    {
+      "name": "settings_v2_no_modified",
+      "value": "変更された設定はありません"
+    },
+    {
+      "name": "settings_v2_modified_badge",
+      "value": "変更済み"
+    },
+    {
+      "name": "settings_v2_categories_section",
+      "value": "カテゴリ"
+    },
+    {
+      "name": "settings_v2_settings_section",
+      "value": "設定"
+    },
+    {
+      "name": "settings_v2_no_results",
+      "value": "一致する設定が見つかりません"
+    },
+    {
+      "name": "settings_v2_connected",
+      "value": "接続済み"
+    },
+    {
+      "name": "settings_v2_applies_to_assistant",
+      "value": "このアシスタントに適用されます。"
+    },
+    {
+      "name": "settings_v2_applies_to_named_assistant",
+      "value": "{name} に適用されます。別のアシスタントを設定するには上で切り替えてください。"
+    },
+    {
+      "name": "settings_v2_scope_offline",
+      "value": "オフライン — アシスタント設定は再接続後に適用されます。"
+    },
+    {
+      "name": "settings_v2_scope_configuring",
+      "value": "アシスタント設定スコープ"
+    },
+    {
+      "name": "settings_v2_entry_count",
+      "value": "{count} 項目"
+    },
+    {
+      "name": "settings_v2_unpaired_hint",
+      "value": "Hub をペアリングするとアシスタント、モデル、コンピュータを同期できます。下の端末設定は今すぐ利用できます。"
+    },
+    {
+      "name": "settings_v2_demo_hint",
+      "value": "ローカルデモモードを体験中です。端末設定はそのまま利用でき、実際の Hub に接続するとアシスタントやコンピュータを管理できます。"
+    }
+  ]
+}

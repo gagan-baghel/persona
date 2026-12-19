@@ -6,8 +6,15 @@ package node
 // background command in a shell of its own under the session's claude, sourcing its shell snapshot
 // (shell-snapshots/snapshot-…); the processes under those shells say what the commands do.
 //
-// One ps of the whole process table, at most every bgWaitEvery and only while an agent with background commands has
-// ended its turn; CPU is what the processes used between two of them.
+// One ps of the whole process table, at most every bgWaitEvery and only while an agent has background commands or
+// Monitors; CPU is what the processes used between two of them.
+//
+// Gone background commands (#24262). The transcript has a background command running until its <task-notification>,
+// TaskStop or KillShell; one killed from outside (the machine or claude restarted, its shell died) never gets one. Each
+// command is judged on its own, so a dead one among live ones is not kept: one started before the session's claude
+// process was (Claude Code keeps its background work in the process that started it), and, after a turn, one whose own
+// shell has been missing from under the claude (bgshellfd.go tells which task a shell runs). Those leave
+// Session.Background for its ended ones, status ended.
 
 import (
 	"bytes"
@@ -45,10 +52,16 @@ const (
 	// waits on the network: no CPU and no output for this long and they are reported stalled, not waiting. A waiter
 	// (sleep, watch, tail -f, gh … --watch) the agent started is never stalled.
 	bgZombieStallAfter = 3 * time.Minute
-	// bgMissingShellAfter: background commands the transcript still has running, while the session's claude runs and no
-	// shell of theirs was under it at any look for this long and none wrote output (a shell that ended with no
-	// notification, #16418): stalled. Only background commands: a Monitor or a subagent is not judged by its shell.
+	// bgMissingShellAfter: a background command the transcript still has running, while the session's claude runs and
+	// its own shell was under it at no look after the turn for this long and it wrote no output (a shell that ended with no
+	// notification, #16418, #24262): gone. Only background commands: a Monitor or a subagent is not judged by its shell.
 	bgMissingShellAfter = 2 * time.Minute
+	// bgStartSlack: a background command or Monitor whose transcript start is this much older than the session's claude
+	// process was started by an earlier claude, which took it along when it ended (#24262). The margin covers ps's whole
+	// seconds and a small step of the clock.
+	bgStartSlack = time.Minute
+	// bgEndedKept: the gone commands added to the ended ones keep them as many as the transcript does (Claude Code's 8).
+	bgEndedKept = 8
 )
 
 type bgVerdict int
@@ -74,23 +87,46 @@ type bgWatch struct {
 	now, prev map[int]psRow
 	window    time.Duration        // between prev and now
 	claudes   map[string]int       // session id → its claude's pid
+	shared    map[string]bool      // session id → more than one live claude has it open: none of its commands is judged gone
 	busyAt    map[string]time.Time // session id → the latest look its background commands used CPU at, or first seen
-	missingAt map[string]time.Time // session id → the first of the looks in a row that found none of its shells
-	ps        func() map[int]psRow // a variable for tests
+	// lostAt: session id → background command → the first of the looks in a row after a turn that found no shell of it.
+	lostAt map[string]map[proto.BackgroundTaskID]time.Time
+	// goneAt: session id → background command judged gone by its missing shell → its last sign of life. It holds across a
+	// turn: a notification that did not come while the agent was idle does not come later.
+	goneAt  map[string]map[proto.BackgroundTaskID]time.Time
+	stdout  map[int]shellOut                // a task shell's pid → what its stdout is (bgshellfd.go), read once per shell
+	ps      func() map[int]psRow            // a variable for tests
+	fd1     func(pids []int) map[int]string // a variable for tests (shellStdout)
+	agyIdle map[int]agyIdleObservation      // ACP worker PID → the last observation of its command processes
 }
 
-// setBackgroundWait says whether s, whose turn has ended, only waits on its background commands, and since when its
-// background work looks stalled (BackgroundWaiting, BackgroundStalledSince).
-func (n *Node) setBackgroundWait(s *proto.Session) {
+// shellOut is what a task shell's stdout was found to be: the base name of the task output file it is ("" for none),
+// and when the shell started, so a pid used again is read again.
+type shellOut struct {
+	started time.Time
+	name    string
+}
+
+// setBackgroundWait takes the background commands and Monitors that are gone off s (to its ended ones, #24262), and
+// says whether s, whose turn has ended, only waits on the rest, and since when its background work looks stalled
+// (BackgroundWaiting, BackgroundStalledSince).
+func (n *Node) setBackgroundWait(s *proto.Session) { n.bgWait.settle(s, n.liveClaudes) }
+
+// settle is setBackgroundWait, with the live claudes from claudes (for a new look).
+func (w *bgWatch) settle(s *proto.Session, claudes func() []claudeProc) {
 	s.BackgroundWaiting, s.BackgroundStalledSince = false, 0
-	if s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked {
-		n.bgWait.shellSeen(s.SessionID) // a missing shell is counted from looks after a turn, not across one
-		return
+	turnOver := s.Status != proto.StatusWorking && s.Status != proto.StatusBlocked
+	if !turnOver {
+		w.shellSeen(s.SessionID) // a missing shell is counted from looks after a turn, not across one
 	}
 	if !waitableTasks(s.Background) {
 		return
 	}
-	waiting, since := n.bgWait.judge(s.SessionID, s.Background, n.liveClaudes)
+	endGone(s, w.goneTasks(s.SessionID, s.Background, turnOver, claudes))
+	if !turnOver || !waitableTasks(s.Background) {
+		return
+	}
+	waiting, since := w.judge(s.SessionID, s.Background, claudes)
 	s.BackgroundWaiting = waiting
 	s.BackgroundStalledSince = proto.UnixTime32Of(since)
 }
@@ -98,8 +134,8 @@ func (n *Node) setBackgroundWait(s *proto.Session) {
 // judge looks at a session's background commands (claudes: the live claudes, for a new look): whether they only wait,
 // and, when they look stalled, the time of the last sign of life (zero when they do not). Stalled: a known worker that
 // used no CPU at any look and wrote no output for bgStallAfter; a process nothing here knows, or a command moved from
-// the foreground with no waiter under it, for bgZombieStallAfter; background commands alone whose shells were missing
-// from under the live claude for bgMissingShellAfter. A stalled session is never waiting.
+// the foreground with no waiter under it, for bgZombieStallAfter. A stalled session is never waiting. With no shell
+// under the claude there is no verdict: goneTasks judges each command whose shell is missing.
 func (w *bgWatch) judge(session string, tasks []proto.BackgroundTask, claudes func() []claudeProc) (waiting bool, stalledSince time.Time) {
 	now, prev, window, pid := w.look(session, claudes)
 	if pid == 0 || prev == nil || len(now) == 0 {
@@ -108,9 +144,8 @@ func (w *bgWatch) judge(session string, tasks []proto.BackgroundTask, claudes fu
 	tree := scanBgTree(pid, now, prev, window)
 	idle := w.idleFor(session, tree.cpu > 0)
 	if !tree.found {
-		return false, w.missingSince(session, tasks, window > 0)
+		return false, time.Time{}
 	}
-	w.shellSeen(session)
 	var after time.Duration
 	switch {
 	case tree.worker:
@@ -134,45 +169,214 @@ func (w *bgWatch) quietSince(from time.Time, tasks []proto.BackgroundTask) time.
 	return from
 }
 
-// missingSince is for a look that found no shell of the session's background commands under its claude: the time
-// since which none was there and none wrote output, once that lasted bgMissingShellAfter, and zero before then, or
-// when a Monitor, a subagent or a workflow is among them (only a background command's shell is looked for). counted:
-// the look compares with one before it.
-func (w *bgWatch) missingSince(session string, tasks []proto.BackgroundTask, counted bool) time.Time {
-	if !counted || !shellsOnly(tasks) {
-		w.shellSeen(session)
-		return time.Time{}
+// goneTasks is the session's background commands and Monitors no claude can report on any more, each with the time of
+// its last sign of life (#24262):
+//   - one started before the session's claude process was, by bgStartSlack: Claude Code keeps background work in the
+//     process that started it, and a new one (claude --resume, a restart) never takes it over;
+//   - after a turn, a background command whose own shell was under the claude at no look for bgMissingShellAfter, and
+//     that wrote no output meanwhile. A shell is told by the task output file its stdout is; while one task shell under
+//     the claude cannot be told so (an older Claude Code that pipes it, no way to read it here), none is judged this way.
+//     Once gone it stays so, across a turn too, until it writes output again or its shell is seen.
+//
+// None when no live claude has the session open, or more than one does: nothing then says which process ran what.
+func (w *bgWatch) goneTasks(session string, tasks []proto.BackgroundTask, turnOver bool, claudes func() []claudeProc) map[proto.BackgroundTaskID]time.Time {
+	now, _, _, pid := w.look(session, claudes)
+	w.mu.Lock()
+	at, shared := w.at, w.shared[session]
+	w.mu.Unlock()
+	claude, ok := now[pid]
+	if pid == 0 || !ok || shared {
+		return nil
+	}
+	gone := map[proto.BackgroundTaskID]time.Time{}
+	started := at.Add(-claude.age)
+	for _, t := range tasks {
+		if t.ID == "" || t.Kind != proto.BackgroundTaskKindShell && t.Kind != proto.BackgroundTaskKindMonitor {
+			continue
+		}
+		if !t.StartedAt.IsZero() && t.StartedAt.Before(started.Add(-bgStartSlack)) {
+			gone[t.ID] = earlier(started, w.quietSince(t.StartedAt, []proto.BackgroundTask{t}))
+		}
+	}
+	var names map[string]bool
+	known := false
+	if turnOver {
+		names, known = w.shellNames(pid, now, at)
 	}
 	w.mu.Lock()
-	if w.missingAt == nil {
-		w.missingAt = map[string]time.Time{}
+	lost, judged := w.lostAt[session], w.goneAt[session]
+	nextLost, nextGone := map[proto.BackgroundTaskID]time.Time{}, map[proto.BackgroundTaskID]time.Time{}
+	var missing []proto.BackgroundTask
+	for _, t := range tasks {
+		if t.ID == "" || t.Kind != proto.BackgroundTaskKindShell {
+			continue
+		}
+		if _, ok := gone[t.ID]; ok {
+			continue
+		}
+		if known && (names[string(t.ID)+".output"] || t.OutputFile != "" && names[filepath.Base(t.OutputFile)]) {
+			continue // its shell runs
+		}
+		if last, ok := judged[t.ID]; ok {
+			nextGone[t.ID] = last
+			continue
+		}
+		if !known {
+			continue
+		}
+		first, seen := lost[t.ID]
+		if !seen || first.After(at) {
+			first = at
+		}
+		nextLost[t.ID] = first
+		if at.Sub(first) >= bgMissingShellAfter {
+			missing = append(missing, t)
+		}
 	}
-	first, seen := w.missingAt[session]
-	if !seen || first.After(w.at) {
-		first = w.at
-		w.missingAt[session] = first
-	}
-	at := w.at
+	w.lostAt = putTaskTimes(w.lostAt, session, nextLost)
 	w.mu.Unlock()
-	if at.Sub(first) < bgMissingShellAfter {
-		return time.Time{}
+	for id, last := range nextGone {
+		if out := lastOutput(taskOf(tasks, id)); out.After(last) {
+			delete(nextGone, id) // it wrote output since: not gone after all
+			continue
+		}
+		gone[id] = last
 	}
-	if last := w.quietSince(first, tasks); at.Sub(last) >= bgMissingShellAfter {
-		return last
+	for _, t := range missing {
+		if last := w.quietSince(nextLost[t.ID], []proto.BackgroundTask{t}); at.Sub(last) >= bgMissingShellAfter {
+			nextGone[t.ID], gone[t.ID] = last, last
+		}
 	}
-	return time.Time{}
+	w.mu.Lock()
+	w.goneAt = putTaskTimes(w.goneAt, session, nextGone)
+	w.mu.Unlock()
+	return gone
 }
 
-// shellSeen ends the session's run of looks that found none of its shells.
+// shellNames is the base name of the task output file each task shell under the claude writes its stdout to, and
+// whether every one of them was told so (true when there is none: then no background command has a shell).
+func (w *bgWatch) shellNames(claude int, now map[int]psRow, at time.Time) (map[string]bool, bool) {
+	var shells, unread []int
+	for pid, r := range now {
+		if r.ppid == claude && taskShell(r.args) {
+			shells = append(shells, pid)
+		}
+	}
+	w.mu.Lock()
+	for _, pid := range shells {
+		if o, ok := w.stdout[pid]; !ok || !sameStart(o.started, at.Add(-now[pid].age)) {
+			unread = append(unread, pid)
+		}
+	}
+	read := w.fd1
+	w.mu.Unlock()
+	if len(unread) > 0 {
+		if read == nil {
+			read = shellStdout
+		}
+		got := read(unread) // lsof on macOS: outside the lock
+		w.mu.Lock()
+		if w.stdout == nil {
+			w.stdout = map[int]shellOut{}
+		}
+		for _, pid := range unread {
+			if path, ok := got[pid]; ok {
+				w.stdout[pid] = shellOut{started: at.Add(-now[pid].age), name: taskOutputName(path)}
+			}
+		}
+		w.mu.Unlock()
+	}
+	names := map[string]bool{}
+	known := true
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, pid := range shells {
+		o, ok := w.stdout[pid]
+		if !ok || o.name == "" {
+			known = false
+			continue
+		}
+		names[o.name] = true
+	}
+	return names, known
+}
+
+// sameStart: two start times of a process, each a look's time less its whole-second age, are one start.
+func sameStart(a, b time.Time) bool {
+	d := a.Sub(b)
+	return d < 2*time.Second && d > -2*time.Second
+}
+
+// putTaskTimes sets the session's times in m, dropping its entry when there are none.
+func putTaskTimes(m map[string]map[proto.BackgroundTaskID]time.Time, session string, times map[proto.BackgroundTaskID]time.Time) map[string]map[proto.BackgroundTaskID]time.Time {
+	if len(times) == 0 {
+		delete(m, session)
+		return m
+	}
+	if m == nil {
+		m = map[string]map[proto.BackgroundTaskID]time.Time{}
+	}
+	m[session] = times
+	return m
+}
+
+// taskOf is the task with that id, as a list of it alone (none when there is none).
+func taskOf(tasks []proto.BackgroundTask, id proto.BackgroundTaskID) []proto.BackgroundTask {
+	for i, t := range tasks {
+		if t.ID == id {
+			return tasks[i : i+1]
+		}
+	}
+	return nil
+}
+
+func earlier(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+// shellSeen ends the session's runs of looks that found a command's shell missing (not the commands judged gone).
 func (w *bgWatch) shellSeen(session string) {
 	w.mu.Lock()
-	delete(w.missingAt, session)
+	delete(w.lostAt, session)
 	w.mu.Unlock()
 }
 
-// shellsOnly: every background task is a background command (no Monitor, subagent or workflow), and there is one.
-func shellsOnly(tasks []proto.BackgroundTask) bool {
-	return len(tasks) > 0 && !slices.ContainsFunc(tasks, func(t proto.BackgroundTask) bool { return t.Kind != proto.BackgroundTaskKindShell })
+// endGone moves the background tasks in gone from s's running ones to its ended ones, status ended at their last sign
+// of life, so the bar above the composer leads with work that still runs and times only that (#24262). One whose last
+// sign of life is older than the ended ones are kept for just leaves.
+func endGone(s *proto.Session, gone map[proto.BackgroundTaskID]time.Time) {
+	if len(gone) == 0 {
+		return
+	}
+	ended := slices.Clone(s.BackgroundEnded())
+	var kept []proto.BackgroundTask
+	for _, t := range s.Background {
+		at, ok := gone[t.ID]
+		if !ok {
+			kept = append(kept, t)
+			continue
+		}
+		if time.Since(at) < workflowKeep {
+			t.Status, t.EndedAt = proto.BackgroundTaskStatusEnded, &at
+			ended = append(ended, t)
+		}
+	}
+	s.Background = kept
+	slices.SortStableFunc(ended, func(a, b proto.BackgroundTask) int { return endedAt(a).Compare(endedAt(b)) })
+	if n := len(ended) - bgEndedKept; n > 0 {
+		ended = ended[n:]
+	}
+	s.SetBackgroundEnded(ended)
+}
+
+func endedAt(t proto.BackgroundTask) time.Time {
+	if t.EndedAt == nil {
+		return time.Time{}
+	}
+	return *t.EndedAt
 }
 
 // allMovedFromForeground: the running background commands are all ones Claude Code's timeout moved there (#16418).
@@ -219,7 +423,12 @@ func waitableTasks(tasks []proto.BackgroundTask) bool {
 func (w *bgWatch) look(session string, claudes func() []claudeProc) (now, prev map[int]psRow, window time.Duration, pid int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if t := time.Now(); w.now == nil || t.Sub(w.at) >= bgWaitEvery {
+	w.refreshLocked(time.Now(), claudes)
+	return w.now, w.prev, w.window, w.claudes[session]
+}
+
+func (w *bgWatch) refreshLocked(t time.Time, claudes func() []claudeProc) {
+	if w.now == nil || t.Sub(w.at) >= bgWaitEvery {
 		take := w.ps
 		if take == nil {
 			take = psTable
@@ -229,24 +438,42 @@ func (w *bgWatch) look(session string, claudes func() []claudeProc) (now, prev m
 			w.prev = nil
 		}
 		w.now, w.at = take(), t
-		w.claudes = map[string]int{}
+		w.claudes, w.shared = map[string]int{}, map[string]bool{}
 		for _, c := range claudes() {
-			if c.SessionID != "" {
-				w.claudes[c.SessionID] = c.pid
+			if c.SessionID == "" {
+				continue
 			}
+			if p, ok := w.claudes[c.SessionID]; ok && p != c.pid {
+				w.shared[c.SessionID] = true
+			}
+			w.claudes[c.SessionID] = c.pid
 		}
 		for id := range w.busyAt { // a claude that is gone takes its history with it
 			if _, ok := w.claudes[id]; !ok {
 				delete(w.busyAt, id)
 			}
 		}
-		for id := range w.missingAt {
+		for id := range w.lostAt {
 			if _, ok := w.claudes[id]; !ok {
-				delete(w.missingAt, id)
+				delete(w.lostAt, id)
+			}
+		}
+		for id := range w.goneAt {
+			if _, ok := w.claudes[id]; !ok {
+				delete(w.goneAt, id)
+			}
+		}
+		for pid := range w.stdout { // a shell that ended
+			if _, ok := w.now[pid]; !ok {
+				delete(w.stdout, pid)
+			}
+		}
+		for pid, seen := range w.agyIdle {
+			if _, live := w.now[pid]; !live || t.Sub(seen.at) > 3*bgWaitEvery {
+				delete(w.agyIdle, pid)
 			}
 		}
 	}
-	return w.now, w.prev, w.window, w.claudes[session]
 }
 
 // psTable is every process (ps -axo …); nil where there is no ps (Windows) or it fails.

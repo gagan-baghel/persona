@@ -19,10 +19,11 @@ import (
 // simulator keeps its own and is marked once it registers as one, so it never stands in for the real phone.
 
 const (
-	clientAppsSetting = "hub.client_apps"
-	clientAppsMax     = 32                   // the newest kept
-	clientAppsMaxAge  = 180 * 24 * time.Hour // a device not seen for that long is dropped
-	clientAppsResave  = time.Hour            // an unchanged report refreshes seen_at in the setting at most this often
+	clientAppsSetting     = "hub.client_apps"
+	clientAppsMax         = 32                   // the newest kept
+	clientAppsMaxAge      = 180 * 24 * time.Hour // a device not seen for that long is dropped
+	clientAppsLongOffline = 30 * 24 * time.Hour
+	clientAppsResave      = time.Hour // an unchanged report refreshes seen_at in the setting at most this often
 )
 
 // clientAppPlatforms are the apps whose version is their own; the web is left out (the hub serves it).
@@ -154,7 +155,8 @@ func (h *Hub) changeClientAppLocked(update clientAppUpdate) bool {
 	a.byCred[update.cred] = next
 	stale := next.SeenAt.Sub(a.saved[update.cred]) >= clientAppsResave
 	same := had && prev.Platform == next.Platform && prev.Version == next.Version && prev.Build == next.Build &&
-		prev.OS == next.OS && prev.Simulator == next.Simulator
+		prev.OS == next.OS && prev.Simulator == next.Simulator && prev.ClientProtocol == next.ClientProtocol &&
+		prev.MinHubProtocol == next.MinHubProtocol
 	if same && !stale {
 		return false
 	}
@@ -193,14 +195,22 @@ func (h *Hub) loadClientAppsLocked(ctx context.Context) bool {
 	return true
 }
 
-// clientAppList is every kept app, newest first (devices.list "apps").
-func (h *Hub) clientAppList(ctx context.Context) []assistantwire.ClientApp {
+func (h *Hub) clientAppSnapshot(ctx context.Context, now time.Time) (map[string]assistantwire.ClientApp, bool) {
 	a := &h.apps
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	h.loadClientAppsLocked(ctx)
-	list := make([]assistantwire.ClientApp, 0, len(a.byCred))
-	for _, app := range a.byCred {
+	if !h.loadClientAppsLocked(ctx) {
+		return nil, false
+	}
+	pruneClientApps(a.byCred, now)
+	return maps.Clone(a.byCred), true
+}
+
+// clientAppList is every kept app, newest first (devices.list "apps").
+func (h *Hub) clientAppList(ctx context.Context) []assistantwire.ClientApp {
+	apps, _ := h.clientAppSnapshot(ctx, time.Now())
+	list := make([]assistantwire.ClientApp, 0, len(apps))
+	for _, app := range apps {
 		list = append(list, app)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].SeenAt.After(list[j].SeenAt) })
@@ -226,12 +236,16 @@ func pruneClientApps(m map[string]assistantwire.ClientApp, now time.Time) {
 	}
 }
 
+func clientAppPlatform(platform string) string {
+	return strings.TrimSuffix(strings.ToLower(platform), "-app")
+}
+
 // clientAppOf is the app a hello describes; false for the web, an extension, an unknown platform or no version.
 // The Apple apps say what their requests' X-Persona-Client says ("ios-app", "1.4.0+52": the version, then the build);
 // Android says "android", its versionName and its versionCode in build. The text goes into the assistant's prompt, so
 // only short version-like tokens are kept.
 func clientAppOf(meta clientMeta) (assistantwire.ClientApp, bool) {
-	platform := strings.TrimSuffix(strings.ToLower(meta.Platform), "-app")
+	platform := clientAppPlatform(meta.Platform)
 	version, build := meta.Version, buildText(meta.Build)
 	if v, b, ok := strings.Cut(version, "+"); ok && build == "" {
 		version, build = v, b
@@ -241,6 +255,7 @@ func clientAppOf(meta clientMeta) (assistantwire.ClientApp, bool) {
 		return assistantwire.ClientApp{}, false
 	}
 	app := assistantwire.ClientApp{Platform: platform, Version: version, Build: versionToken(build),
+		ClientProtocol: max(0, meta.ClientProtocol), MinHubProtocol: max(0, meta.MinHubProtocol),
 		SeenAt: time.Now().UTC().Truncate(time.Second)}
 	if name := versionToken(meta.OS.Name); name != "" {
 		app.OS = strings.TrimSpace(name + " " + versionToken(meta.OS.Version))

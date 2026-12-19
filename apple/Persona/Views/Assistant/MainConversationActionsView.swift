@@ -135,12 +135,10 @@ extension AppModel {
     }
 }
 
-/// The menu entries (the top bar's menu, the Mac's toolbar menu, the sidebar row's context menu); nothing where they
-/// do not apply. In its own view: the compaction state it reads changes with every push.
-struct MainConversationMenu: View {
+/// Compact context menu item, shared by `MainConversationMenu` and `AssistantTopBar`'s Developer submenu.
+struct CompactContextMenuItem: View {
     @Environment(AppModel.self) private var model
     var key: SessionKey?
-    @State private var confirmClear = false
 
     var body: some View {
         if let key, model.canCompact(key) {
@@ -149,6 +147,21 @@ struct MainConversationMenu: View {
                 Label(running ? String(localized: "Compacting Context…") : String(localized: "Compact context"), systemImage: Theme.Icon.compactContext)
             }
             .disabled(running)
+        }
+    }
+}
+
+/// The menu entries (the top bar's menu, the Mac's toolbar menu, the sidebar row's context menu); nothing where they
+/// do not apply. In its own view: the compaction state it reads changes with every push.
+struct MainConversationMenu: View {
+    @Environment(AppModel.self) private var model
+    var key: SessionKey?
+    var includeCompact = true
+    @State private var confirmClear = false
+
+    var body: some View {
+        if includeCompact {
+            CompactContextMenuItem(key: key)
         }
         if model.canClearMain(key) {
             Button { requestClear() } label: {
@@ -236,12 +249,14 @@ extension AppModel {
 /// The note's place above the composer: nothing at all while there is nothing to say.
 struct CompactionSlot: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var key: SessionKey
 
     var body: some View {
         if let shown = model.compactionNote(key) {
             CompactionNote(key: key, shown: shown)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
     }
 }
@@ -249,60 +264,103 @@ struct CompactionSlot: View {
 /// On the composer: the tracker behind it (assistant conversations only) and the note's animation.
 struct CompactionTracking: ViewModifier {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var key: SessionKey
 
     func body(content: Content) -> some View {
         content
-            .animation(Theme.Motion.standard, value: model.compactionNote(key))
+            .animation(reduceMotion ? nil : Theme.Motion.standard, value: model.compactionNote(key))
             .background { if model.session(key)?.assistant == true { CompactionTracker(key: key) } }
     }
 }
 
-/// Above the composer: Compacting Context…, Context compacted for a moment, Compacting failed: <why> with a close button.
+/// Above the composer: compact capsule pill for Compacting Context… / Context compacted, and a compact rounded notice
+/// for Compacting failed: <why> with a close button.
 struct CompactionNote: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var key: SessionKey
     var shown: MainConversationActions.Shown
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+        Group {
             switch shown {
             case .running:
-                ProgressView().controlSize(.mini)
-                Text("Compacting Context…").font(Theme.Font.secondary).foregroundStyle(.secondary).lineLimit(1)
-                Spacer(minLength: 0)
-            case .done:
-                ThemedIcon(Theme.Icon.successFilled).font(Theme.Font.labelStrong).foregroundStyle(Theme.positive)
-                Text("Context compacted").font(Theme.Font.secondary).foregroundStyle(.secondary).lineLimit(1)
-                Spacer(minLength: 0)
-            case .failed(let k, let error):
-                ThemedIcon(Theme.Icon.errorFilled).font(Theme.Font.labelStrong).foregroundStyle(Theme.danger)
-                Text("Compacting failed: \(error)").font(Theme.Font.secondary).foregroundStyle(.secondary).lineLimit(3)
-                Spacer(minLength: 0)
-                Button {
-                    withAnimation(Theme.Motion.standard) {
-                        model.compactionDismissed[key] = k
-                        model.compactionShown[key] = nil
-                    }
-                } label: {
-                    ThemedIcon(Theme.Icon.close).font(Theme.Font.labelStrong)
-                        .scaledFrame(width: Theme.Size.icon, height: Theme.Size.icon)
-                        .contentShape(.rect)
+                statusPill(fill: Theme.Fill.chip, stroke: Theme.cardStroke) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Compacting Context…")
+                        .font(Theme.Font.captionMedium)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("Close")
-                .accessibilityIdentifier("chat.compaction.close")
+            case .done:
+                statusPill(fill: Theme.softTint(Theme.positive), stroke: Theme.softTint(Theme.positive)) {
+                    ThemedIcon(Theme.Icon.successFilled)
+                        .font(Theme.Font.captionStrong)
+                        .foregroundStyle(Theme.positive)
+                    Text("Context compacted")
+                        .font(Theme.Font.captionMedium)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+            case .failed(let k, let error):
+                failedNotice(key: k, error: error)
             }
         }
-        .padding(.horizontal, Theme.Space.m)
-        .padding(.vertical, Theme.Space.s)
-        .surface(in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.compaction")
     }
 
-    private var isFailed: Bool { if case .failed = shown { true } else { false } }
+    private func statusPill<Content: View>(fill: Color, stroke: Color, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .center, spacing: Theme.Space.xs) {
+            content()
+        }
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.vertical, Theme.Space.sm)
+        .background(fill, in: .capsule)
+        .background(Theme.pageBackground, in: .capsule)
+        .overlay {
+            Capsule().strokeBorder(stroke, lineWidth: Theme.Size.hairline)
+        }
+    }
+
+    private func failedNotice(key dismissedKey: String, error: String) -> some View {
+        HStack(alignment: .center, spacing: Theme.Space.s) {
+            ThemedIcon(Theme.Icon.errorFilled)
+                .font(Theme.Font.captionStrong)
+                .foregroundStyle(Theme.danger)
+            Text("Compacting failed: \(error)")
+                .font(Theme.Font.caption)
+                .foregroundStyle(.primary)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button {
+                withAnimation(reduceMotion ? nil : Theme.Motion.standard) {
+                    model.compactionDismissed[key] = dismissedKey
+                    model.compactionShown[key] = nil
+                }
+            } label: {
+                ThemedIcon(Theme.Icon.close)
+                    .font(Theme.Font.labelStrong)
+                    .foregroundStyle(.secondary)
+                    .scaledFrame(width: Theme.Size.icon, height: Theme.Size.icon)
+                    .tapTargetOutset(.all)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close")
+            .accessibilityIdentifier("chat.compaction.close")
+        }
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.vertical, Theme.Space.s)
+        .background(Theme.softTint(Theme.danger), in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+        .background(Theme.pageBackground, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                .strokeBorder(Theme.softTint(Theme.danger), lineWidth: Theme.Size.hairline)
+        }
+    }
 }
 
 /// The question before New Main Chat: the main conversation is archived (renamed Old main chat · to <date>, under Archived), the

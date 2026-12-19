@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -10,53 +12,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// reportingWithTask is a reporting conversation lark1 (working) whose task's agent s1 on box is working.
-func reportingWithTask(t *testing.T) (*Service, *fakeHub) {
-	t.Helper()
-	s, f := newQuietService(t)
-	ctx := context.Background()
-	f.known["lark1"] = true
-	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-		proto.Session{SessionID: "lark1", MachineID: "server", Assistant: true, Status: proto.StatusWorking})
-	s.markReporter(ctx, "server", "lark1")
-	if _, err := s.toolTaskPlan(ctx, "lark1", planArgs(true)); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the link", func() bool { return len(onlyTodo(s).Agents) == 1 })
-	agentTurn(s, f, proto.StatusWorking, "", 0)
-	return s, f
-}
-
-// interrupted are the sessions session.interrupt was called for, as machine/session.
-func (f *fakeHub) interrupted() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []string
-	for _, c := range f.calls {
-		if c.Method != "session.interrupt" {
-			continue
-		}
-		var a struct {
-			SessionID string `json:"session_id"`
-		}
-		_ = json.Unmarshal(c.Params, &a)
-		out = append(out, c.Device+"/"+a.SessionID)
-	}
-	return out
-}
-
-func (f *fakeHub) sentTo(id string) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	n := 0
-	for _, a := range f.sends {
-		if a["session_id"] == id {
-			n++
-		}
-	}
-	return n
-}
 
 // /stop from Feishu (#3308): the conversation's turn and its task's working agent are interrupted, the result names
 // the task, and the task's notices no longer go to the conversation (nor to the main one).

@@ -6,6 +6,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ServerEventExtensionNotificationTest {
+    @Test fun deliveryIdIsIndependentOfTheReplaceableAlertId() {
+        fun decode(extra: String) = ServerEvent.decode("""{"type":"notify","kind":"alert","machine_id":"","session_id":"","id":"update"$extra}""") as NotifyEvent
+        assertNull(decode("").deliveryId)
+        val identified = decode(",\"delivery_id\":\"occurrence\"")
+        assertEquals("update", identified.id)
+        assertEquals("occurrence", identified.deliveryId)
+    }
+
     @Test fun oldAndNullPayloadsRemainOrdinaryAlerts() {
         val old = ServerEvent.decode("""{"type":"notify","kind":"alert","machine_id":"","session_id":"","title":"Alert"}""")
         val nullPayload = ServerEvent.decode("""{"type":"notify","kind":"alert","machine_id":"","session_id":"","extension_notification":null}""")

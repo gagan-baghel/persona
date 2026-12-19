@@ -23,13 +23,13 @@ const (
 // generic KB reader nor a legacy hub token receives these import-specific calls.
 func (ps *extensions) kbProviderCall(ctx context.Context, p *extension.Extension, hp *hubExtension, epoch *uint64, method string, params json.RawMessage) (any, error) {
 	check := func() error {
-		if ps.reg == nil || p == nil || hp == nil || epoch == nil || p.Record.Source != extension.SourceInstalled ||
+		if ps.reg == nil || p == nil || hp == nil || epoch == nil || !p.Record.UsesPublicRuntime() ||
 			p.Record.InstalledAt.IsZero() || p.Record.AttachedPackage() || p.Record.Remote != nil ||
 			ps.reg.SettingsMoved(p.Record.ID, *epoch) || ps.get(p.Record.ID) != hp || hp.proc == nil || !hp.proc.OwnsInvocation(ctx) {
 			return &rpc.Error{Code: extension.CodePermissionDenied, Message: "current installed provider required"}
 		}
 		current := ps.reg.SnapshotExact(p.Record.ID)
-		if current == nil || current.Manifest == nil || current.Record.Source != extension.SourceInstalled ||
+		if current == nil || current.Manifest == nil || !current.Record.UsesPublicRuntime() ||
 			!current.Record.Enabled || current.Problem != "" || current.Record.StorageKey() != p.Record.StorageKey() ||
 			!current.Record.InstalledAt.Equal(p.Record.InstalledAt) || current.Manifest != p.Manifest {
 			return &rpc.Error{Code: extension.CodePermissionDenied, Message: "current installed provider required"}

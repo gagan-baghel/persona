@@ -1,8 +1,14 @@
-"""Select the server module's Go toolchain for isolated migration fixtures."""
+"""Select the server module's Go toolchain, and the server packages to copy, for isolated migration fixtures."""
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
+
+SERVER_MODULE = "github.com/nwverse/persona/server"
+_IMPORT_BLOCK = re.compile(r"^import\s*\((.*?)^\)", re.M | re.S)
+_IMPORT_LINE = re.compile(r'^import\s+(?:[\w.]+\s+)?"([^"]+)"', re.M)
+_QUOTED = re.compile(r'"([^"]+)"')
 
 
 def fixture_toolchain(bootstrap, server, isolated_environment):
@@ -36,3 +42,43 @@ def fixture_toolchain(bootstrap, server, isolated_environment):
     if module.get('Toolchain'):
         directives += f'toolchain {module["Toolchain"]}\n'
     return str(go), directives
+
+
+def _imports(text):
+    """The import paths of a Go file's import declarations (block and single-line forms; comments and strings
+    elsewhere are not read)."""
+    found = set(_IMPORT_LINE.findall(text))
+    for block in _IMPORT_BLOCK.findall(text):
+        for line in block.splitlines():
+            match = _QUOTED.search(line.split("//", 1)[0])
+            if match:
+                found.add(match.group(1))
+    return found
+
+
+def server_imports(server, files):
+    """The server packages that files need, directly or through each other: directories relative to server/, sorted.
+
+    A fixture that compiles copied server sources needs every package they reach; a fixed list falls behind when one of
+    them gains an import (#10517, #15778, #18670, and proto's sessionhost import from #22775). Reads the non-test .go
+    files of each package without evaluating build tags, so a package only one platform needs is included too.
+    """
+    server = Path(server)
+    prefix = SERVER_MODULE + "/"
+    todo = [path for file in files for path in _imports(Path(file).read_text(encoding="utf-8"))]
+    seen = set()
+    while todo:
+        path = todo.pop()
+        if not path.startswith(prefix):
+            continue
+        package = path[len(prefix):]
+        if package in seen:
+            continue
+        directory = server / package
+        if not directory.is_dir():
+            raise ValueError(f"{path} is imported but {directory} is not a directory")
+        seen.add(package)
+        for source in sorted(directory.glob("*.go")):
+            if not source.name.endswith("_test.go"):
+                todo.extend(_imports(source.read_text(encoding="utf-8")))
+    return sorted(seen)

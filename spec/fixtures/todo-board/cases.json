@@ -287,7 +287,9 @@
                   "verdict": "Choose a release window",
                   "asked_at": "2026-10-05T10:00:00Z",
                   "recommend": "Proceed",
-                  "question": "Release today?",
+                  "question": "Release today?\n\nThe release checks passed; the rollout takes about an hour.",
+                  "headline": "Release today?",
+                  "detail": "The release checks passed; the rollout takes about an hour.",
                   "options": [
                     {"id": "opt_proceed", "label": "Proceed", "leads_to": "Start the rollout"},
                     {"label": "Hold", "leads_to": "Review tomorrow"}
@@ -453,7 +455,9 @@
                     "verdict": "Choose a release window",
                     "asked_at": "2026-10-05T10:00:00Z",
                     "recommend": "Proceed",
-                    "question": "Release today?",
+                    "question": "Release today?\n\nThe release checks passed; the rollout takes about an hour.",
+                    "headline": "Release today?",
+                    "detail": "The release checks passed; the rollout takes about an hour.",
                     "options": [
                       {
                         "id": "opt_proceed",
@@ -476,6 +480,15 @@
                   }
                 }
               ],
+              "due": {
+                "groups": [
+                {"key": "overdue", "total_count": 1, "visible_count": 1, "todo_ids": ["todo_a_pr"]},
+                {"key": "due_today", "total_count": 1, "visible_count": 1, "todo_ids": ["todo_a_decision"]},
+                {"key": "later", "total_count": 1, "visible_count": 1, "todo_ids": ["todo_a_report"]}
+                ],
+                "next_boundary": "2026-12-06T00:00:00+08:00",
+                "zone": "Asia/Shanghai"
+              },
               "sidebar_tree": [
                 {
                   "todo_id": "todo_a_decision",
@@ -557,6 +570,8 @@
                   "asked_at": "2026-10-05T10:00:00Z",
                   "recommend": "Proceed",
                   "question": "Release today?",
+                  "outside": {"kind": "extension", "name": "Nightly checks"},
+                  "stands": "The release notes are ready.",
                   "options": [
                     {"id": "opt_proceed", "label": "Proceed", "leads_to": "Start the rollout"},
                     {"label": "Hold", "leads_to": "Review tomorrow"}
@@ -678,6 +693,8 @@
                     "asked_at": "2026-10-05T10:00:00Z",
                     "recommend": "Proceed",
                     "question": "Release today?",
+                    "outside": {"kind": "extension", "name": "Nightly checks"},
+                    "stands": "The release notes are ready.",
                     "options": [
                       {
                         "id": "opt_proceed",
@@ -689,6 +706,15 @@
                   }
                 }
               ],
+              "due": {
+                "groups": [
+                {"key": "overdue", "total_count": 0, "visible_count": 0, "todo_ids": []},
+                {"key": "due_today", "total_count": 1, "visible_count": 1, "todo_ids": ["todo_b_decision"]},
+                {"key": "later", "total_count": 1, "visible_count": 1, "todo_ids": ["todo_b_pr"]}
+                ],
+                "next_boundary": "2026-12-05T17:00:00+08:00",
+                "zone": "Asia/Shanghai"
+              },
               "sidebar_tree": [
                 {
                   "todo_id": "todo_b_decision",
@@ -754,7 +780,9 @@
                 "verdict": "Choose a release window",
                 "asked_at": "2026-10-05T10:00:00Z",
                 "recommend": "Proceed",
-                "question": "Release today?",
+                "question": "Release today?\n\nThe release checks passed; the rollout takes about an hour.",
+                "headline": "Release today?",
+                "detail": "The release checks passed; the rollout takes about an hour.",
                 "options": [
                   {"id": "opt_proceed", "label": "Proceed", "leads_to": "Start the rollout"},
                   {"label": "Hold", "leads_to": "Review tomorrow"}
@@ -865,6 +893,8 @@
                 "asked_at": "2026-10-05T10:00:00Z",
                 "recommend": "Proceed",
                 "question": "Release today?",
+                "outside": {"kind": "extension", "name": "Nightly checks"},
+                "stands": "The release notes are ready.",
                 "options": [
                   {"id": "opt_proceed", "label": "Proceed", "leads_to": "Start the rollout"},
                   {"label": "Hold", "leads_to": "Review tomorrow"}
@@ -997,7 +1027,9 @@
                   "verdict": "Choose a release window",
                   "asked_at": "2026-10-05T10:00:00Z",
                   "recommend": "Proceed",
-                  "question": "Release today?",
+                  "question": "Release today?\n\nThe release checks passed; the rollout takes about an hour.",
+                  "headline": "Release today?",
+                  "detail": "The release checks passed; the rollout takes about an hour.",
                   "options": [
                     {"id": "opt_proceed", "label": "Proceed", "leads_to": "Start the rollout"},
                     {"label": "Hold", "leads_to": "Review tomorrow"}
@@ -1025,6 +1057,8 @@
                   "asked_at": "2026-10-05T10:00:00Z",
                   "recommend": "Proceed",
                   "question": "Release today?",
+                  "outside": {"kind": "extension", "name": "Nightly checks"},
+                  "stands": "The release notes are ready.",
                   "options": [
                     {"id": "opt_proceed", "label": "Proceed", "leads_to": "Start the rollout"},
                     {"label": "Hold", "leads_to": "Review tomorrow"}
@@ -1032,6 +1066,15 @@
                 }
               }
             ],
+            "due": {
+              "groups": [
+              {"key": "overdue", "total_count": 1, "visible_count": 1, "todo_ids": ["todo_a_pr"]},
+              {"key": "due_today", "total_count": 2, "visible_count": 2, "todo_ids": ["todo_a_decision", "todo_b_decision"]},
+              {"key": "later", "total_count": 2, "visible_count": 2, "todo_ids": ["todo_a_report", "todo_b_pr"]}
+              ],
+              "next_boundary": "2026-12-05T17:00:00+08:00",
+              "zone": "Asia/Shanghai"
+            },
             "sidebar_tree": [
               {
                 "todo_id": "todo_a_decision",
@@ -1214,6 +1257,26 @@
         }
       },
       "expected": {"section": "other", "repo_gate_tone": "muted"}
+    },
+    {
+      "name": "owner_attestation",
+      "description": "Explicit owner deployment attestation recorded from an acceptance card.",
+      "input": {},
+      "expected": {
+        "owner_attestation": {
+          "decision_id": "dec_attest_1",
+          "ask_id": "ix_accept_1",
+          "option_label": "Approve and close",
+          "why_owner": "acceptance",
+          "completion_mode": "verified",
+          "gate": "live",
+          "delivery_prs": ["https://github.com/example/repo/pull/42"],
+          "delivery_issues": ["https://github.com/example/repo/issues/10"],
+          "pr_heads": {"https://github.com/example/repo/pull/42": "0123456789abcdef0123456789abcdef01234567"},
+          "repo_revision": 3,
+          "attested_at": "2026-12-17T12:00:00Z"
+        }
+      }
     }
   ]
 }

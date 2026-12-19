@@ -17,7 +17,7 @@ vi.mock("../../lib/extensions", async (original) => ({
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
 import { extensionDetail, setExtensionConfig } from "../../lib/extensions";
 import { toast } from "../../ui/atoms";
-import { Extensions } from "./Extensions";
+import { IntegrationDetail } from "../../test/legacy-integration-detail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -61,7 +61,7 @@ afterEach(() => {
 });
 
 const openAndEditHost = async () => {
-  act(() => root.render(<Extensions open="example-voice" onOpen={() => {}} />));
+  act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-voice", manager: "assistant" }} />));
   await flush();
   expect(host.textContent).toContain("API key");
   expect(host.textContent).toContain("已设置");

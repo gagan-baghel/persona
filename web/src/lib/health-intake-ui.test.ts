@@ -51,8 +51,8 @@ describe("the page's requests", () => {
   it("draw and press over `…/health/intake/ui?space=health`, with the state, and no manager with another one shown", async () => {
     chooseManager("m-1");
     seen.length = 0; // choosing one reads its page again
-    await renderUI(HEALTH_INTAKE_UI, HEALTH_INTAKE_PAGE, undefined, healthIntakeState("protein"));
-    await actUI(HEALTH_INTAKE_UI, HEALTH_INTAKE_PAGE, "log", { state: '{"kind":"protein","days":7}', values: { amount: "30" } });
+    await renderUI(HEALTH_INTAKE_UI, HEALTH_INTAKE_PAGE, undefined, healthIntakeState("protein"), "assistant");
+    await actUI(HEALTH_INTAKE_UI, HEALTH_INTAKE_PAGE, "log", { state: '{"kind":"protein","days":7}', values: { amount: "30" }, manager: "assistant" });
     expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual(["POST /assistant/health/intake/ui?space=health", "POST /assistant/health/intake/ui?space=health"]);
     expect(seen.map((s) => s.manager)).toEqual([null, null]);
     expect(seen[0].body).toMatchObject({ state: '{"kind":"protein"}', context: { platform: "web" } });

@@ -1,0 +1,51 @@
+# The manager database's own tooling, two leaf moves (#7891), each in a commit of its own:
+# (a) the manager's deep-health report (assistant.health_deep, #18578, #18792: pool telemetry, aged idle-in-tx, lock
+#     waits and a SELECT 1 on the control pool) into internal/assistant/dbpools, the package that configures those
+#     pools;
+# (b) which database the built-in manager runs on, making nothing, and emptying a manager's chat search index (#6340)
+#     into internal/assistant/owndb, beside BuiltinDatabase.
+# Neither set uses a Service member once its preparation commit ran, so each moves as a leaf with no Host, no
+# component and no Service field.
+#
+# (a) The preparation commit makes the report a function of the store and the extensions (healthDeepReport(ctx,
+# store, ext any), each type-asserted as before; bus.go passes s.store()), and its test calls it on its fake store
+# alone. Replay the move from server/ on the commit before it, after that commit:
+#   go run ./scripts/assistant_extract -tests -export-members -set health_deep.go,health_deep_test.go \
+#     -field zzdbleaf -to internal/assistant/dbpools -map scripts/assistant_extract/dbleaf.map rewrite
+# The rewrite moves both files (git renames), exports healthDeepReport as HealthDeep and points bus.go's one call at
+# dbpools.HealthDeep, with its import. Then the hand edits, which the move's commit lists:
+# - Delete the dbpools/host.go and zzdbleaf_wire.go it writes (a leaf has neither).
+# - dbpools/health_deep.go: HealthDeep's doc says what it reports and for which bus method; dbpools/manager.go's
+#   package doc names it.
+# - dbpools/health_deep_test.go: the root's shard constraint goes (the shards are the root package's; the package's
+#   other tests have none).
+#
+# (b) The preparation commit puts what reads hub.json through main.go's readHubConfig, which internal/managercli calls
+# (SearchReindexCommand and BuiltinDatabaseURL), unchanged into owndb_wire.go beside DropSharedCommand, as
+# searchindex.map gave the reason for; SearchReindex, which internal/manager calls, becomes a forwarder there to
+# search_reindex.go's resetChatSearch (renamed so: owndb's row in split_clusters_test.go lists no names, so the root
+# may declare no name the package exports, and it keeps SearchReindex). Replay the move from server/ on the commit
+# before it, after that commit:
+#   go run ./scripts/assistant_extract -export-members -set search_reindex.go -field zzdbleaf \
+#     -to internal/assistant/owndb -map scripts/assistant_extract/dbleaf.map rewrite
+# It runs without -tests: the root's search_reindex_test.go is split by hand (below), so no test-only name is
+# exported. The rewrite moves the file (a git rename), exports builtinDatabaseNow as BuiltinDatabaseNow and
+# resetChatSearch as ResetChatSearch, and points owndb_wire.go's three calls at them. Then the hand edits, which the
+# move's commit lists:
+# - Delete the owndb/host.go and zzdbleaf_wire.go it writes (a leaf has neither).
+# - owndb/search_reindex.go: BuiltinDatabaseNow's doc names BuiltinDatabase in its own package; owndb/owndb.go's
+#   package doc names both functions.
+# - The tests: TestSearchReindexFindsTheBuiltinManagersDatabase reads only builtinDatabaseNow: it moves into
+#   owndb/search_reindex_test.go and calls BuiltinDatabaseNow. scripts/ci/server.sh's connector step runs
+#   -run "...|Builtin|..." on the root and on ./internal/assistant/owndb/, so it is still selected there, and it runs
+#   there (it needs no database). TestSearchReindexEmptiesTheIndex stays in the root's search_reindex_test.go: it runs
+#   SearchReindexCommand on a hub.json and the forwarder SearchReindex, on the root's database kit (owndb_test.go).
+#
+# What stays in the root, and why: owndb_wire.go, with DropSharedCommand, SearchReindexCommand and BuiltinDatabaseURL
+# (they read hub.json through main.go's readHubConfig, and internal/managercli calls them by their root names) and the
+# forwarder SearchReindex (internal/manager calls it).
+
+# The names the root reads the sets by.
+export healthDeepReport HealthDeep
+export builtinDatabaseNow BuiltinDatabaseNow
+export resetChatSearch ResetChatSearch

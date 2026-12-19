@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Feishu links open in the Feishu / Lark app (LarkAppLauncher): Android 11+ only sees those apps when the app declares them. -->
+    <queries>
+        <package android:name="com.ss.android.lark" />
+        <package android:name="com.larksuite.suite" />
+    </queries>
+</manifest>

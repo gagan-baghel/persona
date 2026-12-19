@@ -7,18 +7,23 @@ import { createPortal } from "react-dom";
 import { cx, EASE } from "../../../ui/atoms";
 import { Icon, type IconName } from "../../../ui/icons";
 import { Switch } from "../../assistant/parts";
+import { lazyDialog } from "../../LazyOverlay";
 import { CURSOR_STYLES } from "../../../lib/terminal-details";
 import { APPEARANCES, setTerminalAppearance, useTerminalAppearance, type TerminalAppearance } from "../../../lib/terminal-appearance";
 import { MOUSE_MODES } from "../../../lib/terminal-mouse";
 import { FONT_SIZES, type FeedView, type TerminalFeed } from "./feed";
+import type { TerminalRendererState } from "./webgl-manager";
 import { t } from "../../../i18n";
+
+// Keep the configuration form out of the terminal bundle until someone opens Labs.
+export const TerminalLabsDialog = lazyDialog(() => import("../../settings/Labs").then((m) => m.LabsDialog));
 
 const ROW = "flex min-h-10 items-center gap-2.5 px-3";
 // An option row's label and its hint under it, as every row writes them.
 const LABEL = "truncate text-[12.5px] text-ink";
 const HINT = "truncate text-[11px] text-ink-3";
 
-/** A gear's menu: a card under `anchor`, closed by a press outside it or Esc (Single pane's options, Full view's Appearance). */
+/** A gear's menu: a card under `anchor`, closed by a press outside it or Esc (Single pane and Full view). */
 export function OptionsPopover({ anchor, label, onClose, children }: { anchor: HTMLElement; label: string; onClose: () => void; children: React.ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<React.CSSProperties>({ visibility: "hidden" });
@@ -203,11 +208,8 @@ export function TerminalOptions({
   );
 }
 
-/** What draws this terminal (it opened with Settings › Labs › Terminal renderer, feed.ts rendererChosen), and the way to
- *  Labs to change it for the next terminal. Not a switch: one per terminal would be a second, separate setting. Labs opens
- *  in a dialog over the page rather than navigating to Settings, so the chat beside the terminal (its composer and an
- *  unsent draft's images, which live only in that component) stays mounted. */
-export function RendererRow({ v, onOpenLabs }: { v: Pick<FeedView, "renderer" | "rendererFellBack">; onOpenLabs: () => void }) {
+/** What draws this terminal now. Labs opens over the page so the terminal and chat draft stay mounted. */
+export function RendererRow({ v, onOpenLabs }: { v: TerminalRendererState; onOpenLabs: () => void }) {
   const now = v.rendererFellBack
     ? t("session-terminal-terminaloptions.renderer_fell_back")
     : v.renderer === "webgl"

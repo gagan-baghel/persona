@@ -41,27 +41,41 @@ export function reduceCountsViews(kept: KeptCountsViews, event: CountsViewEvent)
   return { ...kept, [event.hub]: { ...kept[event.hub], [event.manager]: event.view } };
 }
 
-/** The number for one assistant, or every installed assistant when manager is omitted. Undefined selects the fallback. */
-export function agentsNeedsYouCount(
+/** A badge for one assistant or every installed assistant. Pending means the roster or a capable manager's first
+ *  view is still due. Undefined means this scope cannot supply the count. */
+export function agentsNeedsYouCountState(
   kept: KeptCountsViews,
   hub: string,
   features: readonly string[],
   roster: { managers: readonly CountsManager[] } | null,
   manager?: string,
-): number | undefined {
-  if (!features.includes("counts_view") || !roster) return undefined;
+): number | "pending" | undefined {
+  if (!features.includes("counts_view")) return undefined;
+  if (!roster) return "pending";
   const installed = roster.managers.filter((m) => !m.installing);
   const managers = manager === undefined ? installed : installed.filter((m) => m.id === manager);
   if (!managers.length || (manager !== undefined && managers.length !== 1)) return undefined;
   let total = 0;
+  let pending = false;
   for (const m of managers) {
-    // Offline keeps a kept view. An online manager without the capability is explicitly absent.
+    // An offline manager can only contribute a kept view. An online manager advertises whether it will send one.
     if (m.online && m.counts_view !== true) return undefined;
-    const n = kept[hub]?.[m.id]?.counts.agents_needs_you?.n;
+    const view = kept[hub]?.[m.id];
+    if (!view && m.online) {
+      pending = true;
+      continue;
+    }
+    const n = view?.counts.agents_needs_you?.n;
     if (n === undefined || !Number.isSafeInteger(n) || n < 0) return undefined;
     total += n;
   }
-  return total;
+  return pending ? "pending" : total;
+}
+
+/** The canonical number when ready, for callers that already have rows for their local fallback. */
+export function agentsNeedsYouCount(...args: Parameters<typeof agentsNeedsYouCountState>): number | undefined {
+  const count = agentsNeedsYouCountState(...args);
+  return typeof count === "number" ? count : undefined;
 }
 
 export function currentCountsHub(): string {

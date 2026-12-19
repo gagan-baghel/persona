@@ -7,7 +7,7 @@
     <string name="chat_rewind_confirm_agent_note">后面的对话会收进只读历史记录，不会改动电脑上的文件。</string>
     <string name="chat_edit_cancel">取消</string>
     <string name="chat_edit_send">发送</string>
-    <string name="chat_edit_send_anyway">继续发送</string>
+    <string name="chat_edit_send_anyway">仍然发送</string>
     <string name="chat_edit_updating">正在更新…</string>
     <string name="chat_edit_keeps_images">原消息的图片会保留</string>
     <string name="chat_edit_notice_assistant_single">发送后会替换这条消息，原回复会收进历史版本。已经发出的任务、消息或设置不会被撤回。</string>
@@ -20,10 +20,10 @@
     <string name="chat_branch_version_a11y">第 %1$d/%2$d 版</string>
     <string name="chat_branch_prev">上一版本</string>
     <string name="chat_branch_next">下一版本</string>
-    <string name="chat_branch_banner_viewing">正在查看版本 %1$d/%2$d · 只读</string>
+    <string name="chat_branch_banner_viewing">正在查看历史版本（%1$d/%2$d）· 只读</string>
     <string name="chat_branch_return_current">回到当前 (%1$d/%2$d)</string>
-    <string name="chat_branch_return_action">回到当前版本</string>
-    <string name="chat_branch_composer_locked">回到当前版本后才能继续发送</string>
+    <string name="chat_branch_return_action">返回当前版本</string>
+    <string name="chat_branch_composer_locked">返回当前版本后可继续发送</string>
     <string name="chat_branch_loading">正在加载历史版本…</string>
     <string name="chat_branch_load_failed">历史版本加载失败：%1$s</string>
     <string name="chat_branch_retry">重试</string>

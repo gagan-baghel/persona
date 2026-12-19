@@ -214,6 +214,20 @@ struct ErrorReportsTests {
         #expect(frames.map(\.module) == ["PersonaKit", "Persona.debug.dylib", "libobjc.A.dylib", "CoreFoundation"])
         #expect(frames.map(\.inApp) == [true, true, false, false])
         #expect(frames.allSatisfy { $0.file == nil })
+        #expect(frames.map(\.address) == ["0x105000010", "0x104f1c2a8", "0x180087c3c", "0x1804b4f20"])
+    }
+
+    @Test func anExceptionListsTheLoadedImagesItsAddressesFallIn() throws {
+        let addresses = Thread.callStackReturnAddresses.map(\.uintValue)
+        let images = ErrorReports.images(addresses: addresses + addresses + [1])
+        #expect(!images.isEmpty)
+        #expect(Set(images.map(\.uuid)).count == images.count) // each once, the unmapped address none
+        #expect(images.allSatisfy { ErrorReports.uuid($0.uuid) == $0.uuid && $0.address.hasPrefix("0x") && ($0.size ?? 0) > 0 })
+        #expect(images.allSatisfy { !($0.name ?? "/").contains("/") && ["arm64", "arm64e", "x86_64"].contains($0.arch ?? "") })
+        let e = NSException(name: .rangeException, reason: "r", userInfo: nil)
+        let r = ErrorReports.report(exception: e, callStack: [], addresses: addresses)
+        #expect(r.images?.count == ErrorReports.images(addresses: Array(addresses.prefix(ErrorReports.maxFrames))).count)
+        #expect(ErrorReports.report(exception: e, callStack: []).images == nil)
     }
 
     @Test func aLongCallStackKeepsTheFramesNearestTheThrow() {

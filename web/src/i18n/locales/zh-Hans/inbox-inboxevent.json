@@ -29,5 +29,22 @@
   "todo_title": "待办标题",
   "todo_day": "截止日期",
   "todo_time": "截止时间",
-  "todo_all_day": "全天"
+  "todo_all_day": "全天",
+  "waiting_task": "等待任务：{target}",
+  "waiting_external": "等待外部进展：{target}",
+  "waiting_fallback_check": " · {time} 兜底检查",
+  "thread_state_merged": "已合并",
+  "thread_state_closed": "已关闭",
+  "auto_start_at": "将于 {time} 自动启动 Agent",
+  "auto_start_soon": "即将自动启动 Agent",
+  "suggestion_links": "产物链接",
+  "auto_start_paused_work_hours": "当前处于工作时段（仅非工作时间自动启动），可手动点击「开始」",
+  "auto_start_paused_manual": "已按规则设为仅出提案，不会自动启动 Agent",
+  "agent_mode_continue": "继续原 Agent",
+  "agent_mode_new": "新开 Agent",
+  "agent_readonly": "只读",
+  "agent_tier": "预设：{tier}",
+  "agent_model": "模型：{model}",
+  "agent_switch_new": "改为新开 Agent",
+  "agent_readonly_toggle": "只读模式"
 }

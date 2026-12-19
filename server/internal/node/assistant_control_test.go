@@ -77,6 +77,7 @@ func checkControlRefusal(t *testing.T, err error, reason string) {
 
 // A refused field remains the last acknowledged value in the process, session list, and restart state.
 func TestAssistantControlRefusal(t *testing.T) {
+	f, id := controlStart(t)
 	for _, tc := range []struct {
 		name, mode, effort, errorFile, reason string
 	}{
@@ -85,13 +86,19 @@ func TestAssistantControlRefusal(t *testing.T) {
 		{"auto effort", "", "auto", "control-effort-error.json", "This model does not support the requested effort"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, id := controlStart(t)
+			// One conversation for the three cases, back at default / medium before each: its cold start through a login
+			// shell was most of each case's time (4-11 s for the three under the canary's load).
+			if err := f.n.setModes(context.Background(), id, "default", "medium"); err != nil {
+				t.Fatalf("reset: %v", err)
+			}
+			checkControlState(t, f, id, "default", "medium")
+			before := len(f.file("stdin.jsonl"))
 			reason, _ := json.Marshal(tc.reason)
 			controlFile(t, f, tc.errorFile, string(reason))
 			_, err := nodeCall(t, f.n, "session.modes", map[string]any{"session_id": id, "permission_mode": tc.mode, "effort": tc.effort})
 			checkControlRefusal(t, err, tc.reason)
 			checkControlState(t, f, id, "default", "medium")
-			if tc.effort == "auto" && !strings.Contains(f.file("stdin.jsonl"), `"effortLevel":null`) {
+			if tc.effort == "auto" && !strings.Contains(f.file("stdin.jsonl")[before:], `"effortLevel":null`) {
 				t.Fatal("auto did not clear the session effort")
 			}
 			if err := os.Remove(filepath.Join(f.dir, tc.errorFile)); err != nil {
@@ -266,7 +273,7 @@ func TestAssistantControlStartupRefusal(t *testing.T) {
 			}
 			f.n.mu.Lock()
 			var id string
-			for key := range f.n.procs {
+			for key := range f.n.processes.Active() {
 				id = key
 			}
 			f.n.mu.Unlock()

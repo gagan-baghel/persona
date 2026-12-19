@@ -1,11 +1,14 @@
 package persona.feature.assistant
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import kotlinx.serialization.json.JsonElement
 import persona.core.contracts.Interaction
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
@@ -15,7 +18,9 @@ import persona.core.designsystem.JIcon
 import persona.core.designsystem.JRow
 import persona.core.designsystem.JSectionHeader
 import persona.core.designsystem.PersonaTheme
+import persona.core.designsystem.QuestionEvidence
 import persona.core.designsystem.Status
+import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PhIcon
 import persona.core.designsystem.icons.PhIcons
 import persona.core.domain.inbox.InboxItem
@@ -60,6 +65,7 @@ sealed interface NeedsYouLine {
         val terminal: Boolean = false,
         /** The side session the card is from (#7944): the line opens [session], its parent, with that side shown. */
         val side: SessionKey? = null,
+        val contextView: JsonElement? = null,
     ) : NeedsYouLine {
         override val key: String get() = row ?: "agent:$requestId"
     }
@@ -107,7 +113,7 @@ fun needsYou(
         NeedsYouLine.Agent(request.homeKey, request.id, request.kind, request.toolName,
             who = if (request.homeKey in foldedHomes) agentName(null, null, bySession[request.homeKey])
                 else agentName(request, bySession[request.homeKey]), what = oneLine(request.headline.shown),
-            side = request.sideHome)
+            side = request.sideHome, contextView = request.contextView.takeIf { request.kind == "question" })
     }
     val all: List<NeedsYouLine> = agents + inboxLines(messages)
     return NeedsYou(all.take(shown), (all.size - shown).coerceAtLeast(0))
@@ -128,10 +134,18 @@ fun needsYouBySession(rows: List<NeedsYouRow>, sessions: List<Session>, messages
         NeedsYouLine.Agent(row.key, card?.id.orEmpty(), card?.kind ?: "screen", card?.toolName,
             who = agentName(card?.sessionTitle?.takeIf { card.foldedUnder.isNullOrBlank() }, card?.cwd, session),
             what = card?.let { oneLine(it.headline.shown) }.orEmpty(),
-            row = row.id, terminal = card == null, side = card?.sideHome)
+            row = row.id, terminal = card == null, side = card?.sideHome,
+            contextView = card?.contextView.takeIf { card?.kind == "question" })
     }
     return agents + inboxLines(messages)
 }
+
+/**
+ * Projects session-deduplicated [needsYouBySession] lines into the home [NeedsYou] summary used by Brief and Board so
+ * every style displays the same count and order aligned with the Agents tab badge.
+ */
+fun needsYouFromLines(lines: List<NeedsYouLine>, shown: Int = NeedsYouShown): NeedsYou =
+    NeedsYou(lines.take(shown), (lines.size - shown).coerceAtLeast(0))
 
 /** The inbox items still to do in "Needs you" (not those the AI twin has in hand), newest first. */
 private fun inboxLines(messages: List<NeedsYouMessage>): List<NeedsYouLine> {
@@ -186,18 +200,34 @@ internal fun NeedsYouSection(needs: NeedsYou, onOpen: (NeedsYouLine) -> Unit, on
         JSectionHeader(stringResource(R.string.assistant_needs_you_header), count = needs.total, status = Status.NeedsYou)
         needs.lines.forEachIndexed { index, line ->
             key(line.key) {
-                JGroupItem(GroupPosition.of(index, count)) {
-                    JRow(needsYouWho(line), subtitle = line.what.ifBlank { null }, subtitleLines = 1, onClick = { onOpen(line) },
-                        leading = {
-                            // Regular weight: some fill glyphs (a terminal window, a checklist) read as solid blocks.
-                            JIcon(needsYouIcon(line), null, tint = if (line is NeedsYouLine.Agent) palette.needsYou.dot else palette.ink2)
-                        })
-                }
+                NeedsYouGroupedRow(line, GroupPosition.of(index, count), onOpen)
             }
         }
         if (needs.more > 0) JGroupItem(GroupPosition.of(count - 1, count)) {
             JRow(pluralStringResource(R.plurals.assistant_needs_you_more, needs.more, needs.more), onClick = onMore,
                 leading = { JIcon(PhIcons.Tray, null, tint = palette.ink2) })
+        }
+    }
+}
+
+/** Keep evidence beside the row's own tap target so local evidence controls never open the request. */
+@Composable
+internal fun NeedsYouGroupedRow(line: NeedsYouLine, position: GroupPosition, onOpen: (NeedsYouLine) -> Unit) {
+    val palette = PersonaTheme.palette
+    val what = when {
+        line.what.isNotBlank() -> line.what
+        line is NeedsYouLine.Agent && line.terminal -> stringResource(persona.core.designsystem.R.string.designsystem_decision_screen)
+        else -> null
+    }
+    JGroupItem(position) {
+        Column {
+            JRow(needsYouWho(line), subtitle = what, subtitleLines = 1, onClick = { onOpen(line) },
+                leading = {
+                    // Regular weight: some fill glyphs (a terminal window, a checklist) read as solid blocks.
+                    JIcon(needsYouIcon(line), null, tint = if (line is NeedsYouLine.Agent) palette.needsYou.dot else palette.ink2)
+                })
+            QuestionEvidence((line as? NeedsYouLine.Agent)?.contextView,
+                Modifier.fillMaxWidth().padding(start = Tokens.Space.l, end = Tokens.Space.l, bottom = Tokens.Space.s))
         }
     }
 }

@@ -24,7 +24,8 @@ const read = (manager: string, kind: string) => {
 };
 const render = async () => {
   await act(async () => root.render(<TaskExecutionFields draft={blankTask()} disabled={false} onChange={() => {}} />));
-  await act(async () => { const el = host.querySelector("details")!; el.open = true; el.dispatchEvent(new Event("toggle")); });
+  // the options are a fold: its header opens it, and its fields mount then
+  await act(async () => { host.querySelector<HTMLButtonElement>("[data-task-execution] > button[aria-expanded]")!.click(); });
   await flush();
 };
 beforeEach(() => {
@@ -53,7 +54,7 @@ it("waits for a known default and refreshes its inherited computer when that def
   await reply(read("first", "/purposes/assistant"), purpose("first-model"));
   await reply(read("first", "/launchers?"), launchers);
   await reply(read("first", "/models?"), models("first-model"));
-  expect(host.querySelector("summary")!.textContent).toContain("first-model");
+  expect(host.querySelector("[data-task-execution] > button")!.textContent).toContain("first-model");
   await act(async () => setRosterDefault("second")); await flush();
   expect(host.textContent).not.toContain("first-model");
   expect(host.textContent).not.toContain("First computer");
@@ -74,7 +75,8 @@ it.each(["/purposes/assistant", "/launchers?", "/models?"])("retires a late %s r
   expect(host.textContent).not.toContain("First computer");
   await reply(read("second", "/purposes/assistant"), purpose("second-model"));
   await reply(read("second", "/launchers?"), launchers);
-  const picker = () => host.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  // the model picker, not the options fold's own header
+  const picker = () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].find((b) => !b.matches("[data-task-execution] > button"))!;
   expect(picker().closest("fieldset")?.disabled).toBe(true);
   // The old transport deliberately ignores AbortSignal, including after the current read fails.
   await reply(read("second", "/models?"), { error: "Second catalog unavailable" }, 503);

@@ -51,6 +51,7 @@ internal class FakeChatTransport : ChatTransport {
     var secretRunEnv: Boolean? = null
     var outcome = ResolveOutcome()
     var goneStatus: String? = null
+    var imageItemId: String? = null
     var fullItemId: String? = null
     var branchFetch: (suspend (SessionKey, String) -> ConversationBranch)? = null
     override suspend fun machines() = machineList
@@ -69,7 +70,10 @@ internal class FakeChatTransport : ChatTransport {
         resolveOutcome(id, resolution).also { this.handoffCard = handoffCard }
     override suspend fun resolveOutcome(id: String, resolution: Resolution, handoffCard: Boolean, secretRunEnv: Boolean): ResolveOutcome =
         resolveOutcome(id, resolution, handoffCard).also { this.secretRunEnv = secretRunEnv }
-    override suspend fun image(session: SessionKey, itemId: String) = byteArrayOf()
+    override suspend fun image(session: SessionKey, itemId: String): ByteArray {
+        imageItemId = itemId
+        return byteArrayOf()
+    }
     override suspend fun fullItem(session: SessionKey, itemId: String): Item {
         fullItemId = itemId
         return Item(itemId)

@@ -125,16 +125,18 @@ nonisolated enum Rewind {
         if s.assistant {
             guard s.capabilities?.rewind == true else { return nil }
         } else if s.capabilities?.rewind != true {
-            // Not declared (an older node) or declared off: an Agent's own Claude row, as before.
+            // Not declared (an older node) or declared off: defer to the resolved driver descriptor / Claude fallback.
             guard s.sourceKind == nil else { return nil }
-            if let agent = s.agent, agent != "claude" { return String(localized: "Claude only") }
+            if !s.isClaude && !DriverDescriptorBuiltins.behaviorsRewind(for: s.resolvedFamily) { return String(localized: "Claude only") }
             if s.capabilities?.rewind == false { return nil }
         }
-        if s.state == .offline || s.starting == true { return StateName.notRunning.text }
-        if s.switching == true || s.compaction?.state == .running { return RewindEditBlockReason.switching.localizedLabel }
+        // An idle assistant conversation is listed offline while its headless process is released and still rewinds;
+        // one that is starting is Working (#22457, the same order as `RewindEditEligibility.evaluate`).
+        if !s.assistant && (s.state == .offline || s.starting == true) { return StateName.notRunning.text }
+        if s.switching == true { return RewindEditBlockReason.switching.localizedLabel }
         if s.state == .needsYou || s.pendingInteractions > 0 { return StateName.needsYou.text }
-        if s.state == .working { return StateName.working.text }
-        if s.ownQueuedCount > 0 || s.pendingInput == true || !(s.undelivered ?? []).isEmpty { return RewindEditBlockReason.queued.localizedLabel }
+        if s.state == .working || (s.assistant && s.starting == true) || s.compaction?.state == .running { return StateName.working.text }
+        if s.ownQueuedCount > 0 || s.pendingInput == true || s.hasWaitingUndelivered { return RewindEditBlockReason.queued.localizedLabel }
         return ""
     }
 
@@ -204,8 +206,10 @@ private struct RewindDialogs: ViewModifier {
             .accessibleConfirmationDialog("Rewind to Here", isPresented: Binding(get: { menu.rewinding != nil }, set: { if !$0 { menu.rewinding = nil } }),
                                 titleVisibility: .visible, hasCancel: true, presenting: menu.rewinding) { ask in
                 if block.isEmpty {
-                    Button(Rewind.Restore.conversation.title) { menu.rewind?(ask.id, ask.text, .conversation) }
-                    if offer.code {
+                    if ask.restore != .codeAndConversation {
+                        Button(Rewind.Restore.conversation.title) { menu.rewind?(ask.id, ask.text, .conversation) }
+                    }
+                    if offer.code, ask.restore != .conversation {
                         Button(Rewind.Restore.codeAndConversation.title, role: .destructive) {
                             // The next question waits for this dialog to go: one presented while it leaves is dropped.
                             Task {

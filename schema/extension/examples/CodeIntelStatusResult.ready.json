@@ -1,0 +1,1 @@
+{"available": true, "languages": [{"lang": "go", "status": "ok", "binary": "gopls"}, {"lang": "rust", "status": "missing", "binary": "rust-analyzer"}], "roots": ["/home/me/src"]}

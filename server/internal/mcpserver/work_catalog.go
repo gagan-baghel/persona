@@ -51,7 +51,7 @@ func searchWorkTools(ctx context.Context, args json.RawMessage) map[string]any {
 	}
 	var guideLoaded, guideDeferred []string
 	for name := range snapshot.WorkGuide {
-		if !matchesTerm(name) {
+		if !matchesTerm(strings.ToLower(name)) {
 			continue
 		}
 		if alwaysLoaded[name] {

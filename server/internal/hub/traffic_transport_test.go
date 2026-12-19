@@ -1,17 +1,14 @@
 package hub
 
 import (
-	"bytes"
 	"errors"
-	"log"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestTrafficPushResultsAndCategories(t *testing.T) {
-	var output bytes.Buffer
-	h := &Hub{logger: log.New(&output, "", 0)}
+	h, output := trafficTestLog()
 	p := &Pusher{traffic: h.recordTraffic}
 	d := Device{DeviceID: "private-registration", CredentialID: "private-credential", Name: "private-name", APNSToken: "private-token", Kind: "iphone"}
 	for _, event := range []string{"start", "update", "end", "private-event"} {
@@ -27,14 +24,10 @@ func TestTrafficPushResultsAndCategories(t *testing.T) {
 	h.flushTraffic(time.Now(), true)
 	text := output.String()
 	for _, private := range []string{"private-registration", "private-credential", "private-name", "private-token", "private-event", "private-state", "private-error", "private-widget", "private-interaction"} {
-		if strings.Contains(text, private) {
-			t.Fatalf("private value %q entered telemetry", private)
-		}
+		requireThat(t, !strings.Contains(text, private), "private value %q entered telemetry", private)
 	}
 	for _, event := range []string{"liveactivity_start", "liveactivity_update", "liveactivity_end", "liveactivity_unknown", "background_widget", "background_withdraw"} {
-		if !strings.Contains(text, "event="+event) {
-			t.Fatalf("missing category %s: %s", event, text)
-		}
+		requireThat(t, strings.Contains(text, "event="+event), "missing category %s: %s", event, text)
 	}
 	if strings.Count(text, "action=accepted status=200") != 6 || strings.Count(text, "action=failed") != 3 {
 		t.Fatal(text)

@@ -8,3 +8,13 @@ func init() {
 		"PUT /api/v1/resources",
 	)
 }
+
+// Lane tools use a node-attested caller. Only the main conversation can manage lanes.
+const (
+	ResourceLaneTool        = "resource_lane"
+	ResourceLaneControlTool = "resource_lane_control"
+)
+
+func IsResourceLaneTool(name string) bool {
+	return name == ResourceLaneTool || name == ResourceLaneControlTool
+}

@@ -1,0 +1,100 @@
+// Package logicalhistory is a conversation's history as the manager reads it across the conversation's segments, and
+// the branches it keeps of it (docs/assistant/assistant.md "Logical assistant conversations", docs/protocol/protocol.md
+// "History branches and in-place edit projection (#18238)"): a logical conversation's pages, single items and images,
+// user-input index, user-input previews, window of items around a position and handoff, each read from its physical
+// sources and checked against a switch that moved them; and the branches a rewind or an edit leaves (the snapshot taken
+// before a rewind reaches the node, the overlay of versions on session.items, an archived item a client still asks for,
+// the feed cards a branch hides, and the branch route). It moved out of the root package as one component
+// (docs/server/architecture.md "The assistant root package"): it reaches the rest of the assistant only through its
+// Host, and the root reaches it only through its exported methods.
+//
+//persona:layer application
+package logicalhistory
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/platform"
+	"github.com/nwverse/persona/server/internal/assistant/ports"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+// Host is what logical history takes from the rest of the assistant: the platform's base and routes, and what it asks
+// of the other parts in its own words (docs/server/architecture.md "The assistant root package"). The root's
+// logicalhistory_wire.go implements it.
+type Host interface {
+	platform.Base
+	platform.Routes
+
+	// CachedFeed is the conversation's feed cards with these ids, copied out of the feed the assistant keeps without a
+	// database, in its order.
+	CachedFeed(conversation string, ids []proto.FeedID) []assistantwire.FeedItem
+	// Canonical is machine's id as the manager keeps it.
+	Canonical(machine string) string
+	// ConversationAvailable refuses a conversation that is deleted or protected.
+	ConversationAvailable(ctx context.Context, machine string, id string) error
+	// Handoff is the main conversation's handoff of a logical conversation, bounded as a switch bounds it: the summary
+	// its source stored, its last turns, and whether a part of them is missing.
+	Handoff(summary string, recent []prompts.HandoffTurn, partial bool) (json.RawMessage, error)
+	// HiddenFromExtension says whether conversation id is hidden from an extension's requests (its space or its
+	// directory is one extensions may not see).
+	HiddenFromExtension(ctx context.Context, id string) bool
+	// HistoryAnswer is durable history's answer to a read of machine's conversation; false when it does not answer it.
+	HistoryAnswer(ctx context.Context, machine string, method string, raw json.RawMessage) (json.RawMessage, bool, error)
+	// HistoryRewound tells durable history that a rewind changed machine's session sid, and wakes its sweep.
+	HistoryRewound(machine string, sid string)
+	// Hub is the hub's device calls; nil when the assistant runs without a hub.
+	Hub() ports.Hub
+	// IsMain says whether machine's session sid is the main conversation (machine "": on any machine).
+	IsMain(ctx context.Context, machine string, sid string) bool
+	// ListedSession is machine's session sid as it lists it, marked an assistant's by its machine; false when the
+	// machine lists none.
+	ListedSession(ctx context.Context, machine string, sid string) (proto.Session, bool)
+	// LogicalChanged drops the assistant's cached index of logical conversations, which a read found changed.
+	LogicalChanged()
+	// LogicalConversation is the logical conversation machine's physical session belongs to; nil without one.
+	LogicalConversation(ctx context.Context, st ports.LogicalConversationStore, machine string, session string) (*db.LogicalConversation, error)
+	// LogicalRewind hands a rewind to the logical conversation the call names, through its own transport; false when
+	// the call is not a logical conversation's.
+	LogicalRewind(ctx context.Context, machine string, call devicewire.NodeCall) (json.RawMessage, bool, error)
+	// MissingTranscript says whether err is a machine's answer that the session has no transcript yet.
+	MissingTranscript(err error) bool
+	// PhysicalDevices are the user's machines as a physical call reaches them (past the logical conversations' layer);
+	// nil when the assistant has none.
+	PhysicalDevices() ports.Devices
+	// PresentFeed makes a branch's feed cards what the feed shows, in place: each presented (a task's notice read),
+	// then settled and filed.
+	PresentFeed(ctx context.Context, items []assistantwire.FeedItem)
+	// RawFeed is a conversation's feed cards since a time, as stored, with nothing worked out on reading.
+	RawFeed(ctx context.Context, conversation string, since time.Time) ([]assistantwire.FeedItem, error)
+	// ReadPhysical reads one physical source of a logical conversation on machine, without writing to it.
+	ReadPhysical(ctx context.Context, machine string, method string, params any) (json.RawMessage, error)
+	// Refusal is a logical conversation's refusal with its code, in the request's language.
+	Refusal(ctx context.Context, code string) error
+	// SupersedeQuotes marks the cached quotes of a conversation's items a rewind or an edit truncated as superseded,
+	// so later relays cannot pass the replaced text on.
+	SupersedeQuotes(ctx context.Context, conversation string, truncatedIDs []string)
+	// Supervises says whether conversation id hands out tasks rather than being a worker: the main conversation or a
+	// leader.
+	Supervises(ctx context.Context, id string) bool
+	// UnwrittenSegmentReadable says whether a segment whose source answered with no transcript or no generation reads
+	// as an empty span (its first message is still being delivered) rather than refusing the whole conversation.
+	UnwrittenSegmentReadable(ctx context.Context, c *db.LogicalConversation, seg logwire.Segment) bool
+}
+
+// Component is logical history, with the branches' book: the edit groups a send names for a while, and the branches
+// kept in memory when the assistant runs without a database.
+type Component struct {
+	host     Host
+	branches branchBook
+}
+
+// New is logical history on h, with an empty book.
+func New(h Host) *Component { return &Component{host: h} }

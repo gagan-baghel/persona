@@ -39,13 +39,16 @@ const (
 	CapMachines Capability = "machines" // Machines
 	CapRecall   Capability = "recall"   // (none: a program's connector declares it; Recaller is found by RecallerOf)
 	// CapInboxVisibility is a promise that the provider enforces initialize.inbox_visibility before returning source
-	// content, including a positive group-type preflight for the all-direct-chats switch. Older providers do not
-	// declare it, so the manager's fallback refuses reads it cannot authorize on their behalf.
+	// content, including a positive group-type preflight for the all-direct-chats switch. A declaring provider may still
+	// refuse global reads; when it returns them as normalized message/chat rows, the manager independently filters them
+	// again before model delivery (docs/assistant/inbox.md). Older providers do not declare it, so reads they cannot
+	// authorize remain refused.
 	CapInboxVisibility Capability = "inbox_visibility" // (none)
 	// History import (docs/protocol/connector-protocol.md "History"): CapHistory needs CapArchive, CapHistoryAnchors
-	// needs CapHistory.
-	CapHistory        Capability = "history"         // History
-	CapHistoryAnchors Capability = "history_anchors" // HistoryAnchorsReader
+	// needs CapHistory, and CapHistoryLocalAnchors needs CapHistoryAnchors.
+	CapHistory             Capability = "history"               // History
+	CapHistoryAnchors      Capability = "history_anchors"       // HistoryAnchorsReader
+	CapHistoryLocalAnchors Capability = "history_local_anchors" // (none: promises fill="local" local-only anchor seed over history.anchors)
 	// CapOutboundSend declares that a connector participates in owner-approved outbound sends
 	// (connector.outbound.prepare + connector.outbound.send).
 	CapOutboundSend Capability = "outbound_send" // OutboundSender
@@ -68,6 +71,20 @@ type Manifest struct {
 	// connector_gate says, the user confirms them on the phone (Decide). A deny rule still denies. It is a floor the
 	// connector sets for its writes, not a permission: the user's own sends (Registry.Run) are not gated at all.
 	ConfirmAlways []string
+	// WritePolicies are what the connector promises about some of its write actions, one entry per exact action
+	// (WritePolicy). They only ever let the gate ask less under the hub's own checks (connector.gate): a
+	// connector_gate rule, ConfirmAlways, a conversation that confirms each write and the outbound privacy review still
+	// win, and the hub refuses a policy for an action whose name reads as sending, paying, deleting or touching
+	// credentials (CheckWritePolicies).
+	WritePolicies []WritePolicy
+	// VisibleWrites declares visible-write audience, format, and prose field paths for exact write actions.
+	VisibleWrites []VisibleWritePolicy
+	// HandlePrefixes registers connector-specific opaque handle prefixes (for example "usr_" or "ch_") observed when
+	// leaked into human-visible writes.
+	HandlePrefixes []string
+	// Autolinks registers destination-platform autolink prefixes (for example "#" or "!") exempted from bare-reference
+	// observations.
+	Autolinks []string
 	// Poll is how often the hub asks Archive for changes; 0 is the hub's default.
 	Poll time.Duration
 	// InboxSwitch: it brings things into the Inbox through a path of the manager's own, not Collect (mail, #5307), and
@@ -80,6 +97,12 @@ type Manifest struct {
 	// one kind of conversation kept apart from the rest (a feed's posts the user is in, besides the chats), or ids
 	// the knowledge base had before a connector moved (docs/protocol/connector-protocol.md "Knowledge base"). Same pattern as an id.
 	ArchiveSources []string
+	// HistoryPageLimit caps archive.history reads. Zero leaves sizing to the profile.
+	HistoryPageLimit int
+	// HistoryFill is the read mode its history import currently uses, when it reports one. It is runtime
+	// information rather than a capability: the hub passes it to the knowledge base so a change can release
+	// conversations deferred under an earlier mode. Empty: the source reports no mode.
+	HistoryFill string
 	// MetaDescription says what its events' meta is, for the model that relates new messages to them: required with
 	// CapMeta, refused without it.
 	MetaDescription string
@@ -106,6 +129,26 @@ func (m Manifest) Listed(name string) bool { return !slices.ContainsFunc(m.Unlis
 // AlwaysConfirms says whether the action name is one the gate always has the user confirm (ConfirmAlways).
 func (m Manifest) AlwaysConfirms(name string) bool {
 	return slices.ContainsFunc(m.ConfirmAlways, matching(name))
+}
+
+// WritePolicyFor is the write policy declared for the exact action name, if there is one.
+func (m Manifest) WritePolicyFor(name string) (WritePolicy, bool) {
+	for _, p := range m.WritePolicies {
+		if p.Action == name {
+			return p, true
+		}
+	}
+	return WritePolicy{}, false
+}
+
+// VisibleWritePolicyFor is the visible-write policy declared for the exact action name, if there is one.
+func (m Manifest) VisibleWritePolicyFor(name string) (VisibleWritePolicy, bool) {
+	for _, p := range m.VisibleWrites {
+		if p.Action == name {
+			return p, true
+		}
+	}
+	return VisibleWritePolicy{}, false
 }
 
 // matching is whether a pattern (path.Match) matches name.

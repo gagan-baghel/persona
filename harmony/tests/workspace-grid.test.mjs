@@ -16,7 +16,7 @@ registerHooks({
     if (specifier.endsWith('/Wire') && context.parentURL?.endsWith('/MachineDashboard.ets')) {
       return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
     }
-    if (specifier === '../core/TokenFormat' && context.parentURL?.endsWith('/MachineDashboard.ets')) {
+    if ((specifier === '../core/TokenFormat' || specifier === '../core/SupervisionFleet' || specifier === '../core/MachineProblems') && context.parentURL?.endsWith('/MachineDashboard.ets')) {
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     }
     return next(specifier, context);

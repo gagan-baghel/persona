@@ -26,7 +26,7 @@ struct ExtensionSettingsLifecycleTests {
         var detail = try decode()
         let market = ExtensionSettingsPolicy(detail: detail)
         #expect(market.market == "m1" && market.canCheck && market.canAutoUpgrade && market.canEnable)
-        #expect(!market.canUninstall && market.uninstallReason == ExtensionSettingsPolicy.uninstallPreviewGap)
+        #expect(market.canUninstall && market.uninstallReason == ExtensionSettingsPolicy.marketUninstallNote)
         #expect(market.runtime == String(localized: "Not provided"))
         #expect(market.runtime != detail.plugin.kind, "a contribution category is not execution-runtime metadata")
         #expect(ExtensionText.autoUpgradeShown(detail.plugin))
@@ -71,7 +71,7 @@ struct ExtensionSettingsLifecycleTests {
         #expect(!removed.canAutoUpgrade, "a paused preference stays visible but cannot be edited")
         #expect(!removed.canCheck, "there is no registered market to check")
         #expect(removed.updateReason == String(localized: "Its market was removed. Add the market again with the same address to check for new versions."))
-        #expect(removed.uninstallReason == ExtensionSettingsPolicy.uninstallPreviewGap, "pausing update checks must not rewrite the installation provenance")
+        #expect(removed.canUninstall && removed.uninstallReason == ExtensionSettingsPolicy.marketUninstallNote, "pausing update checks must not rewrite the installation provenance")
 
         detail.plugin.autoUpgrade = false
         #expect(!ExtensionText.autoUpgradeShown(detail.plugin), "an explicitly disabled preference stays off too")

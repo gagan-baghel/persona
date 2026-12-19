@@ -29,7 +29,7 @@ import type { ToolStep } from "../../lib/work-groups";
 import { NO_WORKFLOW_CALLS, workflowCalls } from "../../lib/workflows";
 import { TWEEN_MS } from "../../ui/motion";
 import { ChatContext, type ChatContextValue } from "./chat-context";
-import { RunningStatusView } from "./RunningStatusBar";
+import { RunningStatusView } from "../shell/chat/RunningStatusBar";
 import { SegmentView } from "./SegmentView";
 import { WorkflowCallCard } from "./WorkflowCard";
 import { WorkflowCard } from "./WorkflowRun";
@@ -171,7 +171,7 @@ describe("the card in the chat", () => {
     expect(card.textContent).toContain("parity-audit");
     expect(card.textContent).not.toContain("子 Agent"); // no kind label before a workflow's title
     expect(q("[data-task-status]")!.dataset.taskStatus).toBe("running");
-    expect(text("[data-task-status]")).toBe("运行中");
+    expect(text("[data-task-status]")).toBe("进行中");
     expect(q("[data-task-status] svg")).toBeNull(); // a spinner, not an outcome's icon
     expect([...host.querySelectorAll("[data-task-meta] > *")].map((e) => e.textContent)).toEqual(["Workflow", "12.3K tokens", "37 次工具调用", "已运行 1 分 55 秒"]);
     act(() => vi.advanceTimersByTime(2000));
@@ -179,7 +179,7 @@ describe("the card in the chat", () => {
     expect(text("[data-workflow-progress-line]")).toBe("Verify · 4/5 Agent");
     expect([...host.querySelectorAll<HTMLElement>("[data-workflow-strip] [data-cell]")].map((c) => c.dataset.cell)).toEqual(["done", "done", "done", "done", "running"]);
     expect(q("[data-workflow-strip]")!.getAttribute("aria-hidden")).toBe("true");
-    expect(q('[data-workflow-strip] [data-cell="running"]')!.title).toBe("verify:5 · 运行中");
+    expect(q('[data-workflow-strip] [data-cell="running"]')!.title).toBe("verify:5 · 进行中");
     expect(q("[data-strip-more]")).toBeNull();
     // the old head's pieces are the panel detail's now
     expect(q("[data-workflow-status], [data-workflow-counts], [data-workflow-now]")).toBeNull();
@@ -308,7 +308,7 @@ describe("the panel's detail card", () => {
     act(() => root.render(<WorkflowCard run={running()} scope="dlg:" onJump={jump} />));
     const card = q('[data-workflow-card="running"]')!;
     expect(card.dataset.workflowTask).toBe("w1");
-    expect(text("[data-workflow-status]")).toBe("运行中");
+    expect(text("[data-workflow-status]")).toBe("进行中");
     expect(text("[data-workflow-counts]")).toBe("4/5+");
     expect(text("[data-workflow-now]")).toBe("当前 Verify：verify:5");
     expect(host.querySelectorAll("[data-phase]")).toHaveLength(2);
@@ -601,7 +601,7 @@ describe("the running bar while a workflow keeps the agent working", () => {
     expect(text("[data-running-verb]")).toBe("后台 workflow · Verify · 4/5+");
     expect(q("[data-running-background]")!.dataset.runningBackground).toBe("workflow");
     expect(text("[data-running-elapsed]")).toBe("1 分 55 秒"); // from the run's start (5 s in), not the turn's
-    expect(host.textContent).not.toContain("运行中");
+    expect(host.textContent).not.toContain("进行中");
   });
 
   it("names the other runs in words, and keeps the count and them whole while the words before give way", () => {
@@ -626,10 +626,11 @@ describe("the running bar while a workflow keeps the agent working", () => {
     act(() => root.render(<RunningStatusView live={null} working startedAt={at(0)} background={bg} step={{ kind: "tool", tool: "Agent" }} />));
     expect(text("[data-running-verb]")).toBe("Agent 运行中…");
     expect(q("[data-running-background]")).toBeNull();
-    // the chat's "Working…" ticks: the bar is the turn's, with its own time beside it (cindy, #5312)
+    // the chat's live work line ticks: the guessed workflow yields to the turn, and the dock yields its foreground clock (#22156)
     act(() => root.render(<RunningStatusView live={null} working startedAt={at(0)} background={bg} clock={false} />));
     expect(text("[data-running-verb]")).toBe("正在思考…");
-    expect(text("[data-running-elapsed]")).toBe("2 分 0 秒");
+    expect(q("[data-running-background]")).toBeNull();
+    expect(q("[data-running-elapsed]")).toBeNull();
     // nothing of its own shows: the workflow, with its clock
     act(() => root.render(<RunningStatusView live={null} working startedAt={at(0)} background={bg} />));
     expect(text("[data-running-verb]")).toBe("后台 workflow · Verify · 4/5+");

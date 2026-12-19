@@ -11,7 +11,7 @@
     <string name="assistant_saved_prompts_empty">保存済みプロンプトがありません</string>
     <string name="assistant_saved_prompts_use">チャットで / を入力すると、保存済みプロンプトをメッセージ欄に挿入できます。リストはお使いの端末間で共有されます。</string>
     <string name="assistant_saved_prompts_unavailable">保存済みプロンプトは利用できません</string>
-    <string name="assistant_saved_prompts_unavailable_detail">このアシスタントで保存済みプロンプトを使うには、ハブを更新してください。</string>
+    <string name="assistant_saved_prompts_unavailable_detail">このアシスタントで保存したプロンプトを使うには、Persona サーバーを更新してください。</string>
     <string name="assistant_saved_prompts_load_failed">保存済みプロンプトを読み込めませんでした</string>
     <string name="assistant_saved_prompts_write_failed">保存済みプロンプトを変更できませんでした。%1$s</string>
     <string name="assistant_saved_prompts_save_failed">プロンプトを保存できませんでした。%1$s</string>

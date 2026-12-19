@@ -37,7 +37,7 @@ const defaultTimers: TimerAdapter = { setInterval: (fn, ms) => globalThis.setInt
 const fields: { [T in NativeType]: readonly (keyof Omit<Extract<Wire.Component, { type: T }>, "type" | "key">)[] } = {
   text: ["text", "style"], metric: ["label", "value", "detail", "tone", "icon", "icon_color", "spark"],
   progress: ["label", "ratio", "detail", "tone"], row: ["title", "subtitle", "value", "badge", "action", "icon", "avatar", "thumbnail", "icon_color", "control", "actions", "spark"],
-  button: ["title", "action", "role"], link: ["title", "url"], field: ["name", "label", "kind", "value", "choices", "placeholder", "earliest", "latest", "detail"],
+  button: ["title", "action", "role"], link: ["title", "url"], field: ["name", "label", "kind", "bind", "value", "choices", "placeholder", "earliest", "latest", "detail"],
   divider: [], chart: ["kind", "series", "title", "unit", "stacked", "detail", "center", "rising"], stat_grid: ["stats"],
   segmented: ["name", "choices", "value", "action"], markdown: ["text"], table: ["columns", "rows", "caption"],
   empty: ["title", "detail", "icon", "button", "icon_color"], loading: ["title"], header: ["title", "subtitle", "badges", "facts", "avatar"],
@@ -48,6 +48,11 @@ const fields: { [T in NativeType]: readonly (keyof Omit<Extract<Wire.Component, 
   graph: ["nodes", "edges", "layout", "direction", "selected", "folded"],
   scene: ["alt", "caption", "poster", "camera", "shapes", "labels", "pins"],
   map: ["title", "alt", "caption", "aspect", "viewport", "markers", "routes", "links", "static", "show_list"],
+  cell_strip: ["title", "caption", "cells"],
+  matrix_grid: ["title", "columns", "row_labels", "col_labels", "cells"],
+  diagram: ["alt", "view_box", "aspect", "nodes"],
+  formula: ["title", "terms", "caption"],
+  control_bar: ["kind", "label", "bind", "options", "min", "max", "step", "unit"],
 };
 // Length-prefixed segments stay unambiguous without repeatedly JSON-escaping ancestor paths.
 function pathPart(parent: string, ...segments: string[]): string {
@@ -151,9 +156,14 @@ export class Renderer implements HookOwner {
         const identity = JSON.stringify([key, slot]);
         if (registrations.size >= this.limits.callbacks) throw new Error("UI callback limit exceeded");
         const id = previousActions.get(identity) ?? `cb.${globalThis.crypto.randomUUID()}`;
-        const options = lower(cb.options, key, depth + 1, ancestors, pathPart(slot, "options"));
-        if (Object.keys(options).some((name) => !["confirm", "submit", "push", "values"].includes(name))) throw new Error("invalid callback action options");
-        if (options.push && (options.push.page !== undefined || Object.keys(options.push).some((name) => !["ui", "state", "title"].includes(name)))) throw new Error("assistant-only action");
+        const options = lower(cb.options === undefined ? {} : cb.options, key, depth + 1, ancestors, pathPart(slot, "options"));
+        const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+        if (!isRecord(options) || Object.keys(options).some((name) => !["confirm", "submit", "push", "values"].includes(name))) throw new Error("invalid callback action options");
+        if (options.values !== undefined && !isRecord(options.values)) throw new Error("invalid callback action options");
+        if (options.push !== undefined) {
+          if (!isRecord(options.push)) throw new Error("invalid callback action options");
+          if (options.push.page !== undefined || Object.keys(options.push).some((name) => !["ui", "state", "title", "presentation"].includes(name))) throw new Error("assistant-only action");
+        }
         const action = { ...options, id } as Wire.Action;
         registrations.set(id, { identity, key, action, callback: cb });
         return action;
@@ -218,8 +228,9 @@ export class Renderer implements HookOwner {
       const key = addKey(element.key);
       const identity = nativeIdentity(JSON.stringify([path, kind]));
       const { children, ...props } = element.props;
-      const allowed: readonly string[] = kind === "view" ? ["title", "state", "refresh_after", "search", "filter", "tabs", "layout", "review"]
-        : kind === "section" ? ["title", "footer", "more", "pane", "span", "icon", "icon_color", "link", "columns"] : fields[kind];
+      const allowed: readonly string[] = kind === "view" ? ["title", "state", "no_cache", "model", "refresh_after", "search", "filter", "tabs", "layout", "review"]
+        : kind === "section" ? ["title", "footer", "more", "pane", "span", "icon", "icon_color", "link", "columns", "collapsible", "collapsed", "visible"]
+        : [...fields[kind], "span", "visible"];
       if (!allowed || Object.keys(props).some((name) => !allowed.includes(name))) throw new Error("unknown native component prop");
       if (kind === "view" || kind === "section") {
         const items = resolve(children as Node, path, depth + 1);

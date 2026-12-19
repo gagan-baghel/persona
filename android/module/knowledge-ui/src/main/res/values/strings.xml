@@ -113,6 +113,13 @@
     <string name="knowledge_ui_recording_language">Language</string>
     <string name="knowledge_ui_recording_phone">Phone</string>
     <string name="knowledge_ui_recording_watch">Watch</string>
+    <string name="knowledge_ui_recording_lark">Feishu meeting bot</string>
+    <string name="knowledge_ui_recording_persona">Persona</string>
+    <string name="knowledge_ui_recording_participant">Participant</string>
+    <string name="knowledge_ui_recording_listener">Listener</string>
+    <string name="knowledge_ui_attendance_participant">Participant · Persona may answer by voice when addressed.</string>
+    <string name="knowledge_ui_attendance_listener">Listener · Persona only listens and stays silent in the meeting.</string>
+    <string name="knowledge_ui_attendance_failed">Couldn\u2019t change speaking mode: %1$s</string>
     <string name="knowledge_ui_recording_transcribing">Transcribing</string>
     <string name="knowledge_ui_recording_transcribing_note">Still transcribing. The transcript below fills in as it goes.</string>
     <string name="knowledge_ui_recording_summary">Summary</string>

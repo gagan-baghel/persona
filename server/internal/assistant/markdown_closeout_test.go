@@ -11,15 +11,15 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-type closeoutDevices struct{ *fleetDevs }
-
-func (d closeoutDevices) NodeAnnounced(id, capability string) bool {
-	return id == "box" && capability == nodeproto.MarkdownCloseout
+func closeoutDevices(d *fleetDevs) *devsOver {
+	o := overDevs(d)
+	o.nodeAnnounced = func(id, capability string) bool { return id == "box" && capability == nodeproto.MarkdownCloseout }
+	return o
 }
 
 func TestWorkReportNegotiatedForEachRecipient(t *testing.T) {
 	s, f := newTaskService(t)
-	s.devs = closeoutDevices{newFleetDevs()}
+	s.devs = closeoutDevices(newFleetDevs())
 	closeoutOn(t, s)
 	check := func(name, prompt string, markdown bool) {
 		t.Helper()
@@ -51,7 +51,7 @@ func TestWorkReportNegotiatedForEachRecipient(t *testing.T) {
 	}
 	check("agent_start", f.starts[len(f.starts)-1]["prompt"].(string), true)
 	d, df, _ := newDispatchService(t, true)
-	d.devs = closeoutDevices{newFleetDevs()}
+	d.devs = closeoutDevices(newFleetDevs())
 	closeoutOn(t, d)
 	if r := dispatchCall(d, "mac", "caller-0001", "dispatch_start", `{"machine":"box","cwd":"/code/app","prompt":"Review the example."}`); r.IsError {
 		t.Fatal(resultText(r))
@@ -61,7 +61,7 @@ func TestWorkReportNegotiatedForEachRecipient(t *testing.T) {
 	ask, af := askService(t)
 	askingDevices := newFleetDevs()
 	askingDevices.add("box", "box")
-	ask.devs = closeoutDevices{askingDevices}
+	ask.devs = closeoutDevices(askingDevices)
 	stopped := justStopped("s1", askReply, time.Minute)
 	askingDevices.setSessions("box", []proto.Session{stopped})
 	af.setSessions("box", stopped)

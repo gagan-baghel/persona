@@ -65,7 +65,13 @@ struct DocumentCards: View {
 
     private var shown: [String] {
         guard let scope else { return [] }
-        return Array(paths.filter { model.filePresence.linkable($0, in: scope) }.prefix(6))
+        func isLinkable(_ path: String) -> Bool {
+            let appModel: AppModel = model
+            let presence: FilePresence = appModel.filePresence
+            return presence.linkable(path, in: scope)
+        }
+        let linkablePaths = paths.filter(isLinkable)
+        return Array(linkablePaths.prefix(6))
     }
 
     var body: some View {
@@ -123,6 +129,8 @@ struct ViewedImagesRow: View, Equatable {
     @Environment(\.viewImages) private var viewImages
     @Environment(\.fileScope) private var scope
     @Environment(\.imageZoom) private var pageZoom
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         #if DEBUG || PERF_SIGNPOST
@@ -188,8 +196,13 @@ struct ViewedImagesRow: View, Equatable {
 
     private func open(_ index: Int) {
         Haptics.tap()
-        let items = images.map { im in
-            ViewerImage(payload: im.payload, file: file(im), title: title(im), detail: machineName(im)) as ViewerImage
+        let items = images.enumerated().map { position, im in
+            let ref = file(im)
+            let height = images.count == 1 ? Theme.Size.box80 : tileHeight
+            let side = ViewedImageThumb.side(height: height, typeSize: typeSize) * displayScale
+            let placeholder = position == index && ref != nil
+                ? im.payload.flatMap { ChatImageLoader.cached($0, side: side) } : nil
+            return ViewerImage(payload: im.payload, file: ref, placeholder: placeholder, title: title(im), detail: machineName(im))
         }
         viewImages?(ImageViewing(images: [], index: index, conversation: [], source: "viewed-" + images[index].id, viewed: items))
     }
@@ -236,11 +249,14 @@ struct ViewedImagesRow: View, Equatable {
 
 /// One image the turn looked at, filling a rounded tile `height` tall (as wide as its shape allows): its bytes from the
 /// hub (scaled down, cached by `ChatImageLoader`), or the file's thumbnail (`FileThumbnails`) when only its path is
-/// known. `badge`: a small mark for a screenshot or a web page.
+/// known. `badge`: a small mark for a screenshot or a web page. `square`: a square tile whatever its shape (a reply's
+/// pictures, `ReplyFileRows`), and `missing` is told when a file's thumbnail does not come.
 struct ViewedImageThumb: View {
     var image: ViewedImage
     var height: CGFloat
     var badge = false
+    var square = false
+    var missing: (() -> Void)? = nil
     @Environment(AppModel.self) private var model
     @Environment(\.fileScope) private var scope
     @Environment(\.displayScale) private var displayScale
@@ -250,7 +266,8 @@ struct ViewedImageThumb: View {
     private let retries = ImageRetries.shared
 
     /// The long edge to decode to, in points: the picture fitted in it still fills the widest or the narrowest tile.
-    private var side: CGFloat { height * Theme.sizeScale(typeSize) * 1.6 }
+    static func side(height: CGFloat, typeSize: DynamicTypeSize) -> CGFloat { height * Theme.sizeScale(typeSize) * 1.6 }
+    private var side: CGFloat { Self.side(height: height, typeSize: typeSize) }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
@@ -269,7 +286,7 @@ struct ViewedImageThumb: View {
                 ThemedIcon(symbol).font(Theme.Font.secondary).foregroundStyle(.tertiary)
             }
         }
-        .scaledFrame(width: tileWidth(aspect, height: height), height: height)
+        .scaledFrame(width: square ? height : tileWidth(aspect, height: height), height: height)
         .clipShape(shape)
         .overlay(shape.stroke(Theme.cardStroke, lineWidth: Theme.Size.hairline))
         .overlay(alignment: .bottomLeading) {
@@ -289,6 +306,7 @@ struct ViewedImageThumb: View {
             let loaded = await load()
             picture = loaded
             if let p = image.payload, !Task.isCancelled { retries.loaded(p, ok: loaded != nil) }
+            if loaded == nil, image.payload == nil, !Task.isCancelled { missing?() }
         }
     }
 

@@ -1,0 +1,57 @@
+# The agents switch's mappings (internal/assistant/agentswitch, #7891): the agent_switch tool (#5973), which moves a
+# running Claude Code agent to another launcher and goes on with it, and agents_switch (#6008), which moves many at
+# once and queues the busy ones for the end of their turns. Replay it from server/ on the commit before the move,
+# after its preparation commit (the set's reads of the rest of the root go through agentswitch_wire.go: switchStopped,
+# the wrappers switchNothingRuns, switchStoppedAgent, switchExitText, switchAutoContinue, switchNotDone,
+# switchSendParams, switchSupervisedElsewhere, switchNodeReady and switchLauncherScopeErr, and switchUnsupported as a
+# Service method):
+#   go run ./scripts/assistant_extract -export-members -set agents_switch.go,agent_switch.go -state switchQ \
+#     -field zzagentswitch -to internal/assistant/agentswitch \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/agentswitch.map rewrite
+# The rewrite moves both files (git mv), turns s.store, s.logf, s.call, s.hello, s.device, s.devices and s.sessions
+# into the Host's methods, the Service methods below into Host methods, answerLanguage into answerlang.Of and the
+# switchQ field into the component's own. Then the hand edits, which the move's commit lists:
+# - The generated zzagentswitch_wire.go goes, and service.go and tools.go come back from the commit before the move.
+#   agentswitch_wire.go becomes the root's agent_switch.go (the name spec/cross-client-tracking.yaml and
+#   docs/cross-client-tracking.md cite): the alias switchQueue (service.go's switchQ field keeps its type's name), the
+#   accessor s.agentSwitch(), made on each use over &s.switchQ, the forwarders toolAgentSwitch, toolAgentsSwitch,
+#   queuedSwitchOf (tools.go) and switchQueueListed (service.go), switchStopped, which five root files call, and the
+#   adapter agentSwitchHost with the Service in a field. The preparation's wrappers become its methods; NodeReady keeps
+#   the physical devices' nodeAnnouncer assertion in the root.
+# - agentswitch/host.go is by hand: the package doc, the layer, and a Host that names platform.Base's Store, Logf,
+#   Call, Hello, Device, DeviceList and Sessions itself rather than embedding the base; Component (the queue) and New.
+# - switchQueue becomes Queue; the component reads the queue through c.q. Docs for AgentSwitch and AgentsSwitch.
+# - agentswitch/hooks.go has a queued switch (QueuedSwitchForTest, an alias of queuedSwitch, which keeps its name), the
+#   queue's key and reads, seeds and runs for the root's three switch tests and one subtest of
+#   todo_context_handoff_test.go, which reach the queue through ft.s.switchQ and ft.s.agentSwitch().
+# - agentswitch/agentswitch_test.go tests both tools, the plans, the batch and the queue on a fake Host over
+#   platformtest.FakeBase.
+
+# The Service members the component reaches through its Host. Store, Logf, Call, Hello, Device, DeviceList and Sessions
+# come from platform.map's base lines; the Host names them itself rather than embedding platform.Base.
+host archiveStore Store
+host confirmOutbound ConfirmOutbound
+host decoratedSession DecoratedSession
+host findAgent FindAgent
+host machineByName MachineByName
+host pendingInteractions PendingInteractions
+host sessionUnresolvedApproval SessionUnresolvedApproval
+host switchAutoContinue AutoContinueSource
+host switchExitText ExitText
+host switchLauncherScopeErr LauncherScopeErr
+host switchNodeReady NodeReady
+host switchNotDone OutboundNotDone
+host switchNothingRuns Stopped
+host switchSendParams SendParams
+host switchStoppedAgent StoppedAgent
+host switchSupervisedElsewhere SupervisedElsewhere
+
+# Root objects: shared packages.
+ident answerLanguage answerlang.Of github.com/nwverse/persona/server/internal/assistant/answerlang
+
+# The exported names of what the rest of the package uses.
+export switchQueue Queue
+export toolAgentSwitch AgentSwitch
+export toolAgentsSwitch AgentsSwitch
+export queuedSwitchOf QueuedLauncher
+export switchQueueListed Listed

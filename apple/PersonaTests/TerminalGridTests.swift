@@ -1,4 +1,5 @@
 import Foundation
+import PersonaTerminalVT
 import Testing
 @testable import Persona
 
@@ -124,5 +125,72 @@ private func observedGrid() throws -> TerminalGrid {
         #expect(f.content.cursor?.row == 3 && f.content.cursor?.col == 2)
         _ = f.apply(epoch: "e", seq: 2, full: false, cols: 10, rows: 6, data: d("\u{1B}[?25l"))
         #expect(f.content.rows.count == 2 && f.content.cursor == nil)
+    }
+
+    @Test func shadowIsOffByDefault() {
+        var creations = 0
+        var emissions = 0
+        let feed = TerminalFeed(key: key, makeShadowEngine: { cols, rows in
+            creations += 1
+            return try TerminalVT(cols: cols, rows: rows)
+        }, emitShadowMetrics: { _ in emissions += 1 })
+
+        #expect(feed.apply(epoch: "e", seq: 1, full: true, cols: 12, rows: 4, data: d("first")) == .applied)
+        #expect(feed.apply(epoch: "e", seq: 2, full: false, cols: 12, rows: 4, data: d(" frame")) == .applied)
+        #expect(feed.content.rows.map(TerminalGrid.plain) == ["first frame"])
+        #expect(creations == 0 && emissions == 0)
+    }
+
+    @Test func optedInShadowKeepsRenderedRowsCursorAndScrollback() {
+        let legacy = TerminalFeed(key: key, shadowEnabled: false)
+        var creations = 0
+        var metrics: [TerminalVTShadowObserver.Metrics] = []
+        let shadow = TerminalFeed(key: key, shadowEnabled: true, makeShadowEngine: { cols, rows in
+            creations += 1
+            return try TerminalVT(cols: cols, rows: rows)
+        }, emitShadowMetrics: { metrics.append($0) })
+
+        for feed in [legacy, shadow] {
+            feed.setGrid(TerminalGridSize(cols: 12, rows: 4), nil)
+            feed.controlChanged("active", why: nil)
+        }
+        let frames: [(seq: Int, full: Bool, bytes: String, result: TerminalFeed.FrameResult)] = [
+            (1, true, "\u{1B}[31mfirst\u{1B}[0m\r\n中\r\nthird\r\nfourth", .applied),
+            (2, false, "\r\nfifth\u{1B}[?25l", .applied),
+            (2, false, "duplicate", .duplicate),
+            (4, false, "gap", .gap),
+            (5, true, "fresh\u{1B}[2;3H\u{1B}[?25h", .applied),
+        ]
+        for frame in frames {
+            for feed in [legacy, shadow] {
+                #expect(feed.apply(epoch: "e", seq: frame.seq, full: frame.full, cols: 12, rows: 4,
+                                   data: d(frame.bytes)) == frame.result)
+            }
+            #expect(shadow.screen == legacy.screen)
+            #expect(shadow.content == legacy.content)
+            #expect(shadow.scrollback == legacy.scrollback)
+        }
+        #expect(shadow.scrollback.map(TerminalGrid.plain) == ["first"])
+        #expect(shadow.cursor?.row == 1 && shadow.cursor?.col == 2)
+        #expect(creations == 2 && metrics.map(\.comparedFrames) == [1, 2, 3])
+        #expect(metrics.last?.engineFailures == 0)
+    }
+
+    @Test func shadowFailureLeavesTheFeedLiveUntilTheNextWholeFrame() {
+        var creations = 0
+        var metrics: [TerminalVTShadowObserver.Metrics] = []
+        let feed = TerminalFeed(key: key, shadowEnabled: true, makeShadowEngine: { cols, rows in
+            creations += 1
+            if creations == 1 { throw TerminalVTError.nativeFailure }
+            return try TerminalVT(cols: cols, rows: rows)
+        }, emitShadowMetrics: { metrics.append($0) })
+
+        #expect(feed.apply(epoch: "e", seq: 1, full: true, cols: 12, rows: 4, data: d("first")) == .applied)
+        #expect(feed.apply(epoch: "e", seq: 2, full: false, cols: 12, rows: 4, data: d(" frame")) == .applied)
+        #expect(feed.content.rows.map(TerminalGrid.plain) == ["first frame"])
+        #expect(feed.apply(epoch: "e", seq: 3, full: true, cols: 12, rows: 4, data: d("fresh")) == .applied)
+        #expect(feed.content.rows.map(TerminalGrid.plain) == ["fresh"])
+        #expect(creations == 2 && metrics.map(\.comparedFrames) == [0, 1])
+        #expect(metrics.map(\.engineFailures) == [1, 1])
     }
 }

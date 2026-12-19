@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -16,37 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-const mirrorTestAssistantDir = "/home/u/.persona/assistant"
-
-func newMirrorFleetTest(t *testing.T) *fleetTest {
-	t.Helper()
-	ft := newFleetTest(t)
-	ft.f.mu.Lock()
-	ft.f.hello.ApprovalMirrors = true
-	ft.f.mu.Unlock()
-	setSettings(t, ft.s, func(v *Settings) {
-		v.MachineID, v.Main, v.MainMachineID = "mac", "main", "mac"
-	})
-	ft.sessions("mac",
-		proto.Session{SessionID: "main", Cwd: mirrorTestAssistantDir, Assistant: true},
-		proto.Session{SessionID: "side", Cwd: mirrorTestAssistantDir, Assistant: true},
-		proto.Session{SessionID: "agent", Cwd: "/work/example", Agent: "claude"},
-		proto.Session{SessionID: "health", Cwd: "/home/u/.persona/health"},
-	)
-	return ft
-}
-
-func mirrorTestCard(id string) proto.Interaction {
-	ix := resumable(id)
-	ix.SessionID = "side"
-	ix.Cwd = mirrorTestAssistantDir
-	ix.SessionTitle = "Originating conversation"
-	ix.ToolName = "Bash"
-	ix.ToolInput = json.RawMessage(`{"command":"printf ok"}`)
-	ix.WriteOperation = true // a command-gate write fixture, not an unknown Bash confirmation
-	return ix
-}
 
 func TestApprovalMirrorDisplayKeepsOneAuthoritativeRequest(t *testing.T) {
 	ft := newMirrorFleetTest(t)

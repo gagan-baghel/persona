@@ -53,7 +53,7 @@ func TestSourceNewBuildAndPackage(t *testing.T) {
 	if _, _, err := p.check(); err != nil {
 		t.Fatal(err)
 	}
-	archive, err := p.tarball([]string{"linux-amd64"})
+	archive, err := p.tarball([]string{"linux-amd64"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

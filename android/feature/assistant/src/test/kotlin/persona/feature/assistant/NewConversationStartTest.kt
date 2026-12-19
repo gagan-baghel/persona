@@ -17,10 +17,22 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import persona.core.contracts.SessionKey
+import persona.core.contracts.UIPlacementEditorState
+import persona.core.contracts.UIPlacementSnapshot
 import persona.core.contracts.api.*
+import persona.core.contracts.generated.UIPlacementBinding
+import persona.core.contracts.generated.UIPlacementBucket
+import persona.core.contracts.generated.UIPlacementEntry
+import persona.core.contracts.generated.UIPlacementLayout
+import persona.core.contracts.generated.UIPlacementRecommendation
+import persona.core.contracts.generated.UIPlacementRegionID
+import persona.core.contracts.generated.UIPlacementScope
+import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.designsystem.*
+import persona.core.moduleapi.LocalUIPlacementState
 import persona.core.navigation.AppTab
 import persona.core.navigation.Navigator
+import persona.feature.chat.ConversationHeaderAction
 
 /** New chat opens a blank page; its conversation starts with the first message there, never in the main one. */
 @RunWith(AndroidJUnit4::class)
@@ -53,13 +65,17 @@ class NewConversationStartTest {
         suspend fun start() = SessionKey("mac", "new-${starts.size + 1}").also { starts += it }
     }
 
-    private fun mount(): Hub {
+    private fun mount(placements: UIPlacementSnapshot? = null): Hub {
         val hub = Hub()
+        val placementState = MutableStateFlow(UIPlacementEditorState(placements))
         rule.setContent {
             PersonaTheme(reduceMotion = true) {
-                CompositionLocalProvider(LocalManagerRoster provides ManagerRoster(listOf(
-                    HubManager("assistant", "Helper", online = true, isDefault = true), HubManager("work", "Work", online = true),
-                ), "assistant")) {
+                CompositionLocalProvider(
+                    LocalManagerRoster provides ManagerRoster(listOf(
+                        HubManager("assistant", "Helper", online = true, isDefault = true), HubManager("work", "Work", online = true),
+                    ), "assistant"),
+                    LocalUIPlacementState provides placementState,
+                ) {
                     AssistantScreen(navigator, hub, hub, hub::start, composerService = null, mainConversationSender = hub,
                         chatContent = { Text("chat:${it.sessionId}") })
                 }
@@ -78,6 +94,21 @@ class NewConversationStartTest {
     /** The blank page's lead (iOS `ShellHome`): the page that starts the main conversation says so, New chat's starts a side chat. */
     private fun mainLead() = rule.onAllNodesWithText("This is your main chat", substring = true)
     private fun sideLead() = rule.onAllNodesWithText("Start a new side chat", substring = true)
+
+    @Test fun movingNewChatToMoreStartsTheSameBlankDraft() {
+        val entries = listOf(
+            UIPlacementEntry(ConversationHeaderAction.NewChat.id, UIPlacementBinding(hosts = listOf("android")), UIPlacementVisibility.More),
+            UIPlacementEntry(ConversationHeaderAction.Knowledge.id, UIPlacementBinding(hosts = listOf("android")), UIPlacementVisibility.Hidden),
+        )
+        val buckets = listOf(UIPlacementBucket(UIPlacementScope("global"), UIPlacementRegionID("core/conversation.header"), entries))
+        val hub = mount(UIPlacementSnapshot(UIPlacementLayout(baseline = buckets), UIPlacementRecommendation(baseline = buckets)))
+        rule.onNodeWithContentDescription("New chat").assertDoesNotExist()
+        rule.onNodeWithText("Helper").performClick()
+        rule.onNodeWithText("Knowledge").assertDoesNotExist()
+        rule.onNodeWithText("New chat").performClick()
+        sideLead().assertCountEquals(1)
+        assertEquals(emptyList<SessionKey>(), hub.starts)
+    }
 
     @Test fun newChatStartsItsConversationWithTheFirstMessageAndBackLeavesNothing() {
         val hub = mount()

@@ -19,7 +19,8 @@ __pycache__/
 /node_modules/
 florak/
 /apple/Config.xcconfig
-# Generated when an opt-in entitlement is on (config.json app.carplay_voice, app.health_background_delivery, app.homekit): the app's entitlements plus those.
+# Generated when an opt-in entitlement is on (config.json app.carplay_voice, app.health_background_delivery, app.homekit,
+# app.meta_wearables.enabled): the app's entitlements plus those.
 /apple/PersonaOptIn.entitlements
 # Written by xcodegen with config.json app.siri_calls on (apple/siri-calls.yml): the app's entitlements plus Siri's.
 /apple/PersonaSiriCalls.entitlements
@@ -35,6 +36,8 @@ florak/
 # swift test in a local package (apple/Packages/PersonaKit, #2095): its build output, never committed.
 /apple/Packages/PersonaCore/build/
 /apple/Packages/PersonaCore/Inputs.stamp
+/apple/Packages/PersonaTerminalVT/build/
+/apple/Packages/PersonaTerminalVT/Inputs.stamp
 /apple/Packages/*/.build/
 # The isolation lint is built into /build/isolation-lint (scripts/test/isolation-lint.sh); an editor's index lands here.
 /scripts/test/isolation-lint/.build/

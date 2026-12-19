@@ -3,6 +3,8 @@ package hub
 import (
 	"bufio"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -10,7 +12,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -394,4 +398,190 @@ func TestServeRelayPendingRejectsCutManagerAfterAuth(t *testing.T) {
 		}
 	default:
 	}
+}
+
+type observedSocket struct {
+	net.Conn
+	closed *atomic.Bool
+}
+
+func (c observedSocket) Close() error {
+	c.closed.Store(true)
+	return c.Conn.Close()
+}
+
+// Observe the server's hijacked socket separately from the client's half.
+func watchUpgrade(handler http.HandlerFunc) (*http.Client, <-chan struct{}, *atomic.Bool) {
+	done, closed := make(chan struct{}), new(atomic.Bool)
+	tr := relayPipeTransport{ended: done, handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pw := w.(*relayPipeWriter)
+		pw.conn = observedSocket{pw.conn, closed}
+		r.RemoteAddr = "[::1]:1234"
+		handler(w, r)
+	})}
+	return &http.Client{Transport: tr}, done, closed
+}
+
+func TestBusAndRelayCloseHijackedSockets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestHub(t)
+		h.bus.idents = &memIdents{}
+		token := busToken(t, h, devicesOwner, "fixture")
+		const base = "http://hub.example.test"
+		client, ended, closed := watchUpgrade(h.serveBus)
+		ws, err := bus.Dial(t.Context(), base, token, client)
+		requireNoError(t, err)
+		ws.CloseNow()
+		<-ended
+		requireThat(t, closed.Load(), "manager bus kept its hijacked socket")
+
+		client, ended, closed = watchUpgrade(h.serveRelay)
+		id, taken, drop := h.offerRelay(relayFor{manager: devicesOwner})
+		defer drop()
+		ws, err = bus.DialAt(t.Context(), base, token, client, devicewire.RelayPath, "id="+id)
+		requireNoError(t, err)
+		close((<-taken).done) // the borrower is finished without a close handshake
+		<-ended
+		requireThat(t, closed.Load(), "returned relay kept its hijacked socket")
+		ws.CloseNow()
+
+		manager, managerDone, managerClosed := watchUpgrade(h.serveRelay)
+		other := make(chan *websocket.Conn, 1)
+		peer, _ := testRPCPair(t, nil, func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+			var a devicewire.Accept
+			if err := json.Unmarshal(raw, &a); err != nil {
+				return nil, err
+			}
+			c, err := bus.DialAt(ctx, base, token, manager, devicewire.RelayPath, "id="+a.ID)
+			if err == nil {
+				other <- c
+			}
+			return struct{}{}, err
+		}, nil)
+		h.bus.current = map[string]*busConn{devicesOwner: {peer: peer}}
+		setBusNodeReady(h)
+		outside, outsideDone, outsideClosed := watchUpgrade(func(w http.ResponseWriter, r *http.Request) {
+			h.relayLinkConn(w, r, devicewire.Accept{MachineID: "machine", Kind: devicewire.AcceptLinkStream}, nil, bus.MaxMessage)
+		})
+		c, _, err := websocket.Dial(t.Context(), "ws://hub.example.test/link", &websocket.DialOptions{HTTPClient: outside})
+		requireNoError(t, err)
+		m := <-other
+		c.CloseNow()
+		m.CloseNow()
+		<-outsideDone
+		<-managerDone
+		requireThat(t, outsideClosed.Load() && managerClosed.Load(), "splice left a hijacked socket open")
+	})
+}
+
+// If cutRelays(gone, "") cuts a manager's taken relay after serveRelay registers
+// it in rs.taken but before relayLinkConn attaches taken.outside, relayLinkConn
+// must not splice into the dead relay and must close Persona Link with 1013
+// (StatusTryAgainLater / relayMoved) rather than 1001 (StatusGoingAway).
+func TestRelayLinkConnCutBeforeOutsideAttachReturnsTryAgainLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestHub(t)
+		h.bus.idents = &memIdents{}
+		token := busToken(t, h, devicesOwner, "fixture")
+		const base = "http://hub.example.test"
+
+		manager, managerDone, managerClosed := watchUpgrade(h.serveRelay)
+		peer, _ := testRPCPair(t, nil, func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+			var a devicewire.Accept
+			if err := json.Unmarshal(raw, &a); err != nil {
+				return nil, err
+			}
+			m, err := bus.DialAt(ctx, base, token, manager, devicewire.RelayPath, "id="+a.ID)
+			if err != nil {
+				return nil, err
+			}
+			defer m.CloseNow()
+			// Cut the owning manager while handToManager is still waiting for accept to
+			// return (so t is in rs.taken with t.outside == nil) and machineOwner has not
+			// changed. Wait until cutRelays closes the manager's side before returning.
+			h.cutRelays(devicesOwner, "")
+			_, _, readErr := m.Read(ctx)
+			if got := websocket.CloseStatus(readErr); got != websocket.StatusTryAgainLater {
+				t.Errorf("manager close status = %v (err=%v), want %v", got, readErr, websocket.StatusTryAgainLater)
+			}
+			return struct{}{}, nil
+		}, nil)
+		h.bus.current = map[string]*busConn{devicesOwner: {peer: peer}}
+		setBusNodeReady(h)
+
+		outside, outsideDone, outsideClosed := watchUpgrade(func(w http.ResponseWriter, r *http.Request) {
+			h.relayLinkConn(w, r, devicewire.Accept{MachineID: "machine", Kind: devicewire.AcceptLinkStream}, nil, bus.MaxMessage)
+		})
+		c, _, err := websocket.Dial(t.Context(), "ws://hub.example.test/link", &websocket.DialOptions{HTTPClient: outside})
+		requireNoError(t, err)
+		defer c.CloseNow()
+
+		_, _, readErr := c.Read(t.Context())
+		if got := websocket.CloseStatus(readErr); got != websocket.StatusTryAgainLater {
+			t.Fatalf("Persona Link close status = %v (err=%v), want %v", got, readErr, websocket.StatusTryAgainLater)
+		}
+		var ce websocket.CloseError
+		if !errors.As(readErr, &ce) || ce.Reason != relayMoved {
+			t.Fatalf("Persona Link close error = %v, want reason %q", readErr, relayMoved)
+		}
+		<-outsideDone
+		<-managerDone
+		requireThat(t, outsideClosed.Load() && managerClosed.Load(), "cut relay left a hijacked socket open")
+	})
+}
+
+// Even when cutRelays's close on the manager side (b) completes before its
+// goroutine closes Persona Link's side (a), spliceWS must observe cut() == true
+// on b's local-close Read error and forward 1013 (StatusTryAgainLater / relayMoved)
+// rather than 1001 (StatusGoingAway).
+func TestSpliceWSPreservesTryAgainLaterWhenCut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		acceptPair := func() (client, server *websocket.Conn, done <-chan struct{}) {
+			srvCh := make(chan *websocket.Conn, 1)
+			cli, handlerDone, _ := watchUpgrade(func(w http.ResponseWriter, r *http.Request) {
+				c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+				if err != nil {
+					return
+				}
+				srvCh <- c
+				<-r.Context().Done()
+			})
+			c, _, err := websocket.Dial(t.Context(), "ws://hub.example.test/ws", &websocket.DialOptions{HTTPClient: cli})
+			requireNoError(t, err)
+			return c, <-srvCh, handlerDone
+		}
+
+		outsideClient, outsideServer, _ := acceptPair()
+		defer outsideClient.CloseNow()
+		defer outsideServer.CloseNow()
+		managerClient, managerServer, _ := acceptPair()
+		defer managerClient.CloseNow()
+		defer managerServer.CloseNow()
+
+		var isCut atomic.Bool
+		spliced := make(chan struct{})
+		go func() {
+			defer close(spliced)
+			spliceWS(outsideServer, managerServer, func() string { return "" }, isCut.Load)
+		}()
+
+		// Simulate cutRelays marking the relay cut and closing managerServer first,
+		// before its peer goroutine has closed outsideServer.
+		isCut.Store(true)
+		go func() { _ = managerServer.Close(websocket.StatusTryAgainLater, relayMoved) }()
+
+		_, _, mgrErr := managerClient.Read(t.Context())
+		if got := websocket.CloseStatus(mgrErr); got != websocket.StatusTryAgainLater {
+			t.Fatalf("manager close status = %v (err=%v), want %v", got, mgrErr, websocket.StatusTryAgainLater)
+		}
+		_, _, outErr := outsideClient.Read(t.Context())
+		if got := websocket.CloseStatus(outErr); got != websocket.StatusTryAgainLater {
+			t.Fatalf("outside close status = %v (err=%v), want %v", got, outErr, websocket.StatusTryAgainLater)
+		}
+		var ce websocket.CloseError
+		if !errors.As(outErr, &ce) || ce.Reason != relayMoved {
+			t.Fatalf("outside close error = %v, want reason %q", outErr, relayMoved)
+		}
+		<-spliced
+	})
 }

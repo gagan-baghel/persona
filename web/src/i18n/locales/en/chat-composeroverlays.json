@@ -1,4 +1,6 @@
 {
+  "confirm_run_title": "Run {word}?",
+  "confirm_ok": "Confirm",
   "pasted_preview_hint": "Click to preview or expand into input",
   "pasted_chip_one": "Pasted text · {count} char",
   "pasted_chip_other": "Pasted text · {count} chars",
@@ -30,5 +32,7 @@
   "file_waiting": "Waiting",
   "file_failed": "Failed · click to retry",
   "file_cancel": "Cancel upload of {name}",
-  "file_retry": "Retry {name}"
+  "file_retry": "Retry {name}",
+  "file_reselect": "File data released · choose it again",
+  "long_image_partial": "This image is too long for one message: only the first {count} of {total} parts will be sent."
 }

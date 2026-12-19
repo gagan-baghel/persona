@@ -46,7 +46,10 @@ enum LarkModule {
     /// The entry of the hub the app follows. Observed through the module registry: a view that reads it draws again
     /// when a hello changes the hub's answer (at most once per hello; a set lookup, cheap in `body`:
     /// docs/apple/performance.md P4, P5).
-    @MainActor static var botEntry: LarkBotEntry { LarkBotEntry(hub: ModuleState.shared.registry.hub) }
+    @MainActor static var botEntry: LarkBotEntry {
+        let hub: HubModules = ModuleState.shared.registry.hub
+        return LarkBotEntry(hub: hub)
+    }
 
     /// The one line a page of the bot's shows while the module is off.
     static var offLine: String {

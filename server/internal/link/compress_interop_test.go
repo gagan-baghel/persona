@@ -57,9 +57,7 @@ func openStreams(t *testing.T, accept, dial websocket.CompressionMode, n int) []
 	for range n {
 		c, resp, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"),
 			&websocket.DialOptions{CompressionMode: dial})
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		pairs = append(pairs, streamPair{hub: <-accepted, link: c, agreed: resp.Header.Get("Sec-WebSocket-Extensions")})
 	}
 	t.Cleanup(func() {
@@ -97,9 +95,7 @@ func carry(t *testing.T, p streamPair, data []byte) (atHub, atLink []byte) {
 		}
 	}
 	for range 2 {
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, <-done)
 	}
 	return atHub, atLink
 }
@@ -133,9 +129,7 @@ func TestStreamCompressionInterop(t *testing.T) {
 			before := liveBytes()
 			ps := openStreams(t, c.accept, c.dial, pairs)
 			for _, p := range ps {
-				if p.agreed != c.agreed {
-					t.Fatalf("agreed %q, want %q", p.agreed, c.agreed)
-				}
+				requireEqual(t, p.agreed, c.agreed)
 				if atHub, atLink := carry(t, p, data); !bytes.Equal(atHub, data) || !bytes.Equal(atLink, data) {
 					t.Fatalf("the stream changed the bytes: %d and %d of %d read back equal", len(atHub), len(atLink), len(data))
 				}
@@ -143,9 +137,7 @@ func TestStreamCompressionInterop(t *testing.T) {
 			kept := (int64(liveBytes()) - int64(before)) / pairs
 			runtime.KeepAlive(ps)
 			t.Logf("%s: %d KiB kept per idle pair", c.name, kept>>10)
-			if takeover := c.agreed == "permessage-deflate"; takeover != (kept > streamKeptLimit) {
-				t.Errorf("an idle pair kept %d KiB (context takeover %v), the limit is %d KiB", kept>>10, takeover, streamKeptLimit>>10)
-			}
+			checkEqual(t, c.agreed == "permessage-deflate", (kept > streamKeptLimit))
 		})
 	}
 }

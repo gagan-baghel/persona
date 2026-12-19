@@ -23,6 +23,8 @@ internal/approval
 internal/archguard
 internal/assistant
 internal/assistant/archiverecovery
+internal/assistant/kblark
+internal/assistant/kbsent
 internal/assistant/kernel
 internal/assistant/repository
 internal/assistant/repositorystore
@@ -72,9 +74,6 @@ internal/extension/serve
 internal/extension/sourcevalidate
 internal/extension/uistream
 internal/extmgr
-internal/extmgr/githubport
-internal/extmgr/imessageport
-internal/extmgr/mailport
 internal/extmgr/storage
 internal/extwire
 internal/githubwire
@@ -114,19 +113,13 @@ internal/modelhttp
 internal/modelretry
 internal/modules/all
 internal/modules/all/node
-internal/modules/briefing
-internal/modules/github
+internal/modules/computer-use/nodebrowser
+internal/modules/computer-use/nodecua
 internal/modules/health
-internal/modules/imessage
-internal/modules/knowledge-ui
-internal/modules/knowledge-ui/kbhistory
-internal/modules/knowledge-ui/kbsent
 internal/modules/lark
 internal/modules/lark/connector/larkcli
 internal/modules/lark/feishubot
 internal/modules/lark/larkcli
-internal/modules/mail
-internal/modules/office
 internal/modules/office/office
 internal/modules/phone-extra
 internal/modules/phone-extra/iphone
@@ -134,12 +127,11 @@ internal/modules/phone-extra/iphonectl
 internal/modules/phone-extra/nodeiphone
 internal/modules/recording
 internal/modules/screen-share
+internal/modules/screen-share/nodescreen
 internal/modules/screen-share/screenlink
 internal/modules/screen-share/vncbench
 internal/modules/voice
 internal/modules/voice/voicetest
-internal/modules/volc
-internal/modules/volc/volctest
 internal/moduleswitch
 internal/moduleswitch/switchtest
 internal/netaddr
@@ -147,12 +139,9 @@ internal/netproxy
 internal/netshape
 internal/node
 internal/node/clipshare
-internal/node/diskmap
 internal/node/imessageport
 internal/node/iphoneport
-internal/node/machdiag
 internal/node/nodekit
-internal/node/screenport
 internal/node/transcripttail
 internal/nodeclient
 internal/nodecmd
@@ -161,6 +150,7 @@ internal/nodeproto
 internal/nodesign
 internal/nodeupdate
 internal/operations/backup
+internal/operations/recovery
 internal/orcart
 internal/orcart/orcarttest
 internal/osproc
@@ -199,6 +189,8 @@ internal/shareproof
 internal/shareproxy
 internal/shellcmd
 internal/slowlinksoak
+internal/startdir
+internal/startdir/settle
 internal/streams
 internal/subscriptions
 internal/subscriptionsui
@@ -228,14 +220,3 @@ plugins
 scripts/fleetsoak
 scripts/pushrec
 scripts/transcribelive
-
-# Pending: the names the PRs open when this freeze landed were adding, each with its PRs
-# (python3 scripts/test/name_freezes.py pending --write, 2026-11-25; drafts idle more than 14 days left out).
-# A name stays when its PR merges; a rerun of --write drops one whose PRs have all closed. No PR opened later gets a
-# line here.
-internal/assistant/kblark #13449
-internal/larkperson #13145
-internal/operations/recovery #12876
-internal/rpcio #1507
-internal/startdir #14411
-internal/startdir/settle #14411

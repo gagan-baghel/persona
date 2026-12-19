@@ -1,0 +1,8 @@
+{
+  "reason": "此会话只能查看。Persona 已无法向此 Agent 发送消息。",
+  "stopped": "此 Agent 已停止，仍可查看对话记录。",
+  "computer_offline": "原电脑已离线。",
+  "resuming": "正在恢复此 Agent…",
+  "start_new": "从这里新建 Agent",
+  "context": "请接着完成这段会话中的工作。"
+}

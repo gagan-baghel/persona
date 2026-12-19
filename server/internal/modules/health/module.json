@@ -4,5 +4,8 @@
   "api": 1,
   "origin": "builtin",
   "title": "Health",
+  "categories": ["apps"],
+  "tier": "featured",
+  "hot_reload": false,
   "feature": "module.health"
 }

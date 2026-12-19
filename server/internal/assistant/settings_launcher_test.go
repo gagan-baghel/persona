@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -27,8 +28,8 @@ func assistantLauncherFixture(t *testing.T) *Service {
 		"server": {{Launcher: proto.Launcher{Name: "configured-only"}, AgentType: "claude"}},
 	}
 	putLaunchers(t, s,
-		storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "direct-messages", Kind: "api", API: "messages", BaseURL: "https://api.example.com", Model: "direct-default"}},
-		storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "direct-responses", Kind: "api", API: "responses", BaseURL: "https://api.example.com", Model: "responses-default"}},
+		models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "direct-messages", Kind: "api", API: "messages", BaseURL: "https://api.example.com", Model: "direct-default"}},
+		models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "direct-responses", Kind: "api", API: "responses", BaseURL: "https://api.example.com", Model: "responses-default"}},
 	)
 	return s
 }
@@ -126,7 +127,7 @@ func TestAssistantLauncherSwitchUsesDefault(t *testing.T) {
 	for _, tc := range []struct{ name, model string }{{"fast", "fast-default"}, {"configured-only", ""}, {"direct-messages", "direct-default"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := assistantLauncherFixture(t)
-			setModel(t, s, "assistant", ModelBinding{Provider: "launcher.claude", Model: "old-model", Effort: "high", ConfigDir: assistantConfigDirLegacy})
+			setModel(t, s, "assistant", ModelBinding{Provider: "launcher.claude", Model: "old-model", Effort: "high", ConfigDir: models.AssistantConfigDirLegacy})
 			raw, _ := json.Marshal(tc.name)
 			change, err := s.setLauncher(context.Background(), raw)
 			if err != nil {
@@ -138,17 +139,17 @@ func TestAssistantLauncherSwitchUsesDefault(t *testing.T) {
 			if _, err := change.apply(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			want := ModelBinding{Provider: "launcher." + tc.name, ConfigDir: assistantConfigDirLegacy}
+			want := ModelBinding{Provider: "launcher." + tc.name, ConfigDir: models.AssistantConfigDirLegacy}
 			if got := modelRecordOf(t, s, "assistant").Binding; got != want {
 				t.Errorf("launcher switch retained the old model or effort: got=%+v want=%+v", got, want)
 			}
 			p := purposeOf(t, s, "assistant")
-			if p.Effective.Provider != "launcher."+tc.name || p.Effective.Model != tc.model || p.Effective.Effort != "" || p.Effective.ConfigDir != assistantConfigDirLegacy {
+			if p.Effective.Provider != "launcher."+tc.name || p.Effective.Model != tc.model || p.Effective.Effort != "" || p.Effective.ConfigDir != models.AssistantConfigDirLegacy {
 				t.Fatalf("purpose after launcher switch: %+v", p)
 			}
 			t.Logf("GET model-config/purposes/assistant: override=%+v effective=%+v", p.Override, p.Effective)
 			params := map[string]any{}
-			if err := s.applyModel(context.Background(), "assistant", params); err != nil {
+			if err := s.models().ApplyModel(context.Background(), "assistant", params); err != nil {
 				t.Fatal(err)
 			}
 			if params["launcher"] != tc.name || params["model"] != nil || params["effort"] != nil || params["runtime"] != nil {
@@ -171,39 +172,13 @@ func TestAssistantLauncherUnchangedKeepsModel(t *testing.T) {
 	}
 }
 
-func TestAssistantLauncherPickerUsesTargetMachine(t *testing.T) {
-	s, f, _ := modelService(t)
-	f.sessions["other"] = nil
-	f.zshrc = map[string][]proto.Launcher{
-		"server": {{Name: "local-only", Source: "zshrc"}},
-		"other":  {{Name: "remote-only", Source: "zshrc"}},
-	}
-	r := request(s, http.MethodGet, "/api/v1/machines/other/launchers?purpose=assistant", "")
-	if r.Code != http.StatusOK {
-		t.Fatalf("target machine picker: %d %s", r.Code, r.Body.String())
-	}
-	var out struct {
-		Launchers []ConfiguredLauncher `json:"launchers"`
-	}
-	if err := json.Unmarshal(r.Body.Bytes(), &out); err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for _, l := range out.Launchers {
-		names = append(names, l.Name)
-	}
-	if !slices.Equal(names, []string{"remote-only"}) {
-		t.Fatalf("picker used the current assistant's machine instead of the target: %v", names)
-	}
-}
-
 func TestAssistantLauncherMessagesProviderScope(t *testing.T) {
 	s, f, _ := modelService(t)
 	f.sessions["other"] = nil
 	f.launcherList = []proto.Launcher{{Name: "claude", Source: "zshrc"}}
-	putLaunchers(t, s, storedLauncher{ManagedLauncher: proto.ManagedLauncher{
+	putLaunchers(t, s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{
 		Name: "restricted-messages", Kind: "api", API: "messages", BaseURL: "https://api.example.com", Model: "restricted-default",
-	}, Share: shareSelected, ScopeMachines: []string{"other"}})
+	}, Share: models.ShareSelected, ScopeMachines: []string{"other"}})
 	if p := purposeOf(t, s, "assistant"); slices.Contains(p.ProviderIDs, "launcher.restricted-messages") {
 		t.Fatal("assistant purpose accepted a provider outside its machine scope")
 	}
@@ -225,34 +200,5 @@ func TestAssistantLauncherMessagesProviderScope(t *testing.T) {
 	}
 	if change, err := s.setLauncher(context.Background(), json.RawMessage(`"restricted-messages"`)); err == nil || change != nil {
 		t.Fatalf("out-of-scope provider prepared a setting change: change=%+v err=%v", change, err)
-	}
-}
-
-// The main chat's picker default says when its model is only its launcher's own default (the purpose names none), so a
-// client names what a session started on it answers as; a purpose that names its model does not say so.
-func TestAssistantPickerDefaultSaysWhenItFollowsTheLauncher(t *testing.T) {
-	s, f, _ := modelService(t)
-	f.launcherList = []proto.Launcher{{Name: "claude", Source: "zshrc"}}
-	putLaunchers(t, s, storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "gate", BaseURL: "https://gate.example.com", Model: "claude-opus-5-5"}})
-	read := func() map[string]any {
-		r := request(s, http.MethodGet, "/api/v1/machines/server/launchers?purpose=assistant", "")
-		if r.Code != http.StatusOK {
-			t.Fatalf("picker: %d %s", r.Code, r.Body.String())
-		}
-		var out struct {
-			Default map[string]any `json:"default"`
-		}
-		if err := json.Unmarshal(r.Body.Bytes(), &out); err != nil {
-			t.Fatal(err)
-		}
-		return out.Default
-	}
-	setModel(t, s, "assistant", ModelBinding{Provider: "launcher.gate"})
-	if d := read(); d["model"] != "claude-opus-5-5" || d["model_source"] != "launcher" {
-		t.Fatalf("a launcher's own default = %v", d)
-	}
-	setModel(t, s, "assistant", ModelBinding{Provider: "launcher.gate", Model: "claude-opus-5-5"})
-	if d := read(); d["model"] != "claude-opus-5-5" || d["model_source"] != nil {
-		t.Fatalf("a purpose naming its model = %v", d)
 	}
 }

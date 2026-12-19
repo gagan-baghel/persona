@@ -28,6 +28,6 @@
   "unknown_harness": "未知 Agent 类型",
   "by_name": "按名称合并",
   "empty": "暂无工作会话",
-  "legacy": "当前显示的是旧版 hub 会话列表。更新 hub 后即可使用组合筛选、分组及完整计数功能。",
+  "legacy": "当前显示的是 Persona 服务器的旧版会话列表。更新 Persona 服务器后即可使用组合筛选、分组及完整计数功能。",
   "details": "会话详情"
 }

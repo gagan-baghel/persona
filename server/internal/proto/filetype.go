@@ -55,10 +55,66 @@ func syncEvery(head []byte, at, size int) bool {
 
 // textHead: UTF-8, but for a character the end of head may cut (a probe stops where it stops).
 func textHead(head []byte) bool {
-	for cut := 0; cut < utf8.UTFMax && cut <= len(head); cut++ {
-		if utf8.Valid(head[:len(head)-cut]) {
+	if utf8.Valid(head) {
+		return true
+	}
+	for cut := 1; cut < utf8.UTFMax && cut <= len(head); cut++ {
+		if utf8.Valid(head[:len(head)-cut]) && validIncompleteUTF8(head[len(head)-cut:]) {
 			return true
 		}
 	}
 	return false
+}
+
+// validIncompleteUTF8 reports whether tail is a proper, valid RFC 3629 prefix of a single multi-byte UTF-8 rune.
+func validIncompleteUTF8(tail []byte) bool {
+	if len(tail) == 0 || len(tail) >= utf8.UTFMax {
+		return false
+	}
+	b0 := tail[0]
+	var need int
+	switch {
+	case b0 >= 0xc2 && b0 <= 0xdf:
+		need = 2
+	case b0 >= 0xe0 && b0 <= 0xef:
+		need = 3
+	case b0 >= 0xf0 && b0 <= 0xf4:
+		need = 4
+	default:
+		return false
+	}
+	if len(tail) >= need {
+		return false
+	}
+	if len(tail) >= 2 {
+		b1 := tail[1]
+		switch b0 {
+		case 0xe0:
+			if b1 < 0xa0 || b1 > 0xbf {
+				return false
+			}
+		case 0xed:
+			if b1 < 0x80 || b1 > 0x9f {
+				return false
+			}
+		case 0xf0:
+			if b1 < 0x90 || b1 > 0xbf {
+				return false
+			}
+		case 0xf4:
+			if b1 < 0x80 || b1 > 0x8f {
+				return false
+			}
+		default:
+			if b1 < 0x80 || b1 > 0xbf {
+				return false
+			}
+		}
+	}
+	if len(tail) == 3 {
+		if tail[2] < 0x80 || tail[2] > 0xbf {
+			return false
+		}
+	}
+	return true
 }

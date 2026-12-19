@@ -31,7 +31,7 @@ vi.hoisted(() => {
 import { t } from "../i18n";
 import { refresh, reset } from "../lib/store";
 import type { Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -68,7 +68,6 @@ const menuItem = (label: string) => [...document.querySelectorAll<HTMLElement>('
 
 beforeEach(() => {
   localStorage.clear();
-  localStorage.setItem("assistant.pinned", '["pinned"]');
   localStorage.setItem("persona.agentGrouping", "machine");
   posts = [];
   vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {

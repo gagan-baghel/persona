@@ -56,11 +56,45 @@ describe("starting an agent", () => {
     expect(host.querySelector("input")!.value).toBe("relay-example-com");
   });
 
+  it("opens a picture going with the first message full size, and Esc leaves the failed start as it was (#26878)", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    const picture = { id: "p", name: "shot.png", mime: "image/png", file: new File(["x"], "shot.png", { type: "image/png" }), url: "blob:shot" };
+    const notes = { id: "d", name: "notes.txt", mime: "text/plain", file: new File(["x"], "notes.txt") };
+    const opener = (name: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="${t("ui-viewableattachmenttray.open", { name })}"]`);
+    const viewer = () => document.querySelector<HTMLElement>("[role=dialog][data-viewer-backdrop]");
+    act(() => root.render(<StartingAgent launch={launch({ attachments: [picture, notes] })} />));
+    await flush();
+    expect(opener("notes.txt")).toBeNull();
+    await act(async () => opener("shot.png")!.click());
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await flush();
+    expect(viewer()?.querySelector('img[src="blob:shot"]')).not.toBeNull();
+    await act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(viewer()).toBeNull();
+    expect(host.querySelectorAll("[data-attachment-id]")).toHaveLength(2);
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent?.includes(t("startingagent.retry")))).toBe(true);
+  });
+
   it("names an rc alias by its ID, with no tooltip", async () => {
     act(() => root.render(<StartingAgent launch={launch({ launcher: "cc_glm" })} />));
     await flush();
     expect(line().textContent).toBe("Mac · /code/app · cc_glm");
     expect(line().hasAttribute("title")).toBe(false);
+  });
+
+  it("discards a definitively failed start, and never offers that while the hub may already have started one", async () => {
+    const item = launch({ text: "unsent" });
+    getState().launches[item.id] = item;
+    act(() => root.render(<StartingAgent launch={item} />));
+    await flush();
+    expect(host.textContent).toContain(t("startingagent.discard_hint"));
+    const discard = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === t("startingagent.discard"))!;
+    act(() => discard.click());
+    expect(getState().launches[item.id]).toBeUndefined();
+    act(() => root.render(<StartingAgent launch={launch({ id: "u1", uncertain: true })} />));
+    await flush();
+    expect([...host.querySelectorAll<HTMLButtonElement>("button")].some((b) => b.textContent?.trim() === t("startingagent.discard"))).toBe(false);
   });
 });
 

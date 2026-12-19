@@ -228,3 +228,70 @@ func TestOmpYAMLCommentedHeaderAndWideIndent(t *testing.T) {
 		t.Fatalf("duplicate computer: section (%d)", n)
 	}
 }
+
+func TestOmpYAMLQuotedCommentsEscapesAndRoundTrip(t *testing.T) {
+	in := strings.Join([]string{
+		"modelRoles:",
+		`  default: "google/gemini #1" # trailing note`,
+		`  single: 'it''s #2' # single quoted`,
+		`  escaped: "a\"b\\c\/d\te"`,
+		"",
+	}, "\n")
+	parsed := yamlSimpleParse(in)
+	if parsed["modelRoles.default"] != "google/gemini #1" {
+		t.Fatalf("quoted hash truncated: got %#v", parsed["modelRoles.default"])
+	}
+	if parsed["modelRoles.single"] != "it's #2" {
+		t.Fatalf("single-quoted escape/hash failed: got %#v", parsed["modelRoles.single"])
+	}
+	if parsed["modelRoles.escaped"] != "a\"b\\c/d\te" {
+		t.Fatalf("double-quoted escapes failed: got %#v", parsed["modelRoles.escaped"])
+	}
+
+	// Round-trip values that require quoting/escaping across multiple saves.
+	for _, want := range []string{
+		"provider/model #1",
+		`model "quoted" \ path`,
+		"true",
+		"false",
+		"null",
+		"~",
+	} {
+		text := yamlSimpleSet("", "modelRoles.default", want)
+		got := yamlSimpleParse(text)["modelRoles.default"]
+		if got != want {
+			t.Fatalf("round-trip %q failed: serialized=%q parsed=%#v", want, text, got)
+		}
+		// A second save of the parsed value must stay identical (no double-escaping).
+		text2 := yamlSimpleSet(text, "modelRoles.default", got)
+		if text2 != text {
+			t.Fatalf("second round-trip drifted for %q:\nfirst:\n%s\nsecond:\n%s", want, text, text2)
+		}
+	}
+}
+
+func TestOmpYAMLEmptyFlowMappingAndCRLF(t *testing.T) {
+	in := "computer: {} # empty\r\ndefaultThinkingLevel: auto\r\n"
+	got := yamlSimpleSet(in, "computer.enabled", true)
+	if strings.Count(got, "computer:") != 1 {
+		t.Fatalf("expected single computer section, got:\n%q", got)
+	}
+	if !strings.Contains(got, "\r\n") || strings.Contains(strings.ReplaceAll(got, "\r\n", ""), "\r") || strings.Contains(strings.ReplaceAll(got, "\r\n", ""), "\n") {
+		t.Fatalf("expected consistent CRLF line endings, got:\n%q", got)
+	}
+	if v := yamlSimpleParse(got); v["computer.enabled"] != true || v["defaultThinkingLevel"] != "auto" {
+		t.Fatalf("unexpected parse after expanding flow mapping: %#v", v)
+	}
+	// Removing from an empty flow mapping should not add a duplicate section.
+	removed := yamlSimpleSet("computer: {}\n", "computer.enabled", nil)
+	if strings.Count(removed, "computer:") != 1 {
+		t.Fatalf("expected single computer line after remove, got:\n%q", removed)
+	}
+
+	// Tab-indented child lines must not be overwritten as top-level keys.
+	tabbed := "outer:\n\tdefaultThinkingLevel: low\n"
+	updated := yamlSimpleSet(tabbed, "defaultThinkingLevel", "high")
+	if !strings.Contains(updated, "\tdefaultThinkingLevel: low\n") || !strings.Contains(updated, "\ndefaultThinkingLevel: high\n") {
+		t.Fatalf("tab-indented line treated as top-level key:\n%q", updated)
+	}
+}

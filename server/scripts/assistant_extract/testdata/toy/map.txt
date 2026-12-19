@@ -1,0 +1,8 @@
+# The toy's platform.Base, and the other line kinds: a Host method renamed, a root helper sent to the text library,
+# a set object the rest of the package reads under a name of its own, and a test file that stays where it is.
+base language Lang
+base logf Logf
+host zoneName Zone
+ident clip textx.Clip example.com/toy/textx
+export kbStamp Mark
+stay kb_int_test.go

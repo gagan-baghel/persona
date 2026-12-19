@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <meta name="color-scheme" content="light dark">
+    <title>Remote desktop · Persona</title>
+    <link rel="stylesheet" href="./viewer.css">
+    <script src="./vendor/guacamole.min.js" defer></script>
+    <script src="./viewer.js" type="module"></script>
+  </head>
+  <body>
+    <header class="toolbar">
+      <div class="heading">
+        <a id="back" href="../../">Back to Persona</a>
+        <h1 id="title">Remote desktop</h1>
+      </div>
+      <div class="actions">
+        <button id="control" type="button" hidden></button>
+        <button id="disconnect" type="button" hidden></button>
+      </div>
+    </header>
+    <main aria-labelledby="title">
+      <div class="notice">
+        <p id="status" class="status" role="status">Connecting…</p>
+        <button id="reconnect" type="button" hidden></button>
+      </div>
+      <div id="desktop" class="desktop"></div>
+      <p id="keyboard-help" class="visually-hidden" hidden></p>
+    </main>
+  </body>
+</html>

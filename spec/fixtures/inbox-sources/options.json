@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "connector_and_scheduled_label",
+      "input": {
+        "source_options": [
+          {"source": "assistant", "name": "Assistant"},
+          {"source": "assistant", "source_label": "定时任务", "name": "Scheduled Tasks"},
+          {"source": "github"}
+        ]
+      }
+    }
+  ]
+}

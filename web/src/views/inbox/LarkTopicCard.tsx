@@ -128,7 +128,7 @@ export function LarkTopicCard({ topic, account, replies, children, onOpen, onRep
         <LarkAvatar name={name} size={36} avatarURL={topic.sender_avatar_url} avatar={topic.sender_avatar} account={account} />
         <div className="min-w-0">
           <p className="flex items-center gap-1.5">
-            <span className={cx("truncate text-[13px] font-medium", topic.is_mine ? "text-accent-ink" : "text-ink")}>{name}</span>
+            <span className={cx("truncate text-meta font-medium", topic.is_mine ? "text-accent-ink" : "text-ink")}>{name}</span>
             {topic.sender_type === "bot" && <span className="shrink-0 rounded-[4px] bg-field px-1 text-[10px] whitespace-nowrap text-ink-3">{t("inbox-larktopiccard.bot")}</span>}
           </p>
           <p className="text-[11px] text-ink-3 tabular-nums">
@@ -196,7 +196,7 @@ function Fold({ children }: { children: React.ReactNode }) {
             type="button"
             onClick={() => setOpen((o) => !o)}
             aria-expanded={open}
-            className="rounded-full bg-surface px-4 py-1 text-[11.5px] font-medium whitespace-nowrap text-ink-2 shadow-btn hover:text-ink"
+            className="rounded-full bg-surface px-4 py-1 text-submeta font-medium whitespace-nowrap text-ink-2 shadow-btn hover:text-ink"
           >
             {open ? t("inbox-larktopiccard.collapse") : t("inbox-larktopiccard.expand")}
           </button>
@@ -226,9 +226,9 @@ function ReplyPreview({ topic, count, replies, open }: { topic: LarkMessage; cou
         data-testid="lark-topic-replies"
         className="mt-2.5 flex w-full flex-col gap-1 rounded-[10px] bg-inset px-3 py-2 text-left hover:bg-surface-hover disabled:cursor-default"
       >
-        {earlier > 0 && <span className="text-[11.5px] font-medium whitespace-nowrap text-accent-ink">{t("inbox-larktopiccard.earlier", { count: earlier })}</span>}
+        {earlier > 0 && <span className="text-submeta font-medium whitespace-nowrap text-accent-ink">{t("inbox-larktopiccard.earlier", { count: earlier })}</span>}
         {shown.map((r) => (
-          <span key={r.id} className="truncate text-[12.5px] text-ink-2">
+          <span key={r.id} className="truncate text-tree-row text-ink-2">
             <span className="font-medium text-ink">{senderOf(r)}</span>{t("inbox-larktopiccard.colon")}{replyLine(r)}
           </span>
         ))}
@@ -240,7 +240,7 @@ function ReplyPreview({ topic, count, replies, open }: { topic: LarkMessage; cou
         ))}
       </button>
       {preview?.failed && !shown.length && (
-        <p className="mt-1 flex items-center gap-2 text-[11.5px] text-ink-3">
+        <p className="mt-1 flex items-center gap-2 text-submeta text-ink-3">
           <span className="whitespace-nowrap">{t("inbox-larktopiccard.read_failed")}</span>
           <button type="button" onClick={() => replies.retry(topic)} className="font-medium whitespace-nowrap text-accent-ink hover:underline">{t("inbox-larktopiccard.retry")}</button>
         </p>
@@ -309,7 +309,7 @@ export function LarkTopicDialog({
     <Dialog open onClose={onClose} title={t("inbox-larktopiccard.thread")} width={620}>
       <div ref={box} className="-mx-2 max-h-[60vh] overflow-y-auto" data-testid="lark-topic-thread">
         {renderMessage(topic)}
-        <p className="mx-2 my-2 border-t border-line pt-2 text-[11.5px] font-medium text-ink-3">{t("inbox-larktopiccard.replies", { count })}</p>
+        <p className="mx-2 my-2 border-t border-line pt-2 text-submeta font-medium text-ink-3">{t("inbox-larktopiccard.replies", { count })}</p>
         {page?.has_older && (
           <div className="flex justify-center pb-1">
             <Button tone="quiet" busy={more} onClick={() => void older()}>{t("inbox-larktopiccard.older")}</Button>
@@ -317,8 +317,8 @@ export function LarkTopicDialog({
         )}
         {!page && !error && <div className="px-2 py-3"><Loading label={t("inbox-larktopiccard.loading")} /></div>}
         {replies.map((m) => <div key={m.id}>{renderMessage(m)}</div>)}
-        {page && !replies.length && !error && <p className="px-2 py-2 text-[12px] text-ink-3">{t("inbox-larktopiccard.no_replies")}</p>}
-        {error && <p className="flex items-center gap-1.5 px-2 py-2 text-[12px] text-red"><Icon name="x" size={12} />{error}</p>}
+        {page && !replies.length && !error && <p className="px-2 py-2 text-label text-ink-3">{t("inbox-larktopiccard.no_replies")}</p>}
+        {error && <p className="flex items-center gap-1.5 px-2 py-2 text-label text-red"><Icon name="x" size={12} />{error}</p>}
       </div>
     </Dialog>
   );

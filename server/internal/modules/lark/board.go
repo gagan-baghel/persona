@@ -83,7 +83,11 @@ func (s core) setBoardRef(ctx context.Context, ref *botBoardRef) {
 // verify", the assistant connected. The board is edited boardSettle later, once for all that came meanwhile. A chat with
 // no board has nothing to edit, and nothing is scheduled.
 func (s core) boardChanged() {
-	if s.boardRef(context.Background()) == nil {
+	base := s.runBaseCtx()
+	if base.Err() != nil {
+		return
+	}
+	if s.boardRef(base) == nil {
 		return
 	}
 	p := &s.t.board
@@ -98,7 +102,9 @@ func (s core) boardChanged() {
 
 // boardRefresh edits the board to what is waiting now (or sends a new one when it can no longer be edited), unless the
 // switch is off or the bot is not ready.
-func (s core) boardRefresh() {
+func (s core) boardRefresh() { s.boardRefreshWith(s.runBaseCtx()) }
+
+func (s core) boardRefreshWith(base context.Context) {
 	p := &s.t.board
 	p.mu.Lock()
 	p.armed = false // a change from here on is for the next edit
@@ -106,11 +112,17 @@ func (s core) boardRefresh() {
 	if p.done != nil {
 		defer p.done()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	if base == nil {
+		base = context.Background()
+	}
+	if base.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(base, 30*time.Second)
 	defer cancel()
 	p.run.Lock()
 	defer p.run.Unlock()
-	if !s.h.FleetReady() {
+	if ctx.Err() != nil || !s.h.FleetReady() {
 		return
 	}
 	// The status first: it starts the chat afresh when the bot was paired again, and the board of the old owner goes
@@ -160,7 +172,7 @@ func (s core) standingBoardCommand(ctx context.Context) bool {
 }
 
 // boardPut writes the board as it is now: edits ref in place, or sends a new board (and remembers it) when there is
-// none, its edit period is over, or the edit fails for any reason that is not a passing one (botcard.Transient): it
+// none, its edit period is over, or the edit fails for a permanent reason other than content audit: it
 // was deleted or withdrawn, the period is over (Feishu's 230031: messages can be edited within 14 days of sending,
 // open.feishu.cn "Update sent message card"), it is not a card (a refused card goes out as rich text), or Feishu does not
 // take it for another reason; a board that cannot be edited must not stay the board for good. edited is whether it was
@@ -176,6 +188,15 @@ func (s core) boardPut(ctx context.Context, ref *botBoardRef, quiet bool) (edite
 			return false, nil
 		}
 		err := s.botUpdateCard(ctx, ref.MessageID, card)
+		if botcard.SensitiveContentRejected(err) {
+			// The content was refused, not the edit target. Replacing the board would
+			// push a fresh notice every time unrelated rows change.
+			safe, _ := sensitiveFallbackCard(s.botLang(ctx), s.sensitiveAppLink(ctx))
+			err = s.botUpdateCard(ctx, ref.MessageID, safe)
+			if err != nil {
+				return false, err
+			}
+		}
 		if err == nil {
 			p.written.id, p.written.rows = ref.MessageID, rows
 			return true, nil

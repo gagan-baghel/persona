@@ -34,9 +34,7 @@ func TestUpgradeRequiresAConnectionToken(t *testing.T) {
 			for _, value := range test.connection {
 				request.Header.Add("Connection", value)
 			}
-			if got := isUpgrade(request); got != test.want {
-				t.Fatalf("isUpgrade = %v, want %v", got, test.want)
-			}
+			requireEqual(t, isUpgrade(request), test.want)
 		})
 	}
 }

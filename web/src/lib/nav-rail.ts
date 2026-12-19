@@ -6,9 +6,21 @@ import { lineItemIds } from "./chat-search";
 import { parseCommentBlock, rangeLabel } from "./comments";
 import { splitQuotes, type DraftQuote } from "./drafts";
 import { splitInlineTrailer } from "./inline-mentions";
+import { isInternalCardReviewLine } from "./internal-card-review";
+import type { MessagePin } from "./message-pins";
 import { isLoopTick, isOwnMessage, parseUserText, type ChatLine, type Segment, type UserMessage } from "./turns";
 import type { Item } from "./types";
 import { hasInputExcerpt, inputEntry, type UserInputIndex, type UserInputPosition } from "./user-input-index";
+
+export interface NavRailPin {
+  /** Pinned message/item identifier to jump directly to on click. */
+  id: string;
+  role: "assistant" | "user";
+  /** Single-line summary of the pinned message shown in the hover preview. */
+  excerpt: string;
+  /** How many pinned messages belong to this turn. */
+  count: number;
+}
 
 /** One of your questions in the loaded conversation: what a tick knows. */
 export interface NavRailTick {
@@ -31,12 +43,12 @@ export interface NavRailTick {
   answerExcerpt?: string;
   /** A compact position whose excerpt can be requested on demand. */
   loadPreview?: boolean;
-  /** Optional additive highlight marks from highlights=1 server index (P0–P4). */
+  /** Optional additive highlight marks from highlights=1 server index (needs_you, starred, decision, conclusion). */
   marks?: string[];
-  /** Optional non-user visible turn origin ("supervision", "scheduled", "relay", "extension", "system"). */
+  /** Optional non-user visible turn origin ("supervision", "scheduled_task", "conversation", "extension", "system"). */
   origin?: string;
-  /** Optional distinct changed file count for delivered turns. */
-  changedFiles?: number;
+  /** Always-on local reading anchor pin metadata for this turn (#25420). */
+  pin?: NavRailPin;
 }
 
 /** Even a single loaded input is a useful position and selection target. */
@@ -65,6 +77,9 @@ export function navRailTicks(lines: ChatLine[]): NavRailTick[] {
   const out: NavRailTick[] = [];
   for (const line of lines) {
     if (line.kind !== "segment") continue;
+    // Routed internal card reviews are automated background turns, not owner inputs, and their rows fold into a group:
+    // never give the edge rail a target whose [data-line] is unmounted while collapsed (parity with supervision rounds).
+    if (isInternalCardReviewLine(line)) continue;
     const { seg } = line;
     let read = ticksOf.get(line);
     if (!read || read.seg !== seg || read.user !== seg.user || read.answer !== seg.answer || read.steps !== seg.steps) {
@@ -324,16 +339,52 @@ export function withInputPreview(tick: NavRailTick, input?: UserInputPosition): 
     answerExcerpt: tick.answerExcerpt || navRailExcerpt(input.answer ?? "") || undefined,
     marks: tick.marks ?? input.marks,
     origin: tick.origin ?? input.origin,
-    changedFiles: tick.changedFiles ?? input.changed_files,
   };
+}
+
+/** Input-entry ids owned by internal card-review turns across current and retained lines. */
+export function reviewEntryIds(lines: readonly ChatLine[], retained?: { lines: readonly ChatLine[] }): Set<string> {
+  const entries = new Set<string>();
+  const collect = (list: readonly ChatLine[]) => {
+    for (const line of list) {
+      if (!isInternalCardReviewLine(line)) continue;
+      for (const id of lineItemIds(line)) entries.add(inputEntry(id));
+    }
+  };
+  collect(lines);
+  if (retained) collect(retained.lines);
+  return entries;
+}
+
+/**
+ * The single filtered UserInputIndex the rail uses for ticks, previews and visibility. Review inputs are removed and
+ * `total` recomputed so `useInputPreviews` indexing (`index.inputs[at]` aligned with `ticks[at]`) never misaligns.
+ * Real unloaded history inputs are kept.
+ */
+export function filterInternalReviewInputs(index: UserInputIndex, lines: readonly ChatLine[], retained?: { lines: readonly ChatLine[]; items: Item[] }): UserInputIndex {
+  const excluded = reviewEntryIds(lines, retained);
+  if (excluded.size === 0) return index;
+  const inputs = index.inputs.filter((input) => !excluded.has(inputEntry(input.id)));
+  if (inputs.length === index.inputs.length) return index;
+  return { ...index, inputs, total: inputs.length };
 }
 
 export function indexedNavTicks(index: UserInputIndex, lines: ChatLine[], items: Item[], retained?: { lines: ChatLine[]; items: Item[] }): NavRailTick[] {
   const owner = new Map<string, string>();
-  for (const line of lines) for (const id of lineItemIds(line)) owner.set(inputEntry(id), line.id);
+  // Input-entry ids owned by internal card-review turns (current and retained history). Their indexed inputs are
+  // filtered out below so the search-driven rail never renders a dead tick whose [data-line] is inside a collapsed
+  // fold group. Real unloaded history inputs stay.
+  const reviewEntries = reviewEntryIds(lines, retained);
+  for (const line of lines) {
+    if (isInternalCardReviewLine(line)) continue;
+    for (const id of lineItemIds(line)) owner.set(inputEntry(id), line.id);
+  }
   const loaded = new Map(navRailTicks(lines).map((tick) => [tick.id, tick]));
   const retainedOwners = new Map<string, string>();
-  for (const line of retained?.lines ?? []) for (const id of lineItemIds(line)) retainedOwners.set(inputEntry(id), line.id);
+  for (const line of retained?.lines ?? []) {
+    if (isInternalCardReviewLine(line)) continue;
+    for (const id of lineItemIds(line)) retainedOwners.set(inputEntry(id), line.id);
+  }
   for (const tick of retained ? navRailTicks(retained.lines) : []) {
     if (!loaded.has(tick.id)) loaded.set(tick.id, tick);
   }
@@ -350,7 +401,8 @@ export function indexedNavTicks(index: UserInputIndex, lines: ChatLine[], items:
     }
     for (const [id, text] of byEntry) words.set(id, text);
   }
-  return index.inputs.map((input, i) => {
+  const visibleInputs = index.inputs.filter((input) => !reviewEntries.has(inputEntry(input.id)));
+  return visibleInputs.map((input, i) => {
     const key = inputEntry(input.id);
     const lineId = owner.get(key);
     const retainedLineId = lineId ? undefined : retainedOwners.get(key);
@@ -368,7 +420,70 @@ export function indexedNavTicks(index: UserInputIndex, lines: ChatLine[], items:
       answerExcerpt: tick?.answerExcerpt,
       ...(input.marks?.length ? { marks: input.marks } : {}),
       ...(input.origin ? { origin: input.origin } : {}),
-      ...(input.changed_files ? { changedFiles: input.changed_files } : {}),
     }, hasInputExcerpt(input) ? input : undefined);
+  });
+}
+
+/** Attach per-conversation pinned message anchors onto their owning timeline ticks, independent of Labs highlights. */
+export function overlayPinnedTicks(
+  ticks: readonly NavRailTick[],
+  pins: readonly MessagePin[],
+  lines: readonly ChatLine[],
+): NavRailTick[] {
+  if (ticks.length === 0 || pins.length === 0) return ticks as NavRailTick[];
+
+  const itemToLine = new Map<string, string>();
+  for (const line of lines) {
+    for (const id of lineItemIds(line)) {
+      itemToLine.set(id, line.id);
+      itemToLine.set(inputEntry(id), line.id);
+    }
+  }
+
+  const lineToTick = new Map<string, number>();
+  const itemToTick = new Map<string, number>();
+  for (let i = 0; i < ticks.length; i++) {
+    const tick = ticks[i]!;
+    lineToTick.set(tick.id, i);
+    if (tick.lineId) lineToTick.set(tick.lineId, i);
+    if (tick.retainedLineId) lineToTick.set(tick.retainedLineId, i);
+    const bare = tick.id.startsWith("seg:") ? tick.id.slice(4) : tick.id;
+    itemToTick.set(bare, i);
+    itemToTick.set(inputEntry(bare), i);
+  }
+
+  const byTick = new Map<number, { latest: MessagePin; count: number }>();
+  for (const pin of pins) {
+    const resolvedLine = itemToLine.get(pin.id) ?? itemToLine.get(inputEntry(pin.id)) ?? pin.lineId;
+    const tickIndex =
+      (resolvedLine !== undefined ? lineToTick.get(resolvedLine) : undefined) ??
+      (pin.lineId !== undefined ? lineToTick.get(pin.lineId) : undefined) ??
+      lineToTick.get(`seg:${pin.id}`) ??
+      itemToTick.get(pin.id) ??
+      itemToTick.get(inputEntry(pin.id));
+    if (tickIndex === undefined) continue;
+    const existing = byTick.get(tickIndex);
+    if (!existing) {
+      byTick.set(tickIndex, { latest: pin, count: 1 });
+    } else {
+      const latest = pin.pinnedAt >= existing.latest.pinnedAt ? pin : existing.latest;
+      byTick.set(tickIndex, { latest, count: existing.count + 1 });
+    }
+  }
+
+  if (byTick.size === 0) return ticks as NavRailTick[];
+
+  return ticks.map((tick, i) => {
+    const match = byTick.get(i);
+    if (!match) return tick;
+    return {
+      ...tick,
+      pin: {
+        id: match.latest.id,
+        role: match.latest.role,
+        excerpt: match.latest.excerpt,
+        count: match.count,
+      },
+    };
   });
 }

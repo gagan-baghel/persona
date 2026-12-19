@@ -37,7 +37,7 @@ func TestItemMatchesTheContract(t *testing.T) {
 	at := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
 	w := kbwire.Item{Kind: KindMeeting, Source: "example", ID: "m1", Title: "Weekly", URL: "https://example.com/m1", At: at, Where: "calendar",
 		Projects: []string{"p"}, Note: "n", Seen: at, Signals: []string{kbwire.SignalViewed}, Summary: "s", Category: "health", Sensitive: true,
-		ModifiedAt: at.Add(time.Hour), Tagging: kbwire.Tagging{Importance: "P1", Relevance: 70,
+		BodyState: "truncated", BodyFetchedAt: at, BodySourceUpdatedAt: at.Add(time.Hour), BodyBytes: 8, ModifiedAt: at.Add(time.Hour), Tagging: kbwire.Tagging{Importance: "P1", Relevance: 70,
 			Tags: []string{"t"}, Locked: true, TaggedAt: at, Pinned: "fact", LockedFields: []string{"note"}}}
 	got := ItemFromWire(w)
 	if !reflect.DeepEqual(jsonOf(t, got), jsonOf(t, w)) {

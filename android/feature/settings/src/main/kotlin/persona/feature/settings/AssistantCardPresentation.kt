@@ -4,10 +4,11 @@ import persona.core.contracts.api.ExtensionView
 import persona.core.contracts.api.ExtensionViewBadge
 import persona.core.contracts.api.ExtensionViewItem
 import persona.core.contracts.generated.ExtensionViewAction
+import persona.core.contracts.generated.ExtensionViewActionKind
 import persona.core.contracts.generated.ExtensionViewActionStatus
 import persona.core.domain.views.AssistantCard
 
-// How an assistant's card reads in each state (docs/assistant/assistant-views.md "Actions and multiple pages" "Persistent submits"): what can be tapped,
+// How an assistant's card reads in each state (docs/assistant/assistant-views.md "Actions and multiple pages" "Persistent submission"): what can be tapped,
 // what was chosen, what was sent. The renderer stays the extensions' (ExtensionViewContent.kt); only the page it is given
 // changes.
 
@@ -28,10 +29,9 @@ internal object AssistantCardPresentation {
      */
     fun page(page: ExtensionView, card: AssistantCard, answer: ExtensionViewAction?, locked: Boolean, words: AssistantCardWords): ExtensionView {
         val chosenBadge = ExtensionViewBadge(words.chosen, "positive")
-        val chosen = answer?.action
+        val chosen = answer?.takeUnless { it.kind == ExtensionViewActionKind.HTML }?.action
         val sent = answer?.values.orEmpty()
         fun replies(id: String?) = id != null && card.actions[id]?.answers == true
-        fun mark(item: ExtensionViewItem) = if (item.action?.id == chosen) item.copy(badge = chosenBadge) else item
         val sections = page.sections.map { section ->
             val more = section.more?.takeIf { it.action.id.isNotEmpty() }?.let { m ->
                 ExtensionViewItem("button", title = m.title?.takeIf { it.isNotBlank() } ?: words.more, action = m.action)
@@ -39,17 +39,23 @@ internal object AssistantCardPresentation {
             section.copy(more = null, items = (section.items + listOfNotNull(more)).mapNotNull { item ->
                 if (!locked) return@mapNotNull item
                 when (item.type) {
-                    "row" -> if (replies(item.action?.id)) mark(item).copy(action = null) else item
+                    "row" -> {
+                        val keptActions = item.actions?.filterNot { replies(it.action.id) }?.takeIf { it.isNotEmpty() }
+                        val chosenHere = item.action?.id == chosen || item.actions.orEmpty().any { it.action.id == chosen }
+                        val marked = if (chosenHere) item.copy(badge = chosenBadge) else item
+                        val withoutReply = if (replies(item.action?.id)) marked.copy(action = null) else marked
+                        if (keptActions != item.actions) withoutReply.copy(actions = keptActions) else withoutReply
+                    }
                     "button" -> when {
                         !replies(item.action?.id) -> item
-                        item.action?.id == chosen -> ExtensionViewItem("row", title = item.title, badge = chosenBadge)
+                        item.action?.id == chosen -> ExtensionViewItem("row", title = item.title, badge = chosenBadge, visible = item.visible)
                         else -> null
                     }
                     "segmented" -> if (!replies(item.action?.id)) item else {
                         val value = sent[item.name.orEmpty()]?.takeIf { item.action?.id == chosen } ?: item.value
                         ExtensionViewItem("row", title = item.label ?: item.name.orEmpty(),
                             value = item.choices.orEmpty().firstOrNull { it.value == value }?.label ?: value,
-                            badge = if (item.action?.id == chosen) chosenBadge else null)
+                            badge = if (item.action?.id == chosen) chosenBadge else null, visible = item.visible)
                     }
                     "field" -> {
                         val name = item.name.orEmpty()
@@ -59,7 +65,7 @@ internal object AssistantCardPresentation {
                             "choice" -> item.choices.orEmpty().firstOrNull { it.value == value }?.label ?: value
                             else -> value
                         }?.takeIf { it.isNotEmpty() } ?: "—"
-                        ExtensionViewItem("row", title = item.label ?: name, value = shown)
+                        ExtensionViewItem("row", title = item.label ?: name, value = shown, visible = item.visible)
                     }
                     "empty" -> if (replies(item.button?.action?.id)) item.copy(button = null) else item
                     else -> item

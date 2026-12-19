@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 待办附图（对齐 Web TodoImages.tsx / todo-image.ts / NewTodoDialog.tsx） -->
+    <string name="agents_todo_images_section">图片 · %1$d</string>
+    <string name="agents_todo_image_label">图片 %1$d</string>
+    <string name="agents_todo_image_open">打开「%1$s」</string>
+    <string name="agents_todo_images_loading">正在加载图片…</string>
+    <string name="agents_todo_image_retry">重新加载「%1$s」</string>
+    <string name="agents_todo_image_failed_short">加载失败</string>
+    <string name="agents_todo_add_images">添加图片</string>
+    <string name="agents_todo_images_hint">支持 JPEG 或 PNG · 最多 %1$d 张 · 大图会自动压缩至 1 MiB 以内</string>
+    <string name="agents_todo_images_uploading">正在上传…</string>
+    <string name="agents_todo_image_type">「%1$s」必须是 JPEG 或 PNG 图片</string>
+    <string name="agents_todo_image_source_too_big">「%1$s」体积或分辨率过大，无法处理（上限为 %2$d MiB、%3$d 百万像素）</string>
+    <string name="agents_todo_image_unreadable">无法将「%1$s」解析为 JPEG 或 PNG 图片</string>
+    <string name="agents_todo_image_too_long">「%1$s」过长，缩放至 %2$d 像素后将难以辨认，请裁剪或拆分为多张图片</string>
+    <string name="agents_todo_image_not_prepared">无法处理「%1$s」：图片可能已损坏，或细节过多，压缩至 1 MiB 以内后将难以辨认</string>
+    <string name="agents_todo_images_limit">最多添加 %1$d 张图片</string>
+    <string name="agents_todo_images_unsupported">当前 Persona 服务器不支持在待办中添加图片，请更新所有助手后再试。</string>
+    <string name="agents_todo_images_not_saved">Persona 服务器未能保存图片。你的草稿已保留，请重试。</string>
+    <string name="agents_todo_images_cleanup_failed">Persona 服务器已创建不含图片的待办且无法自动清理。你的草稿已保留，请前往待办列表检查。</string>
+    <string name="agents_todo_image_remove">移除「%1$s」</string>
+    <string name="agents_todo_image_remove_confirm_title">移除图片？</string>
+    <string name="agents_todo_image_remove_confirm_body">要从这条待办草稿中移除「%1$s」吗？</string>
+    <string name="agents_todo_image_remove_confirm_action">移除</string>
+    <string name="agents_todo_image_removed">已移除「%1$s」</string>
+    <plurals name="agents_todo_images_preparing">
+        <item quantity="other">正在处理 %1$d 张图片…</item>
+    </plurals>
+
+    <!-- 依赖拓扑图（对齐 Web TodoRequestGraph.tsx / request-graph.json） -->
+    <string name="agents_todo_graph_title">依赖拓扑图</string>
+    <string name="agents_todo_graph_root_label">要求</string>
+    <string name="agents_todo_graph_root_quote">你的原话：%1$s</string>
+    <string name="agents_todo_graph_progress">已完成 %1$d/%2$d</string>
+    <string name="agents_todo_graph_current">当前</string>
+    <string name="agents_todo_graph_waits_for">等待 %1$s</string>
+    <string name="agents_todo_graph_list_sep">、</string>
+    <string name="agents_todo_graph_no_agent">暂未分配 Agent</string>
+    <string name="agents_todo_graph_tap_hint">左右滑动查看拓扑，点击节点可跳转对应待办</string>
+    <string name="agents_todo_graph_state_queued">排队中</string>
+    <string name="agents_todo_graph_state_ready">就绪</string>
+    <string name="agents_todo_graph_state_working">进行中</string>
+    <string name="agents_todo_graph_state_needs_you">需要你</string>
+    <string name="agents_todo_graph_state_review">待验收</string>
+    <string name="agents_todo_graph_state_stopped">待跟进</string>
+    <string name="agents_todo_graph_state_done">已完成</string>
+    <string name="agents_todo_graph_state_cancelled">已取消</string>
+    <string name="agents_todo_graph_state_failed">启动失败</string>
+    <plurals name="agents_todo_graph_pieces">
+        <item quantity="other">%1$d 项任务</item>
+    </plurals>
+
+    <!-- 因果追踪链路（对齐 Web TodoCausalTraceSection.tsx） -->
+    <string name="agents_todo_causal_trace_title">因果追踪</string>
+    <string name="agents_todo_causal_trace_refresh">刷新</string>
+    <string name="agents_todo_causal_trace_loading">正在加载因果追踪…</string>
+    <string name="agents_todo_causal_trace_failed">无法加载因果追踪：%1$s</string>
+    <string name="agents_todo_causal_trace_empty">暂无因果追踪事件。</string>
+    <string name="agents_todo_causal_trace_unavailable">当前 Persona 服务器暂不支持因果追踪。</string>
+    <string name="agents_todo_causal_trace_retry">重试</string>
+    <string name="agents_todo_causal_trace_open_link">打开链接</string>
+    <string name="agents_todo_causal_trace_kind">事件：%1$s</string>
+    <string name="agents_todo_causal_trace_ref">引用：%1$s</string>
+    <string name="agents_todo_causal_trace_cat_lifecycle">生命周期</string>
+    <string name="agents_todo_causal_trace_cat_queue">排队</string>
+    <string name="agents_todo_causal_trace_cat_blocker">阻塞</string>
+    <string name="agents_todo_causal_trace_cat_recovery">恢复</string>
+    <string name="agents_todo_causal_trace_cat_review">验收</string>
+    <string name="agents_todo_causal_trace_cat_supervision">督办</string>
+    <string name="agents_todo_causal_trace_cat_pr">PR</string>
+</resources>

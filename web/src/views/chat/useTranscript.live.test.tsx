@@ -4,9 +4,10 @@
 // mid-message) is not shown twice, and a chat that gets no delta has none. Only the newest items touch it: an older page,
 // an opened fold or an earlier message landing late leaves the words of the one being written alone, since the node
 // sends nothing new while a tool runs.
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Sent } from "../../lib/echo";
 import type { ItemsEvent, listenSession } from "../../lib/store";
 import type { Item, ItemsPage } from "../../lib/types";
 import type { Transcript } from "./useTranscript";
@@ -14,7 +15,9 @@ import type { Transcript } from "./useTranscript";
 type Listener = Parameters<typeof listenSession>[2];
 let listener: Listener | undefined;
 
+const scope = { machine_id: "test-computer", session_id: "a1f3c2d4-0000-4000-8000-000000000001" };
 const prompt: Item = { id: "u5#0", seq: 5, role: "user", kind: "text", text: "Write about the sea, then list the folder.", ts: "2026-11-07T10:00:00Z" } as Item;
+const sentInput: Sent = { id: "sent-input", text: prompt.text!, images: [], at: Date.parse(prompt.ts!) };
 const said = (seq: number, text: string): Item => ({ id: `a${seq}#0`, seq, role: "assistant", kind: "text", text, ts: "2026-11-07T10:00:05Z" }) as Item;
 const call = (seq: number): Item[] => [
   { id: `t${seq}#0`, seq, role: "assistant", kind: "tool_use", tool_use_id: `toolu_${seq}`, tool_name: "Bash", ts: "2026-11-07T10:00:06Z" } as Item,
@@ -51,8 +54,15 @@ const { useTranscript } = await import("./useTranscript");
 
 let tr: Transcript;
 let assistant = false;
+let idle = false;
+let following = false;
+let pendingInput: Sent | undefined;
+let onCommit: ((transcript: Transcript) => void) | undefined;
 function Probe() {
-  tr = useTranscript("macbook", "a1f3c2d4-0000-4000-8000-000000000001", { assistant });
+  tr = useTranscript(scope.machine_id, scope.session_id, {
+    assistant, idle, isFollowing: () => following, pendingInput: () => pendingInput,
+  });
+  useLayoutEffect(() => { onCommit?.(tr); });
   return null;
 }
 
@@ -65,6 +75,10 @@ const mount = async () => {
 beforeEach(() => {
   vi.useFakeTimers();
   assistant = false;
+  idle = false;
+  following = false;
+  pendingInput = undefined;
+  onCommit = undefined;
   apiOverride = undefined;
 });
 afterEach(() => {
@@ -191,6 +205,101 @@ describe("the assistant's live text", () => {
     expect(tr.streaming).toBe("");
   });
 
+  it("keeps later words streaming when the preceding narration and its tools arrive together", async () => {
+    await delta("All checks passed.");
+    items([said(6, "I'll check the files."), ...call(7)], 5);
+    expect(tr.streaming).toBe("All checks passed.");
+
+    items([said(9, "All checks passed. Nothing else needs changing.")], 8);
+    expect(tr.streaming).toBe("");
+    expect(tr.items.at(-1)?.id).toBe("a9#0");
+  });
+
+  it("hands off to the final answer even when the covered cursor is already past its sequence", async () => {
+    items([said(6, "I'll check the files."), ...call(7)], 5);
+    act(() => listener!.items!({
+      ...scope,
+      items: [], from_seq: 8, to_seq: 10,
+    }));
+    await delta("I'll");
+
+    items([said(9, "All checks passed. Nothing else needs changing.")], 8);
+    expect(tr.streaming).toBe("");
+    expect(tr.items.at(-1)?.id).toBe("a9#0");
+  });
+
+  it("lets a saved answer update in place without treating an unchanged replay as a new answer", async () => {
+    const short = said(6, "All checks");
+    items([short], 5);
+    await delta("All checks passed.");
+    items([short], 5);
+    expect(tr.streaming).toBe("All checks passed.");
+
+    items([{ ...short, text: "All checks passed. Nothing else needs changing." }], 5);
+    expect(tr.streaming).toBe("");
+    expect(tr.items.at(-1)?.text).toBe("All checks passed. Nothing else needs changing.");
+  });
+
+  it("keeps the completed preview while idle until the reply is saved", async () => {
+    idle = true;
+    act(() => root.render(<Probe />));
+    await delta("Checking");
+    await act(async () => void vi.advanceTimersByTime(900));
+    await delta("Checking the draft");
+    await act(async () => void vi.advanceTimersByTime(750));
+    expect(tr.streaming).toBe("Checking the draft");
+
+    await delta("Checking the draft"); // replaying the same text does not extend the wait
+    await act(async () => void vi.advanceTimersByTime(500));
+    expect(tr.streaming).toBe("Checking the draft");
+    expect(tr.streamEnded).toBe(true);
+
+    items([said(6, "Checking the draft")], 5);
+    expect(tr.streaming).toBe("");
+    expect(tr.items.at(-1)?.text).toBe("Checking the draft");
+  });
+
+  it("keeps an ended preview through a delayed item and following history trim", async () => {
+    const earlierTurns = Array.from({ length: 70 }, (_, index) => {
+      const seq = 2 * index + 1;
+      return [{ ...prompt, id: `u${seq}#0`, seq }, said(seq + 1, "An earlier answer.")];
+    }).flat();
+    const latest = { ...prompt, id: "u141#0", seq: 141 };
+    apiOverride = () => Promise.resolve({ items: [...earlierTurns, latest], to_seq: 141, history: "h1" });
+    act(() => root.unmount());
+    await mount();
+    following = true;
+
+    const reply = "The final reply is still on its way to the transcript.";
+    await delta(reply);
+    await delta("");
+    items(call(142), 141);
+    expect(tr.items[0].seq).toBeGreaterThan(1);
+    expect(tr.items.some((item) => item.id === latest.id)).toBe(true);
+    expect(tr.streaming).toBe(reply);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(46_000); });
+    expect(tr.streaming).toBe(reply);
+    expect(tr.streamEnded).toBe(true);
+    items([said(144, reply)], 143);
+    expect(tr.streaming).toBe("");
+    expect(tr.items.at(-1)?.text).toBe(reply);
+  });
+
+  it("keeps streaming when the session returns to work during the idle grace period", async () => {
+    await delta("Checking the draft");
+    idle = true;
+    act(() => root.render(<Probe />));
+    await act(async () => void vi.advanceTimersByTime(1000));
+
+    idle = false;
+    act(() => root.render(<Probe />));
+    await act(async () => void vi.advanceTimersByTime(3000));
+    expect(tr.streaming).toBe("Checking the draft");
+    items([said(6, "The draft is ready.")], 5);
+    expect(tr.streaming).toBe("");
+  });
+
   it("stays while an older page loads", async () => {
     await delta("Writing the reply");
     await act(() => tr.loadEarlier());
@@ -224,12 +333,167 @@ describe("the assistant's live text", () => {
     expect(tr.streamEndedThrough).toBeUndefined();
   });
 
+  it.each([
+    { description: "matching tags", sentId: sentInput.id, echoId: sentInput.id },
+    { description: "untagged echo", sentId: sentInput.id, echoId: undefined },
+    { description: "words-only send", sentId: undefined, echoId: sentInput.id },
+  ])("keeps an ended preview when its pending input echoes before the reply ($description)", async ({ sentId, echoId }) => {
+    items([said(6, "The prior turn has an answer.")], 5);
+    pendingInput = { ...sentInput, id: sentId };
+    await delta("The next answer.");
+    await delta("");
+
+    items([{ ...prompt, id: "u7#0", seq: 7, client_msg_id: echoId }], 6);
+    pendingInput = undefined;
+    expect(tr.streaming).toBe("The next answer.");
+    expect(tr.streamEndedThrough).toBe(7);
+
+    items([said(8, "The next answer.")], 7);
+    expect(tr.streaming).toBe("");
+    expect(tr.items.at(-1)?.text).toBe("The next answer.");
+  });
+
+  it.each([true, false])("retires an ended preview when a different input arrives with tool work (tagged %s)", async (tagged) => {
+    items([said(6, "The prior turn has an answer.")], 5);
+    pendingInput = sentInput;
+    await delta("The preview for the pending send.");
+    await delta("");
+
+    const unrelated = tagged ? { client_msg_id: "other-input" } : { text: "A different question." };
+    items([{ ...prompt, id: "u7#0", seq: 7, ...unrelated }, ...call(8)], 6);
+    expect(tr.streaming).toBe("");
+    expect(tr.streamEndedThrough).toBeUndefined();
+  });
+
   it("drops an already bound reply before an old end marker can attach to the next input", async () => {
     await delta("The reply to the already echoed input.");
     items([{ ...prompt, id: "u6", seq: 6 }], 5);
     await delta("");
     expect(tr.streaming).toBe("");
     expect(tr.streamEndedThrough).toBeUndefined();
+  });
+
+  it("preserves an ended assistant preview across a history-rotating refresh until the persisted reply lands", async () => {
+    apiOverride = () => Promise.resolve({ items: [prompt, said(6, "Checking the files."), ...call(7)], to_seq: 8, has_more: false, history: "h1" } as ItemsPage);
+    act(() => root.unmount());
+    await mount();
+
+    await delta("Checks complete.");
+    await delta("");
+    expect(tr.streaming).toBe("Checks complete.");
+    expect(tr.streamEnded).toBe(true);
+
+    // History rotates on turn end before the final assistant text is persisted.
+    apiOverride = () => Promise.resolve({ items: [prompt, said(6, "Checking the files."), ...call(7)], to_seq: 8, has_more: false, history: "h2" } as ItemsPage);
+    await act(() => tr.refresh!());
+    expect(tr.streaming).toBe("Checks complete.");
+    expect(tr.streamEnded).toBe(true);
+    expect(tr.streamEndedThrough).toBe(8);
+
+    // Final persisted answer lands under the rotated history and takes over cleanly.
+    act(() => listener!.items!({ items: [said(9, "Checks complete.")], from_seq: 8, to_seq: 9, history: "h2" } as ItemsEvent));
+    expect(tr.streaming).toBe("");
+    expect(tr.streamEnded).toBe(false);
+    expect(tr.items.at(-1)?.text).toBe("Checks complete.");
+  });
+
+  it("drops a live preview across history rotation when the replacement page already has the answer or switches turns", async () => {
+    apiOverride = () => Promise.resolve({ items: [prompt, ...call(6)], to_seq: 7, has_more: false, history: "h1" } as ItemsPage);
+    act(() => root.unmount());
+    await mount();
+
+    await delta("First draft.");
+    await delta("");
+    apiOverride = () => Promise.resolve({ items: [prompt, ...call(6), said(8, "Persisted answer.")], to_seq: 8, has_more: false, history: "h2" } as ItemsPage);
+    await act(() => tr.refresh!());
+    expect(tr.streaming).toBe("");
+    expect(tr.streamEnded).toBe(false);
+
+    // A rewind to a different user message must also drop the old preview.
+    await delta("Rewound preview.");
+    await delta("");
+    apiOverride = () => Promise.resolve({ items: [{ ...prompt, id: "u1#0", seq: 1 }], to_seq: 1, has_more: false, history: "h3" } as ItemsPage);
+    await act(() => tr.refresh!());
+    expect(tr.streaming).toBe("");
+    expect(tr.streamEnded).toBe(false);
+  });
+
+  it("preserves an active streaming preview when delta('') arrives during a history rewrite", async () => {
+    apiOverride = () => Promise.resolve({ items: [prompt, ...call(6)], to_seq: 7, has_more: false, history: "h1" } as ItemsPage);
+    act(() => root.unmount());
+    await mount();
+
+    await delta("Streaming across rewrite.");
+    let resolvePage!: (p: ItemsPage) => void;
+    apiOverride = () => new Promise<ItemsPage>((r) => { resolvePage = r; });
+
+    // Trigger rewrite via rotated history push while streaming, then end delta before replacement arrives.
+    act(() => listener!.items!({ items: [...call(6)], from_seq: 5, to_seq: 7, history: "h2" } as ItemsEvent));
+    act(() => listener!.delta!(""));
+
+    await act(async () => {
+      resolvePage({ items: [prompt, ...call(6)], to_seq: 7, has_more: false, history: "h2" } as ItemsPage);
+    });
+    expect(tr.streaming).toBe("Streaming across rewrite.");
+    expect(tr.streamEnded).toBe(true);
+  });
+
+  it("does not revive a buffered end-of-stream preview when the replacement page already contains it", async () => {
+    apiOverride = () => Promise.resolve({ items: [prompt, ...call(6)], to_seq: 7, history: "h1" });
+    act(() => root.unmount());
+    await mount();
+    await delta("Finishing the reply.");
+
+    let resolvePage!: (page: ItemsPage) => void;
+    apiOverride = () => new Promise((resolve) => { resolvePage = resolve; });
+    act(() => listener!.items!({ ...scope, items: [], to_seq: 7, history: "h2" }));
+    await delta("The finished reply.");
+    await delta("");
+
+    await act(async () => {
+      resolvePage({ items: [prompt, ...call(6), said(8, "The finished reply.")], to_seq: 8, history: "h2" });
+    });
+    expect(tr.streaming).toBe("");
+    expect(tr.items.at(-1)?.text).toBe("The finished reply.");
+  });
+
+  it("keeps an unbound ended preview when its own [user, tools] echo arrives together, but drops it on a standalone new prompt", async () => {
+    items([said(6, "Prior answer.")], 5);
+    await delta("Fast streamed reply.");
+    await delta("");
+    expect(tr.streaming).toBe("Fast streamed reply.");
+    expect(tr.streamEnded).toBe(true);
+
+    // Late echo of the same turn carrying both user prompt and tool work binds instead of dropping.
+    items([{ ...prompt, id: "u7#0", seq: 7 }, ...call(8)], 6);
+    expect(tr.streaming).toBe("Fast streamed reply.");
+    expect(tr.streamEndedThrough).toBe(7);
+
+    // Persisted final answer hands off cleanly.
+    items([said(10, "Fast streamed reply.")], 9);
+    expect(tr.streaming).toBe("");
+    expect(tr.streamEnded).toBe(false);
+
+    // Contrast: an unbound ended preview followed by a standalone new user prompt (no work) must be dropped.
+    await delta("Stale unpersisted reply.");
+    await delta("");
+    items([{ ...prompt, id: "u11#0", seq: 11 }], 10);
+    expect(tr.streaming).toBe("");
+    expect(tr.streamEnded).toBe(false);
+  });
+
+  it("ignores whitespace assistant text and re-delivered prior answers at liveThrough", async () => {
+    items([said(6, "Prior turn reply.")], 5);
+    await delta("New turn reply.");
+    // Re-delivered prior answer at seq=6 must not clear the new turn's preview.
+    items([said(6, "Prior turn reply.")], 5);
+    expect(tr.streaming).toBe("New turn reply.");
+    // Whitespace-only assistant text must not clear the preview either.
+    items([said(7, "   \n  ")], 6);
+    expect(tr.streaming).toBe("New turn reply.");
+    // Actual non-empty reply clears it cleanly.
+    items([said(8, "New turn reply.")], 7);
+    expect(tr.streaming).toBe("");
   });
 });
 
@@ -284,7 +548,7 @@ describe("itemCoalescer coherency across page commits, replays, reads, rewrites,
     items([said(9, "Buffered before empty replay")], 8);
     expect(tr.items.map((i) => i.id)).not.toContain("a9#0");
     vi.advanceTimersByTime(5);
-    act(() => listener!.items!({ machine_id: "macbook", session_id: "a1f3c2d4-0000-4000-8000-000000000001", items: [], from_seq: 9, to_seq: 9, has_more: true }));
+    act(() => listener!.items!({ ...scope, items: [], from_seq: 9, to_seq: 9, has_more: true }));
     await act(async () => void vi.advanceTimersByTime(100));
     expect(tr.items.find((i) => i.id === "a9#0")?.text).toBe("Buffered before empty replay");
   });
@@ -381,6 +645,24 @@ describe("itemCoalescer coherency across page commits, replays, reads, rewrites,
     expect(tr.items.find((i) => i.id === "a7#0")?.text).toBe("Final answer.");
   });
 
+  it.each([undefined, true])("commits a large saved reply in the same render that clears its preview (replay %s)", async (hasMore) => {
+    assistant = true;
+    await mount();
+    const reply = "The final answer.\n\n".repeat(5000).trim();
+    await delta(reply);
+    await delta("");
+    const commits: Array<{ preview: boolean; saved: boolean }> = [];
+    onCommit = (transcript) => commits.push({
+      preview: transcript.streaming === reply,
+      saved: transcript.items.some((item) => item.text === reply),
+    });
+
+    act(() => listener!.items!({ ...scope, items: [said(6, reply)], from_seq: 5, to_seq: 6, has_more: hasMore }));
+
+    expect(commits).toContainEqual({ preview: false, saved: true });
+    expect(commits.every(({ preview, saved }) => preview !== saved)).toBe(true);
+  });
+
   it("commits buffered agent block synchronously on partial unlandedLive trim from onItems and onDelta", async () => {
     await mount();
     // Case 1a: onDelta active, leading-edge tool emit, then Block one arrives inside 48ms window and trims streaming to Block two
@@ -426,7 +708,7 @@ describe("itemCoalescer coherency across page commits, replays, reads, rewrites,
     // Reopen with memory cache active while the HTTP read stays pending.
     const observedLengths: number[] = [];
     function TrackingProbe() {
-      tr = useTranscript("macbook", "a1f3c2d4-0000-4000-8000-000000000001", { assistant });
+      tr = useTranscript(scope.machine_id, scope.session_id, { assistant });
       observedLengths.push(tr.items.length);
       return null;
     }

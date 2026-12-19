@@ -10,13 +10,30 @@ struct AssistantViewAPITests {
         let path = "/api/v1/assistant/conversations/conversation%2F%23%25%3F/views/item%2F%23%252F%3F%2F0/actions"
         hub.on("POST", path, json: #"{"action":{"key":"item/#%2F?/0","action":"choose","client_msg_id":"client","status":"pending","revision":1,"version":7}}"#)
         let input = ExtensionViewActionInput(action: "choose", values: ["task": "读书"], clientMsgId: "client", confirmed: true, expectedVersion: 7)
-        let result = try await hub.client.assistantViewAction(conversation: "conversation/#%?", key: "item/#%2F?/0", input: input)
+        let result = try #require(try await hub.client.assistantViewAction(conversation: "conversation/#%?", key: "item/#%2F?/0", input: input))
         #expect(result.key == "item/#%2F?/0" && result.version == 7)
         let request = try #require(hub.requests.last)
         let data = try #require(request.body)
         let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(Set(body.keys) == ["action", "values", "client_msg_id", "confirmed", "expected_version"])
         #expect(body["expected_version"] as? Int == 7 && body["reply"] == nil)
+    }
+    /// The progress card's sort and a sort record's Undo (#25910): `{"ok": true}`, taken with no answer record, reads as
+    /// nil; an answer that is neither a record nor ok still fails, as before.
+    @Test func anActionTakenWithoutARecordReadsAsNil() async throws {
+        let hub = FakeHub()
+        let path = "/api/v1/assistant/conversations/conversation/views/view_progress/actions"
+        hub.on("POST", path, json: #"{"ok":true}"#)
+        let input = ExtensionViewActionInput(action: "sort", clientMsgId: "client", expectedVersion: 2)
+        #expect(try await hub.client.assistantViewAction(conversation: "conversation", key: "view_progress", input: input) == nil)
+        hub.on("POST", path, json: #"{"ok":false}"#)
+        await #expect(throws: (any Error).self) {
+            _ = try await hub.client.assistantViewAction(conversation: "conversation", key: "view_progress", input: input)
+        }
+        hub.on("POST", path, json: #"{}"#)
+        await #expect(throws: (any Error).self) {
+            _ = try await hub.client.assistantViewAction(conversation: "conversation", key: "view_progress", input: input)
+        }
     }
     @Test func HTMLHasItsOwnGeneratedInputAndEndpoint() async throws {
         let hub = FakeHub()

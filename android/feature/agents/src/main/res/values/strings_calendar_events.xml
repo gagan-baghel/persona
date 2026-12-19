@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_todo_calendar_show_device_events">Show phone calendar events</string>
+    <string name="agents_todo_calendar_event_sheet_title">Calendar event</string>
+    <string name="agents_todo_calendar_event_untitled">(Untitled event)</string>
+    <string name="agents_todo_calendar_event_location">Location</string>
+    <string name="agents_todo_calendar_event_calendar">Calendar</string>
+    <string name="agents_todo_calendar_event_readonly_note">From this phone\'s Calendar. Edit it there; nothing is written back from Persona.</string>
+    <string name="agents_todo_calendar_event_open_in_calendar">Open in Calendar</string>
+    <string name="agents_todo_calendar_event_open_failed">Could not open Calendar on this phone.</string>
+    <string name="agents_todo_calendar_event_permission_needed">Allow Calendar access in system settings to show this phone\'s events.</string>
+    <string name="agents_todo_calendar_event_open_settings">Settings</string>
+    <string name="agents_todo_calendar_event_readonly_badge">Calendar</string>
+</resources>

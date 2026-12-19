@@ -36,7 +36,7 @@ const state = vi.hoisted(() => ({ places: [] as UIPlace[] }));
 vi.mock("../lib/extension-slots", async (original) => ({
   ...(await original<typeof import("../lib/extension-slots")>()),
   useExtensionSlot: (placement: string) => state.places.filter((p) => p.placement === placement),
-  useExtensionPlace: (extension: string, id: string) => state.places.find((p) => p.extension === extension && p.id === id),
+  useExtensionPlaceLookup: () => (extension: string, id: string) => state.places.find((p) => p.extension === extension && p.id === id),
 }));
 
 vi.mock("./settings/ExtensionView", () => ({
@@ -51,9 +51,9 @@ import { setSidebarIconMode } from "../lib/sidebar-icons";
 import { resetSidebarPrefs, setPageShown } from "../lib/sidebar-pages";
 import { reset } from "../lib/store";
 import { ExtensionNavPage } from "./extensions/ExtensionSlots";
-import { Palette } from "./Palette";
+import { Palette } from "./shell/overlays/Palette";
 import { SidebarPagesGroup } from "./settings/SidebarPages";
-import { NavGrid, Sidebar, SidebarRail, useNavPages, type NavPage } from "./Sidebar";
+import { NavGrid, Sidebar, SidebarRail, useNavPages, type NavPage } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

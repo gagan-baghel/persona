@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -42,7 +44,7 @@ func TestOrdinaryModelPickCannotCrossRuntimeConnectionsOfTheSameKind(t *testing.
 			if r.Code != tc.want {
 				t.Fatalf("pick: %d %s", r.Code, r.Body.String())
 			}
-			_, kept := s.modelPickOf(t.Context(), "server", "main")
+			_, kept := s.models().ModelPickOf(t.Context(), "server", "main")
 			if kept != (tc.want == http.StatusOK) {
 				t.Fatalf("rejected pick changed persisted choice: %s", r.Body.String())
 			}
@@ -78,5 +80,33 @@ func TestUnknownRuntimeSourceCannotChangeLauncher(t *testing.T) {
 	var refusal *rpc.Error
 	if !errors.As(err, &refusal) || !strings.Contains(string(refusal.Data), `"delivered":"none"`) {
 		t.Fatalf("unidentified runtime source changed execution: %v", err)
+	}
+}
+
+func TestAgyLauncherPickRequiresResumeReceipt(t *testing.T) {
+	for _, receipt := range []string{"main", "", "wrong"} {
+		t.Run("receipt="+receipt, func(t *testing.T) {
+			s, f := pickFixture(t)
+			f.mu.Lock()
+			f.launcherList = append(f.launcherList, proto.Launcher{Name: "agy-work", Source: "path", Agent: "agy", Assistant: true})
+			f.mu.Unlock()
+			f.setSessions("server", proto.Session{SessionID: "main", MachineID: "server", Assistant: true, Agent: "agy", Launcher: "agy", SourceKind: proto.SourceRuntime, SourceInstanceID: "agy"})
+			f.answerNode("assistant.segment.check", func(_ string, raw json.RawMessage) (any, error) {
+				var params map[string]any
+				if json.Unmarshal(raw, &params) != nil || params["resume_session"] != "main" || params["launcher"] != "agy-work" {
+					return nil, errors.New("wrong resume request")
+				}
+				return segmentTarget{Registered: true, Prepare: true, Engine: "agy|runtime:agy", ResumeSession: receipt}, nil
+			})
+			r := putPick(t, s, "main", `{"launcher":"agy-work"}`)
+			_, kept := s.models().ModelPickOf(t.Context(), "server", "main")
+			if receipt == "main" {
+				if r.Code != http.StatusOK || !kept {
+					t.Fatalf("resume: %d %s", r.Code, r.Body.String())
+				}
+			} else if kept || !strings.Contains(r.Body.String(), `"reason":"explicit_switch_required"`) {
+				t.Fatalf("handoff: %d %s", r.Code, r.Body.String())
+			}
+		})
 	}
 }

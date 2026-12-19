@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "two_extensions_every_priority_and_switch_state",
+      "expected": {
+        "categories": {
+          "categories": [
+            {
+              "extension": "health-reminders",
+              "extension_name": "Health reminders",
+              "id": "medication",
+              "title": "Medication reminders",
+              "priority": "P0",
+              "enabled": true,
+              "can_disable": false
+            },
+            {
+              "extension": "health-reminders",
+              "extension_name": "Health reminders",
+              "id": "hydration",
+              "title": "Water reminders",
+              "priority": "P1",
+              "enabled": true,
+              "can_disable": true
+            },
+            {
+              "extension": "health-reminders",
+              "extension_name": "Health reminders",
+              "id": "movement",
+              "title": "Movement reminders",
+              "priority": "P2",
+              "enabled": false,
+              "can_disable": true
+            },
+            {
+              "extension": "daily-briefing",
+              "extension_name": "Daily briefing",
+              "id": "morning-brief",
+              "title": "Morning briefing",
+              "priority": "P1",
+              "enabled": true,
+              "can_disable": true
+            },
+            {
+              "extension": "daily-briefing",
+              "extension_name": "Daily briefing",
+              "id": "news-digest",
+              "title": "News digest",
+              "priority": "P2",
+              "enabled": true,
+              "can_disable": true
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

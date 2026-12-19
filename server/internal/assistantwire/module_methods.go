@@ -19,3 +19,18 @@ func IsModuleMethod(name string) bool { return slices.Contains(moduleMethods, na
 
 // ModuleMethods are the bus methods the kernel's modules answer, in the order the domains listed them.
 func ModuleMethods() []string { return slices.Clone(moduleMethods) }
+
+// The hub's events the assistant takes through the modules of its kernel rather than through BusHub.event's own cases,
+// listed the same way: seam.NewBusEvent takes no other name, and archguard's TestModuleBusEventsAreNoCentralCase reads
+// BusHub.event's cases and fails on a listed name among them. Each domain lists its own from an init() in its own file,
+// func init() { addModuleEvents(…) }, as kb.go does.
+var moduleEvents []string
+
+// addModuleEvents lists names as hub events a kernel module takes, from a domain file's init().
+func addModuleEvents(names ...string) { moduleEvents = append(moduleEvents, names...) }
+
+// IsModuleEvent says whether name is a hub event a module of the assistant's kernel takes.
+func IsModuleEvent(name string) bool { return slices.Contains(moduleEvents, name) }
+
+// ModuleEvents are the hub events the kernel's modules take, in the order the domains listed them.
+func ModuleEvents() []string { return slices.Clone(moduleEvents) }

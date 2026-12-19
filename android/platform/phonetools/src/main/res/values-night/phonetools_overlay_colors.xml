@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The task status overlay (TaskStatusOverlay) draws over other apps with plain Views, outside the Compose theme. -->
+<resources>
+    <color name="phonetools_overlay_bg">#F21E293B</color>
+    <color name="phonetools_overlay_bg_attention">#F72A1F0A</color>
+    <color name="phonetools_overlay_stroke">#4D94A3B8</color>
+    <color name="phonetools_overlay_stroke_attention">#FFFBBF24</color>
+    <color name="phonetools_overlay_text">#FFF8FAFC</color>
+    <color name="phonetools_overlay_text_secondary">#FFCBD5E1</color>
+    <color name="phonetools_overlay_dot_running">#FF22C55E</color>
+    <color name="phonetools_overlay_dot_attention">#FFFBBF24</color>
+    <color name="phonetools_overlay_dot_done">#FF38BDF8</color>
+    <color name="phonetools_overlay_dot_failed">#FFF87171</color>
+    <color name="phonetools_overlay_btn_neutral">#FF475569</color>
+    <color name="phonetools_overlay_btn_primary">#FF2563EB</color>
+    <color name="phonetools_overlay_btn_stop">#FFDC2626</color>
+    <color name="phonetools_overlay_button_text">#FFFFFFFF</color>
+    <color name="phonetools_vpreview_surface">#FF020617</color>
+    <color name="phonetools_vpreview_placeholder_text">#FFCBD5E1</color>
+</resources>

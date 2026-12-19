@@ -6,18 +6,20 @@
     <plurals name="chat_assistant_checked">
         <item quantity="other">%1$d か所を確認</item>
     </plurals>
+    <string name="chat_handoff_role">\@%1$s</string>
+    <string name="chat_handoff_role_and_agent">\@%1$s・%2$s</string>
     <string name="chat_handoff_wake_active">すでに稼働中</string>
     <string name="chat_handoff_wake_resumed">再開済み</string>
     <string name="chat_handoff_last_active">%1$sにアクティブ</string>
     <string name="chat_handoff_active_now">たった今アクティブ</string>
     <string name="chat_handoff_not_active">まだ動きがありません</string>
     <string name="chat_handoff_not_started">開始できませんでした</string>
-    <string name="chat_start_failed_details">開始できませんでした。詳しくはタスクを開いてください。</string>
-    <string name="chat_start_cause_connection">このコンピュータとの接続が切れました</string>
+    <string name="chat_start_failed_details">起動できませんでした。開いて詳細を確認してください。</string>
+    <string name="chat_start_cause_connection">このコンピューターとの接続が切れました</string>
     <string name="chat_start_cause_offline">このコンピュータはオフラインです</string>
-    <string name="chat_start_cause_timeout">開始に時間がかかりすぎました</string>
-    <string name="chat_start_cause_denied">このコンピュータが許可しませんでした</string>
-    <string name="chat_start_cause_update">このコンピュータの Persona を更新する必要があります</string>
+    <string name="chat_start_cause_timeout">起動に時間がかかりすぎました</string>
+    <string name="chat_start_cause_denied">このコンピューターで許可されませんでした</string>
+    <string name="chat_start_cause_update">このコンピューターの Persona を更新する必要があります</string>
     <string name="chat_handoff_interrupted">中断 · %1$s</string>
     <string name="chat_usage_limit">使用量の上限</string>
     <string name="chat_usage_limit_resets">使用量の上限 · %1$sにリセット</string>
@@ -34,6 +36,35 @@
     <!-- #4314: a background round of the main conversation folded into one line. -->
     <string name="chat_background_round">%1$s · バックグラウンドからの報告</string>
     <string name="chat_background_round_live">%1$s · バックグラウンドで作業中…</string>
+    <string name="chat_card_review">バックグラウンドのカードを確認しました（%1$s）</string>
+    <string name="chat_card_review_live">バックグラウンドのカードを確認中（%1$s）…</string>
     <!-- Needs you grouped by supervising conversation: a conversation without a title. -->
     <string name="chat_tray_other_conversation">別の会話</string>
+    <string name="chat_card_reply_chosen_show">選択済み · 全文を表示</string>
+    <string name="chat_card_reply_chosen_hide">選択済み · 閉じる</string>
+    <string name="chat_card_reply_show">全文を表示</string>
+    <string name="chat_card_reply_hide">閉じる</string>
+    <string name="chat_card_reply_receipt">カードで回答</string>
+    <string name="chat_card_reply_go_to_card">元のカードへ</string>
+    <!-- Read-only audit cards inside Assistant background records. -->
+    <string name="chat_audit_kind_plan">タスク計画</string>
+    <string name="chat_audit_kind_task">タスクの割り当て</string>
+    <string name="chat_audit_kind_notice">システム通知</string>
+    <string name="chat_audit_kind_message">メッセージ記録</string>
+    <string name="chat_audit_kind_routed">タスクへ転送</string>
+    <string name="chat_audit_kind_event">バックグラウンドイベント</string>
+    <string name="chat_audit_plan_started">開始済み</string>
+    <string name="chat_audit_plan_open">開始待ち</string>
+    <string name="chat_audit_plan_dismissed">キャンセル済み</string>
+    <plurals name="chat_audit_plan_task_count">
+        <item quantity="other">%1$d件のタスク</item>
+    </plurals>
+    <string name="chat_audit_read_only">読み取り専用</string>
+    <string name="chat_audit_untitled_task">無題のタスク</string>
+    <string name="chat_audit_task_new">新規</string>
+    <string name="chat_audit_task_handover">引き継ぎ済み</string>
+    <string name="chat_audit_message_sent">送信済み</string>
+    <string name="chat_audit_message_filed">アーカイブ済み</string>
+    <string name="chat_audit_message_dismissed">却下済み</string>
+    <string name="chat_audit_message_draft">下書き</string>
 </resources>

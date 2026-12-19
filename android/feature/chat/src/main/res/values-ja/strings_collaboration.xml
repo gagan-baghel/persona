@@ -1,0 +1,36 @@
+<resources>
+    <string name="chat_collaboration_title">コラボレーション</string>
+    <string name="chat_collaboration_started">%1$s · 開始済み</string>
+    <string name="chat_collaboration_trace">実行依頼の詳細</string>
+    <string name="chat_collaboration_running">%1$s · 作業中</string>
+    <string name="chat_collaboration_done">%1$s · 完了</string>
+    <string name="chat_collaboration_failed">%1$s · 失敗</string>
+    <string name="chat_collaboration_stopped">%1$s · 停止</string>
+    <string name="chat_handoff_from">引き継ぎ元：%1$s</string>
+    <string name="chat_handoff_to">引き継ぎ先：%1$s</string>
+    <string name="chat_handoff_budget">%2$s トークンのうち %1$s を保持（%3$s を予約）</string>
+    <string name="chat_handoff_pending">配信待ち</string>
+    <string name="chat_handoff_accepted">引き継ぎを配信済み</string>
+    <string name="chat_handoff_rejected">引き継ぎが拒否されました</string>
+    <string name="chat_handoff_unknown">配信を確認できませんでした</string>
+    <string name="chat_handoff_delivered_at">配信日時：%1$s</string>
+    <string name="chat_handoff_sources">元のメッセージ</string>
+    <string name="chat_handoff_range">メッセージ %1$d〜%2$d</string>
+    <string name="chat_handoff_range_omitted">メッセージ %1$d〜%2$d · 省略</string>
+    <string name="chat_handoff_range_truncated">メッセージ %1$d〜%2$d · 短縮</string>
+    <string name="chat_handoff_more">メッセージをさらに読み込む</string>
+    <string name="chat_handoff_unavailable">引き継ぎの詳細を表示できません。</string>
+    <string name="chat_handoff_source_unavailable">これらのメッセージを表示できません。</string>
+    <string name="chat_handoff_refresh">配信状況を確認</string>
+    <string name="chat_handoff_choose_role">ロールを選んで再実行</string>
+    <string name="chat_handoff_choose_engine">エンジンを切り替える</string>
+    <string name="chat_handoff_choose_target">引き継ぎ先を選択</string>
+    <string name="chat_handoff_no_targets">選択肢がありません。</string>
+    <string name="chat_handoff_preview">引き継ぎをプレビュー</string>
+    <string name="chat_handoff_confirm_rerun">再実行を開始</string>
+    <string name="chat_handoff_confirm_engine">エンジンの切り替えを確認</string>
+    <string name="chat_handoff_requested">リクエストを受け付けました</string>
+    <plurals name="chat_handoff_omitted">
+        <item quantity="other">%1$s 件を省略</item>
+    </plurals>
+</resources>

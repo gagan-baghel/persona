@@ -14,7 +14,7 @@ vi.hoisted(() => {
 });
 
 const chatProps = vi.hoisted(() => ({ calls: [] as { mid: string; sid: string; embedded?: boolean }[] }));
-vi.mock("./ChatView", () => ({
+vi.mock("../shell/chat/ChatView", () => ({
   ChatView: (props: { mid: string; sid: string; embedded?: boolean }) => {
     chatProps.calls.push({ mid: props.mid, sid: props.sid, embedded: props.embedded });
     return <div data-mock-embedded-chat={`${props.mid}/${props.sid}`} />;
@@ -106,6 +106,10 @@ describe("SubagentPanel", () => {
     );
 
     const back = host.querySelector<HTMLButtonElement>("[data-subagent-back]")!;
+    const header = back.closest("header")!;
+    expect(header.classList.contains("h-14")).toBe(true);
+    expect(header.querySelector(":scope > h2")?.getAttribute("title")).toContain("Workstation · Codex");
+    expect(header.querySelector(":scope > [data-subagent-panel-status]")).not.toBeNull();
     expect(back.textContent).toContain("会话概览");
     expect(host.querySelector("[data-subagent-provenance]")?.textContent).toBe("Workstation · Codex");
     expect(host.querySelector('[data-mock-embedded-chat="workstation/c-remote"]')).not.toBeNull();

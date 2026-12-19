@@ -1,6 +1,6 @@
 // Personal agents: one Lark gateway personal agent session — its messages (older pages on demand), a send box with an
 // idempotent clientId, marked read on open; re-pulled when the hub broadcasts {"type":"agents"}.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AgentAvatar, type AvatarSession } from "./AgentAvatar";
 import {
   blockView,
@@ -35,6 +35,7 @@ import { ApiError, errorText } from "../../lib/api";
 import { ago, clock, uuid } from "../../lib/format";
 import { href, navigate, onLinkClick } from "../../lib/router";
 import { Button, Collapse, cx, EASE, IconButton, Loading, Spinner } from "../../ui/atoms";
+import { DisclosureSection } from "../../ui/DisclosureSection";
 import { Icon } from "../../ui/icons";
 import { Markdown } from "../../ui/Markdown";
 import { Empty } from "../session/files/parts";
@@ -44,10 +45,16 @@ import { composing } from "../../lib/send-history";
 import { storedPageDraft, storePageDraft } from "../../lib/drafts";
 import { fetchHiddenSessions, personalHideDeps, personalOrder, personalSessions, restoreAgentSession, type AgentSession } from "../../lib/agents";
 import { SESSIONS_LIST_FEATURE } from "../../lib/session-list";
-import { useStore } from "../../lib/store";
+import { hubHas, useStore } from "../../lib/store";
+import { remoteImageURL, REMOTE_IMAGES_FEATURE } from "../../lib/reply-images";
+import { SignedImg } from "../../ui/SignedImg";
+import { ExternalImage } from "../../ui/ExternalImage";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { PHONE, useMedia } from "../../lib/viewport";
 import { PagedSessionList } from "./PagedSessionList";
 import { useAccountGroups } from "./account-groups";
 import { SESSION_LIST_METRICS, SESSION_LIST_STYLE } from "../../ui/list-metrics";
+import { projectAgentsDirectory } from "./agents-directory-placements";
 
 export function AgentsView({ id, onToggleSidebar }: { id?: string; onToggleSidebar: () => void }) {
   // one mount per conversation: its outgoing list and storage scope belong to that id, never the previous one (#12555)
@@ -64,6 +71,7 @@ export function AgentConversation({ id }: { id: string }) {
 function Header({ title, sub, avatar, onToggleSidebar }: { title: string; sub?: string; avatar?: AvatarSession; onToggleSidebar: () => void }) {
   return (
     <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4">
+      {/* host-protected sidebar toggle */}
       <IconButton icon="sidebar" label={t("agents-agentsview.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
       {avatar && <AgentAvatar s={avatar} size={28} />}
       <div className="min-w-0 flex-1">
@@ -93,6 +101,7 @@ function BoundedAgentList({ onToggleSidebar }: { onToggleSidebar: () => void }) 
           <AgentAvatar s={s} size={SESSION_LIST_METRICS.avatar} /><span className={SESSION_LIST_STYLE.personalTitle}>{s.title || t("lib-format.untitled_session")}</span>
           {s.unreadCount > 0 && <span className={SESSION_LIST_STYLE.personalBadge}>{s.unreadCount}</span>}
         </a>
+        {/* host-protected personal agent pin toggle */}
         <button type="button" aria-label={t(prefs.pins.includes(s.id) ? "agents-agentsview.unpin" : "agents-agentsview.pin")} onClick={() => updateAgentPrefs((x) => togglePin(x, s.id))} className={SESSION_LIST_STYLE.pinButton}><Icon name="pin" size={SESSION_LIST_METRICS.icon} /></button>
       </div>} />
       {loaded && !error && !sessions.length && hints.map((h) => <p key={h} className="mb-1 px-2 text-[13px] text-ink-3">{h}</p>)}
@@ -134,6 +143,7 @@ export function RemovedAgents() {
   if (!list.length) return null;
   return (
     <section className="mt-2 mb-4">
+      {/* folds removed personal agents in place */}
       <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="mb-1.5 flex items-center gap-1.5 whitespace-nowrap rounded-[6px] px-1 text-[12px] font-medium text-ink-3 transition-colors hover:text-ink-2">
         <Icon name="archive" size={13} />
         {t("lib-agents.removed_count", { count: list.length })}
@@ -146,6 +156,7 @@ export function RemovedAgents() {
               <div key={s.id} className={SESSION_LIST_STYLE.personalRow}>
                 <AgentAvatar s={s} size={SESSION_LIST_METRICS.avatar} />
                 <span className="min-w-0 flex-1 truncate text-[13px] text-ink-2">{s.title || t("lib-format.untitled_session")}</span>
+                {/* host-protected restore for removed personal agent */}
                 <Button tone="quiet" onClick={() => void restoreAgentSession(s, personalHideDeps).then((ok) => ok && setList((x) => x.filter((y) => y.id !== s.id)))}>{t("agents-agentsview.restore")}</Button>
               </div>
             ))}
@@ -161,17 +172,23 @@ function LegacyAgentList({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   const { sessions, loaded, error, hints } = useAgentList();
   const [q, setQ] = useState("");
   const prefs = useAgentPrefs();
-  const groups = arrangeSessions(sessions, prefs, q);
+  const publicPlacements = usePublicUIPlacements();
+  const formFactor = useMedia(PHONE) ? "compact" : "regular";
+  const dirPlacements = useMemo(() => projectAgentsDirectory(publicPlacements, formFactor), [publicPlacements, formFactor]);
+  const effectiveQ = dirPlacements.showSearch ? q : "";
+  const groups = arrangeSessions(sessions, prefs, effectiveQ);
   return (
     <div className="flex h-full flex-col">
       <Header title={t("agents-agentsview.title")} sub={t("agents-agentsview.subtitle")} onToggleSidebar={onToggleSidebar} />
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className={SESSION_LIST_STYLE.personalPage}>
-          <SearchField tone="inset" size="md" icon={false} className="mb-4" value={q} onChange={setQ} placeholder={t("agents-agentsview.search_placeholder")} />
+          {dirPlacements.showSearch && (
+            <SearchField tone="inset" size="md" icon={false} className="mb-4" value={q} onChange={setQ} placeholder={t("agents-agentsview.search_placeholder")} />
+          )}
           {!loaded && <Loading />}
           {error && <p className="text-[13px] text-red">{error}</p>}
-          {loaded && !error && !groups.length && (q || !hints.length) && <p className="text-[13px] text-ink-3">{q ? t("agents-agentsview.no_match") : t("agents-agentsview.empty")}</p>}
-          {loaded && !error && !sessions.length && !q && hints.map((h) => <p key={h} className="mb-1 text-[13px] text-ink-3">{h}</p>)}
+          {loaded && !error && !groups.length && (effectiveQ || !hints.length) && <p className="text-[13px] text-ink-3">{effectiveQ ? t("agents-agentsview.no_match") : t("agents-agentsview.empty")}</p>}
+          {loaded && !error && !sessions.length && !effectiveQ && hints.map((h) => <p key={h} className="mb-1 text-[13px] text-ink-3">{h}</p>)}
           {loaded && !error && sessions.length > 0 && <SourceNotice hints={hints} />}
           {groups.map((g, i) => (
             <section key={g.key} className="mb-4 overflow-hidden rounded-card bg-surface shadow-card" style={{ animation: `fade-up 420ms ${EASE} ${i * 60}ms both` }}>
@@ -185,6 +202,7 @@ function LegacyAgentList({ onToggleSidebar }: { onToggleSidebar: () => void }) {
                   <span className={cx("min-w-0 flex-1 truncate text-[13px]", s.unreadCount ? "font-medium text-ink" : "text-ink-2")}>{s.title || t("lib-format.untitled_session")}</span>
                   {s.unreadCount > 0 && <span className={SESSION_LIST_STYLE.personalBadge}>{s.unreadCount}</span>}
                   <span className="shrink-0 text-[11px] text-ink-3">{s.rankTimeMs ? ago(new Date(s.rankTimeMs).toISOString()) : ""}</span>
+                  {/* host-protected personal agent pin toggle */}
                   <button
                     type="button"
                     title={prefs.pins.includes(s.id) ? t("agents-agentsview.unpin") : t("agents-agentsview.pin")}
@@ -345,6 +363,7 @@ function AgentSessionView({ id, onToggleSidebar, embedded = false }: { id: strin
         <div className="mx-auto flex max-w-[760px] flex-col gap-3 px-5 py-6 sm:px-8">
           {hasMore && (
             <div className="flex justify-center">
+              {/* host-protected transcript pagination */}
               <Button tone="quiet" busy={older} onClick={() => void loadOlder()}>{t("agents-agentsview.load_older")}</Button>
             </div>
           )}
@@ -361,9 +380,11 @@ function AgentSessionView({ id, onToggleSidebar, embedded = false }: { id: strin
                 {o.status === "failed" && (
                   <>
                     <span className="text-red">{o.error || t("agents-agentsview.send_failed")}</span>
+                    {/* host-protected failed message retry */}
                     <button type="button" onClick={() => void deliver(o)} className="flex items-center gap-1 text-accent hover:underline">
                       <Icon name="retry" size={11} /> {t("agents-agentsview.retry")}
                     </button>
+                    {/* host-protected failed message discard */}
                     <button type="button" onClick={() => commitOut(discardPersonalOutgoing(outgoingStore, outRef.current, o.clientId), false)} className="hover:text-ink-2">{t("agents-agentsview.discard")}</button>
                   </>
                 )}
@@ -391,7 +412,10 @@ function MissingAgent({ onToggleSidebar, embedded }: { onToggleSidebar: () => vo
           icon="chat"
           title={t("not-found.agent_title")}
           detail={t("not-found.agent_detail")}
-          action={embedded ? undefined : <Button tone="secondary" icon="arrowLeft" onClick={() => navigate({ name: "agents" })}>{t("not-found.agent_back")}</Button>}
+          action={embedded ? undefined : (
+            /* host-protected return link from missing conversation */
+            <Button tone="secondary" icon="arrowLeft" onClick={() => navigate({ name: "agents" })}>{t("not-found.agent_back")}</Button>
+          )}
         />
       </div>
     </div>
@@ -418,11 +442,12 @@ function MessageRow({ m }: { m: AgentMessage }) {
           );
         if (v.kind === "tool")
           return (
-            <details key={i} className="max-w-full rounded-control bg-inset px-2.5 py-1 text-[12px] text-ink-2 shadow-hairline">
-              <summary className="flex cursor-pointer items-center gap-1.5 select-none"><Icon name="tool" size={11} /> {v.name}</summary>
+            <DisclosureSection key={i} className="max-w-full rounded-control bg-inset px-2.5 py-1 text-[12px] text-ink-2 shadow-hairline"
+              headerClassName="flex min-w-0 items-center gap-1.5 select-none" chevronSize={11} header={<><Icon name="tool" size={11} /> {v.name}</>}>
               {v.detail ? <pre className="mt-1 max-h-60 overflow-auto text-[11px] whitespace-pre-wrap text-ink-3">{v.detail}</pre> : <p className="mt-1 text-[11px] text-ink-3">{t("agents-agentsview.no_detail")}</p>}
-            </details>
+            </DisclosureSection>
           );
+        if (v.kind === "attachment") return <AttachmentBlock key={i} name={v.name} image={v.image} url={v.url} />;
         return (
           <pre key={i} className="max-w-full overflow-auto rounded-control bg-inset px-2.5 py-1.5 text-[11px] whitespace-pre-wrap text-ink-3 shadow-hairline">{v.json}</pre>
         );
@@ -434,6 +459,53 @@ function MessageRow({ m }: { m: AgentMessage }) {
     </div>
   );
 }
+
+/** An attachment block (#31778). An image with a safe https:// address loads through the hub's remote image route
+ *  (docs/protocol/protocol.md "Remote images (#9473)": the picture's host sees the hub, never the reader, and only
+ *  checked picture types come back), lazily and bounded, and opens its original in a new tab without a referrer.
+ *  A hub without that route asks first through the shared consent gate (ui/ExternalImage.tsx), as any picture from
+ *  elsewhere does. Anything else, or a picture that fails, is a chip with its file name only, never the block's JSON or
+ *  a path on the source's computer. */
+function AttachmentBlock({ name, image, url }: { name: string; image: boolean; url: string | null }) {
+  const through = useStore((s) => hubHas(s.features, REMOTE_IMAGES_FEATURE));
+  const [failed, setFailed] = useState(false);
+  const label = name || t("agents-agentsview.attachment");
+  if (image && url && !through)
+    return (
+      <span className="block max-w-[min(100%,360px)]">
+        <ExternalImage src={url} alt={label} loading="lazy" decoding="async" className="block max-h-[320px] w-auto max-w-full rounded-control object-contain" />
+      </span>
+    );
+  if (image && url && !failed)
+    return (
+      <a href={url} target="_blank" rel="noopener noreferrer" className="block max-w-[min(100%,360px)] overflow-hidden rounded-control shadow-hairline" title={t("agents-agentsview.open_image", { name: label })}>
+        <SignedImg
+          src={remoteImageURL(url, ATTACHMENT_IMAGE_SIZE)}
+          alt={label}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className="block max-h-[320px] w-auto max-w-full bg-inset object-contain"
+        />
+      </a>
+    );
+  const chipClass = "inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-control bg-inset px-2.5 py-1 text-label text-ink-2 shadow-hairline";
+  const chip = (
+    <>
+      <Icon name={image ? "image" : "file"} size={12} />
+      <span className="min-w-0 truncate">{label}</span>
+    </>
+  );
+  return url ? (
+    <a href={url} target="_blank" rel="noopener noreferrer" className={cx(chipClass, "hover:text-ink")} title={label}>{chip}</a>
+  ) : (
+    <span className={chipClass} title={label}>{chip}</span>
+  );
+}
+
+/** The long side an attachment picture is fetched at: twice its largest drawn box, for sharp high-density screens. */
+const ATTACHMENT_IMAGE_SIZE = 720;
 
 export function AgentComposer({ id, disabled, reason, onSend }: { id: string; disabled: boolean; reason: string; onSend: (text: string) => void }) {
   const draftKey = personalAgentDraftKey(id);
@@ -466,6 +538,7 @@ export function AgentComposer({ id, disabled, reason, onSend }: { id: string; di
           placeholder={disabled ? reason : t("agents-agentsview.composer_placeholder")}
           className="min-h-8 flex-1 resize-none bg-transparent px-1.5 py-1 text-[13.5px] text-ink outline-none placeholder:text-ink-3 disabled:cursor-not-allowed"
         />
+        {/* host-protected message send button */}
         <IconButton icon="up" label={t("agents-agentsview.send")} disabled={disabled || !text.trim()} onClick={submit} />
       </div>
     </div>

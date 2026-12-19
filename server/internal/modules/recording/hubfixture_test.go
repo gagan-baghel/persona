@@ -97,7 +97,8 @@ type jobScript struct {
 	dropAt   float64 // the socket dropped once the audio passes this second (0: never)
 	usage    float64 // the usage frame's seconds at done
 	windows  []fakeWindow
-	endGate  chan struct{} // the end is answered once this is closed (nil: at once)
+	endGate  chan struct{}     // the end is answered once this is closed (nil: at once)
+	voices   map[string]string // a sentence's speaker label, by its text (none: unlabelled)
 }
 
 // fakeJob is one job the fake contribution ran.
@@ -124,7 +125,8 @@ func (j *fakeJob) snapshot() ([]extwire.TranscriptionFrame, int64, []float64, bo
 	return slices.Clone(j.frames), j.audio, slices.Clone(j.seeks), j.ended
 }
 
-// fakeTranscriber is a transcription contribution: /info, and jobs scripted by live and replay.
+// fakeTranscriber is a transcription contribution: /info, and jobs scripted by live and replay (the n-th replay job
+// by replays[n-1] when there is one).
 type fakeTranscriber struct {
 	t        *testing.T
 	srv      *httptest.Server
@@ -137,6 +139,7 @@ type fakeTranscriber struct {
 	dials    []string // the refs jobs were dialed for
 	live     jobScript
 	replay   jobScript
+	replays  []jobScript
 	jobs     []*fakeJob
 	refs     []string
 }
@@ -246,6 +249,15 @@ func (f *fakeTranscriber) serve(w http.ResponseWriter, r *http.Request) {
 	script := f.live
 	if j.start.Mode == extwire.TranscriptionReplay {
 		script = f.replay
+		n := 0
+		for _, o := range f.jobs {
+			if o.start.Mode == extwire.TranscriptionReplay {
+				n++
+			}
+		}
+		if n <= len(f.replays) {
+			script = f.replays[n-1]
+		}
 	}
 	f.mu.Unlock()
 	switch {
@@ -274,7 +286,8 @@ func (f *fakeTranscriber) serve(w http.ResponseWriter, r *http.Request) {
 			if script.interim && !send(extwire.TranscriptionFrame{Type: extwire.TFInterim, Start: extwire.F(l.start), Text: extwire.F(l.text)}) {
 				return false
 			}
-			if !send(extwire.TranscriptionFrame{Type: extwire.TFSentence, Start: extwire.F(l.start), End: extwire.F(l.end), Text: extwire.F(l.text)}) {
+			if !send(extwire.TranscriptionFrame{Type: extwire.TFSentence, Start: extwire.F(l.start), End: extwire.F(l.end), Text: extwire.F(l.text),
+				Speaker: script.voices[l.text]}) {
 				return false
 			}
 			sentLines++
@@ -282,7 +295,8 @@ func (f *fakeTranscriber) serve(w http.ResponseWriter, r *http.Request) {
 		for sentWindows < len(script.windows) && (all || script.windows[sentWindows].to <= upTo) {
 			win := script.windows[sentWindows]
 			for _, l := range win.lines {
-				if !send(extwire.TranscriptionFrame{Type: extwire.TFSentence, Start: extwire.F(l.start), End: extwire.F(l.end), Text: extwire.F(l.text)}) {
+				if !send(extwire.TranscriptionFrame{Type: extwire.TFSentence, Start: extwire.F(l.start), End: extwire.F(l.end), Text: extwire.F(l.text),
+					Speaker: script.voices[l.text]}) {
 					return false
 				}
 			}
@@ -612,7 +626,13 @@ func (f *fakeHub) liveEventsOf(id string) []map[string]any {
 // live sentences, the socket's end at 6, then the complete upload.
 func (h *hubFixture) meetingAudio(id string) {
 	h.t.Helper()
-	h.tr.set(func(f *fakeTranscriber) { f.live = jobScript{lines: liveTwo} })
+	h.meetingAudioWith(id, jobScript{lines: liveTwo})
+}
+
+// meetingAudioWith is meetingAudio with live as the live job's script (its lines liveTwo's).
+func (h *hubFixture) meetingAudioWith(id string, live jobScript) {
+	h.t.Helper()
+	h.tr.set(func(f *fakeTranscriber) { f.live = live })
 	h.hubUpload(id, 1, nil)
 	p, _ := h.open(id, 0, nil)
 	p.audio(2)

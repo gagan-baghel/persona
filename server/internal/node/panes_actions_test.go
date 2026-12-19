@@ -145,6 +145,7 @@ func TestPaneSplitStartsInThePanesDirectory(t *testing.T) {
 // "Run Agent here": the launcher runs in the pane itself, not in a new tab. The pane is a herdr pane like a new tab:
 // herdr is told the agent is Claude, unless the pane's shell cannot take `VAR=val cmd` (tcsh).
 func TestRunAgentInAShellPane(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	for _, tc := range []struct{ shell, typed string }{
 		{"-zsh", "HERDR_AGENT=claude claude --session-id "},
 		{"-tcsh", "claude --session-id "},

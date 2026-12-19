@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "request_from_subagent",
+      "value": "サブエージェント・{agent}から"
+    },
+    {
+      "name": "request_from_worker",
+      "value": "Worker・{agent}から"
+    },
+    {
+      "name": "request_from_side",
+      "value": "子セッション・{agent}から"
+    },
+    {
+      "name": "request_from_untitled",
+      "value": "サブエージェントのタスク"
+    }
+  ]
+}

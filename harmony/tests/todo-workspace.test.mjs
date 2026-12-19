@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { testFixture } from './support/test-resources.mjs';
+import { resolveArkTSImport } from './support/arkts-import.mjs';
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -12,8 +13,9 @@ registerHooks({
       return { url: 'persona-todo:repository', shortCircuit: true };
     if (specifier === '../platform/HubTransport' && context.parentURL?.endsWith('/TodoWorkspace.ets'))
       return { url: 'persona-todo:transport', shortCircuit: true };
-    if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.'))
-      return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
+    if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
+      return resolveArkTSImport(specifier, context.parentURL);
+    }
     return next(specifier, context);
   },
   load(url, context, next) {
@@ -51,6 +53,21 @@ function todo(id, fields = {}) {
     id, title: 'Todo ' + id, notes: '', manager: 'work', created_at: '2026-11-10T10:00:00Z',
     updated_at: '2026-11-10T10:00:00Z', agents: [], spaces: [], ...fields
   };
+}
+
+// Mirror server/internal/assistantwire.TaskWritten exactly: the bare /tasks/{id} PATCH ack
+// carries identity/content/timestamps only, never due/remind/priority/project or agents/spaces.
+function narrowTaskWritten(row) {
+  const out = {
+    id: row.id, manager: row.manager || 'work', title: row.title, notes: row.notes || '',
+    created_at: row.created_at || '2026-11-11T10:00:00Z', updated_at: row.updated_at
+  };
+  if (row.done_at) out.done_at = row.done_at;
+  if (row.reopened_at) out.reopened_at = row.reopened_at;
+  if (row.seen_at) out.seen_at = row.seen_at;
+  out.quiet = !!row.quiet;
+  if (row.external_run !== undefined) out.external_run = row.external_run;
+  return structuredClone(out);
 }
 
 function session(id, state = 'offline', fields = {}) {
@@ -147,11 +164,17 @@ function makeHarness(options = {}) {
     scope: 'hub:' + (options.manager || 'work'), connected: true, demo: false,
     todos: (options.todos || []).map((item) => structuredClone(item)),
     sessions: options.sessions || [], machines: options.machines || [machine()], conversations: options.conversations || [],
-    calls: [], views: new Map(), blocked: new Set(), request: options.request, viewLoad: options.viewLoad
+    calls: [], views: new Map(), blocked: new Set(), request: options.request, viewLoad: options.viewLoad,
+    managers: options.managers || [], features: options.features || []
   };
   const repo = {
-    async call(path, method = 'GET', body = {}) {
+    callPersonalTodo(request, admit) {
+      if (admit && !admit()) throw new HttpFailure(0, 'request_updated');
+      return this.call(request.path, request.method, request.body, request.headers);
+    },
+    async call(path, method = 'GET', body = {}, headers = undefined) {
       const call = { path, method, body: structuredClone(body) };
+      if (headers) call.headers = headers;
       state.calls.push(call);
       if (state.request) return state.request(call, state);
       if (path.split('?')[0] === '/api/v1/todos' && method === 'GET') return { todos: structuredClone(state.todos) };
@@ -160,7 +183,7 @@ function makeHarness(options = {}) {
         state.todos.unshift(item);
         return { todo: structuredClone(item) };
       }
-      if (path.startsWith('/api/v1/todos/') && method === 'PATCH') {
+      if ((path.startsWith('/api/v1/todos/') || path.startsWith('/api/v1/tasks/')) && method === 'PATCH') {
         const id = decodeURIComponent(path.split('/')[4].split('?')[0]);
         const index = state.todos.findIndex((item) => item.id === id);
         const current = state.todos[index] || todo(id);
@@ -168,12 +191,19 @@ function makeHarness(options = {}) {
         if (body.done === true) { updated.done_at = current.start_error ? '2026-11-11T10:01:00Z' : (current.done_at || '2026-11-11T10:01:00Z'); updated.start_error = ''; }
         if (body.done === false) { updated.done_at = null; updated.start_error = ''; updated.reopened_at = '2026-11-11T10:01:00Z'; }
         state.todos[index] = updated;
+        if (path.startsWith('/api/v1/tasks/')) {
+          // Faithful assistantwire.TaskWritten: id/manager/title/notes/timestamps/quiet/external_run
+          // only. due_at/due_date/remind_at/priority/project are NOT in this envelope; returning the
+          // full row here would mask the P1 ack-shape regression.
+          return { task: narrowTaskWritten(updated) };
+        }
         return { todo: structuredClone(updated) };
       }
-      if (path.startsWith('/api/v1/todos/') && method === 'DELETE') {
+      if ((path.startsWith('/api/v1/todos/') || path.startsWith('/api/v1/tasks/')) && method === 'DELETE') {
         const id = decodeURIComponent(path.split('/')[4].split('?')[0]);
         state.todos = state.todos.filter((item) => item.id !== id);
-        return { ok: true };
+        // /tasks DELETE answers TaskWriteOK {ok:true}; /todos DELETE answers the wide {todo}.
+        return path.startsWith('/api/v1/tasks/') ? { ok: true } : { todo: {} };
       }
       return { ok: true };
     }
@@ -202,7 +232,10 @@ function makeHarness(options = {}) {
       if (row.manager === state.manager) return client;
       return state.otherClient;
     },
-    todos: [], features: options.features || []
+    todos: [],
+    get managers() { return state.managers; },
+    get features() { return state.features; },
+    rosterDefaultId: state.manager
   };
   return { client, repo, state };
 }
@@ -216,6 +249,179 @@ async function opened(options = {}) {
 
 function pathOnly(path) { return path.split('?')[0]; }
 
+const personalItemsPath = '/api/v1/modules/personal-todos/items';
+const coreManager = ResourceRow.from({ id: 'work', online: true, tasks_contracts_v1: true }, 'manager');
+const personalFeatures = ['modules', 'module.personal-todos'];
+
+function personalTodo(id, fields = {}) {
+  return { id, title: 'Personal ' + id, notes: '', created_at: '2026-12-08T10:00:00Z',
+    updated_at: '2026-12-08T10:00:00Z', ...fields };
+}
+
+test('Personal workspace serves list buckets, creation, batch deletion and delegation from the module', async () => {
+  const original = personalTodo('todo_personal');
+  let items = [original];
+  const { workspace, state } = await opened({
+    managers: [coreManager], features: personalFeatures,
+    request({ path, method, body }) {
+      if (path === personalItemsPath && method === 'GET') {
+        return { items, due: { groups: [{ key: 'later', total_count: items.length,
+          visible_count: items.length, todo_ids: items.map(item => item.id) }] } };
+      }
+      if (path === personalItemsPath && method === 'POST') {
+        const item = personalTodo('todo_new', body);
+        items = [...items, item];
+        return { item };
+      }
+      if (path === personalItemsPath + '/todo_personal/delegate') return { task_id: 'todo_core' };
+      if (path === personalItemsPath + '/todo_new' && method === 'DELETE') {
+        items = items.filter(item => item.id !== 'todo_new');
+        return {};
+      }
+      throw new Error('Unexpected route ' + path);
+    }
+  });
+  assert.equal(workspace.source, 'personal_todos');
+  assert.deepEqual(workspace.availableViewModes(), ['list', 'calendar']);
+  assert.equal(workspace.sections()[0]?.key, 'later');
+  assert.equal(workspace.sections()[0]?.rows[0]?.lead.id, original.id);
+  assert.equal(workspace.todoResource(workspace.items[0]).data().item_type, 'personal');
+  assert.equal(await workspace.refreshBoard(), false);
+  assert.deepEqual(await workspace.delegateToCoreTask(workspace.items[0], true), { id: 'todo_core', manager: 'work' });
+  const created = await workspace.createQuick('Add an appointment', '2026-12-20');
+  assert.equal(created?.id, 'todo_new');
+  const detached = workspace.captureBatchOwner();
+  assert.ok(detached);
+  const deleted = await TodoWorkspace.commitDetachedBatchDelete(detached, [{ id: created.id, manager: created.manager }]);
+  assert.equal(deleted.deleted, 1);
+  assert.deepEqual(state.calls.filter(call => call.method !== 'GET').map(call => [call.method, call.path, call.body]), [
+    ['POST', personalItemsPath + '/todo_personal/delegate', {}],
+    ['POST', personalItemsPath, { title: 'Add an appointment', notes: '', due_date: '2026-12-20' }],
+    ['DELETE', personalItemsPath + '/todo_new', {}]
+  ]);
+  assert.ok(state.calls.every(call => call.headers?.['X-Persona-Manager'] === 'work'));
+});
+
+test('Personal detail cold-reads the item and applies edits, completion, marks and deletion to the same address', async () => {
+  let item = personalTodo('todo_detail');
+  const path = personalItemsPath + '/todo_detail';
+  const { client, state } = makeHarness({
+    managers: [coreManager], features: personalFeatures,
+    request(call) {
+      if (call.path === path) {
+        if (call.method === 'PATCH') {
+          if (Object.hasOwn(call.body, 'done')) item = { ...item, done_at: call.body.done ? item.updated_at : undefined };
+          else item = { ...item, ...call.body };
+        }
+        return call.method === 'DELETE' ? {} : { item };
+      }
+      if (call.path === path + '/someday') {
+        item = { ...item, someday_until: call.method === 'PUT' ? '9999-12-31T23:59:59Z' : undefined };
+        return { item };
+      }
+      if (call.path === path + '/restored') {
+        item = { ...item, restored_at: item.updated_at };
+        return { item };
+      }
+      throw new Error('Unexpected route ' + call.path);
+    }
+  });
+  const workspace = createTodoWorkspace();
+  await workspace.open(client, new ResourceRow(item.id, '', 'todo'), false);
+  assert.equal(workspace.selected.id, item.id);
+  workspace.beginEdit(workspace.selected);
+  workspace.setNotesDraft('Pick a time');
+  assert.equal(await workspace.save(), true);
+  assert.equal(workspace.selected.notes, 'Pick a time');
+  assert.equal(await workspace.setDone(workspace.selected, true), true);
+  assert.equal(workspace.selected.isDone(), true);
+  assert.equal(await workspace.setDone(workspace.selected, false), true);
+  assert.equal(workspace.selected.isDone(), false);
+  assert.equal(await workspace.markPersonalTodo(workspace.selected, 'someday'), true);
+  assert.equal(workspace.selected.isSomeday(), true);
+  assert.equal(await workspace.markPersonalTodo(workspace.selected, 'active'), true);
+  assert.equal(workspace.selected.isSomeday(), false);
+  assert.equal(await workspace.markPersonalTodo(workspace.selected, 'restored'), true);
+  assert.equal(workspace.selected.data().restored_at, item.updated_at);
+  assert.equal(await workspace.remove(workspace.selected), true);
+  assert.deepEqual(state.calls.map(call => [call.method, call.path]), [
+    ['GET', path], ['PATCH', path], ['PATCH', path], ['PATCH', path],
+    ['PUT', path + '/someday'], ['DELETE', path + '/someday'], ['PUT', path + '/restored'], ['DELETE', path]
+  ]);
+  assert.ok(state.calls.every(call => call.headers?.['X-Persona-Manager'] === 'work'));
+});
+
+test('Personal calendar keeps the server day, admits schedule edits on mixed items and fences a stale range', async () => {
+  const pending = deferred();
+  const item = personalTodo('todo_mixed', { schedule_only: true, due_at: '2026-12-09T17:00:00Z' });
+  const entry = { id: item.id, title: item.title, day: '2026-12-10', due_at: item.due_at,
+    all_day: false, done: false, reminding: false, schedule_only: true };
+  const { workspace, state } = await opened({
+    managers: [coreManager], features: personalFeatures,
+    request({ path, method, body }) {
+      if (path === personalItemsPath && method === 'GET') return { items: null };
+      if (path.includes('from=2026-12-09')) return pending.promise;
+      if (path.includes('from=2026-12-10')) return { time_zone: 'Asia/Tokyo', entries: [entry] };
+      if (path === personalItemsPath + '/' + item.id) return { item: { ...item, ...body } };
+      throw new Error('Unexpected route ' + path);
+    }
+  });
+  workspace.setCalendar(true, 'day', new Date(2026, 11, 9).getTime());
+  workspace.setCalendar(true, 'day', new Date(2026, 11, 10).getTime());
+  await workspace.refresh();
+  pending.resolve({ time_zone: 'UTC', entries: [] });
+  await pending.promise;
+  const row = workspace.calendarRows()[0];
+  assert.equal(row?.id, item.id);
+  assert.equal(todoDayKey(new Date(row.due)), entry.day);
+  assert.equal(new Date(row.due).getHours(), 2);
+  assert.equal(row.dueBy, Date.parse(item.due_at));
+  assert.equal(workspace.canDelete(row), false);
+  assert.equal(await workspace.setDone(row, true, true), false);
+  await workspace.openRow(row);
+  assert.equal(workspace.selected.scheduleOnly, true);
+  assert.equal(await workspace.updateInlineDetail(workspace.selected, { title: 'Wrong route' }), false);
+  assert.equal(await workspace.updateInlineDetail(workspace.selected, { remind_at: '2026-12-09T16:00:00Z' }), true);
+  assert.ok(state.calls.some(call => call.path.endsWith('/calendar?from=2026-12-10&to=2026-12-11&show_done=true')));
+  assert.ok(state.calls.every(call => call.headers?.['X-Persona-Manager'] === 'work'));
+});
+
+test('Workspace follows the selected Manager when the task contract changes', async () => {
+  const { workspace, client, state } = await opened({
+    managers: [coreManager], features: ['tasks_contracts_v1', 'modules'],
+    todos: [todo('todo_old')]
+  });
+  assert.equal(workspace.source, 'core_tasks');
+  assert.deepEqual(state.calls, []);
+
+  state.managers = [ResourceRow.from({ id: 'work', online: true }, 'manager')];
+  await workspace.open(client);
+  assert.equal(workspace.source, 'legacy');
+  assert.equal(workspace.items[0].id, 'todo_old');
+  assert.equal(state.calls.at(-1).path, '/api/v1/todos?manager=work');
+
+  state.managers = [coreManager];
+  state.features = [];
+  await workspace.open(client);
+  assert.equal(workspace.source, 'core_tasks');
+});
+
+test('Workspace keeps a module failure on that source and refuses a captured deletion after capability loss', async () => {
+  const { workspace, state } = await opened({
+    managers: [coreManager], features: personalFeatures,
+    request() { throw new HttpFailure(404, 'not_found'); }
+  });
+  assert.equal(workspace.source, 'personal_todos');
+  assert.equal(workspace.error, 'todo_gone');
+  assert.deepEqual(state.calls.map(call => call.path), [personalItemsPath]);
+  const owner = workspace.captureBatchOwner();
+  assert.ok(owner);
+  state.features = ['tasks_contracts_v1', 'modules'];
+  const result = await TodoWorkspace.commitDetachedBatchDelete(owner, [{ id: 'todo_old', manager: 'work' }]);
+  assert.equal(result.aborted, true);
+  assert.equal(state.calls.length, 1);
+});
+
 test('Got It files an eligible phone row immediately, preserves its list fields and queues Undo behind the owner acknowledgement',async()=>{
   const when=new Date(Date.now()-60000).toISOString(), gate=deferred();
   const task=todo('report',{ask:{verdict:'ready',asked_at:when,outcome:'done'},notes:'Keep this summary'});
@@ -223,12 +429,13 @@ test('Got It files an eligible phone row immediately, preserves its list fields 
   const section=()=>workspace.sections().find(group=>group.rows.some(row=>row.lead.id==='report'))?.key;
   assert.equal(section(),'just_done');
   state.request=async({path,method})=>{
-    assert.equal(path,'/api/v1/todos/report/seen?manager=work');
-    if(method==='PUT'){await gate.promise;return {todo:{id:'report',seen_at:new Date().toISOString()}};}
-    assert.equal(method,'DELETE');return {todo:{id:'report'}};
+    assert.equal(path,'/api/v1/tasks/report/seen?manager=work');
+    if(method==='PUT'){await gate.promise;return {task:{id:'report',seen_at:new Date().toISOString()}};}
+    assert.equal(method,'DELETE');return {task:{id:'report'}};
   };
   const first=workspace.markSeen(workspace.items[0]);
-  assert.equal(section(),'done');
+  // #21726: Got It moves an unsupervised seen finished task to Check and close ('check'), still open.
+  assert.equal(section(),'check');
   assert.equal(await workspace.markSeen(workspace.items[0]),false);
   const undo=workspace.undoSeen();
   gate.resolve();
@@ -336,6 +543,58 @@ test('a calendar move reads the owner again, shows a provisional position, chang
   assert.equal(e.state.todos[0].notes,'retain me');
 });
 
+test('a narrow TaskWritten ack cannot validate a due move; item writes stay on the wide /todos prefix', async()=>{
+  // Regression for ma-review P1 on #34604: PATCH /api/v1/tasks/{id} answers the narrow
+  // assistantwire.TaskWritten, which has no due_at/due_date/remind_at/priority/project.
+  // The wide /todos {todo} ack is what reschedule()/updateInlineDetail() validate against.
+  const wide = todo('n1', {
+    due_at: '2026-11-24T11:15:00.000Z', remind_at: '2026-11-24T10:15:00.000Z',
+    priority: 'high', project: 'release'
+  });
+  const narrow = narrowTaskWritten(wide);
+  assert.equal('due_at' in narrow, false);
+  assert.equal('due_date' in narrow, false);
+  assert.equal('remind_at' in narrow, false);
+  assert.equal('priority' in narrow, false);
+  assert.equal('project' in narrow, false);
+  assert.equal(todoDetailPatchAccepted({ due_at: wide.due_at }, narrow), false);
+  assert.equal(todoDetailPatchAccepted({ remind_at: wide.remind_at }, narrow), false);
+  assert.equal(todoDetailPatchAccepted({ priority: 'high' }, narrow), false);
+  assert.equal(todoDetailPatchAccepted({ project: 'release' }, narrow), false);
+  assert.equal(todoDetailPatchAccepted({ due_at: wide.due_at }, wide), true);
+  assert.equal(todoDetailPatchAccepted({ priority: 'high' }, wide), true);
+
+  // End-to-end against the faithful server shapes: /todos PATCH answers the wide {todo} row
+  // and the move is accepted; the same persisted move answered with the narrow {task} shape
+  // makes reschedule() report request_updated (the #34604 P1 failure mode).
+  const e = await opened({ todos: [todo('n1', { due_date: '2026-11-22' })] });
+  e.state.request = async ({ method, path: reqPath, body }, state) => {
+    if (method === 'GET') return { todos: structuredClone(state.todos) };
+    if (Object.prototype.hasOwnProperty.call(body, 'due_at')) { state.todos[0].due_at = body.due_at; state.todos[0].due_date = ''; }
+    if (Object.prototype.hasOwnProperty.call(body, 'due_date')) { state.todos[0].due_date = body.due_date; state.todos[0].due_at = ''; }
+    Object.assign(state.todos[0], body);
+    if (reqPath.startsWith('/api/v1/tasks/')) return { task: narrowTaskWritten(state.todos[0]) };
+    return { todo: structuredClone(state.todos[0]) };
+  };
+  const target = { at: '2026-11-24T11:15:00.000Z', day: '' };
+  assert.equal(await e.workspace.reschedule(e.workspace.items[0], target), true);
+  const patch = e.state.calls.find((call) => call.method === 'PATCH');
+  assert.ok(patch, 'expected the reschedule PATCH');
+  assert.equal(patch.path, '/api/v1/todos/n1?manager=work');
+
+  // A server twin that somehow answers the narrow envelope on the write path must surface as
+  // request_updated rather than silently losing the deadline (proves the validator still guards).
+  const narrowEnv = await opened({ todos: [todo('n2', { due_date: '2026-11-22' })] });
+  narrowEnv.state.request = async ({ method, body }, state) => {
+    if (method === 'GET') return { todos: structuredClone(state.todos) };
+    Object.assign(state.todos[0], body);
+    return { task: narrowTaskWritten(state.todos[0]) };
+  };
+  const narrowMoved = await narrowEnv.workspace.reschedule(narrowEnv.workspace.items[0], target);
+  assert.equal(narrowMoved, false);
+  assert.equal(narrowEnv.workspace.error, 'request_updated');
+});
+
 test('read-only, stale or changed-owner calendar gestures preserve the deadline and never submit a second move',async()=>{
   const next={day:'2026-11-28',at:''}, e=await opened({todos:[todo('a',{due_date:'2026-11-22'})]});
   const permission=deferred();
@@ -412,7 +671,7 @@ test('Hub opt-in files by the authenticated snapshot, ranks distinct rows and us
   ];
   const counts = countsFor({ needs_you: 2, can_wait: 1, working: 1, just_finished: 1, todo: 1 }, 1);
   const { workspace, state } = await opened({ features: ['todo_view'], request: () => ({ todos, counts }) });
-  assert.equal(workspace.effectiveGroup(), 'status', 'released iOS opens the existing list');
+  assert.equal(workspace.effectiveGroup(), 'hub', 'graduated to-dos open Hub view when counts are present');
   workspace.setGroupBy('hub');
   let sections = workspace.sections();
   assert.deepEqual(sections.map(s => s.key), ['needs_you','can_wait','working','todo','just_finished']);
@@ -600,19 +859,19 @@ test('create, edit, done, reopen, existing-Agent link, project link, and delete 
   assert.deepEqual(state.calls.at(-1), { path: '/api/v1/todos/t1?manager=work', method: 'PATCH', body: { done: false } });
 
   assert.equal(await workspace.linkAgent(workspace.selected, agent), true);
-  assert.deepEqual(state.calls.at(-1), { path: '/api/v1/todos/t1/agents/m1/s1?manager=work', method: 'PUT', body: {} });
+  assert.deepEqual(state.calls.at(-1), { path: '/api/v1/tasks/t1/agents/m1/s1?manager=work', method: 'PUT', body: {} });
   assert.equal(workspace.selected.activeAgents()[0].source, 'manual');
   assert.equal(state.calls.some((call) => pathOnly(call.path).includes('/messages')), false, 'linking never sends a message');
   assert.equal(await workspace.linkSpace(workspace.selected, new TodoWorkspaceSpaceChoice('m1', 'persona project', 'Computer m1 · persona project')), true);
   assert.deepEqual(state.calls.at(-1), {
-    path: '/api/v1/todos/t1/spaces/m1/persona%20project?manager=work', method: 'PUT', body: {}
+    path: '/api/v1/tasks/t1/spaces/m1/persona%20project?manager=work', method: 'PUT', body: {}
   });
   const active = workspace.selected.activeAgents()[0];
   assert.equal(await workspace.unlinkAgent(workspace.selected, active), true);
-  assert.deepEqual(state.calls.at(-1), { path: '/api/v1/todos/t1/agents/m1/s1?manager=work', method: 'DELETE', body: {} });
+  assert.deepEqual(state.calls.at(-1), { path: '/api/v1/tasks/t1/agents/m1/s1?manager=work', method: 'DELETE', body: {} });
   const space = new TodoWorkspaceSpace({ machine_id: 'm1', space: 'persona project', linked_at: '2026-11-11T09:00:00Z' });
   assert.equal(await workspace.unlinkSpace(workspace.selected, space), true);
-  assert.deepEqual(state.calls.at(-1), { path: '/api/v1/todos/t1/spaces/m1/persona%20project?manager=work', method: 'DELETE', body: {} });
+  assert.deepEqual(state.calls.at(-1), { path: '/api/v1/tasks/t1/spaces/m1/persona%20project?manager=work', method: 'DELETE', body: {} });
   assert.equal(await workspace.remove(workspace.selected), true);
   assert.deepEqual(state.calls.at(-1), { path: '/api/v1/todos/t1?manager=work', method: 'DELETE', body: {} });
   assert.equal(state.calls.filter((call) => call.method === 'POST' && pathOnly(call.path) === '/api/v1/todos').length, 0);
@@ -1248,7 +1507,7 @@ test('a related disclosure in the phone lead toggles its own group and leaves th
   const block = (start,end) => page.slice(page.indexOf(start), page.indexOf(end,page.indexOf(start)));
   const layout = block('@Builder phoneRowWords(', '@Builder todoRow(');
   assert.match(layout, /if \(binding\.value\.members\.length>1\) Button/);
-  assert.match(layout, /height\(this\.phoneMeasure\(44,57\.7\)\)/);
+  assert.match(layout, /(?:minHeight:|height\()this\.phoneMeasure\(44,57\.7\)/);
   assert.match(layout, /onClick\(\(\) => this\.toggleGroup\(binding\.value\.key\)\)/);
   const methods = block('private toggleGroup(', 'private completionShown(') + block('private openLeadAt(', '@Builder phoneStatusWords(');
   const Harness = new Function('return ' + stripTypeScriptTypes('class TodoList {'+methods+'}'))();
@@ -1281,7 +1540,7 @@ test('the phone related count uses proportional numerals wherever its translatio
   const page=readFileSync(new URL('../entry/src/main/ets/components/TodoWorkspacePage.ets',import.meta.url),'utf8');
   const label=page.slice(page.indexOf('@Builder phoneRelatedLabel('),page.indexOf('@Builder phoneRowWords('));
   assert.match(label,/Span\(parts\[0\]\)[\s\S]*Span\(String\(count\)\)\.fontFamily\('Noto Sans'\)[\s\S]*Span\(parts\.slice\(1\)\.join\('\{count\}'\)\)/);
-  assert.match(label,/fontFeature\('pnum 1'\)/);assert.doesNotMatch(label,/\.(?:width|maxWidth)\(/);
+  assert.match(label,/fontFeature\((?:['"]pnum 1['"]|Tokens\.proportionalNumerals)\)/);assert.doesNotMatch(label,/\.(?:width|maxWidth)\(/);
   for (const dir of ['base','en_US','ja_JP']) {
     const resource=new URL('../entry/src/main/resources/'+dir+'/element/phone_todo_list.json',import.meta.url);
     const data=JSON.parse(readFileSync(resource,'utf8')).string;

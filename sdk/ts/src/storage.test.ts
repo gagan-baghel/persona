@@ -147,3 +147,13 @@ test("storage queue renew forwards lease durations exactly and surfaces hub vali
     }
   } finally { hub.close(); }
 });
+
+test("storageBytes requires Uint8Array and storageValue throws TypeError on invalid or non-string base64", () => {
+  for (const badBytes of [null, undefined, [1, 2, 3], { length: 2, subarray: () => [300, 400] }]) {
+    expect(() => storageBytes(badBytes as never)).toThrow(TypeError);
+  }
+  for (const badValue of [null, undefined, 1234, "not*base64!", "====", "abc", " eA== ", "eA==\n", "SGVsbG9="]) {
+    expect(() => storageValue(badValue as never)).toThrow(TypeError);
+  }
+});
+

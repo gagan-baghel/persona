@@ -84,9 +84,10 @@ type pushGradingEffective struct {
 
 func defaultPushGradingEffective() pushGradingEffective {
 	return pushGradingEffective{
+		Enabled:           true,
 		Actions:           pushGradingActions{P0: "push", P1: "hold", P2: "silence"},
 		DedupWindow:       12 * time.Hour,
-		NotifyUser:        pushGradingNotifyUser{Main: "P0", Others: "P1"},
+		NotifyUser:        pushGradingNotifyUser{Main: "P1", Others: "P1"},
 		MergeHeld:         true,
 		DedupExemptLevels: []string{"P0"},
 		Cards: pushGradingCards{SupervisorHold: true,
@@ -461,11 +462,8 @@ func resolvePushGrading(base, layer *pushGradingConfig, layerSource string) push
 	case base != nil && base.Enabled.set && !base.Enabled.null:
 		out.Enabled = base.Enabled.value
 		out.By["enabled"] = "base"
-	case layer != nil:
-		out.Enabled = true
-		out.By["enabled"] = layerSource
 	default:
-		out.Enabled = false
+		out.Enabled = true
 		out.By["enabled"] = "default"
 	}
 	// F2 is a floor, not a preference: configuration may add exemptions but can

@@ -428,6 +428,8 @@
     <string name="designsystem_core_channels_unsupported">This hub doesn’t support channels yet. Update the hub first</string>
     <string name="designsystem_core_channel_not_found">This channel is no longer on this hub</string>
     <string name="designsystem_core_interaction_gone">The request was already handled elsewhere</string>
+    <string name="designsystem_core_codex_answer_unconfirmed">Codex did not confirm the answer. Check the conversation or terminal before trying again.</string>
+    <string name="designsystem_core_codex_answer_gone">The answer could not be delivered because the Agent ended or the question is no longer open.</string>
     <string name="designsystem_core_interaction_expired">This request expired, so the answer wasn\'t delivered</string>
     <string name="designsystem_core_interaction_cancelled">The computer withdrew this request, so the answer wasn\'t delivered</string>
     <string name="designsystem_core_interaction_dismissed">This request was handed back to the computer, so the answer wasn\'t delivered</string>
@@ -475,6 +477,10 @@
     <string name="designsystem_core_todo_working">In progress</string>
     <string name="designsystem_core_todo_follow_up">Follow up</string>
     <string name="designsystem_core_todo_not_started">Not started</string>
+    <string name="designsystem_core_hub_checking">Checking</string>
+    <string name="designsystem_core_hub_building">Building…</string>
+    <string name="designsystem_core_hub_backing_up">Backing up…</string>
+    <string name="designsystem_core_hub_applying_backup">Preparing backup programs…</string>
     <string name="designsystem_core_hub_downloading">Downloading</string>
     <string name="designsystem_core_hub_waiting_idle">Waiting for the assistant and agents to be idle</string>
     <plurals name="designsystem_core_hub_waiting_busy">
@@ -483,10 +489,11 @@
     </plurals>
     <string name="designsystem_core_hub_restarting">Restarting, disconnecting for a moment</string>
     <string name="designsystem_core_hub_confirming">Confirming the new version</string>
-    <string name="designsystem_core_hub_app_too_old">This app is too old for this hub. Update it from TestFlight</string>
+    <string name="designsystem_core_hub_app_too_old">This app is too old for this hub. Update the Android app.</string>
     <string name="designsystem_core_hub_too_old">The hub is too old; some features won’t work</string>
     <string name="designsystem_core_hub_updating">Hub updating: %1$s</string>
     <string name="designsystem_core_hub_auto_on">The hub updates itself when idle</string>
+    <string name="designsystem_core_hub_auto_paused">Auto-update paused for hub %1$s: some apps need an update</string>
     <string name="designsystem_core_hub_available">Hub version %1$s is available</string>
     <string name="designsystem_core_hub_new_image">A new hub image %1$s is available</string>
     <string name="designsystem_core_not_measured">Not measured</string>
@@ -599,11 +606,31 @@
         <item quantity="one">%2$d/%1$d agent done</item>
         <item quantity="other">%2$d/%1$d agents done</item>
     </plurals>
-    <string name="designsystem_core_always_scope_commands">All commands in this conversation</string>
+    <string name="designsystem_core_always_scope_commands">Always allow covers every shell command in this conversation, not only the command shown here — including later commands that change or delete files.</string>
+    <string name="designsystem_work_denied">Declined</string>
     <string name="designsystem_core_always_scope_read_directory">All reads in this directory in this conversation</string>
     <string name="designsystem_core_always_scope_edit_directory">All file edits in this directory in this conversation</string>
     <string name="designsystem_core_always_scope_tool">All %1$s calls in this conversation</string>
     <string name="designsystem_core_always_scope_approved">The approved scope remains allowed in this conversation</string>
     <string name="designsystem_core_api_conversation_invalid">Conversation invalid: its compacted context belongs to another account. Start a new conversation to continue.</string>
     <string name="designsystem_core_api_conversation_invalid_label">Invalid conversation</string>
+    <string name="designsystem_core_api_images_too_large">This conversation has too many or too large pictures.</string>
+    <string name="designsystem_core_api_context_too_long">This conversation has grown beyond the model’s context limit.</string>
+    <string name="designsystem_core_archive_source_not_recorded">Not recorded</string>
+    <string name="designsystem_core_archive_source_user">Archived manually</string>
+    <string name="designsystem_core_archive_source_user_close">Closed and archived manually</string>
+    <string name="designsystem_core_archive_source_user_force">Force-archived manually</string>
+    <string name="designsystem_core_archive_source_space_close">Archived when the space closed</string>
+    <string name="designsystem_core_archive_source_assistant">Archived by the assistant</string>
+    <string name="designsystem_core_archive_source_idle_extension">Archived by extension “%1$s”</string>
+    <string name="designsystem_core_archive_source_idle">Archived while idle</string>
+    <string name="designsystem_core_archive_source_auto_closed">Automatically archived after closing</string>
+    <string name="designsystem_core_archive_source_task_retired">Automatically archived after the task finished</string>
+    <string name="designsystem_core_archive_source_auto_active">Automatically restored on new activity</string>
+    <string name="designsystem_core_archive_client_web">Web</string>
+    <string name="designsystem_core_archive_source_label">Archive source</string>
+    <string name="designsystem_core_archive_reason_label">Archive reason</string>
+    <string name="designsystem_core_archived_badge">Archived</string>
+    <string name="designsystem_core_archive_restore">Restore</string>
+    <string name="designsystem_core_archive_restored">Restored</string>
 </resources>

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -132,22 +134,6 @@ func TestTaskReceiptReview(t *testing.T) {
 			}
 		})
 	}
-}
-
-// receiptHooks run around the fake's session.items reads (counted from when they are set) and on receipt broadcasts.
-// They live on the fake, not on a hub swapped in, because the service's goroutines read s.hub at any time.
-type receiptHooks struct {
-	before     func(read int)
-	beforeCall func(DeviceCall) // only a test that must distinguish the node from the main conversation's relay reads
-	after      func(read int)
-	afterCall  func(DeviceCall)
-	receipt    func(FeedItem)
-}
-
-func (f *fakeHub) hookReads(h receiptHooks) {
-	f.mu.Lock()
-	f.readHooks, f.itemReads = h, 0
-	f.mu.Unlock()
 }
 
 func TestTaskReceiptReviewUsesLatestTodo(t *testing.T) {

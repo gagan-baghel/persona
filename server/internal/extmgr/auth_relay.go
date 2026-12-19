@@ -16,21 +16,21 @@ import (
 
 // The auth relay extension point (docs/operations/auth-relay.md): an authorization link one of the user's Agents stopped at is
 // handed to the extension whose auth_relay contribution names its host and path, which completes it with the account
-// it is signed in with. Where the link came from is the caller's to check (the triage, assistant/agents_auth_relay.go);
-// this only finds the extension and holds what it answers to the schema. The link is never logged.
+// it is signed in with. Where the link came from is the caller's to check (the triage, assistant/authrelay); this
+// only finds the extension and holds what it answers to the schema. The link is never logged.
 
 // authRelayTimeout bounds one extension's try: opening the page, judging it, confirming, seeing it done.
 const authRelayTimeout = 60 * time.Second
 
 // AuthRelays says whether an extension would be asked to complete link (one names its host and path).
 func (h *Manager) AuthRelays(link string) bool {
-	return h.extensions != nil && len(h.extensions.reg.AuthRelayers(link)) > 0
+	return h.startedNow() && h.extensions != nil && len(h.extensions.reg.AuthRelayers(link)) > 0
 }
 
 // CompleteAuth hands link to the extensions whose auth_relay contributions name it, in turn, until one takes it;
 // false when none does (none names it, none runs, each said not_handled).
 func (h *Manager) CompleteAuth(ctx context.Context, link string) (wire.AuthRelayResult, bool) {
-	if h.extensions == nil || !h.ready(ctx) {
+	if !h.startedNow() || h.extensions == nil {
 		return wire.AuthRelayResult{}, false
 	}
 	return h.extensions.completeAuth(ctx, link)

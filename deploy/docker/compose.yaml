@@ -2,22 +2,70 @@
 # Both environment spellings address the same containers and the same host directories.
 name: ${PERSONA_COMPOSE_PROJECT:-jarvis}
 
+x-hub-slot: &hub-slot
+  restart: unless-stopped
+  init: true
+  # Room for hub worker drain (6 s) + child manager in-flight drain (5 s) and Postgres writer-lease release.
+  stop_grace_period: 15s
+  # Non-root bubblewrap uses a nested user namespace, not host CAP_SYS_ADMIN.
+  # See docs/operations/docker.md "Extension sandboxes" for host kernel requirements.
+  security_opt:
+    - no-new-privileges:true
+    - seccomp=./extension-seccomp.json
+  depends_on:
+    postgres:
+      condition: service_healthy
+    edge:
+      condition: service_started
+  # Slots listen on shared Unix sockets under ./data/run/; external health is checked through edge.
+  healthcheck:
+    disable: true
+  environment:
+    PUID: ${PUID:-}
+    PGID: ${PGID:-}
+    TZ: ${TZ:-UTC}
+    PERSONA_PUBLIC_URL: ${PERSONA_PUBLIC_URL-${JARVIS_PUBLIC_URL:-}}
+    JARVIS_PUBLIC_URL: ${PERSONA_PUBLIC_URL-${JARVIS_PUBLIC_URL:-}}
+    PERSONA_DATABASE_URL: postgres://${PERSONA_DB_USER:-jarvis}:${PERSONA_DB_PASSWORD-${JARVIS_DB_PASSWORD:-}}@postgres:5432/${PERSONA_DB_NAME:-jarvis}?sslmode=disable
+    JARVIS_DATABASE_URL: postgres://${PERSONA_DB_USER:-jarvis}:${PERSONA_DB_PASSWORD-${JARVIS_DB_PASSWORD:-}}@postgres:5432/${PERSONA_DB_NAME:-jarvis}?sslmode=disable
+    PERSONA_ADMIN_ACCESS: ${PERSONA_ADMIN_ACCESS-${JARVIS_ADMIN_ACCESS:-}}
+    JARVIS_ADMIN_ACCESS: ${PERSONA_ADMIN_ACCESS-${JARVIS_ADMIN_ACCESS:-}}
+    PERSONA_ADMIN_CIDRS: ${PERSONA_ADMIN_CIDRS-${JARVIS_ADMIN_CIDRS:-}}
+    JARVIS_ADMIN_CIDRS: ${PERSONA_ADMIN_CIDRS-${JARVIS_ADMIN_CIDRS:-}}
+    PERSONA_IMAGE: ${PERSONA_IMAGE-${JARVIS_IMAGE:-}}
+    JARVIS_IMAGE: ${PERSONA_IMAGE-${JARVIS_IMAGE:-}}
+    PERSONA_REGISTRY_TOKEN: ${PERSONA_REGISTRY_TOKEN-${JARVIS_REGISTRY_TOKEN:-}}
+    JARVIS_REGISTRY_TOKEN: ${PERSONA_REGISTRY_TOKEN-${JARVIS_REGISTRY_TOKEN:-}}
+    # Where node builds for the computers' other platforms come from (a release's dl/, a mirror, or off; empty: the
+    # image's own, docs/operations/docker.md "Node builds").
+    PERSONA_NODE_PACKAGES: ${PERSONA_NODE_PACKAGES:-}
+    # 0: run on personad rather than persona-hub and persona-manager (docs/operations/docker.md "Programs").
+    PERSONA_SPLIT_PROGRAMS: ${PERSONA_SPLIT_PROGRAMS:-}
+    # In child mode, the built-in assistant talks to the hub through edge's stable address.
+    PERSONA_ASSISTANT_HUB: http://edge:18660
+    # In service mode (default for new installs), the dedicated manager service runs the built-in assistant.
+    PERSONA_BUILTIN_MANAGER: separate
+  volumes:
+    # A single host store is visible at either image generation's state root (also carries run/ sockets for edge).
+    # Never mount docker.sock into any container; deploy/docker/switch.sh orchestrates blue-green cutovers from the host.
+    - ./data:/home/persona/.persona
+    - ./data:/home/jarvis/.jarvis
+    # Optional SSH keys must be mounted at the home used by the selected image.
+    # - ~/.ssh:/home/persona/.ssh:ro
+    # - ~/.ssh:/home/jarvis/.ssh:ro
+
 services:
-  hub:
-    # PERSONA_IMAGE in .env (or the older JARVIS_IMAGE); with neither, compose stops: the hub has "neither an image
+  # Resident edge holding external TCP ports (18660/18662) and relaying connections with PROXY v2 to the active slot.
+  edge:
+    # PERSONA_IMAGE in .env (or the older JARVIS_IMAGE); with neither, compose stops: the service has "neither an image
     # nor a build context". No `:?` inside the default: Compose before 5.0.2 evaluates a default even when its
     # variable is set, so a check there would fail installs that set only PERSONA_IMAGE.
     image: ${PERSONA_IMAGE-${JARVIS_IMAGE:-}}
     restart: unless-stopped
     init: true
-    # Non-root bubblewrap uses a nested user namespace, not host CAP_SYS_ADMIN.
-    # See docs/operations/docker.md "Extension sandboxes" for host kernel requirements.
+    command: ["hub", "edge", "--external-slots"]
     security_opt:
       - no-new-privileges:true
-      - seccomp=./extension-seccomp.json
-    depends_on:
-      postgres:
-        condition: service_healthy
     # The image's own check (wget /api/v1/health) on a schedule from .env; each run makes dockerd rewrite and fsync
     # the container's state, docs/operations/docker.md "Disk writes".
     healthcheck:
@@ -43,57 +91,64 @@ services:
       JARVIS_ADMIN_CIDRS: ${PERSONA_ADMIN_CIDRS-${JARVIS_ADMIN_CIDRS:-}}
       PERSONA_IMAGE: ${PERSONA_IMAGE-${JARVIS_IMAGE:-}}
       JARVIS_IMAGE: ${PERSONA_IMAGE-${JARVIS_IMAGE:-}}
-      PERSONA_REGISTRY_TOKEN: ${PERSONA_REGISTRY_TOKEN-${JARVIS_REGISTRY_TOKEN:-}}
-      JARVIS_REGISTRY_TOKEN: ${PERSONA_REGISTRY_TOKEN-${JARVIS_REGISTRY_TOKEN:-}}
-      # Where node builds for the computers' other platforms come from (a release's dl/, a mirror, or off; empty: the
-      # image's own, docs/operations/docker.md "Node builds").
-      PERSONA_NODE_PACKAGES: ${PERSONA_NODE_PACKAGES:-}
-      # 0: the hub and the built-in manager run on personad rather than as persona-hub and persona-manager
-      # (docs/operations/docker.md "Programs").
-      PERSONA_SPLIT_PROGRAMS: ${PERSONA_SPLIT_PROGRAMS:-}
-      # With the built-in manager in a container of its own (the manager service below): this one runs the hub alone.
-      # PERSONA_BUILTIN_MANAGER: separate
     ports:
       - "${PERSONA_PORT-${JARVIS_PORT:-18660}}:18660"
       - "${PERSONA_TLS_PORT-${JARVIS_TLS_PORT:-18662}}:18662"
     volumes:
-      # A single host store is visible at either image generation's state root.
       - ./data:/home/persona/.persona
       - ./data:/home/jarvis/.jarvis
-      # Optional SSH keys must be mounted at the home used by the selected image.
+
+  # Primary blue-green hub slot (active on cold start; auto-registers as standby when green is already serving).
+  hub-blue:
+    <<: *hub-slot
+    logging: *logging
+    image: ${PERSONA_BLUE_IMAGE:-${PERSONA_IMAGE-${JARVIS_IMAGE:-}}}
+    command: ["hub", "slot", "--register", "--slot", "blue"]
+
+  # Alternate blue-green hub slot started on demand by deploy/docker/switch.sh (--profile green).
+  hub-green:
+    <<: *hub-slot
+    logging: *logging
+    profiles: ["green"]
+    image: ${PERSONA_GREEN_IMAGE:-${PERSONA_IMAGE-${JARVIS_IMAGE:-}}}
+    command: ["hub", "slot", "--register", "--slot", "green"]
+
+  # Built-in assistant manager service (runs when hub.json has assistant.mode: "service", the default for new installs).
+  # Stays connected across blue-green hub slot switches through http://edge:18660.
+  manager:
+    image: ${PERSONA_IMAGE-${JARVIS_IMAGE:-}}
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 15s
+    command: ["supervise", "--manager-only", "--hub", "http://edge:18660"]
+    # Non-root bubblewrap uses a nested user namespace, not host CAP_SYS_ADMIN.
+    # See docs/operations/docker.md "Extension sandboxes" for host kernel requirements.
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./extension-seccomp.json
+    depends_on:
+      postgres:
+        condition: service_healthy
+      edge:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    logging: *logging
+    environment:
+      PUID: ${PUID:-}
+      PGID: ${PGID:-}
+      TZ: ${TZ:-UTC}
+      PERSONA_DATABASE_URL: postgres://${PERSONA_DB_USER:-jarvis}:${PERSONA_DB_PASSWORD-${JARVIS_DB_PASSWORD:-}}@postgres:5432/${PERSONA_DB_NAME:-jarvis}?sslmode=disable
+      JARVIS_DATABASE_URL: postgres://${PERSONA_DB_USER:-jarvis}:${PERSONA_DB_PASSWORD-${JARVIS_DB_PASSWORD:-}}@postgres:5432/${PERSONA_DB_NAME:-jarvis}?sslmode=disable
+      PERSONA_IMAGE: ${PERSONA_IMAGE-${JARVIS_IMAGE:-}}
+      JARVIS_IMAGE: ${PERSONA_IMAGE-${JARVIS_IMAGE:-}}
+      PERSONA_NODE_PACKAGES: ${PERSONA_NODE_PACKAGES:-}
+      PERSONA_SPLIT_PROGRAMS: ${PERSONA_SPLIT_PROGRAMS:-}
+    volumes:
+      - ./data:/home/persona/.persona
+      - ./data:/home/jarvis/.jarvis
       # - ~/.ssh:/home/persona/.ssh:ro
       # - ~/.ssh:/home/jarvis/.ssh:ro
-
-  # The built-in manager in a container of its own, from the same image (docs/operations/docker.md "The built-in
-  # manager in a container of its own"). By default it runs beside the hub in the hub's container. To move it here,
-  # uncomment this service and PERSONA_BUILTIN_MANAGER above. hub.json must say "assistant": {"mode": "service"}: new
-  # installs do, and docs/operations/docker.md says how to switch an older one.
-  # manager:
-  #   image: ${PERSONA_IMAGE-${JARVIS_IMAGE:-}}
-  #   restart: unless-stopped
-  #   init: true
-  #   command: ["supervise", "--manager-only", "--hub", "http://hub:18660"]
-  #   depends_on:
-  #     hub:
-  #       condition: service_healthy
-  #   healthcheck:
-  #     disable: true
-  #   logging: *logging
-  #   environment:
-  #     PUID: ${PUID:-}
-  #     PGID: ${PGID:-}
-  #     TZ: ${TZ:-UTC}
-  #     PERSONA_DATABASE_URL: postgres://${PERSONA_DB_USER:-jarvis}:${PERSONA_DB_PASSWORD-${JARVIS_DB_PASSWORD:-}}@postgres:5432/${PERSONA_DB_NAME:-jarvis}?sslmode=disable
-  #     PERSONA_IMAGE: ${PERSONA_IMAGE-${JARVIS_IMAGE:-}}
-  #     PERSONA_NODE_PACKAGES: ${PERSONA_NODE_PACKAGES:-}
-  #     PERSONA_SPLIT_PROGRAMS: ${PERSONA_SPLIT_PROGRAMS:-}
-  #   volumes:
-  #     # The hub's data folder, at both paths the hub's container has it: the built-in manager keeps its files in
-  #     # it as beside the hub, and the paths it writes down are the same ones there.
-  #     - ./data:/home/persona/.persona
-  #     - ./data:/home/jarvis/.jarvis
-  #     # - ~/.ssh:/home/persona/.ssh:ro
-  #     # - ~/.ssh:/home/jarvis/.ssh:ro
 
   postgres:
     image: ${PERSONA_POSTGRES_IMAGE-${JARVIS_POSTGRES_IMAGE:-postgres:18-alpine}}

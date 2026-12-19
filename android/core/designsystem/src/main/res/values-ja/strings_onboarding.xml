@@ -3,6 +3,7 @@
     <string name="designsystem_feedback_no_machine">Persona はあなたのパソコンで作業します。まだパソコンがつながっていません。</string>
     <string name="designsystem_feedback_machine_pending">このパソコンはまだあなたのものと確認されていません。</string>
     <string name="designsystem_feedback_computer_offline">パソコンがオフラインです。スリープ中か、Persona Link が動いていない可能性があります。</string>
+    <string name="designsystem_feedback_computer_reconnecting">このコンピューターとの接続が切れたばかりで再接続中のため、このリクエストはまだ送信されていません。数秒待ってからもう一度お試しください。</string>
     <string name="designsystem_feedback_claude_missing">そのパソコンにはまだ Claude Code が入っていません。</string>
     <string name="designsystem_feedback_launcher_missing">そのパソコンでこのモデルが見つかりません。削除された可能性があります。</string>
     <string name="designsystem_feedback_not_logged_in">そのパソコンの Claude Code にまだログインしていません。</string>

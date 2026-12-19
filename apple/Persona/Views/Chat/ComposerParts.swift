@@ -1,3 +1,4 @@
+import BeautifulUI
 import SwiftUI
 
 /// The composer's input line, shared by an agent's chat (`Composer`) and a new assistant conversation
@@ -17,6 +18,8 @@ struct ComposerRow<MenuItems: View>: View {
     var quotes: Binding<[ContextRef]>? = nil
     /// The main conversation cannot answer yet: send says what to do first and goes there, the draft stays.
     var gate: SendGate? = nil
+    /// Attaches an image pasted from the inline clipboard placeholder prompt.
+    var pasteImage: ((UIImage) -> Void)? = nil
     @ViewBuilder var menu: () -> MenuItems
 
     /// The symbols' frame: the button styles pad it to about 44 pt, the field's height.
@@ -37,8 +40,24 @@ struct ComposerRow<MenuItems: View>: View {
                         .padding(.trailing, Theme.Space.xs)
                         .padding(.top, Theme.Space.s)
                 }
-                TextField(placeholder, text: $text, selection: $selection, axis: .vertical)
+                TextField("", text: $text, selection: $selection.fitting($text), axis: .vertical)
+                    .accessibilityLabel(placeholder)
                     .readingContent() // what is typed grows past the interface's cap, as in Messages
+                    .font(Theme.Font.body)
+                    .overlay(alignment: .leading) {
+                        if text.isEmpty {
+                            ComposerPastePlaceholder(
+                                placeholder: placeholder,
+                                focused: focused.wrappedValue,
+                                pasteText: { pasted in
+                                    text = text.isEmpty ? pasted : text + pasted
+                                    selection = TextSelection(insertionPoint: text.endIndex)
+                                    focused.wrappedValue = true
+                                },
+                                pasteImage: pasteImage
+                            )
+                        }
+                    }
                     .lineLimit(1...6)
                     .focused(focused)
                     #if os(iOS)

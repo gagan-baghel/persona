@@ -1,11 +1,11 @@
 // The weekly review presenter (docs/assistant/weekly-review.md): one page at a time, full screen on request, turned with
 // the arrow keys, Page Up / Page Down, the space bar, a swipe or the buttons and dots. Every number and word on a page
 // is the hub's; the presenter only draws it, wording the units in the interface language.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { formatLocale, t } from "../../i18n";
 import { navigate } from "../../lib/router";
-import { settingsHref } from "../../lib/settings-href";
 import { IconButton } from "../../ui/atoms";
+import { reviewSettingsHref } from "./api";
 import { MeetingBar } from "./Meeting";
 import {
   parseWeeklyReviewPageKind, parseWeeklyReviewUnit,
@@ -15,15 +15,23 @@ import {
 /** How far a swipe must travel, in CSS pixels, to turn the page. */
 const SWIPE = 48;
 
-export function Presenter({ review, onToggleSidebar, onReview, onStale }: {
-  review: WeeklyReview; onToggleSidebar?: () => void;
+export function Presenter({ review, manager, onToggleSidebar, onReview, onStale, page: shownPage, onTurn, callBar }: {
+  review: WeeklyReview; manager?: string; onToggleSidebar?: () => void;
   /** The review as the hub answered a meeting pick, and a read of it again (a time taken meanwhile); without them no meeting is shown. */
   onReview?: (r: WeeklyReview) => void; onStale?: () => void;
+  /** On a review meeting's call (#19127): the page Persona is on, a turn the owner asks for, and the call's bar, drawn
+   *  where the meeting bar is (in full screen too). */
+  page?: number; onTurn?: (n: number) => void; callBar?: ReactNode;
 }) {
   const pages = review.pages ?? [];
-  const [index, setIndex] = useState(0);
+  const [ownIndex, setOwnIndex] = useState(0);
+  const index = shownPage ?? ownIndex;
   const last = Math.max(pages.length - 1, 0);
-  const go = useCallback((n: number) => setIndex(Math.min(Math.max(n, 0), last)), [last]);
+  const go = useCallback((n: number) => {
+    const to = Math.min(Math.max(n, 0), last);
+    if (onTurn) onTurn(to);
+    else setOwnIndex(to);
+  }, [last, onTurn]);
   const stage = useRef<HTMLDivElement>(null);
   const [full, setFull] = useState(false);
 
@@ -34,18 +42,18 @@ export function Presenter({ review, onToggleSidebar, onReview, onStale }: {
       const step: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, PageDown: 1, " ": 1, ArrowLeft: -1, ArrowUp: -1, PageUp: -1 };
       if (e.key in step) {
         e.preventDefault();
-        setIndex((i) => Math.min(Math.max(i + step[e.key]!, 0), last));
+        go(index + step[e.key]!);
       } else if (e.key === "Home") {
         e.preventDefault();
-        setIndex(0);
+        go(0);
       } else if (e.key === "End") {
         e.preventDefault();
-        setIndex(last);
+        go(last);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [last]);
+  }, [go, index, last]);
 
   useEffect(() => {
     const onChange = () => setFull(document.fullscreenElement === stage.current && stage.current !== null);
@@ -64,7 +72,7 @@ export function Presenter({ review, onToggleSidebar, onReview, onStale }: {
     <div ref={stage} className="flex h-full flex-col bg-page" data-testid="weekly-review-presenter">
       <header className="flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4">
         {!full && onToggleSidebar && <IconButton icon="sidebar" label={t("weekly-review.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />}
-        {!full && <IconButton icon="arrowLeft" label={t("weekly-review.back")} onClick={() => navigate(settingsHref("weekly-review", null, false))} />}
+        {!full && <IconButton icon="arrowLeft" label={t("weekly-review.back")} onClick={() => navigate(reviewSettingsHref(manager))} />}
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-card-title font-semibold text-ink">{review.title}</h1>
           <p className="truncate text-label text-ink-3">{windowText(review.from, review.to)}</p>
@@ -84,7 +92,7 @@ export function Presenter({ review, onToggleSidebar, onReview, onStale }: {
       >
         {page ? <Slide page={page} /> : <p className="m-auto text-meta text-ink-2">{t("weekly-review.no_pages")}</p>}
       </main>
-      {!full && onReview && onStale && <MeetingBar review={review} onReview={onReview} onStale={onStale} />}
+      {callBar ?? (!full && onReview && onStale && <MeetingBar review={review} manager={manager} onReview={onReview} onStale={onStale} />)}
       {pages.length > 1 && (
         <footer className="flex shrink-0 items-center justify-center gap-3 px-4 pb-4">
           <IconButton icon="chevronLeft" label={t("weekly-review.previous")} onClick={() => go(index - 1)} disabled={index === 0} />

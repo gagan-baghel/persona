@@ -18,11 +18,20 @@
   "skills": "技能",
   "files": "文件与文件夹",
   "sessions": "会话",
+  "this_chat": "当前对话",
+  "directions": "方向",
+  "direction_context": "方向：{title}",
+  "search_assistant": "搜索可添加的内容",
   "workspaces": "工作区",
   "repositories": "仓库",
   "repo_context_title": "仓库：{title}",
   "repo_context_path": "路径：{path}",
   "repo_context_url": "地址：{url}",
   "repo_context_purpose": "用途：{purpose}",
-  "search_skills": "搜索技能、文件和会话"
+  "search_skills": "搜索技能、文件和会话",
+  "roles": "协作角色",
+  "more_type_to_filter": "还有 {count} 个，输入筛选",
+  "more_keep_typing": "还有 {count} 个，继续输入缩小范围",
+  "announce_shown_more": "已显示 {shown} 个，还有 {more} 个",
+  "announce_shown": "已显示 {shown} 个"
 }

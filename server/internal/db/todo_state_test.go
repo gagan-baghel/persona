@@ -30,12 +30,13 @@ func TestTodoStateMigrationUpgrade(t *testing.T) {
 	if _, err := d.pool.Exec(t.Context(), `UPDATE todos SET seen_at = $2 WHERE id = $1`, "legacy", at); err != nil {
 		t.Fatal(err)
 	}
+	// Run the upgrade first: the current putTodoSupervision writes resumed_at, added after this pinned 2026-11-29 schema (#32112).
+	if err := d.migrateFrom(t.Context(), migrations); err != nil {
+		t.Fatal(err)
+	}
 	if err := putTodoSupervision(t.Context(), d.pool, TodoSupervisionRow{
 		TodoID: "legacy", State: "accepted", Supervisor: "assistant", UpdatedAt: at,
 	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.migrateFrom(t.Context(), migrations); err != nil {
 		t.Fatal(err)
 	}
 
@@ -183,6 +184,92 @@ func TestTodoStateLegacyWriters(t *testing.T) {
 	if got := readTodoState(t, d, "delivery"); got.State.Lifecycle != "" || !sameMoment(got.Legacy.SeenAt, &later) {
 		t.Fatalf("legacy acknowledgement did not become authoritative: %+v", got)
 	}
+}
+
+func TestTodoStateReadsLastReview(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	at := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	const last = `{"at":12,"owner_response_at":13,"recheck_at":14,"hold_released":true,"park_ended_at":15,"restate_at":16}`
+	const waits = `{"work":{"actor":"owner"}}`
+	if err := d.PutSetting(ctx, "assistant.acceptance", json.RawMessage(`{"reviewed":{"id":"legacy-ask"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"unsupervised", "empty", "reviewed", "unrequested"} {
+		createTodoState(t, d, id, at)
+	}
+	for id, reviews := range map[string]string{"empty": `[]`, "reviewed": `[{"at":1},` + last + `]`} {
+		if err := putTodoSupervision(ctx, d.pool, TodoSupervisionRow{TodoID: id, Supervisor: "owner", State: "needs_user",
+			Round: 2, Reviews: json.RawMessage(reviews), Waits: json.RawMessage(waits), UpdatedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.pool.Exec(ctx, `INSERT INTO todo_repository_sets (todo_id, revision) VALUES ('reviewed', 3)`); err != nil {
+		t.Fatal(err)
+	}
+	canWait := true
+	canonical := TodoStateRecord{Lifecycle: "open", ExecutionState: "waiting_owner", AskID: "current", CanWait: &canWait,
+		ReopenEpoch: 1, RunEpoch: 2, RepoRevision: 3}
+	prior := readTodoState(t, d, "reviewed")
+	if err := d.WriteTodoState(ctx, prior, canonical, TodoStateProjection{Todo: prior.Legacy}); err != nil {
+		t.Fatal(err)
+	}
+	var basisMatches bool
+	if err := d.pool.QueryRow(ctx, `SELECT state_legacy_basis = $1::jsonb FROM todos WHERE id = 'reviewed'`,
+		`[[null,"",false,null,null,null,false],[null,false,null,"needs_user",2,12,13,14,true,15,16,{"actor":"owner"}]]`).Scan(&basisMatches); err != nil || !basisMatches {
+		t.Fatalf("stored legacy basis does not match the last review: match=%v, err=%v", basisMatches, err)
+	}
+	checkRows := func(wantState TodoStateRecord, wantReview, wantAsk string) {
+		t.Helper()
+		rows, err := d.ListTodoStates(ctx, []string{"reviewed", "empty", "unsupervised", "missing"})
+		if err != nil || len(rows) != 3 {
+			t.Fatalf("requested rows = %v, err=%v", rows, err)
+		}
+		for _, fixture := range []struct {
+			id, supervision, review, wait, ask string
+			state                              TodoStateRecord
+		}{
+			{id: "unsupervised"},
+			{id: "empty", supervision: "needs_user", wait: waits},
+			{id: "reviewed", supervision: "needs_user", review: wantReview, wait: waits, ask: wantAsk, state: wantState},
+		} {
+			row, ok := rows[fixture.id]
+			if !ok || !reflect.DeepEqual(row, readTodoState(t, d, fixture.id)) || row.rowVersion == "" || row.repoRevision != fixture.state.RepoRevision {
+				t.Fatalf("inconsistent state or guard for %s: %+v", fixture.id, row)
+			}
+			row.Legacy.UpdatedAt = row.Legacy.UpdatedAt.UTC()
+			if !reflect.DeepEqual(row.State, fixture.state) || !reflect.DeepEqual(row.Legacy, TodoStateLegacy{UpdatedAt: at}) ||
+				row.SupervisionState != fixture.supervision || (row.supervisionVersion != "") != (fixture.supervision != "") {
+				t.Fatalf("state for %s: %+v", fixture.id, row)
+			}
+			for _, raw := range []struct {
+				got  json.RawMessage
+				want string
+			}{
+				{row.SupervisionReview, fixture.review}, {row.SupervisionWait, fixture.wait}, {row.LegacyAsk, fixture.ask},
+			} {
+				var actual, expected map[string]any
+				if raw.want == "" {
+					if raw.got != nil {
+						t.Fatalf("%s: expected SQL NULL, got %s", fixture.id, raw.got)
+					}
+					continue
+				}
+				if json.Unmarshal(raw.got, &actual) != nil || json.Unmarshal([]byte(raw.want), &expected) != nil || !reflect.DeepEqual(actual, expected) {
+					t.Fatalf("%s: got %s, want %s", fixture.id, raw.got, raw.want)
+				}
+			}
+		}
+	}
+	checkRows(canonical, last, "")
+	if _, err := d.pool.Exec(ctx, `UPDATE todo_supervision SET reviews = jsonb_set(reviews, '{0,at}', '2') WHERE todo_id = 'reviewed'`); err != nil {
+		t.Fatal(err)
+	}
+	checkRows(canonical, last, "")
+	if _, err := d.pool.Exec(ctx, `UPDATE todo_supervision SET reviews = reviews || '[{"at":17}]' WHERE todo_id = 'reviewed'`); err != nil {
+		t.Fatal(err)
+	}
+	checkRows(TodoStateRecord{Lifecycle: "open", ReopenEpoch: 1, RunEpoch: 2, RepoRevision: 3}, `{"at":17}`, `{"id":"legacy-ask"}`)
 }
 
 func TestTodoStateGuardConflicts(t *testing.T) {
@@ -432,5 +519,17 @@ func TestTodoExecutionRejectsStaleRunAndAsk(t *testing.T) {
 	}
 	if got := readTodoState(t, d, id); got.State.ExecutionState != "running" || got.State.AskID != "" || got.SupervisionState != "rework" {
 		t.Fatalf("answered state = %+v", got)
+	}
+	if changed, err := d.SettleTodoWork(ctx, id, &first); changed || !errors.Is(err, ErrTodoRunChanged) {
+		t.Fatalf("stale settle = %t, %v; want false, ErrTodoRunChanged", changed, err)
+	}
+	if changed, err := d.SettleTodoWork(ctx, id, &current); !changed || err != nil {
+		t.Fatalf("current settle = %t, %v; want true, nil", changed, err)
+	}
+	if got := readTodoState(t, d, id); got.State.ExecutionState != "idle" || got.State.RunEpoch != current.RunEpoch {
+		t.Fatalf("settled state = %+v, want idle in same run epoch", got)
+	}
+	if changed, err := d.SettleTodoWork(ctx, id, &current); changed || err != nil {
+		t.Fatalf("idempotent settle = %t, %v; want false, nil", changed, err)
 	}
 }

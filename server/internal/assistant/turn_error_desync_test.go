@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -6,14 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const (
-	desyncText  = "agent executor error: expected pending tool step at index 667, got status CORTEX_STEP_STATUS_CANCELED"
-	doneText    = "agent executor error: expected pending tool step at index 293, got status CORTEX_STEP_STATUS_DONE"
-	plannerText = "agent executor error: expected tool step at index 781, got CORTEX_STEP_TYPE_PLANNER_RESPONSE"
+	desyncText  = "agent executor error: expected pending tool step at index 7, got status CORTEX_STEP_STATUS_CANCELED"
+	doneText    = "agent executor error: expected pending tool step at index 5, got status CORTEX_STEP_STATUS_DONE"
+	plannerText = "agent executor error: expected tool step at index 6, got CORTEX_STEP_TYPE_PLANNER_RESPONSE"
 )
 
 // desyncTurn is s1's turn ended by a runtime step desync its runtime vouches for (#18239).
@@ -23,60 +26,25 @@ func desyncTurn(id, text string) proto.Session {
 	return c
 }
 
-func TestRuntimeStepDesyncIsTransientOnlyWithItsCode(t *testing.T) {
-	withTools := desyncText + " (not run: mcp_github_search, run_command)"
-	for _, tc := range []struct {
-		name string
-		c    proto.Session
-		want bool
-	}{
-		{"structured", desyncTurn("s1", desyncText), true},
-		{"structured with tools", desyncTurn("s1", withTools), true},
-		{"CANCELLED spelling", desyncTurn("s1", strings.Replace(desyncText, "CANCELED", "CANCELLED", 1)), true},
-		{"expected step already done", desyncTurn("s1", doneText), true},
-		{"planner response in its place", desyncTurn("s1", plannerText), true},
-		{"the collision words without the code", apiErrorTurn("s1", doneText), false},
-		{"the same words without the code", apiErrorTurn("s1", desyncText), false},
-		{"the code without transient", func() proto.Session { c := desyncTurn("s1", desyncText); c.TurnErrorKind = ""; return c }(), false},
-		{"the code on other words", desyncTurn("s1", "Request was canceled by the user"), false},
-		{"unrecoverable wins", func() proto.Session {
-			c := desyncTurn("s1", desyncText)
-			c.TurnErrorKind = proto.TurnErrorUnrecoverable
-			return c
-		}(), false},
-	} {
-		if got := turnErrorTransient(tc.c); got != tc.want {
-			t.Errorf("%s: turnErrorTransient = %v, want %v", tc.name, got, tc.want)
-		}
+// The service's bare 400 the runtime vouches for keeps its own code over the words of a 400 and stops on its own card in
+// the default tier (guided / empty / legacy model_led): no continue, no wake, no backup launcher, no wake after an
+// outage. The words without the code stay as before. Autonomous bounded 1+1 recovery is covered in turnrecovery/integration.
+func TestUpstreamInvalidArgumentStopsInDefaultTier(t *testing.T) {
+	bare := apiErrorTurn("s1", "INVALID_ARGUMENT (code 400): Request contains an invalid argument. (not run: run_command)")
+	bare.TurnErrorKind, bare.TurnErrorCode = proto.TurnErrorTransient, proto.TurnErrorUpstreamInvalidArgument
+	if c := bare; !upstreamInvalidArgument(c) || sessionTurnErrorCode(c) != proto.TurnErrorUpstreamInvalidArgument || turnErrorTransient(c) ||
+		transientRateLimited(c) || limitFallbackModelRoute(c) || sessionResumableAfterOutage(c) || upstreamInvalidArgument(apiErrorTurn("s1", c.TurnError)) {
+		t.Fatal("the bare 400 is not read as its own code that nothing continues, or its words alone are")
 	}
-	// Words that only look like a desync are never read as one, even with the code (generic transient rules still apply).
-	for _, text := range []string{
-		"agent executor error: expected pending model step at index 4, got status CORTEX_STEP_STATUS_DONE",
-		"agent executor error: expected tool step at index N, got CORTEX_STEP_TYPE_PLANNER_RESPONSE",
-		"agent executor error: expected pending tool step at index 4, got status cortex_step_status_done",
-		"expected pending tool step at index 4, got status CORTEX_STEP_STATUS_DONE",
-	} {
-		if runtimeStepDesync(desyncTurn("s1", text)) || desyncCollision(text) {
-			t.Errorf("%q: read as a runtime step desync", text)
-		}
-	}
-	if got := sessionTurnErrorCode(desyncTurn("s1", withTools)); got != proto.TurnErrorRuntimeStepDesync {
-		t.Fatalf("sessionTurnErrorCode = %q, want the structured code kept", got)
-	}
-	if got := sessionTurnErrorCode(apiErrorTurn("s1", desyncText)); got != "" {
-		t.Fatalf("sessionTurnErrorCode without the runtime's code = %q", got)
-	}
-	if got := desyncTools(withTools); strings.Join(got, "|") != "mcp_github_search|run_command" {
-		t.Fatalf("desyncTools = %v", got)
-	}
-	if desyncCollision(desyncText) || desyncCollision(withTools) || !desyncCollision(doneText) || !desyncCollision(plannerText) ||
-		desyncCollision("Request was canceled") {
-		t.Fatal("desyncCollision does not tell the cancelled variant from a collision")
-	}
-	for _, text := range []string{desyncText, desyncText + " (not run: a b)", desyncText + " (not run: {\"q\":1})",
-		doneText + " (not run: run_command)", plannerText + " (not run: run_command)"} {
-		if got := desyncTools(text); got != nil {
-			t.Fatalf("desyncTools(%q) = %v, want none", text, got)
+	for _, tier := range []string{"", orchestrationGuided, " model_led "} {
+		s, f := workService(t) // the triage on, with automatic continuation and wakes
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = tier })
+		f.setSessions("box", bare)
+		triage(t, s, "s1")
+		s.workTick(context.Background(), time.Now().Add(time.Hour))
+		e, want := entryOf(t, s, "s1"), workT(s.lang(context.Background()), "upstream_invalid_argument_ask", i18n.Args{"error": bare.TurnError})
+		if e.WakeAt != nil || e.Work.On != proto.WaitUser || len(e.Work.Questions) != 1 || e.Work.Questions[0].Question != want || len(f.sentToAgents()) != 0 {
+			t.Fatalf("%q: %+v, sent %v; want a stop on the bare-400 card", tier, e, f.sentToAgents())
 		}
 	}
 }
@@ -95,7 +63,7 @@ func TestRuntimeStepDesyncContinuesOncePerInput(t *testing.T) {
 	}
 	s.workTick(context.Background(), *e.WakeAt)
 	got := f.sentToAgents()
-	if len(got) != 1 || !strings.Contains(got[0], "mcp_github_search") || strings.Contains(got[0], "index 667") ||
+	if len(got) != 1 || !strings.Contains(got[0], "mcp_github_search") || strings.Contains(got[0], "index 7") ||
 		got[0] == "s1: "+autoContinueTextForTest(continueText) {
 		t.Fatalf("desync continuation = %v, want the runtime-cancel message naming the tool", got)
 	}
@@ -109,9 +77,9 @@ func TestRuntimeStepDesyncContinuesOncePerInput(t *testing.T) {
 	again.UpdatedAt = turnEnd.Add(time.Minute)
 	f.setSessions("box", again)
 	triage(t, s, "s1")
-	stopped := desyncStoppedLine(s.lang(context.Background()), "")
+	stopped := workT(s.lang(context.Background()), "runtime_step_desync_stopped", i18n.Args{"error": ""})
 	stopped = strings.TrimRight(stopped[:strings.LastIndexAny(stopped, ":：")], " ")
-	if e := entryOf(t, s, "s1"); e.WakeAt != nil || e.Work.WakeAt != nil || !strings.HasPrefix(e.Work.Line, stopped) ||
+	if e := entryOf(t, s, "s1"); e.WakeAt != nil || !e.Work.WakeAt.IsZero() || !strings.HasPrefix(e.Work.Line, stopped) ||
 		!strings.Contains(e.Work.Wait, "mcp_github_search") {
 		t.Fatalf("a second desync in a row was scheduled again: %+v", e)
 	}

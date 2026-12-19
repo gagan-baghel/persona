@@ -25,9 +25,12 @@ func runLaunch(stopSignals func(), ticket, name string, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), LaunchNodeWait)
 	defer cancel()
 	var err error
-	if name == "--" { // `launch --ticket <t> -- claude …`: plain claude with a hand-off's values (launchTicket)
-		err = node.LaunchWithSecrets(ctx, ticket, args)
-	} else {
+	switch name {
+	case "--": // `launch --ticket <t> -- <claude | script path> …` with a hand-off's values (launchTicket)
+		err = node.LaunchWithSecrets(ctx, ticket, false, args)
+	case "--shell": // `launch --ticket <t> --shell -- <function or alias> …`: the login shell runs it (launchTicket)
+		err = node.LaunchWithSecrets(ctx, ticket, true, args[1:])
+	default:
 		err = node.Launch(ctx, name, args, ticket)
 	}
 	if err != nil && (errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)) {
@@ -39,12 +42,12 @@ func runLaunch(stopSignals func(), ticket, name string, args []string) error {
 }
 
 // launchTicket takes a leading `--ticket <ticket>` off args: the start's one-time hand-off (node/secretenv.go). A
-// launcher's name never starts with "--", so without the flag args are as they were. "--" after the ticket stays,
-// for runLaunch to tell plain claude from a launcher; without a ticket it is refused.
+// launcher's name never starts with "--", so without the flag args are as they were. "--" (or "--shell --") after the
+// ticket stays, for runLaunch to tell a command or a shell launcher from a managed one; without a ticket it is refused.
 func launchTicket(args []string) (ticket string, rest []string, err error) {
 	if len(args) == 0 || args[0] != "--ticket" {
-		if len(args) > 0 && args[0] == "--" {
-			return "", nil, errors.New("-- needs --ticket")
+		if len(args) > 0 && (args[0] == "--" || args[0] == "--shell") {
+			return "", nil, errors.New(args[0] + " needs --ticket")
 		}
 		return "", args, nil
 	}
@@ -53,6 +56,9 @@ func launchTicket(args []string) (ticket string, rest []string, err error) {
 	}
 	if args[2] == "--" && len(args) < 4 {
 		return "", nil, errors.New("-- needs a command")
+	}
+	if args[2] == "--shell" && (len(args) < 5 || args[3] != "--") {
+		return "", nil, errors.New("--shell needs -- and a function or alias")
 	}
 	return args[1], args[2:], nil
 }

@@ -15,7 +15,7 @@ import { personalVerificationAsk, type Todo } from "../../lib/todos";
 import type { AssistantInfo } from "../../lib/types";
 import { Button, toast } from "../../ui/atoms";
 
-export function VerificationFollowUp({ todo, disabled }: { todo: Todo; disabled?: boolean }) {
+export function VerificationFollowUp({ todo, disabled, textLink = false }: { todo: Todo; disabled?: boolean; textLink?: boolean }) {
   const [busy, setBusy] = useState(false);
   const live = useRef(true);
   const ask = personalVerificationAsk(todo);
@@ -50,6 +50,7 @@ export function VerificationFollowUp({ todo, disabled }: { todo: Todo; disabled?
       if (live.current) setBusy(false);
     }
   }
+  if (textLink) return <button type="button" className="touch-hit text-meta text-accent disabled:opacity-50" disabled={disabled || busy} onClick={() => void followUp(origin, ask.summary || ask.verdict)}>{t("assistant-taskpanel.follow_up")}</button>;
   return <Button icon="chat" disabled={disabled || busy} busy={busy} onClick={() => void followUp(origin, ask.summary || ask.verdict)}>
     {t("assistant-taskpanel.follow_up")}
   </Button>;

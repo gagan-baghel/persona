@@ -95,6 +95,10 @@ final class TodosListModel {
             var pending: TodoRowWrite?
             /// What this device did with its ask (`AskCardModel.mark`).
             var mark: TodoAnswerMark?
+            /// Locally matched covering target for a superseded failed start (#21809).
+            var supersededTarget: TodoSupersededTarget?
+            /// Resolved covering to-do title when `view.line` passes `todo_id` without `todo_title` (#21809).
+            var supersededTitle: String?
         }
 
         fileprivate init(id: String, inputs: Inputs, content: TodoRowContent) {
@@ -162,6 +166,18 @@ final class TodosListModel {
     /// Whether the list can draw: the views are known (kept from the last run, or the first read ended). Until then it
     /// draws nothing rather than filing its rows twice (`TodoStore.viewsRead`).
     private(set) var ready = false
+    /// A covering to-do opened from a superseded row's inline link (#21809); taken once by `TodoListView`.
+    private(set) var openCoveringTodoID: String?
+
+    func openCoveringTodo(_ id: String) {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        openCoveringTodoID = trimmed
+    }
+
+    func clearCoveringTodo() {
+        openCoveringTodoID = nil
+    }
 
     /// Scrolled or out of sight: the page says which, the hold says when a new filing lands. Made at first use: the
     /// page makes this model in a `@State` initial value, which must stay cheap (P3).
@@ -448,19 +464,16 @@ final class TodosListModel {
 
     /// What a tap on a row's tick does now.
     enum Tick: Equatable {
-        /// An open to-do closes, after its Undo window.
+        /// An open to-do closes, after its Undo window: one Persona or an Agent works on too, without asking first
+        /// (#25811, as the web); the hub then says what its Agent still runs, with View and Undo (`StillRunningNotice`).
         case close
-        /// Persona or an Agent works on it, or an Agent waits for the owner on it: "Mark it done and stop?" first.
-        case askFirst
         /// Ticked a moment ago: taken back (its write, `TodoOutbox` id).
         case takeBack(UUID)
         /// A closed to-do opens again.
         case reopen
     }
 
-    /// The row whose tick asks first ("Mark it done and stop?"), the row Delete… asks about, and Date…'s row: each
-    /// presented from its row (`TodoListCell`).
-    var stopping: String?
+    /// The row Delete… asks about, and Date…'s row: each presented from its row (`TodoListCell`).
     var deleting: String?
     var dating: String?
     /// The latest tick, Someday or delete made here that still waits out its window (VoiceOver's and Switch Control's
@@ -472,31 +485,22 @@ final class TodosListModel {
         // The outbox as it is now, not as last drawn: a second tap before the row redraws takes the first back.
         if let entry = deps.outbox.writes[row.todoID], entry.write == .done(true) { return .takeBack(entry.id) }
         if row.content.closed { return .reopen }
-        return row.content.working || row.content.agentWaits ? .askFirst : .close
+        return .close
     }
 
-    /// The tick, the full swipe and Mark Done: closes, asks first, takes a tick of a moment ago back, or reopens.
+    /// The tick, the full swipe and Mark Done: closes, takes a tick of a moment ago back, or reopens.
     func tapTick(_ key: String) {
         switch tick(of: key) {
         case .close?: close(key)
-        case .askFirst?: stopping = key
         case .takeBack(let id)?: undo(id, of: .done(true))
         case .reopen?: reopen(key)
         case nil: break
         }
     }
 
-    /// What "Mark it done and stop?" says for row `key`: an Agent waiting for the owner's answer, else Persona working.
-    func stopTitle(_ key: String) -> String {
-        if let c = cells[key]?.content, c.agentWaits, !c.working {
-            return String(localized: "An Agent is waiting for your answer on this. Mark it done and stop it? [To-dos Actions]")
-        }
-        return String(localized: "Persona is still working on this. Mark it done and stop? [To-dos Actions]")
-    }
-
     /// The tick, the full swipe and Mark Done: the row is drawn ticked and struck through at once and closes on the hub
-    /// once its Undo window ends ("Done · Undo"); it leaves for where the hub files it when the list rests. On a to-do
-    /// someone works on, after "Mark it done and stop?" (closing it stops its Agents' follow-ups).
+    /// once its Undo window ends ("Done · Undo"); it leaves for where the hub files it when the list rests. A to-do someone
+    /// works on closes the same way (closing it stops its Agents' follow-ups); what its Agent still runs the hub says.
     func close(_ key: String) {
         guard let row = cells[key], !row.content.saving else { return }
         Haptics.tap()
@@ -956,17 +960,28 @@ final class TodosListModel {
         let placed = searchedWords.isEmpty
         let inProject = place.project != nil && placed
         let underDay = place == .upcoming && placed
+        let allItems = Array(snapshot.items.values)
+        let supersededTargets: [String: TodoSupersededTarget] = allItems.contains(where: \.failedToStart)
+            ? TodoTriageLogic.supersededFailedStartTargets(allItems, now: now, views: snapshot.views)
+            : [:]
         for filed in snapshot.filed {
             guard let item = snapshot.items[filed.id] else { continue }
             let key = TodosListLayout.key(filed)
             // What the search found in it waits with the rest while the list is held; it is the cell's own, apart from the
             // inputs, so a key that changes only it works no words out again (P4).
             let hit = placed ? nil : hits[filed.id]
-            let inputs = Row.Inputs(item: item, view: snapshot.views[filed.id], filed: filed, grouped: grouped, inProject: inProject,
+            let view = snapshot.views[filed.id]
+            let target = supersededTargets[filed.id]
+            let lineTargetID = view?.line?.key == TodoLineKey.superseded.rawValue
+                ? view?.line?.args?["todo_id"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                : nil
+            let resolvedSupersededTitle = (lineTargetID.flatMap { $0.isEmpty ? nil : snapshot.items[$0]?.title }) ?? target?.title
+            let inputs = Row.Inputs(item: item, view: view, filed: filed, grouped: grouped, inProject: inProject,
                                     underDay: underDay, projects: projects,
                                     pending: snapshot.writes[filed.id].map {
                                         TodoRowWrite(write: $0.write, waits: $0.waits && !$0.answered, unsure: $0.unsure)
-                                    }, mark: snapshot.marks[filed.id])
+                                    }, mark: snapshot.marks[filed.id],
+                                    supersededTarget: target, supersededTitle: resolvedSupersededTitle)
             if let cell = cells[key], !force, cell.inputs == inputs {
                 if !held {
                     if let waiting = cell.waiting {
@@ -980,7 +995,9 @@ final class TodosListModel {
             let content = TodoRowContentLogic.content(filed, item: item, view: inputs.view, byProject: grouped,
                                                       inProject: inProject, underItsDay: underDay, now: now, calendar: calendar,
                                                       projectName: { TodoProjectLogic.name($0, in: projects) },
-                                                      pending: inputs.pending, answered: inputs.mark)
+                                                      pending: inputs.pending, answered: inputs.mark,
+                                                      titleOf: { self.snapshot.items[$0]?.title },
+                                                      supersededTarget: inputs.supersededTarget)
             if let cell = cells[key] {
                 cell.inputs = inputs
                 // Its ask answered or gone: the card folds with it, so a later ask does not open unasked.

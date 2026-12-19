@@ -86,10 +86,18 @@ func (c *Controller) ReadAuthority(ctx context.Context, p Plan) (Authority, erro
 	var main, machine, rowVersion, rowShape, mainShape, machineShape pgtype.Text
 	var changed pgtype.Timestamptz
 	var observed time.Time
-	err = connection.QueryRow(ctx, `SELECT s.value->>'main', s.value->>'machine_id', s.xmin::text, s.updated_at, clock_timestamp(),
+	// Resolve settings as the Manager would. A shadow table on the search path
+	// must not supply authority for a ledger in another schema.
+	err = connection.QueryRow(ctx, `SELECT s.value->>'main', s.value->>'machine_id',
+		pg_catalog.json_build_array(pg_catalog.current_database(), n.nspname, s.xmin)::text,
+		s.updated_at, pg_catalog.clock_timestamp(),
 		jsonb_typeof(s.value), jsonb_typeof(s.value->'main'), jsonb_typeof(s.value->'machine_id')
-		FROM (VALUES (1)) AS present(placeholder)
-		LEFT JOIN public.settings AS s ON s.key = 'assistant'`).Scan(&main, &machine, &rowVersion, &changed, &observed, &rowShape, &mainShape, &machineShape)
+		FROM settings AS s
+		JOIN pg_catalog.pg_class c ON c.oid = s.tableoid
+		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_catalog.pg_class ledger ON ledger.oid = pg_catalog.to_regclass('schema_migrations')
+			AND ledger.relnamespace = c.relnamespace
+		WHERE s.key = 'assistant'`).Scan(&main, &machine, &rowVersion, &changed, &observed, &rowShape, &mainShape, &machineShape)
 	closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	closeErr := connection.Close(closeCtx)
 	closeCancel()

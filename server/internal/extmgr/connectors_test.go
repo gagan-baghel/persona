@@ -14,13 +14,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/botport"
+	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connector/proc"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
-	"github.com/nwverse/persona/server/internal/extmgr/githubport"
 	"github.com/nwverse/persona/server/internal/githubwire"
-	"github.com/nwverse/persona/server/internal/imessagewire"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -202,12 +201,18 @@ func TestConnectorsEndpoint(t *testing.T) {
 
 // What GET /api/v1/connectors?all=1 says each built-in connector can do (the app goes by these names).
 func TestConnectorsListTheSameCapabilities(t *testing.T) {
-	h := newTestManager(t)
+	h := newTestManagerWithModules(t, moduleswitch.Set{})
 	h.mail = testMail(t)
 	h.connectors = connector.NewRegistry(nil)
 	h.registerConnectors()
-	if err := h.addConnector(newTestIMessage(t, imessagewire.Config{Machine: "mac"}, "Mac", nil)); err != nil {
+	if err := h.addConnector(newTestIMessage(t)); err != nil {
 		t.Fatal(err)
+	}
+	_, hasGitHub := builtinext.LookupProgram("github")
+	if hasGitHub {
+		if err := h.addConnector(signedInGitHub(t)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	connectFakeManager(t, h) // GitHub's options come with the inbox's muted repositories, the manager's
 	var got []string
@@ -216,14 +221,13 @@ func TestConnectorsListTheSameCapabilities(t *testing.T) {
 	}
 	want := []string{
 		"mail tools,actions,archive hosts=[] options=false",
-		"github status,tools,actions,events,hosts,inbox,archive,login,options,threads hosts=[github.com] options=true",
 		"larksync status,archive,items hosts=[] options=false",                      // the Lark user sync's outbox (internal/modules/lark/larksync)
 		"imessage status,tools,catalog,events,inbox,archive hosts=[] options=false", // catalog: inbox_things (#6317)
 	}
-	if githubport.Factory(moduleswitch.Set{}) == nil { // a build without the GitHub module has no built-in GitHub connector
-		want = slices.DeleteFunc(want, func(s string) bool { return strings.HasPrefix(s, "github ") })
+	if hasGitHub {
+		want = append(want, "github status,tools,catalog,actions,events,hosts,inbox,archive,login,options,threads hosts=[github.com] options=true")
 	}
-	if !botport.Available(moduleswitch.Set{}) { // nor one without the lark module the Lark user sync's
+	if !botport.Available(moduleswitch.Set{}) {
 		want = slices.DeleteFunc(want, func(s string) bool { return strings.HasPrefix(s, "larksync ") })
 	}
 	if !slices.Equal(got, want) {

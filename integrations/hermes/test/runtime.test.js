@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { HermesAcp } from '../lib/acp.js'
+import { profileHome } from '../lib/identity.js'
 import { addItem, reconcileReplay, transcript } from '../lib/items.js'
 import { createHermesRuntime } from '../lib/runtime.js'
 
@@ -347,6 +348,11 @@ test('worker exit drains its final response and stop settles without a close eve
   })
   await worker.initialize()
   worker.child.removeAllListeners('close')
+  // Without its close event the drain settles on HermesAcp's bounded drain timer, which is unref'd: a runtime's
+  // connection to the node keeps its process alive meanwhile. Stand in for it, or Node 22's test runner sees an
+  // empty event loop and cancels this test and every one after it.
+  const keepAlive = setInterval(() => {}, 1_000)
+  t.after(() => clearInterval(keepAlive))
   worker.child.stdout.pause()
   const exit = once(worker.child, 'exit')
   const reply = worker.call('session/list', {})
@@ -416,3 +422,452 @@ test('tool_call_update preserves intermediate state, handles nullish/direct cont
   assert.equal(items[6].text, 'stderr summary')
   assert.equal(items[6].is_error, true)
 })
+
+test('session.start returns live rows, enforces cwd matching in-memory, and rejects occupied discovered IDs', async (t) => {
+  const { cwd, storage, call } = await setup(t)
+  const otherCwd = join(storage, 'other-workspace')
+  await mkdir(otherCwd)
+
+  const { session } = await call('session.start', { cwd, session_id: 'live-start' })
+  assert.equal(session.status, 'idle')
+  await call('session.send', { session_id: 'live-start', text: 'hello' })
+  await until('reply settled', async () => (await call('session.items', { session_id: 'live-start' })).items.at(-1)?.text === 'echo: hello')
+
+  const repeated = await call('session.start', { cwd, session_id: 'live-start' })
+  assert.equal(repeated.session.status, 'done')
+  assert.equal(repeated.session.last_text, 'echo: hello')
+
+  await assert.rejects(call('session.start', { cwd: otherCwd, session_id: 'live-start' }), { code: 'invalid_params' })
+
+  const byMsg = await call('session.start', { cwd, prompt: 'msg start', client_msg_id: 'msg-id-1' })
+  await until('msg start settled', async () => (await call('session.items', { session_id: byMsg.session.session_id })).items.at(-1)?.text === 'echo: msg start')
+  const byMsgRepeat = await call('session.start', { cwd, prompt: 'msg start', client_msg_id: 'msg-id-1' })
+  assert.equal(byMsgRepeat.session.session_id, byMsg.session.session_id)
+  assert.equal(byMsgRepeat.session.status, 'done')
+  await assert.rejects(call('session.start', { cwd: otherCwd, prompt: 'msg start', client_msg_id: 'msg-id-1' }), { code: 'invalid_params' })
+
+  const seeded = await seedSession(storage, cwd)
+  await call('sessions.history', { since: new Date(0).toISOString() })
+  await assert.rejects(call('session.start', { cwd, session_id: seeded.session_id }), { code: 'invalid_params' })
+})
+
+test('scan replaces an unwritable or failed catalog worker and chains mid-scan arrivals', async (t) => {
+  const workers = []
+  const origInit = HermesAcp.prototype.initialize
+  t.mock.method(HermesAcp.prototype, 'initialize', async function () {
+    workers.push(this)
+    return origInit.call(this)
+  })
+  const { cwd, storage, call } = await setup(t)
+  assert.equal(workers.length, 1)
+  workers[0].child.stdin.end()
+  assert.equal(workers[0].writable, false)
+
+  await writeFile(join(storage, 'native-seeded.json'), JSON.stringify({
+    info: { sessionId: 'native-seeded', cwd, updatedAt: '2025-01-01T00:00:00.000Z' }, updates: [],
+  }))
+  const { rows } = await call('sessions.history', { since: new Date(0).toISOString() })
+  assert.ok(rows.some((r) => r.session_id === 'hermes-native-seeded'))
+  assert.ok(workers.length >= 2)
+})
+
+test('numeric Unix timestamps, millisecond strings, and Windows tilde HERMES_HOME resolve accurately', async (t) => {
+  assert.equal(profileHome({ HOME: '/Users/example', HERMES_HOME: '~\\custom-hermes' }), join('/Users/example', 'custom-hermes'))
+  const { cwd, storage, call } = await setup(t)
+  await writeFile(join(storage, 'num-sec.json'), JSON.stringify({
+    info: { sessionId: 'num-sec', cwd, updatedAt: 1700000000.5 }, updates: [],
+  }))
+  await writeFile(join(storage, 'str-ms.json'), JSON.stringify({
+    info: { sessionId: 'str-ms', cwd, updatedAt: '1700000005000' }, updates: [],
+  }))
+  const { rows } = await call('sessions.history', { since: new Date(0).toISOString() })
+  const byId = Object.fromEntries(rows.map((r) => [r.session_id, r.updated_at]))
+  assert.equal(byId['hermes-num-sec'], '2023-11-14T22:13:20.500Z')
+  assert.equal(byId['hermes-str-ms'], '2023-11-14T22:13:25.000Z')
+})
+
+test('replayed history items keep persisted event and session timestamps instead of the load moment', async (t) => {
+  const { cwd, storage, call } = await setup(t)
+  const catalogUpdatedAt = '2025-06-01T00:00:00.000Z'
+  const updates = [
+    {
+      sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'synthetic user prompt' },
+      timestamp: '2025-03-01T08:00:00.000Z',
+    },
+    {
+      sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'synthetic assistant reply' },
+      timestamp: '2025-03-02T00:00:00.000Z',
+    },
+    {
+      sessionUpdate: 'tool_call', toolCallId: 'ts-tool-1', kind: 'execute', title: 'Echo',
+      rawInput: { command: 'echo synthetic' },
+    },
+    {
+      sessionUpdate: 'tool_call_update', toolCallId: 'ts-tool-1', status: 'completed',
+      rawOutput: 'synthetic tool output',
+    },
+  ]
+  await writeFile(join(storage, 'ancient-history.json'), JSON.stringify({
+    info: { sessionId: 'ancient-history', cwd, updatedAt: catalogUpdatedAt }, updates,
+  }))
+  const session = { session_id: 'hermes-ancient-history' }
+  const { items } = await call('session.items', session)
+  assert.equal(items.length, 4)
+  const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+  for (const item of items) {
+    assert.match(item.ts, iso, `item ${item.id} must carry an ISO timestamp`)
+    assert.ok(
+      Date.now() - Date.parse(item.ts) > 24 * 60 * 60 * 1000,
+      `item ${item.id} must keep a persisted ancient timestamp, got ${item.ts}`,
+    )
+  }
+  const byText = Object.fromEntries(items.filter((i) => typeof i.text === 'string').map((i) => [i.text, i]))
+  assert.equal(byText['synthetic user prompt'].ts, '2025-03-01T08:00:00.000Z')
+  assert.equal(byText['synthetic assistant reply'].ts, '2025-03-02T00:00:00.000Z')
+  const toolUse = items.find((i) => i.kind === 'tool_use' && i.tool_use_id === 'ts-tool-1')
+  const toolResult = items.find((i) => i.kind === 'tool_result' && i.tool_use_id === 'ts-tool-1')
+  assert.ok(toolUse && toolResult, 'the replayed tool pair must be present')
+  assert.equal(toolUse.ts, catalogUpdatedAt, 'tool events without their own time use the catalog fallback')
+  assert.equal(toolResult.ts, catalogUpdatedAt)
+
+  const { rows } = await call('sessions.history', { since: new Date(0).toISOString() })
+  const row = rows.find((r) => r.session_id === session.session_id)
+  assert.ok(row, 'the seeded ancient session must be listed by history')
+  assert.equal(row.updated_at, catalogUpdatedAt)
+})
+
+test('scan during startup does not arm an idle timer and worker exit clears its pending idle timer', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'hermes-idle-'))
+  const storage = join(root, 'profile')
+  const cwd = join(root, 'workspace')
+  await Promise.all([mkdir(storage), mkdir(cwd)])
+  const node = await startFakeNode(t, { strict: true })
+  const IDLE_MS = 123_456
+  const timers = []
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms === IDLE_MS) {
+      const entry = { fn, cleared: false, unref() {} }
+      timers.push(entry)
+      return entry
+    }
+    return origSetTimeout(fn, ms, ...args)
+  })
+  t.mock.method(globalThis, 'clearTimeout', (handle) => {
+    if (handle && typeof handle === 'object' && 'cleared' in handle) {
+      handle.cleared = true
+      return
+    }
+    return origClearTimeout(handle)
+  })
+
+  const origCall = HermesAcp.prototype.call
+  let holdNextList = false
+  let releaseList
+  let listHeld
+  const loadedWorkers = []
+  t.mock.method(HermesAcp.prototype, 'call', async function (method, params, timeout) {
+    if (method === 'session/list' && holdNextList) {
+      holdNextList = false
+      return new Promise((resolve) => {
+        releaseList = resolve
+        listHeld?.()
+      })
+    }
+    const result = await origCall.call(this, method, params, timeout)
+    if (method === 'session/new' && releaseList) {
+      const finishList = releaseList
+      releaseList = undefined
+      queueMicrotask(() => finishList({
+        sessions: [{ sessionId: result.sessionId, cwd, updatedAt: new Date().toISOString() }],
+      }))
+    }
+    if (method === 'session/load') loadedWorkers.push(this)
+    return result
+  })
+
+  const runtime = createHermesRuntime({
+    bin: fixture, socketPath: node.path,
+    env: { ...process.env, HERMES_HOME: storage, HERMES_TEST_STATE: storage },
+    retryMs: 20, scanMs: 60_000, idleMs: IDLE_MS,
+  })
+  t.after(async () => {
+    await runtime.stop()
+    await rm(root, { recursive: true, force: true })
+  })
+  await runtime.start()
+  await until('runtime hello', () => node.hellos > 0 && node.peer)
+
+  // Part 1: A scan completing while createSession is awaiting saved.save() must not arm an idle timer on the starting session.
+  holdNextList = true
+  const listWait = new Promise((resolve) => { listHeld = resolve })
+  const historyCall = node.peer.call('sessions.history', { since: new Date(0).toISOString() })
+  await listWait
+  const started = await node.peer.call('session.start', { cwd })
+  await historyCall
+  assert.ok(started.session.session_id)
+  assert.equal(timers.length, 0, 'scan must not arm an idle timer while a session is still starting')
+
+  // Part 2: When a loaded idle worker exits, its pending idle timer must be cleared rather than left dangling.
+  const seeded = await seedSession(storage, cwd)
+  await node.peer.call('session.items', seeded)
+  assert.equal(timers.length, 1, 'loaded idle session should arm an idle timer')
+  assert.equal(timers[0].cleared, false)
+  const worker = loadedWorkers.at(-1)
+  worker.child.kill('SIGKILL')
+  await worker.drained
+  assert.equal(timers[0].cleared, true, 'exited worker must clear its pending idle timer')
+})
+
+test('HermesAcp handles repeated stdin errors and stdout/stderr stream errors without crashing', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'hermes-stream-err-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const worker = new HermesAcp({ bin: fixture, cwd: root, env: { ...process.env, HERMES_TEST_STATE: root } })
+  t.after(() => worker.stop())
+  await worker.initialize()
+
+  assert.doesNotThrow(() => {
+    worker.child.stdin.emit('error', Object.assign(new Error('first EPIPE'), { code: 'EPIPE' }))
+    worker.child.stdin.emit('error', Object.assign(new Error('second EPIPE'), { code: 'EPIPE' }))
+    worker.child.stdout.emit('error', Object.assign(new Error('stdout EIO'), { code: 'EIO' }))
+    worker.child.stderr.emit('error', Object.assign(new Error('stderr EIO'), { code: 'EIO' }))
+  })
+  assert.equal(worker.writable, false)
+  await worker.stop()
+})
+
+test('failed initial prompt during session.start does not poison client_msg_id in startClients', async (t) => {
+  const origCall = HermesAcp.prototype.call
+  let failFirstNew = true
+  let failedNativeId
+  let storageDir
+  t.mock.method(HermesAcp.prototype, 'call', async function (method, params, timeout) {
+    const result = await origCall.call(this, method, params, timeout)
+    if (method === 'session/new' && failFirstNew) {
+      failFirstNew = false
+      failedNativeId = result.sessionId
+      // Persist a native session whose first session/load fails, and end stdin so begin() must reload and fails.
+      await writeFile(join(storageDir, `${result.sessionId}.json`), JSON.stringify({
+        info: { sessionId: result.sessionId, cwd: params.cwd, updatedAt: new Date().toISOString() },
+        updates: [],
+        failLoad: true,
+      }))
+      this.child.stdin.end()
+    }
+    return result
+  })
+
+  const { cwd, storage, call } = await setup(t)
+  storageDir = storage
+
+  await assert.rejects(
+    call('session.start', { cwd, prompt: 'initial prompt', client_msg_id: 'start-retry-msg' }),
+    /Hermes ACP session\/load failed/,
+  )
+
+  // Rediscover the unprompted native session via scan.
+  await call('sessions.history', { since: new Date(0).toISOString() })
+
+  // Retrying session.start with the same client_msg_id must start cleanly and deliver the initial prompt.
+  const retried = await call('session.start', { cwd, prompt: 'initial prompt', client_msg_id: 'start-retry-msg' })
+  assert.notEqual(retried.session.session_id, `hermes-${failedNativeId}`, 'retry must not return the failed unprompted session')
+  await until(
+    'retried initial prompt delivered',
+    async () => (await call('session.items', { session_id: retried.session.session_id })).items.at(-1)?.text === 'echo: initial prompt',
+  )
+})
+
+test('failed overlapping scan clears rescanning instead of permanently poisoning later overlapping scans', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'hermes-rescan-'))
+  const storage = join(root, 'profile')
+  const cwd = join(root, 'workspace')
+  await Promise.all([mkdir(storage), mkdir(cwd)])
+  const node = await startFakeNode(t, { strict: true })
+
+  const origCall = HermesAcp.prototype.call
+  const scriptedLists = []
+  t.mock.method(HermesAcp.prototype, 'call', async function (method, params, timeout) {
+    if (method === 'session/list' && scriptedLists.length > 0) {
+      return scriptedLists.shift()(this, params, timeout)
+    }
+    return origCall.call(this, method, params, timeout)
+  })
+
+  const runtime = createHermesRuntime({
+    bin: fixture, socketPath: node.path,
+    env: { ...process.env, HERMES_HOME: storage, HERMES_TEST_STATE: storage },
+    retryMs: 20, scanMs: 60_000, idleMs: 60_000,
+  })
+  t.after(async () => {
+    await runtime.stop()
+    await rm(root, { recursive: true, force: true })
+  })
+  await runtime.start()
+  await until('runtime hello', () => node.hellos > 0 && node.peer)
+  await seedSession(storage, cwd)
+
+  // Deterministic barrier: session.unwatch runs synchronously on the same ordered socket after an earlier sessions.history entered scan().
+  const history = () => node.peer.call('sessions.history', { since: new Date(0).toISOString() })
+  const syncOrdered = () => node.peer.call('session.unwatch', { session_id: 'sync-barrier' })
+
+  // Case 1: Both an in-flight scan and its immediate follow-up fail, then Hermes recovers.
+  let holdFirstReached
+  const firstHeld = new Promise((resolve) => { holdFirstReached = resolve })
+  let rejectFirst
+  scriptedLists.push(
+    () => new Promise((_, reject) => {
+      rejectFirst = reject
+      holdFirstReached()
+    }),
+    () => Promise.reject(new Error('outage-2')),
+  )
+
+  const fail1 = history()
+  await firstHeld
+  const fail2 = history()
+  await syncOrdered()
+  rejectFirst(new Error('outage-1'))
+  await assert.rejects(fail1, /outage-1/)
+  await assert.rejects(fail2, /outage-2/)
+
+  // After recovery, a fresh overlapping pair of scans must both succeed (no stale outage-1 cached in rescanning).
+  let holdRecoverReached
+  const recoverHeld = new Promise((resolve) => { holdRecoverReached = resolve })
+  let releaseRecover
+  scriptedLists.push((acp, params, timeout) => new Promise((resolve, reject) => {
+    releaseRecover = () => origCall.call(acp, 'session/list', params, timeout).then(resolve, reject)
+    holdRecoverReached()
+  }))
+
+  const ok1 = history()
+  await recoverHeld
+  const ok2 = history()
+  await syncOrdered()
+  releaseRecover()
+  const [res1, res2] = await Promise.all([ok1, ok2])
+  assert.ok(res1.rows.some((r) => r.session_id === 'hermes-native-seeded'))
+  assert.ok(res2.rows.some((r) => r.session_id === 'hermes-native-seeded'))
+})
+
+test('undated catalog sessions do not fabricate now() and adopt real timestamps on later scans', async (t) => {
+  const { node, cwd, storage, call } = await setup(t)
+  const missingFile = join(storage, 'undated-missing.json')
+  const invalidFile = join(storage, 'undated-invalid.json')
+  const datedFile = join(storage, 'dated-old.json')
+  const ancientTs = '2025-01-01T00:00:00.000Z'
+  const recoveredTs = '2025-02-01T12:00:00.000Z'
+
+  await Promise.all([
+    writeFile(missingFile, JSON.stringify({
+      info: { sessionId: 'undated-missing', cwd },
+      updates: [sessionText('user_message_chunk', 'historical prompt')],
+    })),
+    writeFile(invalidFile, JSON.stringify({
+      info: { sessionId: 'undated-invalid', cwd, updatedAt: 'not-a-timestamp' },
+      updates: [],
+    })),
+    writeFile(datedFile, JSON.stringify({
+      info: { sessionId: 'dated-old', cwd, updatedAt: ancientTs },
+      updates: [],
+    })),
+  ])
+
+  const recentHistory = await call('sessions.history', {
+    since: new Date(Date.now() - 60_000).toISOString(),
+    until: new Date(Date.now() + 60_000).toISOString(),
+  })
+  assert.deepEqual(
+    recentHistory.rows.map((r) => r.session_id),
+    [],
+    'undated sessions must not appear in a recent history window',
+  )
+
+  const allHistory = await call('sessions.history', { since: new Date(0).toISOString() })
+  assert.deepEqual(
+    allHistory.rows.map((r) => r.session_id),
+    ['hermes-dated-old'],
+    'undated sessions must be excluded from history until a real timestamp is reported',
+  )
+
+  const recentListed = node.last('runtime.sessions')?.sessions ?? []
+  assert.equal(recentListed.some((r) => r.session_id === 'hermes-undated-missing'), false)
+  assert.equal(recentListed.some((r) => r.session_id === 'hermes-undated-invalid'), false)
+
+  // A subsequent scan reporting the real persisted timestamp must populate s.updated and replay fallbackTs.
+  await writeFile(missingFile, JSON.stringify({
+    info: { sessionId: 'undated-missing', cwd, updatedAt: recoveredTs },
+    updates: [sessionText('user_message_chunk', 'historical prompt')],
+  }))
+
+  const afterRecovery = await call('sessions.history', { since: new Date(0).toISOString() })
+  const recoveredRow = afterRecovery.rows.find((r) => r.session_id === 'hermes-undated-missing')
+  assert.ok(recoveredRow, 'session must appear in history once a real updatedAt is scanned')
+  assert.equal(recoveredRow.updated_at, recoveredTs)
+
+  const { items } = await call('session.items', { session_id: 'hermes-undated-missing' })
+  assert.equal(items.length, 1)
+  assert.equal(items[0].ts, recoveredTs)
+
+  // Locally created sessions must still receive a current updated_at timestamp.
+  const beforeStart = Date.now()
+  const { session: created } = await call('session.start', { cwd })
+  assert.ok(Number.isFinite(Date.parse(created.updated_at)))
+  assert.ok(Date.parse(created.updated_at) >= beforeStart - 1000)
+})
+
+test('HermesAcp handles synchronous stdin.write throws in answer(), notify(), and call() without unhandled rejections', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'hermes-sync-write-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+
+  const makeWorker = async () => {
+    const worker = new HermesAcp({ bin: fixture, cwd: root, env: { ...process.env, HERMES_TEST_STATE: root } })
+    t.after(() => worker.stop())
+    await worker.initialize()
+    return worker
+  }
+
+  // 1. answer() must not reject or leak an unhandledRejection when stdin.write() throws synchronously.
+  const w1 = await makeWorker()
+  w1.child.stdin.write = () => { throw new Error('broken pipe in answer') }
+  await assert.doesNotReject(w1.answer({ id: 'rev-1', method: 'session/request_permission', params: {} }, () => ({ outcome: 'cancelled' })))
+  assert.equal(w1.writable, false, 'synchronous stdin.write throw must mark worker unwritable')
+
+  // 2. notify() must return false without throwing when stdin.write() throws synchronously.
+  const w2 = await makeWorker()
+  w2.child.stdin.write = () => { throw new Error('broken pipe in notify') }
+  assert.equal(w2.notify('session/cancel', { sessionId: 's1' }), false)
+  assert.equal(w2.writable, false)
+
+  // 3. call() must reject cleanly, clear pending, and mark worker unwritable on synchronous stdin.write throw.
+  const w3 = await makeWorker()
+  w3.child.stdin.write = () => { throw new Error('broken pipe in call') }
+  await assert.rejects(w3.call('session/list', {}), /Hermes ACP disconnected/)
+  assert.equal(w3.pending.size, 0)
+  assert.equal(w3.writable, false)
+  assert.deepEqual(unhandled, [])
+})
+
+test('HermesAcp stop() still terminates worker when stdin.end() throws synchronously', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'hermes-sync-end-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const worker = new HermesAcp({ bin: fixture, cwd: root, env: { ...process.env, HERMES_TEST_STATE: root } })
+  const pid = worker.child.pid
+  assert.ok(pid)
+  t.after(() => {
+    try { process.kill(-pid, 'SIGKILL') } catch {}
+    try { process.kill(pid, 'SIGKILL') } catch {}
+  })
+  await worker.initialize()
+  worker.child.stdin.end = () => { throw new Error('broken pipe on end') }
+
+  await assert.doesNotReject(worker.stop())
+  assert.equal(worker.closed, true)
+  assert.ok(worker.child.exitCode !== null || worker.child.signalCode !== null, 'worker process must be terminated even when stdin.end() throws')
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+})
+

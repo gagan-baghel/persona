@@ -33,9 +33,16 @@ final class QuestionCardFoldTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    /// Each hub's scripts/mock/mock_hub.py flags (the class comment): the reason a missing hub skips with, and what a run
+    /// that starts the mocks itself (the nightly UI run) reads.
+    private static let hubFlags = ["PERSONA_CARD_HUB": "MOCK_AGENTS=1 MOCK_ASK_LONG=source MOCK_CARD_SOURCE=1",
+                                   "PERSONA_CARD2_HUB": "MOCK_AGENTS=1 MOCK_ASK_LONG=source2 MOCK_CARD_SOURCE=1",
+                                   "PERSONA_TASK_HUB": "MOCK_AGENTS=1 MOCK_TASKS=1 MOCK_CARD_SOURCE=1",
+                                   "PERSONA_BOTH_HUB": "MOCK_AGENTS=1 MOCK_TASKS=1 MOCK_ASK_LONG=source MOCK_CARD_SOURCE=1",
+                                   "PERSONA_BOTH_LONG_HUB": "MOCK_AGENTS=1 MOCK_TASKS=1 MOCK_ASK_LONG=source MOCK_CARD_SOURCE=1 MOCK_TASK_ASK_LONG=1"]
+
     private func hub(_ name: String) throws -> String {
-        guard let hub = ProcessInfo.processInfo.environment[name] else { throw XCTSkip("needs \(name) (see the class comment)") }
-        return hub
+        try UITestHub.url(name, flags: Self.hubFlags[name] ?? "")
     }
 
     /// `keepHeight`: the card height the user chose last stays (`CardHeight`); otherwise each launch starts from the default.
@@ -128,33 +135,50 @@ final class QuestionCardFoldTests: XCTestCase {
     }
 
     /// The texts drawn in the conversation between `top` and `bottom` in the card's column, with where they are.
-    @MainActor private func strip(_ top: CGFloat, _ bottom: CGFloat, _ card: XCUIElement) -> [String] {
-        let column = card.frame.minX - 1...card.frame.maxX + 1
+    @MainActor private func strip(_ top: CGFloat, _ bottom: CGFloat, _ cardFrame: CGRect) -> [String] {
+        let column = cardFrame.minX - 1...cardFrame.maxX + 1
         return app.staticTexts.allElementsBoundByIndex.compactMap { t -> String? in
             let f = t.frame
-            guard !f.isEmpty, column.contains(f.midX), f.maxY > top, f.minY < bottom, !card.frame.contains(CGPoint(x: f.midX, y: f.midY)) else { return nil }
+            guard !f.isEmpty, column.contains(f.midX), f.maxY > top, f.minY < bottom, !cardFrame.contains(CGPoint(x: f.midX, y: f.midY)) else { return nil }
             return "\(t.label.prefix(12))@\(Int(f.minY))"
         }
     }
 
-    /// A drag over the conversation, between the top bar and the card, moves its messages: the list scrolls.
+    /// A drag over the conversation, between the top bar and the card, moves its messages: the list scrolls. Taken more
+    /// than `QuestionDockLogic.scrollCollapseThreshold` (60 pt) up from the newest end, the card collapses into To Decide,
+    /// by design (#22140, #22259): that is checked too, and the card is opened again from To Decide, so what follows
+    /// goes on with it open.
     @MainActor private func assertConversationScrolls(above card: XCUIElement, _ step: String,
                                                        file: StaticString = #filePath, line: UInt = #line) {
-        let bar = barBottom(left: card.frame.minX)
-        let x = card.frame.midX
-        let top = bar + 6, bottom = card.frame.minY - 6
+        let cardFrame = card.frame // the card may collapse during the drag: where it was decides the strip
+        let bar = barBottom(left: cardFrame.minX)
+        let x = cardFrame.midX
+        let top = bar + 6, bottom = cardFrame.minY - 6
         guard bottom - top > 20 else { return XCTFail("\(step): no conversation over the card (\(top)…\(bottom))", file: file, line: line) }
-        let before = strip(top, bottom, card)
+        let before = strip(top, bottom, cardFrame)
         let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: top))
         let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: bottom))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
         settle(0.8)
-        var after = strip(top, bottom, card)
+        var after = strip(top, bottom, cardFrame)
+        // Up from the newest end, unless the list was already at its start.
+        var up = after != before
         // Already at its start (a tall iPad, the card short: an earlier drag got there), the list moves the other way.
         if after == before {
             end.press(forDuration: 0.05, thenDragTo: start, withVelocity: .slow, thenHoldForDuration: 0.3)
             settle(0.8)
-            after = strip(top, bottom, card)
+            after = strip(top, bottom, cardFrame)
+            up = false
+        }
+        // Taken up by the whole drag, more than 60 pt: the card is in To Decide now, and opens again from there.
+        if up, bottom - top > 60 {
+            XCTAssertTrue(card.waitForNonExistence(timeout: 3),
+                          "\(step): scrolled \(Int(bottom - top)) pt up from the newest end, the card did not collapse into To Decide (#22140)",
+                          file: file, line: line)
+            XCTAssertTrue(entry.exists, "\(step): collapsed by the scroll, no To Decide entry", file: file, line: line)
+            entry.tap()
+            settle()
+            XCTAssertTrue(card.waitForExistence(timeout: 5), "\(step): To Decide did not open the card again", file: file, line: line)
         }
         let moved = { XCTAssertNotEqual(before, after, "\(step): a drag over the conversation (\(Int(top))…\(Int(bottom))) did not move it",
                                         file: file, line: line) }
@@ -206,7 +230,7 @@ final class QuestionCardFoldTests: XCTestCase {
             settle(2)
             shot("main-open-\(look)")
             assertInPage(cards, "main, open (\(look))")
-            assertSkipInTitleRow(cards, "main, open (\(look))")
+            assertSkipMenuInTitleRow(cards, "main, open (\(look))")
             assertConversationScrolls(above: cards, "main, open (\(look))")
 
             foldControl(cards).tap()
@@ -364,15 +388,15 @@ final class QuestionCardFoldTests: XCTestCase {
         return last.exists && task.frame.contains(last.frame)
     }
 
-    /// Skip is a word in the card's title row, beside its fold (#12306), still a finger's size, and nothing is left under
-    /// the options but the card's margin: Skip had a row of its own there, about 60 pt for one word.
-    @MainActor private func assertSkipInTitleRow(_ card: XCUIElement, _ step: String, file: StaticString = #filePath, line: UInt = #line) {
-        let skip = card.buttons["question-skip"].firstMatch
+    /// Skip is in the ⋯ of the card's title row, beside its fold (#12306, #24224), and nothing is left under the options
+    /// but the card's margin: Skip had a row of its own there, about 60 pt for one word.
+    @MainActor private func assertSkipMenuInTitleRow(_ card: XCUIElement, _ step: String, file: StaticString = #filePath, line: UInt = #line) {
+        let menu = card.buttons["interaction-menu"].firstMatch
         let fold = foldControl(card)
-        XCTAssertTrue(skip.exists && skip.isHittable, "\(step): no Skip", file: file, line: line)
-        XCTAssertEqual(skip.frame.midY, fold.frame.midY, accuracy: 4, "\(step): Skip (\(skip.frame)) is not in the title row (\(fold.frame))",
+        XCTAssertTrue(menu.exists && menu.isHittable, "\(step): no ⋯ with Skip", file: file, line: line)
+        XCTAssertFalse(card.buttons["question-skip"].exists, "\(step): Skip is drawn beside the ⋯ too", file: file, line: line)
+        XCTAssertEqual(menu.frame.midY, fold.frame.midY, accuracy: 4, "\(step): the ⋯ (\(menu.frame)) is not in the title row (\(fold.frame))",
                        file: file, line: line)
-        XCTAssertGreaterThanOrEqual(skip.frame.height, 44, "\(step): Skip is \(skip.frame.height) pt tall to a finger", file: file, line: line)
         let other = card.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "其他回答")).firstMatch
         XCTAssertTrue(other.exists, "\(step): no Other row", file: file, line: line)
         XCTAssertLessThan(card.frame.maxY - other.frame.maxY, 44,

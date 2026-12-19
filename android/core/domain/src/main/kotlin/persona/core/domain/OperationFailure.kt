@@ -12,7 +12,7 @@ enum class FailureReason {
     AgentStopped, InputDraft, DialogOpen, StaleSession, Invalid, IdReused, PromptChanged, Expired,
     RateLimited, NotDelivered, Unknown, Delivered, Failed,
     // The hub's coded refusals of the main conversation (docs/assistant/onboarding.md 4.6, 5.2).
-    NoMachine, MachinePending, ComputerOffline, ClaudeMissing, LauncherMissing, NotLoggedIn, AuthFailed, AssistantRestarting,
+    NoMachine, MachinePending, ComputerOffline, ComputerReconnecting, ClaudeMissing, LauncherMissing, NotLoggedIn, AuthFailed, AssistantRestarting,
     KnowledgeDisabled, KnowledgeUnavailable, KnowledgeReadOnly,
     // The provider does not run on that computer (docs/integrations/launchers.md "Device scope and on-demand delivery").
     ProviderOutOfScope,
@@ -30,6 +30,29 @@ val ProviderScopeCodes = setOf("launcher_out_of_scope", "launcher_own_service")
  * (docs/assistant/onboarding.md 4.6): nothing was started, so the message waits for the user, not for the network.
  */
 val SetupFailureCodes = setOf("no_machine", "machine_pending", "claude_missing", "launcher_missing", "not_logged_in", "auth_failed") + ProviderScopeCodes
+
+/**
+ * Non-5xx refusal codes whose hub `error` message is already localized user-facing copy (e.g. suggestion/handoff
+ * target busy, compacting, or unavailable) and should be surfaced verbatim when no explicit `user_message` is present.
+ */
+val ServerWordedRefusalCodes = setOf(
+    "busy",
+    "conversation_busy",
+    "compacting",
+    "handoff_target_unavailable",
+    "read_only_unsupported",
+    "session_busy",
+    "review_running",
+    "no_change",
+    "not_supported",
+    "no_session",
+    "session_review_send_failed",
+    "task_not_found",
+    "inbox_item_not_found",
+    "inbox_item_changed",
+    "tasks_contracts_unavailable",
+    "answer_recorded",
+)
 data class OperationFailure(val reason: FailureReason, val action: FailureAction, val offline: Boolean = false)
 
 fun mapOperationFailure(
@@ -67,7 +90,9 @@ fun mapOperationFailure(
         // The computer is asleep or its Persona Link is off: the hub itself answered, so never "cannot reach hub".
         "node_unreachable" -> result(FailureReason.ComputerOffline, FailureAction.WakeComputer)
         // The link to the computer just dropped and is reconnecting: nothing was sent, retry shortly.
-        "node_reconnecting" -> result(FailureReason.NotDelivered, FailureAction.Retry)
+        "node_reconnecting" -> result(FailureReason.ComputerReconnecting, FailureAction.Retry)
+        // Outcome uncertain (e.g. transport dropped after dispatch): verify before trying again.
+        "assistant_in_doubt" -> result(FailureReason.Unknown, FailureAction.Verify)
         "claude_missing" -> result(FailureReason.ClaudeMissing, FailureAction.InstallClaude)
         "launcher_missing" -> result(FailureReason.LauncherMissing, FailureAction.ConnectModel)
         "not_logged_in" -> result(FailureReason.NotLoggedIn, FailureAction.ConnectModel)

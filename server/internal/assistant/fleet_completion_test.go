@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -22,8 +24,7 @@ func TestFinishedPushSourceAncestry(t *testing.T) {
 		{"ordinary claude", proto.Session{Agent: "claude"}, 1},
 		{"misleading title", proto.Session{Agent: "codex", Title: "Subagent worker", RootSessionID: "subject"}, 1},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ft := newFleetTestNoStore(t)
+		runFleetBubble(t, tc.name, func(t *testing.T, ft *fleetTest) {
 			fastDone(ft)
 			work := tc.sess
 			work.SessionID, work.Status, work.UpdatedAt = "subject", proto.StatusWorking, time.Now()
@@ -53,8 +54,7 @@ func TestFinishedPushSourceAncestry(t *testing.T) {
 
 func TestFinishedPushWaitsForNativeChildren(t *testing.T) {
 	for _, agent := range []string{"codex", "claude"} {
-		t.Run(agent, func(t *testing.T) {
-			ft := newFleetTestNoStore(t)
+		runFleetBubble(t, agent, func(t *testing.T, ft *fleetTest) {
 			fastDone(ft)
 			root := proto.Session{SessionID: "root", Agent: agent, Status: proto.StatusWorking, UpdatedAt: time.Now(), Rev: 10}
 			child := proto.Session{SessionID: "child", Agent: agent, ParentSessionID: "root", Status: proto.StatusWorking, UpdatedAt: time.Now()}

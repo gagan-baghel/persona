@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-// Full view's header has a gear whose menu is only Appearance (the terminal's light / dark, which herdr is told): the
-// same row and the same setting as Single pane's Terminal settings.
+// Full View shares Single pane's terminal Appearance and displays the current renderer in the gear menu.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +7,8 @@ import type { FullView } from "./full";
 
 const view: FullView = {
   ready: true,
+  renderer: "webgl",
+  rendererFellBack: false,
   status: "live",
   note: "",
   cols: 80,
@@ -64,7 +65,7 @@ afterEach(() => {
 });
 
 describe("Full view's gear", () => {
-  it("opens a menu with only Appearance, which sets the terminal's light / dark", () => {
+  it("shows the active renderer and applies Appearance to the terminal", () => {
     act(() => root.render(<FullTerminal mid="m1" sid="s1" cwd="" slot={slot} live delay={0} onFallback={() => {}} onFailed={() => {}} />));
     const gear = slot.querySelector<HTMLButtonElement>(`button[aria-label="${t("terminal-full.settings")}"]`);
     expect(gear).not.toBeNull();
@@ -74,6 +75,9 @@ describe("Full view's gear", () => {
     expect(menu.querySelectorAll('[role="radiogroup"]')).toHaveLength(1);
     expect(menu.querySelector('[role="radiogroup"]')?.getAttribute("aria-label")).toBe(t("session-terminal-terminaloptions.appearance"));
     expect(menu.querySelectorAll('[role="switch"], input')).toHaveLength(0);
+    const renderer = menu.querySelector('[data-terminal-renderer="webgl"]')!;
+    expect(renderer.textContent).toContain(t("session-terminal-terminaloptions.renderer_webgl"));
+    expect(renderer.querySelector('button[aria-haspopup="dialog"]')?.textContent).toBe(t("session-terminal-terminaloptions.renderer_open_labs"));
     const dark = menu.querySelector<HTMLButtonElement>(`[role="radio"][aria-label="${t("session-terminal-terminaloptions.appearance_dark")}"]`)!;
     act(() => dark.click());
     expect(localStorage.getItem("persona.terminal.appearance")).toBe("dark");

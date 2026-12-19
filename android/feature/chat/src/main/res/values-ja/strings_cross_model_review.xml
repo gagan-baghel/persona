@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_session_review_this_work">この作業を独立レビュー</string>
+    <string name="chat_session_review_with">レビュアーを指定…</string>
+    <string name="chat_session_review_picker_title">レビュアーを選択</string>
+    <string name="chat_session_review_default_tag">デフォルト</string>
+    <string name="chat_session_review_blocking">%1$d件ブロッキング</string>
+    <string name="chat_session_review_busy">Agent が実行中、起動中、または別の回答を待っています</string>
+    <string name="chat_session_review_running">レビューはすでに実行中です</string>
+    <string name="chat_session_review_no_change">レビューする変更はありません</string>
+    <string name="chat_session_review_not_git">Git リポジトリが必要です</string>
+    <string name="chat_session_review_checking">レビューできるか確認しています…</string>
+    <string name="chat_session_review_starting">レビューを開始しています…</string>
+    <string name="chat_session_review_requested">レビューをリクエストしました</string>
+    <string name="chat_session_review_failed">レビューを開始できませんでした：%1$s</string>
+    <string name="chat_session_review_expand">レポート全文を表示</string>
+    <string name="chat_session_review_collapse">折りたたむ</string>
+    <string name="chat_session_review_kicker_default">独立レビュー</string>
+    <string name="chat_session_review_empty_report">レビュー報告の内容はありません。</string>
+    <plurals name="chat_session_review_findings">
+        <item quantity="other">指摘 %1$d 件</item>
+    </plurals>
+
+    <string name="chat_auto_review_title">独立レビュー</string>
+    <string name="chat_auto_review_show">レポートを表示</string>
+    <string name="chat_auto_review_hide">レポートを隠す</string>
+    <string name="chat_auto_review_running">実行中</string>
+    <string name="chat_auto_review_clean">ブロッカーなし</string>
+    <plurals name="chat_auto_review_blocking">
+        <item quantity="other">ブロッカーが %1$d 件残っています</item>
+    </plurals>
+    <string name="chat_auto_review_blocking_generic">ブロッキング懸念あり</string>
+    <string name="chat_auto_review_rework_cap">やり直し上限に到達</string>
+    <string name="chat_auto_review_timed_out">タイムアウト</string>
+    <string name="chat_auto_review_budget_exceeded">予算超過</string>
+    <string name="chat_auto_review_permission_blocked">権限によりブロック</string>
+    <string name="chat_auto_review_unavailable">レビュアー利用不可</string>
+    <string name="chat_auto_review_skipped">スキップ</string>
+    <string name="chat_auto_review_failed">完了しませんでした</string>
+    <string name="chat_auto_review_cancelled">キャンセル済み</string>
+    <string name="chat_auto_review_unknown">レビュー状態が更新されました</string>
+    <string name="chat_auto_review_rework_round">やり直し %1$d 回目</string>
+    <string name="chat_auto_review_usage">%1$d ターン・ツール %2$d 回</string>
+    <string name="chat_auto_review_dedup_joined">実行中のレビューに合流</string>
+
+    <string name="chat_second_opinion_trigger">セカンドオピニオン</string>
+    <string name="chat_second_opinion_re_evaluate">再評価</string>
+    <string name="chat_second_opinion_loading">セカンドオピニオンを取得中…</string>
+    <string name="chat_second_opinion_advisory_only">参考意見のみ（自動承認はされません）</string>
+    <string name="chat_second_opinion_outcome_blocking">ブロッキング懸念あり</string>
+    <string name="chat_second_opinion_outcome_no_blocking">ブロッキング懸念なし</string>
+    <string name="chat_second_opinion_severity_blocking">ブロッキング</string>
+    <string name="chat_second_opinion_severity_concern">懸念</string>
+    <string name="chat_second_opinion_severity_note">メモ</string>
+    <string name="chat_second_opinion_stale_badge">内容が変更されたため、このレビューは古くなっています</string>
+    <string name="chat_second_opinion_uncovered_toggle">未検証の範囲と前提（%1$d）</string>
+    <string name="chat_second_opinion_evidence_label">根拠：%1$s</string>
+    <string name="chat_second_opinion_change_decision_label">判断が変わる条件：%1$s</string>
+    <string name="chat_second_opinion_cached_tag">キャッシュ</string>
+    <string name="chat_second_opinion_quota_line">本日の上限：%1$d/%2$d</string>
+    <string name="chat_second_opinion_files_read_heading">参照ファイル（%1$d）</string>
+    <string name="chat_second_opinion_not_configured">先に「設定 › モデル設定 › 計画・判断のセカンドオピニオン」でダイレクト API レビュアーを設定してください。</string>
+    <string name="chat_second_opinion_quota_exceeded">この方向のセカンドオピニオン上限（%1$d/%2$d）に達しました。</string>
+    <string name="chat_second_opinion_target_not_found">この計画または判断はすでに終了しているためレビューできません。</string>
+    <string name="chat_second_opinion_reviewer_unavailable">セカンドオピニオン用レビュアーが一時的に利用できません。しばらくしてから再試行してください。</string>
+    <string name="chat_second_opinion_failed">セカンドオピニオンに失敗しました：%1$s</string>
+    <string name="chat_second_opinion_unknown_error">セカンドオピニオンの取得中に予期しないエラーが発生しました。</string>
+    <string name="chat_second_opinion_kind_plan">計画のセカンドオピニオン</string>
+    <string name="chat_second_opinion_kind_decision">判断のセカンドオピニオン</string>
+    <string name="chat_second_opinion_close">閉じる</string>
+</resources>

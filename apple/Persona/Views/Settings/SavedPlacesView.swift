@@ -36,7 +36,8 @@ struct SavedPlacesView: View {
         .pageTitle(String(localized: "Saved Places"))
         .pageToolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { creating = APIClient.SavedPlace() } label: { ThemedIcon(Theme.Icon.add) }
+                Button { creating = APIClient.SavedPlace() } label: { ToolbarIcon(Theme.Icon.add) }
+                    .tint(.primary)
                     .accessibilityLabel("New Place")
                     .accessibilityIdentifier("saved-places-add")
             }

@@ -19,13 +19,14 @@
 # Lines (`#` starts a comment):
 #   classified <tier> <kind> <root>...
 #                                 every file under the roots whose unit schema/module-classification.txt classifies `core`
-#                                 gets the tier (kind: go, web, gradle, apple); a unit it classifies as a module id is a
+#                                 gets the tier (kind: go, web, gradle, apple, harmony); a unit it classifies as a module id is a
 #                                 module. The classification file is the one list of units, so it is not repeated here.
-#                                 The server is tier core; the three clients' interface code is tier panel unless a
+#                                 The server is tier core; the clients' interface code is tier panel unless a
 #                                 line below lifts it.
 #                                   go      server/ and sdk/go/: a file with no classified directory above it (go.mod,
 #                                           migrations) is core
 #                                   web     web/src/
+#                                   harmony harmony/entry/src/main/ets/
 #                                   gradle  android/: a file belongs to the project with the longest matching directory
 #                                   apple   apple/: a file belongs to the nearest classified directory
 #   core <path>                   a foundation path named explicitly so it is visible at a glance: a file, a directory
@@ -46,10 +47,12 @@ classified core go server sdk/go
 classified panel web web/src
 classified panel gradle android
 classified panel apple apple
+classified panel harmony harmony/entry/src/main/ets
 
 # --- The clients' headless code (tier core): wire types, hub client, data models, no UI import -----------------------
 # Decided directory by directory (#14916). A directory with any UI import, or one whose job is drawing, stays in the panel.
 headless native/app-core
+headless native/terminal-vt
 headless android/core/hub
 headless android/core/data
 headless android/core/contracts
@@ -57,9 +60,16 @@ headless android/core/domain
 headless android/core/inbox
 headless android/core/rustcore
 headless android/core/rustcore-android
+headless android/core/terminal-vt
+headless android/core/terminal-vt-android
 headless apple/Packages/PersonaWire
+headless apple/Packages/PersonaAgentSwitch
 headless apple/Packages/PersonaCore
+headless apple/Packages/PersonaTerminalVT
 headless apple/Packages/PersonaKit
+headless apple/Packages/TasksKernel/Sources/TasksKernel
+headless apple/Packages/PersonaNavigationSchedules
+headless web/src/core/ui-contracts
 headless web/src/lib/configuration
 # web/src/lib is one flat directory of ~1,160 files mixing protocol/store code with React hooks and presentation helpers.
 # Only the data, protocol and state-derivation files are listed, one by one (no prefix globs: `task*`, `model*`, `node*`
@@ -88,10 +98,12 @@ headless web/src/lib/todo-triage.ts
 headless web/src/lib/todo-view-wire.ts
 headless web/src/lib/hub-notify.ts
 headless web/src/lib/hub-update.ts
+headless web/src/lib/hub-upgrade-wire.ts
 headless web/src/lib/hubs.ts
 headless web/src/lib/machine-diagnosis.ts
 headless web/src/lib/model-config.ts
 headless web/src/lib/model-id.ts
+headless web/src/lib/model-inheritance-wire.ts
 headless web/src/lib/model-profiles.ts
 
 # --- The foundation interfaces and the composition roots ----------------------------------------------------------
@@ -106,6 +118,8 @@ core apple/Persona/App/Modules.swift
 core apple/modules.yml
 core apple/modules-core-only.yml
 core schema/module.schema.json
+core schema/wire/hub-upgrade.schema.json
+core schema/wire/model-inheritance.schema.json
 core schema/module-classification.txt
 core schema/core-paths.txt
 
@@ -118,6 +132,7 @@ core server/internal/hub/extensions_link.go
 guard server/internal/archguard
 guard web/src/core/module-boundary.lint.test.ts
 guard web/eslint.modules.config.mjs
+guard web/shell-imports.baseline.json
 guard android/module-guard-baseline.txt
 guard scripts/test/test_module_*.py
 guard scripts/test/module_classification.py
@@ -129,6 +144,13 @@ guard scripts/test/test_core_references_no_module.py
 guard scripts/ci/module-e2e.py
 guard scripts/ci/core-only-smoke.py
 guard scripts/ci/web_module_boundary_ratchet.py
+guard scripts/ci/changed_ratchets.py
+guard scripts/ci/ui_governance
+guard scripts/ci/ui_placement_parity.py
+guard scripts/ci/ui_placement_ratchet.py
+guard scripts/ci/ui_placement_baseline.json
+guard spec/ui-governance
+guard .github/workflows/ui-governance.yml
 guard scripts/hooks/merge-pr.sh
 guard scripts/hooks/core-change-check.py
 guard scripts/hooks/codeowners.py

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { t } from "../i18n";
 import { botStateText, botSummary, botTone, credentialsChanged, credentialsOf, credentialsUpdate, DEFAULT_FEATURES, domainChoice, featureEdit, livePairing, nudgeChoices, nudgeLabel, pairingLeft, withFeature, type FeishuBotStatus } from "./feishu-bot";
 import type { HubUpdateStatus } from "./hub-update";
 import {
@@ -90,7 +91,7 @@ const hub = (o: Partial<HubUpdateStatus> = {}): HubUpdateStatus => ({
   version: "v1", build: 1, channel: "release", can_update: true, state: "idle", busy: [], auto: false, auto_notice: false, confirmed: true, ...o,
 });
 
-describe("hub update", () => {
+describe("Persona server update", () => {
   it("names the channel, the state and the history", () => {
     expect([channelTitle("release"), channelTitle("docker"), channelTitle("")]).toEqual(["发布版", "Docker", "开发版"]);
     expect(updateStateTitle(hub({ state: "waiting_idle" }))).toBe("等待助手和 Agent 进入空闲状态");
@@ -111,7 +112,7 @@ describe("hub update", () => {
   it("picks what the 更新 group shows", () => {
     const latest = { version: "v2", build: 2, newer: true, bad: false };
     expect(updateView(hub({ channel: "docker", can_update: false }))).toEqual({ kind: "docker" });
-    expect(updateView(hub({ can_update: false, why_not: "开发版" }))).toEqual({ kind: "cannot", why: "此 hub 不支持自动更新：开发版。" });
+    expect(updateView(hub({ can_update: false, why_not: "开发版" }))).toEqual({ kind: "cannot", why: "此 Persona 服务器不支持自动更新：开发版。" });
     expect(updateView(hub({ latest }))).toEqual({ kind: "newer", working: false });
     expect(updateView(hub({ latest, state: "waiting_idle" }))).toEqual({ kind: "newer", working: true });
     expect(updateView(hub({ state: "confirming" }))).toEqual({ kind: "working" });
@@ -145,7 +146,7 @@ describe("hub update", () => {
     const latest = { version: "v0.1.17-177-g563f7fde5b-202611071005", build: 202611071005, newer: false, bad: false };
     const site = { latest, update_url: "https://personaside.example/dl", update_url_from: "build" };
     expect(sourceBehindWarning(hub({ ...site, source_behind: true }))).toBe(
-      "更新源 https://personaside.example/dl（编译时写入）的最新版本仅为 v0.1.17-177-g563f7fde5b-202611071005，低于当前 hub 版本，可能已停止更新。请在 hub.json 中修改 update.url 以更换更新源。",
+      "更新源 https://personaside.example/dl（编译时写入）的最新版本仅为 v0.1.17-177-g563f7fde5b-202611071005，低于当前 Persona 服务器版本，可能已停止更新。请在 hub.json 中修改 update.url 以更换更新源。",
     );
     expect(sourceBehindWarning(hub({ ...site, update_url_from: "hub.json", source_behind: true }))).toContain("（hub.json 的 update.url）");
     expect(sourceBehindWarning(hub(site))).toBeNull(); // a current source: "Up to date" as before
@@ -201,12 +202,12 @@ describe("hub update", () => {
     const privateCannot = updateGuidance(hub({
       can_update: false,
       source: "release",
-      why_not: "hub 已启用私有网络模式。在 hub.json 中将 update.url 设为内部发布源的地址，然后重启 hub。",
+      why_not: "已启用私有网络模式。在 hub.json 中将 update.url 设为内部发布源的地址，然后重启 Persona 服务器。",
       development: { configured: true, branch: "main" },
     }));
     expect(privateCannot).toMatchObject({
       tone: "caution",
-      body: "hub 已启用私有网络模式。在 hub.json 中将 update.url 设为内部发布源的地址，然后重启 hub。",
+      body: "已启用私有网络模式。在 hub.json 中将 update.url 设为内部发布源的地址，然后重启 Persona 服务器。",
     });
     expect(privateCannot?.nextStep).toContain("hub.json");
     expect(privateCannot?.nextStep).toContain("切回");
@@ -218,7 +219,7 @@ describe("hub update", () => {
     }));
     expect(badSourceCannot).toMatchObject({ tone: "caution" });
     expect(badSourceCannot?.body).toContain("update.url");
-    expect(badSourceCannot?.nextStep).toContain("重启 hub");
+    expect(badSourceCannot?.nextStep).toBe(t("settings-hubsettings.cannot_next_step_config"));
 
     const devBuildCannot = updateGuidance(hub({
       can_update: false,
@@ -240,12 +241,12 @@ describe("hub update", () => {
     const webDevCannot = updateGuidance(hub({
       can_update: false,
       source: "web-dev",
-      why_not: "开发版更新需要 Linux 或 macOS 上的 hub。",
+      why_not: "开发版更新需要 Linux 或 macOS 上的 Persona 服务器。",
     }));
     expect(webDevCannot?.nextStep).toContain("发布版");
 
     const fallbackCannot = updateGuidance(hub({ can_update: false, why_not: undefined }));
-    expect(fallbackCannot?.body).toBe("此 hub 不支持自动更新。");
+    expect(fallbackCannot?.body).toBe("此 Persona 服务器不支持自动更新。");
 
     const stopped = hub({
       build: 202611141806,

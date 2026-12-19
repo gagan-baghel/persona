@@ -2,10 +2,17 @@
 // UI version 6's components as the web draws them (docs/extensions/extensions.md "UI version 6"): a picture loads from the hub's path
 // with the token or from an https url without it, controls and the row menu sit beside the row's button (never in
 // it), tiles say what they are to a screen reader, and the new fields are the browser's own inputs.
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import { setToken } from "../../lib/api";
 import { readView, type UIView } from "../../lib/extension-ui";
+import { resetSignedURLCache } from "../../lib/url-sign";
+import { mockUrlSignFetch } from "../../test/url-sign-fixture";
 import { INERT, ViewSections } from "./ViewBody";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
@@ -23,17 +30,43 @@ const doc = (html: string) => new DOMParser().parseFromString(`<body>${html}</bo
 const PATH = "/api/v1/extensions/home/-/image/eyJhIjoxfQ.c2ln";
 
 describe("UI 6：图片", () => {
-  it("loads the hub's path with the token, an https url without it", () => {
-    const html = draw([
+  async function mountItems(items: unknown[], extra: Partial<Parameters<typeof ViewSections>[0]> = {}) {
+    resetSignedURLCache();
+    setToken("tok");
+    vi.stubGlobal("fetch", mockUrlSignFetch());
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const view: UIView = readView({ sections: [{ items }] });
+    await act(async () => root.render(<ViewSections view={view} {...INERT} {...extra} />));
+    for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
+    return {
+      host,
+      cleanup: () => {
+        act(() => root.unmount());
+        host.remove();
+        resetSignedURLCache();
+        vi.unstubAllGlobals();
+      },
+    };
+  }
+
+  it("loads the hub's path with a short-lived signature, an https url without it", async () => {
+    const { host, cleanup } = await mountItems([
       { type: "image", key: "a", src: { ref: "cam", path: PATH }, alt: "前门", caption: "刚刚", aspect: "wide" },
       { type: "image", key: "b", src: { url: "https://example.com/x.jpg" }, alt: "照片" },
     ]);
-    const imgs = [...doc(html).querySelectorAll("img")].map((i) => i.getAttribute("src"));
-    expect(imgs[0]).toMatch(/^.*\/api\/v1\/extensions\/home\/-\/image\/eyJhIjoxfQ\.c2ln\?token=/);
-    expect(imgs[1]).toBe("https://example.com/x.jpg");
-    expect(html).toContain("<figcaption");
-    expect(doc(html).querySelector("img")?.getAttribute("referrerpolicy")).toBe("no-referrer");
-    expect(html).toContain("aspect-ratio:1.7777");
+    try {
+      const imgs = [...host.querySelectorAll("img")].map((i) => i.getAttribute("src"));
+      expect(imgs[0]).toMatch(/^.*\/api\/v1\/extensions\/home\/-\/image\/eyJhIjoxfQ\.c2ln\?sig=v1\.test$/);
+      expect(imgs[0]).not.toContain("token=");
+      expect(imgs[1]).toBe("https://example.com/x.jpg");
+      expect(host.querySelector("figcaption")).not.toBeNull();
+      expect(host.querySelector("img")?.getAttribute("referrerpolicy")).toBe("no-referrer");
+      expect(host.innerHTML).toContain("aspect-ratio");
+    } finally {
+      cleanup();
+    }
   });
 
   it("can be opened full screen unless no_zoom", () => {
@@ -41,9 +74,15 @@ describe("UI 6：图片", () => {
     expect(draw([{ type: "image", src: { url: "https://example.com/x.jpg" }, alt: "照片", no_zoom: true }])).not.toContain("cursor-zoom-in");
   });
 
-  it("loads a row's thumbnail from the hub's path", () => {
-    const html = draw([{ type: "row", key: "r", title: "快递", thumbnail: { ref: "snap", path: PATH, aspect: "wide" } }]);
-    expect(doc(html).querySelector("img")?.getAttribute("src")).toContain("?token=");
+  it("loads a row's thumbnail from the hub's path", async () => {
+    const { host, cleanup } = await mountItems([{ type: "row", key: "r", title: "快递", thumbnail: { ref: "snap", path: PATH, aspect: "wide" } }]);
+    try {
+      const src = host.querySelector("img")?.getAttribute("src") ?? "";
+      expect(src).toContain("?sig=v1.test");
+      expect(src).not.toContain("token=");
+    } finally {
+      cleanup();
+    }
   });
 });
 

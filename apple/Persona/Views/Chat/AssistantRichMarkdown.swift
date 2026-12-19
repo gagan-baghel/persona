@@ -10,6 +10,9 @@ struct AssistantRichMarkdown: View {
     var itemID: String
     var memo: AssistantRowText
     var memoKey: String
+    /// When true (boxed assistant layout), box prose segments individually so inline rich cards sit directly
+    /// on the chat page surface at full width without double-card nesting.
+    var boxed = false
     @Environment(\.assistantCardConversation) private var conversation
     @Environment(AppModel.self) private var app
 
@@ -25,14 +28,18 @@ struct AssistantRichMarkdown: View {
         let parts = pieces
         if conversation == nil || parts.isEmpty {
             LinkedMarkdown(plain: memo.markdown, paths: memo.paths, key: memoKey)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .chatBoxed(Theme.ChatBox.persona, on: boxed)
         } else {
             VStack(alignment: .leading, spacing: Theme.Space.sm) {
                 ForEach(parts) { part in
                     if let block = part.block, let conversation {
                         card(block, conversation: conversation)
-                    } else if let markdown = part.markdown, !markdown.isEmpty {
+                    } else if let markdown = part.markdown?.trimmingCharacters(in: .whitespacesAndNewlines), !markdown.isEmpty {
                         let source = Links.markdown(MathMarkdown.rewrite(CJKEmphasis.apply(InlineCodeGap.apply(ReplyBreaks.apply(markdown)))))
-                        LinkedMarkdown(plain: MarkdownContent(source), paths: PathMarkdown(source), key: memoKey + "/" + part.id)
+                        LinkedMarkdown(plain: MarkdownContent(SingleTildeEscape.apply(source)), paths: PathMarkdown(source), key: memoKey + "/" + part.id)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .chatBoxed(Theme.ChatBox.persona, on: boxed)
                     }
                 }
             }
@@ -74,14 +81,23 @@ struct AssistantRichMarkdown: View {
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let fallback = json["fallback"] as? String, !fallback.isEmpty, fallback.count <= 2000 else { return nil }
         let view: ExtensionView
+        let bindings: ExtensionV14BindingMap
         if json["sections"] != nil {
-            guard let decoded = try? JSON.decoder.decode(ExtensionView.self, from: data) else { return nil }
-            view = decoded
+            guard let decoded = ExtensionV14Bindings.decodeView(from: data) else { return nil }
+            view = decoded.view
+            bindings = decoded.bindings
         } else {
             guard json["type"] is String, let component = try? JSON.decoder.decode(ExtensionComponent.self, from: data) else { return nil }
             view = ExtensionView(sections: [ExtensionSection(items: [component])], fallback: fallback)
+            if let rawVal = try? JSON.decoder.decode(JSONValue.self, from: data) {
+                bindings = ExtensionV14Bindings.extractComponentBindings(from: rawVal)
+                if !bindings.isEmpty { ExtensionV14BindingCache.shared.store(bindings, for: view) }
+            } else {
+                bindings = .empty
+            }
         }
-        return supports(view) ? view : nil
+        guard supports(view), ExtensionV14Bindings.validate(view: view, bindings: bindings).isEmpty else { return nil }
+        return view
     }
     /// Knowing a generated wire type does not mean this UI version can draw it. HTML has its own verified host.
     static func supports(_ view: ExtensionView) -> Bool {

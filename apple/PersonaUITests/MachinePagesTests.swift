@@ -103,7 +103,7 @@ final class MachinePagesTests: XCTestCase {
         let row = see(button("在线"), "设置 › 机器 row (n / m 在线)", timeout: 15)
         XCTAssertTrue(row.label.contains("3 / 4 在线") || row.label.contains("4 / 4 在线"), row.label)
         row.tap()
-        see(app.navigationBars["机器"], "机器 page")
+        see(app.navigationBars["资源"], "资源 page")
     }
 
     // MARK: Settings › Machines

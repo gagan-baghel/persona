@@ -53,8 +53,8 @@ class TurnOperationBindingFixtureTest {
         observedOperations.add(name)
         val page = op.items()
         when (name) {
-            "merge" -> core.dispatchChat(ChatEvent.Pushed(WireBatch(page.toString(), null, null, null, false, null, false)))
-            "replace" -> core.dispatchChat(ChatEvent.Reloaded(page.toString(), "replacement", lastSeq(page), false))
+            "merge" -> core.dispatchChat(ChatEvent.Pushed(WireBatch(page.toString(), null, null, null, null, false, null, false)))
+            "replace" -> core.dispatchChat(ChatEvent.Reloaded(page.toString(), "replacement", lastSeq(page), null, false))
             "unfold" -> {
                 val foldId = op.getValue("fold_id").jsonPrimitive.content
                 val fold = items.map { it.jsonObject }.single { it.getValue("id").jsonPrimitive.content == foldId }
@@ -70,11 +70,11 @@ class TurnOperationBindingFixtureTest {
             }
             "burst_replace" -> {
                 for (batch in op.getValue("batches").jsonArray) {
-                    core.dispatchChat(ChatEvent.Pushed(WireBatch(batch.toString(), null, null, null, false, null, false)))
+                    core.dispatchChat(ChatEvent.Pushed(WireBatch(batch.toString(), null, null, null, null, false, null, false)))
                 }
                 core.settle(items) // Accumulate both background batches before the replacement drain.
                 host.effects.clear()
-                core.dispatchChat(ChatEvent.Reloaded(page.toString(), "replacement", lastSeq(page), false))
+                core.dispatchChat(ChatEvent.Reloaded(page.toString(), "replacement", lastSeq(page), null, false))
             }
             else -> error("Unknown operation: $name")
         }

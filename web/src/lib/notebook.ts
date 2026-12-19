@@ -34,6 +34,7 @@ export interface Notebook {
 export const MAX_OUTPUT_LINES = 2000;
 
 type Json = Record<string, unknown>;
+const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string => (Array.isArray(v) ? v.map((x) => (typeof x === "string" ? x : "")).join("") : typeof v === "string" ? v : "");
 
 /** Text cut to MAX_OUTPUT_LINES, saying how many lines were left out. */
@@ -54,19 +55,20 @@ const IMAGE = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+
 function richOutput(data: Json): Output | null {
   for (const mime of IMAGE) {
     const v = data[mime];
-    if (v === undefined) continue;
+    if (v == null) continue;
     const body = str(v);
+    if (!body.trim()) continue;
     if (mime === "image/svg+xml") return { kind: "image", mime, src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(body)}` };
     return { kind: "image", mime, src: `data:${mime};base64,${body.replace(/\s+/g, "")}` };
   }
-  if (data["text/html"] !== undefined) return { kind: "html", html: str(data["text/html"]) };
-  if (data["text/markdown"] !== undefined) return { kind: "markdown", text: str(data["text/markdown"]) };
-  if (data["text/latex"] !== undefined) {
+  if (data["text/html"] != null) return { kind: "html", html: str(data["text/html"]) };
+  if (data["text/markdown"] != null) return { kind: "markdown", text: str(data["text/markdown"]) };
+  if (data["text/latex"] != null) {
     const tex = str(data["text/latex"]).trim();
-    return { kind: "markdown", text: tex.startsWith("$") ? tex : `$$\n${tex}\n$$` };
+    if (tex) return { kind: "markdown", text: tex.startsWith("$") ? tex : `$$\n${tex}\n$$` };
   }
   if (data["application/json"] !== undefined) return { kind: "json", text: JSON.stringify(data["application/json"], null, 2) };
-  if (data["text/plain"] !== undefined) return { kind: "text", text: capLines(stripAnsi(str(data["text/plain"]))) };
+  if (data["text/plain"] != null) return { kind: "text", text: capLines(stripAnsi(str(data["text/plain"]))) };
   return null;
 }
 
@@ -76,7 +78,7 @@ function readOutput(o: Json): Output | null {
       return { kind: "stream", name: o.name === "stderr" ? "stderr" : "stdout", text: str(o.text) };
     case "execute_result":
     case "display_data":
-      return richOutput((o.data as Json) ?? {});
+      return isObj(o.data) ? richOutput(o.data) : null;
     case "pyout": // nbformat 3
     case "display_data_v3":
       return richOutput(o as Json);
@@ -87,7 +89,7 @@ function readOutput(o: Json): Output | null {
         name: str(o.ename),
         value: str(o.evalue),
         // whole: a traceback cut short loses the line that failed
-        traceback: stripAnsi(Array.isArray(o.traceback) ? (o.traceback as string[]).join("\n") : str(o.traceback)),
+        traceback: stripAnsi(Array.isArray(o.traceback) ? o.traceback.filter((x): x is string => typeof x === "string").join("\n") : str(o.traceback)),
       };
   }
   return null;
@@ -112,31 +114,36 @@ export function parseNotebook(text: string): Notebook {
   } catch (e) {
     throw new Error(t("lib-notebook.invalid_json", { reason: e instanceof Error ? e.message : String(e) }));
   }
-  if (!nb || typeof nb !== "object") throw new Error(t("lib-notebook.invalid"));
-  const meta = (nb.metadata as Json) ?? {};
-  const kernelspec = (meta.kernelspec as Json) ?? {};
-  const langInfo = (meta.language_info as Json) ?? {};
+  if (!isObj(nb)) throw new Error(t("lib-notebook.invalid"));
+  const meta = isObj(nb.metadata) ? nb.metadata : {};
+  const kernelspec = isObj(meta.kernelspec) ? meta.kernelspec : {};
+  const langInfo = isObj(meta.language_info) ? meta.language_info : {};
   const language = (
     [kernelspec.language, langInfo.name, meta.language]
       .map((v) => (v == null ? "" : String(v).trim()))
       .find((v) => v.length > 0) ?? "python"
   ).toLowerCase();
-  const raw: Json[] = Array.isArray(nb.cells)
-    ? (nb.cells as Json[])
-    : Array.isArray(nb.worksheets) // nbformat 3
-      ? ((nb.worksheets as Json[])[0]?.cells as Json[]) ?? []
-      : [];
   if (!Array.isArray(nb.cells) && !Array.isArray(nb.worksheets)) throw new Error(t("lib-notebook.no_cells"));
+  const raw: Json[] = Array.isArray(nb.cells)
+    ? nb.cells.filter(isObj)
+    : (nb.worksheets as unknown[]).flatMap((ws) => (isObj(ws) && Array.isArray(ws.cells) ? ws.cells.filter(isObj) : []));
   const cells: Cell[] = raw.map((c) => {
     const type = c.cell_type === "code" ? "code" : c.cell_type === "markdown" || c.cell_type === "heading" ? "markdown" : "raw";
     let source = str(c.source ?? c.input);
-    if (c.cell_type === "heading") source = `${"#".repeat(Number(c.level) || 1)} ${source}`;
-    const attachments: Record<string, string> = {};
-    for (const [name, bundle] of Object.entries((c.attachments as Json) ?? {})) {
-      const out = richOutput((bundle as Json) ?? {});
-      if (out?.kind === "image") attachments[name] = out.src;
+    if (c.cell_type === "heading") {
+      const rawLevel = Number(c.level);
+      const level = Number.isFinite(rawLevel) ? Math.min(6, Math.max(1, Math.trunc(rawLevel))) : 1;
+      source = `${"#".repeat(level)} ${source}`;
     }
-    const outputs = type === "code" ? mergeStreams(((c.outputs as Json[]) ?? []).map(readOutput).filter((o): o is Output => !!o)) : [];
+    const attachments: Record<string, string> = {};
+    if (isObj(c.attachments)) {
+      for (const [name, bundle] of Object.entries(c.attachments)) {
+        if (!isObj(bundle)) continue;
+        const out = richOutput(bundle);
+        if (out?.kind === "image") attachments[name] = out.src;
+      }
+    }
+    const outputs = type === "code" && Array.isArray(c.outputs) ? mergeStreams(c.outputs.filter(isObj).map(readOutput).filter((o): o is Output => !!o)) : [];
     const count = (c.execution_count ?? c.prompt_number) as number | null | undefined;
     return { type, source, count: typeof count === "number" ? count : null, outputs, attachments };
   });

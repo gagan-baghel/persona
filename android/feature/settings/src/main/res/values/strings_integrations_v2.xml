@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_integ_v2_conflict_title">Changed somewhere else</string>
+    <string name="settings_integ_v2_conflict_channel_body">These channel settings were updated on another device, so nothing was saved yet. Your changes are still kept.</string>
+    <string name="settings_integ_v2_conflict_extension_body">These extension settings were updated on another device, so nothing was saved yet. Your draft is still kept.</string>
+    <string name="settings_integ_v2_conflict_latest_loaded">Latest settings loaded. Your draft is still kept—apply your changes or use the latest settings.</string>
+    <string name="settings_integ_v2_conflict_reload_keep">Reload &amp; keep draft</string>
+    <string name="settings_integ_v2_conflict_apply_mine">Apply my changes</string>
+    <string name="settings_integ_v2_conflict_use_latest">Discard draft &amp; use latest</string>
+    <string name="settings_integ_v2_conflict_draft_badge">Draft kept</string>
+    <string name="settings_integ_v2_projection_degraded">Some integration sources could not be read right now. Pull to refresh or retry.</string>
+    <string name="settings_integ_v2_projection_scope_error">Could not verify which assistant owns these integrations. Retry to reload.</string>
+    <string name="settings_integ_v2_projection_load_failed">Could not load integrations right now.</string>
+    <string name="settings_integ_v2_state_available">Available</string>
+    <string name="settings_integ_v2_state_module_off">Module off</string>
+    <string name="settings_integ_v2_state_needs_setup">Needs setup</string>
+    <string name="settings_integ_v2_state_disabled">Disabled</string>
+    <string name="settings_integ_v2_state_read_only">Read-only</string>
+    <string name="settings_integ_v2_state_unavailable">Unavailable</string>
+    <string name="settings_integ_v2_reason_not_connected">Not connected</string>
+    <string name="settings_integ_v2_reason_runtime_error">Needs attention</string>
+    <string name="settings_integ_v2_reason_read_failed">Could not read status</string>
+    <string name="settings_integ_v2_reason_managed_elsewhere">Managed elsewhere</string>
+    <string name="settings_integ_v2_reason_rate_limited">Rate limited</string>
+    <string name="settings_integ_v2_reason_incompatible">Incompatible</string>
+    <string name="settings_integ_v2_reason_not_configured">Not configured</string>
+    <string name="settings_integ_v2_reason_signed_out">Signed out</string>
+    <string name="settings_integ_v2_reason_no_permission">Permission needed</string>
+    <string name="settings_integ_v2_sub_alert_summary">%1$d subscription alerts · %2$s</string>
+    <string name="settings_integ_v2_sub_alert_count">%1$d subscription alerts</string>
+    <string name="settings_integ_v2_rel_ambiguous_owner">Owned by more than one integration</string>
+    <string name="settings_integ_v2_rel_owner_missing">Owning integration is missing</string>
+    <string name="settings_integ_v2_rel_owner_unavailable">Owning integration is unavailable</string>
+    <string name="settings_integ_v2_rel_owner_conflict">Ownership conflict between integrations</string>
+    <string name="settings_integ_v2_channel_applied">Changes applied to the latest settings</string>
+    <string name="settings_integ_v2_channel_discarded">Loaded the latest channel settings</string>
+    <string name="settings_integ_v2_extension_discarded">Loaded the latest extension settings</string>
+</resources>

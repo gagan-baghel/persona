@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // connect makes one connection through the machine's own hub.json entry and serves it until it ends (tests drive a
@@ -254,6 +255,7 @@ func TestDeadTailcatConnectionIsNoticed(t *testing.T) {
 // ssh logs in but the node does not answer over it: going back to ssh fails right away each time, so the hub
 // waits twice as long before trying again instead of dropping the connection every few minutes.
 func TestGoingBackToSSHBacksOffWhenItFailsAgain(t *testing.T) {
+	testkit.Slow(t, "waits out doubling path back-offs in real time")
 	h := newTestDevices(t)
 	m := tailcatMachine(h, time.Hour, 150*time.Millisecond, time.Hour)
 	var sshTries, dials atomic.Int32

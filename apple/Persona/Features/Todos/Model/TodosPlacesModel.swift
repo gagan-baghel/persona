@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import PersonaWire
 
-/// A To-dos place (#10465; docs/design/proposals/todos-redesign.md 3.3, "Places have identity"): All To-dos, Today,
+/// A To-dos place (#10465; docs/design/proposals/todos-redesign.md 3.3, "Places"): All To-dos, Today,
 /// Upcoming or a knowledge-base project, by the hub's place id (`TodoPlace.id`: all, today, upcoming, project:<slug>).
 nonisolated struct TodoPlaceRef: Hashable, Identifiable, Sendable {
     var id: String

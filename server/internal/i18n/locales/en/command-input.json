@@ -9,6 +9,7 @@
   "line_not_text": "That isn't plain text. Nothing was typed.",
   "line_control": "One line only: a line break or a control key can't be sent. Nothing was typed.",
   "prompt_changed": "The command isn't waiting for this anymore. Nothing was typed.",
+  "gone": "This command isn't waiting for input anymore, so its card was closed. Nothing was typed.",
   "unreachable": "Couldn't reach Antigravity on the computer. Nothing was typed: try again, or answer the command there.",
   "refused": "Antigravity didn't take the line ({reason}). Nothing was typed.",
   "refused_plain": "Antigravity didn't take the line. Nothing was typed.",

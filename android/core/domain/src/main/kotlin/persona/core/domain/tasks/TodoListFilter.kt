@@ -34,14 +34,32 @@ enum class TodoListSort(val key: String) {
 }
 
 /**
- * What the list's sections are ([key] is what the device keeps): the status sections (the default), or one section per
- * direction of the hub's tree (#4352), offered only while the hub has the tree.
+ * What the list's sections are ([key] is what the device keeps): the status sections (the default), the hub's due
+ * buckets (#23786, offered only while the board carries `due`), or one section per direction of the hub's tree (#4352),
+ * offered only while the hub has the tree.
  */
 enum class TodoListGrouping(val key: String) {
-    Status("status"), Direction("direction");
+    Status("status"), DueDate("due"), Direction("direction");
 
     companion object {
         fun of(key: String?): TodoListGrouping = entries.firstOrNull { it.key == key } ?: Status
+
+        /**
+         * Groupings offered in the Group by menu: [DueDate] only while the board carries `due`, and [Direction] only
+         * while the hub supplies the direction tree.
+         */
+        fun offered(hasDirections: Boolean, hasDue: Boolean): List<TodoListGrouping> =
+            entries.filter { (it != DueDate || hasDue) && (it != Direction || hasDirections) }
+
+        /**
+         * Effective grouping for rendering against the current hub's capabilities without overwriting the persisted
+         * choice: falls back to [Status] when [saved] requires capabilities this hub does not supply.
+         */
+        fun resolve(saved: TodoListGrouping, hasDirections: Boolean, hasDue: Boolean): TodoListGrouping = when {
+            saved == DueDate && !hasDue -> Status
+            saved == Direction && !hasDirections -> Status
+            else -> saved
+        }
     }
 }
 

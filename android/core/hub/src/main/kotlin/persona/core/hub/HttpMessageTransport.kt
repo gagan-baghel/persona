@@ -202,6 +202,17 @@ class HttpMessageTransport(
             request.model?.let { put("model", it) }
             if (request.applySwitch) put("apply_switch", true)
             request.via?.let { put("via", it) }
+            request.steer?.let { put("steer", it) }
+            if (request.images.isNotEmpty()) {
+                put("images", buildJsonArray {
+                    request.images.forEach { image ->
+                        add(buildJsonObject {
+                            put("mime", image.mime.ifBlank { "image/png" })
+                            put("data", image.data)
+                        })
+                    }
+                })
+            }
         }.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
         return try {
             // Non-2xx replies throw HubFailure (handled below); a 2xx body may still be a pending receipt.

@@ -1,4 +1,4 @@
-import { refreshAgentsDisplay, resetAgentsDisplay } from "./agents-display";
+import { onQuietSettingsSaved, refreshAgentsDisplay, resetAgentsDisplay } from "./agents-display";
 import { setPublishedImageLimits } from "./image-limits";
 import { forgetSentHistory } from "./send-history";
 import { availableConversation, clearConversationDeletions, conversationDeleted, conversationKeyDeleted, deletedConversation, hasDeletedConversations, rememberConversationDeleted } from "./conversation-deleted";
@@ -6,22 +6,27 @@ import { compatibleEnvelope, setCompatibilityFeatures } from "./compatibility";
 // App-wide state: what the hub pushes over the WebSocket (machines, sessions, interactions), plus the assistant.
 // Views read it with useStore(selector); per-session item streams go to listeners (ChatView subscribes).
 
-import { chosenManager, defaultKnown, defaultManager, fromShownManager, messageManager, noteConversation, noteItemManager, onDefaultManager, onManagerChoice, sameManager, shownManager } from "./manager-choice";
+import { chosenManager, defaultKnown, defaultManager, fromShownManager, MANAGER_HEADER, managerHeaderFor, messageManager, noteConversation, noteItemManager, onDefaultManager, onManagerChoice, sameManager, shownManager } from "./manager-choice";
 import { BASE } from "./base";
+import { todoReadsChanged } from "./todo-read-changes";
 import { mainConversationMachine, clearMemoryPages, discardFeedCache, feedCacheScope, readFeedCache } from "./feed-cache";
-import { clearAssistantSnapshot, readAssistantSnapshot, writeAssistantSnapshot } from "./assistant-snapshot";
+import { clearAssistantSnapshot, filterOrdinaryPins, normalizeConversationPins, readAssistantSnapshot, writeAssistantSnapshot } from "./assistant-snapshot";
+import { trackDefaultAssistantRead } from "./dictation-config";
 import { useRef, useSyncExternalStore } from "react";
-import { AGENTS_PAGE_COUNTS_FEATURE, agentsChanged, refreshAgentPrefs, refreshAgentSessions, resetAgents, setAgentListMode, setPersonalPageCounts } from "./agents";
+import { AGENTS_PAGE_COUNTS_FEATURE, agentsChanged, refreshAgentPrefs, refreshAgentSessionsOnHello, resetAgents, setAgentListMode, setPersonalPageCounts } from "./agents";
 import { onRuntimeChanges, runtimeAgents, runtimeIdentity, runtimeRemoval, runtimeSessions, SESSIONS_LOOKUP_FEATURE, SESSIONS_PAGE_COUNTS_FEATURE, setRuntimePageCounts, supportsPagedAgents } from "./runtime-list";
-import { isHeldLevel } from "./attention";
+import { isHeldLevel } from "./attention-reads";
 import { sameValue } from "./stable-lines";
+import { withRuntimeConversations } from "./conversation-groups";
 import { SESSIONS_LIST_CHANGES_FEATURE, SESSIONS_LIST_FEATURE, type ListCounts } from "./session-list";
 import { SESSIONS_CROSS_MACHINE_HIERARCHY_FEATURE, SESSIONS_HIERARCHY_FEATURE } from "./child-sessions";
 import { SESSIONS_SIDE_FOLD_FEATURE, setSideFold } from "./side-fold";
 import { applySessionDelta, SESSIONS_DELTA_FEATURE, sessionRefreshed, sessionSnapshot } from "./sessions-delta";
-import { dueMarks, heldRows, liveMarks, newMark, nextDue, seenCopy, settleMarks, unansweredMarks, unseen, type SeenMark, type SeenMarks } from "./seen-outbox";
+import { dueMarks, heldRows, liveMarks, markOver, newMark, nextDue, seenCopy, settleMarks, unansweredMarks, unseen, type SeenMark, type SeenMarks } from "./seen-outbox";
+import { manualRead, onManualReadChange } from "./manual-read";
 import { probeEdge } from "./edge-auth";
-import { api, ApiError, CLIENT_FEATURES, CLIENT_PONG_TIMEOUT, CLIENT_PLATFORM, CLIENT_VERSION, errorText, getToken, isTemporaryViewSession, notifyUnauthorized, credentialOwner, invalidateInFlightGets, sessionPath } from "./api";
+import { api, ApiError, CLIENT_FEATURES, CLIENT_PONG_TIMEOUT, CLIENT_PLATFORM, CLIENT_PROTOCOL, CLIENT_VERSION, errorText, getToken, isCompatCode, isTemporaryViewSession, isWriteBlockedByCompat, MIN_HUB_PROTOCOL, noteClientCompatRefusal, notifyUnauthorized, onClientCompatRefusal, resetClientCompatRefusal, credentialOwner, invalidateInFlightGets, onCredentialChange, sessionPath, type ClientCompatCode, type ClientCompatRefusal } from "./api";
+import { takeEarlyAssistant } from "./early-reads";
 import { clientInstance, helloDeviceId } from "./device-id";
 import { currentLanguage, t } from "../i18n";
 import type { AgentMutes } from "./agent-groups";
@@ -33,22 +38,26 @@ import { holdNotedSeen, recordMarkedSeen, releaseOpenSeen, releaseSeen, resetSee
 import type { TodoBoardProjection, TodoBoardRead, TodoClosedCursor, TodoReadMetadata, TodoWriteDelta } from "./todo-board-wire";
 import type { AssistantInfo, Interaction, Item, Machine, MeshHub, Session } from "./types";
 import type { Resolution } from "./answered";
-import { answersIn, type DelegatedAnswer, type Reanswer } from "./delegate";
+import type { DelegatedAnswer, Reanswer } from "./delegate";
+import { answersIn } from "./delegate-reads";
 import { nextLaunchExpiry, registerLaunchRowObserver, settledLaunches } from "./launch-handoff";
 import type { AgentLaunch } from "./new-agent";
-import { isClosedForHistory, isSpacesSupported, makeSessionLookup, type SessionLookup, type Todo } from "./todos";
+import { isClosedForHistory, isSpacesSupported, makeSessionLookup, TODO_LIST_CLOSED_LIMIT, type SessionLookup, type Todo } from "./todos";
+import { HANDOFF_TODO_LEGACY_GRACE_MS } from "./handoff-todo-sync";
 import { releaseAttachments } from "./attachments";
-import { dropElicitationDraft } from "./elicitation";
+import { dropElicitationDraft } from "./elicitation-drafts";
 import type { OutboxEntry } from "./outbox";
 import { NO_LINK, RESTARTING_MS, type ConnLink } from "./connection";
 import { unreachable } from "./shell";
 import { setOfflineProbe } from "./feedback";
 import { isExternalDirection, readDirectionTree } from "./direction-names";
-import { unlistedConversations } from "./conversation-origins";
+import { heldChatCount, rowBelongsToAssistant, unlistedConversations } from "./conversation-origins";
 import { directionTreeAwaitsHello } from "./direction-tree";
 import { configureMessageFeedback, resetMessageFeedback } from "./message-send";
-import { afterEvent, afterHello, graceUntil, isResumed, NO_CURSOR, RESTART_FAST_MS, retryDelay, shownConn, wsQuery, type Drop, type EventCursor } from "./reconnect";
+import { afterEvent, afterHello, graceUntil, isResumed, NO_CURSOR, refusedDelay, RESTART_FAST_MS, retryDelay, shownConn, wsQuery, type Drop, type EventCursor } from "./reconnect";
+import { wsAuthProtocols } from "./ws-auth";
 import { currentCountsHub, parseCountsView, readCountsViews, reduceCountsViews, writeCountsViews, type CountsViewEvent, type KeptCountsViews } from "./counts-view";
+import { forgetNodeVersions, noteNodeVersions } from "./thumb-epoch";
 
 export type Conn = "connecting" | "online" | "offline";
 
@@ -73,6 +82,12 @@ export interface State {
   /** What is behind `conn` once it dropped: since when, the next try, a restart, the network (lib/connection.ts). */
   link: ConnLink;
   version: string;
+  /** Hub protocol contract decoded from hello (0 when omitted by an older Hub). */
+  hubProtocol: number;
+  minClientProtocol: number;
+  minAppBuild: number;
+  /** Set when Hub admission rejects this tab with app_too_old or hub_too_old. */
+  compatIssue: ClientCompatRefusal | null;
   /** What the hub can do (hello `features`): terminal_stream, terminal_control… */
   features: string[];
   /** Whether the hub's push grading switch is enabled (`hello.push_grading` / `push_grading` event). */
@@ -81,6 +96,8 @@ export interface State {
   readOnlySession: boolean;
   /** RFC3339 expiry timestamp announced by the hub for a read-only session (`hello.expires_at`). */
   readOnlyExpiresAt: string;
+  /** Optional cross-origin sandbox host advertised by `hello.sandbox_origin` for Lane 2C dual-iframe proxy. */
+  sandboxOrigin: string;
   /** This hub's name and its interconnected group (docs/archive/operations/plan-hub-mesh.md 2.6); empty on older hubs. */
   hubName: string;
   mesh: MeshHub[];
@@ -124,7 +141,7 @@ export interface State {
   /** Per-manager cursors for closed rows older than the bounded default list (#15683). */
   closedCursors: Record<string, TodoClosedCursor>;
   closedLoading: boolean;
-  closedError: string | null;
+  closedErrors: Partial<Record<string, { cursor: string; message: string }>>;
   /** Optional server-computed `board` projection tree from GET /todos under todos_v2 (#15800). */
   todoBoard: TodoBoardProjection | null;
   /** Per-assistant boards from the same response as the rows and the merged board. */
@@ -134,6 +151,16 @@ export interface State {
   todoRead?: TodoReadMetadata & Pick<TodoBoardRead, "settings_revisions_by_manager" | "count_revision" | "count_revisions_by_manager">;
   todosSupported: boolean;
   todosLoaded: boolean;
+  /** Highest to-do write sequence of the list held; 0 from an older hub. */
+  todoWriteSeq: number;
+  /** A complete list read is under way, so a missing row is not proof of deletion yet. */
+  todoRefreshing: boolean;
+  /** When an unknown todo id was first seen by the immediate-refetch path (legacy grace window). */
+  todoFirstSeen: Record<string, number>;
+  /** When the explicit refetch for an unknown todo id last completed successfully. */
+  todoRefetchDone: Record<string, number>;
+  /** Ids the list left out that GET /todos/{id} answered 404 for: deleted on the hub, the only proof a card may say so. */
+  todoGone: Record<string, true>;
   todosError: string | null;
   spacesSupported: boolean;
 }
@@ -160,13 +187,18 @@ function emptyTodoRead(supported = true, loaded = false) {
     sharedBlockers: [],
     closedCursors: {},
     closedLoading: false,
-    closedError: null,
+    closedErrors: {},
     todoBoard: null,
     boardsByManager: undefined,
     scopedTodoBoard: undefined,
     todoRead: undefined,
     todosSupported: supported,
     todosLoaded: loaded,
+    todoWriteSeq: 0,
+    todoRefreshing: false,
+    todoFirstSeen: {},
+    todoRefetchDone: {},
+    todoGone: {},
     todosError: null,
     spacesSupported: supported,
   };
@@ -176,10 +208,15 @@ let state: State = {
   conn: "connecting",
   link: { ...NO_LINK, networkUp: networkUp() },
   version: "",
+  hubProtocol: 0,
+  minClientProtocol: 0,
+  minAppBuild: 0,
+  compatIssue: null,
   features: [],
   pushGrading: false,
   readOnlySession: isTemporaryViewSession(),
   readOnlyExpiresAt: "",
+  sandboxOrigin: "",
   hubName: "",
   mesh: [],
   machines: [],
@@ -229,6 +266,11 @@ function notifySoon() {
   if (typeof requestAnimationFrame === "function") notifyFrame = requestAnimationFrame(notify);
 }
 
+function* changedSessionRows(next: State, patch: Partial<State>) {
+  if ("sessions" in patch) for (const rows of Object.values(next.sessions)) yield* rows;
+  if ("sessionSummaries" in patch) yield* next.sessionSummaries;
+}
+
 function set(patch: Partial<State>) {
   const next = { ...state, ...patch };
   // Most sessions never encounter a deletion: only filter affected collections once one is known.
@@ -243,10 +285,7 @@ function set(patch: Partial<State>) {
   state = settleLaunchState(state, patch);
   if (viewed.size && ("sessions" in patch || "sessionSummaries" in patch || "assistant" in patch)) seeViewed(false);
   if ("sessions" in patch || "sessionSummaries" in patch) {
-    const updated: Session[] = [];
-    if ("sessions" in patch) for (const rows of Object.values(state.sessions)) updated.push(...rows);
-    if ("sessionSummaries" in patch) updated.push(...state.sessionSummaries);
-    if (updated.length) holdNotedSeen(updated);
+    holdNotedSeen(changedSessionRows(state, patch));
   }
   if (pushing) notifySoon();
   else notify();
@@ -323,6 +362,9 @@ runtimeSessions.subscribe(() => {
   }
   if (rows !== state.sessionSummaries || counts !== state.sessionCounts) set({ sessionSummaries: rows, sessionCounts: counts });
 });
+// readFirst / rebaseline rows never reach onDelta; follow them too so a conversation the held /assistant answer does
+// not list is read again (same-manager machines included), instead of waiting for a reload (#31841).
+runtimeSessions.setBaselineListener((rows) => followConversations(rows));
 runtimeAgents.subscribe(() => {
   const { rows } = runtimeAgents.getSnapshot();
   if (rows.length) holdNotedSeen(rows);
@@ -339,7 +381,7 @@ onRuntimeChanges((upsert, remove) => {
 });
 
 /** What a summary row (`waiting` present) says by leaving a field out: none (docs/protocol/protocol.md "Summary rows"). */
-const SUMMARY_FLAGS = ["view", "locallySeen", "quiet", "awaits_reply", "starting", "awaiting_first_message", "start_error", "start_error_code",
+const SUMMARY_FLAGS = ["unseen_result", "view", "locallySeen", "quiet", "awaits_reply", "starting", "awaiting_first_message", "start_error", "start_error_code",
   "turn_error", "turn_error_kind", "turn_error_code", "turn_error_resets_at", "turn_error_resumes"] as const;
 
 /** `row` as a changed list row says it is now: a complete row is the row; a summary row goes over the fields it
@@ -360,10 +402,15 @@ function listedOver(row: Session, listed: Session): Session {
 function followConversations(upsert: Session[]) {
   const a = state.assistant;
   if (!a || !upsert.length) return;
+  // A hub stamps each row with its manager: the same manager's conversations on another computer belong to this
+  // page's answer too (#31841). Rows without manager fall back to the single-machine rule.
+  const admitted = upsert.filter((row) => rowBelongsToAssistant(a, row));
+  if (!admitted.length) return;
+  askAboutUnlisted(admitted);
+  // Assistant conversation ids are globally unique, so the overlay map stays id-keyed; the kept details below stay
+  // host-machine-only because state.sessions is per machine.
   const changed = new Map<string, Session>();
-  for (const row of upsert) if (row.machine_id === a.machine_id) changed.set(row.session_id, row);
-  if (!changed.size) return;
-  askAboutUnlisted([...changed.values()]);
+  for (const row of admitted) changed.set(row.session_id, row);
   const ids = new Set(a.conversations.map((c) => c.session_id));
   let moved = false;
   const conversations = a.conversations.map((c) => {
@@ -377,14 +424,14 @@ function followConversations(upsert: Session[]) {
   let keptMoved = false;
   const nextKept = !kept || !runtimeSessions.isSummary() ? kept : kept.map((s) => {
     const row = changed.get(s.session_id);
-    if (!row || !(s.assistant || ids.has(s.session_id))) return s;
+    if (!row || row.machine_id !== a.machine_id || !(s.assistant || ids.has(s.session_id))) return s;
     const next = listedOver(s, row);
     if (next !== s) keptMoved = true;
     return next;
   });
   if (!moved && !keptMoved) return;
   set({
-    ...(moved ? { assistant: { ...a, conversations } } : {}),
+    ...(moved ? { assistant: withRuntimeConversations(a, conversations) } : {}),
     ...(keptMoved && nextKept ? { sessions: { ...state.sessions, [a.machine_id]: nextKept } } : {}),
   });
 }
@@ -439,25 +486,34 @@ export function taskSessionLookup(s: Pick<State, "sessions" | "sessionSummaries"
 }
 
 const taskRowsAsked = new Set<string>();
-/** An open task's agent that no list row or chat detail has (outside the Agents window and quiet since it loaded): one
- *  exact lookup for it (`sessions_lookup`), then the list's deltas keep it (#3274). */
+const TASK_LOOKUPS_AT_ONCE = 4;
+/** An open task's agent that no list row or chat detail has (outside the Agents window and quiet since it loaded):
+ *  exact lookups (`sessions_lookup`), bounded in concurrency and applied as a single batch, then list deltas keep them (#3274). */
 async function lookUpTaskAgents() {
   if (!state.features.includes(SESSIONS_LOOKUP_FEATURE)) return;
   const listed = new Set(state.sessionSummaries.map(runtimeIdentity));
   const missing = [...openTaskAgents()].filter((id) => !taskRowsAsked.has(id) && !listed.has(id) && !(id in state.taskRows)
-    && !(state.sessions[JSON.parse(id)[0]] ?? []).some((s) => runtimeIdentity(s) === id));
-  for (const id of missing.slice(0, 20)) {
-    taskRowsAsked.add(id);
-    const [mid, sid] = JSON.parse(id) as [string, string];
-    const params = new URLSearchParams({ summary: "1", limit: "1", machine_id: mid, session_id: sid });
-    try {
-      const page = await api<{ sessions?: Session[] }>(`/sessions?${params}`);
-      const row = page?.sessions?.[0];
-      if (row && runtimeIdentity(row) === id) keepTaskRows([row]);
-    } catch {
-      taskRowsAsked.delete(id); // asked again with the next todos or connection
+    && !(state.sessions[JSON.parse(id)[0]] ?? []).some((s) => runtimeIdentity(s) === id)).slice(0, 20);
+  if (!missing.length) return;
+  for (const id of missing) taskRowsAsked.add(id);
+  const found: Session[] = [];
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < missing.length) {
+      const id = missing[cursor++];
+      const [mid, sid] = JSON.parse(id) as [string, string];
+      const params = new URLSearchParams({ summary: "1", limit: "1", machine_id: mid, session_id: sid });
+      try {
+        const page = await api<{ sessions?: Session[] }>(`/sessions?${params}`);
+        const row = page?.sessions?.[0];
+        if (row && runtimeIdentity(row) === id) found.push(row);
+      } catch {
+        taskRowsAsked.delete(id); // asked again with the next todos or connection
+      }
     }
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(TASK_LOOKUPS_AT_ONCE, missing.length) }, worker));
+  if (found.length) keepTaskRows(found);
 }
 
 /** The exact lookups of pending cards' sessions (#8584): the row the hub returned (none: it has no such session) and
@@ -654,7 +710,8 @@ export function applyCompleteSessions(rows: Session[], remove: string[] = [], al
   const assistant = state.assistant;
   const full = new Map(rows.map((row) => [runtimeIdentity(row), row]));
   const gone = new Set(remove);
-  set({ ...also, sessions: by, ...(assistant ? { assistant: { ...assistant, conversations: assistant.conversations.filter((row) => !gone.has(runtimeIdentity(row))).map((row) => full.get(runtimeIdentity(row)) ?? row) } } : {}) });
+  const conversations = assistant?.conversations.filter((row) => !gone.has(runtimeIdentity(row))).map((row) => full.get(runtimeIdentity(row)) ?? row);
+  set({ ...also, sessions: by, ...(assistant && conversations ? { assistant: withRuntimeConversations(assistant, conversations) } : {}) });
 }
 
 // Selectors may build new arrays / objects: a result shallow-equal to the last one is the last one, so
@@ -688,6 +745,13 @@ export function useStore<T>(select: (s: State) => T): T {
     return v;
   };
   return useSyncExternalStore(subscribe, get, get); // the third: static rendering (tests)
+}
+
+/** A restored display snapshot cannot authorize an assistant-scoped feature read. */
+export function liveAssistantProfile(owner?: string): AssistantInfo | null {
+  if (restoredAssistant) return null;
+  if (owner !== undefined && owner !== shownProfileOwner) return null;
+  return state.assistant;
 }
 
 // The page's Offline (lib/shell.ts unreachable) as one flag, followed from every change of the state whatever is drawn:
@@ -761,8 +825,11 @@ export interface ItemsEvent {
   session_id: string;
   items: Item[];
   history?: string;
+  clear_floor_seq?: number;
   to_seq?: number;
   from_seq?: number;
+  /** Highest committed seq when unexported projected live steps follow it (`committed_to_seq < to_seq`). */
+  committed_to_seq?: number;
   backlog?: boolean;
   more_after?: boolean;
   /** Only on a replay counted back from the end (a subscribe without since_seq): whether older items exist. */
@@ -809,10 +876,16 @@ type HubListener = (msg: Record<string, unknown>) => void;
 const hubListeners = new Map<string, Set<HubListener>>();
 // Private UI trees retain their original JSON for strict numeric/schema validation.
 const privateStreamListeners = new Set<(raw: string) => void>();
+const uiPlacementListeners = new Set<HubListener>();
 const socketListeners = new Set<(connected: boolean) => void>();
 export function onPrivateUIStream(listener: (raw: string) => void) {
   privateStreamListeners.add(listener);
   return () => { privateStreamListeners.delete(listener); };
+}
+/** Public placement hello and invalidation frames belong to the authenticated socket's owner. */
+export function onUIPlacementMessage(listener: HubListener) {
+  uiPlacementListeners.add(listener);
+  return () => { uiPlacementListeners.delete(listener); };
 }
 export function onAppSocket(listener: (connected: boolean) => void) {
   socketListeners.add(listener);
@@ -847,7 +920,6 @@ let authenticatedSocket: WebSocket | null = null;
 let socketToken = "";
 let retry = 0;
 let retryTimer: number | undefined;
-let sidebarTimer: ReturnType<typeof setTimeout> | undefined;
 let lastMessage = 0;
 let lastPing = 0;
 let stopped = true;
@@ -858,6 +930,11 @@ let fastTries = 0;
 let graceTimer: number | undefined;
 // The hub said hub_restarting on this socket: its close is a restart whatever the close code.
 let restartNotice = false;
+// Attempts in a row the hub answered and refused while this browser's sign-in still worked (probeCredential), and no
+// attempt before refusedUntil (the hub's Retry-After): they space the retries out (lib/reconnect.ts refusedDelay). A
+// hello, or signing out, starts over.
+let refusals = 0;
+let refusedUntil = 0;
 let cursor: EventCursor = NO_CURSOR;
 // Tracks the active failed-upgrade HTTP probe episode so stale probe results settling after hello, disconnect, or a
 // credential change cannot poison state.link.lastError or block later disconnect probes.
@@ -873,7 +950,44 @@ function cancelLinkProbe() {
   prev?.abort();
 }
 
+function nonNegativeInt(value: unknown): number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function helloProtocols(msg: Record<string, unknown>) {
+  return {
+    hubProtocol: nonNegativeInt(msg.protocol),
+    minClientProtocol: nonNegativeInt(msg.min_client_protocol),
+    minAppBuild: nonNegativeInt(msg.min_app_build),
+  };
+}
+
+/** Evaluates compatibility from a hello payload (missing optional fields default to 0 for N-1 Hubs). */
+export function evaluateHubCompat(
+  hello: Record<string, unknown>,
+  clientProtocol = CLIENT_PROTOCOL,
+  minHubProtocol = MIN_HUB_PROTOCOL,
+): ClientCompatCode | null {
+  const { hubProtocol, minClientProtocol } = helloProtocols(hello);
+  if (minClientProtocol > 0 && clientProtocol < minClientProtocol) return "app_too_old";
+  if (hubProtocol > 0 && hubProtocol < minHubProtocol) return "hub_too_old";
+  return null;
+}
+
+onClientCompatRefusal((refusal) => {
+  stopped = true;
+  clearTimeout(retryTimer);
+  cancelLinkProbe();
+  if (ws && authenticatedSocket === ws && ws.readyState === WebSocket.OPEN) ws.close();
+  set({
+    compatIssue: refusal,
+    conn: "offline",
+    link: { ...state.link, nextTry: 0, restarting: false, lastError: refusal.message || state.link.lastError },
+  });
+});
+
 export function send(msg: Record<string, unknown>) {
+  if (isWriteBlockedByCompat()) return;
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
 }
 
@@ -885,7 +999,7 @@ function sendHello(sock: WebSocket) {
   // the interface language: this connection's text, and the user's language for pushes and the assistant (docs/protocol/i18n.md)
   // and what it can render: MCP forms and links come only to a socket that says so
   // device_id: this browser's (lib/device-id.ts), so the hub pushes nothing to it while a page is open (#7459)
-  sock.send(JSON.stringify({ type: "client_hello", platform: CLIENT_PLATFORM, version: CLIENT_VERSION, instance: clientInstance, features: [...CLIENT_FEATURES, ...helloExtras()], locale: currentLanguage(), device_id: helloDeviceId(), heartbeat: { pong_timeout: CLIENT_PONG_TIMEOUT } }));
+  sock.send(JSON.stringify({ type: "client_hello", platform: CLIENT_PLATFORM, version: CLIENT_VERSION, client_protocol: CLIENT_PROTOCOL, min_hub_protocol: MIN_HUB_PROTOCOL, instance: clientInstance, features: [...CLIENT_FEATURES, ...helloExtras()], locale: currentLanguage(), device_id: helloDeviceId(), heartbeat: { pong_timeout: CLIENT_PONG_TIMEOUT } }));
 }
 
 /** Sets what client_hello declares beyond CLIENT_FEATURES, from the next hello on. */
@@ -899,6 +1013,7 @@ export function sayHello() {
 }
 
 export function connect() {
+  if (state.compatIssue) return;
   setCompatibilityFeatures([]);
   const cold = stopped && !state.loaded;
   stopped = false;
@@ -909,26 +1024,19 @@ export function connect() {
   socketToken = getToken();
   const sockOwner = credentialOwner();
   if (probeAbort && probeOwner !== sockOwner) cancelLinkProbe();
-  if (cold && socketToken) {
-    // Give a fast hello the only read. If it takes longer, show the REST snapshots while waiting for the socket.
-    // The normal hello refresh still covers changes between these snapshots and the start of the event stream.
-    sidebarTimer = setTimeout(() => {
-      if (sockOwner !== credentialOwner()) return;
-      void refreshAssistant({ coalesce: true }).catch(() => {});
-      void refreshTodos({ coalesce: true });
-    }, 250);
-  }
+  let refreshOnHello = refresh;
   directionTreeAwaitsHello(true); // its hello reads the direction tree: the screens wait for that read
-  const sock = new WebSocket(`${proto}//${location.host}${BASE}/api/v1/ws?${wsQuery(socketToken, cursor, [SESSIONS_LIST_FEATURE, SESSIONS_LIST_CHANGES_FEATURE, SESSIONS_DELTA_FEATURE, SESSION_LIVE_FEATURE, ...CLIENT_FEATURES.slice(4, 7)])}`);
+  const query = wsQuery(cursor, [SESSIONS_LIST_FEATURE, SESSIONS_LIST_CHANGES_FEATURE, SESSIONS_DELTA_FEATURE, SESSION_LIVE_FEATURE, ...CLIENT_FEATURES.slice(4, 7)]);
+  const sock = new WebSocket(`${proto}//${location.host}${BASE}/api/v1/ws?${query}`, wsAuthProtocols(socketToken));
   ws = sock;
   restartNotice = false;
   // an attempt does not move offline back to connecting: the pill stays on one phase while the hub is down instead of
   // flipping at every backoff tick (the app's ConnectionTitle); shownConn decides it when the attempt fails
+  let opened = false; // the handshake went through: a close before the hello is no refusal
   sock.onopen = () => {
+    opened = true;
     socketOpenedAt = Date.now(); // a direction tree read since then serves this hello (lib/direction-tree.ts)
     sendHello(sock);
-    retry = 0;
-    fastTries = 0;
     lastMessage = Date.now();
     lastPing = Date.now();
   };
@@ -945,14 +1053,40 @@ export function connect() {
       if (appSocketReady()) privateStreamListeners.forEach((listener) => listener(ev.data));
       return; // Private trees never enter the global replay cursor or store.
     }
+    if (msg.type === "ui_placements_changed") {
+      // The placement reader checks the public source identity independently of the assistant displayed.
+      if (appSocketReady() && sockOwner === credentialOwner()) uiPlacementListeners.forEach((listener) => listener(msg));
+      return;
+    }
+    if (msg.type === "error" && isCompatCode(msg.code)) {
+      noteClientCompatRefusal(msg.code, typeof msg.error === "string" ? msg.error : "");
+      return;
+    }
+    const refreshAfterHello = refreshOnHello;
     if (msg.type === "hello") {
+      const compat = evaluateHubCompat(msg);
+      const diagnostic = !("hub_id" in msg) && !("features" in msg) && "server_version" in msg && "build" in msg
+        && "protocol" in msg && "min_client_protocol" in msg && "min_app_build" in msg;
+      if (compat || diagnostic) {
+        set({ version: String(msg.server_version ?? state.version), ...helloProtocols(msg) });
+        if (compat) noteClientCompatRefusal(compat);
+        return;
+      }
+      refreshOnHello = refresh;
       authenticatedSocket = sock;
+      retry = 0;
+      fastTries = 0;
+      refusals = 0;
+      refusedUntil = 0;
       cancelLinkProbe();
     }
     pushing = true;
     try {
-      onMessage(msg);
-      if (msg.type === "hello") socketChanged(true);
+      onMessage(msg, refreshAfterHello);
+      if (msg.type === "hello") {
+        socketChanged(true);
+        if (appSocketReady() && sockOwner === credentialOwner()) uiPlacementListeners.forEach((listener) => listener(msg));
+      }
     } finally {
       pushing = false;
     }
@@ -964,7 +1098,11 @@ export function connect() {
     ws = null;
     setCompatibilityFeatures([]);
     socketChanged(false);
-    if (stopped) return;
+    if (ev.code === 1008 && isCompatCode(ev.reason)) {
+      noteClientCompatRefusal(ev.reason);
+      return;
+    }
+    if (stopped || state.compatIssue) return;
     // 4001 is wsCloseReadOnlyExpired: a temporary read-only view link or read-only session ended.
     // Exit immediately instead of spinning reconnect loops against an expired credential.
     if (ev.code === 4001) {
@@ -985,7 +1123,7 @@ export function connect() {
       probeOwner = sockOwner;
       void probeEdge(
         undefined,
-        () => (probeCurrent() ? probeCredential(probeCurrent, controller.signal) : Promise.resolve()),
+        () => (probeCurrent() ? probeCredential(probeCurrent, controller.signal, !opened) : Promise.resolve()),
         (reason) => {
           if (probeCurrent()) setLinkError(reason);
         },
@@ -1008,8 +1146,10 @@ export function connect() {
     }
     const since = drop ? now - drop.at : Infinity;
     const fast = Boolean(drop?.restart) && since < RESTART_FAST_MS;
-    // the ordinary backoff counts its own attempts: after a restart's quick phase it starts again from the fast one
-    const wait = retryDelay(fast ? fastTries : retry - fastTries, Boolean(drop?.restart), since, Math.random());
+    // the ordinary backoff counts its own attempts: after a restart's quick phase it starts again from the fast one;
+    // after refusals while the sign-in works, the slow one
+    const wait = refusals > 0 && !restart ? refusedDelay(refusals, Math.random(), refusedUntil - now)
+      : retryDelay(fast ? fastTries : retry - fastTries, Boolean(drop?.restart), since, Math.random());
     if (fast) fastTries++;
     retry++;
     const conn = shownConn(drop, retry - 1, now);
@@ -1018,6 +1158,15 @@ export function connect() {
     set(conn !== state.conn ? { conn, link } : { link }); // inside the grace: the page still looks online
     retryTimer = window.setTimeout(connect, wait);
   };
+  if (cold && socketToken) {
+    // A tunnel hello takes several round trips and arrives too late for a 250 ms head start to help.
+    // Start both reads now. Even an early hello adds at most one read per list.
+    // That read uses the ETag saved by a successful startup read when available and fetches the full list otherwise.
+    const current = () => ws === sock && sockOwner === credentialOwner();
+    const readAssistant = afterStartupRead(refreshAssistant({ coalesce: true }), refreshAssistant, current);
+    const readTodos = afterStartupRead(refreshTodos({ coalesce: true }), refreshTodos, current);
+    refreshOnHello = () => current() ? refreshState(readAssistant, readTodos) : refresh();
+  }
 }
 
 const setLinkError = (reason: string) => {
@@ -1029,15 +1178,39 @@ const setLinkError = (reason: string) => {
 // read asks. A credential it no longer takes (removed in Settings › Devices, or the hub forgot it) answers 401, which
 // api() hands to the sign-in page with "signed out" (App.tsx handleUnauthorized) instead of retrying as if the hub were
 // out of reach. Other HTTP/API rejections surface their error detail in ConnectionDetails; network errors change nothing.
-const probeCredential = (isCurrent: () => boolean, signal: AbortSignal) =>
+// When the handshake itself failed (`refused`), a credential that still works means the hub refused the socket:
+// socketRefused; so does a 429 asking to wait.
+const probeCredential = (isCurrent: () => boolean, signal: AbortSignal, refused: boolean) =>
   api("/machines", { timeout: 15_000, signal, isAuthContextCurrent: isCurrent }).then(
     () => {
-      if (isCurrent() && state.link.lastError) set({ link: { ...state.link, lastError: undefined } });
+      if (!isCurrent()) return;
+      if (refused) socketRefused(0, t("lib-connection.socket_refused"));
+      else if (state.link.lastError) set({ link: { ...state.link, lastError: undefined } });
     },
     (e: unknown) => {
-      if (isCurrent() && e instanceof ApiError && e.status >= 400 && e.message) setLinkError(e.message);
+      if (!isCurrent() || !(e instanceof ApiError)) return;
+      if (e.status === 429) socketRefused((e.retryAfter ?? 0) * 1000, e.message);
+      else if (e.status >= 400 && e.message) setLinkError(e.message);
     },
   );
+
+// The hub answered, and refused the socket although it takes this browser's credential (an older hub that does not
+// read the sign-in this page sends on the socket, a proxy without WebSocket support), or asked to wait: say why, and
+// push the next attempt out (refusedDelay) instead of trying again within seconds (#28863). An attempt under way
+// waits the same once it closes.
+function socketRefused(retryAfterMs: number, reason: string) {
+  refusals++;
+  const now = Date.now();
+  refusedUntil = Math.max(refusedUntil, now + retryAfterMs);
+  const link: ConnLink = { ...state.link, lastError: reason.trim() || state.link.lastError };
+  if (!ws && !stopped) {
+    const wait = refusedDelay(refusals, Math.random(), refusedUntil - now);
+    clearTimeout(retryTimer);
+    retryTimer = window.setTimeout(connect, wait);
+    link.nextTry = now + wait;
+  }
+  set({ link });
+}
 
 // The grace is over and the socket is still not back: show it as before.
 function showDrop() {
@@ -1070,9 +1243,10 @@ export function disconnect() {
   cancelLinkProbe();
   retry = 0;
   fastTries = 0;
+  refusals = 0;
+  refusedUntil = 0;
   // a reconnect scheduled after a drop would otherwise fire connect(), which clears stopped (signed out: an empty token)
   clearTimeout(retryTimer);
-  clearTimeout(sidebarTimer);
   back();
   ws?.close();
   ws = null;
@@ -1104,6 +1278,11 @@ export function checkSocket() {
 setInterval(() => checkSocket(), 5_000);
 if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    // A card may have ended while this tab was hidden (another device answered it, a review superseded it). The
+    // websocket push can be missed while frozen; a cheap list reconciliation on return retires it before the owner
+    // presses a button that can no longer work.
+    void refreshTodos({ coalesce: true });
     if (!pageInFront()) return;
     if (pushedHidden) todosPushed();
     if (!stopped && (!ws || Date.now() - lastMessage > 40_000)) connect();
@@ -1123,18 +1302,42 @@ if (typeof window !== "undefined") {
 /** The tree read again: its leaders become the assistant's (a new one not listed yet: the assistant is read again). */
 /** When the socket last opened. */
 let socketOpenedAt = 0;
+/** Monotonic counter bumped whenever a fresh assistant profile or role mutation lands, preventing stale tree reads from overwriting newer roles. */
+let assistantRoleRev = 0;
 
 async function followDirections(changed = false) {
   if (pageOf() !== "") return; // the tree is the default assistant's (docs/protocol/protocol.md)
+  const roleRevBefore = assistantRoleRev;
   const ids = await readDirectionTree(changed, changed ? undefined : socketOpenedAt);
   const a = state.assistant;
   if (!ids || !a) return;
+  const currentLeaders = (a.leaders ?? []).filter((id) => id !== a.main);
+  const differs = JSON.stringify(ids) !== JSON.stringify(currentLeaders);
+  // A newer assistant profile or optimistic role mutation landed while this direction tree read was in flight:
+  // never roll back leaders/pinned_conversations to an older tree snapshot. Reconcile if this came from a push.
+  if (assistantRoleRev !== roleRevBefore) {
+    if (changed && differs) void refreshAssistant({ coalesce: true }).catch(() => {});
+    return;
+  }
   const known = new Set(a.conversations.map((c) => c.session_id));
   for (const s of state.sessions[a.machine_id] ?? []) {
     if (s.assistant && !s.space && !s.archived && sameManager(s.manager, a.manager) && availableConversation(s)) known.add(s.session_id);
   }
-  if (JSON.stringify(ids) !== JSON.stringify((a.leaders ?? []).filter((id) => id !== a.main))) {
-    set({ assistant: { ...a, leaders: ids } });
+  if (differs) {
+    const pinned_conversations = filterOrdinaryPins(a.pinned_conversations, { ...a, leaders: ids });
+    const pinConflict = a.pinned_conversations !== undefined
+      && (pinned_conversations?.length ?? 0) !== a.pinned_conversations.length;
+    set({
+      assistant: {
+        ...a,
+        leaders: ids,
+        ...(pinned_conversations !== undefined ? { pinned_conversations } : {}),
+      },
+    });
+    // On new-protocol managers, reconcile the full role snapshot so leaders and pinned_conversations stay atomic.
+    if (a.conversation_pins_supported && (changed || pinConflict)) {
+      void refreshAssistant({ coalesce: true }).catch(() => {});
+    }
   }
   if (ids.some((id) => !known.has(id) && !isExternalDirection(id))) void refreshAssistant().catch(() => {});
 }
@@ -1156,6 +1359,23 @@ function applyCountsView(event: CountsViewEvent) {
   set({ countsViews });
 }
 
+const conversationCapabilities = ["assistant_segments", "assistant_direction_clear", "assistant_new_segment"] as const;
+
+// The socket may get its hello before the default manager connects (#30069).
+// Only the live roster can refresh these conversation flags. An older hub omits them.
+export function syncConversationFeatures(expected: string[], manager?: { online: boolean } &
+  Partial<Record<typeof conversationCapabilities[number], boolean>>) {
+  if (!manager || expected !== state.features || !appSocketReady()) return;
+  let features = expected;
+  for (const key of conversationCapabilities) {
+    if (typeof manager[key] !== "boolean") continue;
+    const supported = manager.online && manager[key];
+    if (supported === features.includes(key)) continue;
+    features = supported ? [...features, key] : features.filter((f) => f !== key);
+  }
+  if (features !== expected) set({ features });
+}
+
 /** The roster removes views of managers it no longer lists and of online managers that lost the capability. */
 export function syncCountsRoster(roster: { managers: readonly { id: string; online: boolean; installing?: string; counts_view?: boolean }[] } | null) {
   if (!roster) return;
@@ -1168,13 +1388,14 @@ export function syncCountsRoster(roster: { managers: readonly { id: string; onli
   }
 }
 
-function onMessage(msg: Record<string, unknown>) {
+function onMessage(msg: Record<string, unknown>, refreshOnHello: () => Promise<void>) {
   cursor = msg.type === "hello" ? afterHello(cursor, msg) : afterEvent(cursor, msg);
   switch (msg.type) {
     case "hello": {
-      clearTimeout(sidebarTimer);
       receiptOwner = msg.message_send_state === 1 ? credentialOwner() : undefined;
       setPublishedImageLimits(msg.image_limits);
+      // Manual mark as read (#7356): read the hub's switch again (another hub, or one that came back, may say otherwise)
+      void import("./read-setting").then((m) => m.refreshReadSetting(), () => {});
       setCompatibilityFeatures(Array.isArray(msg.features) ? msg.features as string[] : []);
       const mesh = (msg.mesh as { hubs?: MeshHub[] } | undefined)?.hubs;
       // a hub that folds side sessions into their parent's chat (#7944): set before the features, which redraw the lists
@@ -1183,10 +1404,14 @@ function onMessage(msg: Record<string, unknown>) {
         conn: "online",
         link: { ...state.link, nextTry: 0, restarting: false, networkUp: true, lastError: undefined },
         version: String(msg.server_version ?? ""),
+        hubProtocol: nonNegativeInt(msg.protocol),
+        minClientProtocol: nonNegativeInt(msg.min_client_protocol),
+        minAppBuild: nonNegativeInt(msg.min_app_build),
         features: Array.isArray(msg.features) ? (msg.features as string[]) : [],
         pushGrading: msg.push_grading === true,
         readOnlySession: msg.read_only === true || isTemporaryViewSession(),
         readOnlyExpiresAt: typeof msg.expires_at === "string" ? msg.expires_at : "",
+        sandboxOrigin: typeof msg.sandbox_origin === "string" ? msg.sandbox_origin : "",
         hubName: typeof msg.hub_name === "string" ? msg.hub_name : "",
         mesh: Array.isArray(mesh) ? mesh : [],
       });
@@ -1230,8 +1455,8 @@ function onMessage(msg: Record<string, unknown>) {
       if (!isResumed(msg)) {
         invalidateInFlightGets();
         void followDirections(); // the direction tree again: a `directions` may have been missed while away
-        void refresh();
-        void refreshAgentSessions();
+        void refreshOnHello();
+        refreshAgentSessionsOnHello();
         if (!state.readOnlySession) void refreshAgentPrefs();
       }
       // Overview and attention signals need counts even when the paged sidebar is closed. Read at once when a
@@ -1247,14 +1472,30 @@ function onMessage(msg: Record<string, unknown>) {
       // follow at once (#4331: a sixth leader stayed hidden until a reload); a read already out may predate the change
       void followDirections(true);
       break;
-    case "assistant_settings":
+    case "assistant_settings": {
+      if ("sidebar" in msg) {
+        const count = (msg.sidebar as { unarchived_chat_count?: unknown } | null)?.unarchived_chat_count;
+        if (typeof msg.manager === "string" && msg.manager && typeof count === "number" && Number.isSafeInteger(count) && count >= 0) {
+          const sidebar = { unarchived_chat_count: count };
+          sidebarUpdates.set(msg.manager, { revision: ++sidebarRevision, sidebar });
+          if (fromShownManager(msg) && state.assistant) {
+            set({ assistant: { ...state.assistant, sidebar } });
+            readMissingConversations(count);
+          }
+        }
+        break;
+      }
       if (typeof msg.manager !== "string" || !msg.manager) break;
       if (!defaultKnown() || fromShownManager(msg)) {
+        keptAssistants.delete(managerHeaderFor("/assistant") ?? "");
         assistantAsked.forget();
         void refreshAssistant({ coalesce: true }).catch(() => {});
+      } else {
+        keptAssistants.delete(msg.manager);
       }
       void refreshTodos({ invalidate: true });
       break;
+    }
     case "assistant_labs_seen":
       if (Array.isArray(msg.labs_seen) && msg.labs_seen.length <= 64 && msg.labs_seen.every((id) => typeof id === "string")) {
         acceptLabsSeen(messageManager(msg), msg.labs_seen);
@@ -1267,7 +1508,7 @@ function onMessage(msg: Record<string, unknown>) {
       break;
     case "machines":
       machinesRev++;
-      set({ machines: stableMachines(state.machines, (msg.machines as Machine[] | null) ?? []) });
+      set({ machines: receivedMachines((msg.machines as Machine[] | null) ?? null) });
       break;
     case "counts": {
       if (typeof msg.manager !== "string" || !msg.manager) break;
@@ -1299,12 +1540,9 @@ function onMessage(msg: Record<string, unknown>) {
     case "sessions_delta": {
       const mid = msg.machine_id as string;
       sessionsChanged(mid);
-      const list = applySessionDelta(
-        state.sessions[mid] ?? [],
-        (msg.upsert as Session[]) ?? [],
-        (msg.remove as string[]) ?? [],
-      );
-      set({ sessions: { ...state.sessions, [mid]: list }, ...syncAssistant(mid, list) });
+      const upsert = (msg.upsert as Session[]) ?? [];
+      const list = applySessionDelta(state.sessions[mid] ?? [], upsert, (msg.remove as string[]) ?? []);
+      set({ sessions: { ...state.sessions, [mid]: list }, ...syncAssistant(mid, upsert) });
       break;
     }
     case "session": {
@@ -1438,7 +1676,12 @@ async function refreshPins() {
 export function applyMachine(m: Machine) {
   if (!state.machines.some((x) => x.id === m.id)) return;
   machinesRev++;
-  set({ machines: stableMachines(state.machines, state.machines.map((x) => (x.id === m.id ? { ...x, ...m } : x))) });
+  set({ machines: receivedMachines(state.machines.map((x) => (x.id === m.id ? { ...x, ...m } : x))) });
+}
+
+function receivedMachines(next: Machine[] | null): Machine[] {
+  noteNodeVersions(next);
+  return stableMachines(state.machines, next ?? []);
 }
 
 /** `next`, with each machine that is the same as `prev`'s of that id (sameValue) kept as `prev`'s object, and `prev`
@@ -1518,7 +1761,7 @@ export function markRowSeen(shown: Session) {
   const cached = state.sessions[s.machine_id]?.find((row) => row.session_id === s.session_id);
   // A newer list summary updates only an existing detail's list fields. Keep paged-only summaries off the detail cache.
   const updated = cached && (cached === s ? cached : { ...listedOver(cached, s), waiting: cached.waiting });
-  markSingleSeen(s, updated);
+  markSingleSeen(s, updated, true); // the row's Mark as seen: the user's own, counts in manual mode (#7356)
 }
 
 /** "Mark all as seen": every finished one of these nobody has seen (Unread, Just finished) is seen now, in one update of the list (iOS AppModel.markSeen). The
@@ -1541,7 +1784,7 @@ export function markSeen(list: Session[]) {
     const s = current && seenRowTime(current) >= seenRowTime(given) ? current : given;
     const mark = newMark(s, Date.now(), now);
     if (!mark) continue;
-    marks[id] = deliverSeen(s.machine_id, s.session_id, mark);
+    marks[id] = deliverSeen(s.machine_id, s.session_id, { ...mark, manual: true }); // the user's own: counts in manual mode
     changed.push({ ...seenCopy(s), seen_at: now });
   }
   if (!changed.length) return;
@@ -1552,6 +1795,17 @@ export function markSeen(list: Session[]) {
 
 export function putLaunch(launch: AgentLaunch) {
   set({ launches: { ...state.launches, [launch.id]: launch } });
+}
+
+/** Forget one launch this device kept (a failed start the person discarded): nothing is sent, retried or acknowledged. */
+export function dropLaunch(id: string) {
+  const { launches } = state;
+  const launch = launches[id];
+  if (!launch) return;
+  releaseAttachments(launch.attachments);
+  const next = { ...launches };
+  delete next[id];
+  set({ launches: next });
 }
 
 export function setOutbox(key: string, list: OutboxEntry[]) {
@@ -1572,10 +1826,20 @@ export function markConversationDeleted(mid: string, sid: string) {
   delete outbox[key(mid, sid)];
   const taskRows = { ...state.taskRows };
   delete taskRows[id];
-  for (const [manager, info] of assistantByManager) assistantByManager.set(manager, { ...info, conversations: info.conversations.filter(availableConversation) });
+  for (const [manager, info] of assistantByManager) {
+    assistantByManager.set(manager, {
+      ...info,
+      conversations: info.conversations.filter(availableConversation),
+      ...(info.pinned_conversations ? { pinned_conversations: info.pinned_conversations.filter((pin) => pin.conversation_id !== sid) } : {}),
+    });
+  }
   send({ type: "unsubscribe", machine_id: mid, session_id: sid });
   sessionListeners.delete(key(mid, sid));
-  set({ outbox, taskRows, sessions: state.sessions, sessionSummaries: state.sessionSummaries, assistant: state.assistant });
+  const nextAssistant = state.assistant?.pinned_conversations?.some((pin) => pin.conversation_id === sid)
+    ? { ...state.assistant, pinned_conversations: state.assistant.pinned_conversations.filter((pin) => pin.conversation_id !== sid) }
+    : state.assistant;
+  if (nextAssistant !== state.assistant) assistantRoleRev++;
+  set({ outbox, taskRows, sessions: state.sessions, sessionSummaries: state.sessionSummaries, assistant: nextAssistant });
 }
 
 // A deleted conversation leaves the list right away; the hub's next sessions push agrees (docs/protocol/protocol.md DELETE /sessions).
@@ -1618,6 +1882,9 @@ export function upsertSession(s: Session, opts: { undelivered?: boolean } = {}) 
       merged.workflows = s.workflows;
       if (s.queued === undefined) delete merged.queued;
       else merged.queued = s.queued;
+      if (s.queued_unconfirmed === undefined) delete merged.queued_unconfirmed;
+      if (s.withdrawn_queued_ids === undefined) delete merged.withdrawn_queued_ids;
+      else merged.withdrawn_queued_ids = s.withdrawn_queued_ids;
       if (s.queued_relayed === undefined) delete merged.queued_relayed;
       else merged.queued_relayed = s.queued_relayed;
     } else {
@@ -1631,6 +1898,35 @@ export function upsertSession(s: Session, opts: { undelivered?: boolean } = {}) 
     return merged;
   });
   set({ sessions: { ...state.sessions, [s.machine_id]: next }, ...syncAssistant(s.machine_id, [s]) });
+}
+
+/**
+ * Optimistically records an archive/unarchive on the machine's live session row (#26006).
+ * The archive POST succeeds and `refreshAssistant()` drops the conversation from the
+ * assistant snapshot (withArchived=false), but the WS `sessions` list can lag; without
+ * this flag `sidebarConversations` re-injects the stale unarchived live row into Recent
+ * until the next push. The hub's own next sessions push agrees (it carries archived).
+ */
+export function setConversationArchived(machineId: string, sessionId: string, archived: boolean) {
+  const list = state.sessions[machineId];
+  if (!list?.some((x) => x.session_id === sessionId)) {
+    if (archived && state.assistant?.pinned_conversations?.some((pin) => pin.conversation_id === sessionId)) {
+      assistantRoleRev++;
+      patchAssistant({ pinned_conversations: state.assistant.pinned_conversations.filter((pin) => pin.conversation_id !== sessionId) });
+    }
+    return;
+  }
+  const next = list.map((x) => (x.session_id === sessionId ? { ...x, archived } : x));
+  const synced = syncAssistant(machineId, next);
+  const currentAssistant = synced.assistant ?? state.assistant;
+  if (archived && currentAssistant?.pinned_conversations?.some((pin) => pin.conversation_id === sessionId)) {
+    assistantRoleRev++;
+    synced.assistant = {
+      ...currentAssistant,
+      pinned_conversations: currentAssistant.pinned_conversations.filter((pin) => pin.conversation_id !== sessionId),
+    };
+  }
+  set({ sessions: { ...state.sessions, [machineId]: next }, ...synced });
 }
 
 /** What became of each conversation the assistant was read again for (unlistedConversations), by the page it was read
@@ -1684,11 +1980,19 @@ function readUnlisted(keys: string[]) {
 // current, to go with the sessions' own (one update, not two).
 function syncAssistant(mid: string, list: Session[]): Partial<State> {
   const a = state.assistant;
-  if (!a || a.machine_id !== mid) return {};
-  askAboutUnlisted(list);
+  if (!a) return {};
+  // A machine push is the assistant's own only by machine or by the stamped shared manager (#31841). The same-host
+  // fast path keeps the original whole-list behavior; a remote/empty envelope first stamps rows missing a machine with
+  // the envelope mid, then admits only belonging rows so unlisted asks and the overlay never touch the rest.
+  const sameHost = Boolean(a.machine_id) && a.machine_id === mid;
+  const admitted = sameHost ? list : list
+    .map((s) => (s.machine_id ? s : { ...s, machine_id: mid }))
+    .filter((s) => rowBelongsToAssistant(a, s));
+  if (!sameHost && !admitted.length) return {};
+  askAboutUnlisted(admitted);
   let changed = false;
   const convs = a.conversations.map((c) => {
-    const s = list.find((x) => x.session_id === c.session_id);
+    const s = admitted.find((x) => x.session_id === c.session_id && (!x.machine_id || !c.machine_id || x.machine_id === c.machine_id));
     if (!s) return c;
     // a push carries its machine's whole list, parsed anew in a full snapshot: a conversation it leaves as it was keeps
     // its object (the sidebar's memoized rows compare by identity)
@@ -1696,6 +2000,9 @@ function syncAssistant(mid: string, list: Session[]): Partial<State> {
     if (typeof s.waiting !== "boolean") {
       if (s.queued === undefined) delete next.queued;
       else next.queued = s.queued;
+      if (s.queued_unconfirmed === undefined) delete next.queued_unconfirmed;
+      if (s.withdrawn_queued_ids === undefined) delete next.withdrawn_queued_ids;
+      else next.withdrawn_queued_ids = s.withdrawn_queued_ids;
       if (s.queued_relayed === undefined) delete next.queued_relayed;
       else next.queued_relayed = s.queued_relayed;
     }
@@ -1703,7 +2010,7 @@ function syncAssistant(mid: string, list: Session[]): Partial<State> {
     changed = true;
     return next;
   });
-  return changed ? { assistant: { ...a, conversations: convs } } : {};
+  return changed ? { assistant: withRuntimeConversations(a, convs) } : {};
 }
 
 // ── pending interactions ───────────────
@@ -1886,18 +2193,18 @@ export function dropDelegated(id: string) {
 // Every request for a list the page keeps whole (/todos, /assistant), numbered: an answer to a request sent before the
 // one already applied is older than what the page shows (refresh() waits for /sessions too, seconds on a busy hub) and
 // must not put the old list back.
-function numbered<T>(path: string, read: (dedupe: boolean) => Promise<T> = (dedupe) => api<T>(path, { dedupe })) {
+function numbered(path: string) {
   let asked = 0;
   let applied = 0;
   return {
-    ask(dedupe = false) {
+    ask<T>(read: () => Promise<T>) {
       const n = ++asked;
       const owner = credentialOwner();
-      const answer = read(dedupe);
+      const answer = read();
       /** Whether this answer may be applied (no later request's answer is in place); if so it is the one in place now. */
-      const fresh = () => {
+      const fresh = (apply = true) => {
         if (n < applied || owner !== credentialOwner()) return false;
-        applied = n;
+        if (apply) applied = n;
         return true;
       };
       return { answer, fresh };
@@ -1917,29 +2224,31 @@ function numbered<T>(path: string, read: (dedupe: boolean) => Promise<T> = (dedu
 // to-do, a bounded closed window and the server's board projection, so it replaces this list whole; older closed
 // history uses the advertised cursor.
 // Memory only, one login's: reset() drops it, and a tag kept under another login is not sent.
-type TodosListAnswer = TodoBoardRead & TodoReadMetadata & { todos: Todo[] };
+type TodosListAnswer = TodoBoardRead & TodoReadMetadata & { todos: Todo[]; todo_write_seq?: number };
 
-let todoBoardReads: typeof import("../features/todos/board-reads") | undefined;
+let todoBoardReads: typeof import("../features/tasks/board-reads") | undefined;
 let keptTodos: { owner: string; etag: string; revision: string } | null = null;
 
 async function readTodos(dedupe = false) {
   const owner = credentialOwner();
   const kept = keptTodos?.owner === owner ? keptTodos : null;
-  let etag = "", revision = "", notModified = false;
+  let etag = "", revision = "", writeSeq = 0, notModified = false;
   const answer = await api<TodosListAnswer>("/todos", {
-    query: { closed_limit: "50" },
+    query: { closed_limit: TODO_LIST_CLOSED_LIMIT, fields: "list" },
     dedupe,
     headers: kept?.etag ? { "If-None-Match": kept.etag } : undefined,
     onResponse: (headers, status) => {
       notModified = status === 304;
       etag = (notModified ? kept?.etag : headers?.get("ETag")) ?? "";
       revision = headers?.get("X-Persona-Todos-Revision") ?? "";
+      writeSeq = Number(headers?.get("X-Persona-Todo-Write-Seq") ?? 0) || 0;
     },
   });
+  writeSeq ||= answer?.todo_write_seq ?? 0;
   // A failed chunk load leaves the rows usable and lets another read try the board again.
   const boardReady = !(answer?.board || answer?.boards_by_manager)
-    || !!(todoBoardReads ??= await import("../features/todos/board-reads").catch(() => undefined));
-  return { answer, owner, etag, revision, notModified, boardReady };
+    || !!(todoBoardReads ??= await import("../features/tasks/board-reads").catch(() => undefined));
+  return { answer, owner, etag, revision, writeSeq, notModified, boardReady };
 }
 
 export function applyScopedTodoBoard(scopedTodoBoard: NonNullable<State["scopedTodoBoard"]>, source: TodoBoardProjection) {
@@ -1947,8 +2256,42 @@ export function applyScopedTodoBoard(scopedTodoBoard: NonNullable<State["scopedT
 }
 
 type TodosRead = Awaited<ReturnType<typeof readTodos>>;
-const todosAsked = numbered<TodosRead>("/todos", readTodos);
-const assistantAsked = numbered<AssistantInfo>("/assistant");
+const todosAsked = numbered("/todos");
+const assistantAsked = numbered("/assistant");
+
+// The unmodified 200 body and its validator, partitioned by credential and route ("" for the default).
+type KeptAssistant = { owner: string; manager: string; etag: string; body: AssistantInfo; view?: AssistantInfo };
+const keptAssistants = new Map<string, KeptAssistant>();
+let shownAssistantRead: KeptAssistant | undefined;
+let sidebarRevision = 0;
+const sidebarUpdates = new Map<string, { revision: number; sidebar: NonNullable<AssistantInfo["sidebar"]> }>();
+// The pushed total a read was last sent for because the held answer fell short of it (#31841).
+let missingReadFor: number | undefined;
+
+/** The hub's sidebar total counts a conversation the held answer does not list: one the assistant opened with
+ *  conversation_new, whose list rows never brought it in (#31841; their way in, askAboutUnlisted, stops after three
+ *  reads and takes only the assistant's own computer's rows). Read the answer again, once for each new total: the hub
+ *  counts it from the same view GET /assistant answers with, so the read brings it. A total the held chats cover, as
+ *  every ordinary push's is, reads nothing (#29131). */
+function readMissingConversations(total: number) {
+  const a = state.assistant;
+  if (!a) return;
+  if (total <= heldChatCount(a)) {
+    missingReadFor = undefined;
+    return;
+  }
+  if (missingReadFor === total) return;
+  missingReadFor = total;
+  void refreshAssistant().catch(() => {});
+}
+
+function clearAssistantReads() {
+  missingReadFor = undefined;
+  keptAssistants.clear();
+  sidebarUpdates.clear();
+  shownAssistantRead = undefined;
+}
+onCredentialChange(clearAssistantReads);
 
 // refresh() calls, numbered the same way: one that started before the last one applied, or before reset(), is older
 // than what the page shows and is dropped whole.
@@ -1964,7 +2307,23 @@ function sessionsChanged(mid: string) {
   sessionsPushed.set(mid, ++sessionsRev);
 }
 
-export async function refresh() {
+function afterStartupRead(startup: Promise<unknown>, read: () => Promise<unknown>, current: () => boolean) {
+  let pending = true;
+  const settled = startup.catch(() => {}).then(() => { pending = false; });
+  return async () => {
+    if (pending) {
+      await settled;
+      if (!current()) return;
+    }
+    await read();
+  };
+}
+
+export function refresh() {
+  return refreshState();
+}
+
+async function refreshState(readAssistant: () => Promise<unknown> = refreshAssistant, readTodos: () => Promise<void> = refreshTodos) {
   void refreshAgentsDisplay();
   const gen = ++refreshes.asked;
   const machinesAt = machinesRev;
@@ -1975,15 +2334,15 @@ export async function refresh() {
   const pinsAt = pinsSaves.out ? -1 : pinsSaves.rev;
   // The main conversation must not wait for the slowest sidebar request. refreshAssistant also guards
   // against an earlier login or manager's answer and invalidates a superseded cached main conversation.
-  const assistantDone = refreshAssistant().catch(() => {});
+  const assistantDone = readAssistant().catch(() => {});
   // By to-do (the default, #2812) can use the to-dos as soon as they answer.
-  const todosDone = refreshTodos();
+  const todosDone = readTodos();
   const [sessions, interactions, machines, mutes, pins] = await Promise.allSettled([
     state.features.includes(SESSIONS_LIST_FEATURE)
       ? runtimeSessions.load().then(() => null)
       : state.loaded ? Promise.resolve(null) : api<{ sessions: Session[] }>("/sessions", { dedupe: false }),
     api<{ interactions: Interaction[] }>("/interactions", { dedupe: false }),
-    api<{ machines: Machine[] }>("/machines", { dedupe: false }),
+    api<{ machines: Machine[] | null }>("/machines", { dedupe: false }),
     api<AgentMutes>("/mutes", { dedupe: false }),
     api<Partial<AgentPins>>("/pins", { dedupe: false }),
     assistantDone, // keep the cold-start loaded gate until the main reference or its error is known
@@ -2005,17 +2364,17 @@ export async function refresh() {
     patch.sessions = by;
   }
   if (interactions.status === "fulfilled") patch.interactions = mergeInteractions(interactions.value.interactions ?? [], before);
-  if (machines.status === "fulfilled" && machinesAt === machinesRev) patch.machines = stableMachines(state.machines, machines.value.machines ?? []);
+  if (machines.status === "fulfilled" && machinesAt === machinesRev) patch.machines = receivedMachines(machines.value.machines ?? null);
   if (mutes.status === "fulfilled" && mutesAt === mutesSaves.rev) patch.mutes = { spaces: mutes.value.spaces ?? [], sessions: mutes.value.sessions ?? [], allowed: mutes.value.allowed ?? [] };
   if (pins.status === "fulfilled" && pinsAt === pinsSaves.rev) patch.pins = pinsOf(pins.value);
   set(patch);
   await Promise.all([todosDone, assistantDone]);
 }
 
-function applyTodos({ answer, owner, etag, revision, notModified, boardReady }: TodosRead) {
+function applyTodos({ answer, owner, etag, revision, writeSeq, notModified, boardReady }: TodosRead) {
   if (notModified) {
     if (revision && keptTodos?.etag === etag) keptTodos.revision = revision;
-    set({ todosLoaded: true, todosSupported: true, todosError: null });
+    set({ todosLoaded: true, todosSupported: true, todosError: null, ...(writeSeq ? { todoWriteSeq: writeSeq } : {}) });
     return;
   }
   // Only the answer that may update the rows can replace their validators.
@@ -2029,6 +2388,12 @@ function applyTodos({ answer, owner, etag, revision, notModified, boardReady }: 
     listed.add(t.id);
     if (t.manager) noteItemManager(`/todos/${encodeURIComponent(t.id)}`, t.manager);
   }
+  const firstSeen = { ...state.todoFirstSeen };
+  const refetchDone = { ...state.todoRefetchDone };
+  for (const id of listed) {
+    delete firstSeen[id];
+    delete refetchDone[id];
+  }
   // A fresh row replaces its history copy. Rows outside the bounded window stay until an explicit write.
   const older = olderClosedTodos.filter(({ id }) => !listed.has(id));
   publishTodoCache({
@@ -2039,11 +2404,14 @@ function applyTodos({ answer, owner, etag, revision, notModified, boardReady }: 
     boardsByManager,
     todoRead: { settings_revision, settings_revisions_by_manager, todo_contract, count_revision, count_revisions_by_manager },
     scopedTodoBoard: board && !boardsByManager ? scopedTodoBoard : undefined,
+    // A full refresh invalidates in-flight history reads but preserves the cursors and their failures.
     closedCursors: { ...answer.closed_cursors, ...state.closedCursors },
     closedLoading: false,
-    closedError: null,
     todosSupported: true,
     todosLoaded: true,
+    todoWriteSeq: writeSeq || answer.todo_write_seq || 0,
+    todoFirstSeen: firstSeen,
+    todoRefetchDone: refetchDone,
     todosError: null,
     spacesSupported: !list.length || isSpacesSupported(list),
   });
@@ -2108,6 +2476,7 @@ export function previewTodoSeen(todo: Todo, at: string | null) {
         ...current, seen_at: saved.seen_at ?? null,
         ...(saved.view && { view: saved.view, primary_wait: saved.primary_wait, wait: saved.wait }),
       }));
+      todoReadsChanged({ id, manager });
       return true;
     }
     publishTodoCache({});
@@ -2119,14 +2488,15 @@ export function previewTodoSeen(todo: Todo, at: string | null) {
 export function putTodo(todo: Todo, insert = false) {
   const cache = confirmedTodoCache();
   const before = cache.todos.find((t) => t.id === todo.id && (!todo.manager || sameManager(t.manager, todo.manager)));
+  todoReadsChanged({ id: todo.id, manager: todo.manager ?? before?.manager });
   if (!before && !insert) return;
   todosAsked.forget();
   if (todo.manager) noteItemManager(`/todos/${encodeURIComponent(todo.id)}`, todo.manager);
   publishTodoCache(replaceTodo(cache, before, { ...before, ...todo, primary_wait: todo.primary_wait, wait: todo.wait }));
 }
 
-export function setClosedHistoryLoading(closedLoading: boolean, closedError: string | null) {
-  set({ closedLoading, closedError });
+export function setClosedHistoryLoading(closedLoading: boolean) {
+  set({ closedLoading });
 }
 
 export function updateTodoCache(
@@ -2135,6 +2505,7 @@ export function updateTodoCache(
 ) {
   if (invalidate) todosAsked.forget();
   publishTodoCache(update(confirmedTodoCache()));
+  if (invalidate) todoReadsChanged();
 }
 
 /** Confirm the count revision before publishing any part of a lightweight receipt. */
@@ -2159,7 +2530,13 @@ let pushedHidden = false; // only a failed hidden import; the loaded loop owns i
 let resetPushedTodos: () => void = () => {};
 
 export function todosPushed() {
+  // Detach in-flight reads on both prefixes. The /todos invalidation covers the list backbone; the /tasks one covers
+  // every migrated and upcoming Core twin GET (deliverables, pipeline, decisions, timeline, reports, handoffs, …).
+  // Without it a push that lands while a /tasks sub-resource GET is dedupe-shared can reuse the hub's 409 from the
+  // changed updated_at and swallow the refresh (#34522 ARK P2). Deleting the entry lets the next read open a fresh
+  // request; the old request is not aborted here, so its own waiter still gets its answer.
   invalidateInFlightGets("/todos");
+  invalidateInFlightGets("/tasks");
   const epoch = pushedEpoch;
   void import("./todo-pushes").catch(() => null).then((m) => {
     if (epoch !== pushedEpoch) return;
@@ -2176,28 +2553,105 @@ export function todosPushed() {
       refreshTodos,
       pageInFront,
       api,
+      () => todoReadsChanged("detail"),
     ]);
   });
 }
 
-export async function refreshTodos(opts?: { coalesce?: boolean; invalidate?: boolean }) {
+export function refreshTodos(opts?: { coalesce?: boolean; invalidate?: boolean }): Promise<void> {
+  return refreshTodosApplied(opts).then(() => undefined);
+}
+
+/** The read result is for ensureTodo; the public refresh keeps its historical void result. */
+async function refreshTodosApplied(opts?: { coalesce?: boolean; invalidate?: boolean }): Promise<boolean> {
   if (opts?.invalidate) {
     todosAsked.forget();
     keptTodos = null;
   }
-  const asked = todosAsked.ask(opts?.coalesce === true);
+  todoRefreshCalls++;
+  if (todoRefreshCalls === 1) set({ todoRefreshing: true });
+  let applied = false;
+  const asked = todosAsked.ask(() => readTodos(opts?.coalesce === true));
   try {
     const read = await asked.answer;
-    if (asked.fresh()) applyTodos(read);
+    if (asked.fresh()) {
+      applyTodos(read);
+      todoReadsChanged();
+      applied = true;
+    }
   } catch (reason) {
-    if (!asked.fresh()) return;
+    if (!asked.fresh()) return false;
     if (reason instanceof ApiError && reason.status === 404) {
       keptTodos = null;
       publishTodoCache(emptyTodoRead(false, true));
     } else {
       set({ todosLoaded: true, todosError: errorText(reason) });
     }
+    todoReadsChanged();
+  } finally {
+    todoRefreshCalls--;
+    if (todoRefreshCalls === 0) set({ todoRefreshing: false });
   }
+  return applied;
+}
+
+let todoRefreshCalls = 0;
+const todoEnsureTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const legacySecondRead = new Set<string>();
+
+/**
+ * A plan/feed named a to-do the held list does not have. Unlike a push-triggered read this skips the settle and the
+ * revision shortcut, and forces a full list read. Legacy hubs have no write sequence: a second explicit read after
+ * the grace window is what finally lets the card call the task gone.
+ */
+const pendingEnsure = new Map<string, number | undefined>();
+let ensureLoop: Promise<void> | undefined;
+
+export function ensureTodo(id: string, writeSeq?: number): Promise<void> {
+  if (!id) return Promise.resolve();
+  if (!state.todoFirstSeen[id]) {
+    set({ todoFirstSeen: { ...state.todoFirstSeen, [id]: Date.now() } });
+  }
+  pendingEnsure.set(id, writeSeq ?? pendingEnsure.get(id));
+  if (!ensureLoop) {
+    ensureLoop = Promise.resolve().then(async () => {
+      for (;;) {
+        const ids = [...pendingEnsure.entries()];
+        pendingEnsure.clear();
+        if (ids.length === 0) break;
+        const read = await refreshTodosApplied({ invalidate: true });
+        for (const [missing, seq] of ids) {
+          if (!read || state.todos.some((todo) => todo.id === missing)) continue;
+          set({ todoRefetchDone: { ...state.todoRefetchDone, [missing]: Date.now() } });
+          if ((!seq || state.todoWriteSeq === 0) && !todoEnsureTimers.has(missing) && !legacySecondRead.has(missing)) {
+            legacySecondRead.add(missing);
+            scheduleLegacyEnsure(missing, seq);
+          }
+        }
+      }
+      ensureLoop = undefined;
+    });
+  }
+  return ensureLoop ?? Promise.resolve();
+}
+
+function scheduleLegacyEnsure(id: string, writeSeq?: number) {
+  const firstSeen = state.todoFirstSeen[id] ?? Date.now();
+  const wait = Math.max(0, HANDOFF_TODO_LEGACY_GRACE_MS - (Date.now() - firstSeen));
+  const timer = setTimeout(() => {
+    todoEnsureTimers.delete(id);
+    if (!state.todos.some((todo) => todo.id === id)) void ensureTodo(id, writeSeq);
+  }, wait);
+  // A pending grace timer must not keep a Node test process alive.
+  (timer as unknown as { unref?: () => void }).unref?.();
+  todoEnsureTimers.set(id, timer);
+}
+
+function clearTodoEnsureTimers() {
+  for (const timer of todoEnsureTimers.values()) clearTimeout(timer);
+  todoEnsureTimers.clear();
+  legacySecondRead.clear();
+  pendingEnsure.clear();
 }
 
 /** A setting of the assistant's changed from this page (#8324): the copy in `assistant` shows it before the hub answers. */
@@ -2205,8 +2659,16 @@ export function patchAssistant(patch: Partial<Omit<AssistantInfo, "conversations
   const a = state.assistant;
   if (!a) return;
   if (patch.settings_revision && patch.settings_revision !== a.settings_revision) assistantAsked.forget();
+  if ("leaders" in patch || "pinned_conversations" in patch || "main" in patch || "background_supervisor" in patch) {
+    assistantRoleRev++;
+  }
   // A Labs receipt can be newer than the last profile response.
-  const assistant = { ...a, ...(state.labsSeen && { labs_seen: state.labsSeen }), ...patch };
+  const merged = { ...a, ...(state.labsSeen && { labs_seen: state.labsSeen }), ...patch };
+  const pinned_conversations = filterOrdinaryPins(normalizeConversationPins(merged.pinned_conversations), merged);
+  const assistant = {
+    ...merged,
+    ...(pinned_conversations !== undefined ? { pinned_conversations } : {}),
+  };
   cacheAssistant(assistant.manager || cacheKey(), assistant);
   set({ assistant });
 }
@@ -2235,7 +2697,14 @@ export function acceptLabsSeen(manager: string, ids: string[]) {
   set({ labsSeen: seen });
 }
 
-function showAssistant(assistant: AssistantInfo | null, fetched = false) {
+let shownProfileOwner: string | undefined;
+function showAssistant(assistant: AssistantInfo | null, fetched = false, read?: KeptAssistant, owner?: string) {
+  // Cached views are display-only until this page receives a profile for the current credential.
+  shownProfileOwner = owner;
+  assistantRoleRev++;
+  if (shownAssistantRead && shownAssistantRead !== read) shownAssistantRead.view = state.assistant ?? undefined;
+  if (read) read.view = undefined;
+  shownAssistantRead = read;
   const labsSeen = assistant?.labs_seen
     ? keepLabsSeen(assistant.manager || shownManager(), assistant.labs_seen)
     : fetched ? null : undefined;
@@ -2248,6 +2717,7 @@ function replaceDefaultAssistant() {
   if (defaultAssistantRetry === manager) return;
   defaultAssistantRetry = manager;
   assistantAsked.forget();
+  keptAssistants.delete("");
   restoredAssistant = null;
   assistantByManager.delete("");
   clearAssistantSnapshot("");
@@ -2255,43 +2725,115 @@ function replaceDefaultAssistant() {
   void refreshAssistant().catch(() => {});
 }
 
-/** Reads the page's assistant again; true when its answer is the one in place now (not one a later answer, or another
- *  manager's page, made old meanwhile). */
-export async function refreshAssistant(opts?: { coalesce?: boolean }): Promise<boolean> {
+type AssistantReconciliation = { manager: string; current: () => boolean; accept: (profile: AssistantInfo) => void };
+
+/** Reads the page's assistant again; true when its answer is the one in place now. After a mutation, reconcile asks
+ * its named manager for a fresh body, never an early answer or a 304 preserving a locally patched view. */
+export async function refreshAssistant(opts?: { coalesce?: boolean; reconcile?: AssistantReconciliation }): Promise<boolean> {
   const from = pageOf();
+  const reconcile = opts?.reconcile;
+  if (reconcile && (!reconcile.current() || shownManager() !== reconcile.manager)) return false;
   if (!state.assistant) {
     const kept = currentAssistantSnapshot(from);
     restoredAssistant = kept ? { page: from, manager: kept.manager } : null;
     if (kept) showAssistant(kept.assistant);
   }
-  const asked = assistantAsked.ask(opts?.coalesce === true);
+  const coalesce = !reconcile && opts?.coalesce === true;
+  return !from && !managerHeaderFor("/assistant")
+    ? trackDefaultAssistantRead(accept => readAssistant(from, coalesce, reconcile, accept))
+    : readAssistant(from, coalesce, reconcile);
+}
+
+async function readAssistant(from: string, coalesce: boolean, reconcile?: AssistantReconciliation, acceptDictation?: (info: AssistantInfo) => void): Promise<boolean> {
+  const owner = credentialOwner();
+  const sidebarBefore = sidebarRevision;
+  const route = managerHeaderFor("/assistant") ?? "";
+  const named = reconcile?.manager || route;
+  const routedManager = () => named || (defaultKnown() ? defaultManager() : "");
+  const requested = routedManager();
+  const cachedRead = reconcile ? undefined : keptAssistants.get(route);
+  const kept = cachedRead?.owner === owner && (!requested || cachedRead.manager === requested) ? cachedRead : undefined;
+  const token = getToken();
+  let status = 200;
+  let etag: string | null | undefined;
+  const read = (dedupe: boolean, validator?: string) => api<AssistantInfo>("/assistant", {
+    dedupe,
+    cache: "no-store",
+    allowNotModified: true,
+    token,
+    tokenOwner: owner,
+    skipManagerSelection: true,
+    isAuthContextCurrent: reconcile?.current,
+    headers: { ...(named && { [MANAGER_HEADER]: named }), ...(validator && { "If-None-Match": validator }) },
+    onResponse: (headers, code) => {
+      status = code;
+      etag = headers?.get("ETag");
+    },
+  });
+  // Only the first cold-start read can take the early answer, before the socket opens and while the page can
+  // show only an older localStorage snapshot. It gets its read number now, so this relies on the post-hello
+  // read in afterStartupRead to pick up changes since the early request.
+  const early = !reconcile && takeEarlyAssistant({ owner, token, page: from, route });
+  const asked = assistantAsked.ask(() => {
+    if (!early) return read(coalesce, kept?.etag);
+    return early.then((answer) => {
+      etag = answer.etag;
+      return answer.body;
+    }, () => read(coalesce, kept?.etag));
+  });
+  const fresh = (apply = true) => (!reconcile || (reconcile.current() && shownManager() === reconcile.manager))
+    && from === pageOf() && route === (managerHeaderFor("/assistant") ?? "") && asked.fresh(apply);
   try {
-    const a = await asked.answer;
-    if (!asked.fresh() || from !== pageOf()) return false;
-    const assistant = { ...a, conversations: (a.conversations ?? []).filter(availableConversation) };
-    const manager = assistant.manager || from || (defaultKnown() ? defaultManager() : "");
-    if (!from && defaultKnown() && manager && manager !== defaultManager()) {
-      replaceDefaultAssistant();
+    let a = await asked.answer;
+    if (status === 304 && !kept) {
+      if (!fresh(false)) return false;
+      a = await read(coalesce);
+    }
+    if (!fresh()) return false;
+    if (status === 304) {
+      if (!kept) throw new ApiError(304, "HTTP 304", {}, false);
+      a = kept.body;
+    }
+    if (reconcile && (status !== 200 || !Array.isArray(a?.conversations))) return false;
+    const routed = routedManager();
+    const manager = a.manager || (status === 304 && kept?.manager) || routed;
+    if (routed && manager !== routed) {
+      if (!named) replaceDefaultAssistant();
       return false;
     }
+    const accepted = status === 304 ? kept : etag && manager && status === 200 ? { owner, manager, etag, body: a } : undefined;
+    if (accepted) keptAssistants.set(route, accepted);
+    else keptAssistants.delete(route);
+    // Keep live rows and local settings laid over this exact 200, including when returning to its page.
+    const view = (accepted && (accepted === shownAssistantRead ? state.assistant : accepted.view)) ?? a;
+    const normalizedPins = filterOrdinaryPins(normalizeConversationPins(view.pinned_conversations), view);
+    const assistant = {
+      ...view,
+      ...(normalizedPins !== undefined ? { pinned_conversations: normalizedPins } : {}),
+      conversations: (view.conversations ?? []).filter(availableConversation),
+    };
+    // A sidebar push received during this request is newer than its snapshot.
+    const pushedSidebar = sidebarUpdates.get(manager || messageManager({}));
+    if (pushedSidebar && pushedSidebar.revision > sidebarBefore) assistant.sidebar = pushedSidebar.sidebar;
     // Older profiles can omit the owner. The response still belongs to the manager we requested.
     if (!assistant.manager && manager) assistant.manager = manager;
     if (assistant.labs_seen) assistant.labs_seen = keepLabsSeen(manager || shownManager(), assistant.labs_seen);
     defaultAssistantRetry = "";
     const scope = feedCacheScope();
     const cached = readFeedCache(scope);
-    if (cached && (cached.manager ?? "") === from && (cached.machineID !== mainConversationMachine(assistant) || cached.sessionID !== assistant.main)) discardFeedCache(scope);
+    if (cached && (cached.manager ?? "") === from && (cached.machineID !== mainConversationMachine(assistant) || cached.sessionID !== assistant.main)) discardFeedCache(scope, cached.machineID, cached.sessionID);
     restoredAssistant = null;
     cacheAssistant(manager, assistant);
     // its conversations' own requests (feed, stop…) go to it, whichever manager the page shows later
     // (the default's are not noted: with no header the hub finds their manager itself)
-    const owner = chosenManager() ?? undefined;
-    for (const c of assistant.conversations) noteConversation(c.session_id, owner);
-    if (assistant.main) noteConversation(assistant.main, owner);
-    showAssistant(assistant, true);
+    for (const c of assistant.conversations) noteConversation(c.session_id, route || undefined);
+    if (assistant.main) noteConversation(assistant.main, route || undefined);
+    acceptDictation?.(assistant);
+    showAssistant(assistant, true, accepted, owner);
+    reconcile?.accept(assistant);
     return true;
   } catch (err) {
-    if (asked.fresh() && from === pageOf()) {
+    if (fresh()) {
       set({ assistantError: errorText(err) });
     }
     throw err;
@@ -2342,6 +2884,7 @@ onManagerChoice(() => {
 
 // The default's page read before the roster said which manager that is: it is that one's.
 onDefaultManager((was) => {
+  if (was.settled && was.id !== defaultManager()) keptAssistants.delete("");
   if (!was.settled && drawnPage.page === "") drawnPage = { page: "", manager: defaultManager() };
   const kept = assistantByManager.get("");
   const current = pageOf() === "" ? restoredAssistant?.manager || state.assistant?.manager || kept?.manager : undefined;
@@ -2364,12 +2907,17 @@ onDefaultManager((was) => {
  *  being Unread here at once, and on the hub so every client agrees (docs/protocol/agent-states.md "Seen"). An agent
  *  already seen is told again anyway (cheap, and the hub may not have the page's last mark): only an unread one waits
  *  in the outbox. */
-export function markSeenLocally(mid: string, sid: string) {
+export function markSeenLocally(mid: string, sid: string, manual = false) {
+  // Manual mark as read (#7356): looking is not reading, only markRead is
+  if (!manual && manualRead()) return;
   const s = getSession(mid, sid);
-  if (!s || !markSingleSeen(s)) send({ type: "seen", machine_id: mid, session_id: sid });
+  if (s && markSingleSeen(s, undefined, manual)) return;
+  if (!s && !manual) return;
+  send({ type: "seen", machine_id: mid, session_id: sid, ...(manual ? { manual: true } : {}), ...(s?.updated_at ? { observed_at: s.updated_at } : {}) });
 }
 
-function markSingleSeen(s: Session, updatedDetail?: Session): boolean {
+/** `manual`: the user's own Mark as read, which counts while Manual mark as read is on (#7356). */
+function markSingleSeen(s: Session, updatedDetail?: Session, manual = false): boolean {
   const now = Date.now();
   const localSeenAt = updatedDetail ? new Date(now).toISOString() : undefined;
   const mark = newMark(s, now, localSeenAt);
@@ -2378,12 +2926,52 @@ function markSingleSeen(s: Session, updatedDetail?: Session): boolean {
   if (activityOf(s) === "unread" || justFinished(s, state.mutes)) {
     recordMarkedSeen(s, activityOf(s) === "idle" ? "just_finished" : "unread", viewed.has(id));
   }
-  const seen = { ...state.seen, [id]: deliverSeen(s.machine_id, s.session_id, mark) };
+  const seen = { ...state.seen, [id]: deliverSeen(s.machine_id, s.session_id, { ...mark, manual }) };
   if (updatedDetail) applyCompleteSessions([{ ...seenCopy(updatedDetail), seen_at: localSeenAt }], [], { seen });
   else set({ seen });
   scheduleSeenCheck();
   return true;
 }
+
+/** The user's Mark as read on one conversation or Agent: what opening it does with the switch off, and the only way
+ *  to clear Unread with it on. Pressing it again is harmless. */
+export function markRead(mid: string, sid: string) {
+  markSeenLocally(mid, sid, true);
+}
+
+onQuietSettingsSaved(() => { void refresh(); if (supportsPagedAgents(state.features)) runtimeAgents.invalidate(); });
+
+// The switch turned on: what this page marked by looking, and the hub may not have recorded yet, no longer holds its
+// rows seen (the hub ignores such a mark now). Turned off: the chats on screen are seen, as opening them would.
+onManualReadChange((on) => {
+  if (!on) {
+    seeViewed(true);
+    return;
+  }
+  // A look the hub already recorded stays (its read is real); one it has not recorded will not be, now.
+  const looked = new Set(Object.keys(state.seen).filter((id) => !state.seen[id].manual && state.seen[id].recordedAt === undefined));
+  if (!looked.size) return;
+  const now = Date.now();
+  const seen = { ...state.seen };
+  for (const id of looked) delete seen[id];
+  // the rows only those marks held seen are shown as the hub has them again (seenCopy undone), unless the hub's own row
+  // says the mark is over (recorded, a new turn, working or needs you): then the row is the hub's already
+  const unhold = (rows: Session[]) => {
+    let out = rows;
+    rows.forEach((s, i) => {
+      const m = state.seen[runtimeIdentity(s)];
+      if (!m || !looked.has(runtimeIdentity(s)) || markOver(s, m, now)) return;
+      if (out === rows) out = [...rows];
+      out[i] = s.view ? { ...s, locallySeen: false } : { ...s, state: "unread" };
+    });
+    return out;
+  };
+  const sessions = Object.fromEntries(Object.entries(state.sessions).map(([mid, rows]) => [mid, unhold(rows)]));
+  const assistant = state.assistant && { ...state.assistant, conversations: unhold(state.assistant.conversations) };
+  set({ seen, sessions, sessionSummaries: unhold(state.sessionSummaries), ...(assistant ? { assistant } : {}) });
+  // and the hub's lists are read again for what the held copies cannot tell (a Just finished mark, a paged count)
+  if (isOpen()) refresh();
+});
 
 // ── chats on screen ─────────────────────────────────────
 // The agent conversations shown on this page, by runtimeIdentity, with how many views show each (the page and a side
@@ -2431,15 +3019,24 @@ if (typeof document !== "undefined") {
 /** Over the socket while it is open, else over HTTP, which answers. Returns the mark as it was sent. */
 function deliverSeen(mid: string, sid: string, mark: SeenMark, overHTTP = false): SeenMark {
   const at = Date.now();
+  const payload = { ...(mark.manual ? { manual: true } : {}), ...(mark.observedAt ? { observed_at: mark.observedAt } : {}) };
   if (!overHTTP && isOpen()) {
-    send({ type: "seen", machine_id: mid, session_id: sid });
+    send({ type: "seen", machine_id: mid, session_id: sid, ...payload });
     return { ...mark, sentAt: at, route: "socket", answered: false };
   }
   const id = runtimeIdentity({ machine_id: mid, session_id: sid } as Session);
-  void api(`${sessionPath(mid, sid)}/seen`, { method: "POST" }).then(
-    () => {
+  void api<{ ok?: boolean; recorded?: boolean }>(`${sessionPath(mid, sid)}/seen`, { method: "POST", ...(Object.keys(payload).length ? { json: payload } : {}) }).then(
+    (res) => {
       const m = state.seen[id];
-      if (m && m.sentAt === at) set({ seen: { ...state.seen, [id]: { ...m, answered: true } } });
+      if (!m || m.sentAt !== at) return;
+      if (res?.recorded === false) {
+        const seen = { ...state.seen };
+        delete seen[id];
+        set({ seen });
+        void refresh();
+        return;
+      }
+      set({ seen: { ...state.seen, [id]: { ...m, answered: true } } });
     },
     () => {}, // waits for the socket to come back (hello)
   );
@@ -2483,6 +3080,7 @@ function resendSeen() {
 export function reset() {
   invalidateInFlightGets();
   resetAgentsDisplay();
+  resetClientCompatRefusal();
   resetSeenVisit();
   disconnect();
   clearConversationDeletions();
@@ -2495,12 +3093,17 @@ export function reset() {
   // a /todos or /assistant answer still on its way belongs to the old login
   todosAsked.forget();
   keptTodos = null; // and its list's validators
+  clearTodoEnsureTimers();
+  todoReadsChanged("reset");
   pendingTodoSeen.clear();
   beforeTodoSeen = undefined;
   pushedEpoch++;
   pushedHidden = false;
   resetPushedTodos();
   assistantAsked.forget();
+  assistantRoleRev++;
+  clearAssistantReads();
+  shownProfileOwner = undefined;
   assistantByManager.clear();
   labsSeenByManager.clear();
   restoredAssistant = null;
@@ -2525,6 +3128,7 @@ export function reset() {
   clearTimeout(handoffTimer);
   handoffTimer = undefined;
   Object.values(state.launches).forEach((launch) => releaseAttachments(launch.attachments));
+  forgetNodeVersions();
   writeCountsViews({});
   set({
     machines: [],
@@ -2547,10 +3151,15 @@ export function reset() {
     pins: NO_PINS,
     ...emptyTodoRead(),
     loaded: false,
+    hubProtocol: 0,
+    minClientProtocol: 0,
+    minAppBuild: 0,
+    compatIssue: null,
     features: [],
     pushGrading: false,
     readOnlySession: isTemporaryViewSession(),
     readOnlyExpiresAt: "",
+    sandboxOrigin: "",
     conn: "connecting",
     link: { ...NO_LINK, networkUp: networkUp() },
   });

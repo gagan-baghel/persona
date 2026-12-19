@@ -154,7 +154,7 @@ nonisolated final class ProductionContinuityShadow: @unchecked Sendable {
     }
 
     @MainActor func loadOlder(_ store: ChatStore) {
-        guard enabled.withLock({ $0 }) else { return }
+        guard store.clearFloorSeq == nil, enabled.withLock({ $0 }) else { return }
         let snapshot = store.nativeSnapshot()
         let native = store.nativeResult()
         let input = Input(snapshot: snapshot, value: .event(.loadOlder), native: native, gap: nil, fold: nil, storeKey: store.key)
@@ -174,7 +174,7 @@ nonisolated final class ProductionContinuityShadow: @unchecked Sendable {
     }
 
     @MainActor func failed(_ kind: NativeContinuityInput.Kind, in store: ChatStore, fold: Item? = nil) {
-        guard enabled.withLock({ $0 }) else { return }
+        guard store.clearFloorSeq == nil, enabled.withLock({ $0 }) else { return }
         let snapshot = store.nativeSnapshot()
         let native = store.nativeResult()
         let input = Input(snapshot: snapshot, value: .event(kind, fold: fold), native: native, gap: nil, fold: fold, storeKey: store.key)
@@ -492,6 +492,7 @@ nonisolated final class ProductionContinuityShadow: @unchecked Sendable {
     static func batch(_ input: NativeContinuityInput, storeKey: SessionKey) throws -> WireBatch {
         WireBatch(itemsJson: try encode(input.items, storeKey: storeKey), history: input.span.history,
                   fromSeq: input.span.from.map(Int64.init), toSeq: input.span.to.map(Int64.init),
+                  committedToSeq: nil,
                   backlog: input.backlog, hasMore: input.hasMore, moreAfter: input.moreAfter)
     }
 
@@ -503,7 +504,7 @@ nonisolated final class ProductionContinuityShadow: @unchecked Sendable {
         case .after: event = .after(batch: try batch(input.value, storeKey: input.storeKey))
         case .reloaded:
             event = .reloaded(items_json: try encode(input.value.items, storeKey: input.storeKey), history: input.value.span.history,
-                              to_seq: input.value.span.to.map(Int64.init), has_more: input.value.hasMore ?? false)
+                              to_seq: input.value.span.to.map(Int64.init), committed_to_seq: nil, has_more: input.value.hasMore ?? false)
         case .older:
             event = .older(items_json: try encode(input.value.items, storeKey: input.storeKey), has_more: input.value.hasMore ?? false)
         case .range:

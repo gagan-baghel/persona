@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -43,6 +45,7 @@ func TestLeadPlanStartsAtOnce(t *testing.T) {
 	ctx := context.Background()
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })
 	f.known["lead1"] = true
+	f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Proceed"})
 	res, err := s.toolTaskPlan(ctx, "lead1", planArgs(false))
 	if err != nil {
 		t.Fatal(err)
@@ -67,26 +70,62 @@ func TestLeadPlanStartsAtOnce(t *testing.T) {
 	}
 }
 
-func planArgsWithOverrides(t *testing.T, overrides map[string]any) json.RawMessage {
-	t.Helper()
-	task := map[string]any{
-		"title":      "Fix login crash",
-		"prompt":     "Fix the crash and add a regression test",
-		"machine":    "box",
-		"cwd":        "/code/app",
-		"role":       "worker",
-		"readonly":   false,
-		"why":        "repository is on box",
-		"permission": "bypassPermissions",
-	}
-	for k, v := range overrides {
-		task[k] = v
-	}
-	raw, err := json.Marshal(map[string]any{"tasks": []map[string]any{task}})
+func TestLeadPlanAfterPrerequisiteReceiptSaysQueuedWithTitle(t *testing.T) {
+	s, f := newQuietService(t)
+	ctx := context.Background()
+	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })
+	f.mu.Lock()
+	f.known["lead1"] = true
+	f.mu.Unlock()
+	f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Proceed"})
+	dep, err := s.createTodo(ctx, "Publish API contract", "first piece", "lead1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return raw
+	raw := planArgsWithOverrides(t, map[string]any{
+		"title": "Generate client from the published contract", "after": []string{dep.ID}, "user_requested": true,
+	})
+	res, err := s.toolTaskPlanFrom(ctx, "server", "lead1", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"queued: waiting for", `"Publish API contract" (` + dep.ID + ")", "no Agent start was initiated"} {
+		if !strings.Contains(res, want) {
+			t.Errorf("receipt misses %q:\n%s", want, res)
+		}
+	}
+	if strings.Contains(res, "automatic start initiated") || strings.Contains(res, "(dispatching)") {
+		t.Fatalf("queued task claimed an initiated start:\n%s", res)
+	}
+	if got := len(f.started()); got != 0 {
+		t.Fatalf("node starts = %d, want 0", got)
+	}
+}
+
+func TestLongPrerequisiteQueueNoticeUsesOneEpisodeKey(t *testing.T) {
+	s, _, todo := newSupervisedService(t)
+	now := time.Now().UTC()
+	task := PlanTask{Title: "Downstream", TodoID: todo.ID, Queue: &TaskQueue{
+		Key: blockerWaitQueueKey, QueuedAt: now.Add(-16 * time.Minute), Blockers: []string{"dep_1"},
+	}}
+	plan := &TaskPlan{ID: "plan_wait"}
+	s.noticeLongPrerequisiteQueue(t.Context(), plan, task, now)
+	s.noticeLongPrerequisiteQueue(t.Context(), plan, task, now.Add(time.Minute))
+	b := &s.supervise
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var keys []string
+	for _, signal := range b.pending {
+		if signal.Todo == todo.ID && signal.Kind == sigAdmissionWait {
+			keys = append(keys, signal.Key)
+			if !strings.Contains(signal.Detail, "queued: waiting for") || !strings.Contains(signal.Detail, "dep_1") {
+				t.Fatalf("notice detail = %q", signal.Detail)
+			}
+		}
+	}
+	if len(keys) != 1 || !strings.HasPrefix(keys[0], "prerequisite-wait:plan_wait@") {
+		t.Fatalf("queue notices = %v, want one stable episode key", keys)
+	}
 }
 
 func setupScheduledTurn(f *fakeHub, s *Service, machine, session, sourceKind string, noteActiveRound bool) {
@@ -103,7 +142,7 @@ func setupScheduledTurn(f *fakeHub, s *Service, machine, session, sourceKind str
 		return map[string]any{"items": []proto.Item{item}, "has_more": false}, nil
 	})
 	if noteActiveRound {
-		s.noteRound(machine, session, "fu_checkin", "", now)
+		s.schedule().NoteRound(machine, session, "fu_checkin", "", now)
 	}
 }
 
@@ -206,7 +245,7 @@ func TestSupervisorPlanStartsAtOnceInScheduledFollowup(t *testing.T) {
 			f.known[tc.session] = true
 			f.mu.Unlock()
 			setupScheduledTurn(f, s, "server", tc.session, tc.sourceKind, tc.noteActiveRound)
-			if !s.inScheduledTurn(ctx, "server", tc.session) {
+			if !s.schedule().InScheduledTurn(ctx, "server", tc.session) {
 				t.Fatalf("expected %s to be recognized as inScheduledTurn", tc.session)
 			}
 
@@ -280,7 +319,7 @@ func TestSupervisorFollowupPlanPreservesGuardrails(t *testing.T) {
 				f.known["lead1"] = true
 				f.mu.Unlock()
 				setupScheduledTurn(f, s, "server", self, proto.SourceFollowup, true)
-				if !s.inScheduledTurn(ctx, "server", self) {
+				if !s.schedule().InScheduledTurn(ctx, "server", self) {
 					t.Fatalf("%s %s: expected inScheduledTurn", self, step)
 				}
 

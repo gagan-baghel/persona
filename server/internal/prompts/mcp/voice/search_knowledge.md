@@ -1,4 +1,4 @@
-{{if eq .Lang "en"}}Search the user's knowledge base: archived chats, people, groups, projects, documents, meeting summaries and minutes of recorded meetings. Returns matching lines, newest first. Separate keywords with spaces; every keyword must match. Use specific terms such as a person, project or group name. For past recorded meetings (decisions, responsibilities or unresolved points), set kind=recordings and search by meeting title or words spoken in it.{{template "shared/mcp_language" .}}
+{{if eq .Lang "en"}}Search the user's knowledge base: archived chats, people, groups, projects, documents, meeting summaries and minutes of recorded meetings. Returns the best-matching entries first, each as kind/id, its name and a few matching lines; read one in full with kb_get. Separate keywords with spaces; use specific terms such as a person, project or group name. For past recorded meetings (decisions, responsibilities or unresolved points), set kind=recordings and search by meeting title or words spoken in it.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -27,7 +27,7 @@
     }
   }
 }
-```{{else if eq .Lang "ja"}}ユーザーのナレッジベースを検索します。保存されたチャット、人、グループ、プロジェクト、文書、会議の要約、録音した会議の議事録が対象です。一致する行を新しい順に返します。キーワードは空白で区切り、すべての語が一致する必要があります。人名、プロジェクト名、グループ名など具体的な語を使ってください。過去に録音した会議の決定事項、担当、未決事項を尋ねる場合は kind=recordings を指定し、会議のタイトルや会議で使われた語で検索してください。{{template "shared/mcp_language" .}}
+```{{else if eq .Lang "ja"}}ユーザーのナレッジベースを検索します。保存されたチャット、人、グループ、プロジェクト、文書、会議の要約、録音した会議の議事録が対象です。よく一致するエントリーから順に、kind/id、名前、一致した数行を返します。全文は kb_get で読めます。キーワードは空白で区切ります。人名、プロジェクト名、グループ名など具体的な語を使ってください。過去に録音した会議の決定事項、担当、未決事項を尋ねる場合は kind=recordings を指定し、会議のタイトルや会議で使われた語で検索してください。{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -56,7 +56,7 @@
     }
   }
 }
-```{{else}}搜索用户的知识库（聊天记录归档、人、群、项目、文档、会议的摘要、录过的会的纪要）。返回匹配的行，按时间从新到旧。关键词用空格分开，每个词都要命中；用人名、项目名、群名这类具体的词。问以前开过的会（定了什么、谁做什么、还有什么没定）时给 kind=recordings，用会的标题或会上说过的词找。{{template "shared/mcp_language" .}}
+```{{else}}搜索用户的知识库（聊天记录归档、人、群、项目、文档、会议的摘要、录过的会的纪要）。按匹配程度从高到低返回条目，每条是 kind/id、名字和几行命中的内容，要看全文用 kb_get。关键词用空格分开；用人名、项目名、群名这类具体的词。问以前开过的会（定了什么、谁做什么、还有什么没定）时给 kind=recordings，用会的标题或会上说过的词找。{{template "shared/mcp_language" .}}
 
 ```json
 {

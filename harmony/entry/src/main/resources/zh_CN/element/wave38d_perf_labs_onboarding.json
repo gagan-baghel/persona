@@ -1,0 +1,288 @@
+{
+  "string": [
+    {
+      "name": "labs_visual_answers_group",
+      "value": "智能可视化卡片"
+    },
+    {
+      "name": "labs_intelligent_ui_v1_title",
+      "value": "无边框去噪卡片与实时主题同步"
+    },
+    {
+      "name": "labs_intelligent_ui_v1_hint",
+      "value": "使用轻量悬浮操作栏、展示切换以及自动主题色变量热更新。"
+    },
+    {
+      "name": "labs_intelligent_ui_v1_rollback",
+      "value": "随时关闭即可立即恢复经典卡片边框样式。"
+    },
+    {
+      "name": "labs_visual_answers_density_title",
+      "value": "视觉卡片展示密度"
+    },
+    {
+      "name": "labs_visual_answers_density_hint",
+      "value": "控制助手回复中交互卡片与图解的呈现方式。"
+    },
+    {
+      "name": "labs_visual_answers_density_auto",
+      "value": "自动"
+    },
+    {
+      "name": "labs_visual_answers_density_compact",
+      "value": "精简"
+    },
+    {
+      "name": "labs_visual_answers_density_text_only",
+      "value": "仅文本"
+    },
+    {
+      "name": "labs_visual_answers_density_rollback",
+      "value": "切换回「自动」即可恢复展示完整交互卡片与图解，不会丢失任何内容。"
+    },
+    {
+      "name": "labs_visual_answers_scope",
+      "value": "此助手，同步至你的全部设备。"
+    },
+    {
+      "name": "labs_visual_answers_activation",
+      "value": "立即生效，作用于当前已打开及新收到的卡片。"
+    },
+    {
+      "name": "labs_visual_answers_saved",
+      "value": "已保存，当前对话立即更新。"
+    },
+    {
+      "name": "labs_visual_answers_unsupported",
+      "value": "请更新此助手后再修改该设置。"
+    },
+    {
+      "name": "labs_area_task_reviews",
+      "value": "任务验收与分诊"
+    },
+    {
+      "name": "labs_verify_drawer_title",
+      "value": "新版「待验收」抽屉"
+    },
+    {
+      "name": "labs_verify_drawer_hint",
+      "value": "在主对话中先看摘要和交付物。抽屉有更多阅读空间，验收操作留在底部。"
+    },
+    {
+      "name": "labs_verify_drawer_activation",
+      "value": "立即在本机生效。"
+    },
+    {
+      "name": "labs_verify_drawer_rollback",
+      "value": "关闭后恢复原来的抽屉，任务和验收记录会保留。"
+    },
+    {
+      "name": "labs_owner_words_triage_title",
+      "value": "从我的发言自动创建任务"
+    },
+    {
+      "name": "labs_owner_words_triage_hint",
+      "value": "默认关闭。开启后会自动扫描最近发言，并为你创建或归类任务。"
+    },
+    {
+      "name": "labs_owner_words_triage_saved",
+      "value": "已保存自动创建任务设置。"
+    },
+    {
+      "name": "labs_owner_words_triage_unsupported",
+      "value": "请在当前助手启用任务工作台后再配置发言自动创建任务。"
+    },
+    {
+      "name": "labs_settings_v2_title",
+      "value": "设置预览（Settings v2）"
+    },
+    {
+      "name": "labs_settings_v2_hint",
+      "value": "提前体验新设置布局与跨助手可移植设置复制。"
+    },
+    {
+      "name": "labs_settings_v2_scope",
+      "value": "适用于当前助手的网页版、桌面版及可移植设置复制。"
+    },
+    {
+      "name": "labs_settings_v2_activation",
+      "value": "立即生效。"
+    },
+    {
+      "name": "labs_settings_v2_rollback",
+      "value": "随时可关闭并切回经典设置，已保存配置均不受影响。"
+    },
+    {
+      "name": "labs_settings_v2_saved",
+      "value": "已保存设置预览偏好。"
+    },
+    {
+      "name": "settings_copy_to_others",
+      "value": "复制到其他助手"
+    },
+    {
+      "name": "settings_copy_dialog_title",
+      "value": "从「{source}」复制可移植设置"
+    },
+    {
+      "name": "settings_copy_isolation_note",
+      "value": "密钥、长期授权与本机路径按助手严格隔离，绝不参与复制。"
+    },
+    {
+      "name": "settings_copy_refresh_preview",
+      "value": "刷新预览"
+    },
+    {
+      "name": "settings_copy_close",
+      "value": "关闭"
+    },
+    {
+      "name": "settings_copy_apply",
+      "value": "确认复制"
+    },
+    {
+      "name": "settings_copy_step_keys",
+      "value": "1. 可移植设置项"
+    },
+    {
+      "name": "settings_copy_step_targets",
+      "value": "2. 目标助手"
+    },
+    {
+      "name": "settings_copy_previewing",
+      "value": "正在对比差异…"
+    },
+    {
+      "name": "settings_copy_value_on",
+      "value": "开启"
+    },
+    {
+      "name": "settings_copy_value_off",
+      "value": "关闭"
+    },
+    {
+      "name": "settings_copy_key_diff_count",
+      "value": "{count} 个助手不同"
+    },
+    {
+      "name": "settings_copy_key_all_match",
+      "value": "全部一致"
+    },
+    {
+      "name": "settings_copy_targets_limit",
+      "value": "最多同时展示 {max} 个目标助手"
+    },
+    {
+      "name": "settings_copy_preview_changes",
+      "value": "将更新 {count} 项"
+    },
+    {
+      "name": "settings_copy_preview_match",
+      "value": "已一致"
+    },
+    {
+      "name": "settings_copy_status_offline",
+      "value": "离线"
+    },
+    {
+      "name": "settings_copy_status_conflict",
+      "value": "冲突"
+    },
+    {
+      "name": "settings_copy_status_denied",
+      "value": "未开启 Settings v2"
+    },
+    {
+      "name": "settings_copy_status_unknown",
+      "value": "不可用"
+    },
+    {
+      "name": "settings_copy_receipts_title",
+      "value": "逐助手执行回执"
+    },
+    {
+      "name": "settings_copy_receipt_ok",
+      "value": "已更新（{count} 项）"
+    },
+    {
+      "name": "settings_copy_receipt_unchanged",
+      "value": "原本已一致"
+    },
+    {
+      "name": "settings_copy_receipt_offline",
+      "value": "离线 · 未写入"
+    },
+    {
+      "name": "settings_copy_receipt_conflict",
+      "value": "冲突 · 预览后有变动"
+    },
+    {
+      "name": "settings_copy_receipt_denied",
+      "value": "已拒绝 · 未开启 Settings v2"
+    },
+    {
+      "name": "settings_copy_receipt_unknown",
+      "value": "结果未确认 · 请检查目标助手"
+    },
+    {
+      "name": "settings_copy_toast_done",
+      "value": "已向 {ok}/{total} 个助手完成设置复制。"
+    },
+    {
+      "name": "settings_copy_source_conflict",
+      "value": "源助手设置自预览后已发生变化，请刷新预览后重试。"
+    },
+    {
+      "name": "settings_copy_unavailable",
+      "value": "当前 Hub 或助手不支持多助手可移植设置复制。"
+    },
+    {
+      "name": "settings_copy_key_main_tasks_quiet",
+      "value": "主对话中保持后台任务安静"
+    },
+    {
+      "name": "settings_copy_key_supervised_tasks_quiet_unread",
+      "value": "受监督任务子会话不进入「完成未看」"
+    },
+    {
+      "name": "settings_copy_key_main_background_folded",
+      "value": "主对话中折叠后台任务进展"
+    },
+    {
+      "name": "settings_copy_key_recent_task_chats",
+      "value": "侧边栏「最近」显示定时任务对话"
+    },
+    {
+      "name": "settings_copy_key_idle_auto_compact",
+      "value": "空闲时自动压缩对话上下文"
+    },
+    {
+      "name": "verify_drawer_open_action",
+      "value": "验收摘要"
+    },
+    {
+      "name": "verify_drawer_summary_label",
+      "value": "验收摘要"
+    },
+    {
+      "name": "verify_drawer_deliverables_label",
+      "value": "交付物"
+    },
+    {
+      "name": "verify_drawer_goal_label",
+      "value": "任务目标"
+    },
+    {
+      "name": "verify_drawer_checks_count",
+      "value": "验收检查（{passed}/{total}）"
+    },
+    {
+      "name": "verify_drawer_checks_label",
+      "value": "验收检查"
+    },
+    {
+      "name": "verify_drawer_detail_label",
+      "value": "详情"
+    }
+  ]
+}

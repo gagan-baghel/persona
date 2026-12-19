@@ -36,17 +36,32 @@ nonisolated struct SeenOutbox {
         var wasUnread = false
         /// The first list row that proved recording. Nothing is resent after this; only older rows are held.
         var recordedAt: Date?
+        /// The user's Mark as read, not a chat being looked at: only these count while Manual mark as read is on (#7356).
+        var manual = false
     }
 
     private(set) var marks: [SessionKey: Mark] = [:]
     private var nextID: UInt64 = 0
 
     /// `session` as the app had it when the user looked at it. Unread and Just finished both wait for the hub.
-    mutating func mark(_ key: SessionKey, _ session: Session, at now: Date) {
+    /// `manual`: the user's Mark as read, the only kind the hub records while Manual mark as read is on (#7356).
+    mutating func mark(_ key: SessionKey, _ session: Session, at now: Date, manual: Bool = false) {
         guard session.needsSeen() else { return }
         nextID &+= 1
         marks[key] = Mark(id: nextID, seenBefore: session.seenAt, updatedBefore: session.updatedAt, markedAt: now, sentAt: now,
-                          wasUnread: session.state == .unread)
+                          wasUnread: session.state == .unread, manual: manual)
+    }
+
+    /// Whether the waiting mark for `key` is the user's Mark as read.
+    func isManual(_ key: SessionKey) -> Bool { marks[key]?.manual ?? false }
+
+    /// Manual mark as read turned on for `group` (#7356): the marks made by looking that the hub has not recorded go, since
+    /// the hub ignores them now. A look the hub already recorded stays to settle as any recorded mark does: its read is
+    /// real, and rows keep the hub's state, so nothing that was read turns Unread again. Returns the keys let go.
+    mutating func dropLooks(group: String) -> [SessionKey] {
+        let looked = marks.filter { $0.key.group == group && !$0.value.manual && $0.value.recordedAt == nil }.map(\.key)
+        for key in looked { marks[key] = nil }
+        return looked
     }
 
     @discardableResult mutating func sent(_ key: SessionKey, _ route: Route, at now: Date) -> UInt64? {

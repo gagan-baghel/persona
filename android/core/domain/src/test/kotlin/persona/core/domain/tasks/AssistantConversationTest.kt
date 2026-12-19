@@ -90,8 +90,8 @@ class AssistantConversationTest {
         val todo = Todo("t", "First", origin = "main", planId = "p", quiet = true)
         val feed = listOf(FeedItem("p-event", "main", plan.createdAt, "plan", "p"),
             FeedItem("t-event", "main", "2026-11-10T10:01:00Z", "task", "t"),
-            FeedItem("receipt", "main", "2026-11-10T10:02:00Z", "receipt", "t", buildJsonObject { put("summary", "Checks passed") }),
-            FeedItem("report", "main", "2026-11-10T10:03:00Z", "report", "t", buildJsonObject { put("text", "Evidence retained") }))
+            FeedItem("receipt", "main", "2026-11-10T10:02:00Z", "receipt", "t", body = buildJsonObject { put("summary", "Checks passed") }),
+            FeedItem("report", "main", "2026-11-10T10:03:00Z", "report", "t", body = buildJsonObject { put("text", "Evidence retained") }))
         val initial = AssistantTaskCards.merge(feed, mapOf("p" to plan), listOf(todo))
         assertEquals(listOf("plan:p:0", "plan:p:1"), initial.map { it.identity.id })
         assertEquals("receipt", initial.first().receipt?.id)
@@ -131,15 +131,48 @@ class AssistantConversationTest {
 
     @Test fun aPlanTaskIsNewEvenWhenItsTaskRecordSaysOtherwise() {
         val plan = TaskPlan("p", "main", listOf(PlanTask("First", todoId = "t")), "started", "2026-11-10T10:00:00Z")
-        val active = FeedItem("t-event", "main", "2026-11-10T10:01:00Z", "task", "t", buildJsonObject { put("wake", "active") })
+        val active = FeedItem("t-event", "main", "2026-11-10T10:01:00Z", "task", "t", body = buildJsonObject { put("wake", "active") })
         val planned = AssistantTaskCards.lines(emptyList(), listOf(FeedItem("p-event", "main", plan.createdAt, "plan", "p"), active),
             mapOf("p" to plan), listOf(Todo("t", "First", origin = "main", planId = "p")))
             .filterIsInstance<ChatLine.Extra>().single { it.payload is DispatchHint }.payload as DispatchHint
         assertNull(planned.tasks.single().wake)
-        val resumed = FeedItem("z-event", "main", "2026-11-10T10:02:00Z", "task", "z", buildJsonObject { put("wake", "resumed") })
+        val resumed = FeedItem("z-event", "main", "2026-11-10T10:02:00Z", "task", "z", body = buildJsonObject { put("wake", "resumed") })
         val standalone = AssistantTaskCards.lines(emptyList(), listOf(resumed), emptyMap(), listOf(Todo("z", "Standalone", origin = "main")))
             .filterIsInstance<ChatLine.Extra>().single { it.payload is DispatchHint }.payload as DispatchHint
         assertEquals("resumed", standalone.tasks.single().wake)
+    }
+
+    @Test fun dispatchedMetadataComesFromTheReceiptBeforeAnySessionLinks() {
+        val at = "2026-11-10T10:00:00Z"
+        val plan = TaskPlan("p", "main", listOf(
+            PlanTask("Review", todoId = "review", resolved = TaskResolvedLaunch(
+                preset = "review", presetDisplayName = "Team review", agent = "codex", legacyLauncher = "test-codex",
+            )),
+            PlanTask("Explicit", todoId = "explicit", tier = "write", dispatch = TaskDispatch(tier = "write"),
+                resolved = TaskResolvedLaunch(requestedPreset = "write", presetDisplayName = "Writer", runtime = "claude")),
+            PlanTask("Legacy", todoId = "legacy", dispatch = TaskDispatch(tier = "write", launcher = "claude")),
+            PlanTask("Unresolved request", todoId = "unresolved", tier = "write", launcher = "claude"),
+        ), "started", at)
+        val feed = listOf(
+            FeedItem("p-event", "main", at, "plan", "p"),
+            FeedItem("direct-event", "main", "2026-11-10T10:01:00Z", "task", "direct", body = buildJsonObject {
+                put("preset", "write")
+                put("agent", "unknown")
+                put("runtime", "opencode")
+                put("launcher", "opencode")
+            }),
+        )
+        val projected = AssistantTaskCards.lines(emptyList(), feed, mapOf("p" to plan), emptyList())
+            .filterIsInstance<ChatLine.Extra>()
+            .mapNotNull { line -> (line.payload as? DispatchHint)?.let { line.id to it.tasks } }.toMap()
+        assertEquals(listOf(
+            HandoffBinding("Team review", "codex", "test-codex", "review"),
+            HandoffBinding(null, "claude", null),
+            HandoffBinding("write", null, "claude", "write"),
+            null,
+        ), projected.getValue("dispatch-p").map { it.binding })
+        assertEquals(HandoffBinding("write", "opencode", "opencode", "write"),
+            projected.getValue("dispatch-todo:direct").single().binding)
     }
 
     @Test fun aReusedTodoChoosesItsCurrentPlanOverBothHeldCacheSlots() {
@@ -170,7 +203,7 @@ class AssistantConversationTest {
         val todo = Todo("t", "Current run", origin = "main", planId = "new")
         val sparse = AssistantTaskCard("plan:new:0", "t", "new", 0, state = "working")
         val old = listOf(FeedItem("old-receipt", "main", "2026-11-09T11:00:00Z", "receipt", "t"),
-            FeedItem("old-report", "main", "2026-11-09T11:00:00Z", "report", "t", buildJsonObject { put("pr", "https://example.com/pull/1") }))
+            FeedItem("old-report", "main", "2026-11-09T11:00:00Z", "report", "t", body = buildJsonObject { put("pr", "https://example.com/pull/1") }))
         val card = AssistantTaskCards.merge(old, mapOf(plan.id to plan), listOf(todo), listOf(sparse)).single()
         assertNull(card.identity.at)
         assertNull(card.receipt)

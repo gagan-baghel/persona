@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -161,7 +163,7 @@ func TestTaskCompletionSideTurnNeedsFreshTaskReport(t *testing.T) {
 				text = "Parser question answered"
 				evidence = []string{"Another session received the message"}
 			}
-			args, _ := json.Marshal(map[string]any{"kind": "done", "text": text, "evidence": evidence})
+			args, _ := json.Marshal(map[string]any{"kind": "done", "text": text, "evidence": evidence, "findings": []any{}})
 			if !tc.failed {
 				if _, err := s.reportToSupervisor(ctx, "box", "s1", args, reportAt); err != nil {
 					t.Fatal(err)
@@ -189,7 +191,7 @@ func TestTaskCompletionSideTurnNeedsFreshTaskReport(t *testing.T) {
 
 func TestTaskCompletionDoneReportFreshness(t *testing.T) {
 	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	for _, name := range []string{"current", "canonical tool namespace", "legacy tool namespace", "missing tool time", "missing turn boundary", "before side request", "before reopen", "before criteria update", "progress only", "untrusted tool namespace", "report is not a verdict"} {
+	for _, name := range []string{"wrapped report", "canonical tool namespace", "legacy tool namespace", "missing tool time", "missing turn boundary", "before side request", "before reopen", "before criteria update", "progress only", "untrusted tool namespace", "report is not a verdict"} {
 		t.Run(name, func(t *testing.T) {
 			work := at.Add(-time.Second)
 			todo := Todo{Title: "Fix login", CreatedAt: at.Add(-time.Hour), Supervision: &Supervision{
@@ -203,7 +205,9 @@ func TestTaskCompletionDoneReportFreshness(t *testing.T) {
 			}
 			want := false
 			switch name {
-			case "current":
+			case "wrapped report":
+				items[1].ToolName = "persona_call"
+				items[1].ToolInput = json.RawMessage(`{"name":"report_to_supervisor","arguments":{"kind":"done","text":"Fix login complete","evidence":["Login test passes: PASS"]}}`)
 				want = true
 			case "canonical tool namespace":
 				items[1].ToolName = "mcp__persona__report_to_supervisor"

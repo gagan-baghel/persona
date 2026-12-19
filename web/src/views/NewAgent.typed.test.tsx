@@ -14,10 +14,14 @@ vi.mock("../lib/current-assistant", async () => {
   const store = (await import("../lib/store")) as unknown as { useStore: <T>(select: (s: { machines: unknown[] }) => T) => T };
   return { useScopedMachines: () => store.useStore((s) => s.machines) };
 });
+// since #29558 NewAgent's Add computer entry loads ui-placements-client, which subscribes to these when it loads; no test sends one
 vi.mock("../lib/store", () => ({
   getState: () => state,
   useStore: (selector: (value: typeof state) => unknown) => selector(state),
   hubHas: (features: string[], feature: string, unknown = false) => (features.length ? features.includes(feature) : unknown),
+  onUIPlacementMessage: () => () => {},
+  onHubEvent: () => () => {},
+  onAppSocket: () => () => {},
 }));
 vi.mock("react-dom", async (original) => ({ ...(await original<typeof import("react-dom")>()), createPortal: (children: React.ReactNode) => children }));
 const launched = vi.hoisted(() => [] as Record<string, unknown>[]);
@@ -111,14 +115,14 @@ describe("New agent: a typed model ID (#1644)", () => {
     act(() => use.click());
     await flush();
     expect(panel()).toBeNull();
-    expect(pill().title).toContain("coder-9");
+    expect(pill().title).toContain("Coder 9");
     // the next opening reads the list again: the ID isn't in it, and stays the pick, on a row of its own
     const reads = listReads();
     await openPanel();
     expect(listReads()).toBe(reads + 1);
     expect(row("model:claude\nacme/coder-9")!.getAttribute("aria-pressed")).toBe("true");
     act(() => pill().click());
-    expect(pill().title).toContain("coder-9");
+    expect(pill().title).toContain("Coder 9");
     act(() => button("启动").click());
     expect(launched[0]).toMatchObject({ machineId: "mac", launcher: "claude", model: "acme/coder-9" });
   });

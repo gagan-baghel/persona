@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { powerShell, powerShellEnvironment } from '../runtime-sdk/lib/powershell.js'
 // The DSH companion (docs/integrations/dsh.md "When DSH is not running"): the Persona plugin lives in `dsh web`, so while DSH is not running
 // Persona would see none of its sessions. This small resident process lists the recent sessions in DSH's store as
 // offline and pages them, read-only. Sending to one runs the wake command (how this machine starts DSH: a launchd or
@@ -80,7 +81,11 @@ const files = createDshFiles({
   },
   wake: wakeCommand ? () => new Promise((done, fail) => {
     log('persona DSH companion: waking DSH')
-    const child = spawn('/bin/sh', ['-c', wakeCommand], { stdio: 'ignore' })
+    const windows = process.platform === 'win32'
+    const shell = windows ? powerShell() : '/bin/sh'
+    // Windows --wake is PowerShell source; Unix keeps its existing shell language.
+    const args = windows ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', wakeCommand] : ['-c', wakeCommand]
+    const child = spawn(shell, args, { stdio: 'ignore', ...(windows ? { env: powerShellEnvironment(shell) } : {}) })
     const timer = setTimeout(() => child.kill('SIGTERM'), 30_000)
     child.once('error', (err) => { clearTimeout(timer); fail(err) })
     child.once('exit', (code) => { clearTimeout(timer); code === 0 ? done() : fail(new Error(`the wake command exited ${code}`)) })

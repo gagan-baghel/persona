@@ -2,6 +2,8 @@ package node
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -150,5 +152,134 @@ func TestReadAssistantFeedsClaudeStreamUsage(t *testing.T) {
 	}
 	if snap := n.usageSnapshot(); !snap.Enabled || len(snap.Accounts) != 1 {
 		t.Fatalf("snapshot: %+v", snap)
+	}
+}
+
+func TestClaudeStreamUsagePopulatesLocalPlan(t *testing.T) {
+	home := t.TempDir()
+	nodeDir := t.TempDir()
+	customDir := filepath.Join(home, ".claude-work")
+	managedProfile := filepath.Join(nodeDir, "profiles", "claude-team")
+	for _, d := range []string{customDir, managedProfile} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"),
+		[]byte(`{"oauthAccount":{"planDisplayName":"Ultra","organizationType":"claude_max","organizationRateLimitTier":"default_claude_max_20x"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(customDir, ".claude.json"),
+		[]byte(`{"oauthAccount":{"organizationRateLimitTier":"default_claude_max_20x"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(managedProfile, ".claude.json"),
+		[]byte(`{"oauthAccount":{"organizationType":"claude_team"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	n := &Node{home: home, dir: nodeDir}
+	now := time.Now().Truncate(time.Second)
+
+	n.claudeStreamUsage("claude", "default", claudeRateLimitLine(now, 0.22, 0.09), now)
+	n.claudeStreamUsage("claude-work", customDir, claudeRateLimitLine(now, 0.35, 0.15), now)
+	n.claudeStreamUsage("claude-team", "", claudeRateLimitLine(now, 0.50, 0.25), now)
+	n.claudeStreamUsage("claude-missing", filepath.Join(home, "nonexistent"), claudeRateLimitLine(now, 0.10, 0.05), now)
+
+	n.usageWin.mu.Lock()
+	defer n.usageWin.mu.Unlock()
+	check := func(launcher, cfg, wantPlan, wantName string) {
+		t.Helper()
+		a, ok := n.usageWin.accounts[claudeStreamUsageKey(launcher, cfg)]
+		if !ok {
+			t.Fatalf("missing account for (%q, %q)", launcher, cfg)
+		}
+		if a.Plan != wantPlan || a.Name != wantName {
+			t.Errorf("(%q, %q): plan=%q name=%q, want plan=%q name=%q", launcher, cfg, a.Plan, a.Name, wantPlan, wantName)
+		}
+	}
+	check("claude", "default", "ultra", "Claude Ultra")
+	check("claude-work", customDir, "max 20x", "Claude Max 20x")
+	check("claude-team", "", "team", "Claude Team")
+	check("claude-missing", filepath.Join(home, "nonexistent"), "", "Claude")
+}
+
+func TestClaudeStreamUsageDoesNotLeakPlanAcrossDefaultAndPrivateProfiles(t *testing.T) {
+	home := t.TempDir()
+	nodeDir := t.TempDir()
+	privateProfile := filepath.Join(nodeDir, "profiles", "claude")
+	if err := os.MkdirAll(privateProfile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Default ~/.claude.json says Ultra, while the private profile has no .claude.json yet.
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"),
+		[]byte(`{"oauthAccount":{"planDisplayName":"Ultra"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	n := &Node{home: home, dir: nodeDir}
+	now := time.Now().Truncate(time.Second)
+
+	n.claudeStreamUsage("claude", "", claudeRateLimitLine(now, 0.20, 0.10), now)
+	n.claudeStreamUsage("claude", "default", claudeRateLimitLine(now, 0.30, 0.15), now)
+
+	n.usageWin.mu.Lock()
+	privateAcct := n.usageWin.accounts[claudeStreamUsageKey("claude", "")]
+	defaultAcct := n.usageWin.accounts[claudeStreamUsageKey("claude", "default")]
+	n.usageWin.mu.Unlock()
+
+	if privateAcct.Plan != "" || privateAcct.Name != "Claude" {
+		t.Fatalf("empty configDir leaked default profile plan: %+v", privateAcct)
+	}
+	if defaultAcct.Plan != "ultra" || defaultAcct.Name != "Claude Ultra" {
+		t.Fatalf("default configDir = %+v, want ultra", defaultAcct)
+	}
+
+	// Now give the private profile its own distinct plan ("pro"): each profile keeps its own tier.
+	if err := os.WriteFile(filepath.Join(privateProfile, ".claude.json"),
+		[]byte(`{"oauthAccount":{"organizationType":"claude_pro"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(time.Minute)
+	n.claudeStreamUsage("claude", "", claudeRateLimitLine(later, 0.25, 0.12), later)
+	n.claudeStreamUsage("claude", "default", claudeRateLimitLine(later, 0.35, 0.18), later)
+
+	n.usageWin.mu.Lock()
+	privateAcct = n.usageWin.accounts[claudeStreamUsageKey("claude", "")]
+	defaultAcct = n.usageWin.accounts[claudeStreamUsageKey("claude", "default")]
+	n.usageWin.mu.Unlock()
+
+	if privateAcct.Plan != "pro" || privateAcct.Name != "Claude Pro" {
+		t.Fatalf("private profile = %+v, want pro", privateAcct)
+	}
+	if defaultAcct.Plan != "ultra" || defaultAcct.Name != "Claude Ultra" {
+		t.Fatalf("default profile = %+v, want ultra", defaultAcct)
+	}
+}
+
+func TestClaudeStreamAndCLIShareHashedAccountKey(t *testing.T) {
+	home := t.TempDir()
+	nodeDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"),
+		[]byte(`{"oauthAccount":{"accountUuid":"acct-uuid-1","organizationUuid":"org-uuid-1","emailAddress":"alice@example.com","planDisplayName":"Max"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n := &Node{home: home, dir: nodeDir}
+	now := time.Now().Truncate(time.Second)
+	n.claudeStreamUsage("claude", "default", claudeRateLimitLine(now, 0.25, 0.12), now)
+
+	n.usageWin.mu.Lock()
+	streamAcct := n.usageWin.accounts[claudeStreamUsageKey("claude", "default")]
+	n.usageWin.mu.Unlock()
+
+	local := readClaudeLocalPlan(claudeGlobalConfigPath(home, ""))
+	if streamAcct.AccountKey == "" || streamAcct.AccountKey != local.accountKey {
+		t.Fatalf("stream AccountKey = %q, want %q", streamAcct.AccountKey, local.accountKey)
+	}
+	if streamAcct.SourceKey != claudeStreamUsageKey("claude", "default") {
+		t.Fatalf("stream SourceKey = %q", streamAcct.SourceKey)
+	}
+	if strings.Contains(streamAcct.AccountKey, "acct-uuid-1") || strings.Contains(streamAcct.AccountKey, "alice") {
+		t.Fatalf("stream AccountKey leaked raw metadata: %q", streamAcct.AccountKey)
 	}
 }

@@ -20,8 +20,8 @@ const subscribe = (l: () => void) => {
 };
 
 export function agentIconBackdrop(): AgentIconBackdrop {
-  if (typeof localStorage === "undefined") return fallbackBackdrop;
   try {
+    if (typeof localStorage === "undefined") return fallbackBackdrop;
     return localStorage.getItem(BACKDROP_KEY) === "circle" ? "circle" : "none";
   } catch {
     return fallbackBackdrop;
@@ -30,20 +30,20 @@ export function agentIconBackdrop(): AgentIconBackdrop {
 
 export function setAgentIconBackdrop(mode: AgentIconBackdrop) {
   fallbackBackdrop = mode;
-  if (typeof localStorage !== "undefined") {
-    try {
+  try {
+    if (typeof localStorage !== "undefined") {
       if (mode === "circle") localStorage.setItem(BACKDROP_KEY, mode);
       else localStorage.removeItem(BACKDROP_KEY);
-    } catch {
-      // not kept: the next page starts with the default
     }
+  } catch {
+    // not kept: the next page starts with the default
   }
   notify();
 }
 
 export function agentEngineBadgeShown(): boolean {
-  if (typeof localStorage === "undefined") return fallbackEngineBadge;
   try {
+    if (typeof localStorage === "undefined") return fallbackEngineBadge;
     return localStorage.getItem(ENGINE_BADGE_KEY) !== "0";
   } catch {
     return fallbackEngineBadge;
@@ -52,13 +52,13 @@ export function agentEngineBadgeShown(): boolean {
 
 export function setAgentEngineBadgeShown(shown: boolean) {
   fallbackEngineBadge = shown;
-  if (typeof localStorage !== "undefined") {
-    try {
+  try {
+    if (typeof localStorage !== "undefined") {
       if (shown) localStorage.removeItem(ENGINE_BADGE_KEY);
       else localStorage.setItem(ENGINE_BADGE_KEY, "0");
-    } catch {
-      // not kept: the next page starts with the default
     }
+  } catch {
+    // not kept: the next page starts with the default
   }
   notify();
 }

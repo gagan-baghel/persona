@@ -1,9 +1,12 @@
 {
+  "rendering": "図を描画しています…",
+  "retry": "再試行",
   "show_diagram": "図を表示",
   "show_source": "ソースを表示",
   "zoom": "拡大",
   "copy_code": "コードをコピー",
   "copy": "コピー",
+  "share_image": "画像として共有",
   "diagram": "図",
   "zoom_out": "縮小",
   "zoom_in": "拡大",

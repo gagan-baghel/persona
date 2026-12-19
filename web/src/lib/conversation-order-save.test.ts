@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { state, request, reload } = vi.hoisted(() => ({
-  state: { assistant: { conversation_order: ["a", "b"] } as { conversation_order?: string[] } | null },
+  state: { assistant: { manager: "m-1", conversation_order: ["a", "b"] } as { manager?: string; conversation_order?: string[] } | null },
   request: vi.fn(),
   reload: vi.fn(),
 }));
@@ -18,7 +18,7 @@ import { saveConversationOrder } from "./conversation-order-save";
 
 describe("saving the shared conversation order (#12017)", () => {
   beforeEach(() => {
-    state.assistant = { conversation_order: ["a", "b"] };
+    state.assistant = { manager: "m-1", conversation_order: ["a", "b"] };
     request.mockReset();
     reload.mockReset().mockResolvedValue(undefined);
   });
@@ -75,5 +75,75 @@ describe("saving the shared conversation order (#12017)", () => {
     await second;
     expect(state.assistant?.conversation_order).toEqual(["c", "b", "a"]);
     expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("rolls back overlapping failed drags to the last confirmed order instead of an unconfirmed drag", async () => {
+    state.assistant = { manager: "m-1", conversation_order: ["a", "b", "c"] };
+    let rejectFirst!: (error: Error) => void;
+    request
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }))
+      .mockRejectedValueOnce(new Error("still offline"));
+    const first = saveConversationOrder(["b", "a", "c"]);
+    const second = saveConversationOrder(["c", "b", "a"]);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    rejectFirst(new Error("offline"));
+    await expect(first).rejects.toThrow("offline");
+    await expect(second).rejects.toThrow("still offline");
+    expect(state.assistant?.conversation_order).toEqual(["a", "b", "c"]);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it("rolls back a failed second drag to the first drag's server-confirmed order", async () => {
+    state.assistant = { manager: "m-1", conversation_order: ["a", "b", "c"] };
+    let resolveFirst!: (value: unknown) => void;
+    request
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }))
+      .mockRejectedValueOnce(new Error("offline"));
+    const first = saveConversationOrder(["b", "a", "c"]);
+    const second = saveConversationOrder(["c", "b", "a"]);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    resolveFirst({ conversation_order: ["b", "a", "c"] });
+    await first;
+    await expect(second).rejects.toThrow("offline");
+    expect(state.assistant?.conversation_order).toEqual(["b", "a", "c"]);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it("does not roll back when an older write fails while a newer write targets the same order", async () => {
+    let rejectFirst!: (error: Error) => void;
+    request
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }))
+      .mockRejectedValueOnce(new Error("offline-2"))
+      .mockResolvedValueOnce({ conversation_order: ["b", "a"] });
+    const first = saveConversationOrder(["b", "a"]);
+    const second = saveConversationOrder(["a", "b"]);
+    const third = saveConversationOrder(["b", "a"]);
+    const firstDone = expect(first).rejects.toThrow("offline-1");
+    const secondDone = expect(second).rejects.toThrow("offline-2");
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    rejectFirst(new Error("offline-1"));
+    await firstDone;
+    expect(reload).not.toHaveBeenCalled();
+    await secondDone;
+    await third;
+    expect(state.assistant?.conversation_order).toEqual(["b", "a"]);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("scopes confirmed rollback state per manager when switching managers mid-flight", async () => {
+    let resolveFirst!: (value: unknown) => void;
+    request
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }))
+      .mockRejectedValueOnce(new Error("m2 offline"));
+    const first = saveConversationOrder(["b", "a"]);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+
+    // Switch to manager m-2 while m-1's write is still in flight.
+    state.assistant = { manager: "m-2", conversation_order: ["x", "y"] };
+    const second = saveConversationOrder(["y", "x"]);
+    resolveFirst({ conversation_order: ["b", "a"] });
+    await first;
+    await expect(second).rejects.toThrow("m2 offline");
+    expect(state.assistant).toEqual({ manager: "m-2", conversation_order: ["x", "y"] });
   });
 });

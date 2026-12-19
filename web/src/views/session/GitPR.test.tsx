@@ -42,12 +42,18 @@ const pr12: GitPR = {
   threads: [],
 };
 
-function Card({ s }: { s: GitStatus }) {
-  state = useGitPR("/machines/computer/git", "/projects/demo", s, true);
-  return <PRCard s={s} pr={state} onOpen={() => {}} onCreate={() => {}} />;
+function Card({ s, base = "/machines/computer/git", cwd = "/projects/demo", on = true }: { s: GitStatus; base?: string; cwd?: string; on?: boolean }) {
+  state = useGitPR(base, cwd, s, on);
+  return (
+    <>
+      <PRCard s={s} pr={state} onOpen={() => {}} onCreate={() => {}} />
+      {state.dialog}
+    </>
+  );
 }
 
-const show = (s: GitStatus) => act(() => root.render(<Card s={s} />));
+const show = (s: GitStatus, opts?: { base?: string; cwd?: string; on?: boolean }) =>
+  act(() => root.render(<Card s={s} base={opts?.base} cwd={opts?.cwd} on={opts?.on} />));
 const reads = () => pending.filter((p) => p.path.includes("/git/pr?"));
 const card = () => host.textContent ?? "";
 
@@ -113,5 +119,70 @@ describe("the pull request card", () => {
     await act(async () => merge.answer({ branch: "fix/login", pr: { ...pr12, state: "MERGED" } }));
     expect(card()).not.toContain("#12");
     expect(card()).toContain(t("session-gitpr.none"));
+  });
+
+  it("does not leak a pull request or late write across repositories sharing the same branch name", async () => {
+    show(status("fix/login"), { cwd: "/projects/repo-a" });
+    await act(async () => reads().at(-1)!.answer({ branch: "fix/login", pr: pr12 }));
+    expect(card()).toContain("#12");
+
+    act(() => void state.merge(pr12, { method: "squash" }, "Merged"));
+    const merge = pending.find((p) => p.path.includes("/git/pr/merge"))!;
+
+    show(status("fix/login", { root: "/projects/repo-b" }), { cwd: "/projects/repo-b" });
+    expect(reads()).toHaveLength(2);
+    expect(card()).not.toContain("#12");
+    expect(card()).not.toContain(pr12.title);
+
+    await act(async () => reads().at(-1)!.answer({ branch: "fix/login", pr: null }));
+    expect(card()).toContain(t("session-gitpr.none"));
+
+    await act(async () => merge.answer({ branch: "fix/login", pr: { ...pr12, state: "MERGED" } }));
+    expect(card()).not.toContain("#12");
+    expect(card()).toContain(t("session-gitpr.none"));
+  });
+
+  it("clears a previous branch's read failure when switching branches or repositories", async () => {
+    show(status("fix/login"), { cwd: "/projects/repo-a" });
+    await act(async () => reads().at(-1)!.answer({ code: "not_signed_in", error: "gh auth login required" }, 502));
+    expect(card()).toContain(t("session-gitpr.not_signed_in"));
+
+    show(status("feature/signup"), { cwd: "/projects/repo-a" });
+    expect(card()).not.toContain(t("session-gitpr.not_signed_in"));
+
+    await act(async () => reads().at(-1)!.answer({ code: "no_gh", error: "gh not installed" }, 502));
+    expect(card()).toContain(t("session-gitpr.no_gh"));
+
+    show(status("feature/signup", { root: "/projects/repo-b" }), { cwd: "/projects/repo-b" });
+    expect(card()).not.toContain(t("session-gitpr.no_gh"));
+  });
+
+  it("does not block or show a refusal dialog on a new repository when an older repository's write fails late", async () => {
+    show(status("fix/login"), { cwd: "/projects/repo-a" });
+    await act(async () => reads().at(-1)!.answer({ branch: "fix/login", pr: pr12 }));
+
+    act(() => void state.merge(pr12, { method: "squash" }, "Merged"));
+    const merge = pending.find((p) => p.path.includes("/git/pr/merge"))!;
+    expect(state.busy).toBe("merge");
+
+    show(status("fix/login", { root: "/projects/repo-b" }), { cwd: "/projects/repo-b" });
+    expect(state.busy).toBeNull();
+
+    await act(async () => merge.answer({ code: "git_refused", error: "merge conflict in repo-a" }, 409));
+    expect(card()).not.toContain("merge conflict in repo-a");
+  });
+
+  it("resets loading to false when HEAD detaches or the hook disables while a read is in flight", () => {
+    show(status("fix/login"));
+    expect(state.loading).toBe(true);
+
+    show(status("", { branch: "", upstream: "" }));
+    expect(state.loading).toBe(false);
+
+    show(status("fix/login"));
+    expect(state.loading).toBe(true);
+
+    show(status("fix/login"), { on: false });
+    expect(state.loading).toBe(false);
   });
 });

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -16,15 +17,69 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, v any, limit int64) 
 	return json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(v)
 }
 
+func isASCIIKey(k string) bool {
+	for i := 0; i < len(k); i++ {
+		if k[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 // optionalObject accepts an empty body or a JSON object and writes any decoding error.
+// Top-level keys are decoded sequentially so duplicate identical keys, case-folded collisions
+// (e.g. "permission_mode" + "Permission_Mode"), and non-ASCII Unicode-folding keys (such as
+// U+017F 'ſ' or U+212A 'K') are rejected with 400, and remaining ASCII keys are canonicalized
+// to lowercase so downstream map lookups and struct unmarshaling always see the exact same keys.
 func optionalObject(w http.ResponseWriter, r *http.Request, limit int64) (map[string]any, bool) {
-	p := map[string]any{}
-	if err := decodeJSONBody(w, r, &p, limit); err != nil && !errors.Is(err, io.EOF) {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	tok, err := dec.Token()
+	if errors.Is(err, io.EOF) {
+		return map[string]any{}, true
+	}
+	if err != nil {
 		writeBodyErr(w, err, err)
 		return nil, false
 	}
-	if p == nil {
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
 		writeErr(w, http.StatusBadRequest, errors.New("request body must be a JSON object"))
+		return nil, false
+	}
+	p := map[string]any{}
+	for dec.More() {
+		ktok, err := dec.Token()
+		if err != nil {
+			writeBodyErr(w, err, err)
+			return nil, false
+		}
+		key, ok := ktok.(string)
+		if !ok {
+			writeErr(w, http.StatusBadRequest, errors.New("request body must be a JSON object"))
+			return nil, false
+		}
+		if !isASCIIKey(key) {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("request field %q must be ASCII", key))
+			return nil, false
+		}
+		lower := strings.ToLower(key)
+		if _, dup := p[lower]; dup {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("duplicate request field %q", lower))
+			return nil, false
+		}
+		var val any
+		if err := dec.Decode(&val); err != nil {
+			writeBodyErr(w, err, err)
+			return nil, false
+		}
+		p[lower] = val
+	}
+	if end, err := dec.Token(); err != nil || end != json.Delim('}') {
+		if err != nil {
+			writeBodyErr(w, err, err)
+		} else {
+			writeErr(w, http.StatusBadRequest, errors.New("request body must be a JSON object"))
+		}
 		return nil, false
 	}
 	return p, true

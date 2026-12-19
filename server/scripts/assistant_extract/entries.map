@@ -1,0 +1,71 @@
+# The memory ledger's API mappings (internal/assistant/entries, #7891; docs/assistant/health.md "Memory by scene"):
+# GET /api/v1/assistant/entries (the owner's list, an extension's list filtered by its trust and category grants, and
+# the behavior events' feed on the same path), POST /api/v1/assistant/entries/{id}/wrong (the owner's wrong mark and
+# its change notice), the assistant.entries.list and assistant.memory_deliveries.list RPC answers, the live read grant
+# and the same-machine proof a personal read takes. Replay it from server/ on the commit before the move (the
+# preparation commit, which moved extensionEntries from conversations_rpc.go into entries.go):
+#   go run ./scripts/assistant_extract -export-members -set entries.go -state entriesDial -field zzentries \
+#     -to internal/assistant/entries \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/entries.map rewrite
+# It runs without -tests: the root's ledger tests run the routes and the RPC through a whole Service (the manager
+# database, the extension trust store, the categories) and stay; their four writes of the dial and one list call are
+# edited by hand (below).
+# The rewrite moves the file (git mv; the root then gets a new entries.go, below), turns s.store and s.logf into the
+# base's Store and Logf, the Service members below into Host methods, fullRole into requestrole.Full, makes the
+# Service's entriesDial field the component's state and exports what the rest of the package uses. Then the hand
+# edits, which the move's commit lists:
+# - The generated zzentries_wire.go becomes the root's entries.go, so the root keeps the file's name: entriesRef, the
+#   Service field's type (an atomic pointer to the component); the accessor entries(), which makes the component at
+#   its first use, a Service a test builds as a literal too; the adapter entriesHost with the Service in a field; and
+#   what stays in the root: BusHub's EntriesEvent and EntriesReadAccess and their interfaces entriesEventPublisher,
+#   which rulebooks_wire.go publishes through, and entriesAuthorizer, which EntriesReadAccess asks the hub's
+#   extension registry for.
+# - service.go: the field entriesDial keeps its name and becomes the component's pointer, of type entriesRef (a new
+#   name would be a field the root ratchet names as gained while the root is over its field limit; the Service gains
+#   no field), and New binds s.entries().Routes(). conversations_rpc.go, entries_sources.go
+#   and rulebooks_wire.go call the component through s.entries(); rulebooks_wire.go keeps the root's
+#   entriesEventPublisher.
+# - The component's state is the dial, unexported: c.dial, nil meaning nodeclient.DialInterruptible. The root's tests
+#   set it through the hook SetNodeDialForTest (entries/hooks.go), one line for each of their four writes.
+# - entriesStore, the store's ledger and DB's result, becomes the exported Ledger. The rewrite leaves it unexported,
+#   because the rest of the package does not name it.
+# - s.settings(ctx).MachineID becomes Host.OwnerMachine(ctx), so the root's Settings is not in the Host.
+#   listEntriesForExtension's grant and track-use reads (readerGrant, trackUse, extensionHidesEntryWith, over the
+#   root's infoUse) become one Host method, ExtensionHidesEntry(ctx), a filter that reads the grant once and each
+#   origin space's track use once, at the same points as before; infoUse and the trust rules stay in the root
+#   (extension_trust.go, usage.go).
+# - The hub's two interfaces are the component's own unexported eventPublisher and readAuthorizer, over Host.Hub();
+#   the root keeps its own for BusHub.
+# - entries/host.go (the package doc, the layer, a Host that names the base's Store and Logf rather than embedding
+#   platform.Base, Component and New), entries/shared.go (the copies of the root's strictParams,
+#   conversationsInvalid and roleExtension, each naming the root file it copies) and entries/hooks.go are by hand.
+# - entries/entries.go gets doc comments on Ledger, DB, List, ExtensionEntries, Routes, ReadAccess and eventPublisher.
+# - Comments that named the root's entries.go or entriesStore for what moved name the package now:
+#   docs/assistant/health.md, rulebooks/shared.go, rulebooks/host.go and memory_assemble_test.go.
+# - entries/entries_test.go tests the routes and the RPC answers on a fake Host.
+# - entries_test.go's four entriesDial writes become SetNodeDialForTest calls, and rulebooks_test.go's listEntries
+#   call goes through s.entries().List, each the same number of lines.
+#
+# What stays in the root, and why: entries.go, the side described above, whose name other text cites; the extension
+# trust and its rules (extension_trust.go), which the rest of the root reads; the card decisions and the entries tool
+# (entries_sources.go), since moved to internal/assistant/entrysources (entrysources.map); the ledger tests, which run
+# through the whole Service.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host handle Handle
+host hub Hub
+host withExtensionReader WithExtensionReader
+
+# Root objects: a shared package, and the component's own copies of the root's small helpers (shared.go).
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident strictParams strictParams
+ident conversationsInvalid conversationsInvalid
+ident roleExtension roleExtension
+
+# The exported names of what the rest of the package uses.
+export entriesRoutes Routes
+export entriesDB DB
+export listEntries List
+export extensionEntries ExtensionEntries
+export listMemoryDeliveries MemoryDeliveries
+export entriesReadAccess ReadAccess

@@ -20,9 +20,9 @@ class SubagentCardTextTest {
     private val agent = Subagent("a", toolUseId = "c", running = false, steps = 12, model = "claude-haiku-4-5-20251001", tokens = 23_400)
 
     @Test fun theSecondLineNamesWhatRanItItsModelTokensToolUsesAndTime() {
-        assertEquals(SubagentCardText.Meta("Claude Code", "Haiku 4.5", "23.4k tokens", "12 tool uses", "1m 5s"),
+        assertEquals(SubagentCardText.Meta("Claude Code", "Haiku 4.5", "23.4K tokens", "12 tool uses", "1m 5s"),
             SubagentCardText.meta(res, agent, 65, assistant = false))
-        assertEquals(SubagentCardText.Meta(null, "Haiku 4.5", "23.4k tokens", "1 tool use", null),
+        assertEquals(SubagentCardText.Meta(null, "Haiku 4.5", "23.4K tokens", "1 tool use", null),
             SubagentCardText.meta(res, agent.copy(steps = 1), null, assistant = true))
         val bare = SubagentCardText.meta(res, null, 42, assistant = false)
         assertNull(bare.model); assertNull(bare.tokens); assertNull(bare.uses)
@@ -49,7 +49,7 @@ class SubagentCardTextTest {
     @Test @Config(qualifiers = "zh") fun inChinese() {
         assertEquals(listOf("运行中", "已完成", "失败", "已停止"), SubagentStatus.entries.map { SubagentCardText.status(res, it) })
         assertEquals("12 次工具调用", SubagentCardText.meta(res, agent, null, false).uses)
-        assertEquals("23.4k tokens", SubagentCardText.meta(res, agent, null, false).tokens)
+        assertEquals("23.4K tokens", SubagentCardText.meta(res, agent, null, false).tokens)
     }
 
     @Test @Config(qualifiers = "ja") fun inJapanese() {

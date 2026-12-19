@@ -27,17 +27,36 @@ struct ExportRequest: Identifiable {
 }
 
 /// The choices the preview offers, and the appearance the picture is drawn in.
-struct ExportOptions: Hashable, Sendable {
+nonisolated struct ExportOptions: Hashable, Sendable {
     var questions: Bool
     var heading: Bool
     var dark: Bool
+    var redactMode: ShareRedact.Mode = .semantic
+    var enabledCategories: Set<ShareRedact.Category> = Set(ShareRedact.Category.allCases)
+    var customTerms: [String] = []
+    var anonymizeSenders: Bool = false
+    var watermark: Bool = false
 }
 
 /// One page of the picture: its PNG file and its size in pixels.
-struct ExportPage: Identifiable, Sendable {
+nonisolated struct ExportPage: Identifiable, Sendable {
     var id: Int
     var file: URL
     var pixels: CGSize
+}
+
+/// Rendered pages together with the decoupled detection/redaction summary across the selected messages.
+nonisolated struct ExportResult: Sendable {
+    var pages: [ExportPage]
+    var summary: ExportRedactSummary
+}
+
+/// Sanitized inputs ready for offscreen rendering: zero plaintext remains in active spans.
+nonisolated struct ExportPrepared: Equatable, Sendable {
+    var title: String
+    var subtitle: String
+    var messages: [ExportMessage]
+    var summary: ExportRedactSummary
 }
 
 @MainActor
@@ -71,6 +90,31 @@ enum ChatExportRenderer {
         return out
     }
 
+    /// Applies `ShareRedact`, anonymizes senders and subtitle when requested, and returns zero-plaintext rendering inputs.
+    nonisolated static func prepare(
+        _ rawMessages: [ExportMessage],
+        title: String,
+        agent: String,
+        options: ExportOptions
+    ) throws -> ExportPrepared {
+        let redactOptions = ShareRedact.Options(
+            mode: options.redactMode,
+            enabledCategories: options.enabledCategories,
+            customTerms: options.customTerms,
+            placeholders: ExportRedactor.localizedPlaceholders()
+        )
+        let bundle = try ExportRedactor.redactMessages(
+            rawMessages,
+            title: title,
+            options: redactOptions,
+            anonymizeSenders: options.anonymizeSenders,
+            userFallback: ExportRedactor.anonymousUserLabel(),
+            assistantFallback: ExportRedactor.officialAssistantLabel
+        )
+        let sub = subtitle(bundle.messages, agent: agent, anonymizeSenders: options.anonymizeSenders)
+        return ExportPrepared(title: bundle.title, subtitle: sub, messages: bundle.messages, summary: bundle.summary)
+    }
+
     /// One thing to draw and the room above it.
     private struct Block {
         var view: AnyView
@@ -86,39 +130,76 @@ enum ChatExportRenderer {
 
     /// Draws the picture's pages for `request` with `options` at `scale`; checks for cancellation between blocks.
     static func render(_ request: ExportRequest, options: ExportOptions, scale: CGFloat) async throws -> [ExportPage] {
-        let messages = try await messages(request.pieces(options.questions), prefersLetterMark: request.prefersLetterMark)
+        try await renderResult(request, options: options, scale: scale).pages
+    }
+
+    /// Draws the picture's pages and returns the aggregated redaction summary. Pass `cachedMessages` to skip re-reading
+    /// message bodies when only display or redaction options changed.
+    static func renderResult(
+        _ request: ExportRequest,
+        options: ExportOptions,
+        scale: CGFloat,
+        cachedMessages: [ExportMessage]? = nil
+    ) async throws -> ExportResult {
+        let rawMessages: [ExportMessage]
+        if let cachedMessages {
+            rawMessages = cachedMessages
+        } else {
+            rawMessages = try await messages(request.pieces(options.questions), prefersLetterMark: request.prefersLetterMark)
+        }
         try Task.checkCancellation()
+        // Hoist Sendable scalars before entering `@Sendable` `Task.detached` so non-Sendable `ExportRequest` is never captured.
+        let title = request.title
+        let agent = request.agent
+        let prepared = try await Task.detached(priority: .userInitiated) {
+            try Self.prepare(rawMessages, title: title, agent: agent, options: options)
+        }.value
+        try Task.checkCancellation()
+
         let width = width(request.width)
-        let column = width - 2 * Layout.margin
-        let assets = await ExportAssets.load(messages, dark: options.dark, column: column, scale: scale, loadImage: request.loadImage)
+        let cardWidth = width - 2 * Layout.cardInset
+        let column = cardWidth - 2 * Layout.margin
+        let assets = await ExportAssets.load(prepared.messages, dark: options.dark, column: column, scale: scale, loadImage: request.loadImage)
         try Task.checkCancellation()
 
         var blocks: [Block] = []
         if options.heading {
-            blocks.append(Block(view: AnyView(ExportHeading(title: request.title, subtitle: subtitle(messages, agent: request.agent))), gap: 0))
+            blocks.append(Block(
+                view: AnyView(ExportHeading(title: prepared.title, subtitle: prepared.subtitle, dark: options.dark, scale: scale)),
+                gap: 0
+            ))
         }
-        for m in messages {
+        for m in prepared.messages {
             let gap = blocks.isEmpty ? 0 : Layout.message
             if m.isUser {
-                blocks.append(Block(view: AnyView(ExportBubble(message: m, photos: assets.photos[m.id] ?? [], column: column)), gap: gap))
+                blocks.append(Block(
+                    view: AnyView(ExportBubble(message: m, photos: assets.photos[m.id] ?? [], column: column, dark: options.dark, scale: scale)),
+                    gap: gap
+                ))
                 continue
             }
             let parts = ExportParts.of(m.text)
             for (i, part) in parts.enumerated() {
-                let view = ExportPartView(part: part, assets: assets, column: column)
+                let view = ExportPartView(part: part, assets: assets, column: column, dark: options.dark, scale: scale)
                 // The author goes with the first part, never alone at the foot of a page.
                 // A long code block's pieces follow each other closely: one block, cut where a page could be.
                 let follows = i > 0 && ExportParts.isCodePiece(parts[i - 1]) && ExportParts.isCodePiece(part)
                 blocks.append(i == 0
-                    ? Block(view: AnyView(VStack(alignment: .leading, spacing: Theme.Space.xs) { ExportAuthor(message: m); view }), gap: gap)
+                    ? Block(view: AnyView(VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                        ExportAuthor(message: m, anonymized: options.anonymizeSenders)
+                        view
+                    }), gap: gap)
                     : Block(view: AnyView(view), gap: follows ? Theme.Space.xxs : Layout.part))
             }
-            if parts.isEmpty { blocks.append(Block(view: AnyView(ExportAuthor(message: m)), gap: gap)) }
+            if parts.isEmpty {
+                blocks.append(Block(view: AnyView(ExportAuthor(message: m, anonymized: options.anonymizeSenders)), gap: gap))
+            }
         }
 
         // Each block drawn, then kept as a PNG with its blank rows, off the main actor.
-        let room = pageHeight(width: width, scale: scale) - Layout.top - Layout.bottom - Layout.footerGap
-            - (draw(ExportFooter(page: "9/9"), width: width, scale: scale, dark: options.dark).map { CGFloat($0.height) / scale } ?? 0)
+        let footerProbe = draw(ExportFooter(page: "9/9"), width: cardWidth, scale: scale, dark: options.dark)
+            .map { CGFloat($0.height) / scale } ?? 0
+        let room = pageHeight(width: width, scale: scale) - 2 * Layout.cardInset - Layout.top - Layout.bottom - Layout.footerGap - footerProbe
         var drawn: [Drawn] = []
         for b in blocks {
             guard let cg = draw(b.view, width: column, scale: scale, dark: options.dark) else { continue }
@@ -133,34 +214,36 @@ enum ChatExportRenderer {
             kept[i].blanks.last { $0 > from + ExportPages.least && $0 <= limit } ?? limit
         }
 
-        // The pages, each with its own footer ("2/3"), put together and written off the main actor.
+        // The pages, each with its own pure official Persona footer ("2/3"), put together and written off the main actor.
         let dir = folder
         await Task.detached(priority: .utility) {
             try? FileManager.default.removeItem(at: dir)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }.value
-        let background = UIColor.systemBackground.resolvedColor(with: UITraitCollection(userInterfaceStyle: options.dark ? .dark : .light)).cgColor
+        let watermarkText = options.watermark ? ExportRedactor.watermarkLabel() : nil
         var out: [ExportPage] = []
         for (n, slices) in pages.enumerated() {
             let label = pages.count > 1 ? "\(n + 1)/\(pages.count)" : nil
-            guard let footer = draw(ExportFooter(page: label), width: width, scale: scale, dark: options.dark) else { continue }
+            guard let footer = draw(ExportFooter(page: label), width: cardWidth, scale: scale, dark: options.dark) else { continue }
             let file = dir.appending(path: "Persona-\(n + 1).png")
+            let dark = options.dark
             let page = try await Task.detached(priority: .userInitiated) {
                 try Self.compose(slices, drawn: kept, gaps: gaps, footer: footer, width: width, scale: scale,
-                                 background: background, to: file)
+                                 dark: dark, watermark: watermarkText, to: file)
             }.value
             out.append(ExportPage(id: n + 1, file: file, pixels: page))
             try Task.checkCancellation()
         }
-        return out
+        return ExportResult(pages: out, summary: prepared.summary)
     }
 
-    /// The heading's second line: the date (or the days) the messages are from, and who answers.
-    static func subtitle(_ messages: [ExportMessage], agent: String) -> String {
+    /// The heading's second line: the date (or the days) the messages are from, and who answers (hidden when anonymized).
+    nonisolated static func subtitle(_ messages: [ExportMessage], agent: String, anonymizeSenders: Bool = false) -> String {
         let times = messages.compactMap(\.time)
         let first = times.min() ?? .now, last = times.max() ?? first
         let day = Date.FormatStyle.dateTime.year().month().day()
         let date = Calendar.current.isDate(first, inSameDayAs: last) ? first.formatted(day) : first.formatted(day) + " – " + last.formatted(day)
+        guard !anonymizeSenders else { return date }
         return [date, agent].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
@@ -184,47 +267,142 @@ enum ChatExportRenderer {
         return Drawn(png: png, size: CGSize(width: CGFloat(cg.width) / scale, height: CGFloat(cg.height) / scale), blanks: rows)
     }
 
-    /// One page: its background, its slices of blocks with their gaps, and its footer, written to `file` as a PNG.
-    nonisolated private static func compose(_ slices: [ExportPages.Slice], drawn: [Drawn], gaps: [CGFloat], footer: CGImage,
-                                            width: CGFloat, scale: CGFloat, background: CGColor, to file: URL) throws -> CGSize {
+    /// One page: its soft canvas backdrop, floating rounded card with subtle shadow, content slices, pure official
+    /// Persona footer, and optional diagonal tiled watermark, written atomically to `file` as a PNG.
+    nonisolated private static func compose(
+        _ slices: [ExportPages.Slice],
+        drawn: [Drawn],
+        gaps: [CGFloat],
+        footer: CGImage,
+        width: CGFloat,
+        scale: CGFloat,
+        dark: Bool,
+        watermark: String?,
+        to file: URL
+    ) throws -> CGSize {
         let footerHeight = CGFloat(footer.height) / scale
-        var height = Layout.top + Layout.bottom + Layout.footerGap + footerHeight
-        for (i, s) in slices.enumerated() { height += s.height + (i == 0 ? 0 : gaps[s.block]) }
-        height = height.rounded(.up)
+        var cardHeight = Layout.top + Layout.bottom + Layout.footerGap + footerHeight
+        for (i, s) in slices.enumerated() { cardHeight += s.height + (i == 0 ? 0 : gaps[s.block]) }
+        cardHeight = cardHeight.rounded(.up)
+        let height = (cardHeight + 2 * Layout.cardInset).rounded(.up)
+        let cardRect = CGRect(x: Layout.cardInset, y: Layout.cardInset, width: width - 2 * Layout.cardInset, height: cardHeight)
+        let cardPath = UIBezierPath(roundedRect: cardRect, cornerRadius: Theme.Radius.panel)
+
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
         format.opaque = true
         let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { ctx in
-            ctx.cgContext.setFillColor(background)
-            ctx.cgContext.fill(CGRect(x: 0, y: 0, width: width, height: height))
-            var y = Layout.top
+            let cg = ctx.cgContext
+            let canvasColor = dark ? Theme.Export.canvasDark : Theme.Export.canvasLight
+            let cardColor = dark ? Theme.Export.cardDark : Theme.Export.cardLight
+            let borderColor = dark ? Theme.Export.cardBorderDark : Theme.Export.cardBorderLight
+            let shadowColor = dark ? Theme.Export.shadowDark : Theme.Export.shadowLight
+            let shadowBlur = dark ? Theme.Export.shadowBlurDark : Theme.Export.shadowBlurLight
+            let shadowOffset = CGSize(width: 0, height: dark ? Theme.Export.shadowOffsetYDark : Theme.Export.shadowOffsetYLight)
+
+            // Canvas backdrop.
+            cg.setFillColor(canvasColor.cgColor)
+            cg.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+            // Elevated rounded card surface.
+            cg.saveGState()
+            cg.setShadow(offset: shadowOffset, blur: shadowBlur, color: shadowColor.cgColor)
+            cg.setFillColor(cardColor.cgColor)
+            cg.addPath(cardPath.cgPath)
+            cg.fillPath()
+            cg.restoreGState()
+
+            // Card content, footer, and optional diagonal tiled watermark clipped cleanly to the card silhouette.
+            cg.saveGState()
+            cg.addPath(cardPath.cgPath)
+            cg.clip()
+
+            var y = cardRect.minY + Layout.top
             var decoded: (Int, CGImage)?
             for (i, s) in slices.enumerated() {
                 if i > 0 { y += gaps[s.block] }
-                if decoded?.0 != s.block, let cg = ExportSlicer.decode(drawn[s.block].png) { decoded = (s.block, cg) }
-                if let (_, cg) = decoded {
-                    let rect = CGRect(x: 0, y: (s.from * scale).rounded(), width: CGFloat(cg.width), height: (s.height * scale).rounded())
-                    if let part = cg.cropping(to: rect) {
+                if decoded?.0 != s.block, let img = ExportSlicer.decode(drawn[s.block].png) { decoded = (s.block, img) }
+                if let (_, img) = decoded {
+                    let rect = CGRect(x: 0, y: (s.from * scale).rounded(), width: CGFloat(img.width), height: (s.height * scale).rounded())
+                    if let part = img.cropping(to: rect) {
                         UIImage(cgImage: part, scale: scale, orientation: .up)
-                            .draw(in: CGRect(x: Layout.margin, y: y, width: CGFloat(part.width) / scale, height: CGFloat(part.height) / scale))
+                            .draw(in: CGRect(
+                                x: cardRect.minX + Layout.margin,
+                                y: y,
+                                width: CGFloat(part.width) / scale,
+                                height: CGFloat(part.height) / scale
+                            ))
                     }
                 }
                 y += s.height
             }
+
             UIImage(cgImage: footer, scale: scale, orientation: .up)
-                .draw(in: CGRect(x: 0, y: height - Layout.bottom - footerHeight, width: width, height: footerHeight))
+                .draw(in: CGRect(x: cardRect.minX, y: cardRect.maxY - Layout.bottom - footerHeight,
+                                 width: cardRect.width, height: footerHeight))
+
+            if let watermark, !watermark.isEmpty {
+                drawWatermark(in: cg, rect: cardRect, text: watermark, dark: dark)
+            }
+            cg.restoreGState()
+
+            // Crisp hairline border around the floating card.
+            cg.saveGState()
+            cg.setStrokeColor(borderColor.cgColor)
+            cg.setLineWidth(Theme.Size.hairline)
+            cg.addPath(cardPath.cgPath)
+            cg.strokePath()
+            cg.restoreGState()
         }
         guard let data = image.pngData() else { throw CocoaError(.fileWriteUnknown) }
         try data.write(to: file, options: .atomic)
         return CGSize(width: width * scale, height: height * scale)
     }
 
+    /// Draws a restrained diagonal brick-grid watermark across `rect`, legible in both light and dark modes.
+    nonisolated private static func drawWatermark(in cg: CGContext, rect: CGRect, text: String, dark: Bool) {
+        let color = dark ? Theme.Export.watermarkDark : Theme.Export.watermarkLight
+        let font = UIFont.systemFont(ofSize: Theme.Export.watermarkFontSize, weight: .medium)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: color,
+            .kern: Theme.Export.watermarkTracking,
+        ]
+        let attributed = NSAttributedString(string: text, attributes: attrs)
+        let size = attributed.size()
+        guard size.width > 0, size.height > 0 else { return }
+
+        let stepX = max(Theme.Export.watermarkStepX, size.width + 48)
+        let stepY = Theme.Export.watermarkStepY
+        let diagonal = hypot(rect.width, rect.height)
+
+        cg.saveGState()
+        cg.translateBy(x: rect.midX, y: rect.midY)
+        cg.rotate(by: Theme.Export.watermarkAngle)
+        var row = 0
+        var y = -diagonal * 0.65
+        while y <= diagonal * 0.65 {
+            let offsetX = row.isMultiple(of: 2) ? 0 : stepX * 0.5
+            var x = -diagonal * 0.65 - offsetX
+            while x <= diagonal * 0.65 {
+                UIGraphicsPushContext(cg)
+                attributed.draw(at: CGPoint(x: x, y: y))
+                UIGraphicsPopContext()
+                x += stepX
+            }
+            y += stepY
+            row += 1
+        }
+        cg.restoreGState()
+    }
+
     /// The picture's margins and gaps, in points.
     nonisolated enum Layout {
+        static let cardInset = Theme.Space.m
         static let margin = Theme.Space.l
         static let top = Theme.Space.xl
         static let bottom = Theme.Space.l
-        static let footerGap = Theme.Space.xl
+        static let footerGap = Theme.Space.l
         /// Between messages, and between the parts of one reply.
         static let message = Theme.Space.l
         static let part = Theme.Space.m
@@ -363,28 +541,382 @@ nonisolated enum ExportSlicer {
     }
 }
 
+// MARK: Irreversible mask rendering
+
+/// Draws rounded solid bars and deterministic pixel mosaic blocks for irreversible redaction (#26837).
+/// Receives only `ExportMaskToken` (style, clamped character-width estimate, deterministic seed) — never plaintext.
+enum ExportMaskRenderer {
+    nonisolated(unsafe) private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 128
+        c.totalCostLimit = 4 * 1024 * 1024
+        return c
+    }()
+
+    @MainActor static func image(
+        for token: ExportMaskToken,
+        fontPoints: CGFloat,
+        dark: Bool,
+        scale: CGFloat,
+        onUserBubble: Bool = false
+    ) -> UIImage {
+        let bubbleKey: String
+        let bubbleColor: UIColor?
+        if onUserBubble {
+            let resolved = UIColor(Theme.userBubbleText).resolvedColor(with: UITraitCollection(userInterfaceStyle: dark ? .dark : .light))
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            resolved.getRed(&r, green: &g, blue: &b, alpha: &a)
+            bubbleKey = "\(Int((r * 255).rounded()))-\(Int((g * 255).rounded()))-\(Int((b * 255).rounded()))"
+            bubbleColor = resolved
+        } else {
+            bubbleKey = "card"
+            bubbleColor = nil
+        }
+        let key = "\(token.style.rawValue)-\(token.widthChars)-\(token.seed)-\(Int(fontPoints.rounded()))-\(dark ? 1 : 0)-\(Int(scale.rounded()))-\(bubbleKey)" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+
+        let img = renderImage(for: token, fontPoints: fontPoints, dark: dark, scale: scale, bubbleInk: bubbleColor)
+        let cost = Int(img.size.width * img.scale * img.size.height * img.scale * 4)
+        cache.setObject(img, forKey: key, cost: max(cost, 1))
+        return img
+    }
+
+    nonisolated static func renderImage(
+        for token: ExportMaskToken,
+        fontPoints: CGFloat,
+        dark: Bool,
+        scale: CGFloat,
+        bubbleInk: UIColor? = nil
+    ) -> UIImage {
+        let width = min(max(CGFloat(token.widthChars) * fontPoints * 0.48, fontPoints * 2.2), fontPoints * 6.8).rounded(.up)
+        let height = (fontPoints * 0.92).rounded(.up)
+        let size = CGSize(width: width, height: height)
+        let rect = CGRect(origin: .zero, size: size)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(scale, 2)
+        format.opaque = false
+
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let cg = ctx.cgContext
+            switch token.style {
+            case .solid:
+                let radius = height * 0.28
+                let path = UIBezierPath(roundedRect: rect, cornerRadius: radius)
+                let fill: UIColor
+                if let bubbleInk {
+                    fill = bubbleInk.withAlphaComponent(Theme.Export.solidMaskBubbleAlpha)
+                } else {
+                    fill = dark ? Theme.Export.solidMaskDark : Theme.Export.solidMaskLight
+                }
+                cg.setFillColor(fill.cgColor)
+                cg.addPath(path.cgPath)
+                cg.fillPath()
+
+            case .mosaic:
+                let radius = height * 0.24
+                let path = UIBezierPath(roundedRect: rect, cornerRadius: radius)
+                cg.saveGState()
+                cg.addPath(path.cgPath)
+                cg.clip()
+
+                let palette: [UIColor]
+                if let bubbleInk {
+                    palette = Theme.Export.mosaicBubbleAlphas.map { bubbleInk.withAlphaComponent($0) }
+                } else {
+                    palette = dark ? Theme.Export.mosaicDarkPalette : Theme.Export.mosaicLightPalette
+                }
+                let cell = max(Theme.Export.mosaicCellPoints, (height / 4).rounded(.down))
+                let cols = max(1, Int(ceil(width / cell)))
+                let rows = max(1, Int(ceil(height / cell)))
+                for row in 0..<rows {
+                    for col in 0..<cols {
+                        let toneIndex = Int(mix(token.seed, row: row, col: col) % UInt64(palette.count))
+                        cg.setFillColor(palette[toneIndex].cgColor)
+                        cg.fill(CGRect(x: CGFloat(col) * cell, y: CGFloat(row) * cell, width: cell + 0.5, height: cell + 0.5))
+                    }
+                }
+                cg.restoreGState()
+
+                let border: UIColor
+                if let bubbleInk {
+                    border = bubbleInk.withAlphaComponent(0.20)
+                } else {
+                    border = dark ? Theme.Export.mosaicBorderDark : Theme.Export.mosaicBorderLight
+                }
+                cg.setStrokeColor(border.cgColor)
+                cg.setLineWidth(Theme.Size.hairline)
+                cg.addPath(UIBezierPath(roundedRect: rect.insetBy(dx: 0.25, dy: 0.25), cornerRadius: radius).cgPath)
+                cg.strokePath()
+            }
+        }
+    }
+
+    /// SplitMix64 hash from mask seed and cell coordinates for crisp, deterministic mosaic shading.
+    nonisolated private static func mix(_ seed: UInt64, row: Int, col: Int) -> UInt64 {
+        var z = seed ^ (UInt64(row & 0xFFFF) << 16) ^ UInt64(col & 0xFFFF)
+        z = (z &+ 0x9E37_79B9_7F4A_7C15)
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}
+
+/// Composes SwiftUI `Text` with inline pre-rendered solid/mosaic mask images (synchronous for `ImageRenderer`).
+@MainActor
+enum ExportRedactedText {
+    static func text(
+        _ raw: String,
+        fontPoints: CGFloat,
+        dark: Bool,
+        scale: CGFloat,
+        inlineMarkdown: Bool = false,
+        onUserBubble: Bool = false
+    ) -> Text {
+        if inlineMarkdown,
+           let parsed = try? AttributedString(
+               markdown: SingleTildeEscape.apply(raw),
+               options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+           ) {
+            return attributedText(parsed, fontPoints: fontPoints, dark: dark, scale: scale, onUserBubble: onUserBubble)
+        }
+        let segments = ExportRedactor.segments(in: raw)
+        return segments.reduce(Text(verbatim: "")) { acc, seg in
+            switch seg {
+            case .text(let s):
+                return acc + Text(verbatim: s)
+            case .mask(let token):
+                let img = ExportMaskRenderer.image(for: token, fontPoints: fontPoints, dark: dark, scale: scale, onUserBubble: onUserBubble)
+                return acc + Text(Image(uiImage: img)).baselineOffset(-img.size.height * 0.14)
+            }
+        }
+    }
+
+    /// Walks parsed inline Markdown runs so formatting like `**secret**` or `` `/Users/a/file` `` keeps its styling
+    /// and never leaves literal `*` or `` ` `` characters next to an inline mask bar.
+    private static func attributedText(
+        _ attributed: AttributedString,
+        fontPoints: CGFloat,
+        dark: Bool,
+        scale: CGFloat,
+        onUserBubble: Bool
+    ) -> Text {
+        var result = Text(verbatim: "")
+        for run in attributed.runs {
+            let slice = attributed[run.range]
+            let plain = String(slice.characters)
+            guard ExportRedactor.containsMask(plain) else {
+                result = result + Text(AttributedString(slice))
+                continue
+            }
+            let attrs = run.attributes
+            for seg in ExportRedactor.segments(in: plain) {
+                switch seg {
+                case .text(let s):
+                    if !s.isEmpty {
+                        result = result + Text(AttributedString(s, attributes: attrs))
+                    }
+                case .mask(let token):
+                    let img = ExportMaskRenderer.image(for: token, fontPoints: fontPoints, dark: dark, scale: scale, onUserBubble: onUserBubble)
+                    result = result + Text(Image(uiImage: img)).baselineOffset(-img.size.height * 0.14)
+                }
+            }
+        }
+        return result
+    }
+}
+
+/// Renders Markdown blocks that contain irreversible mask tokens (fenced code blocks, headings, quotes, lists, tables,
+/// and inline-formatted paragraphs) without passing any raw marker text to `MarkdownUI`.
+struct ExportMaskedMarkdownView: View {
+    var markdown: String
+    var dark: Bool
+    var scale: CGFloat
+
+    var body: some View {
+        let blocks = ExportParts.split(markdown)
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                blockView(block)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func blockView(_ block: String) -> some View {
+        let lines = block.components(separatedBy: "\n")
+        if let first = lines.first, let fence = MarkdownFence.opening(first.trimmingCharacters(in: .whitespaces)) {
+            let closed = lines.count > 1 && fence.isClosed(by: lines[lines.count - 1].trimmingCharacters(in: .whitespaces))
+            let bodyLines = Array(lines.dropFirst().dropLast(closed ? 1 : 0))
+            codeBlock(bodyLines.joined(separator: "\n"))
+        } else if lines.count >= 2, lines[0].contains("|"), ShareCardBlocks.isDelimiter(lines[1]) {
+            tableBlock(lines)
+        } else if lines.allSatisfy({ $0.trimmingCharacters(in: .whitespaces).hasPrefix(">") }) {
+            let content = lines.map { line -> String in
+                let t = line.trimmingCharacters(in: .whitespaces)
+                return t.hasPrefix("> ") ? String(t.dropFirst(2)) : String(t.dropFirst())
+            }.joined(separator: "\n")
+            quoteBlock(content)
+        } else if lines.count == 1, let heading = parseHeading(lines[0]) {
+            ExportRedactedText.text(heading.text, fontPoints: heading.points, dark: dark, scale: scale, inlineMarkdown: true)
+                .font(heading.font)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else if isList(lines) {
+            listBlock(lines)
+        } else {
+            ExportRedactedText.text(block, fontPoints: Theme.Level.secondary.size, dark: dark, scale: scale, inlineMarkdown: true)
+                .font(Theme.Font.secondary)
+                .lineHeight(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func codeBlock(_ code: String) -> some View {
+        ExportRedactedText.text(code, fontPoints: Theme.Level.code.size, dark: dark, scale: scale, inlineMarkdown: false)
+            .font(Theme.Font.code)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(Theme.Space.m)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.codeBackground, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
+    }
+
+    private func quoteBlock(_ content: String) -> some View {
+        HStack(alignment: .top, spacing: Theme.Space.s) {
+            Capsule()
+                .fill(Theme.accent)
+                .frame(width: Theme.Size.ruleWide)
+            ExportRedactedText.text(content, fontPoints: Theme.Level.secondary.size, dark: dark, scale: scale, inlineMarkdown: true)
+                .font(Theme.Font.secondary)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.vertical, Theme.Space.s)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.quoteBackground, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
+    }
+
+    private func listBlock(_ lines: [String]) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                let parsed = parseListItem(line)
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                    Text(verbatim: parsed.bullet)
+                        .font(Theme.Font.secondaryStrong)
+                        .foregroundStyle(.secondary)
+                    ExportRedactedText.text(parsed.body, fontPoints: Theme.Level.secondary.size, dark: dark, scale: scale, inlineMarkdown: true)
+                        .font(Theme.Font.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func tableBlock(_ lines: [String]) -> some View {
+        let rows = ([lines[0]] + Array(lines.dropFirst(2))).map { splitTableCells($0) }
+        return VStack(alignment: .leading, spacing: Theme.Space.flush) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, cells in
+                HStack(alignment: .top, spacing: Theme.Space.s) {
+                    ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
+                        ExportRedactedText.text(cell, fontPoints: Theme.Level.caption.size, dark: dark, scale: scale, inlineMarkdown: true)
+                            .font(rowIndex == 0 ? Theme.Font.captionStrong : Theme.Font.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(.horizontal, Theme.Space.s)
+                .padding(.vertical, Theme.Space.sm)
+                .background(rowIndex.isMultiple(of: 2) ? Color.clear : Color.primary.opacity(0.03))
+                if rowIndex + 1 < rows.count { Divider() }
+            }
+        }
+        .clipShape(.rect(cornerRadius: Theme.Radius.badge, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.badge, style: .continuous)
+                .stroke(Theme.cardStroke, lineWidth: Theme.Size.hairline)
+        )
+    }
+
+    private func parseHeading(_ line: String) -> (font: SwiftUI.Font, points: CGFloat, text: String)? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        let hashes = trimmed.prefix { $0 == "#" }
+        guard !hashes.isEmpty, hashes.count <= 6 else { return nil }
+        let rest = trimmed.dropFirst(hashes.count)
+        guard rest.hasPrefix(" ") else { return nil }
+        let title = rest.trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty else { return nil }
+        if hashes.count == 1 { return (Theme.Font.title, Theme.Level.title.size, title) }
+        if hashes.count == 2 { return (Theme.Font.heading, Theme.Level.heading.size, title) }
+        return (Theme.Font.secondaryStrong, Theme.Level.secondary.size, title)
+    }
+
+    private func isList(_ lines: [String]) -> Bool {
+        !lines.isEmpty && lines.allSatisfy { line in
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("- ") || t.hasPrefix("* ") || t.hasPrefix("+ ") { return true }
+            if let dot = t.firstIndex(where: { $0 == "." || $0 == ")" }),
+               !t[..<dot].isEmpty, t[..<dot].allSatisfy(\.isNumber) {
+                let after = t.index(after: dot)
+                return after < t.endIndex && t[after] == " "
+            }
+            return false
+        }
+    }
+
+    private func parseListItem(_ line: String) -> (bullet: String, body: String) {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        if t.hasPrefix("- ") || t.hasPrefix("* ") || t.hasPrefix("+ ") {
+            return ("•", String(t.dropFirst(2)))
+        }
+        if let dot = t.firstIndex(where: { $0 == "." || $0 == ")" }) {
+            let after = t.index(after: dot)
+            let prefix = String(t[...dot])
+            let body = after < t.endIndex ? String(t[after...]).trimmingCharacters(in: .whitespaces) : ""
+            return (prefix, body)
+        }
+        return ("•", t)
+    }
+
+    private func splitTableCells(_ line: String) -> [String] {
+        var trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("|") { trimmed.removeFirst() }
+        if trimmed.hasSuffix("|") { trimmed.removeLast() }
+        return trimmed.split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+}
+
 // MARK: What the picture draws
 
 /// The picture's heading: the chat's title, then the day and who answers; a hairline under them.
 struct ExportHeading: View {
     var title: String
     var subtitle: String
+    var dark = false
+    var scale: CGFloat = 2
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
             if !title.isEmpty {
-                Text(verbatim: title).font(Theme.Font.heading).fixedSize(horizontal: false, vertical: true)
+                ExportRedactedText.text(title, fontPoints: Theme.Level.heading.size, dark: dark, scale: scale)
+                    .font(Theme.Font.heading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text(verbatim: subtitle).font(Theme.Font.caption).foregroundStyle(.secondary)
+            if !subtitle.isEmpty {
+                Text(verbatim: subtitle).font(Theme.Font.caption).foregroundStyle(.secondary)
+            }
             Divider().padding(.top, Theme.Space.s)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-/// Who wrote a reply, over it: the Agent's mark (Persona's face for Persona) and its name.
+/// Who wrote a reply, over it: the Agent's mark (or the official Persona icon when anonymized) and its name.
 struct ExportAuthor: View {
     var message: ExportMessage
+    var anonymized = false
 
     var body: some View {
         HStack(spacing: Theme.Space.xs) {
@@ -394,7 +926,9 @@ struct ExportAuthor: View {
     }
 
     @ViewBuilder private var mark: some View {
-        if message.role == .persona {
+        if anonymized {
+            ExportOfficialIcon(size: Theme.Size.markM)
+        } else if message.role == .persona {
             PersonaAvatar(size: Theme.Size.markM)
         } else if !message.prefersLetterMark, let brand = AgentKind.brand(named: message.author) {
             Image(brand).resizable().scaledToFit().foregroundStyle(.primary)
@@ -415,13 +949,22 @@ struct ExportBubble: View {
     var message: ExportMessage
     var photos: [UIImage]
     var column: CGFloat
+    var dark = false
+    var scale: CGFloat = 2
 
     var body: some View {
         let widest = column * 0.8
         VStack(alignment: .trailing, spacing: Theme.Space.xs) {
             if !photos.isEmpty { ExportGrid(images: photos.map(Optional.some), width: widest, trailing: true) }
             if !message.text.isEmpty {
-                Text(verbatim: message.text)
+                ExportRedactedText.text(
+                    message.text,
+                    fontPoints: Theme.Level.secondary.size,
+                    dark: dark,
+                    scale: scale,
+                    inlineMarkdown: false,
+                    onUserBubble: true
+                )
                     .font(Theme.Font.secondary)
                     .foregroundStyle(Theme.userBubbleText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -440,16 +983,22 @@ struct ExportPartView: View {
     var part: ExportPart
     var assets: ExportAssets
     var column: CGFloat
+    var dark = false
+    var scale: CGFloat = 2
 
     var body: some View {
         switch part {
         case .markdown(let md):
-            Markdown(Links.markdown(md))
-                .markdownTheme(.export)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if ExportRedactor.containsMask(md) {
+                ExportMaskedMarkdownView(markdown: md, dark: dark, scale: scale)
+            } else {
+                Markdown(SingleTildeEscape.apply(Links.markdown(md)))
+                    .markdownTheme(.export)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         case .mathText(let md):
-            ExportMathText(markdown: md)
+            ExportMathText(markdown: md, dark: dark, scale: scale)
         case .images(let pictures):
             ExportGrid(images: pictures.map { assets.images[$0.url] }, width: column, trailing: false)
         case .card(let card):
@@ -461,6 +1010,8 @@ struct ExportPartView: View {
 /// A paragraph with formulas in it: its words as text and each formula as the picture drawn first, in the line.
 struct ExportMathText: View {
     var markdown: String
+    var dark = false
+    var scale: CGFloat = 2
     /// How much of a formula's picture is under its baseline (KaTeX's strut, about a quarter of an em of its height).
     static let depth: CGFloat = 0.2
 
@@ -492,9 +1043,7 @@ struct ExportMathText: View {
     }
 
     private func words(_ s: Substring) -> Text {
-        let attributed = (try? AttributedString(markdown: String(s), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(String(s))
-        return Text(attributed)
+        ExportRedactedText.text(String(s), fontPoints: Theme.Level.secondary.size, dark: dark, scale: scale, inlineMarkdown: true)
     }
 }
 
@@ -546,18 +1095,51 @@ struct ExportGrid: View {
     }
 }
 
-/// The foot of each page: Persona's mark, and which page it is when there are several.
+/// Official Persona app icon mark for exported images: never depends on the user's custom assistant avatar or name.
+struct ExportOfficialIcon: View {
+    var size: CGFloat
+
+    var body: some View {
+        Image(AppIconChoice.standard.preview)
+            .resizable()
+            .scaledToFill()
+            .frame(width: size, height: size)
+            .clipShape(.rect(cornerRadius: Theme.Radius.appIcon(size), style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.Radius.appIcon(size), style: .continuous)
+                    .stroke(Theme.cardStroke, lineWidth: Theme.Size.hairline)
+            )
+            .accessibilityHidden(true)
+    }
+}
+
+/// Pure official Persona brand footer: displays only the official Persona icon, the product name `"Persona"`, and the
+/// page number when paginated. Never reads or leaks the user's custom private assistant name or custom avatar.
 struct ExportFooter: View {
     var page: String?
 
+    /// The exact brand label rendered in the footer.
+    static let brandName = PersonaBrandLockup.product
+
     var body: some View {
-        HStack(spacing: Theme.Space.xs) {
-            PersonaBrandLockup(size: .mark)
-            if let page {
-                Text(verbatim: "· " + page).font(Theme.Font.label).foregroundStyle(.tertiary).monospacedDigit()
+        VStack(spacing: Theme.Space.m) {
+            Divider()
+            HStack(spacing: Theme.Space.xs) {
+                ExportOfficialIcon(size: Theme.Size.badge)
+                Text(verbatim: Self.brandName)
+                    .font(Theme.Font.labelStrong)
+                    .foregroundStyle(.secondary)
+                if let page {
+                    Text(verbatim: "· " + page)
+                        .font(Theme.Font.label)
+                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+                }
             }
+            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, Theme.Space.l)
+        .accessibilityElement(children: .combine)
     }
 }
 #endif

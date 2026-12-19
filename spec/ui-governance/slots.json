@@ -1,0 +1,1325 @@
+{
+  "slots": [
+    {
+      "client": "web",
+      "surface": "conversation-header",
+      "adapter": "react",
+      "binding": {
+        "container": {
+          "path": "web/src/views/shell/chat/ChatView.tsx",
+          "component": "Header",
+          "element": "header",
+          "shellHeaders": {
+            "web/src/views/AgentsPage.tsx": "AgentsPage",
+            "web/src/views/shell/overlays/PersonaAssistant.tsx": "Starter",
+            "web/src/views/assistant/AssistantLoadFailed.tsx": "AssistantLoadFailed",
+            "web/src/views/terminal/TerminalPage.tsx": "TerminalPage"
+          }
+        },
+        "builders": {
+          "offers": "offeredHeaderActions",
+          "menu": ["own", "overflow", "overflowMenuItems", "menuItems", "panelItems", "sessionItems", "archiveMenuItems"],
+          "arrays": {
+            "web/src/views/ConversationMenuItems.tsx": {"conversationMenuItems": "own"},
+            "web/src/views/ConversationRowMenu.tsx": {"ConversationRowMenuBody": "baseItems"},
+            "web/src/views/shell/navigation/Sidebar.tsx": {"agentListItems": "items"},
+            "web/src/views/agents/LocalAgentsTab.tsx": {"agentListItems": "items"},
+            "web/src/views/tasks/TaskDetailView.tsx": {"TaskDetailView": "headerActions"},
+            "web/src/views/agent-menu-layout.ts": {
+              "groupAgentMenu": "top",
+              "groupAssistantMenu": "places",
+              "listAgentMenu": "head",
+              "archiveCloseItems": "items"
+            },
+            "web/src/views/assistant/AssistantChat.tsx": {"useAssistantMenu": "items"},
+            "web/src/views/shell/chat/ComposerPanel.tsx": {"panelActions": "actions"},
+            "web/src/views/chat/SessionReviewMenuItem.tsx": {"reviewMenuItems": "items"},
+            "web/src/views/chat/TimelineHighlightsMenuItem.tsx": {"highlightsMenuItems": "items"},
+            "web/src/views/shell/chat/MessageActions.tsx": {"messageActions": "out", "messageContextActions": "out"}
+          },
+          "callers": [
+            "web/src/modules/health/Health.tsx",
+            "web/src/modules/health/HealthWorkspace.tsx",
+            "web/src/views/shell/overlays/PersonaAssistant.tsx",
+            "web/src/views/assistant/TaskPanel.tsx",
+            "web/src/views/spaces/Space.tsx",
+            "web/src/views/tasks/TaskSessionPane.tsx"
+          ]
+        },
+        "bindings": {
+          "toolbar": "ChatHeaderActions",
+          "shell": "ShellHeaderSlots",
+          "menu": "Menu",
+          "placements": "web/src/views/chat/conversation-header-placements.ts",
+          "children": [
+            "web/src/ui/AgentMark.tsx",
+            "web/src/ui/AttachmentTray.tsx",
+            "web/src/ui/BackgroundStallHint.tsx",
+            "web/src/ui/CodingAgentAvatar.tsx",
+            "web/src/ui/SignedImg.tsx",
+            "web/src/ui/StatusMark.tsx",
+            "web/src/ui/atoms.tsx",
+            "web/src/ui/icon-library/Icon.tsx",
+            "web/src/ui/icons.tsx",
+            "web/src/views/LazyOverlay.tsx",
+            "web/src/views/SectionAdd.tsx",
+            "web/src/views/StartSessionButton.tsx",
+            "web/src/views/agents/AgentsAdd.tsx",
+            "web/src/views/assistant/AssistantChat.tsx",
+            "web/src/views/assistant/MochiFace.tsx",
+            "web/src/views/assistant/Persona.tsx",
+            "web/src/views/assistant/PersonaFaces.tsx",
+            "web/src/views/chat/ClaudeTakeoverAction.tsx",
+            "web/src/views/chat/ComposerField.tsx",
+            "web/src/views/chat/ComposerStagedArea.tsx",
+            "web/src/views/chat/FileTiles.tsx",
+            "web/src/views/chat/ForwardCard.tsx",
+            "web/src/views/chat/PickerMenu.tsx",
+            "web/src/views/chat/ReplyTranslationButton.tsx",
+            "web/src/views/chat/TakeoverAction.tsx",
+            "web/src/views/chat/TurnUsage.tsx",
+            "web/src/views/link/ContextChips.tsx",
+            "web/src/views/spaces/ConversationCategories.tsx",
+            "web/src/views/tasks/TasksRailToggle.tsx"
+          ],
+          "renderers": {
+            "web/src/views/ConversationRowMenu.tsx": ["ConversationRowMenuView"],
+            "web/src/views/shell/navigation/Sidebar.tsx": ["MarkAllSeenButton"],
+            "web/src/views/agents/LocalAgentsTab.tsx": ["MarkSeenButton"],
+            "web/src/views/ShellSwitch.tsx": ["ShellHeaderSlots", "ShellHeaderSlotsView", "ShellSwitchView"],
+            "web/src/views/shell/chat/ChatHeaderActions.tsx": ["ChatHeaderActions", "ChatHeaderActionItem"],
+            "web/src/views/shell/chat/Composer.tsx": ["ComposerBody", "OverflowDictationButton"],
+            "web/src/views/shell/chat/ComposerPanel.tsx": ["ComposerPanelView"],
+            "web/src/views/chat/FollowUpModeToggle.tsx": ["FollowUpModeToggle"],
+            "web/src/views/shell/chat/ComposerPinnedTool.tsx": ["ComposerPinnedTool"],
+            "web/src/views/shell/chat/MessageActions.tsx": ["MessageActions"],
+            "web/src/views/shell/chat/ReplyBar.tsx": ["MessageMenu", "ReplyBar", "TouchReplyBar"]
+          }
+        }
+      }
+    },
+    {
+      "client": "web",
+      "surface": "module-contributions",
+      "adapter": "react",
+      "binding": {
+        "web/src/core/ChatSlots.tsx": {
+          "containers": ["ChatTail", "InteractionMarks", "useComposerAction", "useChatBar"],
+          "builders": ["useChatSlot", "renderFillers"], "bindings": ["./SlotBoundary#SlotBoundary", "Part", "TakeReporter"]
+        },
+        "web/src/core/NewAgentSlots.tsx": {
+          "containers": ["useNewAgentSlots"], "builders": ["useNewAgentSlot"], "bindings": ["./SlotBoundary#SlotBoundary", "PatchReporter", "Part"]
+        },
+        "web/src/core/TasksSlots.tsx": {
+          "containers": ["TasksPageSlot", "TaskDetailSlot"], "builders": ["useHasTasksSlot", "useTasksSlot"],
+          "bindings": ["./SlotBoundary#SlotBoundary", "Part"]
+        },
+        "web/src/core/SettingsRows.tsx": {"containers": ["SettingsRows"], "bindings": ["./SlotBoundary#SlotBoundary", "Row"]},
+        "web/src/core/ShellSlots.tsx": {"containers": ["ShellLive"], "bindings": ["ShellSlotBoundary", "Part", "shellSlotFillers"]},
+        "web/src/core/ModuleCard.tsx": {"containers": ["ModuleCard"], "builders": ["useCardRenderer"], "bindings": ["./SlotBoundary#SlotBoundary", "cardOf"]},
+        "web/src/core/module-host.ts": {"builders": ["registerModule", "chatSlotFillers", "shellSlotFillers"]},
+        "web/src/core/module-page-slots.ts": {"builders": ["settingsRowFillers", "newAgentSlotFillers", "tasksSlotFillers"]},
+        "web/src/core/module-contributions.ts": {"builders": ["useModuleSlot", "useLoadedParts"]},
+        "web/src/lib/ui-placements-call.ts": {"bindings": ["callPlacement"]},
+        "web/src/lib/ui-placements-module-slots.ts": {"bindings": ["moduleSlots", "launchPlacement"]},
+        "web/src/modules/voice/module.ts": {
+          "bindings": ["chatSlots:composer.trailingAction", "chatSlots:starter.trailingAction", "chatSlots:chat.tail", "chatSlots:chat.bar", "chatSlots:interaction.asked", "shellSlots:shell.live"]
+        },
+        "web/src/modules/recording/module.ts": {"bindings": ["shellSlots:shell.live"]},
+        "web/src/modules/execution-pools/module.ts": {"bindings": ["newAgentSlots:advanced.options", "settingsRows:models.computers"]},
+        "web/src/modules/lark/module.ts": {"bindings": ["settingsRows:connectors.lark"]},
+        "web/src/modules/task-workspace/module.ts": {"bindings": ["tasksSlots:tasks.page", "tasksSlots:tasks.detail"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "root-overlays",
+      "adapter": "react",
+      "binding": {
+        "web/src/main.tsx": {"containers": ["root"]},
+        "web/src/App.tsx": {
+          "containers": ["App", "Shell", "SidePanelHost", "PhoneToasts", "ShortcutHelp"],
+          "builders": ["SidebarPeek", "SplitStage", "Palette", "ToastLift", "NewAgent", "ShortcutHelpDialog"],
+          "bindings": ["Toasts", "SidebarRowHoverHost", "SidePanelHost", "IncomingCallHost", "ShortcutHelp", "NewWorktreeHost", "CloseAgentLauncher", "CloseSpaceHost", "ForwardHost", "WorktreeActionsHost", "TextLookupHost", "NodePrompt", "ShellLive", "SingleChatSplitDropDock"]
+        },
+        "web/src/views/shell/root-overlays.ts": {"builders": ["Views", "Globals"]},
+        "web/src/core/ShellSlots.tsx": {"containers": ["ShellLive"]},
+        "web/src/views/shell/overlays/side-panel-chunks.ts": {"builders": ["SidePanel"]},
+        "web/src/views/UsageBars.tsx": {"containers": ["UsageBars"], "builders": ["UsagePopover"]},
+        "web/src/views/assistant/Tasks.tsx": {"containers": ["AssistantActionBar"], "builders": ["LazyAssistantTray"]},
+        "web/src/views/shell/overlays/IncomingCallHost.tsx": {"containers": ["IncomingCallHost"]},
+        "web/src/views/SidebarRowHover.tsx": {"containers": ["SidebarRowHoverHost"]},
+        "web/src/views/shell/overlays/NewWorktreeHost.tsx": {"containers": ["NewWorktreeHost"]},
+        "web/src/views/shell/overlays/CloseAgentLauncher.tsx": {"containers": ["CloseAgentLauncher"]},
+        "web/src/views/shell/overlays/CloseSpaceHost.tsx": {"containers": ["CloseSpaceHost"]},
+        "web/src/views/shell/chat/ForwardHost.tsx": {"containers": ["ForwardHost"]},
+        "web/src/views/WorktreeActions.tsx": {"containers": ["WorktreeActionsHost"]},
+        "web/src/views/shell/overlays/TextLookupHost.tsx": {"containers": ["TextLookupHost"]},
+        "web/src/views/shell/overlays/NodePrompt.tsx": {"containers": ["NodePrompt"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "navigation",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/shell/navigation/PhoneTabBar.tsx": {"builders": ["middleTabs", "tabs"], "bindings": ["PhoneTabBarView"]},
+        "web/src/views/WorkspaceTabs.tsx": {"builders": ["AGENT_TABS", "PERSONA_TABS"]},
+        "web/src/views/shell/navigation/Sidebar.tsx": {"containers": ["SidebarDefault", "LegacyAgentsBlock", "BoundedAgentsBlock"], "builders": ["items"]},
+        "web/src/views/shell/navigation/SidebarDerived.tsx": {"containers": ["SidebarDerived"], "bindings": ["NavGrid"]},
+        "web/src/views/shell/navigation/SidebarRail.tsx": {"containers": ["SidebarRail"]},
+        "web/src/views/SidebarPageList.tsx": {"containers": ["SidebarPageList"], "builders": ["openPageMenu", "groupMenu"]},
+        "web/src/views/SidebarParts.tsx": {"builders": ["morePagesMenu"]},
+        "web/src/views/shell/overlays/Palette.tsx": {"containers": ["PaletteView"], "builders": ["commands", "extra"]},
+        "web/src/views/palette/TerminalPlaces.ts": {"builders": ["terminalCommands"]},
+        "web/src/views/palette/ExtensionDiscoverSection.tsx": {"bindings": ["ExtensionOfferResultRow"]},
+        "web/src/views/extensions/ExtensionSlots.tsx": {"containers": ["ExtensionNavPage"]},
+        "web/src/views/extensions/ExtensionPlaces.tsx": {"containers": ["OverviewCards"], "bindings": ["OverviewCard", "OverviewArrangeButton", "head"]},
+        "web/src/views/extensions/ExtensionSidePanel.tsx": {"containers": ["ExtensionSidePanel"]},
+        "web/src/views/chat/ExtensionConversationPanel.tsx": {"containers": ["ExtensionConversationPanel"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "page-toolbar",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/Home.tsx": {"containers": ["Home"]},
+        "web/src/views/AgentsPage.tsx": {"containers": ["AgentsPage"]},
+        "web/src/views/agents/AgentsView.tsx": {"containers": ["Header", "AgentSessionView"]},
+        "web/src/views/agents/LocalAgentsTab.tsx": {
+          "containers": ["LegacyAgentsBlock", "BoundedAgentsBlock"],
+          "builders": ["items"],
+          "bindings": ["QuickSortButton"]
+        },
+        "web/src/views/agents/AgentChatListControls.tsx": {"containers": ["AgentFilterChips"]},
+        "web/src/views/agents/WorkSessionBrowser.tsx": {"containers": ["ViewControls"]},
+        "web/src/views/agents/AgentArchives.tsx": {"containers": ["AgentArchives"]},
+        "web/src/views/assistant/History.tsx": {"containers": ["History"], "builders": ["optionItems"]},
+        "web/src/views/assistant/Routines.tsx": {"containers": ["RoutinesPage"]},
+        "web/src/views/assistant/TaskPanel.tsx": {"containers": ["TaskPanel"], "builders": ["taskItems"]},
+        "web/src/views/inbox/InboxBar.tsx": {"containers": ["InboxBar"], "bindings": ["GroupingButton"]},
+        "web/src/views/inbox/InboxList.tsx": {"containers": ["InboxList"], "builders": ["protectedToolbarActions"]},
+        "web/src/views/inbox/InboxDetail.tsx": {"containers": ["ItemDetail"], "builders": ["moreRows"]},
+        "web/src/views/inbox/InboxHandOff.tsx": {"containers": ["InboxHandOffBar"], "builders": ["menuItems"]},
+        "web/src/views/inbox/InboxHistory.tsx": {"containers": ["HistoryPanel"], "builders": ["items"]},
+        "web/src/views/messages/Messages.tsx": {"containers": ["Messages", "ChatList"], "builders": ["filters"]},
+        "web/src/views/tasks/TasksBasicPage.tsx": {"containers": ["basicLeftPane"]},
+        "web/src/views/tasks/TaskDetailView.tsx": {"builders": ["headerActions", "tabActions"], "bindings": ["fallbackHeaderBar"]},
+        "web/src/views/tasks/TasksRailToggle.tsx": {"bindings": ["TasksSessionToggle", "TasksDetailToggle"]},
+        "web/src/views/SpacePage.tsx": {"containers": ["header"]},
+        "web/src/views/spaces/Space.tsx": {"containers": ["Header"], "builders": ["SpaceChatActions"]},
+        "web/src/views/WorkspaceBoard.tsx": {"containers": ["Board", "WorkspaceDetail"]},
+        "web/src/views/Machines.tsx": {"containers": ["Machines"]},
+        "web/src/views/machines/MachineDetail.tsx": {"containers": ["MachineDetail"], "bindings": ["WorkspaceActions"]},
+        "web/src/views/artifacts/PublishedPages.tsx": {"containers": ["PublishedPages"]},
+        "web/src/views/ReviewsPage.tsx": {"containers": ["ReviewsPage"], "builders": ["moreItems"]},
+        "web/src/views/StarredMessages.tsx": {"containers": ["StarredMessages"]},
+        "web/src/views/subscriptions/SubscriptionsPage.tsx": {"containers": ["SubscriptionsPage"]},
+        "web/src/views/extensions/DiffReview.tsx": {"containers": ["ReviewToolbar", "ReviewBar"]},
+        "web/src/views/extensions/CodeViews.tsx": {"containers": ["CodeView"]},
+        "web/src/views/extensions/ExtensionStreamSections.tsx": {"containers": ["StreamPage"]},
+        "web/src/views/extensions/ExtensionWebBundleHost.tsx": {"containers": ["ExtensionWebBundleHost"], "bindings": ["fallbackButton"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "workspace-toolbar",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/session/FilesPanel.tsx": {"containers": ["FilesPanel"], "builders": ["headerActionById", "moreItems", "fileActions"]},
+        "web/src/views/session/GitPanel.tsx": {"containers": ["GitPanel"], "builders": ["headerActionById"]},
+        "web/src/views/session/ChangesPanel.tsx": {"containers": ["ChangesPanelView"], "builders": ["headerActionById"]},
+        "web/src/views/session/ReviewPanel.tsx": {"containers": ["ScopeBar", "ReviewPanel"], "builders": ["items"]},
+        "web/src/views/session/PreviewPanel.tsx": {"containers": ["PreviewBar", "PreviewPanel"]},
+        "web/src/views/session/TerminalPanel.tsx": {"containers": ["TerminalPanel"], "bindings": ["renderToolbarControl"]},
+        "web/src/views/session/files/FileView.tsx": {"containers": ["FileView"], "builders": ["governedActions"]},
+        "web/src/views/session/files/FileOps.tsx": {"containers": ["SelectionBar"], "builders": ["governedButtons"]},
+        "web/src/views/session/terminal/FullTerminal.tsx": {"containers": ["FullTerminal"], "builders": ["compactMenuItems", "actions"]},
+        "web/src/views/session/terminal/KeyBar.tsx": {"containers": ["KeyBar"]},
+        "web/src/views/session/terminal/PaneActions.tsx": {"containers": ["PaneActions"], "builders": ["paneMenuItems"]},
+        "web/src/views/terminal/ShellPage.tsx": {"containers": ["ShellPage"], "bindings": ["switcher", "plus"]},
+        "web/src/views/terminal/ShellTabs.tsx": {"containers": ["Strip"], "builders": ["useTabActions"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "conversation-banners",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/shell/chat/ChatView.tsx": {"containers": ["page"]},
+        "web/src/views/shell/chat/ConversationFrame.tsx": {"bindings": ["ConversationFrame"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "message-stream",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/shell/chat/MessageStream.tsx": {"bindings": ["renderProcessBlocks", "renderInteractiveCards"]},
+        "web/src/views/chat/SegmentView.tsx": {"containers": ["SegmentView"], "bindings": ["Answer", "BubbleText"]},
+        "web/src/views/shell/chat/Messages.tsx": {"bindings": ["MergedBubble", "PeerMessage", "InjectedHint"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "message-body",
+      "adapter": "react",
+      "binding": {
+        "web/src/ui/MessageBody.tsx": {"bindings": ["MessageBody"]},
+        "web/src/ui/Markdown.tsx": {"bindings": ["Markdown", "RichMarkdown", "LongMarkdown", "FinishedMarkdown"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "message-display-mode",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/shell/chat/message-display-mode.ts": {"bindings": ["projectMessageDisplayMode", "useMessageDisplayMode", "useMessageProcessBlocks", "showsTurnUsage"]},
+        "web/src/views/shell/chat/ChatView.tsx": {"bindings": ["ActiveChatView"]},
+        "web/src/views/chat/ReadOnlyChatView.tsx": {"bindings": ["ReadOnlyChatView"]},
+        "web/src/views/shell/chat/LeaderTimelineBar.tsx": {"containers": ["LeaderTimelineBar"]},
+        "web/src/views/chat/SegmentView.tsx": {"bindings": ["SegmentView"]},
+        "web/src/views/shell/chat/MessageActions.tsx": {"bindings": ["MessageActions"]},
+        "web/src/views/shell/chat/ReplyBar.tsx": {"bindings": ["ReplyBar", "TouchReplyBar"]},
+        "web/src/lib/turns.ts": {"bindings": ["projectTurnDisplay"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "composer",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/shell/chat/ChatView.tsx": {"containers": ["ActiveChatView"]},
+        "web/src/views/shell/chat/composer-layout/host.tsx": {"containers": ["StandaloneLayout"]},
+        "web/src/views/chat/composer-layout/resolve.ts": {"builders": ["resolveComposerLayout", "planComposerBuckets"]},
+        "web/src/views/chat/composer-saved-prompt-placements.ts": {"builders": ["projectPinnedComposerSavedPrompts"]},
+        "web/src/views/shell/chat/Composer.tsx": {"containers": ["ComposerBody"]},
+        "web/src/views/shell/chat/ComposerPanel.tsx": {"containers": ["ComposerPanelView"], "builders": ["panelActions"]},
+        "web/src/views/shell/chat/ComposerPinnedTool.tsx": {"containers": ["ComposerPinnedTool"]},
+        "web/src/views/shell/chat/CollapsibleComposer.tsx": {"containers": ["CollapsibleComposer"]},
+        "web/src/views/shell/chat/AgentStatusLine.tsx": {"containers": ["LegacyAgentStatusLine"]},
+        "web/src/views/shell/chat/RefinedAgentStatusLine.tsx": {"containers": ["RefinedAgentStatusLine"]},
+        "web/src/views/shell/chat/RunningStatusBar.tsx": {"containers": ["RunningStatusBar", "RunningStatusView"]},
+        "web/src/views/shell/chat/QueueStrip.tsx": {"containers": ["QueueStrip"]},
+        "web/src/views/shell/chat/QueuePanel.tsx": {"containers": ["QueuePanelBody", "QueueRow"]},
+        "web/src/views/shell/chat/StoppedAgentLine.tsx": {"containers": ["StoppedAgentLine"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "composer-essential",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/shell/chat/ChatView.tsx": {
+          "builders": ["canStopForeground", "canStopBackgroundRound", "canStopWithEscape", "composerDisabled", "stoppedLine", "readOnlyContinue"],
+          "bindings": ["Composer", "StopButton", "RunningStatusBar", "running", "pendingCards", "AssistantActionBar", "CommandWaitingNotice", "TaskDecision", "StoppedAgentLine", "ReadOnlyAgentLine", "ContextRestartNotice", "ItemsLoadErrorHint"]
+        },
+        "web/src/views/shell/chat/Composer.tsx": {"builders": ["canSend", "showStop", "roundAction"], "bindings": ["submit", "StopButton", "onStop"]},
+        "web/src/views/shell/chat/CollapsibleComposer.tsx": {"bindings": ["collapsedAction"]},
+        "web/src/views/shell/chat/RunningStatusBar.tsx": {"bindings": ["RunningStatusView", "onStop"]},
+        "web/src/views/shell/chat/MessageStream.tsx": {"bindings": ["PendingCards"]},
+        "web/src/views/chat/Interactions.tsx": {"bindings": ["PermissionCardFrame", "QuestionCard", "PlanCard"]},
+        "web/src/views/shell/chat/StoppedAgentLine.tsx": {"bindings": ["onTerminal", "resumeInTerminal"]},
+        "web/src/views/shell/chat/ReadOnlyAgentLine.tsx": {"builders": ["canResume"], "bindings": ["startNew", "resumeAgent"]},
+        "web/src/views/shell/chat/ContextRestartNotice.tsx": {"bindings": ["start"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "message-actions",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/shell/chat/message-action-model.ts": {"bindings": ["useMessageActions", "useMessageFooter", "useCanPickMessages", "pickActionVisible", "indexFooterActions"]},
+        "web/src/views/shell/chat/MessageActions.tsx": {"bindings": ["MessageActions"]},
+        "web/src/views/shell/chat/ReplyBar.tsx": {"containers": ["MessageMenu", "ReplyBar", "TouchReplyBar"], "builders": ["messageOverflowActions"], "bindings": ["SideBarExtraButton"]},
+        "web/src/views/chat/CommentBar.tsx": {"containers": ["CommentBar"]},
+        "web/src/views/shell/chat/SelectionMenu.tsx": {"bindings": ["SelectionMenu"]},
+        "web/src/views/chat/PinnedMessagePanel.tsx": {"bindings": ["PinnedSelectionToolbar"]},
+        "web/src/views/shell/chat/Picking.tsx": {"containers": ["PickBar"]},
+        "web/src/views/chat/ForwardDialog.tsx": {"bindings": ["ForwardPicker", "StartNow"]},
+        "web/src/views/shell/chat/ChatView.tsx": {"bindings": ["Header", "ActiveChatView"]},
+        "web/src/views/shell/chat/share-image.ts": {"bindings": ["openShareImage", "openShareMessage", "openShareSelection"]},
+        "web/src/views/shell/chat/ExportDialog.tsx": {"containers": ["ExportDialogView"]},
+        "web/src/views/shell/chat/ExportImage.tsx": {"containers": ["ExportImage"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "conversation-tools",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/shell/chat/Composer.tsx": {"containers": ["ComposerBody"], "bindings": ["followUpControl", "actionNode"]},
+        "web/src/views/chat/FollowUpModeToggle.tsx": {"bindings": ["FollowUpModeToggle"]},
+        "web/src/views/shell/chat/ComposerPanel.tsx": {"builders": ["panelActions"], "bindings": ["ComposerPanelView"]},
+        "web/src/views/shell/chat/ComposerPinnedTool.tsx": {"bindings": ["ComposerPinnedTool"]},
+        "web/src/views/chat/ConversationTopicsBar.tsx": {"containers": ["ConversationTopicsBar"], "bindings": ["TopicActionButton"]},
+        "web/src/views/chat/SessionRelationBar.tsx": {"containers": ["SessionRelationBar"], "bindings": ["StepLink"]},
+        "web/src/views/chat/PinnedAnchorBar.tsx": {"containers": ["PinnedAnchorBar"]},
+        "web/src/views/chat/CheckpointForkBar.tsx": {"containers": ["CheckpointForkBar"]},
+        "web/src/views/chat/PinnedMessagePanel.tsx": {"containers": ["PinnedMessagePanel"], "builders": ["panelActions"]},
+        "web/src/views/chat/NavRail.tsx": {"containers": ["NavRail"]},
+        "web/src/views/shell/chat/QueuePanel.tsx": {"containers": ["QueuePanelBody"], "bindings": ["QueueRow"]},
+        "web/src/views/shell/chat/Picking.tsx": {"containers": ["PickBar"]},
+        "web/src/views/chat/ImageViewer.tsx": {"containers": ["bar"]},
+        "web/src/views/shell/chat/MessageActions.tsx": {"builders": ["messageActions", "messageContextActions"], "bindings": ["MessageActions"]},
+        "web/src/views/shell/chat/ReplyBar.tsx": {"containers": ["ReplyBar", "MessageMenu"], "bindings": ["renderPinnedTouch"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "conversation-row",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/shell/navigation/ConversationRowDecorations.tsx": {"bindings": ["renderConversationRowDecorations"]},
+        "web/src/views/shell/navigation/SidebarRows.tsx": {"bindings": ["SessionRow", "AgentRow", "PersonaRow"]},
+        "web/src/views/shell/navigation/AllChatsPopover.tsx": {"containers": ["AllChatsPopover"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "row-actions",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/shell/navigation/SidebarRows.tsx": {"bindings": ["AgentRow", "PersonaRow", "NavRow", "link"]},
+        "web/src/views/shell/navigation/AllChatsPopover.tsx": {"bindings": ["AllChatsPopover"]},
+        "web/src/views/SidebarTree.tsx": {"bindings": ["ConversationAgentRow", "RepoWorktreeRows", "TreeTodoRows"]},
+        "web/src/views/SidebarSpaces.tsx": {"bindings": ["SidebarSpaceItem"]},
+        "web/src/views/SidebarRowHoverCard.tsx": {"builders": ["items"]},
+        "web/src/views/agents/AgentChatListControls.tsx": {"bindings": ["AgentChatListRow"]},
+        "web/src/views/agents/WorkSessionBrowser.tsx": {"bindings": ["WorkSessionRow"]},
+        "web/src/views/agents/HistoryBrowser.tsx": {"bindings": ["HistoryRow"]},
+        "web/src/views/messages/Messages.tsx": {"bindings": ["ChatRow", "AgentRow", "MessagingRow"]},
+        "web/src/views/messages/CollabThread.tsx": {"bindings": ["CollabRow"]},
+        "web/src/views/assistant/History.tsx": {"bindings": ["ConvRow"]},
+        "web/src/views/assistant/Routines.tsx": {"bindings": ["TaskRow"], "builders": ["rowItems"]},
+        "web/src/views/assistant/DecisionRow.tsx": {"bindings": ["DecisionRow"], "builders": ["items"]},
+        "web/src/views/assistant/TaskRows.tsx": {"bindings": ["VerifyPassRow", "AssistantReviewRow"]},
+        "web/src/views/assistant/WaitingTaskRow.tsx": {"bindings": ["WaitingTaskRow"]},
+        "web/src/views/inbox/InboxList.tsx": {"bindings": ["RowActions", "ItemRow"]},
+        "web/src/views/inbox/HistoryRow.tsx": {"bindings": ["RowFrame"], "builders": ["linkItems"]},
+        "web/src/views/tasks/TaskDetailView.tsx": {"bindings": ["renderLinkedAgentRow"]},
+        "web/src/views/session/files/FileOps.tsx": {"bindings": ["RowEnd"], "builders": ["rowItems"]},
+        "web/src/views/session/files/FilesTree.tsx": {"bindings": ["Row"]},
+        "web/src/views/extensions/NativeStreamItems.tsx": {"bindings": ["NativeRow", "Control"]},
+        "web/src/views/extensions/ViewBody.tsx": {"bindings": ["NativeItem", "NativeItemButton", "ItemButton"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "card-actions",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/OverviewNeedsYouDecisions.tsx": {"bindings": ["OverviewDecisionRow"]},
+        "web/src/views/artifacts/PublishedPages.tsx": {"bindings": ["ArtifactCard"]},
+        "web/src/views/artifacts/ArtifactDraftCard.tsx": {"bindings": ["ArtifactDraftCard"]},
+        "web/src/views/assistant/AssistantPlanCard.tsx": {"bindings": ["PlanCardView"]},
+        "web/src/views/assistant/HandoffCard.tsx": {"bindings": ["HandoffCard"]},
+        "web/src/views/assistant/Tasks.tsx": {"bindings": ["FeedNoticeCard"]},
+        "web/src/views/chat/HeldMessageCard.tsx": {"bindings": ["HeldMessageCard"]},
+        "web/src/views/chat/ChildSessionCard.tsx": {"bindings": ["ChildSessionCardView"]},
+        "web/src/views/chat/FileCards.tsx": {"bindings": ["FileCard", "DocumentCard"]},
+        "web/src/views/chat/Interactions.tsx": {"bindings": ["PlanCard", "CardMore"]},
+        "web/src/views/chat/HandoffActions.tsx": {"bindings": ["HandoffActions"]},
+        "web/src/views/inbox/InboxParts.tsx": {"bindings": ["DraftCard"]},
+        "web/src/views/inbox/InboxTaskLinks.tsx": {"bindings": ["InboxTaskLinksView"]},
+        "web/src/views/inbox/InboxEvent.tsx": {"bindings": ["TextSuggestion", "TodoSuggestion"]},
+        "web/src/views/Machines.tsx": {"bindings": ["MachineCard"]},
+        "web/src/views/WorkspaceBoard.tsx": {"bindings": ["WorkspaceCard", "AutoCard"]},
+        "web/src/views/StarredMessages.tsx": {"bindings": ["StarCard"]},
+        "web/src/views/shell/overlays/SplitStage.tsx": {"bindings": ["SplitPaneCard"]},
+        "web/src/views/extensions/DiffReview.tsx": {"bindings": ["ThreadCard"]},
+        "web/src/views/extensions/ExtensionWebRiskCard.tsx": {"bindings": ["ExtensionWebRiskCard"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "context-menu",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/AgentRowMenu.tsx": {"builders": ["items"]},
+        "web/src/views/PersonalAgentMenu.tsx": {"builders": ["agentViewItems", "agentRowItems"]},
+        "web/src/views/agents/AgentFilterMenu.tsx": {"builders": ["menuItems"]},
+        "web/src/views/ConversationMenu.tsx": {"builders": ["assistantContextItems", "conversationArchiveItem"]},
+        "web/src/views/ConversationRowMenu.tsx": {"builders": ["useOrderItems", "useLeaderOrderItems"]},
+        "web/src/views/AssistantSwitcherMenu.tsx": {"builders": ["items"], "bindings": ["SidebarMenu", "HubMenu"]},
+        "web/src/views/SidebarDisplayMenus.tsx": {"builders": ["items"], "bindings": ["SidebarRowDisplayMenu"]},
+        "web/src/views/SidebarTagGroups.tsx": {"builders": ["menuItems"]},
+        "web/src/views/NodeMenu.tsx": {"containers": ["NodeMenu"]},
+        "web/src/views/SpaceMenu.tsx": {"builders": ["rawItems", "items"]},
+        "web/src/views/WorkspaceBoard.tsx": {"builders": ["cardMenu", "columnMenu"]},
+        "web/src/views/WorktreeActionsMenu.tsx": {"builders": ["rawItems"], "bindings": ["ActiveWorktreeActions"]},
+        "web/src/views/shell/chat/SelectionMenu.tsx": {"containers": ["SelectionMenu"]},
+        "web/src/views/shell/chat/RefinedAgentStatusLine.tsx": {"containers": ["StatusLineMenu"]},
+        "web/src/views/inbox/InboxList.tsx": {"builders": ["rowMenu"]},
+        "web/src/views/inbox/InboxScopes.tsx": {"builders": ["items"], "bindings": ["ScopeMenu"]},
+        "web/src/views/todo-row-menu.ts": {"builders": ["todoRowMenu"]},
+        "web/src/views/sidebar-conversation-menu-placements.ts": {"builders": ["applySidebarConversationMenuPlacements"]},
+        "web/src/views/worktree-actions-placements.ts": {"builders": ["combined"]},
+        "web/src/views/agents/agent-row-menu-placements.ts": {"builders": ["combined"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "navigation-links",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/link/LinkPanel.tsx": {"containers": ["MoreMenu"], "bindings": ["PinnedLinkActions", "ContextButton"]},
+        "web/src/views/link/DocContent.tsx": {"bindings": ["LinkCard"]},
+        "web/src/views/assistant/EvidenceLink.tsx": {"bindings": ["EvidenceLink"]},
+        "web/src/views/assistant/InboxForwardGroup.tsx": {"bindings": ["InboxForwardSourceLink"]},
+        "web/src/views/tasks/TaskBlockers.tsx": {"bindings": ["TaskTitleLink", "BlockerTarget"]},
+        "web/src/views/inbox/InboxEvent.tsx": {"bindings": ["FollowTaskLinkView"]},
+        "web/src/views/extensions/ViewBody8.tsx": {"bindings": ["SectionLink"]},
+        "web/src/views/palette/FilesSection.tsx": {"bindings": ["FileResultRow"]},
+        "web/src/views/TodoRequestGraph.tsx": {"bindings": ["TreeLine"]},
+        "web/src/views/TodosLinkPages.tsx": {"bindings": ["TodoLinkList"]}
+      }
+    },
+    {
+      "client": "apple",
+      "surface": "conversation-row",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/Persona/Views/Assistant/AssistantSidebar.swift": {"bindings": ["row"]},
+        "apple/Persona/Views/Assistant/AutoConversationsView.swift": {"bindings": ["row"]}
+      }
+    },
+    {
+      "client": "apple",
+      "surface": "navigation",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/Persona/DesignSystem/ShellTabBar.swift": {"containers": ["ShellSystemTabs"]},
+        "apple/Persona/Views/Assistant/AssistantSidebar.swift": {"containers": ["topBar", "unifiedHeader"]},
+        "apple/Persona/Views/Shell/UnifiedSidebar.swift": {"containers": ["UnifiedSidebarColumn"], "bindings": ["SidebarUsageStrip"]}
+      }
+    },
+    {
+      "client": "apple",
+      "surface": "root-tabs",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/Persona/Views/RootView.swift": {"containers": ["AssistantRootTab", "AgentsRootTab", "MessagesRootTab", "InboxRootTab", "SettingsRootTab"]}
+      }
+    },
+    {
+      "client": "ios",
+      "surface": "drawer",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/Persona/Views/Assistant/AssistantSidebar.swift": {"containers": ["phoneDrawerFooter"], "bindings": ["drawerSearch", "footButton"]}
+      }
+    },
+    {
+      "client": "ipados",
+      "surface": "split-navigation",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/Persona/Views/SplitColumnControl.swift": {"bindings": ["SplitHideListButton"]},
+        "apple/Persona/Views/Assistant/AssistantSidebar.swift": {"containers": ["shellFooter"], "bindings": ["tabPlaceRow", "extensionRow", "editPagesButton"]},
+        "apple/Persona/Views/Chats/WorktreeSidebarMenu.swift": {"containers": ["WorktreeSidebarMenu"]}
+      }
+    },
+    {
+      "client": "apple",
+      "surface": "task-toolbar",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/Persona/Features/TasksKernel/CoreTaskDetailView.swift": {"containers": ["quickActionsBar", "toolbar"], "bindings": ["toolbarContent"]},
+        "apple/Persona/Features/TasksKernel/CoreTasksListView.swift": {"containers": ["pageToolbar", "toolbar"]},
+        "apple/Persona/Views/Todos/TodoDetailView.swift": {"containers": ["pageToolbar", "toolbar"], "bindings": ["bottomButtons"]}
+      }
+    },
+    {
+      "client": "apple",
+      "surface": "conversation-header",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/Persona/Views/Assistant/AssistantTopBar.swift": {
+          "containers": ["bar", "body", "classicBar", "drawerRow", "shellBar", "shellRow"],
+          "builders": ["menuItems", "sessionActions"],
+          "bindings": ["knowledgeShortcut", "menu", "namePill", "newChatShortcut", "sidebarFace"]
+        },
+        "apple/Persona/Views/Chat/ChatView.swift": {
+          "containers": ["devChrome", "headerRowOne", "sideHeader", "sideHeaderRows", "toolbar"],
+          "builders": ["hostedMenuActions", "legacyMoreMenuItems", "moreMenuItems", "sideButtons"],
+          "bindings": [
+            "headerBack",
+            "headerBackButton",
+            "hostedMenuItems",
+            "infoTitleButton",
+            "moreMenu",
+            "pinnedAgentShortcut",
+            "sessionTitleControl",
+            "sideBarItems",
+            "workspaceShortcuts"
+          ]
+        },
+        "apple/Packages/PersonaModuleAPI/Sources/PersonaModuleAPI/ConversationHeaderPlacement.swift": {"bindings": ["headerPlacements"]}
+      }
+    },
+    {
+      "client": "apple",
+      "surface": "message-actions",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/Persona/Views/Chat/MessageMenu.swift": {"containers": ["MessageActionBar"], "builders": ["actions"], "bindings": ["MessagePinnedActions", "row"]}
+      }
+    },
+    {
+      "client": "apple",
+      "surface": "context-menu",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/Persona/Views/Chats/AgentActionMenu.swift": {"containers": ["AgentActionMenu"], "builders": ["items"]}
+      }
+    },
+    {
+      "client": "apple",
+      "surface": "agent-list",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/Persona/Views/Chats/AgentsMenus.swift": {
+          "containers": ["AgentsListMenu", "AgentRowMenu", "PinnedAgentOrderMenu", "SpaceHeaderMenu", "AgentsGroupingMenu"]
+        }
+      }
+    },
+    {
+      "client": "apple",
+      "surface": "conversation-tools",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/Persona/DesignSystem/ShellComposerBar.swift": {
+          "builders": ["moreTools"],
+          "bindings": ["plus", "plusMenu"]
+        },
+        "apple/Persona/Views/Chat/ChatView.swift": {
+          "builders": ["moduleMenuItems", "extensionPrompts", "quickCommands"],
+          "bindings": ["voiceMenuItem", "mentionMenuItem", "composerNotes"]
+        },
+        "apple/Persona/Views/Chat/ComposerParts.swift": {"containers": ["ComposerRow"]},
+        "apple/Persona/Views/Chat/SessionReviewMenu.swift": {"containers": ["SessionReviewMenu"]}
+      }
+    },
+    {
+      "client": "macos",
+      "surface": "conversation-header",
+      "adapter": "appkit",
+      "binding": {
+        "apple/Mac/Sources/PersonaMac/MainWindow.swift": {"containers": ["openTerminalMenu"]}
+      }
+    },
+    {
+      "client": "macos",
+      "surface": "conversation-row",
+      "adapter": "loom",
+      "binding": {
+        "apple/Mac/Sources/PersonaMacLoom/Screens/sidebar.loom": {"bindings": ["ConversationRow"]}
+      }
+    },
+    {
+      "client": "macos",
+      "surface": "application-menu",
+      "adapter": "appkit",
+      "binding": {
+        "apple/Mac/Sources/PersonaMac/MainMenu.swift": {"containers": ["make"], "bindings": ["add"]}
+      }
+    },
+    {
+      "client": "macos",
+      "surface": "status-menu",
+      "adapter": "appkit",
+      "binding": {
+        "apple/Mac/Sources/PersonaMac/StatusMenu.swift": {"containers": ["update"], "bindings": ["add"]}
+      }
+    },
+    {
+      "client": "macos",
+      "surface": "keyboard-shortcuts",
+      "adapter": "appkit",
+      "binding": {
+        "apple/Mac/Sources/PersonaMacKit/Shortcuts.swift": {"builders": ["Shortcuts"]}
+      }
+    },
+    {
+      "client": "watchos",
+      "surface": "navigation",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/PersonaWatch/PersonaWatchApp.swift": {
+          "containers": ["WatchRootView", "WatchSessionView", "WatchInboxItemView", "WatchInteractionView"],
+          "bindings": ["WatchSyncButton"]
+        },
+        "apple/PersonaWatch/WatchMeetingViews.swift": {"containers": ["WatchMeetingEntries", "WatchMinutesList"]},
+        "apple/PersonaWatch/WatchRecordingView.swift": {"containers": ["WatchRecordingView"]},
+        "apple/PersonaWatch/WatchAllDayView.swift": {"containers": ["WatchAllDayView", "WatchAllDayCard"]},
+        "apple/PersonaWatch/WatchPetView.swift": {"bindings": ["WatchPetRow"]}
+      }
+    },
+    {
+      "client": "visionos",
+      "surface": "spatial-navigation",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/Vision/App/VisionShell.swift": {"containers": ["NeedsYouOrnament"]},
+        "apple/Vision/App/VisionScenes.swift": {"bindings": ["VisionOpenInWindowButton"]},
+        "apple/Persona/Views/Chats/AgentsMenus.swift": {"containers": ["AgentRowMenu"]}
+      }
+    },
+    {
+      "client": "persona-link",
+      "surface": "status-menu",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/PersonaLink/App/Sources/PersonaLink/MenuView.swift": {"containers": ["MenuView"], "bindings": ["MenuRow", "LoginRow", "QuitRow"]},
+        "apple/PersonaLink/App/Sources/PersonaLink/PairView.swift": {"containers": ["PairView"]},
+        "apple/PersonaLink/App/Sources/PersonaLink/RenameView.swift": {"containers": ["RenameView"]}
+      }
+    },
+    {
+      "client": "apple-widgets",
+      "surface": "home-screen",
+      "adapter": "widgetkit",
+      "binding": {
+        "apple/PersonaWidgets/PersonaWidgetsBundle.swift": {"containers": ["HomeWidgetBundle", "HealthWidgetBundle"]},
+        "apple/PersonaWidgets/HomeWidgets.swift": {"builders": ["make"]},
+        "apple/Shared/ExtensionSystemWidget.swift": {"bindings": ["ExtensionWidgetEntryView"]}
+      }
+    },
+    {
+      "client": "apple-widgets",
+      "surface": "control-center",
+      "adapter": "widgetkit",
+      "binding": {
+        "apple/PersonaWidgets/PersonaWidgetsBundle.swift": {"containers": ["PersonaWidgetsBundle"]},
+        "apple/PersonaWidgets/PersonaControls.swift": {"builders": ["configuration"]},
+        "apple/PersonaWidgets/MeetingRecordingControl.swift": {"bindings": ["MeetingRecordingControl"]}
+      }
+    },
+    {
+      "client": "apple-widgets",
+      "surface": "live-activities",
+      "adapter": "activitykit",
+      "binding": {
+        "apple/PersonaWidgets/PersonaWidgetsBundle.swift": {"containers": ["LiveActivityBundle"]},
+        "apple/PersonaWidgets/FleetLiveActivity.swift": {"bindings": ["FleetActionRow"]},
+        "apple/PersonaWidgets/RecordingLiveActivity.swift": {"bindings": ["RecordingButtons"]},
+        "apple/PersonaWidgets/AlarmLiveActivity.swift": {"bindings": ["AlarmButtons"]}
+      }
+    },
+    {
+      "client": "watchos",
+      "surface": "complications",
+      "adapter": "widgetkit",
+      "binding": {
+        "apple/PersonaWatchWidgets/PersonaWatchWidgetsBundle.swift": {"containers": ["PersonaWatchWidgetsBundle"]},
+        "apple/PersonaWatchWidgets/MeetingRecordingComplication.swift": {"bindings": ["MeetingRecordingComplication"]},
+        "apple/PersonaWatchWidgets/AllDayRecordingComplication.swift": {"bindings": ["AllDayRecordingComplication"]},
+        "apple/PersonaWatchWidgets/PetComplication.swift": {"bindings": ["PetComplication"]},
+        "apple/PersonaWatchWidgets/WatchIntakeComplication.swift": {"bindings": ["WatchIntakeComplication"]}
+      }
+    },
+    {
+      "client": "visionos",
+      "surface": "home-screen",
+      "adapter": "widgetkit",
+      "binding": {
+        "apple/PersonaVisionWidgets/PersonaVisionWidgetsBundle.swift": {"containers": ["PersonaVisionWidgetsBundle"]}
+      }
+    },
+    {
+      "client": "apple",
+      "surface": "system-shortcuts",
+      "adapter": "app-intents",
+      "binding": {
+        "apple/Persona/Intents/PersonaShortcuts.swift": {"builders": ["appShortcuts"]}
+      }
+    },
+    {
+      "client": "apple",
+      "surface": "share-sheet",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/PersonaShare/ShareViewController.swift": {"builders": ["targets"], "bindings": ["ShareTargetRow"]}
+      }
+    },
+    {
+      "client": "android",
+      "surface": "conversation-row",
+      "adapter": "compose",
+      "binding": {
+        "android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt": {"bindings": ["ConversationRow"]}
+      }
+    },
+    {
+      "client": "android",
+      "surface": "navigation",
+      "adapter": "compose",
+      "binding": {
+        "android/app/src/main/java/persona/android/ui/ShellSidebarNavigation.kt": {"builders": ["shellSidebarOrganizerPages"]},
+        "android/app/src/main/java/persona/android/ui/Root.kt": {"containers": ["ShellTopNavigationPages"], "builders": ["navigationItems"]},
+        "android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt": {
+          "containers": ["AssistantDrawer"],
+          "bindings": ["ConversationRow"]
+        },
+        "android/feature/assistant/src/main/kotlin/persona/feature/assistant/SidebarPageSections.kt": {"builders": ["buildSidebarPageEntries"], "bindings": ["sidebarPageSections"]},
+        "android/feature/assistant/src/main/kotlin/persona/feature/assistant/SidebarDrawerHeader.kt": {
+          "containers": ["SidebarDrawerTopBar"],
+          "bindings": ["NarrowSidebarHead", "NarrowSidebarHeaderTrailing", "WideSidebarHead"]
+        },
+        "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsDirectoryBar.kt": {"builders": ["agentsDirectoryBarItem"], "bindings": ["AgentsDirectoryBar"]},
+        "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsScreen.kt": {"builders": ["AgentsListSettingsMenu"]}
+      }
+    },
+    {
+      "client": "android",
+      "surface": "conversation-header",
+      "adapter": "compose",
+      "binding": {
+        "android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt": {
+          "containers": ["JPage.topBar"],
+          "builders": ["AssistantTopBar", "assistantHeaderActions"],
+          "bindings": ["JTopBar.actions"]
+        },
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatChrome.kt": {
+          "containers": ["ChatSlimHeader"],
+          "builders": ["optional", "chatDeveloperActions"],
+          "bindings": ["ChatActionsSheet.actions", "ChatTopBar.actions"]
+        },
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatScreen.kt": {"containers": ["JPage.topBar"], "builders": ["ChatPageTopBar"]},
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/ConversationHeaderPlacement.kt": {"bindings": ["headerPlacements"]}
+      }
+    },
+    {
+      "client": "android",
+      "surface": "message-actions",
+      "adapter": "compose",
+      "binding": {
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/MessageActionBar.kt": {
+          "containers": ["PendingMessageFooter", "ReplyActionFooter", "UserBubbleActionBar"],
+          "bindings": ["QuickActionRow"]
+        },
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatScreen.kt": {"containers": ["ChatPageBodyHost", "ChatPageReaderHost"]},
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatPageReaderContent.kt": {"containers": ["ChatPageReaderContent"]},
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatDeliveryBanner.kt": {"containers": ["ChatDeliveryBanner"], "bindings": ["DeliveryBannerBackgroundBlockedSection"]},
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatUndeliveredBubble.kt": {"bindings": ["UndeliveredBubble", "UndeliveredMarkButton"]}
+      }
+    },
+    {
+      "client": "android",
+      "surface": "task-toolbar",
+      "adapter": "compose",
+      "binding": {
+        "android/feature/agents/src/main/kotlin/persona/feature/agents/taskskernel/CoreTaskDetailScreen.kt": {
+          "containers": ["JListPage.actions"],
+          "builders": ["CoreTaskDetailMenu"],
+          "bindings": ["CoreTaskDetailHeaderCard"]
+        },
+        "android/feature/agents/src/main/kotlin/persona/feature/agents/taskskernel/CoreTasksPanes.kt": {
+          "containers": ["CoreTaskDetailScreen.trailingHeaderActions"],
+          "bindings": ["TasksSessionPaneToggle", "TasksDetailPaneToggle"]
+        },
+        "android/feature/agents/src/main/kotlin/persona/feature/agents/taskskernel/CoreTasksScreen.kt": {"bindings": ["CoreTasksScreen"], "containers": ["JListPage.actions"]}
+      }
+    },
+    {
+      "client": "android",
+      "surface": "card-actions",
+      "adapter": "compose",
+      "binding": {
+        "android/feature/assistant/src/main/kotlin/persona/feature/assistant/artifacts/PublishedPageCard.kt": {"bindings": ["PublishedPageCard"]},
+        "android/core/moduleapi/src/main/kotlin/persona/core/moduleapi/SecondaryPlacementActions.kt": {"bindings": ["SecondaryPlacementActions"]}
+      }
+    },
+    {
+      "client": "android",
+      "surface": "conversation-tools",
+      "adapter": "compose",
+      "binding": {
+        "android/core/moduleapi/src/main/kotlin/persona/core/moduleapi/ModuleActions.kt": {"builders": ["sessionActions", "messageActions", "composerActions"]},
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/ConversationShell.kt": {
+          "builders": ["ConversationShell"],
+          "bindings": ["rememberConversationShell", "currentConversationShell"]
+        },
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatScreen.kt": {
+          "containers": ["JPage.bottomBar", "ChatPageBottomBar", "ChatPageActiveFooter"],
+          "bindings": ["ChatPagePendingCards", "ChatPageOverlaysHost"]
+        },
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatComposer.kt": {"containers": ["ChatComposer"]},
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatStatusPanel.kt": {"bindings": ["ChatSessionStatusLine"]},
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatStatusSheet.kt": {"containers": ["ChatStatusSheet"]},
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatStoppedNote.kt": {"bindings": ["ChatStoppedNote"]},
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatSiblingTabs.kt": {"containers": ["ChatSiblingTabs"]},
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatModes.kt": {"containers": ["ChatModeBar"], "bindings": ["HeaderModeButton"]},
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/ComposerTools.kt": {
+          "containers": ["PlacedComposerToolbar", "ComposerLeadingTools"],
+          "builders": ["placedComposerMenuActions", "composerAttachmentActions", "composerMenuActions"]
+        },
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/ComposerTrailingAction.kt": {"containers": ["ComposerTrailingControls"], "bindings": ["ComposerModuleTrailingButton"]},
+        "android/feature/chat/src/main/kotlin/persona/feature/chat/MessageMenu.kt": {"containers": ["MessageMenuSheet"], "builders": ["messageActionRows"]}
+      }
+    },
+    {
+      "client": "android",
+      "surface": "launcher-shortcuts",
+      "adapter": "android",
+      "binding": {
+        "android/platform/shortcuts/src/main/kotlin/persona/platform/shortcuts/ShortcutPublisher.kt": {"builders": ["publishFixed", "publishRecent"]},
+        "android/platform/shortcuts/src/main/kotlin/persona/platform/shortcuts/PersonaTileService.kt": {"bindings": ["onClick"]}
+      }
+    },
+    {
+      "client": "android",
+      "surface": "home-screen",
+      "adapter": "glance",
+      "binding": {
+        "android/platform/shortcuts/src/main/kotlin/persona/platform/shortcuts/AskPersonaWidget.kt": {"bindings": ["Content"]},
+        "android/platform/shortcuts/src/main/kotlin/persona/platform/shortcuts/MainChatWidget.kt": {"containers": ["Content"], "bindings": ["PendingBanner", "QuickActionBar"]},
+        "android/platform/shortcuts/src/main/kotlin/persona/platform/shortcuts/PersonaWidget.kt": {"containers": ["Content"], "bindings": ["Item"]},
+        "android/platform/shortcuts/src/main/kotlin/persona/platform/shortcuts/SafePauseWidget.kt": {"bindings": ["SafePauseWidgetContent"]}
+      }
+    },
+    {
+      "client": "android",
+      "surface": "home-screen",
+      "adapter": "remote-views",
+      "binding": {
+        "android/app/src/main/java/persona/android/quota/QuotaWidget.kt": {"builders": ["quotaViews"]}
+      }
+    },
+    {
+      "client": "android",
+      "surface": "share-sheet",
+      "adapter": "compose",
+      "binding": {
+        "android/app/src/main/java/persona/android/ShareActivity.kt": {"containers": ["onCreate"], "bindings": ["ShareTarget"]}
+      }
+    },
+    {
+      "client": "android",
+      "surface": "notifications",
+      "adapter": "notification-compat",
+      "binding": {
+        "android/platform/notify/src/main/kotlin/persona/platform/notify/Notifier.kt": {"builders": ["ongoing", "postInteraction", "postNotify"]}
+      }
+    },
+    {
+      "client": "android",
+      "surface": "floating-capsule",
+      "adapter": "compose",
+      "binding": {
+        "android/platform/capsule/src/main/kotlin/persona/platform/capsule/CapsuleSurface.kt": {"containers": ["CapsuleSurface"]},
+        "android/platform/capsule/src/main/kotlin/persona/platform/capsule/CapsuleSurfaceParts.kt": {"bindings": ["CapsuleControl", "CapsuleSendButton"]}
+      }
+    },
+    {
+      "client": "android",
+      "surface": "assistant-overlay",
+      "adapter": "compose",
+      "binding": {
+        "android/app/src/main/java/persona/android/assist/AssistOverlaySheet.kt": {"bindings": ["AssistModelPickerIsland", "AssistConversationStrip", "AssistLockedIsland"]}
+      }
+    },
+    {
+      "client": "android-spacepro",
+      "surface": "spatial-navigation",
+      "adapter": "compose",
+      "binding": {
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/MainCockpitWindow.kt": {
+          "containers": ["CockpitTitleBar"],
+          "bindings": ["ContextPaneRow", "OverviewWindowButton", "VisionNeedsYouOrnament"]
+        },
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/SpatialQuickSwitcher.kt": {"bindings": ["QuickSwitchRow"]},
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/AgentsPane.kt": {"containers": ["AgentsPane"], "bindings": ["LauncherPicker"]},
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/DetachedAgentWindow.kt": {"containers": ["DetachedAgentWindow"]},
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/OverviewGlanceWindow.kt": {"bindings": ["NeedsYouCard"]}
+      }
+    },
+    {
+      "client": "android-spacepro",
+      "surface": "spatial-tools",
+      "adapter": "compose",
+      "binding": {
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/AgentSubwindowContent.kt": {"containers": ["LiveTerminalPanel"], "bindings": ["ApprovalCard"]},
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/SpatialWorkbenches.kt": {"containers": ["WorkbenchActionToolbar", "WorkbenchFilterRow"]},
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/SpatialSessionReviewCard.kt": {
+          "containers": ["SpatialSessionReviewCard"],
+          "bindings": ["SpatialSessionReviewHeaderAction", "SpatialSessionReviewPickerBar"]
+        },
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/SpatialDictationBar.kt": {"bindings": ["SpatialDictationMicButton"]},
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/RemoteScreenWindow.kt": {"containers": ["RemoteScreenWindow"], "bindings": ["ChordButton"]},
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/VoiceOrbVolumeWindow.kt": {"containers": ["VoiceOrbVolumeWindow"]}
+      }
+    },
+    {
+      "client": "harmony",
+      "surface": "conversation-row",
+      "adapter": "arkui",
+      "binding": {
+        "harmony/entry/src/main/ets/components/AssistantChatMarks.ets": {"bindings": ["AssistantChatTitle"]},
+        "harmony/entry/src/main/ets/components/SidebarDirectionEntry.ets": {"bindings": ["SidebarConversationLabel"]}
+      }
+    },
+    {
+      "client": "harmony",
+      "surface": "navigation",
+      "adapter": "arkui",
+      "binding": {
+        "harmony/entry/src/main/ets/components/AssistantChatMarks.ets": {"bindings": ["AssistantChatTitle"]},
+        "harmony/entry/src/main/ets/components/SidebarDirectionEntry.ets": {"bindings": ["SidebarConversationLabel"]},
+        "harmony/entry/src/main/ets/components/PhoneAllChats.ets": {"builders": ["chat"]},
+        "harmony/entry/src/main/ets/components/AutoConversationsSheet.ets": {"builders": ["chatCard"]},
+        "harmony/entry/src/main/ets/components/SidebarConversationGroups.ets": {
+          "containers": ["build"], "builders": ["menu", "recentChatMenu"], "bindings": ["headingRow", "retry"]
+        },
+        "harmony/entry/src/main/ets/components/WorkspacePlacementTabs.ets": {
+          "containers": ["build"], "builders": ["compactWorkspaceMenu", "fileTabs"]
+        },
+        "harmony/entry/src/main/ets/pages/IndexSheetHosts.ets": {"bindings": ["IndexActiveRecordingBanner"]},
+        "harmony/entry/src/main/ets/components/CallReturnPill.ets": {"containers": ["build"]},
+        "harmony/entry/src/main/ets/pages/Index.ets": {
+          "containers": ["allChatsSheet", "autoChatsSheetContent", "personaRail", "phoneHeader", "selectedPeerMenu", "sidebarChatTile", "slimSessionHeader", "spacesContent"],
+          "builders": ["collectChatActions", "destinationMenuItems", "drawerNarrowTile", "menus", "pinnedChatActions", "placedChatMenuActions", "showDirectionBadges"],
+          "bindings": [
+            "activeRecordingWorkspaceBanner",
+            "chatActionsMenu",
+            "compactPlaces",
+            "destinationMenus",
+            "destinationTitle",
+            "navigationMenus",
+            "placedChatTitleActions",
+            "quickPaletteButton",
+            "railSpaceButton",
+            "sessionMoreButton",
+            "shellMenu",
+            "sidebarChats"
+          ]
+        }
+      }
+    },
+    {
+      "client": "harmony",
+      "surface": "conversation-header",
+      "adapter": "arkui",
+      "binding": {
+        "harmony/entry/src/main/ets/components/ConversationHeaderShortcuts.ets": {
+          "containers": ["build"],
+          "builders": ["guardConversationLayoutActions", "overflowConversationActions", "pinnedConversationActions"],
+          "bindings": ["topicsBadge"]
+        },
+        "harmony/entry/src/main/ets/components/PhoneSessionHeading.ets": {"containers": ["build"], "bindings": ["compactTitle"]},
+        "harmony/entry/src/main/ets/components/RemovalActions.ets": {"builders": ["buildWave40ChatActions"]},
+        "harmony/entry/src/main/ets/components/SessionReviewMenu.ets": {"bindings": ["TitleSessionActionsMenu"]},
+        "harmony/entry/src/main/ets/core/ConversationPlacements.ts": {"bindings": ["headerPlacements"]}
+      }
+    },
+    {
+      "client": "harmony",
+      "surface": "message-actions",
+      "adapter": "arkui",
+      "binding": {
+        "harmony/entry/src/main/ets/components/ConversationMessageFooter.ets": {"containers": ["build"], "bindings": ["messageShortcut"]},
+        "harmony/entry/src/main/ets/components/PhoneMessageLift.ets": {"containers": ["build"], "bindings": ["barButton"]}
+      }
+    },
+    {
+      "client": "harmony",
+      "surface": "task-toolbar",
+      "adapter": "arkui",
+      "binding": {
+        "harmony/entry/src/main/ets/components/CoreTasksView.ets": {
+          "containers": ["detailBody", "listPane"],
+          "builders": ["taskActions"],
+          "bindings": ["filterBar", "taskPlacementButton"]
+        }
+      }
+    },
+    {
+      "client": "harmony",
+      "surface": "hover-deck",
+      "adapter": "arkui",
+      "binding": {
+        "harmony/entry/src/main/ets/components/ShellHoverDeck.ets": {"containers": ["build"], "bindings": ["hoverDeckPill", "hoverPendingApprovalCard"]}
+      }
+    },
+    {
+      "client": "harmonyos",
+      "surface": "navigation",
+      "adapter": "arkui",
+      "binding": {
+        "harmony/entry/src/main/ets/components/QuickCommandSheet.ets": {"containers": ["build"], "bindings": ["sectionJumpBar", "entryRow"]},
+        "harmony/entry/src/main/ets/components/PhoneMoreOverlay.ets": {"containers": ["build"]},
+        "harmony/entry/src/main/ets/components/PhoneRecentChatMenu.ets": {"containers": ["build"]}
+      }
+    },
+    {
+      "client": "harmonyos",
+      "surface": "conversation-tools",
+      "adapter": "arkui",
+      "binding": {
+        "harmony/entry/src/main/ets/components/Conversation.ets": {
+          "containers": ["blockingContent", "composerContent", "draftPage", "interactionContent", "liftedContent", "messageBody", "readingContent", "transcriptList"],
+          "builders": ["messageMenu", "suggestionChipMenu"],
+          "bindings": ["assistantFooterBar", "composerIdentity", "heldStatus", "itemsLoadErrorBanner", "messageMenuAction", "orderedComposerToolRow", "taskDock"]
+        },
+        "harmony/entry/src/main/ets/components/ConversationInteractionHost.ets": {
+          "containers": ["build"],
+          "builders": ["chipMenu"]
+        },
+        "harmony/entry/src/main/ets/components/ConversationComposerTools.ets": {
+          "containers": ["ComposerAttachmentLauncher", "ComposerPinnedTools", "ComposerAttachmentChoiceList", "ComposerAttachmentChoicesMenu"]
+        },
+        "harmony/entry/src/main/ets/components/OfflineQueueBanner.ets": {"containers": ["build"]},
+        "harmony/entry/src/main/ets/components/ComposerTopStrip.ets": {"containers": ["build"], "builders": ["ownItemMenu"], "bindings": ["relayAction"]},
+        "harmony/entry/src/main/ets/components/ConversationTopicsSection.ets": {"builders": ["topicMenu"], "bindings": ["topicRow"]}
+      }
+    },
+    {
+      "client": "harmonyos",
+      "surface": "system-shortcuts",
+      "adapter": "arkts",
+      "binding": {
+        "harmony/entry/src/main/ets/core/HomeShortcuts.ts": {"builders": ["computeShortcutVisibilityPlan"]},
+        "harmony/entry/src/main/ets/core/NativeShortcuts.ts": {"bindings": ["resolveShortcutRoute"]}
+      }
+    },
+    {
+      "client": "harmonyos",
+      "surface": "share-sheet",
+      "adapter": "arkui",
+      "binding": {
+        "harmony/entry/src/main/ets/pages/ShareSheetPage.ets": {"containers": ["build"], "bindings": ["modeChip"]}
+      }
+    },
+    {
+      "client": "harmonyos",
+      "surface": "system-cards",
+      "adapter": "arkui",
+      "binding": {
+        "harmony/entry/src/main/ets/widget/pages/AgentsPulseWidget.ets": {"containers": ["build"], "bindings": ["pulseTile"]},
+        "harmony/entry/src/main/ets/widget/pages/QuickRecordWidget.ets": {"containers": ["build"]},
+        "harmony/entry/src/main/ets/widget/pages/UsageComputersWidget.ets": {"containers": ["build"]},
+        "harmony/entry/src/main/ets/widget/pages/PersonaWidgetCard.ets": {"containers": ["build"], "bindings": ["headerBar", "metricTile"]},
+        "harmony/entry/src/main/ets/widget/pages/TodosInteractiveWidget.ets": {"containers": ["build"], "bindings": ["headerBar", "todoItemRow"]},
+        "harmony/entry/src/main/ets/pages/LiveFormCardPage.ets": {"containers": ["build"]},
+        "harmony/entry/src/main/ets/pages/AgentCardPage.ets": {"containers": ["build"], "bindings": ["inlineConfirmControls", "questionBody", "watchBody"]}
+      }
+    },
+    {
+      "client": "harmonyos",
+      "surface": "floating-window",
+      "adapter": "arkui",
+      "binding": {
+        "harmony/entry/src/main/ets/components/FoldInspectorPanel.ets": {"bindings": ["fleetPulseCard", "relayBar"]},
+        "harmony/entry/src/main/ets/components/DetachedWindowPage.ets": {"containers": ["floatPulseContent", "subWindowHeader"]}
+      }
+    },
+    {
+      "client": "desktop",
+      "surface": "application-menu",
+      "adapter": "electron",
+      "binding": {
+        "desktop/src/app-menu.ts": {"builders": ["appMenuTemplate"]},
+        "desktop/src/file-menu.ts": {"builders": ["installFileMenu"]},
+        "desktop/src/main.ts": {"bindings": ["appMenuTemplate"]}
+      }
+    },
+    {
+      "client": "desktop",
+      "surface": "tray-menu",
+      "adapter": "electron",
+      "binding": {
+        "desktop/src/tray-menu.ts": {"containers": ["trayTemplate"], "bindings": ["section"]},
+        "desktop/src/live.ts": {"builders": ["liveMenu"]},
+        "desktop/src/update-state.ts": {"builders": ["updateMenu", "check"]},
+        "desktop/src/main.ts": {"bindings": ["installTray"]}
+      }
+    },
+    {
+      "client": "desktop",
+      "surface": "island",
+      "adapter": "electron",
+      "binding": {
+        "desktop/src/island.ts": {"bindings": ["LIVE_ACTIONS"]},
+        "desktop/src/island-model.ts": {"builders": ["islandLiveRows"]},
+        "desktop/src/island.js": {"containers": ["row", "liveRow"]}
+      }
+    },
+    {
+      "client": "browser-extension",
+      "surface": "popup",
+      "adapter": "html",
+      "binding": {
+        "browser-extension/popup.html": {
+          "bindings": [
+            "pick-element-btn",
+            "open-persona-btn",
+            "shortcuts-settings-btn",
+            "toggle-selection-btn",
+            "toggle-annotate-btn",
+            "toggle-inpage-hotkeys"
+          ]
+        }
+      }
+    },
+    {
+      "client": "browser-extension",
+      "surface": "popup",
+      "adapter": "dom",
+      "binding": {
+        "browser-extension/popup.js": {
+          "bindings": [
+            "pickElementBtn",
+            "openPersonaBtn",
+            "shortcutsSettingsBtn",
+            "toggleSelectionBtn",
+            "toggleAnnotateBtn",
+            "toggleInPageHotkeys"
+          ]
+        }
+      }
+    },
+    {
+      "client": "browser-extension",
+      "surface": "page-actions",
+      "adapter": "dom",
+      "binding": {
+        "browser-extension/content.js": {"containers": ["ensureUI"]},
+        "browser-extension/annotation-mode.js": {"containers": ["startAnnotation", "openComposer"], "bindings": ["modeBtn"]},
+        "browser-extension/lib/destination-picker.js": {"containers": ["create"], "bindings": ["renderResults"]},
+        "browser-extension/lib/draft-queue.js": {"bindings": ["button"]}
+      }
+    },
+    {
+      "client": "browser-extension",
+      "surface": "commands",
+      "adapter": "chrome",
+      "binding": {
+        "browser-extension/manifest.json": {"containers": ["action"], "builders": ["commands"]},
+        "browser-extension/background.js": {"builders": ["registerContextMenu"]},
+        "browser-extension/lib/hotkeys.js": {"bindings": ["resolveHotkeyAction"]},
+        "browser-extension/lib/storage.js": {"bindings": ["readState"]}
+      }
+    },
+    {
+      "client": "persona-link",
+      "surface": "windows-tray-menu",
+      "adapter": "go",
+      "binding": {
+        "server/internal/linktray/action_catalog.go": {"builders": ["catalogActions", "menuModel", "menuConsistencyProblems"]},
+        "server/internal/linktray/model.go": {"builders": ["Build"]},
+        "server/internal/linktray/tray_panel_windows.go": {"builders": ["openPanel", "showMenu", "action"]},
+        "server/internal/linktray/tray_pair_windows.go": {"builders": ["openPair", "pairMessage"]},
+        "server/internal/linktray/web/panel.js": {"bindings": ["render", "run"]}
+      }
+    },
+    {
+      "client": "web",
+      "surface": "model-picker",
+      "adapter": "react",
+      "binding": {
+        "web/src/ui/model-panel/AgyAccountStrip.tsx": {"containers": ["AgyAccountStrip"]},
+        "web/src/ui/model-panel/ModelPanel.tsx": {"containers": ["ModelPanel"]},
+        "web/src/ui/model-panel/LauncherRow.tsx": {"containers": ["LauncherRow"]},
+        "web/src/ui/model-panel/Row.tsx": {"containers": ["Row"]},
+        "web/src/views/chat/AgySwitchTarget.tsx": {"containers": ["AgySwitchTarget"]},
+        "web/src/views/chat/AgyQuotaNotice.tsx": {"containers": ["AgyQuotaNotice"]},
+        "web/src/views/chat/AssistantModelPanel.tsx": {"containers": ["AssistantModelPanel"]},
+        "web/src/views/NewAgentModel.tsx": {"containers": ["NewAgentModel"]}
+      }
+    },
+    {
+      "client": "apple",
+      "surface": "agy-accounts",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/Persona/Views/Chat/AssistantModelSheet.swift": {"containers": ["AssistantModelSheet"]},
+        "apple/Persona/Views/Chat/ModelFallbackViews.swift": {"containers": ["AgyQuotaNotice"]},
+        "apple/Persona/Views/Machines/AgyProfileWizard.swift": {"containers": ["AgyProfileWizard"]},
+        "apple/Persona/Views/Machines/AgyProfilesSection.swift": {"containers": ["AgyProfilesSection", "AgyProfilesStatus", "AgyProfilesSheet"]},
+        "apple/Persona/Views/NewChat/AgyAccountPicker.swift": {"containers": ["AgyAccountPicker"]},
+        "apple/Persona/Views/NewChat/NewChatView.swift": {"containers": ["LauncherPicker"]},
+        "apple/Persona/Views/Settings/AgySchedulingSection.swift": {"containers": ["AgySchedulingSection"]}
+      }
+    }
+  ],
+  "migrations": [
+    {"from": "web/src/views/Sidebar.tsx", "to": "web/src/views/shell/navigation/Sidebar.tsx"},
+    {"from": "web/src/views/SidebarDerived.tsx", "to": "web/src/views/shell/navigation/SidebarDerived.tsx"},
+    {"from": "web/src/views/SidebarRail.tsx", "to": "web/src/views/shell/navigation/SidebarRail.tsx"},
+    {"from": "web/src/views/SidebarRows.tsx", "to": "web/src/views/shell/navigation/SidebarRows.tsx"},
+    {"from": "web/src/views/ConversationRowDecorations.tsx", "to": "web/src/views/shell/navigation/ConversationRowDecorations.tsx"},
+    {"from": "web/src/views/assistant/AllChatsPopover.tsx", "to": "web/src/views/shell/navigation/AllChatsPopover.tsx"},
+    {"from": "web/src/views/PhoneTabBar.tsx", "to": "web/src/views/shell/navigation/PhoneTabBar.tsx"},
+    {"from": "web/src/views/side-panel-chunks.ts", "to": "web/src/views/shell/overlays/side-panel-chunks.ts"},
+    {"from": "web/src/views/assistant/IncomingCallHost.tsx", "to": "web/src/views/shell/overlays/IncomingCallHost.tsx"},
+    {"from": "web/src/views/NewWorktreeHost.tsx", "to": "web/src/views/shell/overlays/NewWorktreeHost.tsx"},
+    {"from": "web/src/views/CloseAgentLauncher.tsx", "to": "web/src/views/shell/overlays/CloseAgentLauncher.tsx"},
+    {"from": "web/src/views/CloseSpaceHost.tsx", "to": "web/src/views/shell/overlays/CloseSpaceHost.tsx"},
+    {"from": "web/src/views/NodePrompt.tsx", "to": "web/src/views/shell/overlays/NodePrompt.tsx"},
+    {"from": "web/src/views/PersonaAssistant.tsx", "to": "web/src/views/shell/overlays/PersonaAssistant.tsx"},
+    {"from": "web/src/views/SplitStage.tsx", "to": "web/src/views/shell/overlays/SplitStage.tsx"},
+    {"from": "web/src/views/Palette.tsx", "to": "web/src/views/shell/overlays/Palette.tsx"},
+    {"from": "web/src/text-lookup/host.tsx", "to": "web/src/views/shell/overlays/TextLookupHost.tsx"},
+    {"from": "web/src/views/chat/ForwardHost.tsx", "to": "web/src/views/shell/chat/ForwardHost.tsx"},
+    {"from": "web/src/views/chat/ReplyBar.tsx", "to": "web/src/views/shell/chat/ReplyBar.tsx"},
+    {"from": "web/src/views/chat/Composer.tsx", "to": "web/src/views/shell/chat/Composer.tsx"},
+    {"from": "web/src/views/chat/ComposerPanel.tsx", "to": "web/src/views/shell/chat/ComposerPanel.tsx"},
+    {"from": "web/src/views/chat/composer-layout/host.tsx", "to": "web/src/views/shell/chat/composer-layout/host.tsx"},
+    {"from": "web/src/views/chat/ComposerPinnedTool.tsx", "to": "web/src/views/shell/chat/ComposerPinnedTool.tsx"},
+    {"from": "web/src/views/chat/CollapsibleComposer.tsx", "to": "web/src/views/shell/chat/CollapsibleComposer.tsx"},
+    {"from": "web/src/views/chat/AgentStatusLine.tsx", "to": "web/src/views/shell/chat/AgentStatusLine.tsx"},
+    {"from": "web/src/views/chat/RefinedAgentStatusLine.tsx", "to": "web/src/views/shell/chat/RefinedAgentStatusLine.tsx"},
+    {"from": "web/src/views/chat/RunningStatusBar.tsx", "to": "web/src/views/shell/chat/RunningStatusBar.tsx"},
+    {"from": "web/src/views/chat/StoppedAgentLine.tsx", "to": "web/src/views/shell/chat/StoppedAgentLine.tsx"},
+    {"from": "web/src/views/chat/ReadOnlyAgentLine.tsx", "to": "web/src/views/shell/chat/ReadOnlyAgentLine.tsx"},
+    {"from": "web/src/views/chat/ContextRestartNotice.tsx", "to": "web/src/views/shell/chat/ContextRestartNotice.tsx"},
+    {"from": "web/src/views/chat/QueueStrip.tsx", "to": "web/src/views/shell/chat/QueueStrip.tsx"},
+    {"from": "web/src/views/chat/QueuePanel.tsx", "to": "web/src/views/shell/chat/QueuePanel.tsx"},
+    {"from": "web/src/views/chat/ChatView.tsx", "to": "web/src/views/shell/chat/ChatView.tsx"},
+    {"from": "web/src/views/chat/ConversationFrame.tsx", "to": "web/src/views/shell/chat/ConversationFrame.tsx"},
+    {"from": "web/src/views/chat/ChatHeaderActions.tsx", "to": "web/src/views/shell/chat/ChatHeaderActions.tsx"},
+    {"from": "web/src/views/chat/LeaderTimelineBar.tsx", "to": "web/src/views/shell/chat/LeaderTimelineBar.tsx"},
+    {"from": "web/src/views/chat/Messages.tsx", "to": "web/src/views/shell/chat/Messages.tsx"},
+    {"from": "web/src/views/chat/MessageStream.tsx", "to": "web/src/views/shell/chat/MessageStream.tsx"},
+    {"from": "web/src/views/chat/message-action-model.ts", "to": "web/src/views/shell/chat/message-action-model.ts"},
+    {"from": "web/src/views/chat/message-display-mode.ts", "to": "web/src/views/shell/chat/message-display-mode.ts"},
+    {"from": "web/src/views/chat/SelectionMenu.tsx", "to": "web/src/views/shell/chat/SelectionMenu.tsx"},
+    {"from": "web/src/views/chat/Picking.tsx", "to": "web/src/views/shell/chat/Picking.tsx"},
+    {"from": "web/src/views/chat/share-image.ts", "to": "web/src/views/shell/chat/share-image.ts"},
+    {"from": "web/src/views/chat/ExportDialog.tsx", "to": "web/src/views/shell/chat/ExportDialog.tsx"},
+    {"from": "web/src/views/chat/ExportImage.tsx", "to": "web/src/views/shell/chat/ExportImage.tsx"},
+    {"from": "web/src/views/chat/MessageActions.tsx", "to": "web/src/views/shell/chat/MessageActions.tsx"}
+  ],
+  "retirements": [
+    {
+      "path": "android/feature/agents/src/main/kotlin/persona/feature/agents/TodoCalendar.kt",
+      "slots": [
+        {
+          "client": "android",
+          "surface": "task-toolbar",
+          "adapter": "compose",
+          "role": "bindings",
+          "symbol": "CalendarOptionsButton"
+        }
+      ],
+      "reason": "Superseded by the tasks-kernel calendar (taskskernel/PersonalTodosCalendarSection.kt) during the #34278 /todos-to-/tasks cutover; the private CalendarOptionsButton binding belonged to the deleted legacy TodoCalendar host and has no live successor, so the whole source is retired rather than moved.",
+      "issue": "#34278"
+    },
+    {
+      "path": "android/feature/agents/src/main/kotlin/persona/feature/agents/TodosScreen.kt",
+      "slots": [
+        {
+          "client": "android",
+          "surface": "task-toolbar",
+          "adapter": "compose",
+          "role": "builders",
+          "symbol": "TodosScreen"
+        }
+      ],
+      "reason": "The legacy unreachable Agents to-do shell was retired in #34278 PR-4 after the /todos-to-/tasks cutover made the task kernel the only live route (PersonalTodosScreen / PersonalTodoDetailScreen / CoreTaskDetailScreen hosted by TasksKernelHost and TasksKernelCoreListHost). The TodosScreen builder had no successor slot: the kernel screens are already registered under their own task-toolbar entries, so this builder is removed rather than rebound.",
+      "issue": "#34278"
+    }
+  ]
+}

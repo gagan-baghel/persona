@@ -9,6 +9,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
+import { t } from "../i18n";
 import { AssistantCard, CardConversation, CardItem, LiveCard, VIEWS_FEATURE } from "./AssistantCard";
 import { applyBlock, applyView, conversationCards, getDraft, resetCards } from "../lib/assistant-views";
 import { getState } from "../lib/store";
@@ -51,7 +52,7 @@ function type(input: HTMLInputElement, value: string) {
 
 beforeEach(() => {
   resetCards("hub-a");
-  Object.assign(getState(), { features: [VIEWS_FEATURE] });
+  Object.assign(getState(), { features: [VIEWS_FEATURE], assistant: undefined });
   replies = [];
   calls = [];
   vi.stubGlobal("localStorage", { getItem: () => "t", setItem: () => {}, removeItem: () => {} });
@@ -174,6 +175,42 @@ describe("活卡片的版本", () => {
   });
 });
 
+describe("行的更多操作", () => {
+  // A live card's row may carry actions in its … menu (the progress card's record has Undo on each row, #25733): the
+  // menu's action is pressed as any of the card's, its confirm asked first, and goes to the hub with its id.
+  const card = (confirm?: string): AssistantView => ({ id: "view_progress_r1", conversation: "c1", version: 2, created_at: "", updated_at: "", view: {
+    title: "记录", fallback: "记录",
+    sections: [{ items: [{ type: "row", title: "“先这样吧”", subtitle: "不是任务",
+      actions: [{ title: "撤销", action: { id: "undo:r1", reply: "撤销「先这样吧」", ...(confirm ? { confirm } : {}) } }] }] }],
+  } as unknown as AssistantView["view"] });
+  const draw = () => act(() => root.render(<CardConversation.Provider value="c1"><LiveCard conversation="c1" id="view_progress_r1" /></CardConversation.Provider>));
+  const menuItem = (label: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((b) => b.textContent?.trim() === label);
+
+  it("sends the menu's action", async () => {
+    applyView("c1", card());
+    draw();
+    await click(host.querySelector(`button[aria-label="${t("extensions-viewbody.more_actions")}"]`) ?? undefined);
+    replies.push({ status: 200, body: { ok: true } });
+    await click(menuItem("撤销"));
+    expect(calls).toHaveLength(1);
+    expect(calls[0].path).toBe("/api/v1/assistant/conversations/c1/views/view_progress_r1/actions");
+    expect(calls[0].body).toMatchObject({ action: "undo:r1", expected_version: 2 });
+  });
+
+  it("asks first when the action has a confirm", async () => {
+    applyView("c1", card("这件任务会关掉。"));
+    draw();
+    await click(host.querySelector(`button[aria-label="${t("extensions-viewbody.more_actions")}"]`) ?? undefined);
+    await click(menuItem("撤销"));
+    expect(calls).toHaveLength(0);
+    expect(document.body.textContent).toContain("这件任务会关掉。");
+    replies.push({ status: 200, body: { ok: true } });
+    await click(button("发送"));
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).toMatchObject({ action: "undo:r1", confirmed: true });
+  });
+});
+
 describe("多页", () => {
   it("push opens a named page, back returns; nothing is sent", async () => {
     const paged = {
@@ -201,5 +238,32 @@ describe("html 卡片", () => {
     expect(host.querySelector("iframe, script, object, embed")).toBeNull();
     expect(host.innerHTML).not.toContain("persona.reply");
     expect(calls).toHaveLength(0);
+  });
+
+  it("expands a compact html card without violating React Rules of Hooks", async () => {
+    vi.stubGlobal("IntersectionObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+      takeRecords() { return []; }
+    });
+    const html = example("html");
+    Object.assign(getState(), {
+      features: [VIEWS_FEATURE, "assistant_html_bridge"],
+      assistant: { visual_answers_density: "compact" },
+    });
+    applyBlock("c1", "item-9/0");
+    inline(html);
+    await flush();
+
+    expect(host.querySelector('[data-assistant-card="compact"]')).not.toBeNull();
+    const expandBtn = button(t("ui-htmlcard.compact_expand"), host);
+    expect(expandBtn).toBeTruthy();
+
+    await click(expandBtn);
+
+    expect(host.querySelector('[data-assistant-card="compact"]')).toBeNull();
+    expect(host.querySelector('[data-assistant-card="persona-view"]')).not.toBeNull();
+    expect(button(t("ui-htmlcard.compact_collapse"), host)).toBeTruthy();
   });
 });

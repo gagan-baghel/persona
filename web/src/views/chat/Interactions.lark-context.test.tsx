@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
-vi.mock("../../lib/ops", () => ({ apiOp: vi.fn(async () => ({})) }));
+// the rest of lib/ops stays real: pages that loadPages() loads read its constants as they load
+vi.mock("../../lib/ops", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/ops")>(), apiOp: vi.fn(async () => ({})) }));
 import { InteractionCard } from "./Interactions";
 import { reset, upsertSession } from "../../lib/store";
 import { t } from "../../i18n";
@@ -51,10 +52,14 @@ describe("a Lark reply approval card", () => {
     expect(text).not.toContain("internal-client");
     expect(text).not.toContain("expectedSenderId");
     expect(text).not.toContain("clientId");
-    const show = Array.from(host.querySelectorAll("button")).find((b) => b.textContent === t("chat-interactions.show_input"));
+    const show = Array.from(host.querySelectorAll("button")).find((b) => b.textContent === t("ui-disclosure.details"));
     expect(show).toBeDefined();
     act(() => show!.click());
-    expect(host.textContent).toContain("internal-client");
-    expect(host.textContent).toContain("expectedSenderId");
+    // Details opens beside the chat (a sheet here, #24195); the raw fields are its Original, opened on request
+    const details = document.querySelector<HTMLElement>("[data-card-details]")!;
+    expect(details.textContent).not.toContain("internal-client");
+    act(() => details.querySelector<HTMLButtonElement>("[data-testid=approval-parameters-original] button")!.click());
+    expect(details.textContent).toContain("internal-client");
+    expect(details.textContent).toContain("expectedSenderId");
   });
 });

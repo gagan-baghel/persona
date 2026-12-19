@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- ToDo 一括選択アクションバー（Web TodoBulkBar / TodoBulkParts 準拠） -->
+    <string name="agents_todo_bulk_select">選択</string>
+    <string name="agents_todo_bulk_bar">選択したToDo</string>
+    <string name="agents_todo_bulk_progress">処理中 %1$d/%2$d…</string>
+    <string name="agents_todo_bulk_complete">完了にする</string>
+    <string name="agents_todo_bulk_due">期限を変更</string>
+    <string name="agents_todo_bulk_due_today">今日</string>
+    <string name="agents_todo_bulk_due_tomorrow">明日</string>
+    <string name="agents_todo_bulk_due_next_week">来週</string>
+    <string name="agents_todo_bulk_due_pick">日付を選ぶ…</string>
+    <string name="agents_todo_bulk_due_none">期限なし</string>
+    <string name="agents_todo_bulk_priority">優先度</string>
+    <string name="agents_todo_bulk_exit">キャンセル</string>
+    <string name="agents_todo_bulk_select_all">すべて選択</string>
+    <string name="agents_todo_bulk_deselect_all">選択を解除</string>
+    <string name="agents_todo_bulk_section_action">%1$s：%2$s</string>
+    <string name="agents_todo_bulk_concern">関心事は開いて報告してください</string>
+    <string name="agents_todo_bulk_action_failed">更新できませんでした：%1$s</string>
+    <plurals name="agents_todo_bulk_selected">
+        <item quantity="other">%1$d 件を選択</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_failed">
+        <item quantity="other">%1$d 件失敗</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_completed">
+        <item quantity="other">%1$d 件のToDoを完了しました</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_deleted">
+        <item quantity="other">%1$d 件のToDoを削除しました</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_due_saved">
+        <item quantity="other">%1$d 件のToDoの期限を更新しました</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_priority_saved">
+        <item quantity="other">%1$d 件のToDoの優先度を更新しました</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_delete_title">
+        <item quantity="other">%1$d 件のToDoを削除しますか？</item>
+    </plurals>
+    <plurals name="agents_todo_bulk_delete_body">
+        <item quantity="other">削除すると元に戻せません。関連付けられたエージェントには影響しません。</item>
+    </plurals>
+
+    <!-- 一括判断キュー（Web DecisionQueuePanel + モバイル集中カードフロー） -->
+    <string name="agents_decision_queue_open">%1$d件をまとめて判断</string>
+    <string name="agents_decision_queue_title">判断キュー</string>
+    <string name="agents_decision_queue_mode_focus">1件ずつ</string>
+    <string name="agents_decision_queue_mode_batch">一括</string>
+    <string name="agents_decision_queue_progress">%1$d / %2$d</string>
+    <string name="agents_decision_queue_hint">項目ごとに選択肢を選ぶか、複数にチェックしてまとめて返信できます。自動選択は行いません。</string>
+    <string name="agents_decision_queue_focus_hint">選択肢を選ぶかメモを入力して確定すると次へ進みます。自動選択は行いません。</string>
+    <string name="agents_decision_queue_select_item">「%1$s」を一括返信の対象にする</string>
+    <string name="agents_decision_queue_recommended">推奨</string>
+    <string name="agents_decision_queue_leads_to"> — %1$s</string>
+    <string name="agents_decision_queue_item_submitted">送信済み</string>
+    <string name="agents_decision_queue_item_failed">送信できませんでした</string>
+    <string name="agents_decision_queue_stale_conflict">この判断は更新されたか、すでに回答済みです</string>
+    <string name="agents_decision_queue_refresh">更新</string>
+    <string name="agents_decision_queue_irreversible">取り消し不可</string>
+    <string name="agents_decision_queue_visible_to_others">外部に公開</string>
+    <string name="agents_decision_queue_confirm_banner">取り消し不可または外部に公開される判断が %1$d 件含まれています。強調された項目を確認し、もう一度押して確定してください。</string>
+    <string name="agents_decision_queue_confirm_single">この判断は取り消し不可または外部に公開されます。内容を確認してもう一度押してください。</string>
+    <string name="agents_decision_queue_confirm_submit">%1$d 件を確定して送信</string>
+    <string name="agents_decision_queue_confirm_decide">確定して送信</string>
+    <string name="agents_decision_queue_decide_next">確定して次へ</string>
+    <string name="agents_decision_queue_decide_last">確定して完了</string>
+    <string name="agents_decision_queue_skip">スキップ</string>
+    <string name="agents_decision_queue_previous">前へ</string>
+    <string name="agents_decision_queue_next">次へ</string>
+    <string name="agents_decision_queue_note_label">返信・メモ</string>
+    <string name="agents_decision_queue_note_placeholder">選択肢の代わりに返信を入力…</string>
+    <string name="agents_decision_queue_shared_preview">共通返信を送信：%1$s</string>
+    <string name="agents_decision_queue_clear_choice">返信をクリア</string>
+    <string name="agents_decision_queue_shared_label">チェック済みの %1$d 件にまとめて返信（送信時に一括反映）</string>
+    <string name="agents_decision_queue_shared_placeholder">共通返信を入力して送信をタップ…</string>
+    <string name="agents_decision_queue_ready_count">準備完了 %1$d / %2$d 件</string>
+    <string name="agents_decision_queue_submit">%1$d 件の判断を送信</string>
+    <string name="agents_decision_queue_all_ok">%1$d 件の判断を送信しました</string>
+    <string name="agents_decision_queue_partial">%1$d 件送信 · %2$d 件失敗 — 下の項目を確認してください</string>
+    <string name="agents_decision_queue_empty_title">未処理の判断はありません</string>
+    <string name="agents_decision_queue_empty_desc">このキューに残っている判断はありません。</string>
+    <string name="agents_decision_queue_empty_done_desc">このセッションで %1$d 件の判断を送信しました。</string>
+    <string name="agents_decision_queue_done">完了</string>
+    <string name="agents_decision_queue_close">閉じる</string>
+    <string name="agents_decision_queue_open_todo">「%1$s」を開く</string>
+    <string name="agents_decision_queue_open_link">リンクを開く</string>
+    <string name="agents_decision_queue_cause_shared_blocker">共通ブロッカー</string>
+    <string name="agents_decision_queue_cause_same_pr">同じ PR</string>
+    <string name="agents_decision_queue_group_other">その他の判断</string>
+    <string name="agents_decision_queue_select_group">「%1$s」の判断をすべて選択</string>
+    <string name="agents_decision_queue_clear_selection">選択を解除</string>
+</resources>

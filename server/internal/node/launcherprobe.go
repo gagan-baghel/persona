@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os/exec"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,10 +30,8 @@ const probeMarker = "__PERSONA_LAUNCHER_PROBE__"
 const probeEnv = `__jp_env() { /usr/bin/env | while IFS= read -r __jp_line; do printf '%s\0' "$__jp_line"; done; }`
 const probeShellEnv = `printf '\n%s' '` + probeMarker + ` base '; __jp_env; printf '\n'`
 
-// errProbeUnseen is a launcher the stubs never saw start an agent: it reaches claude some way they cannot stand in for
-// (a function that runs a script of its own, which execs claude by its absolute path). Nothing is known about what it
-// sets, which is not the same as being broken: a send through it goes ahead as it did before the probe, the model
-// passed as --model (launcherModelCheck), and its page says what cannot be seen.
+// errProbeUnseen means a completed probe saw no agent: the launcher is undefined or never reached a stub.
+// It provides no evidence of the launcher's agent or profile; starts must not infer either from its name.
 var errProbeUnseen = errors.New("看不出这个启动器的网关和模型：它没有直接调用 claude / codex（比如经过别的脚本、按绝对路径启动），试运行时截不到；照常能用")
 
 // probeScript runs launcher `name` with the agents stubbed, unless the shell finds a file for it (PATH): a script runs
@@ -48,6 +47,9 @@ var errProbeUnseen = errors.New("看不出这个启动器的网关和模型：�
 // Windows, so it is written for both: printf rather than zsh's print, the environment read line by line rather than
 // with ${(f)…}, and a `;` before the `}` of every one-line function, which bash requires (#1386).
 func probeScript(name string, args ...string) string {
+	if runtime.GOOS == "windows" {
+		return powerShellProbeScript(name, args)
+	}
 	command := name
 	for _, arg := range args {
 		command += " " + shellQuote(arg)
@@ -85,6 +87,8 @@ elif [ "$(type -t %[3]s 2>/dev/null)" = file ]; then
   __jp_file=$(type -P %[3]s 2>/dev/null)
 fi
 if [ -n "$__jp_file" ]; then printf '%%s\n' "%[1]s file $__jp_file"; exit 0; fi
+# Only a completed lookup can answer unseen; startup and launcher failures must keep their exit status.
+if ! builtin command -v %[3]s >/dev/null 2>&1; then exit 0; fi
 ( %[2]s ) </dev/null
 `, probeMarker, command, name, probeShellEnv)
 }
@@ -101,6 +105,11 @@ type Probe struct {
 	Shell map[string]string
 	// Unset are the variables of Shell the agent did not get (`env -u NAME`, `unset NAME` in the launcher), sorted.
 	Unset []string
+	// envUnknown is set by the static wrapper probe when it cannot reconstruct the effective environment.
+	envUnknown bool
+	// keyHelper is the apiKeyHelper of the --settings a claude launcher passes (a command that prints the key, which
+	// Claude Code runs itself, #29714): what a quota read runs when the environment has no key. Never shown.
+	keyHelper string
 }
 
 func parseProbe(out string) (Probe, bool) {
@@ -156,13 +165,17 @@ func parseProbe(out string) (Probe, bool) {
 
 // shellEnvProbe reads what a managed launcher inherits before personad launch applies its own settings.
 func shellEnvProbe(ctx context.Context) (Probe, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, launcherProbeTimeout)
 	defer cancel()
-	cmd := loginShell(ctx, probeEnv+"\n"+probeShellEnv)
+	script := probeEnv + "\n" + probeShellEnv
+	if runtime.GOOS == "windows" {
+		script = powerShellProbeEnvironment
+	}
+	cmd := loginShell(ctx, script)
 	killGroupOnCancel(cmd)
 	out, err := cmd.Output()
 	if err != nil {
-		return Probe{}, err
+		return Probe{}, errors.Join(ctx.Err(), err)
 	}
 	p, _ := parseProbe(string(out))
 	if p.Shell == nil {
@@ -171,41 +184,44 @@ func shellEnvProbe(ctx context.Context) (Probe, error) {
 	return p, nil
 }
 
+var launcherProbeTimeout = 15 * time.Second
+
 var probeCache = struct {
 	sync.Mutex
 	at  map[string]time.Time
 	got map[string]proto.LauncherDetail
 }{at: map[string]time.Time{}, got: map[string]proto.LauncherDetail{}}
 
-// launcherProbeCached probes at most every 10 minutes per launcher: running one may run what it runs first (a script
-// that fetches a token), so opening its page again should not repeat that. Past that it reads the kept probe
-// (keptProbe), which a message or a start has usually taken already.
-func (n *Node) launcherProbeCached(ctx context.Context, name string) proto.LauncherDetail {
+// launcherProbeCached probes at most every 10 minutes per launcher: running one may run what it runs first (a script that
+// fetches a token), so opening its page again should not repeat that. Past that it reads the kept probe (keptProbe). The
+// error is the caller's or the probe's failure as it came (Error words it), so a start can tell one that ran out of time.
+func (n *Node) launcherProbeCached(ctx context.Context, name string) (proto.LauncherDetail, error) {
+	if err := ctx.Err(); err != nil {
+		return proto.LauncherDetail{Error: err.Error()}, err
+	}
 	if proto.IsExternalLauncher(name) {
-		return proto.LauncherDetail{Agent: "claude", Error: externalRefusal(ctx, "adapter_probe_unsupported").Error()}
+		return proto.LauncherDetail{Agent: "claude", Error: externalRefusal(ctx, "adapter_probe_unsupported").Error()}, nil
 	}
 	probeCache.Lock()
 	if at, ok := probeCache.at[name]; ok && time.Since(at) < 10*time.Minute {
 		d := probeCache.got[name]
 		probeCache.Unlock()
-		return d
+		return d, nil
 	}
 	probeCache.Unlock()
-	var d proto.LauncherDetail
-	if p, err := n.keptProbe(ctx, name); err == nil {
-		d = LauncherDetail(p)
-	} else if errors.Is(err, errProbeUnseen) {
-		d = proto.LauncherDetail{Agent: launcherAgentType(name), Error: err.Error()}
-	} else {
-		d = proto.LauncherDetail{Error: err.Error()}
-		if ctx.Err() != nil && err == ctx.Err() {
-			return d // the caller gave up; the probe goes on and is kept for the next one
+	p, err := n.keptProbe(ctx, name)
+	if err != nil {
+		d := proto.LauncherDetail{Error: err.Error()}
+		if errors.Is(err, errProbeUnseen) {
+			d.Agent = launcherAgentType(name) // discovery only; starts must check Error
 		}
+		return d, err
 	}
+	d := LauncherDetail(p)
 	probeCache.Lock()
 	probeCache.at[name], probeCache.got[name] = time.Now(), d
 	probeCache.Unlock()
-	return d
+	return d, nil
 }
 
 // launcherProbe runs the probe on this machine (a login shell, so ~/.zshrc defines the launcher).
@@ -216,6 +232,9 @@ func (n *Node) launcherProbe(ctx context.Context, name string, args ...string) (
 	if !shellcmd.NameRe.MatchString(name) {
 		return Probe{}, fmt.Errorf("invalid launcher %q", name)
 	}
+	if n.isAgyRemoteCLI(name, true) { // reads the list first on a cold node: a probe's answer is kept for minutes
+		name = agyAgent // the built-in remote row is agy itself, no command a probe could find (agyPaneLauncherQ)
+	}
 	if path := n.scriptLauncher(ctx, name); path != "" {
 		// A wrapper script on PATH is read, not run: the stubs below would not reach into it (pathlaunchers.go).
 		p, err := scriptProbe(path, args)
@@ -224,11 +243,14 @@ func (n *Node) launcherProbe(ctx context.Context, name string, args ...string) (
 		}
 		return withSettingsEnv(p, n.home), nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, launcherProbeTimeout)
 	defer cancel()
 	cmd := loginShell(ctx, probeScript(name, args...))
 	killGroupOnCancel(cmd)
-	out, _ := cmd.Output()
+	out, err := cmd.Output()
+	if err != nil {
+		return Probe{}, errors.Join(ctx.Err(), err)
+	}
 	p, ok := parseProbe(string(out))
 	if p.File != "" { // a file on PATH the list does not have as a wrapper script (yet): read, never run
 		sp, err := scriptProbe(p.File, args)
@@ -246,8 +268,9 @@ func (n *Node) launcherProbe(ctx context.Context, name string, args ...string) (
 // withSettingsEnv puts the env of the --settings a claude launcher passes on top of what the probe saw. Claude Code
 // reads that file itself once it runs, so a gateway and key set there (`alias work="claude --settings
 // ~/.claude/settings.work.json"`) are not in the environment the stub printed, and the launcher looked like one with
-// no gateway: no quota, no gateway on its page. Settings env wins over the process env, as in Claude Code. A file
-// that cannot be read leaves the probe as it was. home: where ~ and a relative path are from.
+// no gateway: no quota, no gateway on its page. Settings env wins over the process env, as in Claude Code. It also
+// notes the file's apiKeyHelper (keyHelper), the key's source when the environment has none. A file that cannot be
+// read leaves the probe as it was. home: where ~ and a relative path are from.
 func withSettingsEnv(p Probe, home string) Probe {
 	if p.Agent != "claude" {
 		return p
@@ -259,6 +282,9 @@ func withSettingsEnv(p Probe, home string) Probe {
 	s, err := readLauncherSettings(arg, home, home)
 	if err != nil {
 		return p
+	}
+	if helper, _ := s["apiKeyHelper"].(string); strings.TrimSpace(helper) != "" {
+		p.keyHelper = strings.TrimSpace(helper)
 	}
 	env, _ := s["env"].(map[string]any)
 	if len(env) == 0 {
@@ -345,6 +371,8 @@ func LauncherDetail(p Probe) proto.LauncherDetail {
 		d.Auth = "OPENAI_API_KEY"
 	case get("CLAUDE_CODE_OAUTH_TOKEN") != "":
 		d.Auth = "CLAUDE_CODE_OAUTH_TOKEN"
+	case p.keyHelper != "":
+		d.Auth = "apiKeyHelper"
 	}
 	for _, m := range []struct{ label, key string }{
 		{"主模型", "ANTHROPIC_MODEL"}, {"Fable", "ANTHROPIC_DEFAULT_FABLE_MODEL"}, {"Opus", "ANTHROPIC_DEFAULT_OPUS_MODEL"},
@@ -443,4 +471,7 @@ func killGroupOnCancel(cmd *exec.Cmd) {
 		return osproc.StopGroup(cmd.Process.Pid, true)
 	}
 	cmd.WaitDelay = 2 * time.Second
+	if runtime.GOOS == "windows" {
+		prepareDesktopChild(cmd)
+	}
 }

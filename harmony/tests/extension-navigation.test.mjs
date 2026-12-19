@@ -7,7 +7,7 @@ import { testFixture } from './support/test-resources.mjs';
 registerHooks({
   resolve(specifier, context, next) {
     if (context.parentURL?.endsWith('/ExtensionNavigation.ets') && specifier === './ClientModel') return {url:'mock:client',shortCircuit:true};
-    if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
+    if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.') && !specifier.endsWith('.ts')) {
       const base = new URL(specifier, context.parentURL);
       return {url:base.href+(existsSync(new URL(base.href+'.ts'))?'.ts':'.ets'),shortCircuit:true};
     }
@@ -19,9 +19,9 @@ registerHooks({
     return next(url,context);
   }
 });
-const { ExtensionNavigation } = await import('../entry/src/main/ets/models/ExtensionNavigation.ets');
+const { ExtensionNavigation, boundConversationRow } = await import('../entry/src/main/ets/models/ExtensionNavigation.ets');
 const createNavigation = testFixture(ExtensionNavigation, navigation => navigation.dispose());
-const { Wire } = await import('../entry/src/main/ets/models/Wire.ets');
+const { ResourceRow, Wire } = await import('../entry/src/main/ets/models/Wire.ets');
 const entry = (id='page') => ({extension:'example',id,title:id,placement:'nav_page',icon:'chart'});
 function fixture() {
   let generation=1, manager='assistant'; const handlers=new Set(), calls=[];
@@ -42,6 +42,50 @@ test('main navigation lists every valid contribution without a small page cap',a
   assert.equal(f.model.entries.length,24);assert.equal(f.model.visible,true);assert.equal(f.model.ready,true);
   assert.ok(f.model.accepts(f.model.entries[23]));assert.ok(f.calls.every(path=>path==='/api/v1/extensions/-/ui?placement=nav_page'));
   f.model.dispose();
+});
+
+test('full-page handoff resolves only the exact Assistant row under the original profile and manager', async () => {
+  const owner = fixture();
+  owner.model.bind(owner.client);
+  await owner.model.refresh();
+  const origin = { profileId: 'hub', managerId: 'assistant', extensionId: 'example', uiId: 'page' };
+  const visit = { origin, isCurrent: () => owner.model.allows('hub', 'assistant', 'example', 'page') };
+  const bound = { kind: 'conversation', group: 'hub', manager: 'assistant', machine: 'computer', session: 'logical' };
+  const lookup = () => boundConversationRow(owner.client, visit, 'computer', 'logical');
+  let row = bound;
+  owner.client.resolveSessionByIds = async (...args) => {
+    assert.deepEqual(args, ['computer', 'logical', false]);
+    return row;
+  };
+  assert.equal(await lookup(), bound);
+  row = ResourceRow.from({ id: 'logical', machine_id: 'computer', manager: 'assistant' }, 'conversation');
+  assert.equal((await lookup()).group, 'hub');
+  assert.equal(row.group, '');
+  for (const change of [{ group: 'other' }, { manager: 'other' }, { machine: 'other' },
+    { session: 'logical-prefix-match' }, { kind: 'session' }]) {
+    row = { ...bound, ...change };
+    assert.equal(await lookup(), undefined);
+  }
+  const deferred = Promise.withResolvers();
+  owner.client.resolveSessionByIds = () => deferred.promise;
+  const pending = lookup();
+  owner.event({ type: 'extension_operation', operation: { state: 'done' } });
+  deferred.resolve(bound);
+  assert.equal(await pending, undefined);
+  owner.client.resolveSessionByIds = () => assert.fail('revoked entries cannot start a lookup');
+  assert.equal(await lookup(), undefined);
+});
+
+test('a new manager or connection cannot complete an earlier full-page handoff', async () => {
+  for (const change of ['switch', 'reconnect']) {
+    const owner = fixture(), deferred = Promise.withResolvers();
+    const visit = { origin: { profileId: 'hub', managerId: 'assistant' }, isCurrent: () => true };
+    owner.client.resolveSessionByIds = () => deferred.promise;
+    const pending = boundConversationRow(owner.client, visit, 'computer', 'logical');
+    owner[change]();
+    deferred.resolve({ kind: 'conversation', group: 'hub', manager: 'assistant', machine: 'computer', session: 'logical' });
+    assert.equal(await pending, undefined);
+  }
 });
 test('an old Hub is not queried and legacy slot support uses its compatible path',async()=>{
   const f=fixture();f.client.features=[];f.model.bind(f.client);await f.model.refresh();assert.equal(f.calls.length,0);assert.equal(f.model.visible,false);

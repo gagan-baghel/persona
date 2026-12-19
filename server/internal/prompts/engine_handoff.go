@@ -92,9 +92,11 @@ func RenderEngineHandoff(h EngineHandoff) string { return render("agents/engine_
 // not known) and whether the conversation's earlier session of To was resumed. The apps draw the switch divider from
 // the block and show its text behind "View handoff context"; the model reads the text.
 type EngineHandoffMessage struct {
-	From, To, Model string
-	Resumed         bool
-	Text, Message   string
+	From, To, Model   string
+	FromTier, ToTier  string
+	HandoffID, TodoID string
+	Resumed           bool
+	Text, Message     string
 }
 
 // RenderEngineHandoffMessage is agents/engine_handoff_message.

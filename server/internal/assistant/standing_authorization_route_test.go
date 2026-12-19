@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -12,11 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func routeStandingGrant() StandingAuthorization {
-	return StandingAuthorization{ID: "sa_route", MachineID: "mac", Directory: "/code/app", Actions: []string{"merge"},
-		Conditions: []string{}, Quote: "Merge changes in this repository without asking again.", Source: "Main conversation", GrantedAt: time.Now().UTC(), Reversible: true}
-}
 
 func TestStandingCardPathsPunctuation(t *testing.T) {
 	for _, test := range []struct {
@@ -154,7 +151,7 @@ func TestStandingAuthorizationCards(t *testing.T) {
 	}
 }
 
-type failingStandingStore struct{ *db.DB }
+type failingStandingStore struct{}
 
 func (f failingStandingStore) FinishStandingInteraction(context.Context, string, string, proto.Interaction, proto.Resolution, db.TodoDecisionRow, time.Time) error {
 	return errors.New("audit unavailable")
@@ -179,7 +176,7 @@ func TestStandingAuthorizationFailureAndRevocation(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "audit_failure":
-				e.s.setStore(func() Store { return failingStandingStore{database} })
+				e.s.setStore(func() Store { return overrideDB(database, failingStandingStore{}) })
 			case "revoked":
 				saveDispatchAuthorizations(t, database)
 			case "explicit_task_limit":

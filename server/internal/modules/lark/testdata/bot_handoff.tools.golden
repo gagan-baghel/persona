@@ -1,7 +1,7 @@
 [
   {
     "name": "bot_group_reply",
-    "description": "Post the one reply to a teammate's question in a Lark group, on behalf of the owner's bot. Call it at most once in a turn.",
+    "description": "Post the one reply to a teammate's question in a Lark group, on behalf of the owner's bot. Call it at most once in a turn. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. In cold-start chat (outside an active thread), anchor the topic and name/link remaining items instead of bare ratios; favor one-glance clarity over telegram brevity. In everyday chat, unpack doc/KB/PRD noun compounds into spoken verb phrases and reuse recent chat wording over KB jargon.",
     "input_schema": {
       "type": "object",
       "required": [

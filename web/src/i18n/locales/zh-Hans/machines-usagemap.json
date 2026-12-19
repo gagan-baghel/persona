@@ -172,7 +172,7 @@
   "reclaim_open": "查看空间占用",
   "reclaim_open_tile": "查看 {machine} 的空间占用",
   "err_node_outdated": "请先更新这台电脑上的 Persona，再查看其磁盘地图。",
-  "err_hub_outdated": "请先更新 hub，再查看磁盘地图。",
+  "err_hub_outdated": "请先更新 Persona 服务器，再查看磁盘地图。",
   "err_offline": "这台电脑当前离线，请待连接后重试。",
   "err_forbidden": "当前设备仅支持查看。请在完全信任的设备上打开磁盘地图。",
   "err_deadline": "电脑响应超时，请重试。",

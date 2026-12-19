@@ -1,3 +1,5 @@
+import PersonaModuleAPI
+import PersonaWire
 import PhotosUI
 import SwiftUI
 
@@ -121,10 +123,19 @@ final class NewAgentAttachments {
 struct NewAgentAttachmentRows: View {
     @Bindable var attachments: NewAgentAttachments
     var adds: Bool
+    var placement: UIPlacementProjection?
     var photos: () -> Void
     /// Take Photo; nil where there is no camera.
     var camera: (() -> Void)?
     var files: () -> Void
+
+    var cameraAction: (() -> Void)? {
+        ComposerActionPlacement.camera.shows(in: placement) ? camera : nil
+    }
+
+    var filesAction: (() -> Void)? {
+        ComposerActionPlacement.attachLocal.shows(in: placement) ? files : nil
+    }
 
     var body: some View {
         if !attachments.images.isEmpty {
@@ -140,10 +151,12 @@ struct NewAgentAttachmentRows: View {
         if adds {
             Menu {
                 Button(action: photos) { Label("Photos", systemImage: Theme.Icon.photos) }
-                if let camera {
+                if let camera = cameraAction {
                     Button(action: camera) { Label("Take Photo [Chat View 6e3a10]", systemImage: Theme.Icon.camera) }
                 }
-                Button(action: files) { Label("Files", systemImage: Theme.Icon.file) }
+                if let files = filesAction {
+                    Button(action: files) { Label("Files", systemImage: Theme.Icon.file) }
+                }
             } label: {
                 // The whole row opens it, as a form's button row does.
                 Label("Add Images or Files", systemImage: Theme.Icon.add).lineLimit(1)

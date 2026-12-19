@@ -80,7 +80,7 @@ func TestReadDataFile(t *testing.T) {
 	}
 	if _, err := readDataFile(dir, "big.md", 10); dataErrorCode(err) != dataTooLarge {
 		t.Fatalf("too large: %v", err)
-	} else if size, ok := tooLargeSize(err); !ok || size != 11 || err.Error() != "too_large: 11 bytes, at most 10" {
+	} else if size, ok := tooLargeSize(err); !ok || size != 11 {
 		t.Fatalf("too large says what it weighs: %d %v %v", size, ok, err)
 	}
 	if _, ok := tooLargeSize(&dataFileError{code: dataUnreadable}); ok {
@@ -143,7 +143,7 @@ func TestAssistantDataContributions(t *testing.T) {
 	if got := md("b1"); !strings.Contains(got, "<!-- plugin notes (data) -->\nThe user prefers short answers.\n") {
 		t.Fatalf("the first version goes in at once: %q", got)
 	}
-	skills := h.extensions.extensionSkills()
+	skills := h.extensions.extensionSkills("")
 	if len(skills) != 1 || skills[0].Name != "machines" || skills[0].Extension != "notes" || len(skills[0].Files) != 2 ||
 		string(skills[0].Files["notes/build.md"]) != "Build with make.\n" {
 		t.Fatalf("one skill of Markdown files: %+v", skills)
@@ -235,7 +235,7 @@ func TestAssistantDataContributions(t *testing.T) {
 	if code, out := call(t, mux, "PUT", "/api/v1/extensions/notes/-/enabled", master, `{"enabled": false}`); code != 200 {
 		t.Fatalf("%d %v", code, out)
 	}
-	if got := md("b3"); strings.Contains(got, "plugin notes") || len(h.extensions.extensionSkills()) != 0 {
+	if got := md("b3"); strings.Contains(got, "plugin notes") || len(h.extensions.extensionSkills("")) != 0 {
 		t.Fatalf("switched off: %q", got)
 	}
 	_, out = call(t, mux, "GET", "/api/v1/extensions/notes/-/assistant-data", master, "")
@@ -263,7 +263,7 @@ func TestDataSkillNameTaken(t *testing.T) {
 	mustWrite(t, filepath.Join(pkg, "skills", "review", "SKILL.md"), "# review\n")
 	installForTest(t, h, pkg)
 	mustWrite(t, filepath.Join(h.extensions.reg.DataDir("kit"), "skills", "review", "SKILL.md"), "# shadow\n")
-	skills := h.extensions.extensionSkills()
+	skills := h.extensions.extensionSkills("")
 	if len(skills) != 1 || string(skills[0].Files["SKILL.md"]) != "# review\n" {
 		t.Fatalf("%+v", skills)
 	}

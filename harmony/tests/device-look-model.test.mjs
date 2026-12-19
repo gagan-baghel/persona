@@ -34,6 +34,7 @@ globalThis.deviceLookBoundary = {
   putGate: undefined,
   getGate: undefined,
   decodeCalls: 0,
+  hapticsEnabled: true,
   io: {
     OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 },
     statSync(path) {
@@ -78,7 +79,7 @@ registerHooks({
     const parentURL = context.parentURL || '';
     if (parentURL.endsWith('/DeviceLook.ets')) {
       if (specifier === '@kit.ImageKit' || specifier === '@kit.AbilityKit' || specifier === '@kit.BasicServicesKit' || specifier === '@kit.CoreFileKit' ||
-        specifier === '../platform/HubTransport' || specifier === '../platform/LocalStore')
+        specifier === '../platform/HubTransport' || specifier === '../platform/LocalStore' || specifier === '../platform/Haptics')
         return { url: 'device-look-boundary:' + specifier, shortCircuit: true };
       if (specifier === './Wire') return { url: new URL('./Wire.ets', parentURL).href, shortCircuit: true };
       if (specifier === '../core/DeviceLook') return { url: new URL('../core/DeviceLook.ts', parentURL).href, shortCircuit: true };
@@ -94,7 +95,8 @@ registerHooks({
         '@kit.BasicServicesKit': 'export class BusinessError extends Error {}',
         '@kit.CoreFileKit': 'export const fileIo = globalThis.deviceLookBoundary.io;export const fileUri={getUriFromPath:path=>"file://app"+path};',
         '../platform/HubTransport': 'export class HttpFailure extends Error { constructor(status, code = "") { super(code); this.status = status; this.code = code; } }; globalThis.deviceLookBoundary.HttpFailure = HttpFailure;',
-        '../platform/LocalStore': 'export class LocalStore { async open(_context) {} async get(key) { const b=globalThis.deviceLookBoundary;if(b.getGate)await b.getGate();return b.saved.get(key) || ""; } async close() {} async put(key, value) { const b=globalThis.deviceLookBoundary; if(b.putError)throw Error("disk unavailable"); if(b.putGate)await b.putGate(key,value); b.saved.set(key,value); } }'
+        '../platform/LocalStore': 'export class LocalStore { async open(_context) {} async get(key) { const b=globalThis.deviceLookBoundary;if(b.getGate)await b.getGate();return b.saved.get(key) || ""; } async close() {} async put(key, value) { const b=globalThis.deviceLookBoundary; if(b.putError)throw Error("disk unavailable"); if(b.putGate)await b.putGate(key,value); b.saved.set(key,value); } }',
+        '../platform/Haptics': 'export class Haptics { static setEnabled(on) { globalThis.deviceLookBoundary.hapticsEnabled = on; } }'
       }[specifier];
       return { format: 'module', shortCircuit: true, source };
     }
@@ -366,17 +368,103 @@ test('chat appearance options default off, persist apart from the Hub, and resto
   const first = await openModel();
   assert.equal(first.composerGlow, false);
   assert.equal(first.returnSends, false);
-  const writes = await Promise.all([first.setChatInteraction('ui.composerGlow', true), first.setChatInteraction('ui.returnSends', true)]);
-  assert.deepEqual(writes, [true, true]);
+  assert.equal(first.hapticsEnabled, true);
+  assert.equal(deviceLookBoundary.hapticsEnabled, true);
+  const writes = await Promise.all([
+    first.setChatInteraction('ui.composerGlow', true),
+    first.setChatInteraction('ui.returnSends', true),
+    first.setHapticsEnabled(false)
+  ]);
+  assert.deepEqual(writes, [true, true, true]);
+  assert.equal(deviceLookBoundary.hapticsEnabled, false);
   const next = await openModel();
   assert.equal(next.composerGlow, true);
   assert.equal(next.returnSends, true);
+  assert.equal(next.hapticsEnabled, false);
+  assert.equal(deviceLookBoundary.hapticsEnabled, false);
   deviceLookBoundary.putError = true;
   assert.equal(await next.setChatInteraction('ui.composerGlow', false), false);
   assert.equal(next.composerGlow, true);
+  assert.equal(await next.setHapticsEnabled(true), false);
+  assert.equal(next.hapticsEnabled, false);
+  assert.equal(deviceLookBoundary.hapticsEnabled, false);
   assert.equal(await next.setChatInteraction('unsupported', false), false);
   deviceLookBoundary.putError = false;
   assert.equal(await next.setChatInteraction('ui.returnSends', false), true);
+  assert.equal(await next.setHapticsEnabled(true), true);
   assert.equal((await openModel()).returnSends, false);
+  assert.equal((await openModel()).hapticsEnabled, true);
+  assert.equal(deviceLookBoundary.hapticsEnabled, true);
   assert.deepEqual(deviceLookBoundary.calls, []);
+});
+
+test('sidebar conversation trees default off and are restored from the device across Hub changes', async () => {
+  deviceLookBoundary.reset();
+  const look = await openModel();
+  assert.equal(look.sidebarConversationTreeEnabled, false);
+  assert.equal(await look.setSidebarConversationTreeEnabled(true), true);
+  assert.deepEqual(deviceLookBoundary.calls, []);
+
+  const restored = new DeviceLook();
+  const changes = [];
+  const unsubscribe = restored.subscribeSidebarConversationTree(value => changes.push(value));
+  await restored.initialize({ filesDir: '/private/app' });
+  assert.equal(restored.sidebarConversationTreeEnabled, true);
+  assert.deepEqual(changes, [true]);
+  await restored.bind(makeClient({ profileId: 'profile-2', hubId: 'hub-2' }));
+  await restored.forgetHub('profile-2', 'hub-2');
+  assert.equal(restored.sidebarConversationTreeEnabled, true);
+  assert.deepEqual(changes, [true]);
+
+  unsubscribe();
+  assert.equal(await restored.setSidebarConversationTreeEnabled(false), true);
+  assert.equal((await openModel()).sidebarConversationTreeEnabled, false);
+  assert.deepEqual(changes, [true]);
+});
+
+test('sidebar conversation trees switch immediately during saves and restore the last saved choice on failure', async () => {
+  deviceLookBoundary.reset();
+  const look = await openModel();
+  const changes = [];
+  look.subscribeSidebarConversationTree(value => changes.push(value));
+  const firstSave = Promise.withResolvers();
+  const firstStarted = Promise.withResolvers();
+  deviceLookBoundary.putGate = async (_key, value) => {
+    if (value === 'false') throw new Error('disk unavailable');
+    firstStarted.resolve();
+    await firstSave.promise;
+  };
+
+  const enabling = look.setSidebarConversationTreeEnabled(true);
+  assert.equal(look.sidebarConversationTreeEnabled, true);
+  await firstStarted.promise;
+  const disabling = look.setSidebarConversationTreeEnabled(false);
+  assert.equal(look.sidebarConversationTreeEnabled, false);
+  assert.deepEqual(changes, [true, false]);
+  firstSave.resolve();
+
+  assert.deepEqual(await Promise.all([enabling, disabling]), [true, false]);
+  assert.equal(look.sidebarConversationTreeEnabled, true);
+  assert.equal(look.error, 'device_look_storage_failed');
+  assert.deepEqual(changes, [true, false, true]);
+  deviceLookBoundary.putGate = undefined;
+  assert.equal(await look.setSidebarConversationTreeEnabled(false), true);
+  assert.equal((await openModel()).sidebarConversationTreeEnabled, false);
+});
+
+test('device-only menu choices persist together, survive invalid storage, and keep the last saved value on write failure', async () => {
+  deviceLookBoundary.reset();
+  deviceLookBoundary.saved.set('ui.hiddenChatTools', 'invalid');
+  const look = await openModel();
+  assert.deepEqual(look.hiddenChatTools, []);
+  await Promise.all(['ocr', 'doc_scan', 'read-aloud'].map(key => look.setChatToolVisible(key, false)));
+  const next = await openModel();
+  assert.deepEqual(next.hiddenChatTools, ['ocr', 'doc_scan', 'read-aloud']);
+  deviceLookBoundary.putError = true;
+  assert.equal(await next.setChatToolVisible('ocr', true), false);
+  assert.equal(next.error, 'device_look_storage_failed');
+  assert.ok(next.hiddenChatTools.includes('ocr'));
+  deviceLookBoundary.putError = false;
+  assert.equal(await next.setChatToolVisible('ocr', true), true);
+  assert.deepEqual((await openModel()).hiddenChatTools, ['doc_scan', 'read-aloud']);
 });

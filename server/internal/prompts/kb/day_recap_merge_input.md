@@ -8,7 +8,7 @@
 ## {{.From}}–{{.To}}{{with .Summary}}
 概况：{{.}}{{end}}{{range .Entries}}
 - [{{.FromLine}}–{{.ToLine}}] {{if eq .Kind "meeting"}}（像在开会）{{end}}{{.Title}}{{range .Points}}
-  - [{{.Line}}] {{.Text}}{{with .Who}}（{{.}}）{{end}}{{end}}{{end}}{{with .Actions}}
+  - [{{.Line}}]{{with .Speaker}} 〔{{.}}〕{{end}} {{.Text}}{{with .Who}}（{{.}}）{{end}}{{end}}{{end}}{{with .Actions}}
 待办：{{range .}}
-- [{{.Line}}] {{with .Who}}{{.}}：{{end}}{{.Text}}{{with .By}}（期限：{{.}}）{{end}}{{with .DueDate}}（{{.}}）{{end}}{{end}}{{end}}
+- [{{.Line}}]{{with .Speaker}} 〔{{.}}〕{{end}} {{with .Who}}{{.}}：{{end}}{{.Text}}{{with .By}}（期限：{{.}}）{{end}}{{with .DueDate}}（{{.}}）{{end}}{{end}}{{end}}
 {{end}}

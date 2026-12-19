@@ -1,11 +1,13 @@
 package persona.core.domain.rewind
 
-import persona.core.contracts.AgentState
 import persona.core.contracts.Item
 import persona.core.contracts.Session
 import persona.core.contracts.api.DeliveryState
 import persona.core.contracts.api.RewindReason
 import persona.core.contracts.api.RewindTarget
+import persona.core.domain.WithdrawnMessages
+import persona.core.domain.injectedOf
+import persona.core.domain.sourceOf
 
 /**
  * "Rewind to here" (#2436) and in-place bubble editing (#18238): go back to before one of your messages.
@@ -22,18 +24,23 @@ object Rewind {
 
     private fun isUserAuthored(item: Item): Boolean =
         item.role == "user" &&
+            !item.withdrawn &&
             item.queued != true &&
             item.wake != true &&
             item.from.isNullOrEmpty() &&
             item.injected == null &&
             item.source?.kind.isNullOrEmpty()
 
-    /** Your messages in order. Photos alone are a message too (Claude lists them), with no text; queued or system-injected rows are not. */
+    /**
+     * Your messages in order. Photos alone are a message too (Claude lists them), with no text; queued, withdrawn,
+     * or system-injected rows are not.
+     */
     fun prompts(items: List<Item>): List<Prompt> {
+        val hidden = WithdrawnMessages.hiddenItemIds(items)
         val out = ArrayList<Prompt>()
         var entry = ""
         for (item in items) {
-            if (!isUserAuthored(item)) continue
+            if (item.id in hidden || !isUserAuthored(item)) continue
             if (!(item.kind == "text" || (item.kind == "image" && item.toolUseId == null))) continue
             if (out.isNotEmpty() && entryOf(item) == entry) {
                 if (item.kind == "text" && !item.text.isNullOrEmpty()) {
@@ -52,6 +59,30 @@ object Rewind {
             )
         }
         return out
+    }
+
+    /**
+     * Returns the newest editable user prompt for edit-last-message, skipping withdrawn prompts (#24370) so a
+     * withdrawn prompt is never recalled. Non-withdrawn image-only, truncated, injected, or cross-session tail prompts
+     * still return `null` rather than silently rewinding an earlier turn.
+     */
+    fun lastEditablePrompt(items: List<Item>): Prompt? {
+        val hidden = WithdrawnMessages.hiddenItemIds(items)
+        val last = prompts(items).lastOrNull() ?: return null
+        if (last.raw.isBlank() || last.imageOnly) return null
+        val entry = last.id.substringBefore('#')
+        val blocks = items.filter { it.id == last.id || ('#' in it.id && entryOf(it) == entry) }
+        if (blocks.any {
+                it.id in hidden ||
+                    it.withdrawn ||
+                    it.kind == "image" ||
+                    it.fullSize != null ||
+                    !it.from.isNullOrBlank() ||
+                    injectedOf(it) != null ||
+                    sourceOf(it) != null
+            }
+        ) return null
+        return last
     }
 
     private fun squash(s: String) = s.replace(Regex("\\s+"), "")
@@ -106,23 +137,37 @@ object Rewind {
      * Why "Rewind to here" is off for a session right now: [ClaudeOnly] where the node says nothing and it is no Claude in a
      * terminal, [Unsupported] where the node says it can't (capabilities.rewind false or Assistant without rewind=true).
      */
-    enum class Block { ClaudeOnly, Unsupported, Offline, NeedsYou, Working }
+    enum class Block(internal val editReason: EditBlockReason) {
+        ClaudeOnly(EditBlockReason.Unsupported),
+        Unsupported(EditBlockReason.Unsupported),
+        Offline(EditBlockReason.Offline),
+        Switching(EditBlockReason.Switching),
+        NeedsYou(EditBlockReason.NeedsYou),
+        Working(EditBlockReason.Working),
+        Queued(EditBlockReason.Queued),
+    }
 
     /** Whether any of these outbox messages is still on its way: a failed one (refused, rejected) waits for you, not the session (web `outgoing`). */
     fun outgoing(states: List<DeliveryState>): Boolean = states.any { it != DeliveryState.Rejected && it != DeliveryState.Refused }
 
     /**
-     * Why the session cannot rewind now, null when it can ([busy]: something of yours is on its way).
+     * Why the session cannot rewind now, null when it can ([busy]: a local send or rewind is in progress).
      * Assistant conversations are allowed only when `capabilities.rewind == true` (#18238).
      */
-    fun block(session: Session?, busy: Boolean): Block? {
+    fun block(
+        session: Session?,
+        busy: Boolean,
+        assistant: Boolean = session?.assistant == true,
+        localQueued: Boolean = false,
+    ): Block? {
         if (session == null) return Block.ClaudeOnly
-        if (session.archived || session.guest || session.origin == "guest" || session.space == "guest" ||
+        if (session.archived || session.readOnlyReason != null || session.capabilities?.send == false ||
+            session.guest || session.origin == "guest" || session.space == "guest" ||
             session.isSubagent || '@' in session.sessionId
         ) {
             return Block.Unsupported
         }
-        if (session.assistant) {
+        if (assistant) {
             if (session.capabilities?.rewind != true) return Block.Unsupported
         } else {
             when (session.capabilities?.rewind) {
@@ -131,13 +176,7 @@ object Rewind {
                 true -> Unit
             }
         }
-        val state = session.agentState
-        return when {
-            state == AgentState.Offline || session.starting -> Block.Offline
-            state == AgentState.NeedsYou || session.pendingInteractions > 0 -> Block.NeedsYou
-            busy || state == AgentState.Working || session.compaction?.state == "running" -> Block.Working
-            else -> null
-        }
+        return session.liveRewindBlock(assistant, busy, localQueued)
     }
 
     /**
@@ -153,7 +192,8 @@ object Rewind {
      * "Branch to new chat" is offered on a reply that is a transcript line of its own (`<uuid>#<n>`): lines without a uuid are
      * `line<seq>`, which the node cannot find (web `moreActions`).
      */
-    fun forkable(itemId: String): Boolean = itemId.contains('#') && !itemId.startsWith("line")
+    fun forkable(itemId: String): Boolean =
+        itemId.contains('#') && !itemId.startsWith("line") && !itemId.startsWith("realtime-")
 
     /** Evaluates the shared rewind/edit eligibility contract (`spec/fixtures/rewind-edit/eligibility.json`, #18238). */
     fun evaluate(input: RewindEligibilityInput): RewindEligibility = evaluateEligibility(input)
@@ -168,6 +208,8 @@ object Rewind {
         switching: Boolean = false,
         hasImages: Boolean = false,
         imageOnly: Boolean = false,
+        assistant: Boolean = session?.assistant == true,
+        localQueued: Boolean = false,
     ): RewindEligibility = evaluateLiveEligibility(
         session = session,
         item = item,
@@ -177,5 +219,7 @@ object Rewind {
         switching = switching,
         hasImages = hasImages,
         imageOnly = imageOnly,
+        assistant = assistant,
+        localQueued = localQueued,
     )
 }

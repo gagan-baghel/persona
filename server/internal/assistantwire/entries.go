@@ -8,10 +8,17 @@ import (
 )
 
 const MethodAssistantEntriesList = "assistant.entries.list"
+const MethodAssistantMemoryDeliveriesList = "assistant.memory_deliveries.list"
 const EventAssistantEntriesChanged = "assistant.entries.changed"
 
 type AssistantEntriesParams = proto.AssistantEntriesParams
 type AssistantEntriesResult = proto.AssistantEntriesResult
+
+// The delivery journal query (assistant.entries.read). The extension
+// manager supplies the authenticated caller id; params never name it.
+type AssistantMemoryDeliveriesParams = proto.AssistantMemoryDeliveriesParams
+type AssistantMemoryDelivery = proto.AssistantMemoryDelivery
+type AssistantMemoryDeliveriesResult = proto.AssistantMemoryDeliveriesResult
 
 var AssistantEntriesListMethod = buswire.Method[AssistantEntriesParams, AssistantEntriesResult]{Name: MethodAssistantEntriesList}
 
@@ -24,6 +31,8 @@ type AssistantEntriesChanged struct {
 	Status   string `json:"status"`
 	// Rulebook is the managed rulebook of the changed entry; empty for any other entry.
 	Rulebook string `json:"rulebook,omitempty"`
+	// Factbook is the managed factbook of the changed fact entry; empty for any other entry.
+	Factbook string `json:"factbook,omitempty"`
 	// Personal is internal routing metadata, omitted from plugin notifications.
 	Personal bool `json:"personal,omitempty"`
 }

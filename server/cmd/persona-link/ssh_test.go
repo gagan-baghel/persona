@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -328,5 +329,42 @@ func TestStatusReportsSSHRouteAndErrors(t *testing.T) {
 	}
 	if rep.SSH == nil || rep.SSH.Server != "user@example.com" || rep.Link == nil || rep.Link.Kind != link.KindSSH {
 		t.Fatalf("status json = %+v", rep)
+	}
+}
+
+func TestSSHAndRouteFlagsRejectDuplicateOrConflictingFlags(t *testing.T) {
+	f := newFakeEnv(t)
+	f.pairHere(t)
+	for _, args := range [][]string{
+		{"user@example.com", "--always", "--no-always"},
+		{"user@example.com", "--no-always", "--always"},
+		{"user@example.com", "--always", "--always"},
+		{"user@example.com", "--no-always", "--no-always"},
+		{"user@example.com", "--target", "127.0.0.1:18662", "--target", "127.0.0.1:18663"},
+		{"--test", "user@example.com", "--link", "persona://link?token=a", "--link", "persona://link?token=b"},
+	} {
+		if err := sshCmd(f.env, args); !errors.Is(err, errUsage) {
+			t.Errorf("ssh %v = %v, want errUsage", args, err)
+		}
+		if c, err := link.Read(f.configPath()); err != nil || c.SSH != nil {
+			t.Fatalf("rejected ssh %v modified SSH config: %+v (%v)", args, c, err)
+		}
+	}
+
+	f2 := newFakeEnv(t)
+	for _, args := range [][]string{
+		{"--ssh", "user@a.example", "--ssh", "user@b.example", "persona://link?token=jp_x"},
+		{"--ssh", "user@a.example", "--ssh-target", "127.0.0.1:1", "--ssh-target", "127.0.0.1:2", "persona://link?token=jp_x"},
+		{"--ssh", "user@a.example", "--ssh-always", "--no-ssh-always", "persona://link?token=jp_x"},
+		{"--ssh", "user@a.example", "--no-ssh-always", "--ssh-always", "persona://link?token=jp_x"},
+		{"--ssh", "user@a.example", "--ssh-always", "--ssh-always", "persona://link?token=jp_x"},
+	} {
+		if err := pairCmd(f2.env, args); !errors.Is(err, errUsage) {
+			t.Errorf("pair %v = %v, want errUsage", args, err)
+		}
+		installArgs := append([]string{"--pair", args[len(args)-1]}, args[:len(args)-1]...)
+		if err := install(f2.env, installArgs); !errors.Is(err, errUsage) {
+			t.Errorf("install %v = %v, want errUsage", installArgs, err)
+		}
 	}
 }

@@ -15,6 +15,8 @@ try {
     const tag = `${width}-${theme}-${large ? "large" : "default"}`;
     const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: theme, hasTouch: width === 390, permissions: ["clipboard-read", "clipboard-write"] });
     await context.addInitScript(({ theme, large }) => {
+      // This check reads xterm's DOM rows.
+      localStorage.setItem("persona.terminal.webgl", "0");
       localStorage.setItem("persona.token", "mock"); localStorage.setItem("persona.language", "en");
       localStorage.setItem("persona.theme", theme); localStorage.setItem("persona.terminal.defaultMode", "pane");
       if (large) localStorage.setItem("persona.text-size", "large");

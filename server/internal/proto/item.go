@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"image"
@@ -48,6 +49,9 @@ type Fold struct {
 	ThroughSeq int                `json:"through_seq"`
 	ThroughID  string             `json:"through_id"`
 	Tasks      []FoldTaskSnapshot `json:"tasks,omitempty"`
+	// PlanSnapshot: the plan as the run's last call that changed it left it (Item.PlanSnapshot of that call's result),
+	// so a chat draws it without opening the run. Absent when no call of the run changed the plan, and from older nodes.
+	PlanSnapshot *PlanSnapshot `json:"plan_snapshot,omitempty"`
 	// Images: the images the run's calls looked at, in order (FoldImage): a chat shows its turn's under the answer
 	// without opening the run.
 	Images []FoldImage `json:"images,omitempty"`
@@ -100,16 +104,18 @@ type FoldChange struct {
 // carried (ItemID, fetched from GET …/items/{item id}/image), or a picture file Read opened whose result carried none
 // (only Path; the file's thumbnail is GET /machines/{mid}/file/thumb).
 type FoldImage struct {
-	ItemID    string `json:"item_id,omitempty"`
-	ToolUseID string `json:"tool_use_id"`
-	Tool      string `json:"tool"`              // the call's tool as written (Read, mcp__persona__computer_state)
-	Source    string `json:"source"`            // read, screenshot (computer_*), browser (browser_*), mcp (another MCP tool), tool
-	Path      string `json:"path,omitempty"`    // the picture file Read opened (a Codex view_image too)
-	Machine   string `json:"machine,omitempty"` // screenshot / browser: the machine the call named (an id or a name)
-	Mime      string `json:"mime,omitempty"`
-	Size      int    `json:"size,omitempty"` // bytes, about (the base64's length × 3 / 4, like Image.Placeholder)
-	Width     int    `json:"width,omitempty"`
-	Height    int    `json:"height,omitempty"`
+	ItemID        string `json:"item_id,omitempty"`
+	ToolUseID     string `json:"tool_use_id"`
+	Tool          string `json:"tool"`              // the call's tool as written (Read, mcp__persona__computer_state)
+	Source        string `json:"source"`            // read, screenshot (computer_*), browser (browser_*), mcp (another MCP tool), tool
+	Path          string `json:"path,omitempty"`    // the picture file Read opened (a Codex view_image too)
+	Machine       string `json:"machine,omitempty"` // screenshot / browser: the machine the call named (an id or a name)
+	Mime          string `json:"mime,omitempty"`
+	Size          int    `json:"size,omitempty"` // bytes, about (the base64's length × 3 / 4, like Image.Placeholder)
+	Width         int    `json:"width,omitempty"`
+	Height        int    `json:"height,omitempty"`
+	Version       string `json:"version,omitempty"`
+	SourceMachine string `json:"source_machine,omitempty"` // transcript owner for ItemID
 }
 
 // FoldToolViewsMax bounds Fold.ToolViews.
@@ -147,10 +153,19 @@ type Image struct {
 	// Lazy: the hub left Data out (clients that asked for lazy_images); fetch it from
 	// GET /api/v1/sessions/{mid}/{sid}/items/{item id}/image when the image is shown. Size is the byte count.
 	// Width / Height (pixels) let the app reserve the image's space before the bytes arrive.
-	Lazy   bool `json:"lazy,omitempty"`
-	Size   int  `json:"size,omitempty"`
-	Width  int  `json:"width,omitempty"`
-	Height int  `json:"height,omitempty"`
+	Lazy          bool   `json:"lazy,omitempty"`
+	Size          int    `json:"size,omitempty"`
+	Width         int    `json:"width,omitempty"`
+	Height        int    `json:"height,omitempty"`
+	Version       string `json:"version,omitempty"`        // content version of the original
+	SourceMachine string `json:"source_machine,omitempty"` // physical owner in a logical conversation
+	Preview       int    `json:"preview,omitempty"`        // response-only: the long edge requested by session.image
+}
+
+// ContentVersion identifies the source bytes, before any preview processing.
+func (img *Image) ContentVersion() string {
+	sum := sha256.Sum256([]byte(img.Data))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 // Placeholder is the image without its data: what a page carries, fetched on demand when shown.
@@ -158,7 +173,7 @@ func (img *Image) Placeholder() *Image {
 	if img.Data == "" {
 		return img
 	}
-	lazy := &Image{Mime: img.Mime, Lazy: true, Size: len(img.Data) * 3 / 4}
+	lazy := &Image{Mime: img.Mime, Lazy: true, Size: len(img.Data) * 3 / 4, SourceMachine: img.SourceMachine, Version: img.ContentVersion()}
 	// Only the header is read: the decoder stops once it knows the size.
 	if c, _, err := image.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(img.Data))); err == nil {
 		lazy.Width, lazy.Height = c.Width, c.Height
@@ -231,7 +246,7 @@ type Item struct {
 	Stored    *StoredItem     `json:"stored,omitempty"`
 	ID        string          `json:"id"`
 	Seq       int             `json:"seq"`
-	TS        time.Time       `json:"ts"`
+	TS        time.Time       `json:"ts,omitzero"`
 	Role      string          `json:"role"`
 	Kind      string          `json:"kind"`
 	Text      string          `json:"text,omitempty"`
@@ -247,10 +262,22 @@ type Item struct {
 	// Outcome: what a tool_result's call came to (status, exit code, patch, git…), set by the node from the
 	// runtime's record; absent on other items and from older nodes (ToolOutcome).
 	Outcome *ToolOutcome `json:"outcome,omitempty"`
+	// PlanSnapshot: the agent's whole plan right after this tool_result's call changed it (TodoWrite, Claude Code's task
+	// tools, Claude Desktop's plan), counted by the node from the whole transcript with the rules that make
+	// Session.plan (docs/integrations/agent-goal.md "Plan", #29553). Absent on other items, on a call that changed
+	// nothing, and from older nodes.
+	PlanSnapshot *PlanSnapshot `json:"plan_snapshot,omitempty"`
 	// ClientMsgID: this item came from the message an app sent with this client_msg_id (session.send): its words,
 	// its pictures, or the notice it became (/compact). Set by the node, which ties the transcript's line to the send
 	// (node/echo.go); absent for anything else and from older nodes. docs/protocol/protocol.md "Matching pending messages".
 	ClientMsgID string `json:"client_msg_id,omitempty"`
+	// Withdrawn: Claude Code took this message back before answering it (Esc before any reply): the model never had it,
+	// and Claude put its words back into its input box. Set by the node on every item of the message (its words, its
+	// pictures), from the transcript and the terminal seen together, or from the file alone once a later message hangs
+	// beside it (transcript/withdrawn.go). The items stay for history and search; the apps do not draw them as a sent
+	// message, and the device that sent it gets the words back in its composer. Absent on anything else and from older
+	// nodes. docs/protocol/protocol.md "Withdrawn messages".
+	Withdrawn bool `json:"withdrawn,omitempty"`
 	// FullSize: Text was cut for pages and pushes (it ends in a "truncated, open for the full text" line, in Chinese); the whole of it, this many
 	// bytes, comes from GET /api/v1/sessions/{mid}/{sid}/items/{item id}/full.
 	FullSize int `json:"full_size,omitempty"`
@@ -299,6 +326,17 @@ type Item struct {
 	// (never its "<synthetic>" placeholder), a Codex turn's turn_context model. Absent when the transcript does not
 	// say, on other roles, and from older nodes. Clients draw a divider where the model of the replies changes.
 	Model string `json:"model,omitempty"`
+	// ModelSwitch is the model a switch of the model went to, on the notice Claude Code writes when it confirms one
+	// ("Set model to …"): the id the switch passed (Persona's own live switch, a /model typed into the terminal), else
+	// the name the confirmation gives. The apps draw it as a marker on the next reply, never as a message the owner
+	// typed (#26534). Absent on every other item and from older nodes, which reported a switch as a user message
+	// "/model <id>" followed by that notice.
+	ModelSwitch string `json:"model_switch,omitempty"`
+	// TextLang is the language an assistant text item is written in: "zh", "ja" or "en" (textlang.Of). Set by the
+	// node on every path that hands items to the hub, which forwards it to the apps; they offer Translate under a reply
+	// only when it is not in their language (#21695). Absent when the node can't tell, on other items, and from older
+	// nodes and hubs: the apps then offer it.
+	TextLang string `json:"text_lang,omitempty"`
 	// Usage: the tokens of the model requests this item stands for, one entry per model and speed (TokenUsage, #5426).
 	// Claude Code: a request's usage once, on the first item its lines made. Codex: the turn's total, on its
 	// turn_duration item (on its interrupted notice when the user stopped it). A finished subagent's result or
@@ -448,6 +486,11 @@ type ModelRefusal struct {
 	RecoveryExhausted bool       `json:"recovery_exhausted,omitempty"`
 	RecoveryReturning bool       `json:"recovery_returning,omitempty"`
 	RecoveryTried     string     `json:"recovery_tried,omitempty"`
+	// FallbackAnswered: a real reply from FallbackModel followed this refusal record in the transcript (#24015), so the
+	// runtime got past the refusal instead of leaving the refused request pending. The transcript reader sets it; a
+	// newer refusal record replaces the whole value with an unanswered one. Absent from older nodes, which reads as
+	// unanswered: the hub keeps such a session blocked.
+	FallbackAnswered bool `json:"fallback_answered,omitempty"`
 }
 
 // ModelRestore is a pending "back to the configured model" (node session.restore_model, #2528): State
@@ -535,6 +578,14 @@ type MessageSource struct {
 	ScheduleRunID string `json:"schedule_run_id,omitempty"`
 	// TaskResultTurnID is present on a dedicated result wake in its originating conversation.
 	TaskResultTurnID TaskResultTurnID `json:"task_result_turn_id,omitempty"`
+	// OwnerSubscribed marks a source the owner asked to hear from (a routine, follow-up or watch), or a notice that
+	// carries their direct answer to a card. It is read-only metadata for deciding what reaches the owner; the runtime
+	// role is unchanged. Transcripts and clients written before the field lack it, and an absent key reads as false.
+	OwnerSubscribed bool `json:"owner_subscribed,omitempty"`
+	// OwnerQuoted marks a relay that carries the owner's own words, as the hub verified them against a message in the
+	// sending conversation (conversation_send / conversation_new quote). It says nothing about other sources: absent,
+	// the relay quoted nobody. Read-only, and absent on messages written before the field, which read as false.
+	OwnerQuoted bool `json:"owner_quoted,omitempty"`
 }
 
 const (
@@ -555,6 +606,12 @@ const (
 	// SourceSideConversation is an agent_send request wrapped by RenderSideConversation: another conversation's
 	// request to an Agent that already holds a task, never the owner answering that task (prompts/assistant/side_conversation.md).
 	SourceSideConversation = "side_conversation"
+	// SourceWeeklyReview is a weekly review meeting's first message (#19127): the review the call walks through, written
+	// by Persona, never the owner's words.
+	SourceWeeklyReview = "weekly_review"
+	// SourceOwnerWordsProgress is a progress run's brief, the first message of the conversation it starts
+	// (docs/assistant/owner-utterances.md "Progress"): written by Persona, never the owner's words.
+	SourceOwnerWordsProgress = "owner_words_progress"
 )
 
 // SourceFromInjected upgrades existing metadata without guessing from ordinary text.
@@ -582,7 +639,7 @@ type Injected struct {
 	// Level classifies supervision: info updates only, triage folds the turn, user is visible.
 	Level   string `json:"level,omitempty"`
 	Kind    string `json:"kind"`              // InjectedTaskNotice | InjectedFollowup | InjectedSystem | InjectedExtensionEvent
-	State   string `json:"state,omitempty"`   // task_notice: done|needs|interrupted|failed; followup: once|daily|interval|wake; system: lost_tasks|supervise|inbox|ask_answered|ask_expired|ask_closed; extension_event: info|warning|critical
+	State   string `json:"state,omitempty"`   // task_notice: done|needs|interrupted|failed; followup: once|daily|interval|wake; system: lost_tasks|supervise|inbox|ask_answered|ask_expired|ask_closed|ask_todo_answered|ask_todo_defaulted|ask_todo_dropped; extension_event: info|warning|critical
 	Title   string `json:"title,omitempty"`   // the task's, the scheduled task's, the inbox item's, the extension event's, what a woken agent waits for, or a question's answers
 	Machine string `json:"machine,omitempty"` // task_notice: where its agent runs (a name)
 	TodoID  string `json:"todo_id,omitempty"` // task_notice: the task, when the hub can tell
@@ -611,13 +668,16 @@ const (
 	CompactionFailed  = "failed"
 )
 
-// Compaction is a compaction the user asked for: State running, done or failed (Error says why).
+// Compaction tracks standalone context maintenance. Compaction within an ordinary turn does not set it.
 type Compaction struct {
 	State      string     `json:"state"`
 	Error      string     `json:"error,omitempty"`
 	StartedAt  time.Time  `json:"started_at"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
+
+// Running reports whether the session is performing standalone context maintenance.
+func (c *Compaction) Running() bool { return c != nil && c.State == CompactionRunning }
 
 // TurnDuration preserves a recorded whole-turn duration and its native association.
 type TurnDuration struct {

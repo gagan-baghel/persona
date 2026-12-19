@@ -62,3 +62,18 @@ func TestCleanClaudeDirPatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanClaudeDirPatternsDropsWildcardCatchAlls(t *testing.T) {
+	catchAlls := []string{
+		"*", "**", "*/", "/*", "/**", "//*/", "~/**",
+		"/**/**", "/**/*", "/*/**", "**/*", "**/**", "*/**",
+	}
+	if got := CleanClaudeDirPatterns(catchAlls); len(got) != 0 {
+		t.Fatalf("wildcard catch-all patterns survived CleanClaudeDirPatterns: %q", got)
+	}
+	got := CleanClaudeDirPatterns([]string{" ~/* ", "/opt/*/", "/**", "~/.automation/*/", "*", "~/work/**/"})
+	want := []string{"~/*", "/opt/*", "~/.automation/*", "~/work/**"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("CleanClaudeDirPatterns kept %q, want %q", got, want)
+	}
+}

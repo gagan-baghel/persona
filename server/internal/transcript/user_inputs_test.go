@@ -300,6 +300,18 @@ func TestUserInputPositionsExtractsCommentBlockPreviews(t *testing.T) {
 			ID: "plain-quote-only#0", Seq: 8, Role: "user", Kind: proto.KindText,
 			Text: "> Just a regular reply quote",
 		},
+		{
+			ID: "markdown-comment#0", Seq: 9, Role: "user", Kind: proto.KindText,
+			Text: "> Comment 1\n> Selected text:\n> > Keep this passage\n> File: notes.md\n> Markdown anchor: {\"v\":1,\"exact\":\"Keep this passage\"}\n>\n> Check the source",
+		},
+		{
+			ID: "markdown-comment-no-note#0", Seq: 10, Role: "user", Kind: proto.KindText,
+			Text: "> Comment 1\n> Selected text:\n> > Keep this passage\n> File: notes.md\n> Markdown anchor: {\"v\":2}",
+		},
+		{
+			ID: "markdown-anchor-in-note#0", Seq: 11, Role: "user", Kind: proto.KindText,
+			Text: "> Comment 1\n> Selected text:\n> > Keep this passage\n> File: notes.md\n>\n> Markdown anchor: explain this label",
+		},
 	}
 
 	got := UserInputPositions(items)
@@ -312,6 +324,9 @@ func TestUserInputPositionsExtractsCommentBlockPreviews(t *testing.T) {
 		{ID: "long-comment-with-query#0", Seq: 6, Preview: strings.Repeat("问", 48) + "… · " + strings.Repeat("评", 47) + "…"},
 		{ID: "plain#0", Seq: 7, Preview: "Plain question without comments"},
 		{ID: "plain-quote-only#0", Seq: 8},
+		{ID: "markdown-comment#0", Seq: 9, Preview: "Check the source"},
+		{ID: "markdown-comment-no-note#0", Seq: 10, Preview: "Keep this passage"},
+		{ID: "markdown-anchor-in-note#0", Seq: 11, Preview: "Markdown anchor: explain this label"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("positions:\n got: %+v\nwant: %+v", got, want)

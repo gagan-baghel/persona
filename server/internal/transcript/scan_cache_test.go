@@ -1,11 +1,13 @@
 package transcript
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,6 +28,7 @@ type scanResult struct {
 	Starts                      []int64
 	Notif                       []notifSeed
 	Bash, Ultracode, Background []int
+	Plan                        []int
 	First                       []byte
 	LastNL                      int64
 }
@@ -43,13 +46,13 @@ func scanBoth(t *testing.T, p string) (cached, cold scanResult, read int64) {
 	}
 	before := scanRead.Load()
 	var r scanResult
-	r.Starts, r.Notif, r.Bash, r.Ultracode, r.Background, r.First, r.LastNL, err = scanLinesCached(p, fh, st)
+	r.Starts, r.Notif, r.Bash, r.Ultracode, r.Background, r.Plan, r.First, r.LastNL, err = scanLinesCached(p, fh, st)
 	if err != nil {
 		t.Fatal(err)
 	}
 	read = scanRead.Load() - before
 	var c scanResult
-	c.Starts, c.Notif, c.Bash, c.Ultracode, c.Background, c.First, c.LastNL, err = scanLines(fh, st.Size())
+	c.Starts, c.Notif, c.Bash, c.Ultracode, c.Background, c.Plan, c.First, c.LastNL, err = scanLines(fh, st.Size())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +278,7 @@ func TestScanCacheHandles16LargeFilesWithoutColdRescan(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := scanRead.Load()
-		if _, _, _, _, _, _, _, err := scanLinesCached(p, fh, st); err != nil {
+		if _, _, _, _, _, _, _, _, err := scanLinesCached(p, fh, st); err != nil {
 			t.Fatal(err)
 		}
 		return scanRead.Load() - before, st.Size()
@@ -317,4 +320,152 @@ func TestScanCacheHandles16LargeFilesWithoutColdRescan(t *testing.T) {
 	if read := sameScan(t, "post-rotation parity", paths[0]); read > tailLimit {
 		t.Fatalf("parity scan triggered cold rescan: read %d bytes (limit %d)", read, tailLimit)
 	}
+}
+
+func TestScanBlocksBoundaryTaskIDsAndShortReadAt(t *testing.T) {
+	t.Run("task_id_and_handback_spanning_block_boundary", func(t *testing.T) {
+		resetScanCache(t)
+		p := filepath.Join(t.TempDir(), "boundary.jsonl")
+		header := `{"type":"user","uuid":"u0","message":{"role":"user","content":"start"}}` + "\n"
+		// Place "<task-notification>" 10 bytes before scanBlock so "</task-id>" lands past the old 19-byte scanKeep.
+		notifPrefix := `{"type":"user","uuid":"n1","message":{"role":"user","content":"`
+		padLen := scanBlock - 10 - len(header) - len(notifPrefix)
+		if padLen < 1 {
+			t.Fatalf("unexpected padLen %d", padLen)
+		}
+		var buf bytes.Buffer
+		buf.Grow(2*scanBlock + 4096)
+		buf.WriteString(header)
+		// Pad with a single valid-looking line so the notification starts right at scanBlock - 10.
+		padLine := `{"type":"assistant","uuid":"pad","text":"` + strings.Repeat("a", padLen-len(`{"type":"assistant","uuid":"pad","text":""}`+"\n")) + `"}` + "\n"
+		buf.WriteString(padLine)
+		if buf.Len()+len(notifPrefix) != scanBlock-10 {
+			t.Fatalf("setup offset = %d, want %d", buf.Len()+len(notifPrefix), scanBlock-10)
+		}
+		buf.WriteString(notifPrefix)
+		// Write only through scanBlock+30 first so an undersized scanKeep would prematurely freeze block 0.
+		notifTail := `<task-notification>\n<task-id>boundary-task-42</task-id>\n<status>completed</status>` + `"}}` + "\n"
+		firstChunk := (scanBlock + 30) - buf.Len()
+		if err := os.WriteFile(p, append(append([]byte(nil), buf.Bytes()...), notifTail[:firstChunk]...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fh, err := openTranscript(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := statOpenedTranscript(fh)
+		if err != nil {
+			fh.Close()
+			t.Fatal(err)
+		}
+		if _, _, _, _, _, _, _, _, err := scanLinesCached(p, fh, st); err != nil {
+			fh.Close()
+			t.Fatal(err)
+		}
+		fh.Close()
+
+		// Complete the notification line and add a handback marker spanning the 2*scanBlock boundary.
+		buf.WriteString(notifTail)
+		handbackPrefix := `{"type":"user","uuid":"h1","origin":{"kind":"peer",`
+		pad2Len := 2*scanBlock - 10 - buf.Len() - len(handbackPrefix)
+		pad2Line := `{"type":"assistant","uuid":"pad2","text":"` + strings.Repeat("b", pad2Len-len(`{"type":"assistant","uuid":"pad2","text":""}`+"\n")) + `"}` + "\n"
+		buf.WriteString(pad2Line)
+		if buf.Len()+len(handbackPrefix) != 2*scanBlock-10 {
+			t.Fatalf("setup offset2 = %d, want %d", buf.Len()+len(handbackPrefix), 2*scanBlock-10)
+		}
+		buf.WriteString(handbackPrefix + `"senderTaskId":"boundary-handback-99","body":"done"}}` + "\n")
+		// Append the rest onto the same inode so any prematurely cached block 0 would be reused.
+		appendRaw(t, p, string(buf.Bytes()[scanBlock+30:]))
+
+		cached, cold, _ := scanBoth(t, p)
+		if !reflect.DeepEqual(cached, cold) {
+			t.Fatalf("cached scan differs from cold scan:\ncached=%+v\ncold=%+v", cached.Notif, cold.Notif)
+		}
+		var sawNotif, sawHandback bool
+		for _, n := range cached.Notif {
+			if n.id == "boundary-task-42" {
+				sawNotif = true
+			}
+			if n.id == "boundary-handback-99" {
+				sawHandback = true
+			}
+		}
+		if !sawNotif || !sawHandback {
+			t.Fatalf("lost boundary task IDs (notif=%v handback=%v): %+v", sawNotif, sawHandback, cached.Notif)
+		}
+	})
+
+	t.Run("short_readat_does_not_scan_stale_buffer_bytes", func(t *testing.T) {
+		resetScanCache(t)
+		p := filepath.Join(t.TempDir(), "truncated.jsonl")
+		// Build >1 block of short lines so block 0 fills buf with many newlines and markers.
+		var buf bytes.Buffer
+		line := `{"type":"user","uuid":"u","message":{"role":"user","content":"<task-notification>\n<task-id>old</task-id>"}}` + "\n"
+		for buf.Len() < scanBlock+(256<<10) {
+			buf.WriteString(line)
+		}
+		if err := os.WriteFile(p, buf.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fh, err := openTranscript(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer fh.Close()
+		staleStat, err := statOpenedTranscript(fh)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Simulate concurrent truncation after stat and before ReadAt.
+		const actualSize = int64(scanBlock + 512)
+		if err := os.Truncate(p, actualSize); err != nil {
+			t.Fatal(err)
+		}
+
+		starts, _, _, _, _, _, _, lastNL, err := scanLines(fh, staleStat.Size())
+		if err != nil {
+			t.Fatalf("scanLines error: %v", err)
+		}
+		if lastNL > actualSize {
+			t.Fatalf("scanLines read stale buffer past EOF: lastNL=%d > actualSize=%d", lastNL, actualSize)
+		}
+		for i, off := range starts {
+			if off >= actualSize {
+				t.Fatalf("scanLines recorded bogus line start[%d]=%d >= actualSize=%d", i, off, actualSize)
+			}
+		}
+
+		startsC, _, _, _, _, _, _, lastNLC, err := scanLinesCached(p, fh, staleStat)
+		if err != nil {
+			t.Fatalf("scanLinesCached error: %v", err)
+		}
+		if lastNLC > actualSize {
+			t.Fatalf("scanLinesCached read stale buffer past EOF: lastNL=%d > actualSize=%d", lastNLC, actualSize)
+		}
+		if len(startsC) != len(starts) {
+			t.Fatalf("scanLinesCached line count=%d, want %d", len(startsC), len(starts))
+		}
+		scanCache.mu.Lock()
+		entry := scanCache.entries[p]
+		scanCache.mu.Unlock()
+		if entry != nil && entry.idx != nil {
+			t.Fatalf("scanLinesCached cached truncated scan under stale stat size %d", entry.idx.size)
+		}
+	})
+
+	t.Run("checksumAt_rejects_short_read", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "short.jsonl")
+		if err := os.WriteFile(p, []byte("short file\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fh, err := openTranscript(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer fh.Close()
+		if _, ok := checksumAt(fh, scanBlock); ok {
+			t.Fatal("checksumAt succeeded despite short EOF read past end of file")
+		}
+	})
 }

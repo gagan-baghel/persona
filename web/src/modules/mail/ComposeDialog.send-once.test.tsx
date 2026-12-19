@@ -201,3 +201,56 @@ it.each(["cancel", "dismiss"] as const)("preserves explicit %s behavior and draf
   render(draft, key);
   expect(body().value).toBe(action === "cancel" ? draft.body : "Unsent edited synthetic body.");
 });
+
+it("does not retain an already-sent draft or call stale onClose when dismissed during an in-flight send", async () => {
+  const pending = deferred();
+  transport.mockReturnValue(pending.promise);
+  const key = render();
+  edit(body(), "In-flight edited synthetic body.");
+  act(() => trigger("button"));
+  expect(transport).toHaveBeenCalledTimes(1);
+
+  // Dismiss via Escape while the send is still in flight.
+  act(() => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(closed).toHaveBeenCalledTimes(1);
+  expect(dialog()).toBeNull();
+
+  // Send succeeds after the dialog has unmounted: must not call stale onClose or retain the sent draft.
+  await act(async () => pending.resolve());
+  expect(closed).toHaveBeenCalledTimes(1);
+  render(draft, key);
+  expect(body().value).toBe(draft.body);
+});
+
+it("still restores the draft if an in-flight send fails after Escape dismiss", async () => {
+  const pending = deferred();
+  transport.mockReturnValue(pending.promise);
+  const key = render();
+  edit(body(), "Retry after dismiss failure.");
+  act(() => trigger("button"));
+  act(() => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(dialog()).toBeNull();
+
+  await act(async () => pending.reject(new Error("Temporary failure")));
+  render(draft, key);
+  expect(body().value).toBe("Retry after dismiss failure.");
+});
+
+it("does not resurrect an explicitly cancelled draft if its in-flight send later fails", async () => {
+  const pending = deferred();
+  transport.mockReturnValue(pending.promise);
+  const key = render();
+  edit(body(), "Explicitly cancelled while sending.");
+  act(() => trigger("button"));
+  act(() => button(t("common.cancel")).click());
+  expect(closed).toHaveBeenCalledTimes(1);
+  expect(dialog()).toBeNull();
+
+  await act(async () => pending.reject(new Error("Temporary failure")));
+  render(draft, key);
+  expect(body().value).toBe(draft.body);
+});

@@ -24,6 +24,17 @@ struct DirectionTreeTests {
     ]}
     """
 
+    private static let conversationHomesJSON = #"""
+    {"directions":[
+      {"id":"lead-a","name":"Product","tasks":[{"id":"pinned-task"}],
+       "sessions":[{"machine_id":"m","session_id":"pinned-agent"}]},
+      {"id":"main","secretary":true,"running":true,"counts":{"review":2,"user_check":1},
+       "tasks":[{"id":"main-task"}],"sessions":[{"machine_id":"m","session_id":"main-agent"}]}],
+     "conversations":[{"id":"trip","name":"Trip","running":true,"tasks":[
+       {"id":"trip-task","agents":[{"machine_id":"m","session_id":"planner"}]}],
+       "sessions":[{"machine_id":"m","session_id":"trip-agent","agent":"claude","assistant":true}]}]}
+    """#
+
     private static func tree() throws -> DirectionTree {
         try JSON.decoder.decode(DirectionTree.self, from: Data(json.utf8))
     }
@@ -142,9 +153,116 @@ struct DirectionTreeTests {
         hub.on("GET", "/api/v1/assistant/directions/tree", json: Self.json)
         let tree = try #require(try await hub.client.directionsTree())
         #expect(tree.directions.count == 3)
-        #expect(hub.sent("GET", "/api/v1/assistant/directions/tree").count == 1)
+        let requests = hub.sent("GET", "/api/v1/assistant/directions/tree")
+        #expect(requests.map(\.query) == [[:]])
         // A hub before the tree: no route, a 404.
         #expect(try await FakeHub().client.directionsTree() == nil)
+    }
+
+    @Test func conversationHomesKeepTasksAndAgentsInTheirOwnGroup() throws {
+        let tree = try JSON.decoder.decode(DirectionTree.self, from: Data(Self.conversationHomesJSON.utf8))
+        #expect(tree.leaders.map(\.id) == ["lead-a"])
+        #expect(tree.leader("trip") == nil)
+        #expect(tree.secretary("lead-a") == nil)
+        let main = try #require(tree.secretary("main"))
+        let trip = try #require(tree.conversation("trip"))
+        #expect(main.running && trip.running)
+        #expect(main.counts.review == 2 && main.counts.userCheck == 1)
+        #expect(trip.sessions.first?.agent == "claude" && trip.sessions.first?.assistant == true)
+
+        let all = tree.withTasks.flatMap(\.tasks).map(\.id)
+        #expect(all == ["pinned-task", "main-task", "trip-task"])
+        let todos = Dictionary(uniqueKeysWithValues: all.map { ($0, TodoItem(id: $0, title: $0)) })
+        let todoSections = DirectionTodoSections.build(tree, todos: todos)
+        #expect(todoSections.map(\.id) == ["lead-a", "main", "trip"])
+        #expect(todoSections.flatMap(\.todos).map(\.id) == all)
+        let agentSections = DirectionAgentSections.build(tree, shown: [], known: [], group: "", isMuted: { _ in false })
+        #expect(agentSections.entries.last?.direction.id == "trip")
+        #expect(agentSections.entries.last?.tasks.first?.lines.map(\.node.sessionID) == ["planner"])
+
+        let stripped = DirectionFilings.stripped(tree)
+        #expect(stripped.leader("lead-a")?.sessions.isEmpty == true)
+        #expect(stripped.secretary()?.sessions.map(\.sessionID) == ["main-agent"])
+        #expect(stripped.conversation("trip")?.sessions.map(\.sessionID) == ["trip-agent"])
+    }
+
+    @Test func missingAndConflictingConversationHomesPreserveClassicDirections() throws {
+        let classic = try Self.tree()
+        #expect(classic.conversations.isEmpty)
+        #expect(classic.secretary()?.counts.userCheck == 0)
+        let tree = DirectionTree(directions: classic.directions, conversations: [
+            .init(id: "lead-a"), .init(id: "main"), .init(id: "trip"), .init(id: "trip"),
+        ])
+        #expect(tree.conversations.map(\.id) == ["trip"])
+        #expect(tree.directions == classic.directions)
+    }
+
+    @Test func changingPreferenceRefetchesAndDiscardsEarlierModeResponses() async throws {
+        let path = "/api/v1/assistant/directions/tree"
+        let suite = "PersonaTests.DirectionTree." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = FileManager.default.temporaryDirectory.appending(path: suite)
+        let hub = FakeHub()
+        let transport = try #require(hub.client.transport)
+        let model = AppModel(stateFolder: folder, readHubRegistry: { .registry(HubRegistry()) }, hubSelectionDefaults: defaults)
+        model.linkHooksForTests = (transport: transport, socket: { SyncSocket() })
+        model.connectOnly(.demo)
+        let held = DirectionTreeReadGate()
+        let classic = DirectionTreeReadGate()
+        defer {
+            held.release()
+            classic.release()
+        }
+        var holdOptIn = false
+        var holdClassic = false
+        hub.onAsync("GET", path) { request in
+            guard request.query["conversation_homes"] == "1" else {
+                if holdClassic { await classic.wait() }
+                return Data(Self.json.utf8)
+            }
+            if holdOptIn {
+                await held.wait()
+                return Data(Self.conversationHomesJSON.replacingOccurrences(of: "Trip", with: "Earlier reply").utf8)
+            }
+            return Data(Self.conversationHomesJSON.utf8)
+        }
+
+        #expect(!model.sidebarConversationTreeEnabled)
+        await model.refreshDirectionTree(followLeaders: false)
+        #expect(model.sidebarConversationTree == nil)
+        #expect(hub.sent("GET", path).first?.query == [:])
+
+        model.setSidebarConversationTreeEnabled(true)
+        #expect(defaults.bool(forKey: SidebarConversationTreePrefs.enabledKey))
+        try await waitForRefreshTest { model.sidebarConversationTree?.conversation("trip") != nil }
+        #expect(hub.sent("GET", path).last?.query == ["conversation_homes": "1"])
+        #expect(model.directionTree?.leader("lead-a") != nil)
+
+        holdOptIn = true
+        let late = Task { await model.refreshDirectionTree(followLeaders: false) }
+        try await waitForRefreshTest { held.started }
+        holdClassic = true
+        model.setSidebarConversationTreeEnabled(false)
+        #expect(model.sidebarConversationTree == nil)
+        #expect(model.directionTree?.leader("lead-a") != nil)
+        try await waitForRefreshTest { classic.started }
+        #expect(hub.sent("GET", path).last?.query == [:])
+        held.release()
+        await late.value
+        #expect(model.directionTree?.conversation("trip")?.name == "Trip")
+        classic.release()
+        try await waitForRefreshTest { model.directionTree?.leader("lead-b") != nil }
+        #expect(model.directionTree?.conversations.isEmpty == true)
+        #expect(!defaults.bool(forKey: SidebarConversationTreePrefs.enabledKey))
+
+        holdClassic = false
+        holdOptIn = false
+        hub.onAsync("GET", path) { _ in Data(Self.json.utf8) }
+        model.setSidebarConversationTreeEnabled(true)
+        try await waitForRefreshTest { model.sidebarConversationTree != nil }
+        #expect(model.sidebarConversationTree?.secretary("main") != nil)
+        #expect(model.sidebarConversationTree?.conversations.isEmpty == true)
     }
 
     @Test func theDirectionsEventIsDecoded() throws {
@@ -295,5 +413,24 @@ struct DirectionTreeTests {
         #expect(DevGrouping.resolved(.direction, supportsTodos: true, supportsDirections: true) == .direction)
         #expect(DevGrouping.standard == .repo, "not the default")
         #expect(DevGrouping.direction.title == "按常驻")
+    }
+}
+
+@MainActor private final class DirectionTreeReadGate {
+    private var pending: [CheckedContinuation<Void, Never>] = []
+    private var released = false
+    private(set) var started = false
+
+    func wait() async {
+        started = true
+        guard !released else { return }
+        await withCheckedContinuation { pending.append($0) }
+    }
+
+    func release() {
+        released = true
+        let waiters = pending
+        pending.removeAll()
+        for waiter in waiters { waiter.resume() }
     }
 }

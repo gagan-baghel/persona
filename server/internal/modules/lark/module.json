@@ -4,6 +4,10 @@
   "api": 1,
   "origin": "builtin",
   "title": "Feishu / Lark",
+  "categories": ["channels"],
+  "tier": "featured",
+  "host_target": {"kind": "service", "id": "feishu-bot"},
+  "hot_reload": false,
   "feature": "module.lark",
   "hub_routes": [
     "PUT /api/v1/assistant/feishu/companions",

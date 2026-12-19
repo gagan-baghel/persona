@@ -43,11 +43,19 @@ var AgentPageIcons = slices.DeleteFunc(slices.Clone(NavIcons), func(icon string)
 // no component newer than AgentPageUIVersion, no badge, no danger tone and no action id the hub keeps. refresh_after is
 // dropped: a page is drawn again when it changes, not on a timer.
 func ParseAgentPage(raw json.RawMessage) (*View, error) {
+	return parseAgentPage(raw, false)
+}
+
+func ParseStoredAgentPage(raw json.RawMessage) (*View, error) {
+	return parseAgentPage(raw, true)
+}
+
+func parseAgentPage(raw json.RawMessage, stored bool) (*View, error) {
 	v, err := ParseAssistantView(raw)
 	if err != nil {
 		return nil, err
 	}
-	if err := CheckAgentPage(v); err != nil {
+	if err := checkAgentPage(v, stored); err != nil {
 		return nil, err
 	}
 	v.RefreshAfter = 0
@@ -60,6 +68,10 @@ func ParseAgentPage(raw json.RawMessage) (*View, error) {
 
 // CheckAgentPage holds a view that already passed CheckAssistantView to the page floor (ParseAgentPage).
 func CheckAgentPage(v *View) error {
+	return checkAgentPage(v, false)
+}
+
+func checkAgentPage(v *View, stored bool) error {
 	if v == nil {
 		return errors.New("view: an object with sections and fallback is required")
 	}
@@ -78,6 +90,11 @@ func CheckAgentPage(v *View) error {
 			}
 		}
 		for _, a := range Actions(page) {
+			if !stored && a.Open != "" {
+				if err := CheckAgentPageOpen(a.Open); err != nil {
+					return fmt.Errorf("%s.action.%s.open: %w", where, a.ID, err)
+				}
+			}
 			if len(a.ID) >= len(AgentPageActionPrefix) && strings.EqualFold(a.ID[:len(AgentPageActionPrefix)], AgentPageActionPrefix) {
 				return fmt.Errorf("%s.action.%s: action ids starting with %q are the hub's", where, a.ID, AgentPageActionPrefix)
 			}

@@ -57,8 +57,9 @@ func (n *Node) renameWorktree(ctx context.Context, kind, workspace, name string)
 
 // renameSpace renames a workspace (what the phone calls a space) in the host it is in (spaceOrganizer) and returns the
 // name it shows now: a named herdr session's with the session in front (sessionLabel, #2196), which the hub keys pins
-// and to-do links by. An engine runtime's space (Paseo's project, by its id or one of its workspaces') is renamed in the
-// runtime (runtimeworkspaces_manage.go).
+// and to-do links by; on the own herdr server never the home space's label (ordinarySpaceLabel), and the home space
+// itself is not renamed (home_space_rename, herdrHost.RenameSpace). An engine runtime's space (Paseo's project, by its
+// id or one of its workspaces') is renamed in the runtime (runtimeworkspaces_manage.go).
 func (n *Node) renameSpace(ctx context.Context, workspaceID, name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if workspaceID == "" || name == "" {
@@ -78,6 +79,7 @@ func (n *Node) renameSpace(ctx context.Context, workspaceID, name string) (strin
 		if session, _ := herdr.SplitID(workspaceID); session != "" {
 			return sessionLabel(session, strings.TrimPrefix(name, session+sessionLabelSep)), nil
 		}
+		return ordinarySpaceLabel(name), nil
 	}
 	return name, nil
 }
@@ -157,37 +159,50 @@ func (n *Node) renameSession(ctx context.Context, id string, tab, title *string)
 			return err
 		}
 	}
-	if title != nil {
-		t := strings.Join(strings.Fields(*title), " ")
-		if t == "" {
-			return fmt.Errorf("empty title")
-		}
-		if home, thread, codex := n.codexThread(id); codex {
-			if server := n.codexArchiveServer(id, home); server != nil {
-				call, cancel := context.WithTimeout(ctx, 30*time.Second)
-				defer cancel()
-				return server.wire.call(call, "thread/name/set", map[string]any{"threadId": thread, "name": t}, nil)
-			}
-			if !live {
-				return fmt.Errorf("%w: connect this Codex session before renaming it", host.ErrUnsupported)
-			}
-		}
-		if live && !n.isAssistantSession(id) {
-			// The same checks as Persona's other commands before /rename is typed (#19353): a dialog with the keyboard
-			// or a draft in the box refuses it, nothing typed (on Orca the box probe tells Claude's grey suggestion from
-			// a draft, #17042).
-			kind := a.Agent
-			if kind == "" {
-				kind = "claude"
-			}
-			if err := n.checkPaneFor(ctx, a.PaneID, kind, sendOpts{}); err != nil {
-				return err
-			}
-			return n.prompt(ctx, a.PaneID, "/rename "+t)
-		}
-		return n.retitle(id, t)
+	if title == nil {
+		return nil
 	}
+	t := strings.Join(strings.Fields(*title), " ")
+	if t == "" {
+		return fmt.Errorf("empty title")
+	}
+	if err := n.renameNativeTitle(ctx, id, t, a, live); err != nil {
+		return err
+	}
+	// Persona's carried title is also the fallback while the runtime's own title is catching up.
+	n.state.update(id, func(st *sessionState) bool {
+		if st.InheritedTitle == "" || st.InheritedTitle == t {
+			return false
+		}
+		st.InheritedTitle = t
+		return true
+	})
 	return nil
+}
+
+func (n *Node) renameNativeTitle(ctx context.Context, id, title string, a host.Agent, live bool) error {
+	if home, thread, codex := n.codexThread(id); codex {
+		if server := n.codexArchiveServer(id, home); server != nil {
+			call, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			return server.wire.call(call, "thread/name/set", map[string]any{"threadId": thread, "name": title}, nil)
+		}
+		if !live {
+			return fmt.Errorf("%w: connect this Codex session before renaming it", host.ErrUnsupported)
+		}
+	}
+	if live && !n.isAssistantSession(id) {
+		// As with other Persona commands, refuse to type /rename into a dialog or a draft (#19353, #17042).
+		kind := a.Agent
+		if kind == "" {
+			kind = "claude"
+		}
+		if err := n.checkPaneFor(ctx, a.PaneID, kind, sendOpts{}); err != nil {
+			return err
+		}
+		return n.prompt(ctx, a.PaneID, "/rename "+title)
+	}
+	return n.retitle(id, title)
 }
 
 // guardedSlotRenamer is a host that renames a tab only while it still shows the expected name, read fresh from the
@@ -240,28 +255,31 @@ var (
 func (n *Node) retitle(id, title string) error {
 	n.titleMu.Lock()
 	defer n.titleMu.Unlock()
-	n.mu.Lock()
-	_, waiting := n.titles[id]
+	s := n.switches()
+	s.mu.Lock()
+	_, waiting := s.titles[id]
 	if waiting {
-		n.titles[id] = title
+		s.titles[id] = title
 	}
-	proc := n.procs[id]
-	n.mu.Unlock()
+	s.mu.Unlock()
 	if waiting {
 		return nil
 	}
 	if p := n.transcriptPath(id); p != "" {
 		return appendCustomTitle(p, id, title)
 	}
+	n.mu.Lock()
+	proc := n.processes.Session(id)
+	n.mu.Unlock()
 	if proc == nil {
 		return fmt.Errorf("transcript for session %s not found", id)
 	}
-	n.mu.Lock()
-	if n.titles == nil {
-		n.titles = map[string]string{}
+	s.mu.Lock()
+	if s.titles == nil {
+		s.titles = map[string]string{}
 	}
-	n.titles[id] = title
-	n.mu.Unlock()
+	s.titles[id] = title
+	s.mu.Unlock()
 	go n.titleWhenWritten(id, proc.exited)
 	return nil
 }
@@ -273,13 +291,14 @@ func (n *Node) titleWhenWritten(id string, exited <-chan struct{}) {
 	defer tick.Stop()
 	giveUp := time.NewTimer(titleWait)
 	defer giveUp.Stop()
+	s := n.switches()
 	for last := false; ; {
 		if p := n.transcriptPath(id); p != "" {
 			n.titleMu.Lock()
-			n.mu.Lock()
-			title := n.titles[id]
-			delete(n.titles, id)
-			n.mu.Unlock()
+			s.mu.Lock()
+			title := s.titles[id]
+			delete(s.titles, id)
+			s.mu.Unlock()
 			if err := appendCustomTitle(p, id, title); err != nil {
 				n.logf("rename %s: %v", id, err)
 			}
@@ -287,9 +306,9 @@ func (n *Node) titleWhenWritten(id string, exited <-chan struct{}) {
 			return
 		}
 		if last {
-			n.mu.Lock()
-			delete(n.titles, id)
-			n.mu.Unlock()
+			s.mu.Lock()
+			delete(s.titles, id)
+			s.mu.Unlock()
 			n.logf("rename %s: no transcript appeared, the title is dropped", id)
 			return
 		}

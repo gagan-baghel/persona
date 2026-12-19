@@ -486,6 +486,9 @@ func TestOpenUpToDateOnlyReadsSchemaMigrations(t *testing.T) {
 		d.Close()
 		traced, log := tracedDB(t, url)
 		traced.sets = s
+		if s&HubSet != 0 {
+			traced.compatibility = CurrentCompatibility(HubMigrationTrack())
+		}
 		if err := traced.migrate(ctx); err != nil {
 			t.Fatal(err)
 		}

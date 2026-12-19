@@ -32,7 +32,7 @@ import { t } from "../../i18n";
 import { resetInboxViewMemoryForTests } from "../../lib/inbox-view-memory";
 import { settleRosterDefault } from "../../lib/manager-choice";
 import { closePanel, getPanel } from "../../lib/panel";
-import { SidePanel } from "../SidePanel";
+import { SidePanel } from "../shell/overlays/SidePanel";
 import { Inbox } from "./Inbox";
 
 settleRosterDefault();
@@ -337,15 +337,14 @@ describe("Inbox history-entry view memory", () => {
     expect(chosen()).toBe("done"); // on a phone, closing it shows the list where the item lives
     expect(host.querySelector('[data-section="done"] [data-item="d1"]')).not.toBeNull();
 
-    // ⌘K over the list to a collapsed one: All with Collapsed open, and so it stays after Back
+    // ⌘K over the list to a collapsed one: Collapsed's own choice, and so it stays after Back
     await act(async () => history.pushState(null, "", "/inbox/n1"));
     await show("n1");
-    expect(chosen()).toBe("all");
-    expect(collapsedOpen()).toBe("true");
+    expect(chosen()).toBe("noise");
+    expect(sectionsShown()).toEqual(["noise"]);
     await act(async () => popped(() => history.back()));
     await show();
-    expect(chosen()).toBe("all");
-    expect(collapsedOpen()).toBe("true");
+    expect(chosen()).toBe("noise");
   });
 
   it("leaves a list hidden under the item alone for an item opened from inside, and Back finds it on its choice", async () => {
@@ -406,8 +405,8 @@ describe("Inbox history-entry view memory", () => {
     expect(chosen()).toBe("action");
   });
 
-  // what an inside landing changed is undone with it: Collapsed folds again and the list scrolls back where it was
-  it("folds Collapsed again and puts the scroll back when the list goes back from a landing", async () => {
+  // what an inside landing changed is undone with it: the choice and the scroll; Collapsed under All stays as it was
+  it("puts the choice and the scroll back when the list goes back from a landing in Collapsed", async () => {
     layout("wide");
     calls.items = [{ ...item("a1", "action"), related: [{ id: "n1", title: "chat n1" }] }, item("a2", "action"), item("f1", "fyi"), item("n1", "noise")];
     await reload();
@@ -417,8 +416,7 @@ describe("Inbox history-entry view memory", () => {
     });
     await openItem("a1");
     await openRelated("n1");
-    expect(chosen()).toBe("all");
-    expect(collapsedOpen()).toBe("true");
+    expect(chosen()).toBe("noise");
     await act(async () => {
       listScroll().scrollTop = 400;
       listScroll().dispatchEvent(new Event("scroll"));

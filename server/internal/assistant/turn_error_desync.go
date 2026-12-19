@@ -1,68 +1,49 @@
 package assistant
 
 import (
-	"strings"
+	"cmp"
+	"context"
+	"time"
 
-	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-// A runtime step desync (proto.TurnErrorRuntimeStepDesync, #18239): the agent runtime cancelled the turn's own queued
-// tool steps and then failed on them (agy 1.5.19 when another agy process revives the running conversation). The
-// runtime sets the code only when it did not cancel the turn itself and the error follows the turn's last input, so
-// the word CANCELED in the text is not a cancel by anyone: the structured code goes ahead of modelretry.Permanent.
-// The manager continues it once per input (docs/assistant/agent-work.md "Runtime step desync").
-
-// desyncError is the start of the runtime's own words for it (Work.Wait keeps them, clipped). Besides the cancelled
-// variant, two agy processes running one conversation end it with the expected step already run (got status
-// CORTEX_STEP_STATUS_DONE) or replaced (got CORTEX_STEP_TYPE_PLANNER_RESPONSE).
-var desyncError = lazyre.New(`^agent executor error: expected (?:pending )?tool step at index \d+, got (?:status CORTEX_STEP_STATUS_[A-Z_]+|CORTEX_STEP_TYPE_[A-Z_]+)\b`)
-
-// desyncCancelled is the variant where the runtime cancelled the queued steps: only then are tools named as not run.
-var desyncCancelled = lazyre.New(`^agent executor error: expected (?:pending )?tool step at index \d+, got status CORTEX_STEP_STATUS_CANCELL?ED\b`)
-
-// desyncNotRun is the names of the tool steps that did not run, as the runtime appends them to the error: names only.
-var desyncNotRun = lazyre.New(`\(not run: ([\w.:-]{1,80}(?:, [\w.:-]{1,80}){0,7})\)$`)
-
-// runtimeStepDesync: c's turn ended in a runtime step desync its runtime vouches for.
-func runtimeStepDesync(c proto.Session) bool {
-	return c.TurnErrorCode == proto.TurnErrorRuntimeStepDesync && c.TurnErrorKind == proto.TurnErrorTransient &&
-		desyncError.MatchString(strings.TrimSpace(c.TurnError))
+func (s *Service) invalidArgumentRecovers(ctx context.Context, c proto.Session) bool {
+	return upstreamInvalidArgument(c) && s.autonomousOrchestration(ctx) && s.triageSwitches(ctx).transientOn()
 }
 
-// desyncCollision: the desync is not the cancelled variant, so a step may have run twice or out of order and the
-// continuation asks the model to check what already happened before it repeats anything.
-func desyncCollision(text string) bool {
-	text = strings.TrimSpace(text)
-	return desyncError.MatchString(text) && !desyncCancelled.MatchString(text)
-}
-
-// desyncTools: the tool names the runtime listed as not run, nil when it listed none or the desync is not the
-// cancelled variant (a tool another executor ran must never be called not run).
-func desyncTools(text string) []string {
-	if !desyncCancelled.MatchString(strings.TrimSpace(text)) {
-		return nil
+// invalidArgumentModel returns the healthy same-launcher alternative for the second continue (never saved as the pick),
+// or "" when none exists or the conversation's model is fixed (main, lead, background supervisor, user-picked or pinned).
+func (s *Service) invalidArgumentModel(ctx context.Context, machine string, c proto.Session) string {
+	if c.Launcher == "" || s.protectedModelConversation(ctx, machine, c.SessionID) ||
+		c.ModelPick != nil && (c.ModelPick.Model != "" || c.ModelPick.Pinned) ||
+		s.models().ConversationPinned(ctx, machine, c.SessionID) {
+		return ""
 	}
-	m := desyncNotRun.FindStringSubmatch(strings.TrimSpace(text))
-	if m == nil {
-		return nil
+	if p, picked := s.models().ModelPickOf(ctx, machine, c.SessionID); picked && p.Model != "" {
+		return ""
 	}
-	return strings.Split(m[1], ", ")
+	return s.models().OtherHealthyModel(ctx, machine, c.Launcher, c.QuotaScope(), c.Model, time.Now())
 }
 
-// desyncRetryAllowed: a runtime step desync is continued once per input. retries counts the continues sent since
-// (carryCounts carries it only from a desync turn, and a stop resets it: the next turn can only come from an input).
-func desyncRetryAllowed(c proto.Session, retries int) bool {
-	return !runtimeStepDesync(c) || retries < 1
-}
-
-// desyncCarries: a desync turn carries the continue count only from a desync turn before it, so earlier transient
-// errors of another kind do not use up its one continue.
-func desyncCarries(c proto.Session, lastWait string) bool {
-	return !runtimeStepDesync(c) || desyncError.MatchString(strings.TrimSpace(lastWait))
-}
-
-func desyncStoppedLine(l i18n.Lang, errText string) string {
-	return clip(oneLine(workT(l, "runtime_step_desync_stopped", i18n.Args{"error": errText})), 120)
+func (s *Service) finishInvalidArgumentStop(ctx context.Context, v *workView, machine string, c proto.Session, e *db.SessionWork) {
+	e.Retries = 0
+	clearWorkWake(e)
+	errText := cmp.Or(e.Work.Wait, c.TurnError)
+	if c.Assistant {
+		e.Work.Line = turnrecovery.StoppedLine(s.lang(ctx), "upstream_invalid_argument_stopped", errText)
+		s.putWork(ctx, *e)
+		return
+	}
+	l := s.lang(ctx)
+	e.Work = turnrecovery.InvalidArgumentStoppedWork(l, errText, answerLabel(l, answerHandled), answerLabel(l, answerSkip), e.TurnAt, time.Now().UTC())
+	if sw := s.triageSwitches(ctx); sw.Enabled && sw.Decide && !v.isMuted(machine, c.SessionID) &&
+		!s.isSupersededWorkspaceOrphan(ctx, machine, c) && !s.supervisedWorkerLauncherFailure(ctx, c) {
+		e.InteractionID = s.openCard(machine, c, e.Work)
+		e.Work.InteractionID = wireids.InteractionID(e.InteractionID)
+	}
+	s.putWork(ctx, *e)
 }

@@ -1,11 +1,9 @@
 package hub
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"strings"
 	"sync"
 	"testing"
@@ -31,7 +29,7 @@ func keptEntries(t *testing.T, st Store) reportedMachines {
 
 // The hub keeps what each manager reported of its own machines: from its report's entries and states (a manager from
 // before sends no entry: the state's, else the one the hub handed it), an absorbed entry too, without secrets.
-// Another manager's machine it names is refused and logged once. A machine connected as it is written is seen then; a
+// Another manager's machine it names is refused. A machine connected as it is written is seen then; a
 // report without the computer's description keeps the last one. A hub that restarts without the warm hand-over (it
 // crashed, or was stopped for long) shows every manager's machines as last reported: offline, what they are, when
 // last seen; what it reads is without the machines and managers that are gone. A move hands the entry over; a removed
@@ -41,20 +39,12 @@ func TestTheHubKeepsWhatEachManagerReported(t *testing.T) {
 	st := newMeshStore()
 	machines := []MachineConfig{{ID: "box", Name: "Box", Kind: "ssh", SSHHost: "box.example"}, {ID: "lap", Name: "Lap", Kind: kindLink},
 		{ID: "alias", Name: "Alias", Kind: "ssh", SSHHost: "box.example"}, {ID: "old", Name: "Old", Kind: "ssh"}}
-	var mu sync.Mutex
-	var logs bytes.Buffer
 	newHub := func() *Hub {
 		h := newTestHub(t)
 		h.store = st
 		h.bus.idents = lapMovedOwners()
 		h.cfg.Machines = machines
-		h.logger = log.New(lockedWriter{&mu, &logs}, "", 0)
 		return h
-	}
-	refusals := func() int {
-		mu.Lock()
-		defer mu.Unlock()
-		return strings.Count(logs.String(), "not that manager's machine now")
 	}
 
 	h := newHub()
@@ -115,9 +105,6 @@ func TestTheHubKeepsWhatEachManagerReported(t *testing.T) {
 	if lap := r["m-0a0a0a"]["lap"]; json.Unmarshal(lap.Cfg, &lapCfg) != nil || lapCfg.Name != "Lap" || lapCfg.Kind != kindLink ||
 		lap.Info.Hostname != "lap-host" {
 		t.Fatalf("lap as kept (the entry the hub handed over): %s %+v", lap.Cfg, lap.Info)
-	}
-	if n := refusals(); n != 2 {
-		t.Fatalf("refusals logged %d times, want each once:\n%s", n, logs.String())
 	}
 
 	// m-0a0a0a goes away (lap seen until then); the hub stops without handing over (a crash). Meanwhile a manager

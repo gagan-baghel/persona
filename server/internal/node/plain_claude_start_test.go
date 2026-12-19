@@ -14,6 +14,9 @@ import (
 // launchers.list. Verify that the node still recognizes and starts plain "claude" when the execution layer selects
 // native:claude (following #4660's Agent-start fallback), without requiring zsh on the test host.
 func TestPlainClaudeStartWhenOmittedFromLaunchersList(t *testing.T) {
+	// The pre-start sign-in gate probes the selected Claude launcher. Pin a signed-in fake CLI so this
+	// launcher-routing test stays independent of the developer machine's Claude login and config dir.
+	useSignedInClaudeProbe(t)
 	// Simulate shell output containing a custom Claude alias (ANTHROPIC_BASE_URL) and plain claude on PATH.
 	parts := []string{
 		"", // helper

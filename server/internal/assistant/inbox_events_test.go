@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -24,18 +26,10 @@ func larkDM(feed, start, last string, count int, at time.Time, lines ...string) 
 			Count: count, RuleTier: TierAction, Lark: block}}
 }
 
-func chainKinds(it *InboxItem) []string {
-	var out []string
-	for _, e := range it.Chain {
-		out = append(out, e.Kind)
-	}
-	return out
-}
-
 func larkItem(h *inboxHub, feed string) *InboxItem {
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
-	for _, it := range h.inbox.items {
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
+	for _, it := range h.Service.inbox.items {
 		if it.Lark != nil && it.Lark.FeedID == feed && it.open() {
 			return it
 		}
@@ -57,9 +51,9 @@ func TestInboxChainFromArrivalToReply(t *testing.T) {
 	if it == nil {
 		t.Fatal("no item")
 	}
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	got := it.listed()
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if len(got.Chain) != 2 || got.Chain[0].Kind != ChainReceived || got.Chain[1].Kind != ChainTriaged {
 		t.Fatalf("chain: %+v", got.Chain)
 	}
@@ -79,10 +73,10 @@ func TestInboxChainFromArrivalToReply(t *testing.T) {
 	lark.things = []connector.InboxThing{larkDM("f1", "100", "104", 5, now.Add(30*time.Second), "在吗", "客户催报价了", "周五前能给报价吗？", "顺便", "合同也看下")}
 	collectAndAdmit(h)
 	waitTriage(h)
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	kinds := chainKinds(it)
 	second := it.Chain[2]
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if len(kinds) != 3 || kinds[2] != ChainReceived {
 		t.Fatalf("after the second batch (same tier: no new triaged entry): %v", kinds)
 	}
@@ -90,11 +84,11 @@ func TestInboxChainFromArrivalToReply(t *testing.T) {
 		t.Fatalf("second batch: %+v", second)
 	}
 
-	if _, err := h.replyInbox(ctx, it.ID, "周四给你"); err != nil {
+	if _, err := h.Service.replyInbox(ctx, it.ID, "周四给你"); err != nil {
 		t.Fatal(err)
 	}
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
 	last := it.Chain[len(it.Chain)-1]
 	if last.Kind != ChainSent || last.Text != "发了飞书消息" || last.Link == nil || last.Link.Position != "104" || it.DoneBy != "replied" {
 		t.Fatalf("sent: %+v, done by %q", last, it.DoneBy)
@@ -102,8 +96,8 @@ func TestInboxChainFromArrivalToReply(t *testing.T) {
 }
 
 func waitTriage(h *inboxHub) {
-	h.inbox.triaging.Lock()
-	h.inbox.triaging.Unlock() //nolint:staticcheck // waiting for the pass
+	h.Service.inbox.triaging.Lock()
+	h.Service.inbox.triaging.Unlock() //nolint:staticcheck // waiting for the pass
 }
 
 // A reply the user wrote in Feishu itself files the item and says so; reading elsewhere or filing records "Done".
@@ -119,9 +113,9 @@ func TestInboxChainSelfReplyAndDone(t *testing.T) {
 	done.Done = connector.DoneReplied
 	lark.things = []connector.InboxThing{done}
 	collectAndAdmit(h)
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	kinds, by, text := chainKinds(it), it.DoneBy, it.Chain[len(it.Chain)-1].Text
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if by != "replied" || kinds[len(kinds)-1] != ChainSelfReplied || text != "你在飞书里回复了" {
 		t.Fatalf("self reply: by %q, %v %q", by, kinds, text)
 	}
@@ -132,8 +126,8 @@ func TestInboxChainSelfReplyAndDone(t *testing.T) {
 	if code, _ := inboxCall(t, h.routes(), "POST", "/api/v1/inbox/"+other.ID+"/done", `{"done":true}`); code != 200 {
 		t.Fatal(code)
 	}
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
 	if e := other.Chain[len(other.Chain)-1]; e.Kind != ChainDone || e.Text != "你标了已处理" {
 		t.Fatalf("done: %+v", e)
 	}
@@ -244,19 +238,19 @@ func TestInboxNoiseOneEventPerAtom(t *testing.T) {
 // Messages that join an event being handled follow it: its tier and words stay whatever the model says of the batch.
 func TestInboxMergeFollowsHandledEvent(t *testing.T) {
 	h := newInboxHub(t)
-	if err := h.inboxReady(context.Background()); err != nil {
+	if err := h.Service.inboxReady(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	ev := &InboxItem{ID: "lark:ev1", Source: "lark", Title: "报价", Summary: "客户要报价", Tier: TierAction, Last: "m1", Count: 1,
 		Handling: &InboxHandling{Owner: HandlingOwner, State: HandlingWaiting}, Group: &InboxGroup{Connector: "lark", Thread: "chat:g"}}
-	h.inbox.mu.Lock()
-	h.inbox.items[ev.ID] = ev
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[ev.ID] = ev
+	h.Service.inbox.mu.Unlock()
 	c := assistantwire.InboxSource{ID: "lark", Name: "飞书"}
 	thing := connector.InboxThing{ID: ev.ID, Thread: "chat:g", Kind: KindGroup, Title: "x", Last: "m2", At: time.Now()}
-	h.putEvent(c, "chat:g", plannedEvent{existing: ev.ID, messages: []string{"m2"}, title: "闲聊", summary: "无关", tier: TierNoise}, thing, true)
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
+	h.Service.putEvent(c, "chat:g", plannedEvent{existing: ev.ID, messages: []string{"m2"}, title: "闲聊", summary: "无关", tier: TierNoise}, thing, true)
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
 	if ev.Tier != TierAction || ev.Title != "报价" || ev.Summary != "客户要报价" || ev.Count != 2 {
 		t.Fatalf("the event moved: %+v", ev)
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -596,6 +597,30 @@ func TestClientOps(t *testing.T) {
 	if stored, err := d.ClientOp(ctx, "00000000-0000-4000-8000-000000000001"); err != nil || stored == nil {
 		t.Fatalf("recent receipt removed: %+v, %v", stored, err)
 	}
+
+	// A finished receipt is taken back only from the state it was read in, by one retry, and loses its answer.
+	op.ID = "00000000-0000-4000-8000-000000000003"
+	if _, _, err := d.BeginClientOp(ctx, op); err != nil {
+		t.Fatal(err)
+	}
+	if taken, err := d.ReopenClientOp(ctx, op.ID, "pending"); err != nil || taken {
+		t.Fatalf("reopened a pending receipt: %v, %v", taken, err)
+	}
+	if err := d.FinishClientOp(ctx, op.ID, "failed", json.RawMessage(`{"status":409,"body":"e30K"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if taken, err := d.ReopenClientOp(ctx, op.ID, "unknown"); err != nil || taken {
+		t.Fatalf("reopened from a state it is not in: %v, %v", taken, err)
+	}
+	if taken, err := d.ReopenClientOp(ctx, op.ID, "failed"); err != nil || !taken {
+		t.Fatalf("reopen = %v, %v", taken, err)
+	}
+	if taken, err := d.ReopenClientOp(ctx, op.ID, "failed"); err != nil || taken {
+		t.Fatalf("a second retry reopened it too: %v, %v", taken, err)
+	}
+	if stored, err := d.ClientOp(ctx, op.ID); err != nil || stored.State != "pending" || stored.Result != nil {
+		t.Fatalf("reopened = %+v, %v", stored, err)
+	}
 }
 
 func TestDevices(t *testing.T) {
@@ -995,6 +1020,32 @@ func TestNodeSessionOriginRoundTrip(t *testing.T) {
 	}
 }
 
+// A compaction checkpoint the next input still owes its recovery block comes back with state.load, and the node's
+// next put without it (delivered) clears it (#24652).
+func TestNodeSessionRecoveryPendingRoundTrip(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	pending := NodeSession{Launcher: "agy", Cwd: "/x", RecoveryPending: "checkpoint-1", RecoveryHookPending: true}
+	if err := d.PutNodeSession(ctx, "server", "compacted", pending); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.NodeSessions(ctx, "server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := got["compacted"]; s.RecoveryPending != "checkpoint-1" || !s.RecoveryHookPending {
+		t.Fatalf("reloaded checkpoint=%q hook=%v, want checkpoint-1/true", s.RecoveryPending, s.RecoveryHookPending)
+	}
+	if err := d.PutNodeSession(ctx, "server", "compacted", NodeSession{Launcher: "agy", Cwd: "/x"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = d.NodeSessions(ctx, "server"); err != nil {
+		t.Fatal(err)
+	}
+	if s := got["compacted"]; s.RecoveryPending != "" || s.RecoveryHookPending {
+		t.Fatalf("delivered checkpoint came back: %q hook=%v", s.RecoveryPending, s.RecoveryHookPending)
+	}
+}
+
 // state.load reaches node_sessions through node_sessions_started, so it reads only the 60-day window instead of every
 // session the machine ever had, both planned for its machine and as the generic plan a cached statement may switch to.
 func TestNodeSessionsStartedIndexed(t *testing.T) {
@@ -1081,6 +1132,24 @@ func TestNodeSessionsModelRow(t *testing.T) {
 	}
 }
 
+func TestNodeSessionClearTitleRoundTrip(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	initial := NodeSession{Launcher: "claude", Cwd: "/work", InheritedTitle: "My Agent"}
+	if err := d.PutNodeSession(ctx, "computer", "session", initial); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PutNodeSession(ctx, "computer", "session", NodeSession{AppMode: "plan"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.NodeSessions(ctx, "computer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rows["session"].InheritedTitle; got != initial.InheritedTitle {
+		t.Fatalf("got title %q, want %q", got, initial.InheritedTitle)
+	}
+}
+
 // NodeSessions reaches each session's node_model row through settings_pkey, planned for its machine and as the
 // generic plan a cached statement may switch to. settings keeps a row for every session ever started, so a plan that
 // joins on the computed key and hashes the whole table instead must not come back.
@@ -1141,9 +1210,16 @@ func TestMailAccountsReplace(t *testing.T) {
 func TestMarkInteractionResumableKeepsTheCardAcrossARestart(t *testing.T) {
 	d, ctx := open(t), context.Background()
 	at := time.Now()
+	const title = "Start the pilot?"
+	body := "**Pilot**\n\n" + strings.Repeat("\U0001F680", 4093) + "!" // A full 16 KiB of UTF-8.
 	for _, id := range []string{"ixheld", "ixended", "ixkept"} {
-		if err := d.InsertInteraction(ctx, proto.Interaction{ID: id, MachineID: "server", SessionID: "s", Kind: proto.IxQuestion,
-			ToolName: "ask_user", CreatedAt: at, ExpiresAt: at.Add(time.Hour)}); err != nil {
+		ix := proto.Interaction{ID: id, MachineID: "server", SessionID: "s", Kind: proto.IxQuestion,
+			ToolName: "ask_user", CreatedAt: at, ExpiresAt: at.Add(time.Hour)}
+		if id == "ixheld" {
+			ix.ContextView = wire.ContextViewJSON(`{"fallback":"The pilot covers one region.","sections":[{"items":[{"type":"text","text":"One region"}]}]}`)
+			ix.Questions = []proto.Question{{Question: title, Body: body, BodyFormat: "markdown"}}
+		}
+		if err := d.InsertInteraction(ctx, ix); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1155,13 +1231,39 @@ func TestMarkInteractionResumableKeepsTheCardAcrossARestart(t *testing.T) {
 			t.Fatalf("mark %s: %v, %v; want %v", id, ok, err, want)
 		}
 	}
+	d.Close()
+	d = connectTestDB(t)
 	kept, cancelled, err := d.ExpireStaleInteractions(ctx)
-	if err != nil || len(kept) != 1 || kept[0].ID != "ixheld" || !kept[0].Resumable || kept[0].ToolName != "ask_user" ||
-		len(kept[0].Questions) != 0 {
+	if err != nil || len(kept) != 1 || kept[0].ID != "ixheld" || !kept[0].Resumable || kept[0].ToolName != "ask_user" {
 		t.Fatalf("kept %+v, %v", kept, err)
+	}
+	checkQuestion := func(questions []proto.Question) {
+		t.Helper()
+		if len(questions) != 1 {
+			t.Fatalf("restored %d questions, want one", len(questions))
+		}
+		q := questions[0]
+		if q.Question != title || q.Body != body || q.BodyFormat != "markdown" {
+			t.Fatalf("restored question %q has %d bytes of body in format %q", q.Question, len(q.Body), q.BodyFormat)
+		}
+	}
+	checkQuestion(kept[0].Questions)
+	if view, _, err := wire.ParseContextView(kept[0].ContextView); err != nil || view.Fallback != "The pilot covers one region." {
+		t.Fatalf("restored context_view = %s, %v", kept[0].ContextView, err)
 	}
 	if len(cancelled) != 1 || cancelled[0].ID != "ixkept" || !cancelled[0].CreatedAt.Equal(at) {
 		t.Fatalf("cancelled %v: only the one never marked, with its occurrence", cancelled)
+	}
+	if err := d.FinishInteraction(ctx, "ixheld", "resolved", &proto.Resolution{Answers: map[string]string{title: "Yes"}}); err != nil {
+		t.Fatal(err)
+	}
+	history, err := d.InteractionRecord(ctx, "ixheld")
+	if err != nil || history == nil {
+		t.Fatalf("read resolved question history: %v", err)
+	}
+	checkQuestion(history.Interaction.Questions)
+	if history.Status != "resolved" || history.Resolution == nil || len(history.Resolution.Answers) != 1 || history.Resolution.Answers[title] != "Yes" {
+		t.Fatalf("history status %q, resolution %+v", history.Status, history.Resolution)
 	}
 }
 
@@ -1664,6 +1766,79 @@ func TestInteractionLaterOccurrenceReplacesTerminalRow(t *testing.T) {
 	}
 }
 
+// Who answered a card (#22663): kept once, on the occurrence named, whether the finishing write came first or not;
+// never on a card something else ended; cleared when a later occurrence takes the id; read back by every history reader.
+func TestInteractionAnswerer(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	at := time.Unix(2000, 0).UTC()
+	web := CardAnswerer{Kind: AnsweredOnDevice, DeviceID: "dev_web", Device: "Work browser", Platform: "web", Role: "full", Owner: true}
+	for _, id := range []string{"ix_answered", "ix_finished_first", "ix_expired"} {
+		if err := d.InsertInteraction(ctx, proto.Interaction{ID: id, MachineID: "m1", SessionID: "s1", Kind: proto.IxPermission, CreatedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := at.Add(time.Second)
+	if err := d.RecordInteractionAnswerer(ctx, "ix_answered", &other, web); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := d.InteractionRecord(ctx, "ix_answered"); rec == nil || rec.AnsweredVia != nil {
+		t.Fatalf("kept on another occurrence: %+v", rec)
+	}
+	if err := d.RecordInteractionAnswerer(ctx, "ix_answered", &at, web); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecordInteractionAnswerer(ctx, "ix_answered", &at, CardAnswerer{Kind: AnsweredWithToken}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.FinishInteraction(WithEndedBy(ctx, EndedByDevice), "ix_answered", "resolved", &proto.Resolution{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.FinishInteraction(WithEndedBy(ctx, EndedByDevice), "ix_finished_first", "resolved", &proto.Resolution{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecordInteractionAnswerer(ctx, "ix_finished_first", nil, CardAnswerer{Kind: AnsweredInChannel, Channel: "lark"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.FinishInteraction(WithEndedBy(ctx, EndedByExpired), "ix_expired", "expired", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecordInteractionAnswerer(ctx, "ix_expired", nil, web); err != nil {
+		t.Fatal(err)
+	}
+
+	recs, err := d.Interactions(ctx, "m1", "s1", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := d.InteractionsPage(ctx, InteractionQuery{Machine: "m1", Session: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, rows := range map[string][]InteractionRecord{"Interactions": recs, "InteractionsPage": page.Records} {
+		got := map[string]InteractionRecord{}
+		for _, r := range rows {
+			got[r.Interaction.ID] = r
+		}
+		if r := got["ix_answered"]; r.EndedBy != EndedByDevice || r.AnsweredVia == nil || *r.AnsweredVia != web {
+			t.Fatalf("%s: answered: %q %+v", name, r.EndedBy, r.AnsweredVia)
+		}
+		if r := got["ix_finished_first"]; r.AnsweredVia == nil || r.AnsweredVia.Channel != "lark" {
+			t.Fatalf("%s: finished before its answerer was kept: %+v", name, r.AnsweredVia)
+		}
+		if r := got["ix_expired"]; r.EndedBy != EndedByExpired || r.AnsweredVia != nil {
+			t.Fatalf("%s: expired: %q %+v", name, r.EndedBy, r.AnsweredVia)
+		}
+	}
+
+	later := proto.Interaction{ID: "ix_answered", MachineID: "m1", SessionID: "s1", Kind: proto.IxPermission, CreatedAt: at.Add(time.Minute)}
+	if err := d.InsertInteraction(ctx, later); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := d.InteractionRecord(ctx, "ix_answered"); rec == nil || rec.Status != "pending" || rec.EndedBy != "" || rec.AnsweredVia != nil {
+		t.Fatalf("a later occurrence kept the earlier answerer: %+v", rec)
+	}
+}
+
 // Each combination of filters returns the same rows the single OR statement did: newest first, limited, and a
 // session alone matches that session id on every machine.
 // LateAnswer records answers given after a card expired: one question at a time, added up, the status kept; a card
@@ -1928,6 +2103,14 @@ func TestSettings(t *testing.T) {
 	if ok, err := d.Setting(ctx, "assistant", &v); !ok || err != nil || v.Launcher != "cc_max" {
 		t.Fatalf("setting = %+v %v %v", v, ok, err)
 	}
+	if empty, err := d.Settings(ctx, nil); err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("empty batch: %v %v", empty, err)
+	}
+	values, err := d.Settings(ctx, []string{"assistant", "missing", "assistant"})
+	if err != nil || len(values) != 1 || values["assistant"] == nil {
+		t.Fatalf("batch: %v %v", values, err)
+	}
+
 }
 
 func TestSessionViews(t *testing.T) {

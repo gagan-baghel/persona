@@ -190,7 +190,7 @@ describe("a mail item's body with mail off", () => {
     expect(lines.clipped).toContain("is cut short");
     expect(lines.unknown).toContain("may be cut short");
     expect(lines.whole).not.toMatch(/cut short/);
-    for (const line of Object.values(lines)) expect(line).toContain("the hub machine");
+    for (const line of Object.values(lines)) expect(line).toContain("the Persona server");
     for (const [clipped, state] of [[true, "clipped"], [false, "whole"], [undefined, "unknown"]] as const) {
       world.clipped = clipped;
       await act(async () => root.render(<MailBody key={state} item={mailItem()} />));

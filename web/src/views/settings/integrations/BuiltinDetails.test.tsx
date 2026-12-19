@@ -18,7 +18,7 @@ import { integrationManagerID, integrationResourceID, type IntegrationCatalogIte
 import { resetManagerChoice } from "../../../lib/manager-choice";
 import { setRoster } from "../../../lib/managers";
 import { applyCompleteSessions, getState, subscribe } from "../../../lib/store";
-import { IntegrationDetail } from "../IntegrationDetail";
+import { IntegrationDetail } from "../../../test/legacy-integration-detail";
 import { buildIntegrationCatalog } from "./catalog";
 import { projectedCatalogItem, projectionStatus } from "./projectedCatalog";
 

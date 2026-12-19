@@ -33,9 +33,9 @@ func TestPromptFilesLocalBuiltinAgyUnixGuards(t *testing.T) {
 			t.Fatal("expected connected builtin agy runtime")
 		}
 		// Set spawned builtinAgyPID to an unrelated high PID (not self and not an ancestor of peer).
-		n.runtimeHost.agy.mu.Lock()
-		n.runtimeHost.agy.pid = 99999999
-		n.runtimeHost.agy.mu.Unlock()
+		n.runtimeHost.agy().mu.Lock()
+		n.runtimeHost.agy().pid = 99999999
+		n.runtimeHost.agy().mu.Unlock()
 
 		wantUnsupported := i18n.T(i18n.Default, "assistant-schedule.file_runtime_unsupported")
 		for _, tc := range []struct {

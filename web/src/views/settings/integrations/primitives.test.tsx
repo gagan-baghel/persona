@@ -54,6 +54,7 @@ describe("integrations v2 shared primitives (#18077)", () => {
     });
 
     const hero = host.querySelector("[data-integration-hero]")!;
+    expect(hero.querySelector("[data-group]")).not.toBeNull();
     expect(hero.querySelector("h1")?.textContent).toBe("arXiv");
     expect(hero.textContent).toContain("Extension");
     expect(hero.textContent).toContain("Running · No setup needed");
@@ -169,6 +170,7 @@ describe("integrations v2 shared primitives (#18077)", () => {
     expect(ro.textContent).toContain("Admin page");
 
     const danger = host.querySelector("[data-integration-danger]")!;
+    expect(danger.querySelector("[data-group]")).not.toBeNull();
     expect(danger.querySelector("h3")?.textContent).toBe(t("settings-extensions.danger_title"));
     expect(danger.textContent).toContain("Uninstall");
     expect(danger.textContent).toContain("Can be reinstalled later.");

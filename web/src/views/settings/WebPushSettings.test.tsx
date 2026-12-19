@@ -4,6 +4,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../i18n";
 import type { WebPushState, WebPushSupport } from "../../lib/web-push";
 
 const sendTest = vi.fn();
@@ -99,10 +100,41 @@ describe("unified browser notification details", () => {
   it("explains an older hub and denied permission", async () => {
     state = { loaded: true, working: false, hubMissing: true };
     await render();
-    expect(text()).toContain("当前 hub 版本过旧");
+    expect(text()).toContain(t("settings-notifications.webpush_old_hub"));
     state = { loaded: true, working: false, status: { subscribed: false } };
     permission = "denied";
     await render();
     expect(text()).toContain("当前浏览器已阻止本站的通知权限");
+  });
+
+  it("ignores rapid double clicks while sendTestPush is in flight and suppresses post-unmount toast", async () => {
+    state = { loaded: true, working: false, status: { subscribed: true, service: "FCM", current: true } };
+    await render();
+
+    let resolveFirst!: () => void;
+    sendTest.mockImplementationOnce(() => new Promise<void>((r) => { resolveFirst = r; }));
+    await act(async () => {
+      button("发送测试")!.click();
+      button("发送测试")!.click();
+    });
+    expect(sendTest).toHaveBeenCalledTimes(1);
+    expect(button("发送测试")!.disabled).toBe(true);
+    await act(async () => {
+      resolveFirst();
+      await Promise.resolve();
+    });
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(button("发送测试")!.disabled).toBe(false);
+
+    toast.mockClear();
+    let resolveSecond!: () => void;
+    sendTest.mockImplementationOnce(() => new Promise<void>((r) => { resolveSecond = r; }));
+    await act(async () => { button("发送测试")!.click(); });
+    act(() => root.unmount());
+    await act(async () => {
+      resolveSecond();
+      await Promise.resolve();
+    });
+    expect(toast).not.toHaveBeenCalled();
   });
 });

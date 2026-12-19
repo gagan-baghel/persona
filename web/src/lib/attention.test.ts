@@ -19,6 +19,9 @@ describe("标签页标题", () => {
   it("0 个时不加前缀，和原来的标题一样", () => {
     expect(tabTitle("设置", 0)).toBe("设置 · Persona");
     expect(tabTitle("Persona", 0)).toBe("Persona");
+    // a call that is live leads it (#20700)
+    expect(tabTitle("设置", 3, "● 通话中 03:12")).toBe("● 通话中 03:12 · (3) 设置 · Persona");
+    expect(tabTitle("Persona", 0, "● On call 00:05")).toBe("● On call 00:05 · Persona");
     expect(tabTitle("", 0)).toBe("Persona");
   });
 });

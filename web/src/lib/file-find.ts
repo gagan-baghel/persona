@@ -1,24 +1,18 @@
 // ⌘K's file search (docs/web/web.md "Command palette", views/palette/FilesSection.tsx): the files under a conversation's (or a
 // terminal pane's) directory, listed by the node (`/machines/{mid}/fs/find`, one request) and matched here as the
 // user types. No DOM: the matcher, the loader and the walk for an older node are tested in file-find.test.ts.
+// FilesSection imports this module only when the palette first opens somewhere it can search, off the idle tier; what
+// it draws and acts on without searching is in lib/file-hits.ts (#20587).
 import { api, ApiError, enc } from "./api";
+import type { FileContext, FileHit } from "./file-hits";
 import { joinPath, type FsListing } from "./files";
-import type { Route } from "./router";
-import { paneCwd } from "./terminals";
-import type { TermSpace } from "./terminals";
+
+export { fileContext, highlightRuns, hitPath, mentionOf, type FileContext, type FileHit, type Run } from "./file-hits";
 
 // ── the matcher ──────────────────────────────────────────
 
 /** The most files one search lists. */
 export const MAX_FILE_HITS = 50;
-
-export interface FileHit {
-  /** The path as the node listed it: relative to the directory, with `/`. */
-  path: string;
-  score: number;
-  /** Indexes into `path` of the characters that matched (ascending), to draw them. */
-  matched: number[];
-}
 
 // What a character matched is worth. A match at the start of a word (after / . - _ space) or at a camelCase hump says
 // more than one in the middle of a word; characters that follow each other beat scattered ones; the file's own name
@@ -74,12 +68,28 @@ function inOrder(lower: string, term: string): boolean {
 // Scratch space of the alignment, reused between files.
 let scratch = { prev: new Float64Array(0), cur: new Float64Array(0), from: new Int32Array(0) };
 
+/** Lower-cases `path`, returning a UTF-16 index map back to `path` only when case folding changes string length. */
+function foldPath(path: string): { lower: string; toOrig: number[] | null } {
+  const lower = path.toLowerCase();
+  if (lower.length === path.length) return { lower, toOrig: null };
+  let folded = "";
+  const toOrig: number[] = [];
+  for (let i = 0; i < path.length; ) {
+    const cp = String.fromCodePoint(path.codePointAt(i)!);
+    const low = cp.toLowerCase();
+    folded += low;
+    for (let k = 0; k < low.length; k++) toOrig.push(i + Math.min(k, cp.length - 1));
+    i += cp.length;
+  }
+  return { lower: folded, toOrig };
+}
+
 /**
  * The best way `term` (lower case) can be laid over `path`: its score and, when asked, where its characters land.
  * A dynamic program over (character of the term, position in the path), so "App" in "src/AppView/app.ts" finds the
  * hump of AppView rather than the first scattering of a, p, p. null when it does not fit.
  */
-function align(path: string, lower: string, term: string, nameStart: number, positions: boolean): { score: number; at: number[] } | null {
+function align(path: string, lower: string, toOrig: number[] | null, term: string, nameStart: number, positions: boolean): { score: number; at: number[] } | null {
   const n = lower.length;
   const m = term.length;
   if (m === 0 || n < m || !inOrder(lower, term)) return null;
@@ -105,7 +115,8 @@ function align(path: string, lower: string, term: string, nameStart: number, pos
         cur[j] = NEG;
         continue;
       }
-      const gain = boundary(path, j) + (j >= nameStart ? IN_NAME : 0);
+      const origJ = toOrig ? toOrig[j] : j;
+      const gain = boundary(path, origJ) + (j >= nameStart ? IN_NAME : 0);
       if (i === 0) {
         cur[j] = gain - (j < nameStart ? LEAD * j : 0); // a match deep in the folders is worth less; a name is where it is
         if (positions) from[i * n + j] = -1;
@@ -141,7 +152,7 @@ function align(path: string, lower: string, term: string, nameStart: number, pos
     // trace back from the end through the choice each position made
     let j = end;
     for (let i = m - 1; i >= 0; i--) {
-      at.push(j);
+      at.push(toOrig ? toOrig[j] : j);
       j = from[i * n + j];
     }
     at.reverse();
@@ -151,13 +162,13 @@ function align(path: string, lower: string, term: string, nameStart: number, pos
 
 /** How well `path` matches all of `terms` (lower case), or null when one of them does not. */
 function scorePath(path: string, terms: string[], positions: boolean): FileHit | null {
-  const lower = path.toLowerCase();
-  const nameStart = path.lastIndexOf("/") + 1;
+  const { lower, toOrig } = foldPath(path);
+  const nameStart = lower.lastIndexOf("/") + 1;
   const name = lower.slice(nameStart);
   let score = 0;
   const marks = new Set<number>();
   for (const term of terms) {
-    const a = align(path, lower, term, nameStart, positions);
+    const a = align(path, lower, toOrig, term, nameStart, positions);
     if (!a) return null;
     score += a.score;
     if (name === term) score += NAME_EXACT;
@@ -202,66 +213,10 @@ export function createFileSearch(files: readonly string[]): FileSearch {
       lastMatches = hits.map((h) => h.path);
       hits.sort(byRank);
       // positions only for the ones listed
-      return hits.slice(0, limit).map((h) => scorePath(h.path, terms, true) ?? h);
+      const max = Number.isNaN(limit) ? 0 : Math.max(0, Math.trunc(limit));
+      return max > 0 ? hits.slice(0, max).map((h) => scorePath(h.path, terms, true) ?? h) : [];
     },
   };
-}
-
-/** A stretch of text to draw, matched or not. */
-export interface Run {
-  text: string;
-  hit: boolean;
-}
-
-/** `text` (the part of a hit's path starting at `offset`) cut into runs, the characters the hit matched apart. */
-export function highlightRuns(text: string, offset: number, matched: readonly number[]): Run[] {
-  const at = new Set(matched);
-  const runs: Run[] = [];
-  for (let i = 0; i < text.length; i++) {
-    const hit = at.has(offset + i);
-    const last = runs[runs.length - 1];
-    if (last && last.hit === hit) last.text += text[i];
-    else runs.push({ text: text[i], hit });
-  }
-  return runs;
-}
-
-/** What Mod+Enter copies: the path as the agent's input takes a file, `@path`. */
-export const mentionOf = (hit: Pick<FileHit, "path">) => `@${hit.path}`;
-
-// ── what the search is over ──────────────────────────────
-
-/** Where the user is, as far as files go: a computer and a directory on it. */
-export interface FileContext {
-  mid: string;
-  cwd: string;
-}
-
-/**
- * The directory to search: the conversation's (a session, or the pane a tab opens on), or the working directory of
- * the terminal pane the /terminal page has open. null elsewhere: there is nothing to search in.
- */
-export function fileContext(
-  route: Route,
-  pane: { mid: string; sid: string } | undefined,
-  sessionCwd: (mid: string, sid: string) => string | undefined,
-  spacesOf: (mid: string) => readonly TermSpace[] | undefined,
-): FileContext | null {
-  if (pane) {
-    const cwd = sessionCwd(pane.mid, pane.sid)?.trim();
-    return cwd ? { mid: pane.mid, cwd } : null;
-  }
-  if (route.name === "terminal" && route.mid && route.id) {
-    const spaces = spacesOf(route.mid);
-    const cwd = spaces ? paneCwd(spaces, route.id).trim() : "";
-    return cwd ? { mid: route.mid, cwd } : null;
-  }
-  return null;
-}
-
-/** The path the file viewer opens for a hit. */
-export function hitPath(ctx: FileContext, hit: Pick<FileHit, "path">): string {
-  return joinPath(ctx.cwd, hit.path);
 }
 
 // ── the index ────────────────────────────────────────────
@@ -303,18 +258,23 @@ const WALK_SKIP = new Set([".git", ".hg", ".svn", "node_modules", "__pycache__",
  * ends with its shallow files rather than one deep corner. A folder that cannot be read is skipped.
  */
 export async function walkTree(list: (dir: string) => Promise<FsListing>, root: string, limits: WalkLimits = WALK_LIMITS): Promise<FileIndex> {
+  const maxFolders = Number.isFinite(limits.folders) ? Math.max(0, Math.floor(limits.folders)) : limits.folders === Infinity ? Infinity : 0;
+  const maxFiles = Number.isFinite(limits.files) ? Math.max(0, Math.floor(limits.files)) : limits.files === Infinity ? Infinity : 0;
+  const parallel = Number.isFinite(limits.parallel) ? Math.max(1, Math.floor(limits.parallel)) : 1;
   const files: string[] = [];
   let truncated = false;
   let level: string[] = [""];
   let asked = 0;
   while (level.length && !truncated) {
     const next: string[] = [];
-    for (let i = 0; i < level.length && !truncated; i += limits.parallel) {
-      const batch = level.slice(i, i + limits.parallel);
-      if (asked + batch.length > limits.folders) {
+    for (let i = 0; i < level.length && !truncated; ) {
+      const remaining = maxFolders - asked;
+      if (remaining <= 0) {
         truncated = true;
         break;
       }
+      const batch = level.slice(i, i + Math.min(parallel, remaining));
+      i += batch.length;
       asked += batch.length;
       const listings = await Promise.all(batch.map((rel) => list(rel ? joinPath(root, rel) : root).catch(() => null)));
       listings.forEach((listing, k) => {
@@ -323,11 +283,12 @@ export async function walkTree(list: (dir: string) => Promise<FsListing>, root: 
           const rel = batch[k] ? `${batch[k]}/${e.name}` : e.name;
           if (e.dir) {
             if (!WALK_SKIP.has(e.name)) next.push(rel);
-          } else if (files.length < limits.files) files.push(rel);
+          } else if (files.length < maxFiles) files.push(rel);
           else truncated = true;
         }
         if (listing.truncated) truncated = true;
       });
+      if (asked === maxFolders && (i < level.length || next.length > 0)) truncated = true;
     }
     level = next;
   }

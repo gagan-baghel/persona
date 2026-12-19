@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	neturl "net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,6 +51,8 @@ var setDirs = []struct {
 type DB struct {
 	pool          *guardedPool // the pools and their guards (guardedpool.go)
 	sets          Sets
+	compatibility CompatibilityPolicy
+	stepCatalog   func(MigrationTrack) []ControlledMigration
 	todoStateOnce sync.Once
 	todoState     TodoStateMachine
 	// olderHub: the hub's database is shared with the default manager's settings table, which a hub build from before
@@ -59,6 +63,10 @@ type DB struct {
 	closeDone chan struct{}
 	// pids are the server processes of this pool's connections (OtherManagers tells them from another process's).
 	pids *pidSet
+	// writerLease, when set on a manager pool, fences all setting writes against the active epoch (writer_lease.go).
+	writerLease atomic.Pointer[ManagerWriterLease]
+	// reconcileDecisionDial is nil in production; db tests wrap a real session to prove close-without-unlock behavior.
+	reconcileDecisionDial reconcileDecisionDialFunc
 }
 
 // QueryRow runs one ordinary read on the existing pool. It carries no manager-owned types.
@@ -68,13 +76,25 @@ func (d *DB) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
 
 // Transaction runs fn in one transaction on the existing pool.
 func (d *DB) Transaction(ctx context.Context, fn func(pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, d.pool, fn)
+	lease := d.WriterLease()
+	if lease == nil {
+		return pgx.BeginFunc(ctx, d.pool, fn)
+	}
+	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		return fn(&writerTx{Tx: tx, db: d, lease: lease})
+	})
 }
 
 // TransactionContext is Transaction whose fn gets the transaction's ctx: a query through d on it (rather than on tx)
 // asks the pool for a second connection, which the pool guard counts as a re-entrant acquire (guardedpool.go).
 func (d *DB) TransactionContext(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
-	return d.pool.txFunc(ctx, pgx.TxOptions{}, fn)
+	lease := d.WriterLease()
+	if lease == nil {
+		return d.pool.txFunc(ctx, pgx.TxOptions{}, fn)
+	}
+	return d.pool.txFunc(ctx, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		return fn(ctx, &writerTx{Tx: tx, db: d, lease: lease})
+	})
 }
 
 // ReadSnapshot runs related reads against the same committed state.
@@ -150,6 +170,19 @@ func Attach(ctx context.Context, url string, sets Sets, opts ...OpenOption) (*DB
 	return attach(ctx, url, sets, opts)
 }
 
+// AttachReadOnly attaches to the database at raw with every transaction read-only (Postgres refuses any write): the
+// readouts and dry runs of the assistant's commands (north-star, owner-utterances backfill --dry-run).
+func AttachReadOnly(ctx context.Context, raw string, sets Sets) (*DB, error) {
+	u, err := neturl.Parse(raw)
+	if err != nil {
+		return nil, errors.New("not a postgres:// URL")
+	}
+	q := u.Query()
+	q.Set("default_transaction_read_only", "on")
+	u.RawQuery = q.Encode()
+	return attach(ctx, u.String(), sets, nil)
+}
+
 func attach(ctx context.Context, url string, sets Sets, opts []OpenOption) (*DB, error) {
 	cfg := newOpenConfig(opts)
 	pids := &pidSet{}
@@ -158,7 +191,7 @@ func attach(ctx context.Context, url string, sets Sets, opts []OpenOption) (*DB,
 	if err != nil {
 		return nil, err
 	}
-	return &DB{pool: pool, sets: sets, pids: pids}, nil
+	return &DB{pool: pool, sets: sets, pids: pids, compatibility: cfg.compatibility, stepCatalog: cfg.stepCatalog}, nil
 }
 
 // Check connects the way Open does and lets go again, migrating nothing: a new hub binary waiting to take over
@@ -182,11 +215,18 @@ func (d *DB) BackendPIDs() []int32 { return d.pids.list() }
 // Session-level advisory locks (LockKeyRotation, LockManagerMove) use this instead of
 // borrowing a pooled slot (#18578).
 func (d *DB) dialDedicatedConn(ctx context.Context, purpose string) (*pgx.Conn, func(), error) {
+	c, closeFn, err := d.dialDedicatedConnContext(ctx, purpose)
+	return c, func() { closeFn(context.Background()) }, err
+}
+
+// dialDedicatedConnContext is dialDedicatedConn with a close whose caller must supply a bounded context.
+func (d *DB) dialDedicatedConnContext(ctx context.Context, purpose string) (*pgx.Conn, func(context.Context), error) {
 	cfg := d.pool.primary.p.Config().ConnConfig.Copy()
 	cfg.Tracer = nil
 	if cfg.RuntimeParams == nil {
 		cfg.RuntimeParams = map[string]string{}
 	}
+	delete(cfg.RuntimeParams, "statement_timeout")
 	delete(cfg.RuntimeParams, "idle_in_transaction_session_timeout")
 	delete(cfg.RuntimeParams, "lock_timeout")
 	if base := cfg.RuntimeParams["application_name"]; base != "" && purpose != "" {
@@ -207,12 +247,12 @@ func (d *DB) dialDedicatedConn(ctx context.Context, purpose string) (*pgx.Conn, 
 		d.pids.add(pid)
 	}
 	var once sync.Once
-	closeFn := func() {
+	closeFn := func(ctx context.Context) {
 		once.Do(func() {
 			if d.pids != nil {
 				d.pids.remove(pid)
 			}
-			_ = c.Close(context.Background())
+			_ = c.Close(ctx)
 		})
 	}
 	return c, closeFn, nil
@@ -265,7 +305,7 @@ func connectPool(ctx context.Context, url, app string, role PoolRole, maxConns i
 	}
 	applySessionTimeouts(cfg.ConnConfig.RuntimeParams, role, openCfg)
 	cfg.MaxConns = maxConns
-	if rp != nil && rp.sem != nil {
+	if rp != nil {
 		cfg.ConnConfig.Tracer = releaseTracer{rp: rp}
 	}
 	cfg.AfterConnect = func(_ context.Context, c *pgx.Conn) error {
@@ -335,8 +375,8 @@ func (d *DB) CloseContext(ctx context.Context) error {
 	}
 }
 
-// migrate runs the pending migrations of the database's sets, in order, each in its own transaction, recording them
-// in schema_migrations.
+// migrate runs pending migrations in order, each in its own transaction unless a
+// fresh database needs controlled steps to reach its first writable generation.
 func (d *DB) migrate(ctx context.Context) error {
 	return d.migrateFrom(ctx, migrations)
 }
@@ -400,50 +440,94 @@ func (d *DB) migrateFrom(ctx context.Context, fsys fs.FS) error {
 		return err
 	}
 	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, schemaMigrationLock) //nolint:errcheck
-	if err := splitSchemaMigrations(ctx, conn); err != nil {
-		return err
-	}
-	ledger, err := readSchemaRecords(ctx, conn, true)
+	layout, err := readMigrationLayout(ctx, conn)
 	if err != nil {
 		return err
 	}
+	ledger, err := layout.read(ctx, conn)
+	if err != nil {
+		return err
+	}
+	// Compatibility recognizes historical aliases before the actual ledger is rewritten.
+	candidate := ledger.normalizedCopy()
+	fresh := ledger.Fresh()
+	var bootstrapSteps map[string][]ControlledMigration
 	for _, part := range parts {
 		track := MigrationTrack{part}
-		gen := ledger.Generation(track)
-		if !CurrentCompatibility(track).Write.includes(gen) {
-			return fmt.Errorf("%w: %s generation %d", ErrUnsupportedGeneration, track, gen)
+		policy := CurrentCompatibility(track)
+		explicitPolicy := d.compatibility.Track == track
+		if explicitPolicy {
+			policy = d.compatibility
 		}
-	}
-	for _, r := range renumbered {
-		if !ledger.records.named(r.from) {
-			continue // renumberMigration would change no row
-		}
-		if err := renumberMigration(ctx, conn, r.from, r.to); err != nil {
-			return fmt.Errorf("renumber migration %s: %w", r.from, err)
-		}
-		if ledger, err = readSchemaRecords(ctx, conn, true); err != nil {
+		result, err := candidate.ClassifyAt(policy, candidate.Generation(track))
+		if err != nil {
 			return err
 		}
+		// Implicit baseline Open is also used to initialize a new track in an existing database.
+		initializeTrack := !explicitPolicy && result.Status.code == "untracked" &&
+			policy.Write.Min == BaselineGeneration && len(policy.RequiredMigrations) == 0
+		if !result.Writable && !initializeTrack {
+			return incompatibleMigration(policy, result)
+		}
+		if fresh && policy.Write.Min > BaselineGeneration {
+			steps := d.stepCatalog(track)
+			n := policy.Write.Min - BaselineGeneration
+			if n > int64(len(steps)) {
+				return fmt.Errorf("%w: bootstrap %s to generation %d: missing step from generation %d",
+					ErrMigrationPrerequisite, track, policy.Write.Min, BaselineGeneration+len(steps))
+			}
+			if err := validateMigrationSteps(track, steps[:n]); err != nil {
+				return fmt.Errorf("%w: bootstrap %s: %v", ErrMigrationPrerequisite, track, err)
+			}
+			if bootstrapSteps == nil {
+				bootstrapSteps = make(map[string][]ControlledMigration)
+			}
+			bootstrapSteps[part] = steps[:n]
+		}
+	}
+	// Publish a high-generation layout and its receipts atomically. If startup is interrupted,
+	// a retry must still see an empty database instead of a partially initialized baseline.
+	var writer migrationConn = conn
+	var bootstrapTx pgx.Tx
+	if len(bootstrapSteps) != 0 {
+		bootstrapTx, err = conn.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer bootstrapTx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
+		writer = bootstrapTx
+	}
+	relation := layout.relation()
+	if !layout.split {
+		if err := splitSchemaMigrations(ctx, writer, relation); err != nil {
+			return err
+		}
+	}
+	if err := ledger.renumberMigrations(ctx, writer, relation, nil); err != nil {
+		return err
 	}
 	for _, part := range parts {
-		if err := migrateSet(ctx, conn, fsys, part, plan[part], ledger.records); err != nil {
+		for _, step := range bootstrapSteps[part] {
+			if err := applyStepTx(ctx, bootstrapTx, layout, &ledger, step, nil); err != nil {
+				return fmt.Errorf("bootstrap %s/%s: %w", part, step.ID, err)
+			}
+		}
+		// Each step recorded its ordinary prefix in ledger.records. Only the tail remains.
+		if err := migrateSet(ctx, writer, layout, fsys, part, plan[part], ledger.records); err != nil {
 			return err
 		}
+	}
+	if bootstrapTx != nil {
+		return bootstrapTx.Commit(ctx)
 	}
 	return nil
 }
 
-// schemaMigrationsSplit says whether schema_migrations is already as splitSchemaMigrations' statements leave it: a
-// table in the schema CREATE TABLE makes it in, with a part column and a bigint version, without
-// schema_migrations_pkey, and with a relation named schema_migrations_version_part next to it. Each condition is what
-// one statement's IF [NOT] EXISTS, or the type it sets, looks at.
-const schemaMigrationsSplit = `SELECT coalesce((
-	SELECT c.relkind = 'r' AND n.nspname = current_schema()
-		AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'part' AND a.attnum > 0 AND NOT a.attisdropped)
-		AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'version' AND a.atttypid = 'bigint'::regtype)
-		AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = c.oid AND k.conname = 'schema_migrations_pkey')
-		AND EXISTS (SELECT 1 FROM pg_class i WHERE i.relnamespace = c.relnamespace AND i.relname = 'schema_migrations_version_part')
-	FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass('schema_migrations')), false)`
+type migrationConn interface {
+	execer
+	schemaQuerier
+	Begin(context.Context) (pgx.Tx, error)
+}
 
 // splitSchemaMigrations makes schema_migrations, or gives one from before the split its part column: the rows it has
 // keep part NULL, and a version may have a row for each part. It also widens an int version to bigint, as a
@@ -452,21 +536,14 @@ const schemaMigrationsSplit = `SELECT coalesce((
 // migrations done: v0.8.2 itself was run against such databases (#10618; TestOlderBuildAfterTimestampedMigrations
 // replays only its catalog check and its read). A table that is so already is left alone: an ALTER TABLE
 // that changes nothing still takes an ACCESS EXCLUSIVE lock and a transaction id, on every start.
-func splitSchemaMigrations(ctx context.Context, conn *pgxpool.Conn) error {
-	var split bool
-	if err := conn.QueryRow(ctx, schemaMigrationsSplit).Scan(&split); err != nil {
-		return fmt.Errorf("schema_migrations: %w", err)
-	}
-	if split {
-		return nil
-	}
+func splitSchemaMigrations(ctx context.Context, conn execer, relation string) error {
 	for _, q := range []string{
-		`CREATE TABLE IF NOT EXISTS schema_migrations (
+		`CREATE TABLE IF NOT EXISTS ` + relation + ` (
 			version bigint NOT NULL, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now(), part text)`,
-		`ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS part text`,
-		`ALTER TABLE schema_migrations DROP CONSTRAINT IF EXISTS schema_migrations_pkey`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS schema_migrations_version_part ON schema_migrations (version, (coalesce(part, '')))`,
-		`ALTER TABLE schema_migrations ALTER COLUMN version TYPE bigint`,
+		`ALTER TABLE ` + relation + ` ADD COLUMN IF NOT EXISTS part text`,
+		`ALTER TABLE ` + relation + ` DROP CONSTRAINT IF EXISTS schema_migrations_pkey`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS schema_migrations_version_part ON ` + relation + ` (version, (coalesce(part, '')))`,
+		`ALTER TABLE ` + relation + ` ALTER COLUMN version TYPE bigint`,
 	} {
 		if _, err := conn.Exec(ctx, q); err != nil {
 			return fmt.Errorf("schema_migrations: %w", err)
@@ -552,7 +629,7 @@ func planMigrations(fsys fs.FS, parts []string) (map[string][]migrationFile, err
 
 // migrateSet applies part's migrations (planMigrations) that part has not (recs), adding each to recs as it records
 // it.
-func migrateSet(ctx context.Context, conn *pgxpool.Conn, fsys fs.FS, part string, files []migrationFile, recs schemaRecords) error {
+func migrateSet(ctx context.Context, conn migrationConn, layout migrationLayout, fsys fs.FS, part string, files []migrationFile, recs schemaRecords) error {
 	for _, f := range files {
 		if recs.done(f.version, f.name, part) {
 			continue
@@ -562,7 +639,13 @@ func migrateSet(ctx context.Context, conn *pgxpool.Conn, fsys fs.FS, part string
 			return err
 		}
 		err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			return applyMigration(ctx, tx, part, f, func() error {
+			return applyMigration(ctx, tx, layout.relation(), part, f, func() error {
+				if err := layout.useMigrationSchema(ctx, tx); err != nil {
+					return err
+				}
+				if part == "manager" && f.name == "20261216101009_assistant_search_incremental.sql" {
+					return upgradeSearchFingerprints(ctx, tx, string(sql))
+				}
 				_, err := tx.Exec(ctx, string(sql))
 				return err
 			})
@@ -576,14 +659,18 @@ func migrateSet(ctx context.Context, conn *pgxpool.Conn, fsys fs.FS, part string
 }
 
 // applyMigration records a migration in the same transaction as its changes and assertions.
-func applyMigration(ctx context.Context, tx pgx.Tx, part string, f migrationFile, change func() error) error {
-	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '0'; SET LOCAL idle_in_transaction_session_timeout = '0'`); err != nil {
+func applyMigration(ctx context.Context, tx pgx.Tx, relation, part string, f migrationFile, change func() error) error {
+	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '0'; SET LOCAL lock_timeout = '0'; SET LOCAL idle_in_transaction_session_timeout = '0'`); err != nil {
 		return err
 	}
 	if err := change(); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version, name, part) VALUES ($1, $2, $3)`, f.version, f.name, part)
+	return recordMigration(ctx, tx, relation, part, f)
+}
+
+func recordMigration(ctx context.Context, tx pgx.Tx, relation, part string, f migrationFile) error {
+	_, err := tx.Exec(ctx, `INSERT INTO `+relation+` (version, name, part) VALUES ($1, $2, $3)`, f.version, f.name, part)
 	return err
 }
 
@@ -614,19 +701,41 @@ func migrationVersion(name string) (int64, error) {
 	return strconv.ParseInt(prefix, 10, 64)
 }
 
+// Free reused version slots before inserting ordinary rows. Open repairs the whole
+// ledger (nil files). A controlled step only repairs aliases for its own track.
+func (l *MigrationLedger) renumberMigrations(ctx context.Context, conn migrationConn, relation string, files []migrationFile) error {
+	for _, r := range renumbered {
+		if !l.records.named(r.from) {
+			continue // renumberMigration would change no row
+		}
+		if files != nil && !slices.ContainsFunc(files, func(f migrationFile) bool { return f.name == r.to }) {
+			continue
+		}
+		if err := renumberMigration(ctx, conn, relation, r.from, r.to); err != nil {
+			return fmt.Errorf("renumber migration %s: %w", r.from, err)
+		}
+		ledger, err := readSchemaRecords(ctx, conn, true, relation)
+		if err != nil {
+			return err
+		}
+		l.records = ledger.records
+	}
+	return nil
+}
+
 // renumberMigration moves a database's record of migration from (applied under its old number) to to's name and
 // number; when to is recorded already, the old record only goes away.
-func renumberMigration(ctx context.Context, conn *pgxpool.Conn, from, to string) error {
+func renumberMigration(ctx context.Context, conn migrationConn, relation, from, to string) error {
 	version, err := migrationVersion(to)
 	if err != nil {
 		return err
 	}
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM schema_migrations WHERE name = $1
-			AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = $2)`, from, version); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM `+relation+` WHERE name = $1
+			AND EXISTS (SELECT 1 FROM `+relation+` WHERE version = $2)`, from, version); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE schema_migrations SET version = $2, name = $3 WHERE name = $1`, from, version, to)
+		_, err := tx.Exec(ctx, `UPDATE `+relation+` SET version = $2, name = $3 WHERE name = $1`, from, version, to)
 		return err
 	})
 }

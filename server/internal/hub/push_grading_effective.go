@@ -40,18 +40,12 @@ func evaluatePushGradingEffective(
 		level = assistantwire.LevelP2
 	}
 	outcome := pushGradingOutcome{Allow: true, Level: level}
-	if policy.system || !cfg.Enabled {
+	if policy.system || policy.scheduledBriefing || !cfg.Enabled {
 		return outcome
 	}
 
-	action := cfg.Actions.P1
-	switch level {
-	case assistantwire.LevelP0:
-		action = cfg.Actions.P0
-	case assistantwire.LevelP2:
-		action = cfg.Actions.P2
-	}
-	if action == "push" {
+	action := assistantwire.PushGradingActionForLevel(wirePushGradingEffective(cfg), level)
+	if action == assistantwire.PushGradingActionPush {
 		return outcome
 	}
 
@@ -70,7 +64,7 @@ func evaluatePushGradingEffective(
 
 	outcome.Allow = false
 	switch action {
-	case "silence":
+	case assistantwire.PushGradingActionSilence:
 		outcome.Reason = pushGradingOutcomeSilenced
 	default:
 		// Configuration validation restricts actions to push, hold, and silence.
@@ -111,54 +105,34 @@ type pushGradingEvaluation struct {
 	AttentionHeld  bool
 }
 
-func pushLevelRank(level string) int {
-	switch level {
-	case assistantwire.LevelP0:
-		return 0
-	case assistantwire.LevelP2:
-		return 2
-	default:
-		return 1
-	}
-}
-
 // applyPushGradingNotifyUserLevel derives the effective level for a NotifyPush
 // (notify_user) alert under cfg when grading or attention mode is active.
-// Level-less main-conversation alerts use cfg.NotifyUser.Main (default P0);
-// level-less non-main alerts use cfg.NotifyUser.Others (default P1); and
-// non-main alerts are capped to no more urgent than cfg.NotifyUser.OthersMax
-// when configured.
-func applyPushGradingNotifyUserLevel(cfg pushGradingEffective, attnActive, isMain bool, explicitLevel, derivedLevel string) string {
-	if !cfg.Enabled {
-		// When push grading is disabled (including explicit owner enabled:false),
-		// never apply base or extension notify_user overrides during attention modes:
-		// keep only the built-in attention-mode main-conversation rule.
-		if !attnActive {
-			return derivedLevel
-		}
-		if explicitLevel == "" {
-			if isMain {
-				return assistantwire.LevelP0
-			}
-			return assistantwire.LevelP1
-		}
-		return derivedLevel
+// Level-less main-conversation alerts use cfg.NotifyUser.Main (default P1) and
+// level-less non-main alerts use cfg.NotifyUser.Others (default P1), except
+// server-verified owner-subscribed or one-time owner-requested alerts
+// (PushGateSubscribed), which default to P0 unless cfg explicitly overrides
+// notify_user.main / notify_user.others. Non-main alerts are capped to no more
+// urgent than cfg.NotifyUser.OthersMax when configured.
+func applyPushGradingNotifyUserLevel(cfg pushGradingEffective, attnActive, isMain bool, explicitLevel, derivedLevel string, gateClass assistantwire.PushGateClass) string {
+	return assistantwire.ApplyPushGradingNotifyUserLevel(wirePushGradingEffective(cfg), attnActive, isMain, explicitLevel, derivedLevel, gateClass)
+}
+
+// wirePushGradingEffective exposes only the resolved fields a manager needs to reach the same local notification verdict.
+func wirePushGradingEffective(cfg pushGradingEffective) assistantwire.PushGradingEffective {
+	return assistantwire.PushGradingEffective{
+		Enabled: cfg.Enabled,
+		Actions: assistantwire.PushGradingActions{
+			P0: assistantwire.PushGradingAction(cfg.Actions.P0),
+			P1: assistantwire.PushGradingAction(cfg.Actions.P1),
+			P2: assistantwire.PushGradingAction(cfg.Actions.P2),
+		},
+		NotifyUser: assistantwire.PushGradingNotifyUser{
+			Main:      cfg.NotifyUser.Main,
+			Others:    cfg.NotifyUser.Others,
+			OthersMax: cfg.NotifyUser.OthersMax,
+		},
+		By: cfg.By,
 	}
-	level := derivedLevel
-	if explicitLevel == "" {
-		if isMain {
-			level = normalizePushLevel(cfg.NotifyUser.Main)
-		} else {
-			level = normalizePushLevel(cfg.NotifyUser.Others)
-		}
-	}
-	if !isMain && cfg.NotifyUser.OthersMax != "" {
-		maxLevel := normalizePushLevel(cfg.NotifyUser.OthersMax)
-		if pushLevelRank(level) < pushLevelRank(maxLevel) {
-			level = maxLevel
-		}
-	}
-	return level
 }
 
 func pushGradingAllowAction(hush bool) string {
@@ -215,6 +189,19 @@ func evaluatePushGradingDecision(
 		inputLevel = assistantwire.LevelP2
 	}
 
+	// A scheduled briefing's first-turn notify_user or its finished push is the delivery of the briefing itself: push
+	// grading, including active attention modes, must not hold or silence it. The policy flag is set only when the
+	// assistant marks the notification and push grading is on, so this never weakens the default decision gate.
+	if policy.scheduledBriefing {
+		return pushGradingEvaluation{
+			Allow:          true,
+			InputLevel:     inputLevel,
+			EffectiveLevel: inputLevel,
+			Action:         "push",
+			Source:         "scheduled_briefing",
+		}
+	}
+
 	// Hub system alerts (pairing, computer joining) are always P0 and are never
 	// modified or held by base push grading config or extension layers.
 	if policy.system {
@@ -261,8 +248,8 @@ func evaluatePushGradingDecision(
 		if policy.derivedLevel {
 			explicit = ""
 		}
-		baseLevel = applyPushGradingNotifyUserLevel(baseCfg, attn.Active(), policy.mainConv, explicit, inputLevel)
-		effectiveLevel = applyPushGradingNotifyUserLevel(cfg, attn.Active(), policy.mainConv, explicit, inputLevel)
+		baseLevel = applyPushGradingNotifyUserLevel(baseCfg, attn.Active(), policy.mainConv, explicit, inputLevel, policy.gateClass)
+		effectiveLevel = applyPushGradingNotifyUserLevel(cfg, attn.Active(), policy.mainConv, explicit, inputLevel, policy.gateClass)
 	}
 
 	// Active owner attention mode runs first and is never weakened by an
@@ -326,6 +313,20 @@ func evaluatePushGradingDecision(
 			EffectiveLevel: effectiveLevel,
 			Action:         pushGradingAllowAction(hush),
 			Source:         pushGradingSourceAttention,
+		}
+	}
+
+	if !cfg.Enabled {
+		if reason := policy.decisionGateHeldReason(); reason != "" {
+			return pushGradingEvaluation{
+				Allow:          false,
+				InputLevel:     inputLevel,
+				EffectiveLevel: effectiveLevel,
+				Reason:         reason,
+				LiveReason:     reason,
+				Action:         "hold",
+				Source:         pushGradingDecisionSource(cfg, pushGradingOutcome{Level: effectiveLevel}),
+			}
 		}
 	}
 

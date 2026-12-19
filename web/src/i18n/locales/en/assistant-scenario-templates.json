@@ -48,8 +48,7 @@
   "interval_label": "Interval (minutes)",
   "interval_hint": "From {min} to {max} minutes.",
   "schedule_hint": "You can adjust the full schedule again during review. The routine remains off until you turn it on.",
-  "advanced": "Advanced",
-  "advanced_note": "Model, effort, computer, and working directory stay inherited from Assistant. On the review screen, open Advanced to set task-local overrides when the hub supports them. Raw model IDs stay inside Advanced.",
+  "advanced_note": "Model, effort, computer, and working directory stay inherited from Assistant. On the review screen, open Advanced to set task-local overrides when the Persona server supports them. Raw model IDs stay inside Advanced.",
   "safe_default": "Starts off in Plan mode. Nothing runs or is created until you review the prompt and add the routine. Reports and reply suggestions are drafts only.",
   "review": "Review routine"
 }

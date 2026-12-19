@@ -1,0 +1,73 @@
+{
+  "cases": [
+    {
+      "name": "entry_presentation",
+      "input": {
+        "recommendation": {
+          "digest": "entry-presentation",
+          "baseline": [{
+            "scope": "web:regular",
+            "region_id": "core/composer.actions",
+            "variant": "dense",
+            "entries": [
+              {"id": "core/composer.meter", "slot": "bottom-bar", "variant": "bar"},
+              {"id": "core/composer.tools"}
+            ]
+          }, {
+            "scope": "web:regular", "region_id": "core/navigation.sidebar-conversations",
+            "indent": {"heading_units": 3, "row_units": 6, "anchor": "disclosure"}
+          }],
+          "indent_choices": [{
+            "scope": "web:regular", "region_id": "core/navigation.sidebar-conversations",
+            "min_heading_units": 0, "max_heading_units": 4, "default_heading_units": 3,
+            "min_row_units": 0, "max_row_units": 8, "default_row_units": 6,
+            "anchors": ["disclosure", "dot"], "default_anchor": "disclosure"
+          }],
+          "entry_choices": [
+            {
+              "scope": "web:regular", "region_id": "core/composer.actions", "id": "core/composer.meter",
+              "slots": ["in-composer", "bottom-bar"], "variants": ["bar", "ring"], "visibilities": ["pinned", "more", "hidden"]
+            },
+            {"scope": "web:regular", "region_id": "core/composer.actions", "id": "core/composer.tools", "variants": []}
+          ]
+        },
+        "patch": {
+          "owner": {"kind": "hub_public", "hub_scope": "example-hub", "manager_id": "layout-manager"},
+          "revision": "layout-a",
+          "operations": [
+            {
+              "op": "set_slot",
+              "target": {"scope": "web:regular", "region_id": "core/composer.actions", "id": "core/composer.meter"},
+              "slot": "in-composer"
+            },
+            {
+              "op": "set_entry_variant",
+              "target": {"scope": "web:regular", "region_id": "core/composer.actions", "id": "core/composer.meter"},
+              "variant": "ring"
+            },
+            {
+              "op": "clear_override",
+              "target": {"scope": "web:regular", "region_id": "core/composer.actions", "id": "core/composer.tools"},
+              "leaf": "slot"
+            },
+            {
+              "op": "clear_override",
+              "target": {"scope": "web:regular", "region_id": "core/composer.actions", "id": "core/composer.tools"},
+              "leaf": "entry_variant"
+            },
+            {
+              "op": "set_indent",
+              "target": {"scope": "web:regular", "region_id": "core/navigation.sidebar-conversations"},
+              "indent": {"heading_units": 0, "anchor": "dot"}
+            },
+            {
+              "op": "clear_override",
+              "target": {"scope": "web:regular", "region_id": "core/navigation.sidebar-conversations"},
+              "leaf": "indent"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

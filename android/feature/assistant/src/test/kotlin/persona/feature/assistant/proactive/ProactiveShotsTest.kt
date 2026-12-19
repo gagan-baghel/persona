@@ -85,7 +85,8 @@ class ProactiveShotsTest {
     private class FakeApi(var table: List<ScheduledTask>, val runs: List<Run>) : ProactiveApi {
         override suspend fun tasks() = table
         override suspend fun saveTask(task: ScheduledTask): ScheduledTask {
-            val saved = task.copy(inbox = task.inbox ?: table.firstOrNull { it.id == task.id }?.inbox)
+            val previous = table.firstOrNull { it.id == task.id }
+            val saved = task.copy(push = task.push ?: previous?.push, inbox = task.inbox ?: previous?.inbox)
             table = table.map { if (it.id == saved.id) saved else it }
             return saved
         }
@@ -215,7 +216,8 @@ class ProactiveShotsTest {
         rule.onNodeWithText(inboxWords.first()).assertDoesNotExist()
         page = "routine:morning"
         rule.waitForIdle()
-        rule.onAllNodes(hasScrollAction() and hasAnyDescendant(hasText(words.morning)))[0]
+        // Use the outer LazyColumn directly: scrolling down can detach the top name/prompt items matching words.morning.
+        rule.onAllNodes(hasScrollAction())[0]
             .performScrollToNode(hasText(inboxWords.first()))
         rule.onNodeWithText(inboxWords.first()).assertExists()
         if (language == "en") {

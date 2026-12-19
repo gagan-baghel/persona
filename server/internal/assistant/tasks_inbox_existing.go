@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/links"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -79,12 +81,35 @@ func (s *Service) linkExistingTaskInbox(ctx context.Context, conversation string
 		b.mu.Unlock()
 		return fmt.Errorf("%w: inbox_item %q was linked to another task meanwhile", errInboxTaskClaimed, it.ID)
 	}
+	src, title, rawURL, prov := inboxItemLinkMeta(it)
+	b.mu.Unlock()
+	auth := links.AuthorityExplicit()
+	if source.InboxMatch != "" {
+		auth = links.AuthorityAutomatic()
+	}
+	if _, blocked, _, err := taskapp.PersistGovernedInboxLink(ctx, s.store(), todo.ID, source.InboxItem, src, title, rawURL, prov,
+		links.SourceKindPlan(), auth, links.ConfidenceNone(), time.Now().UTC()); err != nil {
+		return err
+	} else if blocked {
+		return fmt.Errorf("inbox_item %q was previously rejected from task %s", source.InboxItem, todo.ID)
+	}
+	b.mu.Lock()
+	if err := b.checkTaskInbox(conversation, source); err != nil {
+		b.mu.Unlock()
+		return err
+	}
+	it = b.items[source.InboxItem]
+	if it.Agent != nil && it.Agent.TodoID != "" && it.Agent.TodoID != todo.ID {
+		b.mu.Unlock()
+		return fmt.Errorf("%w: inbox_item %q was linked to another task meanwhile", errInboxTaskClaimed, it.ID)
+	}
 	w := beginWrite(it)
-	changed := it.Agent == nil || it.Agent.TodoID != todo.ID
+	changed := it.Agent == nil || it.Agent.TodoID != todo.ID || it.Agent.TaskMatchOf != "" || it.Agent.TaskMatchHigh
 	if it.Agent == nil {
 		it.Agent = &InboxAgent{State: AgentSkipped}
 	}
 	it.Agent.TodoID = todo.ID
+	it.Agent.TaskMatchOf, it.Agent.TaskMatchHigh = "", false
 	for _, ref := range activeAgents {
 		seen := false
 		for _, entry := range it.Chain {

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -8,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/readiness"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -64,8 +67,8 @@ func TestReadinessPendingDeviceHandover(t *testing.T) {
 	check := func(wantCode, wantMachine string) {
 		t.Helper()
 		r := getReadiness(t, s, "probe=1", "en")
-		step := readinessStep(t, r, StepComputer)
-		if r.Ready || r.Mode != ReadinessSetup || step.Code != wantCode || step.Machine != wantMachine || r.Probe != nil {
+		step := readinessStep(t, r, readiness.StepComputer)
+		if r.Ready || r.Mode != readiness.ReadinessSetup || step.Code != wantCode || step.Machine != wantMachine || r.Probe != nil {
 			t.Fatalf("readiness after handover: %+v", r)
 		}
 		if wantMachine != "" && (r.Machine == nil || r.Machine.ID != wantMachine || r.Machine.Name != "Example Laptop") {
@@ -100,5 +103,5 @@ func TestReadinessPendingDeviceHandover(t *testing.T) {
 	f.hello.Assistant.MachineID = "own-laptop"
 	f.devices = []Device{{ID: "own-laptop", Name: "Example Laptop", Kind: "link"}}
 	f.mu.Unlock()
-	check(codeNodeUnreachable, "own-laptop")
+	check(readiness.CodeNodeUnreachable, "own-laptop")
 }

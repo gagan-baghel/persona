@@ -18,9 +18,7 @@ func TestTLSIdentityRenewal(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	names := []string{"example.com", "192.0.2.1", "2001:db8::1"}
 	cert, pin, err := loadOrCreateTLS(dir, names, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	meshNoError(t, err)
 	if !regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`).MatchString(pin) {
 		t.Fatalf("invalid pin format: %q", pin)
 	}
@@ -28,16 +26,12 @@ func TestTLSIdentityRenewal(t *testing.T) {
 		t.Fatalf("invalid SHA-256 pin: %v", err)
 	}
 	key := cert.PrivateKey.(*ecdsa.PrivateKey)
-	if key.Curve != elliptic.P256() {
-		t.Fatal("identity is not P-256")
-	}
+	meshEqual(t, "identity curve", key.Curve, elliptic.P256())
 	if err := cert.Leaf.CheckSignature(cert.Leaf.SignatureAlgorithm, cert.Leaf.RawTBSCertificate, cert.Leaf.Signature); err != nil {
 		t.Fatalf("certificate is not self signed: %v", err)
 	}
 	for _, host := range names {
-		if err := cert.Leaf.VerifyHostname(host); err != nil {
-			t.Fatal(err)
-		}
+		meshNoError(t, cert.Leaf.VerifyHostname(host))
 	}
 	for _, entry := range []struct {
 		path string
@@ -71,9 +65,7 @@ func TestTLSIdentityRejectsBrokenKey(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hub.key")
 	broken := []byte("invalid identity")
-	if err := os.WriteFile(path, broken, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	meshNoError(t, os.WriteFile(path, broken, 0o600))
 	if _, _, err := loadOrCreateTLS(dir, []string{"example.com"}, time.Now()); err == nil {
 		t.Fatal("broken key was accepted")
 	}
@@ -85,30 +77,15 @@ func TestTLSIdentityRejectsBrokenKey(t *testing.T) {
 func TestTLSConcurrentIdentityCreation(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "tls")
 	const creators = 8
-	pins := make(chan string, creators)
-	errs := make(chan error, creators)
-	var wg sync.WaitGroup
-	for range creators {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, pin, err := loadOrCreateTLS(dir, []string{"example.com"}, time.Now())
-			pins <- pin
-			errs <- err
-		}()
+	var group sync.WaitGroup
+	var pins [creators]string
+	var errs [creators]error
+	for i := range creators {
+		group.Go(func() { _, pins[i], errs[i] = loadOrCreateTLS(dir, []string{"example.com"}, time.Now()) })
 	}
-	wg.Wait()
-	close(pins)
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	want := <-pins
-	for pin := range pins {
-		if pin != want {
-			t.Fatal("concurrent creators used different keys")
-		}
+	group.Wait()
+	for i, pin := range pins {
+		meshNoError(t, errs[i])
+		meshEqual(t, "concurrent identity pin", pin, pins[0])
 	}
 }

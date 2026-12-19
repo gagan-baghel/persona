@@ -1,15 +1,18 @@
 package extmgr
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/botport"
+	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/connector"
-	"github.com/nwverse/persona/server/internal/githubwire"
-	"github.com/nwverse/persona/server/internal/imessagewire"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/subscriptions"
 )
@@ -71,60 +74,58 @@ func TestGoldenConnectorTools(t *testing.T) {
 	register()
 	golden(t, "connector_tools.assistant", show(true))
 	golden(t, "connector_tools.agent", show(false))
-	// With GitHub signed in: its read tools, for the assistant only.
-	withoutGitHub(h) // every manager registers a GitHub, signed out until the user signs in
-	if err := h.addConnector(signedInGitHub{newTestGitHub(t, githubwire.Config{}, "Mac", nil).(fullGitHub)}); err != nil {
-		t.Fatal(err)
+	if _, ok := builtinext.LookupProgram("github"); ok {
+		if err := h.addConnector(signedInGitHub(t)); err != nil {
+			t.Fatal(err)
+		}
+		golden(t, "connector_tools.assistant_with_github", show(true))
+		golden(t, "connector_tools.agent", show(false))
 	}
-	golden(t, "connector_tools.assistant_with_github", show(true))
-	golden(t, "connector_tools.agent", show(false))
 	// With iMessage handed to Persona (the switch is on by default): its read tools too.
 	register()
-	if err := h.addConnector(readableIMessage{newTestIMessage(t, imessagewire.Config{Machine: "mac"}, "Mac", nil).(fullIMessage)}); err != nil {
+	if err := h.addConnector(newTestIMessage(t)); err != nil {
 		t.Fatal(err)
 	}
 	golden(t, "connector_tools.assistant_with_imessage", show(true))
 	golden(t, "connector_tools.agent", show(false))
+	// While a meeting provider can join meetings: the assistant's meeting tools too (meetings_tools.go).
+	if botport.Available(h.modules()) {
+		register()
+		installFakeMeetingService(h).provider = routeProvider{start: time.Now().Add(26 * time.Hour).Truncate(time.Second)}
+		golden(t, "connector_tools.assistant_with_meetings", show(true))
+		golden(t, "connector_tools.agent", show(false))
+	}
 }
 
-// withoutGitHub leaves the registered connectors but GitHub (the test adds one of its own).
-func withoutGitHub(h *Manager) {
-	r := connector.NewRegistry(nil)
-	for _, c := range h.connectors.All() {
-		if c.ID() != "github" {
-			_ = r.Add(c)
+// TestMailSendLocalizesAcrossLanguages pins byte-for-byte parity between the bundled Mail extension's
+// mail_send catalog entry (compacted as on the JSON-RPC wire) and the host prompt template so
+// prompts.LocalizeTool recognizes and localizes mail_send for every language.
+func TestMailSendLocalizesAcrossLanguages(t *testing.T) {
+	var mailSend *prompts.MCPTool
+	for _, tl := range testMail(t).Tools() {
+		if tl.Name == "mail_send" {
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, tl.InputSchema); err != nil {
+				t.Fatalf("compact mail_send schema: %v", err)
+			}
+			mailSend = &prompts.MCPTool{
+				Name:        tl.Name,
+				Description: tl.Description,
+				InputSchema: compact.Bytes(),
+			}
+			break
 		}
 	}
-	h.connectors = r
-}
-
-type readableIMessage struct{ fullIMessage }
-
-func (readableIMessage) Status(context.Context) connector.Status {
-	return connector.Status{State: connector.StateOK}
-}
-
-// fullGitHub is the module's GitHub connector with every interface it implements, so that a wrapper keeps them.
-type fullGitHub interface {
-	githubwire.Connector
-	connector.ReadTools
-	connector.ReadJSON
-	connector.RefActions
-	connector.Recaller
-	connector.Events
-	connector.Inbox
-	connector.InboxSettler
-	connector.Archive
-	connector.Login
-	connector.Threads
-	connector.Machines
-}
-
-// signedInGitHub is the module's GitHub connector, always signed in.
-type signedInGitHub struct{ fullGitHub }
-
-func (signedInGitHub) Status(context.Context) connector.Status {
-	return connector.Status{State: connector.StateOK}
+	if mailSend == nil {
+		t.Fatal("mail_send missing from bundled Mail extension tools")
+	}
+	for _, lang := range []string{"en", "ja"} {
+		want := prompts.Tool("mail_send", lang)
+		got := prompts.LocalizeTool(*mailSend, lang)
+		if got.Description != want.Description || string(got.InputSchema) != string(want.InputSchema) {
+			t.Fatalf("mail_send did not localize for %s: host template and Mail tools.json drifted", lang)
+		}
+	}
 }
 
 func assertNoEmptyToolEnums(t *testing.T, tools []proto.Tool) {

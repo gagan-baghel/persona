@@ -13,15 +13,25 @@ Failed ADB commands and unusable frame counts stop the current scenario before i
 from functools import partial
 import json, os, re, statistics, sys, time
 
-from android_perf_capture import adb_command, frame_counts, write_report
+from android_perf_capture import adb_command, frame_counts, launch_activity, select_scenarios, write_report
 
+STYLES = ("glass", "brief", "board")
 serial, package, out = sys.argv[1:4]
-styles = sys.argv[4:] or ["glass", "brief", "board"]
+styles = sys.argv[4:] or STYLES
+if any(style not in STYLES for style in styles):
+    raise SystemExit(f"Invalid interface style; allowed styles: {', '.join(STYLES)}")
 RUNS = int(os.environ.get("RUNS", "10"))
 if RUNS < 1:
     raise SystemExit("RUNS must be positive")
 SWIPE_MS = int(os.environ.get("SWIPE_MS", "180"))
 SETTLE_S = float(os.environ.get("SETTLE_S", "0.9"))
+
+SCENARIOS = {
+    "agents": ["debug.openTab", "Agents"],
+    "inbox": ["debug.openTab", "Inbox"],
+    "chat": None,  # filled from argv env: a long conversation path
+}
+selected = select_scenarios(SCENARIOS, os.environ.get("ONLY"))
 
 adb = partial(adb_command, serial, timeout=60)
 
@@ -31,11 +41,11 @@ x = w // 2
 
 def launch(style, extras):
     adb("shell", "am", "force-stop", package)
-    args = ["shell", "am", "start", "-W", "-n", f"{package}/persona.android.debug.DebugEntryActivity",
+    args = ["-n", f"{package}/persona.android.debug.DebugEntryActivity",
             "--es", "debug.automation", "true", "--es", "debug.style", style]
     for i in range(0, len(extras), 2):
         args += ["--es", extras[i], extras[i + 1]]
-    adb(*args)
+    launch_activity(adb, *args)
 
 def fling(up=True):
     y1, y2 = (int(h * 0.78), int(h * 0.28)) if up else (int(h * 0.28), int(h * 0.78))
@@ -84,12 +94,6 @@ def summary():
         "frames": frame_times(text),
     }
 
-SCENARIOS = {
-    "agents": ["debug.openTab", "Agents"],
-    "inbox": ["debug.openTab", "Inbox"],
-    "chat": None,  # filled from argv env: a long conversation path
-}
-
 def run_scenario(style, name, extras):
     runs = []
     for i in range(RUNS):
@@ -114,9 +118,7 @@ if __name__ == "__main__":
     chat = os.environ.get("CHAT")
     result = {}
     for style in styles:
-        for name, extras in SCENARIOS.items():
-            if os.environ.get("ONLY") and name not in os.environ["ONLY"].split(","):
-                continue
+        for name, extras in selected.items():
             if name == "chat":
                 # Without a session path, the Persona tab: the assistant's long-running main conversation.
                 extras = ["debug.openSession", chat, "debug.conversationKind", "agent"] if chat else ["debug.openTab", "Persona"]

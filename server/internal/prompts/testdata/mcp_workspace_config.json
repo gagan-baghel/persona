@@ -1,0 +1,257 @@
+{
+  "workspace_attention_prefs/en": {
+    "Name": "workspace_attention_prefs",
+    "Description": "Read the digest window for routine task notifications. Pass digest_window_minutes to ask the owner to approve a change. Zero turns grouping off. Read the current value first so it can be restored.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "digest_window_minutes": {
+          "type": "integer",
+          "enum": [
+            0,
+            30,
+            60,
+            120
+          ]
+        }
+      }
+    }
+  },
+  "workspace_attention_prefs/ja": {
+    "Name": "workspace_attention_prefs",
+    "Description": "通常のタスク通知をまとめる時間を確認します。digest_window_minutes を指定すると、変更前に本人の確認を求めます。0 はまとめない設定です。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "digest_window_minutes": {
+          "type": "integer",
+          "enum": [
+            0,
+            30,
+            60,
+            120
+          ]
+        }
+      }
+    }
+  },
+  "workspace_attention_prefs/zh-Hans": {
+    "Name": "workspace_attention_prefs",
+    "Description": "读取常规任务通知的汇总时间窗口。提供 digest_window_minutes 可请用户确认修改。设为 0 可关闭汇总。先读取当前值，以便恢复。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "digest_window_minutes": {
+          "type": "integer",
+          "enum": [
+            0,
+            30,
+            60,
+            120
+          ]
+        }
+      }
+    }
+  },
+  "workspace_directions/en": {
+    "Name": "workspace_directions",
+    "Description": "List directions in this Task Workspace or pass id to read one. From the main conversation, pass notes to ask the owner to approve replacing that direction's notes. An empty string clears them. Read the current notes first so the prior text can be restored.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "workspace_directions/ja": {
+    "Name": "workspace_directions",
+    "Description": "このタスクワークスペースの方向を一覧表示します。id を指定すると、その方向の設定を読み取ります。メインチャットから notes を指定すると、説明の置き換えを本人に確認します。空文字で説明を消去できます。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "workspace_directions/zh-Hans": {
+    "Name": "workspace_directions",
+    "Description": "列出此任务工作台的方向，或用 id 读取一个方向。在主对话中提供 notes 可请用户确认替换方向说明。空字符串会清除说明。先读取当前说明，以便恢复。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "workspace_profiles/en": {
+    "Name": "workspace_profiles",
+    "Description": "Read the naming rules and independent-workspace preference for future tasks. Pass edit to ask the owner to approve a change. Omit rules to keep them and use null on an individual rule to restore its default. Read the current rules first so they can be restored.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "edit": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "workspace_rules": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "base_directory": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "task_directory_template": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "branch_template": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "task_workspace_preference": {
+              "type": "string",
+              "enum": [
+                "prefer-existing",
+                "prefer-new"
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "workspace_profiles/ja": {
+    "Name": "workspace_profiles",
+    "Description": "今後のタスクワークスペースの名前付けルールと、既存の作業場所を優先するか新規作成を優先するかを確認します。edit を指定すると、変更前に本人の確認を求めます。省略したルールは保持し、null を指定したルールは既定値に戻します。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "edit": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "workspace_rules": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "base_directory": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "task_directory_template": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "branch_template": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "task_workspace_preference": {
+              "type": "string",
+              "enum": [
+                "prefer-existing",
+                "prefer-new"
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "workspace_profiles/zh-Hans": {
+    "Name": "workspace_profiles",
+    "Description": "读取之后的任务所用的命名规则和独立工作区偏好。提供 edit 可请用户确认修改。省略某条规则会保留它，设为 null 会恢复该条规则的默认值。先读取当前配置，以便恢复。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "edit": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "workspace_rules": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "base_directory": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "task_directory_template": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "branch_template": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "task_workspace_preference": {
+              "type": "string",
+              "enum": [
+                "prefer-existing",
+                "prefer-new"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

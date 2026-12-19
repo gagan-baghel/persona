@@ -5,6 +5,8 @@ struct TodoHandoffSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     var todo: TodoItem
+    /// What it is handed over as: the Tasks page's task names it 「任务」 in the preview and the context sent along (#24893).
+    var kind: TodosLogic.TodoContextKind = .todo
     /// The to-do page's way to open the Agent (`TodoDetailView.openAgent`): pushed over that page. Nil: as before.
     var onOpenAgent: ((SessionKey) -> Void)? = nil
 
@@ -12,6 +14,7 @@ struct TodoHandoffSheet: View {
     @State private var instruction = ""
     /// 「新开一个」 presents NewChatView, which picks the computer, the folder and the launcher, and starts the Agent.
     @State private var showNewChat = false
+    @State private var detent: PresentationDetent = .medium
 
     // Existing Agent
     @State private var selectedSessionKey: SessionKey?
@@ -38,7 +41,7 @@ struct TodoHandoffSheet: View {
         model.allSessions.filter { $0.state.isLive && !$0.assistant && $0.key.group == hubGroup }
     }
 
-    private var contextTag: String { TodosLogic.formatTodoContext(title: todo.title, notes: todo.notes) }
+    private var contextTag: String { TodosLogic.formatTodoContext(title: todo.title, notes: todo.notes, kind: kind) }
 
     var body: some View {
         NavigationStack {
@@ -54,7 +57,9 @@ struct TodoHandoffSheet: View {
 
                 if mode == .newAgent {
                     Section {
-                        Text("Next, choose a computer, folder and launcher. This to-do and the notes below are sent together as the first message.")
+                        Text(kind == .task
+                             ? String(localized: "Next, choose a computer, folder and launcher. This task and the notes below are sent together as the first message.")
+                             : String(localized: "Next, choose a computer, folder and launcher. This to-do and the notes below are sent together as the first message."))
                             .font(Theme.Font.secondary)
                             .foregroundStyle(.secondary)
                     }
@@ -68,7 +73,7 @@ struct TodoHandoffSheet: View {
                 }
 
                 Section("Sent Along") {
-                    TodoPreviewCard(title: todo.title, notes: todo.notes)
+                    TodoPreviewCard(title: todo.title, notes: todo.notes, kind: kind)
                 }
 
                 if let err = errorMessage {
@@ -110,7 +115,11 @@ struct TodoHandoffSheet: View {
                 .background(Theme.pageBackground)
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
+        #if DEBUG
+        // `-showTodoHandoff YES` (screenshots): open at full height, with what is sent along in view.
+        .onAppear { if UserDefaults.standard.bool(forKey: "showTodoHandoff") { detent = .large } }
+        #endif
         .sheet(isPresented: $showNewChat) {
             // The new-chat form itself, with the todo: its context block goes ahead of the first message, the session
             // takes the todo's title, and only this hub's computers are offered.
@@ -192,6 +201,7 @@ struct TodoHandoffSheet: View {
 struct TodoPreviewCard: View {
     var title: String
     var notes: String?
+    var kind: TodosLogic.TodoContextKind = .todo
 
     var body: some View {
         HStack(alignment: .top, spacing: Theme.Space.s) {
@@ -204,7 +214,7 @@ struct TodoPreviewCard: View {
                 HStack(spacing: Theme.Space.xs) {
                     ThemedIcon(Theme.Icon.todo)
                         .font(Theme.Font.caption)
-                    Text("To-do · \(title)")
+                    Text(kind == .task ? String(localized: "Task · \(title)") : String(localized: "To-do · \(title)"))
                         .font(Theme.Font.bodyStrong)
                         .lineLimit(1)
                 }

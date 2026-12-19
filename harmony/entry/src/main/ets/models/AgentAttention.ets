@@ -2,7 +2,7 @@ import type { AgentView } from './AgentViewWire';
 import { AgentViewCard, agentViews } from './AgentViews';
 import { ResourceRow, Wire } from './Wire';
 
-/** Only routing and visibility take part in the badge, so a summary need never retain the user's answer or prompt. */
+/** Routing and visibility feed the badge. Question evidence is available to the matching Needs You row. */
 export class AgentAttentionCard {
   readonly id: string;
   readonly machine: string;
@@ -10,14 +10,21 @@ export class AgentAttentionCard {
   readonly kind: string;
   readonly held: boolean;
   readonly hidden: boolean;
+  readonly contextView?: Record<string, Object>;
+  readonly contextQuestion: string;
+  readonly contextCreatedAt: number;
 
-  constructor(id: string, machine: string, session: string, kind: string, held: boolean, hidden: boolean) {
+  constructor(id: string, machine: string, session: string, kind: string, held: boolean, hidden: boolean,
+    contextView?: Record<string, Object>, contextQuestion: string = '', contextCreatedAt: number = 0) {
     this.id = id;
     this.machine = machine;
     this.session = session;
     this.kind = kind;
     this.held = held;
     this.hidden = hidden;
+    this.contextView = contextView;
+    this.contextQuestion = contextQuestion;
+    this.contextCreatedAt = contextCreatedAt;
   }
 }
 
@@ -43,13 +50,49 @@ export function agentAttentionCards(input: Record<string, Object>[], manager: st
     const held = Wire.bool(card, 'delegating') || Wire.bool(envelope, 'delegating');
     const hidden = Wire.bool(card, 'hidden_by_directory') || Wire.bool(envelope, 'hidden_by_directory') ||
       Wire.bool(card, 'muted') || Wire.bool(envelope, 'muted');
-    result.push(new AgentAttentionCard(id, machine, session, kind, held, hidden));
+    const expires = Date.parse(Wire.text(card, 'expires_at'));
+    const context = kind === 'question' && Wire.text(card, 'tool_name') === 'ask_user' && !held && !hidden &&
+      !Wire.bool(card, 'private') && !Wire.text(card, 'mirror_of') &&
+      (!Number.isFinite(expires) || expires <= 0 || expires > Date.now()) ? Wire.object(card, 'context_view') : undefined;
+    const fallback = context ? Wire.text(context, 'fallback') : '';
+    if (context && fallback.length <= 4000 && fallback.trim() && Array.from(fallback).length <= 2000) {
+      const question = Wire.rows(card, 'questions')[0];
+      result.push(new AgentAttentionCard(id, machine, session, kind, held, hidden, context,
+        question ? Wire.text(question, 'question') : '', Date.parse(Wire.text(card, 'created_at')) || 0));
+    } else result.push(new AgentAttentionCard(id, machine, session, kind, held, hidden));
   }
   return result;
 }
 
 function sessionKey(machine: string, session: string): string {
   return machine + '/' + session;
+}
+
+export interface AssistantQuestionEvidenceRow {
+  card: AgentAttentionCard;
+  row: ResourceRow;
+}
+
+/** Route evidence through its Assistant chat. The open chat already presents its question in the transcript. */
+export function assistantQuestionEvidenceRows(cards: AgentAttentionCard[], conversations: ResourceRow[], current: ResourceRow,
+  hub: string, manager: string): AssistantQuestionEvidenceRow[] {
+  const currentTarget = current.kind === 'conversation' ? sessionKey(current.machine, current.session || current.id) : '';
+  const chats = new Map<string, ResourceRow>();
+  for (const row of conversations) {
+    if (row.kind !== 'conversation' || !row.machine || !row.id ||
+      row.group && row.group !== hub || row.manager && row.manager !== manager) continue;
+    const data = row.readData();
+    if (Wire.bool(data, 'archived') || Wire.bool(data, 'deleted') || Wire.bool(data, 'muted')) continue;
+    const target = sessionKey(row.machine, row.session || row.id);
+    if (target !== currentTarget) chats.set(target, row);
+  }
+  const matches: AssistantQuestionEvidenceRow[] = [];
+  for (const card of cards) {
+    if (!card.contextView) continue;
+    const row = chats.get(sessionKey(card.machine, card.session));
+    if (row) matches.push({ row: row, card: card });
+  }
+  return matches;
 }
 
 /**

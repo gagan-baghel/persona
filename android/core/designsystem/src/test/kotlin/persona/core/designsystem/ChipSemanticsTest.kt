@@ -166,6 +166,7 @@ class ChipSemanticsTest {
                     AssistantTrayBar(Modifier.testTag("bar")) {
                         AssistantTrayEntry("Needs you", 0, AssistantTrayTone.Pending, false, "Collapsed", {}, Modifier.testTag("e-needs"))
                         AssistantTrayEntry("In progress", 29, AssistantTrayTone.Progress, false, "Collapsed", {}, Modifier.testTag("e-progress"))
+                        AssistantTrayEntry("Parked", 6, AssistantTrayTone.Parked, false, "Collapsed", {}, Modifier.testTag("e-parked"))
                         AssistantTrayEntry("Finished", 18, AssistantTrayTone.Finished, false, "Collapsed", {}, Modifier.testTag("e-finished"))
                         AssistantTrayEntry("Held pushes", 4, AssistantTrayTone.Pending, false, "Collapsed", {}, Modifier.testTag("e-held"))
                     }
@@ -229,6 +230,8 @@ class ChipSemanticsTest {
                         assistantTrayColor(AssistantTrayTone.Pending) to palette.needsYou.dot
                     observed[Triple(style, dark, AssistantTrayTone.Progress)] =
                         assistantTrayColor(AssistantTrayTone.Progress) to palette.working.dot
+                    observed[Triple(style, dark, AssistantTrayTone.Parked)] =
+                        assistantTrayColor(AssistantTrayTone.Parked) to palette.idle.dot
                     observed[Triple(style, dark, AssistantTrayTone.Finished)] =
                         assistantTrayColor(AssistantTrayTone.Finished) to palette.positive
                     observed[Triple(style, dark, AssistantTrayTone.Agents)] =

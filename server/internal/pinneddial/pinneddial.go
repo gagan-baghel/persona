@@ -1,9 +1,4 @@
-// Package pinneddial dials addresses a caller has already checked: the numeric addresses a host name resolved to, raced
-// a little apart (Pinned), straight or through the operator's proxy with a CONNECT to the checked address (ThroughProxy).
-// A caller that resolves a name once, refuses it unless every answer passes its own policy, and then dials only those
-// answers cannot be moved to another address by a second DNS answer (rebinding): the proxy, too, sees the number, never
-// a name it could resolve again. Used by the repository check (assistant/repository) and the remote image route
-// (remoteimage).
+// Package pinneddial races prevalidated numeric addresses and preserves them through HTTP or SOCKS proxies.
 package pinneddial
 
 import (
@@ -15,12 +10,35 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/netproxy"
 	"golang.org/x/net/proxy"
 )
+
+func validZone(zone string) bool {
+	for i := range len(zone) {
+		b := zone[i]
+		if b <= 0x20 || b >= 0x7f || b == '%' || b == '[' || b == ']' || b == '/' || b == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+func validNumericTarget(target string, allowZone bool) bool {
+	host, port, err := net.SplitHostPort(target)
+	if err != nil || !netproxy.ValidPort(port) {
+		return false
+	}
+	addr, err := netip.ParseAddr(host)
+	z := addr.Zone()
+	return err == nil && (z == "" || allowZone && !addr.Is4In6() && validZone(z))
+}
 
 // ContextDial is a dial function that is also a proxy.Dialer and proxy.ContextDialer (for a SOCKS5 proxy).
 type ContextDial func(context.Context, string, string) (net.Conn, error)
@@ -33,12 +51,29 @@ func (d ContextDial) DialContext(ctx context.Context, network, address string) (
 	return d(ctx, network, address)
 }
 
-// Pinned dials port at one of ips, every one already past the caller's destination policy. Bounded numeric dials are
-// staggered (a new one every 250 ms, at most 4 at once) so a black-holed address cannot use up the caller's time; the
-// first that connects wins and the others are closed. There is no second DNS lookup, request retry or change to TLS
-// verification.
+// Pinned races validated addresses, staggering attempts by 250 ms with at most four in flight.
 func Pinned(parent context.Context, network, port string, ips []net.IPAddr, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
-	if len(ips) == 0 {
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
+	if !netproxy.ValidPort(port) {
+		return nil, errors.New("invalid port")
+	}
+	// Freeze the DNS answers before a worker starts. net.IP itself is a mutable slice.
+	var single [1]netip.Addr
+	targets := single[:0]
+	if len(ips) > 1 {
+		targets = make([]netip.Addr, 0, len(ips))
+	}
+	for _, ip := range ips {
+		a, ok := netip.AddrFromSlice(ip.IP)
+		a = a.Unmap()
+		if !ok || ip.Zone != "" && (!a.Is6() || !validZone(ip.Zone)) {
+			continue
+		}
+		targets = append(targets, a.WithZone(ip.Zone))
+	}
+	if len(targets) == 0 {
 		return nil, errors.New("no address to dial")
 	}
 	ctx, cancel := context.WithCancel(parent)
@@ -47,115 +82,105 @@ func Pinned(parent context.Context, network, port string, ips []net.IPAddr, dial
 		conn net.Conn
 		err  error
 	}
+	attempt := func(ip netip.Addr) (net.Conn, error) {
+		c, err := dial(ctx, network, net.JoinHostPort(ip.String(), port))
+		if c == nil && err == nil {
+			err = errors.New("dial returned nil connection")
+		}
+		if c != nil && err != nil {
+			c.Close()
+			c = nil
+		}
+		return c, err
+	}
+	// A single target without caller cancellation needs neither a worker nor a result channel.
+	if len(targets) == 1 && parent.Done() == nil {
+		return attempt(targets[0])
+	}
 	results := make(chan result)
 	next, active := 0, 0
 	start := func() {
-		target := net.JoinHostPort(ips[next].String(), port)
+		ip := targets[next]
 		next++
 		active++
 		go func() {
-			conn, err := dial(ctx, network, target)
+			c, err := attempt(ip)
 			select {
-			case results <- result{conn, err}:
+			case results <- result{c, err}:
 			case <-ctx.Done():
-				if conn != nil {
-					_ = conn.Close()
+				if c != nil {
+					c.Close()
 				}
 			}
 		}()
 	}
 	start()
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
+	var tick <-chan time.Time
+	if len(targets) > 1 {
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		tick = ticker.C
+	}
 	for {
 		select {
 		case r := <-results:
 			active--
-			if r.err == nil && r.conn != nil {
-				return r.conn, nil
-			}
-			if r.conn != nil {
-				_ = r.conn.Close()
-			}
-			err := r.err
-			if err == nil {
-				err = errors.New("dial returned nil connection")
-			}
-			if next == len(ips) && active == 0 {
+			if err := ctx.Err(); err != nil {
+				if r.conn != nil {
+					r.conn.Close()
+				}
 				return nil, err
 			}
-			if next < len(ips) {
-				start()
+			if r.err == nil || next == len(targets) && active == 0 {
+				return r.conn, r.err
 			}
-		case <-ticker.C:
-			if next < len(ips) && active < 4 {
-				start()
-			}
+		case <-tick:
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		}
+		if next < len(targets) && active < 4 {
+			start()
 		}
 	}
 }
 
-// ThroughProxy reaches target (a checked numeric host:port) through upstream, or straight with dial when upstream is
-// nil. The proxy is operator-controlled and may itself be on loopback: only the destination is subject to the caller's
-// policy, and the proxy receives its checked numeric address, never a host name it could resolve differently. HTTP and
-// HTTPS proxies get a CONNECT (3 s to answer), SOCKS5 ones a SOCKS connect.
+// ThroughProxy dials the checked numeric target directly or through a bounded proxy handshake.
 func ThroughProxy(ctx context.Context, upstream *url.URL, network, target string, dial ContextDial) (net.Conn, error) {
+	if !validNumericTarget(target, upstream == nil) {
+		return nil, errors.New("invalid target address")
+	}
 	if upstream == nil {
 		return dial(ctx, network, target)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	scheme := strings.ToLower(upstream.Scheme)
-	if scheme == "" {
-		scheme = "http"
+	address, err := netproxy.DialAddress(upstream)
+	if err != nil {
+		return nil, err
 	}
-	port := upstream.Port()
-	if port == "" {
-		switch scheme {
-		case "http":
-			port = "80"
-		case "https":
-			port = "443"
-		case "socks5", "socks5h":
-			port = "1080"
-		}
-	}
-	if upstream.Hostname() == "" || port == "" {
-		return nil, errors.New("invalid proxy")
-	}
-	address := net.JoinHostPort(upstream.Hostname(), port)
 	if scheme == "socks5" || scheme == "socks5h" {
-		var auth *proxy.Auth
-		if upstream.User != nil {
-			password, _ := upstream.User.Password()
-			auth = &proxy.Auth{User: upstream.User.Username(), Password: password}
-		}
-		d, err := proxy.SOCKS5("tcp", address, auth, dial)
+		d, err := proxy.FromURL(&url.URL{Scheme: scheme, Host: address, User: upstream.User}, dial)
 		if err != nil {
 			return nil, err
 		}
 		return d.(proxy.ContextDialer).DialContext(ctx, network, target)
-	}
-	if scheme != "http" && scheme != "https" {
-		return nil, errors.New("unsupported proxy scheme")
 	}
 	conn, err := dial(ctx, "tcp", address)
 	if err != nil {
 		return nil, err
 	}
 	connected := false
+	closeWire := sync.OnceFunc(func() { _ = conn.Close() })
+	stop := context.AfterFunc(ctx, closeWire)
 	defer func() {
+		stop()
 		if !connected {
-			_ = conn.Close()
+			closeWire()
 		}
 	}()
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	}
+	deadline, _ := ctx.Deadline()
+	_ = conn.SetDeadline(deadline)
 	// Keep the cancellation callback on the raw connection while TLS wraps it.
 	wire := conn
 	if scheme == "https" {
@@ -165,9 +190,10 @@ func ThroughProxy(ctx context.Context, upstream *url.URL, network, target string
 		}
 		wire = secure
 	}
-	req := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: target}, Host: target, Header: http.Header{}}
+	req := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: target}, Host: target}
 	if upstream.User != nil {
 		password, _ := upstream.User.Password()
+		req.Header = make(http.Header)
 		req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(upstream.User.Username()+":"+password)))
 	}
 	if err := req.Write(wire); err != nil {
@@ -181,25 +207,37 @@ func ThroughProxy(ctx context.Context, upstream *url.URL, network, target string
 	if resp.StatusCode != http.StatusOK {
 		return nil, errors.New("proxy refused CONNECT")
 	}
-	if !stop() {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return nil, context.Canceled
-	}
+	stop()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	_ = wire.SetDeadline(time.Time{})
 	connected = true
-	// Any tunnel bytes read with the response stay before the live connection.
-	// Do not consume or close CONNECT's body: the caller owns the tunnel now.
-	return &proxyConn{Conn: wire, reader: io.MultiReader(reader, wire)}, nil
+	// Return prefetched tunnel bytes before reading more from the live connection.
+	if n := reader.Buffered(); n > 0 {
+		pre, _ := reader.Peek(n)
+		return &proxyConn{Conn: wire, prefix: pre}, nil
+	}
+	return wire, nil
 }
 
 type proxyConn struct {
 	net.Conn
-	reader io.Reader
+	mu     sync.Mutex
+	prefix []byte
 }
 
-func (c *proxyConn) Read(b []byte) (int, error) { return c.reader.Read(b) }
+func (c *proxyConn) Read(b []byte) (int, error) {
+	c.mu.Lock()
+	if len(c.prefix) != 0 {
+		n := copy(b, c.prefix)
+		c.prefix = c.prefix[n:]
+		if len(c.prefix) == 0 {
+			c.prefix = nil
+		}
+		c.mu.Unlock()
+		return n, nil
+	}
+	c.mu.Unlock()
+	return c.Conn.Read(b)
+}

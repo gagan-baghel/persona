@@ -5,7 +5,8 @@
 // page's notifications on and says why. The "Alert sound" switch sits here too (#4057): it is this browser's alone
 // (lib/attention.ts), so it shows while the hub's prefs load, and it follows them. In the desktop app on a Mac,
 // "Show at the MacBook notch" follows (#7669, DesktopIslandSettings.tsx). Last, after the note that the rest is this browser's:
-// low-distraction mode, the hub's switch for every device (#8157, LowDistractionSettings.tsx).
+// low-distraction mode, the hub's switch for every device (#8157, LowDistractionSettings.tsx), and the hub-wide
+// Extension alerts per category (#13402, ExtensionAlertSettings.tsx), shown only when the hub announces the feature.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatDate, t } from "../../i18n";
 import { errorText, isAbort } from "../../lib/api";
@@ -14,11 +15,13 @@ import { DEFAULT_QUIET, durationText, loadNotifyPrefs, notifyPrefsGeneration, sa
 import { Button, cx, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { LowDistractionSettings } from "./LowDistractionSettings";
+import { ExtensionAlertSettings } from "./ExtensionAlertSettings";
 import { Group, Pill, Row, Switch } from "./SettingsParts";
 // Keep Web Push after LowDistractionSettings: their lazy preload order also changes App's measured first-screen bytes.
 import { loadWebPush, turnOffWebPush, turnOnWebPush, useWebPush, WebPushError, webPushFlag, webPushSupport } from "../../lib/web-push";
 import { WebPushSettings } from "./WebPushSettings";
 import { DesktopIslandSettings } from "./DesktopIslandSettings";
+import { UrgentCallRingSettings } from "./UrgentCallRingSettings";
 
 const DONE: { v: DonePref; key: string }[] = [
   { v: "off", key: "settings-notifications.done_off" },
@@ -173,6 +176,8 @@ export function NotificationSettings() {
 
       <DesktopIslandSettings />
 
+      <UrgentCallRingSettings />
+
       <Group footer={t("settings-notifications.sound_footer")}>
         <Row icon="volume" anchor="notify-sound" label={t("settings-notifications.sound")} hint={t("settings-notifications.sound_hint")}>
           <Switch on={sound} onChange={setAttentionSoundEnabled} label={t("settings-notifications.sound")} />
@@ -272,6 +277,10 @@ export function NotificationSettings() {
       <div className="mt-6">
         <LowDistractionSettings />
       </div>
+
+      {/* Extension alerts (#13402): the owner-wide mute per declared alert category, after the other hub-wide rows;
+          the component renders nothing unless the hub announces extension_notify_categories and the list is non-empty. */}
+      <ExtensionAlertSettings />
     </>
   );
 }

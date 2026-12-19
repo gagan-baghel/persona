@@ -1,9 +1,31 @@
+import PersonaModuleAPI
 import SwiftUI
 
 /// Every hit region of a worktree shares these commands and the exact host-owned creation target.
 struct WorktreeSidebarMenu: View, Equatable {
-    enum Command: CaseIterable {
+    enum Command: CaseIterable, Hashable {
         case open, newSession, newChild, rename, copyPath, copyName, openParent, delete
+
+        var placement: AgentWorktreePlacement {
+            switch self {
+            case .open: .open
+            case .newSession: .newAgent
+            case .newChild: .newChild
+            case .rename: .rename
+            case .copyPath: .copyPath
+            case .copyName: .copyName
+            case .openParent: .parent
+            case .delete: .delete
+            }
+        }
+
+        var section: Int {
+            switch self {
+            case .open, .newSession, .newChild, .rename: 0
+            case .copyPath, .copyName, .openParent: 1
+            case .delete: 2
+            }
+        }
 
         var title: LocalizedStringResource {
             switch self {
@@ -24,6 +46,7 @@ struct WorktreeSidebarMenu: View, Equatable {
         }
     }
 
+    @Environment(AppModel.self) private var model
     nonisolated let workspace: HostWorkspace
     nonisolated let parent: HostWorkspace?
     nonisolated let sessions: [Session]
@@ -60,53 +83,29 @@ struct WorktreeSidebarMenu: View, Equatable {
     #endif
 
     var body: some View {
-        Section {
-            Button { open(workspace) } label: {
-                Command.open.label(Theme.Icon.openSpace)
-            }
-            .accessibilityIdentifier("worktree.open")
-            Button { newSession(workspace) } label: {
-                Command.newSession.label(Theme.Icon.compose)
-            }
-            .disabled(!workspace.online || !workspace.available || workspace.cwd.isEmpty)
-            .accessibilityIdentifier("workspace.newSession")
-            Button { newChild(workspace) } label: {
-                Command.newChild.label(Theme.Icon.newWorktree)
-            }
-            .disabled(!workspace.online || !workspace.available)
-            .accessibilityIdentifier("workspace.newChild")
-            Button { rename(workspace) } label: {
-                Command.rename.label(Theme.Icon.edit)
-            }
-            .disabled(!workspace.online || !workspace.available)
-            .accessibilityIdentifier("worktree.rename")
-        }
-        Section {
-            Button { UIPasteboard.general.string = workspace.cwd } label: {
-                Command.copyPath.label(Theme.Icon.copy)
-            }
-            .disabled(workspace.cwd.isEmpty)
-            .accessibilityIdentifier("worktree.copyPath")
-            Button { UIPasteboard.general.string = workspace.title } label: {
-                Command.copyName.label(Theme.Icon.copy)
-            }
-            .accessibilityIdentifier("worktree.copyName")
-            if let parent {
-                Button { open(parent) } label: {
-                    Command.openParent.label(Theme.Icon.parentFolder)
-                }
-                .accessibilityIdentifier("worktree.openParent")
+        let layout = SecondaryLayout<AgentWorktreePlacement>(model.link(workspace.group))
+        let offered = Command.allCases.filter { command in
+            switch command {
+            case .openParent: parent != nil
+            case .delete: delete != nil && WorktreeDeletionTarget.offered(workspace)
+            default: true
             }
         }
-        // Previewed and confirmed in its sheet; never the main checkout or a parent of other worktrees.
-        if let delete, WorktreeDeletionTarget.offered(workspace) {
-            Section {
-                Button(role: .destructive) { delete(workspace) } label: {
-                    Command.delete.label(Theme.Icon.delete)
-                }
-                .disabled(!WorktreeDeletionTarget.allowed(workspace, hasChildren: hasChildren))
-                .accessibilityIdentifier("worktree.delete")
+        let pinned = offered.filter { layout.choice($0.placement) == .pinned }
+        let more = offered.filter { layout.choice($0.placement) == .more }
+        if !pinned.isEmpty {
+            Section { ForEach(pinned, id: \.self) { action($0) } }
+        }
+        ForEach([0, 1, 2], id: \.self) { section in
+            let native = offered.filter { $0.section == section && layout.choice($0.placement) == nil }
+            if !native.isEmpty {
+                Section { ForEach(native, id: \.self) { action($0) } }
             }
+        }
+        if !more.isEmpty {
+            Menu {
+                ForEach(more, id: \.self) { action($0) }
+            } label: { Label("More", systemImage: Theme.Icon.moreMenu) }
         }
         if let agent {
             Section { agentMenu(agent) }
@@ -119,6 +118,44 @@ struct WorktreeSidebarMenu: View, Equatable {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    @ViewBuilder private func action(_ command: Command) -> some View {
+        switch command {
+        case .open:
+            Button { open(workspace) } label: { command.label(Theme.Icon.openSpace) }
+                .accessibilityIdentifier("worktree.open")
+        case .newSession:
+            Button { newSession(workspace) } label: { command.label(Theme.Icon.compose) }
+                .disabled(!workspace.online || !workspace.available || workspace.cwd.isEmpty)
+                .accessibilityIdentifier("workspace.newSession")
+        case .newChild:
+            Button { newChild(workspace) } label: { command.label(Theme.Icon.newWorktree) }
+                .disabled(!workspace.online || !workspace.available)
+                .accessibilityIdentifier("workspace.newChild")
+        case .rename:
+            Button { rename(workspace) } label: { command.label(Theme.Icon.edit) }
+                .disabled(!workspace.online || !workspace.available)
+                .accessibilityIdentifier("worktree.rename")
+        case .copyPath:
+            Button { UIPasteboard.general.string = workspace.cwd } label: { command.label(Theme.Icon.copy) }
+                .disabled(workspace.cwd.isEmpty)
+                .accessibilityIdentifier("worktree.copyPath")
+        case .copyName:
+            Button { UIPasteboard.general.string = workspace.title } label: { command.label(Theme.Icon.copy) }
+                .accessibilityIdentifier("worktree.copyName")
+        case .openParent:
+            if let parent {
+                Button { open(parent) } label: { command.label(Theme.Icon.parentFolder) }
+                    .accessibilityIdentifier("worktree.openParent")
+            }
+        case .delete:
+            if let delete {
+                Button(role: .destructive) { delete(workspace) } label: { command.label(Theme.Icon.delete) }
+                    .disabled(!WorktreeDeletionTarget.allowed(workspace, hasChildren: hasChildren))
+                    .accessibilityIdentifier("worktree.delete")
             }
         }
     }

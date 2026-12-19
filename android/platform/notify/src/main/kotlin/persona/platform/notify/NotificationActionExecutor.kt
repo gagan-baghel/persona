@@ -78,7 +78,7 @@ internal class NotificationActionExecutor(
         if (createdAt != null && ix.createdAt != createdAt) return NotificationActionResult.Gone
         onInteraction(ix)
         if (NotificationPolicy.expired(ix, now())) return NotificationActionResult.Expired
-        if (session(ix.sessionKey)?.canApprove == false) return NotificationActionResult.ReadOnly
+        if (ix.isSupervisorHeld || session(ix.sessionKey)?.canApprove == false) return NotificationActionResult.ReadOnly
         val spec = NotificationPolicy.actions(ix).firstOrNull { it.key == key } ?: return NotificationActionResult.Invalid
         if (spec.authenticationRequired && locked()) return NotificationActionResult.Locked
         val resolution = NotificationPolicy.resolution(ix, key, reply) ?: return NotificationActionResult.Invalid

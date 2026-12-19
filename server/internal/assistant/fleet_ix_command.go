@@ -90,13 +90,11 @@ func commandInputError(err error) error {
 	}
 	switch re.Code {
 	case "command_input_line":
-		var d struct {
-			Problem string `json:"problem"`
-		}
+		var d map[string]string // {"problem": …}
 		_ = json.Unmarshal(re.Data, &d)
-		switch d.Problem {
+		switch problem := d["problem"]; problem {
 		case "empty", "too_long", "not_text", "control":
-			return commandInputRefused(re.Code, "command-input.line_"+d.Problem)
+			return commandInputRefused(re.Code, "command-input.line_"+problem)
 		}
 		return commandInputRefused(re.Code, "command-input.line_control")
 	case "command_input_unreachable":
@@ -105,6 +103,8 @@ func commandInputError(err error) error {
 		return commandInputRefused(re.Code, "command-input.refused_plain")
 	case "command_input_unconfirmed":
 		return commandInputRefused(re.Code, "command-input.unconfirmed")
+	case "command_input_gone": // the command waits for nothing any more: the card ends (codexPending)
+		return commandInputRefused(re.Code, "command-input.gone")
 	}
 	return err
 }

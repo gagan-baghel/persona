@@ -1,5 +1,8 @@
 Example owner replied in the source (original reply).
 
-Read the current state. If settled, call inbox_suggest with a conclusion (outcome done); if waiting on the other party, give only recap and follow (no kind; follow names who, next step and when to check), without another suggestion.
+Read the current state and call inbox_suggest with one of:
+- Completely settled (both the conversation and any follow-up actions are finished, or already tracked in personal_todo_list / task_list): submit a conclusion (outcome done).
+- Waiting on the other party or external progress (no extra action needed from Example owner or the assistant now): give only recap and follow (no kind; follow names who, next step and when to check; do not draft a duplicate reply).
+- No reply needed right now, yet an external or follow-up action remains for Example owner or the assistant: do not mark done; check personal_todo_list / task_list (read-only) first to avoid duplicates, then submit todo (attaching any relevant link) or handoff / agent (or keep an existing pending non-reply suggestion via recap only if it still stands). If the other party sent a new message after Example owner's reply that still needs a reply, handle that new message normally.
 
 Do not start Agents, send messages or directly perform actions visible to others in this turn. Use read-only investigation tools; the program executes suggestions only after Example owner confirms.

@@ -23,7 +23,7 @@ struct ExtensionMarketModelTests {
 
     private static let calendar = #"""
     {"market":"m1","market_name":"Example 插件","id":"example-calendar","name":"Example 日历","version":"0.9.0","tags":["日历"],
-     "permissions":[{"key":"runs_code","title":"在 hub 机器上运行程序"}]}
+     "permissions":[{"key":"runs_code","title":"在运行 Persona 服务器的电脑上运行程序"}]}
     """#
     private static let gateway = #"""
     {"market":"m1","id":"example-gateway","name":"Example 网关面板","version":"1.1.0","installed":"1.0.0","installed_source":"installed",
@@ -181,10 +181,10 @@ struct ExtensionMarketModelTests {
     }
 
     @Test func removalCopyCoversUnknownNoneOneAndSeveral() {
-        #expect(ExtensionMarketText.removalReason(nil) == "hub 不再读这个市场。从它装的扩展留着，但不再升级，直到用同样的地址把市场加回来。")
-        #expect(ExtensionMarketText.removalReason(0) == "hub 不再读这个市场。没有扩展是从它装的。")
-        #expect(ExtensionMarketText.removalReason(1) == "hub 不再读这个市场。从它装的 1 个扩展留着，但不再升级，直到用同样的地址把市场加回来。")
-        #expect(ExtensionMarketText.removalReason(2) == "hub 不再读这个市场。从它装的 2 个扩展留着，但不再升级，直到用同样的地址把市场加回来。")
+        #expect(ExtensionMarketText.removalReason(nil) == "Persona 服务器不再读这个市场。从它装的扩展留着，但不再升级，直到用同样的地址把市场加回来。")
+        #expect(ExtensionMarketText.removalReason(0) == "Persona 服务器不再读这个市场。没有扩展是从它装的。")
+        #expect(ExtensionMarketText.removalReason(1) == "Persona 服务器不再读这个市场。从它装的 1 个扩展留着，但不再升级，直到用同样的地址把市场加回来。")
+        #expect(ExtensionMarketText.removalReason(2) == "Persona 服务器不再读这个市场。从它装的 2 个扩展留着，但不再升级，直到用同样的地址把市场加回来。")
     }
 
     @Test func installingGoesThroughThePreviewsDigest() async throws {
@@ -197,7 +197,7 @@ struct ExtensionMarketModelTests {
         let expires = Date.now.addingTimeInterval(3600).ISO8601Format()
         hub.on("POST", "/api/v1/plugins/-/catalog/preview") { req in
             previewBody = try JSON.decoder.decode(JSONValue.self, from: req.body ?? Data())
-            return Data(#"{"preview_id":"pv1","manifest":{"id":"example-calendar","name":"Example 日历","version":"0.9.0"},"permissions":[{"key":"runs_code","title":"在 hub 机器上运行程序"}],"permissions_digest":"d1","expires_at":"\#(expires)","market":"m1"}"#.utf8)
+            return Data(#"{"preview_id":"pv1","manifest":{"id":"example-calendar","name":"Example 日历","version":"0.9.0"},"permissions":[{"key":"runs_code","title":"在运行 Persona 服务器的电脑上运行程序"}],"permissions_digest":"d1","expires_at":"\#(expires)","market":"m1"}"#.utf8)
         }
         hub.on("POST", "/api/v1/plugins/-/install") { req in
             installBody = try JSON.decoder.decode(JSONValue.self, from: req.body ?? Data())
@@ -330,7 +330,7 @@ struct ExtensionViewModelTests {
         // Drawing sends no action and no values; the context says where and for whom (docs/extensions/extensions.md「UI slots」, context).
         let body = try JSON.decoder.decode(JSONValue.self, from: hub.requests.last?.body ?? Data())
         #expect(body["action"] == nil && body["values"] == nil && body["state"] == nil)
-        #expect(body["context"]?["ui_version"] == .number(12) && body["context"]?["platform"] == .string("ios"))
+        #expect(body["context"]?["ui_version"] == .number(18) && body["context"]?["platform"] == .string("ios"))
         #expect(body["context"]?["tz"]?.string == TimeZone.current.identifier && body["context"]?["locale"]?.string?.isEmpty == false)
         #expect(body["context"]?["launcher"] == nil && body["context"]?["machine"] == nil)
     }

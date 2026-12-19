@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "memory-dream.schema.json",
+  "title": "Memory dreaming",
+  "description": "Owner-only automatic memory organization status and history, shared by the settings clients.",
+  "x-out": {
+    "go": "server/internal/assistantwire/memory_dream_gen.go",
+    "ts": "web/src/lib/memory-dream-wire.ts",
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/MemoryDreamWire.swift",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/MemoryDreamWire.kt",
+    "arkts": "harmony/entry/src/main/ets/models/MemoryDreamWire.ets"
+  },
+  "$defs": {
+    "MemoryDreamOperationID": {
+      "type": "string",
+      "x-id": "MemoryDreamOperationID",
+      "description": "The stable ID shared by a memory organization run and its undo operation."
+    },
+    "MemoryDreamPhase": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "off",
+        "waiting",
+        "running"
+      ]
+    },
+    "MemoryDreamState": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "no_change",
+        "changed",
+        "failed"
+      ]
+    },
+    "MemoryDreamKind": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "preferences",
+        "communication_style"
+      ]
+    },
+    "MemoryDreamReason": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "disabled",
+        "no_conversation",
+        "conversation_busy",
+        "computer_offline",
+        "daily_limit",
+        "no_input",
+        "checking",
+        "model",
+        "memory",
+        "interrupted",
+        "computer_update",
+        "changed_elsewhere"
+      ]
+    },
+    "MemoryDreamUndo": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "available",
+        "undone",
+        "conflict",
+        "pending",
+        "expired"
+      ]
+    },
+    "MemoryDreamSourceKind": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "message",
+        "conversation"
+      ]
+    },
+    "MemoryDreamSource": {
+      "type": "object",
+      "required": [
+        "href",
+        "kind"
+      ],
+      "properties": {
+        "href": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/MemoryDreamSourceKind"
+        },
+        "label": {
+          "type": "string"
+        }
+      }
+    },
+    "MemoryDreamChange": {
+      "type": "object",
+      "required": [
+        "undo"
+      ],
+      "properties": {
+        "before": {
+          "type": "string"
+        },
+        "after": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MemoryDreamSource"
+          }
+        },
+        "source_deleted": {
+          "type": "boolean",
+          "description": "At least one original conversation was deleted. The response omits its link and the run's summary and versions."
+        },
+        "undo": {
+          "$ref": "#/$defs/MemoryDreamUndo"
+        }
+      }
+    },
+    "MemoryDreamRun": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "state",
+        "started_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/MemoryDreamOperationID"
+        },
+        "kind": {
+          "$ref": "#/$defs/MemoryDreamKind"
+        },
+        "state": {
+          "$ref": "#/$defs/MemoryDreamState"
+        },
+        "reason": {
+          "$ref": "#/$defs/MemoryDreamReason"
+        },
+        "started_at": {
+          "type": "string"
+        },
+        "finished_at": {
+          "type": "string"
+        },
+        "change": {
+          "$ref": "#/$defs/MemoryDreamChange"
+        }
+      }
+    },
+    "MemoryDreamCurrent": {
+      "type": "object",
+      "required": [
+        "state"
+      ],
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/MemoryDreamPhase"
+        },
+        "reason": {
+          "$ref": "#/$defs/MemoryDreamReason"
+        },
+        "next_at": {
+          "type": "string"
+        }
+      }
+    },
+    "MemoryDreamStatus": {
+      "type": "object",
+      "required": [
+        "current",
+        "history"
+      ],
+      "properties": {
+        "current": {
+          "$ref": "#/$defs/MemoryDreamCurrent"
+        },
+        "last": {
+          "$ref": "#/$defs/MemoryDreamRun"
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MemoryDreamRun"
+          }
+        }
+      }
+    }
+  }
+}

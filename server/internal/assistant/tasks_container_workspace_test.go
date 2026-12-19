@@ -1,20 +1,19 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
-	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -22,658 +21,80 @@ import (
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
 
-// containerWorkspaceMemStore implements the repository, naming, and backend-workspace
-// store interfaces in memory using the exact same contract helpers as repositorystore.
-type containerWorkspaceMemStore struct {
-	*memRepoStore
-	wmu        sync.Mutex
-	rules      map[string]repositorystore.WorkspaceRulesRecord
-	naming     map[string]workspacenaming.Plan
-	workspaces map[string]*taskworkspace.Record
-	heads      map[string]string
-	todos      map[string]db.TodoRow
-	feed       map[string][]db.FeedRow
-}
-
-func newContainerWorkspaceMemStore() *containerWorkspaceMemStore {
-	return &containerWorkspaceMemStore{
-		memRepoStore: newMemRepoStore(),
-		rules:        map[string]repositorystore.WorkspaceRulesRecord{},
-		naming:       map[string]workspacenaming.Plan{},
-		workspaces:   map[string]*taskworkspace.Record{},
-		heads:        map[string]string{},
-		todos:        map[string]db.TodoRow{},
-		feed:         map[string][]db.FeedRow{},
+func TestMemoryWorkspaceReplacesCrossMachineHeadAfterRelease(t *testing.T) {
+	ctx := t.Context()
+	store := newContainerWorkspaceMemStore()
+	const todo, manager = "todo_example", "assistant"
+	const oldOp, newOp, use = "operation_old", "operation_new", "launch_old"
+	if err := store.CreateTodo(ctx, db.TodoRow{ID: todo, Title: "Example"}); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func (m *containerWorkspaceMemStore) TaskPlan(_ context.Context, id string) (*db.TaskPlanRow, error) {
-	m.memRepoStore.mu.Lock()
-	defer m.memRepoStore.mu.Unlock()
-	row, ok := m.memRepoStore.plans[id]
-	if !ok {
-		return nil, db.ErrTaskPlanNotFound
-	}
-	cp := row
-	return &cp, nil
-}
-
-func (m *containerWorkspaceMemStore) TaskPlansMadeSince(_ context.Context, since time.Time) ([]db.TaskPlanRow, error) {
-	m.memRepoStore.mu.Lock()
-	defer m.memRepoStore.mu.Unlock()
-	var out []db.TaskPlanRow
-	for _, row := range m.memRepoStore.plans {
-		if since.IsZero() || !row.CreatedAt.Before(since) {
-			out = append(out, row)
-		}
-	}
-	return out, nil
-}
-
-func (m *containerWorkspaceMemStore) AppendFeed(_ context.Context, row db.FeedRow) error {
-	m.wmu.Lock()
-	defer m.wmu.Unlock()
-	m.feed[row.Conversation] = append(m.feed[row.Conversation], row)
-	return nil
-}
-
-func (m *containerWorkspaceMemStore) Feed(_ context.Context, conv string, since time.Time, limit int) ([]db.FeedRow, error) {
-	m.wmu.Lock()
-	defer m.wmu.Unlock()
-	rows := m.feed[conv]
-	out := make([]db.FeedRow, 0, len(rows))
-	for _, row := range rows {
-		if since.IsZero() || row.At.After(since) {
-			out = append(out, row)
-		}
-	}
-	if limit > 0 && len(out) > limit {
-		out = out[len(out)-limit:]
-	}
-	return out, nil
-}
-
-func (m *containerWorkspaceMemStore) catalog(ctx context.Context) (repository.Catalog, error) {
-	var doc repositoryDocument
-	if _, err := m.Setting(ctx, repositoriesKey, &doc); err != nil {
-		return repository.Catalog{}, err
-	}
-	return doc.taskCatalog(), nil
-}
-
-func (m *containerWorkspaceMemStore) CreateTodo(_ context.Context, row db.TodoRow) error {
-	m.wmu.Lock()
-	defer m.wmu.Unlock()
-	m.todos[row.ID] = row
-	return nil
-}
-
-func (m *containerWorkspaceMemStore) CreateTodoWithRepositories(ctx context.Context, row db.TodoRow, in repository.CreateBindings) error {
-	if !repository.ValidRevision(in.CatalogRevision) || in.Repositories == nil {
-		return repository.Problem("invalid")
-	}
-	catalog, err := m.catalog(ctx)
+	snapshot, err := repository.Snapshot(manager, todo, 0, nil, nil)
 	if err != nil {
-		return err
+		t.Fatal(err)
 	}
-	if catalog.Revision != *in.CatalogRevision {
-		return repository.Problem("catalog_conflict")
-	}
-	rows, err := repository.Bind(nil, in.Repositories, catalog)
-	if err != nil {
-		return err
-	}
-	m.wmu.Lock()
-	m.todos[row.ID] = row
-	m.wmu.Unlock()
-	m.memRepoStore.mu.Lock()
-	m.memRepoStore.sets[row.ID] = repository.TaskSet{SchemaVersion: 1, TodoID: row.ID, Revision: 1, Repositories: rows}
-	m.memRepoStore.mu.Unlock()
-	return nil
-}
-
-func (m *containerWorkspaceMemStore) SetTodoRepositories(ctx context.Context, id string, in repository.SetInput) (repository.TaskSet, error) {
-	if !repository.ValidRevision(in.ExpectedRevision) || !repository.ValidRevision(in.ExpectedCatalogRevision) || in.Repositories == nil {
-		return repository.TaskSet{}, repository.Problem("invalid")
-	}
-	catalog, err := m.catalog(ctx)
-	if err != nil {
-		return repository.TaskSet{}, err
-	}
-	if catalog.Revision != *in.ExpectedCatalogRevision {
-		return repository.TaskSet{}, repository.Problem("catalog_conflict")
-	}
-	m.memRepoStore.mu.Lock()
-	defer m.memRepoStore.mu.Unlock()
-	cur := m.memRepoStore.sets[id]
-	if cur.Revision != *in.ExpectedRevision {
-		return repository.TaskSet{}, repository.Problem("revision_conflict")
-	}
-	rows, err := repository.Bind(cur.Repositories, in.Repositories, catalog)
-	if err != nil {
-		return repository.TaskSet{}, err
-	}
-	cur.SchemaVersion, cur.TodoID, cur.Revision, cur.Repositories = 1, id, cur.Revision+1, rows
-	m.memRepoStore.sets[id] = cur
-	return cur, nil
-}
-
-func (m *containerWorkspaceMemStore) TodoWorkspaceRules(_ context.Context, id string) (repositorystore.WorkspaceRulesRecord, error) {
-	m.wmu.Lock()
-	defer m.wmu.Unlock()
-	if rec, ok := m.rules[id]; ok {
-		return rec, nil
-	}
-	return repositorystore.WorkspaceRulesRecord{TodoID: id}, nil
-}
-
-func (m *containerWorkspaceMemStore) SetTodoWorkspaceRules(_ context.Context, id string, expected int64, patch json.RawMessage) (repositorystore.WorkspaceRulesRecord, error) {
-	m.wmu.Lock()
-	defer m.wmu.Unlock()
-	cur := m.rules[id]
-	cur.TodoID = id
-	if cur.Revision != expected {
-		return cur, repository.Problem("revision_conflict")
-	}
-	rules, err := workspacenaming.Patch(cur.Rules, patch)
-	if err != nil {
-		return cur, err
-	}
-	cur.Rules = rules
-	cur.Revision++
-	m.rules[id] = cur
-	return cur, nil
-}
-
-func (m *containerWorkspaceMemStore) WorkspaceNamingPlan(_ context.Context, id, operation string) (*workspacenaming.Plan, error) {
-	m.wmu.Lock()
-	defer m.wmu.Unlock()
-	plan, ok := m.naming[operation]
-	if !ok || plan.Source.TodoID != id {
-		return nil, nil
-	}
-	cp := plan
-	return &cp, nil
-}
-
-func (m *containerWorkspaceMemStore) WorkspaceNamingPlanForSave(_ context.Context, id, operation string) (*workspacenaming.Plan, error) {
-	m.wmu.Lock()
-	defer m.wmu.Unlock()
-	plan, ok := m.naming[operation]
-	if !ok {
-		return nil, nil
-	}
-	if plan.Source.TodoID != id {
-		return nil, repository.Problem("revision_conflict")
-	}
-	cp := plan
-	return &cp, nil
-}
-
-func (m *containerWorkspaceMemStore) SaveWorkspaceNamingPlan(ctx context.Context, id, operation string, revision int64, plan workspacenaming.Plan) (*workspacenaming.Plan, error) {
-	if !workspacenaming.ValidOperationID(operation) || plan.Source.TodoID != id {
-		return nil, repository.Problem("invalid")
-	}
-	if err := workspacenaming.CheckPlan(plan); err != nil {
-		return nil, err
-	}
-	set, err := m.TodoRepositories(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	m.wmu.Lock()
-	defer m.wmu.Unlock()
-	if prior, ok := m.naming[operation]; ok {
-		if prior.Source.TodoID != plan.Source.TodoID || prior.Source.MachineID != plan.Source.MachineID ||
-			prior.Source.Layout != plan.Source.Layout || prior.Source.Rules != plan.Source.Rules ||
-			prior.Source.Repositories.Digest != plan.Source.Repositories.Digest {
-			return nil, repository.Problem("revision_conflict")
+	source := workspacenaming.Source{Manager: manager, TodoID: todo, Title: "Example", PlannedAt: time.Now().UTC(), Timezone: "UTC",
+		Rules: workspacenaming.Defaults(), Layout: repository.LayoutContainer, Repositories: snapshot}
+	savePlan := func(op, machine string) *workspacenaming.Plan {
+		source.MachineID = machine
+		preview := workspacenaming.Resolve(source, workspacenaming.NodeContext{Home: "/home/example"})
+		if preview.Plan == nil {
+			t.Fatal(preview)
 		}
-		cp := prior
-		return &cp, nil
-	}
-	if m.rules[id].Revision != revision {
-		return nil, repository.Problem("revision_conflict")
-	}
-	if !matchesMemWorkspaceSnapshot(plan, set) {
-		return nil, repository.Problem("revision_conflict")
-	}
-	m.naming[operation] = plan
-	cp := plan
-	return &cp, nil
-}
-
-func matchesMemWorkspaceSnapshot(plan workspacenaming.Plan, set repository.TaskSet) bool {
-	repos := plan.Source.Repositories.Repositories
-	if len(repos) == 1 && repos[0].Local != nil {
-		return true
-	}
-	ids := make([]string, 0, len(repos))
-	for _, r := range repos {
-		ids = append(ids, r.RepoID)
-	}
-	snapshot, err := repository.Snapshot(plan.Source.Manager, plan.Source.TodoID, set.Revision, set.Repositories, ids)
-	return err == nil && snapshot.Digest == plan.Source.Repositories.Digest
-}
-
-func cloneWorkspaceRecord(r *taskworkspace.Record) *taskworkspace.Record {
-	if r == nil {
-		return nil
-	}
-	cp := *r
-	cp.Repositories = slices.Clone(r.Repositories)
-	cp.Uses = slices.Clone(r.Uses)
-	return &cp
-}
-
-func (m *containerWorkspaceMemStore) TaskWorkspace(_ context.Context, todo, op string) (*taskworkspace.Record, error) {
-	m.wmu.Lock()
-	defer m.wmu.Unlock()
-	if op == "" {
-		op = m.heads[todo]
-	}
-	if op == "" {
-		return nil, nil
-	}
-	r, ok := m.workspaces[op]
-	if !ok || r.Plan.Source.TodoID != todo {
-		return nil, nil
-	}
-	return cloneWorkspaceRecord(r), nil
-}
-
-func (m *containerWorkspaceMemStore) BeginTaskWorkspace(ctx context.Context, todo, op, manager string, replacing ...*taskworkspace.Record) (*taskworkspace.Record, error) {
-	if !workspacenaming.ValidOperationID(op) {
-		return nil, taskworkspace.Failure("invalid_input", "manager", op, "", "")
-	}
-	set, err := m.TodoRepositories(ctx, todo)
-	if err != nil {
-		return nil, err
-	}
-	m.wmu.Lock()
-	defer m.wmu.Unlock()
-	if old, ok := m.workspaces[op]; ok && old.Plan.Source.TodoID == todo {
-		if old.Plan.Source.Manager != manager {
-			return nil, taskworkspace.Failure("identity_mismatch", "manager", op, "", "")
-		}
-		return cloneWorkspaceRecord(old), nil
-	}
-	plan, ok := m.naming[op]
-	if !ok || plan.Source.TodoID != todo {
-		return nil, taskworkspace.Failure("not_found", "manager", op, "", "")
-	}
-	if plan.Source.Manager != manager {
-		return nil, taskworkspace.Failure("invalid_input", "manager", op, "", "")
-	}
-	if !matchesMemWorkspaceSnapshot(plan, set) {
-		return nil, taskworkspace.Failure("snapshot_stale", "manager", op, "", "")
-	}
-	if head := m.heads[todo]; head != "" {
-		if cur := m.workspaces[head]; cur != nil && cur.State != "cancelled" && cur.State != "removed" {
-			switch {
-			case len(replacing) > 0 && replacing[0].OperationID == head && replacing[0].Revision == cur.Revision &&
-				len(cur.Uses) == 0 && cur.Plan.RootPath != plan.RootPath:
-				cur.State, cur.Revision = "cancelled", cur.Revision+1
-			case cur.InputDigest == taskworkspace.InputKey(plan):
-				return cloneWorkspaceRecord(cur), nil
-			default:
-				return nil, taskworkspace.Failure("operation_conflict", "manager", op, "", "")
-			}
-		}
-	}
-	r := &taskworkspace.Record{
-		SchemaVersion: 1,
-		WorkspaceID:   "ws_" + taskworkspace.Hash([]string{manager, todo, op})[:24],
-		OperationID:   op,
-		Plan:          plan,
-		InputDigest:   taskworkspace.InputKey(plan),
-		State:         "preparing",
-		Repositories:  []taskworkspace.Instance{},
-		Revision:      1,
-		Uses:          []string{},
-	}
-	// As repositorystore: a cancelled head hands its Node receipt to the new operation.
-	if cur := m.workspaces[m.heads[todo]]; cur != nil && cur.State == "cancelled" && len(replacing) == 0 {
-		if cur.Plan.Source.MachineID != plan.Source.MachineID || cur.Cleanup != nil {
-			return nil, taskworkspace.Failure("resource_conflict", "manager", op, "", "")
-		}
-		if len(cur.Uses) > 0 {
-			return nil, taskworkspace.Failure("worktree_in_use", "manager", op, "", "")
-		}
-		r.WorkspaceID = cur.WorkspaceID
-		r.PreviousOperationID = cmp.Or(cur.NodeOperationID, cur.OperationID)
-	}
-	m.workspaces[op] = r
-	m.heads[todo] = op
-	return cloneWorkspaceRecord(r), nil
-}
-
-func (m *containerWorkspaceMemStore) MutateTaskWorkspace(_ context.Context, todo, op string, version int64, action, use string) (*taskworkspace.Record, error) {
-	m.wmu.Lock()
-	defer m.wmu.Unlock()
-	r, ok := m.workspaces[op]
-	if !ok || r.Plan.Source.TodoID != todo {
-		return nil, taskworkspace.Failure("not_found", "manager", op, "", "")
-	}
-	if version > 0 && r.Revision != version {
-		return nil, taskworkspace.Failure("revision_conflict", "manager", op, "", "")
-	}
-	switch action {
-	case "cancel":
-		if r.State != "removed" {
-			r.State = "cancelled"
-		}
-	case "acquire":
-		if r.State != "ready" || r.Cleanup != nil || !workspacenaming.ValidOperationID(use) {
-			return nil, taskworkspace.Failure("not_ready", "manager", op, "", "")
-		}
-		if strings.HasPrefix(use, "launch_") && slices.ContainsFunc(r.Uses, func(other string) bool { return strings.HasPrefix(other, "launch_") && other != use }) {
-			return nil, taskworkspace.Failure("worktree_in_use", "manager", op, "", "")
-		}
-		if !slices.Contains(r.Uses, use) {
-			r.Uses = append(r.Uses, use)
-		}
-	case "release":
-		r.Uses = slices.DeleteFunc(r.Uses, func(id string) bool { return id == use })
-	case "check":
-		if r.State != "ready" || r.Cleanup != nil || !slices.Contains(r.Uses, use) {
-			return nil, taskworkspace.Failure("not_ready", "manager", op, "", "")
-		}
-		return cloneWorkspaceRecord(r), nil
-	default:
-		return nil, taskworkspace.Failure("invalid_input", "manager", op, "", "")
-	}
-	r.Revision++
-	return cloneWorkspaceRecord(r), nil
-}
-
-func (m *containerWorkspaceMemStore) SaveTaskWorkspaceResult(_ context.Context, todo, op string, version int64, result taskworkspace.Record) (*taskworkspace.Record, error) {
-	m.wmu.Lock()
-	defer m.wmu.Unlock()
-	cur, ok := m.workspaces[op]
-	if !ok || cur.Plan.Source.TodoID != todo {
-		return nil, taskworkspace.Failure("not_found", "manager", op, "", "")
-	}
-	if cur.Revision != version || cur.State == "cancelled" && result.State != "cancelled" || cur.State == "removed" {
-		return cloneWorkspaceRecord(cur), nil
-	}
-	if result.WorkspaceID != cur.WorkspaceID || result.OperationID != op || result.InputDigest != cur.InputDigest || result.Plan.Digest != cur.Plan.Digest || workspacenaming.CheckPlan(result.Plan) != nil {
-		return nil, taskworkspace.Failure("identity_mismatch", "manager", op, "", "")
-	}
-	if err := taskworkspace.ValidateReady(result); err != nil {
-		return nil, err
-	}
-	result.Uses = slices.Clone(cur.Uses)
-	result.Revision = cur.Revision + 1
-	cp := result
-	m.workspaces[op] = &cp
-	return cloneWorkspaceRecord(&cp), nil
-}
-
-func seedContainerCatalog(t *testing.T, st Store, repos ...struct{ id, url string }) {
-	t.Helper()
-	doc := repositoryDocument{Revision: 1}
-	for _, r := range repos {
-		id, err := repository.Parse(r.url, "")
+		plan, err := store.SaveWorkspaceNamingPlan(ctx, todo, op, 0, *preview.Plan)
 		if err != nil {
 			t.Fatal(err)
 		}
-		doc.Repositories = append(doc.Repositories, RepositoryBinding{
-			Identity:   id,
-			ID:         r.id,
-			VerifiedAt: time.Now().UTC(),
-		})
+		return plan
 	}
-	if err := st.PutSetting(context.Background(), repositoriesKey, doc); err != nil {
+	oldPlan := savePlan(oldOp, "first-computer")
+	newPlan := savePlan(newOp, "second-computer")
+	if oldPlan.RootPath != newPlan.RootPath {
+		t.Fatalf("old and new paths differ: %q and %q", oldPlan.RootPath, newPlan.RootPath)
+	}
+	old, err := store.BeginTaskWorkspace(ctx, todo, oldOp, manager)
+	if err != nil {
 		t.Fatal(err)
 	}
-}
-
-type containerTestHarness struct {
-	s            *Service
-	f            *fakeHub
-	st           workspaceFixtureStore
-	mu           sync.Mutex
-	prepareCalls int
-	resolveCalls int
-	startCalls   int
-	lastPrepare  taskworkspace.Request
-	lastStart    struct {
-		cwd         string
-		host        string
-		prompt      string
-		workspace   taskworkspace.Request
-		workspaceID string
+	ready := *old
+	ready.State = "ready"
+	old, err = store.SaveTaskWorkspaceResult(ctx, todo, oldOp, old.Revision, ready)
+	if err != nil {
+		t.Fatal(err)
 	}
-	physical map[string]*taskworkspace.Record
-	failNext error
-}
-
-type workspaceFixtureStore interface {
-	Store
-	workspaceNamingStore
-	todoRepositoryStore
+	held, err := store.MutateTaskWorkspace(ctx, todo, oldOp, old.Revision, "acquire", use)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var problem *taskworkspace.Problem
+	if _, err := store.BeginTaskWorkspace(ctx, todo, newOp, manager, held); !errors.As(err, &problem) || problem.Code != "operation_conflict" {
+		t.Fatalf("replacing an in-use head returned %v", err)
+	}
+	released, err := store.MutateTaskWorkspace(ctx, todo, oldOp, held.Revision, "release", use)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BeginTaskWorkspace(ctx, todo, newOp, manager, old); !errors.As(err, &problem) || problem.Code != "operation_conflict" {
+		t.Fatalf("replacing with a stale revision returned %v", err)
+	}
+	next, err := store.BeginTaskWorkspace(ctx, todo, newOp, manager, released)
+	if err != nil || next == nil || next.WorkspaceID == old.WorkspaceID || next.Plan.Digest != newPlan.Digest || next.PreviousOperationID != "" {
+		t.Fatalf("replacement did not get an independent workspace: %+v, %v", next, err)
+	}
+	head, err := store.TaskWorkspace(ctx, todo, "")
+	if err != nil || head == nil || head.OperationID != newOp {
+		t.Fatalf("head = %+v, %v; want %q", head, err, newOp)
+	}
+	retired, err := store.TaskWorkspace(ctx, todo, oldOp)
+	if err != nil || retired == nil || retired.State != "cancelled" || retired.Revision != released.Revision+1 ||
+		retired.WorkspaceID != old.WorkspaceID || retired.Plan.Digest != oldPlan.Digest || retired.Cleanup != nil {
+		t.Fatalf("retired workspace lost its receipt: %+v, %v", retired, err)
+	}
 }
 
 func newContainerTestHarness(t *testing.T) *containerTestHarness {
 	t.Helper()
 	return newWorkspaceTestHarness(t, newContainerWorkspaceMemStore())
-}
-
-func newWorkspaceTestHarness(t *testing.T, st workspaceFixtureStore) *containerTestHarness {
-	t.Helper()
-	seedContainerCatalog(t, st,
-		struct{ id, url string }{"repo_web", "https://github.com/example/web"},
-		struct{ id, url string }{"repo_api", "https://github.com/example/api"},
-		struct{ id, url string }{"repo_dup_a", "https://github.com/org-a/shared"},
-		struct{ id, url string }{"repo_dup_b", "https://github.com/org-b/shared"},
-	)
-	f := newFakeHub()
-	f.sessions["box"] = nil
-	f.devices = []Device{{ID: "box", Name: "box", Home: "/home/example", Reachable: true, ClaudeVersion: "2.1.0"}}
-	s := newServiceOn(t, f, st)
-	s.briefsOptional = true
-	h := &containerTestHarness{
-		s:        s,
-		f:        f,
-		st:       st,
-		physical: map[string]*taskworkspace.Record{},
-	}
-	f.nodes = map[string]nodeAnswer{
-		"worktree.status": func(string, json.RawMessage) (any, error) {
-			return proto.WorktreeStatus{}, nil
-		},
-		"workspace.naming.resolve": func(_ string, raw json.RawMessage) (any, error) {
-			h.mu.Lock()
-			h.resolveCalls++
-			h.mu.Unlock()
-			var src workspacenaming.Source
-			if err := json.Unmarshal(raw, &src); err != nil {
-				return nil, err
-			}
-			return workspacenaming.Resolve(src, workspacenaming.NodeContext{Home: "/home/example"}), nil
-		},
-		"task.workspace.capabilities": func(string, json.RawMessage) (any, error) {
-			return map[string]any{"capability": taskworkspace.Capability, "start": true}, nil
-		},
-		"task.workspace.prepare": func(_ string, raw json.RawMessage) (any, error) {
-			var req taskworkspace.Request
-			if err := json.Unmarshal(raw, &req); err != nil {
-				return nil, err
-			}
-			h.mu.Lock()
-			h.prepareCalls++
-			h.lastPrepare = req
-			r := taskworkspace.Record{
-				SchemaVersion:   1,
-				WorkspaceID:     req.WorkspaceID,
-				OperationID:     req.OperationID,
-				NodeOperationID: req.OperationID,
-				Plan:            req.Plan,
-				InputDigest:     taskworkspace.InputKey(req.Plan),
-				State:           "ready",
-				Uses:            []string{},
-			}
-			for i, p := range req.Plan.Repositories {
-				commit := strings.Repeat(fmt.Sprintf("%x", i+1), 40)
-				input := req.Plan.Source.Repositories.Repositories[i]
-				common := "/home/example/.persona/task-workspaces/" + p.RepoID + ".git"
-				if input.Local != nil {
-					commit, common = input.Local.Commit, input.Local.CommonDir
-				}
-				r.Repositories = append(r.Repositories, taskworkspace.Instance{
-					RepoID:         p.RepoID,
-					Input:          input,
-					RelativePath:   p.RelativePath,
-					Path:           p.AbsolutePath,
-					CommonDir:      common,
-					TaskBranch:     p.TaskBranch,
-					ResolvedRef:    "refs/heads/main",
-					ResolvedCommit: commit,
-					State:          "ready",
-				})
-			}
-			h.physical[req.OperationID] = &r
-			h.mu.Unlock()
-			return r, nil
-		},
-		"task.workspace.inspect": func(_ string, raw json.RawMessage) (any, error) {
-			var req taskworkspace.Request
-			_ = json.Unmarshal(raw, &req)
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			if r, ok := h.physical[req.OperationID]; ok {
-				return *r, nil
-			}
-			return taskworkspace.Record{Error: taskworkspace.Failure("not_found", "inspect", req.OperationID, "", "")}, nil
-		},
-		"task.workspace.acquire": func(_ string, raw json.RawMessage) (any, error) {
-			var req taskworkspace.Request
-			_ = json.Unmarshal(raw, &req)
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			if r, ok := h.physical[req.OperationID]; ok {
-				return *r, nil
-			}
-			return taskworkspace.Record{Error: taskworkspace.Failure("not_found", "acquire", req.OperationID, "", "")}, nil
-		},
-		"task.workspace.release": func(_ string, raw json.RawMessage) (any, error) {
-			var req taskworkspace.Request
-			_ = json.Unmarshal(raw, &req)
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			if r, ok := h.physical[req.OperationID]; ok {
-				r.Launch = nil
-				return *r, nil
-			}
-			return taskworkspace.Record{Error: taskworkspace.Failure("not_found", "release", req.OperationID, "", "")}, nil
-		},
-		devicewire.MethodStartBackendSession: func(machine string, raw json.RawMessage) (any, error) {
-			var in struct {
-				Cwd         string                `json:"cwd"`
-				Host        string                `json:"host"`
-				Prompt      string                `json:"prompt"`
-				WorkspaceID string                `json:"workspace_id"`
-				Workspace   taskworkspace.Request `json:"backend_workspace"`
-			}
-			if err := json.Unmarshal(raw, &in); err != nil {
-				return nil, err
-			}
-			h.mu.Lock()
-			h.startCalls++
-			h.lastStart.cwd = in.Cwd
-			h.lastStart.host = in.Host
-			h.lastStart.prompt = in.Prompt
-			h.lastStart.workspace = in.Workspace
-			h.lastStart.workspaceID = in.WorkspaceID
-			fail := h.failNext
-			h.failNext = nil
-			sid := fmt.Sprintf("sess_container_%d", h.startCalls)
-			if fail == nil {
-				if r, ok := h.physical[in.Workspace.OperationID]; ok {
-					r.Launch = &taskworkspace.Launch{UseID: in.Workspace.UseID, SessionID: sid}
-				}
-			}
-			h.mu.Unlock()
-			if fail != nil {
-				return nil, fail
-			}
-			row := proto.Session{SessionID: sid, MachineID: machine, Cwd: in.Cwd, Agent: "claude", Status: proto.StatusWorking}
-			f.sessions[machine] = append(f.sessions[machine], row)
-			return map[string]any{"session": row}, nil
-		},
-	}
-	return h
-}
-
-func TestTaskWorkspaceContainerJSONValidation(t *testing.T) {
-	validCases := []struct {
-		name string
-		raw  string
-		mode string
-	}{
-		{"selected repos", `{"container":{"selected_repo_ids":["repo_web","repo_api"]}}`, workspaceContainer},
-		{"existing operation", `{"container":{"operation_id":"op_existing","host":"herdr"}}`, workspaceContainer},
-		{"repos plus operation", `{"container":{"selected_repo_ids":["repo_web"],"operation_id":"op_pin","host":"orca"}}`, workspaceContainer},
-		{"legacy new", `"new"`, workspaceNew},
-		{"legacy none", `"none"`, workspaceNone},
-		{"legacy existing", `{"existing":"/code/app"}`, workspaceExisting},
-		{"legacy new branch", `{"new":{"branch":"task/demo"}}`, workspaceNew},
-		{"legacy backend", `{"backend":{"operation_id":"op_saved","host":"herdr"}}`, workspaceBackend},
-	}
-	for _, tc := range validCases {
-		t.Run("valid/"+tc.name, func(t *testing.T) {
-			var w TaskWorkspace
-			if err := json.Unmarshal([]byte(tc.raw), &w); err != nil {
-				t.Fatalf("unmarshal %s: %v", tc.raw, err)
-			}
-			if w.Mode != tc.mode {
-				t.Fatalf("mode = %q, want %q", w.Mode, tc.mode)
-			}
-			encoded, err := json.Marshal(w)
-			if err != nil {
-				t.Fatalf("marshal %+v: %v", w, err)
-			}
-			var roundTrip TaskWorkspace
-			if err := json.Unmarshal(encoded, &roundTrip); err != nil {
-				t.Fatalf("round-trip %s: %v", encoded, err)
-			}
-			if roundTrip.Mode != tc.mode {
-				t.Fatalf("round-trip mode = %q, want %q", roundTrip.Mode, tc.mode)
-			}
-		})
-	}
-
-	invalidCases := []struct {
-		name string
-		raw  string
-	}{
-		{"empty container", `{"container":{}}`},
-		{"empty selected list", `{"container":{"selected_repo_ids":[]}}`},
-		{"blank repo id", `{"container":{"selected_repo_ids":["repo_web","  "]}}`},
-		{"duplicate repo id", `{"container":{"selected_repo_ids":["repo_web","repo_web"]}}`},
-		{"invalid operation id", `{"container":{"operation_id":"bad/op"}}`},
-		{"mixed with backend", `{"container":{"selected_repo_ids":["repo_web"]},"backend":{"operation_id":"op_1"}}`},
-		{"mixed with existing", `{"container":{"selected_repo_ids":["repo_web"]},"existing":"/code/app"}`},
-		{"mixed with new", `{"container":{"selected_repo_ids":["repo_web"]},"new":{"branch":"b"}}`},
-		{"unknown field inside container", `{"container":{"selected_repo_ids":["repo_web"],"bogus":true}}`},
-		{"too many repos", func() string {
-			ids := make([]string, repository.MaxTaskRepositories+1)
-			for i := range ids {
-				ids[i] = fmt.Sprintf("repo_%d", i)
-			}
-			b, _ := json.Marshal(map[string]any{"container": map[string]any{"selected_repo_ids": ids}})
-			return string(b)
-		}()},
-	}
-	for _, tc := range invalidCases {
-		t.Run("invalid/"+tc.name, func(t *testing.T) {
-			var w TaskWorkspace
-			if err := json.Unmarshal([]byte(tc.raw), &w); err == nil {
-				t.Fatalf("expected error for %s, got %+v", tc.raw, w)
-			}
-		})
-	}
 }
 
 func TestTaskPlanContainerMultiRepoPrepareLaunchAndRetry(t *testing.T) {
@@ -803,15 +224,15 @@ func TestTaskPlanContainerExistingPreparedAndExistingTodoMerge(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := h.s.ensureBackendWorkspacePlan(ctx, todo.ID, namingRequest{
+		if err := h.s.managedWorkspace().EnsurePlan(ctx, todo.ID, namingRequest{
 			OperationID:     "op_prepared_container",
 			MachineID:       "box",
 			Layout:          repository.LayoutContainer,
 			SelectedRepoIDs: []string{"repo_web", "repo_api"},
-		}); err != nil {
+		}.intent()); err != nil {
 			t.Fatal(err)
 		}
-		rec, err := h.s.PrepareBackendWorkspace(ctx, todo.ID, "op_prepared_container")
+		rec, err := h.s.managedWorkspace().Prepare(ctx, todo.ID, "op_prepared_container")
 		if err != nil || rec.State != "ready" {
 			t.Fatalf("pre-prepare failed: rec=%+v err=%v", rec, err)
 		}
@@ -950,12 +371,12 @@ func TestTaskPlanContainerValidationAndErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := h.s.ensureBackendWorkspacePlan(ctx, todo.ID, namingRequest{
+		if err := h.s.managedWorkspace().EnsurePlan(ctx, todo.ID, namingRequest{
 			OperationID:     "op_root_only",
 			MachineID:       "box",
 			Layout:          repository.LayoutRoot,
 			SelectedRepoIDs: []string{"repo_web"},
-		}); err != nil {
+		}.intent()); err != nil {
 			t.Fatal(err)
 		}
 		args := fmt.Sprintf(`{"tasks":[{"todo_id":%q,"title":"Wrong layout","prompt":"Do work","role":"worker","machine":"box","readonly":false,"user_requested":false,"why":"test","done_when":["done"],"workspace":{"container":{"operation_id":"op_root_only"}}}]}`, todo.ID)
@@ -972,12 +393,12 @@ func TestTaskPlanContainerValidationAndErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := h.s.ensureBackendWorkspacePlan(ctx, other.ID, namingRequest{
+		if err := h.s.managedWorkspace().EnsurePlan(ctx, other.ID, namingRequest{
 			OperationID:     "op_taken",
 			MachineID:       "box",
 			Layout:          repository.LayoutContainer,
 			SelectedRepoIDs: []string{"repo_web"},
-		}); err != nil {
+		}.intent()); err != nil {
 			t.Fatal(err)
 		}
 		args := `{"tasks":[{"title":"Conflict","prompt":"Do work","role":"worker","machine":"box","readonly":false,"user_requested":false,"why":"test","done_when":["done"],"workspace":{"container":{"selected_repo_ids":["repo_web"],"operation_id":"op_taken"}}}]}`
@@ -996,12 +417,12 @@ func TestTaskPlanContainerValidationAndErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := h.s.ensureBackendWorkspacePlan(ctx, todo.ID, namingRequest{
+		if err := h.s.managedWorkspace().EnsurePlan(ctx, todo.ID, namingRequest{
 			OperationID:     "op_on_box",
 			MachineID:       "box",
 			Layout:          repository.LayoutContainer,
 			SelectedRepoIDs: []string{"repo_web"},
-		}); err != nil {
+		}.intent()); err != nil {
 			t.Fatal(err)
 		}
 		args := fmt.Sprintf(`{"tasks":[{"todo_id":%q,"title":"Wrong machine","prompt":"Do work","role":"worker","machine":"other-box","readonly":false,"user_requested":false,"why":"test","done_when":["done"],"workspace":{"container":{"operation_id":"op_on_box"}}}]}`, todo.ID)
@@ -1097,11 +518,7 @@ func TestTaskPlanContainerLegacyModesUnchanged(t *testing.T) {
 }
 
 func TestTaskPlanContainerWorkspaceRealPostgres(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 
 	f := newFakeHub()
 	f.sessions["box"] = nil

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -10,37 +12,22 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/sessionreview"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// startOlderApprovalSnapshotPublisher starts a real publish before the prepared
-// card exists and holds it immediately before askOnPhone. The old snapshot has
-// to remove this seeded task link, so it waits on quiet's leaf mutex. A newer
-// snapshot sees that the link is already gone and can pass this cleanup without
-// taking that mutex. Thus the newer publisher can apply its interactions first,
-// after which release applies the genuinely older interaction list.
+// Pause the older snapshot's task cleanup before it reconciles phone cards.
 func startOlderApprovalSnapshotPublisher(t *testing.T, ft *fleetTest) (<-chan struct{}, func()) {
 	t.Helper()
 	key := [2]string{"mac", "left_before_approval_snapshot"}
 	r := &ft.s.fleet.rep
 	r.mu.Lock()
-	r.links = map[[2]string]TodoLink{key: {
-		MachineID: key[0],
-		SessionID: key[1],
-		TodoID:    "old_approval_snapshot_link",
-	}}
+	r.links = map[[2]string]TodoLink{key: {MachineID: key[0], SessionID: key[1], TodoID: "old_approval_snapshot_link"}}
 	r.mu.Unlock()
 
 	quiet := &ft.s.tasks.quiet
 	quiet.mu.Lock()
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(quiet.mu.Unlock) }
-	handedOff := false
-	defer func() {
-		if !handedOff {
-			release()
-		}
-	}()
+	release := sync.OnceFunc(quiet.mu.Unlock)
 
 	done := make(chan struct{})
 	go func() {
@@ -52,15 +39,10 @@ func startOlderApprovalSnapshotPublisher(t *testing.T, ft *fleetTest) (<-chan st
 		reached := r.got && len(r.links) == 0
 		r.mu.RUnlock()
 		if reached {
-			break
+			return done, release
 		}
-		// A mutex-blocked goroutine is not durably blocked for synctest's
-		// virtual clock. Yield instead of using a sleep-based polling helper
-		// until the older publisher has reached this gate.
 		runtime.Gosched()
 	}
-	handedOff = true
-	return done, release
 }
 
 // startPreparedInteractionAtSnapshotGate is startPreparedInteraction with a
@@ -74,13 +56,13 @@ func startPreparedInteractionAtSnapshotGate(t *testing.T, ft *fleetTest, ix prot
 	ft.s.fleetKeepPrevious(ix.MachineID, []proto.Session{{SessionID: ix.SessionID, Status: proto.StatusIdle}})
 	done := make(chan preparedTestResult, 1)
 	go func() {
-		out, err := ft.s.waitPreparedCard(context.Background(), ix, op)
+		out, err := ft.s.waitPreparedCard(t.Context(), ix, op) // a failed setup withdraws it
 		done <- preparedTestResult{out: out, err: err}
 	}()
-	for {
+	for spins := 0; ; spins++ {
 		if got := len(ft.s.pendingInteractions()); got == 1 {
 			break
-		} else if got > 1 {
+		} else if got > 1 || spins == 1e6 { // a session read before the card waits on the gate for good (#26014)
 			t.Fatalf("pending interactions during gated setup = %d, want one", got)
 		}
 		runtime.Gosched()
@@ -96,76 +78,80 @@ func startPreparedInteractionAtSnapshotGate(t *testing.T, ft *fleetTest, ix prot
 	return done
 }
 
-func TestPreparedSnapshotOutOfOrderDoesNotCancelOriginal(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ft := newFleetTestNoStore(t)
-		preparedTestConversation(ft)
-		olderDone, releaseOlder := startOlderApprovalSnapshotPublisher(t, ft)
-		defer releaseOlder()
+// The card registers while the older publisher holds the snapshot gate: an ordinary conversation's outside autonomous
+// mode reads no session for it (#26014), and an explicit privacy track's confirmation policy resolves first (#26000).
+func TestApprovalSnapshotOrderPreservesPreparedCard(t *testing.T) {
+	for name, cwd := range map[string]string{"ordinary": "", "privacy_track": "/home/example/.persona/health"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ft := newFleetTestNoStore(t)
+				preparedTestConversation(ft)
+				olderDone, releaseOlder := startOlderApprovalSnapshotPublisher(t, ft)
+				defer releaseOlder()
 
-		const id = "ix_out_of_order_snapshot"
-		var applies atomic.Int32
-		originalDone := startPreparedInteractionAtSnapshotGate(t, ft, proto.Interaction{
-			ID: id, MachineID: "mac", SessionID: "s1", Kind: proto.IxPermission,
-			ToolName: "persona_settings", Summary: "Change the example setting",
-			ExpiresAt: time.Now().Add(time.Hour),
-		}, approvalops.Operation{Apply: func(context.Context, proto.Resolution) (string, error) {
-			applies.Add(1)
-			return "setting applied", nil
-		}})
+				const id = "ix_out_of_order_snapshot"
+				var applies atomic.Int32
+				originalDone := startPreparedInteractionAtSnapshotGate(t, ft, proto.Interaction{
+					ID: id, MachineID: "mac", SessionID: "s1", Kind: proto.IxPermission,
+					Cwd:      cwd,
+					ToolName: "persona_settings", Summary: "Change the example setting",
+					ExpiresAt: time.Now().Add(time.Hour),
+				}, approvalops.Operation{Apply: func(context.Context, proto.Resolution) (string, error) {
+					applies.Add(1)
+					return "setting applied", nil
+				}})
 
-		freshDone := make(chan struct{})
-		go func() {
-			ft.s.publish(context.Background())
-			close(freshDone)
-		}()
-		<-freshDone
-		select {
-		case <-olderDone:
-			t.Fatal("the older publisher passed its application gate before the fresh publisher")
-		default:
-		}
+				st := newSettingsFaultStore()
+				st.setFailRead(sessionreview.BookSettingKey)
+				ft.s.setStore(func() Store { return st })
+				ft.s.publish(context.Background())
+				ft.s.setStore(nil)
+				ft.f.mu.Lock()
+				snaps := ft.f.snaps
+				ft.f.mu.Unlock()
+				if len(snaps) != 2 || snaps[0].Seq != 1 || snaps[0].Partial || snaps[1].Seq != 2 || !snaps[1].Partial {
+					t.Fatalf("Hub snapshots did not arrive complete then partial: %+v", snaps)
+				}
+				<-olderDone
+				releaseOlder()
+				synctest.Wait()
 
-		// Sequence 2 is now fully applied. Releasing sequence 1 makes its empty
-		// interaction list the last one applied, reproducing the publication race.
-		releaseOlder()
-		<-olderDone
-		synctest.Wait()
+				select {
+				case got := <-originalDone:
+					t.Fatalf("a stale snapshot ended the original prepared call before the owner answered: %+v, %v", got.out, got.err)
+				default:
+				}
+				if _, ok := ft.s.pendingIx(id); !ok {
+					t.Fatal("a stale snapshot removed the still-unanswered owner card")
+				}
+				if got := applies.Load(); got != 0 {
+					t.Fatalf("a stale snapshot applied the operation %d times", got)
+				}
 
-		select {
-		case got := <-originalDone:
-			t.Fatalf("a stale snapshot ended the original prepared call before the owner answered: %+v, %v", got.out, got.err)
-		default:
-		}
-		if _, ok := ft.s.pendingIx(id); !ok {
-			t.Fatal("a stale snapshot removed the still-unanswered owner card")
-		}
-		if got := applies.Load(); got != 0 {
-			t.Fatalf("a stale snapshot applied the operation %d times", got)
-		}
-
-		allow := true
-		if err := ft.s.resolve(id, proto.Resolution{Allow: &allow}); err != nil {
-			t.Fatalf("the owner's fresh Allow was rejected after a stale snapshot: %v", err)
-		}
-		got := awaitPreparedTest(t, originalDone)
-		if got.err != nil || got.out.Clarifying || got.out.Text != "setting applied" {
-			t.Fatalf("original prepared call after owner Allow = %+v, %v", got.out, got.err)
-		}
-		select {
-		case duplicate := <-originalDone:
-			t.Fatalf("owner Allow returned the original prepared call twice: %+v", duplicate)
-		default:
-		}
-		synctest.Wait()
-		if got := applies.Load(); got != 1 {
-			t.Fatalf("owner Allow applied %d times, want exactly one", got)
-		}
-		ft.waitPending(0)
-	})
+				allow := true
+				if err := ft.s.resolve(id, proto.Resolution{Allow: &allow}); err != nil {
+					t.Fatalf("the owner's fresh Allow was rejected after a stale snapshot: %v", err)
+				}
+				got := awaitPreparedTest(t, originalDone)
+				if got.err != nil || got.out.Clarifying || got.out.Text != "setting applied" {
+					t.Fatalf("original prepared call after owner Allow = %+v, %v", got.out, got.err)
+				}
+				select {
+				case duplicate := <-originalDone:
+					t.Fatalf("owner Allow returned the original prepared call twice: %+v", duplicate)
+				default:
+				}
+				synctest.Wait()
+				if got := applies.Load(); got != 1 {
+					t.Fatalf("owner Allow applied %d times, want exactly one", got)
+				}
+				ft.waitPending(0)
+			})
+		})
+	}
 }
 
-func TestPreparedSnapshotConcurrentPublishersAllowOnce(t *testing.T) {
+func TestApprovalSnapshotOrderConcurrentPublishersAllowOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ft := newFleetTestNoStore(t)
 		preparedTestConversation(ft)

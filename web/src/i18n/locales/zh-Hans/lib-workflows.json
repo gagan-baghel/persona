@@ -3,7 +3,7 @@
   "running_in_background": "后台运行中",
   "line_name": "后台 workflow「{name}」",
   "line_more": "{line}（共 {count} 个）",
-  "status_running": "运行中",
+  "status_running": "进行中",
   "status_completed": "已完成",
   "status_failed": "失败",
   "status_killed": "已停止",

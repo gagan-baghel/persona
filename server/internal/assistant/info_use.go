@@ -3,8 +3,13 @@ package assistant
 import (
 	"context"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/infotag"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/ownconfig"
+	"github.com/nwverse/persona/server/internal/assistant/privacy"
 )
 
 // What usage is told of a piece of information on its way somewhere (#13246, docs/assistant/health.md "Using
@@ -13,65 +18,88 @@ import (
 //   - A text leaving Persona (handed to an agent, a push, sent to other people, written to the knowledge base: scenes
 //     3, 4, 5 and 7) carries its own categories, tagged on the spot within infoTagExitTimeout, and its track's default
 //     categories (exitUse). Never the conversation's accumulated ones: a long conversation such as the main chat
-//     would soon carry every category and have everything confirmed. When the text cannot be tagged in time, a text
-//     from the main space is taken for general; in any other track the conversation's categories are taken instead,
-//     and a conversation never tagged is taken for sensitive.
+//     would soon carry every category and have everything confirmed. When the text cannot be tagged in time, every
+//     registered space (main and non-main alike) uses only its default categories.
 //   - A conversation itself (read by an extension, recalled elsewhere: scenes 6 and 2) carries its categories
 //     (conversationUse); while a turn of it waits to be tagged they are not known.
 //
 // With no model set up for info.tag nothing is tagged: a text or a conversation then carries its track's default
 // categories, as before tagging (the health space's every switch stays on, the main space's off).
 
-// infoTagExitTimeout bounds tagging a text on its way out.
-const infoTagExitTimeout = 3 * time.Second
+// defaultInfoTagExitTimeout is the historical built-in budget for tagging a text on its way out. It deliberately stays
+// 3s so adding the manager.json override changes nothing unless the operator sets
+// assistant.info_tag_exit_timeout_seconds. The budget sits under ai.MinNormalTimeoutBudget (10s): a deadline hit
+// inside it is a best-effort timeout_fallback that neither counts as a failure nor trips the purpose circuit. The
+// shared sorting model's latency tail misses this budget on roughly 15% of outbound tags; raising the configured value
+// recovers that tail at the cost of outbound latency, and the resulting share should be checked from model_usage.
+const defaultInfoTagExitTimeout = 3 * time.Second
 
-// infoTagPending are the conversations with a turn ended and not tagged yet (or whose tagging failed), by session id.
-// Kept in memory: a restart forgets them, and they read as tagged by what was kept.
-type infoTagPending struct {
-	mu  sync.Mutex
-	ids map[string]bool
+// infoTagExitTimeout is the fallback outbound tagging budget. It is a var so tests can compress the budget; production
+// starts at defaultInfoTagExitTimeout and s.infoTagExitBudget lets manager.json's
+// assistant.info_tag_exit_timeout_seconds override it.
+var infoTagExitTimeout = defaultInfoTagExitTimeout
+
+// infoTagExitBudget resolves the synchronous outbound tagging budget: manager.json's
+// assistant.info_tag_exit_timeout_seconds (carried in the hello) when set and in range, otherwise the mutable
+// default (which tests compress). A nil hub or an out-of-range hello value keeps the default; ownconfig validates the
+// manager.json value, so the range check here only guards a hello from an older or mismatched source.
+func (s *Service) infoTagExitBudget(ctx context.Context) time.Duration {
+	budget := infoTagExitTimeout
+	if s.hub == nil {
+		return budget
+	}
+	secs := s.hello(ctx).Assistant.InfoTagExitTimeoutSeconds
+	if secs == nil {
+		return budget
+	}
+	if *secs < ownconfig.InfoTagExitTimeoutMinSeconds || *secs > ownconfig.InfoTagExitTimeoutMaxSeconds {
+		return budget
+	}
+	return time.Duration(*secs) * time.Second
 }
 
-func (p *infoTagPending) set(sid string, on bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !on {
-		delete(p.ids, sid)
-		return
+// infoTagConfig resolves the active ai.Config for info.tag when tagging is enabled and usable.
+func (s *Service) infoTagConfig(ctx context.Context) (ai.Config, bool) {
+	if s.noInfoTag {
+		return ai.Config{}, false
 	}
-	if p.ids == nil {
-		p.ids = map[string]bool{}
+	b, err := s.models().ResolveModel(ctx, models.PurposeInfoTag)
+	if err != nil {
+		return ai.Config{}, false
 	}
-	p.ids[sid] = true
-}
-
-func (p *infoTagPending) has(sid string) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.ids[sid]
+	c, err := s.models().ApiConfig(ctx, b)
+	return c, err == nil && c.Configured()
 }
 
 // infoTagConfigured: the info.tag use resolves to a model it can call (and tagging is not switched off: noInfoTag).
 func (s *Service) infoTagConfigured(ctx context.Context) bool {
-	if s.noInfoTag {
-		return false
-	}
-	b, err := s.resolveModel(ctx, purposeInfoTag)
-	return err == nil && s.modelUsable(ctx, b)
+	_, ok := s.infoTagConfig(ctx)
+	return ok
 }
 
 // infoTagging: what an assistant conversation says is tagged here (a store that keeps the categories, a model for
 // info.tag).
 func (s *Service) infoTagging(ctx context.Context) bool {
-	_, durable := s.store().(infoCategoryStore)
+	_, durable := s.store().(infotag.CategoryStore)
 	return durable && s.infoTagConfigured(ctx)
 }
 
 // infoTagTurnEnded: a turn of conversation sid ended; until it is tagged, the conversation's categories are not known.
 func (s *Service) infoTagTurnEnded(ctx context.Context, sid string) {
 	if sid != "" && s.infoTagging(ctx) {
-		s.infoTagWaiting.set(sid, true)
+		s.infoTagWaiting.Set(sid, true)
 	}
+}
+
+// infoTagTurnStart starts tagging the turn of conversation machine/sid that just ended, when it waits for that, in the
+// background. The owner's follow-up usually comes within the done delay the settle timer waits (infoTagTurnSettled);
+// a send then settles the waiting tag itself and waits for the model call on its own path, up to infoTagExitTimeout.
+// Started at the turn's end, the call runs while the owner reads and types, and the send joins it (infotagwait), so it
+// rarely waits. Nothing about what the send carries changes: a tag that is late or fails still sends
+// categories_unknown, and the settle timer still tags a turn this run could not (one still shown as working, a model
+// that failed).
+func (s *Service) infoTagTurnStart(ctx context.Context, machine, sid string) {
+	infoTagOf(s).TurnStart(ctx, machine, sid)
 }
 
 // trackFloor is what everything from track space carries at least: its default categories (none for the main
@@ -85,50 +113,89 @@ func (s *Service) trackFloor(ctx context.Context, space string) ([]string, bool)
 }
 
 // conversationUse is conversation sid's information as a whole, for an extension reading it or a recall elsewhere
-// (scenes 6 and 2): its categories (conversationCategories), not known while a turn of it waits to be tagged or when
+// (scenes 6 and 2): its categories (infotag's CategoryState), not known while a turn of it waits to be tagged or when
 // they could not be read.
 func (s *Service) conversationUse(ctx context.Context, sid string) infoUse {
 	space, _ := s.conversationSpace(ctx, sid)
-	cats, _, ok := s.conversationCategoryState(ctx, sid)
-	return infoUse{Categories: cats, Known: ok && !s.infoTagWaiting.has(sid), SourceTrack: space, Rules: s.trackRules(ctx, space)}
+	cats, _, ok := infoTagOf(s).CategoryState(ctx, sid)
+	return infoUse{Categories: cats, Known: ok && !s.infoTagWaiting.Has(sid), SourceTrack: space, Rules: s.trackRules(ctx, space)}
 }
 
 // exitUse is text's information on its way out of conversation sid of track space (scenes 3, 4, 5 and 7): the
 // categories tagged of the text within infoTagExitTimeout, and its track's default categories. A track already
-// sensitive by default asks no model; with none set up the text carries its track's categories. A text that cannot be
-// tagged in time carries its conversation's categories when the conversation was tagged and none of its turns waits,
-// else it is taken for sensitive.
+// sensitive by default asks no model; with none set up the text carries its track's categories. When the text cannot
+// be tagged in time (timeout, model failure, or CLI route in the main space), every registered space uses only its
+// default categories and never falls back to the conversation's accumulated categories.
 func (s *Service) exitUse(ctx context.Context, text, sid, space string) infoUse {
-	floor, known := s.trackFloor(ctx, space)
-	info := infoUse{Categories: floor, Known: known, SourceTrack: space, Rules: s.trackRules(ctx, space)}
-	text = strings.TrimSpace(text)
-	if !known || len(floor) > 0 || text == "" || !s.infoTagConfigured(ctx) {
-		return info
-	}
-	cats, err := s.infoTag(ctx, infoTagClip(text), s.infoTagFocus(ctx, space), infoTagExitTimeout)
-	if err == nil || modelUnconfigured(err) {
-		info.Categories, _ = normalCategories(append(cats, floor...))
-		return info
-	}
-	s.logf("info tag: a text leaving %q: %v", sid, infoTagFailure(err))
-	if space == "" && sid != "" {
-		// The main space is general by default: a text from one of its conversations that could not be tagged in
-		// time is used as general, not as sensitive. Taking it for sensitive asked the phone about nearly every
-		// hand-off (the model rarely answers within the timeout, and a busy conversation always has a turn waiting
-		// to be tagged), redacted its pushes and refused its knowledge-base writes. A text tagged sensitive in time
-		// is still confirmed; tracks other than the main one stay strict.
-		return info
-	}
-	c, tagged, ok := s.conversationCategoryState(ctx, sid)
-	info.Categories = c
-	info.Known = sid != "" && ok && tagged && !s.infoTagWaiting.has(sid)
+	info, _ := s.exitUseTagged(ctx, text, sid, space)
 	return info
 }
 
-// infoTagClip is the part of a text tagged: its first infoTagTurnText runes.
+// exitUseTagged is exitUse together with whether text tagging timed out or failed (privacy.Tag).
+func (s *Service) exitUseTagged(ctx context.Context, text, sid, space string) (infoUse, privacy.Tag) {
+	floor, known := s.trackFloor(ctx, space)
+	info := infoUse{Categories: floor, Known: known, SourceTrack: space, Rules: s.trackRules(ctx, space)}
+	text = strings.TrimSpace(text)
+	if !known || len(floor) > 0 || text == "" {
+		return info, privacy.TagTagged()
+	}
+	cfg, configured := s.infoTagConfig(ctx)
+	if !configured {
+		return info, privacy.TagTagged()
+	}
+	if space == "" && cfg.RunLauncher != "" {
+		return info, privacy.TagTimedOut()
+	}
+	budget := s.infoTagExitBudget(ctx)
+	cats, err := infoTagOf(s).Tag(ctx, infoTagClip(text), s.infoTagFocus(ctx, space), budget)
+	if err == nil || modelUnconfigured(err) {
+		info.Categories, _ = normalCategories(append(cats, floor...))
+		return info, privacy.TagTagged()
+	}
+	s.logf("info tag: a text leaving %q: %v", sid, infotag.Failure(err))
+	return info, privacy.TagTimedOut()
+}
+
+// privacyDecide evaluates outbound text leaving conversation sid of space across boundary through privacy.Decide,
+// unifying the static trackPolicy (source default categories) and dynamic exitPolicy (text tags). When the source
+// space is registered with non-confirming defaults and the destination stays inside the caller's custody boundary,
+// privacy.Decide always allows without calling the text-tagging model.
+func (s *Service) privacyDecide(ctx context.Context, text, sid, space string, boundary privacy.Boundary) (privacy.Verdict, infoUse) {
+	floor, known := s.trackFloor(ctx, space)
+	defaultConfirm := privacy.ConfirmNone()
+	if s.trackPolicy(ctx, space).ConfirmOutbound {
+		defaultConfirm = privacy.ConfirmRequired()
+	}
+	if known && defaultConfirm == privacy.ConfirmNone() && boundary == privacy.BoundaryInside() {
+		info := infoUse{Categories: floor, Known: true, SourceTrack: space, Rules: s.trackRules(ctx, space)}
+		verdict := privacy.Decide(
+			privacy.NewText(privacy.TagTagged(), privacy.ConfirmNone()),
+			privacy.NewSource(privacy.TrackRegistered(), privacy.ConfirmNone()),
+			boundary,
+		)
+		return verdict, info
+	}
+	info, tagState := s.exitUseTagged(ctx, text, sid, space)
+	trackKnown := privacy.TrackUnknown()
+	if info.Known {
+		trackKnown = privacy.TrackRegistered()
+	}
+	tagConfirm := privacy.ConfirmNone()
+	if policyOf(info).ConfirmOutbound {
+		tagConfirm = privacy.ConfirmRequired()
+	}
+	verdict := privacy.Decide(
+		privacy.NewText(tagState, tagConfirm),
+		privacy.NewSource(trackKnown, defaultConfirm),
+		boundary,
+	)
+	return verdict, info
+}
+
+// infoTagClip is the part of a text tagged: its first infotag.TurnText runes.
 func infoTagClip(text string) string {
-	if r := []rune(text); len(r) > infoTagTurnText {
-		return string(r[:infoTagTurnText])
+	if r := []rune(text); len(r) > infotag.TurnText {
+		return string(r[:infotag.TurnText])
 	}
 	return text
 }
@@ -146,10 +213,10 @@ func (s *Service) conversationPolicy(ctx context.Context, sid string) TrackPolic
 
 // putConversationCategories attaches conversation sid's accumulated information categories to an assistant.send,
 // session.send (via SendParams) or assistant.answer_again call so its process gets PERSONA_CATEGORIES when started or
-// resumed (#13246). When the conversation's categories are not known (a turn waiting to be tagged, an unreadable store,
+// resumed (#13246). When the conversation's categories are not known (a turn not tagged in time, an unreadable store,
 // an unknown track or unplaced conversation), categories_unknown tells the node to leave PERSONA_CATEGORIES unset
 // rather than fall back to the directory's default categories.
-func (s *Service) putConversationCategories(ctx context.Context, sid string, p map[string]any) {
+func (s *Service) putConversationCategories(ctx context.Context, machine, sid string, p map[string]any) {
 	delete(p, "categories")
 	delete(p, "categories_unknown")
 	if sid == "" {
@@ -160,8 +227,11 @@ func (s *Service) putConversationCategories(ctx context.Context, sid string, p m
 		p["categories_unknown"] = true
 		return
 	}
+	// A turn waiting to be tagged is tagged now (bounded), not left unknown until the settle timer (infotagwait).
+	budget := s.infoTagExitBudget(ctx)
+	settled := s.infoTagWaiting.Resolve(ctx, sid, budget, infoTagOf(s).Latest(machine, sid, budget))
 	cats, _, ok := s.categoryStateIn(ctx, sid, space, known)
-	if !ok || s.infoTagWaiting.has(sid) {
+	if !ok || !settled {
 		p["categories_unknown"] = true
 		return
 	}
@@ -170,7 +240,3 @@ func (s *Service) putConversationCategories(ctx context.Context, sid string, p m
 	}
 	p["categories"] = cats
 }
-
-// infoNoneTagged is the category kept for a conversation tagged with none: it says the conversation was tagged, and
-// is no category (normalCategories leaves it out).
-const infoNoneTagged = ""

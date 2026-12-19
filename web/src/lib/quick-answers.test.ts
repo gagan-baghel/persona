@@ -34,6 +34,27 @@ describe("quickAnswers (#4090, as iOS's 需要你 cards)", () => {
     expect(quickAnswers(ix({ tool_name: "Bash", tool_input: { command: "git status" }, sender_options: [] }))).not.toBeNull();
   });
 
+  it("leaves a permission with voice-lint hard blocks to its chat for review and acknowledgement", () => {
+    const blocked = ix({
+      tool_name: "Bash",
+      tool_input: { command: "git status" },
+      lint_report: {
+        lang: "en",
+        hard_blocks: [{ code: "POLARITY_FLIP", msg: "Polarity reversed" }],
+      },
+    });
+    expect(quickAnswers(blocked)).toBeNull();
+    const softOnly = ix({
+      tool_name: "Bash",
+      tool_input: { command: "git status" },
+      lint_report: {
+        lang: "en",
+        soft_hints: [{ code: "EN_MSG_FILLER", msg: "Filler phrase" }],
+      },
+    });
+    expect(quickAnswers(softOnly)).not.toBeNull();
+  });
+
   it("answers one single-choice question of up to four options, by its wording", () => {
     const q = quickAnswers(ix({ kind: "question", questions: [{ question: "用哪个？", options: opts(2) }] }))!;
     expect(q.map((c) => c.label)).toEqual(["选项 1", "选项 2"]);

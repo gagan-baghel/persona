@@ -1,0 +1,54 @@
+# The urgent calls' component mappings (internal/assistant/urgentcall, #7891): the owner's urgent-call settings and
+# their routes, the urgent_call tool and its gates, the ring through the hub, the phones' reports, and the loop that
+# rings a missed call again and pushes the reminders. Replay it from server/ on the commit before the move, after the
+# two preparation commits (put the root's side of urgent calls in urgentcall_wire.go and bring the review meeting's
+# call words into the set; give the tests that need no Service files of their own):
+#   go run ./scripts/assistant_extract -tests -export-members -trim urgent \
+#     -set urgent_call.go,urgent_call_loop.go,urgent_call_tool.go,urgent_call_judge_test.go,urgent_call_quote_test.go \
+#     -state urgentWake -field zzurgentcall -to internal/assistant/urgentcall \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/urgentcall.map rewrite
+# Then the hand edits, which the move's commit lists: s.zzurgentcall.X becomes s.urgentcall().X (urgentcall_wire.go
+# makes the component on first use, through the Service's urgentcallComponent pointer); the generated
+# zzurgentcall_wire.go folds into urgentcall_wire.go, whose adapter answers the narrow Host methods itself (the
+# preparation's root methods urgentRinger, urgentToolsChanged, urgentExitRedacts, urgentTrackRedacts,
+# urgentMainConversation, urgentCard and urgentChannelsCopied go) and embeds platform.Routes; urgentcall/host.go (the
+# package doc, the layer, the Host over platform.Base and platform.Routes, and New making the loop's wake-up as the
+# Service's New did); urgentcall/shared.go (the copies below); the store's interface exported as CallStore beside the
+# method of that name; the two moved tests without the root's shard tag, with a copy of the root's liveMark
+# (urgentcall/shared_test.go), and the judge's cases with them (testdata/judge/urgent_call.json); and the comments
+# that name a moved file. Last, urgentcall/hooks.go, for the three entry points only the root's integration tests
+# call: Due, DefaultSettings and CountedMatters become due, defaultSettings and countedMatters, and those tests call
+# the hooks RunDueSteps, DefaultCallSettings and CountedMatters.
+#
+# What stays in the root, and why: urgent_call_rules.go, the owner's "what counts as urgent" list in persona_settings,
+# which is built from the settings tool's own types (ownSetting, ownChange, settingChangePreview); BusHub.CallRing,
+# a method of the root's hub client; and the integration tests that ring through the whole Service
+# (urgent_call_test.go, urgent_call_tool_test.go, urgent_rule_language_test.go, with testkit_inbox_test.go's callTest).
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host urgentRinger Ringer
+host urgentToolsChanged ToolsChanged
+host urgentExitRedacts ExitRedacts
+host urgentTrackRedacts TrackRedacts
+host urgentMainConversation MainConversation
+host urgentCard CallCard
+host urgentChannelsCopied ChannelsCopied
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# Root objects: the request role, the owner's language, the rune cut, and the component's own copies (shared.go, and
+# shared_test.go for the live judge's mark).
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident answerLanguage answerlang.Of github.com/nwverse/persona/server/internal/assistant/answerlang
+ident clipRunesTo textfmt.Cut github.com/nwverse/persona/server/internal/textfmt
+ident randomHex randomHex
+ident justMeNotice justMeNotice
+ident liveMark liveMark
+
+# What the rest of the package uses of the set, under the component's names.
+export defaultUrgentCallSettings DefaultSettings
+export toolUrgentCall Tool
+export urgentCallRoutes Routes
+export urgentCallSettingsKey SettingsKey
+export urgentStore CallStore

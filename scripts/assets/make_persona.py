@@ -226,6 +226,16 @@ def check_pose(path):
     return None
 
 
+def codex_pose_command(codex, poses, model, refs):
+    cmd = [codex, "exec", "--json", "--ephemeral", "--skip-git-repo-check", "-C", poses, "-s", "workspace-write",
+           "-c", "notify=[]", "-c", "model_reasoning_effort=low"]
+    if model:
+        cmd += ["-m", model]
+    for ref in refs:
+        cmd += ["-i", ref]
+    return cmd
+
+
 def generate(args):
     ensure_deps()
     work = os.path.abspath(args.work)
@@ -249,12 +259,7 @@ def generate(args):
             sys.exit("no such picture: %s" % r)
     names = {p["name"] for p in todo}
     prompt = pose_prompt(todo, args.describe, have - names, getattr(args, "style", None), getattr(args, "camera", None))
-    cmd = [args.codex, "exec", "--json", "--ephemeral", "--skip-git-repo-check", "-C", poses, "-s", "workspace-write",
-           "-c", "notify=[]", "-c", "model_reasoning_effort=low"]
-    if args.model:
-        cmd += ["-m", args.model]
-    for r in refs:
-        cmd += ["-i", r]
+    cmd = codex_pose_command(args.codex, poses, args.model, refs)
     env = dict(os.environ)
     if args.proxy:
         env.update(HTTPS_PROXY=args.proxy, HTTP_PROXY=args.proxy, NO_PROXY="localhost,127.0.0.1")

@@ -74,7 +74,7 @@ func (t *Target) point() (Point, bool) {
 func (t *Target) byNumber() bool { return t != nil && t.N > 0 }
 
 // named says the target is an element (by number or label), which needs the element tree.
-func (t *Target) named() bool { return t != nil && (t.N > 0 || t.Label != "") }
+func (t *Target) named() bool { return t != nil && (t.N > 0 || strings.TrimSpace(t.Label) != "") }
 
 // Bounds on a do, and the fixed timings the input is sent with: the same steps always send the same input.
 const (
@@ -224,7 +224,11 @@ func (t *Target) validate() error {
 			return errors.New("element numbers start at 1")
 		}
 	}
+	label := strings.TrimSpace(t.Label)
 	if t.Label != "" {
+		if label == "" {
+			return errors.New("label is blank")
+		}
 		kinds++
 	}
 	if t.X != nil || t.Y != nil {
@@ -233,12 +237,16 @@ func (t *Target) validate() error {
 			return errors.New("a point needs x and y")
 		}
 	}
+	role := roleWords(t.Role)
+	if t.Role != "" && role == "" {
+		return errors.New("role is blank")
+	}
 	switch {
 	case kinds == 0:
 		return errors.New("the target needs n, label, or x and y")
 	case kinds > 1:
 		return errors.New("the target is one of n, label, or x and y")
-	case t.Role != "" && t.Label == "":
+	case role != "" && label == "":
 		return errors.New("role goes with label")
 	}
 	return nil

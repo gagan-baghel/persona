@@ -97,15 +97,15 @@ final class LinkTextTests: XCTestCase {
         let later = Date(timeIntervalSince1970: 1_000_000 + 7_320)
         try withLinkLanguage("en") {
             XCTAssertEqual(LinkText.duration(since: since, now: later), "2 h 2 min")
-            XCTAssertEqual(LinkText.hub(name: "x", mesh: 2), "Hub “x” · 2 hubs in its mesh")
-            XCTAssertEqual(LinkText.mode(true), "The hub connects to me (passive)")
+            XCTAssertEqual(LinkText.hub(name: "x", mesh: 2), "Persona server “x” · 2 linked servers in its group")
+            XCTAssertEqual(LinkText.mode(true), "Persona server connects (passive)")
             XCTAssertEqual(LinkText.kinds["lan"], "LAN")
             XCTAssertEqual(StatePill.title(.unpaired), "Not Paired")
             XCTAssertTrue(PairLink.notice(for: .otherApp)?.contains("not for pairing this computer") == true)
         }
         try withLinkLanguage("ja") {
             XCTAssertEqual(LinkText.duration(since: since, now: later), "2時間2分")
-            XCTAssertEqual(LinkText.hub(name: "x", mesh: 1), "ハブ「x」・他のハブとは連携していません")
+            XCTAssertEqual(LinkText.hub(name: "x", mesh: 1), "Persona サーバー「x」・他のサーバーとは連携していません")
             XCTAssertEqual(StatePill.title(.connected), "接続済み")
         }
     }
@@ -161,11 +161,11 @@ final class LinkTextTests: XCTestCase {
     }
 
     private func hubLineCases() throws {
-        XCTAssertEqual(LinkText.hub(name: "x", mesh: nil), "hub「x」")
-        XCTAssertEqual(LinkText.hub(name: "x", mesh: 1), "hub「x」· 没和别的 hub 互联")
-        XCTAssertTrue(LinkText.hub(name: "x", mesh: 1).contains("没和别的 hub 互联"))
-        XCTAssertEqual(LinkText.hub(name: "x", mesh: 2), "hub「x」· 互联组共 2 台 hub")
-        XCTAssertTrue(LinkText.hub(name: "x", mesh: 2).contains("互联组共 2 台 hub"))
+        XCTAssertEqual(LinkText.hub(name: "x", mesh: nil), "Persona 服务器「x」")
+        XCTAssertEqual(LinkText.hub(name: "x", mesh: 1), "Persona 服务器「x」· 没和别的服务器互联")
+        XCTAssertTrue(LinkText.hub(name: "x", mesh: 1).contains("没和别的服务器互联"))
+        XCTAssertEqual(LinkText.hub(name: "x", mesh: 2), "Persona 服务器「x」· 互联组共 2 台服务器")
+        XCTAssertTrue(LinkText.hub(name: "x", mesh: 2).contains("互联组共 2 台服务器"))
     }
 
     func testSSHTextHelpers() throws {

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -12,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 type recoveryNodeMeta struct {
@@ -66,11 +69,35 @@ func createSupervisedRecoveryTodo(t *testing.T, s *Service, title, machine, sess
 	return todoNow(s, todo.ID)
 }
 
+func recordSessionCalls(f *fakeHub, method string, mu *sync.Mutex, dst *[]string, reply map[string]any) {
+	f.answerNode(method, func(machine string, raw json.RawMessage) (any, error) {
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		*dst = append(*dst, machine+"/"+p.SessionID)
+		mu.Unlock()
+		return reply, nil
+	})
+}
+
+func newRecoveryTestEnv(t *testing.T, st Store) (*Service, *fakeHub, *recoveryNodeTable) {
+	t.Helper()
+	var s *Service
+	var f *fakeHub
+	if st != nil {
+		s, f = newQuietServiceOn(t, st)
+	} else {
+		s, f = newQuietService(t)
+	}
+	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+	return s, f, attachRecoveryNodes(s)
+}
+
 func TestNodeRecoveryDisconnectReconnect(t *testing.T) {
 	ctx := context.Background()
-	s, f := newQuietService(t)
-	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-	nodes := attachRecoveryNodes(s)
+	s, f, nodes := newRecoveryTestEnv(t, nil)
 
 	base := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
 	bootBefore := base.Add(-2 * time.Hour).Unix()
@@ -212,9 +239,7 @@ func flushRecoveryDigest(ctx context.Context, s *Service) {
 
 func TestNodeRecoveryReboot(t *testing.T) {
 	ctx := context.Background()
-	s, f := newQuietService(t)
-	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-	nodes := attachRecoveryNodes(s)
+	s, f, nodes := newRecoveryTestEnv(t, nil)
 
 	base := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	oldBoot := base.Add(-4 * time.Hour).Unix()
@@ -223,22 +248,41 @@ func TestNodeRecoveryReboot(t *testing.T) {
 
 	s.noteNodeOffline("builder", base)
 
-	// Task 1: Agent on rebooted node became interrupted after reboot (cannot auto-resume).
+	// Task 1: Agent on rebooted node became interrupted after reboot (cannot auto-resume, but the supervisor may).
 	tInterrupted := createSupervisedRecoveryTodo(t, s, "Build release on builder", "builder", "s-interrupted")
 	// Task 2: Waiter Agent on controller waiting on a CI job routed to builder.
 	tWaiter := createSupervisedRecoveryTodo(t, s, "Run remote CI on builder", "controller", "s-ci-waiter")
 	// Task 3: Agent whose wake fails falls back to sigRecovered.
 	tWakeFail := createSupervisedRecoveryTodo(t, s, "Wake failure fallback", "builder", "s-wake-fail")
+	// Task 4: Agent the user stopped before the reboot: listed as interrupted, but it is not the reboot's doing.
+	tUserStopped := createSupervisedRecoveryTodo(t, s, "User stopped before reboot", "builder", "s-user-stopped")
+	// Task 5: Agent the rebooted node does not list again yet.
+	tMissing := createSupervisedRecoveryTodo(t, s, "Missing after reboot", "builder", "s-missing")
+	// Task 6: its only wake comes back in doubt (send_now_in_doubt); Task 1 has such a wake beside its cut-off Agent.
+	tQueued := createSupervisedRecoveryTodo(t, s, "Queued wake only", "builder", "s-queued")
+	if err := s.linkTodoAgent(ctx, tInterrupted.ID, "builder", "s-beside", "Build release on builder", "/code/app", "claude"); err != nil {
+		t.Fatal(err)
+	}
 
 	f.setSessions("builder",
 		proto.Session{
 			SessionID: "s-interrupted", MachineID: "builder", Status: proto.StatusInterrupted, State: proto.StateUnknown,
 			StartedByPersona: true, UpdatedAt: base, Plan: &proto.PlanInfo{Current: "compile server binary"},
+			Capabilities: &proto.SessionCapabilities{StopCause: proto.StopRestart},
 		},
 		proto.Session{
 			SessionID: "s-wake-fail", MachineID: "builder", Status: proto.StatusIdle, State: proto.StateIdle,
 			PaneID: "w1:p9", StartedByPersona: true, UpdatedAt: base, Activity: "syncing cache",
 		},
+		proto.Session{
+			SessionID: "s-user-stopped", MachineID: "builder", Status: proto.StatusInterrupted, State: proto.StateUnknown,
+			StartedByPersona: true, UpdatedAt: base, Activity: "drafting changelog",
+			Capabilities: &proto.SessionCapabilities{StopCause: proto.StopUser},
+		},
+		proto.Session{SessionID: "s-queued", MachineID: "builder", Status: proto.StatusIdle, State: proto.StateIdle, PaneID: "w1:p1",
+			StartedByPersona: true, UpdatedAt: base, Activity: "running unit tests"},
+		proto.Session{SessionID: "s-beside", MachineID: "builder", Status: proto.StatusIdle, State: proto.StateIdle, PaneID: "w1:p2",
+			StartedByPersona: true, UpdatedAt: base, Activity: "rebasing branch"},
 	)
 	f.setSessions("controller",
 		proto.Session{
@@ -261,6 +305,10 @@ func TestNodeRecoveryReboot(t *testing.T) {
 		if p.SessionID == "s-wake-fail" {
 			return nil, errors.New("pane busy")
 		}
+		if p.SessionID == "s-queued" || p.SessionID == "s-beside" {
+			return nil, &rpc.Error{Code: "send_now_in_doubt", Message: "the queued messages are still shown as queued",
+				Data: json.RawMessage(`{"delivered":"unknown"}`)}
+		}
 		wakeMu.Lock()
 		wakes[machine+"/"+p.SessionID] = p.Text
 		wakeMu.Unlock()
@@ -273,7 +321,7 @@ func TestNodeRecoveryReboot(t *testing.T) {
 	nodes.set("builder", "Builder Box", "builder-host", newBoot, reconnectedAt)
 
 	res := s.nodeConnectedAt(ctx, "builder", reconnectedAt)
-	if !res.Triggered || !res.Rebooted || res.Checked != 3 || res.Woken != 1 || res.Signalled != 2 {
+	if !res.Triggered || !res.Rebooted || res.Checked != 6 || res.Woken != 1 || res.WakeQueued != 2 || res.Signalled != 4 {
 		t.Fatalf("unexpected reboot sweep result: %+v", res)
 	}
 
@@ -284,6 +332,26 @@ func TestNodeRecoveryReboot(t *testing.T) {
 		t.Fatalf("waiter wake message on reboot missing reboot/target info: %q", waiterMsg)
 	}
 
+	// #30254 (noderecovery.Report): Agents the reboot cut off, listed or missing, are reported as resumable, with a wake
+	// in doubt beside them as queued; the user's stop stays orphaned as closed; a task whose only wake is queued is not
+	// signalled at all.
+	s.supervise.mu.Lock()
+	gCut, okCut := s.supervise.pending[tInterrupted.ID+"|"+sigRecovered]
+	gUser, okUser := s.supervise.pending[tUserStopped.ID+"|"+sigOrphaned]
+	gMissing, okMissing := s.supervise.pending[tMissing.ID+"|"+sigRecovered]
+	_, queuedRecovered := s.supervise.pending[tQueued.ID+"|"+sigRecovered]
+	_, queuedOrphaned := s.supervise.pending[tQueued.ID+"|"+sigOrphaned]
+	s.supervise.mu.Unlock()
+	if !okCut || !strings.Contains(gCut.Detail, "agent_send resume: true") || !strings.Contains(gCut.Detail, "rebasing branch (wake queued") {
+		t.Fatalf("reboot-interrupted Agent beside a queued wake: want a recovered signal saying both, got %+v (ok=%v)", gCut, okCut)
+	}
+	if !okUser || gUser.Orphan != orphanClosed || !okMissing || !strings.Contains(gMissing.Detail, "(a missing one only once") {
+		t.Fatalf("user-stopped: %+v (ok=%v); missing: %+v (ok=%v)", gUser, okUser, gMissing, okMissing)
+	}
+	if queuedRecovered || queuedOrphaned {
+		t.Fatalf("a task whose only wake is queued needs no supervisor signal")
+	}
+
 	// Deliver digest and confirm signals go to supervisor silently (holdPushesParam=true, no owner push).
 	flushRecoveryDigest(ctx, s)
 	notices := f.notices()
@@ -291,7 +359,7 @@ func TestNodeRecoveryReboot(t *testing.T) {
 		t.Fatalf("expected 1 supervision digest notice, got %d: %v", len(notices), notices)
 	}
 	msg := notices[0]
-	for _, want := range []string{tInterrupted.ID, "signal=orphaned", "compile server binary", "rebooted", tWakeFail.ID, "signal=recovered", "syncing cache", "auto-wake failed"} {
+	for _, want := range []string{tInterrupted.ID, "compile server binary", "rebooted", "agent_send resume: true", tWakeFail.ID, "signal=recovered", "syncing cache", "auto-wake failed"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("supervision digest missing %q:\n%s", want, msg)
 		}
@@ -319,9 +387,7 @@ func TestNodeRecoveryReboot(t *testing.T) {
 // background waits, and record "taken over by X" in supervision without pushing.
 func TestNodeRecoveryMovedToAnotherNode(t *testing.T) {
 	ctx := context.Background()
-	s, f := newQuietService(t)
-	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-	nodes := attachRecoveryNodes(s)
+	s, f, nodes := newRecoveryTestEnv(t, nil)
 
 	base := time.Date(2026, 11, 24, 14, 0, 0, 0, time.UTC)
 	bootBefore := base.Add(-3 * time.Hour).Unix()
@@ -345,62 +411,16 @@ func TestNodeRecoveryMovedToAnotherNode(t *testing.T) {
 	}
 	s.todos.mu.Unlock()
 
-	// Seed a leftover scheduled background wait for the old Agent.
 	wakeAt := base.Add(25 * time.Minute)
-	s.putWork(ctx, db.SessionWork{
-		MachineID: "old-node",
-		SessionID: "s-old",
-		WakeAt:    &wakeAt,
-		Work:      proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, WakeAt: &wakeAt},
-	})
+	s.putWork(ctx, db.SessionWork{MachineID: "old-node", SessionID: "s-old", WakeAt: &wakeAt, Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, WakeAt: wakeAt}})
+	f.setSessions("old-node", proto.Session{SessionID: "s-old", MachineID: "old-node", Status: proto.StatusWorking, State: proto.StateWorking, PaneID: "w1:p1", StartedByPersona: true, UpdatedAt: base.Add(-5 * time.Minute), Branch: "feat/demo", LastText: "starting tests"})
+	f.setSessions("new-node", proto.Session{SessionID: "s-new", MachineID: "new-node", Status: proto.StatusWorking, State: proto.StateWorking, PaneID: "w2:p1", StartedByPersona: true, UpdatedAt: base.Add(12 * time.Minute), Branch: "feat/demo", LastText: "pushed fix and running CI"})
 
-	f.setSessions("old-node", proto.Session{
-		SessionID: "s-old", MachineID: "old-node", Status: proto.StatusWorking, State: proto.StateWorking,
-		PaneID: "w1:p1", StartedByPersona: true, UpdatedAt: base.Add(-5 * time.Minute),
-		Branch: "feat/demo", LastText: "starting tests",
-	})
-	f.setSessions("new-node", proto.Session{
-		SessionID: "s-new", MachineID: "new-node", Status: proto.StatusWorking, State: proto.StateWorking,
-		PaneID: "w2:p1", StartedByPersona: true, UpdatedAt: base.Add(12 * time.Minute),
-		Branch: "feat/demo", LastText: "pushed fix and running CI",
-	})
-
-	var (
-		mu          sync.Mutex
-		interrupted []string
-		stopped     []string
-		woken       []string
-	)
-	f.answerNode("session.interrupt", func(machine string, raw json.RawMessage) (any, error) {
-		var p struct {
-			SessionID string `json:"session_id"`
-		}
-		_ = json.Unmarshal(raw, &p)
-		mu.Lock()
-		interrupted = append(interrupted, machine+"/"+p.SessionID)
-		mu.Unlock()
-		return map[string]any{"ok": true, "settled": true}, nil
-	})
-	f.answerNode(deviceSessionStop, func(machine string, raw json.RawMessage) (any, error) {
-		var p struct {
-			SessionID string `json:"session_id"`
-		}
-		_ = json.Unmarshal(raw, &p)
-		mu.Lock()
-		stopped = append(stopped, machine+"/"+p.SessionID)
-		mu.Unlock()
-		return map[string]any{"ok": true}, nil
-	})
-	f.answerNode(DeviceSessionSend, func(machine string, raw json.RawMessage) (any, error) {
-		var p struct {
-			SessionID string `json:"session_id"`
-		}
-		_ = json.Unmarshal(raw, &p)
-		mu.Lock()
-		woken = append(woken, machine+"/"+p.SessionID)
-		mu.Unlock()
-		return map[string]any{"ok": true}, nil
-	})
+	var interrupted, stopped, woken []string
+	var mu sync.Mutex
+	recordSessionCalls(f, "session.interrupt", &mu, &interrupted, map[string]any{"ok": true, "settled": true})
+	recordSessionCalls(f, deviceSessionStop, &mu, &stopped, map[string]any{"ok": true})
+	recordSessionCalls(f, DeviceSessionSend, &mu, &woken, map[string]any{"ok": true})
 
 	reconnectedAt := base.Add(20 * time.Minute)
 	nodes.set("old-node", "Old Node", "old-host", bootBefore, reconnectedAt)
@@ -441,7 +461,7 @@ func TestNodeRecoveryMovedToAnotherNode(t *testing.T) {
 	s.work.mu.Lock()
 	we := s.work.entries[[2]string{"old-node", "s-old"}]
 	s.work.mu.Unlock()
-	if we == nil || we.WakeAt != nil || we.Work.RetiredAt == nil {
+	if we == nil || we.WakeAt != nil || we.Work.RetiredAt.IsZero() {
 		t.Fatalf("expected leftover work wait to be retired, got %+v", we)
 	}
 
@@ -458,9 +478,7 @@ func TestNodeRecoveryMovedToAnotherNode(t *testing.T) {
 // do NOT auto-pick a side (neither wake nor release), and signal the supervisor.
 func TestNodeRecoveryBothSidesPushedConflict(t *testing.T) {
 	ctx := context.Background()
-	s, f := newQuietService(t)
-	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-	nodes := attachRecoveryNodes(s)
+	s, f, nodes := newRecoveryTestEnv(t, nil)
 
 	base := time.Date(2026, 11, 24, 15, 0, 0, 0, time.UTC)
 	bootBefore := base.Add(-3 * time.Hour).Unix()
@@ -495,31 +513,10 @@ func TestNodeRecoveryBothSidesPushedConflict(t *testing.T) {
 		Branch: "feat/scheduler", LastText: "pushed commit def222 to feat/scheduler",
 	})
 
-	var (
-		mu          sync.Mutex
-		interrupted []string
-		woken       []string
-	)
-	f.answerNode("session.interrupt", func(machine string, raw json.RawMessage) (any, error) {
-		var p struct {
-			SessionID string `json:"session_id"`
-		}
-		_ = json.Unmarshal(raw, &p)
-		mu.Lock()
-		interrupted = append(interrupted, machine+"/"+p.SessionID)
-		mu.Unlock()
-		return map[string]any{"ok": true, "settled": true}, nil
-	})
-	f.answerNode(DeviceSessionSend, func(machine string, raw json.RawMessage) (any, error) {
-		var p struct {
-			SessionID string `json:"session_id"`
-		}
-		_ = json.Unmarshal(raw, &p)
-		mu.Lock()
-		woken = append(woken, machine+"/"+p.SessionID)
-		mu.Unlock()
-		return map[string]any{"ok": true}, nil
-	})
+	var interrupted, woken []string
+	var mu sync.Mutex
+	recordSessionCalls(f, "session.interrupt", &mu, &interrupted, map[string]any{"ok": true, "settled": true})
+	recordSessionCalls(f, DeviceSessionSend, &mu, &woken, map[string]any{"ok": true})
 
 	reconnectedAt := base.Add(20 * time.Minute)
 	nodes.set("node-a", "Node A", "host-a", bootBefore, reconnectedAt)
@@ -557,4 +554,51 @@ func TestNodeRecoveryBothSidesPushedConflict(t *testing.T) {
 			t.Fatalf("conflict digest missing %q:\n%s", want, notices[0])
 		}
 	}
+}
+
+func TestNodeRecoveryPersistsAcrossColdStartAndFreezeGuard(t *testing.T) {
+	ctx := context.Background()
+	t.Run("cold_start_reboot", func(t *testing.T) {
+		st := newInboxMemStore()
+		s1, _, n1 := newRecoveryTestEnv(t, st)
+		base := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+		n1.set("nas", "NAS", "nas-host", base.Add(-2*time.Hour).Unix(), base)
+		s1.nodeConnectedAt(ctx, "nas", base)
+
+		s2, f2, n2 := newRecoveryTestEnv(t, st)
+		recon := base.Add(nodeRecoveryOfflineAfter + 5*time.Minute)
+		n2.set("nas", "NAS", "nas-host", base.Add(10*time.Minute).Unix(), recon)
+		createSupervisedRecoveryTodo(t, s2, "Resume NAS music task", "nas", "s-nas")
+		f2.setSessions("nas", proto.Session{SessionID: "s-nas", MachineID: "nas", Status: proto.StatusIdle, State: proto.StateIdle, PaneID: "w1:p1", StartedByPersona: true, UpdatedAt: base})
+		var wakes []string
+		var wmu sync.Mutex
+		recordSessionCalls(f2, DeviceSessionSend, &wmu, &wakes, map[string]any{"ok": true})
+		if res := s2.nodeConnectedAt(ctx, "nas", recon); !res.Triggered || !res.Rebooted || res.Woken != 1 || len(wakes) != 1 {
+			t.Fatalf("cold-start hub restart should recover rebooted node: %+v (wakes=%v)", res, wakes)
+		}
+	})
+	t.Run("freeze_failure_blocks_wake", func(t *testing.T) {
+		s, f, nodes := newRecoveryTestEnv(t, nil)
+		base := time.Date(2026, 12, 13, 1, 0, 0, 0, time.UTC)
+		nodes.set("nas", "NAS", "nas-host", base.Add(-time.Hour).Unix(), base)
+		s.noteNodeOffline("nas", base)
+		todo := createSupervisedRecoveryTodo(t, s, "Busy task", "nas", "s-busy")
+		f.setSessions("nas", proto.Session{SessionID: "s-busy", MachineID: "nas", Status: proto.StatusWorking, State: proto.StateWorking, PaneID: "w1:p1", StartedByPersona: true, UpdatedAt: base})
+		f.answerNode("session.interrupt", func(string, json.RawMessage) (any, error) { return nil, errors.New("interrupt rpc timeout") })
+		var wakes []string
+		var wmu sync.Mutex
+		recordSessionCalls(f, DeviceSessionSend, &wmu, &wakes, map[string]any{"ok": true})
+		recon := base.Add(nodeRecoveryOfflineAfter + time.Minute)
+		nodes.set("nas", "NAS", "nas-host", base.Add(-time.Hour).Unix(), recon)
+		res := s.nodeConnectedAt(ctx, "nas", recon)
+		if !res.Triggered || res.Frozen != 0 || res.Woken != 0 || res.Signalled != 1 || len(wakes) != 0 {
+			t.Fatalf("freeze failure must block wake and signal: %+v (wakes=%v)", res, wakes)
+		}
+		s.supervise.mu.Lock()
+		g, ok := s.supervise.pending[todo.ID+"|"+sigRecovered]
+		s.supervise.mu.Unlock()
+		if !ok || !strings.Contains(g.Detail, "freeze failed") {
+			t.Fatalf("expected freeze failure detail, got %+v (ok=%v)", g, ok)
+		}
+	})
 }

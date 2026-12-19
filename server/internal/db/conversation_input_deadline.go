@@ -25,6 +25,10 @@ const (
 	ConversationInputDismissed = "dismissed"
 )
 
+// ConversationDeliveryStartupRefused settles a claimed input that the node refused before delivery.
+// It keeps the input for the same owner retry and delete actions as an expired attempt.
+const ConversationDeliveryStartupRefused = "startup_refused"
+
 // Actors recorded in conversation_input_resolutions for deadline transitions.
 const (
 	conversationInputDeadlineActor = "delivery_deadline"

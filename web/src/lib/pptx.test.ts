@@ -45,6 +45,17 @@ async function deck() {
 }
 
 describe("readPptx", () => {
+  it("opens the slides of a presentation containing a 9 MiB embedded video", async () => {
+    const { readDocumentZip } = await import("./document-archive");
+    const zip = await deck();
+    zip.file("ppt/media/video1.mp4", new Uint8Array(9 << 20));
+    const bytes = await zip.generateAsync({ type: "arraybuffer" });
+    const source = await readDocumentZip(bytes, new AbortController().signal);
+    const parsed = await readPptx(source, parse);
+    expect(parsed.slides).toHaveLength(2);
+    expect(parsed.slides[0].shapes.some(shape => shape.image?.startsWith("data:image/png"))).toBe(true);
+    expect(deckHTML(parsed)).toContain("32%");
+  });
   it("reads slides with placeholders, theme colors, groups, pictures, tables and notes", async () => {
     const d = await readPptx(await deck(), parse);
     expect([d.width, d.height]).toEqual([1280, 720]);

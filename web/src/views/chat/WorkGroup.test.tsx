@@ -2,17 +2,19 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Item } from "../../lib/types";
 import type { Step } from "../../lib/turns";
-import { liveActionLabel, type ToolStep, type WorkGroupNode } from "../../lib/work-groups";
+import type { ToolStep, WorkGroupNode, WorkNode } from "../../lib/work-groups";
+import { Icon } from "../../ui/icons";
 import { ActionRow, argumentLines, computeIntralineDiff, DIFF_FOLD_LINES, DiffBlocks, diffStats, editDiffs, foldDiffs, formatUnifiedDiff, inlineInput, lineDiff, presentAction, truncateParam } from "./ActionRow";
 import { inOpenedFold, MAX_EXPANDED_ENTRIES, openFoldRange } from "./expanded";
-import { PlanCard } from "./PlanCard";
+import { PlanChip } from "./PlanCard";
 import { Answer, bubbleLines, SegmentView, UserBubble } from "./SegmentView";
 import { SubagentCard } from "./SubagentCard";
 import { LiveThinking } from "./ThinkingCard";
 import { ThinkingRow } from "./ThinkingRow";
 import { turnCapsule } from "./TurnStatusCapsule";
-import { clusterWorkChildren, summarizeWorkSteps, WorkGroup, type WorkProps } from "./WorkGroup";
+import { clusterWorkChildren, summarizeWorkSteps, WorkGroup, WorkNodes, type WorkProps } from "./WorkGroup";
 import { ClusterRow } from "./ClusterRow";
+import { t } from "../../i18n";
 
 beforeAll(async () => {
   await turnCapsule.load();
@@ -32,21 +34,36 @@ describe("WorkGroup", () => {
     const head = renderToStaticMarkup(<WorkGroup g={group([tool("t1", "Grep", { pattern: "x" })], false, 3000)} p={props} />);
     // the margin gives back what the height adds, so the group does not move
     expect(head).toContain(`[@media(pointer:coarse)]:-my-[7.5px] ${coarse}`);
-    expect(renderToStaticMarkup(<SubagentCard step={tool("a1", "Task", { description: "查", prompt: "p" })} status="completed" mid="m" />)).toContain(coarse);
-    expect(renderToStaticMarkup(<PlanCard id="p" todos={[{ content: "读", status: "pending" }]} />)).toContain(coarse);
+    // a task the agent started is a progress row, a finger tall on every pointer (#24666, P6 Q3)
+    expect(renderToStaticMarkup(<SubagentCard step={tool("a1", "Task", { description: "查", prompt: "p" })} status="completed" mid="m" />)).toContain("min-h-11");
+    // the plan's chip in a header reaches a finger's size through touch-hit
+    expect(renderToStaticMarkup(<PlanChip id="p" plan={{ todos: [{ content: "读", status: "pending" }, { content: "写", status: "pending" }], done: 0, total: 2 }} live />)).toContain("touch-hit");
   });
 
-  it("while live: shows current active action in capsule, shimmer and trailing inline clock, with no counter or preview", () => {
-    const html = renderToStaticMarkup(<WorkGroup g={group([tool("t1", "Bash", { command: "ls", description: "看目录" }, false)], true)} p={props} />);
+  it("draws the tasks the agent started next to each other as rows of one card, one as a card of its own (#24666)", () => {
+    const nodes = (ids: string[]): WorkNode[] => ids.map((id) => ({ kind: "step", step: tool(id, "Task", { description: id, prompt: "p" }) }));
+    const two = renderToStaticMarkup(<WorkNodes nodes={nodes(["a1", "a2"])} p={props} />);
+    expect(two).toContain('data-task-cards="2"');
+    expect(two).toContain(t("chat-subagentcard.group_title", { count: 2 }));
+    const one = renderToStaticMarkup(<WorkNodes nodes={nodes(["a1"])} p={props} />);
+    expect(one).toContain('data-task-cards="1"');
+    expect(one).not.toContain("data-task-cards-head");
+    // a row between them is a row: the tasks on either side are cards of their own
+    const split = renderToStaticMarkup(<WorkNodes nodes={[...nodes(["a1"]), { kind: "step", step: tool("t1", "Grep", { pattern: "x" }) }, ...nodes(["a2"])]} p={props} />);
+    expect(split.match(/data-task-cards="1"/g)).toHaveLength(2);
+  });
+
+  it("while live: shows current active action in capsule, shimmer and trailing inline clock, with no zero counter or preview", () => {
+    const html = renderToStaticMarkup(<WorkGroup g={group([tool("t1", "Bash", { command: "git status", description: "看目录" }, false)], true)} p={props} />);
     expect(html).toContain('data-work-group="live"');
-    expect(html).toContain(">正在运行 ls<");
+    expect(html).toContain(">正在查代码记录<");
     expect(html).toContain("chat-shimmer");
     expect(html).toContain("data-work-elapsed");
-    expect(html).toMatch(/font-mono text-\[12px\][^>]*>(\d+[smh]? ?)+<|font-mono text-\[12px\][^>]*>[\d天小时分秒 ]+</);
+    expect(html).toMatch(/data-work-elapsed[^>]*>[\d天小时分秒 ]+</);
     expect(html).not.toContain("flex-1");
     expect(html).not.toContain("data-work-summary");
     expect(html).not.toContain("运行 1 条命令");
-    expect(html.indexOf(">正在运行 ls<")).toBeLessThan(html.indexOf("data-work-elapsed"));
+    expect(html.indexOf(">正在查代码记录<")).toBeLessThan(html.indexOf("data-work-elapsed"));
     expect(html.indexOf("data-work-elapsed")).toBeLessThan(html.lastIndexOf("<svg"));
     expect(html).not.toContain("data-live-preview");
     expect(html).not.toContain(">看目录<");
@@ -54,20 +71,9 @@ describe("WorkGroup", () => {
     expect(html).not.toContain("data-work-detail"); // a lazy Collapse: nothing until it opens
   });
 
-  it("while live with hideClock: shows active action with shimmer and omits inline elapsed clock", () => {
-    const html = renderToStaticMarkup(<WorkGroup g={group([tool("t1", "Bash", { command: "ls" }, false)], true)} p={{ ...props, hideClock: true, liveLabel: "Bash 运行中…" }} />);
-    expect(html).toContain(">正在运行 ls<");
-    expect(html).toContain("chat-shimmer");
-    expect(html).not.toContain("正在工作…");
-    expect(html).not.toContain("Bash 运行中…");
-    expect(html).not.toContain("运行 1 条命令");
-    expect(html).not.toContain("data-work-summary");
-    expect(html).not.toContain("data-work-elapsed");
-    expect(html).not.toContain("flex-1");
-    expect(html).not.toMatch(/·<\/span><svg/);
-
+  it("keeps the real fallback state when no tool is active", () => {
     const thought: Step = { kind: "thinking", id: "th#0", item: { id: "th#0", seq: 1, role: "assistant", kind: "thinking", text: "Checking" } };
-    const thinkHtml = renderToStaticMarkup(<WorkGroup g={group([thought], true)} p={{ ...props, hideClock: true, liveLabel: "正在思考…" }} />);
+    const thinkHtml = renderToStaticMarkup(<WorkGroup g={group([thought], true)} p={{ ...props, liveLabel: "正在思考…" }} />);
     expect(thinkHtml).toContain(">正在思考…<");
     expect(thinkHtml).toContain("chat-shimmer");
     expect(thinkHtml).not.toContain(">工作过程<");
@@ -96,7 +102,7 @@ describe("WorkGroup", () => {
     expect(html).not.toContain("读取 1 个文件、编辑 1 处、运行 1 条命令");
 
     const liveHtml = renderToStaticMarkup(<WorkGroup g={group([tool("t1", "Bash", { command: "ls" }, false), tool("t2", "Read", { file_path: "/a" })], true)} p={props} />);
-    expect(liveHtml).toContain(">正在运行 ls<");
+    expect(liveHtml).toContain(">正在运行命令<");
     expect(liveHtml).not.toContain("运行 1 条命令");
     expect(liveHtml).not.toContain("读取 1 个文件");
   });
@@ -107,38 +113,53 @@ describe("WorkGroup", () => {
     const six = [...five, tool("t6", "Bash", { command: "echo 6" })];
     const html = renderToStaticMarkup(<WorkGroup g={group(six, true)} p={props} />);
     expect(html).not.toMatch(/^<div[^>]*><button[^>]*disabled/);
-    expect(html).toContain(">正在工作…<");
+    expect(html).toContain(">进行中<");
     expect(html).not.toContain("echo 1");
     expect(html).not.toContain("echo 6");
   });
 
-  it("thinking-only nested group omits the fallback layers icon and keeps spinner when live (#14866)", () => {
+  it("nested thinking-only groups show a light icon when done and a spinner when live", () => {
     const thought: Step = { kind: "thinking", id: "th#0", item: { id: "th#0", seq: 1, role: "assistant", kind: "thinking", text: "Checking details" } };
     const doneHtml = renderToStaticMarkup(<WorkGroup g={group([thought], false, 1000)} p={{ ...props, nested: true }} />);
-    expect(doneHtml).toContain(">已工作 1 秒<");
-    expect(doneHtml.match(/<svg\b/g)).toHaveLength(1); // chevron only, no leading layers icon
+    // #20097: a finished thinking-only nested run gets the static Thinking label,
+    // not the redundant duration title ("Worked for 1s" / "已工作 1 秒").
+    expect(doneHtml).toContain(">正在思考<");
+    expect(doneHtml).not.toContain(">已工作 1 秒<");
+    expect(doneHtml).toContain(renderToStaticMarkup(<Icon name="light" size={14} />));
+    expect(doneHtml.match(/<svg\b/g)).toHaveLength(2);
     expect(doneHtml).not.toContain("border-l-2");
     expect(doneHtml).toContain("pl-3");
 
     const liveHtml = renderToStaticMarkup(<WorkGroup g={group([thought], true)} p={{ ...props, nested: true }} />);
-    expect(liveHtml).toContain("animation:spin");
+    expect(liveHtml).toMatch(/width:14px;height:14px;animation:spin/);
+    expect(liveHtml.match(/<svg\b/g)).toHaveLength(1);
+  });
+
+  it("a generic nested group without tool actions shows only the chevron (#14866)", () => {
+    const text: Step = { kind: "text", id: "txt#0", item: { id: "txt#0", seq: 1, role: "assistant", kind: "text", text: "Checking details" } };
+    const html = renderToStaticMarkup(<WorkGroup g={group([text], false, 1000)} p={{ ...props, nested: true, rowsLive: true }} />);
+    expect(html).toMatch(/>已工作 1 秒<\/span><svg/);
+    expect(html.match(/<svg\b/g)).toHaveLength(1);
   });
 });
 
 describe("ActionRow", () => {
-  it("a command with a description is that sentence, no verb; the command is its title", () => {
+  it("shows a run verb and keeps the full command available on hover", () => {
     const p = presentAction(use("t1", "Bash", { command: "npm test", description: "跑单测" }));
-    expect(p).toEqual({ param: { text: "npm test", title: "跑单测" } });
+    expect(p).toEqual({ verb: "运行", param: { text: "npm test", title: "npm test" } });
     const html = renderToStaticMarkup(<ActionRow step={tool("t1", "Bash", { command: "npm test", description: "跑单测" })} mid="m" sid="s" />);
     expect(html).toContain("py-[3px]");
     expect(html).toContain("rounded-[8px]");
-    expect(html).not.toContain("运行命令");
+    expect(html).toContain('aria-label="运行 npm test"');
+    expect(html).toContain('title="npm test"');
+    expect(html).toMatch(/font-mono text-meta[^>]*>npm test</);
   });
 
-  it("one without: 运行命令 and the command on a quieter line under it", () => {
+  it("uses the command as the hover title when there is no description", () => {
     const html = renderToStaticMarkup(<ActionRow step={tool("t1", "Bash", { command: "git status --short" })} mid="m" sid="s" />);
     expect(html).toContain(">git status --short<");
-    expect(html).not.toContain("pl-[30px]");
+    expect(html).toContain('aria-label="运行 git status --short"');
+    expect(html).toContain('title="git status --short"');
   });
 
   it("a file is a chip with its name only; long parameters stop at 60 characters", () => {
@@ -164,7 +185,7 @@ describe("ActionRow", () => {
     expect(presentAction(use("n", "TaskCreate", { subject: "Write tests", description: "…" }))).toEqual({ verb: "添加待办", param: { text: "Write tests", title: "Write tests" } });
     expect(presentAction(use("n", "ListAgents", {}))).toEqual({ verb: "查看 Agent 列表" });
     expect(presentAction(use("n", "Monitor", { command: "tail -f x", description: "errors in x" })).verb).toBe("监视");
-    expect(presentAction(use("n", "PowerShell", { command: "Get-ChildItem" }))).toEqual({ param: { text: "Get-ChildItem", title: "Get-ChildItem" } });
+    expect(presentAction(use("n", "PowerShell", { command: "Get-ChildItem" }))).toEqual({ verb: "运行", param: { text: "Get-ChildItem", title: "Get-ChildItem" } });
     expect(inlineInput(use("n", "Monitor", { command: "tail -f x", description: "d" }))).toBe("tail -f x");
   });
 
@@ -244,17 +265,16 @@ describe("thought rows (cindy's ThinkingActivityRow, #5155)", () => {
     expect(renderToStaticMarkup(<ThinkingRow item={thought("  \n ")} />)).toBe("");
   });
 
-  it("one with words is one row: the sparkle in the 16 px slot, its words italic on one line, the whole as its title", () => {
+  it("shows a short thought as one italic line with its full text as the hover title", () => {
     const html = renderToStaticMarkup(<ThinkingRow item={thought("先看测试，  再看实现")} />);
     expect(html).toContain('data-thinking="words"');
-    expect(html).toMatch(/h-\[18px\] w-4[^>]*><svg/);
+    expect(html).not.toContain("<svg");
     expect(html).toMatch(/class="[^"]*truncate[^"]*"[^>]*>先看测试， 再看实现</);
     expect(html).toContain('title="先看测试， 再看实现"');
-    expect(html).toContain("text-thinking-ink italic");
-    expect(html).toContain("text-[length:var(--chat-secondary)]");
-    // the tool rows' chrome: the same radius, padding and chevron slot
+    expect(html).toContain("text-meta text-thinking-ink italic");
+    // Keep the tool rows' radius and padding, but omit the chevron slot for static thoughts.
     expect(html).toContain("rounded-[8px] px-2 py-[3px]");
-    expect(html).toContain("size-[18px]");
+    expect(html).not.toContain("size-[18px]");
     // it fits: nothing to open (measured once drawn), so no chevron and no toggle
     expect(html).not.toContain('role="button"');
     expect(html).not.toContain("aria-expanded");
@@ -268,6 +288,7 @@ describe("thought rows (cindy's ThinkingActivityRow, #5155)", () => {
     expect(html).toMatch(/<div role="button" tabindex="0" aria-expanded="false"/);
     expect(html).not.toContain("<button");
     expect(html).toContain(">先看测试 再看实现<");
+    expect(html).toMatch(/size-\[18px\][^>]*><svg/);
   });
 
   it("reads **strong** and backtick code as cindy does, on the row and opened, and nothing else", () => {
@@ -301,7 +322,7 @@ describe("the user's bubble and the answer", () => {
     expect(html).not.toContain("data-fold-scroll");
   });
 
-  it("past 14 lines it folds to 10 that scroll inside, faded at the bottom, with 展开", () => {
+  it("past 14 lines it folds to 10 that scroll inside, faded at the bottom, with 展开全文", () => {
     const long = Array.from({ length: 20 }, (_, i) => `第 ${i} 行`).join("\n");
     expect(bubbleLines(long)).toBe(20);
     const html = renderToStaticMarkup(<UserBubble msg={msg(long)} mid="m" sid="s" />);
@@ -312,7 +333,7 @@ describe("the user's bubble and the answer", () => {
     expect(html).not.toContain("overscroll");
     // the fade is on the words, not the bubble behind them
     expect(html).toMatch(/bg-user-bubble[^>]*>\s*<div[^>]*data-fold-scroll/);
-    expect(html).toContain(">展开<");
+    expect(html).toContain(">展开全文<");
     expect(bubbleLines("x".repeat(31))).toBe(2);
   });
 
@@ -320,7 +341,7 @@ describe("the user's bubble and the answer", () => {
     const long = Array.from({ length: 20 }, (_, i) => `第 ${i} 行`).join("\n");
     const html = renderToStaticMarkup(<UserBubble msg={msg(long)} mid="m" sid="s" pending />);
     expect(html).toContain("max-h-[10lh] overflow-y-auto");
-    expect(html).toContain(">展开<");
+    expect(html).toContain(">展开全文<");
     expect(html).not.toContain("opacity-60");
     // Sending is the chat's status line under the last message (ChatView), not a second line under the bubble
     expect(html).not.toContain(">发送中…<");
@@ -382,116 +403,25 @@ describe("summarizeWorkSteps", () => {
     expect(summarizeWorkSteps([])).toBe("");
   });
 
-  it("recursively collects nested tools and shows latest active command in live capsule without counters", () => {
+  it("collects nested tools and shows quiet progress in the live capsule", () => {
     const inner = group([tool("r1", "Read", { file_path: "/a.ts" }), tool("e1", "Edit", { file_path: "/a.ts", old_string: "x", new_string: "y" })], false, 2000);
     const outer: WorkGroupNode = { kind: "group", id: "work-outer", children: [inner, { kind: "step", step: tool("c1", "Bash", { command: "echo ok" }) }], live: false, durationMs: 5000 };
     expect(summarizeWorkSteps(outer.children)).toBe("读取 1 个文件、编辑 1 处、运行 1 条命令");
 
     const liveHtml = renderToStaticMarkup(<WorkGroup g={group([tool("t1", "Bash", { command: "ls" }, false), tool("t2", "Read", { file_path: "/a" })], true)} p={props} />);
-    expect(liveHtml).toContain(">正在运行 ls<");
+    expect(liveHtml).toContain(">正在运行命令<");
     expect(liveHtml).toContain("data-work-elapsed");
+    expect(liveHtml).toContain("已完成 1 步");
     expect(liveHtml).not.toContain("data-work-summary");
     expect(liveHtml).not.toContain("运行 1 条命令");
     expect(liveHtml).not.toContain("flex-1");
-    expect(liveHtml.indexOf(">正在运行 ls<")).toBeLessThan(liveHtml.indexOf("data-work-elapsed"));
+    expect(liveHtml.indexOf(">正在运行命令<")).toBeLessThan(liveHtml.indexOf("data-work-elapsed"));
     expect(liveHtml.indexOf("data-work-elapsed")).toBeLessThan(liveHtml.lastIndexOf("<svg"));
   });
 });
 
-describe("liveActionLabel (Route 2)", () => {
-  it("names concrete active tools by audience without counters and falls back when between tools", () => {
-    const readDoneAndBashRunning = group([tool("r1", "Read", { file_path: "/src/a.ts" }), tool("c1", "Bash", { command: "git status" }, false)], true);
-    expect(liveActionLabel(readDoneAndBashRunning, "agents", "Bash 运行中…")).toBe("正在运行 git status");
-    expect(liveActionLabel(readDoneAndBashRunning, "assistant", "正在处理…")).toBe("正在处理…");
-
-    const editRunning = group([tool("r1", "Read", { file_path: "/src/a.ts" }), tool("e1", "Edit", { file_path: "/src/views/WorkGroup.tsx" }, false)], true);
-    expect(liveActionLabel(editRunning, "agents")).toBe("正在编辑 WorkGroup.tsx");
-    expect(liveActionLabel(editRunning, "assistant")).toBe("正在编辑 WorkGroup.tsx");
-
-    const readRunning = group([tool("r1", "Read", { file_path: "/docs/design/PRINCIPLES.md" }, false)], true);
-    expect(liveActionLabel(readRunning, "assistant")).toBe("正在读取 PRINCIPLES.md");
-
-    const searchRunning = group([tool("s1", "WebSearch", { query: "Persona UI trends" }, false)], true);
-    expect(liveActionLabel(searchRunning, "assistant")).toBe("正在搜索 Persona UI trends");
-
-    const allDone = group([tool("r1", "Read", { file_path: "/a.ts" }), tool("c1", "Bash", { command: "pwd" })], true);
-    expect(liveActionLabel(allDone, "agents", "正在思考…")).toBe("正在思考…");
-    expect(liveActionLabel(allDone, "assistant", "正在处理…")).toBe("正在处理…");
-  });
-
-  it("handles 200 distinct Bash commands cleanly in Agents vs Assistant mode without counters or collapsed command lists", () => {
-    const bash200 = Array.from({ length: 200 }, (_, i) => tool(`b${i + 1}`, "Bash", { command: `cmd-${i + 1}` }, i < 199));
-    const heavyGroup = group(bash200, true);
-    expect(liveActionLabel(heavyGroup, "agents", "Bash 运行中…")).toBe("正在运行 cmd-200");
-    expect(liveActionLabel(heavyGroup, "assistant", "正在处理…")).toBe("正在处理…");
-
-    const agentsHtml = renderToStaticMarkup(<WorkGroup g={heavyGroup} p={{ ...props, lineStyle: "agents", liveLabel: "Bash 运行中…" }} />);
-    expect(agentsHtml).toContain(">正在运行 cmd-200<");
-    expect(agentsHtml).not.toContain("cmd-1");
-    expect(agentsHtml).not.toContain("运行 200 条命令");
-    expect(agentsHtml).not.toContain("data-work-detail");
-
-    const assistantHtml = renderToStaticMarkup(<WorkGroup g={heavyGroup} p={{ ...props, lineStyle: "assistant", liveLabel: "正在处理…" }} />);
-    expect(assistantHtml).toContain(">正在处理…<");
-    expect(assistantHtml).not.toContain("cmd-200");
-    expect(assistantHtml).not.toContain("已执行 200 步");
-  });
-
-  it("surfaces Persona Super Agent orchestration (Agent, Task, child session, Workflow) and truncates long commands", () => {
-    const orchestrate: Step[] = [
-      tool("b1", "Bash", { command: "git status" }),
-      tool("ag1", "Agent", { description: "Web 外观改造" }, false),
-    ];
-    expect(liveActionLabel(group(orchestrate, true), "assistant", "正在处理…")).toBe("正在协调 Web 外观改造");
-    expect(liveActionLabel(group([tool("w1", "Workflow", { name: "ci-verify" }, false)], true), "assistant")).toBe("正在协调 ci-verify");
-
-    const childStep: ToolStep = {
-      kind: "tool",
-      id: "child:sub-agent-1#0",
-      use: { id: "child:sub-agent-1#0", seq: 1, role: "assistant", kind: "tool_use", tool_name: "Agent", tool_use_id: "child:sub-agent-1", tool_input: {} },
-      images: [],
-    };
-    expect(liveActionLabel(group([childStep], true), "assistant", "正在处理…")).toBe("正在处理…");
-    expect(liveActionLabel(group([tool("e1", "Edit", { file_path: "/src/App.tsx" }, false), childStep], true), "assistant", "正在处理…")).toBe("正在编辑 App.tsx");
-
-    const innerClosed: WorkGroupNode = { kind: "group", id: "work-closed", children: [{ kind: "step", step: tool("b0", "Bash", { command: "stale" }, false) }], live: false };
-    const innerLive: WorkGroupNode = { kind: "group", id: "work-open", children: [{ kind: "step", step: tool("r2", "Read", { file_path: "/src/main.ts" }, false) }], live: true };
-    const timelineClosedOnly: WorkGroupNode = { kind: "group", id: "work-tl-1", children: [innerClosed, { kind: "step", step: { kind: "text", id: "a1#0", item: { id: "a1#0", seq: 2, role: "assistant", kind: "text", text: "Done." } } }], live: true };
-    expect(liveActionLabel(timelineClosedOnly, "agents", "正在思考…")).toBe("正在思考…");
-    const timelineWithLiveInner: WorkGroupNode = { kind: "group", id: "work-tl-2", children: [innerClosed, innerLive], live: true };
-    expect(liveActionLabel(timelineWithLiveInner, "agents", "正在思考…")).toBe("正在读取 main.ts");
-
-    // Super Rules 0 & 4: Assistant mode never leaks raw patterns, URLs, or internal prompts, and WebFetch reads cleanly in Agents.
-    expect(liveActionLabel(group([tool("g1", "Grep", { pattern: "\\bsecret_token\\s*=" }, false)], true), "assistant", "正在搜索文件…")).toBe("正在搜索文件…");
-    expect(liveActionLabel(group([tool("g2", "Grep", { pattern: "\\bsecret_token\\s*=", path: "/src/auth.ts" }, false)], true), "assistant", "正在搜索文件…")).toBe("正在搜索 auth.ts");
-    expect(liveActionLabel(group([tool("g3", "Glob", { pattern: "**/*.secret.ts" }, false)], true), "assistant", "正在搜索文件…")).toBe("正在搜索文件…");
-    expect(liveActionLabel(group([tool("wf1", "WebFetch", { url: "https://docs.example.com/private?token=secret" }, false)], true), "assistant", "正在读取网页…")).toBe("正在读取网页…");
-    expect(liveActionLabel(group([tool("wf2", "WebFetch", { url: "https://docs.example.com/private?token=secret" }, false)], true), "agents", "正在工作…")).toBe("正在读取 docs.example.com");
-    expect(liveActionLabel(group([tool("ag2", "Agent", { prompt: "Internal prompt reading /etc/passwd" }, false)], true), "assistant", "正在处理…")).toBe("正在处理…");
-    expect(liveActionLabel(group([tool("ag3", "Agent", { prompt: "Inspect build failure" }, false)], true), "agents", "正在工作…")).toBe("正在协调 Inspect build failure");
-
-    // Surrogate-pair-safe truncation around emoji boundaries
-    const emojiCmd = group([tool("em1", "Bash", { command: `${"a".repeat(36)}🚀bc` }, false)], true);
-    const emojiOut = liveActionLabel(emojiCmd, "agents");
-    expect(emojiOut).toBe(`正在运行 ${"a".repeat(36)}🚀…`);
-    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(emojiOut)).toBe(false);
-
-    const longCmd = group([tool("c1", "Bash", { command: "go test\n  -count=1 ./internal/assistant/handler/extra_long_package_name" }, false)], true);
-    expect(liveActionLabel(longCmd, "agents")).toBe("正在运行 go test -count=1 ./internal/assistant…");
-
-    const pathSearch = group([tool("gs1", "Grep", { path: "/Users/demo/project/src/auth.ts" }, false)], true);
-    expect(liveActionLabel(pathSearch, "assistant")).toBe("正在搜索 auth.ts");
-
-    const arrCmd = group([tool("ac1", "Bash", { command: ["git", "diff", "--stat", { bad: 1 }] as unknown }, false)], true);
-    expect(liveActionLabel(arrCmd, "agents")).toBe("正在运行 git diff --stat");
-
-    const badInput = group([tool("bi1", "Read", ["not-an-object"] as unknown as Record<string, unknown>, false)], true);
-    expect(liveActionLabel(badInput, "agents", "读取文件中…")).toBe("读取文件中…");
-  });
-});
-
 describe("DiffBlocks & formatUnifiedDiff", () => {
-  it("renders dual line-number gutters and ⋯ hunk gap separators", () => {
+  it("renders dual line-number gutters at full contrast and ⋯ hunk gap separators", () => {
     const same = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`);
     const oldText = ["old-top", ...same, "old-bot"].join("\n");
     const newText = ["new-top", ...same, "new-bot"].join("\n");
@@ -500,8 +430,26 @@ describe("DiffBlocks & formatUnifiedDiff", () => {
     expect(html).toContain("tabular-nums");
     expect(html).toContain("bg-diff-add-bg");
     expect(html).toContain("bg-diff-del-bg");
+    expect(html).toContain("dark:border-line-strong");
+    expect(html).not.toContain("text-ink-3/70");
+    expect(html).not.toContain("text-diff-add-fg/75");
+    expect(html).not.toContain("text-diff-del-fg/75");
     expect(html).toContain("data-diff-gap");
     expect(html).toContain("⋯");
+  });
+
+  it("renders dim ANSI output without low-opacity contrast loss", () => {
+    const step: ToolStep = {
+      kind: "tool",
+      id: "ansi-dim#0",
+      use: use("ansi-dim", "Bash", { command: "test" }),
+      result: res("ansi-dim", "\u001b[2mdim default\u001b[0m \u001b[2;30mdim dark\u001b[0m \u001b[2;34mdim blue\u001b[0m"),
+      images: [],
+    };
+    const html = renderToStaticMarkup(<ActionRow step={step} mid="m" sid="s" scope="ansi:" expanded />);
+    expect(html).not.toContain("opacity-65");
+    expect(html).toContain("text-ink-3");
+    expect(html).toContain("color-mix(in srgb, var(--accent-ink) 72%, var(--ink-3))");
   });
 
   it("separates multi-edit blocks with a ⋯ gap and formats unified diff text", () => {

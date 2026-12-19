@@ -2,9 +2,10 @@ import Foundation
 import WebKit
 
 /// Keeps the caches that grow with use under a ceiling (#8341). Nothing else trims them: chat pictures and Feishu media
-/// are kept for good once downloaded, and WebKit sizes its own network cache from the phone's free space (760 MB after
-/// 16 days on one phone, mostly links `WebViewPool` preloaded and nobody opened). Runs once per process, when the app
-/// first goes to the background; everything removed is fetched again when it is shown.
+/// are kept for good once downloaded, and WebKit sizes its own network cache from the device's free space (760 MB after
+/// 16 days on one phone, mostly links `WebViewPool` preloaded and nobody opened). Throttled on background
+/// transitions so long-lived desktop and tablet sessions stay bounded without waiting for process restart; everything
+/// removed is fetched again when shown.
 nonisolated enum CacheBudget {
     /// A folder whose files are trimmed oldest first: over `limit`, down to `target`, so a phone just over the line is
     /// not trimmed on every visit to the background.
@@ -18,17 +19,27 @@ nonisolated enum CacheBudget {
         Folder(name: "chat-images", limit: 200 << 20, target: 150 << 20),
         Folder(name: "lark-media", limit: 200 << 20, target: 150 << 20),
     ]
-    /// Over this, WebKit's disk cache is cleared (it has no public API to trim part of it).
+    /// Over this, WebKit's disk cache is cleared (WebKit has no public API to trim part of it).
     static let webLimit: Int64 = 200 << 20
+    static let defaultInterval: TimeInterval = 6 * 3600
 
-    @MainActor private static var ran = false
+    @MainActor private static var lastTrim: Date? = nil
+    @MainActor private static var running = false
 
-    /// The first time the app goes to the background in this process: trims the folders off the main thread, then
-    /// clears WebKit's disk cache if it is over its limit. Cookies, local storage and logins stay.
-    @MainActor static func runOnce() {
-        guard !ran else { return }
-        ran = true
+    static func shouldTrim(last: Date?, now: Date, minInterval: TimeInterval) -> Bool {
+        guard let last else { return true }
+        return now.timeIntervalSince(last) >= minInterval
+    }
+
+    /// Trims oversized media folders and WebKit disk caches at most once per `minInterval` per process.
+    /// Cookies, local storage and logins stay.
+    @MainActor static func trimIfNeeded(minInterval: TimeInterval = defaultInterval) {
+        let now = Date()
+        guard !running, shouldTrim(last: lastTrim, now: now, minInterval: minInterval) else { return }
+        running = true
+        lastTrim = now
         Task {
+            defer { running = false }
             let web = await Task.detached(priority: .utility) {
                 for f in folders { trim(URL.cachesDirectory.appending(path: f.name), limit: f.limit, target: f.target) }
                 return webCacheSize()

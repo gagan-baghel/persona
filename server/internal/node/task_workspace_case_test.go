@@ -8,8 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/localpath"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
 
@@ -49,7 +52,7 @@ func workspaceJournalAt(t *testing.T, n *Node, workspaceID string) (string, work
 
 func workspaceBranchExists(t *testing.T, common, branch string) bool {
 	t.Helper()
-	tip, err := workspaceBranchTip(t.Context(), common, "refs/heads/"+branch)
+	tip, err := managedworkspace.RefTip(t.Context(), common, "refs/heads/"+branch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,33 +61,43 @@ func workspaceBranchExists(t *testing.T, common, branch string) bool {
 
 func TestWorkspaceDiskCaseSpellsStoredComponents(t *testing.T) {
 	dir := workspaceTemp(t)
-	if err := os.MkdirAll(filepath.Join(dir, "Workspace", "Project"), 0700); err != nil {
-		t.Fatal(err)
+	exact := mkdir(t, filepath.Join(dir, "Workspace", "Project"))
+	pass := newCodexListPass()
+	nilPassResults := make(map[string]string)
+	check := func(path, want string) {
+		t.Helper()
+		withoutPass := localpath.DiskCase(path)
+		nilPassResults[path] = withoutPass
+		if withoutPass != want {
+			t.Errorf("localpath.DiskCase(%q) = %q, want %q", path, withoutPass, want)
+		}
+		if withPass := workspaceDiskCaseIn(path, pass); withPass != withoutPass {
+			t.Errorf("workspaceDiskCaseIn(%q) = %q, without pass = %q", path, withPass, withoutPass)
+		}
 	}
 	typed := filepath.Join(dir, "workspace", "project", "task-1")
-	got := workspaceDiskCase(typed)
+	want := typed
 	if workspaceCaseInsensitive(t, dir) {
 		// Existing components take the stored spelling; the missing task directory stays as planned.
-		if want := filepath.Join(dir, "Workspace", "Project", "task-1"); got != want {
-			t.Fatalf("workspaceDiskCase(%q) = %q, want %q", typed, got, want)
-		}
-	} else if got != typed {
-		t.Fatalf("a case-sensitive volume changed %q to %q", typed, got)
+		want = filepath.Join(exact, "task-1")
 	}
-	exact := filepath.Join(dir, "Workspace", "Project")
-	if got := workspaceDiskCase(exact); got != exact {
-		t.Fatalf("an exact path changed to %q", got)
-	}
-	if got := workspaceDiskCase("relative/path"); got != "relative/path" {
-		t.Fatalf("a relative path changed to %q", got)
-	}
+	check(typed, want)
+	check(exact, exact)
+	missing := filepath.Join(exact, "missing", "Tail")
+	check(missing, missing)
+	check("relative/path", "relative/path")
 	// Nothing behind a symbolic link is respelled: the path checks must see the link.
 	if err := os.Symlink(filepath.Join(dir, "Workspace"), filepath.Join(dir, "Alias")); err != nil {
 		t.Skip(err)
 	}
 	linked := filepath.Join(dir, "Alias", "project")
-	if got := workspaceDiskCase(linked); got != linked {
-		t.Fatalf("a path through a link changed to %q", got)
+	check(linked, linked)
+
+	// Every component lookup now hits the memo, including cached misses.
+	for path, withoutPass := range nilPassResults {
+		if withPass := workspaceDiskCaseIn(path, pass); withPass != withoutPass {
+			t.Errorf("workspaceDiskCaseIn(%q) on replay = %q, without pass = %q", path, withPass, withoutPass)
+		}
 	}
 }
 
@@ -97,19 +110,19 @@ func TestWorkspaceSamePathOnlyRelaxesLetterCase(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !workspaceSamePath(upper, upper) {
+	if !managedworkspace.SamePath(upper, upper) {
 		t.Fatal("a path is not the same as itself")
 	}
-	if workspaceSamePath(upper, other) {
+	if managedworkspace.SamePath(upper, other) {
 		t.Fatal("different directories compared the same")
 	}
 	// A link to the same directory is a different path to the layout checks.
-	if err := os.Symlink(upper, filepath.Join(dir, "WorkspaceLink")); err == nil && workspaceSamePath(upper, filepath.Join(dir, "WorkspaceLink")) {
+	if err := os.Symlink(upper, filepath.Join(dir, "WorkspaceLink")); err == nil && managedworkspace.SamePath(upper, filepath.Join(dir, "WorkspaceLink")) {
 		t.Fatal("a symbolic link compared the same as its target")
 	}
 	lower := filepath.Join(dir, "workspace")
 	if workspaceCaseInsensitive(t, dir) {
-		if !workspaceSamePath(upper, lower) || !workspaceSamePath(lower, upper) {
+		if !managedworkspace.SamePath(upper, lower) || !managedworkspace.SamePath(lower, upper) {
 			t.Fatal("two spellings of one directory compared different")
 		}
 		return
@@ -117,7 +130,7 @@ func TestWorkspaceSamePathOnlyRelaxesLetterCase(t *testing.T) {
 	if err := os.Mkdir(lower, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if workspaceSamePath(upper, lower) {
+	if managedworkspace.SamePath(upper, lower) {
 		t.Fatal("two directories on a case-sensitive volume compared the same")
 	}
 }
@@ -139,14 +152,14 @@ func TestBackendWorkspacePreparesUnderCaseVariantBase(t *testing.T) {
 	t.Run("node plans with the stored spelling", func(t *testing.T) {
 		n, home := newHome(t)
 		source := workspacePlan(t, home, repository.LayoutRoot, workspaceRemote(t, "trunk")).Source
-		preview := n.resolveWorkspacePlan(source)
+		preview := n.localWorkspace().ResolveWorkspacePlan(source)
 		if preview.Plan == nil {
 			t.Fatal(preview)
 		}
 		if want := filepath.Join(home, "Workspace", "task-todo_example"); preview.Plan.RootPath != want {
 			t.Fatalf("root = %q, want %q", preview.Plan.RootPath, want)
 		}
-		rpc, err := n.resolveWorkspaceNaming(t.Context(), mustJSON(source))
+		rpc, err := n.localWorkspace().ResolveWorkspaceNaming(t.Context(), mustJSON(source))
 		if err != nil || rpc.(workspacenaming.Preview).Plan == nil || rpc.(workspacenaming.Preview).Plan.Digest != preview.Plan.Digest {
 			t.Fatal("the naming RPC and preparation resolve different plans", rpc, err)
 		}
@@ -155,7 +168,7 @@ func TestBackendWorkspacePreparesUnderCaseVariantBase(t *testing.T) {
 		if r.State != "ready" || r.Error != nil {
 			t.Fatal(r)
 		}
-		top := strings.TrimSpace(workspaceGit(t, r.Repositories[0].Path, "rev-parse", "--show-toplevel"))
+		top := managedworkspace.GitPath(workspaceGit(t, r.Repositories[0].Path, "rev-parse", "--show-toplevel"))
 		if top != r.Repositories[0].Path {
 			t.Fatalf("Git top level %q differs from the planned path %q", top, r.Repositories[0].Path)
 		}
@@ -198,7 +211,7 @@ func TestBackendWorkspacePreparesUnderCaseVariantBase(t *testing.T) {
 		journal.State = "failed"
 		journal.Repositories[0].State = "materializing"
 		journal.Error = taskworkspace.Failure("git_layout_mismatch", "worktree", req.OperationID, instance.RepoID, instance.Path)
-		if err := workspaceWrite(path, &journal); err != nil {
+		if err := localws.WriteReceipt(path, &journal); err != nil {
 			t.Fatal(err)
 		}
 		if got := workspaceCall(t, n, "cancel", req); got.State != "cancelled" {
@@ -208,7 +221,7 @@ func TestBackendWorkspacePreparesUnderCaseVariantBase(t *testing.T) {
 		// its root is the stored spelling of the same directory.
 		source := legacy.Source
 		source.TaskBranch = "chore/renamed"
-		corrected := n.resolveWorkspacePlan(source)
+		corrected := n.localWorkspace().ResolveWorkspacePlan(source)
 		if corrected.Plan == nil || corrected.Plan.RootPath == legacy.RootPath {
 			t.Fatal(corrected)
 		}
@@ -235,7 +248,7 @@ func TestBackendWorkspacePreparesUnderCaseVariantBase(t *testing.T) {
 			t.Fatal(err)
 		}
 		workspaceCall(t, n, "cancel", req)
-		corrected := n.resolveWorkspacePlan(legacy.Source)
+		corrected := n.localWorkspace().ResolveWorkspacePlan(legacy.Source)
 		next := taskworkspace.Request{WorkspaceID: req.WorkspaceID, OperationID: "op_second", PreviousOperationID: req.OperationID, Plan: *corrected.Plan}
 		r := workspaceCall(t, n, "prepare", next)
 		if r.State != "ready" || r.Error != nil || r.Repositories[0].Path != corrected.Plan.RootPath || !r.Repositories[0].Dirty {
@@ -255,7 +268,7 @@ func TestBackendWorkspaceRollsBackWorktreeThatFailsVerification(t *testing.T) {
 	req := taskworkspace.Request{WorkspaceID: "ws_verify", OperationID: "op_verify", Plan: workspacePlan(t, home, repository.LayoutContainer, workspaceRemote(t, "trunk"))}
 	objects := workspaceTemp(t)
 	var alternates string
-	workspaceWorktreeAdded = func(r *taskworkspace.Instance) {
+	localws.WorkspaceWorktreeAdded = func(r *taskworkspace.Instance) {
 		// A borrowed object store fails the private-store check after checkout.
 		alternates = filepath.Join(r.CommonDir, "objects", "info", "alternates")
 		if err := os.MkdirAll(filepath.Dir(alternates), 0700); err != nil {
@@ -265,7 +278,7 @@ func TestBackendWorkspaceRollsBackWorktreeThatFailsVerification(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	t.Cleanup(func() { workspaceWorktreeAdded = func(*taskworkspace.Instance) {} })
+	t.Cleanup(func() { localws.WorkspaceWorktreeAdded = func(*taskworkspace.Instance) {} })
 	r := workspaceCall(t, n, "prepare", req)
 	if r.State != "failed" || r.Error == nil || r.Error.Code != "git_layout_mismatch" {
 		t.Fatalf("prepare = %+v, want git_layout_mismatch", r)
@@ -280,7 +293,7 @@ func TestBackendWorkspaceRollsBackWorktreeThatFailsVerification(t *testing.T) {
 	if workspaceBranchExists(t, instance.CommonDir, instance.TaskBranch) {
 		t.Fatal("the branch created for the refused worktree was kept")
 	}
-	workspaceWorktreeAdded = func(*taskworkspace.Instance) {}
+	localws.WorkspaceWorktreeAdded = func(*taskworkspace.Instance) {}
 	if err := os.Remove(alternates); err != nil {
 		t.Fatal(err)
 	}

@@ -38,7 +38,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-# Lane comparison imports paths.py and the watcher lazily: check-fast --each's
+# Lane comparison imports paths.py and the watcher lazily, and check_fast_plans host_bash: check-fast --each's
 # frozen reader index needs only the standard library and tracked Git matches.
 
 # CI's platform lanes. scripts is "**" in CI, so it is left out of the lane comparison.
@@ -332,12 +332,15 @@ def _stub_tools(directory):
 
 def check_fast_plans(path_list, root=ROOT):
     """{path: [check-fast's plan lines for that path alone]} from one check-fast --dry-run --each."""
+    if str(ROOT / "scripts") not in sys.path:
+        sys.path.insert(0, str(ROOT / "scripts"))
+    import host_bash
     with tempfile.TemporaryDirectory(prefix="affected-drift-") as temporary:
         _stub_tools(temporary)
         # A dry run takes no slot, but this runs in CI's Scripts tests job, and a lane that starts check-fast turns
         # the slots off (docs/operations/testing.md "Heavy build slots"; test_heavy_slot.py holds the lanes to it).
         env = dict(os.environ, PATH=temporary + os.pathsep + os.environ.get("PATH", ""), PERSONA_HEAVY_SLOTS="0")
-        result = subprocess.run(["bash", str(root / "scripts/test/check-fast.sh"), "--dry-run", "--changed-from", "-",
+        result = subprocess.run([host_bash.bash(), str(root / "scripts/test/check-fast.sh"), "--dry-run", "--changed-from", "-",
                                  "--each"], input="".join(p + "\n" for p in path_list), cwd=root, env=env,
                                 capture_output=True, text=True, timeout=3600)
     if result.returncode:

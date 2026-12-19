@@ -105,8 +105,8 @@ struct CallOneButtonTests {
         #expect(instead == CallSystemError(domain: CallSystemError.requestTransaction, code: 1))
         #expect(call.phase == .ended(.failed) && call.note == PersonaCalls.insteadLine(instead!))
         let owner = try? Self.code("Persona/Calls/OwnerCall.swift")
-        #expect(owner?.contains("self?.chatInstead(key, extensionID: extensionID, recent: recent, why: why)") == true,
-                "the voice chat on the call's own conversation")
+        #expect(owner?.contains("self?.chatInstead(key, extensionID: extensionID, manager: manager, recent: recent, why: why)") == true,
+                "the voice chat on the call's own conversation, with the voice extension's manager")
     }
 
     /// A call already on with another conversation ends only when the owner said End and Call; otherwise it is shown.

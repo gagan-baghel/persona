@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import type { WindowState } from "./window-state.js";
 
-/** The state file holds the window's geometry, the hub's address and the island switch (#7669), never a credential or web storage. */
+/** The state file holds local desktop preferences and the hub's address, never a credential or web storage. */
 export class JSONStore {
   private static pendingWrites = new Map<string, Promise<void>>();
   private static writeSequence = 0;
@@ -32,7 +32,13 @@ export class JSONStore {
         await unlink(temporary).catch(() => {});
       }
     });
-    JSONStore.pendingWrites.set(this.file, operation.catch(() => {}));
+    const tail = operation.catch(() => {});
+    JSONStore.pendingWrites.set(this.file, tail);
+    void tail.finally(() => {
+      if (JSONStore.pendingWrites.get(this.file) === tail) {
+        JSONStore.pendingWrites.delete(this.file);
+      }
+    });
     return operation;
   }
 

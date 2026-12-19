@@ -10,6 +10,7 @@ import (
 // Typed descriptors for the Inbox bus methods answered by the assistant's kernel.
 var (
 	InboxCollectedMethod     = buswire.Method[InboxRound, InboxAck]{Name: MethodInboxCollected}
+	InboxTwinChangedMethod   = buswire.Method[InboxTwinChanged, InboxAck]{Name: MethodInboxTwinChanged}
 	InboxItemMethod          = buswire.Method[InboxItemParams, InboxItemResult]{Name: MethodInboxItem}
 	InboxForgetMethod        = buswire.Method[InboxForgetParams, InboxForgetResult]{Name: MethodInboxForget}
 	InboxRepoMutesMethod     = buswire.Method[InboxRepoMutes, InboxRepoMutesResult]{Name: MethodInboxRepoMutes}
@@ -21,7 +22,7 @@ var (
 
 // The Inbox's bus methods are its kernel module's (module_methods.go), in the order its own switch had them.
 func init() {
-	addModuleMethods(MethodInboxCollected, MethodInboxItem, MethodInboxForget, MethodInboxRepoMutes, MethodInboxMutes,
+	addModuleMethods(MethodInboxCollected, MethodInboxTwinChanged, MethodInboxItem, MethodInboxForget, MethodInboxRepoMutes, MethodInboxMutes,
 		MethodInboxPost, MethodInboxTriagePreview, MethodInboxUnmute)
 }
 
@@ -32,8 +33,23 @@ func init() {
 // InboxMuteID is a mute's id as the bus carries it (InboxUnmuteParams; InboxMute.ID lists the same).
 type InboxMuteID string
 
-// InboxAck is the answer {} of MethodInboxCollected and MethodInboxUnmute.
+// InboxAck is an empty answer to an Inbox method.
 type InboxAck struct{}
+
+// InboxTwinChanged carries the committed AI twin settings from the extension manager in this process.
+type InboxTwinChanged struct {
+	Enabled                       bool `json:"enabled"`
+	AutoStartAgent                bool `json:"auto_start_agent,omitempty"`
+	AutoStartDelayMinutes         *int `json:"auto_start_delay_minutes,omitempty"`
+	AutoStartDelaySeconds         *int `json:"auto_start_delay_seconds,omitempty"`
+	AutoStartOffHoursOnly         bool `json:"auto_start_off_hours_only,omitempty"`
+	AutoStartOffHoursDelayMinutes *int `json:"auto_start_off_hours_delay_minutes,omitempty"`
+	Concurrency                   int  `json:"concurrency,omitempty"`
+	GroupDebounceSeconds          *int `json:"group_debounce_seconds,omitempty"`
+	DMDebounceSeconds             *int `json:"dm_debounce_seconds,omitempty"`
+	ActiveChatCooldownSeconds     *int `json:"active_chat_cooldown_seconds,omitempty"`
+	SessionReuseWindowMinutes     *int `json:"session_reuse_window_minutes,omitempty"`
+}
 
 // InboxItemParams are MethodInboxItem's params: the item's id.
 type InboxItemParams struct {

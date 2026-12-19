@@ -1,0 +1,25 @@
+{
+  "cases": [
+    {
+      "name": "labeled-deliverable",
+      "expected": {
+        "definition": "TodoCardLink",
+        "value": {
+          "label": "API merge request",
+          "url": "https://github.com/example/api/pull/2573"
+        }
+      }
+    },
+    {
+      "name": "typed-visual-evidence",
+      "expected": {
+        "definition": "TodoCardLink",
+        "value": {
+          "label": "Deployment",
+          "url": "https://example.com/deployments/12",
+          "kind": "report"
+        }
+      }
+    }
+  ]
+}

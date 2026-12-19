@@ -9,9 +9,8 @@ private struct ExtensionGraphInput: Hashable {
     var namespace: String
 }
 
-/// UI version 10's native graph canvas. Layout and restoration belong to `ExtensionGraphModel`; this file only draws
-/// the prepared scene and turns gestures into transform or fold changes. Compact cards are still previews which open
-/// the same model in a full-screen cover, never a second graph with separate state.
+/// The native graph canvas draws the prepared scene and sends gestures to `ExtensionGraphModel`. The compact preview
+/// and full-screen canvas share the same walkthrough, zoom and fold state.
 struct ExtensionGraph: View {
     var graph: ExtensionGraphComponent
     var controller: (any ExtensionViewControlling)?
@@ -25,19 +24,21 @@ struct ExtensionGraph: View {
     @FocusState private var coverFocused: Bool
 
     var body: some View {
-        content
+        presentation(model) { content }
             .task(id: ExtensionGraphInput(graph: graph, namespace: persistenceNamespace)) {
                 if model == nil || model?.componentKey != (graph.key ?? "") || model?.namespace != persistenceNamespace {
-                    model = ExtensionGraphModel(graph: graph, namespace: persistenceNamespace, keeps: controller != nil)
+                    model = ExtensionGraphModel(graph: graph, namespace: persistenceNamespace, keeps: !persistenceNamespace.isEmpty)
                 }
                 await model?.reload(graph)
             }
             .fullScreenCover(isPresented: $fullScreen) {
                 NavigationStack {
                     if let model {
-                        ExtensionGraphCanvas(graph: graph, model: model, controller: controller, link: $link,
-                                             preview: false, picture: false, covered: false, showsFullScreen: false,
-                                             onFullScreen: openFullScreen, onNodePush: { fullScreen = false })
+                        presentation(model) {
+                            ExtensionGraphCanvas(graph: graph, model: model, controller: controller, link: $link,
+                                                 preview: false, picture: false, covered: false, showsFullScreen: false,
+                                                 onFullScreen: openFullScreen, onNodePush: { fullScreen = false })
+                        }
                             .accessibilityIdentifier("extension-graph-cover")
                             .background(Theme.pageBackground)
                             .navigationTitle(coverTitle(model))
@@ -58,6 +59,19 @@ struct ExtensionGraph: View {
                     }
                 }
             }
+    }
+
+    @ViewBuilder private func presentation<Content: View>(_ model: ExtensionGraphModel?,
+                                                          @ViewBuilder canvas: () -> Content) -> some View {
+        if !picture, let model, let walkthrough = model.walkthrough {
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                ExtensionGraphWalkthroughControls(walkthrough: walkthrough, model: model)
+                    .padding(.horizontal, Theme.Space.s)
+                canvas()
+            }
+        } else {
+            canvas()
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -108,7 +122,7 @@ struct ExtensionGraph: View {
     }
 
     private var persistenceNamespace: String {
-        guard let controller else { return "" }
+        guard let controller, controller.keepsComponentState else { return "" }
         let base: String
         if let page = controller as? ExtensionViewModel {
             base = page.graphPersistenceNamespace
@@ -130,6 +144,73 @@ struct ExtensionGraph: View {
             return String(localized: "Graph")
         }
         return node.title
+    }
+}
+
+private struct ExtensionGraphWalkthroughControls: View {
+    var walkthrough: ExtensionGraphWalkthrough
+    var model: ExtensionGraphModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Theme.Space.s) {
+                    position
+                    Spacer(minLength: Theme.Space.xs)
+                    controls
+                }
+                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                    position
+                    controls
+                }
+            }
+            if let step = walkthrough.step {
+                Text(verbatim: step.title)
+                    .font(Theme.Font.labelStrong)
+                    .accessibilityAddTraits(.isHeader)
+                if let detail = step.detail, !detail.isEmpty {
+                    Text(verbatim: detail)
+                        .font(Theme.Font.label)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var position: some View {
+        Group {
+            if let index = walkthrough.index {
+                Text("Step \(index + 1) of \(walkthrough.count)")
+            } else {
+                Text("Graph")
+            }
+        }
+        .font(Theme.Font.caption)
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var controls: some View {
+        HStack(spacing: Theme.Space.flush) {
+            button("Previous Step", icon: Theme.Icon.back, enabled: walkthrough.hasPrevious,
+                   id: "extension-graph-step-previous") { Task { await model.previousStep() } }
+            button(walkthrough.index == nil ? "Start" : "Next Step", icon: Theme.Icon.forward,
+                   enabled: walkthrough.hasNext, id: "extension-graph-step-next") { Task { await model.nextStep() } }
+            button("Reset Steps", icon: Theme.Icon.resetDefaults, enabled: walkthrough.index != nil,
+                   id: "extension-graph-step-reset") { Task { await model.resetSteps() } }
+        }
+        .chromeSurface(in: Capsule())
+    }
+
+    private func button(_ label: LocalizedStringKey, icon: String, enabled: Bool, id: String,
+                        action: @escaping () -> Void) -> some View {
+        Button(action: action) { ViewerIcon(symbol: icon, enabled: enabled) }
+            .buttonStyle(.plain)
+            .disabled(!enabled)
+            .accessibilityLabel(Text(label))
+            .accessibilityIdentifier(id)
     }
 }
 
@@ -156,7 +237,11 @@ private struct ExtensionGraphCanvas: View {
 
     private var nodeSide: CGFloat { Theme.Size.graphNodeWidth * Theme.sizeScale(typeSize) }
     private var nodeHeight: CGFloat { Theme.Size.graphNodeHeight * Theme.sizeScale(typeSize) }
-    private var gapX: CGFloat { Theme.Size.graphNodeGap * Theme.sizeScale(typeSize) }
+    private var gapX: CGFloat {
+        let hasRightwardLabels = graph.direction != ExtensionGraphDirection.down && model.layout?.labelledEdges.isEmpty == false
+        let width = hasRightwardLabels ? Theme.Size.graphNodeWidth + Theme.Size.graphNodeGap : Theme.Size.graphNodeGap
+        return width * Theme.sizeScale(typeSize)
+    }
     private var gapY: CGFloat { Theme.Size.graphNodeGap * Theme.sizeScale(typeSize) }
     private var margin: CGFloat { Theme.Space.xl * Theme.sizeScale(typeSize) }
 
@@ -164,8 +249,7 @@ private struct ExtensionGraphCanvas: View {
         GeometryReader { geometry in
             if let layout = model.layout {
                 let content = contentSize(layout)
-                let transform = (picture || preview) ? ExtensionGraphTransform.fit(content, in: geometry.size,
-                    minimum: Theme.Size.graphPreviewMinScale, maximum: 1) : model.transform
+                let transform = preview || picture ? previewFit(layout, content: content, viewport: geometry.size) : model.transform
                 ZStack(alignment: .topLeading) {
                     Theme.pageBackground
                     scene(layout)
@@ -205,6 +289,16 @@ private struct ExtensionGraphCanvas: View {
                 .onChange(of: model.layoutVersion) { _, _ in
                     fitIfNeeded(layout, content: content, viewport: geometry.size)
                 }
+                .onChange(of: model.walkthrough?.focusNodes) { _, _ in
+                    guard !picture, !preview, !covered,
+                          let transform = walkthroughFit(layout, viewport: geometry.size) else { return }
+                    model.applyFit(transform, explicit: false)
+                }
+                .onChange(of: model.walkthrough?.index) { old, index in
+                    if old != nil, index == nil {
+                        fitIfNeeded(layout, content: content, viewport: geometry.size, afterReset: true)
+                    }
+                }
                 .onChange(of: geometry.size) { _, size in
                     model.requestOpeningFit()
                     fitIfNeeded(layout, content: content, viewport: size)
@@ -224,10 +318,13 @@ private struct ExtensionGraphCanvas: View {
         ZStack(alignment: .topLeading) {
             groupFrames(layout)
             edgeLayer(layout)
+            edgeLabels(layout)
             ForEach(layout.order, id: \.self) { id in
                 if let node = model.nodesByID[id], let point = layout.at[id] {
                     ExtensionGraphPlacedNode(node: node, selected: graph.selected == id, folded: model.folded.contains(id),
-                                             parentTitle: model.parentTitles[id], layout: layout, controller: controller,
+                                             highlighted: model.walkthrough?.nodes.contains(id) == true,
+                                             parentTitle: model.parentTitles[id],
+                                             hiddenChildren: model.canFold(id) ? layout.folds[id] : nil, controller: controller,
                                              link: $link, reduceMotion: reduceMotion, onNodePush: onNodePush) {
                         Task { await model.toggleFold(id) }
                     }
@@ -262,35 +359,76 @@ private struct ExtensionGraphCanvas: View {
 
     private func edgeLayer(_ layout: ExtensionGraphLayouter.Result) -> some View {
         Canvas { context, _ in
-            var path = Path()
+            var plain = Path()
+            var annotated: [(path: Path, tone: String?, highlighted: Bool)] = []
             for edge in layout.edges {
-                guard let from = layout.at[edge.from], let to = layout.at[edge.to] else { continue }
-                let a = nodeRect(from), b = nodeRect(to)
+                guard let ends = connectorEnds(edge, in: layout) else { continue }
+                let (start, end) = ends
+                var path = Path()
+                path.move(to: start)
                 if graph.direction == ExtensionGraphDirection.down {
-                    let start = CGPoint(x: a.midX, y: a.maxY), end = CGPoint(x: b.midX, y: b.minY)
                     let distance = max(abs(end.y - start.y) / 2, Theme.Space.l)
-                    path.move(to: start)
                     path.addCurve(to: end,
                                   control1: CGPoint(x: start.x, y: start.y + distance),
                                   control2: CGPoint(x: end.x, y: end.y - distance))
                 } else {
-                    let start = CGPoint(x: a.maxX, y: a.midY), end = CGPoint(x: b.minX, y: b.midY)
                     let distance = max(abs(end.x - start.x) / 2, Theme.Space.l)
-                    path.move(to: start)
                     path.addCurve(to: end,
                                   control1: CGPoint(x: start.x + distance, y: start.y),
                                   control2: CGPoint(x: end.x - distance, y: end.y))
                 }
+                let highlighted = model.walkthrough?.edges.contains(edge.endpoints) == true
+                if edge.tone != nil || highlighted {
+                    annotated.append((path, edge.tone, highlighted))
+                } else {
+                    plain.addPath(path)
+                }
             }
-            context.stroke(path, with: .color(Theme.cardStroke), lineWidth: Theme.Size.line)
+            context.stroke(plain, with: .color(Theme.cardStroke), lineWidth: Theme.Size.line)
+            for edge in annotated {
+                if edge.highlighted {
+                    context.stroke(edge.path, with: .color(Theme.accent), lineWidth: Theme.Size.bar)
+                }
+                if let tone = edge.tone {
+                    context.stroke(edge.path, with: .color(ExtensionUIStyle.tone(tone)), lineWidth: Theme.Size.line)
+                }
+            }
         }
         .accessibilityHidden(true)
+    }
+
+    private func edgeLabels(_ layout: ExtensionGraphLayouter.Result) -> some View {
+        ForEach(layout.labelledEdges, id: \.endpoints) { edge in
+            if let label = edge.label, let (start, end) = connectorEnds(edge, in: layout) {
+                let highlighted = model.walkthrough?.edges.contains(edge.endpoints) == true
+                Text(verbatim: label)
+                    .font(highlighted ? Theme.Font.labelStrong : Theme.Font.label)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .padding(.horizontal, Theme.Space.xs)
+                    .frame(maxWidth: nodeSide)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background(Theme.groupedCard, in: RoundedRectangle(cornerRadius: Theme.Radius.badge))
+                    .accessibilityAddTraits(highlighted ? .isSelected : [])
+                    .position(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func connectorEnds(_ edge: ExtensionGraphEdge, in layout: ExtensionGraphLayouter.Result) -> (CGPoint, CGPoint)? {
+        guard let from = layout.at[edge.from], let to = layout.at[edge.to] else { return nil }
+        let a = nodeRect(from), b = nodeRect(to)
+        if graph.direction == ExtensionGraphDirection.down {
+            return (CGPoint(x: a.midX, y: a.maxY), CGPoint(x: b.midX, y: b.minY))
+        }
+        return (CGPoint(x: a.maxX, y: a.midY), CGPoint(x: b.minX, y: b.midY))
     }
 
     private func foldControls(_ layout: ExtensionGraphLayouter.Result) -> some View {
         ZStack(alignment: .topLeading) {
             ForEach(layout.order, id: \.self) { id in
-                if let hidden = layout.folds[id], let point = layout.at[id] {
+                if model.canFold(id), let hidden = layout.folds[id], let point = layout.at[id] {
                     let rect = nodeRect(point)
                     let folded = model.folded.contains(id)
                     let center = model.transform.apply(to: graph.direction == ExtensionGraphDirection.down
@@ -391,8 +529,13 @@ private struct ExtensionGraphCanvas: View {
             }
     }
 
-    private func fitIfNeeded(_ layout: ExtensionGraphLayouter.Result, content: CGSize, viewport: CGSize) {
-        guard !picture, !preview, !covered, model.needsFit || !model.touched, viewport.width > 0, viewport.height > 0 else { return }
+    private func fitIfNeeded(_ layout: ExtensionGraphLayouter.Result, content: CGSize, viewport: CGSize, afterReset: Bool = false) {
+        guard !picture, !preview, !covered, model.needsFit || !model.touched || afterReset,
+              viewport.width > 0, viewport.height > 0 else { return }
+        if let transform = walkthroughFit(layout, viewport: viewport) {
+            model.applyFit(transform, explicit: false)
+            return
+        }
         var fitted = ExtensionGraphTransform.fit(content, in: viewport, minimum: 0.5, maximum: 1)
         if let selected = graph.selected, let point = layout.at[selected] {
             let rect = nodeRect(point)
@@ -404,6 +547,28 @@ private struct ExtensionGraphCanvas: View {
             fitted.y = margin - rect.minY * fitted.scale
         }
         model.applyFit(fitted, explicit: false)
+    }
+
+    private func previewFit(_ layout: ExtensionGraphLayouter.Result, content: CGSize, viewport: CGSize) -> ExtensionGraphTransform {
+        if !picture, let transform = walkthroughFit(layout, viewport: viewport, minimum: Theme.Size.graphPreviewMinScale) {
+            return transform
+        }
+        return .fit(content, in: viewport, minimum: Theme.Size.graphPreviewMinScale)
+    }
+
+    private func walkthroughFit(_ layout: ExtensionGraphLayouter.Result, viewport: CGSize,
+                                minimum: Double = ExtensionGraphTransform.minimumScale) -> ExtensionGraphTransform? {
+        guard let walkthrough = model.walkthrough, viewport.width > 0, viewport.height > 0 else { return nil }
+        var bounds = CGRect.null
+        for id in walkthrough.focusNodes {
+            if let point = layout.at[id] { bounds = bounds.union(nodeRect(point)) }
+        }
+        guard !bounds.isNull else { return nil }
+        bounds = bounds.insetBy(dx: -margin, dy: -margin)
+        var fitted = ExtensionGraphTransform.fit(bounds.size, in: viewport, minimum: minimum)
+        fitted.x -= bounds.minX * fitted.scale
+        fitted.y -= bounds.minY * fitted.scale
+        return fitted
     }
 
     private func contentSize(_ layout: ExtensionGraphLayouter.Result) -> CGSize {
@@ -445,8 +610,9 @@ private struct ExtensionGraphPlacedNode: View {
     var node: ExtensionGraphNode
     var selected: Bool
     var folded: Bool
+    var highlighted: Bool
     var parentTitle: String?
-    var layout: ExtensionGraphLayouter.Result
+    var hiddenChildren: Int?
     var controller: (any ExtensionViewControlling)?
     @Binding var link: LinkTarget?
     var reduceMotion: Bool
@@ -471,9 +637,9 @@ private struct ExtensionGraphPlacedNode: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(node.title)
         .accessibilityValue(spokenValue)
-        .accessibilityAddTraits(node.action == nil ? [] : .isButton)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .modifier(ExtensionGraphFoldAction(label: foldName, enabled: layout.folds[node.id] != nil, action: fold))
+        .accessibilityAddTraits(node.action != nil && controller != nil ? .isButton : [])
+        .accessibilityAddTraits(selected || highlighted ? .isSelected : [])
+        .modifier(ExtensionGraphFoldAction(label: foldName, enabled: hiddenChildren != nil, action: fold))
         .contextMenu {
             Text(node.title)
             if let subtitle = node.subtitle, !subtitle.isEmpty { Text(subtitle) }
@@ -529,8 +695,8 @@ private struct ExtensionGraphPlacedNode: View {
         }
         .clipShape(shape)
         .overlay {
-            if selected {
-                shape.strokeBorder(Theme.accent, lineWidth: Theme.Size.rule)
+            if selected || highlighted {
+                shape.strokeBorder(Theme.accent, lineWidth: highlighted ? Theme.Size.bar : Theme.Size.rule)
             }
         }
         .contentShape(shape)
@@ -548,7 +714,7 @@ private struct ExtensionGraphPlacedNode: View {
     }
 
     private var foldName: String {
-        guard let hidden = layout.folds[node.id] else { return "" }
+        guard let hidden = hiddenChildren else { return "" }
         // Another parent can keep every child visible in a layered graph, so the actual fold state names the action.
         return folded ? String(localized: "Show \(hidden) hidden") : String(localized: "Fold")
     }

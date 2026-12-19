@@ -220,6 +220,56 @@ func TestAssistantVersionSafeAcrossLanguages(t *testing.T) {
 	}
 }
 
+func TestHeaderThumbnail(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		thumbnail Thumbnail
+		avatar    *Avatar
+		valid     bool
+	}{
+		{"wide ref", Thumbnail{Ref: "cover", Aspect: ThumbnailAspectWide}, nil, true},
+		{"square url", Thumbnail{URL: "https://example.com/cover.jpg", Aspect: ThumbnailAspectSquare}, nil, true},
+		{"default aspect", Thumbnail{Ref: "cover"}, nil, true},
+		{"with avatar", Thumbnail{Ref: "cover"}, &Avatar{Text: "A"}, false},
+		{"unknown aspect", Thumbnail{Ref: "cover", Aspect: "portrait"}, nil, false},
+		{"long ref", Thumbnail{Ref: strings.Repeat("a", 257)}, nil, false},
+		{"missing source", Thumbnail{}, nil, false},
+		{"two sources", Thumbnail{URL: "https://example.com/cover.jpg", Ref: "cover"}, nil, false},
+		{"credentials", Thumbnail{URL: "https://user@example.com/cover.jpg"}, nil, false},
+		{"insecure", Thumbnail{URL: "http://example.com/cover.jpg"}, nil, false},
+		{"forged path", Thumbnail{Ref: "cover", Path: "/api/v1/extensions/example/-/image/abc"}, nil, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			header := Component{Type: ComponentHeader, Title: "Album", Thumbnail: &test.thumbnail, Avatar: test.avatar}
+			view := &View{Sections: []Section{{Items: []Component{header}}}}
+			if err := CheckView(view); (err == nil) != test.valid {
+				t.Fatalf("CheckView: %v, want valid=%t", err, test.valid)
+			}
+			if test.valid && test.thumbnail.Ref != "" {
+				if refs := ImageRefs(view); !HasImageRef(&header) || len(refs) != 1 || refs[0] != test.thumbnail.Ref {
+					t.Fatalf("missing header image ref: %v", refs)
+				}
+			}
+		})
+	}
+}
+
+func TestHeaderThumbnailsCountTowardPictureLimit(t *testing.T) {
+	header := Component{Type: ComponentHeader, Title: "Album", Thumbnail: &Thumbnail{Ref: "cover"}}
+	items := make([]Component, ImagesMost)
+	for index := range items {
+		items[index] = header
+	}
+	view := &View{Sections: []Section{{Items: items}}}
+	if err := CheckView(view); err != nil {
+		t.Fatal(err)
+	}
+	view.Sections[0].Items = append(items, header)
+	if err := CheckView(view); err == nil || !strings.Contains(err.Error(), "pictures") {
+		t.Fatalf("expected picture limit, got %v", err)
+	}
+}
+
 func TestAvatarURLRequiresSafeHTTPS(t *testing.T) {
 	badURLs := []struct {
 		name string

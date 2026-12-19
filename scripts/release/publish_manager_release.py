@@ -11,6 +11,7 @@ import uuid
 from hub_release_paths import prepare_remote_staging, release_directory, validate_remote_upload
 from manager_artifacts import manager_manifest
 from publish_hub_release import connect_publisher, remote_python
+from publisher_io import collect_output
 
 MODULES = ('hub_release_paths', 'node_artifacts', 'manager_artifacts', 'node_package_mirror', 'promote_hub_release',
            'manager_idle', 'promote_manager_release')
@@ -26,7 +27,11 @@ def remote_program(payload):
 
 
 def publish(cfg, artifact_dir, manager_id, run_id, apply=False):
-    target = cfg['target']
+    if not isinstance(cfg, dict):
+        raise ValueError('Publisher configuration must be a JSON object')
+    target = cfg.get('target')
+    if not isinstance(target, dict):
+        raise ValueError('Publisher target must be a JSON object')
     if target.get('manager_id') != manager_id:
         raise ValueError('Publisher target differs from the explicit worker manager ID')
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', run_id):
@@ -57,15 +62,15 @@ def publish(cfg, artifact_dir, manager_id, run_id, apply=False):
         stdin.write(remote_program(payload))
         stdin.flush()
         stdin.channel.shutdown_write()
-        lines = stdout.read().decode().splitlines()
-        errors = stderr.read().decode()
-        code = stdout.channel.recv_exit_status()
+        output, errors, code = collect_output(stdout, stderr, 600)
         if code:
             raise RuntimeError(f'Manager publisher failed ({code}): {errors[-2000:]}')
+        lines = [line for line in output.splitlines() if line.strip()]
         if not lines:
             raise ValueError('Manager publisher returned no receipt')
         receipt = json.loads(lines[-1])
-        if (receipt.get('manager_id') != manager_id or receipt.get('run_id') != run_id or
+        if (not isinstance(receipt, dict) or
+                receipt.get('manager_id') != manager_id or receipt.get('run_id') != run_id or
                 receipt.get('source') != manifest['commit'] or
                 receipt.get('phase') != ('confirmed' if apply else 'checked')):
             raise ValueError('Manager publisher returned an unbound or incomplete receipt')

@@ -1,4 +1,6 @@
 {
+  "filter_tags": "Filter by tag",
+  "all_tags": "All",
   "every_30_min": "Every 30 min",
   "blank": "Blank",
   "sidebar": "Sidebar",

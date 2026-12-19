@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_supervision_activity_role">\@Supervision</string>
+    <string name="chat_supervision_activity_label">%1$s · %2$s</string>
+    <string name="chat_supervision_activity_status_model">%1$s · %2$s</string>
+    <string name="chat_supervision_activity_title">Check progress</string>
+    <string name="chat_supervision_activity_review">Review “%1$s”</string>
+    <string name="chat_supervision_estimate_due_minutes">Estimated check-in reached (%1$d min)</string>
+    <string name="chat_supervision_open_session">Open session</string>
+    <string name="chat_supervision_section_evidence">Evidence</string>
+    <string name="chat_supervision_section_latest">Last message from the Agent</string>
+    <string name="chat_supervision_section_question">Waiting for an answer</string>
+    <string name="chat_supervision_section_report">Agent report</string>
+    <string name="chat_supervision_signal_all_stopped">All agents stopped</string>
+    <string name="chat_supervision_signal_ask">Agent asked a question</string>
+    <string name="chat_supervision_signal_check">Scheduled check</string>
+    <string name="chat_supervision_signal_decision_reply">You replied to the Agent</string>
+    <string name="chat_supervision_signal_estimate_due">Estimated check-in reached</string>
+    <string name="chat_supervision_signal_failed">Agent couldn’t start</string>
+    <string name="chat_supervision_signal_idle">Agent stopped before finishing</string>
+    <string name="chat_supervision_signal_inbox">New message about this task</string>
+    <string name="chat_supervision_signal_interrupted">Agent was interrupted</string>
+    <string name="chat_supervision_signal_needs_you">Waiting for an answer</string>
+    <string name="chat_supervision_signal_no_progress">No progress</string>
+    <string name="chat_supervision_signal_orphaned">No Agent is working on this</string>
+    <string name="chat_supervision_signal_overdue">Past the agreed time</string>
+    <string name="chat_supervision_signal_park_decided">Decision received while on hold</string>
+    <string name="chat_supervision_signal_parked_due">Time to check a task on hold</string>
+    <string name="chat_supervision_signal_parked_summary">Tasks still on hold</string>
+    <string name="chat_supervision_signal_pr_conflict">Pull request has a merge conflict</string>
+    <string name="chat_supervision_signal_pr_event">Pull request updated</string>
+    <string name="chat_supervision_signal_pr_merged">Pull request merged</string>
+    <string name="chat_supervision_signal_report">Agent sent an update</string>
+    <string name="chat_supervision_signal_review">Ready for review</string>
+    <string name="chat_supervision_signal_review_nudge">Still waiting for review</string>
+    <string name="chat_supervision_signal_stalled">No recent progress</string>
+    <string name="chat_supervision_signal_started">Agent started after a retry</string>
+    <string name="chat_supervision_signal_stuck">Agent needs help</string>
+    <string name="chat_supervision_signal_timed_out">Agent stopped after a timeout</string>
+    <string name="chat_supervision_signal_todo_ready">Ready to start</string>
+    <string name="chat_supervision_signal_unjudged">Agent stopped, result unconfirmed</string>
+    <string name="chat_supervision_signal_unknown">Task update</string>
+    <string name="chat_supervision_source">Source conversation</string>
+    <string name="chat_supervision_activity_processing">Processing</string>
+    <string name="chat_supervision_activity_handled">Handled</string>
+    <string name="chat_supervision_activity_stopped">Stopped</string>
+    <plurals name="chat_supervision_activity_tasks">
+        <item quantity="one">Check %1$d task</item>
+        <item quantity="other">Check %1$d tasks</item>
+    </plurals>
+</resources>

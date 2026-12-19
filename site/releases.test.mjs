@@ -142,7 +142,7 @@ function fakeEdge(handler) {
     async put(key, res) { store.set(String(key), res.clone()); },
   } };
   globalThis.fetch = async (url, init) => { calls.push({ url: String(url), init }); return handler(String(url), init); };
-  return { calls, restore() { globalThis.caches = saved.caches; globalThis.fetch = saved.fetch; } };
+  return { calls, store, restore() { globalThis.caches = saved.caches; globalThis.fetch = saved.fetch; } };
 }
 
 test("/releases/data.json reads GitHub once while fresh and serves only metadata", async (t) => {
@@ -205,6 +205,37 @@ test("a stale copy outlives GitHub, marked; with no copy the route answers 503",
   assert.equal(none.status, 503);
   assert.equal(none.headers.get("cache-control"), "no-store");
   assert.equal((await none.json()).releases_page, "https://github.com/nwverse/persona/releases");
+});
+
+test("/releases/data.json ignores malformed cached entries and cancels non-OK upstream bodies", async (t) => {
+  let fail = false;
+  let cancelled = 0;
+  const edge = fakeEdge(() => {
+    if (!fail) return Response.json([release("v0.3.0")]);
+    const body = new ReadableStream({
+      cancel() { cancelled++; },
+    }, { highWaterMark: 0 });
+    return new Response(body, { status: 502 });
+  });
+  t.after(edge.restore);
+
+  assert.equal((await get()).status, 200);
+  const [cacheKey] = [...edge.store.keys()];
+
+  // Malformed cached entry with a fresh timestamp must be ignored so upstream refreshes it.
+  edge.store.set(cacheKey, Response.json({ fetched_at: new Date().toISOString() }));
+  const refreshed = await get();
+  assert.equal(refreshed.status, 200);
+  assert.equal((await refreshed.json()).latest, "v0.3.0");
+  assert.equal(edge.calls.length, 2);
+
+  // With a malformed cached entry and a failing upstream, respond 503 and cancel the unread error body.
+  fail = true;
+  edge.store.set(cacheKey, Response.json({ fetched_at: new Date().toISOString(), releases: "bad" }));
+  const unavailable = await get();
+  assert.equal(unavailable.status, 503);
+  assert.equal(unavailable.headers.get("cache-control"), "no-store");
+  assert.equal(cancelled, 1, "non-OK upstream response body must be cancelled");
 });
 
 test("a new release replaces the old copy after it expires, without a site deployment", async (t) => {
@@ -339,12 +370,105 @@ test("each device gets the latest stable file, or the newest stable release that
   assert.deepEqual([downloadFor(done, "windows", "amd64").tag, downloadFor(done, "windows", "amd64").current], ["v0.4.0", true]);
 });
 
+// The Windows desktop installer as the release workflow uploads it (desktop/electron-builder.yml artifactName,
+// .github/workflows/windows-desktop-release.yml): electron-builder's "win" / "x64" words, with its blockmap and evidence.
+const windowsDesktop = (tag, v, arches = ["x64"]) => arches.flatMap((x) => [
+  asset(tag, `Persona-${v}-win-${x}.exe`, 98000000),
+  asset(tag, `Persona-${v}-win-${x}.exe.blockmap`, 100000),
+]).concat([asset(tag, "windows-desktop-release.json", 500)]);
+
+test("the Windows desktop installer is a Windows computer download, for stable and beta tags alike", () => {
+  for (const v of ["0.13.0", "0.13.0-beta.4", "1.2.3-rc.1+build.7"]) {
+    assert.deepEqual(classifyAsset(`Persona-${v}-win-x64.exe`, v), { kind: "computer", platform: "windows", arch: "amd64" }, v);
+    assert.deepEqual(classifyAsset(`Persona-${v}-win-arm64.exe`, v), { kind: "computer", platform: "windows", arch: "arm64" }, v);
+    // Never a main download: the updater's blockmap and the release evidence.
+    assert.equal(classifyAsset(`Persona-${v}-win-x64.exe.blockmap`, v).kind, "other", v);
+    assert.equal(classifyAsset(`Persona-${v}-win-arm64.exe.blockmap`, v).kind, "other", v);
+  }
+  for (const name of [
+    "windows-desktop-release.json", "cli-web-release.json", "android-release.json", "beta.yml", "latest.yml",
+    "Persona-0.13.0-win-ia32.exe", "Persona-0.13.0-win-x64.msi", "Persona-0.13.0-win-x64.exe.zip", "Persona-0.13.0-windows-x64.exe",
+    "persona-0.13.0-win-x64.exe", "Persona-0.13.0-win-x64.EXE", "Persona-0.13.0-win-amd64.exe",
+    "Persona-0.1.0-win-x64.exe", // another version's installer left on a release (v0.9.1) is not this one's
+    "Persona-0.13.0-beta.4-win-x64.exe", // a beta's installer is not the stable 0.13.0's
+  ]) assert.equal(classifyAsset(name, "0.13.0").kind, "other", name);
+  assert.equal(classifyAsset("Persona-0.13.0-win-x64.exe", "0.13.0-beta.4").kind, "other");
+  // The installer's own name escapes the version: "0.13.0" is not a pattern that matches "0a13b0".
+  assert.equal(classifyAsset("Persona-0a13b0-win-x64.exe", "0.13.0").kind, "other");
+  // Components keep their own .exe.gz form.
+  assert.deepEqual(classifyAsset("persona-node-windows-arm64.exe.gz", "0.13.0"),
+    { kind: "component", component: "persona-node", platform: "windows", arch: "arm64" });
+  // Earlier packages are unchanged.
+  assert.deepEqual(classifyAsset("Persona-0.13.0-windows-amd64.zip", "0.13.0"), { kind: "computer", platform: "windows", arch: "amd64" });
+  assert.deepEqual(classifyAsset("Persona-0.13.0-darwin-arm64.tar.gz", "0.13.0"), { kind: "computer", platform: "macos", arch: "arm64" });
+  assert.deepEqual(classifyAsset("Persona-0.13.0-linux-amd64.tar.gz", "0.13.0"), { kind: "computer", platform: "linux", arch: "amd64" });
+  assert.deepEqual(classifyAsset("Persona-0.13.0-android.apk", "0.13.0"), { kind: "app", platform: "android" });
+});
+
+test("the Windows card and the /releases/ page offer the installer, never its blockmap or evidence", () => {
+  const data = slimReleases([
+    release("v0.13.0-beta.4", { published_at: "2026-12-09T14:29:10Z", prerelease: true,
+      assets: windowsDesktop("v0.13.0-beta.4", "0.13.0-beta.4", ["x64", "arm64"]) }),
+    release("v0.13.0", { published_at: "2026-12-09T01:58:21Z", assets: [
+      asset("v0.13.0", "Persona-0.13.0-android.apk"), ...windowsDesktop("v0.13.0", "0.13.0"),
+      asset("v0.13.0", "personad-windows-amd64.exe.gz"), asset("v0.13.0", "SHA256SUMS"),
+    ] }),
+  ]);
+  const stable = data.releases.find((r) => r.tag === "v0.13.0");
+  const beta = data.releases.find((r) => r.tag === "v0.13.0-beta.4");
+  for (const r of [stable, beta]) {
+    for (const a of r.assets) assert.ok(isDirectDownload(a), a.name);
+    // What the history row lists as packages (page.js historyItem): only app and computer.
+    const main = r.assets.filter((a) => a.kind === "app" || a.kind === "computer").map((a) => a.name);
+    assert.ok(main.every((n) => n.endsWith(".exe") || n.endsWith(".apk")), main.join());
+    assert.ok(!main.some((n) => n.endsWith(".blockmap") || n === "windows-desktop-release.json"), main.join());
+  }
+  assert.deepEqual(beta.assets.filter((a) => a.kind === "computer").map((a) => [a.name, a.platform, a.arch]), [
+    ["Persona-0.13.0-beta.4-win-x64.exe", "windows", "amd64"],
+    ["Persona-0.13.0-beta.4-win-arm64.exe", "windows", "arm64"],
+  ]);
+
+  const x64 = downloadFor(data, "windows", "amd64");
+  assert.deepEqual([x64.asset.name, x64.tag, x64.current], ["Persona-0.13.0-win-x64.exe", "v0.13.0", true]);
+  assert.equal(x64.asset.url, `${DL}v0.13.0/Persona-0.13.0-win-x64.exe`);
+  assert.equal(downloadFor(data, "windows", "arm64"), null, "no stable ARM installer yet, and a beta is never offered");
+  assert.equal(archLabel("windows", x64.asset.arch), "x64");
+
+  // An ARM installer in a later stable release is offered for ARM, the x64 one for x64.
+  const both = slimReleases([release("v0.14.0", { assets: windowsDesktop("v0.14.0", "0.14.0", ["x64", "arm64"]) })]);
+  assert.equal(downloadFor(both, "windows", "arm64").asset.name, "Persona-0.14.0-win-arm64.exe");
+  assert.equal(downloadFor(both, "windows", "amd64").asset.name, "Persona-0.14.0-win-x64.exe");
+});
+
+test("when a release has both the Windows installer and the older archive, the installer is offered", () => {
+  for (const order of [["zip", "exe"], ["exe", "zip"]]) {
+    const files = { zip: asset("v0.14.0", "Persona-0.14.0-windows-amd64.zip"), exe: asset("v0.14.0", "Persona-0.14.0-win-x64.exe") };
+    const data = slimReleases([release("v0.14.0", { assets: order.map((k) => files[k]) })]);
+    assert.equal(downloadFor(data, "windows", "amd64").asset.name, "Persona-0.14.0-win-x64.exe", order.join());
+  }
+  // A release with only the archive still offers it (earlier releases).
+  const old = slimReleases([release("v0.5.3", { assets: [asset("v0.5.3", "Persona-0.5.3-windows-arm64.zip")] })]);
+  assert.equal(downloadFor(old, "windows", "arm64").asset.name, "Persona-0.5.3-windows-arm64.zip");
+});
+
 test("the page links only to GitHub's own download addresses", () => {
   assert.ok(isDirectDownload({ name: "a b.zip", url: `${DL}v0.3.0/a%20b.zip` }));
+  assert.ok(isDirectDownload({ name: "Persona-0.5.0-rc.1-darwin-arm64.tar.gz", url: `${DL}v0.5.0-rc.1/Persona-0.5.0-rc.1-darwin-arm64.tar.gz` }));
   for (const url of [
     "https://personaside.com/dl/a.zip", `${DL}v0.3.0/a.zip/extra`, `${DL}../a.zip`, `${DL}v0.3.0/b.zip`,
     "javascript:alert(1)", `${DL}latest/a.zip`, `http://github.com/nwverse/persona/releases/download/v0.3.0/a.zip`,
+    `${DL}v0.3.0notsemver/a.zip`, `${DL}v0.3.0%2F..%2Fother/a.zip`,
   ]) assert.equal(isDirectDownload({ name: "a.zip", url }), false, url);
+  for (const asset of [
+    { name: "", url: `${DL}v0.3.0/` },
+    { name: "   ", url: `${DL}v0.3.0/%20%20%20` },
+    { name: ".", url: `${DL}v0.3.0/.` },
+    { name: "..", url: `${DL}v0.3.0/..` },
+    { name: "a/b.zip", url: `${DL}v0.3.0/a%2Fb.zip` },
+    { name: "a\\b.zip", url: `${DL}v0.3.0/a%5Cb.zip` },
+    { name: "a\nb.zip", url: `${DL}v0.3.0/a%0Ab.zip` },
+    { name: `${"a".repeat(129)}.zip`, url: `${DL}v0.3.0/${"a".repeat(129)}.zip` },
+  ]) assert.equal(isDirectDownload(asset), false, JSON.stringify(asset));
 });
 
 test("the visitor's system is read from the browser", () => {
@@ -356,7 +480,9 @@ test("the visitor's system is read from the browser", () => {
   for (const ua of [
     "Mozilla/5.0 (Phone; HarmonyOS 7.0; API 26)",
     "Mozilla/5.0 (Linux; HarmonyOS NEXT; ALN-AL00)",
+    "Mozilla/5.0 (Linux; Android 12; HarmonyOS; ALN-AL00) AppleWebKit/537.36 ArkWeb/4.1.6.1",
     "Mozilla/5.0 (OpenHarmony 7.0)",
+    "Mozilla/5.0 (Phone; OpenHarmony 5.0) AppleWebKit/537.36 Chrome/114.0.0.0 Safari/537.36 ArkWeb/4.1.6.1 Mobile",
   ]) assert.equal(detectPlatform({ userAgent: ua }).platform, "harmony", ua);
   assert.equal(detectPlatform({ userAgentData: { platform: "HarmonyOS" } }).platform, "harmony");
   assert.deepEqual(detectPlatform({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" }), { platform: "windows", arch: "amd64" });
@@ -486,4 +612,11 @@ test("the home page offers every device's download, through the same model and n
   const webTile = /<div class="dl-tile" data-id="web">[\s\S]*?<\/div><\/div>\s*$/m.exec(section)[0];
   assert.doesNotMatch(webTile, /网页包|去下载|download/);
   assert.match(webTile, /扫码登录/);
+
+  // HarmonyOS tile in both zh and en home pages highlights HarmonyOS 7 / API 26 / .hap / AppGallery
+  assert.match(section, /data-id="harmony"[\s\S]*HarmonyOS 7 \/ API 26[\s\S]*\.hap[\s\S]*AppGallery/);
+  const enHome = await readFile(new URL("./public/en/index.html", import.meta.url), "utf8");
+  const enSection = /<section class="block" id="download"[\s\S]*?<\/section>/.exec(enHome)[0];
+  for (const id of ["ios", "android", "harmony", "macos", "windows", "linux", "web"]) assert.match(enSection, new RegExp(`data-id="${id}"`));
+  assert.match(enSection, /data-id="harmony"[\s\S]*HarmonyOS 7 \/ API 26[\s\S]*\.hap[\s\S]*AppGallery/);
 });

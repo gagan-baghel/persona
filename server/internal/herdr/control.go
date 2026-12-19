@@ -27,6 +27,7 @@ type Control struct {
 	done      chan struct{}
 	once      sync.Once
 	reason    string // terminal.closed's reason, once it came
+	readErr   error  // non-EOF readLine failure on stdout
 	cols      int    // the size the pane's programs see (the last asked for)
 	rows      int
 	mu        sync.Mutex
@@ -87,6 +88,15 @@ func (c *Client) StartControl(ctx context.Context, pane string, cols, rows int, 
 		for {
 			line, err := readLine(r, maxLine)
 			if err != nil {
+				if !errors.Is(err, io.EOF) {
+					s.mu.Lock()
+					s.readErr = err
+					s.mu.Unlock()
+					s.Close()
+					if cmd.Process != nil {
+						_ = cmd.Process.Kill()
+					}
+				}
 				break
 			}
 			var m struct {
@@ -192,7 +202,7 @@ func (s *Control) abortStart(abortCh, firstFnDone chan struct{}, err error) erro
 // endError is why the session ended, from herdr's terminal.closed reason (or its stderr).
 func (s *Control) endError(stderr string) error {
 	s.mu.Lock()
-	reason := s.reason
+	reason, readErr := s.reason, s.readErr
 	s.mu.Unlock()
 	switch {
 	case strings.Contains(reason, "already has an attached client"):
@@ -201,6 +211,8 @@ func (s *Control) endError(stderr string) error {
 		return fmt.Errorf("%w: %s", ErrTakenOver, reason)
 	case reason != "":
 		return fmt.Errorf("herdr terminal session control: %s", reason)
+	case readErr != nil:
+		return fmt.Errorf("herdr terminal session control: %w", readErr)
 	case stderr != "":
 		return fmt.Errorf("herdr terminal session control: %s", stderr)
 	}

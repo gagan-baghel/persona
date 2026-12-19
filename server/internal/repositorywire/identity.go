@@ -91,21 +91,8 @@ func parse(remote, provider string, reference bool) (Identity, error) {
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		host = ip.String()
-	} else {
-		// Browsers interpret a numeric final label as an IPv4 address.
-		if reference && numericFinalLabel(host) {
-			return bad()
-		}
-		for _, label := range strings.Split(host, ".") {
-			if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
-				return bad()
-			}
-			for _, r := range label {
-				if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
-					return bad()
-				}
-			}
-		}
+	} else if !validDNSHost(host) || reference && numericFinalLabel(host) {
+		return bad()
 	}
 	port, scheme := u.Port(), u.Scheme
 	if scheme == "ssh" {
@@ -161,7 +148,7 @@ func parse(remote, provider string, reference bool) (Identity, error) {
 	if provider == "" {
 		provider = known
 	}
-	if !reference && (provider != "github" && provider != "gitlab" || known != "" && provider != known) {
+	if !reference && (provider != "github" && provider != "gitlab" && provider != GenericProvider || known != "" && provider != known) {
 		return bad()
 	}
 	// Validate before trimming pages, including encoded traversal that browsers
@@ -189,6 +176,8 @@ func parse(remote, provider string, reference bool) (Identity, error) {
 			if index := slices.Index(parts, "-"); index >= 0 {
 				parts = parts[:index]
 			}
+		} else if provider == GenericProvider && len(parts) >= 4 && isGenericLinkSegment(parts[len(parts)-2]) {
+			parts = parts[:len(parts)-2]
 		}
 	}
 	path = rootPath(parts, provider)
@@ -202,6 +191,24 @@ func parse(remote, provider string, reference bool) (Identity, error) {
 	return Identity{Provider: provider, InstanceURL: instance, Path: path, CanonicalURL: instance + "/" + path}, nil
 }
 
+func validDNSHost(host string) bool {
+	if len(host) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Browsers interpret a numeric final label as an IPv4 address.
 func numericFinalLabel(host string) bool {
 	label := host[strings.LastIndexByte(host, '.')+1:]
 	if hex, ok := strings.CutPrefix(label, "0x"); ok {
@@ -216,7 +223,7 @@ func validRemotePort(port string, minimum int) bool {
 }
 
 func rootPath(parts []string, provider string) string {
-	if len(parts) == 0 || provider == "github" && len(parts) != 2 || provider == "gitlab" && len(parts) < 2 {
+	if len(parts) == 0 || provider == "github" && len(parts) != 2 || (provider == "gitlab" || provider == GenericProvider) && len(parts) < 2 {
 		return ""
 	}
 	last := parts[len(parts)-1]

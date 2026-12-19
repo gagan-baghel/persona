@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -6,13 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/readiness"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func seedReadinessFailure(t *testing.T, s *Service, at time.Time) {
 	t.Helper()
-	if err := s.readinessUpdate(context.Background(), func(r *readinessRecord) {
-		r.Probe = &readinessProbe{Machine: "server", Launcher: "claude", At: at,
+	if err := s.readiness().Update(context.Background(), func(r *readiness.Record) {
+		r.Probe = &readiness.Probe{Machine: "server", Launcher: "claude", At: at,
 			Check: proto.LauncherCheck{Error: "Invalid API key"}}
 	}); err != nil {
 		t.Fatal(err)
@@ -39,12 +42,12 @@ func TestReadinessRecoverySurvivesOfflineAndReload(t *testing.T) {
 			f.setSessions("server", main)
 			for _, service := range []*Service{s, newServiceOn(t, f, st)} {
 				r := getReadiness(t, service, "", "en")
-				if !r.Ready || r.Mode != ReadinessFull || readinessStep(t, r, StepModel).State != StepOK {
+				if !r.Ready || r.Mode != readiness.ReadinessFull || readinessStep(t, r, readiness.StepModel).State != readiness.StepOK {
 					t.Fatalf("offline/reload resurrected the older failure: %+v", r)
 				}
 			}
-			var kept readinessRecord
-			if _, err := st.Setting(context.Background(), readinessKey, &kept); err != nil || kept.Probe != nil {
+			var kept readiness.Record
+			if _, err := st.Setting(context.Background(), readiness.RecordKey, &kept); err != nil || kept.Probe != nil {
 				t.Fatalf("superseded failed probe was retained: %+v, %v", kept.Probe, err)
 			}
 			f.mu.Lock()
@@ -68,13 +71,13 @@ func TestReadinessRecoveryDoesNotValidateChangedConfiguration(t *testing.T) {
 	if r.Code != 200 {
 		t.Fatalf("change model binding: %d %s", r.Code, r.Body.String())
 	}
-	if m := readinessStep(t, getReadiness(t, s, "", "en"), StepModel); m.State == StepOK {
+	if m := readinessStep(t, getReadiness(t, s, "", "en"), readiness.StepModel); m.State == readiness.StepOK {
 		t.Fatalf("old live reply validated changed configuration: %+v", m)
 	}
 	main.Status, main.State = proto.StatusOffline, proto.StateOffline
 	f.setSessions("server", main)
 	s = newServiceOn(t, f, st)
-	if m := readinessStep(t, getReadiness(t, s, "", "en"), StepModel); m.State == StepOK || m.Code == proto.TurnErrorAuthFailed {
+	if m := readinessStep(t, getReadiness(t, s, "", "en"), readiness.StepModel); m.State == readiness.StepOK || m.Code == proto.TurnErrorAuthFailed {
 		t.Fatalf("old success or superseded failure crossed configuration change: %+v", m)
 	}
 	main.Status, main.State, main.UpdatedAt = proto.StatusDone, proto.StateIdle, at.Add(time.Second)
@@ -82,7 +85,7 @@ func TestReadinessRecoveryDoesNotValidateChangedConfiguration(t *testing.T) {
 	s.assistantTurnSettled(context.Background(), "server", "m1")
 	main.Status, main.State = proto.StatusOffline, proto.StateOffline
 	f.setSessions("server", main)
-	if m := readinessStep(t, getReadiness(t, newServiceOn(t, f, st), "", "en"), StepModel); m.State != StepOK {
+	if m := readinessStep(t, getReadiness(t, newServiceOn(t, f, st), "", "en"), readiness.StepModel); m.State != readiness.StepOK {
 		t.Fatalf("new reply did not validate current configuration: %+v", m)
 	}
 }
@@ -106,12 +109,12 @@ func TestReadinessRecoveryRejectsAnotherExecutionModel(t *testing.T) {
 			}
 			seedReadinessFailure(t, s, at.Add(-time.Minute))
 			s.assistantTurnSettled(context.Background(), "server", "m1")
-			if kept := s.readinessRecordNow(context.Background()); kept.Success != nil || kept.Probe == nil {
+			if kept := s.readiness().RecordNow(context.Background()); kept.Success != nil || kept.Probe == nil {
 				t.Fatalf("another model's reply changed the configured binding's evidence: %+v", kept)
 			}
 			main.Status, main.State = proto.StatusOffline, proto.StateOffline
 			f.setSessions("server", main)
-			if step := readinessStep(t, getReadiness(t, newServiceOn(t, f, st), "", "en"), StepModel); step.State == StepOK {
+			if step := readinessStep(t, getReadiness(t, newServiceOn(t, f, st), "", "en"), readiness.StepModel); step.State == readiness.StepOK {
 				t.Fatalf("another model validated the configured binding after release/reload: %+v", step)
 			}
 		})
@@ -158,43 +161,17 @@ func TestReadinessRecoveryRetriesFailedPersistence(t *testing.T) {
 		Status: proto.StatusDone, State: proto.StateIdle, LastText: "Recovered answer", UpdatedAt: at}
 	f, s, st := readyMachine(t, main)
 	seedReadinessFailure(t, s, at.Add(-time.Minute))
-	st.mu.Lock()
-	st.failPut = errors.New("temporary storage failure")
-	st.mu.Unlock()
+	st.FailPuts(errors.New("temporary storage failure"))
 	s.assistantTurnSettled(context.Background(), "server", "m1")
-	if s.readinessRecordNow(context.Background()).Success != nil {
+	if s.readiness().RecordNow(context.Background()).Success != nil {
 		t.Fatal("failed write was treated as persisted success")
 	}
-	st.mu.Lock()
-	st.failPut = nil
-	st.mu.Unlock()
+	st.FailPuts(nil)
 	getReadiness(t, s, "", "en")
 	main.Status, main.State = proto.StatusOffline, proto.StateOffline
 	f.setSessions("server", main)
 	if r := getReadiness(t, newServiceOn(t, f, st), "", "en"); !r.Ready {
 		t.Fatalf("recovery was not persisted after storage recovered: %+v", r)
-	}
-}
-
-func TestReadinessRecoveryRepeatedReadsDoNotRewriteEvidence(t *testing.T) {
-	at := time.Now().Add(-time.Minute)
-	_, s, st := readyMachine(t, proto.Session{SessionID: "m1", Assistant: true, Launcher: "claude",
-		Status: proto.StatusDone, State: proto.StateIdle, LastText: "Recovered answer", UpdatedAt: at})
-	seedReadinessFailure(t, s, at.Add(-time.Minute))
-	getReadiness(t, s, "", "en")
-	st.mu.Lock()
-	before := st.puts
-	st.mu.Unlock()
-	getReadiness(t, s, "", "en")
-	getReadiness(t, s, "", "en")
-	st.mu.Lock()
-	after := st.puts
-	st.mu.Unlock()
-	if before != after {
-		t.Fatalf("unchanged readiness rewrote evidence: %d -> %d", before, after)
-	}
-	if got := s.readinessRecordNow(context.Background()).Success.At; !got.Equal(at) {
-		t.Fatalf("evidence timestamp changed: got %s, want %s", got, at)
 	}
 }
 
@@ -221,7 +198,7 @@ func TestReadinessRecoveryDoesNotInventSuccess(t *testing.T) {
 			main.Status, main.State = proto.StatusOffline, proto.StateOffline
 			f.setSessions("server", main)
 			r := getReadiness(t, newServiceOn(t, f, st), "", "en")
-			if r.Ready || readinessStep(t, r, StepModel).Code != proto.TurnErrorAuthFailed {
+			if r.Ready || readinessStep(t, r, readiness.StepModel).Code != proto.TurnErrorAuthFailed {
 				t.Fatalf("unproven answer cleared the failure: %+v", r)
 			}
 		})
@@ -241,8 +218,8 @@ func TestReadinessRecoveryKeepsNewerFailures(t *testing.T) {
 			f, s, st := readyMachine(t, main)
 			seedReadinessFailure(t, s, at.Add(-time.Hour))
 			getReadiness(t, s, "", "en")
-			if err := s.readinessUpdate(context.Background(), func(r *readinessRecord) {
-				r.Probe = &readinessProbe{Machine: "server", Launcher: "claude", At: at.Add(time.Minute),
+			if err := s.readiness().Update(context.Background(), func(r *readiness.Record) {
+				r.Probe = &readiness.Probe{Machine: "server", Launcher: "claude", At: at.Add(time.Minute),
 					Check: proto.LauncherCheck{Error: tc.text}}
 			}); err != nil {
 				t.Fatal(err)
@@ -252,25 +229,10 @@ func TestReadinessRecoveryKeepsNewerFailures(t *testing.T) {
 			main.Status, main.State = proto.StatusOffline, proto.StateOffline
 			f.setSessions("server", main)
 			r := getReadiness(t, newServiceOn(t, f, st), "", "en")
-			m := readinessStep(t, r, StepModel)
-			if m.State != StepProblem || m.Code != tc.code {
+			m := readinessStep(t, r, readiness.StepModel)
+			if m.State != readiness.StepProblem || m.Code != tc.code {
 				t.Fatalf("newer failure hidden by saved success: %+v", r)
 			}
 		})
-	}
-}
-
-func TestReadinessRecoveryFailureWinsTimestampTie(t *testing.T) {
-	at := time.Now().Add(-time.Minute)
-	main := proto.Session{SessionID: "m1", Assistant: true, Launcher: "claude",
-		Status: proto.StatusDone, State: proto.StateIdle, LastText: "Recovered answer", UpdatedAt: at}
-	f, s, st := readyMachine(t, main)
-	getReadiness(t, s, "", "en")
-	seedReadinessFailure(t, s, at)
-	main.Status, main.State = proto.StatusOffline, proto.StateOffline
-	f.setSessions("server", main)
-	r := getReadiness(t, newServiceOn(t, f, st), "", "en")
-	if r.Ready || readinessStep(t, r, StepModel).Code != proto.TurnErrorAuthFailed {
-		t.Fatalf("saved success hid a same-time failure: %+v", r)
 	}
 }

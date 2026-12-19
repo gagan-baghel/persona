@@ -499,6 +499,16 @@ data class OwnerAsk(
      */
     val recommend: String? = null,
     /**
+     * blocked: the owner answered this round and the answer is recorded, but the Agent's computer refused it before
+     * anything was typed (a dialog in its terminal). The round stays open until it is answered again, which resends
+     * the recorded answer (#25490). Absent otherwise.
+     */
+    val delivery: String? = null,
+    /**
+     * With delivery blocked: the answer recorded for this round (an option's label, or the owner's words).
+     */
+    val chosen: String? = null,
+    /**
      * A decision's options, the recommended one first; absent when the ask has none.
      */
     val options: List<OwnerAskOption>? = null,
@@ -1107,12 +1117,58 @@ data class TodoAskAnswer(
      * they are, and kept with its decisions.
      */
     val text: String? = null,
+    /**
+     * With a text answer and collaboration roles enabled, the runtime explicitly requested for a new worker if the
+     * existing session cannot continue. Does not switch a live or resumed session.
+     */
+    @SerialName("successor_runtime") val successorRuntime: String? = null,
     val outcome: String? = null,
     /**
      * With outcome undo: the receipt the decline answered.
      */
     val receipt: String? = null,
 )
+
+/**
+ * What the task's Agent still runs when the owner closed the task from an app (#25811): the owner's press closes it
+ * at once, and the reply says this so the app can say it, with a way to that Agent's background tasks and an Undo.
+ * Absent when nothing runs, and from a hub before it (which asked through a permission card instead).
+ */
+@Serializable
+data class TodoStillRunning(
+    /**
+     * The Agent's computer.
+     */
+    @SerialName("machine_id") val machineId: MachineID = MachineID(""),
+    /**
+     * The Agent's session.
+     */
+    @SerialName("session_id") val sessionId: SessionID = SessionID(""),
+    /**
+     * The Agent's title, as its rows say it.
+     */
+    val agent: String = "",
+    /**
+     * What it still runs, in this order: a /loop, background work (a command or a running subagent), a monitor, a
+     * scheduled wake. Clients word each kind.
+     */
+    val kinds: List<String> = emptyList(),
+    /**
+     * When its scheduled wake is due, with kind wake.
+     */
+    @SerialName("wake_at") val wakeAt: String? = null,
+)
+
+/**
+ * Values of TodoStillRunningKind.
+ */
+object TodoStillRunningKind {
+    const val LOOP = "loop"
+    const val BACKGROUND = "background"
+    const val MONITOR = "monitor"
+    const val WAKE = "wake"
+    val ALL = listOf("loop", "background", "monitor", "wake")
+}
 
 /**
  * The answer of POST /api/v1/todos/{id}/asks/{ask}/answer (#10465): what came of the answer, and the to-do as it
@@ -1127,9 +1183,16 @@ data class TodoAskAnswered(
     val outcome: String = "",
     /**
      * none: no Agent could receive the answer, which is recorded and handed to the to-do's supervisor to pass on.
-     * Absent when it reached the Agent or nothing had to be sent.
+     * pending: the answer is recorded but Agent delivery is not confirmed and may be retried after echo
+     * reconciliation. Absent when it reached the Agent or nothing had to be sent.
      */
     val delivered: String? = null,
+    /**
+     * With delivered pending: the reference of the answer's delivery receipt, by which the hub settles the receipts
+     * of the writes that were answered pending once the manager says how the delivery went (todo_answer_delivery,
+     * #25289). Apps need not read it.
+     */
+    @SerialName("delivery_ref") val deliveryRef: String? = null,
     /**
      * With outcome declined: the receipt outcome undo takes.
      */

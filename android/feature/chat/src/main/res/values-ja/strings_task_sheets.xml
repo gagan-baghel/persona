@@ -22,9 +22,9 @@
     <string name="chat_task_board_waiting">あなた待ち</string>
     <string name="chat_task_board_working">作業中</string>
     <string name="chat_task_board_unread">完了（未確認）</string>
-    <string name="chat_task_board_followup">停止中</string>
+    <string name="chat_task_board_followup">一時停止</string>
     <string name="chat_task_board_done">完了</string>
-    <string name="chat_task_board_failed">起動できず</string>
+    <string name="chat_task_board_failed">開始失敗</string>
     <string name="chat_plan_edit">編集</string>
     <string name="chat_plan_edit_title">プランを編集</string>
     <string name="chat_plan_edit_task_n">タスク %1$d</string>

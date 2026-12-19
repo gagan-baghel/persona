@@ -78,12 +78,15 @@ fun LargeWindowComposer(
     loop: Boolean = false,
     blockedLabel: String? = null,
     onBlocked: () -> Unit = {},
+    keepToolbar: Boolean = false,
     useShellSurface: Boolean = false,
     modelPill: (@Composable (ModelPillWidth) -> Unit)? = null,
     upload: ComposerAttachmentUpload? = null,
     wrapPlaceholder: Boolean = false,
     covered: Boolean = false,
     imageLimits: ImageLimits = LocalHubImageLimits.current.forAgent(null),
+    trailingAction: persona.core.moduleapi.ComposerStarterAction? = null,
+    willQueue: Boolean = working,
 ) {
     val largeWindow = LocalLargeWindowInput.current
     val dictate = rememberComposerDictation(session, state, visible && enabled, onNotice)
@@ -96,8 +99,9 @@ fun LargeWindowComposer(
             accessory = accessory, hintChips = hintChips, modeHint = modeHint, onOverlay = onOverlay, visible = visible, dictate = dictate.takeUnless { covered },
             agentName = agentName, canInterrupt = canInterrupt, mentions = mentions, onMention = onMention,
             onMentionTask = onMentionTask, onMentionOpen = onMentionOpen, onModel = onModel, onPermissions = onPermissions, onWorkflows = onWorkflows, loop = loop,
-            blockedLabel = blockedLabel, onBlocked = onBlocked, useShellSurface = useShellSurface, modelPill = modelPill, wrapPlaceholder = wrapPlaceholder,
-            imageLimits = imageLimits,
+            blockedLabel = blockedLabel, onBlocked = onBlocked, keepToolbar = keepToolbar, useShellSurface = useShellSurface, modelPill = modelPill, wrapPlaceholder = wrapPlaceholder,
+            imageLimits = imageLimits, covered = covered, trailingAction = trailingAction,
+            willQueue = willQueue,
         )
     }
 

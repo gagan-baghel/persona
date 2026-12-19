@@ -10,7 +10,7 @@ import (
 // addOwnedLocalMachine adds a dedicated local machine: only ever owner's, never the carrier's (OwnerRequired). It is
 // exposed only through the authenticated admin machine endpoint.
 func (h *Hub) addOwnedLocalMachine(ctx context.Context, mc *MachineConfig, owner string) error {
-	if mc.Kind != "local" || owner == "" || owner == devicesOwner {
+	if mc.Kind != "local" || owner == "" || owner == h.devicesOwner() {
 		return refuseAdd(http.StatusBadRequest, "invalid_manager", errors.New("a local machine requires an explicit non-carrier manager"))
 	}
 	return h.addMachineTo(ctx, mc, owner, "admin")
@@ -22,7 +22,7 @@ func (h *Hub) addOwnedLocalMachine(ctx context.Context, mc *MachineConfig, owner
 // other is owner's as one moved to it is (moveMachine): owner offline, it waits in hub.json until owner connects. by
 // is who added it, for the log.
 func (h *Hub) addMachineTo(ctx context.Context, mc *MachineConfig, owner, by string) error {
-	if owner == "" || owner == devicesOwner {
+	if owner == "" || owner == h.devicesOwner() {
 		return refuseAdd(http.StatusBadRequest, "invalid_manager", errors.New("a machine added to a manager names one other than the carrier"))
 	}
 	if mc.Kind == "local" {

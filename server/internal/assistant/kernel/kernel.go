@@ -6,8 +6,9 @@ package kernel
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"iter"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -57,10 +58,8 @@ func served(info modapi.Info) error {
 			names = append(names, name)
 		}
 	}
-	for _, s := range info.Schedules {
-		if s != modapi.ScheduleFactsName {
-			names = append(names, "schedules "+s)
-		}
+	for _, name := range info.Schedules {
+		names = append(names, "schedules "+name)
 	}
 	if len(names) == 0 {
 		return nil
@@ -69,53 +68,69 @@ func served(info modapi.Info) error {
 	return fmt.Errorf("declares slots this host does not serve yet: %v", names)
 }
 
-// Kernel is the loaded modules and what they added.
+const switchedOffReason = "switched off"
+
+// Kernel is an immutable index of the loaded modules and what they added.
 type Kernel struct {
-	loaded     []modapi.Info
-	optIn      []string          // ids of valid built-in modules handed to NewWithOptions with "default": "off"
-	skipped    map[string]string // id → why it is not loaded
-	settings   map[string]modapi.Setting
-	facts      *modapi.ScheduleFacts
+	manifests []modapi.Info
+	loaded    []LoadedModule
+	optIn     []string // ids of valid built-in modules handed to NewWithOptions with "default": "off"
+	hot       []string
+	skipped   map[string]string // id → why it is not loaded
+	settings  map[string]modapi.Setting
+
 	routes     map[string]http.HandlerFunc
 	routeOrder []string
-	tools      map[string]modapi.MCPTool
+	tools      map[string]*modapi.MCPTool
 	toolOrder  []string
 	jobs       map[string]modapi.BackgroundJob
 	jobOrder   []string
-	check      func(routes, tools []string) error
+	ports      modapi.Ports
 }
 
-// LoadOptions are the host's load-time rules beyond the module contract.
-type LoadOptions struct {
-	Off  func(id string) bool
-	Logf func(format string, args ...any)
-	// Check validates and reserves one module's route and tool names against the host's core and previously accepted
-	// modules. It runs in load order after every kernel check; a nil result commits the module without further errors.
-	Check func(routes, tools []string) error
-	// Ports are the narrow runtime core ports served through modapi.Host.
-	Ports modapi.Ports
+// LoadedModule is the runtime identity and feature flag of an admitted built-in.
+type LoadedModule struct {
+	ID      string
+	Feature string
 }
 
 // New loads mods without runtime core ports (registration-only tests).
 func New(mods []modapi.Module, off func(id string) bool, logf func(format string, args ...any)) *Kernel {
-	return NewWithOptions(mods, LoadOptions{Off: off, Logf: logf})
+	return NewWithPorts(mods, off, modapi.Ports{}, logf)
 }
 
 // NewWithPorts loads mods with the narrow core ports in ports.
 func NewWithPorts(mods []modapi.Module, off func(id string) bool, ports modapi.Ports, logf func(format string, args ...any)) *Kernel {
-	return NewWithOptions(mods, LoadOptions{Off: off, Ports: ports, Logf: logf})
+	return NewLoader(mods, ports, logf).Load(off, nil)
 }
 
-// NewWithOptions is New with the host's core-namespace checks and runtime ports.
-func NewWithOptions(mods []modapi.Module, o LoadOptions) *Kernel {
-	off, logf := o.Off, o.Logf
+// Loader keeps a manager's module instances, ports and successful registrations. Only the manager's serialized
+// publisher uses it after startup. Each Load builds a separate index over those contributions.
+type Loader struct {
+	modules       []modapi.Module
+	ports         modapi.Ports
+	logf          func(string, ...any)
+	registrations map[string]*host
+}
+
+func NewLoader(mods []modapi.Module, ports modapi.Ports, logf func(string, ...any)) *Loader {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	k := &Kernel{skipped: map[string]string{}, settings: map[string]modapi.Setting{}, routes: map[string]http.HandlerFunc{}, tools: map[string]modapi.MCPTool{}, jobs: map[string]modapi.BackgroundJob{}, check: o.Check}
+	return &Loader{modules: slices.Clone(mods), ports: ports, logf: logf, registrations: make(map[string]*host)}
+}
+
+// Check reserves the routes and tool names of one module in the host namespace. It runs after all other
+// admission checks. A nil result commits the whole module.
+type Check func(routes iter.Seq2[string, http.HandlerFunc], tools []string) error
+
+// Load admits the enabled modules in dependency order and checks their contributions against the host namespace.
+func (l *Loader) Load(off func(string) bool, check Check) *Kernel {
+	logf := l.logf
+	k := &Kernel{skipped: map[string]string{}, settings: map[string]modapi.Setting{}, routes: map[string]http.HandlerFunc{}, tools: map[string]*modapi.MCPTool{}, jobs: map[string]modapi.BackgroundJob{}, ports: l.ports}
 	skip := func(id, why string) {
 		k.skipped[id] = why
-		if why != "switched off" {
+		if why != switchedOffReason {
 			logf("module %s not loaded: %s", id, why)
 		}
 	}
@@ -125,7 +140,7 @@ func NewWithOptions(mods []modapi.Module, o LoadOptions) *Kernel {
 	}
 	var pending []candidate
 	seen := map[string]bool{}
-	for _, m := range mods {
+	for _, m := range l.modules {
 		info := m.Info()
 		why := ""
 		switch {
@@ -143,11 +158,15 @@ func NewWithOptions(mods []modapi.Module, o LoadOptions) *Kernel {
 			why = fmt.Sprintf("default %q: must be %q or %q", info.Default, modapi.DefaultOn, modapi.DefaultOff)
 		}
 		seen[info.ID] = true
+		k.manifests = append(k.manifests, info)
 		if why == "" && info.DefaultOff() {
 			k.optIn = append(k.optIn, info.ID)
 		}
+		if why == "" && info.HotReload {
+			k.hot = append(k.hot, info.ID)
+		}
 		if why == "" && off != nil && off(info.ID) {
-			why = "switched off"
+			why = switchedOffReason
 		}
 		if why == "" {
 			if err := served(info); err != nil {
@@ -189,29 +208,30 @@ func NewWithOptions(mods []modapi.Module, o LoadOptions) *Kernel {
 		}
 		c := pending[next]
 		pending = slices.Delete(pending, next, next+1)
-		h := &host{info: c.info, settings: map[string]modapi.Setting{}, routes: map[string]http.HandlerFunc{}, tools: map[string]modapi.MCPTool{}, jobs: map[string]modapi.BackgroundJob{}, ports: o.Ports, logf: logf}
-		if err := c.m.Register(h); err != nil {
-			skip(c.info.ID, "register: "+err.Error())
-			continue
+		h := l.registrations[c.info.ID]
+		if h == nil {
+			h = &host{info: c.info, settings: map[string]modapi.Setting{}, routes: map[string]http.HandlerFunc{}, tools: map[string]*modapi.MCPTool{}, jobs: map[string]modapi.BackgroundJob{}, ports: l.ports, logf: logf}
+			if err := c.m.Register(h); err != nil {
+				skip(c.info.ID, "register: "+err.Error())
+				continue
+			}
+			l.registrations[c.info.ID] = h
 		}
-		if err := k.take(h); err != nil {
+		if err := k.take(h, check); err != nil {
 			skip(c.info.ID, err.Error())
 			continue
 		}
-		k.loaded = append(k.loaded, c.info)
+		k.loaded = append(k.loaded, LoadedModule{ID: c.info.ID, Feature: c.info.Feature})
 	}
 	return k
 }
 
 // take keeps what h was given, all of it or nothing.
-func (k *Kernel) take(h *host) error {
+func (k *Kernel) take(h *host, check Check) error {
 	for key := range h.settings {
 		if _, ok := k.settings[key]; ok {
 			return fmt.Errorf("setting %s is another module's", key)
 		}
-	}
-	if h.facts != nil && k.facts != nil {
-		return errors.New("another module gives the routine facts")
 	}
 	for pattern := range h.routes {
 		if _, ok := k.routes[pattern]; ok {
@@ -228,16 +248,13 @@ func (k *Kernel) take(h *host) error {
 			return fmt.Errorf("background job %s is another module's", name)
 		}
 	}
-	if k.check != nil {
-		if err := k.check(h.routeOrder, h.toolOrder); err != nil {
+	if check != nil {
+		if err := check(h.eachRoute, h.toolOrder); err != nil {
 			return err
 		}
 	}
 	for key, s := range h.settings {
 		k.settings[key] = s
-	}
-	if h.facts != nil {
-		k.facts = h.facts
 	}
 	for pattern, handler := range h.routes {
 		k.routes[pattern] = handler
@@ -256,18 +273,59 @@ func (k *Kernel) take(h *host) error {
 
 // Loaded says whether module id is loaded.
 func (k *Kernel) Loaded(id string) bool {
-	return k != nil && slices.ContainsFunc(k.loaded, func(i modapi.Info) bool { return i.ID == id })
+	return k != nil && slices.ContainsFunc(k.loaded, func(m LoadedModule) bool { return m.ID == id })
 }
 
-// Modules are the loaded modules' manifests, in load order.
-func (k *Kernel) Modules() []modapi.Info {
+// Modules lists the admitted modules in load order.
+func (k *Kernel) Modules() []LoadedModule {
 	if k == nil {
 		return nil
 	}
 	return slices.Clone(k.loaded)
 }
 
-// OptIn are the ids of the valid built-in modules handed to NewWithOptions whose manifest declares "default": "off",
+// Manifests returns the compiled manifests, including modules left out of the running kernel.
+func (k *Kernel) Manifests() []modapi.Info {
+	return slices.Clone(k.manifests)
+}
+
+// Rejected reports that loading this module failed for a reason beyond its switch.
+func (k *Kernel) Rejected(id string) bool {
+	why := k.Skipped(id)
+	return why != "" && why != switchedOffReason
+}
+
+// ColdMatchesSwitch reports whether the desired switch matches the cold modules in this build.
+func (k *Kernel) ColdMatchesSwitch(off []string) bool {
+	for _, m := range k.loaded {
+		if !slices.Contains(k.hot, m.ID) && slices.Contains(off, m.ID) {
+			return false
+		}
+	}
+	for id := range k.skipped {
+		if !slices.Contains(k.hot, id) && !slices.Contains(off, id) {
+			return false
+		}
+	}
+	return true
+}
+
+// HotModules lists the compiled modules that declare hot reload, including ones that are off.
+func (k *Kernel) HotModules() []string { return slices.Clone(k.hot) }
+
+// SameColdModules reports whether both indexes admit the same cold modules.
+func (k *Kernel) SameColdModules(other *Kernel) bool {
+	for _, pair := range [][2]*Kernel{{k, other}, {other, k}} {
+		for _, m := range pair[0].loaded {
+			if !slices.Contains(k.hot, m.ID) && !pair[1].Loaded(m.ID) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// OptIn are the ids of the valid built-in modules whose manifest declares "default": "off",
 // in input order.
 func (k *Kernel) OptIn() []string {
 	if k == nil {
@@ -293,14 +351,6 @@ func (k *Kernel) Setting(key string) (modapi.Setting, bool) {
 	return s, ok
 }
 
-// ScheduleFacts is the loaded routine-facts contribution, if any.
-func (k *Kernel) ScheduleFacts() (modapi.ScheduleFacts, bool) {
-	if k == nil || k.facts == nil {
-		return modapi.ScheduleFacts{}, false
-	}
-	return *k.facts, true
-}
-
 // HubRoutes are the loaded modules' route patterns in registration order.
 func (k *Kernel) HubRoutes() []string {
 	if k == nil {
@@ -318,6 +368,16 @@ func (k *Kernel) HubRoute(pattern string) (http.HandlerFunc, bool) {
 	return handler, ok
 }
 
+// OwnerWordsProgress is the progress conversation over the queue of the owner's words the kernel hands its modules
+// (modapi.Ports.OwnerUtterances), for the core's own calls into it (the presence signal, the progress card's form);
+// modapi.NoOwnerWordsProgress without a queue, or without a kernel.
+func (k *Kernel) OwnerWordsProgress() modapi.OwnerWordsProgressPort {
+	if k == nil || k.ports.OwnerUtterances == nil {
+		return modapi.NoOwnerWordsProgress{}
+	}
+	return k.ports.OwnerUtterances.OwnerWordsProgress()
+}
+
 // MCPTools are the loaded modules' tools in registration order.
 func (k *Kernel) MCPTools() []modapi.MCPTool {
 	if k == nil {
@@ -325,7 +385,8 @@ func (k *Kernel) MCPTools() []modapi.MCPTool {
 	}
 	out := make([]modapi.MCPTool, 0, len(k.toolOrder))
 	for _, name := range k.toolOrder {
-		out = append(out, k.tools[name])
+		tool, _ := k.MCPTool(name)
+		out = append(out, tool)
 	}
 	return out
 }
@@ -335,9 +396,17 @@ func (k *Kernel) MCPTool(name string) (modapi.MCPTool, bool) {
 	if k == nil {
 		return modapi.MCPTool{}, false
 	}
-	tool, ok := k.tools[name]
-	return tool, ok
+	stored, ok := k.tools[name]
+	if !ok {
+		return modapi.MCPTool{}, false
+	}
+	tool := *stored
+	tool.InputSchema = slices.Clone(tool.InputSchema)
+	return tool, true
 }
+
+// SameMCPTools compares the admitted tool registrations. Dynamic availability is evaluated for each caller.
+func (k *Kernel) SameMCPTools(other *Kernel) bool { return maps.Equal(k.tools, other.tools) }
 
 // BackgroundJobs are the loaded modules' loops in registration order.
 func (k *Kernel) BackgroundJobs() []modapi.BackgroundJob {
@@ -353,12 +422,12 @@ func (k *Kernel) BackgroundJobs() []modapi.BackgroundJob {
 
 // host is modapi.Host for one module while it registers: it takes only what the module's manifest declares.
 type host struct {
-	info       modapi.Info
-	settings   map[string]modapi.Setting
-	facts      *modapi.ScheduleFacts
+	info     modapi.Info
+	settings map[string]modapi.Setting
+
 	routes     map[string]http.HandlerFunc
 	routeOrder []string
-	tools      map[string]modapi.MCPTool
+	tools      map[string]*modapi.MCPTool
 	toolOrder  []string
 	jobs       map[string]modapi.BackgroundJob
 	jobOrder   []string
@@ -366,19 +435,11 @@ type host struct {
 	logf       func(format string, args ...any)
 }
 
-func (h *host) Logf(format string, args ...any) { h.logf(h.info.ID+": "+format, args...) }
-func (h *host) Tasks() modapi.TaskPort          { return h.ports.Tasks }
-func (h *host) Todos() modapi.TodoPort          { return h.ports.Todos }
-func (h *host) Inbox() modapi.InboxPort         { return h.ports.Inbox }
-func (h *host) Later() modapi.LaterPort         { return h.ports.Later }
-func (h *host) Schedule() modapi.SchedulePort   { return h.ports.Schedule }
-func (h *host) Feed() modapi.FeedPort           { return h.ports.Feed }
-func (h *host) Delivery() modapi.DeliveryPort   { return h.ports.Delivery }
-func (h *host) DayRecap() modapi.DayRecapPort   { return h.ports.DayRecap }
-func (h *host) Prompts() modapi.PromptPort      { return h.ports.Prompts }
-func (h *host) WeeklyReview() modapi.WeeklyReviewPort {
-	return h.ports.WeeklyReview
-}
+func (h *host) Logf(format string, args ...any)            { h.logf(h.info.ID+": "+format, args...) }
+func (h *host) Tasks() modapi.TaskPort                     { return h.ports.Tasks }
+func (h *host) Todos() modapi.TodoPort                     { return h.ports.Todos }
+func (h *host) Prompts() modapi.PromptPort                 { return h.ports.Prompts }
+func (h *host) OwnerUtterances() modapi.OwnerUtterancePort { return h.ports.OwnerUtterances }
 
 func (h *host) AddSetting(s modapi.Setting) error {
 	switch {
@@ -391,21 +452,6 @@ func (h *host) AddSetting(s modapi.Setting) error {
 		return fmt.Errorf("setting %q added twice", s.Key)
 	}
 	h.settings[s.Key] = s
-	return nil
-}
-
-func (h *host) AddScheduleFacts(f modapi.ScheduleFacts) error {
-	switch {
-	case !slices.Contains(h.info.Schedules, modapi.ScheduleFactsName):
-		return fmt.Errorf("schedules %q is not in the manifest", modapi.ScheduleFactsName)
-	case f.Waits == nil:
-		return errors.New("schedule facts need Waits")
-	case f.Setting != "" && !slices.Contains(h.info.Settings, f.Setting):
-		return fmt.Errorf("schedule facts read setting %q, which is not in the manifest", f.Setting)
-	case h.facts != nil:
-		return errors.New("schedule facts added twice")
-	}
-	h.facts = &f
 	return nil
 }
 
@@ -424,6 +470,14 @@ func (h *host) AddHubRoute(pattern string, handler http.HandlerFunc) error {
 	return nil
 }
 
+func (h *host) eachRoute(yield func(string, http.HandlerFunc) bool) {
+	for _, pattern := range h.routeOrder {
+		if !yield(pattern, h.routes[pattern]) {
+			return
+		}
+	}
+}
+
 func (h *host) AddMCPTool(tool modapi.MCPTool) error {
 	name := tool.Name
 	switch {
@@ -436,7 +490,7 @@ func (h *host) AddMCPTool(tool modapi.MCPTool) error {
 		return fmt.Errorf("tool %q added twice", name)
 	}
 	tool.InputSchema = slices.Clone(tool.InputSchema)
-	h.tools[name] = tool
+	h.tools[name] = &tool
 	h.toolOrder = append(h.toolOrder, name)
 	return nil
 }
@@ -451,7 +505,7 @@ func (h *host) AddBackgroundJob(name string, run func(context.Context) error) er
 	if _, ok := h.jobs[name]; ok {
 		return fmt.Errorf("background job %q added twice", name)
 	}
-	h.jobs[name] = modapi.BackgroundJob{Name: name, Run: run}
+	h.jobs[name] = modapi.BackgroundJob{Owner: h.info.ID, Name: name, Run: run}
 	h.jobOrder = append(h.jobOrder, name)
 	return nil
 }

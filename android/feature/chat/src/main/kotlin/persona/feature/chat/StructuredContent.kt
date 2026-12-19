@@ -36,6 +36,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import persona.core.domain.diff.LineDiff
+import persona.core.domain.ports.PortLink
 import androidx.compose.ui.unit.dp
 import persona.core.contracts.Item
 import persona.core.contracts.api.ChannelSources
@@ -43,6 +44,39 @@ import persona.core.designsystem.*
 import persona.core.designsystem.WorkStep as TimelineStep
 import persona.core.designsystem.icons.PhIcons
 
+
+/**
+ * Display-ID -> canonical server transcript-ID aliases for settled streaming replies.
+ * Keeps LazyColumn/message rendering keys on stable display IDs while server-keyed lookups resolve canonical IDs.
+ */
+internal val LocalCanonicalItemIds = compositionLocalOf<Map<String, String>> { emptyMap() }
+
+internal fun Map<String, String>.canonicalItemId(id: String): String = this[id] ?: id
+
+internal fun Map<String, String>.displayItemId(id: String): String = entries.firstOrNull { it.value == id }?.key ?: id
+
+/**
+ * Replaces rendered `persona-view` / `persona-card` fences with their plain `fallback` text before deciding whether
+ * [ReaderEntry] should offer "View full text", so pretty-printed inline card JSON does not trigger a spurious reader
+ * button or expose raw JSON source to Assistant users.
+ */
+internal fun readerTextWithoutCards(text: String): String {
+    if (!persona.core.domain.views.AssistantFences.mentions(text)) return text
+    val fences = persona.core.domain.views.AssistantFences.blocks(text)
+    if (fences.isEmpty()) return text
+    val out = StringBuilder(text.length)
+    var at = 0
+    for (fence in fences) {
+        out.append(text, at, fence.start)
+        persona.core.domain.views.AssistantFences.fallback(fence.raw)?.trim()?.takeIf { it.isNotEmpty() }?.let { fb ->
+            if (out.isNotEmpty() && out.last() != '\n') out.append('\n')
+            out.append(fb)
+        }
+        at = fence.end
+    }
+    if (at < text.length) out.append(text, at, text.length)
+    return out.toString()
+}
 
 /**
  * An agent's words (a reply, or narration inside a work line): Markdown, its file paths as chips, a long press for the
@@ -56,51 +90,30 @@ internal fun MessageContent(item: Item, user: Boolean, update: ChatTextUpdate? =
     /** Optional footer drawn below the message outside long-press / pick overlays (e.g. [ReplyActionFooter]). */
     footer: (@Composable (MessageTarget) -> Unit)? = null) {
     var whole by remember(item.id) { mutableStateOf<String?>(null) }
-    val cut = item.fullSize != null && whole == null && update?.streaming != true
-    val text = (whole ?: update?.text ?: item.text.orEmpty().let { if (item.fullSize != null) cutText(it) else it })
-        .let { if (hideCloseout) persona.core.domain.sort.stripCloseout(it, complete = !cut && update?.streaming != true) else it }
-    val ancillaryStream = remember(item.id, update?.streaming == true) { AssistantAncillaryStream { _, _ -> } }
-    val ancillary = if (update?.streaming == true && !user && item.from.isNullOrBlank()) {
-        ancillaryStream.update(text, hostnames = LocalChatPorts.current?.hostnames.orEmpty(), linkable = emptySet())
-    } else null
-    val model = ancillary?.model ?: remember(text, item.from, user) { messageModel(text, item.from, user) }
-    val uri = LocalUriHandler.current
-    // Forward (#3901) takes the transcript's text and who wrote it when that is another session (a relay, its "From" card).
-    val target = MessageTarget(item.id, model.plain, user, model.editText(), raw = text,
-        from = item.from?.takeIf { it.isNotBlank() } ?: (model.parts.singleOrNull() as? MessagePart.Source)?.name?.takeIf { it.isNotBlank() },
-        time = item.ts, cut = item.id.takeIf { cut }, starItem = item)
-    val ownReply = item.role == "assistant" && item.from.isNullOrBlank() && item.source == null
-    val preparedImages = if (user) PreparedReplyImages(null, model.files)
-        else rememberPreparedReplyImages(model, ownReply, LocalChatRowActions.current)
+    val prepared = rememberMessagePresentation(item, user, update, whole, hideCloseout)
+    val (_, _, model, target, preparedImages, _, cards, ownReply) = prepared
+    val canonicalId = target.canonicalId
+    val translationState = if (!user && !LocalInPicture.current) LocalReplyTranslation.current?.stateOf(item.id) else null
+    val shownTarget = if (translationState?.visible == true) target.copy(text = translationState.copiedText()) else target
     val body: @Composable () -> Unit = {
         CompositionLocalProvider(LocalMessageImageGallery provides preparedImages.gallery) {
             PickableMessageColumn(target, Modifier.fillMaxWidth().messageMenu(target)) {
-                MessageForwardContexts(model.contexts, "${item.id}/contexts", uri::openUri, alignEnd = user)
-                AttachedFileCards(model.attached, alignEnd = user)
+                MessageLeading(prepared, item, user)
                 // a reply still being written: its quotes do not fold yet (#2984)
                 CompositionLocalProvider(LocalReplyStreaming provides (update?.streaming == true)) {
                     // "Select" selects these words where they are
-                    SelectableWords(target) {
+                    SelectableWords(shownTarget) {
                         Column(Modifier.fillMaxWidth()) {
-                            MessageParts(model.parts, user, item.id, boxed = boxed, streaming = update?.streaming == true,
-                                ancillaryCards = ancillary?.cards, ownReply = ownReply)
+                            if (translationState != null && translationState.visible) {
+                                ReplyTranslationBody(translationState, item.id, boxed = boxed, ownReply = ownReply)
+                            } else {
+                                MessageParts(model.parts, user, item.id, boxed = boxed, streaming = update?.streaming == true,
+                                    ancillaryCards = cards, ownReply = ownReply, canonicalId = canonicalId)
+                            }
                         }
                     }
                 }
-                StarredChatMark(item)
-                if (cut) FullTextButton(item) { whole = it } else ReadingContent { ReaderEntry(text) }
-                if (update?.streaming == true) StreamingCursor()
-                // An answer's documents as cards with their first page (iOS #1543), the rest as chips.
-                if (user) FileChips(model.files, alignEnd = true)
-                else {
-                    FileChips(
-                        preparedImages.bottomFiles.filterNot(FileThumbnails::isDocument),
-                        alignEnd = false,
-                        onOpenImage = preparedImages.gallery?.let { it::openLocalPath },
-                    )
-                    DocumentCards(preparedImages.bottomFiles.filter(FileThumbnails::isDocument))
-                }
-                if (!user) PortBadges(text, ancillary?.ports)
+                MessageTrailing(prepared, item, user, update?.streaming == true) { whole = it }
             }
         }
     }
@@ -112,6 +125,67 @@ internal fun MessageContent(item: Item, user: Boolean, update: ChatTextUpdate? =
 }
 
 @Composable
+internal fun MessageLeading(presentation: MessagePresentation, item: Item, user: Boolean) {
+    val uri = LocalUriHandler.current
+    MessageForwardContexts(presentation.model.contexts, "${item.id}/contexts", uri::openUri, alignEnd = user)
+    AttachedFileCards(presentation.model.attached, alignEnd = user)
+}
+
+@Composable
+internal fun MessageTrailing(presentation: MessagePresentation, item: Item, user: Boolean, streaming: Boolean,
+    onFullText: (String) -> Unit) {
+    val (text, cut, model, _, preparedImages, ports) = presentation
+    StarredChatMark(item)
+    val viewBlocks = LocalViewBlocks.current
+    val readerText = remember(text, viewBlocks != null) {
+        if (viewBlocks == null) text else readerTextWithoutCards(text)
+    }
+    if (cut) FullTextButton(item, onFullText) else ReadingContent { ReaderEntry(readerText) }
+    if (streaming) StreamingCursor()
+    // An answer's pictures as thumbnails and other files folded past one (#25541 / #25663).
+    if (user) FileChips(model.files, alignEnd = true)
+    else ReplyFileRows(
+        paths = preparedImages.bottomFiles,
+        itemId = item.id,
+        onOpenImage = preparedImages.gallery?.let { it::openLocalPath },
+    )
+    if (!user) PortBadges(text, ports)
+}
+
+internal data class MessagePresentation(
+    val text: String,
+    val cut: Boolean,
+    val model: MessageModel,
+    val target: MessageTarget,
+    val images: PreparedReplyImages,
+    val ports: List<PortLink>?,
+    val cards: List<persona.core.domain.views.AssistantFence>?,
+    val ownReply: Boolean,
+)
+
+@Composable
+internal fun rememberMessagePresentation(item: Item, user: Boolean, update: ChatTextUpdate?, whole: String?,
+    hideCloseout: Boolean, backgroundImages: Boolean = false): MessagePresentation {
+    val cut = item.fullSize != null && whole == null && update?.streaming != true
+    val text = (whole ?: update?.text ?: item.text.orEmpty().let { if (item.fullSize != null) cutText(it) else it })
+        .let { if (hideCloseout) persona.core.domain.sort.stripCloseout(it, complete = !cut && update?.streaming != true) else it }
+    val ancillaryStream = remember(item.id, update?.streaming == true) { AssistantAncillaryStream { _, _ -> } }
+    val ancillary = if (update?.streaming == true && !user && item.from.isNullOrBlank()) {
+        ancillaryStream.update(text, hostnames = LocalChatPorts.current?.hostnames.orEmpty(), linkable = emptySet())
+    } else null
+    val model = ancillary?.model ?: remember(text, item.from, user) { messageModel(text, item.from, user) }
+    val canonicalId = LocalCanonicalItemIds.current.canonicalItemId(item.id)
+    // Forward (#3901) takes the transcript's text and who wrote it when that is another session (a relay, its "From" card).
+    val target = MessageTarget(item.id, model.plain, user, model.editText(), raw = text,
+        from = item.from?.takeIf { it.isNotBlank() } ?: (model.parts.singleOrNull() as? MessagePart.Source)?.name?.takeIf { it.isNotBlank() },
+        time = item.ts, cut = canonicalId.takeIf { cut }, starItem = item, canonicalId = canonicalId)
+    val ownReply = item.role == "assistant" && item.from.isNullOrBlank() && item.source == null
+    val preparedImages = if (user) PreparedReplyImages(null, model.files)
+        else rememberPreparedReplyImages(model, ownReply, LocalChatRowActions.current, item.id, backgroundImages)
+    return MessagePresentation(text, cut, model, target, preparedImages, ancillary?.ports, ancillary?.cards, ownReply)
+}
+
+@Composable
 private fun StreamingCursor() {
     val transition = rememberInfiniteTransition(label = "streaming-cursor")
     val alpha by transition.animateFloat(1f, 0f,
@@ -119,9 +193,12 @@ private fun StreamingCursor() {
     DisableSelection { Text("▍", Modifier.alpha(alpha), color = PersonaTheme.palette.accent, style = PersonaTheme.type.body) }
 }
 
+internal val replySourcePadding: Dp get() = 10.dp.dense
+
 @Composable
 private fun MessageParts(parts: List<MessagePart>, user: Boolean, id: String, onLastLine: ((Int) -> Unit)? = null, boxed: Boolean = false,
-    streaming: Boolean? = null, ancillaryCards: List<persona.core.domain.views.AssistantFence>? = null, ownReply: Boolean = false) {
+    streaming: Boolean? = null, ancillaryCards: List<persona.core.domain.views.AssistantFence>? = null, ownReply: Boolean = false,
+    canonicalId: String = id) {
     // Bubble padding below the last text line, so the reported extent reaches the bottom of the row.
     val bottomPadding = with(LocalDensity.current) { Tokens.Space.m.roundToPx() }
     // A reply's ```persona-view blocks are numbered across the whole text item: `<item id>/<n>`, the hub's key.
@@ -149,10 +226,10 @@ private fun MessageParts(parts: List<MessagePart>, user: Boolean, id: String, on
                     })
             } else AssistantAnswerFrame(boxed) {
                     ReplyMarkdown(part.text, "$id/$index", ownReply,
-                        viewKeys = { n -> persona.core.domain.views.AssistantFences.key(id, firstCard[index] + n) }, streaming = streaming)
+                        viewKeys = { n -> persona.core.domain.views.AssistantFences.key(canonicalId, firstCard[index] + n) }, streaming = streaming)
                 }
             is MessagePart.Source -> JGroupItem(GroupPosition.Single) {
-                Column(Modifier.fillMaxWidth().padding(10.dp.dense)) {
+                Column(Modifier.fillMaxWidth().padding(replySourcePadding)) {
                     Text(stringResource(R.string.chat_content_from, part.name.ifBlank { stringResource(R.string.chat_content_other_session) }), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
                     // Markdown like an answer: agents write Markdown, and the hub turns a teammate's JSON notes into it.
                     if (part.text.isNotBlank()) ReplyMarkdown(keepLineBreaks(part.text), "$id/$index", ownReply = false)
@@ -189,7 +266,15 @@ internal fun MergedUserBubble(items: List<Item>, updates: Map<String, ChatTextUp
     // Keyed on this bubble's own texts: [updates] is the whole chat's, and changes with every streamed chunk of a reply.
     val texts = bubbleTexts(items, updates)
     val models = remember(items, texts) { items.mapIndexed { index, item -> messageModel(texts[index], item.from, user = true) } }
-    val parts = remember(models) { models.flatMap { it.parts } }
+    val allParts = remember(models) { models.flatMap { it.parts } }
+    // A leading `> ` quote is a compact bar at the top of the bubble (web QuoteBlock); [parts] are the words typed under
+    // it, so a long quote never pushes them behind the bubble's fold.
+    val quoted = remember(allParts) { (allParts.firstOrNull() as? MessagePart.Text)?.let { splitSentQuotes(it.text) } }
+    val quotes = quoted?.quotes.orEmpty()
+    val parts = remember(allParts, quoted) {
+        if (quoted == null) allParts
+        else listOfNotNull(quoted.rest.takeIf(String::isNotBlank)?.let(MessagePart::Text)) + allParts.drop(1)
+    }
     // A forward (#3901) is a card at the top of the bubble; the other blocks fold into one row above it, as before.
     val forwards = remember(models) { models.flatMap { bubbleForwardGroups(it.contexts) } }
     val contexts = remember(models) { models.flatMap { it.contexts }.filter { it.kind != ForwardMessage.KIND } }
@@ -217,8 +302,13 @@ internal fun MergedUserBubble(items: List<Item>, updates: Map<String, ChatTextUp
         }
         return
     }
+    // Plan B: a card's answer the hub has is one quiet line under its card, else a one-line receipt (CardReplyNote); one
+    // still in the outbox (sending, failed), quoting or forwarding keeps its bubble with its state and actions.
+    val cardTag = models.singleOrNull()?.cardTag
+    if (cardTag != null && pending == null && !faded && forwards.isEmpty() && quotes.isEmpty())
+        return CardReplyMessage(primaryId, models.single().plain, cardTag, contexts, attached, photos, files, images)
     val hasAnyImages = images != null || photos.isNotEmpty()
-    val isImageOnly = hasAnyImages && parts.isEmpty()
+    val isImageOnly = hasAnyImages && allParts.isEmpty()
     val target = remember(models, items, texts, pending, hasAnyImages, isImageOnly) {
         MessageTarget(primaryId, models.joinToString("\n\n") { it.plain }.trim(), true,
             models.joinToString("\n\n") { it.editText() }.trim(), pending, items.lastOrNull()?.ts,
@@ -279,7 +369,7 @@ internal fun MergedUserBubble(items: List<Item>, updates: Map<String, ChatTextUp
     val own = remember(items) { items.all(::isOwnMessage) }
     // Only blocks, no words, photos or cursor: the folded row alone, no empty bubble.
     val bubble = (contexts.isEmpty() && attached.isEmpty()) || parts.isNotEmpty() || photos.isNotEmpty() || images != null || streaming ||
-        forwards.isNotEmpty()
+        forwards.isNotEmpty() || quotes.isNotEmpty()
     val fromCard = models.any { it.fromCard }
     PickableMessageColumn(target.takeIf { menu }, Modifier.fillMaxWidth()) {
         if (bubble) {
@@ -297,13 +387,17 @@ internal fun MergedUserBubble(items: List<Item>, updates: Map<String, ChatTextUp
             ) {
                 forwards.forEachIndexed { index, forward ->
                     ForwardBubbleGroup(forward, "${items.firstOrNull()?.id.orEmpty()}/forward/$index")
-                    if (index < forwards.lastIndex || parts.isNotEmpty() || photos.isNotEmpty() || images != null || streaming)
+                    if (index < forwards.lastIndex || quotes.isNotEmpty() || parts.isNotEmpty() || photos.isNotEmpty() || images != null || streaming)
                         Spacer(Modifier.height(Tokens.Space.s))
                 }
                 images?.invoke()
                 if (photos.isNotEmpty()) {
                     AttachedPhotoRow(photos)
-                    if (parts.isNotEmpty()) Spacer(Modifier.height(Tokens.Space.s))
+                    if (quotes.isNotEmpty() || parts.isNotEmpty()) Spacer(Modifier.height(Tokens.Space.s))
+                }
+                quotes.forEachIndexed { index, quote ->
+                    SentQuoteBar(quote, "${items.firstOrNull()?.id.orEmpty()}/quote/$index")
+                    if (index < quotes.lastIndex || parts.isNotEmpty() || streaming) Spacer(Modifier.height(Tokens.Space.s))
                 }
                 val foldText = remember(parts, streaming) {
                     if (streaming || parts.isEmpty() || parts.any { it !is MessagePart.Text }) ""

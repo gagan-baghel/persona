@@ -3,6 +3,7 @@ package persona.core.designsystem
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
+import androidx.annotation.MainThread
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
@@ -96,6 +97,12 @@ class AppStyleStore(context: Context) {
     private val preferences = app.getSharedPreferences("persona-appearance", Context.MODE_PRIVATE)
     private val currentStyle = MutableStateFlow(AppStyle.fromKey(preferences.getString(KEY_STYLE, null)))
     private val currentGlass = MutableStateFlow(GlassPreference.fromKey(preferences.getString(KEY_GLASS, null)))
+    private val glassBuild by lazy {
+        val version = app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode
+        val sdk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) Build.VERSION.SDK_INT_FULL else Build.VERSION.SDK_INT
+        "$version:$sdk"
+    }
+    private val glassScope get() = "$glassBuild:${currentGlass.value.key}:"
     val style: StateFlow<AppStyle> = currentStyle.asStateFlow()
     val glass: StateFlow<GlassPreference> = currentGlass.asStateFlow()
     private val currentNativeInboxChats = MutableStateFlow(preferences.getBoolean(KEY_NATIVE_INBOX_CHATS, true))
@@ -104,6 +111,15 @@ class AppStyleStore(context: Context) {
         preferences.edit().putBoolean(KEY_NATIVE_INBOX_CHATS, enabled).apply()
         currentNativeInboxChats.value = enabled
     }
+
+    /** Settings › Labs: the experimental terminal renderer, off by default on each device. */
+    private val currentTerminalNativeVt = MutableStateFlow(preferences.getBoolean(KEY_TERMINAL_NATIVE_VT, false))
+    val terminalNativeVt: StateFlow<Boolean> = currentTerminalNativeVt.asStateFlow()
+    fun setTerminalNativeVt(enabled: Boolean) {
+        preferences.edit().putBoolean(KEY_TERMINAL_NATIVE_VT, enabled).apply()
+        currentTerminalNativeVt.value = enabled
+    }
+
     /** Settings › Connectors › Lark: the optional Messages place on this device, independent of the current hub. */
     private val currentLarkHomeMessages = MutableStateFlow(preferences.getBoolean(KEY_LARK_HOME_MESSAGES, false))
     val larkHomeMessages: StateFlow<Boolean> = currentLarkHomeMessages.asStateFlow()
@@ -140,6 +156,22 @@ class AppStyleStore(context: Context) {
 
     private fun readReturnKeySends(): Boolean = try {
         preferences.getBoolean(KEY_RETURN_KEY_SENDS, false)
+    } catch (_: ClassCastException) {
+        false
+    }
+
+    /** Settings › Appearance: show live and latest-turn token speed (TPS) in Assistant chats (#26174); off by default. */
+    private val currentAssistantTokenSpeed = MutableStateFlow(readAssistantTokenSpeed())
+    val assistantTokenSpeed: StateFlow<Boolean> = currentAssistantTokenSpeed.asStateFlow()
+    fun setAssistantTokenSpeed(enabled: Boolean) {
+        preferences.edit().apply {
+            if (enabled) putBoolean(KEY_ASSISTANT_TOKEN_SPEED, true) else remove(KEY_ASSISTANT_TOKEN_SPEED)
+        }.apply()
+        currentAssistantTokenSpeed.value = enabled
+    }
+
+    private fun readAssistantTokenSpeed(): Boolean = try {
+        preferences.getBoolean(KEY_ASSISTANT_TOKEN_SPEED, false)
     } catch (_: ClassCastException) {
         false
     }
@@ -182,6 +214,39 @@ class AppStyleStore(context: Context) {
         SidebarIconMode.fromKey(preferences.getString(KEY_SIDEBAR_ICON_MODE, null))
     } catch (_: ClassCastException) {
         SidebarIconMode.Default
+    }
+
+    /** Settings › Appearance: show conversation task trees on this device, off by default. */
+    private val currentSidebarConversationTree = MutableStateFlow(preferences.getBoolean(KEY_SIDEBAR_CONVERSATION_TREE, false))
+    val sidebarConversationTreeEnabled: StateFlow<Boolean> = currentSidebarConversationTree.asStateFlow()
+
+    fun setSidebarConversationTreeEnabled(enabled: Boolean) {
+        preferences.edit().apply {
+            if (enabled) putBoolean(KEY_SIDEBAR_CONVERSATION_TREE, true) else remove(KEY_SIDEBAR_CONVERSATION_TREE)
+        }.apply()
+        currentSidebarConversationTree.value = enabled
+    }
+
+    /**
+     * Settings › Appearance: maximum visible Directions in the sidebar before folding overflow on this device
+     * (`0` = no limit, default; key omitted from storage when at default).
+     */
+    private val currentDirectionsMaxVisible = MutableStateFlow(readDirectionsMaxVisible())
+    val directionsMaxVisible: StateFlow<Int> = currentDirectionsMaxVisible.asStateFlow()
+
+    fun setDirectionsMaxVisible(limit: Int) {
+        val normalized = normalizeDirectionsMaxVisible(limit)
+        preferences.edit().apply {
+            if (normalized == DIRECTIONS_MAX_VISIBLE_DEFAULT) remove(KEY_SIDEBAR_DIRECTIONS_MAX_VISIBLE)
+            else putInt(KEY_SIDEBAR_DIRECTIONS_MAX_VISIBLE, normalized)
+        }.apply()
+        currentDirectionsMaxVisible.value = normalized
+    }
+
+    private fun readDirectionsMaxVisible(): Int = try {
+        normalizeDirectionsMaxVisible(preferences.getInt(KEY_SIDEBAR_DIRECTIONS_MAX_VISIBLE, DIRECTIONS_MAX_VISIBLE_DEFAULT))
+    } catch (_: ClassCastException) {
+        DIRECTIONS_MAX_VISIBLE_DEFAULT
     }
 
     private val currentTheme = MutableStateFlow(preferences.getString(KEY_THEME, null))
@@ -236,6 +301,38 @@ class AppStyleStore(context: Context) {
         true
     }
 
+    /** Settings › Appearance: Persona banner in chat screenshots (#9578); off by default on this device. */
+    private val currentScreenshotBannerEnabled = MutableStateFlow(readScreenshotBannerEnabled())
+    val screenshotBannerEnabled: StateFlow<Boolean> = currentScreenshotBannerEnabled.asStateFlow()
+
+    fun setScreenshotBannerEnabled(enabled: Boolean) {
+        preferences.edit().putBoolean(KEY_SCREENSHOT_BANNER, enabled).apply()
+        currentScreenshotBannerEnabled.value = enabled
+    }
+
+    private fun readScreenshotBannerEnabled(): Boolean = try {
+        preferences.getBoolean(KEY_SCREENSHOT_BANNER, false)
+    } catch (_: ClassCastException) {
+        false
+    }
+
+    /** Settings › Agents: offer "Put in terminal" on shell code blocks in chats; on by default on this device. */
+    private val currentPutInTerminal = MutableStateFlow(readPutInTerminalEnabled())
+    val putInTerminalEnabled: StateFlow<Boolean> = currentPutInTerminal.asStateFlow()
+
+    fun setPutInTerminalEnabled(enabled: Boolean) {
+        preferences.edit().apply {
+            if (enabled) remove(KEY_PUT_IN_TERMINAL) else putBoolean(KEY_PUT_IN_TERMINAL, false)
+        }.apply()
+        currentPutInTerminal.value = enabled
+    }
+
+    private fun readPutInTerminalEnabled(): Boolean = try {
+        preferences.getBoolean(KEY_PUT_IN_TERMINAL, true)
+    } catch (_: ClassCastException) {
+        true
+    }
+
     init {
         ActiveStyle.value = currentStyle.value
         AppAppearance.scheme = currentScheme.value
@@ -259,15 +356,100 @@ class AppStyleStore(context: Context) {
         currentColor.value = choice
     }
 
+    /**
+     * Settings › Appearance › Tone (#32656): light's and dark's, each kept apart on this phone. Default stores no key, so
+     * a phone that never chose one reads exactly as before; an unknown or mistyped value reads as Default.
+     */
+    private val currentTones = MutableStateFlow(ToneChoice(SurfaceTone.fromKey(readString(KEY_TONE_LIGHT)), SurfaceTone.fromKey(readString(KEY_TONE_DARK))))
+    val tones: StateFlow<ToneChoice> = currentTones.asStateFlow()
+
+    fun setTone(dark: Boolean, tone: SurfaceTone) {
+        saveChoice(if (dark) KEY_TONE_DARK else KEY_TONE_LIGHT, tone.key.takeUnless { tone == SurfaceTone.Default })
+        val next = if (dark) currentTones.value.copy(dark = tone) else currentTones.value.copy(light = tone)
+        currentTones.value = next
+        AppAppearance.tones = next
+    }
+
+    /** Settings › Appearance › Text size (#32656): Standard (no key) or a step smaller or larger than the system's. */
+    private val currentTextSize = MutableStateFlow(TextSize.fromKey(readString(KEY_TEXT_SIZE)))
+    val textSize: StateFlow<TextSize> = currentTextSize.asStateFlow()
+
+    fun setTextSize(size: TextSize) {
+        saveChoice(KEY_TEXT_SIZE, size.key.takeUnless { size == TextSize.Default })
+        currentTextSize.value = size
+        AppAppearance.textSize = size
+    }
+
+    /** Settings › Appearance › Processing & working status (#32656): Auto and no capsule store no keys. */
+    private val currentTurnLoading = MutableStateFlow(TurnLoadingStyle(
+        TurnLoadingIcon.fromKey(readString(KEY_TURN_LOADING_ICON)), TurnLoadingSurface.fromKey(readString(KEY_TURN_LOADING_SURFACE))))
+    val turnLoading: StateFlow<TurnLoadingStyle> = currentTurnLoading.asStateFlow()
+
+    fun setTurnLoadingIcon(icon: TurnLoadingIcon) {
+        saveChoice(KEY_TURN_LOADING_ICON, icon.key.takeUnless { icon == TurnLoadingIcon.Default })
+        updateTurnLoading(currentTurnLoading.value.copy(icon = icon))
+    }
+
+    fun setTurnLoadingSurface(surface: TurnLoadingSurface) {
+        saveChoice(KEY_TURN_LOADING_SURFACE, surface.key.takeUnless { surface == TurnLoadingSurface.Default })
+        updateTurnLoading(currentTurnLoading.value.copy(surface = surface))
+    }
+
+    private fun updateTurnLoading(next: TurnLoadingStyle) {
+        currentTurnLoading.value = next
+        AppAppearance.turnLoading = next
+    }
+
+    init {
+        AppAppearance.tones = currentTones.value
+        AppAppearance.textSize = currentTextSize.value
+        AppAppearance.turnLoading = currentTurnLoading.value
+    }
+
+    private fun readString(key: String): String? = try {
+        preferences.getString(key, null)
+    } catch (_: ClassCastException) {
+        null
+    }
+
+    /** Writes [value], or removes the key for a default (null), so defaults leave nothing behind. */
+    private fun saveChoice(key: String, value: String?) {
+        preferences.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply()
+    }
+
     fun setStyle(style: AppStyle) {
         preferences.edit().putString(KEY_STYLE, style.key).apply()
         currentStyle.value = style
         ActiveStyle.value = style
     }
 
+    @MainThread
     fun setGlass(preference: GlassPreference) {
-        preferences.edit().putString(KEY_GLASS, preference.key).apply()
+        preferences.edit().putString(KEY_GLASS, preference.key).remove(KEY_GLASS_CEILING).apply()
         currentGlass.value = preference
+        GlassThrottle.preferenceChanged(this)
+    }
+
+    /** Restores the learned level before the main window draws its first frame. */
+    @MainThread
+    fun restoreGlassThrottle() {
+        val saved = try {
+            preferences.getString(KEY_GLASS_CEILING, null)
+        } catch (_: ClassCastException) {
+            null
+        }
+        val level = saved?.let { record ->
+            val scope = glassScope
+            GlassLevel.entries.firstOrNull { record == "$scope${it.name}" }
+        }
+        if (level == null && preferences.contains(KEY_GLASS_CEILING)) {
+            preferences.edit().remove(KEY_GLASS_CEILING).apply()
+        }
+        GlassThrottle.restore(this, level ?: GlassLevel.Liquid)
+    }
+
+    internal fun saveGlassCeiling(level: GlassLevel) {
+        preferences.edit().putString(KEY_GLASS_CEILING, "$glassScope${level.name}").apply()
     }
 
     fun setFace(design: PersonaDesign) = setPersonaId(design.id)
@@ -296,35 +478,82 @@ class AppStyleStore(context: Context) {
         const val KEY_SIDEBAR = "sidebar-layout"
         const val KEY_STYLE = "style"
         const val KEY_GLASS = "glass"
+        const val KEY_GLASS_CEILING = "glass-ceiling-v1"
         const val KEY_PERSONA = "persona"
         const val KEY_THEME = "extension-theme"
         const val KEY_SCHEME = "scheme"
         const val KEY_COLOR = "color"
         const val KEY_DENSITY = "layout-density"
         const val KEY_NATIVE_INBOX_CHATS = "native-inbox-chats"
+        const val KEY_TERMINAL_NATIVE_VT = "terminal-native-vt"
         const val KEY_LARK_HOME_MESSAGES = "integrations.lark.enabled"
         const val KEY_NEEDS_YOU_AUTO_OPEN = "needs_you_auto_open"
         const val KEY_RETURN_KEY_SENDS = "return_key_sends"
         const val KEY_AGENT_ICON_BACKDROP = "agent_icon_backdrop"
         const val KEY_AGENT_ENGINE_BADGE = "agent_engine_badge"
         const val KEY_SIDEBAR_ICON_MODE = "sidebar_icons"
+        const val KEY_SIDEBAR_CONVERSATION_TREE = "sidebar_conversation_tree"
+        const val KEY_SIDEBAR_DIRECTIONS_MAX_VISIBLE = "sidebar_directions_max_visible"
+        const val KEY_ASSISTANT_TOKEN_SPEED = "assistant_token_speed"
+        const val KEY_SCREENSHOT_BANNER = "screenshot_banner"
+        const val KEY_PUT_IN_TERMINAL = "chat_put_in_terminal"
+        const val KEY_TONE_LIGHT = "tone-light"
+        const val KEY_TONE_DARK = "tone-dark"
+        const val KEY_TEXT_SIZE = "text-size"
+        const val KEY_TURN_LOADING_ICON = "turn-loading-icon"
+        const val KEY_TURN_LOADING_SURFACE = "turn-loading-surface"
     }
 }
 
+/** Minimum Android API level supporting `Activity.ScreenCaptureCallback` for chat screenshot banners (#9578). */
+const val SCREENSHOT_BANNER_MIN_API = Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+
+/** Whether the current Android version supports `Activity.ScreenCaptureCallback` (#9578). */
+fun isScreenshotBannerSupported(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+    sdkInt >= SCREENSHOT_BANNER_MIN_API
+
+/** Default maximum visible Directions in the sidebar (`0` = no limit, no automatic overflow folding). */
+const val DIRECTIONS_MAX_VISIBLE_DEFAULT = 0
+
+/** Standard presets for Settings › Appearance › Directions in the sidebar. */
+val DIRECTIONS_MAX_VISIBLE_PRESETS: List<Int> = listOf(0, 3, 5, 8, 10)
+
+/** Normalizes any non-positive limit to [DIRECTIONS_MAX_VISIBLE_DEFAULT] (`0` = no limit). */
+fun normalizeDirectionsMaxVisible(value: Int): Int = if (value > 0) value else DIRECTIONS_MAX_VISIBLE_DEFAULT
+
 val LocalAppStyleStore = staticCompositionLocalOf<AppStyleStore?> { null }
 
-/**
- * Lowered at runtime when glass makes scrolling miss frames (see the app's frame monitor). Session-only: a new
- * launch tries the device level again.
- */
+/** Lowers glass for sustained missed frames and remembers the result for the current build, SDK, and preference. */
 object GlassThrottle {
     val ceiling = mutableStateOf(GlassLevel.Liquid)
 
+    @Volatile
+    var evaluation = 0L
+        private set
+
+    private var store: AppStyleStore? = null
+
+    @MainThread
+    internal fun restore(store: AppStyleStore, level: GlassLevel) {
+        this.store = store
+        ceiling.value = level
+        evaluation++
+    }
+
+    @MainThread
+    internal fun preferenceChanged(store: AppStyleStore) {
+        if (this.store === store) restore(store, GlassLevel.Liquid)
+    }
+
+    @MainThread
     fun lower(deviceLevel: GlassLevel = GlassLevel.Liquid) {
-        ceiling.value = when (maxOf(deviceLevel, ceiling.value)) {
+        val level = when (maxOf(deviceLevel, ceiling.value)) {
             GlassLevel.Liquid -> GlassLevel.Frosted
-            else -> GlassLevel.Solid
+            GlassLevel.Frosted -> GlassLevel.Solid
+            GlassLevel.Solid -> return
         }
+        store?.saveGlassCeiling(level)
+        ceiling.value = level
     }
 }
 

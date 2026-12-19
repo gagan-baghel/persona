@@ -1,6 +1,8 @@
 package node
 
 import (
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
+
 	"bytes"
 	"context"
 	"errors"
@@ -68,33 +70,21 @@ type GitShow struct {
 	Truncated bool      `json:"truncated"`
 }
 
-// gitTimeout bounds each git command the panels run.
-const gitTimeout = 15 * time.Second
+const gitTimeout = localws.GitTimeout
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {
-	return gitTimed(ctx, dir, gitTimeout, args...)
+	return localws.Git(ctx, dir, args...)
 }
-
-// gitCmd is a git command in dir that never prompts and never takes a lock (the status panels poll it).
 func gitCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "-c", "core.quotepath=off", "--no-pager"}, args...)...)
-	cmd.Env = append(cmd.Environ(), "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C",
-		"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/usr/bin/false", "SSH_ASKPASS=/usr/bin/false", "GCM_INTERACTIVE=never")
-	cmd.WaitDelay = time.Second
-	return cmd
+	return localws.GitCmd(ctx, dir, args...)
 }
-
 func gitTimed(ctx context.Context, dir string, timeout time.Duration, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd := gitCmd(ctx, dir, args...)
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
-		return out.String(), gitFailed(ctx, args, errb.String(), err)
-	}
-	return out.String(), nil
+	return localws.GitTimed(ctx, dir, timeout, args...)
 }
+func gitFailed(ctx context.Context, args []string, stderr string, err error) error {
+	return localws.GitFailed(ctx, args, stderr, err)
+}
+func gitSubcommand(args []string) string { return localws.GitSubcommand(args) }
 
 // gitCapped runs git as git() does, but reads at most limit bytes of what it prints: past that it stops git and returns
 // the output up to its last whole line within limit, with truncated set. A huge diff then costs about limit in memory
@@ -131,18 +121,6 @@ func gitCapped(ctx context.Context, dir string, limit int, args ...string) (out 
 	return out, false, nil
 }
 
-// gitFailed is the error for a git command that failed: timed out or canceled, or what git said on stderr.
-func gitFailed(ctx context.Context, args []string, stderr string, err error) error {
-	if ctx.Err() != nil {
-		return fmt.Errorf("git timed out or was canceled: %w", ctx.Err())
-	}
-	msg := strings.TrimSpace(stderr)
-	if msg == "" {
-		msg = err.Error()
-	}
-	return fmt.Errorf("git %s: %s", gitSubcommand(args), msg)
-}
-
 // cutAtLine is s cut to at most limit bytes, after its last newline there; with none (a first line longer than
 // limit), at the last whole character.
 func cutAtLine(s string, limit int) string {
@@ -151,19 +129,6 @@ func cutAtLine(s string, limit int) string {
 		return s[:i+1]
 	}
 	return string(trimPartialRune([]byte(s)))
-}
-
-// gitSubcommand is the command args run (after git's own options), for errors.
-func gitSubcommand(args []string) string {
-	for i := 0; i < len(args); i++ {
-		switch a := args[i]; {
-		case a == "-c" || a == "-C":
-			i++ // and its value
-		case !strings.HasPrefix(a, "-"):
-			return a
-		}
-	}
-	return ""
 }
 
 // guardRepoPath refuses a path in the repository at root (relative to it, as git/status gives it) that file.read

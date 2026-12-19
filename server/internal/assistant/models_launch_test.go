@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_models
+
 package assistant
 
 import (
@@ -6,42 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
-
-func TestModelPurposeLaunch(t *testing.T) {
-	for _, tc := range []struct {
-		id, parent, want string
-	}{
-		{"assistant", "", "headless"},
-		{"schedule", "assistant", "headless"},
-		{"task.example", "assistant", "headless"},
-		{"agent.new", "", "engine"},
-		{"inbox.agent", "agent.new", "headless"},
-		{"lark.agent", "agent.new", "headless"},
-		{purposeMeetingRoom, "assistant", "headless"},
-		{"child", "assistant", "headless"},
-		{"child", "agent.new", "engine"},
-		{"unknown", "", ""},
-		{"kb", "", ""},
-		{"inbox.triage", "", ""},
-		{"agent.delegate", "", ""},
-		{"plugin.voice", "", ""},
-		{"extension.example", "kb", ""},
-		{purposeMeetingMinutes, "kb", ""},
-	} {
-		for _, kind := range []string{"launcher", "api", "plugin", ""} {
-			p := ModelPurpose{ID: tc.id, Parent: tc.parent, Kind: kind}
-			want := tc.want
-			if kind != "launcher" {
-				want = ""
-			}
-			if got := p.launch(); got != want {
-				t.Errorf("%s (%s, parent %s): launch %q, want %q", tc.id, kind, tc.parent, got, want)
-			}
-		}
-	}
-}
 
 func TestModelLaunchJSONIsDerivedAndReadOnly(t *testing.T) {
 	s, _, _ := modelService(t)
@@ -59,7 +28,7 @@ func TestModelLaunchJSONIsDerivedAndReadOnly(t *testing.T) {
 			item["launch"] = launch
 		}
 		sample = append(sample, item)
-		want := map[string]string{"assistant": "headless", "agent.new": "engine", "inbox.agent": "headless", "lark.agent": "headless", purposeMain: "headless", purposeSupervise: "headless", purposeMeetingRoom: "headless"}[p["id"].(string)]
+		want := map[string]string{"assistant": "headless", "agent.new": "engine", "inbox.agent": "headless", "lark.agent": "headless", models.PurposeLarkxGuest: "headless", models.PurposeMain: "headless", models.PurposeSupervise: "headless", purposeMeetingRoom: "headless", models.PurposeReviewCode: "engine"}[p["id"].(string)]
 		if want == "" {
 			if _, ok := p["launch"]; ok {
 				t.Fatalf("non-launcher serialized launch: %v", p)
@@ -84,31 +53,11 @@ func TestModelLaunchJSONIsDerivedAndReadOnly(t *testing.T) {
 	}
 }
 
-func TestApplyModelOverwritesCallerLaunchWithoutChangingPicks(t *testing.T) {
-	s, f, _ := modelService(t)
-	ctx := context.Background()
-	for id, want := range map[string]string{"assistant": "headless", "schedule": "headless", "inbox.agent": "headless", "agent.new": "engine", "lark.agent": "headless"} {
-		params := map[string]any{"launch": "caller", "launcher": "picked", "model": "picked-model", "effort": "high"}
-		if err := s.applyModel(ctx, id, params); err != nil {
-			t.Fatal(err)
-		}
-		if params["launch"] != want || params["launcher"] != "picked" || params["model"] != "picked-model" || params["effort"] != "high" {
-			t.Fatalf("%s: %v", id, params)
-		}
-	}
-	f.voice = []assistantwire.VoicePlugin{{ID: "voice", Name: "Voice", Default: "v1", Models: []ModelChoice{{ID: "v1"}}}}
-	setModel(t, s, "plugin.voice", ModelBinding{Model: "v1"})
-	params := map[string]any{"launch": "engine"}
-	if err := s.applyModel(ctx, "plugin.voice", params); err != nil || params["launch"] != "" || params["model"] != "v1" {
-		t.Fatalf("plugin took caller launch: %v %v", params, err)
-	}
-}
-
 func TestConversationStartRequiresHeadless(t *testing.T) {
 	s, f, _ := modelService(t)
-	f.voice = []assistantwire.VoicePlugin{{ID: "voice", Name: "Voice", Default: "v1", Models: []ModelChoice{{ID: "v1"}}}}
+	f.voice = []assistantwire.VoicePlugin{{ID: "voice", Name: "Voice", Default: "v1", Models: []models.ModelChoice{{ID: "v1"}}}}
 	for _, id := range []string{"agent.new", "kb", "plugin.voice"} {
-		setModel(t, s, modelCategoryID(id), ModelBinding{Provider: "launcher.claude"})
+		setModel(t, s, models.ModelCategoryID(id), ModelBinding{Provider: "launcher.claude"})
 		if _, err := s.startOn(context.Background(), "server", StartParams{Purpose: id}, false); err == nil || !strings.Contains(err.Error(), "headless") {
 			t.Fatalf("%s entered assistant.send: %v", id, err)
 		}
@@ -135,14 +84,14 @@ func TestAgentStartRequiresEngine(t *testing.T) {
 	}
 	// A catalog regression must not send an API/plugin purpose into session.start,
 	// even with a launcher binding that finishModel can otherwise apply.
-	before := modelPurposes
-	modelPurposes = append([]ModelPurpose(nil), modelPurposes...)
-	t.Cleanup(func() { modelPurposes = before })
+	before := models.ModelPurposes
+	models.ModelPurposes = append([]models.ModelPurpose(nil), models.ModelPurposes...)
+	t.Cleanup(func() { models.ModelPurposes = before })
 	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.claude"})
 	for _, kind := range []string{"api", "plugin"} {
-		for i := range modelPurposes {
-			if modelPurposes[i].ID == "agent.new" {
-				modelPurposes[i].Kind = kind
+		for i := range models.ModelPurposes {
+			if models.ModelPurposes[i].ID == "agent.new" {
+				models.ModelPurposes[i].Kind = kind
 			}
 		}
 		if _, err := s.AgentStartParams(ctx, AgentStartParams{}); err == nil || !strings.Contains(err.Error(), "engine") {

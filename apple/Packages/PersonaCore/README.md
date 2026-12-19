@@ -55,14 +55,16 @@ allocation back with `persona_core_bytes_free` on every path. `displayAnswer` ta
 label. These synchronous calls run on their caller, so sizable projections stay off the main actor. No production
 client calls them yet.
 
-The test-only replay in `ProjectionBindingReplay` and `TranscriptProjectionReplay` reads the unchanged fixtures and
+The test-only `ProjectionBindingReplay` harness (its `turns()` and `taskIndex()` extensions live in
+`TranscriptProjectionReplay.swift`) reads the unchanged fixtures and
 compares complete expected objects, including exact array order and integer-vs-boolean distinctions. It pins exact
 case-name manifests, exercises malformed input in each domain, and catches deliberately wrong expected objects through
 the same comparison. `PersonaCoreProjectionTests` runs this on macOS through the real C XCFramework:
 
-- 33 `agents_list` sort cases, including the three iOS-derived held-row State, Space and quiet-fold cases (#9033).
+- 67 `agents_list` sort cases, including the three iOS-derived held-row State, Space and quiet-fold cases (#9033).
   The separate `session_state` / `hub_state` projections have no C entry point and are
-- Answer: 15 question and 8 recommendation cases, conditional expected fields, invalid page/option and U+200B.
+  outside this six-function slice.
+- Answer: 15 question and 9 recommendation cases, conditional expected fields, invalid page/option and U+200B.
 - Stream chunks: all 21 complete `{done, tail}` objects.
 - Turns: all 57 static cases with the checked-in current-iOS overlay applied by the caller; 54 cases hold 73 complete
   turn objects, while three compare empty arrays only.

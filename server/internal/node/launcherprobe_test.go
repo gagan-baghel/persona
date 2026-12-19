@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -218,6 +219,55 @@ func TestClaudeResultOfACheck(t *testing.T) {
 	}
 }
 
+// With Claude Code's verbose setting on, `--output-format json` prints one array of every event instead of the result
+// object (#24079).
+func TestClaudeResultOfAVerboseArray(t *testing.T) {
+	resultOK := `{"type":"result","subtype":"success","is_error":false,"duration_ms":5502,"result":"ok",` +
+		`"modelUsage":{"vendor/model-a":{"inputTokens":12},"m":{"inputTokens":3}},"usage":{"input_tokens":12,"output_tokens":4}}`
+	init := `{"type":"system","subtype":"init","session_id":"s-1","model":"vendor/model-a"}`
+	assistant := `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}`
+	rate := `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}`
+	array := func(events ...string) string { return "[" + strings.Join(events, ",") + "]" }
+
+	for name, out := range map[string]string{
+		"plain":         array(init, assistant, rate, resultOK),
+		"two assistant": array(init, assistant, assistant, rate, resultOK),
+		"banner":        "banner from zshrc\n" + array(init, assistant, rate, resultOK) + "\n",
+		"escapes": "GITSTATUS_LOG_LEVEL=DEBUG\n\x1b]1337;RemoteHost=me@box\x07\x1b]1337;CurrentDir=/home/me\x07" +
+			array(init, assistant, rate, resultOK) + "\x1b[0m\n",
+		"banner on the line": "last login today " + array(init, assistant, resultOK),
+	} {
+		r, found := claudeResult(out)
+		if !found || r.isError || r.result != "ok" || r.subtype != "success" || r.millis != 5502 || r.model != "vendor/model-a" || r.usage.InputTokens != 12 {
+			t.Errorf("%s: %+v %v", name, r, found)
+		}
+	}
+
+	// The last result element is the answer; an error result is an error by the same rules as the single object.
+	failed := `{"type":"result","subtype":"success","is_error":true,"result":"API Error: 401 invalid API key","duration_ms":800}`
+	if r, found := claudeResult(array(init, assistant, failed)); !found || !r.isError || !strings.Contains(r.result, "401") {
+		t.Errorf("is_error: %+v %v", r, found)
+	}
+	maxTurns := `{"type":"result","subtype":"error_max_turns","is_error":false,"duration_ms":900}`
+	if r, found := claudeResult(array(init, assistant, maxTurns)); !found || !r.isError || r.subtype != "error_max_turns" || !r.bare {
+		t.Errorf("subtype: %+v %v", r, found)
+	}
+	if r, found := claudeResult(array(init, resultOK, failed)); !found || !r.isError {
+		t.Errorf("last result wins: %+v %v", r, found)
+	}
+
+	// No result element, or no array at all: not an answer.
+	if _, found := claudeResult(array(init, assistant, rate)); found {
+		t.Error("an array without a result element")
+	}
+	if _, found := claudeResult(`[{"type":"result","subtype":"success","result":"ok"`); found {
+		t.Error("a truncated array")
+	}
+	if _, found := claudeResult(`progress [{"step":1}]`); found {
+		t.Error("an array that is no event list")
+	}
+}
+
 // A launcher whose gateway and key are in the env of its --settings file (Claude Code reads it after it starts):
 // the probe must see them, or quota and the launcher's page find no gateway (#1378).
 func TestProbeReadsTheSettingsEnv(t *testing.T) {
@@ -283,6 +333,35 @@ func TestProbeReadsTheSettingsEnv(t *testing.T) {
 	}
 }
 
+// A launcher's --settings with an apiKeyHelper and the gateway in its env (#29714), the shape of a wrapper that clears
+// the key variables and leaves the key to the helper: the probe notes the helper (for the quota read) and the page
+// says the key comes from it; nothing of the helper shows among the page's fields.
+func TestWithSettingsEnvNotesAPIKeyHelper(t *testing.T) {
+	home := t.TempDir()
+	settings := `{"apiKeyHelper": "/opt/mock/print-key --profile team", "env": {"ANTHROPIC_BASE_URL": "https://gw.example.com"}}`
+	if err := os.WriteFile(home+"/settings.helper.json", []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := withSettingsEnv(Probe{Agent: "claude", Args: []string{"--settings", "~/settings.helper.json"}, Env: map[string]string{}}, home)
+	if p.keyHelper != "/opt/mock/print-key --profile team" || p.Env["ANTHROPIC_BASE_URL"] != "https://gw.example.com" {
+		t.Fatalf("probe: helper %q, env %v", p.keyHelper, p.Env)
+	}
+	d := LauncherDetail(p)
+	if d.BaseURL != "https://gw.example.com" || d.Auth != "apiKeyHelper" {
+		t.Fatalf("detail: %+v", d)
+	}
+	if shown := fmt.Sprintf("%+v", d); strings.Contains(shown, "print-key") {
+		t.Fatalf("the helper's command shows on the page: %s", shown)
+	}
+	// a helper alone, with no env in the file, is noted too
+	if err := os.WriteFile(home+"/helper-only.json", []byte(`{"apiKeyHelper": "print-key"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if p := withSettingsEnv(Probe{Agent: "claude", Args: []string{"--settings", "~/helper-only.json"}, Env: map[string]string{}}, home); p.keyHelper != "print-key" {
+		t.Fatalf("helper-only settings: %q", p.keyHelper)
+	}
+}
+
 // inLoginShell runs script the way loginShell does (`<shell> -ic`), with defs as the shell's rc file and nothing else
 // from this machine: zsh reads $ZDOTDIR/.zshrc, bash ~/.bashrc.
 func inLoginShell(t *testing.T, shell, defs, script string) string {
@@ -306,6 +385,7 @@ func inLoginShell(t *testing.T, shell, defs, script string) string {
 // too, follow functions and aliases to the agent, and see what they set, or every send that names a model fails
 // (#1386).
 func TestProbeInBashAndZsh(t *testing.T) {
+	skipPOSIXOnWindows(t, "the launcher probe in bash and zsh login shells")
 	for _, shell := range []string{"bash", "zsh"} {
 		t.Run(shell, func(t *testing.T) {
 			for _, tc := range []struct {
@@ -351,7 +431,7 @@ printf '\033]1337;ShellIntegrationVersion=14;shell=zsh\007{"type":"result","subt
 	if !r.OK || r.Answer != "ok" || r.Model != "m" {
 		t.Fatalf("check: %+v", r)
 	}
-	if b, _ := os.ReadFile(seen); !strings.Contains(string(b), `"disableAllHooks":true`) {
+	if b, _ := os.ReadFile(seen); !strings.Contains(string(b), `"disableAllHooks":true`) || !strings.Contains(string(b), `"verbose":false`) {
 		t.Fatalf("settings it ran with: %s", b)
 	}
 }
@@ -371,7 +451,7 @@ func checkWithFakeClaude(t *testing.T, script string, timeout time.Duration) pro
 // A check that runs out of time says what was printed before it did: the upstream's error, not only that no answer
 // came. Keys and gateway addresses stay out of it.
 func TestLauncherCheckTimeoutCarriesTheLastLines(t *testing.T) {
-	r := checkWithFakeClaude(t, `echo 'API Error: 402 {"error":"insufficient credits"} from https://gateway.example.com/v1 key sk-ant-api03-Abc123Def456Ghi789Jkl012'
+	r := checkWithFakeClaude(t, fakeClaudeSignedIn+`echo 'API Error: 402 {"error":"insufficient credits"} from https://gateway.example.com/v1 key sk-ant-api03-Abc123Def456Ghi789Jkl012'
 sleep 30
 `, 3*time.Second)
 	if r.OK || !strings.Contains(r.Error, "秒内没有回答；最后的输出：") || !strings.Contains(r.Error, "402") || !strings.Contains(r.Error, "insufficient credits") {
@@ -385,7 +465,7 @@ sleep 30
 // A check that printed nothing before its time ran out says how the command ended, so a command that never started
 // is told from an upstream that never answered.
 func TestLauncherCheckTimeoutWithoutOutputSaysHowItEnded(t *testing.T) {
-	r := checkWithFakeClaude(t, "sleep 30\n", 3*time.Second)
+	r := checkWithFakeClaude(t, fakeClaudeSignedIn+"sleep 30\n", 3*time.Second)
 	if r.OK || !strings.Contains(r.Error, "秒内没有回答；") {
 		t.Fatalf("timeout error: %q", r.Error)
 	}

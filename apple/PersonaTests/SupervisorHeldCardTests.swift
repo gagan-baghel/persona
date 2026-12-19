@@ -4,7 +4,7 @@ import Testing
 import PersonaWire
 
 /// A card its task's supervisor holds (`Interaction.supervisorHeld`: `delegating` on a permission, a plan or a terminal
-/// dialog, D11 of docs/plans/plan-derived-counts.md, confirmed by the owner on 2026-11-23): it is the supervisor's until
+/// dialog): it is the supervisor's until
 /// `ask_escalate` hands it to the user, so it is no row of the Agents tab's Needs You, counts nowhere, and nothing on the
 /// phone answers it (its card, Siri's Approve First, the watch, a notification's buttons). A `delegating` question (the
 /// assistant deciding whether it may answer for the user) stays listed and answerable. Made-up values.
@@ -83,7 +83,7 @@ struct SupervisorHeldCardTests {
         #expect(rows.map(\.id) == ["agent:studio/p"])
         #expect(rows.first?.cards.map(\.id) == ["ix-asked"])
         #expect(AgentsNeedsYou.badge(rows) { _ in .agents } == 1)
-        // A delegating question beside a held permission is listed, as held questions are (D11).
+        // A delegating question beside a held permission is listed, as held questions are.
         let looking = [try card("ix-held-permission", session: "p", kind: "permission", delegating: true),
                        try card("ix-looking", session: "p", kind: "question", minute: 1, delegating: true)]
         #expect(AgentsNeedsYou.rows(cards: looking, waiting: waiting).first?.cards.map(\.id) == ["ix-looking"])

@@ -1,7 +1,7 @@
 {
   "via_local": "This machine",
   "via_link": "Computer link",
-  "via_peer": "Via linked hub",
+  "via_peer": "Via a linked Persona server",
   "hops_one": "{count} hop",
   "hops_other": "{count} hops"
 }

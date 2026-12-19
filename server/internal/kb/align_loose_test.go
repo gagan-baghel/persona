@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// A 153-character text and the same text with one more character: the live case of two renderings one character
+// A 153-character text and the same text with one more character: a boundary case of two renderings one character
 // apart at the end.
 var (
 	looseLong153 = strings.Repeat("Synthetic status paragraph about the rollout plan. ", 3)[:153]
@@ -403,10 +403,12 @@ func TestGatewayAlignerPairedWithoutReceiptsAndRepairV5(t *testing.T) {
 				synced = append(synced, SourceMessage{ID: "sy_" + c.name, SenderName: c.synced.sender, Text: c.synced.text, Media: c.synced.media, At: at.Add(c.offset)})
 			}
 
-			// Remove the gateway chat's .receipts.json to simulate a legacy archive with minute-only lines,
+			// Remove the gateway chat's receipts to simulate a legacy archive with minute-only lines,
 			// and pre-populate the crosswalk pairing (L1).
-			if err := os.Remove(e.Store.path(KindChat, "lark-f_legacy", ingestReceipts)); err != nil {
-				t.Fatal(err)
+			for _, name := range []string{ingestReceipts, ingestReceiptLog} {
+				if err := os.Remove(e.Store.path(KindChat, "lark-f_legacy", name)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			walk, _ := json.Marshal(map[string]string{"larksync-oc_legacy": "lark-f_legacy"})
 			if err := os.WriteFile(filepath.Join(e.Store.Dir, KindChat, crosswalkFile), walk, 0o600); err != nil {

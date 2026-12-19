@@ -5,21 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/machinecards"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The machines page: what hub.json lists and how each one is doing (with every path the center has to it, and the
-// computers it reaches through members). hub.json's machines are read when the hub starts, so adding or removing one
-// is written to hub.json and waits for a restart. New computers come in two ways (docs/archive/operations/plan-hub-center.md 4): the
-// computer dials the hub (kind link: a persona-link pairing link), or the hub dials the computer's connector (kind
-// service: its persona://connector link pasted here). ssh is not offered any more; hub.json entries of kind ssh keep
-// working.
+// The machines page lists the computers and their paths, including those reached through member hubs. A new computer
+// connects live: its Persona Link dials the hub, the hub dials its connector, or the built-in manager reaches it by SSH.
 
 var adminMachineID = lazyre.New(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
@@ -47,6 +43,13 @@ type adminMachine struct {
 	// State: active (running), pending_add (in hub.json, connects after a restart), pending_remove (gone from
 	// hub.json, still running until the restart). One its manager keeps is out of hub.json and active (machines_kept.go).
 	State string `json:"state"`
+}
+
+type adminMachinesView struct {
+	Machines []adminMachine `json:"machines"`
+	TLS      bool           `json:"tls"`
+	SSHSetup bool           `json:"ssh_setup"`
+	Restart  restartView    `json:"restart"`
 }
 
 func adminMachineFrom(m proto.Machine, state string) adminMachine {
@@ -82,7 +85,7 @@ func (h *Hub) adminMachines() []adminMachine {
 		a := adminMachineFrom(m, state)
 		a.HubID = m.HubID
 		if mm != nil {
-			a.Address, a.Proxy, a.Paths = mm.cfg.Address, redactProxy(mm.cfg.Proxy), h.pathInfos(mm)
+			a.Address, a.Proxy, a.Paths = mm.cfg.Address, machinecards.RedactProxy(mm.cfg.Proxy), h.pathInfos(mm)
 		}
 		out = append(out, a)
 	}
@@ -97,7 +100,7 @@ func (h *Hub) adminMachines() []adminMachine {
 			icon = "laptop"
 		}
 		out = append(out, adminMachine{ID: mc.ID, Name: mc.Name, Kind: mc.Kind, Icon: icon, SSHHost: mc.SSHHost,
-			Tailcat: mc.TailcatAddr != "", Address: mc.Address, Proxy: redactProxy(mc.Proxy), State: "active"})
+			Tailcat: mc.TailcatAddr != "", Address: mc.Address, Proxy: machinecards.RedactProxy(mc.Proxy), State: "active"})
 	}
 	if disk != nil {
 		for _, m := range disk.Machines {
@@ -109,7 +112,7 @@ func (h *Hub) adminMachines() []adminMachine {
 				icon = "laptop"
 			}
 			out = append(out, adminMachine{ID: m.ID, Name: m.Name, Kind: m.Kind, Icon: icon, SSHHost: m.SSHHost,
-				Tailcat: m.TailcatAddr != "", Address: m.Address, Proxy: redactProxy(m.Proxy), State: "pending_add"})
+				Tailcat: m.TailcatAddr != "", Address: m.Address, Proxy: machinecards.RedactProxy(m.Proxy), State: "pending_add"})
 		}
 	}
 	return out
@@ -118,7 +121,15 @@ func (h *Hub) adminMachines() []adminMachine {
 func (h *Hub) adminMachineRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/admin/machines", func(w http.ResponseWriter, r *http.Request) {
 		// "tls": whether a Persona Link can be paired (the hub's TLS port, or an HTTPS reverse proxy in front of it).
-		writeJSON(w, map[string]any{"machines": h.adminMachines(), "tls": h.linkPairable(), "restart": h.pendingRestart(h.requestLang(r))})
+		writeJSON(w, adminMachinesView{
+			Machines: h.adminMachines(),
+			TLS:      h.linkPairable(),
+			SSHSetup: true,
+			Restart:  h.pendingRestart(h.requestLang(r)),
+		})
+	})
+	mux.HandleFunc("POST /api/v1/admin/machines/ssh/test", func(w http.ResponseWriter, r *http.Request) {
+		h.testMachineSSH(w, r, "admin")
 	})
 	mux.HandleFunc("POST /api/v1/admin/machines", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -129,6 +140,7 @@ func (h *Hub) adminMachineRoutes(mux *http.ServeMux) {
 			ID       string         `json:"id"`
 			Name     string         `json:"name"`
 			Icon     string         `json:"icon"`
+			SSHHost  string         `json:"ssh_host"`
 			PairLink string         `json:"pair_link"` // service: the connector's persona://connector link
 			Address  string         `json:"address"`   // service: host:port, when not the link's
 			Proxy    string         `json:"proxy"`     // service: socks5://host:port
@@ -137,7 +149,7 @@ func (h *Hub) adminMachineRoutes(mux *http.ServeMux) {
 			return
 		}
 		mc := MachineConfig{ID: strings.TrimSpace(in.ID), Name: strings.TrimSpace(in.Name), Kind: in.Kind, Icon: in.Icon}
-		if !adminMachineID.MatchString(mc.ID) {
+		if mc.Kind != kindSSH && !adminMachineID.MatchString(mc.ID) {
 			writeErrCode(w, http.StatusBadRequest, "invalid_id", i18n.Err("hub-admin_machines.invalid_id"))
 			return
 		}
@@ -148,7 +160,9 @@ func (h *Hub) adminMachineRoutes(mux *http.ServeMux) {
 				local.ID, local.Name, local.Kind, local.Icon = mc.ID, mc.Name, mc.Kind, mc.Icon
 				mc = local
 			}
-		case "ssh", "tailcat":
+		case kindSSH:
+			mc.SSHHost = in.SSHHost
+		case "tailcat":
 			writeErrCode(w, http.StatusBadRequest, "ssh_unsupported", i18n.Err("hub-admin_machines.ssh_unsupported"))
 			return
 		case kindLink:
@@ -173,7 +187,7 @@ func (h *Hub) adminMachineRoutes(mux *http.ServeMux) {
 			}
 			mc.Address, mc.Proxy = addr, proxyURL
 		default:
-			writeErrCode(w, http.StatusBadRequest, "invalid_kind", errors.New("kind: local, link or service"))
+			writeErrCode(w, http.StatusBadRequest, "invalid_kind", errors.New("kind: local, link, service or ssh"))
 			return
 		}
 		var addErr error
@@ -181,6 +195,8 @@ func (h *Hub) adminMachineRoutes(mux *http.ServeMux) {
 			addErr = h.addOwnedLocalMachine(r.Context(), &mc, strings.TrimSpace(in.Manager))
 		} else if in.Manager != "" || in.Config != nil {
 			addErr = refuseAdd(http.StatusBadRequest, "invalid_config", errors.New("manager and config are only supported for local machines"))
+		} else if mc.Kind == kindSSH {
+			addErr = h.addSSHMachine(r.Context(), &mc, "admin")
 		} else {
 			addErr = h.addMachine(&mc, "admin")
 		}
@@ -215,64 +231,7 @@ func (h *Hub) adminMachineRoutes(mux *http.ServeMux) {
 		writeJSON(w, map[string]any{"ok": true, "name": name})
 	})
 	mux.HandleFunc("DELETE /api/v1/admin/machines/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id := r.PathValue("id")
-		// Not while it switches (its manager runs the switch, and undoes it on failure), and no switch begins until
-		// this is done (link_switch.go).
-		release, err := h.holdLinkSwitch(r.Context(), id)
-		if err != nil {
-			writeAddMachineErr(w, err)
-			return
-		}
-		defer release()
-		// One waiting to be confirmed goes as rejecting it does: its pending row and place too (machine_trust.go).
-		if h.machinePending(id) {
-			switch err := h.rejectMachine(r.Context(), id, "admin", "remove"); {
-			case err == nil:
-				writeJSON(w, map[string]any{"ok": true, "restart": h.pendingRestart(h.requestLang(r))})
-				return
-			case errors.Is(err, errKeeperAway):
-				writeErrCode(w, http.StatusServiceUnavailable, "assistant_offline", err)
-				return
-			case !errors.Is(err, errNotPending): // confirmed meanwhile: removed below as one
-				writeErr(w, http.StatusInternalServerError, err)
-				return
-			}
-		}
-		// Its Persona Link goes now, before the entry: until a restart a hub.json entry is still there to connect to,
-		// and a credential left under the id would let a computer added with it again back in. One that cannot be
-		// revoked leaves the entry, to delete again.
-		revoked, err := h.revokeComputer(r.Context(), id)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		removed := func(where string) {
-			detail, _ := json.Marshal(map[string]any{"credentials_revoked": revoked})
-			h.machineAudit(r.Context(), id, "remove", "admin", detail)
-			h.logf("admin: machine %q removed%s", id, where)
-			writeJSON(w, map[string]any{"ok": true, "restart": h.pendingRestart(h.requestLang(r))})
-		}
-		// One its manager keeps: it lets it go now (machines_kept.go).
-		if kept, err := h.removeKeptMachine(r.Context(), id); kept {
-			if err != nil {
-				status, code := keeperErr(err)
-				writeErrCode(w, status, code, err)
-				return
-			}
-			removed("")
-			return
-		}
-		found, err := removeMachineEntry(h.cfg.dir, id)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		if !found {
-			writeErrCode(w, http.StatusNotFound, "not_found", errors.New("hub.json has no such machine"))
-			return
-		}
-		h.clearKept(r.Context(), id) // an old record of a manager that kept it (machines_kept.go)
-		removed(" from hub.json")
+		h.serveMachineRemove(w, r, "admin", "admin")
 	})
 	// Pair a service machine's connector again (it was paired with another hub, or reinstalled).
 	mux.HandleFunc("POST /api/v1/admin/machines/{id}/connector", func(w http.ResponseWriter, r *http.Request) {
@@ -345,7 +304,7 @@ func (h *Hub) adminMachineRoutes(mux *http.ServeMux) {
 				"or put the hub behind an HTTPS reverse proxy (public_url)"))
 			return
 		}
-		p, err := h.adminPairCode(r, id)
+		p, err := h.newPairCode(r.Context(), id)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
@@ -376,22 +335,6 @@ func machineEntryID(raw json.RawMessage) string {
 	}
 	_ = json.Unmarshal(raw, &m)
 	return m.ID
-}
-
-// adminPairCode makes a one-time pairing code like `personad hub pair` (pairing.go): for the app with machine "",
-// else for that link machine's persona-link.
-func (h *Hub) adminPairCode(r *http.Request, machine string) (*pairCode, error) {
-	return h.newPairCode(r.Context(), machine)
-}
-
-// redactProxy is a proxy URL without its password.
-func redactProxy(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.User == nil {
-		return raw
-	}
-	u.User = url.User(u.User.Username())
-	return u.String()
 }
 
 // setMachineField sets one key of a hub.json machine entry, keeping the others as they are.

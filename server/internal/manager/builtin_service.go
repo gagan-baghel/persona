@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/update"
@@ -383,8 +384,47 @@ func (e *env) builtinBinding(ctx context.Context, home string, j builtinJoin) (b
 	return b, err == nil, err
 }
 
+// builtinBinaryStale checks whether an active built-in manager service is running an outdated or deleted
+// executable relative to bin. Live process inspection (Linux /proc/<pid>/exe or macOS launchctl+lsof) takes
+// precedence when conclusive; otherwise it falls back to the recorded SHA-256 stamp of bin.
+func (e *env) builtinBinaryStale(ctx context.Context, home, bin, unitOrLabel, printOut string) (sum string, stale bool) {
+	stamp := managerconf.BuiltinServiceStamp(home)
+	var stampChanged, hasBin bool
+	sum, stampChanged, hasBin = update.BinaryStampChanged(stamp, bin)
+	var liveStale, liveCurrent bool
+	switch e.goos {
+	case "linux":
+		if out, err := e.systemctl(ctx, "show", "-p", "MainPID", "--value", unitOrLabel); err == nil {
+			if pid, perr := strconv.Atoi(strings.TrimSpace(out)); perr == nil && pid > 0 {
+				inspect := e.inspectPID
+				if inspect == nil {
+					inspect = update.InspectLinuxProcessExe
+				}
+				if exe, deleted, info, ok := inspect(pid); ok {
+					liveStale, liveCurrent = update.LinuxExecutableState(exe, deleted, info, bin, false)
+				}
+			}
+		}
+	case "darwin":
+		if pid, prog := update.ParseLaunchdRunningPID(printOut); pid > 0 {
+			if lsofOut, err := e.run(ctx, "/usr/sbin/lsof", "-a", "-p", strconv.Itoa(pid), "-d", "txt", "-F0fiDn"); err == nil {
+				liveStale, liveCurrent = update.LaunchdExecutableState(lsofOut, bin, prog)
+			}
+		}
+	}
+	switch {
+	case liveStale:
+		return sum, true
+	case liveCurrent:
+		return sum, false
+	default:
+		return sum, hasBin && stampChanged
+	}
+}
+
 // builtinService writes the built-in manager's unit (or agent) and makes sure it runs: started when it was not,
-// restarted when the unit changed or bounce says so (a new binding), else left running.
+// restarted when the unit changed, bounce says so (a new binding), or its binary changed / running executable was
+// replaced or deleted, else left running.
 func (e *env) builtinService(ctx context.Context, home, bin string, bounce bool) error {
 	id := assistantwire.AssistantID
 	switch e.goos {
@@ -403,11 +443,22 @@ func (e *env) builtinService(ctx context.Context, home, bin string, bounce bool)
 			}
 		}
 		_, activeErr := e.systemctl(ctx, "is-active", "--quiet", unit)
+		moved := programSwitch("the unit", string(before), bin)
+		binSum, binStale := "", false
+		if activeErr == nil {
+			binSum, binStale = e.builtinBinaryStale(ctx, home, bin, unit, "")
+		} else {
+			binSum, _ = update.FileSHA256(bin)
+		}
 		steps := [][]string{{"daemon-reload"}, {"enable", unit}}
 		what := "running already, left as it was"
 		switch {
 		case activeErr != nil:
 			steps, what = append(steps, []string{"restart", unit}), "started"
+		case changed && moved != "":
+			steps, what = append(steps, []string{"restart", unit}), "restarted"
+		case binStale:
+			steps, what = append(steps, []string{"restart", unit}), managerconf.BuiltinRestartedNewVersion
 		case changed || bounce:
 			steps, what = append(steps, []string{"restart", unit}), "restarted"
 		}
@@ -416,7 +467,8 @@ func (e *env) builtinService(ctx context.Context, home, bin string, bounce bool)
 				return fmt.Errorf("systemctl --user %s failed: %s", strings.Join(step, " "), firstLine(out+" "+err.Error()))
 			}
 		}
-		fmt.Fprintf(e.stdout, "Service: systemd user unit %s, %s%s.\n  Log: journalctl --user -u %s -f\n", unit, what, programSwitch("the unit", string(before), bin), unit)
+		update.WriteBinaryStamp(managerconf.BuiltinServiceStamp(home), binSum)
+		fmt.Fprintf(e.stdout, "Service: systemd user unit %s, %s%s.\n  Log: journalctl --user -u %s -f\n", unit, what, moved, unit)
 		if e.user != "" && !fileExists("/var/lib/systemd/linger/"+e.user) {
 			fmt.Fprintf(e.stdout, "  Linger is off: it stops when you log out. sudo loginctl enable-linger %s keeps it running\n", e.user)
 		}
@@ -439,7 +491,14 @@ func (e *env) builtinService(ctx context.Context, home, bin string, bounce bool)
 			}
 		}
 		domain := "gui/" + strconv.Itoa(e.uid)
-		_, loadedErr := e.run(ctx, "launchctl", "print", domain+"/"+label)
+		printOut, loadedErr := e.run(ctx, "launchctl", "print", domain+"/"+label)
+		moved := programSwitch("the agent", string(before), bin)
+		binSum, binStale := "", false
+		if loadedErr == nil {
+			binSum, binStale = e.builtinBinaryStale(ctx, home, bin, label, printOut)
+		} else {
+			binSum, _ = update.FileSHA256(bin)
+		}
 		what := "running already, left as it was"
 		switch {
 		case changed || loadedErr != nil:
@@ -448,13 +507,21 @@ func (e *env) builtinService(ctx context.Context, home, bin string, bounce bool)
 				return fmt.Errorf("launchctl bootstrap failed: %s", firstLine(out+" "+err.Error()))
 			}
 			what = "started"
+			if loadedErr == nil && binStale && moved == "" {
+				what = managerconf.BuiltinRestartedNewVersion
+			}
+		case binStale:
+			if out, err := e.run(ctx, "launchctl", "kickstart", "-k", domain+"/"+label); err != nil {
+				return fmt.Errorf("launchctl kickstart failed: %s", firstLine(out+" "+err.Error()))
+			}
+			what = managerconf.BuiltinRestartedNewVersion
 		case bounce:
 			if out, err := e.run(ctx, "launchctl", "kickstart", "-k", domain+"/"+label); err != nil {
 				return fmt.Errorf("launchctl kickstart failed: %s", firstLine(out+" "+err.Error()))
 			}
 			what = "restarted"
 		}
-		moved := programSwitch("the agent", string(before), bin)
+		update.WriteBinaryStamp(managerconf.BuiltinServiceStamp(home), binSum)
 		fmt.Fprintf(e.stdout, "Service: launchd agent %s, %s%s; it runs whenever you are logged in.\n  Log: %s\n", label, what,
 			moved, filepath.Join(managerconf.DefaultDir(home), "manager.log"))
 		if moved != "" {
@@ -592,9 +659,11 @@ type binaryWatch struct {
 	// guardPath optionally persists the last restart target identity across process restarts to break restart loops.
 	guardPath string
 	// waitUntilIdle, when true, never interrupts active turns past idleMost and cancels waiting if the file reverts.
-	waitUntilIdle bool
-	hostDataDir   string
-	hubVersion    atomic.Pointer[func() string]
+	waitUntilIdle   bool
+	hostDataDir     string
+	hubVersion      atomic.Pointer[func() string]
+	preferPackage   atomic.Pointer[func() bool]
+	drainForCutover func() bool
 }
 
 // newBinaryWatch follows the file this process runs from; nil when it cannot tell which.
@@ -628,6 +697,9 @@ func (w *binaryWatch) prefix() string {
 // A service using the Hub's installed programs follows the slot that
 // actually took over. This also holds it back during a self-update trial.
 func (w *binaryWatch) confirmedReplacement(ctx context.Context) bool {
+	if prefer := w.preferPackage.Load(); prefer != nil && (*prefer)() {
+		return false
+	}
 	if w.hostDataDir == "" {
 		return true
 	}
@@ -657,6 +729,12 @@ func (w *binaryWatch) confirmedReplacement(ctx context.Context) bool {
 	got, err := update.BuildOf(ctx, w.path)
 	version, _, _ := strings.Cut(got, "\n")
 	return err == nil && version == want && (*hubVersion)() == want
+}
+
+func (w *binaryWatch) setPreferPackage(prefer func() bool) {
+	if w != nil {
+		w.preferPackage.Store(&prefer)
+	}
 }
 
 func (w *binaryWatch) setHubVersion(version func() string) {
@@ -732,7 +810,13 @@ func (w *binaryWatch) nextWith(ctx context.Context, idle func() assistant.Idle, 
 		case <-t.C:
 		}
 		fi, err := os.Stat(w.path)
-		if err != nil || sameFile(fi, w.seen) || !w.confirmedReplacement(ctx) {
+		if err != nil || sameFile(fi, w.seen) {
+			continue
+		}
+		if w.drainForCutover != nil && w.drainForCutover() {
+			return true
+		}
+		if !w.confirmedReplacement(ctx) {
 			continue
 		}
 		if w.loopGuarded(fi) {
@@ -835,8 +919,8 @@ func (w *binaryWatch) waitIdle(ctx context.Context, target os.FileInfo, idle fun
 				go func(ch chan<- idleAnswer, most time.Duration) {
 					pctx, cancel := context.WithTimeout(ctx, most)
 					defer cancel()
-					ok, busy := p(pctx)
-					ch <- idleAnswer{ok, busy}
+					report := p(pctx)
+					ch <- idleAnswer{report.Idle(), report.Reason()}
 				}(asked, idleCheck) // read here: the check may outlive this wait
 			}
 			why = noAnswer
@@ -958,6 +1042,9 @@ func BindBuiltin(ctx context.Context, home, hub string, code func(context.Contex
 		}
 	case !errors.Is(err, managerconf.ErrNotBound):
 		return false, ConfigError{fmt.Errorf("%s: %w", managerconf.DefaultFile(home), err)}
+	}
+	if err := admitManagerChanges(home, i18n.Terminal()); err != nil {
+		return false, err
 	}
 	c, err := code(ctx)
 	if err != nil {

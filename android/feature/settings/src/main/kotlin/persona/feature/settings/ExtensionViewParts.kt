@@ -27,9 +27,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.text.SpanStyle
@@ -158,18 +155,19 @@ internal fun RowThumbnail(item: ExtensionViewItem, handle: ExtensionViewHandle) 
 
 /** Markdown an extension wrote, in this app's type and colours; only https links open (in the app). */
 @Composable
-internal fun ExtensionMarkdown(text: String, modifier: Modifier = Modifier) {
+internal fun ExtensionMarkdown(text: String, modifier: Modifier = Modifier, allowLinks: Boolean = true) {
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
     val outer = LocalUriHandler.current
-    val links = remember(outer) {
+    val links = remember(outer, allowLinks) {
         object : UriHandler {
-            override fun openUri(uri: String) { if (ExtensionViewText.isHttps(uri)) outer.openUri(uri) }
+            override fun openUri(uri: String) { if (allowLinks && ExtensionViewText.isHttps(uri)) outer.openUri(uri) }
         }
     }
-    val source = remember(text) { ExtensionViewText.safeMarkdown(text) }
+    val source = remember(text, allowLinks) { ExtensionViewText.safeMarkdown(text, allowLinks) }
     CompositionLocalProvider(LocalUriHandler provides links) {
         Markdown(source, modifier = modifier.fillMaxWidth(),
+            flavour = remember { PersonaGfmFlavourDescriptor() },
             colors = markdownColor(text = palette.ink, codeBackground = palette.sunken, inlineCodeBackground = palette.sunken,
                 dividerColor = palette.line, tableBackground = palette.surface, darkTheme = palette.dark),
             typography = markdownTypography(h1 = type.title, h2 = type.headline, h3 = type.bodyStrong, h4 = type.bodyStrong,
@@ -177,59 +175,6 @@ internal fun ExtensionMarkdown(text: String, modifier: Modifier = Modifier) {
                 inlineCode = type.code, quote = type.callout.copy(color = palette.ink2), ordered = type.body, bullet = type.body,
                 list = type.body, table = type.body, alertTitle = type.bodyStrong,
                 textLink = TextLinkStyles(SpanStyle(color = palette.accent, textDecoration = TextDecoration.Underline))))
-    }
-}
-
-/**
- * A table: a header, then the rows, each cell on one line. Wider than the page it scrolls sideways rather than squeezing
- * its columns into wrapping. A grid: a column is as wide as its widest cell, a row as tall as its tallest (a row of
- * Chinese is taller than one of digits), cells centred in their row, `end` columns flush right.
- */
-@Composable
-internal fun ExtensionTable(item: ExtensionViewItem, modifier: Modifier = Modifier, local: NativeExtensionLocal? = null) {
-    val palette = PersonaTheme.palette
-    val type = PersonaTheme.type
-    val columns = item.columns.orEmpty().take(8)
-    val rows = remember(item) { ExtensionViewText.tableRows(item) }
-    val ends = columns.map { it.align == "end" }
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-        TableGrid(columns.size, ends, Modifier.fillMaxWidth().horizontalScroll(local?.scroll(item.key.orEmpty(), "table-horizontal") ?: rememberScrollState())) {
-            columns.forEach { Text(it.title, style = type.caption, color = palette.ink2, maxLines = 1, softWrap = false) }
-            rows.forEach { row -> row.forEach { Text(it, style = type.callout, color = palette.ink, maxLines = 1, softWrap = false) } }
-        }
-        item.caption?.takeIf { it.isNotBlank() }?.let { Text(it, style = type.caption, color = palette.ink3) }
-    }
-}
-
-/** Lays [content] (cells row after row, [count] to a row) out as a grid with the design system's gaps. */
-@Composable
-private fun TableGrid(count: Int, ends: List<Boolean>, modifier: Modifier, content: @Composable () -> Unit) {
-    val density = LocalDensity.current
-    val gapX = with(density) { Tokens.Space.l.roundToPx() }
-    val gapY = with(density) { Tokens.Space.s.roundToPx() }
-    Layout(content, modifier) { measurables, constraints ->
-        val cells = measurables.map { it.measure(Constraints()) }
-        if (count == 0 || cells.isEmpty()) return@Layout layout(0, 0) {}
-        val rowCount = (cells.size + count - 1) / count
-        val widths = IntArray(count) { c -> (0 until rowCount).maxOf { r -> cells.getOrNull(r * count + c)?.width ?: 0 } }
-        val heights = IntArray(rowCount) { r -> (0 until count).maxOf { c -> cells.getOrNull(r * count + c)?.height ?: 0 } }
-        // At least as wide as offered, so it starts at the leading edge instead of being centred.
-        val width = maxOf(widths.sum() + gapX * (count - 1), constraints.minWidth)
-        val height = heights.sum() + gapY * (rowCount - 1)
-        layout(width, height) {
-            var y = 0
-            for (r in 0 until rowCount) {
-                var x = 0
-                for (c in 0 until count) {
-                    cells.getOrNull(r * count + c)?.let { cell ->
-                        val dx = if (ends.getOrElse(c) { false }) widths[c] - cell.width else 0
-                        cell.place(x + dx, y + (heights[r] - cell.height) / 2)
-                    }
-                    x += widths[c] + gapX
-                }
-                y += heights[r] + gapY
-            }
-        }
     }
 }
 
@@ -285,8 +230,8 @@ internal class SearchSubmit(val label: String, val sending: Boolean, val send: (
 @Composable
 internal fun ExtensionMore(index: Int, section: ExtensionViewSection, state: ExtensionViewState, handle: ExtensionViewHandle) {
     val more = section.more ?: return
-    if (handle.nativeLocal == null) LaunchedEffect(section) { handle.more(index, section) }
-    else {
+    if (more.action.copy == null && handle.nativeLocal == null) LaunchedEffect(section) { handle.more(index, section) }
+    else if (more.action.copy == null && handle.nativeLocal != null) {
         // Content progress, not an unrelated replacement or remount, permits another automatic page.
         val marker = more to section.items.map { it.key }
         val seen = handle.nativeLocal.slot<Pair<persona.core.contracts.api.ExtensionViewMore, List<String?>>?>(handle.nodeKey, "more-seen") { null }
@@ -334,7 +279,7 @@ internal fun SidePane(sections: List<persona.core.contracts.api.ExtensionViewSec
     val palette = PersonaTheme.palette
     var open by rememberSaveable { mutableStateOf(false) }
     val title = sections.firstNotNullOfOrNull { it.title?.takeIf(String::isNotBlank) } ?: stringResource(R.string.settings_ext_code_files)
-    val files = sections.flatMap { it.items }.filter { it.type == "file_tree" }.sumOf { ExtensionCodeText.files(it.entries.orEmpty()) }
+    val files = sections.flatMap(state::visibleItems).filter { it.type == "file_tree" }.sumOf { ExtensionCodeText.files(it.entries.orEmpty()) }
     Column(Modifier.fillMaxWidth().padding(bottom = Tokens.Space.s)) {
         JGroupItem(GroupPosition.Single) {
             JRow(if (files > 0) "$title · $files" else title, leadingIcon = PhIcons.TreeStructure, chevron = false,
@@ -343,8 +288,10 @@ internal fun SidePane(sections: List<persona.core.contracts.api.ExtensionViewSec
         }
         if (open) sections.forEach { section ->
             // UI version 8: a side section's icon and link, which the bar's title leaves out
-            if (ExtensionColumns.head(section)) SectionHead(section, state, section.key?.let { handle.forNode?.invoke(it) } ?: handle)
-            section.items.filter { handle.nativeItem != null || ExtensionViewText.drawable(it) }.forEach { item ->
+            val fold = rememberFold(section)
+            if (ExtensionColumns.head(section)) SectionHead(section, state, section.key?.let { handle.forNode?.invoke(it) } ?: handle, fold)
+            if (fold?.value == true) return@forEach
+            state.visibleItems(section).filter { handle.nativeItem != null || ExtensionViewText.drawable(it) }.forEach { item ->
                 val itemHandle = handle.forNode?.invoke(item.key.orEmpty()) ?: handle
                 val content: @Composable () -> Unit = {
                     if (item.type == "file_tree") CodeFileTree(item, state, itemHandle, Modifier.padding(top = Tokens.Space.s), onPicked = { open = false })

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -14,7 +15,15 @@ import (
 // quietTodo is the task the conversation conv opened last, once its agent is linked.
 func quietTodo(t *testing.T, h *Hub, conv string, n int) Todo {
 	t.Helper()
-	if _, err := taskPlan(h, conv, planArgs(true)); err != nil {
+	// Each call is its own task: the same title in the same repository while the last one runs would be that task
+	// again (#20861).
+	var args map[string][]map[string]any
+	if err := json.Unmarshal(planArgs(true), &args); err != nil {
+		t.Fatal(err)
+	}
+	args["tasks"][0]["title"] = fmt.Sprintf("修登录崩溃 %d", n)
+	raw, _ := json.Marshal(args)
+	if _, err := taskPlan(h, conv, raw); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the link", func() bool {

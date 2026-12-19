@@ -746,12 +746,13 @@ def agents_list_phone(browser, base, token, shots):
         ok(f"{w}×{h}: Back from an Agent lands where the Agents list was ({at} px); a fresh visit opens at the top")
         ctx.close()
 
-    # each icon's own box answers with its own button; a tap 3 px inside a button's right edge is that button's
-    title_row = """(root) => [...document.querySelector(root + ' [data-testid=agent-filter-button]').parentElement.querySelectorAll(':scope > button[aria-label]')]
+    # each icon's own box answers with its own button; a tap 3 px inside a button's right edge is that button's.
+    # Filter and fold all are rows of the ⋯ since 2026-12-02, so the row's icon buttons are ⋯ and +
+    title_row = """(root) => [...document.querySelector(root + ' [data-testid=agents-list-menu]').parentElement.querySelectorAll(':scope > button[aria-label]')]
       .map((b) => { const r = b.getBoundingClientRect(), i = b.querySelector('svg').getBoundingClientRect(), y = i.top + i.height / 2;
         const own = [i.left + 1, i.left + i.width / 2, i.right - 1].every((x) => document.elementFromPoint(x, y)?.closest('button') === b)
           && [i.top + 1, i.bottom - 1].every((yy) => document.elementFromPoint(i.left + i.width / 2, yy)?.closest('button') === b);
-        return { label: b.getAttribute('aria-label'), own, menu: b.dataset.testid !== 'agents-fold-all', right: r.right, y: r.top + r.height / 2, w: r.width, h: r.height }; })"""
+        return { label: b.getAttribute('aria-label'), own, right: r.right, y: r.top + r.height / 2, w: r.width, h: r.height }; })"""
 
     def taps_own(page, root, where):
         buttons = page.evaluate(title_row, root)
@@ -759,7 +760,7 @@ def agents_list_phone(browser, base, token, shots):
         for b in buttons:
             assert b["own"], f"{where}: {b['label']}'s icon answers with another button"
             assert b["w"] >= 44 and b["h"] >= 44, f"{where}: {b['label']} is {b['w']}×{b['h']}"
-        for b in (b for b in buttons if b["menu"]):  # Filter, ⋯ and + open menus; fold-all would fold the list
+        for b in buttons:  # ⋯ and + open menus
             button = page.locator(f'{root} button[aria-label="{b["label"]}"]').first
             page.touchscreen.tap(b["right"] - 3, b["y"])
             if button.get_attribute("aria-haspopup") == "menu":
@@ -775,7 +776,7 @@ def agents_list_phone(browser, base, token, shots):
         ctx, page = phone(browser, w, h)
         sign_in(page, base, token)
         page.goto(base + "/agents")
-        expect(page.locator("main [data-testid=agent-filter-button]")).to_be_visible()
+        expect(page.locator("main [data-testid=agents-list-menu]")).to_be_visible()
         page.wait_for_timeout(500)
         on_page = taps_own(page, "main", f"/agents {w}")
         if shots:
@@ -783,7 +784,7 @@ def agents_list_phone(browser, base, token, shots):
         page.goto(base + "/overview")
         side_button(page).tap()
         page.wait_for_timeout(500)
-        page.evaluate("() => document.querySelector('aside [data-testid=agent-filter-button]').scrollIntoView({ block: 'center' })")
+        page.evaluate("() => document.querySelector('aside [data-testid=agents-list-menu]').scrollIntoView({ block: 'center' })")
         page.wait_for_timeout(400)
         in_drawer = taps_own(page, "aside", f"drawer {w}")
         title = page.evaluate("() => { const t = document.querySelector('aside [data-sidebar-agents-controls] button:not([aria-label]) span'); return t.scrollWidth <= t.clientWidth; }")

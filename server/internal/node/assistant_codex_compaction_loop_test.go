@@ -16,7 +16,7 @@ func loopTurn(t *testing.T, model string) (*Node, *assistantProc, *codexConn, *f
 	p, c, f := newFakeCodex(t, n, t.TempDir())
 	p.id, c.threadID = testThread, testThread
 	p.model = modelExecution{Model: model}
-	n.procs[testThread] = p
+	n.processes.Register(testThread, "", p)
 	send := assistantRecoverySend
 	t.Cleanup(func() { assistantRecoverySend = send })
 	assistantRecoverySend = func(context.Context, *Node, *assistantProc, string, string, modelExecution) error {

@@ -61,6 +61,32 @@ func (k Kernel) Connected(fn func(ctx context.Context)) {
 	reg.connected.add(op, k.module, fn)
 }
 
+// Helloed runs fn after each hello the hub answers is kept, before the connection counts as up, on a goroutine of its
+// own (Registry.Helloed): a module that waits for what the hello carries (the knowledge base, for the hub's kb
+// settings) goes on with it at once. A nil fn, a second Helloed hook from this module, or a call after Seal is a defect.
+func (k Kernel) Helloed(fn func(ctx context.Context)) {
+	const op = "seam.Kernel.Helloed"
+	reg := k.registry(op)
+	reg.open(op)
+	if fn == nil {
+		defect.Raise(op, "module "+strconv.Quote(k.module.moduleName)+"'s Helloed hook is nil")
+	}
+	reg.helloed.add(op, k.module, fn)
+}
+
+// Stopped runs fn once the service stops for good: BusHub.Serve returns, after the connection's last calls
+// (Registry.Stopped). A module lets go there of what another process takes over (the knowledge base, its data
+// directory's lock). A nil fn, a second Stopped hook from this module, or a call after Seal is a defect.
+func (k Kernel) Stopped(fn func()) {
+	const op = "seam.Kernel.Stopped"
+	reg := k.registry(op)
+	reg.open(op)
+	if fn == nil {
+		defect.Raise(op, "module "+strconv.Quote(k.module.moduleName)+"'s Stopped hook is nil")
+	}
+	reg.stopped.add(op, k.module, fn)
+}
+
 // Snapshot has fn fill the module's part of each snapshot the assistant reports, before the Agents' work is read
 // (Registry.Snapshot). A nil fn, a second Snapshot hook from this module, or a call after Seal is a defect.
 func (k Kernel) Snapshot(fn func(ctx context.Context, snap *assistantwire.Snapshot)) {
@@ -87,6 +113,23 @@ func (r *Registry) Connected(ctx context.Context) {
 	r.made("seam.Registry.Connected")
 	for _, h := range r.connected.list {
 		h.run(ctx)
+	}
+}
+
+// Helloed tells each module's Helloed hook, in registration order, that a hello the hub answered is kept. The caller
+// runs it on a goroutine of its own.
+func (r *Registry) Helloed(ctx context.Context) {
+	r.made("seam.Registry.Helloed")
+	for _, h := range r.helloed.list {
+		h.run(ctx)
+	}
+}
+
+// Stopped tells each module's Stopped hook, in registration order, that the service stopped.
+func (r *Registry) Stopped() {
+	r.made("seam.Registry.Stopped")
+	for _, h := range r.stopped.list {
+		h.run()
 	}
 }
 

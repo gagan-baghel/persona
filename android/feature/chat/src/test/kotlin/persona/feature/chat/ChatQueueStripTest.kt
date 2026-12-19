@@ -14,8 +14,10 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
@@ -202,7 +204,7 @@ class ChatQueueStripTest {
         }
 
         rule.onNodeWithContentDescription("排队中 1 条，已展开").assertExists()
-        rule.onNodeWithContentDescription("还有 1 条别的对话在排队").performClick()
+        rule.onAllNodesWithContentDescription("还有 1 条别的对话在排队").assertCountEquals(0)
         rule.onNodeWithText("来自「早报」：备忘").assertExists()
         rule.onNodeWithText("随下一轮消息送达").assertExists()
         rule.onNodeWithContentDescription("第 1 条：来自「早报」：备忘。随下一轮消息送达").assertExists()
@@ -219,6 +221,19 @@ class ChatQueueStripTest {
         assertTrue(persona.reordersQueue)
         assertFalse(persona.copy(sourceKind = "codex_history").reordersQueue)
         assertFalse(claude.copy(paneId = null).reordersQueue)
+        // Explicit queue_edit / queue_send_now capabilities enable runtime sessions (e.g. Cursor ACP) and hide edit when false.
+        assertEquals(listOf(QueueAction.Copy to true), queueActions(0, 2, steers = false, canEdit = false))
+        val cursorAcp = claude.copy(
+            agent = "cursor",
+            paneId = null,
+            sourceKind = "runtime",
+            capabilities = SessionCapabilities(read = true, send = true, queueEdit = true, queueSendNow = true),
+        )
+        assertTrue(cursorAcp.reordersQueue)
+        assertTrue(cursorAcp.sendsQueueNow)
+        val noEdit = cursorAcp.copy(capabilities = cursorAcp.capabilities?.copy(queueEdit = false))
+        assertFalse(noEdit.reordersQueue)
+        assertTrue(noEdit.sendsQueueNow)
     }
 
     @Test fun personasQueueListsTheUsersOwnFirstAndFoldsTheRelayedOneIntoOneLine() {
@@ -242,11 +257,11 @@ class ChatQueueStripTest {
         rule.onNodeWithContentDescription("第 3 条：来自「早报」：会议纪要整理好了，要不要发给参会的人？").assertExists()
         rule.onNodeWithContentDescription("第 3 条", substring = true).performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("拷贝").assertIsEnabled()
+        rule.onNodeWithText("复制").assertIsEnabled()
         rule.onNodeWithText("撤回编辑").assertDoesNotExist()
         rule.onNodeWithText("删除").assertDoesNotExist()
         rule.onNodeWithText("上移").assertDoesNotExist()
-        rule.onNodeWithText("拷贝").performClick()
+        rule.onNodeWithText("复制").performClick()
         rule.waitForIdle()
         // The user's second is the last that moves: down stops there, up re-queues only the user's own.
         rule.onNodeWithContentDescription("第 2 条：再查一下航班").performClick()
@@ -271,7 +286,7 @@ class ChatQueueStripTest {
         rule.onAllNodes(isDialog()).assertCountEquals(0)
     }
 
-    // Seeing one's own queue is behaviour: Brief and Board show Persona's too, always open, with Send now on the title line (#20048).
+    // Seeing one's own queue is behaviour: Brief and Board share collapsible disclosure, relayed summary, and Send now with Glass (#20048).
     @Test fun briefAndBoardFoldTheRelayedOneBehindTheSummaryLine() {
         var style by mutableStateOf(AppStyle.Brief)
         val queue = Queue()
@@ -284,6 +299,13 @@ class ChatQueueStripTest {
             style = s
             rule.waitForIdle()
             rule.onNodeWithText("排队中 3 条 · Persona 忙完会依次处理").assertExists()
+            rule.onNodeWithText("立即发送").assertExists()
+            val header = "排队中 3 条 · Persona 忙完会依次处理，已收起"
+            if (rule.onAllNodesWithContentDescription(header).fetchSemanticsNodes().isNotEmpty()) {
+                rule.onNodeWithContentDescription("第 1 条：顺便把下周三的会也挪到下午").assertDoesNotExist()
+                rule.onNodeWithContentDescription(header).performClick()
+                rule.waitForIdle()
+            }
             rule.onNodeWithContentDescription("第 1 条：顺便把下周三的会也挪到下午").assertExists()
             val summary = "还有 1 条别的对话在排队"
             rule.onNodeWithContentDescription(summary).assertExists()
@@ -294,20 +316,21 @@ class ChatQueueStripTest {
                 rule.waitForIdle()
             }
             rule.onNodeWithContentDescription("第 3 条：来自「早报」：会议纪要整理好了，要不要发给参会的人？").assertDoesNotExist()
-            rule.onNodeWithText("立即发送").assertExists()
             rule.onNodeWithContentDescription(summary).performClick()
             rule.waitForIdle()
             rule.onNodeWithContentDescription("第 3 条：来自「早报」：会议纪要整理好了，要不要发给参会的人？").assertExists()
             rule.onNodeWithContentDescription("第 3 条", substring = true).performClick()
             rule.waitForIdle()
             rule.onNodeWithText("撤回编辑").assertDoesNotExist()
-            rule.onNodeWithText("拷贝").performClick()
+            rule.onNodeWithText("复制").performClick()
             rule.waitForIdle()
             rule.onNodeWithContentDescription("第 2 条：再查一下航班").performClick()
             rule.onNodeWithText("下移").assertIsNotEnabled()
             rule.onNodeWithText("上移").performClick()
             rule.waitForIdle()
             rule.mainClock.advanceTimeBy(QUEUE_HOLD_MS + 100L)
+            rule.waitForIdle()
+            rule.onNodeWithContentDescription("排队中 3 条 · Persona 忙完会依次处理，已展开").performClick()
             rule.waitForIdle()
         }
         assertEquals(listOf(listOf(1, 0), listOf(1, 0)), queue.kept)
@@ -319,14 +342,19 @@ class ChatQueueStripTest {
                 ChatQueueStrip(persona.copy(status = "idle", queued = persona.queued!!.takeLast(1)), Queue(), ChatComposerState(), {}, {})
             }
         }
-        // Folded by default: the title counts the backlog and there is no Send Now; opening the strip reveals the
-        // collapsed summary line, not individual rows (#6394).
+        // Folded by default: the title counts the backlog and there is no Send Now; opening the strip once reveals the
+        // read-only relayed row directly without a redundant inner summary fold.
         rule.onNodeWithContentDescription("排队中 1 条 · Persona 忙完会依次处理，已收起").assertExists()
         rule.onNodeWithText("立即发送").assertDoesNotExist()
+        rule.onNodeWithContentDescription("第 1 条：来自「早报」", substring = true).assertDoesNotExist()
         rule.onNodeWithContentDescription("排队中 1 条 · Persona 忙完会依次处理，已收起").performClick()
         rule.waitForIdle()
-        rule.onNodeWithContentDescription("还有 1 条别的对话在排队").assertExists()
-        rule.onNodeWithContentDescription("第 1 条：来自「早报」", substring = true).assertDoesNotExist()
+        rule.onAllNodesWithContentDescription("还有 1 条别的对话在排队").assertCountEquals(0)
+        rule.onNodeWithContentDescription("第 1 条：来自「早报」", substring = true).assertExists().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("复制").assertIsEnabled()
+        rule.onNodeWithText("撤回编辑").assertDoesNotExist()
+        rule.onNodeWithText("删除").assertDoesNotExist()
     }
 
     @Test fun anAssistantRefusalOfSendNowSaysTheHubsWords() {
@@ -471,42 +499,44 @@ class ChatQueueStripTest {
     private val onePhotoAlone = "Please look at the image\n\n<attached_images>\n/tmp/c.jpg\n</attached_images>"
     private val photoRows = persona.copy(queued = listOf(twoPhotos, onePhotoAlone, "只有文字"), queuedRelayed = 0)
 
-    @Test fun aQueuedPersonaRowSaysHowManyPhotosItCarriesOnGlass() {
+    @Test fun aQueuedPersonaRowSaysHowManyPhotosItCarriesInEveryStyle() {
         assertEquals(2, composerPhotoCount(twoPhotos))
         assertEquals(1, composerPhotoCount(onePhotoAlone))
         assertEquals(0, composerPhotoCount("只有文字"))
+        var style by mutableStateOf(AppStyle.Glass)
         rule.setContent {
-            PersonaTheme(style = AppStyle.Glass, reduceMotion = true) {
+            PersonaTheme(style = style, reduceMotion = true) {
                 ChatQueueStrip(photoRows, Queue(), ChatComposerState(), {}, {}, initiallyExpanded = true)
             }
         }
         val two = res.getQuantityString(DesignSystemR.plurals.designsystem_queue_photos, 2, 2)
         val one = res.getQuantityString(DesignSystemR.plurals.designsystem_queue_photos, 1, 1)
-        // The count is a caption under the words, which no longer carry the mark ...
-        rule.onNodeWithText(two).assertExists()
-        rule.onNodeWithText(one).assertExists()
-        rule.onNodeWithText("看看这两张").assertExists()
-        rule.onAllNodesWithText("[图片]", substring = true).assertCountEquals(0)
-        // ... a photo alone leaves its row to say just that, and the row's spoken form carries it too.
-        rule.onNodeWithContentDescription("第 1 条：看看这两张。$two").assertExists()
-        rule.onNodeWithContentDescription("第 3 条：只有文字").assertExists()
-        assertEquals(1, rule.onAllNodesWithText(two).fetchSemanticsNodes().size)
+        for (s in AppStyle.entries) {
+            style = s
+            rule.waitForIdle()
+            // The count is a caption under the words, which no longer carry the mark ...
+            rule.onNodeWithText(two).assertExists()
+            rule.onNodeWithText(one).assertExists()
+            rule.onNodeWithText("看看这两张").assertExists()
+            rule.onAllNodesWithText("[图片]", substring = true).assertCountEquals(0)
+            // ... a photo alone leaves its row to say just that, and the row's spoken form carries it too.
+            rule.onNodeWithContentDescription("第 1 条：看看这两张。$two").assertExists()
+            rule.onNodeWithContentDescription("第 3 条：只有文字").assertExists()
+            assertEquals("$s", 1, rule.onAllNodesWithText(two).fetchSemanticsNodes().size)
+        }
     }
 
-    @Test fun anAgentsQueueAndBriefAndBoardKeepThePhotoMarkAmongTheWords() {
+    @Test fun anAgentsQueueKeepsThePhotoMarkAmongTheWordsInEveryStyle() {
         var style by mutableStateOf(AppStyle.Glass)
-        var session by mutableStateOf(claude.copy(queued = photoRows.queued))
+        val agentPhotos = claude.copy(queued = photoRows.queued)
         rule.setContent {
             PersonaTheme(style = style, reduceMotion = true) {
-                ChatQueueStrip(session, Queue(), ChatComposerState(), {}, {}, initiallyExpanded = true)
+                ChatQueueStrip(agentPhotos, Queue(), ChatComposerState(), {}, {}, initiallyExpanded = true)
             }
         }
         val two = res.getQuantityString(DesignSystemR.plurals.designsystem_queue_photos, 2, 2)
-        // An Agent's chat on Glass: iOS puts its mark before the words; Android keeps its [Photo] among them.
-        rule.onNodeWithText("看看这两张\n\n[图片]").assertExists()
-        rule.onAllNodesWithText(two).assertCountEquals(0)
-        for (s in listOf(AppStyle.Brief, AppStyle.Board)) {
-            session = photoRows; style = s
+        for (s in AppStyle.entries) {
+            style = s
             rule.waitForIdle()
             rule.onNodeWithText("看看这两张\n\n[图片]").assertExists()
             rule.onAllNodesWithText(two).assertCountEquals(0)
@@ -716,7 +746,7 @@ class ChatQueueStripTest {
         rule.onNodeWithContentDescription("第 1 条：帮我看下这个问题。上下文 · Antigravity").performClick()
         rule.waitForIdle()
         rule.onAllNodesWithText("-context", substring = true).assertCountEquals(0)
-        rule.onNodeWithText("拷贝").performClick()
+        rule.onNodeWithText("复制").performClick()
         rule.waitForIdle()
         assertEquals("帮我看下这个问题", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
 
@@ -735,7 +765,7 @@ class ChatQueueStripTest {
         rule.waitForIdle()
         rule.onNodeWithContentDescription("第 2 条：上下文 · 设计文档").performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("拷贝").performClick()
+        rule.onNodeWithText("复制").performClick()
         rule.waitForIdle()
         assertEquals("Canonical quoted body", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
 
@@ -755,7 +785,7 @@ class ChatQueueStripTest {
         rule.onAllNodesWithText("-context", substring = true).assertCountEquals(0)
         rule.onNodeWithContentDescription("第 3 条：来自「早报」：会议纪要已整理").performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("拷贝").performClick()
+        rule.onNodeWithText("复制").performClick()
         rule.waitForIdle()
         assertEquals("来自「早报」：会议纪要已整理", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
     }
@@ -874,7 +904,7 @@ class ChatQueueStripTest {
         val notices = mutableListOf<String>()
         rule.setContent {
             PersonaTheme(style = style, reduceMotion = true) {
-                ChatQueueStrip(session, queue, ChatComposerState(), { notices += it }, {})
+                ChatQueueStrip(session, queue, ChatComposerState(), { notices += it }, {}, initiallyExpanded = true)
             }
         }
         val minTouchPx = with(rule.density) { Tokens.MinTouch.android.toPx() }
@@ -960,5 +990,77 @@ class ChatQueueStripTest {
                 assertTrue("$s / $label checked", true)
             }
         }
+    }
+
+    @Test fun summaryMergedRelayedBacklogNeverShowsSendNowAndClearsAfterCompleteRow() {
+        val relays = (1..4).map { "来自「早报」（不唤醒）：备忘 $it" }
+        val held = persona.copy(status = "idle", queued = relays, queuedRelayed = 4)
+        val summary = persona.copy(status = "working", state = "working", waiting = false, queued = null, queuedRelayed = null)
+        var session by mutableStateOf(sessionWithDetail(summary, held, null))
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Glass, reduceMotion = true) {
+                ChatQueueStrip(session, Queue(), ChatComposerState(), {}, {}, initiallyExpanded = true)
+            }
+        }
+
+        // Before completeRow arrives: all 4 stay read-only relayed items directly visible under the expanded strip,
+        // with no redundant inner summary fold, zero own items, and no Send Now button.
+        rule.onNodeWithContentDescription("排队中 4 条，已展开").assertExists()
+        rule.onAllNodesWithContentDescription("还有 4 条别的对话在排队").assertCountEquals(0)
+        rule.onAllNodesWithText("立即发送").assertCountEquals(0)
+        rule.onNodeWithContentDescription("第 1 条：来自「早报」：备忘 1。随下一轮消息送达").assertExists().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("复制").assertIsEnabled()
+        rule.onNodeWithText("撤回编辑").assertDoesNotExist()
+        rule.onNodeWithText("复制").performClick()
+        rule.waitForIdle()
+
+        // Once completeRow clears the queue, the strip disappears completely with no ghost rows left behind.
+        val clearedComplete = persona.copy(status = "working", state = "working", queued = null, queuedRelayed = null)
+        rule.runOnIdle { session = sessionWithDetail(summary, session, null, clearedComplete) }
+        rule.waitForIdle()
+        rule.onAllNodesWithText("排队中", substring = true).assertCountEquals(0)
+        rule.onAllNodesWithText("立即发送").assertCountEquals(0)
+    }
+
+    @Test fun fiveRelayedOnlyMessagesFlattenOnOneTapWithBoundedHeightAndCopySheet() {
+        var count by mutableStateOf(3)
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Glass, reduceMotion = true) {
+                val relayed = (1..count).map { "来自「早报 $it」（不唤醒）：汇总 $it" }
+                ChatQueueStrip(
+                    session = persona.copy(status = "idle", queued = relayed, queuedRelayed = count),
+                    actions = Queue(),
+                    composer = ChatComposerState(),
+                    onNotice = {},
+                    refresh = {},
+                )
+            }
+        }
+        // Starts folded by default; 1 tap flattens relayed rows directly without an inner summary line.
+        rule.onNodeWithContentDescription("第 1 条", substring = true).assertDoesNotExist()
+        rule.onNodeWithContentDescription("排队中 3 条，已收起").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("排队中 3 条，已展开").assertExists()
+        rule.onAllNodesWithContentDescription("还有 3 条别的对话在排队").assertCountEquals(0)
+        val heightThree = rule.onNodeWithTag("queue-relayed-list").fetchSemanticsNode().boundsInRoot.height
+        assertTrue("three relayed rows have positive height", heightThree > 0f)
+
+        // Growing to 5 relayed items keeps the list height bounded around QUEUE_VISIBLE_ROWS (3).
+        count = 5
+        rule.waitForIdle()
+        rule.onAllNodesWithContentDescription("还有 5 条别的对话在排队").assertCountEquals(0)
+        val heightFive = rule.onNodeWithTag("queue-relayed-list").fetchSemanticsNode().boundsInRoot.height
+        assertTrue(
+            "five relayed rows ($heightFive) stay capped near three rows ($heightThree)",
+            heightFive <= heightThree * 1.15f,
+        )
+
+        // Tapping a flattened relayed row opens the copy-only action sheet.
+        rule.onNodeWithContentDescription("第 1 条：来自「早报 1」：汇总 1。随下一轮消息送达").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("复制").assertIsEnabled()
+        rule.onNodeWithText("撤回编辑").assertDoesNotExist()
+        rule.onNodeWithText("删除").assertDoesNotExist()
     }
 }

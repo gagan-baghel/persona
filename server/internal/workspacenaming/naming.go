@@ -16,16 +16,13 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
 const Version = "workspace-naming/v1"
 
-type Rules struct {
-	BaseDirectory         string `json:"base_directory,omitempty"`
-	TaskDirectoryTemplate string `json:"task_directory_template,omitempty"`
-	BranchTemplate        string `json:"branch_template,omitempty"`
-}
+type Rules repositorywire.WorkspaceRules
 
 func Defaults() Rules { return Rules{"{home}/workspace", "task-{task-id}", "persona/{task-id}"} }
 func (r Rules) fields() map[string]string {
@@ -273,13 +270,8 @@ type NodeContext struct {
 	PersonaHome string `json:"persona_home,omitempty"`
 	PathFlavor  string `json:"path_flavor,omitempty"`
 }
-type RepositoryPlan struct {
-	RepoID       string                      `json:"repo_id"`
-	RequestedRef repositorywire.RequestedRef `json:"requested_ref"`
-	RelativePath string                      `json:"relative_path"`
-	AbsolutePath string                      `json:"absolute_path"`
-	TaskBranch   string                      `json:"task_branch"`
-}
+type RepositoryPlan = assistantwire.RepositoryPlan
+
 type Plan struct {
 	Version      string           `json:"version"`
 	Source       Source           `json:"source"`
@@ -438,11 +430,27 @@ func ResolveWithPhysicalBase(s Source, n NodeContext, physicalBase func(string) 
 	if state == "" {
 		state = filepath.Join(n.Home, ".persona")
 	}
-	if !filepath.IsAbs(base) || InPrivateState(base, state) {
+	state = filepath.Clean(state)
+	physicalState := state
+	if physicalBase != nil {
+		if mapped := physicalBase(state); mapped != "" {
+			physicalState = filepath.Clean(mapped)
+		}
+	}
+	inState := func(path string) bool {
+		return InPrivateState(path, state) || (physicalState != "" && InPrivateState(path, physicalState))
+	}
+	if !filepath.IsAbs(base) || inState(base) {
 		p.add("base_scope_denied", "base_directory", "", "error")
 		return p
 	}
-	base = physicalBase(base)
+	if physicalBase != nil {
+		base = physicalBase(base)
+	}
+	if !filepath.IsAbs(base) || inState(base) {
+		p.add("base_scope_denied", "base_directory", "", "error")
+		return p
+	}
 	rel, err := expand(s.Rules.TaskDirectoryTemplate, "task_directory_template", values, false)
 	if err != nil {
 		e := err.(Problem)
@@ -454,7 +462,7 @@ func ResolveWithPhysicalBase(s Source, n NodeContext, physicalBase func(string) 
 		return p
 	}
 	root := filepath.Join(base, filepath.FromSlash(rel))
-	if !within(base, root) || root == base || InPrivateState(root, state) {
+	if !within(base, root) || root == base || inState(root) {
 		p.add("path_invalid", "task_directory_template", "", "error")
 		return p
 	}
@@ -526,7 +534,13 @@ func ResolveWithPhysicalBase(s Source, n NodeContext, physicalBase func(string) 
 			p.add("branch_invalid", "branch_template", repo.RepoID, "error")
 			continue
 		}
-		plan.Repositories = append(plan.Repositories, RepositoryPlan{repo.RepoID, repo.RequestedRef, path, filepath.Join(root, path), branch})
+		plan.Repositories = append(plan.Repositories, RepositoryPlan{
+			RepoID:       repo.RepoID,
+			RequestedRef: repo.RequestedRef,
+			RelativePath: path,
+			AbsolutePath: filepath.Join(root, path),
+			TaskBranch:   branch,
+		})
 	}
 	if !strings.Contains(s.Rules.TaskDirectoryTemplate, "{task-id}") {
 		p.add("collision_risk", "task_directory_template", "", "warning")

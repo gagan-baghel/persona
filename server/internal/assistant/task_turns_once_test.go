@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -10,19 +12,6 @@ import (
 
 // A turn is judged once, whichever comes first: a sweep's look, or the list's start and end (#13711). Synthetic
 // machine "box", session "s1".
-
-func sweepLooksDone(s *Service, todo string) bool {
-	b := &s.tasks.turns
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return !b.recovering[todo]
-}
-
-func judgedCalls(f *fakeHub) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.judged
-}
 
 // sweepTakesUpBeforeListedTurn has a sweep take s1's turn up while the list's start (at startRev) and end wait in the
 // inOrder queue, as behind a busy queue. It answers what lets that queue go on. The sweep's judgment is out until the
@@ -38,7 +27,7 @@ func sweepTakesUpBeforeListedTurn(t *testing.T, s *Service, f *fakeHub, todo str
 	f.setItems(turnPage("turn-1", "修好了", true)...)
 	nodeListed(s, f, turnRow(proto.StatusDone, 3, "修好了"))
 	s.superviseWatch(ctx, time.Now()) // it reads the turn closed, its start not heard
-	waitFor(t, "the sweep's judgment to go out", func() bool { return judgedCalls(f) >= 1 })
+	waitFor(t, "the sweep's judgment to go out", func() bool { return judgeCalls(f) >= 1 })
 	return func() { close(block) }
 }
 
@@ -79,7 +68,7 @@ func TestTurnJudgedAgainWhenTheJudgmentOutFails(t *testing.T) {
 		return ok && e.Judged != nil && e.Judged.Err == ""
 	})
 	turnsQuiet(t, s, todo.ID)
-	if n := judgedCalls(f); n != 3 {
+	if n := judgeCalls(f); n != 3 {
 		t.Fatalf("judge calls = %d, want the two that failed and one after them", n)
 	}
 	if now := todoNow(s, todo.ID); now.Supervision.State != reviewPending {
@@ -103,8 +92,8 @@ func TestTurnLookDoesNotWaitForAJudgmentOut(t *testing.T) {
 	if took := time.Since(began); took >= judging/2 {
 		t.Fatalf("the look waited %s for the judgment out", took)
 	}
-	if got != settleTaken || judgedCalls(f) != 1 {
-		t.Fatalf("settle = %v with %d judge calls, want taken with only the one out", got, judgedCalls(f))
+	if got != settleTaken || judgeCalls(f) != 1 {
+		t.Fatalf("settle = %v with %d judge calls, want taken with only the one out", got, judgeCalls(f))
 	}
 	waitFor(t, "the turn's judgment", func() bool {
 		e, ok := s.turnOf(ctx, todo.ID)

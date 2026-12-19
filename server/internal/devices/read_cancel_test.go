@@ -15,7 +15,7 @@ import (
 
 // TestReadCallCancelPropagatesToNodeAndRejectsWrites verifies that devices.read_call cancels
 // the remote node handler immediately when the manager caller cancels, and refuses mutating
-// node methods (#18578 PR-3).
+// node methods (#18578).
 func TestReadCallCancelPropagatesToNodeAndRejectsWrites(t *testing.T) {
 	d := newTestDevices(t)
 	m := newMachine(d, MachineConfig{ID: "box-rc", Name: "BoxRC", Kind: "ssh"})

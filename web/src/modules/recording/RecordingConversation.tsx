@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { api, ApiError, enc, errorText, imageURL, sessionPath } from "../../lib/api";
+import { SignedImg } from "../../ui/SignedImg";
 import { conversationPage } from "../../lib/conversation-page";
 import { uuid } from "../../lib/format";
 import { type KBDetail, type LiveLine, type MeetingConversation, type MeetingRoom, type MeetingTopic, type RecordingAsk, type RecordingLive, type RecordingPhoto } from "../../lib/kb";
@@ -72,6 +73,13 @@ export interface MeetingState {
   room?: MeetingRoom;
   followup?: MeetingConversation;
   private?: boolean;
+  /** Live attendance role from `GET …/live` (`participant` or `listener`), when known. */
+  attendance?: "listener" | "participant";
+  /** True only while a live online meeting bot supports bidirectional voice switching. */
+  canSpeak: boolean;
+  /** Why Persona can only listen in this live meeting, while it can't speak and the hub says (`speak_unavailable`, an
+   *  open set: `realtime_refused`, `voice_outdated`). */
+  speakUnavailable?: string;
   /** `asks` of `GET …/live`, once read. */
   asks?: RecordingAsk[];
   /** The meeting's photos (phase 3), which the minutes, the thread and **Photos** share. */
@@ -85,6 +93,8 @@ export interface MeetingState {
   followupTick: number;
   /** Sets the private mark (`PUT …/private`); throws what the hub answered. */
   setPrivate: (value: boolean) => Promise<void>;
+  /** Switches live meeting attendance (`PUT …/attendance`); throws what the hub answered. */
+  setAttendance: (value: "listener" | "participant") => Promise<void>;
   /** The follow-up was made (its first message's answer). */
   madeFollowup: (f: MeetingConversation) => void;
 }
@@ -97,7 +107,16 @@ export interface MeetingLive {
   cut?: boolean;
 }
 
-type Read = { room?: MeetingRoom; followup?: MeetingConversation; private?: boolean; asks?: RecordingAsk[]; topics?: MeetingTopic[] };
+type Read = {
+  room?: MeetingRoom;
+  followup?: MeetingConversation;
+  private?: boolean;
+  attendance?: "listener" | "participant";
+  canSpeak?: boolean;
+  speakUnavailable?: string;
+  asks?: RecordingAsk[];
+  topics?: MeetingTopic[];
+};
 
 /** A recording's meeting conversation parts: detail.meta until `…/live` answers, then what it reads. `reload` reads the
  *  detail again (true once one read has: false when another read took its place), after a change of the photos: the hub
@@ -155,6 +174,9 @@ export function useRecordingMeeting(detail: KBDetail | null | undefined, rec: Re
     room: read.got.room ? read.v.room : fromMeta.room,
     followup: read.got.followup ? read.v.followup : fromMeta.followup,
     private: read.got.private ? read.v.private : fromMeta.private,
+    attendance: read.got.room ? read.v.attendance : rec?.attendance,
+    canSpeak: read.got.room ? read.v.canSpeak : undefined,
+    speakUnavailable: read.got.room ? read.v.speakUnavailable : undefined,
     asks: read.v.asks,
     topics: read.v.topics,
   } : {};
@@ -187,7 +209,13 @@ export function useRecordingMeeting(detail: KBDetail | null | undefined, rec: Re
       const got = { ...prev.got }, v = { ...prev.v };
       for (const part of parts) {
         got[part] = true;
-        if (part === "room") v.room = meetingRoom(r.room);
+        if (part === "room") {
+          v.room = meetingRoom(r.room);
+          if (r.attendance === "participant" || r.attendance === "listener") v.attendance = r.attendance;
+          else if (typeof r.attendance === "string") v.attendance = undefined;
+          v.canSpeak = r.can_speak === true;
+          v.speakUnavailable = speakReason(r.speak_unavailable);
+        }
         if (part === "followup") v.followup = meetingConversation(r.followup);
         if (part === "private") v.private = typeof r.private === "boolean" ? r.private : undefined;
         if (part === "asks") v.asks = Array.isArray(r.asks) ? r.asks : [];
@@ -385,18 +413,42 @@ export function useRecordingMeeting(detail: KBDetail | null | undefined, rec: Re
     if (!current() || shown.current !== id) return;
     setRead(id, (prev) => ({ got: { ...prev.got, private: true }, v: { ...prev.v, private: typeof r.private === "boolean" ? r.private : value } }));
   }, [id, current, setRead]);
+  const setAttendance = useCallback(async (value: "listener" | "participant") => {
+    const r = await api<{ attendance?: unknown; can_speak?: unknown; speak_unavailable?: unknown }>(`/recordings/${enc(id)}/attendance`, {
+      method: "PUT",
+      json: { attendance: value },
+      ...request.current,
+    });
+    if (!current() || shown.current !== id) return;
+    const nextRole = r.attendance === "participant" || r.attendance === "listener" ? r.attendance : value;
+    setRead(id, (prev) => ({
+      got: { ...prev.got, room: true },
+      v: {
+        ...prev.v,
+        attendance: nextRole,
+        ...(typeof r.can_speak === "boolean" ? { canSpeak: r.can_speak, speakUnavailable: speakReason(r.speak_unavailable) } : {}),
+      },
+    }));
+  }, [id, current, setRead]);
   const madeFollowup = useCallback((f: MeetingConversation) => {
     setRead(id, (prev) => ({ got: { ...prev.got, followup: true }, v: { ...prev.v, followup: f } }));
     setTicks((x) => ({ ...x, followup: x.followup + 1 }));
   }, [id, setRead]);
 
-  const { topics, ...parts } = merged;
+  const { topics, canSpeak, speakUnavailable, ...parts } = merged;
   return {
     on, meeting, roomMeeting: on && !!merged.room, talk, ...parts,
+    canSpeak: Boolean(canSpeak),
+    ...(!canSpeak && speakUnavailable ? { speakUnavailable } : {}),
     photos: { on: photosOn, list: photosOn ? photoList : undefined, images },
     ...(liveOn ? { live: { topics, lines: lineState.id === id ? lineState.list : undefined, cut: lineState.id === id && !!lineState.cut } } : {}),
-    roomTick: ticks.room, followupTick: ticks.followup, setPrivate, madeFollowup,
+    roomTick: ticks.room, followupTick: ticks.followup, setPrivate, setAttendance, madeFollowup,
   };
+}
+
+/** `speak_unavailable` as the page keeps it: a reason, or none. */
+function speakReason(v: unknown): string | undefined {
+  return typeof v === "string" && v !== "" ? v : undefined;
 }
 
 /** **Private meeting**: whether its minutes may be material when Persona answers in later meetings ("The private mark").
@@ -424,8 +476,8 @@ export function MeetingPrivate({ meeting }: { meeting: MeetingState }) {
         <div className="flex items-center gap-3 px-4 py-2.5">
           <Icon name="lock" size={14} className="shrink-0 text-ink-3" />
           <div className="min-w-0 flex-1">
-            <p id={label} className="text-[13px] text-ink">{t("recording.private_label")}</p>
-            <p id={hint} className="mt-0.5 text-[11.5px] leading-relaxed text-ink-3">
+            <p id={label} className="text-meta text-ink">{t("recording.private_label")}</p>
+            <p id={hint} className="mt-0.5 text-submeta leading-relaxed text-ink-3">
               {t(value === true ? "recording.private_on" : value === false ? "recording.private_off" : "recording.private_unset")}
             </p>
           </div>
@@ -433,7 +485,59 @@ export function MeetingPrivate({ meeting }: { meeting: MeetingState }) {
           <Switch on={value !== false} disabled={busy} label={t("recording.private_label")} describedBy={hint} onChange={(next) => void change(next)} />
         </div>
       </Card>
-      {error && <p role="alert" className="mt-1.5 px-1 text-[11.5px] leading-relaxed break-words text-red">{t("recording.private_failed", { error })}</p>}
+      {error && <p role="alert" className="mt-1.5 px-1 text-submeta leading-relaxed break-words text-red">{t("recording.private_failed", { error })}</p>}
+    </section>
+  );
+}
+
+/** **Participant / Listener switch**: lets the owner toggle whether Persona may speak aloud during an active
+ *  online meeting whose capture extension supports protocol 2 uplink (`canSpeak === true`). While the hub says why
+ *  Persona can't speak (`speakUnavailable`, #28501) the card stays, held on Listener and disabled, and says why.
+ *  Hidden otherwise. */
+export function MeetingAttendance({ detail, rec, meeting }: { detail: KBDetail; rec: RecordingView; meeting: MeetingState }) {
+  const label = useId(), hint = useId();
+  const [busy, setBusy] = useState(false);
+  const [shown, setShown] = useState<"listener" | "participant" | undefined>(undefined);
+  const [error, setError] = useState("");
+  const running = meetingRunning(detail.meta, meeting.room);
+  const listenOnly = !meeting.canSpeak && !!meeting.speakUnavailable;
+  if (!meeting.on || !(meeting.canSpeak || listenOnly) || !running) return null;
+  const role = listenOnly ? "listener" : shown ?? meeting.attendance ?? rec.attendance ?? "listener";
+  const isParticipant = role === "participant";
+  // realtime_refused: the meeting runs on Feishu's captions; as a participant Persona still answers when called by
+  // name, in the owner's Feishu chat (the hub's meetingbot captions_ask.go).
+  const stored = meeting.attendance ?? rec.attendance;
+  const why = !listenOnly ? ""
+    : meeting.speakUnavailable === "realtime_refused"
+      ? t(stored === "participant" ? "recording.attendance_captions_answering" : "recording.attendance_unavailable_realtime_refused")
+    : meeting.speakUnavailable === "voice_outdated" ? t("recording.attendance_unavailable_voice_outdated") : t("recording.attendance_unavailable");
+  const change = async (next: boolean) => {
+    const target: "listener" | "participant" = next ? "participant" : "listener";
+    setBusy(true); setError(""); setShown(target);
+    try {
+      await meeting.setAttendance(target);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setShown(undefined); setBusy(false);
+    }
+  };
+  return (
+    <section data-meeting-attendance>
+      <Card>
+        <div className="flex items-center gap-3 px-4 py-2.5">
+          <Icon name={isParticipant ? "mic" : "micOff"} size={14} className="shrink-0 text-ink-3" />
+          <div className="min-w-0 flex-1">
+            <p id={label} className="text-sm text-ink">{t("recording.attendance_label")}</p>
+            <p id={hint} className="mt-0.5 text-xs leading-relaxed text-ink-3">
+              {why || t(isParticipant ? "recording.attendance_participant" : "recording.attendance_listener")}
+            </p>
+          </div>
+          {busy && <Spinner />}
+          <Switch on={isParticipant} disabled={busy || listenOnly} label={t("recording.attendance_label")} describedBy={hint} onChange={(next) => void change(next)} />
+        </div>
+      </Card>
+      {error && <p role="alert" className="mt-1.5 px-1 text-xs leading-relaxed break-words text-red">{t("recording.attendance_failed", { error })}</p>}
     </section>
   );
 }
@@ -525,7 +629,7 @@ export function RecordingConversation({ detail, rec, meeting, auth, current, man
   const askById = new Map(asks.map((a) => [a.id.toLowerCase(), a]));
   const showAsks = shownAsks.length > 0;
   const before = roomEntries.length > 0 || showAsks;
-  const status = meeting.roomMeeting ? roomLine(room, rec.attendance, !!rec.notesOnly, !!rec.trimmedAt) : null;
+  const status = meeting.roomMeeting ? roomLine(room, meeting.attendance ?? rec.attendance, !!rec.notesOnly, !!rec.trimmedAt) : null;
   const roomRoute = roomIds ? conversationPage(roomIds.session_id, roomIds.machine_id, manager) : null;
   const followRoute = followup ? conversationPage(followup.session_id, followup.machine_id, manager) : null;
   const loadingRoom = !!roomIds && !roomPart.items && !roomPart.error;
@@ -536,7 +640,7 @@ export function RecordingConversation({ detail, rec, meeting, auth, current, man
       <SectionTitle title={<span id={heading}>{t("recording.conversation_title")}</span>} />
       <Card>
         {status && (
-          <div className="flex items-start gap-2 px-4 py-2.5 text-[12.5px] leading-relaxed text-ink-2">
+          <div className="flex items-start gap-2 px-4 py-2.5 text-tree-row leading-relaxed text-ink-2">
             <Icon name={status.icon} size={13} className="mt-0.5 shrink-0 text-ink-3" />
             <p role="status" className="min-w-0 flex-1 break-words">{status.text}</p>
             {roomRoute && <OpenLink route={roomRoute} title={t("recording.conversation_open_room")} />}
@@ -544,8 +648,8 @@ export function RecordingConversation({ detail, rec, meeting, auth, current, man
         )}
         {(before || roomPart.error || loadingRoom || roomPart.more) && (
           <div className="py-1">
-            {roomPart.more && <p className="px-4 pt-2 text-[11.5px] text-ink-3">{t("recording.conversation_earlier")}</p>}
-            {roomPart.error && <p role="alert" className="px-4 py-2 text-[12.5px] break-words text-red">{t("recording.conversation_load_failed", { error: roomPart.error })}</p>}
+            {roomPart.more && <p className="px-4 pt-2 text-submeta text-ink-3">{t("recording.conversation_earlier")}</p>}
+            {roomPart.error && <p role="alert" className="px-4 py-2 text-tree-row break-words text-red">{t("recording.conversation_load_failed", { error: roomPart.error })}</p>}
             {loadingRoom && <div className="flex justify-center py-3"><Spinner /></div>}
             {roomEntries.length > 0 && <Thread entries={roomEntries} conv={roomIds!} asks={askById} room photos={meeting.photos} />}
             {showAsks && (
@@ -560,12 +664,12 @@ export function RecordingConversation({ detail, rec, meeting, auth, current, man
             {before && <AfterTheMeeting route={followRoute!} />}
             {!before && followRoute && (
               <div className="flex items-center gap-2 px-4 pt-2.5 pb-1">
-                <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-ink-3">{t("recording.conversation_after")}</span>
+                <span className="min-w-0 flex-1 truncate text-submeta font-medium text-ink-3">{t("recording.conversation_after")}</span>
                 <OpenLink route={followRoute} title={t("recording.conversation_open_followup")} />
               </div>
             )}
-            {followPart.more && <p className="px-4 pt-2 text-[11.5px] text-ink-3">{t("recording.conversation_earlier")}</p>}
-            {followPart.error && <p role="alert" className="px-4 py-2 text-[12.5px] break-words text-red">{t("recording.conversation_load_failed", { error: followPart.error })}</p>}
+            {followPart.more && <p className="px-4 pt-2 text-submeta text-ink-3">{t("recording.conversation_earlier")}</p>}
+            {followPart.error && <p role="alert" className="px-4 py-2 text-tree-row break-words text-red">{t("recording.conversation_load_failed", { error: followPart.error })}</p>}
             {loadingFollow && <div className="flex justify-center py-3"><Spinner /></div>}
             {followEntries.length > 0 && <Thread entries={followEntries} conv={followup} />}
           </div>
@@ -573,13 +677,13 @@ export function RecordingConversation({ detail, rec, meeting, auth, current, man
         {followup && followRoute ? (
           <div className="flex justify-end px-4 py-2.5">
             <a href={href(followRoute)} onClick={(ev) => onLinkClick(ev, followRoute)}
-              className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-control bg-surface px-3 text-[12.5px] font-medium text-ink shadow-btn transition-colors hover:bg-hover">
+              className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-control bg-surface px-3 text-tree-row font-medium text-ink shadow-btn transition-colors hover:bg-hover">
               <Icon name="chat" size={14} stroke={2.1} />
               {t("recording.conversation_continue")}
             </a>
           </div>
         ) : meeting.roomMeeting && running ? (
-          <p className="px-4 py-2.5 text-[11.5px] leading-relaxed text-ink-3">{t("recording.conversation_read_only")}</p>
+          <p className="px-4 py-2.5 text-submeta leading-relaxed text-ink-3">{t("recording.conversation_read_only")}</p>
         ) : (meeting.roomMeeting || meeting.talk) && (
           <FollowupComposer id={detail.id} auth={auth} current={current} manager={manager} onMade={meeting.madeFollowup} />
         )}
@@ -592,7 +696,7 @@ export function RecordingConversation({ detail, rec, meeting, auth, current, man
 function OpenLink({ route, title }: { route: Route; title: string }) {
   return (
     <a href={href(route)} onClick={(ev) => onLinkClick(ev, route)} title={title} aria-label={title}
-      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[12px] font-medium text-accent-ink hover:underline">
+      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-label font-medium text-accent-ink hover:underline">
       {t("recording.conversation_open")}
       <Icon name="chevronRight" size={11} stroke={2.2} />
     </a>
@@ -604,7 +708,7 @@ function AfterTheMeeting({ route }: { route: Route }) {
   return (
     <div role="separator" aria-label={t("recording.conversation_after")} className="flex items-center gap-3 px-4 pt-2.5 pb-1">
       <span aria-hidden className="h-px flex-1 bg-line" />
-      <span className="shrink-0 whitespace-nowrap text-[11.5px] font-medium text-ink-3">{t("recording.conversation_after")}</span>
+      <span className="shrink-0 whitespace-nowrap text-submeta font-medium text-ink-3">{t("recording.conversation_after")}</span>
       <span aria-hidden className="h-px flex-1 bg-line" />
       <OpenLink route={route} title={t("recording.conversation_open_followup")} />
     </div>
@@ -637,8 +741,8 @@ function Thread({ entries, conv, asks, room = false, photos }: { entries: Thread
 /** Under a question asked in the room: that it is being answered, or why it was not; nothing once answered (the
  *  room's reply follows it). */
 function AskState({ ask }: { ask: RecordingAsk }) {
-  if (ask.state === "pending") return <p className="px-4 pb-1 pl-[39px] text-[12.5px] leading-relaxed text-ink-3">{t("recording.ask_pending")}</p>;
-  if (ask.state === "failed") return <p className="px-4 pb-1 pl-[39px] text-[12.5px] leading-relaxed text-red">{askFailure(ask)}</p>;
+  if (ask.state === "pending") return <p className="px-4 pb-1 pl-[39px] text-tree-row leading-relaxed text-ink-3">{t("recording.ask_pending")}</p>;
+  if (ask.state === "failed") return <p className="px-4 pb-1 pl-[39px] text-tree-row leading-relaxed text-red">{askFailure(ask)}</p>;
   return null;
 }
 
@@ -660,21 +764,21 @@ function Entry({ entry: e, conv, room, photos }: { entry: ThreadEntry; conv: Mee
             <Icon name={VIA_ICON[e.via]} size={13} />
             <span className="sr-only">{label}</span>
           </span>
-          <p className="min-w-0 flex-1 text-[13px] font-medium leading-relaxed break-words whitespace-pre-wrap text-ink select-text">{e.text}</p>
-          {at(e.ts) && <span className="shrink-0 whitespace-nowrap pt-px text-[11.5px] text-ink-3 tabular-nums">{at(e.ts)}</span>}
+          <p className="min-w-0 flex-1 text-meta font-medium leading-relaxed break-words whitespace-pre-wrap text-ink select-text">{e.text}</p>
+          {at(e.ts) && <span className="shrink-0 whitespace-nowrap pt-px text-submeta text-ink-3 tabular-nums">{at(e.ts)}</span>}
         </div>
       );
     }
     case "answer":
       return (
-        <div className="min-w-0 px-4 pt-1 pb-2 pl-[39px] text-[13px] leading-relaxed text-ink-2 select-text">
+        <div className="min-w-0 px-4 pt-1 pb-2 pl-[39px] text-meta leading-relaxed text-ink-2 select-text">
           {room ? <p className="break-words whitespace-pre-wrap">{e.text}</p> : <Markdown text={e.text} small mid={conv.machine_id} />}
         </div>
       );
     case "image":
       return (
         <div className="px-4 py-1 pl-[39px]">
-          <img src={imageURL(conv.machine_id, conv.session_id, e.id)} alt={t("recording.thread_image")} loading="lazy"
+          <SignedImg src={imageURL(conv.machine_id, conv.session_id, e.id)} alt={t("recording.thread_image")} loading="lazy"
             className="max-h-40 max-w-[240px] rounded-control bg-field object-cover" />
         </div>
       );
@@ -696,15 +800,15 @@ function ThreadPhoto({ entry: e, photos }: { entry: Extract<ThreadEntry, { kind:
   const width = Math.round(Math.min(THREAD_PHOTO.max, Math.max(THREAD_PHOTO.min, THREAD_PHOTO.height * ratio)));
   return (
     <div className="px-4 pt-2.5 pb-1">
-      <div className="flex items-center gap-2.5 text-[12px] text-ink-3">
+      <div className="flex items-center gap-2.5 text-label text-ink-3">
         <Icon name="camera" size={13} className="shrink-0" />
         <span className="min-w-0 flex-1 truncate">{photo ? t("recording.photo_label", { n: photo.n }) : t("recording.thread_image")}</span>
-        {time && <span className="shrink-0 whitespace-nowrap text-[11.5px] tabular-nums">{time}</span>}
+        {time && <span className="shrink-0 whitespace-nowrap text-submeta tabular-nums">{time}</span>}
       </div>
       {photo && photos && (
         <div className="pt-1.5 pl-[23px]">
           <PhotoThumb photo={photo} images={photos.images} className="max-w-full rounded-control" style={{ width, height: THREAD_PHOTO.height }} />
-          {photo.note && <p className="mt-1.5 text-[13px] leading-relaxed break-words whitespace-pre-wrap text-ink-2 select-text">{photo.note}</p>}
+          {photo.note && <p className="mt-1.5 text-meta leading-relaxed break-words whitespace-pre-wrap text-ink-2 select-text">{photo.note}</p>}
         </div>
       )}
     </div>
@@ -713,10 +817,10 @@ function ThreadPhoto({ entry: e, photos }: { entry: Extract<ThreadEntry, { kind:
 
 function Muted({ icon, text, time }: { icon: IconName; text: string; time: string }) {
   return (
-    <div className="flex items-center gap-2.5 px-4 py-1.5 text-[12px] text-ink-3">
+    <div className="flex items-center gap-2.5 px-4 py-1.5 text-label text-ink-3">
       <Icon name={icon} size={13} className="shrink-0" />
       <span className="min-w-0 flex-1 truncate">{text}</span>
-      {time && <span className="shrink-0 whitespace-nowrap text-[11.5px] tabular-nums">{time}</span>}
+      {time && <span className="shrink-0 whitespace-nowrap text-submeta tabular-nums">{time}</span>}
     </div>
   );
 }
@@ -728,17 +832,17 @@ function Lines({ label, lines, time, heard = false }: { label: string; lines: Me
   return (
     <div className={cx("px-4", heard ? "pt-3 pb-0.5" : "py-0.5")}>
       <button type="button" aria-expanded={open} aria-controls={body} disabled={!lines.length} onClick={() => setOpen((x) => !x)}
-        className={cx("flex w-full min-w-0 items-center gap-2.5 rounded-control py-1 text-left enabled:hover:text-ink", heard ? "text-[13px] font-medium text-ink" : "text-[12px] text-ink-3")}>
+        className={cx("flex w-full min-w-0 items-center gap-2.5 rounded-control py-1 text-left enabled:hover:text-ink", heard ? "text-meta font-medium text-ink" : "text-label text-ink-3")}>
         <Icon name={heard ? "mic" : "quote"} size={13} className="shrink-0 text-ink-3" />
         <span className="min-w-0 flex-1 truncate">{label}</span>
-        {time && <span className="shrink-0 whitespace-nowrap text-[11.5px] font-normal text-ink-3 tabular-nums">{time}</span>}
+        {time && <span className="shrink-0 whitespace-nowrap text-submeta font-normal text-ink-3 tabular-nums">{time}</span>}
         {lines.length > 0 && <Icon name="chevron" size={12} stroke={2.2} className={cx("shrink-0 text-ink-3 transition-transform duration-200", open && "rotate-180")} />}
       </button>
       <Collapse open={open} lazy>
         <ol id={body} className="mb-1 ml-[23px] rounded-control bg-field px-3 py-1.5">
           {lines.map((l, i) => (
-            <li key={i} className="flex gap-3 py-0.5 text-[12.5px] leading-relaxed">
-              <span className="w-[44px] shrink-0 pt-px text-[11.5px] text-ink-3 tabular-nums">{l.clock}</span>
+            <li key={i} className="flex gap-3 py-0.5 text-tree-row leading-relaxed">
+              <span className="w-[44px] shrink-0 pt-px text-submeta text-ink-3 tabular-nums">{l.clock}</span>
               <span className="min-w-0 flex-1 break-words text-ink-2 select-text">{l.text}</span>
             </li>
           ))}
@@ -755,13 +859,13 @@ function Material({ title, text }: { title: string; text: string }) {
   return (
     <div className="px-4 pt-3 pb-0.5">
       <button type="button" aria-expanded={open} aria-controls={body} onClick={() => setOpen((x) => !x)}
-        className="flex w-full min-w-0 items-center gap-2.5 rounded-control py-1 text-left text-[12px] text-ink-3 hover:text-ink">
+        className="flex w-full min-w-0 items-center gap-2.5 rounded-control py-1 text-left text-label text-ink-3 hover:text-ink">
         <Icon name="book" size={13} className="shrink-0" />
         <span className="min-w-0 flex-1 truncate">{title}</span>
         <Icon name="chevron" size={12} stroke={2.2} className={cx("shrink-0 transition-transform duration-200", open && "rotate-180")} />
       </button>
       <Collapse open={open} lazy>
-        <pre id={body} className="mb-1 ml-[23px] max-h-72 overflow-auto rounded-control bg-field px-3 py-2 font-sans text-[12px] leading-relaxed break-words whitespace-pre-wrap text-ink-2 select-text">{text}</pre>
+        <pre id={body} className="mb-1 ml-[23px] max-h-72 overflow-auto rounded-control bg-field px-3 py-2 font-sans text-label leading-relaxed break-words whitespace-pre-wrap text-ink-2 select-text">{text}</pre>
       </Collapse>
     </div>
   );
@@ -814,14 +918,14 @@ function FollowupComposer({ id, auth, current, manager, onMade }: { id: string; 
   };
   return (
     <form className="px-4 py-3" onSubmit={(ev) => { ev.preventDefault(); void send(); }}>
-      <label htmlFor={field} className="mb-1.5 block text-[12px] font-medium text-ink-2">{t("recording.followup_label")}</label>
+      <label htmlFor={field} className="mb-1.5 block text-label font-medium text-ink-2">{t("recording.followup_label")}</label>
       <textarea id={field} value={text} rows={2} disabled={busy} placeholder={t("recording.followup_placeholder")}
         onChange={(ev) => { setText(ev.target.value); op.current = ""; }}
         onKeyDown={(ev) => { if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey) && !ev.nativeEvent.isComposing) { ev.preventDefault(); void send(); } }}
-        className="block w-full resize-y rounded-control bg-field px-3 py-2 text-[13px] leading-relaxed text-ink shadow-btn outline-none placeholder:text-ink-3 focus:ring-1 focus:ring-accent disabled:opacity-70" />
-      {error && <p role="alert" className="mt-2 text-[12px] leading-relaxed break-words text-red">{error}</p>}
+        className="block w-full resize-y rounded-control bg-field px-3 py-2 text-meta leading-relaxed text-ink shadow-btn outline-none placeholder:text-ink-3 focus:ring-1 focus:ring-accent disabled:opacity-70" />
+      {error && <p role="alert" className="mt-2 text-label leading-relaxed break-words text-red">{error}</p>}
       <div className="mt-2 flex items-center justify-end gap-2">
-        <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3">{t("recording.followup_hint")}</span>
+        <span className="min-w-0 flex-1 truncate text-submeta text-ink-3">{t("recording.followup_hint")}</span>
         <Button type="submit" tone="accent" icon="send" busy={busy} disabled={!text.trim()}>{t("recording.followup_send")}</Button>
       </div>
     </form>

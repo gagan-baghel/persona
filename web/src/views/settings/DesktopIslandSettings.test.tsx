@@ -70,4 +70,45 @@ describe("设置 › 通知 › 在 MacBook 刘海区域显示", () => {
     expect(toggle()?.getAttribute("aria-checked")).toBe("false");
     expect(setIslandOn).not.toHaveBeenCalledWith(true);
   });
+
+  it("ignores rapid double clicks while setIslandEnabled is in flight", async () => {
+    let resolve!: (v: DesktopIsland) => void;
+    const bridge = desktop({ supported: true, enabled: false }, () => new Promise<DesktopIsland>((r) => { resolve = r; }));
+    await render();
+    await act(async () => {
+      toggle()!.click();
+      toggle()!.click();
+    });
+    expect(bridge.setIslandEnabled).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolve({ supported: true, enabled: true });
+      await Promise.resolve();
+    });
+    expect(toggle()?.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("suppresses state updates, island sync, and error toast after unmount", async () => {
+    let resolve!: (v: DesktopIsland) => void;
+    desktop({ supported: true, enabled: false }, () => new Promise<DesktopIsland>((r) => { resolve = r; }));
+    await render();
+    setIslandOn.mockClear();
+    await act(async () => { toggle()!.click(); });
+    act(() => root.unmount());
+    await act(async () => {
+      resolve({ supported: true, enabled: true });
+      await Promise.resolve();
+    });
+    expect(setIslandOn).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("ignores malformed desktop bridge replies without crashing or flipping state", async () => {
+    desktop({ supported: true, enabled: false }, async () => null as unknown as DesktopIsland);
+    await render();
+    setIslandOn.mockClear();
+    await act(async () => toggle()!.click());
+    expect(toggle()?.getAttribute("aria-checked")).toBe("false");
+    expect(setIslandOn).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+  });
 });

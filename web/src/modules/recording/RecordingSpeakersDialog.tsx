@@ -118,11 +118,15 @@ export function useRecordingSpeakers(
     [],
   );
 
-  // Serialize writes in order so each mutation uses the previous hub response's updated `rev`.
-  const chainRef = useRef<Promise<void>>(Promise.resolve());
-  const pendingCount = useRef(0);
+  // Serialize writes per recording in order so each mutation uses the previous hub response's updated `rev`.
+  const chainsRef = useRef<Map<string, Promise<void>>>(new Map());
+  const pendingById = useRef<Map<string, number>>(new Map());
   const optimisticRef = useRef<{ id: string; speakers: DetailSpeakers | null }>({ id, speakers });
   optimisticRef.current = { id, speakers };
+
+  useEffect(() => {
+    setBusy((pendingById.current.get(id) ?? 0) > 0);
+  }, [id]);
 
   // Poll while `waiting` (fallback) and reload immediately on `meeting_live` (`changed` includes `"speakers"`).
   const waiting = speakers?.state === "waiting";
@@ -134,7 +138,7 @@ export function useRecordingSpeakers(
         skip = false;
         return;
       }
-      if (pendingCount.current === 0 && valid(id)) void reloadRef.current().catch(() => {});
+      if ((pendingById.current.get(id) ?? 0) === 0 && valid(id)) void reloadRef.current().catch(() => {});
     }, WAITING_POLL_MS, documentPage);
   }, [id, waiting, valid]);
 
@@ -148,7 +152,7 @@ export function useRecordingSpeakers(
       const nextRev = typeof revs?.speakers === "number" ? revs.speakers : undefined;
       const knownRev = ackRef.current.id === id ? ackRef.current.speakers?.rev : undefined;
       if (nextRev !== undefined && knownRev !== undefined && nextRev <= knownRev) return;
-      if (pendingCount.current === 0 && valid(id)) void reloadRef.current().catch(() => {});
+      if ((pendingById.current.get(id) ?? 0) === 0 && valid(id)) void reloadRef.current().catch(() => {});
     });
   }, [id, manager, valid]);
 
@@ -169,20 +173,21 @@ export function useRecordingSpeakers(
       if (isUndo) setLastUndo(null);
       else if (ops.some((o) => o.op === "clear")) setLastUndo(null);
 
-      pendingCount.current++;
+      pendingById.current.set(targetId, (pendingById.current.get(targetId) ?? 0) + 1);
       setBusy(true);
 
       let resolveOuter!: (ok: boolean) => void;
       const outer = new Promise<boolean>((r) => { resolveOuter = r; });
 
-      chainRef.current = chainRef.current.then(async () => {
-        if (!valid(targetId)) {
-          resolveOuter(false);
-          return;
-        }
-        const authoritative = ackRef.current.id === targetId ? ackRef.current.speakers : baseOptimistic;
-        const rev = authoritative?.rev ?? baseOptimistic.rev;
+      const prevChain = chainsRef.current.get(targetId) ?? Promise.resolve();
+      const nextChain = prevChain.then(async () => {
         try {
+          if (!valid(targetId)) {
+            resolveOuter(false);
+            return;
+          }
+          const authoritative = ackRef.current.id === targetId ? ackRef.current.speakers : baseOptimistic;
+          const rev = authoritative?.rev ?? baseOptimistic.rev;
           const resp = await api<{ speakers?: unknown; undo?: unknown }>(`/recordings/${enc(targetId)}/speakers`, {
             method: "POST",
             json: { rev, ops },
@@ -240,10 +245,14 @@ export function useRecordingSpeakers(
           toast(message, "error");
           resolveOuter(false);
         } finally {
-          pendingCount.current = Math.max(0, pendingCount.current - 1);
-          if (alive.current && pendingCount.current === 0) setBusy(false);
+          const remaining = Math.max(0, (pendingById.current.get(targetId) ?? 0) - 1);
+          if (remaining === 0) pendingById.current.delete(targetId);
+          else pendingById.current.set(targetId, remaining);
+          if (chainsRef.current.get(targetId) === nextChain) chainsRef.current.delete(targetId);
+          if (alive.current && shownId.current === targetId) setBusy(remaining > 0);
         }
       });
+      chainsRef.current.set(targetId, nextChain);
 
       return outer;
     },

@@ -98,6 +98,21 @@ import PersonaWire
         MeetingAttendees.Candidate(key: key, title: main ? "Persona" : "Export fix", detail: "", main: main, persona: main)
     }
 
+    @Test func legacyWorkTrustDoesNotExcludeAnAttendee() throws {
+        let model = AppModel(stateFolder: FileManager.default.temporaryDirectory.appending(path: "meeting-attendees-\(UUID())"))
+        var machine = Machine(id: "office", name: "Office", kind: "ssh", online: true)
+        machine.trust = "work"
+        model.replaceMachines("", [machine])
+        let session = try JSON.decoder.decode(Session.self, from: Data(#"{"machine_id":"office","session_id":"s1","title":"Export fix","cwd":"/tmp","status":"idle","state":"working"}"#.utf8))
+        #expect(MeetingAttendees.mayAttend(session, model: model))
+        let bypass = try JSON.decoder.decode(Session.self, from: Data(#"{"machine_id":"office","session_id":"s2","title":"Export fix","cwd":"/tmp","status":"idle","state":"working","permission_mode":"bypassPermissions"}"#.utf8))
+        #expect(!MeetingAttendees.mayAttend(bypass, model: model))
+        model.applySessions(Dictionary(grouping: [session, bypass], by: \.machineRef))
+        let allowed = [SessionKey(machineID: "office", sessionID: "s1")]
+        #expect(MeetingAttendees.candidates(model).map(\.key) == allowed)
+        #expect(MeetingHandoff.agents(model).map(\.key) == allowed)
+    }
+
     /// One tap (the drawer, Siri, the Control, the Action button) with nothing picked before, or with the main chat picked
     /// last, starts with Persona off and no session: never the main chat (the owner's rule after a real meeting whose every
     /// line went to the main chat). A session picked last that isn't the main chat still starts the next meeting.

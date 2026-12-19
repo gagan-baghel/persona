@@ -26,7 +26,10 @@ extension View {
     /// page: a split reads that from its path, which a push by view leaves as it was, and the chat would draw no Back.
     func pushedAgentChat(_ key: Binding<SessionKey?>) -> some View {
         navigationDestination(item: key) { k in
-            ChatView(key: k).id(k).transformEnvironment(\.splitDetail) { $0?.isFirstPage = false }
+            ChatView(key: k).id(k)
+                .transformEnvironment(\.splitDetail) { $0?.isFirstPage = false }
+                // A value pushed from here would appear under this view-based page.
+                .environment(\.taskDetailByValue, false)
         }
     }
 }

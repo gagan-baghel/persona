@@ -1,0 +1,50 @@
+{
+  "avatar_expression/en": {
+    "Name": "avatar_expression",
+    "Description": "Show an expression or a gesture with your face on the user's screen, at once. Call it only when the user explicitly asks you to make a face or a gesture (to smile, to nod, to look surprised), with the choice of name closest to what they asked for. Your face already follows what you say by itself: never call it for your own replies or to go with your words. It answers at once; then answer the user in a few words as usual, while your face shows it.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The expression or gesture to show"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    }
+  },
+  "avatar_expression/ja": {
+    "Name": "avatar_expression",
+    "Description": "Show an expression or a gesture with your face on the user's screen, at once. Call it only when the user explicitly asks you to make a face or a gesture (to smile, to nod, to look surprised), with the choice of name closest to what they asked for. Your face already follows what you say by itself: never call it for your own replies or to go with your words. It answers at once; then answer the user in a few words as usual, while your face shows it.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The expression or gesture to show"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    }
+  },
+  "avatar_expression/zh-Hans": {
+    "Name": "avatar_expression",
+    "Description": "Show an expression or a gesture with your face on the user's screen, at once. Call it only when the user explicitly asks you to make a face or a gesture (to smile, to nod, to look surprised), with the choice of name closest to what they asked for. Your face already follows what you say by itself: never call it for your own replies or to go with your words. It answers at once; then answer the user in a few words as usual, while your face shows it.",
+    "InputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The expression or gesture to show"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    }
+  }
+}

@@ -36,6 +36,12 @@ class InboxHandOffDoneTest {
     @get:Rule val rule = createComposeRule()
     private val navigator = DoneTestNavigator()
 
+    private fun pick(tab: String, name: String) {
+        rule.onNodeWithTag("sheet-handoff-target").performClick()
+        rule.onNodeWithText(tab).performClick()
+        rule.onNodeWithText(name).performClick()
+    }
+
     private fun show(repository: DoneTestRepository, dismissed: () -> Unit = {}) {
         rule.setContent {
             PersonaTheme(reduceMotion = true) {
@@ -71,11 +77,11 @@ class InboxHandOffDoneTest {
         show(repository)
         toggle().performClick().assertIsOn()
         toggle().performClick().assertIsOff()
-        rule.onNodeWithText("Example agent").performClick()
+        pick("Agent", "Example agent")
         toggle().assertIsOff()
-        rule.onNodeWithText("Persona").performClick()
+        pick("Chats", "Main chat")
         toggle().assertIsOff()
-        rule.onNodeWithText("Example agent").performClick()
+        pick("Agent", "Example agent")
         rule.onNodeWithText("Send", substring = false).performClick()
         rule.waitForIdle()
         assertEquals(0, repository.doneCalls)
@@ -86,9 +92,9 @@ class InboxHandOffDoneTest {
         val repository = DoneTestRepository()
         show(repository)
         toggle().performClick().assertIsOn()
-        rule.onNodeWithText("Example agent").performClick()
+        pick("Agent", "Example agent")
         toggle().assertIsOn()
-        rule.onNodeWithText("Persona").performClick()
+        pick("Chats", "Main chat")
         toggle().assertIsOn()
         rule.onNodeWithText("Send", substring = false).performClick()
         rule.waitForIdle()
@@ -108,7 +114,7 @@ class InboxHandOffDoneTest {
         toggle().performClick().assertIsOn()
         restoration.emulateSavedInstanceStateRestore()
         toggle().assertIsOn()
-        rule.onNodeWithText("Example agent").performClick()
+        pick("Agent", "Example agent")
         toggle().assertIsOn()
         rule.onNodeWithText("Send", substring = false).performClick()
         rule.waitForIdle()
@@ -120,7 +126,7 @@ class InboxHandOffDoneTest {
         val repository = DoneTestRepository(done = true)
         show(repository)
         rule.onAllNodes(isToggleable()).assertCountEquals(0)
-        rule.onNodeWithText("Example agent").performClick()
+        pick("Agent", "Example agent")
         rule.onNodeWithText("Send", substring = false).performClick()
         rule.waitForIdle()
         assertEquals(0, repository.doneCalls)

@@ -7,15 +7,12 @@ import (
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
 
-func TestProgramsAndVolc(t *testing.T) {
-	savedVolc, savedVoice := volc, voice
-	volc, voice = moduleswitch.NewPort[Volc]("builtinext.test"), moduleswitch.NewPort[Voice]("builtinext.test")
-	t.Cleanup(func() { programs, volc, voice = map[string]program{}, savedVolc, savedVoice })
+func TestProgramsAndVoice(t *testing.T) {
+	savedVoice := voice
+	voice = moduleswitch.NewPort[Voice]("builtinext.test")
+	t.Cleanup(func() { programs, voice = map[string]program{}, savedVoice })
 	if _, ok := LookupProgram("x"); ok {
 		t.Fatal("an unknown program was found")
-	}
-	if _, ok := VolcSpeech(moduleswitch.Set{}); ok {
-		t.Fatal("the Volcengine extension is there without its module")
 	}
 	if ProgramUsage("personad") != "" {
 		t.Fatal("usage lines without a program")
@@ -41,13 +38,6 @@ func TestProgramsAndVolc(t *testing.T) {
 		}()
 		AddProgram("xm", "x", "", nil)
 	}()
-	ProvideVolc("volc", Volc{ExtensionID: "volc", Voices: []string{"a"}})
-	if v, ok := VolcSpeech(moduleswitch.Set{}); !ok || v.ExtensionID != "volc" || v.Voices[0] != "a" {
-		t.Fatalf("%+v %v", v, ok)
-	}
-	if _, ok := VolcSpeech(moduleswitch.Off("volc")); ok {
-		t.Fatal("the Volcengine extension is there with its module switched off")
-	}
 	if _, ok := VoiceExtension(moduleswitch.Set{}); ok {
 		t.Fatal("the voice extension is there without its module")
 	}

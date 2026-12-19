@@ -152,7 +152,9 @@ class Ctl:
         wait = timeout or (args.get("timeout") or 0) + 30
         body = json.dumps({"cmd": cmd, "args": {k: v for k, v in args.items() if v is not None}, "timeout": wait}).encode()
         req = urllib.request.Request(self.via_hub + "/api/v1/phone/runtime-cli", data=body, method="POST",
-                                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + hub_token()})
+                                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + hub_token(),
+                                              "X-Persona-Client": "personactl/1", "X-Persona-Client-Protocol": "2",
+                                              "X-Persona-Min-Hub-Protocol": "1"})
         try:
             with urllib.request.urlopen(req, timeout=wait + 10) as resp:
                 r = json.load(resp)

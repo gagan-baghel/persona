@@ -223,10 +223,15 @@ func loopbackDatabaseHost(host string) bool {
 
 func withDatabase(rawURL, name string) (string, error) {
 	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || name == "" {
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Opaque != "" || name == "" {
 		return "", errors.New("invalid database URL or name")
 	}
 	u.Path, u.RawPath = "/"+name, ""
+	if query := u.Query(); query.Has("dbname") || query.Has("database") {
+		query.Del("dbname")
+		query.Del("database")
+		u.RawQuery = query.Encode()
+	}
 	return u.String(), nil
 }
 

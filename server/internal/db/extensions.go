@@ -18,8 +18,8 @@ import (
 // Extensions are the registry's rows.
 func (d *DB) Extensions(ctx context.Context) ([]extension.Record, error) {
 	rows, err := d.pool.Query(ctx, `SELECT id, source, origin, version, previous_version, manifest, granted, granted_digest, enabled,
-		config, remote, disabled_contributions, installed_at, updated_at, market_key, previous_origin, previous_market_key, public_id, previous_id, pack_off, builtin_predecessor,
- ARRAY(SELECT name FROM plugin_identities WHERE plugin = plugins.id AND name <> COALESCE(NULLIF(public_id, ''), plugins.id) ORDER BY name)
+		config, remote, disabled_contributions, installed_at, updated_at, market_key, previous_origin, previous_market_key, public_id, previous_id, pack_off, builtin_predecessor, web_bundle_lineage,
+ ARRAY(SELECT name FROM plugin_identities WHERE plugin = plugins.id AND name <> COALESCE(NULLIF(public_id, ''), plugins.id) ORDER BY name), package_digest
  FROM plugins ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -31,7 +31,7 @@ func (d *DB) Extensions(ctx context.Context) ([]extension.Record, error) {
 		var granted, remote, disabled, packOff []byte
 		var publicID string
 		if err := rows.Scan(&r.ID, &r.Source, &r.Origin, &r.Version, &r.PreviousVersion, &r.Manifest, &granted, &r.GrantedDigest, &r.Enabled,
-			&r.Config, &remote, &disabled, &r.InstalledAt, &r.UpdatedAt, &r.MarketKey, &r.PreviousOrigin, &r.PreviousMarketKey, &publicID, &r.PreviousID, &packOff, &r.BuiltinPredecessor, &r.Aliases); err != nil {
+			&r.Config, &remote, &disabled, &r.InstalledAt, &r.UpdatedAt, &r.MarketKey, &r.PreviousOrigin, &r.PreviousMarketKey, &publicID, &r.PreviousID, &packOff, &r.BuiltinPredecessor, &r.WebBundleLineage, &r.Aliases, &r.PackageDigest); err != nil {
 			return nil, err
 		}
 		if publicID != "" {
@@ -75,8 +75,17 @@ type extensionExecutor interface {
 
 // PutExtensionPlan changes all records and their requested secret deletions atomically.
 func (d *DB) PutExtensionPlan(ctx context.Context, records []extension.Record) error {
+	return d.putExtensionPlan(ctx, records, nil)
+}
+
+func extensionLockOrder(records []extension.Record) []extension.Record {
 	ordered := slices.Clone(records)
 	slices.SortFunc(ordered, func(a, b extension.Record) int { return strings.Compare(a.StorageKey(), b.StorageKey()) })
+	return ordered
+}
+
+func (d *DB) putExtensionPlan(ctx context.Context, records []extension.Record, before func(pgx.Tx) error) error {
+	ordered := extensionLockOrder(records)
 	tx, err := d.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -86,6 +95,11 @@ func (d *DB) PutExtensionPlan(ctx context.Context, records []extension.Record) e
 		defer cancel()
 		_ = tx.Rollback(cleanup)
 	}()
+	if before != nil {
+		if err := before(tx); err != nil {
+			return err
+		}
+	}
 	for _, record := range ordered {
 		if err = putExtension(ctx, tx, record); err != nil {
 			return err
@@ -102,13 +116,7 @@ func (d *DB) PutExtensionPlan(ctx context.Context, records []extension.Record) e
 }
 
 func extensionCommitResult(err error) error {
-	if err == nil {
-		return nil
-	}
-	var pgError *pgconn.PgError
-	definite := errors.As(err, &pgError) && (strings.HasPrefix(pgError.Code, "23") ||
-		strings.HasPrefix(pgError.Code, "40") && pgError.Code != "40003" || pgError.Code == "P0001" || pgError.Code == "25P02")
-	if errors.Is(err, pgx.ErrTxCommitRollback) || definite || pgconn.SafeToRetry(err) {
+	if err == nil || commitRejected(err) {
 		return err
 	}
 	return &extension.CommitUnknownError{Err: err}
@@ -170,20 +178,39 @@ func putExtension(ctx context.Context, executor extensionExecutor, r extension.R
 	if r.StorageID != "" {
 		publicID = r.ID
 	}
-	tag, err := executor.Exec(ctx, `INSERT INTO plugins (id, source, origin, version, previous_version, manifest, granted, granted_digest, enabled,
-		config, remote, installed_at, updated_at, disabled_contributions, market_key, previous_origin, previous_market_key, public_id, previous_id, pack_off, builtin_predecessor)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $23, $24)
+	var installed time.Time
+	err = executor.QueryRow(ctx, `INSERT INTO plugins (id, source, origin, version, previous_version, manifest, granted, granted_digest, enabled,
+		config, remote, installed_at, updated_at, disabled_contributions, market_key, previous_origin, previous_market_key, public_id, previous_id, pack_off, builtin_predecessor, web_bundle_lineage, package_digest)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $23, $24, $26, $27)
 		ON CONFLICT (id) DO UPDATE SET source = $2, origin = $3, version = $4, previous_version = $5, manifest = $6, granted = $7,
 		granted_digest = $8, enabled = $9, config = $10, remote = $11, updated_at = GREATEST($13, plugins.updated_at + interval '1 microsecond'), disabled_contributions = $14, market_key = $15,
-		previous_origin = $16, previous_market_key = $17, public_id = $18, previous_id = $19, pack_off = $23, builtin_predecessor = $24
- WHERE NOT $22 AND ($25 = '' OR plugins.source = $25) AND ($20 = '' OR COALESCE(NULLIF(plugins.public_id, ''), plugins.id) = $20 AND plugins.version = $21)`,
+		previous_origin = $16, previous_market_key = $17, public_id = $18, previous_id = $19, pack_off = $23, builtin_predecessor = $24, web_bundle_lineage = $26, package_digest = $27
+ WHERE NOT $22 AND ($25 = '' OR plugins.source = $25) AND ($20 = '' OR COALESCE(NULLIF(plugins.public_id, ''), plugins.id) = $20 AND plugins.version = $21)
+ RETURNING installed_at`,
 		r.StorageKey(), r.Source, r.Origin, r.Version, r.PreviousVersion, []byte(r.Manifest), granted, r.GrantedDigest, r.Enabled,
-		[]byte(config), remote, r.InstalledAt, r.UpdatedAt, off, r.MarketKey, r.PreviousOrigin, r.PreviousMarketKey, publicID, r.PreviousID, r.ExpectedID, r.ExpectedVersion, r.NewInstallation, packOffJSON, r.BuiltinPredecessor, r.ExpectedSource)
+		[]byte(config), remote, r.InstalledAt, r.UpdatedAt, off, r.MarketKey, r.PreviousOrigin, r.PreviousMarketKey, publicID, r.PreviousID, r.ExpectedID, r.ExpectedVersion, r.NewInstallation, packOffJSON, r.BuiltinPredecessor, r.ExpectedSource, r.WebBundleLineage, r.PackageDigest).Scan(&installed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return extension.ErrIdentity
+	}
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() != 1 {
-		return extension.ErrIdentity
+	if !r.Enabled || r.ExpectedID != "" && r.ExpectedID != r.ID {
+		if err := revokeExtensionBindings(ctx, executor, r.StorageKey(), installed); err != nil {
+			return err
+		}
+	}
+	if r.Source == extension.SourceInstalled && (r.NewInstallation || !r.ExpectedRetention.IsZero()) {
+		var matches bool
+		err := executor.QueryRow(ctx, `DELETE FROM extension_retained_settings WHERE storage_id=$1 OR extension_key=$2
+			RETURNING storage_id=$1 AND extension_key=$2 AND installed_at=$3 AND provider=$4`,
+			r.StorageKey(), r.ID, r.ExpectedRetention, r.DataProvider()).Scan(&matches)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil && !matches || err != nil && !r.ExpectedRetention.IsZero() {
+			return extension.ErrIdentity
+		}
 	}
 	names := append(slices.Clone(r.Aliases), r.ID)
 	// Even after a rename, the original storage key stays reserved to this slot.
@@ -191,7 +218,7 @@ func putExtension(ctx context.Context, executor extensionExecutor, r extension.R
 	slices.Sort(names)
 	names = slices.Compact(names)
 	for _, name := range names {
-		tag, err = executor.Exec(ctx, `INSERT INTO plugin_identities (name, plugin) VALUES ($1, $2)
+		tag, err := executor.Exec(ctx, `INSERT INTO plugin_identities (name, plugin) VALUES ($1, $2)
    ON CONFLICT (name) DO UPDATE SET plugin = plugin_identities.plugin WHERE plugin_identities.plugin = EXCLUDED.plugin`, name, r.StorageKey())
 		if err != nil {
 			return err
@@ -219,19 +246,45 @@ func (d *DB) DeleteExtensionRecord(ctx context.Context, row extension.Record) er
 		defer cancel()
 		_ = tx.Rollback(cleanup)
 	}()
-	tag, err := tx.Exec(ctx, `DELETE FROM plugins WHERE `+extensionRecordMatch, row.StorageKey(), row.ID, row.Version, row.InstalledAt, row.Source, row.BuiltinPredecessor)
-	if err != nil {
+	if err := deleteExtension(ctx, tx, row.StorageKey(), &row); err != nil {
 		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return extension.ErrIdentity
 	}
 	return extensionCommitResult(tx.Commit(ctx))
 }
 
 // DeleteExtension deletes an extension's row and (cascading) its secrets.
 func (d *DB) DeleteExtension(ctx context.Context, id string) error {
-	_, err := d.pool.Exec(ctx, `DELETE FROM plugins WHERE id = $1`, id)
+	return d.pool.txFunc(ctx, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		return deleteExtension(ctx, tx, id, nil)
+	})
+}
+
+func deleteExtension(ctx context.Context, tx pgx.Tx, key string, expected *extension.Record) error {
+	match, args := "id=$1", []any{key}
+	if expected != nil {
+		match = extensionRecordMatch
+		args = append(args, expected.ID, expected.Version, expected.InstalledAt, expected.Source, expected.BuiltinPredecessor)
+	}
+	var installed time.Time
+	err := tx.QueryRow(ctx, `DELETE FROM plugins WHERE `+match+` RETURNING installed_at`, args...).Scan(&installed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if expected == nil {
+			return nil
+		}
+		return extension.ErrIdentity
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM todo_appointments WHERE installation=$1 AND installed_at=$2`, key, installed); err != nil {
+		return err
+	}
+	return revokeExtensionBindings(ctx, tx, key, installed)
+}
+
+func revokeExtensionBindings(ctx context.Context, executor extensionExecutor, key string, installed time.Time) error {
+	_, err := executor.Exec(ctx, `UPDATE extension_conversation_bindings SET status='invalidated', installation_revoked=true, revision=DEFAULT, updated_at=now()
+		WHERE installation_scope=$1 AND status='active'`, ExtensionInstallationScope(key, installed))
 	return err
 }
 

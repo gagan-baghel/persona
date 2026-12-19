@@ -1,17 +1,53 @@
 import { describe, expect, it } from "vitest";
-import { LABS_CATALOG, unseenLabs, visibleLabs } from "./labs-catalog";
+import { COLLABORATION_WORKSPACE_LABS_ID, LABS_CATALOG, TERMINAL_LOCAL_OUTPUT_LABS_ID, unseenLabs, visibleLabs } from "./labs-catalog";
+
+const defaults = { webgl: true, localOutput: false };
 
 describe("the Labs catalog", () => {
-  it("only offers supported experiments and keeps the browser renderer available on older hubs", () => {
-    expect(visibleLabs({})).toEqual(["terminal"]);
-    expect(visibleLabs({ todos_v2: false, integrations_v2: true, timeline_highlights: false, agents_highlights: false })).toEqual(LABS_CATALOG);
-    expect(unseenLabs({ todos_v2: false, timeline_highlights: false, agents_highlights: false }, false, [])).toEqual(["todos_v2", "timeline_highlights", "agents_highlights", "terminal"]);
+  it("offers supported experiments and ignores retired flags even when false", () => {
+    expect(visibleLabs({})).toEqual(["terminal", TERMINAL_LOCAL_OUTPUT_LABS_ID]);
+    const profile = { focused_directions: null, task_detail_tabs: null, rpg_role_icons: null, main_context_menu: null, hide_leader_view_bar: null, todos_v2: false, tasks_kernel: false, integrations_v2: false, timeline_highlights: false, collaboration_roles: false, workspace_checkpoint_rewind: false, worktree_build_cache: false, agents_highlights: false, settings_v2: false,
+      todo_detail_layout: null, verify_drawer: true, review_report: false, sidebar_keep_place: null, code_projects: false };
+    expect(visibleLabs(profile)).toEqual(LABS_CATALOG);
+    expect(visibleLabs(profile)).not.toContain("collaboration_roles");
+    expect(visibleLabs(profile)).toContain(COLLABORATION_WORKSPACE_LABS_ID);
+    expect(visibleLabs(profile)).not.toContain("todos_v2");
+    expect(visibleLabs(profile)).not.toContain("tasks_kernel");
+    expect(visibleLabs(profile)).not.toContain("integrations_v2");
+    expect(visibleLabs(profile)).not.toContain("settings_v2");
+    expect(unseenLabs(profile, { ...defaults, webgl: false }, [])).toEqual(LABS_CATALOG.filter((id) => id !== "verify_drawer"));
+    const retiredOnly = { todos_v2: false, tasks_kernel: false, settings_v2: false, timeline_highlights: true };
+    expect(unseenLabs(retiredOnly, defaults, [TERMINAL_LOCAL_OUTPUT_LABS_ID])).toEqual([]);
+  });
+
+  it("offers the combined card when any of its three switches is known", () => {
+    for (const settings of [
+      { collaboration_roles: false },
+      { workspace_checkpoint_rewind: false },
+      { worktree_build_cache: false },
+    ]) {
+      expect(visibleLabs(settings)).toContain(COLLABORATION_WORKSPACE_LABS_ID);
+    }
+    expect(visibleLabs({ collaboration_roles: undefined, workspace_checkpoint_rewind: undefined }))
+      .not.toContain(COLLABORATION_WORKSPACE_LABS_ID);
+  });
+
+  it("counts the combined card once, and stops marking it new when any switch is on", () => {
+    const allOff = { collaboration_roles: false, workspace_checkpoint_rewind: false, worktree_build_cache: false };
+    expect(unseenLabs(allOff, defaults, []).filter((id) => id === COLLABORATION_WORKSPACE_LABS_ID)).toHaveLength(1);
+    for (const on of [
+      { collaboration_roles: true },
+      { workspace_checkpoint_rewind: true },
+      { worktree_build_cache: true },
+    ]) {
+      expect(unseenLabs({ ...allOff, ...on }, defaults, [])).not.toContain(COLLABORATION_WORKSPACE_LABS_ID);
+    }
+    expect(unseenLabs(allOff, defaults, [COLLABORATION_WORKSPACE_LABS_ID])).not.toContain(COLLABORATION_WORKSPACE_LABS_ID);
   });
 
   it("excludes enabled, seen and pending experiments", () => {
-    const settings = { todos_v2: false, integrations_v2: false, timeline_highlights: false, agents_highlights: true };
-    expect(unseenLabs(settings, true, ["todos_v2", "timeline_highlights", "retired_trial"])).toEqual(["integrations_v2"]);
-    expect(unseenLabs({ ...settings, integrations_v2: true }, true, ["todos_v2", "timeline_highlights"])).toEqual([]);
-    expect(unseenLabs(settings, false, ["terminal"], ["todos_v2", "integrations_v2", "timeline_highlights"])).toEqual([]);
+    const settings = { focused_directions: true, task_detail_tabs: true, timeline_highlights: false, agents_highlights: true };
+    expect(unseenLabs(settings, defaults, ["todos_v2", "tasks_kernel", "retired_trial"])).toEqual(["timeline_highlights", TERMINAL_LOCAL_OUTPUT_LABS_ID]);
+    expect(unseenLabs(settings, { webgl: false, localOutput: true }, ["terminal"], ["todos_v2", "tasks_kernel", "integrations_v2", "timeline_highlights"])).toEqual([]);
   });
 });

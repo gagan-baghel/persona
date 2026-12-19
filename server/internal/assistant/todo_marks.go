@@ -70,6 +70,7 @@ func (s *Service) setTodoSomeday(ctx context.Context, id string, until *time.Tim
 				return db.ErrTodoCompleted
 			}
 			r.SomedayUntil = until
+			r.OwnerPriorityOverride = r.OwnerPriorityOverride || (until != nil && r.OwnerRequested)
 			return nil
 		})
 }

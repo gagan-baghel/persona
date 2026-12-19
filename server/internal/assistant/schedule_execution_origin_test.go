@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -13,50 +15,11 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-func TestTaskExecutionOriginEdits(t *testing.T) {
-	for _, tc := range []struct {
-		name, patch string
-		want        int
-		own         bool
-	}{
-		{"inherit computer only", `"execution_machine_id":""`, http.StatusOK, false},
-		{"clear defaults", `"execution_machine_id":"","cwd":"","launcher":"","model":"","effort":""`, http.StatusOK, false},
-		{"pin inherited computer", `"execution_machine_id":"server"`, http.StatusBadRequest, false},
-		{"set directory", `"cwd":"/work/project"`, http.StatusBadRequest, false},
-		{"set model", `"model":"test-model"`, http.StatusBadRequest, false},
-		{"own chat can pin computer", `"execution_machine_id":"server"`, http.StatusOK, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFakeHub().withMachine()
-			s := newTestService(t, f)
-			setTasks(s, Task{ID: "job", Title: "Check", Prompt: "Check files", Repeat: repeatInterval, EveryMinutes: 30, Enabled: true, MachineID: "server", SessionID: "origin"})
-			sessionID := "origin"
-			machine := ""
-			if tc.own {
-				sessionID, machine = "", "server"
-			}
-			body := fmt.Sprintf(`{"title":"Check","prompt":"Check files","repeat":"interval","every_minutes":30,"enabled":true,"session_id":%q,%s}`, sessionID, tc.patch)
-			r := request(s, "PUT", "/api/v1/assistant/tasks/job", body)
-			if r.Code != tc.want {
-				t.Fatalf("save: %d %s", r.Code, r.Body.String())
-			}
-			if tc.want == http.StatusBadRequest && !strings.Contains(r.Body.String(), "execution_own_chat") && !strings.Contains(r.Body.String(), "原来的对话") {
-				t.Fatalf("unrelated validation: %s", r.Body.String())
-			}
-			got, _ := taskByID(s, "job")
-			if got.Title != "Check" || got.Prompt != "Check files" || got.Repeat != repeatInterval || got.EveryMinutes != 30 || !got.Enabled {
-				t.Fatalf("execution edit changed task content or schedule: %+v", got)
-			}
-			if got.SessionID != sessionID || got.ExecutionMachineID != machine {
-				t.Fatalf("execution edit changed the wrong context: %+v", got)
-			}
-		})
-	}
-}
 
 func TestTaskExecutionFreshRecurringTaskKeepsOriginAndUsesOverrides(t *testing.T) {
 	f := readyHub()
@@ -77,7 +40,7 @@ func TestTaskExecutionFreshRecurringTaskKeepsOriginAndUsesOverrides(t *testing.T
 		return map[string]any{"cwd": "/work/resolved"}, nil
 	})
 	s := newTestService(t, f)
-	setTasks(s, Task{ID: "job", Title: "Check", Prompt: "Check files", Repeat: repeatOnce, At: time.Now().Add(time.Hour), Enabled: true, MachineID: "server", SessionID: "origin"})
+	setTasks(s, schedule.Task{ID: "job", Title: "Check", Prompt: "Check files", Repeat: schedule.RepeatOnce, At: time.Now().Add(time.Hour), Enabled: true, MachineID: "server", SessionID: "origin"})
 	const fields = `,"launcher":"codex","model":"test-model","execution_machine_id":"remote","cwd":"/work/project"`
 	save := func(rule, fields string, fresh bool, revision int, want int) {
 		t.Helper()
@@ -100,11 +63,11 @@ func TestTaskExecutionFreshRecurringTaskKeepsOriginAndUsesOverrides(t *testing.T
 				t.Fatalf("manual run: %d %s", r.Code, r.Body)
 			}
 		} else {
-			s.runDue(t.Context(), task.At)
-			s.sched.inflight.Wait()
+			s.schedule().RunDue(t.Context(), task.At)
+			s.schedule().SchedState().Inflight.Wait()
 		}
 		got := waitRuns(t, s, i)[i-1]
-		if got.Status != runOK || got.SessionID == "" || got.SessionID == "origin" || got.SessionID == last ||
+		if got.Status != schedule.RunOK || got.SessionID == "" || got.SessionID == "origin" || got.SessionID == last ||
 			got.MachineID != "remote" || got.Conversation != "new" || got.Manual != (i == 3) {
 			t.Fatalf("run %d did not make a fresh task conversation: %+v", i, got)
 		}
@@ -118,7 +81,7 @@ func TestTaskExecutionFreshRecurringTaskKeepsOriginAndUsesOverrides(t *testing.T
 	if stored.SessionID != "origin" || !stored.FreshEachRun || stored.Cwd != "/work/project" || stored.RunSessionID != last {
 		t.Fatalf("dispatch changed the task's saved configuration: %+v", stored)
 	}
-	if _, err := s.toolScheduleRoutine(t.Context(), "server", "origin", json.RawMessage(`{"id":"job","fresh_each_run":false}`)); err == nil || !strings.Contains(err.Error(), "原来的对话") {
+	if _, err := s.schedule().ToolScheduleRoutine(t.Context(), "server", "origin", json.RawMessage(`{"id":"job","fresh_each_run":false}`)); err == nil || !strings.Contains(err.Error(), "原来的对话") {
 		t.Fatalf("routine tool restored a source while overrides were set: %v", err)
 	}
 	save(interval, `,"launcher":"","model":"","execution_machine_id":"","cwd":""`, false, 1, http.StatusOK)
@@ -127,28 +90,6 @@ func TestTaskExecutionFreshRecurringTaskKeepsOriginAndUsesOverrides(t *testing.T
 	save(interval, `,"launcher":""`, false, 3, http.StatusOK)
 	if got, err := runNow(t, s, "job"); err != nil || got.SessionID != "origin" {
 		t.Fatalf("restoring the source: %+v %v", got, err)
-	}
-}
-
-func TestTaskExecutionOriginClearsHistoricalOverrides(t *testing.T) {
-	f := newFakeHub().withMachine()
-	s := newTestService(t, f)
-	setTasks(s, Task{ID: "job", Title: "Check", Prompt: "Check files", Repeat: repeatInterval, EveryMinutes: 30, Enabled: true, MachineID: "server", SessionID: "origin", ExecutionMachineID: "server", Cwd: "/work/project"})
-	setModel(t, s, "task.job", ModelBinding{Provider: "launcher.claude", Model: "test-model"})
-	body := `{"title":"Changed","prompt":"Check files","repeat":"interval","every_minutes":30,"enabled":true,"session_id":"origin"}`
-	if r := request(s, "PUT", "/api/v1/assistant/tasks/job", body); r.Code != http.StatusBadRequest {
-		t.Fatalf("historical overrides silently retained: %d %s", r.Code, r.Body.String())
-	}
-	body = strings.TrimSuffix(body, "}") + `,"execution_machine_id":"","cwd":"","launcher":"","model":"","effort":""}`
-	// Clearing overrides to continue the source needs no live model or directory validation.
-	f.devices = []Device{{ID: "server", Online: false}}
-	if r := request(s, "PUT", "/api/v1/assistant/tasks/job", body); r.Code != http.StatusOK {
-		t.Fatalf("clear historical overrides: %d %s", r.Code, r.Body.String())
-	}
-	task, _ := taskByID(s, "job")
-	record, err := s.modelRecord(context.Background(), "task.job")
-	if err != nil || task.SessionID != "origin" || task.Cwd != "" || task.ExecutionMachineID != "" || record.Binding != (ModelBinding{}) {
-		t.Fatalf("did not restore inheritance: %+v %+v %v", task, record, err)
 	}
 }
 
@@ -187,10 +128,10 @@ func TestTaskSourceFallbackDeliveryBoundary(t *testing.T) {
 			})
 			// The fixture's HTTP server stays outside the virtual-time bubble.
 			check := func(t *testing.T) {
-				setTasks(s, Task{ID: "job", Prompt: "Check files", Repeat: repeatOnce, Enabled: true, At: time.Now().Add(-time.Minute), MachineID: "server", SessionID: "origin"})
+				setTasks(s, schedule.Task{ID: "job", Prompt: "Check files", Repeat: schedule.RepeatOnce, Enabled: true, At: time.Now().Add(-time.Minute), MachineID: "server", SessionID: "origin"})
 				task, _ := taskByID(s, "job")
 				now := time.Now()
-				got, err := s.runTask(task, now, now, false, false)
+				got, err := s.schedule().RunTask(task, now, now, false, false)
 				if tc.fallback {
 					if err != nil || got.SessionID != "own" || own.Load() != 1 {
 						t.Fatalf("safe fallback: %+v %v source=%d own=%d", got, err, source.Load(), own.Load())
@@ -242,7 +183,7 @@ func TestTaskSourceOnOlderNodeFallsBackBeforeDelivery(t *testing.T) {
 		}
 		return map[string]string{"session_id": "own"}, nil
 	})
-	setTasks(s, Task{ID: "job", Prompt: "Check files", Repeat: repeatInterval, EveryMinutes: 30, Enabled: true, MachineID: "old", SessionID: "origin"})
+	setTasks(s, schedule.Task{ID: "job", Prompt: "Check files", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true, MachineID: "old", SessionID: "origin"})
 	got, err := runNow(t, s, "job")
 	if err != nil || got.MachineID != "server" || got.SessionID != "own" || source.Load() != 1 || own.Load() != 1 {
 		t.Fatalf("old source fallback: %+v %v source=%d own=%d", got, err, source.Load(), own.Load())
@@ -255,7 +196,7 @@ func TestTaskSourceOnOlderNodeFallsBackBeforeDelivery(t *testing.T) {
 func TestTaskSourceGoneOnAnExistingMachine(t *testing.T) {
 	f := newFakeHub().withMachine()
 	s := newTestService(t, f)
-	setTasks(s, Task{ID: "job", Prompt: "Check files", Repeat: repeatInterval, EveryMinutes: 30, Enabled: true, MachineID: "server", SessionID: "gone"})
+	setTasks(s, schedule.Task{ID: "job", Prompt: "Check files", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true, MachineID: "server", SessionID: "gone"})
 	got, err := runNow(t, s, "job")
 	if err != nil || got.SessionID == "" || got.SessionID == "gone" {
 		t.Fatalf("missing source did not fall back: %s %v", got.SessionID, err)
@@ -269,9 +210,9 @@ func TestTaskSourceGoneOnAnExistingMachine(t *testing.T) {
 func TestTaskSourceModelPreparationFallsBackBeforeSending(t *testing.T) {
 	s, f := pickFixture(t)
 	// Recurring runs are isolated from the main chat; a one-off can still continue it with its model pick.
-	setTasks(s, Task{ID: "job", Prompt: "Check files", Repeat: repeatOnce, Enabled: true, MachineID: "server", SessionID: "main"})
+	setTasks(s, schedule.Task{ID: "job", Prompt: "Check files", Repeat: schedule.RepeatOnce, Enabled: true, MachineID: "server", SessionID: "main"})
 	// This fixture supplies an authoritative launcher list: "gone" is refused before assistant.send.
-	if err := s.setModelPick(context.Background(), "main", &modelPick{MachineID: "server", Launcher: "gone", Model: "m"}); err != nil {
+	if err := s.models().SetModelPick(context.Background(), "main", &models.ModelPick{MachineID: "server", Launcher: "gone", Model: "m"}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := runNow(t, s, "job")
@@ -286,7 +227,7 @@ func TestTaskSourceModelPreparationFallsBackBeforeSending(t *testing.T) {
 func TestTaskSourceRejectsExplicitExecutionBeforeSending(t *testing.T) {
 	f := newFakeHub().withMachine()
 	s := newTestService(t, f)
-	setTasks(s, Task{ID: "job", Prompt: "Check files", Repeat: repeatInterval, EveryMinutes: 30, Enabled: true, MachineID: "server", SessionID: "origin", ExecutionMachineID: "server"})
+	setTasks(s, schedule.Task{ID: "job", Prompt: "Check files", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true, MachineID: "server", SessionID: "origin", ExecutionMachineID: "server"})
 	if _, err := runNow(t, s, "job"); err == nil || f.sent() != 0 {
 		t.Fatalf("explicit source context ignored: %v sent=%d", err, f.sent())
 	}
@@ -294,7 +235,7 @@ func TestTaskSourceRejectsExplicitExecutionBeforeSending(t *testing.T) {
 
 func TestTaskExecutionKnownMissingLauncherIsNotSubstituted(t *testing.T) {
 	s, f := pickFixture(t)
-	setTasks(s, Task{ID: "job", Prompt: "Check files", Repeat: repeatInterval, EveryMinutes: 30, Enabled: true})
+	setTasks(s, schedule.Task{ID: "job", Prompt: "Check files", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true})
 	setModel(t, s, "task.job", ModelBinding{Provider: "launcher.gone"})
 	if _, err := runNow(t, s, "job"); err == nil || f.sent() != 0 {
 		t.Fatalf("missing launcher was substituted: %v sent=%d", err, f.sent())
@@ -321,9 +262,9 @@ func TestTaskSourceFileRefusalRetriesOnlyTheOriginalConversation(t *testing.T) {
 		}
 		return nil, &rpc.Error{Code: "file_unavailable", Message: "file unavailable", Data: []byte(`{"delivered":"none","retryable":false}`)}
 	})
-	setTasks(s, Task{ID: "job", Title: "Review", Prompt: `<persona-context kind="file" machine="server" cwd="/work" launcher="claude" path="notes.txt">Notes</persona-context>` + "\n\nReview",
-		PromptSelections: true, Repeat: repeatOnce, At: time.Now().Add(-time.Minute), Enabled: true, MachineID: "server", SessionID: "origin"})
-	s.runDue(t.Context(), time.Now())
+	setTasks(s, schedule.Task{ID: "job", Title: "Review", Prompt: `<persona-context kind="file" machine="server" cwd="/work" launcher="claude" path="notes.txt">Notes</persona-context>` + "\n\nReview",
+		PromptSelections: true, Repeat: schedule.RepeatOnce, At: time.Now().Add(-time.Minute), Enabled: true, MachineID: "server", SessionID: "origin"})
+	s.schedule().RunDue(t.Context(), time.Now())
 	runs := waitRuns(t, s, 2)
 	if len(runs) != 2 || source.Load() != 2 || other.Load() != 0 || runs[0].DeliveryUnknown || runs[1].DeliveryUnknown || !runs[1].Retried {
 		t.Fatalf("refusal changed conversation or retry evidence: %+v source=%d other=%d", runs, source.Load(), other.Load())

@@ -1,10 +1,11 @@
+//go:build !assistant_shard || assistant_tools_prompts
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,12 +17,12 @@ import (
 )
 
 type skillImportHub struct {
-	Hub
+	Hub   Hub
 	calls []DeviceCall
 	err   error
 }
 
-func (h *skillImportHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (h *skillImportHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method != "skills.import" {
 		return h.Hub.DeviceCall(ctx, p)
 	}
@@ -39,7 +40,7 @@ func skillImportService(t *testing.T) (*Service, *skillImportHub) {
 	f.devices = []Device{{ID: "server", Home: "/home/example", Name: "Example computer"}}
 	s := newTestService(t, f)
 	h := &skillImportHub{Hub: f}
-	setHub(s, h)
+	setHub(s, &hubOver{Hub: f, deviceCall: h.deviceCall})
 	return s, h
 }
 
@@ -91,19 +92,6 @@ func TestSkillImportAuthorizedCurrentTargetAndStrictInput(t *testing.T) {
 	if len(h.calls) != 1 {
 		t.Fatal("unauthorized caller reached a node")
 	}
-}
-
-type changeWhileReading struct {
-	once func()
-	io.Reader
-}
-
-func (r *changeWhileReading) Read(p []byte) (int, error) {
-	if r.once != nil {
-		r.once()
-		r.once = nil
-	}
-	return r.Reader.Read(p)
 }
 
 func TestSkillImportEnvironmentChangeAndOffline(t *testing.T) {

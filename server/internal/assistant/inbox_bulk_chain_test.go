@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -32,11 +34,11 @@ func TestInboxBulkFilterIncludesIntermediatePendingOpen(t *testing.T) {
 					t.Run(fmt.Sprintf("depth=%d/bulk=%v/action=%s/%s", depth, bulkFirst, action, profile.name), func(t *testing.T) {
 						h, st := newBulkFailHub(t)
 						it := filingItem(h, "item")
-						h.inbox.file(it, time.Now().Add(-time.Minute), "user")
-						h.inbox.closeHandling(it, "user", time.Now().Add(-time.Minute))
+						h.Service.inbox.file(it, time.Now().Add(-time.Minute), "user")
+						h.Service.inbox.closeHandling(it, "user", time.Now().Add(-time.Minute))
 						if depth == 8 {
 							for len(it.Chain) < chainMax {
-								h.inbox.chainAdd(it, InboxChainEntry{Kind: ChainInstructed, Text: "Existing instruction"})
+								h.Service.inbox.chainAdd(it, InboxChainEntry{Kind: ChainInstructed, Text: "Existing instruction"})
 							}
 						}
 						initialChain, initialSeq := slices.Clone(it.Chain), it.ChainSeq
@@ -45,7 +47,7 @@ func TestInboxBulkFilterIncludesIntermediatePendingOpen(t *testing.T) {
 							item.Tier, item.Last = TierFYI, "1"
 						}
 						source.Source, tier.Tier = "example-source", TierAction
-						if failed := h.saveInbox(context.Background(), []*InboxItem{it, arrived, source, tier}); len(failed) != 0 {
+						if failed := h.Service.saveInbox(context.Background(), []*InboxItem{it, arrived, source, tier}); len(failed) != 0 {
 							t.Fatal("seeding stored rows failed")
 						}
 						mux := h.routes()
@@ -73,14 +75,15 @@ func TestInboxBulkFilterIncludesIntermediatePendingOpen(t *testing.T) {
 						var body string
 						var late *InboxItem
 						stage := -1 // read and written only inside the serialized store calls
-						probe := &filingProbeStore{inboxPutFailStore: st, beforeContext: func(ctx context.Context) {
+						st.beforeContext = func(ctx context.Context) {
 							var marked bool
 							stage, marked = ctx.Value(pendingChainIndex{}).(int)
 							st.failAll = marked && profile.fails(stage)
 							if !marked {
 								stage = -1
 							}
-						}, before: func(string, []byte) {
+						}
+						st.before = func(string, []byte) {
 							once.Do(func() {
 								code, list := inboxCall(t, mux, "GET", "/api/v1/inbox?sources=all", "")
 								visible := false
@@ -96,16 +99,16 @@ func TestInboxBulkFilterIncludesIntermediatePendingOpen(t *testing.T) {
 								if err != nil {
 									t.Fatal(err)
 								}
-								h.inbox.mu.Lock()
+								h.Service.inbox.mu.Lock()
 								arrived.Last = "2"
 								late = filingItem(h, "late")
 								late.Tier, late.Last, late.ArrivedOf, late.ArrivedAt = TierFYI, "1", "1", listedAt.Add(time.Second)
-								h.inbox.mu.Unlock()
+								h.Service.inbox.mu.Unlock()
 								body = fmt.Sprintf(`{"action":%q,"filter":{"source":"mail","tier":"fyi"},"as_of":%q}`, action, asOf)
 								for i := 1; i < depth; i++ {
 									index := i
 									go func() { results[index] <- call(index) }()
-									waitForItem(t, h, it.ID, func(*InboxItem) bool { return h.inbox.mark[it.ID] >= uint64(index+1) })
+									waitForItem(t, h, it.ID, func(*InboxItem) bool { return h.Service.inbox.mark[it.ID] >= uint64(index+1) })
 								}
 								if it.open() || st.doneAt(it.ID) == nil {
 									t.Error("the current and stored endpoints should both be closed")
@@ -126,8 +129,7 @@ func TestInboxBulkFilterIncludesIntermediatePendingOpen(t *testing.T) {
 									t.Errorf("filter retained an impossible open state or lost the committed one: %v", out)
 								}
 							}
-						}}
-						h.setStore(func() Store { return probe })
+						}
 						results[0] <- call(0)
 						for i, ch := range results {
 							select {
@@ -187,31 +189,31 @@ func TestInboxBulkFilterKeepsOlderPendingAfterNewerFailure(t *testing.T) {
 		t.Run(fmt.Sprint("depth=", depth), func(t *testing.T) {
 			h, st := newBulkFailHub(t)
 			it := filingItem(h, "item")
-			h.inbox.file(it, time.Now().Add(-time.Minute), "user")
-			h.inbox.closeHandling(it, "user", time.Now().Add(-time.Minute))
-			if failed := h.saveInbox(context.Background(), []*InboxItem{it}); len(failed) != 0 {
+			h.Service.inbox.file(it, time.Now().Add(-time.Minute), "user")
+			h.Service.inbox.closeHandling(it, "user", time.Now().Add(-time.Minute))
+			if failed := h.Service.saveInbox(context.Background(), []*InboxItem{it}); len(failed) != 0 {
 				t.Fatal("seeding the closed row failed")
 			}
 			// Construct each request's real mutation phase, then choose a save order independently of mutex waiters.
 			var writes []*inboxFiling
 			for i := 0; i < depth; i++ {
-				h.inbox.mu.Lock()
-				w := h.inbox.beginFiling(it, time.Now(), "user")
+				h.Service.inbox.mu.Lock()
+				w := h.Service.inbox.beginFiling(it, time.Now(), "user")
 				if i%2 == 0 {
 					it.DoneAt, it.DoneBy = nil, ""
 				} else {
-					h.inbox.file(it, w.now, w.why)
+					h.Service.inbox.file(it, w.now, w.why)
 					w.close = true
 				}
-				h.inbox.settleFiling(w)
+				h.Service.inbox.settleFiling(w)
 				writes = append(writes, w)
-				h.inbox.mu.Unlock()
+				h.Service.inbox.mu.Unlock()
 			}
 			mux := h.routes()
 			_, list := inboxCall(t, mux, "GET", "/api/v1/inbox", "")
 			body := fmt.Sprintf(`{"action":"done","filter":{"source":"mail"},"as_of":%q}`, list["as_of"])
 			st.failAll = true
-			if failed := h.saveInboxFilings(context.Background(), writes[depth-1:]); !failed[it.ID] {
+			if failed := h.Service.saveInboxFilings(context.Background(), writes[depth-1:]); !failed[it.ID] {
 				t.Fatal("the newest pending reopen did not fail")
 			}
 			if it.open() || st.doneAt(it.ID) == nil {
@@ -224,7 +226,7 @@ func TestInboxBulkFilterKeepsOlderPendingAfterNewerFailure(t *testing.T) {
 			}
 			for i, w := range writes[:depth-1] {
 				st.failAll = i%2 == 1 // older reopens commit, filings fail
-				if failed := h.saveInboxFilings(context.Background(), []*inboxFiling{w}); failed[it.ID] != st.failAll {
+				if failed := h.Service.saveInboxFilings(context.Background(), []*inboxFiling{w}); failed[it.ID] != st.failAll {
 					t.Fatalf("older stage %d outcome = %v", i, failed)
 				}
 			}

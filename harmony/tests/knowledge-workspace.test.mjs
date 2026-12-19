@@ -8,6 +8,8 @@ registerHooks({
   resolve(specifier, context, next) {
     if (context.parentURL?.endsWith('/KnowledgeWorkspace.ets') && specifier === './Wire')
       return { url: new URL('./Wire.ets', context.parentURL).href, shortCircuit: true };
+    if (context.parentURL?.endsWith('/KnowledgeWorkspace.ets') && specifier === '../core/KBCorrections')
+      return { url: new URL('../core/KBCorrections.ts', context.parentURL).href, shortCircuit: true };
     return next(specifier, context);
   },
   load(url, context, next) {

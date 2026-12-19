@@ -1,0 +1,7 @@
+self-hosted-runner:
+  # GitHub-hosted GA runner label added after actionlint v1.7.12 shipped.
+  labels:
+    - xcode-27
+    # Self-hosted macOS runner with the HarmonyOS toolchain (DevEco Studio) for the opt-in
+    # harmony-native.yml workflow (#23083).
+    - deveco

@@ -1,6 +1,6 @@
 # Workspace board (#1646)
 
-Off by default. Only after you turn on **Workflow board** under Settings › General › Agents in the web app does the sidebar show an entry, which opens `/workspace-board` (see "Toggle" below). A card binds one real code folder on one computer and can link several Agents in that folder; folders with no running Agent can keep their cards too.
+Off by default. Only after you turn on **Workflow board** under Settings › Agents › Agent preferences in the web app does the sidebar show an entry, which opens `/workspace-board` (see "Toggle" below). A card binds one real code folder on one computer and can link several Agents in that folder; folders with no running Agent can keep their cards too.
 
 ## Usage
 
@@ -93,13 +93,13 @@ The board belongs to the manager (`personad assistant`) (moved from the hub on 2
 
 ## Toggle (#2475)
 
-Not everyone needs this feature, so it is off by default and the user turns it on under Settings › General › Agents.
+Not everyone needs this feature, so it is off by default and the user turns it on under Settings › Agents › Agent preferences.
 
 - **Where it is stored**: the `settings` table in Postgres on the hub machine (read and written by the manager), key `workspace_board.settings`, value `{"enabled": bool}`. A hub belongs to one person, so the toggle follows the hub: it is the same across browsers and devices, and a change in another browser syncs instantly via the WS `workspace_board_settings` event. Endpoints are in [the protocol](../protocol/protocol.md#workspace-board).
 - **When off**: the sidebar shows no entry. Opening `/workspace-board` directly shows "Workflow board is off" and an **Open settings** button. The web app does not read the board or poll `/api/v1/workspaces` (the board component is not mounted at all). The board and workspace snapshots are not deleted and the endpoints keep working; turning it back on restores everything as it was.
 - **Compatibility**: before the toggle shipped, the board was shown to everyone, and people already using it must not lose it after upgrading. When no toggle value has been stored, the manager infers it from "has the board ever been changed": `workspace_board.revision > 0` (any change at all: bound a card, added / renamed / moved a column, and so on) counts as on, otherwise off. It does not go by "does the row exist": opening the page once used to write a default board at revision 0, so counting rows would turn it on for almost everyone who ever clicked in, and the toggle would be meaningless. People who only opened it and changed nothing have no data to lose. The inferred value is not written back; only the user's first flip of the toggle stores an explicit value, which wins from then on (a board turned off does not turn itself back on because it has data).
 - **When the switch can't be read**: a hub from before the switch answers 404. It showed the board to everyone, so the web app shows the board (or the update message below, when the board is missing too), and Settings › hub › Agents says the hub's version doesn't have this switch yet and to update the hub, with no switch; "a read-only device can't change this" is only for a device whose role really is read-only (`can_write` false). Any other failure before the hub ever answered (a 500, the hub unreachable) shows why, with **Retry**, on `/workspace-board` and in Settings, instead of loading forever; the next `hello` reads the switch again too. A failure after the hub answered once keeps the value it gave. A `workspace_board_settings` push after such a failure says on or off but not whether this device may change it: the page follows it, Settings shows the switch (not "read-only device"; a change the hub refuses is put back with its reason), and the switch is read again for `can_write`.
-- **Native clients**: iOS, Mac, watch, and Android have no board entry today and are unaffected; when they add one, they read the same endpoint.
+- **Native clients**: Android has a native board entry (`WorkspaceBoardScreen`, reading the same `/api/v1/workspaces` endpoint) that follows the same switch (`GET` / `PUT /api/v1/workspace-board/settings`): its sidebar entry stays visible and opening it shows the off state when the switch is off. iOS, Mac, and watch have no native board entry yet; when they add one, they read the same endpoint.
 - **Why not an extension**: the board is a draggable React page, its data is in Postgres, and it depends on the node's `workspaces.list` / `workspace.resolve` RPCs. An extension's declarative `nav_page` cannot carry that.
 
 ## Workspaces and status
@@ -133,3 +133,15 @@ A Session's optional `workspace_cwd` is the physical folder verified by the node
 ## Origins and boundaries
 
 The interaction model follows the workspace board in [the open-source Orca project](https://github.com/stablyai/orca): manual columns are separate from Agent status, and done is separate from archived. This implementation does not copy Orca's code or assets. Binding plain folders is Persona's adaptation. This phase does not manage creating, deleting, or merging worktrees, does not sync external task status, and includes no autonomous task execution engine.
+
+## Bounded explicit catalog refresh
+
+`GET /api/v1/workspaces` keeps its fast cached response and shared background discovery for callers without parameters.
+After an acknowledged workspace creation, rename or removal, and on a manual refresh, the web requests `?fresh=1`.
+This waits at most 1.5 seconds for discovery admitted after that request, draining any older in-flight poll first.
+Each node retains its one-second budget. On timeout or discovery failure the response keeps available snapshots and
+sets `stale: true`; a successful fresh read sets `stale: false`. No new parameter is required of older clients.
+The web catalog retains this stale marker rather than treating fallback as confirmed fresh data.
+
+A mutation acknowledged while the page is hidden records a pending fresh read; returning to the foreground performs it.
+Until a fresh result succeeds, later polls preserve the fresh requirement rather than replacing it with a cached read.

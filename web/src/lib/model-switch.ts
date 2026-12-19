@@ -5,14 +5,24 @@
 // message (server/internal/node/model_switch.go).
 import { t } from "../i18n";
 import { agentId, sessionAgent } from "./agent-kind";
-import { activityOf, backgroundWaiting, sessionCan } from "./format";
+import { activityOf, backgroundWaiting, isStoppedAgent, sessionCan } from "./format";
 import type { AgentModel } from "./launcher-models";
 import type { Session } from "./types";
+
+/** Whether `s` is a stopped or offline Claude Code terminal session whose permission mode, model,
+ *  and effort can be saved now to take effect on its next start. */
+export function stoppedClaudeModes(s: Session | undefined): boolean {
+  if (!s || s.assistant || s.source_kind || s.agent_surface === "desktop") return false;
+  if (s.agent && s.agent !== "claude") return false;
+  if (s.capabilities?.modes === false && s.capabilities?.model === false) return false;
+  return isStoppedAgent(s) || activityOf(s) === "offline";
+}
 
 /** Explicit runtime capability takes precedence. Older sources retain the Claude Code terminal heuristic.
  * Persona conversations use their own model controls. */
 export function canSwitchModel(s: Session | undefined): boolean {
   if (!s || s.assistant) return false;
+  if (stoppedClaudeModes(s)) return s.capabilities?.model !== false;
   if (s.capabilities?.model !== undefined) return s.capabilities.model && sessionCan(s, "send") && activityOf(s) !== "offline";
   if (s.source_kind) return false;
   if (s.agent && s.agent !== "claude") return false;
@@ -84,7 +94,8 @@ export const isModelCommand = (draft: string) => draft.trim() === "/model";
 
 // ── opening the panel from the composer ──────────────────────────────────────
 
-type Opener = () => void;
+export type ModelPickerIntent = { intent: "switch-account"; launcher: string; model?: string };
+type Opener = (intent?: ModelPickerIntent) => void;
 const openers = new Map<string, Opener>();
 
 /** The model pill of the conversation `key` answers `/model` Enter with its panel; returns the unsubscribe. */
@@ -97,9 +108,10 @@ export function onModelPicker(key: string, open: Opener): () => void {
 
 /** Opens the conversation's model panel; false when it has none (the agent has no model switch): the composer then sends
  *  the text as it always did. */
-export function requestModelPicker(key: string): boolean {
+export function requestModelPicker(key: string, intent?: ModelPickerIntent): boolean {
   const open = openers.get(key);
   if (!open) return false;
-  open();
+  if (intent) open(intent);
+  else open();
   return true;
 }

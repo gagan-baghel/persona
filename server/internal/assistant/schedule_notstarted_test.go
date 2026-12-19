@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -5,6 +7,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 )
 
 // A one-off follow-up whose run cannot start (its machine offline) was its only run: it is told and tried once more,
@@ -15,9 +19,9 @@ func TestAOneOffThatCannotStartIsToldAndRetriedOnce(t *testing.T) {
 	h.runRetry = 50 * time.Millisecond
 	n.failAssistant = errors.New("machine is offline")
 	setTasks(h,
-		Task{ID: "fu", Title: "看一眼 CI", Prompt: "看一眼 CI", Repeat: repeatOnce, At: time.Now().Add(-time.Minute), Enabled: true, CreatedBy: "assistant"},
-		Task{ID: "p", Title: "巡检", Prompt: "巡检", Repeat: repeatInterval, EveryMinutes: 30, At: time.Now().Add(-time.Minute), Enabled: true})
-	h.runDue(context.Background(), time.Now())
+		schedule.Task{ID: "fu", Title: "看一眼 CI", Prompt: "看一眼 CI", Repeat: schedule.RepeatOnce, At: time.Now().Add(-time.Minute), Enabled: true, CreatedBy: "assistant"},
+		schedule.Task{ID: "p", Title: "巡检", Prompt: "巡检", Repeat: schedule.RepeatInterval, EveryMinutes: 30, At: time.Now().Add(-time.Minute), Enabled: true})
+	h.schedule().RunDue(context.Background(), time.Now())
 
 	runs := waitRuns(t, h, 3) // the follow-up, the patrol, the follow-up's retry
 	time.Sleep(300 * time.Millisecond)
@@ -27,7 +31,7 @@ func TestAOneOffThatCannotStartIsToldAndRetriedOnce(t *testing.T) {
 	}
 	retried := 0
 	for _, r := range runs {
-		if r.Status != runFailed {
+		if r.Status != schedule.RunFailed {
 			t.Fatalf("every run failed: %+v", r)
 		}
 		if r.Retried {
@@ -67,10 +71,10 @@ func TestAOneOffDeletedAfterItCouldNotStartIsNotRetried(t *testing.T) {
 	h := newStorelessService(t, n)
 	h.runRetry = 100 * time.Millisecond
 	n.failAssistant = errors.New("machine is offline")
-	setTasks(h, Task{ID: "fu", Title: "看一眼 CI", Prompt: "看一眼 CI", Repeat: repeatOnce, At: time.Now().Add(-time.Minute), Enabled: true})
-	h.runDue(context.Background(), time.Now())
+	setTasks(h, schedule.Task{ID: "fu", Title: "看一眼 CI", Prompt: "看一眼 CI", Repeat: schedule.RepeatOnce, At: time.Now().Add(-time.Minute), Enabled: true})
+	h.schedule().RunDue(context.Background(), time.Now())
 	waitRuns(t, h, 1)
-	if _, err := h.deleteTask(context.Background(), "fu"); err != nil {
+	if _, err := h.schedule().DeleteTask(context.Background(), "fu"); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(400 * time.Millisecond)

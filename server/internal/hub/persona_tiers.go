@@ -199,6 +199,7 @@ func (h *Hub) setPersonaTier(ctx context.Context, id string, t *personaTiers, ke
 	if key != before {
 		h.logf("persona %s: tier %s → %s", id, before, key)
 		h.broadcast(map[string]any{"type": "personas"})
+		h.meshTouch()
 	}
 }
 

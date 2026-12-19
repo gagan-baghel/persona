@@ -67,7 +67,7 @@ final class IPadLayoutTests: XCTestCase {
         let menu = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "分组")).firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 20), app.debugDescription)
         menu.tap()
-        let item = app.buttons["机器"]
+        let item = app.buttons["资源"]
         XCTAssertTrue(item.waitForExistence(timeout: 5), app.debugDescription)
         item.tap()
         // The cards, not the machine names on the Agents rows in the list column.

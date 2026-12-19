@@ -1,0 +1,52 @@
+# The idle fresh_segment rotation's component mappings (internal/assistant/autofresh, #7891): the minute loop and its
+# sweep over the main conversation and the direction leaders, which conversations are idle enough to rotate, the probe
+# of an active segment's compactions and items, the automatic conversations_switch batch that opens a fresh segment,
+# what a settled batch leaves (cooldown, backoff, pruning), and the last rotation's receipt a conversation shows.
+# Replay it from server/ on the commit before the move, after the preparation commit (put the root's side of the
+# rotation apart in autofresh_wire.go):
+#   go run ./scripts/assistant_extract -export-members \
+#     -set auto_fresh_segment.go \
+#     -field zzautofresh -to internal/assistant/autofresh \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/autofresh.map rewrite
+# -tests is left out: no test moves with the set (each root test that reaches it runs the root's own code too), and
+# the root's one test that names the set's own names is edited by hand (below).
+# Then the hand edits, which the move's commit lists: s.zzautofresh.X becomes s.autoFresh().X (autofresh_wire.go
+# makes the component on each use: it holds no state, its book is the conversation switch book's Rotations, so the
+# Service gains no field and service.go comes back from the commit before the move); the generated
+# zzautofresh_wire.go folds into autofresh_wire.go, whose adapter answers the narrow Host methods itself (the
+# preparation's root methods autoFreshRolesNow, autoFreshTargetMachine, autoFreshRotates, autoFreshMainCompact,
+# autoFreshHistoryTimeout and autoFreshExecutionNow go); the component implements segmentrotate.Host itself
+# (autoFreshHost's methods become the component's, and the sweep hands the book the component); every method takes
+# the receiver s, as the root's did; doc comments on the component's exported methods; autofresh/host.go
+# (the package doc, the layer, the Host over platform.Base, each method's doc); autofresh/shared.go (the copy below);
+# the import of todo/runtime named todoruntime; autofresh/hooks.go for what only the root's test calls
+# (PersistedCoolingDown); autofresh/host_test.go builds the component on the platform's fake; service_run.go comes
+# back from the commit before the move and keeps calling the root's one-line forwarder autoFreshSegmentLoop; the
+# root's TestAutoFreshSegmentManagerConfigAndBoundedRender reads the targets through the component's Targets and the
+# persisted cooldown through the hook; and the comments that name the moved file.
+#
+# What stays in the root, and why: the policy the rotation runs under (autoFreshSegmentPolicy, readAutoFreshSegmentConfig
+# in autofresh_wire.go), read from the owner's saved settings and the manager's own config (ownconfig.go,
+# auto_fresh_segment_settings.go, which the settings v2 files call); the settings and direction reads behind the Host's
+# Roles, TargetMachine and Rotates; and the tests that run the rotation's policy and the switch through the whole
+# Service (auto_fresh_segment_settings_test.go, conversations_switch_fresh_segment_test.go).
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host autoFreshSegmentPolicy Policy
+host autoFreshRolesNow Roles
+host autoFreshTargetMachine TargetMachine
+host autoFreshRotates Rotates
+host autoFreshMainCompact MainAutoCompact
+host autoFreshHistoryTimeout HistoryTimeout
+host autoFreshExecutionNow ExecutionNow
+
+# Root objects: the to-do runtime's activity read, and the component's own copy (shared.go).
+ident backgroundRunning runtime.BackgroundRunning github.com/nwverse/persona/server/internal/assistant/todo/runtime
+ident randomHex randomHex
+
+# What the rest of the package uses of the set, under the component's names.
+export autoFreshSegmentLoop Loop
+export autoFreshSegmentsLocked SettleLocked
+export lastAutoFreshSegment LastSegment
+export autoFreshRoles Roles
+export newAutoFreshRoles NewRoles

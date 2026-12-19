@@ -2,7 +2,11 @@
 from pathlib import Path
 import re
 import subprocess
+import sys
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 CI = (ROOT / "scripts/ci/android.sh").read_text()
@@ -40,7 +44,7 @@ def gradle_problems(gradle):
 def resolved(env):
     """Run the CI script's own assignment with only [env] set and return what it resolves to."""
     line = next(line for line in CI.splitlines() if line.startswith("BUILD_COMMIT="))
-    done = subprocess.run(["bash", "-c", line + '\nprintf %s "$BUILD_COMMIT"'], env=env, capture_output=True, text=True, check=True)
+    done = subprocess.run([host_bash.bash(), "-c", line + '\nprintf %s "$BUILD_COMMIT"'], env=env, capture_output=True, text=True, check=True)
     return done.stdout
 
 

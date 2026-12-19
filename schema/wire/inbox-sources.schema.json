@@ -11,6 +11,15 @@
   },
   "x-guard": ["arkts", "rust"],
   "$defs": {
+    "InboxSourceChoice": {
+      "type": "object",
+      "required": ["source"],
+      "properties": {
+        "source": {"type": "string"},
+        "source_label": {"type": "string"},
+        "name": {"type": "string"}
+      }
+    },
     "InboxStoredSources": {
       "description": "Core-computed source presence. Lark covers both lark and larkcli items. These are facts about retained data, independent of whether the corresponding module or extension is offered.",
       "type": "object",

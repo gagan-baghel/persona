@@ -1,0 +1,17 @@
+{
+  "title": "浏览器扩展",
+  "hint": "不离开当前网页，就能标记内容并写下批注。",
+  "download": "下载 ZIP",
+  "download_failed": "无法获取扩展 ZIP。请重试，或更新你的 Persona 服务器。",
+  "setup": "安装指南",
+  "step_extract": "下载上方的 ZIP 压缩包，并解压到一个可以保留的文件夹。",
+  "step_install": "在 Chrome 中打开 {page}，开启「开发者模式」，点击「加载已解压的扩展程序」，再选择解压后的文件夹。",
+  "step_connect": "从浏览器工具栏打开 Persona，粘贴此 Persona 地址，再按提示登录。",
+  "copy_chrome_page": "复制 Chrome 扩展页地址",
+  "copy_hub_address": "复制 Persona 地址",
+  "paired": "已配对的扩展",
+  "paired_status": "已配对",
+  "revoke_effect": "扩展将断开连接，需要重新配对。",
+  "none": "尚未配对任何浏览器扩展。",
+  "names_only": "此列表只按设备名称归类，不验证扩展身份。其他连接仍可在「设备」的其余列表中管理。"
+}

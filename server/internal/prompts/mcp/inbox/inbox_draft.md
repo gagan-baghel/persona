@@ -1,4 +1,4 @@
-Legacy inbox_suggest `reply`. Prefer inbox_suggest. Draft a reply for this conversation’s inbox item. It waits in the user's inbox; they read it and send it with one tap (you never send it yourself). `text` is the reply in the user's voice, ready to go out as it is: no blanks to fill in (【…】) — leave out what you could not find and say so in `note`; `note` is one or two sentences on what you found and where, for the user to check the draft against. For a Feishu sheet / Base item, `changes` proposes moving rows' status (ref, field and one of the values the item lists); they are made when the user sends. Call it once, at the end.{{template "shared/mcp_language" .}}
+Legacy alias of inbox_suggest `reply` (prefer inbox_suggest). Queues a ready-to-send reply draft (no blanks); put findings/omissions in `note` and optional row status moves in `changes`. Call once. {{template "shared/visible_write_entities" .}} {{template "shared/visible_write_im" .}}{{template "shared/mcp_language" .}}
 
 ```json
 {

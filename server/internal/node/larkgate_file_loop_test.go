@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -139,6 +138,7 @@ func TestLarkFileLoopAndVariableNoteOtherModes(t *testing.T) {
 		{"note, bypass", proto.ModeBypass, note, true, false, "", 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			needsLarkGate(t) // the Lark card and the known reads come from the lark module's gate rules
 			n := codexTestNode(t)
 			fh := withFakeHub(t, n)
 			const sid = "11111111-1111-4111-8111-111111111111"
@@ -146,9 +146,9 @@ func TestLarkFileLoopAndVariableNoteOtherModes(t *testing.T) {
 			cfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
 			n.larkRisks = map[string]string{"\x00docs +fetch": "read", "\x00docs +create": "write"}
 			n.mu.Lock()
-			n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
+			n.setPolicy(cfg, time.Now().Add(time.Hour))
 			if tc.assistant {
-				n.procs[sid] = &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})}
+				n.processes.Register(sid, "", &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})})
 			}
 			n.mu.Unlock()
 			n.persistModes(sid, tc.mode, "")
@@ -164,7 +164,7 @@ func TestLarkFileLoopAndVariableNoteOtherModes(t *testing.T) {
 			if err != nil || decision != tc.want || len(cards) != tc.cards {
 				t.Fatalf("decision=%q reason=%q err=%v cards=%d, want %q/%d", decision, reason, err, len(cards), tc.want, tc.cards)
 			}
-			if len(cards) > 0 && (cards[0].ToolName != tc.title || !strings.Contains(cards[0].Summary, "整条显示")) {
+			if len(cards) > 0 && (cards[0].ToolName != tc.title || cards[0].GatedCommand == nil || !cards[0].GatedCommand.Script) {
 				t.Fatalf("card %q %q, want the whole command on a %q card", cards[0].ToolName, cards[0].Summary, tc.title)
 			}
 		})

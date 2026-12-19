@@ -1,0 +1,112 @@
+{
+  "string": [
+    {
+      "name": "recording_minutes_failed",
+      "value": "纪要生成失败，请尝试重新生成。"
+    },
+    {
+      "name": "recording_minutes_failed_truncated",
+      "value": "纪要生成失败：模型输出超出长度上限，请尝试重新生成。"
+    },
+    {
+      "name": "recording_minutes_failed_timeout",
+      "value": "纪要生成失败：模型多次响应超时，请尝试重新生成。"
+    },
+    {
+      "name": "recording_minutes_failed_refused",
+      "value": "纪要生成失败：模型拒绝生成本次纪要，请尝试重新生成。"
+    },
+    {
+      "name": "recording_minutes_failed_unusable",
+      "value": "纪要生成失败：模型返回的内容无法整理为纪要，请尝试重新生成。"
+    },
+    {
+      "name": "recording_minutes_earlier_failed",
+      "value": "当前显示的是上一次生成的纪要。{reason}"
+    },
+    {
+      "name": "recording_minutes_materials_truncated",
+      "value": "分享材料内容较长，仅纳入了前段正文；完整内容请查看原材料。"
+    },
+    {
+      "name": "recording_minutes_regenerate",
+      "value": "重新生成"
+    },
+    {
+      "name": "share_copyable_link_prompt",
+      "value": "获取可复制链接，同时保留此前分享的链接。"
+    },
+    {
+      "name": "share_link_unrecoverable_notice",
+      "value": "无法取回这个链接。此前分享的链接已保留。"
+    },
+    {
+      "name": "share_refusal_source_unsupported",
+      "value": "这类会话不支持分享。"
+    },
+    {
+      "name": "share_refusal_source_limit",
+      "value": "此会话已超出安全分享上限。"
+    },
+    {
+      "name": "share_refusal_node_outdated",
+      "value": "这台电脑上的 Persona 需要更新。"
+    },
+    {
+      "name": "share_refusal_machine_offline",
+      "value": "电脑当前不可用。"
+    },
+    {
+      "name": "share_refusal_mesh_machine_unsupported",
+      "value": "通过其他 hub 连接的电脑暂不支持分享。"
+    },
+    {
+      "name": "share_refusal_manager_unsupported",
+      "value": "此助手尚不支持分享。"
+    },
+    {
+      "name": "share_refusal_preview_required",
+      "value": "请生成并检查新的预览，然后确认。"
+    },
+    {
+      "name": "share_guidance_source_unsupported_title",
+      "value": "无法分享此会话"
+    },
+    {
+      "name": "share_guidance_source_limit_title",
+      "value": "会话超出分享上限"
+    },
+    {
+      "name": "share_guidance_node_outdated_title",
+      "value": "Persona 需要更新"
+    },
+    {
+      "name": "share_guidance_machine_offline_title",
+      "value": "电脑当前不可用"
+    },
+    {
+      "name": "share_guidance_mesh_unsupported_title",
+      "value": "暂不支持通过其他 Hub 分享"
+    },
+    {
+      "name": "share_guidance_manager_unsupported_title",
+      "value": "助手暂不支持分享"
+    },
+    {
+      "name": "share_guidance_link_unrecoverable_title",
+      "value": "无法取回可复制链接"
+    },
+    {
+      "name": "share_guidance_preview_required_title",
+      "value": "需要重新预览"
+    },
+    {
+      "name": "inbox_source_label_default",
+      "value": "标签"
+    },
+    {
+      "name": "phone_strip_more",
+      "value": "更多"
+    }
+  ]
+}

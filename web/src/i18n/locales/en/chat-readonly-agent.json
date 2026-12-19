@@ -1,0 +1,8 @@
+{
+  "reason": "This conversation is read-only. Persona can no longer send messages to this Agent.",
+  "stopped": "This Agent has stopped. Its conversation is still available.",
+  "computer_offline": "The original computer is offline.",
+  "resuming": "Resuming this Agent…",
+  "start_new": "Start a new Agent from here",
+  "context": "Continue the work from this conversation."
+}

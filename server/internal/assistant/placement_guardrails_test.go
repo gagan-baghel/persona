@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -10,6 +12,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/models"
 )
 
 const placementGuardrailVerdictsPath = "/api/v1/assistant/placement/machine-verdicts"
@@ -150,7 +154,7 @@ func TestPlacementMachineVerdictBlocksExplicitMachineAndAuditsForce(t *testing.T
 	if err == nil || !strings.Contains(err.Error(), "machine_blocked_by_scheduler") || !strings.Contains(err.Error(), "maintenance window") {
 		t.Fatalf("blocked task_plan error = %v, want code and scheduler reason", err)
 	}
-	if starts := taskStartMachines(e.f.fakeHub); len(starts) != 0 {
+	if starts := taskStartMachines(e.f.Hub.(*fakeHub)); len(starts) != 0 {
 		t.Fatalf("blocked task started sessions: %v", starts)
 	}
 
@@ -175,7 +179,7 @@ func TestPlacementMachineVerdictBlocksExplicitMachineAndAuditsForce(t *testing.T
 	if !strings.Contains(res, "plan_") {
 		t.Fatalf("forced task_plan response = %q", res)
 	}
-	waitFor(t, "forced task starts", func() bool { return len(taskStartMachines(e.f.fakeHub)) == 1 && e.s.taskStarting.Load() == 0 })
+	waitFor(t, "forced task starts", func() bool { return len(taskStartMachines(e.f.Hub.(*fakeHub))) == 1 && e.s.taskStarting.Load() == 0 })
 
 	rec = e.doReq(http.MethodGet, "/api/v1/assistant/placement/audit?limit=200", roleExtension, "sched-ext", "")
 	out = placementGuardrailDecode(t, rec.Body.String())
@@ -229,7 +233,7 @@ func TestPlacementMachineVerdictExpiryAndLeaseExpiryFailOpen(t *testing.T) {
 			if _, err := e.s.toolTaskPlan(context.Background(), "conv_pub", placementGuardrailPlanArgs(t, "Fail open task", "linux-idle", false, "")); err != nil {
 				t.Fatalf("expired guard refused task: %v", err)
 			}
-			waitFor(t, "fail-open task starts", func() bool { return len(taskStartMachines(e.f.fakeHub)) == 1 && e.s.taskStarting.Load() == 0 })
+			waitFor(t, "fail-open task starts", func() bool { return len(taskStartMachines(e.f.Hub.(*fakeHub))) == 1 && e.s.taskStarting.Load() == 0 })
 		})
 	}
 }
@@ -252,7 +256,7 @@ func TestPlacementMachineVerdictThrottledAssignWarning(t *testing.T) {
 	if !ok || len(warnings) != 1 || warnings[0] != "machine_throttled_by_scheduler: use sparingly" {
 		t.Fatalf("throttled warnings = %#v", out["warnings"])
 	}
-	waitFor(t, "throttled task starts", func() bool { return len(taskStartMachines(e.f.fakeHub)) == 1 && e.s.taskStarting.Load() == 0 })
+	waitFor(t, "throttled task starts", func() bool { return len(taskStartMachines(e.f.Hub.(*fakeHub))) == 1 && e.s.taskStarting.Load() == 0 })
 	p, err := e.s.loadPlan(context.Background(), planID)
 	if err != nil {
 		t.Fatal(err)
@@ -275,7 +279,7 @@ func TestTaskPlanExplicitMachineThrottledReturnsWarning(t *testing.T) {
 	if !strings.Contains(res, `"warnings":["machine_throttled_by_scheduler: use sparingly"]`) {
 		t.Fatalf("task_plan throttled response lacks warning: %q", res)
 	}
-	waitFor(t, "throttled explicit task starts", func() bool { return len(taskStartMachines(e.f.fakeHub)) == 1 && e.s.taskStarting.Load() == 0 })
+	waitFor(t, "throttled explicit task starts", func() bool { return len(taskStartMachines(e.f.Hub.(*fakeHub))) == 1 && e.s.taskStarting.Load() == 0 })
 }
 
 func TestPlacementAssignBlockedReturns422AndForceStartsOnce(t *testing.T) {
@@ -295,7 +299,7 @@ func TestPlacementAssignBlockedReturns422AndForceStartsOnce(t *testing.T) {
 	if out["code"] != "machine_blocked_by_scheduler" || out["reason"] != "maintenance window" {
 		t.Fatalf("blocked assign body = %#v", out)
 	}
-	if starts := taskStartMachines(e.f.fakeHub); len(starts) != 0 {
+	if starts := taskStartMachines(e.f.Hub.(*fakeHub)); len(starts) != 0 {
 		t.Fatalf("blocked assignment started sessions: %v", starts)
 	}
 	p, err := e.s.loadPlan(context.Background(), planID)
@@ -322,8 +326,8 @@ func TestPlacementAssignBlockedReturns422AndForceStartsOnce(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("forced assign = %d %s", rec.Code, rec.Body.String())
 	}
-	waitFor(t, "forced assignment starts", func() bool { return len(taskStartMachines(e.f.fakeHub)) == 1 && e.s.taskStarting.Load() == 0 })
-	if starts := taskStartMachines(e.f.fakeHub); len(starts) != 1 || starts[0] != "linux-idle" {
+	waitFor(t, "forced assignment starts", func() bool { return len(taskStartMachines(e.f.Hub.(*fakeHub))) == 1 && e.s.taskStarting.Load() == 0 })
+	if starts := taskStartMachines(e.f.Hub.(*fakeHub)); len(starts) != 1 || starts[0] != "linux-idle" {
 		t.Fatalf("forced assignment starts = %v", starts)
 	}
 	auditRec := e.doReq(http.MethodGet, "/api/v1/assistant/placement/audit?limit=200", roleFull, "", "")
@@ -337,7 +341,7 @@ func TestPlacementAssignBlockedReturns422AndForceStartsOnce(t *testing.T) {
 	if auditID == "" {
 		t.Fatalf("forced audit not returned: %s", auditRec.Body.String())
 	}
-	rawAudit, ok := e.store.rawSetting("placement." + auditID)
+	rawAudit, ok := e.store.Raw("placement." + auditID)
 	if !ok {
 		t.Fatal("forced assignment audit event was not persisted")
 	}
@@ -359,10 +363,10 @@ func TestPlacementAssignNodeRPCTimeoutLeavesTaskImmediatelyReassignable(t *testi
 		e.s.placementSched.assignRPCBudget = time.Second
 		_ = e.doReq(http.MethodGet, "/api/v1/assistant/placement/pending", roleExtension, "sched-ext", "")
 		planID, todoID := placementGuardrailPendingTask(t, e, "Hung node assignment")
-		e.s.health.recs = map[string]*LauncherHealth{}
-		e.s.recordHealth(context.Background(), "linux-idle", "codex", healthResult{err: "previous failure", source: healthSourceCheck})
+		e.s.models().HealthState().Recs = map[string]*models.LauncherHealth{}
+		e.s.models().RecordHealth(context.Background(), "linux-idle", "codex", models.HealthResult{Err: "previous failure", Source: models.HealthSourceCheck})
 		e.f.mu.Lock()
-		e.f.checkWait = func(ctx context.Context) error {
+		e.f.Hub.(*fakeHub).checkWait = func(ctx context.Context) error {
 			<-ctx.Done()
 			return ctx.Err()
 		}
@@ -382,7 +386,7 @@ func TestPlacementAssignNodeRPCTimeoutLeavesTaskImmediatelyReassignable(t *testi
 		if elapsed < time.Second || elapsed >= 8*time.Second {
 			t.Fatalf("timeout returned after %s, want injected 1s budget and under 8s", elapsed)
 		}
-		if starts := taskStartMachines(e.f.fakeHub); len(starts) != 0 {
+		if starts := taskStartMachines(e.f.Hub.(*fakeHub)); len(starts) != 0 {
 			t.Fatalf("timed-out assignment started sessions: %v", starts)
 		}
 		p, err := e.s.loadPlan(context.Background(), planID)
@@ -394,7 +398,7 @@ func TestPlacementAssignNodeRPCTimeoutLeavesTaskImmediatelyReassignable(t *testi
 		}
 
 		e.f.mu.Lock()
-		e.f.checkWait = nil
+		e.f.Hub.(*fakeHub).checkWait = nil
 		e.f.mu.Unlock()
 		synctest.Wait()
 		rec = e.doReq(http.MethodPost, "/api/v1/assistant/placement/"+todoID+"/assign", roleExtension, "sched-ext",
@@ -403,7 +407,7 @@ func TestPlacementAssignNodeRPCTimeoutLeavesTaskImmediatelyReassignable(t *testi
 			t.Fatalf("healthy reassignment = %d %s, want 200 without conflict", rec.Code, rec.Body.String())
 		}
 		synctest.Wait()
-		starts := taskStartMachines(e.f.fakeHub)
+		starts := taskStartMachines(e.f.Hub.(*fakeHub))
 		if len(starts) != 1 || starts[0] != "linux-heavy" {
 			t.Fatalf("starts after timeout and reassignment = %v, want only linux-heavy", starts)
 		}

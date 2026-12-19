@@ -20,8 +20,10 @@ let onClose: () => void;
 
 const flush = () => act(async () => { await Promise.resolve(); });
 const prompt = () => document.querySelector<HTMLTextAreaElement>("#plan-plan-0-prompt")!;
-const advanced = () => document.querySelector<HTMLElement>('[data-testid="plan-edit-advanced-0"] > summary')!;
-const advancedOpen = () => advanced().parentElement!.hasAttribute("open");
+const advanced = () => document.querySelector<HTMLElement>('[data-testid="plan-edit-advanced-0"] > button[aria-expanded]')!;
+const advancedOpen = () => advanced().getAttribute("aria-expanded") === "true";
+const header = (row: Element) => row.querySelector<HTMLButtonElement>(":scope > button[aria-expanded]")!;
+const isOpen = (row: Element) => header(row).getAttribute("aria-expanded") === "true";
 const click = async (element: HTMLElement) => {
   await act(async () => element.click());
   await flush();
@@ -60,7 +62,9 @@ describe("Plan Edit two-layer form", () => {
     expect(document.activeElement).toBe(prompt());
     expect(prompt().compareDocumentPosition(advanced()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(advancedOpen()).toBe(false);
-    expect(document.querySelector<HTMLInputElement>("#plan-plan-0-cwd")!.value).toBe("/work/report");
+    // folded, the controls stay mounted but inert; the header still says what they hold
+    expect(document.querySelector("#plan-plan-0-cwd")?.closest("[inert]")).not.toBeNull();
+    expect(advanced().textContent).toContain("/work/report");
     expect(document.querySelector<HTMLInputElement>("#plan-plan-0-title")!.value).toBe("Write a report");
     expect(document.querySelector<HTMLSelectElement>("#plan-plan-0-machine")!.value).toBe("computer");
   });
@@ -78,6 +82,7 @@ describe("Plan Edit two-layer form", () => {
     expect(advanced().textContent).toContain("model-custom");
     expect(advanced().textContent).toContain(t("assistant-taskeditor.plan_edit_advanced_configured"));
     expect(prompt().value).toBe("Summarize the expanded notes");
+    await click(advanced());
     expect(document.querySelector<HTMLInputElement>("#plan-plan-0-cwd")!.value).toBe("/work/custom");
     await click([...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === t("assistant-tasks.plan_start"))!);
     expect(onStart).toHaveBeenCalledWith([{
@@ -96,19 +101,19 @@ describe("Plan Edit two-layer form", () => {
     await act(async () => root.render(<PlanEditDialog key="multi" plan={multi} original={multi} onStart={onStart} onClose={onClose} />));
     await flush();
     expect(document.activeElement).toBe(document.querySelector("#plan-plan-0-prompt"));
-    const rows = [...document.querySelectorAll<HTMLDetailsElement>('[data-testid^="plan-edit-advanced-"]')];
+    const rows = [...document.querySelectorAll<HTMLElement>('[data-testid^="plan-edit-advanced-"]')];
     expect(rows).toHaveLength(2);
-    expect(rows.every((row) => !row.open)).toBe(true);
-    const secondSummary = rows[1]!.querySelector("summary")!;
+    expect(rows.every((row) => !isOpen(row))).toBe(true);
+    const secondSummary = header(rows[1]!);
     secondSummary.focus();
     await click(secondSummary);
-    expect(rows[0]!.open).toBe(false);
-    expect(rows[1]!.open).toBe(true);
+    expect(isOpen(rows[0]!)).toBe(false);
+    expect(isOpen(rows[1]!)).toBe(true);
     expect(document.activeElement).toBe(secondSummary);
     expect(document.querySelector<HTMLInputElement>("#plan-plan-1-cwd")!.value).toBe("/work/second");
     expect(document.querySelector<HTMLTextAreaElement>("#plan-plan-0-prompt")!.value).toBe("Summarize the notes");
-    await click(rows[0]!.querySelector("summary")!);
-    expect(rows[0]!.open).toBe(true);
-    expect(rows[1]!.open).toBe(true);
+    await click(header(rows[0]!));
+    expect(isOpen(rows[0]!)).toBe(true);
+    expect(isOpen(rows[1]!)).toBe(true);
   });
 });

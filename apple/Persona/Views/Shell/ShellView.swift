@@ -9,6 +9,9 @@ import SwiftUI
 /// rows…): `.assistant` / `.chats` pick the page, `.mail` opens the inbox on Assistant, `.settings` the sheet.
 struct ShellView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.foldNavigation) private var foldNav
+    @Environment(\.builtTree) private var builtTree
+    @Environment(\.shownTree) private var shownTree
     /// Opens on the app's tab: the page behind is built when it is first selected or dragged in. `selectedTabNow`: this
     /// runs each time `RootView`'s body builds the struct, and reading the observed tab there made that body follow it.
     @State private var shell = ShellState(page: ShellState.index(for: AppModel.shared.selectedTabNow),
@@ -16,6 +19,16 @@ struct ShellView: View {
     /// Where the system puts its bars down the side (iPhone Duo's outer display, the inner one on its side): the top
     /// bars are the side rail there (`ShellSideRail`); nil on every other iPhone.
     @State private var railEdge: HorizontalEdge?
+    /// Settings › Appearance › Sidebar (#24480): the Tab Bar layout lays the places along the foot. Nothing picked is
+    /// the Tab Bar at this width (`NavigationLayout.effective`).
+    @StoredValue(NavigationLayout.key) private var navigation = ""
+    /// The Tab Bar layout, and so the bar along the foot: never where the system draws its bars down the side (the
+    /// iPhone Duo keeps the rail it was given, #4231).
+    private var tabBar: Bool { railEdge == nil && NavigationLayout.effective(picked: navigation, regular: false) == .tabs }
+
+    private var showsMessages: Bool {
+        tabBar ? ShellTabBar.showsMessages(on: model) : MessagesPreference.shared.shows
+    }
 
     var body: some View {
         #if DEBUG || PERF_SIGNPOST
@@ -23,24 +36,35 @@ struct ShellView: View {
         #endif
         @Bindable var model = model
         AssistantDrawerLayout(drawer: shell.drawer, enabled: shell.atRoot,
-                              backdrop: Theme.Shell.drawer, pager: shell.pager, sidebar: { sidebar }, page: pages)
+                              backdrop: Theme.Shell.drawer, pager: tabBar ? nil : shell.pager, edgeOpens: tabBar,
+                              sidebar: { sidebar }, page: content)
             .environment(\.shell, shell)
             .environment(\.shellRailEdge, railEdge)
             .readsVerticalBarEdge($railEdge)
-            .sheet(isPresented: $model.shellSettings) {
+            .sheet(isPresented: $model.shellSettings, onDismiss: { model.consumePendingLinkSheet() }) {
                 // The sheet outlives RootView's rebuild for a new look: it takes the look as its identity too, or Appearance's
                 // sample and everything else drawn with the static tokens keeps the old colors.
                 SettingsView()
                     .environment(\.shell, shell)
                     .id(model.look)
             }
-            .onChange(of: MessagesPreference.shared.shows, initial: true) { _, enabled in
+            .onChange(of: showsMessages, initial: true) { _, enabled in
                 shell.setPageCount(enabled ? 3 : 2)
             }
+            .onChange(of: tabBar, initial: true) { _, on in shell.tabBar = on }
             // The shell takes the app's tab as it is set (`ShellState.route`): not an onChange here, which was skipped now
             // and then (docs/apple/shell.md).
             .onAppear {
                 shell.attach(to: model)
+                if let agent = foldNav?.consumeSidebarAgent(tree: builtTree, shown: shownTree),
+                   model.openChat == nil, model.openPersonalAgent == nil {
+                    shell.select(1, animated: false)
+                    model.openChat = agent
+                } else if showsMessages,
+                          foldNav?.pendingMessagesPlace(tree: builtTree, shown: shownTree) == true {
+                    foldNav?.claimAssistantWithoutRestore(tree: builtTree, shown: shownTree)
+                    shell.select(2, animated: false)
+                }
                 #if DEBUG
                 // `-showToasts "<at>:<info|success|error>:<words>;…"`: toasts at those seconds after launch (UI tests of the
                 // status row: one after another, over the link's state).
@@ -55,6 +79,9 @@ struct ShellView: View {
                     shell.select(1, animated: false)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { shell.pager.hold(at: at) }
                 }
+                if UserDefaults.standard.bool(forKey: "openSidebar") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { shell.drawer.open() }
+                }
                 #endif
             }
             .onDisappear { shell.detach(from: model) }
@@ -63,12 +90,25 @@ struct ShellView: View {
             .background { ShellWindowHooks(notices: shell.notices, pager: shell.pager) }
     }
 
-    /// The two pages on one strip, Assistant on the left (`ShellPager`): at rest only the selected one is on screen.
+    /// The Tab Bar layout's system tabs (#26754), or the Separate layout's strip.
+    @ViewBuilder private var content: some View {
+        if tabBar {
+            ShellSystemTabs(shell: shell, showsMessages: showsMessages)
+                #if DEBUG
+                .overlay(alignment: .bottomTrailing) { ShellPagerProbe(shell: shell, height: 0) }
+                #endif
+        } else {
+            pages
+        }
+    }
+
+    /// The Separate layout's pages on one strip, Assistant on the left (`ShellPager`): at rest only the selected one is on screen.
     private var pages: some View {
         GeometryReader { g in
             ZStack {
                 if shell.assistantBuilt {
                     AssistantView()
+                        .environment(\.inHorizontalShellPager, true)
                         .modifier(ShellPageSlide(shell: shell, index: 0))
                 }
                 if shell.agentsBuilt {
@@ -82,10 +122,12 @@ struct ShellView: View {
                         .modifier(ShellPageSlide(shell: shell, index: 2))
                 }
             }
-            .frame(width: g.size.width, height: g.size.height)
-            .overlay(alignment: .top) { ShellMovingBar(pager: shell.pager) }
+            .frame(width: g.size.width, height: g.size.height, alignment: .top)
+            // More from the drawer, over the strip, which keeps its own state and comes back as it was.
+            .overlay { if shell.moreShown { MoreTab().transition(.opacity) } }
+            .overlay(alignment: .top) { if !shell.moreShown { ShellMovingBar(pager: shell.pager) } }
             #if DEBUG
-            .overlay(alignment: .bottomTrailing) { ShellPagerProbe(shell: shell) }
+            .overlay(alignment: .bottomTrailing) { ShellPagerProbe(shell: shell, height: g.size.height) }
             #endif
             .onAppear { shell.pager.width = g.size.width }
             .onChange(of: g.size.width) { _, w in shell.pager.width = w }
@@ -101,6 +143,10 @@ struct ShellView: View {
                              model.assistantReveal += 1
                              closeIfLeftOpen()
                          },
+                         openDirectionAgent: { key in
+                             shell.select(0, animated: false)
+                             shell.sidebarDirectionAgent = key
+                         },
                          newConversation: { go(.newConversation) },
                          openProfile: { go(.profile) },
                          openRoutines: { go(.routines) },
@@ -110,13 +156,16 @@ struct ShellView: View {
                          drawer: shell.drawer,
                          openInbox: { go(.inbox) },
                          openTodos: { go(.todos) },
+                         onOverview: { go(.overview) },
                          onMachines: { go(.machines) },
+                         openTerminal: { go(.terminal) },
                          onOpenExtension: { go(.extensionPage($0)) },
                          openHealth: { go(.health) },
                          openSpace: { go(.space($0)) },
                          openNewSpace: { go(.newSpace) },
                          openRecordingsPage: openRecordingsPage,
-                         openStarred: openStarredPage)
+                         openStarred: openStarredPage,
+                         openPublishedPages: { go(.publishedPages) })
             // Keep the drawer's route closures out of the page strip's opaque type (#6735, #12249).
             .stackSegment()
     }
@@ -128,6 +177,7 @@ struct ShellView: View {
         nil
         #endif
     }
+
 
     /// The drawer's Recordings: the page, which shows the recording running, else Record to start one.
     private var openRecordingsPage: (() -> Void)? {
@@ -161,12 +211,15 @@ struct ShellView: View {
 private struct ShellPagerProbe: View {
     @Environment(AppModel.self) private var model
     let shell: ShellState
+    /// The height the pages are laid out in, so a test can watch it hold through a push (#25538).
+    let height: CGFloat
 
     var body: some View {
         Color.clear
             .frame(width: Theme.Size.line, height: Theme.Size.line)
             .allowsHitTesting(false)
-            .screenProbe("shell", ScreenProbe.enabled ? ShellShown(shell, tab: model.selectedTab) : ShellShown())
+            .screenProbe("shell", ScreenProbe.enabled
+                         ? ShellShown(shell, tab: model.selectedTab, height: height) : ShellShown())
     }
 }
 
@@ -174,6 +227,12 @@ private struct ShellPagerProbe: View {
 nonisolated struct ShellShown: Encodable, Equatable {
     var strip = "", selected = "", tab = ""
     var position = 0.0
+    /// The height the pages are laid out in (`ShellView.pages`).
+    var pageHeight = 0.0
+    /// More is the place in front (the Tab Bar layout's last slot, #25697).
+    var more = false
+    /// The pin in front, by key (#24480's third batch); empty while a page or More is. `pins` lists those on the bar.
+    var pin = "", pins: [String] = []
     var moving = false, lingering = false, drawerOpen = false, chatRoot = true, workRoot = true
     /// The hub's link: `none` or `link` (it floats with the toasts, `ToastWindow`), how many times it came and went.
     var status = "none"
@@ -182,10 +241,19 @@ nonisolated struct ShellShown: Encodable, Equatable {
 
     init() {}
 
-    @MainActor init(_ shell: ShellState, tab t: AppTab) {
+    @MainActor init(_ shell: ShellState, tab t: AppTab, height: CGFloat = 0) {
         let pager = shell.pager, n = shell.notices
-        strip = pager.moving ? "moving" : Self.name(pager.page)
+        pageHeight = (height * 100).rounded() / 100
+        // The strip is measured in slots, which the Tab Bar layout orders as its bar reads (`ShellState.slot(for:)`);
+        // its page is named here, so what a test reads is the same in either layout. `position` stays the slot, which
+        // is what decides the direction of a slide.
+        strip = pager.moving ? "moving"
+            : (pager.page == shell.moreSlot ? "more"
+                : shell.pin(atSlot: pager.page).map { "pin:" + $0 } ?? Self.name(shell.page(atSlot: pager.page)))
         selected = Self.name(shell.page)
+        more = shell.moreShown
+        pin = shell.pinShown ?? ""
+        pins = shell.pins
         tab = t == .chats ? "agents" : t == .assistant ? "assistant" : t.rawValue
         position = (pager.position * 100).rounded() / 100
         moving = pager.moving

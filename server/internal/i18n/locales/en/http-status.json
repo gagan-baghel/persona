@@ -9,7 +9,7 @@
   "gone": "This resource is no longer available.",
   "too_large": "The request is too large.",
   "rate_limited": "Too many requests. Please try again later.",
-  "internal": "The hub encountered an error. Please try again later.",
-  "bad_gateway": "The hub could not reach the upstream service.",
+  "internal": "The Persona server encountered an error. Please try again later.",
+  "bad_gateway": "The Persona server could not reach the upstream service.",
   "unavailable": "The service is unavailable. Please try again later."
 }

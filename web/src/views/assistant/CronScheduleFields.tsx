@@ -5,6 +5,7 @@ import { api, enc, errorText } from "../../lib/api";
 import { CRON_EXAMPLES, type CronPreview } from "../../lib/routines";
 import { formatDate, t } from "../../i18n";
 import { cx } from "../../ui/atoms";
+import { DisclosureBody, DisclosureHeader } from "../../ui/DisclosureSection";
 import { Field, inputClass } from "./parts";
 import { compileCronSchedule, cronScheduleSummary, parseCronSchedule, type CronSchedule, type CronScheduleKind } from "./cron-schedule";
 
@@ -163,17 +164,12 @@ export function CronScheduleFields({ cron, onChange, onProblem }: { cron: string
         <p data-cron-custom className="rounded-control bg-field px-3 py-2 text-xs leading-relaxed text-ink-2">{t("assistant-taskeditor.cron_custom_hint")}</p>
       )}
 
-      <details
-        data-cron-advanced
-        open={advanced}
-        onToggle={(e) => setAdvanced(e.currentTarget.open)}
-        className="rounded-control bg-field px-3 py-1"
-      >
-        <summary className="flex min-h-9 cursor-pointer items-center gap-2 text-xs font-medium text-ink-2 pointer-coarse:min-h-11">
+      <div data-cron-advanced className="rounded-control bg-field px-3 py-1">
+        <DisclosureHeader open={advanced} onToggle={() => setAdvanced(!advanced)} className="flex min-h-9 w-full min-w-0 items-center gap-2 text-xs font-medium text-ink-2 pointer-coarse:min-h-11">
           <span>{t("assistant-taskeditor.cron_advanced")}</span>
           <code className="min-w-0 flex-1 truncate text-right font-mono text-xs font-normal text-ink-3">{cron}</code>
-        </summary>
-        <div className="flex flex-col gap-2 pb-2">
+        </DisclosureHeader>
+        <DisclosureBody open={advanced} className="flex flex-col gap-2 pb-2">
           <label className="block">
             <span className="mb-1 block text-xs font-medium text-ink-2">{t("assistant-taskeditor.cron_label")}</span>
             <input
@@ -220,8 +216,8 @@ export function CronScheduleFields({ cron, onChange, onProblem }: { cron: string
               )}
             </div>
           )}
-        </div>
-      </details>
+        </DisclosureBody>
+      </div>
     </div>
   );
 }

@@ -3,9 +3,9 @@ package writers
 import (
 	"slices"
 	"sort"
-	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/recording/materialalgo"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
@@ -21,11 +21,12 @@ type RecordingBookmark = recordingwire.RecordingBookmark
 // RecordingCalendar is declared in recordingwire (docs/plans/plan-kb-recording-port.md).
 type RecordingCalendar = recordingwire.RecordingCalendar
 
-// Limits of an upload's calendar hint.
+// Limits of an upload's calendar hint. The values' single source is
+// materialalgo; these aliases keep the writer call sites and tests on their names.
 const (
-	maxCalendarTitle     = 200
-	maxCalendarAttendees = 100
-	maxCalendarName      = 100
+	maxCalendarTitle     = materialalgo.MaxCalendarTitle
+	maxCalendarAttendees = materialalgo.MaxCalendarAttendees
+	maxCalendarName      = materialalgo.MaxCalendarName
 )
 
 // RecordingUpload is declared in recordingwire (docs/plans/plan-kb-recording-port.md).
@@ -47,100 +48,170 @@ const (
 // RecordingPut is declared in recordingwire (docs/plans/plan-kb-recording-port.md).
 type RecordingPut = recordingwire.RecordingPut
 
-// cleanUpload checks an upload and puts its segments in order (empty ones dropped).
+// cleanUpload checks an upload and puts its segments in order (empty ones dropped). The rule lives in
+// materialalgo.CleanUpload; this is the host conversion layer to the recordingwire models and the badRecording
+// error, so the HTTP contract keeps its sentinel and exact messages.
 func cleanUpload(u *RecordingUpload) error {
-	if u.Revision <= 0 {
-		return badRecording("revision must be > 0")
+	in := toMaterialUpload(u)
+	if err := materialalgo.CleanUpload(in); err != nil {
+		return bridgeAlgoError(err, ErrBadRecording, materialalgo.ErrBadUpload)
 	}
-	if u.StartedAt.IsZero() {
-		return badRecording("started_at is required")
-	}
-	if u.Device != "phone" && u.Device != "watch" {
-		return badRecording("device must be phone or watch")
-	}
-	// A day upload over the limits is day_full, not refused here: the hub's count goes with it (recording_day.go).
-	day := strings.EqualFold(strings.TrimSpace(string(u.Kind)), string(RecordingDay))
-	if len(u.Segments) > maxRecordingSegments {
-		if !day {
-			return badRecording("at most %d segments", maxRecordingSegments)
-		}
-		u.DayFull = true
-	}
-	u.Next = len(u.Segments)
-	// A fresh slice: the caller's upload (its Segments' backing array) is never changed.
-	segs := make([]RecordingSegment, 0, len(u.Segments))
-	total := 0
-	for i, sg := range u.Segments {
-		sg.Text, sg.N, sg.Source, sg.Speaker, sg.SpeakerUnsure = strings.TrimSpace(sg.Text), 0, "", "", false // only the hub sets source and speaker labels
-		if day {
-			sg.N = i + 1    // its position, empty ones counted
-			sg.Echo = false // Persona never speaks in an all-day recording
-		}
-		if sg.Text == "" {
-			continue
-		}
-		total += len(sg.Text)
-		segs = append(segs, sg)
-	}
-	if total > maxRecordingText {
-		if !day {
-			return badRecording("the transcript is over %d bytes", maxRecordingText)
-		}
-		u.DayFull = true
-	}
-	sort.SliceStable(segs, func(i, j int) bool { return segs[i].Start < segs[j].Start })
-	u.Segments = segs
-	u.Bookmarks = slices.Clone(u.Bookmarks)
-	if day {
-		u.Spoken = nil
-	}
-	// Persona's echo: the phone's mark, or the same rule against the stretches it says Persona spoke in.
-	markEcho(u.Segments, u.Spoken)
-	sort.SliceStable(u.Bookmarks, func(i, j int) bool { return u.Bookmarks[i].At < u.Bookmarks[j].At })
-	u.Title = oneLine(u.Title)
-	u.Language = strings.TrimSpace(u.Language)
-	switch u.Kind = recordingwire.RecordingKind(strings.ToLower(strings.TrimSpace(string(u.Kind)))); u.Kind {
-	case "", RecordingNote:
-		u.Kind = RecordingNote
-	case RecordingMeeting:
-	case RecordingDay:
-		return cleanUploadDay(u)
-	default:
-		return badRecording("kind must be meeting, note or day")
-	}
-	u.Day, u.TZ, u.Part, u.Coverage = "", "", 0, nil // a day recording's only
-	return cleanUploadCalendar(u)
+	applyMaterialUpload(u, in)
+	return nil
 }
 
-// cleanUploadCalendar trims the calendar hint, dropping it when it says nothing.
-func cleanUploadCalendar(u *RecordingUpload) error {
-	c := u.Calendar
+// toMaterialUpload maps a wire upload to materialalgo's neutral shape. Slices and the calendar/capture/coverage
+// pointers are copied, so the algorithm never writes through the caller's backing arrays.
+func toMaterialUpload(u *RecordingUpload) *materialalgo.Upload {
+	in := &materialalgo.Upload{
+		Revision:  u.Revision,
+		StartedAt: u.StartedAt,
+		Device:    u.Device,
+		Kind:      materialalgo.UploadKind(u.Kind),
+		Title:     u.Title,
+		Language:  u.Language,
+		Day:       u.Day,
+		TZ:        u.TZ,
+		Part:      u.Part,
+		Next:      u.Next,
+		DayFull:   u.DayFull,
+	}
+	// Keep a nil slice nil (the rule clones bookmarks with slices.Clone, which preserves nil); only allocate for a
+	// non-nil caller slice.
+	if u.Segments != nil {
+		in.Segments = make([]materialalgo.Segment, len(u.Segments))
+		for i, sg := range u.Segments {
+			in.Segments[i] = materialalgo.Segment{Start: sg.Start, End: sg.End, Text: sg.Text, N: sg.N, Echo: sg.Echo}
+		}
+	}
+	if u.Bookmarks != nil {
+		in.Bookmarks = make([]materialalgo.TranscriptBookmark, len(u.Bookmarks))
+		for i, b := range u.Bookmarks {
+			in.Bookmarks[i] = materialalgo.TranscriptBookmark{At: b.At, Label: b.Label}
+		}
+	}
+	if u.Spoken != nil {
+		in.Spoken = make([]materialalgo.SpokenSpan, len(u.Spoken))
+		for i, sp := range u.Spoken {
+			in.Spoken[i] = materialalgo.SpokenSpan{Start: sp.Start, End: sp.End, Text: sp.Text}
+		}
+	}
+	if u.Calendar != nil {
+		in.Calendar = toMaterialCalendar(u.Calendar)
+	}
+	if u.Capture != nil {
+		c := u.Capture
+		in.Capture = &materialalgo.Capture{
+			Participants:  append([]string(nil), c.Participants...),
+			Kind:          materialalgo.CaptureKind(c.Kind),
+			MeetingID:     materialalgo.CaptureMeetingID(c.MeetingID),
+			MeetingNo:     c.MeetingNo,
+			BotOpenID:     materialalgo.CaptureBotID(c.BotOpenID),
+			PageToken:     c.PageToken,
+			CardMessageID: materialalgo.CaptureCardID(c.CardMessageID),
+			CardChatID:    materialalgo.CaptureChatID(c.CardChatID),
+			Owner:         materialalgo.CaptureOwnerID(c.Owner),
+			JoinedAt:      c.JoinedAt,
+			OwnerAskedAt:  c.OwnerAskedAt,
+		}
+	}
+	if u.Coverage != nil {
+		in.Coverage = toMaterialCoverage(u.Coverage)
+	}
+	return in
+}
+
+// applyMaterialUpload writes the normalized algorithm result back onto u, replacing the fields the cleaning
+// touches. Fields the rule does not own (ended_at, duration, attendance, room, …) are left untouched.
+func applyMaterialUpload(u *RecordingUpload, in *materialalgo.Upload) {
+	u.Revision = in.Revision
+	u.StartedAt = in.StartedAt
+	u.Device = in.Device
+	u.Kind = recordingwire.RecordingKind(in.Kind)
+	u.Title = in.Title
+	u.Language = in.Language
+	u.Day = in.Day
+	u.TZ = in.TZ
+	u.Part = in.Part
+	u.Next = in.Next
+	u.DayFull = in.DayFull
+	u.Segments = make([]RecordingSegment, len(in.Segments))
+	for i, sg := range in.Segments {
+		// Source/Speaker/SpeakerUnsure are reset by the cleaning rule (only the hub sets them later).
+		u.Segments[i] = RecordingSegment{Start: sg.Start, End: sg.End, Text: sg.Text, N: sg.N, Echo: sg.Echo}
+	}
+	// slices.Clone in the rule keeps a nil bookmarks slice nil; mirror that on the way back.
+	if in.Bookmarks == nil {
+		u.Bookmarks = nil
+	} else {
+		u.Bookmarks = make([]RecordingBookmark, len(in.Bookmarks))
+		for i, b := range in.Bookmarks {
+			u.Bookmarks[i] = RecordingBookmark{At: b.At, Label: b.Label}
+		}
+	}
+	if in.Spoken == nil {
+		u.Spoken = nil
+	} else {
+		u.Spoken = make([]SpokenSpan, len(in.Spoken))
+		for i, sp := range in.Spoken {
+			u.Spoken[i] = SpokenSpan{Start: sp.Start, End: sp.End, Text: sp.Text}
+		}
+	}
+	u.Calendar = fromMaterialCalendar(in.Calendar)
+	if in.Capture == nil {
+		u.Capture = nil
+	} else {
+		c := in.Capture
+		u.Capture = &recordingwire.MeetingCapture{
+			Participants:  append([]string(nil), c.Participants...),
+			Kind:          recordingwire.CaptureKind(c.Kind),
+			MeetingID:     recordingwire.CaptureMeetingID(c.MeetingID),
+			MeetingNo:     c.MeetingNo,
+			BotOpenID:     recordingwire.CaptureBotID(c.BotOpenID),
+			PageToken:     c.PageToken,
+			CardMessageID: recordingwire.CaptureCardID(c.CardMessageID),
+			CardChatID:    recordingwire.CaptureChatID(c.CardChatID),
+			Owner:         recordingwire.CaptureOwnerID(c.Owner),
+			JoinedAt:      c.JoinedAt,
+			OwnerAskedAt:  c.OwnerAskedAt,
+		}
+	}
+	u.Coverage = fromMaterialCoverage(in.Coverage)
+}
+
+func toMaterialCalendar(c *RecordingCalendar) *materialalgo.Calendar {
+	return &materialalgo.Calendar{
+		Title:     c.Title,
+		Location:  c.Location,
+		Attendees: append([]string(nil), c.Attendees...),
+	}
+}
+
+func fromMaterialCalendar(c *materialalgo.Calendar) *RecordingCalendar {
 	if c == nil {
 		return nil
 	}
-	c.Title, c.Location = strings.Join(strings.Fields(c.Title), " "), strings.Join(strings.Fields(c.Location), " ")
-	if len([]rune(c.Title)) > maxCalendarTitle || len([]rune(c.Location)) > maxCalendarTitle {
-		return badRecording("calendar title and location are at most %d characters", maxCalendarTitle)
+	return &RecordingCalendar{Title: c.Title, Location: c.Location, Attendees: append([]string(nil), c.Attendees...)}
+}
+
+// cleanUploadCalendar trims the calendar hint, dropping it when it says nothing. The rule is
+// materialalgo.CleanUploadCalendar; this is its wire conversion layer.
+func cleanUploadCalendar(u *RecordingUpload) error {
+	if u.Calendar == nil {
+		return nil
 	}
-	if len(c.Attendees) > maxCalendarAttendees {
-		return badRecording("at most %d calendar attendees", maxCalendarAttendees)
+	in := &materialalgo.Upload{Calendar: toMaterialCalendar(u.Calendar)}
+	if err := materialalgo.CleanUploadCalendar(in); err != nil {
+		return bridgeAlgoError(err, ErrBadRecording, materialalgo.ErrBadUpload)
 	}
-	names := c.Attendees[:0]
-	for _, n := range c.Attendees {
-		n = strings.Join(strings.Fields(n), " ")
-		if len([]rune(n)) > maxCalendarName {
-			return badRecording("a calendar attendee is at most %d characters", maxCalendarName)
-		}
-		if n != "" && !slices.Contains(names, n) {
-			names = append(names, n)
-		}
-	}
-	c.Attendees = names
-	if c.Title == "" && c.Location == "" && len(c.Attendees) == 0 {
-		u.Calendar = nil
-	}
+	u.Calendar = fromMaterialCalendar(in.Calendar)
 	return nil
 }
+
+// cleanNames is names on one line each, without empty, repeated or overlong ones (over maxCalendarName characters),
+// at most maxCalendarAttendees: a meeting platform's participants, never a reason to refuse the upload. The rule is
+// materialalgo.CleanNames.
+func cleanNames(names []string) []string { return materialalgo.CleanNames(names) }
 
 // PutRecording stores an upload (the whole state of recording id): RecordingStale when a newer revision is there,
 // RecordingExpired when it started before the retention or was trimmed, ErrRecordingDeleted after a delete.
@@ -200,6 +271,7 @@ func (e *engine) putRecording(rawID string, u RecordingUpload, now time.Time) (p
 	r, exists := st.Recording(id)
 	if exists {
 		put.Revision, put.Base, put.Next = r.Revision, r.Base, r.Next
+		put.Stopped = r.Stopped()
 	}
 	if pastRetention(u.StartedAt, now, e.RecordingDays()) {
 		put.Status = RecordingExpired
@@ -224,6 +296,9 @@ func (e *engine) putRecording(rawID string, u RecordingUpload, now time.Time) (p
 	}
 	if u.DayFull {
 		return put, false, DayFullError{Next: put.Next}
+	}
+	if put.Stopped { // the hub ended it (recording_stop.go): whatever the recorder sends now is its last state
+		stoppedUpload(r, &u)
 	}
 	rebase, recapped := false, false
 	if day && exists && r.Base != u.Revision {
@@ -302,7 +377,7 @@ func (e *engine) putRecording(rawID string, u RecordingUpload, now time.Time) (p
 	if err := st.commitRecording(r, u.Segments); err != nil {
 		return put, false, err
 	}
-	if r.HubTranscribed() && r.Conv != nil && r.Conv.Speakers != nil && r.Conv.Speakers.State == SpeakerStateReady {
+	if (r.HubTranscribed() || r.Kind == RecordingDay) && r.Conv != nil && r.Conv.Speakers != nil && r.Conv.Speakers.State == SpeakerStateReady {
 		trimTo := 0.0
 		if exists && prevDuration > 0 && r.Duration > 0 && r.Duration < prevDuration {
 			trimTo = r.Duration

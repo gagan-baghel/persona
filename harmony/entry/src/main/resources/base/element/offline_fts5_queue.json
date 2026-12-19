@@ -1,0 +1,19 @@
+{
+  "string": [
+    { "name": "offline_archive_section_title", "value": "Local Archive (Instant / Offline)" },
+    { "name": "offline_archive_kind_chat", "value": "Chat" },
+    { "name": "offline_archive_kind_message", "value": "Message" },
+    { "name": "offline_archive_kind_knowledge", "value": "Knowledge" },
+    { "name": "offline_queue_banner_title", "value": "Offline Queue" },
+    { "name": "offline_queue_banner_count", "value": "Offline Queue ({count})" },
+    { "name": "offline_queue_opt_in_toggle", "value": "Auto-queue offline" },
+    { "name": "offline_queue_stage_button", "value": "Queue while offline" },
+    { "name": "offline_queue_auto_send", "value": "Auto-send on reconnect" },
+    { "name": "offline_queue_send_now", "value": "Send Now" },
+    { "name": "offline_queue_status_pending", "value": "Pending" },
+    { "name": "offline_queue_status_sending", "value": "Sending" },
+    { "name": "offline_queue_status_paused", "value": "Paused" },
+    { "name": "offline_queue_status_failed", "value": "Failed" },
+    { "name": "offline_queue_unknown_warning", "value": "Outcome unknown — check chat before resending" }
+  ]
+}

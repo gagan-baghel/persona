@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -15,18 +17,6 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func setRestartRecoveryTodosV2(t *testing.T, s *Service, want, expected bool) {
-	t.Helper()
-	body, err := json.Marshal(map[string]any{"todos_v2": want, "expected_todos_v2": expected})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w, _ := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", s.managerIdentity(), "full", string(body))
-	if w.Code != http.StatusOK {
-		t.Fatalf("PUT todos_v2=%v: code=%d body=%s", want, w.Code, w.Body.String())
-	}
-}
 
 func setupSupervisedRecoveryTask(t *testing.T, s *Service, f *fakeHub, title, sessionID, source string, doneWhen []string) Todo {
 	t.Helper()
@@ -68,6 +58,10 @@ func TestRestartRecoveryBootEpochIsStable(t *testing.T) {
 		if epoch == "" || epoch != epochs[0] {
 			t.Fatalf("manager boot epochs = %v", epochs)
 		}
+	}
+	d := taskRecoveryOf(&Service{})
+	if !d.SessionReady(proto.Session{ModelFallback: &proto.ModelRefusal{Category: proto.ModelRecoveryReasonSafeguards}, TurnError: "API Error: 503 Service Unavailable"}) || d.SessionReady(proto.Session{PendingInteractions: 1}) {
+		t.Fatal("unexpected restart recovery sessionReady result")
 	}
 }
 
@@ -141,19 +135,7 @@ func recoveryReports(t *testing.T, s *Service) []superviseSignal {
 func TestRestartRecoveryPostgresPolicySwitch(t *testing.T) {
 	s, f, database, task, now := restartRecoveryFixture(t)
 	setTodosV2Enabled(t, s, false)
-	if err := s.RecordSupervisedTaskActive(t.Context(), task.ID, "mac", "s-recovery", "boot-before"); err != nil {
-		t.Fatal(err)
-	}
-	if _, found, err := database.GetTodoRecoveryState(t.Context(), task.ID); err != nil || found {
-		t.Fatalf("both flags off wrote a checkpoint: found=%t err=%v", found, err)
-	}
 	seedRecoveryCheckpoint(t, database, task, "boot-before")
-	s.superviseWatch(t.Context(), now)
-	if len(recoveryReports(t, s)) != 0 || len(sentToAgent(f)) != 0 {
-		t.Fatal("both flags off must leave a prior checkpoint dormant")
-	}
-
-	setRestartRecoveryTodosV2(t, s, true, false)
 	s.superviseWatch(t.Context(), now)
 	reports := recoveryReports(t, s)
 	if len(reports) != 1 || reports[0].Todo != task.ID || reports[0].Machine != "mac" ||
@@ -176,8 +158,7 @@ func TestRestartRecoveryPostgresPolicySwitch(t *testing.T) {
 		t.Fatalf("supervisor received %d restart reports, want one", len(got))
 	}
 
-	// A new node interruption uses the new policy, even on the legacy to-do track.
-	setRestartRecoveryTodosV2(t, s, false, true)
+	// A new node interruption uses the new policy.
 	next := now.Add(2 * time.Hour)
 	f.mu.Lock()
 	f.sessions["mac"][0].UpdatedAt = next.Add(-time.Minute)
@@ -219,7 +200,7 @@ func TestRestartRecoveryPostgresMachineReconnect(t *testing.T) {
 }
 
 func TestRestartRecoveryPostgresEligibility(t *testing.T) {
-	for _, reason := range []string{"pending review", "needs user", "parked", "pending card", "concluded", "closed", "manual", "user stopped", "working", "safety refusal"} {
+	for _, reason := range []string{"pending review", "needs user", "parked", "pending card", "concluded", "closed", "manual", "user stopped", "working"} {
 		t.Run(reason, func(t *testing.T) {
 			s, f, database, task, now := restartRecoveryFixture(t)
 			ctx := t.Context()
@@ -256,10 +237,6 @@ func TestRestartRecoveryPostgresEligibility(t *testing.T) {
 				f.mu.Lock()
 				f.sessions["mac"][0].Status = proto.StatusWorking
 				f.mu.Unlock()
-			case "safety refusal":
-				f.mu.Lock()
-				f.sessions["mac"][0].ModelFallback = &proto.ModelRefusal{Category: proto.ModelRecoveryReasonSafeguards}
-				f.mu.Unlock()
 			}
 			if err := s.runRestartRecovery(ctx, s.settings(ctx), now, machineSessions{}); err != nil {
 				t.Fatal(err)
@@ -269,6 +246,16 @@ func TestRestartRecoveryPostgresEligibility(t *testing.T) {
 			}
 		})
 	}
+	t.Run("safety refusal stays eligible for restart recovery", func(t *testing.T) {
+		s, f, database, task, now := restartRecoveryFixture(t)
+		seedRecoveryCheckpoint(t, database, task, "boot-before")
+		f.mu.Lock()
+		f.sessions["mac"][0].ModelFallback = &proto.ModelRefusal{Category: proto.ModelRecoveryReasonSafeguards}
+		f.mu.Unlock()
+		if err := s.runRestartRecovery(t.Context(), s.settings(t.Context()), now, machineSessions{}); err != nil || len(recoveryReports(t, s)) != 1 {
+			t.Fatalf("restart recovery after safety refusal: err=%v reports=%+v", err, recoveryReports(t, s))
+		}
+	})
 }
 
 func TestRestartRecoveryPostgresAttemptBudgetAndCooldown(t *testing.T) {

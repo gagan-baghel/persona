@@ -2,6 +2,7 @@
 // ledger's paging and refreshing, the connector chips, and the hub's refusals in plain words. The UI runs in zh-Hans here.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, errorText } from "./api";
+import { bindScopedAssistant, ownedAssistant } from "./scoped-assistant-api";
 import {
   allowedBy, connectorChoices, connectorName, fieldText, mergeSent, originInfo, previewLines, recallProblem, recallSent, refreshed, ruleText,
   seenConnectors, SENT_TEXT_MOST, sentPage, sentPath, sentProblem, targetFields, targetText, textCut, type SentItem,
@@ -254,7 +255,7 @@ describe("the connector chips", () => {
 describe("the hub's refusals", () => {
   it("no database is said as that, not as the hub being unavailable", () => {
     const e = new ApiError(503, "no database: there is no ledger", { error: "x", code: "no_database" });
-    expect(sentProblem(e)).toEqual({ kind: "no_database", text: "当前 hub 未启用数据库，因此不会记录以你的名义发出的内容。" });
+    expect(sentProblem(e)).toEqual({ kind: "no_database", text: "当前 Persona 服务器未启用数据库，因此不会记录以你的名义发出的内容。" });
     expect(sentProblem(e).text).not.toBe(errorText(e));
   });
 
@@ -269,13 +270,13 @@ describe("the hub's refusals", () => {
   });
 
   it("a 404 with no code is a hub from before the ledger; one with a code is an ordinary failure", () => {
-    expect(sentProblem(new ApiError(404, "404 page not found", { error: "404 page not found" }, false))).toMatchObject({ kind: "unsupported", text: expect.stringContaining("升级 hub") });
+    expect(sentProblem(new ApiError(404, "404 page not found", { error: "404 page not found" }, false))).toMatchObject({ kind: "unsupported", text: expect.stringContaining("升级 Persona 服务器") });
     expect(sentProblem(new ApiError(404, "no such thing", { error: "no such thing", code: "not_found" })).kind).toBe("error");
   });
 
   it("anything else is the usual error text", () => {
     expect(sentProblem(new ApiError(500, "boom", { error: "boom", code: "internal" })).kind).toBe("error");
-    expect(sentProblem(new TypeError("Failed to fetch"))).toMatchObject({ kind: "error", text: expect.stringContaining("hub") });
+    expect(sentProblem(new TypeError("Failed to fetch"))).toMatchObject({ kind: "error", text: expect.stringContaining("Persona 服务器") });
     expect(sentProblem(new Error("plain"))).toEqual({ kind: "error", text: "plain" });
   });
 });
@@ -283,14 +284,18 @@ describe("the hub's refusals", () => {
 describe("recall", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("posts confirm: true to the row's route and takes the row the hub answers with", async () => {
-    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, item: { id: 9, connector: "github", recalled_at: "2026-11-05T12:01:00Z", can_recall: false } })));
+  it("posts confirm: true to the owner's row and takes the row the hub answers with", async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json({ default: "assistant", managers: [{ id: "work", name: "Work", online: true }] }))
+      .mockResolvedValueOnce(Response.json({ ok: true, item: { id: 9, connector: "github", recalled_at: "2026-11-05T12:01:00Z", can_recall: false } }));
     vi.stubGlobal("fetch", fetcher);
     vi.stubGlobal("localStorage", { getItem: () => "t", setItem: () => {}, removeItem: () => {} });
-    const it = await recallSent(9);
-    const [url, init] = fetcher.mock.calls[0] as [string, RequestInit];
+    const client = bindScopedAssistant(ownedAssistant("work"), { kind: "sent", id: "test" });
+    const it = await recallSent(client, 9);
+    const [url, init] = fetcher.mock.calls[1] as [string, RequestInit];
     expect(url).toMatch(/\/api\/v1\/connectors\/sent\/9\/recall$/);
     expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get("X-Persona-Manager")).toBe("work");
     expect(JSON.parse(String(init.body))).toEqual({ confirm: true });
     expect(it).toMatchObject({ id: 9, recalled_at: "2026-11-05T12:01:00Z", can_recall: false });
   });
@@ -307,7 +312,7 @@ describe("recall", () => {
     expect(recallProblem(err(503, "connector_unavailable"))).toContain("连接器");
     expect(recallProblem(err(504, "recall_unknown"))).toContain("无法确认");
     expect(recallProblem(err(403, "own_device_only"))).toContain("完整访问权限");
-    expect(recallProblem(err(404))).toContain("升级 hub");
+    expect(recallProblem(err(404))).toContain("升级 Persona 服务器");
     expect(recallProblem(err(502, "recall_refused", "GitHub said no"))).toContain("GitHub said no");
     expect(recallProblem(err(409, "something_new", "a new reason"))).toBe("a new reason");
   });

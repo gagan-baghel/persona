@@ -65,6 +65,7 @@ final class MachinesPageTests: XCTestCase {
         let item = app.buttons["sidebar-machines"].firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 10), app.debugDescription)
         item.tap()
+        app.showComputers()
     }
 
     /// #4031: one poll loads every manager. Each assistant's page shows its own computers, so check the default's server
@@ -117,10 +118,11 @@ final class MachinesPageTests: XCTestCase {
         let item = app.buttons["sidebar-machines"].firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 5), app.debugDescription)
         item.tap()
+        app.showComputers()
 
         let server = card(app, "服务器"), macBook = card(app, "MacBook")
         XCTAssertTrue(server.waitForExistence(timeout: 10), "no machines:\n\(app.debugDescription)")
-        XCTAssertTrue(app.navigationBars["机器"].exists, "titled 机器")
+        XCTAssertTrue(app.navigationBars["资源"].exists, "titled 资源")
         XCTAssertTrue(macBook.exists)
         XCTAssertTrue(app.staticTexts["3/4 台在线"].exists, "the offline NAS should not count")
         XCTAssertTrue(anything(app, "CPU 高").waitForExistence(timeout: 10), "the busy server is not called out")
@@ -176,7 +178,7 @@ final class MachinesPageTests: XCTestCase {
         app.swipeUp()
         sleep(1)
         XCTAssertTrue(app.staticTexts["AMD EPYC 9354 32-Core Processor"].waitForExistence(timeout: 5), "no system facts")
-        XCTAssertTrue(anything(app, "ssh").exists || anything(app, "hub 所在机器").exists, "how the hub reaches it")
+        XCTAssertTrue(anything(app, "ssh").exists || anything(app, "运行 Persona 服务器的电脑").exists, "how the hub reaches it")
         shot("detail-system")
 
         // Back up: the agent opens its chat on top.

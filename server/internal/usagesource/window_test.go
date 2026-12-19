@@ -33,3 +33,29 @@ func FuzzKindMinutes(f *testing.F) {
 		}
 	})
 }
+
+func TestSplitKindScopedNumericUnitsAndSevenDays(t *testing.T) {
+	for _, tc := range []struct {
+		kind    string
+		minutes int
+		rest    string
+	}{
+		{"fable_3h", 180, "fable"},
+		{"gemini_24h", 1440, "gemini"},
+		{"sonnet_45m", 45, "sonnet"},
+		{"pro_14d", 14 * 1440, "pro"},
+		{"team_2w", 2 * 10080, "team"},
+		{"seven_days", 10080, ""},
+		{"fable_seven_days", 10080, "fable"},
+	} {
+		got, rest, ok := splitKind(tc.kind)
+		if !ok || got != tc.minutes || rest != tc.rest {
+			t.Errorf("splitKind(%q) = (%d, %q, %v), want (%d, %q, true)", tc.kind, got, rest, ok, tc.minutes, tc.rest)
+		}
+	}
+	for _, bad := range []string{"fable_0h", "fable_53w", "fable_8785h"} {
+		if got, rest, ok := splitKind(bad); ok {
+			t.Errorf("splitKind(%q) = (%d, %q, true), want ok=false", bad, got, rest)
+		}
+	}
+}

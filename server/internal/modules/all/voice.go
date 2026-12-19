@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/modules/voice"
@@ -20,6 +19,7 @@ func init() {
 		func(ctx context.Context, _ string) error { return voice.Run(ctx) })
 	builtinext.ProvideVoice(voice.Module{}.Info().ID, builtinext.Voice{
 		TranscriptionContribution: voice.TranscriptionContribution,
+		PackageVersion:            voice.OfficialPackageVersion(),
 		GatewayProvider: func(config json.RawMessage, name, key string) (json.RawMessage, bool) {
 			prov, ok := voice.GatewayProviderFromConfig(config, name, key)
 			if !ok {
@@ -28,22 +28,22 @@ func init() {
 			b, _ := json.Marshal(prov)
 			return b, true
 		},
+		VolcProvider: func(name, key string) (json.RawMessage, bool) {
+			prov, ok := voice.VolcProvider(name, key)
+			if !ok {
+				return nil, false
+			}
+			b, _ := json.Marshal(prov)
+			return b, true
+		},
 		State: func(s builtinext.VoiceSources) (string, []string, error) {
-			cfg, err := voice.Merge(voice.Sources{Form: s.Form, Key: s.Key, TTSKey: s.TTSKey, HubJSON: s.HubJSON, Gateway: s.Gateway})
+			cfg, err := voice.Merge(voice.Sources{Form: s.Form, Key: s.Key, STTKey: s.STTKey, TTSKey: s.TTSKey, AvatarKey: s.AvatarKey,
+				AvatarRoomAPIKey: s.AvatarRoomAPIKey, AvatarRoomAPISecret: s.AvatarRoomAPISecret, HubJSON: s.HubJSON,
+				Gateway: s.Gateway, Volc: s.Volc, DeepSeek: s.DeepSeek})
 			if err != nil {
 				return "", nil, err
 			}
 			return cfg.Setup, cfg.Warnings, nil
-		},
-		FormURL: func(config json.RawMessage) string {
-			var f voice.Form
-			_ = json.Unmarshal(config, &f)
-			return strings.TrimSpace(f.URL)
-		},
-		FormTTSURL: func(config json.RawMessage) string {
-			var f voice.Form
-			_ = json.Unmarshal(config, &f)
-			return strings.TrimSpace(f.TTSURL)
 		},
 		Handler: func(config json.RawMessage, hubURL, hubToken string, logger *log.Logger) (http.Handler, error) {
 			cfg, err := voice.Merge(voice.Sources{HubJSON: config})
@@ -52,5 +52,6 @@ func init() {
 			}
 			return voice.New(cfg, hubURL, hubToken, logger).Handler(), nil
 		},
+		ShortenTranscriptionWaits: voice.ShortenTranscriptionWaits,
 	})
 }

@@ -17,10 +17,12 @@ extension RuntimeCLI {
         "share": { a in share(a) },
     ]
 
-    /// Puts a picture (`image`: a solid `width` × `height` pt, default 40 × 30) or `text` on the clipboard, as a copy in
-    /// another app would: what the composer's Paste chip (`PasteImageChip`) waits for, without a UI test to set it.
+    /// Puts a picture (`image`: a solid `width` × `height` pt, default 40 × 30), `text`, or clears (`clear`: true) on
+    /// the clipboard, driving the composer's inline paste prompt (`ComposerPastePlaceholder`) without a UI test.
     private static func pasteboard(_ a: Args) -> Reply {
-        if let text = a["text"] as? String {
+        if a["clear"] as? Bool == true {
+            UIPasteboard.general.items = []
+        } else if let text = a["text"] as? String {
             UIPasteboard.general.string = text
         } else {
             let size = CGSize(width: a["width"] as? Double ?? 40, height: a["height"] as? Double ?? 30)
@@ -29,7 +31,11 @@ extension RuntimeCLI {
                 ctx.fill(CGRect(origin: .zero, size: size))
             }
         }
-        return ["changeCount": UIPasteboard.general.changeCount, "hasImages": UIPasteboard.general.hasImages]
+        return [
+            "changeCount": UIPasteboard.general.changeCount,
+            "hasImages": UIPasteboard.general.hasImages,
+            "hasStrings": UIPasteboard.general.hasStrings,
+        ]
     }
 
     /// The system's share sheet for `text` (and `url`, `images` solid pictures and `files` PDFs, small or `fileMB` each, when given), from

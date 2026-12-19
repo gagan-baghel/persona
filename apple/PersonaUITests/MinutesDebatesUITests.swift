@@ -70,7 +70,10 @@ final class MinutesDebatesUITests: XCTestCase {
         time.tap()
         let lit = element(app, "recording-sentence-lit")
         XCTAssertTrue(lit.waitForExistence(timeout: 3), "position time didn't jump to Transcript:\n\(app.debugDescription)")
-        XCTAssertTrue(hittable(lit, within: 2), "the jumped transcript line is not in view")
+        // The light goes after 2 s (`RecordingsSection.jump`), about as long as one look at this page: the position's line
+        // (the meeting's first, which the mock's first position cites) is found by its words, lit or not (#28048).
+        let line = app.staticTexts["导出与发版：导出保留 4 MB 上限，发版日期取决于缓存修复。"].firstMatch
+        XCTAssertTrue(hittable(line, within: 5), "the jumped transcript line is not in view")
         try shot(app, "overview-transcript")
     }
 

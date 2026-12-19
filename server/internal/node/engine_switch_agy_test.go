@@ -94,7 +94,7 @@ func TestEngineSwitchClaudeToAgyOnNextMessage(t *testing.T) {
 	if err := pick(t, n, map[string]any{"launcher": "agy", "model": "gemini-4-neon-high"}); err != nil {
 		t.Fatal(err)
 	}
-	ps := rowOf(t, n, sidA).PendingSwitch
+	ps := rowOf(t, n, sidA).PendingSwitchValue()
 	if ps == nil || ps.Launcher != "agy" || ps.Agent != "agy" || ps.Model != "gemini-4-neon-high" {
 		t.Fatalf("pending switch = %+v", ps)
 	}
@@ -318,4 +318,84 @@ func findRow(rows []proto.Session, id string) *proto.Session {
 		}
 	}
 	return nil
+}
+
+// Switching back to Antigravity on remote agents never resumes this computer's parked agy conversation: the remote
+// pane starts fresh with `agy --remote-agent`, and the whole conversation is handed over.
+func TestEngineSwitchToRemoteAgyDoesNotResumeLocalConversation(t *testing.T) {
+	n, f, home, cwd, _ := switchNode(t, proto.StatusIdle, longTurn)
+	withAgyLauncher(t)
+	launcherCache.Lock()
+	launcherCache.list = append(launcherCache.list, builtinAgyRemoteRow())
+	launcherCache.Unlock()
+
+	until := time.Now().Add(-30 * time.Minute).UTC().Truncate(time.Second)
+	writeAgySwitchTranscript(t, home, agySwitchConv,
+		map[string]any{
+			"step_index": 0,
+			"type":       "USER_INPUT",
+			"source":     "USER_EXPLICIT",
+			"status":     "DONE",
+			"created_at": until.Add(-5 * time.Minute).Format(time.RFC3339),
+			"content":    "initial agy turn",
+		},
+	)
+	parkedID := agyAgent + "-" + agySwitchConv
+	n.state.put(parkedID, sessionState{Launcher: "agy", Cwd: cwd, StartedAt: until.Add(-5 * time.Minute)})
+	n.state.setEngineHistory(sidA, []proto.EngineLeg{{SessionID: parkedID, Agent: agyAgent, Until: until}})
+
+	if err := pick(t, n, map[string]any{"launcher": agyRemoteCLILauncher, "model": "gemini-4-neon-high"}); err != nil {
+		t.Fatal(err)
+	}
+	quitsOn(f, "w1:p1", sidA, nil, shellPane("w1:p1", "w1:t1", "w1", cwd, sidA))
+	cmds := agyComesUp(t, f, cwd, "", true)
+	f.reply("agent.prompt", map[string]any{})
+	f.reply("agent.get", map[string]any{"agent": agyAgentRow(proto.StatusWorking, "w1:p1", "w1:t1", "w1", cwd, "")})
+
+	_ = tellTo(t, n, sidA, "on remote agents")
+	got := cmds()
+	if len(got) != 1 || !strings.Contains(got[0], "agy --remote-agent") || strings.Contains(got[0], "--conversation") {
+		t.Fatalf("remote switch typed %v, want a fresh `agy --remote-agent` start", got)
+	}
+}
+
+func TestAgyParkedAndQuitStillOpenUseExtraAccountRoot(t *testing.T) {
+	n, _ := testNode(t)
+	defaultRoot := t.TempDir()
+	extraRoot := t.TempDir()
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", defaultRoot)
+	n.agyRoots.mu.Lock()
+	n.agyRoots.extra = []string{extraRoot}
+	n.agyRoots.mu.Unlock()
+
+	cwd := t.TempDir()
+	const conv = "bbbb1111-2222-4333-8444-555566667777"
+	agyTestFile(t, extraRoot, conv, `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"extra account parked"}`+"\n")
+
+	wantLock := filepath.Join(extraRoot, "presence", conv+".lock")
+	held := false
+	oldProbe := agyPresenceLockProbe
+	t.Cleanup(func() { agyPresenceLockProbe = oldProbe })
+	agyPresenceLockProbe = func(path string) agyLockState {
+		if held && path == wantLock {
+			return agyLockHeld
+		}
+		return agyLockMissing
+	}
+
+	gotCwd, why := n.agyParked(t.Context(), agyAgent+"-"+conv, cwd)
+	if why != "" || gotCwd != cwd {
+		t.Fatalf("agyParked(extra root, unlocked) = (%q, %q), want (%q, \"\")", gotCwd, why, cwd)
+	}
+	if err := n.quitStillOpen(agyAgent+"-"+conv, agyAgent); err != nil {
+		t.Fatalf("quitStillOpen(extra root, unlocked) = %v, want nil", err)
+	}
+
+	held = true
+	if _, why := n.agyParked(t.Context(), agyAgent+"-"+conv, cwd); why != "an Antigravity process has it open" {
+		t.Fatalf("agyParked(extra root, locked) why = %q, want open refusal", why)
+	}
+	if err := n.quitStillOpen(agyAgent+"-"+conv, agyAgent); err == nil {
+		t.Fatal("quitStillOpen(extra root, locked) = nil, want open-conversation error")
+	}
 }

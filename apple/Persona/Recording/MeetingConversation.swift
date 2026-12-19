@@ -79,6 +79,8 @@ final class MeetingConversation {
         var reupload: (UUID) async -> Bool = { _ in false }
         /// `GET …/photos` of a meeting that takes photos (`MeetingPhotos.refresh`); whether its list was applied.
         var readPhotos: (UUID) async -> Bool = { await MeetingPhotos.shared.refresh($0) }
+        /// `GET …/artifacts` of a meeting with shared material (`MeetingArtifacts.refresh`); whether its list was applied.
+        var readArtifacts: (UUID) async -> Bool = { await MeetingArtifacts.shared.refresh($0) }
         /// `meeting_live` reaches the phone now: the hub-level group's socket is open (the app behind closes it).
         var streaming: () -> Bool = { false }
         /// `transcription` and `interim` of a read (#3862 phase 5, `MeetingTranscription.liveRead`), with which of them
@@ -186,11 +188,12 @@ final class MeetingConversation {
         reading.remove(id)
     }
 
-    /// The page is on screen (inserts `owner` and reads everything again, its photos too) / gone.
+    /// The page is on screen (inserts `owner` and reads everything again, its photos and shared artifacts too) / gone.
     func watch(_ id: UUID, by owner: UUID) {
         if watched[id]?.contains(owner) != true { watched[id, default: []].insert(owner) }
         Task { await refresh(id) }
         if takesPhotos(id) { photosChanged(id, rev: nil) }
+        artifactsChanged(id, rev: nil)
     }
 
     func unwatch(_ id: UUID, by owner: UUID) {
@@ -200,35 +203,38 @@ final class MeetingConversation {
     }
 
     /// A `meeting_live` event: reads the parts newer than those read so far, of those the phone reads (only for watched
-    /// recordings or room meetings recorded here, running or ended within the last 12 hours). Newer `photos` read the
-    /// photos (`GET …/photos`), not `…/live`, whose `photos` part is only a revision.
+    /// recordings or room meetings recorded here, running or ended within the last 12 hours). Newer `photos` / `artifacts`
+    /// read `GET …/photos` / `GET …/artifacts`, not `…/live`, whose parts are only revisions.
     func event(recordingID: String, changed: [String], revs: [String: Int64]) {
         guard let id = UUID(uuidString: recordingID), follows(id) else { return }
         let wanted = partsRead(for: id)
         let parts = Self.newerParts(changed: changed, revs: revs, known: meetings[id]?.revs ?? [:]).filter { wanted.contains($0) }
         if parts.contains("photos") { photosChanged(id, rev: revs["photos"]) }
-        let live = parts.filter { $0 != "photos" }
+        if parts.contains("artifacts") { artifactsChanged(id, rev: revs["artifacts"]) }
+        let live = parts.filter { $0 != "photos" && $0 != "artifacts" }
         guard !live.isEmpty else { return }
         Task { await refresh(id, parts: live) }
     }
 
-    /// The socket came back (`hello`): every watched meeting is read again, its photos too (its events while it was down
-    /// are gone).
+    /// The socket came back (`hello`): every watched meeting is read again, its photos and shared artifacts too (events
+    /// while it was down are gone).
     func reconnected() {
         for (id, owners) in watched where !owners.isEmpty {
             Task { await refresh(id) }
             if takesPhotos(id) { photosChanged(id, rev: nil) }
+            artifactsChanged(id, rev: nil)
         }
     }
 
-    /// The parts of a `meeting_live` event the phone follows for `id`: phase 1's, `topics` for a meeting started with the
-    /// live view (`RecordingAttendance.liveView`), `highlights` for one started with them (`RecordingAttendance.highlights`),
-    /// `photos` for one that started with them (`RecordingAttendance.photos`) and `transcription` for one that named a
-    /// transcription mode (phase 5, `RecordingAttendance.transcription`). Never `interim`: the caption comes on this phone's
-    /// own audio socket, and reading it at the hub's pace (once a second) would cost a request a second for nothing.
+    /// The parts of a `meeting_live` event the phone follows for `id`: phase 1's, `artifacts` for shared meeting
+    /// material, `topics` for a meeting started with the live view (`RecordingAttendance.liveView`), `highlights` for one
+    /// started with them (`RecordingAttendance.highlights`), `photos` for one that started with them
+    /// (`RecordingAttendance.photos`) and `transcription` for one that named a transcription mode (phase 5,
+    /// `RecordingAttendance.transcription`). Never `interim`: the caption comes on this phone's own audio socket, and
+    /// reading it at the hub's pace (once a second) would cost a request a second for nothing.
     func partsRead(for id: UUID) -> [String] {
         let attendance = library.entry(id)?.attendance
-        var parts = Self.readParts
+        var parts = Self.readParts + ["artifacts"]
         if attendance?.liveView == true { parts.append("topics") }
         if attendance?.highlights == true { parts.append("highlights") }
         if attendance?.photos == true { parts.append("photos") }
@@ -344,6 +350,18 @@ final class MeetingConversation {
             guard await read(id), let rev else { return }
             var m = meetings[id] ?? Meeting()
             m.revs["photos"] = max(rev, m.revs["photos"] ?? rev)
+            if meetings[id] != m { meetings[id] = m }
+        }
+    }
+
+    /// Shared artifacts changed at the hub, as of `rev` when known: `GET …/artifacts` reads them, and only once that
+    /// list applied is `rev` kept, so a failed read leaves it behind and the next event or `…/live` read tries again.
+    private func artifactsChanged(_ id: UUID, rev: Int64?) {
+        let read = deps.readArtifacts
+        Task {
+            guard await read(id), let rev else { return }
+            var m = meetings[id] ?? Meeting()
+            m.revs["artifacts"] = max(rev, m.revs["artifacts"] ?? rev)
             if meetings[id] != m { meetings[id] = m }
         }
     }
@@ -593,12 +611,13 @@ final class MeetingConversation {
                                  shown: showsHighlights(id))
         }
         m.missing = false
-        // The photos' revision moves only with a read of the photos that applied: a `…/live` read answered just after a
-        // photo changed would otherwise take the revision of a change `GET …/photos` never saw, and the event for it
-        // would read nothing. One newer than the last read (an event lost while the socket was down, or a read that
-        // failed) reads them again, and is kept once that read applied.
+        // The photos' and artifacts' revisions move only once their own list read applied: a `…/live` read answered
+        // just after a change would otherwise advance the revision past what `GET …/photos` or `GET …/artifacts` saw.
         if let rev = answer.revs?["photos"], rev > (m.revs["photos"] ?? -1), takesPhotos(id) { photosChanged(id, rev: rev) }
-        for (part, rev) in answer.revs ?? [:] where part != "photos" { m.revs[part] = max(rev, m.revs[part] ?? rev) }
+        if let rev = answer.revs?["artifacts"], rev > (m.revs["artifacts"] ?? -1) { artifactsChanged(id, rev: rev) }
+        for (part, rev) in answer.revs ?? [:] where part != "photos" && part != "artifacts" {
+            m.revs[part] = max(rev, m.revs[part] ?? rev)
+        }
         if meetings[id] != m { meetings[id] = m }
         // Hub transcription's part (phase 5) is the transcription store's.
         let read: Set<String> = switch wanted {

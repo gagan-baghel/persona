@@ -121,6 +121,11 @@ struct TodoListView: View {
             }
         }
         .onChange(of: model.draft) { _, draft in if let draft { creating = model.capture(draft) } }
+        .onChange(of: model.openCoveringTodoID) { _, id in
+            guard let id else { return }
+            pushedTodo = TodoDetailRoute(id: id)
+            model.clearCoveringTodo()
+        }
         // The arrangement is kept on this device, as ⋯ left it.
         .onChange(of: model.sort) { _, s in sort = s }
         .onChange(of: model.byProject) { _, on in byProject = on }
@@ -261,8 +266,8 @@ struct TodoListView: View {
 
     /// Where the search field is: iOS 26's foot toolbar (the system's); before it, the drawer under the title, always
     /// shown, since under an inline title the system's drawer starts folded away until a pull, and a calm list would
-    /// show no way to search at all.
-    private static var searchPlacement: SearchFieldPlacement? {
+    /// show no way to search at all. Personal To-dos' list puts its own there too.
+    static var searchPlacement: SearchFieldPlacement? {
         if #available(iOS 26.0, *) { return nil }
         return .navigationBarDrawer(displayMode: .always)
     }
@@ -786,9 +791,10 @@ private struct TodosFoldWords: View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
             Text(verbatim: fold.title + TodoTimeWords.separator + String(fold.keys.count))
                 .lineLimit(1)
-            ThemedIcon(fold.open ? Theme.Icon.collapse : Theme.Icon.expand)
+            DisclosureChevron(open: fold.open)
                 .font(Theme.Font.labelHeavy)
                 .accessibilityHidden(true)
+                .foregroundStyle(Theme.accent)
         }
         .foregroundStyle(Color.secondary)
     }
@@ -809,7 +815,7 @@ private struct TodosTopLines: View {
     /// Whether the titles say the hub is out of reach (`ConnectionStatus`, after its delay).
     static func offline(_ app: AppModel) -> Bool {
         switch app.connection.shown {
-        case .waitingForNetwork, .connecting, .rejected: true
+        case .waitingForNetwork, .connecting, .rejected, .appTooOld, .hubTooOld: true
         case .online, .updating: false
         }
     }

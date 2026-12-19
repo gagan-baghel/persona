@@ -143,6 +143,59 @@ struct FoldedWorkTests {
         #expect(persisted.first { $0.id == thought.id }?.text == thought.text)
     }
 
+    @Test func aPartialHistoryPageKeepsTheLatestPlanFromItsFold() throws {
+        let s = store()
+        let prompt = item(0, .text, role: "user", text: "Check the layout")
+        var f = fold(2, 8, tools: 3, thoughts: 1)
+        let clear = PlanSnapshot(items: [], done: 0, total: 0)
+        f.fold?.planSnapshot = clear
+        s.merge([prompt, f])
+        s.merge([item(2, .thinking, text: "The layout is ready")])
+        #expect(s.items.map(\.id) == [prompt.id, f.id])
+        #expect(s.items.last?.fold?.planSnapshot == clear)
+        let shorter = fold(2, 5, tools: 2)
+        let earlier = fold(1, 5, tools: 2)
+        s.merge([shorter])
+        s.merge([earlier])
+        s.merge([f])
+        s.unfold(shorter, into: Array(work().prefix(4)))
+        #expect(s.items.last?.fold?.planSnapshot == clear)
+        #expect(s.items.last?.foldStartSeq == 1)
+
+        let beyond = item(9, .text, text: "Ready for review")
+        s.merge([item(2, .thinking, text: "The layout is ready"), beyond])
+        #expect(s.items.map(\.id) == [prompt.id, f.id, beyond.id])
+        s.replace(with: [prompt, earlier], hasMore: false, span: ItemSpan(to: 5))
+        #expect(s.items.map(\.id) == [prompt.id, f.id, beyond.id])
+        let stored = try #require(s.items.first { $0.id == f.id })
+        let restored = try JSONDecoder().decode(Item.self, from: JSONEncoder().encode(stored))
+        #expect(restored.foldStartSeq == 1)
+        #expect(restored.fold?.planSnapshot == clear)
+
+        var full = [item(1, .thinking, text: "Read the layout")] + work()
+        full[full.count - 1].planSnapshot = clear
+        s.unfold(stored, into: full)
+        #expect(s.items.map(\.seq) == Array(0...9))
+        #expect(s.items.first { $0.seq == 8 }?.planSnapshot == clear)
+    }
+
+    @Test func aReplacementFoldWithTheSameEndKeepsTheEarlierStart() throws {
+        let s = store()
+        let clear = PlanSnapshot(items: [], done: 0, total: 0)
+        var latest = fold(3, 8, tools: 3)
+        latest.fold?.planSnapshot = clear
+        s.merge([latest])
+        s.merge([fold(1, 5, tools: 2)])
+        var replacement = fold(2, 8, tools: 3)
+        replacement.fold?.planSnapshot = clear
+        s.merge([replacement])
+        let retained = try #require(s.items.first)
+        #expect(s.items.count == 1)
+        #expect(retained.id == replacement.id)
+        #expect(retained.foldStartSeq == 1)
+        #expect(retained.fold?.planSnapshot == clear)
+    }
+
     @Test func duplicateFoldPromotionUpdatesAndNeverDowngrades() {
         let s = store()
         let quiet = fold(2, 8, tools: 3)

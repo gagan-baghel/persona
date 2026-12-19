@@ -223,5 +223,67 @@ class Recall(unittest.TestCase):
         self.assertEqual((h.status, h.json), (404, None))
 
 
+class AutoAllowRegister(unittest.TestCase):
+    """MOCK_AUTO_ALLOW moved into this module's domain register (#30622)."""
+
+    class Hub:
+        ASK1 = "main"
+
+        def __init__(self):
+            self.INTERACTIONS = []
+            self.MOCK_INTERACTIONS = []
+
+        @staticmethod
+        def ago(minutes=0):
+            return "ago-%s" % minutes
+
+        @staticmethod
+        def later(minutes=0):
+            return "later-%s" % minutes
+
+    class Domain:
+        def __init__(self, hub):
+            self.hub = hub
+            self.help_lines = []
+
+        def help(self, line):
+            self.help_lines.append(line)
+
+    def register(self, env):
+        hub = self.Hub()
+        domain = self.Domain(hub)
+        with mock.patch.dict(os.environ, env, clear=False):
+            for key in ("MOCK_AUTO_ALLOW",):
+                if env.get(key) is None:
+                    os.environ.pop(key, None)
+            m.register(domain)
+        return domain, hub
+
+    def test_help_is_always_registered_but_the_card_needs_the_switch(self):
+        domain, hub = self.register({})
+        self.assertTrue(any(line.startswith("MOCK_AUTO_ALLOW=") for line in domain.help_lines))
+        self.assertEqual(hub.INTERACTIONS, [])
+        self.assertEqual(hub.MOCK_INTERACTIONS, [])
+
+    def test_the_card_is_added_to_both_served_lists_with_the_options(self):
+        domain, hub = self.register({"MOCK_AUTO_ALLOW": "1"})
+        self.assertEqual(len(hub.INTERACTIONS), 1)
+        card = hub.INTERACTIONS[0]
+        self.assertEqual(card["id"], "ix_auto_allow")
+        self.assertTrue(card["outward_write"])
+        self.assertEqual([(o["scope"], o["duration"]) for o in card["auto_allow_options"]],
+                         [("conversation", "conversation"), ("tool_target", "24h"),
+                          ("tool_target", "7d"), ("tool_target", "forever")])
+        self.assertIs(hub.MOCK_INTERACTIONS[0], card)  # the same object the start-up copy held
+
+    def test_register_is_idempotent(self):
+        hub = self.Hub()
+        domain = self.Domain(hub)
+        with mock.patch.dict(os.environ, {"MOCK_AUTO_ALLOW": "1"}):
+            m.register(domain)
+            m.register(domain)
+        self.assertEqual([x["id"] for x in hub.INTERACTIONS], ["ix_auto_allow"])
+
+
 if __name__ == "__main__":
     unittest.main()

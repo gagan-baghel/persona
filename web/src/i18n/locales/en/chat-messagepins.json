@@ -1,0 +1,20 @@
+{
+  "pin": "Pin message",
+  "unpin": "Unpin",
+  "pinned_badge": "Pinned message",
+  "limit_reached": "Up to {max} pinned messages per chat. Unpin one first.",
+  "bar_region": "Pinned message anchor",
+  "jump_here": "Jump",
+  "jump_to_excerpt": "Jump to pinned message: {excerpt}",
+  "return_position": "Return",
+  "switch_pin": "Switch pinned message ({current} of {total})",
+  "panel_title": "Side reading",
+  "open_side_panel": "Read in side panel",
+  "close_side_panel": "Close side reading",
+  "locate_original": "Locate in chat",
+  "share_image": "Share as image",
+  "selection_actions": "Selection actions",
+  "pinned_list": "Pinned messages ({count})",
+  "role_assistant": "Reply",
+  "panel_empty": "No message text available."
+}

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -7,29 +9,127 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// answerArchiveCard answers the next card on the phone (allow or decline) and returns it; fails when none comes.
-func answerArchiveCard(t *testing.T, s *Service, allow bool, shown chan<- proto.Interaction) {
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-		if qs := s.pendingQuestions(); len(qs) == 1 {
-			raw, _ := json.Marshal(proto.Resolution{Allow: &allow})
-			if _, err := s.Action(context.Background(), Action{Op: "answer", InteractionID: qs[0].ID, Answer: raw}); err != nil {
-				t.Error(err)
-			}
-			shown <- qs[0]
-			return
-		}
-	}
-	t.Error("no card on the phone")
-	close(shown)
-}
-
 func archiveTool(t *testing.T, ft *fleetTest, name string, args map[string]any) (string, error) {
 	t.Helper()
 	return runJSON(t, ft.s, "conv1", name, args)
+}
+
+func blockedDiscoveredCodex(row *proto.Session) {
+	row.Agent, row.SessionID, row.PaneID = "codex", "external-thread", ""
+	row.StartedByPersona = false
+	row.SourceKind, row.SourceInstanceID = "codex_app_server", "discovered-1234"
+	row.Status, row.State = proto.StatusBlocked, proto.StateNeedsYou
+	row.Capabilities = &proto.SessionCapabilities{Read: true}
+}
+
+func TestAgentArchiveReadOnlyDiscoveredCodex(t *testing.T) {
+	for _, restore := range []string{"unarchive", "working", "timestamp", "approval"} {
+		t.Run(restore, func(t *testing.T) {
+			ft, row := closeTestService(t, blockedDiscoveredCodex)
+			args := map[string]any{"machine": "mac", "session_id": row.SessionID, "close": false}
+			if _, err := archiveTool(t, ft, "agent_archive", args); err != nil {
+				t.Fatal(err)
+			}
+			ft.d.setSessions("mac", []proto.Session{row})
+			got, ok := archivedRow(t, ft.s, row.SessionID)
+			if !ok || got.ArchiveSource() == nil || got.ArchiveSource().Kind != proto.ArchiveSourceAssistant {
+				t.Fatal("unchanged blocked session lost its assistant archive")
+			}
+			if ft.s.nativeArchiveView("mac", row.SessionID) != nil || len(retiredOf(ft)) != 0 {
+				t.Fatal("archive affected the external agent")
+			}
+			switch restore {
+			case "unarchive":
+				store := ft.st
+				ft, _ = closeTestService(t, blockedDiscoveredCodex)
+				ft.s.setStore(func() Store { return store })
+				if _, err := archiveTool(t, ft, "agent_unarchive", args); err != nil {
+					t.Fatal(err)
+				}
+			case "working":
+				row.Status, row.State = proto.StatusWorking, proto.StateWorking
+			case "timestamp":
+				row.UpdatedAt = row.UpdatedAt.Add(time.Minute)
+			case "approval":
+				row.Capabilities = &proto.SessionCapabilities{Read: true, Approve: true}
+			}
+			ft.d.setSessions("mac", []proto.Session{row})
+			if list := ft.s.decorated("mac"); len(list) != 1 || list[0].Archived || archivedIDs(t, ft.s)[row.SessionID] {
+				t.Fatal("session did not return to the active list")
+			}
+			if ft.s.nativeArchiveView("mac", row.SessionID) != nil {
+				t.Fatal("restore requested a native change")
+			}
+		})
+	}
+}
+
+func TestAgentArchiveControllableCodexWait(t *testing.T) {
+	ft, row := closeTestService(t, func(row *proto.Session) {
+		blockedDiscoveredCodex(row)
+		row.SourceInstanceID = "managed"
+		row.Capabilities.Send, row.Capabilities.Interrupt = true, true
+	})
+	args := map[string]any{"machine": "mac", "session_id": row.SessionID, "close": false}
+	_, err := archiveTool(t, ft, "agent_archive", args)
+	if err == nil || !strings.Contains(err.Error(), "waiting at a dialog") || archivedIDs(t, ft.s)[row.SessionID] {
+		t.Fatalf("controllable blocked session: %v", err)
+	}
+}
+
+func TestAgentArchiveDiscoveredCodexCloseRefused(t *testing.T) {
+	ft, row := closeTestService(t, blockedDiscoveredCodex)
+	setSettings(t, ft.s, func(settings *Settings) { settings.Main = "conv1" })
+	ft.d.machines["mac"].call = func(method string, raw json.RawMessage) (any, error) {
+		if method == "session.close" {
+			return nil, &rpc.Error{Code: "codex_read_only", Message: "external owner"}
+		}
+		return nil, nil
+	}
+	args := map[string]any{"machine": "mac", "session_id": row.SessionID, "close": true}
+	if _, err := archiveTool(t, ft, "agent_archive", args); err == nil || !strings.Contains(err.Error(), "waiting") {
+		t.Fatalf("close: %v", err)
+	}
+	args["force"] = true
+	if _, err := archiveTool(t, ft, "agent_archive", args); err == nil || !strings.Contains(err.Error(), "external owner") {
+		t.Fatalf("forced close: %v", err)
+	}
+	if archivedIDs(t, ft.s)[row.SessionID] || ft.s.nativeArchiveView("mac", row.SessionID) != nil {
+		t.Fatal("refused close changed the archive")
+	}
+}
+
+func TestAgentArchiveDiscoveredCodexGuards(t *testing.T) {
+	for name, edit := range map[string]func(*proto.Session){
+		"queued":     func(row *proto.Session) { row.Queued = []string{"Stop"} },
+		"pane":       func(row *proto.Session) { row.PaneID = "w1:p1" },
+		"ordinary":   func(row *proto.Session) { row.SourceInstanceID = "managed" },
+		"history":    func(row *proto.Session) { row.SourceKind = "codex_history" },
+		"unknown":    func(row *proto.Session) { row.Capabilities = nil },
+		"send":       func(row *proto.Session) { row.Capabilities.Send = true },
+		"interrupt":  func(row *proto.Session) { row.Capabilities.Interrupt = true },
+		"approve":    func(row *proto.Session) { row.Capabilities.Approve = true },
+		"answer":     func(row *proto.Session) { row.Capabilities.AnswerQuestions = true },
+		"terminal":   func(row *proto.Session) { row.Capabilities.Terminal = true },
+		"attach":     func(row *proto.Session) { row.Capabilities.Attach = true },
+		"close":      func(row *proto.Session) { row.Capabilities.Close = proto.Bool(true) },
+		"pending":    func(row *proto.Session) { row.PendingInteractions = 1 },
+		"background": func(row *proto.Session) { row.BackgroundWorking = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var row proto.Session
+			blockedDiscoveredCodex(&row)
+			edit(&row)
+			if !archiveread.ArchiveBusy(row) {
+				t.Fatal("blocked session lost archive protection")
+			}
+		})
+	}
 }
 
 // agent_archive / agent_unarchive: the apps' reversible archive, without a card; agents_list leaves archived ones out
@@ -90,27 +190,27 @@ func TestAgentArchiveTool(t *testing.T) {
 	}
 }
 
-// A busy agent is not archived (nothing changes); one that finished and waits for the user's reply is.
-func TestAgentArchiveToolRefusesBusy(t *testing.T) {
-	ft, row := closeTestService(t, func(s *proto.Session) { s.Status, s.State = proto.StatusWorking, proto.StateWorking })
-	_, err := archiveTool(t, ft, "agent_archive", map[string]any{"machine": "mac", "session_id": row.SessionID})
-	if err == nil || !strings.Contains(err.Error(), "refused") || !strings.Contains(err.Error(), "Nothing changed") {
-		t.Fatalf("busy: %v", err)
+// A live external session blocks archive until the node reports its exit.
+func TestAgentArchiveToolRefusesBusyUntilExternalAgyExits(t *testing.T) {
+	ft, row := closeTestService(t, func(s *proto.Session) {
+		*s = externalRuntimeAgent()
+		s.Agent, s.Background = "agy", []proto.BackgroundTask{{ID: "task-1", Kind: "shell"}}
+	})
+	args := map[string]any{"machine": "mac", "session_id": row.SessionID}
+	if _, err := archiveTool(t, ft, "agent_archive", args); err == nil || !strings.Contains(err.Error(), "refused") || len(archivedIDs(t, ft.s)) != 0 {
+		t.Fatalf("archiving live work: %v", err)
 	}
-	if len(archivedIDs(t, ft.s)) != 0 {
-		t.Fatal("a busy agent was archived")
-	}
-	ft, row = closeTestService(t, func(s *proto.Session) { s.AwaitsReply, s.Asks = true, "Merge it?" })
-	if res, err := archiveTool(t, ft, "agent_archive", map[string]any{"machine": "mac", "session_id": row.SessionID}); err != nil ||
-		!strings.Contains(res, "Archived") {
-		t.Fatalf("awaiting reply: %s %v", res, err)
+	row.Status, row.State, row.Background = proto.StatusOffline, "", nil
+	ft.d.setSessions("mac", []proto.Session{row})
+	if out, err := archiveTool(t, ft, "agent_archive", args); err != nil || !strings.Contains(out, "Archived") || !archivedIDs(t, ft.s)[row.SessionID] {
+		t.Fatalf("archiving after exit: %s %v", out, err)
 	}
 }
 
-// agent_archive with close asks on the phone every time: declined, nothing changes; allowed, it is archived and closed.
+// agent_archive close asks on the phone for an Agent on a pending computer: declined changes nothing; allowed closes.
 func TestAgentArchiveCloseToolConfirms(t *testing.T) {
 	ft, row := closeTestService(t, nil)
-	ft.f.hello.Assistant.AutoApproveReversibleSettings = true
+	ft.f.hello.Assistant.AutoApproveReversibleSettings, ft.s.trustSrc = true, &trustStore{pending: []string{"mac"}}
 	args := map[string]any{"machine": "mac", "session_id": row.SessionID, "close": true}
 	shown := make(chan proto.Interaction, 1)
 	go answerArchiveCard(t, ft.s, false, shown)
@@ -154,21 +254,20 @@ func TestAgentArchiveCloseToolRefusesBusy(t *testing.T) {
 	}
 }
 
-// When the close does not happen the session stays archived, and the answer says it is still open and why.
+// When the close does not happen (here with no card: the user's own conversation, a confirmed computer) the session
+// stays archived, and the answer says it is still open and why.
 func TestAgentArchiveCloseToolReportsPartialFailure(t *testing.T) {
 	ft, row := closeTestService(t, nil)
+	seedVerifiedOwnerTurn(t, ft.s, ft.f, "server", "conv1", "Archive and close that idle Agent") // an owner turn, not a scheduled one
 	ft.f.mu.Lock()
 	ft.f.retireErr = &rpc.Error{Code: "not_retirable", Message: "this session belongs to another tool"}
 	ft.f.mu.Unlock()
-	shown := make(chan proto.Interaction, 1)
-	go answerArchiveCard(t, ft.s, true, shown)
 	res, err := archiveTool(t, ft, "agent_archive", map[string]any{"machine": "mac", "session_id": row.SessionID, "close": true})
-	<-shown
 	if err != nil || !strings.Contains(res, "still open on the computer (close: refused)") ||
 		!strings.Contains(res, "this session belongs to another tool") || !strings.Contains(res, "agent_unarchive") {
 		t.Fatalf("refused close: %s %v", res, err)
 	}
-	if !archivedIDs(t, ft.s)[row.SessionID] || len(retiredOf(ft)) != 0 {
-		t.Fatal("a refused close undid the archive, or closed it")
+	if !archivedIDs(t, ft.s)[row.SessionID] || len(retiredOf(ft)) != 0 || len(ft.s.pendingQuestions()) != 0 {
+		t.Fatal("a refused close undid the archive, closed it, or asked on the phone")
 	}
 }

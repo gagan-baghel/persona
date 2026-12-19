@@ -4,10 +4,11 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../i18n";
 import { closePanel } from "../../lib/panel";
 import type { UsageAccount } from "../../lib/usage-windows";
 import { useEscapeClose } from "../../ui/overlay";
-import { SidePanel } from "../SidePanel";
+import { SidePanel } from "../shell/overlays/SidePanel";
 import { UsageSettingsRow } from "./UsageSettingsRow";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -41,6 +42,8 @@ afterEach(async () => {
 });
 
 const panel = () => document.querySelector<HTMLElement>("[data-usage-panel]");
+// Close by its name: the header also carries the expand control beside it (#26198).
+const closeButton = () => panel()!.querySelector<HTMLButtonElement>(`header button[aria-label="${t("sidepanel.close")}"]`)!;
 const button = () => host.querySelector<HTMLButtonElement>("button")!;
 const pressEscape = (target: EventTarget) => act(async () => {
   target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
@@ -57,7 +60,7 @@ describe("the usage side panel opened from Settings", () => {
   it("opens on click and closes on Escape from inside the panel, restoring focus", async () => {
     await openIt();
     expect(button().getAttribute("aria-expanded")).toBe("true");
-    const closeBtn = panel()!.querySelector<HTMLButtonElement>("header > button")!;
+    const closeBtn = closeButton();
     closeBtn.focus();
     await pressEscape(closeBtn);
     expect(panel()).toBeNull();
@@ -98,7 +101,7 @@ describe("the usage side panel opened from Settings", () => {
     expect(panel()).not.toBeNull();
     await act(async () => button().click());
     expect(panel()).not.toBeNull();
-    const closeBtn = panel()!.querySelector<HTMLButtonElement>("header > button")!;
+    const closeBtn = closeButton();
     await act(async () => closeBtn.click());
     expect(panel()).toBeNull();
     await openIt();

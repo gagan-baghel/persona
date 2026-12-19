@@ -624,6 +624,8 @@ class EndpointTextTest {
         assertEquals(ActiveRoute("https://hub.example.com:18662", "域名"), activeRoute(res, ConnectionEndpointsState(), observed, ConnectionState.Online))
         assertEquals(ActiveRoute(null, "正在选路…"), activeRoute(res, ConnectionEndpointsState(), null, ConnectionState.Connecting))
         assertEquals(ActiveRoute(null, "未连接"), activeRoute(res, ConnectionEndpointsState(), null, ConnectionState.WaitingForNetwork))
+        assertEquals(ActiveRoute(null, "需要更新 App"), activeRoute(res, ConnectionEndpointsState(), null, ConnectionState.AppTooOld))
+        assertEquals(ActiveRoute(null, "需要更新服务器"), activeRoute(res, ConnectionEndpointsState(), null, ConnectionState.HubTooOld))
     }
 }
 

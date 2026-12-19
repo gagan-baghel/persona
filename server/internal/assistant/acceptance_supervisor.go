@@ -140,7 +140,7 @@ func (s *Service) restoreUserCheckAsk(ctx context.Context, t Todo) {
 	// Use the durable review's time so a retry belongs to that round, even if work reopens meanwhile.
 	review := t.Supervision.Reviews[len(t.Supervision.Reviews)-1]
 	ag := lastAgent(t)
-	a := &acceptAsk{AskedAt: review.At, MachineID: ag.MachineID, SessionID: ag.SessionID, Changed: clip(oneLine(t.Title), 40)}
+	a := &acceptAsk{Link: review.Link, Links: append([]visualLink(nil), review.Links...), AskedAt: review.At, MachineID: ag.MachineID, SessionID: ag.SessionID, Changed: clip(oneLine(t.Title), 40)}
 	if old != nil {
 		a.Earlier = lastOf(slices.Concat(old.Earlier, old.Messages), acceptEarlierMost)
 	}

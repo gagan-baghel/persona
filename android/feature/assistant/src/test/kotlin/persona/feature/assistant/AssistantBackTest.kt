@@ -21,6 +21,9 @@ import persona.core.contracts.api.*
 import persona.core.designsystem.*
 import persona.core.navigation.AppTab
 import persona.core.navigation.Navigator
+import persona.feature.chat.AssistDraftBus
+import persona.feature.chat.AssistDraftTarget
+import persona.feature.chat.AssistDraftTextMode
 import persona.feature.chat.LocalComposerFocusAsk
 
 /**
@@ -41,7 +44,10 @@ class AssistantBackTest {
     }
 
     @Before fun setup() = AssistantManagerChoice.choose("hub", null, "assistant")
-    @After fun cleanup() = AssistantManagerChoice.reset()
+    @After fun cleanup() {
+        AssistDraftBus.clear()
+        AssistantManagerChoice.reset()
+    }
 
     @Test fun backGoesToTheMainConversationOrWhereNewChatWasOpened() {
         val page = NewChatStart(from = side)
@@ -77,11 +83,11 @@ class AssistantBackTest {
         suspend fun start() = SessionKey("mac", "new-${starts.size + 1}").also { starts += it }
     }
 
-    private fun mount(opened: SessionKey = side, focus: ComposerFocusRequests = ComposerFocusRequests()): Hub {
+    private fun mount(opened: SessionKey = side, focus: ComposerFocusRequests = ComposerFocusRequests(), sidebar: AssistantSidebarHost? = null): Hub {
         val hub = Hub()
         rule.setContent {
             PersonaTheme(reduceMotion = true) {
-                CompositionLocalProvider(LocalManagerRoster provides ManagerRoster(listOf(
+                CompositionLocalProvider(LocalAssistantSidebarHost provides sidebar, LocalManagerRoster provides ManagerRoster(listOf(
                     HubManager("assistant", "Helper", online = true, isDefault = true),
                 ), "assistant")) {
                     AssistantScreen(navigator, hub, hub, hub::start, composerService = null, mainConversationSender = hub,
@@ -140,6 +146,25 @@ class AssistantBackTest {
         back()
         rule.onNodeWithText("chat:main").assertExists()
         backIsTheShells()
+    }
+
+    @Test fun extensionComposeReplacesOnlyTheNewChatDraftUntilTheUserSends() {
+        val sidebar = AssistantSidebarHost()
+        val hub = mount(opened = main, sidebar = sidebar)
+        for (prompt in listOf("First prompt", "Second prompt")) {
+            rule.runOnIdle {
+                AssistDraftBus.publish(id = prompt, text = prompt, textMode = AssistDraftTextMode.Replace)
+                AssistDraftBus.claim(AssistDraftTarget.Starter)
+                sidebar.action = AssistantSidebarAction.ComposeNewConversation
+            }
+            rule.onNode(hasSetTextAction()).assertTextEquals(prompt)
+            rule.onNodeWithText("Start a new side chat", substring = true).assertExists()
+            assertTrue(hub.starts.isEmpty() && hub.targets.isEmpty() && hub.toMain.isEmpty())
+        }
+        send("Edited before sending")
+        rule.waitUntil(5_000) { hub.targets.isNotEmpty() }
+        assertEquals(listOf(SessionKey("mac", "new-1")), hub.targets)
+        assertTrue(hub.toMain.isEmpty())
     }
 
     @Test fun theMenuGoesBackToTheMainConversationInPlaceOfHome() {

@@ -8,7 +8,7 @@ const InlineField = lazyPage(() => import("./InlineMentionInput").then((m) => m.
 export const preloadInlineField = () => void InlineField.preload().catch(() => {});
 
 /** Plain drafts use the native field. When the first token arrives, keep focus and logical offsets through the swap. */
-export function ComposerField({ inputRef, value, label, placeholder, disabled, readOnly, composerInput, onChange,
+export function ComposerField({ inputRef, value, resetKey, label, placeholder, disabled, readOnly, composerInput, onChange,
   onSelectionChange, onFocus, onBlur, onKeyDown, onPaste, onCompositionStart, onCompositionEnd, ...appearance
 }: InlineMentionInputProps) {
   const hasTokens = value.some((part) => typeof part !== "string");
@@ -72,7 +72,7 @@ export function ComposerField({ inputRef, value, label, placeholder, disabled, r
     rich.current?.setSelectionRange(...cursor.current);
   }, [inline]);
 
-  if (inline) return <InlineField inputRef={rich} value={value} label={label} placeholder={placeholder}
+  if (inline) return <InlineField inputRef={rich} value={value} resetKey={resetKey} label={label} placeholder={placeholder}
     disabled={disabled} readOnly={readOnly} composerInput={composerInput} onChange={onChange}
     onSelectionChange={onSelectionChange} onFocus={onFocus} onBlur={onBlur} onKeyDown={onKeyDown} onPaste={onPaste}
     onCompositionStart={onCompositionStart} onCompositionEnd={onCompositionEnd} {...appearance} />;

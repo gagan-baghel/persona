@@ -1,0 +1,3 @@
+{
+  "dialog_pending": "等待已结束（{outcome}），但 Agent {agent} 的唤醒消息仍被终端对话框阻塞。{detail} 请让用户决定模型和提醒选项，不要另发唤醒消息。对话框清除后，Persona 会使用原消息 ID 重试，仅在确认送达后结清。"
+}

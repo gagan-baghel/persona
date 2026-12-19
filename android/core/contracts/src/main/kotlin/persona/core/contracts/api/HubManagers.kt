@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -42,6 +43,10 @@ interface HubManagers {
 
     /** `DELETE /api/v1/managers/{id}`: its token stops working at once (an installing one's code is void). */
     suspend fun delete(id: String)
+
+    /** `POST /api/v1/managers/{id}/restart`: requests a controlled restart of the named manager. */
+    suspend fun restart(id: String): ManagerRestartResult =
+        throw UnsupportedOperationException("Manager restart unavailable")
 }
 
 /** A manager name the hub accepts: 1 to 40 characters once trimmed. */
@@ -135,7 +140,12 @@ data class CurrentAssistant(
  */
 object AssistantManagerChoice {
     /** [manager] null: the default; [defaultId] is the roster's default (whose conversations the page lists then). */
-    data class Choice(val hubId: String? = null, val manager: String? = null, val defaultId: String = ManagerRoster.ASSISTANT_MANAGER) {
+    data class Choice(
+        val hubId: String? = null,
+        val manager: String? = null,
+        val defaultId: String = ManagerRoster.ASSISTANT_MANAGER,
+        val generation: Long = 0,
+    ) {
         /** The manager the page shows. */
         val shown: String get() = manager ?: defaultId.ifBlank { ManagerRoster.ASSISTANT_MANAGER }
 
@@ -149,20 +159,28 @@ object AssistantManagerChoice {
     /** Shows [manager] of [hubId]'s hub (null or the default: the default, with no header). */
     fun choose(hubId: String?, manager: String?, defaultId: String) {
         val id = manager?.takeIf { it.isNotBlank() && it != defaultId }
-        state.value = Choice(hubId, id, defaultId.ifBlank { ManagerRoster.ASSISTANT_MANAGER })
+        select(Choice(hubId, id, defaultId.ifBlank { ManagerRoster.ASSISTANT_MANAGER }))
     }
 
     /** The switcher picked [manager] (null or the default: the default) of the hub it is on now. */
     fun pick(manager: String?) = state.value.let { choose(it.hubId, manager, it.defaultId) }
 
     /** Back to the default (another hub, unpaired, a test's end). */
-    fun reset() { state.value = Choice() }
+    fun reset() { select(Choice()) }
 
     /**
      * Now on [hubId]'s hub, its roster not read yet: the default, under that hub, so what its lists note before the
      * roster lands is kept under it (and found when its requests ask).
      */
-    fun atHub(hubId: String?) { state.value = Choice(hubId) }
+    fun atHub(hubId: String?) { select(Choice(hubId)) }
+
+    private fun select(next: Choice) {
+        state.update { previous ->
+            // A switch away and back must retire work from the first visit, even when a collector sees only the last pick.
+            val sameOwner = next.hubId == previous.hubId && next.shown == previous.shown
+            next.copy(generation = if (sameOwner) previous.generation else previous.generation + 1)
+        }
+    }
 
     // The things a merged list showed with their manager (an inbox item) and the conversations each manager's page
     // listed, by hub and path under /api/v1 (`inbox/<id>`, `assistant/conversations/<id>`): requests for one name its
@@ -237,6 +255,20 @@ data class HubManager(
     val hidden: Boolean = false,
     /** This connected assistant publishes a canonical counts view (`counts` WS messages); absent while offline or on older builds. */
     @SerialName("counts_view") val countsView: Boolean? = null,
+    /** Task Kernel contract read capability (`tasks_contracts_v1`); absent while offline or on older builds. */
+    @SerialName("tasks_contracts_v1") val tasksContractsV1: Boolean? = null,
+    /** Task Kernel write route capability (`tasks_write_routes_v1`); absent while offline or on older builds. */
+    @SerialName("tasks_write_routes_v1") val tasksWriteRoutesV1: Boolean? = null,
+    /** Task-to-Inbox governance capability (`tasks_inbox_v1`); absent while offline or on older builds. */
+    @SerialName("tasks_inbox_v1") val tasksInboxV1: Boolean? = null,
+    /** The selected manager accepts a server-side Core Tasks search query. */
+    @SerialName("tasks_search_v1") val tasksSearchV1: Boolean? = null,
+    /** Live module features published by this manager, independent of saved module switches. */
+    @SerialName("module_features") val moduleFeatures: Set<String>? = null,
+    /** Pure `/api/v1/assistant/capabilities` catalog support; absent (false) on older managers. */
+    @SerialName("capabilities_catalog_v1") val capabilitiesCatalogV1: Boolean = false,
+    /** Assistant integrations projection (`/api/v1/assistant/integrations`) support; absent (false) on older managers. */
+    @SerialName("integrations_projection_v1") val integrationsProjectionV1: Boolean = false,
 ) {
     val isInstalling: Boolean get() = !installing.isNullOrBlank()
 }
@@ -296,6 +328,14 @@ data class ManagerCode(
 /** Ready-made install commands with the code in them; either may be missing. */
 @Serializable
 data class ManagerCommands(val service: String? = null, val docker: String? = null)
+
+/** `POST /api/v1/managers/{id}/restart`: controlled restart receipt for the named manager. */
+@Serializable
+data class ManagerRestartResult(
+    val ok: Boolean = false,
+    val manager: String = "",
+    val mode: String? = null,
+)
 
 /**
  * The manager the hub requests made inside it are for (an inbox item's, docs/assistant/managers.md "Clients"): the connection

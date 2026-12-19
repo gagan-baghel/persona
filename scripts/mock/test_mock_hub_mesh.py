@@ -20,6 +20,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 import uuid
+import mock_process
 
 MOCK = Path(__file__).with_name("mock_hub.py")
 LOOPBACK = "127.0.0.1"
@@ -80,12 +81,7 @@ class Mock:
         return self.log.read().decode(errors="replace")[-2000:]
 
     def stop(self):
-        self.process.terminate()
-        try:
-            self.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait(timeout=5)
+        mock_process.stop(self.process)
         self.log.close()
         deadline = time.monotonic() + 5
         while listening(self.port) and time.monotonic() < deadline:
@@ -350,7 +346,8 @@ class ConfigErrorTests(unittest.TestCase):
     def test_owner_must_be_a_peer(self):
         clean = {k: v for k, v in os.environ.items() if not k.startswith("MOCK_")}
         env = dict(clean, PORT=str(PORTS[0]), MOCK_HUB_NAME="公司", MOCK_MACHINE_OWNER='{"macbook":"hub-x"}')
-        run = subprocess.run([sys.executable, "-I", str(MOCK)], env=env, capture_output=True, text=True, timeout=30)
+        run = subprocess.run([sys.executable, "-I", str(MOCK)], env=env, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=30)
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("MOCK_MACHINE_OWNER", run.stderr)
 
@@ -424,6 +421,48 @@ class MemberForwardTests(unittest.TestCase):
             self.assertIs(hello["mesh"]["hubs"][0]["center"], True)
         finally:
             self.center.get("/mock/down?s=0")
+
+
+class MemberForwardWriteTests(unittest.TestCase):
+    """Member mock relays every write method, not only POST, to the center (#19592): the pairing engine step saves
+    with PUT, and a real member hub forwards every /api/* request (TestCenterMemberForwardsEverything)."""
+
+    @classmethod
+    def setUpClass(cls):
+        c_port, m_port = free_ports(2)
+        cls.center = Mock(c_port, MOCK_HUB_ID="hub-center", MOCK_HUB_NAME="Center", MOCK_MESH_CENTER="hub-center",
+                          MOCK_MACHINE_NAMES=json.dumps({"server": "Center server"}))
+        cls.addClassCleanup(cls.center.stop)
+        cls.member = Mock(m_port, MOCK_HUB_ID="hub-member", MOCK_HUB_NAME="Member", MOCK_MESH_CENTER="hub-center",
+                          MOCK_MESH_FORWARD=f"http://{LOOPBACK}:{c_port}")
+        cls.addClassCleanup(cls.member.stop)
+
+    def send(self, method, path, body=None):
+        req = Request(self.member.base + path, data=json.dumps(body or {}).encode(),
+                      headers={"Content-Type": "application/json"}, method=method)
+        try:
+            with urlopen(req, timeout=5) as resp:
+                return resp.status, json.load(resp)
+        except HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read() or b"null")
+
+    def test_put_delete_and_patch_reach_the_center_while_center_is_down(self):
+        self.center.get("/mock/down?s=60")
+        try:
+            status, machine = self.send("PUT", "/api/v1/machines/server/engine", {"engine": "orca"})
+            self.assertEqual(status, 200)
+            self.assertEqual((machine["name"], machine["engine"]), ("Center server", "orca"))
+            for method in ("DELETE", "PATCH"):
+                self.send(method, "/api/v1/forward-probe")
+            hits = self.member.get("/mock/hits")["hits"]
+            for key in ("PUT /api/v1/machines/server/engine", "DELETE /api/v1/forward-probe",
+                        "PATCH /api/v1/forward-probe"):
+                self.assertEqual(hits.get(key), 1, f"{key} was not forwarded: {hits}")
+        finally:
+            self.center.get("/mock/down?s=0")
+        server = next(m for m in self.center.get("/api/v1/machines")["machines"] if m["id"] == "server")
+        self.assertEqual(server["engine"], "orca", "the engine was saved on the member, not on the center")
 
 
 if __name__ == "__main__":

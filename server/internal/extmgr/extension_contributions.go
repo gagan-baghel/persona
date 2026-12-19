@@ -50,7 +50,9 @@ func (ps *extensions) contributionViews(p *extension.Extension) []ContributionVi
 	return out
 }
 
-// connectorOn is whether the connector that a contribution goes with is switched on.
+// connectorOn is whether the connector that a contribution goes with is switched on. For id imessage it reports
+// the owner's stored generic switch (connectorSwitchShown), so the Settings › Extensions › Messages connector toggle
+// shows the user's choice rather than the package-only Hand-to-Persona hold; every other id reads the registry switch.
 func (ps *extensions) connectorOn(m *extension.Manifest, point, id string) bool {
 	if ps.h == nil || ps.h.connectors == nil {
 		return true
@@ -62,7 +64,7 @@ func (ps *extensions) connectorOn(m *extension.Manifest, point, id string) bool 
 			}
 		}
 	}
-	return ps.h.connectors.Enabled(id)
+	return ps.h.connectorSwitchShown(id)
 }
 
 // contributionRoutes: PUT /api/v1/extensions/{id}/-/contributions/{point}/{cid} {enabled} switches one contribution and
@@ -76,7 +78,7 @@ func (h *Manager) contributionRoutes(api *http.ServeMux) {
 		ps := h.extensions
 		var p *extension.Extension
 		if ps != nil {
-			p = ps.reg.Get(r.PathValue("id"))
+			p = ps.reg.Snapshot(r.PathValue("id"))
 		}
 		if p == nil {
 			writeErrCode(w, http.StatusNotFound, "not_found", errors.New("no such extension"))
@@ -97,11 +99,14 @@ func (h *Manager) contributionRoutes(api *http.ServeMux) {
 			writeErrCode(w, http.StatusNotFound, "not_found", errors.New("no such contribution"))
 			return
 		}
-		switch {
-		case p.ReadOnly():
-			writeErrCode(w, http.StatusConflict, "read_only", i18n.Err("hub-extension_contributions.read_only", i18n.Args{"id": p.Record.ID}))
+		if code, err := p.ReadOnlyError(); err != nil {
+			if code == "read_only" {
+				err = i18n.Err("hub-extension_contributions.read_only", i18n.Args{"id": p.Record.ID})
+			}
+			writeExtensionResponseError(w, r, http.StatusConflict, code, err)
 			return
-		case p.Full.SwitchedElsewhere(point, cid):
+		}
+		if p.Full.SwitchedElsewhere(point, cid) {
 			connectorID := cid
 			if point == "channel" {
 				for _, c := range p.Full.Channels() {
@@ -118,7 +123,7 @@ func (h *Manager) contributionRoutes(api *http.ServeMux) {
 				writeErr(w, http.StatusInternalServerError, err)
 				return
 			}
-		default:
+		} else {
 			if err := ps.reg.SetContribution(r.Context(), p.Record.ID, point, cid, *in.Enabled, actor(r)); err != nil {
 				writeErrCode(w, http.StatusConflict, "read_only", err)
 				return
@@ -127,6 +132,14 @@ func (h *Manager) contributionRoutes(api *http.ServeMux) {
 		if point == "text_lookup" {
 			h.textLookupChanged()
 		}
-		writeJSON(w, detailOut(r, ps.detail(r.Context(), ps.reg.Get(p.Record.ID))))
+		if point == codeIntelPoint {
+			h.codeIntelChanged()
+		}
+		d, ok := ps.detailSnapshot(r.Context(), p.Record.ID)
+		if !ok {
+			writeErrCode(w, http.StatusNotFound, "not_found", errors.New("no such extension"))
+			return
+		}
+		writeJSON(w, detailOut(r, d))
 	})
 }

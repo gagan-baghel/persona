@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/nodesign"
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 // The slowest Commit with a Signer: the upload's first check, then the certificate copy and the ad-hoc copy, each
@@ -13,7 +13,7 @@ import (
 func TestCommitWaitCoversTheCertificateToAdHocFallback(t *testing.T) {
 	const exit = time.Second // cmd.WaitDelay of each check and each codesign run
 	check := checkLimits.FirstRun + exit
-	signedCopy := nodesign.SignLimit + 2*exit + check // codesign --sign, codesign --verify, node-update-check
+	signedCopy := update.MacSignLimit + 2*exit + check // codesign --sign, codesign --verify, node-update-check
 	slowest := check + 2*signedCopy
 	if CommitWait() <= slowest {
 		t.Fatalf("CommitWait is %s; the slowest signed commit takes %s", CommitWait(), slowest)

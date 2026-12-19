@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/netshape"
@@ -24,43 +26,14 @@ import (
 // hands it one raw read and returns once Serve has asked for the next. base is the activity the answer itself gave.
 func framedHub(t *testing.T) (p *Peer, write func([]byte), base time.Time) {
 	t.Helper()
-	r, w := io.Pipe()
 	p = New("h", io.Discard)
 	p.EnableLanes(testControl, testBulk)
-	served := make(chan error, 1)
-	go func() { served <- p.Serve(context.Background(), r) }()
-	t.Cleanup(func() {
-		_ = w.Close()
-		_ = r.Close()
-		p.Close(io.EOF)
-		<-served
-	})
-	up := make(chan error, 1)
-	go func() { up <- p.UpgradeLanes(context.Background()) }()
+	w := serveInput(t, p, 5*time.Second)
+	up := async(func() error { return p.UpgradeLanes(context.Background()) })
 	eventually(t, func() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.lanesCall != "" })
-	write = func(b []byte) {
-		t.Helper()
-		done := make(chan error, 1)
-		go func() {
-			_, err := w.Write(b)
-			if err == nil {
-				_, err = w.Write(nil) // returns once Serve read again: what came before is taken
-			}
-			done <- err
-		}()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatal(err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("Serve did not take the write")
-		}
-	}
+	write = func(b []byte) { writeRead(t, w, b, 5*time.Second) }
 	write([]byte(`{"id":"h1","result":{"version":1}}` + "\n"))
-	if err := <-up; err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, <-up)
 	base = p.PingActivity()
 	for time.Since(base) < time.Millisecond { // later reads must be told apart from the answer's
 		runtime.Gosched()
@@ -109,9 +82,7 @@ func TestLanesActivityAsLines(t *testing.T) {
 			for _, p := range c.parts {
 				lines += string(p.line) + "\n"
 			}
-			if got := linesActivity(t, lines); got != c.moves {
-				t.Fatalf("lines: activity %t", got)
-			}
+			requireEqual(t, linesActivity(t, lines), c.moves)
 			p, write, base := framedHub(t)
 			var wire []byte
 			seq := uint64(0)
@@ -121,15 +92,11 @@ func TestLanesActivityAsLines(t *testing.T) {
 				wire = append(wire, w...)
 			}
 			write(wire)
-			if got := p.PingActivity().After(base); got != c.moves {
-				t.Fatalf("framed: activity %t, lines %t", got, c.moves)
-			}
+			requireEqual(t, p.PingActivity().After(base), c.moves)
 		})
 	}
 }
 
-// The middle piece of a line whose first piece is in the same read is never read as a line of its own: params with a
-// nested id and result look like a reply's envelope.
 func TestLanesActivityMiddlePieceIsNotALine(t *testing.T) {
 	inner := strings.Repeat(`{"id":"s1","result":"ok","x":"`+strings.Repeat("y", 200)+`"},`, 200)
 	big := []byte(`{"event":"tool.results","params":{"items":[` + inner + `{}]}}`)
@@ -142,9 +109,7 @@ func TestLanesActivityMiddlePieceIsNotALine(t *testing.T) {
 		wire = append(append(wire, h[:]...), big[i*4<<10:(i+1)*4<<10]...)
 	}
 	write(wire)
-	if p.PingActivity().After(base) {
-		t.Fatal("a middle piece of a node event counted")
-	}
+	require(t, !p.PingActivity().After(base), "a middle piece of a node event counted")
 }
 
 // The middle of a long line counts read for read, as with lines: a line of two frames read 4 KiB at a time.
@@ -154,21 +119,15 @@ func TestLanesActivityMiddleReadForRead(t *testing.T) {
 	for i := 0; i < len(line)-1000; i += 4 << 10 {
 		reads = append(reads, line[i:min(i+4<<10, len(line)-1000)])
 	}
-	if !linesActivity(t, reads...) {
-		t.Fatal("lines: the middle of a 50 KiB line did not count")
-	}
+	require(t, linesActivity(t, reads...), "lines: the middle of a 50 KiB line did not count")
 	p, write, base := framedHub(t)
 	wire, _ := frames(0, LaneEvents, framePayloadMax, []byte(line))
 	for i := 0; i < len(wire)-1000; i += 4 << 10 {
 		write(wire[i:min(i+4<<10, len(wire)-1000)])
 	}
-	if !p.PingActivity().After(base) {
-		t.Fatal("framed: the middle of a 50 KiB line did not count")
-	}
+	require(t, p.PingActivity().After(base), "framed: the middle of a 50 KiB line did not count")
 }
 
-// A short line finishing while a long one still arrives leaves the long one's middle counting until it is whole; with
-// lines nothing finishes in between.
 func TestLanesActivityMiddleStandsUntilTheLineIsWhole(t *testing.T) {
 	p, write, base := framedHub(t)
 	long := []byte(`{"event":"sessions.changed","params":"` + strings.Repeat("e", 4*framePayloadMax) + `"}`)
@@ -177,21 +136,14 @@ func TestLanesActivityMiddleStandsUntilTheLineIsWhole(t *testing.T) {
 	write(wire[:piece]) // a line begun in a read does not count in it, as with lines
 	write(wire[piece : 2*piece])
 	mid := p.PingActivity()
-	if !mid.After(base) {
-		t.Fatal("the middle did not count")
-	}
+	require(t, mid.After(base), "the middle did not count")
 	short := []byte(`{"event":"session.screen","params":{}}`)
 	var h [frameHeader]byte
 	putHead(h[:], frameHead{kind: frameData, lane: LaneEvents, fin: true, slot: 1, size: len(short), seq: 3})
 	write(append(h[:], short...))
-	if p.PingActivity().Before(mid) {
-		t.Fatal("a short line took the activity back while the long one still arrived")
-	}
+	require(t, !p.PingActivity().Before(mid), "a short line took the activity back while the long one still arrived")
 }
 
-// A large request on a slow link with a deep transport buffer does not hold a ping behind it: interactive lines wait
-// for credit too, so the buffer holds about a window of them, not all of it (with lines the ping would wait to be
-// written, which pingAnswered counts neither way).
 func TestLanesPingPassesALargeRequest(t *testing.T) {
 	slow := netshape.Config{Rate: 64 << 10, Queue: 256 << 10} // 4 s of buffer one way
 	a, b := netshape.Pipe(slow, netshape.Config{})
@@ -199,18 +151,13 @@ func TestLanesPingPassesALargeRequest(t *testing.T) {
 	h.EnableLanes(testControl, testBulk)
 	n.EnableLanes(testControl, testBulk)
 	n.OnRequest = func(context.Context, string, json.RawMessage) (any, error) { return map[string]bool{"ok": true}, nil }
-	go func() { _ = h.Serve(context.Background(), a) }()
-	go func() { _ = n.Serve(context.Background(), b) }()
-	defer func() { a.Close(); b.Close() }()
-	if err := h.UpgradeLanes(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	serveDuplex(t, h, a, n, b)
+	requireOK(t, h.UpgradeLanes(context.Background()))
 	go func() {
 		_ = h.Call(context.Background(), "model.http", map[string]string{"body": strings.Repeat("b", 1<<20)}, nil)
 	}()
 	eventually(t, func() bool { return h.LaneStats().Lanes[LaneInteractive].SentFrames > 4 })
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
+	ctx := testTimeout(t, 3*time.Second)
 	start := time.Now()
 	if err := h.Call(ctx, "ping", map[string]any{}, nil); err != nil {
 		t.Fatalf("ping behind a 1 MiB request: %v after %s (%s)", err, time.Since(start), h.LaneStats())
@@ -232,9 +179,7 @@ func TestFrameReaderBoundsLinesInProgress(t *testing.T) {
 	fr := newFrameReader(bytes.NewReader(wire), 10<<10) // eight lines of 4 KiB: over twice the limit together
 	for fr.Scan() {
 	}
-	if !errors.Is(fr.Err(), bufio.ErrTooLong) {
-		t.Fatalf("%v", fr.Err())
-	}
+	requireErrorIs(t, fr.Err(), bufio.ErrTooLong)
 }
 
 // Lines that never started are NotSent when the writer stops, however it stops.
@@ -250,15 +195,14 @@ func TestLaneWriterStopIsNotSentForLinesNotStarted(t *testing.T) {
 	if err := <-waiting.done; !errors.Is(err, ErrNotSent) || !errors.Is(err, ErrClosed) {
 		t.Fatalf("not started: %v", err)
 	}
-	if err := <-busy.done; errors.Is(err, ErrNotSent) || !errors.Is(err, ErrClosed) {
+	require(t, !ready(busy.done), "started line finished during the transport write")
+	g.release(10)
+	if err := receiveWithin(t, busy.done, time.Second, "started line did not finish"); errors.Is(err, ErrNotSent) || !errors.Is(err, ErrClosed) {
 		t.Fatalf("begun: %v", err)
 	}
 	close(closed)
-	g.release(10)
 }
 
-// The reader asks for an acknowledgement after frames with credit (interactive, bulk), never after events or control
-// alone.
 func TestFrameReaderAsksAcksForCreditOnly(t *testing.T) {
 	for lane, wants := range map[Lane]bool{LaneControl: false, LaneEvents: false, LaneInteractive: true, LaneBulk: true} {
 		wire, _ := frames(0, lane, framePayloadMax, []byte(`{"event":"x"}`))
@@ -267,14 +211,10 @@ func TestFrameReaderAsksAcksForCreditOnly(t *testing.T) {
 		fr.ack = func(uint64, uint32) { asked = true }
 		for fr.Scan() {
 		}
-		if asked != wants {
-			t.Errorf("%s: asked %t", lane, asked)
-		}
+		check(t, asked == wants, "%s: asked %t", lane, asked)
 	}
 }
 
-// A line whose write is under way when the peer closes is told how the write went, as a line on the one writer is: an
-// accepted update's answer that went out whole is still seen by LineWritten.
 func TestLanesLineWrittenAcrossClose(t *testing.T) {
 	g := newGate()
 	n := New("n", g)
@@ -289,9 +229,7 @@ func TestLanesLineWrittenAcrossClose(t *testing.T) {
 	g.waitWrite(t) // its only frame is being written
 	n.Close(errors.New("gone"))
 	g.release(10)
-	if err := <-errc; err != nil {
-		t.Fatalf("written whole across the close: %v", err)
-	}
+	requireOK(t, <-errc)
 	if b := <-written; !bytes.Contains(b, []byte(`"evt"`)) {
 		t.Fatalf("LineWritten saw %q", b)
 	}
@@ -310,8 +248,6 @@ func tick(t time.Time) {
 	}
 }
 
-// A middle stands for its own line only: once that line is whole, another long line in progress (one that never
-// counted, or one held back by credit) does not keep it.
 func TestLanesActivityMiddleStandsForItsLineOnly(t *testing.T) {
 	p, write, base := framedHub(t)
 	x := []byte(`{"event":"sessions.changed","params":"` + strings.Repeat("e", 2*framePayloadMax) + `"}`)
@@ -319,18 +255,12 @@ func TestLanesActivityMiddleStandsForItsLineOnly(t *testing.T) {
 	m := framePayloadMax
 	write(oneFrame(LaneEvents, 0, false, 1, x[:m]))
 	write(oneFrame(LaneEvents, 0, false, 2, x[m:2*m])) // the middle of x
-	if !p.PingActivity().After(base) {
-		t.Fatal("no middle")
-	}
+	require(t, p.PingActivity().After(base), "no middle")
 	write(oneFrame(LaneInteractive, 0, false, 3, z[:m])) // z begins: no middle of its own
 	write(oneFrame(LaneEvents, 0, true, 4, x[2*m:]))     // x whole
-	if p.PingActivity().After(base) {
-		t.Fatal("x's middle still stands after x is whole, held by z")
-	}
+	require(t, !p.PingActivity().After(base), "x's middle still stands after x is whole, held by z")
 }
 
-// The #8771 shape framed: a node's answer stuck for credit (the manager's acknowledgements do not get through), its
-// long events going on: no event's middle stands once that event is whole.
 func TestLanesActivityStuckLineKeepsNoEventAlive(t *testing.T) {
 	ev := []byte(`{"event":"sessions.changed","params":"` + strings.Repeat("s", 90<<10) + `"}`)
 	p, write, base := framedHub(t)
@@ -357,15 +287,11 @@ func TestLanesActivityStuckLineKeepsNoEventAlive(t *testing.T) {
 	}
 }
 
-// The read-ahead behind a deadline counts a whole answer of several frames, an error one too, as lines do; and the
-// start of an answer taken in from the same read before the deadline.
 func TestLanesActivityAnswersAroundADeadline(t *testing.T) {
 	d := []byte(`{"id":"h9","error":{"message":"context deadline exceeded"}}`)
 	t.Run("a whole error answer of two frames behind it", func(t *testing.T) {
 		e := []byte(`{"id":"h5","error":{"message":"` + strings.Repeat("o", 12<<10) + `"}}`)
-		if !linesActivity(t, string(d)+"\n"+string(e)+"\n") {
-			t.Fatal("lines: no activity")
-		}
+		require(t, linesActivity(t, string(d)+"\n"+string(e)+"\n"), "lines: no activity")
 		p, write, base := framedHub(t)
 		held := make(chan message) // the deadline's caller: Serve waits there, after it counted what it read ahead
 		released := false
@@ -375,7 +301,7 @@ func TestLanesActivityAnswersAroundADeadline(t *testing.T) {
 			}
 		})
 		p.mu.Lock()
-		p.pending["h9"], p.methods["h9"] = held, "ping"
+		p.pending["h9"] = pendingCall{reply: held, method: "ping"}
 		p.mu.Unlock()
 		w1, seq := frames(0, LaneInteractive, 8<<10, d)
 		w2, _ := frames(seq, LaneInteractive, 8<<10, e)
@@ -390,14 +316,10 @@ func TestLanesActivityAnswersAroundADeadline(t *testing.T) {
 		p, write, base := framedHub(t)
 		r := []byte(`{"id":"h5","result":"` + strings.Repeat("r", 2*framePayloadMax) + `"}`)
 		write(append(oneFrame(LaneInteractive, 0, false, 1, r[:framePayloadMax]), oneFrame(LaneInteractive, 1, true, 2, d)...))
-		if !p.PingActivity().After(base) {
-			t.Fatal("the start of an answer read with the deadline did not count")
-		}
+		require(t, p.PingActivity().After(base), "the start of an answer read with the deadline did not count")
 	})
 }
 
-// A callback in the read loop may wait for an answer of this side's to be written (AfterReply) while bulk has the
-// window full: interactive answers wait for no credit, which only that loop's reading would bring back.
 func TestLanesReadLoopWaitingForItsOwnAnswer(t *testing.T) {
 	link := netshape.Config{Rate: 1 << 20}
 	a, b := netshape.Pipe(link, link)
@@ -425,12 +347,8 @@ func TestLanesReadLoopWaitingForItsOwnAnswer(t *testing.T) {
 		}
 	}
 	n.OnRequest = func(context.Context, string, json.RawMessage) (any, error) { return map[string]bool{"ok": true}, nil }
-	go func() { _ = h.Serve(context.Background(), a) }()
-	go func() { _ = n.Serve(context.Background(), b) }()
-	defer func() { a.Close(); b.Close() }()
-	if err := h.UpgradeLanes(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	serveDuplex(t, h, a, n, b)
+	requireOK(t, h.UpgradeLanes(context.Background()))
 	stop := make(chan struct{})
 	defer close(stop)
 	for range 2 { // uploads that keep h's window full
@@ -448,17 +366,12 @@ func TestLanesReadLoopWaitingForItsOwnAnswer(t *testing.T) {
 		}()
 	}
 	eventually(t, func() bool { s := h.LaneStats(); return s.InFlight > 0 && s.Lanes[LaneBulk].SentFrames > 8 })
-	answered := make(chan error, 1)
-	go func() { answered <- n.Call(context.Background(), "x.q", map[string]any{}, nil) }()
+	answered := async(func() error { return n.Call(context.Background(), "x.q", map[string]any{}, nil) })
 	<-asked // the request is read before the event that blocks the read loop
-	if err := n.Notify("x.block", map[string]any{}); err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, n.Notify("x.block", map[string]any{}))
 	select {
 	case err := <-answered:
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireOK(t, err)
 	case <-time.After(8 * time.Second):
 		t.Fatalf("the answer waited for credit the blocked read loop would bring (%s)", h.LaneStats())
 	}
@@ -487,20 +400,14 @@ func TestLanesFilterAsTheLineGoesOut(t *testing.T) {
 	eventually(t, func() bool { lw.mu.Lock(); defer lw.mu.Unlock(); return len(lw.lanes[LaneEvents].lines) == 2 })
 	hide.Store(true) // handed over while the line waited
 	g.release(100)
-	if err := <-sent; err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, <-sent)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for _, w := range g.writes {
-		if bytes.Contains(w, []byte("a secret")) {
-			t.Fatal("a value handed over while its line waited went out")
-		}
+		require(t, !bytes.Contains(w, []byte("a secret")), "a value handed over while its line waited went out")
 	}
 }
 
-// The read-ahead is looked at once a read, not once a line: thousands of small lines a read cost about what they cost
-// read one by one (it was quadratic: 0.3 MB/s where lines read 2.5).
 func TestFrameReaderReadAheadOnceARead(t *testing.T) {
 	var wire []byte
 	const lines = 20000
@@ -525,9 +432,7 @@ func TestFrameReaderReadAheadOnceARead(t *testing.T) {
 	}
 	_, plain := read(false)
 	n, took := read(true)
-	if n != lines || took > 5*plain+50*time.Millisecond {
-		t.Fatalf("%d lines in %s with the read-ahead looked at for each, %s without", n, took, plain)
-	}
+	require(t, n == lines && took <= 5*plain+50*time.Millisecond, "%d lines in %s with the read-ahead looked at for each, %s without", n, took, plain)
 }
 
 // lastRead hands over all of b in one read, which also ends the input when endsWith; or the next one does.
@@ -555,13 +460,9 @@ func TestFrameReaderReadAheadOnTheLastRead(t *testing.T) {
 	if !fr.Scan() {
 		t.Fatalf("no line: %v", fr.Err())
 	}
-	if !fr.aheadActivity() {
-		t.Fatal("the reply behind the event, brought by the read that ended the input, not seen ahead")
-	}
+	require(t, fr.aheadActivity(), "the reply behind the event, brought by the read that ended the input, not seen ahead")
 }
 
-// What the read-ahead marked moves with the bytes when the buffer is compacted: a reply already read is not taken for
-// one ahead once the buffer starts over.
 func TestFrameReaderReadAheadAfterCompaction(t *testing.T) {
 	reply := []byte(`{"id":"h1","result":{}}`)
 	pad := []byte(`{"event":"x","params":{"s":"` + strings.Repeat("a", 16<<10) + `"}}`)
@@ -574,10 +475,205 @@ func TestFrameReaderReadAheadAfterCompaction(t *testing.T) {
 			t.Fatalf("no line: %v", fr.Err())
 		}
 	}
-	if fr.Scan() {
-		t.Fatal("a line out of half a frame")
+	require(t, !fr.Scan(), "a line out of half a frame")
+	require(t, !fr.aheadActivity(), "the reply read first taken for one ahead after the buffer was compacted")
+}
+
+// frames encodes lines the way a laneWriter cuts them: each line whole on lane, one after another, pieces of at most
+// piece bytes, numbered from seq+1.
+func frames(seq uint64, lane Lane, piece int, lines ...[]byte) ([]byte, uint64) {
+	var out []byte
+	for i, line := range lines {
+		off := 0
+		for {
+			n := min(len(line)-off, piece)
+			seq++
+			var h [frameHeader]byte
+			putHead(h[:], frameHead{kind: frameData, lane: lane, fin: off+n == len(line), slot: uint16(i % laneSlots), size: n, seq: seq})
+			out = append(append(out, h[:]...), line[off:off+n]...)
+			off += n
+			if off == len(line) {
+				break
+			}
+		}
 	}
-	if fr.aheadActivity() {
-		t.Fatal("the reply read first taken for one ahead after the buffer was compacted")
+	return out, seq
+}
+
+func readLines(t *testing.T, r io.Reader) ([][]byte, error) {
+	t.Helper()
+	fr := newFrameReader(r, 64<<20)
+	var got [][]byte
+	for fr.Scan() {
+		got = append(got, bytes.Clone(fr.Bytes()))
 	}
+	return got, fr.Err()
+}
+
+func TestFrameHeadRoundTrip(t *testing.T) {
+	for _, h := range []frameHead{
+		{kind: frameData, lane: LaneBulk, fin: true, slot: 15, size: framePayloadMax, seq: 1<<63 + 5},
+		{kind: frameData, lane: LaneControl, size: 0, seq: 1},
+		{kind: frameAck, size: ackPayload, seq: 42},
+	} {
+		var b [frameHeader]byte
+		putHead(b[:], h)
+		got, err := parseHead(b[:])
+		require(t, err == nil && got == h, "%+v: got %+v, %v", h, got, err)
+	}
+}
+
+func TestFrameHeadRejectsWhatV1NeverWrites(t *testing.T) {
+	good := func() []byte {
+		var b [frameHeader]byte
+		putHead(b[:], frameHead{kind: frameData, lane: LaneEvents, fin: true, size: 10, seq: 1})
+		return b[:]
+	}
+	for name, mutate := range map[string]func(b []byte){
+		"kind":          func(b []byte) { b[0] = '{' }, // a JSON line read as a frame
+		"lane":          func(b []byte) { b[1] = byte(laneCount) },
+		"flags":         func(b []byte) { b[2] = 2 },
+		"reserved":      func(b []byte) { b[3] = 1 },
+		"too long":      func(b []byte) { b[6], b[7] = 0x7f, 0xf1 }, // framePayloadMax+1
+		"ack with lane": func(b []byte) { b[0], b[1] = frameAck, 1 },
+		"ack with size": func(b []byte) { b[0], b[6], b[7], b[2] = frameAck, 0, 1, 0 },
+	} {
+		b := good()
+		mutate(b)
+		if _, err := parseHead(b); !errors.Is(err, ErrFrame) {
+			t.Errorf("%s: %v, want ErrFrame", name, err)
+		}
+	}
+}
+
+// Lines at and around a frame's edge come back exactly, however the transport splits the reads.
+func TestFrameReaderEdges(t *testing.T) {
+	sizes := []int{0, 1, framePayloadMax - 1, framePayloadMax, framePayloadMax + 1, frameMax, 2 * framePayloadMax, 3<<20 + 7}
+	var lines [][]byte
+	for i, n := range sizes {
+		lines = append(lines, bytes.Repeat([]byte{byte('a' + i)}, n))
+	}
+	wire, _ := frames(0, LaneInteractive, framePayloadMax, lines...)
+	for name, r := range map[string]io.Reader{
+		"whole":    bytes.NewReader(wire),
+		"one byte": iotest.OneByteReader(bytes.NewReader(wire)),
+		"half":     iotest.HalfReader(bytes.NewReader(wire)),
+	} {
+		got, err := readLines(t, r)
+		require(t, err == nil, "%s: %v", name, err)
+		require(t, len(got) == len(lines), "%s: %d lines, want %d", name, len(got), len(lines))
+		for i := range lines {
+			if !bytes.Equal(got[i], lines[i]) {
+				t.Fatalf("%s: line %d (%d bytes) came back as %d bytes", name, i, len(lines[i]), len(got[i]))
+			}
+		}
+	}
+	// A line of exactly framePayloadMax is one frame, one more byte two; 32 KiB with the header is two.
+	for _, c := range []struct{ size, frames int }{{framePayloadMax, 1}, {framePayloadMax + 1, 2}, {frameMax, 2}, {0, 1}} {
+		wire, seq := frames(0, LaneBulk, framePayloadMax, make([]byte, c.size))
+		check(t, !(int(seq) != c.frames || len(wire) != c.size+c.frames*frameHeader), "a line of %d: %d frames, %d bytes", c.size, seq, len(wire))
+	}
+}
+
+// Pieces of lines on different lanes and slots interleave; each comes back whole, in the order it was finished.
+func TestFrameReaderInterleaved(t *testing.T) {
+	big := bytes.Repeat([]byte("B"), 3*framePayloadMax+10)
+	small := []byte(`{"id":"n1","result":{}}`)
+	var wire []byte
+	seq := uint64(0)
+	add := func(lane Lane, slot uint16, fin bool, p []byte) {
+		seq++
+		var h [frameHeader]byte
+		putHead(h[:], frameHead{kind: frameData, lane: lane, fin: fin, slot: slot, size: len(p), seq: seq})
+		wire = append(append(wire, h[:]...), p...)
+	}
+	add(LaneBulk, 0, false, big[:framePayloadMax])
+	add(LaneControl, 0, true, small)
+	add(LaneBulk, 0, false, big[framePayloadMax:2*framePayloadMax])
+	add(LaneInteractive, 3, false, []byte(`{"id":"n2",`))
+	add(LaneBulk, 0, false, big[2*framePayloadMax:3*framePayloadMax])
+	add(LaneInteractive, 3, true, []byte(`"result":1}`))
+	add(LaneBulk, 0, true, big[3*framePayloadMax:])
+	got, err := readLines(t, bytes.NewReader(wire))
+	requireOK(t, err)
+	want := [][]byte{small, []byte(`{"id":"n2","result":1}`), big}
+	require(t, len(got) == len(want), "%d lines", len(got))
+	for i := range want {
+		if !bytes.Equal(got[i], want[i]) {
+			t.Fatalf("line %d: %.40q", i, got[i])
+		}
+	}
+}
+
+func TestFrameReaderBrokenInput(t *testing.T) {
+	line := bytes.Repeat([]byte("x"), 100)
+	wire, _ := frames(0, LaneEvents, framePayloadMax, line)
+	t.Run("half a frame", func(t *testing.T) {
+		if _, err := readLines(t, bytes.NewReader(wire[:len(wire)-1])); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("%v", err)
+		}
+		if _, err := readLines(t, bytes.NewReader(wire[:frameHeader-3])); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("half a header: %v", err)
+		}
+	})
+	t.Run("a line cut off on a frame's edge ends quietly", func(t *testing.T) {
+		wire, _ := frames(0, LaneEvents, 10, line)
+		got, err := readLines(t, bytes.NewReader(wire[:2*(frameHeader+10)]))
+		require(t, err == nil && len(got) == 0, "%d lines, %v", len(got), err)
+	})
+	t.Run("sequence gap", func(t *testing.T) {
+		a, seq := frames(0, LaneEvents, framePayloadMax, line)
+		b, _ := frames(seq+1, LaneEvents, framePayloadMax, line)
+		if _, err := readLines(t, bytes.NewReader(append(a, b...))); !errors.Is(err, ErrFrame) {
+			t.Fatalf("%v", err)
+		}
+	})
+	t.Run("a JSON line where a frame belongs", func(t *testing.T) {
+		if _, err := readLines(t, strings.NewReader("{\"event\":\"x\",\"params\":{}}\n")); !errors.Is(err, ErrFrame) {
+			t.Fatalf("%v", err)
+		}
+	})
+	t.Run("too long", func(t *testing.T) {
+		wire, _ := frames(0, LaneBulk, 1000, make([]byte, 5000))
+		fr := newFrameReader(bytes.NewReader(wire), 4096)
+		for fr.Scan() {
+		}
+		requireErrorIs(t, fr.Err(), bufio.ErrTooLong)
+	})
+	t.Run("too many lines at once", func(t *testing.T) {
+		var wire []byte
+		for i := 0; i <= maxPartialLines; i++ {
+			var h [frameHeader]byte
+			putHead(h[:], frameHead{kind: frameData, lane: Lane(i % int(laneCount)), slot: uint16(i), size: 1, seq: uint64(i + 1)})
+			wire = append(append(wire, h[:]...), 'x')
+		}
+		if _, err := readLines(t, bytes.NewReader(wire)); !errors.Is(err, ErrFrame) {
+			t.Fatalf("%v", err)
+		}
+	})
+}
+
+func TestFrameReaderAcks(t *testing.T) {
+	var acked []uint64
+	var asked []uint64
+	wire, seq := frames(0, LaneInteractive, framePayloadMax, []byte("a"))
+	more, seq2 := frames(seq, LaneBulk, 10, make([]byte, 25))
+	wire = append(wire, more...)
+	var h [frameHeader + ackPayload]byte
+	putHead(h[:], frameHead{kind: frameAck, size: ackPayload, seq: 7})
+	binary.BigEndian.PutUint32(h[frameHeader:], 1234)
+	wire = append(wire, h[:]...)
+	fr := newFrameReader(bytes.NewReader(wire), 1<<20)
+	fr.ack = func(seq uint64, _ uint32) { asked = append(asked, seq) }
+	var ackedAt uint32
+	fr.acked = func(seq uint64, at uint32) error { acked, ackedAt = append(acked, seq), at; return nil }
+	n := 0
+	for fr.Scan() {
+		n++
+	}
+	if n != 2 || fr.Err() != nil {
+		t.Fatalf("%d lines, %v", n, fr.Err())
+	}
+	require(t, len(acked) == 1 && acked[0] == 7 && ackedAt == 1234, "acknowledgements read: %v at %d", acked, ackedAt)
+	require(t, len(asked) == 1 && asked[0] == seq2, "acknowledgements asked for: %v, want [%d]", asked, seq2)
 }

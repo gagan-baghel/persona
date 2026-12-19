@@ -140,7 +140,7 @@ func (n *Node) setClaudeTerminalSpeed(ctx context.Context, id, pane, tier string
 		}
 		return uncertain(err)
 	}
-	n.typing.typed(pane, cmd)
+	n.execution().Input().Typed(pane, cmd)
 	wait, cancel := context.WithTimeout(ctx, codexEffortTimeout)
 	defer cancel()
 	tick := time.NewTicker(modelLook)

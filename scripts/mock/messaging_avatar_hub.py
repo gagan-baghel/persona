@@ -102,7 +102,7 @@ def main():
     server.daemon_threads = True
     base.PORT = server.server_port
     base.ENDPOINTS.append(base.endpoint("127.0.0.1", server.server_port, "http", "lan"))
-    args.port_file.write_text(str(server.server_port))
+    args.port_file.write_text(str(server.server_port), encoding="utf-8")
     def stop(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, stop)

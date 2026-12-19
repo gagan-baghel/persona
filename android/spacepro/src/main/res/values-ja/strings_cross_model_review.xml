@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_review_action">独立レビュー</string>
+    <string name="spacepro_review_this_work">この作業を独立レビュー</string>
+    <string name="spacepro_review_with">レビュアーを指定…</string>
+    <string name="spacepro_review_picker_title">独立レビュアーを選択</string>
+    <string name="spacepro_review_default_tag">デフォルト</string>
+    <string name="spacepro_review_blocking">%1$d件ブロッキング</string>
+    <string name="spacepro_review_busy">Agent が実行中、起動中、または別の回答を待っています</string>
+    <string name="spacepro_review_running">レビューはすでに実行中です</string>
+    <string name="spacepro_review_no_change">レビューする変更はありません</string>
+    <string name="spacepro_review_checking">レビューできるか確認しています…</string>
+    <string name="spacepro_review_starting">レビューを開始しています…</string>
+    <string name="spacepro_review_requested">レビューをリクエストしました</string>
+    <string name="spacepro_review_failed">レビューを開始できませんでした：%1$s</string>
+    <string name="spacepro_review_kicker_default">独立レビュー</string>
+    <string name="spacepro_review_kind_plan">計画のセカンドオピニオン</string>
+    <string name="spacepro_review_kind_decision">判断のセカンドオピニオン</string>
+    <string name="spacepro_review_advisory_only">参考意見のみ（自動承認はされません）</string>
+    <string name="spacepro_review_empty_report">レビュー報告の内容はありません。</string>
+    <string name="spacepro_review_findings_heading">レビュー指摘</string>
+    <string name="spacepro_review_refresh">更新</string>
+    <plurals name="spacepro_review_findings">
+        <item quantity="other">指摘 %1$d 件</item>
+    </plurals>
+</resources>

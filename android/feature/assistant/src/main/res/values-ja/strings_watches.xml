@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Watching for you (#22694, #21594) -->
+    <string name="assistant_watches_title">見守っていること</string>
+    <string name="assistant_watches_settings_hint">Personaが見守っているメールやメッセージを確認し、一時停止や削除ができます</string>
+    <string name="assistant_watches_proactive_note">Personaが見守っているメールやメッセージ、更新を確認し、一時停止や削除ができます。</string>
+    <string name="assistant_watches_footer">Personaがメールやメッセージ、更新を自動で見守り、条件に一致するとすぐ通知するか、確認してフォローアップします。</string>
+    <string name="assistant_watches_loading">見守りリストを読み込み中…</string>
+    <string name="assistant_watches_empty_title">見守っているものはありません</string>
+    <string name="assistant_watches_empty_body">チャットでPersonaに「Aliceからメールが来たら教えて」「このグループで請求の話題が出たら知らせて」のように伝えると、ここに表示されます。</string>
+    <string name="assistant_watches_forbidden_title">フルアクセスが必要です</string>
+    <string name="assistant_watches_forbidden_body">Personaが見守っている項目を表示・変更できるのは、フルアクセス権のある端末のみです。</string>
+    <string name="assistant_watches_unsupported_title">この Persona サーバーではまだ利用できません</string>
+    <string name="assistant_watches_unsupported_body">Persona サーバーのコンピューターで Persona を更新すると、ここで見守りリストを確認・管理できます。</string>
+    <string name="assistant_watches_load_failed_title">見守りリストを読み込めません</string>
+    <string name="assistant_watches_refresh_failed">更新できませんでした：%1$s</string>
+    <string name="assistant_watches_retry">再試行</string>
+    <string name="assistant_watches_unconnected_title">Persona サーバーに接続されていません</string>
+    <string name="assistant_watches_unconnected_body">Persona サーバーに接続すると、Persona が見守っている項目をここで確認・管理できます。</string>
+
+    <plurals name="assistant_watches_active_count">
+        <item quantity="other">%1$d件有効</item>
+    </plurals>
+    <plurals name="assistant_watches_paused_count">
+        <item quantity="other">%1$d件一時停止</item>
+    </plurals>
+    <plurals name="assistant_watches_match_count">
+        <item quantity="other">%1$d回一致</item>
+    </plurals>
+
+    <string name="assistant_watches_status_active">見守り中</string>
+    <string name="assistant_watches_status_paused">一時停止</string>
+    <string name="assistant_watches_status_completed">通知済み</string>
+    <string name="assistant_watches_action_notify">直接通知する</string>
+    <string name="assistant_watches_action_wake">アシスタントが確認して対応する</string>
+    <string name="assistant_watches_lifecycle_standing">オフにするまでずっと有効</string>
+    <string name="assistant_watches_lifecycle_once">1 回のみ</string>
+    <string name="assistant_watches_last_matched">最終一致：%1$s</string>
+    <string name="assistant_watches_never_matched">まだ一致なし</string>
+
+    <string name="assistant_watches_pause">一時停止</string>
+    <string name="assistant_watches_resume">再開</string>
+    <string name="assistant_watches_watch_again">もう一度見守る</string>
+    <string name="assistant_watches_pause_label">「%1$s」を一時停止</string>
+    <string name="assistant_watches_resume_label">「%1$s」を再開</string>
+    <string name="assistant_watches_watch_again_label">「%1$s」をもう一度見守る</string>
+    <string name="assistant_watches_delete_label">「%1$s」を削除</string>
+    <string name="assistant_watches_delete_ellipsis">削除…</string>
+    <string name="assistant_watches_delete_title">見守りを削除しますか？</string>
+    <string name="assistant_watches_delete_body">削除すると、Personaは「%1$s」の見守りをすぐに終了します。必要になればチャットでいつでも再度頼めます。</string>
+    <string name="assistant_watches_delete_confirm">削除</string>
+    <string name="assistant_watches_cancel">キャンセル</string>
+
+    <string name="assistant_watches_paused_toast">「%1$s」を一時停止しました</string>
+    <string name="assistant_watches_resumed_toast">「%1$s」を再開しました</string>
+    <string name="assistant_watches_deleted_toast">「%1$s」を削除しました</string>
+    <string name="assistant_watches_delete_failed">「%1$s」を削除できませんでした。見守りは継続しています。</string>
+    <string name="assistant_watches_already_completed">この1回限りの見守りはすでに通知済みです。</string>
+
+    <string name="assistant_watches_match_from">送信元：%1$s</string>
+    <string name="assistant_watches_match_keywords">キーワード：%1$s</string>
+    <string name="assistant_watches_match_mentions">メンション：%1$s</string>
+    <string name="assistant_watches_match_any">新しい更新があったとき</string>
+    <string name="assistant_watches_list_separator">、</string>
+    <string name="assistant_watches_source_mail">メール</string>
+    <string name="assistant_watches_source_lark">Lark</string>
+    <string name="assistant_watches_source_github">GitHub</string>
+    <string name="assistant_watches_source_subscription">購読</string>
+</resources>

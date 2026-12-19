@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -226,32 +227,56 @@ func (s *Service) seenAt(machine, session string) time.Time {
 
 // recordSessionSeen updates the read receipt without inferring owner activity.
 func (s *Service) recordSessionSeen(ctx context.Context, machine, session string) time.Time {
-	now := time.Now().UTC()
+	return recordSessionSeenAt(s, ctx, machine, session, time.Time{})
+}
+
+func recordSessionSeenAt(s *Service, ctx context.Context, machine, session string, at time.Time) time.Time {
+	if machine == "" || session == "" {
+		return time.Time{}
+	}
 	s.fleet.mu.Lock()
 	if s.fleet.seen == nil {
 		s.fleet.seen = map[[2]string]time.Time{}
 	}
-	s.fleet.seen[[2]string{machine, session}] = now
+	key := [2]string{machine, session}
+	now, updated := archiveread.ReceiptTime(time.Now(), at, s.fleet.seen[key])
+	if updated {
+		s.fleet.seen[key] = now
+	}
 	s.fleet.mu.Unlock()
-	if st := s.fleetStore(); st != nil {
-		if err := st.MarkSeen(context.WithoutCancel(ctx), machine, session, now); err != nil {
-			s.logf("mark seen: %v", err)
+	if updated {
+		if st := s.fleetStore(); st != nil {
+			if err := st.MarkSeen(context.WithoutCancel(ctx), machine, session, now); err != nil && !errors.Is(err, errNoTable) {
+				s.logf("mark seen: %v", err)
+			}
 		}
 	}
 	return now
 }
 
-// markSeen handles read receipts explicitly reported by the owner or their client.
-func (s *Service) markSeen(ctx context.Context, machine, session string) {
-	s.markSessionRead(ctx, machine, session)
+func markArchivedSessionRead(s *Service, ctx context.Context, row proto.Session) {
+	for _, id := range archiveread.ReceiptIDs(row, archiveread.SessionIDOf(row)) {
+		recordSessionSeenAt(s, ctx, row.MachineID, id, row.UpdatedAt)
+	}
 }
 
-func (s *Service) markSessionRead(ctx context.Context, machine, session string) {
+func (s *Service) markSeen(ctx context.Context, machine, session string, observedAt ...time.Time) bool {
+	row, ok := s.listedSession(machine, session)
+	obs, stale := s.agentPrefs().StaleSeenReceiptFor(machine, session, observedAt, row.UpdatedAt, ok)
+	if stale {
+		return false
+	}
 	now := s.recordSessionSeen(ctx, machine, session)
-	s.SessionSeen(ctx, SessionSeen{MachineID: machine, SessionID: session, At: now}) // how long a triaged turn waited
+	s.agentPrefs().ClearUnreadPromoted(ctx, machine, session, now, obs)
+	s.SessionSeen(ctx, SessionSeen{MachineID: machine, SessionID: session, At: now})
 	s.publishSessions(machine)
 	s.seenToRuntime(machine, session)
 	s.markSessionOwnerCardsSeen(ctx, machine, session)
+	return true
+}
+
+func (s *Service) markSessionRead(ctx context.Context, machine, session string) {
+	s.markSeen(ctx, machine, session)
 }
 
 // seenToRuntime tells the node of a runtime's session the user saw, while its node lists it as unread (done), #6299: a

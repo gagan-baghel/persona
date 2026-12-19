@@ -12,11 +12,11 @@ class ChildSessionPlaces {
 
     fun places(rows: List<Session>): List<ChildPlace> = rows.map { row ->
         if (!firstSeen.containsKey(row.sessionId)) firstSeen[row.sessionId] = row.updatedAt
-        ChildPlace(row.sessionId, parseTime(row.startedAt ?: firstSeen[row.sessionId]))
+        ChildPlace(row.sessionId, parseTime(row.startedAt ?: firstSeen[row.sessionId]), row.machineId)
     }.sortedWith(compareBy<ChildPlace> { it.at ?: Instant.MAX }.thenBy { it.session })
 }
 
-data class ChildPlace(val session: String, val at: Instant?)
+data class ChildPlace(val session: String, val at: Instant?, val machine: String? = null)
 
 object ChildSessionCards {
     const val Prefix = "child:"
@@ -32,10 +32,19 @@ object ChildSessionCards {
 
     /** Chronological lines; older children wait for complete history, and remain inside collapsed work. */
     fun lines(lines: List<ChatLine>, children: List<ChildPlace>, complete: Boolean, open: Set<String>): List<ChatLine> {
-        if (lines.isEmpty() || children.isEmpty()) return lines
+        // A successful task_spawn keeps its one standalone role card: do not draw its child a second time.
+        val spawned = lines.filterIsInstance<ChatLine.Collaboration>()
+            .mapNotNull { line -> line.call.results.firstNotNullOfOrNull(CollaborationCalls::receipt) }
+            .filter { it.sessionId != null }
+        val undrawn = if (spawned.isEmpty()) children else children.filterNot { child ->
+            spawned.any { receipt ->
+                receipt.sessionId == child.session && (receipt.machineId == null || child.machine == null || receipt.machineId == child.machine)
+            }
+        }
+        if (lines.isEmpty() || undrawn.isEmpty()) return lines
         val inputs = lines.indices.filter { lines[it].isInput }
         val starts = (if (inputs.firstOrNull() == 0) inputs else listOf(0) + inputs).distinct()
-        val byExchange = children.groupBy { child ->
+        val byExchange = undrawn.groupBy { child ->
             if (child.at == null) starts.last()
             else starts.lastOrNull { index -> start(lines[index])?.let { it <= child.at } == true }
                 ?: starts.first().takeIf { complete }

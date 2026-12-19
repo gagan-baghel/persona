@@ -55,6 +55,20 @@ class ChatTapsTest {
         assertTrue(taps.canTap(first, pending, now))
     }
 
+    @Test fun knownDeliveryTakesPrecedenceOverTheLocalUncertainMark() {
+        val question = first.copy(kind = "question")
+        val uncertain = ChatTaps(uncertain = setOf(question.id))
+        for (status in listOf("queued", "unconfirmed")) {
+            val card = question.copy(answerDelivery = status)
+            assertEquals(listOf(card), uncertain.shown(listOf(card)))
+            assertFalse(uncertain.canTap(card, listOf(card), now))
+        }
+        for (status in listOf("input_draft", "dialog_open")) {
+            val card = question.copy(answerDelivery = status)
+            assertTrue(uncertain.canTap(card, listOf(card), now))
+        }
+    }
+
     @Test fun aRecheckAfterAnUnconfirmedAnswerLetsTheCardBeAnsweredAgain() {
         val locked = ChatTaps().tapped(first.id).answered(first.id, CardAnswer.Unconfirmed).idle()
         assertFalse(locked.answerable(first, now))
@@ -119,6 +133,7 @@ class ChatTapsTest {
         )
         assertEquals(listOf("c2"), chatBubbles(outbox, key, items).map { it.clientMessageId })
         assertEquals(listOf("c1", "c2", "c3"), chatBubbles(outbox, key, emptyList()).map { it.clientMessageId })
+        assertEquals(listOf("c2", "c3"), chatBubbles(outbox, key, emptyList(), withdrawnQueuedIds = listOf("C1")).map { it.clientMessageId })
     }
 
     @Test fun keptBubblesDoNotDuplicateTranscriptOrLocalIds() {

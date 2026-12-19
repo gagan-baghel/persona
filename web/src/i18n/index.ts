@@ -1,7 +1,7 @@
 // The web client's i18n (docs/protocol/i18n.md, docs/web/web.md"Internationalization"). The page runs in one language for its whole life: the
 // catalog loads before any other module (main.tsx), so t() works anywhere, module scope included, and picking another
 // language reloads the page. In the build, the page waits only for the first screen's part of it (startI18n): every
-// lazy import waits for the rest (vite.config.ts), so the modules that read those keys still find them loaded.
+// lazy import waits for the tier it needs (vite.config.ts), so its keys are loaded before it runs.
 //
 // The languages are the directories under ./locales: each holds its namespace files and _meta.json (its own name, the language subtags it is picked for). Adding a language is adding a
 // directory; nothing here lists them (docs/protocol/i18n.md "Adding a language").
@@ -40,7 +40,9 @@ export const LANG_MATCHES: Record<string, Lang> = Object.fromEntries(
   LANGS.flatMap((l) => META[l].matches.map((m) => [m.toLowerCase(), l] as const)),
 );
 
-const PREF_KEY = "persona.language";
+export const LANGUAGE_KEY = "persona.language";
+export const DEFAULT_LANGUAGE_PREFERENCE = "system";
+export const savedLanguagePreference = () => localStorage.getItem(LANGUAGE_KEY);
 
 /** docs/protocol/i18n.md: a tag's language subtag picks the language whose _meta.json lists it (any Chinese, Traditional too,
  *  is zh-Hans); a language the client has no catalog for falls back to en. */
@@ -57,15 +59,15 @@ export function systemLanguage(): Lang {
 
 export function languagePreference(): LangPreference {
   try {
-    const v = localStorage.getItem(PREF_KEY);
-    return v && LANGS.includes(v) ? v : "system";
+    const saved = savedLanguagePreference();
+    return saved && LANGS.includes(saved) ? saved : DEFAULT_LANGUAGE_PREFERENCE;
   } catch {
-    return "system";
+    return DEFAULT_LANGUAGE_PREFERENCE;
   }
 }
 
 export function preferredLanguage(pref: LangPreference = languagePreference()): Lang {
-  return pref === "system" ? systemLanguage() : pref;
+  return pref === DEFAULT_LANGUAGE_PREFERENCE ? systemLanguage() : pref;
 }
 
 type Catalog = Record<string, string>;
@@ -74,6 +76,28 @@ let lang: Lang = SOURCE_LANG;
 let catalogs: Record<Lang, Catalog> = {};
 /** Counts initI18n calls: the language and catalogs are the last call's, not those of whichever load finishes last. */
 let initCalls = 0;
+/** Bumped whenever entries merge, so components already mounted can redraw instead of keeping a key read early. */
+let catalogVersion = 0;
+const catalogListeners = new Set<() => void>();
+let catalogNotifyQueued = false;
+
+export function subscribeCatalogs(listener: () => void): () => void {
+  catalogListeners.add(listener);
+  return () => catalogListeners.delete(listener);
+}
+
+export function catalogSnapshot(): number {
+  return catalogVersion;
+}
+
+function notifyCatalogs() {
+  if (catalogNotifyQueued) return;
+  catalogNotifyQueued = true;
+  queueMicrotask(() => {
+    catalogNotifyQueued = false;
+    for (const listener of catalogListeners) listener();
+  });
+}
 
 /** A language's catalog module (web/i18n-catalogs.ts): its own entries, and the entries of the fallback languages
  *  (FALLBACK_LANG, SOURCE_LANG) that t() can still reach from it, keyed by language. */
@@ -90,37 +114,37 @@ export function byLanguage(glob: Record<string, () => Promise<CatalogModule>>): 
   return Object.fromEntries(Object.entries(glob).map(([p, load]) => [dirOf(p), load]));
 }
 
-// The web client's catalog, in two parts (web/i18n-catalogs.ts): the keys the first screen reads
-// (startup-namespaces.json: namespaces, and keys of others) and the rest. The admin UI's own namespaces (admin-*) are in neither: admin/main.tsx adds them.
+// The three parts of the client catalog (web/i18n-catalogs.ts). The admin UI adds its own catalog in admin/main.tsx.
 const startupLoaders = byLanguage(import.meta.glob<CatalogModule>("./locales/*/_meta.json", { query: "?catalog=client-startup" }));
+const earlyLoaders = byLanguage(import.meta.glob<CatalogModule>("./locales/*/_meta.json", { query: "?catalog=client-early" }));
 const restLoaders = byLanguage(import.meta.glob<CatalogModule>("./locales/*/_meta.json", { query: "?catalog=client-rest" }));
 
-/** The rest's load while startI18n's page waits for it (a failed one is dropped, so the next ask tries again). */
-let rest: Promise<void> | undefined;
-/** Whether the rest is in: false only between startI18n and its rest's arrival. */
-let restIn = true;
+type DeferredCatalogs = {
+  call: number;
+  gate?: Promise<void>;
+  early?: Promise<void>;
+  earlyIn?: boolean;
+  rest?: Promise<void>;
+};
+let pending: DeferredCatalogs | undefined;
 
 /**
  * Loads the client catalog of the preferred language (or `forced`, for tests), plus the `extra` catalogs of that
  * language (the admin UI's). Call before importing anything that says t().
  */
 export function initI18n(forced?: Lang, ...extra: CatalogLoaders[]): Promise<Lang> {
-  return load(forced, [startupLoaders, restLoaders, ...extra], true);
+  return load(forced, [startupLoaders, earlyLoaders, restLoaders, ...extra]);
 }
 
 /**
- * main.tsx's initI18n in the build: waits only for the first screen's part of the client catalog and loads the rest
- * after it. Every lazy import of the build waits for the rest (i18nRest), so only the first screen's modules can run
- * before it is in, and the build checks that they name no namespace of it (vite.config.ts).
+ * main.tsx's initI18n in the build: wait for startup, then start early and rest. On the main conversation
+ * deferRest supplies a gate for the rest download only (lib/first-screen-gate.ts).
  */
-export async function startI18n(forced?: Lang): Promise<Lang> {
-  const selected = await load(forced, [startupLoaders], false);
-  // A failed load is not kept: the next lazy import asks again.
-  void i18nRest()?.catch(() => {});
-  return selected;
+export function startI18n(forced?: Lang, deferRest?: () => Promise<void> | undefined): Promise<Lang> {
+  return load(forced, [startupLoaders], { deferRest });
 }
 
-async function load(forced: Lang | undefined, parts: CatalogLoaders[], whole: boolean): Promise<Lang> {
+async function load(forced: Lang | undefined, parts: CatalogLoaders[], start?: { deferRest?: () => Promise<void> | undefined }): Promise<Lang> {
   const requested = forced ?? preferredLanguage();
   const selected = startupLoaders[requested] ? requested : FALLBACK_LANG;
   const call = ++initCalls;
@@ -132,33 +156,53 @@ async function load(forced: Lang | undefined, parts: CatalogLoaders[], whole: bo
   lang = selected;
   catalogs = { [lang]: {} };
   for (const module of modules) merge(module);
-  rest = undefined;
-  restIn = whole;
+  pending = start && { call, gate: start.deferRest?.() };
   if (typeof document !== "undefined") document.documentElement.lang = lang;
+  // A failed load is not kept: the next lazy import asks again.
+  if (pending) void i18nRest()?.catch(() => {});
   return lang;
 }
 
 function merge(module: CatalogModule) {
   Object.assign(catalogs[lang] ??= {}, module.default);
   for (const [language, entries] of Object.entries(module.fallbacks)) catalogs[language] = Object.assign(catalogs[language] ?? {}, entries);
+  catalogVersion++;
+  notifyCatalogs();
 }
 
-/** Resolves when the whole client catalog is in, or undefined if it already is. The build's lazy imports wait on it. */
+function loadEarly(parts: DeferredCatalogs): Promise<void> | undefined {
+  if (parts.earlyIn) return undefined;
+  return (parts.early ??= earlyLoaders[lang]().then((module) => {
+    if (parts.call !== initCalls) return;
+    merge(module);
+    parts.earlyIn = true;
+  }).catch((error: unknown) => {
+    parts.early = undefined;
+    throw error;
+  }));
+}
+
+/** On the main conversation only, the checked-in early entries can run while the rest is still out. */
+export function i18nEarly(): Promise<void> | undefined {
+  return pending?.gate ? loadEarly(pending) : i18nRest();
+}
+
+/** Resolves when the whole client catalog is in, or returns undefined if it already is. */
 export function i18nRest(): Promise<void> | undefined {
-  if (restIn) return undefined;
-  const call = initCalls;
-  const loading = (rest ??= restLoaders[lang]().then(
-    (module) => {
-      if (call !== initCalls) return;
-      merge(module);
-      restIn = true;
-    },
-    (e: unknown) => {
-      if (rest === loading) rest = undefined;
-      throw e;
-    },
-  ));
-  return loading;
+  const parts = pending;
+  if (!parts || parts.rest) return parts?.rest;
+  const fetchRest = restLoaders[lang];
+  return (parts.rest = Promise.all([
+    loadEarly(parts),
+    parts.gate ? parts.gate.then(() => parts.call === initCalls ? fetchRest() : undefined) : fetchRest(),
+  ]).then(([, module]) => {
+    if (parts.call !== initCalls || !module) return;
+    merge(module);
+    pending = undefined;
+  }).catch((error: unknown) => {
+    parts.rest = undefined;
+    throw error;
+  }));
 }
 
 /** Adds a catalog that loads on demand (a feature module's strings, core/module-host.ts loadModule): the page's
@@ -171,18 +215,18 @@ export async function addCatalogs(loaders: CatalogLoaders): Promise<void> {
   if (call === initCalls) merge(module);
 }
 
-// The name vite.config.ts holdLazyImports calls: the chunks it rewrites cannot import this module.
-(globalThis as { __personaI18nRest?: typeof i18nRest }).__personaI18nRest = i18nRest;
+// The names holdLazyImports calls: the chunks it rewrites cannot import this module.
+Object.assign(globalThis, { __personaI18nEarly: i18nEarly, __personaI18nRest: i18nRest });
 
 /** Saves the choice; when it changes the language the page reloads in it (no t() result is cached past a reload). */
-export function setLanguagePreference(pref: LangPreference) {
+export function setLanguagePreference(pref: LangPreference, reload = () => location.reload()) {
   try {
-    if (pref === "system") localStorage.removeItem(PREF_KEY);
-    else localStorage.setItem(PREF_KEY, pref);
+    if (pref === DEFAULT_LANGUAGE_PREFERENCE) localStorage.removeItem(LANGUAGE_KEY);
+    else localStorage.setItem(LANGUAGE_KEY, pref);
   } catch {
     // storage refused (private mode): the choice lasts this page only
   }
-  if (preferredLanguage(pref) !== lang && typeof location !== "undefined") location.reload();
+  if (preferredLanguage(pref) !== lang && typeof location !== "undefined") reload();
 }
 
 export function currentLanguage(): Lang {
@@ -276,8 +320,8 @@ export function t(key: string, vars?: Vars): string {
 /** An unknown key's text: the key. Under test, a key asked for before the rest is in throws instead: in the build,
  *  its module would have run ahead of the wait for it (startI18n), or the startup part would lack it. */
 function missing(key: string): string {
-  if (import.meta.env.MODE === "test" && !restIn) {
-    throw new Error(`"${key}" was read before the rest of the catalog was in: add it, or its namespace, to src/i18n/startup-namespaces.json`);
+  if (import.meta.env.MODE === "test" && pending) {
+    throw new Error(`"${key}" was read before the rest of the catalog was in: check src/i18n/startup-namespaces.json and early-namespaces.json`);
   }
   return key;
 }

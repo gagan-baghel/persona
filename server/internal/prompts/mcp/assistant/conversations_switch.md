@@ -1,4 +1,4 @@
-Preview switches. `fresh_segment` makes a clean same-execution segment when idle; non-idle refuses `busy`. Ordinary busy chats wait. Returns batch/restore IDs.{{template "shared/mcp_language" .}}
+Preview switches. `fresh_segment` queues behind a turn. Pending decisions block it. If queued here, end this turn. Poll `batch_id` later for `outcome: "switched"` (`settled: true`, `phase: "accepted"`); report `refused` (`phase: "rejected"`) with `reason`.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -12,6 +12,7 @@ Preview switches. `fresh_segment` makes a clean same-execution segment when idle
       "uniqueItems": true
     },
     "machine_id": {"type": "string"},
+    "target_machine_id": {"type": "string"},
     "runtime": {"type": "string"},
     "channel": {"type": "string"},
     "launcher": {"type": "string"},

@@ -41,12 +41,12 @@ describe("previewOptions", () => {
 });
 
 describe("the socket", () => {
-  it("carries the port, the page and its size, and the token in the query", () => {
-    const u = new URL(previewSocketURL({ protocol: "https:", host: "hub.example.com" }, "mac 1", 5173, "/a b", { w: 800.4, h: 600, dpr: 2, mobile: true }, "tok"));
+  it("carries the port, the page and its size without placing a token in the query", () => {
+    const u = new URL(previewSocketURL({ protocol: "https:", host: "hub.example.com" }, "mac 1", 5173, "/a b", { w: 800.4, h: 600, dpr: 2, mobile: true }));
     expect(u.protocol).toBe("wss:");
     expect(u.pathname).toBe("/api/v1/machines/mac%201/preview/connect");
-    expect(Object.fromEntries(u.searchParams)).toEqual({ port: "5173", path: "/a b", w: "800", h: "600", dpr: "2", mobile: "1", token: "tok" });
-    expect(new URL(previewSocketURL({ protocol: "http:", host: "h" }, "m", 1, "", { w: 1, h: 1, dpr: 1, mobile: false }, "")).search).toBe("?port=1&path=%2F&w=1&h=1&dpr=1");
+    expect(Object.fromEntries(u.searchParams)).toEqual({ port: "5173", path: "/a b", w: "800", h: "600", dpr: "2", mobile: "1" });
+    expect(new URL(previewSocketURL({ protocol: "http:", host: "h" }, "m", 1, "", { w: 1, h: 1, dpr: 1, mobile: false })).search).toBe("?port=1&path=%2F&w=1&h=1&dpr=1");
   });
 
   it("reads pictures and screenshots", () => {

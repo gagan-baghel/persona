@@ -36,9 +36,9 @@ const (
 )
 
 // HeaderAuthRefused is on a response the hub's own auth layer wrote refusing an extension's token as nobody's
-// (RefusedToken, a 401) or its manager as not on the bus (RefusedManagerOffline, a 503 manager_offline). The hub
-// takes it off every other response (a manager's or an extension's passed on), so a relay can tell the hub's refusal
-// from a 401 that came from further on.
+// (RefusedToken, a 401) or its manager as not on the bus (RefusedManagerOffline, a 503 manager_offline or a 401 that
+// the relay may answer as 503). The hub takes it off every other response (a manager's or an extension's passed on), so
+// a relay can tell the hub's refusal from a 401 that came from further on.
 const HeaderAuthRefused = "X-Persona-Auth-Refused"
 
 // The values of HeaderAuthRefused.

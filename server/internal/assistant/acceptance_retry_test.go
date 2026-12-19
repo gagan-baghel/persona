@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -426,9 +428,7 @@ func TestAcceptanceReloadedAsks(t *testing.T) {
 	if err := st.PutSetting(ctx, acceptanceKey, stored); err != nil {
 		t.Fatal(err)
 	}
-	st.mu.Lock()
-	raw := st.vals[acceptanceKey]
-	st.mu.Unlock()
+	raw, _ := st.Raw(acceptanceKey)
 	if !strings.Contains(string(raw), `"todo_nil":null`) {
 		t.Fatalf("the null entry was not stored: %s", raw)
 	}

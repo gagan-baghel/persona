@@ -155,20 +155,32 @@ export struct PhoneKnowledgeSelection {
   private modeHint():string { return tr(this.mode==='skip' ? 'ks_skip_hint' : 'ks_'+this.mode+'_'+this.kind+'_hint'); }
 
   @Builder note(label:string) {
-    Text(label).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.secondary).width('100%').padding({left:12,right:10,top:5,bottom:7})
+    Text(label).fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab))
+      .minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption'))
+      .fontColor(Colors.secondary).width('100%').padding({left:12,right:10,top:5,bottom:7})
   }
   @Builder groupLabel(label:string) {
-    Text(label).fontSize(14).maxFontScale(Tokens.interfaceScaleFor(14)).fontWeight(FontWeight.Medium).fontColor(Colors.secondary).width('100%')
+    Text(label).fontSize(Tokens.typeSize('sectionHeader', nativeEnvironment.isCompactSlab))
+      .minFontScale(Tokens.typeMinScale('sectionHeader')).maxFontScale(Tokens.typeMaxScale('sectionHeader'))
+      .fontWeight(600).fontColor(Colors.secondary).width('100%')
       .padding({left:14,right:8,top:19,bottom:6})
   }
   @Builder row(title:string,detail:string,value:string,identity:string,action:()=>void) {
     Row({space:8}) {
       Column({space:3}) {
-        Text(title).fontSize(16).maxFontScale(Tokens.interfaceScaleFor(16)).fontColor(Colors.ink).wordBreak(WordBreak.BREAK_WORD)
-        if (detail) Text(detail).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12)).fontColor(Colors.secondary).wordBreak(WordBreak.BREAK_WORD)
-        if (value && nativeEnvironment.fontScale>=1.5) Text(value).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.secondary)
+        Text(title).fontSize(Tokens.typeSize('bodyUi', nativeEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi'))
+          .fontColor(Colors.ink).wordBreak(WordBreak.BREAK_WORD)
+        if (detail) Text(detail).fontSize(Tokens.typeSize('label', nativeEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
+          .fontColor(Colors.secondary).wordBreak(WordBreak.BREAK_WORD)
+        if (value && nativeEnvironment.fontScale>=1.3) Text(value).fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption'))
+          .fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary)
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      if (value && nativeEnvironment.fontScale<1.5) Text(value).fontSize(14).maxFontScale(Tokens.interfaceScaleFor(14)).fontColor(Colors.secondary).constraintSize({maxWidth:'42%'})
+      if (value && nativeEnvironment.fontScale<1.3) Text(value).fontSize(Tokens.typeSize('secondary', nativeEnvironment.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
+        .fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).constraintSize({maxWidth:'42%'})
       SymbolGlyph(Symbols.expand).fontSize('12vp').fontColor([Colors.secondary])
     }.width('100%').constraintSize({minHeight:PhoneStyle.rowHeight}).padding({left:14,right:12,top:8,bottom:8})
       .backgroundColor(Colors.surface).accessibilityGroup(true).accessibilityText([title,detail,value].filter((v:string) => !!v).join(' · '))
@@ -188,8 +200,11 @@ export struct PhoneKnowledgeSelection {
   }
   @Builder ruler(part:string,level:string[],i:number,n:number) {
     Row({space:8}) {
-      Text(this.levelTitle(part,i)).fontSize(14).maxFontScale(Tokens.interfaceScaleFor(14)).fontWeight(FontWeight.Medium).fontColor(Colors.secondary).layoutWeight(1)
-      Button({type:ButtonType.Circle}) { Text('•••').fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.link) }.width(44).height(44).padding(0)
+      Text(this.levelTitle(part,i)).fontSize(Tokens.typeSize('sectionHeader', nativeEnvironment.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('sectionHeader')).maxFontScale(Tokens.typeMaxScale('sectionHeader'))
+        .fontFeature(Tokens.tabularNumerals).fontWeight(600).fontColor(Colors.secondary).layoutWeight(1)
+      Button({type:ButtonType.Circle}) { Text('•••').fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(Colors.link) }.width(44).height(44).padding(0)
         .backgroundColor(Color.Transparent).bindMenu(this.ruleMenu(part,level,i,n)).accessibilityText(this.levelTitle(part,i)+' · '+tr('more'))
         .id('settings.knowledge.level.'+part+'.'+String(i+1))
     }.width('100%').padding({left:14,right:1,top:7})
@@ -202,7 +217,9 @@ export struct PhoneKnowledgeSelection {
   }
   @Builder toggle(label:string,on:boolean,identity:string,valid:boolean,change:(enabled:boolean)=>void) {
     Row({space:8}) {
-      Text(label).fontSize(16).maxFontScale(Tokens.interfaceScaleFor(16)).fontColor(Colors.ink).layoutWeight(1).wordBreak(WordBreak.BREAK_WORD)
+      Text(label).fontSize(Tokens.typeSize('bodyUi', nativeEnvironment.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi'))
+        .fontColor(Colors.ink).layoutWeight(1).wordBreak(WordBreak.BREAK_WORD)
       Toggle({type:ToggleType.Switch,isOn:on}).accessibilityText(label).enabled(valid).onChange(change).id(identity)
     }.width('100%').constraintSize({minHeight:PhoneStyle.rowHeight}).padding({left:14,right:10,top:5,bottom:5}).backgroundColor(Colors.surface)
   }
@@ -210,7 +227,8 @@ export struct PhoneKnowledgeSelection {
     Button({type:ButtonType.Normal}) {
       Row({space:9}) {
         SymbolGlyph(Symbols.plus).fontSize('16vp').fontColor([Colors.link])
-        Text(tr(kind==='chat' ? 'ks_add_chat' : 'ks_add_doc')).fontSize(16).maxFontScale(Tokens.interfaceScaleFor(16)).fontColor(Colors.link)
+        Text(tr(kind==='chat' ? 'ks_add_chat' : 'ks_add_doc')).fontSize(Tokens.typeSize('bodyUi', nativeEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi')).fontColor(Colors.link)
       }.width('100%')
     }.width('100%').constraintSize({minHeight:44}).padding({left:14,right:12}).backgroundColor(Colors.surface)
       .onClick(()=>this.pick(kind)).id('settings.knowledge.add.'+kind)
@@ -227,8 +245,13 @@ export struct PhoneKnowledgeSelection {
       if (this.form.topicProblem) ListItem() { this.note(tr(this.form.topicProblem)) }
       if (this.form.problem) ListItem() {
         Row() {
-          Text(tr(this.form.problem)).fontSize(14).maxFontScale(Tokens.interfaceScaleFor(14)).fontColor(Colors.danger).layoutWeight(1)
-          Button(tr('retry'),{buttonStyle:ButtonStyleMode.TEXTUAL}).enabled(!this.form.saving).onClick(()=>this.form.load())
+          Text(tr(this.form.problem)).fontSize(Tokens.typeSize('secondary', nativeEnvironment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.danger).layoutWeight(1)
+          Button(tr('retry'),{buttonStyle:ButtonStyleMode.TEXTUAL})
+            .fontSize(Tokens.typeSize('buttonSecondary', nativeEnvironment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+            .constraintSize({minHeight:Tokens.controlBar})
+            .enabled(!this.form.saving).onClick(()=>this.form.load())
         }.width('100%').padding(Tokens.gap)
       }
       if (this.form.loading || this.form.saving) ListItem() { LoadingProgress().width(26).height(26).margin(5) }
@@ -247,8 +270,12 @@ export struct PhoneKnowledgeSelection {
             }.width('100%').borderRadius(Tokens.card).clip(true)
             this.note(tr('ks_individual_hint'))
             if (this.removed) Row() {
-              Text(tr('ks_removed')).layoutWeight(1).fontSize(14).maxFontScale(Tokens.interfaceScaleFor(14)).fontColor(Colors.secondary)
-              Button(tr('ks_undo'),{buttonStyle:ButtonStyleMode.TEXTUAL}).onClick(()=>this.undo())
+              Text(tr('ks_removed')).layoutWeight(1).fontSize(Tokens.typeSize('secondary', nativeEnvironment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.secondary)
+              Button(tr('ks_undo'),{buttonStyle:ButtonStyleMode.TEXTUAL})
+                .fontSize(Tokens.typeSize('buttonSecondary', nativeEnvironment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+                .constraintSize({minHeight:Tokens.controlBar}).onClick(()=>this.undo())
             }.width('100%')
           }
         }
@@ -265,8 +292,12 @@ export struct PhoneKnowledgeSelection {
 
   @Builder numField(name:string,field:string,key:string) {
     Column({space:4}) {
-      Text(tr(name)).fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontColor(Colors.ink)
+      Text(tr(name)).fontSize(Tokens.typeSize('secondary', nativeEnvironment.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.ink)
       TextInput({text:field,placeholder:key==='context' ? '50' : tr('default')}).type(InputType.Number).accessibilityText(tr(name))
+        .fontSize(Tokens.typeSize('bodyUi', nativeEnvironment.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi'))
+        .fontFeature(Tokens.tabularNumerals)
         .onChange((v:string)=>{ if (key==='days') this.days=v; else if (key==='attachments') this.attachmentDays=v; else this.context=v; })
         .id('settings.knowledge.'+key)
     }.width('100%').alignItems(HorizontalAlign.Start).padding(11).backgroundColor(Colors.surface).borderRadius(PhoneStyle.cardRadius)
@@ -294,7 +325,8 @@ export struct PhoneKnowledgeSelection {
         this.groupLabel(tr('ks_mode'))
         ForEach(['skip','rules','all'],(m:string)=>{
           Row({space:8}) {
-            Text(this.optionTitle(m,this.kind)).layoutWeight(1).fontSize(16).maxFontScale(Tokens.interfaceScaleFor(16)).fontColor(Colors.ink)
+            Text(this.optionTitle(m,this.kind)).layoutWeight(1).fontSize(Tokens.typeSize('bodyUi', nativeEnvironment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi')).fontColor(Colors.ink)
             if (m===this.mode) SymbolGlyph(Symbols.check).fontSize('15vp').fontColor([Colors.link])
           }.width('100%').constraintSize({minHeight:44}).backgroundColor(Colors.surface).padding({left:14,right:14})
             .accessibilityText(this.optionTitle(m,this.kind)).accessibilitySelected(this.mode===m).onClick(()=>{this.mode=m; if (m!=='all') this.days='';}).id('settings.knowledge.mode.'+m)
@@ -303,7 +335,10 @@ export struct PhoneKnowledgeSelection {
         if (this.mode==='all') { this.numField('ks_days',this.days,'days'); this.note(tr('ks_doc_days_hint')) }
         if (!this.fields()) this.note(tr('ks_invalid'))
         if (this.form.problem) this.note(tr(this.form.problem))
-        if (this.originalItem) Button(tr('ks_remove'),{buttonStyle:ButtonStyleMode.TEXTUAL}).fontColor(Colors.danger)
+        if (this.originalItem) Button(tr('ks_remove'),{buttonStyle:ButtonStyleMode.TEXTUAL})
+          .fontSize(Tokens.typeSize('buttonSecondary', nativeEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+          .constraintSize({minHeight:Tokens.controlBar}).fontColor(Colors.danger)
           .enabled(!this.form.saving).onClick(()=>{ if (this.originalItem) this.remove(this.originalItem); }).id('settings.knowledge.remove')
       }.width('100%').alignItems(HorizontalAlign.Start).padding(PhoneStyle.page)
     }.width('100%').height('100%').align(Alignment.TopStart)
@@ -314,12 +349,19 @@ export struct PhoneKnowledgeSelection {
   }
   @Builder picker() {
     Column({space:8}) {
-      Search({value:this.query,placeholder:tr('search')}).onChange((v:string)=>this.query=v).id('settings.knowledge.search')
+      Search({value:this.query,placeholder:tr('search')})
+        .textFont({size:Tokens.cappedFontVp('bodyUi', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)})
+        .placeholderFont({size:Tokens.cappedFontVp('bodyUi', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)})
+        .minFontScale(Tokens.typeMinScale('bodyUi'))
+        .maxFontScale(Tokens.typeMaxScale('bodyUi')).onChange((v:string)=>this.query=v).id('settings.knowledge.search')
       this.note(tr(this.kind==='chat' ? 'ks_list_chats' : 'ks_list_docs'))
       if (this.form.pickerBusy) LoadingProgress().width(24).height(24)
       if (this.form.pickerError) {
         this.note(tr(this.form.pickerError))
-        if (this.form.pickerError==='ks_load_error') Button(tr('retry'),{buttonStyle:ButtonStyleMode.TEXTUAL}).onClick(()=>this.form.listEntries(this.kind))
+        if (this.form.pickerError==='ks_load_error') Button(tr('retry'),{buttonStyle:ButtonStyleMode.TEXTUAL})
+          .fontSize(Tokens.typeSize('buttonSecondary', nativeEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+          .constraintSize({minHeight:Tokens.controlBar}).onClick(()=>this.form.listEntries(this.kind))
       }
       List() {
         ForEach(this.filtered,(entry:Fields)=>{
@@ -347,12 +389,18 @@ export struct PhoneKnowledgeSelection {
       Row({space:5}) {
         ForEach(['topics','projects'],(mode:string)=>{
           Button(tr(mode==='topics' ? 'ks_topic' : 'projects'),{buttonStyle:ButtonStyleMode.TEXTUAL}).layoutWeight(1)
+            .fontSize(Tokens.typeSize('buttonSecondary', nativeEnvironment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.navigationTextMaxScale)
+            .constraintSize({minHeight:Tokens.controlBar})
             .fontColor(this.form.mapMode===mode ? Colors.link : Colors.secondary).accessibilitySelected(this.form.mapMode===mode)
             .onClick(()=>{ if (mode!==this.form.mapMode) { this.expanded=''; this.form.map(mode); } }).id('settings.knowledge.map.'+mode)
         },(mode:string)=>mode)
       }.width('100%')
       if (this.form.mapBusy) LoadingProgress().width(24).height(24)
-      if (this.form.mapError) Button(tr('retry'),{buttonStyle:ButtonStyleMode.TEXTUAL}).onClick(()=>this.form.map(this.form.mapMode,this.expanded))
+      if (this.form.mapError) Button(tr('retry'),{buttonStyle:ButtonStyleMode.TEXTUAL})
+        .fontSize(Tokens.typeSize('buttonSecondary', nativeEnvironment.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+        .constraintSize({minHeight:Tokens.controlBar}).onClick(()=>this.form.map(this.form.mapMode,this.expanded))
       List() {
         ForEach(this.form.mapRows,(entry:Fields)=>{
           ListItem() {
@@ -373,11 +421,18 @@ export struct PhoneKnowledgeSelection {
     Column() {
       Row({space:6}) {
         Button(tr(this.fromPicker || this.modal==='point' ? 'back' : 'cancel'),{buttonStyle:ButtonStyleMode.TEXTUAL})
-          .fontSize(14).maxFontScale(Tokens.navigationTextMaxScale).onClick(()=>this.cancel()).id('settings.knowledge.cancel')
-        Text(this.editorTitle()).layoutWeight(1).fontSize(16).maxFontScale(Tokens.navigationTextMaxScale).fontWeight(FontWeight.Medium)
+          .fontSize(Tokens.typeSize('buttonSecondary', nativeEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.navigationTextMaxScale)
+          .constraintSize({minHeight:Tokens.controlBar}).onClick(()=>this.cancel()).id('settings.knowledge.cancel')
+        Text(this.editorTitle()).layoutWeight(1)
+          .fontSize(Tokens.typeSize('navTitle', nativeEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('navTitle')).maxFontScale(Tokens.navigationTextMaxScale).fontWeight(600)
           .fontColor(Colors.ink).textAlign(TextAlign.Center).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
         if (this.modal==='item' || this.modal==='rule') Button(tr('save'),{buttonStyle:ButtonStyleMode.TEXTUAL})
-          .fontSize(14).maxFontScale(Tokens.navigationTextMaxScale).enabled(!this.form.saving && !!this.fields() && Object.keys(this.form.data).length>0)
+          .fontSize(Tokens.typeSize('buttonSecondary', nativeEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.navigationTextMaxScale)
+          .constraintSize({minHeight:Tokens.controlBar})
+          .enabled(!this.form.saving && !!this.fields() && Object.keys(this.form.data).length>0)
           .onClick(()=>this.save()).id('settings.knowledge.save')
         else Blank().width(45)
       }.width('100%').constraintSize({minHeight:48}).padding({left:7,right:7,top:4})
@@ -387,9 +442,14 @@ export struct PhoneKnowledgeSelection {
         else if (this.modal==='item') this.itemEditor()
         else if (this.modal==='map') this.knowledgeMap()
         else if (this.modal==='point') Scroll() { Column({space:8}) {
-          Text(Wire.text(this.point,'text')).fontSize(17).maxFontScale(Tokens.interfaceScaleFor(17)).fontColor(Colors.ink)
+          Text(Wire.text(this.point,'text'))
+            .fontSize(Tokens.typeSize('cardTitle', nativeEnvironment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('cardTitle')).maxFontScale(Tokens.typeMaxScale('cardTitle')).fontColor(Colors.ink)
           if (Wire.text(this.point,'why')) this.note(Wire.text(this.point,'why'))
-          if (Wire.text(this.point,'when')) this.note(Wire.text(this.point,'when'))
+          if (Wire.text(this.point,'when')) Text(Wire.text(this.point,'when'))
+            .fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary).width('100%').padding({left:12,right:10,top:5,bottom:7})
           ForEach(Wire.rows(this.point,'sources'),(entry:Fields)=>{this.note(Wire.text(entry,'kind')+' · '+Wire.text(entry,'id'))},(entry:Fields,i:number)=>String(i)+Wire.text(entry,'id'))
         }.width('100%').alignItems(HorizontalAlign.Start).padding(PhoneStyle.page) }.width('100%').height('100%').align(Alignment.TopStart)
       }.width('100%').layoutWeight(1)

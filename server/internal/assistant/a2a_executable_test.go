@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -8,47 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-type a2aExecTestHub struct {
-	*a2aTestHub
-	info      map[string]proto.NodeInfo
-	infoErr   error
-	infoWait  bool
-	infoCalls []string
-}
-
-func (h *a2aExecTestHub) DeviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
-	if call.Method == "node.info" {
-		h.mu.Lock()
-		h.infoCalls = append(h.infoCalls, call.Device)
-		wait, err, info := h.infoWait, h.infoErr, h.info[call.Device]
-		h.mu.Unlock()
-		if wait {
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}
-		if err != nil {
-			return nil, err
-		}
-		return json.Marshal(info)
-	}
-	return h.a2aTestHub.DeviceCall(ctx, call)
-}
-
-func (h *a2aExecTestHub) nodeInfoCalls() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	out := make([]string, len(h.infoCalls))
-	copy(out, h.infoCalls)
-	return out
-}
-
-func a2aExecFixture(t *testing.T) (*Service, *a2aExecTestHub, *memA2AStore) {
+func a2aExecFixture(t *testing.T) (*Service, *a2aTestHub, *memA2AStore) {
 	t.Helper()
 	st := newMemA2AStore()
 	f := newFakeHub()
@@ -60,15 +29,15 @@ func a2aExecFixture(t *testing.T) (*Service, *a2aExecTestHub, *memA2AStore) {
 	}
 	f.sessions["mac"] = []proto.Session{{SessionID: "caller-0001", Title: "Caller", Status: proto.StatusWorking, Agent: "claude"}}
 	f.sessions["box"] = []proto.Session{{SessionID: "target-0001", Title: "Target", Status: proto.StatusIdle, Agent: "codex"}}
-	h := &a2aExecTestHub{
-		a2aTestHub: &a2aTestHub{fakeHub: f},
+	h := &a2aTestHub{
+		fakeHub: f,
 		info: map[string]proto.NodeInfo{
 			"mac": {OS: "darwin", Executable: "/Applications/Persona.app/Contents/MacOS/persona-node"},
 			"box": {OS: "linux", Executable: "/opt/task tools/persona-node"},
 		},
 	}
 	s := New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)})
-	s.discoveredAllowAll = true
+	s.models().AllowAllDiscovered(true)
 	return s, h, st
 }
 
@@ -287,14 +256,14 @@ func TestA2ALaunchAndDispatchStartExecutable(t *testing.T) {
 		name     string
 		launcher string
 		mode     string // the a2a_send launch's permission mode; "" is plan, which a terminal agy start cannot hold
-		setup    func(t *testing.T, s *Service, h *a2aExecTestHub) context.Context
+		setup    func(t *testing.T, s *Service, h *a2aTestHub) context.Context
 		wantExec bool
 		wantInfo bool
 	}{
 		{
 			name:     "explicit codex launcher with list",
 			launcher: "codex",
-			setup: func(_ *testing.T, _ *Service, h *a2aExecTestHub) context.Context {
+			setup: func(_ *testing.T, _ *Service, h *a2aTestHub) context.Context {
 				h.launcherList = []proto.Launcher{{Name: "codex", Agent: "codex", Source: "zshrc"}}
 				return t.Context()
 			},
@@ -309,7 +278,7 @@ func TestA2ALaunchAndDispatchStartExecutable(t *testing.T) {
 			name:     "explicit agy terminal launcher",
 			launcher: "agy",
 			mode:     "bypassPermissions",
-			setup: func(_ *testing.T, _ *Service, h *a2aExecTestHub) context.Context {
+			setup: func(_ *testing.T, _ *Service, h *a2aTestHub) context.Context {
 				h.launcherList = []proto.Launcher{{Name: "agy", Agent: "agy", Source: "zshrc"}}
 				return t.Context()
 			},
@@ -319,7 +288,7 @@ func TestA2ALaunchAndDispatchStartExecutable(t *testing.T) {
 			name:     "explicit agy legacy empty-agent list entry",
 			launcher: "agy",
 			mode:     "bypassPermissions",
-			setup: func(_ *testing.T, _ *Service, h *a2aExecTestHub) context.Context {
+			setup: func(_ *testing.T, _ *Service, h *a2aTestHub) context.Context {
 				h.launcherList = []proto.Launcher{{Name: "agy", Source: "zshrc"}}
 				return t.Context()
 			},
@@ -328,7 +297,7 @@ func TestA2ALaunchAndDispatchStartExecutable(t *testing.T) {
 		{
 			name:     "custom codex alias in list",
 			launcher: "cx",
-			setup: func(_ *testing.T, _ *Service, h *a2aExecTestHub) context.Context {
+			setup: func(_ *testing.T, _ *Service, h *a2aTestHub) context.Context {
 				h.launcherList = []proto.Launcher{{Name: "cx", Agent: "codex", Source: "zshrc"}}
 				return t.Context()
 			},
@@ -342,7 +311,7 @@ func TestA2ALaunchAndDispatchStartExecutable(t *testing.T) {
 		{
 			name:     "default launcher resolves via agent.new to codex",
 			launcher: "",
-			setup: func(t *testing.T, s *Service, h *a2aExecTestHub) context.Context {
+			setup: func(t *testing.T, s *Service, h *a2aTestHub) context.Context {
 				setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.codex"})
 				h.launcherList = []proto.Launcher{{Name: "codex", Agent: "codex", Source: "zshrc"}}
 				return t.Context()
@@ -352,7 +321,7 @@ func TestA2ALaunchAndDispatchStartExecutable(t *testing.T) {
 		{
 			name:     "default launcher resolves via agent.new to claude",
 			launcher: "",
-			setup: func(t *testing.T, s *Service, _ *a2aExecTestHub) context.Context {
+			setup: func(t *testing.T, s *Service, _ *a2aTestHub) context.Context {
 				setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.claude"})
 				return t.Context()
 			},
@@ -366,7 +335,7 @@ func TestA2ALaunchAndDispatchStartExecutable(t *testing.T) {
 		{
 			name:     "custom claude alias with explicit agent",
 			launcher: "cc",
-			setup: func(_ *testing.T, _ *Service, h *a2aExecTestHub) context.Context {
+			setup: func(_ *testing.T, _ *Service, h *a2aTestHub) context.Context {
 				h.launcherList = []proto.Launcher{{Name: "cc", Agent: "claude", Source: "zshrc"}}
 				return t.Context()
 			},
@@ -375,7 +344,7 @@ func TestA2ALaunchAndDispatchStartExecutable(t *testing.T) {
 		{
 			name:     "custom claude alias with legacy empty agent",
 			launcher: "cc",
-			setup: func(_ *testing.T, _ *Service, h *a2aExecTestHub) context.Context {
+			setup: func(_ *testing.T, _ *Service, h *a2aTestHub) context.Context {
 				h.launcherList = []proto.Launcher{{Name: "cc", Source: "zshrc"}}
 				return t.Context()
 			},
@@ -384,7 +353,7 @@ func TestA2ALaunchAndDispatchStartExecutable(t *testing.T) {
 		{
 			name:     "configured hub.json claude override without list",
 			launcher: "corp-cc",
-			setup: func(_ *testing.T, _ *Service, h *a2aExecTestHub) context.Context {
+			setup: func(_ *testing.T, _ *Service, h *a2aTestHub) context.Context {
 				h.hello.Models.Launchers = map[string][]ConfiguredLauncher{
 					"box": {{Launcher: proto.Launcher{Name: "corp-cc"}, AgentType: "claude"}},
 				}
@@ -395,31 +364,32 @@ func TestA2ALaunchAndDispatchStartExecutable(t *testing.T) {
 		{
 			name:     "managed claude launcher",
 			launcher: "managed-cc",
-			setup: func(_ *testing.T, _ *Service, _ *a2aExecTestHub) context.Context {
-				return withManagedSnapshot(t.Context(), []storedLauncher{{Name: "managed-cc", Agent: "claude"}})
+			setup: func(_ *testing.T, _ *Service, _ *a2aTestHub) context.Context {
+				return models.WithManagedSnapshot(t.Context(), []models.StoredLauncher{{Name: "managed-cc", Agent: "claude"}})
 			},
 			wantExec: false, wantInfo: false,
 		},
 		{
 			name:     "managed codex launcher",
 			launcher: "managed-cx",
-			setup: func(_ *testing.T, _ *Service, _ *a2aExecTestHub) context.Context {
-				return withManagedSnapshot(t.Context(), []storedLauncher{{Name: "managed-cx", Agent: "codex"}})
+			setup: func(_ *testing.T, _ *Service, _ *a2aTestHub) context.Context {
+				return models.WithManagedSnapshot(t.Context(), []models.StoredLauncher{{Name: "managed-cx", Agent: "codex"}})
 			},
 			wantExec: true, wantInfo: true,
 		},
 		{
 			name:     "managed agy launcher uses ACP runtime",
 			launcher: "managed-agy",
-			setup: func(_ *testing.T, _ *Service, _ *a2aExecTestHub) context.Context {
-				return withManagedSnapshot(t.Context(), []storedLauncher{{Name: "managed-agy", Agent: "agy"}})
+			mode:     "bypassPermissions",
+			setup: func(_ *testing.T, _ *Service, _ *a2aTestHub) context.Context {
+				return models.WithManagedSnapshot(t.Context(), []models.StoredLauncher{{Name: "managed-agy", Agent: "agy"}})
 			},
 			wantExec: false, wantInfo: false,
 		},
 		{
 			name:     "runtime launcher in list (dsh)",
 			launcher: "dsh",
-			setup: func(_ *testing.T, _ *Service, h *a2aExecTestHub) context.Context {
+			setup: func(_ *testing.T, _ *Service, h *a2aTestHub) context.Context {
 				h.launcherList = []proto.Launcher{{Name: "dsh", Agent: "dsh", Source: "dsh"}}
 				return t.Context()
 			},
@@ -428,7 +398,8 @@ func TestA2ALaunchAndDispatchStartExecutable(t *testing.T) {
 		{
 			name:     "runtime launcher in list (Antigravity ACP)",
 			launcher: "agy",
-			setup: func(_ *testing.T, _ *Service, h *a2aExecTestHub) context.Context {
+			mode:     "bypassPermissions",
+			setup: func(_ *testing.T, _ *Service, h *a2aTestHub) context.Context {
 				h.launcherList = []proto.Launcher{{Name: "agy", Agent: "agy", Source: "antigravity"}}
 				return t.Context()
 			},
@@ -437,10 +408,10 @@ func TestA2ALaunchAndDispatchStartExecutable(t *testing.T) {
 		{
 			name:     "runtime launcher from last-seen snapshot (Paseo)",
 			launcher: "codex-cpa",
-			setup: func(_ *testing.T, s *Service, _ *a2aExecTestHub) context.Context {
-				s.models.zshrcMu.Lock()
-				s.models.zshrc = map[string][]proto.Launcher{"box": {{Name: "codex-cpa", Agent: "codex", Source: proto.EnginePaseo}}}
-				s.models.zshrcMu.Unlock()
+			setup: func(_ *testing.T, s *Service, _ *a2aTestHub) context.Context {
+				s.models().ModelsConfigState().ZshrcMu.Lock()
+				s.models().ModelsConfigState().Zshrc = map[string][]proto.Launcher{"box": {{Name: "codex-cpa", Agent: "codex", Source: proto.EnginePaseo}}}
+				s.models().ModelsConfigState().ZshrcMu.Unlock()
 				return t.Context()
 			},
 			wantExec: false, wantInfo: false,
@@ -453,7 +424,7 @@ func TestA2ALaunchAndDispatchStartExecutable(t *testing.T) {
 		{
 			name:     "Paseo engine host leaves text unchanged",
 			launcher: "codex",
-			setup: func(_ *testing.T, _ *Service, h *a2aExecTestHub) context.Context {
+			setup: func(_ *testing.T, _ *Service, h *a2aTestHub) context.Context {
 				h.devices[1].Engine = proto.EnginePaseo
 				return t.Context()
 			},
@@ -480,8 +451,8 @@ func TestA2ALaunchAndDispatchStartExecutable(t *testing.T) {
 				if mode == "a2a_launch" {
 					// Managed snapshot is carried in ctx; a2aLaunch runs its start goroutine on s.runCtx(), so persist
 					// managed launchers in the store when a test exercises managed snapshots.
-					if snap, ok := ctx.Value(managedSnapshotKey{}).([]storedLauncher); ok {
-						if err := st.PutSetting(t.Context(), launchersManagedKey, snap); err != nil {
+					if snap, ok := ctx.Value(models.ManagedSnapshotKey{}).([]models.StoredLauncher); ok {
+						if err := st.PutSetting(t.Context(), models.LaunchersManagedKey, snap); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -509,7 +480,8 @@ func TestA2ALaunchAndDispatchStartExecutable(t *testing.T) {
 						"machine": "box", "cwd": "/code/app", "launcher": tc.launcher,
 						"prompt": "Run checks.", "message_id": "dispatch-1",
 					})
-					res := s.mcpCall(ctx, "mac", "caller-0001", "dispatch_start", args, false)
+					dCtx := devicewire.WithSourcePermission(ctx, testSourcePermission("caller-0001", "dispatch_start", args, "bypass"))
+					res := s.mcpCall(dCtx, "mac", "caller-0001", "dispatch_start", args, false)
 					if res.IsError {
 						t.Fatalf("dispatch_start failed: %s", resultText(res))
 					}

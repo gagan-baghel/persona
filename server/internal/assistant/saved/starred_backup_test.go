@@ -140,6 +140,7 @@ func TestStarBackupRejectsInvalidInputAndUnauthorizedRoles(t *testing.T) {
 		strings.Replace(valid, `"speaker":`, `"machine_id":"spoof","speaker":`, 1),
 		strings.Replace(valid, `"speaker":`, `"source_fingerprint":"spoof","speaker":`, 1),
 		strings.Replace(valid, `"speaker":`, `"source_manager":"spoof","speaker":`, 1),
+		strings.Replace(valid, `"speaker":`, `"seq":12,"speaker":`, 1),
 		strings.Replace(valid, `"speaker":`, `"title":"duplicate","speaker":`, 1),
 		strings.Replace(valid, `"speaker":"Reviewer",`, "", 1),
 		strings.Replace(valid, `"speaker":"Reviewer"`, `"speaker":null`, 1),

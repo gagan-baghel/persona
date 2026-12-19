@@ -2,15 +2,15 @@ package node
 
 import (
 	"context"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // fakeClaudeHome puts a fake claude on PATH, run through the interactive zsh the assistant starts in.
@@ -22,29 +22,54 @@ func fakeClaudeHome(t *testing.T, script string) {
 	fakeClaudeHomeFiles(t, script)
 }
 
+// fakeClaudeSignedIn, put before a fake claude's script, answers the sign-in check (`claude auth status --json`,
+// claudeauth.go) as a signed-in Claude Code. A cold start in a new private profile and the launcher check ask it
+// first; a script that does not answer it keeps the check waiting out claudeAuthTimeout (20 s), after which the start
+// or the check goes on just as it does for a signed-in profile.
+const fakeClaudeSignedIn = `case " $* " in *" auth status "*) echo '{"loggedIn":true}'; exit 0 ;; esac
+`
+
 // fakeClaudeHomeBash uses the assistant's production bash fallback for a regression that must execute without zsh.
 func fakeClaudeHomeBash(t *testing.T, script string) {
 	t.Helper()
-	if _, err := exec.LookPath("bash"); err != nil {
+	// bash is the login shell where zsh is missing; a Windows node runs PowerShell, and a bare bash there is WSL's.
+	if _, err := exec.LookPath("bash"); err != nil && runtime.GOOS != "windows" {
 		t.Fatalf("no bash: %v", err)
 	}
 	fakeClaudeHomeFiles(t, script)
 	// Only here: the launcher profile probe dates every shell file it reads (assistant_profile_probe.go), and the
 	// zsh fixtures settle only ~/.zshrc, so a fresh ~/.bashrc beside it would read as a profile still being edited.
-	_ = os.WriteFile(filepath.Join(os.Getenv("HOME"), ".bashrc"), nil, 0o600)
+	bashrc := filepath.Join(os.Getenv("HOME"), ".bashrc")
+	_ = os.WriteFile(bashrc, nil, 0o600)
+	settleFile(t, bashrc)
 }
 
 func fakeClaudeHomeFiles(t *testing.T, script string) {
 	t.Helper()
-	home := t.TempDir()
+	// Short: tests put the node's data directory at $HOME/.persona, and the runner's socket mirror lives under
+	// $HOME/.cache when a data directory is too long for its sockets.
+	home := shortTempDir(t)
 	bin := filepath.Join(home, "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	fakeexe.WriteMode(t, filepath.Join(bin, "claude"), "#!/bin/sh\n"+script, 0o700) // claude.exe on Windows (#32726)
 	_ = os.WriteFile(filepath.Join(home, ".zshrc"), nil, 0o600)
+	// The launcher's zsh is a login shell on macOS (shellFlagFor), and /etc/zprofile's path_helper puts /etc/paths and
+	// /etc/paths.d ahead of the PATH below: Homebrew's /opt/homebrew/bin among them, so a claude installed there would
+	// answer instead of the fake. The shell keeps the PATH it started with, as on Linux, where it is no login shell:
+	// ~/.zshenv, read before /etc/zprofile, keeps it, and ~/.zprofile, read after, puts it back. Both are dated back
+	// (settleFile), as a profile nobody is editing.
+	for name, text := range map[string]string{
+		".zshenv":   "persona_test_path=$PATH\n",
+		".zprofile": "[[ -n $persona_test_path ]] && PATH=$persona_test_path\n",
+	} {
+		path := filepath.Join(home, name)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		settleFile(t, path)
+	}
 	// The fake claude is meant to work, so mark its first-run setup finished: the launcher check's onboarding gate
 	// (claudeonboarding.go) otherwise stops before it ever runs.
 	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"hasCompletedOnboarding":true}`), 0o600); err != nil {
@@ -52,7 +77,11 @@ func fakeClaudeHomeFiles(t *testing.T, script string) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("ZDOTDIR", home)
-	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	path := bin + string(os.PathListSeparator) + "/usr/bin" + string(os.PathListSeparator) + "/bin"
+	if runtime.GOOS == "windows" {
+		path = bin // PowerShell starts claude.exe from here; Windows has no /usr/bin
+	}
+	t.Setenv("PATH", path)
 	// The launcher assertions are about what the launcher declares, not what the developer's own shell exports (a
 	// gateway of its own included: tool search follows it, #10365, and resumeModelOf follows claudeModelVars).
 	for _, k := range append([]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "ENABLE_TOOL_SEARCH", "ANTHROPIC_BASE_URL"}, claudeModelVars...) {
@@ -84,7 +113,7 @@ func TestAssistantSendFailsWhenTheLauncherDoesNotStart(t *testing.T) {
 		t.Fatalf("error: %q", msg)
 	}
 	n.mu.Lock()
-	left := len(n.procs)
+	left := n.processes.Count()
 	n.mu.Unlock()
 	if left != 0 {
 		t.Fatal("the dead process is still kept")
@@ -111,75 +140,6 @@ sleep 30
 	n.stopAssistant(id)
 }
 
-// The node socket replaced by a file nothing answers on is re-created; one a newer node listens on is left alone.
-func TestSockGoneTellsADeadReplacementFromALiveOne(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "ps") // a unix socket path must stay short
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	t.Setenv("HOME", dir)
-	t.Setenv("USERPROFILE", dir)
-	clearPersonaHome(t)
-	if err := os.MkdirAll(filepath.Dir(nodeclient.SocketPath()), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	n := &Node{}
-	if _, err := n.listenOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if why := n.sockGone(); why != "" {
-		t.Fatalf("its own socket: %q", why)
-	}
-
-	// Another process listens on the path and exits without unlinking.
-	_ = os.Remove(nodeclient.SocketPath())
-	other, err := net.Listen("unix", nodeclient.SocketPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	other.(*net.UnixListener).SetUnlinkOnClose(false)
-	other.Close()
-	if why := n.sockGone(); !strings.Contains(why, "nothing answers") {
-		t.Fatalf("a dead replacement: %q", why)
-	}
-	if _, err := n.listenOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if c, err := net.Dial("unix", nodeclient.SocketPath()); err != nil {
-		t.Fatalf("not re-created: %v", err)
-	} else {
-		c.Close()
-	}
-
-	// A newer node's live socket stays its own.
-	_ = os.Remove(nodeclient.SocketPath())
-	newer, err := net.Listen("unix", nodeclient.SocketPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer newer.Close()
-	go func() {
-		for {
-			c, err := newer.Accept()
-			if err != nil {
-				return
-			}
-			c.Close()
-		}
-	}()
-	if why := n.sockGone(); why != "" {
-		t.Fatalf("a live newer socket: %q", why)
-	}
-
-	_ = os.Remove(nodeclient.SocketPath())
-	if why := n.sockGone(); why != "vanished" {
-		t.Fatalf("a removed socket: %q", why)
-	}
-}
-
 // A conversation's process read its directory's CLAUDE.md when it started: once the hub writes a new one (new prompts
 // after an upgrade), the next message resumes it in a fresh process; while it is unchanged the process is kept.
 func TestAssistantSendRestartsForNewInstructions(t *testing.T) {
@@ -200,7 +160,7 @@ func TestAssistantSendRestartsForNewInstructions(t *testing.T) {
 	proc := func() *assistantProc {
 		n.mu.Lock()
 		defer n.mu.Unlock()
-		return n.procs[id]
+		return n.processes.Session(id)
 	}
 	idle := func(p *assistantProc) {
 		t.Helper()

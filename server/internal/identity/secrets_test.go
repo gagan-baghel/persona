@@ -57,3 +57,37 @@ func TestDataCredentialGlobs(t *testing.T) {
 		}
 	}
 }
+
+// The managed Antigravity profiles folder is closed whole by its fixed home-relative path: disabled or
+// deregistered profiles leave their OAuth token files on disk, so the classification never consults a registry.
+func TestAgyManagedProfilePath(t *testing.T) {
+	inside := []string{
+		AgyManagedProfileDir,
+		".persona/agy-profiles/",
+		".persona//agy-profiles//work",
+		".persona/agy-profiles/work",
+		".persona/agy-profiles/work/home/.gemini/antigravity-cli/antigravity-oauth-token",
+		".Persona/Agy-Profiles/Left/home", // the caller folds case; the classifier normalizes it too
+		" .persona/agy-profiles/left ",
+		"./.persona/agy-profiles/profiles.json",
+	}
+	for _, rel := range inside {
+		if !AgyManagedProfilePath(rel) {
+			t.Errorf("%q: want a managed profile path", rel)
+		}
+	}
+	outside := []string{
+		"", ".", "..", ".persona", ".persona/agy-profile",
+		".persona/agy-profiles-backup",
+		".persona/agy-profiles-backup/work/antigravity-oauth-token", // lookalike sibling must stay open
+		".persona/other/agy-profiles/work",                          // anchored at the home root, not any depth
+		"work/.persona/agy-profiles",
+		"../.persona/agy-profiles",
+		".gemini/antigravity-cli/antigravity-oauth-token",
+	}
+	for _, rel := range outside {
+		if AgyManagedProfilePath(rel) {
+			t.Errorf("%q: want an ordinary path", rel)
+		}
+	}
+}

@@ -33,7 +33,7 @@ var (
 // ReadSystem reads the edition, version and build from the registry (what winver shows), the kernel version from
 // RtlGetVersion, the BIOS's vendor and model, the CPU's name, the memory and the boot time.
 func ReadSystem(ctx context.Context) proto.System {
-	s := proto.System{OS: runtime.GOOS, Distro: "windows", Name: "Windows", Arch: runtime.GOARCH, Cores: runtime.NumCPU()}
+	s := proto.System{OS: runtime.GOOS, Distro: "windows", Name: "Windows", Arch: runtime.GOARCH, Cores: runtime.NumCPU(), Timezone: LocalTimezone()}
 	if k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows NT\CurrentVersion`, registry.QUERY_VALUE); err == nil {
 		product, _, _ := k.GetStringValue("ProductName")
 		build, _, _ := k.GetStringValue("CurrentBuild")

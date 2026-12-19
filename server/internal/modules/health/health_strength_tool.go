@@ -104,10 +104,11 @@ func (s *Service) toolHealthStrength(ctx context.Context, call assistantwire.Hea
 			}
 			var last any
 			if len(rows) > 0 {
-				day := rows[0].At.In(s.h.Location(ctx)).Format("2006-01-02")
+				loc := strengthLocation(s.h.Location(ctx))
+				day := rows[0].At.In(loc).Format("2006-01-02")
 				var sets []assistantwire.StrengthSet
 				for _, r := range rows {
-					if r.At.In(s.h.Location(ctx)).Format("2006-01-02") == day {
+					if r.At.In(loc).Format("2006-01-02") == day {
 						sets = append(sets, r)
 					}
 				}
@@ -135,10 +136,18 @@ func (s *Service) toolHealthStrength(ctx context.Context, call assistantwire.Hea
 			e.Name = strings.TrimSpace(*a.Name)
 		}
 		if a.Primary != nil {
-			e.Primary = a.Primary
+			clean, ok := cleanStrengthTags(a.Primary)
+			if !ok {
+				return "", errors.New("invalid strength exercise")
+			}
+			e.Primary = clean
 		}
 		if a.Secondary != nil {
-			e.Secondary = a.Secondary
+			clean, ok := cleanStrengthTags(a.Secondary)
+			if !ok {
+				return "", errors.New("invalid strength exercise")
+			}
+			e.Secondary = clean
 		}
 		if a.Equipment != nil {
 			e.Equipment = *a.Equipment
@@ -151,15 +160,19 @@ func (s *Service) toolHealthStrength(ctx context.Context, call assistantwire.Hea
 		}
 		for _, alias := range a.Aliases {
 			alias = strings.TrimSpace(alias)
-			if alias != "" && !slices.ContainsFunc(e.Aliases, func(v string) bool { return strengthMatch(v) == strengthMatch(alias) }) {
+			if alias == "" || utf8.RuneCountInString(alias) > 120 {
+				return "", errors.New("invalid strength exercise")
+			}
+			if !slices.ContainsFunc(e.Aliases, func(v string) bool { return strengthMatch(v) == strengthMatch(alias) }) {
 				e.Aliases = append(e.Aliases, alias)
 			}
 		}
+		e.Aliases = slices.DeleteFunc(e.Aliases, func(v string) bool { return strengthMatch(v) == strengthMatch(e.Name) })
 		if e.Name == "" || utf8.RuneCountInString(e.Name) > 120 || utf8.RuneCountInString(e.Setting) > 500 || len(e.Aliases) > 20 || !slices.Contains([]string{"", "machine", "dumbbell", "barbell", "cable", "bodyweight", "other"}, e.Equipment) || !slices.Contains([]string{"", "stack", "per_hand", "with_bar", "added"}, e.WeightRule) {
 			return "", errors.New("invalid strength exercise")
 		}
 		for _, other := range exercises {
-			if other.ID != e.ID && strengthMatch(other.Name) == strengthMatch(e.Name) {
+			if other.ID != e.ID && strengthNamesCollide(e, other) {
 				return "", fmt.Errorf("exercise already exists: %s", other.ID)
 			}
 		}
@@ -168,6 +181,8 @@ func (s *Service) toolHealthStrength(ctx context.Context, call assistantwire.Hea
 			return "", err
 		}
 		s.strengthChanged(ctx)
+		// The reference is edited on the strength pages and is not part of the model tool.
+		saved.CatalogKey = ""
 		return strengthJSON(saved)
 	case "log", "draft":
 		if err := checkDraftSets(a.Sets, exercises); err != nil {
@@ -214,8 +229,8 @@ func (s *Service) toolHealthStrength(ctx context.Context, call assistantwire.Hea
 		if days < 1 || days > 366 {
 			return "", errors.New("days must be 1 to 366")
 		}
-		now := time.Now().In(s.h.Location(ctx))
-		start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, 1-days)
+		now := time.Now().In(strengthLocation(s.h.Location(ctx)))
+		start := strengthDayOffset(now, now.Location(), 1-days)
 		limit := 0
 		if a.ID == "" {
 			limit = 500
@@ -235,12 +250,44 @@ func (s *Service) toolHealthStrength(ctx context.Context, call assistantwire.Hea
 	}
 	return "", errors.New("unknown strength action")
 }
+func cleanStrengthTags(xs []string) ([]string, bool) {
+	if len(xs) > 20 {
+		return nil, false
+	}
+	out := make([]string, 0, len(xs))
+	for _, x := range xs {
+		x = strings.TrimSpace(x)
+		if x == "" || utf8.RuneCountInString(x) > 120 {
+			return nil, false
+		}
+		if !slices.ContainsFunc(out, func(v string) bool { return strengthMatch(v) == strengthMatch(x) }) {
+			out = append(out, x)
+		}
+	}
+	return out, true
+}
+func strengthNamesCollide(a, b assistantwire.StrengthExercise) bool {
+	aNames := append([]string{strengthMatch(a.Name)}, slices.Clone(a.Aliases)...)
+	for i := 1; i < len(aNames); i++ {
+		aNames[i] = strengthMatch(aNames[i])
+	}
+	if slices.Contains(aNames, strengthMatch(b.Name)) {
+		return true
+	}
+	for _, al := range b.Aliases {
+		if slices.Contains(aNames, strengthMatch(al)) {
+			return true
+		}
+	}
+	return false
+}
 func checkDraftSets(sets []draftSet, exercises []assistantwire.StrengthExercise) error {
 	if len(sets) < 1 || len(sets) > 40 {
 		return errors.New("provide 1 to 40 sets")
 	}
+	earliest, latest := time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC), time.Now().UTC().Add(24*time.Hour)
 	for _, v := range sets {
-		if !intakeUUIDPattern.MatchString(v.Exercise) || v.Weight == nil || math.IsNaN(*v.Weight) || math.IsInf(*v.Weight, 0) || *v.Weight < 0 || *v.Weight > 1000 || math.Abs(*v.Weight*100-math.Round(*v.Weight*100)) > 1e-8 || v.Reps < 1 || v.Reps > 1000 || v.At != nil && v.At.IsZero() {
+		if !intakeUUIDPattern.MatchString(v.Exercise) || v.Weight == nil || math.IsNaN(*v.Weight) || math.IsInf(*v.Weight, 0) || *v.Weight < 0 || *v.Weight > 1000 || math.Abs(*v.Weight*100-math.Round(*v.Weight*100)) > 1e-8 || v.Reps < 1 || v.Reps > 1000 || v.At != nil && (v.At.IsZero() || v.At.Before(earliest) || v.At.After(latest)) {
 			return errors.New("each set needs an exercise, weight in kg (two decimals), reps 1 to 1000 and a valid time")
 		}
 		i := slices.IndexFunc(exercises, func(e assistantwire.StrengthExercise) bool { return e.ID == strings.ToLower(v.Exercise) })
@@ -253,6 +300,15 @@ func checkDraftSets(sets []draftSet, exercises []assistantwire.StrengthExercise)
 	}
 	return nil
 }
+
+// StrengthAtlasChanged refreshes the strength pages after the owner changes the trial.
+func (s *Service) StrengthAtlasChanged(ctx context.Context) {
+	if s.catalog != nil && !s.h.StrengthAtlasEnabled(ctx) {
+		s.catalog.cancelTransfer()
+	}
+	s.strengthChanged(ctx)
+}
+
 func (s *Service) strengthChanged(ctx context.Context) {
 	s.event(ctx, map[string]any{"type": "health_strength"})
 }

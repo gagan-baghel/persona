@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_memory_dream_off">自动整理已关闭</string>
+    <string name="assistant_memory_dream_waiting">等待整理</string>
+    <string name="assistant_memory_dream_running">正在整理记忆</string>
+    <string name="assistant_memory_dream_unknown">状态不可用</string>
+    <string name="assistant_memory_dream_last">上一次整理</string>
+    <string name="assistant_memory_dream_empty">还没有整理记录</string>
+    <string name="assistant_memory_dream_history">整理历史</string>
+    <string name="assistant_memory_dream_details">记忆变更</string>
+    <string name="assistant_memory_dream_unavailable">无法读取整理历史。</string>
+    <string name="assistant_memory_dream_no_change">已完成，无变化</string>
+    <string name="assistant_memory_dream_changed">已更新记忆</string>
+    <string name="assistant_memory_dream_failed">本次整理失败</string>
+    <string name="assistant_memory_dream_preferences">偏好与纠正</string>
+    <string name="assistant_memory_dream_communication_style">沟通偏好</string>
+    <string name="assistant_memory_dream_before">变更前</string>
+    <string name="assistant_memory_dream_after">变更后</string>
+    <string name="assistant_memory_dream_no_text">没有内容</string>
+    <string name="assistant_memory_dream_sources">来源</string>
+    <string name="assistant_memory_dream_source_deleted">原对话已删除</string>
+    <string name="assistant_memory_dream_source_message">打开来源消息 %1$d</string>
+    <string name="assistant_memory_dream_source_conversation">打开来源对话 %1$d</string>
+    <string name="assistant_memory_dream_missing">这次整理已不在近期历史中。</string>
+    <string name="assistant_memory_dream_undo">撤销变更</string>
+    <string name="assistant_memory_dream_undo_confirm">要恢复之前的记忆吗？Persona 会先检查是否有更新的编辑。</string>
+    <string name="assistant_memory_dream_undone">已撤销变更。</string>
+    <string name="assistant_memory_dream_undo_conflict">这条记忆后来被编辑过，已保留较新的内容。</string>
+    <string name="assistant_memory_dream_undo_pending">已请求撤销。Persona 可以访问记忆后会继续处理。</string>
+    <string name="assistant_memory_dream_undo_expired">这次变更已无法撤销。</string>
+    <string name="assistant_memory_dream_undo_failed">无法确认撤销结果，请重试。</string>
+    <string name="assistant_memory_dream_disabled">打开开关后，Persona 会自动整理符合条件的记忆。</string>
+    <string name="assistant_memory_dream_no_conversation">等待可整理的主对话。</string>
+    <string name="assistant_memory_dream_conversation_busy">等待主对话空闲。</string>
+    <string name="assistant_memory_dream_computer_offline">等待保存记忆的电脑上线。</string>
+    <string name="assistant_memory_dream_daily_limit">Persona 今天已经检查过了。</string>
+    <string name="assistant_memory_dream_no_input">等待值得记住的新消息或纠正。</string>
+    <string name="assistant_memory_dream_checking">正在检查可整理的内容。</string>
+    <string name="assistant_memory_dream_model_failure">Persona 本次未能处理这些内容。</string>
+    <string name="assistant_memory_dream_memory_failure">Persona 本次未能读取或更新记忆。</string>
+    <string name="assistant_memory_dream_interrupted">本次整理在完成前中断。</string>
+    <string name="assistant_memory_dream_changed_elsewhere">这条记忆在 Persona 整理期间被修改了。</string>
+    <string name="assistant_memory_dream_computer_update">更新保存记忆的电脑上的 Persona Link 后可继续。</string>
+    <string name="assistant_memory_dream_next">%1$s 最早于 %2$s 再次检查。</string>
+</resources>

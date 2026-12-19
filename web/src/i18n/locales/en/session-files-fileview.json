@@ -1,5 +1,5 @@
 {
-  "hub_too_old_preview": "The file is over 2 MB and the hub is too old to preview it. Update the hub first.",
+  "hub_too_old_preview": "The file is over 2 MB and the Persona server is too old to preview it. Update the Persona server first.",
   "sheet_parse_failed": "Couldn't parse the spreadsheet",
   "more_failed": "Couldn't load the rest: {error}",
   "view_mode": "View",
@@ -12,6 +12,7 @@
   "mode_source_file": "Source",
   "mode_sheet": "Table",
   "copy_path": "Copy path",
+  "more_actions": "More actions",
   "downloading": "Downloading",
   "download": "Download",
   "open_failed": "Couldn't open this file",
@@ -48,13 +49,15 @@
   "image_fallback": "The browser doesn't support this format. Showing a preview made on that computer (1024 px on the long side).",
   "zoomed": "Zoomed {scale}×",
   "view_large": "View larger",
-  "hub_too_old_media": "The hub is too old to play large files",
-  "hub_too_old_media_detail": "{size} · Update the hub to play it here, or download it first.",
+  "hub_too_old_media": "The Persona server is too old to play large files",
+  "hub_too_old_media_detail": "{size} · Update the Persona server to play it here, or download it first.",
   "empty_folder": "Empty folder",
   "folder_truncated": "Showing only the first 500 items",
   "file_changed": "File changed while loading",
   "file_changed_detail": "The file changed between pages. Reload it to read from the beginning.",
+  "markdown_anchor_lost": "Couldn't find the original passage with confidence. You can still read it in the comment.",
   "reload": "Reload file",
+  "file_history": "File history",
   "read_incomplete": "The file could not be read completely. Try again or reload it.",
   "download_failed": "Couldn't download this file: {error}"
 }

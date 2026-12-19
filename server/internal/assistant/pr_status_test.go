@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_repo_pr
+
 package assistant
 
 import (
@@ -5,19 +7,55 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/repositorywire"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
-
-	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
-	"github.com/nwverse/persona/server/internal/db"
 )
+
+func TestPRStatusPollsNodeAdapterDelivery(t *testing.T) {
+	ctx := t.Context()
+	s, _, _, task := newLinkedDeliveryTask(t, repository.TaskLink{
+		Kind: "pull_request", CanonicalURL: adapterTaskLink, Role: repository.LinkRoleDelivery,
+	})
+	s.deploy.forge = &fakeForge{}
+	d := reviewAdapterDevices(s, repositorywire.AdapterLinkMerged, repositorywire.AdapterLinkOpen)
+	now := time.Now().UTC()
+	s.sweepPRStatuses(ctx, now)
+	checkReviewAdapterCalls(t, d.takeCalls(), repositorywire.AdapterOpRepoGet, repositorywire.AdapterOpLinkResolve, repositorywire.AdapterOpPRGet)
+	facts := prFacts(todoNow(s, task.ID), adapterTaskLink)
+	if facts == nil || facts.State != "open" || facts.Title != "Check the app" || !facts.Draft ||
+		facts.HeadOID != "0123456789abcdef0123456789abcdef01234567" || !facts.Own ||
+		facts.Review != "changes_requested" || facts.Checks != "failure" || !facts.Conflicts || !facts.CheckedAt.Equal(now) {
+		t.Fatalf("polled adapter facts: %+v", facts)
+	}
+	node := d.nodes["computer-a"]
+	node.online = false
+	d.set("computer-a", node)
+	s.sweepPRStatuses(ctx, now.Add(deployRecheck))
+	if got := prFacts(todoNow(s, task.ID), adapterTaskLink); got == nil || !got.CheckedAt.Equal(now) || got.State != "open" {
+		t.Fatalf("offline poll changed the last observation: %+v", got)
+	}
+	if calls := d.takeCalls(); len(calls) != 0 {
+		t.Fatalf("offline poll called the adapter: %+v", calls)
+	}
+	node.online = true
+	node.connected = node.connected.Add(time.Second)
+	d.set("computer-a", node)
+	next := now.Add(2 * deployRecheck)
+	s.sweepPRStatuses(ctx, next)
+	if got := prFacts(todoNow(s, task.ID), adapterTaskLink); got == nil || !got.CheckedAt.Equal(next) {
+		t.Fatalf("poll did not resume after reconnect: %+v", got)
+	}
+}
 
 func TestPRStatusPublishesObservedFactsAfterExplicitBlockerWrites(t *testing.T) {
 	st := todoTestDB(t)
@@ -25,13 +63,8 @@ func TestPRStatusPublishesObservedFactsAfterExplicitBlockerWrites(t *testing.T) 
 	ctx := t.Context()
 	const pr = "https://github.com/example/repo/pull/61"
 	upstream := newMergeTrainTask(t, s, "Upstream PR", pr)
-	waiter, err := s.createTodo(ctx, "Wait for upstream", "", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.AddTodoBlocker(ctx, waiter.ID, todoBlockerKindPRMerged, pr, ""); err != nil {
-		t.Fatal(err)
-	}
+	waiter := mustCreateTodo(t, ctx, s, "Wait for upstream", "")
+	mustAddTodoBlocker(t, ctx, s, waiter.ID, todoBlockerKindPRMerged, pr, "")
 	todosTold(t, s)
 	type observed struct {
 		conflict bool
@@ -39,8 +72,7 @@ func TestPRStatusPublishesObservedFactsAfterExplicitBlockerWrites(t *testing.T) 
 	}
 	var pushes []observed
 	var mu sync.Mutex
-	s.tpush.mu.Lock()
-	s.tpush.after = func(_ time.Duration, send func()) {
+	s.tpush.SetAfter(func(_ time.Duration, send func()) {
 		current, ok := s.todoNow(upstream.ID)
 		facts := prFacts(current, pr)
 		wait, waitErr := st.ListTodoBlockersByTodo(ctx, waiter.ID)
@@ -58,14 +90,8 @@ func TestPRStatusPublishesObservedFactsAfterExplicitBlockerWrites(t *testing.T) 
 		pushes = append(pushes, state)
 		mu.Unlock()
 		send()
-	}
-	s.tpush.mu.Unlock()
-	t.Cleanup(func() {
-		s.tpush.mu.Lock()
-		s.tpush.after = nil
-		s.tpush.mu.Unlock()
 	})
-
+	t.Cleanup(func() { s.tpush.SetAfter(nil) })
 	now := time.Now()
 	for _, step := range []struct {
 		status TodoPRStatus
@@ -85,106 +111,6 @@ func TestPRStatusPublishesObservedFactsAfterExplicitBlockerWrites(t *testing.T) 
 		if len(got) == 0 || got[len(got)-1] != step.want {
 			t.Fatalf("final %s push did not see committed blockers: got %v, want %+v", step.status.State, got, step.want)
 		}
-	}
-}
-
-type statusForge struct {
-	fakeForge
-	status      TodoPRStatus
-	statusErr   error
-	statusCalls int
-}
-
-func (f *statusForge) PRStatus(context.Context, string, int) (TodoPRStatus, error) {
-	f.statusCalls++
-	return f.status, f.statusErr
-}
-
-func TestPRStatusReadsForgeBlockers(t *testing.T) {
-	for _, tc := range []struct {
-		name, pr, reviews, statuses, runs string
-		want                              TodoPRStatus
-	}{
-		{
-			name:    "ready with review, checks and conflicts",
-			pr:      `{"state":"open","draft":false,"mergeable_state":"dirty","head":{"sha":"head"},"requested_reviewers":[{}]}`,
-			reviews: `[]`, statuses: `{"state":"success","total_count":1}`,
-			runs: `{"total_count":2,"check_runs":[{"status":"completed","conclusion":"failure"},{"status":"in_progress"}]}`,
-			want: TodoPRStatus{HeadOID: "head", State: "open", Review: "required", Checks: "failure", Conflicts: true},
-		},
-		{
-			name: "explicitly unmergeable", pr: `{"state":"open","mergeable":false,"head":{"sha":"head"}}`,
-			reviews: `[]`, statuses: `{"total_count":0}`, runs: `{"check_runs":[]}`,
-			want: TodoPRStatus{HeadOID: "head", State: "open", Review: "pending", Checks: "none", Conflicts: true},
-		},
-		{
-			name: "mergeability not computed", pr: `{"state":"open","mergeable":null,"mergeable_state":"unknown","head":{"sha":"head"}}`,
-			reviews: `[]`, statuses: `{"total_count":0}`, runs: `{"check_runs":[]}`,
-			want: TodoPRStatus{HeadOID: "head", State: "open", Review: "pending", Checks: "none"},
-		},
-		{
-			name: "blocked without conflicts", pr: `{"state":"open","mergeable":true,"mergeable_state":"blocked","head":{"sha":"head"}}`,
-			reviews: `[]`, statuses: `{"total_count":0}`, runs: `{"check_runs":[]}`,
-			want: TodoPRStatus{HeadOID: "head", State: "open", Review: "pending", Checks: "none"},
-		},
-		{
-			name:     "latest review per reviewer",
-			pr:       `{"state":"open","head":{"sha":"head"}}`,
-			reviews:  `[{"user":{"login":"reviewer"},"state":"CHANGES_REQUESTED"},{"user":{"login":"reviewer"},"state":"APPROVED"}]`,
-			statuses: `{"state":"pending","total_count":0}`,
-			runs:     `{"total_count":1,"check_runs":[{"status":"completed","conclusion":"neutral"}]}`,
-			want:     TodoPRStatus{HeadOID: "head", State: "open", Review: "approved", Checks: "success"},
-		},
-		{
-			name:     "draft with requested changes",
-			pr:       `{"state":"open","draft":true,"head":{"sha":"head"}}`,
-			reviews:  `[{"user":{"login":"reviewer"},"state":"CHANGES_REQUESTED"}]`,
-			statuses: `{"state":"pending","total_count":1}`, runs: `{"check_runs":[]}`,
-			want: TodoPRStatus{HeadOID: "head", State: "open", Draft: true, Review: "changes_requested", Checks: "pending"},
-		},
-		{
-			name: "merged needs no commit endpoints", pr: `{"state":"closed","merged":true,"title":"Improve search"}`,
-			want: TodoPRStatus{Title: "Improve search", State: "merged", Review: "pending", Checks: "none"},
-		},
-		{
-			name: "closed without merge", pr: `{"state":"closed","merged":false}`,
-			want: TodoPRStatus{State: "closed", Review: "pending", Checks: "none"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var pullReads atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var body string
-				switch r.URL.RequestURI() {
-				case "/repos/example/app/pulls/12":
-					pullReads.Add(1)
-					body = tc.pr
-				case "/repos/example/app/pulls/12/reviews?per_page=100":
-					body = tc.reviews
-				case "/repos/example/app/commits/head/status":
-					body = tc.statuses
-				case "/repos/example/app/commits/head/check-runs?per_page=100&filter=latest":
-					body = tc.runs
-				default:
-					t.Errorf("unexpected request: %s", r.URL)
-					http.Error(w, "unexpected", http.StatusNotFound)
-					return
-				}
-				fmt.Fprint(w, body)
-			}))
-			defer srv.Close()
-			got, err := (githubForge{base: srv.URL, client: srv.Client()}).PRStatus(context.Background(), "example/app", 12)
-			if count := pullReads.Load(); count != 1 {
-				t.Fatalf("read pull request %d times, want once", count)
-			}
-			if (got.currentHeadReviewed != nil) != (tc.want.State == "open") {
-				t.Fatalf("current-head review observation missing or not applicable: %+v", got)
-			}
-			got.currentHeadReviewed = nil
-			if err != nil || got != tc.want {
-				t.Fatalf("PR status = %+v, %v; want %+v", got, err, tc.want)
-			}
-		})
 	}
 }
 
@@ -344,13 +270,6 @@ func TestPRStatusIgnoresAReplacedPR(t *testing.T) {
 	}
 }
 
-// mergePark parks a task on the maintainers merging the PR at url, naming it as a supervisor does.
-func mergePark(url string) map[string]any {
-	return map[string]any{"verdict": "parked", "reason": "Waiting for the maintainers to review and merge " + url,
-		"waiting_on": "someone_else", "until": "3d", "evidence": testParkEvidence("merge_review", "named maintainer", url,
-			"The named maintainer submits a review or merges the PR")}
-}
-
 func TestParkWaitsOnPR(t *testing.T) {
 	url := "https://github.com/example/app/pull/12"
 	for reason, want := range map[string]bool{
@@ -422,19 +341,6 @@ func TestPRStatusMergedStageNeedsTheSamePR(t *testing.T) {
 	if got := todoNow(s, task.ID); got.Stage != "merge" {
 		t.Fatalf("the current PR's merge did not move the stage: %q", got.Stage)
 	}
-}
-
-// pendingReviewSignal says whether a supervisor wake for task id's review is queued.
-func pendingReviewSignal(s *Service, id string) bool {
-	b := &s.supervise
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for _, signal := range b.pending {
-		if signal.Todo == id && signal.Kind == sigReview {
-			return true
-		}
-	}
-	return false
 }
 
 // A terminal PR wakes only a park waiting on an outside event or someone else: a task at work (no review yet) keeps
@@ -522,60 +428,12 @@ func TestPRStatusPassRunsAfterTheDeployChecksOnItsOwnDeadline(t *testing.T) {
 	}
 }
 
-func newPRConflictTask(t *testing.T, st Store) (*Service, *fakeHub, Todo) {
-	t.Helper()
-	s, f := newQuietServiceOn(t, st)
-	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-	ctx := context.Background()
-	task, err := s.createTodo(ctx, "Resolve merge conflicts", "Keep the current task PR mergeable.", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.superviseTodo(ctx, task.ID, "conv1", []string{"The task PR is merged."}, 0)
-	s.setTaskStage(ctx, task.ID, "review", "https://github.com/example/app/pull/12")
-	return s, f, todoNow(s, task.ID)
-}
-
-func pendingPRConflict(s *Service, id string) (superviseSignal, bool) {
-	b := &s.supervise
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for _, g := range b.pending {
-		if g.Todo == id && g.Kind == sigPRConflict {
-			return g, true
-		}
-	}
-	return superviseSignal{}, false
-}
-
 func pendingPRConflictFor(s *Service, id, url string) (superviseSignal, bool) {
 	b := &s.supervise
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	g, ok := b.pending[(superviseSignal{Todo: id, Kind: sigPRConflict, PRURL: url}).id()]
 	return g, ok
-}
-
-// Advance both the shared and recipient clocks without sleeps or a timer racing the state changes under test.
-func sendPendingPRConflicts(t testing.TB, s *Service) {
-	t.Helper()
-	b := &s.supervise
-	b.mu.Lock()
-	if b.timer != nil {
-		b.timer.Stop()
-	}
-	b.timer, b.timerAt = nil, time.Time{}
-	clear(b.told)
-	clear(b.batch)
-	for id, g := range b.pending {
-		g.batchTo, g.batchUntil = "", time.Time{}
-		g.At = time.Now().Add(-2 * time.Hour)
-		b.pending[id] = g
-	}
-	b.last = time.Time{}
-	b.mu.Unlock()
-	s.sendDigest(context.Background())
-	waitForTodoRelayDrain(t, s)
 }
 
 func TestPRStatusConflictSignalsWithoutRunningAgents(t *testing.T) {
@@ -602,7 +460,7 @@ func TestPRStatusConflictSignalsWithoutRunningAgents(t *testing.T) {
 			if ok != tc.want {
 				t.Fatalf("conflict signal = %+v, %v; want %v", g, ok, tc.want)
 			}
-			if tc.want && (!g.urgent() || g.level() != supervisionTriage) {
+			if tc.want && (!g.immediate() || g.level() != supervisionTriage) {
 				t.Fatalf("conflict is not actionable and urgent: %+v", g)
 			}
 			sendPendingPRConflicts(t, s)
@@ -710,9 +568,7 @@ func TestPRStatusConflictIgnoresStalePRAndFailedPersistence(t *testing.T) {
 				b.stages[task.ID] = stage
 				b.mu.Unlock()
 			case "persistence":
-				st.mu.Lock()
-				st.failPut = errors.New("synthetic stage write failure")
-				st.mu.Unlock()
+				st.FailPuts(errors.New("synthetic stage write failure"))
 			}
 			err := s.applyPRStatus(context.Background(), task, TodoPRStatus{
 				URL: task.PRURL, State: "open", HeadOID: "head-a", Conflicts: true, CheckedAt: time.Now(),
@@ -827,21 +683,6 @@ func TestPRStatusConflictRetriesAfterBusySupervisor(t *testing.T) {
 		t.Fatalf("the still-current conflict did not retry once: %q", f.notices())
 	}
 	requireTodoDeliveryState(t, s, key, todoruntime.Acked())
-}
-
-// prsForge answers each PR from its own facts, by number.
-type prsForge struct {
-	fakeForge
-	byNumber map[int]TodoPRStatus
-	calls    map[int]int
-}
-
-func (f *prsForge) PRStatus(_ context.Context, _ string, n int) (TodoPRStatus, error) {
-	if f.calls == nil {
-		f.calls = map[int]int{}
-	}
-	f.calls[n]++
-	return f.byNumber[n], nil
 }
 
 // Work spanning several PRs (#7935): the poll reads the earlier ones too, the task waits for merge while any of them
@@ -1086,5 +927,267 @@ func TestPRStatusConflictWakesDuringMergeParkAndDeduplicates(t *testing.T) {
 				t.Fatalf("new conflicting head while parked did not wake once: %q", notices)
 			}
 		})
+	}
+}
+
+func closeTodoAt(s *Service, id string, at time.Time) {
+	s.todos.mu.Lock()
+	defer s.todos.mu.Unlock()
+	s.todos.todos[id].DoneAt = &at
+}
+
+func prStatusClaimCount(t *testing.T, st Store) int {
+	t.Helper()
+	claims, err := st.(interface {
+		SettingsPrefix(context.Context, string) (map[string]json.RawMessage, error)
+	}).SettingsPrefix(context.Background(), prStatusClaimPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(claims)
+}
+
+func TestPRStatusCarriesTheForgeMergeTime(t *testing.T) {
+	body := `{"state":"closed","merged":true,"merged_at":"2026-03-04T13:06:07+08:00","closed_at":"2026-03-04T13:06:08+08:00"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RequestURI() != "/repos/example/app/pulls/12" {
+			t.Errorf("unexpected request: %s", r.URL)
+			http.Error(w, "unexpected", http.StatusNotFound)
+			return
+		}
+		fmt.Fprint(w, body)
+	}))
+	defer srv.Close()
+	forge := githubForge{base: srv.URL, client: srv.Client()}
+	got, err := forge.PRStatus(context.Background(), "example/app", 12)
+	want := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	if err != nil || got.State != "merged" || got.MergedAt == nil || !got.MergedAt.Equal(want) {
+		t.Fatalf("merged PR = %+v, %v; want merged_at %s", got, err, want)
+	}
+	raw, err := json.Marshal(got)
+	if err != nil || !strings.Contains(string(raw), `"merged_at":"2026-03-04T05:06:07Z"`) {
+		t.Fatalf("the wire lacks the merge time: %s %v", raw, err)
+	}
+	body = `{"state":"closed","merged":false,"closed_at":"2026-03-04T13:06:08+08:00"}`
+	got, err = forge.PRStatus(context.Background(), "example/app", 12)
+	raw, _ = json.Marshal(got)
+	if err != nil || got.State != "closed" || got.MergedAt != nil || strings.Contains(string(raw), "merged_at") {
+		t.Fatalf("a PR closed without a merge is dated as one: %s %v", raw, err)
+	}
+}
+
+func TestClosedTaskGetsOneFinalLookAtItsPR(t *testing.T) {
+	st := &todoReadyRepoStore{memStore: &memStore{}}
+	s, f, task := newPRConflictTask(t, st)
+	ctx, now := context.Background(), time.Now()
+	forge := &prsForge{byNumber: map[int]TodoPRStatus{12: {State: "open", HeadOID: "h"}}}
+	s.deploy.forge = forge
+	s.sweepPRStatuses(ctx, now)
+	if got := todoNow(s, task.ID).PRStatus; got == nil || got.State != "open" || got.MergedAt != nil {
+		t.Fatalf("premise: the open PR was not observed open: %+v", got)
+	}
+	signals, notices, cards, claims := pendingKinds(s, task.ID), len(f.notices()), len(s.pendingQuestions()), prStatusClaimCount(t, st)
+
+	closeTodoAt(s, task.ID, now.Add(time.Minute))
+	mergedAt := now.Add(30 * time.Second).UTC().Truncate(time.Second)
+	forge.byNumber[12] = TodoPRStatus{State: "merged", HeadOID: "h", MergedAt: &mergedAt}
+	s.sweepPRStatuses(ctx, now.Add(2*time.Minute))
+	got := todoNow(s, task.ID)
+	if got.PRStatus == nil || got.PRStatus.State != "merged" || got.PRStatus.MergedAt == nil || !got.PRStatus.MergedAt.Equal(mergedAt) {
+		t.Fatalf("the closed task's PR facts = %+v; want merged at %s", got.PRStatus, mergedAt)
+	}
+	if got.DoneAt == nil || got.Stage != task.Stage || got.Supervision.State != task.Supervision.State {
+		t.Fatalf("the final look changed the task: done=%v stage=%q state=%q", got.DoneAt, got.Stage, got.Supervision.State)
+	}
+	var stages map[string]todoStage
+	if ok, err := st.Setting(ctx, reportStagesKey, &stages); err != nil || !ok || stages[task.ID].PRStatus == nil ||
+		stages[task.ID].PRStatus.State != "merged" || stages[task.ID].PRStatus.MergedAt == nil {
+		t.Fatalf("the facts were not saved: %+v %v", stages[task.ID].PRStatus, err)
+	}
+	if !slices.Equal(pendingKinds(s, task.ID), signals) || len(f.notices()) != notices || len(s.pendingQuestions()) != cards || prStatusClaimCount(t, st) != claims {
+		t.Fatalf("the final look produced side effects")
+	}
+	if n := s.mergedPRsSince(now.Add(-time.Hour), now.Add(2*time.Minute)); n != 1 {
+		t.Errorf("merged in the past hour = %d, want 1", n)
+	}
+	for i := 1; i <= 3; i++ {
+		s.sweepPRStatuses(ctx, now.Add(2*time.Minute+time.Duration(i)*deployRecheck))
+	}
+	if forge.calls[12] != 2 {
+		t.Fatalf("PR read %d times, want once open and once after the close", forge.calls[12])
+	}
+}
+
+func TestFinalLookReadsOnlyTheTasksOwnPRsOnce(t *testing.T) {
+	const own, earlier, reference, external = "https://github.com/example/app/pull/12", "https://github.com/example/app/pull/11",
+		"https://github.com/example/app/pull/99", "https://github.com/example/app/pull/77"
+	st := &todoReadyRepoStore{memStore: &memStore{}}
+	s, _, task := newPRConflictTask(t, st)
+	ctx, now := context.Background(), time.Now()
+	for _, u := range []string{reference, earlier, own} {
+		s.setTaskStage(ctx, task.ID, "review", u)
+	}
+	st.setRepo(task.ID, repository.TaskSet{TodoID: task.ID, Repositories: []repository.TaskRepository{{Links: []repository.TaskLink{
+		{Kind: "pull_request", CanonicalURL: own, Role: repository.LinkRoleDelivery},
+		{Kind: "pull_request", CanonicalURL: earlier, Role: repository.LinkRoleDelivery},
+		{Kind: "pull_request", CanonicalURL: reference, Role: repository.LinkRoleReference},
+	}}}})
+	if _, err := reviewErr(s, task.ID, externalPRParkArgs(external)); err != nil {
+		t.Fatal(err)
+	}
+	forge := &prsForge{byNumber: map[int]TodoPRStatus{
+		11: {State: "merged", HeadOID: "a"}, 12: {State: "open", HeadOID: "b"}, 77: {State: "open", HeadOID: "c"}, 99: {State: "open", HeadOID: "d"}}}
+	s.deploy.forge = forge
+	s.sweepPRStatuses(ctx, now)
+	if forge.calls[11] != 1 || forge.calls[12] != 1 || forge.calls[77] != 1 || forge.calls[99] != 0 {
+		t.Fatalf("premise: reads while open = %v", forge.calls)
+	}
+	closeTodoAt(s, task.ID, now.Add(time.Minute))
+	for i := 0; i <= 3; i++ {
+		s.sweepPRStatuses(ctx, now.Add(2*time.Minute+time.Duration(i)*deployRecheck))
+	}
+	if forge.calls[12] != 2 || forge.calls[11] != 1 || forge.calls[77] != 1 || forge.calls[99] != 0 {
+		t.Fatalf("post-close reads = %v", forge.calls)
+	}
+	if got := todoNow(s, task.ID).PRStatus; got == nil || got.State != "open" || got.CheckedAt.Before(now.Add(time.Minute)) {
+		t.Errorf("the look after the close was not kept: %+v", got)
+	}
+}
+
+func TestFinalLookSkipsCancelledAndOldTasksAndRetriesAFailedRead(t *testing.T) {
+	ctx, now := context.Background(), time.Now()
+	open := func(t *testing.T) (*Service, *erringPRsForge, Todo) {
+		st := &todoReadyRepoStore{memStore: &memStore{}}
+		s, _, task := newPRConflictTask(t, st)
+		forge := &erringPRsForge{prsForge: prsForge{byNumber: map[int]TodoPRStatus{12: {State: "open", HeadOID: "h"}}}}
+		s.deploy.forge = forge
+		s.sweepPRStatuses(ctx, now)
+		forge.byNumber[12] = TodoPRStatus{State: "merged", HeadOID: "h"}
+		return s, forge, task
+	}
+	t.Run("cancelled", func(t *testing.T) {
+		s, forge, task := open(t)
+		closeTodoAt(s, task.ID, now.Add(time.Minute))
+		s.todos.mu.Lock()
+		s.todos.todos[task.ID].DoneBy = db.DoneByCancelled
+		s.todos.mu.Unlock()
+		s.sweepPRStatuses(ctx, now.Add(deployRecheck+time.Minute))
+		if forge.calls[12] != 1 {
+			t.Fatalf("a cancelled task's PR was read %d more time(s)", forge.calls[12]-1)
+		}
+	})
+	t.Run("closed a day ago", func(t *testing.T) {
+		s, forge, task := open(t)
+		closeTodoAt(s, task.ID, now.Add(time.Minute))
+		s.sweepPRStatuses(ctx, now.Add(time.Minute+prFinalLookWindow))
+		if forge.calls[12] != 1 {
+			t.Fatalf("a task closed a day ago had its PR read %d more time(s)", forge.calls[12]-1)
+		}
+	})
+	t.Run("failed read", func(t *testing.T) {
+		s, forge, task := open(t)
+		closeTodoAt(s, task.ID, now.Add(time.Minute))
+		forge.fail = map[int]bool{12: true}
+		s.sweepPRStatuses(ctx, now.Add(2*time.Minute))
+		forge.fail = nil
+		s.sweepPRStatuses(ctx, now.Add(3*time.Minute))
+		if got := todoNow(s, task.ID).PRStatus; got == nil || got.State != "open" || forge.calls[12] != 1 {
+			t.Fatalf("a failed read was retried at once: %+v, %d reads", got, forge.calls[12])
+		}
+		s.sweepPRStatuses(ctx, now.Add(2*time.Minute+deployRecheck))
+		got := todoNow(s, task.ID).PRStatus
+		if got == nil || got.State != "merged" || got.MergedAt == nil || forge.calls[12] != 2 || !got.MergedAt.Equal(now.Add(2*time.Minute+deployRecheck)) {
+			t.Fatalf("the read was not retried after deployRecheck: %+v, %d reads", got, forge.calls[12])
+		}
+	})
+}
+
+func TestLinkOnlyDeliveryPROfAClosedTaskIsFollowed(t *testing.T) {
+	const delivery = "https://github.com/example/app/pull/21"
+	s, f, st, task := newLinkedDeliveryTask(t)
+	ctx, now := context.Background(), time.Now()
+	forge := &prsForge{byNumber: map[int]TodoPRStatus{}}
+	s.deploy.forge = forge
+	s.sweepPRStatuses(ctx, now)
+	st.setRepo(task.ID, repository.TaskSet{TodoID: task.ID, Repositories: []repository.TaskRepository{{Links: []repository.TaskLink{
+		{Kind: "pull_request", CanonicalURL: delivery, Role: repository.LinkRoleDelivery}}}}})
+	mergedAt := now.Add(30 * time.Second).UTC().Truncate(time.Second)
+	forge.byNumber[21] = TodoPRStatus{State: "merged", HeadOID: "a", MergedAt: &mergedAt}
+	closeTodoAt(s, task.ID, now.Add(time.Minute))
+	notices := len(f.notices())
+
+	s.sweepPRStatuses(ctx, now.Add(2*time.Minute))
+	if got := todoNow(s, task.ID); forge.calls[21] != 0 || len(got.PRs) != 0 {
+		t.Fatalf("links read again before deployRecheck: PRs %v, reads %v", got.PRs, forge.calls)
+	}
+	s.sweepPRStatuses(ctx, now.Add(deployRecheck))
+	got := todoNow(s, task.ID)
+	i := slices.IndexFunc(got.OtherPRs, func(p TodoPRStatus) bool { return p.URL == delivery })
+	if !slices.Contains(got.PRs, delivery) || forge.calls[21] != 1 || i < 0 || got.OtherPRs[i].State != "merged" || got.OtherPRs[i].MergedAt == nil || !got.OtherPRs[i].MergedAt.Equal(mergedAt) {
+		t.Fatalf("linked PR not followed and dated: PRs=%v other=%+v reads=%v", got.PRs, got.OtherPRs, forge.calls)
+	}
+	if _, ok := pendingPRMerged(s, task.ID, delivery); ok || len(f.notices()) != notices {
+		t.Fatalf("closed task supervisor was woken: %v", pendingKinds(s, task.ID))
+	}
+	s.sweepPRStatuses(ctx, now.Add(2*deployRecheck))
+	if forge.calls[21] != 1 {
+		t.Fatalf("merged PR read again: %d", forge.calls[21])
+	}
+}
+
+func TestMergedPRsAreCountedByTheirMergeTime(t *testing.T) {
+	const first, second, old = "https://github.com/example/app/pull/21", "https://github.com/example/app/pull/22", "https://github.com/example/app/pull/20"
+	s, _, _, task := newLinkedDeliveryTask(t,
+		repository.TaskLink{Kind: "pull_request", CanonicalURL: first, Role: repository.LinkRoleDelivery},
+		repository.TaskLink{Kind: "pull_request", CanonicalURL: second, Role: repository.LinkRoleDelivery})
+	ctx := context.Background()
+	day1 := time.Now().Add(-48 * time.Hour)
+	day3 := day1.Add(48 * time.Hour)
+	mergedDay1, mergedDay3 := day1.Add(-time.Minute).UTC(), day3.Add(-10*time.Minute).UTC()
+	forge := &prsForge{byNumber: map[int]TodoPRStatus{21: {State: "merged", HeadOID: "a", MergedAt: &mergedDay1}, 22: {State: "open", HeadOID: "b"}}}
+	s.deploy.forge = forge
+	s.sweepPRStatuses(ctx, day1)
+	forge.byNumber[22] = TodoPRStatus{State: "merged", HeadOID: "b", MergedAt: &mergedDay3}
+	closeTodoAt(s, task.ID, day3.Add(-5*time.Minute))
+	s.sweepPRStatuses(ctx, day3)
+	if s.mergedPRsSince(day3.Add(-24*time.Hour), day3) != 1 || s.mergedPRsSince(day1.Add(-24*time.Hour), day1) != 1 || s.mergedPRsSince(day3.Add(-time.Minute), day3) != 0 {
+		t.Fatalf("unexpected mergedPRsSince counts")
+	}
+	other, err := s.createTodo(ctx, "Follow the reminder fix", "Uses the same PR.", "conv1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.todos.mu.Lock()
+	s.todos.todos[other.ID].PRStatus = &TodoPRStatus{URL: second + "/files", State: "merged", MergedAt: &mergedDay3, CheckedAt: day3}
+	s.todos.todos[other.ID].OtherPRs = []TodoPRStatus{{URL: old, State: "merged", CheckedAt: day3}}
+	s.todos.mu.Unlock()
+	if n := s.mergedPRsSince(day3.Add(-24*time.Hour), day3); n != 1 {
+		t.Fatalf("merged on day 3 = %d, want 1", n)
+	}
+}
+
+func TestScheduledWorkQueueStartsWithMergedPRCount(t *testing.T) {
+	s, _, _, task := newLinkedDeliveryTask(t)
+	ctx := context.Background()
+	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
+	if block := s.scheduledWorkQueueBlock(ctx, "sched"); !strings.HasPrefix(block, "<persona-work-queue>\nPRs merged in the past hour: 0\n") || !strings.Contains(block, "\nActive tasks: ") {
+		t.Fatalf("block without merges:\n%s", block)
+	}
+	recent, stale := time.Now().Add(-10*time.Minute), time.Now().Add(-2*time.Hour)
+	s.todos.mu.Lock()
+	s.todos.todos[task.ID].PRStatus = &TodoPRStatus{URL: "https://github.com/example/app/pull/21", State: "merged", MergedAt: &recent}
+	s.todos.todos[task.ID].OtherPRs = []TodoPRStatus{{URL: "https://github.com/example/app/pull/20", State: "merged", MergedAt: &stale}, {URL: "https://github.com/example/app/pull/22", State: "open"}}
+	for i := range 20 {
+		id := fmt.Sprintf("todo_busy_%02d", i)
+		s.todos.todos[id] = &Todo{ID: id, Title: strings.Repeat("VeryLongTaskTitleSegment", 6), Origin: "conv1",
+			CreatedAt: recent.Add(time.Duration(i) * time.Second), Agents: []TodoAgent{{MachineID: "box", SessionID: "s-" + id}}}
+	}
+	s.todos.mu.Unlock()
+	block := s.scheduledWorkQueueBlock(ctx, "sched")
+	if !strings.HasPrefix(block, "<persona-work-queue>\nPRs merged in the past hour: 1\n") || !strings.Contains(block, "\nActive tasks (20): ") || !strings.HasSuffix(block, "\n</persona-work-queue>") {
+		t.Fatalf("block with one merge:\n%s", block)
+	}
+	if n := len([]rune(block)); n > scheduledWorkQueueMaxRunes {
+		t.Fatalf("block is %d runes, over %d", n, scheduledWorkQueueMaxRunes)
 	}
 }

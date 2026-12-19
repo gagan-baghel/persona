@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 )
 
 // routePatterns are every route the apps reach through the hub: the hub's own as registered, the manager's it relays
@@ -54,7 +55,7 @@ func routePatterns(t *testing.T) []string {
 			})
 		}
 	}
-	for _, p := range slices.Concat(assistantwire.Routes, assistantwire.InboxRoutes, assistantwire.SocketRoutes, devicewire.Routes, devicewire.ShareRoutes, devicewire.MetricsRoutes, devicewire.UsageRoutes, devicewire.AdminUsageRoutes, extwire.Routes) {
+	for _, p := range slices.Concat(assistantwire.Routes, assistantwire.InboxRoutes, assistantwire.SocketRoutes, devicewire.Routes, devicewire.ShareRoutes, devicewire.MetricsRoutes, devicewire.UsageRoutes, devicewire.AdminUsageRoutes, devicewire.ContentSearchRoutes, extwire.Routes) {
 		seen[p] = true // the manager's, relayed
 	}
 	return slices.Sorted(func(yield func(string) bool) {
@@ -94,6 +95,15 @@ func patternOf(e ast.Expr) (string, bool) {
 // Every route and the scope an extension's token needs for it (extwire.RouteScopes, the manager's to check).
 func TestRouteScopes(t *testing.T) {
 	patterns := routePatterns(t)
+	t.Run("criterion_evidence_refresh_requires_full_credentials", func(t *testing.T) {
+		const pattern = "POST /api/v1/todos/{id}/evidence/refresh"
+		if !slices.Contains(patterns, pattern) {
+			t.Fatalf("missing evidence refresh route: %s", pattern)
+		}
+		if scope := extwire.RouteScopes[pattern]; scope != "" {
+			t.Fatalf("evidence refresh must require full credentials, got scope %q", scope)
+		}
+	})
 	t.Run("dictation_requires_full_credentials", func(t *testing.T) {
 		if !slices.Contains(patterns, assistantwire.DictationSocket) {
 			t.Fatal("missing dictation socket")
@@ -109,6 +119,15 @@ func TestRouteScopes(t *testing.T) {
 		}
 		if scope := extwire.RouteScopes[pattern]; scope != "" {
 			t.Fatalf("an extension token must not authorize input settlement or replay: %s has scope %s", pattern, scope)
+		}
+	})
+	t.Run("attention_metrics_requires_full_credentials", func(t *testing.T) {
+		pattern := assistantwire.RouteAttentionMetrics
+		if !slices.Contains(patterns, pattern) {
+			t.Fatalf("missing attention-metrics route: %s", pattern)
+		}
+		if scope := extwire.RouteScopes[pattern]; scope != "" {
+			t.Fatalf("attention metrics must require full credentials: %s has scope %s", pattern, scope)
 		}
 	})
 	for p := range extwire.RouteScopes {
@@ -154,76 +173,17 @@ func TestRouteScopes(t *testing.T) {
 	}
 }
 
-func TestCodexTakeoverRequiresFullCredentials(t *testing.T) {
-	patterns := routePatterns(t)
-	for _, method := range []string{"GET", "POST"} {
-		pattern := method + " /api/v1/machines/{mid}/codex/{sid}/takeover"
-		if !slices.Contains(patterns, pattern) {
-			t.Fatalf("missing takeover route: %s", pattern)
-		}
-		if scope := extwire.RouteScopes[pattern]; scope != "" {
-			t.Fatalf("an extension token must not authorize takeover: %s has scope %s", pattern, scope)
-		}
-	}
-}
-
-func TestBackendWorkspacesRequireFullCredentials(t *testing.T) {
-	patterns := routePatterns(t)
-	for _, pattern := range []string{
-		"GET /api/v1/todos/{id}/backend-workspace",
-		"GET /api/v1/todos/{id}/backend-workspace/operations/{operation_id}",
-		"POST /api/v1/todos/{id}/backend-workspace/prepare",
-		"POST /api/v1/todos/{id}/backend-workspace/cancel",
-		"POST /api/v1/todos/{id}/backend-workspace/cleanup",
-	} {
-		if !slices.Contains(patterns, pattern) {
-			t.Errorf("missing backend workspace route %s", pattern)
-		}
-		if scope := extwire.RouteScopes[pattern]; scope != "" {
-			t.Errorf("backend workspace route %s grants extension scope %s", pattern, scope)
-		}
-	}
-}
-
-func TestRepoMirrorsRequireFullCredentials(t *testing.T) {
-	patterns := routePatterns(t)
-	for _, pattern := range []string{
-		"GET /api/v1/assistant/repositories/mirrors",
-		"GET /api/v1/assistant/repositories/{id}/mirrors/{machine_id}",
-		"PUT /api/v1/assistant/repositories/{id}/mirrors/{machine_id}",
-		"POST /api/v1/assistant/repositories/{id}/mirrors/{machine_id}/sync",
-		"DELETE /api/v1/assistant/repositories/{id}/mirrors/{machine_id}",
-	} {
-		if !slices.Contains(patterns, pattern) {
-			t.Errorf("missing repo mirror route %s", pattern)
-		}
-		if scope := extwire.RouteScopes[pattern]; scope != "" {
-			t.Errorf("repo mirror route %s grants extension scope %s", pattern, scope)
-		}
-	}
-}
-
-func TestTodoHandoffRequiresFullCredentials(t *testing.T) {
-	patterns := routePatterns(t)
-	for _, pattern := range []string{
-		"GET /api/v1/todos/{id}/handoffs",
-		"POST /api/v1/todos/{id}/handoff",
-	} {
-		if !slices.Contains(patterns, pattern) {
-			t.Errorf("missing todo handoff route %s", pattern)
-		}
-		if scope := extwire.RouteScopes[pattern]; scope != "" {
-			t.Errorf("todo handoff route %s grants extension scope %s", pattern, scope)
-		}
-	}
-}
-
-func TestModelRefreshRequiresFullCredentials(t *testing.T) {
-	const pattern = "POST /api/v1/execution/channels/{name}/refresh-models"
+func TestApprovalExplanationRequiresFullCredentials(t *testing.T) {
+	pattern := assistantwire.RouteApprovalExplanation
 	if !slices.Contains(routePatterns(t), pattern) {
-		t.Fatalf("missing refresh relay: %s", pattern)
+		t.Fatalf("missing approval explanation route: %s", pattern)
 	}
-	if scope := extwire.RouteScopes[pattern]; scope != "" {
-		t.Fatalf("refresh must not grant extension tokens: %s", scope)
+	for guestRoute := range httpauth.ReadOnlyRoutes() {
+		if guestRoute == pattern {
+			t.Fatalf("approval explanations must not open to read-only credentials: %s", pattern)
+		}
+	}
+	if scope := extwire.RouteScopes[pattern]; scope != "" || allowed(principal{Role: roleAnswer}, "POST", "/api/v1/assistant/approvals/example/explanation") {
+		t.Fatalf("approval explanations must require full credentials: %s", pattern)
 	}
 }

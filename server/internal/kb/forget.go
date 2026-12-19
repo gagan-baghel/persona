@@ -182,7 +182,9 @@ func (e *Engine) ForgetSourceWithIndex(source string, archiveSources []string, u
 		if err := e.Store.dropLogLines(p.Slug, names); err != nil {
 			return out, err
 		}
-		p.Dirty = true
+		// Forgetting is the owner's request: the summary that may still hold what was forgotten is rewritten at the
+		// next round, not at the end of the rewrite cooldown (pacing.go).
+		p.askRewrite()
 		if err := e.Store.putEntity(KindProject, p.Slug, p, &p.Tagging, true); err != nil {
 			return out, err
 		}
@@ -205,6 +207,18 @@ func (e *Engine) ForgetSourceWithIndex(source string, archiveSources []string, u
 			}
 		}
 	}
+	var forgottenChats, forgottenPeople []string
+	defer func() {
+		for _, id := range forgottenChats {
+			e.Store.noteCommunicationStyle(KindChat, id, false)
+		}
+		for _, id := range forgottenPeople {
+			e.Store.noteCommunicationStyle(KindPerson, id, false)
+		}
+	}()
+	if len(out.Posts) > 0 {
+		defer e.Store.invalidatePrompt()
+	}
 	e.Store.metaMu.Lock()
 	defer e.Store.metaMu.Unlock()
 	for _, id := range out.Chats {
@@ -214,11 +228,15 @@ func (e *Engine) ForgetSourceWithIndex(source string, archiveSources []string, u
 		if err := os.RemoveAll(e.Store.path(KindChat, id)); err != nil {
 			return out, err
 		}
+		e.Store.invalidatePrompt()
+		e.Store.meta.drop(e.Store.path(KindChat, id, "meta.json"))
+		forgottenChats = append(forgottenChats, id)
 	}
 	for _, id := range out.People {
 		if err := os.RemoveAll(e.Store.path(KindPerson, id)); err != nil {
 			return out, err
 		}
+		forgottenPeople = append(forgottenPeople, id)
 	}
 	for kind, ids := range out.Items {
 		for _, id := range ids {
@@ -262,6 +280,23 @@ func (e *Engine) ForgetSourceWithIndex(source string, archiveSources []string, u
 	if err := e.Store.forgetSelect(source); err != nil {
 		return out, err
 	}
+	_, skipped, relationErr := e.Store.RemoveRelationsBySourceRecover(true, sources...)
+	e.noteRelationRecovery(skipped, relationErr)
+	relationRefs := make([]string, 0, len(out.People)+len(out.Items[KindTopic]))
+	for _, id := range out.People {
+		relationRefs = append(relationRefs, KindPerson+"/"+id)
+	}
+	for _, id := range out.Items[KindTopic] {
+		relationRefs = append(relationRefs, KindTopic+"/"+id)
+	}
+	_, skipped, relationErr = e.Store.RemoveEntityRelationsRecover(relationRefs, true)
+	e.noteRelationRecovery(skipped, relationErr)
+	if len(out.Chats) > 0 {
+		e.Store.sweepAttachmentPoolFromAllChatsLocked()
+	}
+	if len(out.Projects) > 0 || len(out.Items[KindTopic]) > 0 {
+		e.Store.syncIndexIfExists()
+	}
 	return out, nil
 }
 
@@ -283,9 +318,9 @@ func forgottenLogLine(line string, names map[string]bool) bool {
 
 // dropLogLines rewrites a project's timeline without the lines from forgotten sources.
 func (s *Store) dropLogLines(slug string, names map[string]bool) (err error) {
-	s.mu.Lock()
+	s.lockArchive()
 	defer func() {
-		s.mu.Unlock()
+		s.unlockArchive()
 		if err == nil {
 			s.notify(KindProject, slug, "log")
 		}

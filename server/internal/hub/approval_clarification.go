@@ -24,7 +24,8 @@ type storedHubClarification struct {
 // hubClarificationProofBook holds full-device web clarification proofs. Channel
 // proofs stay with the extension manager that verified their fresh owner action.
 type hubClarificationProofBook struct {
-	entries sync.Map // token -> storedHubClarification
+	mu      sync.Mutex
+	entries map[string]storedHubClarification
 }
 
 func validHubClarification(p assistantwire.ClarificationProof) bool {
@@ -35,26 +36,36 @@ func validHubClarification(p assistantwire.ClarificationProof) bool {
 
 func (b *hubClarificationProofBook) issue(manager string, p assistantwire.ClarificationProof) string {
 	now := time.Now()
-	b.entries.Range(func(key, value any) bool {
-		if value.(storedHubClarification).expires.Before(now) {
-			b.entries.Delete(key)
-		}
-		return true
-	})
 	token := "cw_" + randomHex(12)
-	b.entries.Store(token, storedHubClarification{proof: p, manager: manager, expires: now.Add(clarificationProofFor)})
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.entries == nil {
+		b.entries = map[string]storedHubClarification{}
+	}
+	for key, stored := range b.entries {
+		if stored.expires.Before(now) {
+			delete(b.entries, key)
+		}
+	}
+	b.entries[token] = storedHubClarification{proof: p, manager: manager, expires: now.Add(clarificationProofFor)}
 	return token
 }
 
 func (b *hubClarificationProofBook) take(token, manager string) (assistantwire.ClarificationProof, bool) {
-	value, ok := b.entries.LoadAndDelete(token)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	stored, ok := b.entries[token]
 	if !ok {
 		return assistantwire.ClarificationProof{}, false
 	}
-	stored := value.(storedHubClarification)
-	if stored.manager != manager || stored.expires.Before(time.Now()) || !validHubClarification(stored.proof) {
+	if stored.expires.Before(time.Now()) || !validHubClarification(stored.proof) {
+		delete(b.entries, token)
 		return assistantwire.ClarificationProof{}, false
 	}
+	if stored.manager != manager {
+		return assistantwire.ClarificationProof{}, false
+	}
+	delete(b.entries, token)
 	return stored.proof, true
 }
 

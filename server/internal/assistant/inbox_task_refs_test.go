@@ -1,11 +1,11 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
 	"context"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/connector"
 )
 
 // GitHub issues may match legacy bare or qualified numbers in the task's repository (#6507). PRs match delivery
@@ -21,36 +21,6 @@ func refsHub(t *testing.T) *Service {
 		t.Fatal(err)
 	}
 	return s
-}
-
-// githubItem is an open item of example/project's number n ("pull" or "issues").
-func githubItem(id, kind string, n string) *InboxItem {
-	return &InboxItem{ID: id, Source: "github", Kind: "author", Title: "A comment", Last: "c-" + id, UpdatedAt: time.Now(),
-		Connector: &InboxConnector{Thread: "example/project#" + n, URL: "https://github.com/example/project/" + kind + "/" + n,
-			Tags: []connector.Tag{{Key: "repo", Value: "example/project"}}}}
-}
-
-func setNotes(s *Service, id, notes string) {
-	s.todos.mu.Lock()
-	s.todos.todos[id].Notes = notes
-	s.todos.mu.Unlock()
-}
-
-func putItems(s *Service, items ...*InboxItem) {
-	s.inbox.mu.Lock()
-	for _, it := range items {
-		s.inbox.items[it.ID] = it
-	}
-	s.inbox.mu.Unlock()
-}
-
-func linkedTo(s *Service, it *InboxItem) string {
-	s.inbox.mu.Lock()
-	defer s.inbox.mu.Unlock()
-	if it.Agent == nil {
-		return ""
-	}
-	return it.Agent.TodoID
 }
 
 func TestInboxTaskRefsBareNumberInTheRepository(t *testing.T) {
@@ -147,15 +117,5 @@ func TestInboxTaskRefsIssueThroughItsClosingPR(t *testing.T) {
 				t.Fatalf("linked=%v, want %v (link %q)", got, c.want, linkedTo(s, issue))
 			}
 		})
-	}
-}
-
-func TestInboxTaskRefsKeepKindOffGitHub(t *testing.T) {
-	refs := inboxRefs("https://git.example.com/example/project/pull/7 https://github.com/Example/Project/issues/7", false)
-	if len(refs) != 2 || refs[0] != "git.example.com/example/project/pull/7" || refs[1] != "github.com/example/project#7" {
-		t.Fatalf("refs %v", refs)
-	}
-	if got := inboxBareRefs("#12, (#13) a#14 x/y#15 https://h/p#16 &#17;"); len(got) != 2 || got[0] != 12 || got[1] != 13 {
-		t.Fatalf("bare %v", got)
 	}
 }

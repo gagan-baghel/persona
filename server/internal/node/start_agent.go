@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec"
+	"github.com/nwverse/persona/server/internal/agentexec/builtin"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -46,15 +48,22 @@ func (n *Node) checkOmpStartModel(ctx context.Context, launcher, model string) e
 }
 
 // launcherAgentType is the agent a launcher starts when nothing else says: pi, the Cursor CLI and the Antigravity CLI
-// by name (workagent.go), codex, traex and omp by name, else claude.
+// by name (workagent.go), codex, traex and omp by name, else claude. The closed name rule lives in agentexec so the
+// read-only resolver and these call sites share one classification.
 func launcherAgentType(name string) string {
-	if _, _, ok := workAgent(name); ok {
-		return name
+	return string(agentexec.FamilyForName(name))
+}
+
+// unsupportedAgentTypeError keeps the historical start refusal for a kind no
+// start path handles. For a kind outside the closed family set it also wraps
+// the typed agentexec miss so callers can errors.Is(err, agentexec.ErrUnknownLauncher)
+// instead of matching the message; a known family that merely has no work-agent
+// path keeps the exact original error.
+func unsupportedAgentTypeError(kind string) error {
+	if _, err := agentexec.ParseFamily(kind); err != nil {
+		return fmt.Errorf("unsupported agent type %q: %w", kind, err)
 	}
-	if name == "codex" || name == traexAgent || name == ompAgent {
-		return name
-	}
-	return "claude"
+	return fmt.Errorf("unsupported agent type %q", kind)
 }
 
 // Managed wrappers need not be named after the CLI they run. An explicit type wins.
@@ -80,6 +89,7 @@ func typedLaunchers(list []proto.Launcher) []agentLauncher {
 			if t == "" {
 				t = launcherAgentType(l.Name)
 			}
+			l.Driver = builtin.WireForLauncher(l) // strict family, refined by this launcher's first-message fact
 			out = append(out, agentLauncher{Launcher: l, AgentType: t})
 			seen[l.Name] = true
 		}
@@ -92,10 +102,10 @@ func typedLaunchers(list []proto.Launcher) []agentLauncher {
 func otherAgentCommand(launcher, resume, prompt string, shells ...string) string {
 	cmd := launcher
 	if resume != "" {
-		cmd += " resume " + shellQuote(resume)
+		cmd += " resume " + localShellQuote(resume)
 	}
 	if prompt != "" {
-		cmd += " " + shellQuote(typedArg(prompt, shells...))
+		cmd += " " + localShellQuote(typedArg(prompt, shells...))
 	}
 	return cmd
 }
@@ -103,10 +113,11 @@ func otherAgentCommand(launcher, resume, prompt string, shells ...string) string
 // typedArg is text to quote on a command line that may be typed into the shell (typedstart.go), whose line editor acts
 // on keys inside quotes too: its controls inert (^U or ^C would edit the line), a tab as a space (it completes the
 // quoted word, closes the quote and leaves the rest to the shell), and outside the sh family (takesAssign) a line
-// break as a space (csh ends the command at one, quote open or not).
+// break as a space (csh ends the command at one, quote open or not). The classic Windows Git Bash mode also writes
+// its argument into a Bash-readable start file, where line breaks stay literal.
 func typedArg(text string, shells ...string) string {
 	text = strings.ReplaceAll(inertControls(text), "\t", " ")
-	if !takesAssign(startCommandShells(shells)...) {
+	if !powerShellPane(shells...) && !windowsGitBashPane(shells...) && !takesAssign(startCommandShells(shells)...) {
 		text = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(text)
 	}
 	return text
@@ -155,14 +166,14 @@ func (n *Node) startOtherAgent(ctx context.Context, launch host.Launcher, cwd, l
 	if kind == traexAgent && resume == "" {
 		model, effort = execution.Model, execution.Effort
 		if model != "" {
-			command += " -m " + shellQuote(model)
+			command += " -m " + localShellQuote(model)
 		}
 		if effort != "" {
-			command += " -c " + shellQuote("model_reasoning_effort="+effort)
+			command += " -c " + localShellQuote("model_reasoning_effort="+effort)
 		}
 	} else if kind == ompAgent && resume == "" && execution.Model != "" {
 		model = execution.Model
-		command += " --model " + shellQuote(model)
+		command += " --model " + localShellQuote(model)
 	}
 	if model != "" || effort != "" {
 		if prompt != "" {
@@ -172,11 +183,11 @@ func (n *Node) startOtherAgent(ctx context.Context, launch host.Launcher, cwd, l
 	cmd := withHerdrAgent(typedHerdrAgent(launch, kind, shells...), otherAgentCommand(command, resume, prompt, argShells...))
 	// Not in the agent sandbox (agentsandbox.go).
 	n.notePaneStart(launcher)
-	done, err := n.runAgentCommand(ctx, launch, created, ws, "", n.agentStartCommand(cmd, shellQuote, shells...), shells...) // typedstart.go
+	typed, err := n.runAgentCommand(ctx, launch, created, ws, "", n.agentStartCommand(cmd, localShellQuote, shells...), shells...) // typedstart.go
 	if err != nil {
 		return nil, err
 	}
-	defer done()
+	defer typed.done()
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	var grace time.Time // when a family start gives up on the extension reporting the session (pifamily.go)
@@ -193,7 +204,7 @@ func (n *Node) startOtherAgent(ctx context.Context, launch host.Launcher, cwd, l
 			reclaim := n.canReclaimTimedOutStartPane(cleanupCtx, pane, kind, resume, existing)
 			cancel()
 			if reclaim {
-				n.closeNewTab(ctx, launch, created, ws)
+				n.closeFailedStartTab(ctx, launch, created, ws, resume)
 			}
 			return nil, fmt.Errorf("wait for %s session: %w\n%s", kind, ctx.Err(), lastLines(shown, 12))
 		case <-ticker.C:

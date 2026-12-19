@@ -1,0 +1,224 @@
+// Package decisionbrief enforces and presents the context an owner decision card must carry:
+// the owner's earlier position, what changed since it, and the recommendation. Internal
+// supervisor decisions and personal action cards are exempt.
+//
+//persona:layer library
+package decisionbrief
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+const maxDisplayRunes = 1000
+
+// AskUserRequired reports whether an ask_user call asks the owner to decide rather than the
+// internal supervisor or the owner performing a personal action themselves.
+func AskUserRequired(decisionScope, ownerAction string) bool {
+	return decisionScope != "internal" && strings.TrimSpace(ownerAction) == ""
+}
+
+type askUserWire struct {
+	PriorDecision string `json:"prior_decision"`
+	NewContext    string `json:"new_context"`
+	Questions     []struct {
+		Recommend string `json:"recommend"`
+		Options   []struct {
+			Label string `json:"label"`
+		} `json:"options"`
+	} `json:"questions"`
+}
+
+// CheckAskUser validates the raw arguments of an owner-decision ask_user call. Exempt calls pass.
+func CheckAskUser(raw []byte, decisionScope, ownerAction string) error {
+	return Policy{}.CheckAskUser(raw, decisionScope, ownerAction)
+}
+
+func (p Policy) CheckAskUser(raw []byte, decisionScope, ownerAction string) error {
+	if errs := p.CheckAskUserFindings(raw, decisionScope, ownerAction); len(errs) > 0 {
+		return errs[0]
+	}
+	return nil
+}
+
+// CheckAskUserFindings returns every decision-brief problem in one call: the missing prior/new/recommend fields as
+// one grouped error (its text already lists each field) and every recommendation that is not an exact option label
+// as its own error. Each returned error keeps the policy's stale-schema classification. Callers aggregate these with
+// the independent argument-parser checks so the model retries once.
+func (p Policy) CheckAskUserFindings(raw []byte, decisionScope, ownerAction string) []error {
+	if !AskUserRequired(decisionScope, ownerAction) {
+		return nil
+	}
+	var a askUserWire
+	if json.Unmarshal(raw, &a) != nil {
+		return nil // parseAskUserArgs reports malformed arguments before this point
+	}
+	recommends := make([]string, len(a.Questions))
+	for i := range a.Questions {
+		recommends[i] = a.Questions[i].Recommend
+	}
+	var errs []error
+	if missing := p.missing(a.PriorDecision, a.NewContext, recommends, true, true); len(missing) > 0 {
+		if err := p.Required(refuse(missing)); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for i, q := range a.Questions {
+		rec := strings.TrimSpace(q.Recommend)
+		if rec == "" || len(q.Options) == 0 {
+			continue
+		}
+		matched := false
+		for _, o := range q.Options {
+			if strings.TrimSpace(o.Label) == rec {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			if err := p.Required(fmt.Errorf("questions[%d].recommend must be the exact label of one of its options, so the card can mark it", i)); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errs
+}
+
+// WithAskUserContext appends the raw call's prior decision and new context to question text.
+func WithAskUserContext(l i18n.Lang, existing string, raw []byte) string {
+	var a askUserWire
+	if json.Unmarshal(raw, &a) != nil {
+		return existing
+	}
+	return WithContext(l, existing, a.PriorDecision, a.NewContext)
+}
+
+// Check validates one decision recommendation. It names every missing item at once.
+func Check(priorDecision, newContext, recommend string) error {
+	return refuse(Policy{}.missing(priorDecision, newContext, []string{recommend}, false, false))
+}
+
+// Missing returns the same missing-item explanations for a caller that aggregates validation errors.
+// Task-review recommendations are exact option labels.
+func Missing(priorDecision, newContext, recommend string) []string {
+	return Policy{}.missing(priorDecision, newContext, []string{recommend}, false, true)
+}
+
+// CheckQuestions validates an ask_user call's recommendations, one per question.
+func CheckQuestions(priorDecision, newContext string, recommends []string) error {
+	return refuse(Policy{}.missing(priorDecision, newContext, recommends, true, true))
+}
+
+func refuse(missing []string) error {
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("owner decision is missing required context: %s. Supply every listed field and retry", strings.Join(missing, "; "))
+}
+
+func (p Policy) missing(priorDecision, newContext string, recommends []string, questions, label bool) []string {
+	out := []string{}
+	if strings.TrimSpace(priorDecision) == "" {
+		out = append(out, `prior_decision (the owner's earlier decision or position and its date; say "none" or "not previously discussed" when there is none)`)
+	}
+	if strings.TrimSpace(newContext) == "" {
+		out = append(out, `new_context (what changed, or why the earlier decision does not cover this; e.g. "this request now covers production data")`)
+	}
+	if len(out) > 0 && p.ctx != nil && p.contextFields.Resolve(p.ctx, p.tool, refuse(out)) == nil {
+		out = out[:0]
+	}
+	for i, recommend := range recommends {
+		if strings.TrimSpace(recommend) != "" {
+			continue
+		}
+		field := "recommend"
+		if questions {
+			field = fmt.Sprintf("questions[%d].recommend", i)
+		}
+		if label {
+			out = append(out, field+` (exact option label, e.g. "Approve"; put the reason in new_context or the option description)`)
+		} else {
+			out = append(out, field+` (recommended option or short advice, e.g. "Approve with a canary")`)
+		}
+	}
+	return out
+}
+
+// CheckEscalation applies the shared rule to the cards an ask_escalate call hands to the owner.
+// A batch made only of personal action, credential, secret/form or spending cards is exempt;
+// one ordinary decision card makes the batch an owner decision.
+func CheckEscalation(cards []proto.Interaction, priorDecision, newContext, recommend string) error {
+	return Policy{}.CheckEscalation(cards, priorDecision, newContext, recommend)
+}
+
+func (p Policy) CheckEscalation(cards []proto.Interaction, priorDecision, newContext, recommend string) error {
+	for _, ix := range cards {
+		if !PersonalAction(ix) {
+			return p.Required(refuse(p.missing(priorDecision, newContext, []string{recommend}, false, false)))
+		}
+	}
+	return nil
+}
+
+// PersonalAction reports whether ix asks the owner to act personally rather than choose a
+// course of work: unlock, sign in, provide a second factor or secret, fill a form, verify an
+// experience or spend money.
+func PersonalAction(ix proto.Interaction) bool {
+	if ix.Secret || len(ix.Fields) > 0 || ix.Kind == proto.IxElicitation ||
+		ix.OwnerProposal || ix.ApprovalBatchID != "" {
+		return true
+	}
+	if ix.DecisionClass == proto.DecisionInPerson || ix.DecisionClass == proto.DecisionMoney {
+		return true
+	}
+	if ix.ToolName == proto.SecretHandoffTool || proto.SecretRunEnvInteraction(ix) {
+		return true
+	}
+	if ix.ToolName == "ask_user" {
+		var rights struct {
+			OwnerAction string `json:"owner_action"`
+		}
+		if json.Unmarshal(ix.ToolInput, &rights) == nil && strings.TrimSpace(rights.OwnerAction) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// ContextText renders the two context items in the owner's language. Empty values are omitted,
+// so historical cards without them keep their original text unchanged.
+func ContextText(l i18n.Lang, priorDecision, newContext string) string {
+	var parts []string
+	if priorDecision = strings.TrimSpace(priorDecision); priorDecision != "" {
+		parts = append(parts, i18n.T(l, "assistant-decision_brief.prior", i18n.Args{"text": clipRunes(priorDecision)}))
+	}
+	if newContext = strings.TrimSpace(newContext); newContext != "" {
+		parts = append(parts, i18n.T(l, "assistant-decision_brief.changed", i18n.Args{"text": clipRunes(newContext)}))
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// WithContext appends the rendered context to an existing card or question text. It returns
+// existing unchanged for an empty brief, which keeps old records and non-decision cards as they were.
+func WithContext(l i18n.Lang, existing, priorDecision, newContext string) string {
+	block := ContextText(l, priorDecision, newContext)
+	if block == "" {
+		return existing
+	}
+	if existing = strings.TrimSpace(existing); existing == "" {
+		return block
+	}
+	return existing + "\n\n" + block
+}
+
+func clipRunes(s string) string {
+	r := []rune(s)
+	if len(r) <= maxDisplayRunes {
+		return s
+	}
+	return string(r[:maxDisplayRunes]) + "…"
+}

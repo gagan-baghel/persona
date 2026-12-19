@@ -10,7 +10,7 @@ D=".cache/persona-test-$(basename "$PWD")"
 # Resolve the hub's state directory, never prepare it: a test run must not create it or its old-name alias (#1424). The
 # resolver exports _PERSONA_STATE_DIR, so db.sh uses that one too.
 python3 scripts/persona_identity.py --service hub --prefix scripts/deploy/db.sh | ssh "$H" 'bash -s' >/dev/null
-ssh "$H" "mkdir -p ~/$D/sdk ~/$D/schema ~/$D/scripts/mock ~/$D/scripts/deploy ~/$D/scripts/ci ~/$D/scripts/release ~/$D/web/src/i18n ~/$D/integrations/antigravity/test"
+ssh "$H" "mkdir -p ~/$D/sdk ~/$D/schema ~/$D/scripts/mock ~/$D/scripts/deploy ~/$D/scripts/ci ~/$D/scripts/release ~/$D/web/src/i18n ~/$D/integrations/antigravity/test ~/$D/integrations/claude-code-plugin/hooks"
 rsync -a --delete --exclude bin server/ "$H":"$D/server/"
 # Go's local SDK replacement must keep the same sibling path as in this checkout, including embedded schemas.
 rsync -a --delete sdk/go/ "$H":"$D/sdk/go/"
@@ -31,6 +31,9 @@ rsync -a --delete spec/ "$H":"$D/spec/"
 # The Antigravity pane tests (internal/node agypane_test.go) replay the integration's recorded wake fixtures from
 # ../../../integrations/antigravity/test/fixtures (#11841).
 rsync -a --delete integrations/antigravity/test/fixtures/ "$H":"$D/integrations/antigravity/test/fixtures/"
+# The node's slash-command policy test (internal/node ccplugin_slash_test.go) reads the Claude Code plugin's copy of
+# the policy from ../../../integrations/claude-code-plugin/hooks/slash-commands.ts (#21062).
+rsync -a integrations/claude-code-plugin/hooks/slash-commands.ts "$H":"$D/integrations/claude-code-plugin/hooks/slash-commands.ts"
 # Hub inbox list tests read this shared mock fixture from ../../../scripts/mock.
 rsync -a scripts/mock/inbox_events.json "$H":"$D/scripts/mock/inbox_events.json"
 # The domain rule tests (archguard TestDomainLayers, each package's TestDomainRules) read the wire-types baseline's
@@ -52,7 +55,13 @@ rsync -a scripts/test/go_partitions.py scripts/test/go_test_partitioned.py "$H":
 RESOLVER=$(python3 scripts/persona_identity.py --service hub --prefix -)
 # The recovered service root is only for locating the database configuration, never the Go test environment.
 # ~/.local/bin: the pinned Bun (docs/operations/testing.md), which a non-interactive shell may not have on PATH (#1947).
+# The whole suite here includes the tests marked testkit.Slow: PERSONA_SLOW_TESTS defaults to 1 and is written into the
+# remote command, since a local variable does not travel over ssh (docs/operations/testing.md "Slow server tests").
+# GO_PARTITION_CPUS=4 keeps internal/assistant and internal/node at 8 and 6 partitions here: the whole suite shares the
+# hub's live Postgres (max_connections 100), and 14 more processes took 13 more connections on the test machine (#26368).
 ssh "$H" "$RESOLVER
 cd ~/$D/server && export PATH=\$PATH:\$HOME/.local/bin:/opt/homebrew/bin:/usr/local/go/bin && \
+  export PERSONA_SLOW_TESTS=${PERSONA_SLOW_TESTS:-1} && \
+  export GO_PARTITION_CPUS=${GO_PARTITION_CPUS:-4} && \
   python3 -I ../server_test_env.py --database-file \"\$PERSONA_HOME/hub.json\" -- \
   python3 -I ../go_test_partitioned.py ${GOCMD:-go test -count=1 -p 1} ${*:-./...}"

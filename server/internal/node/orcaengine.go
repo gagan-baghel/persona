@@ -2,13 +2,11 @@ package node
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/orcart"
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/orca"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -25,10 +23,11 @@ var orcaEngineEvery = 10 * time.Second
 // orcaEngineWait bounds one ask.
 const orcaEngineWait = 5 * time.Second
 
-// engineReport is the engines node.info said last on this connection, with Orca's row as the node has told since.
+// engineReport is the engines node.info said last on this connection, updated as Orca and the extra engines change.
 type engineReport struct {
-	mu   sync.Mutex
-	list []proto.Engine
+	mu        sync.Mutex
+	list      []proto.Engine
+	extraKick chan struct{} // the hub's module switch changed
 }
 
 // said keeps list as what the hub was told (node.info) and returns it.
@@ -39,21 +38,34 @@ func (r *engineReport) said(list []proto.Engine) []proto.Engine {
 	return list
 }
 
-// replace puts e in place of the row with its id, and returns the engines when that changed them; nil when it did not,
-// or before node.info said any (the hub has none to update then).
-func (r *engineReport) replace(e proto.Engine) []proto.Engine {
+// found is the engines as last told to the hub (nil before node.info).
+func (r *engineReport) found() []proto.Engine {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	i := slices.IndexFunc(r.list, func(x proto.Engine) bool { return x.ID == e.ID })
-	if i < 0 || r.list[i] == e {
-		return nil
-	}
-	r.list[i] = e
 	return slices.Clone(r.list)
 }
 
-// watchOrcaEngine asks Orca every orcaEngineEvery for as long as the connection lasts (checkOrcaEngine).
-func (n *Node) watchOrcaEngine(ctx context.Context) {
+// replace updates rows by id and returns the engines when that changed them; nil when it did not,
+// or before node.info said any (the hub has none to update then).
+func (r *engineReport) replace(rows ...proto.Engine) []proto.Engine {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	changed := false
+	for _, e := range rows {
+		i := slices.IndexFunc(r.list, func(x proto.Engine) bool { return x.ID == e.ID })
+		if i >= 0 && r.list[i] != e {
+			r.list[i] = e
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return slices.Clone(r.list)
+}
+
+// watchEngineReports publishes changes in order for as long as the connection lasts.
+func (n *Node) watchEngineReports(ctx context.Context) {
 	t := time.NewTicker(orcaEngineEvery)
 	defer t.Stop()
 	for {
@@ -62,6 +74,8 @@ func (n *Node) watchOrcaEngine(ctx context.Context) {
 			return
 		case <-t.C:
 			n.checkOrcaEngine(ctx)
+		case <-n.engRep.extraKick:
+			n.checkExtraEngineReport(ctx)
 		}
 	}
 }
@@ -74,7 +88,21 @@ func (n *Node) checkOrcaEngine(ctx context.Context) {
 	if ctx.Err() != nil {
 		return // the connection ended meanwhile: what the ask found says nothing about Orca
 	}
-	if list := n.engRep.replace(e); list != nil && n.peer != nil {
+	n.reportEngines(e)
+}
+
+func (n *Node) checkExtraEngineReport(ctx context.Context) {
+	_, on := extraEngines()
+	probe, cancel := context.WithTimeout(ctx, orcaEngineWait)
+	defer cancel()
+	tern, rex := ternEngine(probe), rexEngine(probe)
+	if _, current := extraEngines(); current == on && ctx.Err() == nil {
+		n.reportEngines(tern, rex)
+	}
+}
+
+func (n *Node) reportEngines(rows ...proto.Engine) {
+	if list := n.engRep.replace(rows...); list != nil && n.peer != nil {
 		_ = n.peer.Notify(proto.EventEnginesChanged, proto.EnginesChanged{Engines: list})
 	}
 }
@@ -94,26 +122,13 @@ const (
 	engineNone              = "none"
 )
 
-// orcaUnreachable: err says Orca is not running or speaks a protocol Persona does not (what orcaMissing words).
-func orcaUnreachable(err error) bool {
-	return errors.Is(err, orcart.ErrNotRunning) || errors.Is(err, orcart.ErrIncompatible)
-}
-
 // orcaMissing is the refusal of a start Orca could not take, err being why (orcaUnreachable): engine_missing naming
 // Orca and what to do on the computer (open it, install it, update it), not herdr's words (#17037). The message is
 // the default language's; the hub words it in the reader's by its data (engine, reason: apierr's engine_missing).
 // Orca's own error is the detail. Nothing was started or typed.
 func orcaMissing(err error) error {
-	reason := engineNotRunning
-	switch {
-	case errors.Is(err, orcart.ErrIncompatible):
-		reason = engineIncompatible
-	case !orcaFound():
-		reason = engineNotInstalled
-	}
-	name := proto.EngineNames[proto.EngineOrca]
-	return refusal(engineMissing, i18n.T(i18n.Default, "rpc-errors.engine_"+reason, i18n.Args{"engine": name}),
-		map[string]any{"engine": proto.EngineOrca, "reason": reason, "detail": err.Error()})
+	reason := orca.EngineMissingReason(err, orcaFound())
+	return orca.EngineMissingError(err, reason)
 }
 
 // orcaFound: Orca is installed on this machine (orcaInstalled).

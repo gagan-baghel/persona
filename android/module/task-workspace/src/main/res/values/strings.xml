@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="task_workspace_title">Task Workspace</string>
+    <string name="task_workspace_demo_unavailable">Task Workspace requires a paired Persona server.</string>
+    <string name="task_workspace_refresh">Refresh</string>
+    <string name="task_workspace_retry">Retry</string>
+    <string name="task_workspace_cancel">Cancel</string>
+    <string name="task_workspace_done">Done</string>
+    <string name="task_workspace_dismiss">Dismiss</string>
+    <string name="task_workspace_clear">Clear</string>
+    <string name="task_workspace_clear_all">Clear all</string>
+    <string name="task_workspace_loading">Loading workspace…</string>
+
+    <string name="task_workspace_tab_board">Board</string>
+    <string name="task_workspace_tab_decisions">Decisions</string>
+    <string name="task_workspace_tab_governance">Governance</string>
+
+    <string name="task_workspace_group_direction">Direction</string>
+    <string name="task_workspace_group_status">Status</string>
+    <string name="task_workspace_group_project">Project</string>
+
+    <string name="task_workspace_search_placeholder">Search tasks…</string>
+    <string name="task_workspace_filters">Filters</string>
+    <string name="task_workspace_filter_direction">Direction</string>
+    <string name="task_workspace_filter_all_directions">All directions</string>
+    <string name="task_workspace_filter_repositories">Repositories</string>
+    <string name="task_workspace_filter_repositories_empty">No repositories linked yet.</string>
+    <string name="task_workspace_filter_stale">Stale tasks</string>
+    <string name="task_workspace_filter_stale_hint">Show open tasks inactive for more than 72 hours.</string>
+    <string name="task_workspace_filter_stale_chip">Stale</string>
+
+    <string name="task_workspace_uncategorized">Uncategorized</string>
+    <string name="task_workspace_untitled_task">Untitled task</string>
+    <string name="task_workspace_parent_hint">Part of %1$s</string>
+    <string name="task_workspace_child_progress">%1$d/%2$d</string>
+    <string name="task_workspace_pending_decision">Decision</string>
+    <string name="task_workspace_organize_action">Organize task</string>
+
+    <string name="task_workspace_bucket_needs_you">Needs you</string>
+    <string name="task_workspace_bucket_can_wait">Can wait</string>
+    <string name="task_workspace_bucket_in_progress">Working</string>
+    <string name="task_workspace_bucket_pending_review">Review</string>
+    <string name="task_workspace_bucket_waiting">Waiting</string>
+    <string name="task_workspace_bucket_todo">To do</string>
+    <string name="task_workspace_bucket_someday">Someday</string>
+    <string name="task_workspace_bucket_done">Done</string>
+    <string name="task_workspace_bucket_cancelled">Cancelled</string>
+    <string name="task_workspace_bucket_other">Other</string>
+
+    <string name="task_workspace_empty_title">No open workspace tasks</string>
+    <string name="task_workspace_empty_body">Agent and repository tasks appear here grouped by direction, status, or project.</string>
+    <string name="task_workspace_empty_filtered_title">No matching tasks</string>
+    <string name="task_workspace_empty_filtered_body">Try clearing or adjusting your search, direction, repository, or stale filters.</string>
+    <string name="task_workspace_unavailable_title">Task Workspace is unavailable</string>
+    <string name="task_workspace_unavailable_body">Turn on the task-workspace module on this assistant and restart it to use the workspace board here.</string>
+    <string name="task_workspace_offline_title">Assistant is offline</string>
+    <string name="task_workspace_offline_body">Cannot reach this assistant right now. Retry once it reconnects.</string>
+    <string name="task_workspace_load_error_title">Could not load workspace</string>
+    <string name="task_workspace_load_error_body">Try again in a moment.</string>
+    <string name="task_workspace_refresh_failed">Could not refresh the board. Showing the last loaded data.</string>
+    <string name="task_workspace_conflict_title">Task changed elsewhere</string>
+    <string name="task_workspace_conflict_body">Refresh the workspace to see the latest state before trying again.</string>
+
+    <string name="task_workspace_history_heading">History</string>
+    <string name="task_workspace_history_done">Completed</string>
+    <string name="task_workspace_history_cancelled">Cancelled</string>
+    <string name="task_workspace_history_empty_done">No completed tasks.</string>
+    <string name="task_workspace_history_empty_cancelled">No cancelled tasks.</string>
+    <string name="task_workspace_history_load_more">Load more</string>
+    <string name="task_workspace_history_load_more_remaining">Load more (%1$d left)</string>
+    <string name="task_workspace_history_load_error">Could not load history.</string>
+
+    <string name="task_workspace_organize_title">Organize</string>
+    <string name="task_workspace_organize_tab_direction">Direction</string>
+    <string name="task_workspace_organize_tab_parent">Parent</string>
+    <string name="task_workspace_organize_tab_split">Split</string>
+    <string name="task_workspace_organize_tab_merge">Merge</string>
+    <string name="task_workspace_move_include_children">Include subtasks</string>
+    <string name="task_workspace_move_apply">Move task</string>
+
+    <string name="task_workspace_hierarchy_loading">Loading hierarchy…</string>
+    <string name="task_workspace_hierarchy_current_parent">Current parent: %1$s</string>
+    <string name="task_workspace_hierarchy_no_parent">Top-level task (no parent)</string>
+    <string name="task_workspace_hierarchy_children_count">%1$d direct subtasks</string>
+    <string name="task_workspace_hierarchy_pick_parent">Choose parent task</string>
+    <string name="task_workspace_hierarchy_custom_id">Or enter parent task ID</string>
+    <string name="task_workspace_hierarchy_save">Save parent</string>
+    <string name="task_workspace_hierarchy_detach">Detach parent</string>
+    <string name="task_workspace_hierarchy_self_error">A task cannot be its own parent.</string>
+    <string name="task_workspace_hierarchy_required">Choose or enter a parent task ID.</string>
+
+    <string name="task_workspace_split_hint">Break this task into subtasks in one step.</string>
+    <string name="task_workspace_split_child_label">Subtask %1$d</string>
+    <string name="task_workspace_split_title_placeholder">Subtask title</string>
+    <string name="task_workspace_split_notes_placeholder">Optional notes</string>
+    <string name="task_workspace_split_priority_high">High</string>
+    <string name="task_workspace_split_priority_normal">Normal</string>
+    <string name="task_workspace_split_priority_low">Low</string>
+    <string name="task_workspace_split_copy_repos">Copy repo links</string>
+    <string name="task_workspace_split_add_child">Add subtask</string>
+    <string name="task_workspace_split_remove_child">Remove subtask</string>
+    <string name="task_workspace_split_submit">Split (%1$d)</string>
+    <string name="task_workspace_split_titles_required">Enter a title for every subtask.</string>
+
+    <string name="task_workspace_merge_hint">Merge another task into this one. The source task closes and its subtasks and links move here.</string>
+    <string name="task_workspace_merge_pick_source">Choose source task to merge in</string>
+    <string name="task_workspace_merge_custom_id">Or enter source task ID</string>
+    <string name="task_workspace_merge_force_active">Force merge even with active Agent</string>
+    <string name="task_workspace_merge_review">Review merge</string>
+    <string name="task_workspace_merge_confirm_body">Close \"%1$s\" and merge its subtasks and links into \"%2$s\"?</string>
+    <string name="task_workspace_merge_confirm">Confirm merge</string>
+    <string name="task_workspace_merge_source_required">Choose or enter a source task to merge.</string>
+    <string name="task_workspace_merge_self_error">A task cannot be merged into itself.</string>
+
+    <string name="task_workspace_decisions_empty_title">No pending decisions</string>
+    <string name="task_workspace_decisions_empty_body">Tasks waiting on your decision appear here grouped by shared cause.</string>
+    <string name="task_workspace_decisions_load_error">Could not load the decision queue.</string>
+    <string name="task_workspace_decisions_select_group">Select all</string>
+    <string name="task_workspace_decisions_deselect_group">Deselect</string>
+    <string name="task_workspace_decisions_selected_count">%1$d selected</string>
+    <string name="task_workspace_decisions_shared_options">Shared options</string>
+    <string name="task_workspace_decisions_reply_placeholder">Write a note or reply for selected tasks…</string>
+    <string name="task_workspace_decisions_submit">Submit (%1$d)</string>
+    <string name="task_workspace_decisions_answer_required">Choose an option or enter a reply first.</string>
+    <string name="task_workspace_decisions_batch_limit">Select at most %1$d decisions per batch.</string>
+    <string name="task_workspace_decisions_receipt_summary">%1$d answered · %2$d rejected</string>
+    <string name="task_workspace_decisions_recheck">Refresh &amp; re-check</string>
+    <string name="task_workspace_decisions_result_ok">Answered</string>
+    <string name="task_workspace_decisions_result_stale">Stale ask</string>
+    <string name="task_workspace_decisions_result_in_doubt">Delivery uncertain</string>
+    <string name="task_workspace_decisions_result_failed">Rejected</string>
+
+    <string name="task_workspace_cause_shared_blocker">Shared blocker</string>
+    <string name="task_workspace_cause_shared_pr">Shared PR</string>
+    <string name="task_workspace_cause_shared_parent">Shared parent</string>
+    <string name="task_workspace_cause_shared_cause">Shared cause</string>
+    <string name="task_workspace_cause_singleton">Single decision</string>
+    <string name="task_workspace_cause_other">Decision group</string>
+
+    <string name="task_workspace_conflicts_heading">Write conflicts</string>
+    <string name="task_workspace_conflicts_empty_title">No write conflicts</string>
+    <string name="task_workspace_conflicts_empty_body">Active task plans are currently isolated across repositories and files.</string>
+    <string name="task_workspace_conflicts_load_error">Could not load write conflicts.</string>
+    <string name="task_workspace_conflict_layer_static">Static scope</string>
+    <string name="task_workspace_conflict_layer_runtime">Runtime files</string>
+    <string name="task_workspace_conflict_layer_both">Static + Runtime</string>
+    <string name="task_workspace_conflict_layer_other">Overlap</string>
+    <string name="task_workspace_conflict_action_serialize">Serialized</string>
+    <string name="task_workspace_conflict_action_warn_overridden">Override warning</string>
+    <string name="task_workspace_conflict_action_other">Active</string>
+    <string name="task_workspace_conflict_paths">Paths: %1$s</string>
+    <string name="task_workspace_conflict_files">Files: %1$s</string>
+
+    <string name="task_workspace_mergetrain_heading">Merge train</string>
+    <string name="task_workspace_mergetrain_empty_title">Merge train is empty</string>
+    <string name="task_workspace_mergetrain_empty_body">Observed pull requests queued for merge appear here by repository.</string>
+    <string name="task_workspace_mergetrain_load_error">Could not load the merge train.</string>
+    <string name="task_workspace_mergetrain_head">Head</string>
+    <string name="task_workspace_mergetrain_position">#%1$d</string>
+    <string name="task_workspace_mergetrain_pr">PR #%1$d</string>
+    <string name="task_workspace_mergetrain_state_active">Active</string>
+    <string name="task_workspace_mergetrain_state_queued">Queued</string>
+    <string name="task_workspace_mergetrain_state_awaiting_approval">Awaiting approval</string>
+    <string name="task_workspace_mergetrain_state_other">Pending</string>
+    <string name="task_workspace_mergetrain_policy_human_review">Human review</string>
+    <string name="task_workspace_mergetrain_policy_auto_merge">Auto-merge</string>
+    <string name="task_workspace_mergetrain_approved">Approved</string>
+    <string name="task_workspace_mergetrain_conflicts">Merge conflict</string>
+</resources>

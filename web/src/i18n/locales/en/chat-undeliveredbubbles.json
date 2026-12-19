@@ -15,8 +15,18 @@
   "banner_behind_other": "{count} more messages wait behind it and go in by themselves.",
   "banner_queued_one": "{count} message is queued and goes in by itself.",
   "banner_queued_other": "{count} messages are queued and go in by themselves.",
-  "banner_expired_one": "{count} message got no delivery confirmation in time and left the send queue; later messages go on as usual. It may have gone in: check the conversation, then resend or ignore it.",
-  "banner_expired_other": "{count} messages got no delivery confirmation in time and left the send queue; later messages go on as usual. They may have gone in: check the conversation, then resend or ignore each.",
-  "banner_expired_more_one": "And {count} more, shown with the messages above.",
-  "banner_expired_more_other": "And {count} more, shown with the messages above."
+  "banner_expired_one": "We couldn’t confirm delivery of {count} message. You can send new messages. Check the chat above before resending.",
+  "banner_expired_other": "We couldn’t confirm delivery of {count} messages. You can send new messages. Check the chat above before resending.",
+  "queued_default": "Queued for delivery",
+  "background_tasks_fallback_one": "Waiting for {count} background task ({tasks}) — will send when it ends",
+  "background_tasks_fallback_other": "Waiting for {count} background tasks ({tasks}) — will send when they end",
+  "background_tasks_fallback_no_desc_one": "Waiting for {count} background task — will send when it ends",
+  "background_tasks_fallback_no_desc_other": "Waiting for {count} background tasks — will send when they end",
+  "stop_background_and_send": "Stop background tasks and send",
+  "send_now": "Send now",
+  "confirm_send_now_title": "Send this message now?",
+  "confirm_send_now_body": "The current turn is interrupted first (a running command stops too), then this message is sent right away.",
+  "confirm_send_now_label": "Interrupt and send",
+  "wait_activity": "{activity} for {duration}",
+  "waited": "Waiting for {duration}"
 }

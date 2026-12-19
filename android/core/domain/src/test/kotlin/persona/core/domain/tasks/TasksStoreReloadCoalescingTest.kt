@@ -3,6 +3,7 @@ package persona.core.domain.tasks
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceTimeBy
@@ -61,6 +62,20 @@ class TasksStoreReloadCoalescingTest {
         override suspend fun today(conversation: String): FeedItem = error("unused")
         override suspend fun mainConversation(): String? = null
         override suspend fun inboxReply(itemId: String, text: String, card: String?) = Unit
+    }
+
+    @Test
+    fun anAlreadyOnlineConnectionReadsTodosAfterEveryStateFieldExists() {
+        val api = CountingApi().apply { response = listOf(Todo("t1", "First")) }
+        val connection = StubConnection().apply { state.value = ConnectionState.Online }
+        // Unconfined starts the state collector inside the constructor, as the app's store does.
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        try {
+            val store = TasksStore(api, connection, scope)
+            assertEquals(listOf("t1"), store.todos.value.map { it.id })
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test

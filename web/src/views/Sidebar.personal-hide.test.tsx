@@ -11,7 +11,7 @@ vi.hoisted(() => {
 import { initI18n, t } from "../i18n";
 import { refreshAgentSessions, resetAgents, type AgentSession } from "../lib/agents";
 import { reset } from "../lib/store";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -67,6 +67,7 @@ afterEach(() => {
 const removeFromMenu = async (title: string) => {
   const row = rowOf(title)!;
   await act(async () => row.closest("div")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+  await act(async () => vi.dynamicImportSettled());
   await flush();
   const item = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((b) => b.textContent?.includes(t("lib-agents.remove")));
   expect(item).toBeTruthy();

@@ -1,6 +1,7 @@
 package persona.feature.agents
 
 import android.graphics.Bitmap
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -15,11 +16,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -36,6 +43,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.*
@@ -47,7 +55,7 @@ import java.io.File
 import java.time.Instant
 
 /**
- * "Lark groups" / "Terminal" on an agent's row (#3132, iOS #2698), under its time (#3043), in every style and appearance, the detailed
+ * "Lark groups" / "In a tab" on an agent's row (#3132, iOS #2698), under its time (#3043), in every style and appearance, the detailed
  * and the compact list. Written as PNGs to `build/source-shots/` (or `-Dpersona.shots=<dir>`).
  */
 @RunWith(AndroidJUnit4::class)
@@ -144,23 +152,32 @@ class AgentsSourceShotsTest {
                 }
             }
         }
-        rule.waitUntil(5_000) { model.page.value.list.counts[AgentQuickFilter.Feishu] == 1 }
+        fun awaitPage(matches: (AgentsPageState) -> Boolean) = rule.waitUntil(5_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            matches(model.page.value)
+        }
+        val larkLabel = rule.activity.getString(R.string.agents_filter_feishu)
+        val larkChip = rule.onNode(hasText(larkLabel) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+        awaitPage { it.list.counts[AgentQuickFilter.Feishu] == 1 }
         assertTrue(rule.onAllNodesWithContentDescription("隐藏 botmux 会话").fetchSemanticsNodes().isEmpty())
         shot("shown")
-        rule.runOnIdle { model.filter(AgentQuickFilter.Feishu) }
-        rule.waitUntil(5_000) { model.page.value.settings.quick == AgentQuickFilter.Feishu }
+        larkChip.performScrollTo().performClick()
+        awaitPage { it.settings.quick == AgentQuickFilter.Feishu }
+        assertEquals(listOf("s2"), model.page.value.list.groups.flatMap { it.visibleRows }.map { it.session.sessionId })
         rule.runOnIdle { show = false; model.refresh() }
-        rule.waitUntil(5_000) { model.page.value.sessions.size == 2 && model.page.value.settings.quick == AgentQuickFilter.All }
+        awaitPage { it.sessions.size == 2 && it.settings.quick == AgentQuickFilter.All }
         rule.waitForIdle()
-        assertTrue(rule.onAllNodesWithText("飞书群", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        larkChip.assertDoesNotExist()
+        assertTrue(rule.onAllNodesWithText(larkLabel, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
         assertTrue(rule.onAllNodesWithText("群里问的发布时间").fetchSemanticsNodes().isEmpty())
         assertTrue(rule.onAllNodesWithContentDescription("显示 botmux 会话").fetchSemanticsNodes().isEmpty())
         shot("hidden")
         rule.runOnIdle { large = true }
         shot("hidden-large")
         rule.runOnIdle { show = true; hello.value = SocketHello(2, Connection().lastHello) }
-        rule.waitUntil(5_000) { model.page.value.sessions.size == 3 && model.page.value.list.counts[AgentQuickFilter.Feishu] == 1 }
+        awaitPage { it.sessions.size == 3 && it.list.counts[AgentQuickFilter.Feishu] == 1 }
         assertEquals(AgentQuickFilter.All, model.page.value.settings.quick)
+        larkChip.assertExists()
     }
 
     @Test fun sourceTagsUnderTheTime() {

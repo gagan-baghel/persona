@@ -688,3 +688,160 @@ func TestExtractAutoSeedMatchesSpecFixtures(t *testing.T) {
 		})
 	}
 }
+
+func TestGIFFrameDescriptorBoundsAndZeroLogicalScreen(t *testing.T) {
+	// 1. Small 64x64 Logical Screen header with an 8000x8000 (64M > MaxCanvasPixels) Image Descriptor.
+	makeRawGIF := func(screenW, screenH uint16, frames [][4]uint16) []byte {
+		var buf bytes.Buffer
+		buf.WriteString("GIF89a")
+		var lsd [7]byte
+		binary.LittleEndian.PutUint16(lsd[0:2], screenW)
+		binary.LittleEndian.PutUint16(lsd[2:4], screenH)
+		buf.Write(lsd[:])
+		for _, f := range frames {
+			buf.WriteByte(0x2C)
+			var desc [9]byte
+			binary.LittleEndian.PutUint16(desc[0:2], f[0])
+			binary.LittleEndian.PutUint16(desc[2:4], f[1])
+			binary.LittleEndian.PutUint16(desc[4:6], f[2])
+			binary.LittleEndian.PutUint16(desc[6:8], f[3])
+			buf.Write(desc[:])
+			buf.Write([]byte{0x02, 0x01, 0x00, 0x00}) // LZW min code size + 1-byte sub-block + terminator
+		}
+		buf.WriteByte(0x3B)
+		return buf.Bytes()
+	}
+
+	singleBomb := makeRawGIF(64, 64, [][4]uint16{{0, 0, 8000, 8000}})
+	if _, err := lookmedia.Decode(singleBomb); !errors.Is(err, lookmedia.ErrTooManyPixels) {
+		t.Fatalf("oversized GIF frame descriptor: got %v, want ErrTooManyPixels", err)
+	}
+
+	// 2. Small 64x64 Logical Screen header with 10 frames of 5000x5000 (250M > MaxSourcePixels).
+	var tenFrames [][4]uint16
+	for range 10 {
+		tenFrames = append(tenFrames, [4]uint16{0, 0, 5000, 5000})
+	}
+	multiBomb := makeRawGIF(64, 64, tenFrames)
+	if _, err := lookmedia.Decode(multiBomb); !errors.Is(err, lookmedia.ErrTooManyFrames) {
+		t.Fatalf("cumulative GIF frame-pixel bomb: got %v, want ErrTooManyFrames", err)
+	}
+
+	// 3. Valid GIF whose Logical Screen width/height in the header is 0x0 falls back to frame 0 bounds.
+	zeroScreen := makeAnimatedGIF(t, 80, 80,
+		[]color.RGBA{{30, 90, 210, 255}, {210, 40, 40, 255}},
+		[]int{12, 12},
+		nil,
+	)
+	binary.LittleEndian.PutUint16(zeroScreen[6:8], 0)
+	binary.LittleEndian.PutUint16(zeroScreen[8:10], 0)
+	anim, err := lookmedia.Decode(zeroScreen)
+	if err != nil {
+		t.Fatalf("GIF with 0x0 logical screen failed: %v", err)
+	}
+	if anim.Width() != 80 || anim.Height() != 80 || len(anim.Frames()) != 2 {
+		t.Fatalf("0x0 logical screen decoded as %dx%d (%d frames), want 80x80 (2 frames)", anim.Width(), anim.Height(), len(anim.Frames()))
+	}
+}
+
+func TestAPNGRejectsFrameCountMismatchAndLateIDAT(t *testing.T) {
+	writeChunk := func(buf *bytes.Buffer, tag string, data []byte) {
+		var h [8]byte
+		binary.BigEndian.PutUint32(h[0:4], uint32(len(data)))
+		copy(h[4:8], tag)
+		buf.Write(h[:])
+		buf.Write(data)
+		crc := crc32.NewIEEE()
+		_, _ = crc.Write(h[4:8])
+		_, _ = crc.Write(data)
+		var tail [4]byte
+		binary.BigEndian.PutUint32(tail[:], crc.Sum32())
+		buf.Write(tail[:])
+	}
+
+	valid, err := lookmedia.EncodeAPNG([]lookmedia.Frame{
+		lookmedia.NewFrame(solidRGBA(64, 64, color.RGBA{220, 40, 40, 255}), 120),
+		lookmedia.NewFrame(solidRGBA(64, 64, color.RGBA{40, 200, 60, 255}), 120),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Patch acTL num_frames from 2 to 3 (truncated multi-frame APNG).
+	var mismatch bytes.Buffer
+	mismatch.Write(valid[:8])
+	for pos := 8; pos+12 <= len(valid); {
+		n := int(binary.BigEndian.Uint32(valid[pos : pos+4]))
+		tag := string(valid[pos+4 : pos+8])
+		data := append([]byte(nil), valid[pos+8:pos+8+n]...)
+		pos += 12 + n
+		if tag == "acTL" {
+			binary.BigEndian.PutUint32(data[0:4], 3)
+		}
+		writeChunk(&mismatch, tag, data)
+	}
+	if _, err := lookmedia.Decode(mismatch.Bytes()); !errors.Is(err, lookmedia.ErrNotImage) {
+		t.Fatalf("APNG with mismatched acTL num_frames: got %v, want ErrNotImage", err)
+	}
+
+	// Truncate after frame 0 while acTL still claims 2 frames (previously fell back to 1-frame PNG).
+	var truncatedSingle bytes.Buffer
+	truncatedSingle.Write(valid[:8])
+	fcCount := 0
+	for pos := 8; pos+12 <= len(valid); {
+		n := int(binary.BigEndian.Uint32(valid[pos : pos+4]))
+		tag := string(valid[pos+4 : pos+8])
+		data := valid[pos+8 : pos+8+n]
+		pos += 12 + n
+		if tag == "fcTL" {
+			fcCount++
+			if fcCount > 1 {
+				writeChunk(&truncatedSingle, "IEND", nil)
+				break
+			}
+		}
+		writeChunk(&truncatedSingle, tag, data)
+	}
+	if _, err := lookmedia.Decode(truncatedSingle.Bytes()); !errors.Is(err, lookmedia.ErrNotImage) {
+		t.Fatalf("truncated 2-frame APNG with 1 fcTL: got %v, want ErrNotImage", err)
+	}
+
+	// Inject a stray IDAT after frame 1's fcTL.
+	var lateIDAT bytes.Buffer
+	lateIDAT.Write(valid[:8])
+	fcCount = 0
+	for pos := 8; pos+12 <= len(valid); {
+		n := int(binary.BigEndian.Uint32(valid[pos : pos+4]))
+		tag := string(valid[pos+4 : pos+8])
+		data := valid[pos+8 : pos+8+n]
+		pos += 12 + n
+		writeChunk(&lateIDAT, tag, data)
+		if tag == "fcTL" {
+			fcCount++
+			if fcCount == 2 {
+				writeChunk(&lateIDAT, "IDAT", []byte{0x00})
+			}
+		}
+	}
+	if _, err := lookmedia.Decode(lateIDAT.Bytes()); !errors.Is(err, lookmedia.ErrNotImage) {
+		t.Fatalf("APNG with late IDAT after second fcTL: got %v, want ErrNotImage", err)
+	}
+}
+
+func TestMergeIdenticalFramesWithSubImageStrides(t *testing.T) {
+	atlasA := solidRGBA(128, 128, color.RGBA{200, 40, 60, 255})
+	atlasB := solidRGBA(128, 128, color.RGBA{200, 40, 60, 255})
+	// Differ only outside the 64x64 sub-image region (x >= 64 and y >= 64).
+	atlasB.SetRGBA(70, 0, color.RGBA{10, 220, 30, 255})
+	atlasB.SetRGBA(0, 70, color.RGBA{10, 220, 30, 255})
+
+	subA := atlasA.SubImage(image.Rect(0, 0, 64, 64)).(*image.RGBA)
+	subB := atlasB.SubImage(image.Rect(0, 0, 64, 64)).(*image.RGBA)
+	merged := lookmedia.MergeIdenticalFrames([]lookmedia.Frame{
+		lookmedia.NewFrame(subA, 120),
+		lookmedia.NewFrame(subB, 180),
+	})
+	if len(merged) != 1 || merged[0].DelayMS() != 0 {
+		t.Fatalf("sub-images with identical 64x64 pixels did not merge: len=%d delay=%d", len(merged), merged[0].DelayMS())
+	}
+}

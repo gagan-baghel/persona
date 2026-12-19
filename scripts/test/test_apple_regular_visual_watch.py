@@ -528,6 +528,107 @@ class VisualObserverTests(unittest.TestCase):
             self.assertEqual(visual.launch_system(UDID, self.destination), 124)
         self.assertIn("timed out", (self.destination / "launch-system-after-60s.txt").read_text())
 
+    def test_launchctl_streams_past_sample_limit_for_unrelated_services(self):
+        self.destination.mkdir(parents=True)
+        real_popen = subprocess.Popen
+        def fake_popen(command, **kwargs):
+            return real_popen([
+                sys.executable, "-c",
+                "import sys\n"
+                "for idx in range(2500):\n"
+                "    sys.stdout.write(f'unrelated.service.{idx}\\n  state = running\\n"
+                "  program = /usr/libexec/unrelated --arg={idx:06d}\\n')\n"
+                "sys.stdout.write('org.example.persona.ci\\n  state = waiting\\n  pid = 41\\n"
+                "  runs = 1\\n  last exit code = 0\\n')\n"
+            ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        with mock.patch.object(visual.subprocess, "Popen", side_effect=fake_popen):
+            self.assertEqual(visual.launch_system(UDID, self.destination), 0)
+        path = self.destination / "launch-system-after-60s.txt"
+        self.assertEqual(path.read_text(),
+                         "org.example.persona.ci\nstate = waiting\npid = 41\nruns = 1\nlast exit code = 0\n")
+        self.assertEqual(path.with_suffix(path.suffix + ".status.txt").read_text(), "0\n")
+        self.assertFalse(path.with_suffix(path.suffix + ".command").exists())
+
+    def test_launchctl_skips_non_utf8_unrelated_lines_without_crashing(self):
+        self.destination.mkdir(parents=True)
+        real_popen = subprocess.Popen
+        def fake_popen(command, **kwargs):
+            return real_popen([
+                sys.executable, "-c",
+                "import sys\n"
+                "sys.stdout.buffer.write("
+                "b'unrelated.service\\n  env = \\xff\\xfe\\n'"
+                "b'org.example.persona.ci\\n  state = running\\n  pid = 77\\n'"
+                "b'other.\\xff.service\\n  state = waiting\\n'"
+                ")\n"
+            ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        with mock.patch.object(visual.subprocess, "Popen", side_effect=fake_popen):
+            self.assertEqual(visual.launch_system(UDID, self.destination), 0)
+        path = self.destination / "launch-system-after-60s.txt"
+        self.assertEqual(path.read_text(), "org.example.persona.ci\nstate = running\npid = 77\n")
+        self.assertFalse(path.with_suffix(path.suffix + ".command").exists())
+
+    def test_launchctl_raw_limit_stops_runaway_output_and_cleans_temp_file(self):
+        self.destination.mkdir(parents=True)
+        real_popen = subprocess.Popen
+        def fake_popen(command, **kwargs):
+            return real_popen([
+                sys.executable, "-c",
+                "import sys\n"
+                "sys.stdout.write('org.example.persona.ci\\n  state = waiting\\n')\n"
+                "for idx in range(500):\n"
+                "    sys.stdout.write(f'unrelated.service.{idx}\\n  program = /usr/libexec/unrelated-{idx:040d}\\n')\n"
+            ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        with mock.patch.object(visual.launch, "RAW_LOG_BYTES", 16 * 1024), \
+                mock.patch.object(visual.subprocess, "Popen", side_effect=fake_popen):
+            self.assertEqual(visual.launch_system(UDID, self.destination), 125)
+        path = self.destination / "launch-system-after-60s.txt"
+        self.assertFalse(path.exists())
+        self.assertFalse(path.with_suffix(path.suffix + ".command").exists())
+        self.assertEqual(path.with_suffix(path.suffix + ".status.txt").read_text(), "output-limit\n")
+
+    def test_launchctl_long_unterminated_line_hits_output_limit_and_cleans_temp_file(self):
+        self.destination.mkdir(parents=True)
+        real_popen = subprocess.Popen
+        def fake_popen(command, **kwargs):
+            return real_popen([
+                sys.executable, "-c",
+                f"import sys; sys.stdout.write('x' * ({visual.watch.MAX_SAMPLE_BYTES} + 1024))"
+            ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        with mock.patch.object(visual.subprocess, "Popen", side_effect=fake_popen):
+            self.assertEqual(visual.launch_system(UDID, self.destination), 125)
+        path = self.destination / "launch-system-after-60s.txt"
+        self.assertFalse(path.exists())
+        self.assertFalse(path.with_suffix(path.suffix + ".command").exists())
+        self.assertEqual(path.with_suffix(path.suffix + ".status.txt").read_text(), "output-limit\n")
+
+    def test_launchctl_failure_and_timeout_remove_command_temp_file(self):
+        self.destination.mkdir(parents=True)
+        real_popen = subprocess.Popen
+        path = self.destination / "launch-system-after-60s.txt"
+        command_path = path.with_suffix(path.suffix + ".command")
+
+        def failing_popen(command, **kwargs):
+            return real_popen([
+                sys.executable, "-c",
+                "import sys; sys.stdout.write('org.example.persona.ci\\n  state = running\\n'); sys.exit(1)"
+            ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        with mock.patch.object(visual.subprocess, "Popen", side_effect=failing_popen):
+            self.assertEqual(visual.launch_system(UDID, self.destination), 127)
+        self.assertFalse(command_path.exists())
+        self.assertEqual(path.with_suffix(path.suffix + ".status.txt").read_text(), "unavailable: command-failure\n")
+
+        def hanging_popen(command, **kwargs):
+            return real_popen([
+                sys.executable, "-c",
+                "import threading; threading.Event().wait()"
+            ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        with mock.patch.object(visual.subprocess, "Popen", side_effect=hanging_popen), \
+                mock.patch.object(visual.watch.time, "monotonic", side_effect=[0, 0, 11]):
+            self.assertEqual(visual.launch_system(UDID, self.destination), 124)
+        self.assertFalse(command_path.exists())
+        self.assertEqual(path.with_suffix(path.suffix + ".status.txt").read_text(), "124\n")
+
 
 if __name__ == "__main__":
     unittest.main()

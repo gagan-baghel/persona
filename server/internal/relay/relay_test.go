@@ -3,19 +3,27 @@ package relay
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apns"
@@ -63,26 +71,31 @@ func call(h http.Handler, path, auth string, body any) (int, map[string]any) {
 	return w.Code, out
 }
 
-func register(t *testing.T, h http.Handler) string {
-	code, out := call(h, "/relay/v1/register", "", map[string]string{"apns_token": devTok, "env": "sandbox", "topic": topic})
-	if code != 200 {
-		t.Fatalf("register: %d %v", code, out)
+func expectStatus(t *testing.T, h http.Handler, path, grant string, request any, want int) map[string]any {
+	t.Helper()
+	code, body := call(h, path, grant, request)
+	if code != want {
+		t.Fatalf("%s: got %d %v, want %d", path, code, body, want)
 	}
-	return out["grant"].(string)
+	return body
 }
+
+func registerTopic(t *testing.T, h http.Handler, topic string) string {
+	t.Helper()
+	body := expectStatus(t, h, "/relay/v1/register", "", map[string]string{"apns_token": devTok, "env": "sandbox", "topic": topic}, 200)
+	return body["grant"].(string)
+}
+
+func register(t *testing.T, h http.Handler) string     { return registerTopic(t, h, topic) }
+func registerVoIP(t *testing.T, h http.Handler) string { return registerTopic(t, h, topic+".voip") }
 
 var sealed = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 120))
 
 func TestAlertCarriesOnlyTheSealedPayload(t *testing.T) {
 	_, f, h := newTest(t)
 	g := register(t, h)
-	if strings.Contains(g, devTok) {
-		t.Fatal("grant shows the device token")
-	}
-	code, out := call(h, "/relay/v1/push", g, PushRequest{Type: "alert", Sealed: sealed, CollapseID: "abc123"})
-	if code != 200 {
-		t.Fatalf("push: %d %v", code, out)
-	}
+	requiref(t, !strings.Contains(g, devTok), "grant shows the device token")
+	expectStatus(t, h, "/relay/v1/push", g, PushRequest{Type: "alert", Sealed: sealed, CollapseID: "abc123"}, 200)
 	r := f.got[0]
 	if r.Token != devTok || r.Env != "sandbox" || r.Topic != topic || r.PushType != "alert" || r.Priority != "10" || r.CollapseID != "abc123" {
 		t.Fatalf("request %+v", r)
@@ -99,9 +112,7 @@ func TestAlertCarriesOnlyTheSealedPayload(t *testing.T) {
 func TestBackgroundIsLowPriority(t *testing.T) {
 	_, f, h := newTest(t)
 	g := register(t, h)
-	if code, out := call(h, "/relay/v1/push", g, PushRequest{Type: "background", Priority: "10", Sealed: sealed}); code != 200 {
-		t.Fatalf("push: %d %v", code, out)
-	}
+	expectStatus(t, h, "/relay/v1/push", g, PushRequest{Type: "background", Priority: "10", Sealed: sealed}, 200)
 	r := f.got[0]
 	if r.PushType != "background" || r.Priority != "5" || !bytes.Contains(r.Body, []byte(`"content-available":1`)) || bytes.Contains(r.Body, []byte("alert")) {
 		t.Fatalf("request %+v %s", r, r.Body)
@@ -112,53 +123,30 @@ func TestLiveActivityPassesItsAPS(t *testing.T) {
 	_, f, h := newTest(t)
 	g := register(t, h)
 	aps := map[string]any{"event": "update", "timestamp": 1, "content-state": map[string]any{"phase": "working"}}
-	if code, out := call(h, "/relay/v1/push", g, PushRequest{Type: "liveactivity", Token: "ABCDEF0123456789ABCDEF0123456789", Priority: "5", APS: aps}); code != 200 {
-		t.Fatalf("push: %d %v", code, out)
-	}
+	expectStatus(t, h, "/relay/v1/push", g, PushRequest{Type: "liveactivity", Token: "ABCDEF0123456789ABCDEF0123456789", Priority: "5", APS: aps}, 200)
 	r := f.got[0]
-	if r.Token != "abcdef0123456789abcdef0123456789" || r.PushType != "liveactivity" || r.Priority != "5" || r.Topic != topic {
-		t.Fatalf("request %+v", r)
-	}
+	requiref(t, r.Token == "abcdef0123456789abcdef0123456789" && r.PushType == "liveactivity" && r.Priority == "5" && r.Topic == topic, "request %+v", r)
 	// An alert only starts an activity; an update cannot carry one.
 	aps["alert"] = map[string]any{"title": "x", "body": "y"}
-	if code, _ := call(h, "/relay/v1/push", g, PushRequest{Type: "liveactivity", Token: "abcdef0123456789abcdef0123456789", APS: aps}); code != 400 {
-		t.Fatalf("alert on update: %d", code)
-	}
+	expectStatus(t, h, "/relay/v1/push", g, PushRequest{Type: "liveactivity", Token: "abcdef0123456789abcdef0123456789", APS: aps}, 400)
 	aps["event"] = "start"
-	if code, _ := call(h, "/relay/v1/push", g, PushRequest{Type: "liveactivity", Token: "abcdef0123456789abcdef0123456789", APS: aps}); code != 200 {
-		t.Fatalf("alert on start: %d", code)
-	}
+	expectStatus(t, h, "/relay/v1/push", g, PushRequest{Type: "liveactivity", Token: "abcdef0123456789abcdef0123456789", APS: aps}, 200)
 	delete(aps, "alert")
 	aps["event"] = "update"
 	// Anything else than the Live Activity keys is refused (no smuggled alerts with sounds, categories…).
 	aps["mutable-content"] = 1
-	if code, _ := call(h, "/relay/v1/push", g, PushRequest{Type: "liveactivity", Token: "abcdef0123456789abcdef0123456789", APS: aps}); code != 400 {
-		t.Fatalf("extra aps key: %d", code)
-	}
+	expectStatus(t, h, "/relay/v1/push", g, PushRequest{Type: "liveactivity", Token: "abcdef0123456789abcdef0123456789", APS: aps}, 400)
 }
 
-func registerVoIP(t *testing.T, h http.Handler) string {
-	code, out := call(h, "/relay/v1/register", "", map[string]string{"apns_token": devTok, "env": "sandbox", "topic": topic + ".voip"})
-	if code != 200 {
-		t.Fatalf("register voip: %d %v", code, out)
-	}
-	return out["grant"].(string)
-}
-
-// TestVoIPCarriesOnlyTheSealedPayload: an urgent call's push has no aps (PushKit hands it to the app, which names the
-// call from the sealed payload), goes out at priority 10 on the ".voip" topic, and expires within a minute.
+// PushKit receives only the sealed data, at high priority and with a short expiry.
 func TestVoIPCarriesOnlyTheSealedPayload(t *testing.T) {
 	s, f, h := newTest(t)
 	now := time.Unix(1_800_000_000, 0)
 	s.now = func() time.Time { return now }
 	g := registerVoIP(t, h)
-	if code, out := call(h, "/relay/v1/push", g, PushRequest{Type: "voip", Priority: "5", Sealed: sealed, CollapseID: "c0ffee"}); code != 200 {
-		t.Fatalf("push: %d %v", code, out)
-	}
+	expectStatus(t, h, "/relay/v1/push", g, PushRequest{Type: "voip", Priority: "5", Sealed: sealed, CollapseID: "c0ffee"}, 200)
 	r := f.got[0]
-	if r.Token != devTok || r.Topic != topic+".voip" || r.PushType != "voip" || r.Priority != "10" || r.CollapseID != "c0ffee" {
-		t.Fatalf("request %+v", r)
-	}
+	requiref(t, r.Token == devTok && r.Topic == topic+".voip" && r.PushType == "voip" && r.Priority == "10" && r.CollapseID == "c0ffee", "request %+v", r)
 	if r.Expiration != now.Unix()+30 {
 		t.Fatalf("expiration %d, want now+30", r.Expiration-now.Unix())
 	}
@@ -168,17 +156,14 @@ func TestVoIPCarriesOnlyTheSealedPayload(t *testing.T) {
 		t.Fatalf("payload %s", r.Body)
 	}
 	for ttl, want := range map[int]int64{5: 5, 60: 60, 600: 60} {
-		if code, _ := call(h, "/relay/v1/push", g, PushRequest{Type: "voip", Sealed: sealed, TTL: ttl}); code != 200 {
-			t.Fatalf("ttl %d: %d", ttl, code)
-		}
+		expectStatus(t, h, "/relay/v1/push", g, PushRequest{Type: "voip", Sealed: sealed, TTL: ttl}, 200)
 		if got := f.got[len(f.got)-1].Expiration - now.Unix(); got != want {
 			t.Errorf("ttl %d: expires in %d s, want %d", ttl, got, want)
 		}
 	}
 }
 
-// TestVoIPGrantsDoNotMix: a VoIP grant carries only voip pushes and an ordinary grant none, and only the served
-// bundle's ".voip" topic registers.
+// The registration topic and push type must agree on VoIP.
 func TestVoIPGrantsDoNotMix(t *testing.T) {
 	_, f, h := newTest(t)
 	voip, plain := registerVoIP(t, h), register(t, h)
@@ -218,13 +203,9 @@ func TestVoIPRateLimit(t *testing.T) {
 			ok++
 		}
 	}
-	if ok != voipBurst {
-		t.Fatalf("burst let %d calls through, want %d", ok, voipBurst)
-	}
+	requiref(t, ok == voipBurst, "burst let %d calls through, want %d", ok, voipBurst)
 	now = now.Add(5 * time.Minute)
-	if code, _ := call(h, "/relay/v1/push", g, PushRequest{Type: "voip", Sealed: sealed}); code != 200 {
-		t.Fatalf("after five minutes: %d", code)
-	}
+	expectStatus(t, h, "/relay/v1/push", g, PushRequest{Type: "voip", Sealed: sealed}, 200)
 }
 
 func TestHealthListsPushTypes(t *testing.T) {
@@ -301,13 +282,10 @@ func TestDeadTokenIs410(t *testing.T) {
 	f.resp = apns.Result{Status: 400, Reason: "BadDeviceToken"}
 	g := register(t, h)
 	code, out := call(h, "/relay/v1/push", g, PushRequest{Type: "alert", Sealed: sealed})
-	if code != 410 || out["reason"] != "BadDeviceToken" {
-		t.Fatalf("%d %v", code, out)
-	}
+	requiref(t, code == 410 && out["reason"] == "BadDeviceToken", "%d %v", code, out)
 }
 
-// APNs' answers that may pass are 502 (the hub tries again); its permanent rejections are 422 with APNs' reason, so
-// the hub neither tries them again nor reads them as a stale grant (401).
+// Transient APNs errors map to 502 and permanent rejections to 422.
 func TestAPNsRejectStatus(t *testing.T) {
 	_, f, h := newTest(t)
 	g := register(t, h)
@@ -343,95 +321,55 @@ func TestRateLimits(t *testing.T) {
 			ok++
 		}
 	}
-	if ok != pushBurst {
-		t.Fatalf("burst let %d through, want %d", ok, pushBurst)
-	}
+	requiref(t, ok == pushBurst, "burst let %d through, want %d", ok, pushBurst)
 	// A fresh grant for the same device shares its budget.
-	if code, _ := call(h, "/relay/v1/push", register(t, h), PushRequest{Type: "alert", Sealed: sealed}); code != 429 {
-		t.Fatalf("new grant: %d", code)
-	}
+	expectStatus(t, h, "/relay/v1/push", register(t, h), PushRequest{Type: "alert", Sealed: sealed}, 429)
 	now = now.Add(time.Minute)
-	if code, _ := call(h, "/relay/v1/push", g, PushRequest{Type: "alert", Sealed: sealed}); code != 200 {
-		t.Fatalf("after a minute: %d", code)
-	}
+	expectStatus(t, h, "/relay/v1/push", g, PushRequest{Type: "alert", Sealed: sealed}, 200)
 	regs := 0
 	for range regBurst + 5 {
 		if code, _ := call(h, "/relay/v1/register", "", map[string]string{"apns_token": devTok, "env": "sandbox", "topic": topic}); code == 200 {
 			regs++
 		}
 	}
-	if regs >= regBurst+5 {
-		t.Fatal("registration not limited")
-	}
+	requiref(t, !(regs >= regBurst+5), "registration not limited")
 }
 
-// TestLimiterSweepsAtMostOncePerRefill: past sweepAbove keys a new key forgets the buckets that have refilled, but not
-// again within one refill time, so a flood of new keys does not scan the whole table for each. The answers stay the same.
-func TestLimiterSweepsAtMostOncePerRefill(t *testing.T) {
+func (l *limiter) allowAt(key string, at time.Time) bool {
+	return l.allow(key, func() time.Time { return at })
+}
+
+func TestLimiterReusesRefilledBucketsBeforeActiveOnes(t *testing.T) {
 	l := newLimiter(regPerMin, regBurst)
-	add := func(prefix string, n int, at time.Time) {
-		t.Helper()
-		for i := range n {
-			if !l.allow(prefix+strconv.Itoa(i), at) {
-				t.Fatalf("new key %s%d refused", prefix, i)
-			}
+	l.maxKeys = 3
+	start := time.Unix(100, 0)
+	for _, k := range []string{"busy", "idle", "also idle"} {
+		l.allowAt(k, start)
+	}
+	at := start.Add(l.refill + time.Nanosecond)
+	for range regBurst {
+		requiref(t, l.allowAt("busy", at), "active key lost earned balance")
+	}
+	for _, k := range []string{"new", "another"} {
+		if !l.allowAt(k, at) {
+			t.Fatal("refilled idle seat did not admit", k)
 		}
 	}
-	burst := func(key string, at time.Time) (n int) {
-		for range regBurst + 5 {
-			if l.allow(key, at) {
-				n++
-			}
-		}
-		return n
-	}
-	check := func(when string, buckets int, swept time.Time) {
-		t.Helper()
-		if len(l.buckets) != buckets || !l.swept.Equal(swept) {
-			t.Fatalf("%s: %d buckets, swept at %v; want %d, %v", when, len(l.buckets), l.swept, buckets, swept)
-		}
-	}
-	t0 := time.Unix(1_800_000_000, 0)
-	add("ip:old", sweepAbove+1, t0)
-	check("filled", sweepAbove+1, time.Time{})
-
-	// The first new key past the size sweeps; every bucket is fresh, so none goes.
-	t1 := t0.Add(l.refill / 2)
-	add("ip:a", 1, t1)
-	check("first sweep", sweepAbove+2, t1)
-
-	// The old buckets have refilled, but the last sweep was less than one refill time ago: new keys do not sweep.
-	t2 := t0.Add(l.refill + time.Millisecond)
-	add("ip:b", 1000, t2)
-	check("within a refill time of the sweep", sweepAbove+1002, t1)
-	// A refilled bucket that stayed answers like the new one it would have become: a full burst.
-	if got := burst("ip:old0", t2); got != regBurst {
-		t.Fatalf("kept refilled bucket allowed %d, want %d", got, regBurst)
-	}
-
-	// One refill time after the last sweep, a new key forgets every bucket that has refilled. Kept: ip:a0 (exactly one
-	// refill time old), ip:old0 (spent at t2), the 1000 ip:b keys and ip:c0.
-	t3 := t1.Add(l.refill)
-	add("ip:c", 1, t3)
-	check("second sweep", 1003, t3)
-	if got := burst("ip:old1", t3); got != regBurst {
-		t.Fatalf("forgotten key allowed %d, want a full burst of %d", got, regBurst)
-	}
-	if got := burst("ip:old0", t3); got >= regBurst {
-		t.Fatalf("key spent half a refill time ago allowed %d, want fewer than %d", got, regBurst)
-	}
+	requiref(t, !l.allowAt("busy", at) && len(l.buckets) == l.maxKeys, "recycling an idle seat reset an active bucket")
 }
 
-// BenchmarkLimiterManyFreshKeys: new keys arriving while the table is past sweepAbove and every bucket is still fresh.
+// BenchmarkLimiterManyFreshKeys: distinct keys arriving while every tracked bucket is fresh.
 func BenchmarkLimiterManyFreshKeys(b *testing.B) {
 	l := newLimiter(regPerMin, regBurst)
 	now := time.Unix(1_800_000_000, 0)
-	for i := range sweepAbove + 1 {
-		l.allow("ip:seed"+strconv.Itoa(i), now)
+	for i := range maxBuckets/2 + 1 {
+		l.allowAt("ip:seed"+strconv.Itoa(i), now)
 	}
+	var key [32]byte
+	prefix := copy(key[:], "ip:new")
 	b.ResetTimer()
 	for i := range b.N {
-		l.allow("ip:new"+strconv.Itoa(i), now)
+		l.allowAt(string(strconv.AppendInt(key[:prefix], int64(i), 10)), now)
 	}
 	b.ReportMetric(float64(len(l.buckets)), "buckets")
 }
@@ -455,13 +393,11 @@ func TestProxySecret(t *testing.T) {
 	r = httptest.NewRequest("POST", "/", nil)
 	r.RemoteAddr = "192.0.2.1:1"
 	r.Header.Set("X-Forwarded-For", "198.51.100.7, 203.0.113.9")
-	if s.clientIP(r) != "198.51.100.7" {
+	if s.clientIP(r).String() != "198.51.100.7" {
 		t.Fatalf("client %s", s.clientIP(r))
 	}
 	plain, _, _ := newTest(t)
-	if plain.clientIP(r) != "192.0.2.1" {
-		t.Fatal("trusted X-Forwarded-For without a proxy secret")
-	}
+	requiref(t, plain.clientIP(r).String() == "192.0.2.1", "trusted X-Forwarded-For without a proxy secret")
 }
 
 // TestNewRefusesBlankTopic: a blank entry in relay.json's topics matches no app and hides a config mistake.
@@ -519,9 +455,7 @@ func TestServeShutdownDrainsInFlightRequest(t *testing.T) {
 	}
 	select {
 	case err := <-served:
-		if err != nil {
-			t.Fatalf("serve = %v, want nil", err)
-		}
+		requiref(t, err == nil, "serve = %v, want nil", err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("serve did not return after the drain")
 	}
@@ -542,18 +476,13 @@ func TestServeShutdownGraceExceeded(t *testing.T) {
 	cancel()
 	select {
 	case err := <-served:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("serve = %v, want a deadline error", err)
-		}
+		requiref(t, errors.Is(err, context.DeadlineExceeded), "serve = %v, want a deadline error", err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("serve did not give up after the grace period")
 	}
 }
 
-// TestHTTPServerClosesStalledConnections: with proxy_secret unset the relay listens directly, and register reads the
-// body before checking anything. A client that sends headers and stalls the body, or leaves a keep-alive connection
-// idle, must not hold a goroutine and an fd for ever. Each case shortens only the limit it tests and waits less than
-// the other one: net/http falls back to ReadTimeout when IdleTimeout is 0, so equal values would not tell them apart.
+// Exercise both the body-read and idle-connection deadlines on a real listener.
 func TestHTTPServerClosesStalledConnections(t *testing.T) {
 	oldRead, oldIdle := readTimeout, idleTimeout
 	defer func() { readTimeout, idleTimeout = oldRead, oldIdle }()
@@ -592,5 +521,209 @@ func TestHTTPServerClosesStalledConnections(t *testing.T) {
 		if !strings.HasPrefix(string(got), tc.want) {
 			t.Fatalf("%s: answer %q, want %q...", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestPushRequiresSingleBearerSchemeCaseInsensitively(t *testing.T) {
+	_, f, h := newTest(t)
+	g := register(t, h)
+	body, _ := json.Marshal(PushRequest{Type: "alert", Sealed: sealed})
+
+	send := func(headers ...string) int {
+		r := httptest.NewRequest("POST", "/relay/v1/push", bytes.NewReader(body))
+		r.RemoteAddr = "192.0.2.1:1234"
+		for _, v := range headers {
+			r.Header.Add("Authorization", v)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+
+	if got := send(g); got != http.StatusUnauthorized {
+		t.Fatalf("bare grant without Bearer scheme = %d, want 401", got)
+	}
+	if got := send("Token " + g); got != http.StatusUnauthorized {
+		t.Fatalf("non-Bearer scheme = %d, want 401", got)
+	}
+	if got := send("Bearer "+g, "Bearer "+g); got != http.StatusUnauthorized {
+		t.Fatalf("duplicate Authorization headers = %d, want 401", got)
+	}
+	if got := send("bearer " + g); got != http.StatusOK {
+		t.Fatalf("lowercase bearer scheme = %d, want 200", got)
+	}
+	if len(f.got) != 1 {
+		t.Fatalf("sent %d pushes, want 1", len(f.got))
+	}
+}
+
+func TestRegisterAndPushBodyLimitsAndTrailingTokens(t *testing.T) {
+	_, f, h := newTest(t)
+	g := register(t, h)
+
+	postRaw := func(path, auth, raw string) int {
+		r := httptest.NewRequest("POST", path, strings.NewReader(raw))
+		r.RemoteAddr = "192.0.2.1:1234"
+		if auth != "" {
+			r.Header.Set("Authorization", "Bearer "+auth)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+
+	validReg := fmt.Sprintf(`{"apns_token":%q,"env":"sandbox","topic":%q}`, devTok, topic)
+	if got := postRaw("/relay/v1/register", "", validReg+`{"extra":1}`); got != http.StatusBadRequest {
+		t.Fatalf("register trailing JSON = %d, want 400", got)
+	}
+	if got := postRaw("/relay/v1/register", "", validReg+strings.Repeat(" ", maxBody)); got != http.StatusRequestEntityTooLarge {
+		t.Fatalf("register oversized padded body = %d, want 413", got)
+	}
+
+	validPush := fmt.Sprintf(`{"type":"alert","sealed":%q}`, sealed)
+	if got := postRaw("/relay/v1/push", g, validPush+`{"extra":1}`); got != http.StatusBadRequest {
+		t.Fatalf("push trailing JSON = %d, want 400", got)
+	}
+	if got := postRaw("/relay/v1/push", g, validPush+strings.Repeat(" ", maxBody)); got != http.StatusRequestEntityTooLarge {
+		t.Fatalf("push oversized padded body = %d, want 413", got)
+	}
+	if len(f.got) != 0 {
+		t.Fatalf("sent %d pushes on rejected bodies, want 0", len(f.got))
+	}
+}
+
+func TestRequestBodyStopsAtInvalidPrefixAndAcceptsWrappedEOF(t *testing.T) {
+	var tail bytes.Buffer
+	body := io.MultiReader(strings.NewReader("!"), io.TeeReader(strings.NewReader("unneeded"), &tail))
+	var dst struct{}
+	var syntax *json.SyntaxError
+	if err := readJSONBody(body, 12, &dst); !errors.As(err, &syntax) || tail.Len() != 0 {
+		t.Fatalf("malformed prefix: error %v, tail bytes read %d", err, tail.Len())
+	}
+	for _, length := range []int64{2, -1} {
+		body := io.MultiReader(strings.NewReader("{}"), iotest.ErrReader(fmt.Errorf("end: %w", io.EOF)))
+		if err := readJSONBody(body, length, &dst); err != nil {
+			t.Fatalf("wrapped EOF, content length %d: %v", length, err)
+		}
+	}
+}
+
+func TestDirectRegistrationQuotasIncludeIPv6Zone(t *testing.T) {
+	s, _, _ := newTest(t)
+	registerFrom := func(addr string) int {
+		r := httptest.NewRequest(http.MethodPost, "/relay/v1/register", nil)
+		r.RemoteAddr = addr
+		w := httptest.NewRecorder()
+		s.register(w, r)
+		return w.Code
+	}
+	for range regBurst {
+		requiref(t, registerFrom("[fe80::1%lan0]:42") == 400, "early limit")
+	}
+	requiref(t, registerFrom("[fe80::1%lan0]:43") == 429, "same link regained quota")
+	requiref(t, registerFrom("[fe80::1%lan1]:42") == 400, "another link lost its quota")
+}
+
+func TestLimiterSweepsIdleKeysAboveThreshold(t *testing.T) {
+	l, now := newLimiter(60, 4), time.Unix(100, 0)
+	for i := range sweepAbove + 1 {
+		requiref(t, l.allowAt(strconv.Itoa(i), now), "key %d refused", i)
+	}
+	requiref(t, l.keyCounts != nil, "count index missing")
+	requiref(t, l.allowAt("first", now), "fresh key refused")
+	firstSweep := l.swept
+	requiref(t, l.allowAt("second", now.Add(l.refill/2)) && l.swept == firstSweep, "swept early")
+	burst := func(key string, at time.Time) (n int) {
+		for n < 5 && l.allowAt(key, at) {
+			n++
+		}
+		return n
+	}
+	requiref(t, burst("0", now.Add(l.refill/2)) == 4, "retained key lost its full balance")
+	later := now.Add(l.refill + time.Nanosecond)
+	requiref(t, l.allowAt("after", later) && len(l.buckets) == 3 && l.keyCounts == nil, "stale keys or index retained")
+	requiref(t, burst("1", later) == 4 && burst("0", later) == 2, "reclamation changed a full or partial balance")
+}
+
+func TestClientIPBlankForwardedHopAndSecretCreationGuards(t *testing.T) {
+	s, _ := New(Config{Topics: []string{topic}, ProxySecret: "s3cret"}, &fakeAPNs{}, bytes.Repeat([]byte{7}, 32), t.Logf)
+	for _, xff := range []string{"   ", ", 203.0.113.9", " , "} {
+		r := httptest.NewRequest("POST", "/relay/v1/register", nil)
+		r.RemoteAddr = "192.0.2.9:4321"
+		r.Header.Set("X-Forwarded-For", xff)
+		if got := s.clientIP(r).String(); got != "192.0.2.9" {
+			t.Fatalf("clientIP(XFF=%q) = %q, want 192.0.2.9", xff, got)
+		}
+	}
+
+	// Nested secret_path parent directories are created on first run, and concurrent first-run loads agree on one secret.
+	dir := t.TempDir()
+	nested := filepath.Join(dir, "nested", "sub", "relay.secret")
+	var wg sync.WaitGroup
+	results := make([][]byte, 8)
+	errs := make([]error, 8)
+	start := make(chan struct{})
+	var creationLog bytes.Buffer
+	oldLog := log.Writer()
+	log.SetOutput(&creationLog)
+	defer log.SetOutput(oldLog)
+	for i := range results {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			results[idx], errs[idx] = loadSecret(nested)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	if strings.Count(creationLog.String(), "relay: created "+nested) != 1 {
+		t.Fatalf("creation log: %q", creationLog.String())
+	}
+	for i, err := range errs {
+		if err != nil || len(results[i]) != 32 || !bytes.Equal(results[i], results[0]) {
+			t.Fatalf("concurrent loadSecret[%d] = (%x, %v), want 32-byte match with %x", i, results[i], err, results[0])
+		}
+	}
+
+	// With HOME unset, a ~/... secret_path must fail closed rather than resolving relative to /.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(dir, "AuthKey.p8")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rogueTarget := filepath.Join(dir, "unexpanded.secret")
+	cfgBytes, _ := json.Marshal(Config{
+		Listen:     "127.0.0.1:0",
+		APNs:       apns.Config{KeyID: "K123456789", TeamID: "T123456789", KeyPath: keyPath},
+		Topics:     []string{topic},
+		SecretPath: "~" + rogueTarget,
+	})
+	cfgPath := filepath.Join(dir, "relay.json")
+	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", "")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := Run(ctx, cfgPath); err == nil {
+		t.Fatal("Run succeeded with ~/... secret_path and empty HOME, want error")
+	}
+	if _, statErr := os.Stat(rogueTarget); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("rogue root-relative secret created at %s (stat err=%v)", rogueTarget, statErr)
+	}
+}
+
+func requiref(t *testing.T, ok bool, format string, args ...any) {
+	t.Helper()
+	if !ok {
+		t.Fatalf(format, args...)
 	}
 }

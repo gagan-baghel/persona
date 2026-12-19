@@ -20,10 +20,21 @@ type lookReadErrorStore struct {
 }
 
 func (s *lookReadErrorStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	if key == lookKey && s.readErr != nil {
-		return false, s.readErr
+	if key == lookKey {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if s.readErr != nil {
+			return false, s.readErr
+		}
 	}
 	return s.settingsStore.Setting(ctx, key, out)
+}
+
+func TestLooksClientCanceledRequestIs499(t *testing.T) {
+	h := newTestHub(t)
+	h.store = &lookReadErrorStore{readErr: context.Canceled}
+	testGETReadCancellation(t, h, "/api/v1/looks", http.StatusInternalServerError, "look: read choice: context canceled")
 }
 
 func TestLookChoiceDistinguishesReadFailure(t *testing.T) {
@@ -67,8 +78,7 @@ func TestLookRoutesRejectReadFailure(t *testing.T) {
 				request := func() (int, map[string]any) {
 					r := httptest.NewRequest(method, path, strings.NewReader(body))
 					r.RemoteAddr = "127.0.0.1:12345"
-					r.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-					r.Header.Set("Accept-Language", string(lang))
+					r.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Accept-Language": {string(lang)}}
 					w := httptest.NewRecorder()
 					mux.ServeHTTP(w, r)
 					var out map[string]any

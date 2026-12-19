@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // Workflow progress must reach the hub even when only its journal grows and the main turn stays stopped.
@@ -36,6 +37,7 @@ func TestWorkflowPollPushesJournalProgress(t *testing.T) {
 // An agent's next tool call reaches the hub within the workflow cache's pace although no count changed (#5511), the
 // same tool called again included.
 func TestWorkflowPollPushesAgentTools(t *testing.T) {
+	testkit.Slow(t, "waits on the 1 s agent poll and the 1.5 s workflow read")
 	n, f, home := herdrNode(t)
 	cwd := pollRepo(t)
 	call := func(id, tool, input string) string {

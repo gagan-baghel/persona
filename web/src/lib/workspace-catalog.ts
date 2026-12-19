@@ -48,8 +48,9 @@ export interface WorkspaceCatalogSnapshot extends WorkspaceCatalogOwner {
   workspaces: HostWorkspace[];
   /** Undefined until discovery answers, null for a failed request, otherwise the machines with partial results. */
   failedMachines?: string[] | null;
+  stale?: boolean;
 }
-export interface WorkspaceCatalogList { workspaces: HostWorkspace[]; errors?: { machine_id: string; source?: string; error: string }[] }
+export interface WorkspaceCatalogList { stale?: boolean; workspaces: HostWorkspace[]; errors?: { machine_id: string; source?: string; error: string }[] }
 
 export function workspaceCatalogOwner(): WorkspaceCatalogOwner {
   return { owner: credentialOwner(), manager: shownManager() };
@@ -64,7 +65,7 @@ export function workspaceTarget(w: HostWorkspace, owner: string, manager: string
   return { owner, manager, machineId: w.machine_id, host: w.source, workspaceId: w.source_id, cwd: w.cwd, label: w.title || w.branch || w.cwd };
 }
 
-type Transport = <T>(path: string, init?: RequestInit) => Promise<T>;
+type Transport = <T>(path: string, init?: RequestInit & { query?: Record<string, string> }) => Promise<T>;
 const sameOwner = (a: WorkspaceCatalogOwner, b: WorkspaceCatalogOwner) => a.owner === b.owner && a.manager === b.manager;
 
 /** Each credential/manager partition keeps its last successful inventory. Only the newest read can replace it. */
@@ -73,6 +74,7 @@ export class WorkspaceCatalog {
   private listeners = new Set<() => void>();
   private reads = 0;
   private controller?: AbortController;
+  private needsFresh = false;
   private watchers = 0;
   private stopPolling?: () => void;
   constructor(scope: WorkspaceCatalogOwner, private request: Transport = api, private currentOwner = workspaceCatalogOwner) {
@@ -81,8 +83,11 @@ export class WorkspaceCatalog {
   snapshot = () => this.state;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   cancel = () => { this.reads++; this.controller?.abort(); this.controller = undefined; };
-  async refresh(): Promise<void> {
+  async refresh(fresh = false): Promise<void> {
     if (!sameOwner(this.state, this.currentOwner())) return;
+    this.needsFresh ||= fresh;
+    if (this.needsFresh && typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    const requireFresh = this.needsFresh;
     this.cancel();
     const read = this.reads;
     const controller = new AbortController();
@@ -90,11 +95,12 @@ export class WorkspaceCatalog {
     try {
       // Pin even the default manager: a roster switch while this request is in flight cannot redirect it.
       const [result, { reconcileInventory }] = await Promise.all([
-        this.request<WorkspaceCatalogList>("/workspaces", { signal: controller.signal, headers: { [MANAGER_HEADER]: this.state.manager } }),
+        this.request<WorkspaceCatalogList>("/workspaces", { signal: controller.signal, headers: { [MANAGER_HEADER]: this.state.manager }, ...(requireFresh ? { query: { fresh: "1" } } : {}) }),
         import("./workspace-inventory"),
       ]);
       if (controller.signal.aborted || read !== this.reads || !sameOwner(this.state, this.currentOwner())) return;
       if (!Array.isArray(result.workspaces)) throw new Error("Invalid workspace inventory");
+      if (requireFresh && !result.stale) this.needsFresh = false;
       const next = reconcileInventory(this.state, result);
       if (next === this.state) return;
       this.state = next;
@@ -157,8 +163,7 @@ onCredentialChange(() => catalogs.forEach((catalog) => catalog.cancel()));
 
 /** Refresh after an acknowledged mutation. Returning to a hidden page always refreshes before resuming polling. */
 export function refreshWorkspaceCatalog(): Promise<void> {
-  return typeof document !== "undefined" && document.visibilityState === "hidden"
-    ? Promise.resolve() : catalogFor(workspaceCatalogOwner()).refresh();
+  return catalogFor(workspaceCatalogOwner()).refresh(true);
 }
 export function useWorkspaceCatalog(enabled: boolean): WorkspaceCatalogSnapshot {
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);

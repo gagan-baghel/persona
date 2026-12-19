@@ -1,0 +1,47 @@
+{
+  "forbidden": ["fixture sample alpha", "fixture sample beta", "fixture sample gamma", "/__checkup_fixture__/private/setup.json"],
+  "cases": [
+    {
+      "name": "healthy",
+      "hub": "ok",
+      "launcher": "ok",
+      "model": "ok",
+      "execution": "ok",
+      "channel": "available",
+      "connector": "available",
+      "permission_status": "ok",
+      "permission_value": "on",
+      "push": "ok",
+      "paired": true,
+      "status": "ok",
+      "codes": ["hub_ok", "model_launcher_ok", "channel_ok", "connector_ok", "notification_permission_ok", "push_ok", "device_pairing_ok"]
+    },
+    {
+      "name": "degraded",
+      "launcher": "ok",
+      "model": "ok",
+      "execution": "warn",
+      "channel": "module_off",
+      "connector": "needs_setup",
+      "permission_status": "user_gesture_required",
+      "push": "warn",
+      "computer_code": "machine_pending",
+      "paired": true,
+      "status": "degraded",
+      "codes": ["hub_unverified", "model_launcher_needs_attention", "channel_ok", "connector_needs_attention", "notification_permission_unverified", "push_needs_attention", "device_pairing_needs_attention"]
+    },
+    {
+      "name": "broken",
+      "hub": "fail",
+      "model": "todo",
+      "channel": "unavailable",
+      "connector": "available",
+      "permission_status": "ok",
+      "permission_value": "off",
+      "push": "fail",
+      "computer_code": "no_machine",
+      "status": "broken",
+      "codes": ["hub_broken", "model_launcher_broken", "channel_broken", "connector_ok", "notification_permission_needs_attention", "push_broken", "device_pairing_broken"]
+    }
+  ]
+}

@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/webpush"
 )
 
 // pushWants is which devices' settings take a push.
@@ -32,24 +34,15 @@ func (w pushWants) fn() func(NotifyPrefs) bool {
 	return nil
 }
 
-// notifyDone delivers the same alert and preference decision through both channels. Only the center has apps and
-// devices: a member's computers are the center's machines. owner is the manager that asked for it: the devices that
-// turned its pushes off get none (NotifyPrefs.MutedManagers).
-func (h *Hub) notifyDone(owner, kind, machineID, machine, sessionID, title, text string, wants pushWants) {
-	h.notifyDoneUnder(owner, kind, machineID, machine, sessionID, title, text, wants, "", "", pushPolicy{level: levelFor(kind, ""), done: kind == assistantwire.NotifyDone})
-}
-
-// pushOutcome is where one push went: the devices it was handed to now (a push route, a ws_notify connection or a
-// browser's Web Push), the devices that could take this kind before their settings decided, the offline devices that
-// keep it for their next connection (notifyring.go), and the ln-mode reason the push was held ("" when it was not).
-// None of these is a delivery receipt.
+// pushOutcome counts selected, reachable and buffered devices. A grading, attention or structured-dedup hold can
+// create a held-push intercept. A mute or keyless cooldown records a drop without an intercept.
 type pushOutcome struct {
 	devices, reachable, kept int
 	held                     string
+	dropped                  string
+	gradingBasis             string
 }
 
-// reason is why nothing took the push now ("" when a device did): "no_device" when no device could take it,
-// "filtered" when every one that could turned it off, as POST /api/v1/notify answers.
 func (o pushOutcome) reason() string {
 	switch {
 	case o.devices > 0:
@@ -60,10 +53,7 @@ func (o pushOutcome) reason() string {
 	return "no_device"
 }
 
-// notifyDoneUnder is notifyDone with the push's apns-collapse-id ("": one of its own) and the recording it is about
-// ("": none; assistantwire.Notification.RecordingID), which the push and the notify carry as `recording_id`. It returns
-// where the push went, with the ln-mode reason it was held, so the assistant can tell the model whether a notify_user
-// notice reached a device, the briefing or nothing.
+// notifyDoneUnder marks the push with its collapse and recording IDs and tracks live and offline delivery.
 func (h *Hub) notifyDoneUnder(owner, kind, machineID, machine, sessionID, title, text string, wants pushWants, collapseID, recordingID string, policy pushPolicy) pushOutcome {
 	todoPushID := ""
 	if policy.cardID == "" {
@@ -75,53 +65,62 @@ func (h *Hub) notifyDoneUnder(owner, kind, machineID, machine, sessionID, title,
 		p := withInterruption(donePayloadIn(l, machineID, machine, sessionID, title, text), summaryInterruption(policy))
 		if recordingID != "" {
 			p["recording_id"] = recordingID
+			if aps, ok := p["aps"].(map[string]any); ok && strings.HasPrefix(policy.relatedKey, assistantwire.MeetingReminderKeyPrefix) {
+				aps["category"] = assistantwire.MeetingReminderCategory // a meeting reminder: the iPhone offers End on it (#22604)
+			}
 		}
 		if policy.link != "" {
 			p["link"] = policy.link // the page it opens (#19126); an app that does not know it opens what it did
 		}
 		if policy.cardID != "" {
-			// card_id: the app keeps the push until the hub's withdrawal names it (an app from before reads only
-			// interaction_id, and clears it when its card list next comes without it).
+			// Keep both keys for clients that withdraw by interaction ID.
 			p["card_id"], p["interaction_id"] = policy.cardID, policy.cardID
 		} else if todoPushID != "" {
-			// Needs-user / to-do owner pushes carry card_id and todo_id (never interaction_id) so iOS recalls them on
-			// todo-ask:<id> without NotificationWithdrawal.stale sweeping unanswered ones (#13916, #14388).
+			// Older clients must not withdraw a to-do just because it is absent from the interaction list.
 			p["card_id"], p["todo_id"] = assistantwire.TodoAskCardID(todoPushID), todoPushID
 		}
 		return p
 	}
-	var sent func(Device)
-	if policy.cardID != "" {
-		sent = func(d Device) {
-			if hasFeature(d, featureWithdraw) {
-				h.push.ownerCardPushedTo(policy.cardID, d.DeviceID)
-			}
-		}
-	} else if todoPushID != "" {
-		cardID := assistantwire.TodoAskCardID(todoPushID)
-		sent = func(d Device) {
-			if hasFeature(d, featureWithdraw) {
-				h.push.ownerCardPushedTo(cardID, d.DeviceID)
-			}
-		}
+	card := policy.cardID
+	if card == "" && todoPushID != "" {
+		card = assistantwire.TodoAskCardID(todoPushID)
 	}
 	if !h.sessionHiddenFromExtensions(machineID, sessionID) { // only of a session the extensions are shown (extension_private.go)
 		h.emitToExtensions(owner, "agent.finished", map[string]any{"machine_id": machineID, "machine": machine, "session_id": sessionID, "title": title})
 	}
-	policy.manager, policy.title, policy.body = owner, title, text
-	pushSelected, pushReachable, heldReason := h.push.sendFromPolicy(owner, policy, build, collapseID, wants.fn(), wants.quiet(), nil, sent)
-	var ws wsReach
-	if heldReason == "" {
-		ws = h.notifyWSFrom(owner, kind, build, wants.fn(), wants.quiet())
+	policy.manager, policy.machineID, policy.sessionID, policy.title, policy.body = owner, machineID, sessionID, title, text
+	out := h.notifyAcrossTransports(owner, kind, build, policy, collapseID, card, wants)
+	if policy.scheduledBriefing && out.held == "" {
+		out.gradingBasis = assistantwire.GradingBasisScheduledBriefing
 	}
-	return pushOutcome{devices: pushSelected + ws.selected, reachable: pushReachable + ws.reachable, kept: ws.kept, held: heldReason}
+	return out
 }
 
-// managerPushCollapseID is the apns-collapse-id of manager's push with notification id (assistantwire.Notification.ID;
-// "" without one): the same push asked for again once the hub no longer remembers handing it over (handedOverFor)
-// takes the place of the one the phone shows instead of adding a second. A hash of the manager and the id, so it
-// replaces only that manager's push of that id: never a card's, a decision's (td_), a notify API alert, an extension's
-// push or the hub's own.
+func (h *Hub) notifyAcrossTransports(owner, kind string, build localized, policy pushPolicy, collapse, card string, wants pushWants) pushOutcome {
+	var sent func(Device)
+	if card != "" {
+		sent = func(d Device) {
+			if hasFeature(d, featureWithdraw) {
+				h.push.ownerCardPushedTo(card, d.DeviceID)
+			}
+		}
+	}
+	fn, quiet := wants.fn(), wants.quiet()
+	selected, reachable, held, tracker, burstRes := h.push.sendFromPolicyTracked(owner, policy, build, collapse, fn, quiet, nil, sent, true, h.pushZeroAccepted)
+	return h.finishNotify(owner, kind, build, fn, quiet, selected, reachable, held, tracker, burstRes)
+}
+
+func (h *Hub) finishNotify(owner, kind string, build localized, fn func(NotifyPrefs) bool, quiet quietRule, selected, reachable int, held string, tracker *pushDeliveryTracker, burstRes pushburst.Reservation, features ...string) pushOutcome {
+	var ws wsReach
+	if held == "" {
+		ws = h.notifyWSFrom(owner, kind, build, fn, quiet, features...)
+		tracker.setLiveDelivered(ws.liveDelivered)
+		h.push.settleBurst(burstRes, selected+ws.selected > 0)
+	}
+	return pushOutcome{devices: selected + ws.selected, reachable: reachable + ws.reachable, kept: ws.kept, held: held}
+}
+
+// managerPushCollapseID namespaces repeat notices by manager, independently of cards and other push kinds.
 func managerPushCollapseID(manager, id string) string {
 	if id == "" {
 		return ""
@@ -135,31 +134,14 @@ func managerPushCollapseID(manager, id string) string {
 	return "push:" + hex.EncodeToString(sum.Sum(nil)[:16])
 }
 
-// notifyReply reminds the devices that take "needs you" pushes of an agent still waiting on the user's answer (#5096).
-// It is laid out as a finished turn's (answerable from the notification, opens the session), but nothing finished:
-// the extensions hear no agent.finished. On the WebSocket it is a "reply" notify (not "done": Android puts away the
-// finished notifications of seen sessions when it starts, and a reminder is about a seen one). owner is the manager
-// that asked for it, as for notifyDone.
-func (h *Hub) notifyReply(owner, machineID, machine, sessionID, title, text string) {
-	h.notifyReplyKeyed(owner, machineID, machine, sessionID, title, text, "")
-}
-
-// notifyReplyKeyed is notifyReply with the manager's related key for the question it waits on (low-distraction mode keeps one key
-// quiet for 12 hours after it rang): reminders of the same question merge, a new question of the same agent rings.
-// "" (an older manager) keys by the session and what it asks. Returns the held reason when suppressed.
-func (h *Hub) notifyReplyKeyed(owner, machineID, machine, sessionID, title, text, key string) string {
+func (h *Hub) notifyReplyFor(owner, notificationID, machineID, machine, sessionID, title, text, key string) string {
 	build := func(l i18n.Lang) map[string]any { return donePayloadIn(l, machineID, machine, sessionID, title, text) }
 	wants := pushWants{Kind: "input"}
-	policy := pushPolicy{kind: assistantwire.NotifyReply, level: assistantwire.LevelP0, relatedKey: replyKey(sessionID, text, key), title: title, body: text}
-	_, _, heldReason := h.push.sendFromPolicy(owner, policy, build, "", wants.fn(), wants.quiet(), nil, nil)
-	if heldReason == "" {
-		h.notifyWSFrom(owner, "reply", build, wants.fn(), wants.quiet())
-	}
-	return heldReason
+	policy := pushPolicy{kind: assistantwire.NotifyReply, level: assistantwire.LevelP0, relatedKey: replyKey(sessionID, text, key), notificationID: notificationID, title: title, body: text, gateClass: assistantwire.PushGateUrgent}
+	return h.notifyAcrossTransports(owner, "reply", build, policy, "", "", wants).held
 }
 
-// replyKey is the related key of a reply reminder: the manager's when it named one, else the session and a digest of
-// the question, so one agent's second question is not taken for a repeat of its first.
+// replyKey deduplicates retries without suppressing a different question in the same session.
 func replyKey(sessionID, text, given string) string {
 	if given = strings.TrimSpace(given); given != "" {
 		return given
@@ -168,35 +150,20 @@ func replyKey(sessionID, text, given string) string {
 	return "reply:" + sessionID + ":" + hex.EncodeToString(sum[:8])
 }
 
-// notifyDecide pushes a to-do whose conclusion waits for the owner's decision and recommends an option (#2056) to the
-// devices that take "needs you" pushes: category TODO_DECIDE, whose OK takes the recommendation, or TODO_DECIDE_OPEN,
-// with no action, when the manager says open_only (decidePayloadIn). On the WebSocket it is an "assistant" notify
-// carrying the same `todo`: a client that does not know it shows a plain notification. Nothing finished: the
-// extensions hear no agent.finished. One collapse id a to-do: a later round's push takes the place of the earlier one,
-// whose OK could only answer "already handled".
-func (h *Hub) notifyDecide(owner, machineID, machine, sessionID, title, text string, todo assistantwire.NotifyTodo) {
-	h.notifyDecideKeyed(owner, machineID, machine, sessionID, title, text, todo, "")
-}
-
-// notifyDecideKeyed is notifyDecide with the manager's related key (assistantwire.Notification). A key of the to-do
-// and a reason ("todo:<id>:decide", assistantwire.TodoPushKey) rings once while the to-do still waits on the owner for
-// it (push_todo_dedup.go); without one (an older manager) the key is the round, and each round rings as before. The
-// payload carries todo_id (never interaction_id: the iOS app clears a delivered push whose interaction_id is not in its
-// card list as stale, and a decision is never in that list) and records withdraw-capable devices under TodoAskCardID so
-// EventFleetResolved(todo-ask:<id>) recalls it (#13916).
-func (h *Hub) notifyDecideKeyed(owner, machineID, machine, sessionID, title, text string, todo assistantwire.NotifyTodo, relatedKey string) string {
+func (h *Hub) notifyDecideFor(owner, notificationID, machineID, machine, sessionID, title, text string, todo assistantwire.NotifyTodo, relatedKey string) (held string) {
 	key := strings.TrimSpace(relatedKey)
 	if _, id, _, ok := structuredPushKeyParts(key); !ok || id != todo.ID {
 		// One key a round: the same decision does not ring twice in 12 hours, but a new round of it (asked again) does.
 		key = "todo:" + todo.ID + "@" + todo.AskedAt.UTC().Format(time.RFC3339Nano)
 	}
-	if !h.push.claimTodoPush(key) {
+	todoReservation, ok := h.push.reserveTodoPush(key)
+	if !ok {
 		return interceptReasonDedup // the same to-do's decision rang and still waits on the owner
 	}
-	// The decision's card (TodoAskCardID): once the to-do no longer waits on the owner, the manager names it
-	// (EventFleetResolved) and the push leaves the devices it went to. card_id and todo_id only, never interaction_id:
-	// an app from before would clear a delivered push whose interaction_id its card list lacks, and a decision is never
-	// in it (#13916, #14388).
+	defer func() {
+		h.push.settleTodoPush(todoReservation, held == "")
+	}()
+	// To-do withdrawals use their own card ID so older apps keep them through interaction refreshes.
 	card := ""
 	if todo.ID != "" {
 		card = assistantwire.TodoAskCardID(todo.ID)
@@ -208,42 +175,13 @@ func (h *Hub) notifyDecideKeyed(owner, machineID, machine, sessionID, title, tex
 		}
 		return p
 	}
-	var sent func(Device)
-	if card != "" {
-		sent = func(d Device) {
-			if hasFeature(d, featureWithdraw) {
-				h.push.ownerCardPushedTo(card, d.DeviceID)
-			}
-		}
-	}
 	wants := pushWants{Kind: "input"}
 	sum := sha256.Sum256([]byte("todo_decide\x00" + todo.ID))
-	policy := pushPolicy{kind: assistantwire.NotifyDecide, level: assistantwire.LevelP0, relatedKey: key, title: title, body: text}
-	_, _, heldReason := h.push.sendFromPolicy(owner, policy, build, "td_"+hex.EncodeToString(sum[:12]), wants.fn(), wants.quiet(), nil, sent)
-	if heldReason == "" {
-		h.notifyWSFrom(owner, "assistant", build, wants.fn(), wants.quiet())
-	}
-	return heldReason
+	policy := pushPolicy{kind: assistantwire.NotifyDecide, level: assistantwire.LevelP0, relatedKey: key, notificationID: notificationID, title: title, body: text, gateClass: assistantwire.PushGateDecision}
+	return h.notifyAcrossTransports(owner, "assistant", build, policy, "td_"+hex.EncodeToString(sum[:12]), card, wants).held
 }
 
-// notifyInteraction pushes a new card. linkCovered: owner says its Persona Link summary rings for this card
-// (assistantwire.Notification.LinkCovered).
-func (h *Hub) notifyInteraction(owner string, ix proto.Interaction, machine string, linkCovered bool) {
-	h.notifyInteractionAt(owner, ix, machine, linkCovered, "", "")
-}
-
-// notifyInteractionAt is notifyInteraction with the manager's push level and related key for low-distraction mode (push_quiet.go):
-// "" is a card's own, P0 keyed by the card. A supervisor's escalation names P1 when what it asks is not the owner's
-// alone, and low-distraction mode then holds it for the "Needs you" list instead of alerting.
-func (h *Hub) notifyInteractionAt(owner string, ix proto.Interaction, machine string, linkCovered bool, level, key string) {
-	h.notifyInteractionHinted(owner, ix, machine, linkCovered, level, key, "", "")
-}
-
-// notifyInteractionHinted is notifyInteractionAt with what an attention mode reads of the card (push_attention.go): its
-// depth (assistantwire.DepthDeep for a plan or a long review) and the track it comes from ("" for none). It returns
-// where the card's push went: the devices it was handed to (push routes and ws_notify connections), the ones that could
-// take it, the offline ones that keep it, or the reason it was held.
-func (h *Hub) notifyInteractionHinted(owner string, ix proto.Interaction, machine string, linkCovered bool, level, key, depth, track string) pushOutcome {
+func (h *Hub) notifyInteractionFor(owner, notificationID string, ix proto.Interaction, machine string, linkCovered bool, level, key, depth, track string, gateClass assistantwire.PushGateClass) (out pushOutcome) {
 	switch level {
 	case assistantwire.LevelP0, assistantwire.LevelP1, assistantwire.LevelP2:
 	default:
@@ -252,9 +190,13 @@ func (h *Hub) notifyInteractionHinted(owner string, ix proto.Interaction, machin
 	if key = strings.TrimSpace(key); key == "" {
 		key = "ix:" + ix.ID
 	}
-	if !h.push.claimTodoPushCard(key, ix.ID) {
+	todoReservation, ok := h.push.reserveTodoPushCard(key, ix.ID)
+	if !ok {
 		return pushOutcome{held: interceptReasonDedup}
 	}
+	defer func() {
+		h.push.settleTodoPush(todoReservation, out.held == "" && out.dropped == "")
+	}()
 	build := func(l i18n.Lang) map[string]any { return interactionPayloadAt(l, ix, machine, level) }
 	summary := ix.Summary
 	if ix.Private { // a Just me turn's card: what it asks stays in the app
@@ -265,42 +207,20 @@ func (h *Hub) notifyInteractionHinted(owner string, ix proto.Interaction, machin
 			"interaction_id": ix.ID, "kind": ix.Kind, "summary": summary})
 	}
 	wants := pushWants{Kind: "input"}
-	var (
-		selected, reachable int
-		heldReason          string
-		ws                  wsReach
-	)
+	fn, quiet := wants.fn(), wants.quiet()
+	var only func(Device) bool
+	var features []string
 	if ix.Kind == proto.IxElicitation {
-		// Only what can show an MCP form or link: the phones that registered for one (#2433; a tap opens the card,
-		// the push has no buttons) and the connections that declared it.
-		policy := pushPolicy{kind: assistantwire.NotifyInput, level: level, relatedKey: key, title: summary, depth: depth, track: track}
-		selected, reachable, heldReason = h.push.sendCard(owner, policy, build, ix.ID, wants.fn(), wants.quiet(), takesElicitation)
-		if heldReason == "" {
-			ws = h.notifyWSFrom(owner, "interaction", build, wants.fn(), wants.quiet(), "elicitation")
-		}
+		only, features = takesElicitation, []string{"elicitation"}
 	} else {
-		// A card owner's Persona Link summary rings for: "Phone Muted" holds it back while one of owner's Persona Link
-		// desktops is there too (desktops.go); which cards those are is owner's to say. The desktop app's online check
-		// follows in sendCard and notifyWSFrom.
-		fn := alertWanted(wants.fn(), linkCovered && h.linkDesktopOnline(owner))
-		policy := pushPolicy{kind: assistantwire.NotifyInput, level: level, relatedKey: key, title: summary, depth: depth, track: track}
-		selected, reachable, heldReason = h.push.sendCard(owner, policy, build, ix.ID, fn, wants.quiet(), nil)
-		if heldReason == "" {
-			ws = h.notifyWSFrom(owner, "interaction", build, fn, wants.quiet())
-		}
+		fn = alertWanted(fn, linkCovered && h.linkDesktopOnline(owner))
 	}
-	return pushOutcome{devices: selected + ws.selected, reachable: reachable + ws.reachable, kept: ws.kept, held: heldReason}
+	policy := pushPolicy{kind: assistantwire.NotifyInput, level: level, relatedKey: key, notificationID: notificationID, title: summary, depth: depth, track: track, gateClass: gateClass}
+	selected, reachable, held, tracker, burstRes := h.push.sendCardTracked(owner, policy, build, ix.ID, fn, quiet, only, true, h.pushZeroAccepted)
+	return h.finishNotify(owner, "interaction", build, fn, quiet, selected, reachable, held, tracker, burstRes, features...)
 }
 
-// notifyWSFrom projects a push onto the opt-in WebSocket notification event, written in each connection's language
-// (client.lang), by the authenticated device's preferences, even without an APNs token or key, and with what its quiet
-// hours do to it (quiethours.go): skipped, or marked "quiet" for the client to post without a sound. manager is the
-// one that asked for it: a device that turned that manager's pushes off (NotifyPrefs.MutedManagers) gets none, as with
-// its push (Pusher.sendFrom); "" is the hub's own, for every device wants takes. Returns the selected count and the
-// count of capable connections before preferences are applied, each with the browsers its Web Push went to (or could
-// go to); neither is a client delivery receipt. A device without a push route keeps what its settings take for its
-// next connection when no ws_notify socket accepts it (notifyring.go). kept counts those devices; a rejected socket
-// still counts as selected.
+// notifyWSFrom applies per-device preferences to sockets, offline rings and Web Push.
 func (h *Hub) notifyWSFrom(manager, kind string, build localized, wants func(NotifyPrefs) bool, rule quietRule, required ...string) wsReach {
 	msgs := map[i18n.Lang]map[string]any{}
 	msgIn := func(l i18n.Lang) map[string]any {
@@ -317,7 +237,8 @@ func (h *Hub) notifyWSFrom(manager, kind string, build localized, wants func(Not
 	}
 	encoded := map[form][]byte{}
 	msgFor := func(l i18n.Lang, quiet bool) []byte {
-		if b, ok := encoded[form{l, quiet}]; ok {
+		key := form{l, quiet}
+		if b, ok := encoded[key]; ok {
 			return b
 		}
 		msg := msgIn(l)
@@ -325,15 +246,11 @@ func (h *Hub) notifyWSFrom(manager, kind string, build localized, wants func(Not
 			msg = maps.Clone(msg)
 			msg["quiet"] = true
 		}
-		b, err := json.Marshal(msg)
-		if err != nil {
-			b = nil // sent nowhere, as sendJSON did
-		}
-		encoded[form{l, quiet}] = b
+		b, _ := json.Marshal(msg)
+		encoded[key] = b
 		return b
 	}
-	// Mute phone holds these back while a desktop is online, with the same rule as the APNs pushes (alertWanted): an
-	// Android phone alerts from them. desktopOnline takes h.mu, so it is read before.
+	// Read desktop state before acquiring the socket registry lock.
 	wants = alertWanted(wants, h.desktopOnline())
 	// Read before h.mu as well: the user's time zone asks the assistant's profile.
 	now, loc := time.Now(), (*time.Location)(nil)
@@ -341,91 +258,249 @@ func (h *Hub) notifyWSFrom(manager, kind string, build localized, wants func(Not
 		now, loc = h.push.now(), h.userLocation()
 	}
 	hushAll := rule == quietHushAll || h.push.attentionHushes() // the stricter of quiet mode and quiet hours
-	// wantsOn is whether device's settings take it, and whether inside its quiet hours (posted without a sound).
-	wantsOn := func(device string) (ok, quiet bool) {
+	wantsOn := func(device, credential string) (ok, quiet bool) {
 		prefs := defaultPrefs()
 		if h.push != nil {
-			prefs = h.push.prefs(device)
+			prefs = h.push.notifyPrefs(device, credential)
 		}
 		if prefs.mutes(manager) || wants != nil && !wants(prefs) {
 			return false, false
 		}
 		quiet = rule != quietNone && prefs.Quiet.activeAt(now, loc)
-		if hushAll {
-			// Quiet attention mode, or a push it already hushed: posted without a sound, never skipped for it.
-			return !(quiet && rule == quietSkip), true
-		}
-		return !(quiet && rule == quietSkip), quiet
+		return !(quiet && rule == quietSkip), quiet || hushAll
 	}
 	var reach wsReach
+	web := h.push.webPusher()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	capability := ""
+	if len(required) > 0 {
+		capability = required[0]
+	}
+	replaySockets := map[string]bool{}
+	for c := range h.clients {
+		if c.takesNotify(capability) && c.has(proto.FeatureNotifyReplay) {
+			replaySockets[c.device] = true
+		}
+	}
+	pending := h.notifyRingCandidates(capability, replaySockets)
 	live := map[string]bool{} // devices whose ws_notify socket accepted this event
 	for c := range h.clients {
-		if c.role == roleReadOnly || c.role == roleScoped || !c.has("ws_notify") {
+		if !c.takesNotify(capability) {
 			continue
 		}
-		if len(required) > 0 && !c.has(required[0]) {
+		event := pending[c.device]
+		if event.deliveryID != "" && replaySockets[c.device] && !c.has(proto.FeatureNotifyReplay) {
 			continue
 		}
 		reach.reachable++
-		ok, quiet := wantsOn(c.device)
+		ok, quiet := wantsOn(cmp.Or(c.pushDevice, c.helloDevice()), c.device)
 		if !ok {
 			continue
 		}
-		if b := msgFor(c.lang(), quiet); b != nil && c.queue(b) {
-			live[c.device] = true
+		if b := msgFor(c.lang(), quiet); b != nil {
+			if c.has(proto.FeatureNotifyReplay) {
+				b = event.frame(b)
+			}
+			if c.queue(b) {
+				live[c.device] = true
+			}
 		}
 		reach.selected++
 	}
-	reach.kept = h.ringNotify(live, required, wantsOn, msgIn, msgFor)
-	sent, capable := h.webPushNotify(kind, required, wantsOn, msgIn) // the browsers with no page open (webpush.go)
-	reach.selected += sent
-	reach.reachable += capable
+	for device, event := range pending {
+		if live[device] && (event.deliveryID == "" || !replaySockets[device]) {
+			continue
+		}
+		ok, quiet := wantsOn("", device)
+		if !ok {
+			continue
+		}
+		ring := h.rings.devices[device]
+		event.msg = msgFor(ring.lang, quiet)
+		if event.msg == nil {
+			continue
+		}
+		payload := msgIn(ring.lang)
+		event.card, _ = payload["interaction_id"].(string)
+		event.occurrence, _ = payload["interaction_created_at"].(string)
+		ring.add(event)
+		if !live[device] {
+			reach.kept++
+		}
+	}
+	browsers := web.list()
+	var open map[string]bool
+	if len(browsers) != 0 {
+		open = h.openWebDevicesLocked()
+	}
+	reach.liveDelivered = len(live) != 0
+	for _, s := range browsers {
+		if open[s.Device] || s.Credential != "" && open[credentialKey(s.Credential)] || !webSubHasFeatures(s.Features, required) {
+			continue
+		}
+		reach.reachable++
+		ok, quiet := wantsOn(s.Device, s.Credential)
+		if !ok {
+			continue
+		}
+		msg := webPushMessage(kind, msgIn(webPushLang(s, h.userLang)), quiet)
+		plain, err := fitWebPush(msg)
+		if err != nil {
+			h.logf("web push %s: %v", cmp.Or(s.Browser, s.Device), err)
+			continue
+		}
+		if !web.dispatchCurrent(s, plain, webpush.Message{TTL: webPushTTL, Urgency: webPushUrgency(kind), Topic: webpush.TopicFor(webPushTag(msg))}) {
+			continue
+		}
+		reach.selected++
+		reach.liveDelivered = true
+	}
 	return reach
 }
 
-// wsReach is where notifyWSFrom put one notify event: selected and reachable as it says, and kept, the devices
-// that keep it for their next connection (offline or rejected by every eligible socket).
+// Retirement and replacement publish under mu. Reserve the subscription's FIFO
+// position before either can invalidate this notification decision.
+func (w *webPusher) dispatchCurrent(s webSub, plain []byte, msg webpush.Message) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.currentLocked(s) {
+		return false
+	}
+	w.dispatch(s, plain, msg)
+	return true
+}
+
+func (c *client) takesNotify(required string) bool {
+	return c.role != roleReadOnly && c.role != roleScoped && c.has("ws_notify") && (required == "" || c.has(required))
+}
+
 type wsReach struct {
 	selected, reachable, kept int
+	liveDelivered             bool
 }
 
 func notifyMessage(kind string, payload map[string]any) map[string]any {
 	payload = cleanAlert(payload)
-	aps := payload["aps"].(map[string]any)
-	alert := aps["alert"].(map[string]any)
+	aps, _ := payload["aps"].(map[string]any)
+	alert, _ := aps["alert"].(map[string]any)
 	msg := map[string]any{
 		"type": "notify", "kind": kind,
 		"machine_id": payload["machine_id"], "session_id": payload["session_id"],
 		"title": alert["title"], "subtitle": alert["subtitle"], "body": alert["body"],
 	}
-	if id, ok := payload["interaction_id"]; ok {
-		msg["interaction_id"] = id
-	}
-	if at, ok := payload["interaction_created_at"]; ok {
-		msg["interaction_created_at"] = at
-	}
-	if id, ok := payload["id"]; ok { // alert: the caller's id (POST /api/v1/notify)
-		msg["id"] = id
-	}
-	if en, ok := payload["extension_notification"]; ok {
-		msg["extension_notification"] = en
-	}
-	if td, ok := payload["todo"]; ok { // a decision's push (decidePayloadIn)
-		msg["todo"] = td
-	}
-	if id, ok := payload["todo_id"]; ok { // a to-do decision or needs-user push (#13916)
-		msg["todo_id"] = id
-	}
-	if health, ok := payload["health"]; ok {
-		msg["health"] = health
-	}
-	if id, ok := payload["recording_id"]; ok { // a meeting's minutes (notifyDoneUnder)
-		msg["recording_id"] = id
-	}
-	if link, ok := payload["link"]; ok { // the page the push opens (notifyDoneUnder)
-		msg["link"] = link
+	for _, key := range [...]string{"interaction_id", "interaction_created_at", "id", "extension_notification", "todo", "todo_id", "health", "recording_id", "link", "route", "share_id", "target_kind", "artifact_id"} {
+		if value, ok := payload[key]; ok {
+			msg[key] = value
+		}
 	}
 	return msg
+}
+
+// notifyWSForCredentials delivers a security notification across live WebSocket
+// clients, offline notify rings, and Web Push strictly to enrolled credentials in allowed.
+func (h *Hub) notifyWSForCredentials(kind string, build localized, allowed map[string]bool) wsReach {
+	if len(allowed) == 0 {
+		return wsReach{}
+	}
+	msgs := map[i18n.Lang]map[string]any{}
+	msgIn := func(l i18n.Lang) map[string]any {
+		if m, ok := msgs[l]; ok {
+			return m
+		}
+		m := notifyMessage(kind, build(l))
+		msgs[l] = m
+		return m
+	}
+	encoded := map[i18n.Lang][]byte{}
+	msgFor := func(l i18n.Lang) []byte {
+		if b, ok := encoded[l]; ok {
+			return b
+		}
+		b, _ := json.Marshal(msgIn(l))
+		encoded[l] = b
+		return b
+	}
+	var reach wsReach
+	var web *webPusher
+	if h.push != nil {
+		web = h.push.webPusher()
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	replaySockets := map[string]bool{}
+	for c := range h.clients {
+		if c.takesNotify("") && allowed[c.device] && c.has(proto.FeatureNotifyReplay) {
+			replaySockets[c.device] = true
+		}
+	}
+	pending := h.notifyRingCandidates("", replaySockets)
+	live := map[string]bool{}
+	for c := range h.clients {
+		if !c.takesNotify("") || !allowed[c.device] {
+			continue
+		}
+		event := pending[c.device]
+		if event.deliveryID != "" && replaySockets[c.device] && !c.has(proto.FeatureNotifyReplay) {
+			continue
+		}
+		reach.reachable++
+		if b := msgFor(c.lang()); b != nil {
+			if c.has(proto.FeatureNotifyReplay) {
+				b = event.frame(b)
+			}
+			if c.queue(b) {
+				live[c.device] = true
+			}
+		}
+		reach.selected++
+	}
+	for device, event := range pending {
+		if !allowed[device] {
+			continue
+		}
+		if live[device] && (event.deliveryID == "" || !replaySockets[device]) {
+			continue
+		}
+		ring := h.rings.devices[device]
+		event.msg = msgFor(ring.lang)
+		if event.msg == nil {
+			continue
+		}
+		ring.add(event)
+		if !live[device] {
+			reach.kept++
+		}
+	}
+	if web == nil {
+		reach.liveDelivered = len(live) != 0
+		return reach
+	}
+	browsers := web.list()
+	var open map[string]bool
+	if len(browsers) != 0 {
+		open = h.openWebDevicesLocked()
+	}
+	reach.liveDelivered = len(live) != 0
+	for _, s := range browsers {
+		if s.Credential == "" || !allowed[s.Credential] {
+			continue
+		}
+		if open[s.Device] || open[credentialKey(s.Credential)] {
+			continue
+		}
+		reach.reachable++
+		msg := webPushMessage(kind, msgIn(webPushLang(s, h.userLang)), false)
+		plain, err := fitWebPush(msg)
+		if err != nil {
+			h.logf("web push %s: %v", cmp.Or(s.Browser, s.Device), err)
+			continue
+		}
+		if !web.dispatchCurrent(s, plain, webpush.Message{TTL: webPushTTL, Urgency: webPushUrgency(kind), Topic: webpush.TopicFor(webPushTag(msg))}) {
+			continue
+		}
+		reach.selected++
+		reach.liveDelivered = true
+	}
+	return reach
 }

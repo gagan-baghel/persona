@@ -34,11 +34,21 @@ type HandoffRule struct {
 	Provider  string    `json:"provider"`
 	By        string    `json:"by"`
 	At        time.Time `json:"at"`
+	// Kind is "" for a hand-off to an Agent, or handoffRuleFill for filling an item into a page (browser_secrets.go),
+	// whose Reference is the item (scheme://vault/item) and Launcher the site (an https origin).
+	Kind string `json:"kind,omitempty"`
 }
 
-// ID names the rule: the same reference, launcher and computer make the same rule.
+// handoffRuleFill is the kind of a rule for browser fills: "Always for this item on this site on this computer".
+const handoffRuleFill = "fill"
+
+// ID names the rule: the same reference, launcher and computer (and kind) make the same rule.
 func (r HandoffRule) ID() string {
-	sum := sha256.Sum256([]byte(r.Reference + "\x00" + r.Launcher + "\x00" + r.Machine))
+	key := r.Reference + "\x00" + r.Launcher + "\x00" + r.Machine
+	if r.Kind != "" {
+		key += "\x00" + r.Kind
+	}
+	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:8])
 }
 
@@ -50,6 +60,8 @@ type HandoffRuleView struct {
 	Machine   string    `json:"machine"`
 	By        string    `json:"by,omitempty"`
 	At        time.Time `json:"at"`
+	// Kind is "fill" for a browser fill's rule: Reference is the item, Launcher the site.
+	Kind string `json:"kind,omitempty"`
 }
 
 var errHandoffRulesFull = fmt.Errorf("there are %d hand-off rules already: remove one first", handoffRulesMost)
@@ -98,9 +110,38 @@ func (h *Manager) HandoffRuleCovers(ctx context.Context, reference, launcher, ma
 		return false
 	}
 	return slices.ContainsFunc(list, func(r HandoffRule) bool {
-		return r.Reference == reference && r.Launcher == launcher && r.Machine == machine && r.Provider == prov.Extension &&
-			!r.At.Before(installed)
+		return r.Kind == "" && r.Reference == reference && r.Launcher == launcher && r.Machine == machine &&
+			r.Provider == prov.Extension && !r.At.Before(installed)
 	})
+}
+
+// FillRuleCovers reports whether an Always rule covers filling item (scheme://vault/item) into a page of site (an
+// https origin) on machine: one made for them, for the provider that claims the item's scheme now, since its install.
+func (h *Manager) FillRuleCovers(ctx context.Context, item, site, machine string) bool {
+	prov, ok := h.SecretProviderOf(item)
+	if !ok {
+		return false
+	}
+	installed := h.providerInstalled(prov.Extension)
+	h.handoffRulesMu.Lock()
+	defer h.handoffRulesMu.Unlock()
+	list, err := h.handoffRules(ctx)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(list, func(r HandoffRule) bool {
+		return r.Kind == handoffRuleFill && r.Reference == item && r.Launcher == site && r.Machine == machine &&
+			r.Provider == prov.Extension && !r.At.Before(installed)
+	})
+}
+
+// FillRules are a fill card's "Always": one rule per item, on site and machine, for provider, by whoever approved it.
+func FillRules(items []string, site, machine, provider, by string, at time.Time) []HandoffRule {
+	out := make([]HandoffRule, 0, len(items))
+	for _, it := range items {
+		out = append(out, HandoffRule{Reference: it, Launcher: site, Machine: machine, Provider: provider, By: by, At: at, Kind: handoffRuleFill})
+	}
+	return out
 }
 
 // providerInstalled is when extension id was installed (zero: not known).
@@ -150,7 +191,7 @@ func (h *Manager) handoffRulesOf(ctx context.Context, provider string) []Handoff
 	var out []HandoffRuleView
 	for _, r := range list {
 		if r.Provider == provider {
-			out = append(out, HandoffRuleView{ID: r.ID(), Reference: r.Reference, Launcher: r.Launcher, Machine: r.Machine, By: r.By, At: r.At})
+			out = append(out, HandoffRuleView{ID: r.ID(), Reference: r.Reference, Launcher: r.Launcher, Machine: r.Machine, By: r.By, At: r.At, Kind: r.Kind})
 		}
 	}
 	slices.SortFunc(out, func(a, b HandoffRuleView) int { return b.At.Compare(a.At) })

@@ -1,0 +1,8 @@
+{
+  "from_session_pair": "--from-machine と --from-session は両方とも空でない値で指定する必要があります",
+  "id_required": "空でない会話 ID を 1 つだけ指定してください",
+  "invalid_flags": "無効な引数: {reason}",
+  "text_required": "空でない --text <メッセージ|-> が必要です",
+  "text_too_long": "本文が 4000 文字の上限を超えています",
+  "usage": "使用法: personad quiet-send <会話 ID> --text <メッセージ|-> [--from-title <送信元ラベル>] [--from-machine <マシン ID> --from-session <セッション ID>] [--idempotency-key <冪等キー>]\n  終了コード: 0 保留済み（受領 JSON を出力）、1 失敗、2 使用法または入力エラー、4 利用不可、130 中断"
+}

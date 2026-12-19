@@ -1,99 +1,21 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
 	"context"
 	"errors"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func dispatchSupervisionNow(t *testing.T, s *Service, signals ...superviseSignal) {
-	t.Helper()
-	// pendingDecisionReply keeps automatic delivery asleep; this explicit dispatch uses an expired gather window.
-	s.superviseTimes.gather = time.Millisecond
-	b := &s.supervise
-	pending := make(map[string]superviseSignal, len(signals))
-	for _, signal := range signals {
-		pending[signal.id()] = superviseSignal{Todo: signal.Todo, Kind: signal.Kind, Key: signal.Key,
-			At: time.Now().Add(-time.Minute), Machine: signal.Machine, Session: signal.Session, Detail: signal.Detail}
-	}
-	b.dedupMu.Lock()
-	b.mu.Lock()
-	if b.timer != nil {
-		b.timer.Stop()
-		b.timer = nil
-	}
-	b.timerAt = time.Time{}
-	b.pending = pending
-	b.sent = map[string]string{}
-	b.last = time.Time{}
-	b.mu.Unlock()
-	b.dedupMu.Unlock()
-	t.Cleanup(func() {
-		b.dedupMu.Lock()
-		b.mu.Lock()
-		if b.timer != nil {
-			b.timer.Stop()
-			b.timer = nil
-		}
-		b.mu.Unlock()
-		b.dedupMu.Unlock()
-	})
-	s.sendDigest(context.Background())
-}
-
-func pendingDecisionReply(t *testing.T, s *Service, todo Todo) superviseSignal {
-	t.Helper()
-	a := askOf(s, todo.ID)
-	if a == nil {
-		t.Fatal("decision ask is missing")
-	}
-	// Keep this fixture's signal pending until dispatchSupervisionNow explicitly releases it. Acquire the same lock
-	// order as sendDigest so an already scheduled digest cannot race the metadata-only owner event.
-	s.superviseTimes.gather = time.Hour
-	b := &s.supervise
-	b.dedupMu.Lock()
-	b.mu.Lock()
-	if b.timer != nil {
-		b.timer.Stop()
-		b.timer = nil
-	}
-	b.timerAt = time.Time{}
-	b.pending = map[string]superviseSignal{}
-	b.mu.Unlock()
-	b.dedupMu.Unlock()
-	s.UserSpoke(context.Background(), SessionRef{MachineID: a.MachineID, SessionID: a.SessionID})
-	waitFor(t, "pending decision reply", func() bool {
-		return strings.Contains(strings.Join(pendingKinds(s, todo.ID), ","), sigDecisionReply)
-	})
-	s.supervise.mu.Lock()
-	if s.supervise.timer != nil {
-		s.supervise.timer.Stop()
-		s.supervise.timer = nil
-	}
-	s.supervise.timerAt = time.Time{}
-	g := s.supervise.pending[todo.ID+"|"+sigDecisionReply]
-	s.supervise.mu.Unlock()
-	if g.Kind != sigDecisionReply {
-		t.Fatalf("pending signal = %+v", g)
-	}
-	return g
-}
-
-func setSupervisorWorking(f *fakeHub) {
-	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusWorking})
-}
 
 func TestDecisionReplyInterjectsIntoWorkingSupervisor(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	g := pendingDecisionReply(t, s, todo)
 	setSupervisorWorking(f)
-	// The owner is present in the supervisor conversation; the decision reply still reaches its live turn.
-	s.UserSpoke(context.Background(), SessionRef{MachineID: "server", SessionID: "conv1"})
+	s.UserSpoke(context.Background(), SessionRef{MachineID: "server", SessionID: "conv1"}) // owner present; the reply still reaches its live turn
 	before := f.sent()
 	dispatchSupervisionNow(t, s, g)
 	if got := f.sent(); got != before+1 {
@@ -111,7 +33,6 @@ func TestDecisionReplyInterjectsIntoWorkingSupervisor(t *testing.T) {
 		t.Fatalf("decision reply stayed queued: %d", s.queuedFor("conv1"))
 	}
 }
-
 func TestDecisionReplyInterjectDoesNotSendAnsweredRound(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	g := pendingDecisionReply(t, s, todo)
@@ -132,7 +53,6 @@ func TestDecisionReplyInterjectDoesNotSendAnsweredRound(t *testing.T) {
 		t.Fatalf("the still-valid ordinary signal did not retain queue behavior: %d", s.queuedFor("conv1"))
 	}
 }
-
 func TestMixedDecisionDigestInterjectsWithOnlyCurrentEntries(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	g := pendingDecisionReply(t, s, todo)
@@ -154,7 +74,6 @@ func TestMixedDecisionDigestInterjectsWithOnlyCurrentEntries(t *testing.T) {
 		t.Fatalf("mixed digest was not rendered and interjected together: %#v", p)
 	}
 }
-
 func TestDecisionReplyInterjectKeepsOlderQueuedSupervision(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	g := pendingDecisionReply(t, s, todo)
@@ -175,7 +94,6 @@ func TestDecisionReplyInterjectKeepsOlderQueuedSupervision(t *testing.T) {
 		t.Fatalf("older relay tracking was cleared: %+v", tracked)
 	}
 }
-
 func TestDecisionReplyInterjectRefusalRemainsRecoverable(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	g := pendingDecisionReply(t, s, todo)
@@ -198,7 +116,6 @@ func TestDecisionReplyInterjectRefusalRemainsRecoverable(t *testing.T) {
 		t.Fatalf("refused decision left a rendered notice queued: %d", s.queuedFor("conv1"))
 	}
 }
-
 func TestNonDecisionSupervisionStillQueuesBehindWorkingSupervisor(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	setSupervisorWorking(f)
@@ -210,14 +127,13 @@ func TestNonDecisionSupervisionStillQueuesBehindWorkingSupervisor(t *testing.T) 
 	}
 }
 
-// A conversation reserved for its replacement (supervise_round.go backgroundOutgrown) takes nothing straight, a decision
-// reply's interjection included: it would run in a conversation archived moments later.
+// A replacement-reserved conversation (backgroundOutgrown) takes nothing straight, not even a decision reply interjection that would run in an about-to-be-archived conversation.
 func TestDecisionReplyInterjectRespectsAReplacement(t *testing.T) {
 	s, f, todo := decisionAgentReplyService(t)
 	g := pendingDecisionReply(t, s, todo)
 	s.relays.mu.Lock()
 	s.relayLocked(context.Background())
-	s.relays.replacing["conv1"] = true
+	s.relays.replacing["conv1"] = 1
 	s.relays.mu.Unlock()
 	before := f.sent()
 	dispatchSupervisionNow(t, s, g)
@@ -226,8 +142,7 @@ func TestDecisionReplyInterjectRespectsAReplacement(t *testing.T) {
 	}
 }
 
-// A decision reply's entry carries the task's last review, the needs_user that put the decision to the owner, which a
-// Fresh message (a background round, supervise_round.go) shows and any other leaves out as before.
+// The reply entry carries the task's last review and the needs_user that raised the decision; a Fresh background-round message shows it, other messages omit it as before.
 func TestFreshDecisionReplyShowsTheLastReview(t *testing.T) {
 	s, _, todo := decisionAgentReplyService(t)
 	g := pendingDecisionReply(t, s, todo)

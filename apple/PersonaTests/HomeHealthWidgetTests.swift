@@ -351,7 +351,7 @@ extension HomeWidgetTests {
             let value = HomeIntakeValue(kind: kind, c: HomeContext(snapshot: snapshot, date: .now))
             #expect(value.message != nil)
         }
-        #expect(String(localized: "Update the hub [Home Widgets]", locale: Locale(identifier: "zh-Hans")) == "需要更新 hub")
+        #expect(String(localized: "Update the hub [Home Widgets]", locale: Locale(identifier: "zh-Hans")) == "需要更新 Persona 服务器")
     }
 
     @Test func removedIntakeItemsPropagateToWidgetsAndOldSnapshotsStayCompatible() throws {

@@ -1,0 +1,14 @@
+{
+  "no_provider": "这个应用从扩展（{provider}）获取令牌，但它没装或已停用。到「设置 › 扩展」里打开它，或把应用改回用 App Secret",
+  "no_provider_named": "这个应用没有选定提供令牌的扩展：manager.json 里 bots.feishu.token_source 既不是 \"secret\" 也不是 \"extension\"，或者缺少 token_provider。改好后重启 Persona 服务器",
+  "provider_off": "{provider} 没有在运行。到「设置 › 扩展」里打开它后再试",
+  "wrong_kind": "{provider} 不为{kind}应用提供令牌",
+  "rate_limited": "向 {provider} 要令牌的请求太多了，请稍后再试",
+  "invalid_grant": "{provider}：授权已失效，请重新授权",
+  "refused": "{provider} 拒绝了：{why}",
+  "unavailable": "{provider} 现在提供不了令牌：{why}",
+  "failed": "{provider} 没能提供令牌：{why}",
+  "too_long": "{provider} 返回的内容超过上限",
+  "bad_answer": "{provider} 返回的内容 Persona 用不了：{why}",
+  "turn_off_bot": "飞书机器人正在通过这个扩展的「{provider}」获取应用令牌。停用或卸载后，机器人、每日同步和会议录音都拿不到令牌，直到重新启用它，或把机器人改回用 App Secret。"
+}

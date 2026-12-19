@@ -1,20 +1,24 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func postHub(t *testing.T) *inboxHub {
 	t.Helper()
 	h := newInboxHub(t)
-	if err := h.inboxReady(context.Background()); err != nil {
+	if err := h.Service.inboxReady(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	waitNeedsYouIdle(t, h.Service)
@@ -22,9 +26,9 @@ func postHub(t *testing.T) *inboxHub {
 }
 
 func postItems(h *inboxHub) (out []*InboxItem) {
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
-	for _, it := range h.inbox.items {
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
+	for _, it := range h.Service.inbox.items {
 		if it.Source == inboxPostSource {
 			out = append(out, it)
 		}
@@ -35,7 +39,7 @@ func postItems(h *inboxHub) (out []*InboxItem) {
 func TestInboxPostMakesAGenericRow(t *testing.T) {
 	ctx := context.Background()
 	h := postHub(t)
-	out, err := h.toolInboxPost(ctx, "m1", "s1", json.RawMessage(`{"title":"Price drop","summary":"20% off until Sunday","tier":"action","reason":"you asked to hear about drops"}`))
+	out, err := h.Service.toolInboxPost(ctx, "m1", "s1", json.RawMessage(`{"title":"Price drop","summary":"20% off until Sunday","tier":"action","reason":"you asked to hear about drops"}`))
 	if err != nil || !strings.Contains(out, "Added") {
 		t.Fatalf("post: %q %v", out, err)
 	}
@@ -62,7 +66,7 @@ func TestInboxPostKeepsMarkdownInBody(t *testing.T) {
 	ctx := context.Background()
 	h := postHub(t)
 	md := "**Morning briefing · Mon**\nToday: one tutorial.\n\n## Classes\n- **Tutorial: 10:30–12:20**, room B2\n- Short quiz, `no` make-up\n"
-	if _, err := h.postToInbox(ctx, "m1", "s1", inboxPostArgs{Title: "Morning briefing", Summary: md, Reason: "daily"}, time.Now()); err != nil {
+	if _, err := h.Service.postToInbox(ctx, "m1", "s1", inboxPostArgs{Title: "Morning briefing", Summary: md, Reason: "daily"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	items := postItems(h)
@@ -98,7 +102,7 @@ func TestInboxPostKeepsMarkdownInBody(t *testing.T) {
 
 	// A long briefing: the summary is cut for the row, the body keeps all of it.
 	long := "# Weekly\n" + strings.Repeat("- **item** with a few words\n", 60)
-	if _, err := h.postToInbox(ctx, "m1", "s2", inboxPostArgs{Title: "Weekly", Summary: long, Reason: "weekly"}, time.Now()); err != nil {
+	if _, err := h.Service.postToInbox(ctx, "m1", "s2", inboxPostArgs{Title: "Weekly", Summary: long, Reason: "weekly"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	for _, it := range postItems(h) {
@@ -117,19 +121,19 @@ func TestInboxPostRepeatUpdatesOneRow(t *testing.T) {
 	h := postHub(t)
 	now := time.Now()
 	a := inboxPostArgs{Title: "Briefing", Summary: "first", Reason: "daily"}
-	if _, err := h.postToInbox(ctx, "m1", "s1", a, now); err != nil {
+	if _, err := h.Service.postToInbox(ctx, "m1", "s1", a, now); err != nil {
 		t.Fatal(err)
 	}
 	// Handled meanwhile: the repeat opens it again with the newest content.
-	h.inbox.mu.Lock()
-	for _, it := range h.inbox.items {
+	h.Service.inbox.mu.Lock()
+	for _, it := range h.Service.inbox.items {
 		if it.Source == inboxPostSource {
 			it.done(now, "user")
 		}
 	}
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	a.Summary = "second"
-	got, err := h.postToInbox(ctx, "m1", "s1", a, now.Add(10*time.Minute))
+	got, err := h.Service.postToInbox(ctx, "m1", "s1", a, now.Add(10*time.Minute))
 	if err != nil || !got.updated {
 		t.Fatalf("repeat: %+v %v", got, err)
 	}
@@ -138,10 +142,10 @@ func TestInboxPostRepeatUpdatesOneRow(t *testing.T) {
 		t.Fatalf("one row, open, newest content: %d %+v", len(items), items)
 	}
 	// Past the window: a row of its own; another conversation: another row.
-	if got, err := h.postToInbox(ctx, "m1", "s1", a, now.Add(10*time.Minute+inboxPostWindow+time.Minute)); err != nil || got.updated {
+	if got, err := h.Service.postToInbox(ctx, "m1", "s1", a, now.Add(10*time.Minute+inboxPostWindow+time.Minute)); err != nil || got.updated {
 		t.Fatalf("after the window: %+v %v", got, err)
 	}
-	if _, err := h.postToInbox(ctx, "m1", "s2", a, now); err != nil {
+	if _, err := h.Service.postToInbox(ctx, "m1", "s2", a, now); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(postItems(h)); n != 3 {
@@ -153,99 +157,17 @@ func TestInboxPostRefusals(t *testing.T) {
 	ctx := context.Background()
 	h := postHub(t)
 	for _, args := range []string{`{"title":"x","summary":"y"}`, `{"summary":"y","reason":"r"}`, `{"title":"x","summary":"y","reason":"r","tier":"noise"}`} {
-		if _, err := h.toolInboxPost(ctx, "m1", "s1", json.RawMessage(args)); err == nil {
+		if _, err := h.Service.toolInboxPost(ctx, "m1", "s1", json.RawMessage(args)); err == nil {
 			t.Errorf("%s: want an error", args)
 		}
 	}
 	off := false
-	if _, err := h.updateSettings(ctx, func(v *Settings) error { v.InboxPost = &off; return nil }); err != nil {
+	if _, err := h.Service.updateSettings(ctx, func(v *Settings) error { v.InboxPost = &off; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	out, err := h.toolInboxPost(ctx, "m1", "s1", json.RawMessage(`{"title":"x","summary":"y","reason":"r"}`))
+	out, err := h.Service.toolInboxPost(ctx, "m1", "s1", json.RawMessage(`{"title":"x","summary":"y","reason":"r"}`))
 	if err != nil || !strings.Contains(out, "turned off") || len(postItems(h)) != 0 {
 		t.Fatalf("switch off: %q %v, %d rows", out, err, len(postItems(h)))
-	}
-}
-
-func TestInboxModeArgs(t *testing.T) {
-	for in, want := range map[string]string{"": inboxOff, "off": inboxOff, "worthy": inboxWorthy, "every": inboxEvery} {
-		if got, err := inboxArg(in); err != nil || got != want {
-			t.Errorf("inboxArg(%q) = %q, %v", in, got, err)
-		}
-	}
-	if _, err := inboxArg("always"); err == nil {
-		t.Error("an unknown setting is refused")
-	}
-	raw := map[string]json.RawMessage{"inbox": json.RawMessage(`"worthy"`)}
-	if m, has, err := inboxIn(raw); err != nil || !has || m != inboxWorthy {
-		t.Errorf("inboxIn: %q %v %v", m, has, err)
-	}
-	if _, has, err := inboxIn(map[string]json.RawMessage{}); has || err != nil {
-		t.Errorf("a body without it leaves it: %v %v", has, err)
-	}
-	if _, _, err := inboxIn(map[string]json.RawMessage{"inbox": json.RawMessage(`null`)}); err == nil {
-		t.Error("null is refused")
-	}
-	if err := checkInbox("sometimes"); err == nil {
-		t.Error("checkInbox")
-	}
-}
-
-// A task's inbox setting through the app: POST and PUT take it; a PUT without it (an app that does not know the field)
-// and the old app's routines PUT keep it; a bad word is refused.
-func TestTaskInboxThroughTheApp(t *testing.T) {
-	h := newStorelessService(t, newFakeHub())
-	do := func(method, path, body string) *httptest.ResponseRecorder {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
-		return rec
-	}
-	created := func(rec *httptest.ResponseRecorder) Task {
-		t.Helper()
-		var out struct{ Task Task }
-		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
-			t.Fatalf("%d %s", rec.Code, rec.Body)
-		}
-		return out.Task
-	}
-	mode := func(id string) string {
-		task, ok := taskByID(h, id)
-		if !ok {
-			t.Fatalf("no task %s", id)
-		}
-		return task.Inbox
-	}
-	plain := created(do("POST", "/api/v1/assistant/tasks", `{"title":"早报","prompt":"给我早报","repeat":"daily","time":"09:00","enabled":true}`))
-	if plain.Inbox != inboxOff {
-		t.Fatalf("a task made without the setting puts nothing in the Inbox: %+v", plain)
-	}
-	watch := created(do("POST", "/api/v1/assistant/tasks", `{"title":"价格","prompt":"看看降价","repeat":"interval","every_minutes":30,"enabled":true,"push":"asked","inbox":"worthy"}`))
-	if watch.Inbox != inboxWorthy || watch.Push != pushAsked {
-		t.Fatalf("created with inbox worthy: %+v", watch)
-	}
-	body := `{"title":"价格","prompt":"看看降价了没","repeat":"interval","every_minutes":30,"enabled":true}`
-	if rec := do("PUT", "/api/v1/assistant/tasks/"+watch.ID, body); rec.Code != 200 || mode(watch.ID) != inboxWorthy {
-		t.Fatalf("a PUT without it keeps it: %d %s, %q", rec.Code, rec.Body, mode(watch.ID))
-	}
-	for _, bad := range []string{`null`, `1`, `"sometimes"`} {
-		with := strings.TrimSuffix(body, "}") + `,"inbox":` + bad + `}`
-		if rec := do("PUT", "/api/v1/assistant/tasks/"+watch.ID, with); rec.Code != 400 || mode(watch.ID) != inboxWorthy {
-			t.Fatalf("inbox %s is refused and changes nothing: %d %s, %q", bad, rec.Code, rec.Body, mode(watch.ID))
-		}
-	}
-	if rec := do("PUT", "/api/v1/assistant/tasks/"+watch.ID, strings.TrimSuffix(body, "}")+`,"inbox":"every"}`); rec.Code != 200 || mode(watch.ID) != inboxEvery {
-		t.Fatalf("every: %d %s, %q", rec.Code, rec.Body, mode(watch.ID))
-	}
-	if rec := do("PUT", "/api/v1/assistant/tasks/"+watch.ID, strings.TrimSuffix(body, "}")+`,"inbox":"off"}`); rec.Code != 200 || mode(watch.ID) != inboxOff {
-		t.Fatalf("off: %d %s, %q", rec.Code, rec.Body, mode(watch.ID))
-	}
-	daily := created(do("POST", "/api/v1/assistant/tasks", `{"title":"日报","prompt":"总结","repeat":"daily","time":"18:00","enabled":true,"inbox":"every"}`))
-	routines := `{"routines":[{"id":"` + daily.ID + `","title":"日报","prompt":"总结","time":"18:30","enabled":true}]}`
-	if rec := do("PUT", "/api/v1/assistant/routines", routines); rec.Code != 200 {
-		t.Fatalf("routines: %d %s", rec.Code, rec.Body)
-	}
-	if got, _ := taskByID(h, daily.ID); got.Inbox != inboxEvery || got.Time != "18:30" {
-		t.Fatalf("the old app's routines PUT keeps the setting: %+v", got)
 	}
 }
 
@@ -254,12 +176,12 @@ func TestTaskInboxThroughTheApp(t *testing.T) {
 func TestInboxPostEveryAfterARun(t *testing.T) {
 	ctx := context.Background()
 	h := newSpawnHarness(t)
-	sc := h.s.loadSchedule(ctx)
-	sc.mu.Lock()
-	sc.tasks = append(sc.tasks,
-		Task{ID: "task_every", Title: "早报", Prompt: "p", Repeat: repeatDaily, Time: "09:00", Enabled: true, Inbox: inboxEvery, RunMachineID: "server", RunSessionID: "run-1"},
-		Task{ID: "task_plain", Title: "别的", Prompt: "p", Repeat: repeatDaily, Time: "09:00", Enabled: true, RunMachineID: "server", RunSessionID: "run-2"})
-	sc.mu.Unlock()
+	sc := h.s.schedule().LoadSchedule(ctx)
+	sc.Mu.Lock()
+	sc.Tasks = append(sc.Tasks,
+		schedule.Task{ID: "task_every", Title: "早报", Prompt: "p", Repeat: schedule.RepeatDaily, Time: "09:00", Enabled: true, Inbox: schedule.InboxEvery, RunMachineID: "server", RunSessionID: "run-1"},
+		schedule.Task{ID: "task_plain", Title: "别的", Prompt: "p", Repeat: schedule.RepeatDaily, Time: "09:00", Enabled: true, RunMachineID: "server", RunSessionID: "run-2"})
+	sc.Mu.Unlock()
 	h.f.known["run-1"], h.f.known["run-2"] = true, true
 	rows := func() []*InboxItem {
 		h.s.inbox.mu.Lock()
@@ -284,7 +206,8 @@ func TestInboxPostEveryAfterARun(t *testing.T) {
 	}
 	run("run-1", "今天三个会，设计评审改到 15:00", "")
 	got := rows()
-	if len(got) != 1 || got[0].Title != "早报" || got[0].Tier != TierFYI || !strings.Contains(got[0].Context, "15:00") || got[0].Connector.Thread != "server/run-1" {
+	if len(got) != 1 || got[0].Title != "早报" || got[0].Tier != TierFYI || !strings.Contains(got[0].Context, "15:00") ||
+		got[0].Connector.Thread != "server/run-1" || got[0].SourceLabel != "定时任务" {
 		t.Fatalf("rows: %+v", got)
 	}
 }
@@ -294,11 +217,11 @@ func TestInboxPostEveryAfterARun(t *testing.T) {
 func TestInboxPostEveryKeepsTheWholeReply(t *testing.T) {
 	ctx := context.Background()
 	h := newSpawnHarness(t)
-	sc := h.s.loadSchedule(ctx)
-	sc.mu.Lock()
-	sc.tasks = append(sc.tasks, Task{ID: "task_every", Title: "早报", Prompt: "p", Repeat: repeatDaily, Time: "09:00", Enabled: true,
-		Inbox: inboxEvery, RunMachineID: "server", RunSessionID: "run-1"})
-	sc.mu.Unlock()
+	sc := h.s.schedule().LoadSchedule(ctx)
+	sc.Mu.Lock()
+	sc.Tasks = append(sc.Tasks, schedule.Task{ID: "task_every", Title: "早报", Prompt: "p", Repeat: schedule.RepeatDaily, Time: "09:00", Enabled: true,
+		Inbox: schedule.InboxEvery, RunMachineID: "server", RunSessionID: "run-1"})
+	sc.Mu.Unlock()
 	h.f.known["run-1"] = true
 	reply := "**早报 · 周一**\n结论：上午一节辅导课。\n\n**今天的课**\n- **辅导课：10:30–12:20**\n- " + strings.Repeat("随堂小测，", 60)
 	h.f.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
@@ -322,5 +245,20 @@ func TestInboxPostEveryKeepsTheWholeReply(t *testing.T) {
 	h.s.inbox.mu.Unlock()
 	if len(got) != 1 || got[0].Body != reply || strings.Contains(got[0].Summary, "**") || !strings.HasPrefix(got[0].Summary, "早报 · 周一 结论：上午一节辅导课。 今天的课 辅导课") {
 		t.Fatalf("rows: %+v", got)
+	}
+}
+
+// The launcher fallback (#30414) through the production scheduleHost: on under Full autonomy with nothing stored, and
+// an escalated failure is a "Needs you" Inbox row.
+func TestScheduleLauncherFallbackHost(t *testing.T) {
+	h, ctx := postHub(t), context.Background()
+	host := scheduleHost{s: h.Service}
+	setSettings(t, h.Service, func(v *Settings) { v.OrchestrationPolicy = settings.OrchestrationAutonomous })
+	if !autonomy.ScheduleLauncherFallbackSetting(host.ScheduleLauncherFallback(ctx)) {
+		t.Fatal("Full autonomy should turn the fallback on")
+	}
+	host.EscalateScheduleFailure(ctx, "m1", "s1", "CI needs a look", "It failed twice in a row.")
+	if items := postItems(h); len(items) != 1 || items[0].Tier != TierAction || !strings.HasPrefix(items[0].Context, "CI needs a look") {
+		t.Fatalf("rows %+v", items)
 	}
 }

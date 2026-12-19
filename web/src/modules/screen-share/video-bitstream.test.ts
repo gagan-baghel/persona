@@ -48,5 +48,15 @@ describe("decoderSetup", () => {
     expect(decoderSetup("hevc", format.parameter_sets.slice(0, 2))).toBeNull(); // no PPS
     expect(decoderSetup("hevc", [Uint8Array.of(0x40, 1), Uint8Array.of(0x42, 1), Uint8Array.of(0x44, 1)])).toBeNull();
     expect(decoderSetup("av1", format.parameter_sets)).toBeNull();
+
+    // 1-byte truncated HEVC VPS and zero-dimension HEVC SPS must be rejected
+    const [, hevcSps, hevcPps] = format.parameter_sets;
+    expect(decoderSetup("hevc", [Uint8Array.of(0x40), hevcSps, hevcPps])).toBeNull();
+    const zeroDimSps = Uint8Array.of(0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x00, 0xb0, 0, 0, 0, 0, 0, 0x5d, 0xad, 0x80);
+    expect(decoderSetup("hevc", [format.parameter_sets[0], zeroDimSps, hevcPps])).toBeNull();
+
+    // >31 H.264 SPS sets would overflow AVCDecoderConfigurationRecord's 5-bit count mask
+    const h264 = fixture("fixture-h264.bin").format.parameter_sets;
+    expect(decoderSetup("h264", [...Array.from({ length: 32 }, () => h264[0]), h264[1]])).toBeNull();
   });
 });

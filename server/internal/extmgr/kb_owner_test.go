@@ -9,7 +9,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/mailwire"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 type ownerAccountsMail struct {
@@ -17,13 +16,12 @@ type ownerAccountsMail struct {
 	accounts []mailwire.MailAccount
 }
 
-func (m ownerAccountsMail) Tools() []proto.Tool                           { return nil }
 func (m ownerAccountsMail) ListAccounts() ([]mailwire.MailAccount, error) { return m.accounts, nil }
 func TestKBConnectorOwnerOnlyReturnsIdentityMetadata(t *testing.T) {
 	h := newTestManager(t)
 	h.connectors = connector.NewRegistry(nil)
 	h.mail = ownerAccountsMail{accounts: []mailwire.MailAccount{{ID: "account", Name: "private label", Email: "owner@example.com", Username: "private login", IMAPHost: "imap.example.com", Password: "private secret"}}}
-	if err := h.addConnector(mailConnector{h: h}); err != nil {
+	if err := h.addConnector(mailFixture{h: h}); err != nil {
 		t.Fatal(err)
 	}
 	ask := func() string {

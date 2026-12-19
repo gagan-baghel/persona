@@ -39,10 +39,10 @@ final class TaskSheetHeaderTests: XCTestCase {
         app.launchPinned()
 
         app.openActionTray("running") // the action bar lists the working tasks in In Progress (#3393)
-        let pill = app.buttons.matching(NSPredicate(format: "identifier == 'action-tray.task' AND label CONTAINS '修小组件横屏崩溃'")).firstMatch
+        let pill = app.trayTasks.matching(NSPredicate(format: "label CONTAINS '修小组件横屏崩溃'")).firstMatch
         XCTAssertTrue(pill.waitForExistence(timeout: 20), "no task in Progress:\n\(app.debugDescription)")
         sleep(2) // the conversation settles
-        pill.tap()
+        app.openTrayTask(pill)
 
         // One row: ✕ and the title (the task's) side by side, and nothing else that closes or goes back.
         let title = app.buttons.matching(identifier: "chat.title").firstMatch

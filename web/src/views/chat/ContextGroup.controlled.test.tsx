@@ -14,9 +14,12 @@ const mocks = vi.hoisted(() => ({
   renderDefaultDetails: vi.fn<(props: ContextDetailsProps) => void>(),
 }));
 
+// contextTextLabel (#25025) only renames the whole-document marker, which these contexts never carry; lib/links.test.ts
+// covers it.
 vi.mock("../../lib/links", () => ({
   linkHref: mocks.linkHref,
   clickLink: mocks.clickLink,
+  contextTextLabel: (text: string) => text,
 }));
 vi.mock("../../lib/manager-choice", () => ({
   useLinkManager: mocks.useLinkManager,

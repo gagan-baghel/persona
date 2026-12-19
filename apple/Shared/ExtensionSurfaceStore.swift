@@ -72,6 +72,7 @@ nonisolated struct ExtensionSurfaceGroup: Codable, Sendable {
 }
 
 nonisolated struct ExtensionSurfaceSnapshot: Codable, Sendable {
+    var cacheVersion: Int? = 2
     var groups: [String: ExtensionSurfaceGroup] = [:]
 }
 
@@ -82,10 +83,14 @@ nonisolated struct ExtensionSurfaceSnapshot: Codable, Sendable {
 nonisolated enum ExtensionSurfaceLockLease {
     typealias End = @Sendable () -> Void
     typealias Provider = @Sendable () -> End?
-    private static let installed = OSAllocatedUnfairLock<Provider?>(initialState: nil)
+    /// Boxed in a struct so `withLock` does not reabstract a bare optional closure on reads (#12624).
+    private struct Box: Sendable {
+        var provider: Provider?
+    }
+    private static let installed = OSAllocatedUnfairLock(initialState: Box())
     static var provider: Provider? {
-        get { installed.withLock { $0 } }
-        set { installed.withLock { $0 = newValue } }
+        get { installed.withLock { $0.provider } }
+        set { installed.withLock { $0.provider = newValue } }
     }
 }
 
@@ -150,7 +155,7 @@ nonisolated struct ExtensionSurfaceStore: Sendable {
                   current.credential.capabilities == expected.credential.capabilities,
                   current.widgets.contains(where: { $0.extension == cache.key.owner && $0.id == cache.key.contribution && $0.families.contains(cache.family) }) else { return }
             current.cache.removeAll { $0.key == cache.key && $0.family == cache.family && $0.locale == cache.locale && $0.timeZone == cache.timeZone }
-            current.cache.append(cache)
+            if cache.answer.view.allowsPersistentCache { current.cache.append(cache) }
             // Bounds protect the shared container from accumulating old locale/family variants indefinitely.
             current.cache = Array(current.cache.suffix(128))
             snapshot.groups[cache.key.group] = current
@@ -198,8 +203,16 @@ nonisolated struct ExtensionSurfaceStore: Sendable {
         var snapshot: ExtensionSurfaceSnapshot
         if fm.fileExists(atPath: file.path) { snapshot = try JSONDecoder().decode(ExtensionSurfaceSnapshot.self, from: Data(contentsOf: file)) }
         else { snapshot = ExtensionSurfaceSnapshot() }
+        // Evict private answers from older installations before they can be read or written back.
+        let migrate = snapshot.cacheVersion == nil
+        if migrate {
+            for id in snapshot.groups.keys {
+                snapshot.groups[id]?.cache.removeAll { !$0.answer.view.allowsPersistentCache }
+            }
+            snapshot.cacheVersion = 2
+        }
         let result = try body(&snapshot)
-        if write {
+        if write || migrate {
             var options: Data.WritingOptions = [.atomic]
             #if os(iOS) || os(watchOS) || os(visionOS)
             options.insert(.completeFileProtectionUntilFirstUserAuthentication)
@@ -219,11 +232,17 @@ nonisolated extension ExtensionSurfaceSnapshot {
 
     /// Always returns every paired group, even when it has no widget configurations: reports are full replacement.
     func reports(_ configurations: [(ExtensionSurfaceKey, String)]) -> [String: [ExtensionDeviceWidget]] {
-        groups.mapValues { _ in [] }.merging(Dictionary(grouping: configurations.filter { key, family in
+        let emptyReports: [String: [ExtensionDeviceWidget]] = groups.mapValues { _ in [] }
+        let eligible: [(ExtensionSurfaceKey, String)] = configurations.filter { key, family in
             groups[key.group]?.widgets.contains { $0.extension == key.owner && $0.id == key.contribution && $0.families.contains(family) } == true
-        }, by: { $0.0.group }).mapValues { entries in
-            Array(Set(entries.map { ExtensionDeviceWidget(extension: $0.0.owner, id: $0.0.contribution, family: $0.1) }))
-                .sorted { ($0.extension, $0.id, $0.family) < ($1.extension, $1.id, $1.family) }
-        }, uniquingKeysWith: { _, report in Array(report.prefix(64)) })
+        }
+        let byGroup = Dictionary(grouping: eligible, by: { $0.0.group })
+        let reports: [String: [ExtensionDeviceWidget]] = byGroup.mapValues { entries in
+            let widgets: [ExtensionDeviceWidget] = entries.map { key, family in
+                ExtensionDeviceWidget(extension: key.owner, id: key.contribution, family: family)
+            }
+            return Set(widgets).sorted { ($0.extension, $0.id, $0.family) < ($1.extension, $1.id, $1.family) }
+        }
+        return emptyReports.merging(reports, uniquingKeysWith: { _, report in Array(report.prefix(64)) })
     }
 }

@@ -90,14 +90,33 @@ class InboxMailAttachmentsTest {
         assertFalse(directory.walkTopDown().any { it.isFile })
         val late = async { runCatching { downloader.downloadAttachmentFile(reference, 1, attachment) } }
         started.await()
-        lock.withLock { active = false; assertTrue(root.deleteRecursively()) }
+        val kept = lock.withLock { active = false; root.deleteRecursively(); existing(root) }
+        // Linux and Android unlink the download's open part file. Windows cannot delete a file opened through
+        // FileOutputStream, so there only that file and the folders holding it outlive the delete (#33149).
+        if (deletesOpenFiles()) assertEquals(emptySet<File>(), kept)
+        else assertTrue("only the in-flight part file and its folders may survive the delete: $kept",
+            kept.count { it.isFile } == 1 && kept.single { it.isFile }.let { part ->
+                part.extension == "part" && kept.all { part.startsWith(it) }
+            })
         finish.complete(Unit)
         assertTrue(late.await().exceptionOrNull() is IllegalStateException)
+        // The late download removed its own part file and created nothing: at most the folders that held it are left.
+        assertTrue("only folders the delete kept may be left after the late download: ${existing(root)}",
+            existing(root).all { it.isDirectory && it in kept })
+        assertTrue(root.deleteRecursively())
         assertFalse(root.exists())
         assertTrue(runCatching { downloader.downloadAttachmentFile(reference, 1, attachment) }.isFailure)
         assertEquals(2, attempts)
         assertFalse(root.exists())
     }
+
+    /** Whether this host deletes a file that is still open through FileOutputStream, as Linux and Android do. */
+    private fun deletesOpenFiles(): Boolean {
+        val probe = temporary.newFile()
+        return probe.outputStream().use { probe.delete() }.also { probe.delete() }
+    }
+
+    private fun existing(root: File) = root.walkTopDown().filter { it.exists() }.toSet()
 
     private fun transport(download: suspend (OutputStream, Long, (Long, Long?) -> Unit) -> Unit) = object : MailTransport {
         override val scope = "hub/generation"

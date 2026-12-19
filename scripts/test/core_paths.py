@@ -23,7 +23,7 @@ import module_classification as mc  # noqa: E402
 
 ROOT = mc.ROOT
 FILE = ROOT / "schema" / "core-paths.txt"
-KINDS = ("go", "web", "gradle", "apple")
+KINDS = mc.KINDS
 TIERS = ("core", "panel")
 
 
@@ -115,7 +115,7 @@ class Core:
 
     def classification(self, path):
         """"core", a module id, or None for a file the classification does not cover."""
-        for kind in ("go", "web"):
+        for kind in ("go", "web", "harmony"):
             if self._under(kind, path):
                 d = path.rsplit("/", 1)[0] if "/" in path else ""
                 while d:
@@ -213,12 +213,13 @@ def table(files):
 
 
 def tier_counts(files):
-    """{(tier, area): file count} over all tracked files (tests included), area = server | web | android | apple | other."""
+    """{(tier, area): file count} over all tracked files (tests included), by server, client or other."""
     c, out = _default(), {}
     for f in files:
         t = c.tier(f)
         if t in ("core", "panel"):
-            area = {"server": "server", "sdk": "server", "web": "web", "android": "android", "apple": "apple"}.get(f.split("/")[0], "other")
+            area = {"server": "server", "sdk": "server", "web": "web", "android": "android", "apple": "apple",
+                    "harmony": "harmony"}.get(f.split("/")[0], "other")
             out[(t, area)] = out.get((t, area), 0) + 1
     return out
 

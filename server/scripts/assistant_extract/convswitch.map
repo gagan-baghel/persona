@@ -1,0 +1,82 @@
+# The conversation switch book's component mappings (internal/assistant/convswitch, #7891): batches of conversation
+# switches, their durable before-images and operations, restore and cancel, the conversation-switches routes, the
+# conversations_switch tool, the wake that runs queued items, and the marks the root's automatic batches carry.
+# Replay it from server/ on the commit before the move, after the three preparation commits (put the root's side of
+# the book apart; reach the book through its own steps, with logicalSwitchRequest beside it; give its tests that
+# need no Service files of their own):
+#   go run ./scripts/assistant_extract -tests -export-members \
+#     -set conversations_switch.go,conversations_switch_fallback.go,conversations_switch_fallback_test.go,conversations_switch_tool_test.go,switch_level_test.go \
+#     -state conversationSwitches -field zzconvswitch -to internal/assistant/convswitch \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/convswitch.map rewrite
+# Then the hand edits, which the move's commit lists: s.zzconvswitch.X becomes s.convswitch().X (convswitch_wire.go
+# makes the component on first use, through the Service's convswitchComponent pointer, which takes the
+# conversationSwitches field's place); the generated zzconvswitch_wire.go folds into convswitch_wire.go, whose adapter
+# answers the narrow Host methods itself (the preparation's root methods switchMachineID, switchExecutionNow,
+# switchRefusal, switchLinkDown and switchFallbacksLocked go) and embeds platform.Routes; convswitch/host.go (the
+# package doc, the layer, the Host over platform.Base and platform.Routes, each method's doc); doc comments on the
+# component's exported names; convswitch/shared.go (the copies below); convswitch/hooks.go for what only the root's
+# tests call (ExecuteSwitches, RunSwitchItem, SwitchesKey, BookIdle, ValidateArgs, SwitchSummary: the component's own
+# names for them stay unexported, as the root had them); the moved tests without the root's shard tags, and the
+# component's TestNewTakesNoService; the root keeps logicalSwitchRequest as an alias of convswitch.LogicalSwitchRequest,
+# so the logical switch, the direction clear and their tests read it as before; direction_machine_test.go (#19908's)
+# stays as it is, on forwarders in testkit_conversation_test.go; and the comments that named a moved file
+# (limit_fallback.go, service.go, internal/assistantwire/bus.go).
+#
+# What stays in the root, and why: the automatic batches (limit_fallback.go, machine_fallback.go,
+# auto_fresh_segment.go, models_lark_agent_existing.go), which hold the book through its Lock, Settle, NoteBatch and
+# Rotations and run with it held through the Host's FallbacksLocked; conversationExecutionNow, which the logical
+# switch and the direction clear read too; and the integration tests that switch through the whole Service.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host directionMachineNow DirectionMachine
+host isFailoverEligibleOffline FailoverEligibleOffline
+host logicalBlockedInput BlockedInput
+host switchExecutionNow ExecutionNow
+host switchFallbacksLocked FallbacksLocked
+host switchLinkDown LinkDown
+host switchMachineID MachineID
+host switchRefusal Refusal
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# Root objects: the request role, and the component's own copies (shared.go).
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident randomHex randomHex
+ident outboundNotDone outboundNotDone
+
+# What the rest of the package uses of the set, under the component's names. The records keep their names (the
+# domain carry pairs them by name).
+export conversationSwitchReady Ready
+export conversationSwitchQueued Queued
+export conversationSwitchSwitching Switching
+export conversationSwitchSwitched Switched
+export conversationSwitchRefused Refused
+export conversationSwitchResolver Resolver
+export actionableConversationSwitchItems ActionableItems
+export conversationSwitchItemsSettled ItemsSettled
+export conversationSwitchPending Pending
+export handoffSummaryMeta SummaryMeta
+export limitFallbackRecheck LimitFallbackRecheck
+export conversationSwitchRoutes Routes
+export toolConversationsSwitch Tool
+export wakeConversationSwitches Wake
+export loadConversationSwitches Load
+export saveConversationSwitches Save
+export runConversationSwitchesLocked RunLocked
+export planConversationSwitchItem PlanItem
+export planConversationSwitches Plan
+export recordConversationSwitchSummary RecordSummary
+export lockConversationSwitches Lock
+export unlockConversationSwitches Unlock
+export settleConversationSwitches Settle
+export noteConversationSwitchBatch NoteBatch
+export autoFreshRotations Rotations
+
+# What only the root's tests use, under the names of the hooks that take their place (hooks.go).
+export executeConversationSwitches ExecuteSwitches
+export runConversationSwitchItem RunSwitchItem
+export conversationSwitchesKey SwitchesKey
+export conversationSwitchesIdle BookIdle
+export conversationSwitchSummary SwitchSummary
+export conversationsSwitchArgs.validate ValidateArgs

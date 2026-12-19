@@ -25,10 +25,14 @@ type Envelope struct {
 
 // Event types the hub handles.
 const (
-	EventMessage    = "im.message.receive_v1"
-	EventCardAction = "card.action.trigger"
-	EventP2PEntered = "im.chat.access_event.bot_p2p_chat_entered_v1"
-	EventRecalled   = "im.message.recalled_v1"
+	EventMessage        = "im.message.receive_v1"
+	EventCardAction     = "card.action.trigger"
+	EventP2PEntered     = "im.chat.access_event.bot_p2p_chat_entered_v1"
+	EventRecalled       = "im.message.recalled_v1"
+	EventMeetingInvited = "vc.bot.meeting_invited_v1"
+	EventMeetingEnded   = "vc.bot.meeting_ended_v1"
+	// EventBotMenu is a press on the bot's menu (set up in the developer console, docs/extensions/bots.md "The menu").
+	EventBotMenu = "application.bot.menu_v6"
 )
 
 // Recalled is im.message.recalled_v1: a message in a chat the bot is in was recalled (message_owner: by its sender).
@@ -118,6 +122,21 @@ func (a *CardAction) Str(key string) string {
 // Form returns a form field: a string, or the picks of a multi-select joined with ", ".
 func (a *CardAction) Form(key string) string { return anyString(a.Action.FormValue[key]) }
 
+// AcceptInFlightKey is the dedup key for an accept/verification press: the accepted interaction id when present,
+// else the card message. It lives with CardAction so the lark module's production line budget stays frozen.
+func AcceptInFlightKey(a *CardAction) string {
+	if a == nil {
+		return ""
+	}
+	if id := strings.TrimSpace(a.Str("id")); id != "" {
+		return "accept:id:" + id
+	}
+	if mid := strings.TrimSpace(a.Context.MessageID); mid != "" {
+		return "accept:mid:" + mid
+	}
+	return ""
+}
+
 func anyString(v any) string {
 	switch x := v.(type) {
 	case string:
@@ -152,6 +171,16 @@ type Toast struct {
 type CardPayload struct {
 	Type string `json:"type"` // raw
 	Data any    `json:"data"`
+}
+
+// BotMenu is application.bot.menu_v6: who pressed which entry of the bot's menu (its event key). Who pressed it is
+// event.operator.operator_id (open_id, union_id, user_id), beside operator.operator_name, as Lark documents the event
+// (https://open.feishu.cn/document/client-docs/bot-v3/events/menu).
+type BotMenu struct {
+	Operator struct {
+		OperatorID UserID `json:"operator_id"`
+	} `json:"operator"`
+	EventKey string `json:"event_key"`
 }
 
 // P2PEntered is the user opening the chat with the bot.

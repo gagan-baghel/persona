@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
@@ -18,12 +19,15 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -40,6 +44,16 @@ import persona.core.contracts.ModelPick
 import persona.core.contracts.PendingSwitch
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.UIPlacementAccess
+import persona.core.contracts.UIPlacementEditorState
+import persona.core.contracts.UIPlacementSnapshot
+import persona.core.contracts.generated.UIPlacementBinding
+import persona.core.contracts.generated.UIPlacementBucket
+import persona.core.contracts.generated.UIPlacementEntry
+import persona.core.contracts.generated.UIPlacementLayout
+import persona.core.contracts.generated.UIPlacementRecommendation
+import persona.core.contracts.generated.UIPlacementScope
+import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.contracts.api.*
 import persona.core.designsystem.AgentMarkKind
 import persona.core.designsystem.AgentMarkSpec
@@ -53,6 +67,7 @@ import persona.core.domain.models.PanelConfig
 import persona.core.domain.models.PanelFavorite
 import persona.core.domain.models.PanelOverride
 import persona.core.domain.models.PanelPrefs
+import persona.core.moduleapi.LocalUIPlacementState
 
 /**
  * The model pill's rules on the page (#5055): which message carries a waiting switch out, a switch drawn at once until
@@ -60,7 +75,7 @@ import persona.core.domain.models.PanelPrefs
  * (`PUT …/model`) and cleared (`DELETE`) through the real pill and panel.
  */
 @RunWith(AndroidJUnit4::class)
-@Config(sdk = [35], qualifiers = "en")
+@Config(sdk = [35], qualifiers = "en-w360dp-h780dp-xhdpi")
 class ModelPillTest {
     @get:Rule val rule = createComposeRule()
     private val res = ApplicationProvider.getApplicationContext<Context>().resources
@@ -82,6 +97,36 @@ class ModelPillTest {
         assertEquals(main, retained.value)
         assertTrue(retained.failure != null)
         assertEquals(shared, (lists.assistantCatalog("box") as JLoadable.Loaded<AssistantLaunchers>).value)
+    }
+
+    @Test fun composerOverflowOpensTheExistingAssistantModelPicker() {
+        val region = ComposerTool.region.id
+        val model = ComposerTool.Model.id
+        val catalog = listOf(UIPlacementBucket(UIPlacementScope("global"), region,
+            entries = listOf(UIPlacementEntry(model, UIPlacementBinding(hosts = listOf("android")), UIPlacementVisibility.Pinned))))
+        val override = UIPlacementBucket(UIPlacementScope("android:compact"), region,
+            entries = listOf(UIPlacementEntry(model, visibility = UIPlacementVisibility.More)))
+        val source = MutableStateFlow(UIPlacementEditorState(
+            UIPlacementSnapshot(UIPlacementLayout(baseline = catalog, overrides = listOf(override)), UIPlacementRecommendation("model", catalog)),
+            UIPlacementAccess.Ready,
+        ))
+        val hub = Hub()
+        val state = ChatComposerState().apply { value = TextFieldValue("Review the report") }
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true) {
+                CompositionLocalProvider(LocalUIPlacementState provides source) {
+                    ChatComposer(SessionKey("box", "main"), state, working = false, sending = false, canClear = false, service = null,
+                        onSend = {}, onCommand = {}, onNotice = {}, assistantChat = true, modelPill = { width ->
+                            PersonaModelPill(null, "box", hub, width, pagePick = null, onPagePick = {}, onNotice = {})
+                        })
+                }
+            }
+        }
+        rule.onNodeWithTag("model-pill").assertDoesNotExist()
+        rule.onNodeWithContentDescription(res.getString(R.string.chat_composer_add)).performClick()
+        rule.onNodeWithText(res.getString(R.string.chat_layout_model)).performClick()
+        waitForDialogText("Sonnet 4.5")
+        rule.onNodeWithTag("model-pill").assertDoesNotExist()
     }
 
     @Test fun mainPillReadsItsOwnDefaultAndNewChatKeepsTheSharedDefault() {
@@ -107,10 +152,10 @@ class ModelPillTest {
         rule.onNodeWithTag("model-pill").assertContentDescriptionContains("Opus", substring = true)
     }
 
-    @Test fun onlyTheUsersMessageOnGlassCarriesAWaitingSwitchOut() {
+    @Test fun agentChatsCarryAWaitingSwitchOutWhileNonAgentChatsDoNot() {
         val waiting = agent.copy(pendingSwitch = PendingSwitch("work"))
         assertTrue(switchesNext(waiting, on = true))
-        assertFalse("Brief and Board show no switch: their messages leave it waiting", switchesNext(waiting, on = false))
+        assertFalse("non-agent chats do not apply agent pendingSwitch", switchesNext(waiting, on = false))
         assertFalse("none waits", switchesNext(agent, on = true))
         assertFalse("its own launcher is no switch", switchesNext(agent.copy(pendingSwitch = PendingSwitch("example")), on = true))
         assertFalse(switchesNext(null, on = true))
@@ -220,6 +265,71 @@ class ModelPillTest {
             assertEquals(AgentMarkSpec(kind, "TRAE CLI", null), engineMark(engine, " "))
         }
         assertEquals(AgentMarkSpec(AgentMarkKind.Trae, "TRAE", null), engineMark("trae"))
+    }
+
+    @Test fun directApiEngineUsesNeutralMarkAndLocalizedWordsInAllThreeLocales() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val expected = listOf(
+            java.util.Locale.ENGLISH to ("Direct API" to "API"),
+            java.util.Locale.SIMPLIFIED_CHINESE to ("直接 API" to "API"),
+            java.util.Locale.JAPANESE to ("直接 API" to "API"),
+        )
+        for ((locale, pair) in expected) {
+            val (expectedName, expectedBadge) = pair
+            val config = android.content.res.Configuration(context.resources.configuration).apply { setLocale(locale) }
+            val localizedRes = context.createConfigurationContext(config).resources
+            val words = panelWords(localizedRes)
+            val mark = words.mark("api")
+            assertEquals(AgentMarkSpec(kind = null, name = expectedName, surface = null, directApi = true), mark)
+            assertEquals(expectedName, words.engine("api"))
+            assertEquals(expectedBadge, localizedRes.getString(persona.core.designsystem.R.string.designsystem_modelpanel_direct_api_badge))
+            val (content, _) = pillContent(
+                persona.core.domain.models.PillView(persona.core.domain.models.PillSetup("api", "opencode", "GPT-5", null)),
+                null,
+                ultracode = false,
+                localizedRes,
+                runtime = true,
+            )
+            assertEquals(AgentMarkSpec(kind = null, name = expectedName, surface = null, directApi = true), content.engine)
+            assertTrue(content.engine?.kind == null && content.engine?.directApi == true)
+        }
+    }
+
+    @Test fun personaModelPanelDistinguishesDirectApiFromSameNamedOpenCodeRuntime() {
+        val hub = object : Hub() {
+            override suspend fun assistantLauncherList(machineId: String): AssistantLaunchers = AssistantLaunchers(
+                launchers = listOf(
+                    AgentLauncher("claude", source = "builtin"),
+                    AgentLauncher("opencode-rt", displayName = "OpenCode", agentType = "opencode", source = "opencode", assistant = true),
+                ),
+                default = LauncherDefault("claude", "opus", "high"),
+                unavailable = listOf(
+                    UnavailableLauncher(
+                        name = "opencode",
+                        displayName = "opencode",
+                        kind = "api",
+                        agent = "",
+                        api = "chat",
+                        code = "api_protocol",
+                        reason = "Chat Completions cannot run main chat",
+                    ),
+                ),
+            )
+
+            override suspend fun launcherModels(machineId: String, launcher: String) = when (launcher) {
+                "opencode-rt" -> LauncherModels("opencode", listOf(AgentModel("opencode/model-a", "Model A")))
+                else -> super.launcherModels(machineId, launcher)
+            }
+        }
+        showAssistantPill(hub)
+        rule.onNodeWithTag("model-pill").performClick()
+        waitForDialogText("Model A")
+        rule.onNodeWithTag("model-panel-list").performScrollToNode(androidx.compose.ui.test.hasTestTag("model-panel-group-opencode"))
+        rule.onNodeWithTag("model-panel-direct-api-icon-opencode", useUnmergedTree = true).assertExists()
+        rule.onNodeWithTag("model-panel-direct-api-badge-opencode", useUnmergedTree = true).assertExists()
+        rule.onNodeWithTag("model-panel-provider-mark-opencode-rt", useUnmergedTree = true).assertExists()
+        rule.onNodeWithTag("model-panel-direct-api-badge-opencode-rt", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNode(hasDialogText("Direct API · Chat Completions cannot run main chat"), useUnmergedTree = true).assertExists()
     }
 
     /** Records what the pill asks the hub. */
@@ -502,7 +612,8 @@ class ModelPillTest {
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
             }
         }
-        rule.onNode(hasDialogText("Team API · claude-sonnet-4-5"), useUnmergedTree = true).assertExists()
+        rule.onNode(hasDialogText("Team API"), useUnmergedTree = true).assertExists()
+        rule.onNode(hasDialogText("claude-sonnet-4-5"), useUnmergedTree = true).assertExists()
     }
 
     @Test fun nonMainAssistantConversationsExposeTheModelPillAndKeepPicks() {

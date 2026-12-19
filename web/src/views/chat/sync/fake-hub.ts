@@ -91,6 +91,7 @@ class Truth {
   toSeq: number;
   pending: Interaction[];
   state: string;
+  queued?: string[];
   stream: string;
   seq: number;
   updated = UPDATED;
@@ -102,6 +103,7 @@ class Truth {
     this.toSeq = h.to_seq;
     this.pending = structuredClone(h.interactions);
     this.state = h.session.state;
+    this.queued = h.session.queued?.length ? [...h.session.queued] : undefined;
     this.stream = h.event_stream;
     this.seq = h.event_seq;
   }
@@ -133,12 +135,16 @@ class Truth {
       this.seq++;
     }
     if (c.session?.state) this.state = c.session.state;
+    if (c.session && "queued" in c.session) {
+      this.queued = c.session.queued?.length ? [...c.session.queued] : undefined;
+    }
   }
 
   row(chat: SyncCase["chat"]) {
     return {
       machine_id: chat.machine_id, session_id: chat.session_id, title: "Weekend trip", cwd: "/home/user/project",
       status: STATUS[this.state] ?? "idle", state: this.state, assistant: Boolean(chat.assistant), updated_at: this.updated, rev: this.rev,
+      ...(this.queued?.length ? { queued: [...this.queued] } : {}),
     };
   }
 

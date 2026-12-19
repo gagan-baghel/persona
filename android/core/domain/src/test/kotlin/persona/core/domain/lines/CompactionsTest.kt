@@ -25,12 +25,12 @@ class CompactionsTest {
     }
 
     @Test fun theLabelLeavesOutWhatIsNotKnown() {
-        assertEquals("以上内容已压缩 · 手动 · 压缩前 18.1 万 token", (Compaction("manual", 180_902).label).zhAny())
-        assertEquals("以上内容已压缩 · 自动 · 压缩前 15 万 token", (Compaction("auto", 150_000).label).zhAny())
+        assertEquals("以上内容已压缩 · 手动 · 压缩前 181K token", (Compaction("manual", 180_902).label).zhAny())
+        assertEquals("以上内容已压缩 · 自动 · 压缩前 150K token", (Compaction("auto", 150_000).label).zhAny())
         assertEquals("以上内容已压缩 · 空闲时", (Compaction("idle").label).zhAny())
-        assertEquals("以上内容已压缩 · 压缩前 9500 token", (Compaction(preTokens = 9_500).label).zhAny())
+        assertEquals("以上内容已压缩 · 压缩前 9.5K token", (Compaction(preTokens = 9_500).label).zhAny())
         assertEquals("以上内容已压缩", (Compaction("something-new", 0).label).zhAny())
-        assertEquals("87.5 万", (tokenCount(874_639)).zhAny())
+        assertEquals("875K", (tokenCount(874_639)).zhAny())
     }
 
     /** The phone's "Compact context" after an answer: one divider, the command and the summary folded into it. */
@@ -41,7 +41,7 @@ class CompactionsTest {
         val lines = chatLines(items).lines
         assertEquals(listOf("user", "reply", "divider"), (kinds(lines)).zhAny())
         val mark = dividers(lines).single()
-        assertEquals("以上内容已压缩 · 手动 · 压缩前 18.1 万 token", (mark.label).zhAny())
+        assertEquals("以上内容已压缩 · 手动 · 压缩前 181K token", (mark.label).zhAny())
         assertEquals(listOf(CompactCommandNotice, CompactedNotice, ContinuedNotice), mark.notes)
         assertEquals("4#0", ((lines.last() as ChatLine.Row).row.id).zhAny())
     }
@@ -91,6 +91,61 @@ class CompactionsTest {
         val work = lines.filterIsInstance<ChatLine.Work>().single()
         assertEquals(3, work.steps.size)
         assertTrue((work.steps[1] as WorkItem.Thought).item.compaction != null)
+    }
+
+    /** Bare mid-turn auto-compaction without a command notice or manual/idle trigger also stays in the active turn. */
+    @Test fun aBareMidTurnCompactionStaysInItsWork() {
+        val items = listOf(item(1, "text", "do", "user"), item(2, "tool_use", tool = "a"),
+            notice(3, CompactedNotice), item(4, "tool_use", tool = "b"), item(5, "text", "done"))
+        val lines = chatLines(items).lines
+        assertEquals(listOf("user", "work", "reply"), (kinds(lines)).zhAny())
+        val work = lines.filterIsInstance<ChatLine.Work>().single()
+        assertEquals(3, work.steps.size)
+        assertTrue((work.steps[1] as WorkItem.Thought).item.compaction != null)
+    }
+
+    /**
+     * A standalone `/compact` followed by a post-checkpoint continuation must close the prior exchange so the real
+     * answer stays visible above the compaction divider and is never folded into work.
+     */
+    @Test fun aStandaloneCompactClosesPriorTurnBeforePostCheckpointContinuation() {
+        val items = listOf(
+            item(1, "text", "summarize the plan", "user"),
+            item(2, "tool_use", tool = "a"),
+            item(3, "text", "Here is the real answer."),
+            notice(4, CompactCommandNotice),
+            notice(5, CompactedNotice, CompactBoundary(preTokens = 482_775)),
+            item(6, "thinking", "Checking checkpoint"),
+            item(7, "tool_use", tool = "b"),
+            item(8, "text", "Context compaction completed."),
+        )
+        val snap = chatLines(items)
+        assertEquals(listOf("user", "work", "reply", "divider", "work", "reply"), kinds(snap.lines))
+        val replies = snap.lines.filterIsInstance<ChatLine.Row>().filter { it.row.type == "reply" }
+        assertEquals(listOf("Here is the real answer.", "Context compaction completed."), replies.map { it.row.item?.text })
+        val works = snap.lines.filterIsInstance<ChatLine.Work>()
+        assertEquals(2, works.size)
+        assertEquals(1, works[0].steps.size)
+        assertEquals(2, works[1].steps.size)
+        assertEquals("5#0", (snap.lines[3] as ChatLine.Row).row.id)
+        assertEquals(snap, ChatLinesMemo().lines(items))
+    }
+
+    /** Manual or idle triggered compactions also close the prior turn when post-checkpoint text follows. */
+    @Test fun manualOrIdleCompactionClosesPriorTurnBeforeContinuation() {
+        for (trigger in listOf("manual", "idle")) {
+            val items = listOf(
+                item(1, "text", "question", "user"),
+                item(2, "text", "Real reply."),
+                notice(3, CompactedNotice, CompactBoundary(trigger, 180_000)),
+                item(4, "text", "Compaction completed."),
+            )
+            val snap = chatLines(items)
+            assertEquals(listOf("user", "reply", "divider", "reply"), kinds(snap.lines))
+            val replies = snap.lines.filterIsInstance<ChatLine.Row>().filter { it.row.type == "reply" }
+            assertEquals(listOf("Real reply.", "Compaction completed."), replies.map { it.row.item?.text })
+            assertEquals(snap, ChatLinesMemo().lines(items))
+        }
     }
 
     /** A "Compact context" still waiting for its boundary (the compaction is running) stays the notice it is. */

@@ -19,6 +19,19 @@ nonisolated enum FleetActions {
     static func run(_ action: Action, _ interactionID: String, occurrence: String? = nil) async {
         do {
             let (named, id) = FleetMerge.split(interactionID)
+            if action == .allow {
+                let allowed = await MainActor.run {
+                    NotificationActions.answerable(id, occurrence: occurrence, action: NotificationActions.allow, among: AppModel.shared.pendingInteractions)
+                }
+                if !allowed {
+                    await NotificationActions.reportFailure(
+                        id: interactionID,
+                        title: NotificationActions.failureTitle(action: NotificationActions.allow),
+                        error: OutboundSenderError.needsInAppConfirmation
+                    )
+                    return
+                }
+            }
             let r = resolution(action)
             try await AppModel.shared.outside(HubStore.client(group: named)) { try await $0.resolve(id, r, occurrence: occurrence) }
             await LiveActivityController.shared.resolvedLocally(interactionID, occurrence: occurrence)

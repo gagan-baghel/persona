@@ -1,34 +1,33 @@
 package node
 
-import "context"
+import (
+	"context"
+
+	"github.com/nwverse/persona/server/internal/agentexec"
+)
 
 type launcherPurposeKey struct{}
 
-const (
-	launcherPurposeAssistant = "assistant"
-	launcherPurposeModelRun  = "model_run"
-)
-
-// withLauncherPurpose attaches a recognized launchers.check / launchers.models purpose to ctx:
-//   - "assistant": discovery and checks follow the process that runs the conversation,
-//     independently of the computer's engine for ordinary Agents.
-//   - "model_run": launchers.check exercises the isolated model.run path for Antigravity so
-//     background model-group tests catch wrapper or isolation failures under HOME=isoHome.
+// withLauncherPurpose attaches a recognized launchers.check / launchers.models
+// purpose to ctx as the unified agentexec.LaunchPurpose. An unknown wire token
+// leaves ctx unchanged, so the caller's default route applies.
 func withLauncherPurpose(ctx context.Context, purpose string) context.Context {
-	switch purpose {
-	case launcherPurposeAssistant, launcherPurposeModelRun:
-		return context.WithValue(ctx, launcherPurposeKey{}, purpose)
-	default:
+	p, ok := agentexec.ParsePurposeWire(purpose)
+	if !ok {
 		return ctx
 	}
+	return context.WithValue(ctx, launcherPurposeKey{}, p)
+}
+
+func launcherPurpose(ctx context.Context) agentexec.LaunchPurpose {
+	purpose, _ := ctx.Value(launcherPurposeKey{}).(agentexec.LaunchPurpose)
+	return purpose
 }
 
 func assistantLauncherPurpose(ctx context.Context) bool {
-	purpose, _ := ctx.Value(launcherPurposeKey{}).(string)
-	return purpose == launcherPurposeAssistant
+	return launcherPurpose(ctx) == agentexec.HostedAssistant
 }
 
 func modelRunLauncherPurpose(ctx context.Context) bool {
-	purpose, _ := ctx.Value(launcherPurposeKey{}).(string)
-	return purpose == launcherPurposeModelRun
+	return launcherPurpose(ctx) == agentexec.ModelInvocation
 }

@@ -188,7 +188,10 @@ final class MeetingRecordingUITests: XCTestCase {
         last().tap()
         let lit = app.descendants(matching: .any)["recording-sentence-lit"].firstMatch
         XCTAssertTrue(lit.waitForExistence(timeout: 3), app.debugDescription)
-        XCTAssertTrue(wait(2) { lit.exists && lit.isHittable }, "the line is not in view")
+        // The light goes after 2 s (`RecordingsSection.jump`), about as long as one look at this page: the 1:45 line is found
+        // by its words, lit or not (#28048).
+        let line = app.staticTexts["李四负责下周同一时间约大家再对一次进展。"].firstMatch
+        XCTAssertTrue(wait(5) { line.exists && line.isHittable }, "the line is not in view")
         try shot(app, "minutes-jump")
     }
 

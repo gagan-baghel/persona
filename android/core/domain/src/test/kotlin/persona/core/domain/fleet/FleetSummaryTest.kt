@@ -30,8 +30,8 @@ class FleetSummaryTest {
         assertEquals("计划等你审批", (FleetText.line(FleetItem("a/b", kind = "plan")).zh()).zhAny())
         assertEquals("计划：支持 HEIC", (FleetText.line(FleetItem("a/b", kind = "plan", detail = "支持 HEIC")).zh()).zhAny())
         assertEquals("在问你", (FleetText.line(FleetItem("a/b", kind = "question")).zh()).zhAny())
-        assertEquals("工作中", (FleetText.line(FleetItem("a/b", kind = "working", detail = "ignored")).zh()).zhAny())
-        assertEquals("做完了", (FleetText.line(FleetItem("a/b", kind = "unread")).zh()).zhAny())
+        assertEquals("进行中", (FleetText.line(FleetItem("a/b", kind = "working", detail = "ignored")).zh()).zhAny())
+        assertEquals("已完成", (FleetText.line(FleetItem("a/b", kind = "unread")).zh()).zhAny())
         assertEquals("全部测试通过了。", (FleetText.line(FleetItem("a/b", kind = "unread", detail = "全部测试通过了。")).zh()).zhAny())
         // A kind this client does not know is a request on a screen (iOS decodes it as screen).
         assertEquals("终端等你处理", (FleetText.line(FleetItem("a/b", kind = "unknown")).zh()).zhAny())

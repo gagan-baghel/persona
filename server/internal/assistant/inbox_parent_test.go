@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -16,11 +18,11 @@ func TestInboxParentFromContinues(t *testing.T) {
 	h, _ := groupHub(t, g, client)
 	h.collectInbox(context.Background(), roundPoll)
 	h.waitGrouping()
-	fresh := h.inbox.items["lark:F1:1061"]
+	fresh := h.Service.inbox.items["lark:F1:1061"]
 	if fresh == nil || fresh.Parent == nil || *fresh.Parent != (InboxParent{Kind: ParentInbox, ID: "lark:F1:900", By: ParentByContinues}) {
 		t.Fatalf("new event's parent %+v", fresh)
 	}
-	if p := h.inbox.items["lark:F1:1051"].Parent; p != nil {
+	if p := h.Service.inbox.items["lark:F1:1051"].Parent; p != nil {
 		t.Fatalf("an event that continues nothing got parent %+v", p)
 	}
 	items, _ := inboxTriageOf(t, h)
@@ -38,10 +40,10 @@ func TestInboxParentFromContinues(t *testing.T) {
 func parentHub(t *testing.T, ids ...string) *inboxHub {
 	t.Helper()
 	h := newInboxHub(t)
-	h.inbox.loaded.Store(true)
+	h.Service.inbox.loaded.Store(true)
 	base := time.Now().Add(-time.Hour)
 	for i, id := range ids {
-		h.inbox.items[id] = &InboxItem{ID: id, Source: "mail", Kind: "mail", Title: id, StartedAt: base.Add(time.Duration(i) * time.Minute),
+		h.Service.inbox.items[id] = &InboxItem{ID: id, Source: "mail", Kind: "mail", Title: id, StartedAt: base.Add(time.Duration(i) * time.Minute),
 			UpdatedAt: base}
 	}
 	return h
@@ -94,10 +96,10 @@ func TestInboxParentPutAndDelete(t *testing.T) {
 	if code, out := put("c", `null`); code != 200 || out["parent"] != nil {
 		t.Fatalf("clear with null: %d %v", code, out)
 	}
-	if code, _ := put("b", `{}`); code != 200 || h.inbox.items["b"].Parent != nil {
+	if code, _ := put("b", `{}`); code != 200 || h.Service.inbox.items["b"].Parent != nil {
 		t.Fatalf("clear with {}: %d", code)
 	}
-	if h.inbox.items["c"].Parent != nil {
+	if h.Service.inbox.items["c"].Parent != nil {
 		t.Fatal("c still has a parent")
 	}
 }
@@ -109,13 +111,13 @@ func TestInboxParentDepth(t *testing.T) {
 		ids = append(ids, fmt.Sprint("i", i))
 	}
 	h := parentHub(t, ids...)
-	b := &h.inbox
-	h.inbox.items["i0"].Parent = &InboxParent{Kind: ParentTodo, ID: "t1", By: ParentByUser}
+	b := &h.Service.inbox
+	h.Service.inbox.items["i0"].Parent = &InboxParent{Kind: ParentTodo, ID: "t1", By: ParentByUser}
 	for i := 1; i < maxParentDepth; i++ { // i1 … i7 under i0: i7 has 8 levels above it (i6 … i0, t1)
 		if err := b.parentFits(ids[i], ids[i-1]); err != nil {
 			t.Fatalf("%s under %s: %v", ids[i], ids[i-1], err)
 		}
-		h.inbox.items[ids[i]].Parent = &InboxParent{Kind: ParentInbox, ID: ids[i-1], By: ParentByUser}
+		h.Service.inbox.items[ids[i]].Parent = &InboxParent{Kind: ParentInbox, ID: ids[i-1], By: ParentByUser}
 	}
 	if err := b.parentFits(ids[maxParentDepth], ids[maxParentDepth-1]); err != errParentDeep {
 		t.Fatalf("9 levels: %v", err)
@@ -125,8 +127,8 @@ func TestInboxParentDepth(t *testing.T) {
 // A connector's parent is kept unless the user set one; it replaces one continues set; a bad one is ignored.
 func TestInboxParentOffers(t *testing.T) {
 	h := parentHub(t, "a", "b")
-	b := &h.inbox
-	it := h.inbox.items["b"]
+	b := &h.Service.inbox
+	it := h.Service.inbox.items["b"]
 	b.offerParent(it, &InboxParent{Kind: ParentInbox, ID: "a", By: ParentByContinues})
 	b.offerParent(it, thingParent(connector.InboxThing{Parent: &connector.ThingParent{Kind: "todo", ID: "t1"}}))
 	if *it.Parent != (InboxParent{Kind: ParentTodo, ID: "t1", By: ParentByConnector}) {
@@ -148,10 +150,10 @@ func TestInboxParentOffers(t *testing.T) {
 	if p := thingParent(connector.InboxThing{Parent: &connector.ThingParent{Kind: "chat", ID: "x"}}); p != nil {
 		t.Fatalf("bad kind kept: %+v", p)
 	}
-	h.inbox.items["a"].Parent = &InboxParent{Kind: ParentInbox, ID: "b", By: ParentByUser}
-	c := h.inbox.items["a"]
+	h.Service.inbox.items["a"].Parent = &InboxParent{Kind: ParentInbox, ID: "b", By: ParentByUser}
+	c := h.Service.inbox.items["a"]
 	c.Parent = nil
-	h.inbox.items["b"].Parent = &InboxParent{Kind: ParentInbox, ID: "a", By: ParentByContinues}
+	h.Service.inbox.items["b"].Parent = &InboxParent{Kind: ParentInbox, ID: "a", By: ParentByContinues}
 	b.offerParent(c, &InboxParent{Kind: ParentInbox, ID: "b", By: ParentByConnector})
 	if c.Parent != nil {
 		t.Fatalf("a cycle was offered and kept: %+v", c.Parent)
@@ -162,10 +164,10 @@ func TestInboxParentOffers(t *testing.T) {
 // items right under it, and a personal Agent can end the chain.
 func TestInboxTree(t *testing.T) {
 	h := parentHub(t, "a", "b", "c", "d")
-	h.inbox.items["a"].Parent = &InboxParent{Kind: ParentTodo, ID: "t1", By: ParentByUser}
-	h.inbox.items["b"].Parent = &InboxParent{Kind: ParentInbox, ID: "a", By: ParentByContinues}
-	h.inbox.items["d"].Parent = &InboxParent{Kind: ParentInbox, ID: "b", By: ParentByUser}
-	h.inbox.items["c"].Parent = &InboxParent{Kind: ParentInbox, ID: "b", By: ParentByUser}
+	h.Service.inbox.items["a"].Parent = &InboxParent{Kind: ParentTodo, ID: "t1", By: ParentByUser}
+	h.Service.inbox.items["b"].Parent = &InboxParent{Kind: ParentInbox, ID: "a", By: ParentByContinues}
+	h.Service.inbox.items["d"].Parent = &InboxParent{Kind: ParentInbox, ID: "b", By: ParentByUser}
+	h.Service.inbox.items["c"].Parent = &InboxParent{Kind: ParentInbox, ID: "b", By: ParentByUser}
 	mux := h.routes()
 	code, out := inboxCall(t, mux, "GET", "/api/v1/inbox/tree/inbox/b", "")
 	if code != 200 {
@@ -186,7 +188,7 @@ func TestInboxTree(t *testing.T) {
 	if code, out := inboxCall(t, mux, "GET", "/api/v1/inbox/tree/session/m1/s1", ""); code != 200 || len(out["children"].([]any)) != 0 {
 		t.Fatalf("session tree: %d %v", code, out)
 	}
-	h.inbox.items["d"].Parent = &InboxParent{Kind: ParentAgent, ID: "gateway:agent/key", By: ParentByUser}
+	h.Service.inbox.items["d"].Parent = &InboxParent{Kind: ParentAgent, ID: "gateway:agent/key", By: ParentByUser}
 	if code, out := inboxCall(t, mux, "GET", "/api/v1/inbox/tree/inbox/d", ""); code != 200 {
 		t.Fatalf("personal Agent parent tree: %d %v", code, out)
 	} else if ups := out["ancestors"].([]any); len(ups) != 1 || ups[0].(map[string]any)["kind"] != "agent" || ups[0].(map[string]any)["item"] != nil {

@@ -17,11 +17,58 @@ nonisolated struct CodingAgentIdentity: Equatable, Sendable {
         self.model = model
     }
 
+    /// Resolves avatar identity directly from a driver descriptor: uses its built-in brand mark when available,
+    /// and degrades unknown drivers cleanly to a letter-block monogram using `brand.glyph` or `displayName`.
+    init(descriptor: DriverDescriptorWire, model: String? = nil) {
+        let resolved = resolveDriver(descriptor: descriptor, agent: descriptor.family?.rawValue)
+        let fallbackName = descriptor.family.flatMap { $0.rawValue.isEmpty ? nil : $0.rawValue } ?? "Agent"
+        let displayName = resolved.displayName ?? fallbackName
+        let glyph = resolved.brand?.glyph?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let letterSource = (glyph?.isEmpty == false ? glyph : nil) ?? displayName
+        self.brand = resolved.brandAsset
+        self.name = displayName
+        self.letter = Self.firstLetter(of: letterSource)
+        self.model = model
+    }
+
+    /// Resolves avatar identity for a `Launcher`: prefers its wire `driver` descriptor when present,
+    /// falls back to the built-in brand table and model vendor for older hubs without descriptors.
+    init(launcher: Launcher, model: String? = nil) {
+        let modelValue = model ?? launcher.model
+        self.model = modelValue
+        if let descriptor = launcher.driver {
+            let resolved = resolveDriver(descriptor: descriptor, agent: launcher.runtimeAgent)
+            let displayName = launcher.title
+            let glyph = resolved.brand?.glyph?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let letterSource = (glyph?.isEmpty == false ? glyph : nil) ?? displayName
+            self.brand = resolved.brandAsset
+            self.name = displayName
+            self.letter = Self.firstLetter(of: letterSource)
+            return
+        }
+        let kind = AgentKind(launcher: launcher)
+        if let brand = kind.brand {
+            self.brand = brand
+            self.name = kind.name
+            self.letter = Self.firstLetter(of: kind.name)
+            return
+        }
+        if let vendor = Self.modelVendor(named: modelValue) {
+            self.brand = vendor.brand
+            self.name = vendor.name
+            self.letter = Self.firstLetter(of: vendor.name)
+            return
+        }
+        self.brand = nil
+        self.name = kind.name
+        self.letter = Self.firstLetter(of: kind.name)
+    }
+
     init(_ session: Session) {
         let kind = AgentKind(session)
         let rawAgent = (session.agent ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let trimmedModel = session.model?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let modelValue = trimmedModel?.isEmpty == false ? trimmedModel : nil
+        // The model it was asked to run before its first reply names one (`Session.shownModel`, the web's sessionDisplayModel).
+        let modelValue = session.shownModel
         self.model = modelValue
 
         let explicitHint = Session.namesOnlyEngine(agent: session.agent, label: session.agentLabelHint)
@@ -115,7 +162,9 @@ nonisolated struct CodingAgentIdentity: Equatable, Sendable {
         case Theme.Brand.trae:
             let lowered = rawName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return lowered == "trae" ? "TRAE" : Session.traeCLIName
-        case Theme.Brand.agy: return "Antigravity CLI"
+        case Theme.Brand.agy:
+            let key = rawName.lowercased().filter { !$0.isWhitespace && !".-_".contains($0) }
+            return key == "antigravitydesktop" ? "Antigravity Desktop" : "Antigravity CLI"
         case Theme.Brand.cursor: return "Cursor"
         case Theme.Brand.gemini: return "Gemini CLI"
         case Theme.Brand.grok: return "Grok"
@@ -264,6 +313,16 @@ nonisolated struct CodingAgentAvatarModel: Equatable, Sendable {
     init(_ session: Session, showEngineBadge: Bool = true) {
         self.identity = CodingAgentIdentity(session)
         self.engine = showEngineBadge ? HostingEngine.of(session) : nil
+    }
+
+    init(descriptor: DriverDescriptorWire, engine: HostingEngine? = nil, model: String? = nil) {
+        self.identity = CodingAgentIdentity(descriptor: descriptor, model: model)
+        self.engine = engine
+    }
+
+    init(launcher: Launcher, engine: HostingEngine? = nil, model: String? = nil) {
+        self.identity = CodingAgentIdentity(launcher: launcher, model: model)
+        self.engine = engine
     }
 
     /// Accessible name combining Agent and hosting engine (e.g. "Claude Code · Orca").

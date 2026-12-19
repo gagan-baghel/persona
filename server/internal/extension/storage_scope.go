@@ -15,8 +15,9 @@ type StorageScope struct {
 	UpdatedAt   time.Time
 	Run         string
 	Granted     *StoragePermission
+	Secrets     *SecretsPermission
 	// Owner is set only from authenticated manager caller metadata for explicit
-	// restore, never from a source operation or HTTP request body.
+	// retention actions, never from a source operation or HTTP request body.
 	Owner bool
 	// Start is set only by the exact host initialization attempt to bind a new
 	// runtime. Ordinary calls cannot replace the active run with a stale one.
@@ -27,6 +28,7 @@ type StorageScope struct {
 // atomically on uninstall; legacy Stores keep their existing contract.
 type StorageRetentionStore interface {
 	DeleteExtensionRecordRetainingData(context.Context, Record, bool) error
+	PrepareExtensionReinstall(context.Context, *Record) error
 }
 
 // Storage scope errors carry categories only, never data, logical key content,

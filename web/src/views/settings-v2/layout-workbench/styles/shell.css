@@ -1,0 +1,110 @@
+/* Settings v2 › Interface Layout Workbench: Page Shell, Status Banners & Fullscreen Frame.
+ * Loaded lazily with InterfaceLayoutPage so FIRST_SCREEN_BUDGET is untouched. */
+
+
+.uil-root {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Status banner (legacy Hub read-only, carrier offline 503, or 409 conflict refresh) */
+.uil-status-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line);
+  background: var(--inset);
+  color: var(--ink-2);
+  font-size: var(--text-label);
+}
+
+/* Fullscreen Figma-style zero-scroll side-by-side shell
+ * z-index 45 sits cleanly above Settings v2 (z-10) while remaining BELOW portaled Menu (z-50) and FloatBar (z-130). */
+.uil-root[data-uil-fullscreen="true"] {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  width: 100vw;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--page);
+  padding: 0;
+  gap: 0;
+}
+
+.uil-fs-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--page);
+}
+
+.uil-fs-shell .uil-workbench-topbar {
+  border-radius: 0;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.uil-fs-shell .uil-topbar-row-primary {
+  padding: 7px 14px;
+}
+
+.uil-fs-shell .uil-topbar-row-secondary {
+  padding: 5px 14px;
+}
+
+.uil-fs-shell .uil-status-banner {
+  border-radius: 0;
+  border-inline: 0;
+  border-top: 0;
+}
+
+.uil-fs-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.uil-fs-stage-col {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  overflow: hidden;
+}
+
+.uil-fs-stage-col .uil-stage-viewport {
+  flex: 1;
+  height: 100%;
+  padding: 0;
+  border-radius: 0;
+}
+
+/* Figma-style 340px collapsible right inspector */
+.uil-fs-inspector-col {
+  width: 340px;
+  flex-shrink: 0;
+  height: 100%;
+  border-left: 1px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Embedded Seamless Workbench Surface */
+.uil-workbench {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  overflow: visible;
+}
+

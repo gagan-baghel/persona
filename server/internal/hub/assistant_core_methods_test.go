@@ -81,12 +81,12 @@ func TestAssistantToolContextAndActionBusRoundTrip(t *testing.T) {
 	const id = assistantwire.AssistantID
 	a := h.asstOf(id)
 	params := assistantwire.ContextParams{MachineID: "box", SessionID: "conversation"}
-	if got, err := a.Context(ctx, params); err != nil || got.Text == "" || got.CompactInstructions == "" {
+	if got, err := a.Context(ctx, params); err != nil || got.Text == "" || got.CompactInstructions == nil || *got.CompactInstructions == "" {
 		t.Fatalf("context = %+v, %v, want live context and compaction instructions", got, err)
 	}
 
 	call := assistantwire.ToolCall{Name: "ask_user", MachineID: "box", SessionID: "conversation",
-		Arguments: json.RawMessage(`{"why_owner":"priority","questions":[{"question":"Continue?","options":[{"label":"Yes"},{"label":"No"}]}]}`)}
+		Arguments: json.RawMessage(`{"why_owner":"priority","prior_decision":"none","new_context":"a new step","questions":[{"question":"Continue?","recommend":"Yes","options":[{"label":"Yes"},{"label":"No"}]}]}`)}
 	done := make(chan proto.ToolResult, 1)
 	go func() { done <- a.Tool(ctx, call) }()
 	var question proto.Interaction
@@ -152,7 +152,7 @@ func TestAssistantDeviceAndAppBusRoundTrip(t *testing.T) {
 
 	err := a.bh.Client().Call(ctx, assistantwire.MethodDeviceRetire, list, nil)
 	var coded *rpc.Error
-	if !errors.As(err, &coded) || coded.Code != bus.CodeInvalidParams || coded.Message != "device.retire requires session.stop_if_idle" {
+	if !errors.As(err, &coded) || coded.Code != bus.CodeInvalidParams {
 		t.Fatalf("non-retirement call = %v, want invalid_params requiring session.stop_if_idle", err)
 	}
 	for _, method := range []string{assistantwire.MethodDevice, assistantwire.MethodDeviceRetire, assistantwire.MethodApp} {

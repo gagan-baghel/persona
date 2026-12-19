@@ -51,10 +51,6 @@ func (u *updater) confirmedDevelopment() (*devicewire.DevelopmentTarget, bool) {
 }
 
 func (u *updater) stageDevelopmentPackages(r *update.Published, staged string) error {
-	target := devicewire.DevelopmentBuild(r.Manifest.Commit, r.Manifest.Version, r.Manifest.Build)
-	if !target.Valid() { // restoring an ordinary release from a backup
-		return nil
-	}
 	source, err := url.Parse(r.Source)
 	if err != nil || source.Scheme != "file" {
 		return errors.New("development packages require a local build directory")
@@ -62,7 +58,15 @@ func (u *updater) stageDevelopmentPackages(r *update.Published, staged string) e
 	if err := update.Save(filepath.Join(source.Path, "manifest.json"), r.Manifest); err != nil {
 		return err
 	}
-	return os.Rename(source.Path, filepath.Join(staged, "packages"))
+	destination := filepath.Join(staged, "packages")
+	if source.Path != destination {
+		if err := os.Rename(source.Path, destination); err != nil {
+			return err
+		}
+		u.removeDevelopmentBuild(r)
+		r.Source = (&url.URL{Scheme: "file", Path: destination}).String()
+	}
+	return nil
 }
 
 func (u *updater) packageStore() string { return filepath.Join(u.dir, "development-packages") }
@@ -118,7 +122,7 @@ func (u *updater) publishedBuild() *devicewire.DevelopmentTarget {
 }
 
 func (h *Hub) serveDevelopmentPackage(w http.ResponseWriter, r *http.Request) {
-	ident, ok := h.busCaller(w, r)
+	ident, ok := h.busCaller(w, r, bus.RoleManager)
 	if !ok {
 		return
 	}

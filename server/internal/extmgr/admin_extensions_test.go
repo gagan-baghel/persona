@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/extwire"
 )
 
 func adminExtensionHub(t *testing.T) (*Manager, *extensionStore, *b1Admin) {
@@ -32,6 +34,20 @@ func extensionIn(list map[string]any, id string) map[string]any {
 		}
 	}
 	return nil
+}
+
+// rollbackAffordance reads the detail's server-computed `rollback` object (ExtensionDetail.Rollback).
+func rollbackAffordance(t *testing.T, out map[string]any) extwire.RollbackView {
+	t.Helper()
+	raw, ok := out["rollback"].(map[string]any)
+	if !ok {
+		t.Fatalf("detail has no rollback object: %v", out)
+	}
+	rb := extwire.RollbackView{}
+	rb.Available, _ = raw["available"].(bool)
+	rb.Version, _ = raw["version"].(string)
+	rb.Target, _ = raw["target"].(string)
+	return rb
 }
 
 // packageTarGz packs a package directory as a .tar.gz under one top-level directory.
@@ -157,9 +173,16 @@ func TestAdminExtensionsInstallUpgradeRollbackUninstall(t *testing.T) {
 	if code != 200 || out["version"] != "1.1.0" || out["previous_version"] != "1.0.0" {
 		t.Fatalf("upgrade: %d %v", code, out)
 	}
+	// The detail carries the server-computed rollback affordance the admin button follows (#21926).
+	if rb := rollbackAffordance(t, out); !rb.Available || rb.Version != "1.0.0" || rb.Target != "previous" {
+		t.Fatalf("upgrade detail rollback affordance = %+v, want available previous 1.0.0", rb)
+	}
 
 	if code, out, _ = c.do("POST", "/api/v1/admin/plugins/example-notes/rollback", `{}`); code != 200 || out["version"] != "1.0.0" || out["previous_version"] != nil {
 		t.Fatalf("rollback: %d %v", code, out)
+	}
+	if rb := rollbackAffordance(t, out); rb.Available {
+		t.Fatalf("the rolled-back 1.0.0 detail must not offer another rollback: %+v", rb)
 	}
 	// The version left is skipped by auto-upgrade, as the user's rollback (#1826).
 	var us extensionUpgradeSettings

@@ -34,7 +34,7 @@ func (p *Proxy) Check(ext string, targets []Target, ttl time.Duration) (cred str
 	now := time.Now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if _, ok := p.rules[ext]; !ok {
+	if rule, ok := p.rules[ext]; !ok || rule.hostsOnly {
 		return "", nil, false
 	}
 	for _, c := range p.checks {

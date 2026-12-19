@@ -27,7 +27,7 @@
     <string name="assistant_proactive_empty_body">右上の＋で定期タスクを作成するか、チャットでPersonaに「毎日9時に朝のまとめを送って」「1時間後に知らせて」のように伝えてください。</string>
     <string name="assistant_proactive_upcoming">この後</string>
     <string name="assistant_proactive_routines">定期タスク</string>
-    <string name="assistant_proactive_routines_note">時刻になるとPersonaがプロンプトどおりに作業し、終わったらスマートフォンに通知します。時刻はアシスタント設定のタイムゾーンに従います。</string>
+    <string name="assistant_proactive_routines_note">時刻になるとPersonaがプロンプトどおりに作業し、各タスクのプッシュ設定に従ってスマートフォンに通知します。時刻はアシスタント設定のタイムゾーンに従います。</string>
     <string name="assistant_proactive_followups">予定済みのフォローアップ</string>
     <string name="assistant_proactive_no_followups">予定済みのフォローアップはありません</string>
     <plurals name="assistant_proactive_all_followups">
@@ -140,6 +140,15 @@
     </plurals>
 
     <!-- Runs and failures -->
+    <string name="assistant_proactive_phase_accepted">受け付けました</string>
+    <string name="assistant_proactive_phase_running">実行中</string>
+    <string name="assistant_proactive_phase_unconfirmed">結果は未確認です</string>
+    <string name="assistant_proactive_phase_succeeded">完了</string>
+    <string name="assistant_proactive_phase_quiet">報告事項なし</string>
+    <string name="assistant_proactive_phase_owner_skipped">あなたがスキップ</string>
+    <string name="assistant_proactive_open_run_chat">この実行のチャットを開く</string>
+    <string name="assistant_proactive_open_source_chat">元のチャットを開く</string>
+    <string name="assistant_proactive_run_legacy_fallback">従来のタスク実行を使用</string>
     <string name="assistant_proactive_outcome_ran">実行済み</string>
     <string name="assistant_proactive_outcome_failed">実行できませんでした</string>
     <string name="assistant_proactive_outcome_skipped">スキップ済み</string>

@@ -56,7 +56,7 @@ struct MeetingAttendeePicker: View {
             } header: {
                 Text("Agents")
             } footer: {
-                Text("An Agent also answers about the project it works on. Sessions on a work computer, and ones that never ask before they act, can't attend.")
+                Text("An Agent also answers about the project it works on. Sessions that never ask before they act can't attend.")
             }
         }
         .listStyle(.insetGrouped)

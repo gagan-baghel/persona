@@ -1,0 +1,35 @@
+# The knowledge component's second move (internal/assistant/knowledge, #7891): the knowledge history import's module
+# (knowledge_ui.go: its layer, which becomes the component's state, its tools and the module's host) and the remote
+# knowledge folders (knowledge_folders.go: the kb_folder_search and kb_folder_read tools). knowledge.map is the first
+# move's (#22547). Replay it from server/ on the commit before the move, after the preparation commit (the root's
+# knowledgeHost answers DaySent itself, and knowledge_ui_test.go reads the open knowledge base from the component):
+#   go run ./scripts/assistant_extract -tests -export-members -set knowledge_ui.go,knowledge_folders.go -state ui \
+#     -to internal/assistant/knowledge \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/knowledgeleft.map rewrite
+# The component exists, so its host.go and the root's knowledge_wire.go are left as they are, and the Service field
+# that holds the component is the existing knowledge. Then the hand edits, which the move's commit lists:
+#   - service.go: the codemod puts a second `knowledge *knowledge.Component` field in place of ui; it goes, so ui just
+#     leaves the Service. The LoadUI line's comment names knowledge/knowledge_ui.go.
+#   - knowledge/knowledge_ui.go: the module's host reaches the component itself, not through a Host accessor
+#     (h.s.host.Knowledge().X becomes h.c.X; the adapter's field is c), and its Notify asks Host.HistoryNotice, which
+#     the root's knowledgeHost answers with push(withCard(ctx, cardKBHistory), ...): the push and its card source stay
+#     in the root, where TestAllAssistantPushesTagCardSource reads them. The doc comments name the component.
+#   - knowledge/knowledge_folders.go: c.host.Knowledge().Settings becomes c.Settings, and toolsNamed becomes what it
+#     calls, prompts.WireTools(names, false); the exported names get doc comments.
+#   - knowledge/host.go: Host drops UI (the layer is the component's ui now) and takes HistoryNotice, so it does not
+#     widen; Component holds ui. kb_provider.go, kb_selection.go and kbhistory_service.go read c.ui for
+#     c.host.UI(). The test fixture drops its UI and ui and answers HistoryNotice through the fake base's Push; the
+#     component's tests set c.ui where they set the fixture's ui.
+#   - knowledge_ui_test.go read and cleared the Service's ui: it asks the component's HistoryTool whether the layer
+#     is there (a tool is unknown without it), and the test of the module's absence switches the module off. No hook.
+#   - knowledge_wire.go: UI goes, HistoryNotice comes. tools.go's and knowledgeuihost.go's comments name the new place.
+# What stays in the root, and why: the integration tests of both files (knowledge_ui_test.go, knowledge_folders_test.go)
+# build a whole Service (the tool lists, runTool, mcp.call, the guest and outward-reader gates, the modules row), and
+# the push of the import's notice, whose card source (withCard, cardKBHistory) is the root's.
+export knowledgeSearchTool FolderSearchTool
+export knowledgeReadTool FolderReadTool
+export isKnowledgeFolderTool IsFolderTool
+export knowledgeFolderTools FolderTools
+export toolKnowledgeFolder FolderTool
+export historyTool HistoryTool
+export loadKnowledgeUI LoadUI

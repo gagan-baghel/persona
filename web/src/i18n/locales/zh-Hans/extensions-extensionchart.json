@@ -15,5 +15,10 @@
   "high": "最高",
   "low": "最低",
   "close": "收盘",
-  "volume": "成交量"
+  "volume": "成交量",
+  "references": "参考注记：{references}",
+  "reference_line": "参考线 {value}",
+  "reference_line_labeled": "{label}，参考线 {value}",
+  "reference_band": "参考区间 {from} 至 {to}",
+  "reference_band_labeled": "{label}，参考区间 {from} 至 {to}"
 }

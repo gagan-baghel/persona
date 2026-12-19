@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -24,16 +26,16 @@ func outwardMigratedInboxOn(t *testing.T, store Store) (*inboxHub, *InboxItem) {
 	f.inbox, in.svc = in, s
 	h := &inboxHub{Service: s, f: f, in: in}
 	holdDigest(h.Service)
-	if err := h.inboxReady(context.Background()); err != nil {
+	if err := h.Service.inboxReady(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	h.addConnector(&extensionLark{}, false)
 	it := &InboxItem{ID: "legacy-example-1", Source: "lark", Account: "feishu", Kind: KindGroup,
 		Title: "Example question", Tier: TierAction, Last: "om_request", UpdatedAt: time.Now(),
 		Lark: &InboxLark{AccountID: 1, FeedID: "oc_example", ReplyTo: "om_request", IsGroup: true, ThreadKind: "topic"}}
-	h.inbox.mu.Lock()
-	h.inbox.items[it.ID] = it
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[it.ID] = it
+	h.Service.inbox.mu.Unlock()
 	h.f.answerApp(AppFeishu, FeishuMessages, func(p json.RawMessage) (any, error) {
 		var q struct {
 			MessageID string `json:"message_id"`
@@ -62,10 +64,10 @@ func TestOutboundPromiseMigratedFeishuCrossPathFulfillment(t *testing.T) {
 				Ext: map[string]string{"chat": "oc_example", "thread": "omt_example"}}
 			if path == "reverse Inbox reply" {
 				sendOutwardBot(t, h.Service, r, "I'll share the results later.")
-			} else if _, err := h.replyInboxDo(ctx, it.ID, "I'll share the results later.", "legacy-promise", false, false); err != nil {
+			} else if _, err := h.Service.replyInboxDo(ctx, it.ID, "I'll share the results later.", "legacy-promise", false, false); err != nil {
 				t.Fatal(err)
 			}
-			receipts := outwardReceipts(t, h.store())
+			receipts := outwardReceipts(t, h.Service.store())
 			if len(receipts) != 1 || !receipts[0].Promise || receipts[0].SentAt.IsZero() {
 				t.Fatalf("missing migrated promise: %+v", receipts)
 			}
@@ -81,15 +83,15 @@ func TestOutboundPromiseMigratedFeishuCrossPathFulfillment(t *testing.T) {
 				if path == "legacy source report" {
 					src.ThreadID = ""
 				}
-				if err := h.sendSourceReport(ctx, src, receipts[0].Reply.TodoID); err != nil {
+				if err := h.Service.sendSourceReport(ctx, src, receipts[0].Reply.TodoID); err != nil {
 					t.Fatal(err)
 				}
 			case "reverse Inbox reply":
-				if _, err := h.replyInboxDo(ctx, it.ID, "Here are the results.", "legacy-update", false, false); err != nil {
+				if _, err := h.Service.replyInboxDo(ctx, it.ID, "Here are the results.", "legacy-update", false, false); err != nil {
 					t.Fatal(err)
 				}
 			}
-			got := outwardReceipts(t, h.store())
+			got := outwardReceipts(t, h.Service.store())
 			if len(got) != 2 || got[0].FulfilledAt.IsZero() || got[1].Reply.Topic != got[0].Reply.Topic {
 				t.Fatalf("%s did not fulfill the promise in its original Feishu topic: %+v", path, got)
 			}
@@ -121,7 +123,7 @@ func TestOutboundPromiseMigratedFeishuIdentityBoundaries(t *testing.T) {
 						"thread_id": thread, "deleted": boundary == "deleted message"}}}, nil
 				})
 			}
-			if _, err := h.replyInboxDo(context.Background(), it.ID, "I'll share the results later.", "promise", false, false); err != nil {
+			if _, err := h.Service.replyInboxDo(context.Background(), it.ID, "I'll share the results later.", "promise", false, false); err != nil {
 				t.Fatal(err)
 			}
 			r := &channel.Run{ID: "other-update", Channel: channel.Feishu, ReplyTo: "om_request",
@@ -142,7 +144,7 @@ func TestOutboundPromiseMigratedFeishuIdentityBoundaries(t *testing.T) {
 			if boundary != "failed update" && err != nil {
 				t.Fatal(err)
 			}
-			if got := outwardReceipts(t, h.store()); !got[0].FulfilledAt.IsZero() {
+			if got := outwardReceipts(t, h.Service.store()); !got[0].FulfilledAt.IsZero() {
 				t.Fatalf("unverified or unrelated %s fulfilled the promise: %+v", boundary, got)
 			}
 		})
@@ -167,12 +169,12 @@ func TestOutboundPromiseMigratedFeishuFallbackUsesSourceIdentity(t *testing.T) {
 			} else if scope == "missing topic anchor" {
 				it.Lark.ReplyTo = ""
 			}
-			if _, err := h.replyInboxDo(context.Background(), it.ID, "I'll share the results later.", "promise", false, false); err != nil {
+			if _, err := h.Service.replyInboxDo(context.Background(), it.ID, "I'll share the results later.", "promise", false, false); err != nil {
 				t.Fatal(err)
 			}
-			before := outwardReceipts(t, h.store())
+			before := outwardReceipts(t, h.Service.store())
 			if scope == "same message source report" || scope == "opaque source report" {
-				if err := h.sendSourceReport(context.Background(), TodoSource{Channel: channel.Feishu, ChatID: it.Lark.FeedID,
+				if err := h.Service.sendSourceReport(context.Background(), TodoSource{Channel: channel.Feishu, ChatID: it.Lark.FeedID,
 					MessageID: it.Lark.ReplyTo, ReportText: "Here are the results."}, before[0].Reply.TodoID); err != nil {
 					t.Fatal(err)
 				}
@@ -186,14 +188,14 @@ func TestOutboundPromiseMigratedFeishuFallbackUsesSourceIdentity(t *testing.T) {
 				case "another topic anchor":
 					lark.ReplyTo = "om_other"
 				}
-				h.inbox.mu.Lock()
-				h.inbox.items[next.ID] = &next
-				h.inbox.mu.Unlock()
-				if _, err := h.replyInboxDo(context.Background(), next.ID, "Here are the results.", "update", false, false); err != nil {
+				h.Service.inbox.mu.Lock()
+				h.Service.inbox.items[next.ID] = &next
+				h.Service.inbox.mu.Unlock()
+				if _, err := h.Service.replyInboxDo(context.Background(), next.ID, "Here are the results.", "update", false, false); err != nil {
 					t.Fatal(err)
 				}
 			}
-			fulfilled := !outwardReceipts(t, h.store())[0].FulfilledAt.IsZero()
+			fulfilled := !outwardReceipts(t, h.Service.store())[0].FulfilledAt.IsZero()
 			want := scope == "same message source report" || scope == "opaque source report" || scope == "same conversation new Inbox item"
 			if fulfilled != want {
 				t.Fatalf("%s: fulfilled=%v, want %v", scope, fulfilled, want)
@@ -205,7 +207,7 @@ func TestOutboundPromiseMigratedFeishuFallbackUsesSourceIdentity(t *testing.T) {
 func TestOutboundPromiseMigratedFeishuIdentitySurvivesRestart(t *testing.T) {
 	database := taskRecoveryDatabase(t)
 	h, it := outwardMigratedInboxOn(t, database)
-	if _, err := h.replyInboxDo(context.Background(), it.ID, "I'll share the results later.", "persisted-promise", false, false); err != nil {
+	if _, err := h.Service.replyInboxDo(context.Background(), it.ID, "I'll share the results later.", "persisted-promise", false, false); err != nil {
 		t.Fatal(err)
 	}
 	before := outwardReceipts(t, database)
@@ -226,34 +228,34 @@ func TestOutboundPromiseUnreadableMigratedDistinctAnchors(t *testing.T) {
 				h.f.answerApp(AppFeishu, FeishuMessages, func(json.RawMessage) (any, error) {
 					return nil, errors.New("synthetic unreadable source")
 				})
-				h.inbox.mu.Lock()
+				h.Service.inbox.mu.Lock()
 				it.Lark.AccountID, it.Lark.ThreadKind = account, kind
-				h.inbox.mu.Unlock()
+				h.Service.inbox.mu.Unlock()
 				ctx := context.Background()
-				if _, err := h.replyInboxDo(ctx, it.ID, "I'll share the results later.", "promise", false, false); err != nil {
+				if _, err := h.Service.replyInboxDo(ctx, it.ID, "I'll share the results later.", "promise", false, false); err != nil {
 					t.Fatal(err)
 				}
 				next, lark := *it, *it.Lark
 				next.ID, next.DoneAt, next.DoneBy, next.Lark = "other-anchor", nil, "", &lark
 				lark.ReplyTo = "om_other"
-				h.inbox.mu.Lock()
-				h.inbox.items[next.ID] = &next
-				h.inbox.mu.Unlock()
-				if _, err := h.replyInboxDo(ctx, next.ID, "Here are the other results.", "other-update", false, false); err != nil {
+				h.Service.inbox.mu.Lock()
+				h.Service.inbox.items[next.ID] = &next
+				h.Service.inbox.mu.Unlock()
+				if _, err := h.Service.replyInboxDo(ctx, next.ID, "Here are the other results.", "other-update", false, false); err != nil {
 					t.Fatal(err)
 				}
-				if got := outwardReceipts(t, h.store()); !got[0].FulfilledAt.IsZero() {
+				if got := outwardReceipts(t, h.Service.store()); !got[0].FulfilledAt.IsZero() {
 					t.Fatal("an unreadable different anchor in the same chat fulfilled the promise")
 				}
 				same, anchor := next, *it.Lark
 				same.ID, same.DoneAt, same.DoneBy, same.Lark = "original-anchor", nil, "", &anchor
-				h.inbox.mu.Lock()
-				h.inbox.items[same.ID] = &same
-				h.inbox.mu.Unlock()
-				if _, err := h.replyInboxDo(ctx, same.ID, "Here are the original results.", "same-update", false, false); err != nil {
+				h.Service.inbox.mu.Lock()
+				h.Service.inbox.items[same.ID] = &same
+				h.Service.inbox.mu.Unlock()
+				if _, err := h.Service.replyInboxDo(ctx, same.ID, "Here are the original results.", "same-update", false, false); err != nil {
 					t.Fatal(err)
 				}
-				if got := outwardReceipts(t, h.store()); got[0].FulfilledAt.IsZero() {
+				if got := outwardReceipts(t, h.Service.store()); got[0].FulfilledAt.IsZero() {
 					t.Fatal("a confirmed update under the exact original anchor did not fulfill the promise")
 				}
 			})

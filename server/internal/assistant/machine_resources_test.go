@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -97,11 +100,11 @@ func TestMachineResourcesSummaryFieldsAndPrivacy(t *testing.T) {
 
 	s := newTestService(t, f)
 	s.devs = d
-	s.health.loaded = true
-	s.health.recs = map[string]*LauncherHealth{
-		"worker-a/codex":  {Machine: "worker-a", Launcher: "codex", State: healthFailing, Error: "secret oauth error token", CheckedAt: time.Now()},
-		"worker-a/claude": {Machine: "worker-a", Launcher: "claude", State: healthFailing, Error: "rate limited", CheckedAt: time.Now()},
-		"worker-a/old":    {Machine: "worker-a", Launcher: "old", State: healthFailing, CheckedAt: time.Now().Add(-24 * time.Hour)},
+	s.models().HealthState().Loaded = true
+	s.models().HealthState().Recs = map[string]*models.LauncherHealth{
+		"worker-a/codex":  {Machine: "worker-a", Launcher: "codex", State: models.HealthFailing, Error: "secret oauth error token", CheckedAt: time.Now()},
+		"worker-a/claude": {Machine: "worker-a", Launcher: "claude", State: models.HealthFailing, Error: "rate limited", CheckedAt: time.Now()},
+		"worker-a/old":    {Machine: "worker-a", Launcher: "old", State: models.HealthFailing, CheckedAt: time.Now().Add(-24 * time.Hour)},
 	}
 
 	get := func(role string) (string, map[string]any) {
@@ -308,13 +311,13 @@ func TestMachineResourcesUnlistedSessionsReturnNull(t *testing.T) {
 	}
 	byID := map[string]machineFacts{}
 	for _, m := range factsOut.Machines {
-		byID[m.ID] = m
+		byID[m.ID()] = m
 	}
-	if byID["unlisted-box"].WorkingAgents.Value != nil || byID["unlisted-box"].WorkingAgents.Reason != "sessions_not_listed" {
-		t.Fatalf("machines_list unlisted-box working_agents = %+v, want null with sessions_not_listed", byID["unlisted-box"].WorkingAgents)
+	if byID["unlisted-box"].WorkingAgents().Value() != nil || byID["unlisted-box"].WorkingAgents().Reason() != "sessions_not_listed" {
+		t.Fatalf("machines_list unlisted-box working_agents = %+v, want null with sessions_not_listed", byID["unlisted-box"].WorkingAgents())
 	}
-	if byID["empty-listed-box"].WorkingAgents.Value != float64(0) || byID["empty-listed-box"].WorkingAgents.Reason != "" {
-		t.Fatalf("machines_list empty-listed-box working_agents = %+v, want known 0", byID["empty-listed-box"].WorkingAgents)
+	if byID["empty-listed-box"].WorkingAgents().Value() != float64(0) || byID["empty-listed-box"].WorkingAgents().Reason() != "" {
+		t.Fatalf("machines_list empty-listed-box working_agents = %+v, want known 0", byID["empty-listed-box"].WorkingAgents())
 	}
 }
 
@@ -387,8 +390,8 @@ func TestMachineResourcesScopedTokenExcludesSpaceSessions(t *testing.T) {
 	if err := json.Unmarshal([]byte(text), &factsOut); err != nil {
 		t.Fatal(err)
 	}
-	if fullRow["working_agents"] != factsOut.Machines[0].WorkingAgents.Value {
-		t.Fatalf("full role working_agents = %v, machines_list = %v", fullRow["working_agents"], factsOut.Machines[0].WorkingAgents.Value)
+	if fullRow["working_agents"] != factsOut.Machines[0].WorkingAgents().Value() {
+		t.Fatalf("full role working_agents = %v, machines_list = %v", fullRow["working_agents"], factsOut.Machines[0].WorkingAgents().Value())
 	}
 	if fullRow["working_agents"].(float64) < 3 {
 		t.Fatalf("full role working_agents = %v, want >= 3", fullRow["working_agents"])
@@ -487,7 +490,7 @@ func TestMachineResourcesNetworkRates(t *testing.T) {
 	}
 	factsByID := map[string]machineFacts{}
 	for _, row := range facts.Machines {
-		factsByID[row.ID] = row
+		factsByID[row.ID()] = row
 	}
 
 	if got := summaryByID["valid"]["rx_bytes_per_sec"]; got != validRx {
@@ -496,10 +499,10 @@ func TestMachineResourcesNetworkRates(t *testing.T) {
 	if got := summaryByID["valid"]["tx_bytes_per_sec"]; got != validTx {
 		t.Fatalf("valid tx summary = %v, want %v", got, validTx)
 	}
-	if got := factsByID["valid"].RxBytesPerSec.Value; got != validRx {
+	if got := factsByID["valid"].RxBytesPerSec().Value(); got != validRx {
 		t.Fatalf("valid rx fact = %v, want %v", got, validRx)
 	}
-	if got := factsByID["valid"].TxBytesPerSec.Value; got != validTx {
+	if got := factsByID["valid"].TxBytesPerSec().Value(); got != validTx {
 		t.Fatalf("valid tx fact = %v, want %v", got, validTx)
 	}
 
@@ -508,8 +511,8 @@ func TestMachineResourcesNetworkRates(t *testing.T) {
 			t.Fatalf("zero.%s summary = %v, want measured zero", field, got)
 		}
 	}
-	if factsByID["zero"].RxBytesPerSec.Value != float64(0) || factsByID["zero"].TxBytesPerSec.Value != float64(0) ||
-		factsByID["zero"].RxBytesPerSec.Reason != "" || factsByID["zero"].TxBytesPerSec.Reason != "" {
+	if factsByID["zero"].RxBytesPerSec().Value() != float64(0) || factsByID["zero"].TxBytesPerSec().Value() != float64(0) ||
+		factsByID["zero"].RxBytesPerSec().Reason() != "" || factsByID["zero"].TxBytesPerSec().Reason() != "" {
 		t.Fatalf("zero facts = %+v", factsByID["zero"])
 	}
 
@@ -520,8 +523,8 @@ func TestMachineResourcesNetworkRates(t *testing.T) {
 				t.Fatalf("%s.%s summary = %v (exists=%v), want explicit null", id, field, value, exists)
 			}
 		}
-		if factsByID[id].RxBytesPerSec.Value != nil || factsByID[id].RxBytesPerSec.Reason != "network_rate_not_reported" ||
-			factsByID[id].TxBytesPerSec.Value != nil || factsByID[id].TxBytesPerSec.Reason != "network_rate_not_reported" {
+		if factsByID[id].RxBytesPerSec().Value() != nil || factsByID[id].RxBytesPerSec().Reason() != "network_rate_not_reported" ||
+			factsByID[id].TxBytesPerSec().Value() != nil || factsByID[id].TxBytesPerSec().Reason() != "network_rate_not_reported" {
 			t.Fatalf("%s network facts = %+v", id, factsByID[id])
 		}
 	}
@@ -531,11 +534,11 @@ func TestMachineResourcesNetworkRates(t *testing.T) {
 			t.Fatalf("invalid.%s summary = %v (exists=%v), want explicit null", field, value, exists)
 		}
 	}
-	if factsByID["invalid"].RxBytesPerSec.Reason != "network_rate_missing_or_ambiguous" ||
-		factsByID["invalid"].TxBytesPerSec.Reason != "network_rate_missing_or_ambiguous" {
+	if factsByID["invalid"].RxBytesPerSec().Reason() != "network_rate_missing_or_ambiguous" ||
+		factsByID["invalid"].TxBytesPerSec().Reason() != "network_rate_missing_or_ambiguous" {
 		t.Fatalf("invalid network facts = %+v", factsByID["invalid"])
 	}
-	if got := factsByID["invalid"].CPUBusyPercent.Value; got != cpu {
+	if got := factsByID["invalid"].CPUBusyPercent().Value(); got != cpu {
 		t.Fatalf("invalid rates suppressed CPU fact: got %v, want %v", got, cpu)
 	}
 
@@ -549,7 +552,7 @@ func TestMachineResourcesNetworkRates(t *testing.T) {
 				t.Fatalf("%s.%s summary = %v (exists=%v), want explicit null", id, field, value, exists)
 			}
 		}
-		if factsByID[id].RxBytesPerSec.Reason != reason || factsByID[id].TxBytesPerSec.Reason != reason {
+		if factsByID[id].RxBytesPerSec().Reason() != reason || factsByID[id].TxBytesPerSec().Reason() != reason {
 			t.Fatalf("%s network facts = %+v, want reason %q", id, factsByID[id], reason)
 		}
 	}

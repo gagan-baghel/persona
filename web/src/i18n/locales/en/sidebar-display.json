@@ -1,0 +1,21 @@
+{
+  "row_header": "Show on conversation rows",
+  "todo_tag": "Row Linked To-do Tag",
+  "direction_badge": "Row Direction Badge",
+  "directions_max_visible": "Directions visible",
+  "directions_order": "Directions order",
+  "time_sort": "Steady time sorting",
+  "unlimited": "Unlimited",
+  "save_failed": "Couldn’t save this display setting. Try again.",
+  "machine_badge": "Row Computer Badge",
+  "origin_mark": "Row Origin Mark",
+  "timestamp": "Row Timestamp",
+  "secondary_hints": "Row Secondary Hints",
+  "nav_header": "Show in sidebar & More",
+  "extensions_group": "Extensions",
+  "required": "Required",
+  "reset": "Reset to defaults",
+  "row_reset_done": "Row display options restored to defaults",
+  "nav_reset_done": "Navigation visibility restored to defaults",
+  "undo": "Undo"
+}

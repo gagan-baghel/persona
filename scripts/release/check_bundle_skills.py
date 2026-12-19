@@ -14,8 +14,9 @@ from pathlib import Path
 
 EMBED_GO = Path(__file__).resolve().parents[2] / "server" / "internal" / "assistantskills" / "embed.go"
 # A SKILL.md as embedded: a frontmatter block (up to 30 lines) with a name line in it, quoted or not, wherever it is,
-# and a description line in the same block.
-FRONTMATTER = re.compile(rb"---\r?\n((?:(?!---)[^\n]*\n){1,30}?)---")
+# and a description line in the same block. Keep the body and closing delimiter in a lookahead so an earlier --- line
+# or unclosed prefix in adjacent .rodata cannot consume and hide a following SKILL.md's opening ---.
+FRONTMATTER = re.compile(rb"---\r?\n(?=((?:(?!---)[^\n]*\n){1,30}?)---)")
 NAME = re.compile(rb"(?m)^name:[ \t]*[\"']?([A-Za-z0-9_.-]+)[\"']?[ \t]*\r?$")
 DESCRIPTION = re.compile(rb"(?m)^description:")
 # A runtime agent is not a SKILL.md, even though it also uses YAML frontmatter. Its explicit agent-policy fields

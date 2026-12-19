@@ -62,7 +62,7 @@ class InboxI18nShotsTest {
     @Test fun english() = shots("en", listOf("Inbox", "Rows that mention you", "This item starts here", "Comment"))
 
     @Config(sdk = [35], qualifiers = "ja-w400dp-h900dp-xhdpi")
-    @Test fun japanese() = shots("ja", listOf("受信トレイ", "あなたがメンションされた行", "ここから始まります", "コメント"))
+    @Test fun japanese() = shots("ja", listOf("受信トレイ", "あなたが言及されている行", "ここから始まります", "コメント"))
 
     private val records = listOf(
         InboxRecord(InboxItem("lark:f1:120", kind = "mention", title = "Launch team", sender = "Alex Example",

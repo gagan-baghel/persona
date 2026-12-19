@@ -11,10 +11,13 @@
 // signed-in scenario: a connector link containing "fail" fails to pair. Extensions: a built-in one, two installed (one
 // upgraded, one waiting for its key), a broken hub.json one; a source containing "fail" does not preview, an upgrade
 // asks for one more host.
+import { MANAGER_HEADER } from "../lib/manager-choice";
 import { setTransport } from "./api";
 import { installMockFollower, mockLogs, mockMetrics, mockOverview } from "./mock-metrics";
 import type { CatalogItem, Market } from "../lib/extension-market";
-import type { UsageSource, UsageSources, AdminMachine, AdminExtension, AdminState, Device, DiscoveredHub, MeshView, MetricsWindow, NetworkView, Overview, Peer, PermissionLine, ExtensionPreview } from "./types";
+import type { UsageSource, UsageSources, AdminMachine, AdminManager, AdminExtension, AdminState, AdminSessionRow, AdminOwnerShare, Device, DeviceOwnerBinding, DiscoveredHub, MeshView, MetricsWindow, NetworkView, Overview, OwnerSubject, OwnershipInspection, Peer, PermissionLine, ExtensionPreview } from "./types";
+import { deviceIneligibleReason, isOrdinaryOwnerCredential } from "./logic";
+import { t } from "../i18n";
 
 const SELF = "0d9e8f7a-6b5c-4d3e-8f2a-1b0c9d8e7f6a";
 const OFFICE = "6f1c2a9e-0b7d-4c55-9e3a-2b8f41d07c11";
@@ -170,12 +173,96 @@ export function installMock(scenario: string) {
             ],
           }
         : { role: "center", center: { hub_id: SELF, name: state.hub_name, online: true }, term: 1, hubs: [{ hub_id: SELF, name: state.hub_name, role: "center", online: true, self: true }] };
+  const subPrimary = "00000000-0000-4000-8000-000000000001";
+  const subSecond = "00000000-0000-4000-8000-000000000002";
+  let ownerSubjects: OwnerSubject[] =
+    scenario === "empty"
+      ? []
+      : [
+          { owner_subject: subPrimary, label: t("admin-pages-devices.sharing_default_owner_label"), revision: 1 },
+          { owner_subject: subSecond, label: "Alex", revision: 1 },
+        ];
+  const ownerBindings = new Map<string, DeviceOwnerBinding>([
+    ["dev_a1", { credential_id: "dev_a1", owner_subject: subPrimary, binding_revision: 1, revoked: false }],
+    ["dev_old", { credential_id: "dev_old", owner_subject: subPrimary, binding_revision: 2, revoked: true }],
+  ]);
   let devices: Device[] = [
     { id: "dev_a1", name: "iPhone", kind: "phone", role: "full", created_at: iso(60 * 24 * 40), last_seen: iso(3) },
     { id: "dev_b2", name: "Apple Watch", kind: "watch", role: "answer", created_at: iso(60 * 24 * 38), last_seen: iso(50) },
-    { id: "dev_c3", name: "Chrome · 网页", kind: "other", role: "full", created_at: iso(60 * 24 * 2), last_seen: iso(60 * 5) },
-    { id: "dev_d4", name: "办公室电脑 的 Persona Link", kind: "link", role: "link", machine_id: "desk", created_at: iso(60 * 24 * 9), last_seen: iso(180) },
+    { id: "dev_c3", name: "Chrome · Web", kind: "other", role: "full", created_at: iso(60 * 24 * 2), last_seen: iso(60 * 5) },
+    { id: "dev_d4", name: "Desktop · Persona Link", kind: "link", role: "link", machine_id: "desk", created_at: iso(60 * 24 * 9), last_seen: iso(180) },
+    { id: "dev_old", name: "Old iPad", kind: "phone", role: "full", created_at: iso(60 * 24 * 90), last_seen: iso(60 * 24 * 12), revoked_at: iso(60 * 24 * 10) },
   ];
+  let mockAdminSessions: AdminSessionRow[] = [
+    {
+      machine_id: "server", machine_name: local.name, session_id: "sess_legacy_1",
+      title: "Migrate SQLite cache to Postgres", agent: "claude", status: "idle", cwd: "~/workspace/service",
+      updated_at: iso(12), owner_subject: null, owner_revision: 0,
+    },
+    {
+      machine_id: "server", machine_name: local.name, session_id: "sess_delegated_2",
+      title: "Nightly benchmark triage", agent: "codex", status: "idle", cwd: "~/workspace/bench",
+      updated_at: iso(45), owner_subject: null, owner_revision: 0,
+      claim_candidate_subject: subPrimary, claim_candidate_label: ownerSubjects[0]?.label, claim_recorded_at: iso(45),
+    },
+    {
+      machine_id: "server", machine_name: local.name, session_id: "sess_owned_3",
+      title: "Release checklist review", agent: "claude", status: "idle", cwd: "~/workspace/release",
+      updated_at: iso(120), owner_subject: subPrimary, owner_label: ownerSubjects[0]?.label, owner_revision: 1, attributed_at: iso(60 * 24),
+    },
+    {
+      machine_id: "example-workstation", machine_name: "开发机", session_id: "sess_ws_1",
+      title: "Refactor auth middleware", agent: "claude", status: "idle", cwd: "~/src/api",
+      updated_at: iso(25), owner_subject: null, owner_revision: 0,
+    },
+    {
+      machine_id: "example-workstation", machine_name: "开发机", session_id: "sess_ws_2",
+      title: "API pagination audit", agent: "codex", status: "idle", cwd: "~/src/api",
+      updated_at: iso(180), owner_subject: subSecond, owner_label: "Alex", owner_revision: 1, attributed_at: iso(60 * 36),
+    },
+  ];
+  const mockAdminShares: (AdminOwnerShare & { owner_subject: string })[] = [
+    {
+      share_id: "sh_mock_1", owner_subject: subPrimary, machine_id: "server", machine_name: local.name,
+      session_id: "sess_owned_3", session_title: "Release checklist review",
+      status: "active", publication_status: "frozen", selection_count: 8, include_future: false, show_tools: false,
+      created_at: iso(60 * 6), expires_at: later(60 * 66),
+    },
+    {
+      share_id: "sh_mock_2", owner_subject: subPrimary, machine_id: "server", machine_name: local.name,
+      session_id: "sess_owned_3", session_title: "Release checklist review",
+      status: "expired", publication_status: "frozen", selection_count: 4, include_future: false, show_tools: true,
+      created_at: iso(60 * 24 * 5), expires_at: iso(60 * 24 * 2),
+    },
+  ];
+  const mockInspections = new Map<string, OwnershipInspection>();
+  const deviceWithOwner = (d: Device): Device => {
+    const binding = ownerBindings.get(d.id);
+    if (binding) {
+      return {
+        ...d,
+        sharing_owner: {
+          owner_subject: binding.owner_subject,
+          binding_revision: binding.binding_revision,
+          revoked: binding.revoked,
+          enrollable: false,
+          ...(binding.revoked ? { ineligible_reason: "revoked" } : {}),
+        },
+      };
+    }
+    const eligible = isOrdinaryOwnerCredential(d.role, d.kind);
+    return {
+      ...d,
+      sharing_owner: {
+        owner_subject: null,
+        binding_revision: 0,
+        revoked: false,
+        enrollable: eligible,
+        ...(eligible ? {} : { ineligible_reason: deviceIneligibleReason(d) }),
+      },
+    };
+  };
+  let passwordLogin = { enabled: false, configured: false, revision: "1" };
   let peers: Peer[] =
     scenario === "empty"
       ? []
@@ -208,25 +295,55 @@ export function installMock(scenario: string) {
     restart,
   };
 
-  const RUNS: PermissionLine = { key: "runs_code", title: "在 hub 机器上运行程序", detail: "以 hub 的系统用户运行，能读写这个用户能读写的文件；不在沙箱里" };
+  const RUNS: PermissionLine = { key: "runs_code", title: "在运行 Persona 服务器的电脑上运行程序", detail: "以运行 Persona 服务器的系统用户身份运行，能读写这个用户能读写的文件；不在沙箱里" };
   const net = (hosts: string) => ({ key: "network", title: "访问网络", detail: `${hosts}（hub 暂不拦截别的地址）` });
   const keys = (names: string) => ({ key: "secrets", title: "使用你填的密钥", detail: names });
-  let extensions: AdminExtension[] =
+  const mockManagers: AdminManager[] =
     scenario === "empty"
-      ? []
+      ? [{ id: "assistant", name: "Persona", online: true, default: true, builtin: true, host: "home-server", version: VERSION }]
       : [
-          { id: "example-calendar", name: "Example Calendar", kind: "connectors", status: "needs_setup", version: "0.3.0", source: "installed", enabled: true, description: "把日程同步进知识库",
-            contributes: { connectors: ["examplecal"] }, needs_setup: ["API Key"], origin: "upload:example-calendar-0.3.0.tar.gz", publisher: "example",
-            permissions: [RUNS, net("calendar.example.com"), keys("API Key")], secrets: [{ name: "api_key", title: "API Key", required: true, set: false }] },
-          { id: "example-notes", name: "Example Notes", kind: "connectors", status: "running", version: "1.2.0", source: "installed", enabled: true, description: "把 Example Notes 的笔记同步进知识库，并给助手一个搜索工具",
-            contributes: { connectors: ["examplenotes"] }, previous_version: "1.1.0", origin: `https://example.com/example-notes-1.2.0.tar.gz#sha256=${"9f2c".repeat(16)}`, publisher: "example", homepage: "https://example.com/persona-extension",
-            permissions: [RUNS, net("notes.example.com"), keys("API Key")], secrets: [{ name: "api_key", title: "API Key", required: true, set: true }] },
-          { id: "telegram", name: "Telegram", kind: "connectors", status: "stopped", version: VERSION, source: "builtin", enabled: true, description: "用你自己的 Telegram 账号收消息（只读）",
-            contributes: { connectors: ["telegram"] }, permissions: [RUNS, net("*.telegram.org")] },
-          { id: "voice", name: "语音", kind: "voice", status: "error", error: "连不上 socket：/run/persona/voice.sock", source: "hub.json", enabled: true, read_only: true, contributes: { voice: ["voice"] }, permissions: [] },
+          { id: "assistant", name: "Persona", online: true, default: true, builtin: true, host: "home-server", version: VERSION },
+          { id: "work-mac", name: "Work", online: true, host: "work-mac.local", version: VERSION },
+          { id: "work-linux", name: "Work", online: true, host: "dev-box.local", version: VERSION },
+          { id: "lab", name: "Lab", online: false, host: "lab-nas.local", version: "v1.3.9", last_seen: iso(95) },
         ];
-  const previewOf = (source: string, upgrade?: string): ExtensionPreview => {
-    const cur = extensions.find((p) => p.id === upgrade);
+  const defaultManagerId = mockManagers.find((m) => m.default)?.id ?? "assistant";
+  const extensionsByAssistant: Record<string, AdminExtension[]> = {
+    assistant:
+      scenario === "empty"
+        ? []
+        : [
+            { id: "example-calendar", name: "Example Calendar", kind: "connectors", status: "needs_setup", version: "0.3.0", source: "installed", enabled: true, description: "把日程同步进知识库",
+              contributes: { connectors: ["examplecal"] }, needs_setup: ["API Key"], origin: "upload:example-calendar-0.3.0.tar.gz", publisher: "example",
+              permissions: [RUNS, net("calendar.example.com"), keys("API Key")], secrets: [{ name: "api_key", title: "API Key", required: true, set: false }] },
+            { id: "example-notes", name: "Example Notes", kind: "connectors", status: "running", version: "1.2.0", source: "installed", enabled: true, description: "把 Example Notes 的笔记同步进知识库，并给助手一个搜索工具",
+              contributes: { connectors: ["examplenotes"] }, previous_version: "1.1.0", origin: `https://example.com/example-notes-1.2.0.tar.gz#sha256=${"9f2c".repeat(16)}`, publisher: "example", homepage: "https://example.com/persona-extension",
+              permissions: [RUNS, net("notes.example.com"), keys("API Key")], secrets: [{ name: "api_key", title: "API Key", required: true, set: true }] },
+            { id: "telegram", name: "Telegram", kind: "connectors", status: "stopped", version: VERSION, source: "builtin", enabled: true, description: "用你自己的 Telegram 账号收消息（只读）",
+              contributes: { connectors: ["telegram"] }, permissions: [RUNS, net("*.telegram.org")] },
+            { id: "voice", name: "语音", kind: "voice", status: "error", error: "连不上 socket：/run/persona/voice.sock", source: "hub.json", enabled: true, read_only: true, contributes: { voice: ["voice"] }, permissions: [] },
+          ],
+    "work-mac": [
+      { id: "work-calendar", name: "Work Calendar", kind: "connectors", status: "running", version: "1.4.0", source: "installed", enabled: true, description: "同步工作日程与会议纪要",
+        contributes: { connectors: ["workcal"] }, origin: "https://extensions.example.com/work-calendar-1.4.0.tar.gz", publisher: "example",
+        permissions: [RUNS, net("calendar.work.example.com")],
+        sandbox: { enabled: true, default: true, chosen: false, active: true, owner_allowed: [{ host: "calendar.work.example.com", at: iso(40) }], egress: { allowed: 18, denied: 1, last_denied: "cdn.work.example.com", recent_denied: [{ target: "cdn.work.example.com", count: 1, at: iso(12) }] } } },
+      { id: "work-docs", name: "Work Docs", kind: "connectors", status: "running", version: "0.9.1", source: "installed", enabled: true, description: "检索项目文档与技术规范",
+        contributes: { connectors: ["workdocs"] }, origin: "https://extensions.example.com/work-docs-0.9.1.tar.gz", publisher: "example",
+        permissions: [RUNS, net("docs.work.example.com")] },
+    ],
+    "work-linux": [
+      { id: "build-notify", name: "Build Notify", kind: "events", status: "running", version: "0.5.0", source: "installed", enabled: true, description: "汇总构建与测试结果",
+        contributes: { events: ["build"] }, origin: "dir:/opt/persona-extensions/build-notify", publisher: "team",
+        permissions: [RUNS] },
+    ],
+  };
+  const extensionsOf = (assistantId: string) => extensionsByAssistant[assistantId] ?? [];
+  const setExtensionsOf = (assistantId: string, next: AdminExtension[]) => {
+    extensionsByAssistant[assistantId] = next;
+  };
+  const previewOf = (assistantId: string, source: string, upgrade?: string): ExtensionPreview => {
+    const cur = extensionsOf(assistantId).find((p) => p.id === upgrade);
     const base = { preview_id: `pv_${Date.now()}`, permissions_digest: "d1c3".repeat(16), expires_at: later(10) };
     if (cur)
       return {
@@ -260,7 +377,8 @@ export function installMock(scenario: string) {
           { id: MB, spec: "github:example/team-extensions", name: "团队扩展", has_token: true, extensions: 2, warnings: ["第 3 个扩展：没有 manifest，跳过"], fetched_at: iso(95), added_at: iso(60 * 48),
             signature: { state: "signed", key_id: "5d1e0c7a9b3f2468" }, trusted_keys: { "5d1e0c7a9b3f2468": "ed25519:" + "Q".repeat(43) + "=" } },
         ];
-  const catalogItems = (): CatalogItem[] => {
+  const catalogItems = (assistantId: string): CatalogItem[] => {
+    const currentExtensions = extensionsOf(assistantId);
     const raw: CatalogItem[] = [
       { market: MA, market_name: "", id: "example-notes", name: "Example Notes", version: "1.3.0", description: "把 Example Notes 的笔记同步进知识库，并给助手一个搜索工具", publisher: "example", tags: ["笔记", "连接器"],
         contributes: { connectors: ["examplenotes"] }, permissions: [RUNS, net("files.example.com、notes.example.com"), keys("API Key")] },
@@ -270,14 +388,14 @@ export function installMock(scenario: string) {
         contributes: { connectors: ["examplecal"] }, permissions: [RUNS, net("calendar.example.com"), keys("API Key")] },
       { market: MA, market_name: "", id: "telegram", name: "Telegram", version: "1.0.0", description: "用你自己的 Telegram 账号收消息（只读）", publisher: "example", tags: ["连接器"], contributes: { connectors: ["telegram"] }, permissions: [RUNS] },
       { market: MB, market_name: "", id: "team-digest", name: "每日摘要", version: "2.3.0", description: "每天早上把收件箱和 Agent 的进展总结成一条消息", publisher: "team", tags: ["摘要", "事件"],
-        contributes: { events: ["digest"] }, permissions: [RUNS, { key: "events", title: "收到 hub 的事件", detail: "收件箱里有新的或更新了的条目；有 Agent 做完了" }] },
+        contributes: { events: ["digest"] }, permissions: [RUNS, { key: "events", title: "收到 Persona 服务器的事件", detail: "收件箱里有新的或更新了的条目；有 Agent 做完了" }] },
       { market: MB, market_name: "", id: "team-windows", name: "Windows 工具", version: "0.2.0", description: "只有 Windows 版的包", publisher: "team", tags: [], contributes: { assistant: ["tools"] }, permissions: [RUNS],
-        problem: "没有这台 hub（linux-amd64）能用的包" },
+        problem: "没有这台 Persona 服务器（linux-amd64）能用的包" },
     ];
     return raw
       .filter((c) => markets.some((m) => m.id === c.market))
       .map((c) => {
-        const pl = extensions.find((p) => p.id === c.id);
+        const pl = currentExtensions.find((p) => p.id === c.id);
         const it: CatalogItem = { ...c, market_name: markets.find((m) => m.id === c.market)?.name ?? "" };
         if (pl) {
           it.installed = pl.version;
@@ -300,18 +418,31 @@ export function installMock(scenario: string) {
     restart,
   });
 
-  const memberHub = () => fail(409, "member_hub", `这台 hub 是组里的成员，设备由中心 hub「${mesh.center.name}」管理：到它的管理界面去`);
+  const memberHub = () => fail(409, "member_hub", `这台 Persona 服务器是组里的成员，设备由中心服务器「${mesh.center.name}」管理：到它的管理界面去`);
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   const fail = (status: number, code: string, error = code, extra: Record<string, unknown> = {}) => json({ error, code, ...extra }, status);
   const wait = (ms = 220) => new Promise((r) => setTimeout(r, ms));
   let failures = 0;
+
+  const resolveExtensionAssistant = (init: RequestInit): { ok: true; id: string } | { ok: false; response: Response } => {
+    const header = new Headers(init.headers).get(MANAGER_HEADER);
+    if (header === null) return { ok: true, id: defaultManagerId };
+    if (!header || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(header)) {
+      return { ok: false, response: fail(400, "invalid_manager", "expected a single valid manager ID") };
+    }
+    const target = mockManagers.find((m) => m.id === header);
+    if (!target) return { ok: false, response: fail(404, "no_manager", `no such manager: ${header}`) };
+    if (!target.online) return { ok: false, response: fail(503, "assistant_offline", `${target.name} is offline`) };
+    return { ok: true, id: target.id };
+  };
 
   const answer = async (url: string, init: RequestInit): Promise<Response> => {
     await wait();
     const path = url.replace(/^\/api\/v1\/admin/, "");
     const method = init.method ?? "GET";
     const body = typeof init.body === "string" && init.body ? JSON.parse(init.body) : {};
-    const key = `${method} ${path.split("?")[0]}`;
+    const pathOnly = path.split("?")[0];
+    const key = `${method} ${pathOnly}`;
     if (key === "GET /state") return json(state);
     if (key === "POST /setup") {
       if (state.setup_code_required) {
@@ -332,6 +463,16 @@ export function installMock(scenario: string) {
     }
     if (!state.logged_in) return fail(401, "login_required");
     if (method !== "GET" && (init.headers as Record<string, string>)["X-Persona-CSRF"] !== state.csrf) return fail(403, "csrf");
+    if (key === "GET /managers") {
+      return scenario === "nopeers" ? fail(404, "not_found", "404 page not found") : json({ managers: mockManagers, default: defaultManagerId });
+    }
+    let extAssistant = defaultManagerId;
+    if (pathOnly === "/extensions" || pathOnly.startsWith("/extensions/")) {
+      const resolved = resolveExtensionAssistant(init);
+      if (!resolved.ok) return resolved.response;
+      extAssistant = resolved.id;
+    }
+    const extensions = extensionsOf(extAssistant);
     switch (key) {
       case "POST /logout":
         state.logged_in = false;
@@ -355,12 +496,12 @@ export function installMock(scenario: string) {
               level: "ok",
               item: "候选地址",
               detail:
-                "已读取运行中的 hub 当前发布列表（不代表外部可达）\nhttps://[2001:db8::2]:18662（ipv6，端口 18662，发现时间 2026-11-13T08:00:00Z）\nhttps://192.0.2.10:18662（lan，端口 18662，发现时间 2026-11-13T08:00:00Z）",
+                "已读取运行中的 Persona 服务器当前发布列表（不代表外部可达）\nhttps://[2001:db8::2]:18662（ipv6，端口 18662，发现时间 2026-11-13T08:00:00Z）\nhttps://192.0.2.10:18662（lan，端口 18662，发现时间 2026-11-13T08:00:00Z）",
             },
             { level: "problem", item: "本机 IPv6", detail: "没有可确认稳定的全局 IPv6；请检查运营商 IPv6 和网卡地址" },
             { level: "info", item: "外部可达性", detail: "未验证。本机连自己的地址走环回，不能证明公网可达。" },
           ],
-          next: ["在主机、路由器和光猫上，对公网只放行 hub 的 TCP TLS 端口 18662；明文端口仅限内网或 VPN", "用手机关掉 Wi-Fi，打开 https://hub.example.com:18662/api/v1/health 测一次（不要携带 token）"],
+          next: ["在主机、路由器和光猫上，对公网只放行 Persona 服务器的 TCP TLS 端口 18662；明文端口仅限内网或 VPN", "用手机关掉 Wi-Fi，打开 https://hub.example.com:18662/api/v1/health 测一次（不要携带 token）"],
         });
       case "POST /restart":
         restart = { required: false, reasons: [] };
@@ -396,13 +537,13 @@ export function installMock(scenario: string) {
         await wait(700);
         const source = String(body.source ?? "");
         if (source.includes("fail")) return fail(400, "invalid_plugin", "包里没有 persona-extension.json（根目录或唯一的顶层目录里）");
-        pending = previewOf(source, body.upgrade);
+        pending = previewOf(extAssistant, source, body.upgrade);
         return json(pending);
       }
       case "POST /extensions/upload": {
         await wait(900);
         const q = new URLSearchParams(url.split("?")[1] ?? "");
-        pending = previewOf(`upload:${q.get("name")}`, q.get("upgrade") ?? undefined);
+        pending = previewOf(extAssistant, `upload:${q.get("name")}`, q.get("upgrade") ?? undefined);
         return json(pending);
       }
       case "POST /extensions/install": {
@@ -410,7 +551,7 @@ export function installMock(scenario: string) {
         const m = pending.manifest;
         const p: AdminExtension = { id: m.id, name: m.name, kind: "connectors", status: "needs_setup", version: m.version, source: "installed", enabled: true, description: m.description,
           contributes: { connectors: ["exampleweather"] }, needs_setup: ["API Key"], origin: pending.market ? `market:${pending.market}/${m.id}` : "dir:/opt/persona-extensions/example-weather", publisher: m.publisher, permissions: pending.permissions };
-        extensions = [...extensions, p].sort((a, b) => a.id.localeCompare(b.id));
+        setExtensionsOf(extAssistant, [...extensions, p].sort((a, b) => a.id.localeCompare(b.id)));
         pending = null;
         return json(p);
       }
@@ -431,14 +572,14 @@ export function installMock(scenario: string) {
         if (q.get("refresh") === "1") await wait(700);
         const words = (q.get("q") ?? "").toLowerCase();
         const only = q.get("market") ?? "";
-        const items = catalogItems().filter(
+        const items = catalogItems(extAssistant).filter(
           (c) => (!only || c.market === only) && (!words || [c.id, c.name, c.description ?? "", c.publisher ?? "", ...(c.tags ?? [])].join("\n").toLowerCase().includes(words)),
         );
         return json({ markets, extensions: items, platform: "linux-amd64" });
       }
       case "POST /extensions/-/catalog/preview": {
         await wait(700);
-        const c = catalogItems().find((x) => x.market === body.market && x.id === body.extension);
+        const c = catalogItems(extAssistant).find((x) => x.market === body.market && x.id === body.extension);
         if (!c || c.problem) return fail(400, "invalid_plugin", c?.problem ?? `这个市场里没有扩展 ${body.extension}`);
         const cur = extensions.find((p) => p.id === c.id && p.source === "installed");
         const base = { preview_id: `pv_${Date.now()}`, permissions_digest: "a7e2".repeat(16), expires_at: later(10), market: c.market, permissions: c.permissions ?? [] };
@@ -477,7 +618,73 @@ export function installMock(scenario: string) {
         return scenario === "nopeers" ? fail(501, "not_implemented") : json(mesh);
       case "GET /devices":
         if (mesh.role === "member") return memberHub();
-        return json({ devices });
+        return json({ devices: devices.map(deviceWithOwner) });
+      case "GET /password-login":
+        if (mesh.role === "member") return memberHub();
+        return json(passwordLogin);
+      case "PUT /password-login":
+        if (mesh.role === "member") return memberHub();
+        passwordLogin = { ...passwordLogin, enabled: Boolean(body.enabled), revision: String(Number(passwordLogin.revision) + 1) };
+        return json(passwordLogin);
+      case "GET /owner-subjects":
+        if (mesh.role === "member") return memberHub();
+        return json({ subjects: ownerSubjects });
+      case "GET /owner-subjects/overview": {
+        if (mesh.role === "member") return memberHub();
+        const subjects = ownerSubjects.map((sub) => {
+          const boundDevices = [...ownerBindings.values()]
+            .filter((b) => b.owner_subject === sub.owner_subject)
+            .map((b) => {
+              const dev = devices.find((d) => d.id === b.credential_id);
+              return {
+                credential_id: b.credential_id,
+                name: dev?.name ?? b.credential_id,
+                kind: dev?.kind ?? "other",
+                role: dev?.role ?? "full",
+                status: b.revoked || dev?.revoked_at ? "revoked" : "active",
+                binding_revision: b.binding_revision,
+                last_seen: dev?.last_seen,
+                revoked_at: dev?.revoked_at,
+              };
+            });
+          const ownedSessions = mockAdminSessions
+            .filter((s) => s.owner_subject === sub.owner_subject)
+            .map((s) => ({
+              machine_id: s.machine_id,
+              machine_name: s.machine_name,
+              session_id: s.session_id,
+              title: s.title,
+              updated_at: s.updated_at,
+              owner_revision: s.owner_revision,
+              attributed_at: s.attributed_at,
+            }));
+          const shares = mockAdminShares
+            .filter((sh) => sh.owner_subject === sub.owner_subject)
+            .map(({ owner_subject: _ignored, ...rest }) => rest);
+          return {
+            owner_subject: sub.owner_subject,
+            label: sub.label,
+            revision: sub.revision,
+            devices: boundDevices,
+            sessions: ownedSessions,
+            shares,
+          };
+        });
+        return json({ subjects });
+      }
+      case "POST /owner-subjects": {
+        if (mesh.role === "member") return memberHub();
+        const label = String(body.label ?? "").trim();
+        const reason = String(body.reason ?? "").trim();
+        if (!label || label.length > 120 || !reason) return fail(409, "enrollment_conflict", "invalid owner subject");
+        const created: OwnerSubject = {
+          owner_subject: `00000000-0000-4000-8000-${String(ownerSubjects.length + 1).padStart(12, "0")}`,
+          label,
+          revision: 1,
+        };
+        ownerSubjects = [...ownerSubjects, created];
+        return json(created, 201);
+      }
       case "POST /devices/pair":
         if (mesh.role === "member") return memberHub();
         return json({ pair_url: "persona://pair?url=http%3A%2F%2Fhub.example.com%3A18660&token=jp_mock", url: network.public_url, expires_at: later(10), fp: network.tls?.fp, qr: { size: 29, rows: fakeQr() } });
@@ -544,6 +751,11 @@ export function installMock(scenario: string) {
         return json({ ok: true, address, version: VERSION, restart_required: moved });
       }
       if (method === "DELETE") {
+        // One only a member has goes there, at once (its manager's own list): nothing of this hub waits for a restart.
+        if (machine.kind === "hub") {
+          machines.splice(machines.indexOf(machine), 1);
+          return json({ ok: true, restart });
+        }
         if (machine.state === "pending_add") machines.splice(machines.indexOf(machine), 1);
         else machine.state = "pending_remove";
         restart = { required: true, reasons: [...restart.reasons, `删除电脑「${id}」`] };
@@ -606,10 +818,10 @@ export function installMock(scenario: string) {
       const i = extensions.findIndex((x) => x.id === decodeURIComponent(pl[1]));
       if (i < 0) return fail(404, "not_found", "没有这个扩展");
       const p = extensions[i];
-      const put = (np: AdminExtension) => ((extensions = extensions.map((x, j) => (j === i ? np : x))), json(np));
+      const put = (np: AdminExtension) => (setExtensionsOf(extAssistant, extensions.map((x, j) => (j === i ? np : x))), json(np));
       if (method === "DELETE") {
         if (p.source !== "installed") return fail(409, "uninstall_failed", `${p.id} 是内置的扩展，只能停用`);
-        extensions = extensions.filter((x) => x.id !== p.id);
+        setExtensionsOf(extAssistant, extensions.filter((x) => x.id !== p.id));
         return json({ ok: true });
       }
       if (pl[2] === "/enabled") return put({ ...p, enabled: body.enabled, status: body.enabled ? "running" : "disabled" });
@@ -622,9 +834,131 @@ export function installMock(scenario: string) {
         return put(np);
       }
     }
+    const ownerSubMatch = /^\/owner-subjects\/([^/]+)$/.exec(path);
+    if (ownerSubMatch && method === "PUT") {
+      if (mesh.role === "member") return memberHub();
+      const subId = decodeURIComponent(ownerSubMatch[1]);
+      const idx = ownerSubjects.findIndex((s) => s.owner_subject === subId);
+      if (idx < 0) return fail(404, "not_found");
+      const label = String(body.label ?? "").trim();
+      const reason = String(body.reason ?? "").trim();
+      const expected = Number(body.expected_revision ?? -1);
+      if (!label || label.length > 120 || !reason) return fail(400, "invalid_request");
+      if (ownerSubjects[idx].revision !== expected) return fail(409, "enrollment_conflict");
+      const updated: OwnerSubject = { ...ownerSubjects[idx], label, revision: ownerSubjects[idx].revision + 1 };
+      ownerSubjects = ownerSubjects.map((s, i) => (i === idx ? updated : s));
+      mockAdminSessions = mockAdminSessions.map((s) => (s.owner_subject === subId ? { ...s, owner_label: label } : s));
+      return json(updated);
+    }
+    if (path.split("?")[0] === "/sessions" && method === "GET") {
+      if (mesh.role === "member") return memberHub();
+      const query = new URLSearchParams(path.split("?")[1] ?? "");
+      const mid = query.get("machine_id") ?? "";
+      const q = (query.get("q") ?? "").trim().toLowerCase();
+      const m = machines.find((x) => x.id === mid);
+      if (mid && !m) return fail(404, "not_found");
+      const rows = mockAdminSessions
+        .filter((s) => (!mid || s.machine_id === mid))
+        .filter((s) => !q || s.title.toLowerCase().includes(q) || (s.owner_label ?? "").toLowerCase().includes(q) || (s.agent ?? "").toLowerCase().includes(q));
+      return json({
+        machine: m ? { id: m.id, name: m.name, online: m.online } : undefined,
+        sessions: rows,
+        total: rows.length,
+      });
+    }
+    const inspectMatch = /^\/sessions\/([^/]+)\/([^/]+)\/ownership-inspection$/.exec(path);
+    if (inspectMatch && method === "GET") {
+      if (mesh.role === "member") return memberHub();
+      const mid = decodeURIComponent(inspectMatch[1]);
+      const sid = decodeURIComponent(inspectMatch[2]);
+      const sess = mockAdminSessions.find((s) => s.machine_id === mid && s.session_id === sid);
+      if (!sess) return fail(404, "not_found");
+      const inspection: OwnershipInspection = {
+        verification_id: `ver_${Date.now()}`,
+        verification_version: `v_${Date.now()}`,
+        incarnation: `inc_${sid}`,
+        owner_subject: sess.owner_subject,
+        owner_revision: sess.owner_revision,
+        source_kind: sess.agent || "claude",
+        complete: true,
+        message_count: 6,
+        preview: [
+          { message_id: "pm-1", role: "user", text: "Can you walk through the migration plan and check whether any table locks remain?" },
+          { message_id: "pm-2", role: "assistant", text: "I reviewed the schema diff and verified every step runs inside a short transaction without rewriting existing rows." },
+        ],
+        expires_at: later(5),
+      };
+      mockInspections.set(`${mid}/${sid}`, inspection);
+      return json(inspection);
+    }
+    const claimMatch = /^\/sessions\/([^/]+)\/([^/]+)\/owner$/.exec(path);
+    if (claimMatch && method === "POST") {
+      if (mesh.role === "member") return memberHub();
+      const mid = decodeURIComponent(claimMatch[1]);
+      const sid = decodeURIComponent(claimMatch[2]);
+      const sess = mockAdminSessions.find((s) => s.machine_id === mid && s.session_id === sid);
+      if (!sess) return fail(404, "not_found");
+      if (sess.owner_subject) return fail(409, "ownership_conflict");
+      const last = mockInspections.get(`${mid}/${sid}`);
+      if (!last || body.verification_id !== last.verification_id || body.verification_version !== last.verification_version) {
+        return fail(409, "inspection_changed");
+      }
+      const sub = ownerSubjects.find((s) => s.owner_subject === body.owner_subject);
+      if (!sub || !body.confirmed || body.expected_owner_revision !== 0 || !String(body.reason ?? "").trim()) {
+        return fail(400, "invalid_request");
+      }
+      mockAdminSessions = mockAdminSessions.map((s) =>
+        s.machine_id === mid && s.session_id === sid
+          ? {
+              ...s,
+              owner_subject: sub.owner_subject,
+              owner_label: sub.label,
+              owner_revision: 1,
+              attributed_at: new Date().toISOString(),
+              claim_candidate_subject: undefined,
+              claim_candidate_label: undefined,
+              claim_recorded_at: undefined,
+            }
+          : s,
+      );
+      return json({ owner_subject: sub.owner_subject, owner_revision: 1, incarnation: last.incarnation, audit_id: "aud_mock_1" });
+    }
+    const devOwner = /^\/devices\/([^/]+)\/owner$/.exec(path);
+    if (devOwner) {
+      if (mesh.role === "member") return memberHub();
+      const id = decodeURIComponent(devOwner[1]);
+      const dev = devices.find((x) => x.id === id);
+      if (!dev) return fail(404, "not_found");
+      const current = ownerBindings.get(id) ?? { credential_id: id, owner_subject: null, binding_revision: 0, revoked: false };
+      if (method === "GET") return json(current);
+      if (method === "PUT") {
+        const sub = String(body.owner_subject ?? "");
+        const expected = Number(body.expected_revision ?? -1);
+        const reason = String(body.reason ?? "").trim();
+        if (!isOrdinaryOwnerCredential(dev.role, dev.kind) || !ownerSubjects.some((s) => s.owner_subject === sub) || current.binding_revision !== expected || current.revoked || !reason) {
+          return fail(409, "enrollment_conflict");
+        }
+        const next: DeviceOwnerBinding = { credential_id: id, owner_subject: sub, binding_revision: current.owner_subject ? current.binding_revision : 1, revoked: false };
+        ownerBindings.set(id, next);
+        return json(next);
+      }
+      if (method === "DELETE") {
+        const expected = Number(body.expected_revision ?? -1);
+        const reason = String(body.reason ?? "").trim();
+        if (!current.owner_subject || current.binding_revision !== expected || current.revoked || !reason) {
+          return fail(409, "enrollment_conflict");
+        }
+        const retired: DeviceOwnerBinding = { ...current, binding_revision: current.binding_revision + 1, revoked: true };
+        ownerBindings.set(id, retired);
+        devices = devices.filter((x) => x.id !== id);
+        return json(retired);
+      }
+    }
     const d = /^\/devices\/([^/]+)$/.exec(path);
     if (d && method === "DELETE") {
-      devices = devices.filter((x) => x.id !== decodeURIComponent(d[1]));
+      const id = decodeURIComponent(d[1]);
+      devices = devices.filter((x) => x.id !== id);
+      ownerBindings.delete(id);
       return json({ ok: true });
     }
     const p = /^\/peers\/([^/]+)$/.exec(path);
@@ -635,9 +969,9 @@ export function installMock(scenario: string) {
     const c = /^\/peers\/([^/]+)\/center$/.exec(path);
     if (c && method === "POST") {
       const target = mesh.hubs.find((h) => h.hub_id === decodeURIComponent(c[1]));
-      if (!target) return fail(404, "not_in_group", "这台 hub 不在组里");
+      if (!target) return fail(404, "not_in_group", "这台服务器不在组里");
       await wait(600);
-      if (!target.self && !target.online) return fail(409, "unreachable", "那台 hub 现在连不上");
+      if (!target.self && !target.online) return fail(409, "unreachable", "那台 Persona 服务器现在连不上");
       const centerDown = !mesh.center.online || (scenario === "member-stale" && mesh.term === 5);
       if (centerDown && !body.confirm) return fail(409, "confirm_required", `现在的中心「${mesh.center.name}」连不上`);
       const hubs = mesh.hubs.map((h) => ({ ...h, role: h.hub_id === target.hub_id ? ("center" as const) : ("member" as const) }));

@@ -15,7 +15,7 @@
     <string name="machines_onb_close">Close</string>
     <string name="machines_onb_done">Done</string>
     <string name="machines_onb_linux_step_install">On that computer, open a terminal, paste this line and press Enter. It installs Persona\'s background service and connects.</string>
-    <string name="machines_onb_linux_step_pair">This hub doesn\'t know where its install script is. Install Persona Link on that computer first, then paste this line in a terminal and press Enter.</string>
+    <string name="machines_onb_linux_step_pair">This Persona server doesn\'t know where its install script is. Install Persona Link on that computer first, then paste this line in a terminal and press Enter.</string>
     <string name="machines_onb_linux_install_link">How to install</string>
     <string name="machines_onb_linux_step_done">Once it says it\'s paired, this screen moves on by itself.</string>
     <string name="machines_onb_windows_step_get">On that computer, put Persona\'s two programs (the two .exe files in the line below) in one folder. There\'s no installer yet, so you build them yourself; the tray app is still in the works.</string>
@@ -50,8 +50,8 @@
     <string name="machines_onb_offline_hint_old">Once it connects, you\'ll be asked here whether it\'s yours.</string>
     <string name="machines_onb_new_link">New link</string>
     <string name="machines_onb_remove">Remove</string>
-    <string name="machines_onb_older_title">This hub can\'t add computers from the phone yet</string>
-    <string name="machines_onb_older_body">Add it on the web under Machines › Add a computer, or in the hub\'s admin page. After the hub is updated you can add it here.</string>
+    <string name="machines_onb_older_title">This Persona server can\'t add computers from the phone yet</string>
+    <string name="machines_onb_older_body">Add it on the web under Machines › Add a computer, or in the Persona server\'s admin page. After the Persona server is updated you can add it here.</string>
     <string name="machines_onb_status_pending">To confirm</string>
     <string name="machines_onb_pending_online">It\'s connected and waits for you to confirm it\'s yours. Persona does nothing on it until then.</string>
     <string name="machines_onb_pending_offline">Once it connects, confirm whether it\'s yours.</string>
@@ -60,8 +60,8 @@
     <string name="machines_onb_code_link_offline">This computer is offline: Persona Link isn\'t running, or the computer is asleep.</string>
     <string name="machines_onb_code_never_connected">This computer has never connected. Pair it once with its pairing link.</string>
     <string name="machines_onb_code_node_outdated">Persona on this computer is too old to update from here. Reinstall it on that computer.</string>
-    <string name="machines_onb_err_tls_required">The hub hasn\'t turned on secure connections, so computers can\'t connect. Turn them on in the hub\'s admin page › Network, then try again.</string>
-    <string name="machines_onb_err_mesh_member">This hub is a member of a group. Add computers on the primary hub.</string>
+    <string name="machines_onb_err_tls_required">The Persona server hasn\'t turned on secure connections, so computers can\'t connect. Turn them on in the Persona server\'s admin page › Network, then try again.</string>
+    <string name="machines_onb_err_mesh_member">This Persona server is a member of a group. Add computers on the primary Persona server.</string>
     <string name="machines_onb_err_too_many_pending">3 computers are already waiting for you to confirm them. Confirm or remove them first.</string>
     <string name="machines_onb_err_forbidden">This device can\'t add computers. Try from an app or browser that\'s signed in.</string>
     <string name="machines_onb_err_invalid_name">Give it a name of up to 40 characters.</string>

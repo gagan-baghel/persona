@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { writeLocalUILab } from "../../lib/ui-lab-preferences";
 import { segments } from "../../lib/turns";
 import type { Item } from "../../lib/types";
 import { SegmentView } from "./SegmentView";
@@ -9,20 +10,34 @@ import { SegmentView } from "./SegmentView";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mounted: { root: ReturnType<typeof createRoot>; host: HTMLDivElement }[] = [];
 afterEach(() => { for (const { root, host } of mounted.splice(0)) { act(() => root.unmount()); host.remove(); } });
-const render = (input: Item[]) => {
+const render = async (input: Item[]) => {
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host); mounted.push({ root, host });
   act(() => root.render(<>{segments(input).map((seg) => <SegmentView key={seg.id} seg={seg} live={false} mid="test" sid="test" expandFold={async () => {}} />)}</>));
+  // SegmentView loads SourceMessage lazily, and SourceMessage loads some of its parts lazily too (#29142): wait for both.
+  for (let i = 0; i < 2; i++) await act(async () => vi.dynamicImportSettled());
   return host;
 };
 const input = (seq: number, text: string, kind = "conversation"): Item => ({ id: `${seq}#0`, seq, role: "user", kind: "text", text, source: { kind, title: "Build review", conversation_id: "test-source" } });
 
 describe("source messages in the actual transcript renderer", () => {
-  it.each(["conversation", "patrol", "followup", "supervision", "future-kind"])("renders %s at the source, not the user", (kind) => {
-    const host = render([input(1, "Checks passed", kind)]);
+  it.each(["supervision", "scheduled_task"])("updates the %s mark when the icon pack changes", async (kind) => {
+    const host = await render([input(1, "Check the schedule", kind)]);
+    expect(host.querySelector("[data-role-slot]")).toBeNull();
+    await act(async () => {
+      writeLocalUILab("rpg_role_icons", true);
+      await vi.dynamicImportSettled();
+    });
+    await vi.waitFor(() => expect(host.querySelector(`[data-role-slot="${kind}"]`)).not.toBeNull());
+    act(() => { writeLocalUILab("rpg_role_icons", false); });
+    expect(host.querySelector("[data-role-slot]")).toBeNull();
+  });
+
+  it.each(["conversation", "patrol", "followup", "supervision", "future-kind"])("renders %s at the source, not the user", async (kind) => {
+    const host = await render([input(1, "Checks passed", kind)]);
     expect(host.querySelector("[data-user-bubble]")).toBeNull();
     expect(host.querySelector("[data-message-source]")?.getAttribute("data-message-source")).toBe(kind);
-    expect(host.textContent).toContain("@Build review");
+    expect(host.querySelector(".chat-source-label")?.textContent).toBe(kind === "supervision" ? "@Build review" : "Build review");
   });
 
   it("shows each scheduled check as a compact, non-user bubble with a reversible preview", async () => {
@@ -30,7 +45,7 @@ describe("source messages in the actual transcript renderer", () => {
     const raw = `${prompt}\n\n<!-- persona-inline-v1 [[8,8,"opaque-anchor"]] -->`;
     const scheduled = (seq: number) => ({ ...input(seq, raw), source: { kind: "scheduled_task" } });
     const reply: Item = { id: "answer", seq: 2, role: "assistant", kind: "text", text: "心跳检查已完成，无新动态" };
-    const host = render([scheduled(1), reply, scheduled(3)]);
+    const host = await render([scheduled(1), reply, scheduled(3)]);
     await act(async () => {});
     await vi.waitFor(() => expect(host.querySelectorAll('[data-message-source="scheduled_task"]')).toHaveLength(2));
     expect(host.querySelector("[data-user-bubble]")).toBeNull();
@@ -44,7 +59,7 @@ describe("source messages in the actual transcript renderer", () => {
     expect(preview?.querySelector("example")).toBeNull();
     expect(preview?.hasAttribute("data-source-folded")).toBe(true);
     const toggle = card.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
-    expect(toggle.textContent).toBe("显示更多");
+    expect(toggle.textContent).toBe("展开全文");
     expect(toggle.closest("[data-disclosure-anchor]")?.contains(preview!)).toBe(true);
     act(() => toggle.click());
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
@@ -54,14 +69,30 @@ describe("source messages in the actual transcript renderer", () => {
     expect(preview?.hasAttribute("data-source-folded")).toBe(true);
   });
 
-  it("shows the source once for consecutive messages", () => {
-    const host = render([input(1, "First report"), input(2, "Second report")]);
+  it("shows a scheduled send typed into a terminal without its source block, a context it quotes as a chip (#26843)", async () => {
+    const block = `<persona-context kind="message-source" title="">\n{"kind":"scheduled_task","title":"Nightly check"}\n</persona-context>`;
+    const quote = `<persona-context kind="doc" title="Build log" url="">Step 4 failed</persona-context>`;
+    // no Item.source: what a script typed into the terminal names its source only by the block it leads with
+    const typed: Item = { id: "1#0", seq: 1, role: "user", kind: "text", text: `${block}\n${quote}\nNightly check: main is red at step 4.` };
+    const host = await render([typed]);
+    await act(async () => {});
+    await vi.waitFor(() => expect(host.querySelector('[data-message-source="scheduled_task"]')).not.toBeNull());
+    const card = host.querySelector('[data-message-source="scheduled_task"]')!;
+    expect(host.querySelector("[data-user-bubble]")).toBeNull();
+    expect(card.querySelector("[data-scheduled-body]")?.textContent).toBe("Nightly check: main is red at step 4.");
+    expect(card.textContent).not.toContain("persona-context");
+    expect(card.textContent).not.toContain('"scheduled_task"');
+    expect(card.textContent).toContain("Build log");
+  });
+
+  it("shows the source once for consecutive messages", async () => {
+    const host = await render([input(1, "First report"), input(2, "Second report")]);
     expect(host.querySelectorAll(".chat-source-label")).toHaveLength(1);
     expect(host.querySelectorAll("[data-message-source]")).toHaveLength(2);
   });
 
-  it("defaults long content to folded, with an accessible reversible toggle", () => {
-    const host = render([input(1, "First line\nSecond line\nThird line\nFourth line")]);
+  it("defaults long content to folded, with an accessible reversible toggle", async () => {
+    const host = await render([input(1, "First line\nSecond line\nThird line\nFourth line")]);
     const toggle = host.querySelector("button[aria-expanded]") as HTMLButtonElement;
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector("[data-source-folded]")).not.toBeNull();
@@ -74,7 +105,7 @@ describe("source messages in the actual transcript renderer", () => {
 
   it("keeps selected excerpts inspectable while hiding transport metadata", async () => {
     const value = input(1, `<persona-context kind="message-source" title="">{"kind":"conversation"}</persona-context>\n<persona-context kind="doc" title="Selected excerpt" url="">Quoted acceptance requirement</persona-context>\nPlease check this excerpt`);
-    const host = render([value]);
+    const host = await render([value]);
     expect(host.textContent).toContain("Selected excerpt");
     expect(host.textContent).not.toContain('{"kind":"conversation"}');
     const toggle = host.querySelector("button[aria-expanded]") as HTMLButtonElement;
@@ -85,15 +116,15 @@ describe("source messages in the actual transcript renderer", () => {
     });
   });
 
-  it("never exposes injected model instructions in the source block", () => {
+  it("never exposes injected model instructions in the source block", async () => {
     const value = input(1, "PRIVATE MODEL INSTRUCTION", "followup");
     value.injected = { kind: "followup", state: "once", line: "A reminder is due", detail: "Check the report" };
-    const host = render([value]);
+    const host = await render([value]);
     expect(host.textContent).toContain("Check the report");
     expect(host.textContent).not.toContain("PRIVATE MODEL INSTRUCTION");
   });
 
-  it("renders extension callbacks as a single-line event strip without exposing the raw prompt", () => {
+  it("renders extension callbacks as a single-line event strip without exposing the raw prompt", async () => {
     const rawPrompt = [
       `<persona-context kind="message-source" title="">{"kind":"extension","title":"Phone Control"}</persona-context>`,
       "This is an event reported by an extension, not a message from the user.",
@@ -116,7 +147,7 @@ describe("source messages in the actual transcript renderer", () => {
     const historical: Item = { id: "2#0", seq: 2, role: "user", kind: "text", text: rawPrompt };
 
     for (const item of [marked, historical]) {
-      const host = render([item]);
+      const host = await render([item]);
       expect(host.querySelector("[data-user-bubble]")).toBeNull();
       expect(host.querySelector("[data-message-source]")).toBeNull();
       const strip = host.querySelector(`[data-injected="extension_event"]`);

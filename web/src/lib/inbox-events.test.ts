@@ -7,11 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("./store", () => ({ onHubEvent: () => () => {} }));
 vi.mock("../ui/atoms", () => ({ toast: vi.fn() }));
 
-import { initI18n } from "../i18n";
+import { initI18n, t } from "../i18n";
 import { toast } from "../ui/atoms";
-import { badgeCount, getInbox, handOffToMain, reloadInbox, replaceItem, resetInboxForTests, sections, suggestionAct, uncertainReplyKey, TIERS, type InboxItem } from "./inbox";
+import { badgeCount, getInbox, handOffToMain, reloadInbox, replaceItem, resetInboxForTests, suggestionAct, uncertainReplyKey, type InboxItem } from "./inbox";
+import { sections, TIERS } from "./inbox-list";
 import {
-  actedText, actOnSuggestion, canExpand, chainRows, chainTap, chainTime, firstLine, handlingWord, hasEvent, itemAtUid, preparing, statusOf, suggestionButtons, suggestionTitle,
+  actedText, activeMentions, actOnSuggestion, canExpand, chainRows, chainTap, chainTime, firstLine, handlingWord, hasEvent, isContinueAgentSuggestion, itemAtUid, preparing, statusOf, suggestionButtons, suggestionTitle, type InboxSuggestion,
 } from "./inbox-events";
 
 const fixture = JSON.parse(readFileSync(join(__dirname, "../../../scripts/mock/inbox_events.json"), "utf8")) as { items: InboxItem[] };
@@ -64,7 +65,7 @@ describe("收件箱事件：分区", () => {
 describe("收件箱事件：行上的标记", () => {
   it("says what is going on", () => {
     expect(handlingWord(urgent)).toBe("AI 正在查看");
-    expect(handlingWord(agentWorking)).toBe("Agent 处理中");
+    expect(handlingWord(agentWorking)).toBe(t("lib-inbox-events.state_agent"));
     expect(handlingWord(waiting)).toBe("等待对方回复");
     expect(handlingWord(reply)).toBeUndefined();
     expect(handlingWord(legacy(waiting))).toBeUndefined();
@@ -449,5 +450,100 @@ describe("收件箱事件：确认 / 驳回 / 说一句话", () => {
     expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({ version: 4, action: "instruct", text: "别这么回，先问时间", client_id: "cid-1" });
     expect(await suggestionAct(failed, "confirm")).toBe(false);
     expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+  it("reconciles handoff error items on 409 busy, 503 node_unreachable, and 502 assistant_in_doubt", async () => {
+    const handoffItem: InboxItem = {
+      ...agentSuggestion,
+      suggestion: { kind: "handoff", version: 5, text: "Pass to Release Ops", machine_id: "m1", session_id: "lead-1", target_title: "Release Ops" },
+    };
+    replaceItem(handoffItem);
+    // 409 busy keeps the suggestion card intact and allows retry.
+    fetcher.mockResolvedValueOnce(res(409, { code: "busy", error: "对话正在忙", delivered: "none", retryable: true, item: handoffItem }));
+    expect(await suggestionAct(handoffItem, "confirm")).toBe(false);
+    expect(getInbox().items.find((x) => x.id === handoffItem.id)?.suggestion?.version).toBe(5);
+    // 503 node_unreachable also keeps the card intact for retry.
+    fetcher.mockResolvedValueOnce(res(503, { code: "node_unreachable", error: "电脑不在线", delivered: "none", retryable: true, item: handoffItem }));
+    expect(await suggestionAct(handoffItem, "confirm")).toBe(false);
+    expect(getInbox().items.find((x) => x.id === handoffItem.id)?.suggestion?.version).toBe(5);
+    // 502 assistant_in_doubt backfills the server's cleared card and failed handling state.
+    const failedHandoff: InboxItem = { ...handoffItem, suggestion: undefined, handling: { state: "failed", error: "转交失败" } };
+    fetcher.mockResolvedValueOnce(res(502, { code: "assistant_in_doubt", error: "无法确认是否送达", delivered: "unknown", retryable: false, item: failedHandoff }));
+    expect(await suggestionAct(handoffItem, "confirm")).toBe(false);
+    const updated = getInbox().items.find((x) => x.id === handoffItem.id);
+    expect(updated?.suggestion).toBeUndefined();
+    expect(updated?.handling?.state).toBe("failed");
+  });
+  it("does not lock uncertainReplies when a reply confirmation returns delivered: none", async () => {
+    fetcher.mockResolvedValueOnce(res(503, { code: "node_reconnecting", error: "连接重连中", delivered: "none", retryable: true, item: reply }));
+    expect(await suggestionAct(reply, "confirm")).toBe(false);
+    expect(getInbox().uncertainReplies).toEqual({});
+    // User can retry immediately without being locked out.
+    fetcher.mockResolvedValueOnce(res(200, { ...reply, suggestion: undefined }));
+    expect(await suggestionAct(reply, "confirm")).toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+  it("distinguishes new vs continue agent suggestions in titles, buttons, payloads, and toasts", async () => {
+    const fresh: InboxSuggestion = { version: 2, kind: "agent", text: "Check metrics", tier: "bulk", readonly: true };
+    const contNamed: InboxSuggestion = { version: 3, kind: "agent", text: "Adjust table", machine_id: "box", session_id: "ag-1", target_title: "Release report" };
+    const contUnnamed: InboxSuggestion = { version: 4, kind: "agent", text: "Adjust table", machine_id: "box", session_id: "ag-1" };
+    expect(isContinueAgentSuggestion(fresh)).toBe(false);
+    expect(isContinueAgentSuggestion(contNamed)).toBe(true);
+    expect(suggestionTitle(fresh)).toBe("建议启动 Agent");
+    expect(suggestionTitle(contNamed)).toBe("建议继续 Agent「Release report」");
+    expect(suggestionTitle(contUnnamed)).toBe("建议继续原 Agent");
+    expect(suggestionButtons(fresh)).toEqual({ confirm: "开始", edit: true });
+    expect(suggestionButtons(contNamed)).toEqual({ confirm: "继续", edit: true });
+    expect(actedText(fresh, "confirm")).toBe("Agent 已启动");
+    expect(actedText(contNamed, "confirm")).toBe("已向原 Agent 发送指令");
+    expect(actedText(contNamed, "confirm", { startNew: true })).toBe("Agent 已启动");
+
+    fetcher.mockResolvedValueOnce(res(200, reply));
+    await actOnSuggestion("/inbox/x", 3, "confirm", "Edited", "cid-2", undefined, undefined, undefined, { startNew: true, readonly: true });
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({
+      version: 3, action: "confirm", text: "Edited", client_id: "cid-2", start_new: true, readonly: true,
+    });
+  });
+});
+
+describe("activeMentions：与后端统一前导/尾随边界与保护区间", () => {
+  const alice = { id: "7000000000000000001", name: "Alice" };
+  const aliceFull = { id: "ou_synthetic_2", name: "Alice Chen" };
+  const bob = { id: "ou_synthetic_3", name: "Bob" };
+
+  it("rejects cc@Name, emails, bare URLs, code, links, raw <at>, non-CJK/NFD prefixes, and word continuations", () => {
+    for (const text of [
+      "cc@Alice please check",
+      "user@Alice.example.com",
+      "1.@Alice check",
+      "café@Alice check",
+      "cafe\u0301@Alice check",
+      "https://example.com/@Alice",
+      "https://u@Alice/path",
+      "See `@Alice` in code",
+      "```@Alice```",
+      "```\n@Alice\n```",
+      "~~~\n@Alice\n~~~",
+      "[ping @Alice](https://example.com/a)",
+      "[见 [1] @Alice](https://example.com)",
+      "[ping @Alice](https://en.wikipedia.org/wiki/Foo_(bar))",
+      `<at user_id="ou_synthetic_1">Alice</at>`,
+      "@AliceSmith check",
+      "@Alice_2 check",
+    ]) {
+      expect(activeMentions(text, [alice]), text).toEqual([]);
+    }
+  });
+
+  it("accepts CJK prose/punctuation, circled digits, bare URL delimiters, single-line fences, numeric user_id, and longest-first", () => {
+    expect(activeMentions("请@Alice今天看下", [alice])).toEqual([alice]);
+    expect(activeMentions("（@Alice）请确认", [alice])).toEqual([alice]);
+    expect(activeMentions("：@Alice 请确认", [alice])).toEqual([alice]);
+    expect(activeMentions("①@Alice ②@Bob", [alice, bob])).toEqual([alice, bob]);
+    expect(activeMentions("文档看 https://example.com/doc，@Alice看下", [alice])).toEqual([alice]);
+    expect(activeMentions("https://example.com/doc,@Alice", [alice])).toEqual([alice]);
+    expect(activeMentions("```@Bob```\n@Alice", [alice, bob])).toEqual([alice]);
+    expect(activeMentions("<at-foo> @Alice </at-foo>", [alice])).toEqual([alice]);
+    expect(activeMentions("Hi @Alice Chen, please check", [alice, aliceFull])).toEqual([aliceFull]);
+    expect(activeMentions("Hi @Alice Chen and @Bob!", [alice, aliceFull, bob])).toEqual([aliceFull, bob]);
   });
 });

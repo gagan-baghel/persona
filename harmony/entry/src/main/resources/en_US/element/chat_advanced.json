@@ -1,0 +1,112 @@
+{
+  "string": [
+    {
+      "name": "mention_menu_action",
+      "value": "Mention"
+    },
+    {
+      "name": "mention_menu_title",
+      "value": "Mention files, workspaces, or sessions"
+    },
+    {
+      "name": "mention_section_files",
+      "value": "Files and folders"
+    },
+    {
+      "name": "mention_section_workspaces",
+      "value": "Workspaces"
+    },
+    {
+      "name": "mention_section_sessions",
+      "value": "Other Agent Sessions"
+    },
+    {
+      "name": "mention_used_in_session",
+      "value": "Used in this session"
+    },
+    {
+      "name": "mention_session_folder",
+      "value": "Session folder"
+    },
+    {
+      "name": "mention_folder",
+      "value": "Folder"
+    },
+    {
+      "name": "mention_as_context_pill",
+      "value": "As context"
+    },
+    {
+      "name": "mention_reading_folder",
+      "value": "Reading folder…"
+    },
+    {
+      "name": "mention_no_match_in_folder",
+      "value": "Nothing matches in this folder"
+    },
+    {
+      "name": "mention_no_match",
+      "value": "No matching items"
+    },
+    {
+      "name": "mention_quote_session",
+      "value": "Another session: {title} ({agent})"
+    },
+    {
+      "name": "mention_quote_cwd",
+      "value": "Folder: {cwd}"
+    },
+    {
+      "name": "mention_quote_last",
+      "value": "Last said: {text}"
+    },
+    {
+      "name": "mention_workspace_title",
+      "value": "Workspace: {title}"
+    },
+    {
+      "name": "mention_workspace_machine",
+      "value": "Computer: {machine}"
+    },
+    {
+      "name": "mention_workspace_branch",
+      "value": "Branch: {branch}"
+    },
+    {
+      "name": "context_remaining_title",
+      "value": "Context Remaining"
+    },
+    {
+      "name": "context_left_percent",
+      "value": "{left}% left"
+    },
+    {
+      "name": "context_used_window",
+      "value": "{used} / {window} tokens"
+    },
+    {
+      "name": "context_cache_hit",
+      "value": "{rate}% cache hit"
+    },
+    {
+      "name": "context_cache_expired",
+      "value": "Prompt cache expired"
+    },
+    {
+      "name": "edit_images_kept",
+      "value": "Images from this message will be kept."
+    },
+    {
+      "name": "branch_loading_history",
+      "value": "Loading previous version…"
+    },
+    {
+      "name": "branch_archived_notice",
+      "value": "This message was edited (version {current}/{total})."
+    },
+    {
+      "name": "branch_history_picker_title",
+      "value": "Version history"
+    }
+  ]
+}

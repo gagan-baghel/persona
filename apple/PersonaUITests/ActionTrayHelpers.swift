@@ -26,8 +26,27 @@ extension XCUIApplication {
         }
     }
 
-    /// The task rows of the open tray.
-    var trayTasks: XCUIElementQuery { buttons.matching(identifier: "action-tray.task") }
+    /// The task rows of the open tray: one that opens its task, and one that opens in place (In Progress' onto its steps,
+    /// #25668; Needs You's onto its answer), folded or open.
+    var trayTasks: XCUIElementQuery {
+        buttons.matching(NSPredicate(format: "identifier IN %@", ["action-tray.task", "action-tray.row", "action-tray.row.open"]))
+    }
+
+    /// Opens a task from the open tray: its row opens it, or, opening in place onto its steps (In Progress, #25668), its
+    /// Open Task does.
+    @MainActor func openTrayTask(_ row: XCUIElement) {
+        row.tap()
+        let open = buttons["action-tray.open-task"].firstMatch
+        if open.waitForExistence(timeout: 2) {
+            usleep(400_000) // the row's opening animation
+            open.tap()
+        }
+    }
+    /// Every row of the open tray: a task's that opens it, and one that folds open in place (Needs You's, as the web's
+    /// since #24685, folded or open).
+    var trayRows: XCUIElementQuery {
+        buttons.matching(NSPredicate(format: "identifier IN %@", ["action-tray.task", "action-tray.row", "action-tray.row.open"]))
+    }
     /// The agent rows of the open tray.
     var trayAgents: XCUIElementQuery { buttons.matching(identifier: "action-tray.agent") }
 

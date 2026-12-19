@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.util.Log
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -17,6 +18,7 @@ import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.InteractionCenter
 import persona.core.contracts.api.PairingService
 import persona.core.contracts.api.SessionsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +34,7 @@ import javax.inject.Singleton
 
 /** The composition root supplies the shared WS stream, never a second hub connection. */
 object Notify {
+    internal val receipts = NotificationReceipts()
     @Volatile internal var events: Flow<ServerEvent> = emptyFlow()
         private set
     internal val visibleSession = MutableStateFlow<SessionKey?>(null)
@@ -140,7 +143,7 @@ class NotificationRuntime @Inject constructor(
             }
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            pairing.restore()
+            if (!restorePairing()) return@launch
             combine(pairing.isPaired, Notify.foreground, requests.capsule, requests.overlayVisible, HubService.runningState) {
                     paired, foreground, capsule, overlay, running ->
                 paired to (!running && mayStartResidentConnection(paired, journal.userStopped, foreground,
@@ -169,7 +172,7 @@ class NotificationRuntime @Inject constructor(
     fun onForeground() {
         start()
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            pairing.restore()
+            if (!restorePairing()) return@launch
             if (pairing.isPaired.value) resumeAfterRestore()
         }
     }
@@ -177,14 +180,24 @@ class NotificationRuntime @Inject constructor(
     fun onUserInteraction() {
         start()
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            pairing.restore()
+            if (!restorePairing()) return@launch
             if (pairing.isPaired.value && (journal.userStopped || !HubService.running)) resumeAfterRestore()
         }
     }
 
     fun resume() = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-        pairing.restore()
+        if (!restorePairing()) return@launch
         resumeAfterRestore()
+    }
+
+    private suspend fun restorePairing(): Boolean = try {
+        pairing.restore()
+        true
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Throwable) {
+        Log.w(TAG, "Pairing restore failed: ${failure.javaClass.simpleName}")
+        false
     }
 
     private fun resumeAfterRestore() {
@@ -202,4 +215,8 @@ class NotificationRuntime @Inject constructor(
     }
 
     fun capsuleVisible(visible: Boolean) { requests.overlayVisible(visible) }
+
+    private companion object {
+        const val TAG = "NotificationRuntime"
+    }
 }

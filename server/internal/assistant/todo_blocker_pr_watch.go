@@ -8,7 +8,27 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/task/gates"
+	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 )
+
+const (
+	todoBlockerKindTodoDone   = topology.TodoDone
+	todoBlockerKindPRMerged   = topology.PRMerged
+	todoBlockerKindManualWait = topology.ManualWait
+)
+
+type todoBlockerPRFact struct {
+	URL       string    `json:"url"`
+	State     string    `json:"state"`
+	Merged    bool      `json:"merged,omitempty"`
+	CheckedAt time.Time `json:"checked_at,omitzero"`
+}
+
+func (f todoBlockerPRFact) merged() bool {
+	return f.Merged || strings.EqualFold(strings.TrimSpace(f.State), "merged")
+}
 
 const (
 	externalPRObservationTTL = time.Minute
@@ -37,7 +57,7 @@ type externalPRCacheEntry struct {
 }
 
 func externalPRObservationKey(ref string) string {
-	return strings.ToLower(normalizeTodoBlockerPRRef(ref))
+	return strings.ToLower(gates.NormalizePRRef(ref))
 }
 
 func (c *externalPRObservations) due(targets map[string]string, now time.Time) []string {
@@ -80,7 +100,7 @@ func (c *externalPRObservations) record(ref string, fact todoBlockerPRFact, ok b
 	key := externalPRObservationKey(ref)
 	prev := c.byURL[key]
 	if ok {
-		fact.URL = normalizeTodoBlockerPRRef(ref)
+		fact.URL = gates.NormalizePRRef(ref)
 		if !preferBlockerPRFact(fact, prev.fact) {
 			prev.nextAt = finished.Add(externalPRObservationTTL)
 			c.byURL[key] = prev
@@ -144,7 +164,7 @@ func (s *Service) refreshTodoBlockers(ctx context.Context, now time.Time) error 
 		if row.Kind != todoBlockerKindPRMerged {
 			continue
 		}
-		ref := normalizeTodoBlockerPRRef(row.TargetRef)
+		ref := gates.NormalizePRRef(row.TargetRef)
 		if ref != "" {
 			key := externalPRObservationKey(ref)
 			if _, seen := targets[key]; !seen {

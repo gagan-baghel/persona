@@ -2,6 +2,7 @@ package extmgr
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -67,6 +68,23 @@ func (h *Manager) inboxSendFailure(sendID, source, outcome string, err error) er
 	}
 	refusal := inboxSendRefusal(err) // nothing went out: its record is forgotten, so the same reply may be sent again
 	h.logf("inbox: reply %s through %s not sent: %s (%s)", sendID, source, refusal.Code, inboxSendLogKind(err))
+	var cli *cliwire.Error
+	if errors.As(err, &cli) && cli != nil && cli.Diagnostic != nil {
+		// Re-parse at the public boundary to reject caller-controlled metadata.
+		raw, _ := json.Marshal(map[string]any{"error": cli.Diagnostic})
+		if diagnostic := cliwire.ParseDiagnostic(raw); diagnostic != nil {
+			data := map[string]any{}
+			_ = json.Unmarshal(refusal.Data, &data)
+			if data == nil {
+				data = map[string]any{}
+			}
+			data["source_error"] = diagnostic
+			refusal.Data, _ = json.Marshal(data)
+			if cli.Kind == cliwire.KindOther {
+				refusal.Message = diagnostic.Reason
+			}
+		}
+	}
 	return refusal
 }
 

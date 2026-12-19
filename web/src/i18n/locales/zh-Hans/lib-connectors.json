@@ -12,15 +12,15 @@
   "switch_enable": "启用 {name}",
   "telegram_open_title": "在 Telegram 中回复",
   "telegram_reads": "其私聊和群聊",
-  "telegram_sign_in_footer": "API 凭据与登录状态会加密保存在 hub 上，界面仅显示 api_id。退出登录时，两者将一并删除。",
+  "telegram_sign_in_footer": "API 凭据与登录状态会加密保存在 Persona 服务器上，界面仅显示 api_id。退出登录时，两者将一并删除。",
   "switch_footer_bot_on": "关闭后将停止运行 {name}，并保留当前登录状态。",
   "switch_footer_bot_off": "开启后即可登录。",
   "switch_footer_on": "关闭后将停止读取 {name}，原有登录状态及已保存的数据均会保留。",
   "switch_footer_off": "开启后即可登录。登录后，{reads}将同步至知识库和收件箱，助手也可以搜索相关内容。",
   "reads_default": "其内容",
-  "sign_in_footer": "登录状态会加密保存在 hub 上，退出登录时将自动删除。",
-  "logout_remote": "hub 上保存的 API 凭据和登录状态将被删除，同时会终止该设备在 {name} 中的会话。下次使用需重新登录。",
-  "logout": "hub 上保存的凭据和登录状态将被删除，下次使用需重新登录。你在该服务中授予的访问权限不会自动撤销，如有需要请前往对应服务手动取消。",
+  "sign_in_footer": "登录状态会加密保存在 Persona 服务器上，退出登录时将自动删除。",
+  "logout_remote": "Persona 服务器上保存的 API 凭据和登录状态将被删除，同时会终止该设备在 {name} 中的会话。下次使用需重新登录。",
+  "logout": "Persona 服务器上保存的凭据和登录状态将被删除，下次使用需重新登录。你在该服务中授予的访问权限不会自动撤销，如有需要请前往对应服务手动取消。",
   "feeds_archive_on": "已同步至知识库：{name} 的内容会存入知识库，供助手和 AI 分身检索。关闭后将不再保存新内容，已保存的数据会继续保留。",
   "feeds_archive_off": "不同步至知识库：不再保存新内容，但不影响收件箱与助手正常读取 {name}。",
   "feeds_inbox_off": "不进入收件箱：不再接收新条目，已有条目仍会保留。",
@@ -68,6 +68,6 @@
   "chat_group_members_other": "群聊 · {n} 位成员",
   "chat_channel": "频道",
   "chat_channel_members_other": "频道 · {n} 位订阅者",
-  "imessage_ai_on": "通讯录联系人和你回复过的会话将同步至知识库和收件箱（与飞书采用相同的分拣规则），助手可进行检索与总结，验证码会自动脱敏。关闭后立即停止同步；如需删除 hub 上已保存的数据，请先关闭此开关。",
-  "imessage_ai_off": "当前不交由 Persona 处理：不会同步数据，不进入收件箱，助手也无法读取。hub 上此前已保存的数据仍会保留，你可以手动删除。"
+  "imessage_ai_on": "通讯录联系人和你回复过的会话将同步至知识库和收件箱（与飞书采用相同的分拣规则），助手可进行检索与总结，验证码会自动脱敏。关闭后立即停止同步；如需删除 Persona 服务器上已保存的数据，请先关闭此开关。",
+  "imessage_ai_off": "当前不交由 Persona 处理：不会同步数据，不进入收件箱，助手也无法读取。Persona 服务器上此前已保存的数据仍会保留，你可以手动删除。"
 }

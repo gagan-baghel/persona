@@ -323,8 +323,17 @@ def _string(source, i):
     """(end, text) of the string literal at source[i]: text with templates and escapes blanked; None for a raw string."""
     n = len(source)
     if source.startswith('"""', i):
-        end = source.find('"""', i + 3)
-        return (n if end < 0 else end + 3), None
+        i += 3
+        while i < n:
+            if source.startswith('"""', i):
+                while i + 3 < n and source[i + 3] == '"':
+                    i += 1
+                return i + 3, None
+            if source.startswith('${', i):
+                i = _template(source, i)
+            else:
+                i += 1
+        return n, None
     out, i = [], i + 1
     while i < n and source[i] not in '"\n':
         c = source[i]
@@ -444,8 +453,7 @@ def ui_literals(source):
                 if branch:
                     found.append((here, text, *branch, source[start:i]))
         elif c == "'":
-            end = source.find("'", i + 1)
-            i = end + 1 if 0 < end - i <= 8 else i + 1
+            i = _skip_char(source, i)
         elif c in '([{':
             head = source[max(0, i - 80):i].rstrip()
             name = IDENTIFIER.fullmatch(re.split(r'[^A-Za-z0-9_]', head)[-1] or '-')

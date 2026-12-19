@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // fakeCaffeinate stands in for /usr/bin/caffeinate: it writes its arguments down and holds for its -t.
@@ -31,6 +34,7 @@ func fakeCaffeinate(t *testing.T) (log string) {
 
 // An operation keeps the Mac awake for a while and no longer; the live screen as long as it is open, then not at all.
 func TestTheMacStaysAwakeWhileOperatedOrWatched(t *testing.T) {
+	testkit.Slow(t, "waits out the 4 s awake window twice")
 	log := fakeCaffeinate(t)
 	var a awakeHold
 	t.Cleanup(func() { a.mu.Lock(); a.opsUntil, a.watching = time.Time{}, 0; a.reconcile(); a.mu.Unlock() })
@@ -76,6 +80,32 @@ func TestNothingIsHeldOffAMac(t *testing.T) {
 	if a.held() != 0 || readFile(t, log) != "" {
 		t.Fatal("only a Mac")
 	}
+}
+
+func TestIdleSleepHoldFollowsResidentNode(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "caffeinate")
+	calls := bin + ".args"
+	script := `#!/bin/sh
+printf '%s\n' "$*" > "$0.args"
+exec sleep 3600
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldPath, oldOS := caffeinatePath, installOS
+	caffeinatePath, installOS = bin, "darwin"
+	t.Cleanup(func() { caffeinatePath, installOS = oldPath, oldOS })
+	t.Setenv("PERSONA_NODE_PREVENT_IDLE_SLEEP", "1")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stop := StartIdleSleepHold(ctx, log.Default())
+	defer stop()
+	waitFor(t, "idle sleep hold started", func() bool { return readFile(t, calls) != "" })
+	if args := strings.TrimSpace(readFile(t, calls)); args != "-i -w "+strconv.Itoa(os.Getpid()) {
+		t.Fatalf("caffeinate args = %q; want only idle system sleep tied to the resident PID", args)
+	}
+	cancel()
+	stop()
 }
 
 // The live screen's connection ends its watch when it closes, once.
@@ -152,6 +182,7 @@ func TestLockScreen(t *testing.T) {
 // "No auto-lock while the extension is on": held for its window, renewed by each word from the hub, let go when off, by itself when the
 // hub says nothing more.
 func TestNoLockHoldsUntilLetGoOrRunOut(t *testing.T) {
+	testkit.Slow(t, "waits for the 2 s no-lock window to run out")
 	log := fakeCaffeinate(t)
 	old := noLockFor
 	noLockFor = 2 * time.Second

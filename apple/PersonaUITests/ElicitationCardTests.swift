@@ -11,9 +11,13 @@ final class ElicitationCardTests: XCTestCase {
     private let review = "macbook/a1f3c2d4-0000-4000-8000-000000000006"
     private var app: XCUIApplication!
 
+    /// Each hub's scripts/mock/mock_hub.py flags (the class comment): the reason a missing hub skips with, and what a run
+    /// that starts the mocks itself (the nightly UI run) reads.
+    private static let hubFlags = ["PERSONA_ELICITATION_HUB": "MOCK_ELICITATION=1",
+                                   "PERSONA_ELICITATION_UNSUPPORTED_HUB": "MOCK_ELICITATION=unsupported"]
+
     private func hub(_ name: String) throws -> String {
-        guard let hub = ProcessInfo.processInfo.environment[name] else { throw XCTSkip("needs scripts/mock/mock_hub.py (\(name))") }
-        return hub
+        try UITestHub.url(name, flags: Self.hubFlags[name] ?? "")
     }
 
     private func launch(_ hub: String) {

@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Machines › Add Computer (docs/assistant/onboarding.md 4.2「你的电脑 ↔ hub」, 5.3; docs/protocol/protocol.md「Computer pairing codes」「电脑的信任」, #4196): a
+// Machines › Add Computer (docs/assistant/onboarding.md 4.2「Your computers ↔ hub」, 5.3; docs/protocol/protocol.md「Computer pairing codes」「Computer trust」): a
 // signed-in device adds a computer with POST /api/v1/auth/pair-codes {"add"}, hands the pairing link to that computer's
 // Persona Link (a line for a Linux terminal, a link to share for a Mac, a line for Windows' PowerShell), counts the code
 // down (a new one with {"machine"} once it expires) and waits for the computer to come online. It then asks, on the

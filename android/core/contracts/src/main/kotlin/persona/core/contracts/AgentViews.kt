@@ -67,15 +67,30 @@ internal fun Session.activityFromView(): AgentState {
     }
 }
 
-private const val RANK_TURN = 20
+// Rank bands shared with server/internal/assistant/agentview/decide.go and web/src/lib/legacy-agent-view.ts
+// (docs/protocol/agent-states.md "Rank", #19635): each phase starts at a multiple of ten, lower first. The legacy
+// inference below must emit exactly these bands so the shared spec/fixtures/agent-view/cases.json replays identically
+// on every client.
+private const val RANK_ERROR = 0
+private const val RANK_ERROR_RESUMING = 1
+private const val RANK_NEEDS_YOU_COUNTED = 10
+private const val RANK_NEEDS_YOU_UNCOUNTED = 11
+private const val RANK_DONE_UNSEEN = 20
+private const val RANK_DONE_ASKS = 21
+private const val RANK_DONE_JUST_FINISHED = 22
+private const val RANK_TURN = 30
+private const val RANK_WORKING_BACKGROUND = 31
+private const val RANK_WORKING_WAITING = 32
 private const val RANK_SEEN = 40
+private const val RANK_IDLE_HOST_UNKNOWN = 41
+private const val RANK_IDLE_NOT_RUNNING = 42
 
 private class WaitingRow(val cards: Int, val counted: Boolean, val held: Boolean = false)
 
 private fun waiting(row: WaitingRow): AgentView {
     val reason: AgentReason = if (row.cards > 0) ReasonCards(n = row.cards, held = true.takeIf { row.held }) else ReasonTerminalDialog()
-    return if (row.counted) AgentView(AgentPhase.NeedsYou, reason, counted = true, rank = 0)
-    else AgentView(AgentPhase.NeedsYou, reason, rank = 1)
+    return if (row.counted) AgentView(AgentPhase.NeedsYou, reason, counted = true, rank = RANK_NEEDS_YOU_COUNTED)
+    else AgentView(AgentPhase.NeedsYou, reason, rank = RANK_NEEDS_YOU_UNCOUNTED)
 }
 
 /** The oldest hubs sent only `status` (spec/fixtures/sort/session_state.json); a present `state` wins, even one this build does not know. */
@@ -89,38 +104,38 @@ private fun hostState(s: Session): String = s.state ?: when (s.status) {
 private fun turnView(s: Session, state: String): AgentView {
     if (state == "needs_you") return waiting(WaitingRow(0, counted = false))
     if (state == "working") return when {
-        s.backgroundWorking != true -> AgentView(AgentPhase.Working, ReasonTurn(), rank = 20)
-        s.backgroundWaiting -> AgentView(AgentPhase.Working, ReasonBackground(waiting = true), rank = 22)
-        else -> AgentView(AgentPhase.Working, ReasonBackground(), rank = 21)
+        s.backgroundWorking != true -> AgentView(AgentPhase.Working, ReasonTurn(), rank = RANK_TURN)
+        s.backgroundWaiting -> AgentView(AgentPhase.Working, ReasonBackground(waiting = true), rank = RANK_WORKING_WAITING)
+        else -> AgentView(AgentPhase.Working, ReasonBackground(), rank = RANK_WORKING_BACKGROUND)
     }
     if (state != "idle" && state != "unread" && state != "offline" && s.status == "interrupted") {
         val caps = s.capabilities
         val resumable = caps == null || caps.send || caps.terminal
-        return AgentView(AgentPhase.Error, ReasonRestartInterrupted(resumable = true.takeIf { resumable }), rank = 10)
+        return AgentView(AgentPhase.Error, ReasonRestartInterrupted(resumable = true.takeIf { resumable }), rank = RANK_ERROR)
     }
     if (!s.startError.isNullOrEmpty() || !s.startErrorCode.isNullOrEmpty()) {
         return AgentView(AgentPhase.Error, ReasonStartRefused(code = s.startErrorCode?.takeIf(String::isNotEmpty),
-            args = s.startErrorArgs?.takeIf(Map<String, String>::isNotEmpty)), rank = 10)
+            args = s.startErrorArgs?.takeIf(Map<String, String>::isNotEmpty)), rank = RANK_ERROR)
     }
     if (!s.turnError.isNullOrEmpty() && s.turnErrorKind != "stopped") {
         if (s.turnErrorKind == "usage_limit") {
             val resumes = s.turnErrorResumes == true
             return AgentView(AgentPhase.Error, ReasonUsageLimit(resetsAt = s.turnErrorResetsAt?.takeIf(String::isNotEmpty),
-                resumes = true.takeIf { resumes }), rank = if (resumes) 11 else 10)
+                resumes = true.takeIf { resumes }), rank = if (resumes) RANK_ERROR_RESUMING else RANK_ERROR)
         }
-        return AgentView(AgentPhase.Error, ReasonModel(code = s.turnErrorCode?.takeIf(String::isNotEmpty)), rank = 10)
+        return AgentView(AgentPhase.Error, ReasonModel(code = s.turnErrorCode?.takeIf(String::isNotEmpty)), rank = RANK_ERROR)
     }
     if ((state == "unread" || state == "idle") && s.awaitsReply) {
         val unseen = state == "unread"
         return AgentView(AgentPhase.Done, ReasonAsks(question = s.asks?.trim()?.takeIf(String::isNotEmpty),
-            unseen = true.takeIf { unseen }), rank = if (unseen) 30 else 31)
+            unseen = true.takeIf { unseen }), rank = if (unseen) RANK_DONE_UNSEEN else RANK_DONE_ASKS)
     }
     return when (state) {
-        "unread" -> AgentView(AgentPhase.Done, ReasonUnseen(), rank = 30)
-        "idle" -> if (s.work?.justFinished == true) AgentView(AgentPhase.Done, ReasonJustFinished(), rank = 32)
+        "unread" -> AgentView(AgentPhase.Done, ReasonUnseen(), rank = RANK_DONE_UNSEEN)
+        "idle" -> if (s.work?.justFinished == true) AgentView(AgentPhase.Done, ReasonJustFinished(), rank = RANK_DONE_JUST_FINISHED)
             else AgentView(AgentPhase.Idle, ReasonSeen(), rank = RANK_SEEN)
-        "offline" -> AgentView(AgentPhase.Idle, ReasonNotRunning(), rank = 42)
-        else -> AgentView(AgentPhase.Idle, ReasonHostUnknown(), rank = 41)
+        "offline" -> AgentView(AgentPhase.Idle, ReasonNotRunning(), rank = RANK_IDLE_NOT_RUNNING)
+        else -> AgentView(AgentPhase.Idle, ReasonHostUnknown(), rank = RANK_IDLE_HOST_UNKNOWN)
     }
 }
 

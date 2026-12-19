@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/todocreate"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -51,15 +53,15 @@ func (h *Hub) inboxRoutesRelayed(api *http.ServeMux) {
 				h.forwardSend(w, r, managerOfContext(r))
 			})
 			api.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+				id, ok := h.owner(w, r, h.byRequest)
+				if !ok {
+					return
+				}
 				if answerOnly(r) {
-					if !answerMayReply(w, r) {
+					if !h.answerMayReply(w, r, id) {
 						return
 					}
 				} else if !userDeviceWrite(principalOf(r.Context())) && !nonDeviceMayUseSelectedSender(w, r) {
-					return
-				}
-				id, ok := h.owner(w, r, h.byRequest)
-				if !ok {
 					return
 				}
 				r = withManager(r, id)
@@ -92,6 +94,14 @@ func (h *Hub) inboxRoutesRelayed(api *http.ServeMux) {
 			})
 			continue
 		}
+		if pattern == assistantwire.RouteQueueInboxHandoff {
+			api.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+				if id, ok := h.owner(w, r, h.byRequest); ok && h.handoffImagesAllowed(w, r, id) {
+					h.forwardHTTP(w, r, id)
+				}
+			})
+			continue
+		}
 		if pattern == "POST /api/v1/inbox/{id}/handoff" {
 			// Handing an item to the main conversation sends a message there: the item's manager, kept like a reply's
 			// receipt (a body client_id), in doubt when cut off on the way.
@@ -108,6 +118,9 @@ func (h *Hub) inboxRoutesRelayed(api *http.ServeMux) {
 					writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
 					return
 				}
+				if !h.handoffImagesAllowed(w, r, id) {
+					return
+				}
 				receipt(w, r)
 			})
 			continue
@@ -117,9 +130,9 @@ func (h *Hub) inboxRoutesRelayed(api *http.ServeMux) {
 }
 
 // answerMayReply holds an answer-only device (the watch) to replying with text, here at the hub as before the inbox
-// moved (the manager checks it too): no documents' status moves, no "/agent …" (posted as the user it would start an
-// agent). False when it answered 403.
-func answerMayReply(w http.ResponseWriter, r *http.Request) bool {
+// moved (the manager checks it too): no documents' status moves, no configured agent trigger prefix (posted as the user
+// it would start an agent). False when it answered 403.
+func (h *Hub) answerMayReply(w http.ResponseWriter, r *http.Request, manager string) bool {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	_ = r.Body.Close()
 	if err != nil {
@@ -133,11 +146,30 @@ func answerMayReply(w http.ResponseWriter, r *http.Request) bool {
 		SelectedSender proto.SenderKey   `json:"selected_sender"`
 	}
 	_ = json.Unmarshal(raw, &in)
-	if len(in.Changes) > 0 || assistantwire.AsksAgent(in.Text) || string(in.SelectedSender) != "" {
+	prefixes, unreadable := h.inboxAgentPrefixes(manager)
+	if len(in.Changes) > 0 || unreadable || assistantwire.AsksAgentWith(in.Text, prefixes) || string(in.SelectedSender) != "" {
 		writeErr(w, http.StatusForbidden, i18n.ErrEnglish("inbox-errors.reply_text_only"))
 		return false
 	}
 	return true
+}
+
+// inboxAgentPrefixes returns the target manager's reported agent trigger prefixes for restricted inbox replies.
+// When the manager reported unreadable extension settings, unreadable is true so the hub fails closed. When no
+// report has been received yet (or an older manager omits the declaration), prefixes is nil (default "/agent")
+// and the manager still enforces its live configuration on receipt.
+func (h *Hub) inboxAgentPrefixes(manager string) ([]string, bool) {
+	rep := h.extReportOf(manager)
+	if rep == nil {
+		return nil, false
+	}
+	if rep.InboxAgentPrefixesUnreadable {
+		return nil, true
+	}
+	if !rep.InboxAgentPrefixesDeclared {
+		return nil, false
+	}
+	return rep.InboxAgentPrefixes, false
 }
 
 // nonDeviceMayUseSelectedSender refuses any non-device credential (hub master
@@ -162,6 +194,21 @@ func nonDeviceMayUseSelectedSender(w http.ResponseWriter, r *http.Request) bool 
 		} else {
 			writeErrCode(w, http.StatusForbidden, codeMessagingWriteNeedsDevice, errMessagingWriteNeedsDevice)
 		}
+		return false
+	}
+	return true
+}
+
+func (h *Hub) handoffImagesAllowed(w http.ResponseWriter, r *http.Request, id string) bool {
+	if h.busConnOf(id) == nil || h.managerCan(id, assistantwire.CapabilityHandoffImages) {
+		return true
+	}
+	withImages, ok := todocreate.Check(w, r, proto.MessageBodyLimit)
+	if !ok {
+		return false
+	}
+	if withImages {
+		apierr.WriteCode(w, http.StatusNotImplemented, "inbox_handoff_images_unsupported", i18n.Err("inbox-errors.handoff_images_unsupported"))
 		return false
 	}
 	return true

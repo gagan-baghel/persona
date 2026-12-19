@@ -1,8 +1,8 @@
 // Connector connection and inbox/sync sections shared by built-in connectors and extensions in IntegrationDetail (#14847).
 import { t } from "../../../i18n";
 import {
-  connectorState, connectorTone, githubOptions, isCalmConnectorNotice, isEnabled, isSignedIn, larkcliOptions,
-  signInFooter, signsInHere, undescribed,
+  connectorState, connectorTone, connectorNeedsRecheck, githubOptions, hasSignedOutContradiction, isCalmConnectorNotice,
+  isEnabled, isSignedIn, needsSignIn, larkcliOptions, signInFooter, signsInHere, undescribed,
   type ConnectorTone, type HubConnector,
 } from "../../../lib/connectors";
 import { ago } from "../../../lib/format";
@@ -10,11 +10,12 @@ import { ownedAssistant } from "../../../lib/scoped-assistant-api";
 import { Button, cx } from "../../../ui/atoms";
 import {
   connectorViaLabel, DataGroup, FeedsGroup, GitHubInbox, GitHubSections,
-  LarkCLIDocuments, LarkCLITriage, showConnectorHubSideNote, SignInSteps, SwitchGroup, useActions,
+  LarkCLIDocuments, LarkCLITriage, showConnectorHubSideNote, SwitchGroup, useActions,
   type ConnectorPresentationContext,
-} from "../HubConnector";
+} from "./ConnectorControls";
+import { SignInSteps } from "./ConnectorSignIn";
 import { Group, Row, SettingsHint } from "../SettingsParts";
-import { useScopedAssistant } from "./useScopedAssistant";
+import { useScopedAssistant } from "../../../lib/useScopedAssistant";
 
 const DOT: Record<ConnectorTone, string> = {
   green: "bg-green",
@@ -73,7 +74,7 @@ export function ConnectorConnectionBlock({
   hideSignIn?: boolean;
 }) {
   const { client } = useScopedAssistant(ownedAssistant(manager), "connector", c.id);
-  const a = useActions(c.id, reload, client);
+  const a = useActions(reload, client);
   const calmNotice = isCalmConnectorNotice(c);
   const startingState = c.status === "starting";
   const presentationCtx: ConnectorPresentationContext = {
@@ -111,29 +112,39 @@ export function ConnectorConnectionBlock({
         </p>
       )}
 
-      {!readOnly && c.id === "github" && !startingState && signsInHere(c) && <GitHubSections c={c} reload={reload} hideFeeds client={client} />}
+      {!readOnly && c.id === "github" && !startingState && signsInHere(c) && <GitHubSections c={c} reload={reload} client={client} />}
 
       {!readOnly && c.id !== "github" && hasConnectorEnableSwitch(c) && (
         <>
           <SwitchGroup c={c} a={a} />
-          {isEnabled(c) && !isSignedIn(c) && (startingState ? (
-            !c.error && (
-              <Group>
-                <p className="px-4 py-3 text-meta text-ink-3">{t("settings-hubconnector.starting", { name: c.name })}</p>
-              </Group>
-            )
-          ) : signsInHere(c) ? (
-            !hideSignIn && <SignInSteps c={c} reload={reload} footer={signInFooter(c)} client={client} />
-          ) : (
+          {/* Starting up with no error yet: the calm progress line. A starting payload that already carries an
+              error lets the status/error hint speak instead (the existing calm-notice treatment). */}
+          {isEnabled(c) && startingState && !c.error && (
             <Group>
               <p className="px-4 py-3 text-meta text-ink-3">{t("settings-hubconnector.starting", { name: c.name })}</p>
             </Group>
-          ))}
+          )}
+          {/* Switched on but the hub has not described its capabilities yet (1 s poll): keep the same
+              "sign-in arrives once it is on" notice; never a sign-in block for an undescribed program. */}
+          {isEnabled(c) && !startingState && undescribed(c) && !isSignedIn(c) && (
+            <Group>
+              <p className="px-4 py-3 text-meta text-ink-3">{t("settings-hubconnector.starting", { name: c.name })}</p>
+            </Group>
+          )}
+          {/* The guided sign-in block follows the unified status policy: explicit credential-missing states,
+              the #20212 ok contradiction, or an error/no_permission payload that itself says the session was
+              lost with no bound account. A transient error on an already bound account stays in recovery. */}
+          {isEnabled(c) && !startingState && needsSignIn(c) && signsInHere(c) && !hideSignIn && (
+            <SignInSteps c={c} reload={reload} footer={signInFooter(c)} client={client} />
+          )}
           {!hideDanger && c.id !== "imessage" && <DataGroup c={c} a={a} logout={!authManagedByHost} />}
         </>
       )}
 
-      {c.status !== "ok" && !startingState && !!c.guide?.length && (
+      {/* The guide group follows the legacy view: any non-ok status with a guide (including rate_limited, which
+          isSignedIn treats as connected) keeps its recovery steps; the #20212 contradictory ok+signed-out payload
+          is added via hasSignedOutContradiction. */}
+      {!startingState && !!c.guide?.length && (c.status !== "ok" || hasSignedOutContradiction(c)) && (
         <Group title={t("settings-hubconnector.fix_title")}>
           {c.guide.map((step, i) => (
             <div key={i} className="flex items-baseline gap-3 px-4 py-2.5">
@@ -141,6 +152,19 @@ export function ConnectorConnectionBlock({
               <span className="min-w-0 text-meta leading-relaxed text-ink select-text">{step}</span>
             </div>
           ))}
+          <div className="px-4 py-2.5">
+            <Button tone="secondary" icon="retry" onClick={() => void reload()} busy={loading}>
+              {t("settings-hubconnector.recheck")}
+            </Button>
+          </div>
+        </Group>
+      )}
+
+      {/* Guide-less error / no-permission states that the policy keeps out of SignInSteps still get an in-context
+          Recheck beside the error: the shell header has a refresh too, but the recovery action belongs with the
+          failure. When the hub sent guide steps, the group above already renders this same Recheck button. */}
+      {!startingState && connectorNeedsRecheck(c) && !c.guide?.length && (
+        <Group title={t("settings-hubconnector.fix_title")}>
           <div className="px-4 py-2.5">
             <Button tone="secondary" icon="retry" onClick={() => void reload()} busy={loading}>
               {t("settings-hubconnector.recheck")}
@@ -166,22 +190,20 @@ export function ConnectorInboxBlock({
   manager,
   reload,
   onSaved,
-  hideDelete = false,
 }: {
   connector: HubConnector;
   manager: string;
   reload: () => Promise<void>;
   onSaved: (next: HubConnector) => void;
-  hideDelete?: boolean;
 }) {
   const { client } = useScopedAssistant(ownedAssistant(manager), "connector", c.id);
-  const a = useActions(c.id, reload, client);
+  const a = useActions(reload, client);
   const gh = c.id === "github" ? githubOptions(c.options) : null;
   const lc = c.id === "larkcli" ? larkcliOptions(c.options) : null;
 
   return (
     <>
-      <FeedsGroup c={c} a={a} hideDelete={hideDelete || c.id === "imessage"} />
+      <FeedsGroup c={c} a={a} />
       {gh && <GitHubInbox key={JSON.stringify(c.options)} options={gh} onSaved={onSaved} client={client} />}
       {lc && <LarkCLITriage key={`t:${JSON.stringify(c.options)}`} options={lc} onSaved={onSaved} client={client} />}
       {lc && <LarkCLIDocuments key={JSON.stringify(c.options)} options={lc} onSaved={onSaved} client={client} />}

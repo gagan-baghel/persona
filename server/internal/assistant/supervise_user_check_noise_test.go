@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -95,13 +97,6 @@ func TestLeaderReportsUserCheckIsNotStuckForAnyRole(t *testing.T) {
 			t.Fatalf("user_check to-do %s recorded a stuck tell, which also raises sigLeaderStuck", id)
 		}
 	}
-}
-
-func pendingSuperviseSignal(s *Service, todoID, kind string) (superviseSignal, bool) {
-	s.supervise.mu.Lock()
-	defer s.supervise.mu.Unlock()
-	g, ok := s.supervise.pending[todoID+"|"+kind]
-	return g, ok
 }
 
 func putTodoInOwnerUserCheck(t *testing.T, s *Service, id string) {

@@ -24,6 +24,10 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 
+HELP = ("MOCK_AUTO_ALLOW=1  Persona's main conversation asks to run an extension's write, and the card offers the hub's "
+        "\"always allow\" choices (auto_allow_options: this conversation, this account for 24h / 7d / forever); with "
+        "MOCK_SENT=1 the Settings › Records sent as you auto-allow rules are served too (#30587)")
+
 MODES = ("1", "empty", "nodb", "forbidden", "old")
 SIZE = 70  # rows MOCK_SENT=1 holds
 LONG_AT = 3  # the template (and the row, 0 = newest) whose text is as long as the ledger keeps: once, on the first page
@@ -179,6 +183,46 @@ def _recall(h, m, p, body):
     h.send_json({"ok": True, "item": dict(row, recalled_at=_recalled[row["id"]], can_recall=False)})
 
 
+# The owner's auto-allow rules (#30587, docs/protocol/protocol.md "Auto-allow rules"): two made-up rules, revoked one by
+# one or all at once; GET /mock/sent?mode=… puts them back.
+AUTO_ALLOW_PATH = "/api/v1/connectors/sent/auto-allow-rules"
+
+
+def _auto_allow_rules():
+    now = datetime.now(timezone.utc)
+    return [
+        {"id": "cr_0001", "connector": "example", "action": "example_update", "scope": "conversation", "duration": "conversation",
+         "conversation": "conv_demo", "at": _iso(now - timedelta(minutes=12)), "active": True, "summary": "Update the demo board"},
+        {"id": "cr_0002", "connector": "example", "action": "example_update", "scope": "tool_target", "duration": "7d",
+         "target": "account_id=acc_demo", "at": _iso(now - timedelta(hours=3)), "expires_at": _iso(now + timedelta(days=7)),
+         "active": True, "summary": "Update the demo board"},
+    ]
+
+
+_auto = {"rules": None}
+
+
+def _auto_allow(h, method, p):
+    if _auto["rules"] is None:
+        _auto["rules"] = _auto_allow_rules()
+    if method == "GET" and p == AUTO_ALLOW_PATH:
+        h.send_json({"rules": _auto["rules"]})
+    elif method == "DELETE" and p == AUTO_ALLOW_PATH:
+        n, _auto["rules"] = len(_auto["rules"]), []
+        h.send_json({"ok": True, "revoked": n})
+    elif method == "DELETE" and p.startswith(AUTO_ALLOW_PATH + "/"):
+        rid = p[len(AUTO_ALLOW_PATH) + 1:]
+        left = [r for r in _auto["rules"] if r["id"] != rid]
+        if len(left) == len(_auto["rules"]):
+            h.send_json({"error": "no such rule", "code": "not_found"}, 404)
+        else:
+            _auto["rules"] = left
+            h.send_json({"ok": True})
+    else:
+        return False
+    return True
+
+
 def route(h, method, p, q, body=b""):
     """GET /api/v1/connectors/sent?before=&limit=&connector= (q: the parsed query). True when it answered; False for any
     other request, and for this one when MOCK_SENT is not set. GET /mock/sent?mode=<one of MODES> switches the running
@@ -191,9 +235,12 @@ def route(h, method, p, q, body=b""):
             if want is not None:
                 _now["mode"] = want
                 _recalled.clear()
+                _auto["rules"] = None
             h.send_json({"mode": mode()})
         return True
     m = mode()
+    if m and p.startswith(AUTO_ALLOW_PATH):
+        return _auto_allow(h, method, p)
     if m and method == "POST" and p.startswith("/api/v1/connectors/sent/") and p.endswith("/recall"):
         _recall(h, m, p, body)
         return True
@@ -214,3 +261,35 @@ def route(h, method, p, q, body=b""):
             return True
         h.send_json(page([] if m == "empty" else rows(), before, limit, q.get("connector", [""])[0]))
     return True
+
+
+def auto_allow_card(hub):
+    """The main-conversation extension-write card offering the hub's always-allow choices (#30587)."""
+    return {"id": "ix_auto_allow", "machine_id": "server", "session_id": hub.ASK1, "session_title": "Persona",
+            "kind": "permission", "created_at": hub.ago(minutes=1), "expires_at": hub.later(minutes=14),
+            "tool_name": "example_update", "tool_input": {"account_id": "acc_demo", "item": "Weekly plan", "status": "done"},
+            "summary": "Mark \"Weekly plan\" as done on the demo board (account acc_demo)",
+            "decision_class": "outward", "outward_write": True, "always_honored": False,
+            "auto_allow_options": [
+                {"scope": "conversation", "duration": "conversation"},
+                {"scope": "tool_target", "duration": "24h", "target": "account_id=acc_demo"},
+                {"scope": "tool_target", "duration": "7d", "target": "account_id=acc_demo"},
+                {"scope": "tool_target", "duration": "forever", "target": "account_id=acc_demo"}]}
+
+
+def register(d):
+    """Domain-registry entry: the MOCK_AUTO_ALLOW chat card. The ledger and rule routes above stay wired from
+    mock_hub.py's route chains (route()), as MOCK_SENT's mode switch needs; this registers the switch the freeze keeps
+    out of mock_hub.py."""
+    d.help(HELP)
+    if os.environ.get("MOCK_AUTO_ALLOW") != "1":
+        return
+    hub = d.hub
+    if any(x.get("id") == "ix_auto_allow" for x in hub.INTERACTIONS):
+        return
+    card = auto_allow_card(hub)
+    hub.INTERACTIONS.append(card)
+    # mock_hub.py built MOCK_INTERACTIONS = INTERACTIONS + […] after where this card used to be added, so both lists held it.
+    mock_interactions = getattr(hub, "MOCK_INTERACTIONS", None)
+    if mock_interactions is not None and not any(x.get("id") == "ix_auto_allow" for x in mock_interactions):
+        mock_interactions.append(card)

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -75,10 +77,10 @@ func TestAsyncAgentTabNameSlowModelRenames(t *testing.T) {
 	}
 	params := renames[0]["rename"].(map[string]any)
 	if params["session_id"] != "s1" || params["tab_id"] != "w1:t1" ||
-		params["expected_tab_name"] != "inspect-the-failure" || params["tab_name"] != "async-cold-name" {
+		params["expected_tab_name"] != "inspect-the-failure" || params["tab_name"] != "Async Cold Name" {
 		t.Fatalf("guarded rename = %v", params)
 	}
-	if got := s.agentDisplayName("box", proto.Session{SessionID: "s1"}); got != "async-cold-name" {
+	if got := s.agentNaming().DisplayName("box", proto.Session{SessionID: "s1"}); got != "Async Cold Name" {
 		t.Fatalf("display title after the guarded rename = %q", got)
 	}
 }

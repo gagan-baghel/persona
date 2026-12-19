@@ -28,16 +28,25 @@ nonisolated extension ContextRef {
     }
 
     /// A row picked in the @ menu, or nil when it is already over the box. Workspaces have an empty URL like an
-    /// ordinary quote, so their dedupe is kind + URL + body (the web's rule), never that shared URL alone. Other
-    /// mention kinds keep their existing URL-only behavior among themselves.
+    /// ordinary quote, so their dedupe is kind + URL + body. A direction is keyed by its ID and canonical session URL,
+    /// separately from an Agent at the same address. Other mention kinds keep their existing URL-only behavior.
     static func addingMention(_ ref: ContextRef, to refs: [ContextRef]) -> [ContextRef]? {
         let there = refs.contains { old in
+            if ref.directionID != nil || old.directionID != nil {
+                return old.directionID == ref.directionID && old.canonicalMentionURL == ref.canonicalMentionURL
+            }
             if ref.kind == "workspace" || old.kind == "workspace" {
                 return ref.kind == "workspace" && old.kind == "workspace" && old.url == ref.url && old.text == ref.text
             }
             return old.url == ref.url
         }
         return there ? nil : refs + [ref]
+    }
+
+    private var canonicalMentionURL: String {
+        guard let delimiter = url.range(of: "://"),
+              HubNaming.accepts(scheme: String(url[..<delimiter.lowerBound])) else { return url }
+        return "persona" + url[delimiter.lowerBound...]
     }
 
     /// What the user picked to go with a message (a message, a page's text, a workspace, a session, a recording…),
@@ -95,6 +104,7 @@ nonisolated extension ContextRef {
         case "workspace": return String(localized: "Workspace · \(label)")
         case ForwardMessage.kind: return ForwardMessage.heading(self)
         default:
+            if directionID != nil { return String(localized: "Quoting direction \(label) [Mention Menu]") }
             if isSession { return String(localized: "Quoting session \(label)") }
             if !url.isEmpty, !isAppItem { return isWholePage ? String(localized: "Quoting \(label)") : String(localized: "Quoting selected text · \(label)") }
             return String(localized: "Quoting \(label)")
@@ -105,6 +115,7 @@ nonisolated extension ContextRef {
     var quoteSummary: String {
         if isWholePage { return host }
         var flat = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if directionID != nil, flat.count <= 1 { return "" }
         if isSession || kind == "workspace", flat.count > 1 { flat.removeFirst() } // the heading names it already
         let joined = flat.joined(separator: " ")
         return joined.isEmpty ? String(localized: "No content") : String(joined.prefix(240))
@@ -221,6 +232,10 @@ struct QuoteBar: View {
     @Binding var refs: [ContextRef]
     /// Feishu's pages draw their own blue; elsewhere the style's accent.
     var tint: Color?
+    var compactReplies = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var transition: AnyTransition { reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity) }
 
     var body: some View {
         // Several forwarded together (#3838) are one row with a line each, and one × takes them all.
@@ -233,16 +248,17 @@ struct QuoteBar: View {
                                 rows: run.map(ForwardMessage.line), tint: tint, icon: Theme.Icon.forwardMessage, note: r.route,
                                 removeLabel: String(localized: "Remove Forward")) {
                         let ids = Set(run.map(\.id))
-                        withAnimation(Theme.Motion.state) { refs.removeAll { ids.contains($0.id) } }
+                        withAnimation(reduceMotion ? nil : Theme.Motion.state) { refs.removeAll { ids.contains($0.id) } }
                     }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(transition)
                 } else {
                     QuoteBarRow(heading: r.quoteHeading, summary: r.quoteSummary, lines: refs.count == 1 ? 2 : 1, tint: tint,
                                 icon: r.isForward ? Theme.Icon.forwardMessage : nil, note: r.route,
-                                removeLabel: r.isForward ? String(localized: "Remove Forward") : String(localized: "Remove Quote")) {
-                        withAnimation(Theme.Motion.state) { refs.removeAll { $0.id == r.id } }
+                                removeLabel: r.isForward ? String(localized: "Remove Forward") : String(localized: "Remove Quote"),
+                                compact: compactReplies && r.kind == "quote" && r.route == nil) {
+                        withAnimation(reduceMotion ? nil : Theme.Motion.state) { refs.removeAll { $0.id == r.id } }
                     }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(transition)
                 }
             }
         }
@@ -265,6 +281,7 @@ struct QuoteBarRow: View {
     var note: String? = nil
     /// What × says to VoiceOver (Feishu's reply: Cancel Reply).
     var removeLabel = String(localized: "Remove Quote")
+    var compact = false
     var remove: () -> Void
     @Environment(\.buiTheme) private var theme
 
@@ -272,14 +289,24 @@ struct QuoteBarRow: View {
         let bui = AppStyle.current.usesBeautifulUI
         let tint = tint ?? (bui ? theme.colors.accent : Theme.accent)
         HStack(spacing: Theme.Space.xs) {
-            QuoteLines(heading: heading, icon: icon, summary: summary, lines: lines, rows: rows, note: note, tint: tint,
-                       ink: bui ? theme.colors.ink2 : .secondary, rule: !bui)
-                .padding(.vertical, bui ? Theme.Space.s : Theme.Space.xxs)
-                .padding(.leading, bui ? Theme.Space.m : 0)
+            if compact {
+                HStack(spacing: Theme.Space.s) {
+                    Text(heading).font(Theme.Font.captionStrong).foregroundStyle(tint)
+                    Text(summary).font(Theme.Font.caption).foregroundStyle(bui ? theme.colors.ink2 : Color.secondary)
+                }
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, Theme.Space.m)
+            } else {
+                QuoteLines(heading: heading, icon: icon, summary: summary, lines: lines, rows: rows, note: note, tint: tint,
+                           ink: bui ? theme.colors.ink2 : .secondary, rule: !bui)
+                    .padding(.vertical, bui ? Theme.Space.s : Theme.Space.xxs)
+                    .padding(.leading, bui ? Theme.Space.m : 0)
+            }
             Button(action: remove) {
                 ThemedIcon(Theme.Icon.close).font(Theme.Font.labelStrong)
                     .foregroundStyle(bui ? theme.colors.ink3 : Color.secondary)
-                    .scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+                    .tapTargetFrame()
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -287,7 +314,9 @@ struct QuoteBarRow: View {
             .accessibilityIdentifier(removeLabel)
         }
         .background {
-            if bui {
+            if compact {
+                Capsule().fill(bui ? theme.colors.inset : Theme.Fill.well)
+            } else if bui {
                 RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(theme.colors.inset)
                     .overlay(alignment: .leading) { Rectangle().fill(tint).frame(width: Theme.Size.bar) }
                     .clipShape(.rect(cornerRadius: Theme.Radius.control, style: .continuous))
@@ -437,12 +466,12 @@ struct ForwardGroupBlock: View {
                     .accessibilityLabel(ForwardMessage.byline(r) + ": " + r.forwardSummary)
                     .accessibilityHint(String(localized: "Opens the original message"))
                 }
-                if refs.count > visible.count {
-                    Button(String(localized: "\(refs.count - visible.count) More [Forwarded Messages]")) {
-                        withAnimation(Theme.Motion.state) { open = true }
+                if refs.count > Self.shown {
+                    // Show All N / Show Less, N all the forwarded messages (3.10.1 `.all`, #23900), in the bubble's ink.
+                    DisclosureButton(kind: .all(refs.count), open: open, identifier: "forwarded.more", tint: tint) {
+                        withAnimation(Theme.Motion.state) { open.toggle() }
                     }
-                    .buttonStyle(.plain)
-                    .font(Theme.Font.labelStrong).foregroundStyle(tint).lineLimit(1)
+                    .transformPreference(Text.LayoutKey.self) { $0 = [] } // a control's words, not the message's
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -537,7 +566,7 @@ struct UserBubbleBody: View {
         BubbleFold(text: text, fold: fold, tint: ink.link) { shown in
             // Folded, only the start is drawn: the paths in it.
             PathText(text: shown, refs: paths.isEmpty || shown == text ? paths : paths.filter { NSMaxRange($0.range) <= (shown as NSString).length },
-                     link: ink.link)
+                     link: ink.link, webLinks: true)
                 .font(Theme.Font.body).lineHeight(.body).foregroundStyle(ink.words)
                 .selectableInLift(text, as: .plain(ink.words)) // #603
         }
@@ -578,43 +607,53 @@ struct QuoteFlashMark: Equatable {
 
 /// Plain text (a message you sent) with the paths that are there on the conversation's machine as underlined links
 /// (docs/apple/ios.md「File viewer」); a tap opens the file viewer at the path's line (`PathLinkURL`, the chat's `openURL`). Until
-/// the machine answers, and outside a chat, the text as it is: the same words in the same place.
+/// the machine answers, and outside a chat, the text as it is: the same words in the same place. In the chat's bubbles
+/// its web addresses (`http(s)://`, `www.`, where `Links` finds them) are links too, opened in the app as a reply's
+/// are, and a long press on one shows its address (#26211).
 struct PathText: View {
     @Environment(AppModel.self) private var model: AppModel?
     @Environment(\.fileScope) private var scope
     var text: String
     var refs: [PathRef]
     var link: Color
+    /// Its web addresses as links (your bubble in a chat).
+    var webLinks = false
 
     var body: some View {
         if let linked {
-            Text(linked).tint(link)
+            Text(linked).tint(link).pressableLinks(plain: text)
         } else {
             Text(text)
         }
     }
 
     private var linked: AttributedString? {
+        let web = webLinks ? WebLinks.spans(in: text) : []
         // Only a message with paths reads the presence (and is drawn again when an answer comes).
-        guard !refs.isEmpty, let model, let scope else { return nil }
-        let picked = PathRefs.pick(refs) { model.filePresence.linkable($0, in: scope) }
-        return picked.isEmpty ? nil : Self.attributed(text, picked, link: link)
+        var picked: [PathRef] = []
+        if !refs.isEmpty, let model, let scope { picked = PathRefs.pick(refs) { model.filePresence.linkable($0, in: scope) } }
+        return picked.isEmpty && web.isEmpty ? nil : Self.attributed(text, picked, web: web, link: link)
     }
 
-    /// `text` with `refs` (in order, none overlapping) as links.
-    static func attributed(_ text: String, _ refs: [PathRef], link: Color) -> AttributedString {
+    /// `text` with `refs` (in order, none overlapping) and its web links as links; a path inside a web address is
+    /// the address's.
+    static func attributed(_ text: String, _ refs: [PathRef], web: [WebLinks.Span] = [], link: Color) -> AttributedString {
         let ns = text as NSString
+        var spans: [(range: NSRange, url: URL)] = web.map { ($0.range, $0.url) }
+        for r in refs where !web.contains(where: { NSIntersectionRange($0.range, r.range).length > 0 }) {
+            if let url = PathLinkURL.make(r.path, line: r.line) { spans.append((r.range, url)) }
+        }
+        spans.sort { $0.range.location < $1.range.location }
         var out = AttributedString()
         var at = 0
-        for r in refs where r.range.location >= at {
-            guard let url = PathLinkURL.make(r.path, line: r.line) else { continue }
-            out += AttributedString(ns.substring(with: NSRange(location: at, length: r.range.location - at)))
-            var a = AttributedString(ns.substring(with: r.range))
-            a.link = url
+        for s in spans where s.range.location >= at {
+            out += AttributedString(ns.substring(with: NSRange(location: at, length: s.range.location - at)))
+            var a = AttributedString(ns.substring(with: s.range))
+            a.link = s.url
             a.foregroundColor = link
             a.underlineStyle = .single
             out += a
-            at = NSMaxRange(r.range)
+            at = NSMaxRange(s.range)
         }
         out += AttributedString(ns.substring(from: at))
         return out

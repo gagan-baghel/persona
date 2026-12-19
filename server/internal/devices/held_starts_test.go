@@ -657,3 +657,92 @@ func TestHeldStartRevocationCapAndDeleteWhileStarting(t *testing.T) {
 		t.Fatalf("expected held_start_full, got %v", err)
 	}
 }
+
+func TestHeldStartRevocationDuringCheckPreservesSignedOut(t *testing.T) {
+	store := newHeldMem()
+	host1 := newHeldStartTestHost()
+	d1, _ := newHeldStartTestDevices(t, store, host1, nil)
+
+	const opID = "cccccccc-cccc-4ccc-8ccc-000000000001"
+	if _, err := d1.holdStart(context.Background(), makeHoldReq(opID, "start from revoked phone", true)); err != nil {
+		t.Fatal(err)
+	}
+	seq := store.all()[0].Seq
+	if _, claimed, err := store.ClaimHeldOperation(context.Background(), seq, time.Now().UTC()); err != nil || !claimed {
+		t.Fatalf("claim failed: claimed=%v err=%v", claimed, err)
+	}
+
+	// Simulate manager restart recovery: row becomes failed/unclear.
+	host2 := newHeldStartTestHost()
+	d2, m := newHeldStartTestDevices(t, store, host2, nil)
+	h := d2.Handler(http.NotFoundHandler())
+
+	var calls atomic.Int32
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	disconnect := attachFakeNode(t, m, nodeproto.Announced, func(id string) (proto.StartStatus, error) {
+		n := calls.Add(1)
+		if int(n) == heldCheckTries {
+			close(entered)
+			<-release
+		}
+		return proto.StartStatus{}, errors.New("start status rpc failed")
+	})
+	defer disconnect()
+
+	waitIdle := func() {
+		t.Helper()
+		eventually(t, 5*time.Second, "held start runner idle", func() bool {
+			d2.heldStarts.mu.Lock()
+			defer d2.heldStarts.mu.Unlock()
+			return !d2.heldStarts.running["mac"]
+		})
+	}
+
+	for i := 1; i < heldCheckTries; i++ {
+		if i > 1 {
+			d2.heldStarts.mu.Lock()
+			d2.heldStarts.rowLocked("mac", seq).checked = time.Time{}
+			d2.heldStarts.mu.Unlock()
+		}
+		d2.heldStartWake("mac")
+		host2.waitEvent(t, func(e proto.HeldStart) bool {
+			return e.OpID == opID && e.State == proto.HeldStartFailed && e.Failure == db.HeldUnclear
+		})
+		waitIdle()
+	}
+
+	// Hold the final check mid-flight so revocation arrives while r.checking is true.
+	d2.heldStarts.mu.Lock()
+	d2.heldStarts.rowLocked("mac", seq).checked = time.Time{}
+	d2.heldStarts.mu.Unlock()
+	d2.heldStartWake("mac")
+	<-entered
+
+	host2.mu.Lock()
+	host2.revoked["dev-phone"] = true
+	host2.mu.Unlock()
+	d2.heldCredentialRevoked("dev-phone")
+	close(release)
+	waitIdle()
+
+	if r := store.all()[0]; r.State != db.HeldFailed || r.Failure != db.HeldSignedOut {
+		t.Fatalf("stored held start after check = %+v, want failed/signed_out", r)
+	}
+	host2.mu.Lock()
+	var last proto.HeldStart
+	for _, ev := range host2.events {
+		if ev.OpID == opID {
+			last = ev
+		}
+	}
+	host2.mu.Unlock()
+	if last.State != proto.HeldStartFailed || last.Failure != db.HeldSignedOut || !last.DeleteOnly || last.CanRetry {
+		t.Fatalf("final held_start event = %+v, want failed/signed_out DeleteOnly !CanRetry", last)
+	}
+	retry := httptest.NewRecorder()
+	h.ServeHTTP(retry, personHTTPRequest(http.MethodPost, "/api/v1/machines/mac/held-starts/"+opID+"/retry"))
+	if retry.Code != http.StatusConflict {
+		t.Fatalf("retry signed-out held start = %d %s, want 409 Conflict", retry.Code, retry.Body)
+	}
+}

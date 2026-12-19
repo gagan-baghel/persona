@@ -7,8 +7,9 @@ import { providerModels } from "../../lib/launcher-models";
 import type { launcherBindingState } from "../../lib/launcher-model-binding";
 import { lazyPage } from "../../lib/lazy-page";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
-import { modelProviderTitle, providerName, type ModelBinding, type ModelProvider, type ModelPurpose } from "../../lib/model-config";
+import { providerName, type ModelBinding, type ModelProvider, type ModelPurpose } from "../../lib/model-config";
 import { providersFor } from "../../lib/model-config-execution";
+import { modelProviderOptionLabels } from "../../lib/model-provider-labels";
 import { EFFORT_LEVELS, type ProviderModel } from "../../lib/providers";
 import { Loading } from "../../ui/atoms";
 import { LauncherEffortSelect } from "../../ui/LauncherEffortSelect";
@@ -137,10 +138,11 @@ export function ProviderSelect({
     { ...purpose, override: { ...purpose.override, provider: value || purpose.override?.provider } },
     providers,
   );
+  const labels = modelProviderOptionLabels(candidates);
   return (
     <select
       aria-label={ariaLabel}
-      className={pickerInputClass}
+      className={`model-provider-select ${pickerInputClass}`}
       value={value}
       disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
@@ -155,7 +157,7 @@ export function ProviderSelect({
       )}
       {candidates.map((v) => (
         <option key={v.id} value={v.id}>
-          {v.hidden ? t("settings-modelconfiguration.provider_hidden", { name: modelProviderTitle(v) }) : modelProviderTitle(v)}
+          {labels.get(v.id)}
         </option>
       ))}
     </select>

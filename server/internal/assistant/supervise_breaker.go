@@ -78,17 +78,8 @@ func backgroundBreakerBackoff(trips int) time.Duration {
 }
 
 // backgroundProgressTools are the tools whose successful execution proves a supervision round made progress.
-var backgroundProgressTools = []string{
-	"task_review",
-	"supervision_finish",
-	"agent_send",
-	"task_scope",
-	"task_decided",
-	"task_plan",
-	"interaction_answer",
-	"ask_escalate",
-	"notify_user",
-}
+var backgroundProgressTools = []string{"task_review", "supervision_finish", "agent_send", "task_scope", "task_decided", "task_plan",
+	"interaction_answer", "ask_escalate", "notify_user"}
 
 // backgroundRoundDelivered records that a supervision digest was delivered to the background supervisor.
 // If a previous round was never closed by TurnEnded, it is evaluated first.
@@ -135,7 +126,7 @@ func (s *Service) backgroundRoundDelivered(ctx context.Context, to string, msg r
 // unrecognized sessions on the same machine are ignored so an ordinary agent cannot disable background supervision.
 func (s *Service) noteAssistantDenied(ctx context.Context, machine, session, tool string) {
 	cfg := s.settings(ctx)
-	if cfg.BackgroundSupervisor == "" || session == "" || session == cfg.Main || s.isLeader(ctx, session) {
+	if cfg.BackgroundSupervisor == "" || session == "" || session == cfg.Main || s.supervisionRoleOf(ctx, session).IsLeader() {
 		return
 	}
 	bgMachine := cmp.Or(cfg.BackgroundSupervisorMachineID, cfg.MachineID)
@@ -264,10 +255,7 @@ func (s *Service) todoStateProgressed(todoID string, snap allStoppedSnapshot) bo
 	if len(t.Supervision.Reviews) != snap.reviewLen || t.Supervision.state(t) != snap.state {
 		return true
 	}
-	if !snap.updatedAt.IsZero() && t.Supervision.UpdatedAt.After(snap.updatedAt) {
-		return true
-	}
-	return false
+	return !snap.updatedAt.IsZero() && t.Supervision.UpdatedAt.After(snap.updatedAt)
 }
 
 // finalizeBackgroundRoundLocked settles the active background supervision round; r.mu is held.
@@ -335,7 +323,7 @@ func (s *Service) applyBackgroundBreaker(ctx context.Context, here Settings, to 
 	hasActive := r.breaker.active != nil
 	r.mu.Unlock()
 	if hasActive {
-		if c, ok := s.session(ctx, here.MachineID, to); ok && !c.Starting && c.Status != proto.StatusWorking {
+		if c, ok := s.session(ctx, s.directionMachine(ctx, here, to), to); ok && !c.Starting && c.Status != proto.StatusWorking {
 			r.mu.Lock()
 			s.finalizeBackgroundRoundLocked(ctx, now)
 			r.mu.Unlock()

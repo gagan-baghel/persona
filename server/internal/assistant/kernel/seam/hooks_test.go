@@ -28,6 +28,8 @@ func hookModule(name string, want agentref.Ref, heard *[]string) module {
 			}
 		})
 		k.Connected(func(context.Context) { *heard = append(*heard, name+" connected") })
+		k.Helloed(func(context.Context) { *heard = append(*heard, name+" helloed") })
+		k.Stopped(func() { *heard = append(*heard, name+" stopped") })
 		k.Snapshot(func(_ context.Context, snap *assistantwire.Snapshot) {
 			snap.Partial = true
 			*heard = append(*heard, name+" snapshot")
@@ -47,9 +49,12 @@ func TestHooksRunInRegistrationOrder(t *testing.T) {
 	ctx := context.Background()
 	reg.TurnSettled(ctx, agent(t, "mac", "s1"))
 	reg.Connected(ctx)
+	reg.Helloed(ctx)
 	var snap assistantwire.Snapshot
 	reg.Snapshot(ctx, &snap)
-	want := "inbox settled, tasks settled, inbox connected, tasks connected, inbox snapshot, tasks snapshot"
+	reg.Stopped()
+	want := "inbox settled, tasks settled, inbox connected, tasks connected, inbox helloed, tasks helloed, " +
+		"inbox snapshot, tasks snapshot, inbox stopped, tasks stopped"
 	if got := strings.Join(heard, ", "); got != want {
 		t.Errorf("heard %s, want %s", got, want)
 	}
@@ -65,10 +70,15 @@ func TestAHookIsRegisteredOncePerModule(t *testing.T) {
 	settled := func(context.Context, agentref.Ref) {}
 	connected := func(context.Context) {}
 	part := func(context.Context, *assistantwire.Snapshot) {}
+	stopped := func() {}
 	reg.Register(named("inbox", func(k seam.Kernel) {
 		k.TurnSettled(settled)
 		k.Connected(connected)
+		k.Helloed(connected)
+		k.Stopped(stopped)
 		k.Snapshot(part)
+		raises(t, `seam.Kernel.Helloed: module "inbox" has a Helloed hook already`, func() { k.Helloed(connected) })
+		raises(t, `seam.Kernel.Stopped: module "inbox" has a Stopped hook already`, func() { k.Stopped(stopped) })
 		raises(t, `seam.Kernel.TurnSettled: module "inbox" has a TurnSettled hook already`, func() { k.TurnSettled(settled) })
 		raises(t, `seam.Kernel.Connected: module "inbox" has a Connected hook already`, func() { k.Connected(connected) })
 		raises(t, `seam.Kernel.Snapshot: module "inbox" has a Snapshot hook already`, func() { k.Snapshot(part) })
@@ -76,6 +86,8 @@ func TestAHookIsRegisteredOncePerModule(t *testing.T) {
 	reg.Register(named("tasks", func(k seam.Kernel) {
 		raises(t, `seam.Kernel.TurnSettled: module "tasks"'s TurnSettled hook is nil`, func() { k.TurnSettled(nil) })
 		raises(t, `seam.Kernel.Connected: module "tasks"'s Connected hook is nil`, func() { k.Connected(nil) })
+		raises(t, `seam.Kernel.Helloed: module "tasks"'s Helloed hook is nil`, func() { k.Helloed(nil) })
+		raises(t, `seam.Kernel.Stopped: module "tasks"'s Stopped hook is nil`, func() { k.Stopped(nil) })
 		raises(t, `seam.Kernel.Snapshot: module "tasks"'s Snapshot hook is nil`, func() { k.Snapshot(nil) })
 		k.TurnSettled(settled) // another module's hook of the same kind is its own
 	}))
@@ -90,6 +102,11 @@ func TestNoSlotTakesAnEntryAfterSeal(t *testing.T) {
 	raises(t, "seam.Kernel.Bus: the registry is sealed", func() { kept.Bus(seam.NewBusMethod("inbox.item", echo)) })
 	raises(t, "seam.Kernel.TurnSettled: the registry is sealed", func() { kept.TurnSettled(func(context.Context, agentref.Ref) {}) })
 	raises(t, "seam.Kernel.Connected: the registry is sealed", func() { kept.Connected(func(context.Context) {}) })
+	raises(t, "seam.Kernel.Helloed: the registry is sealed", func() { kept.Helloed(func(context.Context) {}) })
+	raises(t, "seam.Kernel.Stopped: the registry is sealed", func() { kept.Stopped(func() {}) })
+	raises(t, "seam.Kernel.Event: the registry is sealed", func() {
+		kept.Event(seam.NewBusEvent(assistantwire.EventKBKick, func(context.Context, json.RawMessage) error { return nil }))
+	})
 	raises(t, "seam.Kernel.Snapshot: the registry is sealed", func() {
 		kept.Snapshot(func(context.Context, *assistantwire.Snapshot) {})
 	})
@@ -99,6 +116,8 @@ func TestNoSlotTakesAnEntryAfterSeal(t *testing.T) {
 		k.TurnSettled(func(context.Context, agentref.Ref) {})
 	})
 	raises(t, "seam.Kernel.Connected: a Kernel comes from Registry.Register", func() { k.Connected(func(context.Context) {}) })
+	raises(t, "seam.Kernel.Helloed: a Kernel comes from Registry.Register", func() { k.Helloed(func(context.Context) {}) })
+	raises(t, "seam.Kernel.Stopped: a Kernel comes from Registry.Register", func() { k.Stopped(func() {}) })
 	raises(t, "seam.Kernel.Snapshot: a Kernel comes from Registry.Register", func() {
 		k.Snapshot(func(context.Context, *assistantwire.Snapshot) {})
 	})
@@ -106,6 +125,8 @@ func TestNoSlotTakesAnEntryAfterSeal(t *testing.T) {
 	var none *seam.Registry
 	raises(t, "seam.Registry.TurnSettled: a Registry comes from NewRegistry", func() { none.TurnSettled(ctx, agent(t, "mac", "s1")) })
 	raises(t, "seam.Registry.Connected: a Registry comes from NewRegistry", func() { none.Connected(ctx) })
+	raises(t, "seam.Registry.Helloed: a Registry comes from NewRegistry", func() { none.Helloed(ctx) })
+	raises(t, "seam.Registry.Stopped: a Registry comes from NewRegistry", func() { none.Stopped() })
 	raises(t, "seam.Registry.Snapshot: a Registry comes from NewRegistry", func() { none.Snapshot(ctx, &assistantwire.Snapshot{}) })
 	raises(t, "seam.Registry.Answer: a Registry comes from NewRegistry", func() { _, _, _ = none.Answer(ctx, "inbox.item", json.RawMessage(`{}`)) })
 }

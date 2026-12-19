@@ -12,7 +12,8 @@ import { buildTaskIndex } from "../../lib/tasks";
 import { segments } from "../../lib/turns";
 import type { Item } from "../../lib/types";
 import { ChatContext } from "./chat-context";
-import { openToCall, seekCall } from "./jump";
+import { openToCall } from "./jump";
+import { seekCall } from "./jump-to-call";
 import { SegmentView } from "./SegmentView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

@@ -122,13 +122,14 @@ class NativeStreamSession(
         flush()
     }
 
-    /** Caller reports that the server disposed the generation (upgrade/revocation/runtime restart). No envelope invented here. */
-    suspend fun reopen() {
+    /** Replacing a live open context also releases its allocation. An expired generation was already disposed. */
+    suspend fun reopen(retireCurrent: Boolean = false) {
         mutex.withLock {
             if (mutable.value.phase == NativeStreamPhase.Closed) return
+            if (retireCurrent && (!active() || mutable.value.phase != NativeStreamPhase.Ready)) return
             newSessionExpected = true
             discardEvents(); lifecycle.clear(); expectedSnapshot = null
-            if (active()) refresh(resume = false)
+            if (active()) refresh(resume = false, retireCurrent = retireCurrent)
             else phase(if (connected) NativeStreamPhase.Suspended else NativeStreamPhase.Disconnected)
         }
         flush()
@@ -377,7 +378,7 @@ class NativeStreamSession(
         require(lifecycle.size < 8)
         lifecycle.addLast(request)
     }
-    private fun refresh(resume: Boolean) {
+    private fun refresh(resume: Boolean, retireCurrent: Boolean = false) {
         discardEvents(); lifecycle.clear()
         val saved = if (newSessionExpected) null else current()
         if (saved == null && openingRequests.size >= 8) { closeLocked(); return }
@@ -393,6 +394,9 @@ class NativeStreamSession(
             is ExtensionUIStreamResumeRequest -> request.requestId
             is ExtensionUIStreamSnapshotRequest -> request.requestId
             else -> error("Unreachable")
+        }
+        if (retireCurrent) current()?.let {
+            enqueue(ExtensionUIStreamCloseRequest(protocol = 1, requestId = id(), session = it.session, epoch = it.epoch))
         }
         if (request is ExtensionUIStreamOpenRequest) openingRequests[request.requestId] = request
         enqueue(request)

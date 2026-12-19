@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/telemetry"
 )
 
 // The api extension point (docs/extensions/extensions.md "App endpoints"): a plugin serves a part of the app's API under
@@ -27,7 +28,7 @@ func (ps *extensions) apiRoute(path string) (*hubExtension, extension.APIItem) {
 		return nil, extension.APIItem{}
 	}
 	seg, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v1/"), "/")
-	for _, p := range ps.reg.List() {
+	for _, p := range ps.reg.Snapshots() {
 		if !p.Record.Enabled || p.Problem != "" {
 			continue
 		}
@@ -84,12 +85,27 @@ func (h *Manager) extensionAPIs(next http.Handler, mux *http.ServeMux) http.Hand
 // features includes manager-owned transports and the running extensions' API features.
 func (h *Manager) features() []string {
 	var out []string
+	if h.larkDocsOn() {
+		out = append(out, larkDocsFeature) // the native document reader through lark-cli (lark_docs.go)
+	}
+	if h.collabOnNow() {
+		out = append(out, messagingFeature) // the first-party collab source (collab_host.go)
+	}
+	if h.larkMeetingJoinOn() {
+		out = append(out, larkMeetingJoinFeature) // the meeting bot joins the meeting the owner picks (bots_meeting_join.go)
+	}
+	if h.meetingsOn() {
+		out = append(out, meetingsJoinFeature) // the assistant joins and books meetings at a provider (meetings_api.go)
+	}
 	if h.extensions == nil {
 		return out
 	}
 	// Transport support is independent of installed pages or source activation.
 	// Client opt-in, native context and authorization remain separate gates.
 	out = append(out, extwire.FeatureUIStream)
+	if h.opts.WorkspaceTurns != nil {
+		out = append(out, extwire.FeatureUIConversation)
+	}
 	if h.subscriptionsShown() {
 		out = append(out, subscriptionsFeature)     // /api/v1/subscriptions, once they deliver (subscriptions.go)
 		out = append(out, subscriptionPushFeature)  // and a device's own push source (#3848)
@@ -99,12 +115,15 @@ func (h *Manager) features() []string {
 	if len(h.extensions.messagingSources()) > 0 && !slices.Contains(out, messagingFeature) {
 		out = append(out, messagingFeature)
 	}
+	if telemetry.MetricsOn() {
+		out = append(out, telemetryFeature) // the apps send their own timings (web_telemetry.go)
+	}
 	on := h.ErrorReportsOn()
 	h.errReports.on.Store(on)
 	if on {
 		out = append(out, errorReportsFeature) // the apps and the hub send their errors (error_reports.go)
 	}
-	for _, p := range h.extensions.reg.List() {
+	for _, p := range h.extensions.reg.Snapshots() {
 		if !p.Record.Enabled || p.Problem != "" {
 			continue
 		}
@@ -114,6 +133,9 @@ func (h *Manager) features() []string {
 		}
 		for _, a := range p.Manifest.APIs() {
 			for _, f := range a.Features {
+				if f == extwire.FeatureUIConversation {
+					continue
+				}
 				if reservedModuleFeature(f) {
 					h.reservedFeatureDropped(p.Record.ID, f)
 					continue
@@ -147,7 +169,7 @@ func (ps *extensions) apiBroadcast(id string, params json.RawMessage) {
 	if ps == nil || ps.h == nil {
 		return
 	}
-	p := ps.reg.Get(id)
+	p := ps.reg.Snapshot(id)
 	if p == nil {
 		return
 	}

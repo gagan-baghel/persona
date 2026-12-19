@@ -24,7 +24,7 @@ func TestPersonalTodoDelegationCreatesOneCoreTask(t *testing.T) {
 	d := todoTestDB(t)
 	st := repositorystore.New(d)
 	setPersonalModule(t, st, true, ModuleSwitch{Enabled: []string{personalModuleID}})
-	if err := st.PutSetting(t.Context(), settingsKey, Settings{Main: "owner", TasksKernel: tasksKernelSetting{state: tasksKernelEnabled}}); err != nil {
+	if err := st.PutSetting(t.Context(), settingsKey, Settings{Main: "owner", TasksKernel: labsPreference{state: labsOn}}); err != nil {
 		t.Fatal(err)
 	}
 	e := personalTodoEnv(t, st)

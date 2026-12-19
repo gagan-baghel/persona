@@ -60,7 +60,7 @@ func TestOwnedQuestionReplaysDurableOutcomeWithoutAnotherCard(t *testing.T) {
 
 func TestOwnedQuestionHistoryFailureDoesNotReask(t *testing.T) {
 	shortHistoryTimeout(t, 10*time.Millisecond)
-	ft := newFleetTestOn(t, stuckHistoryStore{newFleetMem()})
+	ft := newFleetTestOn(t, stuckHistory())
 	ix := proto.Interaction{ID: "work_unknown", Kind: proto.IxQuestion, CanCancel: true}
 	_, err := ft.s.waitOwnedQuestion(context.Background(), ix)
 	if err == nil {

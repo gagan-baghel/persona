@@ -14,7 +14,7 @@
   "stopped": "Stopped",
   "stopped_retry": "It stopped before it started. Retry starts it now.",
   "stopped_gone": "This page reloaded before it started, so the task is no longer here. Start it again from New agent.",
-  "uncertain": "The hub couldn't say whether it started. Open it to decide.",
+  "uncertain": "The Persona server couldn't say whether it started. Open it to decide.",
   "changes_one": "{count} file · +{added} −{deleted}",
   "changes_other": "{count} files · +{added} −{deleted}",
   "no_changes": "No changes yet",

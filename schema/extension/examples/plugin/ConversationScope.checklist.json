@@ -1,0 +1,6 @@
+{
+  "id": "checklist",
+  "ui": ["lists"],
+  "prompts": ["review-list"],
+  "operations": ["read", "propose_update"]
+}

@@ -1,0 +1,16 @@
+{
+  "width": 760,
+  "height": 600,
+  "libraries": {
+    "hub.get": {"value": {"machines": [
+      {"id": "laptop", "name": "Laptop", "online": true, "os": "mac", "node_version": "0.9.1"},
+      {"id": "desk", "name": "Desktop", "online": false, "os": "linux", "node_mismatch": true}
+    ]}, "delayMs": 2},
+    "app.open": null,
+    "app.openWeb": null
+  },
+  "scenarios": {
+    "loaded": {"actions": [{"handle": "appear"}, {"advance": 20}]},
+    "dark": {"theme": "dark", "actions": [{"handle": "appear"}, {"advance": 20}]}
+  }
+}

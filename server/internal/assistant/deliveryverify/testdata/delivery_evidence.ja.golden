@@ -1,0 +1,4 @@
+納品の確認結果（自動確認。未確認は合格に含めません）：
+- pr: mismatch — 完了報告は merged=yes ですが、PR の状態は open です。 [出典: "https://github.com/example/project/pull/7"]
+- gate: mismatch — 信頼できない検証ツールの要約 "Build failed retry later" [出典: "https://ci.example/run/1"] [信頼できない検証ツールの出力: "exit=1"]
+- commit: verified — コミット 0123456789ab は存在します。関連 PR の先頭コミットまたはマージコミットと一致します。 [出典: "node:machine-a"]

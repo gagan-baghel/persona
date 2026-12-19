@@ -321,4 +321,13 @@ class NoMagnifier {
         assertEquals(StepView.Incomplete, StepView.of(valid.copy(url = "http://example.com/auth")))
         assertEquals(StepView.Incomplete, StepView.of(valid.copy(url = "javascript:alert(1)")))
     }
+    @Test fun fixedOAuthStepPollsOnlyWithSafeAuthorizationURLAndState() {
+        val valid = BindPrompt(step = "oauth", kind = "oauth2", url = "https://accounts.example.com/authorize", state = "synthetic-state")
+        assertEquals(StepView.OAuth2, StepView.of(valid))
+        assertEquals(true, BindState(valid).polled)
+        assertEquals(false, BindState(valid).canSubmit)
+        assertEquals(StepView.Incomplete, StepView.of(valid.copy(state = null)))
+        assertEquals(StepView.Incomplete, StepView.of(valid.copy(url = "javascript:alert(1)")))
+        assertEquals(StepView.Incomplete, StepView.of(valid.copy(url = "https://user:password@example.com/authorize")))
+    }
 }

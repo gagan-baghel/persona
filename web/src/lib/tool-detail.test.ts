@@ -75,6 +75,7 @@ describe("questions of an AskUserQuestion / ask_user", () => {
 describe("withoutCutMark (G002)", () => {
   it("drops the note the hub adds where it cut", () => {
     expect(withoutCutMark("开头\n…（已截断，点开看全文，共 90000 字节）")).toBe("开头");
+    expect(withoutCutMark("开头\r\n…（已截断，共 90000 字节）")).toBe("开头");
     expect(withoutCutMark("完整的")).toBe("完整的");
   });
 });

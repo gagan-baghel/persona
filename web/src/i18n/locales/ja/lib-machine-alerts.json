@@ -19,5 +19,9 @@
   "gap_days_other": "{count} 日",
   "gap_hours_other": "{count} 時間",
   "gap_minutes_other": "{count} 分",
-  "offline_check": "オフライン · 確認手順"
+  "offline_check": "オフライン · 確認手順",
+  "processes": "プロセスが多すぎます",
+  "open_files": "開いているファイルが多すぎます",
+  "free": "空き {free}",
+  "of_limit": "{used} / {limit}"
 }

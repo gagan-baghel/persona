@@ -1,6 +1,7 @@
 """mock_hub.py names a custom provider and carries display names as the hub does (#5029, launcher_auto_name,
 docs/integrations/launchers.md "Display names"; the hub's own cases are in
-server/internal/assistant/models_launchers_names_test.go). Each case runs its own mock hub on a free port."""
+server/internal/assistant/models/models_launchers_names_host_test.go). Each case runs its own mock hub on a free
+port."""
 import unittest
 
 from test_readiness_mock import hub

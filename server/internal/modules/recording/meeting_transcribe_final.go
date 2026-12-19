@@ -4,18 +4,20 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"github.com/nwverse/persona/server/internal/kbwire"
-	"github.com/nwverse/persona/server/internal/modules/recording/writers"
-	"github.com/nwverse/persona/server/internal/recordingwire"
+	"fmt"
 	"io"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
 	"github.com/nwverse/persona/server/internal/extwire"
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/transcribejob"
 )
 
@@ -27,13 +29,19 @@ import (
 // among its sentences as among the live ones (kept, with the mark). A pass that fails is tried again after each of
 // finalRetries from its first window not done, and a try that never reached the upstream (upstream_unavailable with
 // nothing billed) after each of finalUnreachableRetries, counted apart (finalRetryAfter); then the state is final
-// with the live sentences, or failed when the hub has none. A recording that never completes is complete for the pass
-// feedStale after its last upload. Once the pass stored its text the knowledge base makes the minutes (again,
-// quietly) and deletes the audio when no minutes will come (writers.FinalTranscriptStored).
+// with the live sentences, or failed when the hub has none. A meeting bot's capture with no audio at all whose own
+// text (the service's captions) holds speech is final with that text and no gaps (sourceTextOnly, #28501). The final transcript's timing is exact when its pass windows
+// came from jobs that declared exact_times and the live sentences left in it were exact too (finalTiming). A recording
+// that never completes is complete for the pass
+// feedStale after its last upload. A meeting's pass asks the job for speaker labels where the contribution can give
+// them (finalAsksSpeakers), and an exact final transcript stores them as its speaker timeline before the state says
+// final (finalSpeakers). Once the pass stored its text the knowledge base makes the minutes (again, quietly) and
+// deletes the audio when no minutes will come (writers.FinalTranscriptStored).
 
 // finalPassState is one recording's final pass in this process: running (cancel ends the try, its recording deleted
-// or trimmed), when it may be tried again, the windows it finished (kept across tries) and where they end, and
-// whether the try running billed anything.
+// or trimmed), when it may be tried again, the windows it finished (kept across tries) and where they end, whether
+// the try running billed anything, and the speaker timeline's engine: the contribution that labelled speakers (empty:
+// none did).
 type finalPassState struct {
 	running bool
 	cancel  context.CancelFunc
@@ -41,14 +49,24 @@ type finalPassState struct {
 	doneTo  float64
 	windows []finalWindow
 	billed  bool
+	voiced  string
 }
 
-// finalWindow is one window of a replay: its span, whether the hub's text stays (kept), the pass's sentences in it.
+// finalWindow is one window of a replay: its span, whether the hub's text stays (kept), the pass's sentences in it,
+// whether their times are the service's (exact: the job declared exact_times), and, when the job told speakers apart
+// there (separated), each sentence's voice: the job's label prefixed with the try, so labels of two tries never meet
+// (empty: none).
 type finalWindow struct {
 	from, to  float64
 	kept      bool
+	exact     bool
 	sentences []kbwire.RecordingSegment
+	separated bool
+	voices    []recordingwire.SpeakerClusterID
 }
+
+// minTurn is the shortest labelled sentence that becomes a speaker turn, in seconds.
+const minTurn = 0.05
 
 // replayFrame is how much audio one binary frame of a replay carries (one second, under the 64 KiB a frame may be).
 const replayFrame = recordingwire.AudioRate * 2
@@ -82,21 +100,25 @@ func (s *Recordings) finalPasses(ctx context.Context) {
 // finalRound is one look at every hub-mode recording still needing the manager (while the assistant is connected
 // and not on standby: the knowledge base is its, kbLoop).
 func (s *Recordings) finalRound(ctx context.Context) {
-	if !s.kbConnected() || s.hello(ctx).Assistant.Standby {
+	if !s.h.KBConnected() || s.hello(ctx).Assistant.Standby {
 		return
 	}
 	e, err := s.kbGet(ctx)
-	if err != nil || e.Store.ReadOnly() || s.kbReadOnly(ctx) {
+	if err != nil {
 		return
 	}
-	s.hubSweep(e)
-	ids, err := writersOf(e).HubRecordings()
+	store := transcriptionOf(e)
+	if store.read.ReadOnly() || s.kbReadOnly(ctx) {
+		return
+	}
+	s.HubSweep(store.read)
+	ids, err := store.writers.HubRecordings()
 	if err != nil {
 		return
 	}
 	now := time.Now()
 	for _, id := range ids {
-		s.finalLook(ctx, e, id, now)
+		s.finalLook(ctx, store, id, now)
 	}
 	s.hubTr.mu.Lock()
 	for id, st := range s.hubTr.passes { // a recording gone, or done: nothing left of its pass
@@ -108,8 +130,9 @@ func (s *Recordings) finalRound(ctx context.Context) {
 }
 
 // finalLook starts recording id's final pass when it is due.
-func (s *Recordings) finalLook(ctx context.Context, e *kb.Engine, id string, now time.Time) {
-	_, rec, err := writersOf(e).MeetingRead(id)
+func (s *Recordings) finalLook(ctx context.Context, store transcriptionStore, id string, now time.Time) {
+	wr := store.writers
+	_, rec, err := wr.MeetingRead(id)
 	if err != nil || !rec.HubTranscribed() || rec.Trimmed() {
 		return
 	}
@@ -138,7 +161,7 @@ func (s *Recordings) finalLook(ctx context.Context, e *kb.Engine, id string, now
 	}
 	if t.FinalFrom.IsZero() {
 		if t.State == recordingwire.TranscriptionLive {
-			if _, err := writersOf(e).TranscriptionUpdate(string(rec.ID), func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
+			if _, err := wr.TranscriptionUpdate(string(rec.ID), func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
 				if t.State == recordingwire.TranscriptionLive {
 					t.State = recordingwire.TranscriptionFinishing
 				}
@@ -151,7 +174,10 @@ func (s *Recordings) finalLook(ctx context.Context, e *kb.Engine, id string, now
 		run := s.hubRunOf(string(rec.ID))
 		open := run != nil && run.socketOpen()
 		waited := complete && now.Sub(t.CompleteAt) >= s.tm().finalGapWait
-		if !stale && !waited && (open || len(t.Gaps) > 0) {
+		held, heldErr := wr.AudioHeld(string(rec.ID))
+		noAudio := heldErr == nil && len(held) == 0
+		waitForGaps := len(t.Gaps) > 0 && !noAudio && !isBotRecording(rec)
+		if !stale && !waited && (open || waitForGaps) {
 			return // waits for the socket's end and the gap uploads
 		}
 	}
@@ -172,7 +198,7 @@ func (s *Recordings) finalLook(ctx context.Context, e *kb.Engine, id string, now
 			st.running, st.cancel = false, nil
 			s.hubTr.mu.Unlock()
 		}()
-		if err := s.finalPass(pctx, e, string(rec.ID), st); err != nil {
+		if err := s.finalPass(pctx, store, string(rec.ID), st); err != nil {
 			s.logf("recording %s: final pass: %v", rec.ID, err)
 		}
 	}()
@@ -197,12 +223,13 @@ func (s *Recordings) finalCancel(id string) {
 }
 
 // finalPass is one try of recording id's final pass.
-func (s *Recordings) finalPass(ctx context.Context, e *kb.Engine, id string, st *finalPassState) error {
+func (s *Recordings) finalPass(ctx context.Context, store transcriptionStore, id string, st *finalPassState) error {
+	wr := store.writers
 	now := time.Now()
 	s.hubTr.mu.Lock()
 	doneTo := st.doneTo
 	s.hubTr.mu.Unlock()
-	t, err := writersOf(e).TranscriptionUpdate(id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
+	t, err := wr.TranscriptionUpdate(id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
 		if t.State == recordingwire.TranscriptionFinal || t.State == recordingwire.TranscriptionFailed {
 			return errFinalDone
 		}
@@ -224,7 +251,7 @@ func (s *Recordings) finalPass(ctx context.Context, e *kb.Engine, id string, st 
 	st.billed = false
 	s.hubTr.mu.Unlock()
 	s.hubStop(id, codeTranscriptionFinal) // the live pass's last sentences are written first
-	h, err := e.HubTranscript(id)
+	h, err := store.hubTranscript(id)
 	if err != nil {
 		return err
 	}
@@ -232,22 +259,25 @@ func (s *Recordings) finalPass(ctx context.Context, e *kb.Engine, id string, st 
 	if t.Timeline != nil {
 		tl = *t.Timeline
 	}
-	live := h.Segments
-	if h.Pass == recordingwire.HubPassFinal { // stored before a crash, before the state
-		st.windows, live = []finalWindow{{from: 0, to: math.Inf(1), sentences: h.Segments}}, nil
-		return s.finalEnd(e, id, st, live, tl)
+	live, liveTiming := h.Segments, h.EffectiveTiming()
+	if h.Pass == recordingwire.HubPassFinal { // stored before a crash, before the state: as it was, its timing too
+		st.windows = []finalWindow{{from: 0, to: math.Inf(1), exact: liveTiming == recordingwire.TimingExact, sentences: h.Segments}}
+		return s.finalEnd(wr, id, st, nil, liveTiming, tl)
 	}
-	held, err := writersOf(e).AudioHeld(id)
+	held, err := wr.AudioHeld(id)
 	if err != nil {
 		return err
 	}
-	if len(held) == 0 {
-		return s.finalEnd(e, id, st, live, tl) // no audio at all
+	if len(held) == 0 { // no audio at all
+		if len(live) == 0 && s.sourceTextOnly(wr, id) {
+			return s.finalEndFrom(wr, id, st, nil, liveTiming, tl, true)
+		}
+		return s.finalEnd(wr, id, st, live, liveTiming, tl)
 	}
-	err = s.replay(ctx, e, id, held, tl, st)
+	err = s.replay(ctx, wr, id, held, tl, st)
 	switch {
 	case err == nil, errors.Is(err, errNoReplay):
-		return s.finalEnd(e, id, st, live, tl)
+		return s.finalEnd(wr, id, st, live, liveTiming, tl)
 	case ctx.Err() != nil:
 		return err // the manager stops (resumed after the restart), or the recording went (finalCancel)
 	}
@@ -259,7 +289,7 @@ func (s *Recordings) finalPass(ctx context.Context, e *kb.Engine, id string, st 
 	// A busy service (#13446) that billed nothing was never reached either, as when busy was upstream_unavailable.
 	unreachable := errors.As(err, &je) && (je.Code == extwire.TEUpstreamUnavailable || je.Code == extwire.TEUpstreamBusy) && !billed
 	if unreachable {
-		u, uerr := writersOf(e).TranscriptionUpdate(id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
+		u, uerr := wr.TranscriptionUpdate(id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
 			t.FinalUnreachable++
 			return nil
 		})
@@ -274,7 +304,7 @@ func (s *Recordings) finalPass(ctx context.Context, e *kb.Engine, id string, st 
 		s.hubTr.mu.Unlock()
 		return nil
 	}
-	return s.finalEnd(e, id, st, live, tl)
+	return s.finalEnd(wr, id, st, live, liveTiming, tl)
 }
 
 // finalRetryAfter is how long after a failed try of the final pass the next one starts, false when none is left. A try
@@ -291,31 +321,45 @@ func finalRetryAfter(tm timings, t recordingwire.MeetingTranscription, unreachab
 	return waits[n-1], true
 }
 
-// finalEnd stores recording id's final transcript (the windows done, the live sentences elsewhere), Persona's echo in
-// it marked by timeline tl (the live sentences judged before a late timeline repaired a span too), and its state:
-// final, or failed when the hub has no sentence of its own; then the minutes are told.
-func (s *Recordings) finalEnd(e *kb.Engine, id string, st *finalPassState, live []kbwire.RecordingSegment, tl recordingwire.Timeline) error {
+// finalEnd stores recording id's final transcript (the windows done, the live sentences elsewhere, whose timing is
+// liveTiming) with its timing, Persona's echo in it marked by timeline tl (the live sentences judged before a late
+// timeline repaired a span too), and its state: final, or failed when the hub has no sentence of its own; then the
+// minutes are told.
+func (s *Recordings) finalEnd(wr *writers.Writers, id string, st *finalPassState, live []kbwire.RecordingSegment, liveTiming recordingwire.TranscriptTiming,
+	tl recordingwire.Timeline) error {
+	return s.finalEndFrom(wr, id, st, live, liveTiming, tl, false)
+}
+
+// finalEndFrom is finalEnd; sourceText says the recording's own text is its whole transcript (sourceTextOnly): then
+// the state is final with no sentence of the hub's, and the gaps go, since that text covers the meeting.
+func (s *Recordings) finalEndFrom(wr *writers.Writers, id string, st *finalPassState, live []kbwire.RecordingSegment, liveTiming recordingwire.TranscriptTiming,
+	tl recordingwire.Timeline, sourceText bool) error {
 	merged := mergeFinal(st.windows, live)
+	timing := finalTiming(st.windows, live, liveTiming)
 	for i, sg := range merged {
 		if !sg.Echo {
 			merged[i].Echo = writers.EchoOf(tl, sg.Start, sg.End, sg.Text)
 		}
 	}
 	state := recordingwire.TranscriptionFinal
-	if len(merged) == 0 {
+	if len(merged) == 0 && !sourceText {
 		state = recordingwire.TranscriptionFailed
 	}
 	if len(merged) > 0 || len(live) > 0 {
-		if _, err := writersOf(e).HubTranscriptPut(id, recordingwire.HubPassFinal, merged); err != nil {
+		if _, err := wr.HubTranscriptPutWithTiming(id, recordingwire.HubPassFinal, timing, merged); err != nil {
 			if errors.Is(err, kbwire.ErrNotFound) || errors.Is(err, recordingwire.ErrRecordingDeleted) {
 				return nil
 			}
 			return err
 		}
+		s.finalSpeakers(wr, id, st, timing, tl)
 	}
 	now := time.Now().UTC()
-	if _, err := writersOf(e).TranscriptionUpdate(id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
+	if _, err := wr.TranscriptionUpdate(id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
 		t.State, t.FinalAt, t.Problem, t.Fallback = state, now, "", false
+		if sourceText {
+			t.Gaps = nil
+		}
 		return nil
 	}); err != nil {
 		return err
@@ -323,39 +367,181 @@ func (s *Recordings) finalEnd(e *kb.Engine, id string, st *finalPassState, live 
 	s.hubTr.mu.Lock()
 	delete(s.hubTr.passes, id)
 	s.hubTr.mu.Unlock()
-	s.logf("recording %s: final pass %s: %d sentence(s), %d window(s)", id, state, len(merged), len(st.windows))
-	if err := writersOf(e).FinalTranscriptStored(id); err != nil {
+	s.logf("recording %s: final pass %s: %d sentence(s), %d window(s), timing %s", id, state, len(merged), len(st.windows), timing)
+	if err := wr.FinalTranscriptStored(id); err != nil {
 		s.logf("recording %s: final transcript stored: %v", id, err)
 	}
 	s.kbWake() // the minutes, from the final transcript
 	return nil
 }
 
-// mergeFinal is the final transcript: the pass's sentences in the windows it did not keep, and the live sentences
-// (whose middle is) elsewhere, in time order.
-func mergeFinal(windows []finalWindow, live []kbwire.RecordingSegment) []kbwire.RecordingSegment {
-	var out []kbwire.RecordingSegment
-	var passed [][2]float64
-	for _, w := range windows {
-		if !w.kept {
-			out = append(out, w.sentences...)
-			passed = append(passed, [2]float64{w.from, w.to})
+// sourceTextOnly: recording id is a meeting bot's capture (isBotRecording) whose own uploaded text, the meeting
+// service's captions, holds speech: with no audio at all on the hub (its live audio refused, #28501, or never sent)
+// that text is its final transcript, not a failed one with a gap over the whole meeting. A phone's recording is not:
+// its text is the fallback for a hub that failed it.
+func (s *Recordings) sourceTextOnly(wr *writers.Writers, id string) bool {
+	_, rec, err := wr.MeetingRead(id)
+	if err != nil || !isBotRecording(rec) {
+		return false
+	}
+	segs, err := wr.RecordOf(id)
+	if err != nil {
+		return false
+	}
+	for _, sg := range segs {
+		if !sg.Echo && strings.TrimSpace(sg.Text) != "" {
+			return true
 		}
 	}
-	for _, sg := range live {
-		mid := (sg.Start + sg.End) / 2
-		if !slices.ContainsFunc(passed, func(p [2]float64) bool { return p[0] <= mid && mid < p[1] }) {
-			out = append(out, sg)
+	return false
+}
+
+// finalSpeakers stores the speaker timeline of recording id's final pass (docs/assistant/meeting-minutes.md "Speakers
+// (#17674)"), once its final transcript is stored with timing and before its state says final, so the minutes have it:
+// one turn per labelled sentence of a window the pass did not keep (Persona's echo by timeline tl left out), covered
+// where the pass told speakers apart, within the audio held. Only an exact transcript gets one: alignment labels no
+// hub line of a spread one. A failure costs only the speakers (logged), never the transcript or the minutes.
+func (s *Recordings) finalSpeakers(wr *writers.Writers, id string, st *finalPassState, timing recordingwire.TranscriptTiming, tl recordingwire.Timeline) {
+	if timing != recordingwire.TimingExact || st.voiced == "" {
+		return
+	}
+	var turns []recordingwire.RawSpeakerTurn
+	var spans [][2]float64
+	voices := map[recordingwire.SpeakerClusterID]bool{}
+	for _, w := range st.windows {
+		if w.kept || !w.separated {
+			continue
+		}
+		spans = append(spans, [2]float64{w.from, w.to})
+		for i, sg := range w.sentences {
+			v := w.voices[i]
+			if v == "" || sg.End-sg.Start < minTurn || sg.Echo || writers.EchoOf(tl, sg.Start, sg.End, sg.Text) {
+				continue
+			}
+			turns = append(turns, recordingwire.RawSpeakerTurn{Start: sg.Start, End: sg.End, Cluster: v})
+			voices[v] = true
 		}
 	}
-	slices.SortStableFunc(out, func(a, b kbwire.RecordingSegment) int { return cmp.Compare(a.Start, b.Start) })
+	if len(turns) == 0 {
+		return
+	}
+	held, err := wr.AudioHeld(id)
+	if err != nil {
+		s.logf("recording %s: speakers: %v", id, err)
+		return
+	}
+	now := time.Now().UTC()
+	req := recordingwire.SpeakerTurnsImportRequest{
+		Run:     recordingwire.SpeakerRunID("final " + now.Format(time.RFC3339Nano)),
+		Engine:  st.voiced,
+		Covered: coveredHeld(spans, held),
+		Turns:   turns,
+		Source:  recordingwire.SpeakerSourceHub,
+		Signals: map[string]recordingwire.SpeakerSignal{"voices": {Number: float64(len(voices))}},
+	}
+	if _, err := wr.ImportSpeakerTurns(id, req, now); err != nil {
+		s.logf("recording %s: speakers: %v", id, err)
+		return
+	}
+	s.logf("recording %s: speakers: %d turn(s), %d voice(s)", id, len(turns), len(voices))
+}
+
+// coveredHeld is the part of spans (in time order) within the audio held: the recording seconds a speaker timeline
+// covers. The rule is livealgo.CoveredHeld; the named SpeakerSpan shape is mapped back for the import request.
+func coveredHeld(spans, held [][2]float64) []recordingwire.SpeakerSpan {
+	got := livealgo.CoveredHeld(spans, held)
+	if got == nil {
+		return nil
+	}
+	out := make([]recordingwire.SpeakerSpan, len(got))
+	for i, s := range got {
+		out[i] = recordingwire.SpeakerSpan(s)
+	}
 	return out
+}
+
+// finalAsksSpeakers says whether a try of the final pass asks the job for speaker labels: the contribution gives
+// them with exact times (info), the recording is a meeting whose speakers the owner did not clear, and the try is
+// not the last one left (t, counted as finalRetryAfter counts), which asks for the text alone.
+func finalAsksSpeakers(info extwire.TranscriptionInfo, m recordingwire.Meeting, rec recordingwire.Recording, tm timings) bool {
+	if !slices.Contains(info.Features, extwire.TranscriptionSpeakers) || !slices.Contains(info.Features, extwire.TranscriptionExactTimes) {
+		return false
+	}
+	if !rec.IsMeeting() || m.Speakers != nil && m.Speakers.State == recordingwire.SpeakerStateCleared {
+		return false
+	}
+	t := rec.Conv.Transcription
+	return t.FinalTries-t.FinalUnreachable <= len(tm.finalRetries)
+}
+
+// mergeFinal is the final transcript: the pass's sentences in the windows it did not keep, and the live sentences
+// (whose middle is) elsewhere, in time order. The pure merge is livealgo.MergeFinal; every kbwire field maps
+// through so Echo, speaker and the rest survive unchanged.
+func mergeFinal(windows []finalWindow, live []kbwire.RecordingSegment) []kbwire.RecordingSegment {
+	merged := livealgo.MergeFinal(toAlgoFinalWindows(windows), toAlgoSegments(live))
+	if merged == nil {
+		return nil
+	}
+	out := make([]kbwire.RecordingSegment, len(merged))
+	for i, sg := range merged {
+		out[i] = fromAlgoSegment(sg)
+	}
+	return out
+}
+
+// passedOver: live sentence sg gives way to the pass (its middle is in a window the pass did not keep). The rule is
+// livealgo.PassedOver.
+func passedOver(windows []finalWindow, sg kbwire.RecordingSegment) bool {
+	return livealgo.PassedOver(toAlgoFinalWindows(windows), toAlgoSegment(sg))
+}
+
+// finalTiming is the timing of the final transcript mergeFinal makes: exact when each window the pass did not keep
+// came from a job that declared exact_times, and each live sentence left in it was exact (liveTiming); else spread.
+// The rule is livealgo.FinalTiming.
+func finalTiming(windows []finalWindow, live []kbwire.RecordingSegment, liveTiming recordingwire.TranscriptTiming) recordingwire.TranscriptTiming {
+	return recordingwire.TranscriptTiming(livealgo.FinalTiming(toAlgoFinalWindows(windows), toAlgoSegments(live), livealgo.TranscriptTiming(liveTiming)))
+}
+
+// toAlgoFinalWindows maps the replay windows onto the pure contract, keeping
+// only the span/keep/exact/sentence fields the merge and timing rules read.
+func toAlgoFinalWindows(windows []finalWindow) []livealgo.FinalWindow {
+	out := make([]livealgo.FinalWindow, len(windows))
+	for i, w := range windows {
+		out[i] = livealgo.FinalWindow{From: w.from, To: w.to, Kept: w.kept, Exact: w.exact, Sentences: toAlgoSegments(w.sentences)}
+	}
+	return out
+}
+
+// toAlgoSegments maps transcript-of-record segments onto the pure contract.
+func toAlgoSegments(in []kbwire.RecordingSegment) []livealgo.TranscriptSegment {
+	if in == nil {
+		return nil
+	}
+	out := make([]livealgo.TranscriptSegment, len(in))
+	for i, sg := range in {
+		out[i] = toAlgoSegment(sg)
+	}
+	return out
+}
+
+func toAlgoSegment(sg kbwire.RecordingSegment) livealgo.TranscriptSegment {
+	return livealgo.TranscriptSegment{
+		Start: sg.Start, End: sg.End, Text: sg.Text, N: sg.N, Source: sg.Source,
+		Echo: sg.Echo, Speaker: livealgo.SpeakerID(sg.Speaker), SpeakerUnsure: sg.SpeakerUnsure,
+	}
+}
+
+func fromAlgoSegment(sg livealgo.TranscriptSegment) kbwire.RecordingSegment {
+	return kbwire.RecordingSegment{
+		Start: sg.Start, End: sg.End, Text: sg.Text, N: sg.N, Source: sg.Source,
+		Echo: sg.Echo, Speaker: kbwire.SpeakerID(sg.Speaker), SpeakerUnsure: sg.SpeakerUnsure,
+	}
 }
 
 // replay runs a replay job over recording id's audio held from the first window not done: the transcript of record
 // as reference frames first, then the audio, at most replayAhead ahead of the job's ack, with seek over holes. The
 // windows it finishes join st (also when it fails later).
-func (s *Recordings) replay(ctx context.Context, e *kb.Engine, id string, held [][2]float64, tl recordingwire.Timeline, st *finalPassState) error {
+func (s *Recordings) replay(ctx context.Context, wr *writers.Writers, id string, held [][2]float64, tl recordingwire.Timeline, st *finalPassState) error {
 	ref, _, err := s.transcriptionTarget(ctx)
 	if err != nil {
 		return err
@@ -382,14 +568,15 @@ func (s *Recordings) replay(ctx context.Context, e *kb.Engine, id string, held [
 	if pos < 0 {
 		return nil // every window done
 	}
-	record, err := writersOf(e).RecordOf(id)
+	record, err := wr.RecordOf(id)
 	if err != nil {
 		return err
 	}
-	_, rec, err := writersOf(e).MeetingRead(id)
+	m, rec, err := wr.MeetingRead(id)
 	if err != nil {
 		return err
 	}
+	ask := finalAsksSpeakers(info, m, rec, s.tm())
 	jctx, jcancel := context.WithCancel(ctx)
 	defer jcancel()
 	rctx, rcancel := context.WithTimeout(jctx, s.tm().jobReadyWait)
@@ -398,17 +585,45 @@ func (s *Recordings) replay(ctx context.Context, e *kb.Engine, id string, held [
 	if err != nil {
 		return err
 	}
-	start := extwire.TranscriptionFrame{Type: extwire.TFStart, Mode: extwire.TranscriptionReplay, Speed: 4,
-		Language: recordingLanguage(rec), Glossary: s.transcriptionGlossary(ctx, rec), At: extwire.F(float64(pos) / recordingwire.AudioRate)}
+	speed := float64(time.Second) / float64(s.tm().replaySecond) // four times real time, the replaySecond timing's default
+	start := extwire.TranscriptionFrame{Type: extwire.TFStart, Mode: extwire.TranscriptionReplay, Speed: speed,
+		Language: recordingLanguage(rec), Glossary: s.transcriptionGlossary(ctx, rec), At: extwire.F(float64(pos) / recordingwire.AudioRate),
+		Speakers: ask}
 	if err := jc.Send(rctx, start); err != nil {
 		jc.Close()
 		return err
 	}
-	if _, err := jc.AwaitReady(rctx); err != nil {
+	ready, err := jc.AwaitReady(rctx)
+	if err != nil {
 		jc.Close()
 		return err
 	}
 	rcancel()
+	exact := slices.Contains(ready.Features, extwire.TranscriptionExactTimes)
+	// labelling: the job tells speakers apart from here, until a window with sentences carries no label (the job gave
+	// them up; it never takes them up again).
+	labelling := ask && exact && slices.Contains(ready.Features, extwire.TranscriptionSpeakers)
+	if labelling {
+		s.hubTr.mu.Lock()
+		st.voiced = cmp.Or(ref, "built-in") + " transcription, final pass"
+		s.hubTr.mu.Unlock()
+	}
+	try := rec.Conv.Transcription.FinalTries
+	// window is the window from..to of the sentences read since the last one, with their voices while labelling.
+	window := func(from, to float64, kept bool, cur []kbwire.RecordingSegment, voices []recordingwire.SpeakerClusterID) finalWindow {
+		w := finalWindow{from: from, to: to, kept: kept, exact: exact}
+		if kept {
+			return w
+		}
+		w.sentences = cur
+		if labelling && len(cur) > 0 && !slices.ContainsFunc(voices, func(v recordingwire.SpeakerClusterID) bool { return v != "" }) {
+			labelling = false
+		}
+		if labelling {
+			w.separated, w.voices = true, voices
+		}
+		return w
+	}
 	for _, sg := range record { // the transcript of record, before the first audio
 		if sg.End <= doneTo || sg.Text == "" {
 			continue
@@ -449,6 +664,7 @@ func (s *Recordings) replay(ctx context.Context, e *kb.Engine, id string, held [
 	go func() {
 		defer close(exited)
 		var cur []kbwire.RecordingSegment
+		var voices []recordingwire.SpeakerClusterID // cur's
 		var usage float64
 		for {
 			f, err := jc.Read(jctx)
@@ -464,21 +680,23 @@ func (s *Recordings) replay(ctx context.Context, e *kb.Engine, id string, held [
 					if sg.Text != "" { // Persona's echo kept, marked (writers/echo.go)
 						sg.Echo = writers.EchoOf(tl, sg.Start, sg.End, sg.Text)
 						cur = append(cur, sg)
+						var v recordingwire.SpeakerClusterID
+						if f.Speaker != "" {
+							v = recordingwire.SpeakerClusterID(fmt.Sprintf("%d-%s", try, f.Speaker))
+						}
+						voices = append(voices, v)
 					}
 				}
 			case extwire.TFWindow:
 				if f.From != nil && f.To != nil {
-					w := finalWindow{from: *f.From, to: *f.To, kept: f.Kept}
-					if !f.Kept {
-						w.sentences = cur
-					}
-					cur = nil
+					w := window(*f.From, *f.To, f.Kept, cur, voices)
+					cur, voices = nil, nil
 					s.hubTr.mu.Lock()
 					st.windows = append(st.windows, w)
 					st.doneTo = max(st.doneTo, w.to)
 					doneTo := st.doneTo
 					s.hubTr.mu.Unlock()
-					s.finalProgress(e, id, doneTo)
+					s.finalProgress(wr, id, doneTo)
 				}
 			case extwire.TFAck:
 				if f.At != nil {
@@ -497,7 +715,7 @@ func (s *Recordings) replay(ctx context.Context, e *kb.Engine, id string, held [
 					st.billed = true // a failure from here is not "unreachable"
 					s.hubTr.mu.Unlock()
 					s.logf("recording %s: transcription usage %.1f s billed (replay job: %.1f s, %d session(s))", id, add, f.Seconds, f.Sessions)
-					s.addUsage(e, id, add)
+					s.addUsage(wr, id, add)
 				}
 			case extwire.TFWarning:
 				s.logf("recording %s: transcription warning %s", id, f.Code)
@@ -515,7 +733,7 @@ func (s *Recordings) replay(ctx context.Context, e *kb.Engine, id string, held [
 					for _, sg := range cur {
 						to = max(to, sg.End)
 					}
-					st.windows = append(st.windows, finalWindow{from: from, to: math.Nextafter(to, math.Inf(1)), sentences: cur})
+					st.windows = append(st.windows, window(from, math.Nextafter(to, math.Inf(1)), false, cur, voices))
 					st.doneTo = max(st.doneTo, to)
 					s.hubTr.mu.Unlock()
 				}
@@ -527,12 +745,14 @@ func (s *Recordings) replay(ctx context.Context, e *kb.Engine, id string, held [
 
 	buf := make([]byte, replayFrame)
 	ahead := int64(s.tm().replayAhead.Seconds() * recordingwire.AudioRate)
+	var holes [][2]int64
 	for {
 		for {
 			mu.Lock()
-			behind := pos - acked
+			ack := acked
 			mu.Unlock()
-			if behind <= ahead {
+			holes = pruneHoles(holes, ack)
+			if unackedSamples(ack, pos, holes) <= ahead {
 				break
 			}
 			left := s.tm().jobDoneWait - time.Since(time.Unix(0, heard.Load()))
@@ -552,7 +772,7 @@ func (s *Recordings) replay(ctx context.Context, e *kb.Engine, id string, held [
 			}
 			t.Stop()
 		}
-		n, err := writersOf(e).AudioRead(id, float64(pos)/recordingwire.AudioRate, buf)
+		n, err := wr.AudioRead(id, float64(pos)/recordingwire.AudioRate, buf)
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -564,6 +784,7 @@ func (s *Recordings) replay(ctx context.Context, e *kb.Engine, id string, held [
 			if next <= pos {
 				break
 			}
+			holes = append(holes, [2]int64{pos, next})
 			pos = next
 			if err := jc.Send(jctx, extwire.TranscriptionFrame{Type: extwire.TFSeek, At: extwire.F(float64(pos) / recordingwire.AudioRate)}); err != nil {
 				return sendFailed(err)
@@ -592,8 +813,8 @@ func (s *Recordings) replay(ctx context.Context, e *kb.Engine, id string, held [
 
 // finalProgress tells the apps how far recording id's final pass is (#13461): the end of the last window it finished,
 // once per window. A failure to write it costs only the progress shown.
-func (s *Recordings) finalProgress(e *kb.Engine, id string, doneTo float64) {
-	if _, err := writersOf(e).TranscriptionUpdate(id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
+func (s *Recordings) finalProgress(wr *writers.Writers, id string, doneTo float64) {
+	if _, err := wr.TranscriptionUpdate(id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
 		if t.State == recordingwire.TranscriptionFinishing {
 			t.FinalDone = max(t.FinalDone, doneTo)
 		}
@@ -603,12 +824,18 @@ func (s *Recordings) finalProgress(e *kb.Engine, id string, doneTo float64) {
 	}
 }
 
-// nextHeld is the first sample of the audio held after sample pos (-1: none).
+// nextHeld is the first sample of the audio held after sample pos (-1: none). The rule is livealgo.NextHeld.
 func nextHeld(held [][2]float64, pos int64) int64 {
-	for _, h := range held {
-		if from := int64(math.Round(h[0] * recordingwire.AudioRate)); from > pos {
-			return from
-		}
-	}
-	return -1
+	return livealgo.NextHeld(held, pos)
+}
+
+// unackedSamples returns how many samples of actual audio lie in [acked, sent), excluding empty holes that
+// were skipped over with seek. The rule is livealgo.UnackedSamples.
+func unackedSamples(acked, sent int64, holes [][2]int64) int64 {
+	return livealgo.UnackedSamples(acked, sent, holes)
+}
+
+// pruneHoles drops seeked-over holes that are already completely behind acked. The rule is livealgo.PruneHoles.
+func pruneHoles(holes [][2]int64, acked int64) [][2]int64 {
+	return livealgo.PruneHoles(holes, acked)
 }

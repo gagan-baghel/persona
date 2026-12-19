@@ -112,6 +112,9 @@ func TestHubHTTPDecisionsRoutes(t *testing.T) {
 	var gotBody map[string]any
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Persona-Client-Protocol") != "2" || r.Header.Get("X-Persona-Min-Hub-Protocol") != "1" {
+			t.Error("missing SDK protocol declaration")
+		}
 		gotAuth = r.Header.Get("Authorization")
 		gotMethod = r.Method
 		gotPath = r.URL.EscapedPath()
@@ -316,6 +319,58 @@ func TestHubHTTPNotifyRoute(t *testing.T) {
 	}
 }
 
+func TestHubHTTPNotifyOccurrence(t *testing.T) {
+	request := NotifyRequest{Title: "Meeting", ID: "current", OccurrenceKey: "time:2026-W53", Destination: &wire.NotifyDestination{Review: "2026-W53"}}
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, incoming *http.Request) {
+		var received NotifyRequest
+		if err := json.NewDecoder(incoming.Body).Decode(&received); err != nil || received.ID != request.ID ||
+			received.OccurrenceKey != request.OccurrenceKey || received.Destination == nil || *received.Destination != *request.Destination {
+			t.Errorf("notification: %+v, %v", received, err)
+		}
+		_ = json.NewEncoder(response).Encode(wire.NotifyResult{Duplicate: true, Reason: "already_accepted"})
+	}))
+	defer server.Close()
+	client, err := NewHubHTTPClient(server.URL, "pext_notify_fixture", WithHTTPClient(server.Client()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := client.SendNotify(t.Context(), request)
+	if err != nil || !result.Duplicate || result.Sent || result.Reason != "already_accepted" {
+		t.Fatalf("duplicate: %+v, %v", result, err)
+	}
+}
+
+func TestHubHTTPNotifyCategory(t *testing.T) {
+	const token = "pext_notify_category_fixture"
+	var bodies []map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"sent": true})
+	}))
+	defer srv.Close()
+
+	c, err := NewHubHTTPClient(srv.URL, token, WithHTTPClient(srv.Client()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SendNotify(context.Background(), NotifyRequest{Title: "Reminder", Category: "reminders"}); err != nil {
+		t.Fatalf("SendNotify with category: %v", err)
+	}
+	if _, err := c.SendNotify(context.Background(), NotifyRequest{Title: "Plain alert"}); err != nil {
+		t.Fatalf("SendNotify without category: %v", err)
+	}
+	if got := bodies[0]["category"]; got != "reminders" {
+		t.Fatalf("the category must marshal as \"category\", got body %#v", bodies[0])
+	}
+	if _, ok := bodies[1]["category"]; ok {
+		t.Fatalf("an empty category must be omitted, got body %#v", bodies[1])
+	}
+}
+
 func TestHubHTTPTodosRoutes(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	const token = "pext_todos_fixture"
@@ -443,7 +498,7 @@ func TestHubHTTPTodosRoutes(t *testing.T) {
 	if !list.Partial || !list.ClosedHasMore || list.ClosedNextCursor != "closed_2" || len(list.Todos) != 1 {
 		t.Fatalf("ListTodos result = %+v", list)
 	}
-	if list.Todos[0].ExternalRun == nil || list.Todos[0].ExternalRun.Status != TodoExternalRunStatusRunning || !list.Todos[0].ExternalRun.Status.Valid() {
+	if list.Todos[0].ExternalRun == nil || list.Todos[0].ExternalRun.Status != wire.TodoEventExternalRunStatusRunning || !list.Todos[0].ExternalRun.Status.Valid() {
 		t.Fatalf("ListTodos external_run = %+v", list.Todos[0].ExternalRun)
 	}
 	if list.Todos[0].Responsible == nil || list.Todos[0].Responsible.Name != "ci-runner" {
@@ -558,10 +613,10 @@ func TestHubHTTPTodosRoutes(t *testing.T) {
 	}
 
 	// 7. PutTodoExternalRun (validated with DisallowUnknownFields)
-	extRun := TodoExternalRun{
+	extRun := wire.TodoEventExternalRun{
 		Source:    "ci",
 		RunID:     "run-42",
-		Status:    TodoExternalRunStatusDone,
+		Status:    wire.TodoEventExternalRunStatusDone,
 		Summary:   "Build green",
 		URL:       "https://ci.example.com/runs/42",
 		UpdatedAt: now,
@@ -881,7 +936,7 @@ func TestHubHTTPPathEscapingAndTraversalRejection(t *testing.T) {
 		if _, err := c.RecordTodoOutcome(ctx, bad, TodoOutcomeRequest{Question: "q", Choice: "c"}); err == nil {
 			t.Errorf("RecordTodoOutcome(%q) succeeded, want error", bad)
 		}
-		if _, err := c.PutTodoExternalRun(ctx, bad, TodoExternalRun{Source: "ci", RunID: "r", Status: TodoExternalRunStatusRunning, UpdatedAt: time.Now().UTC()}); err == nil {
+		if _, err := c.PutTodoExternalRun(ctx, bad, wire.TodoEventExternalRun{Source: "ci", RunID: "r", Status: wire.TodoEventExternalRunStatusRunning, UpdatedAt: time.Now().UTC()}); err == nil {
 			t.Errorf("PutTodoExternalRun(%q) succeeded, want error", bad)
 		}
 		if _, err := c.DeleteTodoExternalRun(ctx, bad); err == nil {
@@ -913,7 +968,7 @@ func TestHubHTTPPathEscapingAndTraversalRejection(t *testing.T) {
 			return err
 		}, "/api/v1/todos/" + wantEscaped + "/decisions"},
 		{"PutTodoExternalRun", func() error {
-			_, err := c.PutTodoExternalRun(ctx, tricky, TodoExternalRun{Source: "ci", RunID: "r", Status: TodoExternalRunStatusRunning, UpdatedAt: time.Now().UTC()})
+			_, err := c.PutTodoExternalRun(ctx, tricky, wire.TodoEventExternalRun{Source: "ci", RunID: "r", Status: wire.TodoEventExternalRunStatusRunning, UpdatedAt: time.Now().UTC()})
 			return err
 		}, "/api/v1/todos/" + wantEscaped + "/external-run"},
 		{"DeleteTodoExternalRun", func() error { _, err := c.DeleteTodoExternalRun(ctx, tricky); return err }, "/api/v1/todos/" + wantEscaped + "/external-run"},
@@ -1098,15 +1153,15 @@ func TestHubHTTPEnumValidation(t *testing.T) {
 		t.Error("unknown OutsideDecisionSourceKind should not be valid")
 	}
 
-	for _, s := range []TodoExternalRunStatus{
-		TodoExternalRunStatusRunning, TodoExternalRunStatusWaiting, TodoExternalRunStatusDone,
-		TodoExternalRunStatusFailed, TodoExternalRunStatusCancelled,
+	for _, s := range []wire.TodoEventExternalRunStatus{
+		wire.TodoEventExternalRunStatusRunning, wire.TodoEventExternalRunStatusWaiting, wire.TodoEventExternalRunStatusDone,
+		wire.TodoEventExternalRunStatusFailed, wire.TodoEventExternalRunStatusCancelled,
 	} {
 		if !s.Valid() {
 			t.Errorf("%q should be valid", s)
 		}
 	}
-	if TodoExternalRunStatus("unknown").Valid() {
-		t.Error("unknown TodoExternalRunStatus should not be valid")
+	if wire.TodoEventExternalRunStatus("unknown").Valid() {
+		t.Error("unknown wire.TodoEventExternalRunStatus should not be valid")
 	}
 }

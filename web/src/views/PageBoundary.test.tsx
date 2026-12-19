@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 const reports = vi.hoisted(() => ({ list: [] as { error: unknown; boundary: string; chunk: boolean }[] }));
-vi.mock("../lib/error-reports", () => ({
+vi.mock("../lib/error-hook", () => ({
   reportBoundary: (error: unknown, boundary: string, chunk: boolean) => void reports.list.push({ error, boundary, chunk }),
 }));
 import { isChunkError, PageBoundary, reloadsFor } from "./PageBoundary";

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -83,7 +85,7 @@ func TestLarkSupervisedTerminalDialog(t *testing.T) {
 	if len(e.f.appParams(AppFeishu, FeishuPost)) != 0 || e.pushesOf(id) != 0 {
 		t.Fatal("the owner got the terminal card without an escalation")
 	}
-	if _, err := runJSON(t, e.s, "lead1", "ask_escalate", map[string]any{"todo_id": e.todo.ID, "reason": "The reader needs to choose the edition."}); err != nil {
+	if _, err := runJSON(t, e.s, "lead1", "ask_escalate", map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "recommend": "proceed", "todo_id": e.todo.ID, "reason": "The reader needs to choose the edition."}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "owner's Lark card", func() bool { return len(e.f.appParams(AppFeishu, FeishuPost)) > 0 })
@@ -123,6 +125,8 @@ func TestLarkSupervisedTerminalDialog(t *testing.T) {
 func TestLarkTerminalRoutingWithoutLeaders(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	e := newRouteEnv(t, nil, false)
+	// The ordinary question's terminal is listed blocked, as an asking one is; a screen card whose session is not is ended.
+	e.listed("mac", append(e.agents[:len(e.agents):len(e.agents)], proto.Session{SessionID: "unrelated-session", MachineID: "mac", Title: "Other work", Cwd: "/code/other", Status: proto.StatusBlocked, UpdatedAt: time.Now().UTC()})...)
 	screenAsk := func(id, session string) proto.Interaction {
 		ix := askQuestion(id, session)
 		ix.Kind, ix.Questions = proto.IxScreen, nil
@@ -141,7 +145,7 @@ func TestLarkTerminalRoutingWithoutLeaders(t *testing.T) {
 	if e.pushesOf(supervised.ID) != 0 || !e.lastShown(supervised.ID).Delegating {
 		t.Fatal("supervised terminal did not wait for its owning conversation")
 	}
-	args := map[string]any{"todo_id": e.todo.ID, "reason": "The reader must choose."}
+	args := map[string]any{"todo_id": e.todo.ID, "reason": "The reader must choose.", "recommend": "Proceed", "prior_decision": "none", "new_context": "new case"}
 	if _, err := runJSON(t, e.s, "unrelated", "ask_escalate", args); err == nil {
 		t.Fatal("unrelated conversation escalated this task")
 	}

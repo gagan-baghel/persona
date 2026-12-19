@@ -12,15 +12,15 @@ class AgentSyncReplayTests(unittest.TestCase):
                                       for time, revisions in updates))
 
     def replay_messages(self, *updates):
-        return self.replay_lines("".join(
-            json.dumps({"t": time, "msg": message}) + "\n" for time, message in updates
-        ))
+        return self.replay_bytes("".join(
+            json.dumps({"t": time, "msg": message}, ensure_ascii=False) + "\n" for time, message in updates
+        ).encode("utf-8"))
 
-    def replay_lines(self, recording_text):
+    def replay_bytes(self, recording_bytes):
         script = Path(__file__).with_name("agentsync_replay.py")
         with tempfile.TemporaryDirectory() as directory:
             recording = Path(directory) / "push.jsonl"
-            recording.write_text(recording_text)
+            recording.write_bytes(recording_bytes)
             return subprocess.run([sys.executable, "-B", str(script), str(recording)], capture_output=True,
                                   text=True, timeout=10)
 
@@ -34,10 +34,20 @@ class AgentSyncReplayTests(unittest.TestCase):
                        '{"t":3000,"msg":[]}', '{"t":3000,"msg":{"type":"sessions","machine_id":"fixture","sessions":[null]}}',
                        '{"t":3000,"msg":{"type":"revs","machine_id":"fixture","revs":[1]}}'):
             with self.subTest(broken=broken):
-                result = self.replay_lines(prefix + broken)
+                result = self.replay_bytes((prefix + broken).encode("utf-8"))
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stdout, "")
                 self.assertEqual(result.stderr, "invalid push recording at line 4\n")
+
+        result = self.replay_bytes(prefix.encode("utf-8") + b'{"t":3000,"msg":{"type":"\xff"}}\n')
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr, "invalid push recording at line 4\n")
+
+    def test_utf8_session_keys_remain_distinct(self):
+        result = self.replay((0, {"café": 1, "caffè": 1}), (30000, {"café": 2, "caffè": 2}))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("2 transcript changes over 0.0 min in 2 sessions", result.stdout)
 
     def test_other_pushes_do_not_need_session_fields(self):
         result = self.replay_messages((0, {"type": "hello"}),
@@ -66,6 +76,18 @@ class AgentSyncReplayTests(unittest.TestCase):
         result = self.replay((0, {"a": 1}))
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr, "no transcript changes in the recording\n")
+
+    def test_backwards_timestamp_reports_the_recording_line_without_statistics(self):
+        result = self.replay((0, {"a": 1}), (2000, {"a": 2}), (1000, {"a": 3}))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr, "invalid push recording at line 3: timestamp moved backwards\n")
+
+    def test_separate_records_can_share_a_timestamp(self):
+        result = self.replay((0, {"a": 1}), (1000, {"a": 2}), (1000, {"a": 3}))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("2 transcript changes", result.stdout)
+        self.assertIn("pulls 1 before, 1 after", result.stdout)
 
     def test_working_pacing_uses_state_and_accepts_legacy_status(self):
         for fields, working, after in (({"status": "idle", "state": "working"}, 3, 60),

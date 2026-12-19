@@ -29,6 +29,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -46,7 +47,7 @@ import persona.core.contracts.api.HubConnection
 /** #4055 AC2: a transient, not-yet-restored false pairing is not an unpair event or permission to resume early. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [35])
 class NotificationRuntimePairingRestoreTest {
     private lateinit var app: Application
     private val scopes = mutableListOf<CoroutineScope>()
@@ -181,6 +182,98 @@ class NotificationRuntimePairingRestoreTest {
         restoredScope = "hub/generation"
         pairing.completeRestore()
         assertEquals(saved, withContext(Dispatchers.IO) { withTimeout(5_000) { waiting.await() } })
+    }
+
+    @Test fun failingPairingRestoreDoesNotCrashRuntimeOrFleetFeed() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val saved = FleetState(phase = "working", working = 1)
+        val savedJson = JsonCodec.encodeToString(FleetState.serializer(), saved)
+        val fleetPrefs = app.getSharedPreferences("fleet", Context.MODE_PRIVATE)
+        fleetPrefs.edit().putString("pairing", "hub/generation").putString("snapshot", savedJson).commit()
+        val failingPairing = object : persona.core.contracts.api.PairingService {
+            override val isPaired = MutableStateFlow(false)
+            override suspend fun restore() { throw IllegalStateException("corrupt pairing store") }
+            override suspend fun pair(request: persona.core.contracts.api.PairingRequest) = error("unused")
+            override suspend fun unpair() = error("unused")
+        }
+        val journal = ExitJournal(app)
+        val sessions = object : persona.core.contracts.api.SessionsRepository {
+            override val machines = MutableStateFlow<List<Machine>>(emptyList())
+            override val sessions = MutableStateFlow<List<Session>>(emptyList())
+            override suspend fun refresh() = Unit
+        }
+        val notifications = object : NotificationPreferencesSource {
+            override val preferences = MutableStateFlow<DeviceNotificationPreferences?>(null)
+            override suspend fun refreshPreferences() = preferences.value
+        }
+        val notifier = Notifier(app, sessions, notifications)
+        val feed = FleetFeed(app, connection(), failingPairing, object : FleetSource {
+            override fun pairing() = "hub/generation"
+            override suspend fun fetch() = saved
+        })
+        val runtime = NotificationRuntime(app, failingPairing, journal, notifier, feed, sessions, ResidentConnectionRequests(app))
+        for (owner in listOf(notifier, feed, runtime)) scopes += ReflectionHelpers.getField<CoroutineScope>(owner, "scope")
+
+        runtime.start()
+        runtime.onForeground()
+        runtime.onUserInteraction()
+        runtime.resume()
+        advanceUntilIdle()
+
+        assertEquals("Failing restore must keep saved fleet snapshot intact", savedJson, fleetPrefs.getString("snapshot", null))
+        assertNull(shadowOf(app).nextStartedService)
+    }
+
+    @Test fun hubServiceStopsCleanlyWhenPairingRestoreFails() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val failingPairing = object : persona.core.contracts.api.PairingService {
+            override val isPaired = MutableStateFlow(false)
+            override suspend fun restore() { throw IllegalStateException("corrupt restore") }
+            override suspend fun pair(request: persona.core.contracts.api.PairingRequest) = error("unused")
+            override suspend fun unpair() = error("unused")
+        }
+        val sessions = object : persona.core.contracts.api.SessionsRepository {
+            override val machines = MutableStateFlow<List<Machine>>(emptyList())
+            override val sessions = MutableStateFlow<List<Session>>(emptyList())
+            override suspend fun refresh() = Unit
+        }
+        val notifications = object : NotificationPreferencesSource {
+            override val preferences = MutableStateFlow<DeviceNotificationPreferences?>(null)
+            override suspend fun refreshPreferences() = preferences.value
+        }
+        val interactions = object : persona.core.contracts.api.InteractionCenter {
+            override val pending = MutableStateFlow<List<persona.core.contracts.Interaction>>(emptyList())
+            override suspend fun refresh() = Unit
+            override suspend fun resolve(id: String, resolution: persona.core.contracts.Resolution) = Unit
+        }
+        val connection = connection()
+        val notifier = Notifier(app, sessions, notifications)
+        val feed = FleetFeed(app, connection, failingPairing, object : FleetSource {
+            override fun pairing() = null
+            override suspend fun fetch() = FleetState()
+        })
+        val service = Robolectric.buildService(TestHubService::class.java).get().apply {
+            this.connection = connection
+            this.pairing = failingPairing
+            this.notifier = notifier
+            this.journal = ExitJournal(app)
+            this.interactions = interactions
+            this.sessions = sessions
+            this.notificationPreferences = notifications
+            this.fleet = feed
+        }
+        for (owner in listOf(notifier, feed)) scopes += ReflectionHelpers.getField<CoroutineScope>(owner, "scope")
+        scopes += ReflectionHelpers.getField<CoroutineScope>(service, "scope")
+
+        val result = service.onStartCommand(null, 0, 1)
+        advanceUntilIdle()
+
+        assertEquals(android.app.Service.START_STICKY, result)
+        assertTrue("HubService must stop itself instead of crashing when pairing.restore() fails", shadowOf(service).isStoppedBySelf)
+    }
+
+    class TestHubService : HubService() {
+        override fun onCreate() = Unit
     }
 
     private fun markUserStopped() {

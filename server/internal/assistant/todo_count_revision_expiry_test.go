@@ -1,12 +1,13 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"net/http"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // TestTodoCountRevisionFencesClockExpiredBoardPostgres is the regression for issue #18901. A clock-driven projection
@@ -22,21 +23,18 @@ func TestTodoCountRevisionFencesClockExpiredBoardPostgres(t *testing.T) {
 	external := e.create("Check the release job")
 	other := e.create("Write the notes")
 	extPath := "/api/v1/todos/" + external.ID
-
 	// A seen completed external run that is still inside the just-finished window lands in Pending review.
 	e.must(http.MethodPut, extPath+"/seen", "")
 	at := clock.Now().UTC().Add(-time.Minute)
 	e.must(http.MethodPut, extPath+"/external-run", externalRunBody("workflow", "run-1", assistantwire.TodoExternalRunStatusRunning, at))
 	e.must(http.MethodPut, extPath+"/external-run", externalRunBody("workflow", "run-1", assistantwire.TodoExternalRunStatusDone, at.Add(time.Second)))
 	e.must(http.MethodPut, extPath+"/seen", "")
-
 	before := readTodoBoardForTest(t, e)
 	if before.Board == nil || before.Board.Counts.PendingReview != 1 || before.Board.Counts.Todo != 1 || before.CountRevision == "" {
 		t.Fatalf("fixture did not produce the T0 pending-review board: counts=%+v rev=%q", before.Board.Counts, before.CountRevision)
 	}
 	r0 := before.CountRevision
 	writes := e.s.trevision.writes.Load()
-
 	// Advance the view clock past the 24h just-finished window. The row reclassifies to Todo using the clock alone.
 	clock.advance(25 * time.Hour)
 	afterClock := readTodoBoardForTest(t, e)
@@ -59,7 +57,7 @@ func TestTodoCountRevisionFencesClockExpiredBoardPostgres(t *testing.T) {
 	}
 
 	// PATCH the unrelated todo done. The bounded delta covers only that row; the base revision must name the
-	// current-clock full board (R1), not the stale T0 revision (R0).
+	// current-clock full board, not the stale T0 revision.
 	resp := e.must(http.MethodPatch, "/api/v1/todos/"+other.ID, `{"done":true}`)
 	var write todoWriteResponse
 	if err := json.Unmarshal(resp.Body.Bytes(), &write); err != nil {
@@ -100,34 +98,6 @@ func TestTodoCountRevisionFencesClockExpiredBoardPostgres(t *testing.T) {
 	}
 }
 
-// TestTodoCountRevisionFingerprintStableAndDistinct is the store-agnostic unit guard for the count segment: the same
-// totals mint the same revision, different totals mint different revisions, and the instance/writes/settings prefix
-// is preserved.
-func TestTodoCountRevisionFingerprintStableAndDistinct(t *testing.T) {
-	e := newTodoEnv(t, &memStore{})
-	setTodosV2Enabled(t, e.s, true)
-	cfg, _ := e.s.settingsLastGood(t.Context())
-	c1 := assistantwire.TodoBoardCounts{PendingReview: 1, Todo: 1, OpenTotal: 2}
-	c2 := assistantwire.TodoBoardCounts{PendingReview: 0, Todo: 2, OpenTotal: 2}
-	rA := e.s.todoCountRevision(7, cfg, c1)
-	rA2 := e.s.todoCountRevision(7, cfg, c1)
-	rB := e.s.todoCountRevision(7, cfg, c2)
-	rWrite := e.s.todoCountRevision(8, cfg, c2)
-	if rA != rA2 {
-		t.Fatalf("same counts must be stable: %q vs %q", rA, rA2)
-	}
-	if rA == rB {
-		t.Fatalf("different counts must differ: %q", rA)
-	}
-	if rB == rWrite {
-		t.Fatalf("different write counters must differ: %q", rB)
-	}
-	// Four opaque segments: instance.writes.settings.counts.
-	if got := len(splitRevisionSegments(rA)); got != 4 {
-		t.Fatalf("revision %q has %d segments, want 4", rA, got)
-	}
-}
-
 func addBoardCounts(a, b assistantwire.TodoBoardCounts) assistantwire.TodoBoardCounts {
 	return assistantwire.TodoBoardCounts{
 		NeedsYou:      a.NeedsYou + b.NeedsYou,
@@ -141,16 +111,4 @@ func addBoardCounts(a, b assistantwire.TodoBoardCounts) assistantwire.TodoBoardC
 		Cancelled:     a.Cancelled + b.Cancelled,
 		OpenTotal:     a.OpenTotal + b.OpenTotal,
 	}
-}
-
-func splitRevisionSegments(r string) []string {
-	var out []string
-	start := 0
-	for i := 0; i < len(r); i++ {
-		if r[i] == '.' {
-			out = append(out, r[start:i])
-			start = i + 1
-		}
-	}
-	return append(out, r[start:])
 }

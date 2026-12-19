@@ -34,7 +34,11 @@ final class ExtensionSettingsLayoutTests: XCTestCase {
                 for (heading, _) in visible where seen.insert(heading).inserted { ordered.append(heading) }
                 let removal = app.buttons["extension-uninstall"]
                 if removal.exists && removal.isHittable {
-                    XCTAssertFalse(removal.isEnabled, "A safe removal preview is unavailable")
+                    if id == "example-gateway" {
+                        XCTAssertTrue(removal.isEnabled, "Market-installed extensions can be uninstalled from settings")
+                    } else {
+                        XCTAssertFalse(removal.isEnabled, "Built-in and externally configured extensions cannot be uninstalled here")
+                    }
                     break
                 }
                 app.swipeUp()

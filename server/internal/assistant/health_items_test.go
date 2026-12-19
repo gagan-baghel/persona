@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -29,7 +31,7 @@ func TestHealthClaudeMDUsesItems(t *testing.T) {
 		if err := st.PutSetting(ctx, "health.items", map[string]any{"items": tc.items, "revision": 1}); err != nil {
 			t.Fatal(err)
 		}
-		got := s.healthClaudeMD(ctx, "server")
+		got := s.healthPrompt(ctx, "server").Render()
 		if strings.Contains(got, "**喝水**") != tc.water || strings.Contains(got, "**蛋白质**") != tc.protein ||
 			strings.Contains(got, "记下约 N 克") != tc.protein || strings.Contains(got, "喝水提醒在喝水详情页") != tc.water {
 			t.Fatalf("instructions ignored items %v: %s", tc.items, got)

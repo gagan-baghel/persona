@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { composerModes, mockComposerPlacements } from "../../test/composer-placements";
 // A Persona conversation's own approval card is in the chat, above the composer (#4883): its first Bash waited for
 // approval while the card sat only in the closed Needs you tray, and the owner thought the assistant had hung. The
 // card says it waits for the user's approval, Allow ends it, and Needs you still counts it with a row that leads to it.
@@ -26,7 +27,7 @@ vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<
 vi.mock("../../lib/router", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/router")>(), useRoute: () => ({ name: "persona", sid: "c1" }) }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
 
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { getState, reset, upsertSession } = await import("../../lib/store");
 const { t } = await import("../../i18n");
 const { ago } = await import("../../lib/format");
@@ -133,12 +134,18 @@ describe("an assistant-owned approval question", () => {
     expect(fetcher.mock.calls.some(([url]) => String(url).endsWith(`/interactions/${prepared.id}/resolve`))).toBe(false);
     expect(area()).toBeNull();
     expect(getState().interactions.some((i) => i.id === prepared.id)).toBe(true);
+    expect(button(t("chat-interactions.allow"))!.disabled).toBe(true);
+    act(() => {
+      const input = host.querySelector<HTMLInputElement>('input[type="password"]')!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "synthetic-app-password");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     act(() => button(t("chat-interactions.allow"))!.click());
     act(() => button(t("approval-impact.confirm"))!.click());
     await flush();
     const allows = fetcher.mock.calls.filter(([url]) => String(url).endsWith(`/interactions/${prepared.id}/resolve`));
     expect(allows.length).toBe(1);
-    expect(JSON.parse(String((allows[0][1] as RequestInit).body))).toMatchObject({ allow: true });
+    expect(JSON.parse(String((allows[0][1] as RequestInit).body))).toMatchObject({ allow: true, values: { password: "synthetic-app-password" } });
   });
 
   it("preserves a failed draft and retries it under the same delivery ID", async () => {
@@ -148,6 +155,12 @@ describe("an assistant-owned approval question", () => {
     act(() => button(t("approval-question.send"))!.click());
     await flush();
     expect(area()?.value).toBe("  keep every surrounding character  ");
+    expect(button(t("chat-interactions.allow"))!.disabled).toBe(true);
+    act(() => {
+      const input = host.querySelector<HTMLInputElement>('input[type="password"]')!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "synthetic-app-password");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     expect(button(t("chat-interactions.allow"))!.disabled).toBe(false);
     act(() => button(t("approval-question.send"))!.click());
     await flush();
@@ -195,6 +208,8 @@ describe("a Persona conversation's own approval card (#4883)", () => {
     upsertSession({ machine_id: "hub", session_id: "c1", title: "Persona", status: "done", state: "needs_you", assistant: true, agent: "claude" } as Session);
     act(() => root.render(<ChatView mid="hub" sid="c1" assistant onToggleSidebar={() => {}} />));
     await flush();
+    // SegmentView loads SourceMessage lazily, and SourceMessage loads some of its parts lazily too (#29142): wait for both.
+    for (let i = 0; i < 2; i++) await act(async () => vi.dynamicImportSettled());
 
     const source = host.querySelector('[data-message-source="conversation"]');
     const disclosure = source?.querySelector<HTMLButtonElement>("button[aria-expanded]");
@@ -215,8 +230,10 @@ describe("a Persona conversation's own approval card (#4883)", () => {
     expect(host.querySelector("[data-tray-list]")).toBeNull();
     expect(card()).not.toBeNull();
     expect(host.querySelector("[data-decision-pager]")?.contains(card())).toBe(true);
-    expect(card()?.textContent).toContain(t("chat-interactions.permission_kicker"));
-    expect(card()?.textContent).toContain("ssh vps");
+    expect(card()?.textContent).toContain(t("approval-action.action_remote_command"));
+    // Details opens beside the chat (a sheet here, #24195)
+    act(() => card()!.querySelector<HTMLButtonElement>("[data-testid=approval-details-toggle]")!.click());
+    expect(document.querySelector("[data-approval-command]")?.textContent).toContain("ssh vps");
     expect(button(t("chat-interactions.allow"))).toBeDefined();
     expect(button(t("chat-interactions.deny"))).toBeDefined();
   });
@@ -275,7 +292,8 @@ describe("a Persona conversation's own approval card (#4883)", () => {
     expect(host.querySelectorAll("[data-card]")).toHaveLength(2);
   });
 
-  it("reduces the next-unanswered count as either kind of card is answered, then hides it", async () => {
+  it.each(composerModes)("counts unanswered approvals and questions as either is answered (%s)", async (mode) => {
+    mockComposerPlacements(mode);
     withWorker();
     Object.assign(getState(), { interactions: [workerBash, workerQuestion], answered: {} });
     act(() => root.render(<ChatView mid="hub" sid="c1" assistant onToggleSidebar={() => {}} />));
@@ -305,7 +323,8 @@ describe("a Persona conversation's own approval card (#4883)", () => {
     expect(jaTasks.next_unanswered).toBe("次の回答待ち");
   });
 
-  it("ends once allowed, and the chat goes on", async () => {
+  it.each(composerModes)("ends once allowed, and the chat goes on (%s)", async (mode) => {
+    mockComposerPlacements(mode);
     act(() => root.render(<ChatView mid="hub" sid="c1" assistant onToggleSidebar={() => {}} />));
     await flush();
     act(() => button(t("chat-interactions.allow"))!.click());
@@ -344,13 +363,13 @@ describe("cards the chat's own turn waits on", () => {
     }
   });
 
-  it("omits unavailable Skip, keeps the plain reason, and leaves hand-back available", async () => {
+  it("omits unavailable Skip and redundant permission skip copy while leaving hand-back available", async () => {
     Object.assign(getState(), { interactions: [bash, question], answered: {} });
     act(() => root.render(<ChatView mid="hub" sid="c1" assistant onToggleSidebar={() => {}} />));
     await flush();
     const skip = () => [...(card(bash.id)?.querySelectorAll<HTMLButtonElement>("[data-decision-actions] button") ?? [])].find((b) => b.textContent?.trim() === t("chat-interactions.decision_skip_label"));
     expect(skip()).toBeUndefined();
-    expect(card(bash.id)?.textContent).toContain(t("chat-interactions.decision_skip_permission"));
+    expect(card(bash.id)?.textContent).not.toContain(t("chat-interactions.decision_skip_permission"));
     expect(card(bash.id)?.textContent?.toLowerCase()).not.toContain("terminal");
     expect(card(bash.id)?.querySelector(`[aria-label="${t("chat-interactions.hand_back")}"]`)).not.toBeNull();
     act(() => above()!.querySelector<HTMLButtonElement>(`[aria-label="${t("assistant-tasks.next_decision")}"]`)!.click());
@@ -362,7 +381,7 @@ describe("cards the chat's own turn waits on", () => {
     act(() => root.render(<ChatView mid="hub" sid="c1" assistant onToggleSidebar={() => {}} />));
     await flush();
     act(() => above()!.querySelector<HTMLButtonElement>(`[aria-label="${t("assistant-tasks.next_decision")}"]`)!.click());
-    const skip = [...(card(skippableQuestion.id)?.querySelectorAll<HTMLButtonElement>("[data-decision-actions] button") ?? [])]
+    const skip = [...(card(skippableQuestion.id)?.querySelectorAll<HTMLButtonElement>("[data-card-actions] button") ?? [])]
       .find((b) => b.textContent?.trim() === t("chat-interactions.decision_skip_label"));
     expect(skip).toBeDefined();
     expect(skip?.disabled).toBe(false);
@@ -419,7 +438,7 @@ describe("cards the chat's own turn waits on", () => {
     expect(above()?.querySelector("[data-scroll-box]")?.className).toContain("overflow-y-auto");
     // answerable in place, and not counted or listed behind the capsule as well
     expect(card(question.id)!.querySelector("button")).not.toBeNull();
-    expect(needs.textContent).toBe(t("assistant-tasks.tray_needs_you"));
+    expect(needs.textContent).toBe(t("lib-state-labels.needs_you"));
     expect(nextOwn()).toBeNull();
     act(() => needs.click());
     expect(host.querySelector(`[data-own-ask="${bash.id}"]`)).toBeNull();
@@ -447,6 +466,196 @@ describe("cards the chat's own turn waits on", () => {
     expect(host.querySelector(`[data-own-ask="${workerBash.id}"]`)).not.toBeNull();
     expect(host.querySelector(`[data-own-ask="${workerQuestion.id}"]`)).not.toBeNull();
     expect(host.querySelector(`[data-own-ask="${bash.id}"]`)).toBeNull();
+  });
+});
+
+describe("the Assistant decision pager while reading the transcript", () => {
+  const panel = () => host.querySelector("[data-decision-pager]");
+  const capsule = () => host.querySelector<HTMLButtonElement>("[data-decision-entry]")!;
+  const jump = () => host.querySelector<HTMLButtonElement>("[data-jump-pill]")!;
+  const field = () => panel()?.querySelector<HTMLInputElement>("input") ?? null;
+  const draw = () => act(() => root.render(<ChatView mid="hub" sid="c1" assistant onToggleSidebar={() => {}} />));
+
+  async function chat(interactions: Interaction[] = [question]) {
+    let resizeView: () => void = () => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(el: Element) {
+        if (el.matches("[data-chat-scroll]")) resizeView = () => this.callback([], this as ResizeObserver);
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)", addEventListener() {}, removeEventListener() {},
+    }));
+    Object.assign(getState(), { interactions });
+    draw();
+    await flush();
+    expect(panel()).not.toBeNull();
+    const view = host.querySelector<HTMLDivElement>("[data-chat-scroll]")!;
+    const maxTop = () => view.scrollHeight - view.clientHeight;
+    let top = 0;
+    Object.defineProperties(view, {
+      scrollHeight: { get: () => 2200 },
+      clientHeight: { get: () => panel() ? 460 : 720 },
+      scrollTop: { get: () => top, set: (next: number) => { top = Math.max(0, Math.min(next, maxTop())); } },
+    });
+    const scroll = () => view.dispatchEvent(new Event("scroll"));
+    const resize = () => act(() => {
+      view.scrollTop = view.scrollTop; // the browser clamps when the decision viewport grows
+      resizeView();
+      scroll();
+    });
+    resize();
+    expect(view.scrollTop).toBe(maxTop());
+    const wheel = (deltaY: number) => act(() => {
+      view.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true }));
+      view.scrollTop += deltaY;
+      scroll();
+    });
+    return { view, maxTop, wheel, resize };
+  }
+
+  it("saves the typed draft, protects its focus, and restores it on a natural return", async () => {
+    const { view, maxTop, wheel, resize } = await chat();
+    const input = field()!;
+    act(() => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Try the smaller example first");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    wheel(-480);
+    expect(document.activeElement).toBe(input);
+    expect(field()).toBe(input);
+    act(() => input.blur());
+    wheel(-140);
+    expect(panel()).toBeNull();
+    expect(capsule().getAttribute("aria-expanded")).toBe("false");
+    resize();
+    wheel(900);
+    expect(capsule().getAttribute("aria-expanded")).toBe("true");
+    expect(field()?.value).toBe("Try the smaller example first");
+    resize();
+    expect(view.scrollTop).toBe(maxTop());
+    expect(panel()).not.toBeNull();
+    expect(jump()).toBeNull();
+  });
+
+  it("keeps a manual fold through upward scrolling, a natural return and Jump to Bottom", async () => {
+    const { wheel, resize } = await chat();
+    const collapse = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-interactions.decision_collapse")}"]`)!;
+    act(() => { collapse.focus(); collapse.click(); });
+    expect(document.activeElement).toBe(capsule());
+    resize();
+    wheel(-500);
+    wheel(500);
+    expect(panel()).toBeNull();
+    wheel(-500);
+    act(() => jump().click());
+    expect(panel()).toBeNull();
+    expect(jump()).toBeNull();
+  });
+
+  it("keeps a manual reopen while reading, then folds again on new upward movement", async () => {
+    const { view, maxTop, wheel, resize } = await chat();
+    wheel(-500);
+    resize();
+    expect(panel()).toBeNull();
+    act(() => capsule().click());
+    resize();
+    expect(panel()).not.toBeNull();
+    wheel(40);
+    expect(panel()).not.toBeNull();
+    wheel(-40);
+    resize();
+    expect(panel()).toBeNull();
+    act(() => jump().click());
+    resize();
+    expect(view.scrollTop).toBe(maxTop());
+    expect(panel()).not.toBeNull();
+  });
+
+  it("keeps plan feedback across paging and folding, but not for a replacement plan", async () => {
+    const plan = { ...bash, id: "ix_plan", kind: "plan", plan: "First proposal" } as Interaction;
+    await chat([plan, question]);
+    const navigate = (direction: "next" | "previous") => act(() => panel()!.querySelector<HTMLButtonElement>(`[aria-label="${t(`assistant-tasks.${direction}_decision`)}"]`)!.click());
+    const feedback = () => panel()?.querySelector<HTMLInputElement>(`input[placeholder="${t("chat-interactions.feedback_placeholder")}"]`);
+    act(() => button(t("chat-interactions.request_changes"))!.click());
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(feedback(), "Keep the simpler proposal");
+      feedback()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    navigate("next");
+    expect(feedback()).toBeNull();
+    navigate("previous");
+    expect(feedback()?.value).toBe("Keep the simpler proposal");
+    act(() => capsule().click());
+    expect(panel()).toBeNull();
+    act(() => capsule().click());
+    expect(feedback()?.value).toBe("Keep the simpler proposal");
+    Object.assign(getState(), { interactions: [{ ...plan, plan: "Replacement proposal" }, question] });
+    draw();
+    await flush();
+    expect(feedback()).toBeNull();
+    act(() => button(t("chat-interactions.request_changes"))!.click());
+    expect(feedback()?.value).toBe("");
+  });
+
+  it("keeps a permission question and its retry ID when paging, then clears it on success while folded", async () => {
+    const permission = { ...bash, can_clarify: true };
+    await chat([permission, question]);
+    const area = () => panel()?.querySelector<HTMLTextAreaElement>("[data-approval-question] textarea");
+    const haveQuestion = () => button(t("chat-interactions.have_question"))!.click();
+    await act(async () => { haveQuestion(); await import("./ApprovalQuestion"); });
+    await flush();
+    const text = "  Why run that check?  ";
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area(), text);
+      area()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    fetcher.mockResolvedValueOnce(new Response("{}", { status: 400 }));
+    act(() => button(t("approval-question.send"))!.click());
+    await flush();
+    act(() => panel()!.querySelector<HTMLButtonElement>(`[aria-label="${t("assistant-tasks.next_decision")}"]`)!.click());
+    expect(area()).toBeNull();
+    act(() => panel()!.querySelector<HTMLButtonElement>(`[aria-label="${t("assistant-tasks.previous_decision")}"]`)!.click());
+    expect(area()?.value).toBe(text);
+    let finish!: (response: Response) => void;
+    fetcher.mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; }));
+    act(() => button(t("approval-question.send"))!.click());
+    act(() => capsule().click());
+    expect(panel()).toBeNull();
+    await act(async () => finish(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } })));
+    act(() => capsule().click());
+    expect(area()).toBeNull();
+    const attempts = fetcher.mock.calls.filter(([url]) => String(url).endsWith(`/interactions/${permission.id}/clarify`));
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1][1].body).toEqual(attempts[0][1].body);
+    await act(async () => haveQuestion());
+    expect(area()?.value).toBe("");
+  });
+
+  it("ignores the fold's own clamping, and counts only new cards until the next downward gesture", async () => {
+    const { view, maxTop, wheel, resize } = await chat([question, skippableQuestion]);
+    wheel(-26);
+    expect(panel()).not.toBeNull();
+    expect(jump().closest("[data-chat-dock]")).not.toBeNull();
+    wheel(-40);
+    resize();
+    expect(view.scrollTop).toBe(maxTop());
+    expect(panel()).toBeNull();
+    expect(capsule().textContent).not.toContain("+");
+    Object.assign(getState(), { interactions: [bash, question, skippableQuestion] });
+    draw();
+    await flush();
+    expect(capsule().textContent).toContain("+1");
+    wheel(40);
+    resize();
+    expect(panel()).not.toBeNull();
+    expect(capsule().textContent).not.toContain("+1");
+    expect(view.scrollTop).toBe(maxTop());
+    expect(jump()).toBeNull();
   });
 });
 

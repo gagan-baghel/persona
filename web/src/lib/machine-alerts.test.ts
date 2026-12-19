@@ -3,7 +3,11 @@
 // and how far apart two builds are.
 import { afterEach, describe, expect, it } from "vitest";
 import { initI18n } from "../i18n";
-import { alertLabel, alertTitle, buildGap, buildTime, concernOf, gapText, loadDefinition, machineAlerts, offlineReason, orderMachines, perCoreLabel, perCoreText, readings, worst, type MachineAlert } from "./machine-alerts";
+import {
+  LAUNCHER_HEALTH_STALE_MS, alertLabel, alertTitle, buildGap, buildTime, concernOf, gapText,
+  launcherFailing, launcherHealthStale, loadDefinition, machineAlerts, offlineReason, orderMachines,
+  perCoreLabel, perCoreText, readings, worst, type LauncherHealthRecord, type MachineAlert,
+} from "./machine-alerts";
 import type { Machine, MachineMetrics } from "./types";
 
 const GB = 1024 ** 3;
@@ -169,5 +173,121 @@ describe("builds", () => {
     expect(gapText(-5 * 3600_000)).toBe("5 小时");
     expect(gapText(10_000)).toBe("1 分钟");
     expect(buildGap("dev", "v1-202611110815")).toBeUndefined();
+  });
+});
+
+describe("machine problems from the node (#20496)", () => {
+  type Latest = NonNullable<MachineMetrics["latest"]>;
+  const latest = (problems: NonNullable<Latest["problems"]>, over: Partial<Latest> = {}) => metrics({ t: 1, disk_used: 10, disk_total: 100, ...over, problems });
+
+  it("turns each problem into an alert with the node's severity, the limits before memory and disk", () => {
+    const a = machineAlerts({ machine: machine(), metrics: latest([
+      { kind: "disk", severity: "warning", used: 99 * GB, limit: 100 * GB, mount: "/", holds: ["persona"] },
+      { kind: "open_files", severity: "warning", used: 930, limit: 1024 },
+      { kind: "processes", severity: "critical", used: 2666, limit: 2666, culprit: "Helper", culprit_count: 900 },
+    ]) });
+    expect(kinds(a)).toEqual(["processes:critical", "open_files:warning", "disk:warning"]);
+    expect(a[0]).toMatchObject({ used: 2666, limit: 2666, culprit: "Helper", culpritCount: 900 });
+    expect(a[2]).toMatchObject({ used: 99 * GB, limit: 100 * GB, mount: "/" });
+  });
+
+  it("lets a full disk the node reports speak for the disks, even when the total looks fine", () => {
+    // a large data disk mostly empty and a full root disk: 10% used in all, the root's floor still breached
+    const a = machineAlerts({ machine: machine(), metrics: latest([{ kind: "disk", severity: "critical", used: 100 * GB - 100 * 1024 ** 2, limit: 100 * GB, mount: "/" }]) });
+    expect(kinds(a)).toEqual(["disk:critical"]);
+    expect(alertLabel(a[0])).toBe("磁盘空间不足 · 剩 100 MB");
+    // the node's disk replaces the percentage one, never both
+    const both = machineAlerts({ machine: machine(), metrics: latest([{ kind: "disk", severity: "warning", used: 99 * GB, limit: 100 * GB }], { disk_used: 95, disk_total: 100 }) });
+    expect(kinds(both)).toEqual(["disk:warning"]);
+    expect(both[0].used).toBe(99 * GB);
+  });
+
+  it("keeps the worse of two disks, and the percentage alert when the node reports none", () => {
+    const two = machineAlerts({ machine: machine(), metrics: latest([
+      { kind: "disk", severity: "warning", used: 99 * GB, limit: 100 * GB, mount: "/" },
+      { kind: "disk", severity: "warning", used: 1999 * GB, limit: 2000 * GB, mount: "/data" },
+      { kind: "disk", severity: "critical", used: 8 * GB, limit: 8 * GB, mount: "/tmp" },
+    ]) });
+    expect(two.map((x) => x.mount)).toEqual(["/tmp"]);
+    expect(kinds(machineAlerts({ machine: machine(), metrics: latest([], { disk_used: 95, disk_total: 100 }) }))).toEqual(["disk:critical"]);
+  });
+
+  it("ignores a kind or severity it does not know, a problem without a limit, and an offline computer's", () => {
+    const odd = latest([
+      { kind: "inodes", severity: "critical", used: 1, limit: 1 },
+      { kind: "processes", severity: "dire", used: 1, limit: 1 },
+      { kind: "open_files", severity: "critical", used: 5, limit: 0 },
+    ]);
+    expect(machineAlerts({ machine: machine(), metrics: odd })).toEqual([]);
+    const off = machineAlerts({ machine: machine({ online: false }), metrics: latest([{ kind: "processes", severity: "critical", used: 1, limit: 1 }]) });
+    expect(kinds(off)).toEqual(["offline:critical"]);
+  });
+
+  it("names the limits and their counts in the chip, in the reader's language", async () => {
+    const processes: MachineAlert = { kind: "processes", severity: "critical", used: 2666, limit: 2666 };
+    expect(alertLabel(processes)).toBe("进程太多 · 2,666 / 2,666");
+    expect(concernOf(machine(), [processes], 0)).toBe("critical");
+    await initI18n("en");
+    expect(alertLabel(processes)).toBe("Too many processes · 2,666 of 2,666");
+    expect(alertLabel({ kind: "open_files", severity: "warning", used: 9300, limit: 10240 })).toBe("Too many open files · 9,300 of 10,240");
+    expect(alertLabel({ kind: "disk", severity: "warning", used: 99 * GB, limit: 100 * GB })).toBe("Disk almost full · 1.00 GB free");
+    expect(alertTitle({ kind: "processes" })).toBe("Too many processes");
+    await initI18n("zh-Hans");
+  }, 30_000);
+});
+
+describe("launcherHealthStale and launcherFailing", () => {
+  it("treats failures older than HealthStale (6h) as stale while keeping fresh faults, neutral states, and active limits", () => {
+    const now = Date.now();
+    const fresh = new Date(now - 30 * 60_000).toISOString();
+    const stale = new Date(now - LAUNCHER_HEALTH_STALE_MS - 60_000).toISOString();
+    const futureReset = new Date(now + 24 * 3600_000).toISOString();
+    const pastReset = new Date(now - 10 * 60_000).toISOString();
+
+    const base = (over: Partial<LauncherHealthRecord>): LauncherHealthRecord => ({
+      machine: "m1",
+      launcher: "claude",
+      state: "failing",
+      ...over,
+    });
+
+    // Fresh failures remain active.
+    expect(launcherHealthStale(base({ state: "failing", checked_at: fresh }), now)).toBe(false);
+    expect(launcherFailing(base({ state: "failing", checked_at: fresh }))).toBe(true);
+    expect(launcherFailing(base({ state: "blocked", kind: "not_in_terminal", checked_at: fresh }))).toBe(true);
+
+    // Non-quota failures older than 6h are stale and excluded from launcherFailing.
+    expect(launcherHealthStale(base({ state: "failing", kind: "timeout", checked_at: stale }), now)).toBe(true);
+    expect(launcherFailing(base({ state: "failing", kind: "timeout", checked_at: stale }))).toBe(false);
+    expect(launcherHealthStale(base({ state: "blocked", kind: "not_in_terminal", checked_at: stale }), now)).toBe(true);
+    expect(launcherFailing(base({ state: "blocked", kind: "not_in_terminal", checked_at: stale }))).toBe(false);
+    expect(launcherHealthStale(base({ state: "repairing", kind: "auth", checked_at: stale }), now)).toBe(true);
+
+    // OK and neutral not_logged_in never expire as stale failures.
+    expect(launcherHealthStale(base({ state: "ok", checked_at: stale }), now)).toBe(false);
+    expect(launcherHealthStale(base({ state: "not_logged_in", kind: "not_logged_in", checked_at: stale }), now)).toBe(false);
+
+    // Active usage limits (future resets_at or family limit_resets) stay failing even past 6h.
+    const activeLimit = base({ state: "failing", kind: "usage_limit", checked_at: stale, resets_at: futureReset });
+    expect(launcherHealthStale(activeLimit, now)).toBe(false);
+    expect(launcherFailing(activeLimit)).toBe(true);
+
+    const familyLimit = base({ state: "failing", kind: "usage_limit", checked_at: stale, limit_resets: { opus: futureReset } });
+    expect(launcherHealthStale(familyLimit, now)).toBe(false);
+    expect(launcherFailing(familyLimit)).toBe(true);
+
+    // Usage limit whose reset has passed is stale.
+    const expiredLimit = base({ state: "failing", kind: "usage_limit", checked_at: stale, resets_at: pastReset });
+    expect(launcherHealthStale(expiredLimit, now)).toBe(true);
+    expect(launcherFailing(expiredLimit)).toBe(false);
+
+    // AGY quota limits stay active past 6h (estimated reset never proves recovery).
+    const agyQuota = base({ launcher: "agy", agent: "agy", state: "failing", kind: "usage_limit", checked_at: stale, resets_at: pastReset });
+    expect(launcherHealthStale(agyQuota, now)).toBe(false);
+    expect(launcherFailing(agyQuota)).toBe(true);
+
+    // Records without checked_at stay compatible with older hubs and minimal fixtures.
+    expect(launcherHealthStale({ state: "failing" }, now)).toBe(false);
+    expect(launcherFailing({ state: "failing" })).toBe(true);
   });
 });

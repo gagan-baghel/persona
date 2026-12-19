@@ -4,10 +4,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -25,6 +27,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import persona.core.designsystem.icons.PhIcons
 
@@ -33,6 +37,9 @@ enum class AttachmentState { Ready, Uploading, Waiting, Failed, Invalid }
 
 /** The side of a composer photo thumbnail (iOS and the old app use the same 64). */
 val AttachmentThumbSize = 64.dp
+
+/** The smallest a thumbnail badge's type shrinks to, as a share of the micro size. */
+private const val BADGE_MIN_SCALE = 0.66f
 
 /**
  * A photo waiting in the composer: a square thumbnail with a remove button in its corner ([onRemove], "Remove this one").
@@ -51,6 +58,8 @@ fun AttachmentThumb(
     onRemove: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
+    /** A short mark along the photo's bottom edge, e.g. how many slices a long picture became (#35106). */
+    badge: String? = null,
 ) {
     val palette = PersonaTheme.palette
     val style = PersonaTheme.style
@@ -103,6 +112,17 @@ fun AttachmentThumb(
         }
         // The rim goes over the photo, so a photo's own edge never hides it.
         Box(Modifier.matchParentSize().then(rim))
+        // A strip across the bottom, its type shrinking to fit, so "Split into 6" reads whole on a 64dp thumbnail.
+        if (badge != null) {
+            val micro = PersonaTheme.type.micro
+            Text(
+                badge,
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(Tokens.Space.xxs).clip(RoundedCornerShape(Tokens.Radius.badge))
+                    .background(OnPhotoBadge).padding(horizontal = Tokens.Space.xxs, vertical = Tokens.Space.xxs),
+                style = micro.copy(fontWeight = FontWeight.Bold, textAlign = TextAlign.Center), color = OnPhoto, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, autoSize = TextAutoSize.StepBased(minFontSize = micro.fontSize * BADGE_MIN_SCALE, maxFontSize = micro.fontSize),
+            )
+        }
         if (edit != null) Box(
             Modifier.align(Alignment.BottomStart).padding(4.dp.dense).size(20.dp).clip(CircleShape).background(OnPhotoBadge),
             contentAlignment = Alignment.Center,

@@ -498,7 +498,10 @@ export function ComposerImageStage({
     const slot = slotRef.current;
     const fromBox = composer?.getBoundingClientRect() ?? null;
     originThumbRef.current = findTileRect(composer, activeId);
-    if (slot && fromBox && fromBox.height > 0) {
+    // the composer holds its docked height on the placeholder itself (Composer.tsx `dock`); measured here only without
+    // it, and only a height set here is taken back (a remount would otherwise measure the already expanded box)
+    const ownSlotHeight = Boolean(slot && !slot.style.height && fromBox && fromBox.height > 0);
+    if (slot && ownSlotHeight && fromBox) {
       slot.style.height = `${fromBox.height}px`;
     }
     if (composer) {
@@ -559,7 +562,7 @@ export function ComposerImageStage({
         composer.style.bottom = "";
         composer.style.transformOrigin = "";
       }
-      if (slot) slot.style.height = "";
+      if (slot && ownSlotHeight) slot.style.height = "";
     };
     // Run once on mount; captures the live docked geometry before elevating the composer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -601,10 +604,11 @@ export function ComposerImageStage({
     }
 
     let done = false;
+    // The exit animations keep their end state (`fill: forwards`) until the stage unmounts: cancelling them here drew
+    // the whole stage again for one frame before the unmount landed (the owner saw it flash, 2026-12-02)
     const finish = () => {
       if (done) return;
       done = true;
-      cancelAll(closeAnims);
       latest.current.onCloseComplete();
     };
 
@@ -688,9 +692,12 @@ export function ComposerImageStage({
       finish();
     }
 
+    // taken back as the stage unmounts, in the same commit that removes it: the live composer (it stays) loses the
+    // flight's end transform as it drops back into its slot, and nothing of the stage is drawn again (2026-12-02: the
+    // composer kept the transform and stood off its place)
     return () => {
       window.clearTimeout(fallback);
-      if (!done) cancelAll(closeAnims);
+      cancelAll(closeAnims);
     };
   }, [closing, active, composerRef, slotRef]);
 

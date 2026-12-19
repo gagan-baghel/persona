@@ -22,12 +22,16 @@ const (
 	MaxNavigationHistory = 256
 
 	// Timeline highlight marks carried on UserInputPosition.Marks when highlights=1 is requested.
-	// Priority order matches HighlightMarkOrder: needs_you > error > interrupted > starred > decision > delivered.
-	MarkNeedsYou    = "needs_you"
+	// Priority order matches HighlightMarkOrder: needs_you > starred > decision > conclusion.
+	MarkNeedsYou   = "needs_you"
+	MarkStarred    = "starred"
+	MarkDecision   = "decision"
+	MarkConclusion = "conclusion"
+
+	// Legacy Phase 1 marks retained as constants only so manager-side sanitization strips them from
+	// un-upgraded Phase 1 nodes during rolling upgrades; never emitted by current code.
 	MarkError       = "error"
 	MarkInterrupted = "interrupted"
-	MarkStarred     = "starred"
-	MarkDecision    = "decision"
 	MarkDelivered   = "delivered"
 
 	// Timeline non-user turn origins carried on UserInputPosition.Origin when highlights=1 is requested.
@@ -42,11 +46,27 @@ const (
 // HighlightMarkOrder defines the canonical priority order of timeline highlight marks.
 var HighlightMarkOrder = []string{
 	MarkNeedsYou,
-	MarkError,
-	MarkInterrupted,
 	MarkStarred,
 	MarkDecision,
-	MarkDelivered,
+	MarkConclusion,
+}
+
+// SanitizeHighlightMarks removes deprecated Phase 1 noise marks (error, interrupted, delivered)
+// while preserving current and forward-compatible marks in canonical priority order.
+func SanitizeHighlightMarks(marks []string) []string {
+	if len(marks) == 0 {
+		return nil
+	}
+	var kept []string
+	for _, m := range marks {
+		switch m {
+		case "", MarkError, MarkInterrupted, MarkDelivered:
+			continue
+		default:
+			kept = append(kept, m)
+		}
+	}
+	return MergeHighlightMarks(nil, kept...)
 }
 
 // MergeHighlightMarks returns the union of dst and add in canonical priority order without duplicates.
@@ -99,14 +119,16 @@ type UserInputRef struct {
 // UserInputPosition identifies one genuine input (or, with highlights=1, a visible important non-user turn)
 // and carries optional excerpts and highlight metadata for navigation.
 type UserInputPosition struct {
-	ID           string   `json:"id"`
-	Seq          int      `json:"seq"`
-	Preview      string   `json:"preview,omitempty"`
-	Answer       string   `json:"answer,omitempty"`
-	Attachments  int      `json:"attachments,omitempty"`
-	Marks        []string `json:"marks,omitempty"`
-	Origin       string   `json:"origin,omitempty"`
-	ChangedFiles int      `json:"changed_files,omitempty"`
+	ID          string   `json:"id"`
+	Seq         int      `json:"seq"`
+	Preview     string   `json:"preview,omitempty"`
+	Answer      string   `json:"answer,omitempty"`
+	Attachments int      `json:"attachments,omitempty"`
+	Marks       []string `json:"marks,omitempty"`
+	Origin      string   `json:"origin,omitempty"`
+	// ChangedFiles is deprecated after the importance-based timeline highlights redesign (#18813);
+	// kept on the wire struct for rolling-upgrade decoding compatibility and never populated by current code.
+	ChangedFiles int `json:"changed_files,omitempty"`
 }
 
 func (p UserInputPosition) Ref() UserInputRef {
@@ -132,9 +154,11 @@ func (p UserInputPosition) WithoutExcerpts() UserInputPosition {
 
 // UserInputIndex is the temporary web count/position contract. The richer #2071 API supersedes it when merged.
 type UserInputIndex struct {
-	Total   int                 `json:"total"`
-	Inputs  []UserInputPosition `json:"inputs"`
-	History string              `json:"history"`
+	Total             int                 `json:"total"`
+	Inputs            []UserInputPosition `json:"inputs"`
+	History           string              `json:"history"`
+	ClearFloorSeq     *int                `json:"clear_floor_seq,omitempty"`
+	HighlightsPending bool                `json:"highlights_pending,omitempty"`
 }
 
 // InputPreviewRequest reads exact positions in a source. BeforeSeq is the exclusive end of a frozen segment.

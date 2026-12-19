@@ -1,4 +1,4 @@
-Split an open to-do atomically (todos_v2). Children inherit direction_id and project and record split_from. Use only for an explicit split.{{template "shared/mcp_language" .}}
+Split an open to-do atomically. Children inherit direction_id and project and record split_from. Use only for an explicit split.{{template "shared/mcp_language" .}}
 
 ```json
 {

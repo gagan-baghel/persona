@@ -3,6 +3,8 @@ package errreport
 import (
 	"bytes"
 	"fmt"
+	"io"
+	"os"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -90,6 +92,84 @@ func TestScrubText(t *testing.T) {
 	}
 }
 
+func TestScrubMessageEscapedQuotes(t *testing.T) {
+	s := NewScrubber()
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "go_percent_q_escaped_double_quotes",
+			in:   `parse "say \"my secret plan\" now" failed`,
+			want: `parse "<redacted>" failed`,
+		},
+		{
+			name: "json_payload_with_escaped_quotes",
+			in:   `decode {"msg":"user wrote \"private note\"","ok":true} failed`,
+			want: `decode {"<redacted>":"<redacted>","<redacted>":true} failed`,
+		},
+		{
+			name: "escaped_backslash_before_closing_double_quote",
+			in:   `path "C:\\dir\\" and "other secret"`,
+			want: `path "<redacted>" and "<redacted>"`,
+		},
+		{
+			name: "escaped_backslash_and_escaped_double_quote",
+			in:   `quote "prefix \\\"inner secret\\\" suffix" failed`,
+			want: `quote "<redacted>" failed`,
+		},
+		{
+			name: "multiline_double_quote_with_escaped_quote",
+			in:   "send \"first \\\"secret line\\\"\nsecond line\" failed",
+			want: `send "<redacted>" failed`,
+		},
+		{
+			name: "raw_double_quote_trailing_backslash_fallback",
+			in:   `open "C:\dir\" failed`,
+			want: `open "<redacted>" failed`,
+		},
+		{
+			name: "single_quoted_escaped_quote",
+			in:   `parse 'can\'t share secret note' failed`,
+			want: `parse "<redacted>" failed`,
+		},
+		{
+			name: "escaped_backslash_before_closing_single_quote",
+			in:   `path 'dir\\' and 'other secret'`,
+			want: `path "<redacted>" and "<redacted>"`,
+		},
+		{
+			name: "raw_single_quote_trailing_backslash_fallback",
+			in:   `open 'C:\dir\' failed`,
+			want: `open "<redacted>" failed`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := s.Message(tc.in); got != tc.want {
+				t.Errorf("Message(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+
+	r := wire.ErrorReport{
+		Message:     `request "tell \"alice secret\"" failed`,
+		Exceptions:  []wire.ErrorException{{Type: "Err", Value: `parse 'don\'t leak body' failed`}},
+		Breadcrumbs: []wire.ErrorBreadcrumb{{Category: "cmd", Message: `arg "a \"hidden token\" b"`}},
+		Tags:        map[string]string{"detail": `tag "inner \"private\""`},
+	}
+	s.Report(&r)
+	for _, leaked := range []string{"alice secret", "leak body", "hidden token", "private"} {
+		if strings.Contains(r.Message, leaked) ||
+			strings.Contains(r.Exceptions[0].Value, leaked) ||
+			strings.Contains(r.Breadcrumbs[0].Message, leaked) ||
+			strings.Contains(r.Tags["detail"], leaked) {
+			t.Fatalf("report leaked %q: %+v", leaked, r)
+		}
+	}
+}
+
 func TestScrubReportLimits(t *testing.T) {
 	r := wire.ErrorReport{Message: strings.Repeat("x", 5000), Tags: map[string]string{"Bad Key": "v", "screen": "inbox"}}
 	for range 8 {
@@ -135,6 +215,59 @@ func TestScrubCrumbLevelAndTime(t *testing.T) {
 	}
 }
 
+func TestScrubAddressesAndImages(t *testing.T) {
+	const id = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+	r := wire.ErrorReport{
+		Exceptions: []wire.ErrorException{{Type: "EXC_BAD_ACCESS (SIGSEGV)", Frames: []wire.ErrorFrame{
+			{Function: "Persona + 2000", Address: "0x1043F07D0"},
+			{Function: "Persona + 10", Address: " 0x104000010 "},
+			{Function: "x", Address: "4362012624"},
+			{Function: "y", Address: "0x" + strings.Repeat("f", 17)},
+			{Function: "z", Address: "token=abcdefghijk"},
+		}}},
+		Images: []wire.ErrorImage{
+			{Name: "/private/var/containers/Bundle/Application/1A2B3C4D-0000-4000-8000-000000000000/Persona.app/Persona",
+				Uuid: strings.ToUpper(id), Address: "0x104000000", Size: -1, Arch: "ARM64E"},
+			{Name: `C:\Users\alice\app\Persona.exe`, Uuid: id, Address: "0x1", Arch: "arm64 e"},
+			{Name: "studio-helper", Uuid: id, Address: "0x2"},
+			{Name: "bad uuid", Uuid: "0f1e2d3c4b5a69788796a5b4c3d2e1f0", Address: "0x3"},
+			{Name: "bad address", Uuid: id, Address: "104000000"},
+			{Name: "no uuid", Address: "0x4"},
+		},
+	}
+	NewScrubber("studio").Report(&r)
+	var got []string
+	for _, f := range r.Exceptions[0].Frames {
+		got = append(got, f.Address)
+	}
+	if want := []string{"0x1043f07d0", "0x104000010", "", "", ""}; !slices.Equal(got, want) {
+		t.Errorf("frame addresses %q, want %q", got, want)
+	}
+	want := []wire.ErrorImage{
+		{Name: "Persona", Uuid: id, Address: "0x104000000", Size: 0, Arch: "arm64e"},
+		{Name: "Persona.exe", Uuid: id, Address: "0x1"},
+		{Name: "<machine>-helper", Uuid: id, Address: "0x2"},
+	}
+	if !slices.Equal(r.Images, want) {
+		t.Errorf("images\n got %+v\nwant %+v", r.Images, want)
+	}
+
+	many := wire.ErrorReport{}
+	for i := range ImagesMost + 10 {
+		many.Images = append(many.Images, wire.ErrorImage{Uuid: id, Address: fmt.Sprintf("0x%x", i+1)})
+	}
+	NewScrubber().Report(&many)
+	if len(many.Images) != ImagesMost || many.Images[0].Address != "0x1" {
+		t.Errorf("images kept %d, first %q", len(many.Images), many.Images[0].Address)
+	}
+
+	none := wire.ErrorReport{Images: []wire.ErrorImage{{Name: "x", Uuid: "nope", Address: "0x1"}}}
+	NewScrubber().Report(&none)
+	if none.Images != nil {
+		t.Errorf("no valid image: %+v, want nil", none.Images)
+	}
+}
+
 func TestNormalize(t *testing.T) {
 	now := time.Date(2026, 11, 6, 9, 0, 0, 0, time.UTC)
 	r := wire.ErrorReport{ID: "a1", Source: "web", Kind: "exception", Time: "garbage"}
@@ -145,6 +278,30 @@ func TestNormalize(t *testing.T) {
 		{ID: "x", Source: "web", Kind: "oops"}, {ID: "x", Source: "web", Kind: "log", Level: "info"}, {ID: "a b", Source: "web", Kind: "log"}} {
 		if Normalize(&bad, now) == nil {
 			t.Errorf("taken: %+v", bad)
+		}
+	}
+}
+
+// Two times of one problem share a fingerprint though their request ids, durations or call routes differ; two
+// problems do not.
+func TestFingerprintFoldsIDsDurationsAndRoutes(t *testing.T) {
+	fp := func(m string) string { return Fingerprint(&wire.ErrorReport{Source: "hub", Kind: "log", Message: m}) }
+	for _, same := range [][2]string{
+		{"[17387d82] GET /api/v1/messaging/x/conversations -> 502 (12ms)", "[c1337358] GET /api/v1/messaging/x/conversations -> 502 (1ms)"},
+		{"rpc call method=launchers.models result=deadline took=3s via=local", "rpc call method=launchers.models result=deadline took=3.001s via=ssh"},
+		{"kb: archive lane: 1m32s, 4 model call(s), 2 failed", "kb: archive lane: 23s, 1 model call(s), 1 failed"},
+		{"upstream slow: 1h2m3.5s", "upstream slow: 450ms"},
+	} {
+		if fp(same[0]) != fp(same[1]) {
+			t.Errorf("one problem, two fingerprints:\n%q\n%q", same[0], same[1])
+		}
+	}
+	for _, apart := range [][2]string{
+		{"[17387d82] GET /api/v1/channels -> 502 (12ms)", "[17387d82] GET /api/v1/todos -> 502 (12ms)"},
+		{"rpc call method=launchers.models result=deadline took=3s via=local", "rpc call method=launchers.models result=error took=3s via=local"},
+	} {
+		if fp(apart[0]) == fp(apart[1]) {
+			t.Errorf("two problems, one fingerprint:\n%q\n%q", apart[0], apart[1])
 		}
 	}
 }
@@ -294,6 +451,143 @@ func TestGoFrames(t *testing.T) {
 
 func panicHere() { panic("boom") }
 
+func TestIsErrorLineClientDisconnects(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		line string
+		want bool
+	}{
+		{"caller closed", "[abcdef] GET /api/v1/sample-error -> 499 (4ms) client=\"web/1\"", false},
+		{"caller canceled", "client request failed: context canceled", false},
+		{"socket write", "websocket write failed: write tcp peer: write: broken pipe", false},
+		{"socket reset", "websocket read error: read tcp peer: read: connection reset by peer", false},
+		{"closed socket", "websocket keepalive: set tcp peer: failed: use of closed network connection", false},
+		{"socket EOF", "websocket read failed: failed to read frame header: EOF", false},
+		{"normal close", "websocket read failed: received close frame: status = StatusNormalClosure and reason = \"error\"", false},
+		{"going away", "websocket read failed: websocket: close 1001 (going away)", false},
+		{"gzipped response", "[abcdef] GET /api/v1/sample-error: aborted a gzipped response: write tcp peer: write: broken pipe", false},
+		{"server 500", "[abcdef] GET /api/v1/sample -> 500 (4ms) error=\"context canceled\"", true},
+		{"server 502", "[abcdef] GET /api/v1/sample -> 502 (4ms) error=\"broken pipe\"", true},
+		{"server after disconnect", "[abcdef] GET /api/v1/sample -> 503 (4ms) error=\"use of closed network connection\"", true},
+		{"panic", "recovered panic: context canceled", true},
+		{"socket protocol error", "websocket read failed: websocket: close 1011 (internal error)", true},
+		{"socket close reason", "websocket read failed: received close frame: status = StatusInternalError and reason = \"broken pipe; status = StatusGoingAway\"", true},
+		{"socket error with normal text", "websocket read failed: websocket: close 1011 (internal error): status = StatusGoingAway and reason = \"closed\"", true},
+		{"socket timeout", "websocket write failed: context deadline exceeded", true},
+		{"hub", "hub: write failed: use of closed network connection", true},
+		{"bus", "bus: read failed: connection reset by peer", true},
+		{"relay", "relay dial failed: context canceled", true},
+		{"relay embeds status", "relay failed: backend replied -> 499 (4ms)", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsErrorLine("2026/11/06 09:00:00 " + tc.line); got != tc.want {
+				t.Errorf("IsErrorLine(%q) = %t, want %t", tc.line, got, tc.want)
+			}
+		})
+	}
+}
+
+// A line that states its level is judged by it; one without a level by its words, where a count of zero is no
+// failure but any other count is. The lines are as Persona's programs write them.
+func TestIsErrorLineLevelsAndCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		line string
+		want bool
+	}{
+		// a count of zero (the knowledge base's lane summary as it was written, with a component name first)
+		{"zero failed", "assistant: 2026/12/18 19:15:10 kb: archive lane: 1m32s, 4 model call(s), 0 failed, 0 put off", false},
+		{"zero failed field", "2026/12/18 19:15:10 sync: done items=4 failed=0", false},
+		{"zero errors", "2026/12/18 19:15:10 import: 12 rows, 0 errors", false},
+		{"a count above zero", "assistant: 2026/12/18 19:15:10 kb: archive lane: 1m32s, 4 model call(s), 2 failed, 0 put off", true},
+		{"ten is no zero", "2026/12/18 19:15:10 import: 12 rows, 10 failed", true},
+		{"zero and another count", "2026/12/18 19:15:10 sync: 0 failed, then 3 failed retries", true},
+		{"a count field above zero", "2026/12/18 19:15:10 sync: done items=4 failed=10", true},
+		// real failures that carry a count (meetingbot/card.go, reports.go)
+		{"retry failed", "2026/12/18 19:15:10 meetingbot: final minutes card retry 2 failed recording=r1 version=3: context deadline exceeded", true},
+		{"failed sends", "2026/12/18 19:15:10 bots: report: giving up task t1 after 4 failed sends", true},
+		// a stated level
+		{"info", "assistant: 2026/12/18 19:15:10 INFO kb: archive lane: 1m32s, 4 model call(s), 2 failed, 0 put off", false},
+		{"info after a slot", "[slot a] 2026/12/18 19:26:00 INFO tls: 51 failed handshakes since 19:21:00 (scanners, or a client with an old pin)", false},
+		{"info recovery", "assistant: 2026/12/18 19:15:10 INFO kb: search index: updating again after 3 failed run(s)", false},
+		{"slog warning", "2026/12/18 19:15:10 WARN prfacts: github actions workflow lookup failed; keeping cancelled check runs as failures", false},
+		{"warning word", "2026/12/18 19:15:10 WARNING: session list publish blocked for x: hub cache may lag", false},
+		{"slog error", "2026/12/18 19:15:10 ERROR could not revoke closed task grants", true},
+		{"error after a component", "devices: 2026/12/18 19:15:10 ERROR [<machine>] link lost", true},
+		{"logfmt error", `time=2026-12-18T19:15:10Z level=error msg="sync stopped"`, true},
+		{"logfmt info", `time=2026-12-18T19:15:10Z level=info msg="sync failed once, retried"`, false},
+		{"no level word", "2026/12/18 19:15:10 INFORMATION failed to load", true},
+		// an extension program's own level word, and the hub's totals at INFO
+		{"extension warning", "assistant: 2026/12/19 01:56:04 plugin chat-bridge: warn session refresh failed account=primary kind=unauthorized", false},
+		{"extension info", "assistant: 2026/12/19 01:56:04 plugin some-ext: info fetch failed once, retried", false},
+		{"extension error", "assistant: 2026/12/19 01:56:04 plugin some-ext: error session refresh failed", true},
+		{"host note on an extension", "assistant: 2026/12/19 01:56:04 plugin some-ext: exited with status 1, failed to start", true},
+		{"traffic totals", "[slot a] 2026/12/19 03:52:33 INFO traffic minute=2026-12-19T03:52:00Z platform=ios event=websocket_close action=error status=0 count=1", false},
+		{"bus totals", "[slot a] 2026/12/19 03:52:33 INFO bus traffic minute=2026-12-19T03:52:00Z manager=\"m\" direction=in method=\"x:error\" count=1", false},
+		// the hub slot's requests, by their status
+		{"slot 4xx", `[slot b] 2026/12/18 19:13:36 [bc110a64] GET /api/v1/sample -> 404 (4ms) client="web/1" error="not found"`, false},
+		{"slot 5xx", `[slot b] 2026/12/18 19:13:36 [bc110a64] POST /api/v1/sample -> 503 (4ms) code=assistant_offline`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsErrorLine(tc.line); got != tc.want {
+				t.Errorf("IsErrorLine(%q) = %t, want %t", tc.line, got, tc.want)
+			}
+		})
+	}
+}
+
+// A stated level is only a line's own level field, and a zero count only the integer 0 on its own: text that merely
+// contains "level=info" or a fraction of failures does not hide a real error line.
+func TestIsErrorLineFieldsAreExact(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		line string
+		want bool
+	}{
+		{"level in a quoted reason", `2026/12/18 19:15:10 websocket read failed: received close frame: status = StatusInternalError and reason = "x level=info"`, true},
+		{"level in another field", `2026/12/18 19:15:10 sync stopped: reason="retry level=info" failed`, true},
+		{"level not the first field", `msg="sync failed" level=info`, true},
+		{"level first", `level=info msg="sync failed once, retried"`, false},
+		{"level after the time", `time=2026-12-18T19:15:10Z level=warn msg="sync failed once"`, false},
+		{"error=0", "2026/12/18 19:15:10 sync: done items=4 error=0", false},
+		{"failure=0", "2026/12/18 19:15:10 sync: done items=4 failure=0", false},
+		{"errors=0 and failures=0", "2026/12/18 19:15:10 sync: done items=4 errors=0, failures=0", false},
+		{"failed=0.5", "2026/12/18 19:15:10 sync: failed=0.5 of the batches", true},
+		{"failed=0.05", "2026/12/18 19:15:10 sync: failed=0.05 of the batches", true},
+		{"failed=0.0", "2026/12/18 19:15:10 sync: failed=0.0", true},
+		{"error=0x1f", "2026/12/18 19:15:10 driver: error=0x1f", true},
+		{"one point zero failed", "2026/12/18 19:15:10 import: 12 rows, 1.0 failed", true},
+		{"zero fields side by side", "2026/12/18 19:15:10 sync: failed=0 error=0", false},
+		{"zero fields with a comma", "2026/12/18 19:15:10 sync: done error=0,failure=0", false},
+		{"three zero fields", "2026/12/18 19:15:10 sync: failed=0 error=0 failure=0", false},
+		{"zero counts side by side", "2026/12/18 19:15:10 sync: 0 failed, 0 errors", false},
+		{"a zero field then a real one", "2026/12/18 19:15:10 sync: failed=0 error=3", true},
+		{"a zero field then a failure", "2026/12/18 19:15:10 sync: error=0 failure in step 2", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsErrorLine(tc.line); got != tc.want {
+				t.Errorf("IsErrorLine(%q) = %t, want %t", tc.line, got, tc.want)
+			}
+		})
+	}
+}
+
+// A report's message loses its logger's time stamp and a bracketed process tag before it, and keeps a component name.
+func TestLineMessageWithoutPrefixAndTime(t *testing.T) {
+	for line, want := range map[string]string{
+		"2026/12/18 19:15:10 hub: x failed":                                 "hub: x failed",
+		"2026/12/18 19:15:10.123456 hub: x failed":                          "hub: x failed",
+		"[slot a] 2026/12/18 19:26:00 relay failed":                         "relay failed",
+		"assistant: 2026/12/18 19:15:10 kb: lane failed":                    "assistant: kb: lane failed",
+		"devices: 2026/12/18 19:18:43 [m] 2026/12/18 19:18:43 node: failed": "devices: [m] 2026/12/18 19:18:43 node: failed",
+		"node: failed at 2026/12/18 19:18:43 ":                              "node: failed at 2026/12/18 19:18:43",
+	} {
+		if got := (Build{Source: wire.ErrorSourceHub}).Line(line).Message; got != want {
+			t.Errorf("Line(%q).Message = %q, want %q", line, got, want)
+		}
+	}
+}
+
 func TestTee(t *testing.T) {
 	var buf bytes.Buffer
 	var mu sync.Mutex
@@ -322,7 +616,7 @@ func TestTeeSeen(t *testing.T) {
 	var buf bytes.Buffer
 	seen, reports := 0, 0
 	on := false
-	tee := &Tee{W: &buf, On: func() bool { return on }, Sink: func(wire.ErrorReport) { reports++ }, Seen: func() { seen++ }}
+	tee := &Tee{W: &buf, On: func() bool { return on }, Sink: func(wire.ErrorReport) { reports++ }, Seen: func(string) { seen++ }}
 	_, _ = tee.Write([]byte("2026/11/06 09:00:00 inbox: round failed: x\n2026/11/06 09:00:00 all good\n"))
 	_, _ = tee.Write([]byte("2026/11/06 09:00:02 mail: sync error: "))
 	_, _ = tee.Write([]byte("refused\n"))
@@ -340,5 +634,202 @@ func TestTeeSeen(t *testing.T) {
 	_, _ = quiet.Write([]byte("2026/11/06 09:00:04 x error"))
 	if len(quiet.part) != 0 {
 		t.Fatalf("kept %q", quiet.part)
+	}
+}
+
+//go:noinline
+func nilDerefHere(p *int) int {
+	return *p
+}
+
+func TestGatePruneTeePartialAndRuntimePanicFrames(t *testing.T) {
+	t.Run("gate_prune_preserves_pending_folded_counts", func(t *testing.T) {
+		now := time.Date(2026, 11, 6, 9, 0, 0, 0, time.UTC)
+		g := NewGate(func() time.Time { return now })
+		mk := func(id, fp string) *wire.ErrorReport {
+			return &wire.ErrorReport{ID: id, Fingerprint: fp, Count: 1}
+		}
+
+		// Problem 1: admitted after folding one occurrence, then returned via Unsent (folded = 2).
+		if !g.Admit(mk("u0", "F-unsent"), "d1") || g.Admit(mk("u1", "F-unsent"), "d1") {
+			t.Fatal("setup F-unsent")
+		}
+		now = now.Add(FoldWindow)
+		u2 := mk("u2", "F-unsent")
+		if !g.Admit(u2, "d1") || u2.Count != 2 {
+			t.Fatalf("u2 count = %d, want 2", u2.Count)
+		}
+		g.Unsent(u2)
+
+		// Problem 2: rate-limited after its FoldWindow elapsed (folded = 1, now.Sub(sent) >= FoldWindow).
+		if !g.Admit(mk("r0", "F-ratelimited"), "d2") {
+			t.Fatal("setup F-ratelimited")
+		}
+		now = now.Add(FoldWindow)
+		for i := range DeviceRate {
+			if !g.Admit(mk(fmt.Sprintf("fill-rate-%d", i), fmt.Sprintf("FR-%d", i)), "d2") {
+				t.Fatalf("fill device rate %d", i)
+			}
+		}
+		if g.Admit(mk("r1", "F-ratelimited"), "d2") {
+			t.Fatal("expected r1 to be rate-limited")
+		}
+
+		// Admit more than idsMost distinct fingerprints across minutes so g.folds exceeds idsMost
+		// and runs its prune pass after those filler folds expire.
+		seq := 0
+		for seq < idsMost+5 {
+			now = now.Add(time.Minute)
+			batch := min(TotalRate-10, idsMost+5-seq)
+			for j := range batch {
+				id := fmt.Sprintf("bulk-%d", seq)
+				fp := fmt.Sprintf("FP-bulk-%d", seq)
+				sender := fmt.Sprintf("dev-%d", j/10)
+				if !g.Admit(mk(id, fp), sender) {
+					t.Fatalf("bulk admit %d failed", seq)
+				}
+				seq++
+			}
+		}
+		now = now.Add(FoldWindow + time.Minute)
+		if !g.Admit(mk("trigger-prune", "FP-trigger"), "hub") {
+			t.Fatal("trigger prune admit failed")
+		}
+
+		u3 := mk("u3", "F-unsent")
+		if !g.Admit(u3, "d1") || u3.Count != 3 {
+			t.Fatalf("Unsent folded count lost during prune: Count=%d, want 3", u3.Count)
+		}
+		r2 := mk("r2", "F-ratelimited")
+		if !g.Admit(r2, "d2") || r2.Count != 2 {
+			t.Fatalf("rate-limited folded count lost during prune: Count=%d, want 2", r2.Count)
+		}
+	})
+
+	t.Run("tee_preserves_partial_line_and_skips_split_reported", func(t *testing.T) {
+		var buf bytes.Buffer
+		var got []wire.ErrorReport
+		seen := 0
+		tee := &Tee{
+			W:     &buf,
+			Build: Build{Source: "hub", Release: "v1"},
+			On:    func() bool { return true },
+			Sink:  func(r wire.ErrorReport) { got = append(got, r) },
+			Seen:  func(string) { seen++ },
+		}
+
+		// Start a partial error line, interleave a self-contained Reported write, then complete the partial line.
+		_, _ = tee.Write([]byte("2026/11/06 09:00:02 mail: sync error: "))
+		_, _ = tee.Write([]byte(Reported + " handler GET /x: panic\nstack error\n"))
+		_, _ = tee.Write([]byte("refused\n"))
+
+		if len(got) != 1 || got[0].Message != "mail: sync error: refused" {
+			t.Fatalf("partial error line lost across Reported write: got=%+v", got)
+		}
+		if seen != 2 {
+			t.Fatalf("seen = %d, want 2 (1 Reported write + 1 completed error line)", seen)
+		}
+
+		// A single Reported line split across two writes must count in Seen once and never emit a report.
+		_, _ = tee.Write([]byte("2026/11/06 09:00:03 [rep"))
+		_, _ = tee.Write([]byte("orted] handler GET /y: panic\n"))
+		if len(got) != 1 {
+			t.Fatalf("split Reported line emitted duplicate report: got=%+v", got)
+		}
+		if seen != 3 {
+			t.Fatalf("seen after split Reported line = %d, want 3", seen)
+		}
+	})
+
+	t.Run("goframes_strips_runtime_panic_dispatch_frames", func(t *testing.T) {
+		var frames []wire.ErrorFrame
+		func() {
+			defer func() {
+				_ = recover()
+				frames = GoFrames(debug.Stack())
+			}()
+			_ = nilDerefHere(nil)
+		}()
+		if len(frames) == 0 {
+			t.Fatal("no frames from nil deref panic")
+		}
+		if last := frames[len(frames)-1]; last.Function != "nilDerefHere" || !last.InApp {
+			t.Fatalf("innermost nil-deref panic frame = %+v, want nilDerefHere (all=%+v)", last, frames)
+		}
+
+		syntheticNilStack := []byte(strings.Join([]string{
+			"goroutine 19 [running]:",
+			"runtime/debug.Stack()",
+			"\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e",
+			"github.com/nwverse/persona/server/internal/hub.recoverHandler.func1()",
+			"\t/work/server/internal/hub/http.go:88 +0x44",
+			"panic({0x102a3b4c0?, 0x104001020?})",
+			"\t/usr/local/go/src/runtime/panic.go:785 +0x132",
+			"runtime.panicmem()",
+			"\t/usr/local/go/src/runtime/panic.go:262 +0x30",
+			"runtime.sigpanic()",
+			"\t/usr/local/go/src/runtime/signal_unix.go:917 +0x359",
+			"github.com/nwverse/persona/server/internal/errreport.nilCrash(0x0)",
+			"\t/work/server/internal/errreport/server.go:42 +0x1c",
+		}, "\n") + "\n")
+		nilFrames := GoFrames(syntheticNilStack)
+		if len(nilFrames) != 1 || nilFrames[0].Function != "nilCrash" || !nilFrames[0].InApp {
+			t.Fatalf("synthetic nil-panic frames = %+v, want [nilCrash]", nilFrames)
+		}
+
+		syntheticBoundsStack := []byte(strings.Join([]string{
+			"goroutine 19 [running]:",
+			"runtime/debug.Stack()",
+			"\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e",
+			"github.com/nwverse/persona/server/internal/hub.recoverHandler.func1()",
+			"\t/work/server/internal/hub/http.go:88 +0x44",
+			"panic({0x102a3b4c0?, 0x104001020?})",
+			"\t/usr/local/go/src/runtime/panic.go:785 +0x132",
+			"runtime.goPanicIndex(0x3, 0x1)",
+			"\t/usr/local/go/src/runtime/panic.go:115 +0x74",
+			"github.com/nwverse/persona/server/internal/errreport.indexCrash()",
+			"\t/work/server/internal/errreport/server.go:42 +0x1c",
+		}, "\n") + "\n")
+		idxFrames := GoFrames(syntheticBoundsStack)
+		if len(idxFrames) != 1 || idxFrames[0].Function != "indexCrash" || !idxFrames[0].InApp {
+			t.Fatalf("synthetic bounds-panic frames = %+v, want [indexCrash]", idxFrames)
+		}
+	})
+}
+
+// An observer gets every message any Tee writes, its time stamp cut off, whether or not reports are taken; of a
+// Reported write only the first line (a stack's paths stay out). Once stopped it gets nothing.
+func TestObserveLines(t *testing.T) {
+	var got []string
+	ObserveLines(func(message string) { got = append(got, message) })
+	defer ObserveLines(nil)
+	tee := &Tee{W: &bytes.Buffer{}}
+	fmt.Fprint(tee, "2026/12/18 10:00:00 hub: one\n2026/12/18 10:00:00 hub: two failed\n2026/12/18 10:00:00 hub: th")
+	fmt.Fprint(tee, "ree\n")
+	fmt.Fprintf(tee, "2026/12/18 10:00:00 %s handler GET /x: boom\ngoroutine 1 [running]:\n", Reported)
+	fmt.Fprint(tee, "[slot a] 2026/12/18 10:00:00 traffic minute=2026-12-18T10:00:00Z count=1\n")
+	ObserveLines(nil)
+	fmt.Fprint(tee, "2026/12/18 10:00:00 hub: four\n")
+	want := []string{"hub: one", "hub: two failed", "hub: three", Reported + " handler GET /x: boom",
+		"traffic minute=2026-12-18T10:00:00Z count=1"}
+	if !slices.Equal(got, want) {
+		t.Errorf("observed %q, want %q", got, want)
+	}
+}
+
+// Stderr writes to os.Stderr as it is when written to, so replacing os.Stderr later still catches the lines.
+func TestStderrFollowsOsStderr(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stderr
+	os.Stderr = w
+	_, _ = fmt.Fprint(Stderr, "node: hello\n")
+	os.Stderr = saved
+	_ = w.Close()
+	got, _ := io.ReadAll(r)
+	if string(got) != "node: hello\n" {
+		t.Errorf("os.Stderr got %q", got)
 	}
 }

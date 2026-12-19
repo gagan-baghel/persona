@@ -1,0 +1,44 @@
+# The MCP wait reporter's mappings (internal/assistant/mcpwaitreport, #7891): the per-call reporter of an mcp.call that
+# asked for wait updates (the mcp.wait events it sends its computer through the devices' Notify) and the registry of
+# the live calls a computer.elicit joins. The preparation commit holds the registry in a type of its own,
+# mcpWaitCalls (open, join, end), which the Service keeps as one field, and puts the root's side in
+# mcpwaitreport_wire.go, so mcp_wait.go uses no Service member and moves as a leaf. Replay it from server/ on the
+# commit before the move, after that commit:
+#   go run ./scripts/assistant_extract -export-members -set mcp_wait.go -field zzmcpwaitreport \
+#     -to internal/assistant/mcpwaitreport \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/mcpwaitreport.map rewrite
+# It runs without -tests: the root's mcp_wait_test.go stays in the root (it drives mcp.call and computer.elicit through
+# the whole Service, the fleet's fakes and the questions book) and is edited by hand (below), so no test-only name is
+# exported by the tool.
+# The rewrite moves the file (a git rename), exports the registry and what the rest of the package calls, and points
+# service.go's field and the forwarders at them. Then the hand edits, which the move's commit lists:
+# - Delete the mcpwaitreport/host.go and zzmcpwaitreport_wire.go it writes (a library has neither).
+# - fleet_events.go, fleet_ix.go, fleet_tools.go and tools.go come back from the commit before the move (git
+#   checkout): open PRs hold them, so they keep calling mcpWaitParams and pushMCPInteraction, which the root keeps as
+#   var forwarders of Params and PushInteraction.
+# - mcpwaitreport_wire.go becomes the root's mcp_wait.go (git mv), so the root gains no file name, and gains those two
+#   forwarders and a comment that names the package.
+# - mcpwaitreport/mcp_wait.go: the package doc with //persona:layer library above the package clause; Calls' doc
+#   comment rewrapped after its rename, and a doc comment for PushInteraction (the root's pushMCPInteraction had none).
+# - mcpwaitreport/hooks.go: what the root's tests read of the reporter, as methods of Calls: PushWait (the push the
+#   tests nest), HasReporter (whether a context carries a live call's reporter) and HasCall (whether a call id is still
+#   live).
+# - The root's mcp_wait_test.go reads the registry and pushes through the hooks;
+#   TestMCPWaitParamsPreserveFunctionalMachine, which builds a reporter on its own, moves into
+#   mcpwaitreport/mcp_wait_test.go, beside the package's own tests on a fake notify.
+#
+# What stays in the root, and why: mcp_wait.go, the side described above. Every caller is in a file open PRs hold
+# (fleet_events.go, fleet_ix.go, fleet_tools.go, tools.go), and the type assertion on s.physicalDevices() stays where
+# TestOptionalDeviceCapabilitiesAreAskedOfThePhysicalDevices reads it. The debt: the Service methods mcpWaitContext,
+# mcpWaitElicitContext and endMCPWait and the var forwarders mcpWaitParams and pushMCPInteraction, until those files
+# call s.mcpWaits and the package themselves.
+
+# The registry, which service.go's Service holds, and its methods the forwarders call.
+export mcpWaitCalls Calls
+export mcpWaitCalls.open Open
+export mcpWaitCalls.join Join
+export mcpWaitCalls.end End
+
+# The functions the rest of the package calls.
+export mcpWaitParams Params
+export pushMCPInteraction PushInteraction

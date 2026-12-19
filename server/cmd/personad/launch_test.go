@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -69,15 +70,17 @@ func shortHome(t *testing.T) string {
 	return home
 }
 
-// launchEnv is the environment for a child personad with home as its home and no runtime overrides.
+// launchEnv is the environment for a child personad with home as its home and no runtime overrides. Windows takes the
+// home from USERPROFILE, not HOME: with HOME alone the child there finds the real profile's node socket (#32713).
 func launchEnv(home string) []string {
 	env := []string{}
 	for _, kv := range os.Environ() {
-		if !compat.ReservedEnv(kv) && !strings.HasPrefix(kv, "HOME=") {
+		name, _, _ := strings.Cut(kv, "=")
+		if !compat.ReservedEnv(kv) && name != "HOME" && !strings.EqualFold(name, "USERPROFILE") {
 			env = append(env, kv)
 		}
 	}
-	return append(env, "HOME="+home)
+	return append(env, "HOME="+home, "USERPROFILE="+home)
 }
 
 // launchWait is nodecmd's bound on launch's wait for the node.
@@ -90,6 +93,10 @@ func TestLaunchStopsOnASignalWhileWaiting(t *testing.T) {
 		os.Args = []string{"personad", "launch", "foo"}
 		main()
 		os.Exit(0)
+	}
+	if runtime.GOOS == "windows" {
+		// os.Process.Signal sends only Kill there, and no exit status says "killed by a signal" (#32713).
+		t.Skip("Windows cannot send SIGINT or SIGTERM to another process")
 	}
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
 		t.Run(sig.String(), func(t *testing.T) {

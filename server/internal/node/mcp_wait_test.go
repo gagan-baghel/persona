@@ -111,7 +111,7 @@ func TestNodeServeDispatchesMCPWait(t *testing.T) {
 		return map[string]any{}, nil
 	}
 	serveDone := make(chan error, 1)
-	go func() { serveDone <- n.Serve(ctx, h2nR, n2hW) }()
+	go func() { serveDone <- n.Serve(ctx, h2nR, n2hW, nil) }()
 	go func() { _ = hub.Serve(ctx, n2hR) }()
 	defer func() {
 		_ = n2hW.Close()

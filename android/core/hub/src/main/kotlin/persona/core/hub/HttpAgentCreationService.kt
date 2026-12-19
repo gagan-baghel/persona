@@ -53,6 +53,8 @@ class HttpAgentCreationService(
             .apply { if (!host.isNullOrEmpty()) addQueryParameter("host", host) }.build()
         val body = read(request().url(url).build())
         // Additions to New Agent's answer are independently optional: an unreadable one costs none of the launchers.
+        val default = try { JsonCodec.decodeFromJsonElement<LauncherDefault?>(body["default"] ?: JsonNull) }
+            catch (_: IllegalArgumentException) { null }
         val unavailable = try { JsonCodec.decodeFromJsonElement<List<UnavailableLauncher>>(body["unavailable"] ?: JsonArray(emptyList())) }
             catch (_: IllegalArgumentException) { emptyList() }
         val tiers = try { JsonCodec.decodeFromJsonElement<List<PickerTier>>(body["tiers"] ?: JsonArray(emptyList())) }
@@ -62,7 +64,7 @@ class HttpAgentCreationService(
         val opens = try { JsonCodec.decodeFromJsonElement<DefaultOpens?>(body["default_opens"] ?: JsonNull) }
             catch (_: IllegalArgumentException) { null }
         return AssistantLaunchers(JsonCodec.decodeFromJsonElement(body["launchers"] ?: JsonArray(emptyList())),
-            unavailable = unavailable, tiers = tiers, tiersProfile = profile, defaultOpens = opens)
+            default = default, unavailable = unavailable, tiers = tiers, tiersProfile = profile, defaultOpens = opens)
     }
     override suspend fun directories(machineId: String, path: String): AgentDirectories = JsonCodec.decodeFromJsonElement(read(
         request("api", "v1", "machines", machineId, "dirs")

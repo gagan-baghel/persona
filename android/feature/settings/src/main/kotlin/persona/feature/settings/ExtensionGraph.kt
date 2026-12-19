@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
@@ -55,15 +56,19 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
@@ -76,7 +81,9 @@ import persona.core.contracts.api.ExtensionViewPush
 import persona.core.contracts.generated.ExtensionAction
 import persona.core.contracts.generated.ExtensionGraphComponent
 import persona.core.contracts.generated.ExtensionGraphDirection
+import persona.core.contracts.generated.ExtensionGraphEdge
 import persona.core.contracts.generated.ExtensionGraphNode
+import persona.core.contracts.generated.ExtensionGraphStep
 import persona.core.designsystem.GraphIcons
 import persona.core.designsystem.GraphTokens
 import persona.core.designsystem.JCard
@@ -202,14 +209,37 @@ private class ExtensionGraphUiState {
 private data class StructuralNode(val id: String, val group: String?)
 private data class GraphStructure(
     val nodes: List<StructuralNode>,
-    val edges: List<persona.core.contracts.generated.ExtensionGraphEdge>,
+    val edges: List<ExtensionGraphEdge>,
     val layout: String?,
     val direction: String?,
 )
 
 private fun ExtensionGraphComponent.structure() = GraphStructure(
-    nodes.map { StructuralNode(it.id, it.group) }, edges.orEmpty(), layout, direction,
+    nodes.map { StructuralNode(it.id, it.group) },
+    edges.orEmpty().map { ExtensionGraphEdge(it.from, it.to) },
+    layout,
+    direction,
 )
+
+private data class GraphStepHighlight(
+    val nodes: Set<String>,
+    val edges: Set<Pair<String, String>>,
+    val unfolded: Set<String>,
+)
+
+private fun ExtensionGraphStep.highlight(graph: ExtensionGraphComponent): GraphStepHighlight {
+    val stepNodes = nodes.orEmpty().toSet()
+    val stepEdges = edges.orEmpty().map { it.from to it.to }.toSet()
+    val parents = graph.edges.orEmpty().groupBy(ExtensionGraphEdge::to, ExtensionGraphEdge::from)
+    val unfolded = stepEdges.mapTo(mutableSetOf()) { it.first }
+    val pending = ArrayDeque(stepNodes + unfolded + stepEdges.map { it.second })
+    while (pending.isNotEmpty()) {
+        for (parent in parents[pending.removeFirst()].orEmpty()) {
+            if (unfolded.add(parent)) pending.addLast(parent)
+        }
+    }
+    return GraphStepHighlight(stepNodes, stepEdges, unfolded)
+}
 
 private data class GraphFrameGeometry(val title: String, val frame: Rect, val label: Rect)
 private data class GraphGeometry(
@@ -219,21 +249,25 @@ private data class GraphGeometry(
 )
 
 @Composable
-private fun rememberGraphGeometry(layout: ExtensionGraphLayoutResult, direction: String?): GraphGeometry {
+private fun rememberGraphGeometry(layout: ExtensionGraphLayoutResult, direction: String?, annotated: Boolean): GraphGeometry {
     val density = LocalDensity.current
     val fontScale = density.fontScale
-    return remember(layout, direction, density, fontScale) {
+    return remember(layout, direction, annotated, density, fontScale) {
         with(density) {
             val nodeWidth = GraphTokens.nodeWidth.toPx() * fontScale
             val nodeHeight = GraphTokens.nodeHeight.toPx() * fontScale
-            val pitchX = nodeWidth + GraphTokens.horizontalGap.toPx()
+            val right = direction.isNullOrEmpty() || direction == ExtensionGraphDirection.RIGHT
+            val foldWidth = GraphTokens.foldVisual.toPx() * fontScale.coerceAtLeast(1f)
+            val labelGapX = if (annotated && right) GraphTokens.edgeLabelWidth.toPx() * fontScale + foldWidth else 0f
+            val pitchX = nodeWidth + max(GraphTokens.horizontalGap.toPx(), labelGapX)
             val framePadding = GraphTokens.framePadding.toPx()
             val titleHeight = GraphTokens.frameTitleHeight.toPx() * fontScale
             val verticalGap = if (direction == ExtensionGraphDirection.DOWN && layout.frames.isNotEmpty()) {
                 // The unscaled fold chip must clear the group caption even at Fit's 25% floor and large text sizes.
-                GraphTokens.foldVisual.toPx() * fontScale.coerceAtLeast(1f) / GraphMinZoom + titleHeight + 2 * framePadding
+                foldWidth / GraphMinZoom + titleHeight + 2 * framePadding
             } else GraphTokens.verticalGap.toPx()
-            val pitchY = nodeHeight + verticalGap
+            val labelGapY = if (annotated && !right) GraphTokens.edgeLabelHeight.toPx() * fontScale + foldWidth else 0f
+            val pitchY = nodeHeight + max(verticalGap, labelGapY)
             val inset = framePadding + titleHeight
             val nodes = layout.at.mapValues { (_, point) ->
                 val left = inset + point.x.toFloat() * pitchX
@@ -253,11 +287,11 @@ private fun rememberGraphGeometry(layout: ExtensionGraphLayoutResult, direction:
                     Rect(left + framePadding, top, right - framePadding, top + titleHeight),
                 )
             }
-            val right = (nodes.values.maxOfOrNull { it.right } ?: 0f)
+            val worldRight = (nodes.values.maxOfOrNull { it.right } ?: 0f)
                 .coerceAtLeast(frames.maxOfOrNull { it.frame.right } ?: 0f) + inset
             val bottom = (nodes.values.maxOfOrNull { it.bottom } ?: 0f)
                 .coerceAtLeast(frames.maxOfOrNull { it.frame.bottom } ?: 0f) + inset
-            GraphGeometry(nodes, frames, if (nodes.isEmpty()) Size.Zero else Size(right, bottom))
+            GraphGeometry(nodes, frames, if (nodes.isEmpty()) Size.Zero else Size(worldRight, bottom))
         }
     }
 }
@@ -271,7 +305,7 @@ private fun Modifier.graphPlacement(rect: Rect, state: ExtensionGraphUiState, de
         transformOrigin = TransformOrigin(0f, 0f)
     }
 
-/** UI version 10's graph, on a page or as a compact card's still preview. Both open the same full-screen canvas. */
+/** An extension graph, with a local walkthrough when the view supplies steps. */
 @Composable
 internal fun ExtensionGraph(
     item: ExtensionViewItem,
@@ -279,12 +313,15 @@ internal fun ExtensionGraph(
     handle: ExtensionViewHandle,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    allowFullScreen: Boolean = true,
 ) {
     val graph = remember(item) {
+        val ids = item.nodes.orEmpty().mapTo(mutableSetOf(), ExtensionGraphNode::id)
         ExtensionGraphComponent(
             key = item.key,
             nodes = item.nodes.orEmpty(),
-            edges = item.edges,
+            edges = item.edges?.filter { it.from != it.to && it.from in ids && it.to in ids },
+            steps = item.steps,
             layout = item.layout,
             direction = item.direction,
             selected = item.selected,
@@ -294,43 +331,49 @@ internal fun ExtensionGraph(
     if (graph.nodes.isEmpty()) return
     val ui = rememberSaveable(graph.key, saver = ExtensionGraphUiState.Saver) { ExtensionGraphUiState() }
     var fullScreen by rememberSaveable(graph.key) { mutableStateOf(false) }
-    // The full screen falls back to the work's first node (the canvas's own layout order), as iOS does, never a bare "Graph".
-    val firstNodeTitle = remember(graph) {
-        ExtensionGraphLayout.layout(graph).order.firstOrNull()?.let { id -> graph.nodes.firstOrNull { it.id == id }?.title }
-            ?.takeIf { it.isNotBlank() }
+    val showingFullScreen = fullScreen && allowFullScreen
+    val steps = graph.steps.orEmpty()
+    var stepIndex by rememberSaveable(graph.key, steps) { mutableIntStateOf(-1) }
+    val step = steps.getOrNull(stepIndex)
+    val highlight = remember(graph.edges, step) { step?.highlight(graph) }
+    val closeFullScreen = {
+        fullScreen = false
+        if (compact) ui.touched = false
     }
-    val open = {
+    val open: (() -> Unit)? = if (allowFullScreen) ({
         // Pages keep exactly this position; a still preview takes a legal interactive opening view in the dialog.
         ui.touched = !compact
         fullScreen = true
-    }
+    }) else null
     val configuration = LocalConfiguration.current
     val pageHeight = (configuration.screenHeightDp.dp * 0.7f)
         .coerceIn(GraphTokens.pageMinHeight, GraphTokens.pageMaxHeight)
-    ExtensionGraphCanvas(
-        graph, state, handle, ui,
-        modifier.fillMaxWidth().height(if (compact) GraphTokens.compactHeight else pageHeight),
-        compact = compact,
-        fullScreen = false,
-        suspended = fullScreen,
-        onFullScreen = open,
-    )
-    if (fullScreen) JFullScreen(onDismiss = {
-        fullScreen = false
-        if (compact) ui.touched = false
-    }) {
+    val height = if (compact) GraphTokens.compactHeight else pageHeight
+    if (steps.isEmpty()) {
+        ExtensionGraphCanvas(graph, state, handle, ui, modifier.fillMaxWidth().height(height),
+            compact, showingFullScreen, open)
+    } else Column(modifier.fillMaxWidth()) {
+        GraphStepControls(steps.size, stepIndex, step, onStep = { stepIndex = it })
+        ExtensionGraphCanvas(graph, state, handle, ui, Modifier.fillMaxWidth().height(height),
+            compact, showingFullScreen, open, highlight)
+    }
+    if (showingFullScreen) JFullScreen(onDismiss = closeFullScreen) {
+        // Match iOS's fallback to the first node in reading order when the graph has no explicit title.
+        val firstNodeTitle = remember(graph) {
+            ExtensionGraphLayout.layout(graph).order.firstOrNull()?.let { id -> graph.nodes.firstOrNull { it.id == id }?.title }
+                ?.takeIf { it.isNotBlank() }
+        }
         Column(Modifier.fillMaxSize().testTag("graph-full-screen")) {
-            JTopBar(item.title?.takeIf { it.isNotBlank() } ?: firstNodeTitle ?: stringResource(R.string.settings_ext_graph), onBack = {
-                fullScreen = false
-                if (compact) ui.touched = false
-            })
+            JTopBar(item.title?.takeIf { it.isNotBlank() } ?: firstNodeTitle ?: stringResource(R.string.settings_ext_graph), onBack = closeFullScreen)
+            if (steps.isNotEmpty()) GraphStepControls(steps.size, stepIndex, step, onStep = { stepIndex = it })
             ExtensionGraphCanvas(
                 graph, state, handle, ui,
                 Modifier.fillMaxWidth().weight(1f),
                 compact = false,
-                fullScreen = true,
                 suspended = false,
-                onFullScreen = {},
+                onFullScreen = null,
+                highlight = highlight,
+                onBeforeNavigation = closeFullScreen,
             )
         }
     }
@@ -344,12 +387,14 @@ private fun ExtensionGraphCanvas(
     ui: ExtensionGraphUiState,
     modifier: Modifier,
     compact: Boolean,
-    fullScreen: Boolean,
     suspended: Boolean,
-    onFullScreen: () -> Unit,
+    onFullScreen: (() -> Unit)?,
+    highlight: GraphStepHighlight? = null,
+    onBeforeNavigation: () -> Unit = {},
 ) {
-    val folded = remember(graph.folded, ui.foldOn, ui.foldOff) {
-        graph.folded.orEmpty().toSet() - ui.foldOff.toSet() + ui.foldOn.toSet()
+    val walkthroughUnfolded = highlight?.unfolded.orEmpty()
+    val folded = remember(graph.folded, ui.foldOn, ui.foldOff, walkthroughUnfolded) {
+        (graph.folded.orEmpty().toSet() - ui.foldOff.toSet() + ui.foldOn.toSet()) - walkthroughUnfolded
     }
     val structure = remember(graph) { graph.structure() }
     // Node state, colour and action changes do not re-run layout; only ids, groups, edges, direction and folds can move it.
@@ -361,17 +406,21 @@ private fun ExtensionGraphCanvas(
             direction = structure.direction,
         ), folded)
     }
-    val geometry = rememberGraphGeometry(layout, graph.direction)
+    val edgeAnnotations = remember(graph.edges) { graph.edges.orEmpty().associateBy { it.from to it.to } }
+    val hasLabels = edgeAnnotations.values.any { !it.label.isNullOrBlank() }
+    val geometry = rememberGraphGeometry(layout, graph.direction, hasLabels)
     val density = LocalDensity.current
     val viewportPadding = with(density) { GraphTokens.viewportPadding.toPx() }
+    val bend = with(density) { GraphTokens.edgeBend.toPx() }
     var viewport by remember { mutableStateOf(Size.Zero) }
-    val selected = graph.selected?.let(geometry.nodes::get)
+    val focus = (highlight?.nodes?.firstOrNull() ?: highlight?.edges?.firstOrNull()?.second ?: graph.selected)
+        ?.let(geometry.nodes::get)
     val firstRoot = layout.order.firstOrNull { layout.depth[it] == 0 }?.let(geometry.nodes::get)
-    LaunchedEffect(viewport, geometry.world, selected, firstRoot, compact, fullScreen, suspended, ui, ui.touched) {
+    LaunchedEffect(viewport, geometry.world, focus, firstRoot, compact, suspended, ui, ui.touched) {
         if (!suspended && !ui.touched) ui.transform(
             fitExtensionGraph(
                 viewport, geometry.world, viewportPadding,
-                opening = !compact, preview = compact, focus = selected, firstRoot = firstRoot,
+                opening = !compact, preview = compact, focus = focus, firstRoot = firstRoot,
             ),
             touched = false,
         )
@@ -396,18 +445,25 @@ private fun ExtensionGraphCanvas(
     }
     val openLabel = stringResource(R.string.settings_ext_graph_open)
     val interactive = !compact
+    val readable = interactive || onFullScreen == null
     Box(
         modifier
             .onSizeChanged { viewport = Size(it.width.toFloat(), it.height.toFloat()) }
             .clipToBounds()
             .background(PersonaTheme.palette.background)
             .then(if (interactive) Modifier.transformable(gestures) else Modifier)
-            .then(if (interactive) Modifier.semantics { isTraversalGroup = true } else Modifier)
-            .then(if (compact) Modifier.clickable(role = Role.Button, onClick = onFullScreen)
+            .then(if (readable) Modifier.semantics { isTraversalGroup = true } else Modifier)
+            .then(if (compact && onFullScreen != null) Modifier.clickable(role = Role.Button, onClick = onFullScreen)
                 .semantics(mergeDescendants = true) { contentDescription = openLabel } else Modifier)
             .testTag(if (compact) "graph-preview" else "graph-canvas"),
     ) {
-        GraphLines(graph, layout, geometry, ui, Modifier.fillMaxSize())
+        val right = graph.direction.isNullOrEmpty() || graph.direction == ExtensionGraphDirection.RIGHT
+        val edges = remember(layout.edges, geometry, edgeAnnotations, right, bend) {
+            graphDrawnEdges(layout.edges, geometry, edgeAnnotations, right, bend)
+        }
+        GraphLines(edges, geometry.frames, ui, highlight?.edges.orEmpty(), Modifier.fillMaxSize())
+        val nodes = remember(graph.nodes) { graph.nodes.associateBy { it.id } }
+        GraphEdgeLabels(edges, nodes, highlight?.edges.orEmpty(), ui, layout.order.size * 2 + 4)
         // Frame labels and nodes share the transform, but are composed in the shared reading order.
         geometry.frames.forEachIndexed { index, frame ->
             Box(Modifier.graphPlacement(frame.label, ui, density).zIndex(1f).testTag("graph-frame-label-$index")) {
@@ -421,18 +477,20 @@ private fun ExtensionGraphCanvas(
                 )
             }
         }
-        val nodes = remember(graph.nodes) { graph.nodes.associateBy { it.id } }
         layout.order.forEachIndexed { index, id ->
             val node = nodes[id] ?: return@forEachIndexed
             val rect = geometry.nodes[id] ?: return@forEachIndexed
             GraphNode(
                 graph, node, viewState, handle, ui,
                 interactive = interactive,
+                readable = readable,
                 selected = graph.selected == id,
+                highlighted = id in highlight?.nodes.orEmpty(),
                 readingIndex = index * 2f,
                 modifier = Modifier.graphPlacement(rect, ui, density).zIndex(2f),
+                onBeforeNavigation = onBeforeNavigation,
             )
-            if (id in layout.folds && interactive) {
+            if (id in layout.folds && id !in walkthroughUnfolded && interactive) {
                 GraphFold(
                     id = id,
                     rect = rect,
@@ -454,15 +512,14 @@ private fun ExtensionGraphCanvas(
                 )
             }
         }
-        if (interactive) GraphControls(ui, fullScreen, onFullScreen, layout.order.size * 2, ::fit, ::zoom)
+        if (interactive) GraphControls(ui, onFullScreen, layout.order.size * 2, ::fit, ::zoom)
     }
 }
 
 @Composable
 private fun BoxScope.GraphControls(
     state: ExtensionGraphUiState,
-    fullScreen: Boolean,
-    onFullScreen: () -> Unit,
+    onFullScreen: (() -> Unit)?,
     firstReadingIndex: Int,
     fit: () -> Unit,
     zoom: (Float) -> Unit,
@@ -482,53 +539,159 @@ private fun BoxScope.GraphControls(
             enabled = state.scale < GraphMaxZoom, raised = false)
         JIconButton(GraphIcons.fit, stringResource(R.string.settings_ext_graph_fit), fit,
             Modifier.testTag("graph-fit").semantics { traversalIndex = (firstReadingIndex + 2).toFloat() }, raised = false)
-        if (!fullScreen) JIconButton(GraphIcons.fullScreen, stringResource(R.string.settings_ext_graph_full_screen), onFullScreen,
+        if (onFullScreen != null) JIconButton(GraphIcons.fullScreen, stringResource(R.string.settings_ext_graph_full_screen), onFullScreen,
             Modifier.testTag("graph-open-full").semantics { traversalIndex = (firstReadingIndex + 3).toFloat() }, raised = false)
     }
 }
 
 @Composable
-private fun GraphLines(
-    graph: ExtensionGraphComponent,
-    layout: ExtensionGraphLayoutResult,
+private fun GraphStepControls(
+    count: Int,
+    index: Int,
+    step: ExtensionGraphStep?,
+    onStep: (Int) -> Unit,
+) {
+    val palette = PersonaTheme.palette
+    Column(Modifier.fillMaxWidth().padding(horizontal = GraphTokens.controlsPadding)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (step == null) stringResource(R.string.settings_ext_graph_overview)
+                else stringResource(R.string.settings_ext_graph_step_index, index + 1, count),
+                Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                color = palette.ink2,
+                style = PersonaTheme.type.caption,
+            )
+            JIconButton(GraphIcons.previousStep, stringResource(R.string.settings_ext_graph_previous_step),
+                { onStep(index - 1) }, Modifier.testTag("graph-step-prev"), enabled = index > 0, raised = false)
+            JIconButton(GraphIcons.nextStep, stringResource(R.string.settings_ext_graph_next_step),
+                { onStep(index + 1) }, Modifier.testTag("graph-step-next"), enabled = index < count - 1, raised = false)
+            JIconButton(GraphIcons.resetSteps, stringResource(R.string.settings_ext_graph_reset_steps),
+                { onStep(-1) }, Modifier.testTag("graph-step-reset"), enabled = step != null, raised = false)
+        }
+        if (step != null) {
+            Column(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+                Text(step.title, color = palette.ink, style = PersonaTheme.type.bodyStrong)
+                step.detail?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, color = palette.ink2, style = PersonaTheme.type.body)
+                }
+            }
+        }
+    }
+}
+
+private data class DrawnGraphEdge(
+    val key: Pair<String, String>,
+    val path: Path,
+    val center: Offset,
+    val label: String?,
+    val tone: Tone,
+)
+
+private fun graphDrawnEdges(
+    edges: List<ExtensionGraphEdge>,
     geometry: GraphGeometry,
+    annotations: Map<Pair<String, String>, ExtensionGraphEdge>,
+    right: Boolean,
+    bend: Float,
+): List<DrawnGraphEdge> = edges.mapNotNull { edge ->
+    val from = geometry.nodes[edge.from] ?: return@mapNotNull null
+    val to = geometry.nodes[edge.to] ?: return@mapNotNull null
+    val start: Offset
+    val end: Offset
+    val path = Path()
+    if (right) {
+        start = Offset(from.right, from.center.y)
+        end = Offset(to.left, to.center.y)
+        val control = max(bend, (end.x - start.x) / 2)
+        path.moveTo(start.x, start.y)
+        path.cubicTo(start.x + control, start.y, end.x - control, end.y, end.x, end.y)
+    } else {
+        start = Offset(from.center.x, from.bottom)
+        end = Offset(to.center.x, to.top)
+        val control = max(bend, (end.y - start.y) / 2)
+        path.moveTo(start.x, start.y)
+        path.cubicTo(start.x, start.y + control, end.x, end.y - control, end.x, end.y)
+    }
+    val key = edge.from to edge.to
+    val annotation = annotations[key]
+    DrawnGraphEdge(key, path, (start + end) / 2f, annotation?.label, ExtensionViewText.tone(annotation?.tone))
+}
+
+@Composable
+private fun GraphLines(
+    edges: List<DrawnGraphEdge>,
+    frames: List<GraphFrameGeometry>,
     ui: ExtensionGraphUiState,
+    highlighted: Set<Pair<String, String>>,
     modifier: Modifier,
 ) {
     val palette = PersonaTheme.palette
-    val edgeWidth = with(LocalDensity.current) { GraphTokens.edgeWidth.toPx() }
-    val bend = with(LocalDensity.current) { GraphTokens.edgeBend.toPx() }
-    val radius = with(LocalDensity.current) { PersonaTheme.shapes.control.toPx() }
-    val right = graph.direction.isNullOrEmpty() || graph.direction == ExtensionGraphDirection.RIGHT
+    val density = LocalDensity.current
+    val edgeWidth = with(density) { GraphTokens.edgeWidth.toPx() }
+    val activeWidth = with(density) { GraphTokens.selectedWidth.toPx() }
+    val radius = with(density) { PersonaTheme.shapes.control.toPx() }
+    val drawOrder = remember(edges, highlighted) { edges.sortedBy { it.key in highlighted } }
     Canvas(modifier.clearAndSetSemantics {}) {
         withTransform({
             translate(ui.pan.x, ui.pan.y)
             scale(ui.scale, ui.scale, Offset.Zero)
         }) {
-            geometry.frames.forEach { frame ->
+            frames.forEach { frame ->
                 drawRoundRect(palette.sunken, frame.frame.topLeft, frame.frame.size, CornerRadius(radius, radius))
             }
-            layout.edges.forEach { edge ->
-                val from = geometry.nodes[edge.from] ?: return@forEach
-                val to = geometry.nodes[edge.to] ?: return@forEach
-                val start: Offset
-                val end: Offset
-                val path = Path()
-                if (right) {
-                    start = Offset(from.right, from.center.y)
-                    end = Offset(to.left, to.center.y)
-                    val control = max(bend, (end.x - start.x) / 2)
-                    path.moveTo(start.x, start.y)
-                    path.cubicTo(start.x + control, start.y, end.x - control, end.y, end.x, end.y)
-                } else {
-                    start = Offset(from.center.x, from.bottom)
-                    end = Offset(to.center.x, to.top)
-                    val control = max(bend, (end.y - start.y) / 2)
-                    path.moveTo(start.x, start.y)
-                    path.cubicTo(start.x, start.y + control, end.x, end.y - control, end.x, end.y)
+            drawOrder.forEach { edge ->
+                val active = edge.key in highlighted
+                val color = when {
+                    edge.tone != Tone.Neutral -> palette.tone(edge.tone).dot
+                    active -> palette.accent
+                    else -> palette.line
                 }
-                drawPath(path, palette.line, style = Stroke(edgeWidth))
+                drawPath(edge.path, color, style = Stroke(if (active) activeWidth else edgeWidth))
             }
+        }
+    }
+}
+
+@Composable
+private fun GraphEdgeLabels(
+    edges: List<DrawnGraphEdge>,
+    nodes: Map<String, ExtensionGraphNode>,
+    highlighted: Set<Pair<String, String>>,
+    ui: ExtensionGraphUiState,
+    firstReadingIndex: Int,
+) {
+    val density = LocalDensity.current
+    val palette = PersonaTheme.palette
+    val shape = PersonaTheme.shapes.controlShape
+    val labelSize = with(density) {
+        Size(GraphTokens.edgeLabelWidth.toPx() * fontScale, GraphTokens.edgeLabelHeight.toPx() * fontScale)
+    }
+    val activeLabel = stringResource(R.string.settings_ext_graph_in_step)
+    edges.forEachIndexed { index, edge ->
+        val label = edge.label?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
+        val from = nodes[edge.key.first]?.title.orEmpty()
+        val to = nodes[edge.key.second]?.title.orEmpty()
+        val description = stringResource(R.string.settings_ext_graph_edge_label, from, to, label)
+        val active = edge.key in highlighted
+        val rect = Rect(edge.center - Offset(labelSize.width / 2, labelSize.height / 2), labelSize)
+        Box(
+            Modifier.graphPlacement(rect, ui, density).zIndex(1f).clearAndSetSemantics {
+                contentDescription = description
+                traversalIndex = (firstReadingIndex + index).toFloat()
+                if (active) stateDescription = activeLabel
+            },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                label,
+                Modifier.background(palette.background, shape).padding(horizontal = Tokens.Space.xxs),
+                style = PersonaTheme.type.caption,
+                color = if (edge.tone == Tone.Neutral) palette.ink2 else palette.tone(edge.tone).text,
+                fontWeight = if (active) FontWeight.SemiBold else null,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -542,23 +705,30 @@ private fun GraphNode(
     handle: ExtensionViewHandle,
     ui: ExtensionGraphUiState,
     interactive: Boolean,
+    readable: Boolean,
     selected: Boolean,
+    highlighted: Boolean,
     readingIndex: Float,
     modifier: Modifier,
+    onBeforeNavigation: () -> Unit = {},
 ) {
     val palette = PersonaTheme.palette
     val hue = ExtensionViewText.hue(node.color)
     val tone = ExtensionViewText.tone(node.tone).takeIf { it != Tone.Neutral }
     val role = hue?.let(palette::hue)?.dot ?: tone?.let(palette::tone)?.dot
     val action = node.action?.toViewAction()?.takeIf {
-        it.id.isNotEmpty() || it.push != null || it.open != null || it.pop
+        it.hasTarget() || it.pop
     }
     val parent = graph.edges.orEmpty().firstOrNull { it.to == node.id }?.from?.let { parentId ->
         graph.nodes.firstOrNull { it.id == parentId }?.title
     }
     val readout = graphNodeReadout(node, parent)
+    val activeLabel = if (highlighted) stringResource(R.string.settings_ext_graph_in_step) else null
     val feedback = LocalAppFeedback.current
     val press: (() -> Unit)? = if (interactive && action != null && !viewState.busy) ({
+        if (!action.confirm.isNullOrBlank() || action.push != null || !action.open.isNullOrEmpty() || action.pop) {
+            onBeforeNavigation()
+        }
         handle.press(ExtensionViewItem(type = "row", title = node.title, key = "${graph.key.orEmpty()}/${node.id}"), action)
     }) else null
     val showReadout = { feedback?.notice(readout); Unit }
@@ -573,11 +743,12 @@ private fun GraphNode(
             detectTapGestures(onLongPress = { showReadout() })
         } else Modifier)
         .semantics(mergeDescendants = true) {
-            if (interactive) {
+            if (readable) {
                 contentDescription = readout
                 traversalIndex = readingIndex
                 this.selected = selected
             }
+            if (activeLabel != null) stateDescription = activeLabel
         }
         .stableAlpha(if (interactive && viewState.busy && action != null) 0.45f else 1f)
     Box(contentModifier) {
@@ -630,8 +801,12 @@ private fun GraphNode(
                 }
             }
         }
-        if (selected) Box(
-            Modifier.matchParentSize().border(GraphTokens.selectedWidth, palette.accent, PersonaTheme.shapes.cardShape),
+        if (selected || highlighted) Box(
+            Modifier.matchParentSize().border(
+                if (highlighted) GraphTokens.selectedWidth + GraphTokens.edgeWidth else GraphTokens.selectedWidth,
+                palette.accent,
+                PersonaTheme.shapes.cardShape,
+            ),
         )
     }
 }
@@ -701,7 +876,8 @@ internal fun ExtensionAction.toViewAction() = ExtensionViewAction(
     id = id,
     confirm = confirm,
     submit = submit == true,
-    push = push?.let { ExtensionViewPush(state = it.state, title = it.title, ui = it.ui) },
+    push = push?.let { ExtensionViewPush(state = it.state, title = it.title, ui = it.ui, presentation = it.presentation) },
+    copy = copy,
     open = open,
     pop = pop == true,
     values = values,

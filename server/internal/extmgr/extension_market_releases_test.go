@@ -25,6 +25,7 @@ func TestMarketListsFutureManifestAndBlocksPreview(t *testing.T) {
 	editManifest(t, dir, func(m map[string]any) {
 		m["engines"] = map[string]any{"persona": ">=200", "plugin_protocol": 1}
 		m["future_metadata"] = true
+		m["clients"] = []string{"web"}
 	})
 	mk.publish(dir)
 	view, err := h.marketAdd(t.Context(), mk.srv.URL+"/plugins/", "")
@@ -38,7 +39,8 @@ func TestMarketListsFutureManifestAndBlocksPreview(t *testing.T) {
 			args := i18n.Args{"required": ">=200", "current": 100}
 			want := i18n.T(lang, "extension-version.hub_too_old", args)
 			catalog := h.catalogIn(lang, "example ui", view.ID)
-			if len(catalog) != 1 || catalog[0].ID != "example-ui" || catalog[0].Version != "2.0.0" || catalog[0].Problem != want {
+			if len(catalog) != 1 || catalog[0].ID != "example-ui" || catalog[0].Version != "2.0.0" ||
+				catalog[0].Problem != want || fmt.Sprint(catalog[0].Clients) != "[web]" {
 				t.Fatalf("catalog = %+v, want future extension with %q", catalog, want)
 			}
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/extensions/-/catalog/preview",
@@ -117,9 +119,13 @@ func TestMarketAutoUpgradeUsesCompatibleReleaseAndReopensSignedCatalog(t *testin
 	waitLong(t, "the first release to run", func() bool {
 		return h.extensions.view(t.Context(), h.extensions.reg.Get("example-ui")).Status == "running"
 	})
+	if code, detail := call(t, mux, "GET", "/api/v1/extensions/example-ui/-/", token, ""); code != http.StatusOK || detail["clients"] != nil {
+		t.Fatalf("legacy release detail: %d %v", code, detail)
+	}
 
-	compatible := makeRelease("1.5.0", ">=100", nil)
+	compatible := makeRelease("1.5.0", ">=100", func(m map[string]any) { m["clients"] = []string{"android"} })
 	modern := makeRelease("2.0.0", ">=200", func(m map[string]any) {
+		m["clients"] = []string{"ios"}
 		m["configuration"] = map[string]any{"type": "object", "properties": map[string]any{
 			"account": map[string]any{"type": "string", "section": "connection"},
 		}}
@@ -136,7 +142,7 @@ func TestMarketAutoUpgradeUsesCompatibleReleaseAndReopensSignedCatalog(t *testin
 		t.Fatalf("catalog: %d %v", code, out)
 	}
 	item := items[0].(map[string]any)
-	if item["version"] != "1.5.0" || item["latest_incompatible_version"] != "3.0.0" ||
+	if item["version"] != "1.5.0" || fmt.Sprint(item["clients"]) != "[android]" || item["latest_incompatible_version"] != "3.0.0" ||
 		item["latest_incompatible_reason"] != wantProblem || item["problem"] != nil {
 		t.Fatalf("active release or upgrade hint missing: %+v", item)
 	}
@@ -150,6 +156,10 @@ func TestMarketAutoUpgradeUsesCompatibleReleaseAndReopensSignedCatalog(t *testin
 	h.extensionUpgrades().upgrade(t.Context())
 	if p := h.extensions.reg.Get("example-ui"); p.Record.Version != "1.5.0" || p.Record.MarketKey != key.text {
 		t.Fatalf("compatible release or signed provenance was not installed: %+v", p.Record)
+	}
+	w := relayedExtensionUIRequest(t, h, http.MethodGet, "/api/v1/extensions/example-ui/-/", "web/1", "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"clients":["android"]`) {
+		t.Fatalf("installed metadata from a different client: %d %s", w.Code, w.Body)
 	}
 	if up := upgradeOf(t, mux, token); up["to"] != "3.0.0" || up["state"] != upgradeIncompatible || up["detail"] != wantProblem {
 		t.Fatalf("newer incompatible release was not surfaced: %v", up)

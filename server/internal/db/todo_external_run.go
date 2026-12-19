@@ -15,7 +15,12 @@ import (
 const todoExternalRunIdentity = "todos_external_run_identity"
 
 // ErrTodoExternalRunChanged means the stored binding no longer matches the expected run.
-var ErrTodoExternalRunChanged = errors.New("the external-run binding changed before the update was recorded")
+var (
+	ErrTodoExternalRunChanged  = errors.New("the external-run binding changed before the update was recorded")
+	ErrTodoExternalRunStale    = errors.New("a newer external-run update is already stored")
+	ErrTodoExternalRunConflict = errors.New("the same external-run timestamp carries different fields")
+	ErrTodoExternalRunTerminal = errors.New("the external run is terminal; use a new run_id for a later attempt")
+)
 
 // TodoExternalRunReview binds a review transition to its expected stored run.
 type TodoExternalRunReview struct {

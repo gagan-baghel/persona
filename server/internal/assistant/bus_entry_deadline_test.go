@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -39,22 +37,12 @@ func (d *slowBusDevices) Request(ctx context.Context, method string, _ json.RawM
 	}
 }
 
-// entryDeadlineHub is a service on a database of its own whose foreground pool has one connection, behind a bus
-// whose node is slowBusDevices.
+// entryDeadlineHub is a service on a database of its own (a migrated copy) whose foreground pool has one connection,
+// behind a bus whose node is slowBusDevices.
 func entryDeadlineHub(t *testing.T) (*Service, *BusHub, *slowBusDevices, *db.DB) {
 	t.Helper()
-	base := os.Getenv("PERSONA_TEST_DATABASE_URL")
-	if base == "" {
-		t.Skip("PERSONA_TEST_DATABASE_URL not set")
-	}
-	ctx := context.Background()
-	url, cleanup, err := dbtest.Own(ctx, base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(cleanup)
-	database, err := db.Open(ctx, url, db.ManagerSet, db.WithPoolRole(db.PoolForeground), db.WithMaxConns(1),
-		db.WithRolePool(db.PoolBackground, 2), db.WithRolePool(db.PoolControl, 1), db.WithLogf(t.Logf))
+	database, err := db.Open(context.Background(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet, db.WithPoolRole(db.PoolForeground),
+		db.WithMaxConns(1), db.WithRolePool(db.PoolBackground, 2), db.WithRolePool(db.PoolControl, 1), db.WithLogf(t.Logf))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +101,7 @@ func TestBusCallTimeoutBoundsTheChecksBeforeTheNode(t *testing.T) {
 // writes queued behind it, do not wait on the node), and deleting that very conversation answers conversation_busy
 // instead of deleting under the write.
 func TestBusCallHoldsNoWriteLockAcrossTheNodeCall(t *testing.T) {
+	shorten(t, &conversationDeleteDrain, 50*time.Millisecond, 2*time.Second) // the check after it answers busy, not its length
 	s, b, devices, _ := entryDeadlineHub(t)
 	done := make(chan error, 1)
 	go func() {

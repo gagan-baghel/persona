@@ -682,6 +682,9 @@ const CapShellSelection = "terminal.create-shell-selection.v1"
 // GitBash is terminal.create's shell for Git for Windows' bash.
 const GitBash = "git-bash"
 
+// PowerShell7 is terminal.create's shell for PowerShell 7 on Windows.
+const PowerShell7 = "pwsh.exe"
+
 // CreateOption adds to a terminal.create request (CreateTerminal).
 type CreateOption func(*createOptions)
 
@@ -708,8 +711,8 @@ func WithCommand(line string) CreateOption {
 
 // CreateTerminal opens a fresh shell in an existing Orca worktree. The ordinary create RPC ignores cwd, so the
 // launcher changes directory explicitly when it runs its command. It never uses the currently focused terminal.
-// shell is the Windows shell the terminal runs (GitBash, "powershell.exe"…; only with CapShellSelection), "" for
-// the user's default. opts add to the request (WithEnv, WithCommand).
+// shell is the short shell name the Windows terminal runs (PowerShell7, GitBash…; never an executable path, and only
+// with CapShellSelection), "" for the user's default. opts add to the request (WithEnv, WithCommand).
 func (c *Client) CreateTerminal(ctx context.Context, worktree, title, mutationID, shell string, opts ...CreateOption) (*Terminal, error) {
 	var o createOptions
 	for _, opt := range opts {

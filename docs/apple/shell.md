@@ -157,7 +157,6 @@ DEBUG: `-showConnectionCycle connecting:7:4` (from second 7, show Connecting… 
 | Toasts don't push layout | When a toast appears and disappears, the first row of the Agents list (`probe.agents-scroll`), the new-chat button and the drawer rows don't move, and no connection status is dragged in | `ShellToastTests` |
 | Toasts don't swallow taps | While a toast is showing, taps on the switcher and drawer rows under it still work | `ShellToastTests` |
 | Toasts aren't covered by the keyboard | With the keyboard up, the toast is entirely on screen and doesn't intersect the keyboard | `ShellToastTests.testAToastWithTheKeyboardUpIsAboveIt` |
-| The finger comes first | While a finger is down, Connecting… doesn't expand until it lifts; Waiting for Network expands immediately | `testTheRowWaitsForTheFingerUnlessUrgent` |
 
 ## Consistency and timeliness (acceptance criteria)
 

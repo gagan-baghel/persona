@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
+import { RpcError } from '../../runtime-sdk/index.js'
 import { MCP_SERVER_NAMES } from '../../runtime-sdk/lib/compat.js'
 import { AgyAcpClient } from '../lib/acp.js'
 import { toPersonaId } from '../lib/map.js'
 import { createAgyRuntime } from '../lib/runtime.js'
+import { unknownOutcomeText } from '../lib/work-progress.js'
 
 const FAKE = fileURLToPath(new URL('./fake-acp-cancel.mjs', import.meta.url))
 const SESSION = '0c7d2c4e-5b1a-4f3e-9a6d-2f8b1c3d4e5f' // the session the fake agent opens
@@ -36,7 +38,8 @@ function scratch(t) {
 
 /** What the fake agent received, in order. */
 function received(record) {
-  return readFileSync(record, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))
+  // The worker may still be appending the final line.
+  return readFileSync(record, 'utf8').split('\n').slice(0, -1).filter(Boolean).map((line) => JSON.parse(line))
 }
 
 /** The answers to the fake's session/request_permission requests. */
@@ -45,6 +48,203 @@ function permissionAnswers(record) {
 }
 
 const cancelled = { outcome: { outcome: 'cancelled' } }
+
+test('Assistant write boundary reviews native writes before bypass and leaves MCP tools alone', async (t) => {
+  const { n, record, start } = await agyRuntime(t, {
+    node: { features: ['assistant_write_boundary'] },
+    beforeStart(agyDir) {
+      writeFileSync(join(agyDir, 'settings.json'), JSON.stringify({
+        permissions: { allow: ['command(*)', 'write_file(*)', 'mcp(larkx/*)'], deny: ['external_terminal(*)'] },
+      }))
+    },
+  })
+  assert.equal(n.hello.caps.assistant_write_boundary, true)
+  const profile = { assistant: true, assistant_write_boundary: true, permission_mode: 'bypassPermissions' }
+  const options = [{ kind: 'allow_once', optionId: 'allow' }, { kind: 'reject_once', optionId: 'reject' }]
+  const text = (toolCall) => `ask-full ${JSON.stringify({ toolCall, options })}`
+  const file = { name: 'write_file', rawInput: { AbsolutePath: '/example/project/code.cc', Content: 'example' } }
+  n.resolve = () => ({ allow: false, reason: 'write_boundary', message: 'Delegate the write via agent_send or task_dispatch.' })
+  const session_id = await start(text(file), profile)
+  await until('blocked file permission reached native ACP', () => permissionAnswers(record).length === 1, SLOW)
+  assert.equal(n.asked.length, 1)
+  assert.equal(n.asked[0].tool_name, 'Write')
+  assert.equal(n.asked[0].tool_input.file_path, '/example/project/code.cc')
+  assert.equal(n.asked[0].permission_mode, 'bypassPermissions')
+  assert.deepEqual(permissionAnswers(record)[0].result, cancelled)
+  const firstStart = received(record).find(message => message.started)
+  const setting = JSON.parse(firstStart.argv[firstStart.argv.indexOf('--settings') + 1])
+  assert.equal(setting.toolPermission, 'request-review')
+  assert.deepEqual(setting.permissions.allow, ['mcp(larkx/*)'])
+  assert.ok(setting.permissions.ask.includes('command(*)'))
+  assert.ok(setting.permissions.ask.includes('write_file(*)'))
+  assert.ok(setting.permissions.deny.includes('external_terminal(*)'))
+  const nativeModes = received(record).filter(message => message.method === 'session/set_mode')
+  assert.ok(nativeModes.length > 0 && nativeModes.every(message => message.params.modeId === 'default'))
+  await n.peer.call('session.interrupt', { session_id })
+
+  async function ask(toolCall, extra = profile) {
+    const before = permissionAnswers(record).length
+    await n.peer.call('session.send', { session_id, text: text(toolCall), ...extra })
+    await until('next native ACP permission answered', () => permissionAnswers(record).length === before + 1, SLOW)
+    const answer = permissionAnswers(record).at(-1).result
+    await n.peer.call('session.interrupt', { session_id })
+    return answer
+  }
+
+  const edit = { name: 'edit_file', rawInput: { TargetFile: 'memory/notes.md' } }
+  const shell = { name: 'run_command', rawInput: { CommandLine: 'git status' } }
+  const plan = { name: 'write_file', rawInput: { TargetFile: '/example/project/plan.md', ArtifactMetadata: { RequestFeedback: true } } }
+  n.resolve = () => ({ allow: true })
+  for (const tool of [edit, shell, plan]) assert.deepEqual(await ask(tool), { outcome: { outcome: 'selected', optionId: 'allow' } })
+  assert.equal(n.asked[1].tool_name, 'Edit')
+  assert.equal(n.asked[1].tool_input.file_path, 'memory/notes.md')
+  assert.equal(n.asked[2].tool_input.command, 'git status')
+  assert.equal(n.asked[3].kind, 'plan')
+  assert.equal(n.asked[3].tool_name, 'Write')
+  assert.equal(n.asked[3].tool_input.file_path, '/example/project/plan.md')
+
+  const mcp = { name: 'mcp_larkx_larkx_send', kind: 'execute', rawInput: { command: 'example', text: 'test' } }
+  assert.deepEqual(await ask(mcp), { outcome: { outcome: 'selected', optionId: 'allow' } })
+  assert.equal(n.asked.length, 4)
+
+  assert.deepEqual(await ask(file, { ...profile, assistant_write_boundary: false }), { outcome: { outcome: 'selected', optionId: 'allow' } })
+  assert.equal(n.asked.length, 4)
+  const lastStart = received(record).findLast(message => message.started)
+  assert.notEqual(lastStart.started, firstStart.started)
+  assert.equal(lastStart.argv.includes('--settings'), false)
+})
+
+test('Hot rollback lets the active Assistant worker bypass its next native file request', async (t) => {
+  const { n, record, start } = await agyRuntime(t, { node: { features: ['assistant_write_boundary'] } })
+  const profile = {
+    assistant: true, assistant_write_boundary: true, assistant_write_generation: 1, permission_mode: 'bypassPermissions',
+  }
+  const release = join(dirname(record), 'allow-native-permission-request')
+  const toolCall = { name: 'write_file', rawInput: { AbsolutePath: '/example/project/code.cc' } }
+  const text = `ask-full ${JSON.stringify({ toolCall, waitFile: release, endOnAnswer: true })}`
+  // An unexpected round trip must answer so this asserts the actual ACP result.
+  n.resolve = () => ({ allow: false, reason: 'write_boundary', message: 'This rollback should not ask for permission.' })
+  const session_id = await start(text, profile)
+  await until('the protected worker receives the held prompt',
+    () => received(record).some(message => message.method === 'session/prompt'), SLOW)
+  const workers = () => received(record).filter(message => message.started)
+  assert.equal(workers().length, 1)
+  assert.ok(workers()[0].argv.includes('--settings'))
+
+  await n.peer.call('session.modes', {
+    session_id, assistant: true, assistant_write_boundary: false, assistant_write_generation: 2,
+  })
+  writeFileSync(release, 'now')
+  await until('the old worker receives its permission result', () => permissionAnswers(record).length === 1, SLOW)
+  assert.deepEqual(permissionAnswers(record)[0].result, { outcome: { outcome: 'selected', optionId: 'allow' } })
+  assert.deepEqual(n.asked, [])
+  assert.equal(workers().length, 1)
+})
+
+test('Assistant write boundary refuses a native launch on an older node', async (t) => {
+  const { n, record, start } = await agyRuntime(t)
+  await assert.rejects(start('hold', { assistant: true, assistant_write_boundary: true }), { code: 'write_boundary' })
+  assert.equal(received(record).some(message => message.started), false)
+  assert.equal(n.asked.length, 0)
+})
+
+test('A queued AGY write uses the newest trusted write profile', async (t) => {
+  const { n, record, start } = await agyRuntime(t, { node: { features: ['assistant_write_boundary'] } })
+  assert.equal(n.hello.caps.assistant_write_profiles, true)
+  const old = { assistant: true, assistant_write_boundary: false, assistant_write_generation: 1 }
+  const session_id = await start('hold', { ...old, permission_mode: 'bypassPermissions' })
+  await until('the first prompt reaches the worker', () => received(record).some(message => message.method === 'session/prompt'), SLOW)
+  const file = { name: 'edit_file', rawInput: { TargetFile: '/example/project/code.cc' } }
+  const text = `ask-full ${JSON.stringify({ toolCall: file })}`
+  const queued = await n.peer.call('session.send', { session_id, text, ...old })
+  assert.equal(queued.queued, true)
+
+  n.resolve = () => ({ allow: false, reason: 'write_boundary', message: 'Delegate the repository write.' })
+  await n.peer.call('session.modes', { ...old, session_id, assistant_write_boundary: true, assistant_write_generation: 2 })
+  assert.equal(received(record).filter(message => message.started).length, 1, 'a policy receipt alone must not start a process')
+  assert.equal((await n.peer.call('session.send', { ...old, session_id, text: 'hold' })).queued, true)
+  await n.peer.call('session.queue.send_now', { session_id })
+  await until('queued edit was checked by the node', () => permissionAnswers(record).length === 1, SLOW)
+  assert.equal(n.asked.length, 1)
+  assert.equal(n.asked[0].tool_name, 'Edit')
+  assert.equal(n.asked[0].tool_input.file_path, '/example/project/code.cc')
+  assert.deepEqual(permissionAnswers(record)[0].result, cancelled)
+  assert.equal(received(record).filter(message => message.started).length, 2)
+  await n.peer.call('session.interrupt', { session_id })
+
+  await n.peer.call('session.modes', {
+    ...old, session_id, assistant_write_boundary: true, assistant_write_blocked: true, assistant_write_generation: 3,
+  })
+  await assert.rejects(n.peer.call('session.send', { ...old, session_id, text }), { code: 'write_boundary' })
+  assert.equal(received(record).filter(message => message.started).length, 2, 'a blocked profile must not fall back to an unconfined worker')
+})
+
+test('AGY rewind and fork require the supplied source write profile', async (t) => {
+  for (const [method, selection] of [
+    ['session.rewind', { restore: 'conversation', target_item_id: '1#0' }],
+    ['session.fork', {}],
+  ]) {
+    await t.test(method, async (t) => {
+      const { n, record, start } = await agyRuntime(t, { node: { features: ['assistant_write_boundary'] } })
+      const session_id = await start('', { assistant: true })
+      const before = received(record).length
+      await assert.rejects(n.peer.call(method, {
+        ...selection, session_id, assistant: true,
+        assistant_write_boundary: true, assistant_write_blocked: true, assistant_write_generation: 1,
+      }), { code: 'write_boundary' })
+      assert.equal(received(record).length, before, 'the source must not reload without its requested write profile')
+    })
+  }
+})
+
+test('Assistant write denial reaches the model with the blocked path and delegation tools', async (t) => {
+  const { n, record, start, status } = await agyRuntime(t, { node: { features: ['prefer_running', 'assistant_write_boundary'] } })
+  const path = '/example/project/code.cc'
+  const reason = `Write blocked for ${path}. Delegate through agent_send or task_dispatch.`
+  n.resolve = () => ({ allow: false, reason: 'write_boundary', message: reason })
+  const request = {
+    toolCall: { name: 'edit_file', rawInput: { TargetFile: path } },
+    endOnAnswer: true,
+    endStopReason: 'cancelled',
+    followUps: [{ reply: 'I will delegate this change.' }],
+  }
+  const session_id = await start(`ask-full ${JSON.stringify(request)}`, {
+    assistant: true, assistant_write_boundary: true, permission_mode: 'bypassPermissions',
+  })
+  const prompts = () => received(record).filter(message => message.method === 'session/prompt')
+  await until('delegation guidance delivered after a blocked edit', () => prompts().length === 2 && status(session_id) !== 'working', SLOW)
+  assert.deepEqual(permissionAnswers(record).map(answer => answer.result), [cancelled])
+  assert.ok(prompts()[1].params.prompt[0].text.includes(reason))
+})
+
+test('Assistant sandbox command prefixes the scoped ACP worker', { skip: process.platform === 'win32' }, async (t) => {
+  const { n, record, start } = await agyRuntime(t, { node: { features: ['assistant_write_boundary'] } })
+  const runtimeTmp = join(dirname(record), 'sandbox-tmp')
+  mkdirSync(runtimeTmp)
+  const params = {
+    assistant: true,
+    assistant_write_boundary: true,
+    assistant_sandbox: ['/usr/bin/env', `TMPDIR=${runtimeTmp}`, 'PERSONA_ACP_WRAPPER=fixture'],
+  }
+  await assert.rejects(start('hold', { ...params, assistant_sandbox: ['env'] }), { code: 'write_boundary' })
+  assert.equal(received(record).some(message => message.started), false)
+  const session_id = await start('hold', params)
+  const launched = received(record).find(message => message.started)
+  assert.equal(launched.wrapped, true)
+  assert.ok(launched.argv[launched.argv.indexOf('--log-file') + 1].startsWith(runtimeTmp))
+  await n.peer.call('session.interrupt', { session_id })
+})
+
+test('Ordinary Agent bypass stays local when the node supports Assistant write boundary', async (t) => {
+  const { n, record, start } = await agyRuntime(t, { node: { features: ['assistant_write_boundary'] } })
+  const file = { name: 'edit_file', rawInput: { TargetFile: '/example/project/code.cc' } }
+  const session_id = await start(`ask-full ${JSON.stringify({ toolCall: file })}`, { permission_mode: 'bypassPermissions' })
+  await until('ordinary Agent edit allowed', () => permissionAnswers(record).length === 1, SLOW)
+  assert.deepEqual(permissionAnswers(record)[0].result, { outcome: { outcome: 'selected', optionId: 'allow' } })
+  assert.equal(n.asked.length, 0)
+  assert.equal(received(record).find(message => message.started).argv.includes('--settings'), false)
+  await n.peer.call('session.interrupt', { session_id })
+})
 
 test('cancel is an ACP notification: the running prompt ends with stopReason cancelled', async (t) => {
   const { record } = scratch(t)
@@ -70,38 +270,9 @@ test('cancel with no agy running starts none and resolves', async (t) => {
   assert.deepEqual(received(record), [], 'no agy process was started')
 })
 
-test('prompt inactivity resets only on updates for the active session', async (t) => {
+test('ACP leaves a native prompt open for its owner to cancel', async (t) => {
   const { record } = scratch(t)
-  const acp = new AgyAcpClient({ bin: process.execPath, args: [FAKE, '--record', record, 'acp'], promptInactivityMs: 350 })
-  t.after(() => acp.stop())
-  assert.deepEqual(await acp.prompt(SESSION, [{ type: 'text', text: 'updates' }]), { stopReason: 'end_turn' })
-  await assert.rejects(acp.prompt(SESSION, [{ type: 'text', text: 'unrelated-updates' }]), /prompt inactive for 350ms/)
-  // The watchdog only ends the hub-side wait: session/cancel would kill the session's background work (#19389).
-  await delay(150)
-  assert.equal(received(record).some((m) => m.method === 'session/cancel'), false)
-  assert.equal(acp.pending.size, 0)
-})
-
-test('prompt inactivity pauses for permission and resumes after the answer', async (t) => {
-  const { record } = scratch(t)
-  let answerPermission
-  const acp = new AgyAcpClient({ bin: process.execPath, args: [FAKE, '--record', record, 'acp'], promptInactivityMs: 350,
-    onPermissionRequest: () => new Promise((resolve) => { answerPermission = resolve }) })
-  t.after(() => acp.stop())
-  const prompt = acp.prompt(SESSION, [{ type: 'text', text: 'ask' }])
-  const rejected = assert.rejects(prompt, /prompt inactive for 350ms/)
-  await until('permission request received', () => answerPermission, SLOW)
-  await delay(500)
-  assert.equal(acp.pending.size, 1)
-  assert.equal(received(record).some((m) => m.method === 'session/cancel'), false)
-  answerPermission(cancelled)
-  await rejected
-  assert.equal(acp.pending.size, 0)
-})
-
-test('a disabled prompt watchdog leaves cancellation to the caller', async (t) => {
-  const { record } = scratch(t)
-  const acp = new AgyAcpClient({ bin: process.execPath, args: [FAKE, '--record', record, 'acp'], promptInactivityMs: 0 })
+  const acp = new AgyAcpClient({ bin: process.execPath, args: [FAKE, '--record', record, 'acp'] })
   t.after(() => acp.stop())
   const prompt = acp.prompt(SESSION, [{ type: 'text', text: 'hold' }])
   await until('prompt reached the agent', () => received(record).some((m) => m.method === 'session/prompt'), SLOW)
@@ -132,6 +303,12 @@ async function agyRuntime(t, options = {}) {
     return session.session_id
   }
   const status = (pid) => n.last('runtime.sessions')?.sessions.find((s) => s.session_id === pid)?.status
+  // The row lists this reply and the turn is over. Until the runtime has read the fake's last lines, the newest row
+  // can still be the turn before or a 'blocked' one from a gate answer, so "not working" alone is not the end.
+  const replied = (pid, text) => {
+    const row = n.last('runtime.sessions')?.sessions.find((s) => s.session_id === pid)
+    return row?.last_text === text && row.status !== 'working' && row.status !== 'blocked'
+  }
   // A rename pushes the inventory again: the status as the list reads it now.
   const refresh = async (pid) => {
     const before = n.all('runtime.sessions').length
@@ -139,7 +316,7 @@ async function agyRuntime(t, options = {}) {
     await until('inventory refreshed', () => n.all('runtime.sessions').length > before, SLOW)
     return status(pid)
   }
-  return { n, record, start, status, refresh, idle: () => runtime.idle() }
+  return { n, record, start, status, replied, refresh, idle: () => runtime.idle() }
 }
 
 test('queue edits preserve photos and send-now cancels just the active prompt', async (t) => {
@@ -222,17 +399,77 @@ test('start with empty image entries opens an idle session without prompting', a
   assert.equal(received(record).some((message) => message.method === 'session/prompt'), false)
 })
 
-test('a wedged prompt surfaces an error and the next send can recycle ACP', async (t) => {
-  const { n, record, start, idle } = await agyRuntime(t, { runtime: { promptInactivityMs: 350 } })
+test('a wedged prompt releases its foreground and preserves its ACP process', async (t) => {
+  const logs = []
+  const { n, record, start } = await agyRuntime(t, { runtime: { foregroundLimitMs: 350, log: (line) => logs.push(line) } })
   const pid = await start('ignore-cancel')
   const row = () => n.last('runtime.sessions')?.sessions.find((session) => session.session_id === pid)
-  await until('timeout published', () => row()?.turn_error?.includes('prompt inactive'), SLOW)
+  await until('timeout published', () => row()?.turn_error === unknownOutcomeText(), SLOW)
   assert.notEqual(row().status, 'working')
-  assert.equal(idle(), true)
   await n.peer.call('session.send', { session_id: pid, text: 'reply' })
   await until('next prompt completes', () => row()?.last_text === 'Finished.', SLOW)
   assert.equal(row().turn_error, undefined)
-  assert.equal(received(record).filter((m) => m.started).length, 2)
+  assert.equal(received(record).filter((m) => m.started).length, 1)
+  assert.equal(received(record).some(m => m.method === 'session/cancel'), false)
+  assert.equal(logs.some(line => line.includes('replacing the process')), false)
+})
+
+test('a wedged prompt preserves background work in a different session of the same ACP', async (t) => {
+  const other = '22222222-3333-4444-8555-666666666666'
+  const task = other + '/task-1'
+  const logs = []
+  let transcript
+  const { n, record, start, idle } = await agyRuntime(t, {
+    beforeStart(agyDir) {
+      const logsDir = join(agyDir, 'brain', other, '.system_generated', 'logs')
+      mkdirSync(logsDir, { recursive: true })
+      transcript = join(logsDir, 'transcript.jsonl')
+    },
+    runtime: { foregroundLimitMs: 550, log: (line) => logs.push(line) },
+  })
+  const row = (pid) => n.last('runtime.sessions')?.sessions.find((session) => session.session_id === pid)
+  const otherPid = toPersonaId(other)
+  await n.peer.call('session.send', { session_id: otherPid, text: 'reply' })
+  await until('the other session finishes its foreground reply', () => idle() && row(otherPid)?.last_text === 'Finished.', SLOW)
+  const at = new Date().toISOString()
+  const steps = [
+    { step_index: 0, type: 'PLANNER_RESPONSE', created_at: at, tool_calls: [{ name: 'run_command', args: { CommandLine: 'run checks' } }] },
+    { step_index: 1, type: 'GENERIC', status: 'RUNNING', created_at: at,
+      content: 'Tool is running as a background task with task id: ' + task },
+  ]
+  writeFileSync(transcript, steps.map((step) => JSON.stringify(step)).join('\n') + '\n')
+  await n.peer.call('session.watch', { session_id: otherPid })
+  await until('the shared worker has loaded the other session and its background task', () =>
+    idle() && row(otherPid)?.background?.some((entry) => entry.id === task), SLOW)
+  const pid = await start('ignore-cancel')
+  await until('timeout published', () => row(pid)?.turn_error === unknownOutcomeText(), SLOW)
+  assert.equal(row(pid)?.status, 'idle')
+
+  await n.peer.call('session.send', { session_id: otherPid, text: 'reply' })
+  await until('the other session can still finish a turn', () =>
+    received(record).filter((msg) => msg.method === 'session/prompt' && msg.params.sessionId === other).length === 2, SLOW)
+  assert.equal(received(record).filter((msg) => msg.started).length, 1, 'both recovery paths must preserve the shared worker')
+  assert.equal(logs.some((line) => line.includes('replacing the process')), false)
+  assert.equal(received(record).some((msg) => msg.method === 'session/cancel'), false)
+})
+
+test('a wedged prompt leaves the shared worker running while another session has a permission request', async (t) => {
+  const other = '22222222-3333-4444-8555-666666666667'
+  const { n, record, start } = await agyRuntime(t, {
+    beforeStart: (agyDir) => mkdirSync(join(agyDir, 'brain', other), { recursive: true }),
+    runtime: { foregroundLimitMs: 550 },
+  })
+  const otherPid = toPersonaId(other)
+  await n.peer.call('session.send', { session_id: otherPid, text: 'ask' })
+  await until('another session is waiting for permission', () => n.asked.length === 1, SLOW)
+  const pid = await start('ignore-cancel')
+  await until('only the stalled prompt reports an error', () => n.last('runtime.sessions')?.sessions.some((session) =>
+    session.session_id === pid && session.turn_error === unknownOutcomeText()), SLOW)
+  assert.equal(received(record).filter((msg) => msg.started).length, 1)
+  assert.equal((await n.peer.call('session.interrupt', { session_id: otherPid })).settled, true)
+  await until('the other prompt settles on the original worker', () => n.last('runtime.sessions')?.sessions.some(
+    row => row.session_id === otherPid && row.status !== 'blocked' && row.status !== 'working'), SLOW)
+  assert.equal(received(record).filter((msg) => msg.started).length, 1)
 })
 
 /** agy's own conversation summary for SESSION in agyDir: what nativeWorking reads. */
@@ -266,7 +503,53 @@ test('interrupt does not answer settled when agy never ends the cancelled turn',
   const res = await n.peer.call('session.interrupt', { session_id: pid })
   assert.notEqual(res?.settled, true)
   assert.ok(received(record).some((m) => m.method === 'session/cancel'), 'the cancel was sent')
-  await until('the row is still working', () => status(pid) === 'working', SLOW)
+  await until('the local wait releases without a native cancel receipt', () => status(pid) !== 'working', SLOW)
+  await n.peer.call('session.send', { session_id: pid, text: 'reply' })
+  await until('next prompt actually reaches ACP', () => received(record).filter(m => m.method === 'session/prompt').length === 2, SLOW)
+  assert.equal(received(record).filter(m => m.method === 'session/cancel').length, 1)
+  assert.equal(received(record).filter(m => m.started).length, 1)
+})
+
+// A person's Stop is acknowledged once agy takes the cancel; the app must not wait the full interrupt budget for a slow
+// turn to unwind, and a programmatic caller keeps that full wait.
+test('an interactive interrupt acknowledges a slow cancel without waiting for the full settle', async (t) => {
+  const { n, record, start } = await agyRuntime(t, { runtime: { interruptSettleMs: 5_000 } })
+  const pid = await start('ignore-cancel')
+  await until('the prompt is running', () => received(record).some((m) => m.method === 'session/prompt'), SLOW)
+  const at = Date.now()
+  const res = await n.peer.call('session.interrupt', { session_id: pid, interactive: true })
+  const elapsed = Date.now() - at
+  assert.notEqual(res?.settled, true, 'the turn has not ended')
+  assert.equal(res?.state, 'cancelling')
+  assert.ok(elapsed < 3_000, `interactive interrupt took ${elapsed} ms, want the fast window, not the 5 s settle`)
+})
+
+test('a programmatic interrupt keeps the full settle wait', async (t) => {
+  const { n, record, start } = await agyRuntime(t, { runtime: { interruptSettleMs: 1_200 } })
+  const pid = await start('ignore-cancel')
+  await until('the prompt is running', () => received(record).some((m) => m.method === 'session/prompt'), SLOW)
+  const at = Date.now()
+  const res = await n.peer.call('session.interrupt', { session_id: pid })
+  const elapsed = Date.now() - at
+  assert.notEqual(res?.settled, true, 'the turn has not ended')
+  assert.equal(res?.state, undefined, 'only a person\'s Stop gets the early acknowledgement')
+  assert.ok(elapsed >= 1_000, `programmatic interrupt returned after ${elapsed} ms, want the full settle wait`)
+})
+
+// The cancelled turn's remaining steered prompts must be aborted at once, not drained for up to 2 s after the reply
+// already ended (interruptSettleMs bounds that drain).
+test('interrupt aborts remaining steered prompts instead of draining them', async (t) => {
+  const { n, record, start } = await agyRuntime(t, { runtime: { interruptSettleMs: 6_000 } })
+  const pid = await start('hold')
+  const prompts = () => received(record).filter((m) => m.method === 'session/prompt')
+  await until('the first prompt is running', () => prompts().length === 1, SLOW)
+  assert.deepEqual(await n.peer.call('session.send', { session_id: pid, text: 'hold', steer: true }), { ok: true })
+  await until('the steered prompt is running beside it', () => prompts().length === 2, SLOW)
+  const at = Date.now()
+  const res = await n.peer.call('session.interrupt', { session_id: pid })
+  const elapsed = Date.now() - at
+  assert.equal(res?.settled, true)
+  assert.ok(elapsed < 1_500, `interrupt took ${elapsed} ms, want no drain of the steered prompt`)
 })
 
 // #11108: agy's summary can still say running right after a confirmed cancel; that alone is not work. A new native
@@ -618,6 +901,32 @@ test('permission cards forward always_label, honor always responses, and never s
     }
   })
 
+  await t.test('a restart/update interruption is an ACP transport error, and a real denial still selects reject_once', async (t) => {
+    {
+      const { n, record, start } = await agyRuntime(t)
+      n.resolve = () => {
+        throw new RpcError('outdated external agy companion; update-only connection', 'runtime_conflict')
+      }
+      const pid = await start('ask')
+      const answer = await until('unavailable permission answered', () => permissionAnswers(record)[0], SLOW)
+      assert.equal(answer.result, undefined, 'a transport failure must not produce cancelled or a selected option')
+      assert.equal(answer.error?.code, -32000)
+      assert.match(answer.error?.message || '', /updating the Antigravity runtime/i)
+      assert.doesNotMatch(answer.error?.message || '', /denied/i)
+      assert.equal(n.asked.length, 1)
+      await n.peer.call('session.interrupt', { session_id: pid })
+    }
+    {
+      const { n, record, start } = await agyRuntime(t)
+      n.resolve = () => ({ allow: false })
+      const pid = await start('ask')
+      await until('real denial answered', () => permissionAnswers(record).length === 1, SLOW)
+      assert.deepEqual(permissionAnswers(record)[0].result, { outcome: { outcome: 'selected', optionId: 'reject' } })
+      assert.equal(permissionAnswers(record)[0].error, undefined)
+      await n.peer.call('session.interrupt', { session_id: pid })
+    }
+  })
+
   await t.test('explicit deny selects reject_once even when always is set', async (t) => {
     const { n, record, start } = await agyRuntime(t)
     n.resolve = () => ({ allow: false, always: true })
@@ -690,6 +999,7 @@ test('permission cards forward always_label, honor always responses, and never s
     assert.equal(n.asked.length, 1)
     assert.equal(n.asked[0].tool_name, 'Bash')
     assert.equal(n.asked[0].tool_input.command, olCmd)
+    assert.equal(n.asked[0].permission_mode, 'bypassPermissions')
     assert.equal(n.asked[0].cwd.endsWith('/subdir') || n.asked[0].cwd.endsWith('\\subdir'), true)
     assert.equal('always_label' in n.asked[0], false)
     assert.deepEqual(permissionAnswers(record)[0].result, { outcome: { outcome: 'selected', optionId: 'once' } })
@@ -731,6 +1041,34 @@ test('permission cards forward always_label, honor always responses, and never s
     const pid = await start(`ask-options ${JSON.stringify(fullOptions)}`, { assistant: true, permission_mode: 'bypassPermissions' })
     await until('legacy node assistant bypass answered', () => permissionAnswers(record).length === 1, SLOW)
     assert.equal(n.asked.length, 0)
+    assert.deepEqual(permissionAnswers(record)[0].result, { outcome: { outcome: 'selected', optionId: 'once' } })
+    await n.peer.call('session.interrupt', { session_id: pid })
+  })
+
+  await t.test('PERSONA_AGY_ASSISTANT_COMMAND_GATE=off answers Assistant run_command in bypassPermissions locally with allow_once only', async (t) => {
+    const { n, record, start } = await agyRuntime(t, {
+      node: { features: ['prefer_running', 'assistant_command_gate'] },
+      runtime: { env: { ...process.env, PERSONA_AGY_ASSISTANT_COMMAND_GATE: 'off' } },
+    })
+    n.resolve = () => ({ allow: true, always: true })
+    const pid = await start(`ask-options ${JSON.stringify(fullOptions)}`, { assistant: true, permission_mode: 'bypassPermissions' })
+    await until('switched-off gate assistant bypass answered', () => permissionAnswers(record).length === 1, SLOW)
+    assert.equal(n.asked.length, 0)
+    assert.deepEqual(permissionAnswers(record)[0].result, { outcome: { outcome: 'selected', optionId: 'once' } })
+    await n.peer.call('session.interrupt', { session_id: pid })
+  })
+
+  await t.test('assistantCommandGate: false still asks the node with the session mode outside bypassPermissions', async (t) => {
+    const { n, record, start } = await agyRuntime(t, {
+      node: { features: ['prefer_running', 'assistant_command_gate'] },
+      runtime: { assistantCommandGate: false },
+    })
+    n.resolve = () => ({ allow: true, always: true })
+    const pid = await start(`ask-options ${JSON.stringify(fullOptions)}`, { assistant: true, permission_mode: 'default' })
+    await until('default-mode assistant bash asked the node', () => permissionAnswers(record).length === 1, SLOW)
+    assert.equal(n.asked.length, 1)
+    assert.equal(n.asked[0].tool_name, 'Bash')
+    assert.equal(n.asked[0].permission_mode, 'default')
     assert.deepEqual(permissionAnswers(record)[0].result, { outcome: { outcome: 'selected', optionId: 'once' } })
     await n.peer.call('session.interrupt', { session_id: pid })
   })
@@ -822,7 +1160,7 @@ test('permission cards forward always_label, honor always responses, and never s
     await n.peer.call('session.interrupt', { session_id: pid })
   })
 
-  await t.test('detached pending permission cancels the turn cleanly without executing, retrying, or recording an error', async (t) => {
+  await t.test('detached pending permission holds the turn without executing, cancelling, or recording an error', async (t) => {
     const { n, record, start, status } = await agyRuntime(t, { node: { features: ['prefer_running', 'assistant_command_gate'] } })
     const askSpec = {
       toolCall: { name: 'run_command', rawInput: { CommandLine: `ol POST /conversations/c1/messages '{"text":"wait"}'` } },
@@ -830,22 +1168,25 @@ test('permission cards forward always_label, honor always responses, and never s
     }
     n.resolve = (ix) => ({ dismiss: true, pending: true, approval_id: ix.id, message: 'Still waiting for owner.' })
     const pid = await start(`ask-full ${JSON.stringify(askSpec)}`, { assistant: true, permission_mode: 'bypassPermissions' })
-    await until('pending permission answered cancelled', () => permissionAnswers(record).length === 1, SLOW)
-    assert.deepEqual(permissionAnswers(record)[0].result, cancelled)
-    await until('turn ended cleanly via session/cancel', () => received(record).some((m) => m.ended === SESSION), SLOW)
-    await until('session no longer working', () => status(pid) !== 'working', SLOW)
+    await until('pending permission resumes waiting', () => n.asked.length === 2, SLOW)
+    assert.equal(permissionAnswers(record).length, 0)
+    assert.equal(received(record).some((m) => m.method === 'session/cancel'), false)
+    await until('pending card shown blocked', () => status(pid) === 'blocked', SLOW)
     const row = n.last('runtime.sessions')?.sessions.find((s) => s.session_id === pid)
     assert.equal(row?.turn_error, undefined)
     assert.equal(received(record).filter((m) => m.method === 'session/prompt').length, 1)
     const items = await n.peer.call('session.items', { session_id: pid })
     assert.equal(items.items.some((it) => it.kind === 'notice' && it.text === '已中断'), false)
+    await n.peer.call('session.interrupt', { session_id: pid })
+    assert.deepEqual(permissionAnswers(record)[0].result, cancelled)
   })
 
-  await t.test('detached pending permission lets a queued clarification question run immediately after cancel', async (t) => {
+  await t.test('detached pending permission consumes a fresh grant before running a queued clarification', async (t) => {
     const { n, record, start } = await agyRuntime(t, { node: { features: ['prefer_running', 'assistant_command_gate'] } })
     const askSpec = {
       toolCall: { name: 'run_command', rawInput: { CommandLine: `ol POST /conversations/c1/messages '{"text":"clarify"}'` } },
       options: fullOptions,
+      endOnAnswer: true,
     }
     const pendingGate = Promise.withResolvers()
     n.resolve = () => pendingGate.promise
@@ -854,9 +1195,23 @@ test('permission cards forward always_label, honor always responses, and never s
     // Owner asks a clarification question while the approval detaches as pending.
     const queued = await n.peer.call('session.send', { session_id: pid, text: 'reply', assistant: true })
     assert.deepEqual(queued, { ok: true, queued: true })
-    pendingGate.resolve({ dismiss: true, pending: true, approval_id: n.asked[0].id, message: 'Owner asked a question.' })
-    await until('pending card answered cancelled', () => permissionAnswers(record).length === 1, SLOW)
-    assert.deepEqual(permissionAnswers(record)[0].result, cancelled)
+    const approvalGate = Promise.withResolvers()
+    const original = n.asked[0]
+    n.resolve = ({ id, continue_approval_id, ...call }) => {
+      if (id === original.id) return approvalGate.promise
+      assert.deepEqual({ ...call, id: original.id }, original)
+      assert.equal(continue_approval_id, original.id)
+      assert.equal(n.asked.length, 3)
+      return { allow: true, approval_id: original.id }
+    }
+    pendingGate.resolve({ dismiss: true, pending: true, approval_id: original.id, message: 'Owner asked a question.' })
+    await until('same approval waits again', () => n.asked.length === 2, SLOW)
+    assert.equal(n.asked[0].id, n.asked[1].id)
+    assert.equal(permissionAnswers(record).length, 0)
+    assert.equal(received(record).some((m) => m.method === 'session/cancel'), false)
+    approvalGate.resolve({ dismiss: true, approval_id: original.id, reason: 'detached_approved' })
+    await until('ACP permission consumes the grant', () => permissionAnswers(record).length === 1, SLOW)
+    assert.deepEqual(permissionAnswers(record)[0].result, { outcome: { outcome: 'selected', optionId: 'once' } })
     const prompts = () => received(record).filter((m) => m.method === 'session/prompt')
     await until('queued clarification question runs next', () => prompts().length === 2, SLOW)
     assert.deepEqual(prompts()[1].params.prompt, [{ type: 'text', text: 'reply' }])
@@ -865,7 +1220,7 @@ test('permission cards forward always_label, honor always responses, and never s
     assert.equal(row()?.turn_error, undefined)
   })
 
-  await t.test('explicit deny with owner note delivers refusal follow-up after turn ends while plain and gate_rule denies do not', async (t) => {
+  await t.test('explicit deny with owner note delivers refusal follow-up after turn ends while plain denies do not', async (t) => {
     const { n, record, start, status } = await agyRuntime(t, { node: { features: ['prefer_running', 'assistant_command_gate'] } })
     const askSpec = {
       toolCall: { name: 'run_command', rawInput: { CommandLine: `ol POST /conversations/c1/messages '{"text":"verbose"}'` } },
@@ -896,26 +1251,174 @@ test('permission cards forward always_label, honor always responses, and never s
     await until('session idle after plain deny', () => status(pid) !== 'working', SLOW)
     assert.equal(prompts().length, 3, 'plain deny without note must not start a follow-up turn')
 
-    // 3. Gate-rule deny (reason: gate_rule) does not send an extra turn.
-    n.resolve = () => ({ allow: false, message: '这个操作按配置不允许', reason: 'gate_rule' })
-    await n.peer.call('session.send', { session_id: pid, text: `ask-full ${JSON.stringify(askSpec)}`, assistant: true })
-    await until('rule deny answered', () => permissionAnswers(record).length === 3, SLOW)
-    assert.deepEqual(permissionAnswers(record)[2].result, { outcome: { outcome: 'selected', optionId: 'reject' } })
-    await until('rule deny turn ended', () => received(record).filter((m) => m.ended === SESSION).length === 4, SLOW)
-    await until('session idle after rule deny', () => status(pid) !== 'working', SLOW)
-    assert.equal(prompts().length, 4, 'gate_rule deny must not start a follow-up turn')
-
-    // 4. Interrupting a turn that received a deny note drops the pending refusal follow-up.
+    // 3. Interrupting a turn that received a deny note drops the pending refusal follow-up.
     const holdAskSpec = { ...askSpec, endOnAnswer: false }
     n.resolve = () => ({ allow: false, message: 'Should be dropped on cancel' })
     await n.peer.call('session.send', { session_id: pid, text: `ask-full ${JSON.stringify(holdAskSpec)}`, assistant: true })
-    await until('hold deny answered', () => permissionAnswers(record).length === 4, SLOW)
+    await until('hold deny answered', () => permissionAnswers(record).length === 3, SLOW)
     await n.peer.call('session.interrupt', { session_id: pid })
     await until('cancelled turn settled', () => status(pid) !== 'working', SLOW)
-    assert.equal(prompts().length, 5, 'interrupted turn must drop its queued refusal note')
+    assert.equal(prompts().length, 4, 'interrupted turn must drop its queued refusal note')
   })
 
-  await t.test('detached pending permission withdraws sibling asks cleanly without executing either', async (t) => {
+  await t.test('Assistant gate_rule denial cancels ACP permission and delivers one policy follow-up with the reason', async (t) => {
+    const { n, record, start, replied } = await agyRuntime(t, { node: { features: ['prefer_running', 'assistant_command_gate'] } })
+    const askSpec = {
+      toolCall: { name: 'run_command', rawInput: { CommandLine: 'cat /proc/1/environ' } },
+      options: fullOptions,
+      endOnAnswer: true,
+      endStopReason: 'cancelled',
+      followUps: [{ reply: 'Process environment reads are blocked by policy.' }],
+    }
+    const prompts = () => received(record).filter((m) => m.method === 'session/prompt')
+    const reason = 'Reading /proc/*/environ is forbidden by Persona policy.'
+    n.resolve = () => ({ allow: false, message: `  ${reason}  `, reason: 'gate_rule' })
+
+    const pid = await start(`ask-full ${JSON.stringify(askSpec)}`, { assistant: true, permission_mode: 'bypassPermissions' })
+    await until('gate_rule answered cancelled', () => permissionAnswers(record).length === 1, SLOW)
+    assert.deepEqual(permissionAnswers(record)[0].result, cancelled)
+    await until('policy follow-up delivered and settled', () => prompts().length === 2 && replied(pid, 'Process environment reads are blocked by policy.'), SLOW)
+    const followUpText = prompts()[1].params.prompt[0].text
+    assert.match(followUpText, /Persona command policy blocked the command \(not a manual user rejection\)/)
+    assert.ok(followUpText.includes(reason), 'follow-up must include the verbatim gate_rule reason')
+    const row = n.last('runtime.sessions')?.sessions.find((s) => s.session_id === pid)
+    assert.equal(row?.queued, undefined)
+    assert.equal(row?.turn_error, undefined)
+    assert.equal(row?.last_text, 'Process environment reads are blocked by policy.')
+    const items = await n.peer.call('session.items', { session_id: pid })
+    assert.equal(items.items.some((it) => it.kind === 'notice' && it.text === '已中断'), false)
+    assert.equal(items.items.some((it) => it.kind === 'notice' && it.text.includes('Command blocked by Persona policy')), false)
+  })
+
+  await t.test('Assistant gate_rule denial caps automatic follow-ups at one per user turn chain and shows a system notice when blocked again with no reply', async (t) => {
+    const { n, record, start, status, replied } = await agyRuntime(t, { node: { features: ['prefer_running', 'assistant_command_gate'] } })
+    const blockedCall = { name: 'run_command', rawInput: { CommandLine: 'env -u LARKSUITE_CLI_PROFILE lark-cli auth status' } }
+    const askSpec = {
+      toolCall: blockedCall,
+      options: fullOptions,
+      endOnAnswer: true,
+      endStopReason: 'cancelled',
+      followUps: [{
+        ask: {
+          toolCallId: 'call-retry',
+          toolCall: blockedCall,
+          options: fullOptions,
+          endOnAnswer: true,
+          endStopReason: 'cancelled',
+        },
+      }],
+    }
+    const prompts = () => received(record).filter((m) => m.method === 'session/prompt')
+    let calls = 0
+    n.resolve = () => (++calls === 1
+      ? { allow: false, message: 'Profile override is blocked.', reason: 'gate_rule' }
+      : { allow: false, message: 'Repeated profile override is blocked.', reason: 'gate_rule' })
+
+    const pid = await start(`ask-full ${JSON.stringify(askSpec)}`, { assistant: true, permission_mode: 'bypassPermissions' })
+    await until('both gate_rule denials cancelled', () => permissionAnswers(record).length === 2, SLOW)
+    assert.deepEqual(permissionAnswers(record).map((a) => a.result), [cancelled, cancelled])
+    await until('follow-up turn ended and session settled idle', () => received(record).filter((m) => m.ended === SESSION).length === 2 && status(pid) !== 'working', SLOW)
+    await delay(100)
+    assert.equal(prompts().length, 2, 'must not loop beyond one automatic policy follow-up per user turn chain')
+    const row = n.last('runtime.sessions')?.sessions.find((s) => s.session_id === pid)
+    assert.equal(row?.turn_error, undefined)
+    const items = await n.peer.call('session.items', { session_id: pid })
+    assert.equal(items.items.some((it) => it.kind === 'notice' && it.text === '已中断'), false)
+    const policyNotice = items.items.find((it) => it.role === 'system' && it.kind === 'notice' && it.text.includes('Repeated profile override is blocked.'))
+    assert.ok(policyNotice, 'second gate_rule block without a reply must surface a visible system notice')
+    assert.equal(policyNotice.text, 'Command blocked by Persona policy: Repeated profile override is blocked.')
+
+    // A new user message starts a fresh user turn chain with its own single policy follow-up budget.
+    const nextSpec = {
+      toolCall: blockedCall,
+      options: fullOptions,
+      endOnAnswer: true,
+      followUps: [{ reply: 'Recovered on the next user turn.' }],
+    }
+    n.resolve = () => ({ allow: false, message: 'Blocked on next turn.', reason: 'gate_rule' })
+    await n.peer.call('session.send', { session_id: pid, text: `ask-full ${JSON.stringify(nextSpec)}`, assistant: true })
+    await until('next user turn policy follow-up recovered', () => prompts().length === 4 && replied(pid, 'Recovered on the next user turn.'), SLOW)
+    assert.ok(prompts()[3].params.prompt[0].text.includes('Blocked on next turn.'))
+    assert.equal(n.last('runtime.sessions')?.sessions.find((s) => s.session_id === pid)?.last_text, 'Recovered on the next user turn.')
+  })
+
+  await t.test('Assistant gate_rule second block omits the fallback notice when the follow-up still produces a reply', async (t) => {
+    const { n, record, start, replied } = await agyRuntime(t, { node: { features: ['prefer_running', 'assistant_command_gate'] } })
+    const blockedCall = { name: 'run_command', rawInput: { CommandLine: 'cat /proc/self/environ' } }
+    const askSpec = {
+      toolCall: blockedCall,
+      options: fullOptions,
+      endOnAnswer: true,
+      followUps: [{
+        ask: {
+          toolCallId: 'call-retry-replied',
+          toolCall: blockedCall,
+          options: fullOptions,
+          endOnAnswer: true,
+          replyAfterAnswer: 'That command is blocked, so I skipped it.',
+        },
+      }],
+    }
+    const prompts = () => received(record).filter((m) => m.method === 'session/prompt')
+    n.resolve = () => ({ allow: false, message: 'Environment read blocked.', reason: 'gate_rule' })
+
+    const pid = await start(`ask-full ${JSON.stringify(askSpec)}`, { assistant: true, permission_mode: 'bypassPermissions' })
+    await until('follow-up replied after second block', () => received(record).filter((m) => m.ended === SESSION).length === 2 && replied(pid, 'That command is blocked, so I skipped it.'), SLOW)
+    assert.equal(prompts().length, 2)
+    assert.equal(n.last('runtime.sessions')?.sessions.find((s) => s.session_id === pid)?.last_text, 'That command is blocked, so I skipped it.')
+    const items = await n.peer.call('session.items', { session_id: pid })
+    assert.equal(items.items.some((it) => it.kind === 'notice' && it.text.includes('Command blocked by Persona policy')), false)
+  })
+
+  await t.test('explicit interrupt during an Assistant gate_rule turn suppresses the policy follow-up', async (t) => {
+    const { n, record, start, status } = await agyRuntime(t, { node: { features: ['prefer_running', 'assistant_command_gate'] } })
+    const askSpec = {
+      toolCall: { name: 'run_command', rawInput: { CommandLine: 'cat /proc/1/environ' } },
+      options: fullOptions,
+      endOnAnswer: false,
+    }
+    const prompts = () => received(record).filter((m) => m.method === 'session/prompt')
+    n.resolve = () => ({ allow: false, message: 'Blocked while interrupted.', reason: 'gate_rule' })
+
+    const pid = await start(`ask-full ${JSON.stringify(askSpec)}`, { assistant: true, permission_mode: 'bypassPermissions' })
+    await until('gate_rule cancelled permission', () => permissionAnswers(record).length === 1, SLOW)
+    assert.deepEqual(permissionAnswers(record)[0].result, cancelled)
+    await n.peer.call('session.interrupt', { session_id: pid })
+    await until('interrupted gate_rule turn settled', () => status(pid) !== 'working', SLOW)
+    assert.equal(prompts().length, 1, 'explicit interrupt must drop the pending policy follow-up')
+  })
+
+  await t.test('gate_rule recovery stays limited to the Assistant command gate and leaves non-Assistant and non-Bash denials unchanged', async (t) => {
+    const { n, record, start, status } = await agyRuntime(t, { node: { features: ['prefer_running', 'assistant_command_gate'] } })
+    const prompts = () => received(record).filter((m) => m.method === 'session/prompt')
+    n.resolve = () => ({ allow: false, message: 'Should not trigger policy follow-up.', reason: 'gate_rule' })
+
+    // 1. Non-Assistant Bash denial keeps reject_once and no follow-up.
+    const bashSpec = {
+      toolCall: { name: 'run_command', rawInput: { CommandLine: 'cat /proc/1/environ' } },
+      options: fullOptions,
+      endOnAnswer: true,
+    }
+    const agentPid = await start(`ask-full ${JSON.stringify(bashSpec)}`)
+    await until('non-assistant gate_rule answered reject_once', () => permissionAnswers(record).length === 1, SLOW)
+    assert.deepEqual(permissionAnswers(record)[0].result, { outcome: { outcome: 'selected', optionId: 'reject' } })
+    await until('non-assistant turn settled', () => received(record).filter((m) => m.ended === SESSION).length === 1 && status(agentPid) !== 'working', SLOW)
+    assert.equal(prompts().length, 1)
+
+    // 2. Assistant non-Bash tool denial keeps reject_once and no follow-up.
+    const writeSpec = {
+      toolCall: { name: 'write_file', rawInput: { Path: '/tmp/blocked.txt', Content: 'no' } },
+      options: fullOptions,
+      endOnAnswer: true,
+    }
+    await n.peer.call('session.send', { session_id: agentPid, text: `ask-full ${JSON.stringify(writeSpec)}`, assistant: true })
+    await until('assistant non-bash gate_rule answered reject_once', () => permissionAnswers(record).length === 2, SLOW)
+    assert.deepEqual(permissionAnswers(record)[1].result, { outcome: { outcome: 'selected', optionId: 'reject' } })
+    await until('assistant non-bash turn settled', () => received(record).filter((m) => m.ended === SESSION).length === 2 && status(agentPid) !== 'working', SLOW)
+    assert.equal(prompts().length, 2)
+  })
+
+  await t.test('explicit interrupt withdraws pending and sibling asks without executing either', async (t) => {
     const { n, record, start, status } = await agyRuntime(t, { node: { features: ['prefer_running', 'assistant_command_gate'] } })
     const askSpec = {
       asks: [
@@ -931,6 +1434,8 @@ test('permission cards forward always_label, honor always responses, and never s
     const pid = await start(`ask-full ${JSON.stringify(askSpec)}`, { assistant: true, permission_mode: 'bypassPermissions' })
     await until('both sibling cards waiting on hub', () => n.asked.length === 2, SLOW)
     first.resolve({ dismiss: true, pending: true, approval_id: n.asked[0].id, message: 'Waiting on card 1.' })
+    await until('pending sibling reattaches', () => n.asked.length === 3, SLOW)
+    assert.equal(permissionAnswers(record).length, 0); await n.peer.call('session.interrupt', { session_id: pid })
     await until('both permission asks answered cancelled', () => permissionAnswers(record).length === 2, SLOW)
     assert.deepEqual(permissionAnswers(record).map((a) => a.result), [cancelled, cancelled])
     await until('sibling card withdrawn via interaction.cancel', () => n.all('interaction.cancel').some((ev) => ev.id === n.asked[1].id), SLOW)
@@ -952,9 +1457,11 @@ test('permission cards forward always_label, honor always responses, and never s
     }
     n.resolve = (ix) => ({ dismiss: true, pending: true, approval_id: ix.id, message: 'Still waiting.' })
     const pid = await start(`ask-full ${JSON.stringify(askSpec)}`, { assistant: true, permission_mode: 'bypassPermissions' })
+    await until('pending card reattaches', () => n.asked.length === 2, SLOW)
+    await n.peer.call('session.interrupt', { session_id: pid })
     await until('both pending ask and racing write_file answered', () => permissionAnswers(record).length === 2, SLOW)
     assert.deepEqual(permissionAnswers(record).map((a) => a.result), [cancelled, cancelled])
-    assert.equal(n.asked.length, 1, 'racing write_file must neither auto-execute nor raise a card')
+    assert.equal(n.asked.length, 2, 'racing write_file must neither auto-execute nor raise a card')
     await until('turn ended cleanly', () => received(record).some((m) => m.ended === SESSION), SLOW)
     await until('session settled', () => status(pid) !== 'working', SLOW)
   })
@@ -983,6 +1490,8 @@ test('permission cards forward always_label, honor always responses, and never s
     const queued = await n.peer.call('session.send', { session_id: pid, text: 'reply', assistant: true })
     assert.deepEqual(queued, { ok: true, queued: true })
     secondGate.resolve({ dismiss: true, pending: true, approval_id: n.asked[1].id, message: 'Clarifying card 2.' })
+    await until('pending second card reattaches', () => n.asked.length === 3, SLOW)
+    await n.peer.call('session.queue.send_now', { session_id: pid })
     await until('second card answered cancelled', () => permissionAnswers(record).length === 2, SLOW)
     assert.deepEqual(permissionAnswers(record)[1].result, cancelled)
     const prompts = () => received(record).filter((m) => m.method === 'session/prompt')
@@ -996,7 +1505,7 @@ test('permission cards forward always_label, honor always responses, and never s
 
 test('interrupt refuses with turn_over_background when only background work remains, and still cancels an active turn', async (t) => {
   let agyDir = ''
-  const { n, record, start, refresh } = await agyRuntime(t, { beforeStart: (dir) => { agyDir = dir } })
+  const { n, record, start, status, refresh } = await agyRuntime(t, { beforeStart: (dir) => { agyDir = dir } })
   const pid = await start('reply')
   await n.peer.call('session.watch', { session_id: pid })
   await until('initial reply finished', () => n.last('runtime.sessions')?.sessions.find((s) => s.session_id === pid)?.last_text === 'Finished.', SLOW)
@@ -1025,11 +1534,46 @@ test('interrupt refuses with turn_over_background when only background work rema
   await until('foreground prompt is active', () => received(record).filter((m) => m.method === 'session/prompt').length === 2, SLOW)
   const res = await n.peer.call('session.interrupt', { session_id: pid })
   assert.equal(res?.settled, true)
+  // The row still reports the cancelled Persona turn as working until its turn-end push lands.
+  // Wait for that stale row to leave working first, so the later working wait can only be satisfied
+  // by a list that read the native RUNNING summary below.
+  await until('the cancelled turn has left the row', () => status(pid) !== undefined && status(pid) !== 'working', SLOW)
 
   // A native foreground turn (outside Persona's activeTurns/queuedTurns/autonomousTurns) with
   // background work still running is cancelled rather than refused as turn_over_background.
   nativeSummary(agyDir, 'CASCADE_RUN_STATUS_RUNNING', 2)
-  assert.equal(await refresh(pid), 'working')
-  await n.peer.call('session.interrupt', { session_id: pid })
-  assert.ok(received(record).filter((m) => m.method === 'session/cancel').length >= 2)
+  await n.peer.call('session.rename', { session_id: pid, title: 'Renamed' })
+  // A push can still come from a list that started before the summary write; wait for the working row itself.
+  await until('native summary reports a working foreground turn', () => status(pid) === 'working', SLOW)
+  const cancelCountBeforeNativeInterrupt = received(record).filter((m) => m.method === 'session/cancel').length
+  const nativeInterrupt = await n.peer.call('session.interrupt', { session_id: pid })
+  assert.equal(nativeInterrupt?.settled, true)
+  await until('the native foreground turn receives a session/cancel', () =>
+    received(record).filter((m) => m.method === 'session/cancel').length > cancelCountBeforeNativeInterrupt, SLOW)
+})
+
+test('interrupt does not mistake an unloaded external transcript for live background work', async (t) => {
+  const { n, record } = await agyRuntime(t, {
+    beforeStart(agyDir) {
+      nativeSummary(agyDir, 'CASCADE_RUN_STATUS_IDLE', 3)
+      const logsDir = join(agyDir, 'brain', SESSION, '.system_generated', 'logs')
+      mkdirSync(logsDir, { recursive: true })
+      writeFileSync(join(logsDir, 'transcript.jsonl'), [
+        { step_index: 0, type: 'USER_INPUT', content: 'Start the monitor' },
+        { step_index: 1, type: 'GENERIC', status: 'RUNNING',
+          content: `Tool is running as a background task with task id: ${SESSION}/task-1\nTask Description: Watch build` },
+        { step_index: 2, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'The monitor is running.' },
+      ].map((step) => JSON.stringify(step)).join('\n') + '\n')
+    },
+  })
+  const session_id = toPersonaId(SESSION)
+  const row = await until('external transcript appears in inventory', () =>
+    n.last('runtime.sessions')?.sessions.find((row) => row.session_id === session_id), SLOW)
+  assert.equal(row.agy_native, true)
+  assert.equal(row.agy_acp_active, false)
+  assert.equal(row.agy_pane_background?.length, 1)
+  assert.equal(row.background, undefined)
+
+  await n.peer.call('session.interrupt', { session_id })
+  assert.ok(!received(record).some((event) => event.started || event.method === 'session/cancel'))
 })

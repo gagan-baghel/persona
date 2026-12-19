@@ -1,45 +1,18 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// Reject real database writes, not an adapter method: acceptance must also survive failures inside its transaction.
-func rejectExpiredAnswerWrite(t *testing.T, database *db.DB, table, condition string) func() {
-	t.Helper()
-	exec := func(sql string) {
-		t.Helper()
-		if err := database.Transaction(context.Background(), func(tx pgx.Tx) error {
-			_, err := tx.Exec(context.Background(), sql)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	exec(fmt.Sprintf(`CREATE FUNCTION test_reject_expired_answer() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN
-			IF %s THEN RAISE EXCEPTION 'synthetic expired answer write failure'; END IF;
-			RETURN NEW;
-		END $$;
-		CREATE TRIGGER test_reject_expired_answer BEFORE INSERT OR UPDATE ON %s
-			FOR EACH ROW EXECUTE FUNCTION test_reject_expired_answer()`, condition, table))
-	remove := func() {
-		exec("DROP TRIGGER IF EXISTS test_reject_expired_answer ON " + table +
-			"; DROP FUNCTION IF EXISTS test_reject_expired_answer()")
-	}
-	t.Cleanup(remove)
-	return remove
-}
 
 func TestExpiredQuestionCompleteAnswerCommitsOrRemainsRetryableWithoutSending(t *testing.T) {
 	for _, failure := range []struct {
@@ -54,8 +27,8 @@ func TestExpiredQuestionCompleteAnswerCommitsOrRemainsRetryableWithoutSending(t 
 		t.Run(failure.name, func(t *testing.T) {
 			database := todoTestDB(t)
 			e := newAskTodoEnv(t, database)
-			args := `{"why_owner":"priority","questions":[{"question":"Which work?","options":[{"label":"Docs"},{"label":"Tests"}]},` +
-				`{"question":"Which clients?","multiSelect":true,"options":[{"label":"Web"},{"label":"Phone"}]}]}`
+			args := `{"prior_decision":"none","new_context":"new case","why_owner":"priority","questions":[{"recommend":"Docs","question":"Which work?","options":[{"label":"Docs"},{"label":"Tests"}]},` +
+				`{"recommend":"Web","question":"Which clients?","multiSelect":true,"options":[{"label":"Web"},{"label":"Phone"}]}]}`
 			ix, _ := expireRecorded(e, database, args)
 			todo := e.onlyAskTodo()
 			// A working recipient forces durable queue acceptance, not a lucky direct send.
@@ -106,7 +79,7 @@ func TestExpiredQuestionCompleteAnswerCommitsOrRemainsRetryableWithoutSending(t 
 				t.Fatalf("the recovered relay must carry the complete answer: %q", messages)
 			}
 			a, _ := reloaded.s.askTodoOf(context.Background(), todo.ID)
-			if a.AnsweredAt.IsZero() || !a.ClaimedAt.IsZero() || expiredQuestionPayload(reloaded, todo.ID).Ask != nil {
+			if a.AnsweredAt.IsZero() || !a.ClaimedAt.IsZero() || a.ClaimedRun != nil || expiredQuestionPayload(reloaded, todo.ID).Ask != nil {
 				t.Fatalf("acceptance must remain terminal after restart: %+v", a)
 			}
 			if code := answerExpiredQuestion(reloaded, todo.ID, ix.CreatedAt, answer); code != 409 || len(reloaded.told("c1x1x1")) != 1 {

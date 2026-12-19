@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -30,7 +29,7 @@ func (d *DB) CommitTodoAnswer(ctx context.Context, id string, decisions []TodoDe
 		if isHubKey(key) {
 			return nil, nil, fmt.Errorf("answer settings: %s is a hub key", key)
 		}
-		raw, err := json.Marshal(settings[key])
+		raw, err := marshalSettingJSONB(key, settings[key])
 		if err != nil {
 			return nil, nil, err
 		}
@@ -39,6 +38,9 @@ func (d *DB) CommitTodoAnswer(ctx context.Context, id string, decisions []TodoDe
 	var row *TodoRow
 	var inserted []TodoDecisionRow
 	err := d.Transaction(ctx, func(tx pgx.Tx) error {
+		if err := d.checkWriterLeaseTx(ctx, tx, d.writerLease.Load()); err != nil {
+			return err
+		}
 		var cur TodoRow
 		err := tx.QueryRow(ctx, `SELECT `+todoColumns+` FROM todos WHERE id = $1 FOR UPDATE`, id).Scan(todoDest(&cur)...)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -49,21 +51,18 @@ func (d *DB) CommitTodoAnswer(ctx context.Context, id string, decisions []TodoDe
 				return ErrConcernUnreported
 			}
 			for _, r := range decisions {
-				tag, err := tx.Exec(ctx, `INSERT INTO todo_decisions
-						(id, todo_id, question, choice, reason, source, source_machine, source_session, source_message, created_at)
-					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-					ON CONFLICT (todo_id, source_message, question) WHERE source_message <> '' DO NOTHING`,
-					r.ID, r.TodoID, r.Question, r.Choice, r.Reason, r.Source, r.SourceMachine, r.SourceSession, r.SourceMessage, r.CreatedAt)
+				r.AskID, r.GrantsExecute = "", false
+				written, err := insertDecisionRow(ctx, tx, r, false)
 				if err != nil {
 					return err
 				}
-				if tag.RowsAffected() != 0 {
+				if written {
 					inserted = append(inserted, r)
 				}
 			}
 			done := true
 			TodoEdit{Done: &done}.Apply(&cur, at)
-			if err := writeTodoDoneEdit(ctx, tx, &cur, true, false, d.todoState); err != nil {
+			if err := writeTodoDoneEdit(ctx, tx, &cur, true, false, d.todoState, nil); err != nil {
 				return err
 			}
 			row = &cur

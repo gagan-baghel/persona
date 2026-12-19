@@ -101,7 +101,7 @@ try {
       const passedText = await passed.innerText();
       for (const want of ["go test ./export/...", "Exit code 0", "is_error: false"]) if (!passedText.includes(want)) fail(`${where}: done command evidence lacks "${want}": ${passedText}`);
       const doneText = await el.innerText();
-      for (const want of ["The agent's own report", "What changed", "PR #31", "4f2a91c", "Hub confirmed", "Verified"]) if (!doneText.includes(want)) fail(`${where}: done card lacks "${want}": ${doneText}`);
+      for (const want of ["The agent's own report", "What changed", "PR #31", "4f2a91c", "Persona server confirmed", "Verified"]) if (!doneText.includes(want)) fail(`${where}: done card lacks "${want}": ${doneText}`);
       if ((await el.locator('a[href*="/pull/31"]').count()) !== 1) fail(`${where}: the pull request is not a link`);
       if ((await el.locator("a").count()) !== 1) fail(`${where}: a commit hash became a link`);
       let words = await transcript(page);
@@ -121,7 +121,7 @@ try {
       const failedRun = await commandEvidence(el, "exit", DISPROVED);
       const failedText = await failedRun.innerText();
       for (const want of ["cd app; npm test", "Exit code 1", "is_error: true"]) if (!failedText.includes(want)) fail(`${where}: failed command evidence lacks "${want}": ${failedText}`);
-      const found = el.locator('[data-closeout-claim="merged"] span').filter({ hasText: "Hub found it isn't merged" }).last();
+      const found = el.locator('[data-closeout-claim="merged"] span').filter({ hasText: "Persona server: not merged" }).last();
       if (!(await found.count())) fail(`${where}: the contradicted claim does not say what the hub found`);
       const tone = await found.evaluate((n) => [getComputedStyle(n).color, getComputedStyle(n).backgroundColor, getComputedStyle(document.documentElement).getPropertyValue("--orange").trim()]);
       const quiet = await el.locator('[data-closeout-claim="deployed"] span').last().evaluate((n) => getComputedStyle(n).color);

@@ -24,6 +24,9 @@ const timer = setInterval(() => {
     } else if (update.end) {
       send({ id: prompt, result: { stopReason: 'end_turn' } })
       prompt = undefined
+    } else if (update.error) {
+      send({ id: prompt, error: update.error })
+      prompt = undefined
     } else {
       send({ method: 'session/update', params: { sessionId: target, update } })
     }
@@ -48,7 +51,13 @@ input.on('line', (line) => {
     if (text === 'invalid-always' || (text === 'invalid-once' && !rejected)) {
       rejected = true
       send({ id: request.id, error: { code: -32000, message: 'Invalid session' } })
-    } else prompt = request.id
+    } else {
+      if (prompt !== undefined) {
+        // Real agy acp resolves the prior prompt RPC on mid-turn handoff and continues the turn on the new prompt.
+        send({ id: prompt, result: { stopReason: 'end_turn' } })
+      }
+      prompt = request.id
+    }
     return
   }
   if (request.id !== undefined) send({ id: request.id, result: request.method === 'session/new' ? { sessionId } : {} })

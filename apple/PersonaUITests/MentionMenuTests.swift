@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// Typing "@" in the composer opens the list of files, folders, workspaces and sessions over it, as on the web (#2319,
@@ -14,6 +15,8 @@ final class MentionMenuTests: XCTestCase {
     private static let blog = "studio/a1f3c2d4-0000-4000-8000-000000000003" // the blog migration agent, 「博客迁移到 Astro」 in the mock
     private static let main = "server/b2e4d6f8-0000-4000-8000-000000000001"
     private static let nonMain = "server/b2e4d6f8-0000-4000-8000-000000000002"
+    private static let direction = "lead0000-0000-4000-8000-000000000000"
+    private static let otherDirection = "lead0001-0000-4000-8000-000000000001"
     private static let workspace = "mention-menu.workspace:macbook/herdr:1:/Users/me/code/weather-app" // weather-app, main, in the mock catalog
 
     override func setUpWithError() throws {
@@ -32,6 +35,25 @@ final class MentionMenuTests: XCTestCase {
         return app
     }
 
+    @MainActor func testSendClearsComposerWithoutCrashing() {
+        let app = launch(["-tab", "dev", "-openSession", Self.review])
+        let field = composer(app)
+        field.tap()
+        clear(field)
+        let marker = "send \(UUID().uuidString.prefix(6))"
+        field.typeText(marker)
+        XCTAssertTrue(wait(field, marker))
+
+        let send = app.buttons["shell-composer-send"]
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        send.tap()
+
+        XCTAssertTrue(waitEmpty(field), "the sent draft stayed in the composer")
+        XCTAssertEqual(app.state, .runningForeground)
+        XCTAssertTrue(field.exists)
+        XCTAssertNotNil(waitSent(marker), "the message did not reach the mock hub")
+    }
+
     @MainActor func testFilesFilterAndAPickTypesThePath() {
         let app = launch(["-tab", "dev", "-openSession", Self.review])
         let field = composer(app)
@@ -42,6 +64,7 @@ final class MentionMenuTests: XCTestCase {
         XCTAssertTrue(menu.waitForExistence(timeout: 5), "no @ list:\n\(app.debugDescription)")
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'mention-menu.workspace:'")).firstMatch.exists,
                        "an Agent chat offered workspaces")
+        XCTAssertFalse(app.staticTexts["mention-menu.directions"].exists, "an Agent chat offered directions")
         // The chat's files first, the session folder's entries once read, then the other sessions.
         let provider = app.buttons["mention-menu.used:/Users/me/code/weather/WeatherWidget/Provider.swift"]
         XCTAssertTrue(provider.waitForExistence(timeout: 5), "the chat's files are missing (MOCK_MENTIONS=1?):\n\(app.debugDescription)")
@@ -67,6 +90,23 @@ final class MentionMenuTests: XCTestCase {
         field.typeText("me@exa")
         sleep(1)
         XCTAssertFalse(menu.exists, "an e-mail address opened the list")
+        clear(field)
+    }
+
+    @MainActor func testTappingTranscriptOutsideMentionMenuDismissesCleanly() {
+        let app = launch(["-tab", "dev", "-openSession", Self.review])
+        let field = composer(app)
+        field.tap()
+        clear(field)
+        field.typeText("@")
+        let menu = app.descendants(matching: .any)["mention-menu"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), "no @ list:\n\(app.debugDescription)")
+        XCTAssertLessThanOrEqual(menu.frame.maxY, field.frame.minY + 1, "mention menu must stay above the editor")
+
+        // Tap transcript area above the nonmodal menu: dismisses menu cleanly while preserving draft.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 5), "tapping transcript did not dismiss mention menu")
+        XCTAssertEqual(field.value as? String, "@", "dismissing mention menu must preserve draft text")
         clear(field)
     }
 
@@ -177,6 +217,82 @@ final class MentionMenuTests: XCTestCase {
         XCTAssertTrue(wait(field, "look at @"), "the item did not type @: \(String(describing: field.value))")
         XCTAssertTrue(app.descendants(matching: .any)["mention-menu"].firstMatch.waitForExistence(timeout: 5), "the list did not open")
         clear(field)
+    }
+
+    /// Also run the mock with MOCK_LEADERS=1 for the two direction cases.
+    @MainActor func testDirectionPickerAndRemovableChip() {
+        let app = launch(["-tab", "assistant", "-openAssistant", Self.main])
+        let field = composer(app)
+        clearQuotes(app)
+        field.tap()
+        clear(field)
+        // The mock's direction ID matches only the direction. Its row still shows the cached friendly name.
+        field.typeText("@lead0000")
+        let direction = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                                                         "mention-menu.direction:\(Self.direction)", "Persona 产品")).firstMatch
+        XCTAssertTrue(direction.waitForExistence(timeout: 10), "the direction did not show its cached name")
+        XCTAssertTrue(app.staticTexts["mention-menu.directions"].exists)
+        shot(app, "directions")
+        direction.tap()
+        let quotes = app.descendants(matching: .any)["composer.quotes"].firstMatch
+        XCTAssertTrue(quotes.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitEmpty(field))
+        field.typeText("Review the preview.")
+        shot(app, "direction-chip")
+        app.buttons["取消引用"].firstMatch.tap()
+        XCTAssertTrue(quotes.waitForNonExistence(timeout: 5))
+        clear(field)
+    }
+
+    @MainActor func testDirectionFromPlusTravelsWithAnImageToTheCurrentChat() throws {
+        // Seed before launch so the app reads the synthetic image on its first clipboard refresh.
+        UIPasteboard.general.image = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 30)).image { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
+        }
+        let app = launch(["-tab", "assistant", "-openAssistant", "server/\(Self.direction)"])
+        let field = composer(app)
+        clearQuotes(app)
+        field.tap()
+        clear(field)
+        let paste = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label IN %@", "composer-paste-image", ["粘贴", "Paste"])).firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 5), "the synthetic image cannot be pasted")
+        paste.tap()
+        let attached = app.buttons.matching(NSPredicate(format: "label IN %@", ["移除图片 1", "Remove image 1"])).firstMatch
+        XCTAssertTrue(attached.waitForExistence(timeout: 5), "the image did not reach the composer")
+
+        let plus = app.buttons["shell-composer-add"].firstMatch
+        if UIDevice.current.userInterfaceIdiom == .pad { plus.tap() } else { plus.press(forDuration: 1) }
+        let mention = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "composer-menu-mention", "提及文件或会话")).firstMatch
+        XCTAssertTrue(mention.waitForExistence(timeout: 5))
+        mention.tap()
+        let target = app.buttons["mention-menu.direction:\(Self.otherDirection)"]
+        XCTAssertTrue(target.waitForExistence(timeout: 10), "the other direction did not appear")
+        XCTAssertFalse(app.buttons["mention-menu.direction:\(Self.direction)"].exists, "the current chat offered itself")
+        target.tap()
+
+        let marker = "Review this image \(UUID().uuidString.prefix(6))"
+        field.typeText(marker)
+        app.buttons["shell-composer-send"].tap()
+        let sent = try XCTUnwrap(waitSent(marker))
+        let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(sent.utf8)) as? [String: Any])
+        let text = try XCTUnwrap(envelope["text"] as? String)
+        // The header uses the connected hub's tag spelling during rolling upgrades.
+        XCTAssertNotNil(text.range(of: #"^<[a-z-]+-context kind="context""#, options: .regularExpression))
+        XCTAssertTrue(text.contains("direction_id=\"\(Self.otherDirection)\""))
+        XCTAssertTrue(text.contains("conversation_id=\"\(Self.otherDirection)\""))
+        XCTAssertTrue(text.contains("url=\"persona://session/server/\(Self.otherDirection)\""))
+        XCTAssertTrue(text.contains(marker))
+        let images = try XCTUnwrap(envelope["images"] as? [[String: Any]])
+        XCTAssertEqual(images.count, 1)
+        XCTAssertTrue((images.first?["data"] as? String)?.isEmpty == false)
+
+        let sends = try Data(contentsOf: XCTUnwrap(URL(string: hub + "/mock/sent_to")))
+        let log = try XCTUnwrap(JSONSerialization.jsonObject(with: sends) as? [String: Any])
+        let recipients = try XCTUnwrap(log["sent"] as? [[String: Any]])
+        let matching = recipients.filter { ($0["text"] as? String)?.contains(marker) == true }
+        XCTAssertEqual(matching.count, 1)
+        XCTAssertEqual(matching.first?["session_id"] as? String, Self.direction)
     }
 
     /// A new conversation offers Persona's workspaces before the sessions (it has no files or folder yet).

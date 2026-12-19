@@ -46,13 +46,14 @@ func RowStyle(raw assistantwire.AgentsRowStyle) (assistantwire.AgentsRowStyle, e
 	return assistantwire.AgentsRowStyle(w.word), nil
 }
 
-// OrderOfActivity is the sort the older sort_by_activity switch stands for: updated when on, structural (what the web
-// listed with it off) when off.
+// OrderOfActivity is the sort the older sort_by_activity switch stands for: updated when on, the default priority when
+// off. Off is not structural (#21940): a web on a hub without a sort wrote off when its user picked Priority, and
+// priority is what anyone who never chose sees, so structural is only ever an explicit choice.
 func OrderOfActivity(on bool) assistantwire.AgentsOrder {
 	if on {
 		return orderOf(agentlistview.OrderUpdated())
 	}
-	return orderOf(agentlistview.OrderStructural())
+	return orderOf(agentlistview.OrderPriority())
 }
 
 func orderOf(o agentlistview.Order) assistantwire.AgentsOrder {

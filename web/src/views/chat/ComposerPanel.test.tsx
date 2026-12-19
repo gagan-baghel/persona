@@ -11,8 +11,8 @@ import { loadPages } from "../../lib/lazy-page";
 import { getContexts } from "../../lib/links";
 import { applyCompleteSessions } from "../../lib/store";
 import type { Session } from "../../lib/types";
-import { Composer } from "./Composer";
-import type { MentionSource } from "./ComposerPanel";
+import { Composer } from "../shell/chat/Composer";
+import type { MentionSource } from "../shell/chat/ComposerPanel";
 import type { PlanMode } from "./PermissionPicker";
 import { composerField, composerFieldText } from "./composer-test-field";
 import { t } from "../../i18n";
@@ -39,13 +39,16 @@ beforeAll(async () => {
 });
 
 // a precise pointer on a wide screen unless a test changes that (lib/viewport.ts keeps one list per query, so the
-// switches are read live)
+// switches are read live). The latest pointer press decides over the queries and outlives a test (#25719), so each
+// test starts from a mouse press; a test about a touch screen presses with touch.
 let fine = true;
 let narrow = false;
+const pointer = (pointerType: "mouse" | "touch") => act(() => void window.dispatchEvent(new PointerEvent("pointerdown", { pointerType })));
 beforeEach(() => {
   fine = true;
   narrow = false;
   vi.stubGlobal("matchMedia", (q: string) => ({ get matches() { return q === "(max-width: 1023px)" ? narrow : q.includes("fine") && fine; }, media: q, addEventListener() {}, removeEventListener() {} }));
+  pointer("mouse");
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   Element.prototype.scrollIntoView ??= () => {};
   api.mockClear();
@@ -223,6 +226,7 @@ describe("the + (#5324)", () => {
 
   it("on a touch screen alone, takes the keyboard down and leaves the search box for a tap", async () => {
     fine = false;
+    pointer("touch");
     render();
     act(() => box().focus());
     click(plus());
@@ -384,26 +388,35 @@ describe("the round button (#5324)", () => {
     expect(stops()).toHaveLength(0);
   });
 
-  it("is Stop while the agent works and nothing is typed: the same round shell, not red", () => {
+  it("shows the quiet red Stop button when the working draft is empty", () => {
     const onStop = vi.fn();
     render({ working: true, onStop });
     expect(send()).toBeNull();
     expect(stops()).toHaveLength(1);
-    expect(stops()[0].getAttribute("aria-label")).toBe(t("chat-composer.interrupt"));
-    expect(stops()[0].className).toContain("bg-ink");
-    expect(stops()[0].className).not.toContain("danger");
-    click(stops()[0]);
+    const stop = stops()[0];
+    expect(stop.getAttribute("aria-label")).toBe(t("chat-composer.interrupt"));
+    expect(stop.classList.contains("bg-hover")).toBe(true);
+    expect(stop.classList.contains("text-red")).toBe(true);
+    click(stop);
     expect(onStop).toHaveBeenCalledOnce();
   });
 
-  it("queues what is typed while the agent works, a second Stop left of voice", () => {
+  it("places Voice before Stop and Queue when the agent is working", () => {
     localStorage.setItem(`draft:${KEY}`, "and also this");
-    render({ working: true, onStop: () => {}, action: { icon: "voice", name: "Voice", label: "voice", primary: true, onClick: () => {}, attributes: { "data-testid": "composer-voice" } } });
+    render({ working: true, deliveryMode: "queue", onStop: () => {}, action: { placementId: "module/voice/call", icon: "voice", name: "Voice", label: "voice", primary: true, onClick: () => {}, attributes: { "data-testid": "composer-voice" } } });
     expect(send()!.getAttribute("aria-label")).toBe(t("chat-composer.queue"));
     expect(send()!.title).toBe(t("chat-composer.queue_hint"));
     expect(stops()).toHaveLength(1);
     const row = send()!.parentElement!;
     const order = [...row.children].map((c) => c.getAttribute("data-testid")).filter(Boolean);
-    expect(order).toEqual(["composer-stop", "composer-voice", "composer-send"]);
+    expect(order).toEqual(["composer-voice", "composer-stop", "composer-send"]);
+  });
+
+  it("names immediate delivery while keeping the working agent's Stop button", () => {
+    localStorage.setItem(`draft:${KEY}`, "and also this");
+    render({ working: true, deliveryMode: "immediate", onStop: () => {} });
+    expect(send()!.getAttribute("aria-label")).toBe("立即发送");
+    expect(send()!.title).toBe("立即发送（Enter）");
+    expect(stops()).toHaveLength(1);
   });
 });

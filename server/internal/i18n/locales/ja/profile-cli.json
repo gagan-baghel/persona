@@ -1,0 +1,8 @@
+{
+  "short": "元のデータを変更せずにアシスタント1件をエクスポート",
+  "usage": "使い方: {command} [--output <パス>] [オプション]\n元のデータを変更せずにアシスタント1件をエクスポートします。\n  --manager <id>                 このコンピューターのアシスタント（既定値: assistant）\n  --output <パス>                元のディレクトリの外にある新しいパス（--dry-run以外では必須）\n  --format dir|tar.gz            末尾が.tar.gzならtar.gz、それ以外はdirが既定\n  --include-kb no-chats|all|none ナレッジベースのファイル（既定値: no-chats、noneは一覧のみ）\n  --include-todos=false          未完了のToDoと方針を除外（既定では含める）\n  --include-extension-data=false 拡張機能のデータファイルを除外（既定では含める）\n  --database-url <url>           PersonaサーバーのデータベースURLを指定\n  --manager-database-url <url>   アシスタントのデータベースURLを指定\n  --dry-run                      ファイルを作成せずにプレビュー\n  --json                         概要をJSONで出力",
+  "failed": "アシスタントのエクスポートに失敗しました",
+  "preview": "プレビューのみ。ファイルは作成していません。",
+  "saved": "{path}に保存しました。",
+  "summary": "アシスタント: {manager}（{format}）\nファイル: {files}件（{bytes}バイト）· 未完了のToDo: {todos}件 · 拡張機能: {extensions}件\n再設定が必要な認証情報: {credentials}件 · スキップしたファイル: {skipped}件"
+}

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -32,7 +34,7 @@ func TestMutedAsMatchesOriginal(t *testing.T) {
 		{"empty", "", "", ""},
 	} {
 		t.Run(ids.name, func(t *testing.T) {
-			s := &Service{}
+			s := withKnowledge(&Service{})
 			key, spaceKey := ids.machine+"/"+ids.session, ids.machine+"/"+ids.space
 			for _, tc := range []struct {
 				name  string
@@ -68,7 +70,7 @@ func TestMutedAsMatchesOriginal(t *testing.T) {
 }
 
 func TestMutedAsConcurrentSettings(t *testing.T) {
-	s := &Service{}
+	s := withKnowledge(&Service{})
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -112,7 +114,7 @@ func BenchmarkMutedAs(b *testing.B) {
 			{"space", Pins{Spaces: []string{ids.machine + "/app"}}},
 		} {
 			b.Run(ids.name+"/"+prefs.name, func(b *testing.B) {
-				s := &Service{}
+				s := withKnowledge(&Service{})
 				setMutes(s, prefs.pins)
 				b.ReportAllocs()
 				b.ResetTimer()

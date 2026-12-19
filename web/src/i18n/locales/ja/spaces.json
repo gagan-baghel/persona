@@ -116,5 +116,18 @@
   "new_chat_in": "「{name}」で新しい会話",
   "edit_md_for": "「{name}」の SPACE.md を表示・編集",
   "expand_space": "「{name}」の会話を表示",
-  "collapse_space": "「{name}」の会話を非表示"
+  "collapse_space": "「{name}」の会話を非表示",
+  "supervisor": "スペースの担当",
+  "supervisor_unset": "担当は未設定です",
+  "supervisor_assigned": "担当を設定済み",
+  "supervisor_hint": "このスペース全体の作業を見守る会話を選びます。新しいスペースに担当は設定されません。",
+  "supervisor_conversation": "会話",
+  "supervisor_choose": "会話を選択",
+  "supervisor_assign": "担当に設定",
+  "supervisor_replace": "担当を変更",
+  "supervisor_remove": "担当を解除",
+  "supervisor_saving": "担当を更新中…",
+  "supervisor_failed": "担当を更新できませんでした。もう一度お試しください。",
+  "supervisor_refresh_failed": "変更は保存されましたが、最新の状態を読み込めませんでした。再読み込みして確認してください。",
+  "supervisor_open": "スペースの担当: {name}"
 }

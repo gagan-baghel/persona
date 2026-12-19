@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modelretry"
+	"github.com/nwverse/persona/server/internal/node/steerrest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -63,7 +64,7 @@ func (n *Node) recordAssistantExitError(id string, p *assistantProc, waitErr err
 	case len(tail) > 0:
 		rawTail := redactCheck(strings.Join(tail, " | "))
 		text = "Assistant process exited unexpectedly: " + rawTail
-		if assistantwire.AuthErrorText(rawTail) || assistantwire.ImageLimitErrorText(rawTail) {
+		if assistantwire.UserTurnErrorText(rawTail) {
 			kind = proto.TurnErrorUser
 		}
 	case waitErr != nil:
@@ -92,7 +93,7 @@ func (n *Node) rememberAssistantExitError(id, text, kind string, retiring *assis
 
 	n.mu.Lock()
 	// A newer process or recovery started while stderr drained: don't attach this stale exit error to it.
-	if current := n.procs[id]; (current != nil && current != retiring) || n.recoveries[id] != nil {
+	if current := n.processes.Session(id); (current != nil && current != retiring) || n.recoveryReg().Lookup(id) != nil {
 		n.mu.Unlock()
 		return
 	}
@@ -164,10 +165,11 @@ func classifyTaskTurnFailure(s *proto.Session) {
 // words in it, or when its whole answer is a model-service error line (assistantwire.ErrorOnlyText: "Invalid API key ·
 // Fix external API key" can come as an ordinary result). An interrupt the user asked for is no failure, nor is an
 // is_error result with no words (nothing to say what went wrong). kinds is what the transcript said of the turn
-// (claudeResultKinds); its kind wins, else an auth error is the user's to fix.
+// (claudeResultKinds); its kind wins, else an auth, image-limit or context-overflow error is the user's to fix
+// (TurnErrorUser, no automatic Continue or retry; #13045, #24951).
 func claudeTurnFailure(isError bool, result string, kinds []string) (text, kind string) {
 	r := strings.TrimSpace(result)
-	if r == "" || interruptedResult(r) {
+	if r == "" || steerrest.InterruptedResult(r) {
 		return "", ""
 	}
 	if !isError && !assistantwire.ErrorOnlyText(r) {
@@ -177,19 +179,8 @@ func claudeTurnFailure(isError bool, result string, kinds []string) (text, kind 
 	if len(kinds) > 0 && kinds[0] != "" {
 		return text, kinds[0]
 	}
-	if assistantwire.AuthErrorText(r) || assistantwire.ImageLimitErrorText(r) {
+	if assistantwire.UserTurnErrorText(r) {
 		return text, proto.TurnErrorUser
 	}
 	return text, ""
-}
-
-// interruptedResult: a result that says the user (or Persona on their behalf) stopped the turn.
-func interruptedResult(r string) bool {
-	t := strings.ToLower(r)
-	for _, w := range []string{"interrupted by user", "request was aborted", "aborted by user", "user aborted"} {
-		if strings.Contains(t, w) {
-			return true
-		}
-	}
-	return false
 }

@@ -92,24 +92,19 @@ final class DuoSplitTests: XCTestCase {
         app.launchPinned()
         let back = app.buttons["返回"]
         let closeList = app.buttons["隐藏边栏"]
+        let showSidebar = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label IN %@",
+                                                           "chat-sidebar-button", ["Show Sidebar", "显示边栏", "显示侧边栏"])).firstMatch
         XCTAssertTrue(app.staticTexts["补齐网络层的单元测试"].waitForExistence(timeout: 15), "the chat did not open")
         XCTAssertTrue(closeList.waitForExistence(timeout: 10), "no button to close the list")
         sleep(1)
         XCTAssertFalse(back.exists, "a ‹ beside the list, with nothing to go back to")
+        XCTAssertFalse(showSidebar.exists, "Show Sidebar shown while the list is already open")
         close(closeList)
-        let window = app.windows.firstMatch.frame
-        if UIDevice.current.userInterfaceIdiom == .phone, window.width > window.height {
-            let showList = app.buttons["显示边栏"]
-            XCTAssertTrue(showList.waitForExistence(timeout: 5), "the list is closed and nothing brings it back")
-            XCTAssertFalse(back.exists, "a ‹ on the split's first page with the list folded: it opened the sidebar")
-            showList.tap()
-            XCTAssertTrue(closeList.waitForExistence(timeout: 5), "Show Sidebar did not bring the list back")
-            return
-        }
-        XCTAssertTrue(back.waitForExistence(timeout: 5), "the list is closed and the chat has no way back to it")
-        back.tap()
-        XCTAssertTrue(closeList.waitForExistence(timeout: 5), "‹ did not bring the list back")
-        XCTAssertFalse(back.exists, "‹ still there with the list beside the chat")
+        XCTAssertTrue(showSidebar.waitForExistence(timeout: 5), "the list is closed and the chat has no Show Sidebar button to bring it back")
+        XCTAssertFalse(back.exists, "a ‹ on the split's first page with the list folded: it should be Show Sidebar (#8603)")
+        showSidebar.tap()
+        XCTAssertTrue(closeList.waitForExistence(timeout: 5), "Show Sidebar did not bring the list back")
+        XCTAssertFalse(showSidebar.exists, "Show Sidebar still shown with the list beside the chat")
     }
 
     /// What the list shows (`probe.agents-list`): each agent's last line.

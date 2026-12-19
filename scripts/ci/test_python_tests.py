@@ -56,8 +56,10 @@ class ToolchainHomeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             rust, cargo = Path(directory) / "rust", Path(directory) / "cargo"
             environment = {"HOME": directory, "RUSTUP_HOME": str(rust), "CARGO_HOME": str(cargo)}
+            # Kept, though resolved as toolchain_homes resolves every home (a temporary directory is under a link on
+            # macOS: /var is /private/var).
             self.assertEqual(module.toolchain_homes(environment), {
-                "RUSTUP_HOME": str(rust), "CARGO_HOME": str(cargo),
+                "RUSTUP_HOME": str(rust.resolve()), "CARGO_HOME": str(cargo.resolve()),
             })
 
 

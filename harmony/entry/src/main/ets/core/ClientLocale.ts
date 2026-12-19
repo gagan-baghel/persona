@@ -20,3 +20,13 @@ export function supportedInterfaceLocale(tag: string): string {
 export function clientLocale(systemLanguage: string): string {
   return supportedInterfaceLocale(preference === 'default' ? systemLanguage : preference);
 }
+
+/** Returns the raw committed interface language preference (`'default'` or a committed BCP-47 tag). */
+export function interfaceLanguagePreference(): string {
+  return preference;
+}
+
+/** Returns the resolved BCP-47 locale tag matching the current interface language (`'en' | 'zh-Hans' | 'ja'`). */
+export function interfaceIntlLocale(systemLanguage: string = 'en'): string {
+  return clientLocale(systemLanguage);
+}

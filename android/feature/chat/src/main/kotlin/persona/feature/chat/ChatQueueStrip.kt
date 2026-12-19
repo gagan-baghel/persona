@@ -7,14 +7,15 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import persona.core.contracts.ImageLimits
 import persona.core.contracts.Session
+import persona.core.contracts.api.AssistantManagement
 import persona.core.contracts.api.ChatActions
 import persona.core.contracts.api.hubCodedFailure
-import persona.core.designsystem.AppStyle
 import persona.core.designsystem.JAction
 import persona.core.designsystem.JActionSheet
 import persona.core.designsystem.LocalHubImageLimits
 import persona.core.designsystem.LocalPersonaName
-import persona.core.designsystem.PersonaTheme
+import persona.core.designsystem.QueueRelayFeedback
+import persona.core.designsystem.QueueRelayFeedbackTone
 import persona.core.designsystem.rememberCopy
 import persona.core.designsystem.QueueStrip
 import persona.core.designsystem.RelayedQueueItem
@@ -23,6 +24,7 @@ import persona.core.designsystem.operationFeedback
 import persona.core.designsystem.resolve
 import persona.core.domain.MessageContext
 import persona.core.domain.contextSummary
+import persona.core.domain.sort.canEditQueue
 import persona.core.domain.sort.canSend
 import persona.core.domain.sort.ownQueued
 import persona.core.domain.sort.steersQueue
@@ -61,23 +63,29 @@ internal enum class QueueAction { Edit, MoveUp, MoveDown, Copy, Delete }
  * QueueStrip's menu): Move Up and Move Down only where the queue can be reordered ([steers]) and the user has more than
  * one there, greyed at the ends. A message past [own], relayed from elsewhere, is only copied.
  */
-internal fun queueActions(index: Int, own: Int, steers: Boolean): List<Pair<QueueAction, Boolean>> = buildList {
+internal fun queueActions(index: Int, own: Int, steers: Boolean, canEdit: Boolean = true): List<Pair<QueueAction, Boolean>> = buildList {
     if (index >= own) { add(QueueAction.Copy to true); return@buildList }
-    add(QueueAction.Edit to true)
-    if (steers && own > 1) {
+    if (canEdit) add(QueueAction.Edit to true)
+    if (canEdit && steers && own > 1) {
         add(QueueAction.MoveUp to (index > 0))
         add(QueueAction.MoveDown to (index < own - 1))
     }
     add(QueueAction.Copy to true)
-    add(QueueAction.Delete to true)
+    if (canEdit) add(QueueAction.Delete to true)
 }
 
 /**
- * Its own queued messages can be sent now and reordered (iOS QueueStrip's `steers`): Claude Code in a terminal pane
- * ([steersQueue]), or a Persona conversation, whose Claude Code takes them as an interrupt over stream-json
- * (docs/protocol/protocol.md, POST …/queue/send-now). Only where the phone may send.
+ * Its own queued messages can be reordered: honors `capabilities.queue_edit` when declared (such as Cursor ACP),
+ * else Claude Code in a terminal pane or a Persona conversation. Only where the phone may send.
  */
-internal val Session.reordersQueue: Boolean get() = canSend && (steersQueue || assistant)
+internal val Session.reordersQueue: Boolean get() = canEditQueue
+
+/**
+ * Its own queued messages can be sent now (`POST …/queue/send-now`): honors `capabilities.queue_send_now` when
+ * declared, else Claude Code in a terminal pane or a Persona conversation. Only where the phone may send.
+ */
+internal val Session.sendsQueueNow: Boolean
+    get() = canSend && (capabilities?.queueSendNow ?: (steersQueue || assistant))
 
 /**
  * What a refused Send Now says: the hub's own sentence for a 409 it words in the reader's language (nothing_queued,
@@ -94,11 +102,11 @@ private val SEND_NOW_REFUSALS = setOf("nothing_queued", "send_now_unsupported", 
     "assistant_control_failed")
 
 /**
- * Queue strip (iOS QueueStrip): what was typed while the agent works and not taken yet, right above the composer (on
- * Glass folded to its one line until tapped). Tapping a message offers "Take back to edit" (back into the box, after the
- * draft on a new line), "Copy" and "Delete"; for Claude in a terminal pane and Persona's conversations
- * ([reordersQueue]) also "Move up" / "Move down", and the line's "Send now" at one press (#7170, as the web
- * since #7154). TalkBack reads what that confirmation used to say with the button. In Persona's conversation the line
+ * Queue strip (iOS QueueStrip): what was typed while the agent works and not taken yet, right above the composer
+ * (folded to its one line until tapped in every style). Tapping a message offers "Take back to edit" (back into the
+ * box, after the draft on a new line), "Copy" and "Delete"; for Claude in a terminal pane and Persona's conversations
+ * ([reordersQueue]) also "Move up" / "Move down", and the line's "Send now" at one press (#7170, as the web since
+ * #7154). TalkBack reads what that confirmation used to say with the button. In Persona's conversation the line
  * names Persona, and the messages relayed from other conversations or the system come last ([ownQueued]), offering
  * only "Copy". Quiet relays say they arrive with the next message. Editing and moving go
  * through the node's session.queue.edit (POST …/queue {keep}): it pulls the whole queue out of the agent and puts the
@@ -116,6 +124,9 @@ internal fun ChatQueueStrip(
     initiallyExpanded: Boolean = false,
     imageLimits: ImageLimits = LocalHubImageLimits.current.forAgent(session?.agent),
     onRestoreContexts: (List<ChatLinkContext>) -> Unit = {},
+    assistantManagement: AssistantManagement? = null,
+    readOnly: Boolean = false,
+    online: Boolean = true,
 ) {
     val queued = session?.queued.orEmpty()
     if (session == null || queued.isEmpty()) return
@@ -125,9 +136,25 @@ internal fun ChatQueueStrip(
     val resources = LocalResources.current
     val context = LocalContext.current
     var busy by remember { mutableStateOf(false) }
+    val deliveryGuard = remember {
+        object {
+            var sessionKey = session.key
+            var sessionGen = 0L
+            var nextToken = 0L
+            var activeToken = 0L
+        }
+    }
+    if (deliveryGuard.sessionKey != session.key) {
+        deliveryGuard.sessionKey = session.key
+        deliveryGuard.sessionGen += 1L
+        deliveryGuard.activeToken = 0L
+    }
+    var deliveringRelays by remember(session.key) { mutableStateOf(false) }
+    var relayFeedback by remember(session.key) { mutableStateOf<QueueRelayFeedback?>(null) }
     // The user's own come first; only they are changed (an index past them is a relayed message).
     val own = session.ownQueued
     val snapshotKey = remember(session.key, own, queued) { QueueSnapshotKey(session.key, own, queued) }
+    val relaysSummary = remember(session.key, own, queued) { QueuedRelaysSummary.fromRelayedSlice(queued.drop(own)) }
     var optimistic by remember { mutableStateOf(QueueOptimisticState()) }
     var holdTimerJob by remember { mutableStateOf<Job?>(null) }
     // The row picked, with its words: if the queue moves under the open menu (the agent took one), the menu closes.
@@ -141,11 +168,25 @@ internal fun ChatQueueStrip(
             optimistic = reconciled
         }
     }
+    LaunchedEffect(session.key, relaysSummary.deliverableCount) {
+        if (relaysSummary.deliverableCount == 0 && relayFeedback?.tone == QueueRelayFeedbackTone.Positive) {
+            relayFeedback = null
+        }
+    }
     val visibleOwnIndices = optimistic.visibleOwnIndices(snapshotKey)
     val holding = optimistic.isActiveFor(snapshotKey)
-    val locked = busy || holding
-    val enabled = session.canSend && actions != null
+    val locked = busy || holding || deliveringRelays
+    val enabled = session.canSend && !readOnly && actions != null
+    val canEdit = session.capabilities?.queueEdit != false
     val steers = enabled && session.reordersQueue
+    val sendsNow = enabled && session.sendsQueueNow
+    val canDeliverRelays = canDeliverQuietRelays(
+        session = session,
+        summary = relaysSummary,
+        hasTransport = assistantManagement != null,
+        readOnly = readOnly,
+        online = online,
+    )
     val persona = LocalPersonaName.current.takeIf { session.assistant }
     // One operation at a time; apply optimistic row hiding/reordering at 0ms, roll back on failure, and hold until
     // the hub snapshot changes (session.key / own / queued) or QUEUE_HOLD_MS elapses (Web #17643 / #17656).
@@ -232,16 +273,54 @@ internal fun ChatQueueStrip(
             true
         }
     }
+    fun deliverQuietRelays() {
+        val service = assistantManagement ?: return
+        if (locked || !canDeliverRelays) return
+        val targetKey = session.key
+        val targetGen = deliveryGuard.sessionGen
+        val token = ++deliveryGuard.nextToken
+        deliveryGuard.activeToken = token
+        deliveringRelays = true
+        picked = null
+        fun isCurrentRun() =
+            deliveryGuard.sessionKey == targetKey &&
+                deliveryGuard.sessionGen == targetGen &&
+                deliveryGuard.activeToken == token
+        scope.launch {
+            try {
+                val result = service.deliverQuietRelays(targetKey)
+                if (!isCurrentRun()) return@launch
+                val feedback = quietRelayDeliveryFeedback(result, resources)
+                relayFeedback = feedback
+                onNotice(feedback.text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (!isCurrentRun()) return@launch
+                val feedback = quietRelayDeliveryFailureFeedback(resources)
+                relayFeedback = feedback
+                onNotice(feedback.text)
+            } finally {
+                if (isCurrentRun()) {
+                    try { refresh() } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+                    deliveringRelays = false
+                }
+            }
+        }
+    }
     val sendNowLabel = stringResource(R.string.chat_queue_send_now)
     // What the confirmation used to say, now spoken with the button and not drawn (#7170).
     val sendNowDescription = persona?.let { stringResource(R.string.chat_queue_send_now_message_persona, it) }
         ?: stringResource(R.string.chat_queue_send_now_message)
+    val deliverNowLabel = stringResource(R.string.chat_queue_deliver_now)
+    val deliverNowBusyLabel = stringResource(R.string.chat_queue_deliver_now_busy)
+    val deliverNowDescription = stringResource(R.string.chat_queue_deliver_now_description)
     val photoMark = stringResource(R.string.chat_composer_photo_placeholder)
     val videoMark = stringResource(R.string.chat_composer_video_placeholder)
     val contextLabel: (List<MessageContext>) -> String = { contextSummary(it).resolve(resources) }
     val visibleOwnTexts = visibleOwnIndices.map { queued[it] }
-    // Glass says how many photos a Persona message carries under its words (iOS's "N images", from what this phone sent), not as a mark among them.
-    val photoCounts = if (persona != null && PersonaTheme.style == AppStyle.Glass) visibleOwnTexts.map(::composerPhotoCount)
+    // Every style says how many photos a Persona message carries under its words (iOS's "N images", from what this phone sent), not as a mark among them.
+    val photoCounts = if (persona != null) visibleOwnTexts.map(::composerPhotoCount)
         else emptyList()
     // The owner's own rows and the ones other conversations sent in are separate: since #6394 the latter collapse to
     // one summary line inside QueueStrip instead of spreading over the composer.
@@ -251,21 +330,26 @@ internal fun ChatQueueStrip(
     }
     val ownItems = ownEntries.map { it.first }
     val ownNotes = ownEntries.map { it.second }
-    val relayedItems = queued.drop(own).map { raw ->
-        val relay = QueuedRelay.parse(raw)
+    val relayedItems = relaysSummary.entries.map { (raw, relay) ->
         val preview = composerMessagePreview(relay?.text ?: raw, photoMark, videoMark, contextLabel)
         val text = relay?.let { resources.getString(R.string.chat_queue_relayed_from, it.source, preview) } ?: preview
-        val note = if (relay?.noWake == true) resources.getString(R.string.chat_queue_relayed_note_no_wake) else null
+        val note = when (relay?.kind) {
+            QueuedRelayKind.Quiet -> resources.getString(R.string.chat_queue_relayed_note_no_wake)
+            QueuedRelayKind.Deferred -> resources.getString(R.string.chat_queue_relayed_note_deferred)
+            QueuedRelayKind.Normal, null ->
+                if (relaysSummary.mixedTiming) resources.getString(R.string.chat_queue_relayed_note_normal) else null
+        }
         RelayedQueueItem(text, note)
     }
-    val relayedSummary = relayedItems.takeIf { it.isNotEmpty() }?.let {
+    val relayedSummary = relayedItems.takeIf { it.isNotEmpty() && ownItems.isNotEmpty() }?.let {
         resources.getQuantityString(R.plurals.chat_queue_relayed_summary, it.size, it.size)
     }
     val shownTotal = visibleOwnIndices.size + relayedItems.size
-    val title = if (relayedItems.any { it.note != null }) resources.getString(R.string.chat_queue_count, shownTotal)
+    val title = if (relaysSummary.hasDeliverable) resources.getString(R.string.chat_queue_count, shownTotal)
         else queueTitle(shownTotal, persona ?: session.agentLabel, resources)
-    // A new session's queue starts folded (Glass), as each chat's does on iOS. The title counts everything waiting;
-    // inside, the owner's own rows stay editable and the relayed backlog is the collapsed summary line (#6394).
+    // A new session's queue starts folded across every style, as each chat's does on iOS. The title counts everything waiting;
+    // when both own and relayed rows exist, own rows stay editable and the relayed backlog folds behind its summary line
+    // (#6394); when only relayed rows exist, opening the outer strip reveals them directly without a second nested fold.
     key(session.key) {
         QueueStrip(title,
             ownItems,
@@ -274,15 +358,21 @@ internal fun ChatQueueStrip(
                     queued.getOrNull(realIndex)?.let { picked = realIndex to it }
                 }
             }, busy = locked, enabled = enabled,
-            sendNow = sendNowLabel.takeIf { steers && visibleOwnIndices.isNotEmpty() },
-            sendNowDescription = sendNowDescription.takeIf { steers && visibleOwnIndices.isNotEmpty() }, onSendNow = { sendNow() },
+            sendNow = sendNowLabel.takeIf { sendsNow && visibleOwnIndices.isNotEmpty() },
+            sendNowDescription = sendNowDescription.takeIf { sendsNow && visibleOwnIndices.isNotEmpty() }, onSendNow = { sendNow() },
             notes = ownNotes,
             initiallyExpanded = initiallyExpanded, photos = photoCounts,
             relayedItems = relayedItems, relayedSummary = relayedSummary,
             onRelayedItem = { index ->
                 val realIndex = own + (index - visibleOwnIndices.size)
                 if (realIndex in own until queued.size) picked = realIndex to queued[realIndex]
-            })
+            },
+            deliverRelays = deliverNowLabel.takeIf { canDeliverRelays },
+            deliverRelaysBusyLabel = deliverNowBusyLabel.takeIf { canDeliverRelays || deliveringRelays },
+            deliverRelaysDescription = deliverNowDescription.takeIf { canDeliverRelays || deliveringRelays },
+            deliverRelaysBusy = deliveringRelays,
+            relayFeedback = relayFeedback,
+            onDeliverRelays = { deliverQuietRelays() })
     }
     val (index, text) = picked ?: return
     val labels = mapOf(
@@ -290,7 +380,7 @@ internal fun ChatQueueStrip(
         QueueAction.MoveDown to stringResource(R.string.chat_queue_move_down), QueueAction.Copy to stringResource(R.string.chat_queue_copy),
         QueueAction.Delete to stringResource(R.string.chat_queue_delete),
     )
-    JActionSheet(queueActions(index, own, steers).map { (action, allowed) ->
+    JActionSheet(queueActions(index, own, steers, canEdit = canEdit).map { (action, allowed) ->
         val writes = action != QueueAction.Copy
         JAction(labels.getValue(action), when (action) {
             QueueAction.Edit -> PersonaIcons.edit

@@ -4,13 +4,16 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, errorText, sessionPath } from "../../lib/api";
 import { formatArchiveSource } from "../../lib/archive-source";
-import { ago, externalLink, resumeCommand, shortPath } from "../../lib/format";
+import { ago, copyableSessionId, externalLink, resumeCommand, shortPath } from "../../lib/format";
 import { openLink } from "../../lib/links";
 import { effortTitle, listedModeOption, listedModesOf, modeTitle } from "../../lib/session-actions";
 import { formatTokens } from "../../lib/tokens";
+import { modelDisplayName } from "../../lib/model-display";
 import type { ArchiveSource, Session } from "../../lib/types";
 import { Button, copyText, cx, Dialog, Loading } from "../../ui/atoms";
 import { t } from "../../i18n";
+import { defaultManager } from "../../lib/manager-choice";
+import { AgentCommunicationScopes } from "../settings/AgentCommunicationScopes";
 import { AlwaysPermissions } from "./AlwaysPermissions";
 import { DelegatedHistory } from "./Delegated";
 
@@ -196,11 +199,16 @@ function SessionInfoDialogView({
         ],
       }]
     : [];
+  const pickedId = session.model_pick?.model || session.requested_model || "";
+  const pickedName = modelDisplayName(pickedId);
+  const pickedText = pickedId ? (pickedName && pickedName !== pickedId ? `${pickedName} (${pickedId})` : pickedId) : undefined;
   const groups: { title: string; rows: [string, string | undefined, boolean?][] }[] = [
     ...archiveGroups,
     ...(info
       ? [
-          { title: t("chat-sessioninfo.group_run"), rows: [[t("chat-sessioninfo.model"), info.model], [t("chat-sessioninfo.launcher"), info.launcher || session.launcher], [t("chat-sessiondialogs.permission_mode"), mode], [t("chat-sessioninfo.effort"), effortTitle(info.effort)], [t("chat-sessioninfo.version"), info.version, true]] as [string, string | undefined, boolean?][] },
+          // the model chain (#26534): what was picked (by its name, its id after it), where it runs, the model that
+          // answered exactly as the provider reported it (a gateway's route included), the effort and the window
+          { title: t("chat-sessioninfo.group_run"), rows: [[t("chat-sessioninfo.picked_model"), pickedText], [t("chat-sessioninfo.launcher"), [info.launcher || session.launcher, session.model_pick?.channel].filter(Boolean).join(" · ")], [t("chat-sessioninfo.answered_by"), info.model, true], [t("chat-sessiondialogs.permission_mode"), mode], [t("chat-sessioninfo.effort"), effortTitle(info.effort)], [t("chat-sessioninfo.context_window"), session.context_window ? tokens(session.context_window) : ""], [t("chat-sessioninfo.version"), info.version, true]] as [string, string | undefined, boolean?][] },
           { title: t("chat-sessioninfo.group_usage"), rows: [[t("chat-sessioninfo.context"), counted?.context_tokens ? tokens(counted.context_tokens) : ""], [t("chat-sessioninfo.output"), tokens(counted?.output_tokens)], [t("chat-sessioninfo.turns"), counted?.turns !== undefined ? String(counted.turns) : ""], [t("chat-sessioninfo.compaction"), counted?.compactions ? t("chat-sessioninfo.compactions", { count: counted.compactions }) : ""], [t("chat-sessioninfo.started"), info.started_at && ago(info.started_at)], [t("chat-sessioninfo.last_activity"), info.last_activity && ago(info.last_activity)]] as [string, string | undefined, boolean?][] },
           { title: t("chat-sessioninfo.group_location"), rows: [[t("chat-sessioninfo.machine"), machineName], [t("chat-sessiondialogs.folder"), info.cwd ? shortPath(info.cwd) : undefined, true], [t("chat-sessioninfo.branch"), info.git_branch, true], [t("chat-sessioninfo.transcript"), info.transcript_path ? shortPath(info.transcript_path) : undefined, true]] as [string, string | undefined, boolean?][] },
         ]
@@ -215,7 +223,7 @@ function SessionInfoDialogView({
       width={480}
       footer={
         <>
-          <Button tone="quiet" icon="copy" onClick={() => handleCopy(session.session_id, "session_id")}>
+          <Button tone="quiet" icon="copy" onClick={() => handleCopy(copyableSessionId(session), "session_id")}>
             {t("chat-sessioninfo.copy_session_id")}
           </Button>
           {externalUrl && (
@@ -245,6 +253,8 @@ function SessionInfoDialogView({
         {open && !session.assistant && (
           renderDelegated ? renderDelegated(session) : <DelegatedHistory key={`${session.machine_id}/${session.session_id}`} session={session} />
         )}
+        {open && !session.assistant && <AgentCommunicationScopes key={`${session.machine_id}/${session.session_id}/${session.manager || defaultManager()}`}
+          manager={session.manager || defaultManager()} machineId={session.machine_id} sessionId={session.session_id} />}
         {groups.map((g) => {
           const rows = g.rows.filter(([, v]) => v);
           if (!rows.length) return null;

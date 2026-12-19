@@ -6,6 +6,7 @@ import {createServer} from 'node:http';
 
 registerHooks({
   resolve(spec,context,next) {
+    if(context.parentURL?.endsWith('.ets') && (spec === '../core/SupervisionFleet' || spec === '../core/SpeechSetup')) return {url:new URL(spec+'.ts',context.parentURL).href,shortCircuit:true};
     if(context.parentURL?.endsWith('.ets') && spec.startsWith('.')) return {url:new URL(spec+'.ets',context.parentURL).href,shortCircuit:true};
     return next(spec,context);
   },

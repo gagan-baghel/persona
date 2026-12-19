@@ -39,6 +39,7 @@ struct SettingsResourceScopeTests {
         await connectors.load(listed: true)
         await extensions.load()
         #expect(connectors.connectors.map(\.name) == ["Work Notes"])
+        #expect(!connectors.rows(lark: false, mail: false).contains { $0.id == "work/notes" })
         #expect(extensions.plugins?.map(\.name) == ["Work Notes"])
         #expect(connectors.groups == nil && extensions.groups == nil)
         #expect(connectors.manager(of: connectors.connectors[0]) == "work")
@@ -47,6 +48,7 @@ struct SettingsResourceScopeTests {
         await connectors.load(listed: true)
         await extensions.load()
         #expect(connectors.connectors.map(\.name) == ["Personal Notes"])
+        #expect(!connectors.rows(lark: false, mail: false).contains { $0.id == "assistant/notes" })
         #expect(extensions.plugins?.map(\.name) == ["Personal Notes"])
     }
 

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -18,6 +20,7 @@ func TestDrainRelaysDefersTransientGoneForLogicalPlaceholderAndDeliversWhenListe
 	t.Cleanup(func() { relayRetryGap = gap })
 
 	s, f := newQuietService(t)
+	quiesceRelaysBeforeRestore(t, s)
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })
 	f.mu.Lock()
 	f.known["conv1"] = true
@@ -70,6 +73,7 @@ func TestDrainRelaysPlaceholderRuntimeAwayDeliversImmediatelyWhenPhysicalRowArri
 	t.Cleanup(func() { relayRetryGap = gap })
 
 	s, f := newQuietService(t)
+	quiesceRelaysBeforeRestore(t, s)
 	f.mu.Lock()
 	f.known["conv1"] = true
 	f.known["lead1"] = true
@@ -121,6 +125,7 @@ func TestDrainRelaysNotifiesSenderWhenGoneBecomesTerminal(t *testing.T) {
 			t.Cleanup(func() { relayRetryGap = gap })
 
 			s, f := newQuietService(t)
+			quiesceRelaysBeforeRestore(t, s)
 			setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })
 			f.mu.Lock()
 			f.known["conv1"] = true
@@ -168,7 +173,9 @@ func TestDrainRelaysNotifiesSenderWhenGoneBecomesTerminal(t *testing.T) {
 			}
 
 			waitFor(t, "terminal gone drops queue and notifies sender", func() bool {
-				return s.queuedFor("lead1") == 0 && handoverState(s, id) == handoverNotDelivered && f.sentTo("conv1") == 1
+				return s.queuedFor("lead1") == 0 && s.queuedFor("conv1") == 0 &&
+					handoverState(s, id) == handoverNotDelivered && f.sentTo("conv1") == 1 &&
+					drainFinished(s, "lead1") && drainFinished(s, "conv1")
 			})
 			wantTries := 1
 			if tc.placeholder {

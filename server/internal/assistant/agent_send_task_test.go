@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -18,12 +20,6 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// secretary is an agent the main conversation did not hand out (a long-lived one the user opened), working on no todo.
-func secretary(f *fakeHub) {
-	f.setSessions("box", proto.Session{SessionID: "sec00001", MachineID: "box", Cwd: "/code/desk", Agent: "claude", Title: "秘书",
-		Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now()})
-}
-
 // agent_send with task hands new work to an agent already running: the message goes as written, and the agent becomes
 // a supervised task of the main conversation (a todo with the instruction as its notes, the agent linked, done_when
 // kept, the task card and what it was told in the feed).
@@ -32,11 +28,15 @@ func TestAgentSendTaskMakesATask(t *testing.T) {
 	secretary(f)
 	res, err := runJSON(t, s, "conv1", "agent_send", map[string]any{"machine": "box", "session_id": "sec00001", "text": "把周报数据拉一下",
 		"task": map[string]any{"title": "拉周报数据", "done_when": []string{"表格链接贴回来"}, "expect_minutes": 40}})
-	if err != nil {
-		t.Fatal(err)
+	a2aMust(t, err)
+	if sent, src := sentToAgent(f), sentSources(f); len(sent) != 1 || sent[0] != "把周报数据拉一下" || src[0] != "conversation conv1" {
+		t.Fatalf("sent %q from %v", sent, src) // Persona's own send carries its source (#26538)
 	}
-	if sent := sentToAgent(f); len(sent) != 1 || sent[0] != "把周报数据拉一下" {
-		t.Fatalf("sent %q", sent)
+	f.mu.Lock()
+	id, _ := f.agentSent[0]["client_msg_id"].(string)
+	f.mu.Unlock()
+	if !strings.HasPrefix(id, "asend_") {
+		t.Fatalf("agent_send without a wait carried client_msg_id %q", id)
 	}
 	todo := onlyTodo(s)
 	if !strings.Contains(res, todo.ID) || todo.Title != "拉周报数据" || todo.Origin != "conv1" || todo.Notes != "把周报数据拉一下" ||
@@ -68,22 +68,6 @@ func TestAgentSendTaskToAClosedAgentResumesIt(t *testing.T) {
 	if got := taskCardWake(s, "conv1", onlyTodo(s).ID); got != wakeResumed {
 		t.Fatalf("card wake %q", got)
 	}
-}
-
-// taskCardWake is the wake on task todoID's card in conversation conv ("" without one, or without a body).
-func taskCardWake(s *Service, conv, todoID string) string {
-	items, _, _ := s.feed(context.Background(), conv, time.Time{})
-	for _, it := range items {
-		if it.Kind != feedTask || it.Ref != todoID {
-			continue
-		}
-		var body taskCardBody
-		if len(it.Body) > 0 && json.Unmarshal(it.Body, &body) != nil {
-			return "unreadable"
-		}
-		return body.Wake
-	}
-	return ""
 }
 
 // A task handed without a title is named as task_plan's are (#3020): the instruction cleaned now, not its first 40
@@ -389,75 +373,6 @@ var handOffTasks = []string{`{"title":"Weekly numbers"}`, `{"done_when":["the sh
 	`"Weekly numbers"`, `""`, `[]`, `true`, `0`, `{"title":123}`, `{"done_when":"a PR"}`, `{"expect_minutes":"30"}`,
 	`{"titel":"Weekly numbers"}`, `{"title":"","done_when":[],"expect_minutes":0,"note":""}`}
 
-// sendArgs are agent_send's arguments to agent sid of box, with task as raw JSON ("": left out).
-func sendArgs(sid, text, task string) json.RawMessage {
-	b, _ := json.Marshal(map[string]string{"machine": "box", "session_id": sid, "text": text})
-	if task == "" {
-		return b
-	}
-	return json.RawMessage(strings.TrimSuffix(string(b), "}") + `,"task":` + task + `}`)
-}
-
-// boxAgent is an idle agent sid on box, its title its id.
-func boxAgent(sid string) proto.Session {
-	return proto.Session{SessionID: sid, MachineID: "box", Cwd: "/code/" + sid, Agent: "claude", Title: sid, Status: proto.StatusIdle,
-		State: proto.StateIdle, UpdatedAt: time.Now()}
-}
-
-// onBoxTask puts agent sid of box on a new todo of origin ("": the user's own), supervised by origin when doneWhen is
-// given, closed when closed.
-func onBoxTask(t *testing.T, s *Service, sid, origin string, closed bool, doneWhen ...string) Todo {
-	t.Helper()
-	ctx := t.Context()
-	todo, err := s.createTodo(ctx, "Task of "+sid, "notes of "+sid, origin, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(doneWhen) > 0 {
-		s.superviseTodo(ctx, todo.ID, origin, doneWhen, 30)
-	}
-	if err := s.linkTodoAgent(ctx, todo.ID, "box", sid, todo.Title, "/code/"+sid, "claude"); err != nil {
-		t.Fatal(err)
-	}
-	if closed {
-		if err := s.failTodo(ctx, todo.ID, "test"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return todo
-}
-
-// taskLedger is every todo as stored (the user's own included: todosOf leaves them out) and every item of these
-// conversations' feeds, for a before and after that a send must leave alone.
-func taskLedger(t *testing.T, s *Service, convs ...string) string {
-	t.Helper()
-	s.todos.mu.RLock()
-	todos := make([]Todo, 0, len(s.todos.todos))
-	for _, td := range s.todos.todos {
-		copy := copyTodoLocked(td)
-		if copy.Supervision != nil {
-			// These snapshots guard ownership and lifecycle; task_followup_test.go checks send receipts separately.
-			copy.Supervision.FollowedUpAt = nil
-		}
-		todos = append(todos, copy)
-	}
-	s.todos.mu.RUnlock()
-	slices.SortFunc(todos, func(a, b Todo) int { return strings.Compare(a.ID, b.ID) })
-	feeds := map[string][]FeedItem{}
-	for _, c := range convs {
-		items, _, err := s.feed(t.Context(), c, time.Time{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		feeds[c] = items
-	}
-	b, err := json.Marshal(map[string]any{"todos": todos, "feeds": feeds})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
 // The schema the assistant's conversations get asks for no task (#3386): task is not required, may be null, requires
 // none of its fields and has no others than the ones the handler reads (sendTask, givenTask).
 func TestAgentSendSchemaLeavesTaskOptional(t *testing.T) {
@@ -706,7 +621,7 @@ func TestAgentSendExitToAnotherConversationsAgentIsRefused(t *testing.T) {
 				res != "Sent to peer0001 on box." {
 				t.Fatalf("/exit from the supervisor: %q %v", res, err)
 			}
-			if sent := sentToAgent(f); !slices.Equal(sent, []string{"/exit", "/exit", "/exit", "/exit", "/exit"}) {
+			if sent := sentToAgent(f); !slices.Equal(sent, []string{"/exit", "/exit", "/exit", "/exit", "/exit"}) || sentSources(f)[0] != "" {
 				t.Fatalf("sent %q", sent)
 			}
 			// With an attachment the text is no command (the node closes nothing): it goes as any reply does.

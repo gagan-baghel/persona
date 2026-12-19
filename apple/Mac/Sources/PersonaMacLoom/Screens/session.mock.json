@@ -1,0 +1,332 @@
+{
+  "width": 900,
+  "height": 640,
+  "state": {
+    "params": {
+      "mid": "laptop",
+      "sid": "s-1"
+    }
+  },
+  "libraries": {
+    "app.savedPromptDraft": "Review the plan.",
+    "app.selectPromptConversation": null,
+    "hub.clientID": "c-1",
+    "hub.followUpSteer": null,
+    "hub.get": {
+      "sequence": [
+        {
+          "value": {
+            "session_id": "s-1",
+            "transcript_path": "~/.claude/projects/app/s-1.jsonl",
+            "cwd": "~/src/app",
+            "model": "claude-sonnet",
+            "launcher": "claude",
+            "git_branch": "main",
+            "permission_mode": "default",
+            "context_tokens": 12000,
+            "output_tokens": 800,
+            "compactions": 0,
+            "turns": 2,
+            "started_at": "2026-12-06T08:55:00Z",
+            "last_activity": "2026-12-06T09:00:05Z",
+            "stop_cause": ""
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
+            "items": [
+              {
+                "id": "i1",
+                "seq": 1,
+                "ts": "2026-12-06T09:00:00Z",
+                "role": "user",
+                "kind": "text",
+                "text": "Fix the failing test"
+              },
+              {
+                "id": "i2",
+                "seq": 2,
+                "ts": "2026-12-06T09:00:02Z",
+                "role": "assistant",
+                "kind": "tool_use",
+                "tool_use_id": "tu1",
+                "tool_name": "Bash",
+                "tool_input": {
+                  "command": "npm test"
+                }
+              },
+              {
+                "id": "i3",
+                "seq": 3,
+                "ts": "2026-12-06T09:00:03Z",
+                "role": "assistant",
+                "kind": "text",
+                "text": "Running the tests now."
+              }
+            ],
+            "has_more": false
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
+            "interactions": [
+              {
+                "id": "p1",
+                "kind": "permission",
+                "machine_id": "laptop",
+                "session_id": "s-1",
+                "session_title": "Fix the build",
+                "created_at": "2026-12-06T09:00:04Z",
+                "tool_name": "Bash",
+                "summary": "npm test"
+              },
+              {
+                "id": "q1",
+                "kind": "question",
+                "machine_id": "laptop",
+                "session_id": "s-1",
+                "session_title": "Fix the build",
+                "created_at": "2026-12-06T09:00:05Z",
+                "tool_name": "AskUserQuestion",
+                "questions": [
+                  {
+                    "question": "Which runner?",
+                    "multi_select": false,
+                    "options": [
+                      {
+                        "label": "jest"
+                      },
+                      {
+                        "label": "vitest"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "pl1",
+                "kind": "plan",
+                "machine_id": "laptop",
+                "session_id": "s-1",
+                "session_title": "Fix the build",
+                "created_at": "2026-12-06T09:00:06Z",
+                "tool_name": "ExitPlanMode",
+                "plan": "1. Fix the test"
+              },
+              {
+                "id": "p2",
+                "kind": "permission",
+                "machine_id": "laptop",
+                "session_id": "s-9",
+                "session_title": "Other",
+                "created_at": "2026-12-06T09:00:07Z",
+                "tool_name": "Bash",
+                "summary": "ls"
+              },
+              {
+                "kind": "permission",
+                "machine_id": "laptop",
+                "session_id": "s-1",
+                "session_title": "Fix the build",
+                "created_at": "2026-12-06T09:00:08Z",
+                "id": "f1",
+                "tool_name": "Bash",
+                "summary": "Sign in",
+                "fields": [
+                  {
+                    "key": "password",
+                    "label": "Password",
+                    "secret": true
+                  }
+                ]
+              },
+              {
+                "kind": "permission",
+                "machine_id": "laptop",
+                "session_id": "s-1",
+                "session_title": "Fix the build",
+                "created_at": "2026-12-06T09:00:08Z",
+                "id": "sr1",
+                "tool_name": "secret_run",
+                "summary": "Run with the password"
+              },
+              {
+                "kind": "permission",
+                "machine_id": "laptop",
+                "session_id": "s-1",
+                "session_title": "Fix the build",
+                "created_at": "2026-12-06T09:00:08Z",
+                "id": "dg1",
+                "tool_name": "Bash",
+                "summary": "rm -rf build",
+                "delegating": true
+              },
+              {
+                "kind": "permission",
+                "machine_id": "laptop",
+                "session_id": "s-1",
+                "session_title": "Fix the build",
+                "created_at": "2026-12-06T09:00:09Z",
+                "id": "et1",
+                "tool_name": "message_send",
+                "summary": "Send reply",
+                "editable_text": "Draft reply"
+              },
+              {
+                "kind": "permission",
+                "machine_id": "laptop",
+                "session_id": "s-1",
+                "session_title": "Fix the build",
+                "created_at": "2026-12-06T09:00:10Z",
+                "id": "vl1",
+                "tool_name": "message_send",
+                "summary": "Send update",
+                "lint_report": {
+                  "lang": "zh",
+                  "hard_blocks": [
+                    {
+                      "code": "POLARITY_FLIP",
+                      "msg": "Polarity changed"
+                    }
+                  ]
+                }
+              },
+              {
+                "kind": "permission",
+                "machine_id": "laptop",
+                "session_id": "s-1",
+                "session_title": "Fix the build",
+                "created_at": "2026-12-06T09:00:11Z",
+                "id": "vls1",
+                "tool_name": "message_send",
+                "summary": "Send note",
+                "lint_report": {
+                  "lang": "zh",
+                  "hard_blocks": [],
+                  "soft_hints": [
+                    {
+                      "code": "EMOJI",
+                      "msg": "Avoid emoji"
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
+            "sessions": [
+              {
+                "machine_id": "laptop",
+                "session_id": "s-1",
+                "title": "Fix the build",
+                "assistant": false,
+                "state": "working",
+                "cwd": "~/src/app"
+              },
+              {
+                "machine_id": "laptop",
+                "session_id": "s-9",
+                "title": "Other",
+                "assistant": false,
+                "state": "idle"
+              }
+            ]
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
+            "session_id": "s-1",
+            "transcript_path": "~/.claude/projects/app/s-1.jsonl",
+            "cwd": "~/src/app",
+            "model": "claude-sonnet",
+            "launcher": "claude",
+            "git_branch": "main",
+            "permission_mode": "default",
+            "context_tokens": 12000,
+            "output_tokens": 800,
+            "compactions": 0,
+            "turns": 2,
+            "started_at": "2026-12-06T08:55:00Z",
+            "last_activity": "2026-12-06T09:00:05Z",
+            "stop_cause": ""
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
+            "items": [],
+            "has_more": false
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
+            "interactions": []
+          },
+          "delayMs": 2
+        },
+        {
+          "value": {
+            "sessions": [
+              {
+                "machine_id": "laptop",
+                "session_id": "s-1",
+                "title": "Fix the build",
+                "assistant": false,
+                "state": "working",
+                "cwd": "~/src/app"
+              },
+              {
+                "machine_id": "laptop",
+                "session_id": "s-9",
+                "title": "Other",
+                "assistant": false,
+                "state": "idle"
+              }
+            ]
+          },
+          "delayMs": 2
+        }
+      ]
+    },
+    "hub.post": {
+      "value": {
+        "ok": true
+      },
+      "delayMs": 2
+    },
+    "app.openWeb": null,
+    "app.open": null,
+    "app.openTerminalMenu": null,
+    "hub.watch": null
+  },
+  "scenarios": {
+    "loaded": {
+      "actions": [
+        {
+          "handle": "appear"
+        },
+        {
+          "advance": 20
+        }
+      ]
+    },
+    "dark": {
+      "theme": "dark",
+      "actions": [
+        {
+          "handle": "appear"
+        },
+        {
+          "advance": 20
+        }
+      ]
+    }
+  }
+}

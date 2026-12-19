@@ -2,7 +2,7 @@ import { t } from "../i18n";
 import { ApiError } from "./api";
 import { deviceName, forgetUnrevoked, unrevokedTokenId } from "./auth";
 import { BASE } from "./base";
-import { storedCredentials } from "./compatibility";
+import { browserStorage, storedCredentials } from "./compatibility";
 
 export const passwordSuite = "opaque-ristretto255-sha512-argon2id-v1";
 export interface PasswordState { enabled: boolean; hub_id: string; hub_name: string; suite: string; replaces?: boolean }
@@ -64,7 +64,7 @@ export async function loginWithPassword(
   const client = new PakeClient();
   try {
     const message = await client.call("login-start", { password });
-    const hasStorage = typeof localStorage !== "undefined";
+    const hasStorage = browserStorage() !== null;
     const replaces = native || !hasStorage || options.replaces === false ? "" : (storedCredentials().tokenId || unrevokedTokenId());
     const startBody = {
       message,

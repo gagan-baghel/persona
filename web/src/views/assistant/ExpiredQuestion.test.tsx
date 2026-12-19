@@ -25,6 +25,10 @@ let gate: Promise<void> | undefined;
 const flush = async () => {
   for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
 };
+const submitAnswer = (action: () => void) => act(async () => {
+  action();
+  await vi.dynamicImportSettled();
+});
 const choice = (label: string) => [...host.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")]
   .find((b) => b.textContent?.includes(label))!;
 const mount = () => act(() => root.render(<TaskDecision todo={todo} rowKey={`task:${todo.id}`} />));
@@ -83,10 +87,9 @@ describe("expired ask_user questions", () => {
     mount();
     expect(host.querySelector("[data-expired-question]")).not.toBeNull();
     expect(host.textContent).toContain("Write the guide");
-    act(() => choice("Tests").click());
-    await flush();
+    await submitAnswer(() => choice("Tests").click());
     expect(posts).toHaveLength(1);
-    expect(posts[0].path).toContain(`/todos/${todo.id}/accept`);
+    expect(posts[0].path).toContain(`/tasks/${todo.id}/accept`);
     expect(posts[0].body).toEqual({ asked_at: at, answers: { "Which follow-up should run next?": "Tests" } });
     expect(posts.some((p) => p.path.includes("/interactions/"))).toBe(false);
     expect(host.textContent).toContain(t("assistant-decisionrow.answer_recorded"));
@@ -96,11 +99,10 @@ describe("expired ask_user questions", () => {
     let release!: () => void;
     gate = new Promise<void>((resolve) => { release = resolve; });
     mount();
-    act(() => {
+    await submitAnswer(() => {
       choice("Tests").click();
       choice("Docs").click();
     });
-    await flush();
     expect(posts).toHaveLength(1);
     release();
     await flush();
@@ -109,14 +111,12 @@ describe("expired ask_user questions", () => {
   it("keeps the original choices available after a failed write", async () => {
     status = 503;
     mount();
-    act(() => choice("Tests").click());
-    await flush();
+    await submitAnswer(() => choice("Tests").click());
     expect(host.querySelector("[data-expired-question]")).not.toBeNull();
     expect(choice("Docs")).toBeDefined();
     expect(host.textContent).not.toContain(t("assistant-decisionrow.answer_recorded"));
     status = 200;
-    act(() => choice("Docs").click());
-    await flush();
+    await submitAnswer(() => choice("Docs").click());
     expect(posts).toHaveLength(2);
     expect(posts[1].body).toEqual({ asked_at: at, answers: { "Which follow-up should run next?": "Docs" } });
   });
@@ -125,15 +125,13 @@ describe("expired ask_user questions", () => {
     const feedback = vi.spyOn(atoms, "toast");
     status = 409;
     mount();
-    act(() => choice("Tests").click());
-    await flush();
+    await submitAnswer(() => choice("Tests").click());
     expect(host.textContent).not.toContain(t("assistant-decisionrow.answer_recorded"));
     expect(feedback).toHaveBeenCalledWith(t("assistant-brief.handled"));
     expect(vi.mocked(fetch).mock.calls.some(([input, init]) => String(input).includes("/todos") && !init?.method)).toBe(true);
     expect(choice("Docs").disabled).toBe(false);
     status = 200;
-    act(() => choice("Docs").click());
-    await flush();
+    await submitAnswer(() => choice("Docs").click());
     expect(posts).toHaveLength(2);
     expect(posts[1].body).toEqual({ asked_at: at, answers: { "Which follow-up should run next?": "Docs" } });
     expect(host.textContent).toContain(t("assistant-decisionrow.answer_recorded"));
@@ -168,16 +166,14 @@ describe("expired ask_user questions", () => {
       choice("Tests").click();
     });
     const submit = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-interactions.send_answer")}"]`)!;
-    act(() => submit().click());
-    await flush();
+    await submitAnswer(() => submit().click());
     expect(posts).toHaveLength(1);
     expect(host.textContent).not.toContain(t("assistant-decisionrow.answer_recorded"));
     expect(choice("Docs").getAttribute("aria-pressed")).toBe("true");
     expect(choice("Tests").getAttribute("aria-pressed")).toBe("true");
     expect(submit().disabled).toBe(false);
     status = 200;
-    act(() => submit().click());
-    await flush();
+    await submitAnswer(() => submit().click());
     expect(posts).toHaveLength(2);
     expect(posts[1].body).toEqual(posts[0].body);
     expect(host.textContent).toContain(t("assistant-decisionrow.answer_recorded"));
@@ -196,8 +192,7 @@ describe("expired ask_user questions", () => {
     });
     expect(posts).toEqual([]);
     const submit = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-interactions.send_answer")}"]`)!;
-    act(() => submit.click());
-    await flush();
+    await submitAnswer(() => submit.click());
     expect(posts[0].body).toEqual({
       asked_at: at, answers: { "Which follow-up should run next?": "Docs", "Which clients?": "Web, Phone" },
     });

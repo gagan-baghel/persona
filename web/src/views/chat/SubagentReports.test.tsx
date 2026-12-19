@@ -165,10 +165,10 @@ describe("associated subagent reports", () => {
     await click("[data-subagent-card] button");
     const text = () => host.querySelector("[data-subagent-summary] p");
     expect(text()?.className).toContain("line-clamp-4");
-    expect(host.querySelector("[data-subagent-summary] button")?.textContent).toBe("展开完整结果");
+    expect(host.querySelector("[data-subagent-summary] button")?.textContent).toBe("展开全文");
     await click("[data-subagent-summary] button");
     expect(text()?.className).not.toContain("line-clamp-4");
-    expect(host.querySelector("[data-subagent-summary] button")?.textContent).toBe("收起结果");
+    expect(host.querySelector("[data-subagent-summary] button")?.textContent).toBe("收起");
     tall.mockRestore();
     box.mockRestore();
   });

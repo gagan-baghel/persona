@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="phonetools_overlay_margin_end">8dp</dimen>
+    <dimen name="phonetools_overlay_margin_top">112dp</dimen>
+    <dimen name="phonetools_overlay_min_top">24dp</dimen>
+    <dimen name="phonetools_overlay_width">212dp</dimen>
+    <dimen name="phonetools_overlay_padding_horizontal">10dp</dimen>
+    <dimen name="phonetools_overlay_padding_vertical">8dp</dimen>
+    <dimen name="phonetools_overlay_elevation">6dp</dimen>
+    <dimen name="phonetools_overlay_corner_radius">16dp</dimen>
+    <dimen name="phonetools_overlay_stroke_width">1dp</dimen>
+    <dimen name="phonetools_overlay_header_height">24dp</dimen>
+    <dimen name="phonetools_overlay_toggle_size">24dp</dimen>
+    <dimen name="phonetools_overlay_dot_size">8dp</dimen>
+    <dimen name="phonetools_overlay_gap">6dp</dimen>
+    <dimen name="phonetools_overlay_title_text">13sp</dimen>
+    <dimen name="phonetools_overlay_detail_text">12sp</dimen>
+    <dimen name="phonetools_overlay_button_text">12sp</dimen>
+    <dimen name="phonetools_overlay_button_text_min">9sp</dimen>
+    <dimen name="phonetools_overlay_button_height">32dp</dimen>
+    <dimen name="phonetools_overlay_button_padding">4dp</dimen>
+    <dimen name="phonetools_overlay_button_corner_radius">10dp</dimen>
+    <dimen name="phonetools_vpreview_card_width">172dp</dimen>
+    <dimen name="phonetools_vpreview_pill_width">164dp</dimen>
+    <dimen name="phonetools_vpreview_frame_width">152dp</dimen>
+    <dimen name="phonetools_vpreview_frame_height">236dp</dimen>
+    <dimen name="phonetools_vpreview_frame_corner_radius">12dp</dimen>
+    <dimen name="phonetools_vpreview_margin_edge">12dp</dimen>
+    <dimen name="phonetools_vpreview_margin_bottom">96dp</dimen>
+    <dimen name="phonetools_vpreview_title_text_min">10sp</dimen>
+    <dimen name="phonetools_vpreview_placeholder_text">11sp</dimen>
+</resources>

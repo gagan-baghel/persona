@@ -1,0 +1,1 @@
+{{if eq .Lang "en"}} For a proposal or recommendation, add an implementation child to-do or ask the owner on a decision card.{{else if eq .Lang "ja"}} 計画や提案なら、実装用の子タスクを作るか、判断カードでオーナーに確認。{{else}} 方案/建议：开落地子待办或发卡问是否落地。{{end}}

@@ -1,0 +1,21 @@
+{
+  "string": [
+    { "name": "inbox_tab_views", "value": "Inbox or History" },
+    { "name": "inbox_tab_inbox", "value": "Inbox" },
+    { "name": "inbox_tab_history", "value": "History" },
+    { "name": "inbox_history_subtitle", "value": "What Persona told you, newest first." },
+    { "name": "inbox_history_palette_title", "value": "Inbox › History" },
+    { "name": "inbox_history_link_label", "value": "Notification history" },
+    { "name": "inbox_history_refresh", "value": "Refresh History" },
+    { "name": "inbox_forward_forwarded", "value": "Forwarded to Agent" },
+    { "name": "inbox_forward_queued", "value": "Queued for Agent" },
+    { "name": "inbox_forward_resumed", "value": "Resumed Agent" },
+    { "name": "inbox_forward_fallback", "value": "Routed to supervisor" },
+    { "name": "inbox_forward_failed", "value": "Forward failed" },
+    { "name": "inbox_forward_reason_parked", "value": "The task is on hold" },
+    { "name": "inbox_forward_reason_unlinked", "value": "No Agent is linked to this task" },
+    { "name": "inbox_forward_reason_unavailable", "value": "No linked Agent is available" },
+    { "name": "inbox_forward_reason_stopped", "value": "The linked Agent has stopped" },
+    { "name": "inbox_forward_reason_offline", "value": "The Agent's computer is offline" }
+  ]
+}

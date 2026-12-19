@@ -10,7 +10,7 @@
 // nothing shows before there is a measurement (docs/design/PRINCIPLES.md 5). The times are when each reading arrived:
 // the node's `at` is in whole seconds, too coarse for gaps of a second or two, so it counts only when it carries
 // fractions of a second.
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 export interface RateSample {
   /** Measured generation time up to this sample, across turns: the chart's x axis. */
@@ -127,6 +127,21 @@ export function formatRate(rate: number): string {
 const MAX_CACHED = 20;
 const cache = new Map<string, RateHistory>();
 
+// The running bar owns sampling. Status lines only observe the latest measured rate.
+const rateListeners = new Set<() => void>();
+function subscribeRate(listener: () => void) {
+  rateListeners.add(listener);
+  return () => { rateListeners.delete(listener); };
+}
+
+export function useLatestRate(key: string | null): number | null {
+  return useSyncExternalStore(subscribeRate, () => {
+    const history = key ? cache.get(key) : null;
+    const rate = history?.latestRate ?? history?.samples.at(-1)?.rate;
+    return rate && rate > 0 && Number.isFinite(rate) ? rate : null;
+  }, () => null);
+}
+
 export function loadRateHistory(key: string): RateHistory | null {
   const h = cache.get(key);
   if (!h) return null;
@@ -141,10 +156,12 @@ export function saveRateHistory(key: string, h: RateHistory): void {
   cache.delete(key);
   cache.set(key, h);
   while (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!);
+  rateListeners.forEach(listener => listener());
 }
 
 export function clearRateHistories(): void {
   cache.clear();
+  rateListeners.forEach(listener => listener());
 }
 
 /** The speed history of the conversation `key`, fed with each status line while `on` (an Agent's own turn: not in the

@@ -158,26 +158,45 @@ func TestEngineHostsForSets(t *testing.T) {
 	}
 }
 
+func TestEngineDriverFactoryIsolation(t *testing.T) {
+	drivers := engineRegistry{
+		"left":    {newHost: func(engineLog) host.Host { return newSetHost("left") }},
+		"absent":  {newHost: func(engineLog) host.Host { return nil }},
+		"runtime": {},
+		"right":   {newHost: func(engineLog) host.Host { return newSetHost("right") }},
+	}
+	choice := proto.EngineChoice{Hosts: []string{"right", "runtime", "absent", "left"}, Default: "left"}
+	results := make(chan []host.Host, 2)
+	for range 2 {
+		go func() { results <- drivers.hosts(choice, nil) }()
+	}
+	first, second := <-results, <-results
+	for _, hosts := range [][]host.Host{first, second} {
+		if len(hosts) != 2 || hosts[0].Kind() != "right" || hosts[1].Kind() != "left" {
+			t.Fatalf("selected hosts: %v", hosts)
+		}
+	}
+	if first[0] == second[0] || first[1] == second[1] {
+		t.Fatal("two selections share a host instance")
+	}
+}
+
 // The package's tests reach no herdr or herdr-core of the user's: the default hosts a node builds talk to the sockets
 // TestMain points nowhere, and look for no other herdr sessions of the account, whatever shell ran the tests.
 func TestDefaultHostsReachNoServerOfTheUsers(t *testing.T) {
-	ch, err := proto.NormalizeEngineChoice([]string{"herdr", "herdr-core"}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
 	seen := 0
-	for _, h := range engineHostsFor(ch, nil) {
+	for _, h := range engineHosts(proto.EngineHerdrBoth, nil) {
 		switch h := h.(type) {
 		case *herdrHost:
 			seen++
-			if h.c.Socket != noHerdrSocket || h.c.Session != "" || h.named != nil {
-				t.Errorf("herdr host: socket %q, session %q, named sessions %v", h.c.Socket, h.c.Session, h.named != nil)
+			if h.Client().Socket != noHerdrSocket || h.Client().Session != "" || h.NamedSessions() != nil {
+				t.Errorf("herdr host: socket %q, session %q, named sessions %v", h.Client().Socket, h.Client().Session, h.NamedSessions() != nil)
 			}
 		case *herdrCoreHost:
 			seen++
 			// On Windows herdr-core is a named pipe: HC_SOCKET counts only as one (socket_windows.go).
-			if runtime.GOOS != "windows" && h.c.Socket != noHerdrCoreSocket {
-				t.Errorf("herdr-core host: socket %q", h.c.Socket)
+			if runtime.GOOS != "windows" && h.Socket() != noHerdrCoreSocket {
+				t.Errorf("herdr-core host: socket %q", h.Socket())
 			}
 		}
 	}
@@ -215,6 +234,47 @@ func TestEngineUseTakesASet(t *testing.T) {
 	}
 	if c := n.engineChoice(); !slices.Equal(c.Hosts, []string{"herdr-core"}) || n.engine() != "herdr-core" {
 		t.Errorf("single engine: %v", c)
+	}
+}
+
+func TestEngineUsePreservesLegacyRuntime(t *testing.T) {
+	n, _ := testNode(t)
+	n.hosts = host.NewRegistry()
+	t.Cleanup(n.engLists.Wait)
+	registry := newRuntimeRegistry()
+	n.runtimes = registry
+	registry.setHostOff(n.engineHostOff)
+	connect := func(id string) *runtimeConn {
+		hello := runtimeHello{Runtime: id, Launcher: "shared"}
+		hello.Caps.Start = true
+		conn := registry.add(nil)
+		if _, err := registry.hello(conn, hello, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	first, second := connect(proto.EnginePaseo), connect("other")
+	const id = "paseo-legacy"
+	registry.setSessions(first, []proto.Session{{SessionID: id, Status: proto.StatusWorking}})
+	registry.watch(first, id, 17, "", t.Context())
+	for _, step := range []struct {
+		request string
+		owner   *runtimeConn
+	}{
+		{`{"engine":"paseo"}`, first},
+		{`{"hosts":[],"engine":"herdr"}`, second},
+		{`{"hosts":["paseo"],"default":"paseo"}`, first},
+	} {
+		if _, err := n.handle(t.Context(), "engine.use", json.RawMessage(step.request)); err != nil {
+			t.Fatal(err)
+		}
+		if offers := registry.launchers(); len(offers) != 1 || offers[0].Source != step.owner.id() || registry.launcherRuntime("shared") != step.owner {
+			t.Fatalf("%s: launcher listing and dispatch disagree", step.request)
+		}
+		rows := registry.appendSessions(nil)
+		if len(rows) != 1 || rows[0].SessionID != id || registry.ownerOf(id) != first || !registry.watchedOn(first, id) || registry.lastPushed(id) != 17 {
+			t.Fatalf("%s: lost the running session or watch cursor: %+v", step.request, rows)
+		}
 	}
 }
 

@@ -101,9 +101,10 @@ nonisolated enum LiveText {
         return rest
     }
 
-    /// The message that opens an exchange: a prompt of the user's, or a background task waking the agent.
+    /// The message that opens an exchange: a prompt of the user's, or a background task waking the agent. One Claude
+    /// took back unanswered (`Item.withdrawn`) opened none.
     static func opens(_ it: Item) -> Bool {
-        it.wake == true || (it.role == "user" && it.kind == .text && it.queued != true)
+        it.wake == true || (it.role == "user" && it.kind == .text && it.queued != true && !it.isWithdrawn)
     }
 
     // MARK: Words and spaces

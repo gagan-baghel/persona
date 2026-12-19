@@ -142,6 +142,15 @@ describe("what a forward carries", () => {
     expect(forwardBody(raw)).toBe("Look\n\n(File: a.mp4)");
   });
 
+  it.each(["compaction-recovery", "context"])("forwards only the picked quote beside a recovery block of kind %s", (kind) => {
+    const recovery = `<persona-context kind="${kind}" title="Compaction recovery" checkpoint="cp-1">\n[rule | source] Private rule\n</persona-context>`;
+    const quote = contextXML({ kind: "context", title: "Trip notes", url: "", text: "Confirmed dates" });
+    const raw = `${recovery}\n${quote}\nWhat should I book?`;
+    const expected = "> Quoting Trip notes\n> Confirmed dates\n\nWhat should I book?";
+    expect(forwardBody(raw)).toBe(expected);
+    expect(forwardRef(raw, source({ role: "user" })).text).toBe(expected);
+  });
+
   it("is cut past the limit, and says so", () => {
     const long = "x".repeat(FORWARD_LIMIT + 500);
     const cut = forwardBody(long);

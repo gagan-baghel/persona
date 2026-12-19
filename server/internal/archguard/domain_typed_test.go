@@ -44,7 +44,7 @@ var typedRules = map[string]typedRule{
 	"typed-discard": {
 		"an outcome or a failure dropped is a failure nobody handles",
 		"unpack it (outcome.Unpack) and act on the failure, or log it through the adapter's Log",
-		"server/internal/assistant/fleet_live.go (fill)",
+		"server/internal/assistant/fleetlive/fleet_live.go (fill)",
 	},
 	"typed-codec": {
 		"fmt, log, slog, json, templates, and custom loggers or any-typed sinks read a value's unexported fields through reflection, a getter by another name",
@@ -180,7 +180,7 @@ func TestDomainTyped(t *testing.T) {
 		t.Fatalf("the typed domain rules inspected nothing: %d cores, %d packages", len(strict), len(units))
 	}
 	for _, f := range findings {
-		t.Error(f.pos.String() + ": " + f.msg)
+		t.Error(guardDiagnostic(t.Name(), f.pos.String()+": "+f.msg, "Use the declared domain type"))
 	}
 }
 

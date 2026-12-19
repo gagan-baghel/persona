@@ -15,7 +15,7 @@ import { foldRows } from "../lib/folded-rows";
 import { setSideFold } from "../lib/side-fold";
 import type { Route } from "../lib/router";
 import type { Session } from "../lib/types";
-import { SessionRow } from "./Sidebar";
+import { SessionRow } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

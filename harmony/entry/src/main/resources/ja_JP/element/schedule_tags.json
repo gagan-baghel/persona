@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "schedule_tags_all",
+      "value": "すべてのタスク"
+    },
+    {
+      "name": "schedule_tag_input",
+      "value": "タグを入力"
+    },
+    {
+      "name": "schedule_tag_add",
+      "value": "タグを追加"
+    },
+    {
+      "name": "schedule_tags_too_many",
+      "value": "タグはタスクごとに16個までです。"
+    },
+    {
+      "name": "schedule_tag_too_long",
+      "value": "タグは64文字以内で入力してください。"
+    },
+    {
+      "name": "schedule_tags_changed",
+      "value": "編集中にタグが変更されました。タスクを開き直して最新のタグを確認してください。"
+    }
+  ]
+}

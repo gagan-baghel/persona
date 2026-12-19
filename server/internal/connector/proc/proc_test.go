@@ -46,6 +46,10 @@ func TestMain(m *testing.M) {
 			serveRawAutoConfirm()
 			os.Exit(0)
 		}
+		if os.Getenv("PERSONA_PROC_KIND") == "raw-hang-items" { // raw extension that never answers items.put (linked_call_timeout_test.go)
+			serveRawHangItems()
+			os.Exit(0)
+		}
 		err := serve.Main(context.Background(), os.Stdin, os.Stdout, func(cfg json.RawMessage, s connector.Secrets) (connector.Connector, error) {
 			switch os.Getenv("PERSONA_PROC_KIND") {
 			case "recall-go", "recall-go-undeclared":
@@ -289,7 +293,9 @@ func program(t *testing.T, s connector.Secrets, env ...string) Config {
 
 func waitUntil(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	// A readiness poll returns as soon as the condition holds, so the cap is generous: a loaded machine can take
+	// longer than 10s just to start the program's process.
+	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if ok() {
 			return
 		}
@@ -572,7 +578,8 @@ func TestProgramDeclaringOtherwiseIsLogged(t *testing.T) {
 	}
 }
 
-// shortCalls makes the hub give up on a program's call soon, for the slow programs.
+// shortCalls makes the hub give up on a program's call soon, for the slow programs. Call it only after the child is
+// ready: the same bound covers startup and initialization, which need the normal generous timeout on a loaded host.
 func shortCalls(t *testing.T) {
 	callTimeout = 500 * time.Millisecond
 	t.Cleanup(func() { callTimeout = 2 * time.Minute })
@@ -592,8 +599,8 @@ func runSlow(t *testing.T, kind string) *Conn {
 // A tools list that times out in a refresh keeps the last one: the assistant does not lose the connector's tools
 // until the next refresh.
 func TestRefreshKeepsToolsWhenTheirCallFails(t *testing.T) {
-	shortCalls(t)
 	c := runSlow(t, "slow-tools")
+	shortCalls(t)
 	if _, err := c.LoginStep(context.Background(), "phone", nil); err != nil { // refreshes after
 		t.Fatal(err)
 	}
@@ -610,8 +617,8 @@ func TestRefreshKeepsToolsWhenTheirCallFails(t *testing.T) {
 
 // A status call that times out puts the connector in error instead of leaving a hung program's last ok.
 func TestRefreshStatusTimeoutIsAnError(t *testing.T) {
-	shortCalls(t)
 	c := runSlow(t, "slow-status")
+	shortCalls(t)
 	if _, err := c.LoginStep(context.Background(), "phone", nil); err != nil {
 		t.Fatal(err)
 	}

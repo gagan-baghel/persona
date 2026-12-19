@@ -1,0 +1,31 @@
+{
+  "string": [
+    { "name": "machine_problem_processes", "value": "进程太多" },
+    { "name": "machine_problem_open_files", "value": "打开的文件太多" },
+    { "name": "machine_alert_with_value", "value": "{title} · {value}" },
+    { "name": "machine_alert_disk_free", "value": "磁盘快满 · 剩 {size}" },
+    { "name": "machine_of_limit", "value": "{used} / {limit}" },
+    { "name": "machine_limit_open", "value": "查看原因和处理办法" },
+    { "name": "machine_problem_open_storage", "value": "查看存储占用" },
+    { "name": "machine_limit_critical_prefix", "value": "严重：{title}" },
+    { "name": "machine_limit_warning_prefix", "value": "警告：{title}" },
+    { "name": "machine_limit_part_what", "value": "出了什么问题" },
+    { "name": "machine_limit_part_why", "value": "原因" },
+    { "name": "machine_limit_part_do", "value": "可以怎么做" },
+    { "name": "machine_limit_processes_figure", "value": "进程" },
+    { "name": "machine_limit_open_files_figure", "value": "Persona 打开的文件" },
+    { "name": "machine_limit_culprit", "value": "{culprit} 留着 {count} 个已经结束却没有回收的进程。" },
+    { "name": "machine_limit_processes_why", "value": "这台电脑上这个用户跑的每个程序（包括 Agent 和它们用的工具）都算在给这个用户（或 Persona 所在的服务）设的上限里。到了上限就什么都起不来：Agent 启动失败，Agent 里的命令也会失败。" },
+    { "name": "machine_limit_open_files_why", "value": "这台电脑上的 Persona 给每个终端、连接和日志各开着一个文件，有个上限。到了上限就开不了新的：新的 Agent 和终端都会失败。" },
+    { "name": "machine_limit_refused", "value": "这个问题解决之前，Persona 不会在这里启动新的 Agent。" },
+    { "name": "machine_limit_processes_do", "value": "退出不用的程序，或者重启电脑。如果经常这样，调高这个用户或服务的上限。" },
+    { "name": "machine_limit_processes_do_culprit", "value": "退出 {culprit}（或者重启电脑）来释放它没回收的进程。如果经常这样，更新 {culprit}，或者调高这个用户或服务的上限。" },
+    { "name": "machine_limit_open_files_do", "value": "在这台电脑上重启 Persona。" },
+    { "name": "occupied_close_anyway", "value": "仍然关闭这个终端" },
+    { "name": "occupied_close_consequence_agent", "value": "仍然关闭会退出那个对话并关闭终端，它的对话记录会保留在电脑上。" },
+    { "name": "occupied_close_consequence_command", "value": "仍然关闭会停掉 {program} 并关闭终端，它没保存的内容会丢失。" },
+    { "name": "occupied_close_consequence_command_unnamed", "value": "仍然关闭会停掉正在运行的程序并关闭终端，未保存的内容会丢失。" },
+    { "name": "occupied_close_consequence_shell", "value": "仍然关闭只会关掉这个空闲的命令行，里面没有在运行的东西。" },
+    { "name": "occupied_close_plain_refusal", "value": "那个终端变了或正在被使用，请在电脑上查看。" }
+  ]
+}

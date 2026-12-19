@@ -31,8 +31,20 @@ internal object AnsweredText {
                 else -> one(R.string.chat_answered_rejected)
             }
             "permission" -> when (resolution.allow) {
-                true -> one(if (resolution.always == true) R.string.chat_answered_always_allowed else R.string.chat_answered_allowed)
-                false -> one(R.string.chat_answered_denied)
+                true -> {
+                    val base = res.getString(when {
+                        resolution.always == true -> R.string.chat_answered_always_allowed
+                        !resolution.editedText.isNullOrEmpty() -> R.string.chat_answered_allowed_edited
+                        else -> R.string.chat_answered_allowed
+                    })
+                    val senderLabel = resolvedSenderLabel(interaction, resolution)
+                    val shown = if (senderLabel != null) res.getString(R.string.chat_answered_allowed_with_sender, base, senderLabel) else base
+                    listOf(Line("", shown))
+                }
+                false -> {
+                    val reason = resolution.message?.trim()?.takeIf { it.isNotEmpty() }
+                    if (reason != null) one(R.string.chat_answered_denied_reason, reason) else one(R.string.chat_answered_denied)
+                }
                 null -> one(R.string.chat_answered_handled)
             }
             else -> {

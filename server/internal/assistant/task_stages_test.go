@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -277,6 +279,7 @@ func TestTaskStageReviewVerdict(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			reportCleanFindings(t, s, todo)
 			raw, _ := json.Marshal(map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "Review complete", "user_check": tc.userCheck, "outcome": tc.outcome})
 			if _, err := s.toolTaskReview(ctx, "conv1", raw); err != nil {
 				t.Fatal(err)

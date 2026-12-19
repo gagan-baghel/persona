@@ -6,8 +6,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { VoiceAudio, VoiceDeps, VoiceSocket } from "./conversation";
 
 const reported = vi.hoisted(() => ({ list: [] as { boundary: string; chunk: boolean }[] }));
-vi.mock("../../lib/error-reports", async (load) => ({
-  ...(await load<typeof import("../../lib/error-reports")>()),
+vi.mock("../../lib/error-hook", async (load) => ({
+  ...(await load<typeof import("../../lib/error-hook")>()),
   reportBoundary: (_e: unknown, boundary: string, chunk: boolean) => void reported.list.push({ boundary, chunk }),
 }));
 
@@ -31,7 +31,7 @@ class FakeContext {
   }
 }
 
-const owner = { mid: "m", sid: "s", owner: "page", extensionID: "voice", recent: [] };
+const owner = { mid: "m", sid: "s", owner: "page", extensionID: "voice", recent: [], label: "Persona" };
 
 /** A call's socket and audio the test drives: what was sent, and the microphone's frames. */
 function fakeDeps() {
@@ -160,6 +160,70 @@ describe("the page's first voice call", () => {
   });
 });
 
+// A call goes on while its conversation's page is away (#20622): as on the iPhone, nothing in the app ends it. The page
+// that leaves detaches it (the shell's live strip shows it), the conversation's next page takes it back, and closing the
+// tab asks first only while it is live.
+describe("a call away from its page", () => {
+  const live = async () => {
+    const { voiceCalls } = await import("./calls");
+    const call = await voiceCalls.start({ ...owner, deps: fakeDeps().deps });
+    return { voiceCalls, call: call! };
+  };
+
+  it("goes on when its page leaves, and the conversation's next page takes it back", async () => {
+    const { voiceCalls, call } = await live();
+    voiceCalls.leave(owner);
+    expect(call.over).toBe(false);
+    expect(voiceCalls.current).toBe(call);
+    expect(voiceCalls.callOn(owner)).toBeNull();
+    expect(voiceCalls.liveLabel).toBe("Persona");
+    voiceCalls.adopt({ mid: "m", sid: "other", owner: "page2" });
+    expect(voiceCalls.callOn({ mid: "m", sid: "other", owner: "page2" })).toBeNull();
+    voiceCalls.adopt({ mid: "m", sid: "s", owner: "page2" });
+    expect(voiceCalls.callOn({ mid: "m", sid: "s", owner: "page2" })).toBe(call);
+    // a second page of the same conversation (a side panel) does not take it from the page showing it
+    voiceCalls.adopt({ mid: "m", sid: "s", owner: "panel" });
+    expect(voiceCalls.callOn({ mid: "m", sid: "s", owner: "page2" })).toBe(call);
+  });
+
+  it("an ended call's Continue row still goes with its page", async () => {
+    const { voiceCalls, call } = await live();
+    call.end({ kind: "lost" });
+    expect(voiceCalls.callOn(owner)).toBe(call);
+    voiceCalls.leave(owner);
+    expect(voiceCalls.current).toBeNull();
+  });
+
+  it("ending by itself while away leaves it for the strip until dismissed", async () => {
+    const { voiceCalls, call } = await live();
+    voiceCalls.leave(owner);
+    call.end({ kind: "lost" });
+    expect(voiceCalls.current).toBe(call);
+    expect(voiceCalls.liveLabel).toBeNull();
+    voiceCalls.dismiss();
+    expect(voiceCalls.current).toBeNull();
+  });
+
+  it("asks before the tab closes only while it is live", async () => {
+    // these tests run without a DOM: a window of the two calls the guard makes, there before calls.ts is imported
+    const add = vi.fn();
+    const remove = vi.fn();
+    vi.stubGlobal("window", { addEventListener: add, removeEventListener: remove });
+    const { voiceCalls } = await live();
+    expect(add.mock.calls.filter(([type]) => type === "beforeunload")).toHaveLength(1);
+    const handler = add.mock.calls.find(([type]) => type === "beforeunload")![1] as (e: Event) => void;
+    // a plain object: Node's own Event has `returnValue` as a getter only, a browser's BeforeUnloadEvent a setter
+    const e = { defaultPrevented: false, returnValue: "x", preventDefault() { this.defaultPrevented = true; } };
+    handler(e as unknown as Event);
+    expect(e.defaultPrevented).toBe(true);
+    expect(e.returnValue).toBe("");
+    voiceCalls.leave(owner);
+    expect(remove.mock.calls.filter(([type]) => type === "beforeunload")).toHaveLength(0);
+    voiceCalls.end();
+    expect(remove.mock.calls.filter(([type]) => type === "beforeunload")).toEqual([["beforeunload", handler]]);
+  });
+});
+
 // The module's entry chunk (what a chat page loads for its slots) names the call's types as types only (an `import
 // type` is erased): the call's code stays a chunk of its own, loaded when a call starts.
 const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
@@ -168,7 +232,7 @@ const CALL_ONLY = /(?:^|\/)(?:call-stack|conversation|audio|uplink|resample|capt
 
 describe("the voice module's entry chunk", () => {
   // (the bar, notes.ts and bar-line.ts are in VoiceCall.tsx's chunk, which a call's start loads with the call's code)
-  it.each(["./calls.ts", "./support.ts", "./wire.ts", "./availability.ts", "./chat/VoiceParts.tsx", "./chat/slots.tsx"])("%s does not bring the call's code in", (file) => {
+  it.each(["./calls.ts", "./support.ts", "./wire.ts", "./availability.ts", "./chat/VoiceParts.tsx", "./chat/slots.tsx", "./chat/LiveCall.tsx", "./outside.ts", "./live-clock.ts"])("%s does not bring the call's code in", (file) => {
     expect(staticImports(read(file)).filter((s) => CALL_ONLY.test(s))).toEqual([]);
   });
 

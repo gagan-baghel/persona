@@ -20,25 +20,15 @@ func TestBulkWindowGrowsOnAnIdleLink(t *testing.T) {
 	seq := uint64(0)
 	for range 20 {
 		seq = w.fillFrom(seq, now)
-		if !w.limited {
-			t.Fatal("a full window was not noted")
-		}
+		require(t, w.limited, "a full window was not noted")
 		now = now.Add(10 * time.Millisecond) // a round trip with no queue
 		w.acked(seq, clockMS(now), now)
 	}
-	if w.cwnd != windowMax {
-		t.Fatalf("window %d after 20 quiet round trips, want %d", w.cwnd, windowMax)
-	}
-	if w.inFlight != 0 || len(w.sent) != 0 {
-		t.Fatalf("in flight %d, %d entries", w.inFlight, len(w.sent))
-	}
-	if w.frameSize() != framePayloadMax {
-		t.Fatalf("frame %d", w.frameSize())
-	}
+	requireEqual(t, w.cwnd, windowMax)
+	require(t, !(w.inFlight != 0 || len(w.sent) != 0), "in flight %d, %d entries", w.inFlight, len(w.sent))
+	requireEqual(t, w.frameSize(), framePayloadMax)
 }
 
-// Round trips that grow past the link's own by more than queueTarget shrink the window, at most once a round trip,
-// never below windowMin; frames shrink with it.
 func TestBulkWindowShrinksWhenFramesQueue(t *testing.T) {
 	w := newCreditWindow()
 	w.cwnd = 1 << 20
@@ -53,14 +43,10 @@ func TestBulkWindowShrinksWhenFramesQueue(t *testing.T) {
 	}
 	now = now.Add(time.Second)
 	w.acked(seq-2, clockMS(now), now) // 1 s: 600 ms queued
-	if w.cwnd >= before {
-		t.Fatalf("window %d did not shrink", w.cwnd)
-	}
+	require(t, !(w.cwnd >= before), "window %d did not shrink", w.cwnd)
 	cut := w.cwnd
 	w.acked(seq-1, clockMS(now.Add(10*time.Millisecond)), now.Add(10*time.Millisecond)) // the same round trip: no second cut
-	if w.cwnd != cut {
-		t.Fatalf("cut twice in a round trip: %d → %d", cut, w.cwnd)
-	}
+	requireEqual(t, w.cwnd, cut)
 	for range 100 {
 		seq++
 		w.wrote(seq, 1000, now, true)
@@ -81,23 +67,15 @@ func TestBulkWindowGrowsOnlyWhenItWasTheLimit(t *testing.T) {
 		now = now.Add(5 * time.Millisecond)
 		w.acked(i, clockMS(now), now)
 	}
-	if w.cwnd != windowInit {
-		t.Fatalf("window %d, want %d", w.cwnd, windowInit)
-	}
+	requireEqual(t, w.cwnd, windowInit)
 }
 
 func TestBulkWindowCanSend(t *testing.T) {
 	w := newCreditWindow()
-	if !w.canSend(10 * windowInit) {
-		t.Fatal("nothing in flight: one frame of any size may go")
-	}
+	require(t, w.canSend(10*windowInit), "nothing in flight: one frame of any size may go")
 	w.wrote(1, windowInit-100, time.Now(), true)
-	if w.canSend(200) || !w.limited {
-		t.Fatal("over the window")
-	}
-	if !w.canSend(100) {
-		t.Fatal("exactly the window")
-	}
+	require(t, !w.canSend(200) && w.limited, "over the window")
+	require(t, w.canSend(100), "exactly the window")
 }
 
 func TestBulkWindowEntriesStayBounded(t *testing.T) {
@@ -106,13 +84,9 @@ func TestBulkWindowEntriesStayBounded(t *testing.T) {
 	for i := uint64(1); i <= 3*maxSentEntries; i++ {
 		w.wrote(i, 10, start.Add(time.Duration(i)), true)
 	}
-	if len(w.sent) > maxSentEntries {
-		t.Fatalf("%d entries", len(w.sent))
-	}
+	require(t, !(len(w.sent) > maxSentEntries), "%d entries", len(w.sent))
 	w.acked(3*maxSentEntries, clockMS(start.Add(time.Second)), start.Add(time.Second))
-	if w.inFlight != 0 || len(w.sent) != 0 {
-		t.Fatalf("in flight %d after acknowledging everything", w.inFlight)
-	}
+	require(t, !(w.inFlight != 0 || len(w.sent) != 0), "in flight %d after acknowledging everything", w.inFlight)
 }
 
 func TestBaseDelayForgetsOldMinutesAndWraps(t *testing.T) {
@@ -120,26 +94,16 @@ func TestBaseDelayForgetsOldMinutesAndWraps(t *testing.T) {
 	now := time.Unix(1_000_000*60, 0)
 	b.add(50, now)
 	b.add(300, now.Add(time.Minute))
-	if b.min() != 50 {
-		t.Fatalf("%d", b.min())
-	}
+	requireEqual(t, b.min(), 50)
 	b.add(300, now.Add(baseSlots*time.Minute))
-	if b.min() != 300 {
-		t.Fatalf("a sample %d minutes old still counts: %d", baseSlots, b.min())
-	}
+	requireEqual(t, b.min(), 300)
 	// Two clocks far apart: delays near the top of the range and past its wrap compare by their difference.
 	var w baseDelay
 	w.add(1<<32-10, now)
 	w.add(5, now) // 15 ms later than the first, past the wrap
-	if w.min() != 1<<32-10 {
-		t.Fatalf("wrapped: %d", w.min())
-	}
+	requireEqual(t, w.min(), 1<<32-10)
 }
 
-// Short frames (short lines, a long line's last piece) and full ones are judged against bases of their own kind: next
-// to a base short frames set, full frames' own time on the wire read as queueing and the window never opened on a slow
-// link (13 KB/s on 30 KB/s in #10660's lane experiment), and with no samples from short frames a window of short lines
-// alone never grew (a review: 238 KiB/s where lines did 1920).
 func TestCreditWindowJudgesFramesByTheirKind(t *testing.T) {
 	t.Run("full frames next to short ones", func(t *testing.T) {
 		w := newCreditWindow()
@@ -164,14 +128,10 @@ func TestCreditWindowJudgesFramesByTheirKind(t *testing.T) {
 			now = now.Add(200 * time.Millisecond)
 			w.acked(seq, clockMS(now), now)
 		}
-		if w.cwnd < 16*windowInit {
-			t.Fatalf("window %d after 10 quiet round trips of short frames", w.cwnd)
-		}
+		require(t, !(w.cwnd < 16*windowInit), "window %d after 10 quiet round trips of short frames", w.cwnd)
 	})
 }
 
-// Past maxSentEntries the newest entry takes the next frames, and their time: its round trip is the newest frame's,
-// not the time since the first frame it took.
 func TestCreditWindowMergedEntryTakesTheNewestTime(t *testing.T) {
 	w := newCreditWindow()
 	start := time.Unix(1_000_000, 0)
@@ -181,14 +141,9 @@ func TestCreditWindowMergedEntryTakesTheNewestTime(t *testing.T) {
 	later := start.Add(10 * time.Second)
 	w.wrote(maxSentEntries+1, 10, later, true)
 	w.acked(maxSentEntries+1, clockMS(later.Add(100*time.Millisecond)), later.Add(100*time.Millisecond))
-	if w.rtt != 100*time.Millisecond {
-		t.Fatalf("round trip %s, want the newest frame's 100ms", w.rtt)
-	}
+	requireEqual(t, w.rtt, 100*time.Millisecond)
 }
 
-// Acknowledgements bunched behind what the other side sends make the round trip long, longer and longer here; the
-// window is judged by the delay one way, and keeps what the other side reads in a round trip in flight, so this
-// direction stays busy (judged by the round trip, the growing wait on the way back read as queueing).
 func TestCreditWindowAcrossABusyWayBack(t *testing.T) {
 	const rate = 30_000 // bytes a second the link carries this way
 	w := newCreditWindow()
@@ -212,9 +167,7 @@ func TestCreditWindowAcrossABusyWayBack(t *testing.T) {
 			w.acked(f.seq, clockMS(read), now)
 		}
 	}
-	if w.rate < rate*8/10 || w.rate > rate*12/10 {
-		t.Fatalf("delivery rate %.0f, the link's %d", w.rate, rate)
-	}
+	require(t, !(w.rate < rate*8/10 || w.rate > rate*12/10), "delivery rate %.0f, the link's %d", w.rate, rate)
 	if need := int(rate * back.Seconds() * 8 / 10); w.cwnd < need {
 		t.Fatalf("window %d, under the %d the link carries in a round trip", w.cwnd, need)
 	}
@@ -322,10 +275,6 @@ func maxTime(a, b time.Time) time.Time {
 	return b
 }
 
-// TestCreditWindowKeepsTheLinkBusyWhenTheWayBackIsFull: a port's bytes go one way while the other side's events keep
-// the way back busy, so acknowledgements wait behind them, each covering whatever was read while the other side wrote
-// a frame (#10660's review: the window, judged by round trips, let through 5.5 KB/s of a 30 KB/s link). Frames still
-// keep the link busy, with that queue full and with it draining and filling again.
 func TestCreditWindowKeepsTheLinkBusyWhenTheWayBackIsFull(t *testing.T) {
 	const rate = 30_000
 	for _, queue := range []int{0, 64 << 10, 256 << 10} {
@@ -340,10 +289,6 @@ func TestCreditWindowKeepsTheLinkBusyWhenTheWayBackIsFull(t *testing.T) {
 	}
 }
 
-// TestCreditWindowWhenTheWayBackDrains: when the other side stops sending, the acknowledgements its queue held come
-// quicker than the frames were read; a window still sized for the old wait put up to that queue's worth on the way, ahead
-// of pings, for up to 10 s (#10660's second review: 10 s at 256 KiB). Frames wait about as long as acknowledgements
-// bunched behind the other side's frames did, and once its queue is gone, as on a plain link.
 func TestCreditWindowWhenTheWayBackDrains(t *testing.T) {
 	const rate = 30_000
 	for _, queue := range []int{64 << 10, 256 << 10} {
@@ -360,8 +305,6 @@ func TestCreditWindowWhenTheWayBackDrains(t *testing.T) {
 	}
 }
 
-// TestCreditWindowOnAPlainLink: with nothing in the way back the window keeps the link busy and what waits on the way
-// short.
 func TestCreditWindowOnAPlainLink(t *testing.T) {
 	for _, c := range []struct {
 		rate  float64
@@ -369,18 +312,13 @@ func TestCreditWindowOnAPlainLink(t *testing.T) {
 	}{{30_000, 600 * time.Millisecond}, {1_000_000, 200 * time.Millisecond}} {
 		w := newCreditWindow()
 		got, worst := simWayBack(&w, c.rate, 200*time.Millisecond, wayBack{}, 2*time.Minute, 30*time.Second)
-		if got < c.rate*95/100 {
-			t.Errorf("%.0f B/s link: %.0f B/s", c.rate, got)
-		}
+		check(t, !(got < c.rate*95/100), "%.0f B/s link: %.0f B/s", c.rate, got)
 		if worst > c.worst {
 			t.Errorf("%.0f B/s link: a frame waited %s to go out, want under %s", c.rate, worst, c.worst)
 		}
 	}
 }
 
-// TestCreditWindowGrowsLittlePastTheLink: once the window knows what the other side reads, it grows no further than
-// what it reads in queueTarget past what a round trip needs, however short the queue looks: on a long round trip the
-// queue shows only a round trip later.
 func TestCreditWindowGrowsLittlePastTheLink(t *testing.T) {
 	w := newCreditWindow()
 	now := time.Unix(1_000_000, 0)
@@ -390,13 +328,9 @@ func TestCreditWindowGrowsLittlePastTheLink(t *testing.T) {
 	}
 	w.limited = true                                                                  // the window held frames back
 	w.acked(8, clockMS(now.Add(200*time.Millisecond)), now.Add(400*time.Millisecond)) // nothing queued
-	if w.cwnd != 40_000 {
-		t.Fatalf("window %d after a round trip with no queue, want it kept at 40000", w.cwnd)
-	}
+	requireEqual(t, w.cwnd, 40_000)
 }
 
-// TestCreditWindowSpanStartsWhenTheBytesCouldArrive: an acknowledgement covers what was read since the last one, but
-// not the time before its bytes were even sent: after a pause, the window stays what the link needs.
 func TestCreditWindowSpanStartsWhenTheBytesCouldArrive(t *testing.T) {
 	w := newCreditWindow()
 	now := time.Unix(1_000_000, 0)
@@ -408,14 +342,9 @@ func TestCreditWindowSpanStartsWhenTheBytesCouldArrive(t *testing.T) {
 	w.wrote(2, 4096, later, true)
 	w.wrote(3, 4096, later, true)
 	w.acked(3, clockMS(later.Add(500*time.Millisecond)), later.Add(700*time.Millisecond))
-	if w.cwnd > 64<<10 {
-		t.Fatalf("window %d after a pause, on a link that carries 30 KB/s with a 400 ms round trip", w.cwnd)
-	}
+	require(t, !(w.cwnd > 64<<10), "window %d after a pause, on a link that carries 30 KB/s with a 400 ms round trip", w.cwnd)
 }
 
-// TestCreditWindowShrinksWhenEffectiveRateDrops: a compressible burst over permessage-deflate (or bursty reads) raises
-// the 10 s peak rate and window; when less-compressible data then arrives at a lower effective rate and forward queueing
-// exceeds 4*queueTarget, the window and frame size shrink promptly instead of staying pinned at the 10 s peak (#13761).
 func TestCreditWindowShrinksWhenEffectiveRateDrops(t *testing.T) {
 	w := newCreditWindow()
 	now := time.Unix(1_000_000, 0)
@@ -434,9 +363,7 @@ func TestCreditWindowShrinksWhenEffectiveRateDrops(t *testing.T) {
 		recv := now.Add(150 * time.Millisecond)
 		w.acked(seq, clockMS(recv), now.Add(300*time.Millisecond))
 	}
-	if w.rate < fastRate*8/10 {
-		t.Fatalf("warm-up rate %.0f B/s, want near %d B/s", w.rate, fastRate)
-	}
+	require(t, !(w.rate < fastRate*8/10), "warm-up rate %.0f B/s, want near %d B/s", w.rate, fastRate)
 	// Put a large window in flight as observed in #13761 (~346 KiB in flight, ~257 KiB window).
 	w.cwnd = 257 << 10
 	sentAt := now
@@ -456,9 +383,7 @@ func TestCreditWindowShrinksWhenEffectiveRateDrops(t *testing.T) {
 	if w.cwnd > 160<<10 {
 		t.Fatalf("window %d stayed pinned near stale peak after rate drop and severe queueing (rate=%.0f)", w.cwnd, w.rate)
 	}
-	if w.rate > 150_000 {
-		t.Fatalf("stale peak rate %.0f B/s was not lowered under severe forward queueing", w.rate)
-	}
+	require(t, !(w.rate > 150_000), "stale peak rate %.0f B/s was not lowered under severe forward queueing", w.rate)
 	if got := w.frameSize(); got > 16<<10 {
 		t.Fatalf("frameSize %d stayed inflated after rate drop (rate=%.0f)", got, w.rate)
 	}

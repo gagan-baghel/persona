@@ -19,7 +19,7 @@ type assistantEntriesCursor struct {
 
 // EncodeAssistantEntriesCursor encodes an entry's stable publication position as an opaque continuation cursor.
 func EncodeAssistantEntriesCursor(e proto.AssistantEntry) string {
-	b, _ := json.Marshal(assistantEntriesCursor{At: e.At, ID: e.ID})
+	b, _ := json.Marshal(assistantEntriesCursor{At: e.At, ID: string(e.ID)})
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 func decodeAssistantEntriesCursor(s string) (assistantEntriesCursor, error) {
@@ -49,14 +49,19 @@ func ValidateAssistantEntriesParams(p *proto.AssistantEntriesParams) error {
 		value   string
 		allowed []string
 	}{
-		{p.By, []string{"user", "agent", "enkeep", "import"}},
 		{p.Trust, []string{"user_verbatim", "user_relayed", "repo", "agent", "inferred"}},
-		{p.Status, []string{"active", "superseded", "expired", "wrong", "all"}},
-		{p.Type, []string{"fact", "preference", "rule", "decision"}},
+		{string(p.Status), []string{"active", "superseded", "expired", "wrong", "all"}},
+		{string(p.Type), []string{"fact", "preference", "rule", "decision"}},
 	} {
 		if v.value != "" && !slices.Contains(v.allowed, v.value) {
 			return errors.New("invalid ledger filter")
 		}
+	}
+	// The by filter keeps the reserved publisher vocabulary but also accepts an authenticated extension id, so an
+	// extension that self-wrote managed factbook entries can list them with by=<its id>. The same shape rule as the
+	// stored-entry check (validEntryBy) rejects malformed values.
+	if p.By != "" && !validEntryBy(p.By) {
+		return errors.New("invalid ledger filter")
 	}
 	if p.Scope != nil && p.Scope.Executor != "" && !slices.Contains([]string{"system", "assistant", "any"}, p.Scope.Executor) {
 		return errors.New("invalid scope executor")
@@ -65,16 +70,21 @@ func ValidateAssistantEntriesParams(p *proto.AssistantEntriesParams) error {
 }
 
 // NormalizeAssistantEntry gives stored entries stable empty-array and UTC representations. A managed rulebook entry
-// also carries its "rulebook:<slug>" tag, so the ledger's tag filter finds it.
+// also carries its "rulebook:<slug>" tag and a managed factbook entry its "factbook:<book>" tag, so the ledger's tag
+// filter finds each managed book's entries. The tag mirror is idempotent and never touches the other book's tag.
 func NormalizeAssistantEntry(e *proto.AssistantEntry) {
 	if e.Rule != nil && e.Rule.Rulebook != "" {
 		if tag := proto.RulebookTagPrefix + e.Rule.Rulebook; !slices.Contains(e.Tag, tag) {
 			e.Tag = append(slices.Clone(e.Tag), tag)
 		}
 	}
-	if e.ExpiresAt != nil {
-		at := e.ExpiresAt.UTC()
-		e.ExpiresAt = &at
+	if e.Fact != nil && e.Fact.Book != "" {
+		if tag := proto.FactbookTagPrefix + e.Fact.Book; !slices.Contains(e.Tag, tag) {
+			e.Tag = append(slices.Clone(e.Tag), tag)
+		}
+	}
+	if !e.ExpiresAt.IsZero() {
+		e.ExpiresAt = e.ExpiresAt.UTC()
 	}
 	if e.Category == nil {
 		e.Category = []string{}
@@ -106,14 +116,17 @@ func NormalizeAssistantEntry(e *proto.AssistantEntry) {
 
 // ValidateAssistantEntry checks immutable content without asserting quote verification.
 func ValidateAssistantEntry(e proto.AssistantEntry) error {
-	p := proto.AssistantEntriesParams{By: e.By, Trust: e.Trust, Status: e.Status, Type: e.Type}
-	if ValidateAssistantEntriesParams(&p) != nil || e.ID == "" || len(e.ID) > 200 || len(e.Text) > 16000 || len(e.Quote) > 64000 || strings.TrimSpace(e.Text) == "" || e.Type == "" || e.By == "" || e.Trust == "" || !slices.Contains([]string{"active", "superseded", "wrong"}, e.Status) {
+	// The params validator's by/trust/type lists describe query filters. A stored entry's By may additionally name
+	// the authenticated extension that wrote a managed factbook entry (validEntryBy), so the entry's By is checked
+	// with validEntryBy below rather than through the filter allowlist.
+	p := proto.AssistantEntriesParams{Trust: e.Trust, Status: e.Status, Type: e.Type}
+	if ValidateAssistantEntriesParams(&p) != nil || e.ID == "" || len(e.ID) > 200 || len(e.Text) > 16000 || len(e.Quote) > 64000 || strings.TrimSpace(e.Text) == "" || e.Type == "" || e.By == "" || !validEntryBy(e.By) || e.Trust == "" || !slices.Contains([]string{"active", "superseded", "wrong"}, string(e.Status)) {
 		return errors.New("invalid ledger entry")
 	}
 	if !slices.Contains([]string{"system", "assistant", "any"}, e.Scope.Executor) || e.Scope.Executor == "any" && !e.Scope.Personal {
 		return errors.New("invalid entry scope")
 	}
-	if e.Supersedes == e.ID {
+	if e.Supersedes == string(e.ID) {
 		return errors.New("an entry cannot supersede itself")
 	}
 	// An owner's write on an extension's app screen names that screen (Source.UI) in place of a message or file.
@@ -140,6 +153,9 @@ func ValidateAssistantEntry(e proto.AssistantEntry) error {
 	} else if e.Decision != nil {
 		return errors.New("decision fields require type decision")
 	}
+	if e.Rule != nil && e.Fact != nil {
+		return errors.New("an entry carries at most one structured part")
+	}
 	if e.Rule != nil {
 		if e.Type != "rule" {
 			return errors.New("rule fields require type rule")
@@ -148,7 +164,30 @@ func ValidateAssistantEntry(e proto.AssistantEntry) error {
 			return err
 		}
 	}
+	if e.Fact != nil {
+		if e.Type != "fact" {
+			return errors.New("fact fields require type fact")
+		}
+		if err := ValidateAssistantEntryFact(*e.Fact); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// entryByPattern matches an authenticated extension identifier as the extension manager registers it (the manifest
+// ID shape, lowercase slug up to 32 chars, with room for registry-assigned ids). Stored entries may carry it as By
+// when an extension self-writes a managed factbook; query filters keep the smaller reserved vocabulary in
+// ValidateAssistantEntriesParams.
+var entryByPattern = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,127}$`)
+
+// validEntryBy accepts the reserved publisher literals every legacy and hub-written entry uses, and extension ids.
+func validEntryBy(by string) bool {
+	switch by {
+	case "user", "agent", "enkeep", "import":
+		return true
+	}
+	return entryByPattern.MatchString(by)
 }
 
 // ruleKeyPattern is a managed rule's stable key: lowercase, 2 to 80 characters.
@@ -173,6 +212,42 @@ func ValidateAssistantEntryRule(r proto.AssistantEntryRule) error {
 	}
 	if len(r.Group) > 80 || len(r.CompactText) > 4000 || len(r.UntilCondition) > 1000 || len(r.SupersedeNote) > 2000 || len(r.ProvenanceNote) > 2000 {
 		return errors.New("rule fields are too long")
+	}
+	return nil
+}
+
+// factBookPattern is a managed factbook slug, isomorphic to a rulebook slug: lowercase letters, digits, "-" or "_",
+// at most 64 characters.
+var factBookPattern = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// Managed fact entry field bounds (bytes), mirrored by schema/extension/assistant.schema.json and the extension
+// contract docs. The hub checks shape only: it defines no vocabulary for kind, channel or validity basis.
+const (
+	maxFactBook   = 64
+	maxFactSlot   = 128
+	maxFactKind   = 64
+	maxFactValue  = 2048
+	maxFactQual   = 512
+	maxFactVT     = 64
+	maxFactCh     = 64
+	maxFactFP     = 128
+	maxFactSchema = 64
+)
+
+// ValidateAssistantEntryFact checks a managed factbook entry's structured part: the book is a required slug and every
+// bounded string field stays within its contract limit, including the nested validity-time block.
+func ValidateAssistantEntryFact(f proto.AssistantFactEntry) error {
+	if !factBookPattern.MatchString(f.Book) {
+		return errors.New("a fact entry requires a valid factbook slug")
+	}
+	if len(f.Slot) > maxFactSlot || len(f.Kind) > maxFactKind || len(f.Value) > maxFactValue ||
+		len(f.Qual) > maxFactQual || len(f.Ch) > maxFactCh || len(f.Fp) > maxFactFP || len(f.Schema) > maxFactSchema {
+		return errors.New("fact fields are too long")
+	}
+	if f.VT != nil {
+		if len(f.VT.F) > maxFactVT || len(f.VT.T) > maxFactVT || len(f.VT.P) > maxFactVT || len(f.VT.B) > maxFactVT {
+			return errors.New("fact vt fields are too long")
+		}
 	}
 	return nil
 }

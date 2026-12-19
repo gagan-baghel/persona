@@ -3,15 +3,15 @@
   "assistant_installing": "このアシスタントはまだインストールされていません。インストールが終わってからコンピュータを追加してください",
   "computer_code": "{device} がコンピュータ「{name}」のペアリングコードを発行しました",
   "computer_joining": "新しいコンピュータ「{name}」が参加しようとしています。アプリを開いて自分のものか確認してください",
-  "confirmed_computer": "このコンピュータは確認済みです。もう一度ペアリングするには、hub の管理ページか hub のマシンでコードを発行してください",
+  "confirmed_computer": "このコンピューターは確認済みです。もう一度ペアリングするには、Persona サーバーの管理ページか Persona サーバーを動かしているコンピューターでコードを発行してください",
   "invalid_os": "os は mac、linux、windows のいずれかです",
-  "mesh_member": "この hub は hub グループのメンバーです。中心の hub でコンピュータを追加してください",
+  "mesh_member": "この Persona サーバーはグループのメンバーです。メインサーバーでコンピューターを追加してください",
   "name_required": "このコンピュータに名前を付けてください",
   "new_device": "新しいデバイスがペアリングされました：{name}",
   "no_assistant": "そのアシスタントはありません",
   "no_computer": "そのコンピュータはありません",
   "some_device": "デバイス",
-  "tls_required": "hub で安全な接続がまだ有効になっていないため、コンピュータを接続できません",
+  "tls_required": "Persona サーバーで安全な接続がまだ有効になっていないため、コンピューターを接続できません",
   "too_many_pending": "追加した {count} 台のコンピュータがまだ設定されていません（接続されていないものもあるかもしれません）。不要なものを削除してから追加してください",
-  "unknown_machine": "hub に接続するコンピュータ「{id}」はありません"
+  "unknown_machine": "Persona サーバーに接続するコンピューター「{id}」はありません"
 }

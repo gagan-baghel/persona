@@ -84,8 +84,8 @@ final class LarkTopicGroupTests: XCTestCase {
         open(scheme: "light")
         let card = topic("v2.4 发版说明")
         let fold = card.buttons["lark.topic.fold"]
-        XCTAssertTrue(fold.exists, "the long topic has no 展开:\n\(card.debugDescription)")
-        XCTAssertEqual(fold.label, "展开")
+        XCTAssertTrue(fold.exists, "the long topic has no 展开全文:\n\(card.debugDescription)")
+        XCTAssertEqual(fold.label, "展开全文")
         let folded = card.frame.height
         shot("topic-folded")
         // What the fold hides takes no taps: in the middle of the card's Add Reaction / Reply row, clear of the fold's edge and
@@ -97,12 +97,12 @@ final class LarkTopicGroupTests: XCTestCase {
         // Expand takes a whole tap target, not just its pill: a tap near its top edge opens the fold, not the topic.
         fold.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
         let open = card.buttons["lark.topic.fold"]
-        XCTAssertTrue(open.waitForExistence(timeout: 3) && open.label == "收起", "展开 did not turn into 收起")
+        XCTAssertTrue(open.waitForExistence(timeout: 3) && open.label == "收起", "展开全文 did not turn into 收起")
         XCTAssertGreaterThan(card.frame.height, folded + 100, "the topic did not open: \(folded) → \(card.frame.height)")
         for _ in 0..<3 where !open.isHittable { center(open) }
         shot("topic-open")
         open.tap()
-        XCTAssertEqual(card.buttons["lark.topic.fold"].label, "展开")
+        XCTAssertEqual(card.buttons["lark.topic.fold"].label, "展开全文")
         // Short topics have no fold.
         XCTAssertFalse(topic("v2.4 构建通过").buttons["lark.topic.fold"].exists)
     }

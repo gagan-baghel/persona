@@ -88,7 +88,7 @@ final class SSHTunnels {
     /// The loopback port each hub's tunnel had: the next one takes it again when it is free, so addresses handed out
     /// (a page open in the in-app browser) stay good.
     @ObservationIgnored private var ports: [String: Int] = [:]
-    @ObservationIgnored private var directWatch: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private let directWatch = DirectWayWatcher()
     /// Moved on for a hub by every close of it: a start still waiting for its in-app tunnel relay when its hub was
     /// closed gives the relay back instead of dialling.
     @ObservationIgnored private var closes: [String: Int] = [:]
@@ -209,7 +209,7 @@ final class SSHTunnels {
             pending.task.cancel()
             if let relayID = pending.relayID { releaseRelay(relayID) }
         }
-        directWatch.removeValue(forKey: id)?.cancel()
+        directWatch.cancel(id)
         routed.remove(id)
         if forget { recent.remove(id) }
         guard let t = tunnels.removeValue(forKey: id) else { states[id] = nil; return }
@@ -316,19 +316,8 @@ final class SSHTunnels {
     /// tunnel).
     func watchDirect(_ id: String, every: Duration = .seconds(120), answers: @escaping @MainActor () async -> Bool,
                      moveBack: @escaping @MainActor () -> Void) {
-        guard directWatch[id] == nil else { return }
-        directWatch[id] = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: every)
-                guard let self, !Task.isCancelled, self.routed.contains(id) else { break }
-                if await answers() {
-                    self.directWatch[id] = nil
-                    moveBack()
-                    return
-                }
-            }
-            self?.directWatch[id] = nil
-        }
+        directWatch.watch(id, every: every, isRouted: { [weak self] in self?.routed.contains(id) == true },
+                          answers: answers, moveBack: moveBack)
     }
 
     private static func needsUser(_ phase: SSHTunnel.Phase) -> Bool {

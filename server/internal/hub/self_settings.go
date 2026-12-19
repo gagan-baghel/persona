@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // The hub's own settings persona_settings offers (docs/assistant/assistant.md "Current structure", the "Control Persona
@@ -30,6 +32,19 @@ type selfSetting struct {
 	set               func(ctx context.Context, v json.RawMessage) (*selfChange, error)
 	add               func(ctx context.Context, v json.RawMessage) (*selfChange, error)
 	remove            func(ctx context.Context, id string) (*selfChange, error)
+}
+
+func (s selfSetting) catalogEntry() assistantwire.Setting {
+	return assistantwire.Setting{Key: s.key, Title: s.title, About: s.about, Value: s.value, Actions: s.actions()}
+}
+
+// selfCatalog is the hub's own settings as persona_settings lists them.
+func (h *Hub) selfCatalog() []assistantwire.Setting {
+	list := []assistantwire.Setting{}
+	for _, s := range h.selfSettings() {
+		list = append(list, s.catalogEntry())
+	}
+	return list
 }
 
 // selfChange is a change waiting for the phone: what the card says, what it asks for, and how it is made.
@@ -58,7 +73,7 @@ func (s selfSetting) actions() []string {
 func (h *Hub) selfSettings() []selfSetting {
 	var out []selfSetting
 	if h.store != nil {
-		out = append(out, h.blockedClaudeDirsSetting())
+		out = append(out, h.blockedClaudeDirsSetting(), h.blockedCodexDirsSetting())
 	}
 	if h.push != nil && h.push.store != nil { // the switch lives in hub_settings
 		out = append(out, h.pushGradingSelfSetting())
@@ -155,6 +170,14 @@ func (h *Hub) toolPersonaSettings(ctx context.Context, from string, m *Machine, 
 			return fresh.apply(ctx, r.Values)
 		}, report)
 	return out.Text, err
+}
+
+func (m *Machine) settingComputerName() string {
+	name := m.name()
+	if name == m.cfg.ID {
+		return textfmt.Clip(name, 12)
+	}
+	return name
 }
 
 func orNone(s string) string {

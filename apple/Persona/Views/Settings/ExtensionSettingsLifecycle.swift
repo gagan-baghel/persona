@@ -19,6 +19,9 @@ nonisolated struct ExtensionSettingsPolicy {
     static var uninstallPreviewGap: String {
         String(localized: "This assistant does not provide a safe uninstall preview. Remove the extension at its source.")
     }
+    static var marketUninstallNote: String {
+        String(localized: "Uninstall stops this extension and deletes its secrets. You can choose whether to keep its data or permanently delete it.")
+    }
     static var rollbackPreviewGap: String {
         String(localized: "This assistant does not provide a rollback preview.")
     }
@@ -50,8 +53,8 @@ nonisolated struct ExtensionSettingsPolicy {
         let marketRemoved = plugin.marketWasRemoved
         canCheck = market != nil && !marketRemoved
         canAutoUpgrade = canCheck && plugin.autoUpgrade != nil
-        // DELETE is destructive even when dependency checks fail. There is no safe removal preview API.
-        canUninstall = false
+        // Market-installed extensions support explicit keep_data=1 / keep_data=0 uninstall with dependent checks (#30447).
+        canUninstall = market != nil
         if attached {
             source = String(localized: "Attached")
             updateReason = String(localized: "This extension is not managed by an extension market. Update it at its source.")
@@ -77,7 +80,7 @@ nonisolated struct ExtensionSettingsPolicy {
             } else {
                 updateReason = canCheck ? "" : String(localized: "This extension is not managed by an extension market. Update it at its source.")
             }
-            uninstallReason = market != nil ? Self.uninstallPreviewGap : String(localized: "This extension is managed outside the extension market. Remove it at its source.")
+            uninstallReason = market != nil ? Self.marketUninstallNote : String(localized: "This extension is managed outside the extension market. Remove it at its source.")
         }
         // Manager-owned market identifiers are safe provenance; never expose local paths or URLs.
         provenance = attached ? String(localized: "Attached") :
@@ -111,15 +114,31 @@ nonisolated struct ExtensionSettingsPolicy {
     private(set) var detail: HubExtensionDetail?
     /// The hub is downloading and checking the new version (its operation's steps are on the page meanwhile).
     private(set) var previewing = false
+    /// Partial pack uninstall details from the last removal attempt (#4072).
+    private(set) var partialRemoval: ExtensionPartialRemoval?
+    private(set) var removingMembers = false
+    private(set) var removingKeepData = true
+    private(set) var removalMessage = String(localized: "Uninstalled")
+    private(set) var uninstalled = false
+    /// Cleanup warnings returned by a completed uninstall: shown until acknowledged.
+    var removalNotice: ExtensionRemovalNotice?
+    /// Dependent extensions that must be disabled first before uninstalling (`has_dependents`).
+    var uninstallConfirmation: ExtensionDisableConfirmation?
+    /// Presents the uninstall dual-choice sheet from the settings page's List modifier (#2988).
+    var confirmUninstall = false
     /// The operation the open preview belongs to: agreeing goes on with it, closing the sheet without agreeing
     /// cancels it.
     @ObservationIgnored private(set) var consentOf: String?
+    @ObservationIgnored private var lastRemoval = (keepData: true, cascade: false, members: false)
     @ObservationIgnored private let deps: Deps
     @ObservationIgnored private let operations: ExtensionOperations
 
     var policy: ExtensionSettingsPolicy? { detail.map(ExtensionSettingsPolicy.init(detail:)) }
     var previousVersion: String? { detail?.previousVersion }
     var rollbackReason: String { ExtensionSettingsPolicy.rollbackPreviewGap }
+    var isPack: Bool { detail?.plugin.kind == "extension_pack" }
+    var members: [ExtensionPackMember] { detail?.extensionPack ?? [] }
+    var operationKeepData: Bool? { operation.flatMap { operations.keepData(for: $0) } }
 
     init(id: String, manager: String? = nil, deps: Deps = .live) {
         self.id = id
@@ -320,11 +339,15 @@ nonisolated struct ExtensionSettingsPolicy {
     }
 
     /// Retry on the card of a failed operation: the hub starts it again (its package is in its cache, or still
-    /// downloading); the sheet opens when it waits for consent again. true: upgraded.
+    /// downloading); the sheet opens when it waits for consent again. true: upgraded or uninstalled.
     func retry() async -> Bool {
         guard let op = operation, op.state == .failed, !previewing else { return false }
-        guard op.retryable, !op.isLocal else {
+        let fromHere = op.kind == .uninstall && partialRemoval != nil
+        guard op.retryable, !op.isLocal, !fromHere else {
             await operations.dismiss(op.id, manager: op.manager)
+            if op.kind == .uninstall {
+                return await uninstall(keepData: lastRemoval.keepData, cascade: lastRemoval.cascade, members: lastRemoval.members)
+            }
             await prepareUpgrade()
             return false
         }
@@ -335,17 +358,63 @@ nonisolated struct ExtensionSettingsPolicy {
             error = nil
             switch next.state {
             case .needsConsent: try await review(next)
-            case .succeeded: candidate = nil; return true
+            case .succeeded:
+                if next.kind == .uninstall { uninstalled = true } else { candidate = nil }
+                return true
             default: break
             }
         } catch { record(error) }
         return false
     }
 
+    /// Uninstalls a market-installed extension from its settings page, explicitly sending `keep_data=1` or `keep_data=0`.
+    @discardableResult
+    func uninstall(keepData: Bool = true, cascade: Bool = false, members: Bool = false) async -> Bool {
+        guard !busy, !previewing, operation?.isActive != true, policy?.canUninstall == true else { return false }
+        removingKeepData = keepData
+        removingMembers = members
+        lastRemoval = (keepData, cascade, members)
+        partialRemoval = nil
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await operations.uninstall(id, name: detail?.plugin.name, keepData: keepData, cascade: cascade, members: members, manager: manager)
+            removalMessage = ExtensionUninstallText.removalToast(keepData: keepData, members: members, removedCount: result.removedMembers?.count)
+            let warnings = result.cleanupWarnings
+            removalNotice = warnings.isEmpty ? nil : ExtensionRemovalNotice(title: removalMessage, warnings: warnings)
+            uninstallConfirmation = nil
+            uninstalled = true
+            error = nil
+            return true
+        } catch let e as APIError where !cascade && e.code == "has_dependents" {
+            uninstallConfirmation = ExtensionDisableConfirmation(error: e)
+            error = nil
+            return false
+        } catch {
+            if operations.stepped, operation?.state != .failed { await loadOperations() }
+            partialRemoval = ExtensionPartialRemoval(error: error)
+            if operation?.state == .failed {
+                self.error = nil
+            } else {
+                record(error)
+            }
+            return false
+        }
+    }
+
+    /// The partial uninstall's lines for its failed operation's card (nil: none, or another operation).
+    func partialLines(for op: ExtensionOperation, memberNames: [String: String]) -> [String]? {
+        guard op.kind == .uninstall, op.state == .failed, let partialRemoval else { return nil }
+        return partialRemoval.lines(pack: detail?.plugin.name ?? id, names: memberNames)
+    }
+
+    func acknowledgeRemoval() { removalNotice = nil }
+
     /// Close or Cancel on the card: the hub forgets one that ended, cancels one that waits or still downloads.
     func dismissOperation() async {
         guard let op = operation else { return }
         if op.id == consentOf { consentOf = nil }
+        if op.kind == .uninstall { partialRemoval = nil }
         await operations.dismiss(op.id, manager: op.manager)
     }
 

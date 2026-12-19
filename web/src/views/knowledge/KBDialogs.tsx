@@ -38,7 +38,7 @@ function Segmented<T extends string>({ value, options, onChange, label }: { valu
           data-selected={value === o.value}
           onClick={() => onChange(o.value)}
           className={cx(
-            "relative z-[1] h-7 whitespace-nowrap rounded-[7px] px-3 text-[12.5px] font-medium transition-colors duration-150",
+            "relative z-[1] h-7 whitespace-nowrap rounded-[7px] px-3 text-tree-row font-medium transition-colors duration-150",
             value === o.value ? "text-ink" : "text-ink-2 hover:text-ink",
           )}
         >
@@ -52,7 +52,7 @@ function Segmented<T extends string>({ value, options, onChange, label }: { valu
 function Field({ label, children }: { label: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="mb-4">
-      <div className="mb-1.5 text-[12px] font-medium text-ink-2">{label}</div>
+      <div className="mb-1.5 text-label font-medium text-ink-2">{label}</div>
       {children}
     </div>
   );
@@ -130,7 +130,7 @@ export function TagEditor({ entry, auth, open, onClose, onSaved }: { entry: KBEn
           onKeyDown={(e) => e.key === "Enter" && !composing(e.nativeEvent) && void save()}
           placeholder={t("knowledge-kbdialogs.tags_placeholder")}
           aria-label={t("knowledge-kbdialogs.tags")}
-          className="h-9 w-full rounded-control bg-surface px-3 text-[13px] text-ink shadow-btn outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
+          className="h-9 w-full rounded-control bg-surface px-3 text-meta text-ink shadow-btn outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
         />
       </Field>
       {project && (
@@ -143,8 +143,8 @@ export function TagEditor({ entry, auth, open, onClose, onSaved }: { entry: KBEn
           </Field>
         </>
       )}
-      <p className="text-[11.5px] leading-relaxed text-ink-3">{t("knowledge-kbdialogs.locked_hint")}</p>
-      {error && <p className="mt-2 text-[12.5px] text-red">{error}</p>}
+      <p className="text-submeta leading-relaxed text-ink-3">{t("knowledge-kbdialogs.locked_hint")}</p>
+      {error && <p className="mt-2 text-tree-row text-red">{error}</p>}
     </Dialog>
   );
 }
@@ -155,11 +155,11 @@ export function MessageView({ m, query = "", clamp }: { m: MessageLine; query?: 
     <div className="min-w-0">
       {(m.sender || m.time) && (
         <div className="flex items-baseline gap-2">
-          <span className="truncate text-[12px] font-semibold text-ink">{m.sender}</span>
+          <span className="truncate text-label font-semibold text-ink">{m.sender}</span>
           <span className="shrink-0 text-[11px] text-ink-3 tabular-nums">{m.time}</span>
         </div>
       )}
-      <p className={cx("text-[13px] leading-relaxed whitespace-pre-wrap text-ink-2", clamp && "line-clamp-4")}>
+      <p className={cx("text-meta leading-relaxed whitespace-pre-wrap text-ink-2", clamp && "line-clamp-4")}>
         <Marked text={m.text} query={query} />
       </p>
     </div>
@@ -199,7 +199,7 @@ export function DayDialog({ chat, chatName, auth, day, focus, query, onClose }: 
       title={
         <span className="flex min-w-0 items-baseline gap-2">
           <span className="whitespace-nowrap">{shown ? dayTitle(shown) : ""}</span>
-          <span className="truncate text-[12px] font-normal text-ink-3">{chatName}</span>
+          <span className="truncate text-label font-normal text-ink-3">{chatName}</span>
         </span>
       }
       footer={
@@ -222,10 +222,10 @@ export function DayDialog({ chat, chatName, auth, day, focus, query, onClose }: 
             <Loading />
           </div>
         )}
-        {error && <p className="py-6 text-[12.5px] text-red">{error}</p>}
+        {error && <p className="py-6 text-tree-row text-red">{error}</p>}
         {page && (
           <>
-            <p className="mb-2 text-[11.5px] text-ink-3">{t("knowledge-kbdialogs.message_count", { count: msgs.length })}</p>
+            <p className="mb-2 text-submeta text-ink-3">{t("knowledge-kbdialogs.message_count", { count: msgs.length })}</p>
             <div className="flex flex-col gap-1 pb-1">
               {msgs.map((m) => (
                 <div key={m.n} data-n={m.n} className={cx("rounded-[8px] px-2.5 py-1.5", m.n === target && "bg-accent-tint")}>
@@ -258,7 +258,7 @@ export function MomentDialog({ moment, auth, onClose }: { moment: KBMomentRef | 
     <Dialog open={Boolean(moment)} onClose={onClose} width={600} title={moment ? momentFeed(moment) : t("knowledge-kbdialogs.moments")}>
       <div className="-mx-4 max-h-[65vh] overflow-y-auto px-4 pb-1">
         {moment?.note && (
-          <p className="mb-3 flex items-center gap-1.5 text-[12.5px] font-medium text-accent-ink">
+          <p className="mb-3 flex items-center gap-1.5 text-tree-row font-medium text-accent-ink">
             <Icon name="link" size={13} />
             {moment.note}
           </p>
@@ -268,7 +268,7 @@ export function MomentDialog({ moment, auth, onClose }: { moment: KBMomentRef | 
             <Loading />
           </div>
         )}
-        {error && <p className="py-6 text-[12.5px] text-red">{error}</p>}
+        {error && <p className="py-6 text-tree-row text-red">{error}</p>}
         {md !== null && <Markdown text={md} small />}
       </div>
     </Dialog>

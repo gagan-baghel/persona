@@ -6,6 +6,9 @@ import unittest
 
 from test_persona_script_identity import identity, environment, SCRIPT, FORMER_PREFIX
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 
 class PersonaServiceEnvFileTests(unittest.TestCase):
     def setUp(self):
@@ -172,7 +175,7 @@ class PersonaServiceEnvFileTests(unittest.TestCase):
                                 env=environment(self.home), capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         command = result.stdout + '\nprintf "%s" "$PERSONA_HOME"\n'
-        run = subprocess.run(['bash', '-c', command], env=environment(self.home), capture_output=True, text=True, timeout=10)
+        run = subprocess.run([host_bash.bash(), '-c', command], env=environment(self.home), capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stdout, str(root))
         self.assertNotIn('fixture-only-private-value', result.stdout + result.stderr + run.stdout + run.stderr)

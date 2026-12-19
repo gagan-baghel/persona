@@ -1,0 +1,19 @@
+{
+  "string": [
+    { "name": "pushkit_diag_title", "value": "PushKit 推送诊断" },
+    { "name": "pushkit_diag_status_label", "value": "状态" },
+    { "name": "pushkit_diag_status_registered", "value": "已注册" },
+    { "name": "pushkit_diag_status_token_ready", "value": "令牌已就绪（本地）" },
+    { "name": "pushkit_diag_status_unavailable", "value": "不可用" },
+    { "name": "pushkit_diag_status_idle", "value": "空闲" },
+    { "name": "pushkit_diag_token_preview", "value": "令牌：{masked} · 指纹 {fingerprint} · {length} 字符 · {messages} 条消息" },
+    { "name": "pushkit_diag_no_token", "value": "暂无本地 PushKit 令牌。点击“检查令牌”可在端侧按需读取状态。" },
+    { "name": "pushkit_diag_privacy_note", "value": "仅保留在端侧——不会自动上传至 Hub，也不会写入日志。" },
+    { "name": "pushkit_diag_inspect_button", "value": "检查令牌" },
+    { "name": "pushkit_diag_inspecting_button", "value": "正在检查…" },
+    { "name": "pushkit_diag_copy_button", "value": "复制令牌" },
+    { "name": "pushkit_diag_copied_toast", "value": "已复制 PushKit 令牌到剪贴板" },
+    { "name": "pushkit_diag_no_token_toast", "value": "暂无可复制的本地 PushKit 令牌" },
+    { "name": "pushkit_diag_copy_failed_toast", "value": "无法复制 PushKit 令牌" }
+  ]
+}

@@ -61,12 +61,19 @@ class ChatOutboxBubbleTest {
         }
         assertNull(outboxMark(DeliveryState.Sent))
         assertTrue(drawsAsPendingBubble(DeliveryState.Sent))
-        assertEquals(listOf(DeliveryAction.RetryNow, DeliveryAction.Cancel), outboxMarkActions(OutboxMark.Waiting))
+        assertEquals(listOf(DeliveryAction.Edit, DeliveryAction.RetryNow, DeliveryAction.Cancel), outboxMarkActions(OutboxMark.Waiting))
         assertEquals(listOf(DeliveryAction.Retry, DeliveryAction.Delete), outboxMarkActions(OutboxMark.Failed))
+        assertEquals(listOf(DeliveryAction.Edit, DeliveryAction.RetryNow, DeliveryAction.Cancel), outboxMarkActions(DeliveryState.WaitingForNetwork))
+        assertEquals(listOf(DeliveryAction.Edit, DeliveryAction.Retry, DeliveryAction.Delete), outboxMarkActions(DeliveryState.Refused))
+        assertEquals(listOf(DeliveryAction.Retry, DeliveryAction.Delete), outboxMarkActions(DeliveryState.Rejected))
         assertTrue(outboxMarkActions(OutboxMark.Sending).isEmpty())
+        assertTrue(outboxMarkActions(DeliveryState.Queued).isEmpty())
         // Every action of a mark's menu is one its state allows.
-        for (state in DeliveryState.entries) outboxMark(state)?.let { mark ->
-            outboxMarkActions(mark).forEach { assertTrue("$state $it", state.allows(it)) }
+        for (state in DeliveryState.entries) {
+            outboxMarkActions(state).forEach { assertTrue("$state $it", state.allows(it)) }
+            outboxMark(state)?.let { mark ->
+                outboxMarkActions(mark).forEach { assertTrue("$state $it", state.allows(it)) }
+            }
         }
         assertTrue(DeliveryState.Queued.allows(DeliveryAction.RetryNow))
         assertFalse(DeliveryState.Refused.allows(DeliveryAction.RetryNow))
@@ -235,7 +242,7 @@ class ChatOutboxBubbleTest {
         assertEquals(listOf(DeliveryAction.Delete), actions)
     }
 
-    /** The waiting mark's menu: Retry now, then Don't send; also TalkBack's actions on the mark. */
+    /** The waiting mark's menu: Edit, Retry now, then Don't send; also TalkBack's actions on the mark. */
     @Test fun theMarksMenuActs() {
         val done = mutableListOf<DeliveryAction>()
         rule.setContent {
@@ -245,18 +252,21 @@ class ChatOutboxBubbleTest {
         }
         rule.onNodeWithText("Sends when connected").assertExists()
         val mark = rule.onNodeWithContentDescription("Waiting for network, will send once connected")
-        assertEquals(listOf("Retry now", "Don't send"), mark.fetchSemanticsNode().config[SemanticsActions.CustomActions].map { it.label })
+        assertEquals(listOf("Edit", "Retry now", "Don't send"), mark.fetchSemanticsNode().config[SemanticsActions.CustomActions].map { it.label })
+        mark.performClick()
+        rule.onNodeWithText("Edit").performClick()
+        rule.waitForIdle()
         mark.performClick()
         rule.onNodeWithText("Retry now").performClick()
         rule.waitForIdle()
         mark.performClick()
         rule.onNodeWithText("Don't send").performClick()
         rule.waitForIdle()
-        assertEquals(listOf(DeliveryAction.RetryNow, DeliveryAction.Cancel), done)
+        assertEquals(listOf(DeliveryAction.Edit, DeliveryAction.RetryNow, DeliveryAction.Cancel), done)
     }
 
-    /** One that did not go: a red mark whose menu is Resend and Delete; a read-only chat's mark has no menu. */
-    @Test fun aFailedMarkOffersResendAndDelete() {
+    /** One that did not go: a red mark whose menu is Edit (when Refused), Resend and Delete; a read-only chat's mark has no menu. */
+    @Test fun aFailedMarkOffersEditResendAndDelete() {
         val done = mutableListOf<DeliveryAction>()
         var readOnly by mutableStateOf(false)
         rule.setContent {
@@ -266,12 +276,15 @@ class ChatOutboxBubbleTest {
         }
         val mark = rule.onNodeWithContentDescription("Failed to send. Resend or delete.")
         mark.performClick()
+        rule.onNodeWithText("Edit").performClick()
+        rule.waitForIdle()
+        mark.performClick()
         rule.onNodeWithText("Resend").performClick()
         rule.waitForIdle()
         mark.performClick()
         rule.onNodeWithText("Delete").performClick()
         rule.waitForIdle()
-        assertEquals(listOf(DeliveryAction.Retry, DeliveryAction.Delete), done)
+        assertEquals(listOf(DeliveryAction.Edit, DeliveryAction.Retry, DeliveryAction.Delete), done)
         readOnly = true
         rule.waitForIdle()
         assertNull(mark.fetchSemanticsNode().config.getOrNull(SemanticsActions.OnClick))

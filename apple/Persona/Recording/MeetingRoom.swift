@@ -81,6 +81,20 @@ struct MeetingTabRow<Page: Hashable>: View {
     var identifier: (Page) -> String
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            tabRow.frame(maxWidth: .infinity)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    tabRow
+                }
+                .onChange(of: page) { _, now in
+                    withAnimation(Theme.Motion.standard) { proxy.scrollTo(now, anchor: .center) }
+                }
+            }
+        }
+    }
+
+    private var tabRow: some View {
         HStack(spacing: Theme.Space.xs) {
             ForEach(pages, id: \.self) { p in
                 let on = p == page
@@ -90,17 +104,18 @@ struct MeetingTabRow<Page: Hashable>: View {
                     Text(title(p)).font(on ? Theme.Font.secondaryStrong : Theme.Font.secondaryMedium)
                         .foregroundStyle(on ? Color.primary : Color.secondary)
                         .lineLimit(1)
+                        .fixedSize()
                         .padding(.horizontal, Theme.Space.m)
                         .padding(.vertical, Theme.Space.xs)
                         .background(on ? Theme.Fill.chip : Color.clear, in: .capsule)
                         .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
+                .id(p)
                 .accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityIdentifier(identifier(p))
             }
         }
-        .frame(maxWidth: .infinity)
     }
 }
 

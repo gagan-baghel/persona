@@ -4,7 +4,6 @@
   "stop": "Stop",
   "retry": "Run again",
   "run": "Run",
-  "loading": "Starting…",
   "queued": "Paused so the app stays fast",
   "stopped_user": "Stopped",
   "limit_time": "This page was using too much time and was stopped",
@@ -21,5 +20,12 @@
   "open": "Open",
   "changed": "The card changed; nothing was sent",
   "elsewhere": "This card was answered on another device",
-  "failed": "Couldn't send: {error}"
+  "failed": "Couldn't send: {error}",
+  "badge_short": "Drawn by assistant",
+  "mode_inline": "Inline",
+  "mode_side_panel": "Side panel",
+  "mode_fullscreen": "Fullscreen",
+  "close": "Close",
+  "compact_expand": "Show interactive view",
+  "compact_collapse": "Hide visual"
 }

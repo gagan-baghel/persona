@@ -146,7 +146,7 @@ class InboxTriageShotsTest {
             }
         }
         rule.waitForIdle()
-        rule.onNodeWithText("有 3 条飞书消息在等分拣：还没配分拣模型").assertExists()
+        rule.onNodeWithText("有 3 条飞书消息在等分拣：尚未配置分拣模型").assertExists()
         assertEquals(0, rule.onAllNodes(hasText("去配置")).fetchSemanticsNodes().size)
         triage = InboxTriage("ok", null, 0)
         rule.waitForIdle()
@@ -180,7 +180,7 @@ class InboxTriageShotsTest {
             style = s; dark = d
             rule.waitForIdle()
             rule.onNodeWithText("示例聊天：这一轮没读到：超时了", substring = true).assertExists()
-            rule.onNodeWithText("飞书：这一轮没读到，列表可能不全", substring = true).assertExists()
+            rule.onNodeWithText("飞书：本轮未能成功读取，列表可能不完整", substring = true).assertExists()
             assertEquals("a source that was read says nothing", 0, rule.onAllNodes(hasText("邮件：", substring = true)).fetchSemanticsNodes().size)
             capture("inbox-unread-${s.name.lowercase()}-${if (d) "dark" else "light"}")
         }

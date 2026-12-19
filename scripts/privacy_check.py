@@ -12,12 +12,18 @@
 Every mode reads what Git records: a symlink is scanned as its link text, never the file it points to; --staged and
 --range take added, copied, modified, renamed and type-changed files (a file turned into a symlink); the tracked-files
 scan reads a tracked file the worktree lacks (sparse checkout, skip-worktree, deleted but not staged) from the index.
+While a merge is being committed (MERGE_HEAD), --staged takes only what the merge commit adds: the lines new relative
+to every parent (merge_new_lines), never a file staged as a merged branch already recorded it (#27805). An ordinary
+staged commit likewise scans only the lines new relative to HEAD (#28761). --range applies the same rule from the
+merge base to HEAD (#28969); when the range merges a side already known to be on the public mainline, that parent is
+also a reference, so its existing lines are not attributed to the branch. The first commit, added files, unrelated
+histories, binary or gitlink sides and file-mode changes have no comparable old text and are scanned whole.
 
 What counts as private comes from this machine, never from the repo: the values of ~/.config/persona/config.json
 (hosts, hub address, machine names, Apple ids, emails), ~/.config/persona/private-words.txt (one word per line:
 internal project names, people, anything else) and CLAUDE.local.md's `code spans`. On top of that, any private IPv4
-address, any email outside example.* domains, and the names in BANNED_NAMES (vendors and internal repositories that
-only extensions may name). A hit says what kind of value matched and where it comes from (a config key path such as
+address, any email outside example.* domains, any DSN-shaped value (a 32-hex key in a URL's user part, whatever the
+host), and the names in BANNED_NAMES (vendors and internal repositories that only extensions may name). A hit says what kind of value matched and where it comes from (a config key path such as
 `machines.id`, private-words.txt, CLAUDE.local.md, the home directory), never the value. Install as a hook:
 scripts/hooks/pre-commit (docs/operations/testing.md).
 
@@ -40,14 +46,14 @@ the contact address and domain the App Store and the OAuth consent screen publis
 hits are also exempt only in the hash-pinned Harmony SSH third-party license bundle; config values, private words,
 banned names and private IPs still scan.
 """
-import ast, hashlib, io, ipaddress, json, os, plistlib, re, stat, subprocess, sys
+import ast, hashlib, io, ipaddress, json, os, plistlib, re, stat, subprocess, sys, tempfile
 from functools import lru_cache
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit
 from xml.parsers.expat import ExpatError
 
 ROOT = subprocess.run(["git", "-C", os.environ.get("PERSONA_PRIVACY_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                       "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True).stdout.strip()
+                       "rev-parse", "--show-toplevel"], capture_output=True, encoding="utf-8", check=True).stdout.strip()
 HOME = os.path.expanduser("~")
 # Environment variables that name a build config, current name first (config_values reads each one set).
 CONFIG_ENV = ("PERSONA_CONFIG", "JARVIS_CONFIG")
@@ -77,10 +83,18 @@ SHARED_HOSTS = {"docs.google.com", "drive.google.com", "sites.google.com", "gith
 
 def url_term(url):
     """What of a URL value to look for: its host, or host + path on a shared host."""
-    rest = re.sub(r"^\w+://", "", url)
-    host = rest.split("/")[0].split(":")[0]
+    raw = url.strip()
+    if not raw:
+        return ""
+    try:
+        parts = urlsplit(raw if "://" in raw or raw.startswith("//") else "//" + raw)
+        host = (parts.hostname or "").rstrip(".")
+    except ValueError:
+        return ""
+    if not host:
+        return ""
     if host in SHARED_HOSTS:
-        path = rest[len(rest.split("/")[0]):].split("?")[0].split("#")[0].rstrip("/")
+        path = parts.path.rstrip("/")
         return host + path if path else ""
     return host
 
@@ -100,7 +114,7 @@ def strings(o, key=()):
 
 def example_values():
     try:
-        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.example.json")) as source:
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.example.json"), encoding="utf-8") as source:
             return {v for _, v in strings(json.load(source))}
     except (OSError, ValueError):
         return set()
@@ -160,7 +174,7 @@ def public_profile_labels():
     for path, function in sources:
         try:
             source = subprocess.run(["git", "-C", source_root, "show", "origin/main:" + path],
-                                    capture_output=True, text=True, timeout=10)
+                                    capture_output=True, encoding="utf-8", timeout=10)
         except (OSError, subprocess.TimeoutExpired):
             continue
         if source.returncode == 0:
@@ -184,7 +198,7 @@ def config_values():
         if any(os.path.normcase(os.path.basename(p)) == "hub.json" for p in (path, os.path.realpath(path))):
             continue
         try:
-            with open(path) as source:
+            with open(path, encoding="utf-8") as source:
                 cfg = json.load(source)
         except (OSError, ValueError):
             continue
@@ -250,7 +264,7 @@ def word_list():
     for brand in ("persona", "jarvis"):
         name = os.path.join(brand, "private-words.txt")
         try:
-            with open(os.path.join(base, name)) as source:
+            with open(os.path.join(base, name), encoding="utf-8") as source:
                 for n, line in enumerate(source, 1):
                     line = line.strip()
                     if not line or line.startswith("#"):
@@ -268,7 +282,7 @@ def word_list():
             pass
     local = os.path.join(ROOT, "CLAUDE.local.md")
     if os.path.exists(local):
-        for span in re.findall(r"`([^`\n]{4,})`", open(local).read()):
+        for span in re.findall(r"`([^`\n]{4,})`", open(local, encoding="utf-8").read()):
             if private_looking(span):  # hosts, addresses, accounts, ids; not prose, repo paths or commands
                 out.setdefault(span.strip(), set()).add("CLAUDE.local.md")
     return out, waived
@@ -386,7 +400,7 @@ def public_admin_lines():
     """Exact published references by path; missing/unreadable evidence grants no exception."""
     try:
         base = subprocess.run(["git", "-C", ROOT, "rev-parse", "--verify", "origin/main^{commit}"],
-                              capture_output=True, check=True, text=True, timeout=10).stdout.strip()
+                              capture_output=True, check=True, encoding="utf-8", timeout=10).stdout.strip()
         regular = regular_governance_files(base)
         published = git_file_data(list(regular), base + ":")
         # The reference line sits among .github/CODEOWNERS's generated owner block, so only a whole line is
@@ -425,7 +439,7 @@ def module_paths():
     out = []
     for f in git("ls-files", "-z", "--", "*go.mod").decode().split("\0"):
         if f:
-            m = re.search(r"^module\s+(\S+)", open(os.path.join(ROOT, f)).read(), re.M)
+            m = re.search(r"^module\s+(\S+)", open(os.path.join(ROOT, f), encoding="utf-8").read(), re.M)
             if m:
                 out.append(m.group(1).split("/")[0:3])
     return re.compile("|".join(re.escape("/".join(p)) for p in out), re.I) if out else None
@@ -450,6 +464,11 @@ OK_EMAIL_DOMAINS = re.compile(r"(^|\.)(example(\.(com|org|net))?|test|invalid|lo
                               r"qq\.com|163\.com|126\.com|foxmail\.com|yeah\.net|188\.com|"
                               r"substack\.com|beehiiv\.com|"  # newsletter platforms (kb tests that their senders are not people)
                               r"b\.com)$")  # a@b.com: the placeholder in the Lark extension's skill (assistantskills/)
+# A Sentry-style DSN: a URL whose user part is a 32-hex public key (and an optional 32-hex secret). A DSN lets anyone
+# send to that project, so one never goes in the repository, whatever its host; the operator configures it on their own
+# hub. Placeholders spell the key with non-hex letters (https://<key>@<host>/<project>).
+DSN = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[0-9A-Fa-f]{32}(?::[0-9A-Fa-f]{32})?@[^\s/\"'<>]+")
+DSN_KIND = "DSN-shaped value (a 32-hex key in a URL's user part); use a placeholder such as https://<key>@<host>/<project>"
 REAL_TLDS = {"com", "net", "org", "io", "cn", "dev", "app", "ai", "co", "me", "cc", "info", "so", "xyz", "top", "edu",
              "gov", "uk", "jp", "us", "de", "fr", "hk", "tw", "sg", "in", "ru", "kr", "tech", "cloud", "site", "work", "biz"}
 # The public site (site/) shows a contact address on purpose: the OAuth consent screen requires one.
@@ -511,7 +530,11 @@ def problems(text, words, emails=True):
             continue
         if ip.is_private and not ip.is_loopback and not ip.is_unspecified and not any(ip in n for n in DOC_NETS):
             found.append(m.group(1))
+    dsns = [m.span() for m in DSN.finditer(text)] if "://" in text and "@" in text else []
+    found += [text[a:b] for a, b in dsns]
     for m in EMAIL.finditer(text) if emails and "@" in text and EMAIL_HINT.search(text) else ():
+        if any(a <= m.start() < b for a, b in dsns):
+            continue  # the DSN's key@host: reported once, as a DSN
         domain = m.group(1).lower()
         if not OK_EMAIL_DOMAINS.search(domain) and domain.rsplit(".", 1)[-1] in REAL_TLDS:
             found.append(m.group(0))
@@ -523,6 +546,8 @@ def private_kind(value, sources=None):
     from term_sources): the operator tells a false positive from a leak by it (#1065)."""
     if BANNED_NAMES.fullmatch(value):
         return "banned name (a vendor or internal repository; use the extension's own wording, #4967)"
+    if DSN.fullmatch(value):
+        return DSN_KIND
     kind = "private IP" if IPV4.fullmatch(value) else "email" if "@" in value else "private value (%d chars)" % len(value)
     where = (sources or {}).get(value)
     return kind + " from " + ", ".join(where) if where else kind
@@ -623,12 +648,16 @@ def git_batch(names, prefix):
     for z in (True, False):
         end = b"\0" if z else b"\n"
         requests = b"".join((prefix + name).encode() + end for name in names)
-        try:
-            return subprocess.run(["git", "-C", ROOT, "cat-file", "--batch", *(["-z"] if z else [])],
-                                  input=requests, capture_output=True, check=True, timeout=120).stdout
-        except subprocess.CalledProcessError as e:
-            if not z or e.returncode != GIT_USAGE_ERROR:
-                raise
+        # Spool requests in a seekable temp file so large batches (>64 KB) + large blobs cannot deadlock on pipes.
+        with tempfile.TemporaryFile() as tf:
+            tf.write(requests)
+            tf.seek(0)
+            try:
+                return subprocess.run(["git", "-C", ROOT, "cat-file", "--batch", *(["-z"] if z else [])],
+                                      stdin=tf, capture_output=True, check=True, timeout=120).stdout
+            except subprocess.CalledProcessError as e:
+                if not z or e.returncode != GIT_USAGE_ERROR:
+                    raise
 
 
 def git_file_data(files, prefix):
@@ -895,9 +924,161 @@ def commit_range(spec):
     return fork.stdout.decode().strip(), head
 
 
+def merge_parents():
+    """The parents of the merge commit being staged (HEAD, then every MERGE_HEAD line: more than one for an octopus
+    merge), or None when no merge is in progress. A MERGE_HEAD that cannot be read ends the scan (fail closed)."""
+    try:
+        where = subprocess.run(["git", "-C", ROOT, "rev-parse", "--git-path", "MERGE_HEAD"], capture_output=True,
+                               check=True).stdout.decode().rstrip("\n")
+        path = os.path.join(ROOT, where)
+        if not os.path.lexists(path):
+            return None
+        with open(path, "rb") as source:
+            heads = source.read().decode().split()
+        if not heads or not all(GIT_OID.fullmatch(h.encode()) for h in heads):
+            raise ValueError("invalid MERGE_HEAD")
+        return [git("rev-parse", "--verify", "-q", name + "^{commit}").decode().strip() for name in ["HEAD"] + heads]
+    except (OSError, UnicodeDecodeError, ValueError, subprocess.CalledProcessError):
+        sys.exit("privacy_check: cannot read the merge in progress; scan did not complete")
+
+
+HUNK = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
+BINARY_DIFF = re.compile(rb"^Binary files ", re.M)
+GITLINK = b"160000"
+
+
+def changes_from(parent, target=None):
+    """{path: (status, old mode, new mode, old blob, new blob)} of every path changed from parent to the index
+    (target None) or to commit target, as added, modified, renamed (git's default similarity) or type-changed: a
+    renamed path keeps its old blob, so only what changed in it counts. Deleted and unmerged paths have nothing to
+    scan."""
+    if target is None:
+        command = ["diff-index", "--cached", "-z", "-M", "--no-abbrev", parent]
+    else:
+        command = ["diff", "--raw", "-z", "-M", "--no-abbrev", parent, target]
+    fields = git(*command).split(b"\0")
+    changes, i = {}, 0
+    while i < len(fields) - 1:
+        header = fields[i].split(b" ")
+        if len(header) != 5 or not header[0].startswith(b":"):
+            raise ValueError("invalid git diff-index output")
+        status = header[4][:1].decode()
+        names = 2 if status in "RC" else 1
+        path = fields[i + names].decode()
+        if status in "ACMRT":
+            changes[path] = (status, header[0][1:], header[1], header[2], header[3])
+        i += names + 1
+    return changes
+
+
+def added_lines(old, new, *, whole_if_binary=False):
+    """The 1-based line numbers of blob new that are not in blob old (git diff -U0, every file taken as text).
+    whole_if_binary returns None when Git sees a binary side, so the caller scans the whole new content instead of
+    trusting a text hunk for bytes that have no line structure."""
+    force_text = [] if whole_if_binary else ["--text"]
+    patch = git("diff", "-U0", *force_text, "--no-color", "--no-ext-diff", "--no-textconv", old.decode(), new.decode())
+    if whole_if_binary and BINARY_DIFF.search(patch):
+        return None
+    return {n for start, count in HUNK.findall(patch)
+            for n in range(int(start), int(start) + (1 if count == b"" else int(count)))}
+
+
+def staged_head():
+    """The HEAD commit of an ordinary staged commit, or an empty tree before the first commit: relative to that tree
+    every staged path is an addition and must be scanned whole."""
+    try:
+        return git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    except subprocess.CalledProcessError:
+        empty = subprocess.run(["git", "-C", ROOT, "mktree"], input=b"", capture_output=True, check=True)
+        return empty.stdout.decode().strip()
+
+
+MAIN_REFS = ("refs/heads/main", "refs/heads/master", "refs/remotes/origin/HEAD",
+             "refs/remotes/origin/main", "refs/remotes/origin/master")
+
+
+def is_ancestor(ancestor, descendant):
+    result = subprocess.run(["git", "-C", ROOT, "merge-base", "--is-ancestor", ancestor, descendant],
+                            capture_output=True)
+    if result.returncode == 0:
+        return True
+    if result.returncode == 1:
+        return False
+    raise subprocess.CalledProcessError(result.returncode, result.args)
+
+
+def main_ref_tips(head):
+    """Local/default-branch tips that do not already contain head. A tip containing head includes this very range,
+    so ancestry through it cannot show which merge parent was the public main side (a direct topic-to-main merge
+    would otherwise certify the newly merged topic)."""
+    tips = set()
+    for ref in MAIN_REFS:
+        result = subprocess.run(["git", "-C", ROOT, "rev-parse", "--verify", "-q", ref + "^{commit}"],
+                                capture_output=True)
+        if result.returncode == 1:
+            continue
+        if result.returncode:
+            raise subprocess.CalledProcessError(result.returncode, result.args)
+        tip = result.stdout.decode("ascii").strip()
+        if tip != head and not is_ancestor(head, tip):
+            tips.add(tip)
+    return tips
+
+
+def public_main_parents(base, head):
+    """Merge-commit parents in base..head that are already on a known public mainline. Comparing the range with
+    them as additional references keeps lines that main recorded out of the branch's own additions, even when the
+    supplied base ref is older than the merged main tip. Parent order is irrelevant: only ancestry on an independent
+    main ref certifies a side, so a direct topic-to-main merge does not exclude the topic changes being pushed. The
+    empty tree of unrelated histories is not a commit and has no merge history to read."""
+    if base in EMPTY_TREE.values():
+        return []
+    output = git("rev-list", "--merges", "--parents", base + ".." + head)
+    parents = set()
+    for line in output.decode("ascii").splitlines():
+        fields = line.split()
+        if len(fields) < 3 or not all(GIT_OID.fullmatch(field.encode()) for field in fields):
+            raise ValueError("unexpected git rev-list output")
+        parents.update(fields[1:])
+    if not parents:
+        return []
+    tips = main_ref_tips(head)
+    return sorted(parent for parent in parents
+                  if any(is_ancestor(parent, tip) for tip in tips))
+
+
+def merge_new_lines(parents, target=None, *, whole_mode_changes=False, whole_binary=False):
+    """{path: (lines, new path)} of what a commit adds: the files that differ from every parent in the index (target
+    None) or at commit target, each with the line numbers that are new relative to every parent (the `++` lines of a
+    combined diff; None: every line) and whether no parent has the path. A file staged as one parent recorded it is
+    no change of this commit and absent, so a merge does not answer for what the merged branches already recorded
+    (#27805). whole_mode_changes and whole_binary are the ordinary-commit and range fail-closed fallback for modes
+    and binary sides; merge commits keep their original behavior."""
+    changes = [changes_from(parent, target) for parent in parents]
+    found = {}
+    for path in changes[0]:
+        if not all(path in change for change in changes[1:]):
+            continue  # one parent's version, staged as it was
+        lines = None
+        for change in changes:
+            status, old_mode, new_mode, old, new = change[path]
+            if (status == "A" or GITLINK in (old_mode, new_mode) or not old.strip(b"0") or not new.strip(b"0") or
+                    (whole_mode_changes and old_mode != new_mode)):
+                continue  # no text to compare with in this parent: every line is new to it
+            new_here = added_lines(old, new, whole_if_binary=whole_binary)
+            if new_here is None:
+                lines = None
+                break  # one parent's binary side makes every line new; no intersection can narrow that
+            lines = new_here if lines is None else lines & new_here
+        new_path = all(change[path][0] in "ACR" for change in changes)
+        if lines is None or lines or new_path:
+            found[path] = (lines, new_path)
+    return found
+
+
 def git_config(key):
     """The value Git uses for key ("" when unset)."""
-    result = subprocess.run(["git", "-C", ROOT, "config", "--get", key], capture_output=True, text=True)
+    result = subprocess.run(["git", "-C", ROOT, "config", "--get", key], capture_output=True, encoding="utf-8")
     if result.returncode == 1:
         return ""
     result.check_returncode()
@@ -908,7 +1089,7 @@ def comment_string():
     """The string git starts comment lines with, read from its config by git itself (core.commentChar or
     core.commentString, the one set last; `auto` gives `#`)."""
     commented = subprocess.run(["git", "-C", ROOT, "stripspace", "--comment-lines"], input="x\n", capture_output=True,
-                               text=True, check=True).stdout
+                               encoding="utf-8", check=True).stdout
     comment = commented.rpartition(" x\n")[0]
     if not comment:  # an empty prefix would skip every line
         sys.exit("privacy_check: cannot tell git's comment string")
@@ -964,10 +1145,32 @@ def main():
         except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
             governance = {}
     modules = module_paths()
-    if staged:
-        files = git("diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z").decode().split("\0")
+    merge = merge_parents() if staged else None
+    changed = None
+    if merge:
+        try:
+            changed = merge_new_lines(merge)
+        except (UnicodeDecodeError, ValueError, subprocess.CalledProcessError):
+            sys.exit("privacy_check: cannot read the merge in progress; scan did not complete")
+        files = list(changed)
+    elif staged:
+        try:
+            # One parent, so only the lines this commit adds to HEAD. Modes and binary sides fall back to the whole
+            # file because a text hunk cannot prove what was already there.
+            changed = merge_new_lines([staged_head()], whole_mode_changes=True, whole_binary=True)
+        except (UnicodeDecodeError, ValueError, subprocess.CalledProcessError):
+            sys.exit("privacy_check: cannot read the staged changes; scan did not complete")
+        files = list(changed)
     elif span:
-        files = git("diff", "--name-only", "--diff-filter=ACMRT", "-z", span[0], span[1]).decode().split("\0")
+        try:
+            # The merge base is the range parent. A parent known to be on an independent public main ref is an extra
+            # reference, so content that entered through a main merge is not re-attributed to the branch when the
+            # supplied base ref is older than the merged main tip.
+            parents = list(dict.fromkeys([span[0], *public_main_parents(span[0], span[1])]))
+            changed = merge_new_lines(parents, span[1], whole_mode_changes=True, whole_binary=True)
+        except (UnicodeDecodeError, ValueError, subprocess.CalledProcessError):
+            sys.exit("privacy_check: cannot read the range changes; scan did not complete")
+        files = list(changed)
     else:
         files = git("ls-files", "-z").decode().split("\0")
     files = list(filter(None, files))
@@ -1027,7 +1230,8 @@ def main():
         public = f.startswith(PUBLIC_DIRS)
         allowed = ([w for w in words if w not in public_words]
                    if public or f in PUBLIC_SITE_DOCS else words)
-        for w in problems(f, words):
+        lines, new_path = changed[f] if changed is not None else (None, True)
+        for w in problems(f, words) if new_path else ():
             report(f, "path", w)
         if f in SKIP_FILES:
             continue
@@ -1053,12 +1257,18 @@ def main():
             except UnicodeDecodeError:
                 bad.append((f, 1, "invalid npm lockfile"))
             else:
-                bad.extend((f, n, kind) for n, kind in npm_lock_problems(lock_text))
+                # Malformed JSON is structural and stays fail-closed. Ordinary staged and range source findings
+                # belong to their recorded line and count only when that line was added or changed; merge commits
+                # keep their existing whole-lockfile validation.
+                bad.extend((f, n, kind) for n, kind in npm_lock_problems(lock_text)
+                           if kind == "invalid npm lockfile" or lines is None or merge is not None or n in lines)
         if modules:
             text = modules.sub("", text)
         published_lines = governance if f in from_git or not os.path.islink(path) else {}
         public_attribution = (f in attribution and hashlib.sha256(data).hexdigest() == attribution[f])
-        for n, line in enumerate(text.splitlines(), 1):
+        numbered = enumerate(text.splitlines(), 1) if lines is None else (
+            (n, part) for n, line in enumerate(text.split("\n"), 1) if n in lines for part in line.splitlines())
+        for n, line in numbered:
             line_words = governance_words(f, line, allowed, sources, published_lines)
             for w in problems(line, line_words, emails=not public and not public_attribution):
                 report(f, n, w)
@@ -1076,7 +1286,7 @@ def main():
         if path is not None and not os.path.isfile(path):
             sys.exit("privacy_check: %s %s is not a file; scan did not complete" % (name, path))
     if message is not None:
-        lines.extend(enumerate(open(message).read().splitlines(), 1))
+        lines.extend(enumerate(open(message, encoding="utf-8").read().splitlines(), 1))
     if commit_msg is not None:
         lines.extend(commit_msg_lines(commit_msg))
     for n, line in lines:

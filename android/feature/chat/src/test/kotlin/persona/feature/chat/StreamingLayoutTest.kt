@@ -19,6 +19,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import coil3.ImageLoader
+import com.mikepenz.markdown.model.parseMarkdown
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -34,6 +35,8 @@ import persona.core.contracts.SessionKey
 import persona.core.designsystem.*
 import persona.core.domain.lines.ChatLine
 import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
+import kotlin.coroutines.CoroutineContext
 
 /** Replay both hosts' real chat rows and reverse list; hold only the parser executor between UI frames. */
 @RunWith(AndroidJUnit4::class)
@@ -44,6 +47,75 @@ class StreamingLayoutTest {
 
     @Test fun assistantStreamingLayout() = replay(ChatRenderStyle.Assistant, "assistant")
     @Test fun agentStreamingLayout() = replay(ChatRenderStyle.Agent, "agent")
+
+    @Test fun streamingParseSkipsSupersededInputsWhileItsDispatcherIsBusy() {
+        val queued = ConcurrentLinkedQueue<Runnable>()
+        val dispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                queued.add(block)
+            }
+        }
+        val parserScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val parsed = mutableListOf<String>()
+        val cache = ChatMarkdownCache(parseWhole = { text ->
+            parsed += text
+            parseMarkdown(text, flavour = PersonaGfmFlavourDescriptor())
+        }, scope = parserScope)
+        // A document-wide definition forces every revision through the parser probe.
+        val definition = "[sample]: <https://example.com/sample>\n\n"
+        val initial = "Initial tail."
+        val active = "$initial Active."
+        val skipped = "$initial Superseded."
+        val latest = "$initial Last update."
+        var text by mutableStateOf(definition + initial)
+        rule.mainClock.autoAdvance = false
+        fun frames() {
+            repeat(3) {
+                rule.mainClock.advanceTimeByFrame()
+                rule.waitForIdle()
+            }
+        }
+        fun awaitQueuedParse() {
+            repeat(12) {
+                if (queued.isNotEmpty()) return
+                rule.mainClock.advanceTimeByFrame()
+                rule.waitForIdle()
+            }
+            assertTrue("The renderer queued a parse at a frame boundary", queued.isNotEmpty())
+        }
+        fun revision(value: String) {
+            rule.runOnIdle { text = definition + value }
+            frames()
+        }
+        try {
+            rule.setContent {
+                PersonaTheme(reduceMotion = true) {
+                    CompositionLocalProvider(LocalChatMarkdownCache provides cache) {
+                        ChatMarkdown(text, "coalescing", streaming = true)
+                    }
+                }
+            }
+            frames()
+            revision(active)
+            awaitQueuedParse() // The parser is busy before either superseding revision is posted.
+            revision(skipped)
+            revision(latest)
+            assertEquals(listOf(definition + initial), parsed)
+
+            assertEquals(1, queued.size)
+            queued.remove().run()
+            frames()
+            assertEquals(listOf(definition + initial, definition + active), parsed)
+            awaitQueuedParse()
+            assertEquals(1, queued.size)
+            queued.remove().run()
+            frames()
+            rule.onNodeWithText(latest).assertExists()
+            assertEquals(listOf(definition + initial, definition + active, definition + latest), parsed)
+        } finally {
+            parserScope.cancel()
+        }
+    }
 
     @Test fun changingMessageIdentityClearsThePreviousParse() {
         val scheduler = TestCoroutineScheduler()
@@ -81,7 +153,7 @@ class StreamingLayoutTest {
         var height = 0
         lateinit var list: ChatListState
         val output = File("build/reports/tests/streaming-layout/$host").also { it.mkdirs() }
-        val readings = mutableListOf("step,phase,height,index,offset,endOffset,rowSize")
+        val readings = mutableListOf("step,phase,frame,height,index,offset,endOffset,rowSize")
         val failures = mutableListOf<String>()
         var passed = false
         fun warm(text: String) {
@@ -118,10 +190,21 @@ class StreamingLayoutTest {
                 }
             }
         }
-        fun frames() { repeat(3) { rule.mainClock.advanceTimeByFrame() }; rule.waitForIdle() }
-        fun read(step: Int, phase: String) {
+        fun read(step: Int, phase: String, frame: Int) {
             val row = list.list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "answer" }
-            readings += "$step,$phase,$height,${list.list.firstVisibleItemIndex},${list.list.firstVisibleItemScrollOffset},${row?.offset},${row?.size}"
+            readings += "$step,$phase,$frame,$height,${list.list.firstVisibleItemIndex},${list.list.firstVisibleItemScrollOffset},${row?.offset},${row?.size}"
+        }
+        fun frames(step: Int? = null, phase: String = "", following: Boolean = false) {
+            repeat(3) { index ->
+                rule.mainClock.advanceTimeByFrame()
+                rule.waitForIdle()
+                if (step != null) read(step, phase, index + 1)
+                if (following) {
+                    assertTrue("$phase frame ${index + 1} must keep following", list.followsEnd)
+                    assertEquals("$phase frame ${index + 1} must keep the newest row", 0, list.list.firstVisibleItemIndex)
+                    assertEquals("$phase frame ${index + 1} must keep the newest offset", 0, list.list.firstVisibleItemScrollOffset)
+                }
+            }
         }
         fun shot(name: String) {
             val bitmap = rule.onNodeWithTag("chat").captureToImage().asAndroidBitmap()
@@ -130,7 +213,7 @@ class StreamingLayoutTest {
         try {
             frames(); scheduler.runCurrent(); frames()
             var expectedHeight = height
-            read(0, "settled"); shot("initial")
+            read(0, "settled", 0); shot("initial")
             val deltas = listOf(
                 "More words keep wrapping on the next line. ".repeat(4),
                 "\n\n- First list entry\n- Second list entry\n- Third list entry",
@@ -139,18 +222,17 @@ class StreamingLayoutTest {
             )
             deltas.forEachIndexed { n, delta ->
                 words += delta
-                frames(); read(n + 1, "pending")
+                frames(n + 1, "pending", following = true)
                 if (height != expectedHeight) failures += "step ${n + 1}: pending height $height != settled $expectedHeight"
-                assertEquals("bottom must follow", 0, list.list.firstVisibleItemScrollOffset)
                 if (n == 2) shot("code-pending")
-                scheduler.runCurrent(); frames(); read(n + 1, "parsed")
+                scheduler.runCurrent(); frames(n + 1, "parsed", following = true)
                 expectedHeight = height
                 if (n == 2) shot("code-parsed")
             }
             val beforeEnd = height
             streaming = false
-            frames(); read(5, "ending-pending")
-            scheduler.runCurrent(); frames(); read(5, "ended"); shot("ended")
+            frames(5, "ending-pending", following = true)
+            scheduler.runCurrent(); frames(5, "ended", following = true); shot("ended")
             // Only the cursor disappears at completion; the Markdown tree has identical geometry.
             assertTrue("completion must not grow the row", height <= beforeEnd)
             assertTrue("final words remain present", rule.onAllNodesWithText("complete ending", substring = true).fetchSemanticsNodes().isNotEmpty())
@@ -165,7 +247,7 @@ class StreamingLayoutTest {
             assertTrue("reader reached history", list.list.firstVisibleItemIndex > 0)
             val anchor = list.list.firstVisibleItemIndex to list.list.firstVisibleItemScrollOffset
             words += "\n\nA later update must not pull the reader back to the bottom."
-            frames(); scheduler.runCurrent(); frames(); read(6, "reading")
+            frames(6, "reading-pending"); scheduler.runCurrent(); frames(6, "reading")
             assertEquals("reading anchor survives", anchor, list.list.firstVisibleItemIndex to list.list.firstVisibleItemScrollOffset)
 
             rule.runOnIdle { list.returnToLatest() }
@@ -173,7 +255,7 @@ class StreamingLayoutTest {
             words += " Rapid update one."
             frames()
             words += " Rapid update two."
-            frames(); scheduler.runCurrent(); frames(); read(7, "rapid-updates")
+            frames(7, "rapid-pending", following = true); scheduler.runCurrent(); frames(7, "rapid-updates", following = true)
             rule.onNodeWithText("Rapid update two", substring = true).assertExists()
 
             assertTrue(failures.joinToString("\n"), failures.isEmpty())

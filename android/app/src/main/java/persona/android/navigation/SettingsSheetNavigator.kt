@@ -15,10 +15,11 @@ internal class SettingsSheetNavigator(
     override fun navigate(key: NavKey) {
         val destination = if (key == ConnectionSettingsRoute) SettingsPageRoute(SettingsPage.Diagnostics) else key
         when (destination) {
-            SettingsRoute, AssistantSettingsRoute, SavedPromptsRoute, is SettingsPageRoute, PairingRoute, PhoneToolsRoute,
+            SettingsRoute, AssistantSettingsRoute, SavedPromptsRoute, AssistantRepositoriesRoute, AssistantSkillsRoute, is SettingsPageRoute, PairingRoute, PhoneToolsRoute,
             is EngineRoute, is ModelPurposeRoute, is ModelProviderRoute, is ManagerRoute,
             is ExtensionRoute, is ExtensionUiRoute, ExtensionMarketRoute, ExtensionMarketsRoute,
-            is ExtensionCatalogRoute, is ConnectorRoute, is ChannelRoute, is LauncherRoute -> {
+            is ExtensionCatalogRoute, is ConnectorRoute, is CapabilityDetailRoute, is ChannelRoute, is LauncherRoute,
+            is WeeklyReviewSettingsRoute -> {
                 if (stack.lastOrNull() != destination) stack.add(destination)
                 restoreSecondaryParents(stack)
             }

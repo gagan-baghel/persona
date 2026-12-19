@@ -97,7 +97,7 @@ class ContinuitySynchronousLockTest {
                     val probe = async(start = CoroutineStart.UNDISPATCHED) {
                         invokeSuspend(repository, "pushSynchronous", entry,
                             Input.Push(Batch(listOf(item(1)), "h", fromSeq = 0, toSeq = 1,
-                                backlog = true, hasMore = false)))
+                                backlog = true, hasMore = false)), false)
                     }
                     probe to !probe.isCompleted
                 }
@@ -227,7 +227,7 @@ class ContinuitySynchronousLockTest {
         // Execute latest up to its first suspension: either the shared requests mutex (correct),
         // or the held HTTP response (regression). No sleep or scheduling-luck assertion is needed.
         val reload = async(start = CoroutineStart.UNDISPATCHED) {
-            invokeSuspend(repository, "latest", entry(repository), false)
+            invokeSuspend(repository, "latest", entry(repository), false, false)
         }
         try {
             assertFalse("Reload HTTP started during the first range request", reloadEntered.isCompleted)

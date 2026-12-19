@@ -57,6 +57,8 @@ var Packages = map[string][]string{
 	"persona-pi-runtime":          {"pi/package.json", "pi/index.js", "pi/companion.mjs", "pi/lib/*.js", "runtime-sdk/package.json", "runtime-sdk/index.js", "runtime-sdk/lib/*.js"},
 	"persona-antigravity-runtime": {"antigravity/package.json", "antigravity/companion.mjs", "antigravity/desktop.mjs", "antigravity/mcp-proxy.mjs", "antigravity/media-guard.mjs", "antigravity/lib/*.js", "runtime-sdk/package.json", "runtime-sdk/index.js", "runtime-sdk/lib/*.js"},
 	"persona-opencode-runtime":    {"opencode/package.json", "opencode/index.js", "opencode/companion.mjs", "opencode/lib/*.js", "runtime-sdk/package.json", "runtime-sdk/index.js", "runtime-sdk/lib/*.js"},
+	// The node writes the Kiro companion out and supervises it when kiro-cli is installed (node/kirobridge.go).
+	"persona-kiro-runtime": {"kiro/package.json", "kiro/companion.mjs", "kiro/lib/*.js", "runtime-sdk/package.json", "runtime-sdk/index.js", "runtime-sdk/lib/*.js"},
 	// The Paseo bridge is not loaded by another program: the node writes it out and runs it (node/paseobridge.go).
 	"persona-paseo-runtime": {"paseo/package.json", "paseo/bridge.mjs", "paseo/lib/*.js", "runtime-sdk/package.json", "runtime-sdk/index.js", "runtime-sdk/lib/*.js"},
 }
@@ -149,6 +151,13 @@ func Load(name string) (*Package, error) {
 	return &copy, nil
 }
 
+// Embedded returns the sorted names of the runtime packages and assets embedded in this build's dist/
+// (from dist/index.json, without unpacking any archive). It returns nil when this build carries none
+// (built without go generate ./internal/runtimepkg).
+func Embedded() []string {
+	return embeddedDist.embeddedNames()
+}
+
 // dist is a directory Generate wrote. Its index is read on the first load; each package, and each part, is unpacked
 // on its own first load and kept, so a node that serves one runtime never inflates another's code.
 type dist struct {
@@ -172,6 +181,25 @@ type distPart struct {
 	once  sync.Once
 	files []File
 	err   error
+}
+
+// embeddedNames returns the sorted package names listed in d's index (only entries with at least one part).
+func (d *dist) embeddedNames() []string {
+	d.once.Do(d.readIndex)
+	if d.err != nil || len(d.pkgs) == 0 {
+		return nil
+	}
+	var names []string
+	for name, pkg := range d.pkgs {
+		if len(pkg.parts) > 0 {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	sort.Strings(names)
+	return names
 }
 
 // load is the package name (nil when the index has none), unpacked once.
@@ -373,6 +401,9 @@ func Generate(src, out string) (map[string][]File, error) {
 				data, err := os.ReadFile(m)
 				if err != nil {
 					return nil, err
+				}
+				if _, runtime := Packages[name]; runtime {
+					data = packedJS(rel, data) // without comments (jscomments.go)
 				}
 				files = append(files, File{Path: rel, Data: data})
 				n++

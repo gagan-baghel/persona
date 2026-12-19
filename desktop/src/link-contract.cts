@@ -13,13 +13,22 @@ export function extractLinkPairURI(raw: string): string | undefined {
       trimmed = trimmed.slice(1, -1).trim();
     }
   }
-  const candidate = /^(?:persona|jarvis):\/\/link\?/i.test(trimmed) && !/[\s\u0000-\u001f\u007f]/.test(trimmed)
-    ? trimmed
-    : trimmed.match(/(?:persona|jarvis):\/\/link\?[^\s'"<>]+/i)?.[0];
-  if (!candidate) return undefined;
+  if (!trimmed) return undefined;
+  let candidate: string | undefined;
+  if (/^(?:persona|jarvis):\/\/link(?:[/?#]|$)/i.test(trimmed)) {
+    if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) return undefined;
+    candidate = trimmed;
+  } else {
+    candidate = trimmed.match(/(?:persona|jarvis):\/\/link\/?\?[^\s'"<>]+/i)?.[0];
+    if (!candidate || /[\u0000-\u001f\u007f]/.test(candidate)) return undefined;
+  }
   try {
     const parsed = new URL(candidate);
-    return (parsed.protocol === "persona:" || parsed.protocol === "jarvis:") && parsed.host === "link" && parsed.search
+    return (parsed.protocol === "persona:" || parsed.protocol === "jarvis:")
+      && parsed.host === "link"
+      && (!parsed.pathname || parsed.pathname === "/")
+      && !parsed.username && !parsed.password && !parsed.port && !parsed.hash
+      && parsed.search
       ? parsed.href
       : undefined;
   } catch {
@@ -41,7 +50,12 @@ export function linkArguments(command: LinkCommand): { args: string[]; stdin?: s
       const linkURI = extractLinkPairURI(value);
       return linkURI ? { args: ["pair", "-"], stdin: linkURI } : undefined;
     }
-    case "pair-passive": return !value || /^:\d{1,5}$/.test(value) ? { args: ["pair", "--listen", ...(value ? [value] : [])] } : undefined;
+    case "pair-passive": {
+      if (!value) return { args: ["pair", "--listen"] };
+      const portMatch = /^:([1-9]\d{0,4})$/.exec(value);
+      const port = portMatch ? Number(portMatch[1]) : 0;
+      return port >= 1 && port <= 65535 ? { args: ["pair", "--listen", value] } : undefined;
+    }
   }
 }
 

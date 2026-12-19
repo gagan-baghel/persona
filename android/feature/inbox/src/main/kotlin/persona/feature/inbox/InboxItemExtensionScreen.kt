@@ -70,7 +70,7 @@ fun InboxItemExtensionScreen(
     // The extension's links (a Feishu document, a Moments post) are read as the item's manager's.
     ManagerLinks(record?.manager) { JListPage(title = heading, onBack = navigator::back, largeTitle = false, refreshing = refreshing, onRefresh = onRefresh,
         actions = {
-            if (record != null) JIconButton(PhIcons.CheckCircle, stringResource(if (record.item.isDone) R.string.inbox_move_back else R.string.inbox_done), enabled = !markingDone,
+            if (record != null) InboxStatusAction(stringResource(if (record.item.isDone) R.string.inbox_move_back else R.string.inbox_done), enabled = !markingDone,
                 onClick = {
                     markingDone = true
                     scope.launch {

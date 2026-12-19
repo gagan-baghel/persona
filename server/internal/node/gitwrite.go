@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/workspace"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -47,7 +48,9 @@ func (n *Node) gitWrite(ctx context.Context, method string, params json.RawMessa
 	var p struct {
 		Cwd         string   `json:"cwd"`
 		Paths       []string `json:"paths"`
+		Patch       string   `json:"patch"`
 		Unstage     bool     `json:"unstage"`
+		Discard     bool     `json:"discard"`
 		Message     string   `json:"message"`
 		SetUpstream bool     `json:"set_upstream"`
 		Branch      string   `json:"branch"`
@@ -66,6 +69,7 @@ func (n *Node) gitWrite(ctx context.Context, method string, params json.RawMessa
 		Auto        bool     `json:"auto"`
 		AutoOff     bool     `json:"auto_off"`
 		Ownership   bool     `json:"ownership"`
+		URLOnly     bool     `json:"url_only"`
 		PRURL       string   `json:"pr_url"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
@@ -73,6 +77,9 @@ func (n *Node) gitWrite(ctx context.Context, method string, params json.RawMessa
 	}
 	switch method {
 	case methodGitStage:
+		if p.Patch != "" || p.Discard {
+			return n.gitStageHunk(ctx, p.Cwd, p.Paths, p.Patch, p.Unstage, p.Discard)
+		}
 		return n.gitStage(ctx, p.Cwd, p.Paths, p.Unstage)
 	case methodGitCommit:
 		return n.gitCommit(ctx, p.Cwd, p.Message)
@@ -90,6 +97,9 @@ func (n *Node) gitWrite(ctx context.Context, method string, params json.RawMessa
 		return n.gitStash(ctx, p.Cwd, p.Op, index, p.Message, p.Untracked, p.OID)
 	case methodGitPR:
 		if p.Ownership {
+			if p.URLOnly {
+				return n.gitPRURLIdentity(ctx, p.PRURL)
+			}
 			return n.gitPROwnership(ctx, p.Cwd, p.PRURL)
 		}
 		return n.gitPR(ctx, p.Cwd)
@@ -178,7 +188,7 @@ func gitRefusal(sub, stdout, stderr string, err error, data map[string]any) erro
 		if data == nil {
 			data = map[string]any{}
 		}
-		if files := conflictFiles(stderr + "\n" + stdout); len(files) > 0 {
+		if files := workspace.ConflictFiles(stderr + "\n" + stdout); len(files) > 0 {
 			data["files"] = files
 		}
 	case strings.Contains(low, "authentication failed") || strings.Contains(low, "permission denied") ||
@@ -218,26 +228,20 @@ func clipGitOutput(s string) string {
 
 var ansiEscape = lazyre.New(`\x1b\[[0-9;?]*[A-Za-z]`)
 
-// conflictFiles are the files git lists under "would be overwritten" or as CONFLICT lines.
-func conflictFiles(out string) []string {
-	var files []string
-	listing := false
-	for _, line := range strings.Split(out, "\n") {
-		switch {
-		case strings.Contains(line, "would be overwritten"):
-			listing = true
-		case listing && strings.HasPrefix(line, "\t"):
-			files = append(files, strings.TrimSpace(line))
-		case strings.HasPrefix(line, "CONFLICT"):
-			if _, f, ok := strings.Cut(line, "Merge conflict in "); ok {
-				files = append(files, strings.TrimSpace(f))
-			}
-		default:
-			listing = false
-		}
+// gitStageHunk applies a validated single-file hunk patch to stage, unstage, or discard changes.
+func (n *Node) gitStageHunk(ctx context.Context, cwd string, paths []string, patch string, unstage, discard bool) (*gitResult, error) {
+	if patch == "" {
+		return nil, &rpc.Error{Code: gitCodeFailed, Message: "discard requires a patch"}
 	}
-	slices.Sort(files)
-	return slices.Compact(files)
+	root, done, err := n.writeRepo(ctx, cwd)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	if out, errOut, err := workspace.Apply(ctx, gitCmd, root, patch, paths, unstage, discard, func(p string) error { return n.guardRepoPath(root, p) }); err != nil {
+		return nil, gitRefusal("apply", out, errOut, err, nil)
+	}
+	return n.settled(ctx, root, &gitResult{})
 }
 
 // settled is the result of a write: the repository as it is now.

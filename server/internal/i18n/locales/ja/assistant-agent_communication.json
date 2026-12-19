@@ -1,0 +1,4 @@
+{
+  "setting_change": "確認済みの許可範囲で Agent の連絡を許可：{enabled}。各許可は Agent、宛先、話題、送信者、期限を限定します。オフにすると代理の閲覧と送信を停止します。",
+  "scope": "Agent：{agent}。タスク：{task}。宛先：{recipients}。話題：{topic}。送信者：{identity}。タスク完了または {deadline} の早い方で終了。グループ許可：{groups}。全員メンション許可：{everyone}。連絡のみで、購入、削除、承認は含みません。"
+}

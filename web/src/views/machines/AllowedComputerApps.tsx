@@ -29,7 +29,7 @@ export function AllowedComputerApps({ mid, manager }: { mid: string; manager?: s
   const resolved = manager || fallback;
   if (!resolved)
     return (
-      <p role="status" className="px-4 py-3 text-[12px] text-ink-3">
+      <p role="status" className="px-4 py-3 text-label text-ink-3">
         {t("common.loading")}
       </p>
     );
@@ -175,36 +175,36 @@ function OwnedApps({ mid, manager, owner, followsDefault }: { mid: string; manag
   return (
     <div className="border-t border-line px-4 py-3" data-testid="allowed-computer-apps">
       <div className="flex items-center gap-2">
-        <h3 className="min-w-0 flex-1 text-[13px] font-medium text-ink">{text("title")}</h3>
+        <h3 className="min-w-0 flex-1 text-meta font-medium text-ink">{text("title")}</h3>
         <Button tone="quiet" disabled={loading || busy} onClick={() => void refresh()}>
           {text("refresh")}
         </Button>
       </div>
-      <p className="mt-1 text-[11.5px] leading-relaxed text-ink-3">{text("scope")}</p>
+      <p className="mt-1 text-submeta leading-relaxed text-ink-3">{text("scope")}</p>
       {loading && (
-        <p role="status" className="mt-3 flex items-center gap-2 text-[12px] text-ink-3">
+        <p role="status" className="mt-3 flex items-center gap-2 text-label text-ink-3">
           <Spinner />
           {t("common.loading")}
         </p>
       )}
       {loadError && (
-        <div role="alert" className="mt-3 text-[12px] text-red">
+        <div role="alert" className="mt-3 text-label text-red">
           <p>{loadError}</p>
           <Button tone="quiet" onClick={() => void refresh()}>
             {text("retry")}
           </Button>
         </div>
       )}
-      {apps?.length === 0 && <p className="mt-3 text-[12px] text-ink-3">{text("empty")}</p>}
+      {apps?.length === 0 && <p className="mt-3 text-label text-ink-3">{text("empty")}</p>}
       {!!apps?.length && (
         <ul className="mt-2 divide-y divide-line">
           {apps.map((app) => (
             <li key={app.bundle_id} className="flex items-start gap-3 py-3">
               <div className="min-w-0 flex-1">
-                <p className="break-words text-[13px] text-ink">{app.name}</p>
-                <p className="break-all font-mono text-[11.5px] text-ink-3">{app.bundle_id}</p>
+                <p className="break-words text-meta text-ink">{app.name}</p>
+                <p className="break-all font-mono text-submeta text-ink-3">{app.bundle_id}</p>
                 {app.at && Number.isFinite(Date.parse(app.at)) && (
-                  <p className="mt-1 text-[11.5px] text-ink-3">
+                  <p className="mt-1 text-submeta text-ink-3">
                     <time dateTime={app.at}>
                       {t("machines-allowedcomputerapps.approved_at", {
                         at: formatDate(app.at, { dateStyle: "medium", timeStyle: "short" }),
@@ -231,7 +231,7 @@ function OwnedApps({ mid, manager, owner, followsDefault }: { mid: string; manag
         </ul>
       )}
       {notice && (
-        <p role="status" className="mt-2 text-[12px] text-ink-2">
+        <p role="status" className="mt-2 text-label text-ink-2">
           {notice}
         </p>
       )}
@@ -250,11 +250,11 @@ function OwnedApps({ mid, manager, owner, followsDefault }: { mid: string; manag
           </>
         }
       >
-        <p className="text-[12.5px] leading-relaxed text-ink-2">{text("confirm_detail")}</p>
-        <p className="mt-3 break-words text-[13px] font-medium text-ink">{choice?.name}</p>
-        <p className="mt-1 break-all font-mono text-[12px] text-ink-3">{choice?.bundle_id}</p>
+        <p className="text-tree-row leading-relaxed text-ink-2">{text("confirm_detail")}</p>
+        <p className="mt-3 break-words text-meta font-medium text-ink">{choice?.name}</p>
+        <p className="mt-1 break-all font-mono text-label text-ink-3">{choice?.bundle_id}</p>
         {writeError && (
-          <p role="alert" className="mt-3 text-[12px] text-red">
+          <p role="alert" className="mt-3 text-label text-red">
             {writeError}
           </p>
         )}

@@ -21,20 +21,25 @@ def execute(command, *, environment=None):
     # Never surface output/errors from password commands or signing programs.
     try:
         result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=180)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise ValueError("signing worker subprocess could not complete") from error
+    except (OSError, subprocess.TimeoutExpired):
+        raise ValueError("signing worker subprocess could not complete") from None
     if result.returncode:
         raise ValueError("signing worker subprocess failed")
     return result.stdout
 
 
 def validate_config(config):
+    if not isinstance(config, dict):
+        raise ValueError("configuration must be a JSON object")
     for key in ("ssh_target", "remote_queue_dir", "keystore", "alias", "expected_cert_sha256",
                 "expected_package", "lock_file"):
         if not isinstance(config.get(key), str) or not config[key]:
             raise ValueError(f"missing configuration field: {key}")
-    if not re.fullmatch(r"[A-Za-z0-9_.@-]+", config["ssh_target"]) or config["ssh_target"].startswith("-"):
+    target = config["ssh_target"]
+    if not re.fullmatch(r"(?:[A-Za-z0-9_.-]+@)?[A-Za-z0-9_.-]+", target) or target.startswith("-") or target.startswith("@"):
         raise ValueError("invalid SSH target")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+", config["expected_package"]):
+        raise ValueError("invalid expected_package")
     queue = config["remote_queue_dir"]
     if not re.fullmatch(r"/[A-Za-z0-9_./-]+", queue) or ".." in Path(queue).parts:
         raise ValueError("queue must be an absolute path without shell metacharacters or spaces")
@@ -44,11 +49,14 @@ def validate_config(config):
         command = config.get(key)
         if key == "key_password_command" and command is None:
             continue
-        if not isinstance(command, list) or not command or any(not isinstance(arg, str) for arg in command):
+        if (not isinstance(command, list) or not command or not isinstance(command[0], str) or not command[0]
+                or any(not isinstance(arg, str) for arg in command)):
             raise ValueError(f"{key} must be a nonempty argv array")
 
 
 def validate_request(request, config):
+    if not isinstance(request, dict):
+        raise ValueError("signing request must be a JSON object")
     if not re.fullmatch(r"[0-9a-f]{40}", request.get("source_sha", "")):
         raise ValueError("request source_sha must be a full lowercase Git SHA")
     if not re.fullmatch(HEX_SHA256, request.get("unsigned_sha256", "")):
@@ -77,17 +85,27 @@ def metadata(apk, config, request):
         raise ValueError("APK package/version differs from signing request")
 
 
+def _clean_password(raw):
+    if raw.endswith("\r\n"):
+        value = raw[:-2]
+    elif raw.endswith("\n") or raw.endswith("\r"):
+        value = raw[:-1]
+    else:
+        value = raw
+    if not value or "\n" in value or "\r" in value:
+        raise ValueError("password command returned empty or multiline data")
+    return value
+
+
 def sign(apk, output, config, request):
     if digest_file(apk) != request["unsigned_sha256"]:
         raise ValueError("unsigned APK hash differs from signing request")
     metadata(apk, config, request)
     aligned = output.parent / "aligned.apk"
     execute([sdk_tool(config, "zipalign"), "-P", "16", "-f", "4", str(apk), str(aligned)])
-    password = execute(config["password_command"]).rstrip("\r\n")
-    key_password = (execute(config["key_password_command"]).rstrip("\r\n")
+    password = _clean_password(execute(config["password_command"]))
+    key_password = (_clean_password(execute(config["key_password_command"]))
                     if config.get("key_password_command") else password)
-    if not password or not key_password or "\n" in password or "\n" in key_password:
-        raise ValueError("password command returned empty or multiline data")
     environment = dict(os.environ, PERSONA_APK_STORE_PASSWORD=password, PERSONA_APK_KEY_PASSWORD=key_password)
     try:
         execute([sdk_tool(config, "apksigner"), "sign", "--ks", str(Path(config["keystore"]).expanduser()),
@@ -168,14 +186,18 @@ def poll(config):
             scp(config, str(receipt_file), config["ssh_target"] + ":" + pending_receipt)
             # The build worker holds its queue lock until receipt consumption. Check
             # identity again before exposing results; receipt is the ready marker.
+            expected_json = json.dumps(request)
             code = ("import hashlib,json,os,pathlib\n"
                     f"q=pathlib.Path({queue!r})\n"
-                    f"expected={request!r}\n"
+                    f"expected=json.loads({expected_json!r})\n"
                     "current=json.loads((q/'request.json').read_text())\n"
                     "if current != expected: raise ValueError('request changed')\n"
                     f"apk=pathlib.Path({pending_apk!r}); receipt=pathlib.Path({pending_receipt!r})\n"
                     "data=json.loads(receipt.read_text())\n"
-                    "if hashlib.sha256(apk.read_bytes()).hexdigest()!=data['signed_sha256']: raise ValueError('upload hash mismatch')\n"
+                    "digest=hashlib.sha256()\n"
+                    "with apk.open('rb') as stream:\n"
+                    " for chunk in iter(lambda: stream.read(1024*1024), b''): digest.update(chunk)\n"
+                    "if digest.hexdigest()!=data['signed_sha256']: raise ValueError('upload hash mismatch')\n"
                     "os.replace(apk,q/'signed.apk')\nos.replace(receipt,q/'receipt.json')\n")
             ssh(config, "python3 -c " + shlex.quote(code))
         finally:

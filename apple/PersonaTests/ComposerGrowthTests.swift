@@ -2,6 +2,15 @@ import Testing
 @testable import Persona
 
 struct ComposerGrowthTests {
+    @Test @MainActor func phoneCapsuleOpensForFocusDraftOrAttachments() {
+        #expect(ComposerPresentation(onPhone: true, dictating: false, focused: false, hasDraft: false, hasAttachments: false) == .capsule)
+        #expect(ComposerPresentation(onPhone: false, dictating: false, focused: false, hasDraft: false, hasAttachments: false) == .line)
+        #expect(ComposerPresentation(onPhone: true, dictating: false, focused: true, hasDraft: false, hasAttachments: false) == .card)
+        #expect(ComposerPresentation(onPhone: true, dictating: false, focused: false, hasDraft: true, hasAttachments: false) == .card)
+        #expect(ComposerPresentation(onPhone: true, dictating: false, focused: false, hasDraft: false, hasAttachments: true) == .card)
+        #expect(ComposerPresentation(onPhone: true, dictating: true, focused: true, hasDraft: true, hasAttachments: false) == .capsule)
+    }
+
     @Test func phoneAndDesktopCapsAreIndependent() {
         #expect(ComposerGrowth.maximumLines == 6)
         #expect(Theme.Shell.composerMaximumLines == 8)

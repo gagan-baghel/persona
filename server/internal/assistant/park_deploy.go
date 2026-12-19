@@ -3,8 +3,13 @@ package assistant
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 // parkDeployment binds a wait to one commit of the repository that builds the local hub.
@@ -19,7 +24,7 @@ func (d parkDeployment) valid() bool {
 	return d.Environment == "local_hub" && d.Repository == "nwverse/persona" && fullDeployCommit(d.Commit)
 }
 
-func fullDeployCommit(sha string) bool { return len(sha) == 40 && isHex(sha) }
+func fullDeployCommit(sha string) bool { return update.IsFullCommitSHA(sha) }
 
 type parkDeploymentObservation struct {
 	Commit       string    `json:"running_commit,omitempty"`
@@ -33,6 +38,55 @@ func parkedDeployment(p *TaskReview) (parkDeployment, bool) {
 	}
 	d := *p.Evidence.Deploy
 	return d, d.valid()
+}
+
+func (s *Service) forwardDeploymentSkipToWait(ctx context.Context, it *InboxItem, t Todo, url string) (todoForwardDelivery, bool) {
+	p := todoParking(t)
+	d, bound := parkedDeployment(p)
+	if !bound || p.AgentWait == nil || it.Connector == nil ||
+		!inboxcontext.DeploymentWaitMatches(normalizePRKey(it.Connector.URL), normalizePRKey(url), string(it.Connector.HeadOID), d.Commit, it.UpdatedAt, p.At) {
+		return todoForwardDelivery{}, false
+	}
+	identity, link, err := repository.ParseTaskLink(it.Connector.URL)
+	if err != nil || link.Kind != "pull_request" || !strings.EqualFold(identity.Path, d.Repository) {
+		return todoForwardDelivery{}, false
+	}
+	prs, err := s.todoDeliveryPRs(ctx, t)
+	if err != nil {
+		return todoForwardDelivery{status: TodoForwardFailed, reason: err.Error()}, true
+	}
+	if !slices.ContainsFunc(prs, func(pr string) bool { return normalizePRKey(pr) == normalizePRKey(url) }) {
+		return todoForwardDelivery{}, false
+	}
+	if hub, err := s.runningHubCommit(ctx); err == nil {
+		list := s.deployedListFor(hub)
+		if strings.EqualFold(hub, d.Commit) || list != nil && strings.EqualFold(list.Repository(), d.Repository) && list.Contains(d.Commit) {
+			return todoForwardDelivery{}, false
+		}
+	}
+	worker := p.AgentWait
+	_, changed, err := s.updateSupervisionGuarded(ctx, t.ID, func(cur Todo) bool {
+		return taskOpen(cur) && !cur.AgentAborted(worker.Machine, worker.Session)
+	}, func(v *Supervision) bool {
+		cur := v.parking()
+		if cur == nil || !cur.At.Equal(p.At) || cur.AgentWait == nil || cur.AgentWait.identity() != worker.identity() ||
+			cur.AgentWait.Outcome != "" || !cur.DeployObservation.CheckedAt.IsZero() {
+			return false
+		}
+		cur.AgentWait.Outcome = agentWaitOutcomeDeploySkipped
+		cur.AgentWait.Failure = clip(it.Context, 3500)
+		return true
+	})
+	if err != nil {
+		return todoForwardDelivery{status: TodoForwardFailed, reason: err.Error()}, true
+	}
+	if changed {
+		s.startAgentWaitSweep(ctx, time.Now())
+	}
+	return todoForwardDelivery{
+		status: TodoForwardQueued, machineID: worker.Machine, sessionID: worker.Session,
+		clientMsgID: waitUntilMessageID(t.ID, p), commitLedger: true,
+	}, changed
 }
 
 func (s *Service) sweepParkDeployments(now time.Time, hub string) {
@@ -66,7 +120,7 @@ func (s *Service) sweepParkDeployments(now time.Time, hub string) {
 				continue
 			}
 			cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			contains = hub == d.Commit || manifest != nil && strings.EqualFold(manifest.repo, d.Repository) && manifest.commits[d.Commit]
+			contains = hub == d.Commit || manifest != nil && strings.EqualFold(manifest.Repository(), d.Repository) && manifest.Contains(d.Commit)
 			if !contains {
 				in, found, err := s.forge().Contains(cctx, d.Repository, d.Commit, hub)
 				contains = in && found && err == nil
@@ -103,7 +157,7 @@ func (s *Service) applyParkDeployment(ctx context.Context, id string, held *Task
 		s.logf("task %s: record deployed wait: %v", id, err)
 	}
 	if changed {
-		s.signal(superviseSignal{Todo: id, Kind: sigReview, Key: reviewKey(&v)})
+		s.signal(superviseSignal{Todo: id, Kind: sigReview, Key: reviewKey(&v), ParkWake: true})
 	}
 }
 

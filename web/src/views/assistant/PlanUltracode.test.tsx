@@ -1,24 +1,21 @@
 // @vitest-environment jsdom
-// ultracode on the plan card and on to-dos (#12): each task's chip on the open card and its switch in "Edit" start from
+// Ultracode on the plan card (#12): each task's chip on the open card and its switch in "Edit" start from
 // the assistant's choice and change it before Start, which sends only what changed; a computer whose Claude Code is too
-// old starts it without; a hub without ultracode shows nothing. To-do cards, lines and rows carry the Agent list row's mark.
+// old starts it without, and a hub without ultracode shows nothing.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PlanTask, TaskPlan } from "../../lib/feed";
 import { loadPages } from "../../lib/lazy-page";
-import type { Todo } from "../../lib/todos";
-import type { Session } from "../../lib/types";
 
 const startPlan = vi.fn(async (..._args: unknown[]) => {});
-vi.mock("../../lib/feed", async (orig) => ({
-  ...(await orig<typeof import("../../lib/feed")>()),
+vi.mock("../../lib/feed-actions", async (orig) => ({
+  ...(await orig<typeof import("../../lib/feed-actions")>()),
   startPlan: (...args: unknown[]) => startPlan(...args),
 }));
 
 const { getState } = await import("../../lib/store");
 const { PlanCard } = await import("./Tasks");
-const { TodosView } = await import("../Todos");
 beforeAll(() => loadPages(), 60_000);
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -40,7 +37,11 @@ const click = async (el: Element | undefined | null) => {
 const byText = (label: string, sel = "button") => [...document.querySelectorAll<HTMLElement>(sel)].filter((b) => b.textContent?.trim() === label);
 const chips = () => [...document.querySelectorAll<HTMLButtonElement>('[data-testid="plan-ultracode"]')];
 const sent = () => startPlan.mock.calls.at(-1)?.[2] as Partial<PlanTask>[] | undefined;
+/** Each task's ultracode switch is under its Advanced options fold, mounted when it opens: these open every one. */
 const editSwitches = () => [...document.querySelectorAll<HTMLButtonElement>('[data-testid="plan-edit-ultracode"] [role="switch"]')];
+const openAdvanced = async () => {
+  for (const header of document.querySelectorAll<HTMLButtonElement>('[data-testid^="plan-edit-advanced-"] > button[aria-expanded="false"]')) await click(header);
+};
 const startInDialog = () => [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].filter((b) => b.textContent?.trim() === "开始").at(-1);
 const pickMachine = async (id: string, task = 0) => {
   const select = document.querySelector<HTMLSelectElement>(`#plan-p1-${task}-machine`);
@@ -95,6 +96,7 @@ describe("ultracode on the plan card", () => {
     await render(<PlanCard plan={plan([task({ launcher: "codex", effort: "high" })])} />);
     expect(chips()).toHaveLength(0);
     await click(byText("编辑")[0]);
+    await openAdvanced();
     expect(editSwitches()).toHaveLength(0);
     await click(startInDialog());
     expect(sent()?.[0]).not.toHaveProperty("ultracode");
@@ -132,6 +134,7 @@ describe("ultracode on the plan card", () => {
     await render(<PlanCard plan={plan([task(), task({ title: "重构", ultracode: true })])} />);
     await click(chips()[0]); // on, from the card
     await click(byText("编辑")[0]);
+    await openAdvanced();
     expect(editSwitches().map((s) => s.getAttribute("aria-checked"))).toEqual(["true", "true"]);
     await click(editSwitches()[1]); // off, in the dialog
     await click(startInDialog());
@@ -141,6 +144,7 @@ describe("ultracode on the plan card", () => {
   it("keeps the choice in 改一下 for a task moved off a computer that can't", async () => {
     await render(<PlanCard plan={plan([task({ machine: "m2", ultracode: true })])} />);
     await click(byText("编辑")[0]);
+    await openAdvanced();
     expect(editSwitches()[0].getAttribute("aria-checked")).toBe("false"); // drawn off on the old computer
     await pickMachine("m1");
     expect(editSwitches()[0].getAttribute("aria-checked")).toBe("true"); // the assistant's choice again
@@ -173,20 +177,5 @@ describe("ultracode on the plan card", () => {
     expect(document.querySelector('[data-testid="plan-edit"]')).toBeNull();
     expect(document.querySelector("[data-confirm-message]")).toBeNull();
     expect(chips()[0].getAttribute("aria-pressed")).toBe("true"); // the card keeps it
-  });
-});
-
-describe("ultracode on to-dos", () => {
-  const session = (o: Partial<Session> = {}): Session => ({ machine_id: "m1", session_id: "s1", title: "修", cwd: "/w", agent: "claude", status: "working", state: "working", ...o }) as Session;
-  const todo = (o: Partial<Todo> = {}): Todo => ({
-    id: "t1", title: "修小组件", created_at: new Date().toISOString(), updated_at: new Date().toISOString(), origin: "c1",
-    agents: [{ machine_id: "m1", session_id: "s1", linked_at: new Date().toISOString() }], ...o,
-  });
-  const marks = () => document.querySelectorAll("[data-ultracode-mark]").length;
-
-  it("puts the mark on the to-do's row on the to-dos page", async () => {
-    seed({ todos: [todo()], todosLoaded: true, sessions: { m1: [session({ ultracode: true })] } });
-    await render(<TodosView />);
-    expect(marks()).toBe(1);
   });
 });

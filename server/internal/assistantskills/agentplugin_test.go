@@ -60,17 +60,18 @@ func TestWritePluginUpgradesTheUnversionedPlugin(t *testing.T) {
 	}
 }
 
-// Each version is written once and never changed: an upgrade writes the next beside it. The current and the previous
-// version stay; older ones, the unversioned plugin once it is older than the previous, and leftovers of interrupted
-// writers go.
+// Each version is written once and never changed: an upgrade writes the next beside it. The current version and the
+// pluginKeep - 1 before it stay; older ones, the unversioned plugin once it is older than those, and leftovers of
+// interrupted writers go.
 func TestWritePluginKeepsCurrentAndPrevious(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "agent-plugin")
 	unversioned(t, root)
-	previous, older := "aaaaaaaaaaaa", "bbbbbbbbbbbb"
+	previous, earlier, older := "aaaaaaaaaaaa", "cccccccccccc", "bbbbbbbbbbbb"
 	pinned := filepath.Join(root, previous, "skills", "persona-office", "scripts", "office.sh")
 	writeFile(t, pinned, "#!/bin/sh\n# the previous binary's\n")
+	writeFile(t, filepath.Join(root, earlier, ".claude-plugin", "plugin.json"), "{}")
 	writeFile(t, filepath.Join(root, older, ".claude-plugin", "plugin.json"), "{}")
-	writeFile(t, filepath.Join(root, pluginVersions), previous+"\n"+older+"\n"+unversionedPlugin+"\n")
+	writeFile(t, filepath.Join(root, pluginVersions), previous+"\n"+earlier+"\n"+older+"\n"+unversionedPlugin+"\n")
 	notOurs := filepath.Join(root, "not-a-version")
 	writeFile(t, filepath.Join(notOurs, "file"), "kept")
 	freshStage, staleStage := filepath.Join(root, ".stage-fresh"), filepath.Join(root, ".stage-stale")
@@ -90,7 +91,7 @@ func TestWritePluginKeepsCurrentAndPrevious(t *testing.T) {
 	if b, err := os.ReadFile(pinned); err != nil || !strings.Contains(string(b), "the previous binary's") {
 		t.Fatalf("the previous version, a running session's, was changed: %q %v", b, err)
 	}
-	if got := readVersions(t, root); !slices.Equal(got, []string{builtinVersion(), previous}) {
+	if got := readVersions(t, root); !slices.Equal(got, []string{builtinVersion(), previous, earlier}) {
 		t.Fatalf("versions %v", got)
 	}
 	for _, gone := range []string{filepath.Join(root, older), filepath.Join(root, ".claude-plugin"), filepath.Join(root, "skills"),
@@ -99,7 +100,7 @@ func TestWritePluginKeepsCurrentAndPrevious(t *testing.T) {
 			t.Errorf("%s stayed: %v", gone, err)
 		}
 	}
-	for _, kept := range []string{freshStage, notOurs, PluginPath(root)} {
+	for _, kept := range []string{freshStage, notOurs, PluginPath(root), filepath.Join(root, earlier)} {
 		if _, err := os.Lstat(kept); err != nil {
 			t.Errorf("%s went: %v", kept, err)
 		}
@@ -111,7 +112,7 @@ func TestWritePluginKeepsCurrentAndPrevious(t *testing.T) {
 	if _, err := os.Stat(pinned); err != nil {
 		t.Fatalf("the previous version went on a second start: %v", err)
 	}
-	if got := readVersions(t, root); !slices.Equal(got, []string{builtinVersion(), previous}) {
+	if got := readVersions(t, root); !slices.Equal(got, []string{builtinVersion(), previous, earlier}) {
 		t.Fatalf("versions after a second start %v", got)
 	}
 }

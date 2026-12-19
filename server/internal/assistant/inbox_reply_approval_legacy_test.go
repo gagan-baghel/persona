@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -214,9 +216,9 @@ func TestInboxReplyApprovalLegacyRepairFailureRetriesWithoutChainLoss(t *testing
 			it.Chain = []InboxChainEntry{{Kind: ChainCheck, Text: "A preexisting legacy check"}}
 			it.arrived(now)
 			before, _ := json.Marshal(it)
-			st.imu.Lock()
-			st.down = errors.New("synthetic legacy repair failure")
-			st.imu.Unlock()
+			st.mem.imu.Lock()
+			st.mem.down = errors.New("synthetic legacy repair failure")
+			st.mem.imu.Unlock()
 			s.checkInboxReplyApprovals(context.Background(), now)
 			after, _ := json.Marshal(it)
 			if string(after) != string(before) {
@@ -228,9 +230,9 @@ func TestInboxReplyApprovalLegacyRepairFailureRetriesWithoutChainLoss(t *testing
 			if pushes != 0 {
 				t.Fatal("failed repair sent a notification before its note was saved")
 			}
-			st.imu.Lock()
-			st.down = nil
-			st.imu.Unlock()
+			st.mem.imu.Lock()
+			st.mem.down = nil
+			st.mem.imu.Unlock()
 			s.checkInboxReplyApprovals(context.Background(), now)
 			if it.Agent.Note != "Original note\n"+explanation || len(it.Chain) != 1 || !it.ReplyApproval.Notified {
 				t.Fatal("retry did not repair the stored note while preserving its receipt and history")

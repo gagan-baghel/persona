@@ -3,9 +3,12 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"errors"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // threadBindingRef carries the route selected at admission and the version used for delivery. The channel
@@ -18,7 +21,9 @@ type threadBindingRef struct {
 	idleTTL           time.Duration
 }
 
-func (r threadBindingRef) isThread() bool { return r.topic.present() }
+var errChannelTopicsBusy = errors.New("the channel's topic routes are busy")
+
+func (r threadBindingRef) isThread() bool { return r.topic != "" }
 
 func (c *channelsBook) threadTopic(r threadBindingRef) (channelTopic, bool) {
 	if p := c.prefs[r.channel]; p != nil && p.ThreadTopics != nil {
@@ -45,16 +50,16 @@ func (s *Service) threadBindingCurrent(r threadBindingRef) bool {
 	return s.chans.bindingCurrent(r)
 }
 
-func (s *Service) resolveThreadBindingLocked(ctx context.Context, id string, m channel.Message, v channel.View, v2 bool, save func(string, channelPrefs) error) (threadBindingRef, error) {
+func (s *Service) resolveThreadBindingLocked(ctx context.Context, id string, m channel.Message, v channel.View, save func(string, channelPrefs) error) (threadBindingRef, error) {
 	c := &s.chans
 	s.loadChannelsLocked(ctx)
 	if !c.loaded {
 		return threadBindingRef{}, errChannelsUnread
 	}
 	p := c.prefsForUpdate(id)
-	ref := threadBindingRef{channel: id, channelGeneration: c.bindings.generation(id), idleTTL: channelThreadIdleTTL(v2, &p)}
-	keys := threadRouting(v, p.ThreadMode, v2).keys(m)
-	if keys.primary == "" {
+	ref := threadBindingRef{channel: id, channelGeneration: c.bindings.generation(id), idleTTL: channelroute.ThreadIdleTTL(p.ThreadIdleHours)}
+	keys := channelroute.For(v, p.ThreadMode).Keys(m)
+	if keys.Primary() == "" {
 		return ref, nil
 	}
 	return s.resolveThreadTopicLocked(ref, p, keys, save)
@@ -62,60 +67,39 @@ func (s *Service) resolveThreadBindingLocked(ctx context.Context, id string, m c
 
 // resolveThreadTopicLocked saves newly observed aliases with admission. Single-key messages
 // can then reserve the same queue even while the first delivery is waiting for the node.
-func (s *Service) resolveThreadTopicLocked(ref threadBindingRef, p channelPrefs, keys threadRouteKeys, save func(string, channelPrefs) error) (threadBindingRef, error) {
+func (s *Service) resolveThreadTopicLocked(ref threadBindingRef, p channelPrefs, keys channelroute.Keys, save func(string, channelPrefs) error) (threadBindingRef, error) {
 	c := &s.chans
-	keys = p.ThreadTopics.matchingKeys(keys)
+	keys = channelroute.MatchingKeys(p.ThreadTopics, keys)
 	var primary, alias channelTopicID
 	if p.ThreadTopics != nil {
-		primary, alias = p.ThreadTopics.Aliases[keys.primary], p.ThreadTopics.Aliases[keys.alias]
+		primary, alias = p.ThreadTopics.Aliases[keys.Primary()], p.ThreadTopics.Aliases[keys.Alias()]
 	}
 	ref.topic = cmp.Or(primary, alias)
-	if topic, ok := c.threadTopic(ref); ok && primary.present() && (keys.alias == "" || alias == primary) &&
-		(keys.topic == "" || keys.topic == topic.StructuredKey) {
+	if topic, ok := c.threadTopic(ref); ok && primary != "" && (keys.Alias() == "" || alias == primary) &&
+		(keys.Topic() == "" || keys.Topic() == topic.StructuredKey) {
 		ref.generation = topic.Generation
 		return ref, nil
 	}
-	joining := primary.present() && alias.present() && primary != alias
+	joining := primary != "" && alias != "" && primary != alias
 	if joining && (c.topicQueued(ref.channel, primary) || c.topicQueued(ref.channel, alias)) {
 		// Old bindings can already have independent deliveries. Let them settle before folding their identities.
 		return threadBindingRef{}, errChannelTopicsBusy
 	}
 
 	now := c.clock().UTC()
-	p.ThreadTopics = p.ThreadTopics.clone()
-	if !ref.topic.present() {
+	if !ref.isThread() {
 		ref.topic = newChannelTopicID()
-		p.ThreadTopics.Entities[ref.topic] = channelTopic{Generation: 1, Binding: channelThread{At: now}}
 	}
-	if joining {
-		p.ThreadTopics.join(primary, alias, now, ref.idleTTL)
-	}
-	topic := p.ThreadTopics.Entities[ref.topic]
-	if keys.topic != "" {
-		topic.StructuredKey = keys.topic
-	}
-	p.ThreadTopics.Entities[ref.topic] = topic
-	p.ThreadTopics.Aliases[keys.primary] = ref.topic
-	if keys.alias != "" {
-		p.ThreadTopics.Aliases[keys.alias] = ref.topic
-	}
+	p.ThreadTopics = channelroute.BindKeys(p.ThreadTopics, keys, ref.topic, now, ref.idleTTL)
 	c.pruneThreadTopics(ref, p, now)
-	if len(p.ThreadTopics.Aliases) > channelThreadsKeep {
+	if len(p.ThreadTopics.Aliases) > channelroute.ThreadsKeep {
 		return threadBindingRef{}, errChannelTopicsBusy
 	}
-	p.Threads = p.ThreadTopics.legacyBindings()
 	if err := save(ref.channel, p); err != nil {
 		return threadBindingRef{}, err
 	}
-	ref.generation = topic.Generation
+	ref.generation = p.ThreadTopics.Entities[ref.topic].Generation
 	return ref, nil
-}
-
-func channelThreadIdleTTL(v2 bool, p *channelPrefs) time.Duration {
-	if v2 && p.ThreadIdleHours > 0 {
-		return time.Duration(min(p.ThreadIdleHours, channel.MaxThreadIdleHours)) * time.Hour
-	}
-	return channelThreadsKeepFor
 }
 
 func (s *Service) lookupThreadBinding(r threadBindingRef) *channelThread {
@@ -125,7 +109,7 @@ func (s *Service) lookupThreadBinding(r threadBindingRef) *channelThread {
 	if !c.bindingCurrent(r) {
 		return nil
 	}
-	if topic, ok := c.threadTopic(r); ok && topic.Binding.active(c.clock(), r.idleTTL) {
+	if topic, ok := c.threadTopic(r); ok && channelroute.BindingActive(topic.Binding, c.clock(), r.idleTTL) {
 		return &topic.Binding
 	}
 	return nil
@@ -150,12 +134,11 @@ func (c *channelsBook) refreshedThreadPrefs(r threadBindingRef, machine, session
 		return channelPrefs{}, false
 	}
 	p := c.prefsForUpdate(r.channel)
-	p.ThreadTopics = p.ThreadTopics.clone()
+	p.ThreadTopics = channelroute.CloneTopics(p.ThreadTopics)
 	now := c.clock().UTC()
-	topic.Binding = channelThread{MachineID: machine, SessionID: session, At: now}
+	topic.Binding = channelThread{MachineID: wireids.MachineID(machine), SessionID: wireids.SessionID(session), At: now}
 	p.ThreadTopics.Entities[r.topic] = topic
 	c.pruneThreadTopics(r, p, now)
-	p.Threads = p.ThreadTopics.legacyBindings()
 	return p, true
 }
 
@@ -182,17 +165,13 @@ func (c *channelsBook) resetThreadPrefs(r threadBindingRef) (channelPrefs, uint6
 		return channelPrefs{}, 0, false
 	}
 	p := c.prefsForUpdate(r.channel)
-	p.ThreadTopics = p.ThreadTopics.clone()
-	topic.Generation++
-	topic.Binding = channelThread{At: c.clock().UTC()}
-	p.ThreadTopics.Entities[r.topic] = topic
-	p.Threads = p.ThreadTopics.legacyBindings()
-	return p, topic.Generation, true
+	p.ThreadTopics = channelroute.ResetBinding(p.ThreadTopics, r.topic, c.clock().UTC())
+	return p, topic.Generation + 1, true
 }
 
 func (c *channelsBook) pruneThreadTopics(r threadBindingRef, p channelPrefs, now time.Time) {
-	keepFor := max(channelThreadsKeepFor, channelThreadIdleTTL(true, &p))
-	p.ThreadTopics.prune(now, keepFor, func(id channelTopicID) bool {
+	keepFor := max(channelThreadsKeepFor, channelroute.ThreadIdleTTL(p.ThreadIdleHours))
+	channelroute.Prune(p.ThreadTopics, now, keepFor, func(id channelTopicID) bool {
 		return id == r.topic || c.topicQueued(r.channel, id)
 	})
 }

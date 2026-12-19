@@ -26,7 +26,7 @@ const hardcodedBaseline = "hardcoded-baseline.json"
 
 // hardcodedDirs are the packages (with their subpackages) whose text can reach a client, relative to server/.
 // Left out on purpose: cmd/ and link/ (command-line output: terminalSources' ratchet), node/ and transcript/ (node-side text the hub rewrites
-// by its original, hub/transcript_text.go), kb/ (stored knowledge keeps its language), prompts/ (text for models),
+// by its original, hub/transcripttext/text.go), kb/ (stored knowledge keeps its language), prompts/ (text for models),
 // lcuconfirm/ (card labels matched back by their original), office/ (document content).
 var hardcodedDirs = []string{
 	"internal/ai",
@@ -41,9 +41,6 @@ var hardcodedDirs = []string{
 	"internal/modules/lark",
 	"internal/hub",
 	"internal/githubwire",
-	"internal/modules/github",
-	"internal/modules/imessage",
-	"internal/modules/mail",
 	"internal/mailwire",
 	"internal/quota",
 	"internal/update",
@@ -54,8 +51,8 @@ var hardcodedDirs = []string{
 
 // hardcodedSkip are files in those packages that only write for a terminal or must keep the original, with why.
 var hardcodedSkip = map[string]string{
-	"internal/hub/transcript_text.go":    "node's original text, matched to rewrite it",
-	"internal/extmgr/extension_build.go": "personad extension build's terminal output",
+	"internal/hub/transcripttext/text.go": "node's original text, matched to rewrite it",
+	"internal/extmgr/extension_build.go":  "personad extension build's terminal output",
 }
 
 // hardcodedSkipDir: conformance kits are test harnesses that happen to live outside _test.go files.

@@ -6,6 +6,8 @@ import type { BranchFeedItem, BranchGroup, BranchPayload, BranchSummary, Item } 
 export interface BranchSelection {
   group_id: string;
   branch_id: string;
+  group?: BranchGroup;
+  prefix?: readonly Item[];
 }
 
 export interface BranchSwitcherState {
@@ -58,11 +60,34 @@ function switcherFromGroup(group: BranchGroup): BranchSwitcherState {
   };
 }
 
-function slicePrefix(items: readonly Item[], anchorItemId: string | undefined): Item[] {
-  if (!anchorItemId) return [];
-  const idx = items.findIndex((it) => it.id === anchorItemId);
-  if (idx < 0) return [];
-  return items.slice(0, idx + 1);
+function lineId(id: string): string {
+  return id.split("#")[0];
+}
+
+/** Captures the loaded prefix, including a folded or differently split anchor line. */
+export function slicePrefix(items: readonly Item[], anchorItemId: string | undefined): Item[] | undefined {
+  if (anchorItemId === undefined) return undefined;
+  if (anchorItemId === "") return [];
+  const idx = items.findIndex((it) => it.id === anchorItemId || it.fold?.through_id === anchorItemId);
+  const end = idx >= 0 ? idx : items.findLastIndex((it) => lineId(it.id) === lineId(anchorItemId));
+  return end >= 0 ? items.slice(0, end + 1) : undefined;
+}
+
+function prefixBeforeReplacement(items: readonly Item[], replacementId: string | undefined, first: Item | undefined): Item[] {
+  const replacement = replacementId ? items.findIndex((it) => lineId(it.id) === lineId(replacementId)) : -1;
+  if (replacement >= 0) return items.slice(0, replacement);
+  if (!first) return [...items];
+  const firstTime = Date.parse(first.ts ?? "");
+  return items.filter((it) => {
+    const at = Date.parse(it.ts ?? "");
+    return Number.isFinite(at) && Number.isFinite(firstTime) ? at < firstTime : it.seq < first.seq;
+  });
+}
+
+function historicalItem(item: Item & { streaming?: unknown }): Item {
+  if (!("streaming" in item)) return item;
+  const { streaming: _streaming, ...snapshot } = item;
+  return snapshot;
 }
 
 /** Projects active items/feed + optional selected historical branch per spec/fixtures/rewind-edit/branch_view.json. */
@@ -98,9 +123,14 @@ export function projectBranchView<TFeed extends { id: string; after_item_id?: st
     };
   }
 
-  const matchedGroup = active_items.find((it) => it.branch_group?.group_id === selected_branch.group_id)?.branch_group;
-  const anchorId = payload.anchor_item_id || matchedGroup?.anchor_item_id || "";
-  const prefix = slicePrefix(active_items, anchorId);
+  const matchedGroup = active_items.find((it) => it.branch_group?.group_id === selected_branch.group_id)?.branch_group
+    ?? selected_branch.group;
+  const anchorId = matchedGroup?.anchor_item_id ?? payload.anchor_item_id;
+  const payloadItems = (payload.items ?? []).map(historicalItem);
+  const replacementId = matchedGroup?.versions.find((v) => v.current)?.item_id ?? payload.superseded_by_item_id;
+  const prefix = slicePrefix(active_items, anchorId)
+    ?? selected_branch.prefix
+    ?? prefixBeforeReplacement(active_items, replacementId, payloadItems[0]);
   const prefixIds = new Set(prefix.map((it) => it.id));
 
   // Keep only active feed entries anchored inside the preserved prefix.
@@ -115,9 +145,8 @@ export function projectBranchView<TFeed extends { id: string; after_item_id?: st
     return false;
   });
 
-  const payloadItems = payload.items ?? [];
   const payloadFeed = (payload.feed ?? []) as unknown as TFeed[];
-  const visible_items = [...prefix, ...payloadItems];
+  const visible_items = [...prefix.map(historicalItem), ...payloadItems];
   const visible_feed = [...prefixFeed, ...payloadFeed];
 
   const switchers: Record<string, BranchSwitcherState> = {};
@@ -127,18 +156,15 @@ export function projectBranchView<TFeed extends { id: string; after_item_id?: st
     }
   }
 
-  let total: number;
-  let returnVersionIndex: number;
-  let activeVersionIndex = payload.version_index;
-  if (matchedGroup && matchedGroup.total > 1) {
-    total = matchedGroup.total;
-    returnVersionIndex = matchedGroup.current_index;
-    const matchedVersion = matchedGroup.versions.find((v) => v.branch_id === selected_branch.branch_id);
-    if (matchedVersion?.version_index) activeVersionIndex = matchedVersion.version_index;
+  const matchedVersion = matchedGroup?.versions.find((v) => v.branch_id === selected_branch.branch_id);
+  const activeVersionIndex = matchedVersion?.version_index ?? payload.version_index;
+  const total = (matchedVersion ? matchedGroup?.total : undefined) ?? payload.total;
+  const returnVersionIndex = (matchedVersion ? matchedGroup?.current_index : undefined) ?? payload.return_version_index;
+  if (matchedGroup && matchedVersion && total && total > 1) {
     const rawTarget = payload.replaced_item_id;
     const targetItemId =
       (rawTarget && payloadItems.some((it) => it.id === rawTarget) ? rawTarget : undefined)
-      || (rawTarget ? payloadItems.find((it) => it.id.split("#")[0] === rawTarget.split("#")[0])?.id : undefined)
+      || (rawTarget ? payloadItems.find((it) => lineId(it.id) === lineId(rawTarget))?.id : undefined)
       || payloadItems[0]?.id
       || rawTarget;
     if (targetItemId) {
@@ -150,19 +176,16 @@ export function projectBranchView<TFeed extends { id: string; after_item_id?: st
         can_next: activeVersionIndex < total,
       };
     }
-  } else {
-    total = Math.max(2, activeVersionIndex + 1);
-    returnVersionIndex = total;
   }
 
   return {
     viewing_history: true,
     composer_read_only: true,
-    banner: {
+    banner: total !== undefined && returnVersionIndex !== undefined ? {
       version_index: activeVersionIndex,
       total,
       return_version_index: returnVersionIndex,
-    },
+    } : null,
     visible_items,
     visible_item_ids: visible_items.map((it) => it.id),
     visible_feed,

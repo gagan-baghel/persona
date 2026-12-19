@@ -236,7 +236,10 @@ class AgentsPaginationScreenTest {
         val detailed = firstRow.fetchSemanticsNode().boundsInRoot
 
         rule.onNodeWithContentDescription(rule.activity.getString(R.string.agents_action_list_settings)).performClick()
-        rule.onNodeWithText(rule.activity.getString(R.string.agents_menu_compact)).performClick()
+        val compactListLabel = rule.activity.getString(persona.core.designsystem.R.string.designsystem_row_style_list)
+        rule.onNode(hasText(compactListLabel) and hasAnyAncestor(isDialog()))
+            .performScrollTo()
+            .performClick()
         rule.waitUntil(5_000) { model.page.value.preferences.compact }
         val compact = firstRow.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue("the user chose a shorter row layout", compact.height < detailed.height)

@@ -2,7 +2,7 @@
 // and the text picking it puts in the message box. Settings › Saved Prompts opens it to add or change one; a message's
 // "Save as Prompt…" opens it filled with that message's words (openSavedPromptDialog, which mounts it on its own, as the
 // chat has no place for it). The hub checks everything again; the checks here only say it before asking.
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
@@ -40,6 +40,17 @@ export function SavedPromptDialog({ open, editing, from, onClose }: {
   const [tried, setTried] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  const managerRef = useRef(list.manager);
+  managerRef.current = list.manager;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      busyRef.current = false;
+    };
+  }, []);
   const ids = { name: useId(), nameNote: useId(), text: useId(), textNote: useId() };
   const name = typedName ?? (from ? suggestedSavedPromptName(from, list.prompts) : "");
   const nameProblem = savedPromptNameProblem(name, list.prompts, editing?.id ?? null);
@@ -53,24 +64,31 @@ export function SavedPromptDialog({ open, editing, from, onClose }: {
 
   const save = async () => {
     setTried(true);
-    if (nameProblem || textProblem || busy || full || unsupported) return;
+    if (nameProblem || textProblem || busy || busyRef.current || full || unsupported || !mountedRef.current) return;
+    busyRef.current = true;
+    const saveManager = managerRef.current;
     setBusy(true);
     setError("");
     try {
       const p = await saveSavedPrompt(editing?.id ?? null, { name, text: body });
-      toast(text(editing ? "changed" : "saved", { name: p.name }), "ok");
+      if (!mountedRef.current) return;
+      if (managerRef.current === saveManager) {
+        toast(text(editing ? "changed" : "saved", { name: p.name }), "ok");
+      }
       onClose();
     } catch (e) {
+      if (!mountedRef.current || managerRef.current !== saveManager) return;
       setError(errorText(e));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   return (
     <Dialog
       open={open}
-      onClose={() => !busy && onClose()}
+      onClose={() => !busy && !busyRef.current && onClose()}
       width={520}
       title={text(editing ? "title_edit" : from ? "title_from_message" : "title_new")}
       footer={

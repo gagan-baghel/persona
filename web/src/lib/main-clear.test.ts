@@ -18,7 +18,9 @@ vi.mock("./store", async (orig) => {
   return { ...real, getState: () => (view.state ?? real.getState()) as ReturnType<typeof real.getState> };
 });
 import { ApiError } from "./api";
-import { clearMainContext, forgetMainCleared, isClearCommand, mainCleared, mainCommands, mainClearNeedsConfirmation, type ClearDeps } from "./main-clear";
+import { chooseManager } from "./manager-choice";
+import { clearMainContext, forgetMainCleared, isClearCommand, isMainClearing, mainCleared, mainCommands } from "./main-clear";
+import { mainClearNeedsConfirmation, type ClearDeps } from "./clear-main-context";
 
 function deps(post: ClearDeps["post"] = () => Promise.resolve({ ok: true, archived: "c1" })) {
   const seen: { cleared: boolean[] } = { cleared: [] };
@@ -161,8 +163,22 @@ describe("clearMainContext", () => {
     const { d } = deps(() => new Promise<void>((resolve) => (done = resolve)));
     const first = clearMainContext("c1", d);
     expect(await clearMainContext("c1", d)).toBe(true);
+    await vi.waitFor(() => expect(done).toBeTypeOf("function"));
     done();
     expect(await first).toBe(true);
     expect(d.post).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases a clear whose manager changed while the action module was loading", async () => {
+    const { d } = deps();
+    const first = clearMainContext("c1", d);
+    chooseManager("other-manager");
+    try {
+      expect(await first).toBe(false);
+      expect(d.post).not.toHaveBeenCalled();
+      expect(isMainClearing("c1")).toBe(false);
+    } finally {
+      chooseManager(null);
+    }
   });
 });

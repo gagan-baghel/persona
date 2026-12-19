@@ -25,7 +25,11 @@ export function scrollTarget(key: string, returned: boolean): number {
 
 /** Remembers `box`'s scrollTop under `key` and, when `key` is reached by Back / Forward, scrolls back to it; a fresh
  *  visit (a link, a tap on a row) starts at the top. `key` names the page the scroller shows (its route, its sub-page). */
-export function useScrollMemory(box: RefObject<HTMLElement | null>, key: string) {
+export function useScrollMemory(box: RefObject<HTMLElement | null>, key: string, { visitAtTop = true }: {
+  /** A fresh visit starts at the top. Off for a page that places itself (Settings as one long page goes to the section
+   *  its address names); a return still lands where it was. */
+  visitAtTop?: boolean;
+} = {}) {
   const at = useRef(key);
   // decided once per key: StrictMode runs the effect twice, and the second run must not read the return as used up
   const decided = useRef<{ key: string; target: number } | null>(null);
@@ -38,7 +42,7 @@ export function useScrollMemory(box: RefObject<HTMLElement | null>, key: string)
     const fresh = decided.current === null;
     if (decided.current?.key !== key) decided.current = { key, target: scrollTarget(key, takeReturn()) };
     const { target } = decided.current;
-    if (target === 0 && fresh) return;
+    if (target === 0 && (fresh || !visitAtTop)) return;
     el.scrollTop = target;
     if (target === 0 || el.scrollTop >= target - 1) return;
     let ro: ResizeObserver | undefined;
@@ -58,7 +62,7 @@ export function useScrollMemory(box: RefObject<HTMLElement | null>, key: string)
       for (const child of Array.from(el.children)) ro.observe(child);
     }
     return stop;
-  }, [box, key]);
+  }, [box, key, visitAtTop]);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;

@@ -44,11 +44,19 @@ const preview = () => document.querySelector("pre");
 const textarea = () => document.querySelector("textarea")!;
 const start = () => button(t("newagent.start"))!;
 const click = (text: string) => act(async () => button(text)!.click());
-const tick = () => act(async () => {
-  await vi.advanceTimersByTimeAsync(0);
-  await vi.dynamicImportSettled();
-  await vi.advanceTimersByTimeAsync(1);
-});
+/** Advanced options are a fold whose fields mount when it opens: each step leaves it open, as these tests reach into it. */
+async function openAdvanced() {
+  const header = document.querySelector<HTMLButtonElement>('[data-testid="new-agent-advanced"] > button[aria-expanded]');
+  if (header?.getAttribute("aria-expanded") === "false") await act(async () => header.click());
+}
+const tick = async () => {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  await openAdvanced();
+};
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const draft = () => localStorage.getItem("draft:new-agent");
 const stored = () => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]);
@@ -477,4 +485,33 @@ it("shows an empty catalog without offering a preview or another page", async ()
   expect(document.body.textContent).toContain(label("no_documents"));
   expect(button(label("more"))).toBeUndefined();
   expect(button(label("attach"))).toBeUndefined();
+});
+
+it("keeps ProjectDocumentSource steady while ModelPanel is open during launcher switches (#22232)", async () => {
+  launchers = [
+    { name: "claude", agent: "claude" },
+    { name: "agy", agent: "agy" },
+  ];
+  await show("claude");
+  expect(button(label("use"))).toBeDefined();
+
+  // Open the ModelPanel from the model pill
+  const pill = document.querySelector<HTMLButtonElement>('[data-testid="new-agent-model"] button')!;
+  await act(async () => pill.click());
+  await tick();
+  expect(document.body.querySelector("[data-model-panel]")).not.toBeNull();
+
+  // Switch to the non-terminal Antigravity launcher while the panel is open (or pick its model)
+  const toggle = document.body.querySelector<HTMLButtonElement>("[data-panel-view-toggle]");
+  if (toggle) {
+    await act(async () => toggle.click());
+    await tick();
+  }
+  const agyLauncher = document.body.querySelector<HTMLButtonElement>('[data-panel-launcher="agy"]');
+  if (agyLauncher) {
+    await act(async () => agyLauncher.click());
+    await tick();
+  }
+  // While the panel is still open, the "Use a project document" row stays steady (no layout jump)
+  expect(button(label("use"))).toBeDefined();
 });

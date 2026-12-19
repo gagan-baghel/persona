@@ -14,8 +14,7 @@ import { resetManagerChoice } from "../../../lib/manager-choice";
 import { setRoster } from "../../../lib/managers";
 import { applyCompleteSessions } from "../../../lib/store";
 import { safeSetupGuideUrl } from "../ExtensionSetupGuideDialog";
-import { Extensions } from "../Extensions";
-import { IntegrationDetail } from "../IntegrationDetail";
+import { IntegrationDetail } from "../../../test/legacy-integration-detail";
 import { partitionExtensionSecrets } from "./model";
 
 vi.mock("../../../ui/atoms", async (original) => ({
@@ -484,42 +483,5 @@ describe("Declarative Setup Guide Dialog (IntegrationDetail v2 & legacy Extensio
     act(() => closeBtn.click());
     await flush();
     expect(document.body.querySelector('[role="dialog"][aria-modal="true"]')).toBeNull();
-  });
-
-  it("opens and closes Setup Guide Dialog identically in legacy Extensions detail page and hides trigger when absent", async () => {
-    extensions.steam_guide = structuredClone(GUIDE_EXTENSION);
-
-    act(() => {
-      root.render(<Extensions open="steam_guide" onOpen={() => {}} />);
-    });
-    await flush();
-
-    const trigger = host.querySelector<HTMLButtonElement>('[data-testid="extension-setup-guide-trigger"]')!;
-    expect(trigger).not.toBeNull();
-    act(() => trigger.click());
-    await flush();
-
-    const dialog = document.body.querySelector('[role="dialog"]')!;
-    expect(dialog).not.toBeNull();
-    expect(dialog.textContent).toContain("Connect your Steam profile");
-    const links = [...dialog.querySelectorAll<HTMLAnchorElement>("a[href]")];
-    expect(links.map((a) => a.getAttribute("href"))).toEqual([
-      "https://store.steampowered.com/account/",
-      "https://steamcommunity.com/dev/apikey",
-    ]);
-    expect(links.every((a) => a.getAttribute("target") === "_blank" && a.getAttribute("rel") === "noopener noreferrer")).toBe(true);
-
-    const closeBtn = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("common.close"))!;
-    act(() => closeBtn.click());
-    await flush();
-    expect(document.body.querySelector('[role="dialog"][aria-modal="true"]')).toBeNull();
-
-    // Without setup_guide (or with empty steps), trigger is hidden.
-    extensions.no_guide = { ...structuredClone(GUIDE_EXTENSION), id: "no_guide", setup_guide: { title: "Empty", steps: [] } };
-    act(() => {
-      root.render(<Extensions open="no_guide" onOpen={() => {}} />);
-    });
-    await flush();
-    expect(host.querySelector('[data-testid="extension-setup-guide-trigger"]')).toBeNull();
   });
 });

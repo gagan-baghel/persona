@@ -39,7 +39,16 @@ export function toggleSpacePin(machineId: string, spaceName: string, p: AgentPin
   return { ...p, spaces: toggled(p.spaces, spaceKey(machineId, spaceName)) };
 }
 
-/** The pinned agents among `sessions`, in pin order (the newest pin first). */
+/** `key` moved next to `target` in the pin order, before it or (`after`) after it: a row dragged in the Pinned group. The
+ *  hub keeps the order (PUT /pins), so every device lists the pinned Agents so. Either one not pinned leaves the pins. */
+export function movedPin(p: AgentPins, key: string, target: string, after: boolean): AgentPins {
+  if (key === target || !p.sessions.includes(key) || !p.sessions.includes(target)) return p;
+  const rest = p.sessions.filter((k) => k !== key);
+  const at = rest.indexOf(target) + (after ? 1 : 0);
+  return { ...p, sessions: [...rest.slice(0, at), key, ...rest.slice(at)] };
+}
+
+/** The pinned agents among `sessions`, in pin order (the newest pin first, or as dragged). */
 export function pinnedSessions(sessions: Session[], p: AgentPins): Session[] {
   if (!p.sessions.length) return [];
   const order = new Map(p.sessions.map((k, i) => [k, i]));

@@ -37,4 +37,27 @@ class HubPhoneToolsTransportTest {
         assertTrue(refusal.getValue("is_error").jsonPrimitive.boolean)
         assertFalse(transport.accept(buildJsonObject { put("type", "sessions") }))
     }
+
+    /** The hub's full-autonomy mark (#26270): only a JSON true sets it; missing or any other shape keeps it false. */
+    @Test fun theAutonomousFlagIsReadOnlyFromAJsonTrue() = runBlocking {
+        val socket = Socket()
+        val transport = HubPhoneToolsTransport(socket)
+        fun call(id: String, autonomous: JsonElement?) = buildJsonObject {
+            put("type", "tool_call"); put("call_id", id); put("name", "phone_calendar_create_event")
+            put("args", buildJsonObject { put("title", "Lunch") })
+            autonomous?.let { put("autonomous", it) }
+        }
+        val args = buildJsonObject { put("title", "Lunch") }
+        assertTrue(transport.accept(call("true", JsonPrimitive(true))))
+        assertEquals(PhoneToolCall("true", "phone_calendar_create_event", args, autonomous = true), transport.calls.first())
+        val cases = listOf("false" to JsonPrimitive(false), "missing" to null, "null" to JsonNull,
+            "string" to JsonPrimitive("true"), "number" to JsonPrimitive(1), "object" to buildJsonObject { put("on", true) })
+        for ((id, value) in cases) {
+            assertTrue(transport.accept(call(id, value)))
+            val received = transport.calls.first()
+            assertEquals(id, received.callId)
+            assertFalse(id, received.autonomous)
+        }
+        assertTrue(socket.sent.isEmpty())
+    }
 }

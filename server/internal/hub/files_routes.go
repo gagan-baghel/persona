@@ -13,6 +13,8 @@ func (h *Hub) fileRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET /api/v1/machines/{mid}/file/download", h.withMachine(h.downloadFile))
 	api.HandleFunc("GET /api/v1/machines/{mid}/file/thumb", h.withMachine(h.fileThumb))
 	api.HandleFunc("GET /api/v1/machines/{mid}/file/convert", h.withMachine(h.fileConvert))
+	api.HandleFunc("GET /api/v1/machines/{mid}/file/archive", h.withMachine(h.archiveList))
+	api.HandleFunc("GET /api/v1/machines/{mid}/file/archive/entry", h.withMachine(h.archiveEntry))
 	// stream=1: a binary file comes back described (stream, revision), its bytes from file/download.
 	api.HandleFunc("GET /api/v1/machines/{mid}/file", h.withMachine(h.readFile))
 	// Which of the paths a conversation mentions are there on the machine (?paths=a%0Ab or ?path=a&path=b, and cwd):

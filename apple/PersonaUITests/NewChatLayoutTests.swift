@@ -1,13 +1,14 @@
 import XCTest
 
 /// The new conversation layout of Persona's main conversation (#1666, docs/apple/ios.md "New conversation layout"):
-/// Persona's message to a task reads "Persona → @task" and an agent's report "task → @Persona", both folded to three
-/// lines with Expand, no evidence list under the report; legacy preferences cannot disable it.
+/// Persona's message to a task reads "Persona → @task", folded to three lines, no evidence list under the report (a
+/// task's report is its card since #8348, with no exchange of its own); legacy preferences cannot disable it.
 /// A hold and a slide along the right edge goes to a message the user typed, while a swipe there without the hold
 /// scrolls the list; settings no longer expose the retired page.
 /// Against scripts/mock/mock_hub.py with MOCK_TASKS=1 MOCK_TASKS_REPORTS=1 MOCK_INJECTED=1 MOCK_EXCHANGES=1
-/// MOCK_TASKS_NO_ASKS=1 MOCK_TASKS_AT=5.5 (the exchanges at the bottom) (PERSONA_MOCK_HUB). With PERSONA_SHOTS set it
-/// writes its screenshots there (PERSONA_SHOTS_APPEARANCE names the appearance).
+/// MOCK_TASKS_NO_ASKS=1 MOCK_TASKS_AT=5.5 (the exchanges at the bottom) (PERSONA_MOCK_HUB), except the two
+/// `testLongHistoryNavigator…` tests, which run against apple/PersonaUITests/Fixtures/navigation_hub.py (each says how).
+/// With PERSONA_SHOTS set it writes its screenshots there (PERSONA_SHOTS_APPEARANCE names the appearance).
 final class NewChatLayoutTests: XCTestCase {
     private var hub = ""
     private let main = "server/b2e4d6f8-0000-4000-8000-000000000001"
@@ -55,15 +56,15 @@ final class NewChatLayoutTests: XCTestCase {
         let routed = any["exchange.routed"].firstMatch
         XCTAssertTrue(routed.waitForExistence(timeout: 20), "no Persona → task message:\n\(app.debugDescription)")
         XCTAssertTrue(has(app, "Persona → @补齐网络层的单元测试").exists, "no 「Persona → @task」 header")
-        XCTAssertTrue(has(app, "补齐网络层的单元测试 → @Persona").exists, "no 「task → @Persona」 header")
+        // A task's report has no 「task → @Persona」 exchange of its own since each handed-out task is one card (#8348).
         XCTAssertTrue(any["supervision-record"].firstMatch.exists, "the quiet round has no compact record")
         // Both the injected digest and the assistant's answer stay inside the unopened audit trace.
         XCTAssertFalse(has(app, "督办：2 个派出去的任务要处理").exists)
         XCTAssertFalse(has(app, "这是 Persona 的督办消息").exists)
         // No evidence list under the report: its second link is only in the list.
         XCTAssertFalse(has(app, "actions/runs/1001").exists, "the evidence list is still drawn")
-        // Folded to three lines: Expand under both long exchanges (a cut Text still reads in full to accessibility).
-        XCTAssertGreaterThanOrEqual(any.matching(identifier: "exchange.expand").count, 2, "the long exchanges are not folded")
+        // Folded to three lines: the fold under the long exchange (a cut Text still reads in full to accessibility).
+        XCTAssertGreaterThanOrEqual(any.matching(identifier: "exchange.expand").count, 1, "the long exchange is not folded")
         sleep(1)
         try shot(app, name)
 
@@ -171,7 +172,9 @@ final class NewChatLayoutTests: XCTestCase {
                                "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + extra
         app.launchPinned()
         defer { app.terminate() }
-        XCTAssertTrue(app.buttons["settings-color"].firstMatch.waitForExistence(timeout: 20), app.debugDescription)
+        // Settings home, with no page pushed (the retired link opens none): Appearance moved into its own page (#5354),
+        // now under Advanced (#13536), so the home is known by a row it keeps.
+        XCTAssertTrue(app.descendants(matching: .any)["settings-about"].firstMatch.waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertFalse(app.descendants(matching: .any)["settings-chat-layout"].firstMatch.exists)
         XCTAssertFalse(app.switches["chat-layout-toggle"].firstMatch.exists)
         XCTAssertFalse(has(app, "新对话布局").exists)
